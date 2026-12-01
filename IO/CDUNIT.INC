@@ -170,6 +170,230 @@ cun_cdbzero:
         ret
 
 ;=====================================================================
+; cun_cdbkeep   - the command block and its direction copied to the 13
+;                 bytes at EDI - the block, then the direction - and
+;                 the sense bytes cleared.  Every register kept.
+; cun_cdbback   - both put back from the 13 bytes at ESI.  Every
+;                 register and the flags kept: scs_cdexec carries the
+;                 carry across it.
+; cun_sclear    - the sense bytes cleared.  Every register kept.
+; cun_sensefrom - ESI -> a fixed-format sense reply of 14 bytes or
+;                 more: its key, code and qualifier into the sense
+;                 bytes.  Every register kept, the flags not.
+;
+; A transport that has to send a command of its own - REQUEST SENSE, a
+; long read in pieces - keeps the caller's block with the first and
+; puts it back with the second.  ATAPI, AHCI and SCSI each had all of
+; these written out.
+;=====================================================================
+cun_cdbkeep:
+        push    eax
+        push    ecx
+        push    esi
+        push    edi
+        call    cun_sclear
+        mov     esi,OFFSET cun_cdb
+        mov     ecx,ATAPI_PKTLEN
+        cld
+        rep     movsb
+        mov     al,byte ptr [cun_dir]
+        mov     [edi],al
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     eax
+        ret
+
+cun_cdbback:
+        pushfd
+        push    eax
+        push    ecx
+        push    esi
+        push    edi
+        mov     edi,OFFSET cun_cdb
+        mov     ecx,ATAPI_PKTLEN
+        cld
+        rep     movsb
+        mov     al,[esi]
+        mov     byte ptr [cun_dir],al
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     eax
+        popfd
+        ret
+
+cun_sclear:
+        mov     byte ptr [cun_skey],0
+        mov     byte ptr [cun_asc],0
+        mov     byte ptr [cun_ascq],0
+        ret
+
+cun_sensefrom:
+        push    eax
+        mov     al,[esi+2]
+        and     al,0Fh
+        mov     byte ptr [cun_skey],al
+        mov     al,[esi+12]
+        mov     byte ptr [cun_asc],al
+        mov     al,[esi+13]
+        mov     byte ptr [cun_ascq],al
+        pop     eax
+        ret
+
+;=====================================================================
+; cun_pieces - a read longer than one command may carry, sent as
+;              commands that fit, for a transport with a limit.
+;
+;   EDX -> the caller's block as cun_cdbkeep kept it: READ(10), READ(12)
+;          or READ CD, which carry a block address and a count
+;   EDI = the buffer, ECX = its length, EBX = the most one command
+;          may carry
+;   EAX = the transport's one-command routine: EDI = buffer, ECX =
+;          length, the block in cun_cdb, ESI and EBP as they are here
+;          -> EAX = bytes moved, CF if it failed
+;
+;   -> CF clear: EAX = bytes moved.  A piece that comes back short ends
+;      the read there: the drive stopped, and the next piece would be
+;      read in behind a gap.
+;   -> CF set: EAX = bytes moved, the failed piece's own count included
+;      but never more than it was asked for.
+;   -> CF set, [cun_pnot] = 1, EAX = 0: not a read that can be cut (an
+;      opcode without a count, a count of 0, a length that is not a
+;      whole number of blocks, or a block bigger than one command), and
+;      nothing was sent.  What that means is the caller's to say.
+;
+; EBX, ECX, EDX, ESI, EDI and EBP kept; cun_cdb is left holding the last
+; piece's block, for the caller to put its own back (cun_cdbback).
+;
+; AHCI.INC and SCSI.INC each had this loop written out until 2026-11-30,
+; with the same arithmetic and, until 2026-11-29, different ends.
+;=====================================================================
+cun_pieces:
+        push    ebx
+        push    ecx
+        push    edx
+        push    edi
+        mov     [cun_pone],eax
+        mov     [cun_pcdb],edx
+        mov     [cun_pmax],ebx
+        mov     [cun_pat],edi
+        mov     dword ptr [cun_pgot],0
+        mov     byte ptr [cun_pnot],0
+
+        ; how many blocks, and where this opcode keeps the count
+        mov     al,byte ptr [edx]
+        movzx   ebx,byte ptr [edx+7]            ; READ(10): bytes 7-8
+        shl     ebx,8
+        mov     bl,byte ptr [edx+8]
+        cmp     al,SCSI_READ10
+        je      cpz_count
+        movzx   ebx,byte ptr [edx+6]            ; READ CD: 6-8
+        shl     ebx,8
+        mov     bl,byte ptr [edx+7]
+        shl     ebx,8
+        mov     bl,byte ptr [edx+8]
+        cmp     al,SCSI_READCD
+        je      cpz_count
+        cmp     al,SCSI_READ12
+        jne     cpz_not
+        shl     ebx,8                           ; READ(12): 6-9
+        mov     bl,byte ptr [edx+9]
+cpz_count:
+        or      ebx,ebx
+        jz      cpz_not
+        mov     [cun_pleft],ebx
+        mov     eax,ecx                         ; each block's size, which has
+        xor     edx,edx                         ; to come out even
+        div     ebx
+        or      edx,edx
+        jnz     cpz_not
+        or      eax,eax
+        jz      cpz_not
+        mov     [cun_psize],eax
+        mov     ecx,eax
+        mov     eax,[cun_pmax]
+        xor     edx,edx
+        div     ecx                             ; EAX = blocks a command
+        or      eax,eax
+        jz      cpz_not
+        mov     [cun_pper],eax
+        mov     edx,[cun_pcdb]
+        mov     eax,dword ptr [edx+2]           ; the first block, 2-5
+        BE32A
+        mov     [cun_plba],eax
+
+cpz_piece:
+        mov     ecx,[cun_pper]
+        cmp     ecx,[cun_pleft]
+        jbe     cpz_have
+        mov     ecx,[cun_pleft]
+cpz_have:
+        mov     [cun_pn],ecx
+        mov     eax,[cun_plba]
+        BE32A
+        mov     dword ptr [cun_cdb+2],eax
+        mov     eax,ecx
+        mov     edx,[cun_pcdb]
+        cmp     byte ptr [edx],SCSI_READ10
+        je      cpz_r10
+        cmp     byte ptr [edx],SCSI_READCD
+        je      cpz_rcd
+        mov     byte ptr [cun_cdb+9],al         ; READ(12)
+        mov     byte ptr [cun_cdb+8],ah
+        shr     eax,16
+        mov     byte ptr [cun_cdb+7],al
+        mov     byte ptr [cun_cdb+6],ah
+        jmp     short cpz_go
+cpz_rcd:
+        mov     byte ptr [cun_cdb+8],al
+        mov     byte ptr [cun_cdb+7],ah
+        shr     eax,16
+        mov     byte ptr [cun_cdb+6],al
+        jmp     short cpz_go
+cpz_r10:
+        mov     byte ptr [cun_cdb+8],al
+        mov     byte ptr [cun_cdb+7],ah
+cpz_go:
+        imul    ecx,dword ptr [cun_psize]       ; ECX = this piece's bytes
+        mov     [cun_pwant],ecx
+        mov     edi,[cun_pat]
+        call    dword ptr [cun_pone]            ; ESI and EBP: the caller's
+        jc      cpz_bad
+        add     [cun_pgot],eax
+        cmp     eax,[cun_pwant]
+        jb      cpz_ok                          ; short: the drive stopped there
+        mov     eax,[cun_pn]
+        add     [cun_plba],eax
+        sub     [cun_pleft],eax
+        mov     eax,[cun_pwant]
+        add     [cun_pat],eax
+        cmp     dword ptr [cun_pleft],0
+        jne     cpz_piece
+cpz_ok:
+        mov     eax,[cun_pgot]
+        clc
+        jmp     short cpz_out
+cpz_bad:
+        cmp     eax,[cun_pwant]                 ; the failed piece's part,
+        jbe     cpz_part                        ; never more than was asked
+        mov     eax,[cun_pwant]
+cpz_part:
+        add     eax,[cun_pgot]
+        stc
+        jmp     short cpz_out
+cpz_not:
+        mov     byte ptr [cun_pnot],1
+        xor     eax,eax
+        stc
+cpz_out:
+        pop     edi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+
+;=====================================================================
 ; cun_exec - run the command block in cun_cdb against the unit in ESI.
 ;
 ;   EDI = the buffer, ECX = its size (zero for no data phase)
@@ -332,8 +556,8 @@ cchg_changed:
 ;                -> EAX = last logical block, EBX = block size.
 ;                CF set if the drive would not say.
 ;
-; Both fields come back BIG-endian, which is why they are reassembled
-; a byte at a time rather than read as dwords.
+; Both fields come back BIG-endian, which is why each is turned end
+; for end (BE32A, BE32B) once it has been read.
 ;=====================================================================
 cun_capacity:
         push    ecx
@@ -349,21 +573,11 @@ cun_capacity:
         cmp     eax,8
         jb      ccap_no
 
-        movzx   eax,byte ptr [cun_data+0]
-        shl     eax,8
-        mov     al,byte ptr [cun_data+1]
-        shl     eax,8
-        mov     al,byte ptr [cun_data+2]
-        shl     eax,8
-        mov     al,byte ptr [cun_data+3]
+        mov     eax,dword ptr [cun_data+0]
+        BE32A
 
-        movzx   ebx,byte ptr [cun_data+4]
-        shl     ebx,8
-        mov     bl,byte ptr [cun_data+5]
-        shl     ebx,8
-        mov     bl,byte ptr [cun_data+6]
-        shl     ebx,8
-        mov     bl,byte ptr [cun_data+7]
+        mov     ebx,dword ptr [cun_data+4]
+        BE32B
 
         pop     esi
         pop     edi
@@ -399,13 +613,8 @@ cun_read:
 
         ; the block, big-endian, in bytes 2..5
         mov     eax,[cun_rdlba]
-        mov     byte ptr [cun_cdb+5],al
-        shr     eax,8
-        mov     byte ptr [cun_cdb+4],al
-        shr     eax,8
-        mov     byte ptr [cun_cdb+3],al
-        shr     eax,8
-        mov     byte ptr [cun_cdb+2],al
+        BE32A
+        mov     dword ptr [cun_cdb+2],eax
 
         ; how many blocks, big-endian, in bytes 7..8
         mov     eax,[cun_rdcnt]
@@ -745,9 +954,7 @@ cun_svcpkt:
         mov     [cpkt_buf],edi
         mov     [cpkt_dir],ah
         mov     [cpkt_unit],al
-        mov     byte ptr [cun_skey],0
-        mov     byte ptr [cun_asc],0
-        mov     byte ptr [cun_ascq],0
+        call    cun_sclear
 
         call    cun_cdbzero             ; and the direction with it
         mov     edi,OFFSET cun_cdb
@@ -938,6 +1145,19 @@ cun_rdlba   dd 0
 cun_rdcnt   dd 0
 cun_rdbuf   dd 0
 cun_tab     db CDU_MAX * CUE_LEN dup (0)
+
+cun_pone    dd 0                        ; a read in pieces: the transport's
+cun_pcdb    dd 0                        ; one command, the caller's block,
+cun_pmax    dd 0                        ; the most a command carries,
+cun_pgot    dd 0                        ; what has been moved,
+cun_pleft   dd 0                        ; blocks to go,
+cun_psize   dd 0                        ; bytes a block,
+cun_pper    dd 0                        ; blocks a command,
+cun_plba    dd 0                        ; the next one,
+cun_pat     dd 0                        ; where it goes,
+cun_pn      dd 0                        ; how many this piece,
+cun_pwant   dd 0                        ; and its bytes
+cun_pnot    db 0                        ; 1: not a read that can be cut
 
 cun_dir     db 0                        ; 0 the data phase receives, 1 it
                                         ; sends.  Cleared by cun_cdbzero,

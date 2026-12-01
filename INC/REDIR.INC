@@ -31,12 +31,22 @@ REDIR_GETCWD    EQU     17              ; cwd -> NR_PATH; NR_SPARE 1 = the 8.3 f
 REDIR_CANON     EQU     18              ; truename -> NR_PATH; NR_SPARE 1 = long form
 REDIR_PWL       EQU     19              ; the password list: NR_BUFPTR -> a pwl_req
                                         ; of NR_COUNT bytes, its status inside it
+REDIR_SETATTR   EQU     20              ; NR_PATH's attributes from NR_ATTR (4301h)
+REDIR_UNC       EQU     21              ; the drive's "\\server\share" -> NR_PATH
 ; The driver keeps each drive's current directory and applies it to a
 ; path that does not start with "\" (REDIR.H).  FINDFIRST with NR_SPARE
 ; 1 is 714Eh's: long names matched, and each one back in NR_PATH.
 ; REDIR_INFO answers in the server's units (REDIR.H): NR_SIZELO/HI = the
 ; units in all, NR_POSLO/HI = the units free, NR_COUNT = sectors per unit,
 ; NR_RESULT = bytes per sector
+; REDIR_OPEN's NR_SPARE (REDIR.H): 0 open, 1 create or empty, 2 open or
+; create, 3 create only if not there (status 80 if it is), 4 empty only
+; if there; NR_RESULT = 6Ch's CX (1 opened, 2 created, 3 emptied), or 0
+NR_OPEN         EQU     0
+NR_OVERWRITEIF  EQU     1
+NR_OPENIF       EQU     2
+NR_CREATENEW    EQU     3
+NR_OVERWRITE    EQU     4
 
 ; The WfW bridge (PMDOS.386) ORs REDIR_RESUME into the op and polls the
 ; driver, which runs the op on a worker fibre that yields when a socket

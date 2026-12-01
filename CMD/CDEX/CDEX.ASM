@@ -41,6 +41,8 @@ MODEL_W         EQU     33              ; what fits on the line
 DISC_W          EQU     12
 LOC_W           EQU     17
 
+        INCLUDE CQPUT.INC
+
 _CDX    SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_CDX, DS:_CDX, ES:_CDX, SS:_CDX
         ORG     0
@@ -50,39 +52,7 @@ _CDX    SEGMENT USE32 PUBLIC 'CODE'
 ;=====================================================================
         D32_HEAD SLOT_IMAGE,<OFFSET cdx_entry>,<0>,4096
 
-cdx_entry:
-;--- /? is the only argument there is ---------------------------------
-        mov     esi,SLOT_PSP + PSP_TAIL
-        movzx   ecx,byte ptr [esi]
-        inc     esi
-ca_lp:
-        or      ecx,ecx
-        jz      ca_done
-        mov     al,[esi]
-        cmp     al,0Dh
-        je      ca_done
-        cmp     al,' '
-        je      ca_next
-        cmp     al,9
-        je      ca_next
-        cmp     al,'/'
-        jne     ca_bad
-        cmp     byte ptr [esi+1],'?'
-        je      ca_help
-ca_bad:
-        mov     edx,OFFSET msg_badparm
-        call    print
-        mov     ax,4C01h
-        int     21h
-ca_help:
-        mov     edx,OFFSET msg_usage
-        call    print
-        mov     ax,4C00h
-        int     21h
-ca_next:
-        inc     esi
-        dec     ecx
-        jmp     short ca_lp
+        CQ_HELPONLY cdx_entry, ca_done
 ca_done:
 
 ;--- the critical-error handler, before a drive is touched -----------
@@ -421,12 +391,7 @@ crit_fail:
 ;=====================================================================
 ; Output helpers
 ;=====================================================================
-print:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        CQ_PRINT print
 
 ; printc - print, counting the characters into loc_len
 printc:
@@ -443,101 +408,25 @@ prc_out:
         pop     eax
         jmp     print
 
-putc:
-        push    eax
-        push    edx
-        mov     dl,al
-        mov     ah,02h
-        int     21h
-        pop     edx
-        pop     eax
-        ret
+        CQ_PUTC_AL putc
 
 ; putn - ECX characters at ESI
-putn:
-        push    ecx
-        push    esi
-pn_lp:
-        jecxz   pn_out
-        mov     al,[esi]
-        call    putc
-        inc     esi
-        dec     ecx
-        jmp     short pn_lp
-pn_out:
-        pop     esi
-        pop     ecx
-        ret
+        CQ_PUTN putn
 
-crlf:
-        push    edx
-        mov     edx,OFFSET msg_crlf
-        call    print
-        pop     edx
-        ret
+        CQ_CRLF_MSG crlf
 
 ; trim  - ESI -> ECX bytes, space padded -> ECX = the length without
 ;         the trailing blanks
 ; trimz - the same for an ASCIIZ string of at most ECX bytes
-trimz:
-        push    esi
-        push    edx
-        xor     edx,edx
-tz_lp:
-        cmp     edx,ecx
-        jae     tz_end
-        cmp     byte ptr [esi+edx],0
-        je      tz_end
-        inc     edx
-        jmp     short tz_lp
-tz_end:
-        mov     ecx,edx
-        pop     edx
-        pop     esi
-trim:
-        jecxz   tr_out
-        cmp     byte ptr [esi+ecx-1],' '
-        ja      tr_out
-        dec     ecx
-        jmp     short trim
-tr_out:
-        ret
+        CQ_TRIMZ trimz
+        CQ_TRIM trim
 
 ; pdecc - pdec, counting the digits into loc_len
-pdecc:
-        push    eax
-        push    ecx
-        push    edx
-        mov     ecx,10
-pdc_lp:
-        inc     dword ptr [loc_len]
-        xor     edx,edx
-        div     ecx
-        or      eax,eax
-        jnz     pdc_lp
-        pop     edx
-        pop     ecx
-        pop     eax
+        CQ_PDECC pdecc, loc_len
         ; and on into pdec, which prints it
 
 ; pdec - EAX in decimal, no padding
-pdec:
-        pushad
-        mov     edi,OFFSET numbuf + 11
-        mov     byte ptr [edi],'$'
-        mov     ecx,10
-pd_lp:
-        xor     edx,edx
-        div     ecx
-        dec     edi
-        add     dl,'0'
-        mov     [edi],dl
-        or      eax,eax
-        jnz     pd_lp
-        mov     edx,edi
-        call    print
-        popad
-        ret
+        CQ_PDEC pdec, 11
 
 ; puthex16 - AX as four hex digits into msg_hport
 puthex16:

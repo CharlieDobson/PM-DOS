@@ -97,9 +97,8 @@ fF1_vbe:
 ; pointers - so they come back 0.
 ;---------------------------------------------------------------------
 vin_go:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,VBI_LEN
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         call    vbe_ctl                         ; the block, in XFER_BUF
         jc      i21_fail
@@ -200,9 +199,8 @@ vis_out:
 ; VBF_MODE - CX = a mode, EDI -> VMI_LEN bytes: 4F01h's block.
 ;---------------------------------------------------------------------
 vmq_go:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,VMI_LEN
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         call    vbe_ctl
         jc      i21_fail
@@ -263,8 +261,7 @@ vsm_noted:
         mov     [ebp+F_EDX],edx
         jmp     i21_ok
 vsm_bad:
-        mov     ax,ERR_BADDATA
-        jmp     i21_fail
+        jmp     i21_ebaddata
 
 ;---------------------------------------------------------------------
 ; VBF_RESTORE - what this program's exit would do, now.
@@ -843,6 +840,8 @@ vbe_flat:
         add     eax,edx
         pop     edx
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; Data
@@ -856,3 +855,5 @@ vbe_prev    dw  EXEC_MAX + 1 dup (VBE_NONE)     ; by EXEC depth: vbe_cur
 vbe_dset    db  EXEC_MAX + 1 dup (0)    ; ...and whether it has one set
 vbe_txtmode db  3                       ; the screen the first VBF_SET
 vbe_txtrows db  25                      ; found
+_DDATA  ENDS
+_DOS    SEGMENT

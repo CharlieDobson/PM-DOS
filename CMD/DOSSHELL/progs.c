@@ -183,16 +183,28 @@ static void after_run( void )
 
 int run_command( const char *cmds, const char *dir, int pause )
 {
-    char shell[96], tail[136], one[CMDS_MAX];
+    char shell[96], tail[136], one[CMDS_MAX], start[PATH_MAX];
     const char *cur = cmds;
     int error = 0, code = 0, len;
+    unsigned int dlen;
 
     app_chdir();
     if ( dir && dir[0] ) {
         if ( dir[1] == ':' ) {
             sys_set_drive( ch_upper( dir[0] ) - 'A' );
         }
-        sys_chdir( dir );
+        /* A STARTUP DIRECTORY TYPED WITH A "\" ON THE END, "C:\GAMES\", is
+           the directory: the "\" goes before the CD.  DOS answers CD to
+           "C:\GAMES\" with "path not found", as MS-DOS 6.22 does (since
+           2026-12-01), and the program would start somewhere else.  The
+           root's own "\" - "C:\", "\" - stays. */
+        str_fit( start, dir, sizeof( start ) );
+        dlen = str_len( start );
+        if ( dlen > 1 && (start[dlen - 1] == '\\' || start[dlen - 1] == '/')
+             && !(dlen == 3 && start[1] == ':') ) {
+            start[dlen - 1] = 0;
+        }
+        sys_chdir( start );
     }
     sys_shell_path( shell, sizeof( shell ) );
     scr_suspend();

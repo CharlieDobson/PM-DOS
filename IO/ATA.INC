@@ -145,6 +145,9 @@ ATA_ID_CABLE    EQU     93 * 2          ; bits 15-14 = 01: the word is used,
 ATA_ID_MODEL    EQU     27 * 2          ; 40 bytes - the model, in words
                                         ; whose two bytes are swapped
 ATA_ID_LBA48    EQU     100 * 2         ; qword - LBA48 sector count
+ATA_ID_SECSIZE  EQU     106 * 2         ; bits 15-14 = 01: the word is used;
+                                        ; bit 12 = a logical sector is
+                                        ; longer than 256 words
 ATA_ID_CONFIG   EQU     0 * 2           ; 848Ah or 844Ah: a CompactFlash card
 ATA_ID_MAJOR    EQU     80 * 2          ; a bit for each ATA version it meets
 ATA_ID_ROTATE   EQU     217 * 2         ; 1 = no rotation, 0401h-FFFEh = RPM
@@ -456,9 +459,9 @@ ata_identify:
         ; reads 7Fh), the master's place floats to FFh, and the slave was
         ; skipped without ever being selected.  So the select comes first
         mov     byte ptr [ata_stage],'S'
-        add     dx,ATA_STATUS
+        add     edx,ATA_STATUS
         in      al,dx
-        sub     dx,ATA_STATUS
+        sub     edx,ATA_STATUS
         mov     ah,01h
         mov     edi,PLI_ST0
         call    ata_plogb
@@ -468,7 +471,7 @@ ata_identify:
         call    ata_select
         pushfd
         push    edx
-        add     dx,ATA_STATUS
+        add     edx,ATA_STATUS
         in      al,dx
         pop     edx
         mov     ah,02h
@@ -504,23 +507,19 @@ aid_ask:
 
         ; zero the address registers, then IDENTIFY
         push    edx
-        add     dx,ATA_SECCNT
+        add     edx,ATA_SECCNT
         xor     al,al
         out     dx,al
-        inc     dx                              ; LBA0
+        inc     edx                              ; LBA0
         out     dx,al
-        inc     dx                              ; LBA1
+        inc     edx                              ; LBA1
         out     dx,al
-        inc     dx                              ; LBA2
+        inc     edx                              ; LBA2
         out     dx,al
         pop     edx
 
-        push    edx
-        add     dx,ATA_COMMAND
         mov     al,ATA_CMD_IDENT
-        out     dx,al
-        pop     edx
-        call    ata_delay
+        call    ata_cmdout
 
         ; A STATUS OF ZERO MEANS "NO DEVICE" - IF IT STAYS ZERO.  A disk
         ; has BSY up before the command register has finished being
@@ -599,11 +598,33 @@ aid_isdisk:
 
         ; pull the 256-word block into the scratch buffer
         push    edx
-        add     dx,ATA_DATA
+        add     edx,ATA_DATA
         mov     edi,OFFSET ata_idbuf
         mov     ecx,256
         rep     insw
         pop     edx
+
+;--- a sector that is not 512 bytes is not one this driver can move ---
+; AHCI.INC's sa_ident has always refused such a disk; this path did not
+; look, and a 4K-native SATA disk on a controller left in IDE mode was
+; taken and read 256 words to the sector: the remainder of each sector
+; stayed in the drive and came out as the start of the next.  Word 106
+; says so (bits 15-14 = 01: the word is used; bit 12: the logical
+; sector is longer than 256 words) - on a drive of ATA-7 or later.
+; Before that the word was reserved and an old drive may hold anything
+; there, so a drive that does not claim ATA-7 is not asked.
+        mov     ax,word ptr [ata_idbuf+ATA_ID_MAJOR]
+        cmp     ax,0FFFFh                       ; no version reported
+        je      aid_512
+        test    ax,0FF80h                       ; ATA-7 or later?
+        jz      aid_512
+        mov     ax,word ptr [ata_idbuf+ATA_ID_SECSIZE]
+        and     ax,0D000h
+        cmp     ax,05000h
+        jne     aid_512
+        mov     byte ptr [ata_stage],'N'        ; AHCI.INC's stage 'z'
+        jmp     aid_none
+aid_512:
 
 ;--- LBA if the drive offers it, otherwise plain CHS ------------------
         mov     byte ptr [ata_stage],'L'
@@ -705,16 +726,16 @@ ata_plogb:
 ata_sig:
         push    edx
         push    edi
-        add     dx,ATA_LBA1
+        add     edx,ATA_LBA1
         in      al,dx
         mov     ah,al                   ; AH = LBA1
-        inc     dx
+        inc     edx
         in      al,dx                   ; AL = LBA2
         mov     word ptr [ata_pktsig],ax
         mov     edi,dword ptr [ata_plog]
         mov     word ptr [edi+PLI_SIG],ax
         push    eax
-        sub     dx,ATA_LBA2 - ATA_ERROR
+        sub     edx,ATA_LBA2 - ATA_ERROR
         in      al,dx
         mov     byte ptr [edi+PLI_ERR],al
         pop     eax
@@ -739,19 +760,19 @@ ata_devchk:
         push    ecx
         push    edx
         push    edi
-        add     dx,ATA_SECCNT
+        add     edx,ATA_SECCNT
         mov     ax,0AA55h
         mov     ecx,3
 adc_lp:
         out     dx,al                   ; 55h, AAh, 55h
-        inc     dx
+        inc     edx
         xchg    al,ah
         out     dx,al                   ; AAh, 55h, AAh
-        dec     dx
+        dec     edx
         loop    adc_lp
         in      al,dx
         mov     ah,al
-        inc     dx
+        inc     edx
         in      al,dx                   ; AH = sector count, AL = LBA 7:0
         cmp     ax,55AAh
         je      adc_out                 ; equal: CF clear
@@ -785,7 +806,7 @@ ata_wake:
         push    ebx
         push    ecx
         push    edx
-        add     dx,ATA_STATUS
+        add     edx,ATA_STATUS
         mov     ecx,ATA_WAKETIME
         mov     ebx,ATA_WAKECAP
         in      al,61h
@@ -824,7 +845,7 @@ ata_probedrq:
         mov     ecx,ATA_PROBESPIN
 apq_lp:
         push    edx
-        add     dx,ATA_STATUS
+        add     edx,ATA_STATUS
         in      al,dx
         pop     edx
         or      al,al
@@ -874,23 +895,19 @@ ata_setgeo:
         or      al,[esi+ATD_SEL]
         or      al,0A0h
         push    edx
-        add     dx,ATA_DEVSEL
+        add     edx,ATA_DEVSEL
         out     dx,al
         pop     edx
         call    ata_delay
 
         push    edx
-        add     dx,ATA_SECCNT
+        add     edx,ATA_SECCNT
         mov     ax,[esi+ATD_SPT]
         out     dx,al
         pop     edx
 
-        push    edx
-        add     dx,ATA_COMMAND
         mov     al,ATA_CMD_SETGEO
-        out     dx,al
-        pop     edx
-        call    ata_delay
+        call    ata_cmdout
         call    ata_waitbsy
 
         pop     edx
@@ -903,40 +920,30 @@ ata_setgeo:
 ;=====================================================================
 ata_select:
         push    eax
-        push    ecx
-        push    edx
-
         mov     al,[esi+ATD_SEL]
         or      al,0A0h
-        add     dx,ATA_DEVSEL
+        add     edx,ATA_DEVSEL
         out     dx,al
-        sub     dx,ATA_DEVSEL
+        sub     edx,ATA_DEVSEL
+        pop     eax
         call    ata_delay               ; the select needs settling time
 
         ; wait for BSY to drop; DRDY may stay low on an empty slot, so
-        ; only BSY is decisive here
-        mov     ecx,ATA_SPIN
-        add     dx,ATA_STATUS
-asel_wait:
-        in      al,dx
-        cmp     al,0FFh
-        je      asel_fail
-        test    al,ATA_ST_BSY
-        jz      asel_ok
-        dec     ecx
-        jnz     asel_wait
-asel_fail:
-        pop     edx
-        pop     ecx
-        pop     eax
-        stc
-        ret
-asel_ok:
-        pop     edx
-        pop     ecx
-        pop     eax
-        clc
-        ret
+        ; only BSY is decisive here - which is ata_waitbsy's wait, count
+        ; and floating-bus test and all.  This had a copy of that loop.
+        jmp     ata_waitbsy
+
+;=====================================================================
+; ata_cmdout - AL = a command: written to the command register, and
+;              then ata_delay's wait, which every command needs.
+;              DX = base port, ESI = device.  Every register kept.
+;              Nine places had the six lines.
+;=====================================================================
+ata_cmdout:
+        push    edx
+        add     edx,ATA_COMMAND
+        out     dx,al
+        pop     edx                     ; and into ata_delay
 
 ;=====================================================================
 ; ata_delay - read the alternate status four times, the classic way to
@@ -963,7 +970,7 @@ ata_waitbsy:
         push    eax
         push    ecx
         push    edx
-        add     dx,ATA_STATUS
+        add     edx,ATA_STATUS
         mov     ecx,ATA_SPIN
 awb_lp:
         in      al,dx
@@ -994,7 +1001,7 @@ ata_waitdrq:
         push    eax
         push    ecx
         push    edx
-        add     dx,ATA_STATUS
+        add     edx,ATA_STATUS
         mov     ecx,ATA_SPIN
 awd_lp:
         in      al,dx
@@ -2492,25 +2499,21 @@ ata_setmode:
         jc      asm_bad
 
         push    edx
-        add     dx,ATA_FEATURES
+        add     edx,ATA_FEATURES
         mov     al,ATA_FEAT_XFER
         out     dx,al
-        inc     dx                      ; the mode goes in the sector count
+        inc     edx                      ; the mode goes in the sector count
         mov     al,bl
         out     dx,al
         pop     edx
 
-        push    edx
-        add     dx,ATA_COMMAND
         mov     al,ATA_CMD_SETFEAT
-        out     dx,al
-        pop     edx
-        call    ata_delay
+        call    ata_cmdout
         call    ata_waitbsy
         jc      asm_bad
 
         push    edx
-        add     dx,ATA_STATUS
+        add     edx,ATA_STATUS
         in      al,dx
         pop     edx
         test    al,ATA_ST_ERR OR ATA_ST_DF
@@ -2599,17 +2602,13 @@ ENDIF
         movzx   edx,word ptr [esi+ATD_BASE]
         call    ata_select
         jc      p3v_no
-        push    edx
-        add     dx,ATA_COMMAND
         mov     al,ATA_CMD_IDENT
-        out     dx,al
-        pop     edx
-        call    ata_delay
+        call    ata_cmdout
         call    ata_waitdrq
         jc      p3v_no
 
         push    edx
-        add     dx,ATA_DATA
+        add     edx,ATA_DATA
         mov     edi,OFFSET ata_id32
         mov     ecx,128
         rep     insd
@@ -2619,7 +2618,7 @@ ENDIF
         mov     ecx,256                 ; no block has more words in it
 p3v_drain:
         push    edx
-        add     dx,ATA_STATUS
+        add     edx,ATA_STATUS
         in      al,dx
         pop     edx
         test    al,ATA_ST_BSY
@@ -2629,7 +2628,7 @@ p3v_drain:
         mov     byte ptr [ata_id32],0FFh        ; it had more to give: that
         mov     byte ptr [ata_id32+1],0FFh      ; is a no whatever arrived,
         push    edx                             ; and word 0 is never FFFFh
-        add     dx,ATA_DATA
+        add     edx,ATA_DATA
         in      ax,dx
         pop     edx
 p3v_next:
@@ -2778,13 +2777,13 @@ ata_dmaprep:
         xor     al,al                   ; stop whatever it thinks it is
         out     dx,al                   ; doing
 
-        add     dx,BM_STATUS
+        add     edx,BM_STATUS
         in      al,dx
         or      al,BM_ST_IRQ OR BM_ST_ERR
         out     dx,al                   ; both are write-one-to-clear
 
         movzx   edx,word ptr [esi+ATD_BM]
-        add     dx,BM_PRDT
+        add     edx,BM_PRDT
         mov     eax,[ata_prdaddr]
         out     dx,eax
 
@@ -2859,7 +2858,7 @@ adr_stop:
                                         ; not evidence against itself, but
                                         ; there is nothing else to blame
         push    edx
-        add     dx,ATA_STATUS
+        add     edx,ATA_STATUS
         in      al,dx
         pop     edx
         test    al,ATA_ST_ERR OR ATA_ST_DF
@@ -3211,21 +3210,21 @@ arw_chs:
         mov     al,[esi+ATD_SEL]
         or      al,0A0h                 ; CHS mode, device select
         or      al,bh                   ; head in the low nibble
-        add     dx,ATA_DEVSEL
+        add     edx,ATA_DEVSEL
         out     dx,al
         pop     edx
 
         push    edx
-        add     dx,ATA_SECCNT
+        add     edx,ATA_SECCNT
         mov     eax,[ata_chunk]
         out     dx,al                   ; 256 is encoded as 0
-        inc     dx
+        inc     edx
         mov     al,bl
         out     dx,al                   ; sector number
-        inc     dx
+        inc     edx
         mov     al,cl
         out     dx,al                   ; cylinder 7:0
-        inc     dx
+        inc     edx
         mov     al,ch
         out     dx,al                   ; cylinder 15:8
         pop     edx
@@ -3241,21 +3240,21 @@ arw_lba28:
         and     al,0Fh
         or      al,[esi+ATD_SEL]
         or      al,0E0h                 ; LBA mode, device select
-        add     dx,ATA_DEVSEL
+        add     edx,ATA_DEVSEL
         out     dx,al
         pop     edx
 
         push    edx
-        add     dx,ATA_SECCNT
+        add     edx,ATA_SECCNT
         mov     eax,[ata_chunk]         ; 256 is encoded as 0
         out     dx,al
-        inc     dx
+        inc     edx
         mov     eax,[ata_lba]
         out     dx,al                   ; LBA 7:0
-        inc     dx
+        inc     edx
         shr     eax,8
         out     dx,al                   ; LBA 15:8
-        inc     dx
+        inc     edx
         shr     eax,8
         out     dx,al                   ; LBA 23:16
         pop     edx
@@ -3268,38 +3267,38 @@ arw_lba48:
         push    edx
         mov     al,[esi+ATD_SEL]
         or      al,40h                  ; LBA mode, device select
-        add     dx,ATA_DEVSEL
+        add     edx,ATA_DEVSEL
         out     dx,al
         pop     edx
 
         ; the high bytes go first, then the low ones land on top of them
         push    edx
-        add     dx,ATA_SECCNT
+        add     edx,ATA_SECCNT
         mov     eax,[ata_chunk]
         shr     eax,8
         out     dx,al                   ; count 15:8
-        inc     dx
+        inc     edx
         mov     eax,[ata_lba]
         shr     eax,24
         out     dx,al                   ; LBA 31:24
-        inc     dx
+        inc     edx
         xor     al,al                   ; LBAs are held in 32 bits here,
         out     dx,al                   ; so 47:32 are always zero
-        inc     dx
+        inc     edx
         out     dx,al
         pop     edx
 
         push    edx
-        add     dx,ATA_SECCNT
+        add     edx,ATA_SECCNT
         mov     eax,[ata_chunk]
         out     dx,al                   ; count 7:0
-        inc     dx
+        inc     edx
         mov     eax,[ata_lba]
         out     dx,al                   ; LBA 7:0
-        inc     dx
+        inc     edx
         shr     eax,8
         out     dx,al                   ; LBA 15:8
-        inc     dx
+        inc     edx
         shr     eax,8
         out     dx,al                   ; LBA 23:16
         pop     edx
@@ -3315,20 +3314,16 @@ arw_issue:
         je      arw_nodmaprep
         call    ata_dmaprep             ; AL is the command byte and this
 arw_nodmaprep:                          ; routine keeps it
-        push    edx
-        add     dx,ATA_COMMAND
-        out     dx,al
-        pop     edx
-        call    ata_delay
+        call    ata_cmdout
 IFDEF ATA_DEBUG
         cmp     byte ptr [ata_dbgon],0
         je      arw_nodbg
         push    eax
         push    edx
-        add     dx,ATA_STATUS           ; what did the drive make of it?
+        add     edx,ATA_STATUS           ; what did the drive make of it?
         in      al,dx
         mov     ah,al
-        sub     dx,ATA_STATUS - ATA_ERROR
+        sub     edx,ATA_STATUS - ATA_ERROR
         in      al,dx
         call    ata_hex16
         pop     edx
@@ -3361,7 +3356,7 @@ arw_dmabad:
         cmp     al,40h
         jne     arw_fail
         push    edx
-        add     dx,ATA_ERROR
+        add     edx,ATA_ERROR
         in      al,dx
         pop     edx
         test    al,ATA_ER_ICRC
@@ -3385,7 +3380,7 @@ arw_sector:
         jc      arw_fail_pop
 
         push    edx
-        add     dx,ATA_DATA
+        add     edx,ATA_DATA
         mov     edi,[ata_buf]
         mov     ecx,256                 ; 512 bytes as words...
         cmp     byte ptr [ata_p32],0
@@ -3433,12 +3428,8 @@ arw_written:
         ; 48-bit feature set, refuses EAh ("Unknown IDE/ATA command EA")
         ; and aborts, so after every write there the flush was simply
         ; not done.  E7h is the one command both ends agree on.
-        push    edx
-        add     dx,ATA_COMMAND
         mov     al,ATA_CMD_FLUSH
-        out     dx,al
-        pop     edx
-        call    ata_delay
+        call    ata_cmdout
         call    ata_waitbsy
         jc      arw_fail
 

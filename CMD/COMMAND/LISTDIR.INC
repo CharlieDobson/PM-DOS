@@ -74,23 +74,6 @@ dir_noenv:
         call    dir_args
         jc      dir_quit
 
-        ; what to list: a directory is everything in it, and a name
-        ; with no extension is NAME.* - "DIR COMMAND" finds COMMAND.COM
-        mov     si,OFFSET dir_spec
-        call    dir_to_spec
-        call    name_part
-        mov     si,di
-dir_dot:
-        lodsb
-        or      al,al
-        jz      dir_nodot
-        cmp     al,'.'
-        jne     dir_dot
-        jmp     short dir_split
-dir_nodot:
-        mov     word ptr [si-1],'*.'
-        mov     byte ptr [si+1],0
-dir_split:
         ; which drive: for the header and the free space
         mov     al,[dir_spec]
         call    upcase
@@ -112,6 +95,28 @@ dir_drvgot:
         call    puts_err
         jmp     dir_quit
 dir_drvok:
+        ; a name that can only be a directory has to be one (dir_mustdir)
+        mov     si,OFFSET dir_spec
+        call    dir_mustdir
+        jc      dir_quit
+
+        ; what to list: a directory is everything in it, and a name
+        ; with no extension is NAME.* - "DIR COMMAND" finds COMMAND.COM
+        mov     si,OFFSET dir_spec
+        call    dir_to_spec
+        call    name_part
+        mov     si,di
+dir_dot:
+        lodsb
+        or      al,al
+        jz      dir_nodot
+        cmp     al,'.'
+        jne     dir_dot
+        jmp     short dir_split
+dir_nodot:
+        mov     word ptr [si-1],'*.'
+        mov     byte ptr [si+1],0
+dir_split:
         ; the pattern is the last part; the directory, fully qualified
         ; where DOS will say what it is, is everything before it
         mov     si,OFFSET dir_spec
@@ -125,7 +130,11 @@ dir_drvok:
         mov     di,OFFSET dir_full
         mov     ah,60h
         int     21h
-        jc      dir_astyped
+        jnc     dir_have60
+        cmp     ax,3                    ; a directory on the way that is not
+        je      dir_nopath              ; there, or ".." above the root
+        jmp     short dir_astyped
+dir_have60:
         mov     si,OFFSET dir_full
         call    name_part               ; DI -> after the last '\'
         mov     byte ptr [di],0
@@ -143,6 +152,14 @@ dir_astyped:
         rep     movsb
         mov     byte ptr [di],0
 dir_ready:
+        call    dir_curok               ; the directory part is one
+        jnc     dir_ready2
+dir_nopath:
+        call    dir_volfirst            ; "Path not found" after the volume's
+        mov     si,OFFSET msg_pathnf    ; two lines and before any "Directory
+        call    puts_err                ; of", as MS-DOS 6.22 says it
+        jmp     dir_quit
+dir_ready2:
         mov     word ptr [dir_lines],0
         mov     byte ptr [dir_col],0
         mov     word ptr [dir_hdrs],0
@@ -185,11 +202,122 @@ dir_free:
         call    dir_freeline
         jmp     short dir_end
 dir_nf:
+        test    word ptr [dir_flags],DRF_B
+        jnz     dir_end                 ; /B says nothing, as MS-DOS's does
         mov     si,OFFSET msg_notfound
         call    puts_err
 dir_end:
         call    work_free
 dir_quit:
+        ret
+
+;---------------------------------------------------------------------
+; dir_mustdir - SI -> the filespec as typed.  When it can only name a
+;               directory - it ends in '\' or '/' after a name, or its
+;               last part is "." or ".." - it has to be one, or this says
+;               "Invalid directory" with CF, before any heading.  MS-DOS
+;               6.22's DIR changes to such a path and refuses one it
+;               cannot change to (measured beside this, 2026-12-01):
+;               "DIR C:\DOS\", ".." in the root, "..\..\" one down.  This
+;               listed the first and said "File not found" to the rest.
+;               SI kept.
+;---------------------------------------------------------------------
+dir_mustdir:
+        push    si
+        call    strlen                  ; CX, SI kept
+        jcxz    dmd_ok                  ; the current directory
+        mov     di,si
+        add     di,cx                   ; DI -> the NUL
+        mov     al,[di-1]
+        cmp     al,'\'
+        je      dmd_sep
+        cmp     al,'/'
+        je      dmd_sep
+        call    name_part               ; DI -> the last part
+        cmp     byte ptr [di],'.'
+        jne     dmd_ok
+        cmp     byte ptr [di+1],0       ; "."
+        je      dmd_ask
+        cmp     word ptr [di+1],'.'     ; "..": a '.' and the NUL
+        je      dmd_ask
+        jmp     short dmd_ok
+dmd_sep:
+        cmp     cx,1                    ; "\" alone is the root
+        je      dmd_ok
+        cmp     byte ptr [di-2],':'     ; and so is "C:\"
+        je      dmd_ok
+dmd_ask:
+        mov     dx,si
+        mov     ax,4300h                ; DOS's answer for what CD would
+        int     21h                     ; take: a directory, or 3
+        jc      dmd_bad
+        test    cl,10h
+        jnz     dmd_ok
+dmd_bad:
+        call    dir_volfirst
+        mov     si,OFFSET msg_baddir
+        call    puts_err
+        pop     si
+        stc
+        ret
+dmd_ok:
+        pop     si
+        clc
+        ret
+
+;--- dir_volfirst - unless /B, a blank line and the volume's two lines
+;--- (vol_header), which MS-DOS 6.22's DIR prints before it says
+;--- "Invalid directory" or "Path not found" (measured, 2026-12-01).
+dir_volfirst:
+        test    word ptr [dir_flags],DRF_B
+        jnz     dvf_out
+        call    crlf
+        mov     dl,[dir_drv]
+        call    vol_header
+dvf_out:
+        ret
+
+;---------------------------------------------------------------------
+; dir_curok - CF if [dir_cur], the directory part DIR is about to list,
+;             is not a directory.  60h says so on the kernel; RMDOS's 60h
+;             only spells a path, so a DOS box's "DIR C:\NODIR\*.*" gets
+;             here and is asked (4300h) - "Path not found", as MS-DOS 6.22
+;             answers it, where this said "File not found" under a
+;             heading.  "", "\", "X:" and "X:\" are not asked.
+;---------------------------------------------------------------------
+dir_curok:
+        mov     si,OFFSET dir_cur
+        call    strlen
+        jcxz    dco_ok
+        mov     di,si
+        add     di,cx                   ; DI -> the NUL
+        cmp     byte ptr [di-1],':'
+        je      dco_ok                  ; "X:"
+        cmp     byte ptr [di-1],'\'
+        jne     dco_ask
+        cmp     cx,1
+        je      dco_ok                  ; "\"
+        cmp     byte ptr [di-2],':'
+        je      dco_ok                  ; "X:\"
+        mov     byte ptr [di-1],0       ; without its '\' for 4300h, and
+        mov     dx,si                   ; back after (MOV keeps the flags)
+        mov     ax,4300h
+        int     21h
+        mov     byte ptr [di-1],'\'
+        jmp     short dco_res
+dco_ask:
+        mov     dx,si
+        mov     ax,4300h
+        int     21h
+dco_res:
+        jc      dco_bad
+        test    cl,10h
+        jnz     dco_ok
+dco_bad:
+        stc
+        ret
+dco_ok:
+        clc
         ret
 
 ;---------------------------------------------------------------------

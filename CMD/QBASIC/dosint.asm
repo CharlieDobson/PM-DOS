@@ -25,6 +25,7 @@
         .model  flat
 
         include pmdos.inc
+        include d32crt.inc
 D32STACK        equ     10000h          ; 64K: the compiler's expressions
                                         ; and statements nest
 
@@ -36,158 +37,33 @@ D32STACK        equ     10000h          ; 64K: the compiler's expressions
 
         D32_HEAD SLOT_IMAGE,<OFFSET start>,0,D32STACK
 
-start:
-        push    ds
-        pop     es
-        cld
-        mov     edi,offset _edata
-        mov     ecx,offset _end
-        sub     ecx,edi
-        xor     eax,eax
-        rep     stosb
-        call    _dos_entry
-        mov     eax,4CFFh               ; not reached: sys_exit() ends us
-        int     21h
+        D32C_START 4CFFh   ; not reached: sys_exit() ends us
 
         public  _int21
-_int21  proc    near
-        push    ebp
-        push    ebx
-        push    esi
-        push    edi
-        mov     eax,[esp+20]            ; REGS *
-        push    eax
-        mov     saved_esp,esp
-        mov     ebx,[eax+4]
-        mov     ecx,[eax+8]
-        mov     edx,[eax+12]
-        mov     esi,[eax+16]
-        mov     edi,[eax+20]
-        bt      dword ptr [eax+24],0    ; CF = requested carry
-        mov     eax,[eax]
-        int     21h
-        mov     esp,saved_esp
-        xchg    eax,[esp]               ; EAX = REGS *, [ESP] = result EAX
-        mov     [eax+4],ebx
-        mov     [eax+8],ecx
-        mov     [eax+12],edx
-        mov     [eax+16],esi
-        mov     [eax+20],edi
-        pushfd
-        pop     ebx
-        mov     [eax+24],ebx
-        pop     ebx
-        mov     [eax],ebx
-        cld
-        pop     edi
-        pop     esi
-        pop     ebx
-        pop     ebp
-        ret
-_int21  endp
+        D32C_INT _int21, 21h
 
 ; The same for INT 33h, the mouse: a native program reaches the driver
 ; with the registers Microsoft's takes, whole, and a pointer in EDX
         public  _int33
-_int33  proc    near
-        push    ebp
-        push    ebx
-        push    esi
-        push    edi
-        mov     eax,[esp+20]            ; REGS *
-        push    eax
-        mov     ebx,[eax+4]
-        mov     ecx,[eax+8]
-        mov     edx,[eax+12]
-        mov     esi,[eax+16]
-        mov     edi,[eax+20]
-        mov     eax,[eax]
-        int     33h
-        xchg    eax,[esp]               ; EAX = REGS *, [ESP] = result EAX
-        mov     [eax+4],ebx
-        mov     [eax+8],ecx
-        mov     [eax+12],edx
-        mov     [eax+16],esi
-        mov     [eax+20],edi
-        pop     ebx
-        mov     [eax],ebx
-        cld
-        pop     edi
-        pop     esi
-        pop     ebx
-        pop     ebp
-        ret
-_int33  endp
+        D32C_INT33
 
 ; INT 23h: nothing to do - ^C and Ctrl+Break are read as keys
         public  _break_handler
-_break_handler proc near
-        iretd
-_break_handler endp
+        D32C_BREAK_NONE
 
 ; void vid_put( unsigned long selector, unsigned long offset,
 ;               const void *src, unsigned long len )
 ; "len" bytes from the program's memory to the frame buffer.
         public  _vid_put
-_vid_put proc   near
-        push    esi
-        push    edi
-        push    es
-        mov     eax,[esp+16]
-        mov     edi,[esp+20]
-        mov     esi,[esp+24]
-        mov     ecx,[esp+28]
-        mov     es,ax
-        cld
-        mov     edx,ecx
-        shr     ecx,2
-        rep     movsd
-        mov     ecx,edx
-        and     ecx,3
-        rep     movsb
-        pop     es
-        pop     edi
-        pop     esi
-        ret
-_vid_put endp
-
-; void vid_fill( unsigned long selector, unsigned long offset,
-;                unsigned long value, unsigned long len )
-; "len" bytes of the frame buffer set to one value.
-        public  _vid_fill
-_vid_fill proc  near
-        push    edi
-        push    es
-        mov     eax,[esp+12]
-        mov     edi,[esp+16]
-        mov     edx,[esp+20]
-        mov     ecx,[esp+24]
-        mov     es,ax
-        mov     al,dl
-        cld
-        rep     stosb
-        pop     es
-        pop     edi
-        ret
-_vid_fill endp
+        D32C_VIDPUT
 
 ; void port_out( unsigned port, unsigned value ) - one byte
         public  _port_out
-_port_out proc  near
-        mov     edx,[esp+4]
-        mov     eax,[esp+8]
-        out     dx,al
-        ret
-_port_out endp
+        D32C_PORTOUT
 
 ; unsigned port_in( unsigned port ) - one byte
         public  _port_in
-_port_in proc   near
-        mov     edx,[esp+4]
-        xor     eax,eax
-        in      al,dx
-        ret
-_port_in endp
+        D32C_PORTIN
 
         .data
 saved_esp       dd      0

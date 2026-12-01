@@ -475,8 +475,7 @@ fn01:
         call    con_outp
 f01_noecho:
         pop     ax
-        mov     byte ptr [bp+F_AX],al
-        jmp     i21_ok
+        jmp     i21_okal
 
 ;=====================================================================
 ; con_write - ES:DI = bytes, ECX = how many, out through HANDLE 1 of
@@ -594,14 +593,12 @@ f06_none:
 ;=====================================================================
 fn07:
         call    con_in
-        mov     byte ptr [bp+F_AX],al
-        jmp     i21_ok
+        jmp     i21_okal
 
 fn08:
         call    con_inck
         call    con_break
-        mov     byte ptr [bp+F_AX],al
-        jmp     i21_ok
+        jmp     i21_okal
 
 ;=====================================================================
 ; 09h - write the $-terminated string at DS:DX
@@ -738,11 +735,9 @@ fn0B:
         call    con_statchk
         call    con_stat
         jz      f0B_none
-        mov     byte ptr [bp+F_AX],0FFh
-        jmp     i21_ok
+        jmp     i21_okff
 f0B_none:
-        mov     byte ptr [bp+F_AX],0
-        jmp     i21_ok
+        jmp     i21_ok0
 
 ;=====================================================================
 ; 0Ch - throw away what is typed ahead, then do the input call in AL.
@@ -780,8 +775,7 @@ f0C_dry:
         je      f0C_go
         cmp     al,0Ah
         je      f0C_go
-        mov     byte ptr [bp+F_AX],0
-        jmp     i21_ok
+        jmp     i21_ok0
 f0C_go:
         movzx   bx,al
         shl     bx,1

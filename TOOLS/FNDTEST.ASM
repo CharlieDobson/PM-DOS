@@ -26,7 +26,8 @@
 ;   1  4Eh on a missing directory is 3
 ;   2  4Eh on nothing matching in a real one is 12h, no more files,
 ;      as MS-DOS says it (2 up to v0.69)
-;   3  4Eh on a drive that is not there is 0Fh
+;   3  4Eh on a drive that is not there is 3, as MS-DOS 6.22 says it
+;      (0Fh up to 2026-12-01)
 ;   4  714Eh on a missing directory is 3
 ;   5  714Eh on nothing matching is 2
 ;   6  714Eh on a missing drive is 0Fh
@@ -39,6 +40,8 @@
 ;=====================================================================
         .386
         INCLUDE PMDOS.INC
+
+        INCLUDE TQPUT.INC
 
 _FT     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_FT, DS:_FT, ES:_FT, SS:_FT
@@ -102,7 +105,7 @@ ft_checks:
         call    try4E
         mov     edx,OFFSET msg_t3
         mov     esi,OFFSET pat_nodrv
-        mov     bx,ERR_BADDRIVE
+        mov     bx,ERR_NOPATH
         call    try4E
 
 ;--- 4 - 6: the long-name find ----------------------------------------
@@ -219,24 +222,7 @@ t10_bad:
         call    bad
 
 ;=====================================================================
-wrapup:
-        mov     edx,OFFSET msg_res
-        call    puts
-        mov     edx,OFFSET results
-        call    puts
-        mov     edx,OFFSET msg_crlf
-        call    puts
-        cmp     byte ptr [fails],0
-        jne     wr_fail
-        mov     edx,OFFSET msg_pass
-        call    puts
-        mov     ax,4C00h
-        int     21h
-wr_fail:
-        mov     edx,OFFSET msg_fail
-        call    puts
-        mov     ax,4C01h
-        int     21h
+        TQ_WRAPUP wrapup, edx
 
 ;---------------------------------------------------------------------
 ; try4E / try714E - EDX = the check's title, ESI = the pattern, BX = the
@@ -310,67 +296,20 @@ oa_out:
         ret
 
 ;=====================================================================
-good:
-        push    edx
-        mov     dl,'.'
-        call    tally
-        mov     edx,OFFSET msg_ok
-        call    puts
-        pop     edx
-        ret
-bad:
-        push    edx
-        mov     dl,'X'
-        call    tally
-        mov     edx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     edx
-        ret
-tally:
-        push    ebx
-        mov     ebx,[resptr]
-        mov     [ebx],dl
-        inc     ebx
-        mov     byte ptr [ebx],'$'
-        mov     [resptr],ebx
-        pop     ebx
-        ret
+        TQ_GOOD_TALLY edx
+        TQ_BAD_TALLY edx
+        TQ_TALLY ebx
 
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 
 ; putdec - EAX in decimal
-putdec:
-        pushad
-        mov     ecx,10
-        xor     ebx,ebx
-pd_div:
-        xor     edx,edx
-        div     ecx
-        push    edx
-        inc     ebx
-        or      eax,eax
-        jnz     pd_div
-pd_out:
-        pop     edx
-        add     dl,'0'
-        mov     ah,02h
-        int     21h
-        dec     ebx
-        jnz     pd_out
-        popad
-        ret
+        TQ_PUTDEC_EAX
 
 ;=====================================================================
 msg_hi      db  'FNDTEST - what the finds say when there is nothing',13,10,13,10,'$'
 msg_t1      db  ' 1 4Eh, no such directory: 3             ','$'
 msg_t2      db  ' 2 4Eh, nothing matches: 12h             ','$'
-msg_t3      db  ' 3 4Eh, no such drive: 0Fh               ','$'
+msg_t3      db  ' 3 4Eh, no such drive: 3                 ','$'
 msg_t4      db  ' 4 714Eh, no such directory: 3           ','$'
 msg_t5      db  ' 5 714Eh, nothing matches: 2             ','$'
 msg_t6      db  ' 6 714Eh, no such drive: 0Fh             ','$'

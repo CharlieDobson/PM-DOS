@@ -28,6 +28,8 @@
         .386
         INCLUDE PMDOS.INC
 
+        INCLUDE TQPUT.INC
+
 _MN     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_MN, DS:_MN, ES:_MN, SS:_MN
         ORG     0
@@ -360,73 +362,14 @@ hd_out:
 ;=====================================================================
 ; helpers - chk keeps the first difference on a line, verdict reports
 ;=====================================================================
-chk:
-        cmp     eax,ebx
-        je      chk_out
-        cmp     byte ptr [miss],0
-        jne     chk_out
-        mov     byte ptr [miss],1
-        mov     [miss_got],eax
-        mov     [miss_want],ebx
-        mov     al,[chkn]
-        mov     [miss_n],al
-chk_out:
-        inc     byte ptr [chkn]
-        ret
+        TQ_CHK_MISS
 
-verdict:
-        pushad
-        cmp     byte ptr [miss],0
-        jne     vd_bad
-        SAY     msg_ok
-        jmp     short vd_reset
-vd_bad:
-        SAY     msg_chk
-        movzx   eax,byte ptr [miss_n]
-        call    puthex
-        SAY     msg_got
-        mov     eax,[miss_got]
-        call    puthex
-        SAY     msg_want
-        mov     eax,[miss_want]
-        call    puthex
-        SAY     msg_bad
-        inc     byte ptr [fails]
-vd_reset:
-        mov     byte ptr [miss],0
-        mov     byte ptr [chkn],0
-        popad
-        ret
+        TQ_VERDICT_MISS
 
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 
 ; EAX in hex, eight digits
-puthex:
-        pushad
-        mov     edi,OFFSET numbuf
-        mov     ecx,8
-ph_one:
-        rol     eax,4
-        mov     bl,al
-        and     bl,0Fh
-        add     bl,'0'
-        cmp     bl,'9'
-        jbe     ph_dig
-        add     bl,7
-ph_dig:
-        mov     [edi],bl
-        inc     edi
-        loop    ph_one
-        mov     byte ptr [edi],'$'
-        mov     edx,OFFSET numbuf
-        call    puts
-        popad
-        ret
+        TQ_PUTHEX_BUF
 
 ;=====================================================================
 msg_hi      db  13,10,'MS32TEST - INT 33h from a native program',13,10,'$'

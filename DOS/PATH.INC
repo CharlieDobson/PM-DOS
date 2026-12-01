@@ -123,20 +123,17 @@ rc_dotdot:
         je      rc_dd_eat
         jmp     short rc_normal
 rc_dd_eat:
-        ; ".." AT THE ROOT IS THE ROOT, not an error.  This used to
-        ; refuse, on the reasoning that there is nothing above the root
-        ; to go to - which is true and is not what DOS does.  "CD .."
-        ; in the root of a real DOS quietly stays there, and "DIR ..\"
-        ; lists the root, and the reason it matters beyond tidiness is
-        ; that a path assembled by a program - a base plus "..\..\x" -
-        ; routinely walks up more levels than it walks down, and every
-        ; one of those failed here.
-        ;
-        ; Found by 21h/60h, which is the first call in PM-DOS whose
-        ; whole job is to canonicalise a path the caller made up.
+        ; ".." ABOVE THE ROOT IS "PATH NOT FOUND", as MS-DOS 6.22 answers
+        ; it in every call that takes a path - 3Bh, 3Dh, 3Ch, 4300h, 4Eh,
+        ; 39h, 3Ah, 4B00h and 60h each said 3 for "..", "C:\..", "..\X"
+        ; and "C:\OCT\..\..\OCT\F.DAT" (OPENCR2, NOTES 2026-12-01), and its
+        ; own COMMAND says "Invalid directory" to "CD .." in the root and
+        ; to "DIR ..\" there.  From v0.60 to 2026-12-01 this took the
+        ; root's parent to be the root, on the belief that a real DOS
+        ; did - so "C:\..\X.DAT" made C:\X.DAT, where MS-DOS refuses.
         add     esi,2
         or      ecx,ecx
-        jz      rc_sep
+        jz      rc_badpath
         dec     ecx
         jmp     short rc_sep
 
@@ -459,37 +456,7 @@ names_go:
         or      ecx,ecx
         jz      cs_term
 cs_comp:
-        push    ecx
-        ; name part
-        xor     ecx,ecx
-cs_n1:
-        cmp     ecx,8
-        jae     cs_ext
-        mov     al,[esi+ecx]
-        cmp     al,' '
-        je      cs_ext
-        mov     [edi],al
-        inc     edi
-        inc     ecx
-        jmp     short cs_n1
-cs_ext:
-        cmp     byte ptr [esi+8],' '
-        je      cs_comp_done
-        mov     byte ptr [edi],'.'
-        inc     edi
-        mov     ecx,8
-cs_e1:
-        cmp     ecx,11
-        jae     cs_comp_done
-        mov     al,[esi+ecx]
-        cmp     al,' '
-        je      cs_comp_done
-        mov     [edi],al
-        inc     edi
-        inc     ecx
-        jmp     short cs_e1
-cs_comp_done:
-        pop     ecx
+        call    name83_put              ; this one as "NAME.EXT" (INT21.INC)
         add     esi,11
         dec     ecx
         jz      cs_term
@@ -563,6 +530,8 @@ nl_done:
         pop     ecx
         pop     ebx
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; Path state
@@ -588,3 +557,5 @@ rp_flong    db  0                       ; ...and its was-lossy flag
 
 ; (cwd_cnt / cwd_clus / cwd_names live inside vol_state in FAT.INC -
 ;  each drive keeps its own current directory across vol_select.)
+_DDATA  ENDS
+_DOS    SEGMENT

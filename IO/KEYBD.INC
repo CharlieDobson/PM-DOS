@@ -1084,6 +1084,9 @@ kt_out:
 kt_busy:
         mov     eax,dword ptr ds:[BDA_TICKS]
         sub     eax,dword ptr [kb_cmdwhen]
+        jae     kt_since
+        add     eax,TICKS_PER_DAY               ; midnight came in between
+kt_since:
         cmp     eax,KB_CMDTICKS
         jb      kt_out
         call    kb_cmdfail                      ; no answer
@@ -1213,6 +1216,9 @@ kq_lp:
         je      kq_out
         mov     eax,dword ptr ds:[BDA_TICKS]
         sub     eax,ebx
+        jae     kq_since
+        add     eax,TICKS_PER_DAY               ; midnight came in between
+kq_since:
         cmp     eax,KB_QUIETTICKS
         jb      kq_lp
 kq_out:

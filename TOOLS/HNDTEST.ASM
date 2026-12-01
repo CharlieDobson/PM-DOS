@@ -23,6 +23,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _HT     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_HT, DS:_HT, ES:_HT, SS:_HT
         ORG     0
@@ -148,46 +150,11 @@ showjft:
         call    crlf
         pop     ax
         ret
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
+        TQ_PUTS ax
 
-crlf:
-        push    ax
-        push    dx
-        mov     dx,OFFSET m_crlf
-        mov     ah,09h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
+        TQ_CRLF_09
 
-put4:
-        push    ax
-        push    cx
-        push    dx
-        mov     cx,4
-p4_loop:
-        rol     ax,4
-        push    ax
-        and     al,0Fh
-        add     al,'0'
-        cmp     al,'9'
-        jbe     p4_dig
-        add     al,7
-p4_dig:
-        mov     dl,al
-        mov     ah,02h
-        int     21h
-        pop     ax
-        loop    p4_loop
-        pop     dx
-        pop     cx
-        pop     ax
-        ret
+        TQ_PUT4_ROL
 
 pspseg      dw  0
 jcount      dw  0

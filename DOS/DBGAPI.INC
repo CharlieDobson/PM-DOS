@@ -68,14 +68,11 @@ fF1_dbg:
         jmp     i21_unsup
 
 fdb_deny:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 fdb_bad:
-        mov     ax,ERR_BADDATA
-        jmp     i21_fail
+        jmp     i21_ebaddata
 fdb_deep:
-        mov     ax,ERR_NOMEM
-        jmp     i21_fail
+        jmp     i21_enomem
 
 ;---------------------------------------------------------------------
 ; DBF_LOAD - 4Bh's own load, from the top, and then held instead of
@@ -95,9 +92,8 @@ fdb_load:
         inc     eax
         cmp     eax,EXEC_MAX
         jae     fdb_deep
-        mov     eax,[ebp+F_ESI]
         mov     ecx,DRX_LEN
-        call    cbuf_ok
+        call    cbuf_si
         jc      fdb_deny
         mov     [dbx_ans],eax
         call    dbx_tickon
@@ -149,9 +145,8 @@ dbx_loaded:
 fdb_go:
         call    dbx_holder
         jc      fdb_deny
-        mov     eax,[ebp+F_ESI]
         mov     ecx,DRX_LEN
-        call    cbuf_ok
+        call    cbuf_si
         jc      fdb_deny
         mov     [dbx_ans],eax
         mov     esi,eax
@@ -235,9 +230,8 @@ dxh_no:
 fdb_read:
         call    dbx_holder
         jc      fdb_deny
-        mov     eax,[ebp+F_EDI]
         mov     ecx,[ebp+F_ECX]
-        call    cbuf_ok
+        call    cbuf_di
         jc      fdb_deny
         call    dbx_range
         jc      fdb_bad
@@ -249,9 +243,8 @@ fdb_read:
 fdb_write:
         call    dbx_holder
         jc      fdb_deny
-        mov     eax,[ebp+F_ESI]
         mov     ecx,[ebp+F_ECX]
-        call    cbuf_ok
+        call    cbuf_si
         jc      fdb_deny
         call    dbx_range
         jc      fdb_bad
@@ -353,33 +346,16 @@ dxp_vec:
         mov     eax,[r3h_hi]
         mov     [dbx_hhi],eax
 
-        ; The parent's back, in 4Ch's order.  EBX = its record.
+        ; The parent's back, in 4Ch's order (xn_restore, INT21.INC).
+        ; EBX = its record, for the frame further down.
         dec     dword ptr [exec_depth]
-        mov     ebx,[exec_depth]
-        imul    ebx,XN_LEN
-        add     ebx,OFFSET exec_stk
+        mov     edi,[exec_depth]
+        imul    edi,XN_LEN
+        add     edi,OFFSET exec_stk
         mov     eax,[exec_depth]
         call    r3_useslot
-        mov     eax,[ebx+XN_HLO]
-        mov     [r3h_lo],eax
-        mov     eax,[ebx+XN_HHI]
-        mov     [r3h_hi],eax
-        mov     eax,[ebx+XN_PSP]
-        mov     [cur_psp],eax
-        mov     eax,[ebx+XN_OWN]
-        mov     [cur_own],eax
-        mov     eax,[ebx+XN_DTA]
-        mov     [dta_ptr],eax
-        mov     eax,[ebx+XN_INDOS]
-        mov     byte ptr ds:[DOS_INDOS],al
-        mov     eax,[ebx+XN_ESP0]
-        mov     [r3_esp0],eax
-        mov     eax,[ebx+XN_LDTR]
-        cmp     dword ptr ds:[dpmi_active],0
-        jne     dxp_ldt
-        xor     eax,eax
-dxp_ldt:
-        lldt    ax
+        call    xn_restore
+        mov     ebx,edi
         mov     eax,[exec_depth]
         add     eax,FPS_NATIVE
         call    fps_back
@@ -410,28 +386,7 @@ dxp_ldt:
 ;=====================================================================
 dbx_resume:
         cli
-        mov     edi,[exec_depth]
-        imul    edi,XN_LEN
-        add     edi,OFFSET exec_stk
-        mov     [edi+XN_EBP],ebp
-        mov     eax,[cur_psp]
-        mov     [edi+XN_PSP],eax
-        mov     eax,[cur_own]
-        mov     [edi+XN_OWN],eax
-        mov     eax,[dta_ptr]
-        mov     [edi+XN_DTA],eax
-        movzx   eax,byte ptr ds:[DOS_INDOS]
-        mov     [edi+XN_INDOS],eax
-        mov     eax,[r3_esp0]                   ; the program's level of the
-        mov     [edi+XN_ESP0],eax               ; ring-0 stack starts below
-        mov     [r3_esp0],ebp                   ; this call's frame, as in 4Bh
-        mov     eax,[r3h_lo]
-        mov     [edi+XN_HLO],eax
-        mov     eax,[r3h_hi]
-        mov     [edi+XN_HHI],eax
-        sldt    ax
-        movzx   eax,ax
-        mov     [edi+XN_LDTR],eax
+        call    xn_save                         ; it waits as in 4Bh (INT21.INC)
         mov     eax,[exec_depth]
         add     eax,FPS_NATIVE
         call    fps_keep
@@ -770,6 +725,8 @@ dbx_tick:
         mov     word ptr ds:[BDA_KBHEAD],ax
 dxk_out:
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; Data
@@ -789,3 +746,5 @@ dbx_ticked      db  0                   ; dbx_tick is on the clock
                 db  0, 0
 dbx_regs        db  DRX_LEN dup(0)      ; the held program's registers
 dbx_new         db  DRX_LEN dup(0)      ; ...and a record being checked
+_DDATA  ENDS
+_DOS    SEGMENT

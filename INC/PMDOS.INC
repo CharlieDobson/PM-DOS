@@ -385,17 +385,27 @@ UMBP_EMPTY      EQU     2               ; nothing decodes it: usable once a
 ; call from a program that really halted by the address the HLT was
 ; executed at.
 ;
+; THE XMS ENTRY STARTS WITH HIMEM'S FIVE BYTES, a short jump over three
+; NOPs, and its HLT is where that jump lands (2026-11-28).  A program
+; that hooks XMS writes a far jump over those five bytes and chains to
+; the jump's target; when it lets go it writes back "EB xx 90 90 90".
+; Windows 3.1's standard-mode swapper, WSWAP.EXE, writes that back even
+; when it never hooked - it saves the address before it looks - so the
+; entry used to come back from a WIN /S as EB 00 90 90 90, every XMS
+; call after it returned AX=0, and the next WIN said "Invalid HIMEM.SYS"
+; until the machine was restarted.  With the five bytes here, what it
+; writes back is what was there.  RMDOS's rx_entry starts the same way.
+;
 ; It lives here rather than in XMS.INC, where it was written, because
 ; three files now read it and one of them - CRITERR.INC - is
 ; assembled first.
 ;---------------------------------------------------------------------
-XMSCB_ENTRY     EQU     0
-VDMCB_IRET      EQU     2               ; and one spare byte of it holds an
-                                        ; IRET, for INT 67h on a machine with
-                                        ; no expanded memory - see vdm_stubs.
-                                        ; The DOS vectors have stubs of their
-                                        ; own now: DVS_, below
-DPMICB_ENTRY    EQU     4               ; DPMI: the real-to-protected switch
+XMSCB_ENTRY     EQU     0               ; EB 03 90 90 90 - what 4310h hands out
+XMSCB_HLT       EQU     5               ; F4 CB - where the short jump lands
+VDMCB_IRET      EQU     7               ; an IRET, for INT 67h on a machine
+                                        ; with no expanded memory - see
+                                        ; vdm_stubs.  The DOS vectors have
+                                        ; stubs of their own now: DVS_, below
 DPMICB_SIM      EQU     8               ; "INT xx", the vector byte patched
                                         ; per call - this is how a simulated
                                         ; real-mode interrupt is DELIVERED,
@@ -409,7 +419,15 @@ DPMICB_SIM      EQU     8               ; "INT xx", the vector byte patched
                                         ; program, trapped or reflected
 DPMICB_RET      EQU     10              ; and a bare HLT, which the handler's
                                         ; IRET lands on.  Never called: the
-                                        ; monitor recognises the address
+                                        ; monitor recognises the address.
+                                        ; It must follow DPMICB_SIM directly
+DPMICB_ENTRY    EQU     11              ; DPMI: the real-to-protected switch
+.ERRE   (XMSCB_ENTRY + 5) LE XMSCB_HLT, <the XMS header runs into its HLT>
+.ERRE   (XMSCB_HLT + 2) LE VDMCB_IRET, <the XMS RETF runs into the IRET>
+.ERRE   (VDMCB_IRET + 1) LE DPMICB_SIM, <the IRET runs into the INT xx>
+.ERRE   (DPMICB_RET EQ DPMICB_SIM + 2), <the INT xx must fall through to its HLT>
+.ERRE   (DPMICB_RET + 1) LE DPMICB_ENTRY, <the HLT runs into the DPMI entry>
+.ERRE   (DPMICB_ENTRY + 2) LE 16, <the callback block outgrew its paragraph>
 
 ;---------------------------------------------------------------------
 ; The DOS vector stubs - where the real-mode IVT points for 20h-2Fh.
@@ -653,6 +671,22 @@ D32H_NRELOC     EQU     28                      ; dd - a driver: entries in it,
                                                 ; that holds an address.  Both
                                                 ; are 0 in a program's header
 D32H_SIZE       EQU     32
+
+;---------------------------------------------------------------------
+; BE32A, BE32B - the four bytes of EAX, or of EBX, turned end for end:
+; a big-endian dword made little-endian, or back.  A 386 has no BSWAP.
+; The carry and overflow flags are not kept.
+;---------------------------------------------------------------------
+BE32A   MACRO
+        xchg    al,ah
+        rol     eax,16
+        xchg    al,ah
+        ENDM
+BE32B   MACRO
+        xchg    bl,bh
+        rol     ebx,16
+        xchg    bl,bh
+        ENDM
 
 ;---------------------------------------------------------------------
 ; D32_HEAD - the header, in one place, so that every D32 image gets
@@ -1707,6 +1741,10 @@ CSI_INFO        EQU     1               ; country, code page, 38h's 34 bytes
 CSI_UCASE       EQU     2               ; 128 bytes: 80h-FFh in upper case
 CSI_COLLATE     EQU     6               ; 256 bytes: a weight a character
 CSI_YESNO       EQU     35              ; the letter for yes, 0, for no, 0
+CSI_UNICODE     EQU     80h             ; 128 words: what 80h-FFh are in
+                                        ; UCS-2.  PM-DOS's own table:
+                                        ; MS-DOS's file has none, and
+                                        ; MS-DOS passes one over
 CSYS_MAXLIST    EQU     512             ; pairs in a file, at most
 CSYS_MAXTAB     EQU     16              ; tables a pair, at most
 
@@ -1777,6 +1815,10 @@ RSP_CRITERR     EQU     12h                     ; dd - saved INT 24h
 RSP_PARENT      EQU     16h                     ; dw - parent PSP segment
 RSP_JFT         EQU     18h                     ; 20 bytes, FFh = closed
 RSP_ENV         EQU     2Ch                     ; dw - environment segment
+RSP_STACK       EQU     2Eh                     ; dd - SS:SP of the last INT 21h:
+                                                ; DOS's stamp, which the kernel
+                                                ; never reads and only the park
+                                                ; writes (park_frames)
 RSP_JFTLEN      EQU     32h                     ; dw - 20
 RSP_JFTPTR      EQU     34h                     ; dd - far pointer to the JFT
 RSP_VERSION     EQU     40h                     ; dw - what 30h tells it (SETVER)
@@ -3181,6 +3223,8 @@ USBK_EHCI       EQU     3       ; found, told to hand its ports down, not driven
 
 USBHF_LEGACY    EQU     01h     ; the BIOS had its legacy emulation on it
 USBHF_OWNED     EQU     02h     ; this kernel is driving it
+USBHF_OUT32     EQU     04h     ; at most 32 packets go out in one transfer
+                                ; (QEMU's OHCI: OHCI.INC, oh_init)
 
 KLS_SET         EQU     0       ; ESI -> a KBL_ record that stays where it is
                                 ;    and has been checked, or 0 for none; DL =
@@ -3865,6 +3909,8 @@ ERR_BADFUNC     EQU     16h                     ; unknown command
 ERR_CURDIR      EQU     10h                     ; the current directory (3Ah)
 ERR_NOTSAME     EQU     11h                     ; not same device (56h)
 ERR_EXISTS      EQU     80                      ; file already exists
+ERR_FAIL24      EQU     83                      ; 59h's code after INT 24h
+                                                ; was answered Fail
 ERR_NOTSUP      EQU     50                      ; request not supported - DOS's
                                                 ; "network request not supported",
                                                 ; and F1h AL=0Fh's answer for a
@@ -4187,6 +4233,12 @@ PT_HID_FAT16B   EQU     16h
 PT_HID_FAT32    EQU     1Bh
 PT_HID_FAT32L   EQU     1Ch
 PT_HID_FAT16L   EQU     1Eh
+
+; FAT32 IS NOT MADE BELOW 512MB.  FDISK, FORMAT and Setup give a smaller
+; partition FAT16, or FAT12 when it is small, whatever its type byte or
+; /FS: asks for.  A FAT32 volume of that size that something else made
+; is read, checked and reformatted in place like any other.
+FAT32_MINSECS   EQU     1048576                 ; sectors: 512MB
 
 ; 07h IS THREE FILESYSTEMS - HPFS, NTFS and exFAT all carry it - so the
 ; byte alone gives no letter: the volume's own first sector has to say
@@ -4674,36 +4726,11 @@ SCF_DEVICE      EQU     1                       ; EDI -> SDV_LEN bytes
 ;                    copied somewhere else (MOVE, XCOPY's half-written
 ;                    file), where keeping a copy only wastes the space
 ;---------------------------------------------------------------------
-UNDEL_PCT       EQU     10
-
 UNDF_ON         EQU     01h                     ; UNDELETE=ON
 
-UDH_MAGIC       EQU     00h                     ; 8 bytes, 'PMUNDEL',1Ah
-UDH_VERSION     EQU     08h                     ; dw - 1
-UDH_RECLEN      EQU     0Ah                     ; dw - UDR_LEN
-UDH_NEXTSEQ     EQU     0Ch                     ; dd - the next UDR_SEQ
-
-UDR_FLAGS       EQU     00h                     ; db - UDRF_*
-UDR_ATTR        EQU     01h                     ; db - the attributes it had
-UDR_SEQ         EQU     04h                     ; dd - smallest = deleted first
-UDR_SIZE        EQU     08h                     ; dd - bytes
-UDR_CLUS        EQU     0Ch                     ; dd - its first cluster
-UDR_DTIME       EQU     10h                     ; dw - when it was deleted,
-UDR_DDATE       EQU     12h                     ; dw   DOS time and date
-UDR_STORED      EQU     14h                     ; 11 bytes: its name in
-                                                ; \RECYCLED, as a directory
-                                                ; entry spells it
-UDR_SHORT       EQU     20h                     ; its 8.3 name, "NAME.EXT",0
-UDR_DIR         EQU     40h                     ; the directory it was in,
-                                                ; "\DIR\SUB",0 - no drive
-                                                ; letter: that is wherever
-                                                ; \RECYCLED is
-UDR_DIRMAX      EQU     260
-UDR_LONG        EQU     UDR_DIR + UDR_DIRMAX    ; its long name, or "" if it
-UDR_LONGMAX     EQU     268                     ; had none
-UDR_LEN         EQU     UDR_LONG + UDR_LONGMAX  ; 592
-
-UDRF_USED       EQU     01h                     ; a kept file, not a free slot
+        INCLUDE UNDELDAT.INC            ; UNDEL_PCT, and UNDELETE.DAT's
+                                        ; layout (UDH_, UDR_), which
+                                        ; UNDELETE.386 reads too
 
 ;---------------------------------------------------------------------
 ; EXTENDED MEMORY FOR A NATIVE PROGRAM - 21h/F1h AL=1Ah, the function
@@ -5312,7 +5339,9 @@ DEV_EMM         EQU     5                       ; EMMXXXX0, and only when there
                                                 ; and reads of one are end of
                                                 ; file, which is exactly how a
                                                 ; memory manager's device
-                                                ; behaves.  See ems_devname
+                                                ; behaves.  See ems_devname.
+                                                ; 4402h function 1 is answered
+                                                ; for WIN.COM: f44_emmrd
 DEV_UNIT        EQU     256                     ; multiply the unit by this
 DEV_KIND        EQU     0FFh                    ; and mask by this to undo it
 

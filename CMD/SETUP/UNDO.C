@@ -34,48 +34,17 @@
  * UNINSTAL.DAT is text: product=, olddos=, dosdir=, one del= line for
  * every file PM-DOS put on the drive, then an rmdir= line for each level
  * of the PM-DOS directory Setup made, the deepest first.
+ *
+ * WINDOWS' SETTINGS, when Setup changes them (WINCFG.C), are copied into
+ * OLD_DOS.n first (undo_keep), and a put= line - "SYSTEM.INI,C:\WINDOWS\
+ * SYSTEM.INI" - tells Uninstall where each copy goes back to.  The files
+ * Setup put in Windows' directory get del= lines like the others.
  */
 #include "setup.h"
 #include "text.h"
 
 static char olddos[PATHLEN];            /* "C:\OLD_DOS.1", as now        */
 static int  had_config, had_autoexec;   /* before PM-DOS came */
-
-static int file_copy( const char *from, const char *to )
-{
-    uint8_t *buf = (uint8_t *)xalloc( COPYBUF );
-    uint16_t in, out, got, done;
-    int rc = 0;
-
-    if ( plat_open( from, 0, &in ) ) {
-        xfree( buf );
-        return 1;
-    }
-    if ( plat_create( to, &out ) ) {
-        plat_close( in );
-        xfree( buf );
-        return 1;
-    }
-    for ( ;; ) {
-        if ( plat_read( in, buf, COPYBUF, &got ) ) {
-            rc = 1;
-            break;
-        }
-        if ( got == 0 ) {
-            break;
-        }
-        if ( plat_write( out, buf, got, &done ) || done != got ) {
-            rc = 1;
-            break;
-        }
-    }
-    plat_close( in );
-    if ( plat_close( out ) ) {
-        rc = 1;
-    }
-    xfree( buf );
-    return rc;
-}
 
 static int write_text( const char *path, const char *text )
 {
@@ -96,7 +65,7 @@ static char *dat_text( void )
 {
     uint16_t size;
     char *dat, line[PATHLEN + 8], dest[PATHLEN];
-    int i, nlines = inf.nfiles + nmade_dirs + 8;
+    int i, nlines = inf.nfiles + nmade_dirs + 8 + 2 * WC_MAX;
 
     for ( i = 0; i < inf.nfiles; i++ ) {
         if ( copy_rootdest( &inf.file[i], dest, sizeof( dest ) ) ) {
@@ -114,7 +83,9 @@ static char *dat_text( void )
     sfmt( line, sizeof( line ), "dosdir=%s\r\n", opt.dosdir );
     str_catn( dat, line, size );
     for ( i = 0; i < inf.nfiles; i++ ) {
-        if ( inf.file[i].where == WH_SETUP ) {
+        /* only what is installed: a file the choices left out may be the
+           old system's own, of the same name */
+        if ( !file_wanted( &inf.file[i] ) ) {
             continue;
         }
         copy_dest( &inf.file[i], dest, sizeof( dest ) );
@@ -129,6 +100,11 @@ static char *dat_text( void )
     }
     sfmt( line, sizeof( line ), "del=%c:\\PMBOOT.SYS\r\n", tgt.final );
     str_catn( dat, line, size );
+    /* what the Windows support puts in Windows' directory and the
+       settings it changes (WINCFG.C) */
+    if ( opt.want_win && opt.win_change ) {
+        win_undo_lines( dat, size );
+    }
     /* the two files Setup wrote where there were none go too */
     if ( !had_config ) {
         sfmt( line, sizeof( line ), "del=%c:\\CONFIG.SYS\r\n", tgt.final );
@@ -261,6 +237,27 @@ int undo_save( const char *dest )
         plat_rename( path, into );
     }
     return 0;
+}
+
+/* A file Setup is about to change in place (Windows' SYSTEM.INI): a copy
+   goes into OLD_DOS.n under its own name, for Uninstall to put back where
+   a "put=" line of UNINSTAL.DAT says (win_undo_lines).  A second run
+   keeps the first copy, which is the file as the old system had it.
+   0 = kept, or no OLD_DOS.n (not an upgrade of another DOS) */
+int undo_keep( const char *path )
+{
+    char name[16], into[PATHLEN];
+    uint16_t attr;
+
+    if ( !olddos[0] || plat_get_attr( path, &attr ) || (attr & FA_DIR) ) {
+        return 0;
+    }
+    path_name( name, path, sizeof( name ) );
+    path_join( into, olddos, name, sizeof( into ) );
+    if ( plat_get_attr( into, &attr ) == 0 ) {
+        return 0;
+    }
+    return file_copy( path, into );
 }
 
 /* ------------------------------------------------------------------ */
@@ -458,6 +455,8 @@ typedef struct {
     int  ndel;
     char *rmdir[MADE_DIRS];             /* deepest first */
     int  nrmdir;
+    char *put[WC_MAX];                  /* "NAME,C:\WINDOWS\NAME": where a */
+    int  nput;                          /* kept file goes back             */
 } UNDAT;
 
 static int read_dat( UNDAT *un, const char *path )
@@ -502,6 +501,8 @@ static int read_dat( UNDAT *un, const char *path )
             un->rmdir[un->nrmdir++] = val;
         } else if ( !str_icmp( line, "del" ) && un->ndel < MAX_FILES + 8 ) {
             un->del[un->ndel++] = val;
+        } else if ( !str_icmp( line, "put" ) && un->nput < WC_MAX && str_chr( val, ',' ) ) {
+            un->put[un->nput++] = val;
         }
     }
     /* Setup writes the old DOS's directory as one on C: */
@@ -509,6 +510,20 @@ static int read_dat( UNDAT *un, const char *path )
     return !(un->olddos[0] == 'C' && path_valid( un->olddos ) &&
              str_len( un->olddos ) <= PATHLEN - 1 - 13 &&
              un->dosdir[0] && path_valid( un->dosdir ));
+}
+
+/* where a file kept in OLD_DOS.n goes back to, when a "put=" line names
+   it (Windows' settings); NULL = the DOS directory, as for a command */
+static const char *put_place( UNDAT *un, const char *name )
+{
+    int i, len = str_len( name );
+
+    for ( i = 0; i < un->nput; i++ ) {
+        if ( !str_nicmp( un->put[i], name, len ) && un->put[i][len] == ',' ) {
+            return un->put[i] + len + 1;
+        }
+    }
+    return NULL;
 }
 
 static int is_ours( const char *name )
@@ -567,6 +582,8 @@ static const char *put_back( UNDAT *un )
                 sfmt( into, sizeof( into ), "%c:\\AUTOEXEC.BAT", un->olddos[0] );
             } else if ( is_ours( fd.name ) ) {
                 continue;
+            } else if ( put_place( un, fd.name ) ) {
+                str_cpyn( into, put_place( un, fd.name ), sizeof( into ) );
             } else {
                 path_join( into, un->dosdir, fd.name, sizeof( into ) );
             }

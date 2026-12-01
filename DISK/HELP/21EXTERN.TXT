@@ -615,7 +615,12 @@ or a network drive first.
 
 {b}Under Windows{p}
 
-Mounted drives are not there while Windows runs.
+Diskette, hard disk and .ISO images can be used while Windows runs,
+in File Manager and in DOS windows.  .ISO images need RMCD.SYS, as
+the CD-ROM drive does (see [[CDROM=]]).  Up to four .ISO images can
+be used at a time.  An image on a network drive needs PMDOS.386 in
+386 enhanced mode, as the network drive does (see [[NET]]).  exFAT
+images cannot be used while Windows runs.
 #examples
 To read a CD-ROM image as drive E:
 
@@ -895,6 +900,69 @@ list's password.
 The list is encrypted and is no use without its password.  While the
 list is open, anyone at the computer can connect drives with the saved
 passwords, so log off before leaving the computer.
+
+{b}Under Windows{p}
+
+Network drives stay connected while Windows runs, and File Manager and
+other Windows programs can use them.  Windows in 386 enhanced mode
+needs PMDOS.386 for this.  Add this line to the [386Enh] section of
+SYSTEM.INI, with the directory PMDOS.386 is in:
+
+    device=C:\DOS\PMDOS.386
+
+Standard mode needs nothing added.
+
+{b}With the Windows for Workgroups network{p}
+
+When the Windows for Workgroups network is installed, PMDOS.386 is its
+network card, and the device= line above is left out.  Windows does not
+start with PMDOS.386 listed twice.  Copy PMDOS.386 to the WINDOWS
+directory and set the card in the [386Enh] section of SYSTEM.INI:
+
+    netcard=PMDOS.386
+
+In PROTOCOL.INI the card is MS$PMDOS.  The netcard=, lana and
+BINDINGS= lines name it, and it has these two sections:
+
+    [MS$PMDOS]
+    DriverName=PMDOS$
+
+    [PMDOS]
+    Adapters=MS$PMDOS
+
+CONFIG.SYS has to keep its DEVICE= line for IFSHLP.SYS, or the Windows
+for Workgroups network does not start.  NetBEUI can share the card
+with PM-DOS.  Microsoft TCP/IP-32 cannot, because PM-DOS's TCP/IP keeps
+the card's TCP/IP traffic.
+
+{b}Share names in File Manager{p}
+
+PMNET.DRV shows network drives in File Manager with the network icon
+and the name of the share.  Copy PMNET.DRV to the WINDOWS directory and
+add it to SYSTEM.INI.  Without the Windows for Workgroups network:
+
+    [boot]
+    network.drv=pmnet.drv
+
+With the Windows for Workgroups network, it is the second network:
+
+    [boot]
+    secondnet.drv=pmnet.drv
+
+    [Network]
+    multinet=pmnet
+
+Network drives are connected and disconnected with NET USE before
+Windows starts.  Windows cannot disconnect them.
+
+{b}Windows programs and TCP/IP{p}
+
+PM-DOS's WINSOCK.DLL gives Windows programs that use Windows Sockets
+TCP/IP through PM-DOS's network.  It goes in the WINDOWS directory.
+Microsoft TCP/IP-32 is not needed and should be removed.
+
+Setup makes the changes in this part for you when it installs the
+Windows support, or later with SETUP /W (see [[SETUP]]).
 #examples
 To connect K: to the FILES share on SERVER:
 
@@ -1539,6 +1607,7 @@ Installs PM-DOS on the hard disk, or makes a startup floppy.
 {b}Syntax{p}
 
     SETUP [/F] [/G]
+    SETUP /W
 
 {b}Switches{p}
 
@@ -1549,6 +1618,11 @@ Installs PM-DOS on the hard disk, or makes a startup floppy.
 
 /G
     Does not make an Uninstall disk when Setup replaces another DOS.
+
+/W
+    Adds the Windows support to PM-DOS after Windows is installed,
+    and offers to change the Windows settings.  Run it at the PM-DOS
+    prompt, from the Setup disk or wherever the Setup files are.
 
 {b}Related Commands{p}
 
@@ -1585,6 +1659,33 @@ the Uninstall disk Setup made and press ENTER.
 PMIO.SYS, PMDOS.SYS and RMDOS.SYS go in the root of drive C:,
 everything else in C:\DOS or the directory you choose.  CONFIG.SYS
 gets a SHELL= line that names that directory.
+
+{b}Optional parts{p}
+
+Networking and the Windows support can be left out on Setup's list
+of optional parts.  Networking adds lines to CONFIG.SYS for the
+NE2000 card driver, [[TCPIP.SYS]] and [[SMBFS.SYS]]; for another card,
+change the NE2000.SYS line.  The Windows support is listed only when
+Windows is on drive C:.
+
+{b}Windows settings{p}
+
+With the Windows support, Setup offers to change the Windows
+settings.  SYSTEM.INI loads PMDOS.386 and UNDELETE.386.  With
+Networking, the Windows for Workgroups network uses PMDOS.386 as its
+network card, Microsoft TCP/IP-32 is removed, and PMNET.DRV shows
+network drives in File Manager.  Windows programs get TCP/IP from
+PM-DOS's WINSOCK.DLL.  Every file Setup changes is kept first with
+the extension .PMD, such as SYSTEM.PMD.
+
+{b}Compressed drives{p}
+
+Setup does not replace the DOS on a drive that DoubleSpace,
+DriveSpace, Stacker, SuperStor or another compression program uses,
+because PM-DOS cannot read compressed drives.  Started from the
+Setup disk or CD, Setup offers to format drive C: and install
+PM-DOS on the empty drive.  Copy the files you want to keep to
+another disk first.
 #examples
 To install PM-DOS from the diskette in drive A:
 
@@ -1593,6 +1694,10 @@ To install PM-DOS from the diskette in drive A:
 To make a startup floppy:
 
     setup /f
+
+To add the Windows support after installing Windows:
+
+    a:setup /w
 
 #topic SETVER|Setver
 Sets the DOS version number reported to a program.

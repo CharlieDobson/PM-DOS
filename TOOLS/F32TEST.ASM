@@ -47,6 +47,8 @@
         .386
         INCLUDE PMDOS.INC
 
+        INCLUDE TQPUT.INC
+
 _F3     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_F3, DS:_F3, ES:_F3, SS:_F3
         ORG     0
@@ -375,24 +377,7 @@ t13_bad:
         call    bad
 
 ;=====================================================================
-wrapup:
-        mov     edx,OFFSET msg_res
-        call    puts
-        mov     edx,OFFSET results
-        call    puts
-        mov     edx,OFFSET msg_crlf
-        call    puts
-        cmp     byte ptr [fails],0
-        jne     wr_fail
-        mov     edx,OFFSET msg_pass
-        call    puts
-        mov     ax,4C00h
-        int     21h
-wr_fail:
-        mov     edx,OFFSET msg_fail
-        call    puts
-        mov     ax,4C01h
-        int     21h
+        TQ_WRAPUP wrapup, edx
 
 ;---------------------------------------------------------------------
 ; getdpb - DL = the drive (0 = default) -> the whole block in dpbbuf.
@@ -443,39 +428,11 @@ setdpb:
         ret
 
 ;=====================================================================
-good:
-        push    edx
-        mov     dl,'.'
-        call    tally
-        mov     edx,OFFSET msg_ok
-        call    puts
-        pop     edx
-        ret
-bad:
-        push    edx
-        mov     dl,'X'
-        call    tally
-        mov     edx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     edx
-        ret
-tally:
-        push    ebx
-        mov     ebx,[resptr]
-        mov     [ebx],dl
-        inc     ebx
-        mov     byte ptr [ebx],'$'
-        mov     [resptr],ebx
-        pop     ebx
-        ret
+        TQ_GOOD_TALLY edx
+        TQ_BAD_TALLY edx
+        TQ_TALLY ebx
 
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 
 ;=====================================================================
 

@@ -34,6 +34,8 @@
         .387
         INCLUDE PMDOS.INC
 
+        INCLUDE TQPUT.INC
+
 _F3     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_F3, DS:_F3, ES:_F3, SS:_F3
         ORG     0
@@ -466,26 +468,10 @@ jm_bad:
 ;=====================================================================
 ; helpers
 ;=====================================================================
-ok:
-        push    edx
-        mov     edx,OFFSET msg_ok
-        call    puts
-        pop     edx
-        ret
-bad:
-        push    edx
-        mov     edx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     edx
-        ret
+        TQ_SAYMSG ok, edx, msg_ok, puts
+        TQ_BAD_32
 
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 putc:
         push    eax
         push    edx
@@ -494,11 +480,7 @@ putc:
         pop     edx
         pop     eax
         ret
-put8:                                   ; EAX in hex
-        push    eax
-        shr     eax,16
-        call    put4
-        pop     eax
+        TQ_PUT8
 put4:
         push    eax
         shr     eax,8
@@ -514,16 +496,7 @@ put2:
         call    put1
         pop     eax
         ret
-put1:
-        and     al,0Fh
-        add     al,'0'
-        cmp     al,'9'
-        jbe     put1a
-        add     al,7
-put1a:
-        mov     dl,al
-        call    putc
-        ret
+        TQ_PUT1
 
 ;=====================================================================
 ; data

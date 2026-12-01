@@ -1774,6 +1774,8 @@ cdd_xferptr:
         add     eax,edx
         pop     edx
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; State
@@ -1798,3 +1800,5 @@ cdd_pen     dd CDD_MAXUNIT dup (0)       ; ...and where it was to end
 cdd_dcb     db 12 dup (0)                ; the command block
 cdd_sbuf    db 24 dup (0)                ; a sub-channel reply
 cdd_mbuf    db 32 dup (0)                ; a mode page, in and out
+_DDATA  ENDS
+_DOS    SEGMENT

@@ -222,98 +222,12 @@
         .386p
         .model  flat
 
-_LTEXT  SEGMENT DWORD USE32 PUBLIC 'CODE'
-_LTEXT  ENDS
-_LDATA  SEGMENT DWORD USE32 PUBLIC 'CODE'
-_LDATA  ENDS
-_ITEXT  SEGMENT DWORD USE32 PUBLIC 'ICODE'
-_ITEXT  ENDS
-_IDATA  SEGMENT DWORD USE32 PUBLIC 'ICODE'
-_IDATA  ENDS
+        INCLUDE VXD.INC                 ; the four segments, VXDCALL, the
+                                        ; DDK's service numbers (VMM.INC,
+                                        ; BLOCKDEV.INC, VPICD.INC,
+                                        ; SHELL.INC), Client_Reg_Struc
 _RCODE  SEGMENT WORD USE16 PUBLIC 'RCODE'
 _RCODE  ENDS
-
-_LGROUP GROUP   _LTEXT, _LDATA
-_IGROUP GROUP   _ITEXT, _IDATA
-
-;---------------------------------------------------------------------
-; Services, as INT 20h and the device and service numbers after it.
-; The numbers are the Windows 3.1 DDK's (VMM.INC, BLOCKDEV.INC,
-; VPICD.INC, SHELL.INC); 3.11 only adds to the ends of the tables.
-;---------------------------------------------------------------------
-VXDCALL MACRO   svc
-        int     20h
-        dd      svc
-        ENDM
-
-S_ENABLE_VM_INTS        EQU     0001001Ah
-S_MAP_FLAT              EQU     0001001Ch
-S_CREATE_SEM            EQU     00010025h
-S_DESTROY_SEM           EQU     00010026h
-S_WAIT_SEM              EQU     00010027h
-S_SIGNAL_SEM            EQU     00010028h
-S_SET_GLOBAL_TIME_OUT   EQU     0001003Ch
-S_SIMULATE_IRET         EQU     00010047h
-S_BUILD_INT_STACK_FRAME EQU     0001004Ch
-S_PAGEALLOCATE          EQU     00010053h       ; C convention
-S_COPYPAGETABLE         EQU     00010061h       ; C convention
-S_LINPAGELOCK           EQU     00010063h       ; C convention
-S_LINPAGEUNLOCK         EQU     00010064h       ; C convention
-S_BEGIN_NEST_V86_EXEC   EQU     00010082h
-S_EXEC_INT              EQU     00010084h
-S_RESUME_EXEC           EQU     00010085h
-S_END_NEST_EXEC         EQU     00010086h
-S_HOOK_DEVICE_SERVICE   EQU     00010090h
-S_SIMULATE_IO           EQU     00010094h
-S_INSTALL_IO_HANDLER    EQU     00010096h
-S_ALLOC_GLOBAL_V86      EQU     000100A8h       ; C convention, start-up only
-S_GET_PROFILE_BOOLEAN   EQU     000100B1h       ; start-up only
-S_FATAL_ERROR_HANDLER   EQU     000100BEh
-S_GET_TIME              EQU     000100CFh       ; Get_Last_Updated_System_Time
-S_VPICD_VIRTUALIZE_IRQ  EQU     00030001h
-S_VPICD_SET_INT_REQ     EQU     00030002h
-S_VPICD_CLEAR_INT_REQ   EQU     00030003h
-S_VPICD_PHYS_EOI        EQU     00030004h
-S_VPICD_PHYS_UNMASK     EQU     00030009h
-S_BD_REGISTER_DEVICE    EQU     00100001h
-S_BD_SEND_COMMAND       EQU     00100004h
-S_BD_COMMAND_COMPLETE   EQU     00100005h
-S_SHELL_SYSMODAL_MSG    EQU     00170003h
-S_INT13_TRANSLATE       EQU     00200002h       ; Int13_Translate_VM_Int
-
-BLOCK_SVC_INTS          EQU     1               ; Wait_Semaphore: other
-BLOCK_ENABLE_INTS       EQU     4               ; interrupts go on
-
-PG_SYS                  EQU     1               ; _PageAllocate: everyone's
-PAGEZEROINIT            EQU     01h
-PAGEFIXED               EQU     08h
-P_PRES                  EQU     01h             ; a page table entry's
-
-; A VM's registers (Client_Reg_Struc) and its control block
-CL_DI           EQU     00h
-CL_ESI          EQU     04h
-CL_SI           EQU     04h
-CL_BX           EQU     10h
-CL_DX           EQU     14h
-CL_DL           EQU     14h
-CL_DH           EQU     15h
-CL_CX           EQU     18h
-CL_CL           EQU     18h
-CL_CH           EQU     19h
-CL_AX           EQU     1Ch
-CL_AL           EQU     1Ch
-CL_AH           EQU     1Dh
-CL_EFLAGS       EQU     2Ch
-CL_ES           EQU     38h
-CL_DS           EQU     3Ch
-CB_VMSTATUS     EQU     00h             ; CB_VM_Status
-CB_HIGHLIN      EQU     04h             ; CB_High_Linear
-CB_CLIENTPTR    EQU     08h             ; CB_Client_Pointer
-VMSTAT_PM       EQU     20h             ; VMStat_PM_Exec
-VMSTAT_USE32    EQU     80h             ; VMStat_PM_Use32
-
-SYS_CRITICAL_INIT       EQU     0               ; the control calls we answer
-DEVICE_INIT             EQU     1
 
 BYTE_OUTPUT             EQU     4               ; I/O trap types: 0, 4 bytes,
 WORD_INPUT              EQU     8               ; 8, 0Ch words, 10h, 14h dwords;
@@ -6027,8 +5941,16 @@ rm_same:                                ; rv_buf1 against rv_buf2: ZF
 ; A BIOS that cannot read that far - or reads somewhere else, a 28-bit
 ; command with the top bits lost - has the last sector 28 bits reach
 ; checked instead: LRGDISK goes on past where the BIOS stops, as it
-; goes past the BIOS's last cylinder.  rc_endmsg says what was checked.
-; CF if it failed.
+; goes past the BIOS's last cylinder.
+;
+; When the BIOS's CHS reaches the drive's last sector, 8-13 have read
+; that sector through it and compared it already (rc_list's last), and
+; extensions that fail there, or read some other sector, count as none:
+; p3bf's Award BIOS, for a drive it addresses by CHS ("Normal"), puts
+; the LBA in the CHS registers with the LBA bit clear, so its AH=42h
+; reads the wrong sector, or fails past cylinder 1023.  LRGDISK answers
+; AH=42h itself for its drives and never uses the BIOS's.  rc_endmsg
+; says what was checked.  CF if it failed.
 ;---------------------------------------------------------------------
 rm_endcheck:
         mov     word ptr ds:[rc_endmsg-rbase],m_end_noext-rbase
@@ -6053,7 +5975,7 @@ rm_endcheck:
         call    rm_bios42
         jnc     rec_own
         cmp     dword ptr ds:[rc_t-rbase],LBA28_END
-        jb      rec_fail
+        jb      rec_bychs
         mov     eax,LBA28_END-1
         mov     dword ptr ds:[rc_t-rbase],eax
         mov     dword ptr ds:[rc_val-rbase],eax
@@ -6067,8 +5989,15 @@ rec_own:
         jc      rec_fail
         mov     byte ptr ds:[rc_step-rbase],13
         call    rm_same
-        jne     rec_fail
+        jne     rec_bychs
 rec_skip:
+        clc
+        ret
+rec_bychs:                              ; the BIOS's extended read was
+        mov     eax,dword ptr ds:[rc_cap-rbase] ; wrong: enough if its CHS
+        cmp     eax,dword ptr ds:[rc_total-rbase] ; reached the sector
+        ja      rec_fail
+        mov     word ptr ds:[rc_endmsg-rbase],m_end_chs-rbase
         clc
         ret
 rec_fail:
@@ -6160,12 +6089,7 @@ rm_hob:
 rm_poison:
         mov     al,byte ptr ds:[rc_unit-rbase]
 rm_poisonu:                             ; AL = the unit
-        shl     al,4
-        or      al,0A0h
-        mov     dx,word ptr ds:[rc_base-rbase]
-        add     dx,R_DRVHD
-        out     dx,al
-        call    rm_delay
+        call    rm_select
         mov     dx,word ptr ds:[rc_base-rbase]
         add     dx,R_SECTOR
         mov     al,0FFh
@@ -6346,26 +6270,8 @@ ro_fail:
 ; the status.
 ;---------------------------------------------------------------------
 rm_identify:
-        call    rm_quiet
-        shl     al,4
-        or      al,0A0h
-        mov     dx,word ptr ds:[rc_base-rbase]
-        add     dx,R_DRVHD
-        out     dx,al
-        call    rm_delay
-        call    rm_bsy
+        call    rm_idcmd
         jc      ri_fail
-        mov     dx,word ptr ds:[rc_base-rbase]
-        add     dx,R_CMD
-        mov     al,ATA_IDENTIFY
-        out     dx,al
-        call    rm_delay
-        call    rm_bsy
-        jc      ri_fail
-        test    al,ST_ERR
-        jnz     ri_fail
-        test    al,ST_DRQ
-        jz      ri_fail
         mov     di,rv_buf2-rbase
         mov     cx,256
         mov     dx,word ptr ds:[rc_base-rbase]
@@ -6437,12 +6343,7 @@ rm_setmult:
         push    ax
         call    rm_quiet
         mov     al,byte ptr ds:[rc_unit-rbase]
-        shl     al,4
-        or      al,0A0h
-        mov     dx,word ptr ds:[rc_base-rbase]
-        add     dx,R_DRVHD
-        out     dx,al
-        call    rm_delay
+        call    rm_select
         call    rm_bsy
         pop     ax
         jc      rsm_fail
@@ -6506,27 +6407,9 @@ r32_out:
 ; words took half - which is read and dropped.
 ;---------------------------------------------------------------------
 rm_ident32:
-        call    rm_quiet
         mov     al,byte ptr ds:[rc_unit-rbase]
-        shl     al,4
-        or      al,0A0h
-        mov     dx,word ptr ds:[rc_base-rbase]
-        add     dx,R_DRVHD
-        out     dx,al
-        call    rm_delay
-        call    rm_bsy
+        call    rm_idcmd
         jc      r3i_fail
-        mov     dx,word ptr ds:[rc_base-rbase]
-        add     dx,R_CMD
-        mov     al,ATA_IDENTIFY
-        out     dx,al
-        call    rm_delay
-        call    rm_bsy
-        jc      r3i_fail
-        test    al,ST_ERR
-        jnz     r3i_fail
-        test    al,ST_DRQ
-        jz      r3i_fail
         mov     di,rv_buf1-rbase
         mov     cx,128
         mov     dx,word ptr ds:[rc_base-rbase]
@@ -6571,12 +6454,7 @@ rm_present:
         push    ax
         call    rm_quiet
         pop     ax
-        shl     al,4
-        or      al,0A0h
-        mov     dx,word ptr ds:[rc_base-rbase]
-        add     dx,R_DRVHD
-        out     dx,al
-        call    rm_delay
+        call    rm_select
         xor     al,al
         mov     dx,word ptr ds:[rc_base-rbase]
         add     dx,R_CYLLO
@@ -6667,6 +6545,49 @@ rm_loud:
         pop     dx
         pop     ax
         ret
+
+;---------------------------------------------------------------------
+; rm_idcmd - IDENTIFY DEVICE to unit AL of the cable, up to the data:
+; the cable quieted (rm_quiet - the caller's rm_loud ends it), the unit
+; selected, BSY waited out, the command given and BSY waited out again.
+; CF clear when the drive has the block ready (DRQ, no ERR); else CF.
+; AL = the status either way.  rm_identify and rm_ident32 take the
+; block from here, each its own way.
+;---------------------------------------------------------------------
+rm_idcmd:
+        call    rm_quiet
+        call    rm_select
+        call    rm_bsy
+        jc      ric_out
+        mov     dx,word ptr ds:[rc_base-rbase]
+        add     dx,R_CMD
+        mov     al,ATA_IDENTIFY
+        out     dx,al
+        call    rm_delay
+        call    rm_bsy
+        jc      ric_out
+        test    al,ST_ERR
+        jnz     ric_no
+        test    al,ST_DRQ               ; (TEST leaves CF clear)
+        jnz     ric_out
+ric_no:
+        stc
+ric_out:
+        ret
+
+;---------------------------------------------------------------------
+; rm_select - unit AL of the cable selected: the drive/head register
+; written with A0h and the unit in bit 4, then the 400ns a drive is
+; given to answer.  AL = what was written, DX = the register's port;
+; no wait for BSY, which rm_present and rm_poisonu do not want.
+;---------------------------------------------------------------------
+rm_select:
+        shl     al,4
+        or      al,0A0h
+        mov     dx,word ptr ds:[rc_base-rbase]
+        add     dx,R_DRVHD
+        out     dx,al
+        jmp     rm_delay
 
 ;---------------------------------------------------------------------
 ; rm_delay - 400ns and more: four reads of the alternate status
@@ -6770,12 +6691,7 @@ rm_irqtest:
         mov     al,08h
         out     dx,al
         mov     al,byte ptr ds:[rc_unit-rbase]
-        shl     al,4
-        or      al,0A0h
-        mov     dx,word ptr ds:[rc_base-rbase]
-        add     dx,R_DRVHD
-        out     dx,al
-        call    rm_delay
+        call    rm_select
         call    rm_bsy
         jc      rit_fail
         mov     dx,word ptr ds:[rc_base-rbase]
@@ -7148,6 +7064,8 @@ m_end_28        db      '; the BIOS stops at 128GB, its last sector '
                 db      'there checked', 13, 10, 0
 m_end_noext     db      '; the BIOS has no extensions to reach the last '
                 db      'sector with', 13, 10, 0
+m_end_chs       db      '; the last sector too, by CHS (the BIOS', 27h, 's '
+                db      'extended read is wrong)', 13, 10, 0
 m_dma_off       db      '  PIO: LRGDiskDMA=off', 0
 m_dma_none      db      '  PIO: no DMA mode is selected on the drive', 0
 m_dma_noeng     db      '  PIO: no bus-master engine for this cable', 0

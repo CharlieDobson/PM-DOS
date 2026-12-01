@@ -20,6 +20,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _MT     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_MT, DS:_MT, ES:_MT, SS:_MT
         ORG     0
@@ -1102,59 +1104,14 @@ vd_reset:
         mov     byte ptr [chkn],0
         ret
 
-good:
-        push    dx
-        mov     dx,OFFSET msg_ok
-        call    puts
-        pop     dx
-        ret
-bad:
-        push    dx
-        mov     dx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     dx
-        ret
+        TQ_SAYMSG good, dx, msg_ok, puts
+        TQ_BAD
 
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
-putc:
-        push    ax
-        push    dx
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
-put4:                                   ; AX in hex
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-put2:                                   ; AL in hex
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
-        push    ax
-        and     al,0Fh
-        call    put1
-        pop     ax
-        ret
-put1:
-        and     al,0Fh
-        add     al,'0'
-        cmp     al,'9'
-        jbe     put1a
-        add     al,7
-put1a:
-        mov     dl,al
-        call    putc
-        ret
+        TQ_PUTS ax
+        TQ_PUTC
+        TQ_PUT4
+        TQ_PUT2
+        TQ_PUT1
 pdec:                                   ; AL in decimal, two digits at most
         push    ax
         movzx   ax,al

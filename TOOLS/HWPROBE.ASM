@@ -26,6 +26,8 @@
         .386
         INCLUDE PMDOS.INC
 
+        INCLUDE TQPUT.INC
+
 _HP     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_HP, DS:_HP, ES:_HP, SS:_HP
         ORG     0
@@ -598,26 +600,11 @@ fld_none:
 ;=====================================================================
 ; Output helpers
 ;=====================================================================
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 
-putc:
-        push    eax
-        mov     ah,02h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTC_EAX
 
-crlf:
-        push    edx
-        mov     edx,OFFSET msg_crlf
-        call    puts
-        pop     edx
-        ret
+        TQ_SAYMSG crlf, edx, msg_crlf, puts
 
 ; pdec - EAX in decimal, no padding
 pdec:

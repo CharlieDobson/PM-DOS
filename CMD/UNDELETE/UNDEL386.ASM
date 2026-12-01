@@ -60,67 +60,10 @@
         .386p
         .model  flat
 
-_LTEXT  SEGMENT DWORD USE32 PUBLIC 'CODE'
-_LTEXT  ENDS
-_LDATA  SEGMENT DWORD USE32 PUBLIC 'CODE'
-_LDATA  ENDS
-_ITEXT  SEGMENT DWORD USE32 PUBLIC 'ICODE'
-_ITEXT  ENDS
-_IDATA  SEGMENT DWORD USE32 PUBLIC 'ICODE'
-_IDATA  ENDS
+        INCLUDE VXD.INC                 ; the segments, VXDCALL, the VMM's
+                                        ; numbers, Client_Reg_Struc
 
-_LGROUP GROUP   _LTEXT, _LDATA
-_IGROUP GROUP   _ITEXT, _IDATA
-
-VXDCALL MACRO   svc
-        int     20h
-        dd      svc
-        ENDM
-
-;--- the VMM --------------------------------------------------------
-S_ALLOC_PMCB    EQU     0001000Ch       ; Allocate_PM_Call_Back
-S_MAP_FLAT      EQU     0001001Ch
-S_BEGIN_CRIT    EQU     0001001Fh
-S_END_CRIT      EQU     00010020h
-S_HOOK_V86      EQU     00010041h
-S_GET_PMVEC     EQU     00010044h
-S_SET_PMVEC     EQU     00010045h
-S_SIM_IRET      EQU     00010047h
-S_SIM_FARJMP    EQU     00010049h
-S_BEGIN_NEST    EQU     00010082h       ; Begin_Nest_V86_Exec
-S_EXEC_INT      EQU     00010084h
-S_END_NEST      EQU     00010086h
-S_SAVE_CLIENT   EQU     0001008Dh
-S_REST_CLIENT   EQU     0001008Eh
-S_ALLOC_GV86    EQU     000100A8h       ; C-callable: nBytes, flags
-GVDA_PARAALIGN  EQU     00000004h
-GVDA_ZEROINIT   EQU     00000200h
-BLOCK_SVC_INTS  EQU     1
-BLOCK_ENA_INTS  EQU     4
-
-DEVICE_INIT     EQU     1
-INIT_COMPLETE   EQU     2
-SYS_VM_TERM     EQU     4
-VM_NOT_EXEC     EQU     0Bh
-UNDEF_ORDER     EQU     80000000h
-
-; Client_Reg_Struc
-C_EDI           EQU     00h
-C_ESI           EQU     04h
-C_EBX           EQU     10h
-C_EDX           EQU     14h
-C_ECX           EQU     18h
-C_EAX           EQU     1Ch
-C_EFLAGS        EQU     2Ch
-C_ES            EQU     38h
-C_DS            EQU     3Ch
-CLIENT_SIZE     EQU     6Ch
-V86_MASK        EQU     00020000h       ; Client_EFlags: in V86 mode
 V86_TOP         EQU     110000h         ; the end of a VM's 1MB and HMA
-
-; the VM's control block
-CB_VMSTATUS     EQU     00h             ; CB_VM_Status
-VMSTAT_USE32    EQU     80h             ; VMStat_PM_Use32
 
 ;--- what the kernel leaves in low memory (INC\PMDOS.INC) ------------
 GV_BASE         EQU     1F00h
@@ -129,24 +72,7 @@ KL_UNDEL        EQU     GV_BASE + 0E9h
 BRG_SIGVAL      EQU     42475250h
 
 ;--- UNDELETE.DAT (INC\PMDOS.INC, DELETE PROTECTION) -----------------
-UNDEL_PCT       EQU     10
-UDH_VERSION     EQU     08h
-UDH_RECLEN      EQU     0Ah
-UDH_NEXTSEQ     EQU     0Ch
-UDR_FLAGS       EQU     00h
-UDR_ATTR        EQU     01h
-UDR_SEQ         EQU     04h
-UDR_SIZE        EQU     08h
-UDR_DTIME       EQU     10h
-UDR_DDATE       EQU     12h
-UDR_STORED      EQU     14h
-UDR_SHORT       EQU     20h
-UDR_DIR         EQU     40h
-UDR_DIRMAX      EQU     260
-UDR_LONG        EQU     UDR_DIR + UDR_DIRMAX
-UDR_LONGMAX     EQU     268
-UDR_LEN         EQU     UDR_LONG + UDR_LONGMAX
-UDRF_USED       EQU     01h
+        INCLUDE UNDELDAT.INC            ; the kernel's own definitions
 
 ATTR_RDONLY     EQU     01h
 ATTR_HIDDEN     EQU     02h
@@ -154,7 +80,8 @@ ATTR_SYSTEM     EQU     04h
 ATTR_VOLUME     EQU     08h
 ATTR_DIR        EQU     10h
 ATTR_FIND       EQU     27h             ; files of every kind
-ATTR_KEEPDIR    EQU     16h             ; \RECYCLED: hidden, system
+ATTR_KEEPDIR    EQU     06h             ; \RECYCLED: hidden, system (not
+                                        ; the directory bit: 4301h says 5)
 ATTR_INDEX      EQU     26h             ; UNDELETE.DAT: and archive
 
 ERR_NOFILE      EQU     2
@@ -1057,9 +984,12 @@ ufc_end:
         ; "access denied" if a read-only file matched, "file not found"
         ; if nothing did.  One more call that fails for that reason and
         ; changes nothing leaves DOS's own error behind: 41h on the
-        ; read-only file, which DOS refuses, or 4300h on "D:?", which
-        ; names no file.  (Not on the pattern: "HID.F4" from a plain FCB
-        ; matches nothing, and is still a hidden file 4300h would find.)
+        ; read-only file, which DOS refuses, or an open of "D:?", which
+        ; names no file - 2, from MS-DOS 6.22 and both of PM-DOS's DOSes.
+        ; (Not 4300h, as this was until 2026-12-01: MS-DOS answers a
+        ; wildcard there with 3, and so does PM-DOS now.  Not on the
+        ; pattern either: "HID.F4" from a plain FCB matches nothing, and
+        ; is still a hidden file an open would find.)
         cmp     byte ptr [ud_fhit],0
         jne     ufc_answered
         mov     edx,UB_PAT
@@ -1068,7 +998,7 @@ ufc_end:
         jne     ufc_why
         mov     esi,[ud_pg]
         mov     word ptr [esi+UB_PAT+2],003Fh   ; "?" and the NUL
-        mov     eax,4300h
+        mov     eax,3D00h
 ufc_why:
         call    ud_path
 ufc_answered:

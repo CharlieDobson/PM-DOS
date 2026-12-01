@@ -20,6 +20,8 @@
         .386
         INCLUDE PMDOS.INC
 
+        INCLUDE TQPUT.INC
+
 _PT     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_PT, DS:_PT, ES:_PT, SS:_PT
         ORG     0
@@ -148,12 +150,7 @@ pz_done:
         ret
 
 ;=====================================================================
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 
 put8:
         push    eax

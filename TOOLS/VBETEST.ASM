@@ -95,6 +95,8 @@ BS_LINE         EQU     BS_PAL2 + 1024  ; one scan line of the picture
 BS_LINELEN      EQU     8192
 BS_LEN          EQU     BS_LINE + BS_LINELEN
 
+        INCLUDE TQPUT.INC
+
 _VT     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_VT, DS:_VT, ES:_VT, SS:_VT
         ORG     0
@@ -1416,12 +1418,7 @@ pz_out:
         popad
         ret
 
-crlf:
-        push    edx
-        mov     edx,OFFSET msg_crlf
-        call    puts
-        pop     edx
-        ret
+        TQ_SAYMSG crlf, edx, msg_crlf, puts
 
 ;--- putc - DL into the buffer, which is written out when it fills ----
 putc:

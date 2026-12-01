@@ -48,6 +48,10 @@
                                   8.3; 7160h CL=2 spare 1, long) */
 #define REDIR_PWL        19    /* the password list: bufptr -> a pwl_req of
                                   count bytes (below), status in the pwl_req */
+#define REDIR_SETATTR    20    /* path's read-only, hidden, system and archive
+                                  bits from attr, for 4301h */
+#define REDIR_UNC        21    /* the drive's "\\server\share" -> path: what
+                                  PMNET.DRV shows Windows for the letter */
 
 /* THE DRIVER KEEPS EACH DRIVE'S CURRENT DIRECTORY, and a path that does
    not start with a backslash is taken from it.  Every path handed over is
@@ -55,6 +59,13 @@
    no leading backslash.  A FINDFIRST with spare 1 is 714Eh's: the pattern
    is matched against long names as well, and each entry's long name comes
    back in path. */
+
+/* REDIR_OPEN: count = the access (0 read, 1 write, 2 both), spare = what
+   to do: 0 open a file that is there, 1 create or empty it, 2 open or
+   create it, 3 create it only if it is not there (5Bh; status 80 when it
+   is), 4 empty it only if it is there.  result = what was done, as 6Ch
+   says it: 1 opened, 2 created, 3 emptied (0 when the server did not
+   say).  Spare 3 and 4 and the result since 2026-11-26. */
 
 /* REDIR_INFO answers in the server's own allocation units, which the
    kernel fits to whichever call asked: size_lo/size_hi = the units in all
@@ -103,7 +114,9 @@ typedef struct {
     uint32_t result;         /* out: bytes moved / new handle / listing id */
     uint32_t size_lo, size_hi; /* out: file size (OPEN) or entry size (FIND) */
     uint32_t attr;           /* out: the entry's DOS attribute byte */
-    uint32_t time_date;      /* out: (date << 16) | time, DOS format */
+    uint32_t time_date;      /* out: (date << 16) | time, DOS format; in, for
+                                CLOSE: the date 5701h set, which the server
+                                is given (0 = none, the server's own) */
     uint32_t bufptr;         /* in: flat data buffer for READ/WRITE */
     uint32_t gen;            /* in: the listing id for FINDNEXT */
     uint32_t freeclus;       /* out: free "clusters" for INFO */

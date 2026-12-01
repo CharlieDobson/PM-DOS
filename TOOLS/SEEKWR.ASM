@@ -20,6 +20,8 @@
 ; Linked with:  wlink form raw bin ... order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _SW     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_SW, DS:_SW, ES:_SW, SS:_SW
         ORG     0
@@ -346,40 +348,7 @@ ok_say:
         jmp     say
 
 ;--- ownpath - DS:DX -> this program's own path, from the environment
-ownpath:
-        push    es
-        mov     es,word ptr ds:[2Ch]
-        xor     di,di
-        mov     cx,8000h
-        xor     al,al
-        cld
-op_var:
-        cmp     byte ptr es:[di],0
-        je      op_end
-        repne   scasb
-        jmp     short op_var
-op_end:
-        inc     di
-        cmp     word ptr es:[di],1
-        jb      op_none
-        add     di,2
-        mov     si,OFFSET pathbuf
-op_copy:
-        mov     al,es:[di]
-        mov     [si],al
-        inc     di
-        inc     si
-        or      al,al
-        jnz     op_copy
-        pop     es
-        mov     dx,OFFSET pathbuf
-        clc
-        ret
-op_none:
-        pop     es
-        stc
-        ret
-
+        TQ_OWNPATH 144
 ;--- say - DX -> $-text, to [outh]
 say:
         push    ax
@@ -440,6 +409,6 @@ rmexit      db  0
 free0       dd  0
 clusbytes   dd  0
 buf         db  128 dup (0)
-pathbuf     db  128 dup (0)
+pathbuf     db  144 dup (0)   ; the longest path EXEC takes, and its NUL
 _SW     ENDS
         END     start

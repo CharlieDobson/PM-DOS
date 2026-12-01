@@ -92,18 +92,72 @@ static int send_msg( smb2_client *cl, int len )
     return send_all( cl, cl->sendbuf, len + 4 );
 }
 
-/* read one SMB2 message into cl->recvbuf; cl->recvlen set */
+/* 1 when the message in cl->recvbuf is signed and the signature is right
+   (the signature field is zeroed for the MAC and put back).  An answer
+   changed on the way is refused this way: until 2026-11-26 any answer
+   was taken (S:\CPP\SMBAUTH found it, and this is its check). */
+static int reply_signed_ok( smb2_client *cl )
+{
+    uint8_t *msg = cl->recvbuf;
+    uint8_t  want[16], mac[32];
+    uint8_t  differ = 0;
+    int      index;
+
+    if ( ( get32( msg + 16 ) & 0x00000008UL ) == 0 ) return 0;  /* not signed at all */
+    memcpy( want, msg + 48, 16 );
+    memset( msg + 48, 0, 16 );
+    if ( cl->signing_mode == 3 ) {
+        aes_cmac( cl->signing_key, msg, cl->recvlen, mac );
+    } else {
+        hmac_sha256( cl->signing_key, 16, msg, cl->recvlen, mac );
+    }
+    memcpy( msg + 48, want, 16 );
+    for ( index = 0; index < 16; index++ ) differ |= (uint8_t)( mac[index] ^ want[index] );
+    return differ == 0;
+}
+
+/* read the answer to the request just sent into cl->recvbuf; cl->recvlen
+   set.
+
+   A Windows server that needs time for a request first sends an INTERIM
+   answer - STATUS_PENDING, with the asynchronous flag - and the real one
+   afterwards; an open that meets a sharing violation is the usual case
+   (the server waits about a second for the other opener).  Taken for the
+   answer, the interim one left the real answer in the connection for the
+   next request to read, and the connection ran one answer behind from
+   then on (found on real Windows by S:\CPP\SMBAUTH, 2026-11-24).  The
+   interim answers are passed over now, and the answer's MessageId must be
+   the request's, so a connection out of step is found out and not used.
+   Once the session is signed, the answer's signature must be right. */
+#define INTERIM_MOST 8                      /* one is usual */
+
 static int recv_msg( smb2_client *cl )
 {
-    uint8_t hdr[4];
-    int len;
+    uint8_t  hdr[4];
+    uint32_t want_lo = cl->msgid_lo - 1;
+    uint32_t want_hi = cl->msgid_hi - ( ( cl->msgid_lo == 0 ) ? 1UL : 0UL );
+    int      len, interim = 0;
+
     cl->last_status = 0;                    /* no answer stays "no status" */
-    if ( read_n( cl, hdr, 4 ) != 0 ) return -1;
-    len = ( (int)hdr[1] << 16 ) | ( (int)hdr[2] << 8 ) | (int)hdr[3];
-    if ( len < 64 || len > SMB2_RECVBUF ) { cl->broken = 1; return -1; }   /* out of step */
-    if ( read_n( cl, cl->recvbuf, len ) != 0 ) return -1;
+    for ( ;; ) {
+        if ( read_n( cl, hdr, 4 ) != 0 ) return -1;
+        len = ( (int)hdr[1] << 16 ) | ( (int)hdr[2] << 8 ) | (int)hdr[3];
+        if ( len < 64 || len > SMB2_RECVBUF ) { cl->broken = 1; return -1; }   /* out of step */
+        if ( read_n( cl, cl->recvbuf, len ) != 0 ) return -1;
+        if ( get32( cl->recvbuf + 8 ) != 0x00000103UL ||                    /* STATUS_PENDING */
+             ( get32( cl->recvbuf + 16 ) & 0x00000002UL ) == 0 ) break;     /* ...and async */
+        if ( ++interim > INTERIM_MOST ) { cl->broken = 1; return -1; }
+    }
     cl->recvlen = len;
+    if ( get32( cl->recvbuf + 24 ) != want_lo || get32( cl->recvbuf + 28 ) != want_hi ) {
+        cl->broken = 1;
+        return -1;
+    }
     cl->last_status = get32( cl->recvbuf + 8 );
+    if ( cl->verify_replies && !reply_signed_ok( cl ) ) {
+        cl->broken = 1;
+        return -1;
+    }
     return 0;
 }
 
@@ -552,6 +606,22 @@ static int do_session_setup( smb2_client *cl, const char *user, const char *pass
     if ( cl->last_status != ST_SUCCESS ) return -1;
 
     derive_signing( cl );                               /* keys ready; sign from here on */
+    /* ...and check the server's answers from here on, this last one
+       included - not for a session the server made a guest's or
+       nobody's (SessionFlags bits 0 and 1): it has no key for those and
+       signs nothing */
+    cl->verify_replies = 0;
+    if ( cl->recvlen < 68 ) return -1;                  /* need the SessionFlags */
+    if ( ( get16( cl->recvbuf + 64 + 2 ) & 0x0003 ) == 0 ) {
+        /* this answer is signed when the server requires signing, and
+           always under 3.1.1 (MS-SMB2 3.3.5.5.3); a 2.x or 3.0 server that
+           does not require it may send it unsigned.  Every request from
+           here on is signed, and the answer to a signed request is */
+        if ( ( get32( cl->recvbuf + 16 ) & 0x00000008UL ) != 0 || cl->dialect == 0x0311 ) {
+            if ( !reply_signed_ok( cl ) ) return -1;
+        }
+        cl->verify_replies = 1;
+    }
     return 0;
 }
 
@@ -645,10 +715,24 @@ int smb2_open_disp( smb2_client *cl, const char *path, int write,
     uint32_t access = 0x00100081UL;         /* FILE_READ_DATA|READ_ATTRIBUTES|SYNCHRONIZE */
 
     cl->stage = "open";
-    if ( write )  access |= 0x00000002UL | 0x00000004UL;    /* FILE_WRITE_DATA|FILE_APPEND_DATA */
+    /* FILE_WRITE_DATA|FILE_APPEND_DATA, and FILE_WRITE_ATTRIBUTES, which
+       smb2_close_dated's SET_INFO needs to give the file the date 5701h
+       set (NTFS's Write permission carries all three) */
+    if ( write )  access |= 0x00000002UL | 0x00000004UL | 0x00000100UL;
     memset( fh, 0, sizeof( *fh ) );
-    return do_create( cl, path, access, 0x00000040UL /* FILE_NON_DIRECTORY_FILE */,
-                      disposition, fh->file_id, &fh->size_lo, &fh->size_hi, &fh->attr );
+    if ( do_create( cl, path, access, 0x00000040UL /* FILE_NON_DIRECTORY_FILE */,
+                    disposition, fh->file_id, &fh->size_lo, &fh->size_hi, &fh->attr ) != 0 )
+        return -1;
+    /* the CREATE response is still in recvbuf (do_create checked it holds
+       the FileId, past LastWriteTime): the file's date for 5700h */
+    fh->wtime_lo = get32( cl->recvbuf + 64 + 24 );
+    fh->wtime_hi = get32( cl->recvbuf + 64 + 28 );
+    /* CreateAction: 0 superseded, 1 opened, 2 created, 3 overwritten */
+    {
+        uint32_t act = get32( cl->recvbuf + 64 + 4 );
+        fh->action = ( act == 1 || act == 2 ) ? act : 3;
+    }
+    return 0;
 }
 
 int smb2_open_file( smb2_client *cl, const char *path, int write, int create, smb2_fh *fh )
@@ -750,16 +834,42 @@ int smb2_mkdir( smb2_client *cl, const char *path )
     return smb2_close_file( cl, &fh );
 }
 
+/* RMDIR: open the directory for DELETE, then SET_INFO with
+   FileDispositionInformation (class 13, DeletePending 1) - which is where
+   a server says a directory with something in it may not go
+   (STATUS_DIRECTORY_NOT_EMPTY) - then close.  Until 2026-11-30 the open
+   asked for delete-on-close instead, which Windows accepts for a directory
+   with files in it and then quietly does not do at the close: RD said it
+   had removed a directory that was still there. */
 int smb2_rmdir( smb2_client *cl, const char *path )
 {
     smb2_fh fh;
+    uint8_t *msg, *b;
+    uint32_t why;
+    int rc = -1;
+
     cl->stage = "rmdir";
     memset( &fh, 0, sizeof( fh ) );
-    /* DELETE access, FILE_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE, FILE_OPEN */
-    if ( do_create( cl, path, 0x00010000UL, 0x00001001UL, 0x00000001UL,
+    /* DELETE | SYNCHRONIZE access, FILE_DIRECTORY_FILE, FILE_OPEN */
+    if ( do_create( cl, path, 0x00010000UL | 0x00100000UL, 0x00000001UL, 0x00000001UL,
                     fh.file_id, (uint32_t *)0, (uint32_t *)0, (uint32_t *)0 ) != 0 )
         return -1;
-    return smb2_close_file( cl, &fh );
+    msg = build_header( cl, CMD_SET_INFO );
+    b = msg + 64;
+    memset( b, 0, 33 );
+    put16( b + 0, 33 );                     /* StructureSize (32 fixed + 1 buffer) */
+    b[2] = 0x01;                            /* InfoType = SMB2_0_INFO_FILE */
+    b[3] = 13;                              /* FileInfoClass = FileDispositionInformation */
+    put32( b + 4, 1 );                      /* BufferLength */
+    put16( b + 8, (unsigned int)( 64 + 32 ) );  /* BufferOffset (from header start) */
+    memcpy( b + 16, fh.file_id, 16 );       /* FileId */
+    b[32] = 1;                              /* DeletePending */
+    if ( send_msg( cl, 64 + 33 ) == 0 && recv_msg( cl ) == 0 && cl->last_status == ST_SUCCESS )
+        rc = 0;
+    why = cl->last_status;                  /* the close must not hide the refusal */
+    if ( smb2_close_file( cl, &fh ) != 0 ) return -1;
+    if ( rc != 0 ) cl->last_status = why;
+    return rc;
 }
 
 int smb2_isdir( smb2_client *cl, const char *path )
@@ -854,8 +964,11 @@ int smb2_rename( smb2_client *cl, const char *oldpath, const char *newpath )
     memcpy( b + 16, fh.file_id, 16 );       /* FileId */
 
     rbuf = msg + 64 + 32;
-    memset( rbuf, 0, 20 );
-    rbuf[0] = 1;                            /* ReplaceIfExists */
+    memset( rbuf, 0, 20 );                  /* ReplaceIfExists 0: DOS's 56h
+                                               fails when the new name is
+                                               taken, as SMB1's RENAME does;
+                                               it was 1 until 2026-11-26,
+                                               which replaced that file */
     put32( rbuf + 16, (uint32_t)namelen ); /* FileNameLength (bytes) */
     memcpy( rbuf + 20, wide, namelen );
 
@@ -864,6 +977,102 @@ int smb2_rename( smb2_client *cl, const char *oldpath, const char *newpath )
     if ( recv_msg( cl ) != 0 )                  { smb2_close_file( cl, &fh ); return -1; }
     if ( cl->last_status != ST_SUCCESS )        { smb2_close_file( cl, &fh ); return -1; }
     return smb2_close_file( cl, &fh );
+}
+
+/* SET ATTRIBUTES: open for FILE_WRITE_ATTRIBUTES, SET_INFO with
+   FileBasicInformation (class 4) - four times of 0, which leaves each as
+   it is, then FileAttributes and 4 reserved bytes - and close.  DOS's
+   bits are FILE_ATTRIBUTE_*'s.  0 would leave the attributes as they
+   are too, so a file with none of them set is FILE_ATTRIBUTE_NORMAL. */
+int smb2_setattr( smb2_client *cl, const char *path, unsigned int attr )
+{
+    smb2_fh fh;
+    uint8_t *msg, *b, *ibuf;
+    uint32_t fattr = (uint32_t)( attr & 0x37 );
+    int rc = -1;
+
+    cl->stage = "setattr";
+    memset( &fh, 0, sizeof( fh ) );
+    /* FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, a file or a directory, FILE_OPEN */
+    if ( do_create( cl, path, 0x00000100UL | 0x00100000UL, 0x00000000UL, 0x00000001UL,
+                    fh.file_id, (uint32_t *)0, (uint32_t *)0, (uint32_t *)0 ) != 0 )
+        return -1;
+    if ( fattr == 0 ) fattr = 0x80UL;       /* FILE_ATTRIBUTE_NORMAL */
+
+    msg = build_header( cl, CMD_SET_INFO );
+    b = msg + 64;
+    memset( b, 0, 32 );
+    put16( b + 0, 33 );                     /* StructureSize (32 fixed + 1 buffer) */
+    b[2] = 0x01;                            /* InfoType = SMB2_0_INFO_FILE */
+    b[3] = 4;                               /* FileInfoClass = FileBasicInformation */
+    put32( b + 4, 40 );                     /* BufferLength */
+    put16( b + 8, (unsigned int)( 64 + 32 ) );  /* BufferOffset (from header start) */
+    memcpy( b + 16, fh.file_id, 16 );       /* FileId */
+    ibuf = msg + 64 + 32;
+    memset( ibuf, 0, 40 );                  /* Creation/Access/Write/ChangeTime: 0 */
+    put32( ibuf + 32, fattr );              /* FileAttributes; then Reserved */
+    if ( send_msg( cl, 64 + 32 + 40 ) == 0 && recv_msg( cl ) == 0 &&
+         cl->last_status == ST_SUCCESS )
+        rc = 0;
+    if ( smb2_close_file( cl, &fh ) != 0 ) rc = -1;
+    return rc;
+}
+
+/* CLOSE, after giving the still-open file the last write time ft_lo/ft_hi
+   (a FILETIME; both 0 is a plain close).  SET_INFO with
+   FileBasicInformation, every other time 0 and FileAttributes 0, which
+   leave those as they are.  A handle opened without FILE_WRITE_ATTRIBUTES
+   (a read-only open) is refused the SET_INFO; the file then keeps the
+   server's time, and the close happens either way. */
+int smb2_close_dated( smb2_client *cl, const smb2_fh *fh, uint32_t ft_lo, uint32_t ft_hi )
+{
+    uint8_t *msg, *b, *ibuf;
+
+    if ( ft_lo != 0 || ft_hi != 0 ) {
+        cl->stage = "set-time";
+        msg = build_header( cl, CMD_SET_INFO );
+        b = msg + 64;
+        memset( b, 0, 32 );
+        put16( b + 0, 33 );                 /* StructureSize (32 fixed + 1 buffer) */
+        b[2] = 0x01;                        /* InfoType = SMB2_0_INFO_FILE */
+        b[3] = 4;                           /* FileInfoClass = FileBasicInformation */
+        put32( b + 4, 40 );                 /* BufferLength */
+        put16( b + 8, (unsigned int)( 64 + 32 ) );  /* BufferOffset (from header start) */
+        memcpy( b + 16, fh->file_id, 16 );  /* FileId */
+        ibuf = msg + 64 + 32;
+        memset( ibuf, 0, 40 );              /* Creation/Access/Change: 0, attributes 0 */
+        put32( ibuf + 16, ft_lo );          /* LastWriteTime */
+        put32( ibuf + 20, ft_hi );
+        if ( send_msg( cl, 64 + 32 + 40 ) != 0 ) return -1;
+        if ( recv_msg( cl ) != 0 ) return -1;
+    }
+    return smb2_close_file( cl, fh );
+}
+
+/* SET_INFO with FileEndOfFileInformation (class 20): the open file ends at
+   lo:hi, cut there or stretched to there - what DOS does for a write of
+   nothing at that position.  The handle must have been opened for
+   writing.  0, or -1 with last_status saying why. */
+int smb2_set_eof( smb2_client *cl, const smb2_fh *fh, uint32_t lo, uint32_t hi )
+{
+    uint8_t *msg, *b, *ibuf;
+
+    cl->stage = "set-eof";
+    msg = build_header( cl, CMD_SET_INFO );
+    b = msg + 64;
+    memset( b, 0, 32 );
+    put16( b + 0, 33 );                     /* StructureSize (32 fixed + 1 buffer) */
+    b[2] = 0x01;                            /* InfoType = SMB2_0_INFO_FILE */
+    b[3] = 20;                              /* FileInfoClass = FileEndOfFileInformation */
+    put32( b + 4, 8 );                      /* BufferLength */
+    put16( b + 8, (unsigned int)( 64 + 32 ) );  /* BufferOffset (from header start) */
+    memcpy( b + 16, fh->file_id, 16 );      /* FileId */
+    ibuf = msg + 64 + 32;
+    put32( ibuf + 0, lo );                  /* EndOfFile */
+    put32( ibuf + 4, hi );
+    if ( send_msg( cl, 64 + 32 + 8 ) != 0 ) return -1;
+    if ( recv_msg( cl ) != 0 ) return -1;
+    return ( cl->last_status == ST_SUCCESS ) ? 0 : -1;
 }
 
 int smb2_close_file( smb2_client *cl, const smb2_fh *fh )

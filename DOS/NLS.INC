@@ -18,11 +18,15 @@
 ; nls_load and nls_load reads the file.
 ;
 ; WHAT IS NOT DONE WITH IT.  The tables go where 65h's callers look
-; (GNLS_ in PMDOS.INC) and 6520h-6522h answer from them.  File names
-; are not put through them: a name is upper-cased in ASCII and a byte
-; from 80h up is stored as it was typed, as before.  And nothing here
-; changes what the screen shows - a code page is a set of tables and
-; a keyboard layout, and the font is the video card's.
+; (GNLS_ in PMDOS.INC) and 6520h-6522h answer from them.  An 8.3 name
+; is not put through them: it is upper-cased in ASCII and a byte from
+; 80h up is stored as it was typed, as before.  A LONG name is: it is
+; UCS-2 on the disk, and nls_fromuni and nls_touni turn it into the
+; code page's bytes and back by the pair's table of what 80h-FFh are
+; (CSI_UNICODE, which TOOLS\MKNLS.PS1 writes; MS-DOS's own file has
+; none and gets code page 437's).  And nothing here changes what the
+; screen shows - a code page is a set of tables and a keyboard layout,
+; and the font is the video card's.
 ;
 ; Included by DOSMAIN.ASM.
 ;=====================================================================
@@ -36,6 +40,7 @@ NLH_INFO        EQU     01h             ; what a pair's tables had: the
 NLH_UCASE       EQU     02h             ; country block, the capitals,
 NLH_COLLATE     EQU     04h             ; the weights, yes and no
 NLH_YESNO       EQU     08h
+NLH_UNICODE     EQU     10h             ; and what 80h-FFh are in UCS-2
 
 CTRY_PATHMAX    EQU     80
 
@@ -159,6 +164,22 @@ nl_tabsdone:
         jz      nl_close                        ; a pair with no country block
         mov     dword ptr [nls_err],0           ; is not one
 
+        ; the last read: the UCS-2 table, left in nls_buf for nls_use.
+        ; A short one, or one that will not read, is none - and code
+        ; page 437's is used, as for MS-DOS's own file, which has none.
+        test    byte ptr [nls_have],NLH_UNICODE
+        jz      nl_close
+        mov     ecx,dword ptr [nls_sunipos]
+        mov     edx,CSD_DATA + 256
+        call    nl_readat
+        jc      nl_nouni
+        cmp     byte ptr [nls_buf],0FFh
+        jne     nl_nouni
+        cmp     word ptr [nls_buf+CSD_LEN],256
+        jae     nl_close
+nl_nouni:
+        and     byte ptr [nls_have],NOT NLH_UNICODE
+
 nl_close:
         mov     ebx,dword ptr [nls_hnd]
         mov     eax,3E00h
@@ -237,6 +258,8 @@ nl_table:
         je      nlt_collate
         cmp     eax,CSI_YESNO
         je      nlt_yesno
+        cmp     eax,CSI_UNICODE
+        je      nlt_unicode
         jmp     nlt_ok                  ; 4, 5 and 7: file names keep the
                                         ; kernel's own rules, and there are
                                         ; no double-byte pages here
@@ -293,6 +316,15 @@ nlt_yesno:
         mov     al,byte ptr [nls_buf+CSD_DATA+2]
         mov     byte ptr [nls_sno],al
         or      byte ptr [nls_have],NLH_YESNO
+        jmp     short nlt_ok
+
+        ; WHAT 80h-FFh ARE IN UCS-2 is only marked here: where it is.
+        ; There is no room to keep 256 bytes more aside, so nl_tabsdone
+        ; reads the table into nls_buf when everything else was sound,
+        ; and nls_use takes it from there.
+nlt_unicode:
+        mov     dword ptr [nls_sunipos],ecx
+        or      byte ptr [nls_have],NLH_UNICODE
 nlt_ok:
         pop     edx
         pop     edi
@@ -350,6 +382,16 @@ nlu_weights:
         mov     ecx,256
         rep     movsb
 nlu_yesno:
+        ; what 80h-FFh are in UCS-2: the pair's table, which nl_tabsdone
+        ; left in nls_buf, or code page 437's
+        mov     esi,OFFSET nls_buf + CSD_DATA
+        test    byte ptr [nls_have],NLH_UNICODE
+        jnz     nlu_uni
+        mov     esi,OFFSET nls_uni437
+nlu_uni:
+        mov     edi,OFFSET nls_uni
+        mov     ecx,128 / 2
+        rep     movsd
         mov     ax,'N' * 256 + 'Y'
         test    byte ptr [nls_have],NLH_YESNO
         jz      nlu_yn
@@ -368,11 +410,123 @@ nlu_yn:
 nls_upchar:
         cmp     al,80h
         jae     nuc_high
-        jmp     cfg_upcase
+        jmp     fsr_fold
 nuc_high:
         push    ebx
         movzx   ebx,al
         mov     al,byte ptr ds:[DOSDATA + GNLS_UPCASE + 2 + ebx - 80h]
+        pop     ebx
+        ret
+
+;=====================================================================
+; nls_fromuni - AX = a UCS-2 character -> AL = the byte the code page
+;               in use spells it with.  CF set when the page has no
+;               such character.  The rest of EAX is not kept.
+; nls_touni   - AL = a byte of a name -> AX = the character it is.
+;
+; A LONG NAME IS UCS-2 ON THE DISK - VFAT's, exFAT's, Joliet's and
+; UDF's - and a DOS program is handed bytes.  Between the two is the
+; code page: nls_uni has the 128 characters of 80h-FFh, code page 437's
+; until COUNTRY= or CHCP brings another pair's out of COUNTRY.SYS
+; (table CSI_UNICODE).  Below 80h a byte is its own character.
+;
+; THE TABLE IS THE ANSWER AND A COMPARISON IS NOT.  There is no
+; arithmetic between Unicode and a code page above 7Eh - 437's 128 are
+; four alphabets, a currency set and the box drawing, in the order IBM
+; put them in a ROM in 1981 - so the mapping is written out and looked
+; up.  A name is a few characters long, so the scan costs less than
+; the code a binary search would need.
+;
+; It is EXACT and not approximate: 'e' with an acute accent is 82h in
+; 437 because 437 has it at 82h, and a letter the page does not have
+; is refused and becomes an underscore at the caller.  Stripping
+; accents to get a letter would make two different files list under
+; one name.
+;=====================================================================
+nls_fromuni:
+        cmp     ax,80h
+        jae     nfu_scan
+        clc
+        ret
+nfu_scan:
+        push    ecx
+        push    edi
+        mov     edi,OFFSET nls_uni
+        mov     ecx,128
+        cld
+        repne   scasw
+        jne     nfu_none
+        sub     edi,OFFSET nls_uni
+        shr     edi,1                   ; bytes -> entries, and the scan
+        add     edi,80h - 1             ; stepped PAST the one it matched
+        mov     eax,edi
+        pop     edi
+        pop     ecx
+        clc
+        ret
+nfu_none:
+        pop     edi
+        pop     ecx
+        stc
+        ret
+
+nls_touni:
+        xor     ah,ah
+        cmp     al,80h
+        jb      ntu_out
+        push    ebx
+        movzx   ebx,al
+        mov     ax,word ptr [nls_uni+ebx*2-100h]
+        pop     ebx
+ntu_out:
+        ret
+
+;=====================================================================
+; nls_upname - AL, a character of a file name, in upper case: a to z,
+;              and the country's table for 80h and up.  CF SET WHEN AN
+;              ACCENT WAS LOST - the page has no such capital, so the
+;              table gave the plain letter (a with a grave is A in 437).
+; nls_uplong - AL folded for comparing LONG names: the same, but a
+;              letter whose capital the page has not got stays itself.
+;
+; A FILE NAME IS FOLDED BY THE COUNTRY, as MS-DOS folds it.  Until
+; 2026-11-29 only a to z were: an e with an acute accent was stored in
+; an 8.3 name as it was typed, small, where Windows and MS-DOS store
+; the capital, and two long names the same but for the case of their
+; Cyrillic or accented letters were two files here and one to Windows.
+;
+; THE TWO FOLDS DIFFER BY THE LOST ACCENT.  An 8.3 name is what the
+; table makes of it, lost accents and all - VOILA for a name with a
+; grave on its last letter - and the callers who must not take that for
+; the name itself are told by the carry (fn_conv then lets only the
+; long name answer, as it does for a name cut short).  A long name
+; loses nothing: its small and capital letters match and its accents
+; stay, so the same name without the accent is another file.
+;=====================================================================
+nls_upname:
+        cmp     al,80h
+        jae     nun_high
+        call    fsr_fold
+        clc
+        ret
+nun_high:
+        push    ebx
+        movzx   ebx,al
+        mov     al,byte ptr ds:[DOSDATA + GNLS_UPCASE + 2 + ebx - 80h]
+        pop     ebx
+        cmp     al,80h                  ; carry: it came back a plain letter
+        ret
+
+nls_uplong:
+        cmp     al,80h
+        jb      fsr_fold
+        push    ebx
+        movzx   ebx,al
+        mov     al,byte ptr ds:[DOSDATA + GNLS_UPCASE + 2 + ebx - 80h]
+        cmp     al,80h
+        jae     nul_out
+        mov     al,bl                   ; no such capital here: itself
+nul_out:
         pop     ebx
         ret
 
@@ -576,6 +730,8 @@ klc_bad:
         popad
         stc
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; Data
@@ -603,13 +759,38 @@ nls_syes    db  0
 nls_sno     db  0
 nls_newpath db  0                       ; COUNTRY= named a file of its own
             db  0,0,0
+nls_sunipos dd  0                       ; where the pair's UCS-2 table is
+
+; what 80h-FFh are in UCS-2: the code page in use, and code page 437
+NLS_437WORDS MACRO
+            dw 0C7h,0FCh,0E9h,0E2h,0E4h,0E0h,0E5h,0E7h      ; 80h
+            dw 0EAh,0EBh,0E8h,0EFh,0EEh,0ECh,0C4h,0C5h      ; 88h
+            dw 0C9h,0E6h,0C6h,0F4h,0F6h,0F2h,0FBh,0F9h      ; 90h
+            dw 0FFh,0D6h,0DCh,0A2h,0A3h,0A5h,20A7h,0192h    ; 98h
+            dw 0E1h,0EDh,0F3h,0FAh,0F1h,0D1h,0AAh,0BAh      ; A0h
+            dw 0BFh,2310h,0ACh,0BDh,0BCh,0A1h,0ABh,0BBh     ; A8h
+            dw 2591h,2592h,2593h,2502h,2524h,2561h,2562h,2556h
+            dw 2555h,2563h,2551h,2557h,255Dh,255Ch,255Bh,2510h
+            dw 2514h,2534h,252Ch,251Ch,2500h,253Ch,255Eh,255Fh
+            dw 255Ah,2554h,2569h,2566h,2560h,2550h,256Ch,2567h
+            dw 2568h,2564h,2565h,2559h,2558h,2552h,2553h,256Bh
+            dw 256Ah,2518h,250Ch,2588h,2584h,258Ch,2590h,2580h
+            dw 03B1h,0DFh,0393h,03C0h,03A3h,03C3h,0B5h,03C4h ; E0h
+            dw 03A6h,0398h,03A9h,03B4h,221Eh,03C6h,03B5h,2229h
+            dw 2261h,0B1h,2265h,2264h,2320h,2321h,0F7h,2248h ; F0h
+            dw 0B0h,2219h,0B7h,221Ah,207Fh,0B2h,25A0h,0A0h
+            ENDM
+nls_uni     LABEL WORD
+            NLS_437WORDS
+nls_uni437  LABEL WORD
+            NLS_437WORDS
 
 msgCtryNoFile   db  'COUNTRY=: cannot open ',0
 msgCtryBad      db  'COUNTRY=: not a country information file: ',0
 msgCtryNoPair   db  'COUNTRY=: no such country code or code page in ',0
 
 ; Below the arena and not in the file - see KBSS_BASE in PMDOS.INC.
-_DOS    ENDS
+_DDATA    ENDS
 _KBSS   SEGMENT
 IF ($ - kbss_start) AND 3
         .ERR    nls_buf in _KBSS is not on a dword
@@ -627,4 +808,6 @@ IF ($ - kbss_start) AND 3
         .ERR    what follows kl_buf in _KBSS is not on a dword
 ENDIF
 _KBSS   ENDS
+_DDATA    SEGMENT
+_DDATA  ENDS
 _DOS    SEGMENT

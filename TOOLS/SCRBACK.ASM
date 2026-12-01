@@ -52,6 +52,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _SB     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_SB, DS:_SB, ES:_SB, SS:_SB
         ORG     0
@@ -519,45 +521,11 @@ shrink:
         jmp     dx
 
 ; pass / fail - DX = the case's line; a line either way
-pass:
-        push    dx
-        mov     dx,OFFSET m_ok
-        call    puts
-        pop     dx
-        call    puts
-        ret
-fail:
-        push    dx
-        mov     dx,OFFSET m_fail
-        call    puts
-        pop     dx
-        call    puts
-        inc     word ptr [nfail]
-        ret
+        TQ_SAYMSG2 pass, m_ok
+        TQ_FAIL_COUNT
 
 ; puts - the ASCIIZ at DX, to standard output
-puts:
-        push    ax
-        push    bx
-        push    cx
-        push    si
-        mov     si,dx
-        xor     cx,cx
-pu_len:
-        cmp     byte ptr [si],0
-        je      pu_go
-        inc     si
-        inc     cx
-        jmp     pu_len
-pu_go:
-        mov     bx,1
-        mov     ah,40h
-        int     21h
-        pop     si
-        pop     cx
-        pop     bx
-        pop     ax
-        ret
+        TQ_PUTS_ASCIIZ
 
 ; putbyte - AL as two hex digits
 putbyte:
@@ -586,31 +554,7 @@ pb_dig:
         ret
 
 ; putdec - AX in decimal
-putdec:
-        push    ax
-        push    bx
-        push    cx
-        push    dx
-        mov     bx,10
-        xor     cx,cx
-pd_div:
-        xor     dx,dx
-        div     bx
-        push    dx
-        inc     cx
-        or      ax,ax
-        jnz     pd_div
-pd_out:
-        pop     dx
-        add     dl,'0'
-        mov     ah,02h
-        int     21h
-        loop    pd_out
-        pop     dx
-        pop     cx
-        pop     bx
-        pop     ax
-        ret
+        TQ_PUTDEC
 
 ;=====================================================================
 ; Data

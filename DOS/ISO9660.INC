@@ -204,7 +204,11 @@ iso_curs     dd 0FFFFFFFFh, 0, 0, 0, 0
              dd 0FFFFFFFFh, 0, 0, 0, 0
 iso_curnext  dd 0                       ; the row given up next
 
+iso_lossy    db 0                       ; iso_lchar put a '_' for a character
+             db 0,0,0                   ; the page has not got (iso_mkboth)
 i83_len      dd 0                       ; iso_mk83 while it works: the name
+i83_from     dd 0                       ; where the name starts, past any
+                                        ; leading dots
 i83_dot      dd 0                       ; length, the offset just past its
 i83_num      dd 0                       ; last dot, and the number iso_alias
                                         ; is about to write
@@ -1313,10 +1317,11 @@ isa_lp:
         cmp     ebx,0FFFFh
         ja      isa_wide                ; not UTF-8, or outside UCS-2
         mov     eax,ebx
-        call    iso_cp437
+        call    nls_fromuni
         jnc     isa_put
 isa_wide:
         mov     al,'_'
+        mov     byte ptr [iso_lossy],1
         jmp     short isa_put
 isa_low:
         call    iso_lfnchar
@@ -1562,7 +1567,8 @@ irn_term:
 ;--- iso_lchar - AX = a UCS-2 character -> AL = what a DOS long name
 ;--- can hold.  THE CASE IS KEPT, unlike in the 8.3 field: the long
 ;--- name is the real name and 71xxh hands it back as it was written.
-;--- Anything codepage 437 cannot spell becomes '_', the way DOS has
+;--- Anything the code page in use cannot spell (nls_fromuni, NLS.INC)
+;--- becomes '_', the way DOS has
 ;--- always rendered what it could not print.
 iso_lchar:
         or      ah,ah
@@ -1573,73 +1579,12 @@ iso_lchar:
         ja      ilc_wide
         ret
 ilc_wide:
-        call    iso_cp437
+        call    nls_fromuni
         jnc     ilc_out
 ilc_bad:
         mov     al,'_'
+        mov     byte ptr [iso_lossy],1  ; the name is not what it will say
 ilc_out:
-        ret
-
-;=====================================================================
-; iso_cp437 - AX = a Unicode code point -> AL = the byte codepage 437
-;             spells it with.  CF set when 437 has no such character.
-;
-; A JOLIET NAME IS UCS-2 AND A ROCK RIDGE NAME IS UTF-8, and both of
-; them can say things this machine's screen can show.  Folding
-; everything above 7Eh to '_' threw away the half that WAS spellable:
-; a disc authored in French listed "caf_.txt" on a machine with an é
-; in its character generator, on a DOS whose own filenames have always
-; been allowed to hold one.
-;
-; THE TABLE IS THE ANSWER AND A COMPARISON IS NOT.  There is no
-; arithmetic between Unicode and 437 above 7Eh - the 128 characters are
-; four alphabets, a currency set and the box drawing, in the order IBM
-; put them in a ROM in 1981 - so the mapping is written out and looked
-; up.  128 words is 256 bytes and a name is a few characters long, so
-; the scan costs less than the code a binary search would need.
-;
-; It is deliberately EXACT and not approximate: 'é' is 82h because 437
-; has 'é' at 82h, and 'ę' is not in 437 at all and stays an underscore.
-; An approximate table - stripping accents to get a letter - would make
-; two different files on the same disc list under one name.
-;=====================================================================
-cp437_uni   dw 0C7h,0FCh,0E9h,0E2h,0E4h,0E0h,0E5h,0E7h      ; 80h
-            dw 0EAh,0EBh,0E8h,0EFh,0EEh,0ECh,0C4h,0C5h      ; 88h
-            dw 0C9h,0E6h,0C6h,0F4h,0F6h,0F2h,0FBh,0F9h      ; 90h
-            dw 0FFh,0D6h,0DCh,0A2h,0A3h,0A5h,20A7h,0192h    ; 98h
-            dw 0E1h,0EDh,0F3h,0FAh,0F1h,0D1h,0AAh,0BAh      ; A0h
-            dw 0BFh,2310h,0ACh,0BDh,0BCh,0A1h,0ABh,0BBh     ; A8h
-            dw 2591h,2592h,2593h,2502h,2524h,2561h,2562h,2556h
-            dw 2555h,2563h,2551h,2557h,255Dh,255Ch,255Bh,2510h
-            dw 2514h,2534h,252Ch,251Ch,2500h,253Ch,255Eh,255Fh
-            dw 255Ah,2554h,2569h,2566h,2560h,2550h,256Ch,2567h
-            dw 2568h,2564h,2565h,2559h,2558h,2552h,2553h,256Bh
-            dw 256Ah,2518h,250Ch,2588h,2584h,258Ch,2590h,2580h
-            dw 03B1h,0DFh,0393h,03C0h,03A3h,03C3h,0B5h,03C4h ; E0h
-            dw 03A6h,0398h,03A9h,03B4h,221Eh,03C6h,03B5h,2229h
-            dw 2261h,0B1h,2265h,2264h,2320h,2321h,0F7h,2248h ; F0h
-            dw 0B0h,2219h,0B7h,221Ah,207Fh,0B2h,25A0h,0A0h
-
-iso_cp437:
-        push    ecx
-        push    edi
-        mov     edi,OFFSET cp437_uni
-        mov     ecx,128
-        cld
-        repne   scasw
-        jne     icp_none
-        sub     edi,OFFSET cp437_uni
-        shr     edi,1                   ; bytes -> entries, and the scan
-        add     edi,80h - 1             ; stepped PAST the one it matched
-        mov     eax,edi
-        pop     edi
-        pop     ecx
-        clc
-        ret
-icp_none:
-        pop     edi
-        pop     ecx
-        stc
         ret
 
 ;=====================================================================
@@ -1673,8 +1618,19 @@ iso_mk83:
         xor     edx,edx                 ; EDX = offset past the last dot,
                                         ; 0 = there is no dot
         xor     ecx,ecx                 ; ECX = length
-im8_scan:
-        mov     al,[esi+ecx]
+
+        ; LEADING DOTS CARRY NO BASE, as on a FAT volume (la_skipdot in
+        ; FAT.INC) and on Windows: ".profile" is PROFIL~n there, and so
+        ; here.  The dots are a loss, so the long name is kept.
+im8_ldot:
+        cmp     byte ptr [esi],'.'
+        jne     im8_from
+        inc     esi
+        mov     bh,2
+        jmp     short im8_ldot
+im8_from:
+        mov     [i83_from],esi
+im8_scan:        mov     al,[esi+ecx]
         or      al,al
         jz      im8_scanned
         cmp     al,'.'
@@ -1736,7 +1692,7 @@ im8_ext:
         mov     edx,[i83_dot]
         or      edx,edx
         jz      im8_done
-        mov     esi,OFFSET lfn_buf
+        mov     esi,[i83_from]
         add     esi,edx
         mov     ecx,[i83_len]
         sub     ecx,edx
@@ -1800,6 +1756,25 @@ i8c_notalpha:
         jb      i8c_punct
         cmp     al,'9'
         jbe     i8c_ok
+        cmp     al,7Fh                  ; DEL: not on Microsoft's list of
+        je      i8c_ok                  ; what an 8.3 name may not hold
+        cmp     al,80h
+        jb      i8c_punct
+        ; FROM 80h UP IT IS A LETTER OR A SIGN OF THE CODE PAGE and
+        ; stays, in capitals by the country's table, as on a FAT volume:
+        ; folded is "the case differs", an accent lost is a loss.
+        push    ebx
+        mov     bl,al
+        call    nls_upname
+        mov     ah,2
+        jc      i8c_high
+        xor     ah,ah
+        cmp     al,bl
+        je      i8c_high
+        mov     ah,1
+i8c_high:
+        pop     ebx
+        ret
 i8c_punct:
         push    ecx
         push    edi
@@ -1834,10 +1809,10 @@ iso_alias:
         mov     ebp,edi
         mov     eax,ebx
         inc     eax                     ; ~1 reads better than ~0
-        cmp     eax,999999
-        jbe     ia_cap
-        mov     eax,999999              ; a directory with a million
-ia_cap:                                 ; entries in it may collide
+        cmp     eax,9999999             ; seven digits and the '~' fill
+        jbe     ia_cap                  ; the eight: an exFAT directory
+        mov     eax,9999999             ; can hold 2,796,202 entries
+ia_cap:
         mov     [i83_num],eax
         mov     ecx,1                   ; ECX = digits it needs
         mov     edx,10
@@ -1950,6 +1925,16 @@ idsn_out:
 ;=====================================================================
 iso_mkboth:
         call    iso_mk83                ; AL = 0 exact, 1 case, 2 lost
+        ; A CHARACTER THE CODE PAGE HAS NOT GOT became '_' when the name
+        ; was read (iso_lossy), and '_' is a character 8.3 can hold - so
+        ; a name all in another alphabet came out as a field of
+        ; underscores that "was" the name, and two such names in one
+        ; directory were one name.  It is a loss, and gets its ~N.
+        cmp     byte ptr [iso_lossy],0
+        je      imb_asis
+        mov     byte ptr [iso_lossy],0
+        mov     al,2
+imb_asis:
         or      al,al
         jz      imb_out                 ; the field IS the name
         mov     byte ptr [iso_lname],1
@@ -2332,7 +2317,7 @@ ienl_copy:
         mov     al,[esi]
         or      al,al
         jz      ienl_pad
-        call    iso_upcase
+        call    fsr_fold
         mov     [edi],al
         inc     esi
         inc     edi
@@ -2409,17 +2394,6 @@ ist_yok:
         pop     ecx
         pop     ebx
         pop     eax
-        ret
-
-;--- iso_upcase - AL in place.  A disc conforming to the standard is
-;--- upper case already; one burned by a tool that did not care is not.
-iso_upcase:
-        cmp     al,'a'
-        jb      iuc_out
-        cmp     al,'z'
-        ja      iuc_out
-        sub     al,20h
-iuc_out:
         ret
 
 IFDEF ISO_DEBUG

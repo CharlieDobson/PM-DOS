@@ -2263,18 +2263,10 @@ vf_into:
 v86_doint:
         movzx   eax,bl
         mov     edi,dword ptr ds:[v86_ctx]
-        add     edi,V86C_TRAP
-        mov     ecx,eax
-        shr     ecx,3
-        add     edi,ecx                 ; the byte holding this vector's bit
-        mov     ecx,eax
-        and     cl,7
-        mov     dl,1
-        shl     dl,cl
-        test    byte ptr [edi],dl
-        jz      v86_reflect             ; not ours - give it to the guest
-
-        movzx   ebx,bl
+        bt      dword ptr [edi+V86C_TRAP],eax   ; this vector's bit, as
+        jnc     v86_reflect             ; vgf_int asks: not ours - give it
+                                        ; to the guest
+        mov     ebx,eax
         mov     eax,V86R_INT
         jmp     v86_leave
 
@@ -2432,14 +2424,7 @@ v86_deliver:
 v86_deliverto:
         push    eax                     ; where to
 
-        mov     eax,[ebp+FR_FLAGS]
-        and     eax,V86_UFLAGS
-        or      eax,dword ptr ds:[v86_vpriv]
-        or      eax,2                   ; bit 1, as the CPU pushes it
-        cmp     byte ptr ds:[v86_vif],0
-        je      vr_ioff
-        or      eax,EFL_IF
-vr_ioff:
+        call    vgf_image               ; bit 1 set, as the CPU pushes it
         call    v86_push                ; flags
         mov     eax,[ebp+FR_CS]
         call    v86_push
@@ -2453,6 +2438,24 @@ vr_ioff:
         mov     [ebp+FR_EIP],ebx
         shr     eax,16                  ; segment
         mov     [ebp+FR_CS],eax
+        ret
+
+;---------------------------------------------------------------------
+; vgf_image - EAX = the FLAGS image the box is shown: its own arithmetic
+;             flags, the IOPL and NT (and AC and ID) it believes in,
+;             bit 1, and its virtual IF.  The one maker of it: an
+;             interrupt delivered, PUSHF and PUSHFD, and the fast path's
+;             PUSHF and INT all show the box this.
+;---------------------------------------------------------------------
+vgf_image:
+        mov     eax,[ebp+FR_FLAGS]
+        and     eax,V86_UFLAGS
+        or      eax,dword ptr ds:[v86_vpriv]
+        or      eax,2
+        cmp     byte ptr ds:[v86_vif],0
+        je      vgi_out
+        or      eax,EFL_IF
+vgi_out:
         ret
 
 ;=====================================================================
@@ -2680,14 +2683,7 @@ vf_sti:
 ;
 ; Bit 1 is set in every image a guest is shown, as every x86 sets it.
 vf_pushf:
-        mov     eax,[ebp+FR_FLAGS]
-        and     eax,V86_UFLAGS
-        or      eax,dword ptr ds:[v86_vpriv]    ; IOPL, NT, and AC and ID
-        or      eax,2
-        cmp     byte ptr ds:[v86_vif],0
-        je      vp_ioff
-        or      eax,EFL_IF
-vp_ioff:
+        call    vgf_image               ; IOPL, NT, and AC and ID with it
         cmp     byte ptr ds:[v86_o32],0
         je      vp_16
         push    eax                     ; PUSHFD: the high word first, so
@@ -3119,11 +3115,12 @@ IFDEF V86_FAST
 ; instructions each, and so are the byte forms of IN and OUT to the
 ; ports the kernel stands in for - the EOI every interrupt handler
 ; sends is one - with the same frame exc_common would have built: the
-; vector pushed, then PUSHAD.  Anything else goes on to exc_common
-; exactly as it always has: the 66h forms, INT to a vector the caller
-; claimed, INT 3, INTO, HLT, the word forms of IN and OUT, the 0Fh
-; group, and a stack this cannot vouch for.  None of these is answered
-; here in any way v86_fault would not have answered it.
+; vector pushed, then PUSHAD.  An INT to a vector the caller claimed -
+; a DOS or BIOS call - leaves for the caller from here as well
+; (vgf_claimed).  Anything else goes on to exc_common exactly as it
+; always has: the 66h forms, INT 3, INTO, HLT, the word forms of IN and
+; OUT, the 0Fh group, and a stack this cannot vouch for.  None of these
+; is answered here in any way v86_fault would not have answered it.
 ;
 ; DS IS THE ONLY SEGMENT REGISTER LOADED.  A trap out of V86 arrives
 ; with all four null, and the IRETD back loads all four from the frame,
@@ -3290,7 +3287,7 @@ vgf_int:
         movzx   ebx,byte ptr [esi+1]    ; the vector
         mov     edi,dword ptr ds:[v86_ctx]
         bt      dword ptr [edi+V86C_TRAP],ebx
-        jc      vgf_slow                ; the caller's: v86_doint
+        jc      vgf_claimed             ; the caller's
         mov     edx,[ebp+FR_ESP]
         sub     dx,6
         mov     ecx,6
@@ -3347,6 +3344,28 @@ vgf_deliver:
         call    vgf_env                 ; for what v86_ckkbd calls
         jmp     v86_resume
 
+        ; INT n TO A VECTOR THE CALLER CLAIMED, which is every DOS and
+        ; BIOS call a box makes.  It used to go to vgf_slow: the frame
+        ; unbuilt, exc_common, the frame built again, the prefix loop
+        ; and the opcode chain, to arrive at the three things done here
+        ; - what vf_int and v86_doint do for an INT with no prefix.  The
+        ; stack is vouched for first, as v86_fault vouches for it before
+        ; anything else; IP steps over the two bytes and wraps in the
+        ; segment, as v86_skip's does; and v86_leave gets the frame it
+        ; always gets, with ES and a clear direction flag for its REP
+        ; MOVSD (vgf_env).  EBX is the vector, zero-extended above.
+        ; Nothing here marks the trap as counted for the slow path
+        ; (tc_seen): it does not go there.
+vgf_claimed:
+        call    vgf_env
+        mov     eax,[ebp+FR_SS]
+        mov     edx,[ebp+FR_ESP]
+        call    v86_stkok
+        jc      vf_badstk
+        add     word ptr [ebp+FR_EIP],2
+        mov     eax,V86R_INT
+        jmp     v86_leave
+
 ;---------------------------------------------------------------------
 ; vgf_env - the rest of what exc_common sets up for v86_fault: the
 ;           other three segment registers, and the direction flag clear
@@ -3371,22 +3390,6 @@ vgf_ops         dd      0, 0, 0, 0
                 dd      0000A000h               ; C0h-DFh: CDh, CFh
                 dd      0C005050h               ; E0h-FFh: E4h, E6h, ECh,
                                                 ; EEh, FAh, FBh
-
-;---------------------------------------------------------------------
-; vgf_image - AX = the FLAGS image the box is shown: its own arithmetic
-;             flags, the IOPL and NT it believes in, bit 1, and its
-;             virtual IF.  As vf_pushf and v86_deliverto build it.
-;---------------------------------------------------------------------
-vgf_image:
-        mov     eax,[ebp+FR_FLAGS]
-        and     eax,V86_UFLAGS
-        or      eax,dword ptr ds:[v86_vpriv]
-        or      eax,2
-        cmp     byte ptr ds:[v86_vif],0
-        je      vgi_out
-        or      eax,EFL_IF
-vgi_out:
-        ret
 
 ;---------------------------------------------------------------------
 ; vgf_stk - EDX = an offset in the box's stack segment (low 16 bits),

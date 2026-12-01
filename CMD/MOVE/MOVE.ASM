@@ -90,6 +90,8 @@ DTA_SIZE        EQU     1Ah             ; dd
 DTA_NAME        EQU     1Eh             ; ASCIIZ 8.3
 DTA_LEN         EQU     128
 
+        INCLUDE CQPUT.INC
+
 _MOVE   SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_MOVE, DS:_MOVE, ES:_MOVE, SS:_MOVE
         ORG     0
@@ -192,22 +194,7 @@ mv_usage:
 ; program tests, and the reason it exists.  Asking per file would be
 ; the same answer eight hundred times.
 ;=====================================================================
-mv_lfnprobe:
-        push    eax
-        push    ecx
-        push    edi
-        mov     byte ptr [use_lfn],0
-        mov     edi,OFFSET fs_name
-        mov     ecx,32
-        mov     eax,71A0h
-        int     21h
-        jc      mvl_out
-        mov     byte ptr [use_lfn],1
-mvl_out:
-        pop     edi
-        pop     ecx
-        pop     eax
-        ret
+        CQ_LFNPROBE mv_lfnprobe
 
 ;=====================================================================
 ; mv_dsttype - is the destination a place to put files, or a name to
@@ -590,10 +577,11 @@ mvo_clear:
         ; prompt above has already been answered, so the attribute is
         ; cleared to carry out an instruction that has been given, not
         ; to get around one.  With /Y the instruction was given on the
-        ; command line.
-        mov     cx,[tgt_attr]
-        and     cl,NOT ATTR_READONLY
-        movzx   ecx,cx
+        ; command line.  Only the bits 4301h may set go back: a disk can
+        ; carry 40h or 80h, and 4301h refuses a CX with either (5), as
+        ; MS-DOS does.
+        movzx   ecx,word ptr [tgt_attr]
+        and     ecx,ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE
         mov     edx,OFFSET tgt_path
         mov     eax,4301h
         int     21h
@@ -798,9 +786,9 @@ mva_end:
         int     21h
         mov     dword ptr [src_h],-1
 
-        movzx   ecx,word ptr [src_attr] ; now the attributes can go on
-        and     cl,NOT ATTR_DIR
-        mov     edx,OFFSET tgt_path
+        movzx   ecx,word ptr [src_attr] ; now the attributes can go on -
+        and     ecx,ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE
+        mov     edx,OFFSET tgt_path     ; the four 4301h takes (mvo_clear)
         mov     eax,4301h
         int     21h
 
@@ -808,7 +796,7 @@ mva_end:
         ; for the same reason as the destination's: the instruction has
         ; been given and this is carrying it out.
         movzx   ecx,word ptr [src_attr]
-        and     cl,NOT (ATTR_READONLY OR ATTR_DIR)
+        and     ecx,ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE
         mov     edx,OFFSET src_path
         mov     eax,4301h
         int     21h
@@ -1169,131 +1157,16 @@ ms_term:
 
 ;--- mv_join - ESI -> a directory, EDX -> a name, EDI -> the answer.
 ; CF set if it will not fit in PATH_MAX.
-mv_join:
-        push    eax
-        push    ecx
-        push    esi
-        push    edi
-        xor     ecx,ecx                 ; ECX = what has been written
-mj_dir:
-        mov     al,[esi]
-        or      al,al
-        jz      mj_sep
-        cmp     ecx,PATH_MAX - 2
-        jae     mj_full
-        mov     [edi],al
-        inc     esi
-        inc     edi
-        inc     ecx
-        jmp     short mj_dir
-mj_sep:
-        jecxz   mj_name                 ; no directory at all
-        mov     al,[edi-1]              ; one separator, never two
-        cmp     al,'\'
-        je      mj_name
-        cmp     al,'/'
-        je      mj_name
-        cmp     al,':'
-        je      mj_name
-        cmp     ecx,PATH_MAX - 2
-        jae     mj_full
-        mov     byte ptr [edi],'\'
-        inc     edi
-        inc     ecx
-mj_name:
-        mov     esi,edx
-mj_ncp:
-        mov     al,[esi]
-        or      al,al
-        jz      mj_end
-        cmp     ecx,PATH_MAX - 2
-        jae     mj_full
-        mov     [edi],al
-        inc     esi
-        inc     edi
-        inc     ecx
-        jmp     short mj_ncp
-mj_end:
-        mov     byte ptr [edi],0
-        pop     edi
-        pop     esi
-        pop     ecx
-        pop     eax
-        clc
-        ret
-mj_full:
-        mov     byte ptr [edi],0
-        pop     edi
-        pop     esi
-        pop     ecx
-        pop     eax
-        stc
-        ret
+        CQ_JOIN mv_join
 
 ;--- mv_copyz - ESI -> ASCIIZ, EDI -> a PATH_MAX buffer
-mv_copyz:
-        push    eax
-        push    ecx
-        push    esi
-        push    edi
-        xor     ecx,ecx
-mz_lp:
-        mov     al,[esi]
-        or      al,al
-        jz      mz_end
-        cmp     ecx,PATH_MAX - 1
-        jae     mz_end
-        mov     [edi],al
-        inc     esi
-        inc     edi
-        inc     ecx
-        jmp     short mz_lp
-mz_end:
-        mov     byte ptr [edi],0
-        pop     edi
-        pop     esi
-        pop     ecx
-        pop     eax
-        ret
+        CQ_COPYZ mv_copyz
 
 ;--- mv_len - ECX = the length of the ASCIIZ at ESI, ESI kept
-mv_len:
-        push    esi
-        xor     ecx,ecx
-ml_lp:
-        cmp     byte ptr [esi],0
-        je      ml_out
-        inc     esi
-        inc     ecx
-        jmp     short ml_lp
-ml_out:
-        pop     esi
-        ret
+        CQ_LEN mv_len
 
 ;--- mv_haswild - CF set if the ASCIIZ at ESI holds a * or a ?
-mv_haswild:
-        push    eax
-        push    esi
-mw_lp:
-        mov     al,[esi]
-        or      al,al
-        jz      mw_no
-        cmp     al,'*'
-        je      mw_yes
-        cmp     al,'?'
-        je      mw_yes
-        inc     esi
-        jmp     short mw_lp
-mw_no:
-        pop     esi
-        pop     eax
-        clc
-        ret
-mw_yes:
-        pop     esi
-        pop     eax
-        stc
-        ret
+        CQ_HASWILD mv_haswild
 
 ;--- mv_streq - ZF set if the strings at ESI and EDI are the same
 ; name.  CASE-INSENSITIVE, because a FAT volume's names are: "A.TXT"
@@ -1373,8 +1246,13 @@ mvw_70:
         jmp     short mvw_say
 mvw_80:
         cmp     eax,ERR_EXISTS
-        jne     mvw_1f
+        jne     mvw_16
         mov     edx,OFFSET msg_e80
+        jmp     short mvw_say
+mvw_16:
+        cmp     eax,ERR_CURDIR
+        jne     mvw_1f
+        mov     edx,OFFSET msg_e16
         jmp     short mvw_say
 mvw_1f:
         cmp     eax,ERR_GENERAL
@@ -1397,51 +1275,17 @@ mvw_say:
 ;=====================================================================
 ; Output.  Through 21h/02h and 21h/09h, like any program.
 ;=====================================================================
-puts:
-        push    eax
-        mov     eax,0900h
-        int     21h
-        pop     eax
-        ret
+        CQ_PUTS puts
 
 ;--- putz - the same for ASCIIZ.  A PATH MAY CONTAIN A '$' and 21h/09h
 ;--- would stop there, which is exactly the bug that cut PROMPT's help
 ;--- screen in half in COMMAND.COM.  Every path this program prints
 ;--- goes through here.
-putz:
-        push    eax
-        push    esi
-        mov     esi,edx
-pz_lp:
-        mov     al,[esi]
-        or      al,al
-        jz      pz_out
-        call    putc
-        inc     esi
-        jmp     short pz_lp
-pz_out:
-        pop     esi
-        pop     eax
-        ret
+        CQ_PUTZ putz
 
-putc:
-        push    eax
-        push    edx
-        movzx   edx,al
-        mov     eax,0200h
-        int     21h
-        pop     edx
-        pop     eax
-        ret
+        CQ_PUTC putc
 
-crlf:
-        push    eax
-        mov     al,13
-        call    putc
-        mov     al,10
-        call    putc
-        pop     eax
-        ret
+        CQ_CRLF crlf
 
 ;--- putdec - EAX in decimal, no padding
 putdec:
@@ -1607,6 +1451,7 @@ msg_e5      db  'access denied - it is read-only, open, or a directory '
             db  'that is not empty$'
 msg_e8      db  'not enough memory$'
 msg_e15     db  'no such drive$'
+msg_e16     db  'it is the current directory of a drive$'
 msg_e31     db  'general failure$'
 msg_e70     db  'the disk is full$'
 msg_e80     db  'something of that name is already there$'

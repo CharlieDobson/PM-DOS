@@ -32,6 +32,8 @@
         .386
         INCLUDE PMDOS.INC
 
+        INCLUDE CQPUT.INC
+
 _DRV    SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_DRV, DS:_DRV, ES:_DRV, SS:_DRV
         ORG     0
@@ -321,21 +323,8 @@ tn_tbl:
 ; and not part of the kernel, and it has no more access than any
 ; other program does.
 ;=====================================================================
-puts:
-        push    eax
-        mov     eax,0900h
-        int     21h
-        pop     eax
-        ret
-putc:
-        push    eax
-        push    edx
-        movzx   edx,al
-        mov     eax,0200h
-        int     21h
-        pop     edx
-        pop     eax
-        ret
+        CQ_PUTS puts
+        CQ_PUTC putc
 sp1:
         push    eax
         mov     al,' '
@@ -345,14 +334,7 @@ sp1:
 sp2:
         call    sp1
         jmp     short sp1
-crlf:
-        push    eax
-        mov     al,13
-        call    putc
-        mov     al,10
-        call    putc
-        pop     eax
-        ret
+        CQ_CRLF crlf
 
 ;--- EAX in hex, two digits ------------------------------------------
 put2:

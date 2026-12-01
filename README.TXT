@@ -36,6 +36,19 @@ VBE 2.0 with linear frame buffer
 QBasic, which can make EXE files
 Online help (HELP), with every command in it
 
+Windows and TCP/IP
+==================
+
+Windows programs that use Windows Sockets get
+TCP/IP from PM-DOS's own network, through
+PM-DOS's WINSOCK.DLL.  Microsoft TCP/IP-32 for
+Windows for Workgroups is not needed and should
+be removed: it cannot share the network card
+with PM-DOS.  Setup removes it when it sets up
+the Windows support with Networking.  To add the
+Windows support after Windows is installed, run
+SETUP /W.
+
 What PM-DOS is NOT
 ==================
 

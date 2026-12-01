@@ -639,6 +639,16 @@ f17_lp:
         test    byte ptr [esi+DE_ATTR],ATTR_DIR
         jnz     f17_next
 
+        ; ITS LONG NAME, IF IT HAS ONE, IS NOTED NOW.  The search for
+        ; the target name below leaves lfn_ok and lfn_first describing
+        ; the last entry IT passed, so lfn_tomb after that search found
+        ; nothing to erase and the renamed file kept a chain that no
+        ; longer matched it.  56h keeps its own the same way (ren_first).
+        mov     al,[lfn_ok]
+        mov     [fq_haslfn],al
+        mov     eax,[lfn_first]
+        mov     [fq_first],eax
+
         ; build this file's target name: the new pattern, with '?'
         ; taking whatever the old name has in that position
         push    ebx
@@ -672,6 +682,10 @@ f17_built:
 
         call    dir_seek                ; back onto our own entry
         jc      f17_end
+        mov     al,[fq_haslfn]          ; the chain the first search found
+        mov     [lfn_ok],al
+        mov     eax,[fq_first]
+        mov     [lfn_first],eax
         call    lfn_tomb                ; an 8.3 rename orphans any long
         call    dir_seek                ; name: its checksum no longer
         jc      f17_end                 ; matches the entry it belongs to
@@ -798,9 +812,8 @@ fn29:
         mov     byte ptr [fq_bad],0
         mov     dword ptr [p29_adv],0   ; a refused parse got nowhere, and
                                         ; the bridges add this to SI
-        mov     eax,[ebp+F_EDI]         ; the twelve bytes it fills: the
         mov     ecx,FCB_EXTENT          ; drive and the eleven of the name,
-        call    cbuf_ok                 ; which end where the extent starts
+        call    cbuf_di                 ; which end where the extent starts
         jc      fcb_deny
         mov     esi,[ebp+F_ESI]
         mov     edi,[ebp+F_EDI]
@@ -853,7 +866,7 @@ f29_noscan:
         cmp     byte ptr [esi+1],':'
         jne     f29_name
         mov     al,[esi]
-        call    f29_upper
+        call    fsr_fold
         sub     al,'@'                  ; A: = 1, as an FCB counts them
         jbe     f29_baddrv
         cmp     al,LASTDRIVE
@@ -921,7 +934,7 @@ f29_flp:
                                         ; nothing.  This is the quirk.
         cmp     al,'*'
         je      f29_star
-        call    f29_upper
+        call    nls_upname              ; as a file name is folded
         cmp     al,'?'
         jne     f29_store
         mov     byte ptr [fq_amb],1
@@ -954,16 +967,6 @@ f29_seat:
         inc     esi
         jmp     short f29_scanb
 f29_sout:
-        ret
-
-;--- f29_upper - AL to upper case, letters only
-f29_upper:
-        cmp     al,'a'
-        jb      f29_uout
-        cmp     al,'z'
-        ja      f29_uout
-        sub     al,20h
-f29_uout:
         ret
 
 ;--- f29_isdelim - ZF set if AL ends a filename field.  The set is
@@ -1082,18 +1085,11 @@ fcb_mletter:
         mov     [edi],al
         mov     byte ptr [edi+1],':'
         add     edi,2
-        add     esi,FCB_NAME
-        mov     ecx,8
-        call    fcb_mfield
-        mov     esi,[fq_ptr]
-        add     esi,FCB_EXT
-        cmp     byte ptr [esi],' '
-        je      fcb_mend
-        mov     byte ptr [edi],'.'
-        inc     edi
-        mov     ecx,3
-        call    fcb_mfield
-fcb_mend:
+        add     esi,FCB_NAME            ; the eleven bytes, as "NAME.EXT"
+        call    name83_put              ; (INT21.INC)
+IF FCB_EXT NE FCB_NAME + 8
+        .ERR    <fcb_mkpath: the FCB's name and extension are not eleven bytes together>
+ENDIF
         mov     byte ptr [edi],0
         pop     edi
         pop     edx
@@ -1109,24 +1105,6 @@ fcb_mbad:
         pop     eax
         mov     ax,ERR_BADDRIVE
         stc
-        ret
-
-;--- fcb_mfield - ECX bytes from ESI to EDI, stopping at a blank
-fcb_mfield:
-        push    ebx
-        xor     ebx,ebx
-fcb_mflp:
-        cmp     ebx,ecx
-        jae     fcb_mfout
-        mov     al,[esi+ebx]
-        cmp     al,' '
-        je      fcb_mfout
-        mov     [edi],al
-        inc     edi
-        inc     ebx
-        jmp     short fcb_mflp
-fcb_mfout:
-        pop     ebx
         ret
 
 ;---------------------------------------------------------------------
@@ -1624,6 +1602,8 @@ fcb_fail:                               ; AX = the reason, for 59h
         mov     word ptr [last_err],ax
         mov     byte ptr [ebp+F_EAX],0FFh
         jmp     i21_ok
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; State.  One FCB call at a time, like every other INT 21h here.
@@ -1635,6 +1615,8 @@ fq_attr     db  0                       ; and this was its attribute byte
 fq_drv      db  0                       ; the drive, 1-based and resolved
 fq_hit      db  0                       ; a wildcard call did something
 fq_bad      db  0                       ; ...and something else went wrong
+fq_haslfn   db  0                       ; 17h: the file found has a long name
+fq_first    dd  0                       ; ...and its chain starts at this slot
 fq_pflag    db  0                       ; 29h's flag bits
 fq_amb      db  0                       ; 29h saw a wildcard
             db  0
@@ -1658,3 +1640,5 @@ fq_new      db  11 dup(0)               ; 17h's replacement pattern
 fq_targ     db  11 dup(0)               ; and what it comes to for one file
             db  0
 fq_ent      db  32 dup(0)               ; a directory entry, copied out
+_DDATA  ENDS
+_DOS    SEGMENT

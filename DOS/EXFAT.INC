@@ -381,20 +381,16 @@ xbc_summed:
         shl     eax,cl
         add     ebx,eax
         add     ebx,[fat_partlba]
-        mov     al,[fat_drive]
-        mov     cx,1
         mov     edi,OFFSET clus_buf
-        call    disk_read
+        call    vol_rd1
         jc      xbc_io
         cmp     edx,dword ptr [clus_buf]
         jne     xbc_next
         ; this region checks: its boot sector is the one to use
         mov     ebx,[xbc_base]
         add     ebx,[fat_partlba]
-        mov     al,[fat_drive]
-        mov     cx,1
         mov     edi,OFFSET sec_buf
-        call    disk_read
+        call    vol_rd1
         jc      xbc_io
         cmp     dword ptr [sec_buf+XFB_NAME],'AFXE'
         jne     xbc_next
@@ -605,10 +601,14 @@ xbr_out:
         ret
 
 ;---------------------------------------------------------------------
-; xv_upload - the first 256 characters of the volume's up-case table,
-;             which is every character a kernel name can hold.  The
+; xv_upload - the first XV_UPN characters of the volume's up-case
+;             table, 0000h to 04FFh: every letter a code page has.  The
 ;             table's checksum is taken over all of it; a table that
 ;             does not check is not used, and a-z alone are folded.
+;
+; It is read straight into xv_upcase, in the volume's own state, and
+; put back to a-z if it does not check or will not read: there is no
+; room to keep 2.5K aside while it is being read.
 ;
 ; THE TABLE IS COMPRESSED: FFFFh followed by a count means that many
 ; characters map to themselves.  [xrs_upfirst] / [xrs_uplen] / [xrs_upsum]
@@ -630,17 +630,15 @@ xv_upload:
         mov     dword ptr [xul_ch],0    ; the character the next word maps
         mov     byte ptr [xul_cnt],0    ; a count is due next
         mov     byte ptr [xul_odd],0    ; half a word is in hand
-        mov     edi,OFFSET xul_tab
-        call    xv_updefault2           ; built in xul_tab, kept if it checks
 xul_clus_lp:
         mov     eax,[xul_clus]
         cmp     eax,2
-        jb      xul_out
+        jb      xul_bad
         cmp     eax,[fat_eoc]
-        jae     xul_out
+        jae     xul_bad
         mov     edi,OFFSET clus_buf
         call    fat_readclus
-        jc      xul_out
+        jc      xul_bad
         mov     dword ptr [clusbuf_clus],-1
         mov     ecx,[fat_spc]
         shl     ecx,9
@@ -676,11 +674,9 @@ xul_bnext:
         jmp     xul_clus_lp
 xul_done:
         cmp     edx,[xrs_upsum]
-        jne     xul_out
-        mov     esi,OFFSET xul_tab      ; it checks: it is the table
-        mov     edi,OFFSET xv_upcase
-        mov     ecx,256 / 2
-        rep     movsd
+        je      xul_out                 ; it checks: it is the table
+xul_bad:
+        call    xv_updefault            ; what was read so far is not kept
 xul_out:
         popad
         ret
@@ -693,7 +689,7 @@ xul_word:
         mov     byte ptr [xul_cnt],0
         movzx   eax,bx
         add     [xul_ch],eax            ; that many map to themselves, which
-        jmp     xuw_out           ; xul_tab already says
+        jmp     xuw_out           ; xv_upcase already says
 xuw_notcnt:
         cmp     bx,0FFFFh
         jne     xuw_map
@@ -701,9 +697,9 @@ xuw_notcnt:
         jmp     xuw_out
 xuw_map:
         mov     eax,[xul_ch]
-        cmp     eax,256
+        cmp     eax,XV_UPN
         jae     xuw_past
-        mov     word ptr [xul_tab+eax*2],bx
+        mov     word ptr [xv_upcase+eax*2],bx
 xuw_past:
         inc     dword ptr [xul_ch]
 xuw_out:
@@ -711,24 +707,19 @@ xuw_out:
         ret
 
 ; xv_updefault - a-z to A-Z and every other character itself, in
-;                xv_upcase; xv_updefault2 the same into xul_tab
+;                xv_upcase.  Preserves all.
 xv_updefault:
+        push    eax
         push    edi
         mov     edi,OFFSET xv_upcase
-        call    xv_updefault2
-        pop     edi
-        ret
-xv_updefault2:
-        push    eax
         push    edi
         xor     eax,eax
 xud_lp:
         stosw
         inc     eax
-        cmp     eax,256
+        cmp     eax,XV_UPN
         jb      xud_lp
         pop     edi
-        push    edi
         mov     eax,'A'
         add     edi,'a' * 2
 xud_az:
@@ -1277,10 +1268,8 @@ xv_bmptr:
         jc      xbp_fail
         push    ecx
         push    edi
-        mov     al,[fat_drive]
-        mov     cx,1
         mov     edi,OFFSET xv_bmbuf
-        call    disk_read
+        call    vol_rd1
         pop     edi
         pop     ecx
         jc      xbp_fail
@@ -2355,10 +2344,10 @@ xsy_bad:
         ret
 
 ;---------------------------------------------------------------------
-; xv_name2lfn - the set's name into lfn_buf, a byte a character: a
-;               character the kernel's names cannot hold becomes '_', as
-;               a long name's does on FAT.  ECX = its length.  Preserves
-;               all else.
+; xv_name2lfn - the set's name into lfn_buf, a byte a character: what
+;               the code page in use spells each with (nls_fromuni), and
+;               '_' for a character the page has not got, as a long
+;               name's on FAT.  ECX = its length.  Preserves all else.
 ;---------------------------------------------------------------------
 xv_name2lfn:
         push    eax
@@ -2374,10 +2363,12 @@ xv_name2lfn:
 xnl_lp:
         jecxz   xnl_done
         mov     ax,[esi]
-        or      ah,ah
-        jnz     xnl_wide
-        or      al,al
-        jnz     xnl_put
+        or      ax,ax
+        jz      xnl_wide
+        cmp     ax,80h
+        jb      xnl_put
+        call    nls_fromuni             ; ECX, EDX, ESI and EDI are kept
+        jnc     xnl_put
 xnl_wide:
         mov     al,'_'
         mov     byte ptr [xnl_lossy],1
@@ -2406,221 +2397,34 @@ xnl_done:
 ;            xv_ent for it, and [iso_lname] set when the name is not
 ;            just that field spelt out.  Preserves all.
 ;
-; A NAME THAT FITS 8.3 IS ITS OWN ALIAS, upper-cased - and still "long"
-; when it was not upper case to begin with, so that a long-name listing
-; shows it as it was written.  Any other gets the Windows basis, '~', and
-; a number that is the slot's: no two sets share a slot, so no two
-; aliases in a directory are the same, without a search for each.
+; THE CD'S RULES, BY THE CD'S ROUTINE (iso_mkboth, ISO9660.INC), so that
+; one name gets one short name on both: a name that fits 8.3 is its own
+; alias, upper-cased, and still "long" when it was not upper case to
+; begin with; any other gets the Windows basis, '~', and a number that
+; is the slot's - no two sets share a slot, so no two aliases in a
+; directory are the same, without a search for each.
+;
+; TWO THINGS MAKE A NAME LONG WHATEVER ITS SHAPE, and both go to
+; iso_mkboth as iso_lossy: a character the code page could not spell
+; (xnl_lossy), and a dot at the end.  "x." is a different name from "x"
+; on exFAT, and DOS would drop that dot; a CD's "x." is how plain ISO
+; writes a name with no extension, which is why the CD reads it as X.
 ;---------------------------------------------------------------------
 xv_alias:
         pushad
-        mov     edi,OFFSET xv_ent
-        push    ecx
-        mov     ecx,11
-        mov     al,' '
-        rep     stosb
-        pop     ecx
         mov     byte ptr [iso_lname],0
-        cmp     byte ptr [xnl_lossy],0  ; a character it could not spell:
-        jne     xal2_long               ; long, whatever its shape
-
-        ; does it fit?  1-8 then optionally a dot and 1-3; no second dot,
-        ; no character 8.3 cannot hold
-        mov     esi,OFFSET lfn_buf
-        xor     ebx,ebx                 ; EBX = characters in this part
-        mov     edx,8                   ; EDX = how many it may have
+        mov     al,[xnl_lossy]
+        jecxz   xvl_go
+        cmp     byte ptr [lfn_buf+ecx-1],'.'
+        jne     xvl_go
+        mov     al,1
+xvl_go:
+        mov     [iso_lossy],al
         mov     edi,OFFSET xv_ent
-        xor     ebp,ebp                 ; EBP = 1 once past the dot
-xal2_lp:
-        jecxz   xal2_end
-        mov     al,[esi]
-        inc     esi
-        dec     ecx
-        cmp     al,'.'
-        je      xal2_dot
-        call    xv_83ok
-        jc      xal2_long
-        cmp     ebx,edx
-        jae     xal2_long
-        call    fsr_fold
-        cmp     al,[esi-1]
-        je      xal2_case
-        mov     byte ptr [iso_lname],1  ; lower case in it: long as well
-xal2_case:
-        mov     [edi+ebx],al
-        inc     ebx
-        jmp     xal2_lp
-xal2_dot:
-        or      ebp,ebp
-        jnz     xal2_long
-        or      ebx,ebx
-        jz      xal2_long               ; ".x", or "." itself
-        jecxz   xal2_long               ; "x." - DOS would drop the dot
-        inc     ebp
-        mov     edi,OFFSET xv_ent + 8
-        xor     ebx,ebx
-        mov     edx,3
-        jmp     xal2_lp
-xal2_end:
-        or      ebx,ebx
-        jz      xal2_long
+        mov     ebx,[xv_eslot]
+        call    iso_mkboth
         popad
         ret
-
-xal2_long:
-        ; THE BASIS: letters and digits and what 8.3 can hold, up-cased,
-        ; spaces and dots dropped, at most eight; the extension from after
-        ; the last dot
-        mov     byte ptr [iso_lname],1
-        mov     edi,OFFSET xv_ent
-        mov     ecx,11
-        mov     al,' '
-        push    edi
-        rep     stosb
-        pop     edi
-        popad
-        pushad
-        mov     esi,OFFSET lfn_buf
-        ; the last dot, if any (not a leading one)
-        xor     edx,edx                 ; EDX -> after the last dot, 0 = none
-        mov     ebx,esi
-xal2_find:
-        mov     al,[ebx]
-        or      al,al
-        jz      xal2_found
-        cmp     al,'.'
-        jne     xal2_fnext
-        cmp     ebx,esi
-        je      xal2_fnext
-        lea     edx,[ebx+1]
-xal2_fnext:
-        inc     ebx
-        jmp     xal2_find
-xal2_found:
-        mov     edi,OFFSET xal2_stem
-        xor     ecx,ecx                 ; ECX = stem characters
-xal2_stem1:
-        mov     al,[esi]
-        or      al,al
-        jz      xal2_stemd
-        cmp     esi,edx
-        jne     xal2_notext
-        jmp     xal2_stemd
-xal2_notext:
-        inc     esi
-        cmp     al,' '
-        jbe     xal2_stem1
-        cmp     al,'.'
-        je      xal2_stem1
-        cmp     ecx,8
-        jae     xal2_stem1
-        call    xv_83map
-        mov     [edi+ecx],al
-        inc     ecx
-        jmp     xal2_stem1
-xal2_stemd:
-        xor     esi,esi                 ; ESI -> the last dot, 0 = there is
-        or      edx,edx                 ; no extension
-        jz      xal2_noext
-        lea     esi,[edx-1]
-xal2_noext:
-        cmp     ecx,1
-        jae     xal2_hasstem
-        mov     byte ptr [xal2_stem],'_'
-        inc     ecx
-xal2_hasstem:
-        ; the number, and the room it leaves the stem
-        mov     eax,[xv_eslot]
-        inc     eax
-        mov     ebx,10
-        push    ecx
-        mov     edi,OFFSET xal2_num + 8
-        xor     ecx,ecx
-xal2_digit:
-        xor     edx,edx
-        div     ebx
-        add     dl,'0'
-        dec     edi
-        mov     [edi],dl
-        inc     ecx
-        or      eax,eax
-        jnz     xal2_digit
-        mov     ebx,ecx                 ; EBX = digits, at EDI
-        pop     ecx
-        mov     eax,7
-        sub     eax,ebx                 ; the stem it can keep
-        cmp     ecx,eax
-        jbe     xal2_kept
-        mov     ecx,eax
-xal2_kept:
-        push    edi
-        push    esi
-        mov     esi,OFFSET xal2_stem
-        mov     edi,OFFSET xv_ent
-        rep     movsb
-        mov     byte ptr [edi],'~'
-        inc     edi
-        pop     esi
-        pop     eax                     ; the digits
-        push    esi
-        mov     esi,eax
-        mov     ecx,ebx
-        rep     movsb
-        pop     esi
-        ; the extension: up to three after the last dot
-        or      esi,esi
-        jz      xal2_done
-        cmp     byte ptr [esi],'.'
-        jne     xal2_done
-        inc     esi
-        mov     edi,OFFSET xv_ent + 8
-        xor     ecx,ecx
-xal2_ext:
-        mov     al,[esi]
-        or      al,al
-        jz      xal2_done
-        inc     esi
-        cmp     al,' '
-        jbe     xal2_ext
-        cmp     ecx,3
-        jae     xal2_done
-        call    xv_83map
-        mov     [edi+ecx],al
-        inc     ecx
-        jmp     xal2_ext
-xal2_done:
-        popad
-        ret
-
-; xv_83ok - CF if AL cannot be in an 8.3 name as it stands
-xv_83ok:
-        cmp     al,' '
-        jbe     x83_no
-        push    edi
-        push    ecx
-        mov     edi,OFFSET x83_bad
-        mov     ecx,X83_NBAD
-        repne   scasb
-        pop     ecx
-        pop     edi
-        je      x83_no
-        clc
-        ret
-x83_no:
-        stc
-        ret
-; xv_83map - AL as it goes into an alias: up-cased, '_' for what 8.3
-;            cannot hold
-xv_83map:
-        call    xv_83ok
-        jnc     x83m_ok
-        mov     al,'_'
-        ret
-x83m_ok:
-        jmp     fsr_fold
-
-x83_bad     db  '"*+,/:;<=>?[\]|'
-X83_NBAD    EQU     $ - x83_bad
 
 ;---------------------------------------------------------------------
 ; xv_lblsynth - ESI -> the root's label entry: xv_ent is the volume
@@ -2644,8 +2448,10 @@ xls_cnt:
         pop     edi
 xls_lp:
         lodsw
-        or      ah,ah
-        jz      xls_narrow
+        cmp     ax,80h
+        jb      xls_narrow
+        call    nls_fromuni
+        jnc     xls_narrow
         mov     al,'_'
 xls_narrow:
         call    fsr_fold
@@ -3054,37 +2860,10 @@ xv_83name:
         pushad
         mov     esi,OFFSET xv_ent
         mov     edi,OFFSET xv_nbuf
-        xor     ecx,ecx
-x8n_base:
-        cmp     ecx,8
-        jae     x8n_ext
-        mov     al,[esi+ecx]
-        cmp     al,' '
-        je      x8n_ext
-        or      ecx,ecx
-        jnz     x8n_bput
-        cmp     al,05h                  ; FAT's stand-in for a leading E5h
-        jne     x8n_bput
-        mov     al,0E5h
-x8n_bput:
-        stosb
-        inc     ecx
-        jmp     x8n_base
-x8n_ext:
-        cmp     byte ptr [esi+8],' '
-        je      x8n_done
-        mov     al,'.'
-        stosb
-        mov     ecx,8
-x8n_e:
-        cmp     ecx,11
-        jae     x8n_done
-        mov     al,[esi+ecx]
-        cmp     al,' '
-        je      x8n_done
-        stosb
-        inc     ecx
-        jmp     x8n_e
+        call    name83_put              ; as "NAME.EXT" (INT21.INC); ESI kept
+        cmp     byte ptr [esi],05h      ; FAT's stand-in for a leading E5h,
+        jne     x8n_done                ; which is the first character out
+        mov     byte ptr [xv_nbuf],0E5h
 x8n_done:
         sub     edi,OFFSET xv_nbuf
         mov     [xv_nlen],edi
@@ -3095,7 +2874,8 @@ x8n_done:
 ; xv_putname - the name in xv_nbuf / xv_nlen into the set in xv_set: its
 ;              length and hash in the stream, its name entries rebuilt,
 ;              SecondaryCount to match, the checksum.  Benign entries
-;              after the name are kept.  CF if the name will not fit.
+;              after the name are kept.  CF if the name will not fit,
+;              or has a letter whose capital is not known (xv_namecan).
 ;---------------------------------------------------------------------
 xv_putname:
         pushad
@@ -3104,6 +2884,8 @@ xv_putname:
         jz      xpn_fail
         cmp     ecx,XF_NAMEMAX
         ja      xpn_fail
+        call    xv_namecan
+        jc      xpn_fail
         ; the benign entries the old set had after its name, aside
         movzx   eax,byte ptr [xv_set+32+XFE_NLEN]
         add     eax,14
@@ -3146,6 +2928,7 @@ xpn_char:
         xor     eax,eax
         jecxz   xpn_pad
         lodsb
+        call    nls_touni               ; what the byte is, in UCS-2
         dec     ecx
 xpn_pad:
         stosw
@@ -3169,30 +2952,78 @@ xpn_fail:
 
 ;---------------------------------------------------------------------
 ; xv_hashname - the stream's NameHash, over the name in xv_nbuf /
-;               xv_nlen up-cased by the volume's own table.  Preserves
-;               all.
+;               xv_nlen: each byte as the character it is (nls_touni),
+;               up-cased by the volume's own table.  Preserves all.
+;
+; xv_upcase is the table's first XV_UPN characters, which has every
+; letter a code page has.  A character from 2000h up - the lines,
+; blocks and signs - is its own capital; one between has been refused
+; by xv_namecan.
 ;---------------------------------------------------------------------
 xv_hashname:
         pushad
         mov     esi,OFFSET xv_nbuf
         mov     ecx,[xv_nlen]
-        xor     eax,eax                 ; AX = the hash
+        xor     edx,edx                 ; DX = the hash
 xhn_lp:
         jecxz   xhn_done
-        movzx   ebx,byte ptr [esi]
+        mov     al,[esi]
         inc     esi
+        call    nls_touni
+        movzx   ebx,ax
+        cmp     ebx,XV_UPN
+        jae     xhn_own
         mov     bx,[xv_upcase+ebx*2]
+xhn_own:
+        mov     eax,edx
         ror     ax,1
         add     al,bl
         adc     ah,0
         ror     ax,1
         add     al,bh
         adc     ah,0
+        mov     edx,eax
         dec     ecx
         jmp     xhn_lp
 xhn_done:
-        mov     word ptr [xv_set+32+XFE_HASH],ax
+        mov     word ptr [xv_set+32+XFE_HASH],dx
         popad
+        ret
+
+;---------------------------------------------------------------------
+; xv_namecan - CF set when the name in xv_nbuf / xv_nlen has a character
+;              this kernel cannot write on an exFAT volume: one from
+;              XV_UPN (0500h) to 1FFFh.  Preserves all.
+;
+; THE NAME HASH IS TAKEN OVER THE NAME IN CAPITALS, the volume's own
+; up-case table deciding what a capital is, and Windows does not find
+; a file whose hash is wrong.  The kernel keeps that table as far as
+; 04FFh (xv_upload), which is every letter the code pages COUNTRY.SYS
+; has can spell.  A page added later with letters past that - Hebrew,
+; Arabic, Armenian - would have a NEW name with one refused here
+; rather than written with a hash that may be wrong, until XV_UPN is
+; raised to take them in.
+;---------------------------------------------------------------------
+xv_namecan:
+        pushad
+        mov     esi,OFFSET xv_nbuf
+        mov     ecx,[xv_nlen]
+xnc_lp:
+        jecxz   xnc_ok
+        mov     al,[esi]
+        inc     esi
+        dec     ecx
+        call    nls_touni
+        cmp     ax,XV_UPN
+        jb      xnc_lp
+        cmp     ax,2000h
+        jae     xnc_lp
+        popad
+        stc
+        ret
+xnc_ok:
+        popad
+        clc
         ret
 
 ;---------------------------------------------------------------------
@@ -3850,6 +3681,8 @@ xi69_fs:
         mov     dword ptr [edi+4],'   T'
         popad
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 xi69_noname db  'NO NAME    '
 
 ;=====================================================================
@@ -3931,19 +3764,18 @@ xdg_isroot  db  0
 xup_isroot  db  0
             db  0,0
 xup_start   dd  0
-xal2_stem   db  8 dup(0)
-xal2_num    db  8 dup(0)
 xnl_lossy   db  0                       ; the name had a character the
             db  0,0,0                   ; kernel's names cannot hold
 
-_DOS    ENDS
+_DDATA    ENDS
 _KBSS   SEGMENT
 xv_set      db  XV_SETMAX * 32 dup(?)   ; a set, as read or to be written
 xpn_keep    db  XV_SETMAX * 32 dup(?)   ; its benign entries, while its name
                                         ; is rebuilt
 xv_setsave  db  XV_SETMAX * 32 dup(?)   ; xv_set, while a directory's own
                                         ; entry is rewritten (xv_dirgrew)
-xul_tab     dw  256 dup(?)              ; an up-case table being read
 xv_bsave    db  512 dup(?)              ; the boot sector, from the mount
 _KBSS   ENDS
+_DDATA    SEGMENT
+_DDATA  ENDS
 _DOS    SEGMENT
