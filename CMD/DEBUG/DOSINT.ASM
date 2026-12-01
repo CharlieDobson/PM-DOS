@@ -29,6 +29,7 @@
         .model  flat
 
         include pmdos.inc
+        include d32crt.inc
 D32STACK        equ     10000h          ; the assembler parses by recursion
 
         extrn   _dos_entry:near
@@ -40,18 +41,7 @@ D32STACK        equ     10000h          ; the assembler parses by recursion
 
         D32_HEAD SLOT_IMAGE,<OFFSET start>,0,D32STACK
 
-start:
-        push    ds
-        pop     es
-        cld
-        mov     edi,offset _edata
-        mov     ecx,offset _end
-        sub     ecx,edi
-        xor     eax,eax
-        rep     stosb
-        call    _dos_entry
-        mov     eax,4C00h               ; not reached: sys_exit() ends us
-        int     21h
+        D32C_START 4C00h   ; not reached: sys_exit() ends us
 
 ; the three thunks share one body: EAX = the vector's own short call
         public  _int21
@@ -121,20 +111,10 @@ do26:   int     26h
 
 ; u32 port_in( u32 port ) / void port_out( u32 port, u32 value )
         public  _port_in
-_port_in proc   near
-        mov     edx,[esp+4]
-        xor     eax,eax
-        in      al,dx
-        ret
-_port_in endp
+        D32C_PORTIN
 
         public  _port_out
-_port_out proc  near
-        mov     edx,[esp+4]
-        mov     eax,[esp+8]
-        out     dx,al
-        ret
-_port_out endp
+        D32C_PORTOUT
 
 ; void loop_run( void (*body)( void ) ) - call BODY for ever; a ^C
 ; comes back here, with this stack, and calls it again

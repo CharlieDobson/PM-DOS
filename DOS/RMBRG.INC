@@ -58,6 +58,7 @@ RB_SIGVAL       EQU     42475250h       ; BRG_SIGVAL, 'PRGB'
 RB_NDTF_NIC     EQU     1               ; NDTF_NIC
 RB_NDTF_STACK   EQU     2               ; NDTF_STACK
 RB_NDTF_REDIR   EQU     4               ; NDTF_REDIR
+RB_NIC_SERVICE  EQU     4               ; NIC_SERVICE - the card's ring into its queues
 RB_NIC_WAKE     EQU     5               ; NIC_WAKE - the parked card, up and polled
 RB_SOCK_PUMP    EQU     11              ; SOCK_PUMP - the stack, one step
 
@@ -244,8 +245,13 @@ rbu_out:
 ;            with the caller's interrupts let in between, so Windows'
 ;            clock and keyboard run while the server answers.  SOCK_PUMP
 ;            is handed the request's registers too, and reads none of
-;            them.  -> CF clear and NR_STATUS, or CF when there is no
-;            way in.  Registers kept.
+;            them.  With no TCP/IP stack loaded - a share reached over
+;            NETBEUI.SYS alone - SOCK_PUMP has nobody to answer it, and
+;            it is what drains the card; so then the card is drained
+;            here (NIC_SERVICE), which puts NetBEUI's frames in its own
+;            queue, and NETBEUI.SYS reads them when SMBFS calls it.
+;            -> CF clear and NR_STATUS, or CF when there is no way in.
+;            Registers kept.
 ;=====================================================================
 rb_redir:
         pushad
@@ -266,6 +272,11 @@ rbr_poll:                               ; which runs under Windows)
         mov     eax,RB_NDTF_STACK
         mov     ebx,RB_SOCK_PUMP
         call    rb_call
+        jnc     rbr_resume              ; the stack drained the card
+        mov     eax,RB_NDTF_NIC         ; no stack: drain the card here
+        mov     ebx,RB_NIC_SERVICE
+        call    rb_call
+rbr_resume:
         mov     eax,RB_NDTF_REDIR
         mov     ebx,esi
         call    rb_call

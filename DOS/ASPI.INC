@@ -608,6 +608,8 @@ arn_bad:
         popad
         stc
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; Data
@@ -625,3 +627,5 @@ scsi_on     db  1                       ; SCSI=ON|OFF: look for cards
 asc_inq     db  36 dup (0)
 asc_srq     db  SRQ_SIZE dup (0)
 aspi_tmpl   db  HBA_LEN dup (0)
+_DDATA  ENDS
+_DOS    SEGMENT

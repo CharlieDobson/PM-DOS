@@ -11,6 +11,8 @@
 ; sharing the cable.
 ;=====================================================================
         .486
+        INCLUDE TQPUT.INC
+
 _AR     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_AR, DS:_AR, ES:_AR, SS:_AR
         ORG     0
@@ -444,15 +446,7 @@ say:
         int     21h
         ret
 
-putc:
-        push    ax
-        push    dx
-        mov     dl,al
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
+        TQ_PUTC_AL
 
 puthex:                                 ; EAX, CL digits
         push    eax

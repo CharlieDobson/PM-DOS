@@ -32,6 +32,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _IT     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_IT, DS:_IT, ES:_IT, SS:_IT
         ORG     0
@@ -176,64 +178,14 @@ i28:
 ;=====================================================================
 ; helpers
 ;=====================================================================
-good:
-        push    dx
-        mov     dx,OFFSET msg_ok
-        call    puts
-        pop     dx
-        ret
-bad:
-        push    dx
-        mov     dx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     dx
-        ret
-crlf:
-        push    dx
-        mov     dx,OFFSET msg_crlf
-        call    puts
-        pop     dx
-        ret
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
-putc:
-        push    ax
-        push    dx
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
-put4:
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-put2:
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
-        push    ax
-        and     al,0Fh
-        call    put1
-        pop     ax
-        ret
-put1:
-        and     al,0Fh
-        add     al,'0'
-        cmp     al,'9'
-        jbe     put1a
-        add     al,7
-put1a:
-        mov     dl,al
-        call    putc
-        ret
+        TQ_SAYMSG good, dx, msg_ok, puts
+        TQ_BAD
+        TQ_SAYMSG crlf, dx, msg_crlf, puts
+        TQ_PUTS ax
+        TQ_PUTC
+        TQ_PUT4
+        TQ_PUT2
+        TQ_PUT1
 
 ;=====================================================================
 msg_hi      db  13,10,'IDLETEST - INT 28h, the hook a resident program waits on',13,10,'$'

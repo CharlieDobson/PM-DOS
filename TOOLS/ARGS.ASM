@@ -22,6 +22,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _ARGS   SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_ARGS, DS:_ARGS, ES:_ARGS, SS:_ARGS
         ORG     0
@@ -269,41 +271,10 @@ fcb_ch:
         call    crlf
         ret
 
-put4:                                   ; AX in hex
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-put2:                                   ; AL in hex
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
-        push    ax
-        and     al,0Fh
-        call    put1
-        pop     ax
-        ret
-put1:
-        add     al,'0'
-        cmp     al,'9'
-        jbe     put1a
-        add     al,7
-put1a:
-        mov     dl,al
-        push    ax
-        mov     ah,02h
-        int     21h
-        pop     ax
-        ret
-crlf:
-        mov     dl,13
-        mov     ah,02h
-        int     21h
-        mov     dl,10
-        mov     ah,02h
-        int     21h
-        ret
+        TQ_PUT4
+        TQ_PUT2
+        TQ_PUT1_INT
+        TQ_CRLF_INT
 
 fcb_ax      dw  0
 msg_hi      db  'ARGS.COM - what a 16-bit program was handed:',13,10,'$'

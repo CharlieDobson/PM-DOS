@@ -42,6 +42,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _DV     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_DV, DS:_DV, ES:_DV, SS:_DV
         ORG     0
@@ -692,24 +694,7 @@ fin_put:
         mov     dx,[rmold60]
         movzx   edx,dx
         int     31h
-fin_say:
-        mov     dx,OFFSET msg_res
-        call    puts
-        mov     dx,OFFSET results
-        call    puts
-        mov     dx,OFFSET msg_crlf
-        call    puts
-        cmp     byte ptr [fails],0
-        jne     failed
-        mov     dx,OFFSET msg_pass
-        call    puts
-        mov     ax,4C00h
-        int     21h
-failed:
-        mov     dx,OFFSET msg_fail
-        call    puts
-        mov     ax,4C01h
-        int     21h
+        TQ_WRAPUP fin_say, dx
 
 ;=====================================================================
 ; The handlers, in protected mode.  A code segment cannot be written
@@ -902,72 +887,13 @@ ticks:
         ret
 
 ;=====================================================================
-good:
-        push    dx
-        mov     dl,'.'
-        call    tally
-        mov     dx,OFFSET msg_ok
-        call    puts
-        pop     dx
-        ret
-bad:
-        push    dx
-        mov     dl,'X'
-        call    tally
-        mov     dx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     dx
-        ret
-tally:
-        push    bx
-        mov     bx,[resptr]
-        mov     [bx],dl
-        inc     bx
-        mov     byte ptr [bx],'$'
-        mov     [resptr],bx
-        pop     bx
-        ret
+        TQ_GOOD_TALLY dx
+        TQ_BAD_TALLY dx
+        TQ_TALLY bx
 
-puts:
-        push    ax
-        movzx   edx,dx                  ; DS:EDX, to a 32-bit client
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
-putc:
-        push    ax
-        push    dx
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
-put4:                                   ; AX in hex, and a space
-        push    ax
-        push    cx
-        push    dx
-        mov     cx,4
-p4_lp:
-        rol     ax,4
-        push    ax
-        and     al,0Fh
-        add     al,'0'
-        cmp     al,'9'
-        jbe     p4_d
-        add     al,7
-p4_d:
-        mov     dl,al
-        call    putc
-        pop     ax
-        loop    p4_lp
-        mov     dl,' '
-        call    putc
-        pop     dx
-        pop     cx
-        pop     ax
-        ret
+        TQ_PUTS_DPMI
+        TQ_PUTC
+        TQ_PUT4_SP
 
 ;=====================================================================
 entry_off   dw  0

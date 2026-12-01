@@ -34,6 +34,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _HK     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_HK, DS:_HK, ES:_HK, SS:_HK
         ORG     0
@@ -1094,31 +1096,8 @@ rc_out:
         ret
 
 ; find_self - this program's own path, out of the end of its
-;             environment, into [self]
-find_self:
-        push    ds
-        mov     ax,word ptr ds:[2Ch]
-        mov     ds,ax
-        xor     si,si
-fs_var:
-        cmp     byte ptr [si],0
-        je      fs_end
-fs_skip:
-        lodsb
-        or      al,al
-        jnz     fs_skip
-        jmp     short fs_var
-fs_end:
-        add     si,3                    ; the NUL and the string count
-        mov     di,OFFSET self
-fs_copy:
-        lodsb
-        mov     cs:[di],al
-        inc     di
-        or      al,al
-        jnz     fs_copy
-        pop     ds
-        ret
+;             environment, into self (TQPUT.INC)
+        TQ_FIND_SELF 144
 
 ; kb_flush - empty the BIOS keyboard buffer
 kb_flush:
@@ -1167,14 +1146,7 @@ pass:
         pop     dx
         call    puts
         ret
-fail:
-        push    dx
-        mov     dx,OFFSET m_fail
-        call    puts
-        pop     dx
-        call    puts
-        inc     word ptr [nfail]
-        ret
+        TQ_FAIL_COUNT
 
 ; puts - the ASCIIZ at DX, to standard output
 puts:
@@ -1236,31 +1208,7 @@ ph_dig:
         ret
 
 ; putdec - AX in decimal
-putdec:
-        push    ax
-        push    bx
-        push    cx
-        push    dx
-        mov     bx,10
-        xor     cx,cx
-pd_div:
-        xor     dx,dx
-        div     bx
-        push    dx
-        inc     cx
-        or      ax,ax
-        jnz     pd_div
-pd_out:
-        pop     dx
-        add     dl,'0'
-        mov     ah,02h
-        int     21h
-        loop    pd_out
-        pop     dx
-        pop     cx
-        pop     bx
-        pop     ax
-        ret
+        TQ_PUTDEC
 
 ;=====================================================================
 ; Data
@@ -1319,7 +1267,7 @@ pb_env      dw  0
 pb_tail     dd  0
 pb_fcb1     dd  0
 pb_fcb2     dd  0
-self        db  128 dup(0)
+self        db  144 dup(0)              ; the longest path EXEC takes, and its NUL
 secbuf      db  4096 dup(0)
 secbuf2     db  4096 dup(0)
 prog_end    LABEL BYTE

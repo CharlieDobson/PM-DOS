@@ -129,11 +129,7 @@ no_lba:
         mov     bx,OFFSET S2_BASE
         mov     cx,S2_SECTORS
 s1_lp:
-        push    cx
-        push    eax
-        call    read1
-        pop     eax
-        pop     cx
+        call    read1                   ; keeps every register, all 32 bits
         inc     eax
         add     bx,512
         loop    s1_lp

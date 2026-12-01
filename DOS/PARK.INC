@@ -130,6 +130,8 @@ pk_nofill:
         call    park_chaincut           ; ...and the memory that is about to
                                         ; stop existing
         call    park_fillhdr
+        call    park_frames             ; the EXECs the kernel has open, as
+                                        ; DOS would have left them
         call    park_savevecs           ; the IVT as the boxes left it
         xor     al,al
         call    nd_park                 ; the 32-bit drivers: the machine
@@ -139,6 +141,10 @@ pk_nofill:
 
         ; And we are back.
         call    park_recover
+        ; RMDOS's 2Bh and 2Dh write the clock chip, and a program under
+        ; Windows may have set the clock that way: 2Ch starts from the
+        ; chip again, not from the count it kept before the park.
+        mov     byte ptr [clk_state],CLKS_NEW
         movzx   eax,word ptr [park_exit]
         clc
         jmp     short pk_out
@@ -255,6 +261,119 @@ park_fromv86:
         popad
         ret
 
+;=====================================================================
+; park_frames - give every EXEC still open in the box the frame DOS
+;               would have left on the caller's stack, and stamp the
+;               caller's PSP with it.
+;
+; RMDOS RESUMES A PARENT THE WAY DOS DOES: on the frame its PSP+2Eh
+; names, which DOS stamps on every INT 21h, so that for a parent
+; waiting in 4Bh it is the EXEC's own frame (RMMEM.INC, term_common).
+; The kernel's EXEC keeps the parent's registers on its nesting stack
+; instead (vdm_push) and leaves +2Eh at zero, and that was enough for
+; as long as the only program that ended under RMDOS was the one that
+; had parked: it goes home, and the kernel unwinds the rest.
+;
+; Windows' standard-mode swapper ends under RMDOS.  WIN.COM EXECs
+; WSWAP.EXE, WSWAP EXECs DOSX.EXE, and DOSX parks.  To run a DOS
+; program from Windows, WSWAP writes Windows' memory to a swap file
+; and ends with 4Ch; WIN.COM, which owns the loop, EXECs DSWAP.EXE to
+; run the program and then WSWAP again to read Windows back.  WSWAP's
+; 4Ch had no
+; frame to return to and its terminate address was PM-DOS's INT 22h
+; stub, which under RMDOS is a bare IRET - so the IRET took three words
+; from past the end of WSWAP's own frame and the machine ran into the
+; vector table: a black screen, and the DOS program never ran.
+;
+; So each level the kernel has open gets what DOS would have written
+; at its 4Bh: the parent's registers below its SP, in RMDOS's frame
+; layout (RMF_*), and that frame's SS:SP at +2Eh of the PSP that was
+; current at the call.  The stub then says "resume the parent there"
+; (term_kexec).  The memory below a waiting parent's SP is where DOS
+; itself puts the frame, and nothing else may use it while the parent
+; waits.  The kernel never reads +2Eh, so nothing is put back.
+;
+; Level 0 is the 32-bit side's empty context and has no frame.  A
+; level is skipped when its PSP is not a PSP, when SP leaves no room
+; under it, or when the frame or the PSP is not in conventional memory.
+;=====================================================================
+park_frames:
+        pushad
+        mov     ecx,dword ptr ds:[vdm_depth]
+        cmp     ecx,VDM_MAXNEST
+        jbe     pfr_depth
+        mov     ecx,VDM_MAXNEST
+pfr_depth:
+        mov     ebx,1
+pfr_level:
+        cmp     ebx,ecx
+        jae     pfr_done
+        mov     esi,ebx
+        imul    esi,VF_LEN
+        add     esi,OFFSET vdm_stack    ; the parent, as its 4Bh left it
+
+        ; the PSP that call stamped: the one current when it was made
+        movzx   edx,word ptr [esi+VF_CURPSP]
+        or      edx,edx
+        jz      pfr_next
+        shl     edx,4
+        lea     eax,[edx+RSP_SIZE]
+        cmp     eax,dword ptr [lm_top]
+        ja      pfr_next
+        cmp     word ptr [edx+RSP_INT20],20CDh
+        jne     pfr_next
+
+        ; the frame, RMF_LEN bytes under the SP of the call
+        movzx   ebp,word ptr [esi+VF_CTX+V86C_ESP]
+        cmp     ebp,RMF_LEN
+        jb      pfr_next
+        sub     ebp,RMF_LEN
+        movzx   edi,word ptr [esi+VF_CTX+V86C_SS]
+        shl     edi,4
+        add     edi,ebp
+        lea     eax,[edi+RMF_LEN]
+        cmp     eax,dword ptr [lm_top]
+        ja      pfr_next
+
+        mov     ax,word ptr [esi+VF_CTX+V86C_ES]
+        mov     word ptr [edi+RMF_ES],ax
+        mov     ax,word ptr [esi+VF_CTX+V86C_DS]
+        mov     word ptr [edi+RMF_DS],ax
+        mov     ax,word ptr [esi+VF_CTX+V86C_EDI]
+        mov     word ptr [edi+RMF_DI],ax
+        mov     ax,word ptr [esi+VF_CTX+V86C_ESI]
+        mov     word ptr [edi+RMF_SI],ax
+        mov     ax,word ptr [esi+VF_CTX+V86C_EBP]
+        mov     word ptr [edi+RMF_BP],ax
+        mov     ax,word ptr [esi+VF_CTX+V86C_ESP]
+        mov     word ptr [edi+RMF_SP],ax
+        mov     ax,word ptr [esi+VF_CTX+V86C_EBX]
+        mov     word ptr [edi+RMF_BX],ax
+        mov     ax,word ptr [esi+VF_CTX+V86C_EDX]
+        mov     word ptr [edi+RMF_DX],ax
+        mov     ax,word ptr [esi+VF_CTX+V86C_ECX]
+        mov     word ptr [edi+RMF_CX],ax
+        mov     ax,word ptr [esi+VF_CTX+V86C_EAX]
+        mov     word ptr [edi+RMF_AX],ax
+        mov     ax,word ptr [esi+VF_CTX+V86C_EIP]       ; already past the
+        mov     word ptr [edi+RMF_IP],ax                ; INT 21h
+        mov     ax,word ptr [esi+VF_CTX+V86C_CS]
+        mov     word ptr [edi+RMF_CS],ax
+        mov     ax,word ptr [esi+VF_CTX+V86C_FLAGS]     ; the monitor's bits
+        and     ax,0FFFh                                ; out, as park_fromv86
+        or      ax,EFL_IF                               ; has it
+        mov     word ptr [edi+RMF_FL],ax
+
+        mov     word ptr [edx+RSP_STACK],bp
+        mov     ax,word ptr [esi+VF_CTX+V86C_SS]
+        mov     word ptr [edx+RSP_STACK+2],ax
+pfr_next:
+        inc     ebx
+        jmp     short pfr_level
+pfr_done:
+        popad
+        ret
+
 ;---------------------------------------------------------------------
 ; park_filesopen - CF set if this process has a file open.
 ;---------------------------------------------------------------------
@@ -345,11 +464,7 @@ plr_opened:
         mov     dword ptr [park_lderr],ERR_BADDATA
 
         ; How big?  Seek to the end and back.
-        movzx   ebx,word ptr [park_hnd]
-        mov     eax,4202h
-        xor     ecx,ecx
-        xor     edx,edx
-        call    k21
+        call    park_fsize
         jc      plr_bad
         mov     dword ptr [park_size],eax
         cmp     eax,RM_ORG + 100h
@@ -458,8 +573,9 @@ plr_low:
                                         ; failure it deliberately puts
                                         ; the largest free run there
 
-        ; A SEGMENT RESERVED WHEN WIN386.EXE WAS LOADED - vl_winres in
-        ; VDM.INC - is taken if it is still the block that was reserved:
+        ; A SEGMENT RESERVED WHEN WIN386.EXE OR STANDARD MODE'S SWAPPER
+        ; WAS LOADED - vl_winres in VDM.INC - is taken if it is still the
+        ; block that was reserved:
         ; the right size, wearing RMDOS's name, and still allocated.  A
         ; reservation is made once and forgotten here whatever becomes
         ; of it, so a Windows that never parked cannot leave a stale
@@ -520,25 +636,9 @@ plr_fresh:
         ; keeps the cache its own segment holds), RMCD's room next.
         mov     byte ptr [park_cdroom],0
         mov     byte ptr [park_cmroom],0
-        call    park_cmparas
-        mov     edi,ebx                 ; EDI = the tables' paragraphs, or 0
-        mov     esi,PARK_RMPARAS        ; ESI = RMDOS's, and RMCD's room
-        call    park_cdfind
-        jc      plr_try
-        add     esi,PARK_CDPARAS
-plr_try:
-        lea     ebx,[esi+edi]
-        call    lm_alloc                ; -> AX = segment
-        jnc     plr_fits
-        or      edi,edi
-        jz      plr_lesscd
-        xor     edi,edi
-        jmp     short plr_try
-plr_lesscd:
-        cmp     esi,PARK_RMPARAS
-        je      plr_nolow
-        mov     esi,PARK_RMPARAS
-        jmp     short plr_try
+        call    park_rmalloc            ; -> AX = the segment, ESI = RMDOS's
+        jc      plr_nolow               ; paragraphs and RMCD's room if it got
+                                        ; it, EDI = the tables', or 0
 plr_fits:
         cmp     esi,PARK_RMPARAS
         je      plr_fitcm
@@ -602,10 +702,7 @@ IFDEF RMDOS_BISECT
         pop     eax
 ENDIF
 
-        movzx   ebx,word ptr [park_hnd]
-        mov     eax,3E00h
-        call    k21
-        mov     word ptr [park_hnd],0
+        call    park_close
         pop     edi
         pop     esi
         pop     edx
@@ -614,10 +711,7 @@ ENDIF
         clc
         ret
 plr_bad:
-        movzx   ebx,word ptr [park_hnd]
-        mov     eax,3E00h
-        call    k21
-        mov     word ptr [park_hnd],0
+        call    park_close
 plr_nofile:
         pop     edi
         pop     esi
@@ -625,6 +719,69 @@ plr_nofile:
         pop     ecx
         pop     ebx
         stc
+        ret
+
+;---------------------------------------------------------------------
+; park_close - the file in park_hnd is closed, and park_hnd says there
+;              is none.  EAX and EBX are used; the flags are the
+;              close's.  It was four lines at each of the places a
+;              load ends, well or badly.
+;---------------------------------------------------------------------
+park_close:
+        movzx   ebx,word ptr [park_hnd]
+        mov     eax,3E00h
+        call    k21
+        mov     word ptr [park_hnd],0
+        ret
+
+;--- park_fsize - [park_hnd]'s file seeked to its end -> EAX = its
+;--- size, CF from the seek.  EBX, ECX and EDX lost.
+park_fsize:
+        movzx   ebx,word ptr [park_hnd]
+        mov     eax,4202h
+        xor     ecx,ecx
+        xor     edx,edx
+        jmp     k21
+;---------------------------------------------------------------------
+; park_rmalloc - the low block RMDOS goes in: its 64K, RMCD.SYS's room
+;               after it when there is a CD-ROM for it to serve, and
+;               the cache tables' block after that when WINCACHE= asked
+;               for one.  What does not fit is left out, the tables
+;               first and RMCD's room next.
+;               -> AX = the segment, ESI = RMDOS's paragraphs with
+;               RMCD's if it got them, EDI = the tables' paragraphs or
+;               0.  CF if not even RMDOS's 64K fits.  EBX is lm_alloc's.
+;
+; ONE ROUTINE, BECAUSE TWO CALLERS HAVE TO AGREE.  vl_winres (VDM.INC)
+; reserves the block when WIN386, WSWAP or DSWAP is loaded, and
+; park_loadrm takes a fresh one when none was reserved; plr_rescd then
+; tells what a reserved block holds from its length alone.  Each had
+; this fit written out, and a size or an order changed in one of them
+; would have made that reading wrong.
+;---------------------------------------------------------------------
+park_rmalloc:
+        call    park_cmparas
+        mov     edi,ebx                 ; EDI = the tables' paragraphs, or 0
+        mov     esi,PARK_RMPARAS        ; ESI = RMDOS's, and RMCD's room
+        call    park_cdneed             ; a CD-ROM, or an .ISO image
+        jc      pra_try
+        add     esi,PARK_CDPARAS
+pra_try:
+        lea     ebx,[esi+edi]
+        call    lm_alloc                ; -> AX = segment
+        jnc     pra_out
+        or      edi,edi
+        jz      pra_lesscd
+        xor     edi,edi
+        jmp     short pra_try
+pra_lesscd:
+        cmp     esi,PARK_RMPARAS
+        je      pra_none
+        mov     esi,PARK_RMPARAS
+        jmp     short pra_try
+pra_none:
+        stc
+pra_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -711,20 +868,77 @@ pcf_none:
         ret
 
 ;---------------------------------------------------------------------
+; park_isoimgs - the MOUNTed .ISO images RMCD serves under Windows (RMCD
+;               2, 2026-11-26): each one's letter and unit into park_isos,
+;               RCH_IMGMAX at most, how many in park_nisos.  CF if none.
+;               All registers kept.
+; park_cdneed - CF clear if RMCD has anything to serve: a CD-ROM
+;               (park_cdfind) or an .ISO image.  All registers kept.
+;---------------------------------------------------------------------
+park_isoimgs:
+        pushad
+        mov     byte ptr [park_nisos],0
+        mov     esi,OFFSET img_tbl
+        mov     edi,OFFSET park_isos
+        xor     ecx,ecx
+pii_slot:
+        mov     al,[esi+IM_FLAGS]
+        and     al,IMF_USED OR IMF_ISO
+        cmp     al,IMF_USED OR IMF_ISO
+        jne     pii_next
+        movzx   eax,byte ptr [esi+IM_LETTER]
+        cmp     al,[drv_count]
+        jae     pii_next
+        imul    edx,eax,DRV_LEN
+        test    byte ptr [drv_tbl + edx + DRV_FLAGS],DRVF_PRESENT
+        jz      pii_next
+        cmp     byte ptr [park_nisos],RCH_IMGMAX
+        jae     pii_next
+        mov     [edi],al                        ; the letter
+        lea     eax,[ecx + IMG_UNIT_BASE]
+        mov     [edi+1],al                      ; and the unit
+        add     edi,2
+        inc     byte ptr [park_nisos]
+pii_next:
+        add     esi,IM_LEN
+        inc     ecx
+        cmp     ecx,IMG_MAX
+        jb      pii_slot
+        popad
+        cmp     byte ptr [park_nisos],1         ; CF if none
+        ret
+
+park_cdneed:
+        call    park_cdfind
+        jnc     pcn_out
+        call    park_isoimgs
+pcn_out:
+        ret
+
+;---------------------------------------------------------------------
 ; park_loadcd - RMCD.SYS into the room after RMDOS's 64K, when the block
 ;               has that room (park_cdroom) and there is a CD-ROM letter
-;               for it.  -> park_cdseg, or 0 if there is no CD under
-;               Windows this time, which is not an error: the letter is
-;               then simply not there, as it would not be on a DOS with
-;               no CD-ROM driver loaded.  All registers kept.
+;               or an .ISO image for it.  -> park_cdseg, or 0 if there
+;               is no CD under Windows this time, which is not an error:
+;               the letter is then simply not there, as it would not be
+;               on a DOS with no CD-ROM driver loaded.  All registers
+;               kept.
 ;---------------------------------------------------------------------
 park_loadcd:
         pushad
         mov     word ptr [park_cdseg],0
         cmp     byte ptr [park_cdroom],0
         je      plc_out
-        call    park_cdfind
-        jc      plc_out
+        call    park_isoimgs                    ; the images, if any
+        call    park_cdfind                     ; ...and the drive
+        jnc     plc_have
+        mov     byte ptr [park_cdlet],0FFh      ; no drive: the images only,
+        mov     byte ptr [park_cdsel],0         ; if there are any
+        mov     word ptr [park_cdbase],0
+        mov     word ptr [park_cdctrl],0
+        cmp     byte ptr [park_nisos],0
+        je      plc_out
+plc_have:
         ; An ordinary file, with the system's others: beside the
         ; interpreter, or in the boot drive's root.  SYS does not carry
         ; it and nothing has to have it - so the copy found is whichever
@@ -735,15 +949,11 @@ park_loadcd:
         call    sys_open
         jc      plc_out
         mov     word ptr [park_hnd],ax
-        movzx   ebx,ax
-        mov     eax,4202h
-        xor     ecx,ecx
-        xor     edx,edx
-        call    k21
+        call    park_fsize
         jc      plc_close
         cmp     eax,PARK_CDPARAS * 16
         ja      plc_close                       ; it would not fit its room
-        cmp     eax,RCH_CTRL + 2
+        cmp     eax,RCH_LEN
         jb      plc_close
         mov     dword ptr [park_cdsize],eax
         movzx   ebx,word ptr [park_hnd]
@@ -775,14 +985,18 @@ park_loadcd:
         mov     [edx+RCH_BASE],ax
         mov     ax,[park_cdctrl]
         mov     [edx+RCH_CTRL],ax
+        mov     dword ptr [edx+RCH_IMGIO],0     ; RMDOS's to fill in
+        mov     al,[park_nisos]
+        mov     [edx+RCH_IMGN],al
+        mov     eax,dword ptr [park_isos]       ; RCH_IMGMAX * 2 = 8 bytes
+        mov     dword ptr [edx+RCH_IMGS],eax
+        mov     eax,dword ptr [park_isos+4]
+        mov     dword ptr [edx+RCH_IMGS+4],eax
         jmp     short plc_close
 plc_bad:
         mov     word ptr [park_cdseg],0
 plc_close:
-        movzx   ebx,word ptr [park_hnd]
-        mov     eax,3E00h
-        call    k21
-        mov     word ptr [park_hnd],0
+        call    park_close
 plc_out:
         popad
         ret
@@ -809,11 +1023,7 @@ park_loadprog:
         jc      plp_bad2
         mov     word ptr [park_hnd],ax
 
-        movzx   ebx,word ptr [park_hnd]
-        mov     eax,4202h
-        xor     ecx,ecx
-        xor     edx,edx
-        call    k21
+        call    park_fsize
         jc      plp_bad
         mov     dword ptr [park_psize],eax
         cmp     eax,0FE00h
@@ -874,10 +1084,7 @@ park_loadprog:
         call    k21
         jc      plp_bad
 
-        movzx   ebx,word ptr [park_hnd]
-        mov     eax,3E00h
-        call    k21
-        mov     word ptr [park_hnd],0
+        call    park_close
         pop     edi
         pop     esi
         pop     edx
@@ -886,10 +1093,7 @@ park_loadprog:
         clc
         ret
 plp_bad:
-        movzx   ebx,word ptr [park_hnd]
-        mov     eax,3E00h
-        call    k21
-        mov     word ptr [park_hnd],0
+        call    park_close
 plp_bad2:
         pop     edi
         pop     esi
@@ -1344,12 +1548,49 @@ ENDIF
 
         ; The drive table.  PM-DOS scanned the partitions; this is the
         ; answer, in the two fields RMDOS needs to find each volume's
-        ; boot sector and read the rest for itself.
+        ; boot sector and read the rest for itself.  First the header's
+        ; sixteen rows, as they always were...
+        mov     byte ptr [pfh_ximg],0
         movzx   ecx,byte ptr [edi + RMH_NDRV]
-        or      ecx,ecx
-        jz      pfh_done
         mov     esi,OFFSET drv_tbl
         lea     ebx,[edi + RMH_DRIVES]
+        call    pfh_rows
+
+        ; ...THEN EVERY LETTER'S (1.07, 2026-11-26), in the table RMDOS's
+        ; image says it has (RMH_XROWS), which is all a 1.07 RMDOS reads:
+        ; Q: to Z: as well, and a MOUNTed image with a FAT volume in it as
+        ; a drive RMDOS reads for itself (RMDF_IMG), with where the
+        ; kernel's image slots are.  An image without the word is older,
+        ; and the version check stops it before it reads anything.
+        movzx   eax,word ptr [edi + RMH_XROWS]
+        cmp     eax,RM_ORG + 100h               ; past the header...
+        jb      pfh_done
+        cmp     eax,10000h - RMX_LEN            ; ...and inside the segment
+        ja      pfh_done
+        lea     ebx,[edi + eax]
+        mov     dword ptr [ebx + RMX_IMGTAB],OFFSET img_tbl
+        movzx   ecx,byte ptr [drv_count]
+        cmp     ecx,RMX_NROWS
+        jbe     pfh_xcount
+        mov     ecx,RMX_NROWS
+pfh_xcount:
+        mov     [ebx + RMX_NDRV],cl
+        add     ebx,RMX_ROWS
+        mov     esi,OFFSET drv_tbl
+        mov     byte ptr [pfh_ximg],1
+        call    pfh_rows
+pfh_done:
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; pfh_rows - ECX letters of drv_tbl from ESI, as handover rows at EBX
+;            (RMD_*).  [pfh_ximg] 1: a FAT image goes as RMDF_IMG, which
+;            only the RMX_ table carries.  ESI, EBX and ECX are used up.
+;---------------------------------------------------------------------
+pfh_rows:
+        or      ecx,ecx
+        jz      pfr_out
 pfh_one:
         mov     al,[esi+DRV_BIOS]
         mov     [ebx+RMD_BIOS],al
@@ -1385,8 +1626,41 @@ pfh_flags:
         ; number, which names no real disk, its driver's header in
         ; RMD_START and the driver's number for it in the flags, and
         ; RMDOS sends the driver the packets this kernel sends it
-        ; (RMDEV.INC, rd_drvraw).  A CD-ROM and a mounted image are
-        ; still the kernel's own and still are not there.
+        ; (RMDEV.INC, rd_drvraw).  A CD-ROM is still the kernel's own
+        ; and still is not there.
+        ;
+        ; A MOUNTED IMAGE WITH A FAT VOLUME IN IT GOES OVER (1.07,
+        ; 2026-11-26), in the RMX_ table: RMDOS reads its sectors itself -
+        ; out of the file through the host's own disk, out of the kernel's
+        ; memory, or through the bridge from a share (RMIMG.INC) - and the
+        ; slot, whose address the table carries, says which.  RMD_BIOS is
+        ; the image's unit and RMD_START the volume's first sector in the
+        ; image, as the drive table has them.  An optical image and an
+        ; exFAT one are not there: RMDOS reads FAT and only FAT.
+        test    byte ptr [esi+DRV_FLAGS],DRVF_IMAGE
+        jz      pfh_notimg
+        cmp     byte ptr [pfh_ximg],0
+        je      pfh_absent
+        test    al,RMDF_PRESENT
+        jz      pfh_absent
+        call    pfh_isexfat
+        jnc     pfh_absent
+        push    eax
+        push    esi
+        mov     al,[esi+DRV_BIOS]
+        call    img_slot                        ; -> ESI = the slot
+        jc      pfh_imgno
+        test    byte ptr [esi+IM_FLAGS],IMF_ISO
+        jnz     pfh_imgno
+        pop     esi
+        pop     eax
+        mov     al,RMDF_PRESENT OR RMDF_IMG     ; not a diskette's rule: the
+        jmp     pfh_notdrv                      ; image is not swapped under it
+pfh_imgno:
+        pop     esi
+        pop     eax
+        jmp     pfh_absent
+pfh_notimg:
         test    byte ptr [esi+DRV_FLAGS],DRVF_CDROM OR DRVF_IMAGE OR DRVF_USB
         jnz     pfh_absent              ; (and a USB disk: the controller
                                         ; is the BIOS's again down there,
@@ -1408,7 +1682,7 @@ pfh_flags:
         or      al,RMDF_NET
         mov     [ebx+RMD_FLAGS],al
         mov     dword ptr [ebx+RMD_START],0
-        jmp     short pfh_nextrow
+        jmp     pfh_nextrow
 pfh_notnet:
         test    byte ptr [esi+DRV_FLAGS],DRVF_DRIVER
         jnz     pfh_isdrv
@@ -1448,7 +1722,7 @@ pfh_counted:
         mov     [ebx+RMD_FLAGS],al
         mov     eax,dword ptr [esi+DRV_START]
         mov     dword ptr [ebx+RMD_START],eax
-        jmp     short pfh_nextrow
+        jmp     pfh_nextrow
 pfh_isdrv:
         ; A 32-BIT DRIVER'S MEMORY UNIT - a RAM disk - goes over as
         ; memory (RMDF_MEM).  No driver can be called down there, but
@@ -1478,7 +1752,7 @@ pfh_notmem:
         or      dl,RMDF_DRIVER
         mov     [ebx+RMD_FLAGS],dl
         pop     ecx
-        jmp     short pfh_nextrow
+        jmp     pfh_nextrow
 pfh_drvgone:
         pop     ecx
 pfh_absent:
@@ -1492,8 +1766,7 @@ pfh_nextrow:
         add     ebx,RMD_LEN
         dec     ecx                     ; not LOOP: the body is past its reach
         jnz     pfh_one
-pfh_done:
-        popad
+pfr_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -1667,10 +1940,35 @@ ENDIF
 ; memory, so this is not a trick to get past a check: it is the chain
 ; telling the truth for once.  The last block below the ceiling becomes
 ; the last block, and gets its 'M' back on the way home.
+;
+; AND THE BLOCK THAT LEADS UP THERE ENDS IT TOO.  The first filler of
+; the upper chain, umb_head, has its header in the top paragraph of
+; conventional memory (UMB.INC), so it is still there to be linked to,
+; and a program that puts back a header it saved can do exactly that:
+; Windows' standard-mode swapper keeps its own block's signature from
+; when it started, 'M' with the upper chain joined on, and writes it
+; back when it ends so that WIN.COM can run a DOS program.  The chain
+; then ran through the filler into upper memory that was not there, and
+; every allocation after it - WIN.COM's EXEC of DSWAP.EXE first - came
+; back "not enough memory".  With the filler a 'Z' for the trip, a chain
+; joined on there still ends where the memory does.
 ;=====================================================================
 park_chaincut:
         pushad
         mov     word ptr [park_cutseg],0
+        mov     word ptr [park_linkseg],0
+        mov     esi,[umb_head]
+        or      esi,esi
+        jz      pcc_nolink
+        cmp     esi,UMB_NONE
+        je      pcc_nolink
+        mov     edi,esi
+        shl     edi,4
+        cmp     byte ptr [edi+RMCB_SIG],'M'
+        jne     pcc_nolink
+        mov     word ptr [park_linkseg],si
+        mov     byte ptr [edi+RMCB_SIG],'Z'
+pcc_nolink:
         mov     eax,[lm_top]
         shr     eax,4                   ; first paragraph above conventional
         mov     ebx,V86_TPA_SEG
@@ -1744,6 +2042,19 @@ pcj_last:
         jne     pcj_done                ; ends somewhere we did not end it
         mov     byte ptr [esi+RMCB_SIG],'M'
 pcj_done:
+        ; ...and the filler that leads up there leads up there again.
+        ; It is the kernel's own block, owned and never split, so it is
+        ; where park_chaincut left it - unless it was not a 'Z' by now,
+        ; which nothing down there has any reason to make it.
+        movzx   esi,word ptr [park_linkseg]
+        or      esi,esi
+        jz      pcj_out
+        mov     word ptr [park_linkseg],0
+        shl     esi,4
+        cmp     byte ptr [esi+RMCB_SIG],'Z'
+        jne     pcj_out
+        mov     byte ptr [esi+RMCB_SIG],'M'
+pcj_out:
         popad
         ret
 
@@ -2044,12 +2355,7 @@ pr_loop:
         jae     pr_done
         mov     al,cl
         call    vol_swap                ; this letter's state, no mount
-        mov     byte ptr [fatsec_dirty],0
-        mov     byte ptr [fat12_dirty],0
-        mov     dword ptr [fatsec_lba],-1
-        mov     dword ptr [sec_lba],-1
-        mov     dword ptr [clusbuf_clus],-1
-        mov     dword ptr [dc_curord],-1
+        call    vol_discard
         cmp     byte ptr [fat_ok],0
         je      pr_next                 ; never mounted: nothing to redo
         push    ecx
@@ -2163,6 +2469,8 @@ prl_wasHMA:
 prl_none:
         popad
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; Data
@@ -2177,10 +2485,16 @@ park_cmroom db  0                       ; ...and the cache tables' block
                                         ; after that (park_cmparas)
 park_cdseg  dw  0                       ; RMCD.SYS is loaded there, or 0
 park_cdsize dd  0
+park_nisos  db  0                       ; park_isoimgs: the .ISO images,
+park_isos   db  RCH_IMGMAX * 2 dup(0)   ; a letter and a unit each
+IF RCH_IMGMAX * 2 NE 8
+        .ERR    <PARK.INC: park_loadcd copies RCH_IMGS as two dwords>
+ENDIF
 park_cdlet  db  0                       ; park_cdfind's answer: the letter,
 park_cdsel  db  0                       ; master or slave, the command
 park_cdbase dw  0                       ; block, and the control port
 park_cdctrl dw  0
+pfh_ximg    db  0                       ; pfh_rows: images go over (RMX_ rows)
 park_lowsaved db 0                      ; park_lowkeep holds the DOS data
                                         ; segment, until park_recover puts
                                         ; it back
@@ -2189,7 +2503,7 @@ park_lowsaved db 0                      ; park_lowkeep holds the DOS data
 ; kernel's memory as much as this is - a park hands RMDOS the arena's
 ; free memory and nothing else (RMH_XMSBASE), so what is kept there is
 ; there when park_recover comes for it.
-_DOS    ENDS
+_DDATA    ENDS
 _KBSS2  SEGMENT
 IF ($ - kbss2_start) AND 3
         .ERR    <PARK.INC: park_lowkeep in _KBSS2 is not on a dword>
@@ -2199,7 +2513,7 @@ IF RL_SAVEMAX MOD 4
         .ERR    <PARK.INC: RL_SAVEMAX is copied a dword at a time>
 ENDIF
 _KBSS2  ENDS
-_DOS    SEGMENT
+_DDATA    SEGMENT
         ALIGN   4                       ; for park_prog, as it was
 IF RL_SAVEMAX GT DOSDATA_SIZE
         .ERR    <PARK.INC: RMDOS builds past the DOS data segment>
@@ -2230,6 +2544,7 @@ park_lderr   dd  ERR_NOFILE             ; WHERE in park_loadrm it went
 park_high    db  0                      ; the image went in the HMA, so it
                                         ; is not the arena's to give back
 park_cutseg  dw  0                     ; the block whose 'M' became a 'Z'
+park_linkseg dw  0                     ; ...and umb_head, when its 'M' did
 park_resseg  dw  0                     ; the segment vl_winres reserved
                                         ; under WIN386.EXE, until the park
                                         ; takes it
@@ -2240,3 +2555,5 @@ park_psp     dw  0                      ; the guest process to resume, and
 park_iret    db  RMI_LEN dup(0)         ; the registers to resume it with
              db  0,0
 park_ivt     dd  DVS_COUNT dup(0)       ; 20h-2Fh as the boxes left them
+_DDATA  ENDS
+_DOS    SEGMENT

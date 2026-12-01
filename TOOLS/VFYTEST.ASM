@@ -45,6 +45,8 @@
         .386
         INCLUDE PMDOS.INC
 
+        INCLUDE TQPUT.INC
+
 _VF     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_VF, DS:_VF, ES:_VF, SS:_VF
         ORG     0
@@ -432,24 +434,7 @@ t8_end:
         int     21h                     ; happened above
 
 ;=====================================================================
-wrapup:
-        mov     edx,OFFSET msg_res
-        call    puts
-        mov     edx,OFFSET results
-        call    puts
-        mov     edx,OFFSET msg_crlf
-        call    puts
-        cmp     byte ptr [fails],0
-        jne     wr_fail
-        mov     edx,OFFSET msg_pass
-        call    puts
-        mov     ax,4C00h
-        int     21h
-wr_fail:
-        mov     edx,OFFSET msg_fail
-        call    puts
-        mov     ax,4C01h
-        int     21h
+        TQ_WRAPUP wrapup, edx
 
 ; saystep - which stage of check 8 gave up.  1 create, 2 write, 3 the
 ;           write was short, 4 reopen and read, 5 the read was short,
@@ -586,39 +571,11 @@ cb_same:
         ret
 
 ;=====================================================================
-good:
-        push    edx
-        mov     dl,'.'
-        call    tally
-        mov     edx,OFFSET msg_ok
-        call    puts
-        pop     edx
-        ret
-bad:
-        push    edx
-        mov     dl,'X'
-        call    tally
-        mov     edx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     edx
-        ret
-tally:
-        push    ebx
-        mov     ebx,[resptr]
-        mov     [ebx],dl
-        inc     ebx
-        mov     byte ptr [ebx],'$'
-        mov     [resptr],ebx
-        pop     ebx
-        ret
+        TQ_GOOD_TALLY edx
+        TQ_BAD_TALLY edx
+        TQ_TALLY ebx
 
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 
 ;=====================================================================
 msg_hi      db  'VFYTEST - does VERIFY verify?',13,10,13,10,'$'

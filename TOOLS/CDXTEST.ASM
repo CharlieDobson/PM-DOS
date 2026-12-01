@@ -36,6 +36,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _CX     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_CX, DS:_CX, ES:_CX, SS:_CX
         ORG     0
@@ -308,98 +310,24 @@ c_bye:
 ; The three verdicts, so that every check reads the same way down the
 ; screen and a missing one is visible as a gap rather than as prose.
 ;=====================================================================
-ok:
-        push    dx
-        mov     dx,OFFSET msg_ok
-        call    puts
-        pop     dx
-        ret
-bad:
-        push    dx
-        mov     dx,OFFSET msg_bad
-        call    puts
-        pop     dx
-        inc     byte ptr [failures]
-        ret
-notready:
-        push    dx
-        mov     dx,OFFSET msg_notrdy
-        call    puts
-        pop     dx
-        ret
+        TQ_SAYMSG ok, dx, msg_ok, puts
+        TQ_BAD_AFTER msg_bad, puts, failures
+        TQ_SAYMSG notready, dx, msg_notrdy, puts
 
 ;=====================================================================
 ; Output helpers, the same ones every 16-bit test in this tree uses.
 ;=====================================================================
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
-putc:
-        push    ax
-        push    dx
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
-crlf:
-        push    dx
-        mov     dx,OFFSET msg_crlf
-        call    puts
-        pop     dx
-        ret
+        TQ_PUTS ax
+        TQ_PUTC
 
 ;--- AL in hex, two digits -------------------------------------------
-put2:
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
-put1:
-        push    ax
-        and     al,0Fh
-        add     al,'0'
-        cmp     al,'9'
-        jbe     p1_go
-        add     al,7
-p1_go:
-        mov     dl,al
-        call    putc
-        pop     ax
-        ret
+        TQ_PUT2_FALL
+        TQ_PUT1_AX
 
 ;--- AL in decimal, up to three digits, no padding -------------------
 ; The version is 2.25 and printing it as 0219h would be reporting the
 ; bytes rather than the version.
-put2d:
-        push    ax
-        push    bx
-        push    cx
-        push    dx
-        movzx   ax,al
-        mov     bx,10
-        xor     cx,cx
-d_div:
-        xor     dx,dx
-        div     bx
-        push    dx
-        inc     cx
-        or      ax,ax
-        jnz     d_div
-d_put:
-        pop     ax
-        add     al,'0'
-        mov     dl,al
-        call    putc
-        loop    d_put
-        pop     dx
-        pop     cx
-        pop     bx
-        pop     ax
-        ret
+        TQ_PUT2D
 
 ;=====================================================================
 ; Data
@@ -411,7 +339,6 @@ letters     db  16 dup(0)
 
 msg_hi      db  'CDXTEST - the MSCDEX API (INT 2Fh AH=15h), from a DOS box'
             db  13,10,13,10,'$'
-msg_crlf    db  13,10,'$'
 msg_ok      db  ' ok',13,10,'$'
 msg_bad     db  ' FAILED',13,10,'$'
 msg_notrdy  db  ' not ready - no disc in the drive',13,10,'$'

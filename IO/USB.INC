@@ -458,23 +458,7 @@ ust_enext:
         jmp     ust_ehci
 
 ust_take:
-        xor     ecx,ecx
-ust_hc:
-        cmp     cl,[usb_hcn]
-        jae     ust_taken
-        imul    esi,ecx,HC_LEN
-        add     esi,OFFSET usb_hcs
-        cmp     byte ptr [esi+HC_KIND],USBK_EHCI
-        je      ust_hnext
-        call    hc_init                 ; CF: left alone
-        jc      ust_hnext
-        or      byte ptr [esi+HC_FLAGS],USBHF_OWNED
-ust_hnext:
-        inc     ecx
-        jmp     ust_hc
-ust_taken:
-        mov     byte ptr [usb_forcescan],1
-        mov     byte ptr [usb_started],1
+        call    usb_takeall
 IFDEF HANG_E9
         mov     al,'s'
         out     0E9h,al
@@ -497,6 +481,8 @@ IFDEF HANG_E9
         out     0E9h,al
 ENDIF
         call    usb_adopt
+        call    usbm_adopted1           ; and from here on, only a drive a
+                                        ; stick had and lost is looked for
 IFDEF HANG_E9
         mov     al,'A'
         out     0E9h,al
@@ -2349,21 +2335,33 @@ ues_hubreset:
         xor     di,di
         call    usb_setup
         xor     ecx,ecx
-        push    ebx
-        mov     al,[ebx+USBD_PARENT]    ; the transfer goes to the HUB
-        call    dev_row
-        mov     byte ptr [usb_ctlown],1
-        call    usb_ctl_start
-        pop     ebx
+        call    ue_hubctl               ; the transfer goes to the HUB
         jc      ues_hrfail
-        mov     byte ptr [usb_job],JOB_ENUM
-        call    dev_slot
-        mov     byte ptr [usb_jobdev],al
         call    ue_stamp
         jmp     ut_out
 ues_hrfail:
         mov     byte ptr [usb_ctlown],0
         jmp     usb_enum_fail
+
+;--- ue_hubctl - the transfer usb_setup has made, started on the hub
+;--- the device EBX hangs from: EDI and ECX as usb_ctl_start takes
+;--- them.  The enumeration is the job waiting on it.  CF if it would
+;--- not start, with usb_ctlown still set for ues_hrfail to clear.
+;--- EBX is kept.  Three steps of a hub port's reset each had the lines.
+ue_hubctl:
+        push    ebx
+        mov     al,[ebx+USBD_PARENT]
+        call    dev_row
+        mov     byte ptr [usb_ctlown],1
+        call    usb_ctl_start
+        pop     ebx
+        jc      uhb_out
+        mov     byte ptr [usb_job],JOB_ENUM
+        call    dev_slot
+        mov     byte ptr [usb_jobdev],al
+        clc
+uhb_out:
+        ret
 
 ues_hresetpoll:
         ; a tick on: ask the hub whether the reset has finished
@@ -2382,16 +2380,8 @@ ues_hresetpoll:
         mov     edi,dword ptr [usb_scr]
         add     edi,SCR_DESC
         mov     ecx,4
-        push    ebx
-        mov     al,[ebx+USBD_PARENT]
-        call    dev_row
-        mov     byte ptr [usb_ctlown],1
-        call    usb_ctl_start
-        pop     ebx
+        call    ue_hubctl
         jc      ues_hrfail
-        mov     byte ptr [usb_job],JOB_ENUM
-        call    dev_slot
-        mov     byte ptr [usb_jobdev],al
         jmp     ut_out
 
 ;---------------------------------------------------------------------
@@ -2731,16 +2721,8 @@ uec_hrfs:
         xor     di,di
         call    usb_setup
         xor     ecx,ecx
-        push    ebx
-        mov     al,[ebx+USBD_PARENT]
-        call    dev_row
-        mov     byte ptr [usb_ctlown],1
-        call    usb_ctl_start
-        pop     ebx
+        call    ue_hubctl
         jc      ues_hrfail
-        mov     byte ptr [usb_job],JOB_ENUM
-        call    dev_slot
-        mov     byte ptr [usb_jobdev],al
         jmp     ut_out
 
 uec_hresetack:
@@ -3178,12 +3160,14 @@ upk_teardown:
         mov     byte ptr [usb_started],0
         ; every device goes: the tables are rebuilt on the way back,
         ; and a disk's letter is told so by the unit's generation
-        mov     ebx,OFFSET usb_devs
-        mov     ecx,USB_MAXDEV
+        call    usbm_parking            ; a disk in a BIOS drive's place is
+        mov     ebx,OFFSET usb_devs     ; found again on the way back
+        mov     ecx,USB_MAXDEV          ; (USBMSC.INC, usbm_again)
 upk_dev:
         call    usb_detach
         add     ebx,USBD_LEN
         loop    upk_dev
+        call    usbm_parked
         call    usb_reap
         mov     byte ptr [usb_job],JOB_NONE
         mov     byte ptr [usb_ctlown],0
@@ -3223,25 +3207,35 @@ upk_retakeall:
         ; the pool afresh - nothing of the old schedule is wanted -
         ; and the controllers taken again
         call    usb_carve
+        call    usb_takeall
+        call    usbm_back
+upk_out:
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; usb_takeall - every controller but an EHCI one started and marked
+;               ours, and a scan asked for.  ECX and ESI are not kept.
+;               usb_start and the return from a park each had the loop.
+;---------------------------------------------------------------------
+usb_takeall:
         xor     ecx,ecx
-upk_retake:
+uta_hc:
         cmp     cl,[usb_hcn]
-        jae     upk_retaken
+        jae     uta_done
         imul    esi,ecx,HC_LEN
         add     esi,OFFSET usb_hcs
         cmp     byte ptr [esi+HC_KIND],USBK_EHCI
-        je      upk_rnext
-        call    hc_init
-        jc      upk_rnext
+        je      uta_next
+        call    hc_init                 ; CF: left alone
+        jc      uta_next
         or      byte ptr [esi+HC_FLAGS],USBHF_OWNED
-upk_rnext:
+uta_next:
         inc     ecx
-        jmp     upk_retake
-upk_retaken:
+        jmp     uta_hc
+uta_done:
         mov     byte ptr [usb_forcescan],1
         mov     byte ptr [usb_started],1
-upk_out:
-        popad
         ret
 
 usb_halt:
@@ -3399,6 +3393,9 @@ ehd_wait:
         jz      ehd_waited
         mov     eax,dword ptr ds:[BDA_TICKS]
         sub     eax,ebx
+        jae     ehd_since
+        add     eax,TICKS_PER_DAY       ; midnight came in between
+ehd_since:
         cmp     eax,ecx
         jb      ehd_wait
 ehd_waited:

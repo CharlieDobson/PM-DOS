@@ -27,6 +27,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _SS     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_SS, DS:_SS, ES:_SS, SS:_SS
         ORG     0
@@ -215,53 +217,13 @@ x_bye:
         int     21h
 
 ;---------------------------------------------------------------------
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
-crlf:
-        push    dx
-        mov     dx,OFFSET msg_crlf
-        call    puts
-        pop     dx
-        ret
-putc:
-        push    ax
-        push    dx
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
-put8:
-        push    eax
-        shr     eax,16
-        call    put4
-        pop     eax
-put4:
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-put2:
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
-put1:
-        push    ax
-        and     al,0Fh
-        add     al,'0'
-        cmp     al,'9'
-        jbe     p1_go
-        add     al,7
-p1_go:
-        mov     dl,al
-        call    putc
-        pop     ax
-        ret
+        TQ_PUTS ax
+        TQ_SAYMSG crlf, dx, msg_crlf, puts
+        TQ_PUTC
+        TQ_PUT8
+        TQ_PUT4
+        TQ_PUT2_FALL
+        TQ_PUT1_AX
 
 ;---------------------------------------------------------------------
 xentry      dd  0

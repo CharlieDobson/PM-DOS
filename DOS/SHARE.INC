@@ -522,6 +522,8 @@ s2f_out:
 s2f_chain:
         stc
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; The use-conflict table, SHARE's CUCA: row = the NEW open's index,
@@ -561,11 +563,13 @@ share_nlk   dd  SHARE_DFLTLK            ; locks SHARE= allows
 share_held  dd  0                       ; locks held right now
 
 ; The lock table, below the arena and not in the file.
-_DOS    ENDS
+_DDATA    ENDS
 _KBSS   SEGMENT
 share_lk    db  SHARE_MAXLK * LK_LEN dup(?)
 IF ($ - kbss_start) AND 3
         .ERR    what follows share_lk in _KBSS is not on a dword
 ENDIF
 _KBSS   ENDS
+_DDATA    SEGMENT
+_DDATA  ENDS
 _DOS    SEGMENT

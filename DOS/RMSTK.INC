@@ -144,7 +144,7 @@ rd_sysinit:
         mov     al,RL_NCDS              ; no line: A: to Z:
 rsi_ldline:
         mov     cx,LASTDRIVE            ; the highest volume, counted from 1
-        mov     si,OFFSET h_drives + (LASTDRIVE - 1) * RMD_LEN
+        mov     si,OFFSET rd_rows + RMX_ROWS + (LASTDRIVE - 1) * RMD_LEN
 rsi_ldvol:
         test    byte ptr [si+RMD_FLAGS],RMDF_PRESENT
         jnz     rsi_ldhave
@@ -219,7 +219,7 @@ rsi_jshare:
         mov     word ptr es:[RL_LOL + LL_FCB],OFFSET rd_fcbtab  ; DOS 5's
         mov     word ptr es:[RL_LOL + LL_FCB + 2],cs    ; FCBS=4,0 (RMFILE.INC)
         mov     word ptr es:[RL_LOL + LL_MAXSEC],SECSIZE
-        mov     al,[h_ndrv]
+        mov     al,[rd_rows + RMX_NDRV]
         mov     es:[RL_LOL + LL_NBLOCK],al
         mov     al,[rd_ncds]
         mov     byte ptr es:[RL_LOL + LL_LASTDRV],al
@@ -319,7 +319,7 @@ ENDIF
         ; Until then every drive began at its root under Windows.
         xor     cx,cx
         mov     di,RL_CDS
-        mov     si,OFFSET h_drives
+        mov     si,OFFSET rd_rows + RMX_ROWS
 rsi_cds:
         mov     al,'A'
         add     al,cl
@@ -332,6 +332,8 @@ rsi_cds:
         test    byte ptr [si+RMD_FLAGS],RMDF_PRESENT
         jz      rsi_cdsnext
         mov     word ptr es:[di+CDS_FLAGS],4000h
+        cmp     cx,RL_NKEEP             ; past what rd_lowkeep holds: the
+        jae     rsi_cdsnext             ; root (RMDOS.INC, RL_NKEEP)
         push    si
         mov     si,OFFSET rd_lowkeep            ; the kernel's entry, at the
         add     si,di                           ; same offset in its copy
@@ -372,26 +374,43 @@ rsi_cdsnext:
         ; for Workgroups' IFSMGR.386 wants a block before it will take a
         ; drive for 32-bit file access, and walks this chain itself to
         ; answer 32h for the drives it has taken (RMDISK.INC, dpb_fill).
-        mov     bx,RL_LOL + LL_DPB      ; where the next link goes
+        ;
+        ; IN THIS SEGMENT SINCE 1.07 (rd_dpbs): twenty-six of them do not
+        ; fit in the block below 64K the kernel keeps, and nothing needs
+        ; them there - everything finds them by the far pointers, in the
+        ; list of lists and in each drive's CDS.  The first link is the
+        ; list's, in the block; the rest are in the blocks themselves.  A
+        ; NET USE letter has none: it is no volume here.  (The list's
+        ; link was set to FFFF:FFFF above, for no drives at all.)
+        xor     bx,bx                   ; the block before: none yet
         xor     cx,cx
-        mov     si,OFFSET h_drives
-        mov     di,RL_DPB
+        mov     si,OFFSET rd_rows + RMX_ROWS
+        mov     di,OFFSET rd_dpbs
 rsi_dpb:
         test    byte ptr [si+RMD_FLAGS],RMDF_PRESENT
         jz      rsi_dpbnext
-        mov     byte ptr es:[di+DPB_DRIVE],cl
-        mov     byte ptr es:[di+DPB_UNIT],cl
-        mov     byte ptr es:[di+DPB_ACCESS],0FFh
-        mov     word ptr es:[di+DPB_DRIVER],OFFSET rd_dskhdr
-        mov     word ptr es:[di+DPB_DRIVER+2],cs
-        mov     dword ptr es:[di+DPB_NEXT],0FFFFFFFFh
-        mov     word ptr es:[bx],di     ; the link before it names it
-        mov     word ptr es:[bx+2],es
-        lea     bx,[di+DPB_NEXT]
+        test    byte ptr [si+RMD_FLAGS],RMDF_NET
+        jnz     rsi_dpbnext
+        mov     byte ptr [di+DPB_DRIVE],cl
+        mov     byte ptr [di+DPB_UNIT],cl
+        mov     byte ptr [di+DPB_ACCESS],0FFh
+        mov     word ptr [di+DPB_DRIVER],OFFSET rd_dskhdr
+        mov     word ptr [di+DPB_DRIVER+2],cs
+        mov     dword ptr [di+DPB_NEXT],0FFFFFFFFh
+        or      bx,bx
+        jnz     rsi_dpblink
+        mov     word ptr es:[RL_LOL + LL_DPB],di        ; the first: the list's
+        mov     word ptr es:[RL_LOL + LL_DPB + 2],cs
+        jmp     short rsi_dpblinked
+rsi_dpblink:
+        mov     word ptr [bx+DPB_NEXT],di               ; the block before
+        mov     word ptr [bx+DPB_NEXT+2],cs             ; names it
+rsi_dpblinked:
+        mov     bx,di
         push    bx
         imul    bx,cx,CDS_LEN
         mov     word ptr es:[RL_CDS + bx + CDS_DPB],di
-        mov     word ptr es:[RL_CDS + bx + CDS_DPB + 2],es
+        mov     word ptr es:[RL_CDS + bx + CDS_DPB + 2],cs
         pop     bx
 rsi_dpbnext:
         add     si,RMD_LEN
@@ -408,17 +427,33 @@ rsi_dpbnext:
         ; lists it nor lets it be disconnected.  Then RMCD hooks INT 2Fh.
         ; RMDOS's own vectors are in already (rd_vecs), so its hook goes
         ; on top of them.
+        ;
+        ; AND THE .ISO IMAGES (RMCD 2, 2026-11-26): RMCD serves a MOUNTed
+        ; disc image's letter as well, marked the same way, its sectors
+        ; fetched through rd_imgfar (RMIMG.INC), whose address goes in
+        ; RMCD's header before it starts.  CL = FFh: no drive, images only.
         call    rd_cdletter             ; -> CL
         jc      rsi_nocd
-        cmp     cl,[rd_ncds]
-        jae     rsi_nocd
-        movzx   di,cl
-        imul    di,di,CDS_LEN
-        add     di,RL_CDS
-        mov     word ptr es:[di+CDS_FLAGS],0C080h
+        call    rsi_cdmark
         mov     ax,[h_cdseg]
         push    ds
         mov     ds,ax
+        mov     word ptr ds:[RCH_IMGIO],OFFSET rd_imgfar
+        mov     word ptr ds:[RCH_IMGIO+2],cs
+        movzx   si,byte ptr ds:[RCH_IMGN]
+        cmp     si,RCH_IMGMAX
+        jbe     rsi_cdimgs
+        mov     si,RCH_IMGMAX
+rsi_cdimgs:
+        or      si,si
+        jz      rsi_cdinit
+        dec     si
+        mov     bx,si
+        add     bx,bx
+        mov     cl,byte ptr ds:[RCH_IMGS + bx]
+        call    rsi_cdmark
+        jmp     short rsi_cdimgs
+rsi_cdinit:
         mov     bx,word ptr ds:[RCH_INIT]
         pop     ds
         mov     word ptr [rd_cdinit],bx
@@ -433,30 +468,25 @@ rsi_nocd:
         ; NET USE neither lists nor disconnects it.  No parameter block: it
         ; is no volume down here.  Each such letter's bit is set in rd_netmap,
         ; which the server's ownership test reads.  ES = the block below 64K.
+        ; Every letter to Z: has its row since 1.07 (rd_rows); a row the
+        ; kernel did not write is zero, as the image was read fresh.
         mov     dword ptr [rd_netmap],0
-        xor     cx,cx
-        mov     si,OFFSET h_drives
+        xor     ecx,ecx
+        mov     si,OFFSET rd_rows + RMX_ROWS
 rsi_net:
-        cmp     cl,[h_ndrv]
+        cmp     cl,[rd_ncds]
         jae     rsi_netdone
         test    byte ptr [si+RMD_FLAGS],RMDF_NET
         jz      rsi_netnext
-        cmp     cl,[rd_ncds]
-        jae     rsi_netnext
+        bts     dword ptr [rd_netmap],ecx
         movzx   di,cl
         imul    di,di,CDS_LEN
         add     di,RL_CDS
         mov     word ptr es:[di+CDS_FLAGS],0C080h
         mov     dword ptr es:[di+CDS_DPB],0FFFFFFFFh
-        mov     eax,1
-        push    cx
-        and     cl,1Fh
-        shl     eax,cl
-        pop     cx
-        or      dword ptr [rd_netmap],eax
 rsi_netnext:
         add     si,RMD_LEN
-        inc     cl
+        inc     cx
         jmp     short rsi_net
 rsi_netdone:
 
@@ -475,9 +505,9 @@ rd_cdletter:
         mov     ds,ax
         cmp     dword ptr ds:[RCH_SIG],RC_SIG
         jne     rcl_none
+        cmp     word ptr ds:[RCH_VER],RC_VER
+        jne     rcl_none
         mov     cl,byte ptr ds:[RCH_LETTER]
-        cmp     cl,RL_NCDS
-        jae     rcl_none
         pop     ds
         pop     ax
         clc
@@ -486,6 +516,22 @@ rcl_none:
         pop     ds
         pop     ax
         stc
+        ret
+
+;--- rsi_cdmark - CL = a letter of RMCD's (FFh: none).  Its structure a
+;--- redirector's, as MSCDEX marks a CD-ROM's, if it is one there is.
+;--- ES = the block below 64K; SS:SP the start-up's.  All kept.  (CS
+;--- override: DS may be RMCD's here.)
+rsi_cdmark:
+        cmp     cl,byte ptr cs:[rd_ncds]
+        jae     rcm_out                 ; FFh too
+        push    di
+        movzx   di,cl
+        imul    di,di,CDS_LEN
+        add     di,RL_CDS
+        mov     word ptr es:[di+CDS_FLAGS],0C080h
+        pop     di
+rcm_out:
         ret
 
 rd_initend:                             ; the end of the start-up code

@@ -467,10 +467,7 @@ cdx_f0F:
         cmp     byte ptr [rp_noname],0
         jne     cdx_f0Fdir                      ; the path names a directory
 
-        mov     byte ptr [srch_attr],ATTR_DIR   ; find one of those too
-        xor     ebx,ebx
-        mov     edi,OFFSET name_buf
-        call    fat_search
+        call    fat_srchname
         jc      cdx_nofile
         jmp     short cdx_f0Fput                ; iso_lastrec is the record
                                                 ; that walk was built from
@@ -713,18 +710,9 @@ cdx_getpath:
         mov     byte ptr [edi],'\'              ; MSCDEX's paths are from
         inc     edi                             ; the root whether or not
 cdxp_copy:                                      ; they say so
-        mov     ecx,CDX_PATHMAX
-cdxp_lp:
-        mov     al,[esi]
-        mov     [edi],al
-        or      al,al
-        jz      cdxp_done
-        inc     esi
-        inc     edi
-        dec     ecx
-        jnz     cdxp_lp
-        mov     byte ptr [edi],0                ; a string with no
-cdxp_done:                                      ; terminator in range
+        mov     ecx,CDX_PATHMAX + 1             ; with the NUL, which is
+        call    net_copyz                       ; written for a string with
+                                                ; none in range too
         pop     edi
         pop     esi
         pop     ecx
@@ -908,6 +896,8 @@ cdx_esbx:
         add     edi,eax
         pop     eax
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 cdx_dev     db  0                       ; the unit a call is about
 cdx_letter  db  0                       ; ...and which letter that was
@@ -918,11 +908,13 @@ cdx_syslen  dd  0                       ; sits in the record, and its size
 cdx_path    db  CDX_PATHMAX + 8 dup (0) ; a path with a drive letter put
                                         ; on the front of it
 ; Below the arena and not in the file - see KBSS_BASE in PMDOS.INC.
-_DOS    ENDS
+_DDATA    ENDS
 _KBSS   SEGMENT
 cdx_buf     db  ISO_BLKSIZE dup (?)     ; one descriptor, read for us alone
 IF ($ - kbss_start) AND 3
         .ERR    what follows cdx_buf in _KBSS is not on a dword
 ENDIF
 _KBSS   ENDS
+_DDATA    SEGMENT
+_DDATA  ENDS
 _DOS    SEGMENT

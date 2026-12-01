@@ -148,13 +148,16 @@ CDS_LEN         EQU RL_CDSLEN           ; 58h
 ;--- fat_win - SI = volume, EAX = the FAT sector wanted.  Loads the
 ;--- pair starting there if it is not already in.
 fat_win:
+        ; A HIT IS TWO COMPARES, before anything is saved: fat_get comes
+        ; here once a cluster, and 36h walks the whole FAT
+        cmp     si,[rd_fatvol]
+        jne     fw_miss
+        cmp     eax,dword ptr [rd_fatlba]
+        jne     fw_miss
+        ret
+fw_miss:
         pushad
         push    es
-        cmp     si,[rd_fatvol]
-        jne     fw_load
-        cmp     eax,dword ptr [rd_fatlba]
-        je      fw_done
-fw_load:
         call    fat_flush
         mov     dword ptr [rd_fatlba],eax
         mov     [rd_fatvol],si
@@ -165,9 +168,8 @@ fw_load:
         call    fat_pair                ; two sectors, or the last one alone
         call    rd_rdsec
         jnc     fw_done
-        mov     dword ptr [rd_fatlba],-1        ; do not believe what is in
-        mov     word ptr [rd_fatvol],0          ; the buffer next time
-fw_done:
+        call    fat_forget              ; do not believe what is in the
+fw_done:                                ; buffer next time
         pop     es
         popad
         ret
@@ -231,13 +233,39 @@ ff_lost:
         ; IT DID NOT GO (rd_crit has said so, or failed it).  What the
         ; window holds is what the disk does not, and the next look must
         ; read the disk as it is - see rd_bufdrop.
-        mov     dword ptr [rd_fatlba],-1
-        mov     word ptr [rd_fatvol],0
+        call    fat_forget
 ff_clean:
         mov     byte ptr [rd_fatdirty],0
 ff_done:
         pop     es
         popad
+        ret
+
+;--- fat_loc - SI = volume, EAX = cluster -> DI = its entry's offset in
+;--- rd_fatbuf, with the window that holds it loaded; CL = the FAT type.
+;--- EAX, ECX and EDX are not kept.  fat_get and fat_put each had the
+;--- three scalings and the window written out after each.
+fat_loc:
+        movzx   ecx,byte ptr [si+VOL_FATTYPE]
+        cmp     cl,12
+        je      flc_12
+        cmp     cl,16
+        je      flc_16
+        shl     eax,2                   ; FAT32: four bytes an entry
+        jmp     short flc_at
+flc_16:
+        shl     eax,1
+        jmp     short flc_at
+flc_12:
+        mov     edx,eax                 ; FAT12: cluster + cluster/2
+        shr     edx,1
+        add     eax,edx
+flc_at:
+        mov     edx,eax
+        shr     eax,9
+        call    fat_win                 ; keeps every register
+        and     dx,1FFh
+        mov     di,dx
         ret
 
 ;--- fat_get - SI = volume, EAX = cluster -> EAX = its entry ---------
@@ -247,30 +275,18 @@ fat_get:
         push    edx
         push    di
         mov     ebx,eax
-        movzx   ecx,byte ptr [si+VOL_FATTYPE]
+        call    fat_loc                 ; -> DI, CL
         cmp     cl,12
         je      fg_12
         cmp     cl,16
         je      fg_16
 
 ;--- FAT32: four bytes each, and the top four bits are not ours ------
-        shl     eax,2
-        mov     edx,eax
-        shr     eax,9
-        call    fat_win
-        and     edx,1FFh
-        mov     di,dx
         mov     eax,dword ptr [rd_fatbuf + di]
         and     eax,0FFFFFFFh
         jmp     short fg_done
 
 fg_16:
-        shl     eax,1
-        mov     edx,eax
-        shr     eax,9
-        call    fat_win
-        and     edx,1FFh
-        mov     di,dx
         movzx   eax,word ptr [rd_fatbuf + di]
         ; WIDENED LIKE FAT12's, and until v0.60 it was not.  fat_eoc
         ; tests one number for every FAT type, 0FFFFFF8h, so a FAT16
@@ -290,14 +306,6 @@ fg_16:
 
 ;--- FAT12: twelve bits, so the byte offset is cluster + cluster/2 ---
 fg_12:
-        mov     edx,eax
-        shr     edx,1
-        add     eax,edx
-        mov     edx,eax
-        shr     eax,9
-        call    fat_win
-        and     edx,1FFh
-        mov     di,dx
         movzx   eax,word ptr [rd_fatbuf + di]
         test    bl,1
         jz      fg_12even
@@ -323,18 +331,12 @@ fat_put:
         pushad
         mov     ebx,eax
         mov     ebp,edx                 ; BP is not a frame pointer in here
-        movzx   ecx,byte ptr [si+VOL_FATTYPE]
+        call    fat_loc                 ; -> DI, CL
         cmp     cl,12
         je      fp_12
         cmp     cl,16
         je      fp_16
 
-        shl     eax,2
-        mov     edx,eax
-        shr     eax,9
-        call    fat_win
-        and     edx,1FFh
-        mov     di,dx
         mov     eax,dword ptr [rd_fatbuf + di]
         and     eax,0F0000000h          ; the reserved top nibble stays
         and     ebp,0FFFFFFFh
@@ -343,24 +345,10 @@ fat_put:
         jmp     short fp_done
 
 fp_16:
-        shl     eax,1
-        mov     edx,eax
-        shr     eax,9
-        call    fat_win
-        and     edx,1FFh
-        mov     di,dx
         mov     word ptr [rd_fatbuf + di],bp
         jmp     short fp_done
 
 fp_12:
-        mov     edx,eax
-        shr     edx,1
-        add     eax,edx
-        mov     edx,eax
-        shr     eax,9
-        call    fat_win
-        and     edx,1FFh
-        mov     di,dx
         mov     ax,word ptr [rd_fatbuf + di]
         test    bl,1
         jz      fp_12even
@@ -535,8 +523,7 @@ dw_load:
         mov     cx,1
         call    rd_rdsec
         jnc     dw_ok
-        mov     dword ptr [rd_dirlba],-1
-        mov     word ptr [rd_dirvol],0
+        call    dir_forget
         pop     es
         popad
         stc
@@ -562,9 +549,8 @@ dir_flush:
         mov     cx,1
         call    rd_wrsec
         jnc     df_clean
-        mov     dword ptr [rd_dirlba],-1        ; did not go: forgotten, as
-        mov     word ptr [rd_dirvol],0          ; fat_flush forgets its own
-df_clean:
+        call    dir_forget              ; did not go: forgotten, as
+df_clean:                               ; fat_flush forgets its own
         mov     byte ptr [rd_dirdirty],0
 df_done:
         pop     es
@@ -575,12 +561,18 @@ df_done:
 ;--- INT 24h handler that never came back left a call half done, and
 ;--- what it had changed in them never reached the disk (crit_abandon).
 rd_bufdrop:
-        mov     dword ptr [rd_fatlba],-1
-        mov     word ptr [rd_fatvol],0
         mov     byte ptr [rd_fatdirty],0
+        mov     byte ptr [rd_dirdirty],0
+        call    fat_forget
+;--- dir_forget, fat_forget - the window not believed next time.  The
+;--- flags are kept: a failed write's carry goes back past these.
+dir_forget:
         mov     dword ptr [rd_dirlba],-1
         mov     word ptr [rd_dirvol],0
-        mov     byte ptr [rd_dirdirty],0
+        ret
+fat_forget:
+        mov     dword ptr [rd_fatlba],-1
+        mov     word ptr [rd_fatvol],0
         ret
 
 ;--- rd_flush - everything, everywhere.  0Dh and every close call it.
@@ -641,7 +633,8 @@ n83_base:
         inc     si
         or      cx,cx
         jz      n83_base                ; past eight: swallow it
-        call    rd_upcase
+        call    rd_nlsup                ; by the country's table, as the
+                                        ; kernel folds a name (nls_upname)
         mov     [di],al
         inc     di
         dec     cx
@@ -673,7 +666,7 @@ n83_ext:
         inc     si
         or      cx,cx
         jz      n83_ext
-        call    rd_upcase
+        call    rd_nlsup
         mov     [di],al
         inc     di
         dec     cx
@@ -689,8 +682,37 @@ n83_done:
         pop     ax
         ret
 
-;--- rd_upcase - AL, in place.  ASCII only, which is the whole of what
-;--- codepage 437 upper-cases and what PM-DOS does too.
+;--- rd_ncmp - CX bytes of a directory entry's name at DS:SI against the
+;--- name wanted at ES:DI, which is in capitals.  ZF set when they are
+;--- the same.  SI, DI and CX as REPE CMPSB leaves them; DS is this
+;--- segment.
+;---
+;--- A NAME IS FOLDED BY THE COUNTRY'S TABLE since 2026-11-29, here as
+;--- in the kernel.  One an earlier kernel stored has its letters from
+;--- 80h up as they were typed, so where the bytes differ the entry's is
+;--- put in capitals before the answer is no - fat_search does the same.
+rd_ncmp:
+        push    ax
+rnc_lp:
+        lodsb
+        cmp     al,es:[di]
+        je      rnc_same
+        cmp     al,80h
+        jb      rnc_out                 ; (not zero: 80h is not below 80h)
+        call    rd_nlsup
+        cmp     al,es:[di]
+        jne     rnc_out
+rnc_same:
+        inc     di
+        loop    rnc_lp
+        cmp     al,al                   ; every byte: the same name
+rnc_out:
+        pop     ax
+        ret
+
+;--- rd_upcase - AL, in place: a to z.  A file name's characters go
+;--- through rd_nlsup (RMINFO.INC), which is this and the country's
+;--- table from 80h up.
 rd_upcase:
         cmp     al,'a'
         jb      uc_done
@@ -1028,9 +1050,7 @@ rp_comp:
 
         inc     bp
         mov     si,[rp_vol]
-        mov     eax,ebx
-        mov     di,OFFSET rd_fcb
-        call    dir_find
+        call    dir_findfcb
         jc      rp_bad
         mov     si,[rd_deoff]
         test    byte ptr [rd_dirbuf + si + DE_ATTR],ATTR_DIR
@@ -1097,6 +1117,14 @@ rd_cdsclus:
 ; only difference the search sees is how it gets the next sector - so
 ; that is the only thing the two paths do differently.
 ;=====================================================================
+;--- dir_findfcb - dir_find of rd_fcb in the directory whose cluster is
+;--- in EBX, as rd_path leaves it and as its own walk holds it.  EAX =
+;--- EBX and DI = rd_fcb after, as the loads in front of each call left
+;--- them.
+dir_findfcb:
+        mov     di,OFFSET rd_fcb
+        mov     eax,ebx
+        ; falls into dir_find
 dir_find:
         push    eax
         push    ebx
@@ -1136,7 +1164,7 @@ dfi_entry:
         push    cs
         pop     es
         cld
-        repe    cmpsb
+        call    rd_ncmp
         pop     es
         pop     ds
         pop     di
@@ -1374,8 +1402,7 @@ dz_loop:
         jc      dz_bad
         inc     edx
         loop    dz_loop
-        mov     dword ptr [rd_dirlba],-1
-        mov     word ptr [rd_dirvol],0
+        call    dir_forget
         pop     es
         popad
         clc

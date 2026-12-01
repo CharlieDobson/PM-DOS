@@ -49,19 +49,7 @@ rdu_one:
         or      ecx,ecx
         jz      rdu_ok
         ; normalise ES:BX to seg:0..15 so this sector cannot wrap 64K
-        push    eax
-        mov     ax,es
-        movzx   eax,ax
-        shl     eax,4
-        movzx   edx,bx
-        add     eax,edx
-        mov     edx,eax
-        shr     edx,4
-        mov     es,dx
-        mov     edx,eax
-        and     dx,0Fh
-        mov     bx,dx
-        pop     eax
+        call    rd_norm                 ; (RMDISK.INC; EDX is not wanted)
         call    ru_1sec                 ; EAX = LBA, ES:BX = one sector
         jc      rdu_fail
         inc     eax

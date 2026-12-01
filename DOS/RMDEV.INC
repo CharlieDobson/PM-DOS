@@ -578,35 +578,7 @@ rdd_one:
         or      ecx,ecx
         jz      rdd_ok
         ; ES:BX normalised, and the sectors that fit before 64K
-        push    eax
-        mov     ax,es
-        movzx   eax,ax
-        shl     eax,4
-        movzx   edx,bx
-        add     eax,edx
-        mov     edx,eax
-        shr     edx,4
-        mov     es,dx
-        mov     edx,eax
-        and     dx,0Fh
-        mov     bx,dx
-        and     eax,0FFFFh
-        neg     eax
-        add     eax,10000h
-        shr     eax,9
-        jnz     rdd_fit
-        inc     eax
-rdd_fit:
-        cmp     eax,ecx
-        jbe     rdd_fit2
-        mov     eax,ecx
-rdd_fit2:
-        cmp     eax,127
-        jbe     rdd_fit3
-        mov     eax,127
-rdd_fit3:
-        mov     edx,eax                 ; EDX = this run
-        pop     eax
+        call    rd_norm                 ; EDX = this run (RMDISK.INC)
 
         call    rdd_req                 ; EAX first, DX count, ES:BX
         jc      rdd_fail

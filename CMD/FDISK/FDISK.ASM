@@ -68,8 +68,9 @@ FD_ARGLEN       EQU     16
 ;--- fd_typefor's flags: what kind of entry, and which file system ----
 NT_LOG          EQU     1               ; a logical drive, not a primary
 NT_FAT32        EQU     2               ; FAT32 asked for, where it may be
-FD_FAT32MIN     EQU     1048576         ; FAT32 is offered from 512MB, where
-                                        ; FORMAT's own choice starts
+FD_FAT32MIN     EQU     FAT32_MINSECS   ; FAT32 is offered from 512MB, and
+                                        ; nothing here or in FORMAT makes
+                                        ; FAT32 of a smaller partition
 FD_FAT12MAX     EQU     32680           ; DOS's FDISK: 01h at or below this
 
 ;--- /P's report, which is the screen's Details page -----------------
@@ -305,6 +306,8 @@ fd_entry:
         mov     al,[ctry_buf+7]
         or      al,al
         jz      fde_nosep
+        cmp     al,'$'                  ; 09h would end the number there
+        je      fde_nosep               ; (as MEM refuses it)
         mov     [dec_sep],al
 fde_nosep:
 
@@ -356,8 +359,7 @@ fd_usage:
         int     21h
 fu_menu:
         mov     edx,OFFSET msg_mbadarg
-        call    puts
-        jmp     short fd_fail
+        jmp     short fd_die
 
 fd_done:
         mov     byte ptr [fd_rc],0
@@ -366,6 +368,24 @@ fd_done:
         mov     eax,4C00h
         int     21h
 
+;--- fd_dryq - a verb's last line before it writes anything.  A run
+;--- that is not armed says "Nothing was written." and the verb is over
+;--- (fd_done, which leaves the program or puts the stack back, so the
+;--- return address left here is of no account).  Armed, it comes back
+;--- with every register as it was.  Eleven verbs each had these lines.
+fd_dryq:
+        cmp     byte ptr [dk_armed],0
+        jne     fdq_ret
+        mov     edx,OFFSET msg_dryrun
+        call    puts
+        jmp     fd_done
+fdq_ret:
+        ret
+
+;--- fd_die - EDX -> what went wrong: said, and the verb has failed.
+;--- Every refusal that prints one message ends here.
+fd_die:
+        call    puts
 ;--- an error that has already said what it was ----------------------
 fd_fail:
         mov     byte ptr [fd_rc],1
@@ -1099,12 +1119,10 @@ fc_step:
         cmp     dword ptr [chn_n],EBR_MAX
         jae     fc_long
 
-        mov     al,[pl_drive]
         mov     ebx,[chn_cur]
-        mov     ecx,1
         push    edi
         mov     edi,[ebr_buf]
-        call    dk_read
+        call    fd_secrd
         pop     edi
         jc      fc_bad                  ; a record that will not read is a
                                         ; fault wherever in the chain it is
@@ -2980,29 +2998,8 @@ fd_plan:
         call    fd_getdp
         jc      fdp_usage
 
-        movzx   edx,byte ptr [pl_drive]
-        mov     edi,OFFSET dsk_rec
-        mov     eax,0F10Ch
-        int     21h
-        jc      fdp_nodisk
-        test    byte ptr [dsk_rec+DSK_FLAGS],DSKF_PRESENT
-        jz      fdp_nodisk
-        mov     eax,dword ptr [dsk_rec+DSK_TOTAL]
-        mov     [phy_total],eax
-        mov     eax,dword ptr [dsk_rec+DSK_CHS]
-        mov     [phy_chs],eax
-
-        mov     al,[pl_drive]
-        xor     ebx,ebx
-        mov     ecx,1
-        mov     edi,[mbr_buf]
-        call    dk_read
-        jc      fdp_unread
-        mov     edi,[mbr_buf]
-        cmp     word ptr [edi+1FEh],MBR_SIG
-        jne     fdp_notable
-        call    fd_tblcheck
-
+        call    fd_loaddisk             ; the disk and its table, or the
+                                        ; refusal (which does not come back)
         call    fd_entptr
 
 ;--- plan a change of nothing, which is how the volume gets parsed ---
@@ -3029,7 +3026,7 @@ fd_plan:
         mov     byte ptr [fdp_xf],1
 fdp_isfat:
         cmp     dword ptr [pl_status],RL_CHAIN
-        je      fdp_chbad
+        je      fdn_chbad
 
 ;--- the report ------------------------------------------------------
 ; A TABLE: a label on the left, its value right-aligned in one column
@@ -3041,10 +3038,7 @@ fdp_isfat:
         call    crlf
         call    sp2
         mov     edx,OFFSET msg_disk
-        call    puts
-        movzx   eax,byte ptr [pl_drive]
-        sub     eax,80h
-        call    put1
+        call    pr_disk
         mov     edx,OFFSET msg_part
         call    puts
         call    fd_putnum
@@ -3401,26 +3395,9 @@ prsp_out:
 
 fdp_usage:
         jmp     fd_usage
-fdp_nodisk:
-        mov     edx,OFFSET msg_nodisk
-        call    puts
-        jmp     fd_fail
-fdp_unread:
-        mov     edx,OFFSET msg_unread
-        call    puts
-        jmp     fd_fail
-fdp_notable:
-        mov     edx,OFFSET msg_notable
-        call    puts
-        jmp     fd_fail
-fdp_chbad:
-        mov     edx,OFFSET msg_chbad
-        call    puts
-        jmp     fd_fail
 fdp_notfat:
         mov     edx,OFFSET msg_notfat
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 
 ;=====================================================================
 ; fd_getdp - the first argument, as <disk>:<partition>.
@@ -3667,10 +3644,8 @@ rx_mbrsec:
         je      rx_wrsec
         mov     edi,[ebr_buf]
 rx_wrsec:
-        mov     al,[pl_drive]
         mov     ebx,[pl_sec]
-        mov     ecx,1
-        call    dk_write
+        call    fd_secwr
         jc      rx_ioerr
         call    rx_fixprev
         jc      rx_ioerr
@@ -4091,15 +4066,7 @@ rl_doresize:
         jbe     rz_shrink
 
 ;--- growing: data and root first, rightwards ------------------------
-        mov     edx,OFFSET msg_movedata
-        call    puts
-        mov     eax,[rr_odata]
-        mov     [rc_src],eax
-        mov     eax,[rr_ndata]
-        mov     [rc_dst],eax
-        mov     eax,[fv_usedsec]
-        mov     [rc_cnt],eax
-        call    rl_copy
+        call    rsh_data                ; FDREMAP.INC: the data, by rl_copy
         jc      rz_bad
         call    rz_root
         jc      rz_bad
@@ -4113,15 +4080,7 @@ rz_shrink:
         jc      rz_bad
         call    rz_root
         jc      rz_bad
-        mov     edx,OFFSET msg_movedata
-        call    puts
-        mov     eax,[rr_odata]
-        mov     [rc_src],eax
-        mov     eax,[rr_ndata]
-        mov     [rc_dst],eax
-        mov     eax,[fv_usedsec]
-        mov     [rc_cnt],eax
-        call    rl_copy
+        call    rsh_data                ; FDREMAP.INC: the data, by rl_copy
         jc      rz_bad
 
 rz_boot:
@@ -4211,12 +4170,10 @@ rzf_sec:
         jae     rzf_next
         cmp     ebx,[fv_spf]
         jae     rzf_zero
-        mov     al,[pl_drive]
         push    ebx
         add     ebx,[rr_ofat]
-        mov     ecx,1
         mov     edi,[sec_buf]
-        call    dk_read
+        call    fd_secrd
         pop     ebx
         jc      rzf_bad
         jmp     short rzf_put
@@ -4230,12 +4187,10 @@ rzf_zero:
         pop     ecx
         pop     edi
 rzf_put:
-        mov     al,[pl_drive]
         push    ebx
         add     ebx,[rzf_dst]
-        mov     ecx,1
         mov     edi,[sec_buf]
-        call    dk_write
+        call    fd_secwr
         pop     ebx
         jc      rzf_bad
         inc     ebx
@@ -4286,21 +4241,7 @@ rc_back:
         mov     ecx,ebp
 rc_bhave:
         sub     ebp,ecx                 ; EBP = the offset of this chunk
-        mov     al,[pl_drive]
-        mov     ebx,[rc_src]
-        add     ebx,ebp
-        mov     edi,[cpy_buf]
-        push    ecx
-        call    dk_read
-        pop     ecx
-        jc      rc_bad
-        mov     al,[pl_drive]
-        mov     ebx,[rc_dst]
-        add     ebx,ebp
-        mov     edi,[cpy_buf]
-        push    ecx
-        call    dk_write
-        pop     ecx
+        call    rc_move
         jc      rc_bad
         call    rc_dot
         jmp     short rc_back
@@ -4318,21 +4259,7 @@ rc_fnext:
         jbe     rc_fhave
         mov     ecx,eax
 rc_fhave:
-        mov     al,[pl_drive]
-        mov     ebx,[rc_src]
-        add     ebx,ebp
-        mov     edi,[cpy_buf]
-        push    ecx
-        call    dk_read
-        pop     ecx
-        jc      rc_bad
-        mov     al,[pl_drive]
-        mov     ebx,[rc_dst]
-        add     ebx,ebp
-        mov     edi,[cpy_buf]
-        push    ecx
-        call    dk_write
-        pop     ecx
+        call    rc_move
         jc      rc_bad
         add     ebp,ecx
         call    rc_dot
@@ -4345,6 +4272,27 @@ rc_done:
 rc_bad:
         popad
         stc
+        ret
+
+;--- rc_move - ECX sectors, EBP sectors into the span: read at rc_src
+;--- and written at rc_dst, through cpy_buf.  CF on a failed read or
+;--- write.  ECX and EBP are kept; EAX, EBX and EDI are not.  Both
+;--- directions of rl_copy had the lines.
+rc_move:
+        push    ecx
+        mov     al,[pl_drive]
+        mov     ebx,[rc_src]
+        add     ebx,ebp
+        mov     edi,[cpy_buf]
+        call    dk_read
+        jc      rcm_out
+        mov     al,[pl_drive]
+        mov     ebx,[rc_dst]
+        add     ebx,ebp
+        mov     edi,[cpy_buf]
+        call    dk_write
+rcm_out:
+        pop     ecx
         ret
 
 ;--- a dot per chunk.  A partition move is minutes of disk on real
@@ -4388,10 +4336,8 @@ rl_wrboot:
         jne     rw_haveold
         mov     ebx,[pl_nstart]
 rw_haveold:
-        mov     al,[pl_drive]
-        mov     ecx,1
         mov     edi,[sec_buf]
-        call    dk_read
+        call    fd_secrd
         jc      rw_bad
         mov     edi,[sec_buf]
 
@@ -4476,11 +4422,9 @@ rw_hidden:
         ; CLUSTER NUMBER - and cluster numbers survive, unless the
         ; clusters themselves changed, above.
 
-        mov     al,[pl_drive]
         mov     ebx,[pl_nstart]
-        mov     ecx,1
         mov     edi,[sec_buf]
-        call    dk_write
+        call    fd_secwr
         jc      rw_bad
 
         cmp     dword ptr [fg_exec+FG_BITS],32
@@ -4524,9 +4468,7 @@ rw_backup:
         jae     rwb_none                ; it would be outside the reserved
                                         ; area, so it is not one either
         add     ebx,[pl_nstart]
-        mov     al,[pl_drive]
-        mov     ecx,1
-        call    dk_write
+        call    fd_secwr
         jc      rwb_bad
 rwb_none:
         popad
@@ -4572,11 +4514,9 @@ rw_fsinfo:
 
         mov     ebx,ebp
         add     ebx,[pl_nstart]
-        mov     al,[pl_drive]
-        mov     ecx,1
         mov     edi,[sec_buf]
-        call    dk_read
-        jc      rwf_none                ; it would not read, and a free-space
+        call    fd_secrd
+        jc      rwf_none               ; it would not read, and a free-space
                                         ; hint is not worth failing a resize
         mov     edi,[sec_buf]           ; that has already been done
         cmp     dword ptr [edi],FSI_SIG1
@@ -4587,9 +4527,7 @@ rw_fsinfo:
         mov     dword ptr [edi+FSI_NEXT],0FFFFFFFFh
         mov     ebx,ebp
         add     ebx,[pl_nstart]
-        mov     al,[pl_drive]
-        mov     ecx,1
-        call    dk_write
+        call    fd_secwr
         jc      rwf_bad
 rwf_none:
         popad
@@ -4728,29 +4666,8 @@ fd_change:
         call    fd_getdp
         jc      fdc_usage
 
-        movzx   edx,byte ptr [pl_drive]
-        mov     edi,OFFSET dsk_rec
-        mov     eax,0F10Ch
-        int     21h
-        jc      fdc_nodisk
-        test    byte ptr [dsk_rec+DSK_FLAGS],DSKF_PRESENT
-        jz      fdc_nodisk
-        mov     eax,dword ptr [dsk_rec+DSK_TOTAL]
-        mov     [phy_total],eax
-        mov     eax,dword ptr [dsk_rec+DSK_CHS]
-        mov     [phy_chs],eax
-
-        mov     al,[pl_drive]
-        xor     ebx,ebx
-        mov     ecx,1
-        mov     edi,[mbr_buf]
-        call    dk_read
-        jc      fdc_unread
-        mov     edi,[mbr_buf]
-        cmp     word ptr [edi+1FEh],MBR_SIG
-        jne     fdc_notable
-        call    fd_tblcheck
-
+        call    fd_loaddisk             ; the disk and its table, or the
+                                        ; refusal (which does not come back)
         call    fd_entptr
 
 ;--- the proposal ----------------------------------------------------
@@ -4808,26 +4725,11 @@ fdc_layout:
         call    puts
         mov     edx,OFFSET msg_fat
         call    puts
-        mov     eax,dword ptr [fg_exec+FG_BITS]
-        call    put2d
-        mov     edx,OFFSET msg_comma2
-        call    puts
-        mov     eax,dword ptr [fg_exec+FG_SPC]
-        call    put1
-        mov     edx,OFFSET msg_spclus2
-        call    puts
-        mov     eax,dword ptr [fg_exec+FG_CLUS]
-        call    put1
-        mov     edx,OFFSET msg_clus2
-        call    puts
+        call    pr_fatgeo
 
 ;--- and whether it is going to happen -------------------------------
 fdc_armed:
-        cmp     byte ptr [dk_armed],0
-        jne     fdc_go
-        mov     edx,OFFSET msg_dryrun
-        call    puts
-        jmp     fd_done
+        call    fd_dryq                 ; not armed: says so and ends
 
 fdc_go:
         mov     edx,OFFSET msg_doing
@@ -4863,16 +4765,13 @@ fdc_usage:
         jmp     fd_usage
 fdc_nodisk:
         mov     edx,OFFSET msg_nodisk
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdc_unread:
         mov     edx,OFFSET msg_unread
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdc_notable:
         mov     edx,OFFSET msg_notable
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 
 ;=====================================================================
 ; /C, /D AND /A - CREATE, DELETE, AND SET ACTIVE.
@@ -5138,35 +5037,7 @@ fg_onenext:
         cmp     eax,PART_MAX
         jb      fg_one
 
-        ; the space between the cursor and whatever comes next
-        mov     ecx,ebp                 ; nothing ahead: to the end
-        cmp     edx,0FFFFFFFFh
-        je      fg_measure
-        mov     ecx,edx
-        cmp     ecx,ebp
-        jbe     fg_measure
-        mov     ecx,ebp
-fg_measure:
-        sub     ecx,ebx                 ; ECX = this gap's length
-        jbe     fg_step
-        ; THE SCREEN NAMES ITS GAP by a sector inside it, because the
-        ; free space somebody clicked on is not always the biggest
-        ; there is.  The command line never sets gp_want, and gets the
-        ; biggest as it always has.
-        cmp     dword ptr [gp_want],0
-        je      fg_biggest
-        mov     eax,[gp_want]
-        sub     eax,ebx
-        jb      fg_step
-        cmp     eax,ecx
-        jae     fg_step
-        jmp     short fg_take
-fg_biggest:
-        cmp     ecx,[gp_len]
-        jbe     fg_step
-fg_take:
-        mov     [gp_len],ecx
-        mov     [gp_start],ebx
+        call    gap_take                ; the gap here, measured
 fg_step:
         cmp     edx,0FFFFFFFFh
         je      fg_done
@@ -5187,6 +5058,46 @@ fg_done:
 fg_none:
         popad
         stc
+        ret
+
+;---------------------------------------------------------------------
+; gap_take - the gap at the cursor, measured, and kept if it is the one
+;            wanted.  EBX = the cursor, EBP = where the free space
+;            stops, EDX = the start of the nearest partition ahead
+;            (FFFFFFFFh: none).  gp_start and gp_len take the gap.  EAX
+;            and ECX are not kept.  fd_gap, fd_lgap and gpt_gap
+;            (FDGPT.INC) each had these lines.
+;---------------------------------------------------------------------
+gap_take:
+        mov     ecx,ebp                 ; nothing ahead: to the end
+        cmp     edx,0FFFFFFFFh
+        je      gpk_measure
+        mov     ecx,edx
+        cmp     ecx,ebp
+        jbe     gpk_measure
+        mov     ecx,ebp
+gpk_measure:
+        sub     ecx,ebx                 ; ECX = this gap's length
+        jbe     gpk_out
+        ; THE SCREEN NAMES ITS GAP by a sector inside it, because the
+        ; free space somebody clicked on is not always the biggest
+        ; there is.  The command line never sets gp_want, and gets the
+        ; biggest as it always has.
+        cmp     dword ptr [gp_want],0
+        je      gpk_biggest
+        mov     eax,[gp_want]
+        sub     eax,ebx
+        jb      gpk_out
+        cmp     eax,ecx
+        jae     gpk_out
+        jmp     short gpk_keep
+gpk_biggest:
+        cmp     ecx,[gp_len]
+        jbe     gpk_out
+gpk_keep:
+        mov     [gp_len],ecx
+        mov     [gp_start],ebx
+gpk_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -5304,9 +5215,52 @@ frn_say:
         ret
 
 ;---------------------------------------------------------------------
+; THE PIECES OF A VERB'S REPORT LINE, which each verb wrote out.  Each
+; leaves EAX and EDX as the lines it stands for left them.
+;
+; pr_disk   - EDX -> a message: said, and pl_drive's disk number.
+; pr_extent - EAX = a start, ECX = a length: " at S + L sectors".
+; pr_fatgeo - fg_exec's FAT width, sectors a cluster and clusters.
+;---------------------------------------------------------------------
+pr_disk:
+        call    puts
+        movzx   eax,byte ptr [pl_drive]
+        sub     eax,80h
+        jmp     put1
+
+pr_extent:
+        mov     edx,OFFSET msg_crat
+        call    puts
+        call    put1
+        mov     edx,OFFSET msg_plus
+        call    puts
+        mov     eax,ecx
+        call    put1
+        mov     edx,OFFSET msg_crsec
+        jmp     puts
+
+pr_fatgeo:
+        mov     eax,dword ptr [fg_exec+FG_BITS]
+        call    put2d
+        mov     edx,OFFSET msg_comma2
+        call    puts
+        mov     eax,dword ptr [fg_exec+FG_SPC]
+        call    put1
+        mov     edx,OFFSET msg_spclus2
+        call    puts
+        mov     eax,dword ptr [fg_exec+FG_CLUS]
+        call    put1
+        mov     edx,OFFSET msg_clus2
+        jmp     puts
+
+;---------------------------------------------------------------------
 ; fd_loaddisk - the disk named in pl_drive, and its table.
 ;               dsk_rec, phy_total, phy_chs and mbr_buf are filled.
-;               Jumps to the error labels itself, as fd_change does.
+;               Jumps to the error labels itself: a refusal ends the
+;               verb through fd_fail, which leaves the program or
+;               puts the stack back (fd_back), so the return address
+;               left here is of no account.  /P and /M,/S each had
+;               these lines written out; every verb comes here now.
 ;---------------------------------------------------------------------
 fd_loaddisk:
         movzx   edx,byte ptr [pl_drive]
@@ -5321,11 +5275,9 @@ fd_loaddisk:
         mov     eax,dword ptr [dsk_rec+DSK_CHS]
         mov     [phy_chs],eax
 
-        mov     al,[pl_drive]
         xor     ebx,ebx
-        mov     ecx,1
         mov     edi,[mbr_buf]
-        call    dk_read
+        call    fd_secrd
         jc      fdn_unread
         mov     edi,[mbr_buf]
         cmp     word ptr [edi+1FEh],MBR_SIG
@@ -5380,19 +5332,13 @@ fd_writembr:
         cmp     byte ptr [gpt_on],0
         jne     gpt_store
 fd_wrsec0:
-        push    eax
         push    ebx
-        push    ecx
         push    edi
-        mov     al,[pl_drive]
         xor     ebx,ebx
-        mov     ecx,1
         mov     edi,[mbr_buf]
-        call    dk_write
+        call    fd_secwr
         pop     edi
-        pop     ecx
         pop     ebx
-        pop     eax
         ret
 
 ;---------------------------------------------------------------------
@@ -5532,20 +5478,12 @@ fdn_havetype:
         inc     eax
         call    put1
         mov     edx,OFFSET msg_cron
-        call    puts
-        movzx   eax,byte ptr [pl_drive]
-        sub     eax,80h
-        call    put1
-        mov     edx,OFFSET msg_crat
-        call    puts
+        call    pr_disk
         mov     eax,[cr_start]
-        call    put1
-        mov     edx,OFFSET msg_plus
-        call    puts
-        mov     eax,[cr_len]
-        call    put1
-        mov     edx,OFFSET msg_crsec
-        call    puts
+        push    ecx
+        mov     ecx,[cr_len]
+        call    pr_extent
+        pop     ecx
         mov     eax,[cr_len]
         call    sec2mb
         call    put1
@@ -5571,11 +5509,7 @@ fdn_inreach:
         mov     edx,OFFSET msg_crthen
         call    puts
 
-        cmp     byte ptr [dk_armed],0
-        jne     fdn_go
-        mov     edx,OFFSET msg_dryrun
-        call    puts
-        jmp     fd_done
+        call    fd_dryq                 ; not armed: says so and ends
 
 fdn_go:
         call    fd_slotptr
@@ -5641,20 +5575,12 @@ fdn_notext:
         inc     eax
         call    put1
         mov     edx,OFFSET msg_cron
-        call    puts
-        movzx   eax,byte ptr [pl_drive]
-        sub     eax,80h
-        call    put1
-        mov     edx,OFFSET msg_crat
-        call    puts
+        call    pr_disk
         mov     eax,[esi+PE_START]
-        call    put1
-        mov     edx,OFFSET msg_plus
-        call    puts
-        mov     eax,[esi+PE_SECS]
-        call    put1
-        mov     edx,OFFSET msg_crsec
-        call    puts
+        push    ecx
+        mov     ecx,[esi+PE_SECS]
+        call    pr_extent
+        pop     ecx
         mov     edx,OFFSET msg_deltype
         call    puts
         mov     al,[esi+PE_TYPE]
@@ -5691,11 +5617,7 @@ fdn_noletter:
         mov     edx,OFFSET msg_delgone
         call    puts
 
-        cmp     byte ptr [dk_armed],0
-        jne     fdn_delgo
-        mov     edx,OFFSET msg_dryrun
-        call    puts
-        jmp     fd_done
+        call    fd_dryq                 ; not armed: says so and ends
 fdn_delgo:
         ; sixteen bytes of zero.  The WHOLE entry and not just the
         ; type byte: a slot with a type of zero and a start still in
@@ -5746,10 +5668,7 @@ fd_active:
         inc     eax
         call    put1
         mov     edx,OFFSET msg_cron
-        call    puts
-        movzx   eax,byte ptr [pl_drive]
-        sub     eax,80h
-        call    put1
+        call    pr_disk
         mov     edx,OFFSET msg_actrest
         call    puts
 
@@ -5762,11 +5681,7 @@ fd_active:
         call    puts
 fdn_actreach:
 
-        cmp     byte ptr [dk_armed],0
-        jne     fdn_actgo
-        mov     edx,OFFSET msg_dryrun
-        call    puts
-        jmp     fd_done
+        call    fd_dryq                 ; not armed: says so and ends
 fdn_actgo:
         ; ON A GPT DISK the flag is each entry's legacy BIOS bootable
         ; bit, which the shadow table carries as PE_BOOT - one entry has
@@ -5833,10 +5748,7 @@ fd_mbr:
 
         call    crlf
         mov     edx,OFFSET msg_mbrprop
-        call    puts
-        movzx   eax,byte ptr [pl_drive]
-        sub     eax,80h
-        call    put1
+        call    pr_disk
         mov     edx,OFFSET msg_mbrhow
         call    puts
 
@@ -5862,11 +5774,7 @@ fmb_differs:
         mov     edx,OFFSET msg_mbrwarn
         call    puts
 
-        cmp     byte ptr [dk_armed],0
-        jne     fmb_go
-        mov     edx,OFFSET msg_dryrun
-        call    puts
-        jmp     fd_done
+        call    fd_dryq                 ; not armed: says so and ends
 fmb_go:
         mov     esi,OFFSET mbr_code
         mov     edi,[mbr_buf]
@@ -5894,13 +5802,12 @@ fmb_go:
 ; that reformats the BPB a volume already has, and a partition just
 ; made has none.  The width goes by the size - FAT32 past what FAT16
 ; can address, or where the type byte already says FAT32 and the size
-; can carry it; FAT12 for 4MB and less, where FAT16 cannot have enough
+; is 512MB or more; FAT12 for 4MB and less, where FAT16 cannot have enough
 ; clusters; FAT16 everywhere else - and the cluster size is Microsoft's
 ; for that size and width, so the volume is the one DOS and Windows
 ; would have made.  The type byte is then made to say what it is.
 ;=====================================================================
 FF12_MAX        EQU     8400            ; FAT12 at and below this many sectors
-FF32_MIN        EQU     66600           ; and FAT32 not below this many
 FF_ROOTENT      EQU     512             ; FAT12 and FAT16's root directory
 FF_RSVD32       EQU     32              ; FAT32's reserved sectors, with the
 FF_FSINFO       EQU     1               ; FSInfo sector in the second and the
@@ -5954,24 +5861,9 @@ ffm_dl:
 
         mov     edx,OFFSET msg_fmtwill
         call    puts
-        mov     eax,dword ptr [fg_exec+FG_BITS]
-        call    put2d
-        mov     edx,OFFSET msg_comma2
-        call    puts
-        mov     eax,dword ptr [fg_exec+FG_SPC]
-        call    put1
-        mov     edx,OFFSET msg_spclus2
-        call    puts
-        mov     eax,dword ptr [fg_exec+FG_CLUS]
-        call    put1
-        mov     edx,OFFSET msg_clus2
-        call    puts
+        call    pr_fatgeo
 
-        cmp     byte ptr [dk_armed],0
-        jne     ffm_go
-        mov     edx,OFFSET msg_dryrun
-        call    puts
-        jmp     fd_done
+        call    fd_dryq                 ; not armed: says so and ends
 ffm_go:
         mov     edx,OFFSET msg_fmtdoing
         call    puts
@@ -5999,10 +5891,8 @@ ffm_settype:                            ; AL = the type it should have
         je      ffm_wrsec
         mov     edi,[ebr_buf]
 ffm_wrsec:
-        mov     al,[pl_drive]
         mov     ebx,[pl_sec]
-        mov     ecx,1
-        call    dk_write
+        call    fd_secwr
         jc      fdn_wrerr
 ffm_typed:
         mov     edx,OFFSET msg_fmtdone
@@ -6030,11 +5920,7 @@ ffm_exfat:
         call    put1
         mov     edx,OFFSET msg_clus2
         call    puts
-        cmp     byte ptr [dk_armed],0
-        jne     ffm_xgo
-        mov     edx,OFFSET msg_dryrun
-        call    puts
-        jmp     fd_done
+        call    fd_dryq                 ; not armed: says so and ends
 ffm_xgo:
         mov     edx,OFFSET msg_fmtxdoing
         call    puts
@@ -6082,8 +5968,8 @@ ff_layout:
         mov     eax,[ff_len]
         cmp     eax,FAT16_MAXSECS
         ja      ffl_32
-        cmp     eax,FF32_MIN
-        jb      ffl_small
+        cmp     eax,FD_FAT32MIN         ; FAT32 is not made below 512MB:
+        jb      ffl_small               ; FAT16, and the type is put right
         cmp     dl,PT_FAT32
         je      ffl_32
         cmp     dl,PT_FAT32L
@@ -6093,8 +5979,9 @@ ffl_small:
         mov     dword ptr [fv_rootent],FF_ROOTENT
         cmp     dword ptr [ff_len],FF12_MAX
         jbe     ffl_12
-        mov     esi,OFFSET ff_tab16
-        call    ff_spcfor               ; -> ECX
+        mov     eax,[ff_len]
+        mov     esi,OFFSET fnw_tab16
+        call    fnw_spcfor              ; -> ECX
 ffl_16try:
         call    ff_try
         jc      ffl_16up
@@ -6127,8 +6014,9 @@ ffl_12up:
 ffl_32:
         mov     dword ptr [fv_rsvd],FF_RSVD32
         mov     dword ptr [fv_rootent],0
-        mov     esi,OFFSET ff_tab32
-        call    ff_spcfor
+        mov     eax,[ff_len]
+        mov     esi,OFFSET fnw_tab32
+        call    fnw_spcfor
 ffl_32try:
         call    ff_try
         jc      ffl_32down
@@ -6166,22 +6054,9 @@ fft_no:
         stc
         ret
 
-;--- ff_spcfor - ESI -> a table of (up to this many sectors, this cluster
-;--- size) -> ECX = the cluster size for [ff_len]
-ff_spcfor:
-        push    eax
-        push    esi
-        mov     eax,[ff_len]
-ffs_row:
-        mov     ecx,[esi+4]
-        cmp     eax,[esi]
-        jbe     ffs_out
-        add     esi,8
-        jmp     short ffs_row           ; the last row's limit is every size
-ffs_out:
-        pop     esi
-        pop     eax
-        ret
+; the cluster size for a volume's size, and the tables it comes from:
+; FORMAT's too
+        INCLUDE FATNEW.INC
 
 ;---------------------------------------------------------------------
 ; ff_write - the volume in fg_exec, at [ff_start].  CF on failure.
@@ -6349,12 +6224,6 @@ ff_label    db  'NO NAME    '
 ff_name12   db  'FAT12   '
 ff_name16   db  'FAT16   '
 ff_name32   db  'FAT32   '
-; Microsoft's cluster sizes: up to this many sectors, this many to a
-; cluster.  The last row of each takes every size there is.
-ff_tab16    dd  32680, 2, 262144, 4, 524288, 8, 1048576, 16
-            dd  2097152, 32, 0FFFFFFFFh, 64
-ff_tab32    dd  532480, 1, 16777216, 8, 33554432, 16, 67108864, 32
-            dd  0FFFFFFFFh, 64
 
 ;---------------------------------------------------------------------
 ; ff_boot - the boot sector for fg_exec, in sec_buf.
@@ -6560,10 +6429,8 @@ fgt_bad:
 fd_chainbusy:
         pushad
         mov     ebx,eax
-        mov     al,[pl_drive]
-        mov     ecx,1
         mov     edi,[ebr_buf]
-        call    dk_read
+        call    fd_secrd
         jc      fcb_busy                ; unreadable: assume the worst
         mov     esi,[ebr_buf]
         cmp     word ptr [esi+1FEh],MBR_SIG
@@ -6953,30 +6820,7 @@ lg_onenext:
         jmp     lg_one
 
 lg_gap:
-        mov     ecx,ebp                 ; nothing ahead: to the container's end
-        cmp     edx,0FFFFFFFFh
-        je      lg_measure
-        mov     ecx,edx
-        cmp     ecx,ebp
-        jbe     lg_measure
-        mov     ecx,ebp
-lg_measure:
-        sub     ecx,ebx
-        jbe     lg_step
-        cmp     dword ptr [gp_want],0   ; the run the screen named, as in
-        je      lg_biggest              ; fd_gap
-        mov     eax,[gp_want]
-        sub     eax,ebx
-        jb      lg_step
-        cmp     eax,ecx
-        jae     lg_step
-        jmp     short lg_take
-lg_biggest:
-        cmp     ecx,[gp_len]
-        jbe     lg_step
-lg_take:
-        mov     [gp_len],ecx
-        mov     [gp_start],ebx
+        call    gap_take                ; the gap here, measured
 lg_step:
         cmp     edx,0FFFFFFFFh
         je      lg_done
@@ -7155,20 +6999,12 @@ fdl_havetype:
         add     eax,5
         call    put1
         mov     edx,OFFSET msg_cron
-        call    puts
-        movzx   eax,byte ptr [pl_drive]
-        sub     eax,80h
-        call    put1
-        mov     edx,OFFSET msg_crat
-        call    puts
+        call    pr_disk
         mov     eax,[lg_start]
-        call    put1
-        mov     edx,OFFSET msg_plus
-        call    puts
-        mov     eax,[lg_len]
-        call    put1
-        mov     edx,OFFSET msg_crsec
-        call    puts
+        push    ecx
+        mov     ecx,[lg_len]
+        call    pr_extent
+        pop     ecx
         mov     eax,[lg_len]
         call    sec2mb
         call    put1
@@ -7197,11 +7033,7 @@ fdl_inreach:
         mov     edx,OFFSET msg_crthen
         call    puts
 
-        cmp     byte ptr [dk_armed],0
-        jne     fdl_go
-        mov     edx,OFFSET msg_dryrun
-        call    puts
-        jmp     fd_done
+        call    fd_dryq                 ; not armed: says so and ends
 
 ;--- and do it -------------------------------------------------------
 fdl_go:
@@ -7339,20 +7171,12 @@ fd_dellog:
         add     eax,5
         call    put1
         mov     edx,OFFSET msg_cron
-        call    puts
-        movzx   eax,byte ptr [pl_drive]
-        sub     eax,80h
-        call    put1
-        mov     edx,OFFSET msg_crat
-        call    puts
+        call    pr_disk
         mov     eax,[lg_start]
-        call    put1
-        mov     edx,OFFSET msg_plus
-        call    puts
-        mov     eax,[lg_len]
-        call    put1
-        mov     edx,OFFSET msg_crsec
-        call    puts
+        push    ecx
+        mov     ecx,[lg_len]
+        call    pr_extent
+        pop     ecx
         mov     edx,OFFSET msg_deltype
         call    puts
         movzx   eax,byte ptr [cr_type]
@@ -7388,11 +7212,7 @@ fdl_noletter:
         mov     edx,OFFSET msg_delgone
         call    puts
 
-        cmp     byte ptr [dk_armed],0
-        jne     fdl_delgo
-        mov     edx,OFFSET msg_dryrun
-        call    puts
-        jmp     fd_done
+        call    fd_dryq                 ; not armed: says so and ends
 
 fdl_delgo:
         cmp     dword ptr [lg_idx],0
@@ -7498,36 +7318,28 @@ fdl_deldone:
 ;--- the refusals the chain verbs add --------------------------------
 fdn_nocont:
         mov     edx,OFFSET msg_nocont
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdn_chbad:
         mov     edx,OFFSET msg_chbad
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdn_nolog:
         mov     edx,OFFSET msg_nolog
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdn_logtaken:
         mov     edx,OFFSET msg_logtaken
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdn_chainfull:
         mov     edx,OFFSET msg_chainfull
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdn_nogapx:
         mov     edx,OFFSET msg_nogapx
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdn_logactive:
         mov     edx,OFFSET msg_logactive
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdn_rderr:
         mov     edx,OFFSET msg_rderr
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 ;--- fd_atohex - ESI -> up to two hex digits.  AL = the byte.
 ;--- CF set if there was not at least one, or something followed them.
 fd_atohex:
@@ -7618,12 +7430,10 @@ fdn_usage:
         jmp     fd_usage
 fdn_taken:
         mov     edx,OFFSET msg_slottaken
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdn_nogap:
         mov     edx,OFFSET msg_nogap
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdn_toobig:
         mov     edx,OFFSET msg_toobig
         call    puts
@@ -7635,20 +7445,16 @@ fdn_toobig:
         jmp     fd_fail
 fdn_tooshort:
         mov     edx,OFFSET msg_tooshort
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdn_alreadyempty:
         mov     edx,OFFSET msg_slotempty
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdn_chainbusy:
         mov     edx,OFFSET msg_chainbusy
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdn_wrerr:
         mov     edx,OFFSET msg_wrerr
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 
 ;--- fd_atosz - a size or a position: sectors, or megabytes with M --
 ;--- ESI -> the text.  EAX = sectors.  CF set if it is not a number.
@@ -8060,41 +7866,10 @@ fmt_mbg:
         mov     byte ptr [edi],'.'
         mov     ecx,2                   ; characters so far
         xor     ebp,ebp                 ; digits since a separator
-fmg_div:
-        xor     edx,edx
-        push    ebx
-        mov     ebx,10
-        div     ebx
-        pop     ebx
-        add     dl,'0'
-        dec     edi
-        mov     [edi],dl
-        inc     ecx
-        inc     ebp
-        or      eax,eax
-        jz      fmg_pad
-        cmp     ebp,3
-        jb      fmg_div
-        xor     ebp,ebp
-        dec     edi
-        mov     dl,[dec_sep]
-        mov     [edi],dl
-        inc     ecx
-        jmp     short fmg_div
-fmg_pad:
-        cmp     ecx,ebx
-        jae     fmg_out
-        dec     edi
-        mov     byte ptr [edi],' '
-        inc     ecx
-        jmp     short fmg_pad
-fmg_out:
-        mov     edx,edi
-        pop     ebp
-        pop     edi
-        pop     ecx
-        pop     eax
-        ret
+        jmp     fgr_div                 ; the whole megabytes: fmt_g's digits,
+                                        ; separators and padding, which run
+                                        ; on EDI, ECX, EBP and EBX and end by
+                                        ; the same four POPs (this was a copy)
 
 ;=====================================================================
 ; Data

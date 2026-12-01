@@ -139,7 +139,7 @@ if ( $All ) {
 $default = @(
     'MEM', 'A20TEST', 'ALLOCTST', 'APITEST', 'ARGS', 'BIGMEM', 'BRK32', 'BRKTEST', 'BUFTEST', 'CACHETST', 'CDATEST', 'CDXTEST',
     'CFGTEST', 'CTRYDMP', 'CTRYTEST', 'CURTEST', 'DEVCRIT', 'DEVTEST', 'DMATEST', 'DPMIFP32', 'DPMIFPU',
-    'DPMII32', 'DPMIIRQ', 'DPMITEST', 'DPMIV32', 'DPMIVEC', 'DRIVES', 'EMSTEST', 'EXECLEAK', 'EXECTST',
+    'DPMI24', 'DPMII32', 'DPMIIRQ', 'DPMITEST', 'DPMIV32', 'DPMIVEC', 'DRIVES', 'EMSTEST', 'EXECLEAK', 'EXECTST',
     'F32TEST', 'FCBTEST', 'FNDTEST', 'FPU32', 'FPUTEST', 'HELLO', 'HELLOX', 'HNDTEST', 'HOOKTEST',
     'HWPROBE', 'I13TEST', 'I24TEST', 'IDLETEST /T', 'IRQTEST', 'ISAPNP', 'KBLTEST', 'LFNAPI', 'LOCKTEST', 'LOLTEST', 'LPTTEST',
     'MCBTEST', 'MEMPROBE', 'MS32TEST', 'MSTEST', 'NICIRQ', 'NICTEST', 'NLSTEST', 'PCITEST', 'PEKID', 'PMD /S', 'PROBE13', 'R3TEST',
@@ -201,8 +201,9 @@ $masks = @(
     , @( 'tick [0-9A-F]{4}/[0-9A-F]{4}', 'tick ####/####' )
     # RMSPEED: it is a stopwatch
     , @( '\s+\d+ ticks,\s+\d+ ms each', ' # ticks, # ms each' )
-    # APITEST: 5Ah makes the name from the clock
-    , @( '(unique name: \\)[0-9A-F]{8}', '$1########' )
+    # APITEST: 5Ah makes the name from the clock - eight letters A to P,
+    # as MS-DOS writes them, since 2026-12-01 (hex digits before)
+    , @( '(unique name: \\)[0-9A-P]{8}', '$1########' )
     # TIMERTST: ticks counted over two seconds, and against the RTC
     , @( '(, 2s[ .]+)[0-9A-F]{4}', '$1####' )
     , @( '(and INT 1Ch( behind it|, passed on) \.+ )[0-9A-F]{4}', '$1####' )

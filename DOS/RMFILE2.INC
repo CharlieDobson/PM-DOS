@@ -383,6 +383,28 @@ rd_devtab   db  DEV_CON,'CON     '
 rd_opdev    db  0
 
 ;=====================================================================
+; i21_hsft - the handle a call names in its BX, as an open file: BX =
+;            the handle and SI = its table entry, everything else as
+;            sft_get leaves it.  A handle that is not open ENDS THE CALL
+;            here with error 6 and carry, and the handler is not come
+;            back to.
+;
+; FOR A HANDLER'S FIRST LINES ONLY, with nothing pushed since it was
+; entered: the word under this routine's return is then the handler's
+; own way out, which is what the refusal leaves by (f44_notnet and
+; i21_cfail end a call the same way).  Fifteen handle calls each began
+; with these three instructions and kept a bad-handle exit apiece.
+;=====================================================================
+i21_hsft:
+        mov     bx,[bp+F_BX]
+        call    sft_get
+        jc      ihs_bad
+        ret
+ihs_bad:
+        pop     ax                      ; the return into the handler
+        jmp     i21_ebadh
+
+;=====================================================================
 ; sft_get - BX = a handle -> SI = its table entry.  CF if the handle
 ;           is not open.
 ;=====================================================================
@@ -1127,10 +1149,8 @@ f3C_common:
 f3C_bad:
         jmp     i21_fail
 
-;--- 5Ah create a uniquely named temporary file ----------------------
-fn5A:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+;--- 5Ah create a uniquely named temporary file: RMXOPEN.INC, behind the
+;--- stack slots, where the room is.
 
 ;--- 3Dh open --------------------------------------------------------
 fn3D:
@@ -1146,9 +1166,7 @@ f3D_bad:
 
 ;--- 3Eh close -------------------------------------------------------
 fn3E:
-        mov     bx,[bp+F_BX]
-        call    sft_get
-        jc      f3E_bad
+        call    i21_hsft
         call    sft_release
         push    es
         push    cx
@@ -1161,15 +1179,10 @@ fn3E:
         pop     cx
         pop     es
         jmp     i21_ok
-f3E_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
 
 ;--- 3Fh read --------------------------------------------------------
 fn3F:
-        mov     bx,[bp+F_BX]
-        call    sft_get
-        jc      f3F_bad
+        call    i21_hsft
         call    sft_isnet
         jne     f3F_ours
         mov     ax,1108h                ; a redirector's file - RMNET.INC
@@ -1183,17 +1196,12 @@ f3F_ours:
         mov     byte ptr [rd_iowr],0
         call    file_io
         jc      f3F_ioerr
-        mov     [bp+F_AX],cx
-        jmp     i21_ok
+        jmp     i21_okcx
 f3F_dev:
         call    dev_read
         jc      f3F_deverr              ; only a loaded driver can fail
-        mov     [bp+F_AX],cx
-        jmp     i21_ok
+        jmp     i21_okcx
 f3F_deverr:
-        jmp     i21_fail
-f3F_bad:
-        mov     ax,ERR_BADHANDLE
         jmp     i21_fail
 f3F_ioerr:
         mov     ax,ERR_BADBLOCK
@@ -1202,9 +1210,7 @@ f3F_ioerr:
 ;--- 40h write.  A count of zero TRUNCATES, which is the one thing
 ;--- this call does that its name does not suggest.
 fn40:
-        mov     bx,[bp+F_BX]
-        call    sft_get
-        jc      f40_bad
+        call    i21_hsft
         call    sft_isnet
         jne     f40_ours
         mov     ax,1109h                ; a redirector's file - RMNET.INC
@@ -1221,12 +1227,10 @@ f40_ours:
         mov     byte ptr [rd_iowr],1
         call    file_io
         jc      f40_ioerr
-        mov     [bp+F_AX],cx
-        jmp     i21_ok
+        jmp     i21_okcx
 f40_trunc:
         call    file_trunc
-        mov     word ptr [bp+F_AX],0
-        jmp     i21_ok
+        jmp     i21_okw0
 
 ;--- sft_touch - SI = an SFT that is about to be written.  As DOS does:
 ;--- the file takes the time of its last write, unless 5701h has set
@@ -1256,12 +1260,8 @@ f40_devgo:
         call    dev_write
         jc      f40_deverr              ; only a loaded driver can fail
 f40_devok:
-        mov     [bp+F_AX],cx
-        jmp     i21_ok
+        jmp     i21_okcx
 f40_deverr:
-        jmp     i21_fail
-f40_bad:
-        mov     ax,ERR_BADHANDLE
         jmp     i21_fail
 f40_ioerr:
         mov     ax,ERR_BADBLOCK
@@ -1354,9 +1354,7 @@ ft_want     dd  0                       ; the length file_trunc is making
 
 ;--- 42h seek --------------------------------------------------------
 fn42:
-        mov     bx,[bp+F_BX]
-        call    sft_get
-        jc      f42_bad
+        call    i21_hsft
         movzx   eax,word ptr [bp+F_CX]
         shl     eax,16
         mov     ax,[bp+F_DX]
@@ -1367,8 +1365,7 @@ fn42:
         je      f42_cur
         cmp     cl,2
         je      f42_end
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 f42_cur:
         add     eax,dword ptr [si+SFT_POS]
         jmp     short f42_set
@@ -1404,16 +1401,12 @@ f42_set:
         shr     eax,16
         mov     [bp+F_DX],ax
         jmp     i21_ok
-f42_bad:
-        mov     ax,ERR_BADHANDLE
 f42_fail:
         jmp     i21_fail
 
 ;--- 45h duplicate a handle ------------------------------------------
 fn45:
-        mov     bx,[bp+F_BX]
-        call    sft_get
-        jc      f45_bad
+        call    i21_hsft
         push    bx
         call    jft_alloc               ; -> BX
         jc      f45_full
@@ -1437,15 +1430,10 @@ f45_full:
         pop     bx
         mov     ax,ERR_NOHANDLES
         jmp     i21_fail
-f45_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
 
 ;--- 46h force one handle to be another ------------------------------
 fn46:
-        mov     bx,[bp+F_BX]
-        call    sft_get
-        jc      f46_bad
+        call    i21_hsft
         mov     cx,[bp+F_CX]
         push    es
         push    di
@@ -1483,21 +1471,27 @@ f46_free:
         call    sft_addref
         jmp     i21_ok
 f46_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_ebadh
 
 ;--- 41h delete ------------------------------------------------------
+; The answers are MS-DOS 6.22's (DOS4SRC dos\delete.asm and $UNLINK):
+; a device, 5; a bad path, a trailing "\" or a wildcard, 3; the root,
+; 5; a directory or nothing there, 2; read-only, 5.  A wildcard and NUL
+; were "not found" (dir_findfcb compares names byte for byte, so "?"
+; matched nothing), and the root and a trailing "\" were too.
 fn41:
-        mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
-        call    net_canon
+        call    net_canon_dx
         jc      f41_bad
         jnz     f41_net
-        call    rd_path
+        mov     es,[bp+F_DS]
+        mov     si,[bp+F_DX]
+        call    dev_name
+        jnc     f41_ro
+        call    rd_path                 ; (a "\" at the end: net_canon's 3)
         jc      f41_bad
-        mov     di,OFFSET rd_fcb
-        mov     eax,ebx
-        call    dir_find
+        call    rn_badname              ; the root, or a wildcard
+        jc      f41_notplain
+        call    dir_findfcb
         jc      f41_nofile
         mov     bx,[rd_deoff]
         test    byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_DIR
@@ -1522,21 +1516,24 @@ fn41:
         mov     eax,ebx
         call    fat_freechain
 f41_nochain:
-        call    rd_flush
-        jmp     i21_ok
+        jmp     i21_okflush
+f41_notplain:
+        cmp     byte ptr [rd_fcb],' '   ; blank: the root itself
+        je      f41_ro
+f41_nopath:
+        jmp     i21_enopath
 f41_ro:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 f41_nofile:
-        mov     ax,ERR_NOFILE
-        jmp     i21_fail
+        jmp     i21_enofile
 f41_bad:
         jmp     i21_fail
 f41_net:
         ; A redirector's: $UNLINK's search attribute, hidden and system
-        ; files may go, and no wildcards (RMNET.INC)
+        ; files may go, and no wildcards (RMNET.INC) - 3, its NotFound
+        ; label's answer, which was 2 here until 2026-12-01
         call    net_nometa
-        jc      f41_nofile
+        jc      f41_nopath
         mov     al,ATTR_HIDDEN OR ATTR_SYSTEM
         call    net_sattr
         mov     ax,1113h
@@ -1682,8 +1679,7 @@ f13_done:
         call    rd_flush
         cmp     byte ptr [f13_hit],0
         je      f13_none
-        mov     byte ptr [bp+F_AX],0
-        jmp     i21_ok
+        jmp     i21_ok0
 f13_none:
         mov     ax,ERR_NOFILE
         cmp     byte ptr [f13_found],0
@@ -1691,16 +1687,14 @@ f13_none:
         mov     ax,ERR_ACCESS
 f13_err:
         mov     [rd_lasterr],ax
-        mov     byte ptr [bp+F_AX],0FFh
-        jmp     i21_ok
+        jmp     i21_okff
 f13_net:
         mov     al,[f13_attr]
         call    net_sattr
         mov     ax,1113h
         call    net_pcall
         jc      f13_err
-        mov     byte ptr [bp+F_AX],0
-        jmp     i21_ok
+        jmp     i21_ok0
 
 ;--- f13_part - CX bytes at ES:BX, less their trailing spaces, to DS:DI
 f13_part:
@@ -1730,51 +1724,102 @@ f13_name    db  11 dup(0)
 f13_path    db  16 dup(0)               ; "D:NAME????.EXT"
 
 ;--- 43h get or set attributes ---------------------------------------
+; MS-DOS 6.22's answers (OPENCR2, 2026-12-01): a name that ends in "\"
+; and a wildcard are 3, and the root - "C:\", "\", "C:\DOS\.." - is a
+; directory, CX = 10h.  This answered the first as the directory it
+; named, the second 2, and the root 2.
+;
+; ONLY READ-ONLY, HIDDEN, SYSTEM AND ARCHIVE MAY BE SET.  MS-DOS 6.22's
+; Set_File_Attribute refuses any other bit in CX - CH, the directory and
+; volume bits, 40h, 80h - with 5 before it looks for the name or asks a
+; redirector, so a name that is not there, or ends in "\", is 5 as well
+; (DOS4SRC dos\finfo.asm).  An empty name, a letter with no drive and a
+; wildcard are 3 first: $CHMOD's TransPathSet and cMeta test (dos\
+; file.asm).  This wrote 40h and 80h to the disk (ATTRBITS, 2026-12-01).
 fn43:
+        cmp     byte ptr [bp+F_AX],1
+        jne     f43_canon
+        test    word ptr [bp+F_CX],0FFFFh XOR (ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE)
+        jz      f43_canon
         mov     es,[bp+F_DS]
         mov     si,[bp+F_DX]
-        call    net_canon
+        call    rd_canon                ; -> AL = the drive
+        jc      f43_nopath
+        call    cds_inuse               ; (RMNET.INC)
+        jz      f43_nopath
+        call    net_nometa
+        jc      f43_nopath
+        jmp     f43_deny
+f43_canon:
+        call    net_canon_dx            ; (a "\" at the end: its 3)
         jc      f43_bad
         jnz     f43_net
+        ; A DEVICE IS 5 TO 4301h: Set_File_Attribute's set_check_device.
+        ; 4300h's "not found" is Get_File_Info's.  This said 2 for both.
+        cmp     byte ptr [bp+F_AX],1
+        jne     f43_path
+        mov     es,[bp+F_DS]
+        mov     si,[bp+F_DX]
+        call    dev_name
+        jnc     f43_deny
+f43_path:
         call    rd_path
         jc      f43_bad
-        mov     di,OFFSET rd_fcb
-        mov     eax,ebx
-        call    dir_find
+        cmp     byte ptr [rd_fcb],' '
+        je      f43_root
+        call    rn_wild                 ; (RMNAME.INC)
+        jc      f43_nopath
+        call    dir_findfcb
         jc      f43_nofile
         mov     bx,[rd_deoff]
         mov     al,byte ptr [bp+F_AX]
         or      al,al
         jnz     f43_set
         movzx   cx,byte ptr [rd_dirbuf + bx + DE_ATTR]
-        mov     [bp+F_CX],cx
+f43_got:
+        mov     [bp+F_CX],cx            ; and in AX, as MS-DOS 6.22 leaves
+        mov     [bp+F_AX],cx            ; them (F24B, NOTES 2026-12-01)
         jmp     i21_ok
 f43_set:
         cmp     al,1
         jne     f43_fn
-        ; The directory and volume bits are the entry's own and stay as
-        ; they are: a directory given new attributes is still a directory.
+        ; The entry's own bits but the four stay as they are: a directory
+        ; given new attributes is still a directory, and 40h and 80h,
+        ; which DOS does not use and a disk may carry, are kept, as MS-DOS
+        ; keeps them.  CL can hold only the four (fn43 refused the rest).
         mov     cl,byte ptr [bp+F_CX]
-        and     cl,NOT (ATTR_DIR OR ATTR_VOLUME)
         mov     al,byte ptr [rd_dirbuf + bx + DE_ATTR]
-        and     al,ATTR_DIR OR ATTR_VOLUME
+        and     al,NOT (ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE)
         or      cl,al
         mov     byte ptr [rd_dirbuf + bx + DE_ATTR],cl
         call    dir_commit
-        call    rd_flush
-        jmp     i21_ok
+        ; AND THE DRIVE IN AL AND AH, which is what MS-DOS 6.22 leaves in
+        ; AX - 0202h on C:, measured on MS-DOS 6.22 (F24B, 2026-12-01).
+        ; This left the caller's 4301h.
+        mov     al,[rp_drv]
+        mov     ah,al
+        mov     [bp+F_AX],ax
+        jmp     i21_okflush
 f43_fn:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 f43_nofile:
-        mov     ax,ERR_NOFILE
-        jmp     i21_fail
+        jmp     i21_enofile
 f43_bad:
         jmp     i21_fail
+f43_nopath:
+        jmp     i21_enopath
+f43_root:
+        cmp     byte ptr [bp+F_AX],0    ; read: a directory; set: nothing
+        jne     f43_deny                ; to set (5)
+        mov     cx,ATTR_DIR
+        jmp     short f43_got
+f43_deny:
+        jmp     i21_eaccess
 
         ; A REDIRECTOR'S: 110Fh answers the attributes in AX, and 110Eh
         ; is pushed the new ones, which DOS lets be only read-only,
-        ; hidden, system and archive (DOS4SRC dos/finfo.asm and $CHMOD)
+        ; hidden, system and archive (DOS4SRC dos/finfo.asm and $CHMOD;
+        ; fn43 has refused any other bit before it got here)
 f43_net:
         call    net_nometa
         jc      f43_netpath
@@ -1786,29 +1831,28 @@ f43_net:
         mov     ax,110Fh
         call    net_pcall               ; -> AX = the attributes
         jc      f43_bad
-        mov     [bp+F_CX],ax
-        jmp     i21_ok
+        mov     cx,ax                   ; in CX and AX, as on a disk ($CHMOD
+        jmp     f43_got                 ; leaves Get_File_Info's AX there)
 f43_netset:
         cmp     al,1
         jne     f43_fn
         mov     ax,[bp+F_CX]
-        test    al,NOT (ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE)
-        jnz     f43_netacc
         mov     word ptr [net_parm],ax
         mov     ax,110Eh
-        jmp     net_simple
-f43_netacc:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        call    net_pcall
+        jc      f43_bad
+        ; AX AS THE REDIRECTOR LEFT IT: MS-DOS's Set_File_Attribute
+        ; returns from the INT 2Fh with it, and $CHMOD hands it to the
+        ; caller (DOS4SRC dos\finfo.asm, dos\file.asm).  This left the
+        ; caller's 4301h.
+        mov     [bp+F_AX],ax
+        jmp     i21_ok
 f43_netpath:
-        mov     ax,ERR_NOPATH
-        jmp     i21_fail
+        jmp     i21_enopath
 
 ;--- 57h a file's time and date --------------------------------------
 fn57:
-        mov     bx,[bp+F_BX]
-        call    sft_get
-        jc      f57_bad
+        call    i21_hsft
         mov     al,byte ptr [bp+F_AX]
         or      al,al
         jnz     f57_set
@@ -1836,11 +1880,7 @@ f57_netset:
         or      byte ptr [si+SFT_DEVINFO+1],NF_NODATE
         jmp     i21_ok
 f57_fn:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
-f57_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_unsup
 
 ;--- 44h IOCTL, and only the parts that say what a handle IS ---------
 ; Windows asks 4400h about every handle it opens to find out whether
@@ -1876,12 +1916,9 @@ fn44:
         je      f44_generic
         cmp     al,0Eh
         je      f44_drvmap
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 f44_get:
-        mov     bx,[bp+F_BX]
-        call    sft_get
-        jc      f44_bad
+        call    i21_hsft
         mov     dx,[si+SFT_DEVINFO]     ; a device's word, or a file's
                                         ; drive - sft_setdev and
                                         ; sub_fromdir wrote it
@@ -1896,9 +1933,7 @@ f44_set:
         ; and a write to the console in raw mode is not looked through
         ; for a ^C (f40_dev), which is MS-DOS's rule.  A file is still
         ; answered with nothing done.
-        mov     bx,[bp+F_BX]
-        call    sft_get
-        jc      f44_bad
+        call    i21_hsft
         call    sft_isnet
         je      f44_setown
         test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
@@ -1912,21 +1947,15 @@ f44_set:
 f44_setown:
         jmp     i21_ok
 f44_instat:
-        mov     bx,[bp+F_BX]
-        call    sft_get
-        jc      f44_bad
+        call    i21_hsft
         mov     al,DVC_INSTAT
         call    f44_drvstat
-        mov     byte ptr [bp+F_AX],al   ; FFh ready, unless a driver says
-        jmp     i21_ok                  ; it is busy
+        jmp     i21_okal                  ; it is busy
 f44_outstat:
-        mov     bx,[bp+F_BX]
-        call    sft_get
-        jc      f44_bad
+        call    i21_hsft
         mov     al,DVC_OUTSTAT
         call    f44_drvstat
-        mov     byte ptr [bp+F_AX],al
-        jmp     i21_ok
+        jmp     i21_okal
 
 ;--- f44_isdrv - SI = an SFT -> CF clear if it is a loaded driver ----
 ;--- A redirector's file is not, whatever it keeps where SFF_* would be.
@@ -1970,11 +1999,7 @@ f44_ioin:
 f44_ioout:
         mov     al,DVC_IOCTLOUT
 f44_io:
-        mov     bx,[bp+F_BX]
-        push    ax
-        call    sft_get
-        pop     ax
-        jc      f44_bad
+        call    i21_hsft
         call    f44_isdrv
         jc      f44_unsup
         test    word ptr [si+SFT_DEVINFO],DVA_IOCTL
@@ -1984,8 +2009,7 @@ f44_io:
         mov     di,[bp+F_DX]
         call    drv_xfer
         jc      f44_drverr
-        mov     [bp+F_AX],cx
-        jmp     i21_ok
+        jmp     i21_okcx
 f44_drverr:
         call    drv_err
         jmp     i21_fail
@@ -1994,9 +2018,7 @@ f44_drverr:
 ;--- CL the function, DS:DX the parameter block, SI and DI passed on.
 ;--- A loaded driver whose header has the generic IOCTL bit.
 f44_genchar:
-        mov     bx,[bp+F_BX]
-        call    sft_get
-        jc      f44_bad
+        call    i21_hsft
         call    f44_isdrv
         jc      f44_unsup
         call    drv_attr
@@ -2053,12 +2075,7 @@ f44_fixed:
 ;--- for a drive of this DOS's own, which is still checked.
 f44_remote:
         mov     al,byte ptr [bp+F_BX]
-        or      al,al
-        jnz     f44r_named
-        mov     al,[rd_drive]
-        inc     al
-f44r_named:
-        dec     al
+        call    drv_arg
         call    net_drive
         jz      f44r_ours
         mov     word ptr [bp+F_DX],1000h
@@ -2073,9 +2090,7 @@ f44r_ours:
 ;--- whose bit 15 says a redirector's file - for a device or a file of
 ;--- this DOS's own, the same word 00h answers.
 f44_hremote:
-        mov     bx,[bp+F_BX]
-        call    sft_get
-        jc      f44_bad
+        call    i21_hsft
         mov     dx,[si+SFT_DEVINFO]
         mov     [bp+F_DX],dx
         jmp     i21_ok
@@ -2128,12 +2143,7 @@ f44_generic:
         cmp     byte ptr [bp+F_CX],60h
         jne     f44_unsup
         mov     al,byte ptr [bp+F_BX]
-        or      al,al
-        jnz     f44g_named
-        mov     al,[rd_drive]
-        inc     al
-f44g_named:
-        dec     al
+        call    drv_arg
         ; A FLOPPY DRIVE IS NOT READ FOR THIS.  DOS answers 60h out of
         ; the driver's default table for a diskette drive, and so does
         ; this: a 1.44M diskette's BPB, whether or not there is a disk
@@ -2234,12 +2244,7 @@ f44g_spf:
 ;--- so the return address is thrown away on that way out.
 f44_notnet:
         mov     al,byte ptr [bp+F_BX]
-        or      al,al
-        jnz     f44n_named
-        mov     al,[rd_drive]
-        inc     al
-f44n_named:
-        dec     al
+        call    drv_arg
         call    net_drive
         jnz     f44n_net
         ret
@@ -2252,58 +2257,27 @@ f44n_net:
 ;--- no mount, no read.
 f44_vol:
         mov     al,byte ptr [bp+F_BX]
-        or      al,al
-        jnz     f44v_named
-        mov     al,[rd_drive]
-        inc     al
-f44v_named:
-        dec     al
-        cmp     al,LASTDRIVE
-        jae     f44v_none
-        push    ax
-        movzx   si,al
-        mov     ax,VOL_LEN
-        mul     si
-        mov     si,ax
-        pop     ax
-        add     si,OFFSET rd_vols
-        test    byte ptr [si+VOL_FLAGS],VF_PRESENT
-        jz      f44v_none
-        clc
-        ret
-f44v_none:
-        stc
-        ret
+        call    drv_arg
+        jmp     vol_row                 ; (RMDISK.INC)
 
 f44_baddrv:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 f44_unsup:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
-f44_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_unsup
 
 ;--- 39h, 3Ah, 3Bh - directories -------------------------------------
 fn3B:
-        mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
-        call    net_canon
-        jc      f3B_bad
-        jnz     f3B_net
+        call    net_canon_dx            ; "C:\DOS\" is 3 there, as MS-DOS 6.22
+        jc      f3B_bad                 ; says (OPENCR2, 2026-12-01; it went
+        jnz     f3B_net                 ; there)
         call    rd_path
         jc      f3B_bad
         ; rd_path stopped at the last component, so look it up and
-        ; stand there.  An empty last component means the caller named
-        ; a directory with a trailing separator and is already there.
+        ; stand there.  An empty last component is the root ("C:\",
+        ; "\", "C:\DOS\.."), where the walk already is.
         cmp     byte ptr [rd_fcb],' '
         je      f3B_here
-        mov     di,OFFSET rd_fcb
-        mov     eax,ebx
-        push    ax
-        call    dir_find
-        pop     ax
+        call    dir_findfcb
         jc      f3B_nopath
         push    bx
         mov     bx,[rd_deoff]
@@ -2346,8 +2320,7 @@ f3B_copy:
         pop     es
         jmp     i21_ok
 f3B_nopath:
-        mov     ax,ERR_NOPATH
-        jmp     i21_fail
+        jmp     i21_enopath
 f3B_bad:
         jmp     i21_fail
 
@@ -2361,12 +2334,7 @@ f3B_net:
 ; of the words in it.
 fn47:
         mov     al,byte ptr [bp+F_DX]
-        or      al,al
-        jnz     f47_named
-        mov     al,[rd_drive]
-        inc     al
-f47_named:
-        dec     al
+        call    drv_arg
         call    cds_inuse               ; a letter in use, ours or a
         jz      f47_bad                 ; redirector's
         push    es
@@ -2405,16 +2373,13 @@ f47_byte:
         mov     word ptr [bp+F_AX],0100h
         jmp     i21_ok
 f47_bad:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 
 ;--- 4Eh find first, 4Fh find next -----------------------------------
 fn4E:
-        mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
-        call    net_canon
-        jc      f4E_bad
-        jnz     f4E_net
+        call    net_canon_dx            ; "C:\DOS\" is 3 there, as MS-DOS 6.22
+        jc      f4E_bad                 ; says; rd_canon drops the "\", and
+        jnz     f4E_net                 ; this looked for DOS in C:\ instead
         call    rd_path
         jc      f4E_bad
         mov     [rd_ffdrv],al           ; which drive - the DTA records it,
@@ -2459,6 +2424,8 @@ IFDEF RMDOS_USBDBG
 ENDIF
         mov     ax,12h                  ; no more files, DOS's answer to
         jmp     i21_fail                ; a search that finds nothing
+f4E_nopath:
+        jmp     i21_enopath
 f4E_bad:
 IFDEF RMDOS_USBDBG
         push    ax
@@ -2929,8 +2896,7 @@ f67_fail:
         pop     si
         pop     ds
         pop     es
-        mov     ax,ERR_NOMEM
-        jmp     i21_fail
+        jmp     i21_enomem
 
 rd_jftwant  dw  0                       ; 67h: how many were asked for
 rd_jftold   dw  0                       ; ...how many there are now
@@ -2942,24 +2908,14 @@ rd_jftnew   dw  0                       ; ...and where they are going
 ;--- go out, as a close would put them (2026-11-21 - it was the windows
 ;--- alone, and a file's new length waited for its last close).
 fn68:
-        mov     bx,[bp+F_BX]
-        call    sft_get
-        jc      f68_bad
+        call    i21_hsft
         call    sft_isnet
         je      f68_done                ; a redirector's file is its own
         call    file_commit
 f68_done:
-        call    rd_flush
-        jmp     i21_ok
-f68_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_okflush
 
-;--- 6Ch the extended open, which says WHICH of create and open
-;--- happened - the one thing 3Ch and 3Dh cannot say between them.
-fn6C:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+;--- 6Ch the extended open is in RMXOPEN.INC, behind the stack slots.
 
 ;=====================================================================
 ; The subroutine forms, for EXEC and anything else inside RMDOS
@@ -3005,19 +2961,21 @@ sub_open:
         mov     ax,[rd_opfail]
         jmp     short so_out
 so_notdev:
-        call    net_canon
+        cmp     byte ptr es:[si],0      ; "" names nothing: 2, as DOS says
+        je      so_nofile
+        call    net_canon               ; "C:\DIR\": 3 (its rn_trail)
         jc      so_bad
         jnz     so_net
         call    rd_path
         jc      so_bad
+        call    so_name                 ; the root 5, a wildcard 2
+        jc      so_out
         mov     [rd_opvol],si
-        mov     di,OFFSET rd_fcb
-        mov     eax,ebx
-        call    dir_find
+        call    dir_findfcb
         jc      so_nofile
         mov     bx,[rd_deoff]
         test    byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_DIR
-        jnz     so_nofile
+        jnz     so_ro                   ; a directory: 5, as DOS says
         ; a read-only file opens for reading or not at all (DOS's
         ; open.asm); until 2026-11-04 the attribute was not looked at
         test    byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_READONLY
@@ -3055,6 +3013,27 @@ so_out:
         pop     di
         pop     dx
         pop     cx
+        stc
+        ret
+
+;--- so_name - rd_fcb, after rd_path, as an open or a create takes it:
+;--- CF and AX = 5 for the root (a blank name), 2 for a wildcard, as
+;--- MS-DOS 6.22 answers both (OPENCR, NOTES 2026-12-01).  Until then a
+;--- create made the entry it was given: "????????.DAT" for "*.DAT", and
+;--- one with a blank name in the root for "C:\" - entries nothing could
+;--- name again to delete.  Every register but AX kept, AX too if not.
+so_name:
+        cmp     byte ptr [rd_fcb],' '
+        je      son_root
+        call    rn_wild                 ; (RMNAME.INC)
+        jc      son_wild
+        ret
+son_root:
+        mov     ax,ERR_ACCESS
+        stc
+        ret
+son_wild:
+        mov     ax,ERR_NOFILE
         stc
         ret
 so_net:
@@ -3113,10 +3092,9 @@ sub_fromdir:
         ; to keep 32-bit file access off that drive, and now it is here.
         movzx   ax,byte ptr [rp_drv]
         imul    ax,ax,RL_DPBLEN
-        add     ax,RL_DPB
+        add     ax,OFFSET rd_dpbs
         mov     word ptr [si+SFT_DEVPTR],ax
-        mov     ax,[rd_lowseg]
-        mov     word ptr [si+SFT_DEVPTR+2],ax
+        mov     word ptr [si+SFT_DEVPTR+2],cs
         mov     ax,[rd_opmode]
         mov     [si+SFT_MODE],ax
         mov     al,byte ptr [rd_dirbuf + di + DE_ATTR]
@@ -3165,31 +3143,38 @@ sfd_bad:
         ret
 
 ;--- sub_create - ES:SI -> name, [rd_crattr] = attributes ------------
+;--- A DEVICE'S NAME IS OPENED, as MS-DOS's create does: until 2026-11-26
+;--- 3Ch or 5Bh on NUL from Windows made a disk file called NUL.
 sub_create:
+        call    dev_name
+        jnc     sc2_dev
         push    cx
         push    dx
         push    di
         push    si
         push    es
-        call    net_canon
+        cmp     byte ptr es:[si],0      ; "" names nothing: 2, as DOS says
+        je      sc2_nofile
+        call    net_canon               ; "C:\DIR\": 3 (its rn_trail)
         jc      sc2_bad
         jnz     sc2_net
         call    rd_path
         jc      sc2_bad
+        call    so_name                 ; the root 5, a wildcard 2
+        jc      sc2_out
         mov     [rd_opvol],si
         mov     dword ptr [rd_crdir],ebx
 
         ; Is it already there?  Then this is a truncate, unless the
-        ; caller asked for 5Bh, in which case it is a refusal.
-        mov     di,OFFSET rd_fcb
-        mov     eax,ebx
-        call    dir_find
+        ; caller asked for 5Bh, in which case it is a refusal - and a
+        ; directory is 5 either way, as DOS answers (it was 80).
+        call    dir_findfcb
         jc      sc2_new
-        cmp     byte ptr [rd_crnew],0
-        jne     sc2_exists
         mov     bx,[rd_deoff]
         test    byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_DIR
-        jnz     sc2_exists
+        jnz     sc2_ro
+        cmp     byte ptr [rd_crnew],0
+        jne     sc2_exists
         test    byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_READONLY
         jnz     sc2_ro                  ; nor is one truncated (mknode.asm)
         mov     word ptr [rd_opmode],2
@@ -3206,44 +3191,19 @@ sc2_new:
         call    dir_alloc
         jc      sc2_full
 
-        ; Fill the new entry in
+        ; Fill the new entry in: the name, the attribute, the time, and
+        ; nothing else - which is rn_fill's entry (RMNAME.INC), the one
+        ; MKDIR makes.  EDX is kept whole round it: the caller's frame
+        ; holds only DX, and this code never touched the high half.
         mov     bx,[rd_deoff]
-        push    di
-        lea     di,[rd_dirbuf + bx]
-        push    es
-        push    cs
-        pop     es
         mov     si,OFFSET rd_fcb
-        mov     cx,11
-        push    ds
-        push    cs
-        pop     ds
-        cld
-        rep     movsb
-        pop     ds
-        pop     es
-        pop     di
         mov     al,[rd_crattr]
         and     al,NOT (ATTR_DIR OR ATTR_VOLUME)
         or      al,ATTR_ARCHIVE
-        mov     byte ptr [rd_dirbuf + bx + DE_ATTR],al
-        mov     dword ptr [rd_dirbuf + bx + DE_SIZE],0
-        mov     word ptr [rd_dirbuf + bx + DE_CLUSLO],0
-        mov     word ptr [rd_dirbuf + bx + DE_CLUSHI],0
-        call    rd_stamp                ; -> AX = time, DX = date
-        mov     word ptr [rd_dirbuf + bx + DE_TIME],ax
-        mov     word ptr [rd_dirbuf + bx + DE_DATE],dx
-        mov     cx,10
-        push    di
-        lea     di,[rd_dirbuf + bx + 0Ch]
-        xor     al,al
-        push    es
-        push    cs
-        pop     es
-        cld
-        rep     stosb
-        pop     es
-        pop     di
+        push    edx
+        xor     edx,edx                 ; no cluster yet
+        call    rn_fill
+        pop     edx
         call    dir_commit
         call    rd_flush
 
@@ -3261,6 +3221,9 @@ sc2_ok:
         pop     cx
         clc
         ret
+sc2_dev:
+        mov     ax,2                    ; read and write, as 3Ch opens
+        jmp     sub_open
 sc2_exists:
         mov     ax,ERR_EXISTS
         jmp     short sc2_out

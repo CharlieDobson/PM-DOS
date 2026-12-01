@@ -32,6 +32,11 @@
 ; The block is a TABLE of them, so EMS and DPMI can have entries of
 ; their own later without inventing a second mechanism.
 ;
+; IN FRONT OF THE HLT, HIMEM'S FIVE BYTES: a short jump over three NOPs,
+; for a program that hooks XMS to write a far jump over.  See the note
+; at XMSCB_ENTRY in PMDOS.INC for the program that taught us, and
+; xms_hookback for the one that hooks and then dies.
+;
 ; WHAT IT DELIBERATELY DOES NOT OFFER:
 ;   the HMA   - 100000h is real memory here and nothing is using it,
 ;               but handing out the 64K a program would run its own
@@ -104,8 +109,9 @@ xms_init:
 
         movzx   edi,ax
         shl     edi,4
-        mov     byte ptr [edi+XMSCB_ENTRY],0F4h ; HLT
-        mov     byte ptr [edi+XMSCB_ENTRY+1],0CBh       ; RETF
+        call    xms_header                      ; EB 03 90 90 90
+        mov     byte ptr [edi+XMSCB_HLT],0F4h   ; HLT, where it lands
+        mov     byte ptr [edi+XMSCB_HLT+1],0CBh ; RETF
         mov     byte ptr [edi+DPMICB_ENTRY],0F4h        ; and DPMI's, which
         mov     byte ptr [edi+DPMICB_ENTRY+1],0CBh      ; never gets as far as
                                                         ; the RETF when it works
@@ -115,6 +121,55 @@ xms_init:
                                                 ; handler's IRET returns to
 
 xi_none:
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; xms_header - EDI = the callback block, flat.  Write the XMS entry's
+;              five hookable bytes: a short jump to XMSCB_HLT and three
+;              NOPs, as HIMEM has them.  Everything preserved.
+;---------------------------------------------------------------------
+xms_header:
+        mov     byte ptr [edi+XMSCB_ENTRY],0EBh         ; JMP SHORT
+        mov     byte ptr [edi+XMSCB_ENTRY+1],XMSCB_HLT - (XMSCB_ENTRY + 2)
+        mov     byte ptr [edi+XMSCB_ENTRY+2],90h        ; NOP x 3
+        mov     byte ptr [edi+XMSCB_ENTRY+3],90h
+        mov     byte ptr [edi+XMSCB_ENTRY+4],90h
+        ret
+
+;=====================================================================
+; xms_hookback - the XMS entry back to its own five bytes if a hook on
+;                it jumps into memory that goes with the ending program.
+;                Called beside vdm_ivtback, for the same reason.
+;                Everything preserved.
+;
+; A program that hooks XMS writes a far jump (EA) over the first five
+; bytes and writes them back when it is done.  One the kernel ends - a
+; fault, ^C, an Abort - writes nothing back, and the far jump goes on
+; pointing at memory the sweep is about to free: the next XMS call in
+; the machine, the next WIN.COM's included, runs whatever is loaded
+; there next.  So the same test vdm_ivtback makes for a vector is made
+; for the jump (vdm_ivtdead), and when it points into the program that
+; is going, the entry gets HIMEM's five bytes back.
+;
+; ONLY THE FIRST LINK IS MENDED.  A second hook goes on the first
+; hook's own five bytes, not on these; if that first hooker is the one
+; ending, what the later one wrote is in memory that goes with it, and
+; going back to our own entry is the only link left to make.
+;=====================================================================
+xms_hookback:
+        pushad
+        movzx   edi,word ptr ds:[xms_cbseg]
+        or      edi,edi
+        jz      xhb_out
+        shl     edi,4
+        cmp     byte ptr [edi+XMSCB_ENTRY],0EAh         ; JMP FAR?
+        jne     xhb_out
+        mov     edx,dword ptr [edi+XMSCB_ENTRY+1]       ; its seg:off
+        call    vdm_ivtdead
+        jc      xhb_out                                 ; still somebody's
+        call    xms_header
+xhb_out:
         popad
         ret
 
@@ -170,8 +225,8 @@ xms_iscb:
         cmp     dword ptr [vdm_ctx+V86C_CS],eax
         jne     xcb_no
         mov     edx,dword ptr [vdm_ctx+V86C_EIP]
-        cmp     edx,XMSCB_ENTRY
-        jne     xcb_no
+        cmp     edx,XMSCB_HLT                   ; where the short jump, or a
+        jne     xcb_no                          ; hook's chain, arrives
         pop     edx
         pop     eax
         clc
@@ -499,25 +554,10 @@ xf_0B_dstok:
 
         ; Overlap is legal and the direction has to follow it, exactly
         ; as a memmove does - the spec allows a block to be shuffled
-        ; within itself and programs do it.
-        jecxz   xf_0B_done
-        cmp     edi,esi
-        jbe     xf_0B_fwd
-        mov     eax,esi
-        add     eax,ecx
-        cmp     edi,eax
-        jae     xf_0B_fwd
-        std                                     ; overlapping upwards
-        add     esi,ecx
-        dec     esi
-        add     edi,ecx
-        dec     edi
-        rep     movsb
-        cld
-        jmp     short xf_0B_done
-xf_0B_fwd:
-        rep     movsb
-xf_0B_done:
+        ; within itself and programs do it.  mem_move (EMS.INC) is that
+        ; memmove, four bytes at a time; this used to be a copy of its
+        ; own that moved one.
+        call    mem_move
         jmp     xms_ok
 
 xf_0B_badlen:
@@ -1198,11 +1238,9 @@ xmn_huge:
         call    arena_avail
 xmn_nomem:
         mov     [ebp+F_ECX],eax                 ; the most there is
-        mov     ax,ERR_NOMEM
-        jmp     i21_fail
+        jmp     i21_enomem
 xmn_nohandle:
-        mov     ax,ERR_NOHANDLES
-        jmp     i21_fail
+        jmp     i21_enohandles
 
 ;--- XMF_FREE: EDX = handle ------------------------------------------
 xmn_free:
@@ -1247,20 +1285,13 @@ xmn_move:
         je      xmn_copy
         xchg    esi,edi                         ; the program's end is
 xmn_copy:                                       ; the source for a put
-        mov     eax,ecx
-        shr     ecx,2
-        rep     movsd
-        mov     ecx,eax
-        and     ecx,3
-        rep     movsb
+        call    mem_move
         jmp     i21_ok
 
 xmn_badh:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_ebadh
 xmn_range:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 
 ;--- xmn_mine - the frame's EDX as a handle of the caller's: ESI -> its
 ;--- slot, CF if it is not live or not this program's.
@@ -1274,7 +1305,11 @@ xmn_mine:
         stc
 xmm_out:
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 xmn_prog    dd  0                       ; the program's end of a move
 xmn_put1    db  0                       ; 1: into the block, 0: out of it
             db  0,0,0
+_DDATA  ENDS
+_DOS    SEGMENT

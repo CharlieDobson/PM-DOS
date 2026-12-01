@@ -26,9 +26,11 @@ const char tx_nomem[] = "There is not enough memory for Setup.";
 const char tx_badswitch[] = "Invalid switch - %s";
 const char tx_usage[] =
     "Installs PM-DOS on your computer.\r\n\r\n"
-    "SETUP [/F] [/G]\r\n\r\n"
+    "SETUP [/F] [/G]\r\n"
+    "SETUP /W\r\n\r\n"
     "  /F  Puts PM-DOS on a floppy disk you can start the computer from.\r\n"
-    "  /G  Does not make an Uninstall disk when Setup replaces another DOS.\r\n";
+    "  /G  Does not make an Uninstall disk when Setup replaces another DOS.\r\n"
+    "  /W  Adds the Windows support to PM-DOS, after Windows is installed.\r\n";
 
 /* ------------------------------------------------------------------ */
 /* the frame                                                           */
@@ -215,9 +217,6 @@ const char tx_cant_full[] =
 const char tx_cant_win9x[] =
     "Drive %c: has the MS-DOS that Windows 95 or Windows 98 starts from. "
     "Replacing that MS-DOS would stop Windows from starting, so Setup won't.";
-const char tx_cant_packed[] =
-    "Drive %c: has DoubleSpace or DriveSpace compressed drives on it. PM-DOS "
-    "can't read compressed drives, so Setup can't install on this drive.";
 const char tx_cant_foreign[] =
     "Drive %c: is not a hard disk Setup can install on. A network drive or a "
     "CD-ROM drive can't be used.";
@@ -233,6 +232,59 @@ const char tx_cant_format[] =
     "Setup could not format drive %c:. The disk may be damaged.";
 const char tx_cant_boot[] =
     "Setup could not make drive %c: start PM-DOS.";
+
+/* ------------------------------------------------------------------ */
+/* disk compression (MAIN.C packed_page): the drive it was found on,   */
+/* the program's name for the named ones, and drive C:                 */
+/* ------------------------------------------------------------------ */
+
+const char tx_pk_named[] =
+    "Drive %c: is compressed with %s, or holds a compressed drive. PM-DOS "
+    "can't read compressed drives, so Setup won't install PM-DOS over the "
+    "system on drive %c:.";
+const char tx_pk_named_x[] =
+    "Drive %c: is compressed with %s, or holds a compressed drive. PM-DOS "
+    "can't read compressed drives, so the files on that drive could not be "
+    "used after an upgrade, and Setup won't upgrade the system on drive %c:.";
+const char tx_pk_other[] =
+    "Drive %c: holds a compressed drive, or is run by a driver Setup doesn't "
+    "know. PM-DOS can't read compressed drives, so Setup won't install PM-DOS "
+    "over the system on drive %c:.";
+const char tx_pk_other_x[] =
+    "Drive %c: holds a compressed drive, or is run by a driver Setup doesn't "
+    "know. PM-DOS can't read compressed drives, so the files on that drive "
+    "could not be used after an upgrade, and Setup won't upgrade the system "
+    "on drive %c:.";
+const char tx_pk_16[] =
+    "To format drive C: and install PM-DOS on the empty drive, start the "
+    "computer from the PM-DOS Setup disk or CD, and Setup will offer to.";
+const char tx_pk_2[] =
+    "Setup can format drive %c: and install PM-DOS on the empty drive. "
+    "Formatting erases every file on drive %c:, with any compressed drive "
+    "kept there. To keep the files, exit Setup and copy the files to another "
+    "disk first, or remove the compression with the program that made the "
+    "compressed drive.";
+const char tx_pk_item[] = "Format drive %c: and install PM-DOS.";
+const char tx_pk_sure_title[] = "Format the Drive";
+const char tx_pk_sure[] =
+    "Formatting erases every file on drive %c:. The files can't be brought "
+    "back afterward.";
+const char tx_pk_sure_y[] = "To format drive %c:, press Y.";
+const char tx_pk_sure_esc[] = "To go back without formatting, press ESC.";
+const char tx_keys_pk_sure[] = "Y=Format  ESC=Previous Screen  F3=Exit";
+const char tx_h_pk[] = "Compressed Drives";
+const char tx_h_pk_text[] =
+    "DoubleSpace, DriveSpace, Stacker, SuperStor and programs like them keep "
+    "a compressed drive in one large file on another drive, and a driver of "
+    "their own makes the compressed drive from that file. PM-DOS has no such "
+    "drivers, so after an upgrade the files in a compressed drive could not "
+    "be used.\n\n"
+    "To keep those files, exit Setup and copy the files to another disk, or "
+    "remove the compression with the program that made the compressed drive "
+    "(DRVSPACE /UNCOMPRESS, for example). Then run Setup again.\n\n"
+    "To start over on an empty drive, choose the first option. Setup formats "
+    "drive C: and installs PM-DOS, and everything that was on drive C: is "
+    "gone.";
 
 /* ------------------------------------------------------------------ */
 /* settings                                                            */
@@ -325,6 +377,95 @@ const char tx_mkdir[] =
     "Setup could not make the directory %s. Type a different path.";
 
 /* ------------------------------------------------------------------ */
+/* the optional parts (MAIN.C components_page)                         */
+/* ------------------------------------------------------------------ */
+
+const char tx_comp_1[] = "Setup can install the following optional parts of PM-DOS:";
+const char tx_comp_net[] = "Networking:";
+const char tx_comp_win[] = "Windows support:";
+const char tx_comp_yes[] = "Install";
+const char tx_comp_no[] = "Don't install";
+const char tx_comp_ok[] = "Install the parts as listed.";
+const char tx_comp_2[] = "To install the parts as listed, press ENTER.";
+const char tx_comp_3[] =
+    "To change a part, press the UP ARROW or DOWN ARROW key to select the "
+    "part, and then press ENTER.";
+const char tx_h_comp[] = "Optional Parts";
+const char tx_h_comp_text[] =
+    "Networking: TCP/IP and NetBEUI, network drives on Windows shares (NET "
+    "USE), file sharing (SMBSRV), FTP, TELNET, WGET, SNTP and PING, and the "
+    "network card drivers. Setup adds lines for the NE2000 card driver, TCP/IP "
+    "and network drives to CONFIG.SYS. For another card, change the NE2000.SYS "
+    "line; HELP TCPIP.SYS lists the card drivers.\n\n"
+    "Windows support: PMDOS.386, which gives Windows PM-DOS's network drives "
+    "and USB disks; UNDELETE.386, which keeps the files Windows deletes; and "
+    "LRGDISK.386 with LRGSTAT.EXE, for IDE disks over 504MB. With Networking "
+    "it also has PMNET.DRV, which shows share names in File Manager, and "
+    "WINSOCK.DLL, which gives Windows programs PM-DOS's TCP/IP.\n\n"
+    "The Windows support is listed only when Windows is on drive C:. To add "
+    "the Windows support after Windows is installed, run SETUP /W.";
+
+/* ------------------------------------------------------------------ */
+/* Windows' settings (MAIN.C windows_page, WINCFG.C)                   */
+/* ------------------------------------------------------------------ */
+
+const char tx_ws_1[] =
+    "Setup can change the Windows settings in %s so that Windows works with "
+    "PM-DOS:";
+const char tx_ws_2[] =
+    "Setup keeps a copy of each file it changes, with the extension .PMD.";
+const char tx_ws_yes[] = "Change the Windows settings (recommended).";
+const char tx_ws_no[] = "Leave the Windows settings as they are.";
+const char tx_ws_only_yes[] = "Install the Windows support and change the settings.";
+const char tx_ws_only_no[] = "Install the Windows support, and leave the settings.";
+const char tx_ws_only_go[] = "Install the Windows support.";
+const char tx_ws_none[] =
+    "The Windows settings in %s need no changes. Setup will copy the Windows "
+    "support to %s.";
+const char tx_h_ws[] = "Windows Settings";
+const char tx_h_ws_text[] =
+    "SYSTEM.INI gets device= lines for PMDOS.386 and UNDELETE.386.\n\n"
+    "With Networking, the Windows for Workgroups network gets PMDOS.386 as its "
+    "network card in place of the card's own driver, which can't share the "
+    "card with PM-DOS. PROTOCOL.INI names the new card, and a NET START line "
+    "in AUTOEXEC.BAT becomes a REM line. Microsoft TCP/IP-32 is removed: "
+    "TCP/IP-32 can't share the card either, and Windows programs get TCP/IP "
+    "from PM-DOS's WINSOCK.DLL. PMNET.DRV becomes Windows' network driver, or "
+    "the second network beside the Windows for Workgroups network.\n\n"
+    "Each file Setup changes is kept first with the extension .PMD, such as "
+    "SYSTEM.PMD. To undo the changes, copy the .PMD files back.";
+/* the changes, one line each: no longer than 56 */
+const char tx_wc_pmdos[] = "Load PMDOS.386, for network drives and USB disks.";
+const char tx_wc_undel[] = "Load UNDELETE.386, to keep the files Windows deletes.";
+const char tx_wc_card[] = "Make PMDOS.386 the network card of Windows.";
+const char tx_wc_card_no[] = "Leave the network cards: Windows names more than one.";
+const char tx_wc_tcpip[] = "Remove Microsoft TCP/IP-32; PM-DOS takes its place.";
+const char tx_wc_pmnet[] = "Load PMNET.DRV, to show share names in File Manager.";
+const char tx_wc_pmnet_no[] = "Leave out PMNET.DRV: another network has its place.";
+const char tx_wc_winsock[] = "Replace the WINSOCK.DLL in the Windows directory.";
+const char tx_wc_winsock_new[] = "Put PM-DOS's WINSOCK.DLL in the Windows directory.";
+const char tx_wc_sysbad[] = "Leave SYSTEM.INI: Setup can't read the whole file.";
+
+/* SETUP /W */
+const char tx_w_16[] =
+    "SETUP /W adds the Windows support to PM-DOS. Start PM-DOS, and then run "
+    "SETUP /W at the PM-DOS prompt.";
+const char tx_w_nopm[] =
+    "PM-DOS isn't installed on drive %c:. SETUP /W adds the Windows support "
+    "to a PM-DOS that is installed. To install PM-DOS, run Setup without /W.";
+const char tx_w_nowin[] =
+    "Setup can't find Windows on drive %c:. Install Windows 3.1 or Windows "
+    "for Workgroups 3.11 first, and then run SETUP /W again.";
+const char tx_w_cant[] =
+    "Setup could not make every change to the Windows settings. The files as "
+    "they were are kept with the extension .PMD in the Windows directory.";
+const char tx_w_done_title[] = "Windows Support Installed";
+const char tx_w_done[] = "The PM-DOS support for Windows is installed in %s.";
+const char tx_w_done_enter[] =
+    "To go back to the prompt, press ENTER. Windows uses the changes the next "
+    "time Windows starts.";
+
+/* ------------------------------------------------------------------ */
 /* the Uninstall disk and the last question                            */
 /* ------------------------------------------------------------------ */
 
@@ -395,6 +536,10 @@ const char tx_done_1[] = "PM-DOS %s is installed on your computer.";
 const char tx_done_old[] =
     "Your old CONFIG.SYS and AUTOEXEC.BAT are saved in %s as CONFIG.DAT "
     "and AUTOEXEC.DAT.";
+const char tx_done_win[] =
+    "Setup changed the Windows settings. The files as they were are kept as "
+    "%s.";
+const char tx_and[] = " and ";
 const char tx_done_enter[] = "To restart your computer with PM-DOS, press ENTER.";
 const char tx_done_help[] = "To read about the PM-DOS commands, type HELP at the prompt.";
 const char tx_fl_done[] = "Setup has finished making the PM-DOS startup disk.";

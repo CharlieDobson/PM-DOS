@@ -246,6 +246,14 @@ int plat_country_code( void )
     return CF( regs ) ? 1 : (int)(regs.ebx & 0xFFFF);
 }
 
+/* PM-DOS loads no compression driver: a compressed drive shows only as
+   its volume file, which DISK.C looks for */
+int plat_packed( int drive )
+{
+    (void)drive;
+    return PK_NONE;
+}
+
 void plat_get_date( int *year, int *month, int *day )
 {
     REGS regs;

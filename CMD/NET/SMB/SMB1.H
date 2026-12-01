@@ -92,8 +92,10 @@ int  smb1_list_dir( smb1_client *cl, const char *dir, const char *pattern,
 
 /* Open/create a file by share-relative path.  'write' asks for write
    access; 'disposition' is the SMB2 value the redirector already uses:
-   1 FILE_OPEN (must exist), 3 FILE_OPEN_IF (open or create), 5
-   FILE_OVERWRITE_IF (create or truncate).  Fills 'fh' (FID in file_id[0..1]). */
+   1 FILE_OPEN (must exist), 2 FILE_CREATE (must not exist), 3
+   FILE_OPEN_IF (open or create), 4 FILE_OVERWRITE (truncate, must exist),
+   5 FILE_OVERWRITE_IF (create or truncate).  Fills 'fh' (FID in
+   file_id[0..1]). */
 int  smb1_open_disp( smb1_client *cl, const char *path, int write,
                      uint32_t disposition, smb2_fh *fh );
 
@@ -101,12 +103,27 @@ int  smb1_read( smb1_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t of
                 uint8_t *buf, int len );
 int  smb1_write( smb1_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t off_hi,
                  const uint8_t *buf, int len );
+/* the open file ends at off_lo:off_hi (a core WRITE of nothing there) */
+int  smb1_set_eof( smb1_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t off_hi );
 int  smb1_close_file( smb1_client *cl, const smb2_fh *fh );
+
+/* CLOSE with its LastWriteTime filled from a DOS date and time (date 0:
+   a plain close), which is how DOS's 5701h reaches the server */
+int  smb1_close_dated( smb1_client *cl, const smb2_fh *fh, unsigned int date, unsigned int time );
+
+/* a DOS date and time as a FILETIME, with no time zone - how SMBFS reads
+   a server's times, so a date written this way reads back unchanged */
+void smb1_dos_filetime( unsigned int date, unsigned int time, uint32_t *lo, uint32_t *hi );
 
 int  smb1_delete( smb1_client *cl, const char *path );
 int  smb1_mkdir( smb1_client *cl, const char *path );
 int  smb1_rmdir( smb1_client *cl, const char *path );
 int  smb1_rename( smb1_client *cl, const char *oldpath, const char *newpath );
+
+/* SET_INFORMATION: 'path' gets DOS attributes 'attr' (read-only, hidden,
+   system, archive, and the directory bit a directory already has); its
+   time is left alone.  0, or <0. */
+int  smb1_setattr( smb1_client *cl, const char *path, unsigned int attr );
 
 /* 0 when 'path' is a directory (CHECK_DIRECTORY), <0 otherwise. */
 int  smb1_isdir( smb1_client *cl, const char *path );

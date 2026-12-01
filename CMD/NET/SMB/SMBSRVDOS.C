@@ -55,32 +55,43 @@ static int dpath( dosfs *fs, const char *rel, char *out, int cap )
     return 1;
 }
 
+/* a failed INT 21h call's answer as SMBSRV.H wants it: minus DOS's code */
+static int d_err( const REGS *r )
+{
+    int code = (int)( r->eax & 0xFFFF );
+    return ( code > 0 ) ? -code : -1;
+}
+
+/* dispo is NT's CreateDisposition (SMBSRV.H).  Whether the name is there
+   is asked first (4300h, a file or a directory), because that decides
+   between 3Dh and 3Ch and is what "only a new one" and "only one that is
+   there" turn on; 3Dh and 3Ch then give DOS's own refusals - a read-only
+   file opened for writing or emptied is 5 */
 static int d_open( void *ctx, const char *path, int write, int dispo, uint32_t *size, int *action )
 {
     dosfs *fs = (dosfs *)ctx;
     char full[DPATH_MAX];
     REGS r;
-    int h;
+    int h, there;
 
-    if ( !dpath( fs, path, full, DPATH_MAX ) ) return -1;
+    if ( !dpath( fs, path, full, DPATH_MAX ) ) return -3;   /* outside the share, or too long */
 
-    if ( dispo == 5 ) {                                 /* create / truncate */
-        sl_memzero( &r, sizeof( r ) ); r.eax = 0x3C00; r.ecx = 0; r.edx = (uint32_t)full; int21( &r );
-        if ( CF( r ) ) return -1;
-        h = (int)( r.eax & 0xFFFF ); *action = 2;
-    } else if ( dispo == 3 ) {                          /* open, else create */
-        sl_memzero( &r, sizeof( r ) ); r.eax = 0x3D02; r.edx = (uint32_t)full; int21( &r );
-        if ( !CF( r ) ) { h = (int)( r.eax & 0xFFFF ); *action = 1; }
-        else {
-            sl_memzero( &r, sizeof( r ) ); r.eax = 0x3C00; r.ecx = 0; r.edx = (uint32_t)full; int21( &r );
-            if ( CF( r ) ) return -1;
-            h = (int)( r.eax & 0xFFFF ); *action = 2;
-        }
-    } else {                                            /* open existing */
+    sl_memzero( &r, sizeof( r ) ); r.eax = 0x4300; r.edx = (uint32_t)full; int21( &r );
+    there = !CF( r );
+    if ( !there && ( r.eax & 0xFFFF ) == 3 ) return -3;     /* the directory is not there */
+    if ( there && dispo == 2 ) return -80;                  /* only a new one */
+    if ( !there && ( dispo == 1 || dispo == 4 ) ) return -2;  /* only one that is there */
+
+    if ( there && ( dispo == 1 || dispo == 3 ) ) {          /* open it */
         sl_memzero( &r, sizeof( r ) ); r.eax = (uint32_t)( 0x3D00 | ( write ? 2 : 0 ) ); r.edx = (uint32_t)full; int21( &r );
-        if ( CF( r ) ) return -1;
-        h = (int)( r.eax & 0xFFFF ); *action = 1;
+        if ( CF( r ) ) return d_err( &r );
+        *action = 1;
+    } else {                                                /* make it, or empty it */
+        sl_memzero( &r, sizeof( r ) ); r.eax = 0x3C00; r.ecx = 0; r.edx = (uint32_t)full; int21( &r );
+        if ( CF( r ) ) return d_err( &r );
+        *action = there ? 3 : 2;
     }
+    h = (int)( r.eax & 0xFFFF );
 
     /* a device name (CON, PRN, ...) opens the device: serve files only */
     sl_memzero( &r, sizeof( r ) ); r.eax = 0x4400; r.ebx = (uint32_t)h; int21( &r );
@@ -207,12 +218,18 @@ static int d_findnext( void *ctx, void *it, srv_dirent *de )
 
 static void d_findclose( void *ctx, void *it ) { (void)ctx; (void)it; g_pending = 0; }
 
-static int d_mkdir( void *ctx, const char *path )
-{ char f[DPATH_MAX]; REGS r; if ( !dpath( (dosfs *)ctx, path, f, DPATH_MAX ) ) return -1; sl_memzero( &r, sizeof( r ) ); r.eax = 0x3900; r.edx = (uint32_t)f; int21( &r ); return CF( r ) ? -1 : 0; }
-static int d_rmdir( void *ctx, const char *path )
-{ char f[DPATH_MAX]; REGS r; if ( !dpath( (dosfs *)ctx, path, f, DPATH_MAX ) ) return -1; sl_memzero( &r, sizeof( r ) ); r.eax = 0x3A00; r.edx = (uint32_t)f; int21( &r ); return CF( r ) ? -1 : 0; }
-static int d_unlink( void *ctx, const char *path )
-{ char f[DPATH_MAX]; REGS r; if ( !dpath( (dosfs *)ctx, path, f, DPATH_MAX ) ) return -1; sl_memzero( &r, sizeof( r ) ); r.eax = 0x4100; r.edx = (uint32_t)f; int21( &r ); return CF( r ) ? -1 : 0; }
+/* MD, RD and DEL by path: 0, or minus DOS's code */
+static int d_pathcall( void *ctx, const char *path, uint32_t fn )
+{
+    char f[DPATH_MAX];
+    REGS r;
+    if ( !dpath( (dosfs *)ctx, path, f, DPATH_MAX ) ) return -3;
+    sl_memzero( &r, sizeof( r ) ); r.eax = fn; r.edx = (uint32_t)f; int21( &r );
+    return CF( r ) ? d_err( &r ) : 0;
+}
+static int d_mkdir( void *ctx, const char *path )  { return d_pathcall( ctx, path, 0x3900 ); }
+static int d_rmdir( void *ctx, const char *path )  { return d_pathcall( ctx, path, 0x3A00 ); }
+static int d_unlink( void *ctx, const char *path ) { return d_pathcall( ctx, path, 0x4100 ); }
 
 /* a file or directory's entry, by a 4Eh search for its own name (the
    share root has none: it is a directory with no date) */
@@ -240,22 +257,32 @@ static int d_stat( void *ctx, const char *path, srv_dirent *de )
     return 0;
 }
 
+/* DOS answers 5 both for a new name that is taken and for a rename it
+   will not do; a client is told which (80 = the name is taken, which
+   SMBSRV sends as a name collision) */
 static int d_rename( void *ctx, const char *from, const char *to )
 {
     char f[DPATH_MAX], t[DPATH_MAX];
     REGS r;
-    if ( !dpath( (dosfs *)ctx, from, f, DPATH_MAX ) || !dpath( (dosfs *)ctx, to, t, DPATH_MAX ) ) return -1;
+    int rc;
+    if ( !dpath( (dosfs *)ctx, from, f, DPATH_MAX ) || !dpath( (dosfs *)ctx, to, t, DPATH_MAX ) ) return -3;
     sl_memzero( &r, sizeof( r ) ); r.eax = 0x5600; r.edx = (uint32_t)f; r.edi = (uint32_t)t; int21( &r );
-    return CF( r ) ? -1 : 0;
+    if ( !CF( r ) ) return 0;
+    rc = d_err( &r );
+    if ( rc == -5 ) {
+        sl_memzero( &r, sizeof( r ) ); r.eax = 0x4300; r.edx = (uint32_t)t; int21( &r );
+        if ( !CF( r ) ) rc = -80;
+    }
+    return rc;
 }
 
 static int d_setattr( void *ctx, const char *path, unsigned int attr )
 {
     char f[DPATH_MAX];
     REGS r;
-    if ( !dpath( (dosfs *)ctx, path, f, DPATH_MAX ) ) return -1;
+    if ( !dpath( (dosfs *)ctx, path, f, DPATH_MAX ) ) return -3;
     sl_memzero( &r, sizeof( r ) ); r.eax = 0x4301; r.ecx = attr; r.edx = (uint32_t)f; int21( &r );
-    return CF( r ) ? -1 : 0;
+    return CF( r ) ? d_err( &r ) : 0;
 }
 
 /* an open file's size and date (the reads and writes seek for themselves,

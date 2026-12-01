@@ -11,6 +11,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _SD     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_SD, DS:_SD, ES:_SD, SS:_SD
         ORG     0
@@ -144,49 +146,11 @@ sd_exit:
 ;=====================================================================
 ; output
 ;=====================================================================
-puts:
-        push    ax
-        push    ds
-        push    cs
-        pop     ds
-        mov     ah,09h
-        int     21h
-        pop     ds
-        pop     ax
-        ret
-putc:
-        push    ax
-        push    dx
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
-put4:                                   ; AX in hex
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-put2:                                   ; AL in hex
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
-        push    ax
-        and     al,0Fh
-        call    put1
-        pop     ax
-        ret
-put1:
-        and     al,0Fh
-        add     al,'0'
-        cmp     al,'9'
-        jbe     put1a
-        add     al,7
-put1a:
-        mov     dl,al
-        call    putc
-        ret
+        TQ_PUTS_CS
+        TQ_PUTC
+        TQ_PUT4
+        TQ_PUT2
+        TQ_PUT1
 putdec:                                 ; EAX in decimal
         pushad
         mov     di,OFFSET decbuf + 11

@@ -596,7 +596,11 @@ jx_next:
 jx_out:
         popad
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 jft_newlen      dd      0
 jft_newseg      dd      0
 jft_ref         db      MAX_HANDLES dup(0)
+_DDATA  ENDS
+_DOS    SEGMENT

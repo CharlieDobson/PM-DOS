@@ -432,11 +432,9 @@ rmd_sec:
         push    edx
         mov     ebx,[rmd_lba]
         add     ebx,eax
-        mov     al,[pl_drive]
-        mov     ecx,1
         push    edi
         mov     edi,[sec_buf]
-        call    dk_read
+        call    fd_secrd
         pop     edi
         pop     edx
         jc      rmd_rderr
@@ -1476,10 +1474,8 @@ rmw_copy:
         add     eax,[rr_nfat]
         add     eax,ebp
         mov     ebx,eax
-        mov     al,[pl_drive]
-        mov     ecx,1
         mov     edi,[sec_buf]
-        call    dk_write
+        call    fd_secwr
         jc      rmw_bad
         inc     edx
         jmp     short rmw_copy

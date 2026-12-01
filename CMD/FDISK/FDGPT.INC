@@ -125,16 +125,13 @@ fgf_no:
 
 fdn_gptbad:
         mov     edx,OFFSET msg_gptbad
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdn_gptnum:
         mov     edx,OFFSET msg_gptnum
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 fdn_gptfar:
         mov     edx,OFFSET msg_gptfar
-        call    puts
-        jmp     fd_fail
+        jmp     fd_die
 
 ;---------------------------------------------------------------------
 ; gpt_load - the GPT of pl_drive: the primary copy if it checks, else
@@ -173,10 +170,8 @@ gld_fail:
 gpt_try:
         pushad
         mov     [gtr_lba],ebx
-        mov     al,[pl_drive]
-        mov     ecx,1
         mov     edi,[gpt_hdrp]
-        call    dk_read
+        call    fd_secrd
         jc      gtr_no
         mov     esi,[gpt_hdrp]
         cmp     dword ptr [esi+GH_SIG],GPT_SIG1
@@ -488,10 +483,8 @@ gpt_fskind:
         push    edx
         push    esi
         push    edi
-        mov     al,[pl_drive]
-        mov     ecx,1
         mov     edi,[sec_buf]
-        call    dk_read
+        call    fd_secrd
         mov     ax,PT_FAT32L * 256 + GK_BASIC
         jc      gfk_out
         mov     esi,[sec_buf]
@@ -860,30 +853,7 @@ ggp_onenext:
         cmp     eax,[gpt_cnt]
         jb      ggp_one
 
-        mov     ecx,ebp                 ; nothing ahead: to the end
-        cmp     edx,0FFFFFFFFh
-        je      ggp_measure
-        mov     ecx,edx
-        cmp     ecx,ebp
-        jbe     ggp_measure
-        mov     ecx,ebp
-ggp_measure:
-        sub     ecx,ebx                 ; ECX = this gap's length
-        jbe     ggp_step
-        cmp     dword ptr [gp_want],0
-        je      ggp_biggest
-        mov     eax,[gp_want]
-        sub     eax,ebx
-        jb      ggp_step
-        cmp     eax,ecx
-        jae     ggp_step
-        jmp     short ggp_take
-ggp_biggest:
-        cmp     ecx,[gp_len]
-        jbe     ggp_step
-ggp_take:
-        mov     [gp_len],ecx
-        mov     [gp_start],ebx
+        call    gap_take                ; the gap here, measured
 ggp_step:
         cmp     edx,0FFFFFFFFh
         je      ggp_done
@@ -1161,10 +1131,7 @@ ftg_next:
 
         call    crlf
         mov     edx,OFFSET msg_tgprop
-        call    puts
-        movzx   eax,byte ptr [pl_drive]
-        sub     eax,80h
-        call    put1
+        call    pr_disk
         mov     edx,OFFSET msg_tgprop2
         call    puts
         call    fd_bootdisk
@@ -1172,11 +1139,7 @@ ftg_next:
         mov     edx,OFFSET msg_tgboot
         call    puts
 ftg_notboot:
-        cmp     byte ptr [dk_armed],0
-        jne     ftg_go
-        mov     edx,OFFSET msg_dryrun
-        call    puts
-        jmp     fd_done
+        call    fd_dryq                 ; not armed: says so and ends
 ftg_go:
         call    gpt_fresh
         call    gpt_store
@@ -1362,17 +1325,10 @@ ftm_counted:
 
         call    crlf
         mov     edx,OFFSET msg_tmprop
-        call    puts
-        movzx   eax,byte ptr [pl_drive]
-        sub     eax,80h
-        call    put1
+        call    pr_disk
         mov     edx,OFFSET msg_tmprop2
         call    puts
-        cmp     byte ptr [dk_armed],0
-        jne     ftm_go
-        mov     edx,OFFSET msg_dryrun
-        call    puts
-        jmp     fd_done
+        call    fd_dryq                 ; not armed: says so and ends
 
 ftm_go:
         ; the slots, in the entries' order; the first legacy bootable
@@ -1426,16 +1382,12 @@ ftm_write:
         mov     ecx,SEC_BYTES / 4
         xor     eax,eax
         rep     stosd
-        mov     al,[pl_drive]
         mov     ebx,1
-        mov     ecx,1
         mov     edi,[sec_buf]
-        call    dk_write
+        call    fd_secwr
         jc      fdn_wrerr
-        mov     al,[pl_drive]
         mov     ebx,[gpt_alt]
-        mov     ecx,1
-        call    dk_write
+        call    fd_secwr
         jc      fdn_wrerr
         mov     edx,OFFSET msg_tmdone
         call    puts

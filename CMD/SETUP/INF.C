@@ -16,9 +16,11 @@
  *                 (the name on the disk ends in '_'), F on a startup
  *                 floppy (F7), U on the Uninstall disk, R a DOS file
  *                 copied to the root as well (CMD.EXE: with the startup
- *                 files bypassed, the kernel looks for it there).  SETUP
- *                 is Setup's own, never installed: the boot code it
- *                 writes, and SETUP.MSG (BBOARD.C).
+ *                 files bypassed, the kernel looks for it there), W part
+ *                 of the Windows support, L part of Networking (with W
+ *                 too: installed only when both are).  SETUP is Setup's
+ *                 own, never installed: the boot code it writes, and
+ *                 SETUP.MSG (BBOARD.C).
  *   [countries]   code,name,date order,date separator,time separator,
  *                 12|24,code pages
  *   [keyboards]   code,id,name,code pages
@@ -30,6 +32,7 @@
  *                                 programs whose lines an upgrade turns
  *                                 into REMs, one name a line
  *   [floppy.config]               a startup floppy's CONFIG.SYS
+ *   [config.net]                  the CONFIG.SYS lines Networking adds
  *
  * ';' starts a comment line; blank lines are skipped.
  */
@@ -42,12 +45,12 @@ static char *text;                      /* the whole file, cut into lines */
 
 enum { S_NONE, S_SETUP, S_DISKS, S_FILES, S_COUNTRIES, S_KEYBOARDS,
        S_CONFIG, S_AUTOEXEC, S_CFGADD, S_CFGDROP, S_AUTODROP, S_BOOTCFG,
-       S_OTHER };
+       S_NETCFG, S_OTHER };
 
 static const char *section_name[] = {
     "", "setup", "disks", "files", "countries", "keyboards", "config",
     "autoexec", "config.add", "config.remove", "autoexec.remove",
-    "floppy.config"
+    "floppy.config", "config.net"
 };
 
 /* the fields of a comma-separated line, trimmed, cut in place */
@@ -158,6 +161,8 @@ static int parse_file( char *line )
         case 'F': file->flags |= FF_FLOPPY; break;
         case 'U': file->flags |= FF_UNINST; break;
         case 'R': file->flags |= FF_ROOTTOO; break;
+        case 'W': file->flags |= FF_WIN; break;
+        case 'L': file->flags |= FF_NET; break;
         }
     }
     file->size = parse_u32( field[5], NULL );
@@ -305,6 +310,7 @@ int inf_load( const char *path )
         case S_CFGDROP:     add_line( &inf.cfgdrop, &inf.ncfgdrop, line ); break;
         case S_AUTODROP:    add_line( &inf.autodrop, &inf.nautodrop, line ); break;
         case S_BOOTCFG:     add_line( &inf.bootcfg, &inf.nbootcfg, line ); break;
+        case S_NETCFG:      add_line( &inf.netcfg, &inf.nnetcfg, line ); break;
         default:            break;
         }
     }

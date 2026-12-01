@@ -39,6 +39,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _RF     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_RF, DS:_RF, ES:_RF, SS:_RF
         ORG     0
@@ -725,16 +727,8 @@ putc:
 crlf:
         mov     dx,OFFSET m_crlf
         jmp     puts
-put4:
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-put2:
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
+        TQ_PUT4
+        TQ_PUT2_FALL
 put1:
         and     al,0Fh
         add     al,'0'

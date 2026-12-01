@@ -106,6 +106,11 @@ umi_lp:
         mov     byte ptr [usbm_ssec],0
         mov     byte ptr [usbm_ssize],0
         mov     byte ptr [usbm_adopted],0
+        mov     byte ptr [usbm_orphan],0
+        mov     byte ptr [usbm_orphwas],0
+        mov     byte ptr [usbm_hknown],0
+        mov     byte ptr [usbm_backwait],0
+        mov     byte ptr [usbm_live],0
         pop     edi
         pop     ecx
         ret
@@ -189,6 +194,19 @@ usbm_detach:
         call    dev_slot
         cmp     [esi+UN_DEV],al
         jne     umd_out
+        ; A BIOS DRIVE'S PLACE IT HAD TAKEN IS LEFT WITHOUT A DISK, and
+        ; is looked for again (usbm_again) by the sector 0 it had - when
+        ; that was something to know a disk by
+        movzx   ecx,byte ptr [esi+UN_ALIAS]
+        sub     ecx,80h
+        jb      umd_noalias
+        mov     al,1
+        shl     al,cl
+        or      byte ptr [usbm_orphan],al
+        test    byte ptr [usbm_hknown],al
+        jz      umd_noalias
+        or      byte ptr [usbm_ssec],al
+umd_noalias:
         mov     byte ptr [esi+UN_DEV],0FFh
         mov     byte ptr [esi+UN_FLAGS],0
         mov     byte ptr [esi+UN_ALIAS],0
@@ -455,9 +473,7 @@ upr_mok:
         mov     edi,dword ptr [usb_scr]
         add     edi,SCR_INQ
         mov     eax,dword ptr [edi+4]
-        xchg    al,ah                   ; big-endian to little, on a 386
-        rol     eax,16
-        xchg    al,ah
+        BE32A                           ; big-endian to little, on a 386
         cmp     eax,512
         je      upr_512
         or      byte ptr [esi+UN_FLAGS],USBUF_NOTDISK
@@ -465,14 +481,13 @@ upr_mok:
 upr_512:
         mov     byte ptr [esi+UN_BPSLOG],9
         mov     eax,dword ptr [edi]
-        xchg    al,ah                   ; big-endian to little, on a 386
-        rol     eax,16
-        xchg    al,ah
+        BE32A                           ; big-endian to little, on a 386
         inc     eax
         jz      upr_fail                ; FFFFFFFFh is "bigger than I can
                                         ; say", and bigger than a FAT
         mov     dword ptr [esi+UN_SECS],eax
         or      byte ptr [esi+UN_FLAGS],USBUF_READY
+        call    usbm_again              ; the BIOS drive it was, if it was one
 upr_ok:
         popad
         clc
@@ -567,6 +582,7 @@ ucm_data:
         jbe     ucm_piece
         mov     ebp,XFER_MAX
 ucm_piece:
+        call    usbm_outcap             ; less, where the controller says so
         ; across the band?  Then at most a bounce buffer's worth
         mov     eax,edi
         cmp     eax,MSC_BAND_LO
@@ -736,6 +752,29 @@ ucm_broken:
 ucm_gone:
         popad
         mov     al,MR_GONE
+        ret
+
+;--- usbm_outcap - EBX -> device, EBP = the bytes of the next piece.  A
+;--- piece going OUT through a controller marked USBHF_OUT32 is held to
+;--- 32 packets of the endpoint's size.  Everything else kept.
+usbm_outcap:
+        cmp     byte ptr [usbm_dir],0
+        jne     uoc_out                 ; coming in: one descriptor, one pass
+        push    eax
+        push    esi
+        call    dev_hc                  ; ESI -> the controller
+        test    byte ptr [esi+HC_FLAGS],USBHF_OUT32
+        jz      uoc_keep
+        movzx   eax,word ptr [ebx+USBD_MAXPOUT]
+        shl     eax,5
+        jz      uoc_keep                ; no packet size: nothing to go by
+        cmp     ebp,eax
+        jbe     uoc_keep
+        mov     ebp,eax
+uoc_keep:
+        pop     esi
+        pop     eax
+uoc_out:
         ret
 
 ;--- usbm_tally - EDX = what a piece moved, EBP = what it asked for:
@@ -992,7 +1031,10 @@ usbm_capacity:
         cmp     byte ptr [usb_started],0
         je      umc_no
         call    usbm_unitof
+        jnc     umc_unit
+        call    usbm_refind             ; a BIOS drive whose disk went: back?
         jc      umc_no
+umc_unit:
         call    usbm_probe
         jc      umc_no
         mov     ebx,dword ptr [esi+UN_SECS]
@@ -1028,7 +1070,10 @@ usbm_rw:
         cmp     byte ptr [usb_started],0
         je      urw_nodrive
         call    usbm_unitof
+        jnc     urw_unit
+        call    usbm_refind             ; a BIOS drive whose disk went: back?
         jc      urw_nodrive
+urw_unit:
         call    usbm_probe
         jc      urw_notready
         movzx   ecx,cx
@@ -1061,9 +1106,7 @@ urw_have:
 urw_op:
         mov     [edi],al
         mov     eax,dword ptr [usbm_lba]
-        xchg    al,ah                   ; big-endian to little, on a 386
-        rol     eax,16
-        xchg    al,ah
+        BE32A                           ; big-endian to little, on a 386
         mov     dword ptr [edi+2],eax
         mov     eax,ebp
         xchg    al,ah
@@ -1113,9 +1156,179 @@ urw_next:
         add     dword ptr [usbm_rwbuf],eax
         jmp     urw_lp
 urw_done:
+        ; SECTOR 0 OF A DISK IN A BIOS DRIVE'S PLACE, WRITTEN: what the
+        ; disk is known by when it comes back is this sector now
+        cmp     byte ptr [usbm_iswrite],0
+        je      urw_fin
+        cmp     dword ptr [esp+16],0    ; EBX as it came: from sector 0?
+        jne     urw_fin
+        cmp     word ptr [esp+24],0     ; CX as it came: and at least one
+        je      urw_fin
+        movzx   edx,byte ptr [esi+UN_ALIAS]
+        sub     edx,80h
+        jb      urw_fin                 ; no BIOS drive's place
+        mov     edi,[esp]               ; EDI as it came: the buffer
+        push    esi
+        mov     esi,edi
+        call    ata_hash                ; -> EAX
+        pop     esi
+        mov     ebx,eax
+        call    usbm_keyset
+urw_fin:
         popad
         xor     ah,ah
         clc
+        ret
+
+;---------------------------------------------------------------------
+; A DISK THAT STOOD IN A BIOS DRIVE'S PLACE, FOUND AGAIN.
+;
+; A stick the BIOS brought up as drive 81h has that drive's letters
+; (usb_adopt).  When its device goes - pulled out, or every device at
+; once when the machine is parked for Windows - the drive is left
+; without a disk, and a stick found afterwards was a unit like any
+; other: the letters it had were dead, and it answered under the next
+; USB letter instead.  Now the drive is looked for again.
+;
+;   usbm_keyset  - EDX = a BIOS hard disk, 0 for 80h; ESI -> the unit in
+;                  its place; EDI -> the disk's sector 0 and EBX its
+;                  hash: what the disk is known by.  Everything kept.
+;   usbm_again   - ESI -> a unit that has just said what it is: the
+;                  drives left without a disk are offered to the units
+;                  (usb_adopt).  Everything kept.
+;   usbm_refind  - AL = a drive no unit answers for.  If it is a BIOS
+;                  drive a unit once took, the units are asked what
+;                  they are: ESI -> the unit that is it again, or CF.
+;                  The first time after a park it waits for the devices
+;                  to be found, as usb_start does.
+;   usbm_parking - before a park takes every device away, and
+;   usbm_parked  - after: the drives it left without a disk may be
+;                  known by their size too, as at the start - the disk
+;                  is one nobody has pulled out.
+;   usbm_back    - the controllers are taken again: the wait is owed.
+;   usbm_adopted1 - usb_start's own adoption is over: the BIOS drives no
+;                  unit took are not sticks, and are not looked for.
+;
+; BY THE SECTOR 0 IT HAD and, after a park only, failing that by its
+; size.  A different stick of the same size put in the same socket
+; while PM-DOS is running is a different disk, and gets a USB letter.
+;---------------------------------------------------------------------
+usbm_keyset:
+        pushad
+        mov     dword ptr [usbm_bhash+edx*4],ebx
+        mov     eax,dword ptr [esi+UN_SECS]
+        mov     dword ptr [usbm_biostot+edx*4],eax
+        mov     cl,dl
+        mov     bl,1
+        shl     bl,cl
+        mov     ecx,128
+        xor     eax,eax
+        cld
+        repe    scasd
+        je      uks_blank               ; all zeros: nothing to know it by
+        or      byte ptr [usbm_hknown],bl
+        popad
+        ret
+uks_blank:
+        not     bl
+        and     byte ptr [usbm_hknown],bl
+        popad
+        ret
+
+usbm_again:
+        push    eax
+        cmp     byte ptr [usbm_live],0
+        je      uag_out                 ; usb_start's adoption comes first
+        mov     al,byte ptr [usbm_ssec]
+        or      al,byte ptr [usbm_ssize]
+        jz      uag_out                 ; no drive is without its disk
+        ; usb_adopt reads, and this may be inside a write that has said
+        ; so already (usbm_write) and not yet begun
+        mov     al,byte ptr [usbm_iswrite]
+        push    eax
+        call    usb_adopt
+        pop     eax
+        mov     byte ptr [usbm_iswrite],al
+uag_out:
+        pop     eax
+        ret
+
+usbm_refind:
+        call    usbm_wasbios
+        jc      urf_out
+        cmp     byte ptr [usbm_backwait],0
+        je      urf_ask
+        mov     byte ptr [usbm_backwait],0
+        push    eax
+        push    ebx
+        push    ecx
+        sti
+        mov     ebx,dword ptr ds:[BDA_TICKS]    ; when the wait began
+        call    usb_settle              ; the devices are still being found
+urf_wait:
+        call    usbm_probeall           ; ...and usbm_again with each
+        mov     eax,[esp+8]             ; AL = the drive again
+        call    usbm_unitof
+        jnc     urf_waited
+        ; EIGHT QUIET TICKS ARE NOT ALWAYS ENOUGH, and usb_settle goes by
+        ; those: a controller's own port can take longer than that to
+        ; say a device is on it after the controller has been reset
+        ; (QEMU's OHCI, one start in three).  A disk was in this drive
+        ; when the machine was parked, so it is waited for - five
+        ; seconds from when the wait began, and no more, for the one
+        ; that was pulled out while Windows ran.
+        mov     ecx,dword ptr ds:[BDA_TICKS]
+        mov     eax,ecx
+        sub     eax,ebx
+        cmp     eax,91
+        jae     urf_waited
+urf_tick:
+        cmp     ecx,dword ptr ds:[BDA_TICKS]
+        je      urf_tick                ; a tick on
+        jmp     urf_wait
+urf_waited:
+        pop     ecx
+        pop     ebx
+        pop     eax
+        mov     byte ptr [usbm_ssize],0 ; by size: then, and not later
+        jmp     short urf_look
+urf_ask:
+        call    usbm_probeall
+urf_look:
+        call    usbm_unitof
+urf_out:
+        ret
+
+usbm_parking:
+        push    eax
+        mov     al,byte ptr [usbm_orphan]
+        mov     byte ptr [usbm_orphwas],al
+        pop     eax
+        ret
+
+usbm_parked:
+        push    eax
+        mov     al,byte ptr [usbm_orphwas]
+        not     al
+        and     al,byte ptr [usbm_orphan]       ; the ones this park left
+        or      byte ptr [usbm_ssize],al
+        pop     eax
+        ret
+
+usbm_back:
+        push    eax
+        mov     al,byte ptr [usbm_ssec]
+        or      al,byte ptr [usbm_ssize]
+        jz      ubk_out
+        mov     byte ptr [usbm_backwait],1
+ubk_out:
+        pop     eax
+        ret
+
+usbm_adopted1:
+        mov     byte ptr [usbm_ssec],0
+        mov     byte ptr [usbm_ssize],0
+        mov     byte ptr [usbm_live],1
         ret
 
 ; the failures, as INT 13h status codes: CRITERR.INC's table turns
@@ -1270,6 +1483,8 @@ usb_adopt:
 uad_unit:
         test    byte ptr [esi+UN_FLAGS],USBUF_READY
         jz      uad_next
+        cmp     byte ptr [esi+UN_ALIAS],0
+        jne     uad_next                ; it stands in a drive's place already
         lea     eax,[ebp+USB_DRV0]
         xor     ebx,ebx
         mov     cx,1
@@ -1315,6 +1530,8 @@ uad_sizenext:
 uad_take:
         lea     eax,[edx+80h]
         mov     byte ptr [esi+UN_ALIAS],al
+        call    usbm_keyset             ; what it is known by, for the next
+                                        ; time it has to be found (usbm_again)
         mov     cl,dl
         mov     al,1
         shl     al,cl
@@ -1322,6 +1539,7 @@ uad_take:
         not     al
         and     byte ptr [usbm_ssec],al
         and     byte ptr [usbm_ssize],al
+        and     byte ptr [usbm_orphan],al
 uad_next:
         add     esi,UN_LEN
         inc     ebp
@@ -1347,6 +1565,14 @@ usbm_iswrite db 0
 usbm_sensing db 0                       ; REQUEST SENSE is out: do not ask
                                         ; why REQUEST SENSE failed
 usbm_tries  db  0
+usbm_orphan db  0                       ; bit n: BIOS drive 80h + n was a unit's
+                                        ; and its disk has gone
+usbm_orphwas db 0                       ; ...as that stood before a park
+usbm_hknown db  0                       ; bit n: usbm_bhash is the sector 0 of
+                                        ; the disk in its place, not zeros
+usbm_backwait db 0                      ; back from a park, and the devices
+                                        ; not waited for yet (usbm_refind)
+usbm_live   db  0                       ; usb_start's adoption is over
 usbm_ssec   db  0                       ; bit n: usbm_bhash holds BIOS drive
                                         ; 80h + n's sector 0, as a hash
 usbm_ssize  db  0                       ; bit n: usbm_biostot holds its size,

@@ -30,6 +30,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _IX     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_IX, DS:_IX, ES:_IX, SS:_IX
         ORG     0
@@ -454,64 +456,15 @@ failed:
 ;=====================================================================
 ; helpers
 ;=====================================================================
-rtcget:
-        out     RTC_INDEX,al
-        jmp     short $+2
-        in      al,RTC_DATA
-        ret
-rtcput:
-        out     RTC_INDEX,al
-        jmp     short $+2
-        mov     al,ah
-        out     RTC_DATA,al
-        ret
+        TQ_RTCGET
+        TQ_RTCPUT
 
-ok:
-        push    dx
-        mov     dx,OFFSET msg_ok
-        call    puts
-        pop     dx
-        ret
-bad:
-        push    dx
-        mov     dx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     dx
-        ret
+        TQ_SAYMSG ok, dx, msg_ok, puts
+        TQ_BAD
 
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
+        TQ_PUTS ax
 
-putdec:                                 ; AX in decimal
-        push    ax
-        push    bx
-        push    cx
-        push    dx
-        mov     bx,10
-        xor     cx,cx
-pd_div:
-        xor     dx,dx
-        div     bx
-        push    dx
-        inc     cx
-        or      ax,ax
-        jnz     pd_div
-pd_out:
-        pop     dx
-        add     dl,'0'
-        mov     ah,02h
-        int     21h
-        loop    pd_out
-        pop     dx
-        pop     cx
-        pop     bx
-        pop     ax
-        ret
+        TQ_PUTDEC
 
 ;=====================================================================
 ; data

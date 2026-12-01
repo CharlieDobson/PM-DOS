@@ -596,9 +596,8 @@ fnd_info:
         movzx   edx,byte ptr [ebp+F_EDX]
         cmp     edx,[nd_count]
         jae     fnd_norow
-        mov     eax,[ebp+F_EDI]
         mov     ecx,ND_LEN
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         imul    esi,edx,ND_LEN
         add     esi,OFFSET nd_tab
@@ -615,8 +614,7 @@ fnd_call:
         mov     ecx,[ebp+F_ECX]
         or      ecx,ecx
         jz      fnd_nobuf
-        mov     eax,[ebp+F_EDI]
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
 fnd_nobuf:
         imul    esi,edx,ND_LEN
@@ -643,8 +641,7 @@ fnd_mem:
         mov     [ebp+F_EDX],eax
         jmp     i21_ok
 fnd_norow:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 
 ;=====================================================================
 ; fF1_sock - 21h/F1h AL=26h: the SOCKETS, for a program.  Bits 16-23
@@ -665,8 +662,7 @@ fF1_sock:
         mov     ecx,[ebp+F_ECX]
         or      ecx,ecx
         jz      fsk_nobuf
-        mov     eax,[ebp+F_EDI]
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
 fsk_nobuf:
         mov     eax,[ebp+F_EAX]
@@ -681,8 +677,7 @@ fsk_nobuf:
 fsk_said_no:
         jmp     i21_fail
 fsk_nostack:
-        mov     ax,ERR_GENERAL
-        jmp     i21_fail
+        jmp     i21_egeneral
 
 ;=====================================================================
 ; THE SERVICES a driver is given (NDS_*, INC\NDRV.INC).  Each is a
@@ -977,6 +972,8 @@ nrf_notnow:
         mov     eax,ERR_FUNC
         stc
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; Data
@@ -1008,8 +1005,10 @@ nd_callee   dd  0                       ; an entry, while it runs
 
 ; The probe buffer is read into for every DEVICE= line and holds
 ; nothing between them: below the arena, and not in the file.
-_DOS    ENDS
+_DDATA    ENDS
 _KBSS   SEGMENT
 nd_probe    db  ND_PROBELEN dup(?)
 _KBSS   ENDS
+_DDATA    SEGMENT
+_DDATA  ENDS
 _DOS    SEGMENT

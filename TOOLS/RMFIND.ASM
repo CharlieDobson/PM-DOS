@@ -27,6 +27,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _RF     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_RF, DS:_RF, ES:_RF, SS:_RF
         ORG     0
@@ -376,45 +378,11 @@ puts0:
         pop     si
         ret
 
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
-putc:
-        push    ax
-        push    dx
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
-put4:
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-put2:
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
-        push    ax
-        and     al,0Fh
-        call    put1
-        pop     ax
-        ret
-put1:
-        and     al,0Fh
-        add     al,'0'
-        cmp     al,'9'
-        jbe     p1a
-        add     al,7
-p1a:
-        mov     dl,al
-        call    putc
-        ret
+        TQ_PUTS ax
+        TQ_PUTC
+        TQ_PUT4
+        TQ_PUT2
+        TQ_PUT1
 
 ;=====================================================================
 m_hi        db  13,10,'RMFIND - 4Eh and 4Fh, asked what File Manager asks',13,10,'$'

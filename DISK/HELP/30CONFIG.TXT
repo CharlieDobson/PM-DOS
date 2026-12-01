@@ -378,9 +378,9 @@ on SCSI cards.
 The first CD-ROM on an IDE cable keeps its letter under Windows when
 RMCD.SYS is where the shell is, or in the root of the boot drive.
 RMCD.SYS is an ordinary file: SYS does not copy it, COPY does, and
-without it only the CD-ROM under Windows is missing.  The disc's
-file names are displayed in 8.3 format.  Other CD-ROM drives are
-not shown under Windows.
+without it only the CD-ROM and MOUNTed .ISO images are missing under
+Windows.  The disc's file names are displayed in 8.3 format.  Other
+CD-ROM drives are not shown under Windows.
 
 {b}Starting from a CD-ROM{p}
 
@@ -1293,7 +1293,7 @@ Sets the cache used while Windows runs.
 
 size
     In KB, or with K or M after it, up to 23M.  Without the line, an
-    eighth of free extended memory is used, up to 4M.  A size over 4M
+    eighth of free extended memory is used, up to 2M.  A size over 2M
     also uses conventional memory for the cache's tables: 6K plus
     about 2.5K for each megabyte of cache.
 

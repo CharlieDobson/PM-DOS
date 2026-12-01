@@ -30,6 +30,7 @@
         .model  flat
 
         include pmdos.inc
+        include d32crt.inc
 D32STACK        equ     6000h           ; 24K: a page being built under a
                                         ; dialog over a dialog
 
@@ -41,131 +42,38 @@ D32STACK        equ     6000h           ; 24K: a page being built under a
 
         D32_HEAD SLOT_IMAGE,<OFFSET start>,0,D32STACK
 
-start:
-        push    ds
-        pop     es
-        cld
-        mov     edi,offset _edata
-        mov     ecx,offset _end
-        sub     ecx,edi
-        xor     eax,eax
-        rep     stosb
-        call    _dos_entry
-        mov     eax,4CFFh               ; not reached: sys_exit() ends us
-        int     21h
+        D32C_START 4CFFh   ; not reached: sys_exit() ends us
 
         public  _int21
-_int21  proc    near
-        push    ebp
-        push    ebx
-        push    esi
-        push    edi
-        mov     eax,[esp+20]            ; REGS *
-        push    eax
-        mov     saved_esp,esp
-        mov     ebx,[eax+4]
-        mov     ecx,[eax+8]
-        mov     edx,[eax+12]
-        mov     esi,[eax+16]
-        mov     edi,[eax+20]
-        bt      dword ptr [eax+24],0    ; CF = requested carry
-        mov     eax,[eax]
-        int     21h
-        mov     esp,saved_esp
-        xchg    eax,[esp]               ; EAX = REGS *, [ESP] = result EAX
-        mov     [eax+4],ebx
-        mov     [eax+8],ecx
-        mov     [eax+12],edx
-        mov     [eax+16],esi
-        mov     [eax+20],edi
-        pushfd
-        pop     ebx
-        mov     [eax+24],ebx
-        pop     ebx
-        mov     [eax],ebx
-        cld
-        pop     edi
-        pop     esi
-        pop     ebx
-        pop     ebp
-        ret
-_int21  endp
+        D32C_INT _int21, 21h
 
 ; The same for INT 33h, the mouse: a native program reaches the driver
 ; with the registers Microsoft's takes, whole, and a pointer in EDX
         public  _int33
-_int33  proc    near
-        push    ebp
-        push    ebx
-        push    esi
-        push    edi
-        mov     eax,[esp+20]            ; REGS *
-        push    eax
-        mov     ebx,[eax+4]
-        mov     ecx,[eax+8]
-        mov     edx,[eax+12]
-        mov     esi,[eax+16]
-        mov     edi,[eax+20]
-        mov     eax,[eax]
-        int     33h
-        xchg    eax,[esp]               ; EAX = REGS *, [ESP] = result EAX
-        mov     [eax+4],ebx
-        mov     [eax+8],ecx
-        mov     [eax+12],edx
-        mov     [eax+16],esi
-        mov     [eax+20],edi
-        pop     ebx
-        mov     [eax],ebx
-        cld
-        pop     edi
-        pop     esi
-        pop     ebx
-        pop     ebp
-        ret
-_int33  endp
+        D32C_INT33
 
 ; INT 23h: ^C is a key here, as it is in EDIT - the menus are how the
 ; program is left
         public  _break_handler
-_break_handler proc near
-        iretd
-_break_handler endp
+        D32C_BREAK_NONE
 
 ; INT 24h: a drive that will not answer is failed, and the page says
 ; so.  A diskette drive with nothing in it is the usual one.
         public  _crit_handler
-_crit_handler proc near
-        mov     byte ptr crit_seen,1
-        mov     al,CERR_FAIL
-        iretd
-_crit_handler endp
+        D32C_CRIT_SEEN
 
 ; int crit_take( void ) - 1 if a critical error was failed since the
 ; last call
         public  _crit_take
-_crit_take proc near
-        xor     eax,eax
-        xchg    al,byte ptr crit_seen
-        ret
-_crit_take endp
+        D32C_CRIT_TAKE
 
 ; unsigned port_in( unsigned port ) - one byte
         public  _port_in
-_port_in proc   near
-        mov     edx,[esp+4]
-        xor     eax,eax
-        in      al,dx
-        ret
-_port_in endp
+        D32C_PORTIN
 
 ; void port_out( unsigned port, unsigned value ) - one byte
         public  _port_out
-_port_out proc  near
-        mov     edx,[esp+4]
-        mov     eax,[esp+8]
-        out     dx,al
-        ret
-_port_out endp
+        D32C_PORTOUT
 
 ; int cpu_flag_holds( unsigned long mask ) - 1 if those bits of EFLAGS
 ; can be changed: AC (40000h) on a 486 and later, ID (200000h) where

@@ -37,6 +37,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _VT     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_VT, DS:_VT, ES:_VT, SS:_VT
         ORG     0
@@ -480,24 +482,7 @@ t12_free:
         int     21h
         pop     es
 
-finish:
-        mov     dx,OFFSET msg_res
-        call    puts
-        mov     dx,OFFSET results
-        call    puts
-        mov     dx,OFFSET msg_crlf
-        call    puts
-        cmp     byte ptr [fails],0
-        jne     failed
-        mov     dx,OFFSET msg_pass
-        call    puts
-        mov     ax,4C00h
-        int     21h
-failed:
-        mov     dx,OFFSET msg_fail
-        call    puts
-        mov     ax,4C01h
-        int     21h
+        TQ_WRAPUP finish, dx
 
 ;=====================================================================
 ; edds_new - the descriptor, for the conventional buffer, with an
@@ -533,47 +518,12 @@ linear:
 ;=====================================================================
 ; helpers
 ;=====================================================================
-good:
-        push    dx
-        mov     dl,'.'
-        call    tally
-        mov     dx,OFFSET msg_ok
-        call    puts
-        pop     dx
-        ret
-bad:
-        push    dx
-        mov     dl,'X'
-        call    tally
-        mov     dx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     dx
-        ret
-tally:
-        push    bx
-        mov     bx,[resptr]
-        mov     [bx],dl
-        inc     bx
-        mov     byte ptr [bx],'$'
-        mov     [resptr],bx
-        pop     bx
-        ret
+        TQ_GOOD_TALLY dx
+        TQ_BAD_TALLY dx
+        TQ_TALLY bx
 
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
-putc:
-        push    ax
-        push    dx
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
+        TQ_PUTS ax
+        TQ_PUTC
 put8:                                   ; EAX in hex, and a space
         push    eax
         push    cx

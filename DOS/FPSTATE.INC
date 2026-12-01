@@ -43,11 +43,8 @@ fps_boot:
         mov     [fps_flags],eax
         test    al,FPUF_X87 OR FPUF_EMU         ; the emulator's state is
         jz      fpb_out                         ; kept a level at a time too
-        push    dword ptr [cur_own]
-        mov     dword ptr [cur_own],0
         mov     ebx,FPS_SLOTS * FPU_AREA + 16
-        call    arena_alloc
-        pop     dword ptr [cur_own]
+        call    arena_sysalloc
         jc      fpb_out
         add     eax,15                  ; FXSAVE faults on anything else
         and     eax,NOT 15
@@ -122,7 +119,11 @@ fps_reset:
         call    dword ptr ds:[IOS_FPU]
         popad
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 fps_flags       dd      0               ; FPUF_*, as PMIO found them
 fps_mem         dd      0               ; the slots, 0 = there are none
 fps_held        db      FPS_SLOTS dup(0)        ; a state is in it
+_DDATA  ENDS
+_DOS    SEGMENT

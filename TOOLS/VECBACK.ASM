@@ -41,6 +41,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _VB     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_VB, DS:_VB, ES:_VB, SS:_VB
         ORG     0
@@ -53,7 +55,7 @@ DATLEN          EQU     NVEC * 4 + 1    ; VECBACK.DAT: before[], as it is,
 LOW_STORE       EQU     11BDh           ; where G stores, as Wolfenstein did
 ROM_SEG         EQU     0F000h          ; where L points 63h
 ROM_OFF         EQU     0FFF0h
-SELF_MAX        EQU     128             ; this program's path, with its NUL
+SELF_MAX        EQU     144             ; this program's path, with its NUL: EXEC's longest
 
 start:
 ;--- a letter in the tail: a child case, or /F or /V ---------------------
@@ -670,35 +672,8 @@ rc_out:
         ret
 
 ; find_self - this program's own path, out of the end of its
-;             environment, into self
-find_self:
-        push    ds
-        mov     ax,word ptr ds:[2Ch]
-        mov     ds,ax
-        xor     si,si
-fs_var:
-        cmp     byte ptr [si],0
-        je      fs_end
-fs_skip:
-        lodsb
-        or      al,al
-        jnz     fs_skip
-        jmp     fs_var
-fs_end:
-        add     si,3                    ; the NUL and the string count
-        mov     di,OFFSET self
-        mov     cx,SELF_MAX - 1         ; and no further than self holds
-fs_copy:
-        lodsb
-        mov     byte ptr cs:[di],al
-        inc     di
-        or      al,al
-        jz      fs_done
-        loop    fs_copy
-        mov     byte ptr cs:[di],0
-fs_done:
-        pop     ds
-        ret
+;             environment, into self (TQPUT.INC)
+        TQ_FIND_SELF SELF_MAX
 
 ; kb_flush - empty the BIOS keyboard buffer
 kb_flush:
@@ -731,45 +706,11 @@ failax:
         ret
 
 ; pass / fail - DX = the case's line; a line either way
-pass:
-        push    dx
-        mov     dx,OFFSET m_ok
-        call    puts
-        pop     dx
-        call    puts
-        ret
-fail:
-        push    dx
-        mov     dx,OFFSET m_fail
-        call    puts
-        pop     dx
-        call    puts
-        inc     word ptr [nfail]
-        ret
+        TQ_SAYMSG2 pass, m_ok
+        TQ_FAIL_COUNT
 
 ; puts - the ASCIIZ at DX, to standard output
-puts:
-        push    ax
-        push    bx
-        push    cx
-        push    si
-        mov     si,dx
-        xor     cx,cx
-pu_len:
-        cmp     byte ptr [si],0
-        je      pu_go
-        inc     si
-        inc     cx
-        jmp     pu_len
-pu_go:
-        mov     bx,1
-        mov     ah,40h
-        int     21h
-        pop     si
-        pop     cx
-        pop     bx
-        pop     ax
-        ret
+        TQ_PUTS_ASCIIZ
 
 ; putch - DL, to standard output
 putch:
@@ -815,31 +756,7 @@ ph_dig:
         ret
 
 ; putdec - AX in decimal
-putdec:
-        push    ax
-        push    bx
-        push    cx
-        push    dx
-        mov     bx,10
-        xor     cx,cx
-pd_div:
-        xor     dx,dx
-        div     bx
-        push    dx
-        inc     cx
-        or      ax,ax
-        jnz     pd_div
-pd_out:
-        pop     dx
-        add     dl,'0'
-        mov     ah,02h
-        int     21h
-        loop    pd_out
-        pop     dx
-        pop     cx
-        pop     bx
-        pop     ax
-        ret
+        TQ_PUTDEC
 
 ;=====================================================================
 ; Data

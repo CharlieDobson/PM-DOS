@@ -22,6 +22,11 @@
 ;=====================================================================
 
 FATBUF_SIZE     EQU     8192            ; whole-FAT cache (FAT12 only)
+XV_UPN          EQU     500h            ; how much of an exFAT volume's
+                                        ; up-case table is kept: 0000h to
+                                        ; 04FFh, which is every letter a
+                                        ; code page has - Latin, Greek and
+                                        ; Cyrillic (xv_upcase)
 
 ; A diskette's media check (flp_chkmedia), until PMDOS.INC has these
 ; beside the other FDF_* numbers.  IO\FLOPPY.INC carries the same
@@ -92,8 +97,9 @@ MAX_DRIVES      EQU     LASTDRIVE       ; shared with COMMAND.COM
 ; asserted against the real vol_state..vol_state_end span below.
 ; (MAX_DEPTH 8 -> 32 moved cwd_names from 88 bytes to 352, so this
 ;  went 8884 -> 9148.  The assert below is what says so out loud.
-;  7302h's FSInfo and backup-boot fields took it to 9152.)
-VOL_STATE_SIZE  EQU     9152
+;  7302h's FSInfo and backup-boot fields took it to 9152, and the free
+;  cluster count, fat_nfree and fat_nfgen, to 9160.)
+VOL_STATE_SIZE  EQU     9160
 
 ; 32-byte directory entry field offsets
 DE_NAME         EQU     0
@@ -164,11 +170,8 @@ vg_capped:
         mov     ebp,eax                         ; EBP = how many in all
         lea     ebx,[eax-LD_DEFAULT]
         imul    ebx,VOL_STATE_SIZE
-        push    dword ptr [cur_own]
-        mov     dword ptr [cur_own],0           ; the kernel's, whoever runs
-        call    arena_alloc                     ; -> EAX
-        pop     dword ptr [cur_own]
-        jc      vg_none
+        call    arena_sysalloc                  ; the kernel's, whoever runs:
+        jc      vg_none                         ; -> EAX
         mov     edi,eax
         mov     esi,[vol_slotp2]
         mov     ecx,[vol_slotn]
@@ -372,6 +375,21 @@ disk_scan:
         mov     edi,OFFSET drv_tbl + DRV_LEN
         or      byte ptr [edi+DRV_FLAGS],DRVF_FLOPPY
 
+        call    ds_passes
+
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; ds_passes - the hard disks' letters and then the CD-ROMs', in the
+;             order DOS gives them out.  Registers are the caller's to
+;             have saved.
+;
+; ONE COPY, for disk_scan at boot and disk_rescan after CONFIG.SYS: each
+; had the four passes written out, and a pass added to one and not the
+; other would letter a machine differently after IDE32=OFF than at boot.
+;---------------------------------------------------------------------
+ds_passes:
 ;--- pass 1: the first primary FAT partition on each disk ------------
         mov     byte ptr [ds_disk],80h
 ds_p1:
@@ -403,10 +421,7 @@ ds_p3:
 ; depending on whether a drive was plugged in.  Real DOS put MSCDEX's
 ; letters after the disks for the same reason, and CDROM= in
 ; CONFIG.SYS moves them further out when the user wants a fixed one.
-        call    drv_addcds
-
-        popad
-        ret
+        jmp     drv_addcds
 
 ;=====================================================================
 ; disk_rescan - the hard disks again, if the scan found no volume on
@@ -446,29 +461,7 @@ drs_next:
 
 drs_go:
         call    drv_dropcds
-
-        mov     byte ptr [ds_disk],80h
-drs_p1:
-        call    ds_primary
-        inc     byte ptr [ds_disk]
-        cmp     byte ptr [ds_disk],80h + MAX_PHYS
-        jb      drs_p1
-
-        mov     byte ptr [ds_disk],80h
-drs_p2:
-        call    ds_logicals
-        inc     byte ptr [ds_disk]
-        cmp     byte ptr [ds_disk],80h + MAX_PHYS
-        jb      drs_p2
-
-        mov     byte ptr [ds_disk],80h
-drs_p3:
-        call    ds_restprim
-        inc     byte ptr [ds_disk]
-        cmp     byte ptr [ds_disk],80h + MAX_PHYS
-        jb      drs_p3
-
-        call    drv_addcds
+        call    ds_passes
         mov     dword ptr [sec_lba],-1  ; the passes read into sec_buf, and
                                         ; this time a volume is mounted:
                                         ; what it had cached there is gone
@@ -1144,6 +1137,9 @@ fm_start:
         mov     byte ptr [fatsec_dirty],0
         mov     byte ptr [fat12_dirty],0
         mov     dword ptr [fat_hint],2
+        mov     dword ptr [fat_nfree],-1        ; a new FAT, not yet counted
+        inc     dword ptr [rcy_wgen]            ; ...and a disk delete
+                                                ; protection knows nothing of
         mov     dword ptr [fat_active],0
         mov     byte ptr [fat_lshift],0         ; a DOS 1 floppy has no BPB
         mov     word ptr [fat_fsinfo],0FFFFh    ; to say otherwise, and
@@ -1233,11 +1229,9 @@ fm_placed:
         mov     [fat_partsecs],eax
 
 ;--- volume boot record ----------------------------------------------
-        mov     al,[fat_drive]
         mov     ebx,[fat_partlba]
-        mov     cx,1
         mov     edi,OFFSET sec_buf
-        call    disk_read
+        call    vol_rd1
         jc      fm_iofail
 
         ; and a diskette's is kept, for flp_chkmedia to know it by -
@@ -1547,12 +1541,10 @@ fm_nobpb:
         jae     fm_fail
         mov     byte ptr [fm_hasbpb],0
 
-        mov     al,[fat_drive]                  ; FAT[0] - every one of
-        mov     ebx,[fat_partlba]               ; these formats puts the
-        inc     ebx                             ; first FAT at sector 1
-        mov     cx,1
-        mov     edi,OFFSET sec_buf
-        call    disk_read
+        mov     ebx,[fat_partlba]               ; FAT[0] - every one of
+        inc     ebx                             ; these formats puts the
+        mov     edi,OFFSET sec_buf              ; first FAT at sector 1
+        call    vol_rd1
         jc      fm_iofail
 
         mov     al,[sec_buf]
@@ -1624,13 +1616,11 @@ fat_checkmedia:
         mov     al,[fat_buf]                    ; FAT12 is cached whole
         jmp     short fcm_test
 fcm_read:
-        mov     al,[fat_drive]
         mov     ebx,[fat_fatlba]
         call    fat_rdcopy                      ; the live copy, which is the
                                                 ; one vfl_mounted wants next
-        mov     cx,1
         mov     edi,OFFSET clus_buf             ; scratch: the cluster
-        call    disk_read                       ; cache is invalid anyway
+        call    vol_rd1                         ; cache is invalid anyway
         jc      fcm_bad
         mov     al,[clus_buf]
 fcm_test:
@@ -1683,6 +1673,22 @@ fm_iofail:
 ;                 of the answer.  36h then squeezes that into a 16-bit
 ;                 register and saturates; 7303h does not have to, and
 ;                 that is the whole reason this came out of fn36.
+;
+; THE COUNT IS KEPT, the way MS-DOS keeps one in the DPB (2026-11-28).
+; It used to be a walk of the whole FAT every time, and delete
+; protection asks for it on every file it keeps: DELTREE of 476 files
+; read the FAT 476 times, which on a 486 was most of fifteen minutes.
+; Now the walk is made once per mount and fat_setnext moves the number
+; whenever an entry goes from free to used or back.  What a walk can
+; not see coming makes it count again:
+;   - a mount (fat_mount) and vol_forget, which is what INT 26h, INT
+;     13h from a DOS box and 440Dh writes end in, and what every volume
+;     goes through when Windows hands the disks back (park_remount)
+;   - a raw write through F1h, which drops cached sectors but does not
+;     forget a volume: it moves fat_nfepoch, and a count made before
+;     that is not believed
+; A walk that met a read error is not kept: fat_next calls such an
+; entry the end of a chain, so the count would be short.
 ;=====================================================================
 fat_freecount:
         ; A CD HAS NO FREE SPACE AND NO FAT TO COUNT IT IN, and this is
@@ -1701,9 +1707,38 @@ fct_fat:
         cmp     byte ptr [vol_fs],FS_EXFAT
         je      xv_freecount            ; a bitmap, not a FAT, says
 
+        mov     eax,[fat_nfepoch]       ; kept, and since the last raw
+        cmp     eax,[fat_nfgen]         ; write?
+        jne     fct_count
+        mov     eax,[fat_nfree]
+        cmp     eax,-1
+        je      fct_count
+        ret
+
+fct_count:
         push    ebx
         push    ecx
         push    edx
+        mov     byte ptr [fat_nxerr],0
+        cmp     byte ptr [fat_type],12
+        je      fct_12
+
+        ; FAT16 AND FAT32: a sector of the FAT at a time (fat_scan), and
+        ; not a call of fat_next for every cluster - thirty instructions
+        ; an entry, a million entries on a 4GB volume.
+        push    esi
+        push    edi
+        mov     ecx,2
+        mov     ebx,[fat_totclus]
+        add     ebx,2
+        xor     al,al
+        call    fat_scan                ; -> EDX = the free ones
+        mov     ebx,edx
+        pop     edi
+        pop     esi
+        jmp     short fct_done
+
+fct_12:
         xor     ebx,ebx
         mov     ecx,2                   ; the first real cluster number
 fct_lp:
@@ -1718,6 +1753,15 @@ fct_used:
         add     eax,2
         cmp     ecx,eax
         jb      fct_lp
+fct_done:
+        mov     eax,-1                  ; a read failed: not kept
+        cmp     byte ptr [fat_nxerr],0
+        jne     fct_keep
+        mov     eax,ebx
+fct_keep:
+        mov     [fat_nfree],eax
+        mov     eax,[fat_nfepoch]
+        mov     [fat_nfgen],eax
         mov     eax,ebx
         pop     edx
         pop     ecx
@@ -2246,16 +2290,36 @@ vs_fail:
 ;=====================================================================
 
 ;---------------------------------------------------------------------
+; vol_rd1 - one sector of the loaded volume's disk.  EBX = its LBA,
+;           EDI = the buffer.  Carry and AH are disk_read's; AL comes
+;           back as the drive and CX as 1, which is what each caller
+;           used to load for itself before calling disk_read.
+;---------------------------------------------------------------------
+vol_rd1:
+        mov     al,[fat_drive]
+        mov     cx,1
+        jmp     disk_read
+
+;---------------------------------------------------------------------
 ; fat_secload - make sure the FAT sector holding byte offset EAX (from
 ;               the start of the FAT) is in fatsec_buf.  Preserves all.
 ;               CF on I/O error.
 ;---------------------------------------------------------------------
 fat_secload:
-        pushad
+        ; THE SECTOR IS NEARLY ALWAYS THE ONE ALREADY LOADED - a chain
+        ; walk asks once per cluster - so that is answered before
+        ; anything is saved.  An equal compare leaves carry clear.
+        push    eax
         shr     eax,9                   ; byte offset -> sector index
         add     eax,[fat_fatlba]        ; -> absolute LBA in copy 0
         cmp     eax,[fatsec_lba]
-        je      fsl_ok
+        pop     eax
+        jne     fsl_miss
+        ret
+fsl_miss:
+        pushad
+        shr     eax,9
+        add     eax,[fat_fatlba]
 
         call    fat_secflush            ; retire the old sector first
         jc      fsl_fail
@@ -2263,14 +2327,11 @@ fat_secload:
         mov     ebx,eax
         push    ebx                     ; fatsec_lba stays a COPY-0 LBA:
         call    fat_rdcopy              ; it is the cache key and every
-        mov     al,[fat_drive]          ; caller computes it that way.
-        mov     cx,1                    ; Only the transfer moves.
-        mov     edi,OFFSET fatsec_buf
-        call    disk_read
+        mov     edi,OFFSET fatsec_buf   ; caller computes it that way.
+        call    vol_rd1                 ; Only the transfer moves.
         pop     ebx
         jc      fsl_fail
         mov     [fatsec_lba],ebx
-fsl_ok:
         popad
         clc
         ret
@@ -2347,6 +2408,93 @@ fsf_ok:
 fsf_fail:
         popad
         stc
+        ret
+
+;---------------------------------------------------------------------
+; fat_scan - FAT16 and FAT32: the entries of clusters ECX up to EBX
+;            (EBX itself is not one) looked at a sector of the FAT at
+;            a time.  The range is inside 2 .. fat_totclus+1.
+;              AL = 0  count the free ones: -> EDX = how many
+;              AL = 1  find the first free one: -> CF clear and ECX =
+;                      the cluster, or CF set when the range has none
+;            EAX, EDX, ESI and EDI are used; EBX is kept.
+;
+; An entry is free when it is zero - all of a FAT16 word, the low 28
+; bits of a FAT32 dword - which is what fat_next's answer is tested
+; for.  A FAT SECTOR THAT WILL NOT READ sets fat_nxerr and its entries
+; are passed over as used, which is what fat_next's "the chain appears
+; to end" came to; the read is tried once for the sector and not once
+; for each entry in it.
+;---------------------------------------------------------------------
+fat_scan:
+        push    ebp
+        movzx   ebp,al                  ; EBP = 1 to find, 0 to count
+        xor     edx,edx
+fsc_sec:
+        cmp     ecx,ebx
+        jae     fsc_end
+        mov     eax,ecx                 ; the entry's byte in the FAT
+        shl     eax,1
+        cmp     byte ptr [fat_type],16
+        je      fsc_load
+        shl     eax,1
+fsc_load:
+        mov     esi,eax
+        and     esi,511                 ; ...and in its sector
+        mov     edi,512
+        sub     edi,esi                 ; EDI = bytes to the sector's end
+        call    fat_secload
+        jc      fsc_unread
+        add     esi,OFFSET fatsec_buf
+        cmp     byte ptr [fat_type],16
+        jne     fsc_32lp
+fsc_16lp:
+        cmp     word ptr [esi],0
+        jne     fsc_16used
+        or      ebp,ebp
+        jnz     fsc_found
+        inc     edx
+fsc_16used:
+        inc     ecx
+        cmp     ecx,ebx
+        jae     fsc_end
+        add     esi,2
+        sub     edi,2
+        jnz     fsc_16lp
+        jmp     short fsc_sec
+fsc_32lp:
+        test    dword ptr [esi],0FFFFFFFh       ; the top nibble is reserved
+        jnz     fsc_32used
+        or      ebp,ebp
+        jnz     fsc_found
+        inc     edx
+fsc_32used:
+        inc     ecx
+        cmp     ecx,ebx
+        jae     fsc_end
+        add     esi,4
+        sub     edi,4
+        jnz     fsc_32lp
+        jmp     short fsc_sec
+fsc_unread:
+        mov     byte ptr [fat_nxerr],1
+        shr     edi,1                   ; the entries that sector held:
+        cmp     byte ptr [fat_type],16  ; all used, as far as this goes
+        je      fsc_skip
+        shr     edi,1
+fsc_skip:
+        add     ecx,edi
+        jmp     short fsc_sec
+fsc_end:
+        or      ebp,ebp                 ; (clears carry)
+        jz      fsc_out
+        stc                             ; looked for one, and found none
+fsc_out:
+        pop     ebp
+        ret
+fsc_found:
+        pop     ebp
+        clc
         ret
 
 ;---------------------------------------------------------------------
@@ -2427,6 +2575,7 @@ fn_32:
         jmp     short fn_out
 
 fn_ioerr:
+        mov     byte ptr [fat_nxerr],1  ; for fat_freecount's walk
         mov     eax,[fat_eocv]          ; pretend the chain ended
 fn_out:
         pop     ecx
@@ -2457,6 +2606,15 @@ fat_setnext:
         shr     ebx,1
         add     ebx,ecx
         and     edx,0FFFh
+        movzx   ecx,word ptr [fat_buf+ebx]      ; the entry as it was, for
+        test    al,1                            ; the free count
+        jz      fs12_oldeven
+        shr     ecx,4
+        jmp     short fs12_old
+fs12_oldeven:
+        and     ecx,0FFFh
+fs12_old:
+        call    fat_nfadj
         test    al,1
         jz      fs12_even
         shl     dx,4
@@ -2484,6 +2642,9 @@ fs_16or32:
         call    fat_secload
         jc      fs_out                  ; flush will complain later
         and     ebx,511
+        movzx   ecx,word ptr [fatsec_buf+ebx]
+        movzx   edx,dx
+        call    fat_nfadj
         mov     word ptr [fatsec_buf+ebx],dx
         mov     byte ptr [fatsec_dirty],1
         jmp     short fs_out
@@ -2496,13 +2657,38 @@ fs_32:
         jc      fs_out
         and     ebx,511
         mov     eax,dword ptr [fatsec_buf+ebx]
-        and     eax,0F0000000h          ; keep the reserved nibble
         and     edx,0FFFFFFFh
+        mov     ecx,eax
+        and     ecx,0FFFFFFFh
+        call    fat_nfadj
+        and     eax,0F0000000h          ; keep the reserved nibble
         or      eax,edx
         mov     dword ptr [fatsec_buf+ebx],eax
         mov     byte ptr [fatsec_dirty],1
 fs_out:
         popad
+        ret
+
+;---------------------------------------------------------------------
+; fat_nfadj - an entry is about to go from ECX to EDX, both masked to
+;             the FAT's width: a cluster that goes from free to used,
+;             or back, moves the kept free count (fat_freecount).
+;             Everything preserved but the flags; CF comes back clear.
+;---------------------------------------------------------------------
+fat_nfadj:
+        cmp     dword ptr [fat_nfree],-1
+        je      fna_out                 ; not counted: nothing to keep
+        or      ecx,ecx
+        jnz     fna_wasused
+        or      edx,edx
+        jz      fna_out                 ; free, and stays free
+        dec     dword ptr [fat_nfree]   ; (0 -> -1 if it was wrong, and
+        ret                             ; then it is counted again)
+fna_wasused:
+        or      edx,edx
+        jnz     fna_out                 ; used, and stays used
+        inc     dword ptr [fat_nfree]
+fna_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -2528,6 +2714,32 @@ fa_clamp:
         mov     ecx,2
 fa_go:
         mov     edx,ecx                 ; EDX = where we started
+        cmp     byte ptr [fat_type],12
+        je      fa_scan
+
+        ; FAT16 AND FAT32: from the hint to the end, then from the bottom
+        ; up to the hint, a sector of the FAT at a time (fat_scan)
+        push    esi
+        push    edi
+        push    edx
+        mov     al,1
+        call    fat_scan                ; ECX up to EBX -> ECX
+        pop     edx
+        jnc     fa_found
+        push    ebx
+        mov     ecx,2
+        mov     ebx,edx
+        push    edx
+        mov     al,1
+        call    fat_scan                ; 2 up to where we started
+        pop     edx
+        pop     ebx
+fa_found:
+        pop     edi                     ; (carry is fat_scan's)
+        pop     esi
+        jnc     fa_have
+        jmp     short fa_full
+
 fa_scan:
         mov     eax,ecx
         call    fat_next
@@ -2541,6 +2753,7 @@ fa_wrapped:
         cmp     ecx,edx                 ; back at the start = disk full
         jne     fa_scan
 
+fa_full:
         pop     edx
         pop     ecx
         pop     ebx
@@ -2795,6 +3008,27 @@ vsd_out:
         ret
 
 ;---------------------------------------------------------------------
+; vol_discard - the loaded volume's FAT sector, FAT12 table, directory
+;               sector, file cluster and walk cursor are no longer what
+;               the disk holds: nothing of them is written and nothing
+;               is believed.  Registers and flags as they were.
+;
+; What a format, a new image, a changed USB disk and the way back from
+; Windows each do before the volume is mounted again.  It was the same
+; six stores at each of them; a buffer added to a volume is dropped
+; here once.  NOT for vol_swap or a changed CD, which keep the dirty
+; flags: those travel with the volume.
+;---------------------------------------------------------------------
+vol_discard:
+        mov     byte ptr [fatsec_dirty],0
+        mov     byte ptr [fat12_dirty],0
+        mov     dword ptr [fatsec_lba],-1
+        mov     dword ptr [sec_lba],-1
+        mov     dword ptr [clusbuf_clus],-1
+        mov     dword ptr [dc_curord],-1
+        ret
+
+;---------------------------------------------------------------------
 ; vol_forget - drop every cache the loaded volume keeps, WITHOUT
 ;              writing any of it back.  The mount itself survives.
 ;
@@ -2813,6 +3047,9 @@ vol_forget:
         mov     dword ptr [fat_hint],2          ; the free-space hint was a
                                                 ; guess about a FAT that has
                                                 ; since been rewritten
+        mov     dword ptr [fat_nfree],-1        ; ...and so was the count,
+        inc     dword ptr [rcy_wgen]            ; and what delete protection
+                                                ; knew of UNDELETE.DAT
         cmp     byte ptr [vol_fs],FS_EXFAT
         jne     vfg_fat
         call    xv_forget                       ; the bitmap and the runs too
@@ -2930,8 +3167,16 @@ fzc_fail:
 ;=====================================================================
 de_getclus:                             ; ESI -> entry, EAX = cluster
         movzx   eax,word ptr [esi+DE_CLUSTER]
+        ; A DISC'S "CLUSTER" IS THE BLOCK ITS FILE STARTS AT, all 32 bits
+        ; of it (ien_ and UDF.INC fill both halves), and a disc is no
+        ; width of FAT: taken as 16 bits, a file or a directory past
+        ; block 65,535 - 128MB into the disc - was read from 128MB, or
+        ; 256MB, in front of where it is
+        cmp     byte ptr [vol_fs],FS_ISO
+        je      dgc_high
         cmp     byte ptr [fat_type],32
         jne     dgc_out
+dgc_high:
         push    ebx
         movzx   ebx,word ptr [esi+DE_CLUSHI]
         shl     ebx,16
@@ -3145,10 +3390,8 @@ dsk_load:
         push    ecx
         push    edi
         mov     ebx,eax
-        mov     al,[fat_drive]
-        mov     cx,1
         mov     edi,OFFSET sec_buf
-        call    disk_read
+        call    vol_rd1
         pop     edi
         pop     ecx
         pop     eax
@@ -3160,30 +3403,15 @@ dsk_cached:
         pop     ebx
         pop     eax
 
-        ; ESI = sec_buf + (index & 15) * 32... but for chains the entry
-        ; offset came from the cluster math, so recompute generically:
-        push    eax
-        push    ecx
-        cmp     byte ptr [dc_isroot],0
-        je      dsk_esi_chain
-        mov     eax,ebx
-        and     eax,15
-        jmp     short dsk_esi
-dsk_esi_chain:
-        mov     ecx,[fat_spc]
-        shl     ecx,4
-        mov     eax,ebx
-        push    edx
-        xor     edx,edx
-        div     ecx
-        mov     eax,edx
-        pop     edx
-        and     eax,15
-dsk_esi:
-        shl     eax,5
-        lea     esi,[sec_buf+eax]
-        pop     ecx
-        pop     eax
+        ; ESI = sec_buf + (index & 15) * 32, for the root and for a
+        ; chain alike: a cluster holds spc * 16 entries, a multiple of
+        ; 16, so the entry's place in its sector is the index's low four
+        ; bits whichever cluster it fell in.  (A chain used to divide
+        ; by spc * 16 a second time here, for every entry looked at.)
+        mov     esi,ebx
+        and     esi,15
+        shl     esi,5
+        lea     esi,[sec_buf+esi]
         clc
         ret
 
@@ -3351,13 +3579,25 @@ lw_out:
 lw_ret:
         ret
 
-; lw_ucs - ECX UCS-2 characters at ESI -> bytes at EDI.  Anything
-;          beyond ASCII becomes '_'; the 0000 terminator crosses as 0
-;          and the FFFF padding as '_', both landing past the real end.
+; lw_ucs - ECX UCS-2 characters at ESI -> bytes at EDI.  A character
+;          from 0080h up is the byte the code page in use spells it
+;          with (nls_fromuni, NLS.INC), and '_' when the page has no
+;          such character; the 0000 terminator crosses as 0 and the
+;          FFFF padding as '_', both landing past the real end.
+;
+; UNTIL 2026-11-29 THE LOW BYTE CROSSED AS IT WAS whenever the high one
+; was zero, so an e with an acute accent written by Windows (00E9h)
+; listed as E9h - a Greek theta on the screen - and could not be asked
+; for by typing the letter, which is 82h.  lsx_cells is the other way.
 lw_ucs:
-        mov     al,[esi]
-        cmp     byte ptr [esi+1],0
-        je      lw_u1
+        mov     ax,[esi]
+        cmp     ax,80h
+        jb      lw_u1                   ; ASCII, and the terminator
+        cmp     ax,0FFFFh
+        je      lw_ubad
+        call    nls_fromuni             ; ECX and EDI are kept
+        jnc     lw_u1
+lw_ubad:
         mov     al,'_'
 lw_u1:
         mov     [edi],al
@@ -3616,10 +3856,7 @@ la_keep:
 
         ; unclaimed?  A lookup by name sees files, directories, the
         ; hidden and the system alike - anything wearing it counts.
-        mov     byte ptr [srch_attr],ATTR_DIR
-        xor     ebx,ebx
-        mov     edi,OFFSET name_buf
-        call    fat_search
+        call    fat_srchname
         jc      la_free
         inc     dword ptr [la_num]
         cmp     dword ptr [la_num],10000
@@ -3635,6 +3872,9 @@ la_free:
 ; la_map - AL to its 8.3 self: letters up-cased, characters that
 ;          cannot live in an 8.3 name turned into '_'.
 la_map:
+        cmp     al,80h
+        jae     nls_upname              ; the country's capital (its carry
+                                        ; is nobody's here)
         cmp     al,'a'
         jb      la_m1
         cmp     al,'z'
@@ -3814,9 +4054,10 @@ lst_size:
         ret
 
 ; lsx_cells - fill ECX UCS-2 cells at EDI: [lst_pos] indexes the name
-;             ([lst_txt]/[lst_len]); a character crosses with a zero
-;             high byte, the terminator as 0000, everything past it
-;             as FFFF.  Advances EDI and [lst_pos].
+;             ([lst_txt]/[lst_len]); a character crosses as what it is
+;             in the code page in use (nls_touni: itself below 80h),
+;             the terminator as 0000, everything past it as FFFF.
+;             Advances EDI and [lst_pos].
 lsx_cells:
         push    eax
         push    ebx
@@ -3827,8 +4068,8 @@ lsx_lp:
         je      lsx_term
         mov     ebx,[lst_txt]
         mov     al,[ebx+eax]
-        mov     [edi],al
-        mov     byte ptr [edi+1],0
+        call    nls_touni               ; -> AX
+        mov     [edi],ax
         jmp     short lsx_adv
 lsx_term:
         mov     word ptr [edi],0
@@ -3841,6 +4082,41 @@ lsx_adv:
         loop    lsx_lp
         pop     ebx
         pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; rp_plain - what resolve_parent left is one plain name: not a
+;            directory ("\", ".."), and no wildcard in it.  CF set when
+;            it is not.  EDI = OFFSET name_buf; nothing else changed.
+;            Create, open, delete, MD, RD, rename, the attribute call
+;            and EXEC each asked this in five lines.
+; dir_newslot - a slot for the new name resolve_parent left: a name
+;            only a long name can spell gets its ~N alias (into
+;            name_buf) and its chain, any other the first free entry.
+;            -> EBX = the slot, ESI -> the entry.  CF when there is no
+;            alias left or no room.  ECX is used.
+; fat_srchname - fat_search for name_buf from the directory's first
+;            entry, a directory counting as a match: it sets
+;            srch_attr, EBX and EDI and falls into fat_search.
+;---------------------------------------------------------------------
+rp_plain:
+        mov     edi,OFFSET name_buf
+        cmp     byte ptr [rp_noname],0
+        je      chk_wild                ; (its carry: a wildcard)
+        stc
+        ret
+
+dir_newslot:
+        cmp     byte ptr [rp_flong],0
+        je      fat_findfree
+        mov     esi,[rp_fptr]
+        mov     ecx,[rp_flen]
+        call    lfn_alias               ; -> name_buf = the unique alias
+        jc      dns_out
+        mov     esi,[rp_fptr]
+        mov     ecx,[rp_flen]
+        jmp     lfn_store               ; fragments in; EBX/ESI = the slot
+dns_out:
         ret
 
 ;=====================================================================
@@ -3859,6 +4135,10 @@ lsx_adv:
 ; the hit carried a long name, [lfn_ok] = 1 with the name in lfn_buf
 ; and the chain's first index in [lfn_first] - lfn_tomb consumes them.
 ;=====================================================================
+fat_srchname:
+        mov     byte ptr [srch_attr],ATTR_DIR
+        xor     ebx,ebx
+        mov     edi,OFFSET name_buf
 fat_search:
         call    lfnw_reset              ; no leftovers from last time
         mov     byte ptr [lfn_ok],0
@@ -3922,6 +4202,17 @@ fsr_cmp:
         cmp     al,'?'
         je      fsr_wild
         cmp     al,[esi]
+        je      fsr_wild
+        ; NOT THE SAME BYTE - BUT IS IT THE SAME LETTER?  The pattern is
+        ; in capitals by the country's table.  A name an earlier kernel
+        ; stored has its letters from 80h up as they were typed, so the
+        ; entry's byte is put in capitals too before the answer is no.
+        mov     ah,al
+        mov     al,[esi]
+        cmp     al,80h
+        jb      fsr_miss
+        call    nls_upname
+        cmp     al,ah
         jne     fsr_miss
 fsr_wild:
         inc     esi
@@ -3988,10 +4279,10 @@ fsr_lcmp:
         or      ecx,ecx
         jz      fsr_lend
         mov     al,[esi]
-        call    fsr_fold
-        mov     ah,al
+        call    nls_uplong              ; small and capital are one letter,
+        mov     ah,al                   ; by the country's table as well
         mov     al,[edi]
-        call    fsr_fold
+        call    nls_uplong
         cmp     al,ah
         jne     fsr_lmiss
         inc     esi
@@ -4018,7 +4309,10 @@ fsr_fail:
         stc
         ret
 
-; fsr_fold - AL to upper case; letters only, so '@' stays clear of '`'
+; fsr_fold - AL to upper case; letters only, so '@' stays clear of '`'.
+;            THE KERNEL'S ONE CASE FOLD for a to z: CONFIG.SYS, the FCB
+;            parser, CD names and the DOS box's program names each had
+;            these same six instructions under a name of their own.
 fsr_fold:
         cmp     al,'a'
         jb      fsr_fret
@@ -4037,6 +4331,11 @@ fat_findfree:
         cmp     byte ptr [vol_fs],FS_EXFAT
         je      xv_findfree             ; three entries, for an 8.3 name
         xor     ebx,ebx
+        jmp     short fff_lp
+
+; fat_findfrom - fat_findfree from index EBX on, for a caller that knows
+;                every entry below it is in use (RECYCLE.INC).  FAT only.
+fat_findfrom:
 fff_lp:
         call    dir_seek
         jc      fff_grow
@@ -4135,11 +4434,18 @@ fc_trailend:
         add     esp,4                   ; trailing blanks: skip them all
         jmp     fc_ch
 fc_case:
-        cmp     ah,'a'
-        jb      fc_store
-        cmp     ah,'z'
-        ja      fc_store
-        sub     ah,20h
+        ; in capitals, by the country's table from 80h up (nls_upname).
+        ; A LOST ACCENT IS A LOSS like a part cut short: the 8.3 pattern
+        ; no longer spells what was typed, so only a long name may
+        ; answer for it.
+        push    eax
+        mov     al,ah
+        call    nls_upname
+        jnc     fc_folded
+        mov     byte ptr [fc_long],1
+fc_folded:
+        mov     [esp+1],al              ; AH of the EAX that comes back
+        pop     eax
 fc_store:
         cmp     ecx,edx
         jae     fc_trunc                ; truncation = long territory
@@ -4242,6 +4548,8 @@ cw_wild:
         pop     ecx
         stc
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; Filesystem state
@@ -4302,6 +4610,14 @@ lst_ck      db  0                       ; the alias checksum
 lfn_on      db  1
             db  0,0,0
 
+; The kept free counts' common clock, also outside vol_state: a raw
+; write through F1h moves it, and every volume's count made before
+; that is counted again (fat_freecount).  fat_nxerr is fat_next saying
+; that it could not read an entry.
+fat_nfepoch dd  0
+fat_nxerr   db  0
+            db  0,0,0
+
 vol_state:
 fat_ok      db  0
 fat_drive   db  0                       ; BIOS drive of this volume
@@ -4344,6 +4660,9 @@ fat_totclus dd  0
 fat_eoc     dd  0                       ; values >= this end a chain
 fat_eocv    dd  0                       ; the value we write for EOC
 fat_hint    dd  2
+fat_nfree   dd  -1                      ; free clusters, -1 = not counted
+fat_nfgen   dd  0                       ; fat_nfepoch when they were (see
+                                        ; fat_freecount)
 fat_fsinfo  dw  0FFFFh                  ; FAT32: the FSInfo and backup boot
 fat_bkboot  dw  0FFFFh                  ; sectors as the BPB names them, in
                                         ; LOGICAL sectors - kept for 7302h
@@ -4384,8 +4703,8 @@ xv_lcount   db  0                       ; the label's characters, 0 = none
             db  0,0
 xv_label    dw  11 dup(0)
             dw  0
-xv_upcase   dw  256 dup(0)              ; the volume's up-case table, as far
-                                        ; as the kernel's characters go
+xv_upcase   dw  XV_UPN dup(0)           ; the volume's up-case table, as far
+                                        ; as the code pages' letters go
 xv_bmbuf    db  512 dup(0)
 xv_state_end LABEL BYTE
             db  FATBUF_SIZE - (xv_state_end - fat_buf) dup(0)
@@ -4470,7 +4789,7 @@ sec_lba     dd  -1                      ; LBA held in sec_buf, -1 = none
 
 ; Below the arena and not in the file - see KBSS_BASE in PMDOS.INC.
 ; clus_buf is in _KBSS2, which DOSMAIN.ASM explains.
-_DOS    ENDS
+_DDATA    ENDS
 _KBSS   SEGMENT
 sec_buf     db  512 dup(?)
 IF ($ - kbss_start) AND 3
@@ -4483,4 +4802,6 @@ IF ($ - kbss2_start) AND 3
         .ERR    what follows clus_buf in _KBSS2 is not on a dword
 ENDIF
 _KBSS2  ENDS
+_DDATA    SEGMENT
+_DDATA  ENDS
 _DOS    SEGMENT

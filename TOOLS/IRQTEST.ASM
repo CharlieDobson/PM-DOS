@@ -27,6 +27,8 @@
         .386
         INCLUDE PMDOS.INC
 
+        INCLUDE TQPUT.INC
+
 _IT     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_IT, DS:_IT, ES:_IT, SS:_IT
         ORG     0
@@ -200,12 +202,7 @@ sec_lp:
         ret
 
 ;=====================================================================
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 
 pdec:
         pushad
@@ -227,32 +224,9 @@ pd_lp:
         popad
         ret
 
-good:
-        push    edx
-        mov     dl,'.'
-        call    tally
-        mov     edx,OFFSET msg_ok
-        call    puts
-        pop     edx
-        ret
-bad:
-        push    edx
-        mov     dl,'X'
-        call    tally
-        mov     edx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     edx
-        ret
-tally:
-        push    ebx
-        mov     ebx,[resptr]
-        mov     [ebx],dl
-        inc     ebx
-        mov     byte ptr [ebx],'$'
-        mov     [resptr],ebx
-        pop     ebx
-        ret
+        TQ_GOOD_TALLY edx
+        TQ_BAD_TALLY edx
+        TQ_TALLY ebx
 
 ;=====================================================================
 msg_hi      db  'IRQTEST - two handlers on one interrupt line',13,10,13,10,'$'

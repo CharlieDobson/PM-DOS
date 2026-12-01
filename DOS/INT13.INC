@@ -748,6 +748,8 @@ icd_done:
         pop     ebx
         pop     eax
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 IFDEF I13_DEBUG
@@ -774,3 +776,5 @@ i13_count       dd  0
 i13_buf         dd  0
 i13_dap         dd  0                   ; and the packet it came from
 i13_scratch     db  512 dup(0)          ; where a verify throws sectors
+_DDATA  ENDS
+_DOS    SEGMENT

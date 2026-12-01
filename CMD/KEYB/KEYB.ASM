@@ -48,6 +48,8 @@ KSE_AT          EQU     8
 KSYS_MAXENT     EQU     2000            ; more than this is not a list
 PATH_MAX        EQU     128
 
+        INCLUDE CQPUT.INC
+
 _KB     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_KB, DS:_KB, ES:_KB, SS:_KB
         ORG     0
@@ -587,21 +589,9 @@ gn_bad:
         stc
         ret
 
-upcase:
-        cmp     al,'a'
-        jb      uc_out
-        cmp     al,'z'
-        ja      uc_out
-        sub     al,20h
-uc_out:
-        ret
+        CQ_UPCASE upcase
 
-puts:                                   ; EDX -> text ending in '$'
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        CQ_PRINT puts
 
 put_crlf:
         push    edx

@@ -562,7 +562,7 @@ ls_copy:
         cmp     al,'.'                          ; the extension is not part
         je      ls_pad                          ; of the name DOS stores
         inc     esi
-        call    cfg_upcase
+        call    fsr_fold
         mov     [edi],al
         inc     edi
         dec     ecx

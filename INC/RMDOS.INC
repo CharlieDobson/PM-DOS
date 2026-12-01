@@ -58,12 +58,15 @@
 ;=====================================================================
 
 RMDOS_SIG       EQU     00444D52h               ; 'RMD' as the dword reads in memory
-RMDOS_VER       EQU     0106h                   ; 1.06 - this contract.  1.00 had no
+RMDOS_VER       EQU     0107h                   ; 1.07 - this contract.  1.00 had no
                                         ; extended memory in it, 1.01 no
                                         ; RMH_STUBS, 1.02 no RMH_LOWSEG, 1.03
                                         ; no RMH_WINCACHE, 1.04 no country
                                         ; (RMH_CTRY), 1.05 no RMH_FILES or
-                                        ; cache tables' block.  RMDOS
+                                        ; cache tables' block, 1.06 no
+                                        ; RMH_XROWS (rows to Z:, images) -
+                                        ; and a 1.07 RMDOS reads its drives
+                                        ; nowhere else.  RMDOS
                                         ; checks it: an image built for another
                                         ; layout would read the header wrong,
                                         ; and says so instead
@@ -196,6 +199,41 @@ RMS_STUBLEN     EQU     5               ; bytes a vector, v at (v - 20h) * 5.
                                         ; cannot see - PARK.INC checks they agree
 
 ;---------------------------------------------------------------------
+; THE FRAME A PARENT STANDS IN WHILE ITS CHILD RUNS.
+;
+; DOS stamps the caller's SS:SP into the current PSP at +2Eh on every
+; INT 21h, and a process that ends resumes its parent on the frame
+; that stamp names (RMMEM.INC, term_common).  RMDOS's INT 21h leaves
+; this frame on the caller's stack; its F_* are these, checked in
+; RMDOS.ASM.
+;
+; A box program the KERNEL started is in neither: the kernel's 4Bh
+; keeps the parent's registers on its own nesting stack, and the PSP
+; it builds holds the INT 22h stub as its terminate address (vdm_psp).
+; Windows' standard-mode swapper is such a program, and it ends while
+; Windows has the machine, so that WIN.COM can run DSWAP.EXE and the
+; DOS program in its place.
+; So the park writes this frame for every EXEC still open in the box,
+; just below the parent's SP, and stamps the parent's PSP with it
+; (park_frames); a terminate address that is the 22h stub then means
+; "resume the parent on that frame, where it called".
+;---------------------------------------------------------------------
+RMF_ES          EQU     00h             ; dw each, the order RMDOS pops them:
+RMF_DS          EQU     02h             ; ES, DS, then a POPA's eight words
+RMF_DI          EQU     04h
+RMF_SI          EQU     06h
+RMF_BP          EQU     08h
+RMF_SP          EQU     0Ah             ; (POPA skips it)
+RMF_BX          EQU     0Ch
+RMF_DX          EQU     0Eh
+RMF_CX          EQU     10h
+RMF_AX          EQU     12h
+RMF_IP          EQU     14h             ; and the IRET's three: the return
+RMF_CS          EQU     16h             ; address of the INT 21h, and the
+RMF_FL          EQU     18h             ; caller's flags
+RMF_LEN         EQU     1Ah
+
+;---------------------------------------------------------------------
 ; The sector cache RMDOS keeps for as long as it is the DOS - which is
 ; for as long as Windows runs, so this is the SMARTDRV of this kernel.
 ; PM-DOS's own cache gave its memory back before the park (cache_park)
@@ -221,7 +259,13 @@ RMWC_LOG        EQU     0001h           ; write RMCACHE.LOG when Windows exits
 RMC_HEAD        EQU     6144            ; the chain heads (2K) and the
                                         ; read-ahead element (4K)
 RMC_ENTLEN      EQU     10              ; an entry, RMCACHE.INC's CE_LEN
-RMC_TAILKB      EQU     4096            ; what RMDOS's own segment holds
+RMC_TAILKB      EQU     2048            ; what RMDOS's own segment holds.
+                                        ; 4096 until 2026-11-26, when the
+                                        ; segment had 9 bytes left for code
+                                        ; and 0.72 needed room for 6Ch and
+                                        ; the MOUNTed drives: 2M is what
+                                        ; SMARTDRV gives Windows by default,
+                                        ; and the 5K is code (Charlie's call)
 RMC_MAXEL       EQU     (10000h - RMC_HEAD) / RMC_ENTLEN
 RMC_MAXKB       EQU     RMC_MAXEL * 4   ; 23,756K: a whole segment of tables
 
@@ -291,13 +335,57 @@ RMH_FILES       EQU     RMH_CTRY + RMH_CTRYLEN  ; dw  FILES=, the kernel's
 RMH_CMSEG       EQU     RMH_FILES + 2   ; dw  the cache tables' own block,
                                         ; or 0: they go in RMDOS's segment
 RMH_CMPARAS     EQU     RMH_CMSEG + 2   ; dw  ...and its length
-IF RMH_CMPARAS + 2 GT RM_ORG + 100h
+;--- EVERY LETTER'S ROW (1.07, 2026-11-26).  The rows above stop at P:,
+;--- and the kernel's letters go to Z: since 0.70; a NET USE or a MOUNT
+;--- on Q: to Z: went to Windows as nothing.  The header has no room for
+;--- ten more rows, so the last word in it - padding until now - says
+;--- where in RMDOS's own image a table of all twenty-six is (RMX_*), and
+;--- the park writes them there.  RMDOS reads its drives from that table
+;--- only.  RMDOS assembles the word itself, so a kernel that knows the
+;--- table finds it in the image it loaded; 0 is an RMDOS without one.
+RMH_XROWS       EQU     RMH_CMPARAS + 2 ; dw  the table's offset in the segment
+IF RMH_XROWS + 2 GT RM_ORG + 100h
         .ERR    <RMDOS.INC: the handoff block runs into RMDOS's code>
 ENDIF
 
+;--- the table RMH_XROWS names ---------------------------------------
+RMX_IMGTAB      EQU     00h             ; dd  the kernel's image slots, flat
+                                        ;     (IMAGE.INC img_tbl; RMIM_* below)
+RMX_NDRV        EQU     04h             ; db  how many rows the kernel wrote
+RMX_ROWS        EQU     08h             ; the rows, RMD_LEN each, A: first
+RMX_NROWS       EQU     26              ; A: to Z:
+RMX_LEN         EQU     RMX_ROWS + RMX_NROWS * RMD_LEN
+
+;--- the kernel's image slot as RMDOS reads it (IMAGE.INC's IM_*, which
+;--- checks that the two agree).  One slot per MOUNT, IMG_MAX of them, a
+;--- unit number each: the image's letter has C0h + its slot in RMD_BIOS.
+RMIM_FLAGS      EQU     00h             ; db  RMIMF_*
+RMIM_HOSTVOL    EQU     01h             ; db  the letter the file is on
+RMIM_HOSTDRV    EQU     02h             ; db  and that letter's BIOS drive
+RMIM_SECS       EQU     0Ch             ; dd  the image's 512-byte sectors
+RMIM_NEXT       EQU     10h             ; dd  runs in the extent map
+RMIM_MAP        EQU     14h             ; dd  the map, flat - or for RMIMF_MEM
+                                        ;     the image's bytes
+RMIM_GEN        EQU     1Ch             ; dd  RMIMF_MEM: writes since loaded
+RMIM_FILE       EQU     20h             ; dd  RMIMF_NET: the redirector's handle
+RMIM_READ       EQU     24h             ; what RMDOS reads of a slot
+RMIM_LEN        EQU     24h + 80        ; a slot, the path included
+RMIMF_USED      EQU     01h
+RMIMF_RO        EQU     02h
+RMIMF_ISO       EQU     04h
+RMIMF_MEM       EQU     08h
+RMIMF_NET       EQU     20h
+RMIM_UNITS      EQU     0C0h            ; IMG_UNIT_BASE: slot 0's unit
+RMIM_MAX        EQU     8               ; IMG_MAX
+RMIX_ILBA       EQU     00h             ; one run of the map: the image LBA
+RMIX_HLBA       EQU     04h             ; it starts at, the host LBA it is at,
+RMIX_SECS       EQU     08h             ; and how far it goes (IMAGE.INC IX_*)
+RMIX_LEN        EQU     0Ch
+
 ;--- RMCD.SYS's own header: the park fills it in, RMDOS reads it -------
 RC_SIG          EQU     'DCMR'          ; "RMCD", as a dword reads it
-RC_VER          EQU     1               ; this header, and what RMCD takes
+RC_VER          EQU     2               ; this header, and what RMCD takes
+                                        ; (2: the .ISO images, 2026-11-26)
                                         ; from RMDOS (RMSDA.INC).  The park
                                         ; loads no other: RMCD.SYS is an
                                         ; ordinary file, SYS does not carry
@@ -307,10 +395,22 @@ RCH_SIG         EQU     00h             ; dd  RC_SIG
 RCH_VER         EQU     04h             ; dw  RC_VER
 RCH_INIT        EQU     06h             ; dw  cd_init's offset: FAR called
                                         ; with ES = the block below 64K
-RCH_LETTER      EQU     08h             ; db  the CD's letter, 0 = A
+RCH_LETTER      EQU     08h             ; db  the CD's letter, 0 = A; FFh for
+                                        ;     no drive, the images only
 RCH_SEL         EQU     09h             ; db  00h the master, 10h the slave
 RCH_BASE        EQU     0Ah             ; dw  the command block's ports
 RCH_CTRL        EQU     0Ch             ; dw  the control port
+;--- 2: MOUNTed .ISO images, RMCD's letters too (2026-11-26).  The park
+;--- lists them; RMDOS gives RMCD the way to their sectors, which are in
+;--- a file, in memory or on a share as a diskette image's are (RMIMG.INC)
+RCH_IMGIO       EQU     0Eh             ; dd  RMDOS's rd_imgfar, FAR: BL = the
+                                        ;     unit, EAX = the first 512-byte
+                                        ;     sector, CX = how many, ES:DI =
+                                        ;     where.  CF on failure; all kept
+RCH_IMGN        EQU     12h             ; db  how many images follow
+RCH_IMGS        EQU     13h             ; RCH_IMGMAX of: db the letter, db the
+RCH_IMGMAX      EQU     4               ; image's unit (RMIM_UNITS + its slot)
+RCH_LEN         EQU     RCH_IMGS + RCH_IMGMAX * 2
 
 RMDF_PRESENT    EQU     01h
 RMDF_FLOPPY     EQU     02h             ; re-read the BPB on every access
@@ -343,6 +443,14 @@ RMDF_MEM        EQU     20h             ; a 32-bit driver's memory unit - a RAM
                                         ; (RMDISK.INC, rd_memraw).  Never with
                                         ; RMDF_DRIVER, so bit 5 is free here as
                                         ; bit 4 is for RMDF_USB.  Since RAMDISK.SYS
+RMDF_IMG        EQU     40h             ; a MOUNTed image with a FAT volume in it:
+                                        ; RMD_BIOS is its unit (RMIM_UNITS + the
+                                        ; slot), RMD_START the volume's first
+                                        ; sector inside the image, and the slot
+                                        ; says where the sectors are - a file on
+                                        ; a disk, memory, or a share (RMIMG.INC).
+                                        ; Bit 6, free for the reason bit 5 is.
+                                        ; Only in the RMX_ table.  Since 1.07
 
 ;--- RMH_FLAGS -------------------------------------------------------
 RMHF_A20        EQU     01h             ; the gate was open when we parked, and
@@ -412,7 +520,9 @@ PARK_CDPARAS    EQU     200h            ; ...and 8K more after it when the
 ; AND PMDOS.INC, and there these are already defined.
 ;=====================================================================
 IFNDEF LASTDRIVE
-LASTDRIVE       EQU     8               ; A: to H:, as the kernel has it
+LASTDRIVE       EQU     26              ; A: to Z:, as the kernel has it since
+                                        ; 0.70 - RMDOS had volumes for A: to
+                                        ; H: until 1.07 (MOUNTed images)
 ENDIF
 
 ;---------------------------------------------------------------------
@@ -509,7 +619,7 @@ RL_CDSLEN       EQU     58h             ; structures, each MS-DOS 4+'s size -
                                         ; VSHARE's SHARE entries would read
 RL_NULDEV       EQU     RL_LOL + 24h    ; the NUL device header inside the
                                         ; list of lists (RMINFO's LL_NUL)
-RL_NDRV         EQU     8               ; the letters RMDOS has VOLUMES for,
+RL_NDRV         EQU     26              ; the letters RMDOS has VOLUMES for,
                                         ; whoever is reading this: the kernel
                                         ; has more (PMDOS.INC), and RMDOS's
                                         ; parameter blocks are laid out by its
@@ -524,15 +634,23 @@ RL_NCDS         EQU     26              ; ...and the most CURRENT DIRECTORY
                                         ; writing a free structure, and with
                                         ; eight of them there was nowhere for
                                         ; I: to Z: to go (2026-10-09)
-RL_DPB          EQU     RL_CDS + RL_NCDS * RL_CDSLEN
-RL_DPBLEN       EQU     21h             ; RL_NDRV drive parameter blocks,
-                                        ; MS-DOS 4's shape, chained from the
-                                        ; list of lists (RMDISK.INC, dpb_fill)
-                                        ; - where the kernel keeps the rest of
-                                        ; its current directories, which come
-                                        ; back with everything else
-RL_LEN          EQU     RL_DPB + RL_NDRV * RL_DPBLEN
-RD_KEEPLEN      EQU     RL_CDS + RL_NDRV * RL_CDSLEN
+RL_DPBLEN       EQU     21h             ; a drive parameter block, MS-DOS
+                                        ; 4's shape, chained from the list of
+                                        ; lists (RMDISK.INC, dpb_fill).  The
+                                        ; RL_NDRV of them followed the CDS
+                                        ; array here until 1.07; twenty-six
+                                        ; would end at 124Ah, past what the
+                                        ; kernel keeps (RL_SAVEMAX, which is
+                                        ; KBSS's), so they are in RMDOS's
+                                        ; own segment now (rd_dpbs, RMIMG.INC)
+RL_LEN          EQU     RL_CDS + RL_NCDS * RL_CDSLEN
+RL_NKEEP        EQU     16              ; the letters whose current directory
+                                        ; RMDOS starts where the kernel left it
+                                        ; (rd_sysinit) - A: to P:.  The copy is
+                                        ; in the stack slots, and twenty-six
+                                        ; would take five of six (1.07); a
+                                        ; letter past P: starts at its root
+RD_KEEPLEN      EQU     RL_CDS + RL_NKEEP * RL_CDSLEN
                                         ; what RMDOS copies out of the block
                                         ; before it builds there (rd_lowsave):
                                         ; the kernel's CDS for the volumes

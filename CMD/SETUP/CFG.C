@@ -30,27 +30,27 @@
  *
  * A REINSTALL of PM-DOS changes only the COUNTRY= and KEYB lines, and
  * only when they were changed on the settings screen.
+ *
+ * NETWORKING, when it is installed on a new system or over another DOS,
+ * adds [config.net]'s lines - the NE2000 driver, TCPIP.SYS and SMBFS.SYS
+ * - unless CONFIG.SYS loads TCPIP.SYS already (cfg_net).
  */
 #include "setup.h"
 #include "text.h"
 
-/* A file's lines, each as long as it is: a CONFIG.SYS line Setup does
-   not change goes back exactly as it came, however long, and however
-   many lines there are.  (They were fixed buffers of LINELEN until a
-   review found that a long line came back cut short.) */
-typedef struct {
-    char **line;
-    int  n, cap;
-} LINES;
-
-static void lines_init( LINES *lines, int cap )
+/* A file's lines (LINES, SETUP.H), each as long as it is: a CONFIG.SYS
+   line Setup does not change goes back exactly as it came, however long,
+   and however many lines there are.  (They were fixed buffers of LINELEN
+   until a review found that a long line came back cut short.)  WINCFG.C
+   edits Windows' .INI files with them too. */
+void lines_init( LINES *lines, int cap )
 {
     lines->n = 0;
     lines->cap = cap < 16 ? 16 : cap;
     lines->line = (char **)xalloc( sizeof( char * ) * (uint32_t)lines->cap );
 }
 
-static void lines_free( LINES *lines )
+void lines_free( LINES *lines )
 {
     int i;
 
@@ -79,7 +79,7 @@ static void lines_room( LINES *lines )
     lines->cap *= 2;
 }
 
-static void lines_insert( LINES *lines, int at, const char *text )
+void lines_insert( LINES *lines, int at, const char *text )
 {
     int i;
 
@@ -91,20 +91,35 @@ static void lines_insert( LINES *lines, int at, const char *text )
     lines->n++;
 }
 
-static void lines_add( LINES *lines, const char *text )
+void lines_add( LINES *lines, const char *text )
 {
     lines_insert( lines, lines->n, text );
 }
 
 /* a line replaced by another, which may be longer */
-static void lines_set( LINES *lines, int at, const char *text )
+void lines_set( LINES *lines, int at, const char *text )
 {
     xfree( lines->line[at] );
     lines->line[at] = str_dup( text );
 }
 
+/* a line taken out, the ones after it moved up */
+void lines_delete( LINES *lines, int at )
+{
+    int i;
+
+    if ( at < 0 || at >= lines->n ) {
+        return;
+    }
+    xfree( lines->line[at] );
+    for ( i = at; i < lines->n - 1; i++ ) {
+        lines->line[i] = lines->line[i + 1];
+    }
+    lines->n--;
+}
+
 /* a file's lines; 0 = read (an absent file is no lines, and read) */
-static int lines_read( LINES *lines, const char *path )
+int lines_read( LINES *lines, const char *path )
 {
     uint16_t handle, done;
     unsigned int i, count = 1;
@@ -153,7 +168,7 @@ static int lines_read( LINES *lines, const char *path )
     return 0;
 }
 
-static int lines_write( LINES *lines, const char *path )
+int lines_write( LINES *lines, const char *path )
 {
     uint16_t handle, done;
     int i, rc = 0;
@@ -198,7 +213,7 @@ static void cfg_keyword( const char *line, char *word, int max )
 
 /* the program a DEVICE=, INSTALL= or batch line runs: its base name,
    upper case, without the path ("HIMEM.SYS", or "SMARTDRV" in a batch) */
-static void program_of( const char *cmd, char *name, int max, int keep_ext )
+void program_of( const char *cmd, char *name, int max, int keep_ext )
 {
     char word[PATHLEN];
     int len = 0;
@@ -258,7 +273,7 @@ static const char *cfg_value( const char *line )
 }
 
 /* the command of a batch line, past '@' and LH / LOADHIGH and theirs */
-static const char *bat_command( const char *line )
+const char *bat_command( const char *line )
 {
     line = skip_blanks( line );
     if ( *line == '@' ) {
@@ -300,7 +315,7 @@ static int named_in( char **list, int count, const char *name )
     return 0;
 }
 
-static void rem_out( LINES *lines, int at )
+void lines_rem( LINES *lines, int at )
 {
     int len = str_len( lines->line[at] ) + 5;
     char *line = (char *)xalloc( (uint32_t)len );
@@ -575,12 +590,12 @@ static int upgrade_config( int full, int *emm_ems )
         cfg_keyword( lines.line[i], word, sizeof( word ) );
         val = cfg_value( lines.line[i] );
         if ( !str_icmp( word, "COUNTRY" ) ) {
-            rem_out( &lines, i );
+            lines_rem( &lines, i );
             have_country = 1;
         } else if ( !full ) {
             continue;
         } else if ( !str_icmp( word, "SHELL" ) ) {
-            rem_out( &lines, i );
+            lines_rem( &lines, i );
         } else if ( !str_icmp( word, "DEVICE" ) || !str_icmp( word, "DEVICEHIGH" ) ||
                     !str_icmp( word, "INSTALL" ) || !str_icmp( word, "INSTALLHIGH" ) ) {
             program_of( val, name, sizeof( name ), 1 );
@@ -596,7 +611,7 @@ static int upgrade_config( int full, int *emm_ems )
                         }
                     }
                 }
-                rem_out( &lines, i );
+                lines_rem( &lines, i );
             } else {
                 if ( !str_icmp( name, "SETVER.EXE" ) ) {
                     have_setver = 1;
@@ -742,7 +757,7 @@ static int upgrade_autoexec( int full )
             if ( keyb_at < 0 ) {
                 keyb_at = i;
             }
-            rem_out( &lines, i );
+            lines_rem( &lines, i );
             continue;
         }
         if ( !full ) {
@@ -753,14 +768,14 @@ static int upgrade_autoexec( int full )
             int j;
             for ( j = 0; cmd[j]; j++ ) {
                 if ( !str_nicmp( cmd + j, "CODEPAGE", 8 ) || !str_nicmp( cmd + j, " CP ", 4 ) ) {
-                    rem_out( &lines, i );
+                    lines_rem( &lines, i );
                     break;
                 }
             }
         } else if ( !str_icmp( name, "SET" ) ) {
             const char *var = skip_blanks( cmd + 3 );
             if ( !str_nicmp( var, "COMSPEC", 7 ) ) {
-                rem_out( &lines, i );
+                lines_rem( &lines, i );
             } else if ( !str_nicmp( var, "PATH", 4 ) && str_chr( var, '=' ) ) {
                 have_path = 1;
                 if ( !path_has( str_chr( var, '=' ) + 1, opt.dosdir ) ) {
@@ -778,7 +793,7 @@ static int upgrade_autoexec( int full )
                 path_first( &lines, i, "PATH ", list );
             }
         } else if ( named_in( inf.autodrop, inf.nautodrop, name ) ) {
-            rem_out( &lines, i );
+            lines_rem( &lines, i );
         }
     }
     keyb_line( keyb, sizeof( keyb ) );
@@ -806,6 +821,75 @@ int cfg_upgrade( int full )
     int emm_ems = 0;
 
     return upgrade_config( full, &emm_ems ) | upgrade_autoexec( full );
+}
+
+/* The first of "names" a DEVICE=, DEVICEHIGH=, INSTALL= or INSTALLHIGH=
+   line of drive C:'s CONFIG.SYS loads - in any configuration of a menu,
+   and not in a REM line.  -> its index, or -1 */
+int cfg_loads( const char *const *names, int count )
+{
+    LINES lines;
+    char path[PATHLEN], word[24], prog[16];
+    int i, j, found = -1;
+
+    root_path( path, "CONFIG.SYS" );
+    if ( lines_read( &lines, path ) ) {
+        return -1;
+    }
+    for ( i = 0; i < lines.n && found < 0; i++ ) {
+        cfg_keyword( lines.line[i], word, sizeof( word ) );
+        if ( !str_icmp( word, "DEVICE" ) || !str_icmp( word, "DEVICEHIGH" ) ||
+             !str_icmp( word, "INSTALL" ) || !str_icmp( word, "INSTALLHIGH" ) ) {
+            program_of( cfg_value( lines.line[i] ), prog, sizeof( prog ), 1 );
+            for ( j = 0; j < count && found < 0; j++ ) {
+                if ( !str_icmp( prog, names[j] ) ) {
+                    found = j;
+                }
+            }
+        }
+    }
+    lines_free( &lines );
+    return found;
+}
+
+/* nonzero when drive C:'s CONFIG.SYS loads "name" (TCPIP.SYS) */
+int cfg_has_device( const char *name )
+{
+    return cfg_loads( &name, 1 ) >= 0;
+}
+
+/* Networking: SETUP.INF's [config.net] lines (the NE2000 card driver,
+   TCPIP.SYS and SMBFS.SYS), %DOSDIR% filled in, unless CONFIG.SYS
+   loads TCPIP.SYS already.  They go before the first [menu] block, where
+   every configuration reads them, or at the end of a file with none.
+   0 = done or nothing to do */
+int cfg_net( void )
+{
+    LINES lines;
+    char path[PATHLEN], line[LINELEN];
+    int i, at, rc;
+
+    if ( inf.nnetcfg == 0 || cfg_has_device( "TCPIP.SYS" ) ) {
+        return 0;
+    }
+    root_path( path, "CONFIG.SYS" );
+    if ( lines_read( &lines, path ) ) {
+        return 1;
+    }
+    for ( at = 0; at < lines.n; at++ ) {
+        if ( *skip_blanks( lines.line[at] ) == '[' ) {
+            break;
+        }
+    }
+    for ( i = 0; i < inf.nnetcfg; i++ ) {
+        fill_dosdir( line, inf.netcfg[i], sizeof( line ) );
+        if ( line[0] ) {
+            lines_insert( &lines, at++, line );
+        }
+    }
+    rc = lines_write( &lines, path );
+    lines_free( &lines );
+    return rc;
 }
 
 /* a startup floppy's two files */

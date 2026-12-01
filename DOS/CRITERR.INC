@@ -54,6 +54,9 @@ disk_read:
         mov     byte ptr [dio_wr],0
         jmp     short disk_io
 disk_write:
+        inc     dword ptr [rcy_wgen]    ; delete protection's clock: what it
+                                        ; knows of UNDELETE.DAT stands only
+                                        ; while nothing writes (RECYCLE.INC)
         cmp     byte ptr [vol_fs],FS_ISO
         je      dio_nocd
         cmp     byte ptr [vol_vf],0     ; THE FIRST WRITE TURNS THE VOLUME'S
@@ -838,6 +841,7 @@ crit_raise:
         cmp     byte ptr [crit_busy],0
         je      cr_go
         inc     dword ptr [crit_nfail]
+        mov     byte ptr [crit_failed],1        ; 59h: 83 (i21_fail)
         mov     al,CERR_FAIL
         ret
 cr_go:
@@ -880,6 +884,7 @@ cr_answered:
         cmp     al,CERR_FAIL
         jne     crr_out
         inc     dword ptr [crit_nfail]  ; for RECYCLE.INC: see crit_nfail
+        mov     byte ptr [crit_failed],1        ; and for 59h (i21_fail)
 crr_out:
         ret
 
@@ -909,6 +914,8 @@ cr_abort:
 int24_default:
         mov     al,CERR_FAIL
         iretd
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; The device header the handler is handed in ESI.  DOS pointed at the
@@ -945,7 +952,8 @@ cg_sp       dd  0                       ; that goes straight home ends up
 
 crit_busy   db  0                       ; a handler is running
 crit_resp   db  CERR_FAIL
-            db  0,0
+crit_failed db  0                       ; Fail answered in this INT 21h
+            db  0
 crit_nfail  dd  0                       ; critical errors answered Fail,
                                         ; ever.  The recycler compares it
                                         ; before and after trying to keep
@@ -971,3 +979,5 @@ dv_drv      db  0                       ; dio_verify's own arguments, out of
             db  0,0,0                   ; the registers it has to preserve
 dv_left     dd  0                       ; sectors still unverified
 vfy_buf     db  512 dup(0)              ; ...and the one being read back
+_DDATA  ENDS
+_DOS    SEGMENT

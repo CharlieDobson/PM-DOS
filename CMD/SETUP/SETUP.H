@@ -87,6 +87,9 @@
 #define FF_UNINST       0x08    /* goes on the Uninstall disk too        */
 #define FF_ROOTTOO      0x10    /* a DOS file with a copy in the root:   */
                                 /* CMD.EXE, for a bypassed start         */
+#define FF_WIN          0x20    /* part of the Windows support (W)       */
+#define FF_NET          0x40    /* part of Networking (L); with FF_WIN,  */
+                                /* only when both are installed          */
 
 typedef struct {
     uint8_t  disk;              /* 1..                                   */
@@ -136,6 +139,8 @@ typedef struct {
     char **cfgdrop;     int ncfgdrop;   /* programs an upgrade REMs out: */
     char **autodrop;    int nautodrop;  /* CONFIG.SYS and AUTOEXEC.BAT   */
     char **bootcfg;     int nbootcfg;   /* the F7 floppy's CONFIG.SYS    */
+    char **netcfg;      int nnetcfg;    /* CONFIG.SYS lines Networking   */
+                                        /* adds                          */
 } INF;
 
 extern INF inf;
@@ -159,8 +164,16 @@ INFFILE          *inf_file( const char *dst );
 #define TG_MSDOS        6       /* another DOS: an upgrade               */
 #define TG_PMDOS        7       /* PM-DOS already: a reinstall           */
 #define TG_WIN9X        8       /* Windows 95/98's DOS: refused          */
-#define TG_PACKED       9       /* DoubleSpace/DriveSpace: refused       */
 #define TG_FOREIGN      10      /* C: is a network drive, a CD...        */
+
+/* disk compression found on a drive (tgt.packed) */
+#define PK_NONE         0
+#define PK_DBLSPACE     1       /* DoubleSpace (MS-DOS 6.0 and 6.2)      */
+#define PK_DRVSPACE     2       /* DriveSpace (MS-DOS 6.22)              */
+#define PK_STACKER      3       /* Stacker, and PC DOS 6.3 and 7's       */
+#define PK_SUPERSTOR    4       /* SuperStor (DR DOS 6, PC DOS 6.1)      */
+#define PK_OTHER        5       /* a driver or a volume file Setup does  */
+                                /* not know by name                      */
 
 typedef struct {
     /* the disk */
@@ -185,6 +198,9 @@ typedef struct {
     char     sysfile[2][13];       /* IO.SYS / MSDOS.SYS, or IBM's names */
     char     olddir[PATHLEN];      /* where its commands are             */
     uint16_t pmver;                /* TG_PMDOS: major*256+minor, 0 = before 0.70 */
+    /* disk compression, on this drive or another (disk_examine) */
+    int      packed;               /* PK_*                               */
+    int      packed_drive;         /* where it was found, 0 = A:         */
 } TARGET;
 
 extern TARGET tgt;
@@ -199,6 +215,10 @@ typedef struct {
     int  no_uninstall;          /* /G                                    */
     int  upgrade;               /* tgt.state is TG_MSDOS or TG_PMDOS     */
     int  nls_changed;           /* the country or keyboard was changed   */
+    int  want_net;              /* Networking is installed               */
+    int  want_win;              /* the Windows support is installed      */
+    int  win_change;            /* ...and Windows' settings are changed  */
+    int  win_only;              /* /W: the Windows support alone         */
 } CHOICES;
 
 extern CHOICES opt;
@@ -343,6 +363,8 @@ int      copy_rootdest( const INFFILE *file, char *dest, int max ); /* 1 = has o
 int      copy_retry_box( const char *fmt, const char *name ); /* 1 = retry, 0 = skip */
 void     source_again( void );          /* a diskette source read afresh */
 void     disk_forget( void );
+int      file_wanted( const INFFILE *file );    /* the choices install it */
+int      file_copy( const char *from, const char *to ); /* 0 = copied     */
 
 /* BBOARD.C - what Setup shows above the gauge for each disk, from
    SETUP.MSG (the file's format is at the top of BBOARD.C) */
@@ -355,10 +377,55 @@ int  cfg_upgrade( int full );
 int  cfg_floppy( int drive );
 void cfg_read_current( void );          /* country, keyboard and DOS dir
                                            of the system being upgraded */
+int  cfg_has_device( const char *name );        /* CONFIG.SYS loads it */
+int  cfg_loads( const char *const *names, int count ); /* which, or -1   */
+int  cfg_net( void );                   /* [config.net]'s lines, if no   */
+                                        /* TCPIP.SYS is loaded           */
+
+/* A text file as its lines, each as long as it is (CFG.C).  WINCFG.C
+   edits Windows' .INI files with the same calls. */
+typedef struct {
+    char **line;
+    int  n, cap;
+} LINES;
+void lines_init( LINES *lines, int cap );
+void lines_free( LINES *lines );
+void lines_insert( LINES *lines, int at, const char *text );
+void lines_add( LINES *lines, const char *text );
+void lines_set( LINES *lines, int at, const char *text );
+void lines_delete( LINES *lines, int at );
+void lines_rem( LINES *lines, int at ); /* "REM " in front               */
+int  lines_read( LINES *lines, const char *path );  /* 0 = read; absent = none */
+int  lines_write( LINES *lines, const char *path );
+const char *bat_command( const char *line );    /* past @ and LOADHIGH  */
+void program_of( const char *cmd, char *name, int max, int keep_ext );
+
+/* WINCFG.C - Windows 3.1 and Windows for Workgroups 3.11 on the drive,
+   and what the Windows support changes in their settings */
+#define WC_MAX          12              /* changes win_plan can list      */
+typedef struct {
+    int  found;                 /* Windows is on the drive               */
+    char dir[PATHLEN];          /* its directory, as PM-DOS names it     */
+    char now[PATHLEN];          /* ...and as it is reached now           */
+    int  wfw_net;               /* Windows for Workgroups' own network,  */
+                                /* with a card                           */
+    int  tcpip32;               /* Microsoft TCP/IP-32 is set up         */
+    int  nchange;
+    const char *change[WC_MAX]; /* what win_apply would do: TEXT.C lines */
+    char backup[4][PATHLEN];    /* the copies win_apply kept             */
+    int  nbackup;
+} WININFO;
+extern WININFO win;
+int  win_find( void );                  /* fills win; 1 = Windows found  */
+void win_plan( void );                  /* win.change: what would change */
+int  win_apply( void );                 /* 0 = done                      */
+void win_undo_lines( char *dat, uint16_t size ); /* for UNINSTAL.DAT     */
 
 /* UNDO.C */
 int  undo_prepare( void );              /* OLD_DOS.n and what is in it   */
 int  undo_save( const char *path );     /* move an old file out of the way */
+int  undo_keep( const char *path );     /* a copy of a file Setup changes,
+                                           for Uninstall to put back     */
 int  undo_finish( void );
 const char *undo_dir( void );          /* OLD_DOS.n as PM-DOS sees it   */
 int  undo_disk( void );                 /* the Uninstall disk            */

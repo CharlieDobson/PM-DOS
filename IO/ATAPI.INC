@@ -57,6 +57,8 @@ SCSI_REQSENSE   EQU     003h
 SCSI_STARTSTOP  EQU     01Bh
 SCSI_READCAP    EQU     025h
 SCSI_READ10     EQU     028h
+SCSI_READ12     EQU     0A8h            ; the two longer reads: with READ(10),
+SCSI_READCD     EQU     0BEh            ; what cun_pieces cuts (CDUNIT.INC)
 
 ; A drive with a disc newly inserted answers "not ready, becoming
 ; ready" for a while, and the honest way to deal with that is to ask
@@ -77,12 +79,8 @@ atapi_ident:
         call    ata_select
         jc      apid_no
 
-        push    edx
-        add     dx,ATA_COMMAND
         mov     al,ATA_CMD_IDENTPKT
-        out     dx,al
-        pop     edx
-        call    ata_delay
+        call    ata_cmdout
         call    ata_wake                ; AL = the status, once it has one
         mov     ah,10h
         mov     edi,PLI_ST3
@@ -97,7 +95,7 @@ atapi_ident:
         jc      apid_no
 
         push    edx
-        add     dx,ATA_DATA
+        add     edx,ATA_DATA
         mov     edi,OFFSET ata_idbuf
         mov     ecx,256
         cld
@@ -149,6 +147,30 @@ apid_no:
         ret
 
 ;=====================================================================
+; atapi_sendcdb - the PACKET command, and the twelve bytes of cun_cdb
+;                 once the drive asks for the block.  DX = base port,
+;                 ESI = device, which [atapi_dev] holds too.  CF if the
+;                 drive never asked.  ECX is not kept.  The PIO and the
+;                 DMA path each had these lines.
+;=====================================================================
+atapi_sendcdb:
+        mov     al,ATA_CMD_PACKET
+        call    ata_cmdout
+        call    ata_waitdrq             ; the drive asks for the block
+        jc      asc_out
+        push    edx
+        add     edx,ATA_DATA
+        mov     esi,OFFSET cun_cdb
+        mov     ecx,ATAPI_PKTLEN / 2
+        cld
+        rep     outsw
+        pop     edx
+        mov     esi,[atapi_dev]         ; ata_delay and ata_dmarun read ESI
+        clc
+asc_out:
+        ret
+
+;=====================================================================
 ; atapi_packet - run the command block in cun_cdb against ESI.
 ;
 ;   ESI = device entry
@@ -177,48 +199,32 @@ atapi_packet:
 
         ; Features 0: PIO, no overlap, no DMA.
         push    edx
-        add     dx,ATA_FEATURES
+        add     edx,ATA_FEATURES
         xor     al,al
         out     dx,al
         pop     edx
         push    edx
-        add     dx,ATA_SECCNT
+        add     edx,ATA_SECCNT
         xor     al,al
         out     dx,al
         pop     edx
 
         ; How much this host will take at a time.
         push    edx
-        add     dx,ATA_LBA1
+        add     edx,ATA_LBA1
         ; wasm 1.9 will not take LOW/HIGH on a constant here, so the
         ; two bytes are cut out with AND and SHR - parenthesised,
         ; because this assembler's expression parser has been caught
         ; associating a bare chain the wrong way before now.
         mov     al,(ATAPI_BCL AND 0FFh)
         out     dx,al
-        inc     dx
+        inc     edx
         mov     al,((ATAPI_BCL SHR 8) AND 0FFh)
         out     dx,al
         pop     edx
 
-        push    edx
-        add     dx,ATA_COMMAND
-        mov     al,ATA_CMD_PACKET
-        out     dx,al
-        pop     edx
-        call    ata_delay
-
-        ; The drive asks for the command block.
-        call    ata_waitdrq
+        call    atapi_sendcdb           ; the command and its block
         jc      apk_fail
-        push    edx
-        add     dx,ATA_DATA
-        mov     esi,OFFSET cun_cdb
-        mov     ecx,ATAPI_PKTLEN / 2
-        cld
-        rep     outsw
-        pop     edx
-        mov     esi,[atapi_dev]         ; ata_delay reads ESI
 
 ;--- the data phase, for as long as the drive keeps asking -----------
 apk_loop:
@@ -226,7 +232,7 @@ apk_loop:
         call    ata_waitbsy
         jc      apk_fail
         push    edx
-        add     dx,ATA_STATUS
+        add     edx,ATA_STATUS
         in      al,dx
         pop     edx
         test    al,ATA_ST_ERR OR ATA_ST_DF
@@ -236,10 +242,10 @@ apk_loop:
 
         ; how many bytes this burst carries
         push    edx
-        add     dx,ATA_LBA1
+        add     edx,ATA_LBA1
         in      al,dx
         mov     bl,al
-        inc     dx
+        inc     edx
         in      al,dx
         mov     bh,al
         pop     edx
@@ -265,7 +271,7 @@ apk_allfit:
         mov     dword ptr [atapi_drain],0
 apk_in:
         push    edx
-        add     dx,ATA_DATA
+        add     edx,ATA_DATA
         mov     eax,ecx                 ; remember the words moved
         cld
         cmp     byte ptr [cun_dir],0
@@ -360,40 +366,25 @@ atapi_dmapkt:
         call    ata_dmaprep             ; the table, and the direction
 
         push    edx
-        add     dx,ATA_FEATURES
+        add     edx,ATA_FEATURES
         mov     al,1                    ; bit 0: this transfer is by DMA
         out     dx,al
         pop     edx
         push    edx
-        add     dx,ATA_SECCNT
+        add     edx,ATA_SECCNT
         xor     al,al
         out     dx,al
         pop     edx
         push    edx
-        add     dx,ATA_LBA1
+        add     edx,ATA_LBA1
         xor     al,al
         out     dx,al
-        inc     dx
+        inc     edx
         out     dx,al
         pop     edx
 
-        push    edx
-        add     dx,ATA_COMMAND
-        mov     al,ATA_CMD_PACKET
-        out     dx,al
-        pop     edx
-        call    ata_delay
-
-        call    ata_waitdrq             ; the drive asks for the block
+        call    atapi_sendcdb           ; the command and its block
         jc      apdm_fail
-        push    edx
-        add     dx,ATA_DATA
-        mov     esi,OFFSET cun_cdb
-        mov     ecx,ATAPI_PKTLEN / 2
-        cld
-        rep     outsw
-        pop     edx
-        mov     esi,[atapi_dev]         ; ata_dmarun reads the device
 
         call    ata_dmarun
         jc      apdm_fail
@@ -518,17 +509,8 @@ aex_ok:
 atapi_sense:
         pushad
         mov     [asen_dev],esi
-        mov     al,byte ptr [cun_dir]
-        mov     byte ptr [asen_dir],al
-        mov     byte ptr [cun_skey],0
-        mov     byte ptr [cun_asc],0
-        mov     byte ptr [cun_ascq],0
-
-        mov     esi,OFFSET cun_cdb
         mov     edi,OFFSET atapi_cdbsave
-        mov     ecx,ATAPI_PKTLEN
-        cld
-        rep     movsb
+        call    cun_cdbkeep                     ; and the sense bytes cleared
 
         call    cun_cdbzero
         mov     byte ptr [cun_cdb+0],SCSI_REQSENSE
@@ -540,25 +522,14 @@ atapi_sense:
         jc      asen_put                        ; no answer: the zeros stand
         cmp     eax,14                          ; ASC and ASCQ live at 12
         jb      asen_put                        ; and 13
-        mov     al,byte ptr [atapi_sbuf+2]
-        and     al,0Fh
-        mov     byte ptr [cun_skey],al
-        mov     al,byte ptr [atapi_sbuf+12]
-        mov     byte ptr [cun_asc],al
-        mov     al,byte ptr [atapi_sbuf+13]
-        mov     byte ptr [cun_ascq],al
+        mov     esi,OFFSET atapi_sbuf
+        call    cun_sensefrom
 asen_put:
         mov     esi,OFFSET atapi_cdbsave
-        mov     edi,OFFSET cun_cdb
-        mov     ecx,ATAPI_PKTLEN
-        cld
-        rep     movsb
-        mov     al,byte ptr [asen_dir]
-        mov     byte ptr [cun_dir],al
+        call    cun_cdbback
         popad
         ret
 asen_dev    dd 0
-asen_dir    db 0
 
 ;=====================================================================
 ; Driver state
@@ -580,5 +551,6 @@ atapi_pend   db ATAPI_MAXDEV dup (0)    ; per SLOT, one bit per listener
                                         ; that has not yet been told the
                                         ; medium moved - see cun_pendall
 atapi_cdbsave db ATAPI_PKTLEN dup (0)   ; the command being asked about,
-                                        ; while REQUEST SENSE asks
+             db 0                       ; while REQUEST SENSE asks, and its
+                                        ; direction: cun_cdbkeep's 13
 atapi_sbuf   db 20 dup (0)              ; REQUEST SENSE's reply

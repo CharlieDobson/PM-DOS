@@ -139,11 +139,9 @@ vfl_setflag:
         ; the ones the volume was made with.
         cmp     byte ptr [vol_fs],FS_EXFAT
         jne     vsf_fat
-        mov     al,[fat_drive]
         mov     ebx,[fat_partlba]
-        mov     cx,1
         mov     edi,OFFSET vfl_buf
-        call    disk_read
+        call    vol_rd1
         jc      vsf_fail
         call    vfl_patch
         mov     ecx,1
@@ -161,10 +159,8 @@ vsf_fat:
         jmp     vsf_write
 vsf_read:
         call    fat_rdcopy                      ; the live copy
-        mov     al,[fat_drive]
-        mov     cx,1
         mov     edi,OFFSET vfl_buf
-        call    disk_read
+        call    vol_rd1
         jc      vsf_fail
         mov     edi,OFFSET vfl_buf
         call    vfl_patch
@@ -352,10 +348,8 @@ vaf_hit:
         jne     vaf_read
         mov     ebx,[fat_partlba]
 vaf_read:
-        mov     al,[fat_drive]
-        mov     cx,1
         mov     edi,OFFSET vfl_buf
-        call    disk_read
+        call    vol_rd1
         jc      vaf_done                        ; leave the table as it was
         mov     al,[cur_vol]
         call    drv_slot
@@ -766,6 +760,8 @@ fvf_hold:
 fvf_answer:
         mov     [ebp+F_EAX],edx
         jmp     i21_ok
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;---------------------------------------------------------------------
 autoc_mode  db  AUTOC_ON                ; AUTOCHECK=, or ASK in safe mode
@@ -787,8 +783,10 @@ msgAckOff   db  'Drive #: was not shut down properly. Run CHKDSK #: /F to check 
 msgAckNone  db  'Cannot find CHKDSK.EXE to check drive #:.',13,10,0
 
 ; Below the arena and not in the file - see KBSS_BASE in PMDOS.INC.
-_DOS    ENDS
+_DDATA    ENDS
 _KBSS   SEGMENT
 vfl_buf     db  512 dup(?)              ; FAT sector 0, for the bit
 _KBSS   ENDS
+_DDATA    SEGMENT
+_DDATA  ENDS
 _DOS    SEGMENT

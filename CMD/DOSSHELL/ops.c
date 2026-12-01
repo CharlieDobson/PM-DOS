@@ -482,6 +482,7 @@ void op_rename( void )
     char name[PATH_MAX], target[PATH_MAX], info[PATH_MAX + 24], root[4];
     PICK *pick;
     int index, rc, drive = app_win()->drive, dir_renamed = 0;
+    uint16_t attr;
 
     if ( !picks_take( &picks ) ) {
         return;
@@ -511,6 +512,9 @@ void op_rename( void )
             sys_chdir( root );
         }
         rc = sys_rename( pick->path, target );
+        if ( rc == ERR_ACCESS && sys_get_attr( target, &attr ) == 0 ) {
+            rc = ERR_EXISTS;            /* DOS says 5 for a taken name too */
+        }
         if ( rc ) {
             msg_error( pick->path, rc );
             break;

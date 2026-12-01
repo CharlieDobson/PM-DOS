@@ -587,6 +587,31 @@ static void dos_filetime( unsigned int date, unsigned int time, uint32_t *lo, ui
     *lo = plo;
     *hi = phi + shi * 10000000UL;
 }
+void smb1_dos_filetime( unsigned int date, unsigned int time, uint32_t *lo, uint32_t *hi )
+{
+    dos_filetime( date, time, lo, hi );
+}
+
+/* a DOS date and time as SMB1's UTIME, seconds since 1970, for CLOSE's
+   LastWriteTime - or 0xFFFFFFFF, "leave it", for no date or one past
+   2106-02-07, where 32 bits of seconds run out.  No time zone, as
+   OPEN_ANDX's UTIME is read (smb1_open_disp). */
+static uint32_t dos_utime( unsigned int date, unsigned int time )
+{
+    int year  = 1980 + (int)( ( date >> 9 ) & 0x7F );
+    int month = (int)( ( date >> 5 ) & 0x0F );
+    int day   = (int)( date & 0x1F );
+    long days;
+
+    if ( date == 0 ) return 0xFFFFFFFFUL;
+    if ( month < 1 ) month = 1;
+    if ( month > 12 ) month = 12;
+    if ( day < 1 ) day = 1;
+    days = days_from_civil( year, month, day );            /* since 1970 */
+    if ( days < 0 || days > 49709L ) return 0xFFFFFFFFUL;
+    return (uint32_t)days * 86400UL + ( ( time >> 11 ) & 0x1F ) * 3600UL +
+           ( ( time >> 5 ) & 0x3F ) * 60UL + ( time & 0x1F ) * 2UL;
+}
 
 #define SEARCH_ENTRY  43            /* key 21, attr 1, time 2, date 2, size 4, name 13 */
 
@@ -690,7 +715,7 @@ static int read_core( smb1_client *cl, const smb2_fh *fh, uint32_t off,
 }
 
 /* WRITE (0x0B): 5 words, then the data after a 0x01 buffer format and its
-   length.  (A count of 0 would cut the file at 'off': never sent here.) */
+   length.  A count of 0 cuts the file at 'off' (smb1_set_eof). */
 static int write_core( smb1_client *cl, const smb2_fh *fh, uint32_t off,
                        const uint8_t *buf, int len )
 {
@@ -969,6 +994,8 @@ int smb1_open_disp( smb1_client *cl, const char *path, int write,
        (1 open, 2 truncate).  Map the SMB2 dispositions the redirector uses. */
     if ( disposition == 5 )       openfn = 0x0012;    /* OVERWRITE_IF: create|trunc */
     else if ( disposition == 3 )  openfn = 0x0011;    /* OPEN_IF: create|open */
+    else if ( disposition == 2 )  openfn = 0x0010;    /* CREATE: create, fail if there */
+    else if ( disposition == 4 )  openfn = 0x0002;    /* OVERWRITE: trunc, fail if not */
     else                          openfn = 0x0001;    /* OPEN: open existing */
     access = write ? 2 : 0;                           /* 0 read, 2 read/write */
 
@@ -1000,6 +1027,21 @@ int smb1_open_disp( smb1_client *cl, const char *path, int write,
     fh->attr    = get16( r_words( cl ) + 6 );
     fh->size_lo = get32( r_words( cl ) + 12 );          /* DataSize (32-bit) */
     fh->size_hi = 0;
+    fh->action  = get16( r_words( cl ) + 22 ) & 3;      /* Action: 1 opened,
+                                                           2 created, 3 truncated */
+    /* LastWriteTime, seconds since 1970, as a FILETIME - the form a FIND
+       gives it in: + 11,644,473,600 seconds to 1601 (2 in the high word),
+       times 10,000,000.  0 is "not given" and stays 0. */
+    {
+        uint32_t secs = get32( r_words( cl ) + 8 );
+        if ( secs != 0 ) {
+            uint32_t lo = secs + 0xB6109100UL, hi = 2, phi, plo;
+            if ( lo < secs ) hi++;
+            umul32( lo, 10000000UL, &phi, &plo );
+            fh->wtime_lo = plo;
+            fh->wtime_hi = phi + hi * 10000000UL;
+        }
+    }
 
     /* ...which is all OPEN_ANDX has room for.  The dialect with TRANS2
        (not LANMAN's) is asked for the 64-bit size; a server that will
@@ -1105,14 +1147,30 @@ int smb1_write( smb1_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t of
     }
 }
 
+/* the open file ends at off_lo:off_hi, cut there or stretched to there:
+   DOS's own write of nothing.  A core WRITE of 0 bytes at that offset does
+   exactly that, on every SMB1 server since the core protocol; the offset
+   is 32 bits, as a DOS file's size is. */
+int smb1_set_eof( smb1_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t off_hi )
+{
+    static const uint8_t none[1] = { 0 };
+    if ( off_hi != 0 ) return -1;
+    return ( write_core( cl, fh, off_lo, none, 0 ) == 0 ) ? 0 : -1;
+}
+
 int smb1_close_file( smb1_client *cl, const smb2_fh *fh )
+{
+    return smb1_close_dated( cl, fh, 0, 0 );
+}
+
+int smb1_close_dated( smb1_client *cl, const smb2_fh *fh, unsigned int date, unsigned int time )
 {
     uint8_t *p = smb1_begin( cl, 0x04 );              /* CLOSE */
     uint8_t *w = p + 1;
 
     p[0] = 3;                                         /* WordCount */
     put16( w + 0, get16( fh->file_id ) );             /* FID */
-    put32( w + 2, 0xFFFFFFFFUL );                     /* LastWriteTime: leave */
+    put32( w + 2, dos_utime( date, time ) );          /* LastWriteTime (FFFFFFFFh: leave) */
     put16( w + 6, 0 );                                /* ByteCount */
 
     cl->stage = "close";
@@ -1137,6 +1195,32 @@ static int path_cmd( smb1_client *cl, int command, int is_delete, const char *pa
     put16( bc, (unsigned int)( q - ( bc + 2 ) ) );
 
     cl->stage = "pathop";
+    if ( smb1_txrx( cl, q ) < 0 ) return -1;
+    return ( cl->last_status == 0 ) ? 0 : -1;
+}
+
+/* SET_INFORMATION (0x09): WordCount 8 - FileAttributes, LastWriteTime
+   (0: leave it as it is) and five reserved words - then the path in the
+   byte block, as DELETE's.  DOS's attribute bits are SMB's own. */
+int smb1_setattr( smb1_client *cl, const char *path, unsigned int attr )
+{
+    uint8_t *p = smb1_begin( cl, 0x09 );
+    uint8_t *w = p + 1, *bc, *q;
+    uint8_t pb[300];
+    int n;
+
+    p[0] = 8;                                         /* WordCount */
+    memset( w, 0, 16 );
+    put16( w, attr & 0x37 );                          /* RO HID SYS DIR ARCH */
+    bc = w + 16;
+    q = bc + 2;
+    *q++ = 0x04;                                      /* buffer format: ASCII */
+    n = build_path( pb, path, (const char *)0 );
+    memcpy( q, pb, n + 1 );
+    q += n + 1;
+    put16( bc, (unsigned int)( q - ( bc + 2 ) ) );
+
+    cl->stage = "setattr";
     if ( smb1_txrx( cl, q ) < 0 ) return -1;
     return ( cl->last_status == 0 ) ? 0 : -1;
 }

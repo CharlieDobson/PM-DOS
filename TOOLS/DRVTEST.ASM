@@ -26,6 +26,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _DT     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_DT, DS:_DT, ES:_DT, SS:_DT
         ORG     0
@@ -577,133 +579,21 @@ samelin:
 
 ;--- ownpath - DS:DX = this program's path, out of the environment.  CF
 ;--- if there is none to be found.
-ownpath:
-        push    es
-        mov     es,word ptr ds:[2Ch]
-        xor     di,di
-        mov     cx,8000h
-        xor     al,al
-        cld
-op_var:
-        cmp     byte ptr es:[di],0
-        je      op_end                  ; the empty string ends the block
-        repne   scasb
-        jmp     short op_var
-op_end:
-        inc     di
-        cmp     word ptr es:[di],1      ; one string follows: the path
-        jb      op_none
-        add     di,2
-        mov     si,OFFSET pathbuf
-op_copy:
-        mov     al,es:[di]
-        mov     [si],al
-        inc     di
-        inc     si
-        or      al,al
-        jnz     op_copy
-        pop     es
-        mov     dx,OFFSET pathbuf
-        clc
-        ret
-op_none:
-        pop     es
-        stc
-        ret
-
+        TQ_OWNPATH 144
 ;--- okif - ZF -> " ok", else " FAILED" and a count
 okif:
         je      ok
-bad:
-        push    dx
-        mov     dx,OFFSET m_bad
-        call    say
-        pop     dx
-        inc     byte ptr [fails]
-        ret
-ok:
-        push    dx
-        mov     dx,OFFSET m_ok
-        call    say
-        pop     dx
-        ret
+        TQ_BAD_AFTER m_bad, say, fails
+        TQ_SAYMSG ok, dx, m_ok, say
 
 ;--- say - DS:DX a '$'-terminated string, to [outh]
-say:
-        push    ax
-        push    bx
-        push    cx
-        push    di
-        push    es
-        push    ds
-        pop     es
-        mov     di,dx
-        mov     al,'$'
-        mov     cx,0FFFFh
-        cld
-        repne   scasb
-        mov     cx,di
-        sub     cx,dx
-        dec     cx
-        mov     bx,[outh]
-        mov     ah,40h
-        int     21h
-        pop     es
-        pop     di
-        pop     cx
-        pop     bx
-        pop     ax
-        ret
+        TQ_SAY_OUTH
 
-putc:                                   ; DL
-        push    ax
-        push    bx
-        push    cx
-        push    dx
-        mov     [onech],dl
-        mov     dx,OFFSET onech
-        mov     cx,1
-        mov     bx,[outh]
-        mov     ah,40h
-        int     21h
-        pop     dx
-        pop     cx
-        pop     bx
-        pop     ax
-        ret
-crlf:
-        push    dx
-        mov     dx,OFFSET m_crlf
-        call    say
-        pop     dx
-        ret
-put4:                                   ; AX
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-put2:                                   ; AL
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
-        push    ax
-        and     al,0Fh
-        call    put1
-        pop     ax
-        ret
-put1:
-        push    dx
-        and     al,0Fh
-        add     al,'0'
-        cmp     al,'9'
-        jbe     p1a
-        add     al,7
-p1a:
-        mov     dl,al
-        call    putc
-        pop     dx
-        ret
+        TQ_PUTC_OUTH
+        TQ_SAYMSG crlf, dx, m_crlf, say
+        TQ_PUT4
+        TQ_PUT2
+        TQ_PUT1_DX
 
 ;=====================================================================
 m_hi        db  'DRVTEST - a CONFIG.SYS driver asked what DOS asks one',13,10,'$'
@@ -758,7 +648,7 @@ rmexit      db  0
 onech       db  0
 stat        db  IOS_LEN dup (0)
 buf         db  32 dup (0)
-pathbuf     db  128 dup (0)
+pathbuf     db  144 dup (0)   ; the longest path EXEC takes, and its NUL
 buf2        db  128 dup (0)
 
 _DT     ENDS

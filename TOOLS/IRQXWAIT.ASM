@@ -19,6 +19,8 @@
         .386
         INCLUDE PMDOS.INC
 
+        INCLUDE TQPUT.INC
+
 _IW     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_IW, DS:_IW, ES:_IW, SS:_IW
         ORG     0
@@ -128,48 +130,13 @@ secs:
         pop     ecx
         ret
 
-good:
-        push    edx
-        mov     edx,OFFSET msg_ok
-        call    puts
-        pop     edx
-        ret
-bad:
-        push    edx
-        mov     edx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     edx
-        ret
+        TQ_SAYMSG good, edx, msg_ok, puts
+        TQ_BAD_32
 
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 
 ; putdec - EAX in decimal
-putdec:
-        pushad
-        mov     ecx,10
-        xor     ebx,ebx
-pd_div:
-        xor     edx,edx
-        div     ecx
-        push    edx
-        inc     ebx
-        or      eax,eax
-        jnz     pd_div
-pd_out:
-        pop     edx
-        add     dl,'0'
-        mov     ah,02h
-        int     21h
-        dec     ebx
-        jnz     pd_out
-        popad
-        ret
+        TQ_PUTDEC_EAX
 
 ;=====================================================================
 msg_hi      db  13,10,'IRQXWAIT - keys typed by a resident handler, with no box running'

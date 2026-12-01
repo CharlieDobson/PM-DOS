@@ -126,14 +126,36 @@ irx_no:
 irx_regs:
         pushad
         mov     edi,OFFSET irx_rmcs
+        cmp     dword ptr ds:[vdm_busy],0
+        jne     irr_box
+        xor     eax,eax                 ; no box: nothing at all
+        mov     ecx,(RMCS_LEN + 3) / 4
+        cld
+        rep     stosd
+        jmp     short irr_out
+irr_box:
+        call    rmcs_fromctx
+irr_out:
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; rmcs_fromctx - EDI -> a real-mode call structure padded to a whole
+;                number of dwords (RMCS_LEN, 32h, is not one): zeroed,
+;                then given the waiting box's registers and stack out
+;                of vdm_ctx.  Every register kept.  irx_regs here and
+;                INT21.INC's dos_int28: a real DOS's interrupt finds
+;                whatever was live.
+;---------------------------------------------------------------------
+rmcs_fromctx:
+        pushad
+        push    edi
         xor     eax,eax
         mov     ecx,(RMCS_LEN + 3) / 4
         cld
         rep     stosd
-        cmp     dword ptr ds:[vdm_busy],0
-        je      irr_out
+        pop     edi
         mov     esi,OFFSET vdm_ctx
-        mov     edi,OFFSET irx_rmcs
         mov     eax,[esi+V86C_EDI]
         mov     [edi+RMCS_EDI],eax
         mov     eax,[esi+V86C_ESI]
@@ -160,7 +182,6 @@ irx_regs:
         mov     [edi+RMCS_SS],ax
         mov     eax,[esi+V86C_ESP]
         mov     [edi+RMCS_SP],ax
-irr_out:
         popad
         ret
 
@@ -212,6 +233,8 @@ irx_lost:
         mov     byte ptr ds:[irx_lostf],1
         inc     dword ptr ds:[irx_nlost]
         jmp     irx_back
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; State
@@ -225,3 +248,5 @@ irx_lostf       db      0               ; ...and has been abandoned
 irx_crit        db      0
 irx_errflg      db      0
 irx_rmcs        db      (RMCS_LEN + 3) / 4 * 4 dup(0)
+_DDATA  ENDS
+_DOS    SEGMENT
