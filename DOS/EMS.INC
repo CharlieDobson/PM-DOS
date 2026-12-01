@@ -456,6 +456,8 @@ ems_call:
 ; ems_done - AH = the status.  Write it back and return to whoever
 ;            called ems_call, which is the VM loop or the excursion.
 ;---------------------------------------------------------------------
+ems_ok:                                 ; the answer every call that worked gives
+        mov     ah,EMSE_OK
 ems_done:
         mov     byte ptr [vdm_ctx+V86C_EAX+1],ah
         ret
@@ -534,8 +536,7 @@ ems_tbl dd  ef_40,     ef_41,     ef_42,     ef_43
 ; 40h - is the manager there and working?
 ;=====================================================================
 ef_40:
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 41h - BX = the page frame's segment
@@ -543,8 +544,7 @@ ef_40:
 ef_41:
         mov     edx,[ems_frame]
         mov     word ptr [vdm_ctx+V86C_EBX],dx
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 42h - BX = pages free, DX = pages the system has
@@ -558,8 +558,7 @@ ef_42:
         mov     word ptr [vdm_ctx+V86C_EBX],ax  ; STORED BEFORE AH is touched
         mov     edx,[ems_total]
         mov     word ptr [vdm_ctx+V86C_EDX],dx
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 43h - BX pages, please.  DX = the handle they belong to.
@@ -576,8 +575,7 @@ ef_43:
         call    ems_alloc                       ; -> EDX, or AH = why not
         jc      ems_done
         mov     word ptr [vdm_ctx+V86C_EDX],dx
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 44h - AL = window 0-3, BX = logical page, DX = handle.
@@ -598,12 +596,10 @@ ef_44:
         cmp     ecx,[esi+EH_PAGES]
         jae     ef_e_log
         call    ems_window
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 e44_off:
         call    ems_unwin
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 45h - give the handle in DX back.
@@ -626,21 +622,18 @@ ef_45:
         or      edx,edx
         jz      e45_sys
         call    ems_release
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 e45_sys:
         xor     ecx,ecx                         ; down to nothing, which
         call    ems_resize                      ; cannot fail
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 46h - AL = the version, in BCD
 ;=====================================================================
 ef_46:
         mov     byte ptr [vdm_ctx+V86C_EAX],EMS_VERSION
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 47h / 48h - park the page map under a handle, and put it back.
@@ -664,8 +657,7 @@ ef_47:
         rep     movsd
         pop     esi
         mov     dword ptr [esi+EH_SAVED],1
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ef_48:
         movzx   edx,word ptr [vdm_ctx+V86C_EDX]
@@ -677,8 +669,7 @@ ef_48:
         add     esi,EH_SMAP                     ; windows come back: a map
         call    ems_setmap                      ; that cannot be restored is
         jc      ef_e_ctx                        ; not one to try twice
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 4Bh - BX = how many handles are open, the system's among them
@@ -686,8 +677,7 @@ ef_48:
 ef_4B:
         call    ems_count
         mov     word ptr [vdm_ctx+V86C_EBX],ax
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 4Ch - BX = how many pages the handle in DX owns
@@ -698,8 +688,7 @@ ef_4C:
         jc      ef_e_handle
         mov     eax,[esi+EH_PAGES]
         mov     word ptr [vdm_ctx+V86C_EBX],ax
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 4Dh - ES:DI gets a handle and a page count for every open handle,
@@ -731,8 +720,7 @@ e4D_next:
         jmp     short e4D_one
 e4D_done:
         mov     word ptr [vdm_ctx+V86C_EBX],cx
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 4Eh - the whole page map, in and out.  AL selects:
@@ -761,25 +749,21 @@ ef_4E:
 
 e4E_size:
         mov     byte ptr [vdm_ctx+V86C_EAX],EMS_MAPLEN
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 e4E_get:
         call    ems_mapout
         jc      ems_done                        ; AH is already the reason
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 e4E_set:
         call    ems_mapin
         jc      ems_done
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 e4E_both:
         call    ems_mapout                      ; the old one goes out first:
         jc      ems_done                        ; 4Eh/02 is "hand me what is
         call    ems_mapin                       ; there and then take this"
         jc      ems_done
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 4Fh - part of the page map, named by segment.  AL selects:
@@ -808,8 +792,7 @@ ef_4F:
         imul    eax,ecx,EMS_PMAPENT
         add     eax,2
         mov     byte ptr [vdm_ctx+V86C_EAX],al
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 e4F_get:
         call    ems_dssi
@@ -865,8 +848,7 @@ e4F_put:
         inc     edx
         jmp     short e4F_put
 e4F_ok:
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ; A RESTORE IS COPIED IN AND CHECKED WHOLE BEFORE A WINDOW MOVES, for
 ; the reason ems_setmap gives: the array may be sitting in one of the
@@ -942,8 +924,7 @@ ef_50:
         jc      ems_done
         mov     esi,OFFSET ems_tmap
         call    ems_state
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 51h - the handle in DX, made BX pages long.  What it already holds
@@ -968,8 +949,7 @@ ef_51:
         ja      ef_e_many
         call    ems_resize
         jc      ems_done
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 52h - handle attributes.  AL selects:
@@ -995,19 +975,16 @@ ef_52:
         cmp     al,1
         je      e52_set
         mov     byte ptr [vdm_ctx+V86C_EAX],0
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 e52_set:
         mov     al,byte ptr [vdm_ctx+V86C_EBX]
         cmp     al,1
         ja      ef_e_attr
         je      ef_e_nofeat
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 e52_cap:
         mov     byte ptr [vdm_ctx+V86C_EAX],0
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 53h - a handle's name.  AL = 0 copies the eight bytes to ES:DI, 1
@@ -1036,8 +1013,7 @@ ef_53:
         mov     [edi],eax
         mov     eax,[esi+EH_NAME+4]
         mov     [edi+4],eax
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 e53_set:
         mov     ebx,esi                         ; EBX = the row being named
         call    ems_dssi
@@ -1057,8 +1033,7 @@ e53_set:
 e53_store:
         mov     [ebx+EH_NAME],eax
         mov     [ebx+EH_NAME+4],ecx
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 54h - the handle directory.  AL selects:
@@ -1081,8 +1056,7 @@ ef_54:
         cmp     al,2
         jne     ef_e_sub
         mov     word ptr [vdm_ctx+V86C_EBX],EMS_MAXH
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 e54_dir:
         call    ems_count
@@ -1109,8 +1083,7 @@ e54_next:
         cmp     edx,EMS_MAXH
         jb      e54_one
         mov     byte ptr [vdm_ctx+V86C_EAX],bl
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 e54_find:
         call    ems_dssi
@@ -1126,8 +1099,7 @@ e54_find:
         call    ems_byname                      ; -> EDX = the handle
         jc      ef_e_noname
         mov     word ptr [vdm_ctx+V86C_EDX],dx
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 55h - map some pages and jump.  AL = 0 physical page numbers, 1
@@ -1170,8 +1142,7 @@ ef_55:
         mov     dword ptr [vdm_ctx+V86C_EIP],eax
         shr     ebx,16
         mov     dword ptr [vdm_ctx+V86C_CS],ebx
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 56h - map some pages and call.  AL = 0 or 1 as for 55h, or 2 to ask
@@ -1272,13 +1243,11 @@ ef_56:
         mov     dword ptr [vdm_ctx+V86C_EIP],eax
         shr     ebx,16
         mov     dword ptr [vdm_ctx+V86C_CS],ebx
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 e56_size:
         mov     word ptr [vdm_ctx+V86C_EBX],EMS_CALLSTK
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; ems_iscb - CF clear if the guest is stopped on the HLT a 56h target
@@ -1461,7 +1430,7 @@ e57_go:
         mov     edi,dword ptr [ems_rdst+ERG_FLAT]
         cmp     dword ptr [ems_xchg],0
         jne     e57_swap
-        call    ems_copy
+        call    mem_move
         jmp     short e57_out
 e57_swap:
         call    ems_swap
@@ -1625,15 +1594,17 @@ ovl_yes:
         ret
 
 ;---------------------------------------------------------------------
-; ems_copy - ECX bytes from ESI to EDI, as a memmove: overlap is safe
-;            in either direction.  Everything preserved.
+; mem_move - ECX bytes from ESI to EDI, as a memmove: overlap is safe
+;            in either direction.  Everything preserved, and the
+;            direction flag is clear on return.
 ;
 ; Downwards when the destination starts inside the source, which is
 ; the only case where a forward copy reads what it has already
-; written.  XMS's 0Bh does the same with STD and interrupts on, so
-; this is not the first.
+; written.  THE KERNEL'S ONE MEMMOVE: EMS 57h, XMS 0Bh and the native
+; XMF_GET / XMF_PUT all move through it (it was ems_copy while only
+; EMS did).
 ;---------------------------------------------------------------------
-ems_copy:
+mem_move:
         pushad
         cld
         cmp     esi,edi
@@ -1733,8 +1704,7 @@ e58_one:
         jb      e58_one
 e58_count:
         mov     word ptr [vdm_ctx+V86C_ECX],EMS_WINDOWS
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 59h - what the hardware is like.  AL = 0 writes five words to ES:DI
@@ -1762,15 +1732,13 @@ ef_59:
         mov     word ptr [edi+4],EMS_MAPLEN     ; a context save area
         mov     word ptr [edi+6],0              ; DMA register sets
         mov     word ptr [edi+8],0              ; ...and how DMA works with
-        mov     ah,EMSE_OK                      ; them, which is moot
-        jmp     ems_done
+        jmp     ems_ok
 e59_raw:
         call    ems_avail
         mov     word ptr [vdm_ctx+V86C_EBX],ax
         mov     edx,[ems_total]
         mov     word ptr [vdm_ctx+V86C_EDX],dx
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 5Ah - BX pages, standard (AL = 0) or raw (AL = 1), which here are the
@@ -1784,8 +1752,7 @@ ef_5A:
         call    ems_alloc
         jc      ems_done
         mov     word ptr [vdm_ctx+V86C_EDX],dx
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 5Bh - alternate map register sets.  An OS/E function, all of it.
@@ -1836,8 +1803,7 @@ e5B_get:
         cld
         rep     movsd
 e5B_ok:
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 e5B_set:
         cmp     byte ptr [vdm_ctx+V86C_EBX],0
@@ -1882,8 +1848,7 @@ e5B_zero:
 ;       with it.
 ;=====================================================================
 ef_5C:
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;=====================================================================
 ; 5Dh - the OS/E functions on (AL = 0) or off (AL = 1), and the key
@@ -1921,8 +1886,7 @@ e5D_first:
 e5D_set:
         movzx   eax,byte ptr [vdm_ctx+V86C_EAX]
         mov     [ems_osoff],eax
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 e5D_return:
         cmp     dword ptr [ems_haskey],0
         je      e5D_open
@@ -1932,8 +1896,7 @@ e5D_open:
         xor     eax,eax
         mov     [ems_haskey],eax
         mov     [ems_osoff],eax
-        mov     ah,EMSE_OK
-        jmp     ems_done
+        jmp     ems_ok
 
 ;--- ems_keyok - CF unless the guest's BX:CX is the key.
 ems_keyok:

@@ -61,10 +61,13 @@ void __cdecl fib_yield( void );
 /* the DOS error codes a redirector returns (PMDOS.INC's ERR_*) */
 #define E_NOFILE   2
 #define E_NOPATH   3
+#define E_TOOMANY  4               /* no room for one more open file */
 #define E_ACCESS   5
-#define E_NOHANDLE 6
+#define E_NOHANDLE 6               /* a handle that is not open */
+#define E_EXISTS   80
 #define E_NOMEM    8
 #define E_BADDRIVE 15
+#define E_CURDIR   16              /* a drive's current directory */
 #define E_GENERAL  0x1F
 
 /* a cached directory entry, ready for the DTA */
@@ -248,7 +251,12 @@ static uint32_t filetime_to_dos( uint32_t lo, uint32_t hi )
 
 /* fold "." and "..", turn '/' into '\', drop a leading slash: a
    share-relative path with no leading backslash.  'dst' holds 'dmax'
-   bytes; -1 (and an empty 'dst') when the path does not fit. */
+   bytes; -1 (and an empty 'dst') when the path does not fit, or when a
+   ".." would climb above the share's root - MS-DOS 6.22's answer to that
+   is "path not found" in every call, its TransPath refusing the name
+   before any redirector sees it (DOS4SRC dos\macro2.asm, SkipBack).
+   Until 2026-12-01 the root's parent here was the root, so a create of
+   "K:\..\X.DAT" made K:\X.DAT. */
 static int canon( const char *src, char *dst, int dmax )
 {
     const char *p = src;
@@ -268,6 +276,7 @@ static int canon( const char *src, char *dst, int dmax )
         if ( comp[0] == '.' && comp[1] == 0 ) continue;
         if ( comp[0] == '.' && comp[1] == '.' && comp[2] == 0 ) {
             int i = out;
+            if ( i == 0 ) { dst[0] = 0; return -1; }      /* above the root */
             while ( i > 0 && dst[i - 1] != '\\' ) i--;
             if ( i > 0 ) i--;
             out = i;
@@ -302,19 +311,43 @@ static void split_find( const char *path, char *dir, char *pat )
 
 /* 'raw' (the drive already stripped) as a canonical path from the share's
    root: a relative path is taken from the drive's current directory.
-   -1 when it does not fit 'dmax'. */
-static int fullpath( const session *s, const char *raw, char *dst, int dmax )
+   -1 when it does not fit 'dmax', or climbs above the root.  *trail is
+   set when the text ends in a separator after a name - "K:\DOS\", which
+   to MS-DOS is no name at all in K:\DOS (3 in every call but 60h, which
+   spells it with the "\"); "K:\" and "\" are the root, and not that.
+   RMDOS has taken the "\" off before a name gets here and asks about it
+   itself (rn_trail). */
+static int fullpath( const session *s, const char *raw, char *dst, int dmax, int *trail )
 {
     char tmp[NET_CWD_MAX + 262];
-    int n = 0, i;
+    int n = 0, i, rc;
 
-    if ( raw[0] == '\\' || raw[0] == '/' || s->cwd[0] == 0 ) return canon( raw, dst, dmax );
-    for ( i = 0; s->cwd[i] && n < NET_CWD_MAX - 1; i++ ) tmp[n++] = s->cwd[i];
-    tmp[n++] = '\\';
-    for ( i = 0; raw[i] && n < (int)sizeof( tmp ) - 1; i++ ) tmp[n++] = raw[i];
-    if ( raw[i] ) { dst[0] = 0; return -1; }
-    tmp[n] = 0;
-    return canon( tmp, dst, dmax );
+    *trail = 0;
+    if ( raw[0] == '\\' || raw[0] == '/' || s->cwd[0] == 0 ) {
+        rc = canon( raw, dst, dmax );
+    } else {
+        for ( i = 0; s->cwd[i] && n < NET_CWD_MAX - 1; i++ ) tmp[n++] = s->cwd[i];
+        tmp[n++] = '\\';
+        for ( i = 0; raw[i] && n < (int)sizeof( tmp ) - 1; i++ ) tmp[n++] = raw[i];
+        if ( raw[i] ) { dst[0] = 0; return -1; }
+        tmp[n] = 0;
+        rc = canon( tmp, dst, dmax );
+    }
+    if ( rc == 0 && dst[0] != 0 ) {
+        n = slen( raw );
+        if ( n > 0 && ( raw[n - 1] == '\\' || raw[n - 1] == '/' ) ) *trail = 1;
+    }
+    return rc;
+}
+
+/* a wildcard in any component of 'path' but its last: MS-DOS refuses the
+   name whole, 3 in every call (CopyComponent's cMeta count) */
+static int wild_inside( const char *path )
+{
+    int i, cut = -1;
+    for ( i = 0; path[i]; i++ ) if ( path[i] == '\\' ) cut = i;
+    for ( i = 0; i < cut; i++ ) if ( path[i] == '*' || path[i] == '?' ) return 1;
+    return 0;
 }
 
 /* a long name against a wildcard pattern, as Windows matches one: case
@@ -745,11 +778,22 @@ static int sess_write( session *s, const smb2_fh *fh, uint32_t lo, uint32_t hi, 
     if ( s->nc->proto == 1 ) return smb1_write( &s->nc->u.c1, fh, lo, hi, buf, len );
     return smb2_write( &s->nc->u.c2, fh, lo, hi, buf, len );
 }
-static void sess_close( session *s, const smb2_fh *fh )
+/* close; td = (date << 16) | time, the last write time 5701h gave the file,
+   goes with it (0: none) - SMB1's CLOSE has a field for it, SMB2 takes a
+   SET_INFO on the handle first */
+static void sess_close( session *s, const smb2_fh *fh, uint32_t td )
 {
+    unsigned int date = (unsigned int)( td >> 16 );
+    unsigned int dostime = (unsigned int)( td & 0xFFFFUL );
+    uint32_t lo = 0, hi = 0;
+
     sess_tree( s );
-    if ( s->nc->proto == 1 ) smb1_close_file( &s->nc->u.c1, fh );
-    else                     smb2_close_file( &s->nc->u.c2, fh );
+    if ( s->nc->proto == 1 ) {
+        smb1_close_dated( &s->nc->u.c1, fh, date, dostime );
+        return;
+    }
+    if ( date != 0 ) smb1_dos_filetime( date, dostime, &lo, &hi );
+    smb2_close_dated( &s->nc->u.c2, fh, lo, hi );
 }
 static int sess_delete( session *s, const char *path )
 {
@@ -770,6 +814,56 @@ static int sess_rename( session *s, const char *oldp, const char *newp )
 {
     sess_tree( s );
     return ( s->nc->proto == 1 ) ? smb1_rename( &s->nc->u.c1, oldp, newp ) : smb2_rename( &s->nc->u.c2, oldp, newp );
+}
+/* did the last request fail because the name is taken?  NT's
+   STATUS_OBJECT_NAME_COLLISION, or LAN Manager's ERRDOS 80, which the
+   SMB1 engine keeps as (code << 16) | class */
+static int sess_taken( session *s )
+{
+    uint32_t st = ( s->nc->proto == 1 ) ? s->nc->u.c1.last_status : s->nc->u.c2.last_status;
+    return st == 0xC0000035UL || st == ( ( 80UL << 16 ) | 1UL );
+}
+/* (A file there that may not be had - somebody else has it open in a way
+   that excludes this, or this user may not - is "access denied" to DOS,
+   and was "not found" until 2026-11-26.  The status that said so,
+   sess_refused, went on 2026-12-01: an open that fails is looked at
+   instead (name_why), which tells that from a directory, or a file in a
+   directory that is not there.)
+   ...or because the name is not there: STATUS_OBJECT_NAME_NOT_FOUND,
+   STATUS_NO_SUCH_FILE, or ERRDOS 2 */
+static int sess_nofile( session *s )
+{
+    uint32_t st = ( s->nc->proto == 1 ) ? s->nc->u.c1.last_status : s->nc->u.c2.last_status;
+    return st == 0xC0000034UL || st == 0xC000000FUL || st == ( ( 2UL << 16 ) | 1UL );
+}
+/* ...or because a directory on the way to it is not:
+   STATUS_OBJECT_PATH_NOT_FOUND, or ERRDOS 3 */
+static int sess_nopath( session *s )
+{
+    uint32_t st = ( s->nc->proto == 1 ) ? s->nc->u.c1.last_status : s->nc->u.c2.last_status;
+    return st == 0xC000003AUL || st == ( ( 3UL << 16 ) | 1UL );
+}
+/* a failed call by name, as DOS answers it: no path 3, no file 2, and
+   'other' for the rest.  Until 2026-11-30 a delete of a file that was not
+   there said 5, and an open in a directory that was not there said 2. */
+static uint32_t sess_missing( session *s, uint32_t other )
+{
+    if ( sess_nopath( s ) ) return E_NOPATH;
+    if ( sess_nofile( s ) ) return E_NOFILE;
+    return other;
+}
+/* the open file ends at lo:hi, cut or stretched: DOS's write of nothing
+   (SMB1: a core WRITE of 0 bytes there; SMB2: SET_INFO, end of file) */
+static int sess_set_eof( session *s, const smb2_fh *fh, uint32_t lo, uint32_t hi )
+{
+    sess_tree( s );
+    if ( s->nc->proto == 1 ) return smb1_set_eof( &s->nc->u.c1, fh, lo, hi );
+    return smb2_set_eof( &s->nc->u.c2, fh, lo, hi );
+}
+static int sess_setattr( session *s, const char *path, unsigned int attr )
+{
+    sess_tree( s );
+    return ( s->nc->proto == 1 ) ? smb1_setattr( &s->nc->u.c1, path, attr ) : smb2_setattr( &s->nc->u.c2, path, attr );
 }
 static int sess_isdir( session *s, const char *path )
 {
@@ -1109,12 +1203,24 @@ static int do_findfirst( redir_req *r )
     int drive = (int)r->drive;
     session *s;
     char full[260], dir[260], pat[260];
+    int trail;
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) {
         r->status = E_BADDRIVE; return 0;
     }
     s = g_sess[drive];
-    if ( fullpath( s, r->path, full, (int)sizeof( full ) ) != 0 ) { r->status = E_NOPATH; return 0; }
+    if ( fullpath( s, r->path, full, (int)sizeof( full ), &trail ) != 0 || wild_inside( full ) ) {
+        r->status = E_NOPATH; return 0;
+    }
+    /* 4Eh AS MS-DOS 6.22 ANSWERS IT (OPENCR2, 2026-12-01): a path with no
+       name at its end is not "everything in it" - "K:\DOS\" is no path
+       (3) and the root finds nothing (the kernel's and RMNET2's 18).
+       Until then both listed the directory.  714Eh's find (NR_SPARE 1)
+       lists it still, as the kernel's own 714Eh does. */
+    if ( r->spare != 1 ) {
+        if ( trail ) { r->status = E_NOPATH; return 0; }
+        if ( full[0] == 0 ) { r->status = E_NOFILE; return 0; }
+    }
     split_find( full, dir, pat );
 
     list_reset( s );                           /* the last listing goes */
@@ -1157,6 +1263,57 @@ static int do_findnext( redir_req *r )
 }
 
 /* =================================================================== */
+/* why a name could not be had, in DOS's terms                          */
+/* =================================================================== */
+
+static int lookup( session *s, const char *dir, const char *name );
+static int walk( session *s, const char *path, int dirs );
+static int has_wild( const char *name );
+
+/* the server refused 'path' (canonical, not the root): say why as MS-DOS
+   does, by looking - a server's own status says it only sometimes (the
+   SMB1 peers say "no access" for a file in a directory that is not
+   there, or for a directory opened as a file).  The directory it is in is
+   not there, or is a file: E_NOPATH.  Otherwise 'none' when the name is
+   not there, 'dir' when it is a directory, 'file' when it is a file. */
+static uint32_t name_why( session *s, const char *path, uint32_t none, uint32_t dir, uint32_t file )
+{
+    int i, cut = -1, rc;
+
+    /* the directory into s->wdir and the name into s->wcomp, walk()'s
+       scratch (lookup uses neither): the ring-0 stack is small */
+    for ( i = 0; path[i]; i++ ) if ( path[i] == '\\' ) cut = i;
+    scopy( s->wdir, path, (int)sizeof( s->wdir ) );
+    if ( cut >= 0 ) s->wdir[cut] = 0;
+    else            s->wdir[0] = 0;
+    scopy( s->wcomp, path + cut + 1, (int)sizeof( s->wcomp ) );
+    rc = lookup( s, s->wdir, s->wcomp );
+    if ( rc < 0 ) return E_NOPATH;
+    if ( rc == 0 ) return none;
+    return ( s->fent.attr & ATTR_DIR ) ? dir : file;
+}
+
+/* is 'path' (canonical) the current directory of a drive on this share -
+   this one or another letter given the same share?  MS-DOS refuses to
+   remove or rename a directory some drive stands in, 16, comparing the
+   name with every drive's (DOS4SRC dos\path.asm $RMDIR, dos\file.asm
+   $RENAME), before any redirector is asked.  The name is walked to the
+   server's own spelling first, which is how the current directories are
+   kept.  1 if it is one. */
+static int is_a_cwd( session *s, const char *path )
+{
+    int d;
+
+    if ( path[0] == 0 || walk( s, path, 1 ) != 0 ) return 0;
+    for ( d = 0; d < NET_DRIVES; d++ ) {
+        session *o = g_sess[d];
+        if ( o == (session *)0 || o->nc != s->nc || !same_text( o->share, s->share ) ) continue;
+        if ( same_text( o->cwd, s->wlong ) ) return 1;
+    }
+    return 0;
+}
+
+/* =================================================================== */
 /* open / read / write / close                                          */
 /* =================================================================== */
 
@@ -1166,25 +1323,49 @@ static int do_open( redir_req *r )
     session *s;
     char path[260];
     smb2_fh fh;
-    int write, slot;
+    int write, slot, trail;
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) {
         r->status = E_GENERAL; return 0;
     }
     s = g_sess[drive];
-    if ( fullpath( s, r->path, path, (int)sizeof( path ) ) != 0 ) { r->status = E_NOPATH; return 0; }
+    /* A PATH THAT IS NOT ONE NAME IN A DIRECTORY is answered as MS-DOS
+       6.22 answers an open or a create of it (OPENCR, OPENCR2), before the
+       server is asked: the root 5, a name that ends in "\" 3, a wildcard 2
+       (the kernel's oc_notplain).  Until 2026-12-01 the server was asked
+       about "" for the root, "DOS" for "DOS\", and the wildcard itself. */
+    if ( fullpath( s, r->path, path, (int)sizeof( path ), &trail ) != 0 || wild_inside( path ) ) {
+        r->status = E_NOPATH; return 0;
+    }
+    if ( path[0] == 0 ) { r->status = E_ACCESS; return 0; }
+    if ( trail )        { r->status = E_NOPATH; return 0; }
+    if ( has_wild( path ) ) { r->status = E_NOFILE; return 0; }
     write = ( r->count == 1 || r->count == 2 );            /* access 1 write, 2 both */
 
+    /* all sixteen in use: "too many open files", as DOS says it of its
+       own table (until 2026-11-30 this said 6, "invalid handle") */
     for ( slot = 0; slot < NET_OPEN_MAX; slot++ )
         if ( !s->open[slot].used ) break;
-    if ( slot == NET_OPEN_MAX ) { r->status = E_NOHANDLE; return 0; }
+    if ( slot == NET_OPEN_MAX ) { r->status = E_TOOMANY; return 0; }
 
-    /* r->spare picks the disposition: 0 open an existing file (3Dh), 1
-       create or truncate (3Ch create), 2 open or create (6Ch) */
+    /* r->spare picks the disposition (REDIR.H): 0 open an existing file
+       (3Dh), 1 create or truncate (3Ch), 2 open or create, 3 create only
+       if it is not there (5Bh), 4 truncate only if it is.  Until
+       2026-11-26 there was no 3, and 5Bh on a share emptied the file it
+       should have left alone. */
     {
-        uint32_t disp = ( r->spare == 1 ) ? 0x5UL : ( r->spare == 2 ) ? 0x3UL : 0x1UL;
+        static const uint32_t disp_of[5] = { 0x1UL, 0x5UL, 0x3UL, 0x2UL, 0x4UL };
+        uint32_t disp = ( r->spare < 5 ) ? disp_of[r->spare] : 0x1UL;
+        int creates = ( r->spare >= 1 && r->spare <= 3 );
         if ( sess_open_disp( s, path, write, disp, &fh ) != 0 ) {
-            r->status = E_NOFILE;
+            /* the server's word when it is DOS's own; otherwise looked
+               at: a directory opened as a file is 5 as on a disk, and a
+               file in a directory that is not there 3 (an SMB1 server may
+               say "no access" for both) */
+            if ( sess_taken( s ) )                   r->status = E_EXISTS;
+            else if ( sess_nopath( s ) )             r->status = E_NOPATH;
+            else if ( sess_nofile( s ) && !creates ) r->status = E_NOFILE;
+            else r->status = name_why( s, path, creates ? E_ACCESS : E_NOFILE, E_ACCESS, E_ACCESS );
             return 0;
         }
     }
@@ -1198,6 +1379,10 @@ static int do_open( redir_req *r )
     r->size_lo = fh.size_lo;
     r->size_hi = fh.size_hi;
     r->attr = (uint8_t)( fh.attr & 0x37 );
+    /* the date 5700h answers.  It was left 0 until 2026-11-26, so a copy
+       made from a net drive (COPY, File Manager) was dated 00-00-80. */
+    r->time_date = filetime_to_dos( fh.wtime_lo, fh.wtime_hi );
+    r->result = fh.action;                                 /* 6Ch's CX */
     r->status = 0;
     return 0;
 }
@@ -1263,7 +1448,13 @@ static int do_write( redir_req *r )
     if ( file_ready( s, slot ) != 0 ) { r->status = E_ACCESS; return 0; }
     fh = &s->open[slot].fh;
 
-    if ( want == 0 ) { r->result = 0; r->status = 0; return 0; }   /* truncate: not yet */
+    /* A WRITE OF NOTHING CUTS THE FILE AT THE POSITION, or stretches it to
+       there, as on a disk; until 2026-11-30 it did nothing here */
+    if ( want == 0 ) {
+        r->result = 0;
+        r->status = ( sess_set_eof( s, fh, off_lo, off_hi ) == 0 ) ? 0 : E_ACCESS;
+        return 0;
+    }
 
     while ( done < want ) {
         unsigned int chunk = want - done;
@@ -1288,20 +1479,51 @@ static int do_pathop( redir_req *r, int op )
     int drive = (int)r->drive;
     session *s;
     char path[260];
-    int rc;
+    int rc, trail;
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) {
         r->status = E_GENERAL; return 0;
     }
     s = g_sess[drive];
-    if ( fullpath( s, r->path, path, (int)sizeof( path ) ) != 0 ) { r->status = E_NOPATH; return 0; }
+    if ( fullpath( s, r->path, path, (int)sizeof( path ), &trail ) != 0 || wild_inside( path ) ) {
+        r->status = E_NOPATH; return 0;
+    }
+    /* A PATH THAT IS NOT ONE NAME IN A DIRECTORY, as MS-DOS 6.22 answers
+       each (OPENCR2, RENDEL; the kernel's f41_notplain, f39_notplain,
+       f3A_notplain), before the server is asked: a name that ends in "\"
+       3 for all three; the root 5 for DEL and MD and 16 for RD; a wildcard
+       3 for MD and 16 for RD - $RMDIR's own refusal of a name that is any
+       drive's current directory, which is also what it says of those.  RD
+       of a directory a drive stands in is 16 as well.  A DELETE WITH A
+       WILDCARD GOES ON TO THE SERVER: it is an FCB delete (13h), which
+       sends the name with its question marks to the redirector as DOS
+       does (RMDOS's 1113h); 41h refuses one itself first, as $UNLINK does.
+       Until 2026-12-01 "MD K:\NEW\" made K:\NEW and "RD K:\DOS\SUB\" took
+       SUB. */
+    if ( trail ) { r->status = E_NOPATH; return 0; }
+    if ( path[0] == 0 ) { r->status = ( op == REDIR_RMDIR ) ? E_CURDIR : E_ACCESS; return 0; }
+    if ( op != REDIR_DELETE && has_wild( path ) ) {
+        r->status = ( op == REDIR_RMDIR ) ? E_CURDIR : E_NOPATH;
+        return 0;
+    }
+    if ( op == REDIR_RMDIR && is_a_cwd( s, path ) ) { r->status = E_CURDIR; return 0; }
     switch ( op ) {
     case REDIR_DELETE: rc = sess_delete( s, path ); break;
     case REDIR_MKDIR:  rc = sess_mkdir( s, path );  break;
     case REDIR_RMDIR:  rc = sess_rmdir( s, path );  break;
     default:           rc = -1; break;
     }
-    r->status = ( rc == 0 ) ? 0 : E_ACCESS;
+    /* as MS-DOS answers, and looked at rather than taken from the server,
+       whose status says it only sometimes: a directory on the way that is
+       not there, or is a file, 3 for all three; DEL of a file that is not
+       there, or of a directory (DEL looks for files only), 2, of one it
+       may not 5; MD of a name that is there 5; RD of a name that is not
+       there 3, of a file 5, of a directory with something in it 5 */
+    if ( rc == 0 )                r->status = 0;
+    else if ( op == REDIR_RMDIR ) r->status = name_why( s, path, E_NOPATH, E_ACCESS, E_ACCESS );
+    else if ( op == REDIR_MKDIR ) r->status = name_why( s, path, E_ACCESS, E_ACCESS, E_ACCESS );
+    else if ( has_wild( path ) )  r->status = sess_missing( s, E_ACCESS );    /* 13h's */
+    else                          r->status = name_why( s, path, E_NOFILE, E_NOFILE, E_ACCESS );
     return 0;
 }
 
@@ -1312,16 +1534,30 @@ static int do_rename( redir_req *r )
     int drive = (int)r->drive;
     session *s;
     char oldp[260], newp[260];
-    int rc;
+    int rc, trail1, trail2;
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) {
         r->status = E_GENERAL; return 0;
     }
     s = g_sess[drive];
-    if ( fullpath( s, r->path, oldp, (int)sizeof( oldp ) ) != 0 ||
-         fullpath( s, r->share, newp, (int)sizeof( newp ) ) != 0 ) { r->status = E_NOPATH; return 0; }
+    /* AS MS-DOS 6.22 ANSWERS 56h (RENDEL; the kernel's fn56): a name that
+       ends in "\" at either end, or the root, 3; the old name a directory
+       a drive stands in 16.  Wildcards come only from an FCB rename, which
+       a server may take, so they go on (56h refuses them first).  Until
+       2026-12-01 the server was asked about all of these. */
+    if ( fullpath( s, r->path, oldp, (int)sizeof( oldp ), &trail1 ) != 0 ||
+         fullpath( s, r->share, newp, (int)sizeof( newp ), &trail2 ) != 0 ||
+         trail1 || trail2 || oldp[0] == 0 || newp[0] == 0 ||
+         wild_inside( oldp ) || wild_inside( newp ) ) { r->status = E_NOPATH; return 0; }
+    if ( !has_wild( oldp ) && is_a_cwd( s, oldp ) ) { r->status = E_CURDIR; return 0; }
     rc = sess_rename( s, oldp, newp );
-    r->status = ( rc == 0 ) ? 0 : E_ACCESS;
+    if ( rc == 0 ) { r->status = 0; return 0; }
+    /* the old name not there 2, a directory on the way to either name not
+       there 3, and otherwise - the new name taken - 5, looked at rather
+       than taken from the server, whose status says it only sometimes */
+    if ( has_wild( oldp ) || has_wild( newp ) ) { r->status = sess_missing( s, E_ACCESS ); return 0; }
+    r->status = name_why( s, oldp, E_NOFILE, 0, 0 );
+    if ( r->status == 0 ) r->status = name_why( s, newp, E_ACCESS, E_ACCESS, E_ACCESS );
     return 0;
 }
 
@@ -1329,7 +1565,7 @@ static int do_rename( redir_req *r )
    drive's current directory.  The share root always is. */
 static int do_isdir( redir_req *r )
 {
-    int drive = (int)r->drive, i;
+    int drive = (int)r->drive, i, trail;
     session *s;
     char path[260];
 
@@ -1337,7 +1573,9 @@ static int do_isdir( redir_req *r )
         r->status = E_GENERAL; return 0;
     }
     s = g_sess[drive];
-    if ( fullpath( s, r->path, path, (int)sizeof( path ) ) != 0 ) { r->status = E_NOPATH; return 0; }
+    if ( fullpath( s, r->path, path, (int)sizeof( path ), &trail ) != 0 || trail ) {
+        r->status = E_NOPATH; return 0;
+    }
     for ( i = 0; path[i]; i++ )
         if ( path[i] == '*' || path[i] == '?' ) { r->status = E_NOPATH; return 0; }
     if ( path[0] == 0 ) { r->status = 0; return 0; }
@@ -1411,6 +1649,7 @@ static int walk( session *s, const char *path, int dirs )
 {
     const char *p = path;
     int ln = 0, sn = 0, dn = 0, gone = 0;
+    char wpat[13];                                  /* "NAME????.EXT" */
 
     s->wlong[0] = s->wshort[0] = s->wdir[0] = 0;
     while ( *p ) {
@@ -1436,7 +1675,22 @@ static int walk( session *s, const char *path, int dirs )
             gone = 1;                                       /* the rest as typed */
             lname = s->wcomp;
             sname = s->wcomp;
-            up = is83( s->wcomp ) || has_wild( s->wcomp );
+            up = is83( s->wcomp );
+            if ( has_wild( s->wcomp ) ) {                   /* its 8.3 pattern, as */
+                uint8_t fcb[11];                            /* MS-DOS spells it */
+                int k, e = 8;
+                pat83( s->wcomp, fcb );
+                for ( k = 0; k < 8 && fcb[k] != ' '; k++ ) wpat[k] = (char)fcb[k];
+                while ( e < 11 && fcb[e] != ' ' ) e++;
+                if ( e > 8 ) {
+                    int x;
+                    wpat[k++] = '.';
+                    for ( x = 8; x < e; x++ ) wpat[k++] = (char)fcb[x];
+                }
+                wpat[k] = 0;
+                sname = wpat;
+                up = 0;
+            }
         }
         if ( path_add( s->wlong, &ln, lname, (int)sizeof( s->wlong ), 0 ) != 0 ||
              path_add( s->wshort, &sn, sname, (int)sizeof( s->wshort ), up ) != 0 )
@@ -1448,10 +1702,13 @@ static int walk( session *s, const char *path, int dirs )
     return 0;
 }
 
-/* GETATTR: one entry's attribute byte, by its name (long or short). */
+/* GETATTR: one entry's attribute byte, by its name (long or short).  As
+   MS-DOS 6.22 answers 4300h (OPENCR2): a wildcard and a name that ends in
+   "\" 3, and the root a directory, 10h - which until 2026-12-01 were 2,
+   10h and 2. */
 static int do_getattr( redir_req *r )
 {
-    int drive = (int)r->drive, i, cut = -1, rc;
+    int drive = (int)r->drive, i, cut = -1, rc, trail;
     session *s;
     char path[260];
 
@@ -1459,10 +1716,11 @@ static int do_getattr( redir_req *r )
         r->status = E_GENERAL; return 0;
     }
     s = g_sess[drive];
-    if ( fullpath( s, r->path, path, (int)sizeof( path ) ) != 0 ) { r->status = E_NOPATH; return 0; }
-    if ( has_wild( path ) ) { r->status = E_NOFILE; return 0; }
+    if ( fullpath( s, r->path, path, (int)sizeof( path ), &trail ) != 0 || trail || has_wild( path ) ) {
+        r->status = E_NOPATH; return 0;
+    }
+    if ( path[0] == 0 ) { r->attr = ATTR_DIR; r->status = 0; return 0; }    /* the root */
     for ( i = 0; path[i]; i++ ) if ( path[i] == '\\' ) cut = i;
-    if ( path[0] == 0 ) { r->status = E_NOFILE; return 0; }     /* the root has none */
     scopy( s->wcomp, path + cut + 1, (int)sizeof( s->wcomp ) );
     if ( cut >= 0 ) path[cut] = 0;                             /* path: the directory */
     else            path[0] = 0;
@@ -1475,12 +1733,68 @@ static int do_getattr( redir_req *r )
     return 0;
 }
 
+/* SETATTR: 4301h.  Looked up first, as GETATTR is, so a name that is not
+   there is "file not found" and not the server's refusal; the bits DOS
+   lets a program set (read-only, hidden, system, archive) go to the
+   server with the directory bit the entry has. */
+/* REDIR_UNC: the drive's "\\server\share" -> path, for PMNET.DRV, which
+   is how Windows shows the letter as a network connection.  At most
+   2 + 63 + 1 + 79 characters: the fields keep their own ends. */
+static int do_unc( redir_req *r )
+{
+    int drive = (int)r->drive;
+    session *s;
+    char *to = r->path;
+    const char *from;
+    int left;
+
+    if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) { r->status = E_BADDRIVE; return 0; }
+    s = g_sess[drive];
+    *to++ = '\\';
+    *to++ = '\\';
+    for ( from = s->nc->server, left = (int)sizeof( s->nc->server ) - 1; *from && left > 0; left-- ) *to++ = *from++;
+    *to++ = '\\';
+    for ( from = s->share, left = (int)sizeof( s->share ) - 1; *from && left > 0; left-- ) *to++ = *from++;
+    *to = 0;
+    r->status = 0;
+    return 0;
+}
+
+static int do_setattr( redir_req *r )
+{
+    int drive = (int)r->drive, i, cut = -1, rc, trail;
+    session *s;
+    char path[260];
+    char dir[260];
+
+    if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) {
+        r->status = E_GENERAL; return 0;
+    }
+    s = g_sess[drive];
+    /* a wildcard and a name that ends in "\" 3, the root 5 (F24B) */
+    if ( fullpath( s, r->path, path, (int)sizeof( path ), &trail ) != 0 || trail || has_wild( path ) ) {
+        r->status = E_NOPATH; return 0;
+    }
+    if ( path[0] == 0 ) { r->status = E_ACCESS; return 0; }      /* the root */
+    for ( i = 0; path[i]; i++ ) if ( path[i] == '\\' ) cut = i;
+    scopy( dir, path, (int)sizeof( dir ) );
+    scopy( s->wcomp, path + cut + 1, (int)sizeof( s->wcomp ) );
+    if ( cut >= 0 ) dir[cut] = 0;                              /* dir: the directory */
+    else            dir[0] = 0;
+    rc = lookup( s, dir, s->wcomp );
+    if ( rc < 0 ) { r->status = E_NOPATH; return 0; }
+    if ( rc == 0 ) { r->status = E_NOFILE; return 0; }
+    rc = sess_setattr( s, path, ( r->attr & 0x27 ) | ( s->fent.attr & ATTR_DIR ) );
+    r->status = ( rc == 0 ) ? 0 : E_ACCESS;
+    return 0;
+}
+
 /* CHDIR: the drive's new current directory, every component of it a
    directory on the server.  NR_SPARE 1 (LFN=OFF): its 8.3 form must fit
    47h's 64 bytes, as on any DOS drive. */
 static int do_chdir( redir_req *r )
 {
-    int drive = (int)r->drive, rc;
+    int drive = (int)r->drive, rc, trail;
     session *s;
     char path[260];
 
@@ -1488,7 +1802,8 @@ static int do_chdir( redir_req *r )
         r->status = E_GENERAL; return 0;
     }
     s = g_sess[drive];
-    if ( fullpath( s, r->path, path, (int)sizeof( path ) ) != 0 || has_wild( path ) ) {
+    /* "K:\DOS\" is 3, as MS-DOS 6.22 answers it (OPENCR2): it went there */
+    if ( fullpath( s, r->path, path, (int)sizeof( path ), &trail ) != 0 || trail || has_wild( path ) ) {
         r->status = E_NOPATH; return 0;
     }
     rc = walk( s, path, 1 );
@@ -1517,10 +1832,14 @@ static int do_getcwd( redir_req *r )
 }
 
 /* CANON: a path as truename gives it, from the share's root and with no
-   leading backslash: NR_SPARE 1 the long form, 0 the 8.3 one. */
+   leading backslash: NR_SPARE 1 the long form, 0 the 8.3 one.  As MS-DOS
+   6.22 spells it (OPENCR2): a name that ends in "\" keeps it - "K:\DOS\"
+   - and a wildcard is its 8.3 pattern, "????????.DAT" for "*.DAT" (walk);
+   a ".." above the root, or a wildcard before the last name, is 3.  Until
+   2026-12-01 the "\" went, the "*" stayed, and ".." stopped at the root. */
 static int do_canon( redir_req *r )
 {
-    int drive = (int)r->drive, rc;
+    int drive = (int)r->drive, rc, trail, n;
     session *s;
     char path[260];
 
@@ -1528,10 +1847,17 @@ static int do_canon( redir_req *r )
         r->status = E_GENERAL; return 0;
     }
     s = g_sess[drive];
-    if ( fullpath( s, r->path, path, (int)sizeof( path ) ) != 0 ) { r->status = E_NOPATH; return 0; }
+    if ( fullpath( s, r->path, path, (int)sizeof( path ), &trail ) != 0 || wild_inside( path ) ) {
+        r->status = E_NOPATH; return 0;
+    }
     rc = walk( s, path, 0 );
     if ( rc != 0 ) { r->status = (uint32_t)rc; return 0; }
     scopy( r->path, ( r->spare == 1 ) ? s->wlong : s->wshort, (int)sizeof( r->path ) );
+    n = slen( r->path );
+    if ( trail && n > 0 && n + 1 < (int)sizeof( r->path ) ) {
+        r->path[n] = '\\';
+        r->path[n + 1] = 0;
+    }
     r->status = 0;
     return 0;
 }
@@ -1570,7 +1896,7 @@ static int do_close( redir_req *r )
     if ( slot >= 0 && slot < NET_OPEN_MAX && s->open[slot].used ) {
         /* a handle from before a reconnect went with the old connection */
         if ( s->open[slot].gen == s->nc->gen && !conn_broken( s->nc ) )
-            sess_close( s, &s->open[slot].fh );
+            sess_close( s, &s->open[slot].fh, r->time_date );
         s->open[slot].used = 0;
     }
     r->status = 0;
@@ -1618,7 +1944,9 @@ static int redir_dispatch( unsigned int op, redir_req *r )
     session *s = (session *)0;
     int rc;
 
-    if ( op != REDIR_MOUNT && op != REDIR_UMOUNT && op != REDIR_PWL && r->drive < NET_DRIVES )
+    /* REDIR_UNC only reads what the session keeps: no server is asked */
+    if ( op != REDIR_MOUNT && op != REDIR_UMOUNT && op != REDIR_PWL && op != REDIR_UNC &&
+         r->drive < NET_DRIVES )
         s = g_sess[r->drive];
     if ( s == (session *)0 ) return redir_run( op, r );
     if ( sess_ready( s ) != 0 ) return redir_run( op, r );     /* the server is not
@@ -1659,6 +1987,8 @@ static int redir_run( unsigned int op, redir_req *r )
     case REDIR_INFO:      return do_info( r );
     case REDIR_ISDIR:     return do_isdir( r );
     case REDIR_GETATTR:   return do_getattr( r );
+    case REDIR_SETATTR:   return do_setattr( r );
+    case REDIR_UNC:       return do_unc( r );
     case REDIR_CHDIR:     return do_chdir( r );
     case REDIR_GETCWD:    return do_getcwd( r );
     case REDIR_CANON:     return do_canon( r );

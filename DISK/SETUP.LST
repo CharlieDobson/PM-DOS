@@ -20,6 +20,11 @@
 ;           from, and what Setup needs before it can ask for a disk.
 ;           PMIO.SYS and PMDOS.SYS must be the first two.
 ;   N       never packed
+;   W       part of the Windows support: installed when the user keeps it
+;           on Setup's list of optional parts (offered only when Windows
+;           is on the drive), or by SETUP /W
+;   L       part of Networking, the other optional part.  W and L
+;           together: only when both are installed (PMNET.DRV, WINSOCK.DLL)
 ; Everything else is packed (SZDD, as EXPAND reads it) when that makes it
 ; smaller, and goes on whichever disk has room.
 ;
@@ -99,38 +104,40 @@ BIN\QBASIC.EXE      DOS
 DISK\QBASIC.HLP     DOS
 BIN\QBRUN.EXE       DOS
 README.TXT          DOS
-BIN\LRGDISK.386     DOS
-BIN\LRGSTAT.EXE     DOS
-BIN\PMDOS.386       DOS
-BIN\UNDELETE.386    DOS
-BIN\TCPIP.SYS       DOS
-BIN\NETBEUI.SYS     DOS
-BIN\SMBFS.SYS       DOS
-BIN\NE2000.SYS      DOS
-BIN\RTL8139.SYS     DOS
-BIN\PCNET.SYS       DOS
-BIN\TULIP.SYS       DOS
-BIN\E1000.SYS       DOS
-BIN\EEPRO100.SYS    DOS
-BIN\EL3C509.SYS     DOS
-BIN\EL3C515.SYS     DOS
-BIN\EL3C90X.SYS     DOS
-BIN\IGB.SYS         DOS
-BIN\RTL8169.SYS     DOS
-BIN\IXGBE.SYS       DOS
-BIN\EXP16.SYS       DOS
-BIN\VIRTIO.SYS      DOS
-BIN\VMXNET3.SYS     DOS
-BIN\WD80X3.SYS      DOS
-BIN\NET.EXE         DOS
-BIN\IPCONFIG.EXE    DOS
-BIN\PING.EXE        DOS
-BIN\SNTP.EXE        DOS
-BIN\WGET.EXE        DOS
-BIN\FTP.EXE         DOS
-BIN\TELNET.EXE      DOS
-BIN\SMBSRV.EXE      DOS
-DISK\CACERT.BND     DOS
+BIN\LRGDISK.386     DOS     W
+BIN\LRGSTAT.EXE     DOS     W
+BIN\PMDOS.386       DOS     W
+BIN\UNDELETE.386    DOS     W
+BIN\PMNET.DRV       DOS     WL
+BIN\WINSOCK.DLL     DOS     WL
+BIN\TCPIP.SYS       DOS     L
+BIN\NETBEUI.SYS     DOS     L
+BIN\SMBFS.SYS       DOS     L
+BIN\NE2000.SYS      DOS     L
+BIN\RTL8139.SYS     DOS     L
+BIN\PCNET.SYS       DOS     L
+BIN\TULIP.SYS       DOS     L
+BIN\E1000.SYS       DOS     L
+BIN\EEPRO100.SYS    DOS     L
+BIN\EL3C509.SYS     DOS     L
+BIN\EL3C515.SYS     DOS     L
+BIN\EL3C90X.SYS     DOS     L
+BIN\IGB.SYS         DOS     L
+BIN\RTL8169.SYS     DOS     L
+BIN\IXGBE.SYS       DOS     L
+BIN\EXP16.SYS       DOS     L
+BIN\VIRTIO.SYS      DOS     L
+BIN\VMXNET3.SYS     DOS     L
+BIN\WD80X3.SYS      DOS     L
+BIN\NET.EXE         DOS     L
+BIN\IPCONFIG.EXE    DOS     L
+BIN\PING.EXE        DOS     L
+BIN\SNTP.EXE        DOS     L
+BIN\WGET.EXE        DOS     L
+BIN\FTP.EXE         DOS     L
+BIN\TELNET.EXE      DOS     L
+BIN\SMBSRV.EXE      DOS     L
+DISK\CACERT.BND     DOS     L
 
 ; Setup disk 1's own CONFIG.SYS and AUTOEXEC.BAT: start Setup
 [setup.config]
@@ -169,6 +176,15 @@ PROMPT $P$G
 PATH %DOSDIR%
 SET TEMP=%DOSDIR%
 %KEYB%
+
+; What Networking adds to CONFIG.SYS, on a new system or over another
+; DOS, when no line loads TCPIP.SYS yet: the NE2000 driver, which says so
+; and does not load when the computer has no NE2000 card, TCP/IP, and
+; network drives (NET USE)
+[config.net]
+DEVICE=%DOSDIR%\NE2000.SYS
+DEVICE=%DOSDIR%\TCPIP.SYS
+DEVICE=%DOSDIR%\SMBFS.SYS
 
 ; What an upgrade adds to the CONFIG.SYS it keeps, when not there
 [config.add]

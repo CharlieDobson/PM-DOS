@@ -938,44 +938,45 @@ mf_pe:
         mov     cr0,eax
         jmp     short mf_rm
 mf_rm:
+        ; THE COPY IS A STRING INSTRUCTION ON ESI, EDI AND ECX: the 67h
+        ; in each one makes it count and address in thirty-two bits in
+        ; this sixteen-bit code, and the bytes are written out so that
+        ; the prefixes are exactly these.  A count of zero copies nothing.
+        ;
+        ; THE 'db 67h / nop' AFTER EACH ONE IS NOT PADDING.  Some early
+        ; 386s finish a 32-bit-addressed REP MOVS by updating ESI and EDI
+        ; with the address size of the instruction that FOLLOWS it.  So the
+        ; next instruction has to be a 32-bit-addressed one that does
+        ; nothing; MS-DOS's HIMEM carries the same two lines after its own
+        ; move for the same reason.  Do not take them out.
+        ;
+        ; DF is ours until rx_domove's POPF gives the caller's back.
+        cld
         or      ebp,ebp
         jnz     mf_backward
 
         mov     edx,ecx
-        and     edx,3
         shr     ecx,2
-        or      ecx,ecx
-        jz      mf_tail
-mf_dwords:
-        mov     eax,ds:[esi]
-        mov     es:[edi],eax
-        add     esi,4
-        add     edi,4
-        dec     ecx
-        jnz     mf_dwords
-mf_tail:
+        db      0F3h,67h,66h,0A5h       ; rep movsd: the dwords
+        db      67h                     ; the 386 workaround (above)
+        nop
         mov     ecx,edx
-        or      ecx,ecx
-        jz      mf_end
-mf_bytes:
-        mov     al,ds:[esi]
-        mov     es:[edi],al
-        inc     esi
-        inc     edi
-        dec     ecx
-        jnz     mf_bytes
+        and     ecx,3
+        db      0F3h,67h,0A4h           ; rep movsb: the last one to three
+        db      67h                     ; the 386 workaround (above)
+        nop
         jmp     short mf_end
 
-mf_backward:
-        add     esi,ecx
-        add     edi,ecx
-mf_bloop:
-        dec     esi
+mf_backward:                            ; from the last byte down, so that
+        add     esi,ecx                 ; an overlapping destination above
+        add     edi,ecx                 ; the source never overwrites bytes
+        dec     esi                     ; not yet copied
         dec     edi
-        mov     al,ds:[esi]
-        mov     es:[edi],al
-        dec     ecx
-        jnz     mf_bloop
+        std
+        db      0F3h,67h,0A4h           ; rep movsb, downwards
+        db      67h                     ; the 386 workaround (above)
+        nop
+        cld
 mf_end:
         ; and these two POPs are what puts the sixty-four kilobyte
         ; limits back - loading a segment register in real mode

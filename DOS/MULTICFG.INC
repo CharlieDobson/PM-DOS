@@ -1012,7 +1012,7 @@ myn_key:
         mov     al,'N'
         jmp     short myn_say
 myn_char:
-        call    cfg_upcase
+        call    fsr_fold
         cmp     al,'Y'
         je      myn_say
         cmp     al,'N'
@@ -1152,10 +1152,10 @@ msm_lp:
 msm_amore:
         call    mcf_isend
         je      msm_no                  ; B ended and A did not
-        call    cfg_upcase
+        call    fsr_fold
         mov     cl,al
         mov     al,ah
-        call    cfg_upcase
+        call    fsr_fold
         cmp     al,cl
         jne     msm_out                 ; ZF clear
         inc     esi
@@ -1250,6 +1250,8 @@ mse_end:
         call    menv_set
         popad
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; Data
@@ -1303,11 +1305,13 @@ msgCfgAskAuto   db  'Process AUTOEXEC.BAT [Y,N]?',0
 
 ; A row of the menu screen, built and handed to IOS_PUTCELLS.  Below
 ; the arena and not in the file - see KBSS_BASE in PMDOS.INC.
-_DOS    ENDS
+_DDATA    ENDS
 _KBSS   SEGMENT
 mcf_cells       dw  SCR_MAXCOLS dup(?)
 IF ($ - kbss_start) AND 3
         .ERR    what follows mcf_cells in _KBSS is not on a dword
 ENDIF
 _KBSS   ENDS
+_DDATA    SEGMENT
+_DDATA  ENDS
 _DOS    SEGMENT

@@ -104,6 +104,15 @@ win_sdainit:
 ;=====================================================================
 win_sdasync:
         pushad
+        call    wss_raw
+        popad
+        ret
+
+; wss_raw - the same, for the one caller whose registers are dead:
+; i21_r0, on the way out of every INT 21h, where POPAD follows at once
+; and saving eight registers to restore them was a cost per call.  EAX,
+; EBX, ECX and EDX are changed.
+wss_raw:
 
         ; THE CURRENT PROCESS, AS A REAL-MODE PSP SEGMENT, WHICH A
         ; NATIVE PROGRAM DOES NOT HAVE.  A DOS box's PSP is in
@@ -154,7 +163,6 @@ wss_dta:
         mov     byte ptr ds:[SDA_BASE + SDA_ACTION],bl
         mov     byte ptr ds:[SDA_BASE + SDA_LOCUS],ch
 wss_done:
-        popad
         ret
 
 ;=====================================================================
@@ -297,6 +305,8 @@ w2f_start:
         mov     byte ptr ds:[win_parkreq],1
         clc
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 win_parkreq db  0                   ; set here, acted on and cleared in
                                     ; vdm_winpark - the two are in
@@ -322,4 +332,6 @@ msgWinPFile db  'A file is open, and the handover cannot carry one across: '
             db  'here',13,10
             db  'would mean something else there.  Close it and try again.'
             db  13,10,0
+_DDATA  ENDS
+_DOS    SEGMENT
 

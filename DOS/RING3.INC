@@ -784,6 +784,16 @@ r3_pflags:
         je      rpf_country
         cmp     al,65h
         je      rpf_ctryext
+        ; THE REST OF THE LIST IS F0h's AND F1h's, and one 44h: an
+        ; ordinary call - which is nearly every call a native program
+        ; makes - used to be compared with all fifteen of them, a
+        ; prefixed 16-bit compare each, before the table was asked.
+        cmp     al,0F0h
+        jae     rpf_own
+        cmp     ax,0Dh * 256 + 44h
+        je      rpf_genblk
+        jmp     vdm_flags
+rpf_own:
         cmp     ax,16h * 256 + 0F1h
         je      rpf_cache
         cmp     ax,1Ah * 256 + 0F1h
@@ -808,12 +818,9 @@ r3_pflags:
         je      rpf_dbg
         cmp     ax,2Bh * 256 + 0F1h
         je      rpf_imem
-        cmp     ax,0Dh * 256 + 44h
-        je      rpf_genblk
         cmp     ax,10h * 256 + 0F0h
         je      rpf_rawkeys
-        call    vdm_flags
-        ret
+        jmp     vdm_flags
 
 ; F0h/10h, the scan codes a program reads itself: they are answered
 ; into EDI, ECX bytes of it (INT21.INC, fF0_rawrd).
@@ -1578,8 +1585,7 @@ r3r_ldt:
 ;--- answered like any unimplemented function.
 r3r_stray:
         sti
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 
 ;=====================================================================
 ; r3_abandon - a handler has decided not to come back.
@@ -2118,6 +2124,8 @@ r3f_nofp:
         ; 255, its parent's EXEC returns, and the batch file that
         ; called it carries on to the next line.
         jmp     dos_fault
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; Data
@@ -2170,3 +2178,5 @@ msgR3Addr       db  ' addr ',0
 msgR3Null       db  ' - through a null pointer',0
 msgR3Float      db  ' - floating point',0
 msgR3CR         db  13,10,0
+_DDATA  ENDS
+_DOS    SEGMENT

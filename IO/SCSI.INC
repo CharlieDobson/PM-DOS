@@ -43,8 +43,6 @@ SCSI_MODESEL6   EQU     015h
 SCSI_MODESNS6   EQU     01Ah
 SCSI_MODESEL10  EQU     055h
 SCSI_MODESNS10  EQU     05Ah
-SCSI_READ12     EQU     0A8h
-SCSI_READCD     EQU     0BEh
 
 SCSI_INQLEN     EQU     36              ; the standard INQUIRY reply
 SCSI_ZEROMAX    EQU     4096            ; a reply this short or shorter is
@@ -676,22 +674,10 @@ scs_cdexec:
         mov     [sce_dev],esi
         mov     [sce_buf],edi
         mov     [sce_len],ecx
-        mov     byte ptr [cun_skey],0
-        mov     byte ptr [cun_asc],0
-        mov     byte ptr [cun_ascq],0
-        push    esi
         push    edi
-        push    ecx
-        mov     esi,OFFSET cun_cdb
         mov     edi,OFFSET sce_save
-        mov     ecx,ATAPI_PKTLEN
-        cld
-        rep     movsb
-        mov     al,byte ptr [cun_dir]
-        mov     byte ptr [sce_dsave],al
-        pop     ecx
+        call    cun_cdbkeep             ; and the sense bytes cleared
         pop     edi
-        pop     esi
 
         mov     al,byte ptr [cun_cdb]
         cmp     al,SCSI_MODESNS10
@@ -709,17 +695,8 @@ sce_plain:
         mov     ecx,[sce_len]
         call    sce_one
 sce_out:
-        pushfd
-        push    eax
-        mov     esi,OFFSET sce_save     ; the caller's block, as it was
-        mov     edi,OFFSET cun_cdb
-        mov     ecx,ATAPI_PKTLEN
-        cld
-        rep     movsb
-        mov     al,byte ptr [sce_dsave]
-        mov     byte ptr [cun_dir],al
-        pop     eax
-        popfd
+        mov     esi,OFFSET sce_save     ; the caller's block, as it was:
+        call    cun_cdbback             ; EAX and the carry are kept
         pop     ebp
         pop     edi
         pop     esi
@@ -738,109 +715,18 @@ sce_read:
         cmp     ecx,ebx
         jbe     sce_plain
 
-        ; how many blocks, where the count sits in this opcode
-        movzx   eax,byte ptr [sce_save+7]       ; READ(10): bytes 7-8
-        shl     eax,8
-        mov     al,byte ptr [sce_save+8]
-        cmp     byte ptr [sce_save],SCSI_READ10
-        je      sre_count
-        movzx   eax,byte ptr [sce_save+6]       ; READ CD: bytes 6-8
-        shl     eax,8
-        mov     al,byte ptr [sce_save+7]
-        shl     eax,8
-        mov     al,byte ptr [sce_save+8]
-        cmp     byte ptr [sce_save],SCSI_READCD
-        je      sre_count
-        shl     eax,8                           ; READ(12): bytes 6-9
-        mov     al,byte ptr [sce_save+9]
-sre_count:
-        or      eax,eax
-        jz      sce_plain
-        mov     [sre_left],eax
-        ; ...and so how big each one is, which has to come out even
-        mov     ebp,eax
-        mov     eax,[sce_len]
-        xor     edx,edx
-        div     ebp
-        or      edx,edx
-        jnz     sce_plain               ; it does not: one request, refused
-        or      eax,eax
-        jz      sce_plain
-        mov     [sre_size],eax
-        mov     ecx,eax
-        mov     eax,ebx
-        xor     edx,edx
-        div     ecx                     ; EAX = blocks per request
-        or      eax,eax
-        jz      sce_plain
-        mov     [sre_per],eax
-
-        movzx   eax,byte ptr [sce_save+2]       ; the first block, 2-5
-        shl     eax,8
-        mov     al,byte ptr [sce_save+3]
-        shl     eax,8
-        mov     al,byte ptr [sce_save+4]
-        shl     eax,8
-        mov     al,byte ptr [sce_save+5]
-        mov     [sre_lba],eax
-        mov     eax,[sce_buf]
-        mov     [sre_at],eax
-        mov     dword ptr [sre_total],0
-
-sre_piece:
-        mov     ecx,[sre_per]
-        cmp     ecx,[sre_left]
-        jbe     sre_have
-        mov     ecx,[sre_left]
-sre_have:
-        mov     [sre_n],ecx
-        mov     eax,[sre_lba]
-        mov     byte ptr [cun_cdb+5],al
-        shr     eax,8
-        mov     byte ptr [cun_cdb+4],al
-        shr     eax,8
-        mov     byte ptr [cun_cdb+3],al
-        shr     eax,8
-        mov     byte ptr [cun_cdb+2],al
-        mov     eax,ecx
-        cmp     byte ptr [sce_save],SCSI_READ10
-        jne     sre_long
-        mov     byte ptr [cun_cdb+8],al
-        mov     byte ptr [cun_cdb+7],ah
-        jmp     short sre_go
-sre_long:
-        cmp     byte ptr [sce_save],SCSI_READCD
-        jne     sre_r12
-        mov     byte ptr [cun_cdb+8],al
-        mov     byte ptr [cun_cdb+7],ah
-        shr     eax,16
-        mov     byte ptr [cun_cdb+6],al
-        jmp     short sre_go
-sre_r12:
-        mov     byte ptr [cun_cdb+9],al
-        mov     byte ptr [cun_cdb+8],ah
-        shr     eax,16
-        mov     byte ptr [cun_cdb+7],al
-        mov     byte ptr [cun_cdb+6],ah
-sre_go:
-        mov     ecx,[sre_n]
-        imul    ecx,[sre_size]
-        mov     edi,[sre_at]
-        call    sce_one
-        jc      sre_fail
-        mov     eax,[sre_n]
-        add     [sre_lba],eax
-        sub     [sre_left],eax
-        imul    eax,[sre_size]
-        add     [sre_at],eax
-        add     [sre_total],eax
-        cmp     dword ptr [sre_left],0
-        jne     sre_piece
-        mov     eax,[sre_total]
-        clc
-        jmp     sce_out
-sre_fail:
-        mov     eax,[sre_total]
+        ; A SHORT PIECE ENDS THE READ there, as on an AHCI port, and a
+        ; failed one's part is counted (cun_pieces).  A card that cannot
+        ; count answers with what was asked for, so for that card nothing
+        ; is ever short.  A read that cannot be cut goes as one request,
+        ; for the adapter to refuse.
+        mov     edx,OFFSET sce_save
+        mov     edi,[sce_buf]
+        mov     eax,OFFSET sce_one
+        call    cun_pieces              ; -> EAX = bytes moved
+        jnc     sce_out
+        cmp     byte ptr [cun_pnot],0
+        jne     sce_plain
         stc
         jmp     sce_out
 
@@ -1050,13 +936,8 @@ sce_one:
         ; what the drive said, in the form the unit layer keeps it
         cmp     byte ptr [edi+SRQ_SLEN],14
         jb      s1_nosense
-        mov     al,byte ptr [edi+SRQ_SENSE+2]
-        and     al,0Fh
-        mov     byte ptr [cun_skey],al
-        mov     al,byte ptr [edi+SRQ_SENSE+12]
-        mov     byte ptr [cun_asc],al
-        mov     al,byte ptr [edi+SRQ_SENSE+13]
-        mov     byte ptr [cun_ascq],al
+        lea     esi,[edi+SRQ_SENSE]     ; ESI is on the stack
+        call    cun_sensefrom
 s1_nosense:
         mov     eax,[edi+SRQ_GOT]
         popfd
@@ -1102,17 +983,10 @@ scs_nnative dd 0                        ; how many of the adapters are
 sce_dev     dd 0                        ; the CD request in hand
 sce_buf     dd 0
 sce_len     dd 0
-sre_left    dd 0                        ; a read being cut up: blocks to go,
-sre_size    dd 0                        ; the size of one,
-sre_per     dd 0                        ; how many fit in a request,
-sre_lba     dd 0                        ; where the next piece starts,
-sre_at      dd 0                        ; and where it goes
-sre_n       dd 0
-sre_total   dd 0
 scs_probed  db 0                        ; SSF_PROBE has run
 scs_pflags  db 0                        ; ...with these SPF_* bits
-sce_dsave   db 0                        ; the caller's cun_dir
-sce_save    db ATAPI_PKTLEN dup (0)     ; ...and its command block
+sce_save    db ATAPI_PKTLEN dup (0)     ; the caller's command block, and
+            db 0                        ; its cun_dir: cun_cdbkeep's 13
 
 scs_hbas    db SCSI_MAXHBA * HBA_LEN dup (0)
 scs_devs    db SCSI_MAXDEV * SDV_LEN dup (0)

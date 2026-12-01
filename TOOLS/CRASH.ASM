@@ -35,6 +35,8 @@
         .386
         INCLUDE PMDOS.INC
 
+        INCLUDE TQPUT.INC
+
 _CR     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_CR, DS:_CR, ES:_CR, SS:_CR
         ORG     0
@@ -191,12 +193,7 @@ cr_survived:
         int     21h
 
 ;=====================================================================
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 
 ; EAX as eight hex digits
 puthex32:

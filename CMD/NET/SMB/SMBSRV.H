@@ -33,20 +33,25 @@ typedef struct {
 /* the filesystem back end.  Paths are share-relative, backslash-separated,
    with a leading backslash ("\" is the share root); the back end joins them
    with its own root and may reject "..".  A handle is a small non-negative
-   int the back end chooses; -1 means failure. */
+   int the back end chooses.  A failure is negative: minus DOS's error code
+   where the back end knows it (2 no such file, 3 no such path, 4 too many
+   open files, 5 refused, 80 the file is there), else -1.  vopen's dispo is
+   NT's CreateDisposition: 1 open, 2 create only a new file, 3 open or
+   create, 4 empty only a file that is there, 5 create or empty; its
+   *action is 1 opened, 2 created, 3 emptied. */
 typedef struct {
     int   ( *vopen )( void *ctx, const char *path, int write, int dispo,
-                      uint32_t *size, int *action );        /* dispo 1 open,3 open/create,5 create/trunc */
+                      uint32_t *size, int *action );
     int   ( *vread )( void *ctx, int h, uint32_t off, void *buf, int len );
     int   ( *vwrite )( void *ctx, int h, uint32_t off, const void *buf, int len );
     void  ( *vclose )( void *ctx, int h );
     void *( *vfindopen )( void *ctx, const char *dir );     /* NULL if the dir is missing */
     int   ( *vfindnext )( void *ctx, void *it, srv_dirent *de ); /* 1 got one, 0 done */
     void  ( *vfindclose )( void *ctx, void *it );
-    int   ( *vmkdir )( void *ctx, const char *path );       /* 0 ok */
+    int   ( *vmkdir )( void *ctx, const char *path );       /* 0 ok, or negative (above) */
     int   ( *vrmdir )( void *ctx, const char *path );
     int   ( *vunlink )( void *ctx, const char *path );
-    /* what a DOS client's redirector asks besides (0 ok, -1 not):
+    /* what a DOS client's redirector asks besides (0 ok, negative not):
        vstat fills attr, size and the dates of a file or directory ("\" is
        the share root); vfstat the size and dates of an open file */
     int   ( *vstat )( void *ctx, const char *path, srv_dirent *de );

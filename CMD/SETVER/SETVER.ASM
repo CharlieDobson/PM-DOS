@@ -1148,7 +1148,8 @@ twr_reattr:
         mov     cx,[fattr]
         test    cx,07h
         jz      twa_out
-        mov     dx,OFFSET path_buf
+        and     cx,27h                  ; the four bits 4301h takes: a disk
+        mov     dx,OFFSET path_buf      ; can carry more, and DOS says 5
         mov     ax,4301h
         int     21h
 twa_out:

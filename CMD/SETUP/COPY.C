@@ -528,6 +528,72 @@ int copy_one( const INFFILE *file, const char *dest, int quiet )
     return 0;
 }
 
+/* A file as it is, its date and time kept: a copy of a file Setup is
+   about to change, or one of the Windows support's files put where
+   Windows looks for it.  A copy that failed is deleted.  0 = copied */
+int file_copy( const char *from, const char *to )
+{
+    uint8_t *buf = (uint8_t *)xalloc( COPYBUF );
+    uint16_t in, out, got, done, date, time;
+    int rc = 0;
+
+    if ( plat_open( from, 0, &in ) ) {
+        xfree( buf );
+        return 1;
+    }
+    if ( plat_create( to, &out ) ) {
+        plat_close( in );
+        xfree( buf );
+        return 1;
+    }
+    for ( ;; ) {
+        if ( plat_read( in, buf, COPYBUF, &got ) ) {
+            rc = 1;
+            break;
+        }
+        if ( got == 0 ) {
+            break;
+        }
+        if ( plat_write( out, buf, got, &done ) || done != got ) {
+            rc = 1;
+            break;
+        }
+    }
+    if ( rc == 0 && plat_get_ftime( in, &date, &time ) == 0 ) {
+        plat_set_ftime( out, date, time );
+    }
+    plat_close( in );
+    if ( plat_close( out ) ) {
+        rc = 1;
+    }
+    if ( rc ) {
+        plat_delete( to );
+    }
+    xfree( buf );
+    return rc;
+}
+
+/* Whether the choices install the file: the Windows support's (W) only
+   with it, Networking's (L) only with Networking, a file that is both
+   (PMNET.DRV, WINSOCK.DLL) only with both.  /W installs the Windows
+   support's files and nothing else. */
+int file_wanted( const INFFILE *file )
+{
+    if ( file->where == WH_SETUP ) {
+        return 0;
+    }
+    if ( opt.win_only && !(file->flags & FF_WIN) ) {
+        return 0;
+    }
+    if ( (file->flags & FF_WIN) && !opt.want_win ) {
+        return 0;
+    }
+    if ( (file->flags & FF_NET) && !opt.want_net ) {
+        return 0;
+    }
+    return 1;
+}
+
 /* the bytes the gauge counts to */
 uint32_t copy_total( int floppy )
 {
@@ -539,6 +605,9 @@ uint32_t copy_total( int floppy )
             continue;
         }
         if ( floppy && !(inf.file[i].flags & FF_FLOPPY) ) {
+            continue;
+        }
+        if ( !floppy && !file_wanted( &inf.file[i] ) ) {
             continue;
         }
         total += inf.file[i].size;
@@ -581,7 +650,9 @@ int copy_all( void )
     for ( disk = 1; disk <= inf.ndisks; disk++ ) {
         for ( i = 0; i < inf.nfiles; i++ ) {
             file = &inf.file[i];
-            if ( file->disk != disk || file->where == WH_SETUP ) {
+            /* a file the choices leave out is never asked for: nor is a
+               disk that holds nothing else */
+            if ( file->disk != disk || !file_wanted( file ) ) {
                 continue;
             }
             /* the next disk: asked for when it is a diskette, and its

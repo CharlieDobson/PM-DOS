@@ -549,6 +549,8 @@ pex_no:
         pop     eax
         stc
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; GPT state - one table at a time, which is all any reader needs: the
@@ -571,9 +573,11 @@ gpt_ok      db  0                       ; gpt_open found one
 gvl_type    db  0                       ; gpt_vol's answer, while EAX is put back
             db  0
 
-_DOS    ENDS
+_DDATA    ENDS
 _KBSS   SEGMENT
 gpt_buf     db  512 dup(?)              ; a header, or a sector of entries
 probe_buf   db  512 dup(?)              ; a volume's first sector, looked at
 _KBSS   ENDS
+_DDATA    SEGMENT
+_DDATA  ENDS
 _DOS    SEGMENT

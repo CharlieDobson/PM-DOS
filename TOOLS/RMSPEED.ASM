@@ -32,6 +32,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _RS     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_RS, DS:_RS, ES:_RS, SS:_RS
         ORG     0
@@ -251,12 +253,7 @@ ticks:
         pop     cx
         ret
 
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
+        TQ_PUTS ax
 
 ;--- AX in decimal, five columns, leading blanks ---------------------
 put5:

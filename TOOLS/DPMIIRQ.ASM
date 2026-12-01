@@ -36,6 +36,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _DI     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_DI, DS:_DI, ES:_DI, SS:_DI
         ORG     0
@@ -399,24 +401,7 @@ t8_none:
 t8_bad:
         call    bad
 
-finish:
-        mov     dx,OFFSET msg_res
-        call    puts
-        mov     dx,OFFSET results
-        call    puts
-        mov     dx,OFFSET msg_crlf
-        call    puts
-        cmp     byte ptr [fails],0
-        jne     failed
-        mov     dx,OFFSET msg_pass
-        call    puts
-        mov     ax,4C00h
-        int     21h
-failed:
-        mov     dx,OFFSET msg_fail
-        call    puts
-        mov     ax,4C01h
-        int     21h
+        TQ_WRAPUP finish, dx
 
 ;=====================================================================
 ; i70 - the handler, in protected mode.  A code segment cannot be
@@ -444,17 +429,8 @@ i70:
         PMIRET
 
 ;=====================================================================
-rtcget:
-        out     RTC_INDEX,al
-        jmp     short $+2
-        in      al,RTC_DATA
-        ret
-rtcput:
-        out     RTC_INDEX,al
-        jmp     short $+2
-        mov     al,ah
-        out     RTC_DATA,al
-        ret
+        TQ_RTCGET
+        TQ_RTCPUT
 
 ;=====================================================================
 ; waitt - AX = ticks to wait, by the clock in the BIOS data area,
@@ -496,48 +472,12 @@ wt_done:
         ret
 
 ;=====================================================================
-good:
-        push    dx
-        mov     dl,'.'
-        call    tally
-        mov     dx,OFFSET msg_ok
-        call    puts
-        pop     dx
-        ret
-bad:
-        push    dx
-        mov     dl,'X'
-        call    tally
-        mov     dx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     dx
-        ret
-tally:
-        push    bx
-        mov     bx,[resptr]
-        mov     [bx],dl
-        inc     bx
-        mov     byte ptr [bx],'$'
-        mov     [resptr],bx
-        pop     bx
-        ret
+        TQ_GOOD_TALLY dx
+        TQ_BAD_TALLY dx
+        TQ_TALLY bx
 
-puts:
-        push    ax
-        movzx   edx,dx                  ; DS:EDX, to a 32-bit client
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
-putc:
-        push    ax
-        push    dx
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
+        TQ_PUTS_DPMI
+        TQ_PUTC
 put2:                                   ; AL in hex
         push    ax
         push    cx

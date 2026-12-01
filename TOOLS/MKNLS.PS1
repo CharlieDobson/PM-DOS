@@ -25,7 +25,8 @@ param(
 #   which = 1 the country block (country, code page, 38h's 34 bytes),
 #   2 upper case for 80h-FFh, 4 the same for file names, 5 what ends a
 #   file name, 6 the collating weights, 7 the double-byte ranges, and
-#   35 the letters for yes and no.
+#   35 the letters for yes and no, and 80h (PM-DOS's own) what 80h-FFh
+#   are in UCS-2, 128 words.
 #
 # THE TABLES ARE MADE BY RULE, and are not MS-DOS's byte for byte:
 #
@@ -241,6 +242,10 @@ foreach ( $c in $countries ) {
 
         $up = for ( $b = 0x80; $b -lt 0x100; $b++ ) { Get-Upper $cp $b }
         $wt = for ( $b = 0; $b -lt 0x100; $b++ ) { Get-Weight $cp $b $sorts[$c.sort] }
+        # what 80h-FFh are in UCS-2, a word each: the kernel turns long
+        # names into bytes and back by it (CSI_UNICODE; MS-DOS passes a
+        # table it does not know over)
+        $un = for ( $b = 0x80; $b -lt 0x100; $b++ ) { $cp.uni[$b] -band 0xFF; ( $cp.uni[$b] -shr 8 ) -band 0xFF }
         $yn = @()
         foreach ( $l in @( $c.yes, $c.no ) ) {
             $x = ConvertTo-Bytes $cp $l
@@ -254,7 +259,8 @@ foreach ( $c in $countries ) {
             @( 5, ( Add-Block 'FCHAR' $fchar ) ),
             @( 6, ( Add-Block 'COLLATE' $wt ) ),
             @( 7, ( Add-Block 'DBCS' @() ) ),
-            @( 35, ( Add-Block 'YESNO' $yn ) )
+            @( 35, ( Add-Block 'YESNO' $yn ) ),
+            @( 0x80, ( Add-Block 'UNICODE' $un ) )
         )
         $subtab = $img.Count
         Add-W $img $subs.Count

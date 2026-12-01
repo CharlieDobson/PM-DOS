@@ -221,10 +221,8 @@ gpt_read:
         ret
 
 ;---------------------------------------------------------------------
-puts:
-        push    ax
-        push    bx
-        mov     bx,0007h
+puts:                                   ; AX and BX are not kept: fatal is
+        mov     bx,0007h                ; the only caller
 putlp:
         lodsb
         or      al,al
@@ -233,8 +231,6 @@ putlp:
         int     10h
         jmp     short putlp
 putdone:
-        pop     bx
-        pop     ax
         ret
 
 IFDEF MBR_DEBUG

@@ -32,6 +32,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _NI     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_NI, DS:_NI, ES:_NI, SS:_NI
         ORG     0
@@ -299,24 +301,7 @@ t7:
 t7_bad:
         call    bad
 
-finish:
-        mov     dx,OFFSET msg_res
-        call    puts
-        mov     dx,OFFSET results
-        call    puts
-        mov     dx,OFFSET msg_crlf
-        call    puts
-        cmp     byte ptr [fails],0
-        jne     failed
-        mov     dx,OFFSET msg_pass
-        call    puts
-        mov     ax,4C00h
-        int     21h
-failed:
-        mov     dx,OFFSET msg_fail
-        call    puts
-        mov     ax,4C01h
-        int     21h
+        TQ_WRAPUP finish, dx
 
 ;=====================================================================
 ; inic - the handler.  It asks the card why, which is how a handler on
@@ -516,115 +501,19 @@ cfgdword:
 ;=====================================================================
 ; waitt - AX = ticks to wait.  CF if the clock was not moving.
 ;=====================================================================
-waitt:
-        push    bx
-        push    dx
-        push    es
-        push    ecx
-        mov     bx,40h
-        mov     es,bx
-        mov     dx,ax
-wt_tick:
-        or      dx,dx
-        jz      wt_done
-        mov     bx,es:[6Ch]
-        mov     ecx,08000000h
-wt_spin:
-        cmp     bx,es:[6Ch]
-        jne     wt_moved
-        dec     ecx
-        jnz     wt_spin
-        pop     ecx
-        pop     es
-        pop     dx
-        pop     bx
-        stc
-        ret
-wt_moved:
-        dec     dx
-        jmp     short wt_tick
-wt_done:
-        pop     ecx
-        pop     es
-        pop     dx
-        pop     bx
-        clc
-        ret
+        TQ_WAITT
 
 ;=====================================================================
-good:
-        push    dx
-        mov     dl,'.'
-        call    tally
-        mov     dx,OFFSET msg_ok
-        call    puts
-        pop     dx
-        ret
-bad:
-        push    dx
-        mov     dl,'X'
-        call    tally
-        mov     dx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     dx
-        ret
-tally:
-        push    bx
-        mov     bx,[resptr]
-        mov     [bx],dl
-        inc     bx
-        mov     byte ptr [bx],'$'
-        mov     [resptr],bx
-        pop     bx
-        ret
+        TQ_GOOD_TALLY dx
+        TQ_BAD_TALLY dx
+        TQ_TALLY bx
 
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
-putc:
-        push    ax
-        push    dx
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
-put8:                                   ; EAX in hex
-        push    eax
-        shr     eax,16
-        call    put4
-        pop     eax
-put4:                                   ; AX
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-put2:                                   ; AL
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
-        push    ax
-        and     al,0Fh
-        call    put1
-        pop     ax
-        ret
-put1:
-        push    dx
-        and     al,0Fh
-        add     al,'0'
-        cmp     al,'9'
-        jbe     put1a
-        add     al,7
-put1a:
-        mov     dl,al
-        call    putc
-        pop     dx
-        ret
+        TQ_PUTS ax
+        TQ_PUTC
+        TQ_PUT8
+        TQ_PUT4
+        TQ_PUT2
+        TQ_PUT1_DX
 
 ;=====================================================================
 oldvec      dd  0

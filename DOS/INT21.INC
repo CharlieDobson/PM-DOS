@@ -190,18 +190,7 @@ i21_nested:
         je      i21_nobrk                       ; BREAK ON: a ^C first
         call    brk_call
 i21_nobrk:
-        movzx   eax,byte ptr [ebp+F_EAX+1]      ; AH = function
-        cmp     eax,71h                         ; long-file-name API
-        je      i21_lfn
-        cmp     eax,73h                         ; FAT32 extended calls
-        je      i21_fat32
-        cmp     eax,0F0h                        ; PM-DOS console extension
-        je      i21_ext
-        cmp     eax,0F1h                        ; PM-DOS kernel information
-        je      i21_ext1
-        cmp     eax,I21_MAXFN
-        jae     i21_badfn
-        call    dword ptr [i21_table+eax*4]
+        call    i21_dispatch
 
 i21_return:
         cmp     word ptr [ebp+F_CS],SEL_CODE32
@@ -239,8 +228,10 @@ i21_r0:
         ; goes back down, because zero is the moment a TSR is allowed
         ; to look at it - see win_sdasync for why this is the only
         ; site rather than one per setter.  Registers are dead at this
-        ; label: what the caller gets back comes out of the frame.
-        call    win_sdasync
+        ; label: what the caller gets back comes out of the frame -
+        ; so it is wss_raw, win_sdasync without the eight saved and
+        ; restored around it.
+        call    wss_raw
 
         ; The matching decrement goes HERE rather than at i21_return,
         ; because the bad-selector path skips straight to this label
@@ -271,25 +262,46 @@ i21_dpmiexit:
         mov     al,byte ptr [ebp+F_EAX]
         jmp     dpmi_exit
 
-i21_lfn:
-        call    fn71
-        jmp     i21_return
-
-i21_fat32:
-        call    fn73
-        jmp     i21_return
-
-i21_ext:
-        call    fnF0
-        jmp     i21_return
-
-i21_ext1:
-        call    fnF1
-        jmp     i21_return
-
-i21_badfn:
-        call    i21_unsup
-        jmp     i21_return
+;---------------------------------------------------------------------
+; i21_dispatch - EBP = the frame.  Runs the handler for the frame's AH
+;                and returns when the handler does.
+;
+; THE ONE PLACE A FUNCTION NUMBER BECOMES A HANDLER.  int21_entry and
+; k21 (VDM.INC), the door every DOS box and the kernel itself come in
+; through, each had this switch written out, and 73h, F0h and F1h were
+; once missing from k21's copy: three calls that answered "invalid
+; function" to a guest and worked from 32-bit code.  A family added
+; here is added for both.
+;
+; Every exit is a jump, so the handler's RET goes to this routine's
+; caller and the handler finds one return address above the frame, as
+; it did when each door made the call itself.  EAX = the function, and
+; a table handler is entered with the flags of the range test, as
+; before.  The four families are above I21_MAXFN, so the range test
+; comes first and an ordinary call takes one compare.
+;---------------------------------------------------------------------
+i21_dispatch:
+        cmp     byte ptr ds:[DOS_INDOS],1       ; the outermost call: no
+        jne     i21_dnested                     ; Fail answered in it yet
+        mov     byte ptr [crit_failed],0
+i21_dnested:
+        movzx   eax,byte ptr [ebp+F_EAX+1]      ; AH = function
+        cmp     eax,I21_MAXFN
+        jae     i21_dhigh
+        jmp     dword ptr [i21_table+eax*4]
+i21_dhigh:
+        cmp     eax,71h                         ; long-file-name API
+        je      fn71
+        cmp     eax,73h                         ; FAT32 extended calls
+        je      fn73
+        cmp     eax,0F0h                        ; PM-DOS console extension
+        je      fnF0
+        cmp     eax,0F1h                        ; PM-DOS kernel information
+        je      fnF1
+        jmp     i21_unsup
+IF I21_MAXFN GT 71h
+        .ERR    <i21_dispatch tests the range first: 71h must be above I21_MAXFN>
+ENDIF
 
 ;=====================================================================
 ; INT 20h - classic terminate.  The PSP starts with this opcode so a
@@ -818,9 +830,13 @@ brk_out:
 bo_out:
         ret
 
+_DOS    ENDS
+_DDATA  SEGMENT                         ; written for every character out
 brk_chars   dd  0                       ; characters out, for brk_out
 prn_echo    db  0                       ; ^P: FFh while the printer echoes
             db  0,0,0                   ; the screen (pe_char)
+_DDATA  ENDS
+_DOS    SEGMENT
 
 ; MODE's settings (fF1_mode).  A dword each, so that MDF_GET hands each
 ; table over in one register; LPT4 does not exist and its byte stays 0.
@@ -1023,9 +1039,50 @@ i21_ok:
 i21_fail:                               ; AX = error code
         mov     word ptr [ebp+F_EAX],ax
         mov     word ptr [last_err],ax  ; and 59h can ask about it later
+        cmp     byte ptr [crit_failed],0
+        je      i21_failed
+        ; A CALL THAT INT 24h WAS ANSWERED FAIL IN, as MS-DOS keeps it:
+        ; the call answers in its own words (an open, 3) and 59h says
+        ; 83, "fail on INT 24h" (F24, NOTES 2026-12-01; it said the
+        ; call's own code).  crit_raise sets the flag, the outermost
+        ; INT 21h clears it as it comes in (i21_dispatch).
+        mov     word ptr [last_err],ERR_FAIL24
+i21_failed:
         or      dword ptr [ebp+F_FLAGS],FL_CF
         ret
 
+; THE ERRORS A HANDLER ENDS WITH MOST, each loaded here once and reached
+; by one jump: a handler's refusal used to be "mov ax,ERR_x / jmp
+; i21_fail" at a hundred labels.  buf_deny is the access one's older
+; name, kept for the callers that say what was wrong with a buffer.
+i21_ebaddrv:
+        mov     ax,ERR_BADDRIVE
+        jmp     short i21_fail
+i21_ebadh:
+        mov     ax,ERR_BADHANDLE
+        jmp     short i21_fail
+i21_enofile:
+        mov     ax,ERR_NOFILE
+        jmp     short i21_fail
+i21_enopath:
+        mov     ax,ERR_NOPATH
+        jmp     short i21_fail
+i21_ebaddata:
+        mov     ax,ERR_BADDATA
+        jmp     short i21_fail
+i21_egeneral:
+        mov     ax,ERR_GENERAL
+        jmp     short i21_fail
+i21_enomem:
+        mov     ax,ERR_NOMEM
+        jmp     short i21_fail
+i21_enohandles:
+        mov     ax,ERR_NOHANDLES
+        jmp     short i21_fail
+buf_deny:
+i21_eaccess:
+        mov     ax,ERR_ACCESS
+        jmp     short i21_fail
 i21_unsup:
         mov     ax,ERR_FUNC
         jmp     short i21_fail
@@ -1161,6 +1218,17 @@ bo_clear:
 ; kinds of caller, and each of the first two is a correct answer to a
 ; question that turns out not to be the whole question.
 ;=====================================================================
+; cbuf_di, cbuf_si, cbuf_dx - cbuf_ok for the address the caller has in
+; EDI, ESI or EDX, which is what a handler nearly always asks about:
+; fifty-two of them loaded the register out of the frame themselves.
+cbuf_di:
+        mov     eax,[ebp+F_EDI]
+        jmp     short cbuf_ok
+cbuf_si:
+        mov     eax,[ebp+F_ESI]
+        jmp     short cbuf_ok
+cbuf_dx:
+        mov     eax,[ebp+F_EDX]
 cbuf_ok:
         cmp     word ptr [ebp+F_CS],SEL_CODE32
         jne     cbo_theirs              ; native or a DPMI client
@@ -1218,9 +1286,6 @@ ris_bad:
         stc
         ret
 
-buf_deny:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
 
 ;--- dta_ok - the DTA, measured for a search record.  Its own routine
 ;--- because 4Eh and 4Fh both need it and neither is given a size: 43
@@ -2489,17 +2554,7 @@ fn35:
 ;          CX = bytes/sector,    DX = total clusters
 ;=====================================================================
 fn36:
-        mov     al,[ebp+F_EDX]
-        or      al,al
-        jnz     f36_expl
-        mov     al,[cur_drive]
-        jmp     short f36_sel
-f36_expl:
-        dec     al                      ; 1-based -> logical
-        cmp     al,MAX_DRIVES
-        jae     f36_bad
-f36_sel:
-        call    vol_select
+        call    f73_dldrv               ; the caller's DL: 0 = default, 1 = A:
         jc      f36_bad
         cmp     byte ptr [vol_fs],FS_NET
         je      net_info                ; a share has no BPB to read
@@ -2554,6 +2609,8 @@ f3C_go:
         mov     dword ptr [open_share],OM_COMPAT OR OM_RDWR
 f3C_go2:                                ; 716C, which set open_share itself
         mov     esi,[ebp+F_EDX]
+        cmp     byte ptr [esi],0        ; "" is 2 on a share too
+        je      f3D_noname
         call    net_drive_file          ; a net create goes to the redirector
         jnc     net_create              ; (AL = the net drive)
         mov     esi,[ebp+F_EDX]
@@ -2591,18 +2648,14 @@ create_core:
 
 f3C_file:
         pop     esi
+        cmp     byte ptr [esi],0        ; "" names nothing: 2
+        je      f3C_noname
         call    resolve_parent
-        jc      f3C_deny
-        cmp     byte ptr [rp_noname],0
-        jne     f3C_deny                ; the path names a directory
-        mov     edi,OFFSET name_buf
-        call    chk_wild
-        jc      f3C_deny
+        jc      oc_nopath               ; a directory on the way, the drive
+        call    rp_plain                ; one name, and no wildcard in it
+        jc      oc_notplain             ; or the root, or ends in "\"
 
-        mov     byte ptr [srch_attr],ATTR_DIR   ; collide with dirs too
-        xor     ebx,ebx
-        mov     edi,OFFSET name_buf
-        call    fat_search
+        call    fat_srchname
         jc      f3C_new
         test    byte ptr [esi+DE_ATTR],ATTR_DIR
         jnz     f3C_deny                ; a directory wears that name
@@ -2641,19 +2694,7 @@ f3C_file:
         jmp     short f3C_stamp
 
 f3C_new:
-        cmp     byte ptr [rp_flong],0   ; a name only an LFN can spell
-        je      f3C_slot                ; gets a ~N alias and a chain
-        mov     esi,[rp_fptr]
-        mov     ecx,[rp_flen]
-        call    lfn_alias               ; -> name_buf = the unique alias
-        jc      f3C_deny
-        mov     esi,[rp_fptr]
-        mov     ecx,[rp_flen]
-        call    lfn_store               ; fragments in; EBX/ESI = slot
-        jc      f3C_deny
-        jmp     short f3C_fill
-f3C_slot:
-        call    fat_findfree            ; EBX = slot, ESI -> entry
+        call    dir_newslot             ; a long name gets its ~N alias and a chain
         jc      f3C_deny
 f3C_fill:
         push    ebx
@@ -2769,6 +2810,37 @@ f3C_exists:
 f3C_share:                              ; AX = ERR_SHARING, INT 24h done
         stc
         ret
+f3C_noname:
+        mov     ax,ERR_NOFILE
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; oc_nopath, oc_notplain - CF, and AX as MS-DOS 6.22 answers an open or
+; a create (3Dh, 3Ch, 5Bh, 5Ah, 6Ch) whose path is not one name in a
+; directory that is there: a directory on the way that is not there or
+; is a file, or a drive that is not, 3 (oc_nopath, after resolve_parent);
+; after rp_plain, a wildcard 2, the root 5, a name that ends in "\" 3
+; (oc_notplain).  A directory of the name is 5, where each finds it.
+; DOS4SRC dos\open.asm and TransPath, and the real thing run beside
+; this (OPENCR, NOTES 2026-12-01).  These said 2 for an open and 5 for
+; a create whatever was wrong, and 6Ch 15 for a drive.
+;---------------------------------------------------------------------
+oc_nopath:
+        mov     ax,ERR_NOPATH
+        stc
+        ret
+oc_notplain:
+        mov     ax,ERR_NOFILE           ; a wildcard
+        cmp     byte ptr [rp_noname],0
+        je      ocn_out
+        mov     ax,ERR_ACCESS           ; the root itself
+        cmp     dword ptr [rp_cnt],0
+        je      ocn_out
+        mov     ax,ERR_NOPATH           ; a name that ends in "\"
+ocn_out:
+        stc
+        ret
 
 ;=====================================================================
 ; 5Ah - create a UNIQUE file.  EDX -> a directory path ending in a
@@ -2786,15 +2858,24 @@ f3C_share:                              ; AX = ERR_SHARING, INT 24h done
 ; can check it.  The name is eight characters and no extension, as real
 ; DOS makes them.
 ;
-; Uniqueness is by TESTING, not by hoping the clock is fine-grained
-; enough: the tick count seeds it, the counter moves it on, and each
-; candidate is looked for before it is created.  Sixty-four tries is a
-; great deal more than a system that creates one temporary file at a
-; time will ever need, and a bounded loop cannot become a hang.
+; THE NAME IS THE TIME OF DAY, as MS-DOS 6.22 makes it: hours, minutes,
+; seconds and hundredths, a byte each, written a nibble at a time as A
+; to P - "ABAKCBEM" at 01:10:33.76 (measured, 2026-12-04).
+; It was the tick count until 2026-12-01.  A name that is taken is tried
+; again a hundredth later, where MS-DOS waits for its clock to move on.
+; Uniqueness is by TESTING: each candidate is looked for before it is
+; created.  Sixty-four tries is a great deal more than a system that
+; creates one temporary file at a time will ever need, and a bounded
+; loop cannot become a hang.
 ;=====================================================================
 F5A_TRIES       EQU     64
 
 fn5A:
+        ; AN ATTRIBUTE A FILE CANNOT BE GIVEN - a directory's, a volume
+        ; label's - is 5, as MS-DOS's $CreateTempFile refuses it before
+        ; anything else (DOS4SRC dos\file.asm).  This made a plain file.
+        test    word ptr [ebp+F_ECX],NOT (ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE)
+        jnz     f5A_badattr
         ; where the generated name goes, and the caller's terminator
         mov     esi,[ebp+F_EDX]
         mov     edi,esi
@@ -2805,33 +2886,39 @@ f5A_end:
         jmp     short f5A_end
 f5A_haveend:
         mov     [f5a_tail],edi
-        mov     eax,edi                 ; eight digits and a NUL are about
-        mov     ecx,9                   ; to go on the end of the caller's
-        call    cbuf_ok                 ; path, into memory nobody measured
-        jc      buf_deny
+        mov     eax,edi                 ; a "\", eight letters and a NUL
+        mov     ecx,10                  ; are about to go on the end of the
+        call    cbuf_ok                 ; caller's path, into memory nobody
+        jc      buf_deny                ; measured
+        ; A "\" AFTER THE DIRECTORY IF IT HAS NONE, as MS-DOS puts one
+        ; there: 5Ah on "C:\TEMP" makes C:\TEMP\xxxxxxxx.  This put the
+        ; name straight on, C:\TEMPxxxxxxxx - in the root, or nowhere.
+        cmp     edi,esi
+        je      f5A_sep
+        cmp     byte ptr [edi-1],'\'
+        je      f5A_sepok
+        cmp     byte ptr [edi-1],'/'
+        je      f5A_sepok
+f5A_sep:
+        mov     byte ptr [edi],'\'
+        inc     edi
+        mov     [f5a_tail],edi
+f5A_sepok:
 
-        ; Seed from the tick count.  It only has to differ from the
-        ; last one often enough that the search below usually succeeds
-        ; first time; the search is what makes it correct.
-        call    dword ptr ds:[IOS_TICKS]
+        call    clk_now                 ; hundredths since midnight, 2Ch's
         mov     [f5a_seed],eax
         mov     dword ptr [f5a_try],F5A_TRIES
 
 f5A_next:
-        mov     edi,[f5a_tail]          ; write eight hex digits
         mov     eax,[f5a_seed]
-        mov     ecx,8
-f5A_dig:
+        call    hms_pack                ; -> hours:minutes:seconds:hundredths
+        mov     edi,[f5a_tail]          ; eight letters, A to P - a nibble
+        mov     ecx,8                   ; each, as MS-DOS's BinToAscii
+f5A_dig:                                ; writes them (it was hex digits)
         rol     eax,4
         push    eax
         and     al,0Fh
-        cmp     al,10
-        jb      f5A_num
-        add     al,'A' - 10
-        jmp     short f5A_put
-f5A_num:
-        add     al,'0'
-f5A_put:
+        add     al,'A'
         mov     [edi],al
         inc     edi
         pop     eax
@@ -2845,28 +2932,55 @@ f5A_put:
         call    dev_deny                ; "C:\NUL" is not somewhere to put
         jnc     f5A_undo                ; a temporary file
         mov     esi,[ebp+F_EDX]
+        call    net_drive_num           ; a share's names are the server's
+        jnc     f5A_net
         call    resolve_parent
-        jc      f5A_undo
-        cmp     byte ptr [rp_noname],0
-        jne     f5A_undo
-        mov     edi,OFFSET name_buf
-        call    chk_wild
-        jc      f5A_undo
-        mov     byte ptr [srch_attr],ATTR_DIR
-        xor     ebx,ebx
-        mov     edi,OFFSET name_buf
-        call    fat_search
+        jc      f5A_nopath              ; no such directory: 3, as DOS says
+        call    rp_plain                ; one name, and no wildcard in it
+        jc      f5A_notplain
+        call    fat_srchname
         jc      f5A_free
 
-        inc     dword ptr [f5a_seed]    ; taken: try the next one
+f5A_taken:
+        mov     eax,[f5a_seed]          ; taken: a hundredth on
+        inc     eax
+        cmp     eax,CLK_DAY
+        jb      f5A_seeded
+        xor     eax,eax                 ; midnight
+f5A_seeded:
+        mov     [f5a_seed],eax
         dec     dword ptr [f5a_try]
         jnz     f5A_next
 f5A_undo:
         mov     edi,[f5a_tail]          ; leave the caller's buffer as it
         mov     byte ptr [edi],0        ; was found
-        mov     ax,ERR_ACCESS
+        jmp     i21_eaccess
+f5A_badattr:
+        jmp     i21_eaccess
+f5A_nopath:
+        call    oc_nopath               ; AX as open and create answer it
+        jmp     short f5A_fail
+f5A_notplain:
+        call    oc_notplain
+f5A_fail:
+        mov     edi,[f5a_tail]
+        mov     byte ptr [edi],0
         jmp     i21_fail
 
+        ; ON A SHARE THE SERVER SAYS whether the name is taken (REDIR_
+        ; GETATTR): there, the next; not there (2), free; anything else is
+        ; the answer - 3 for a directory that is not there.  Until
+        ; 2026-12-01 the disk's resolver was asked about a share's path,
+        ; and 5Ah anywhere on one but its root was 3.
+f5A_net:
+        mov     ebx,REDIR_GETATTR
+        call    net_req_begin           ; AL = the drive
+        mov     esi,[ebp+F_EDX]
+        call    net_setpath
+        call    net_send                ; CF: AX = why
+        jnc     f5A_taken
+        cmp     ax,ERR_NOFILE
+        jne     f5A_fail
 f5A_free:
         ; The name is free and the frame's EDX already points at the
         ; whole path, so the ordinary create does the rest.  It will
@@ -2874,6 +2988,35 @@ f5A_free:
         ; one copy of the code that makes a file.
         mov     byte ptr [create_new],1
         jmp     f3C_go
+
+;---------------------------------------------------------------------
+; hms_pack - EAX = hundredths since midnight -> EAX = the time as 2Ch
+;            gives it, packed: hours, minutes, seconds, hundredths, a
+;            byte each from the top (CX:DX of 2Ch, CH first).  EBX, ECX
+;            and EDX are kept.
+;---------------------------------------------------------------------
+hms_pack:
+        push    ebx
+        push    ecx
+        push    edx
+        xor     edx,edx
+        mov     ecx,100
+        div     ecx                     ; EAX = seconds, EDX = hundredths
+        mov     ebx,edx
+        xor     edx,edx
+        mov     ecx,60
+        div     ecx                     ; EAX = minutes, EDX = seconds
+        mov     bh,dl                   ; BX = seconds:hundredths
+        xor     edx,edx
+        div     ecx                     ; EAX = hours, EDX = minutes
+        shl     eax,8
+        mov     al,dl                   ; AX = hours:minutes
+        shl     eax,16
+        mov     ax,bx
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
 
 ;=====================================================================
 ; 60h - TRUENAME.  ESI -> the path to canonicalise, EDI -> a 128-byte
@@ -2909,9 +3052,8 @@ fn60:
         mov     esi,[ebp+F_ESI]
         call    dev_find
         jc      f60_file
-        mov     eax,[ebp+F_EDI]
         mov     ecx,3 + 8 + 1
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     esi,[ebp+F_ESI]
         mov     al,[cur_drive]
@@ -2943,14 +3085,15 @@ f60_devend:
 
 f60_file:
         mov     esi,[ebp+F_ESI]
-        call    net_drive_num           ; a share's names are the server's:
-        jnc     f60_net                 ; the driver says (NETFS.INC)
+        cmp     byte ptr [esi],0        ; "" is 2, as MS-DOS 6.22 says - on
+        je      f60_noname              ; a share too (it was the share's
+        call    net_drive_num           ; current directory); a share's
+        jnc     f60_net                 ; names are the server's (NETFS.INC)
         call    resolve_core
         jc      f60_bad
 
-        mov     eax,[ebp+F_EDI]         ; 128 bytes is the API's own ceiling
         mov     ecx,128                 ; on the answer, so it is also the
-        call    cbuf_ok                 ; measure of what may be written
+        call    cbuf_di                 ; measure of what may be written
         jc      buf_deny
 
         ; ...AND THE ANSWER HAS TO FIT IN IT.  Until v0.60 it always
@@ -2964,9 +3107,18 @@ f60_file:
         ; filesystem.
         mov     esi,OFFSET rp_names
         mov     ecx,[rp_cnt]
-        call    names_len
+        call    names_len               ; -> EAX
+        xor     ebx,ebx                 ; A NAME THAT ENDS IN "\" KEEPS IT,
+        cmp     byte ptr [rp_noname],0  ; as MS-DOS spells it: "C:\DOS\"
+        je      f60_nosl                ; (OPENCR2, 2026-12-01) - this
+        or      ecx,ecx                 ; dropped it.  "C:\" is the root.
+        jz      f60_nosl
+        inc     ebx
+f60_nosl:
+        add     eax,ebx
         cmp     eax,124
         ja      f60_nopath
+        mov     edx,eax                 ; the length, that "\" counted
 
         mov     edi,[ebp+F_EDI]
         mov     al,[cur_vol]            ; whichever volume it resolved on,
@@ -2977,25 +3129,26 @@ f60_file:
         add     edi,3
         mov     esi,OFFSET rp_names
         mov     ecx,[rp_cnt]
-        call    names_string
+        call    names_string            ; (every register kept)
+        or      ebx,ebx
+        jz      f60_done
+        mov     byte ptr [edi+edx-1],'\'
+        mov     byte ptr [edi+edx],0
+f60_done:
         jmp     i21_ok
 f60_net:
         push    eax
-        mov     eax,[ebp+F_EDI]
         mov     ecx,128                 ; the API's ceiling, as below
-        call    cbuf_ok
+        call    cbuf_di
         pop     eax
         jc      buf_deny
         xor     edx,edx                 ; the 8.3 form
         jmp     net_canon               ; ESI -> the path still
-f60_bad:
-        cmp     byte ptr [rp_baddrv],0
-        je      f60_nopath
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
-f60_nopath:
-        mov     ax,ERR_NOPATH
-        jmp     i21_fail
+f60_bad:                                ; a drive that is not there is 3
+f60_nopath:                             ; too, as MS-DOS says (it was 15)
+        jmp     i21_enopath
+f60_noname:
+        jmp     i21_enofile
 
 ;=====================================================================
 ; 66h - the global code page, which CHCP asks and sets.  6601h answers
@@ -3032,11 +3185,9 @@ f66_get:
         mov     word ptr [ebp+F_EDX],ax
         jmp     i21_ok
 f66_bad:
-        mov     ax,ERR_NOFILE
-        jmp     i21_fail
+        jmp     i21_enofile
 f66_fn:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 
 ;=====================================================================
 ; 69h - the volume serial number.  AL = 0 gets it: BL = the drive
@@ -3054,24 +3205,14 @@ fn69:
         cmp     byte ptr [ebp+F_EAX],0
         jne     f66_fn
         mov     al,[ebp+F_EBX]
-        or      al,al
-        jnz     f69_expl
-        mov     al,[cur_drive]
-        jmp     short f69_sel
-f69_expl:
-        dec     al                      ; 1-based -> logical
-        cmp     al,MAX_DRIVES
-        jae     f69_drive
-f69_sel:
-        call    vol_select
+        call    f73_aldrv               ; BL: 0 = the default drive
         jc      f69_drive
         cmp     byte ptr [vol_fs],FS_EXFAT
         je      f69_exfat
         cmp     byte ptr [vol_fs],FS_FAT
         jne     f66_fn                  ; a CD has no boot sector to ask
-        mov     eax,[ebp+F_EDX]
         mov     ecx,2 + 4 + 11 + 8
-        call    cbuf_ok
+        call    cbuf_dx
         jc      buf_deny
         ; sec_buf is the DIRECTORY cache, and sec_lba says which sector
         ; it holds.  Borrowed without saying so, the next entry update
@@ -3080,11 +3221,9 @@ f69_sel:
         ; the file its output was redirected to.  Forget it BEFORE the
         ; read, so a failed one is covered too.
         mov     dword ptr [sec_lba],-1
-        mov     al,[fat_drive]
         mov     ebx,[fat_partlba]
-        mov     cx,1
         mov     edi,OFFSET sec_buf
-        call    disk_read
+        call    vol_rd1
         jc      f69_io
         mov     esi,OFFSET sec_buf + 26h        ; FAT12/16's extended BPB
         cmp     byte ptr [fat_type],32
@@ -3105,19 +3244,16 @@ f69_bpb:
 ; serial in its boot sector, the label in the root, and a name of its
 ; own for the eight bytes - which is what VOL and DIR print from
 f69_exfat:
-        mov     eax,[ebp+F_EDX]
         mov     ecx,2 + 4 + 11 + 8
-        call    cbuf_ok
+        call    cbuf_dx
         jc      buf_deny
         mov     edi,[ebp+F_EDX]
         call    xv_info69
         jmp     i21_ok
 f69_drive:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 f69_io:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 
 ;=====================================================================
 ; 68h / 6Ah - commit file.  BX = handle.  Everything written through
@@ -3147,8 +3283,7 @@ fn68:
         call    sft_flush
         jmp     i21_ok
 f68_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_ebadh
 
 ;=====================================================================
 ; 41h - delete file.  EDX -> path (no wildcards at this level).
@@ -3156,29 +3291,32 @@ f68_bad:
 ; With UNDELETE=ON the file is kept rather than freed - see
 ; RECYCLE.INC, which does the deleting either way.  F1h AL=19h comes
 ; in at f41_go with [rcy_perm] set, for a delete that must not be kept.
+;
+; THE ANSWERS ARE MS-DOS 6.22'S, case by case (DOS4SRC dos\delete.asm
+; and $UNLINK, and the real thing run beside this): a directory on the
+; way that is not there, or is a file, 3; a wildcard or a name ending in
+; "\", 3; the root, 5; a name that is a directory, 2 - $UNLINK looks
+; for files only, so a directory is not found; a read-only file, 5.
+; This said 2 for the first two and 5 for the next and the last.
 ;=====================================================================
 fn41:
         mov     byte ptr [rcy_perm],0
 f41_go:
         mov     esi,[ebp+F_EDX]
-        call    net_drive_num           ; DEL on a net drive -> the redirector
-        jnc     net_delete
+        cmp     byte ptr [esi],0        ; "" is 3, as $UNLINK answers it
+        je      f41_nopath              ; (TransPath refuses it)
+        call    net_drive_num           ; DEL on a net drive -> the redirector,
+        jnc     f41_net                 ; but not a wildcard (net_wild)
         mov     esi,[ebp+F_EDX]
         call    dev_deny                ; "DEL NUL" deletes nothing, ever
         jnc     i21_fail
         mov     esi,[ebp+F_EDX]
         call    resolve_parent
-        jc      f41_nofile
-        cmp     byte ptr [rp_noname],0
-        jne     f41_deny
-        mov     edi,OFFSET name_buf
-        call    chk_wild
-        jc      f41_deny
+        jc      f41_nopath
+        call    rp_plain                ; one name, and no wildcard in it
+        jc      f41_notplain
 
-        mov     byte ptr [srch_attr],ATTR_DIR
-        xor     ebx,ebx
-        mov     edi,OFFSET name_buf
-        call    fat_search
+        call    fat_srchname
         jc      f41_nofile
 
         ; THE REFUSALS COME FIRST.  They used to come after lfn_tomb,
@@ -3190,7 +3328,7 @@ f41_go:
         ; writing the FCB delete, which has the same two tests and
         ; therefore had to decide which order they went in.
         test    byte ptr [esi+DE_ATTR],ATTR_DIR
-        jnz     f41_deny                ; that is a directory - use 3Ah
+        jnz     f41_nofile              ; not a file: 3Ah is for these
         test    byte ptr [esi+DE_ATTR],ATTR_READONLY
         jnz     f41_deny
 
@@ -3223,18 +3361,29 @@ f41_go:
         jc      i21_fail                ; entry - or all of it kept
         jmp     i21_ok
 
+f41_notplain:
+        cmp     byte ptr [rp_noname],0  ; a wildcard: 3
+        je      f41_nopath
+        cmp     dword ptr [rp_cnt],0    ; the root itself: 5, a name that
+        je      f41_deny                ; ends in "\": 3
+f41_nopath:
+        jmp     i21_enopath
 f41_nofile:
-        mov     ax,ERR_NOFILE
-        jmp     i21_fail
+        jmp     i21_enofile
 f41_deny:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
+f41_net:
+        call    net_wild                ; ESI, AL kept
+        jc      f41_nopath
+        jmp     net_delete
 
 ;=====================================================================
 ; 39h - MKDIR.  EDX -> path.
 ;=====================================================================
 fn39:
         mov     esi,[ebp+F_EDX]
+        cmp     byte ptr [esi],0        ; "": 3, on a share too
+        je      f39_enopath
         call    net_drive_num           ; MD on a net drive -> the redirector
         jnc     net_mkdir               ; (AL = the net drive)
         mov     esi,[ebp+F_EDX]
@@ -3242,6 +3391,8 @@ fn39:
         call    mkdir_core
         jc      i21_fail
         jmp     i21_ok
+f39_enopath:
+        jmp     i21_enopath
 
 ;---------------------------------------------------------------------
 ; mkdir_core - make the directory the path at ESI names.  [mk_attr] =
@@ -3258,19 +3409,15 @@ mkdir_core:
         call    dev_deny                ; no directory may be called NUL
         pop     esi
         jnc     f39_ret                 ; AX = the error already
+        cmp     byte ptr [esi],0        ; "": 3, as MS-DOS 6.22 says
+        je      f39_nopath
         call    resolve_parent
         jc      f39_nopath
-        cmp     byte ptr [rp_noname],0
-        jne     f39_deny
-        mov     edi,OFFSET name_buf
-        call    chk_wild
-        jc      f39_deny
+        call    rp_plain                ; one name, and no wildcard in it
+        jc      f39_notplain
 
         ; name must be entirely unclaimed, file or directory
-        mov     byte ptr [srch_attr],ATTR_DIR
-        xor     ebx,ebx
-        mov     edi,OFFSET name_buf
-        call    fat_search
+        call    fat_srchname
         jnc     f39_deny
 
         ; remember the parent for the ".." entry and for the slot
@@ -3278,19 +3425,7 @@ mkdir_core:
         mov     [mk_par_isroot],al
         mov     [mk_par_start],edx
 
-        cmp     byte ptr [rp_flong],0   ; a long directory name gets a
-        je      f39_slot                ; ~N alias and a chain, exactly
-        mov     esi,[rp_fptr]           ; like a file's
-        mov     ecx,[rp_flen]
-        call    lfn_alias
-        jc      f39_deny
-        mov     esi,[rp_fptr]
-        mov     ecx,[rp_flen]
-        call    lfn_store
-        jc      f39_deny
-        jmp     short f39_slotok
-f39_slot:
-        call    fat_findfree            ; may extend a chain directory
+        call    dir_newslot             ; a long name gets its ~N alias and a chain
         jc      f39_deny
 f39_slotok:
         mov     [mk_slot],ebx
@@ -3406,6 +3541,11 @@ f39_entry:
         clc
         ret
 
+f39_notplain:                           ; MS-DOS 6.22 (OPENCR2, 2026-12-01):
+        cmp     byte ptr [rp_noname],0  ; a wildcard 3, a name that ends in
+        je      f39_nopath              ; "\" 3, the root 5 - this said 5
+        cmp     dword ptr [rp_cnt],0    ; to all three
+        je      f39_deny
 f39_nopath:
         mov     ax,ERR_NOPATH
         stc
@@ -3429,6 +3569,8 @@ mk_attr     db  ATTR_DIR                ; what mkdir_core's entry wears
 ;=====================================================================
 fn3A:
         mov     esi,[ebp+F_EDX]
+        cmp     byte ptr [esi],0        ; "": 3, on a share too
+        je      f3A_nopath
         call    net_drive_num           ; RD on a net drive -> the redirector
         jnc     net_rmdir
         mov     esi,[ebp+F_EDX]
@@ -3437,22 +3579,19 @@ fn3A:
         mov     esi,[ebp+F_EDX]
         call    resolve_parent
         jc      f3A_nopath
-        cmp     byte ptr [rp_noname],0
-        jne     f3A_deny                ; "\" or "." - never removable
-        mov     edi,OFFSET name_buf
-        call    chk_wild
-        jc      f3A_deny
+        call    rp_plain                ; one name, and no wildcard in it
+        jc      f3A_notplain
 
-        mov     byte ptr [srch_attr],ATTR_DIR
-        xor     ebx,ebx
-        mov     edi,OFFSET name_buf
-        call    fat_search
+        call    fat_srchname
         jc      f3A_nopath
-        call    lfn_tomb                ; the chain goes with the dir
-        call    dir_seek
-        jc      f3A_nopath
+
+        ; THE REFUSALS COME FIRST, as in 41h.  lfn_tomb used to run
+        ; here, so RD of a directory that was not empty, or was the
+        ; current one, was refused with its long name already erased,
+        ; and RD aimed at a file took that file's long name.  The
+        ; chain now goes at f3A_empty, when the directory does.
         test    byte ptr [esi+DE_ATTR],ATTR_DIR
-        jz      f3A_nopath              ; a file - 41h territory
+        jz      f3A_deny                ; a file: 5, as MS-DOS says (was 3)
 
         call    ctx_save                ; parent context + slot
         mov     [mk_par_isroot],al
@@ -3489,8 +3628,9 @@ f3A_empty:
         mov     edx,[mk_par_start]
         call    ctx_restore
         mov     ebx,[mk_slot]
-        call    dir_seek
-        jc      f3A_deny
+        call    lfn_tomb                ; the chain goes with the dir: what
+        call    dir_seek                ; fat_search left is still its own,
+        jc      f3A_deny                ; the scan above ran no search
         mov     byte ptr [esi],0E5h
         call    fat_dirupdate
         jc      f3A_deny
@@ -3501,14 +3641,20 @@ f3A_empty:
         jmp     i21_ok
 
 f3A_notempty:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
+; MS-DOS 6.22's answers when the path is not one name (OPENCR2,
+; 2026-12-01): a name that ends in "\" is 3; a wildcard, the root and
+; "C:\DOS\.." are 16, "the current directory", odd as that is for a
+; wildcard - it is what the real thing says.  This said 5.
+f3A_notplain:
+        cmp     byte ptr [rp_noname],0
+        je      f3A_curdir              ; a wildcard
+        cmp     dword ptr [rp_cnt],0
+        je      f3A_curdir              ; the root
 f3A_nopath:
-        mov     ax,ERR_NOPATH
-        jmp     i21_fail
+        jmp     i21_enopath
 f3A_deny:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 f3A_curdir:
         mov     ax,ERR_CURDIR           ; 16, as DOS4SRC dos\path.asm answers
         jmp     i21_fail
@@ -3516,12 +3662,21 @@ f3A_curdir:
 ;=====================================================================
 ; 3Bh - CHDIR.  EDX -> path.
 ;=====================================================================
+; A NAME THAT ENDS IN "\", "" AND A DRIVE THAT IS NOT THERE ARE ALL 3,
+; as MS-DOS 6.22 answers them (OPENCR2, 2026-12-01): "C:\DOS\" is not a
+; directory to it, though "C:\" and "\" are, and its COMMAND says
+; "Invalid directory" to "CD C:\DOS\".  This took the first two as
+; their directory and the current one, and said 15 for the third.
 fn3B:
         mov     esi,[ebp+F_EDX]
+        cmp     byte ptr [esi],0        ; "" is 3 on a share as well (it
+        je      f3B_nopath              ; went to the share's current one)
         call    net_drive_num           ; a share's directories are the
         jnc     net_chdir               ; server's (NETFS.INC)
         call    resolve_core
-        jc      f3B_fail
+        jc      f3B_nopath              ; the drive too: 3
+        cmp     byte ptr [rp_noname],0  ; "C:\DOS\"
+        jne     f3B_nopath
         mov     ecx,[rp_cnt]
         call    walk_to                 ; verifies every step is a dir
         jc      f3B_fail
@@ -3571,8 +3726,10 @@ fn3D:
         cmp     al,3
         je      f3D_deny                ; 3 is not a valid access mode
         mov     esi,[ebp+F_EDX]         ; a file on a network drive is opened
-        call    net_drive_file          ; by the redirector, not fat_search
-        jnc     net_open                ; (AL = the net drive)
+        cmp     byte ptr [esi],0        ; by the redirector, not fat_search
+        je      f3D_noname              ; (AL = the net drive); "" is 2 on
+        call    net_drive_file          ; a share too, as on a disk
+        jnc     net_open
         movzx   eax,byte ptr [ebp+F_EAX]
         and     al,3
         movzx   eax,al
@@ -3583,6 +3740,8 @@ fn3D:
         jmp     i21_ok
 f3D_err:
         jmp     i21_fail
+f3D_noname:
+        jmp     i21_enofile
 
 ;---------------------------------------------------------------------
 ; open_core - open an existing file or device.
@@ -3624,13 +3783,12 @@ oc_devno:
 
 f3D_file:
         pop     esi
+        cmp     byte ptr [esi],0        ; "" names nothing: 2
+        je      f3D_nofile
         call    resolve_parent
-        jc      f3D_nofile
-        cmp     byte ptr [rp_noname],0
-        jne     f3D_nofile
-        mov     edi,OFFSET name_buf
-        call    chk_wild
-        jc      f3D_nofile
+        jc      oc_nopath               ; a directory on the way, the drive
+        call    rp_plain                ; one name, and no wildcard in it
+        jc      oc_notplain             ; or the root, or ends in "\"
 
         mov     eax,[srch_long]         ; the long name resolve_parent
         mov     [oc_long],eax           ; armed, kept for a second look:
@@ -3738,10 +3896,7 @@ f3D_isdir:
         mov     [srch_long],eax
         mov     eax,[oc_llen]
         mov     [srch_llen],eax
-        mov     byte ptr [srch_attr],ATTR_DIR
-        xor     ebx,ebx
-        mov     edi,OFFSET name_buf
-        call    fat_search              ; no file matched: a hit now is
+        call    fat_srchname              ; no file matched: a hit now is
         jc      f3D_nofile              ; a directory
         mov     ax,ERR_ACCESS
         stc
@@ -3767,8 +3922,7 @@ f3D_share:                              ; AX = ERR_SHARING already, and
         ret
 
 f3D_deny:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 
 oc_long     dd  0                       ; srch_long and srch_llen, as
 oc_llen     dd  0                       ; open_core's search found them
@@ -3898,38 +4052,7 @@ dos_int28:
         ; produces, and the first TSR to assume something about DS
         ; would fail here and nowhere else.
         mov     edi,OFFSET idle_rmcs
-        xor     eax,eax
-        mov     ecx,(RMCS_LEN + 3) / 4  ; 32h is not a multiple of four, and
-        rep     stosd                   ; idle_rmcs is padded so it can be
-
-        mov     esi,OFFSET vdm_ctx
-        mov     edi,OFFSET idle_rmcs
-        mov     eax,[esi+V86C_EDI]
-        mov     [edi+RMCS_EDI],eax
-        mov     eax,[esi+V86C_ESI]
-        mov     [edi+RMCS_ESI],eax
-        mov     eax,[esi+V86C_EBP]
-        mov     [edi+RMCS_EBP],eax
-        mov     eax,[esi+V86C_EBX]
-        mov     [edi+RMCS_EBX],eax
-        mov     eax,[esi+V86C_EDX]
-        mov     [edi+RMCS_EDX],eax
-        mov     eax,[esi+V86C_ECX]
-        mov     [edi+RMCS_ECX],eax
-        mov     eax,[esi+V86C_EAX]
-        mov     [edi+RMCS_EAX],eax
-        mov     eax,[esi+V86C_ES]
-        mov     [edi+RMCS_ES],ax
-        mov     eax,[esi+V86C_DS]
-        mov     [edi+RMCS_DS],ax
-        mov     eax,[esi+V86C_FS]
-        mov     [edi+RMCS_FS],ax
-        mov     eax,[esi+V86C_GS]
-        mov     [edi+RMCS_GS],ax
-        mov     eax,[esi+V86C_SS]
-        mov     [edi+RMCS_SS],ax
-        mov     eax,[esi+V86C_ESP]
-        mov     [edi+RMCS_SP],ax
+        call    rmcs_fromctx            ; (IRQX.INC)
 
         mov     dword ptr ds:[dpmi_rmcs],OFFSET idle_rmcs
         mov     byte ptr ds:[dpmi_rmint],28h
@@ -4474,8 +4597,7 @@ fn3E:
 f3E_ok:
         jmp     i21_ok
 f3E_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_ebadh
 
 ;---------------------------------------------------------------------
 ; sft_flush - put the SFT entry at ESI on the disk: the size, the first
@@ -4584,14 +4706,12 @@ sc_keepopen db  0                       ; sft_flush, rather than sft_close
 ;       -> EAX = bytes actually read
 ;=====================================================================
 fn3F:
-        mov     eax,[ebp+F_EDX]         ; where the bytes are to go, and how
         mov     ecx,[ebp+F_ECX]         ; many of them - see buf_ok, which is
-        call    cbuf_ok                 ; here because THIS is the call that
+        call    cbuf_dx                 ; here because THIS is the call that
         jc      buf_deny                ; can name a length longer than the
                                         ; distance from the guest's last
                                         ; addressable byte to the kernel
-        movzx   ebx,word ptr [ebp+F_EBX]
-        call    sft_get
+        call    sft_getbx
         jc      f3F_bad
 
         test    dword ptr [esi+SFT_FLAGS],SFTF_NET
@@ -4655,13 +4775,11 @@ f3F_rioerr:
         ret
 
 f3F_ioerr:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 f3F_lock:
         jmp     i21_fail                ; AX = ERR_LOCKVIOL
 f3F_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_ebadh
 
 ;--- a device ---------------------------------------------------------
 f3F_dev:
@@ -4863,6 +4981,10 @@ fc_lim2:
         push    esi
         mov     ecx,ebx
         lea     esi,[clus_buf+edx]
+        shr     ecx,2                   ; four bytes at a time, then
+        rep     movsd                   ; the one to three left over
+        mov     ecx,ebx
+        and     ecx,3
         rep     movsb
         pop     esi
 
@@ -4900,13 +5022,11 @@ fc_ioerr:
 ;       -> EAX = bytes written (less than ECX means the disk filled).
 ;=====================================================================
 fn40:
-        mov     eax,[ebp+F_EDX]         ; a write only READS the caller's
         mov     ecx,[ebp+F_ECX]         ; buffer, so this one guards against
-        call    cbuf_ok                 ; the kernel being put in a FILE
+        call    cbuf_dx                 ; the kernel being put in a FILE
         jc      buf_deny                ; rather than overwritten - which is
                                         ; worth refusing for its own reasons
-        movzx   ebx,word ptr [ebp+F_EBX]
-        call    sft_get
+        call    sft_getbx
         jc      f40_bad
 
         test    dword ptr [esi+SFT_FLAGS],SFTF_NET
@@ -5183,16 +5303,13 @@ fe_full:
         ret
 
 f40_ioerr:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 f40_lock:
         jmp     i21_fail                ; AX = ERR_LOCKVIOL
 f40_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_ebadh
 f40_deny:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 
 ;---------------------------------------------------------------------
 ; file_wchunk - write bytes into the cluster under SFT_POS.
@@ -5304,6 +5421,10 @@ fw_copy:
         mov     esi,edi                 ; source = caller
         lea     edi,[clus_buf+edx]
         mov     ecx,eax
+        shr     ecx,2                   ; four bytes at a time, then
+        rep     movsd                   ; the one to three left over
+        mov     ecx,eax
+        and     ecx,3
         rep     movsb
         pop     eax
         pop     ecx
@@ -5368,8 +5489,7 @@ fw_ioerr:
 ;       origins 1 and 2).  -> EAX = new position.
 ;=====================================================================
 fn42:
-        movzx   ebx,word ptr [ebp+F_EBX]
-        call    sft_get
+        call    sft_getbx
         jc      f42_bad
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
         jnz     f42_bad
@@ -5382,8 +5502,7 @@ fn42:
         je      f42_cur
         cmp     cl,2
         je      f42_end
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 f42_cur:
         add     eax,[esi+SFT_POS]
         jmp     short f42_set
@@ -5396,11 +5515,9 @@ f42_set:
         mov     [ebp+F_EAX],eax
         jmp     i21_ok
 f42_range:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 f42_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_ebadh
 
 ;=====================================================================
 ; 44h - IOCTL.
@@ -5418,7 +5535,8 @@ f42_bad:
 ; Implemented here:
 ;   00h  get device information             (BX = handle -> DX)
 ;   01h  set it                             (BX = handle, DX)
-;   02h  IOCTL read from a loaded driver    (BX, CX, DS:DX -> AX moved)
+;   02h  IOCTL read from a loaded driver    (BX, CX, DS:DX -> AX moved),
+;        and EMMXXXX0's function 1, for WIN.COM (f44_emmrd)
 ;   03h  IOCTL write to one                 (BX, CX, DS:DX -> AX moved)
 ;   06h  get input status                   (BX -> AL = FFh ready)
 ;   07h  get output status                  (BX -> AL = FFh ready)
@@ -5471,8 +5589,7 @@ fn44:
 
 ;--- 00h: what kind of handle is this? --------------------------------
 f44_get:
-        movzx   ebx,word ptr [ebp+F_EBX]
-        call    sft_get
+        call    sft_getbx
         jc      f44_bad
         mov     dx,0                    ; plain file on drive 0
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
@@ -5489,6 +5606,8 @@ f44_get:
         je      f44_con
         cmp     al,DEV_NUL
         je      f44_nul
+        cmp     al,DEV_EMM
+        je      f44_emmget
         cmp     al,DEV_LOADED
         jne     f44_raw                 ; PRN and AUX carry neither bit
         push    edx                     ; a loaded driver: what its header
@@ -5514,6 +5633,10 @@ f44_con:
         jmp     short f44_raw
 f44_nul:
         mov     dx,80C4h                ; the bit bucket
+        jmp     short f44_raw
+f44_emmget:
+        mov     dx,0C0C0h               ; EMMXXXX0 takes IOCTL reads, as
+                                        ; EMM386's does - see f44_emmrd
 f44_raw:
         ; Bit 5 is the one 01h can change, so it has to be REPORTED from
         ; the handle rather than from the device's fixed description -
@@ -5538,8 +5661,7 @@ f44_have:
 f44_set:
         cmp     byte ptr [ebp+F_EDX+1],0
         jne     f44_unsup
-        movzx   ebx,word ptr [ebp+F_EBX]
-        call    sft_get
+        call    sft_getbx
         jc      f44_bad
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
         jz      f44_unsup               ; a file has no device data to set
@@ -5555,8 +5677,7 @@ f44_set:
 ; how a filter asks whether its input has run out without consuming a
 ; byte to find out.
 f44_instat:
-        movzx   ebx,word ptr [ebp+F_EBX]
-        call    sft_get
+        call    sft_getbx
         jc      f44_bad
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
         jz      f44_infile
@@ -5589,8 +5710,7 @@ f44_ready:
 ; refusing it in advance.  The handle is still checked, because a
 ; program is entitled to find out that its handle is bad.
 f44_outstat:
-        movzx   ebx,word ptr [ebp+F_EBX]
-        call    sft_get
+        call    sft_getbx
         jc      f44_bad
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
         jz      f44_ready
@@ -5619,13 +5739,14 @@ f44_io:
         movzx   ecx,word ptr [ebp+F_ECX]
         call    cbuf_ok
         jc      f44_iodeny
-        movzx   ebx,word ptr [ebp+F_EBX]
-        call    sft_get
+        call    sft_getbx
         jc      f44_iobad
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
         jz      f44_iofunc
         call    sft_dev
         call    con_devid               ; the console: its driver's, if any
+        cmp     dl,DEV_EMM
+        je      f44_emmrd
         cmp     dl,DEV_LOADED
         jne     f44_iofunc
         pop     ecx
@@ -5647,11 +5768,43 @@ f44_iofunc:
         pop     ecx
         jmp     f44_unsup
 
+;--- 02h to EMMXXXX0: function 1 of EMM386's IOCTL read, and only that.
+; The first byte of the buffer is the function.  1 asks for Windows'
+; EMM import interface: six bytes, the physical address of the import
+; data and its version, major then minor (MS-DOS 6.22's EMM386 answers
+; 00119000h and 1.00, measured 2026-12-04).  WIN.COM asks it before it
+; picks a mode for a plain
+; WIN: an expanded-memory manager that does not answer 1.00 to 1.0B is
+; one 386 enhanced mode cannot take over from, and WIN.COM starts
+; standard mode instead (WIN.COM 2C1Bh).  With EMS= on - Setup's
+; CONFIG.SYS has EMS=AUTO - Windows 3.1 started in standard mode every
+; time until this answered (2026-11-28).
+;
+; THE ANSWER IS 1.00 WITH NOTHING TO IMPORT, AND BOTH HALVES ARE TRUE.
+; Windows does not take expanded memory over from PM-DOS: PM-DOS parks
+; before WIN386 looks, and the park takes the manager's name off the
+; machine (park_savevecs), so there is no manager left to import from
+; and WIN386 brings its own.  Address 0 says there is no data.  The
+; other functions (0, 2-4: CEMM.EXE's link, EMM386's version, pool
+; sizes, its UMB segment) are EMM386's own and are refused.
+f44_emmrd:
+        pop     ecx
+        cmp     ecx,DEVC_IOCTLIN
+        jne     f44_unsup               ; nothing to write to
+        cmp     word ptr [ebp+F_ECX],6
+        jne     f44_unsup               ; EMM386 wants exactly six
+        mov     edi,[ebp+F_EDX]         ; checked by cbuf_ok above
+        cmp     byte ptr [edi],1
+        jne     f44_unsup
+        mov     dword ptr [edi],0       ; no import data
+        mov     word ptr [edi+4],0001h  ; version 1.00: major, then minor
+        mov     word ptr [ebp+F_EAX],6
+        jmp     i21_ok
+
 ;--- 0Ch: the generic IOCTL for a character device.  CH the category,
 ;--- CL the function, DS:DX its block, SI and DI passed on.
 f44_genchar:
-        movzx   ebx,word ptr [ebp+F_EBX]
-        call    sft_get
+        call    sft_getbx
         jc      f44_bad
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
         jz      f44_unsup
@@ -5757,15 +5910,8 @@ f44_drvmap:
 ;---------------------------------------------------------------------
 f44_drive:
         mov     al,[ebp+F_EBX]
-        or      al,al
-        jnz     f44d_expl
-        mov     al,[cur_drive]
-        jmp     short f44d_sel
-f44d_expl:
-        dec     al
-        cmp     al,MAX_DRIVES
-        jae     f44d_no
-f44d_sel:
+        call    drv_arg
+        jc      f44d_no
         call    drv_slot                ; AL -> EBX, and nothing else
         test    byte ptr [ebx+DRV_FLAGS],DRVF_PRESENT
         jz      f44d_no
@@ -5776,14 +5922,11 @@ f44d_no:
         ret
 
 f44_baddrv:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 f44_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_ebadh
 f44_unsup:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 
 ;--- 0Dh: the generic IOCTL for a block device.  BL the drive (0 the
 ;--- default, 1 = A:), CH the category, CL the function, DS:DX the
@@ -5814,9 +5957,8 @@ f44_genblk:
         mov     [f4d_drive],al
         mov     al,[ebx+DRV_BIOS]
         mov     [f4d_bios],al
-        mov     eax,[ebp+F_EDX]
         mov     ecx,DVP_LEN
-        call    cbuf_ok
+        call    cbuf_dx
         jc      buf_deny
         mov     edi,[ebp+F_EDX]
         push    edi                     ; all of it after the byte that
@@ -5917,8 +6059,7 @@ f4d_tracks:
         mov     word ptr [edi+DVP_HEADS],2
         jmp     i21_ok
 f4d_fail:
-        mov     ax,ERR_GENERAL
-        jmp     i21_fail
+        jmp     i21_egeneral
 
 ;--- f4d_bpb - EDI = the block: its BPB from the volume in vol_state,
 ;--- in the volume's LOGICAL sectors as 7302h's numbers are.  The
@@ -6032,8 +6173,7 @@ ENDIF
 ; so the duplicate belongs to whoever opened the original.
 ;=====================================================================
 fn45:
-        movzx   ebx,word ptr [ebp+F_EBX]
-        call    sft_get
+        call    sft_getbx
         jc      f45_bad
         push    esi                     ; the source slot
         call    sft_new                 ; -> AX = handle, ESI = new slot
@@ -6048,11 +6188,9 @@ fn45:
         mov     [ebp+F_EAX],ax
         jmp     i21_ok
 f45_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_ebadh
 f45_full:
-        mov     ax,ERR_NOHANDLES
-        jmp     i21_fail
+        jmp     i21_enohandles
 
 ;=====================================================================
 ; 46h - FORCEDUP.  Make handle CX refer to what handle BX refers to,
@@ -6062,8 +6200,7 @@ f45_full:
 ;       the file it displaces is what writes the directory entry.
 ;=====================================================================
 fn46:
-        movzx   ebx,word ptr [ebp+F_EBX]
-        call    sft_get
+        call    sft_getbx
         jc      f46_bad
         movzx   ecx,word ptr [ebp+F_ECX]
         cmp     ecx,MAX_HANDLES
@@ -6087,8 +6224,7 @@ f46_copy:
 f46_same:
         jmp     i21_ok
 f46_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_ebadh
 
 ;=====================================================================
 ; 47h - get current directory of drive DL (0 = default, 1 = A:) into
@@ -6096,31 +6232,19 @@ f46_bad:
 ;       backslash, root = "")
 ;=====================================================================
 fn47:
-        mov     al,[ebp+F_EDX]
-        or      al,al
-        jnz     f47_expl
-        mov     al,[cur_drive]
-        jmp     short f47_sel
-f47_expl:
-        dec     al
-        cmp     al,MAX_DRIVES
-        jae     f47_bad
-f47_sel:
-        call    vol_select
+        call    f73_dldrv               ; the caller's DL: 0 = default, 1 = A:
         jc      f47_bad
         xor     edx,edx                 ; a share's is the driver's, in
         cmp     byte ptr [vol_fs],FS_NET        ; 8.3 (NETFS.INC)
         je      net_getcwd
-        mov     eax,[ebp+F_ESI]         ; 64 bytes is the promise, so 64
         mov     ecx,64                  ; is what is measured - see buf_ok
-        call    cbuf_ok
+        call    cbuf_si
         jc      buf_deny
         mov     edi,[ebp+F_ESI]
         call    cwd_string
         jmp     i21_ok
 f47_bad:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 
 ;=====================================================================
 ; 48h - allocate EBX bytes -> EAX = address
@@ -6173,8 +6297,7 @@ f48_room:
         mov     eax,edx
 f48_nomem:
         mov     [ebp+F_EBX],eax         ; largest possible
-        mov     ax,ERR_NOMEM
-        jmp     i21_fail
+        jmp     i21_enomem
 
 ;=====================================================================
 ; 49h - free the block at EDX
@@ -6239,8 +6362,7 @@ f4A_slot:
 
 f4A_no:
         mov     [ebp+F_EBX],eax
-        mov     ax,ERR_NOMEM
-        jmp     i21_fail
+        jmp     i21_enomem
 
 ;=====================================================================
 ; 50h / 51h / 62h - set and get the current PSP.
@@ -6265,8 +6387,7 @@ f50_flat:
         mov     [cur_psp],eax
         jmp     i21_ok
 f50_bad:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 
 fn51:
 fn62:
@@ -6333,8 +6454,7 @@ fn57:
         cmp     al,1
         ja      f57_badfn
         push    eax
-        movzx   ebx,word ptr [ebp+F_EBX]
-        call    sft_get
+        call    sft_getbx
         pop     eax
         jc      f57_bad
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
@@ -6358,11 +6478,9 @@ f57_set:
         or      dword ptr [esi+SFT_FLAGS],SFTF_DIRTY OR SFTF_SETDT
         jmp     i21_ok
 f57_bad:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_ebadh
 f57_badfn:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 
 ;=====================================================================
 ; 59h - get extended error information.
@@ -6449,6 +6567,7 @@ err_xlat:
         db  ERR_NOTSAME,   07h, 04h, 02h
         db  ERR_BADFUNC,   07h, 05h, 01h
         db  ERR_EXISTS,    0Ch, 04h, 02h
+        db  ERR_FAIL24,    0Dh, 04h, 01h   ; DOS4SRC dos\ms_table.asm
         db  ERR_DISKFULL,  01h, 04h, 02h
         db  0
 err_unknown:
@@ -6521,8 +6640,7 @@ f58_dolink:
         jc      f58_bad                 ; there are none, or the chain does
         jmp     i21_ok                  ; not lead to where they would be
 f58_bad:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 
 ;---------------------------------------------------------------------
 ; The 52h information block.  The dword BELOW the label is the one
@@ -6539,37 +6657,69 @@ dos_lol:
 ;=====================================================================
 ; 56h - rename / move.  EDX -> old path, EDI -> new path.  The entry
 ;       moves between directories when the paths call for it.
+;
+; THE ANSWERS ARE MS-DOS 6.22'S (DOS4SRC dos\rename.asm and $RENAME, and
+; the real thing run beside this): a directory on the way to EITHER name
+; that is not there, or is a file, 3; a wildcard or a trailing "\" in
+; either, 3; the old name not there, 2; the new name taken - by a file,
+; a directory or the very same entry - 5; a directory that is where its
+; drive stands, 16.  This said 2 for a bad path in front of the OLD
+; name, 5 for wildcards, 80 for a name that was taken, and renamed a
+; directory out from under the current directory, which left that a
+; path to nowhere.
+;
+; A DIRECTORY ON THE WAY TO THE CURRENT ONE may be renamed, as in DOS,
+; and the current directory is then named again with the new name in
+; it (f56_cwdnew).  MS-DOS leaves the old text in its CDS and goes on
+; finding relative names from the cluster beside it; this keeps the
+; current directory as names and walks them from the root, so the old
+; name made every relative name "path not found" until the next CD.
 ;=====================================================================
 fn56:
+        ; "" AT EITHER END IS 3, as $RENAME answers it (TransPath refuses
+        ; it); and on a share a wildcard in either is 3 before the server
+        ; is asked, $RENAME's cMeta test - the driver cannot refuse one,
+        ; an FCB rename sends it them (DOS4SRC dos\file.asm).
+        mov     esi,[ebp+F_EDI]
+        cmp     byte ptr [esi],0
+        je      f56_nopath
         mov     esi,[ebp+F_EDX]
-        call    net_drive_num           ; a rename on a net drive -> the redirector
-        jnc     net_rename
+        cmp     byte ptr [esi],0
+        je      f56_nopath
 
         ; Neither end may be a device.  The source because there is
         ; nothing there to move, and the destination because a rename
-        ; is the other way to get a reserved name onto a disk.
+        ; is the other way to get a reserved name onto a disk.  On a
+        ; share as well (5): "REN K:\X.TXT NUL" was 17 until 2026-12-01.
         mov     esi,[ebp+F_EDX]
         call    dev_deny
         jnc     i21_fail
         mov     esi,[ebp+F_EDI]
         call    dev_deny
         jnc     i21_fail
+        mov     esi,[ebp+F_EDX]
+        call    net_drive_num           ; a rename on a net drive -> the redirector
+        jnc     f56_net
+        mov     dword ptr [ren_cwdup],0
 
         ; resolve the old path and copy its whole entry aside
         mov     esi,[ebp+F_EDX]
         call    resolve_parent
-        jc      f56_nofile
-        cmp     byte ptr [rp_noname],0
-        jne     f56_deny
-        mov     edi,OFFSET name_buf
-        call    chk_wild
-        jc      f56_deny
+        jc      f56_nopath
+        call    rp_plain                ; one name, and no wildcard in it
+        jc      f56_nopath
 
-        mov     byte ptr [srch_attr],ATTR_DIR   ; files and directories
-        xor     ebx,ebx
-        mov     edi,OFFSET name_buf
-        call    fat_search
+        call    fat_srchname
         jc      f56_nofile
+        test    byte ptr [esi+DE_ATTR],ATTR_DIR
+        jz      f56_notcwd
+        push    eax                     ; a directory the drive stands in
+        call    de_getclus              ; keeps its name, as RD keeps it
+        cmp     eax,[cwd_clus]
+        pop     eax
+        je      f56_curdir
+        call    f56_above               ; or one on the way to it?
+f56_notcwd:
         call    xv_hold                 ; exFAT: what the 32 bytes cannot carry
 
         ; THE SLOTS THE OLD NAME HOLDS: its long-name chain when it has
@@ -6625,16 +6775,10 @@ f56_nochain:
         mov     al,[cur_vol]
         cmp     al,[ren_drv]
         jne     f56_notsame
-        cmp     byte ptr [rp_noname],0
-        jne     f56_deny
-        mov     edi,OFFSET name_buf
-        call    chk_wild
-        jc      f56_deny
+        call    rp_plain                ; one name, and no wildcard in it
+        jc      f56_nopath
 
-        mov     byte ptr [srch_attr],ATTR_DIR
-        xor     ebx,ebx
-        mov     edi,OFFSET name_buf
-        call    fat_search
+        call    fat_srchname
         jnc     f56_taken
 
         ; SAME DIRECTORY: RENAME IN PLACE, the way DOS does it.  DOS's
@@ -6745,19 +6889,7 @@ f56_setname:
         jmp     f56_done
 
 f56_move:
-        cmp     byte ptr [rp_flong],0   ; a long NEW name gets a fresh
-        je      f56_slot                ; alias and chain in its home
-        mov     esi,[rp_fptr]
-        mov     ecx,[rp_flen]
-        call    lfn_alias
-        jc      f56_deny
-        mov     esi,[rp_fptr]
-        mov     ecx,[rp_flen]
-        call    lfn_store
-        jc      f56_deny
-        jmp     short f56_fill
-f56_slot:
-        call    fat_findfree            ; slot in the new home
+        call    dir_newslot             ; a long name gets its ~N alias and a chain
         jc      f56_deny
 f56_fill:
         push    esi
@@ -6789,6 +6921,10 @@ f56_fill:
 f56_done:
         call    fat_flush               ; a dir may have grown a cluster
         jc      f56_deny
+        cmp     dword ptr [ren_cwdup],0
+        je      f56_ok
+        call    f56_cwdnew
+f56_ok:
         jmp     i21_ok
 
 ; f56_tomb - erase the old name's long-name chain, if it had one.  The
@@ -6808,21 +6944,121 @@ f56_tomb:
 f56_tret:
         ret
 
+; f56_above - ESI -> the old entry, a directory, just found by
+;             fat_srchname: is it one of the directories on the way to
+;             the current directory?  The first rp_cnt - 1 components of
+;             rp_names lead to its parent - walked, so each is the
+;             entry's own 8.3 name, which is what cwd_names holds - and
+;             its own name is the next.  [ren_cwdup] = which component
+;             of cwd_names it is, plus 1; left 0 if none.  Registers
+;             kept.
+f56_above:
+        pushad
+        mov     edx,[rp_cnt]
+        or      edx,edx
+        jz      fab_out
+        cmp     edx,[cwd_cnt]           ; as deep as the current directory
+        jae     fab_out                 ; or deeper: not above it
+        dec     edx                     ; EDX = the directory's component
+        mov     ebx,esi
+        mov     ecx,edx
+        imul    ecx,11
+        jecxz   fab_own                 ; in the root: no parents to match
+        mov     esi,OFFSET rp_names
+        mov     edi,OFFSET cwd_names
+        repe    cmpsb
+        jne     fab_out
+fab_own:
+        mov     esi,ebx                 ; DE_NAME is the entry's first 11
+        mov     edi,edx
+        imul    edi,11
+        add     edi,OFFSET cwd_names
+        mov     ecx,11
+        repe    cmpsb
+        jne     fab_out
+        inc     edx
+        mov     [ren_cwdup],edx
+fab_out:
+        popad
+        ret
+
+; f56_cwdnew - the directory renamed was component [ren_cwdup] - 1 of
+;             the current directory: the current directory is walked
+;             again from the root with the name the entry has now in its
+;             place - name_buf, and the new name's own text when its 8.3
+;             spelling lost something, as resolve_parent left them - and
+;             installed if the walk ends where the current directory is
+;             and its text still fits the 64 bytes 47h promises
+;             (cwd_install).  If not, the current directory is left
+;             naming the old name, as it did before.  The walk makes
+;             every component the entry's own 8.3 name, an exFAT one's
+;             included.  Called after the rename is on the disk; the
+;             directory context is not kept.  Registers kept.
+f56_cwdnew:
+        pushad
+        mov     ecx,[cwd_cnt]
+        cmp     ecx,MAX_DEPTH
+        ja      fcn_out
+        mov     [rp_cnt],ecx
+        imul    ecx,11
+        mov     esi,OFFSET cwd_names
+        mov     edi,OFFSET rp_names
+        rep     movsb
+        mov     edx,[ren_cwdup]
+        dec     edx
+        cmp     edx,[rp_cnt]
+        jae     fcn_out
+        mov     edi,edx
+        imul    edi,11
+        add     edi,OFFSET rp_names
+        mov     esi,OFFSET name_buf
+        mov     ecx,11
+        rep     movsb
+        xor     eax,eax                 ; no long text but the new name's
+        mov     edi,OFFSET rp_lflag
+        mov     ecx,MAX_DEPTH
+        rep     stosb
+        mov     al,[rp_flong]
+        mov     [rp_lflag+edx],al
+        mov     eax,[rp_fptr]
+        mov     [rp_lptr+edx*4],eax
+        mov     eax,[rp_flen]
+        mov     [rp_llen+edx*4],eax
+        mov     ecx,[rp_cnt]
+        call    walk_to
+        jc      fcn_out
+        call    ctx_save                ; the very directory?
+        or      al,al
+        jnz     fcn_out                 ; (the root cannot be the end)
+        cmp     edx,[cwd_clus]
+        jne     fcn_out
+        mov     eax,edx
+        call    cwd_install             ; CF: too long - left as it was
+fcn_out:
+        popad
+        ret
+
 f56_nofile:
-        mov     ax,ERR_NOFILE
-        jmp     i21_fail
+        jmp     i21_enofile
 f56_nopath:
-        mov     ax,ERR_NOPATH
-        jmp     i21_fail
+        jmp     i21_enopath
 f56_exists:
-        mov     ax,ERR_EXISTS
+        jmp     i21_eaccess
+f56_net:                                ; AL = the old name's net drive
+        call    net_wild
+        jc      f56_nopath
+        mov     esi,[ebp+F_EDI]
+        call    net_wild
+        jc      f56_nopath
+        jmp     net_rename
+f56_curdir:
+        mov     ax,ERR_CURDIR
         jmp     i21_fail
 f56_notsame:
         mov     ax,ERR_NOTSAME
         jmp     i21_fail
 f56_deny:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 
 ren_entry   db  32 dup(0)
 ren_first   dd  0                       ; first slot the old name holds
@@ -6832,6 +7068,8 @@ ren_drv     db  0                       ; the LOGICAL drive - cur_vol,
 ren_haslfn  db  0                       ; the old name had a chain
 ren_keep    db  0                       ; a change of case: keep the alias
             db  0
+ren_cwdup   dd  0                       ; on the way to the current
+                                        ; directory: its component + 1
 
 ;=====================================================================
 ; 4Bh - EXEC.  AL = 0, EDX -> path of a program, EBX -> a parameter
@@ -6936,31 +7174,29 @@ f4B_noenv:
         ; AND THE PROGRAM'S OWN PATH, which DOS 3 and later put after
         ; the environment and every C runtime takes argv[0] from.  Fully
         ; qualified, as the DOS box's (vdm_env): "PROG" typed at the
-        ; prompt arrives as C:\SOMEWHERE\PROG.EXE.  Truename can refuse
-        ; a path the load is about to refuse too; then it goes as typed
-        ; and the load's error is the one that matters.
+        ; prompt arrives as C:\SOMEWHERE\PROG.EXE.  See exec_qualify.
         mov     esi,OFFSET exec_path
         mov     edi,OFFSET exec_qpath
-        mov     byte ptr [edi],0
-        xor     ecx,ecx                 ; CL = 0: the canonical form
-        mov     eax,7160h
-        call    k21
-        jnc     f4B_qnamed
-        mov     esi,OFFSET exec_path
-        mov     edi,OFFSET exec_qpath
-        mov     ecx,EXEC_PATH_MAX - 1
-        call    exec_cpz
-f4B_qnamed:
+        call    exec_qualify
 
         ; AND WHAT THE CALLER GREW AND HAS SINCE FREED GOES BACK TO THE
         ; ARENA, for the child to have - a DOS program's 4Ah before an
         ; EXEC, done for it.  See slot_trim.
         call    slot_trim
 
-        ; Which kind of program is it?  Ask the file.  EK_NOFILE joins
-        ; the D32 path deliberately - see exec_kind.
+        ; Which kind of program is it?  Ask the file.  A FILE THAT WILL
+        ; NOT OPEN IS REFUSED WITH THE OPEN'S OWN ANSWER, as MS-DOS's
+        ; EXEC refuses it (OPENCR2, 2026-12-01: a directory on the way
+        ; that is not there 3, a directory or the root 5, a name that
+        ; ends in "\" 3, no such file 2).  Until then it went down the
+        ; D32 path, whose loader said 2 for every one of them.
         mov     edx,OFFSET exec_path
         call    exec_kind
+        cmp     eax,EK_NOFILE
+        jne     f4B_found
+        mov     ax,[exec_operr]
+        jmp     i21_fail
+f4B_found:
         cmp     byte ptr [dbx_loading],0        ; a debugger can hold only a
         je      f4B_kindok                      ; D32 program: a DOS box's
         cmp     eax,EK_16BIT                    ; would run to its end in
@@ -6972,54 +7208,9 @@ f4B_kindok:
         cmp     dword ptr [exec_depth],EXEC_MAX
         jae     f4B_deep
 
-        ; a record for the program that is about to start waiting
-        mov     edi,[exec_depth]
-        imul    edi,XN_LEN
-        add     edi,OFFSET exec_stk
-        mov     [edi+XN_EBP],ebp
-        mov     eax,[cur_psp]
-        mov     [edi+XN_PSP],eax
-        mov     eax,[cur_own]
-        mov     [edi+XN_OWN],eax
-        mov     eax,[dta_ptr]           ; the child gets its own; this is
-        mov     [edi+XN_DTA],eax        ; how the parent gets its back
-        movzx   eax,byte ptr ds:[DOS_INDOS]
-        mov     [edi+XN_INDOS],eax      ; and its InDOS depth - see below
-
-        ; THE RING-0 STACK HAS TO DESCEND WITH THE NESTING, and until it
-        ; did, every child overwrote the frame its parent was waiting
-        ; in.  Programs used to run at ring 0 and the kernel ran their
-        ; DOS calls on their own stacks, so a parent's frame lived in
-        ; the parent's slot and a child could not reach it.  At ring 3
-        ; every program's DOS calls run on ONE kernel stack, and a child
-        ; starting at the top of it writes its first INT 21h frame
-        ; exactly where its parent's 4Bh frame is sitting.
-        ;
-        ; The parent's frame base is EBP and the frame is above it, so
-        ; the child gets EBP and works downwards.  The parent's own
-        ; level goes in the record for 4Ch to put back.
-        mov     eax,[r3_esp0]
-        mov     [edi+XN_ESP0],eax
-        mov     [r3_esp0],ebp
-
-        ; AND WHERE ITS HEAP IS, which the child's load is about to
-        ; describe over the top of.  r3h_lo and r3h_hi are one pair of
-        ; globals and exec_load sets them for every child, so a parent
-        ; came back from its first child with the CHILD'S heap bounds -
-        ; offsets from the end of ATTRIB's image, say, applied to the
-        ; shell's slot, where 48h walked the shell's own code looking
-        ; for block headers, found none, and answered "no memory".
-        ; DIR /O then quietly listed unsorted, which is what it does
-        ; when it cannot get memory, and nothing looked broken.  Found
-        ; when DOSKEY's pool made the shell's FIRST allocation a
-        ; permanent one and every one after it failed.
-        mov     eax,[r3h_lo]
-        mov     [edi+XN_HLO],eax
-        mov     eax,[r3h_hi]
-        mov     [edi+XN_HHI],eax
-        sldt    ax                      ; and whose descriptor table is
-        movzx   eax,ax                  ; loaded - see r3_start below
-        mov     [edi+XN_LDTR],eax
+        ; a record for the program that is about to start waiting, and
+        ; the ring-0 stack moved down past it - see xn_save
+        call    xn_save
 
         ; A SLOT FOR THE CHILD, OF ITS OWN.  The caller stays exactly
         ; where it is - which until v0.62 was not true: every level
@@ -7091,6 +7282,90 @@ f4B_kindok:
         jne     dbx_loaded              ; DBF_LOAD: held, not started
         jmp     r3_start                ; and away, at ring 3
 
+;--- xn_save - EBP = the frame of a call about to wait for another
+;--- program to run (4Bh, or a debugger's DBF_GO): the record at
+;--- [exec_depth] filled in for it, and r3_esp0 moved down to EBP.
+;--- -> EDI = the record.  EAX lost.  4Bh and DBGAPI.INC's dbx_resume;
+;--- xn_restore puts it back.  A field added to the record is added
+;--- here and there, and nowhere else.
+xn_save:
+        mov     edi,[exec_depth]
+        imul    edi,XN_LEN
+        add     edi,OFFSET exec_stk
+        mov     [edi+XN_EBP],ebp
+        mov     eax,[cur_psp]
+        mov     [edi+XN_PSP],eax
+        mov     eax,[cur_own]
+        mov     [edi+XN_OWN],eax
+        mov     eax,[dta_ptr]           ; the child gets its own; this is
+        mov     [edi+XN_DTA],eax        ; how the parent gets its back
+        movzx   eax,byte ptr ds:[DOS_INDOS]
+        mov     [edi+XN_INDOS],eax      ; and its InDOS depth - see 4Bh
+
+        ; THE RING-0 STACK HAS TO DESCEND WITH THE NESTING, and until it
+        ; did, every child overwrote the frame its parent was waiting
+        ; in.  Programs used to run at ring 0 and the kernel ran their
+        ; DOS calls on their own stacks, so a parent's frame lived in
+        ; the parent's slot and a child could not reach it.  At ring 3
+        ; every program's DOS calls run on ONE kernel stack, and a child
+        ; starting at the top of it writes its first INT 21h frame
+        ; exactly where its parent's 4Bh frame is sitting.
+        ;
+        ; The parent's frame base is EBP and the frame is above it, so
+        ; the child gets EBP and works downwards.  The parent's own
+        ; level goes in the record for 4Ch to put back.
+        mov     eax,[r3_esp0]
+        mov     [edi+XN_ESP0],eax
+        mov     [r3_esp0],ebp
+
+        ; AND WHERE ITS HEAP IS, which the child's load is about to
+        ; describe over the top of.  r3h_lo and r3h_hi are one pair of
+        ; globals and exec_load sets them for every child, so a parent
+        ; came back from its first child with the CHILD'S heap bounds -
+        ; offsets from the end of ATTRIB's image, say, applied to the
+        ; shell's slot, where 48h walked the shell's own code looking
+        ; for block headers, found none, and answered "no memory".
+        ; DIR /O then quietly listed unsorted, which is what it does
+        ; when it cannot get memory, and nothing looked broken.  Found
+        ; when DOSKEY's pool made the shell's FIRST allocation a
+        ; permanent one and every one after it failed.
+        mov     eax,[r3h_lo]
+        mov     [edi+XN_HLO],eax
+        mov     eax,[r3h_hi]
+        mov     [edi+XN_HHI],eax
+        sldt    ax                      ; and whose descriptor table is
+        movzx   eax,ax                  ; loaded - see 4Bh's NO LDT
+        mov     [edi+XN_LDTR],eax
+        ret
+
+;--- xn_restore - EDI = a waiting program's record -> its heap bounds,
+;--- PSP, owner, DTA, InDOS depth, ring-0 stack level and LDT back as
+;--- xn_save found them.  EAX lost.  4Ch, after its slot and the
+;--- ending one's are seen to, and DBGAPI.INC's pause.
+xn_restore:
+        mov     eax,[edi+XN_HLO]        ; its heap - see 4Bh
+        mov     [r3h_lo],eax
+        mov     eax,[edi+XN_HHI]
+        mov     [r3h_hi],eax
+        mov     eax,[edi+XN_PSP]
+        mov     [cur_psp],eax
+        mov     eax,[edi+XN_OWN]        ; its identity comes back with it
+        mov     [cur_own],eax
+        mov     eax,[edi+XN_DTA]        ; and its DTA, which the child was
+        mov     [dta_ptr],eax           ; free to move
+        mov     eax,[edi+XN_INDOS]      ; the depth its own 4Bh was at, so
+        mov     byte ptr ds:[DOS_INDOS],al      ; that i21_r0's decrement
+                                        ; lands where it should
+        mov     eax,[edi+XN_ESP0]       ; and the ring-0 stack level it was
+        mov     [r3_esp0],eax           ; making its DOS calls on
+        mov     eax,[edi+XN_LDTR]       ; and its LDT, if it had one and
+        cmp     dword ptr ds:[dpmi_active],0    ; the client it belongs to
+        jne     xnr_ldt                 ; is still there to use it
+        xor     eax,eax
+xnr_ldt:
+        lldt    ax
+        ret
+
 ;--- the load failed with the child's slot already half written -------
 ; Put the caller's world back before answering, or a failed EXEC would
 ; take its caller down with it - and give the child's slot back, since
@@ -7152,11 +7427,9 @@ f4B_lf_done:
 ; and do not start" is 21h/F1h AL=29h, where the kernel does the
 ; jumping for it (DBGAPI.INC).
 f4B_badfn:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 f4B_held:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 f4B_notd32:
         mov     ax,ERR_EXEFMT
         jmp     i21_fail
@@ -7166,8 +7439,7 @@ f4B_noroom:
         mov     eax,[edi+XN_ESP0]
         mov     [r3_esp0],eax
 f4B_deep:
-        mov     ax,ERR_NOMEM
-        jmp     i21_fail
+        jmp     i21_enomem
 
 ;---------------------------------------------------------------------
 ; A 16-bit program.  This path RETURNS - which is what makes it so
@@ -7203,11 +7475,12 @@ f4B_vfail:
 ; exec_kind - EDX -> ASCIIZ path.  EAX = EK_*: whose kind of executable
 ;             this is, or that there is no file there at all.
 ;
-; A file that will not open is NOT reported here.  It goes down the D32
-; path, which is the one that knows how to say "no such program", so
-; that exactly one piece of code decides what that means - and so that
-; COMMAND trying four extensions in turn does not set a DOS box up and
-; tear it down again three times before it finds the right one.
+; A file that will not open is EK_NOFILE, with the open's error in
+; exec_operr, and 4Bh gives that back as MS-DOS's EXEC does (until
+; 2026-12-01 it went down the D32 path, whose loader said 2 for every
+; refusal).  Either way COMMAND trying four extensions in turn does
+; not set a DOS box up and tear it down again three times before it
+; finds the right one.
 ;
 ; The answer is a value and not a flag because the natural test - CMP
 ; against the signature - sets the carry flag on its own account, and
@@ -7233,6 +7506,7 @@ exec_kind:
         push    edx
         mov     eax,3D00h
         call    k21
+        mov     [exec_operr],ax         ; its refusal, for 4Bh to give back
         jc      ek_none
         mov     ebx,eax
         call    d32_find
@@ -7251,6 +7525,9 @@ ek_out:
         pop     ecx
         pop     ebx
         ret
+
+exec_operr  dw  0                       ; why exec_kind's open failed
+            dw  0
 
 ;---------------------------------------------------------------------
 ; d32_find - EBX = an open handle.  Is there a D32 image in the file?
@@ -7458,6 +7735,40 @@ ese_out:
         ret
 
 ;---------------------------------------------------------------------
+; exec_qualify - the program's own path, fully qualified, for the end
+;   of its environment.  ESI -> the path as the caller gave it, EDI ->
+;   a buffer of LFN_MAX bytes.  Every register is kept.
+;
+; "SETUP" typed in C:\WIN31SE has to arrive as C:\WIN31SE\SETUP.EXE.
+; Programs take the folder they were started from out of it, and
+; Windows 3.1 Setup passes that folder to its Windows half as /q:.
+; When the folder was missing there, the Windows half asked for
+; "Disk #3 into Drive :" and never found it, from C:, O: or A: alike.
+;
+; 7160h CL=0 first, which spells a long-named folder by its alias.
+; Under LFN=OFF the whole 71h family answers 7100h, and the name used
+; to go on exactly as typed.  60h is in every DOS, gives
+; the same 8.3 form, and is tried next.  When both refuse, the path
+; goes as given: the load is about to refuse it too, and the load's
+; error is the one that matters.
+;---------------------------------------------------------------------
+exec_qualify:
+        pushad
+        mov     byte ptr [edi],0
+        xor     ecx,ecx                 ; CL = 0: the canonical form
+        mov     eax,7160h
+        call    k21                     ; k21 keeps ESI and EDI
+        jnc     eq_out
+        mov     eax,6000h
+        call    k21
+        jnc     eq_out
+        mov     ecx,EXEC_PATH_MAX - 1
+        call    exec_cpz
+eq_out:
+        popad
+        ret
+
+;---------------------------------------------------------------------
 ; exec_cpz - copy the ASCIIZ at ESI to EDI, at most ECX characters,
 ;            always terminated.
 ;---------------------------------------------------------------------
@@ -7502,10 +7813,7 @@ exec_load:
         jnc     xl_net                  ; clusters: it is read by handle
         call    resolve_parent
         jc      xl_nofile
-        cmp     byte ptr [rp_noname],0
-        jne     xl_nofile
-        mov     edi,OFFSET name_buf
-        call    chk_wild
+        call    rp_plain                ; one name, and no wildcard in it
         jc      xl_nofile
 
         mov     byte ptr [srch_attr],0
@@ -7655,6 +7963,10 @@ xl_n_ok:
         mov     dword ptr [exec_skip],0
         mov     edi,[exec_cursor]
         mov     ecx,eax
+        shr     ecx,2                   ; four bytes at a time, then
+        rep     movsd                   ; the one to three left over
+        mov     ecx,eax
+        and     ecx,3
         rep     movsb
         pop     eax
         add     [exec_cursor],eax
@@ -8005,30 +8317,10 @@ f4C_next:
         mov     eax,[exec_depth]        ; the waiting program's slot, and
         call    r3_useslot              ; its descriptors, back
         call    r3_lendback             ; (or a DPMI client's 0040h)
-        mov     eax,[edi+XN_HLO]        ; and its heap - see 4Bh
-        mov     [r3h_lo],eax
-        mov     eax,[edi+XN_HHI]
-        mov     [r3h_hi],eax
         mov     eax,[exec_depth]        ; and the slot that is ending
         inc     eax                     ; goes back to the arena
         call    slot_free
-        mov     eax,[edi+XN_PSP]
-        mov     [cur_psp],eax
-        mov     eax,[edi+XN_OWN]        ; its identity comes back with it
-        mov     [cur_own],eax
-        mov     eax,[edi+XN_DTA]        ; and its DTA, which the child was
-        mov     [dta_ptr],eax           ; free to move
-        mov     eax,[edi+XN_INDOS]      ; the depth its own 4Bh was at, so
-        mov     byte ptr ds:[DOS_INDOS],al      ; that i21_r0's decrement
-                                        ; lands where it should
-        mov     eax,[edi+XN_ESP0]       ; and the ring-0 stack level it was
-        mov     [r3_esp0],eax           ; making its DOS calls on
-        mov     eax,[edi+XN_LDTR]       ; and its LDT, if it had one and
-        cmp     dword ptr ds:[dpmi_active],0    ; the client it belongs to
-        jne     f4C_ldt                 ; is still there to use it
-        xor     eax,eax
-f4C_ldt:
-        lldt    ax
+        call    xn_restore              ; and the rest of its world
         mov     eax,[exec_depth]        ; and the floating-point state it
         call    fps_back                ; had, whatever the child left
         call    term_vectors
@@ -8187,11 +8479,24 @@ fn4E:
         call    dta_ok                  ; the search record is 43 bytes and
         jc      buf_deny                ; the DTA is wherever 1Ah left it
         mov     esi,[ebp+F_EDX]
+        cmp     byte ptr [esi],0        ; "" names nothing to look in: 3,
+        je      f4E_nopath              ; on a share too
         call    net_drive_num           ; a net drive is listed by the
         jnc     net_find                ; redirector (AL = the net drive)
         mov     esi,[ebp+F_EDX]
         call    resolve_parent          ; sets the context, fills name_buf
         jc      f4E_rpfail              ; ([rp_noname] leaves it all-'?')
+        ; A PATH WITH NO NAME AT ITS END IS NOT "EVERYTHING IN IT", as
+        ; MS-DOS 6.22 answers it (OPENCR2, 2026-12-01): "C:\" and "\"
+        ; find nothing (18), and "C:\DOS\" is not a path at all (3).
+        ; Until then both listed the directory, as if "*.*" followed.
+        cmp     byte ptr [rp_noname],0
+        je      f4E_named
+        cmp     dword ptr [rp_cnt],0
+        jne     f4E_nopath
+        mov     ax,ERR_NOMORE
+        jmp     i21_fail
+f4E_named:
         mov     dword ptr [srch_long],0 ; classic find stays pure 8.3 -
         mov     byte ptr [srch_lonly],0 ; the DTA can only carry 8.3
                                         ; state between 4Eh and 4Fh
@@ -8291,32 +8596,8 @@ f4E_vtrim:
         dec     ebx
         jmp     short f4E_vtrim
 
-f4E_n1:                                 ; name part
-        cmp     ebx,8
-        jae     f4E_dot
-        mov     al,[esi+ebx]
-        cmp     al,' '
-        je      f4E_dot
-        mov     [edi],al
-        inc     edi
-        inc     ebx
-        jmp     short f4E_n1
-f4E_dot:
-        cmp     byte ptr [esi+8],' '    ; any extension at all?
-        je      f4E_z
-        mov     byte ptr [edi],'.'
-        inc     edi
-        mov     ebx,8
-f4E_e1:
-        cmp     ebx,11
-        jae     f4E_z
-        mov     al,[esi+ebx]
-        cmp     al,' '
-        je      f4E_z
-        mov     [edi],al
-        inc     edi
-        inc     ebx
-        jmp     short f4E_e1
+f4E_n1:                                 ; the name, a dot if there is an
+        call    name83_put              ; extension, and the extension
 f4E_z:
         mov     byte ptr [edi],0
         pop     ebx
@@ -8339,73 +8620,172 @@ f4E_nf:
 ; about the directory separately.  resolve_parent answers ERR_NOPATH
 ; for a missing or non-directory component on the way and
 ; ERR_BADDRIVE for a drive that is not there, which is exactly the
-; distinction the caller wanted.
+; distinction the caller wanted.  MS-DOS says 3 for the drive as well
+; (OPENCR2, 2026-12-01), and so does this now.
 f4E_rpfail:
+        cmp     ax,ERR_BADDRIVE
+        je      f4E_nopath
         jmp     i21_fail
+f4E_nopath:
+        jmp     i21_enopath
 
 ;=====================================================================
 ; 43h - file attributes.  EDX -> path; AL = 0 reads them into CX,
 ;       AL = 1 sets them from CX (read-only, hidden, system, archive -
-;       a directory keeps being one).  7143h is the same call with the
-;       subfunction in BL, so both land on attr_core.  LFN-transparent
-;       like every other path taker.
+;       a directory keeps being one, and 4301h refuses any other bit
+;       with 5).  7143h is the same call with the subfunction in BL, so
+;       both land on attr_core.  LFN-transparent like every other path
+;       taker.
 ;=====================================================================
 fn43:
+        mov     byte ptr [f43_ax],1     ; 4300h answers in AX as well
         mov     al,[ebp+F_EAX]
         jmp     short attr_core
 fn7143:
+        mov     byte ptr [f43_ax],0
         mov     al,[ebp+F_EBX]
 attr_core:
         cmp     al,1
         ja      f43_badfn
         mov     [f43_sub],al
         mov     esi,[ebp+F_EDX]
+        ; ONLY READ-ONLY, HIDDEN, SYSTEM AND ARCHIVE MAY BE SET.  MS-DOS
+        ; 6.22's Set_File_Attribute refuses any other bit in CX - CH, the
+        ; directory and volume bits, 40h, 80h - with 5 before it looks
+        ; for the name, so a file, a directory or a share's file that is
+        ; not there is 5 as well (DOS4SRC dos\finfo.asm).  An empty name,
+        ; a wildcard and a drive that is not there are 3 first: $CHMOD's
+        ; TransPathSet and cMeta test (dos\file.asm).  This took the four
+        ; bits, dropped the rest and said it was done (ATTRBITS,
+        ; 2026-12-01).  Not 7143h's: Windows 95's answer is not known,
+        ; and it takes the four bits as before.
+        cmp     byte ptr [f43_ax],0
+        je      f43_look
+        cmp     al,1
+        jne     f43_look
+        test    word ptr [ebp+F_ECX],0FFFFh XOR (ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE)
+        jz      f43_setdev
+        cmp     byte ptr [esi],0
+        je      f43_nopath
+        call    net_wild                ; (NETFS.INC)
+        jc      f43_nopath
+        call    f43_drive
+        jc      f43_nopath
+        jmp     f43_deny
+f43_setdev:
+        ; A DEVICE IS 5 TO 4301h: Set_File_Attribute's set_check_device.
+        ; 4300h's "not found" is Get_File_Info's.  This said 2 for both.
+        call    dev_deny
+        jnc     i21_fail
+        jmp     short f43_named
+f43_look:
         call    dev_hide                ; a device has no attributes, and
         jnc     i21_fail                ; MS-DOS says so with "not found"
+f43_named:
+        ; MS-DOS 6.22's answers (OPENCR2, 2026-12-01): "" a wildcard, a
+        ; name that ends in "\" and a drive that is not there are 3, and
+        ; the root itself - "C:\", "\", "C:\DOS\.." - is a directory,
+        ; 10h.  This said 2 for all but the drive (15), the root too.  On
+        ; a share the driver answers the rest the same way (SMBFS.C).
         mov     esi,[ebp+F_EDX]
+        cmp     byte ptr [esi],0
+        je      f43_nopath
         call    net_drive_num           ; a share's are the server's
         jnc     net_attr                ; (NETFS.INC)
         call    resolve_parent
-        jc      f43_err                 ; AX = the resolver's verdict
-        cmp     byte ptr [rp_noname],0
-        jne     f43_nofile
-        mov     edi,OFFSET name_buf
-        call    chk_wild
-        jc      f43_nofile
-        mov     byte ptr [srch_attr],ATTR_DIR
-        xor     ebx,ebx
-        mov     edi,OFFSET name_buf
-        call    fat_search
+        jc      f43_nopath
+        call    rp_plain                ; one name, and no wildcard in it
+        jc      f43_notplain
+        call    fat_srchname
         jc      f43_nofile
         cmp     byte ptr [f43_sub],0
         jne     f43_set
         movzx   eax,byte ptr [esi+DE_ATTR]
+f43_got:
         mov     word ptr [ebp+F_ECX],ax
+        ; AND IN AX: MS-DOS 6.22's 4300h leaves the attributes there too
+        ; (F24B, NOTES 2026-12-01), and a program may have read them
+        ; from there.  Not 7143h's: Windows 95's answer is not known.
+        cmp     byte ptr [f43_ax],0
+        je      f43_axdone
+        mov     word ptr [ebp+F_EAX],ax
+f43_axdone:
         jmp     i21_ok
 f43_set:
+        ; WHAT 43h CANNOT TOUCH STAYS: the directory and volume bits, and
+        ; 40h and 80h, which DOS does not use and a disk may carry anyway.
+        ; MS-DOS 6.22 clears the four bits and ORs the new ones in (DOS4SRC
+        ; dos\finfo.asm).  This kept only the directory and volume bits,
+        ; so any 4301h wiped the other two.  (7143h's CX can still have
+        ; more than the four in it - attr_core lets it - hence the AND.)
         mov     al,[ebp+F_ECX]
         and     al,ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE
-        mov     ah,[esi+DE_ATTR]        ; what 43h cannot touch stays
-        and     ah,ATTR_DIR OR ATTR_VOLUME
+        mov     ah,[esi+DE_ATTR]
+        and     ah,NOT (ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE)
         or      al,ah
         mov     [esi+DE_ATTR],al
         call    fat_dirupdate
         jc      f43_deny
+        ; AND THE DRIVE IN AL AND AH, which is what MS-DOS 6.22 leaves in
+        ; AX - 0202h on C:, measured on MS-DOS 6.22 (F24B, 2026-12-01).
+        ; 4301h left the caller's AX.  Not 7143h's: Windows 95's is not
+        ; known.
+        cmp     byte ptr [f43_ax],0
+        je      f43_setdone
+        mov     al,[cur_vol]
+        mov     ah,al
+        mov     word ptr [ebp+F_EAX],ax
+f43_setdone:
         jmp     i21_ok
 f43_badfn:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 f43_nofile:
-        mov     ax,ERR_NOFILE
-        jmp     i21_fail
+        jmp     i21_enofile
 f43_deny:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
-f43_err:
-        jmp     i21_fail
+        jmp     i21_eaccess
+f43_nopath:
+        jmp     i21_enopath
+f43_notplain:
+        cmp     byte ptr [rp_noname],0  ; a wildcard
+        je      f43_nopath
+        cmp     dword ptr [rp_cnt],0    ; a name that ends in "\"
+        jne     f43_nopath
+        cmp     byte ptr [f43_sub],0    ; the root: a directory to read,
+        jne     f43_deny                ; and nothing to set (5)
+        mov     eax,ATTR_DIR
+        jmp     f43_got
+
+;--- f43_drive - ESI -> a path.  CF if its "X:" is a letter with no drive
+;--- behind it, which MS-DOS's TransPathSet finds without reading the
+;--- disk (GetVisDrv, as 29h asks: FCB.INC).  No "X:" is the current
+;--- drive, which is there.  Registers kept.
+f43_drive:
+        cmp     byte ptr [esi+1],':'
+        jne     f43d_yes
+        push    eax
+        push    ebx
+        mov     al,[esi]
+        or      al,20h
+        sub     al,'a'
+        cmp     al,MAX_DRIVES
+        jae     f43d_no
+        call    drv_slot
+        test    byte ptr [ebx+DRV_FLAGS],DRVF_PRESENT
+        jz      f43d_no
+        pop     ebx
+        pop     eax
+f43d_yes:
+        clc
+        ret
+f43d_no:
+        pop     ebx
+        pop     eax
+        stc
+        ret
 
 f43_sub     db  0
-            db  0,0,0
+f43_ax      db  0                       ; 1 for 43h, which answers in AX too
+            db  0,0
 
 ;=====================================================================
 ; 71h - the Win95 long-file-name API.
@@ -8506,9 +8886,8 @@ f71_j6C:
 
 ;--- 714Eh find first -------------------------------------------------
 fn714E:
-        mov     eax,[ebp+F_EDI]         ; the record goes out whole on
         mov     ecx,318                 ; every step, so it is measured
-        call    cbuf_ok                 ; once here, before a handle is
+        call    cbuf_di                 ; once here, before a handle is
         jc      buf_deny                ; spent on it
         mov     esi,[ebp+F_EDX]         ; a net drive lists through the
         call    net_drive_num           ; redirector (AL = the net drive)
@@ -8525,8 +8904,7 @@ f7e_slot:
         cmp     ecx,FIND_MAX
         jb      f7e_slot
 f7e_none:
-        mov     ax,ERR_NOHANDLES
-        jmp     i21_fail
+        jmp     i21_enohandles
 f7e_have:
         mov     [f71_hdl],ebx
         mov     [f71_hidx],ecx
@@ -8595,9 +8973,8 @@ f7e_plset:
 
 ;--- 714Fh find next --------------------------------------------------
 fn714F:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,318
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         movzx   ebx,word ptr [ebp+F_EBX]
         call    find_hptr
@@ -8747,21 +9124,18 @@ f7s_done:
         jmp     i21_ok
 
 f71_nofile:
-        mov     ax,ERR_NOFILE
-        jmp     i21_fail
+        jmp     i21_enofile
 f71_rpfail:
         jmp     i21_fail                ; AX = resolve_parent's - see f4E_rpfail
 f71_nomore:
         cmp     byte ptr [f71_first],0
         je      f71_nm2
-        mov     ax,ERR_NOFILE           ; find-first: nothing at all
-        jmp     i21_fail
+        jmp     i21_enofile           ; find-first: nothing at all
 f71_nm2:
         mov     ax,12h                  ; find-next: no more files
         jmp     i21_fail
 f71_badh:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_ebadh
 
 ;--- 71A0h volume information -----------------------------------------
 fn71A0:
@@ -8867,11 +9241,8 @@ fhp_bad:
 ;---------------------------------------------------------------------
 find_init:
         pushad
-        push    dword ptr [cur_own]
-        mov     dword ptr [cur_own],0
         mov     ebx,FIND_MAX * FH_SIZE
-        call    arena_alloc
-        pop     dword ptr [cur_own]
+        call    arena_sysalloc
         jc      fin_out
         mov     [find_tblp],eax
         mov     edi,eax
@@ -8918,17 +9289,7 @@ ffo_out:
 ; is DERIVED: walk the path from the root and collect each
 ; component's primary name.
 fn7147:
-        mov     al,[ebp+F_EDX]
-        or      al,al
-        jnz     f747_expl
-        mov     al,[cur_drive]
-        jmp     short f747_sel
-f747_expl:
-        dec     al
-        cmp     al,MAX_DRIVES
-        jae     f747_bad
-f747_sel:
-        call    vol_select
+        call    f73_dldrv               ; the caller's DL: 0 = default, 1 = A:
         jc      f747_bad
         mov     edx,1                   ; a share's is the driver's, in
         cmp     byte ptr [vol_fs],FS_NET        ; long names (NETFS.INC)
@@ -8960,9 +9321,8 @@ f747_zf:
         pop     edi
         pop     esi
 
-        mov     eax,[ebp+F_ESI]
         mov     ecx,LFN_MAX
-        call    cbuf_ok
+        call    cbuf_si
         jc      buf_deny
         mov     [prd_out],eax
         add     eax,LFN_MAX-1           ; 260 bytes is what the LFN API
@@ -8972,8 +9332,7 @@ f747_zf:
         jc      f747_np
         jmp     i21_ok
 f747_bad:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 f747_np:
         jmp     i21_fail                ; AX from path_render
 
@@ -8992,9 +9351,8 @@ fn7160:
         mov     ah,1
 f760_m:
         mov     [prd_mode],ah
-        mov     eax,[ebp+F_EDI]         ; prd_lim keeps the rendering in
         mov     ecx,LFN_MAX             ; 260 bytes; this keeps the 260
-        call    cbuf_ok                 ; bytes out of the kernel
+        call    cbuf_di                 ; bytes out of the kernel
         jc      buf_deny
         mov     esi,[ebp+F_ESI]
         call    net_drive_num           ; a share's names are the server's:
@@ -9016,8 +9374,7 @@ f760_m:
         jc      f760_err
         jmp     i21_ok
 f760_bad:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 f760_err:
         jmp     i21_fail
 f760_net:
@@ -9230,7 +9587,9 @@ prd_room13:
 ; DX = action: bit 0 open-if-exists, bit 1 truncate-if-exists, bit 4
 ; create-if-missing.  ESI -> path.  DI (the alias hint) is ignored -
 ; aliases are the kernel's business here.
-; -> AX = handle, CX = 1 opened / 2 truncated / 3 created.
+; -> AX = handle, CX = 1 opened / 2 created / 3 truncated - MS-DOS's
+; ACTION_* (DOS4SRC inc/filemode.inc).  Until 2026-11-26 2 and 3 were
+; the other way round.
 ;
 ; Composed out of 3Dh and 3Ch: the classic handlers are CALLED on the
 ; current frame - their i21_ok/i21_fail tails just RET back here -
@@ -9245,8 +9604,10 @@ fn716C:
         mov     [f6c_dx],eax
 
         mov     esi,[ebp+F_ESI]         ; a net drive opens through the
-        call    net_drive_file          ; redirector, by the action code
-        jnc     net_lopen               ; (AL = the net drive)
+        cmp     byte ptr [esi],0        ; redirector, by the action code
+        je      f3D_noname              ; (AL = the net drive); "" is 2
+        call    net_drive_file
+        jnc     net_lopen
 
         ; A device short-circuits the whole exists/create/truncate
         ; question: it is always there, it is never truncated, and
@@ -9264,17 +9625,13 @@ fn716C:
 
 f6c_look:
         mov     esi,[ebp+F_ESI]         ; does it exist?
+        cmp     byte ptr [esi],0        ; "" names nothing: 2
+        je      f6c_nofile
         call    resolve_parent
-        jc      f6c_err                 ; AX = the resolver's verdict
-        cmp     byte ptr [rp_noname],0
-        jne     f6c_deny
-        mov     edi,OFFSET name_buf
-        call    chk_wild
-        jc      f6c_deny
-        mov     byte ptr [srch_attr],ATTR_DIR
-        xor     ebx,ebx
-        mov     edi,OFFSET name_buf
-        call    fat_search
+        jc      f6c_path                ; 3, as open_core answers it
+        call    rp_plain                ; one name, and no wildcard in it
+        jc      f6c_plain
+        call    fat_srchname
         jc      f6c_miss
         test    byte ptr [esi+DE_ATTR],ATTR_DIR
         jnz     f6c_deny                ; a directory wears that name
@@ -9291,12 +9648,12 @@ f6c_look:
         call    fn3D
         jmp     short f6c_fin
 f6c_trunc:
-        mov     byte ptr [f6c_act],2
+        mov     byte ptr [f6c_act],3            ; replaced
         jmp     short f6c_creat
 f6c_miss:
         test    byte ptr [ebp+F_EDX],10h
         jz      f6c_nofile
-        mov     byte ptr [f6c_act],3
+        mov     byte ptr [f6c_act],2            ; created
 f6c_creat:
         movzx   eax,byte ptr [ebp+F_EBX]
         mov     [open_share],eax        ; a create in the mode asked for
@@ -9326,12 +9683,14 @@ f6c_exists:
         mov     ax,ERR_EXISTS
         jmp     i21_fail
 f6c_nofile:
-        mov     ax,ERR_NOFILE
-        jmp     i21_fail
+        jmp     i21_enofile
 f6c_deny:
-        mov     ax,ERR_ACCESS
+        jmp     i21_eaccess
+f6c_path:
+        call    oc_nopath
         jmp     i21_fail
-f6c_err:
+f6c_plain:
+        call    oc_notplain
         jmp     i21_fail
 
 ;---------------------------------------------------------------------
@@ -9374,9 +9733,25 @@ f7m_no:
 ;---------------------------------------------------------------------
 name83_str:
         push    eax
-        push    ebx
-        push    esi
         push    edi
+        call    name83_put
+        mov     byte ptr [edi],0
+        pop     edi
+        pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; name83_put - the same name with no NUL: EDI comes back just past its
+;              last character, for a caller that goes on writing.  AL
+;              is used; ESI and everything else are kept.
+;
+; THE ONE PLACE AN 8.3 FIELD BECOMES "NAME.EXT".  4Eh's answer, each
+; component of a current directory, an FCB's name and exFAT's alias
+; each had this loop written out, because name83_str could not say
+; where the text ended.
+;---------------------------------------------------------------------
+name83_put:
+        push    ebx
         xor     ebx,ebx
 n83_n:
         cmp     ebx,8
@@ -9405,11 +9780,7 @@ n83_e:
         inc     ebx
         jmp     short n83_e
 n83_z:
-        mov     byte ptr [edi],0
-        pop     edi
-        pop     esi
         pop     ebx
-        pop     eax
         ret
 
 ;---------------------------------------------------------------------
@@ -9430,9 +9801,9 @@ lfn_match:
         mov     ah,[edi]
         or      ah,ah
         jz      lm_no                   ; name over, pattern is not
-        call    fsr_fold
+        call    nls_uplong
         xchg    al,ah
-        call    fsr_fold
+        call    nls_uplong
         cmp     al,ah
         jne     lm_no
 lm_step:
@@ -9520,7 +9891,10 @@ si_std:
 
 ;---------------------------------------------------------------------
 ; sft_get - EBX = handle -> ESI = table entry.  CF if bad or unused.
+; sft_getbx - the same for the handle in the caller's BX.
 ;---------------------------------------------------------------------
+sft_getbx:
+        movzx   ebx,word ptr [ebp+F_EBX]
 sft_get:
         cmp     ebx,MAX_HANDLES
         jae     sg_bad
@@ -9866,19 +10240,16 @@ f73_give:
         mov     ecx,F73_SIZE
 f73_len:
         jecxz   f73_short
-        mov     eax,[ebp+F_EDI]         ; as much of the caller's buffer as
-        call    cbuf_ok                 ; is about to be written - which
+        call    cbuf_di                 ; is about to be written - which
         jc      buf_deny                ; nothing measured before
         mov     esi,OFFSET f73_rec
         mov     edi,[ebp+F_EDI]
         rep     movsb
         jmp     i21_ok
 f73_short:
-        mov     ax,ERR_FUNC             ; no room for even the size word
-        jmp     i21_fail
+        jmp     i21_unsup             ; no room for even the size word
 f73_bad:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 
 ;---------------------------------------------------------------------
 ; f73_seldrv - the drive named by the ASCIIZ path at EDX, or the
@@ -10038,9 +10409,8 @@ f72_common:
         shr     eax,16
         mov     [edi+EDPB_FREEHI],ax
 
-        mov     eax,[ebp+F_EDI]
         mov     ecx,F72_SIZE            ; the whole block and not a byte
-        call    cbuf_ok                 ; more: the size was checked above
+        call    cbuf_di                 ; more: the size was checked above
         jc      buf_deny
         mov     esi,OFFSET f73_dpb
         mov     edi,[ebp+F_EDI]
@@ -10051,8 +10421,7 @@ f72_badlen:
         mov     ax,ERR_BADLEN
         jmp     i21_fail
 f73_nodrv:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 
 ;--- f72_lsec - EAX in 512-byte units -> the volume's logical sectors
 f72_lsec:
@@ -10069,17 +10438,26 @@ f72_lsec:
 ;---------------------------------------------------------------------
 f73_dldrv:
         mov     al,[ebp+F_EDX]
-        or      al,al
-        jnz     f73d_named
-        mov     al,[cur_drive]
-        inc     al
-f73d_named:
-        dec     al
-        cmp     al,MAX_DRIVES
-        jae     f73d_bad
+f73_aldrv:                              ; ...or AL as the caller loaded it
+        call    drv_arg
+        jc      f73d_bad
         jmp     vol_select              ; its CF is the answer, AL kept
 f73d_bad:
-        stc
+        ret
+
+;--- drv_arg - AL = a drive as a call names one, 0 the default and 1 A:
+;--- -> AL = the logical drive.  CF set when there is no such letter.
+;--- Nothing else is touched, and nothing is mounted: 44h's drive calls
+;--- and F1h/02 want the number and no more.
+drv_arg:
+        or      al,al
+        jnz     dra_named
+        mov     al,[cur_drive]
+        inc     al
+dra_named:
+        dec     al
+        cmp     al,MAX_DRIVES
+        cmc                             ; carry when it is past the last
         ret
 
 ;=====================================================================
@@ -10109,9 +10487,8 @@ f73d_bad:
 f7304:
         cmp     dword ptr [ebp+F_ECX],SDP_LEN
         jb      f72_badlen
-        mov     eax,[ebp+F_EDI]
         mov     ecx,SDP_LEN
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         call    f73_dldrv
         jc      f73_nodrv
@@ -10152,12 +10529,7 @@ f74_remount:
         ; asking this has just laid a new one down, and flushing a stale
         ; FAT sector over it would undo the format - and then the boot
         ; sector is read afresh.  f73_dldrv already swapped it in.
-        mov     byte ptr [fatsec_dirty],0
-        mov     byte ptr [fat12_dirty],0
-        mov     dword ptr [fatsec_lba],-1
-        mov     dword ptr [sec_lba],-1
-        mov     dword ptr [clusbuf_clus],-1
-        mov     dword ptr [dc_curord],-1
+        call    vol_discard
         mov     byte ptr [fat_ok],0
         mov     al,[f73_drv]
         call    vol_select
@@ -10196,8 +10568,7 @@ f74_haveroot:
         je      f74_ok
 
 f74_baddata:
-        mov     ax,ERR_BADDATA
-        jmp     i21_fail
+        jmp     i21_ebaddata
 
 ;=====================================================================
 ; 7305h - extended absolute disk read and write.  The FAT32 API's
@@ -10225,16 +10596,7 @@ f7305:
         cmp     word ptr [ebp+F_ECX],0FFFFh
         jne     f73_bad
 
-        mov     al,[ebp+F_EDX]          ; 0 = default, 1 = A:
-        or      al,al
-        jnz     f75_named
-        mov     al,[cur_drive]
-        inc     al
-f75_named:
-        dec     al
-        cmp     al,MAX_DRIVES
-        jae     f75_baddrv
-        call    vol_select
+        call    f73_dldrv               ; the caller's DL: 0 = default, 1 = A:
         jc      f75_baddrv
 
         mov     ebx,[ebp+F_EBX]         ; the packet, in the caller's terms
@@ -10351,11 +10713,9 @@ f75_done:
         jmp     i21_ok
 
 f75_baddrv:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 f75_badptr:
-        mov     ax,ERR_ACCESS           ; the packet names memory the caller
-        jmp     i21_fail                ; does not have
+        jmp     i21_eaccess                ; does not have
 ; THE EXTENDED ERRORS, 13h TO 1Fh, and not the two classic codes that
 ; used to stand for every failure.  A write-protected floppy answered
 ; 0Bh, "read/write fault", so LABEL on one said "General failure"
@@ -10389,43 +10749,28 @@ f73g_no:
         clc
         ret
 
+fF0_NSUB        EQU     17              ; subfunctions 00h up to this, less one
 fnF0:
-        mov     al,[ebp+F_EAX]
-        or      al,al
-        jz      fF0_cls
-        cmp     al,1
-        je      fF0_get
-        cmp     al,2
-        je      fF0_set
-        cmp     al,3
-        je      fF0_size
-        cmp     al,4
-        je      fF0_put
-        cmp     al,5
-        je      fF0_getc
-        cmp     al,6
-        je      fF0_shape
-        cmp     al,7
-        je      fF0_key
-        cmp     al,8
-        je      fF0_wait
-        cmp     al,9
-        je      fF0_shift
-        cmp     al,0Ah
-        je      fF0_lines
-        cmp     al,0Bh
-        je      fF0_mouse
-        cmp     al,0Ch
-        je      fF0_mode
-        cmp     al,0Dh
-        je      fF0_kbrate
-        cmp     al,0Eh
-        je      fF0_text
-        cmp     al,0Fh
-        je      fF0_raw
-        cmp     al,10h
-        je      fF0_rawrd
-        jmp     i21_unsup
+        movzx   eax,byte ptr [ebp+F_EAX]        ; AL = the subfunction
+        cmp     eax,fF0_NSUB
+        jae     i21_unsup
+        jmp     dword ptr [fF0_table+eax*4]
+
+; A TABLE, as i21_table is: the subfunctions run from 0 with no gaps,
+; and this was a compare and a jump for each of them, the last one
+; reached after every other had been asked.  A handler is entered as
+; before - by a jump, with EAX the subfunction and nothing else of
+; the dispatcher's in a register.  A new subfunction is a new entry
+; at the end and a higher count above.
+fF0_table:
+        dd      fF0_cls, fF0_get, fF0_set, fF0_size             ; 00h
+        dd      fF0_put, fF0_getc, fF0_shape, fF0_key           ; 04h
+        dd      fF0_wait, fF0_shift, fF0_lines, fF0_mouse       ; 08h
+        dd      fF0_mode, fF0_kbrate, fF0_text, fF0_raw         ; 0Ch
+        dd      fF0_rawrd                                       ; 10h
+IF ($ - fF0_table) NE fF0_NSUB * 4
+        .ERR    <fF0_table does not hold fF0_NSUB subfunctions>
+ENDIF
 
 ;---------------------------------------------------------------------
 ; AL = 0Fh  BL = 1: the keyboard's scan codes for this program, from
@@ -10465,9 +10810,8 @@ fF0_rawset:
 fF0_rawrd:
         cmp     word ptr [ebp+F_CS],SEL_PROG_CS
         jne     i21_unsup
-        mov     eax,[ebp+F_EDI]
         mov     ecx,[ebp+F_ECX]
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     edi,[ebp+F_EDI]
         mov     ecx,[ebp+F_ECX]
@@ -10731,8 +11075,7 @@ fmo_size:
         mov     [ebp+F_EDX],dx
         jmp     i21_ok
 fmo_bad:
-        mov     ax,ERR_BADDATA
-        jmp     i21_fail
+        jmp     i21_ebaddata
 
 ;---------------------------------------------------------------------
 ; AL = 0Dh  BL = the keyboard's repeat as the 8042 takes it: bits 0-4
@@ -10905,105 +11248,41 @@ fF0_text:
 ; sector to a FAT32 volume without reimplementing the cluster-count
 ; rule the kernel already knows.
 ;=====================================================================
+fF1_NSUB        EQU     44              ; subfunctions 00h up to this, less one
 fnF1:
-        mov     al,[ebp+F_EAX]
-        or      al,al
-        jz      fF1_ver
-        cmp     al,1
-        je      fF1_vol
-        cmp     al,2
-        je      fF1_rem
-        cmp     al,3
-        je      fF1_shell
-        cmp     al,4
-        je      fF1_mem
-        cmp     al,5
-        je      fF1_crit
-        cmp     al,6
-        je      fF1_drv
-        cmp     al,7
-        je      fF1_null
-        cmp     al,8
-        je      fF1_mcb
-        cmp     al,9
-        je      fF1_ems
-        cmp     al,0Ah
-        je      fF1_ide
-        cmp     al,0Bh
-        je      fF1_park
-        cmp     al,0Ch
-        je      fF1_disk
-        cmp     al,0Dh
-        je      fF1_absrd
-        cmp     al,0Eh
-        je      fF1_abswr
-        cmp     al,0Fh
-        je      fF1_imount
-        cmp     al,10h
-        je      fF1_iumount
-        cmp     al,11h
-        je      fF1_ireport
-        cmp     al,12h
-        je      fF1_bus
-        cmp     al,13h
-        je      fF1_fpu
-        cmp     al,14h
-        je      fF1_floppy
-        cmp     al,15h
-        je      fF1_plog
-        cmp     al,16h
-        je      fF1_cache
-        cmp     al,17h
-        je      fF1_cdunit
-        cmp     al,18h
-        je      fF1_undel
-        cmp     al,19h
-        je      fF1_delperm
-        cmp     al,1Ah
-        je      xmn_call
-        cmp     al,1Bh
-        je      fF1_reboot
-        cmp     al,1Ch
-        je      fF1_scsi
-        cmp     al,1Dh
-        je      fF1_vflag
-        cmp     al,1Eh
-        je      fF1_power
-        cmp     al,1Fh
-        je      fF1_vbe
-        cmp     al,20h
-        je      fF1_lowmem
-        cmp     al,21h
-        je      fF1_biosq
-        cmp     al,22h
-        je      fF1_keyb
-        cmp     al,23h
-        je      fF1_kbinj
-        cmp     al,24h
-        je      fF1_usb
-        cmp     al,25h
-        je      fF1_ndrv
-        cmp     al,26h
-        je      fF1_sock
-        cmp     al,27h
-        je      fF1_netuse
-        cmp     al,28h
-        je      fF1_mode
-        cmp     al,29h
-        je      fF1_dbg
-        cmp     al,2Ah
-        je      fF1_ahci
-        cmp     al,2Bh
-        je      fF1_imem
-        jmp     i21_unsup
+        movzx   eax,byte ptr [ebp+F_EAX]        ; AL = the subfunction
+        cmp     eax,fF1_NSUB
+        jae     i21_unsup
+        jmp     dword ptr [fF1_table+eax*4]
+
+; A TABLE, as i21_table is: the subfunctions run from 0 with no gaps,
+; and this was a compare and a jump for each of them, the last one
+; reached after every other had been asked.  A handler is entered as
+; before - by a jump, with EAX the subfunction and nothing else of
+; the dispatcher's in a register.  A new subfunction is a new entry
+; at the end and a higher count above.
+fF1_table:
+        dd      fF1_ver, fF1_vol, fF1_rem, fF1_shell            ; 00h
+        dd      fF1_mem, fF1_crit, fF1_drv, fF1_null            ; 04h
+        dd      fF1_mcb, fF1_ems, fF1_ide, fF1_park             ; 08h
+        dd      fF1_disk, fF1_absrd, fF1_abswr, fF1_imount      ; 0Ch
+        dd      fF1_iumount, fF1_ireport, fF1_bus, fF1_fpu      ; 10h
+        dd      fF1_floppy, fF1_plog, fF1_cache, fF1_cdunit     ; 14h
+        dd      fF1_undel, fF1_delperm, xmn_call, fF1_reboot    ; 18h
+        dd      fF1_scsi, fF1_vflag, fF1_power, fF1_vbe         ; 1Ch
+        dd      fF1_lowmem, fF1_biosq, fF1_keyb, fF1_kbinj      ; 20h
+        dd      fF1_usb, fF1_ndrv, fF1_sock, fF1_netuse         ; 24h
+        dd      fF1_mode, fF1_dbg, fF1_ahci, fF1_imem           ; 28h
+IF ($ - fF1_table) NE fF1_NSUB * 4
+        .ERR    <fF1_table does not hold fF1_NSUB subfunctions>
+ENDIF
 
 ;--- AL=2Ah: the SATA ports, and how far each got.  EDI -> AHR_LEN
 ;--- bytes, laid out by the AHR_ and AHP_ equates.  \TESTS\AHCITEST
 ;--- prints them.
 fF1_ahci:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,AHR_LEN
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     edi,[ebp+F_EDI]
         mov     al,AHF_REPORT
@@ -11033,25 +11312,22 @@ fF1_usb:
         je      fF1_usbprobe
         jmp     i21_unsup
 fF1_usbdev:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,USBD_LEN
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     edi,[ebp+F_EDI]
         mov     al,USF_DEVICE
         jmp     short fF1_usbcall
 fF1_usbhc:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,USBH_LEN
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     edi,[ebp+F_EDI]
         mov     al,USF_HC
         jmp     short fF1_usbcall
 fF1_usbunit:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,24
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     edi,[ebp+F_EDI]
         mov     al,USF_UNIT
@@ -11074,8 +11350,7 @@ fF1_usbcall:
         jc      fF1_usbbad
         jmp     i21_ok
 fF1_usbbad:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 
 ;--- AL=23h: A KEY, AS IF THE KEYBOARD HAD SENT IT.  DL = a scan code.
 ;--- For the tests, which have nobody to press one: KBLTEST types a
@@ -11130,8 +11405,7 @@ fkb_set:
         jb      fkb_bad
         cmp     ecx,KBL_MAX
         ja      fkb_bad
-        mov     eax,[ebp+F_EDX]
-        call    cbuf_ok
+        call    cbuf_dx
         jc      buf_deny
         xor     esi,esi
         xor     edx,edx
@@ -11151,13 +11425,11 @@ fkb_set:
         call    dword ptr ds:[IOS_KBLAYOUT]
         jmp     i21_ok
 fkb_bad:
-        mov     ax,ERR_BADDATA
-        jmp     i21_fail
+        jmp     i21_ebaddata
 
 fkb_get:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,KBL_KEYS
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     al,KLS_GET
         call    dword ptr ds:[IOS_KBLAYOUT]
@@ -11234,8 +11506,7 @@ flm_read:
         add     eax,ecx
         cmp     eax,LMF_TOP
         ja      flm_bad
-        mov     eax,[ebp+F_EDI]
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     edi,[ebp+F_EDI]
         cld
@@ -11267,8 +11538,7 @@ flm_notram:
         jmp     i21_ok
 
 flm_bad:
-        mov     ax,ERR_BADDATA
-        jmp     i21_fail
+        jmp     i21_ebaddata
 
 ;--- AL=21h: A BIOS CALL THAT ONLY ASKS.  DL = the interrupt, ESI -> a
 ;--- BQ_LEN record (PMDOS.INC): the registers in, and the registers,
@@ -11285,9 +11555,8 @@ flm_bad:
 fF1_biosq:
         cmp     word ptr [ebp+F_CS],SEL_PROG_CS
         jne     i21_unsup
-        mov     eax,[ebp+F_ESI]
         mov     ecx,BQ_LEN
-        call    cbuf_ok
+        call    cbuf_si
         jc      buf_deny
         mov     esi,[ebp+F_ESI]
         mov     dl,[ebp+F_EDX]          ; the interrupt
@@ -11317,8 +11586,7 @@ fbq_next:
         add     ebx,4
         jmp     short fbq_scan
 fbq_deny:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 
 fbq_go:
         xor     ah,ah
@@ -11440,8 +11708,7 @@ fmt_send:
         mov     [ebp+F_EAX],eax
         jmp     i21_ok
 fmd_bad:
-        mov     ax,ERR_BADDATA
-        jmp     i21_fail
+        jmp     i21_ebaddata
 
 ;--- AL=18h: DELETE PROTECTION'S STATE.  EAX = UNDF_* bits, ECX = the
 ;--- share of the free space kept files may hold.  UNDELETE.EXE asks,
@@ -11465,9 +11732,8 @@ fF1_delperm:
 ;--- The record is cleared first for fF1_disk's reason: a caller that
 ;--- ignores the carry reads an absent unit as absent.
 fF1_cdunit:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,CDU_LEN
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     edi,[ebp+F_EDI]
         push    edi
@@ -11495,8 +11761,7 @@ fF1_scsi:
         cmp     byte ptr [ebp+F_EAX+2],SCF_DEVICE
         jne     i21_unsup
 fF1_scsilen:
-        mov     eax,[ebp+F_EDI]
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     edi,[ebp+F_EDI]
         mov     al,[ebp+F_EDX]
@@ -11533,9 +11798,8 @@ fF1_cache:
         je      fF1_cdrive
         jmp     i21_unsup
 fF1_cstat:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,CST_LEN
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     edi,[ebp+F_EDI]
         call    cache_status
@@ -11612,9 +11876,8 @@ fF1_fdbad:
 ;--- AL=15h: what the boot-time probes saw.  EDI -> PLOG_LEN bytes, laid
 ;--- out by the PLM_ and PLI_ equates.  \TESTS\HWPROBE prints them.
 fF1_plog:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,PLOG_LEN
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     edi,[ebp+F_EDI]
         call    dword ptr ds:[IOS_PROBELOG]
@@ -11689,9 +11952,8 @@ fF1_imem:
         je      fF1_imcopy
         jmp     i21_unsup
 fF1_imload:
-        mov     eax,[ebp+F_ESI]
         mov     ecx,[ebp+F_ECX]
-        call    cbuf_ok
+        call    cbuf_si
         jc      buf_deny
         mov     esi,[ebp+F_ESI]
         mov     ecx,[ebp+F_ECX]
@@ -11708,9 +11970,8 @@ fF1_imlro:
         mov     [ebp+F_EAX],eax
         jmp     i21_ok
 fF1_imcopy:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,[ebp+F_ECX]
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     al,[ebp+F_EBX]
         mov     edi,[ebp+F_EDI]
@@ -11722,9 +11983,8 @@ fF1_imcopy:
         jmp     i21_ok
 
 fF1_ireport:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,100
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         movzx   ecx,byte ptr [ebp+F_EBX]
         mov     edi,[ebp+F_EDI]
@@ -11732,8 +11992,7 @@ fF1_ireport:
         jc      fF1_irno
         jmp     i21_ok
 fF1_irno:
-        mov     ax,ERR_NOFILE
-        jmp     i21_fail
+        jmp     i21_enofile
 
 ;--- AL=0Ah: the IDE controller and how its disks are being talked to.
 ;--- DL = a device index 0-7, or FFh for the controller itself.
@@ -11960,17 +12219,7 @@ fF1_null:
         mov     [ebp+F_EAX],al
         jmp     i21_ok
 fF1_vol:
-        mov     al,[ebp+F_EDX]
-        or      al,al
-        jnz     fF1_expl
-        mov     al,[cur_drive]
-        jmp     short fF1_sel
-fF1_expl:
-        dec     al
-        cmp     al,MAX_DRIVES
-        jae     fF1_baddrv
-fF1_sel:
-        call    vol_select
+        call    f73_dldrv               ; the caller's DL: 0 = default, 1 = A:
         jc      fF1_baddrv
         mov     al,[fat_type]
         cmp     byte ptr [vol_fs],FS_EXFAT
@@ -11987,23 +12236,11 @@ fF1_width:
 ;--- own doing.
 fF1_rem:
         mov     al,[ebp+F_EDX]
-        or      al,al
-        jnz     fF1_rexp
-        mov     al,[cur_drive]
-        jmp     short fF1_rsel
-fF1_rexp:
-        dec     al
-        cmp     al,MAX_DRIVES
-        jae     fF1_baddrv
-fF1_rsel:
+        call    drv_arg
+        jc      fF1_baddrv
         call    vol_select              ; swap its state in (a failed
                                         ; mount still swaps - fine)
-        mov     byte ptr [fatsec_dirty],0
-        mov     byte ptr [fat12_dirty],0
-        mov     dword ptr [fatsec_lba],-1
-        mov     dword ptr [sec_lba],-1
-        mov     dword ptr [clusbuf_clus],-1
-        mov     dword ptr [dc_curord],-1
+        call    vol_discard
         mov     byte ptr [fat_ok],0
         call    vol_select              ; and mount it afresh
         jc      fF1_baddrv
@@ -12015,24 +12252,13 @@ fF1_rsel:
 ;--- SHELL= line the KERNEL is the only thing that knows which one it
 ;--- loaded - the shell cannot see its own command line's name.
 fF1_shell:
-        mov     eax,[ebp+F_EDX]
         mov     ecx,SHELLNAME_MAX
-        call    cbuf_ok
+        call    cbuf_dx
         jc      buf_deny
         mov     edi,[ebp+F_EDX]
         mov     esi,OFFSET shell_name
-        mov     ecx,SHELLNAME_MAX - 1
-fF1_scp:
-        mov     al,[esi]
-        mov     [edi],al
-        or      al,al
-        jz      fF1_sdone
-        inc     esi
-        inc     edi
-        dec     ecx
-        jnz     fF1_scp
-        mov     byte ptr [edi],0        ; terminated even if truncated
-fF1_sdone:
+        mov     ecx,SHELLNAME_MAX       ; with the NUL, which is written
+        call    net_copyz               ; even if the name is cut short
         jmp     i21_ok
 
 ;--- AL=4: what the machine has, as opposed to what the arena has left.
@@ -12156,9 +12382,8 @@ fF1_lsig:
         mov     dword ptr [f8_rec+F8_ADDR],ebx
 
 fF1_mout:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,F8_LEN
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     edi,[ebp+F_EDI]
         mov     esi,OFFSET f8_rec
@@ -12166,8 +12391,7 @@ fF1_mout:
         rep     movsd
         jmp     i21_ok
 fF1_mend:
-        mov     ax,ERR_NOFILE           ; "there is no such one"
-        jmp     i21_fail
+        jmp     i21_enofile           ; "there is no such one"
 
 ;--- AL=5: an INT 24h handler is leaving without returning.
 ;---
@@ -12219,9 +12443,8 @@ fF1_drv:
         cmp     al,MAX_DRIVES
         jae     fF1_baddrv
         call    drv_slot                ; -> EBX
-        mov     eax,[ebp+F_EDI]
         mov     ecx,DRV_LEN
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     edi,[ebp+F_EDI]
         mov     esi,ebx
@@ -12230,8 +12453,7 @@ fF1_drv:
         jmp     i21_ok
 
 fF1_baddrv:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 
 ;=====================================================================
 ; AL=0Ch - one PHYSICAL DISK.  DL = a BIOS drive number, EDI -> a
@@ -12385,8 +12607,7 @@ fF1_diskdone:
         jmp     i21_ok
 
 fF1_nodisk:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 
 ;--- the raw sectors -------------------------------------------------
 ; One routine with a flag, because the two differ in exactly one call
@@ -12438,6 +12659,8 @@ fF1_absdrv:
         jc      fF1_absbad
         jmp     i21_ok
 fF1_abswrgo:
+        inc     dword ptr [fat_nfepoch] ; the free counts may be wrong now,
+        inc     dword ptr [rcy_wgen]    ; and so may RECYCLE.INC's summary
         call    dword ptr ds:[IOS_WRBLK]
         jc      fF1_absbad
         ; ...and a raw write makes every cached copy of those sectors
@@ -12460,8 +12683,7 @@ fF1_abswrgo:
 fF1_absnone:
         jmp     i21_ok
 fF1_absmany:
-        mov     ax,ERR_BADDATA
-        jmp     i21_fail
+        jmp     i21_ebaddata
 
 ; WHICH failure, as DOS numbers it: the BIOS's status goes through the
 ; table INT 24h is shown codes from, and a critical-error code plus 19
@@ -12503,18 +12725,13 @@ fn1B:
         mov     al,[cur_drive]
         jmp     short f1B_sel
 fn1C:
-        mov     al,[ebp+F_EDX]
-        or      al,al
-        jnz     f1C_expl
-        mov     al,[cur_drive]
-        jmp     short f1B_sel
-f1C_expl:
-        dec     al                      ; 1-based -> logical
-        cmp     al,MAX_DRIVES
-        jae     f1B_bad
+        call    f73_dldrv               ; DL: 0 = the default drive
+        jc      f1B_bad
+        jmp     short f1B_have
 f1B_sel:
         call    vol_select
         jc      f1B_bad
+f1B_have:
 
         ; No low block, no answer.  It is allocated at boot out of
         ; conventional memory and four paragraphs have never failed,
@@ -12570,18 +12787,13 @@ fn1F:
         mov     al,[cur_drive]
         jmp     short f32_sel
 fn32:
-        mov     al,[ebp+F_EDX]
-        or      al,al
-        jnz     f32_expl
-        mov     al,[cur_drive]
-        jmp     short f32_sel
-f32_expl:
-        dec     al                      ; 1-based -> logical
-        cmp     al,MAX_DRIVES
-        jae     f32_bad
+        call    f73_dldrv               ; DL: 0 = the default drive
+        jc      f32_bad
+        jmp     short f32_have
 f32_sel:
         call    vol_select
         jc      f32_bad
+f32_have:
         cmp     byte ptr [vol_fs],FS_FAT
         jne     f32_bad
         cmp     word ptr ds:[vdm_lolseg],0
@@ -12634,9 +12846,8 @@ f38_named:
         cmp     word ptr [ebp+F_EDX],0FFFFh
         je      f38_set
 
-        mov     eax,[ebp+F_EDX]
         mov     ecx,CTRY_SIZE
-        call    cbuf_ok
+        call    cbuf_dx
         jc      buf_deny
         mov     esi,OFFSET ctry_block
         or      ebx,ebx
@@ -12681,8 +12892,7 @@ f38_set:
         jc      f38_wrong
         jmp     short f38_inuse
 f38_wrong:
-        mov     ax,ERR_NOFILE           ; what DOS says for a country it
-        jmp     i21_fail                ; has no table for
+        jmp     i21_enofile                ; has no table for
 
 ;=====================================================================
 ; 5Ch - lock and unlock a region of a file.  AL = 0 lock, 1 unlock,
@@ -12706,8 +12916,7 @@ fn5C:
         mov     al,[ebp+F_EAX]
         cmp     al,1
         ja      f5C_func
-        movzx   ebx,word ptr [ebp+F_EBX]
-        call    sft_get                 ; CF set = not an open handle
+        call    sft_getbx                 ; CF set = not an open handle
         jc      f5C_handle
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
         jnz     f5C_ok                  ; a device has no records
@@ -12725,11 +12934,9 @@ f5C_ok:
 f5C_refused:
         jmp     i21_fail                ; AX = 21h or 24h, as SHARE said
 f5C_handle:
-        mov     ax,ERR_BADHANDLE
-        jmp     i21_fail
+        jmp     i21_ebadh
 f5C_func:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 
 ;=====================================================================
 ; 63h - the DBCS lead-byte table.  DS:SI -> it, and the table is a
@@ -12756,8 +12963,7 @@ fn63:
         mov     byte ptr [ebp+F_EAX],0
         jmp     i21_ok
 f63_none:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 f63_interim:
         cmp     al,2
         ja      f63_none
@@ -12800,8 +13006,7 @@ fn6C:
         jne     f6C_bad                 ; 6C00h is the only form defined
         jmp     fn716C
 f6C_bad:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 
 ;=====================================================================
 ; 65h - extended country information.
@@ -12856,8 +13061,7 @@ fn65:
         je      f65_capstr
         cmp     al,0A2h
         je      f65_capasciz
-        mov     ax,ERR_FUNC             ; anything not invented yet
-        jmp     i21_fail
+        jmp     i21_unsup             ; anything not invented yet
 
 ;--- 01h: the country block, with the extended header on the front ---
 ; ES:DI -> buffer, CX = how big it is, BX = a code page and DX = a
@@ -12917,8 +13121,7 @@ f65_build:
 f65_fit:
         mov     word ptr [f65_ans+1],cx
         add     ecx,3
-        mov     eax,[ebp+F_EDI]         ; ECX is exactly what is written
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     word ptr [ebp+F_ECX],cx
         mov     ax,word ptr [ctry_syspage]
@@ -12928,8 +13131,7 @@ f65_fit:
         rep     movsb
         jmp     i21_ok
 f65_small:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 
 ;--- 02h/04h/05h/06h/07h: a table - EDX is its offset in the segment --
 ; The tables are the country's in use and there is one set of them, so
@@ -12951,9 +13153,8 @@ f65_tctry:
         cmp     ax,word ptr [ctry_page]
         jne     f65_small
 f65_tpage:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,5
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     edi,[ebp+F_EDI]
         mov     al,[ebp+F_EAX]
@@ -12981,8 +13182,7 @@ f65_capchar:
 f65_capstr:
         movzx   ecx,word ptr [ebp+F_ECX]
         jecxz   f65_strdone
-        mov     eax,[ebp+F_EDX]         ; all CX bytes are written, so all
-        call    cbuf_ok                 ; of them are measured, not just
+        call    cbuf_dx                 ; of them are measured, not just
         jc      buf_deny                ; the first (r3_flat's share)
         mov     esi,[ebp+F_EDX]
 f65_strloop:
@@ -13035,6 +13235,8 @@ f65_yes:
 f65_no:
         mov     word ptr [ebp+F_EAX],0
         jmp     i21_ok
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; Dispatch table 00h..6Ch
@@ -13217,14 +13419,14 @@ exec_skip   dd  0                       ; exec_load: how far into the cluster
 ; exec_cpenv fills it, so it is in _KBSS2 after clus_buf, where adding to
 ; it moves nothing a bus master is pointed at (DOSMAIN.ASM).  It is
 ; written before it is read on every EXEC, and dos_entry zeroes it.
-_DOS    ENDS
+_DDATA    ENDS
 _KBSS2  SEGMENT
 exec_env    db  SLOT_ENVMAX dup(?)
 IF SLOT_ENVMAX AND 3
         .ERR    what follows exec_env in _KBSS2 is not on a dword
 ENDIF
 _KBSS2  ENDS
-_DOS    SEGMENT
+_DDATA    SEGMENT
 
 ; One record per nesting level, describing the program that is WAITING
 ; - not the one running.
@@ -13258,3 +13460,5 @@ drv_ceil    dd  LD_DEFAULT              ; how far a NEW letter may go: what
 lastdrive_cfg db 0                      ; ...and what it said, uncapped: 26
                                         ; for Z:, 0 for no line.  RMDOS's
                                         ; count (PARK.INC, RMH_LASTDRV)
+_DDATA  ENDS
+_DOS    SEGMENT

@@ -95,9 +95,12 @@ procname endp
         endm
 
         INTCALL _int21, 21h
+; the PM-DOS build calls none of these three (SYS_D32.C)
+ifndef D32
         INTCALL _int25, 25h
         INTCALL _int26, 26h
         INTCALL _int31, 31h
+endif
 
         .data
 saved_esp       dd      0

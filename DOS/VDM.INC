@@ -126,40 +126,15 @@ k21_disp:
         call    brk_call
 k21_nobrk:
 
-        ; The SAME dispatch as int21_entry, and it has to be: this is
-        ; the door a DOS box comes in through, and any family missing
-        ; from here is a family that answers "invalid function" to a
-        ; guest and works perfectly from 32-bit code.  73h, F0h and F1h
-        ; were missing, which is why a guest could not move the cursor
-        ; through the kernel, ask for free space the FAT32 way, or read
-        ; the volume table - three calls that all appeared to exist.
-        movzx   eax,byte ptr [ebp+F_EAX+1]
-        cmp     eax,71h
-        je      k21_lfn
-        cmp     eax,73h
-        je      k21_fat32
-        cmp     eax,0F0h
-        je      k21_ext
-        cmp     eax,0F1h
-        je      k21_ext1
-        cmp     eax,I21_MAXFN
-        jae     k21_bad
-        call    dword ptr [i21_table+eax*4]
-        jmp     short k21_done
-k21_lfn:
-        call    fn71
-        jmp     short k21_done
-k21_fat32:
-        call    fn73
-        jmp     short k21_done
-k21_ext:
-        call    fnF0
-        jmp     short k21_done
-k21_ext1:
-        call    fnF1
-        jmp     short k21_done
-k21_bad:
-        call    i21_unsup
+        ; The SAME dispatch as int21_entry, and now the same code
+        ; (i21_dispatch, INT21.INC): this is the door a DOS box comes in
+        ; through, and any family missing from here is a family that
+        ; answers "invalid function" to a guest and works perfectly from
+        ; 32-bit code.  73h, F0h and F1h were missing while this was a
+        ; copy, which is why a guest could not move the cursor through
+        ; the kernel, ask for free space the FAT32 way, or read the
+        ; volume table - three calls that all appeared to exist.
+        call    i21_dispatch
 k21_done:
         call    jft_post                ; a no-op unless jft_pre asked
         dec     byte ptr ds:[DOS_INDOS]
@@ -545,7 +520,7 @@ vf_drive:
         cmp     byte ptr [esi+1],':'
         jne     vf_name
         mov     al,[esi]
-        call    vdm_upper
+        call    fsr_fold
         sub     al,'A'
         jb      vf_baddrv
         cmp     al,MAX_DRIVES
@@ -602,7 +577,7 @@ vdm_fcbpart:
         jnz     vfp_ch                          ; drive was already wrong
         mov     bl,1
 vfp_ch:
-        call    vdm_upper
+        call    nls_upname              ; as a file name is folded
         mov     [edi],al
         inc     edi
         inc     esi
@@ -672,15 +647,6 @@ vsp_yes:
         stc
         ret
 
-vdm_upper:
-        cmp     al,'a'
-        jb      vu_out
-        cmp     al,'z'
-        ja      vu_out
-        sub     al,20h
-vu_out:
-        ret
-
 ;=====================================================================
 ; vdm_env - build the guest's environment block in conventional memory.
 ;
@@ -710,18 +676,9 @@ vdm_env:
         mov     word ptr ds:[vdm_envseg],0
 
 ;--- the program's own path, fully qualified -------------------------
-        mov     esi,dword ptr ds:[vdm_pathp]
-        mov     edi,OFFSET vdm_envpath
-        mov     byte ptr [edi],0
-        xor     ecx,ecx                         ; CL = 0: the canonical form
-        mov     eax,7160h
-        call    k21
-        jnc     ve_named
-        mov     esi,dword ptr ds:[vdm_pathp]    ; truename can refuse a path
-        mov     edi,OFFSET vdm_envpath          ; the open is about to refuse
-        mov     ecx,EXEC_PATH_MAX - 1           ; too; use it as typed and
-        call    exec_cpz                        ; let that be the error
-ve_named:
+        mov     esi,dword ptr ds:[vdm_pathp]    ; with LFN=OFF too: see
+        mov     edi,OFFSET vdm_envpath          ; exec_qualify (INT21.INC)
+        call    exec_qualify
 
 ;--- how much is there? ----------------------------------------------
         xor     ecx,ecx
@@ -992,9 +949,10 @@ vl_fail:
 
 ;=====================================================================
 ; vl_winres - the program vl_exe is about to load is named at
-;             [vdm_pathp].  If it is WIN386.EXE, reserve the segment
-;             RMDOS.SYS will park in FIRST, so that it lies below the
-;             block WIN386 is given.
+;             [vdm_pathp].  If it is WIN386.EXE, or WSWAP.EXE or
+;             DSWAP.EXE (below), reserve the segment RMDOS.SYS will
+;             park in FIRST, so that it lies below the block that
+;             program is given.
 ;
 ; WHY THERE IS NOTHING FREE WHEN WINDOWS ASKS.  WIN386.EXE is linked
 ; with MAXALLOC = FFFFh, so it gets every paragraph in the box - and
@@ -1026,6 +984,18 @@ vl_fail:
 ; if the park never comes, WIN.COM's exit frees it like any other.  The
 ; name is the whole of the test for WIN386.EXE, which is also how
 ; Windows recognises EMM386, SMARTDRV and the rest of its own.
+;
+; AND BELOW THE STANDARD-MODE SWAPPER, WSWAP.EXE, which WIN.COM loads
+; in place of WIN386 and which loads DOSX.EXE - and DSWAP.EXE, its
+; partner that runs the DOS programs, which swaps the same way.  Standard
+; mode has room for RMDOS without this, but the room is above DOSX, and
+; to run a DOS program the swapper writes every byte from just above
+; itself to the top of conventional memory into a swap file, gives all
+; of it back to DOS, and ends; WIN.COM runs the program there, through
+; DSWAP.EXE, and then EXECs WSWAP again, which reads the file back over
+; the same memory.  RMDOS was inside that: free for the DOS program to load
+; over, and then put back as the swapper had copied it, in the middle
+; of one of RMDOS's own calls.  Below the swapper it is not in the copy.
 ;=====================================================================
 vl_winres:
         push    eax
@@ -1051,9 +1021,13 @@ vwr_sep:
         mov     ebx,esi
         jmp     short vwr_scan
 vwr_name:
-        mov     esi,OFFSET vwr_win386
+        mov     esi,OFFSET vwr_names
+vwr_nametry:
+        cmp     byte ptr [esi],0
+        je      vwr_out                         ; none of them
+        mov     edi,ebx                         ; the last component
 vwr_cmp:
-        mov     al,[ebx]
+        mov     al,[edi]
         cmp     al,'a'
         jb      vwr_up
         cmp     al,'z'
@@ -1061,12 +1035,20 @@ vwr_cmp:
         sub     al,20h
 vwr_up:
         cmp     al,[esi]
-        jne     vwr_out
+        jne     vwr_nameskip
         or      al,al
         jz      vwr_match
-        inc     ebx
+        inc     edi
         inc     esi
         jmp     short vwr_cmp
+vwr_nameskip:
+        cmp     byte ptr [esi],0                ; to the end of this name
+        je      vwr_namenext
+        inc     esi
+        jmp     short vwr_nameskip
+vwr_namenext:
+        inc     esi                             ; and past it, to the next
+        jmp     short vwr_nametry
 vwr_match:
         ; RMDOS's 64K, RMCD.SYS's room after it when there is a CD-ROM
         ; for it to serve (PARK.INC, park_loadcd), and the cache tables'
@@ -1075,25 +1057,10 @@ vwr_match:
         ; it is below WIN386 and global to every virtual machine, as
         ; MSCDEX and SMARTDRV loaded before Windows were.  What does not
         ; fit is left out: the tables first, then RMCD's room.
-        call    park_cmparas
-        mov     edi,ebx                         ; EDI = the tables', or 0
-        mov     esi,PARK_RMPARAS                ; ESI = RMDOS's, and RMCD's
-        call    park_cdfind
-        jc      vwr_try
-        add     esi,PARK_CDPARAS
-vwr_try:
-        lea     ebx,[esi+edi]
-        call    lm_alloc                        ; -> AX = the segment
-        jnc     vwr_have
-        or      edi,edi
-        jz      vwr_lesscd
-        xor     edi,edi
-        jmp     short vwr_try
-vwr_lesscd:
-        cmp     esi,PARK_RMPARAS
-        je      vwr_out                         ; no room: the park will say
-        mov     esi,PARK_RMPARAS
-        jmp     short vwr_try
+        call    park_rmalloc                    ; -> AX = the segment (PARK.INC:
+        jc      vwr_out                         ; the park asks for the same
+                                                ; block by the same routine).
+                                                ; No room: the park will say
 vwr_have:
         mov     word ptr ds:[park_resseg],ax
         movzx   edi,ax
@@ -1112,7 +1079,10 @@ vwr_out:
         pop     eax
         ret
 
-vwr_win386  db  'WIN386.EXE',0
+vwr_names   db  'WIN386.EXE',0                  ; 386 enhanced mode
+            db  'WSWAP.EXE',0                   ; standard mode's swappers
+            db  'DSWAP.EXE',0
+            db  0
 vwr_rmname  db  'RMDOS.SYS',0
 
 ;=====================================================================
@@ -1131,20 +1101,8 @@ vwr_rmname  db  'RMDOS.SYS',0
 ;=====================================================================
 vl_exe:
 ;--- how big is the program? -----------------------------------------
-        movzx   eax,word ptr ds:[vdm_hdrbuf+EXE_CP]
-        shl     eax,9                           ; pages of 512
-        movzx   edx,word ptr ds:[vdm_hdrbuf+EXE_CBLP]
-        or      edx,edx
-        jz      vx_whole                        ; 0 = the last page is full
-        sub     eax,512
-        add     eax,edx
-vx_whole:
-        movzx   edx,word ptr ds:[vdm_hdrbuf+EXE_CPARHDR]
-        shl     edx,4
-        mov     dword ptr ds:[vdm_hdrsz],edx
-        sub     eax,edx                         ; the load module proper
-        jbe     vx_badexe                       ; header claims to be all of it
-        mov     dword ptr ds:[vdm_imgsz],eax
+        call    vdm_exesize                     ; -> EAX = the load module
+        jc      vx_badexe                       ; header claims to be all of it
         add     eax,15
         shr     eax,4
         mov     dword ptr ds:[vdm_imgpar],eax
@@ -1194,71 +1152,16 @@ vx_got:
         mov     esi,dword ptr ds:[vdm_pathp]    ; program.s name, as DOS 4
         call    lm_setname                      ; onwards has done
 
-;--- read the load module in -----------------------------------------
-        mov     ebx,dword ptr ds:[vdm_hdl]
-        mov     ecx,dword ptr ds:[vdm_hdrsz]
-        mov     eax,4200h                       ; past the header
-        call    k21
-        jc      vl_close
-
-        movzx   edx,word ptr ds:[vdm_loadseg]
-        shl     edx,4
-        mov     ebx,dword ptr ds:[vdm_hdl]
-        mov     ecx,dword ptr ds:[vdm_imgsz]    ; may be well over 64K, and
-        mov     eax,3F00h                       ; the kernel's read is 32-bit
-        call    k21
-        jc      vl_close
-
-;--- and relocate it -------------------------------------------------
-        movzx   eax,word ptr ds:[vdm_hdrbuf+EXE_CRLC]
-        mov     dword ptr ds:[vdm_relcnt],eax
-        or      eax,eax
-        jz      vx_ready                        ; a .EXE with no fixups is
-                                                ; unusual but perfectly legal
-        movzx   ecx,word ptr ds:[vdm_hdrbuf+EXE_LFARLC]
-        mov     ebx,dword ptr ds:[vdm_hdl]
-        mov     eax,4200h
-        call    k21
-        jc      vl_close
-
-vx_batch:
-        mov     ecx,dword ptr ds:[vdm_relcnt]
-        or      ecx,ecx
-        jz      vx_ready
-        cmp     ecx,VDM_RELBAT
-        jbe     vx_some
-        mov     ecx,VDM_RELBAT
-vx_some:
-        mov     dword ptr ds:[vdm_relthis],ecx
-        shl     ecx,2                           ; four bytes an entry
-        mov     edx,OFFSET vdm_relbuf
-        mov     ebx,dword ptr ds:[vdm_hdl]
-        mov     eax,3F00h
-        call    k21
-        jc      vl_close
-
-        mov     esi,OFFSET vdm_relbuf
-        mov     ecx,dword ptr ds:[vdm_relthis]
-vx_one:
-        movzx   eax,word ptr [esi+2]            ; the fixup's own segment,
-        movzx   edx,word ptr ds:[vdm_loadseg]   ; itself relative to the load
-        add     eax,edx
-        shl     eax,4
-        movzx   edx,word ptr [esi]              ; and its offset within that
-        add     eax,edx
-        movzx   ebx,word ptr ds:[vdm_loadseg]   ; INSIDE THE MODULE, or the
-        shl     ebx,4                           ; file is not an .EXE - see
-        call    vdm_fixok                       ; vdm_fixok
-        jc      vx_badexe
-        mov     dx,word ptr ds:[vdm_loadseg]
-        add     word ptr [eax],dx               ; the fixup itself
-        add     esi,4
-        loop    vx_one
-
-        mov     eax,dword ptr ds:[vdm_relthis]
-        sub     dword ptr ds:[vdm_relcnt],eax
-        jmp     vx_batch
-
+;--- read the load module in, and relocate it ------------------------
+; A program's fixups are found at the load segment and given the load
+; segment: one number.  (An overlay's are two - vov_exe.)
+        movzx   ebx,word ptr ds:[vdm_loadseg]
+        mov     edx,ebx
+        call    vdm_exefix
+        jnc     vx_ready
+        or      al,al
+        jz      vl_close                        ; the file would not read
+        jmp     vx_badexe                       ; a fixup outside the module
 ;--- the context a .EXE expects --------------------------------------
 vx_ready:
         mov     ebx,dword ptr ds:[vdm_hdl]      ; done with the file
@@ -1523,7 +1426,9 @@ dvs_which:
         cmp     eax,DVS_CCPAD
         je      dvw_pad
         ja      dvw_no
-        xor     edx,edx
+        cmp     eax,DVS_LEN             ; the second stub is INT 21h's, and
+        je      dvw_21                  ; nearly every halt here is that one:
+        xor     edx,edx                 ; no divide for it (dvs_served says 1)
         mov     ecx,DVS_LEN
         div     ecx
         or      edx,edx
@@ -1531,6 +1436,12 @@ dvs_which:
         cmp     byte ptr [dvs_served+eax],0
         je      dvw_no                           ; an IRET, which cannot halt
         add     eax,20h
+        pop     edx
+        pop     ecx
+        clc
+        ret
+dvw_21:
+        mov     eax,21h
         pop     edx
         pop     ecx
         clc
@@ -1818,19 +1729,18 @@ vli_name:
 vli_devdone:
 
         ; THE COUNTRY TABLES - see GNLS_ in PMDOS.INC for why they are
-        ; here at all.  Uppercase first, and it is the identity: the
-        ; kernel's own 20h-22h upper-case ASCII and leave 80h-FFh as they
-        ; are, and a table that disagreed with them would make FIND /I
-        ; and 6520h two different answers to one question.
+        ; here at all.  Uppercase first: code page 437's, as MS-DOS has
+        ; it built in and as COUNTRY.SYS has it for the United States
+        ; (vdm_nlsup437).  It was the identity while the kernel folded
+        ; a to z in a file name and nothing else; a file name is folded
+        ; by this table now (nls_upname, NLS.INC), and 6520h and FIND /I
+        ; answer from the same bytes.
         mov     edi,DOSDATA + GNLS_UPCASE
         mov     word ptr [edi],128
         add     edi,2
-        mov     al,80h
-vli_up:
-        mov     [edi],al
-        inc     edi
-        inc     al
-        jnz     vli_up
+        mov     esi,OFFSET vdm_nlsup437
+        mov     ecx,128 / 4
+        rep     movsd
 
         ; The filename terminators, exactly as MS-DOS 6 lays them out.
         mov     esi,OFFSET vdm_nlsterm
@@ -1983,21 +1893,16 @@ vdm_devlist:
 ; that MATTERS is cur_own and dta_ptr, which belong to the 32-bit shell
 ; and have to come back exactly.
 ;=====================================================================
-vdm_push:
-        pushad
-        mov     eax,dword ptr ds:[vdm_depth]
-        cmp     eax,VDM_MAXNEST
-        jae     vpu_full
-        imul    eax,VF_LEN
-        add     eax,OFFSET vdm_stack
-        mov     edi,eax
-
-        push    edi                             ; the context, whole
+;--- vdm_fsave - the running program into the VF_ frame at EDI: the
+;--- context, and the seven that go with it.  EDI is kept; EAX, ECX and
+;--- ESI are used.  vdm_push's frames and 4Bh AL=1's vdm_lframe are both
+;--- filled here, so a field added to the frame is added once.
+vdm_fsave:
+        push    edi
         mov     esi,OFFSET vdm_ctx
         mov     ecx,V86C_SIZE / 4
         rep     movsd
         pop     edi
-
         mov     eax,dword ptr [cur_own]
         mov     [edi+VF_OWN],eax
         mov     eax,dword ptr [dta_ptr]
@@ -2012,6 +1917,44 @@ vdm_push:
         mov     [edi+VF_CURPSP],ax
         mov     ax,word ptr ds:[vdm_parpsp]
         mov     [edi+VF_PARPSP],ax
+        ret
+
+;--- vdm_frest - the VF_ frame at ESI made the running program again.
+;--- ESI is kept; EAX, ECX and EDI are used.
+vdm_frest:
+        push    esi
+        mov     edi,OFFSET vdm_ctx
+        mov     ecx,V86C_SIZE / 4
+        rep     movsd
+        pop     esi
+        mov     eax,[esi+VF_OWN]
+        mov     dword ptr [cur_own],eax
+        mov     eax,[esi+VF_DTA]
+        mov     dword ptr [dta_ptr],eax
+        mov     ax,[esi+VF_PSPSEG]
+        mov     word ptr ds:[vdm_pspseg],ax
+        mov     ax,[esi+VF_ENVSEG]
+        mov     word ptr ds:[vdm_envseg],ax
+        mov     ax,[esi+VF_PARAS]
+        mov     word ptr ds:[vdm_paras],ax
+        mov     ax,[esi+VF_CURPSP]
+        mov     word ptr ds:[vdm_curpsp],ax
+        mov     ax,[esi+VF_PARPSP]
+        mov     word ptr ds:[vdm_parpsp],ax
+        ret
+
+vdm_push:
+        pushad
+        mov     eax,dword ptr ds:[vdm_depth]
+        cmp     eax,VDM_MAXNEST
+        jae     vpu_full
+        imul    eax,VF_LEN
+        add     eax,OFFSET vdm_stack
+        mov     edi,eax
+
+        call    vdm_fsave                       ; the context, whole, and
+                                                ; the seven that go with it
+
 
         ; And its floating-point state, which is in the registers the
         ; next program is about to have (FPSTATE.INC).
@@ -2041,26 +1984,8 @@ vdm_pop:
         add     eax,OFFSET vdm_stack
         mov     esi,eax
 
-        push    esi
-        mov     edi,OFFSET vdm_ctx
-        mov     ecx,V86C_SIZE / 4
-        rep     movsd
-        pop     esi
+        call    vdm_frest
 
-        mov     eax,[esi+VF_OWN]
-        mov     dword ptr [cur_own],eax
-        mov     eax,[esi+VF_DTA]
-        mov     dword ptr [dta_ptr],eax
-        mov     ax,[esi+VF_PSPSEG]
-        mov     word ptr ds:[vdm_pspseg],ax
-        mov     ax,[esi+VF_ENVSEG]
-        mov     word ptr ds:[vdm_envseg],ax
-        mov     ax,[esi+VF_PARAS]
-        mov     word ptr ds:[vdm_paras],ax
-        mov     ax,[esi+VF_CURPSP]
-        mov     word ptr ds:[vdm_curpsp],ax
-        mov     ax,[esi+VF_PARPSP]
-        mov     word ptr ds:[vdm_parpsp],ax
 
         mov     eax,dword ptr ds:[vdm_depth]    ; and its floating-point
         add     eax,FPS_BOX                     ; state, whatever the one
@@ -2135,11 +2060,8 @@ vtk_out:
 ;=====================================================================
 vdm_ivtinit:
         pushad
-        push    dword ptr [cur_own]
-        mov     dword ptr [cur_own],0
         mov     ebx,VDM_MAXNEST * 400h
-        call    arena_alloc
-        pop     dword ptr [cur_own]
+        call    arena_sysalloc
         jc      vvi_out
         mov     dword ptr ds:[vdm_ivtsave],eax
 vvi_out:
@@ -2317,13 +2239,17 @@ crit_direct:
 ; program waiting for an interrupt; off, and it is one that has
 ; genuinely stopped.
 vdm_halt:
+        ; THE DOS STUBS ARE ASKED ABOUT FIRST: every DOS call a box
+        ; makes halts on one, and PMIO's three address tests used to run
+        ; ahead of it each time.  Each test looks for a segment of its
+        ; own, so the order decides nothing but the cost.
+        call    dvs_which               ; a DOS vector's stub, or the ^C pad:
+        jnc     vdm_dvs                 ; EAX says which
         mov     esi,OFFSET vdm_ctx      ; the mouse's INT 33h stub, which
         movzx   eax,word ptr ds:[vdm_pspseg]    ; PMIO answers itself; the
         or      eax,MSTOK_BOX                   ; program is named so that
         call    dword ptr ds:[IOS_MSHLT]        ; its handler can be put
         jnc     vdm_loop                        ; away when it ends
-        call    dvs_which               ; a DOS vector's stub, or the ^C pad:
-        jnc     vdm_dvs                 ; EAX says which
         call    xms_iscb
         jnc     vh_xms
         call    dpmi_iscb
@@ -2498,15 +2424,8 @@ vdm_sabs:
 ;--- vdm_cretf - the half of an IRET INT 25h and 26h do: IP and CS off
 ;--- the guest's stack, and FLAGS read but left there.
 vdm_cretf:
-        push    eax
-        call    vdm_cpop
-        mov     dword ptr [vdm_ctx+V86C_EIP],eax
-        call    vdm_cpop
-        mov     dword ptr [vdm_ctx+V86C_CS],eax
-        call    vdm_cpop                ; a look at the flags...
-        mov     dword ptr [vdm_ctx+V86C_FLAGS],eax
+        call    vdm_ciret               ; IP, CS, and a look at the flags...
         sub     word ptr [vdm_ctx+V86C_ESP],2   ; ...which stay where they are
-        pop     eax
         ret
 
 vdm_int:
@@ -2735,9 +2654,9 @@ d12_date:
 ;--- 11h: DS:SI to ES:DI, upper-cased, '/' made '\'; both left past
 ;--- their NULs
 d12_strcpy:
-        call    d12_dssi
+        call    ems_dssi
         mov     ebx,esi
-        call    d12_esdi
+        call    ems_esdi
 d12_cpy:
         mov     al,[ebx]
         inc     ebx
@@ -2754,10 +2673,10 @@ d12_cpy:
 ;--- 12h: CX = the length of the string at ES:DI, its NUL included
 ;--- 25h: the same, at DS:SI
 d12_strlen:
-        call    d12_esdi
+        call    ems_esdi
         jmp     short d12_len
 d12_dstrlen:
-        call    d12_dssi
+        call    ems_dssi
         mov     edi,esi
 d12_len:
         xor     ecx,ecx
@@ -2793,7 +2712,7 @@ d12_pcset:
 ;--- 1Ah: a drive letter at DS:SI?  AL = 0 if none, else 1 for A: and
 ;--- SI past the colon - and FFh if the "letter" was not one
 d12_drvtext:
-        call    d12_dssi
+        call    ems_dssi
         xor     eax,eax
         cmp     byte ptr [esi],0
         je      d12_dtset
@@ -2813,8 +2732,8 @@ d12_dtset:
 ;--- 1Eh: ZF if DS:SI and ES:DI name the same thing, DOS's way: case
 ;--- does not count and nor does which slash
 d12_strcmp:
-        call    d12_dssi
-        call    d12_esdi
+        call    ems_dssi
+        call    ems_esdi
 d12_cmpl:
         mov     al,[esi]
         inc     esi
@@ -2879,19 +2798,8 @@ d12_zf:
 d12_zfout:
         ret
 
-; DS:SI and ES:DI, flat
-d12_dssi:
-        mov     esi,dword ptr [vdm_ctx+V86C_DS]
-        shl     esi,4
-        movzx   eax,word ptr [vdm_ctx+V86C_ESI]
-        add     esi,eax
-        ret
-d12_esdi:
-        mov     edi,dword ptr [vdm_ctx+V86C_ES]
-        shl     edi,4
-        movzx   eax,word ptr [vdm_ctx+V86C_EDI]
-        add     edi,eax
-        ret
+; (DS:SI and ES:DI flat are ems_dssi and ems_esdi, EMS.INC, which keep
+; EAX as well: the pair that stood here was the same two routines.)
 
 d12_arg     dd  0
 
@@ -3429,8 +3337,7 @@ vdm_alloc:
         mov     word ptr [vdm_ctx+V86C_EAX],ax
         mov     dx,word ptr ds:[vdm_curpsp]
         call    lm_setown
-        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
-        jmp     vdm_loop
+        jmp     vdm_okloop
 va_fail:
         mov     word ptr [vdm_ctx+V86C_EAX],ERR_NOMEM
         mov     word ptr [vdm_ctx+V86C_EBX],bx
@@ -3441,20 +3348,17 @@ vdm_dealloc:                                    ; 49h - ES = the block
         mov     eax,dword ptr [vdm_ctx+V86C_ES]
         call    lm_free
         jc      vf_fail
-        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
-        jmp     vdm_loop
+        jmp     vdm_okloop
 vf_fail:
-        mov     word ptr [vdm_ctx+V86C_EAX],ERR_BADBLOCK
-        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
-        jmp     vdm_loop
+        mov     ax,ERR_BADBLOCK
+        jmp     vdm_failax
 
 vdm_setblock:                                   ; 4Ah - ES, BX paragraphs
         mov     eax,dword ptr [vdm_ctx+V86C_ES]
         movzx   ebx,word ptr [vdm_ctx+V86C_EBX]
         call    lm_resize
         jc      vsb_fail
-        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
-        jmp     vdm_loop
+        jmp     vdm_okloop
 vsb_fail:
         mov     word ptr [vdm_ctx+V86C_EAX],ERR_NOMEM
         mov     word ptr [vdm_ctx+V86C_EBX],bx
@@ -3464,8 +3368,7 @@ vsb_fail:
 vdm_getpsp:                                     ; 62h/51h - BX = our PSP
         movzx   eax,word ptr ds:[vdm_curpsp]
         mov     word ptr [vdm_ctx+V86C_EBX],ax
-        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
-        jmp     vdm_loop
+        jmp     vdm_okloop
 
 ; 50h - set the current PSP.  It moves what 51h/62h answer and NOTHING
 ; else: the block this VM will give back at the end is the one it was
@@ -3475,8 +3378,7 @@ vdm_getpsp:                                     ; 62h/51h - BX = our PSP
 vdm_setpsp:
         mov     eax,dword ptr [vdm_ctx+V86C_EBX]
         mov     word ptr ds:[vdm_curpsp],ax
-        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
-        jmp     vdm_loop
+        jmp     vdm_okloop
 
 vdm_getdta:                                     ; 2Fh - ES:BX = the DTA
         mov     eax,dword ptr [dta_ptr]         ; flat, back to a far pointer
@@ -3502,8 +3404,7 @@ vdm_indosptr:
         call    dd_split                        ; -> DX:AX
         mov     word ptr [vdm_ctx+V86C_EBX],ax
         mov     dword ptr [vdm_ctx+V86C_ES],edx
-        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
-        jmp     vdm_loop
+        jmp     vdm_okloop
 
 ; 52h - ES:BX = the list of lists.  DOS's most-used undocumented call,
 ; and the one this bridge could NOT pass through to the kernel: fn52
@@ -3736,8 +3637,7 @@ vdm_lol:
         jc      vl_nolol
         mov     word ptr [vdm_ctx+V86C_EBX],GLOL_PTR
         mov     dword ptr [vdm_ctx+V86C_ES],eax
-        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
-        jmp     vdm_loop
+        jmp     vdm_okloop
 vl_nolol:
         ; No low memory at boot, so there is nothing to point at.  CF
         ; set is not an answer real DOS ever gives to 52h, but a caller
@@ -4279,6 +4179,17 @@ vdm_child:
         ; needs 32-bit DOS.
         mov     edx,OFFSET vdm_cpath
         call    exec_kind
+        ; A FILE THAT WILL NOT OPEN IS REFUSED WITH THE OPEN'S OWN ANSWER,
+        ; as MS-DOS's EXEC refuses it, and once: a directory on the way
+        ; that is not there 3, a directory or the root 5, no such file 2
+        ; (OPENCR2 and F24B, NOTES 2026-12-01).  It went on to vdm_load,
+        ; which opened it again and said 2 - and on an empty diskette
+        ; drive asked INT 24h four times where MS-DOS asks once.
+        cmp     eax,EK_NOFILE
+        jne     vc_found
+        mov     ax,word ptr ds:[exec_operr]     ; (INT21.INC, exec_kind)
+        jmp     vdm_failax
+vc_found:
         cmp     eax,EK_D32
         je      vdm_d32
 
@@ -4316,17 +4227,13 @@ vc_failed:
         ; where it was and hands it the failure through 4Bh.
         call    vdm_pop
         movzx   eax,word ptr ds:[vdm_err]
-        mov     word ptr [vdm_ctx+V86C_EAX],ax
-        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
-        jmp     vdm_loop
+        jmp     vdm_failax
 vc_badfn:
-        mov     word ptr [vdm_ctx+V86C_EAX],ERR_FUNC
-        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
-        jmp     vdm_loop
+        mov     ax,ERR_FUNC
+        jmp     vdm_failax
 vc_deep:
-        mov     word ptr [vdm_ctx+V86C_EAX],ERR_NOMEM
-        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
-        jmp     vdm_loop
+        mov     ax,ERR_NOMEM
+        jmp     vdm_failax
 
 ;=====================================================================
 ; vdm_d32 - a DOS program has asked 4Bh for a 32-bit one.
@@ -4599,25 +4506,9 @@ vca_flat:
 vc_load1:
         call    vc_args                 ; path, tail, FCBs, environment
 
-        mov     esi,OFFSET vdm_ctx      ; park the caller, whole
-        mov     edi,OFFSET vdm_lframe
-        mov     ecx,V86C_SIZE / 4
-        rep     movsd
-        mov     edi,OFFSET vdm_lframe
-        mov     eax,dword ptr [cur_own]
-        mov     [edi+VF_OWN],eax
-        mov     eax,dword ptr [dta_ptr]
-        mov     [edi+VF_DTA],eax
-        mov     ax,word ptr ds:[vdm_pspseg]
-        mov     [edi+VF_PSPSEG],ax
-        mov     ax,word ptr ds:[vdm_envseg]
-        mov     [edi+VF_ENVSEG],ax
-        mov     ax,word ptr ds:[vdm_paras]
-        mov     [edi+VF_PARAS],ax
-        mov     ax,word ptr ds:[vdm_curpsp]
-        mov     [edi+VF_CURPSP],ax
-        mov     ax,word ptr ds:[vdm_parpsp]
-        mov     [edi+VF_PARPSP],ax
+        mov     edi,OFFSET vdm_lframe   ; park the caller, whole
+        call    vdm_fsave
+
 
         mov     ax,word ptr ds:[vdm_curpsp]     ; the loaded program's
         mov     word ptr ds:[vdm_parpsp],ax     ; parent is whoever asked
@@ -4661,40 +4552,21 @@ vc_load1:
         ; reads to find the program it has just been handed.
         mov     eax,dword ptr ds:[vl1_psp]
         mov     word ptr [vdm_ctx+V86C_EAX],ax
-        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
-        jmp     vdm_loop
+        jmp     vdm_okloop
 
 vl1_failed:
         movzx   eax,word ptr ds:[vdm_err]
         mov     dword ptr ds:[vl1_psp],eax
         call    vl1_unpark
         mov     eax,dword ptr ds:[vl1_psp]
-        mov     word ptr [vdm_ctx+V86C_EAX],ax
-        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
-        jmp     vdm_loop
+        jmp     vdm_failax
 
 ;--- put the caller back exactly as it was ---------------------------
 vl1_unpark:
         pushad
         mov     esi,OFFSET vdm_lframe
-        mov     edi,OFFSET vdm_ctx
-        mov     ecx,V86C_SIZE / 4
-        rep     movsd
-        mov     esi,OFFSET vdm_lframe
-        mov     eax,[esi+VF_OWN]
-        mov     dword ptr [cur_own],eax
-        mov     eax,[esi+VF_DTA]
-        mov     dword ptr [dta_ptr],eax
-        mov     ax,[esi+VF_PSPSEG]
-        mov     word ptr ds:[vdm_pspseg],ax
-        mov     ax,[esi+VF_ENVSEG]
-        mov     word ptr ds:[vdm_envseg],ax
-        mov     ax,[esi+VF_PARAS]
-        mov     word ptr ds:[vdm_paras],ax
-        mov     ax,[esi+VF_CURPSP]
-        mov     word ptr ds:[vdm_curpsp],ax
-        mov     ax,[esi+VF_PARPSP]
-        mov     word ptr ds:[vdm_parpsp],ax
+        call    vdm_frest
+
         popad
         ret
 
@@ -4792,119 +4664,168 @@ vov_flen:
 
 ;--- an .EXE overlay: the load module, then its fixups ---------------
 vov_exe:
-        movzx   eax,word ptr ds:[vdm_hdrbuf+EXE_CP]
-        shl     eax,9
-        movzx   edx,word ptr ds:[vdm_hdrbuf+EXE_CBLP]
-        or      edx,edx
-        jz      vov_whole
-        sub     eax,512
-        add     eax,edx
-vov_whole:
-        movzx   edx,word ptr ds:[vdm_hdrbuf+EXE_CPARHDR]
-        shl     edx,4
-        mov     dword ptr ds:[vdm_hdrsz],edx
-        sub     eax,edx
-        jbe     vov_badfmt
-        mov     dword ptr ds:[vdm_imgsz],eax
+        call    vdm_exesize
+        jc      vov_badfmt
         call    vov_where
         jc      vov_deny
 
-        mov     ebx,dword ptr ds:[vdm_hdl]
-        mov     ecx,dword ptr ds:[vdm_hdrsz]
-        mov     eax,4200h
-        call    k21
-        jc      vov_ioerr
-        mov     edx,dword ptr ds:[vov_seg]
-        shl     edx,4
-        mov     ebx,dword ptr ds:[vdm_hdl]
-        mov     ecx,dword ptr ds:[vdm_imgsz]
-        mov     eax,3F00h
-        call    k21
-        jc      vov_ioerr
-
-        movzx   eax,word ptr ds:[vdm_hdrbuf+EXE_CRLC]
-        mov     dword ptr ds:[vdm_relcnt],eax
-        or      eax,eax
-        jz      vov_done
-        movzx   ecx,word ptr ds:[vdm_hdrbuf+EXE_LFARLC]
-        mov     ebx,dword ptr ds:[vdm_hdl]
-        mov     eax,4200h
-        call    k21
-        jc      vov_ioerr
-vov_batch:
-        mov     ecx,dword ptr ds:[vdm_relcnt]
-        or      ecx,ecx
-        jz      vov_done
-        cmp     ecx,VDM_RELBAT
-        jbe     vov_some
-        mov     ecx,VDM_RELBAT
-vov_some:
-        mov     dword ptr ds:[vdm_relthis],ecx
-        shl     ecx,2
-        mov     edx,OFFSET vdm_relbuf
-        mov     ebx,dword ptr ds:[vdm_hdl]
-        mov     eax,3F00h
-        call    k21
-        jc      vov_ioerr
-        mov     esi,OFFSET vdm_relbuf
-        mov     ecx,dword ptr ds:[vdm_relthis]
-vov_one:
         ; THE FIXUP IS FOUND AT THE LOAD SEGMENT AND ADJUSTED BY THE
         ; RELOCATION FACTOR, and those are two different numbers here
         ; where for a program they are one.  An overlay is read into
         ; the caller's memory at one place and may be meant to run
         ; addressed from another; the caller knows which and says so
         ; in the second word of the block.
-        movzx   eax,word ptr [esi+2]
-        mov     edx,dword ptr ds:[vov_seg]
+        mov     ebx,dword ptr ds:[vov_seg]
+        movzx   edx,word ptr ds:[vov_fix]
+        call    vdm_exefix
+        jnc     vov_done
+        or      al,al
+        jz      vov_ioerr
+        jmp     vov_badfmt
+
+;---------------------------------------------------------------------
+; vdm_exesize - vdm_hdrsz and vdm_imgsz out of the .EXE header in
+;               vdm_hdrbuf.  -> EAX = the load module's bytes.  CF when
+;               the header claims to be the whole file.  EDX is used.
+;               A program's load and an overlay's both ask here.
+;---------------------------------------------------------------------
+vdm_exesize:
+        movzx   eax,word ptr ds:[vdm_hdrbuf+EXE_CP]
+        shl     eax,9                           ; pages of 512
+        movzx   edx,word ptr ds:[vdm_hdrbuf+EXE_CBLP]
+        or      edx,edx
+        jz      vxs_whole                       ; 0 = the last page is full
+        sub     eax,512
         add     eax,edx
+vxs_whole:
+        movzx   edx,word ptr ds:[vdm_hdrbuf+EXE_CPARHDR]
+        shl     edx,4
+        mov     dword ptr ds:[vdm_hdrsz],edx
+        sub     eax,edx                         ; the load module proper
+        jbe     vxs_bad
+        mov     dword ptr ds:[vdm_imgsz],eax
+        clc
+        ret
+vxs_bad:
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; vdm_exefix - the load module of the .EXE on [vdm_hdl] read in at
+;              segment EBX, and each of its fixups found there and
+;              given EDX.  vdm_exesize has been asked.  -> CF clear when
+;              it is done.  CF set: AL = 0 the file would not seek or
+;              read, AL = 1 a fixup lies outside the module (vdm_fixok).
+;              The file is left open; every register is used.
+;---------------------------------------------------------------------
+vdm_exefix:
+        mov     dword ptr ds:[vdm_fixseg],ebx
+        mov     dword ptr ds:[vdm_fixadd],edx
+        mov     ebx,dword ptr ds:[vdm_hdl]
+        mov     ecx,dword ptr ds:[vdm_hdrsz]
+        mov     eax,4200h                       ; past the header
+        call    k21
+        jc      vxf_io
+        mov     edx,dword ptr ds:[vdm_fixseg]
+        shl     edx,4
+        mov     ebx,dword ptr ds:[vdm_hdl]
+        mov     ecx,dword ptr ds:[vdm_imgsz]    ; may be well over 64K, and
+        mov     eax,3F00h                       ; the kernel's read is 32-bit
+        call    k21
+        jc      vxf_io
+
+        movzx   eax,word ptr ds:[vdm_hdrbuf+EXE_CRLC]
+        mov     dword ptr ds:[vdm_relcnt],eax
+        or      eax,eax
+        jz      vxf_done                        ; a .EXE with no fixups is
+                                                ; unusual but perfectly legal
+        movzx   ecx,word ptr ds:[vdm_hdrbuf+EXE_LFARLC]
+        mov     ebx,dword ptr ds:[vdm_hdl]
+        mov     eax,4200h
+        call    k21
+        jc      vxf_io
+vxf_batch:
+        mov     ecx,dword ptr ds:[vdm_relcnt]
+        or      ecx,ecx
+        jz      vxf_done
+        cmp     ecx,VDM_RELBAT
+        jbe     vxf_some
+        mov     ecx,VDM_RELBAT
+vxf_some:
+        mov     dword ptr ds:[vdm_relthis],ecx
+        shl     ecx,2                           ; four bytes an entry
+        mov     edx,OFFSET vdm_relbuf
+        mov     ebx,dword ptr ds:[vdm_hdl]
+        mov     eax,3F00h
+        call    k21
+        jc      vxf_io
+        mov     esi,OFFSET vdm_relbuf
+        mov     ecx,dword ptr ds:[vdm_relthis]
+vxf_one:
+        movzx   eax,word ptr [esi+2]            ; the fixup's own segment,
+        add     eax,dword ptr ds:[vdm_fixseg]   ; itself relative to the load
         shl     eax,4
-        movzx   edx,word ptr [esi]
+        movzx   edx,word ptr [esi]              ; and its offset within that
         add     eax,edx
-        mov     ebx,dword ptr ds:[vov_seg]      ; inside the overlay, or the
-        shl     ebx,4                           ; file is not one
-        call    vdm_fixok
-        jc      vov_badfmt
-        mov     dx,word ptr ds:[vov_fix]
-        add     word ptr [eax],dx
+        mov     ebx,dword ptr ds:[vdm_fixseg]   ; INSIDE THE MODULE, or the
+        shl     ebx,4                           ; file is not an .EXE - see
+        call    vdm_fixok                       ; vdm_fixok
+        jc      vxf_fmt
+        mov     dx,word ptr ds:[vdm_fixadd]
+        add     word ptr [eax],dx               ; the fixup itself
         add     esi,4
-        loop    vov_one
+        loop    vxf_one
         mov     eax,dword ptr ds:[vdm_relthis]
         sub     dword ptr ds:[vdm_relcnt],eax
-        jmp     vov_batch
+        jmp     vxf_batch
+vxf_done:
+        clc
+        ret
+vxf_io:
+        xor     al,al
+        stc
+        ret
+vxf_fmt:
+        mov     al,1
+        stc
+        ret
 
+;---------------------------------------------------------------------
+; vdm_okloop - the call worked: carry clear for the box, and back to
+;              the loop.  vdm_failax - it did not: AX is the DOS error
+;              the box gets, with carry.  Two dozen handlers ended in
+;              one or the other, written out.
+;---------------------------------------------------------------------
+vdm_okloop:
+        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
+        jmp     vdm_loop
+vdm_failax:
+        mov     word ptr [vdm_ctx+V86C_EAX],ax
+        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
+        jmp     vdm_loop
 vov_done:
         mov     ebx,dword ptr ds:[vdm_hdl]
         mov     eax,3E00h
         call    k21
-        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
-        jmp     vdm_loop
+        jmp     vdm_okloop
 
+vov_deny:                               ; on the kernel's own memory
 vov_ioerr:
         mov     ebx,dword ptr ds:[vdm_hdl]
         mov     eax,3E00h
         call    k21
-        mov     word ptr [vdm_ctx+V86C_EAX],ERR_ACCESS
-        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
-        jmp     vdm_loop
+        mov     ax,ERR_ACCESS
+        jmp     vdm_failax
 vov_badfmt:
         mov     ebx,dword ptr ds:[vdm_hdl]
         mov     eax,3E00h
         call    k21
-        mov     word ptr [vdm_ctx+V86C_EAX],ERR_EXEFMT
-        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
-        jmp     vdm_loop
+        mov     ax,ERR_EXEFMT
+        jmp     vdm_failax
 vov_nofile:
-        mov     word ptr [vdm_ctx+V86C_EAX],ERR_NOFILE
-        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
-        jmp     vdm_loop
-vov_deny:
-        mov     ebx,dword ptr ds:[vdm_hdl]
-        mov     eax,3E00h
-        call    k21
-        mov     word ptr [vdm_ctx+V86C_EAX],ERR_ACCESS
-        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
-        jmp     vdm_loop
+        mov     ax,ERR_NOFILE
+        jmp     vdm_failax
+
 
 ;---------------------------------------------------------------------
 ; vov_where - CF if the overlay, [vdm_imgsz] bytes at [vov_seg]:0,
@@ -4969,21 +4890,13 @@ vfk_bad:
 
 ;---------------------------------------------------------------------
 ; vdm_farflat - ESI holds a real-mode far pointer as one dword.  EAX
-;               comes back as the flat address, or zero if the pointer
-;               was null, which callers treat as "there is none".
+;               comes back as the flat address - zero for a null one,
+;               which callers treat as "there is none" - by EMS.INC's
+;               ems_far.  Every other register kept.
 ;---------------------------------------------------------------------
 vdm_farflat:
-        or      esi,esi
-        jnz     vff_real
-        xor     eax,eax
-        ret
-vff_real:
         mov     eax,esi
-        shr     eax,16                          ; the segment
-        shl     eax,4
-        movzx   esi,si                          ; and the offset
-        add     eax,esi
-        ret
+        jmp     ems_far
 
 ;---------------------------------------------------------------------
 ; vdm_cpfcb - copy the sixteen bytes of an FCB from ESI to EDX, unless
@@ -5019,8 +4932,7 @@ vdm_getcode:
         mov     word ptr [vdm_ctx+V86C_EAX],ax
         mov     dword ptr ds:[vdm_exit],0
         mov     dword ptr ds:[vdm_extype],VDX_NORMAL
-        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
-        jmp     vdm_loop
+        jmp     vdm_okloop
 
 ;---------------------------------------------------------------------
 ; ivt_set - write the real-mode IVT slot for vector AL with EDX, WITH
@@ -5114,13 +5026,10 @@ vdm_seek:
         mov     word ptr [vdm_ctx+V86C_EAX],ax
         shr     eax,16
         mov     word ptr [vdm_ctx+V86C_EDX],ax
-        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
-        jmp     vdm_loop
+        jmp     vdm_okloop
 vsk_fail:
         mov     eax,dword ptr ds:[k21_eax]
-        mov     word ptr [vdm_ctx+V86C_EAX],ax
-        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
-        jmp     vdm_loop
+        jmp     vdm_failax
 
 ;=====================================================================
 ; Ways out.  There are three, and the difference between them is what
@@ -5238,8 +5147,7 @@ vsk_go:
 vdm_toparent:
         call    vdm_pop
         mov     word ptr [vdm_ctx+V86C_EAX],0
-        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
-        jmp     vdm_loop
+        jmp     vdm_okloop
 
 ;---------------------------------------------------------------------
 ; vdm_rmleave - the running program is ending (EAX = 0) or going
@@ -5958,8 +5866,10 @@ vdm_cleanup:
         ; Its other interrupt vectors, where they point into memory that
         ; goes with it.  Before the files: closing one can raise a disk
         ; error, whose handler runs in the box and takes the box's
-        ; interrupts while it does.
+        ; interrupts while it does.  And the XMS entry, where a hook it
+        ; left jumps into the same memory (XMS.INC).
         call    vdm_ivtback
+        call    xms_hookback
 
         ; Its handle table first: every entry let go, and a file nobody
         ; else's table names is closed with it (JFT.INC).
@@ -6388,6 +6298,8 @@ vpf_out:
         pop     esi
         pop     ecx
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;--- AH, AL, and what is a pointer in that particular pair -----------
 ; The terminator is a zero AH, which is safe: function 0 is below
@@ -6632,8 +6544,22 @@ vdm_hdrsz   dd  0                       ; header size in bytes
 vdm_imgsz   dd  0                       ; the load module, in bytes
 vdm_imgpar  dd  0                       ; ...and rounded up to paragraphs
 vdm_minpar  dd  0                       ; the smallest block it can live in
+; 80h-FFh in upper case, code page 437: what TOOLS\MKNLS.PS1 writes for
+; the United States - a small letter is its capital where 437 has the
+; capital, and the plain capital where it has not
+vdm_nlsup437 LABEL BYTE
+            db  080h,09Ah,090h,041h,08Eh,041h,08Fh,080h,045h,045h,045h,049h,049h,049h,08Eh,08Fh    ; 80h
+            db  090h,092h,092h,04Fh,099h,04Fh,055h,055h,059h,099h,09Ah,09Bh,09Ch,09Dh,09Eh,09Fh    ; 90h
+            db  041h,049h,04Fh,055h,0A5h,0A5h,0A6h,0A7h,0A8h,0A9h,0AAh,0ABh,0ACh,0ADh,0AEh,0AFh    ; A0h
+            db  0B0h,0B1h,0B2h,0B3h,0B4h,0B5h,0B6h,0B7h,0B8h,0B9h,0BAh,0BBh,0BCh,0BDh,0BEh,0BFh    ; B0h
+            db  0C0h,0C1h,0C2h,0C3h,0C4h,0C5h,0C6h,0C7h,0C8h,0C9h,0CAh,0CBh,0CCh,0CDh,0CEh,0CFh    ; C0h
+            db  0D0h,0D1h,0D2h,0D3h,0D4h,0D5h,0D6h,0D7h,0D8h,0D9h,0DAh,0DBh,0DCh,0DDh,0DEh,0DFh    ; D0h
+            db  0E0h,0E1h,0E2h,0E3h,0E4h,0E5h,0E6h,0E7h,0E8h,0E9h,0EAh,0EBh,0ECh,0EDh,0EEh,0EFh    ; E0h
+            db  0F0h,0F1h,0F2h,0F3h,0F4h,0F5h,0F6h,0F7h,0F8h,0F9h,0FAh,0FBh,0FCh,0FDh,0FEh,0FFh    ; F0h
 vdm_relcnt  dd  0                       ; fixups still to do
 vdm_relthis dd  0                       ; fixups in the batch in hand
+vdm_fixseg  dd  0                       ; vdm_exefix: where the module is,
+vdm_fixadd  dd  0                       ; and what its fixups are given
 vdm_envpath db  LFN_MAX dup(0)          ; the program's own path, as the
                                         ; tail of its environment block.
                                         ; 7160h writes up to LFN_MAX, and
@@ -6675,3 +6601,5 @@ msgVdmEntry db  'VDM: entry ',0
 msgVdmBytes db  ' bytes ',0
 ENDIF
 msgVdmKey   db  'VDM: press a key to carry on booting',13,10,0
+_DDATA  ENDS
+_DOS    SEGMENT

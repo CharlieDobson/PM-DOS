@@ -38,6 +38,8 @@
         .386
         INCLUDE PMDOS.INC
 
+        INCLUDE TQPUT.INC
+
 _R3     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_R3, DS:_R3, ES:_R3, SS:_R3
         ORG     0
@@ -455,32 +457,10 @@ bad:
         pop     eax
         ret
 
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 
 ; EAX in decimal, no padding
-putdec:
-        pushad
-        mov     edi,OFFSET numbuf + 11
-        mov     byte ptr [edi],'$'
-        mov     ecx,10
-pd_lp:
-        xor     edx,edx
-        div     ecx
-        add     dl,'0'
-        dec     edi
-        mov     [edi],dl
-        or      eax,eax
-        jnz     pd_lp
-        mov     edx,edi
-        mov     ah,09h
-        int     21h
-        popad
-        ret
+        TQ_PUTDEC_BUF
 
 ;=====================================================================
 ; Data

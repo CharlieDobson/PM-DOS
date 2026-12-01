@@ -2195,5 +2195,9 @@ ky_kbd      db  0                       ; the line is typed, not KYTEST's
 ky_f9buf    db  4 dup(0)
 ky_buf      db  KYQ_LINE + 4 dup(0)     ; the line and the template
 ky_last     db  KYQ_LINE + 4 dup(0)     ; the previous line
-ky_pend     db  KYQ_PEND dup(0)         ; commands a macro made, waiting
-ky_work     db  KYQ_PEND dup(0)         ; a macro's text, being packed
+_CMD    ENDS
+_CMDB   SEGMENT
+ky_pend     db  KYQ_PEND dup(?)         ; commands a macro made, waiting
+ky_work     db  KYQ_PEND dup(?)         ; a macro's text, being packed
+_CMDB   ENDS
+_CMD    SEGMENT

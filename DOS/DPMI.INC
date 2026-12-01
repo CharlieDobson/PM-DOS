@@ -1712,13 +1712,7 @@ dmr_len:
         mov     edx,dword ptr [esi+DM_ADDR]     ; the old block
         mov     esi,edx
         mov     edi,eax
-        cld
-        push    ecx
-        shr     ecx,2
-        rep     movsd
-        pop     ecx
-        and     ecx,3
-        rep     movsb
+        call    mem_move                        ; (EMS.INC; everything kept)
         call    arena_free                      ; EDX: the old one goes
         pop     edx                             ; EDX: the new one
         pop     esi
@@ -1907,28 +1901,7 @@ dpmi_simint:
 
 ;--- and build the one the interrupt runs in -------------------------
         mov     esi,dword ptr ds:[dpmi_rmcs]
-        mov     eax,[esi+RMCS_EDI]
-        mov     dword ptr [vdm_ctx+V86C_EDI],eax
-        mov     eax,[esi+RMCS_ESI]
-        mov     dword ptr [vdm_ctx+V86C_ESI],eax
-        mov     eax,[esi+RMCS_EBP]
-        mov     dword ptr [vdm_ctx+V86C_EBP],eax
-        mov     eax,[esi+RMCS_EBX]
-        mov     dword ptr [vdm_ctx+V86C_EBX],eax
-        mov     eax,[esi+RMCS_EDX]
-        mov     dword ptr [vdm_ctx+V86C_EDX],eax
-        mov     eax,[esi+RMCS_ECX]
-        mov     dword ptr [vdm_ctx+V86C_ECX],eax
-        mov     eax,[esi+RMCS_EAX]
-        mov     dword ptr [vdm_ctx+V86C_EAX],eax
-        movzx   eax,word ptr [esi+RMCS_ES]
-        mov     dword ptr [vdm_ctx+V86C_ES],eax
-        movzx   eax,word ptr [esi+RMCS_DS]
-        mov     dword ptr [vdm_ctx+V86C_DS],eax
-        movzx   eax,word ptr [esi+RMCS_FS]
-        mov     dword ptr [vdm_ctx+V86C_FS],eax
-        movzx   eax,word ptr [esi+RMCS_GS]
-        mov     dword ptr [vdm_ctx+V86C_GS],eax
+        call    dpmi_rmcs_in            ; the registers and ES, DS, FS, GS
         ; THE FLAGS IT GOES IN WITH are nothing, for a call the client
         ; made through 0300h, and the caller's own for one that is being
         ; passed on (dpmi_rmreflect): what comes back is then what the
@@ -2099,30 +2072,7 @@ dpmi_rmdone:
 
 ;--- the registers, back into the client's structure -----------------
         mov     edi,dword ptr ds:[dpmi_rmcs]
-        mov     eax,dword ptr [vdm_ctx+V86C_EDI]
-        mov     [edi+RMCS_EDI],eax
-        mov     eax,dword ptr [vdm_ctx+V86C_ESI]
-        mov     [edi+RMCS_ESI],eax
-        mov     eax,dword ptr [vdm_ctx+V86C_EBP]
-        mov     [edi+RMCS_EBP],eax
-        mov     eax,dword ptr [vdm_ctx+V86C_EBX]
-        mov     [edi+RMCS_EBX],eax
-        mov     eax,dword ptr [vdm_ctx+V86C_EDX]
-        mov     [edi+RMCS_EDX],eax
-        mov     eax,dword ptr [vdm_ctx+V86C_ECX]
-        mov     [edi+RMCS_ECX],eax
-        mov     eax,dword ptr [vdm_ctx+V86C_EAX]
-        mov     [edi+RMCS_EAX],eax
-        mov     eax,dword ptr [vdm_ctx+V86C_FLAGS]
-        mov     [edi+RMCS_FLAGS],ax
-        mov     eax,dword ptr [vdm_ctx+V86C_ES]
-        mov     [edi+RMCS_ES],ax
-        mov     eax,dword ptr [vdm_ctx+V86C_DS]
-        mov     [edi+RMCS_DS],ax
-        mov     eax,dword ptr [vdm_ctx+V86C_FS]
-        mov     [edi+RMCS_FS],ax
-        mov     eax,dword ptr [vdm_ctx+V86C_GS]
-        mov     [edi+RMCS_GS],ax
+        call    dpmi_rmcs_out           ; the registers, FLAGS and ES, DS, FS, GS
 
 ;--- and the client's own context, back where it was -----------------
         mov     esi,OFFSET dpmi_savectx
@@ -2494,6 +2444,55 @@ dcf_bad:
         stc
         ret
 
+;---------------------------------------------------------------------
+; dpmi_xpark, dpmi_xback - the INT 21h in hand (dpmi_pf to dpmi_obx,
+;       and dpmi_fn) put aside while a callback procedure runs, and
+;       made the call in hand again when the procedure has returned.
+;       All registers kept.
+;
+; A CLIENT'S CRITICAL-ERROR HANDLER IS A CALLBACK PROCEDURE, run while
+; the client's own INT 21h is still open, and it makes DOS calls of its
+; own.  dpmi_xlat keeps what it changed in one set of cells, so the
+; handler's call wrote over the open call's, and dpmi_unxlat then gave
+; the open call the handler's DX, SI, DI and BX back and dpmi_post21
+; acted on the handler's function number.  vdm_do21 pushes its set and
+; r3_xlat keeps one for each depth, for the same reason.  One callback
+; procedure runs at a time (dpmi_docall), so one set aside is enough.
+;---------------------------------------------------------------------
+DPMI_XLEN       EQU     32              ; dpmi_pf up to dpmi_segmap
+
+dpmi_xpark:
+        push    eax
+        push    ecx
+        xor     ecx,ecx
+dxp_one:
+        mov     eax,dword ptr ds:[dpmi_pf+ecx]
+        mov     dword ptr ds:[dpmi_xkeep+ecx],eax
+        add     ecx,4
+        cmp     ecx,DPMI_XLEN
+        jb      dxp_one
+        mov     ax,word ptr ds:[dpmi_fn]
+        mov     word ptr ds:[dpmi_xkeepfn],ax
+        pop     ecx
+        pop     eax
+        ret
+
+dpmi_xback:
+        push    eax
+        push    ecx
+        xor     ecx,ecx
+dxb_one:
+        mov     eax,dword ptr ds:[dpmi_xkeep+ecx]
+        mov     dword ptr ds:[dpmi_pf+ecx],eax
+        add     ecx,4
+        cmp     ecx,DPMI_XLEN
+        jb      dxb_one
+        mov     ax,word ptr ds:[dpmi_xkeepfn]
+        mov     word ptr ds:[dpmi_fn],ax
+        pop     ecx
+        pop     eax
+        ret
+
 dpmi_cbclr:
         pushad
         mov     esi,OFFSET dpmi_cbtab
@@ -2523,29 +2522,112 @@ dcc_one:
 ; Owner 0 is never swept, as fps_boot's is not.
 ;---------------------------------------------------------------------
 dpmi_cbstack:
-        pushad
-        cmp     dword ptr ds:[dpmi_cbbase],0
-        jne     dck_have
-        push    dword ptr [cur_own]
-        mov     dword ptr [cur_own],0
+        push    eax
+        push    ebx
+        push    esi
+        mov     esi,OFFSET dpmi_cbbase
         mov     ebx,DPMI_CBSTK
-        call    arena_alloc
-        pop     dword ptr [cur_own]
-        jc      dck_no
-        mov     dword ptr ds:[dpmi_cbbase],eax
-dck_have:
-        mov     ebx,dword ptr ds:[dpmi_cbbase]
         mov     ax,(DPMI_IDX_CBSS SHL 3) + DPMI_SELBITS
-        mov     ecx,DPMI_CBSTK - 1
+        call    dpmi_lockstk
+        pop     esi                     ; (POP keeps the carry)
+        pop     ebx
+        pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; dpmi_lockstk - ESI -> where a locked stack's base is kept, EBX = its
+;                size, AX = its selector.  The stack is made once, as
+;                the kernel's (arena_sysalloc), and the selector is
+;                described over it for whichever client is running.
+;                CF if there is no memory for it.  Preserves all.
+;                dpmi_cbstack and dpmi_excstack.
+;---------------------------------------------------------------------
+dpmi_lockstk:
+        pushad
+        cmp     dword ptr [esi],0
+        jne     dls_have
+        call    arena_sysalloc          ; EBX = bytes -> EAX
+        jc      dls_no
+        mov     esi,[esp+4]             ; PUSHAD's ESI: arena_alloc
+        mov     [esi],eax               ; promises EAX and no more
+dls_have:
+        mov     ebx,[esi]
+        mov     ecx,[esp+16]            ; PUSHAD's EBX, the size, less
+        dec     ecx                     ; one: the limit
+        mov     eax,[esp+28]            ; PUSHAD's EAX: AX = the selector
         mov     dl,DACC_DATA
         mov     dh,byte ptr ds:[dpmi_gran]
         call    dpmi_setdesc
         popad
         clc
         ret
-dck_no:
+dls_no:
         popad
         stc
+        ret
+
+;---------------------------------------------------------------------
+; dpmi_rmcs_in  - the real-mode register structure at ESI into vdm_ctx:
+;                 EDI, ESI, EBP, EBX, EDX, ECX, EAX and ES, DS, FS, GS.
+; dpmi_rmcs_out - vdm_ctx into the structure at EDI: the same, and
+;                 FLAGS.  EAX is used by both; nothing else.
+;
+; A simulated interrupt goes in by one and comes back by the other
+; (dpmi_simint, dpmi_rmdone), and a callback the other way about
+; (dpmi_docall, dpmi_cbret): the two dozen moves were written out four
+; times.  IP, CS, SP and SS, and FLAGS on the way in, are each
+; caller's own business and stay with the caller.
+;---------------------------------------------------------------------
+dpmi_rmcs_in:
+        mov     eax,[esi+RMCS_EDI]
+        mov     dword ptr [vdm_ctx+V86C_EDI],eax
+        mov     eax,[esi+RMCS_ESI]
+        mov     dword ptr [vdm_ctx+V86C_ESI],eax
+        mov     eax,[esi+RMCS_EBP]
+        mov     dword ptr [vdm_ctx+V86C_EBP],eax
+        mov     eax,[esi+RMCS_EBX]
+        mov     dword ptr [vdm_ctx+V86C_EBX],eax
+        mov     eax,[esi+RMCS_EDX]
+        mov     dword ptr [vdm_ctx+V86C_EDX],eax
+        mov     eax,[esi+RMCS_ECX]
+        mov     dword ptr [vdm_ctx+V86C_ECX],eax
+        mov     eax,[esi+RMCS_EAX]
+        mov     dword ptr [vdm_ctx+V86C_EAX],eax
+        movzx   eax,word ptr [esi+RMCS_ES]
+        mov     dword ptr [vdm_ctx+V86C_ES],eax
+        movzx   eax,word ptr [esi+RMCS_DS]
+        mov     dword ptr [vdm_ctx+V86C_DS],eax
+        movzx   eax,word ptr [esi+RMCS_FS]
+        mov     dword ptr [vdm_ctx+V86C_FS],eax
+        movzx   eax,word ptr [esi+RMCS_GS]
+        mov     dword ptr [vdm_ctx+V86C_GS],eax
+        ret
+
+dpmi_rmcs_out:
+        mov     eax,dword ptr [vdm_ctx+V86C_EDI]
+        mov     [edi+RMCS_EDI],eax
+        mov     eax,dword ptr [vdm_ctx+V86C_ESI]
+        mov     [edi+RMCS_ESI],eax
+        mov     eax,dword ptr [vdm_ctx+V86C_EBP]
+        mov     [edi+RMCS_EBP],eax
+        mov     eax,dword ptr [vdm_ctx+V86C_EBX]
+        mov     [edi+RMCS_EBX],eax
+        mov     eax,dword ptr [vdm_ctx+V86C_EDX]
+        mov     [edi+RMCS_EDX],eax
+        mov     eax,dword ptr [vdm_ctx+V86C_ECX]
+        mov     [edi+RMCS_ECX],eax
+        mov     eax,dword ptr [vdm_ctx+V86C_EAX]
+        mov     [edi+RMCS_EAX],eax
+        mov     eax,dword ptr [vdm_ctx+V86C_FLAGS]
+        mov     [edi+RMCS_FLAGS],ax
+        mov     eax,dword ptr [vdm_ctx+V86C_ES]
+        mov     [edi+RMCS_ES],ax
+        mov     eax,dword ptr [vdm_ctx+V86C_DS]
+        mov     [edi+RMCS_DS],ax
+        mov     eax,dword ptr [vdm_ctx+V86C_FS]
+        mov     [edi+RMCS_FS],ax
+        mov     eax,dword ptr [vdm_ctx+V86C_GS]
+        mov     [edi+RMCS_GS],ax
         ret
 
 ;=====================================================================
@@ -2576,30 +2658,7 @@ dpmi_docall:
 
 ;--- the real-mode registers, into the structure the client named ----
         mov     edi,dword ptr [esi+DCB_RMCS]
-        mov     eax,dword ptr [vdm_ctx+V86C_EDI]
-        mov     [edi+RMCS_EDI],eax
-        mov     eax,dword ptr [vdm_ctx+V86C_ESI]
-        mov     [edi+RMCS_ESI],eax
-        mov     eax,dword ptr [vdm_ctx+V86C_EBP]
-        mov     [edi+RMCS_EBP],eax
-        mov     eax,dword ptr [vdm_ctx+V86C_EBX]
-        mov     [edi+RMCS_EBX],eax
-        mov     eax,dword ptr [vdm_ctx+V86C_EDX]
-        mov     [edi+RMCS_EDX],eax
-        mov     eax,dword ptr [vdm_ctx+V86C_ECX]
-        mov     [edi+RMCS_ECX],eax
-        mov     eax,dword ptr [vdm_ctx+V86C_EAX]
-        mov     [edi+RMCS_EAX],eax
-        mov     eax,dword ptr [vdm_ctx+V86C_FLAGS]
-        mov     [edi+RMCS_FLAGS],ax
-        mov     eax,dword ptr [vdm_ctx+V86C_ES]
-        mov     [edi+RMCS_ES],ax
-        mov     eax,dword ptr [vdm_ctx+V86C_DS]
-        mov     [edi+RMCS_DS],ax
-        mov     eax,dword ptr [vdm_ctx+V86C_FS]
-        mov     [edi+RMCS_FS],ax
-        mov     eax,dword ptr [vdm_ctx+V86C_GS]
-        mov     [edi+RMCS_GS],ax
+        call    dpmi_rmcs_out           ; the registers, FLAGS and ES, DS, FS, GS
         mov     eax,dword ptr [vdm_ctx+V86C_EIP]
         mov     [edi+RMCS_IP],ax
         mov     eax,dword ptr [vdm_ctx+V86C_CS]
@@ -2641,6 +2700,8 @@ dcl_go:
         mov     eax,dword ptr [esi+DCB_RMCS]
         mov     dword ptr ds:[dpmi_cbrmcs],eax
         mov     dword ptr ds:[dpmi_cbact],1
+        call    dpmi_xpark              ; the client's own INT 21h, if one
+                                        ; is open, is put aside
 
         ; THE RING-0 STACK HAS TO BE WHERE WE ARE STANDING, and not
         ; DPMI_KSTACK.  The client's own INT 31h frame and the parked
@@ -2695,32 +2756,12 @@ dpmi_cbret:
         je      d31_badval              ; nobody was called: the client got
                                         ; here on its own account
         mov     dword ptr ds:[dpmi_cbact],0
+        call    dpmi_xback              ; and is the call in hand again
         mov     esi,dword ptr ds:[dpmi_cbrmcs]
 
-        mov     eax,[esi+RMCS_EDI]
-        mov     dword ptr [vdm_ctx+V86C_EDI],eax
-        mov     eax,[esi+RMCS_ESI]
-        mov     dword ptr [vdm_ctx+V86C_ESI],eax
-        mov     eax,[esi+RMCS_EBP]
-        mov     dword ptr [vdm_ctx+V86C_EBP],eax
-        mov     eax,[esi+RMCS_EBX]
-        mov     dword ptr [vdm_ctx+V86C_EBX],eax
-        mov     eax,[esi+RMCS_EDX]
-        mov     dword ptr [vdm_ctx+V86C_EDX],eax
-        mov     eax,[esi+RMCS_ECX]
-        mov     dword ptr [vdm_ctx+V86C_ECX],eax
-        mov     eax,[esi+RMCS_EAX]
-        mov     dword ptr [vdm_ctx+V86C_EAX],eax
+        call    dpmi_rmcs_in            ; the registers and ES, DS, FS, GS
         movzx   eax,word ptr [esi+RMCS_FLAGS]
         mov     dword ptr [vdm_ctx+V86C_FLAGS],eax
-        movzx   eax,word ptr [esi+RMCS_ES]
-        mov     dword ptr [vdm_ctx+V86C_ES],eax
-        movzx   eax,word ptr [esi+RMCS_DS]
-        mov     dword ptr [vdm_ctx+V86C_DS],eax
-        movzx   eax,word ptr [esi+RMCS_FS]
-        mov     dword ptr [vdm_ctx+V86C_FS],eax
-        movzx   eax,word ptr [esi+RMCS_GS]
-        mov     dword ptr [vdm_ctx+V86C_GS],eax
         movzx   eax,word ptr [esi+RMCS_IP]
         mov     dword ptr [vdm_ctx+V86C_EIP],eax
         movzx   eax,word ptr [esi+RMCS_CS]
@@ -3983,29 +4024,16 @@ deg_no:
 ;               ended and used again by the next.
 ;---------------------------------------------------------------------
 dpmi_excstack:
-        pushad
-        cmp     dword ptr ds:[dpmi_excbase],0
-        jne     des_have
-        push    dword ptr [cur_own]
-        mov     dword ptr [cur_own],0
+        push    eax
+        push    ebx
+        push    esi
+        mov     esi,OFFSET dpmi_excbase
         mov     ebx,DPMI_EXCSTK
-        call    arena_alloc
-        pop     dword ptr [cur_own]
-        jc      des_none
-        mov     dword ptr ds:[dpmi_excbase],eax
-des_have:
-        mov     ebx,dword ptr ds:[dpmi_excbase]
         mov     ax,(DPMI_IDX_EXCSS SHL 3) + DPMI_SELBITS
-        mov     ecx,DPMI_EXCSTK - 1
-        mov     dl,DACC_DATA
-        mov     dh,byte ptr ds:[dpmi_gran]
-        call    dpmi_setdesc
-        popad
-        clc
-        ret
-des_none:
-        popad
-        stc
+        call    dpmi_lockstk
+        pop     esi                     ; (POP keeps the carry)
+        pop     ebx
+        pop     eax
         ret
 
 ;---------------------------------------------------------------------
@@ -4342,6 +4370,8 @@ dfa_nocr2:
 dfa_stray:
         mov     esi,OFFSET msgDpmiNoClient
         call    dword ptr ds:[IOS_PANIC]
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; Data
@@ -4417,6 +4447,13 @@ dpmi_odx        dd  0                   ; and what the client had in those
 dpmi_osi        dd  0                   ; registers before we converted them
 dpmi_odi        dd  0
 dpmi_obx        dd  0
+dpmi_xcend:
+IF (dpmi_xcend - dpmi_pf) NE DPMI_XLEN
+        .ERR    <dpmi_xpark: the cells from dpmi_pf to dpmi_obx are not DPMI_XLEN bytes>
+ENDIF
+dpmi_xkeep      db  DPMI_XLEN dup(0)    ; that set, while a callback
+dpmi_xkeepfn    dw  0                   ; procedure runs (dpmi_xpark)
+                dw  0
 dpmi_segmap     dw  (DPMI_SEGMAX * 2) dup(0)    ; segment, selector
 
 dpmi_cbtab      db  (DPMI_MAXCB * DCB_LEN) dup(0)
@@ -4434,3 +4471,5 @@ msgDpmiStray    db  13,10,'PM-DOS: protected-mode interrupt with no client: ',0
 msgDpmiNoClient db  'a ring-3 fault with no DPMI client running',0
 msgDpmiRaw      db  13,10,'DPMI client switched to protected mode with a bad selector',13,10,0
 msgDpmiRawNone  db  13,10,'Real-mode code switched to protected mode with no DPMI client',13,10,0
+_DDATA  ENDS
+_DOS    SEGMENT

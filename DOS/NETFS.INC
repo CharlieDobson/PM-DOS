@@ -84,6 +84,33 @@ ndf_out:
         ret
 
 ;---------------------------------------------------------------------
+; net_wild - ESI -> an ASCIIZ path.  CF if a '*' or a '?' is anywhere in
+;            it.  41h and 56h refuse such a name with 3 before any
+;            redirector is asked, as $UNLINK and $RENAME do (their cMeta
+;            test, DOS4SRC dos\file.asm); the driver cannot, because an
+;            FCB delete sends it one on purpose.  Registers kept.
+;---------------------------------------------------------------------
+net_wild:
+        push    esi
+nwl_lp:
+        cmp     byte ptr [esi],0
+        je      nwl_none
+        cmp     byte ptr [esi],'*'
+        je      nwl_yes
+        cmp     byte ptr [esi],'?'
+        je      nwl_yes
+        inc     esi
+        jmp     short nwl_lp
+nwl_yes:
+        pop     esi
+        stc
+        ret
+nwl_none:
+        pop     esi
+        clc
+        ret
+
+;---------------------------------------------------------------------
 ; net_copyz - copy an ASCIIZ string, bounded.  ESI -> source, EDI ->
 ;             destination, ECX = the destination's capacity (with the
 ;             NUL).  Stops at the source NUL or capacity.  Preserves the
@@ -202,11 +229,104 @@ nf_fail:
 ; Common error tails - set AX and fail.
 ;---------------------------------------------------------------------
 net_err_general:
-        mov     ax,ERR_GENERAL
-        jmp     i21_fail
+        jmp     i21_egeneral
 net_err_status:
         mov     ax,word ptr [net_req+NR_STATUS]
         jmp     i21_fail
+
+;---------------------------------------------------------------------
+; net_send - net_fire, with the answer as a DOS call gives one: CF
+;            clear when the server said yes; else CF and AX =
+;            ERR_GENERAL (no redirector) or the server's status.  The
+;            general registers kept but EAX.
+;
+; A CALLED ROUTINE MAY NOT JUMP TO i21_fail: that ends with the RET to
+; the dispatcher, and from in here the RET would land in the caller.
+; So the error comes back in AX, and the handler does the jumping.
+;---------------------------------------------------------------------
+net_send:
+        call    net_fire
+        jc      nsd_general
+        cmp     dword ptr [net_req+NR_STATUS],0
+        jne     nsd_status
+        ret                                     ; (a CMP with 0 leaves CF clear)
+nsd_general:
+        mov     ax,ERR_GENERAL                  ; CF still set
+        ret
+nsd_status:
+        mov     ax,word ptr [net_req+NR_STATUS]
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; net_newsft - send the open waiting in net_req and give the file the
+;              server opened a new SFT entry: flags, the driver's
+;              handle, size, drive and time filled, position 0.  ->
+;              ESI = the entry and [net_tmph] = its handle; or CF and
+;              AX = the error.  The caller fills SFT_MODE and SFT_SHARE.
+;              EBX lost.
+;---------------------------------------------------------------------
+net_newsft:
+        call    net_send
+        jc      nns_out
+        call    sft_new                         ; -> AX = handle, ESI = entry
+        jc      nns_full
+        mov     [net_tmph],ax
+        mov     dword ptr [esi+SFT_FLAGS],SFTF_INUSE OR SFTF_NET
+        mov     eax,[net_req+NR_HANDLE]
+        mov     [esi+SFT_CLUSTER],eax            ; the driver's open-file handle
+        mov     eax,[net_req+NR_SIZELO]
+        mov     [esi+SFT_SIZE],eax
+        mov     dword ptr [esi+SFT_POS],0
+        mov     dword ptr [esi+SFT_CURCLUS],0
+        mov     dword ptr [esi+SFT_DIRENT],0
+        mov     eax,[net_req+NR_DRIVE]
+        mov     [esi+SFT_DRIVE],eax
+        mov     eax,[net_req+NR_TIMEDATE]
+        mov     [esi+SFT_TIME],eax
+        clc
+nns_out:
+        ret
+        ; THE SERVER HAS THE FILE OPEN BY NOW, and with no entry here
+        ; nothing would ever close it: the driver keeps sixteen open files
+        ; a share, so a program that opened until "too many open files"
+        ; lost one of the sixteen each time, until nothing on the share
+        ; would open at all (until 2026-11-30).  It goes back at once.
+nns_full:
+        mov     eax,[net_req+NR_HANDLE]
+        push    eax
+        mov     eax,[net_req+NR_DRIVE]
+        mov     ebx,REDIR_CLOSE
+        call    net_req_begin                   ; AL = drive
+        pop     dword ptr [net_req+NR_HANDLE]
+        call    net_fire                        ; best effort
+        mov     ax,ERR_NOHANDLES
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; net_rw - EBX = REDIR_READ or REDIR_WRITE, ESI -> the SFT entry: F_ECX
+;          bytes at F_EDX, from or to the entry's position.  -> EAX =
+;          the count the driver gives; or CF and AX = the error.  The
+;          position is the caller's to move.  ESI kept.
+;---------------------------------------------------------------------
+net_rw:
+        mov     eax,[esi+SFT_DRIVE]
+        call    net_req_begin                   ; AL = drive
+        mov     eax,[esi+SFT_CLUSTER]
+        mov     [net_req+NR_HANDLE],eax
+        mov     eax,[esi+SFT_POS]
+        mov     [net_req+NR_POSLO],eax
+        mov     dword ptr [net_req+NR_POSHI],0
+        mov     eax,[ebp+F_ECX]
+        mov     [net_req+NR_COUNT],eax
+        mov     eax,[ebp+F_EDX]
+        mov     [net_req+NR_BUFPTR],eax
+        call    net_send
+        jc      nrw_out
+        mov     eax,[net_req+NR_RESULT]
+nrw_out:
+        ret
 
 ;=====================================================================
 ; net_open - 3Dh/3Ch on a net drive.  AL = the net drive; the path is
@@ -223,36 +343,17 @@ net_open:
         and     eax,3
         mov     [net_req+NR_COUNT],eax         ; NR_SPARE stays 0: 3Dh opens
                                                 ; an existing file, never creates
-        call    net_fire
-        jc      net_err_general
-        cmp     dword ptr [net_req+NR_STATUS],0
-        jne     net_err_status
-        call    sft_new                         ; -> AX = handle, ESI = entry
-        jc      no_nohandles
-        mov     [net_tmph],ax
-        mov     dword ptr [esi+SFT_FLAGS],SFTF_INUSE OR SFTF_NET
-        mov     eax,[net_req+NR_HANDLE]
-        mov     [esi+SFT_CLUSTER],eax            ; the driver's open-file handle
-        mov     eax,[net_req+NR_SIZELO]
-        mov     [esi+SFT_SIZE],eax
-        mov     dword ptr [esi+SFT_POS],0
-        mov     dword ptr [esi+SFT_CURCLUS],0
-        mov     dword ptr [esi+SFT_DIRENT],0
-        mov     eax,[net_req+NR_DRIVE]
-        mov     [esi+SFT_DRIVE],eax
+        call    net_newsft                      ; -> ESI = the entry
+        jc      i21_fail
         movzx   eax,byte ptr [ebp+F_EAX]
         and     eax,3
         mov     [esi+SFT_MODE],eax
         movzx   eax,byte ptr [ebp+F_EAX]
         mov     [esi+SFT_SHARE],eax
-        mov     eax,[net_req+NR_TIMEDATE]
-        mov     [esi+SFT_TIME],eax
+net_tellh:                                      ; the new handle is the answer
         movzx   eax,word ptr [net_tmph]
         mov     [ebp+F_EAX],eax
         jmp     i21_ok
-no_nohandles:
-        mov     ax,ERR_NOHANDLES
-        jmp     i21_fail
 
 ;=====================================================================
 ; net_create - 3Ch/5Bh/716Ch create on a net drive.  AL = the net
@@ -265,38 +366,25 @@ net_create:
         mov     esi,[ebp+F_EDX]
         call    net_setpath
         mov     dword ptr [net_req+NR_COUNT],2   ; access = read/write
-        mov     dword ptr [net_req+NR_SPARE],1   ; disposition = create/truncate
-        call    net_fire
-        jc      net_err_general
-        cmp     dword ptr [net_req+NR_STATUS],0
-        jne     net_err_status
-        call    sft_new                         ; -> AX = handle, ESI = entry
-        jc      no_nohandles
-        mov     [net_tmph],ax
-        mov     dword ptr [esi+SFT_FLAGS],SFTF_INUSE OR SFTF_NET
-        mov     eax,[net_req+NR_HANDLE]
-        mov     [esi+SFT_CLUSTER],eax
-        mov     eax,[net_req+NR_SIZELO]
-        mov     [esi+SFT_SIZE],eax
-        mov     dword ptr [esi+SFT_POS],0
-        mov     dword ptr [esi+SFT_CURCLUS],0
-        mov     dword ptr [esi+SFT_DIRENT],0
-        mov     eax,[net_req+NR_DRIVE]
-        mov     [esi+SFT_DRIVE],eax
+        mov     dword ptr [net_req+NR_SPARE],NR_OVERWRITEIF
+        cmp     byte ptr [create_new],0          ; 5Bh: a new file or nothing -
+        je      ncr_fire                         ; until 2026-11-26 it emptied
+        mov     dword ptr [net_req+NR_SPARE],NR_CREATENEW ; the old one
+ncr_fire:
+        call    net_newsft                      ; -> ESI = the entry
+        jc      i21_fail
         mov     dword ptr [esi+SFT_MODE],2
         mov     dword ptr [esi+SFT_SHARE],0
-        mov     eax,[net_req+NR_TIMEDATE]
-        mov     [esi+SFT_TIME],eax
-        movzx   eax,word ptr [net_tmph]
-        mov     [ebp+F_EAX],eax
-        jmp     i21_ok
+        jmp     net_tellh
 
 ;=====================================================================
 ; net_lopen - 716Ch (LFN open/create) on a net drive.  AL = the net
 ;             drive; F_ESI = path, F_EBX = access mode, F_EDX = action
 ;             (bit 0 open existing, bit 1 truncate, bit 4 create).  The
-;             action becomes an SMB disposition; CX comes back 1 opened
-;             or 2 created, as 716Ch promises.
+;             action becomes an SMB disposition, all five of them since
+;             2026-11-26 (truncate-only and create-only had been made
+;             or opened anyway); CX comes back 1 opened, 2 created or 3
+;             emptied, as the server says it did (REDIR.H).
 ;=====================================================================
 net_lopen:
         mov     ebx,REDIR_OPEN
@@ -306,48 +394,43 @@ net_lopen:
         movzx   eax,byte ptr [ebp+F_EBX]
         and     eax,3
         mov     [net_req+NR_COUNT],eax           ; access
-        mov     dword ptr [net_req+NR_SPARE],0   ; default FILE_OPEN
+        mov     dword ptr [net_req+NR_SPARE],NR_OPEN    ; 01h
         movzx   edx,byte ptr [ebp+F_EDX]
-        test    dl,2                             ; truncate -> OVERWRITE_IF
+        test    dl,2
         jz      nlo_t1
-        mov     dword ptr [net_req+NR_SPARE],1
+        mov     dword ptr [net_req+NR_SPARE],NR_OVERWRITE ; 02h: empty one
+        test    dl,10h                                    ; that is there
+        jz      nlo_fire
+        mov     dword ptr [net_req+NR_SPARE],NR_OVERWRITEIF ; 12h: or make it
         jmp     short nlo_fire
 nlo_t1:
-        test    dl,10h                           ; create if missing -> OPEN_IF
+        test    dl,10h
         jz      nlo_fire
-        mov     dword ptr [net_req+NR_SPARE],2
+        mov     dword ptr [net_req+NR_SPARE],NR_CREATENEW ; 10h: only a new one
+        test    dl,1
+        jz      nlo_fire
+        mov     dword ptr [net_req+NR_SPARE],NR_OPENIF  ; 11h: open or make it
 nlo_fire:
-        call    net_fire
-        jc      net_err_general
-        cmp     dword ptr [net_req+NR_STATUS],0
-        jne     net_err_status
-        call    sft_new
-        jc      no_nohandles
-        mov     [net_tmph],ax
-        mov     dword ptr [esi+SFT_FLAGS],SFTF_INUSE OR SFTF_NET
-        mov     eax,[net_req+NR_HANDLE]
-        mov     [esi+SFT_CLUSTER],eax
-        mov     eax,[net_req+NR_SIZELO]
-        mov     [esi+SFT_SIZE],eax
-        mov     dword ptr [esi+SFT_POS],0
-        mov     dword ptr [esi+SFT_CURCLUS],0
-        mov     dword ptr [esi+SFT_DIRENT],0
-        mov     eax,[net_req+NR_DRIVE]
-        mov     [esi+SFT_DRIVE],eax
+        call    net_newsft                      ; -> ESI = the entry
+        jc      i21_fail
         movzx   eax,byte ptr [ebp+F_EBX]
         and     eax,3
         mov     [esi+SFT_MODE],eax
         mov     dword ptr [esi+SFT_SHARE],0
-        mov     eax,[net_req+NR_TIMEDATE]
-        mov     [esi+SFT_TIME],eax
-        movzx   eax,word ptr [net_tmph]
-        mov     [ebp+F_EAX],eax
         mov     word ptr [ebp+F_ECX],1          ; opened
-        cmp     dword ptr [net_req+NR_SPARE],0
+        mov     eax,[net_req+NR_RESULT]         ; what the server did
+        dec     eax
+        cmp     eax,3                           ; 1 to 3: say that
+        jae     nlo_guess
+        inc     eax
+        mov     word ptr [ebp+F_ECX],ax
+        jmp     short nlo_done
+nlo_guess:                                      ; it did not say: a guess
+        cmp     dword ptr [net_req+NR_SPARE],NR_OPEN
         je      nlo_done
         mov     word ptr [ebp+F_ECX],2          ; created
 nlo_done:
-        jmp     i21_ok
+        jmp     net_tellh
 
 ;=====================================================================
 ; net_read - 3Fh on a net handle.  ESI -> the SFT entry (SFTF_NET).
@@ -356,26 +439,8 @@ nlo_done:
 ;=====================================================================
 net_read:
         mov     ebx,REDIR_READ
-        mov     eax,[esi+SFT_DRIVE]
-        push    esi
-        call    net_req_begin                   ; AL = drive
-        pop     esi
-        mov     eax,[esi+SFT_CLUSTER]
-        mov     [net_req+NR_HANDLE],eax
-        mov     eax,[esi+SFT_POS]
-        mov     [net_req+NR_POSLO],eax
-        mov     dword ptr [net_req+NR_POSHI],0
-        mov     eax,[ebp+F_ECX]
-        mov     [net_req+NR_COUNT],eax
-        mov     eax,[ebp+F_EDX]
-        mov     [net_req+NR_BUFPTR],eax
-        push    esi
-        call    net_fire
-        pop     esi
-        jc      net_err_general
-        cmp     dword ptr [net_req+NR_STATUS],0
-        jne     net_err_status
-        mov     eax,[net_req+NR_RESULT]        ; bytes read
+        call    net_rw                          ; -> EAX = bytes read
+        jc      i21_fail
         add     [esi+SFT_POS],eax
         mov     [ebp+F_EAX],eax
         jmp     i21_ok
@@ -383,40 +448,28 @@ net_read:
 ;=====================================================================
 ; net_write - 40h on a net handle.  ESI -> the SFT entry.  The source
 ;             (F_EDX) has been bounds-checked by 40h, the count F_ECX.
-;             A zero count truncates at the position; the driver does
-;             that.  Answers F_EAX = bytes written.
+;             A zero count cuts (or stretches) the file at the position:
+;             the driver tells the server, and the size here follows.
+;             Answers F_EAX = bytes written.
 ;=====================================================================
 net_write:
         mov     ebx,REDIR_WRITE
-        mov     eax,[esi+SFT_DRIVE]
-        push    esi
-        call    net_req_begin
-        pop     esi
-        mov     eax,[esi+SFT_CLUSTER]
-        mov     [net_req+NR_HANDLE],eax
-        mov     eax,[esi+SFT_POS]
-        mov     [net_req+NR_POSLO],eax
-        mov     dword ptr [net_req+NR_POSHI],0
-        mov     eax,[ebp+F_ECX]
-        mov     [net_req+NR_COUNT],eax
-        mov     eax,[ebp+F_EDX]
-        mov     [net_req+NR_BUFPTR],eax
-        push    esi
-        call    net_fire
-        pop     esi
-        jc      net_err_general
-        cmp     dword ptr [net_req+NR_STATUS],0
-        jne     net_err_status
-        mov     eax,[net_req+NR_RESULT]        ; bytes written
+        call    net_rw                          ; -> EAX = bytes written
+        jc      i21_fail
         cmp     eax,[net_req+NR_COUNT]         ; never more than was asked
         jbe     nw_counted
         mov     eax,[net_req+NR_COUNT]
 nw_counted:
         add     [esi+SFT_POS],eax
-        ; a write past the old size grows the file
+        ; a write past the old size grows the file, and a write of nothing
+        ; leaves it ending at the position, cut or stretched (the driver
+        ; told the server so; until 2026-11-30 the size here stayed)
         mov     edx,[esi+SFT_POS]
+        cmp     dword ptr [net_req+NR_COUNT],0
+        je      nw_size
         cmp     edx,[esi+SFT_SIZE]
         jbe     nw_sized
+nw_size:
         mov     [esi+SFT_SIZE],edx
 nw_sized:
         mov     [ebp+F_EAX],eax
@@ -437,6 +490,15 @@ net_close:
         mov     esi,[net_cl_esi]
         mov     eax,[esi+SFT_CLUSTER]
         mov     [net_req+NR_HANDLE],eax
+        ; 5701h dated it (fn57 sets SFTF_SETDT): the date goes with the
+        ; close, or the server keeps the time of the last write
+        test    dword ptr [esi+SFT_FLAGS],SFTF_SETDT
+        jz      ncl_send
+        movzx   eax,word ptr [esi+SFT_DATE]
+        shl     eax,16
+        mov     ax,word ptr [esi+SFT_TIME]
+        mov     [net_req+NR_TIMEDATE],eax
+ncl_send:
         call    net_fire
         mov     esi,[net_cl_esi]
         mov     dword ptr [esi+SFT_FLAGS],0
@@ -521,18 +583,8 @@ net_fill_dta:
         mov     [edi+1Ah],eax
         add     edi,1Eh                         ; +1E : the 8.3 name, ASCIIZ
         mov     esi,OFFSET net_req + NR_NAME
-        mov     ecx,12                          ; 12 + the NUL: the record ends at +2A
-nfd_nm:
-        mov     al,[esi]
-        mov     [edi],al
-        or      al,al
-        jz      nfd_done
-        inc     esi
-        inc     edi
-        dec     ecx
-        jnz     nfd_nm
-        mov     byte ptr [edi],0
-nfd_done:
+        mov     ecx,13                          ; with the NUL: the record ends at +2A
+        call    net_copyz
         popad
         ret
 
@@ -559,8 +611,7 @@ nlf_slot:
         cmp     ecx,FIND_MAX
         jb      nlf_slot
 nlf_nohandles:
-        mov     ax,ERR_NOHANDLES
-        jmp     i21_fail
+        jmp     i21_enohandles
 nlf_have:
         mov     [net_fh],ebx
         mov     [net_fhidx],ecx
@@ -597,8 +648,7 @@ nlf_nomatch:
         mov     ax,word ptr [net_req+NR_STATUS] ; nothing matched / no path
         jmp     i21_fail
 nlf_general:
-        mov     ax,ERR_GENERAL
-        jmp     i21_fail
+        jmp     i21_egeneral
 
 ;=====================================================================
 ; net_lfn_next - 714Fh on a net find handle.  EBX -> the handle entry,
@@ -678,6 +728,7 @@ net_pathop:
         call    net_req_begin                   ; EBX = op, AL = drive
         mov     esi,[ebp+F_EDX]
         call    net_setpath
+net_finish:                             ; the request goes, and its answer is the call's
         call    net_fire
         jc      net_err_general
         cmp     dword ptr [net_req+NR_STATUS],0
@@ -720,13 +771,28 @@ net_rename:
         mov     edi,OFFSET net_req + NR_SHARE   ; the new name -> NR_SHARE
         mov     ecx,NR_USER - NR_SHARE
         call    net_putpath
-        call    net_fire
-        jc      net_err_general
-        cmp     dword ptr [net_req+NR_STATUS],0
-        jne     net_err_status
-        jmp     i21_ok
+        jmp     net_finish
+        ; THE NEW NAME ON ANOTHER DRIVE: 17 - unless that drive is not
+        ; there at all, which is 3, as 56h answers it on a disk (its
+        ; resolve_parent) and MS-DOS 6.22 does (RENDEL; it was 17 here).
 nren_notsame:
+        mov     esi,[ebp+F_EDI]
+        mov     al,[cur_drive]
+        cmp     byte ptr [esi+1],':'
+        jne     nren_drv
+        mov     al,[esi]
+        or      al,20h
+        sub     al,'a'
+nren_drv:
+        cmp     al,MAX_DRIVES
+        jae     nren_nodrv
+        call    drv_slot                        ; EBX -> the row, AL kept
+        test    byte ptr [ebx+DRV_FLAGS],DRVF_PRESENT
+        jz      nren_nodrv
         mov     ax,ERR_NOTSAME
+        jmp     i21_fail
+nren_nodrv:
+        mov     ax,ERR_NOPATH
         jmp     i21_fail
 
 ;=====================================================================
@@ -887,9 +953,13 @@ nszc_full:
 ;=====================================================================
 ; net_attr - 43h/7143h on a net drive.  AL = the net drive, [f43_sub]
 ;            the subfunction, the path at F_EDX.  Reading asks the
-;            server (REDIR_GETATTR) and answers CX.  Setting them is
-;            not in the redirector yet and is refused as a server
-;            would refuse it, rather than said to have worked.
+;            server (REDIR_GETATTR) and answers CX.  Setting them
+;            (REDIR_SETATTR, since 2026-11-26 - it was refused) sends
+;            the four bits 43h may change, as on a FAT drive (f43_set);
+;            the driver keeps the directory bit the entry has.  Set, AX
+;            is left as the caller had it, 4301h: what MS-DOS 6.22 leaves
+;            on a share of Microsoft's own redirector (a DOS box of WfW
+;            3.11, measured 2026-12-01; its C: gave 0202h, as f43_set).
 ;=====================================================================
 net_attr:
         cmp     byte ptr [f43_sub],0
@@ -903,11 +973,16 @@ net_attr:
         cmp     dword ptr [net_req+NR_STATUS],0
         jne     net_err_status
         movzx   eax,byte ptr [net_req+NR_ATTR]
-        mov     word ptr [ebp+F_ECX],ax
-        jmp     i21_ok
+        jmp     f43_got                 ; CX, and AX for 4300h, as on a disk
 nat_set:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        mov     ebx,REDIR_SETATTR
+        call    net_req_begin                   ; AL = drive
+        mov     esi,[ebp+F_EDX]
+        call    net_setpath
+        movzx   eax,byte ptr [ebp+F_ECX]
+        and     al,ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE
+        mov     dword ptr [net_req+NR_ATTR],eax
+        jmp     net_finish
 
 ;=====================================================================
 ; net_chdir - 3Bh on a net drive.  AL = the net drive, the path at
@@ -944,11 +1019,7 @@ ncd_ask:
         jne     ncd_fire
         mov     dword ptr [net_req+NR_SPARE],1  ; its 8.3 form within 63
 ncd_fire:
-        call    net_fire
-        jc      net_err_general
-        cmp     dword ptr [net_req+NR_STATUS],0
-        jne     net_err_status
-        jmp     i21_ok
+        jmp     net_finish
 ncd_nopath:
         mov     ax,ERR_NOPATH
 ncd_fail:
@@ -1033,8 +1104,7 @@ net_getcwd:
         mov     ecx,LFN_MAX
 ngc_room:
         push    eax
-        mov     eax,[ebp+F_ESI]
-        call    cbuf_ok
+        call    cbuf_si
         pop     eax
         jc      buf_deny
         push    ecx
@@ -1087,9 +1157,8 @@ fF1_netuse:
         shr     eax,16
         cmp     al,NETUSE_PWL
         je      fnu_pwl
-        mov     eax,[ebp+F_EDI]
         mov     ecx,NU_SIZE
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     edi,[ebp+F_EDI]                 ; flat, checked
         mov     eax,[ebp+F_EAX]
@@ -1200,16 +1269,14 @@ fnu_nodrv:
         mov     dword ptr [edi+NU_STATUS],ERR_GENERAL
         mov     dword ptr [edi+NU_STEP],MNT_NODRIVER
         mov     dword ptr [edi+NU_SRVSTATUS],0
-        mov     ax,ERR_GENERAL
-        jmp     i21_fail
+        jmp     i21_egeneral
 fnu_inuse:
         mov     edi,[ebp+F_EDI]
         mov     dword ptr [edi+NU_STATUS],85    ; ERROR_ALREADY_ASSIGNED
         mov     ax,85
         jmp     i21_fail
 fnu_baddrv:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 
 ;--- NETUSE_UNMAP: take the letter back -----------------------------
 fnu_unmap:
@@ -1253,13 +1320,11 @@ fnu_unmap:
 fnu_notmapped:
         mov     edi,[ebp+F_EDI]
         mov     dword ptr [edi+NU_STATUS],ERR_BADDRIVE
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 fnu_imgbusy:
         mov     edi,[ebp+F_EDI]
         mov     dword ptr [edi+NU_STATUS],ERR_ACCESS
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 
 ;--- NETUSE_QUERY: is this letter a net drive? ----------------------
 fnu_query:
@@ -1282,9 +1347,8 @@ fnu_q_done:
 ; address, and the driver answers inside it (REDIR.H pwl_req).  Nothing
 ; here reads it, so nothing here holds a copy.
 fnu_pwl:
-        mov     eax,[ebp+F_EDI]
         mov     ecx,PWLR_SIZE
-        call    cbuf_ok
+        call    cbuf_di
         jc      buf_deny
         mov     al,0FFh                         ; no drive
         mov     ebx,REDIR_PWL
@@ -1298,8 +1362,9 @@ fnu_pwl:
         jne     fnu_pwlnone                     ; a driver without the list
         jmp     i21_ok
 fnu_pwlnone:
-        mov     ax,ERR_GENERAL                  ; no redirector to keep one
-        jmp     i21_fail
+        jmp     i21_egeneral                  ; no redirector to keep one
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; Data
@@ -1320,3 +1385,5 @@ net_fsec    dd  0,0                     ; free space, in 512-byte sectors
 ; runs to completion inside one INT 21h call and never nests, so a
 ; single block is enough and it is never an interrupt's.
 net_req     dd  (NR_SIZE / 4) dup(0)
+_DDATA  ENDS
+_DOS    SEGMENT

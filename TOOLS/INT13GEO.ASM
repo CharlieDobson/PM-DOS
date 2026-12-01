@@ -7,6 +7,8 @@
 ; Build: wasm -q int13geo.asm
 ;        wlink form raw bin name INT13GEO.COM file int13geo.obj order clname CODE offset=0x100
         .386
+        INCLUDE TQPUT.INC
+
 _TEXT   SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  cs:_TEXT, ds:_TEXT, es:_TEXT, ss:_TEXT
         ORG     100h
@@ -135,14 +137,7 @@ crlf:
         mov     al, 10
         out     0E9h, al
         ret
-puts:
-        lodsb
-        or      al, al
-        jz      pdone
-        out     0E9h, al
-        jmp     puts
-pdone:
-        ret
+        TQ_PUTS_E9
 
 mG      db      'INT13 81h AH08 cf cxcx dh dl: ', 0
 mR      db      'INT13 81h AH02chs cf st d0d1: ', 0

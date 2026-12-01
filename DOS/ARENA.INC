@@ -76,6 +76,25 @@ ai_sane:
         ret
 
 ;=====================================================================
+; arena_sysalloc - arena_alloc, with the block the KERNEL's and not the
+;                  running program's.  EBX, EAX and carry as arena_alloc
+;                  has them; cur_own is what it was on return.
+;
+; A block made while a program runs is that program's, and goes when
+; the program does.  The kernel's own tables and stacks are made
+; whenever they are first wanted, which is usually inside somebody's
+; call, so each maker cleared cur_own around its arena_alloc - and the
+; two that forgot (the DPMI callback and exception stacks) were each a
+; use after free.  This is that, once.
+;=====================================================================
+arena_sysalloc:
+        push    dword ptr [cur_own]
+        mov     dword ptr [cur_own],0
+        call    arena_alloc
+        pop     dword ptr [cur_own]     ; a POP to memory: carry is kept
+        ret
+
+;=====================================================================
 ; arena_alloc - EBX = bytes wanted.
 ;               CF clear: EAX = payload address.
 ;               CF set:   EAX = largest free payload available.
@@ -448,6 +467,8 @@ av_oops:
         mov     eax,7FFFFFFFh
         pop     ebx
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 arena_top   dd  0
 aa_asked    db  0                       ; the cache has been asked for
@@ -463,3 +484,5 @@ aa_fit      dd  0                       ; this request's AF_*
 ; restarts, so a program that sets it and dies cannot leave the whole
 ; system on a strategy nobody asked for.
 alloc_strat dd  0
+_DDATA  ENDS
+_DOS    SEGMENT

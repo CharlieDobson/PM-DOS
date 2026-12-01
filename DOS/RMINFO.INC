@@ -207,7 +207,7 @@ rsi_devtab:
 ;
 ; Both out of the CMOS through the BIOS, because there is no clock
 ; driver here and inventing one would mean keeping a tick count that
-; nothing increments.
+; nothing increments.  2Bh and 2Dh below write the same chip.
 ;=====================================================================
 fn2A:
         mov     ah,04h
@@ -242,8 +242,7 @@ fn2A:
         mov     dl,al                   ; DL = day, binary
         mov     cx,[bp+F_CX]
         call    rd_weekday              ; CX year, DH month, DL day -> AL
-        mov     byte ptr [bp+F_AX],al
-        jmp     i21_ok
+        jmp     i21_okal
 f2A_none:
         mov     word ptr [bp+F_CX],1980
         mov     word ptr [bp+F_DX],0101h
@@ -317,13 +316,122 @@ f2C_none:
         mov     word ptr [bp+F_DX],0
         jmp     i21_ok
 
-;--- 2Bh set date, 2Dh set time.  Refused rather than pretended: the
-;--- excursion is minutes long and a program that sets the clock here
-;--- and finds it unset afterwards is worse off than one told no.
+;--- rd_hund - EAX = the time of day in hundredths of a second, as
+;--- MS-DOS's clock gives it: the BIOS's tick count, a tick 108000/19663
+;--- of a hundredth.  A count past a day's (1800B0h) - one some program
+;--- wrote - is midnight, so the DIV cannot overflow.  5Ah's names (RMNAME
+;--- .INC).  Every other register is kept.
+RD_DAYTICKS EQU     1573040
+rd_hund:
+        push    ecx
+        push    edx
+        call    rd_ticks                ; (RMDISK.INC)
+        cmp     eax,RD_DAYTICKS
+        jb      rh_inday
+        xor     eax,eax
+rh_inday:
+        mov     edx,108000
+        mul     edx
+        mov     ecx,19663
+        div     ecx
+        pop     edx
+        pop     ecx
+        ret
+
+;--- f5a_pack - EAX = hundredths since midnight -> EAX = that time packed
+;--- as 2Ch gives it: hours, minutes, seconds, hundredths, a byte each
+;--- from the top - which 5Ah writes a nibble at a time as A to P, as
+;--- MS-DOS's $CreateTempFile does.  Every other register is kept.
+f5a_pack:
+        push    ebx
+        push    ecx
+        push    edx
+        xor     edx,edx
+        mov     ecx,100
+        div     ecx                     ; EAX = seconds, EDX = hundredths
+        mov     ebx,edx
+        xor     edx,edx
+        mov     ecx,60
+        div     ecx                     ; EAX = minutes, EDX = seconds
+        mov     bh,dl                   ; BX = seconds:hundredths
+        xor     edx,edx
+        div     ecx                     ; EAX = hours, EDX = minutes
+        shl     eax,8
+        mov     al,dl                   ; AX = hours:minutes
+        shl     eax,16
+        mov     ax,bx
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+
+;--- 2Bh set date (CX year, DH month, DL day), 2Dh set time (CH hour,
+;--- CL minute, DH second) -> AL = 0 set, FFh refused.  Into the CMOS
+;--- through the BIOS, as the kernel's own 2Bh and 2Dh do, so 2Ah and
+;--- 2Ch above answer with the new values at once and the kernel reads
+;--- the chip again when it comes back.  Until 0.72 both were refused:
+;--- they were written for a stay here of minutes, but Windows runs on
+;--- this DOS for hours, and Control Panel and time programs set the
+;--- clock through it.  The ranges are the kernel's.
 fn2B:
+        mov     ax,[bp+F_CX]
+        sub     ax,1980
+        cmp     ax,2099-1980
+        ja      f2T_bad
+        mov     ax,[bp+F_DX]
+        dec     ah                      ; month 1-12
+        cmp     ah,12-1
+        ja      f2T_bad
+        dec     al                      ; day 1-31
+        cmp     al,31-1
+        ja      f2T_bad
+        mov     ax,[bp+F_CX]
+        mov     bl,100
+        div     bl                      ; AL = century, AH = year in it
+        mov     bl,ah
+        call    bin2bcd
+        mov     ch,al
+        mov     al,bl
+        call    bin2bcd
+        mov     cl,al
+        mov     al,byte ptr [bp+F_DX+1]
+        call    bin2bcd
+        mov     dh,al
+        mov     al,byte ptr [bp+F_DX]
+        call    bin2bcd
+        mov     dl,al
+        mov     ah,05h                  ; CH century CL year DH month DL day
+        jmp     short f2T_set
 fn2D:
-        mov     byte ptr [bp+F_AX],0FFh
-        jmp     i21_ok
+        mov     al,byte ptr [bp+F_CX+1]
+        cmp     al,23
+        ja      f2T_bad
+        call    bin2bcd
+        mov     ch,al
+        mov     al,byte ptr [bp+F_CX]
+        cmp     al,59
+        ja      f2T_bad
+        call    bin2bcd
+        mov     cl,al
+        mov     al,byte ptr [bp+F_DX+1]
+        cmp     al,59
+        ja      f2T_bad
+        call    bin2bcd
+        mov     dh,al
+        xor     dl,dl                   ; no daylight saving
+        mov     ah,03h                  ; CH hour CL minute DH second
+f2T_set:
+        int     1Ah
+        jmp     i21_ok0
+f2T_bad:
+        jmp     i21_okff
+
+;--- bin2bcd - AL (0-99) -> AL in BCD.  AH is destroyed.
+bin2bcd:
+        aam                             ; AH = tens, AL = units
+        shl     ah,4
+        or      al,ah
+        ret
 
 bcd2bin:
         push    cx
@@ -481,15 +589,13 @@ fn37:
         or      al,al
         jnz     f37_other
         mov     byte ptr [bp+F_DX],'/'
-        mov     byte ptr [bp+F_AX],0
-        jmp     i21_ok
+        jmp     i21_ok0
 f37_other:
         cmp     al,1
         je      f37_ok
         jmp     i21_unsup
 f37_ok:
-        mov     byte ptr [bp+F_AX],0
-        jmp     i21_ok
+        jmp     i21_ok0
 
 ;=====================================================================
 ; 38h - country information.  One country: the one the kernel was
@@ -507,8 +613,7 @@ f38_which:
         jz      f38_ours
         cmp     ax,[h_ctrycode]
         je      f38_ours
-        mov     ax,ERR_NOFILE           ; as the kernel says for a country
-        jmp     i21_fail                ; it has no table for
+        jmp     i21_enofile                ; it has no table for
 f38_ours:
         mov     ax,[bp+F_DX]
         cmp     ax,0FFFFh
@@ -548,8 +653,7 @@ fn52:
 ;=====================================================================
 fn54:
         mov     al,[rd_verify]
-        mov     byte ptr [bp+F_AX],al
-        jmp     i21_ok
+        jmp     i21_okal
 
 ;=====================================================================
 ; 59h - the last error, with its class, action and locus.
@@ -732,8 +836,7 @@ f5F_reset:
 f5F_nodpb:
         pop     es
 f5F_bad:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 
 ;=====================================================================
 ; sda_sync - this file's variables into the published SDA.
@@ -831,8 +934,7 @@ fn63:
         mov     ax,cs
         mov     [bp+F_DS],ax
         mov     word ptr [bp+F_SI],OFFSET rd_dbcs
-        mov     byte ptr [bp+F_AX],0
-        jmp     i21_ok
+        jmp     i21_ok0
 
 ;=====================================================================
 ; 65h - extended country information: the block, the subfunctions that
@@ -909,8 +1011,7 @@ f65_infodone:
         pop     es
         jmp     i21_ok
 f65_short:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 
 ;--- 6502h, 6504h-6507h: AL = which, DX = the table's offset ---------
 f65_table:
@@ -949,8 +1050,8 @@ f65_ynout:
 
 ;--- rd_nlsup - AL in upper case, as 65h means it: ASCII's letters, and
 ;--- from 80h up the country's table in the low block (RL_NLSUP), which
-;--- is the one 6502h hands out.  rd_upcase stays ASCII's alone - it is
-;--- what file names go through, here as in the kernel.
+;--- is the one 6502h hands out.  File names go through it too, here as
+;--- in the kernel (rd_ncmp in RMFILE.INC is the other half).
 rd_nlsup:
         cmp     al,80h
         jae     rnu_high
@@ -1033,11 +1134,9 @@ f66_get:
         mov     [bp+F_DX],ax
         jmp     i21_ok
 f66_bad:
-        mov     ax,ERR_NOFILE           ; what DOS says when it cannot load it
-        jmp     i21_fail
+        jmp     i21_enofile           ; what DOS says when it cannot load it
 f66_fn:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 
 ;=====================================================================
 ; INT 24h - the default critical error handler.
@@ -1061,6 +1160,14 @@ i24:
 ; 80h now, and AL=10h hands back the far pointer every XMS client
 ; calls from then on.  The driver behind it is RMXMS.INC.
 ;=====================================================================
+;--- PMNET.DRV's question (0.72, RMNET3.INC n2_uncapi): which share a NET
+;--- USE letter is.  AH=F1h is from the applications' range; BX has to
+;--- be PMN_SIG as well, and anything else passes through untouched.
+PMN_API         EQU     0F150h
+PMN_SIG         EQU     504Dh           ; 'PM'
+PMN_ANS         EQU     6D70h           ; 'pm': this DOS answered
+PMN_NAMELEN     EQU     150             ; the caller's buffer: "\\server\share"
+
 i2F:
 IFDEF DBG_LPT
         call    rdbg_i2frec
@@ -1068,6 +1175,8 @@ ENDIF
 IFDEF RMDOS_E9
         call    e9_i2f
 ENDIF
+        cmp     ax,PMN_API
+        je      i2F_pmnet
         cmp     ah,11h
         je      i2F_net                 ; the network redirector: none
         cmp     ah,13h
@@ -1308,6 +1417,8 @@ i2F_share:
 ;--- was asked to.  Both leave the caller's DS and ES alone.
 i2F_bambi:
         jmp     cm_api
+i2F_pmnet:
+        jmp     n2_uncapi
 i2F_winexit:
 IFDEF EXIT_TRACE
         XTMARK16 50,057h                ; 'W'

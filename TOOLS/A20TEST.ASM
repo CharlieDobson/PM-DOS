@@ -28,6 +28,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _A20    SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_A20, DS:_A20, ES:_A20, SS:_A20
         ORG     0
@@ -417,26 +419,9 @@ ss_say:
         int     21h
         ret
 
-say_ok:
-        push    dx
-        mov     dx,OFFSET msg_ok
-        mov     ah,09h
-        int     21h
-        pop     dx
-        mov     ah,09h
-        int     21h
-        ret
+        TQ_SAY_OK
 
-say_fail:
-        mov     byte ptr [failed],1
-        push    dx
-        mov     dx,OFFSET msg_fail
-        mov     ah,09h
-        int     21h
-        pop     dx
-        mov     ah,09h
-        int     21h
-        ret
+        TQ_SAY_FAIL
 
 ;--- data -------------------------------------------------------------
 xms_entry   dd  0

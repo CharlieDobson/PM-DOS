@@ -427,10 +427,18 @@ bpa_out:
 ;
 ; Nothing is cached between calls: the file position in the frame IS
 ; the interpreter's program counter, so GOTO is just a store to it.
+;
+; GOTO'S SEARCH FOR A LABEL KEEPS THE FILE OPEN (brl_keep): nothing
+; runs between the lines it reads, so the open and the close each line
+; were two calls of four and a path looked up for nothing - 300 of each
+; to reach a label at the end of a 300-line file, and on a network
+; drive each one a trip to the server.  cmd_goto opens, and shuts.
 ;=====================================================================
 bat_rawline:
         pushad
         mov     esi,[bat_cur]
+        cmp     byte ptr [brl_keep],0
+        jne     brl_seek
         lea     edx,[esi+BF_PATH]       ; opened for this line and closed
         mov     ax,3D00h                ; again before it runs - see
         int     21h                     ; bat_launch
@@ -439,6 +447,8 @@ bat_rawline:
         mov     [brl_hdl],ebx
         mov     eax,ebx                 ; for a ^C: see own_add
         call    own_open
+brl_seek:
+        mov     ebx,[brl_hdl]
         mov     ecx,[esi+BF_POS]
         mov     ax,4200h
         int     21h
@@ -451,8 +461,11 @@ bat_rawline:
         int     21h
         pushfd
         push    eax
+        cmp     byte ptr [brl_keep],0
+        jne     brl_kept
         mov     ebx,[brl_hdl]
         call    own_shut
+brl_kept:
         pop     eax
         popfd
         jc      brl_eof
@@ -503,6 +516,8 @@ brl_lineend:
         ret
 
 brl_closeof:
+        cmp     byte ptr [brl_keep],0
+        jne     brl_eof
         mov     ebx,[brl_hdl]
         call    own_shut
         jmp     short brl_eof
@@ -518,6 +533,8 @@ brl_eof:
         ret
 
 brl_hdl     dd  0
+brl_keep    db  0                       ; GOTO is reading: brl_hdl is open
+            db  0,0,0
 
 ;=====================================================================
 ; bat_getline - the next command from the running batch file, expanded
@@ -801,11 +818,31 @@ gt_cpd:
         or      ecx,ecx
         jz      goto_syntax
 
+        ; the file, open for the whole search (bat_rawline)
+        mov     esi,[bat_cur]
+        lea     edx,[esi+BF_PATH]
+        mov     ax,3D00h
+        int     21h
+        jc      gt_gone
+        movzx   ebx,ax
+        mov     [brl_hdl],ebx
+        mov     eax,ebx                 ; for a ^C: see own_add
+        call    own_open
+        mov     byte ptr [brl_keep],1
         mov     esi,[bat_cur]
         mov     dword ptr [esi+BF_POS],0
 gt_scan:
+IFDEF CMD_BRKTEST
+IF CMD_BRKTEST EQ 1
+        inc     dword ptr [tst_n]       ; test build: ^C at the 200th line
+        cmp     dword ptr [tst_n],200   ; of a search (tst_break, CMD.ASM)
+        jne     gt_notst
+        call    tst_break
+gt_notst:
+ENDIF
+ENDIF
         call    bat_rawline
-        jc      goto_nolabel
+        jc      gt_nolabel
         mov     esi,OFFSET line_buf
         call    skip_blanks
         cmp     byte ptr [esi],':'
@@ -814,9 +851,29 @@ gt_scan:
         mov     edi,OFFSET goto_lbl
         call    lbl_match
         jc      gt_scan
-goto_out:                               ; BF_POS is now just past it
+        call    gt_shut                 ; BF_POS is now just past it
+goto_out:
         ret
 
+;--- gt_shut - the search is over: the file is shut.  All preserved but
+;--- the flags.
+gt_shut:
+        push    eax
+        push    ebx
+        mov     byte ptr [brl_keep],0
+        mov     ebx,[brl_hdl]
+        call    own_shut
+        pop     ebx
+        pop     eax
+        ret
+
+gt_gone:
+        ; THE FILE HAS GONE since the line that said GOTO
+        mov     edx,OFFSET msg_batmiss
+        call    print
+        jmp     short goto_nolabel
+gt_nolabel:
+        call    gt_shut
 goto_nolabel:
         mov     edx,OFFSET msg_nolabel2
         call    print
@@ -1120,22 +1177,8 @@ fr_slashf:
         add     esi,2
         jmp     ff_start
 fr_classic:
-        cmp     byte ptr [esi],'%'
-        jne     for_syntax
-        inc     esi
-        mov     al,[esi]
-        or      al,al
-        jz      for_syntax
-        mov     [for_var],al
-        inc     esi
-        call    skip_blanks
-
-        mov     edi,OFFSET lit_in
-        call    kw_match
+        call    for_head                ; %v IN (
         jc      for_syntax
-        cmp     byte ptr [esi],'('
-        jne     for_syntax
-        inc     esi
 
         mov     edi,OFFSET for_list     ; the set, up to ')'
         xor     ecx,ecx
@@ -1156,29 +1199,8 @@ fr_setskip:
 fr_setend:
         mov     byte ptr [edi],0
         inc     esi
-        call    skip_blanks
-
-        mov     edi,OFFSET lit_do
-        call    kw_match
+        call    for_tail                ; DO and the body
         jc      for_syntax
-        cmp     byte ptr [esi],0
-        je      for_syntax
-
-        mov     edi,OFFSET for_body     ; and the body
-        xor     ecx,ecx
-fr_bod:
-        mov     al,[esi]
-        or      al,al
-        jz      fr_bodend
-        cmp     ecx,FORBODY_MAX - 1
-        jae     fr_bodend
-        mov     [edi],al
-        inc     edi
-        inc     ecx
-        inc     esi
-        jmp     short fr_bod
-fr_bodend:
-        mov     byte ptr [edi],0
 
 ;--- flatten the set, expanding any wildcards, into for_names --------
         mov     edx,OFFSET dta
@@ -1274,6 +1296,63 @@ fr_step:
         jmp     short fr_run
 fr_done:
         mov     byte ptr [for_busy],0
+        ret
+
+;---------------------------------------------------------------------
+; for_head - ESI at the '%' of "%v IN (": the letter into for_var, ESI
+;            past the '('.  CF set when that is not what stands there.
+; for_tail - ESI past the ')' of the set: "DO body" - the body into
+;            for_body, cut to fit.  CF set when DO or a body is
+;            missing.  EAX, ECX and EDI are used by both.
+;
+; FOR and FOR /F read the same two ends and differ in the set between
+; them; each had the two ends written out.
+;---------------------------------------------------------------------
+for_head:
+        cmp     byte ptr [esi],'%'
+        jne     fh_bad
+        inc     esi
+        mov     al,[esi]
+        or      al,al
+        jz      fh_bad
+        mov     [for_var],al
+        inc     esi
+        call    skip_blanks
+        mov     edi,OFFSET lit_in
+        call    kw_match
+        jc      fh_out
+        cmp     byte ptr [esi],'('
+        jne     fh_bad
+        inc     esi
+        clc
+        ret
+fh_bad:
+        stc
+fh_out:
+        ret
+
+for_tail:
+        call    skip_blanks
+        mov     edi,OFFSET lit_do
+        call    kw_match
+        jc      fh_out
+        cmp     byte ptr [esi],0
+        je      fh_bad
+        mov     edi,OFFSET for_body
+        xor     ecx,ecx
+ft_bod:
+        mov     al,[esi]
+        or      al,al
+        jz      ft_bodend
+        cmp     ecx,FORBODY_MAX - 1
+        jae     ft_bodend
+        mov     [edi+ecx],al
+        inc     ecx
+        inc     esi
+        jmp     short ft_bod
+ft_bodend:
+        mov     byte ptr [edi+ecx],0
+        clc
         ret
 
 for_syntax:
@@ -1414,21 +1493,8 @@ ff_start:
         jc      for_syntax
         call    skip_blanks
 ff_var:
-        cmp     byte ptr [esi],'%'
-        jne     for_syntax
-        inc     esi
-        mov     al,[esi]
-        or      al,al
-        jz      for_syntax
-        mov     [for_var],al
-        inc     esi
-        call    skip_blanks
-        mov     edi,OFFSET lit_in
-        call    kw_match
+        call    for_head                ; %v IN (
         jc      for_syntax
-        cmp     byte ptr [esi],'('
-        jne     for_syntax
-        inc     esi
         call    ff_setend               ; EDI -> the ')' before DO
         jc      for_syntax
         mov     ecx,edi
@@ -1443,26 +1509,8 @@ ff_lcp:
         mov     byte ptr [edi],0
         pop     esi
         inc     esi                     ; past the ')'
-        call    skip_blanks
-        mov     edi,OFFSET lit_do
-        call    kw_match
+        call    for_tail                ; DO and the body
         jc      for_syntax
-        cmp     byte ptr [esi],0
-        je      for_syntax
-        mov     edi,OFFSET for_body
-        xor     ecx,ecx
-ff_bod:
-        mov     al,[esi]
-        or      al,al
-        jz      ff_bodend
-        cmp     ecx,FORBODY_MAX - 1
-        jae     ff_bodend
-        mov     [edi+ecx],al
-        inc     ecx
-        inc     esi
-        jmp     short ff_bod
-ff_bodend:
-        mov     byte ptr [edi+ecx],0
 
         ; how many variables the tokens make: one per token, and one
         ; more for a '*'
@@ -2484,18 +2532,30 @@ msg_batmiss db  'Batch file missing',13,10,'$'
 msg_fornest db  'FOR cannot be nested',13,10,'$'
 msg_noctty  db  'Invalid device',13,10,'$'
 
-bat_raw     db  BAT_CHUNK dup(0)
-line_buf    db  BAT_LINE dup(0)
-exp_buf     db  BAT_LINE dup(0)
+_CMD    ENDS
+_CMDB   SEGMENT
+bat_raw     db  BAT_CHUNK dup(?)
+line_buf    db  BAT_LINE dup(?)
+exp_buf     db  BAT_LINE dup(?)
+_CMDB   ENDS
+_CMD    SEGMENT
 be_namebuf  db  33 dup(0)
-tok_buf     db  TOK_MAX dup(0)
+_CMD    ENDS
+_CMDB   SEGMENT
+tok_buf     db  TOK_MAX dup(?)
+_CMDB   ENDS
+_CMD    SEGMENT
 goto_lbl    db  GOTOLBL_MAX dup(0)
-if_s1       db  TOK_MAX dup(0)
-if_s2       db  TOK_MAX dup(0)
-for_list    db  FORLIST_MAX dup(0)
-for_body    db  FORBODY_MAX dup(0)
-for_line    db  FORLINE_MAX dup(0)
-for_names   db  FORNAMES_MAX dup(0)
+_CMD    ENDS
+_CMDB   SEGMENT
+if_s1       db  TOK_MAX dup(?)
+if_s2       db  TOK_MAX dup(?)
+for_list    db  FORLIST_MAX dup(?)
+for_body    db  FORBODY_MAX dup(?)
+for_line    db  FORLINE_MAX dup(?)
+for_names   db  FORNAMES_MAX dup(?)
+_CMDB   ENDS
+_CMD    SEGMENT
 
 ; The variables for_subst fills in: how many, and where each value is.
 ; An ordinary FOR has one; FOR /F one per token it was asked for.
@@ -2517,9 +2577,13 @@ ff_size     dd  0
 ff_blk      dd  0
 ff_cmd      dd  0
 ff_delims   db  32 dup(0)               ; delims=, NUL-terminated
-ff_vbuf     db  FFQ_VBUF dup(0)
-ff_tmp      db  FFQ_TMPMAX dup(0)
-ff_cline    db  FFCLINE_MAX dup(0)
+_CMD    ENDS
+_CMDB   SEGMENT
+ff_vbuf     db  FFQ_VBUF dup(?)
+ff_tmp      db  FFQ_TMPMAX dup(?)
+ff_cline    db  FFCLINE_MAX dup(?)
+_CMDB   ENDS
+_CMD    SEGMENT
 
 kwf_eol     db  'EOL=',0
 kwf_skip    db  'SKIP=',0
@@ -2533,4 +2597,8 @@ ffn_to      db  ' > ',0
 ffn_tmpname db  '%FORF.$$$',0
 msg_ffnone  db  'File not found - ','$'
 msg_ffmem   db  'Insufficient memory',13,10,'$'
-bat_stk     db  BAT_MAX * BF_LEN dup(0)
+_CMD    ENDS
+_CMDB   SEGMENT
+bat_stk     db  BAT_MAX * BF_LEN dup(?)
+_CMDB   ENDS
+_CMD    SEGMENT

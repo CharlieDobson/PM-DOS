@@ -44,6 +44,8 @@ VOL_LEN         EQU 44h
 ; VOL_UNIT for a VF_DRIVER volume that has no real driver behind it
 VU_USB          EQU 0FFh                ; a USB disk, through the bridge
 VU_MEM          EQU 0FEh                ; a 32-bit driver's memory unit
+VU_IMG          EQU 0FDh                ; a MOUNTed image (RMIMG.INC); its
+                                        ; VOL_BIOS is the kernel's unit for it
 
 VOL_SAME_TICKS  EQU 36                  ; two seconds of them - see rd_getvol
 
@@ -110,23 +112,40 @@ rd_volinit:
         cld
         rep     stosb
 
-        movzx   cx,byte ptr [h_ndrv]
+        ; EVERY LETTER, A: TO Z:, out of the table the park wrote into
+        ; this image (RMIMG.INC, rd_rows) - since 1.07, when the volumes
+        ; went from eight to twenty-six for the MOUNTed images.
+        movzx   cx,byte ptr [rd_rows + RMX_NDRV]
         or      cx,cx
         jz      rvi_done
         cmp     cx,LASTDRIVE
         jbe     rvi_ok
         mov     cx,LASTDRIVE
 rvi_ok:
-        mov     si,OFFSET h_drives
+        mov     si,OFFSET rd_rows + RMX_ROWS
         mov     di,OFFSET rd_vols
 rvi_one:
         mov     al,[si+RMD_BIOS]
         mov     [di+VOL_BIOS],al
         mov     al,[si+RMD_FLAGS]
+        test    al,RMDF_NET             ; a NET USE letter is no volume here:
+        jnz     rvi_bios                ; RMNET2.INC has it
         and     al,RMDF_PRESENT OR RMDF_FLOPPY  ; the two bits that mean the
         mov     [di+VOL_FLAGS],al               ; same thing on both sides
         mov     eax,dword ptr [si+RMD_START]
         mov     dword ptr [di+VOL_START],eax
+        ; A MOUNTED IMAGE (RMDF_IMG): VF_DRIVER, so rd_mount asks no BIOS
+        ; for a geometry, and VU_IMG, so rd_raw sends its sectors to
+        ; rd_imgraw.  VOL_START stays the volume's first sector in the
+        ; image, and VOL_BIOS the kernel's unit, which is the cache's key
+        ; for it and names the slot.  The cache keeps no writes for it:
+        ; the file under it is somebody else's to read as well.
+        test    byte ptr [si+RMD_FLAGS],RMDF_IMG
+        jz      rvi_notimg
+        or      byte ptr [di+VOL_FLAGS],VF_DRIVER OR VF_NOWRITE
+        mov     byte ptr [di+VOL_UNIT],VU_IMG
+        jmp     short rvi_bios
+rvi_notimg:
         ; A DRIVER'S UNIT: the start is its header, the unit is in the
         ; flags' top four bits, and the volume starts at its sector 0
         ; (RMDOS.INC, RMDF_DRIVER).
@@ -184,6 +203,33 @@ rd_ticks:
         pop     es
         ret
 
+;--- drv_arg - AL = a drive as INT 21h takes one, 0 for the current
+;--- drive and 1 for A: -> AL = the drive from 0 = A:.  Flags lost.
+drv_arg:
+        sub     al,1
+        jnc     da_out
+        mov     al,[rd_drive]
+da_out:
+        ret
+
+;--- vol_row - AL = a drive from 0 = A: -> SI = its row in rd_vols.  CF
+;--- if the letter is past LASTDRIVE (SI not touched) or no volume is
+;--- there.  The table only: no mount, no read.  Every other register
+;--- kept.  rd_getvol starts with it, and 4408h/4409h/440Dh take it
+;--- through f44_vol without the mount.
+vol_row:
+        cmp     al,LASTDRIVE
+        jae     vr_none
+        movzx   si,al
+        imul    si,si,VOL_LEN
+        add     si,OFFSET rd_vols
+        test    byte ptr [si+VOL_FLAGS],VF_PRESENT
+        jz      vr_none
+        ret                             ; (TEST leaves CF clear)
+vr_none:
+        stc
+        ret
+
 ;=====================================================================
 ; rd_getvol - AL = drive, 0 = A -> SI = its record, CF set if there is
 ;             no such letter or its medium cannot be read.
@@ -209,17 +255,8 @@ rd_ticks:
 rd_getvol:
         push    ax
         push    dx
-        cmp     al,LASTDRIVE
-        jae     rgv_bad
-        push    ax
-        movzx   si,al
-        mov     ax,VOL_LEN
-        mul     si
-        mov     si,ax
-        pop     ax
-        add     si,OFFSET rd_vols
-        test    byte ptr [si+VOL_FLAGS],VF_PRESENT
-        jz      rgv_bad
+        call    vol_row
+        jc      rgv_bad
         ; A REDIRECTOR'S FOR NOW, OR BACK FROM ONE.  While the letter is
         ; somebody else's the volume is only marked: what this DOS still
         ; reads of it is the files it opened before (WIN386.EXE, for one),
@@ -304,10 +341,11 @@ rgv_bad:
 dpb_fill:
         pushad
         push    es
-        mov     es,word ptr cs:[rd_lowseg]
+        push    cs                      ; the blocks are this segment's since
+        pop     es                      ; 1.07 (rd_dpbs, RMIMG.INC)
         movzx   di,al
         imul    di,di,RL_DPBLEN
-        add     di,RL_DPB
+        add     di,OFFSET rd_dpbs
         mov     es:[di+DPB_DRIVE],al
         mov     es:[di+DPB_UNIT],al
         mov     word ptr es:[di+DPB_BPS],SECSIZE
@@ -354,12 +392,9 @@ dpb_unread:
         test    byte ptr [si+VOL_FLAGS],VF_MOUNTED
         jz      dur_out
         push    di
-        push    es
-        mov     es,word ptr cs:[rd_lowseg]
         movzx   di,al
         imul    di,di,RL_DPBLEN
-        cmp     byte ptr es:[RL_DPB + di + DPB_ACCESS],0FFh
-        pop     es
+        cmp     byte ptr cs:[rd_dpbs + di + DPB_ACCESS],0FFh
         pop     di
         jne     dur_out
         or      byte ptr [si+VOL_FLAGS],VF_STALE
@@ -411,12 +446,7 @@ fn1F:
 fn32:
         mov     al,byte ptr [bp+F_DX]
 f32_which:
-        or      al,al
-        jnz     f32_named
-        mov     al,[rd_drive]
-        inc     al
-f32_named:
-        dec     al
+        call    drv_arg
         call    net_drive
         jnz     f32_none
         call    rd_getvol               ; mounted, and the block filled
@@ -425,15 +455,12 @@ f32_named:
         je      f32_none
         movzx   bx,al
         imul    bx,bx,RL_DPBLEN
-        add     bx,RL_DPB
+        add     bx,OFFSET rd_dpbs
         mov     [bp+F_BX],bx
-        mov     ax,[rd_lowseg]
-        mov     [bp+F_DS],ax
-        mov     byte ptr [bp+F_AX],0
-        jmp     i21_ok
+        mov     [bp+F_DS],cs
+        jmp     i21_ok0
 f32_none:
-        mov     byte ptr [bp+F_AX],0FFh
-        jmp     i21_ok
+        jmp     i21_okff
 
 ;=====================================================================
 ; vol_forget - SI = a volume that another file system may have written
@@ -459,14 +486,12 @@ vol_forget:
         cmp     si,[rd_fatvol]
         jne     vfg_dir
         call    fat_flush
-        mov     word ptr [rd_fatvol],0
-        mov     dword ptr [rd_fatlba],-1
+        call    fat_forget              ; (RMFILE.INC)
 vfg_dir:
         cmp     si,[rd_dirvol]
         jne     vfg_cache
         call    dir_flush
-        mov     word ptr [rd_dirvol],0
-        mov     dword ptr [rd_dirlba],-1
+        call    dir_forget
 vfg_cache:
         mov     al,[si+VOL_BIOS]
         call    cm_dropdrive
@@ -501,6 +526,12 @@ rd_mount:
         ; boot sector needs them.
         test    byte ptr [si+VOL_FLAGS],VF_DRIVER
         jz      rm_notdrv
+        cmp     byte ptr [si+VOL_UNIT],VU_IMG   ; an image's slot, and the
+        jne     rm_notimg                       ; host under it (RMIMG.INC)
+        call    rd_imgdesc
+        jc      rm_fail
+        jmp     rm_geodef
+rm_notimg:
         cmp     byte ptr [si+VOL_UNIT],VU_MEM
         jne     rm_geodef
         call    rd_memdesc
@@ -710,6 +741,32 @@ ENDIF
         stc
         ret
 
+;--- rd_volset - SI = a volume record -> what rd_raw reads of one:
+;--- rd_bios, rd_spt, rd_heads, rd_vflags, rd_dhdr, rd_dunit,
+;--- rd_dmedia, rd_msecs and rd_mbase.  EDX lost, flags kept.  rd_xfer
+;--- and RMIMG.INC's rir_onhost both set them here, so a field added
+;--- for one is there for the other.
+rd_volset:
+        mov     dl,[si+VOL_BIOS]
+        mov     [rd_bios],dl
+        mov     dx,[si+VOL_SPT]
+        mov     [rd_spt],dx
+        mov     dx,[si+VOL_HEADS]
+        mov     [rd_heads],dx
+        mov     dl,[si+VOL_FLAGS]
+        mov     [rd_vflags],dl
+        mov     edx,dword ptr [si+VOL_DRVHDR]   ; a driver's: the header,
+        mov     dword ptr [rd_dhdr],edx         ; the unit and the media
+        mov     dl,[si+VOL_UNIT]                ; byte its packets carry
+        mov     [rd_dunit],dl
+        mov     dl,[si+VOL_MEDIA]
+        mov     [rd_dmedia],dl
+        mov     edx,dword ptr [si+VOL_MSECS]    ; and a memory unit's size
+        mov     dword ptr [rd_msecs],edx        ; and place
+        mov     edx,dword ptr [si+VOL_MBASE]
+        mov     dword ptr [rd_mbase],edx
+        ret
+
 ;=====================================================================
 ; rd_rdsec / rd_wrsec - EAX = absolute LBA, CX = sectors, ES:BX = the
 ;                       buffer, SI = the volume record.  CF on error.
@@ -736,24 +793,7 @@ rd_xfer:
         pushad
 rx_setup:
         mov     [rd_rw],dl
-        mov     dl,[si+VOL_BIOS]
-        mov     [rd_bios],dl
-        mov     dx,[si+VOL_SPT]
-        mov     [rd_spt],dx
-        mov     dx,[si+VOL_HEADS]
-        mov     [rd_heads],dx
-        mov     dl,[si+VOL_FLAGS]
-        mov     [rd_vflags],dl
-        mov     edx,dword ptr [si+VOL_DRVHDR]   ; a driver's: the header,
-        mov     dword ptr [rd_dhdr],edx         ; the unit and the media
-        mov     dl,[si+VOL_UNIT]                ; byte its packets carry
-        mov     [rd_dunit],dl
-        mov     dl,[si+VOL_MEDIA]
-        mov     [rd_dmedia],dl
-        mov     edx,dword ptr [si+VOL_MSECS]    ; and a memory unit's size
-        mov     dword ptr [rd_msecs],edx        ; and place
-        mov     edx,dword ptr [si+VOL_MBASE]
-        mov     dword ptr [rd_mbase],edx
+        call    rd_volset
         movzx   ecx,cx
         mov     byte ptr [rd_xcode],CERR_GENERAL        ; unless told better
 IFDEF RMDOS_E9
@@ -773,15 +813,17 @@ ENDIF
         clc
         ret
 
-        ; A WRITE THAT FAILED IS THE PROGRAM'S TO DECIDE ABOUT, through its
-        ; INT 24h - rd_crit.  A read that failed is still reported to the
-        ; caller as it always was: it has never claimed to have done what
-        ; it did not.  A write had: until 2026-11-19 a delete, a rename or
-        ; a new file on a write-protected disk answered "done" and changed
-        ; nothing, because the directory and FAT flushes dropped the carry.
+        ; A TRANSFER THAT FAILED IS THE PROGRAM'S TO DECIDE ABOUT, through
+        ; its INT 24h - rd_crit.  Writes since 2026-11-19: until then a
+        ; delete, a rename or a new file on a write-protected disk
+        ; answered "done" and changed nothing, because the directory and
+        ; FAT flushes dropped the carry.  READS SINCE 2026-12-01, as
+        ; MS-DOS asks about them - "Not ready reading drive A" - where
+        ; they were reported to the caller without a word: an open on an
+        ; empty diskette drive answered 3 and the handler was never asked
+        ; (F24, NOTES 2026-12-01).  A failed read-ahead never gets here:
+        ; the cache asks again for only what was wanted (cm_readmiss).
 rx_fail:
-        cmp     byte ptr [rd_rw],0
-        je      rx_dead
         call    rd_crit                 ; -> AL: 1 retry, 3 fail
         cmp     al,CRA_RETRY
         jb      rx_ok                   ; (0, ignore: never offered today)
@@ -804,11 +846,12 @@ ENDIF
         ret
 
 ;=====================================================================
-; rd_crit - a WRITE failed: ask the program's INT 24h what to do, the
-;           way MS-DOS asks it (DOS4SRC dos/ctrlc.asm, HardErr), and
-;           say what it answered.  SI = the volume, EAX = the transfer's
-;           first sector, [rd_xcode] = the INT 24h code for what went
-;           wrong.  -> AL = CRA_RETRY or CRA_FAIL; everything else kept.
+; rd_crit - a read or a write failed ([rd_rw]): ask the program's INT
+;           24h what to do, the way MS-DOS asks it (DOS4SRC
+;           dos/ctrlc.asm, HardErr), and say what it answered.  SI =
+;           the volume, EAX = the transfer's first sector, [rd_xcode] =
+;           the INT 24h code for what went wrong.  -> AL = CRA_RETRY or
+;           CRA_FAIL; everything else kept.
 ;
 ; WHAT THE HANDLER IS GIVEN, AS DOS GIVES IT:
 ;   AH  bit 0 a write; bits 1-2 where - 0 the boot area, 1 the FAT,
@@ -862,11 +905,15 @@ rd_crit:
         push    es
         push    fs
 
-        ; AH: what was being written, and what the answer may be
+        ; AH: what was being read or written, and what the answer may be
         call    cr24_area                 ; -> CL
         mov     ah,cl
         shl     ah,1
-        or      ah,CEA_WRITE OR CEA_FAIL OR CEA_RETRY
+        or      ah,CEA_FAIL OR CEA_RETRY
+        cmp     byte ptr [rd_rw],0
+        je      rcr_read
+        or      ah,CEA_WRITE
+rcr_read:
         mov     [cr24_ah],ah
 
         ; AL: the drive - the volume's place in rd_vols
@@ -909,33 +956,16 @@ rcr_hdr:
         sub     dx,16                   ; clear of what is in use here
 rcr_place:
         sub     dx,RC_FRAME
+        push    es                      ; FS:SI = the caller's registers,
+        pop     fs                      ; ES:DI = MS-DOS's frame for them
+        mov     si,di                   ; (frm_todos, RMNET.INC)
+        mov     di,dx
+        call    frm_todos
         mov     bx,dx
-        mov     ax,es:[di+F_AX]
-        mov     es:[bx+0],ax
-        mov     ax,es:[di+F_BX]
-        mov     es:[bx+2],ax
-        mov     ax,es:[di+F_CX]
-        mov     es:[bx+4],ax
-        mov     ax,es:[di+F_DX]
-        mov     es:[bx+6],ax
-        mov     ax,es:[di+F_SI]
-        mov     es:[bx+8],ax
-        mov     ax,es:[di+F_DI]
-        mov     es:[bx+10],ax
-        mov     ax,es:[di+F_BP]
-        mov     es:[bx+12],ax
-        mov     ax,es:[di+F_DS]
-        mov     es:[bx+14],ax
+        mov     ax,es:[bx+UE_DS]
         mov     [cr24_ds],ax
-        mov     ax,es:[di+F_ES]
-        mov     es:[bx+16],ax
+        mov     ax,es:[bx+UE_ES]
         mov     [cr24_es],ax
-        mov     ax,es:[di+F_IP]
-        mov     es:[bx+18],ax
-        mov     ax,es:[di+F_CS]
-        mov     es:[bx+20],ax
-        mov     ax,es:[di+F_FL]
-        mov     es:[bx+22],ax
         mov     [cr24_ss],es
         mov     [cr24_sp],bx
 
@@ -1039,6 +1069,52 @@ cr24_ss       dw  0
 cr24_sp       dw  0
 
 ;=====================================================================
+; rd_norm - ES:BX made the same address with BX below 16, so that a
+;           run's bytes never carry BX past 64K; EDX = the whole
+;           sectors before the next 64K line in memory, held to ECX and
+;           to 127 - and 1, with CF set, when the first sector itself
+;           straddles the line.  EAX and ECX kept.
+;
+; IN SIXTEEN BITS, and the same answer as through a flat address for
+; every ES:BX, segment FFFFh included: ES + BX/16 wraps as the flat
+; address's paragraph does, and (ES shl 4) + BX is the flat address's
+; low word because ES shl 4 has its low four bits clear.  rd_raw,
+; rd_drvraw (RMDEV.INC) and rd_usbraw (RMUSB.INC) each had this
+; written out through EAX.
+;=====================================================================
+rd_norm:
+        push    eax
+        mov     dx,bx
+        shr     dx,4
+        mov     ax,es
+        add     ax,dx
+        mov     es,ax
+        and     bx,0Fh
+        shl     ax,4                    ; the address's low word,
+        add     ax,bx                   ; (ES shl 4) + BX
+        movzx   edx,ax
+        neg     edx
+        add     edx,10000h              ; bytes to the line
+        shr     edx,9                   ; ...as whole sectors
+        jnz     rnm_fit
+        inc     edx                     ; the first one straddles it
+        pop     eax
+        stc
+        ret
+rnm_fit:
+        cmp     edx,ecx
+        jbe     rnm_cap
+        mov     edx,ecx
+rnm_cap:
+        cmp     edx,127
+        jbe     rnm_out
+        mov     edx,127
+rnm_out:
+        pop     eax
+        clc
+        ret
+
+;=====================================================================
 ; rd_raw - the BIOS transfer itself: EAX = absolute LBA, ECX = sectors,
 ;          ES:BX = the buffer, [rd_rw] and the rd_* copies of the
 ;          volume already set by rd_xfer.  CF on error.  Every
@@ -1097,6 +1173,8 @@ rd_raw:
         je      rd_usbraw               ; RMUSB.INC - sectors through the bridge
         cmp     byte ptr [rd_dunit],VU_MEM
         je      rd_memraw               ; below - a RAM disk's, out of memory
+        cmp     byte ptr [rd_dunit],VU_IMG
+        je      rd_imgraw               ; RMIMG.INC - a MOUNTed image's
         jmp     rd_drvraw               ; RMDEV.INC - a real driver's packets
 rdr_bios:
         push    es
@@ -1107,39 +1185,13 @@ rdr_one:
         mov     byte ptr [rd_retry],0
         mov     byte ptr [rd_bounced],0
 
-        ; ES:BX as a flat address and back as a segment with BX below
-        ; 16, so that a run's bytes never carry BX past 64K; and how
-        ; many sectors fit before the next 64K boundary in memory
-        push    eax
-        mov     ax,es
-        movzx   eax,ax
-        shl     eax,4
-        movzx   edx,bx
-        add     eax,edx                 ; EAX = flat
-        mov     edx,eax
-        shr     edx,4
-        mov     es,dx
-        mov     edx,eax
-        and     dx,0Fh
-        mov     bx,dx
-        and     eax,0FFFFh
-        neg     eax
-        add     eax,10000h              ; bytes to the boundary
-        shr     eax,9                   ; ...as whole sectors
-        jnz     rdr_bound
-        inc     eax                     ; the first one straddles it: alone,
-        mov     byte ptr [rd_bounced],1 ; and through rd_bounce
-rdr_bound:
-        cmp     eax,ecx
-        jbe     rdr_bound2
-        mov     eax,ecx
-rdr_bound2:
-        cmp     eax,127
-        jbe     rdr_bound3
-        mov     eax,127
-rdr_bound3:
-        mov     [rd_run],eax
-        pop     eax
+        ; ES:BX with BX below 16, and how many sectors fit before the
+        ; next 64K boundary in memory
+        call    rd_norm                 ; -> EDX
+        jnc     rdr_bound
+        mov     byte ptr [rd_bounced],1 ; the first one straddles it: alone,
+rdr_bound:                              ; and through rd_bounce
+        mov     [rd_run],edx
         cmp     byte ptr [rd_bounced],0
         je      rdr_try
         mov     [rd_ubx],bx             ; the straddler: the caller's ES:BX
@@ -1409,16 +1461,14 @@ fn0E:
         mov     [rd_drive],al
 f0E_out:
         mov     al,[rd_ncds]
-        mov     byte ptr [bp+F_AX],al
-        jmp     i21_ok
+        jmp     i21_okal
 
 ;=====================================================================
 ; 19h - which drive is current?  AL = it, 0 = A.
 ;=====================================================================
 fn19:
         mov     al,[rd_drive]
-        mov     byte ptr [bp+F_AX],al
-        jmp     i21_ok
+        jmp     i21_okal
 
 ;=====================================================================
 ; 1Ah - set the disk transfer address to DS:DX
@@ -1450,12 +1500,7 @@ fn2F:
 ;=====================================================================
 fn36:
         mov     al,byte ptr [bp+F_DX]
-        or      al,al
-        jnz     f36_named
-        mov     al,[rd_drive]
-        inc     al
-f36_named:
-        dec     al
+        call    drv_arg
         call    net_drive               ; a redirector's drive: it says
         jnz     f36_net                 ; (110Ch, DOS's DISK_INFO)
         call    rd_getvol
@@ -1508,12 +1553,7 @@ fn1B:
 fn1C:
         mov     al,byte ptr [bp+F_DX]
 f1C_which:
-        or      al,al
-        jnz     f1C_named
-        mov     al,[rd_drive]
-        inc     al
-f1C_named:
-        dec     al
+        call    drv_arg
         call    net_drive
         jnz     f1C_net
         call    rd_getvol
@@ -1532,8 +1572,7 @@ f1C_tot:
         mov     [bp+F_DS],cs
         jmp     i21_ok
 f1C_bad:
-        mov     byte ptr [bp+F_AX],0FFh
-        jmp     i21_ok
+        jmp     i21_okff
 f1C_net:
         ; A redirector's drive: 110Ch's answer, and the media byte it gave
         ; kept here for DS:BX to point at
@@ -1558,12 +1597,7 @@ fn69:
         cmp     byte ptr [bp+F_AX],0
         jne     f69_fn
         mov     al,byte ptr [bp+F_BX]
-        or      al,al
-        jnz     f69_named
-        mov     al,[rd_drive]
-        inc     al
-f69_named:
-        dec     al
+        call    drv_arg
         call    rd_getvol
         jc      f69_drive
         mov     eax,dword ptr [si+VOL_START]
@@ -1592,14 +1626,11 @@ f69_bpb:
         rep     movsb
         jmp     i21_ok
 f69_drive:
-        mov     ax,ERR_BADDRIVE
-        jmp     i21_fail
+        jmp     i21_ebaddrv
 f69_access:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 f69_fn:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
+        jmp     i21_unsup
 
 ;=====================================================================
 ; INT 25h / INT 26h - absolute disk read and write.
@@ -1895,7 +1926,7 @@ ib_lba      dd  0                       ; i25_bios: the next sector,
 ib_left     dd  0                       ; how many are still to come,
 ib_sec      db  0                       ; and where the next one is
 ib_head     db  0
-rd_vols     db  (LASTDRIVE * VOL_LEN) dup(0)
+; rd_vols is in RMIMG.INC since 1.07: twenty-six of them do not fit here
 rd_dhdr     dd  0                       ; rd_xfer's copies of a driver
 rd_dunit    db  0                       ; volume's header, unit and media,
 rd_dmedia   db  0                       ; for rd_drvraw

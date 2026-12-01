@@ -230,6 +230,53 @@ int plat_country_code( void )
     return r.x.cflag ? 1 : r.x.bx;
 }
 
+/* What the running DOS knows of compression on the drive.
+   DoubleSpace and DriveSpace answer INT 2Fh AX=4A11h: BX=0 asks whether
+   DBLSPACE.BIN is loaded ("MD" comes back in BX), BX=1 with DL = a drive
+   asks what the drive is - BL bit 7 set for a compressed drive, the rest
+   of BL the drive whose volume file it is.  The drive is compressed, or
+   holds a compressed drive.
+   Stacker, SuperStor and the others make their drives with a driver of
+   their own: a drive DOS does not run itself - its DPB's driver header
+   (21h/32h, at 13h from DOS 4 and 12h before) is not in segment 70h,
+   where IO.SYS's drivers are - is one of theirs, or another driver's
+   Setup can't tell from one. */
+int plat_packed( int drive )
+{
+    union REGS r;
+    struct SREGS s;
+    uint8_t far *dpb;
+    int other;
+
+    r.x.ax = 0x4A11;
+    r.x.bx = 0;
+    int86( 0x2F, &r, &r );
+    if ( r.x.ax == 0 && r.x.bx == 0x444D ) {
+        for ( other = 0; other < 26; other++ ) {
+            r.x.ax = 0x4A11;
+            r.x.bx = 1;
+            r.h.dl = (uint8_t)other;
+            int86( 0x2F, &r, &r );
+            if ( r.x.ax == 0 && (r.h.bl & 0x80) &&
+                 (other == drive || (r.h.bl & 0x7F) == drive) ) {
+                return PK_DBLSPACE;
+            }
+        }
+    }
+    segread( &s );
+    r.h.ah = 0x32;
+    r.h.dl = (uint8_t)(drive + 1);
+    intdosx( &r, &r, &s );
+    if ( r.h.al != 0 ) {
+        return PK_NONE;
+    }
+    dpb = (uint8_t far *)MK_FP( s.ds, r.x.bx );
+    if ( *(uint16_t far *)(dpb + (dos_major >= 4 ? 0x15 : 0x14)) != 0x0070 ) {
+        return PK_OTHER;
+    }
+    return PK_NONE;
+}
+
 void plat_get_date( int *year, int *month, int *day )
 {
     union REGS r;

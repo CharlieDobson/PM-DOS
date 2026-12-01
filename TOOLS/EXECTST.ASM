@@ -20,6 +20,11 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
+HOME_MAX        EQU     144             ; [child] and [self]: the longest
+                                        ; path EXEC takes, and its NUL
+
 _EXT    SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_EXT, DS:_EXT, ES:_EXT, SS:_EXT
         ORG     0
@@ -510,41 +515,11 @@ bail:
         int     21h
 
 ;--- helpers ----------------------------------------------------------
-say_ok:
-        push    dx
-        mov     dx,OFFSET msg_ok
-        mov     ah,09h
-        int     21h
-        pop     dx
-        mov     ah,09h
-        int     21h
-        ret
-say_fail:
-        mov     byte ptr [failed],1
-        push    dx
-        mov     dx,OFFSET msg_fail
-        mov     ah,09h
-        int     21h
-        pop     dx
-        mov     ah,09h
-        int     21h
-        ret
+        TQ_SAY_OK
+        TQ_SAY_FAIL
 
-put4:
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-put2:
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
-        push    ax
-        and     al,0Fh
-        call    put1
-        pop     ax
-        ret
+        TQ_PUT4
+        TQ_PUT2
 put1:
         and     al,0Fh
         add     al,'0'
@@ -558,14 +533,7 @@ p1_out:
         int     21h
         pop     ax
         ret
-crlf:
-        mov     dl,13
-        mov     ah,02h
-        int     21h
-        mov     dl,10
-        mov     ah,02h
-        int     21h
-        ret
+        TQ_CRLF_INT
 
 ;---------------------------------------------------------------------
 ; find_home - [child] and [self]: ARGS.COM and EXECTST.COM with the
@@ -596,20 +564,33 @@ fh_end:
         add     si,3                    ; the NUL and the string count
         mov     di,OFFSET child
         xor     bx,bx                   ; where the directory ends
+        mov     cx,HOME_MAX - 1         ; what [child] holds, and its NUL
 fh_copy:
         lodsb
         mov     cs:[di],al
-        mov     cs:[di+80],al           ; [self] follows [child]
+        mov     cs:[di+HOME_MAX],al     ; [self] follows [child]
         inc     di
         or      al,al
         jz      fh_copied
         cmp     al,'\'
-        jne     fh_copy
+        jne     fh_next
         mov     bx,di
         sub     bx,OFFSET child
-        jmp     short fh_copy
+fh_next:
+        loop    fh_copy
+        mov     byte ptr cs:[di],0      ; the buffers' last bytes
+        mov     byte ptr cs:[di+HOME_MAX],0
+        cmp     byte ptr [si],0
+        je      fh_copied               ; it was just long enough
+        jmp     short fh_bare           ; a path too long for [child]
 fh_copied:
         pop     ds
+        ; A DIRECTORY THAT LEAVES NO ROOM FOR THE NAMES behind it - the
+        ; longer, EXECTST.COM, is eleven and its NUL - is not used: the
+        ; bare names, as from no environment at all
+        cmp     bx,HOME_MAX - 12
+        jbe     fh_names
+        xor     bx,bx
         jmp     short fh_names
 fh_bare:
         pop     ds
@@ -639,8 +620,8 @@ OVL_PARAS       EQU     80              ; 1280 bytes: ARGS.COM is 750
 ovl_blk     dw  0, 0                    ; 4B03h: load segment, relocation
 ovl_want    db  16 dup(0)               ; the file's first bytes
 ovl_good    db  0
-child       db  80 dup(0)               ; ARGS.COM and EXECTST.COM, each
-self        db  80 dup(0)               ; with our own directory in front
+child       db  HOME_MAX dup(0)               ; ARGS.COM and EXECTST.COM, each
+self        db  HOME_MAX dup(0)               ; with our own directory in front
 argsname    db  'ARGS.COM',0
 selfname    db  'EXECTST.COM',0
 nochild     db  'NOSUCH.COM',0

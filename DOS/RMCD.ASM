@@ -144,6 +144,13 @@ DE_DATE         EQU     18h
 DE_CLUS         EQU     1Ah
 DE_SIZE         EQU     1Ch
 
+;--- one letter's disc, as cd_cur and each of cd_ctx hold it (RMCD 2) --
+CX_LETTER       EQU     00h             ; db  the letter
+CX_UNIT         EQU     01h             ; db  0 the drive, else the image's unit
+CX_LABEL        EQU     1Ah             ; 11 bytes: the volume's name
+CX_LEN          EQU     26h
+CD_CTXMAX       EQU     1 + RCH_IMGMAX  ; the drive and the images
+
 ERR_NOTREADY    EQU     21
 ERR_READFAULT   EQU     30
 ERR_NOMORE      EQU     18
@@ -157,11 +164,14 @@ _RC     SEGMENT USE16 PUBLIC 'CODE'
 cd_sig      dd  RC_SIG                  ; also what a file's SFT_DEVPTR
 cd_ver      dw  RC_VER                  ; points at: one of ours
 cd_initp    dw  OFFSET cd_init
-cd_letter   db  0
+cd_letter   db  0                       ; the drive's letter, FFh: no drive
 cd_sel      db  0
 cd_base     dw  0
 cd_ctrl     dw  0
-IF ($ - cd_sig) NE RCH_CTRL + 2
+cd_imgio    dd  0                       ; RMDOS's reader for the images
+cd_imgn     db  0                       ; the .ISO images: how many,
+cd_imgs     db  RCH_IMGMAX * 2 dup(0)   ; and each one's letter and unit
+IF ($ - cd_sig) NE RCH_LEN
         .ERR    <RMCD.ASM: the header and RCH_* disagree>
 ENDIF
 
@@ -179,6 +189,7 @@ cd_init:
         push    cs
         pop     ds
         mov     [cd_lowseg],es
+        call    cd_ctxinit              ; the letters: the drive's, the images'
         xor     ax,ax
         mov     es,ax
         cli
@@ -194,6 +205,152 @@ cd_init:
         pop     bx
         pop     ax
         retf
+
+;---------------------------------------------------------------------
+; cd_ctxinit - a context for each letter this serves: the drive's, when
+;              there is one, then each .ISO image's (RCH_IMGS), and the
+;              first of them made current.  DS = this segment.  All
+;              registers kept.
+;---------------------------------------------------------------------
+cd_ctxinit:
+        pusha
+        push    es
+        push    ds
+        pop     es
+        cld
+        mov     di,OFFSET cd_ctx
+        xor     bx,bx                   ; BL = the contexts made
+        mov     al,[cd_letter]
+        cmp     al,0FFh
+        je      cci_imgs
+        xor     ah,ah                   ; unit 0: the drive
+        call    cci_one
+cci_imgs:
+        movzx   cx,byte ptr [cd_imgn]
+        cmp     cx,RCH_IMGMAX
+        jbe     cci_count
+        mov     cx,RCH_IMGMAX
+cci_count:
+        mov     si,OFFSET cd_imgs
+        or      cx,cx
+        jz      cci_done
+cci_img:
+        mov     al,[si]
+        mov     ah,[si+1]
+        or      ah,ah                   ; unit 0 is the drive's, not an image's
+        jz      cci_skip
+        call    cci_one
+cci_skip:
+        add     si,2
+        loop    cci_img
+cci_done:
+        mov     [cd_nctx],bl
+        mov     byte ptr [cd_curi],0FFh
+        mov     byte ptr [cd_cl],0FFh
+        or      bl,bl
+        jz      cci_out
+        mov     si,OFFSET cd_ctx        ; the first one is current
+        mov     di,OFFSET cd_cur
+        mov     cx,CX_LEN
+        rep     movsb
+        mov     byte ptr [cd_curi],0
+cci_out:
+        pop     es
+        popa
+        ret
+
+; cci_one - AL = a letter, AH = its unit: one context at ES:DI, which
+; moves on past it, BL counted.  Nothing past CD_CTXMAX.
+cci_one:
+        cmp     bl,CD_CTXMAX
+        jae     cco_out
+        push    cx
+        push    ax
+        push    di
+        xor     al,al
+        mov     cx,CX_LEN
+        rep     stosb
+        pop     di
+        pop     ax
+        mov     [di+CX_LETTER],al
+        mov     [di+CX_UNIT],ah
+        push    di
+        add     di,CX_LABEL
+        mov     al,' '
+        mov     cx,11
+        rep     stosb
+        pop     di
+        pop     cx
+        add     di,CX_LEN
+        inc     bl
+cco_out:
+        ret
+
+;---------------------------------------------------------------------
+; cd_use - AL = a letter.  ZF if it is one of this image's, and its disc
+;          is then the current one (cd_cur), the one before put back in
+;          its context; NZ if it is not ours.  All registers kept.
+;
+; THE BLOCK KEPT (cd_blk) IS THE OTHER LETTER'S once the context
+; changes, so it is let go: the same block number on another disc is
+; another block.
+;---------------------------------------------------------------------
+cd_use:
+        push    cx
+        push    si
+        push    di
+        push    ds
+        push    es
+        push    cs
+        pop     ds
+        push    cs
+        pop     es
+        cld
+        cmp     byte ptr [cd_curi],0FFh
+        je      cu_find
+        cmp     al,[cd_cl]
+        je      cu_out                          ; ZF: it is already
+cu_find:
+        xor     cx,cx
+        mov     si,OFFSET cd_ctx
+cu_look:
+        cmp     cl,[cd_nctx]
+        jae     cu_no
+        cmp     al,[si+CX_LETTER]
+        je      cu_found
+        add     si,CX_LEN
+        inc     cx
+        jmp     short cu_look
+cu_found:
+        cmp     byte ptr [cd_curi],0FFh
+        je      cu_load
+        push    si                              ; the current one back
+        push    cx
+        movzx   di,byte ptr [cd_curi]
+        imul    di,di,CX_LEN
+        add     di,OFFSET cd_ctx
+        mov     si,OFFSET cd_cur
+        mov     cx,CX_LEN
+        rep     movsb
+        pop     cx
+        pop     si
+cu_load:
+        mov     [cd_curi],cl
+        mov     di,OFFSET cd_cur
+        mov     cx,CX_LEN
+        rep     movsb
+        mov     dword ptr [cd_blklba],0FFFFFFFFh
+        cmp     al,al                           ; ZF
+        jmp     short cu_out
+cu_no:
+        or      sp,sp                           ; NZ
+cu_out:
+        pop     es
+        pop     ds
+        pop     di
+        pop     si
+        pop     cx
+        ret
 
 ;=====================================================================
 ; cd_i2f - INT 2Fh.  AH=11h for this letter, and AH=15h; everything
@@ -335,26 +492,35 @@ cd_mine:
         je      cdm_no
         cmp     al,22h
         jae     cdm_no
-        ; by THISCDS
+        ; by THISCDS: which letter's structure it is, and that one ours
         mov     ds,word ptr cs:[cd_lowseg]
         mov     ax,ds
         cmp     word ptr ds:[RL_SDA + SD_THISCDS + 2],ax
         jne     cdm_out
-        movzx   bx,byte ptr cs:[cd_letter]
-        imul    bx,bx,RL_CDSLEN
-        add     bx,RL_CDS
-        cmp     word ptr ds:[RL_SDA + SD_THISCDS],bx
-        jmp     short cdm_out
+        mov     ax,word ptr ds:[RL_SDA + SD_THISCDS]
+        sub     ax,RL_CDS
+        jb      cdm_no
+        cmp     ax,RL_NCDS * RL_CDSLEN  ; past the array: not a letter, and
+        jae     cdm_no                  ; a quotient DIV would fault on
+        mov     bl,RL_CDSLEN
+        div     bl                      ; AL = the letter, AH = what is left
+        or      ah,ah
+        jnz     cdm_out                 ; not the start of a structure: NZ
+        jmp     short cdm_use
 cdm_sft:
         cmp     word ptr es:[di+SFT_DEVPTR],OFFSET cd_sig
         jne     cdm_out
         mov     ax,cs
         cmp     word ptr es:[di+SFT_DEVPTR+2],ax
-        jmp     short cdm_out
+        jne     cdm_out
+        mov     al,byte ptr es:[di+SFT_INFO]    ; cd_open put the letter there
+        and     al,3Fh
+        jmp     short cdm_use
 cdm_next:
-        mov     al,byte ptr cs:[cd_letter]
-        add     al,81h
-        cmp     byte ptr es:[di+SS_DRIVE],al
+        mov     al,byte ptr es:[di+SS_DRIVE]
+        sub     al,81h
+cdm_use:
+        call    cd_use                  ; ZF: ours, and current now
         jmp     short cdm_out
 cdm_no:
         or      sp,sp                   ; NZ
@@ -452,7 +618,7 @@ cd_open:
         call    cd_attr
         les     di,dword ptr [cd_sftoff]
         mov     es:[di+SFT_ATTR],al
-        mov     al,[cd_letter]
+        mov     al,[cd_cl]              ; this letter: cd_mine reads it back
         and     ax,003Fh
         or      ax,8040h                ; a redirector's file, not written
         mov     es:[di+SFT_INFO],ax
@@ -603,7 +769,7 @@ cd_findfirst:
         push    es
         mov     es,[cd_lowseg]
         mov     di,RL_SDA + SD_SRCH
-        mov     al,[cd_letter]
+        mov     al,[cd_cl]
         add     al,81h
         mov     es:[di+SS_DRIVE],al
         push    di
@@ -1435,6 +1601,8 @@ cd_readblks:
         push    eax
         push    ebx
         push    cx
+        cmp     byte ptr [cd_unit],0    ; an .ISO image: its sectors are
+        jne     crb_img                 ; RMDOS's to fetch (RCH_IMGIO)
         call    cd_pktzero
         mov     byte ptr [cd_pkt+0],OP_READ10
         mov     ebx,eax                 ; the block, big-endian
@@ -1460,10 +1628,26 @@ crb_out:
         pop     ebx
         pop     eax
         ret
+crb_img:
+        cmp     dword ptr [cd_imgio],0
+        je      crb_imgno
+        mov     bl,[cd_unit]
+        shl     eax,2                   ; four of the image's sectors a block
+        shl     cx,2
+        call    dword ptr [cd_imgio]    ; CF on a failure, all else kept
+        jmp     short crb_out
+crb_imgno:
+        stc
+        jmp     short crb_out
 
 ;--- cd_testready - TEST UNIT READY, and REQUEST SENSE if not: cd_skey
 ;--- says why.  CF if not ready.
 cd_testready:
+        cmp     byte ptr [cd_unit],0    ; an image is always in the drive:
+        je      ctr_drive               ; cd_mount says whether it reads
+        clc
+        ret
+ctr_drive:
         push    eax
         push    ecx
         push    di
@@ -1754,20 +1938,44 @@ c2f_cdx:
 cdx_chain:
         jmp     dword ptr cs:[cd_old2f]
 
-;--- 1500h: BX = how many CD-ROM letters, CX = the first
+;--- 1500h: BX = how many CD-ROM letters, CX = the first.  The drive's
+;--- and the .ISO images', all of them this image's (RMCD 2).
 cdx_count:
-        mov     bx,1
-        movzx   cx,byte ptr cs:[cd_letter]
+        push    si
+        movzx   bx,byte ptr cs:[cd_nctx]
+        mov     cx,0FFh
+        mov     si,OFFSET cd_ctx
+        push    bx
+cdc_low:
+        or      bx,bx
+        jz      cdc_done
+        cmp     cl,byte ptr cs:[si+CX_LETTER]
+        jbe     cdc_next
+        mov     cl,byte ptr cs:[si+CX_LETTER]
+cdc_next:
+        add     si,CX_LEN
+        dec     bx
+        jmp     short cdc_low
+cdc_done:
+        pop     bx
+        or      bx,bx
+        jnz     cdc_out
+        xor     cx,cx
+cdc_out:
+        pop     si
         iret
 
 ;--- 150Bh: CX = a letter.  AX nonzero if it is a CD-ROM; BX = ADADh
 cdx_check:
         mov     bx,0ADADh
         xor     ax,ax
-        cmp     cl,byte ptr cs:[cd_letter]
-        jne     cdx_ckout
         or      ch,ch
         jnz     cdx_ckout
+        push    ax
+        mov     al,cl
+        call    cd_use                  ; ZF: one of ours
+        pop     ax
+        jne     cdx_ckout
         dec     ax
 cdx_ckout:
         iret
@@ -1780,17 +1988,37 @@ cdx_version:
 ;--- 150Dh: ES:BX = where the letters go, a byte each
 cdx_letters:
         push    ax
-        mov     al,byte ptr cs:[cd_letter]
-        mov     es:[bx],al
+        push    cx
+        push    si
+        push    di
+        movzx   cx,byte ptr cs:[cd_nctx]
+        mov     si,OFFSET cd_ctx
+        mov     di,bx
+cdl_one:
+        jcxz    cdl_done
+        mov     al,byte ptr cs:[si+CX_LETTER]
+        mov     es:[di],al
+        inc     di
+        add     si,CX_LEN
+        dec     cx
+        jmp     short cdl_one
+cdl_done:
+        pop     di
+        pop     si
+        pop     cx
         pop     ax
         iret
 
-;--- the rest are about a letter, in CX, and read the disc --------------
+;--- the rest are about a letter, in CX, and read the disc - which is
+;--- then the current one (cd_use) --------------------------------------
 cdx_ours:
-        cmp     cl,byte ptr cs:[cd_letter]
-        jne     cdx_bad
         or      ch,ch
         jnz     cdx_bad
+        push    ax
+        mov     al,cl
+        call    cd_use
+        pop     ax
+        jne     cdx_bad
         ret
 cdx_bad:
         pop     ax                      ; our return address
@@ -1946,16 +2174,31 @@ cd_old2f    dd  0
 cd_lowseg   dw  0
 cd_fn       db  0
 cd_jmp      dw  0
-cd_mounted  db  0
-cd_gen      dw  0                       ; discs mounted so far
-cd_asked    dd  0                       ; when the drive was last asked
 cd_skey     db  0                       ; REQUEST SENSE's sense key
 cd_tries    db  0
+; THE LETTER A CALL IS ABOUT (2: .ISO images).  Its disc's state is in
+; these, and each letter's is kept in cd_ctx, the same shape, while a
+; call is about another; cd_use swaps them.  The order is CX_*'s.
+cd_cur:
+cd_cl       db  0FFh                    ; the letter
+cd_unit     db  0                       ; 0: the drive on the cable; else
+                                        ; the image's unit (RCH_IMGS)
+cd_mounted  db  0
+            db  0
+cd_gen      dw  0                       ; discs mounted so far
+cd_asked    dd  0                       ; when the drive was last asked
 cd_pvdblk   dd  0
 cd_volblks  dd  0
 cd_rootext  dd  0
 cd_rootsize dd  0
 cd_label    db  11 dup(' ')
+            db  0
+IF ($ - cd_cur NE CX_LEN) OR (cd_unit - cd_cur NE CX_UNIT) OR (cd_label - cd_cur NE CX_LABEL)
+        .ERR    <RMCD.ASM: cd_cur and CX_* disagree>
+ENDIF
+cd_ctx      db  CD_CTXMAX * CX_LEN dup(0)
+cd_nctx     db  0                       ; letters there are
+cd_curi     db  0FFh                    ; which of them is in cd_cur
 cd_okch     db  '!#$%&()-@^_{}~'''
 CD_OKCHLEN  EQU     $ - cd_okch
 ; a search, a walk, a read

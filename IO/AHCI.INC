@@ -1097,18 +1097,8 @@ ahci_cdexec:
         mov     [axe_buf],edi
         mov     [axe_len],ecx
         mov     dword ptr [axe_got],0
-        mov     byte ptr [cun_skey],0
-        mov     byte ptr [cun_asc],0
-        mov     byte ptr [cun_ascq],0
-        push    esi
-        mov     esi,OFFSET cun_cdb
         mov     edi,OFFSET axe_save
-        mov     ecx,ATAPI_PKTLEN
-        cld
-        rep     movsb
-        pop     esi
-        mov     al,byte ptr [cun_dir]
-        mov     byte ptr [axe_dsave],al
+        call    cun_cdbkeep                     ; and the sense bytes cleared
 
         movzx   ecx,byte ptr [esi+CUE_DEVIDX]
         call    sa_recat                        ; -> EBX = the record, ESI
@@ -1145,108 +1135,19 @@ axe_lim:
         jc      axe_said
         jmp     axe_ok
 
-;--- longer than one command: a read, in pieces -----------------------
+;--- longer than one command: a read, in pieces (cun_pieces), with ESI
+;--- and EBP the port's for sa_pone; one that cannot be cut is refused
 axe_cut:
-        mov     al,byte ptr [axe_save]
-        movzx   ebx,byte ptr [axe_save+7]       ; READ(10): the count in 7-8
-        shl     ebx,8
-        mov     bl,byte ptr [axe_save+8]
-        cmp     al,SCSI_READ10
-        je      axc_count
-        movzx   ebx,byte ptr [axe_save+6]       ; READ CD: 6-8
-        shl     ebx,8
-        mov     bl,byte ptr [axe_save+7]
-        shl     ebx,8
-        mov     bl,byte ptr [axe_save+8]
-        cmp     al,SCSI_READCD
-        je      axc_count
-        cmp     al,SCSI_READ12
+        mov     edx,OFFSET axe_save
+        mov     edi,[axe_buf]
+        mov     ecx,[axe_len]
+        mov     ebx,[axe_max]
+        mov     eax,OFFSET sa_pone
+        call    cun_pieces
+        mov     [axe_got],eax
+        jnc     axe_ok
+        cmp     byte ptr [cun_pnot],0
         jne     axe_refuse
-        shl     ebx,8                           ; READ(12): 6-9
-        mov     bl,byte ptr [axe_save+9]
-axc_count:
-        or      ebx,ebx
-        jz      axe_refuse
-        mov     [axc_left],ebx
-        mov     eax,[axe_len]                   ; each block's size, which has
-        xor     edx,edx                         ; to come out even
-        div     ebx
-        or      edx,edx
-        jnz     axe_refuse
-        or      eax,eax
-        jz      axe_refuse
-        mov     [axc_size],eax
-        mov     ecx,eax
-        mov     eax,[axe_max]
-        xor     edx,edx
-        div     ecx                             ; EAX = blocks a command
-        or      eax,eax
-        jz      axe_refuse
-        mov     [axc_per],eax
-        movzx   eax,byte ptr [axe_save+2]       ; the first block, 2-5
-        shl     eax,8
-        mov     al,byte ptr [axe_save+3]
-        shl     eax,8
-        mov     al,byte ptr [axe_save+4]
-        shl     eax,8
-        mov     al,byte ptr [axe_save+5]
-        mov     [axc_lba],eax
-        mov     eax,[axe_buf]
-        mov     [axc_at],eax
-axc_piece:
-        mov     ecx,[axc_per]
-        cmp     ecx,[axc_left]
-        jbe     axc_have
-        mov     ecx,[axc_left]
-axc_have:
-        mov     [axc_n],ecx
-        mov     eax,[axc_lba]
-        mov     byte ptr [cun_cdb+5],al
-        shr     eax,8
-        mov     byte ptr [cun_cdb+4],al
-        shr     eax,8
-        mov     byte ptr [cun_cdb+3],al
-        shr     eax,8
-        mov     byte ptr [cun_cdb+2],al
-        mov     eax,ecx
-        cmp     byte ptr [axe_save],SCSI_READ10
-        je      axc_r10
-        cmp     byte ptr [axe_save],SCSI_READCD
-        je      axc_rcd
-        mov     byte ptr [cun_cdb+9],al         ; READ(12)
-        mov     byte ptr [cun_cdb+8],ah
-        shr     eax,16
-        mov     byte ptr [cun_cdb+7],al
-        mov     byte ptr [cun_cdb+6],ah
-        jmp     short axc_go
-axc_rcd:
-        mov     byte ptr [cun_cdb+8],al
-        mov     byte ptr [cun_cdb+7],ah
-        shr     eax,16
-        mov     byte ptr [cun_cdb+6],al
-        jmp     short axc_go
-axc_r10:
-        mov     byte ptr [cun_cdb+8],al
-        mov     byte ptr [cun_cdb+7],ah
-axc_go:
-        imul    ecx,dword ptr [axc_size]        ; ECX = this piece's bytes
-        mov     [axc_want],ecx
-        mov     edi,[axc_at]
-        call    sa_pone
-        jc      axc_bad
-        add     [axe_got],eax
-        cmp     eax,[axc_want]
-        jb      axe_ok                          ; short: the drive stopped there
-        mov     eax,[axc_n]
-        add     [axc_lba],eax
-        sub     [axc_left],eax
-        mov     eax,[axc_want]
-        add     [axc_at],eax
-        cmp     dword ptr [axc_left],0
-        jne     axc_piece
-        jmp     short axe_ok
-axc_bad:
-        add     [axe_got],eax
         jmp     short axe_said
 
 axe_refuse:
@@ -1258,35 +1159,18 @@ axe_gone:
 axe_said:
         call    sa_psense                       ; why, while the port is ours
 axe_fail:
-        call    axe_put
+        mov     esi,OFFSET axe_save             ; the caller's block and
+        call    cun_cdbback                     ; direction, back as they came
         popad
         mov     eax,[axe_got]
         stc
         ret
 axe_ok:
-        call    axe_put
+        mov     esi,OFFSET axe_save
+        call    cun_cdbback
         popad
         mov     eax,[axe_got]
         clc
-        ret
-
-;--- the caller's block and direction, back as they came --------------
-axe_put:
-        push    eax
-        push    ecx
-        push    esi
-        push    edi
-        mov     esi,OFFSET axe_save
-        mov     edi,OFFSET cun_cdb
-        mov     ecx,ATAPI_PKTLEN
-        cld
-        rep     movsb
-        mov     al,byte ptr [axe_dsave]
-        mov     byte ptr [cun_dir],al
-        pop     edi
-        pop     esi
-        pop     ecx
-        pop     eax
         ret
 
 ;---------------------------------------------------------------------
@@ -1481,13 +1365,8 @@ sa_psense:
         jc      sxq_back
         cmp     eax,14                          ; ASC and ASCQ are at 12, 13
         jb      sxq_back
-        mov     al,byte ptr [edi+2]
-        and     al,0Fh
-        mov     byte ptr [cun_skey],al
-        mov     al,byte ptr [edi+12]
-        mov     byte ptr [cun_asc],al
-        mov     al,byte ptr [edi+13]
-        mov     byte ptr [cun_ascq],al
+        mov     esi,edi
+        call    cun_sensefrom
 sxq_back:
         mov     al,byte ptr [axs_pio]
         mov     byte ptr [cun_pio],al
@@ -2151,13 +2030,6 @@ axe_buf     dd  0                       ; ahci_cdexec's caller's buffer,
 axe_len     dd  0                       ; its length,
 axe_got     dd  0                       ; what has been moved into it,
 axe_max     dd  0                       ; and the most one command carries
-axc_left    dd  0                       ; a read in pieces: blocks to go,
-axc_size    dd  0                       ; bytes a block,
-axc_per     dd  0                       ; blocks a piece,
-axc_lba     dd  0                       ; the next one,
-axc_at      dd  0                       ; where it goes,
-axc_n       dd  0                       ; how many this piece,
-axc_want    dd  0                       ; and its bytes
 axp_cbuf    dd  0                       ; sa_pone's caller's buffer
 axp_len     dd  0                       ; ...and its length
 ahci_units  db  0                       ; ports with a number of ours
@@ -2168,9 +2040,9 @@ ahci_dkgo   db  0                       ; AHF_START has run
 ahci_hbaok  db  0                       ; the adapter is ours (sa_hba)
 ahci_cdok   db  0                       ; sa_cdtake may take the CD-ROM ports
 ahci_pdma   db  0                       ; the packet command goes by DMA
-axe_dsave   db  0                       ; the caller's direction, kept
 axs_pio     db  0                       ; sa_psense keeps cun_pio
 axs_bnc     db  0                       ; ...and ahci_bounce
-axe_save    db  ATAPI_PKTLEN dup (0)    ; the caller's block, kept
+axe_save    db  ATAPI_PKTLEN dup (0)    ; the caller's block, kept, and
+            db  0                       ; its direction: cun_cdbkeep's 13
 ahci_pend   db  AHCI_MAXREC dup (0)     ; per port record, the listeners not
                                         ; yet told the disc moved (cun_pendall)

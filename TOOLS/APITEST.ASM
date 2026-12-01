@@ -26,6 +26,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _AT     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_AT, DS:_AT, ES:_AT, SS:_AT
         ORG     0
@@ -112,10 +114,10 @@ do_ioctl:
         jc      iog_bad
         mov     [devinfo],dx
         mov     ax,dx
-        call    put4
-        test    dx,0080h                ; a character device?
+        call    put4                    ; (which leaves a digit in DL)
+        test    word ptr [devinfo],0080h        ; a character device?
         jz      iog_file
-        test    dx,0002h                ; then it must be the console out
+        test    word ptr [devinfo],0002h        ; then it must be the console out
         jz      iog_bad
 iog_file:
         call    good
@@ -360,7 +362,10 @@ f5a_bad:
 
 ;=====================================================================
 ; 60h - TRUENAME.  A relative path with a "." and a ".." in it, which
-;       is where a canonicaliser earns its keep.
+;       is where a canonicaliser earns its keep.  The ".." goes back
+;       out of a directory the path went into ("X", which 60h does not
+;       look for): ".\..\" from the root climbs above it, and since
+;       2026-12-01 that is "path not found", as MS-DOS answers it.
 ;=====================================================================
 do_60:
         mov     dx,OFFSET t_60
@@ -587,19 +592,8 @@ v0_done:
 ;=====================================================================
 ; helpers
 ;=====================================================================
-good:
-        push    dx
-        mov     dx,OFFSET msg_ok
-        call    puts
-        pop     dx
-        ret
-bad:
-        push    dx
-        mov     dx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     dx
-        ret
+        TQ_SAYMSG good, dx, msg_ok, puts
+        TQ_BAD
 
 ; which step failed, and what it said - the difference between "the
 ; drive tests failed" and knowing which of the five it was
@@ -619,12 +613,7 @@ atstep:
         pop     ax
         ret
 
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
+        TQ_PUTS ax
 
 ; putz - print an ASCIIZ string at DX.
 ;
@@ -654,39 +643,10 @@ putz_end:
         pop     si
         pop     ax
         ret
-putc:
-        push    ax
-        push    dx
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
-put4:                                   ; AX in hex
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-put2:                                   ; AL in hex
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
-        push    ax
-        and     al,0Fh
-        call    put1
-        pop     ax
-        ret
-put1:
-        and     al,0Fh
-        add     al,'0'
-        cmp     al,'9'
-        jbe     put1a
-        add     al,7
-put1a:
-        mov     dl,al
-        call    putc
-        ret
+        TQ_PUTC
+        TQ_PUT4
+        TQ_PUT2
+        TQ_PUT1
 
 ; AL in decimal, no padding.  Two digits is all this needs.
 pdec:
@@ -732,7 +692,7 @@ t_commit    db  '  68h commit leaves the handle open$'
 t_5b        db  '  5Bh refuses to overwrite$'
 t_5bnew     db  '  5Bh creates when nothing is there$'
 t_5a        db  '  5Ah unique name: $'
-t_60        db  '  60h TRUENAME of ".\..\": $'
+t_60        db  '  60h TRUENAME of ".\X\..\": $'
 t_verify    db  '  2Eh/54h verify flag$'
 t_drive     db  '  44h drive subfunctions$'
 t_prn       db  '  05h printer output$'
@@ -745,7 +705,7 @@ v0_stub     db  0CFh                    ; IRET - never executed, only
 
 n_temp      db  'APITEST.$$$',0
 n_temp2     db  'APITEST2.$$$',0
-n_rel       db  '.\..\APITEST.COM',0
+n_rel       db  '.\X\..\APITEST.COM',0
 tmpbuf      db  '\',0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 
 fails       db  0

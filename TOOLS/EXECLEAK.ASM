@@ -33,6 +33,8 @@
         .386
         INCLUDE PMDOS.INC
 
+        INCLUDE TQPUT.INC
+
 _XL     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_XL, DS:_XL, ES:_XL, SS:_XL
         ORG     0
@@ -150,81 +152,17 @@ t2_bad:
         call    bad
 
 ;=====================================================================
-wrapup:
-        mov     edx,OFFSET msg_res
-        call    puts
-        mov     edx,OFFSET results
-        call    puts
-        mov     edx,OFFSET msg_crlf
-        call    puts
-        cmp     byte ptr [fails],0
-        jne     wr_fail
-        mov     edx,OFFSET msg_pass
-        call    puts
-        mov     ax,4C00h
-        int     21h
-wr_fail:
-        mov     edx,OFFSET msg_fail
-        call    puts
-        mov     ax,4C01h
-        int     21h
+        TQ_WRAPUP wrapup, edx
 
 ;=====================================================================
-good:
-        push    edx
-        mov     dl,'.'
-        call    tally
-        mov     edx,OFFSET msg_ok
-        call    puts
-        pop     edx
-        ret
-bad:
-        push    edx
-        mov     dl,'X'
-        call    tally
-        mov     edx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     edx
-        ret
-tally:
-        push    ebx
-        mov     ebx,[resptr]
-        mov     [ebx],dl
-        inc     ebx
-        mov     byte ptr [ebx],'$'
-        mov     [resptr],ebx
-        pop     ebx
-        ret
+        TQ_GOOD_TALLY edx
+        TQ_BAD_TALLY edx
+        TQ_TALLY ebx
 
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 
 ; putdec - EAX in decimal
-putdec:
-        pushad
-        mov     ecx,10
-        xor     ebx,ebx
-pd_div:
-        xor     edx,edx
-        div     ecx
-        push    edx
-        inc     ebx
-        or      eax,eax
-        jnz     pd_div
-pd_out:
-        pop     edx
-        add     dl,'0'
-        mov     ah,02h
-        int     21h
-        dec     ebx
-        jnz     pd_out
-        popad
-        ret
+        TQ_PUTDEC_EAX
 
 ;=====================================================================
 msg_hi      db  'EXECLEAK - does a failed EXEC give its stack back?',13,10,13,10,'$'

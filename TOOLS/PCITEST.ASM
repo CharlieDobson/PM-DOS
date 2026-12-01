@@ -43,6 +43,8 @@
         .386
         INCLUDE PMDOS.INC
 
+        INCLUDE TQPUT.INC
+
 _PT     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_PT, DS:_PT, ES:_PT, SS:_PT
         ORG     0
@@ -884,19 +886,9 @@ sl_next:
 ;=====================================================================
 ; Output helpers
 ;=====================================================================
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 
-putc:
-        push    eax
-        mov     ah,02h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTC_EAX
 
 phex8:
         push    eax
@@ -935,55 +927,16 @@ ph_d:
         pop     eax
         ret
 
-pdec:
-        pushad
-        mov     edi,OFFSET decbuf + 11
-        mov     byte ptr [edi],'$'
-        mov     ebx,10
-pd_lp:
-        xor     edx,edx
-        div     ebx
-        add     dl,'0'
-        dec     edi
-        mov     [edi],dl
-        or      eax,eax
-        jnz     pd_lp
-        mov     edx,edi
-        call    puts
-        popad
-        ret
+        TQ_PDEC
 
 ;=====================================================================
 verdict:                                ; by what the loop above left
         cmp     byte ptr [wrong],0
         mov     byte ptr [wrong],0
         jne     bad
-good:
-        push    edx
-        mov     dl,'.'
-        call    tally
-        mov     edx,OFFSET msg_ok
-        call    puts
-        pop     edx
-        ret
-bad:
-        push    edx
-        mov     dl,'X'
-        call    tally
-        mov     edx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     edx
-        ret
-tally:
-        push    ebx
-        mov     ebx,[resptr]
-        mov     [ebx],dl
-        inc     ebx
-        mov     byte ptr [ebx],'$'
-        mov     [resptr],ebx
-        pop     ebx
-        ret
+        TQ_GOOD_TALLY edx
+        TQ_BAD_TALLY edx
+        TQ_TALLY ebx
 
 ;=====================================================================
 msg_hi      db  'PCITEST - what is on the PCI bus?',13,10,13,10,'$'

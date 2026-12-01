@@ -108,8 +108,24 @@ ciu_out:
 ; it the same either way: Canonicalize runs before DOS looks at whose
 ; the drive is.
 ;=====================================================================
+;--- net_canon_dx - net_canon on the caller's DS:DX, the path of 39h,
+;--- 3Ah, 3Bh, 41h, 43h, 4Eh and 56h.  ES:SI is left at it, as the
+;--- two loads in each of them left it.
+net_canon_dx:
+        mov     es,[bp+F_DS]
+        mov     si,[bp+F_DX]
+        ; falls into net_canon
 net_canon:
         call    rd_canon                ; -> rd_canbuf, AL = drive
+        jc      ncn_bad
+        ; A NAME THAT ENDS IN "\" - "C:\DOS\" - is 3 for every call that
+        ; comes here, as MS-DOS 6.22 answers it (OPENCR2), on a drive of
+        ; this DOS's or a redirector's.  rd_canon drops the "\", so the
+        ; caller's own text is looked at.  Each call did this for its own
+        ; drives after this returned, and a redirector was asked about
+        ; "C:\DOS" instead: on a NET USE letter "MD O:\NEW\" made O:\NEW
+        ; and "RD O:\DOS\SUB\" took SUB (until 2026-12-01).
+        call    rn_trail                ; (RMNAME.INC)
         jc      ncn_bad
         call    net_drive
         jz      ncn_out                 ; NC and ZF: ours
@@ -140,6 +156,43 @@ nnw_meta:
         ret
 nnw_none:
         pop     si
+        clc
+        ret
+
+;--- net_iscwd - CF if rd_canbuf is some drive's current directory, to
+;--- the letter of its structure's text.  $RMDIR and $RENAME refuse such
+;--- a name with 16 before any redirector is asked, comparing it with
+;--- every structure's (DOS4SRC dos\path.asm, dos\file.asm); a
+;--- redirector's drive was given the name instead.  Registers kept.
+net_iscwd:
+        pusha
+        push    es
+        mov     es,word ptr cs:[rd_lowseg]
+        xor     bx,bx                   ; the drive
+nic_drv:
+        cmp     bl,byte ptr cs:[rd_ncds]
+        jae     nic_no
+        imul    di,bx,CDS_LEN
+        add     di,RL_CDS + CDS_TEXT    ; "O:\DIR", drive and root and all
+        mov     si,OFFSET rd_canbuf
+nic_cmp:
+        mov     al,[si]
+        cmp     al,es:[di]
+        jne     nic_next
+        inc     si
+        inc     di
+        or      al,al
+        jnz     nic_cmp
+        pop     es
+        popa
+        stc
+        ret
+nic_next:
+        inc     bx
+        jmp     short nic_drv
+nic_no:
+        pop     es
+        popa
         clc
         ret
 
@@ -248,35 +301,56 @@ UE_CS           EQU     14h
 UE_F            EQU     16h
 UE_LEN          EQU     18h
 
+;---------------------------------------------------------------------
+; frm_todos - FS:SI -> a caller's registers in this DOS's frame (F_*,
+;             PUSHA order), ES:DI -> UE_LEN bytes: the twelve words
+;             MS-DOS keeps for a caller, in MS-DOS's order - AX BX CX
+;             DX SI DI BP DS ES, then the INT 21h return's IP CS FLAGS
+;             (the UE_* above).  AX, BX and CX lost; DI past the last.
+;
+; INT 24h handlers and redirectors read that frame by offset, so the
+; order is MS-DOS's whoever builds it: rd_crit (RMDISK.INC) for a
+; critical error, net_user for a redirector.  Both spelled it out a
+; word at a time until 2026-11-30.
+;---------------------------------------------------------------------
+frm_ord     db  F_AX, F_BX, F_CX, F_DX, F_SI, F_DI, F_BP, F_DS, F_ES
+            db  F_IP, F_CS, F_FL
+FRM_WORDS   EQU $ - frm_ord
+IF FRM_WORDS * 2 NE UE_LEN
+        .ERR    ; the table and MS-DOS's frame disagree
+ENDIF
+
+frm_todos:
+        push    bp
+        mov     bp,OFFSET frm_ord
+        mov     cx,FRM_WORDS
+        cld
+ftd_lp:
+        movzx   bx,byte ptr cs:[bp]
+        mov     ax,fs:[bx+si]
+        stosw
+        inc     bp
+        loop    ftd_lp
+        pop     bp
+        ret
+
 net_user:
         mov     [net_fn],ax
         push    bp
         sub     sp,UE_LEN
         mov     di,sp                   ; SS = DS = this segment
-        mov     ax,[bp+F_AX]
-        mov     [di+UE_AX],ax
-        mov     ax,[bp+F_BX]
-        mov     [di+UE_BX],ax
-        mov     ax,[bp+F_CX]
-        mov     [di+UE_CX],ax
-        mov     ax,[bp+F_DX]
-        mov     [di+UE_DX],ax
-        mov     ax,[bp+F_SI]
-        mov     [di+UE_SI],ax
-        mov     ax,[bp+F_DI]
-        mov     [di+UE_DI],ax
-        mov     ax,[bp+F_BP]
-        mov     [di+UE_BP],ax
-        mov     ax,[bp+F_DS]
-        mov     [di+UE_DS],ax
-        mov     ax,[bp+F_ES]
-        mov     [di+UE_ES],ax
-        mov     ax,[bp+F_IP]
-        mov     [di+UE_IP],ax
-        mov     ax,[bp+F_CS]
-        mov     [di+UE_CS],ax
-        mov     ax,[bp+F_FL]
-        mov     [di+UE_F],ax
+        push    es
+        push    fs
+        push    ss
+        pop     es
+        push    ss
+        pop     fs
+        mov     si,bp                   ; the caller's registers, in ours
+        push    di
+        call    frm_todos               ; ...into MS-DOS's frame at SS:DI
+        pop     di
+        pop     fs
+        pop     es
         push    es
         mov     es,word ptr cs:[rd_lowseg]
         mov     word ptr es:[RL_SDA + SD_USERSP],di
@@ -508,8 +582,7 @@ net_rwfn:
         je      nrw_denied
         cmp     word ptr [bp+F_CX],0
         jne     nrw_go
-        mov     word ptr [bp+F_AX],0
-        jmp     i21_ok
+        jmp     i21_okw0
 nrw_write:
         or      dl,dl                   ; opened to read only
         jz      nrw_denied
@@ -519,8 +592,7 @@ nrw_go:
         mov     di,[bp+F_DX]
         call    net_xfer
         jc      nrw_fail
-        mov     [bp+F_AX],cx
-        jmp     i21_ok
+        jmp     i21_okcx
 nrw_denied:
         mov     ax,ERR_ACCESS
 nrw_fail:
@@ -675,8 +747,7 @@ ncd_len:
         inc     si
         loop    ncd_len
 ncd_nopath:
-        mov     ax,ERR_NOPATH
-        jmp     i21_fail
+        jmp     i21_enopath
 ncd_fits:
         mov     ax,1105h
         call    net_pcall

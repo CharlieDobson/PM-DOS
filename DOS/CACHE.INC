@@ -1594,6 +1594,32 @@ ccd_pass:
 ;=====================================================================
 cache_wbsilent:
         pushad
+        push    OFFSET cwb_raw                  ; the writer, under the
+        jmp     short cwb_body                  ; saved registers
+
+;=====================================================================
+; cache_wbloud - EBP is dirty and we are NOT inside dio_try.  Write it
+;                through disk_wrsure, so a failure raises the ordinary
+;                critical error and the user is asked Abort, Retry,
+;                Fail about the sector that would not write.
+;
+; disk_wrsure rather than disk_write because disk_write refuses when
+; the CURRENT volume is an ISO one - a statement about the volume the
+; filesystem happens to be standing on, not about the drive this block
+; belongs to.  A commit can perfectly well happen while the current
+; drive is the CD-ROM, and dirty blocks on the hard disk must not
+; quietly stop being written because of where the user last typed a CD
+; command.
+;
+; ONE BODY FOR BOTH, which differ in the writer and nothing else.  The
+; writer's address is on the stack and not in a variable: a critical
+; error inside the loud one can come back in through cache_watermark
+; and the silent one, and each has to keep its own.
+;=====================================================================
+cache_wbloud:
+        pushad
+        push    OFFSET disk_wrsure
+cwb_body:
         cmp     byte ptr [ebp+CBLK_DIRTY],0
         je      cwb_out
         xor     esi,esi                         ; ESI = sector index
@@ -1633,8 +1659,7 @@ cwb_go:
         shl     eax,9
         add     edi,eax
         mov     al,[ebp+CBLK_DRV]
-        mov     edx,IOS_WRBLK
-        call    dio_raw
+        call    dword ptr [esp+12]              ; cwb_raw or disk_wrsure
         pop     edi
         pop     edx
         pop     esi
@@ -1650,6 +1675,11 @@ cwb_go:
         and     [ebp+CBLK_DIRTY],al
         jmp     short cwb_lp
 cwb_bad:
+        ; The silent writer raised nothing; the loud one's handler said
+        ; Fail, or Abort came back as one.  Either way the sector is not
+        ; on the disk and there is nothing further to be done about it
+        ; here: the block stays dirty, so that the next commit tries
+        ; again and says so.
         mov     byte ptr [cache_error],1
         jmp     short cwb_out
 cwb_done:
@@ -1657,93 +1687,14 @@ cwb_done:
         je      cwb_out
         dec     dword ptr [cache_dirty]
 cwb_out:
+        pop     eax                             ; the writer's address
         popad
         ret
 
-;=====================================================================
-; cache_wbloud - EBP is dirty and we are NOT inside dio_try.  Write it
-;                through disk_wrsure, so a failure raises the ordinary
-;                critical error and the user is asked Abort, Retry,
-;                Fail about the sector that would not write.
-;
-; disk_wrsure rather than disk_write because disk_write refuses when
-; the CURRENT volume is an ISO one - a statement about the volume the
-; filesystem happens to be standing on, not about the drive this block
-; belongs to.  A commit can perfectly well happen while the current
-; drive is the CD-ROM, and dirty blocks on the hard disk must not
-; quietly stop being written because of where the user last typed a CD
-; command.
-;=====================================================================
-cache_wbloud:
-        pushad
-        cmp     byte ptr [ebp+CBLK_DIRTY],0
-        je      cwl_out
-        xor     esi,esi
-cwl_lp:
-        cmp     esi,CC_BLKSECS
-        jae     cwl_done
-        mov     ecx,esi
-        mov     eax,1
-        shl     eax,cl
-        test    [ebp+CBLK_DIRTY],al
-        jnz     cwl_run
-        inc     esi
-        jmp     short cwl_lp
-cwl_run:
-        mov     edx,esi
-        xor     edi,edi
-cwl_grow:
-        cmp     esi,CC_BLKSECS
-        jae     cwl_go
-        mov     ecx,esi
-        mov     eax,1
-        shl     eax,cl
-        test    [ebp+CBLK_DIRTY],al
-        jz      cwl_go
-        inc     esi
-        inc     edi
-        jmp     short cwl_grow
-cwl_go:
-        push    esi
-        push    edx
-        push    edi
-        mov     ebx,[ebp+CBLK_KEY]
-        add     ebx,edx
-        mov     ecx,edi
-        mov     edi,[ebp+CBLK_DATA]
-        mov     eax,edx
-        shl     eax,9
-        add     edi,eax
-        mov     al,[ebp+CBLK_DRV]
-        call    disk_wrsure
-        pop     edi
-        pop     edx
-        pop     esi
-        jc      cwl_bad
-
-        mov     ecx,edi
-        mov     eax,1
-        shl     eax,cl
-        dec     eax
-        mov     ecx,edx
-        shl     eax,cl
-        not     eax
-        and     [ebp+CBLK_DIRTY],al
-        jmp     short cwl_lp
-cwl_bad:
-        ; The handler said Fail, or Abort came back as one.  The
-        ; sector is not on the disk and there is nothing further to be
-        ; done about it here; the block stays dirty so that the next
-        ; commit says so again.
-        mov     byte ptr [cache_error],1
-        jmp     short cwl_out
-cwl_done:
-        cmp     dword ptr [cache_dirty],0
-        je      cwl_out
-        dec     dword ptr [cache_dirty]
-cwl_out:
-        popad
-        ret
+; the silent writer: dio_raw's write, with nothing raised
+cwb_raw:
+        mov     edx,IOS_WRBLK
+        jmp     dio_raw
 
 ;=====================================================================
 ; cache_watermark - too much held and not written?  Write some of it.
@@ -1754,21 +1705,28 @@ cwl_out:
 ; be written to again and therefore the one whose coalescing is over.
 ;=====================================================================
 cache_watermark:
+        ; BELOW THE MARK, WHICH IS NEARLY EVERY CALL, nothing is saved
+        ; and nothing divided: this runs once for every cached transfer.
+        push    eax
+        mov     eax,[cache_nblk]
+        shr     eax,1                   ; CC_HIDIV
+        cmp     [cache_dirty],eax
+        pop     eax
+        jae     cwm_work
+        ret
+cwm_work:
         pushad
         mov     eax,[cache_nblk]
-        or      eax,eax
+        or      eax,eax                 ; no cache: 0 is not below 0
         jz      cwm_out
-        xor     edx,edx
-        mov     ecx,CC_HIDIV
-        div     ecx
-        cmp     [cache_dirty],eax
-        jb      cwm_out
-
-        mov     eax,[cache_nblk]
-        xor     edx,edx
-        mov     ecx,CC_LODIV
-        div     ecx
+        shr     eax,3                   ; CC_LODIV
         mov     [cwm_low],eax
+IF CC_HIDIV NE 2
+        .ERR    <cache_watermark shifts by 1 for CC_HIDIV>
+ENDIF
+IF CC_LODIV NE 8
+        .ERR    <cache_watermark shifts by 3 for CC_LODIV>
+ENDIF
         mov     ebp,[cache_lru]
 cwm_lp:
         or      ebp,ebp
@@ -2526,6 +2484,8 @@ csta_flags:
         mov     [edi+CST_MISSES+4],eax
         pop     eax
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; Data
@@ -2609,3 +2569,5 @@ ccs_off     db  0
 ; which is not superstition: cache_setsize can run the whole thing
 ; down and build it again, and the second time there is no image.
 cache_hash  dd  CC_HASHSIZE dup(0)
+_DDATA  ENDS
+_DOS    SEGMENT

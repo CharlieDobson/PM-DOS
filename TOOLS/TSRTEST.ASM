@@ -25,6 +25,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _TSR    SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_TSR, DS:_TSR, ES:_TSR, SS:_TSR
         ORG     0
@@ -202,41 +204,11 @@ not_there:
         int     21h
 
 ;--- helpers (transient) ---------------------------------------------
-say_ok:
-        push    dx
-        mov     dx,OFFSET msg_ok
-        mov     ah,09h
-        int     21h
-        pop     dx
-        mov     ah,09h
-        int     21h
-        ret
-say_fail:
-        mov     byte ptr [failed],1
-        push    dx
-        mov     dx,OFFSET msg_fail
-        mov     ah,09h
-        int     21h
-        pop     dx
-        mov     ah,09h
-        int     21h
-        ret
+        TQ_SAY_OK
+        TQ_SAY_FAIL
 
-put4:
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-put2:
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
-        push    ax
-        and     al,0Fh
-        call    put1
-        pop     ax
-        ret
+        TQ_PUT4
+        TQ_PUT2
 put1:
         and     al,0Fh
         add     al,'0'
@@ -250,14 +222,7 @@ p1_out:
         int     21h
         pop     ax
         ret
-crlf:
-        mov     dl,13
-        mov     ah,02h
-        int     21h
-        mov     dl,10
-        mov     ah,02h
-        int     21h
-        ret
+        TQ_CRLF_INT
 
 tmp         dw  0
 tmp2        dw  0

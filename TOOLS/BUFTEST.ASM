@@ -31,6 +31,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _BT     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_BT, DS:_BT, ES:_BT, SS:_BT
         ORG     0
@@ -330,67 +332,14 @@ wokbad:
 
 ;--- good / bad - the verdict, and one character of it in a line that
 ;--- survives the screen scrolling.
-good:
-        push    dx
-        mov     dl,'.'
-        call    tally
-        mov     dx,OFFSET msg_ok
-        call    puts
-        pop     dx
-        ret
-bad:
-        push    dx
-        mov     dl,'X'
-        call    tally
-        mov     dx,OFFSET msg_bad
-        call    puts
-        inc     byte ptr [fails]
-        pop     dx
-        ret
-tally:
-        push    bx
-        mov     bx,[resptr]
-        mov     [bx],dl
-        inc     bx
-        mov     byte ptr [bx],'$'
-        mov     [resptr],bx
-        pop     bx
-        ret
+        TQ_GOOD_TALLY dx
+        TQ_BAD_TALLY dx
+        TQ_TALLY bx
 
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
-putc:
-        push    ax
-        push    dx
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
-put2:
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
-        push    ax
-        and     al,0Fh
-        call    put1
-        pop     ax
-        ret
-put1:
-        and     al,0Fh
-        add     al,'0'
-        cmp     al,'9'
-        jbe     put1a
-        add     al,7
-put1a:
-        mov     dl,al
-        call    putc
-        ret
+        TQ_PUTS ax
+        TQ_PUTC
+        TQ_PUT2
+        TQ_PUT1
 
 ;=====================================================================
 ; data

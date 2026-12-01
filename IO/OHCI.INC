@@ -163,6 +163,23 @@ oh_init:
         mov     al,PCIR_COMMAND
         call    pci_write
 
+        ; QEMU'S OHCI SENDS AT MOST 33 PACKETS FOR ONE ENDPOINT IN ONE
+        ; PASS, and stops for good - an unrecoverable error - when a
+        ; transfer going out needs a 34th (hcd-ohci.c, ED_LINK_LIMIT):
+        ; anything past 2,112 bytes at 64 a packet, which was every
+        ; write of five sectors or more to a USB disk.  No real
+        ; controller has the limit, so it is known by the numbers QEMU
+        ; gives its own (Apple's, 106B:003F) and only that one's
+        ; transfers out are kept to 32 packets (usbm_outcap).
+        and     byte ptr [esi+HC_FLAGS],NOT USBHF_OUT32
+        mov     ebx,dword ptr [esi+HC_PCI]
+        xor     al,al                   ; the vendor and the device
+        call    pci_read
+        cmp     eax,003F106Bh
+        jne     ohi_real
+        or      byte ptr [esi+HC_FLAGS],USBHF_OUT32
+ohi_real:
+
         ; as found, for the hand-back
         mov     eax,dword ptr [edi+OHR_CONTROL]
         mov     dword ptr [esi+HC_SAVE+0],eax
@@ -621,6 +638,15 @@ oh_tdstat:
         mov     edx,dword ptr [eax+EL_HW1]      ; CBP
         or      edx,edx
         jz      ots_all
+        ; "NO ERROR" WITH BYTES STILL TO GO IS AN ANSWER ONLY FROM AN IN
+        ; DESCRIPTOR, where it is a short packet and the end.  Going OUT
+        ; there is no such thing: every byte goes or the descriptor
+        ; fails.  A controller may write a long descriptor back after
+        ; each packet with the code already "no error" (QEMU's does, and
+        ; stops there when the device says NAK): it is still sending,
+        ; and a descriptor taken as finished is freed under it.
+        test    byte ptr [eax+EL_FLAGS],ELF_IN
+        jz      ots_pending
         sub     edx,dword ptr [eax+EL_BUF]
         jb      ots_bad
         cmp     edx,ecx

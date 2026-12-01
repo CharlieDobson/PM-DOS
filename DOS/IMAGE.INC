@@ -146,6 +146,31 @@ IX_LEN          EQU     0Ch
 ; arena on it.
 IMG_EXT_MAX     EQU     4096
 
+; RMDOS READS A SLOT AND THE MAP for itself while Windows runs (RMDOS.INC,
+; RMIM_*; DOS\RMIMG.INC), out of this kernel's memory, by these offsets.
+; A field moved here without moving there would be read as another.
+IF (IM_FLAGS NE RMIM_FLAGS) OR (IM_HOSTVOL NE RMIM_HOSTVOL) OR (IM_HOSTDRV NE RMIM_HOSTDRV)
+        .ERR    <IMAGE.INC: IM_ and RMDOS.INC's RMIM_ disagree>
+ENDIF
+IF (IM_SECS NE RMIM_SECS) OR (IM_NEXT NE RMIM_NEXT) OR (IM_MAP NE RMIM_MAP)
+        .ERR    <IMAGE.INC: IM_ and RMDOS.INC's RMIM_ disagree>
+ENDIF
+IF (IM_GEN NE RMIM_GEN) OR (IM_FILE NE RMIM_FILE) OR (IM_LEN NE RMIM_LEN)
+        .ERR    <IMAGE.INC: IM_ and RMDOS.INC's RMIM_ disagree>
+ENDIF
+IF (IMF_USED NE RMIMF_USED) OR (IMF_RO NE RMIMF_RO) OR (IMF_ISO NE RMIMF_ISO)
+        .ERR    <IMAGE.INC: IMF_ and RMDOS.INC's RMIMF_ disagree>
+ENDIF
+IF (IMF_MEM NE RMIMF_MEM) OR (IMF_NET NE RMIMF_NET)
+        .ERR    <IMAGE.INC: IMF_ and RMDOS.INC's RMIMF_ disagree>
+ENDIF
+IF (IMG_UNIT_BASE NE RMIM_UNITS) OR (IMG_MAX NE RMIM_MAX)
+        .ERR    <IMAGE.INC: the image units and RMDOS.INC's RMIM_ disagree>
+ENDIF
+IF (IX_ILBA NE RMIX_ILBA) OR (IX_HLBA NE RMIX_HLBA) OR (IX_SECS NE RMIX_SECS) OR (IX_LEN NE RMIX_LEN)
+        .ERR    <IMAGE.INC: IX_ and RMDOS.INC's RMIX_ disagree>
+ENDIF
+
 IFDEF IMG_DEBUG
 ;=====================================================================
 ; The tracer.  BUILD img.
@@ -718,11 +743,8 @@ IFDEF IMG_DEBUG
         pop     esi
 ENDIF
         jc      imm_nopath
-        cmp     byte ptr [rp_noname],0
-        jne     imm_isdir               ; "\" or "..": a directory, not a file
-        mov     edi,OFFSET name_buf
-        call    chk_wild
-        jc      imm_wild                ; a wildcard names no one file
+        call    rp_plain                ; one name, and no wildcard in it
+        jc      imm_isdir               ; "\" or "..": a directory, not a file
 
         ; THE HOST HAS TO BE A FAT VOLUME.  Everything below walks a
         ; cluster chain; an ISO9660 file has extents instead and a
@@ -1131,10 +1153,7 @@ img_map:
         mov     [imp_cap],eax
         imul    ebx,eax,IX_LEN
         push    esi                     ; ESI is the mount and arena_alloc
-        push    dword ptr [cur_own]     ; has never been asked to keep it
-        mov     dword ptr [cur_own],0
-        call    arena_alloc
-        pop     dword ptr [cur_own]
+        call    arena_sysalloc          ; has never been asked to keep it
         pop     esi
         jc      imm_mapmem
         mov     [esi+IM_MAP],eax
@@ -1690,12 +1709,7 @@ img_dropvol:
         mov     ah,[cur_vol]            ; where to put things back
         call    vol_swap
         mov     byte ptr [fat_ok],0
-        mov     byte ptr [fatsec_dirty],0
-        mov     byte ptr [fat12_dirty],0
-        mov     dword ptr [fatsec_lba],-1
-        mov     dword ptr [sec_lba],-1
-        mov     dword ptr [clusbuf_clus],-1
-        mov     dword ptr [dc_curord],-1
+        call    vol_discard
         mov     dword ptr [cwd_cnt],0   ; a new volume starts at its root
         mov     dword ptr [cwd_clus],0
         mov     al,ah
@@ -1764,22 +1778,9 @@ irp_flags:
 
         add     esi,IM_PATH
         add     edi,14h
-        mov     ecx,79                  ; 79 and not 80: the NUL written
-                                        ; when the count runs out has to
-                                        ; land INSIDE the caller's hundred
-                                        ; bytes, and eighty of them plus a
-                                        ; terminator is eighty-one
-irp_cp:
-        mov     al,[esi]
-        mov     [edi],al
-        or      al,al
-        jz      irp_done
-        inc     esi
-        inc     edi
-        dec     ecx
-        jnz     irp_cp
-        mov     byte ptr [edi],0
-irp_done:
+        mov     ecx,80                  ; the NUL included: +14h to the
+                                        ; end of the caller's hundred bytes
+        call    net_copyz               ; (NETFS.INC)
         popad
         clc
         ret
@@ -2339,6 +2340,8 @@ inf_fail:
         popad
         stc
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; State
@@ -2423,11 +2426,13 @@ img_sig_n3  db  'NSR03'
 ; so nothing believes what is left behind.)
 ;
 ; Below the arena and not in the file - see KBSS_BASE in PMDOS.INC.
-_DOS    ENDS
+_DDATA    ENDS
 _KBSS   SEGMENT
 img_sbuf    db  2048 dup(?)
 IF ($ - kbss_start) AND 3
         .ERR    what follows img_sbuf in _KBSS is not on a dword
 ENDIF
 _KBSS   ENDS
+_DDATA    SEGMENT
+_DDATA  ENDS
 _DOS    SEGMENT

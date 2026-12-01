@@ -105,14 +105,29 @@ DR_NAME         EQU     12              ; 13 bytes - the 8.3 alias
 DR_LONG         EQU     28              ; 132 bytes - the long name
 DR_LEN          EQU     160
 
+; TWO SEGMENTS, ONE GROUP, as FDISK and PMDOS.SYS are laid out: _CMD is
+; the file and _CMDB is the buffers behind it that start out empty,
+; which the link places after the code and the raw output does not
+; write.  The copy buffer and the environment were nine kilobytes of
+; zeros in a file the boot diskette has no cluster to spare for.  A
+; buffer goes there by closing _CMD, declaring it in _CMDB with dup(?)
+; and opening _CMD again; the kernel clears what the header's BSS field
+; counts, and the header takes the count from the two labels.
+CMDG    GROUP   _CMD, _CMDB
+
+_CMDB   SEGMENT USE32 DWORD PUBLIC 'BSS'
+cmdb_start  LABEL BYTE
+_CMDB   ENDS
+
 _CMD    SEGMENT USE32 PUBLIC 'CODE'
-        ASSUME  CS:_CMD, DS:_CMD, ES:_CMD, SS:_CMD
+        ASSUME  CS:CMDG, DS:CMDG, ES:CMDG, SS:CMDG
         ORG     0
 
 ;=====================================================================
-; D32 header - the file is the memory image
+; D32 header - the file is the memory image, less _CMDB
 ;=====================================================================
-        D32_HEAD SLOT_IMAGE,<OFFSET cmd_entry>,<0>,32768
+        D32_HEAD SLOT_IMAGE,<OFFSET cmd_entry>,<cmdb_end - cmdb_start + 16>,32768
+                                        ; +16: the BSS segment is aligned
 
 ;=====================================================================
 ; Entry
@@ -142,6 +157,8 @@ cmd_entry:
         mov     al,[ctry_buf+7]
         or      al,al
         jz      ce_nodec
+        cmp     al,'$'                  ; 09h would end the number there
+        je      ce_nodec                ; (as MEM refuses it)
         mov     [dec_sep],al
 ce_nodec:
         mov     al,[ctry_buf+0Bh]
@@ -588,6 +605,10 @@ own_shut:
 
 own_free:
         pushad
+        mov     byte ptr [ob_on],0      ; ^C in a DIR to a file: what was
+        mov     dword ptr [ob_n],0      ; waiting to be written is dropped
+        mov     byte ptr [brl_keep],0   ; a GOTO's search, if ^C came in
+                                        ; one: its file is shut below
         xor     esi,esi
 of_lp:
         movzx   ecx,byte ptr [own_kind+esi]
@@ -1658,6 +1679,10 @@ xr_cp:
 ; DIR [pattern]
 ;=====================================================================
 cmd_dir:
+        call    ob_begin                ; to a file or a pipe: a buffer at a
+        call    cmd_dir0                ; time (out_dl)
+        jmp     ob_end
+cmd_dir0:
         mov     edx,OFFSET dta     ; a child may have moved it
         mov     ah,1Ah
         int     21h
@@ -1730,7 +1755,11 @@ dir_attrok:
         int     21h
         jnc     dir_lblfound
         cmp     ax,ERR_BADDRIVE         ; no disk, or no such drive:
-        je      dir_baddrv              ; there is nothing to list
+        je      dir_baddrv              ; there is nothing to list.  3 says
+        cmp     ax,ERR_NOPATH           ; the same of "X:\*.*", whose root
+        je      dir_baddrv              ; is always there (the kernel's
+                                        ; answer since 2026-12-01, as
+                                        ; MS-DOS's; it was 15)
         mov     al,0                    ; AL = whether a label is in the DTA
         jmp     short dir_haslabel
 dir_lblfound:
@@ -2083,8 +2112,7 @@ dir_name:
         mov     dl,[esi]
         or      dl,dl
         jz      dir_pad
-        mov     ah,02h
-        int     21h
+        call    out_dl
         inc     esi
         inc     ecx
         jmp     short dir_name
@@ -2092,8 +2120,7 @@ dir_pad:
         cmp     ecx,14
         jae     dir_size
         mov     dl,' '
-        mov     ah,02h
-        int     21h
+        call    out_dl
         inc     ecx
         jmp     short dir_pad
 dir_size:
@@ -2128,8 +2155,7 @@ dir_stamp:
         mov     eax,ebx
         call    pdec2
         mov     dl,[time_sep]
-        mov     ah,02h
-        int     21h
+        call    out_dl
         pop     eax
         shr     eax,5
         and     eax,3Fh
@@ -2164,8 +2190,7 @@ dbr_sep:
         cmp     byte ptr [esi+ecx-1],'\'        ; "C:\" has its own
         je      dbr_name
         mov     dl,'\'
-        mov     ah,02h
-        int     21h
+        call    out_dl
 dbr_name:
         mov     esi,OFFSET find_data + 2Ch
         call    print_asciiz
@@ -2462,15 +2487,13 @@ dir_wide:
         test    byte ptr [find_data],ATTR_DIR
         jz      dw_name
         mov     dl,'['
-        mov     ah,02h
-        int     21h
+        call    out_dl
         inc     ecx
 dw_name:
         mov     dl,[esi]
         or      dl,dl
         jz      dw_close
-        mov     ah,02h
-        int     21h
+        call    out_dl
         inc     esi
         inc     ecx
         jmp     short dw_name
@@ -2478,15 +2501,13 @@ dw_close:
         test    byte ptr [find_data],ATTR_DIR
         jz      dw_pad
         mov     dl,']'
-        mov     ah,02h
-        int     21h
+        call    out_dl
         inc     ecx
 dw_pad:
         cmp     ecx,DIR_WWIDE
         jae     dw_col
         mov     dl,' '
-        mov     ah,02h
-        int     21h
+        call    out_dl
         inc     ecx
         jmp     short dw_pad
 dw_col:
@@ -3403,36 +3424,55 @@ dir_unrecord:                           ; ESI -> the record
         ret
 
 ;---------------------------------------------------------------------
-; dir_sortidx - insertion sort over the index, which moves four bytes
-;               a step rather than a hundred and sixty.  A directory
-;               is a few hundred entries; the algorithm is not what
-;               anybody will wait for.
+; dir_sortidx - a Shell sort over the index, which moves four bytes a
+;               step rather than a hundred and sixty.
+;
+; IT WAS AN INSERTION SORT, with a note that a directory is a few
+; hundred entries.  Nothing holds one to that: 4,000 entries were four
+; million comparisons, and DIRCMD=/O sends every listing this way.  The
+; same loop with a step of GAP - half the count, then half that, down
+; to one - does it in tens of thousands.  A Shell sort does not keep
+; equal entries in the order they came, so dir_cmprec never calls two
+; equal: its last word is which was read first.
 ;---------------------------------------------------------------------
 dir_sortidx:
         pushad
-        mov     ebx,1                   ; EBX = the entry being placed
+        mov     eax,[dir_nfill]
+        shr     eax,1
+        mov     [dsi_gap],eax
+dsi_gaplp:
+        mov     ebx,[dsi_gap]           ; EBX = the entry being placed
+        or      ebx,ebx
+        jz      dsi_done
 dsi_out:
         cmp     ebx,[dir_nfill]
-        jae     dsi_done
+        jae     dsi_nextgap
         mov     edi,[dir_idx]
         mov     ebp,[edi+ebx*4]         ; the record it points at
         mov     ecx,ebx
 dsi_in:
-        or      ecx,ecx
-        jz      dsi_put
-        mov     esi,[edi+ecx*4-4]       ; the one before it
+        cmp     ecx,[dsi_gap]
+        jb      dsi_put
+        mov     eax,ecx
+        sub     eax,[dsi_gap]
+        mov     esi,[edi+eax*4]         ; the one a gap before it
         push    ecx
+        push    eax
         mov     edx,ebp
         call    dir_cmprec              ; ESI against EDX
+        pop     eax                     ; (the flags are dir_cmprec's)
         pop     ecx
         jle     dsi_put                 ; in place already
         mov     [edi+ecx*4],esi
-        dec     ecx
+        mov     ecx,eax
         jmp     short dsi_in
 dsi_put:
         mov     [edi+ecx*4],ebp
         inc     ebx
         jmp     short dsi_out
+dsi_nextgap:
+        shr     dword ptr [dsi_gap],1
+        jmp     short dsi_gaplp
 dsi_done:
         popad
         ret
@@ -3474,6 +3514,16 @@ dcr_same:
         mov     al,'N'
         xor     ah,ah
         call    dir_key1
+        or      eax,eax
+        jnz     dcr_out
+        ; THE SAME NAME AS WELL: the one that was read first is first.
+        ; The records are filled in the order they were read, at rising
+        ; addresses, so the address says which.
+        cmp     esi,edx
+        je      dcr_out
+        mov     eax,1
+        ja      dcr_out
+        mov     eax,-1
 dcr_out:
         pop     edi
         pop     esi
@@ -4465,13 +4515,31 @@ cpx_go:
         mov     cl,OWN_FILE             ; for a ^C: see own_add
         call    own_add
 
+        ; THE SOURCE'S DATE, which the copy is given at its close
+        ; (cp_shutdst) unless the copy is not the same file: joined, or
+        ; read or written as text - MS-DOS's rule (DOS4SRC cmd\command\
+        ; copy.asm, Inexact).  Until 2026-11-26 every copy was dated when
+        ; it was made.  A device has no date, and 5700h says so.
+        mov     ebx,[copy_src]
+        mov     ax,5700h
+        int     21h
+        setnc   byte ptr [cp_sdated]
+        mov     [cp_stime],cx
+        mov     [cp_sdate],dx
         cmp     byte ptr [cp_opened],0  ; one output, opened once
-        jne     cpx_pump
+        je      cpx_first
+        mov     byte ptr [cp_inexact],1 ; a second source joins it
+        jmp     short cpx_srcmode
+cpx_first:
         call    cp_mayover              ; "Overwrite ... (Yes/No/All)?"
         jc      cpx_declined
-        call    cp_opendst
+        call    cp_opendst              ; (which starts cp_inexact over)
         jc      cpx_nodst
         mov     byte ptr [cp_opened],1
+cpx_srcmode:
+        cmp     byte ptr [cp_srcmode],CPM_ASCII
+        jne     cpx_pump
+        mov     byte ptr [cp_inexact],1 ; read up to its Ctrl-Z
 
 cpx_pump:
         mov     ebx,[copy_src]
@@ -4592,8 +4660,7 @@ cmo_upper:
         mov     byte ptr [cp_ovw],1
 cmo_ans:
         mov     dl,al
-        mov     ah,02h
-        int     21h
+        call    out_dl
         call    put_crlf
         cmp     dl,'N'
         je      cmo_no
@@ -4635,6 +4702,17 @@ cpx_werr:
 ;              first, which is what makes "COPY A+B" safe.
 ;---------------------------------------------------------------------
 cp_opendst:
+        ; a new output: exact unless the command joins with '+' or makes
+        ; text of it (/A on the destination); the sources add their own
+        ; reasons (cp_file)
+        mov     byte ptr [cp_inexact],0
+        cmp     byte ptr [cp_glued],0
+        jne     cpo_inexact
+        cmp     byte ptr [cp_dmode],CPM_ASCII
+        jne     cpo_exact
+cpo_inexact:
+        mov     byte ptr [cp_inexact],1
+cpo_exact:
         cmp     byte ptr [cp_append],0
         jne     cpo_append
         mov     edx,OFFSET cp_dest
@@ -4712,6 +4790,21 @@ cp_shutdst:
         pop     ecx
         mov     ebx,[copy_dst]
 cpsd_close:
+        ; an exact copy keeps its source's date (cp_file); anything else
+        ; is dated now, by the close
+        cmp     byte ptr [cp_inexact],0
+        jne     cpsd_shut
+        cmp     byte ptr [cp_sdated],0
+        je      cpsd_shut
+        push    ecx
+        push    edx
+        mov     cx,[cp_stime]
+        mov     dx,[cp_sdate]
+        mov     ax,5701h
+        int     21h                     ; a device refuses it, and that is all
+        pop     edx
+        pop     ecx
+cpsd_shut:
         push    ecx
         mov     eax,ebx
         mov     cl,OWN_FILE
@@ -4751,15 +4844,12 @@ cmd_del:
         call    is_star
         jnc     cd_go
         mov     edx,OFFSET msg_sure
-        call    print
-        mov     ah,01h
-        int     21h
-        call    put_crlf
-        call    upcase
-        cmp     al,'Y'
+        call    ask_yn
         jne     cd_out
 
 cd_go:
+        mov     word ptr [del_err],0    ; no reason yet: not one left over
+                                        ; from the DEL before (cd_none)
         ; /S: THE SAME DELETION IN EVERY DIRECTORY UNDERNEATH, over the
         ; walker DIR /S is built on.  It is not an MS-DOS 6 switch -
         ; DELTREE is what that DOS offered and it deletes DIRECTORIES,
@@ -4814,10 +4904,12 @@ cdp_done:
         mov     edx,[arg_ptr]
         xor     ecx,ecx                 ; plain files only
         call    xfind_first
-        jc      cd_none
+        jnc     cd_found
+        mov     word ptr [del_err],ax   ; a directory on the way not there
+        jmp     cd_none                 ; is "path not found", as DOS says
+cd_found:
         mov     [del_hdl],ax
         xor     ebp,ebp                 ; deleted count
-        mov     word ptr [del_err],0    ; ...and no reason yet not to
 cd_each:
         ; del_path = prefix + the hit's 8.3 alias (unambiguous, and
         ; 41h tombstones the chain along with the file)
@@ -4830,15 +4922,7 @@ cd_each:
 
         test    dword ptr [del_sw],SW_P ; /P asks about each one
         jz      cd_kill
-        mov     esi,OFFSET del_path
-        call    print_asciiz
-        mov     edx,OFFSET msg_delq
-        call    print
-        mov     ah,01h
-        int     21h
-        call    put_crlf
-        call    upcase
-        cmp     al,'Y'
+        call    del_askp
         jne     cd_skip
 
 cd_kill:
@@ -4879,8 +4963,14 @@ cd_none:
         ; open by somebody.  The old message is kept for the case it
         ; was always right about - nothing matched the pattern.
         cmp     word ptr [del_err],ERR_ACCESS
-        jne     cd_nofile
+        jne     cd_nopath
         mov     edx,OFFSET msg_denied
+        call    print
+        ret
+cd_nopath:
+        cmp     word ptr [del_err],ERR_NOPATH
+        jne     cd_nofile
+        mov     edx,OFFSET msg_pathnf
         call    print
         ret
 cd_nofile:
@@ -4930,15 +5020,7 @@ d1_each:
 
         test    dword ptr [del_sw],SW_P ; /P asks about each one
         jz      d1_kill
-        mov     esi,OFFSET del_path
-        call    print_asciiz
-        mov     edx,OFFSET msg_delq
-        call    print
-        mov     ah,01h
-        int     21h
-        call    put_crlf
-        call    upcase
-        cmp     al,'Y'
+        call    del_askp
         jne     d1_next
 
 d1_kill:
@@ -4965,16 +5047,47 @@ d1_long:
         call    say_toolong
         jmp     short d1_next
 
-; is_star - CF set if the arg at EDI is "*" or "*.*"
+; is_star - CF set if the argument at EDI names every file of a
+;           directory: its last part - what follows the last '\', '/'
+;           or ':' - is "*" or "*.*".  All registers kept.
+;
+; IT LOOKED AT THE WHOLE ARGUMENT until 2026-11-29, so "DEL *.*" was
+; asked about and "DEL C:\WORK\*.*", "DEL ..\*.*" and "DEL A:*.*" were
+; not: every file in another directory went without the question the
+; same command gets in this one.  MS-DOS asks wherever the directory
+; is.
 is_star:
-        cmp     word ptr [edi],002Ah    ; "*",0
-        je      is_yes
-        cmp     dword ptr [edi],2A2E2Ah ; "*.*",0
-        je      is_yes
+        push    eax
+        push    esi
+        push    edi
+        mov     esi,edi
+iss_scan:
+        mov     al,[edi]
+        inc     edi
+        or      al,al
+        jz      iss_end
+        cmp     al,'\'
+        je      iss_part
+        cmp     al,'/'
+        je      iss_part
+        cmp     al,':'
+        jne     iss_scan
+iss_part:
+        mov     esi,edi                 ; the part that follows it
+        jmp     short iss_scan
+iss_end:
+        cmp     word ptr [esi],002Ah    ; "*",0
+        je      iss_yes
+        cmp     dword ptr [esi],2A2E2Ah ; "*.*",0
+        je      iss_yes
         clc
-        ret
-is_yes:
+        jmp     short iss_out
+iss_yes:
         stc
+iss_out:
+        pop     edi
+        pop     esi
+        pop     eax
         ret
 
 ;=====================================================================
@@ -5145,6 +5258,10 @@ rw_out:
         ret
 rw_none:
         mov     edx,OFFSET msg_notfound
+        cmp     ax,ERR_NOPATH
+        jne     rwn_say
+        mov     edx,OFFSET msg_pathnf
+rwn_say:
         call    print
         ret
 rw_nomem:
@@ -5160,19 +5277,39 @@ rw_toolong:
         call    say_toolong
         ret
 
-; rn_say - the message for 56h's AX
+; rn_say - the message for 56h's AX, the new name in rw_new.  5 is DOS's
+;          answer both for a new name that is taken and for a rename
+;          that may not be done (a device, a directory moved); which of
+;          the two it was is told by looking for the new name.  80 is
+;          what PM-DOS said for a taken name before it said 5, and a
+;          redirector may still say it.
 rn_say:
+        push    eax
+        push    ecx
         push    edx
         mov     edx,OFFSET msg_dup
         cmp     ax,ERR_EXISTS
         je      rs_out
-        mov     edx,OFFSET msg_denied
-        cmp     ax,ERR_ACCESS
+        mov     edx,OFFSET msg_pathnf
+        cmp     ax,ERR_NOPATH
+        je      rs_out
+        mov     edx,OFFSET msg_rencur
+        cmp     ax,ERR_CURDIR
         je      rs_out
         mov     edx,OFFSET msg_notfound
+        cmp     ax,ERR_ACCESS
+        jne     rs_out
+        mov     edx,OFFSET rw_new
+        mov     eax,4300h
+        int     21h
+        mov     edx,OFFSET msg_dup
+        jnc     rs_out
+        mov     edx,OFFSET msg_denied
 rs_out:
         call    print
         pop     edx
+        pop     ecx
+        pop     eax
         ret
 rn_usage:
         mov     edx,OFFSET msg_needarg
@@ -5388,8 +5525,7 @@ cmd_ver:
         movzx   eax,bh
         call    pdec1
         mov     dl,'.'
-        mov     ah,02h
-        int     21h
+        call    out_dl
         movzx   eax,bl
         call    pdec1
         call    put_crlf
@@ -5432,6 +5568,8 @@ cmd_vol:
         jnc     vol_have                ; printed, as in DIR
         cmp     ax,ERR_BADDRIVE
         je      vol_baddrv
+        cmp     ax,ERR_NOPATH           ; the drive, as in DIR
+        je      vol_baddrv
         mov     al,0
         jmp     short vol_say
 vol_baddrv:
@@ -5468,8 +5606,7 @@ vol_line:
 vl_named:
         add     al,'A' - 1
         mov     dl,al
-        mov     ah,02h
-        int     21h
+        call    out_dl
         or      bl,bl
         jz      vl_none
         mov     edx,OFFSET msg_volis
@@ -5610,16 +5747,14 @@ cmd_time:
         movzx   eax,ch
         call    pdec2
         mov     dl,[time_sep]
-        mov     ah,02h
-        int     21h
+        call    out_dl
         pop     edx
         pop     ecx
         push    edx
         movzx   eax,cl
         call    pdec2
         mov     dl,[time_sep]
-        mov     ah,02h
-        int     21h
+        call    out_dl
         pop     edx
         movzx   eax,dh
         call    pdec2
@@ -6030,14 +6165,11 @@ pd_default:
         add     al,'A'
 pd_letter:
         mov     dl,al
-        mov     ah,02h
-        int     21h
+        call    out_dl
         mov     dl,':'
-        mov     ah,02h
-        int     21h
+        call    out_dl
         mov     dl,'\'
-        mov     ah,02h
-        int     21h
+        call    out_dl
         mov     esi,OFFSET cwd_buf
         mov     dl,[dir_drv]            ; that drive's cwd (0 = default)
         mov     ah,47h
@@ -6057,14 +6189,11 @@ put_cwd:
         int     21h
         add     al,'A'
         mov     dl,al
-        mov     ah,02h
-        int     21h
+        call    out_dl
         mov     dl,':'
-        mov     ah,02h
-        int     21h
+        call    out_dl
         mov     dl,'\'
-        mov     ah,02h
-        int     21h
+        call    out_dl
         mov     esi,OFFSET cwd_buf
         mov     dl,0                    ; the default drive's cwd
         mov     ah,47h
@@ -6248,6 +6377,8 @@ es_full:
 ; $$ dollar.  That is the whole MS-DOS 6.22 set.  Default $P$G.
 ;=====================================================================
 put_prompt:
+        call    ob_end                  ; (nothing is ever left collecting
+                                        ; by the time a prompt is due)
         mov     esi,OFFSET name_prompt
         call    env_find
         jnc     pp_have
@@ -6260,8 +6391,7 @@ pp_lp:
         cmp     al,'$'
         je      pp_code
         mov     dl,al
-        mov     ah,02h
-        int     21h
+        call    out_dl
         jmp     short pp_lp
 pp_code:
         lodsb
@@ -6324,18 +6454,15 @@ pp_bs:
         ; kernel's console rubs out with a backspace alone, but ANSI.SYS
         ; - like every console DOS ever had - only moves the cursor
         mov     dl,8
-        mov     ah,02h
-        int     21h
+        call    out_dl
         mov     dl,' '
-        mov     ah,02h
-        int     21h
+        call    out_dl
         mov     dl,8
         jmp     short pp_ch
 pp_dollar:
         mov     dl,'$'
 pp_ch:
-        mov     ah,02h
-        int     21h
+        call    out_dl
         jmp     pp_lp
 pp_nl:
         call    put_crlf
@@ -6352,8 +6479,7 @@ pp_time:
         movzx   eax,ch
         call    pdec2
         mov     dl,[time_sep]
-        mov     ah,02h
-        int     21h
+        call    out_dl
         movzx   eax,cl
         call    pdec2
         pop     esi
@@ -6370,8 +6496,7 @@ pp_ver:
         movzx   eax,bh
         call    pdec1
         mov     dl,'.'
-        mov     ah,02h
-        int     21h
+        call    out_dl
         movzx   eax,bl
         call    pdec1
 ppv_out:
@@ -6387,8 +6512,7 @@ pp_put_drive:
         int     21h
         add     al,'A'
         mov     dl,al
-        mov     ah,02h
-        int     21h
+        call    out_dl
         pop     esi
         ret
 
@@ -6398,10 +6522,160 @@ pp_put_drive:
 
 ; print - 21h/09h on the '$' string at EDX
 print:
+        cmp     byte ptr [ob_on],0
+        jne     pr_buf
         push    eax
         mov     ah,09h
         int     21h
         pop     eax
+        ret
+pr_buf:
+        push    edx
+        push    esi
+        mov     esi,edx
+pr_lp:
+        mov     dl,[esi]
+        cmp     dl,'$'
+        je      pr_done
+        call    out_dl
+        inc     esi
+        jmp     short pr_lp
+pr_done:
+        pop     esi
+        pop     edx
+        ret
+
+;---------------------------------------------------------------------
+; out_dl - the character in DL to standard output, as 21h/02h sends it.
+;
+; DIR'S OUTPUT TO A FILE OR A PIPE IS WRITTEN A BUFFER AT A TIME.  A
+; row was forty to sixty calls of 02h and 09h, a character or a few
+; each, and when standard output is a file every one of them is a
+; write through the handle layer: DIR /S > LIST.TXT of ten thousand
+; files was half a million writes.  While ob_on is set this routine
+; and print put the characters in ob_buf, and ob_flush writes it with
+; one 40h when it is full and when DIR is done.  The bytes in the file
+; are the same bytes.  ON THE CONSOLE NOTHING CHANGES: ob_begin leaves
+; ob_on clear for a device, so that ^C, ^S and tabs are the kernel's
+; character by character, as they were.
+;
+; Every 02h in this file comes through here, so that nothing DIR calls
+; can write past the buffer and land in front of what is waiting in
+; it.  With ob_on clear the registers are left exactly as 02h left
+; them; with it set, EAX is kept.
+;---------------------------------------------------------------------
+OB_SIZE         EQU     512
+
+out_dl:
+        cmp     byte ptr [ob_on],0
+        jne     odl_buf
+        mov     ah,02h
+        int     21h
+        ret
+odl_buf:
+IFDEF CMD_BRKTEST
+IF CMD_BRKTEST EQ 2
+        inc     dword ptr [tst_n]       ; test build: ^C after 3,000
+        cmp     dword ptr [tst_n],3000  ; characters of a DIR to a file
+        jne     odl_notst
+        call    tst_break
+odl_notst:
+ENDIF
+ENDIF
+        push    ebx
+        mov     ebx,[ob_n]
+        mov     [ob_buf+ebx],dl
+        inc     ebx
+        mov     [ob_n],ebx
+        cmp     ebx,OB_SIZE
+        pop     ebx
+        jb      odl_out
+        call    ob_flush
+odl_out:
+        ret
+
+IFDEF CMD_BRKTEST
+;---------------------------------------------------------------------
+; A TEST BUILD ONLY (wasm -dCMD_BRKTEST=1 or =2; BUILD.CMD defines
+; neither, and then none of this is assembled).  tst_break presses
+; Ctrl+C from inside the shell, as the keyboard would (21h/F1h AL=23h
+; takes scan codes), and then types CHK and Enter for the prompt the
+; break ends at - so that a ^C can land in the middle of a GOTO's
+; search (=1, at its 200th line) or of a DIR to a file (=2, at its
+; 3,000th character) with nobody at the keyboard, and CHK.BAT can then
+; look at what was left behind.
+;---------------------------------------------------------------------
+tst_break:
+        pushad
+        mov     esi,OFFSET tst_keys
+tsb_lp:
+        mov     dl,[esi]
+        inc     esi
+        or      dl,dl
+        jz      tsb_out
+        mov     ax,0F123h
+        int     21h
+        jmp     short tsb_lp
+tsb_out:
+        popad
+        ret
+tst_keys    db  1Dh,2Eh,0AEh,9Dh                        ; Ctrl+C
+            db  2Eh,0AEh,23h,0A3h,25h,0A5h,1Ch,9Ch,0    ; C H K Enter
+tst_n       dd  0
+ENDIF
+
+;--- ob_begin - DIR is starting: its output is collected if standard
+;--- output is not a device.  ob_end - DIR is done, however it ended:
+;--- what is waiting is written and the collecting stops.  ob_flush -
+;--- what is waiting is written.  All registers preserved.
+ob_begin:
+        pushad
+        mov     byte ptr [ob_on],0
+        mov     dword ptr [ob_n],0
+        mov     ax,4400h
+        mov     ebx,1
+        int     21h
+        jc      obb_out
+        test    dl,80h
+        jnz     obb_out                 ; the console, or another device
+        mov     byte ptr [ob_on],1
+obb_out:
+        popad
+        ret
+
+ob_end:
+        call    ob_flush
+        mov     byte ptr [ob_on],0
+        ret
+
+ob_flush:
+        pushad
+        mov     ecx,[ob_n]
+        jecxz   obf_out
+        mov     dword ptr [ob_n],0
+        mov     edx,OFFSET ob_buf
+        mov     ebx,1
+        mov     ah,40h
+        int     21h
+obf_out:
+        popad
+        ret
+
+;--- del_askp - DEL /P's question about the file in del_path.  ask_yn -
+;--- the '$' question at EDX, a key, a new line.  ZF set when the
+;--- answer was Y or y; AL = the key in upper case.  DEL asked the
+;--- same way in three places.
+del_askp:
+        mov     esi,OFFSET del_path
+        call    print_asciiz
+        mov     edx,OFFSET msg_delq
+ask_yn:
+        call    print
+        mov     ah,01h
+        int     21h
+        call    put_crlf
+        call    upcase
+        cmp     al,'Y'
         ret
 
 ; print_asciiz - the NUL-terminated string at ESI
@@ -6413,8 +6687,7 @@ pa_lp:
         mov     dl,[esi]
         or      dl,dl
         jz      pa_done
-        mov     ah,02h
-        int     21h
+        call    out_dl
         inc     esi
         jmp     short pa_lp
 pa_done:
@@ -6424,13 +6697,10 @@ pa_done:
         ret
 
 put_crlf:
-        push    eax
         push    edx
         mov     edx,OFFSET msg_crlf
-        mov     ah,09h
-        int     21h
+        call    print
         pop     edx
-        pop     eax
         ret
 
 ; upcase - AL lower -> upper
@@ -6896,8 +7166,7 @@ pdt_sep:
         push    eax
         push    edx
         mov     dl,[date_sep]
-        mov     ah,02h
-        int     21h
+        call    out_dl
         pop     edx
         pop     eax
         ret
@@ -6953,8 +7222,7 @@ pd_sp:
         jmp     short pd_pad
 pd_out:
         mov     edx,edi
-        mov     ah,09h
-        int     21h
+        call    print
         popad
         pop     ecx
         ret
@@ -7025,8 +7293,7 @@ pg_pad:
         jmp     short pg_pad
 pg_out:
         mov     edx,edi
-        mov     ah,09h
-        int     21h
+        call    print
         popad
         pop     ecx
         ret
@@ -7461,6 +7728,8 @@ msg_bad     db  'Bad command or file name',13,10,'$'
 msg_lhbare  db  'Required parameter missing',13,10,'$'
 msg_needarg db  'Required parameter missing',13,10,'$'
 msg_notfound db 'File not found',13,10,'$'
+msg_pathnf  db  'Path not found',13,10,'$'
+msg_rencur  db  'A current directory cannot be renamed',13,10,'$'
 msg_toolong db  'Path too long: ','$'
 msg_denied  db  'Access denied',13,10,'$'
 msg_nofiles db  'No files found',13,10,'$'
@@ -7532,7 +7801,11 @@ dir_lbl     db  'A:\*.*',0              ; drive letter patched by arg_drive
 dir_drv     db  0                       ; 1-based drive of the listing
 dir_hdl     dw  0                       ; the 714Eh find handle
             dw  0
-find_data   db  318 dup(0)              ; one 714Eh/714Fh result record
+_CMD    ENDS
+_CMDB   SEGMENT
+find_data   db  318 dup(?)              ; one 714Eh/714Fh result record
+_CMDB   ENDS
+_CMD    SEGMENT
 name_path   db  'PATH',0
 name_prompt db  'PROMPT',0
 name_comspec db 'COMSPEC',0
@@ -7578,6 +7851,11 @@ cp_verify   db  0                       ; /V was given
 cp_oldvfy   db  0                       ; and what VERIFY was before it
 cp_vfyset   db  0                       ; ...which has not been put back
 cp_ztail    db  0                       ; a Ctrl-Z ended this source
+cp_sdate    dw  0                       ; the source's date and time (5700h),
+cp_stime    dw  0                       ; for the copy
+cp_sdated   db  0                       ; ...which it has (a device has none)
+cp_inexact  db  0                       ; the output is not one source as it was:
+                                        ; dated now, not with the source's
 cp_zbyte    db  0                       ; and the one written to end the
             db  0                       ; destination
 cp_nitem    dd  0
@@ -7593,9 +7871,13 @@ cp_todir    db  0                       ; the destination is a place
 cp_concat   db  0                       ; ...so there is one output
 cp_opened   db  0                       ; and it is already open
 cp_ovw      db  0                       ; replace without asking: /Y
-cp_dest     db  SPATH_MAX dup(0)
-cp_srcbuf   db  SPATH_MAX dup(0)
-cp_dirbuf   db  SPATH_MAX dup(0)
+_CMD    ENDS
+_CMDB   SEGMENT
+cp_dest     db  SPATH_MAX dup(?)
+cp_srcbuf   db  SPATH_MAX dup(?)
+cp_dirbuf   db  SPATH_MAX dup(?)
+_CMDB   ENDS
+_CMD    SEGMENT
 dir_sw      dd  0                       ; the /switches DIR was given
 dir_neg     dd  0                       ; ...and the ones it was refused
 dir_all     dd  0                       ; the attributes "DIR," adds
@@ -7615,22 +7897,43 @@ dir_ferr    dd  0                       ; why a listing found nothing: the
 dir_errs    dd  0                       ; such errors, said where they were
 dir_nrec    dd  0                       ; /O: entries in this directory
 dir_nfill   dd  0                       ; ...and how many are stored
+dsi_gap     dd  0                       ; dir_sortidx: the step in hand
+ob_n        dd  0                       ; out_dl: characters waiting in ob_buf
+ob_on       db  0                       ; ...and DIR's output is being collected
+            db  0,0,0
+_CMD    ENDS
+_CMDB   SEGMENT
+ob_buf      db  OB_SIZE dup(?)
+_CMDB   ENDS
+_CMD    SEGMENT
 dir_recs    dd  0                       ; the block holding them
 dir_idx     dd  0                       ; and the index that gets sorted
 dir_nkey    dd  0                       ; /O: how many sort keys
 dir_keys    db  (DIR_MAXKEY * 2) dup(0) ; each a letter and a direction
-dir_dirpath db  SPATH_MAX dup(0)        ; the directory being listed
-dir_fpat    db  SPATH_MAX dup(0)        ; and the pattern within it
+_CMD    ENDS
+_CMDB   SEGMENT
+dir_dirpath db  SPATH_MAX dup(?)        ; the directory being listed
+dir_fpat    db  SPATH_MAX dup(?)        ; and the pattern within it
+_CMDB   ENDS
+_CMD    SEGMENT
 dir_subblk  dd  0                       ; where dir_subfill is putting names
 walk_act    dd  0                       ; what tree_walk does at each stop
 walk_rec    dd  0                       ; ...and whether it goes deeper
-dir_ecmd    db  144 dup(0)              ; DIRCMD's value, scanned apart
-dir_eargs   db  (26 * SW_ARGMAX) dup(0) ; and the arguments it carried
+_CMD    ENDS
+_CMDB   SEGMENT
+dir_ecmd    db  144 dup(?)              ; DIRCMD's value, scanned apart
+dir_eargs   db  (26 * SW_ARGMAX) dup(?) ; and the arguments it carried
+_CMDB   ENDS
+_CMD    SEGMENT
 dir_lines   dd  0                       ; lines since the last /P pause
 dir_col     dd  0                       ; /W column, 0 = start of a row
 sw_start    dd  0                       ; sw_scan's text, for the trim
 sw_negm     dd  0                       ; the "/-x" switches of that scan
-sw_args     db  (26 * SW_ARGMAX) dup(0) ; and what was stuck to each letter
+_CMD    ENDS
+_CMDB   SEGMENT
+sw_args     db  (26 * SW_ARGMAX) dup(?) ; and what was stuck to each letter
+_CMDB   ENDS
+_CMD    SEGMENT
 del_sw      dd  0
 del_count   dd  0                       ; what DEL /S has deleted so far
 dir_count   dd  0
@@ -7643,7 +7946,11 @@ parm_blk    dd  0                       ; environment, filled per EXEC
 
 cmd_buf     db  CMDLINE_MAX + 3 dup(0)
 cwd_buf     db  68 dup(0)
-del_path    db  SPATH_MAX dup(0)
+_CMD    ENDS
+_CMDB   SEGMENT
+del_path    db  SPATH_MAX dup(?)
+_CMDB   ENDS
+_CMD    SEGMENT
 del_pfx     dd  0
 rw_n        dd  0                       ; REN: files the pattern matched
 rw_fill     dd  0                       ; ...and how many were collected
@@ -7655,15 +7962,23 @@ rw_tlen     dd  0                       ; the template's
 rw_tdot     dd  0
 rw_hdl      dw  0
             dw  0
-rw_nbuf     db  260 dup(0)              ; the new name
-rw_new      db  SPATH_MAX dup(0)        ; ...with the directory in front
-rw_old      db  SPATH_MAX dup(0)        ; and the old one, the same way
+_CMD    ENDS
+_CMDB   SEGMENT
+rw_nbuf     db  260 dup(?)              ; the new name
+rw_new      db  SPATH_MAX dup(?)        ; ...with the directory in front
+rw_old      db  SPATH_MAX dup(?)        ; and the old one, the same way
+_CMDB   ENDS
+_CMD    SEGMENT
 del_hdl     dw  0                       ; DEL's 714Eh find handle
 del_err     dw  0                       ; ...and why the last one refused
-dir_scratch db  SPATH_MAX dup(0)
-dir_hdrbuf  db  SPATH_MAX dup(0)        ; the truenamed "Directory of",
+_CMD    ENDS
+_CMDB   SEGMENT
+dir_scratch db  SPATH_MAX dup(?)
+dir_hdrbuf  db  SPATH_MAX dup(?)        ; the truenamed "Directory of",
                                         ; which 7160h may make LFN_MAX long
-dir_showbuf db  262 dup(0)              ; dir_dirpath as it is shown
+dir_showbuf db  262 dup(?)              ; dir_dirpath as it is shown
+_CMDB   ENDS
+_CMD    SEGMENT
 dir_fsbuf   db  8 dup(0)                ; "X:\" for 7303h
 dir_fsrec   db  F73_SIZE dup(0)
 verb_buf    db  QVERB_MAX + 2 dup(0)    ; a verb is a PATH, not a name:
@@ -7679,7 +7994,11 @@ verb_src    dd  0                       ; -> verb_buf or qverb_buf
 ext_at      dd  0                       ; where try_exts writes ".XXX"
 ext_lit     db  0                       ; 1: the verb has its own extension
             db  0,0,0
-path_buf    db  PATHDIR_MAX + QVERB_MAX + 8 dup(0)      ; dir + verb + ext
+_CMD    ENDS
+_CMDB   SEGMENT
+path_buf    db  PATHDIR_MAX + QVERB_MAX + 8 dup(?)      ; dir + verb + ext
+_CMDB   ENDS
+_CMD    SEGMENT
 tail_buf    db  130 dup(0)
 dec_buf     db  28 dup(0)               ; 26 characters of a 64-bit figure, '$'
 dec_bufend  label byte
@@ -7692,13 +8011,24 @@ dec_sep     db  ','                     ; the thousands separator
 ctry_buf    db  34 dup(0)               ; 38h's answer
 dta         db  43 dup(0)
 SCRATCH_MAX     EQU     176             ; wider than a CONFIG.SYS line, so
-set_scratch db  SCRATCH_MAX dup(0)      ; that inherit_env never has to trim
-env_blk     db  ENV_SIZE dup(0)
-copy_buf    db  COPYBUF_SIZE dup(0)
+                                        ; that inherit_env never has to trim
+; These three start out empty and are addressed by their own names
+; only, so they are behind the file and not in it (_CMDB, at the top).
+_CMD    ENDS
+_CMDB   SEGMENT
+set_scratch db  SCRATCH_MAX dup(?)
+env_blk     db  ENV_SIZE dup(?)
+copy_buf    db  COPYBUF_SIZE dup(?)
+_CMDB   ENDS
+_CMD    SEGMENT
 
         INCLUDE BATCH.INC
         INCLUDE REDIR.INC
         INCLUDE DOSKEY.INC
 
 _CMD    ENDS
+
+_CMDB   SEGMENT
+cmdb_end    LABEL BYTE
+_CMDB   ENDS
         END

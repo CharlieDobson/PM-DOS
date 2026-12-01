@@ -25,6 +25,8 @@
 
 LETTERS         EQU     26
 
+        INCLUDE CQPUT.INC
+
 _USB    SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_USB, DS:_USB, ES:_USB, SS:_USB
         ORG     0
@@ -34,39 +36,7 @@ _USB    SEGMENT USE32 PUBLIC 'CODE'
 ;=====================================================================
         D32_HEAD SLOT_IMAGE,<OFFSET usb_entry>,<0>,4096
 
-usb_entry:
-;--- /? is the only argument there is ---------------------------------
-        mov     esi,SLOT_PSP + PSP_TAIL
-        movzx   ecx,byte ptr [esi]
-        inc     esi
-ua_lp:
-        or      ecx,ecx
-        jz      ua_done
-        mov     al,[esi]
-        cmp     al,0Dh
-        je      ua_done
-        cmp     al,' '
-        je      ua_next
-        cmp     al,9
-        je      ua_next
-        cmp     al,'/'
-        jne     ua_bad
-        cmp     byte ptr [esi+1],'?'
-        je      ua_help
-ua_bad:
-        mov     edx,OFFSET msg_badparm
-        call    print
-        mov     ax,4C01h
-        int     21h
-ua_help:
-        mov     edx,OFFSET msg_usage
-        call    print
-        mov     ax,4C00h
-        int     21h
-ua_next:
-        inc     esi
-        dec     ecx
-        jmp     short ua_lp
+        CQ_HELPONLY usb_entry, ua_done
 ua_done:
 
 ;--- the thousands separator, for the sizes ---------------------------
@@ -77,6 +47,8 @@ ua_done:
         mov     al,[ctry+7]
         or      al,al
         jz      ua_nosep
+        cmp     al,'$'                  ; 09h would end the number there
+        je      ua_nosep                ; (as MEM refuses it)
         mov     [sep],al
 ua_nosep:
 
@@ -411,12 +383,7 @@ kn_say:
 ;=====================================================================
 ; Output
 ;=====================================================================
-print:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        CQ_PRINT print
 
 ; printc - print, counting the characters into col
 printc:
@@ -433,15 +400,7 @@ pc_out:
         pop     eax
         jmp     print
 
-putc:
-        push    eax
-        push    edx
-        mov     dl,al
-        mov     ah,02h
-        int     21h
-        pop     edx
-        pop     eax
-        ret
+        CQ_PUTC_AL putc
 
 ; padto - blanks until col reaches ECX, and one at least
 padto:
@@ -460,90 +419,22 @@ pt_out:
         ret
 
 ; putn - ECX characters at ESI
-putn:
-        push    ecx
-        push    esi
-pn_lp:
-        jecxz   pn_out
-        mov     al,[esi]
-        call    putc
-        inc     esi
-        dec     ecx
-        jmp     short pn_lp
-pn_out:
-        pop     esi
-        pop     ecx
-        ret
+        CQ_PUTN putn
 
-crlf:
-        push    edx
-        mov     edx,OFFSET msg_crlf
-        call    print
-        pop     edx
-        ret
+        CQ_CRLF_MSG crlf
 
 ; trim  - ESI -> ECX bytes, space padded -> ECX = the length without
 ;         the trailing blanks
 ; trimz - the same for an ASCIIZ string of at most ECX bytes
-trimz:
-        push    esi
-        push    edx
-        xor     edx,edx
-tz_lp:
-        cmp     edx,ecx
-        jae     tz_end
-        cmp     byte ptr [esi+edx],0
-        je      tz_end
-        inc     edx
-        jmp     short tz_lp
-tz_end:
-        mov     ecx,edx
-        pop     edx
-        pop     esi
-trim:
-        jecxz   tr_out
-        cmp     byte ptr [esi+ecx-1],' '
-        ja      tr_out
-        dec     ecx
-        jmp     short trim
-tr_out:
-        ret
+        CQ_TRIMZ trimz
+        CQ_TRIM trim
 
 ; pdecc - pdec, counting the digits into col
-pdecc:
-        push    eax
-        push    ecx
-        push    edx
-        mov     ecx,10
-pdc_lp:
-        inc     dword ptr [col]
-        xor     edx,edx
-        div     ecx
-        or      eax,eax
-        jnz     pdc_lp
-        pop     edx
-        pop     ecx
-        pop     eax
+        CQ_PDECC pdecc, col
         ; and on into pdec, which prints it
 
 ; pdec - EAX in decimal, no padding
-pdec:
-        pushad
-        mov     edi,OFFSET numbuf + 15
-        mov     byte ptr [edi],'$'
-        mov     ecx,10
-pd_lp:
-        xor     edx,edx
-        div     ecx
-        dec     edi
-        add     dl,'0'
-        mov     [edi],dl
-        or      eax,eax
-        jnz     pd_lp
-        mov     edx,edi
-        call    print
-        popad
-        ret
+        CQ_PDEC pdec, 15
 
 ; pgroup - EAX in decimal with the country's separator every three
 pgroup:

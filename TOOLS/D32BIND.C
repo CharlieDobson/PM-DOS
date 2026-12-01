@@ -17,6 +17,21 @@
  * A <program> that already has a stub gets the new one in its place,
  * so binding twice is harmless.
  *
+ *     D32BIND <program> <stub> /T
+ *
+ * also takes the zeros off the end of the image.  A C program's start-up
+ * file ends the image with the eight bytes 'D32END',0,0 in a segment
+ * linked after the BSS, so the linker writes the BSS out as zeros to
+ * reach them: a hundred kilobytes of nothing in the largest command,
+ * read off the disk at every start.  With /T an image that ends in that
+ * mark loses the mark and every zero byte in front of it, and the count
+ * goes on the header's BSS field, which the kernel clears after it has
+ * read the file and starts the heap behind (exec_load).  What the
+ * program finds in memory is what it found before, but for the six
+ * letters, which are zeros too.  An image with no mark is left alone.
+ * NOT for a program that looks for something behind its own image in
+ * its own file: QBRUN.EXE's program is appended there.
+ *
  * TWO THINGS ARE MADE TRUE HERE, because the kernel depends on both:
  *
  *   - The stub's fixup table starts at 40h or later.  That is what
@@ -50,6 +65,8 @@
 #define MZ_NEWHDR   0x40        /* a header that has that field */
 
 #define D32_HDRLEN  32          /* D32H_SIZE in PMDOS.INC */
+#define D32H_BSS    16          /* dd - bytes to zero after the image */
+#define END_MARKLEN 8           /* 'D32END',0,0 - DOSINT.ASM's last segment */
 
 static uint16_t get16( const uint8_t *at )
 {
@@ -120,15 +137,34 @@ static long image_at( const uint8_t *data, long size )
     return -1;
 }
 
+/* /T: an image of size bytes that ends in the mark loses the mark and
+   the zeros in front of it to its header's BSS field.  The new size. */
+static long trim_zeros( uint8_t *image, long size )
+{
+    static const uint8_t end_mark[END_MARKLEN] = { 'D', '3', '2', 'E', 'N', 'D', 0, 0 };
+    long                 end;
+
+    if ( size < D32_HDRLEN + END_MARKLEN ||
+         memcmp( image + size - END_MARKLEN, end_mark, END_MARKLEN ) != 0 ) {
+        return size;
+    }
+    end = size - END_MARKLEN;
+    while ( end > D32_HDRLEN && image[end - 1] == 0 ) {
+        end--;
+    }
+    put32( image + D32H_BSS, get32( image + D32H_BSS ) + (uint32_t)( size - end ) );
+    return end;
+}
+
 int main( int argc, char **argv )
 {
     uint8_t       *program, *stub, *front;
-    long           program_size, stub_size, image_start, front_size, image_offset;
+    long           program_size, stub_size, image_start, front_size, image_offset, image_size;
     uint32_t       header, new_header, table, fixups, declared, pointed;
     FILE          *out;
 
-    if ( argc != 3 ) {
-        printf( "usage: D32BIND <program> <stub>\n" );
+    if ( argc != 3 && !( argc == 4 && ( strcmp( argv[3], "/T" ) == 0 || strcmp( argv[3], "/t" ) == 0 ) ) ) {
+        printf( "usage: D32BIND <program> <stub> [/T]\n" );
         return 2;
     }
 
@@ -137,6 +173,10 @@ int main( int argc, char **argv )
     if ( image_start < 0 ) {
         printf( "D32BIND: %s is not a D32 image\n", argv[1] );
         return 1;
+    }
+    image_size = program_size - image_start;
+    if ( argc == 4 ) {
+        image_size = trim_zeros( program + image_start, image_size );
     }
 
     stub = load( argv[2], &stub_size );
@@ -215,8 +255,8 @@ int main( int argc, char **argv )
         fputc( 0, out );
         front_size++;
     }
-    if ( fwrite( program + image_start, 1, (size_t)( program_size - image_start ), out )
-             != (size_t)( program_size - image_start ) || fclose( out ) != 0 ) {
+    if ( fwrite( program + image_start, 1, (size_t)image_size, out )
+             != (size_t)image_size || fclose( out ) != 0 ) {
         printf( "D32BIND: %s could not be written\n", argv[1] );
         return 2;
     }

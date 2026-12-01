@@ -19,6 +19,7 @@
         .model  flat
 
         include pmdos.inc
+        include d32crt.inc
 D32STACK        equ     8000h           ; no recursion worth the name
 
         extrn   _dos_entry:near
@@ -29,55 +30,10 @@ D32STACK        equ     8000h           ; no recursion worth the name
 
         D32_HEAD SLOT_IMAGE,<OFFSET start>,0,D32STACK
 
-start:
-        push    ds
-        pop     es
-        cld
-        mov     edi,offset _edata
-        mov     ecx,offset _end
-        sub     ecx,edi
-        xor     eax,eax
-        rep     stosb
-        call    _dos_entry
-        mov     eax,4C00h               ; dos_entry came back: errorlevel 0
-        int     21h
+        D32C_START 4C00h   ; dos_entry came back: errorlevel 0
 
         public  _int21
-_int21  proc    near
-        push    ebp
-        push    ebx
-        push    esi
-        push    edi
-        mov     eax,[esp+20]            ; REGS *
-        push    eax
-        mov     saved_esp,esp
-        mov     ebx,[eax+4]
-        mov     ecx,[eax+8]
-        mov     edx,[eax+12]
-        mov     esi,[eax+16]
-        mov     edi,[eax+20]
-        bt      dword ptr [eax+24],0    ; CF = requested carry
-        mov     eax,[eax]
-        int     21h
-        mov     esp,saved_esp
-        xchg    eax,[esp]               ; EAX = REGS *, [ESP] = result EAX
-        mov     [eax+4],ebx
-        mov     [eax+8],ecx
-        mov     [eax+12],edx
-        mov     [eax+16],esi
-        mov     [eax+20],edi
-        pushfd
-        pop     ebx
-        mov     [eax+24],ebx
-        pop     ebx
-        mov     [eax],ebx
-        cld
-        pop     edi
-        pop     esi
-        pop     ebx
-        pop     ebp
-        ret
-_int21  endp
+        D32C_INT _int21, 21h
 
         .data
 saved_esp       dd      0

@@ -108,6 +108,244 @@ rdl_out:
         pop     ax
         ret
 
+;---------------------------------------------------------------------
+; rn_cwdat - CF if some drive is standing in the directory whose first
+;            cluster is EBX, on the volume [rn_vol].  Every drive's, not
+;            just this one's.  A redirector's drive is passed over - the
+;            cluster word in its CDS is its own, not a cluster.  SI is
+;            used.  The volume is asked of vol_row, the table: rd_getvol
+;            would mount the drive, and a diskette drive whose CDS had the
+;            same number in it would be read - or "not ready" asked about
+;            - in the middle of a REN on C:.
+;---------------------------------------------------------------------
+rn_cwdat:
+        push    eax
+        push    cx
+        push    dx
+        push    di
+        push    fs
+        mov     fs,word ptr cs:[rd_lowseg]      ; the CDS is in the block
+        xor     cx,cx                           ; below 64K
+rcw_cds:
+        mov     ax,CDS_LEN
+        mul     cx
+        mov     di,ax
+        test    byte ptr fs:[RL_CDS + di + CDS_FLAGS + 1],NC_ISNET
+        jnz     rcw_next
+        cmp     ebx,dword ptr fs:[RL_CDS + di + CDS_CLUS]
+        jne     rcw_next
+        mov     al,cl
+        call    vol_row                 ; -> SI
+        jc      rcw_next
+        cmp     si,[rn_vol]
+        jne     rcw_next
+        stc
+        jmp     short rcw_out
+rcw_next:
+        inc     cx
+        cmp     cx,LASTDRIVE
+        jb      rcw_cds
+        clc
+rcw_out:
+        pop     fs
+        pop     di
+        pop     dx
+        pop     cx
+        pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; rn_cwdfix - a directory has just been renamed where it stands:
+;             rd_canbuf is its old name as rd_canon spells it
+;             ("C:\A\OLD"), rn_new its new eleven bytes.  Every drive on
+;             the volume [rn_vol] standing BELOW it has the name changed
+;             in its CDS text, which is what a relative name is walked
+;             from here.  MS-DOS leaves the old text there and goes on
+;             from the cluster in the CDS; with the old text this DOS
+;             answered "path not found" for every relative name until
+;             the next CD.  A text that would no longer fit the CDS (66
+;             characters and the NUL - 64 bytes for 47h after "C:\") is
+;             left as it was.  rd_pathbuf is the scratch.  No disk is
+;             touched.  Registers kept.
+;---------------------------------------------------------------------
+RCF_TEXT        EQU     CDS_FLAGS       ; the text's 67 bytes, which end
+                                        ; where the flags start
+rn_cwdfix:
+        pushad
+        push    es
+        push    fs
+        push    cs
+        pop     es
+        mov     fs,word ptr cs:[rd_lowseg]
+        cld
+
+        ; the old name's length, and where its last component starts
+        mov     si,OFFSET rd_canbuf
+        mov     bx,si
+rcf_len:
+        lodsb
+        or      al,al
+        jz      rcf_lened
+        cmp     al,'\'
+        jne     rcf_len
+        mov     bx,si                   ; just past this '\'
+        jmp     short rcf_len
+rcf_lened:
+        dec     si
+        sub     si,OFFSET rd_canbuf
+        mov     [rcf_oldlen],si
+        sub     bx,OFFSET rd_canbuf
+        mov     [rcf_cut],bx
+
+        ; the new name as text, as rd_canon spells one: "NAME.EXT"
+        mov     si,OFFSET rn_new
+        mov     di,OFFSET rcf_new
+        mov     cx,8
+rcf_base:
+        lodsb
+        cmp     al,' '
+        je      rcf_baseend
+        stosb
+        loop    rcf_base
+rcf_baseend:
+        mov     si,OFFSET rn_new + 8
+        cmp     byte ptr [si],' '
+        je      rcf_newend
+        mov     al,'.'
+        stosb
+        mov     cx,3
+rcf_ext:
+        lodsb
+        cmp     al,' '
+        je      rcf_newend
+        stosb
+        loop    rcf_ext
+rcf_newend:
+        sub     di,OFFSET rcf_new
+        mov     [rcf_newlen],di
+
+        xor     cx,cx
+rcf_cds:
+        mov     ax,CDS_LEN
+        mul     cx
+        mov     bx,ax
+        add     bx,RL_CDS               ; FS:BX = this drive's structure
+        test    byte ptr fs:[bx+CDS_FLAGS+1],NC_ISNET
+        jnz     rcf_next
+        mov     al,cl
+        call    vol_row                 ; -> SI: the table, no mount
+        jc      rcf_next
+        cmp     si,[rn_vol]
+        jne     rcf_next
+        cmp     word ptr fs:[bx+CDS_TEXT+1],'\:'
+        jne     rcf_next                ; not "X:\..."
+
+        ; Its text after "X:\" is the old name's, and a '\' after that?
+        ; (The old name is the shorter: the CDS's NUL comes first if not.)
+        mov     si,3
+rcf_cmp:
+        cmp     si,[rcf_oldlen]
+        jae     rcf_cmpd
+        mov     al,fs:[bx+si]
+        cmp     al,[rd_canbuf+si]
+        jne     rcf_next
+        inc     si
+        jmp     short rcf_cmp
+rcf_cmpd:
+        cmp     byte ptr fs:[bx+si],'\'
+        jne     rcf_next                ; the directory itself, or another
+                                        ; whose name only starts the same
+
+        ; The new text in rd_pathbuf: up to the name, the new name, and
+        ; the rest from the '\' on.  At most RCF_TEXT bytes, the NUL's
+        ; included, or it stays as it was.
+        push    cx
+        mov     di,OFFSET rd_pathbuf
+        xor     si,si
+rcf_head:
+        cmp     si,[rcf_cut]
+        jae     rcf_name
+        mov     al,fs:[bx+si]
+        stosb
+        inc     si
+        jmp     short rcf_head
+rcf_name:
+        mov     si,OFFSET rcf_new
+        mov     cx,[rcf_newlen]
+        rep     movsb
+        mov     si,[rcf_oldlen]
+rcf_tail:
+        cmp     si,RCF_TEXT
+        jae     rcf_skip                ; no NUL in the text: leave it be
+        mov     al,fs:[bx+si]
+        stosb
+        inc     si
+        or      al,al
+        jnz     rcf_tail
+        mov     cx,di
+        sub     cx,OFFSET rd_pathbuf    ; its length, with the NUL
+        cmp     cx,RCF_TEXT
+        ja      rcf_skip
+        mov     si,OFFSET rd_pathbuf
+        xor     di,di
+rcf_put:
+        lodsb
+        mov     fs:[bx+di],al
+        inc     di
+        loop    rcf_put
+rcf_skip:
+        pop     cx
+rcf_next:
+        inc     cx
+        cmp     cx,LASTDRIVE
+        jb      rcf_cds
+
+        pop     fs
+        pop     es
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; rn_trail - CF if the caller's path at ES:SI ends in "\" or "/" after a
+;            name ("C:\DIR\"), which DOS answers with 3 in 41h and 56h.
+;            "\" and "C:\" are the root and pass.  rd_canon drops the
+;            separator, so the caller's own text is looked at.  At most
+;            256 characters; a longer one is rd_canon's to refuse.
+;---------------------------------------------------------------------
+rn_trail:
+        push    cx
+        push    di
+        mov     di,si
+        mov     cx,256
+rtr_end:
+        cmp     byte ptr es:[di],0
+        je      rtr_last
+        inc     di
+        loop    rtr_end
+        jmp     short rtr_no
+rtr_last:
+        cmp     di,si
+        je      rtr_no                  ; empty
+        dec     di                      ; the last character
+        cmp     byte ptr es:[di],'\'
+        je      rtr_sep
+        cmp     byte ptr es:[di],'/'
+        jne     rtr_no
+rtr_sep:
+        cmp     di,si
+        je      rtr_no                  ; "\" alone
+        cmp     byte ptr es:[di-1],':'
+        je      rtr_no                  ; "C:\"
+        pop     di
+        pop     cx
+        stc
+        ret
+rtr_no:
+        pop     di
+        pop     cx
+        clc
+        ret
+
 ;=====================================================================
 ; 39h - make a directory.  DS:DX -> its name.
 ;
@@ -117,23 +355,25 @@ rdl_out:
 ; name that points at nothing.
 ;=====================================================================
 fn39:
-        mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
-        call    net_canon               ; a redirector's drive?  1103h
+        call    net_canon_dx            ; a redirector's drive?  1103h
         jc      md_nopath
         jz      md_ours
+        call    net_nometa              ; a wildcard: 3, before it is asked
+        jc      md_nopath               ; ($MKDIR's cMeta; it made one)
         mov     ax,1103h
         jmp     net_simple
 md_ours:
+        ; MS-DOS 6.22's answers (OPENCR2, 2026-12-01): a name that ends in
+        ; "\" and a wildcard are 3, the root 5.  rd_canon drops the "\",
+        ; so "MD C:\NEW\" made C:\NEW here, and a wildcard was 5.  The "\"
+        ; is net_canon's now, for a redirector's drive too.
         call    rd_path                 ; -> EBX parent, rd_fcb, SI volume
         jc      md_nopath
         call    rn_badname
-        jc      md_access
+        jc      md_bad
         mov     [rn_vol],si
         mov     dword ptr [rn_parent],ebx
-        mov     di,OFFSET rd_fcb
-        mov     eax,ebx
-        call    dir_find
+        call    dir_findfcb
         jnc     md_access               ; a file or directory has the name
 
         call    fat_alloc               ; -> EAX, marked end of chain
@@ -171,8 +411,7 @@ md_ours:
         mov     edx,dword ptr [rn_clus]
         call    rn_fill
         call    dir_commit
-        call    rd_flush
-        jmp     i21_ok
+        jmp     i21_okflush
 
 md_undo:
         mov     si,[rn_vol]
@@ -180,11 +419,37 @@ md_undo:
         call    fat_freechain
         call    rd_flush
 md_access:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
+md_bad:
+        call    rn_wild                 ; a wildcard 3; the root, or ".X", 5
+        jc      md_nopath
+        jmp     short md_access
 md_nopath:
-        mov     ax,ERR_NOPATH
-        jmp     i21_fail
+        jmp     i21_enopath
+
+;--- rn_wild - CF if rd_fcb has a '?' in it.  Registers kept.
+rn_wild:
+        push    ax
+        push    cx
+        push    di
+        push    es
+        push    cs
+        pop     es
+        mov     di,OFFSET rd_fcb
+        mov     cx,11
+        mov     al,'?'
+        cld
+        repne   scasb
+        pop     es
+        pop     di
+        pop     cx
+        pop     ax
+        je      rnw_yes
+        clc
+        ret
+rnw_yes:
+        stc
+        ret
 
 ;=====================================================================
 ; 3Ah - remove a directory.  DS:DX -> its name.
@@ -193,57 +458,35 @@ md_nopath:
 ; some drive is standing (16), and when it is the root.
 ;=====================================================================
 fn3A:
-        mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
-        call    net_canon               ; a redirector's drive?  1101h
+        call    net_canon_dx            ; a redirector's drive?  1101h
         jc      rmd_nopath
         jz      rmd_ours
+        call    net_nometa              ; a wildcard, or a drive's current
+        jc      rmd_curdir              ; directory: 16, before it is asked,
+        call    net_iscwd               ; as $RMDIR answers both (it was
+        jc      rmd_curdir              ; given them)
         mov     ax,1101h
         jmp     net_simple
 rmd_ours:
+        ; MS-DOS 6.22's answers (OPENCR2, 2026-12-01): a name that ends in
+        ; "\" is 3 (net_canon's), a wildcard and the root ("C:\DOS\.."
+        ; too) are 16, a file is 5.  rd_canon drops the "\", so "RD C:\DOS\"
+        ; removed C:\DOS here; the rest were 5, 5 and 3.
         call    rd_path
         jc      rmd_nopath
         call    rn_badname              ; the root, ".", or wildcards
-        jc      rmd_access
+        jc      rmd_notone
         mov     [rn_vol],si
         mov     dword ptr [rn_parent],ebx
-        mov     di,OFFSET rd_fcb
-        mov     eax,ebx
-        call    dir_find
+        call    dir_findfcb
         jc      rmd_nopath
         mov     bx,[rd_deoff]
         test    byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_DIR
-        jz      rmd_nopath
+        jz      rmd_access              ; a file: 5
         call    rd_declus               ; -> EBX
         mov     dword ptr [rn_clus],ebx
-
-        ; Somebody's current directory?  Every drive's, not just this
-        ; one's: two letters can be one volume.
-        xor     cx,cx
-        push    fs
-        mov     fs,word ptr cs:[rd_lowseg]      ; the CDS is in the block
-rmd_cds:                                        ; below 64K
-        mov     ax,CDS_LEN
-        mul     cx
-        mov     di,ax
-        test    byte ptr fs:[RL_CDS + di + CDS_FLAGS + 1],NC_ISNET
-        jnz     rmd_cdsnext             ; a redirector's: the cluster word
-                                        ; there is its own, not a cluster
-        mov     eax,dword ptr fs:[RL_CDS + di + CDS_CLUS]
-        cmp     eax,dword ptr [rn_clus]
-        jne     rmd_cdsnext
-        mov     al,cl
-        call    rd_getvol               ; -> SI
-        jc      rmd_cdsnext
-        cmp     si,[rn_vol]
-        jne     rmd_cdsnext
-        pop     fs
-        jmp     rmd_curdir
-rmd_cdsnext:
-        inc     cx
-        cmp     cx,LASTDRIVE
-        jb      rmd_cds
-        pop     fs
+        call    rn_cwdat                ; somebody's current directory?
+        jc      rmd_curdir
 
         ; Empty?  Nothing in it but ".", ".." and deleted entries.
         mov     si,[rn_vol]
@@ -286,18 +529,20 @@ rmd_empty:
         call    dir_commit
         mov     eax,dword ptr [rn_clus]
         call    fat_freechain
-        call    rd_flush
-        jmp     i21_ok
+        jmp     i21_okflush
 
+rmd_notone:
+        cmp     byte ptr [rd_fcb],' '   ; the root: 16
+        je      rmd_curdir
+        call    rn_wild                 ; a wildcard: 16
+        jnc     rmd_access              ; ".X": 5, as before
 rmd_curdir:
         mov     ax,ERR_CURDIR
         jmp     i21_fail
 rmd_access:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 rmd_nopath:
-        mov     ax,ERR_NOPATH
-        jmp     i21_fail
+        jmp     i21_enopath
 
 ;=====================================================================
 ; 56h - rename.  DS:DX -> the old name, ES:DI -> the new one.
@@ -310,36 +555,65 @@ rmd_nopath:
 ; refuses that too.  No wildcards: COMMAND.COM expands REN's itself.
 ;=====================================================================
 fn56:
-        ; A REDIRECTOR'S DRIVE FIRST: 1111h, the old name as the SDA's
-        ; first and the new one as its second, and both on the one drive
-        ; (DOS4SRC dos/rename.asm and $RENAME, whose search attribute this
-        ; is).  Wildcards are the redirector's to refuse or not.
+        ; A DEVICE AT EITHER END IS 5, as DOS answers it - on a
+        ; redirector's drive too (it was 17 there until 2026-12-01).  The
+        ; new name was not looked at, so "REN X.TXT NUL" made a file called
+        ; NUL - one nothing could open again, every open of the name being
+        ; the device's.
         mov     es,[bp+F_DS]
         mov     si,[bp+F_DX]
-        call    net_canon
+        call    dev_name
+        jnc     ren_access
+        mov     es,[bp+F_ES]
+        mov     si,[bp+F_DI]
+        call    dev_name
+        jnc     ren_access
+
+        ; A REDIRECTOR'S DRIVE: 1111h, the old name as the SDA's first and
+        ; the new one as its second, and both on the one drive (DOS4SRC
+        ; dos/rename.asm and $RENAME, whose search attribute this is).
+        ; $RENAME refuses first, as on a disk: a wildcard or a "\" at the
+        ; end of either name 3, the old name a drive's current directory
+        ; 16, the new one on a letter nobody has 3.  Until 2026-12-01 the
+        ; redirector was given them.
+        call    net_canon_dx
         jc      ren_nopath
         jz      ren_ours
         mov     [rn_drv2],al
+        call    net_nometa
+        jc      ren_nopath
+        call    net_iscwd
+        jc      ren_curdir
         mov     es,[bp+F_ES]
         mov     si,[bp+F_DI]
+        call    rn_trail
+        jc      ren_nopath
         call    rd_canon                ; -> rd_canbuf, AL = drive
         jc      ren_nopath
         cmp     al,[rn_drv2]
-        jne     ren_notsame
+        jne     ren_netother
+        call    net_nometa
+        jc      ren_nopath
         call    net_name2
         mov     al,ATTR_DIR OR ATTR_HIDDEN OR ATTR_SYSTEM
         call    net_sattr
         mov     ax,1111h
         jmp     net_simple
+ren_netother:
+        call    cds_inuse               ; ZF: nobody's letter (RMNET.INC)
+        jz      ren_nopath
+        jmp     ren_notsame
 
 ren_ours:
-        ; the new name first, while its pointer is in hand
-        mov     es,[bp+F_ES]
-        mov     si,[bp+F_DI]
+        mov     es,[bp+F_ES]            ; the new name first, while its
+        mov     si,[bp+F_DI]            ; pointer is in hand: a bad path,
+        ; a trailing "\" or a wildcard is 3 (DOS4SRC dos\rename.asm)
+        call    rn_trail
+        jc      ren_nopath
         call    rd_path
         jc      ren_nopath
         call    rn_badname
-        jc      ren_access
+        jc      ren_nopath
         mov     [rn_drv2],al
         mov     [rn_vol],si
         mov     dword ptr [rn_parent2],ebx
@@ -348,13 +622,13 @@ ren_ours:
         call    rn_copy11
 
         mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
+        mov     si,[bp+F_DX]            ; (its "\" was net_canon's to refuse)
         call    rd_path
         jc      ren_nopath
         cmp     al,[rn_drv2]
         jne     ren_notsame
         call    rn_badname
-        jc      ren_nofile
+        jc      ren_nopath
         mov     dword ptr [rn_parent],ebx
         mov     si,OFFSET rd_fcb
         mov     di,OFFSET rn_old
@@ -365,7 +639,7 @@ ren_ours:
         mov     eax,dword ptr [rn_parent2]
         mov     di,OFFSET rn_new
         call    dir_find
-        jnc     ren_access
+        jnc     ren_taken
         ; ...and the old one there
         mov     eax,dword ptr [rn_parent]
         mov     di,OFFSET rn_old
@@ -374,6 +648,22 @@ ren_ours:
         mov     bx,[rd_deoff]
         test    byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_VOLUME
         jnz     ren_nofile
+
+        ; A DIRECTORY SOME DRIVE STANDS IN KEEPS ITS NAME, as RD keeps
+        ; it: 16, as DOS answers ($RENAME's look at every CDS).  Its CDS
+        ; would otherwise name a directory that is no longer there.
+        test    byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_DIR
+        jz      ren_there
+        call    rd_declus               ; -> EBX
+        call    rn_cwdat
+        jc      ren_curdir
+        mov     si,[rn_vol]             ; rn_cwdat may have moved the
+        mov     eax,dword ptr [rn_parent]       ; window: the entry again
+        mov     di,OFFSET rn_old
+        call    dir_find
+        jc      ren_nofile
+        mov     bx,[rd_deoff]
+ren_there:
 
         mov     eax,dword ptr [rn_parent]
         cmp     eax,dword ptr [rn_parent2]
@@ -384,9 +674,15 @@ ren_ours:
         mov     si,OFFSET rn_new
         lea     di,[rd_dirbuf + bx]
         call    rn_copy11
+        mov     al,byte ptr [rd_dirbuf + bx + DE_ATTR]
+        push    ax
         call    dir_commit
-        call    rd_flush
-        jmp     i21_ok
+        pop     ax
+        test    al,ATTR_DIR
+        jz      ren_done
+        call    rn_cwdfix               ; drives standing below it
+ren_done:
+        jmp     i21_okflush
 
 ren_move:
         test    byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_DIR
@@ -431,21 +727,31 @@ ren_move:
         call    rn_droplfn
         mov     byte ptr [rd_dirbuf + bx],0E5h
         call    dir_commit
-        call    rd_flush
-        jmp     i21_ok
+        jmp     i21_okflush
 
 ren_notsame:
         mov     ax,ERR_NOTSAME
         jmp     i21_fail
+ren_curdir:
+        mov     ax,ERR_CURDIR
+        jmp     i21_fail
+ren_taken:
+        ; DOS looks for the old name before the new one: an old name that
+        ; is not there is 2 even when the new one is taken
+        mov     si,[rn_vol]
+        mov     eax,dword ptr [rn_parent]
+        mov     di,OFFSET rn_old
+        call    dir_find
+        jc      ren_nofile
+        mov     bx,[rd_deoff]
+        test    byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_VOLUME
+        jnz     ren_nofile
 ren_access:
-        mov     ax,ERR_ACCESS
-        jmp     i21_fail
+        jmp     i21_eaccess
 ren_nofile:
-        mov     ax,ERR_NOFILE
-        jmp     i21_fail
+        jmp     i21_enofile
 ren_nopath:
-        mov     ax,ERR_NOPATH
-        jmp     i21_fail
+        jmp     i21_enopath
 
 ;--- rn_copy11 - DS:SI -> DS:DI, eleven bytes.  All ours.
 rn_copy11:
@@ -472,8 +778,41 @@ rn_copy11:
 fn60:
         mov     es,[bp+F_DS]
         mov     si,[bp+F_SI]
+        ; MS-DOS 6.22's answers (OPENCR2, 2026-12-01): "" is 2, a drive
+        ; with no structure in use is 3, and a name that ends in "\"
+        ; keeps it - "C:\DOS\".  This said 3, answered for any letter,
+        ; and dropped the "\".
+        cmp     byte ptr es:[si],0
+        je      f60_noname
         call    rd_canon
         jc      f60_bad
+        push    si
+        push    fs
+        mov     fs,word ptr cs:[rd_lowseg]
+        movzx   si,al
+        imul    si,si,CDS_LEN
+        test    word ptr fs:[RL_CDS + si + CDS_FLAGS],0C000h
+        pop     fs
+        pop     si
+        jz      f60_nodrive             ; neither ours nor a redirector's
+        call    rn_trail
+        jnc     f60_named
+        push    di                      ; "\" back on the end, if there is
+        mov     di,OFFSET rd_canbuf     ; room for it and it is not there
+f60_end:                                ; already ("C:\")
+        cmp     byte ptr [di],0
+        je      f60_atend
+        inc     di
+        jmp     short f60_end
+f60_atend:
+        cmp     byte ptr [di-1],'\'
+        je      f60_slok
+        cmp     di,OFFSET rd_canbuf + RC_MAX - 2
+        jae     f60_slok
+        mov     word ptr [di],'\'       ; "\" and the NUL
+f60_slok:
+        pop     di
+f60_named:
 
         ; the last component: a device?
         mov     si,OFFSET rd_canbuf + 2
@@ -545,10 +884,111 @@ f60_out:
         stosb
         or      al,al
         jnz     f60_out
-        mov     word ptr [bp+F_AX],0
-        jmp     i21_ok
+        jmp     i21_okw0
 f60_bad:
+        cmp     ax,ERR_BADDRIVE         ; past LASTDRIVE: 3 as well
+        je      f60_nodrive
         jmp     i21_fail
+f60_noname:
+        jmp     i21_enofile
+f60_nodrive:
+        jmp     i21_enopath
+
+;=====================================================================
+; 5Ah - create a uniquely named file.  DS:DX -> a directory's path with
+; room for 13 more bytes behind it, CX = the attributes.  -> AX = the
+; handle, and the name made on the end of the caller's path.
+;
+; MS-DOS 6.22'S, as the real thing answered beside the kernel (OPENCR2,
+; NOTES 2026-12-01; the name measured again 2026-12-04): an
+; attribute a file cannot have is 5; a "\" goes on the end of the path
+; if it has none; the name is eight letters A to P, a nibble each, of
+; the time of day - hours, minutes, seconds, hundredths - as MS-DOS's
+; clock gives it from the BIOS's tick count; the file is made as 5Bh
+; makes one, and a name that is taken - or refused, unless INT 24h was
+; answered Fail - is tried again a hundredth later.  A directory that is
+; not there is 3, as 5Bh answers it.  UNTIL 2026-12-01 THIS WAS "INVALID
+; FUNCTION", which is what a compiler or an installer running in a
+; Windows DOS box was told.
+;=====================================================================
+F5A_DAY     EQU     8640000             ; hundredths in a day
+fn5A:
+        test    word ptr [bp+F_CX],NOT (ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE)
+        jnz     f5A_deny
+        mov     es,[bp+F_DS]
+        mov     di,[bp+F_DX]
+        mov     cx,RC_MAX               ; the NUL, within a path's length
+        xor     al,al
+        cld
+        repne   scasb
+        jne     f5A_nopath
+        dec     di                      ; DI -> the NUL
+        cmp     di,[bp+F_DX]
+        je      f5A_sep
+        cmp     byte ptr es:[di-1],'\'
+        je      f5A_sepok
+        cmp     byte ptr es:[di-1],'/'
+        je      f5A_sepok
+f5A_sep:
+        mov     al,'\'
+        stosb
+f5A_sepok:
+        mov     [f5a_tail],di
+        call    rd_hund                 ; the time of day (RMINFO.INC)
+        mov     dword ptr [f5a_seed],eax
+        mov     word ptr [f5a_try],64   ; tries, and then 5
+f5A_next:
+        mov     es,[bp+F_DS]
+        mov     di,[f5a_tail]
+        mov     eax,dword ptr [f5a_seed]
+        call    f5a_pack                ; hours:minutes:seconds:hundredths
+        mov     cx,8
+f5A_dig:
+        rol     eax,4
+        push    ax
+        and     al,0Fh
+        add     al,'A'
+        stosb
+        pop     ax
+        loop    f5A_dig
+        xor     al,al
+        stosb
+        mov     si,[bp+F_DX]            ; ES:SI = the whole name
+        mov     cx,[bp+F_CX]
+        mov     [rd_crattr],cl
+        mov     byte ptr [rd_crnew],1   ; not over one that is there
+        call    sub_create              ; -> BX, or CF and AX
+        jnc     f5A_made
+        cmp     ax,ERR_EXISTS
+        je      f5A_again
+        cmp     ax,ERR_ACCESS
+        jne     f5A_fail
+        test    byte ptr [rd_cerr],RCE_FAILED   ; refused by the user: stop
+        jnz     f5A_fail
+f5A_again:
+        mov     eax,dword ptr [f5a_seed]        ; a hundredth on
+        inc     eax
+        cmp     eax,F5A_DAY
+        jb      f5A_seeded
+        xor     eax,eax                         ; midnight
+f5A_seeded:
+        mov     dword ptr [f5a_seed],eax
+        dec     word ptr [f5a_try]
+        jnz     f5A_next
+f5A_deny:
+        mov     ax,ERR_ACCESS
+f5A_fail:
+        jmp     i21_fail
+f5A_nopath:
+        mov     ax,ERR_NOPATH
+        jmp     short f5A_fail
+f5A_made:
+        mov     [bp+F_AX],bx
+        jmp     i21_ok
+
+f5a_seed    dd  0                       ; 5Ah's time, in hundredths
+f5a_tail    dw  0                       ; where its name goes
+f5a_try     dw  0                       ; and how many more it may try
 
 ;=====================================================================
 ; F1h - PM-DOS's own calls.  The kernel has many; RMDOS has one, and any
@@ -567,8 +1007,7 @@ f60_bad:
 fnF1:
         cmp     byte ptr [bp+F_AX],2Ah
         je      lf_go
-        mov     byte ptr [bp+F_AX],0
-        jmp     i21_ok
+        jmp     i21_ok0
 lf_go:
         mov     es,[bp+F_DS]
         mov     si,[bp+F_DX]
@@ -603,7 +1042,7 @@ lf_entry:
         mov     di,OFFSET rd_fcb
         mov     cx,11
         cld
-        repe    cmpsb
+        call    rd_ncmp
         pop     es
         pop     si
         je      lf_found
@@ -616,8 +1055,7 @@ lf_next:
         call    dir_next
         jnc     lf_sector
 lf_none:
-        mov     ax,ERR_NOFILE
-        jmp     i21_fail
+        jmp     i21_enofile
 
 lf_found:
         cmp     byte ptr [lf_expect],1  ; did the pieces run down to 1?
@@ -631,8 +1069,7 @@ lf_sum:
         loop    lf_sum
         cmp     al,[lf_ck]
         jne     lf_none
-        mov     word ptr [bp+F_AX],0
-        jmp     i21_ok
+        jmp     i21_okw0
 
 lf_frag:
         mov     al,byte ptr [rd_dirbuf + bx]
@@ -859,7 +1296,7 @@ pf_loop:
         cmp     al,'*'
         je      pf_star
         jcxz    pf_loop                 ; past the field: swallowed
-        call    rd_upcase
+        call    rd_nlsup                ; as a file name is folded
         cmp     al,'?'
         jne     pf_store
         mov     byte ptr [p29_wild],1
@@ -892,6 +1329,10 @@ rn_drv2     db  0
 rn_new      db  11 dup(' ')
 rn_old      db  11 dup(' ')
 rn_ent      db  DE_LEN dup(0)
+rcf_oldlen  dw  0                       ; rn_cwdfix: the old name's length,
+rcf_cut     dw  0                       ; where its last component starts,
+rcf_newlen  dw  0                       ; and the new component as text
+rcf_new     db  12 dup(0)
 lf_expect   db  0                       ; F1h AL=2Ah: the piece due next,
 lf_ck       db  0                       ; and their checksum
 rn_dot      db  '.          '

@@ -771,6 +771,9 @@ mar_lp:
         je      mar_have
         mov     edx,dword ptr ds:[BDA_TICKS]
         sub     edx,ebx
+        jae     mar_since
+        add     edx,TICKS_PER_DAY       ; midnight came in between
+mar_since:
         cmp     edx,ecx
         jbe     mar_lp
         pop     edx
@@ -877,6 +880,9 @@ ms_ps2byte:
         mov     edx,dword ptr ds:[BDA_TICKS]
         mov     ebx,edx
         sub     edx,dword ptr [ms_lasttick]
+        jae     mpb_since
+        add     edx,TICKS_PER_DAY       ; midnight came in between
+mpb_since:
         mov     dword ptr [ms_lasttick],ebx
         cmp     edx,2
         jb      mpb_keep
@@ -1073,12 +1079,18 @@ mst_rest:
         mov     esi,dword ptr ds:[BDA_TICKS]    ; the quiet starts again
         mov     eax,esi
         sub     eax,ebp
+        jae     mst_capsince
+        add     eax,TICKS_PER_DAY       ; midnight came in between
+mst_capsince:
         cmp     eax,MS_SERCAP
         jb      mst_poll
         jmp     short mst_heard
 mst_idle:
         mov     eax,dword ptr ds:[BDA_TICKS]
         sub     eax,esi
+        jae     mst_since
+        add     eax,TICKS_PER_DAY       ; midnight came in between
+mst_since:
         cmp     eax,edi
         jb      mst_poll
 mst_heard:
@@ -1130,6 +1142,9 @@ ms_ticks:
 mtk_lp:
         mov     eax,dword ptr ds:[BDA_TICKS]
         sub     eax,ebx
+        jae     mtk_since
+        add     eax,TICKS_PER_DAY       ; midnight came in between
+mtk_since:
         cmp     eax,ecx
         jb      mtk_lp
         pop     ebx
@@ -3501,6 +3516,9 @@ mik_wait:
         jne     mik_next                ; the driver has it
         mov     eax,dword ptr ds:[BDA_TICKS]
         sub     eax,ebx
+        jae     mik_since
+        add     eax,TICKS_PER_DAY       ; midnight came in between
+mik_since:
         cmp     eax,3
         jb      mik_wait
 mik_next:
@@ -3546,16 +3564,28 @@ mi15_no:
 ; Up, the mouse is started again from the beginning - whatever ran
 ; down there may have reprogrammed it - and the cursor, if it was
 ; showing, is drawn afresh on a screen that has certainly changed.
+;
+; AND THE HLT ITSELF IS AN IRET UNTIL THEN, because the vector is not
+; the only way in.  Windows in standard mode puts back the interrupt
+; table WIN.COM saved before the park whenever it runs a DOS program,
+; and in that table INT 33h is the stub's entry.  DSWAP.EXE, which
+; runs the program, asks INT 33h for the mouse's state first; the INT
+; cleared IF, and a HLT with no monitor behind it and no interrupt to
+; wake it was the end of the machine.  An IRET there is what a DOS
+; with no mouse driver answers: function 0 leaves AX at 0, "none".
 ;=====================================================================
 ms_park:
         pushad
         mov     ebx,dword ptr [ms_seg]
         shl     ebx,16                  ; seg:MSS_ENTRY
+        movzx   edi,word ptr [ms_seg]
+        shl     edi,4                   ; ...and the stub, flat
         or      al,al
         jnz     mpa_up
 
         or      ebx,ebx
         jz      mpa_downhw
+        mov     byte ptr [edi+MSS_ENTRY],0CFh   ; IRET in place of the HLT
         cmp     dword ptr ds:[33h*4],ebx
         jne     mpa_downhw
         mov     bx,MSS_IRET
@@ -3587,6 +3617,7 @@ mpa_downser:
 mpa_up:
         or      ebx,ebx
         jz      mpa_uphw
+        mov     byte ptr [edi+MSS_ENTRY],0F4h   ; the monitor's HLT back
         mov     eax,ebx
         mov     ax,MSS_IRET
         cmp     dword ptr ds:[33h*4],eax

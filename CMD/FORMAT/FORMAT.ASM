@@ -496,6 +496,9 @@ fm_notready:
         jmp     fm_die
 fm_nofit:
         mov     edx,OFFSET msg_nofit
+        cmp     byte ptr [fh_under32],0
+        je      fm_die
+        mov     edx,OFFSET msg_under32
         jmp     fm_die
 
 ;---------------------------------------------------------------------
@@ -509,9 +512,10 @@ fm_nofit:
 ; THE TYPE BYTE IS FDISK'S ANSWER TO "FAT16 OR FAT32?", and FORMAT
 ; keeps to it: 0Bh or 0Ch is FAT32, and every other type - 01h, 04h,
 ; 06h, 0Eh, a GPT entry, a disk with no table - is FAT16 up to the 2GB
-; FAT16 can hold and FAT32 past that.  A FAT32 type on a partition too
-; small for FAT32 gets FAT16 rather than no format at all, and the type
-; is put right after (fm_fattype).
+; FAT16 can hold and FAT32 past that.  FAT32 IS NOT MADE BELOW 512MB
+; (FAT32_MINSECS): a FAT32 type on a smaller partition gets FAT16
+; rather than no format at all, and the type is put right after
+; (fm_fattype); /FS:FAT32 on one is refused with the reason.
 ;---------------------------------------------------------------------
 FH_FAT16MIN     EQU     4085            ; clusters: fewer is FAT12
 FH_FAT16MAX     EQU     4193536         ; sectors: 65524 clusters of 32K,
@@ -520,6 +524,7 @@ FH_FAT16MAX     EQU     4193536         ; sectors: 65524 clusters of 32K,
 fh_layout:
         pushad
         mov     byte ptr [fh_bytype],0
+        mov     byte ptr [fh_under32],0
         cmp     byte ptr [want_fs],0
         jne     fhl_start
         mov     byte ptr [fh_bytype],FSW_FAT    ; the type byte decides
@@ -561,7 +566,7 @@ fhl_16:
         ; FAT16, unless the clusters come out too few
         mov     dword ptr [g_rsvd],1
         mov     dword ptr [g_rootent],512
-        mov     esi,OFFSET fh_tab16
+        mov     esi,OFFSET fnw_tab16
         call    fh_spcfor               ; -> ECX = sectors a cluster
         mov     [g_spc],ecx
         mov     eax,[fh_len]
@@ -574,7 +579,7 @@ fhl_16:
         add     eax,2 + 255             ; two reserved entries, two bytes
         shr     eax,8                   ; each, 256 to a sector, rounded up
         mov     [g_spf],eax
-        jmp     short fhl_derive
+        jmp     fhl_derive
 fhl_12:
         mov     byte ptr [fat_kind],12
         add     eax,2
@@ -582,16 +587,18 @@ fhl_12:
         add     eax,1023
         shr     eax,10
         mov     [g_spf],eax
-        jmp     short fhl_derive
+        jmp     fhl_derive
 
 fhl_32:
         mov     byte ptr [fat_kind],32
+        cmp     dword ptr [fh_len],FAT32_MINSECS ; FAT32 is not made below
+        jb      fhl_no32                         ; 512MB
         mov     dword ptr [g_rsvd],32
         mov     dword ptr [g_rootent],0
         mov     dword ptr [g_rootclus],2
         mov     dword ptr [g_fsinfo],1
         mov     dword ptr [g_bkboot],6
-        mov     esi,OFFSET fh_tab32
+        mov     esi,OFFSET fnw_tab32
         call    fh_spcfor
         mov     [g_spc],ecx
         mov     eax,[fh_len]
@@ -629,6 +636,8 @@ fhl_ok:
         popad
         clc
         ret
+fhl_no32:
+        mov     byte ptr [fh_under32],1 ; /FS:FAT32 is told why
 fhl_no:
         ; FAT32 BY THE TYPE BYTE and too small for FAT32: FAT16 instead,
         ; from the top, so that nothing FAT32 set up is left behind
@@ -639,35 +648,77 @@ fhl_no:
         cmp     dword ptr [fh_len],FH_FAT16MAX
         ja      fhl_none
         mov     byte ptr [fh_bytype],FSW_FAT
+        mov     byte ptr [fh_under32],0
         jmp     fhl_start
 fhl_none:
         popad
         stc
         ret
 
-;--- fh_spcfor - ESI -> a table of (up to this many sectors, this many
-;--- a cluster) -> ECX for [fh_len] - or what /A: asked for
+;--- fh_spcfor - ESI -> fnw_tab16 or fnw_tab32 -> ECX = sectors a
+;--- cluster for [fh_len] - or what /A: asked for
 fh_spcfor:
         push    eax
         mov     ecx,[want_clus]
         shr     ecx,9
         jnz     fhs_out
         mov     eax,[fh_len]
-fhs_row:
-        mov     ecx,[esi+4]
-        cmp     eax,[esi]
-        jbe     fhs_out
-        add     esi,8
-        jmp     short fhs_row           ; the last row takes every size
+        call    fnw_spcfor
 fhs_out:
         pop     eax
         ret
 
-; FAT16 past 1GB is 32K clusters, which is where FAT16 stops
-fh_tab16    dd  32680, 2, 262144, 4, 524288, 8, 1048576, 16
-            dd  2097152, 32, 0FFFFFFFFh, 64
-fh_tab32    dd  16777216, 8, 33554432, 16, 67108864, 32
-            dd  0FFFFFFFFh, 64
+; the tables and their lookup: FDISK's Format takes the same file
+        INCLUDE FATNEW.INC
+
+;--- fm_bootbase - the boot sector at [boot_sec] begun: zeroed, the
+;--- FAT12 stub copied in, and the BPB fields every kind of volume
+;--- shares (bytes a sector, sectors a cluster, reserved sectors, FATs,
+;--- root entries, media, sectors a track, heads).  -> EDI = [boot_sec];
+;--- EAX, ECX and ESI lost.  fh_boot and fd_newboot.
+fm_bootbase:
+        mov     edi,[boot_sec]
+        push    edi
+        xor     eax,eax
+        mov     ecx,128
+        rep     stosd
+        pop     edi
+        mov     esi,OFFSET boot_stub
+        mov     ecx,BOOT_STUBLEN
+        rep     movsb
+        mov     edi,[boot_sec]
+        mov     word ptr [edi+0Bh],512
+        mov     eax,[g_spc]
+        mov     [edi+0Dh],al
+        mov     eax,[g_rsvd]
+        mov     [edi+0Eh],ax
+        mov     eax,[g_nfats]
+        mov     [edi+10h],al
+        mov     eax,[g_rootent]
+        mov     [edi+11h],ax
+        mov     al,[g_media]
+        mov     [edi+15h],al
+        mov     eax,[g_spt]
+        mov     [edi+18h],ax
+        mov     eax,[g_heads]
+        mov     [edi+1Ah],ax
+        ret
+
+;--- fm_asklabel - the label prompt, and a line typed into lbl_in ->
+;--- ECX = how many characters, and the flags of OR ECX,ECX, so that a
+;--- JZ and a JECXZ after it both still work.  EAX and EDX lost.  The
+;--- FAT path and the exFAT path.
+fm_asklabel:
+        mov     edx,OFFSET msg_label
+        call    puts
+        mov     edx,OFFSET lbl_in
+        mov     byte ptr [lbl_in],12
+        mov     ah,0Ah
+        int     21h
+        call    fm_crlf
+        movzx   ecx,byte ptr [lbl_in+1]
+        or      ecx,ecx
+        ret
 
 ;---------------------------------------------------------------------
 ; fh_boot - a boot sector for the volume in g_*, in boot_sec, out of
@@ -687,31 +738,7 @@ FH_SIOFF        EQU     1Ah + 0Ch       ; the message address in the code,
 
 fh_boot:
         pushad
-        mov     edi,[boot_sec]
-        push    edi
-        xor     eax,eax
-        mov     ecx,128
-        rep     stosd
-        pop     edi
-        mov     esi,OFFSET boot_stub
-        mov     ecx,BOOT_STUBLEN
-        rep     movsb                   ; the FAT12 sector, to begin with
-        mov     edi,[boot_sec]
-        mov     word ptr [edi+0Bh],512
-        mov     eax,[g_spc]
-        mov     [edi+0Dh],al
-        mov     eax,[g_rsvd]
-        mov     [edi+0Eh],ax
-        mov     eax,[g_nfats]
-        mov     [edi+10h],al
-        mov     eax,[g_rootent]
-        mov     [edi+11h],ax
-        mov     al,[g_media]
-        mov     [edi+15h],al
-        mov     eax,[g_spt]
-        mov     [edi+18h],ax
-        mov     eax,[g_heads]
-        mov     [edi+1Ah],ax
+        call    fm_bootbase             ; the FAT12 sector, to begin with
         mov     eax,[fh_start]
         mov     [edi+1Ch],eax           ; hidden sectors: the start
         mov     eax,[g_totsec]
@@ -763,19 +790,7 @@ fhb_32:
 fhb_ext:
         mov     byte ptr [edi+ebx],80h  ; a hard disk
         ; the serial number: the clock, as fd_newboot takes it
-        mov     ah,2Ch
-        int     21h
-        push    ecx
-        shl     ecx,16
-        mov     cx,dx
-        push    ecx
-        mov     ah,2Ah
-        int     21h
-        shl     ecx,16
-        mov     cx,dx
-        pop     eax
-        add     eax,ecx
-        pop     ecx
+        call    fm_serial               ; -> EAX; EBX is kept
         mov     edi,[boot_sec]
         mov     [edi+ebx+3],eax
         mov     word ptr [edi+1FEh],0AA55h
@@ -1192,15 +1207,7 @@ fmv_end:
 ; Volume label
 ;=====================================================================
 fm_label:
-        mov     edx,OFFSET msg_label
-        call    puts
-        mov     edx,OFFSET lbl_in
-        mov     byte ptr [lbl_in],12
-        mov     ah,0Ah
-        int     21h
-        call    fm_crlf
-        movzx   ecx,byte ptr [lbl_in+1]
-        or      ecx,ecx
+        call    fm_asklabel
         jz      fm_finish
 
         ; the label entry goes into the empty root's first sector
@@ -2011,51 +2018,17 @@ fd_newbpb:
 ;=====================================================================
 fd_newboot:
         pushad
-        mov     edi,[boot_sec]
-        push    edi
-        xor     eax,eax
-        mov     ecx,128
-        rep     stosd
-        pop     edi
-        mov     esi,OFFSET boot_stub
-        mov     ecx,BOOT_STUBLEN
-        rep     movsb
-
-        mov     edi,[boot_sec]
-        mov     word ptr [edi+0Bh],512
-        mov     eax,[g_spc]
-        mov     [edi+0Dh],al
-        mov     eax,[g_rsvd]
-        mov     [edi+0Eh],ax
-        mov     eax,[g_nfats]
-        mov     [edi+10h],al
-        mov     eax,[g_rootent]
-        mov     [edi+11h],ax
+        call    fm_bootbase
         mov     eax,[g_totsec]
         mov     [edi+13h],ax
-        mov     al,[g_media]
-        mov     [edi+15h],al
         mov     eax,[g_spf]
         mov     [edi+16h],ax
-        mov     eax,[g_spt]
-        mov     [edi+18h],ax
-        mov     eax,[g_heads]
-        mov     [edi+1Ah],ax
 
         ; the serial number: the clock, which is what makes two disks
         ; formatted a minute apart different disks
-        mov     ah,2Ch
-        int     21h
-        mov     ebx,ecx
-        shl     ebx,16
-        mov     bx,dx
-        mov     ah,2Ah
-        int     21h
-        shl     ecx,16
-        mov     cx,dx
-        add     ebx,ecx
+        call    fm_serial               ; -> EAX
         mov     edi,[boot_sec]
-        mov     [edi+27h],ebx
+        mov     [edi+27h],eax
         mov     word ptr [edi+1FEh],0AA55h
         popad
         ret
@@ -2766,14 +2739,7 @@ fmx_vend:
 
 ;--- the label: as typed, case and all, as exFAT keeps it ------------
 fmx_label:
-        mov     edx,OFFSET msg_label
-        call    puts
-        mov     edx,OFFSET lbl_in
-        mov     byte ptr [lbl_in],12
-        mov     ah,0Ah
-        int     21h
-        call    fm_crlf
-        movzx   ecx,byte ptr [lbl_in+1]
+        call    fm_asklabel
         jecxz   fmx_type
         cmp     ecx,11
         jbe     fmx_lcnt
@@ -3069,7 +3035,9 @@ fab_go:
         ret
 
 ;---------------------------------------------------------------------
-; fm_serial - EAX = a serial number out of the clock, as fh_boot takes it
+; fm_serial - EAX = a serial number out of the clock, for fh_boot and
+;             fd_newboot: the time and the date, each as CX:DX, added.
+;             Every other register is kept.
 ;---------------------------------------------------------------------
 fm_serial:
         push    ecx
@@ -3211,6 +3179,8 @@ retest      db  0                       ; /C
 bflag       db  0                       ; /B
 fsize       db  NO_SIZE                 ; /F: - a row of fd_sizes
 want_fs     db  0                       ; /FS: - FSW_*
+fh_under32  db  0                       ; fh_layout: FAT32 was refused for
+                                        ; a partition under 512MB
 st_type     db  0                       ; fm_settype's type
 st_get      db  0                       ; ...1: fm_gettype's, read not set
 st_log      db  0                       ; ...the entry was a logical drive's
@@ -3426,6 +3396,7 @@ msg_nosize  db  'Size not supported by drive',13,10,'$'
 msg_clash   db  '/B and /S cannot be used together',13,10,'$'
 msg_iscur   db  'Cannot format the current drive',13,10,'$'
 msg_nofit   db  'No FAT layout fits a volume of this size',13,10,'$'
+msg_under32 db  'FAT32 needs a partition of 512MB or more',13,10,'$'
 msg_exnofit db  'No exFAT layout fits a volume of this size',13,10,'$'
 msg_exsys   db  'An exFAT volume cannot be made bootable',13,10,'$'
 msg_nochange db 'The filesystem on this drive cannot be changed',13,10,'$'

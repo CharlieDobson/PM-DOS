@@ -2930,11 +2930,9 @@ tui_load:
         mov     eax,dword ptr [dsk_rec+DSK_CHS]
         mov     [phy_chs],eax
 
-        mov     al,[pl_drive]
         xor     ebx,ebx
-        mov     ecx,1
         mov     edi,[mbr_buf]
-        call    dk_read
+        call    fd_secrd
         jc      tl_unread
         mov     edi,[mbr_buf]
         cmp     word ptr [edi+1FEh],MBR_SIG

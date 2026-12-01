@@ -39,100 +39,75 @@
 ; does it.  No VMM.INC: the descriptor block, the one VMM service used
 ; and its flags are the DDK's numbers, hand-built.
 ;
+; THE PORT-E9h TRACE OF THE RESIDENT CODE IS A BUILD OPTION:
+; wasm -dPD_TRACE.  It writes a few characters for every V86 INT 13h, a
+; line for every USB sector, redirector call and socket call through the
+; bridge, and the tick's heartbeat - what the headless QEMU rigs read,
+; and on a real machine an I/O cycle to a port nothing answers, a
+; microsecond each, in locked code.  The shipped driver is built without
+; it (2026-11-30); Device_Init's messages, discarded after start-up, and
+; the MAC face's once-only lines are left in either way.
+;
 ; Linked with:  wlink format windows vxd, see BUILD.CMD
 ;=====================================================================
         .386p
         .model  flat
 
-_LTEXT  SEGMENT DWORD USE32 PUBLIC 'CODE'
-_LTEXT  ENDS
-_LDATA  SEGMENT DWORD USE32 PUBLIC 'CODE'
-_LDATA  ENDS
-_ITEXT  SEGMENT DWORD USE32 PUBLIC 'ICODE'
-_ITEXT  ENDS
-_IDATA  SEGMENT DWORD USE32 PUBLIC 'ICODE'
-_IDATA  ENDS
-
-_LGROUP GROUP   _LTEXT, _LDATA
-_IGROUP GROUP   _ITEXT, _IDATA
-
-VXDCALL MACRO   svc
-        int     20h
-        dd      svc
-        ENDM
+        INCLUDE VXD.INC                 ; the segments, VXDCALL, the DDK's
+                                        ; numbers, Client_Reg_Struc
 
 ;---------------------------------------------------------------------
-; The DDK's numbers (VMM.INC), the handful this file needs.
+; This VxD's own numbers, and what the shared ones are used for here.
 ;---------------------------------------------------------------------
 PMDOS_DEVICE_ID         EQU     504Dh           ; "PM" - this VxD's device ID
 PMDOS_DDK_VERSION       EQU     030Ah
-UNDEFINED_INIT_ORDER    EQU     80000000h
 ; The NDIS netcard init-order slot.  ndis.386 inits at 54002000h, the in-box
 ; MACs (NE2000.386) at 54004000h, netbeui.386 at 54006000h.  Lower inits
 ; earlier, so the bridge MUST register its adapter here - before netbeui.386's
 ; Device_Init bind pass - or NetBEUI finds no adapter and nothing binds.
 NETCARD_INIT_ORDER      EQU     54004000h
 
-SYS_CRITICAL_INIT       EQU     0
-DEVICE_INIT             EQU     1
+; _Allocate_Global_V86_Data_Area (S_ALLOC_GV86, ordinal 0A8h in VMM =
+; device 0001), verified by counting VMM.INC's service table against
+; _PageAllocate's known 00010053h.  EAX = bytes, EBX = flags -> EAX =
+; ring-0 linear address below 1MB (0 on failure).  An init-only
+; (VMM_ICODE) service.
+;
+; _PageAllocate (S_PAGE_ALLOCATE, VMM 0053h): C-callable, (nPages, pType,
+; VM, AlignMask, minPhys, maxPhys, &PhysAddr, flags) pushed right to left
+; -> EAX = a handle, EDX = the ring-0 linear address, both 0 on failure.
+; With PageUseAlign it writes the first page's physical address to
+; PhysAddr; PageContig needs PageUseAlign, and both are for
+; initialization only.
 
-; _Allocate_Global_V86_Data_Area (ordinal 0A8h in VMM = device 0001),
-; verified by counting VMM.INC's service table against _PageAllocate's
-; known 00010053h.  EAX = bytes, EBX = flags -> EAX = ring-0 linear
-; address below 1MB (0 on failure).  An init-only (VMM_ICODE) service.
-S_ALLOC_GV86            EQU     000100A8h
-GVDA_PAGEALIGN          EQU     00000008h
-GVDA_ZEROINIT          EQU     00000200h
+; THE TRANSFER BUFFER (0.72): the redirector's reads and writes go
+; through it, a whole request at a time, rather than 512 bytes at a time
+; through RMDOS's own bounce buffer.  Above the HMA's alias (the 16 pages
+; at 100000h are the kernel map's one hole there), contiguous and fixed.
+PD_XBUFLEN              EQU     8000h           ; 32K, 8 pages
+PD_XMINPHYS             EQU     110h            ; the first page above the HMA
+PD_XMAXPHYS             EQU     0FFFFh          ; below 256MB
 
-; Set_Global_Time_Out (VMM device 0001, ordinal 3Ch): EAX = milliseconds,
-; ESI = the callback, EDX = reference data -> the callback is entered once,
-; at interrupt time, EBX = the current VM.  A runtime service (not init-
-; only).  The same number, and the same re-arm-itself use, as LRGDISK.386.
-S_SET_GLOBAL_TIME_OUT   EQU     0001003Ch
-
+; Set_Global_Time_Out (S_SET_GLOBAL_TIME_OUT, VMM ordinal 3Ch): EAX =
+; milliseconds, ESI = the callback, EDX = reference data -> the callback
+; is entered once, at interrupt time, EBX = the current VM.  A runtime
+; service (not init-only), re-armed by the callback, as LRGDISK.386 does.
+;
 ; VPICD (device 0003): the handful BA1b needs to take the card's receive
-; line and drive the parked stack from it.  The same numbers LRGDISK.386
-; uses in this tree (CMD\LRGDISK), confirmed working there.  Virtualize
-; takes EDI -> a VPICD_IRQ_Descriptor and answers EAX = a handle, CF set
-; if the line is already somebody's; the others take EAX = the handle.
-S_VPICD_VIRTUALIZE_IRQ  EQU     00030001h
-S_VPICD_CLEAR_INT_REQ   EQU     00030003h
-S_VPICD_PHYS_EOI        EQU     00030004h
-S_VPICD_PHYS_UNMASK     EQU     00030009h
-
-; VMM again: the V86 INT 13h hook (BC2's cure for the splash hang).  A
-; stick is SeaBIOS's INT 13h drive 81h, but this kernel owns its UHCI, so
-; the BIOS can no longer read 81h - WfW's boot-sector probe of it gets
-; zeroes and divides CHS by a zero geometry.  Hook_V86_Int_Chain puts the
-; VxD in front of every V86 INT 13h; for a USB disk it answers out of the
-; kernel's own USB stack (blk_bridge) and eats the call (carry clear),
-; so the BIOS is never asked.  Ordinals from the DDK VMM.INC (386/INT13
-; is the model), the same way the services above were counted.
-S_HOOK_V86_INT_CHAIN    EQU     00010041h
-S_SIMULATE_IRET         EQU     00010047h
+; line and drive the parked stack from it, as LRGDISK.386 uses them.
+; Virtualize takes EDI -> a VPICD_IRQ_Descriptor and answers EAX = a
+; handle, CF set if the line is already somebody's; the others take EAX =
+; the handle.
+;
+; The V86 INT 13h hook (BC2's cure for the splash hang).  A stick is
+; SeaBIOS's INT 13h drive 81h, but this kernel owns its UHCI, so the BIOS
+; can no longer read 81h - WfW's boot-sector probe of it gets zeroes and
+; divides CHS by a zero geometry.  Hook_V86_Int_Chain puts the VxD in
+; front of every V86 INT 13h; for a USB disk it answers out of the
+; kernel's own USB stack (blk_bridge) and eats the call (carry clear), so
+; the BIOS is never asked.
 
 E9_PORT                 EQU     0E9h
-
-;---------------------------------------------------------------------
-; Client_Reg_Struc offsets (VMM.INC).  When the V86 API proc is called,
-; EBP -> this structure of the calling VM's registers; a 16-bit client's
-; registers are the low words of the dword fields, and its flags are the
-; low word of Client_EFlags, where bit 0 is the carry the caller reads.
-;---------------------------------------------------------------------
-C_EDI                   EQU     00h
-C_ESI                   EQU     04h
-C_EBP                   EQU     08h
-C_EBX                   EQU     10h
-C_EDX                   EQU     14h
-C_ECX                   EQU     18h
-C_EAX                   EQU     1Ch
-C_EIP                   EQU     24h
-C_CS                    EQU     28h
-C_EFLAGS                EQU     2Ch
-C_ESP                   EQU     30h
-C_SS                    EQU     34h
-C_ES                    EQU     38h
-C_DS                    EQU     3Ch
 
 ;---------------------------------------------------------------------
 ; The parked kernel's low-memory landmarks (INC\PMDOS.INC: IO_BASE and
@@ -245,10 +220,20 @@ PD_USBDRIVE             EQU     88h             ; USB_DRV0: the first USB stick'
 ; in-box NE2000.386/NDIS.386 (there is no DDK here).  A service that takes
 ; stack arguments and returns a value is reached by CALLing a thunk whose
 ; body is 'int 20h; dd id' - VMM rewrites the thunk to a jump to the
-; service, which returns to the thunk's caller.  8000h is the dynamic-link
-; "call form / do not fault if the device is absent" flag.
+; service, which returns to the thunk's caller.  8000h makes VMM write a
+; JUMP there, which is why the thunk works as something to CALL.
+;
+; IT DOES NOT MAKE AN ABSENT DEVICE SAFE.  VMM answers Get_Version of a
+; device that is not loaded with the carry flag set only in the CALL form.
+; The jump form stops Windows: "Invalid VxD dynamic link call to device
+; number 0028, service 8000", on every WfW without its network installed
+; (seen 2026-11-19, and again 2026-11-26 in QEMU on S:\WFW311HD).  So
+; Get_Version is the call form (no 8000h) with its own ret behind it:
+; present, VMM writes a call there and the ret returns from the thunk;
+; absent, VMM comes back after the dd with the carry set, onto that ret.
 ;---------------------------------------------------------------------
 NDIS_DYNLINK            EQU     00288000h       ; (0028h<<16) OR 8000h, ORed with svc
+NDIS_DYNCALL            EQU     00280000h       ; the call form, for Get_Version
 NDIS_GET_VERSION        EQU     0               ; or eax,300h; clc; ret (presence check)
 NDIS_REGISTER_MAC       EQU     31h             ; (&handle, descriptor) -> a MAC handle
 NDIS_DEREGISTER         EQU     32h             ; undo a failed registration
@@ -358,6 +343,10 @@ PDAPI_SOCK              EQU     3               ; Stage C: one socket op on the 
                                                 ; handle, a state, a byte count), CF clear; or
                                                 ; CF set with AX = an error; or AX=0FFFFh + CF
                                                 ; = the tick held the bridge this instant, retry
+PDAPI_XBUF              EQU     4               ; 0.72: AX = the most PDAPI_REDIR moves in one
+                                                ; read or write (the transfer buffer), CF clear;
+                                                ; CF when there is none - and an older VxD
+                                                ; fails the call - so RMDOS stays at 512
 PDS_MAXLEN              EQU     0300h           ; the bounce buffer's room (PGO_RES-PGO_BUF)
 PDS_IOHDR               EQU     16              ; SOCK_IO header before the data (SOCKET.H)
 PD_V86TOP               EQU     110000h         ; the end of a VM's 1:1 window (1MB + HMA);
@@ -428,6 +417,12 @@ pd_pg           dd      0                       ; the low 1:1 page (trampoline +
 pd_kcr3         dd      0                       ; the parked kernel's CR3
 pd_kentry       dd      0                       ; brg_entry's linear address
 pd_clbuf        dd      0                       ; a call's client buffer, linear
+pd_xlin         dd      0                       ; the transfer buffer, ring-0 linear (0: none)
+pd_xphys        dd      0                       ; ...and physical, which the kernel reads it at
+pd_xuser        dd      0                       ; a read or write's own NR_BUFPTR (the VM's)
+pd_xcount       dd      0                       ; ...and its NR_COUNT
+pd_xused        db      0                       ; 1: this slice went through the buffer
+pd_xread        db      0                       ; 1: ...and is a read
 pd_socklen      dd      0                       ; a PDAPI_SOCK call's request length
 pd_sockfn       dd      0                       ; a PDAPI_SOCK call's SOCK_* function
 pd_sockans      dd      0                       ; a PDAPI_SOCK call's answer (for the trace)
@@ -471,6 +466,7 @@ pd_vid          dw      0                       ; the IRQ, patched at init
                 dd      0                       ; IRET proc
                 dd      500                     ; ms, as LRGDISK uses
 
+IFDEF PD_TRACE                          ; what the resident code traces
 pd_tifup        db      13, 10, 'PMDOS.386: BA1 interface up, looking up example.com, pumps=', 0
 pd_tdone        db      13, 10, 'PMDOS.386: BA1 name lookup finished, pumps=', 0
 pd_tstate       db      ' state=', 0
@@ -482,7 +478,9 @@ pd_rv86         db      13, 10, 'PMDOS.386: V86 API call', 0
 pd_rok          db      ' ok, answer=', 0
 pd_rmac         db      ' MAC=', 0
 pd_rfail        db      ' - no answer (bridge not ready or bad function)', 13, 10, 0
+ENDIF
 pd_rcrlf        db      13, 10, 0
+IFDEF PD_TRACE
 pd_msgscrit     db      13, 10, 'PMDOS.386: V86 INT 13h hooked at Sys_Critical_Init', 13, 10, 0
 
 ; USB-over-bridge self-test (step 7, Stage B USB): read the parked kernel's
@@ -505,11 +503,16 @@ pd_blkd0        db      ' d0=', 0
 pd_skhdr        db      13, 10, 'PMDOS.386: sock fn=', 0
 pd_skans        db      ' ans=', 0
 pd_skdat        db      ' data=', 0
+ENDIF                                   ; PD_TRACE
 
 ; BA2 self-test: the SMB1 peer's address and credentials (the step-6
 ; reference peer smb1peer.pl, reached through the rig's guest-forward at
 ; 10.0.2.200:139), and the traces.  Resident, because the async tick runs
 ; the test and the tick's code and data outlive Device_Init.
+; ONLY IN A BUILD THAT RUNS THE TEST (-d BA2_TICKSELFTEST): the shipped
+; driver never reached it, and still carried the peer's address, account
+; and password in its locked data.
+IFDEF BA2_TICKSELFTEST
 pd_b2srv        db      '10.0.2.200', 0
 pd_b2shr        db      'PMSHARE', 0
 pd_b2usr        db      'pmdostest', 0
@@ -523,14 +526,17 @@ pd_b2fok        db      13, 10, 'PMDOS.386: BA2 findfirst done, name=', 0
 pd_b2fattr      db      ' attr=', 0
 pd_b2fsize      db      ' size=', 0
 pd_b2ffail      db      13, 10, 'PMDOS.386: BA2 findfirst failed, status=', 0
+ENDIF
 
 ; BA2b: the V86 API redirector path's trace (one line per finished op).
+IFDEF PD_TRACE
 pd_rdop         db      13, 10, 'PMDOS.386: BA2 API redir op=', 0
 pd_rdst         db      ' status=', 0
 pd_rdnm         db      ' name=', 0
 pd_rdat         db      ' attr=', 0
 pd_rdsz         db      ' size=', 0
 pd_rdres        db      ' result=', 0
+ENDIF
 
 ;---------------------------------------------------------------------
 ; Stage D - the NDIS MAC face.  The characteristics tables handed to the
@@ -736,8 +742,10 @@ pd_syscrit:
         mov     eax,13h
         mov     esi,OFFSET FLAT:pd_i13hook
         VXDCALL S_HOOK_V86_INT_CHAIN
+IFDEF PD_TRACE
         mov     esi,OFFSET FLAT:pd_msgscrit
         call    pd_e9str
+ENDIF
         popad
         clc
         ret
@@ -830,6 +838,9 @@ pd_tick:
         xor     ecx,ecx
         mov     edi,PGO_IFS
         call    pd_bridge_call
+        jnc     pt_pumped
+        call    pd_nicdrain                     ; no stack: the card drained here
+pt_pumped:
         inc     dword ptr [pd_pumps]
         call    pd_rx_pump                      ; D1c: hand NetBEUI its frames
 
@@ -841,8 +852,8 @@ ELSE
         ; RMDOS - or the BA2API test program - polls.  There is one worker
         ; fibre and one bounce buffer, so the tick must not also run a
         ; redirector op; it keeps pumping the stack (above) so the API's
-        ; op advances between the caller's polls.  pt_ba2 stays assembled
-        ; for reproducing BA2a (-d BA2_TICKSELFTEST), but is not reached.
+        ; op advances between the caller's polls.  pt_ba2 is assembled
+        ; only for reproducing BA2a (-d BA2_TICKSELFTEST).
         ja      pt_usb                          ; 2 = DNS done: run the USB self-test once
 ENDIF
         je      pt_poll                         ; 1 = lookup outstanding
@@ -868,12 +879,14 @@ ENDIF
         mov     edi,PGO_RES
         call    pd_bridge_call
         mov     byte ptr [pd_ba1],1
+IFDEF PD_TRACE
         mov     esi,OFFSET FLAT:pd_tifup
         call    pd_e9str
         mov     eax,[pd_pumps]
         call    pd_e9hex
         mov     esi,OFFSET FLAT:pd_rcrlf
         call    pd_e9str
+ENDIF
         jmp     pt_hb
 
 pt_poll:
@@ -888,6 +901,7 @@ pt_poll:
         cmp     eax,NET_PENDING
         je      pt_hb
         mov     byte ptr [pd_ba1],2             ; DONE (with an address) or FAIL
+IFDEF PD_TRACE
         mov     esi,OFFSET FLAT:pd_tdone
         call    pd_e9str
         mov     eax,[pd_pumps]
@@ -904,8 +918,10 @@ pt_poll:
         call    pd_e9hex
         mov     esi,OFFSET FLAT:pd_rcrlf
         call    pd_e9str
+ENDIF
         jmp     pt_hb                           ; this tick's work is done
 
+IFDEF BA2_TICKSELFTEST
 ;---------------------------------------------------------------------
 ; BA2 - with the stack up and the DNS self-test done, prove the
 ; redirector runs through the bridge under the async model: a resumable
@@ -1052,6 +1068,7 @@ pt_b2ffail:
         mov     esi,OFFSET FLAT:pd_rcrlf
         call    pd_e9str
         jmp     pt_hb
+ENDIF                                   ; BA2_TICKSELFTEST
 
 ;---------------------------------------------------------------------
 ; pt_usb - the USB-over-bridge self-test, run ONCE after the network
@@ -1079,6 +1096,7 @@ pt_usb:
         mov     ecx,BR_SIZE
         mov     edi,PGO_BUF
         call    pd_bridge_call
+IFDEF PD_TRACE
         mov     esi,OFFSET FLAT:pd_usbhdr
         call    pd_e9str
         mov     ebp,[pd_pg]
@@ -1096,9 +1114,11 @@ pt_usb:
         call    pd_e9hex
         mov     esi,OFFSET FLAT:pd_rcrlf
         call    pd_e9str
+ENDIF
         jmp     pt_hb
 
 pt_hb:
+IFDEF PD_TRACE
         ; a heartbeat every PD_HEARTBEAT ticks: a run shows the tick is
         ; firing and the pump count climbing even before the lookup ends
         inc     dword ptr [pd_hbctr]
@@ -1115,6 +1135,7 @@ pt_hb:
         call    pd_e9hex
         mov     esi,OFFSET FLAT:pd_rcrlf
         call    pd_e9str
+ENDIF
 
 pt_rearm:
         mov     eax,PD_TICKMS
@@ -1150,9 +1171,33 @@ pd_nicint:
         xor     ecx,ecx
         mov     edi,PGO_IFS
         call    pd_bridge_call
+        jnc     pni_pumped
+        call    pd_nicdrain                     ; no stack: the card drained here
+pni_pumped:
         call    pd_rx_pump                      ; D1c: hand NetBEUI its frames
         mov     eax,[pd_nich]
         VXDCALL S_VPICD_PHYS_EOI
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; pd_nicdrain - the card's ring into its queues (NIC_SERVICE), when
+; SOCK_PUMP had nobody to answer it: no TCPIP.SYS loaded, a share reached
+; over NETBEUI.SYS alone.  SOCK_PUMP is what drains the card, and the
+; draining is what clears the card's interrupt - without it a PCI card's
+; line, level-triggered, stayed asserted, and the interrupt came back the
+; moment it was ended: Windows hung as soon as a frame came in (QEMU,
+; RTL8139, 2026-12-01).  NetBEUI's frames go to its own queue, which
+; NETBEUI.SYS reads when SMBFS calls it.  Every register kept.
+;---------------------------------------------------------------------
+pd_nicdrain:
+        pushad
+        mov     eax,NDTF_NIC
+        xor     edx,edx
+        mov     ebx,NIC_SERVICE
+        xor     ecx,ecx
+        mov     edi,PGO_IFS
+        call    pd_bridge_call
         popad
         ret
 
@@ -1195,21 +1240,29 @@ pd_v86api:
         je      pv_block
         cmp     ax,PDAPI_SOCK
         je      pv_sock
+        cmp     ax,PDAPI_XBUF
+        je      pv_xbuf
         jmp     pv_fail
 
+;---------------------------------------------------------------------
+; pv_xbuf (PDAPI_XBUF) - how much one PDAPI_REDIR read or write may move:
+; the transfer buffer's size, or CF when Device_Init got none.
+;---------------------------------------------------------------------
+pv_xbuf:
+        cmp     dword ptr [pd_xlin],0
+        je      pv_fail
+        mov     word ptr [ebp+C_EAX],PD_XBUFLEN
+        and     word ptr [ebp+C_EFLAGS],0FFFEh
+        jmp     pv_done
+
 pv_nicinfo:
+IFDEF PD_TRACE
         mov     esi,OFFSET FLAT:pd_rv86         ; B1's trace (one call, so no flood)
         call    pd_e9str
-        ; the caller's buffer, as a flat linear address
-        movzx   edi,word ptr [ebp+C_ES]
-        shl     edi,4
-        movzx   eax,word ptr [ebp+C_EDX]
-        add     edi,eax
-        mov     eax,edi
-        add     eax,NICI_LEN
-        cmp     eax,PD_V86TOP
-        ja      pv_fail                         ; runs past the VM's first megabyte
-        mov     [pd_clbuf],edi
+ENDIF
+        mov     ecx,NICI_LEN                    ; the caller's buffer, flat
+        call    pv_clbuf
+        jc      pv_fail                         ; runs past the VM's first megabyte
 
         mov     eax,NDTF_NIC
         xor     edx,edx
@@ -1222,17 +1275,14 @@ pv_nicinfo:
         ; the parked kernel's NIC driver filled the bounce buffer; hand
         ; the fixed 52 bytes to the caller
         push    eax
-        mov     esi,[pd_pg]
-        add     esi,PGO_BUF
-        mov     edi,[pd_clbuf]
         mov     ecx,NICI_LEN
-        cld
-        rep     movsb
+        call    pd_cout
         pop     eax
 
         mov     word ptr [ebp+C_EAX],ax         ; caller's AX = the answer
         and     word ptr [ebp+C_EFLAGS],0FFFEh  ; caller's CF = 0: it worked
 
+IFDEF PD_TRACE
         mov     esi,OFFSET FLAT:pd_rok
         call    pd_e9str
         push    eax
@@ -1246,6 +1296,7 @@ pv_nicinfo:
         call    pd_e9mac
         mov     esi,OFFSET FLAT:pd_rcrlf
         call    pd_e9str
+ENDIF
         jmp     pv_done
 
 ;---------------------------------------------------------------------
@@ -1263,25 +1314,14 @@ pv_nicinfo:
 ; caller cannot make this write past the buffer it owns.
 ;---------------------------------------------------------------------
 pv_redir:
-        ; the caller's redir_req, as a flat linear address
-        movzx   edi,word ptr [ebp+C_ES]
-        shl     edi,4
-        movzx   eax,word ptr [ebp+C_EDX]
-        add     edi,eax
-        mov     eax,edi
-        add     eax,NR_SIZE
-        cmp     eax,PD_V86TOP
-        ja      pv_fail                         ; runs past the VM's first megabyte
-        mov     [pd_clbuf],edi
+        mov     ecx,NR_SIZE                     ; the caller's redir_req, flat
+        call    pv_clbuf
+        jc      pv_fail                         ; runs past the VM's first megabyte
+        mov     byte ptr [pd_xused],0
         cmp     dword ptr [pd_pg],0
         je      pv_rbusy                        ; bridge not up: no page to copy into
-        ; copy it into the bounce buffer
-        mov     esi,[pd_clbuf]
-        mov     edi,[pd_pg]
-        add     edi,PGO_BUF
-        mov     ecx,NR_SIZE
-        cld
-        rep     movsb
+        mov     ecx,NR_SIZE                     ; into the bounce buffer
+        call    pd_cin
         ; the driver reads every string field as ASCIIZ, so end each one
         ; in the copy, whatever the caller left in its last byte
         mov     esi,[pd_pg]
@@ -1309,7 +1349,36 @@ pvr_chkbuf:
         add     eax,ecx
         jc      pvr_badbuf
         cmp     eax,PD_V86TOP
-        jbe     pvr_bufok
+        ja      pvr_badbuf
+        ; THROUGH THE TRANSFER BUFFER, when there is one.  NR_BUFPTR is an
+        ; address in the calling VM, which is current, so it is reachable
+        ; here; the kernel's identity map would take it for a physical
+        ; address, which is right only for global memory below 1MB (RMDOS's
+        ; own bounce buffer, all an older RMDOS asks with).  So the kernel
+        ; is given the transfer buffer's physical address instead: a
+        ; write's bytes go into it now, a read's come out of it after.
+        cmp     dword ptr [pd_xlin],0
+        je      pvr_bufok                       ; none: the address goes as it is
+        cmp     ecx,PD_XBUFLEN
+        ja      pvr_badbuf                      ; more than PDAPI_XBUF said
+        mov     eax,[esi+PGO_BUF+NR_BUFPTR]
+        mov     [pd_xuser],eax
+        mov     [pd_xcount],ecx
+        mov     edx,[pd_xphys]
+        mov     [esi+PGO_BUF+NR_BUFPTR],edx
+        mov     byte ptr [pd_xused],1
+        mov     byte ptr [pd_xread],1
+        mov     edx,[esi+PGO_BUF+NR_OP]
+        and     edx,NOT REDIR_RESUME
+        cmp     edx,REDIR_READ
+        je      pvr_bufok
+        mov     byte ptr [pd_xread],0
+        push    esi
+        mov     esi,eax                         ; the caller's bytes
+        mov     edi,[pd_xlin]
+        call    pd_copy                         ; ECX = NR_COUNT
+        pop     esi
+        jmp     short pvr_bufok
 pvr_badbuf:
         mov     word ptr [ebp+C_EAX],5          ; access denied
         jmp     pv_fail
@@ -1323,22 +1392,41 @@ pvr_bufok:
         mov     edi,PGO_BUF
         call    pd_bridge_call                  ; preserves EBP (the client struct)
         jc      pv_rbusy
-        ; copy the request block back to the caller
-        mov     esi,[pd_pg]
-        add     esi,PGO_BUF
+        mov     ecx,NR_SIZE                     ; the request block back to the caller
+        call    pd_cout
+        ; through the transfer buffer: the caller's block gets its own
+        ; address back, and a finished read its bytes - never more than
+        ; the caller's NR_COUNT, whatever NR_RESULT says
+        cmp     byte ptr [pd_xused],0
+        je      pvr_answer
         mov     edi,[pd_clbuf]
-        mov     ecx,NR_SIZE
-        cld
-        rep     movsb
+        mov     eax,[pd_xuser]
+        mov     [edi+NR_BUFPTR],eax
+        cmp     byte ptr [pd_xread],0
+        je      pvr_answer
+        mov     esi,[pd_pg]
+        cmp     dword ptr [esi+PGO_BUF+NR_STATUS],0
+        jne     pvr_answer                      ; pending, or failed: nothing to hand
+        mov     ecx,[esi+PGO_BUF+NR_RESULT]
+        cmp     ecx,[pd_xcount]
+        jbe     pvr_rcount
+        mov     ecx,[pd_xcount]
+pvr_rcount:
+        mov     esi,[pd_xlin]
+        mov     edi,[pd_xuser]
+        call    pd_copy
+pvr_answer:
         ; the caller's AX = NR_STATUS, carry clear
         mov     esi,[pd_pg]
         mov     eax,[esi+PGO_BUF+NR_STATUS]
         mov     word ptr [ebp+C_EAX],ax
         and     word ptr [ebp+C_EFLAGS],0FFFEh
+IFDEF PD_TRACE
         ; trace only a finished op, so polling does not flood the log
         cmp     eax,REDIR_PENDING
         je      pv_done
         call    pd_redir_trace
+ENDIF
         jmp     pv_done
 pv_rbusy:
         ; the tick held the bridge this instant: tell the caller to poll
@@ -1357,23 +1445,13 @@ pv_rbusy:
 ; length is the struct's fixed size, never the caller's.
 ;---------------------------------------------------------------------
 pv_block:
-        movzx   edi,word ptr [ebp+C_ES]
-        shl     edi,4
-        movzx   eax,word ptr [ebp+C_EDX]
-        add     edi,eax
-        mov     eax,edi
-        add     eax,BR_SIZE
-        cmp     eax,PD_V86TOP
-        ja      pv_fail                         ; runs past the VM's first megabyte
-        mov     [pd_clbuf],edi
+        mov     ecx,BR_SIZE                     ; the caller's block_req, flat
+        call    pv_clbuf
+        jc      pv_fail                         ; runs past the VM's first megabyte
         cmp     dword ptr [pd_pg],0
         je      pv_bbusy                        ; bridge not up: no page to copy into
-        mov     esi,[pd_clbuf]
-        mov     edi,[pd_pg]
-        add     edi,PGO_BUF
         mov     ecx,BR_SIZE
-        cld
-        rep     movsb
+        call    pd_cin
         mov     esi,[pd_pg]
         ; only a read or a write of the one sector BR_DATA has room for
         cmp     dword ptr [esi+PGO_BUF+BR_OP],1
@@ -1387,16 +1465,13 @@ pv_block:
         mov     edi,PGO_BUF
         call    pd_bridge_call                  ; -> brg_entry -> blk_bridge
         jc      pv_bbusy
-        mov     esi,[pd_pg]
-        add     esi,PGO_BUF
-        mov     edi,[pd_clbuf]
-        mov     ecx,BR_SIZE
-        cld
-        rep     movsb                           ; the data and status back
+        mov     ecx,BR_SIZE                     ; the data and status back
+        call    pd_cout
         mov     esi,[pd_pg]
         mov     eax,[esi+PGO_BUF+BR_STATUS]
         mov     word ptr [ebp+C_EAX],ax         ; caller's AX = BR_STATUS, CF clear
         and     word ptr [ebp+C_EFLAGS],0FFFEh
+IFDEF PD_TRACE
         ; trace drive / LBA / status, so a DIR U: shows RMDOS reading the
         ; stick through the bridge
         mov     esi,OFFSET FLAT:pd_blkhdr
@@ -1421,6 +1496,7 @@ pv_block:
         call    pd_e9hex
         mov     esi,OFFSET FLAT:pd_rcrlf
         call    pd_e9str
+ENDIF
         jmp     pv_done
 pv_bbusy:
         ; the tick held the bridge this instant: AX=0FFFFh, CF set = retry
@@ -1447,16 +1523,8 @@ pv_sock:
         mov     [pd_socklen],ecx
         movzx   ebx,word ptr [ebp+C_EBX]        ; caller BX = the SOCK_* function
         mov     [pd_sockfn],ebx
-        ; a V86 caller's buffer at ES:DX, as a flat linear address
-        movzx   edi,word ptr [ebp+C_ES]
-        shl     edi,4
-        movzx   eax,word ptr [ebp+C_EDX]
-        add     edi,eax
-        mov     eax,edi
-        add     eax,ecx
-        cmp     eax,PD_V86TOP
-        ja      pv_fail                         ; runs past the VM's first megabyte
-        mov     [pd_clbuf],edi
+        call    pv_clbuf                        ; the caller's ES:DX, ECX long
+        jc      pv_fail                         ; runs past the VM's first megabyte
         call    pd_sockop                       ; copy in, bridge, copy back, answer
         jmp     pv_done
 
@@ -1516,12 +1584,8 @@ pp_fail:
 pd_sockop:
         cmp     dword ptr [pd_pg],0
         je      pso_busy                        ; bridge not up: no page to copy into
-        mov     esi,[pd_clbuf]
-        mov     edi,[pd_pg]
-        add     edi,PGO_BUF
         mov     ecx,[pd_socklen]
-        cld
-        rep     movsb
+        call    pd_cin
         mov     eax,NDTF_STACK
         xor     edx,edx
         mov     ebx,[pd_sockfn]
@@ -1537,16 +1601,14 @@ pd_sockop:
         ret
 pso_ok:
         mov     [pd_sockans],eax
-        mov     esi,[pd_pg]
-        add     esi,PGO_BUF
-        mov     edi,[pd_clbuf]
         mov     ecx,[pd_socklen]
-        cld
-        rep     movsb
+        call    pd_cout
         mov     eax,[pd_sockans]
         mov     dword ptr [ebp+C_EAX],eax
         and     word ptr [ebp+C_EFLAGS],0FFFEh
+IFDEF PD_TRACE
         call    pd_sock_trace
+ENDIF
         ret
 pso_busy:
         mov     word ptr [ebp+C_EAX],0FFFFh
@@ -1561,6 +1623,7 @@ pso_busy:
 ; are skipped so polling does not flood the log.  Preserves every
 ; register (so EBP, the client struct, is untouched).
 ;---------------------------------------------------------------------
+IFDEF PD_TRACE
 pd_sock_trace:
         pushad
         mov     eax,[pd_sockfn]
@@ -1630,13 +1693,16 @@ pr_done:
         pop     ecx
         pop     eax
         ret
+ENDIF                                   ; PD_TRACE: pd_sock_trace, pd_e9raw
 
 pv_fail:
         or      word ptr [ebp+C_EFLAGS],1       ; caller's CF = 1: it did not
+IFDEF PD_TRACE
         mov     esi,OFFSET FLAT:pd_rv86
         call    pd_e9str
         mov     esi,OFFSET FLAT:pd_rfail
         call    pd_e9str
+ENDIF
 pv_done:
         popad
         ret
@@ -1647,6 +1713,7 @@ pv_done:
 ; a mount leaves them zero).  Reads the bounce buffer; preserves all
 ; registers (so the client struct in EBP is untouched).
 ;---------------------------------------------------------------------
+IFDEF PD_TRACE
 pd_redir_trace:
         pushad
         mov     esi,OFFSET FLAT:pd_rdop
@@ -1683,6 +1750,7 @@ pd_redir_trace:
         call    pd_e9str
         popad
         ret
+ENDIF                                   ; PD_TRACE: pd_redir_trace
 
 ;---------------------------------------------------------------------
 ; pd_e9str - write the NUL-terminated string at DS:ESI to port E9h.
@@ -1794,6 +1862,56 @@ pd_rzero:
         rep     stosb
         pop     eax
         ret
+
+;---------------------------------------------------------------------
+; pv_clbuf - ECX = the length of the V86 caller's block at its ES:DX
+;            (EBP -> the client registers): the block's flat address in
+;            pd_clbuf and EDI, or CF when it runs past the VM's first
+;            megabyte - which is what keeps a caller's bad pointer out of
+;            ring 0.  EAX and EDI changed; ECX kept.
+;---------------------------------------------------------------------
+pv_clbuf:
+        movzx   edi,word ptr [ebp+C_ES]
+        shl     edi,4
+        movzx   eax,word ptr [ebp+C_EDX]
+        add     edi,eax
+        mov     eax,edi
+        add     eax,ecx
+        cmp     eax,PD_V86TOP
+        ja      pcb_far
+        mov     [pd_clbuf],edi
+        clc
+        ret
+pcb_far:
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; pd_cin / pd_cout - ECX bytes of the caller's block (pd_clbuf) into the
+; page's bounce buffer, or back out of it.  pd_copy - ECX bytes from ESI
+; to EDI, a doubleword at a time and the last one to three bytes singly;
+; the two never overlap here.  All three leave ESI and EDI past the
+; bytes and ECX = 0, as REP MOVSB did.
+;---------------------------------------------------------------------
+pd_cin:
+        mov     esi,[pd_clbuf]
+        mov     edi,[pd_pg]
+        add     edi,PGO_BUF
+        jmp     short pd_copy
+pd_cout:
+        mov     esi,[pd_pg]
+        add     esi,PGO_BUF
+        mov     edi,[pd_clbuf]
+pd_copy:
+        cld
+        push    ecx
+        shr     ecx,2
+        rep     movsd
+        pop     ecx
+        and     ecx,3
+        rep     movsb
+        ret
+IFDEF BA2_TICKSELFTEST                  ; pt_ba2 is its only caller
 pd_rcopy:
         push    eax
         push    ecx
@@ -1812,6 +1930,7 @@ prc_done:
         pop     ecx
         pop     eax
         ret
+ENDIF
 
 ;---------------------------------------------------------------------
 ; pd_i13hook - the V86 INT 13h chain hook (Hook_V86_Int_Chain).  Entered
@@ -1837,6 +1956,7 @@ prc_done:
 ;---------------------------------------------------------------------
 pd_i13hook:
         pushad
+IFDEF PD_TRACE
         ; TRACE (BC2 diag): 'i' for EVERY V86 INT 13h that reaches this hook,
         ; then the drive number's low nibble - shows whether WfW reflects
         ; INT 13h to the V86 chain at all, and for which drives.
@@ -1860,6 +1980,7 @@ pdi_t1:
         add     al,7
 pdi_t2:
         out     dx,al
+ENDIF
         mov     eax,dword ptr [ebp+C_EDX]
         and     eax,0FFh                        ; DL = the drive
         cmp     al,80h
@@ -1873,6 +1994,7 @@ pdi_t2:
         test    byte ptr [pd_usbmask],dl
         jz      pdi_chain
 
+IFDEF PD_TRACE
         ; TRACE (BC2): the hook fired for a USB drive - 'H' then the
         ; function digit (H2 = read, H8 = geometry), so a run shows WHETHER
         ; WfW's INT 13h for the stick reaches this V86 chain hook at all.
@@ -1882,6 +2004,7 @@ pdi_t2:
         mov     al,byte ptr [ebp+C_EAX+1]
         add     al,'0'
         out     dx,al
+ENDIF
 
         movzx   eax,byte ptr [ebp+C_EAX+1]       ; AH = the function
         cmp     al,02h
@@ -2023,8 +2146,9 @@ pdi_done:
 ;=====================================================================
 
 ; --- NDIS service thunks (CALL these) ---
-nd_get_version: int     20h
-                dd      NDIS_DYNLINK + NDIS_GET_VERSION
+nd_get_version: int     20h                      ; the call form: see NDIS_DYNCALL
+                dd      NDIS_DYNCALL + NDIS_GET_VERSION
+                ret
 nd_reg_mac:     int     20h
                 dd      NDIS_DYNLINK + NDIS_REGISTER_MAC
 nd_dereg:       int     20h
@@ -2733,6 +2857,31 @@ pd_devinit:
         lea     eax,[ebp+PGO_GDT]
         mov     dword ptr [ebp+PGO_LGDTR+2],eax
 
+        ; THE TRANSFER BUFFER (0.72, pv_redir): PD_XBUFLEN of contiguous,
+        ; fixed pages above the HMA, which the kernel's identity map reads
+        ; at their physical address.  None, and PDAPI_XBUF fails, so RMDOS
+        ; keeps to its own 512-byte bounce buffer.
+        push    PAGEUSEALIGN OR PAGECONTIG OR PAGEFIXED ; flags
+        push    OFFSET FLAT:pd_xphys            ; &PhysAddr
+        push    PD_XMAXPHYS                     ; maxPhys (pages)
+        push    PD_XMINPHYS                     ; minPhys
+        push    0                               ; AlignMask: a page
+        push    0                               ; VM: none (PG_SYS)
+        push    PG_SYS                          ; pType
+        push    PD_XBUFLEN / 1000h              ; nPages
+        VXDCALL S_PAGE_ALLOCATE
+        add     esp,32
+        or      edx,edx
+        jz      pd_noxbuf
+        cmp     dword ptr [pd_xphys],PD_XMINPHYS * 1000h
+        jb      pd_noxbuf                       ; not where it was asked for
+        mov     [pd_xlin],edx
+        mov     esi,OFFSET FLAT:pd_msgxbuf
+        call    pd_e9str
+        mov     eax,[pd_xphys]
+        call    pd_e9hex
+pd_noxbuf:
+
         ; Self-test: one NIC_INFO through the bridge, as Stage A proved.
         mov     esi,OFFSET FLAT:pd_msgcall
         call    pd_e9str
@@ -2902,8 +3051,9 @@ pdv_dischook:
         ; STAGE D, D1 - register with the NDIS 3.0 wrapper (NDIS.386) as a
         ; native MAC, so WfW's own protocols bind to the kernel-owned card.
         ; Skipped cleanly when no NDIS wrapper is loaded (a non-net build):
-        ; Get_Version carries 8000h, so an absent device returns CF rather
-        ; than faulting, and Stages A-C are left exactly as before.
+        ; Get_Version is the call form, so an absent device returns CF to
+        ; the thunk's own ret (NDIS_DYNCALL), and Stages A-C are left
+        ; exactly as before.
         ;=============================================================
         call    nd_get_version                  ; NDIS present?
         jc      pd_nondis                        ; CF = no NDIS wrapper
@@ -3075,6 +3225,7 @@ pd_hello        db      'PMDOS.386: Device_Init - bridge VxD loaded', 13, 10, 0
 pd_msgpgd       db      'PMDOS.386: kernel CR3=', 0
 pd_msgent       db      ' brg_entry=', 0
 pd_msgpg        db      ' page=', 0
+pd_msgxbuf      db      13, 10, 'PMDOS.386: transfer buffer at physical ', 0
 pd_msgcall      db      13, 10, 'PMDOS.386: self-test NIC_INFO, answer(exp 00000034)=', 0
 pd_msgmac       db      ' MAC=', 0
 pd_msgname      db      ' name=', 0

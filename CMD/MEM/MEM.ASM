@@ -61,6 +61,8 @@ NUM_W           EQU     11              ; each number column
 ; the screen ends.
 LINE_W          EQU     LABEL_W + 2 * (2 + NUM_W) + 2
 
+        INCLUDE CQPUT.INC
+
 _MEM    SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_MEM, DS:_MEM, ES:_MEM, SS:_MEM
         ORG     0
@@ -541,24 +543,7 @@ puthex16:
         mov     edi,OFFSET hexbuf
         mov     ecx,4
         shl     eax,16
-p16_lp:
-        rol     eax,4
-        mov     dl,al
-        and     dl,0Fh
-        add     dl,'0'
-        cmp     dl,'9'
-        jbe     p16_dig
-        add     dl,7
-p16_dig:
-        mov     [edi],dl
-        inc     edi
-        dec     ecx
-        jnz     p16_lp
-        mov     byte ptr [edi],'$'
-        mov     edx,OFFSET hexbuf
-        call    print
-        popad
-        ret
+        jmp     ph_lp                   ; puthex32's loop, four times round
 
 ;=====================================================================
 ; list_blocks - the arena, block by block.
@@ -760,28 +745,11 @@ lvt_out:
 ;=====================================================================
 
 ; print - EDX -> a '$'-terminated string
-print:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        CQ_PRINT print
 
-crlf:
-        push    edx
-        mov     edx,OFFSET msg_crlf
-        call    print
-        pop     edx
-        ret
+        CQ_CRLF_MSG crlf
 
-upcase:
-        cmp     al,'a'
-        jb      uc_out
-        cmp     al,'z'
-        ja      uc_out
-        sub     al,20h
-uc_out:
-        ret
+        CQ_UPCASE upcase
 
 ; col_kb - two spaces, then EAX right-aligned in a NUM_W column
 col_kb:

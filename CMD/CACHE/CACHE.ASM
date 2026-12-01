@@ -43,6 +43,8 @@ F1_CCOMMIT      EQU     (CCF_COMMIT SHL 16) OR 0F116h
 F1_CRESET       EQU     (CCF_RESET SHL 16) OR 0F116h
 F1_CDRIVE       EQU     (CCF_DRIVE SHL 16) OR 0F116h
 
+        INCLUDE CQPUT.INC
+
 _DC     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_DC, DS:_DC, ES:_DC, SS:_DC
         ORG     0
@@ -377,39 +379,14 @@ gs_out:
 ;=====================================================================
 
 ; print - EDX -> a '$'-terminated string
-print:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        CQ_PRINT print
 
 ; putc - AL
-putc:
-        push    eax
-        push    edx
-        mov     dl,al
-        mov     ah,02h
-        int     21h
-        pop     edx
-        pop     eax
-        ret
+        CQ_PUTC_AL putc
 
-crlf:
-        push    edx
-        mov     edx,OFFSET msg_crlf
-        call    print
-        pop     edx
-        ret
+        CQ_CRLF_MSG crlf
 
-upcase:
-        cmp     al,'a'
-        jb      uc_out
-        cmp     al,'z'
-        ja      uc_out
-        sub     al,20h
-uc_out:
-        ret
+        CQ_UPCASE upcase
 
 ; is_sep - ZF set if AL ends a parameter
 is_sep:
@@ -486,6 +463,8 @@ get_sep:
         mov     al,[ctry+7]                     ; the thousands separator
         or      al,al
         jz      gsp_out
+        cmp     al,'$'                          ; 09h would end the number
+        je      gsp_out                         ; there (as MEM refuses it)
         mov     [sep_char],al
 gsp_out:
         ret

@@ -94,6 +94,7 @@
 ; or, when WINCACHE= asked for more, in the block the kernel reserved
 ; for them after this segment (RMH_CMSEG), the one case that costs a
 ; DOS box conventional memory, and only for the machine that asked.
+; RMC_TAILKB is 2M since 2026-11-26: the other 2M's tables are code.
 ; Either way they are at FS:[cmv_hashp], FS:[cmv_bncp] and
 ; FS:[cmv_dirp], and every way into this file - cm_init, cm_xfer,
 ; cm_dropdrive, cm_api, cm_winexit - loads FS and gives the caller's

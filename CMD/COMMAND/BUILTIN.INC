@@ -1264,7 +1264,11 @@ del_go:
         xor     cx,cx
         mov     ah,4Eh
         int     21h
-        jc      del_none
+        jnc     del_each
+        cmp     ax,3                    ; a directory on the way that is
+        jne     del_none                ; not there: "path not found", as
+        mov     si,OFFSET msg_pathnf    ; DOS says
+        jmp     puts_err
 del_each:
         mov     byte ptr [del_found],1
         ; the full name: the directory part, then what was found
@@ -1419,7 +1423,12 @@ ren_ok:
         mov     cx,10h                  ; directories too
         mov     ah,4Eh
         int     21h
-        jc      ren_none
+        jnc     ren_collect
+        cmp     ax,3                    ; a directory on the way that is
+        jne     ren_none                ; not there: "path not found", as
+        call    work_free               ; DOS says
+        mov     si,OFFSET msg_pathnf
+        jmp     puts_err
 ren_collect:
         mov     si,OFFSET dta + 1Eh
         cmp     byte ptr [si],'.'       ; never . or ..

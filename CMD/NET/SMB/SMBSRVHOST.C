@@ -50,16 +50,17 @@ static int h_open( void *ctx, const char *path, int write, int dispo, uint32_t *
     FILE *f = (FILE *)0;
     int slot, existed;
 
-    if ( !joinpath( fs, path, full ) ) return -1;
+    if ( !joinpath( fs, path, full ) ) return -3;
     for ( slot = 0; slot < 16; slot++ ) if ( fs->fh[slot] == (FILE *)0 ) break;
-    if ( slot == 16 ) return -1;
+    if ( slot == 16 ) return -4;
 
+    /* dispo and the answers as SMBSRV.H has them */
     existed = ( GetFileAttributesA( full ) != 0xFFFFFFFFUL );
-    if ( dispo == 5 )        { f = fopen( full, "w+b" ); *action = existed ? 3 : 2; }
-    else if ( dispo == 3 )   { f = existed ? fopen( full, "r+b" ) : fopen( full, "w+b" ); *action = existed ? 1 : 2; }
-    else                     { f = fopen( full, write ? "r+b" : "rb" ); *action = 1; }
-    (void)write;
-    if ( f == (FILE *)0 ) return -1;
+    if ( existed && dispo == 2 ) return -80;
+    if ( !existed && ( dispo == 1 || dispo == 4 ) ) return -2;
+    if ( existed && ( dispo == 1 || dispo == 3 ) ) { f = fopen( full, write ? "r+b" : "rb" ); *action = 1; }
+    else                                           { f = fopen( full, "w+b" ); *action = existed ? 3 : 2; }
+    if ( f == (FILE *)0 ) return existed ? -5 : -3;
 
     fseek( f, 0, SEEK_END );
     *size = (uint32_t)ftell( f );
@@ -132,9 +133,18 @@ static int h_findnext( void *ctx, void *it, srv_dirent *de )
 }
 static void h_findclose( void *ctx, void *it ) { hiter *i = (hiter *)it; (void)ctx; if ( i->h != INVALID_HANDLE_VALUE ) FindClose( i->h ); }
 
-static int h_mkdir( void *ctx, const char *path ) { char f[520]; if ( !joinpath( (hostfs *)ctx, path, f ) ) return -1; return CreateDirectoryA( f, 0 ) ? 0 : -1; }
-static int h_rmdir( void *ctx, const char *path ) { char f[520]; if ( !joinpath( (hostfs *)ctx, path, f ) ) return -1; return RemoveDirectoryA( f ) ? 0 : -1; }
-static int h_unlink( void *ctx, const char *path ) { char f[520]; if ( !joinpath( (hostfs *)ctx, path, f ) ) return -1; return DeleteFileA( f ) ? 0 : -1; }
+/* the last Win32 failure as SMBSRV.H wants it: Win32's 2, 3, 5 and 80 are
+   DOS's; "already exists" (183) is what DOS calls refused */
+static int h_err( void )
+{
+    DWORD code = GetLastError();
+    if ( code == 2 || code == 3 || code == 5 || code == 80 ) return -(int)code;
+    if ( code == 183 ) return -5;
+    return -1;
+}
+static int h_mkdir( void *ctx, const char *path ) { char f[520]; if ( !joinpath( (hostfs *)ctx, path, f ) ) return -3; return CreateDirectoryA( f, 0 ) ? 0 : h_err(); }
+static int h_rmdir( void *ctx, const char *path ) { char f[520]; if ( !joinpath( (hostfs *)ctx, path, f ) ) return -3; return RemoveDirectoryA( f ) ? 0 : h_err(); }
+static int h_unlink( void *ctx, const char *path ) { char f[520]; if ( !joinpath( (hostfs *)ctx, path, f ) ) return -3; return DeleteFileA( f ) ? 0 : h_err(); }
 
 static int h_stat( void *ctx, const char *path, srv_dirent *de )
 {
@@ -153,14 +163,16 @@ static int h_stat( void *ctx, const char *path, srv_dirent *de )
 static int h_rename( void *ctx, const char *from, const char *to )
 {
     char f[520], t[520];
-    if ( !joinpath( (hostfs *)ctx, from, f ) || !joinpath( (hostfs *)ctx, to, t ) ) return -1;
-    return MoveFileA( f, t ) ? 0 : -1;
+    if ( !joinpath( (hostfs *)ctx, from, f ) || !joinpath( (hostfs *)ctx, to, t ) ) return -3;
+    if ( MoveFileA( f, t ) ) return 0;
+    if ( GetLastError() == ERROR_ALREADY_EXISTS ) return -80;   /* as the DOS side: the name is taken */
+    return h_err();
 }
 static int h_setattr( void *ctx, const char *path, unsigned int attr )
 {
     char f[520];
-    if ( !joinpath( (hostfs *)ctx, path, f ) ) return -1;
-    return SetFileAttributesA( f, attr ? attr : FILE_ATTRIBUTE_NORMAL ) ? 0 : -1;
+    if ( !joinpath( (hostfs *)ctx, path, f ) ) return -3;
+    return SetFileAttributesA( f, attr ? attr : FILE_ATTRIBUTE_NORMAL ) ? 0 : h_err();
 }
 static int h_fstat( void *ctx, int h, srv_dirent *de )
 {

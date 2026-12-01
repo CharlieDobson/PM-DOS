@@ -27,6 +27,8 @@
         .386
         INCLUDE PMDOS.INC
 
+        INCLUDE TQPUT.INC
+
 _B3     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_B3, DS:_B3, ES:_B3, SS:_B3
         ORG     0
@@ -344,39 +346,12 @@ fail:
         inc     byte ptr [nfail]
         ret
 
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 
-crlf:
-        push    edx
-        mov     edx,OFFSET msg_crlf
-        call    puts
-        pop     edx
-        ret
+        TQ_SAYMSG crlf, edx, msg_crlf, puts
 
 ; putdec - EAX in decimal
-putdec:
-        pushad
-        mov     edi,OFFSET numbuf + 11
-        mov     byte ptr [edi],'$'
-        mov     ecx,10
-pd_lp:
-        xor     edx,edx
-        div     ecx
-        add     dl,'0'
-        dec     edi
-        mov     [edi],dl
-        or      eax,eax
-        jnz     pd_lp
-        mov     edx,edi
-        mov     ah,09h
-        int     21h
-        popad
-        ret
+        TQ_PUTDEC_BUF
 
 ;=====================================================================
 ; Data

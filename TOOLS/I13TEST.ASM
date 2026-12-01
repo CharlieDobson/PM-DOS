@@ -37,6 +37,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _I13    SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_I13, DS:_I13, ES:_I13, SS:_I13
         ORG     0
@@ -607,35 +609,13 @@ rd_lba:
 ;=====================================================================
 ; Output helpers
 ;=====================================================================
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
+        TQ_PUTS ax
 
-ok:
-        push    dx
-        mov     dx,OFFSET msg_ok
-        call    puts
-        pop     dx
-        call    puts
-        ret
+        TQ_SAYMSG2 ok, msg_ok
 
-fail:
-        push    dx
-        mov     dx,OFFSET msg_fail
-        call    puts
-        pop     dx
-        call    puts
-        ret
+        TQ_SAYMSG2 fail, msg_fail
 
-crlf:
-        push    dx
-        mov     dx,OFFSET msg_crlf
-        call    puts
-        pop     dx
-        ret
+        TQ_SAYMSG crlf, dx, msg_crlf, puts
 
 ; EAX in hex, two digits
 hex8:

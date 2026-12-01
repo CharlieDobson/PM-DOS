@@ -18,6 +18,7 @@
         .model  flat
 
         include pmdos.inc
+        include d32crt.inc
 D32STACK        equ     10000h
 
         extrn   _dos_entry:near
@@ -28,69 +29,18 @@ D32STACK        equ     10000h
 
         D32_HEAD SLOT_IMAGE,<OFFSET start>,0,D32STACK
 
-start:
-        push    ds
-        pop     es
-        cld
-        mov     edi,offset _edata
-        mov     ecx,offset _end
-        sub     ecx,edi
-        xor     eax,eax
-        rep     stosb
-        call    _dos_entry
-        mov     eax,4CFFh               ; not reached: plat_exit() ends us
-        int     21h
+        D32C_START 4CFFh   ; not reached: plat_exit() ends us
 
         public  _int21
-_int21  proc    near
-        push    ebp
-        push    ebx
-        push    esi
-        push    edi
-        mov     eax,[esp+20]            ; REGS *
-        push    eax
-        mov     saved_esp,esp
-        mov     ebx,[eax+4]
-        mov     ecx,[eax+8]
-        mov     edx,[eax+12]
-        mov     esi,[eax+16]
-        mov     edi,[eax+20]
-        bt      dword ptr [eax+24],0    ; CF = requested carry
-        mov     eax,[eax]
-        int     21h
-        mov     esp,saved_esp
-        xchg    eax,[esp]               ; EAX = REGS *, [ESP] = result EAX
-        mov     [eax+4],ebx
-        mov     [eax+8],ecx
-        mov     [eax+12],edx
-        mov     [eax+16],esi
-        mov     [eax+20],edi
-        pushfd
-        pop     ebx
-        mov     [eax+24],ebx
-        pop     ebx
-        mov     [eax],ebx
-        cld
-        pop     edi
-        pop     esi
-        pop     ebx
-        pop     ebp
-        ret
-_int21  endp
+        D32C_INT _int21, 21h
 
 ; INT 24h: fail the call that met the error, and remember there was one
         public  _crit_handler
-_crit_handler proc near
-        mov     byte ptr ds:[_crit_hit],1
-        mov     al,CERR_FAIL
-        iretd
-_crit_handler endp
+        D32C_CRIT_HIT
 
 ; INT 23h: Setup is not stopped by Ctrl+C - F3 is the way out
         public  _break_handler
-_break_handler proc near
-        iretd
-_break_handler endp
+        D32C_BREAK_NONE
 
         .data
 saved_esp       dd      0

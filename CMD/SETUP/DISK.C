@@ -47,6 +47,8 @@ TARGET tgt;
 #define MARK            "PM-DOS Setup 1"
 #define FAT16_MAX       4193536ul       /* 65524 clusters of 32K: FAT16's  */
                                         /* largest volume                  */
+#define FAT32_MIN       1048576ul       /* FAT32 is not made below 512MB   */
+                                        /* (FAT32_MINSECS in PMDOS.INC)    */
 
 /* the boot code, read from the Setup disk when Setup starts */
 static uint8_t *code_mbr, *code_fat16, *code_fat32, *code_s2;
@@ -242,8 +244,10 @@ static uint16_t installed_version( void )
     return ver;
 }
 
+static void packed_examine( void );
+
 /* What is installed on the volume, now that it has a letter and a file
-   system */
+   system, and whether it or another drive is compressed */
 static void examine_volume( void )
 {
     int major, minor;
@@ -254,9 +258,7 @@ static void examine_volume( void )
         return;
     }
     tgt.state = TG_BLANK;
-    if ( root_has( "DBLSPACE.000" ) || root_has( "DRVSPACE.000" ) ) {
-        tgt.state = TG_PACKED;
-    } else if ( root_has( "PMIO.SYS" ) && root_has( "PMDOS.SYS" ) ) {
+    if ( root_has( "PMIO.SYS" ) && root_has( "PMDOS.SYS" ) ) {
         tgt.state = TG_PMDOS;
         str_cpyn( tgt.sysname, "PM-DOS", sizeof( tgt.sysname ) );
         tgt.pmver = installed_version();
@@ -285,6 +287,128 @@ static void examine_volume( void )
         str_cpyn( tgt.sysfile[1], "IBMDOS.COM", 13 );
         str_cpyn( tgt.sysname, "PC DOS", sizeof( tgt.sysname ) );
     }
+    packed_examine();
+}
+
+/* ------------------------------------------------------------------ */
+/* disk compression                                                    */
+/* ------------------------------------------------------------------ */
+
+/* "DBLSPACE.000": the name, a dot and three digits */
+static int numbered( const char *name, const char *base )
+{
+    int len = str_len( base ), i;
+
+    if ( str_nicmp( name, base, len ) || name[len] != '.' ) {
+        return 0;
+    }
+    for ( i = len + 1; name[i]; i++ ) {
+        if ( name[i] < '0' || name[i] > '9' ) {
+            return 0;
+        }
+    }
+    return i == len + 4;
+}
+
+/* a volume's size in KB, from its boot sector; 0 = unknown */
+static uint32_t volume_kb( int drive )
+{
+    BPB bpb;
+
+    if ( plat_vol_read( drive, 0, 1, sec ) || bpb_read( sec, &bpb ) ) {
+        return 0;
+    }
+    return bpb.total / 2;
+}
+
+/* The volume file a compression program keeps a compressed drive in, in
+   the root of the drive that holds it: DoubleSpace's DBLSPACE.nnn,
+   DriveSpace's DRVSPACE.nnn, Stacker's STACVOL.*, and for a program
+   Setup does not know by name, a hidden or system file that takes more
+   than a quarter of the drive.  Windows' permanent swap file,
+   386SPART.PAR, is the one such file that is not a compressed drive. */
+static int packed_root( int drive )
+{
+    char spec[8];
+    FINDDATA fd;
+    uint32_t kb = 0;
+    int kind = PK_NONE;
+
+    sfmt( spec, sizeof( spec ), "%c:\\*.*", 'A' + drive );
+    if ( plat_find_first( spec, FA_RDONLY | FA_HIDDEN | FA_SYSTEM | FA_ARCH, &fd ) ) {
+        return PK_NONE;
+    }
+    do {
+        if ( fd.attr & (FA_DIR | FA_LABEL) ) {
+            continue;
+        }
+        if ( numbered( fd.name, "DBLSPACE" ) ) {
+            kind = PK_DBLSPACE;
+        } else if ( numbered( fd.name, "DRVSPACE" ) ) {
+            kind = PK_DRVSPACE;
+        } else if ( !str_nicmp( fd.name, "STACVOL.", 8 ) ) {
+            kind = PK_STACKER;
+        } else if ( (fd.attr & (FA_HIDDEN | FA_SYSTEM)) && str_icmp( fd.name, "386SPART.PAR" ) ) {
+            if ( kb == 0 ) {
+                kb = volume_kb( drive );
+            }
+            if ( kb && fd.size / 1024 > kb / 4 ) {
+                kind = PK_OTHER;
+            }
+        }
+    } while ( kind == PK_NONE && plat_find_next( &fd ) == 0 );
+    return kind;
+}
+
+/* The drivers that make compressed drives, as drive C:'s CONFIG.SYS
+   loads them.  DoubleSpace and DriveSpace need no line (DBLSPACE.BIN
+   loads by itself), and their volume files are known by name. */
+static int packed_config( void )
+{
+    static const char *const names[] = {
+        "STACKER.COM", "SSWAP.COM", "SSTORDRV.SYS", "DEVSWAP.COM", "XTRADRV.SYS"
+    };
+    static const int kinds[] = {
+        PK_STACKER, PK_STACKER, PK_SUPERSTOR, PK_SUPERSTOR, PK_OTHER
+    };
+    int which = cfg_loads( names, 5 );
+
+    return which < 0 ? PK_NONE : kinds[which];
+}
+
+/* Compression on drive C:, or on any other hard disk drive: Setup will
+   not upgrade a system whose files PM-DOS could not then read.  Drive
+   C: itself is also asked of the running DOS (plat_packed), which in the
+   16-bit half knows DoubleSpace's own answer and which drives a driver
+   makes. */
+static void packed_examine( void )
+{
+    DRIVEINFO di;
+    int drive, kind, found, at = tgt.drive;
+
+    kind = plat_packed( tgt.drive );
+    if ( kind == PK_NONE ) {
+        kind = packed_config();
+    }
+    for ( drive = 2; drive < 26; drive++ ) {
+        if ( drive != tgt.drive &&
+             (plat_drive( drive, &di ) || !(di.flags & DI_PRESENT) || !(di.flags & DI_FIXED)) ) {
+            continue;
+        }
+        found = packed_root( drive );
+        if ( found == PK_NONE ) {
+            continue;
+        }
+        if ( kind == PK_NONE ) {
+            kind = found;
+            at = drive;
+        } else if ( kind == PK_DBLSPACE && found == PK_DRVSPACE ) {
+            kind = found;               /* DOS answers the same for both */
+        }
+        break;
+    }
+    tgt.packed = kind;
+    tgt.packed_drive = at;
 }
 
 /* Where partitions may end, as FDISK has it (fd_dskend).  A disk the
@@ -556,6 +680,20 @@ static uint8_t part_type( uint32_t lba, uint32_t secs )
     return (uint8_t)(lba + secs < 65536ul ? 0x04 : 0x06);
 }
 
+/* The target's entry in the partition table is given "type".  0 = done */
+static int type_put( uint8_t type )
+{
+    if ( tgt.slot < 0 || tgt.slot > 3 || plat_disk_read( tgt.bios, 0, 1, sec ) ) {
+        return 1;
+    }
+    sec[0x1BE + tgt.slot * 16 + 4] = type;
+    if ( plat_disk_write( tgt.bios, 0, 1, sec ) ) {
+        return 1;
+    }
+    tgt.part_type = type;
+    return 0;
+}
+
 /* Write the partition into the gap disk_examine found.  0 = done */
 int disk_partition( void )
 {
@@ -686,11 +824,12 @@ static uint32_t serial_now( void )
 
 /* The layout of a new volume of "total" sectors: FAT16 where FAT16 can
    be, FAT32 past that or when the type byte says FAT32 - unless the
-   partition is too small for FAT32, which then gets FAT16. */
+   partition is under 512MB (FAT32_MIN, as FDISK and FORMAT have it),
+   which then gets FAT16. */
 static int layout( BPB *bpb, uint32_t total )
 {
     uint32_t rootsecs, nclus, spf = 1;
-    int n, fat32 = total > FAT16_MAX || (total >= 65536ul &&
+    int n, fat32 = total > FAT16_MAX || (total >= FAT32_MIN &&
                    (tgt.part_type == 0x0B || tgt.part_type == 0x0C));
 
     mem_set( bpb, 0, sizeof( *bpb ) );
@@ -782,6 +921,12 @@ int disk_format( void (*progress)( uint32_t done, uint32_t total ) )
     int y, m, d, h, mi;
 
     if ( layout( &bpb, tgt.part_secs ) ) {
+        return 1;
+    }
+    /* a partition typed FAT32 that gets FAT16: the table is made to say
+       FAT16, as FORMAT makes it (fm_fattype) */
+    if ( bpb.fat == 16 && (tgt.part_type == 0x0B || tgt.part_type == 0x0C) &&
+         type_put( part_type( tgt.part_lba, tgt.part_secs ) ) ) {
         return 1;
     }
     fat32 = bpb.fat == 32;

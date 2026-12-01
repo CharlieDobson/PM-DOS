@@ -42,8 +42,7 @@ fn48:
         jmp     i21_ok
 f48_bad:
         mov     [bp+F_BX],bx            ; the biggest on offer
-        mov     ax,ERR_NOMEM
-        jmp     i21_fail
+        jmp     i21_enomem
 
 ;--- mem_alloc - BX = paragraphs -> AX = segment, CF set if it will not
 ;--- fit and BX = the largest free run.
@@ -97,32 +96,10 @@ ma_found:
         cmp     ax,cx
         je      ma_exact
 
-        ; Split it: a new header cx paragraphs along, carrying what is
-        ; left and the marker this block used to have.
-        mov     bx,di
-        add     bx,cx
-        inc     bx                      ; the new header's own paragraph
-        push    ax
-        push    es
-        mov     es,bx
-        pop     bx                      ; the old header
-        push    bx
-        mov     bx,es
-        pop     si
-        push    es
-        mov     es,si                   ; back to the old header
-        mov     al,es:[RMCB_SIG]
-        pop     es
-        mov     es:[RMCB_SIG],al        ; the tail inherits M or Z
-        mov     word ptr es:[RMCB_OWN],0
-        pop     ax
-        sub     ax,cx
-        dec     ax
-        mov     es:[RMCB_LEN],ax
-
-        mov     es,di
-        mov     byte ptr es:[RMCB_SIG],'M'
-        mov     es:[RMCB_LEN],cx
+        ; Split it: the block cx paragraphs long, and after it a free
+        ; one with what is left and the marker this one had
+        mov     bx,cx
+        call    mcb_split
 ma_exact:
         mov     es,di
         mov     ax,[rd_psp]
@@ -153,6 +130,29 @@ ma_broken:
         pop     dx
         pop     cx
         stc
+        ret
+
+;--- mcb_split - ES = a block's header, BX = the paragraphs it keeps,
+;--- fewer than it has -> the block BX long and marked M, and after it
+;--- a free block with the rest and the marker the block had.  ES and
+;--- BX kept; AX = the rest, CX = its header, DL = the marker.  48h's
+;--- split, 4Ah's shrink and 31h's cut.
+mcb_split:
+        mov     ax,es:[RMCB_LEN]
+        mov     cx,es
+        add     cx,bx
+        inc     cx                      ; the new header's own paragraph
+        mov     dl,es:[RMCB_SIG]
+        mov     byte ptr es:[RMCB_SIG],'M'
+        mov     es:[RMCB_LEN],bx
+        sub     ax,bx
+        dec     ax
+        push    es
+        mov     es,cx
+        mov     es:[RMCB_SIG],dl        ; the tail inherits M or Z
+        mov     word ptr es:[RMCB_OWN],0
+        mov     es:[RMCB_LEN],ax
+        pop     es
         ret
 
 ;--- mem_coalesce - ES = a free block's header.  Absorb the free blocks
@@ -197,22 +197,30 @@ mc_done:
         pop     ax
         ret
 
-;=====================================================================
-; 49h - free the block whose data segment is ES
-;=====================================================================
-fn49:
-        mov     es,[bp+F_ES]
-        mov     ax,es
+;--- mcb_arg - ES = the header of the block whose data the caller's ES
+;--- is.  A header that is neither M nor Z ENDS THE CALL with error 7
+;--- and carry, and the handler is not come back to: for a handler's
+;--- first lines only, as i21_hsft is.  AX lost.
+mcb_arg:
+        mov     ax,[bp+F_ES]
         dec     ax
         mov     es,ax
         mov     al,es:[RMCB_SIG]
         cmp     al,'M'
-        je      f49_ok
+        je      mga_ok
         cmp     al,'Z'
-        je      f49_ok
+        je      mga_ok
+        pop     ax                      ; the return into the handler
         mov     ax,ERR_BADMCB
         jmp     i21_fail
-f49_ok:
+mga_ok:
+        ret
+
+;=====================================================================
+; 49h - free the block whose data segment is ES
+;=====================================================================
+fn49:
+        call    mcb_arg
         mov     word ptr es:[RMCB_OWN],0
         jmp     i21_ok
 
@@ -232,19 +240,8 @@ f49_ok:
 ; "Program too big to fit in memory".
 ;=====================================================================
 fn4A:
-        mov     es,[bp+F_ES]
+        call    mcb_arg
         mov     bx,[bp+F_BX]
-        mov     ax,es
-        dec     ax
-        mov     es,ax
-        mov     al,es:[RMCB_SIG]
-        cmp     al,'M'
-        je      f4A_hdr
-        cmp     al,'Z'
-        je      f4A_hdr
-        mov     ax,ERR_BADMCB
-        jmp     i21_fail
-f4A_hdr:
         call    mem_coalesce            ; grow into what is free after it
         mov     ax,es:[RMCB_LEN]
         cmp     bx,ax
@@ -252,30 +249,14 @@ f4A_hdr:
         ja      f4A_toobig
 
         ; Shrinking: a new free header where the block now ends
-        push    ax
-        mov     cx,es
-        add     cx,bx
-        inc     cx
-        mov     dl,es:[RMCB_SIG]
-        mov     byte ptr es:[RMCB_SIG],'M'
-        mov     es:[RMCB_LEN],bx
-        pop     ax
-        sub     ax,bx
-        dec     ax
-        push    es
-        mov     es,cx
-        mov     es:[RMCB_SIG],dl
-        mov     word ptr es:[RMCB_OWN],0
-        mov     es:[RMCB_LEN],ax
-        pop     es
+        call    mcb_split
 f4A_done:
         mov     ax,[rd_psp]
         mov     es:[RMCB_OWN],ax
         jmp     i21_ok
 f4A_toobig:
         mov     [bp+F_BX],ax            ; the most it can be
-        mov     ax,ERR_NOMEM
-        jmp     i21_fail
+        jmp     i21_enomem
 
 ;=====================================================================
 ; 58h - the allocation strategy.  Answered, and then ignored.
@@ -309,8 +290,7 @@ f58_setstrat:
         mov     [rd_strat],al
         jmp     i21_ok
 f58_getlink:
-        mov     word ptr [bp+F_AX],0    ; no upper memory to link
-        jmp     i21_ok
+        jmp     i21_okw0    ; no upper memory to link
 f58_setlink:
         jmp     i21_ok
 
@@ -532,22 +512,7 @@ f31_cut:
         mov     ax,es:[RMCB_LEN]
         cmp     bx,ax
         jae     f31_nocut
-        push    ax
-        mov     cx,es
-        add     cx,bx
-        inc     cx
-        mov     dl,es:[RMCB_SIG]
-        mov     byte ptr es:[RMCB_SIG],'M'
-        mov     es:[RMCB_LEN],bx
-        pop     ax
-        sub     ax,bx
-        dec     ax
-        push    es
-        mov     es,cx
-        mov     es:[RMCB_SIG],dl
-        mov     word ptr es:[RMCB_OWN],0
-        mov     es:[RMCB_LEN],ax
-        pop     es
+        call    mcb_split
 f31_nocut:
         pop     es
         mov     ax,1122h                ; a redirector hears of it as well -
@@ -614,6 +579,8 @@ ENDIF                                   ; it wants to go
         mov     cx,ax
         or      cx,dx
         jz      term_home
+        call    term_kexec              ; the kernel's EXEC: its return, or
+        jc      term_home               ; nowhere to go but home
 
         cli
         call    psp_unstamp             ; 22h, 23h and 24h, back out of
@@ -754,6 +721,60 @@ IFDEF EXIT_TRACE
         XTMARK16 51,058h                ; 'X'
 ENDIF
         jmp     rd_goback
+
+;--- term_kexec - is the parent waiting in the KERNEL's EXEC? ---------
+; ES = the PSP that is ending, BX its parent, DX:AX its terminate
+; address (the segment in DX).
+;
+; A PSP the kernel built before the park holds PM-DOS's INT 22h stub
+; there, because the kernel takes a child home from its own nesting
+; stack and not from the PSP (vdm_psp, vdm_toparent).  Under RMDOS the
+; stub is a bare IRET, and the first such child to end here - Windows'
+; standard-mode swapper, which WIN.COM had EXECed and which ends so that
+; WIN.COM can run a DOS program - IRETed from three words past its own
+; frame, into the vector table, and the screen stayed black.  The park
+; writes the parent's registers below the parent's SP as the frame
+; RMDOS's INT 21h would have left, and stamps the parent's PSP+2Eh with
+; it (park_frames).  So for the stub, DX:AX becomes the return address
+; in that frame, and term_common's own test then finds the parent
+; waiting in its EXEC and resumes it there, as DOS would.
+;
+; CF if the stub is all there is: no frame at the parent's PSP, or one
+; that returns to 0:0.  Home is the only way out of that which does not
+; run into the vector table.  Any other terminate address: CF clear,
+; DX:AX as they were.
+term_kexec:
+        push    cx
+        push    si
+        push    ds
+        mov     cx,word ptr [h_stubs+2]
+        jcxz    tk_theirs               ; no stubs: nothing to tell apart
+        cmp     dx,cx
+        jne     tk_theirs
+        mov     cx,word ptr [h_stubs]
+        add     cx,(22h - 20h) * RMS_STUBLEN
+        cmp     ax,cx
+        jne     tk_theirs
+        mov     ds,bx
+        lds     si,dword ptr ds:[2Eh]   ; the parent's frame, or 0:0
+        mov     cx,ds
+        or      cx,si
+        jz      tk_none
+        mov     cx,word ptr [si+F_IP]
+        or      cx,word ptr [si+F_CS]
+        jz      tk_none
+        mov     ax,word ptr [si+F_IP]
+        mov     dx,word ptr [si+F_CS]
+tk_theirs:
+        clc
+        jmp     short tk_out
+tk_none:
+        stc
+tk_out:
+        pop     ds
+        pop     si
+        pop     cx
+        ret
 
 ;--- proc_close - close every handle the current process holds -------
 proc_close:
@@ -1628,12 +1649,17 @@ ENDIF
 ; that used to stand here and fix up the frame, is gone with the five
 ; global words it depended on.
 
+; THE OPEN'S OWN ANSWER, as MS-DOS's EXEC gives it (OPENCR2, NOTES
+; 2026-12-01): a directory on the way that is not there 3, a directory
+; or the root 5, a name that ends in "\" 3, no such file 2.  This said
+; 2 for all of them.  sub_open's AX is still the reason here.
 f4B_nofile:
 IFDEF RMDOS_EDBG
+        push    ax
         mov     si,OFFSET ed_mnof
         call    ed_say
+        pop     ax
 ENDIF
-        mov     ax,ERR_NOFILE
         jmp     i21_fail
 f4B_nomem:
 IFDEF RMDOS_EDBG
@@ -1643,8 +1669,7 @@ ENDIF
         call    ep_envfree
         mov     bx,[rd_exechnd]
         call    sub_close
-        mov     ax,ERR_NOMEM
-        jmp     i21_fail
+        jmp     i21_enomem
 f4B_bad:
 IFDEF RMDOS_EDBG
         mov     si,OFFSET ed_mbad

@@ -16,6 +16,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _NT     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_NT, DS:_NT, ES:_NT, SS:_NT
         ORG     0
@@ -317,36 +319,11 @@ dump:                                   ; CX bytes at SI, and a new line
         call    crlf
         ret
 
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
-putc:
-        push    ax
-        mov     ah,02h
-        int     21h
-        pop     ax
-        ret
-crlf:
-        push    dx
-        mov     dl,13
-        call    putc
-        mov     dl,10
-        call    putc
-        pop     dx
-        ret
-put4:
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-put2:
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
+        TQ_PUTS ax
+        TQ_PUTC_AX
+        TQ_CRLF_PUTC
+        TQ_PUT4
+        TQ_PUT2_FALL
 put1:
         push    ax
         push    dx

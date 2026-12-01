@@ -30,6 +30,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _CUR    SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_CUR, DS:_CUR, ES:_CUR, SS:_CUR
         ORG     0
@@ -293,41 +295,11 @@ saywhere1:
         ret
 
 ;=====================================================================
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
-putc:
-        push    ax
-        push    dx
-        mov     dl,al
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
-crlf:
-        push    dx
-        mov     dx,OFFSET msg_crlf
-        call    puts
-        pop     dx
-        ret
-ok:
-        push    dx
-        mov     dx,OFFSET msg_ok
-        call    puts
-        pop     dx
-        call    puts
-        ret
-fail:
-        push    dx
-        mov     dx,OFFSET msg_fail
-        call    puts
-        pop     dx
-        call    puts
-        ret
+        TQ_PUTS ax
+        TQ_PUTC_AL
+        TQ_SAYMSG crlf, dx, msg_crlf, puts
+        TQ_SAYMSG2 ok, msg_ok
+        TQ_SAYMSG2 fail, msg_fail
 dec8:
         pushad
         mov     ecx,0

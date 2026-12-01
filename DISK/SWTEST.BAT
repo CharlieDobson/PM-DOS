@@ -99,7 +99,7 @@ ECHO === 15. what is left ===
 DIR SWT /S
 
 ECHO.
-ECHO === SWTEST: clearing up ===
+ECHO === SWTEST: clearing up - DEL asks before all of a directory goes: Y ===
 DEL SWT\*.* /S
 RD SWT\SUB\DEEP
 RD SWT\SUB

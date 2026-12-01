@@ -2735,6 +2735,7 @@ ext_bat     db  'BAT',0,0
 str_crlf    db  13,10,0
 msg_badcmd  db  'Bad command or file name',13,10,0
 msg_notfound db 'File not found',13,10,0
+msg_pathnf  db  'Path not found',13,10,0
 msg_baddrv  db  'Invalid drive specification',13,10,0
 msg_denied  db  'Access denied',13,10,0
 msg_toobig  db  'Program too big to fit in memory',13,10,0

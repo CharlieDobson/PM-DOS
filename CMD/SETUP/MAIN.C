@@ -16,11 +16,19 @@
  *   - a PM-DOS already on the disk is upgraded, or reinstalled over when
  *     it is the same version (tgt.pmver);
  *   - the system files go in the root and everything else in the DOS
- *     directory, with SHELL= saying where (see CFG.C).
+ *     directory, with SHELL= saying where (see CFG.C);
+ *   - two optional parts, chosen on a page of their own as 6.22 chose its
+ *     programs: Networking, and the Windows support, which is offered
+ *     only when Windows is on the drive.  Setup then offers to change
+ *     Windows' settings (WINCFG.C).  SETUP /W adds the Windows support
+ *     later, to a PM-DOS that is installed, and offers the same;
+ *   - a drive with disk compression on it, or on another drive, is not
+ *     upgraded: the 32-bit half offers to format drive C: and install
+ *     PM-DOS on the empty drive instead.
  *
  * WHAT IS LEFT OUT: 6.22's F5 and /B (no monochrome screens on PM-DOS;
- * /B is still taken, so old batch files run), /E (there are no Windows
- * programs to set up), DriveSpace.
+ * /B is still taken, so old batch files run), /E (its Windows programs;
+ * /W is PM-DOS's own), DriveSpace.
  */
 #include "setup.h"
 #include "text.h"
@@ -269,6 +277,81 @@ static uint16_t version_number( const char *text )
     return (uint16_t)((major << 8) | (minor & 0xFF));
 }
 
+/* the name of a kind of disk compression, for the screens */
+static const char *packed_name( int kind )
+{
+    switch ( kind ) {
+    case PK_DBLSPACE:   return "DoubleSpace";
+    case PK_DRVSPACE:   return "DriveSpace";
+    case PK_STACKER:    return "Stacker";
+    case PK_SUPERSTOR:  return "SuperStor";
+    }
+    return "";
+}
+
+/* "Drive D: is compressed with Stacker ...": what was found, where.  The
+   texts take the drive it was found on, the program's name (the named
+   ones), and drive C: */
+static void packed_text( char *text, int max )
+{
+    int here = tgt.packed_drive == tgt.drive;
+    char packed = (char)('A' + tgt.packed_drive), target = (char)('A' + tgt.drive);
+
+    if ( tgt.packed == PK_OTHER ) {
+        sfmt( text, max, here ? tx_pk_other : tx_pk_other_x, packed, target );
+    } else {
+        sfmt( text, max, here ? tx_pk_named : tx_pk_named_x, packed,
+              packed_name( tgt.packed ), target );
+    }
+}
+
+/* Disk compression on drive C: or another drive: no upgrade.  The 32-bit
+   half offers to format drive C: and install PM-DOS on the empty drive;
+   the 16-bit half, which runs from that drive, says how. */
+static void packed_page( void )
+{
+    static const int keys[] = { 'Y', 'y', K_ESC, 0 };
+    const char *items[2];
+    char para[400], para2[300], item0[60];
+    DLG dlg;
+    int key;
+
+    packed_text( para, sizeof( para ) );
+    if ( !(plat_caps & PC_PARTITION) ) {
+        str_catn( para, " ", sizeof( para ) );
+        str_catn( para, tx_pk_16, sizeof( para ) );
+        cannot_text( para );
+    }
+    sfmt( para2, sizeof( para2 ), tx_pk_2, 'A' + tgt.drive, 'A' + tgt.drive );
+    sfmt( item0, sizeof( item0 ), tx_pk_item, 'A' + tgt.drive );
+    items[0] = item0;
+    items[1] = tx_item_exit;
+    for ( ;; ) {
+        if ( choice_page( para, para2, items, 2, tx_keys_ehx, tx_h_pk, tx_h_pk_text ) != 0 ) {
+            leave( 2 );
+        }
+        sfmt( para2, sizeof( para2 ), tx_pk_sure, 'A' + tgt.drive );
+        dlg_start( &dlg, tx_pk_sure_title, 50 );
+        dlg_blank( &dlg );
+        dlg_para( &dlg, para2 );
+        dlg_blank( &dlg );
+        sfmt( item0, sizeof( item0 ), tx_pk_sure_y, 'A' + tgt.drive );
+        dlg_bullet( &dlg, item0 );
+        dlg_blank( &dlg );
+        dlg_bullet( &dlg, tx_pk_sure_esc );
+        dlg_blank( &dlg );
+        key = dlg_run( &dlg, A_BAR, tx_keys_pk_sure, keys, 1 );
+        if ( key == 'Y' || key == 'y' ) {
+            break;
+        }
+        /* ESC: the page again, its text as it was */
+        sfmt( para2, sizeof( para2 ), tx_pk_2, 'A' + tgt.drive, 'A' + tgt.drive );
+        sfmt( item0, sizeof( item0 ), tx_pk_item, 'A' + tgt.drive );
+    }
+    format_drive();
+    tgt.packed = PK_NONE;
+}
+
 /* Get drive C: ready, or decide it is.  Comes back when the settings
    are next; restarts or leaves otherwise. */
 static void prepare_disk( void )
@@ -279,6 +362,13 @@ static void prepare_disk( void )
 
     ui_working( tx_checking );
     disk_examine();
+
+    /* compression first: the drive is formatted (TG_BLANK), or Setup
+       leaves */
+    if ( tgt.packed != PK_NONE && (tgt.state == TG_BLANK || tgt.state == TG_MSDOS ||
+                                   tgt.state == TG_PMDOS || tgt.state == TG_WIN9X) ) {
+        packed_page();
+    }
 
     switch ( tgt.state ) {
     case TG_NODISK:
@@ -376,9 +466,6 @@ static void prepare_disk( void )
     }
     case TG_WIN9X:
         cannot( tx_cant_win9x );
-        break;
-    case TG_PACKED:
-        cannot( tx_cant_packed );
         break;
     default:
         cannot( tx_cant_foreign );
@@ -839,6 +926,159 @@ static void directory_page( void )
 }
 
 /* ------------------------------------------------------------------ */
+/* the optional parts                                                  */
+/* ------------------------------------------------------------------ */
+
+/* Networking and the Windows support, laid out as 6.22 laid out its
+   optional programs: a line each, ENTER on one to change it, and a last
+   line to go on.  Both are installed unless the user says otherwise; the
+   Windows support is on the page only when Windows is on the drive. */
+static void components_page( void )
+{
+    static char line[2][70];
+    const char *items[4];
+    LIST list;
+    int count, pick, has_win = win_find();
+
+    opt.want_net = 1;
+    opt.want_win = has_win;
+    for ( ;; ) {
+        sfmt( line[0], sizeof( line[0] ), "%-22s%s", tx_comp_net,
+              opt.want_net ? tx_comp_yes : tx_comp_no );
+        items[0] = line[0];
+        count = 1;
+        if ( has_win ) {
+            sfmt( line[1], sizeof( line[1] ), "%-22s%s", tx_comp_win,
+                  opt.want_win ? tx_comp_yes : tx_comp_no );
+            items[count++] = line[1];
+        }
+        items[count++] = "";
+        items[count++] = tx_comp_ok;
+        scr_desk( title );
+        scr_para( 4, tx_comp_1 );
+        scr_para( 6 + count + 2, tx_comp_2 );
+        scr_para( 6 + count + 4, tx_comp_3 );
+        scr_status( tx_keys_ehx, NULL );
+        mem_set( &list, 0, sizeof( list ) );
+        list.top = 6;
+        list.rows = count;
+        list.items = items;
+        list.count = count;
+        list.sel = count - 1;
+        list.first = 0;
+        list.flags = LS_NOESC;
+        list.help_head = tx_h_comp;
+        list.help_text = tx_h_comp_text;
+        pick = ui_list( &list );
+        if ( pick == count - 1 ) {
+            break;
+        }
+        if ( pick == 0 ) {
+            opt.want_net = !opt.want_net;
+        } else if ( pick == 1 && has_win ) {
+            opt.want_win = !opt.want_win;
+        }
+    }
+}
+
+/* What Setup would change in Windows' settings, and whether to.  "only"
+   is SETUP /W, which also offers to install the files and nothing else,
+   and to leave.  -> 1 change the settings, 0 leave them.  With nothing to
+   change, 1 (and no page, but for /W): win_apply then only puts this
+   version's PMDOS.386, PMNET.DRV and WINSOCK.DLL over the copies in
+   Windows' directory that the settings already name */
+static int windows_page( int only )
+{
+    const char *items[3];
+    char para[200];
+    LIST list;
+    int row, i, pick, count;
+
+    win_plan();
+    if ( win.nchange == 0 && !only ) {
+        return 1;
+    }
+    for ( ;; ) {
+        scr_desk( title );
+        if ( win.nchange ) {
+            sfmt( para, sizeof( para ), tx_ws_1, win.dir );
+            row = 4 + scr_para( 4, para ) + 1;
+            for ( i = 0; i < win.nchange; i++ ) {
+                row += scr_bullet( row, win.change[i] );
+            }
+            row += 1 + scr_para( row + 1, tx_ws_2 ) + 1;
+            items[0] = only ? tx_ws_only_yes : tx_ws_yes;
+            items[1] = only ? tx_ws_only_no : tx_ws_no;
+            count = 2;
+        } else {
+            sfmt( para, sizeof( para ), tx_ws_none, win.dir, opt.dosdir );
+            row = 4 + scr_para( 4, para ) + 1;
+            items[0] = tx_ws_only_go;
+            count = 1;
+        }
+        if ( only ) {
+            items[count++] = tx_item_exit;
+        }
+        mem_set( &list, 0, sizeof( list ) );
+        list.top = row;
+        list.rows = count;
+        list.items = items;
+        list.count = count;
+        list.sel = 0;
+        list.first = 0;
+        list.flags = LS_NOESC;
+        list.help_head = tx_h_ws;
+        list.help_text = tx_h_ws_text;
+        scr_para( row + count + 3, tx_list_accept );
+        scr_para( row + count + 4, tx_list_change );
+        scr_status( tx_keys_ehx, NULL );
+        pick = ui_list( &list );
+        if ( pick < 0 ) {
+            continue;
+        }
+        if ( only && pick == count - 1 ) {
+            leave( 2 );
+        }
+        return pick == 0;
+    }
+}
+
+/* SETUP /W: the Windows support for a PM-DOS that is installed, after
+   Windows came.  No restart: the files are PM-DOS's own and Windows
+   reads its settings when it starts. */
+static void windows_only( void )
+{
+    char path[PATHLEN];
+    uint16_t attr;
+
+    ui_working( tx_checking );
+    disk_examine();
+    if ( tgt.state != TG_PMDOS ) {
+        cannot( tx_w_nopm );
+    }
+    cfg_read_current();
+    if ( tgt.olddir[0] ) {
+        str_cpyn( opt.dosdir, tgt.olddir, sizeof( opt.dosdir ) );
+    }
+    if ( !win_find() ) {
+        cannot( tx_w_nowin );
+    }
+    opt.want_win = 1;
+    /* Networking is there when CONFIG.SYS loads TCPIP.SYS, or its file is
+       in the PM-DOS directory */
+    str_cpyn( path, opt.dosdir, sizeof( path ) );
+    path[0] = (char)('A' + tgt.drive);
+    path_join( path, path, "TCPIP.SYS", sizeof( path ) );
+    opt.want_net = cfg_has_device( "TCPIP.SYS" ) || plat_get_attr( path, &attr ) == 0;
+    opt.win_change = windows_page( 1 );
+    copy_all();
+    if ( opt.win_change && win_apply() ) {
+        cannot_text( tx_w_cant );
+    }
+    plat_flush();
+}
+
+/* ------------------------------------------------------------------ */
 /* the end                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -854,10 +1094,55 @@ static void remove_disks( void )
     dlg_run( &dlg, A_NOTE, "", keys, 0 );
 }
 
+/* "Setup changed the Windows settings. The files as they were are kept
+   as C:\WINDOWS\SYSTEM.PMD and C:\AUTOEXEC.PMD." - 0 when nothing was
+   changed */
+static int kept_text( char *text, int max )
+{
+    char names[4 * PATHLEN + 16];
+    int i;
+
+    if ( !opt.win_change || win.nbackup == 0 ) {
+        return 0;
+    }
+    names[0] = 0;
+    for ( i = 0; i < win.nbackup; i++ ) {
+        if ( i ) {
+            str_catn( names, i == win.nbackup - 1 ? tx_and : ", ", sizeof( names ) );
+        }
+        str_catn( names, win.backup[i], sizeof( names ) );
+    }
+    sfmt( text, max, tx_done_win, names );
+    return 1;
+}
+
+/* the last box of SETUP /W: no restart */
+static void windows_done( void )
+{
+    static const int keys[] = { K_ENTER, 0 };
+    char line[100], kept[300];
+    DLG dlg;
+
+    scr_desk( title );                  /* the copying's gauge and billboard go */
+    scr_status( "", NULL );
+    dlg_start( &dlg, tx_w_done_title, 48 );
+    dlg_blank( &dlg );
+    sfmt( line, sizeof( line ), tx_w_done, opt.dosdir );
+    dlg_para( &dlg, line );
+    if ( kept_text( kept, sizeof( kept ) ) ) {
+        dlg_blank( &dlg );
+        dlg_para( &dlg, kept );
+    }
+    dlg_blank( &dlg );
+    dlg_bullet( &dlg, tx_w_done_enter );
+    dlg_blank( &dlg );
+    dlg_run( &dlg, A_NOTE, tx_keys_e, keys, 0 );
+}
+
 static void complete( int floppy )
 {
     static const int keys[] = { K_ENTER, 0 };
-    char line[80], old[100];
+    char line[80], old[100], kept[300];
     DLG dlg;
 
     dlg_start( &dlg, floppy ? "" : tx_done_title, 48 );
@@ -873,6 +1158,10 @@ static void complete( int floppy )
             sfmt( old, sizeof( old ), tx_done_old, undo_dir() );
             dlg_blank( &dlg );
             dlg_para( &dlg, old );
+        }
+        if ( kept_text( kept, sizeof( kept ) ) ) {
+            dlg_blank( &dlg );
+            dlg_para( &dlg, kept );
         }
         dlg_blank( &dlg );
         dlg_bullet( &dlg, tx_done_enter );
@@ -952,6 +1241,9 @@ static void switches( int *floppy )
             case 'G':
                 opt.no_uninstall = 1;
                 continue;
+            case 'W':
+                opt.win_only = 1;
+                continue;
             case 'B':
                 continue;               /* monochrome: not on PM-DOS */
             case '?':
@@ -981,6 +1273,9 @@ void setup_main( void )
     switches( &floppy );
 
     if ( !(plat_caps & PC_32BIT) ) {
+        if ( opt.win_only ) {
+            say_and_go( tx_w_16 );      /* /W is for a PM-DOS installed */
+        }
         if ( !plat_cpu386() ) {
             say_and_go( tx_need386 );
         }
@@ -1028,6 +1323,12 @@ void setup_main( void )
           inf.product, inf.version );
     scr_open();
 
+    if ( opt.win_only ) {
+        windows_only();
+        windows_done();
+        leave( 0 );
+    }
+
     /* Started again after the restart that follows the partitioning:
        Setup's own partition, not yet formatted, goes straight to the
        format, without the welcome - as 6.22's second pass did */
@@ -1060,6 +1361,12 @@ void setup_main( void )
     if ( tgt.state != TG_PMDOS ) {
         directory_page();
     }
+    /* decided before anything changes: an upgrade's Uninstall disk says
+       what the Windows support will do */
+    components_page();
+    if ( opt.want_win ) {
+        opt.win_change = windows_page( 0 );
+    }
     space_check();
 
     if ( tgt.state == TG_MSDOS ) {
@@ -1078,6 +1385,14 @@ void setup_main( void )
         rc = opt.nls_changed ? cfg_upgrade( 0 ) : 0;
     } else {
         rc = cfg_write_new();
+    }
+    /* Networking's lines go in a new system and over another DOS; a
+       PM-DOS upgrade keeps its CONFIG.SYS as it is */
+    if ( opt.want_net && tgt.state != TG_PMDOS ) {
+        rc |= cfg_net();
+    }
+    if ( opt.want_win && opt.win_change && win_apply() ) {
+        ui_notice( "", tx_w_cant, A_BAR, tx_keys_e );
     }
     (void)rc;
     if ( disk_bootable() ) {

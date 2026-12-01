@@ -498,7 +498,7 @@ rem class, and with it "option offset" is ignored - hence the first
 rem offset here.  NOT "noemit" on the second: without it, something in
 rem _KBSS that has a value makes this file 1.4MB and the check below
 rem stops the build; with it, the value is dropped and nothing says so.
-wlink form raw bin name ..\BIN\PMDOS.SYS file dosmain.obj order clname CODE offset=0x110000 clname KBSS offset=0x1C9000 || goto :fail
+wlink form raw bin name ..\BIN\PMDOS.SYS file dosmain.obj order clname CODE offset=0x110000 clname DDATA clname KBSS offset=0x1C9000 || goto :fail
 cd ..
 rem PMDOS.SYS runs from DOS_BASE to DOS_LIMIT, and the page directory is
 rem immediately above it.  Nothing complains if it overruns; PMIO
@@ -531,7 +531,12 @@ TOOLS\FSIZE.EXE -eq 128 TOOLS\DRVSTUB.BIN "the image starts at D32_DRVSTUB" || g
 echo === CMD.EXE ===
 cd CMD
 wasm -q -i=..\INC cmd.asm                       || goto :fail
-wlink form raw bin option offset=0x2000 name ..\BIN\CMD.EXE file cmd.obj || goto :fail
+rem The buffers that start out empty are a segment of their own behind
+rem the code, as FDISK's and PMDOS.SYS's are, so they are not zeros in
+rem the file: the order clause places it and the raw output stops at
+rem the last written byte.  (offset=0x2000 is the same place "option
+rem offset" put the code; with "order" that option is ignored.)
+wlink form raw bin name ..\BIN\CMD.EXE file cmd.obj order clname CODE offset=0x2000 clname BSS || goto :fail
 cd ..
 
 echo === COMMAND.COM (16-bit, what COMSPEC names) ===
@@ -815,7 +820,7 @@ rem (ld_gv86), which is nothing to do with disks.  An LE VxD, which
 rem wlink lays out as the DDK's LINK386 does; the segment lines are
 rem WDCTRL.DEF's.
 cd CMD\LRGDISK
-wasm -q lrgdisk.asm                             || goto :fail
+wasm -q -i=..\..\INC lrgdisk.asm                             || goto :fail
 wlink format windows vxd name ..\..\BIN\LRGDISK.386 file lrgdisk.obj option nodefaultlibs option description 'LRGDISK 1.5 - 32-bit disk access for IDE disks past 504MB' export LRGDISK_DDB.1 segment _LTEXT preload nondiscardable segment _LDATA preload nondiscardable segment _ITEXT discardable segment _IDATA discardable || goto :fail
 rem LRGSTAT.EXE is a Windows program as well: a window that shows what
 rem LRGDISK has in use, asked of the driver through its API (ld_api).
@@ -839,15 +844,73 @@ rem rides the hard-disk images (MKHD) so it can be copied into a real WfW.
 rem NOTE: wasm stamps the .obj with the build time, so two builds of the
 rem same source differ byte-for-byte; the code is identical.
 cd CMD\PMDOS386
-wasm -q pmdos386.asm                            || goto :fail
+wasm -q -i=..\..\INC pmdos386.asm                            || goto :fail
 wlink format windows vxd name ..\..\BIN\PMDOS.386 file pmdos386.obj option nodefaultlibs option description 'PMDOS.386 - PM-DOS bridge for Windows for Workgroups 3.11' export PMDOS_DDB.1 segment _LTEXT preload nondiscardable segment _LDATA preload nondiscardable segment _ITEXT discardable segment _IDATA discardable || goto :fail
 cd ..\..
+rem PMNET.DRV (0.72) is the Windows network driver for NET USE's letters:
+rem it tells File Manager which share each one is, so the letter gets the
+rem network icon and its name - as network.drv= in Windows 3.1, or WfW
+rem with no network of its own, and as WfW's second network (secondnet.drv=)
+rem beside WFWNET.DRV.  It asks RMDOS (INT 2Fh AX=F150h, RMNET3.INC).  A
+rem 16-bit Windows DLL, large model; Windows calls a network driver's
+rem functions by these numbers, the Windows 3.1 network driver interface's.
+cd CMD\PMNET
+wcc -q -bt=windows -bd -ml -zu -zw -s -os -w4 -we -i=%WATCOM%\h\win pmnet.c || goto :fail
+wlink system windows_dll name ..\..\BIN\PMNET.DRV file pmnet.obj option quiet ^
+    option description 'PMNET.DRV - PM-DOS network drives for Windows' ^
+    export WNETOPENJOB.1, WNETCLOSEJOB.2, WNETABORTJOB.3, WNETHOLDJOB.4 ^
+    export WNETRELEASEJOB.5, WNETCANCELJOB.6, WNETSETJOBCOPIES.7 ^
+    export WNETWATCHQUEUE.8, WNETUNWATCHQUEUE.9, WNETLOCKQUEUEDATA.10 ^
+    export WNETUNLOCKQUEUEDATA.11, WNETGETCONNECTION.12, WNETGETCAPS.13 ^
+    export WNETDEVICEMODE.14, WNETBROWSEDIALOG.15, WNETGETUSER.16 ^
+    export WNETADDCONNECTION.17, WNETCANCELCONNECTION.18, WNETGETERROR.19 ^
+    export WNETGETERRORTEXT.20, WNETENABLE.21, WNETDISABLE.22 ^
+    export WNETRESTORECONNECTION.23, WNETWRITEJOB.24, WNETCONNECTDIALOG.25 ^
+    export WNETDISCONNECTDIALOG.26, WNETCONNECTIONDIALOG.27 ^
+    export WNETVIEWQUEUEDIALOG.28, WNETPROPERTYDIALOG.29 ^
+    export WNETGETDIRECTORYTYPE.30, WNETDIRECTORYNOTIFY.31 ^
+    export WNETGETPROPERTYTEXT.32 ^
+    export WEP || goto :fail
+cd ..\..
+rem WINSOCK.DLL is Windows Sockets 1.1 for Windows programs, over PM-DOS's
+rem TCP/IP: each call goes to TCPIP.SYS through PMDOS.386's bridge
+rem (PDAPI_SOCK).  Module WINSOCK with the standard Winsock 1.1 ordinals,
+rem so a program linked against the stock winsock import library binds to
+rem it.  -zu: in a DLL, DS is not SS.  Built by CMD\NET\WINSOCK\MKWSK.CMD
+rem alone until 0.72, when Setup began to install it; these are its lines.
+rem Setup knows the DLL as PM-DOS's by its description (WINCFG.C ours).
+cd CMD\NET\WINSOCK
+wasm -q -zq wskglue.asm                         || goto :fail
+wcc -q -bt=windows -bd -ml -s -zu -i=%WATCOM%\h\win -i=%WATCOM%\h winsock.c || goto :fail
+wlink system windows_dll name ..\..\..\BIN\WINSOCK.DLL option quiet ^
+    option modname=WINSOCK option description 'PM-DOS Windows Sockets 1.1 (WfW bridge)' ^
+    file winsock.obj file wskglue.obj ^
+    export WSAStartup.115 export WSACleanup.116 ^
+    export accept.1 export bind.2 export closesocket.3 export connect.4 ^
+    export getpeername.5 export getsockname.6 export getsockopt.7 ^
+    export htonl.8 export htons.9 export inet_addr.10 export inet_ntoa.11 ^
+    export ioctlsocket.12 export listen.13 export ntohl.14 export ntohs.15 ^
+    export recv.16 export recvfrom.17 export select.18 export send.19 ^
+    export sendto.20 export setsockopt.21 export shutdown.22 export socket.23 ^
+    export gethostbyaddr.51 export gethostbyname.52 export getprotobyname.53 ^
+    export getprotobynumber.54 export getservbyname.55 export getservbyport.56 ^
+    export gethostname.57 ^
+    export WSAAsyncSelect.101 export WSAAsyncGetHostByAddr.102 ^
+    export WSAAsyncGetHostByName.103 export WSAAsyncGetProtoByNumber.104 ^
+    export WSAAsyncGetProtoByName.105 export WSAAsyncGetServByPort.106 ^
+    export WSAAsyncGetServByName.107 export WSACancelAsyncRequest.108 ^
+    export WSASetBlockingHook.109 export WSAUnhookBlockingHook.110 ^
+    export WSAGetLastError.111 export WSASetLastError.112 ^
+    export WSACancelBlockingCall.113 export WSAIsBlocking.114 ^
+    export __WSAFDIsSet.151 export WEP.500 ^
+    export ws_ontimer.200 || goto :fail
+cd ..\..\..
 rem UNDELETE.386 is UNDELETE=ON while Windows runs in 386 enhanced mode,
 rem when the kernel is parked and nothing else keeps a deleted file.
 rem The third VxD, laid out like the two above.  It writes \RECYCLED and
 rem UNDELETE.DAT as DOS\RECYCLE.INC does, so UNDELETE.EXE reads both.
 cd CMD\UNDELETE
-wasm -q undel386.asm                            || goto :fail
+wasm -q -i=..\..\INC undel386.asm                            || goto :fail
 wlink format windows vxd name ..\..\BIN\UNDELETE.386 file undel386.obj option nodefaultlibs option description 'UNDELETE.386 - PM-DOS delete protection under Windows' export UNDELETE_DDB.1 segment _LTEXT preload nondiscardable segment _LDATA preload nondiscardable segment _ITEXT discardable segment _IDATA discardable || goto :fail
 cd ..\..
 rem FIND is MS-DOS 6.22's, switch for switch and message for message:
@@ -1341,13 +1404,13 @@ rem what each file is; its test mode is SETUPTEST and keys from a
 rem redirected file (SCR.C).
 cd CMD\SETUP
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
-for %%F in (main scr ui text rt inf copy bboard disk cfg undo floppy plat32) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 %%F.c || goto :fail
+for %%F in (main scr ui text rt inf copy bboard disk cfg undo floppy wincfg plat32) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 %%F.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\SETUP.EXE ^
-    file dosint.obj,main.obj,scr.obj,ui.obj,text.obj,rt.obj,inf.obj,copy.obj,bboard.obj,disk.obj,cfg.obj,undo.obj,floppy.obj,plat32.obj ^
+    file dosint.obj,main.obj,scr.obj,ui.obj,text.obj,rt.obj,inf.obj,copy.obj,bboard.obj,disk.obj,cfg.obj,undo.obj,floppy.obj,wincfg.obj,plat32.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
-for %%F in (main scr ui text rt inf copy bboard disk cfg undo floppy plat16) do wcc -q -bt=dos -ml -0 -s -os -w4 -we -fo=%%F16.obj %%F.c || goto :fail
+for %%F in (main scr ui text rt inf copy bboard disk cfg undo floppy wincfg plat16) do wcc -q -bt=dos -ml -0 -s -os -w4 -we -fo=%%F16.obj %%F.c || goto :fail
 wlink system dos name SETUP16.EXE option stack=16k ^
-    file main16.obj,scr16.obj,ui16.obj,text16.obj,rt16.obj,inf16.obj,copy16.obj,bboard16.obj,disk16.obj,cfg16.obj,undo16.obj,floppy16.obj,plat1616.obj || goto :fail
+    file main16.obj,scr16.obj,ui16.obj,text16.obj,rt16.obj,inf16.obj,copy16.obj,bboard16.obj,disk16.obj,cfg16.obj,undo16.obj,floppy16.obj,wincfg16.obj,plat1616.obj || goto :fail
 cd ..\..
 
 echo === the MS-DOS stub, in front of every 32-bit command ===
@@ -1364,11 +1427,23 @@ rem ends without a word on MS-DOS.  The 32-bit programs in BIN\TESTS are
 rem left bare on purpose - they are what proves the kernel still loads
 rem an image with nothing in front of it.  A program with a 16-bit
 rem version of its own names that .EXE to D32BIND in place of the stub.
+rem
+rem /T TAKES THE ZEROS OFF THE END (2026-11-29).  A C program's image
+rem ended with its BSS written out as zeros - 113K of SMBSRV.EXE's 138K,
+rem 619K over the set - because the linker has to reach DOSINT.ASM's
+rem D32END mark behind it.  D32BIND /T cuts the mark and the zeros and
+rem puts their count on the header's BSS field, which the kernel clears
+rem and starts the heap behind, so the program finds the same memory.
+rem An assembly command has no mark and is left as it is.  QBASIC.EXE
+rem and QBRUN.EXE are bound WITHOUT it: Make EXE File appends the
+rem program behind QBRUN's image, which finds it at d32_tail, the first
+rem byte past what the linker wrote.
 for %%F in (CMD.EXE CHOICE.COM MORE.COM SORT.COM SYS.COM FORMAT.COM MEM.EXE FDISK.EXE MOUNT.EXE ^
   CACHE.EXE UNDELETE.EXE CDEX.EXE SHUTDOWN.EXE FIND.EXE DISKCOPY.COM DISKCOMP.COM MOVE.EXE DELTREE.EXE TREE.EXE MODE.EXE ^
   ATTRIB.EXE CHKDSK.EXE LABEL.EXE XCOPY.EXE EDIT.EXE FC.EXE ISAPNP.EXE PMD.EXE DOSSHELL.EXE ^
-  PMWRITE.EXE MPLAY.EXE SCANDISK.EXE DEFRAG.EXE XARC.EXE TREEVIEW.EXE KEYB.COM HELP.EXE USB.EXE DEBUG.EXE QBASIC.EXE QBRUN.EXE ^
-  SNTP.EXE WGET.EXE FTP.EXE TELNET.EXE NET.EXE SMBSRV.EXE IPCONFIG.EXE PING.EXE) do TOOLS\D32BIND.EXE BIN\%%F TOOLS\D32STUB.EXE || goto :fail
+  PMWRITE.EXE MPLAY.EXE SCANDISK.EXE DEFRAG.EXE XARC.EXE TREEVIEW.EXE KEYB.COM HELP.EXE USB.EXE DEBUG.EXE ^
+  SNTP.EXE WGET.EXE FTP.EXE TELNET.EXE NET.EXE SMBSRV.EXE IPCONFIG.EXE PING.EXE) do TOOLS\D32BIND.EXE BIN\%%F TOOLS\D32STUB.EXE /T || goto :fail
+for %%F in (QBASIC.EXE QBRUN.EXE) do TOOLS\D32BIND.EXE BIN\%%F TOOLS\D32STUB.EXE || goto :fail
 rem SETUP is the one with a 16-bit version of its own: the MS-DOS half
 rem upgrades the DOS it runs on, the PM-DOS half installs from a Setup
 rem disk.  See "SETUP" above.
@@ -1449,6 +1524,12 @@ echo === DPMITEST.COM (a 16-bit DPMI client, for the host) ===
 cd TOOLS
 wasm -q -i=..\INC dpmitest.asm                  || goto :fail
 wlink form raw bin name ..\BIN\TESTS\DPMITEST.COM file dpmitest.obj order clname CODE offset=0x100 || goto :fail
+cd ..
+
+echo === DPMI24.COM (a DPMI client whose critical-error handler calls DOS) ===
+cd TOOLS
+wasm -q -i=..\INC dpmi24.asm                    || goto :fail
+wlink form raw bin name ..\BIN\TESTS\DPMI24.COM file dpmi24.obj order clname CODE offset=0x100 || goto :fail
 cd ..
 
 echo === DEVTEST.COM (devices, InDOS, extended error, file stamps) ===
@@ -2800,7 +2881,7 @@ echo === TESTS.IMG (the test disk) ===
 TOOLS\MKDISK.EXE IMAGES\TESTS.IMG BIN\BOOT.BIN -label "PM-DOS TEST" -dir ^
     TESTS BIN\TESTS\DRIVES.EXE BIN\TESTS\LFNAPI.COM BIN\TESTS\HELLO.COM BIN\TESTS\HELLOX.EXE BIN\TESTS\ARGS.COM ^
     BIN\TESTS\XMSTEST.COM BIN\TESTS\A20TEST.COM BIN\TESTS\MEMPROBE.COM BIN\TESTS\EXECTST.COM BIN\TESTS\TSRTEST.COM ^
-    BIN\TESTS\I13TEST.COM BIN\TESTS\CURTEST.COM BIN\TESTS\DPMITEST.COM BIN\TESTS\DEVTEST.COM ^
+    BIN\TESTS\I13TEST.COM BIN\TESTS\CURTEST.COM BIN\TESTS\DPMITEST.COM BIN\TESTS\DPMI24.COM BIN\TESTS\DEVTEST.COM ^
     BIN\TESTS\APITEST.COM BIN\TESTS\IDLETEST.COM BIN\TESTS\HOOKTEST.COM BIN\TESTS\VECBACK.COM BIN\TESTS\SCRBACK.COM BIN\TESTS\VIFTEST.COM BIN\TESTS\TRAPBEN.COM BIN\TESTS\MSTEST.COM BIN\TESTS\LOLTEST.COM BIN\TESTS\RMTEST.COM ^
     BIN\TESTS\RMFIND.COM BIN\TESTS\PARKTEST.EXE BIN\TESTS\WINTEST.COM BIN\TESTS\PARKWIN.COM ^
     BIN\TESTS\PARKEXEC.COM BIN\TESTS\PEKID.COM BIN\TESTS\PROBE13.COM BIN\TESTS\SFTSCAN.COM ^

@@ -8,6 +8,8 @@
 ; through the bridge (which never uses INT 13h 81h).  Diagnostic/proof
 ; of the root cause; reports old/new count to E9h.  Pure 16-bit .COM.
         .386
+        INCLUDE TQPUT.INC
+
 _TEXT   SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  cs:_TEXT, ds:_TEXT, es:_TEXT, ss:_TEXT
         ORG     100h
@@ -54,14 +56,7 @@ hnib:
 hn1:
         out     0E9h, al
         ret
-puts:
-        lodsb
-        or      al, al
-        jz      pdone
-        out     0E9h, al
-        jmp     puts
-pdone:
-        ret
+        TQ_PUTS_E9
 msg     db      'HIDE81 bda475 ', 0
 _TEXT   ENDS
         END     start

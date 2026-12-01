@@ -71,6 +71,21 @@ F_CS        EQU 16h
 F_FL        EQU 18h
 F_LEN       EQU 1Ah                     ; 13 words, and all of them travel
 
+; The same frame is in the contract (RMDOS.INC's RMF_*), because the park
+; writes one for each EXEC the kernel left open - see term_kexec.
+IF (F_ES NE RMF_ES) OR (F_DS NE RMF_DS) OR (F_DI NE RMF_DI) OR (F_SI NE RMF_SI)
+        .ERR    <RMDOS.ASM: the INT 21h frame and RMDOS.INC's RMF_* disagree>
+ENDIF
+IF (F_BP NE RMF_BP) OR (F_SP NE RMF_SP) OR (F_BX NE RMF_BX) OR (F_DX NE RMF_DX)
+        .ERR    <RMDOS.ASM: the INT 21h frame and RMDOS.INC's RMF_* disagree>
+ENDIF
+IF (F_CX NE RMF_CX) OR (F_AX NE RMF_AX) OR (F_IP NE RMF_IP) OR (F_CS NE RMF_CS)
+        .ERR    <RMDOS.ASM: the INT 21h frame and RMDOS.INC's RMF_* disagree>
+ENDIF
+IF (F_FL NE RMF_FL) OR (F_LEN NE RMF_LEN)
+        .ERR    <RMDOS.ASM: the INT 21h frame and RMDOS.INC's RMF_* disagree>
+ENDIF
+
 ; ...and the words pushed UNDER it: where the caller's own copy is, so
 ; the answers can be written back into it, and which stack slot this
 ; call took - an address inside it, or 0 for none (stk_free).
@@ -109,13 +124,17 @@ RD_STKLVL   EQU 3                       ; nesting levels rd_stkpsp remembers
 RD_STKSLOTS EQU 6                       ; stacks there are - see stk_take
 RD_LINEMIN  EQU 256                     ; the least room the stray stack is
                                         ; given in one slot - see rd_stks
-RD_INITLEN  EQU 832                     ; the start-up code assembled in the
+RD_INITLEN  EQU 1024                    ; the start-up code assembled in the
                                         ; slots, above rd_lowkeep (RMSTK.INC)
 RD_KEEPSLOTS EQU (RD_KEEPLEN + RD_INITLEN + RD_STKSIZE - 1) / RD_STKSIZE
 RD_KEEPMAP  EQU (1 SHL RD_KEEPSLOTS) - 1 ; the slots rd_lowkeep and that
                                         ; code are in - see rd_stks
-IF RD_KEEPSLOTS GE RD_STKSLOTS
-        .ERR    <RMDOS.ASM: rd_lowkeep and the start-up code reach the slot the start-up runs on>
+; ONE SLOT FREE BESIDE THE START-UP'S.  stk_take hands out the lowest
+; free slot, and the start-up runs on the last one, so a call made from
+; an interrupt while it runs has to find another: with every slot but
+; the last reserved, it would be given the start-up's own stack.
+IF RD_KEEPSLOTS GE RD_STKSLOTS - 1
+        .ERR    <RMDOS.ASM: rd_lowkeep and the start-up code leave no slot but the one the start-up runs on>
 ENDIF
 RD_STKORG   EQU 81D2h                   ; where rd_stks is, whatever the code
                                         ; in front of it weighs (RMSTK.INC).
@@ -229,6 +248,8 @@ rd_country:
 h_files     dw  0                       ; FILES= (rd_layout)
 h_cmseg     dw  0                       ; the cache tables' block, or 0
 h_cmparas   dw  0                       ; ...and its length (RMCACHE.INC)
+h_xrows     dw  OFFSET rd_rows          ; RMH_XROWS: where the park writes
+                                        ; every letter's row (RMIMG.INC)
 
 ;=====================================================================
 ; Code proper.  Everything above is a header PM-DOS writes into.
@@ -1500,15 +1521,21 @@ i21_past:
         jmp     short i21_out
 i21_bad:
         ; A FUNCTION NUMBER PAST THE TABLE IS ANSWERED AS MS-DOS ANSWERS
-        ; IT: AL=0 and the carry clear (DOS4SRC dos/disp.asm, BadCall,
-        ; which says it cannot set the carry "as this may break some
-        ; programs compatability").  WIN386 asks AH=DCh - NetWare's "get
+        ; IT: AL=0, and the flags as the caller's own were (DOS4SRC
+        ; dos/disp.asm, BadCall: MOV AL,0 and IRET, which says it
+        ; cannot set the carry "as this may break some programs
+        ; compatability").  WIN386 asks AH=DCh - NetWare's "get
         ; connection number" - as it starts, and read the ERR_FUNC this
         ; used to answer as a connection number (2026-10-06).  The
         ; functions INSIDE the table that are not served still fail
         ; with ERR_FUNC and the carry, as DOS's own do.
+        ;
+        ; NOT THE CARRY CLEARED, which this did until 2026-12-01.  A
+        ; program asks whether there are long names by setting the
+        ; carry and calling 71xxh: a DOS without them gives back the
+        ; carry it was given, and AX = 7100h.  Cleared, 7156h said
+        ; "renamed" and renamed nothing.
         mov     byte ptr [bp+F_AX],0
-        call    i21_ok
 
 i21_out:
         ; A DISK THE USER ANSWERED FAIL ABOUT: the call fails, whatever
@@ -1769,20 +1796,60 @@ stf_out:
 ;---------------------------------------------------------------------
 ; The answer helpers.  Every handler ends through one of these, and
 ; they are the only places that touch the caller's flags.
+;
+; THE LAST THING A HANDLER DOES BEFORE IT ANSWERS is nearly always one
+; of a dozen: put AL, 0, 0FFh or CX in the caller's AX, write what is
+; owed, or load one of six error codes.  Each of those is an entry
+; here, in front of the answer it goes with, so that a handler ends in
+; one jump and the instruction is here once and not forty times - this
+; file has 65,280 bytes and no more.
 ;---------------------------------------------------------------------
+i21_okflush:                            ; what is owed is written first
+        call    rd_flush
+        jmp     short i21_ok
+i21_okff:                               ; the caller's AL = 0FFh
+        mov     byte ptr [bp+F_AX],0FFh
+        jmp     short i21_ok
+i21_okw0:                               ; the caller's AX = 0
+        mov     word ptr [bp+F_AX],0
+        jmp     short i21_ok
+i21_okcx:                               ; the caller's AX = CX
+        mov     [bp+F_AX],cx
+        jmp     short i21_ok
+i21_okal:                               ; the caller's AL = AL
+        mov     byte ptr [bp+F_AX],al
+        jmp     short i21_ok
+i21_ok0:                                ; the caller's AL = 0
+        mov     byte ptr [bp+F_AX],0
 i21_ok:
         and     word ptr [bp+F_FL],NOT FL_CF
         ret
 
+i21_enofile:
+        mov     ax,ERR_NOFILE
+        jmp     short i21_fail
+i21_eaccess:
+        mov     ax,ERR_ACCESS
+        jmp     short i21_fail
+i21_enopath:
+        mov     ax,ERR_NOPATH
+        jmp     short i21_fail
+i21_enomem:
+        mov     ax,ERR_NOMEM
+        jmp     short i21_fail
+i21_ebaddrv:
+        mov     ax,ERR_BADDRIVE
+        jmp     short i21_fail
+i21_ebadh:
+        mov     ax,ERR_BADHANDLE
+        jmp     short i21_fail
+i21_unsup:
+        mov     ax,ERR_FUNC
 i21_fail:                               ; AX = the error code
         mov     [bp+F_AX],ax
         mov     [rd_lasterr],ax
         or      word ptr [bp+F_FL],FL_CF
         ret
-
-i21_unsup:
-        mov     ax,ERR_FUNC
-        jmp     i21_fail
 
 ;=====================================================================
 ; The dispatch table.  Anything not here is refused rather than
@@ -1889,6 +1956,11 @@ rs_done:
                                         ; n2_pdapi); behind the slots, and
                                         ; after rx_gdt, whose descriptors it
                                         ; uses
+        INCLUDE RMXOPEN.INC             ; 6Ch, the extended open - behind the
+                                        ; slots because the room is here
+        INCLUDE RMNET3.INC              ; ...and the net server's newer calls
+        INCLUDE RMIMG.INC               ; MOUNTed images' sectors, the rows
+                                        ; to Z:, and the volume table
 IFDEF RMDOS_E9
         INCLUDE RME9.INC                ; the port E9h trace - build "rme9"
 ENDIF
@@ -1960,7 +2032,7 @@ rd_stkpsp   dw  RD_STKLVL dup (0)
 ;--- park_cmparas reserves no block of their own below it.
 rd_imgend:
 IFDEF RD_STKFLOAT
-;--- A TRACE BUILD (2026-11-21) is bigger than the room for a 4M cache's
+;--- A TRACE BUILD (2026-11-21) is bigger than the room for a 2M cache's
 ;--- tables allows, and the big ones had stopped assembling.  What
 ;--- one has to have room for is a file table of DOS's floor: rd_layout
 ;--- gives a trace build as many entries as there is room for, if that
@@ -1971,7 +2043,7 @@ IF (rd_imgend - h_sig) + RMH_BASE + 15 + 12 + (SFT_MIN + 1) * SFT_LEN GT RD_TAIL
 ENDIF
 ELSE
 IF (rd_imgend - h_sig) + RMH_BASE + 15 + 12 + (SFT_MAX + 1) * SFT_LEN + RMC_HEAD + (RMC_TAILKB / 4) * RMC_ENTLEN GT RD_TAILEND
-        .ERR    <RMDOS.ASM: the room after the image is too small for FILES= and a 4M cache>
+        .ERR    <RMDOS.ASM: the room after the image is too small for FILES= and an RMC_TAILKB cache>
 ENDIF
 ENDIF
 

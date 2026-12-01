@@ -97,12 +97,30 @@ static uint32_t dos_status( uint32_t nt )
     case 0xC0000008UL: code = 6;   break;      /* bad handle */
     case 0xC0000022UL: code = 5;   break;      /* access denied */
     case 0xC0000035UL: code = 80;  break;      /* the file exists */
+    case 0xC000011FUL: code = 4;   break;      /* too many open files */
     case 0xC0000033UL: code = 123; break;      /* a bad name */
     case 0x80000006UL: code = 18;  break;      /* no more files */
     case 0xC0000002UL: code = 1;   break;      /* not done here */
     default:           cls = 2; code = 1; break;   /* ERRSRV: an error */
     }
     return cls | ( code << 16 );
+}
+
+/* a back end's failure (minus DOS's error code, or -1: SMBSRV.H) as the
+   NT status that says it; 'other' when the code is not one of these.
+   Until 2026-11-30 every failed open, delete, MD, RD and rename said
+   "file not found", so a read-only file opened for writing, a directory
+   made twice and a file kept by its attribute all read as missing. */
+static uint32_t nt_of( int rc, uint32_t other )
+{
+    switch ( -rc ) {
+    case 2:  return 0xC0000034UL;              /* no such file */
+    case 3:  return 0xC000003AUL;              /* no such path */
+    case 4:  return 0xC000011FUL;              /* too many open files */
+    case 5:  return 0xC0000022UL;              /* refused */
+    case 80: return 0xC0000035UL;              /* the file is there */
+    default: return other;
+    }
 }
 
 /* build and send a reply: echoes tid/uid/pid/mid; words+bytes already laid out */
@@ -361,14 +379,23 @@ static void do_open( srv_conn *c, const uint8_t *words, const uint8_t *bytes, in
         reply0( c, 0x2D, 0xC0000033UL, tid, uid, pid, mid );
         return;
     }
-    if ( openfn & 0x10 ) dispo = ( ( openfn & 0x03 ) == 2 ) ? 5 : 3;  /* create (+trunc) */
-    else                 dispo = 1;                          /* open existing */
+    /* OpenFunction: bit 4 makes a file that is not there; bits 0-1 say what
+       happens to one that is - 0 the open fails, 1 it is opened, 2 it is
+       emptied.  As NT's CreateDisposition (SMBSRV.H); 0 is "fail both
+       ways", which asks for nothing.  Until 2026-11-30 "create only" (5Bh,
+       716Ch 10h) opened a file that was there, and "empty only" (716Ch 02h)
+       neither emptied it nor failed when it was missing. */
+    {
+        static const int dispo_of[2][4] = { { 0, 1, 4, 0 }, { 2, 3, 5, 0 } };
+        dispo = dispo_of[ ( openfn & 0x10 ) ? 1 : 0 ][ openfn & 0x03 ];
+    }
+    if ( dispo == 0 ) { reply0( c, 0x2D, 0xC0000002UL, tid, uid, pid, mid ); return; }
     write = ( access & 0x7 ) ? 1 : 0;
 
     vh = c->fs->vopen( c->fsctx, path, write, dispo, &size, &action );
-    if ( vh < 0 ) { reply0( c, 0x2D, 0xC0000034UL, tid, uid, pid, mid ); return; }
+    if ( vh < 0 ) { reply0( c, 0x2D, nt_of( vh, 0xC0000034UL ), tid, uid, pid, mid ); return; }
     fid = alloc_fid( c, vh );
-    if ( fid == 0 ) { c->fs->vclose( c->fsctx, vh ); reply0( c, 0x2D, 0xC0000034UL, tid, uid, pid, mid ); return; }
+    if ( fid == 0 ) { c->fs->vclose( c->fsctx, vh ); reply0( c, 0x2D, 0xC000011FUL, tid, uid, pid, mid ); return; }
 
     memset( w, 0, sizeof( w ) );
     w[0] = 0xFF;                                 /* AndXCommand none */
@@ -664,7 +691,7 @@ static void do_pathop( srv_conn *c, int cmd, const uint8_t *bytes, int bc,
     if      ( cmd == 0x06 ) rc = c->fs->vunlink( c->fsctx, path );
     else if ( cmd == 0x00 ) rc = c->fs->vmkdir( c->fsctx, path );
     else                    rc = c->fs->vrmdir( c->fsctx, path );
-    reply0( c, cmd, rc == 0 ? 0 : 0xC0000034UL, tid, uid, pid, mid );
+    reply0( c, cmd, rc == 0 ? 0 : nt_of( rc, 0xC0000034UL ), tid, uid, pid, mid );
 }
 
 /* RENAME (0x07): two 0x04-tagged paths */
@@ -676,7 +703,8 @@ static void do_rename( srv_conn *c, const uint8_t *bytes, int bc,
     if ( getpath( bytes, bc, from, sizeof( from ) ) < 0 ) { reply0( c, 0x07, 0xC0000033UL, tid, uid, pid, mid ); return; }
     n = 1 + slen( from ) + 1;                         /* past the first path's NUL */
     if ( n >= bc || getpath( bytes + n, bc - n, to, sizeof( to ) ) < 0 ) { reply0( c, 0x07, 0xC0000033UL, tid, uid, pid, mid ); return; }
-    reply0( c, 0x07, c->fs->vrename( c->fsctx, from, to ) == 0 ? 0 : 0xC0000034UL, tid, uid, pid, mid );
+    n = c->fs->vrename( c->fsctx, from, to );
+    reply0( c, 0x07, n == 0 ? 0 : nt_of( n, 0xC0000034UL ), tid, uid, pid, mid );
 }
 
 /* QUERY_INFORMATION (0x08) and CHECK_DIRECTORY (0x10), by path */
@@ -709,7 +737,10 @@ static void do_setinfo( srv_conn *c, const uint8_t *words, int wc, const uint8_t
 {
     char path[300];
     if ( wc < 1 || getpath( bytes, bc, path, sizeof( path ) ) < 0 ) { reply0( c, 0x09, 0xC0000033UL, tid, uid, pid, mid ); return; }
-    reply0( c, 0x09, c->fs->vsetattr( c->fsctx, path, get16( words ) & 0x27 ) == 0 ? 0 : 0xC0000034UL, tid, uid, pid, mid );
+    {
+        int rc = c->fs->vsetattr( c->fsctx, path, get16( words ) & 0x27 );
+        reply0( c, 0x09, rc == 0 ? 0 : nt_of( rc, 0xC0000034UL ), tid, uid, pid, mid );
+    }
 }
 
 /* QUERY_INFORMATION_DISK (0x80): four 16-bit counts, so a big disk is
@@ -792,9 +823,9 @@ static int core_open( srv_conn *c, const char *path, int write, int dispo,
 {
     int action = 1, vh, fid;
     vh = c->fs->vopen( c->fsctx, path, write, dispo, size, &action );
-    if ( vh < 0 ) { *status = 0xC0000034UL; return 0; }
+    if ( vh < 0 ) { *status = nt_of( vh, 0xC0000034UL ); return 0; }
     fid = alloc_fid( c, vh );
-    if ( fid == 0 ) { c->fs->vclose( c->fsctx, vh ); *status = 0xC0000034UL; return 0; }
+    if ( fid == 0 ) { c->fs->vclose( c->fsctx, vh ); *status = 0xC000011FUL; return 0; }
     *status = 0;
     return fid;
 }
@@ -812,9 +843,9 @@ static void do_core_open( srv_conn *c, int cmd, const uint8_t *words, int wc,
     uint8_t w[14];
 
     if ( getpath( bytes, bc, path, sizeof( path ) ) < 0 ) { reply0( c, cmd, 0xC0000033UL, tid, uid, pid, mid ); return; }
-    if ( cmd == 0x0F && c->fs->vstat( c->fsctx, path, &st ) == 0 ) { reply0( c, cmd, 0xC0000035UL, tid, uid, pid, mid ); return; }
-    if ( cmd == 0x02 ) fid = core_open( c, path, ( access & 0x7 ) ? 1 : 0, 1, &size, &status );
-    else               fid = core_open( c, path, 1, 5, &size, &status );
+    if ( cmd == 0x02 )      fid = core_open( c, path, ( access & 0x7 ) ? 1 : 0, 1, &size, &status );
+    else if ( cmd == 0x0F ) fid = core_open( c, path, 1, 2, &size, &status );   /* only a new one */
+    else                    fid = core_open( c, path, 1, 5, &size, &status );
     if ( fid == 0 ) { reply0( c, cmd, status, tid, uid, pid, mid ); return; }
 
     memset( w, 0, sizeof( w ) );

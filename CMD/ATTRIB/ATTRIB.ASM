@@ -119,6 +119,8 @@ DTA_ATTR        EQU     15h             ; db
 DTA_NAME        EQU     1Eh             ; ASCIIZ 8.3
 DTA_LEN         EQU     128
 
+        INCLUDE CQPUT.INC
+
 _ATTR   SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_ATTR, DS:_ATTR, ES:_ATTR, SS:_ATTR
         ORG     0
@@ -186,7 +188,7 @@ at_qual:
         jne     at_exit
         mov     edx,OFFSET msg_nofile
         call    puts
-        mov     esi,OFFSET spec
+        mov     edx,OFFSET spec
         call    putz
         call    crlf
         jmp     at_bad
@@ -202,7 +204,7 @@ at_bad:
 at_badpath:
         mov     edx,OFFSET msg_nopath
         call    puts
-        mov     esi,OFFSET spec
+        mov     edx,OFFSET spec
         call    putz
         call    crlf
         jmp     short at_bad
@@ -350,53 +352,12 @@ at_collect:
         mov     edi,OFFSET work
         call    at_join
         jc      ac_none                 ; cannot even name the pattern
-
-        cmp     byte ptr [use_lfn],0
-        je      ac_short
-
-;--- the long-name find -----------------------------------------------
+        push    ebp
         mov     edx,OFFSET work
-        mov     edi,OFFSET find_rec
-        mov     ecx,SRCH_ALL            ; CL allowable, CH required
-        mov     eax,714Eh
-        int     21h
-        jc      ac_none
-        movzx   ebx,ax                  ; the find handle
-ac_llp:
-        mov     esi,OFFSET find_rec + FDR_LONG
-        mov     eax,dword ptr [find_rec + FDR_ATTR]
-        call    at_take
-        jc      ac_lclose               ; the pool is full
-        push    ebx
-        mov     edi,OFFSET find_rec
-        mov     eax,714Fh
-        int     21h
-        pop     ebx
-        jnc     ac_llp
-        mov     eax,71A1h
-        int     21h
-        jmp     ac_none
-ac_lclose:
-        mov     eax,71A1h
-        int     21h
-        jmp     ac_full
-
-;--- and the 8.3 one, for a machine that has said it has no others ----
-ac_short:
-        mov     edx,OFFSET work
-        mov     ecx,SRCH_ALL
-        mov     eax,4E00h
-        int     21h
-        jc      ac_none
-ac_slp:
-        mov     esi,OFFSET dta + DTA_NAME
-        movzx   eax,byte ptr [dta + DTA_ATTR]
-        call    at_take
-        jc      ac_full                 ; 4Eh has no handle to close -
-                                        ; its state is the DTA
-        mov     eax,4F00h
-        int     21h
-        jnc     ac_slp
+        mov     ebp,OFFSET at_take
+        call    at_each                 ; a find that fails is no names
+        pop     ebp
+        jc      ac_full                 ; the pool is full
 
 ac_none:
         pop     edi
@@ -438,13 +399,7 @@ at_take:
         ; "." and ".." are this directory and its parent, and a find
         ; returns both.  Descending into either is how a recursion
         ; never ends.
-        cmp     byte ptr [esi],'.'
-        jne     at_keep
-        cmp     byte ptr [esi+1],0
-        je      at_skip
-        cmp     byte ptr [esi+1],'.'
-        jne     at_keep
-        cmp     byte ptr [esi+2],0
+        call    at_isdots
         je      at_skip
 
 at_keep:
@@ -498,52 +453,12 @@ at_files:
         mov     edi,OFFSET work
         call    at_join
         jc      af_none
-
-        cmp     byte ptr [use_lfn],0
-        je      af_short
-
-;--- the long-name find -----------------------------------------------
+        push    ebp
         mov     edx,OFFSET work
-        mov     edi,OFFSET find_rec
-        mov     ecx,SRCH_ALL
-        mov     eax,714Eh
-        int     21h
-        jc      af_ffail
-        movzx   ebx,ax
-af_llp:
-        mov     esi,OFFSET find_rec + FDR_LONG
-        mov     eax,dword ptr [find_rec + FDR_ATTR]
-        call    at_visit
-        jc      af_lclose
-        push    ebx
-        mov     edi,OFFSET find_rec
-        mov     eax,714Fh
-        int     21h
-        pop     ebx
-        jnc     af_llp
-        mov     eax,71A1h
-        int     21h
-        jmp     af_none
-af_lclose:
-        mov     eax,71A1h
-        int     21h
-        jmp     af_bad
-
-;--- and the 8.3 one --------------------------------------------------
-af_short:
-        mov     edx,OFFSET work
-        mov     ecx,SRCH_ALL
-        mov     eax,4E00h
-        int     21h
-        jc      af_ffail
-af_slp:
-        mov     esi,OFFSET dta + DTA_NAME
-        movzx   eax,byte ptr [dta + DTA_ATTR]
-        call    at_visit
-        jc      af_bad
-        mov     eax,4F00h
-        int     21h
-        jnc     af_slp
+        mov     ebp,OFFSET at_visit
+        call    at_each
+        pop     ebp
+        jc      af_bad                  ; at_visit stopped the sweep
 
 af_ffail:
         ; A find-first that fails is USUALLY just the empty answer -
@@ -568,7 +483,7 @@ af_ffail:
         jne     af_none
 af_fsay:
         call    at_why
-        mov     esi,OFFSET cur_dir
+        mov     edx,OFFSET cur_dir
         call    putz
         call    crlf
         jmp     short af_bad
@@ -593,6 +508,90 @@ af_bad:
         ret
 
 ;---------------------------------------------------------------------
+; at_each - EDX -> a pattern, EBP -> what is done with each name it
+;           finds (ESI -> the name, EAX = its attributes; CF to stop).
+;           By 714Eh and 714Fh, closed by 71A1h, or by 4Eh and 4Fh when
+;           the kernel has no long names.  CF set when EBP's routine
+;           stopped it; else CF clear and EAX = what the first find
+;           failed with, or zero.  EAX is not kept, nor is the DTA.
+;           at_collect and at_files each had the two loops written out.
+;---------------------------------------------------------------------
+at_each:
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        cmp     byte ptr [use_lfn],0
+        je      ae_short
+        mov     edi,OFFSET find_rec
+        mov     ecx,SRCH_ALL            ; CL allowable, CH required
+        mov     eax,714Eh
+        int     21h
+        jc      ae_failed               ; EAX = why
+        movzx   ebx,ax                  ; the find handle
+ae_llp:
+        mov     esi,OFFSET find_rec + FDR_LONG
+        mov     eax,dword ptr [find_rec + FDR_ATTR]
+        call    ebp
+        jc      ae_lstop
+        push    ebx
+        mov     edi,OFFSET find_rec
+        mov     eax,714Fh
+        int     21h
+        pop     ebx
+        jnc     ae_llp
+        mov     eax,71A1h
+        int     21h
+        jmp     short ae_done
+ae_lstop:
+        mov     eax,71A1h
+        int     21h
+        stc
+        jmp     short ae_out
+ae_short:
+        mov     ecx,SRCH_ALL
+        mov     eax,4E00h
+        int     21h
+        jc      ae_failed
+ae_slp:
+        mov     esi,OFFSET dta + DTA_NAME
+        movzx   eax,byte ptr [dta + DTA_ATTR]
+        call    ebp
+        jc      ae_out                  ; 4Eh has no handle to close -
+                                        ; its state is the DTA
+        mov     eax,4F00h
+        int     21h
+        jnc     ae_slp
+ae_done:
+        xor     eax,eax                 ; to the end, and nothing went wrong
+ae_failed:
+        clc
+ae_out:
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+
+;---------------------------------------------------------------------
+; at_isdots - ZF set if ESI names "." or "..": this directory and its
+;             parent, which a find returns and a walk must not enter.
+;             A long name may begin with a dot (".PROFILE"), so the
+;             test is the two names and not the first character.
+;             Every register kept.
+;---------------------------------------------------------------------
+at_isdots:
+        cmp     byte ptr [esi],'.'
+        jne     aid_out
+        cmp     byte ptr [esi+1],0
+        je      aid_out
+        cmp     byte ptr [esi+1],'.'
+        jne     aid_out
+        cmp     byte ptr [esi+2],0
+aid_out:
+        ret
+
+;---------------------------------------------------------------------
 ; at_visit - ESI -> a found name, EAX = its attributes.  Decide
 ;            whether it is ours, build its full path, and do it.
 ;            CF set to stop the sweep.
@@ -613,13 +612,7 @@ at_visit:
         ; begin with one - a long name can, and a file called
         ; ".PROFILE" is a real file that ATTRIB should show, so the
         ; test here is the two names it actually means.
-        cmp     byte ptr [esi],'.'
-        jne     av_notdot
-        cmp     byte ptr [esi+1],0
-        je      av_skip
-        cmp     byte ptr [esi+1],'.'
-        jne     av_notdot
-        cmp     byte ptr [esi+2],0
+        call    at_isdots               ; the two names, not every dot
         je      av_skip
 av_notdot:
 
@@ -665,7 +658,7 @@ av_long:
         ; of the tree is no reason to abandon the rest.
         mov     edx,OFFSET msg_toolong
         call    puts
-        mov     esi,OFFSET file_path    ; at_join left the truncated path
+        mov     edx,OFFSET file_path    ; at_join left the truncated path
         call    putz                    ; there, which shows where it got
         call    crlf
         jmp     short av_skip
@@ -697,11 +690,11 @@ at_do:
 
 ;--- changing ---------------------------------------------------------
 ad_change:
-        ; The directory and volume bits are not this program's to set.
-        ; The kernel puts them back regardless (attr_core), but they
-        ; are cleared here as well so that the two tests below - and
-        ; anything read off this value later - are about the four bits
-        ; the command is actually made of.
+        ; The directory and volume bits are not this program's to set,
+        ; and nor are 40h and 80h: 4301h refuses a CX with any of them
+        ; (5), as MS-DOS does (attr_core).  They are cleared here, and
+        ; so the two tests below - and anything read off this value
+        ; later - are about the four bits the command is made of.
         and     al,ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE
 
         ; A change that does not name the hidden bit does not touch a
@@ -726,7 +719,7 @@ ad_nothid:
         mov     edx,OFFSET msg_nosys
 ad_refuse:
         call    puts
-        mov     esi,OFFSET file_path
+        mov     edx,OFFSET file_path
         call    putz
         call    crlf
         jmp     short ad_done
@@ -760,7 +753,7 @@ ad_err:
         ; will fail the same way.  The path is named so it is clear
         ; where the sweep got to.
         call    at_why
-        mov     esi,OFFSET file_path
+        mov     edx,OFFSET file_path
         call    putz
         call    crlf
         pop     edi
@@ -815,7 +808,7 @@ as_noth:
 as_notr:
         mov     edx,OFFSET attr_str     ; the sixteen and DOS's four
         call    puts
-        mov     esi,OFFSET file_path
+        mov     edx,OFFSET file_path
         call    putz
         call    crlf
 
@@ -879,7 +872,7 @@ apu_long:
         dec     dword ptr [dir_sp]
         mov     edx,OFFSET msg_toolong
         call    puts
-        mov     esi,OFFSET work         ; at_join left the truncated path
+        mov     edx,OFFSET work         ; at_join left the truncated path
         call    putz                    ; there, which shows where the
         call    crlf                    ; name stopped fitting
         jmp     short apu_out
@@ -915,13 +908,16 @@ apd_out:
 ;
 ; THE KERNEL DOES IT.  7160h with CL=2 renders a path from the volume
 ; root with each component spelt the way the disk spells it, and 60h
-; does the same in 8.3 on a machine with LFN=OFF.  Both accept the
-; shapes that matter here without any help: an empty string is the
-; current directory, "D:" is D:'s current directory, "\" is a root and
-; a trailing separator is harmless, because resolve_core folds "." and
-; ".." and drops empty components before either of them renders
-; anything.  Neither leaves a trailing backslash except on a root,
-; which is exactly what at_join wants.
+; does the same in 8.3 on a machine with LFN=OFF.  "." and ".." are
+; folded before either renders anything, and neither leaves a trailing
+; backslash except on a root, which is exactly what at_join wants.
+;
+; THE DIRECTORY PART IS ASKED ABOUT WITH A "." ON THE END when it is
+; empty or ends in "\", "/" or ":" - "\DOS\" as "\DOS\.", "" as ".",
+; "C:" as "C:.".  60h answers those as MS-DOS 6.22 does (2026-12-01):
+; "" is 2, and "C:\DOS\" keeps its "\", which 43h below then calls 3,
+; so ATTRIB with no path, and ATTRIB \DOS\*.*, were refused.  "." is
+; the directory itself to every DOS there is.
 ;=====================================================================
 at_qualify:
         push    eax
@@ -931,6 +927,28 @@ at_qualify:
         push    edi
 
         mov     esi,OFFSET spec_dir
+        mov     edi,OFFSET q_dir
+        xor     ecx,ecx
+aq_cp:
+        mov     al,[esi+ecx]
+        mov     [edi+ecx],al
+        or      al,al
+        jz      aq_cpd
+        inc     ecx
+        jmp     short aq_cp
+aq_cpd:
+        jecxz   aq_dot
+        mov     al,[edi+ecx-1]
+        cmp     al,'\'
+        je      aq_dot
+        cmp     al,'/'
+        je      aq_dot
+        cmp     al,':'
+        jne     aq_asked
+aq_dot:
+        mov     word ptr [edi+ecx],'.'  ; "." and the NUL
+aq_asked:
+        mov     esi,OFFSET q_dir
         mov     edi,OFFSET cur_dir
         cmp     byte ptr [use_lfn],0
         je      aq_short
@@ -955,9 +973,10 @@ aq_short:
 ; what makes ATTRIB's two refusals different sentences, as they are on
 ; real DOS.
 ;
-; A BARE ROOT IS EXEMPT AND HAS TO BE: "C:\" has no last component for
-; 43h to look up, so 43h calls it "not found" and a perfectly good
-; root would be refused by the very check meant to catch typos.
+; A BARE ROOT IS EXEMPT: "C:\" has no last component for 43h to look
+; up, and kernels before 2026-12-01 called it "not found", so a
+; perfectly good root would be refused by the very check meant to catch
+; typos.  (Since then 43h answers it 10h, a directory, as MS-DOS does.)
 aq_exists:
         mov     esi,OFFSET cur_dir
         call    at_len                  ; ECX = its length, ESI kept
@@ -997,22 +1016,7 @@ aq_bad:
 ; which find to use, which name to build paths from, and which of
 ; 7160h/60h qualifies the starting directory.
 ;=====================================================================
-at_lfnprobe:
-        push    eax
-        push    ecx
-        push    edi
-        mov     byte ptr [use_lfn],0
-        mov     edi,OFFSET fs_name
-        mov     ecx,32
-        mov     eax,71A0h
-        int     21h
-        jc      al_out
-        mov     byte ptr [use_lfn],1
-al_out:
-        pop     edi
-        pop     ecx
-        pop     eax
-        ret
+        CQ_LFNPROBE at_lfnprobe
 
 ;=====================================================================
 ; at_parse - take the command tail apart.  CF set if it is nonsense.
@@ -1319,131 +1323,16 @@ as_sout:
 ;--- at_join - ESI -> a directory, EDX -> a name, EDI -> the answer.
 ; CF set if it will not fit in PATH_MAX.  One separator, never two,
 ; and none at all after a bare "D:" or a root's backslash.
-at_join:
-        push    eax
-        push    ecx
-        push    esi
-        push    edi
-        xor     ecx,ecx                 ; ECX = what has been written
-aj_dir:
-        mov     al,[esi]
-        or      al,al
-        jz      aj_sep
-        cmp     ecx,PATH_MAX - 2
-        jae     aj_full
-        mov     [edi],al
-        inc     esi
-        inc     edi
-        inc     ecx
-        jmp     short aj_dir
-aj_sep:
-        jecxz   aj_name                 ; no directory at all
-        mov     al,[edi-1]
-        cmp     al,'\'
-        je      aj_name
-        cmp     al,'/'
-        je      aj_name
-        cmp     al,':'
-        je      aj_name
-        cmp     ecx,PATH_MAX - 2
-        jae     aj_full
-        mov     byte ptr [edi],'\'
-        inc     edi
-        inc     ecx
-aj_name:
-        mov     esi,edx
-aj_ncp:
-        mov     al,[esi]
-        or      al,al
-        jz      aj_end
-        cmp     ecx,PATH_MAX - 2
-        jae     aj_full
-        mov     [edi],al
-        inc     esi
-        inc     edi
-        inc     ecx
-        jmp     short aj_ncp
-aj_end:
-        mov     byte ptr [edi],0
-        pop     edi
-        pop     esi
-        pop     ecx
-        pop     eax
-        clc
-        ret
-aj_full:
-        mov     byte ptr [edi],0
-        pop     edi
-        pop     esi
-        pop     ecx
-        pop     eax
-        stc
-        ret
+        CQ_JOIN at_join
 
 ;--- at_copyz - ESI -> ASCIIZ, EDI -> a PATH_MAX buffer
-at_copyz:
-        push    eax
-        push    ecx
-        push    esi
-        push    edi
-        xor     ecx,ecx
-az_lp:
-        mov     al,[esi]
-        or      al,al
-        jz      az_end
-        cmp     ecx,PATH_MAX - 1
-        jae     az_end
-        mov     [edi],al
-        inc     esi
-        inc     edi
-        inc     ecx
-        jmp     short az_lp
-az_end:
-        mov     byte ptr [edi],0
-        pop     edi
-        pop     esi
-        pop     ecx
-        pop     eax
-        ret
+        CQ_COPYZ at_copyz
 
 ;--- at_len - ECX = the length of the ASCIIZ at ESI, ESI kept
-at_len:
-        push    esi
-        xor     ecx,ecx
-al_lp:
-        cmp     byte ptr [esi],0
-        je      al_lout
-        inc     esi
-        inc     ecx
-        jmp     short al_lp
-al_lout:
-        pop     esi
-        ret
+        CQ_LEN at_len
 
 ;--- at_haswild - CF set if the ASCIIZ at ESI holds a * or a ?
-at_haswild:
-        push    eax
-        push    esi
-aw_lp:
-        mov     al,[esi]
-        or      al,al
-        jz      aw_no
-        cmp     al,'*'
-        je      aw_yes
-        cmp     al,'?'
-        je      aw_yes
-        inc     esi
-        jmp     short aw_lp
-aw_no:
-        pop     esi
-        pop     eax
-        clc
-        ret
-aw_yes:
-        pop     esi
-        pop     eax
-        stc
-        ret
+        CQ_HASWILD at_haswild
 
 ;=====================================================================
 ; at_why - EAX = a DOS error; say what it means HERE, leaving the
@@ -1492,50 +1381,17 @@ aw_num:
 ;=====================================================================
 ; Output.  Through 21h/02h and 21h/09h, like any program.
 ;=====================================================================
-puts:
-        push    eax
-        mov     eax,0900h
-        int     21h
-        pop     eax
-        ret
+        CQ_PUTS puts
 
 ;--- putz - the same for ASCIIZ.  A PATH MAY CONTAIN A '$' and 21h/09h
 ;--- would stop there, which is exactly the bug that cut PROMPT's help
 ;--- screen in half in COMMAND.COM.  Every path this program prints
 ;--- goes through here, and none of them goes through puts.
-putz:
-        push    eax
-        push    esi
-pz_lp:
-        mov     al,[esi]
-        or      al,al
-        jz      pz_out
-        call    putc
-        inc     esi
-        jmp     short pz_lp
-pz_out:
-        pop     esi
-        pop     eax
-        ret
+        CQ_PUTZ putz
 
-putc:
-        push    eax
-        push    edx
-        movzx   edx,al
-        mov     eax,0200h
-        int     21h
-        pop     edx
-        pop     eax
-        ret
+        CQ_PUTC putc
 
-crlf:
-        push    eax
-        mov     al,13
-        call    putc
-        mov     al,10
-        call    putc
-        pop     eax
-        ret
+        CQ_CRLF crlf
 
 ;--- putdec - EAX in decimal, no padding
 putdec:
@@ -1596,6 +1452,7 @@ attr_str    db  '                    $' ; the sixteen columns and the
 line        db  TAIL_MAX dup(0)
 spec        db  PATH_MAX dup(0)
 spec_dir    db  PATH_MAX dup(0)
+q_dir       db  PATH_MAX + 4 dup(0)     ; spec_dir as at_qualify asks
 spec_name   db  PATH_MAX dup(0)
 cur_dir     db  PATH_MAX dup(0)
 file_path   db  PATH_MAX dup(0)

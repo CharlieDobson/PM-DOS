@@ -1414,8 +1414,8 @@ drive:
 
 /FS:type
     Formats the partition as FAT, FAT32 or EXFAT.  FAT gives FAT12 or
-    FAT16, depending on the partition's size.  Hard disk partitions
-    only.
+    FAT16, depending on the partition's size.  FAT32 needs a
+    partition of 512MB or more.  Hard disk partitions only.
 
 /A:size
     Sets the cluster size: 512, 1K, 2K and so on, up to 32K for FAT
@@ -1437,8 +1437,9 @@ with the cluster size MS-DOS and Windows would have chosen.  See
 
 A partition with no file system gets the one its partition type
 names: FAT32 for type 0B or 0C, otherwise FAT16, or FAT12 when the
-partition is small.  Partitions over 2GB always get FAT32.  /FS:
-overrides this.
+partition is small.  Partitions over 2GB always get FAT32, and
+partitions under 512MB never do.  /FS: overrides the partition
+type.
 
 {b}A disk that has a format already{p}
 

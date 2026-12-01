@@ -33,6 +33,8 @@
         INCLUDE NDRV.INC
         INCLUDE NDTEST.INC
 
+        INCLUDE TQPUT.INC
+
 _NT     SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:_NT, DS:_NT, ES:_NT, SS:_NT
         ORG     0
@@ -517,12 +519,7 @@ na_done:
 ; ok / fail - the verdict on the line being printed.  Everything
 ;             preserved; fail counts.
 ;---------------------------------------------------------------------
-ok:
-        push    edx
-        mov     edx,OFFSET msg_ok
-        call    puts
-        pop     edx
-        ret
+        TQ_SAYMSG ok, edx, msg_ok, puts
 fail:
         push    edx
         inc     dword ptr [failures]
@@ -553,19 +550,9 @@ pz_done:
         ret
 
 ;--- puts - EDX -> a '$' string ----------------------------------------
-puts:
-        push    eax
-        mov     ah,09h
-        int     21h
-        pop     eax
-        ret
+        TQ_PUTS eax
 
-;--- put8 / put4 / put2 - EAX in hex: eight, four or two digits --------
-put8:
-        push    ecx
-        mov     ecx,8
-        push    eax
-        jmp     short put_n
+;--- put4 / put2 - EAX in hex: four or two digits ---------------------
 put4:
         push    ecx
         mov     ecx,4

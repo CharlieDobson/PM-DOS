@@ -219,33 +219,47 @@ so_lend:
         jmp     short so_line           ; the text end terminates it
                                         ; (the BSS byte there is zero)
 
-;--- insertion sort on the pointer array -----------------------------
+;--- a Shell sort on the pointer array ------------------------------
+; It was an insertion sort: 8,192 lines were seventeen million
+; comparisons.  The same loop with a step of GAP - half the count, then
+; half that, down to one.  A Shell sort does not keep equal lines in
+; the order they came, so so_cmp never calls two the same: of two
+; lines with the same text, the one read first is first.
 so_sorted0:
         mov     [nlines],ebx
         cmp     ebx,2
         jb      so_out
-        mov     ecx,1
+        shr     ebx,1
+        mov     [so_gap],ebx
+so_gaplp:
+        mov     ecx,[so_gap]
+        or      ecx,ecx
+        jz      so_out
 so_outer:
         cmp     ecx,[nlines]
-        jae     so_out
+        jae     so_nextgap
         mov     ebp,[ptr_base]
         mov     eax,[ebp+ecx*4]         ; the line being placed
         mov     edx,ecx
 so_inner:
-        or      edx,edx
-        jz      so_place
-        mov     esi,[ebp+edx*4-4]       ; the line above it
+        cmp     edx,[so_gap]
+        jb      so_place
+        mov     ebx,edx
+        sub     ebx,[so_gap]
+        mov     esi,[ebp+ebx*4]         ; the line a gap above it
         mov     edi,eax
         call    so_cmp                  ; CF: above sorts AFTER ours
         jnc     so_place
-        mov     esi,[ebp+edx*4-4]
         mov     [ebp+edx*4],esi
-        dec     edx
+        mov     edx,ebx
         jmp     short so_inner
 so_place:
         mov     [ebp+edx*4],eax
         inc     ecx
         jmp     short so_outer
+so_nextgap:
+        shr     dword ptr [so_gap],1
+        jmp     short so_gaplp
 
 ;--- write the lines out, forward or backward ------------------------
 so_out:
@@ -323,7 +337,15 @@ sc_lp:
         ja      sc_after
         jb      sc_before
         or      ah,ah                   ; equal - both ended?
-        jz      sc_before               ; equal lines keep their order
+        jnz     sc_more
+        ; THE SAME TEXT: the line that was read first stays first.  The
+        ; lines lie in the order they were read, so the address says
+        ; which ([esp] is EDI as it came, [esp+4] ESI).
+        mov     eax,[esp+4]
+        cmp     eax,[esp]
+        ja      sc_after
+        jmp     short sc_before
+sc_more:
         inc     esi
         inc     edi
         jmp     short sc_lp
@@ -394,6 +416,7 @@ in_hdl      dd  0                       ; stdin unless a file was named
 txt_base    dd  0
 ptr_base    dd  0
 nlines      dd  0
+so_gap      dd  0                       ; the sort's step in hand
 cmp_col     dd  0
 rev_flag    db  0
 

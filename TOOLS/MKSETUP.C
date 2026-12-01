@@ -75,7 +75,7 @@ typedef struct {
     char  name[13];                 /* its 8.3 name */
     char  packed[13];               /* the name on the Setup disk */
     char  where[8];                 /* ROOT DOS SETUP */
-    char  flags[8];                 /* S F U R from the list, P when packed */
+    char  flags[12];                /* S F U R W L from the list, P when packed */
     int   first;                    /* on disk 1, as it is */
     int   nopack;
     uint8_t *data;                  /* what goes on the disk */
@@ -91,12 +91,13 @@ static char *section[16][MAXLINES];
 static int nsection[16];
 static const char *section_names[] = {
     "setup", "files", "config", "autoexec", "config.add", "config.remove",
-    "autoexec.remove", "floppy.config", "setup.config", "setup.autoexec",
-    "cd.config", "cd.autoexec"
+    "autoexec.remove", "floppy.config", "config.net", "setup.config",
+    "setup.autoexec", "cd.config", "cd.autoexec"
 };
+/* SEC_CONFIG to SEC_NETCFG go into SETUP.INF as they are */
 enum { SEC_SETUP, SEC_FILES, SEC_CONFIG, SEC_AUTOEXEC, SEC_CFGADD,
-       SEC_CFGDROP, SEC_AUTODROP, SEC_FLCFG, SEC_SUCFG, SEC_SUAUTO,
-       SEC_CDCFG, SEC_CDAUTO, SEC_N };
+       SEC_CFGDROP, SEC_AUTODROP, SEC_FLCFG, SEC_NETCFG, SEC_SUCFG,
+       SEC_SUAUTO, SEC_CDCFG, SEC_CDAUTO, SEC_N };
 
 static char product[32] = "PM-DOS", dosdir[64] = "C:\\DOS", label[16] = "PM-DOS";
 static char version[16];
@@ -332,9 +333,9 @@ static void read_list(const char *path)
             char c = (char)toupper((unsigned char)flags[n]);
             if (c == '1') e->first = 1;
             else if (c == 'N') e->nopack = 1;
-            else if (c == 'S' || c == 'F' || c == 'U' || c == 'R') {
+            else if (c == 'S' || c == 'F' || c == 'U' || c == 'R' || c == 'W' || c == 'L') {
                 size_t l = strlen(e->flags);
-                if (l < 6) { e->flags[l] = c; e->flags[l + 1] = 0; }
+                if (l < 10 && !strchr(e->flags, c)) { e->flags[l] = c; e->flags[l + 1] = 0; }
             } else die("an unknown flag in", section[SEC_FILES][i]);
         }
         if (strcmp(e->where, "ROOT") && strcmp(e->where, "DOS") && strcmp(e->where, "SETUP"))
@@ -581,7 +582,7 @@ static void make_set(const char *outdir)
     for (i = 0; i < ncrow; i++) add_text(inf, sizeof(inf), crow[i].line);
     add_text(inf, sizeof(inf), "[keyboards]");
     for (i = 0; i < nkrow; i++) add_text(inf, sizeof(inf), krow[i].line);
-    for (s = SEC_CONFIG; s <= SEC_FLCFG; s++) {
+    for (s = SEC_CONFIG; s <= SEC_NETCFG; s++) {
         sprintf(line, "[%s]", section_names[s]);
         add_text(inf, sizeof(inf), line);
         for (i = 0; i < nsection[s]; i++) add_text(inf, sizeof(inf), section[s][i]);

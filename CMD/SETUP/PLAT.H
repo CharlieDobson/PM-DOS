@@ -86,6 +86,9 @@ int   plat_windows( void );             /* nonzero under Windows         */
 int   plat_cpu386( void );
 int   plat_boot_drive( void );
 int   plat_country_code( void );
+int   plat_packed( int drive );         /* what the running DOS says of the
+                                           drive's compression: a PK_ of
+                                           SETUP.H, 0 = none it knows of */
 
 /* the clock */
 void  plat_get_date( int *year, int *month, int *day );

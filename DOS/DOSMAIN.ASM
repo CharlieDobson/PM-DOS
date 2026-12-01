@@ -14,9 +14,10 @@
 ; service table at IOSVC - it never touches ports or the BIOS itself.
 ;
 ; Linked with:  wlink form raw bin ... order clname CODE offset=0x110000
-;               clname KBSS offset=0x1C9000
+;               clname DDATA clname KBSS offset=0x1C9000
 ;
-; THREE SEGMENTS, ONE GROUP.  _DOS is the file.  _KBSS is buffers with
+; FOUR SEGMENTS, ONE GROUP.  _DOS and _DDATA are the file, the code and
+; then the variables (see _DDATA below).  _KBSS is buffers with
 ; nothing in them, which the link puts below the arena and does not
 ; write - see KBSS_BASE in PMDOS.INC.  A file that has one closes _DOS,
 ; declares it in _KBSS with dup(?), and opens _DOS again.
@@ -42,7 +43,7 @@
                                         ; branches and the redirector agree
                                         ; on, for NETFS.INC
 
-KGRP    GROUP   _DOS, _KBSS, _KBSS2
+KGRP    GROUP   _DOS, _DDATA, _KBSS, _KBSS2
 
 _KBSS   SEGMENT USE32 DWORD PUBLIC 'KBSS'
 kbss_start  LABEL BYTE
@@ -51,6 +52,20 @@ _KBSS   ENDS
 _KBSS2  SEGMENT USE32 DWORD PUBLIC 'KBSS'
 kbss2_start LABEL BYTE
 _KBSS2  ENDS
+
+; _DDATA IS THE VARIABLES, in the file straight after the code (the link
+; puts class DDATA after class CODE).  A write to a page that holds code
+; an emulator has translated takes its slow path - about a hundred times
+; slower in QEMU, and the recompilers of others pay the same way - and a
+; Pentium's pipeline pays a little for a write that close to running
+; code.  With each file's variables after its own routines, most of the
+; kernel's pages were both: a COPY in QEMU did 528,000 such writes and
+; took 1.7 s of work against 0.9 s with them apart (DOSSYS-14, measured
+; 2026-11-30).  A file with variables closes _DOS, opens _DDATA, and opens
+; _DOS again after them, as for _KBSS.
+_DDATA  SEGMENT USE32 DWORD PUBLIC 'DDATA'
+ddata_start LABEL BYTE
+_DDATA  ENDS
 
 _DOS    SEGMENT USE32 PUBLIC 'CODE'
         ASSUME  CS:KGRP, DS:KGRP, ES:KGRP, SS:KGRP
@@ -861,6 +876,22 @@ kbss_stop:
                                         ; after NDLOAD.INC (nd_find_flag) and
                                         ; INT21.INC (i21_ok, the frame)
 
+; THE LAST PAGE OF CODE HAS NO VARIABLES ON IT.  _DOS is padded to the
+; next 4K line, so that _DDATA, which the link puts straight after it,
+; starts on a page of its own (this file is loaded at 110000h, on one) -
+; otherwise the first variables in _DDATA share a page with the code's
+; last routines, and they were FAT.INC's lfn_expect and lfn_ok, written
+; for every directory entry read.  The padding costs the file up to 4K
+; and the machine nothing: the kernel's room runs to KBSS_BASE whatever
+; the file's length.
+ddata_pad   =   ( 1000h - ( ( $ - dos_entry ) AND 0FFFh ) ) AND 0FFFh
+IF ddata_pad
+        db      ddata_pad dup (0)
+ENDIF
+
+_DOS    ENDS
+_DDATA  SEGMENT
+
 ;=====================================================================
 ; Data
 ;=====================================================================
@@ -908,7 +939,7 @@ msgKbss     db  'PMDOS.SYS: linked for the wrong KBSS address',13,10,0
 ; older than 0.70, the first to carry it.
 ver_tag     db  'PMDOSVER',PMDOS_MAJOR,PMDOS_MINOR
 
-_DOS    ENDS
+_DDATA  ENDS
 
 _KBSS   SEGMENT
 IF ($ - kbss_start) AND 3

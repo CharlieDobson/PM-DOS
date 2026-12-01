@@ -32,6 +32,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _CT     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_CT, DS:_CT, ES:_CT, SS:_CT
         ORG     0
@@ -461,99 +463,25 @@ ws_no:
 ; The three verdicts, so that every check reads the same way down the
 ; screen and a missing one is a gap rather than prose.
 ;=====================================================================
-ok:
-        push    dx
-        mov     dx,OFFSET msg_ok
-        call    puts
-        pop     dx
-        ret
-bad:
-        push    dx
-        mov     dx,OFFSET msg_bad
-        call    puts
-        pop     dx
-        inc     byte ptr [failures]
-        ret
+        TQ_SAYMSG ok, dx, msg_ok, puts
+        TQ_BAD_AFTER msg_bad, puts, failures
 
 ;=====================================================================
 ; Output helpers, the same ones every 16-bit test in this tree uses.
 ;=====================================================================
-puts:
-        push    ax
-        mov     ah,09h
-        int     21h
-        pop     ax
-        ret
-putc:
-        push    ax
-        push    dx
-        mov     ah,02h
-        int     21h
-        pop     dx
-        pop     ax
-        ret
-crlf:
-        push    dx
-        mov     dx,OFFSET msg_crlf
-        call    puts
-        pop     dx
-        ret
+        TQ_PUTS ax
+        TQ_PUTC
+        TQ_SAYMSG crlf, dx, msg_crlf, puts
 
 ;--- AL in hex, two digits -------------------------------------------
-put2:
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
-put1:
-        push    ax
-        and     al,0Fh
-        add     al,'0'
-        cmp     al,'9'
-        jbe     p1_go
-        add     al,7
-p1_go:
-        mov     dl,al
-        call    putc
-        pop     ax
-        ret
+        TQ_PUT2_FALL
+        TQ_PUT1_AX
 
 ;--- AX in hex, four digits ------------------------------------------
-put4:
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-        call    put2
-        ret
+        TQ_PUT4_CALL
 
 ;--- AL in decimal, up to three digits, no padding -------------------
-put2d:
-        push    ax
-        push    bx
-        push    cx
-        push    dx
-        movzx   ax,al
-        mov     bx,10
-        xor     cx,cx
-d_div:
-        xor     dx,dx
-        div     bx
-        push    dx
-        inc     cx
-        or      ax,ax
-        jnz     d_div
-d_put:
-        pop     ax
-        add     al,'0'
-        mov     dl,al
-        call    putc
-        loop    d_put
-        pop     dx
-        pop     cx
-        pop     bx
-        pop     ax
-        ret
+        TQ_PUT2D
 
 ;=====================================================================
 failures    db  0

@@ -84,25 +84,21 @@ begin:
         xor     ah,ah
         mul     word ptr [bpbSecPerFAT]
         add     ax,[bpbRsvdSec]
-        push    ax
 
-        ; root sectors = RootEnts * 32 / BytesPerSec  (assumes 512)
-        mov     ax,[bpbRootEnts]
+        ; root sectors = RootEnts * 32 / BytesPerSec  (assumes 512), in
+        ; DX and then CX: AX keeps the first root sector, and the MUL
+        ; above has done with DX
+        mov     dx,[bpbRootEnts]
         mov     cl,4
-        shr     ax,cl
-        mov     cx,ax
+        shr     dx,cl
+        mov     cx,dx
 
-        pop     ax
-        push    ax                      ; keep first root sector
-        push    cx                      ; keep root sector count
         mov     bx,ROOTSEG
         mov     es,bx
         xor     bx,bx
-        call    readmany
+        call    readmany                ; AX and CX come back as they went
 
         ; data area starts right after the root directory
-        pop     cx
-        pop     ax
         add     ax,cx
         mov     [datastart],ax
 
@@ -145,10 +141,8 @@ loadlp:
         sub     ax,2
         mov     cl,[bpbSecPerClus]
         xor     ch,ch
-        push    cx
-        mul     cx
+        mul     cx                      ; DX:AX only: CX is still the count
         add     ax,[datastart]
-        pop     cx
         call    readmany                ; advances BX by CX*512
 
         ; next cluster: FAT12 entry at (cluster + cluster/2)
@@ -156,11 +150,9 @@ loadlp:
         mov     si,ax
         shr     si,1
         add     si,ax                   ; SI = byte offset into the FAT
-        push    es
-        mov     dx,FATSEG
-        mov     es,dx
-        mov     dx,es:[si]
-        pop     es
+        ; the FAT is at FATSEG:0, which DS reaches too: DS is 07C0h, and
+        ; the entry is that many bytes further on from DS:SI
+        mov     dx,[si + (FATSEG - 07C0h) * 16]
         test    ax,1
         jz      even_ent
         mov     cl,4
@@ -258,10 +250,10 @@ fatal:
 
 ;---------------------------------------------------------------------
 ; puts - write the ASCIIZ string at DS:SI via the BIOS teletype call.
+;        AX and BX are not kept: fatal is the only caller, and has no
+;        use for them.
 ;---------------------------------------------------------------------
 puts:
-        push    ax
-        push    bx
         mov     bx,0007h
 putlp:
         lodsb
@@ -271,8 +263,6 @@ putlp:
         int     10h
         jmp     short putlp
 putdone:
-        pop     bx
-        pop     ax
         ret
 
 ;---------------------------------------------------------------------

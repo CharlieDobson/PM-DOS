@@ -68,6 +68,9 @@ REDIR_RMDIR     EQU     12
 REDIR_RENAME    EQU     13
 REDIR_INFO      EQU     9               ; NR_SIZELO/HI, NR_POSLO/HI, NR_COUNT, NR_RESULT
 REDIR_ISDIR     EQU     14
+REDIR_GETATTR   EQU     15              ; NR_PATH's attribute byte -> NR_ATTR
+REDIR_SETATTR   EQU     20              ; NR_PATH's attributes from NR_ATTR
+REDIR_UNC       EQU     21              ; the drive's "\\server\share" -> NR_PATH
 REDIR_RESUME    EQU     1000h
 REDIR_PENDING   EQU     0FFh
 N2_SRCH_FILTER  EQU     80h             ; SMBFS: a directory search (native's SRCH_FILTER)
@@ -80,6 +83,7 @@ N2_DATASIZE     EQU     512             ; the read bounce buffer, in RMDOS's own
 ;--- PMDOS.386's V86 API ---------------------------------------------
 N2_DEVID        EQU     504Dh           ; the VxD's device id ("PM")
 N2_PDAPI_REDIR  EQU     1               ; the redirector sub-function
+N2_PDAPI_XBUF   EQU     4               ; ...and the transfer buffer's size (0.72)
 N2_POLLMAX      EQU     60000           ; a wedged op gives up, it does not hang
 
 ;--- the 21-byte search state this server keeps in SEARCHBUF ----------
@@ -136,6 +140,16 @@ n2_serve:
         je      n2sv_cds                ; remove directory
         cmp     al,11h
         je      n2sv_cds                ; rename: by THISCDS (two paths)
+        cmp     al,0Fh
+        je      n2sv_cds                ; get attributes: by THISCDS (a path)
+        cmp     al,0Eh
+        je      n2sv_cds                ; set attributes: likewise
+        ; 111Eh, 5Fh's list, is NOT served, on purpose.  Answering 5F02h
+        ; with the kernel's letters (tried 2026-11-27) told Windows' *DOSNET
+        ; at start-up that a real-mode network was there, and from then on
+        ; every call Windows made on the letter took about 0.6 s longer: a
+        ; 1.44MB copy from 7 to 59 seconds, QEMU and 86Box alike.  Windows
+        ; programs get the share's name from PMNET.DRV instead (n2_uncapi).
         jmp     n2_notours              ; a redirector call we do not serve
 n2sv_cds:
         call    n2_cdsletter            ; ZF + n2_letter if THISCDS is ours
@@ -175,6 +189,10 @@ n2_dispatch:
         je      n2_rmdir
         cmp     al,11h
         je      n2_rename
+        cmp     al,0Fh
+        je      n2_getattr
+        cmp     al,0Eh
+        je      n2_setattr              ; RMNET3.INC, behind the slots
         jmp     n2_chdir                ; al = 05h
 
 n2_notours:
@@ -197,35 +215,29 @@ n2_ok:
 n2_findfirst:
         call    n2_reqzero
         mov     dword ptr [n2_req+NR_OP],REDIR_FINDFIRST
-        ; the path, after the "X:" prefix, out of the SDA
+        ; the path, after the "X:" prefix, out of the SDA - by
+        ; n2_setpath, as every other call's is.  This had an older
+        ; copy of that loop whose NUL, for a name of 260 characters,
+        ; went one byte past the field.
+        call    n2_setpath
         push    es
         mov     es,word ptr [rd_lowseg]
-        mov     si,word ptr es:[RL_SDA+SD_WFP]
-        add     si,2                            ; past "N:"
-        mov     di,OFFSET n2_req + NR_PATH
-        mov     cx,260
-nff_path:
-        mov     al,es:[si]
-        mov     [di],al
-        or      al,al
-        jz      nff_pathok
-        inc     si
-        inc     di
-        loop    nff_path
-        mov     byte ptr [di],0
-nff_pathok:
         movzx   eax,byte ptr es:[RL_SDA+SD_SATTR]
         pop     es
         or      al,N2_SRCH_FILTER               ; a directory search, as native net_find
         mov     dword ptr [n2_req+NR_ATTR],eax
-        call    n2_pdapi
+        call    n2_do
         jc      nff_nofile
-        cmp     dword ptr [n2_req+NR_STATUS],0
-        jne     nff_nofile
         call    n2_fillsrch
         jmp     n2_ok
+        ; THE ANSWER IS THE CALL'S: $FIND_FIRST hands a redirector's code
+        ; straight back (DOS4SRC dos\search.asm), so it has to be DOS's
+        ; own - nothing matched 18, as on a disk, and a directory that is
+        ; not there 3.  This said 2 for both, and for "O:\" (18 too).
 nff_nofile:
-        mov     ax,ERR_NOFILE
+        cmp     ax,ERR_NOFILE
+        jne     n2_fail                 ; 3, or the driver's own reason
+        mov     ax,N2_ERR_NOMORE
         jmp     n2_fail
 
 ;---------------------------------------------------------------------
@@ -245,10 +257,8 @@ n2_findnext:
         mov     dword ptr [n2_req+NR_GEN],eax
         mov     eax,[n2_saveidx]
         mov     dword ptr [n2_req+NR_COUNT],eax
-        call    n2_pdapi
+        call    n2_do
         jc      nfn_nomore
-        cmp     dword ptr [n2_req+NR_STATUS],0
-        jne     nfn_nomore
         call    n2_fillsrch
         jmp     n2_ok
 nfn_nomore:
@@ -266,10 +276,8 @@ n2_diskinfo:
         push    edi
         call    n2_reqzero
         mov     dword ptr [n2_req+NR_OP],REDIR_INFO
-        call    n2_pdapi
+        call    n2_do
         jc      ndi_guess
-        cmp     dword ptr [n2_req+NR_STATUS],0
-        jne     ndi_guess
         mov     eax,dword ptr [n2_req+NR_COUNT]         ; sectors per unit
         mul     dword ptr [n2_req+NR_RESULT]            ; x bytes per sector
         jc      ndi_guess
@@ -344,22 +352,29 @@ n2_mkdir:
         jmp     n2_pathop
 n2_rmdir:
         mov     dword ptr [n2_pathfn],REDIR_RMDIR
+        jmp     short n2_pathop
+
+;---------------------------------------------------------------------
+; 110Fh GET ATTRIBUTES - the same shape, and the attribute byte in AX
+; when it worked: the kernel's own 4300h on a net drive asks the driver
+; the same question (NETFS.INC, net_attr).  File Manager reads a file's
+; attributes before it copies it and for File > Properties; unserved,
+; its copies off a net drive stopped with "Invalid MS-DOS function"
+; (2026-11-26).  110Eh, setting them, is in RMNET3.INC.
+;---------------------------------------------------------------------
+n2_getattr:
+        mov     dword ptr [n2_pathfn],REDIR_GETATTR
 n2_pathop:
         call    n2_reqzero
         mov     eax,[n2_pathfn]
         mov     dword ptr [n2_req+NR_OP],eax
         call    n2_setpath
-        call    n2_pdapi
-        jc      n2po_fail
-        cmp     dword ptr [n2_req+NR_STATUS],0
-        jne     n2po_status
+        call    n2_do                           ; AX = why, on failure
+        jc      n2_fail
+        cmp     dword ptr [n2_pathfn],REDIR_GETATTR
+        jne     n2_ok
+        movzx   ax,byte ptr [n2_req+NR_ATTR]
         jmp     n2_ok
-n2po_status:
-        mov     ax,word ptr [n2_req+NR_STATUS]
-        jmp     n2_fail
-n2po_fail:
-        mov     ax,ERR_ACCESS                   ; the bridge was not there
-        jmp     n2_fail
 
 ;---------------------------------------------------------------------
 ; 1111h RENAME - the SDA names both: the old name at WFP_START (SD_WFP)
@@ -399,17 +414,9 @@ nrn_term:
         pop     cx
         pop     di
         pop     si
-        call    n2_pdapi
-        jc      nrn_nobridge
-        cmp     dword ptr [n2_req+NR_STATUS],0
-        jne     nrn_status
+        call    n2_do                           ; AX = why, on failure
+        jc      n2_fail
         jmp     n2_ok
-nrn_status:
-        mov     ax,word ptr [n2_req+NR_STATUS]
-        jmp     n2_fail
-nrn_nobridge:
-        mov     ax,ERR_ACCESS
-        jmp     n2_fail
 
 ;---------------------------------------------------------------------
 ; n2_setpath - copy the SDA's path (WFP_START), past its "X:" prefix,
@@ -457,8 +464,8 @@ n2_open:
         mov     byte ptr [n2_crdisp],0
         cmp     al,17h
         jne     n2o_nocreate
-        mov     byte ptr [n2_crdisp],1                  ; create/truncate
-n2o_nocreate:
+        call    n2_crwhich                      ; create or empty, or 5Bh's
+n2o_nocreate:                                   ; create only (RMNET3.INC)
         mov     word ptr [n2_sftptr],di
         mov     word ptr [n2_sftptr+2],es
         movzx   eax,word ptr es:[di+SFT_MODE]
@@ -468,27 +475,12 @@ n2o_nocreate:
         mov     dword ptr [n2_req+NR_COUNT],eax         ; access
         movzx   eax,byte ptr [n2_crdisp]
         mov     dword ptr [n2_req+NR_SPARE],eax         ; disposition
-        push    es
-        mov     es,word ptr [rd_lowseg]
-        mov     si,word ptr es:[RL_SDA+SD_WFP]
-        add     si,2                                    ; past "N:"
-        mov     di,OFFSET n2_req + NR_PATH
-        mov     cx,260
-n2o_path:
-        mov     al,es:[si]
-        mov     [di],al
-        or      al,al
-        jz      n2o_pathok
-        inc     si
-        inc     di
-        loop    n2o_path
-        mov     byte ptr [di],0
-n2o_pathok:
-        pop     es
+        call    n2_setpath                              ; the name, past "N:"
         call    n2_pdapi
         jc      n2o_fail
-        cmp     dword ptr [n2_req+NR_STATUS],0
-        jne     n2o_fail
+        mov     ax,word ptr [n2_req+NR_STATUS]  ; the driver's DOS error: 80
+        or      ax,ax                           ; for 5Bh's file that is
+        jnz     n2_fail                         ; there, 5 for a refusal
         les     di,dword ptr [n2_sftptr]
         movzx   ax,byte ptr [n2_letter]                 ; the net letter in bits 0-5, so
         or      ax,8040h                                ; read and close recover the drive;
@@ -513,13 +505,21 @@ n2o_fail:
         jmp     n2_fail
 
 ;---------------------------------------------------------------------
-; 1108h READ - ES:DI = the SFT, the SDA's DTA = where the data goes,
-; BYTPOS = the file position, CX = the count.  Read it from the server a
-; bounce-buffer-full at a time into RMDOS's own low (identity-mapped)
-; buffer, copy each chunk into the caller's buffer, advance the SFT's
-; position, and answer CX = what was read.
+; READ AND WRITE ARE ONE TRIP LOOP: a request for the next piece at the
+; file's position, the piece moved straight to or from the caller's
+; buffer when the bridge can reach it (n2_dirmax) and through n2_data
+; when it cannot.  What stays each one's own: which way the bytes are
+; copied around the trip, read stopping at a zero answer and write at a
+; short one, and write growing the file.  They were written out twice
+; until 2026-11-30.
+;
+; n2_rwbegin - ES:DI = the SFT, CX = the count: the SFT, its driver
+;              handle, the count, the file position (BYTPOS) and the
+;              caller's buffer (the SDA's DTA) kept, nothing done yet,
+;              and n2_dmax = what one trip may carry straight to or from
+;              that buffer (0: through n2_data).  EAX, ECX lost.
 ;---------------------------------------------------------------------
-n2_read:
+n2_rwbegin:
         mov     word ptr [n2_sftptr],di
         mov     word ptr [n2_sftptr+2],es
         mov     eax,dword ptr es:[di+SFT_START]
@@ -531,22 +531,63 @@ n2_read:
         mov     eax,dword ptr es:[RL_SDA+SD_BYTPOS]
         mov     [n2_pos],eax
         mov     ax,word ptr es:[RL_SDA+SD_DTA]
-        mov     word ptr [n2_dstptr],ax
+        mov     word ptr [n2_uptr],ax
         mov     ax,word ptr es:[RL_SDA+SD_DTA+2]
-        mov     word ptr [n2_dstptr+2],ax
+        mov     word ptr [n2_uptr+2],ax
         pop     es
         mov     dword ptr [n2_done],0
-nrd_loop:
+        movzx   eax,word ptr [n2_uptr+2]                ; the caller's buffer, flat
+        shl     eax,4
+        movzx   ecx,word ptr [n2_uptr]
+        add     eax,ecx
+        mov     [n2_uflat],eax
+        mov     ecx,[n2_total]
+        call    n2_dirmax
+        mov     [n2_dmax],eax
+        ret
+
+;--- n2_rwnext - the next trip: EAX = n2_chunk = what is left, no more
+;--- than a trip carries; ZF when nothing is left.  ECX lost.
+n2_rwnext:
         mov     eax,[n2_total]
         sub     eax,[n2_done]
-        jz      nrd_end
-        cmp     eax,N2_DATASIZE
-        jbe     nrd_chunk
-        mov     eax,N2_DATASIZE
-nrd_chunk:
+        jz      nrw_out
+        mov     ecx,[n2_dmax]                           ; straight to or from the
+        or      ecx,ecx                                 ; caller, or n2_data's
+        jnz     nrw_cap
+        mov     ecx,N2_DATASIZE
+nrw_cap:
+        cmp     eax,ecx
+        jbe     nrw_chunk
+        mov     eax,ecx
+nrw_chunk:
         mov     [n2_chunk],eax
+        or      eax,eax                                 ; ZF clear: there is some
+nrw_out:
+        ret
+
+;--- n2_rwbuf - EAX = where this trip's bytes go or come from, flat: the
+;--- caller's buffer past what is done, or n2_data.  Nothing else changed.
+n2_rwbuf:
+        mov     eax,[n2_uflat]
+        add     eax,[n2_done]
+        cmp     dword ptr [n2_dmax],0
+        jne     nrb_out
+        xor     eax,eax
+        mov     ax,cs
+        shl     eax,4
+        add     eax,OFFSET n2_data
+nrb_out:
+        ret
+
+;--- n2_rwtrip - EBX = REDIR_READ or REDIR_WRITE, EAX = n2_rwbuf's
+;--- address: the request for n2_chunk bytes at the position plus what is
+;--- done, sent.  -> EAX = what the driver moved, never more than
+;--- n2_chunk; ZF when nothing (the bridge, the server, or a 0).  ECX lost.
+n2_rwtrip:
+        push    eax
         call    n2_reqzero
-        mov     dword ptr [n2_req+NR_OP],REDIR_READ
+        mov     dword ptr [n2_req+NR_OP],ebx
         mov     eax,[n2_handle]
         mov     dword ptr [n2_req+NR_HANDLE],eax
         mov     eax,[n2_pos]
@@ -554,30 +595,49 @@ nrd_chunk:
         mov     dword ptr [n2_req+NR_POSLO],eax
         mov     eax,[n2_chunk]
         mov     dword ptr [n2_req+NR_COUNT],eax
-        xor     eax,eax                                 ; the bounce buffer, flat linear
-        mov     ax,cs
-        shl     eax,4
-        add     eax,OFFSET n2_data
+        pop     eax
         mov     dword ptr [n2_req+NR_BUFPTR],eax
-        call    n2_pdapi
-        jc      nrd_end
-        cmp     dword ptr [n2_req+NR_STATUS],0
-        jne     nrd_end
+        call    n2_do
+        mov     eax,0                                   ; (MOV: the carry stays)
+        jc      nrt_out
         mov     eax,dword ptr [n2_req+NR_RESULT]
+        cmp     eax,[n2_chunk]                          ; never more than was asked:
+        jbe     nrt_out                                 ; the copies are sized by it
+        mov     eax,[n2_chunk]
+nrt_out:
         or      eax,eax
+        ret
+
+;---------------------------------------------------------------------
+; 1108h READ - ES:DI = the SFT, the SDA's DTA = where the data goes,
+; BYTPOS = the file position, CX = the count.  Each trip's bytes land in
+; the caller's buffer, straight or through n2_data; a short trip is the
+; end of the file.  The SFT's position advances; CX answers what was
+; read.
+;---------------------------------------------------------------------
+n2_read:
+        call    n2_rwbegin
+nrd_loop:
+        call    n2_rwnext
         jz      nrd_end
+        call    n2_rwbuf
+        mov     ebx,REDIR_READ
+        call    n2_rwtrip                               ; -> EAX = bytes read
+        jz      nrd_end
+        cmp     dword ptr [n2_dmax],0
+        jne     nrd_moved                               ; already in the caller's buffer
         push    es                                      ; copy the chunk to the caller
-        mov     es,word ptr [n2_dstptr+2]
-        mov     di,word ptr [n2_dstptr]
+        mov     es,word ptr [n2_uptr+2]
+        mov     di,word ptr [n2_uptr]
         add     di,word ptr [n2_done]
         mov     si,OFFSET n2_data
         mov     cx,ax                                   ; the bytes read (<= N2_DATASIZE)
         cld
         rep     movsb
         pop     es
+nrd_moved:
         add     [n2_done],eax
-        mov     ebx,[n2_chunk]
-        cmp     eax,ebx
+        cmp     eax,[n2_chunk]
         jb      nrd_end                                 ; short: end of file
         jmp     nrd_loop
 nrd_end:
@@ -589,83 +649,62 @@ nrd_end:
 
 ;---------------------------------------------------------------------
 ; 1109h WRITE - ES:DI = the SFT, the SDA's DTA = the source, BYTPOS the
-; file position, CX the count (the mirror of read).  The source goes to
-; the server a bounce-buffer-full at a time: each chunk is copied from
-; the caller's buffer into RMDOS's own low (identity-mapped) buffer,
-; which SMBFS reads in the bridge window.  The SFT's position advances,
-; its size grows past the old end, and CX answers what was written - a
-; count short of what was asked is how DOS learns the disk is full.
+; file position, CX the count (the mirror of read).  Each trip's bytes
+; come from the caller's buffer, straight or copied into n2_data first.
+; The SFT's position advances, its size grows past the old end, and CX
+; answers what was written - a count short of what was asked is how DOS
+; learns the disk is full.
 ;---------------------------------------------------------------------
 n2_write:
-        mov     word ptr [n2_sftptr],di
-        mov     word ptr [n2_sftptr+2],es
-        mov     eax,dword ptr es:[di+SFT_START]
-        mov     [n2_handle],eax
-        movzx   eax,cx
-        mov     [n2_total],eax
-        push    es
-        mov     es,word ptr [rd_lowseg]
-        mov     eax,dword ptr es:[RL_SDA+SD_BYTPOS]
-        mov     [n2_pos],eax
-        mov     ax,word ptr es:[RL_SDA+SD_DTA]
-        mov     word ptr [n2_srcptr],ax
-        mov     ax,word ptr es:[RL_SDA+SD_DTA+2]
-        mov     word ptr [n2_srcptr+2],ax
-        pop     es
-        mov     dword ptr [n2_done],0
-nwr_loop:
-        mov     eax,[n2_total]
-        sub     eax,[n2_done]
-        jz      nwr_end
-        cmp     eax,N2_DATASIZE
-        jbe     nwr_chunk
-        mov     eax,N2_DATASIZE
-nwr_chunk:
-        mov     [n2_chunk],eax
-        ; this chunk from the caller's buffer into the bounce buffer; the
-        ; our-segment reads take a CS override, so the order in which DS
-        ; is reloaded to the source segment does not matter
-        push    ds
-        push    es
-        mov     si,word ptr cs:[n2_srcptr]
-        add     si,word ptr cs:[n2_done]
-        mov     cx,word ptr cs:[n2_chunk]
-        mov     di,OFFSET n2_data
-        push    cs
-        pop     es                                      ; ES:DI = ours:n2_data
-        mov     ds,word ptr cs:[n2_srcptr+2]            ; DS:SI = the caller's buffer
-        cld
-        rep     movsb
-        pop     es
-        pop     ds
+        call    n2_rwbegin
+        cmp     dword ptr [n2_total],0
+        jne     nwr_loop
+        ; A WRITE OF NOTHING CUTS THE FILE AT THE POSITION, or stretches it
+        ; to there, as MS-DOS's own write does: one request for 0 bytes,
+        ; which the driver turns into the server's end of file, and the
+        ; file's size is the position after it.  Until 2026-11-30 nothing
+        ; was sent and the file kept its length.
         call    n2_reqzero
         mov     dword ptr [n2_req+NR_OP],REDIR_WRITE
         mov     eax,[n2_handle]
         mov     dword ptr [n2_req+NR_HANDLE],eax
         mov     eax,[n2_pos]
-        add     eax,[n2_done]
         mov     dword ptr [n2_req+NR_POSLO],eax
-        mov     eax,[n2_chunk]
-        mov     dword ptr [n2_req+NR_COUNT],eax
-        xor     eax,eax                                 ; the bounce buffer, flat linear
-        mov     ax,cs
-        shl     eax,4
-        add     eax,OFFSET n2_data
-        mov     dword ptr [n2_req+NR_BUFPTR],eax
-        call    n2_pdapi
-        jc      nwr_end
-        cmp     dword ptr [n2_req+NR_STATUS],0
-        jne     nwr_end
-        mov     eax,dword ptr [n2_req+NR_RESULT]
-        or      eax,eax
+        call    n2_do                                   ; AX = why, on failure
+        jc      n2_fail
+        les     di,dword ptr [n2_sftptr]
+        mov     eax,[n2_pos]
+        mov     dword ptr es:[di+SFT_SIZE],eax
+        xor     cx,cx
+        jmp     n2_ok
+nwr_loop:
+        call    n2_rwnext
         jz      nwr_end
-        mov     ebx,[n2_chunk]
-        cmp     eax,ebx
-        jbe     nwr_okcnt
-        mov     eax,ebx                                 ; never more than was sent
-nwr_okcnt:
+        cmp     dword ptr [n2_dmax],0
+        jne     nwr_buf                                 ; straight: nothing to copy
+        ; this chunk from the caller's buffer into the bounce buffer; the
+        ; our-segment reads take a CS override, so the order in which DS
+        ; is reloaded to the source segment does not matter
+        push    ds
+        push    es
+        mov     si,word ptr cs:[n2_uptr]
+        add     si,word ptr cs:[n2_done]
+        mov     cx,word ptr cs:[n2_chunk]
+        mov     di,OFFSET n2_data
+        push    cs
+        pop     es                                      ; ES:DI = ours:n2_data
+        mov     ds,word ptr cs:[n2_uptr+2]              ; DS:SI = the caller's buffer
+        cld
+        rep     movsb
+        pop     es
+        pop     ds
+nwr_buf:
+        call    n2_rwbuf
+        mov     ebx,REDIR_WRITE
+        call    n2_rwtrip                               ; -> EAX = bytes written
+        jz      nwr_end
         add     [n2_done],eax
-        cmp     eax,ebx
+        cmp     eax,[n2_chunk]
         jb      nwr_end                                 ; short: the disk is full
         jmp     nwr_loop
 nwr_end:
@@ -702,6 +741,17 @@ n2_close:
         call    n2_reqzero
         mov     dword ptr [n2_req+NR_OP],REDIR_CLOSE
         mov     dword ptr [n2_req+NR_HANDLE],eax
+        ; 5701h DATED IT (fn57, f57_netset): the date goes to the server
+        ; with the close, as MS-DOS leaves it to a redirector's close to do.
+        ; Without it the file kept the time of its last write, and every
+        ; copy File Manager made onto a share was dated when it was made.
+        test    byte ptr es:[di+SFT_DEVINFO+1],NF_NODATE
+        jz      ncl_send
+        mov     ax,word ptr es:[di+SFT_DATE]
+        shl     eax,16
+        mov     ax,word ptr es:[di+SFT_TIME]
+        mov     dword ptr [n2_req+NR_TIMEDATE],eax
+ncl_send:
         call    n2_pdapi
 ncl_done:
         jmp     n2_ok
@@ -868,6 +918,10 @@ n2_cdsletter:
         jne     n2cl_no
         mov     ax,word ptr es:[RL_SDA+SD_THISCDS]
         sub     ax,RL_CDS
+        cmp     ax,RL_NCDS * RL_CDSLEN  ; not a structure of the array (below
+        jae     n2cl_no                 ; it wraps to above): a quotient the
+                                        ; DIV would fault on.  RMCD's cd_mine
+                                        ; has always asked; this had not
         xor     dx,dx
         mov     dl,CDS_LEN
         div     dl                      ; AL = letter, AH = remainder
@@ -955,6 +1009,29 @@ n2_reqzero:
         pop     eax
         ret
 
+;---------------------------------------------------------------------
+; n2_do - n2_pdapi, and the answer as a redirector gives one: CF clear
+;         when the server said yes; CF with AX = ERR_ACCESS when the
+;         bridge would not carry the request, or AX = the server's
+;         status.  Other registers as n2_pdapi leaves them.  Ten calls
+;         spelled this out until 2026-11-30; n2_open does not use it,
+;         because it says "file not found" when the bridge is not there.
+;---------------------------------------------------------------------
+n2_do:
+        call    n2_pdapi
+        jc      ndo_bridge
+        cmp     dword ptr [n2_req+NR_STATUS],0
+        jne     ndo_status
+        ret                                     ; (a CMP with 0 leaves CF clear)
+ndo_bridge:
+        mov     ax,ERR_ACCESS
+        stc
+        ret
+ndo_status:
+        mov     ax,word ptr [n2_req+NR_STATUS]
+        stc
+        ret
+
 ;=====================================================================
 ; n2_pdapi - run [n2_req] to completion through PMDOS.386's V86 API.
 ; The op is in NR_OP.  -> CF clear and NR_STATUS = the result (0 = ok);
@@ -974,30 +1051,21 @@ n2_reqzero:
 ; the kernel itself.  PE set is a monitor's V86 mode, and the VxD's.
 ;=====================================================================
 n2_pdapi:
+        ; BUSY while the request is out: the V86 path gives the time slice
+        ; away between polls, and PMNET.DRV's question (n2_uncapi) from
+        ; another VM then must not take n2_req from under it
+        mov     byte ptr [n2_busy],1
+        call    n2_pdrun
+        mov     byte ptr [n2_busy],0            ; (MOV keeps the carry)
+        ret
+n2_pdrun:
         smsw    ax
         test    al,1
         jnz     n2p_v86
         jmp     rb_redir
 n2p_v86:
-        cmp     word ptr [n2_apiseg],0
-        jne     n2p_have
-        cmp     byte ptr [n2_apitried],0
-        jne     n2p_noapi
-        mov     byte ptr [n2_apitried],1
-        push    es
-        push    di
-        xor     di,di
-        mov     es,di
-        mov     ax,1684h
-        mov     bx,N2_DEVID
-        int     2Fh                     ; -> ES:DI, WIN386 answers it
-        mov     ax,es
-        or      ax,di
-        jz      n2p_noapi_pop
-        mov     word ptr [n2_apioff],di
-        mov     word ptr [n2_apiseg],es
-        pop     di
-        pop     es
+        call    n2_getapi
+        jc      n2p_noapi
 n2p_have:
         push    cx
         mov     cx,N2_POLLMAX
@@ -1020,11 +1088,89 @@ n2p_done:
         pop     cx
         clc
         ret
-n2p_noapi_pop:
-        pop     di
-        pop     es
 n2p_noapi:
         stc
+        ret
+
+;---------------------------------------------------------------------
+; n2_getapi - PMDOS.386's V86 API entry into [n2_apient], asked for
+; once (INT 2Fh 1684h, which WIN386 answers).  CF when there is none.
+; AX and BX not kept.
+;---------------------------------------------------------------------
+n2_getapi:
+        cmp     word ptr [n2_apiseg],0
+        jne     n2g_have
+        cmp     byte ptr [n2_apitried],0
+        jne     n2g_none
+        mov     byte ptr [n2_apitried],1
+        push    es
+        push    di
+        xor     di,di
+        mov     es,di
+        mov     ax,1684h
+        mov     bx,N2_DEVID
+        int     2Fh                     ; -> ES:DI
+        mov     ax,es
+        or      ax,di
+        jz      n2g_nopop
+        mov     word ptr [n2_apioff],di
+        mov     word ptr [n2_apiseg],es
+        pop     di
+        pop     es
+n2g_have:
+        clc
+        ret
+n2g_nopop:
+        pop     di
+        pop     es
+n2g_none:
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; n2_dirmax - EAX = the caller's buffer, flat; ECX = the bytes asked
+; for.  -> EAX = how many one trip may move STRAIGHT between the server
+; and that buffer, or 0: every trip goes through n2_data, 512 bytes.
+; Each 512-byte trip is a request to the server, so a big copy made
+; that way crawled (1.44MB in 28 seconds on the QEMU rig).
+;   Real mode (standard mode's DOS calls, or no Windows): the address
+;   is a physical one, which the kernel's identity map reads as itself
+;   - below A0000h, clear of both of the map's exceptions (IO\PAGING.INC:
+;   the A20 alias and backed upper memory).  The whole request goes.
+;   V86: the address is the VM's own, which the kernel would take for
+;   some other page.  PMDOS.386 copies through a transfer buffer of its
+;   own when it has one, and PDAPI_XBUF says how big; an older one fails
+;   the call and the answer stays 0.
+; Other registers kept.
+;---------------------------------------------------------------------
+n2_dirmax:
+        push    bx
+        push    edx
+        mov     edx,eax
+        smsw    ax
+        test    al,1
+        jnz     ndm_v86
+        add     edx,ecx
+        mov     eax,10000h
+        cmp     edx,0A0000h
+        jbe     ndm_out
+        xor     eax,eax
+        jmp     short ndm_out
+ndm_v86:
+        cmp     byte ptr [n2_xbtried],0
+        jne     ndm_known
+        mov     byte ptr [n2_xbtried],1
+        call    n2_getapi
+        jc      ndm_known
+        mov     ax,N2_PDAPI_XBUF
+        call    dword ptr [n2_apient]   ; -> AX = the size, CF clear
+        jc      ndm_known
+        mov     [n2_xbsize],ax
+ndm_known:
+        movzx   eax,word ptr [n2_xbsize]
+ndm_out:
+        pop     edx
+        pop     bx
         ret
 
 ;=====================================================================
@@ -1041,8 +1187,8 @@ n2_saveidx  dd  0
 n2_sig      dd  0                       ; a net file's SFT_DEVPTR points here - the
                                         ; address is the signature, not the value
 n2_sftptr   dd  0                       ; the SFT a handle call is about, far
-n2_dstptr   dd  0                       ; a read's destination, far
-n2_srcptr   dd  0                       ; a write's source (the caller's DTA), far
+n2_uptr     dd  0                       ; a read's destination or a write's
+                                        ; source (the caller's DTA), far
 n2_pathfn   dd  0                       ; a path op's REDIR_* function
 n2_crdisp   db  0                       ; open (0) or create/truncate (1)
 n2_handle   dd  0                       ; the driver's open-file handle
@@ -1050,5 +1196,11 @@ n2_pos      dd  0                       ; a read's start position
 n2_total    dd  0                       ; bytes a read asked for
 n2_done     dd  0                       ; ...and moved so far
 n2_chunk    dd  0                       ; this slice's byte count
+n2_uflat    dd  0                       ; a read's or write's caller buffer, flat
+n2_dmax     dd  0                       ; ...the most one trip moves straight to or
+                                        ; from it (n2_dirmax), 0 = through n2_data
+n2_xbsize   dw  0                      ; PMDOS.386's transfer buffer (PDAPI_XBUF),
+n2_xbtried  db  0                       ; 0 = none; asked for once
+n2_busy     db  0                       ; 1 while n2_pdapi has n2_req out
 n2_req      db  NR_SIZE dup(0)
 n2_data     db  N2_DATASIZE dup(0)      ; the read bounce buffer (1:1 low memory)

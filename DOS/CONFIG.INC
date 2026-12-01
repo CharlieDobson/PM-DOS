@@ -581,7 +581,7 @@ ckw_lp:
         je      ckw_end
         cmp     al,9
         je      ckw_end
-        call    cfg_upcase
+        call    fsr_fold
         cmp     ecx,CFG_KEY_MAX - 1
         jae     ckw_skip
         mov     [edi],al
@@ -670,49 +670,10 @@ cph_last:
 ;---------------------------------------------------------------------
 cfg_shell:
         mov     edi,OFFSET shell_name
-        xor     ecx,ecx
-csh_name:
-        mov     al,[esi]
-        or      al,al
-        jz      csh_nend
-        cmp     al,' '
-        je      csh_nend
-        cmp     al,9
-        je      csh_nend
-        cmp     ecx,SHELLNAME_MAX - 1
-        jae     csh_nskip
-        mov     [edi],al
-        inc     edi
-        inc     ecx
-csh_nskip:
-        inc     esi
-        jmp     short csh_name
-csh_nend:
-        mov     byte ptr [edi],0
-        or      ecx,ecx
-        jz      cfg_badparm
-
-        ; and the rest of the line becomes its command tail
-        call    cfg_blanks
-        mov     edi,OFFSET shell_tail
-        xor     ecx,ecx
-        cmp     byte ptr [esi],0
-        je      csh_tend
-        mov     byte ptr [edi+1],' '
-        inc     ecx
-csh_tcp:
-        mov     al,[esi]
-        or      al,al
-        jz      csh_tend
-        cmp     ecx,7Eh
-        jae     csh_tend
-        mov     [edi+ecx+1],al
-        inc     ecx
-        inc     esi
-        jmp     short csh_tcp
-csh_tend:
-        mov     [edi],cl
-        mov     byte ptr [edi+ecx+1],0Dh
+        mov     ecx,SHELLNAME_MAX
+        mov     edx,OFFSET shell_tail
+        call    cfg_pathtail
+        jc      cfg_badparm
         ret
 
 ;---------------------------------------------------------------------
@@ -723,16 +684,9 @@ csh_tend:
 ;                handover passes it on to RMDOS (RMHF_BREAK).
 ;---------------------------------------------------------------------
 cfg_break:
-        mov     edi,OFFSET cfgw_on
-        call    cfg_iskw
-        jnc     cbk_on
-        mov     edi,OFFSET cfgw_off
-        call    cfg_iskw
+        call    cfg_onoff
         jc      cfg_badparm
-        mov     byte ptr [break_flag],0
-        ret
-cbk_on:
-        mov     byte ptr [break_flag],1
+        mov     byte ptr [break_flag],al
         ret
 
 ;---------------------------------------------------------------------
@@ -744,12 +698,9 @@ cbk_on:
 ; the bit is the whole of it.
 ;---------------------------------------------------------------------
 cfg_numlock:
-        mov     edi,OFFSET cfgw_on
-        call    cfg_iskw
-        jnc     cnl_on
-        mov     edi,OFFSET cfgw_off
-        call    cfg_iskw
+        call    cfg_onoff
         jc      cfg_badparm
+        jnz     cnl_on
         and     byte ptr ds:[BDA_KBFLAG],NOT BDAK_NUM
         ret
 cnl_on:
@@ -774,7 +725,7 @@ cfg_switches:
         cmp     al,'/'
         jne     cfg_switches
         mov     al,[esi]
-        call    cfg_upcase
+        call    fsr_fold
         cmp     al,'N'
         jne     csw_notn
         mov     byte ptr [cfg_nokeys],1
@@ -912,7 +863,7 @@ ms_copy:
         jnz     ms_store
         cmp     al,'='
         je      ms_iseq
-        call    cfg_upcase
+        call    fsr_fold
         jmp     short ms_store
 ms_iseq:
         mov     edx,1                   ; past the equals: value text, as
@@ -1142,7 +1093,7 @@ ckp_cmp:
         or      al,al
         jz      ckp_end
         mov     al,[ebx]
-        call    cfg_upcase
+        call    fsr_fold
         cmp     al,[edi]
         jne     ckp_no
         inc     ebx
@@ -1495,7 +1446,7 @@ cfg_cdrom:
         mov     al,[esi]
         or      al,al
         jz      cfg_badparm
-        call    cfg_upcase
+        call    fsr_fold
         sub     al,'A' - 1              ; 1 = A, matching cd_letter
         jbe     cfg_badparm
         cmp     al,MAX_DRIVES
@@ -1518,16 +1469,9 @@ cfg_cdrom:
 ; whether a DEVICE= line loaded a manager that owns one of the cards.
 ;---------------------------------------------------------------------
 cfg_scsi:
-        mov     edi,OFFSET cfgw_on
-        call    cfg_iskw
-        jnc     cfsc_on
-        mov     edi,OFFSET cfgw_off
-        call    cfg_iskw
+        call    cfg_onoff
         jc      cfg_badparm
-        mov     byte ptr [scsi_on],0
-        ret
-cfsc_on:
-        mov     byte ptr [scsi_on],1
+        mov     byte ptr [scsi_on],al
         ret
 
 ;---------------------------------------------------------------------
@@ -1541,15 +1485,8 @@ cfsc_on:
 ;               before CONFIG.SYS is read (AHF_CDSTART), whatever it says.
 ;---------------------------------------------------------------------
 cfg_ahci:
-        mov     edi,OFFSET cfgw_on
-        call    cfg_iskw
-        mov     al,1
-        jnc     cfah_set
-        mov     edi,OFFSET cfgw_off
-        call    cfg_iskw
+        call    cfg_onoff
         jc      cfg_badparm
-        xor     al,al
-cfah_set:
         mov     [ahci_on],al
         ret
 
@@ -1633,7 +1570,7 @@ cfg_lastdrv:
         mov     al,[esi]
         or      al,al
         jz      cfg_badparm
-        call    cfg_upcase
+        call    fsr_fold
         sub     al,'A' - 1              ; A: is one drive, not none
         jbe     cfg_badparm
         cmp     al,26
@@ -1771,73 +1708,96 @@ cin_say:
 
 ;---------------------------------------------------------------------
 ; cfg_split - ESI -> "path arguments".  Fills inst_path with the path
-;             and inst_tail with the rest in DOS command-tail form -
-;             a length byte, the text, and a carriage return.
-;             CF if there is no path at all.
-;
-; The tail keeps its leading space, because that is what a program
-; parsing its own tail expects to find and what COMMAND.COM builds
-; when it starts one.
+;             and inst_tail with the rest in DOS command-tail form.
+;             CF if there is no path at all.  All registers kept.
 ;---------------------------------------------------------------------
 cfg_split:
+        push    ecx
+        push    edx
+        push    edi
+        mov     edi,OFFSET inst_path
+        mov     ecx,EXEC_PATH_MAX
+        mov     edx,OFFSET inst_tail
+        call    cfg_pathtail
+        pop     edi
+        pop     edx
+        pop     ecx
+        ret
+
+;---------------------------------------------------------------------
+; cfg_pathtail - ESI -> "path arguments", EDI -> room for the path,
+;                ECX = how many bytes of room (one at least), EDX ->
+;                128 bytes for the tail.  The path, cut to fit, goes to
+;                EDI with a NUL; the rest goes to EDX in DOS command-
+;                tail form - a length byte, the text, and a carriage
+;                return.  CF if there is no path at all.  All registers
+;                kept.  SHELL= and INSTALL= both come here.
+;
+; THE TAIL BEGINS WITH ONE SPACE and then the first thing that is not a
+; blank.  That is what a program parsing its own tail expects to find,
+; what COMMAND.COM builds when it starts one, and what MS-DOS hands a
+; program named by SHELL= or INSTALL=.  (INSTALL= had a copy of this
+; that put the space in and then copied the separating blank behind
+; it: two blanks, and one character less of the 126.)
+;---------------------------------------------------------------------
+cfg_pathtail:
         push    eax
+        push    ebx
         push    ecx
         push    esi
         push    edi
-        mov     edi,OFFSET inst_path
+        lea     ebx,[ecx-1]             ; EBX = the most characters of path
         xor     ecx,ecx
-cs_path:
+cpt_path:
         mov     al,[esi]
         or      al,al
-        jz      cs_pend
+        jz      cpt_pend
         cmp     al,' '
-        je      cs_pend
+        je      cpt_pend
         cmp     al,9
-        je      cs_pend
-        cmp     ecx,EXEC_PATH_MAX - 1
-        jae     cs_pskip
+        je      cpt_pend
+        cmp     ecx,ebx
+        jae     cpt_pskip
         mov     [edi],al
         inc     edi
         inc     ecx
-cs_pskip:
+cpt_pskip:
         inc     esi
-        jmp     short cs_path
-cs_pend:
+        jmp     short cpt_path
+cpt_pend:
         mov     byte ptr [edi],0
         or      ecx,ecx
-        jz      cs_none
+        jz      cpt_none
 
-        mov     edi,OFFSET inst_tail
+        call    cfg_blanks
         xor     ecx,ecx
         cmp     byte ptr [esi],0
-        je      cs_tend
-        mov     byte ptr [edi+1],' '
+        je      cpt_tend
+        mov     byte ptr [edx+1],' '
         inc     ecx
-cs_tail:
+cpt_tail:
         mov     al,[esi]
         or      al,al
-        jz      cs_tend
+        jz      cpt_tend
         cmp     ecx,7Eh
-        jae     cs_tend
-        mov     [edi+ecx+1],al
+        jae     cpt_tend
+        mov     [edx+ecx+1],al
         inc     ecx
         inc     esi
-        jmp     short cs_tail
-cs_tend:
-        mov     [edi],cl
-        mov     byte ptr [edi+ecx+1],0Dh
-        pop     edi
-        pop     esi
-        pop     ecx
-        pop     eax
+        jmp     short cpt_tail
+cpt_tend:
+        mov     [edx],cl
+        mov     byte ptr [edx+ecx+1],0Dh
         clc
-        ret
-cs_none:
+        jmp     short cpt_out
+cpt_none:
+        stc
+cpt_out:
         pop     edi
         pop     esi
         pop     ecx
+        pop     ebx
         pop     eax
-        stc
         ret
 
 ;---------------------------------------------------------------------
@@ -1925,16 +1885,9 @@ cdv_out:
 ; than the directory entry it expects.
 ;---------------------------------------------------------------------
 cfg_lfn:
-        mov     edi,OFFSET cfgw_on
-        call    cfg_iskw
-        jnc     clf_on
-        mov     edi,OFFSET cfgw_off
-        call    cfg_iskw
+        call    cfg_onoff
         jc      cfg_badparm
-        mov     byte ptr [lfn_on],0
-        ret
-clf_on:
-        mov     byte ptr [lfn_on],1
+        mov     byte ptr [lfn_on],al
         ret
 
 ;---------------------------------------------------------------------
@@ -1944,16 +1897,9 @@ clf_on:
 ; has.  See RECYCLE.INC.
 ;---------------------------------------------------------------------
 cfg_undelete:
-        mov     edi,OFFSET cfgw_on
-        call    cfg_iskw
-        jnc     cud_on
-        mov     edi,OFFSET cfgw_off
-        call    cfg_iskw
+        call    cfg_onoff
         jc      cfg_badparm
-        mov     byte ptr [undel_on],0
-        ret
-cud_on:
-        mov     byte ptr [undel_on],1
+        mov     byte ptr [undel_on],al
         ret
 
 ;---------------------------------------------------------------------
@@ -2158,16 +2104,9 @@ chx_bad:
 ; fault: turning it off puts the machine back to how v0.27 behaved.
 ;---------------------------------------------------------------------
 cfg_dpmi:
-        mov     edi,OFFSET cfgw_on
-        call    cfg_iskw
-        jnc     cdp_on
-        mov     edi,OFFSET cfgw_off
-        call    cfg_iskw
+        call    cfg_onoff
         jc      cfg_badparm
-        mov     byte ptr [dpmi_on],0
-        ret
-cdp_on:
-        mov     byte ptr [dpmi_on],1
+        mov     byte ptr [dpmi_on],al
         ret
 
 ;---------------------------------------------------------------------
@@ -2186,17 +2125,11 @@ cdp_on:
 ; somebody using the machine.
 ;---------------------------------------------------------------------
 cfg_nulltrap:
-        mov     edi,OFFSET cfgw_on
-        call    cfg_iskw
-        jnc     cnt_on
-        mov     edi,OFFSET cfgw_off
-        call    cfg_iskw
+        call    cfg_onoff               ; AL = 1 for ON
         jc      cfg_badparm
+        jnz     cnt_tell
         mov     al,0FFh                 ; off, and not to be armed again
-        call    dword ptr ds:[IOS_NULLTRAP]
-        ret
-cnt_on:
-        mov     al,1
+cnt_tell:
         call    dword ptr ds:[IOS_NULLTRAP]
         ret
 
@@ -2501,10 +2434,10 @@ cz_bad:
 ; WINCACHE=size[,LOG] / WINCACHE=OFF - the cache RMDOS keeps while
 ; Windows runs (DOS\RMCACHE.INC).  One size, because RMDOS only exists
 ; while Windows does: in KB, or with K or M as CACHE= takes them, and
-; at most RMC_MAXKB (23,756K).  Past RMC_TAILKB (4M) its tables take a
+; at most RMC_MAXKB (23,756K).  Past RMC_TAILKB (2M) its tables take a
 ; block of conventional memory of their own (RMDOS.INC).  Without the
 ; line the park sizes it from what it hands over - an eighth, and at
-; most 4M, so the tables stay in RMDOS's segment.  LOG writes
+; most 2M, so the tables stay in RMDOS's segment.  LOG writes
 ; RMCACHE.LOG on the boot drive when
 ; Windows exits: the hit count and every SMARTDRV call that was made,
 ; which is how a file system's use of the interface is read without a
@@ -2594,7 +2527,7 @@ ck_lp:
         or      ah,ah
         jz      ck_end
         mov     al,[esi]
-        call    cfg_upcase
+        call    fsr_fold
         cmp     al,ah
         jne     ck_no
         inc     esi
@@ -2623,14 +2556,25 @@ ck_yes:
         clc
         ret
 
-; cfg_upcase - AL lower -> upper
-cfg_upcase:
-        cmp     al,'a'
-        jb      cu_out
-        cmp     al,'z'
-        ja      cu_out
-        sub     al,20h
-cu_out:
+; cfg_onoff - ESI -> a value that is ON or OFF and nothing else.
+;             -> AL = 1 for ON, 0 for OFF, and the flags of that (JNZ
+;             is ON).  CF set when it is neither.  ESI and EDI are
+;             kept.  BREAK=, NUMLOCK=, SCSI=, AHCI=, LFN=, UNDELETE=,
+;             DPMI= and NULLTRAP= each had the two tests written out.
+cfg_onoff:
+        push    edi
+        mov     edi,OFFSET cfgw_on
+        call    cfg_iskw
+        mov     al,1
+        jnc     cof_have
+        mov     edi,OFFSET cfgw_off
+        call    cfg_iskw
+        jc      cof_out
+        xor     al,al
+cof_have:
+        or      al,al                   ; (and no carry)
+cof_out:
+        pop     edi
         ret
 
 ; cfg_blanks - ESI past spaces and tabs
@@ -2671,6 +2615,8 @@ ct_out:
         pop     eax
         pop     esi
         ret
+_DOS    ENDS
+_DDATA  SEGMENT
 
 ;=====================================================================
 ; The statement table.  Add PM-DOS's own statements here.
@@ -2881,7 +2827,7 @@ cfg_over    db  0                       ; and whether there was more of it
 cfg_extra   db  0                       ; the one byte that answers that
 cfg_line_buf db CFG_LINE_MAX dup(0)
 ; Below the arena and not in the file - see KBSS_BASE in PMDOS.INC.
-_DOS    ENDS
+_DDATA    ENDS
 _KBSS   SEGMENT
 cfg_buf     db  CFG_BUF_SIZE + 1 dup(?)
             db  3 dup(?)                ; what follows starts on a dword
@@ -2889,4 +2835,6 @@ IF ($ - kbss_start) AND 3
         .ERR    what follows cfg_buf in _KBSS is not on a dword
 ENDIF
 _KBSS   ENDS
+_DDATA    SEGMENT
+_DDATA  ENDS
 _DOS    SEGMENT

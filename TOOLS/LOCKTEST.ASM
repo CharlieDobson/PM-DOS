@@ -9,8 +9,10 @@
 ;
 ;   the lights, as the byte at 40:97 has them.  The kernel writes that
 ;   byte when the keyboard has acknowledged the command that lit them
-;   and not before, so a row is given half a second for the two to
-;   agree, and the lights are printed as they then stand;
+;   and not before, so a row is given two seconds for the two to agree,
+;   and the lights are printed as they then stand.  Half a second was
+;   not always enough for the 386 with 4MB in RUNTESTS, whose lights
+;   now and then came in after it (2026-11-30);
 ;
 ;   and the keys the lock changes, read back through INT 16h.
 ;
@@ -42,6 +44,8 @@
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
+        INCLUDE TQPUT.INC
+
 _LT     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_LT, DS:_LT, ES:_LT, SS:_LT
         ORG     0
@@ -224,8 +228,8 @@ put_locks:
         ret
 
 ;---------------------------------------------------------------------
-; settle - until the lights at 40:97 are the locks at 40:17, or nine
-;          ticks of the clock have gone by.
+; settle - until the lights at 40:97 are the locks at 40:17, or 36
+;          ticks of the clock (two seconds) have gone by.
 ;---------------------------------------------------------------------
 settle:
         push    ax
@@ -234,7 +238,7 @@ settle:
         push    es
         push    40h
         pop     es
-        mov     cx,9
+        mov     cx,36
         mov     bx,es:[6Ch]
 st_look:
         mov     al,es:[17h]
@@ -318,24 +322,9 @@ putc:
         pop     bx
         pop     ax
         ret
-crlf:
-        push    dx
-        mov     dl,13
-        call    putc
-        mov     dl,10
-        call    putc
-        pop     dx
-        ret
-put4:                                   ; AX as four hex digits
-        push    ax
-        mov     al,ah
-        call    put2
-        pop     ax
-put2:
-        push    ax
-        shr     al,4
-        call    put1
-        pop     ax
+        TQ_CRLF_PUTC
+        TQ_PUT4
+        TQ_PUT2_FALL
 put1:
         push    ax
         push    dx

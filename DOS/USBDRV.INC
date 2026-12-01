@@ -438,12 +438,7 @@ ENDIF
         call    sft_dropdrv             ; and so do its open files
         mov     byte ptr [usb_located+ecx],0
         mov     byte ptr [fat_ok],0
-        mov     byte ptr [fatsec_dirty],0
-        mov     byte ptr [fat12_dirty],0
-        mov     dword ptr [fatsec_lba],-1
-        mov     dword ptr [sec_lba],-1
-        mov     dword ptr [clusbuf_clus],-1
-        mov     dword ptr [dc_curord],-1
+        call    vol_discard
 ucm_same:
         popad
 ucm_out:
@@ -572,6 +567,8 @@ uhx_dig:
         pop     eax
         ret
 ENDIF
+_DOS    ENDS
+_DDATA  SEGMENT
 ulo_anyrow  db  0                       ; usb_letterof: any row, not USB rows
 uau_want    db  0                       ; usb_aliasunit's drive number
 usb_on      db  1                       ; USB=ON|OFF: take the controllers
@@ -590,3 +587,5 @@ msgUsbMouse db  'Mouse detected on USB',13,10,0
 msgUsbDisk  db  'USB disk detected as '
 msgUsbLetter db 'D:',13,10,0
 msgUsbNoLtr db  'USB disk detected, and no drive letter left for it',13,10,0
+_DDATA  ENDS
+_DOS    SEGMENT

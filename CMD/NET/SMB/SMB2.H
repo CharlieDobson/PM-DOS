@@ -39,6 +39,8 @@ typedef struct {
     uint8_t        signing_key[16];
     int            signing_mode;        /* 0 none, 2 HMAC-SHA256, 3 AES-CMAC */
     int            signing_active;
+    int            verify_replies;      /* every answer's signature is checked
+                                           (a signed session, not a guest's) */
 
     /* raw NTLM messages, kept for the MIC */
     uint8_t        ntlm_negotiate[64];
@@ -97,6 +99,11 @@ typedef struct {
     uint8_t       file_id[16];
     uint32_t      size_lo, size_hi;
     uint32_t      attr;                 /* FILE_ATTRIBUTE_* from the CREATE */
+    uint32_t      wtime_lo, wtime_hi;   /* LastWriteTime, a FILETIME; 0 when
+                                           the server did not say */
+    uint32_t      action;               /* what the open did, as DOS's 6Ch
+                                           says it: 1 opened, 2 created, 3
+                                           emptied; 0 not said */
 } smb2_fh;
 
 /* Open/create a file (not the share root) by its share-relative path
@@ -106,7 +113,8 @@ typedef struct {
 int  smb2_open_file( smb2_client *cl, const char *path, int write, int create, smb2_fh *fh );
 
 /* The same, but with the SMB2 CreateDisposition spelled out: 1 FILE_OPEN
-   (must exist), 3 FILE_OPEN_IF (open or create), 5 FILE_OVERWRITE_IF
+   (must exist), 2 FILE_CREATE (must not exist), 3 FILE_OPEN_IF (open or
+   create), 4 FILE_OVERWRITE (truncate, must exist), 5 FILE_OVERWRITE_IF
    (create or truncate-to-empty).  A redirector uses 5 for a DOS create. */
 int  smb2_open_disp( smb2_client *cl, const char *path, int write,
                      uint32_t disposition, smb2_fh *fh );
@@ -118,8 +126,17 @@ int  smb2_read( smb2_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t of
 int  smb2_write( smb2_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t off_hi,
                  const uint8_t *buf, int len );
 
+/* The open file ends at off_lo:off_hi, cut or stretched (DOS's write of
+   nothing).  0, or <0. */
+int  smb2_set_eof( smb2_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t off_hi );
+
 /* Close a file opened with smb2_open_file. */
 int  smb2_close_file( smb2_client *cl, const smb2_fh *fh );
+
+/* ...and give it a last write time on the way: SET_INFO on the open handle
+   with the FILETIME ft_lo/ft_hi, then CLOSE (both 0: a plain close).  What
+   DOS's 5701h set reaches the server this way. */
+int  smb2_close_dated( smb2_client *cl, const smb2_fh *fh, uint32_t ft_lo, uint32_t ft_hi );
 
 /* Delete a file, make a directory, remove an (empty) directory.  Each is
    a CREATE with the right options (delete-on-close, or FILE_CREATE of a
@@ -128,6 +145,11 @@ int  smb2_delete( smb2_client *cl, const char *path );
 int  smb2_mkdir( smb2_client *cl, const char *path );
 int  smb2_rmdir( smb2_client *cl, const char *path );
 int  smb2_rename( smb2_client *cl, const char *oldpath, const char *newpath );
+
+/* SET_INFO FileBasicInformation: 'path' gets DOS attributes 'attr'
+   (read-only, hidden, system, archive, and the directory bit a directory
+   already has); its times are left alone.  0, or <0. */
+int  smb2_setattr( smb2_client *cl, const char *path, unsigned int attr );
 
 /* 0 when 'path' (share-relative, "" = the root) is a directory, <0 when it
    is a file or is not there. */
