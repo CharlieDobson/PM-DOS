@@ -39892,3 +39892,82 @@ the confirming run).  NLSTESTS; the Windows 3.1 rig as before.
   DELIVERED: BIN 15:24 (PMDOS.SYS, RMDOS.SYS, MOVE.EXE, SETVER.EXE and
 UNDELETE.386, each the build tested), BASELINE (SFTSCAN x7), the VM 15:49
 (HD16.IMG and PMDOS.IMG, the old ones kept as .bak-20261201-1549).
+
+
+v0.72 - NETWORK AND MOUNTED DRIVES UNDER WINDOWS, AND THE ASSEMBLY
+REVIEW (2026-12-01)
+---------------------------------------------------------------------
+
+Charlie tested the release on real hardware and passed it: "I'm happy
+to commit this and tag it as 0.72 on GitHub."  INC\PMVER.INC has said
+72 since 11-27.  This release is everything since v0.71; the entries
+above have the detail and this is the list.
+
+WINDOWS FOR WORKGROUPS 3.11 AND WINDOWS 3.1
+  - Every NET USE letter, A: to Z:, is in File Manager and in DOS
+    windows, in 386 enhanced and in standard mode.  Copies keep their
+    dates, on SMB1 and SMB2 servers.  Reads and writes on a share go
+    several times faster than before (a 32K buffer in PMDOS.386).
+  - MOUNTed diskette, hard disk and .ISO images are there under
+    Windows, from a file, from memory or on a share (RMDOS 1.07; RMCD 2
+    serves the CD-ROM drive and up to four .ISO images).
+  - PMNET.DRV: File Manager shows a NET USE letter as a network
+    connection, with its \\server\share name.
+  - WINSOCK.DLL: Windows Sockets programs use PM-DOS's own TCP/IP.
+    Microsoft TCP/IP-32 is not needed, and cannot share the card.
+  - Windows programs can set the clock.
+  - A share over NetBEUI alone works under Windows; in 386 enhanced
+    mode it hung.  PMDOS.386 no longer stops a Windows that has no
+    network installed.
+  - Windows 3.1 starts a second time in one session, and in 386
+    enhanced mode; a DOS program runs from it in standard mode.
+  - Windows Setup under LFN=OFF no longer asks for "Disk #3" in
+    "Drive :".
+
+SETUP
+  - Networking and the Windows support are optional parts; SETUP /W
+    adds the Windows support later and offers to change the Windows
+    settings.  No upgrade over a compressed drive.
+
+ANSWERS AS MS-DOS 6.22 GIVES THEM (measured against MS-DOS 6.22)
+  - Open, create, rename, delete and every path call, on local and
+    network drives, at the prompt and under Windows.
+  - 6Ch and 716Ch's action codes (2 and 3 were swapped).
+  - 4301h refuses the attribute bits it may not set.
+  - 5Ah makes its names from the time of day.
+
+FIXED
+  - 5Bh on a network drive truncated a file that was there.
+  - A CD file past block 65,535 was read from the wrong place.
+  - RMDOS made files named "????????.DAT", one with no name, and a
+    disk file for a device name.
+  - DEL C:\DIR\*.* deleted every file without asking.
+  - A DPMI client's critical-error handler got the registers of the
+    call it interrupted.
+  - A USB stick lost its letter after Windows, or after being pulled
+    out and put back.
+  - Relative names failed after a parent of the current directory was
+    renamed.
+  - DELTREE with delete protection took fifteen minutes for 8MB.
+  - LRGDISK with a BIOS whose INT 13h AH=42h is wrong.
+
+THE ASSEMBLY REVIEW
+  - 108 findings over all 328 assembly files: repeated code made into
+    shared routines, one INT 21h dispatch, the C programs' BSS out of
+    their files (half a megabyte off the disk), the kernel's variables
+    off its code pages.
+  - FAT32 is not made on a partition under 512MB.
+  - Long names go through the code page: a Unicode table in
+    COUNTRY.SYS, and a name is folded by the country's table.
+
+NOT IN IT.  WMA (as in 0.71).  Windows for Workgroups' own protocols
+on PM-DOS's card need TCPIP.SYS loaded.  exFAT images, an image inside
+an image and a fifth .ISO image are not there under Windows.
+
+THE RELEASE.  The work is commit 22fe5c6; this entry and the v0.72 tag
+are "Release 0.72", and main and v0.72 go to GitHub.  Nothing was
+rebuilt for the tag: BIN, IMAGES and the VM are BUILD.CMD's and
+MKHD.CMD's build of that source (2026-12-01 15:24), and no source
+changed after it.  RUNTESTS -All 131 on all seven rows, NLSTESTS nine
+rows and the Windows 3.1 rig; then Charlie's test on real hardware.
+Left out as before: NICTEST.TXT, and MPLAY's WMA files (.gitignore).
