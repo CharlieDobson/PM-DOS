@@ -982,16 +982,29 @@ imcl_gotslot:
         add     eax,IMG_UNIT_BASE
         mov     [imm_unit],al
 
-; FFh means "the next one after everything the scan found", which is
-; the same rule a CD-ROM follows and for the same reason: a letter
-; handed out in the middle would renumber the disks.
+; FFh means the lowest letter from C: up whose row holds nothing.  It
+; was drv_count, the letter after the highest one in use - but that is
+; a high-water mark, and nothing lowers it: an unmounted image or an
+; unmapped share leaves its row empty and the count where it was, so
+; every MOUNT and MOUNT /U used up a letter until the next free one was
+; past LASTDRIVE= and MOUNT said "no such drive letter" with C: to Y:
+; mostly free; a NET USE Z: did the same at once.  An empty row is
+; free whatever is above it.  The disks never lose their letters to
+; this: the scan gives them theirs before anything is mounted, A: and
+; B: are always rows, and a USB or CD-ROM letter keeps its flags with
+; nothing in the drive.
         movzx   eax,byte ptr [imm_letter]
         cmp     al,0FFh
         jne     imcl_named
-        movzx   eax,byte ptr [drv_count]
+        mov     eax,2                           ; C:
+imcl_look:
         cmp     eax,[drv_ceil]                  ; LASTDRIVE= (drv_fixletters)
         jae     imcl_no
-        jmp     short imcl_have
+        call    drv_slot
+        cmp     byte ptr [ebx+DRV_FLAGS],0
+        je      imcl_have
+        inc     eax
+        jmp     short imcl_look
 imcl_named:
         cmp     eax,[drv_ceil]
         jae     imcl_no
