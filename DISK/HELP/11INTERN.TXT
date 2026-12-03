@@ -392,7 +392,8 @@ commands written for batch files, see [[Batch Commands|Batch]].
 #notes
 {b}Stopping the batch file{p}
 
-Ctrl+C at the pause ends the batch file instead of going on.
+Ctrl+C at the pause asks whether to end the batch file.  Y ends it,
+N goes on with the next line.
 
 {b}A message{p}
 
@@ -794,7 +795,8 @@ In a batch file, %1 to %9 stand for the words typed after its name,
 An @ at the start of a line keeps that line from being echoed; @ECHO
 OFF keeps every line after it quiet.
 
-Ctrl+C stops a batch file.
+Ctrl+C stops the command that is running and asks whether to end the
+batch file.
 
 AUTOEXEC.BAT in the root of the boot drive runs when PM-DOS starts;
 see [[Starting PM-DOS|Starting]].

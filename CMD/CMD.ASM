@@ -438,17 +438,29 @@ gl_term:
 ; Our own command, batch file or prompt: longjmp back to the main
 ; loop.  The stack is reset wholesale (both interrupt frames and
 ; whatever parsing was underway are abandoned), what the command had
-; open is given back (own_free), every batch level is popped (a ^C
-; ends a batch job), and the standard handles are forced back onto
-; CON, because a break in the middle of a redirected command would
-; otherwise leave a FILE installed as stdout.  Forcing CON over the
-; slots also closes - and flushes - that file on the way.
+; open is given back (own_free), the standard handles are forced back
+; onto CON, because a break in the middle of a redirected command
+; would otherwise leave a FILE installed as stdout - forcing CON over
+; the slots also closes, and flushes, that file on the way - and a
+; batch file that was running asks whether to go on (brk_batch).
+;
+; A child that a ^C ends here is noted (child_brk): try_exec, once it
+; is back, goes home the same way, and the batch question is asked
+; after a program too, as MS-DOS asks it.
+;
+; A ^C WHILE THE QUESTION IS UP is ignored: the handler IRETs, and the
+; kernel takes that as the ^C swallowed.
 ;=====================================================================
 int23_hand:
+        cmp     byte ptr [brk_asking],0
+        jne     i23_ignore
         cmp     byte ptr [in_child],0
         je      cmd_gohome
+        mov     byte ptr [child_brk],1  ; try_exec asks once it is back
         mov     ax,4C00h                ; the child dies; we come back
         int     21h                     ; through our own EXEC call
+i23_ignore:
+        iretd
 
 ;---------------------------------------------------------------------
 ; cmd_gohome - abandon whatever was running and come up at the prompt.
@@ -473,8 +485,9 @@ cmd_gohome:
         je      cg_vfyok                ; under way
         call    cp_vfyback
 cg_vfyok:
-        call    bat_popall
         mov     byte ptr [for_busy],0
+        mov     dword ptr [fx_parked],0 ; a FOR waiting on a CALLed file
+        mov     byte ptr [fx_stop],0
         mov     byte ptr [call_flag],0
         mov     dword ptr [ky_pendp],0  ; and the rest of a macro with it
 
@@ -510,7 +523,73 @@ cb_prompt:
         mov     ah,41h
         int     21h
 cb_nopipe:
+        call    brk_batch               ; and the batch job: ask, or end it
         jmp     main_loop
+
+;---------------------------------------------------------------------
+; brk_batch - after a ^C or an Abort, "Terminate batch job (Y/N)?" when
+;             a batch file is running, as MS-DOS 6.22 asks (COMMAND1.ASM
+;             ContC).  Y ends every batch level; N goes on with the
+;             line after the one that was stopped.  The command, and a
+;             FOR or a pipe that was running, are over either way, as
+;             in ContC: cmd_gohome has let them go.  Under /C there is
+;             no question: the batch file ends, and /C with it.
+;
+; THE ANSWER IS READ FROM THE CONSOLE, which cmd_gohome has just put
+; back over handles 0 and 1, with what was typed ahead thrown away
+; first (6.22 asks with 0C01h for the same reason): a key pressed
+; before the question was on the screen does not end the job.  07h
+; does not look for ^C, so a second ^C arrives here as 03h and is a
+; Y, and int23_hand lets one that comes while the question is printed
+; go by (brk_asking).
+;---------------------------------------------------------------------
+brk_batch:
+        cmp     dword ptr [bat_cur],0
+        je      bb_out                  ; no batch file: nothing to ask
+        cmp     byte ptr [c_once],0
+        jne     bb_end                  ; COMMAND /C: no question
+        mov     byte ptr [brk_asking],1
+        mov     ax,0C00h                ; typed-ahead keys out
+        int     21h
+        mov     edx,OFFSET msg_termbat
+        call    print
+bb_key:
+        mov     ah,07h
+        int     21h
+        or      al,al
+        jnz     bb_char
+        mov     ah,07h                  ; the second half of a function or
+        int     21h                     ; arrow key, which is not an answer
+        jmp     short bb_key
+bb_char:
+        cmp     al,3                    ; ^C at the question: yes, and
+        jne     bb_yn                   ; shown as ^C
+        mov     dl,'^'
+        mov     ah,02h
+        int     21h
+        mov     dl,'C'
+        mov     al,'Y'
+        jmp     short bb_say
+bb_yn:
+        mov     dl,al                   ; the answer is shown as typed
+        call    upcase
+        cmp     al,'Y'
+        je      bb_say
+        cmp     al,'N'
+        jne     bb_key
+bb_say:
+        push    eax
+        mov     ah,02h                  ; DL
+        int     21h
+        call    put_crlf
+        pop     eax
+        cmp     al,'Y'
+        jne     bb_out
+bb_end:
+        call    bat_popall
+bb_out:
+        mov     byte ptr [brk_asking],0
+        ret
 
 ;=====================================================================
 ; WHAT A COMMAND HAS OPEN, for the ^C that abandons it.
@@ -802,6 +881,7 @@ ce_nocon:
 ce_aborted:
         cmp     byte ptr [in_child],0
         je      ce_ourown
+        mov     byte ptr [child_brk],1  ; try_exec asks once it is back
         mov     eax,CERR_ABORT          ; the kernel ends the child and
         iretd                           ; try_exec returns as usual
 ce_ourown:
@@ -1480,6 +1560,7 @@ try_exec:
         mov     eax,OFFSET env_blk      ; a 16-bit child is given a copy of
         mov     [parm_blk],eax          ; this below 1MB; a D32 one ignores
         mov     ebx,OFFSET parm_blk     ; it and reads ours through 21h
+        mov     byte ptr [child_brk],0
         mov     byte ptr [in_child],1   ; a ^C now belongs to the child
         mov     ax,4B00h
         int     21h
@@ -1493,10 +1574,25 @@ try_exec:
         mov     ah,4Dh
         int     21h
         mov     [errorlevel],al
+        ; ENDED BY ^C OR BY AN ABORT: what MS-DOS's ContC does for a
+        ; program - the batch question, and the FOR or pipe it was part
+        ; of over (cmd_gohome).  A DOS program's own ^C is the box's
+        ; (4Dh's AH is 1); a 32-bit program's ^C, and an Abort at our
+        ; critical-error prompt, came through our own handlers
+        ; (child_brk).  AH=2 IS NOT ASKED ABOUT: the kernel says 2 too
+        ; for a DOS program it ended for a fault or a HLT with
+        ; interrupts off (VDX_CRITERR), which MS-DOS never had to
+        ; answer, and a crash is not a question for the batch file.
+        cmp     ah,1
+        je      te_broken
+        cmp     byte ptr [child_brk],0
+        jne     te_broken
         pop     eax
         clc
 te_out:
         ret
+te_broken:
+        jmp     cmd_gohome
 
 ;---------------------------------------------------------------------
 ; is_batname - CF clear if the ASCIIZ at ESI ends in ".BAT" or ".CMD"
@@ -7830,6 +7926,8 @@ cb_hdl      dd  0
 own_val     dd  OWN_MAX dup(0)          ; what a command has open - see
 own_kind    db  OWN_MAX dup(0)          ; own_add.  Kind 0: a free row
 in_child    db  0                       ; a 4Bh child is running
+child_brk   db  0                       ; ...and our ^C or Abort ended it
+brk_asking  db  0                       ; "Terminate batch job" is up
             db  0,0,0
 
 arg_ptr     dd  0

@@ -33,6 +33,13 @@ FORBODY_MAX     EQU     160
 FORLINE_MAX     EQU     200
 FORNAMES_MAX    EQU     1024
 
+; for_exec's park: one slot of a FOR's state for each batch level.  The
+; two lengths below are checked against the variables where FOR /F's
+; are defined (ff_state_end, FFQ_TMPMAX).
+FX_FFLEN        EQU     72              ; ff_eol to the end of ff_delims
+FX_TMPLEN       EQU     96              ; ff_tmp
+FORPARK_LEN     EQU     1 + FORLIST_MAX + FORBODY_MAX + FORNAMES_MAX + 4 + FX_FFLEN + FX_TMPLEN
+
 ; Frame layout.
 ;
 ; Every argument is kept, not just ten, and SHIFT moves a window over
@@ -241,6 +248,7 @@ bl_named2:
         mov     dword ptr [edi+BF_CMD],1
 bl_notcmd:
         inc     dword ptr [bat_lvl]
+        inc     dword ptr [bat_seq]     ; for_exec: was a file started?
         mov     [bat_cur],edi
 
         ; %0 is the name the user typed, which is not always the path
@@ -1286,9 +1294,10 @@ fr_run:
         push    esi
         mov     [for_vp],esi
         call    for_subst
-        mov     esi,OFFSET for_line
-        call    exec_line
+        call    for_exec
         pop     esi
+        cmp     byte ptr [fx_stop],0
+        jne     fr_done                 ; a pass chained to a batch file
 fr_step:
         lodsb
         or      al,al
@@ -1296,6 +1305,7 @@ fr_step:
         jmp     short fr_run
 fr_done:
         mov     byte ptr [for_busy],0
+        mov     byte ptr [fx_stop],0
         ret
 
 ;---------------------------------------------------------------------
@@ -1362,6 +1372,113 @@ for_syntax:
 for_nested:
         mov     edx,OFFSET msg_fornest
         call    print
+        ret
+
+;---------------------------------------------------------------------
+; for_exec - run for_line, one pass of a FOR's body (FOR and FOR /F).
+;            Registers are not kept.
+;
+; A BATCH FILE THE PASS STARTS RUNS TO ITS END BEFORE THE NEXT PASS, as
+; under MS-DOS.  CALL only stacks the file's frame and leaves its lines
+; to main_loop, but FOR runs all its passes before main_loop reads
+; another line: "FOR %%I IN (1 2 3) DO CALL X %%I" stacked three
+; frames and the files ran after the FOR, last first, and a FOR of
+; more than BAT_MAX passes lost the rest to "Batch files nested too
+; deeply".  MS-DOS 6.22's COMMAND.COM keeps the FOR's state in the
+; called file's batch segment and clears it while that file runs, so
+; the file may have a FOR of its own, and puts it back when the file
+; ends (tbatch.asm).  Here the FOR's buffers are parked the same way
+; and the file's lines are read and run from here until its frame is
+; gone.  A ^C or an Abort leaves through cmd_gohome, which empties the
+; park.
+;
+; A FILE CHAINED TO WITHOUT CALL ENDS THE FOR.  It takes the running
+; file's frame, so the level does not rise, and the file the FOR was
+; in is finished: MS-DOS 6.22 runs the first pass's file and no more
+; of the FOR or of the file it was in.  This ran every pass, each
+; chain replacing the last, and the last pass's file ran.  fx_stop
+; says so to the loops (fr_run, ff_text, ff_files).
+;---------------------------------------------------------------------
+for_exec:
+        push    dword ptr [bat_seq]     ; [esp+4] = files started before
+        push    dword ptr [bat_lvl]     ; [esp] = the level before the pass
+        mov     esi,OFFSET for_line
+        call    exec_line
+        mov     eax,[esp]
+        cmp     [bat_lvl],eax
+        ja      fx_called
+        mov     eax,[esp+4]
+        cmp     [bat_seq],eax
+        je      fx_out                  ; no batch file was started
+        mov     byte ptr [fx_stop],1    ; chained to
+        jmp     short fx_out
+fx_called:
+        cmp     dword ptr [fx_parked],BAT_MAX
+        jae     fx_out                  ; cannot happen: bat_launch stops
+                                        ; at BAT_MAX first
+        call    fx_park
+        mov     byte ptr [for_busy],0
+fx_lp:
+        mov     eax,[esp]
+        cmp     [bat_lvl],eax
+        jbe     fx_back                 ; its frame has gone
+        call    bat_getline             ; at its end, pops the frame
+        jc      fx_lp
+        call    exec_line
+        jmp     short fx_lp
+fx_back:
+        call    fx_unpark
+        mov     byte ptr [for_busy],1
+fx_out:
+        add     esp,8
+        ret
+
+;---------------------------------------------------------------------
+; fx_park   - the FOR's state into the next park slot
+; fx_unpark - and back out of the last one
+;
+; The state is what a FOR or FOR /F inside the called file would
+; overwrite and the rest of this FOR still reads: the variable, the
+; body, the names still to come, the variable count, FOR /F's options
+; and block, and its temporary file's name.  for_line, for_vp and
+; ff_vbuf are not kept: each pass makes them again.
+;---------------------------------------------------------------------
+fx_park:
+        pushad
+        mov     edi,[fx_parked]
+        imul    edi,FORPARK_LEN
+        add     edi,OFFSET fx_parkbuf
+        mov     ebx,OFFSET fx_parts
+fpk_lp:
+        mov     esi,[ebx]
+        or      esi,esi
+        jz      fpk_out
+        mov     ecx,[ebx+4]
+        rep     movsb
+        add     ebx,8
+        jmp     short fpk_lp
+fpk_out:
+        inc     dword ptr [fx_parked]
+        popad
+        ret
+
+fx_unpark:
+        pushad
+        dec     dword ptr [fx_parked]
+        mov     esi,[fx_parked]
+        imul    esi,FORPARK_LEN
+        add     esi,OFFSET fx_parkbuf
+        mov     ebx,OFFSET fx_parts
+fup_lp:
+        mov     edi,[ebx]
+        or      edi,edi
+        jz      fup_out
+        mov     ecx,[ebx+4]
+        rep     movsb
+        add     ebx,8
+        jmp     short fup_lp
+fup_out:
+        popad
         ret
 
 ;---------------------------------------------------------------------
@@ -1594,9 +1711,12 @@ ff_fend:
         mov     byte ptr [edi+ecx],0
         mov     edx,OFFSET tok_buf
         call    ff_file                 ; ESI survives: it is for_list
+        cmp     byte ptr [fx_stop],0
+        jne     ff_end                  ; a pass chained to a batch file
         jmp     short ff_files
 ff_end:
         mov     byte ptr [for_busy],0
+        mov     byte ptr [fx_stop],0
         ret
 
 ;---------------------------------------------------------------------
@@ -2071,6 +2191,8 @@ ftx_cut:
         call    ff_line
         pop     edi
         pop     eax
+        cmp     byte ptr [fx_stop],0
+        jne     ftx_done                ; a pass chained to a batch file
         mov     esi,edi
         or      al,al
         jz      ftx_done
@@ -2109,8 +2231,7 @@ fl_tok:
         call    ff_tokens
         jc      fl_out                  ; not even its first token
         call    for_subst
-        mov     esi,OFFSET for_line
-        call    exec_line
+        call    for_exec
 fl_out:
         popad
         ret
@@ -2528,6 +2649,7 @@ autoexec_name db '\AUTOEXEC.BAT',0
 msg_syntax  db  'Syntax error',13,10,'$'
 msg_nolabel2 db 'Label not found',13,10,'$'
 msg_batdeep db  'Batch files nested too deeply',13,10,'$'
+msg_termbat db  'Terminate batch job (Y/N)? $'
 msg_batmiss db  'Batch file missing',13,10,'$'
 msg_fornest db  'FOR cannot be nested',13,10,'$'
 msg_noctty  db  'Invalid device',13,10,'$'
@@ -2577,6 +2699,13 @@ ff_size     dd  0
 ff_blk      dd  0
 ff_cmd      dd  0
 ff_delims   db  32 dup(0)               ; delims=, NUL-terminated
+ff_state_end LABEL BYTE
+IF ( ff_state_end - ff_eol ) NE FX_FFLEN
+        .ERR    FX_FFLEN is not the length of ff_eol to ff_delims
+ENDIF
+IF FFQ_TMPMAX NE FX_TMPLEN
+        .ERR    FX_TMPLEN is not FFQ_TMPMAX
+ENDIF
 _CMD    ENDS
 _CMDB   SEGMENT
 ff_vbuf     db  FFQ_VBUF dup(?)
@@ -2597,8 +2726,23 @@ ffn_to      db  ' > ',0
 ffn_tmpname db  '%FORF.$$$',0
 msg_ffnone  db  'File not found - ','$'
 msg_ffmem   db  'Insufficient memory',13,10,'$'
+
+; what for_exec parks (fx_park): address and length pairs, 0 to end.
+; The lengths add up to FORPARK_LEN.
+fx_parts    dd  OFFSET for_var, 1
+            dd  OFFSET for_list, FORLIST_MAX
+            dd  OFFSET for_body, FORBODY_MAX
+            dd  OFFSET for_names, FORNAMES_MAX
+            dd  OFFSET for_nv, 4
+            dd  OFFSET ff_eol, FX_FFLEN
+            dd  OFFSET ff_tmp, FX_TMPLEN
+            dd  0
+fx_parked   dd  0                       ; park slots in use
+bat_seq     dd  0                       ; batch files started, ever
+fx_stop     db  0                       ; a FOR's pass chained: stop it
 _CMD    ENDS
 _CMDB   SEGMENT
 bat_stk     db  BAT_MAX * BF_LEN dup(?)
+fx_parkbuf  db  BAT_MAX * FORPARK_LEN dup(?)
 _CMDB   ENDS
 _CMD    SEGMENT
