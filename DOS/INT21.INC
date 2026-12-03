@@ -7466,6 +7466,13 @@ f4B_vgo:
         jc      f4B_vfail
         mov     al,byte ptr ds:[vdm_exit]       ; 4Dh answers with it
         mov     [exit_code],al
+        ; ...and with how it ended, in AH: ^C, an Abort, or resident.
+        ; The box keeps it for a DOS parent (vdm_getcode); a 32-bit one
+        ; was told only the code, so CMD.EXE could not know that a DOS
+        ; program in a batch file was stopped by ^C, and ask whether
+        ; the batch job should end.
+        mov     al,byte ptr ds:[vdm_extype]
+        mov     [exit_type],al
         jmp     i21_ok
 f4B_vfail:
         mov     ax,word ptr ds:[vdm_err]
@@ -8218,6 +8225,7 @@ fn4C:
 
         mov     al,[ebp+F_EAX]
         mov     [exit_code],al
+        mov     byte ptr [exit_type],0  ; not a DOS program's left over
 
         ; Lift the saved vectors out of the PSP NOW, while the PSP is
         ; still ours: the slot it is in goes back to the arena below.
@@ -8460,12 +8468,19 @@ tv_set:
         ret
 
 ;=====================================================================
-; 4Dh - get return code of the last 4Ch
+; 4Dh - get return code of the last 4Ch: AL the code, AH how the
+;       program ended - 0 normally, 1 ^C, 2 an Abort at the critical-
+;       error prompt, 3 resident - as MS-DOS has it, and 2 as well for
+;       a DOS program the kernel ended for a fault (VDX_CRITERR).
+;       Only a DOS program's end is told apart (exit_type); a 32-bit
+;       program's is 0.  Answered once, and then forgotten.
 ;=====================================================================
 fn4D:
-        movzx   ax,byte ptr [exit_code]
+        mov     al,[exit_code]
+        mov     ah,[exit_type]
         mov     [ebp+F_EAX],ax
         mov     byte ptr [exit_code],0
+        mov     byte ptr [exit_type],0
         jmp     i21_ok
 
 ;=====================================================================
@@ -13315,6 +13330,8 @@ term_tag22  dd  -1, -1, -1              ; ...and whose each was: get_vtag
 sv_val      dd  (EXEC_MAX + 1) * 3 dup(0)       ; the three a PSP saved,
 sv_tag      dd  (EXEC_MAX + 1) * 3 dup(-1)      ; and whose, by EXEC depth
 exit_code   db  0
+exit_type   db  0                       ; ...and how it ended, 4Dh's AH:
+                                        ; a DOS program's VDX_*, else 0
 name_buf    db  11 dup(0)
 name2_buf   db  11 dup(0)
 open_mode   dd  0

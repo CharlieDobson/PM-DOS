@@ -39971,3 +39971,129 @@ MKHD.CMD's build of that source (2026-12-01 15:24), and no source
 changed after it.  RUNTESTS -All 131 on all seven rows, NLSTESTS nine
 rows and the Windows 3.1 rig; then Charlie's test on real hardware.
 Left out as before: NICTEST.TXT, and MPLAY's WMA files (.gitignore).
+
+
+MOUNT'S NEXT FREE LETTER; FOR WITH CALL IN CMD.EXE (2026-12-02).
+  MOUNT'S NEXT FREE LETTER.  Found by the SDK's PMTEST: five mounts a
+run, and the fifth run in one boot was refused at Z:.  It is in 0.72
+as released.
+  DEFECT.  img_claim (IMAGE.INC) gave a mount with no letter (FFh)
+drv_count's letter.  drv_count is the high-water mark of the letters
+in use and nothing lowers it: MOUNT /U and NET USE /DELETE empty the
+row and leave the count where it was.
+  EFFECT.  Every MOUNT and MOUNT /U used up a letter.  On a machine with
+C: and a CD-ROM, rounds of MOUNT T.IMG and MOUNT /U gave E:, F:, G:
+and on, and from the 23rd "no such drive letter, or it is already in
+use" with E: to Z: free.  A NET USE Z: or a MOUNT Z: did the same at
+once: a MOUNT with no letter was then refused.
+  FIX.  FFh is the lowest letter from C: up whose row holds nothing
+(DRV_FLAGS 0).  The disks never lose a letter to it: the scan gives
+them theirs before anything is mounted, A: and B: are always rows, and
+a USB or CD-ROM letter keeps its flags with nothing in the drive.  The
+help already said "the next free letter".
+  RUN (QEMU, a copy of HD16): 25 rounds of MOUNT with no letter and
+MOUNT /U - the old kernel E: to Z: and then refusals, the new one E:
+every round; MOUNT Z: and then MOUNT with no letter - refused before,
+E: now; a letter used again shows the new image's files, not the old
+one's; a free E: under a mounted F: is taken.  PMDOS.SYS 199,109 (the
+same length).
+  FOR WITH CALL IN CMD.EXE.  Found writing that test, whose rounds were
+a FOR calling a batch file.
+  DEFECT.  cmd_for runs every pass of a FOR before main_loop reads
+another line, and CALL only stacks the called file's frame for
+main_loop to read.
+  EFFECT.  "FOR %%I IN (1 2 3) DO CALL X %%I" ran X 3, X 2 and X 1 after
+the FOR, not each in its turn; past eight batch levels the passes said
+"Batch files nested too deeply" and were lost; and a FOR that ran a
+batch file without CALL ran the LAST pass's file, where MS-DOS runs
+the first and ends the file the FOR was in.  The 16-bit COMMAND.COM
+was right: it parks the FOR on a CALL, as MS-DOS does (tbatch.asm).
+  FIX.  for_exec (BATCH.INC) runs a pass, for FOR and FOR /F.  When the
+pass started a batch file, the FOR's buffers are parked (fx_park: the
+variable, the set, the body, the names to come, the variable count,
+FOR /F's options and block and its temporary file's name; a slot for
+each batch level) and the file's lines are read and run there until
+its frame is gone; then the FOR is put back.  A pass that chained to a
+file (bat_seq moved and the level did not) ends the FOR (fx_stop).
+cmd_gohome empties the park after a ^C.  CMD.EXE 42,188 -> 42,523, and
+12K more of BSS.
+  RUN: the same batch files on MS-DOS 6.22 (86Box), PM-DOS's
+COMMAND.COM and CMD.EXE - FOR with CALL and a FOR in the called file,
+ten passes, CALL under IF, FOR without CALL: the new CMD.EXE's 29
+lines are MS-DOS's byte for byte (the old one's: 3, 2, 1, "nested too
+deeply", the last file).  FOR /F the same way.  ^C at a PAUSE in a
+called file at the prompt, then a FOR with CALL: in order.  MS-DOS's
+COMMAND /C FOR ... DO X.BAT (no CALL) printed nothing at all; CMD.EXE
+and COMMAND.COM run each pass's file there, as at a prompt.
+  NOT CHANGED: CMD.EXE asks no "Terminate batch job (Y/N)?" - a ^C ends
+every batch level at once (COMMAND.COM asks, as MS-DOS does).
+  RUNTESTS, after each of the two: 131 on all seven machines, nothing
+to re-record; NLSTESTS; the Windows 3.1 rig as before.
+  DELIVERED: BIN (PMDOS.SYS, CMD.EXE, each the build tested), IMAGES by
+BUILD.CMD and MKHD.CMD, the VM 18:46 (HD16.IMG and PMDOS.IMG, the old
+ones kept as .bak-20261202-1846).  Not committed.
+
+
+"TERMINATE BATCH JOB (Y/N)?" IN CMD.EXE; 4Dh's AH FOR A DOS PROGRAM
+(2026-12-02).
+  Charlie's call, after the entry above named it: CMD.EXE asks, as
+MS-DOS 6.22 and PM-DOS's own COMMAND.COM do.  A ^C in a batch file
+used to end every batch level at once.
+  WHAT MS-DOS DOES (COMMAND1.ASM ContC).  With a batch file running,
+and not under COMMAND /C, a ^C - in the shell's own command or in a
+program it ran - asks "Terminate batch job (Y/N)?".  Y frees every
+batch level; N keeps them, and the batch file goes on with the line
+after the one stopped.  Whatever the answer, the command that was
+running is abandoned (a program is aborted), and FOR, IF and pipes are
+switched off.  Under /C there is no question and the batch file ends.
+An Abort at the critical-error prompt asks the same.
+  CMD.EXE.  cmd_gohome, where a ^C or an Abort in its own command has
+always landed, no longer pops the batch levels itself: once the
+console is back over handles 0 and 1 it calls brk_batch, which asks
+(typed-ahead keys thrown away first with 0C00h, the answer read with
+07h and shown as typed; a ^C at the question is a Y and shows as ^C)
+and pops them on Y, or under /C without asking.  A FOR or pipe in
+progress is over either way, as in ContC: the longjmp took the FOR's
+frames, and the park (fx_parked) is emptied.  A ^C while the question
+is on the screen is ignored (brk_asking: int23_hand IRETs, which the
+kernel takes as the ^C swallowed).
+  A PROGRAM STOPPED BY ^C OR ABORT.  try_exec now goes home the same
+way, with the question, when the child ended that way.  A 32-bit
+child's ^C and Abort come through CMD.EXE's own handlers, which note
+it (child_brk).  A DOS program's ^C is the box's own (vdm_ctrlc), and
+the box knew how the program ended (vdm_extype) but a 32-bit parent's
+4Dh answered only the code - so:
+  KERNEL: 4Dh FROM A 32-BIT PROGRAM gives AH as MS-DOS does: 0 normal,
+1 ^C, 2 an Abort at the critical-error prompt, 3 resident, for a DOS
+program (4Bh keeps vdm_extype in exit_type); a 32-bit program's end
+is 0 (4Ch sets it).  Answered once, and then forgotten, with the code.
+Every 32-bit caller in the tree and the SDK keeps only AL, but DEBUG,
+whose sys_exit_code already said "AL, and AH = how it ended".
+  ONLY AH=1 IS ASKED ABOUT.  The first build asked for 2 as well, and
+RUNTESTS hung at VECBACK2 on every row: VECBACK /F ends its DOS box
+with a HLT and interrupts off, and the kernel says 2 (VDX_CRITERR) for
+a box it ends for a fault too - which MS-DOS never had to answer, and
+a crash is no question for the batch file.  A real Abort at the
+critical-error prompt is CMD.EXE's own prompt (int24_hand), so
+child_brk has it already.
+  HELP.  PAUSE's "Stopping the batch file" and the batch commands'
+topic say Ctrl+C asks (11INTERN.TXT; HELP.HLP regenerated - it was the
+parts' output byte for byte before).
+  RUN (QEMU, a copy of HD16, typed through the monitor): ^C at a PAUSE
+in a batch file, N - "two", the CALLed file goes on; ^C at its PAUSE,
+Y - back at the prompt, the rest of both files not run; a 9-byte DOS
+program waiting for a key, ^C - the question (4Dh AH=1), N - "after
+dos"; native CHOICE, ^C - the question, Y - the prompt; CMD /C of the
+batch file, ^C - no question, the outer prompt; PAUSE typed at the
+prompt, ^C - no question; FOR %i IN (1 2) DO CALL TC %i at the prompt,
+^C in TC, N - TC's last line, and no second pass; a ^C at the question
+- "^C", ended; an 18-byte DOS program opening A:\X with A: empty,
+Abort - the question, N - "after open".  PMDOS.SYS 199,109 (the same
+length), CMD.EXE 42,523 -> 42,717.
+  RUNTESTS -All: 131 on all seven machines, nothing to re-record (the
+first build's VECBACK2 hang above aside); NLSTESTS; the Windows 3.1
+rig as before.
+  DELIVERED: BIN (PMDOS.SYS, CMD.EXE, each the build tested),
+DISK\HELP.HLP, IMAGES by BUILD.CMD and MKHD.CMD, the VM 20:03 (HD16.IMG
+and PMDOS.IMG, the old ones kept as .bak-20261202-2003).  Not
+committed.
