@@ -5166,8 +5166,18 @@ vdm_toparent:
 ; Either way a simulated interrupt in flight is over: it ran on the
 ; stack the client's INT 31h came in on, and vdm_done returns from the
 ; box loop's level, not from inside that.
+;
+; UNLESS THE CLIENT WAS ONE A CLIENT STARTED (dpmi_nest).  Its end gives
+; the parent client back, which is in the middle of the simulated
+; interrupt that started the program, so the end goes on in that
+; interrupt's loop as any program's started there does (vdm_anchor) -
+; and the parent's 4Bh returns.  The client's end may have been made
+; already (dpmi_exit, vdm_killprog): dpmi_unnested says so.  Such a
+; client does not stay resident: its parent is waiting.
 ;---------------------------------------------------------------------
 vdm_rmleave:
+        cmp     byte ptr ds:[dpmi_unnested],0
+        jne     vrl_anchor
         cmp     dword ptr ds:[dpmi_active],0
         je      vrl_no
         push    edx
@@ -5176,8 +5186,13 @@ vdm_rmleave:
         pop     edx
         jne     vrl_no                  ; a program it started, or its parent
         or      eax,eax
-        jnz     vrl_stay
+        jz      vrl_drop
+        cmp     dword ptr ds:[dpmi_level],0
+        je      vrl_stay
+vrl_drop:
         call    dpmi_drop               ; (and dpmi_rmact with it)
+        cmp     byte ptr ds:[dpmi_unnested],0
+        jne     vrl_anchor
         jmp     vrl_esp
 vrl_stay:
         cmp     dword ptr ds:[dpmi_rmact],0
@@ -5186,6 +5201,11 @@ vrl_stay:
 vrl_esp:
         mov     eax,dword ptr ds:[vdm_esp]
         stc
+        ret
+vrl_anchor:
+        mov     byte ptr ds:[dpmi_unnested],0
+        call    vdm_anchor              ; the parent client's simulated
+        stc                             ; interrupt's loop
         ret
 vrl_no:
         clc
@@ -5795,11 +5815,16 @@ vdm_done:
         mov     dword ptr ds:[dpmi_rmact],0
         ; AND A DPMI CLIENT THAT WENT RESIDENT (vdm_rmleave) GOES WITH
         ; ITS BOX: there is one descriptor table, and the next box's
-        ; client wants it.
+        ; client wants it.  So does every client put aside under it
+        ; (dpmi_nest): each drop gives the one before back, until none.
+vd_dpmi:
         cmp     dword ptr ds:[dpmi_active],0
         je      vd_nodpmi
         call    dpmi_drop
+        jmp     short vd_dpmi
 vd_nodpmi:
+        mov     byte ptr ds:[dpmi_unnested],0   ; the box is over: no loop
+                                                ; to go on in
         mov     dword ptr ds:[vdm_gframe],0     ; nor any call a ^C could find
 
         ; AND THE STANDARD HANDLES ARE CMD.EXE'S AGAIN.  A guest's

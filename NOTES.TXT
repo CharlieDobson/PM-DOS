@@ -40097,3 +40097,212 @@ rig as before.
 DISK\HELP.HLP, IMAGES by BUILD.CMD and MKHD.CMD, the VM 20:03 (HD16.IMG
 and PMDOS.IMG, the old ones kept as .bak-20261202-2003).  Not
 committed.
+
+
+=====================================================================
+THE DPMI HOST: MEMORY HANDLES, FS AND GS, THE LOW EXCEPTIONS, AND A
+CLIENT'S FAULT ENDS THE CLIENT (2026-12-03)
+=====================================================================
+
+Found by self-hosting the SDK: Open Watcom's DOS compiler under
+DOS/4GW and DOS/32A, and DJGPP's cc1, as and ld, run on PM-DOS.
+
+  0501h HANDLES WERE A TABLE OF 32 THAT NOTHING EMPTIED.  dpmi_drop
+gave a client's memory back (arena_freeown) and left its slots taken,
+so a boot's third DOS/4GW program was told "1307 not enough memory",
+and DJGPP's cc1, whose sbrk takes 64K at a time, ran out at 3.5MB with
+a hundred free.  The handle is now the block's own address, and the
+arena header is the record: MCB_TAG (+12, ARENA.INC) holds DPMI_MEMTAG
+"DPMB" (PMDOS.INC), which arena_alloc zeroes for everyone else.
+dpmi_memfind checks a handle before it is used - inside the arena, on
+16 bytes, in use, tagged, and the asking program's (cur_own) - so a
+wrong number is refused, never freed.  0503h resizes in place where it
+can and moves the block where it cannot, with the new address and the
+new handle in BX:CX and SI:DI, as the specification allows.  The table,
+dpmi_memslot, DPMI_MAXMEM and the DM_ equates are gone; PMDOS.SYS
+199,109 -> 198,589 (its data).
+  FS AND GS CAME BACK NULL FROM ANY CALL THAT WENT TO REAL MODE.  No
+gate touches them, but every way back from real mode (exc_common,
+rm_call) leaves SEL_DATA32 in both, and the IRETD to ring 3 nulls a
+DPL 0 selector.  So after 0300h, a reflected INT 10h-2Fh or 33h, or a
+client's INT 21h or 25h/26h that reached the BIOS, the client's FS and
+GS were 0.  DOS/32A keeps selectors there: its loader made DS from FS,
+read WCC386.EXE's headers through a null DS - which QEMU does not
+fault - and wrote them over the vector table at 0:0.  The box then
+died in real mode ("the guest is stuck on its own handler for vector
+06 at 0000:00C3") and the kernel faulted after it.  The gates now keep
+them in the high words of the frame's DS and ES slots (F_FS, F_GS in
+INT21.INC - PUSH DS fills a dword, POP DS reads a word, and nothing
+reads either slot wider), and dpmi_fsgs loads them back before the
+IRETD, vetted as d31_return vets DS and ES: int21_entry (for a client,
+at i21_hooked, which every exit reaches), int25/26 (disk_absback),
+dpmi_int31 (d31_return) and dpmi_reflect.  The fault path already kept
+all four (pm3_real).
+  THE LOW EXCEPTIONS ARE THE CLIENT'S INTERRUPTS (dpmi_asint).  With
+no 0203h handler, exceptions 0, 1, 3, 4, 5 and 7 go to the client's
+protected-mode handler of the same number (0205h), entered as an
+interrupt gate enters one - virtual IF off, TF and NT clear, or a
+single step would step into its own handler.  With none, a trap (1, 3,
+4) goes to the real-mode vector and the client goes on.  A fault (0,
+5, 7) with no handler still ends the client: after real mode's handler
+it would only be taken again, and real mode's 5 is PRINT SCREEN.  2,
+the NMI, is still the report's.  These all ended the client before.
+  THE NULL GUARD'S HIT IS NOT A CLIENT'S #DB (dpmi_nullhit).  A client
+shares the first megabyte, and its write to the vector table through
+a selector based at 0 is as legitimate as a DOS program's, which the
+guard is never armed for.  It ended the client as exception 1, and a
+client with a handler on every exception (DOS/4GW) would have been
+handed a debug exception out of nowhere.  DR6 is cleared whole on
+every client #DB: a single step's BS is sticky, and the next guard hit
+looked like a step as well (DPMIEXC's check 9 found that).
+  A CLIENT'S FAULT ENDS THE CLIENT, NOT THE BOX.  dfa_real put the
+stack back by hand and went to vdm_done, which ends the box: a client
+COMMAND.COM had started took COMMAND.COM with it.  It goes to
+vdm_killprog now with VDX_CRITERR, the unwind a ^C takes, so the
+parent's 4Bh returns.
+  NEW TEST: TOOLS\DPMIEXC.ASM -> BIN\TESTS\DPMIEXC.COM and DPMIE32.COM
+(16- and 32-bit client; BUILD.CMD, TESTS.IMG, both MKHD lists, RUNTESTS
+after DPMITEST).  Ten checks: FS and GS through 0300h, INT 1Ah (a gate
+of its own), INT 21h and three clock ticks; a divide error to INT 0; 8
+single steps to INT 1, one deep; the same with no handler; a write to
+0:0 with a 0203h handler on exception 1 that must not be called; FS and
+GS at the end.  The 0.72 kernel fails 2 and 3 and ends the client at
+6; the kernel without the DR6 clearing fails 9.
+  RUN (QEMU): DOS/32A 7.2 runs WCC386 and compiles HELLO.C, the vector
+table the same before and after; Open Watcom's wcc386 + wlink under
+DOS/4GW four rounds in one boot, memory flat after the first (the disk
+cache); DJGPP cc1, as, ld, objcopy and D32BIND one by one, and the
+program runs.
+  NOT DONE: a client starting a client.  DJGPP's gcc driver starts
+cc1 from inside a 0300h, and the host has one client's state - one
+LDT, one set of vectors, handlers and callbacks, one ring-0 stack top -
+so the second 1687h switch is refused ("Load error: can't switch
+mode").  (The one-byte INT3 and INTO were on this list too, and were
+done the same evening: below.)
+  RUNTESTS -All: 129 of 131 on all seven machines before the update -
+RMFIND (\TESTS 008C -> 008E entries) and RMTEST (5 clusters less free),
+both the two new files - and DPMIEXC/DPMIE32 all ten checks on every
+row; -All -Update recorded those 28, and a plain -All then matched 133
+on all seven.  Nothing else in BIN moved: PMDOS.SYS and the two tests.
+  DELIVERED: BIN and IMAGES by BUILD.CMD and MKHD.CMD; the VM at 16:55
+(HD16.IMG patched in place - PMDOS.SYS, TESTS\DPMIEXC.COM, DPMIE32.COM
+- and booted to its menu and prompt; PMDOS.IMG, TESTS.IMG and HD32.IMG
+copied; the old ones kept as .bak-20261203-1655).  Not committed.
+  INT3 AND INTO, THE SAME EVENING (Charlie: "Can we do the one-byte
+INT3 and INTO fix?").  The exception gates are DPL 0, so a client's
+INT3 (CCh) or INTO (CEh) with the overflow flag set is a #GP naming
+vector 3 or 4, and dpmi_swint knew only CDh: a breakpoint ended the
+client.  It knows the two now and delivers them as the processor
+would through a gate a program may use - a trap, the frame's EIP past
+the byte, no error code - to the client's exception handler (0203h),
+else its interrupt handler (0205h), else the real-mode vector
+(dpmi_asint).  With nowhere to go the #GP is put back as it came.
+DPMIEXC grows to 14 checks: INT3 to INT 3; to an exception 3 handler
+first; INTO to INT 4 (and with OF clear, nowhere); both with no
+protected-mode handler to real mode's, and back.  The kernel before
+this ends the client at check 10.
+  DOSBOX-X'S BIOS HAS ITS RESET ON INT 3.  The first RUNTESTS of this
+reset every DOSBox-X machine ("BIOS error: POST function called while
+in protected/vm86 mode", a dialog on Charlie's screen each time): the
+kernel had sent check 13's INT3 to real mode as it should, and the
+vector there is DOSBox-X's own and not an IRET as SeaBIOS's is.  The
+reset also lost the tail of the LPT capture and everything the disk
+cache had not written, so RUNTESTS blamed MEM, BIGMEM, CURTEST and
+DPMI24 in turn and found their outputs cut short - a port E9h trace in
+dsw_trap found DPMIEXC.  Checks 8 and 13 now put counting IRETs of
+their own on real mode's INT 1, 3 and 4 (and so also prove each trap
+got there: 8 steps, 1 and 1).
+  RUNTESTS -All then: DPMIEXC/DPMIE32 (the test), RMTEST (2 clusters
+less free: each test file a cluster longer), CACHETST on six rows ("a
+write is owed" 4 -> 5, the disk's layout), and XMSREPT/XMSTEST (4K
+less XMS, the lock 1010h higher): the DPMI host's exception stack,
+made the first time a client's exception handler is called and kept
+for the boot (dpmi_excstack) - check 11 is the first in the run to
+call one.  -All -Update recorded those 41, and a plain -All then
+matched 133 on all seven.  BIN: PMDOS.SYS (the same length, 198,589)
+and the two tests.  DELIVERED: BIN and IMAGES by BUILD.CMD and
+MKHD.CMD; the VM at 19:58 as before (HD16.IMG patched in place and
+booted; PMDOS.IMG, TESTS.IMG and HD32.IMG copied; .bak-20261203-1958).
+Not committed.
+
+
+=====================================================================
+A DPMI CLIENT'S PROGRAM MAY START DPMI CLIENTS (2026-12-03)
+=====================================================================
+
+Charlie: "let's finish up with the nested DPMI clients".  DJGPP's gcc
+is a DPMI program that runs cc1, as and collect2 - DPMI programs too -
+through a simulated INT 21h 4B00h (0300h), and collect2 runs ld the
+same way.  The host had one LDT, one set of vectors, handlers and
+callbacks and one ring-0 stack top, so the second 1687h switch was
+refused: "Load error: can't switch mode" from gcc and from REDIR.
+  THE RUNNING CLIENT IS PUT ASIDE WHOLE (dpmi_nest, from dpmi_switch):
+every variable from dpmi_state to dpmi_state_end, the 2K LDT and the
+virtual interrupt flag, into a save area for the level - the
+machine's (arena_sysalloc), made the first time and kept, three levels
+(DPMI_NESTMAX in PMDOS.INC).  The variables are then cleared as at
+boot, but for the four that are the machine's: dpmi_pvif, dpmi_cbseg,
+dpmi_excbase and dpmi_cbbase.  Allowed only from inside the client's
+own simulated interrupt, by a program deeper than the client's, and
+not while a callback procedure runs (its stack is the machine's).
+  WHAT THE NEW CLIENT HAS OF ITS OWN besides that: a scratch real-mode
+stack for the level (lm_sysalloc once, kept: the parent's 0300h ran on
+the shared one, and a real-mode handler on its way to DOS may have a
+frame there); its ring-0 stack, dpmi_r0esp, which replaces DPMI_KSTACK
+at the two ESP0 loads (dpmi_toring3, dpmi_rawpm) and starts where the
+parent's simulated interrupt's loop stands, dpmi_rmesp - nothing under
+that is live once the new client is in protected mode, and its end
+unwinds back to it, so each level has the room under DPMI_KSTACK that
+one client has; and its callbacks: the parent's slots are marked 2
+in the new table (dpmi_cbkeep), 0303h gives others, and dpmi_docall
+and dpmi_cbfind answer only to 1.
+  THE KEPT BLOCKS COME FROM THE TOP.  The save area and the stack are
+made while the new client's program has its memory, and stay.  First
+fit put the stack straight after that program - the first RUNTESTS
+had MCBTEST showing conventional memory cut in two at 1EA1, and HELLO,
+EXECTST, LOLTEST, RMTEST and the rest loading somewhere else for the
+rest of the boot - and the save area did the same to the arena
+(XMSREPT: largest block 40K under the total).  Both now go with
+alloc_strat set as CACHE.INC sets it: AF_LAST for the arena, and upper
+memory first, then the top of conventional, for the stack.
+  THE END GIVES THE PARENT BACK (dpmi_drop -> dpmi_unnest): state,
+table, flag, the LDT loaded and 0040h lent again, and dpmi_unnested
+set.  vdm_rmleave, seeing it, goes on in the parent's simulated
+interrupt's loop (vdm_anchor) instead of the box's, as a plain DOS
+program started there does, and the parent's 4Bh returns.  That is the
+same for every end: 4Ch from protected mode (dpmi_exit), 4Ch from real
+mode, a fault or ^C (vdm_killprog).  vdm_done drops every level.
+dpmi_exit puts the exit code in vdm_exit before the drop: it had kept
+it in a variable of the client's, which the parent's came back over.
+  WASM FOLDS CASE: a variable dpmi_kstack IS the equate DPMI_KSTACK,
+and the first build loaded the LDT's first dword into ESP0 for every
+client - the machine reset at the first switch.
+  NEW TEST: TOOLS\DPMINEST.ASM -> BIN\TESTS\DPMINEST.COM (BUILD.CMD,
+TESTS.IMG, both MKHD lists, RUNTESTS after DPMIEXC).  A 16-bit client
+that keeps a descriptor, a 64K block, an INT 60h handler, a callback
+and FS/GS, and starts itself through 0300h: a child client that ends
+with 42 if its own descriptor, block, handler and a callback landing
+pad other than slot 0 all worked; five more, the largest free block
+the same after; one that starts a client of its own (44); one that
+faults with no handler (ended, 4Dh AH 2) - and after each the parent's
+own as it left them, and its callback through 0301h.  The kernel
+before ends every child with 41 (no switch).
+  RUN (QEMU): DJGPP's gcc -c starts cc1 and as and makes the object,
+seven times in one boot with MEM the same after 1, 4 and 7; gcc with
+collect2 runs ld two levels down; REDIR runs gcc; a cc1 error reaches
+gcc (exit 1) and the screen.  gcc's long command lines need a response
+file: DOS gives a program 126 characters, and the rest is lost.  Open
+Watcom's four rounds, DOS/32A, DPMIEXC/DPMIE32 as before.
+  RUNTESTS -All: DPMINEST all eight checks on every row; then (with
+the stack and the save area still from the bottom) eleven more tests
+moved, which is how the placement above was found.  With them from
+the top: LOLTEST and RMTEST (the arena walk two blocks longer - the two
+levels' stacks, in upper memory), MCBTEST (those two, at the top of
+the UMB), RMFIND (\TESTS one longer), RMTEST's free space and XMSREPT
+and XMSTEST (the two save areas: total and largest block still the
+same).  -All -Update recorded those 49, and a plain -All then matched
+134 on all seven.  BIN: PMDOS.SYS 198,589 -> 198,616, and DPMINEST.COM.
+  DELIVERED: BIN and IMAGES by BUILD.CMD and MKHD.CMD; the VM at 21:08
+(HD16.IMG patched in place - PMDOS.SYS, TESTS\DPMINEST.COM - and booted
+to its menu and prompt; PMDOS.IMG, TESTS.IMG and HD32.IMG copied;
+.bak-20261203-2108).  Not committed.

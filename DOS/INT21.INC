@@ -28,6 +28,14 @@ F_EIP           EQU     44
 F_CS            EQU     48
 F_FLAGS         EQU     52
 
+; A DPMI client's FS and GS, in the high words of the DS and ES slots:
+; a PUSH of a segment register fills a dword and POP DS reads the low
+; word, and nothing else reads either slot but a word at a time.  The
+; gates put them there (int21_entry, dpmi_int31, dpmi_reflect) and
+; dpmi_fsgs loads them back before the IRETD - see it for why.
+F_FS            EQU     F_DS + 2
+F_GS            EQU     F_ES + 2
+
 ; And two more that only exist when the caller was at ring 3 - a
 ; DPMI client.  The CPU pushes its stack pointer and stack selector
 ; on the way in, because it had to change stacks to get here at all.
@@ -102,6 +110,8 @@ int21_entry:
         push    ebp
         pushad
         mov     ebp,esp
+        mov     word ptr [ebp+F_FS],fs          ; a client's, for dpmi_fsgs
+        mov     word ptr [ebp+F_GS],gs
         mov     ax,SEL_DATA32
         mov     ds,ax
         mov     es,ax
@@ -238,6 +248,12 @@ i21_r0:
         ; and would otherwise leave the count one too high for good.
         dec     byte ptr ds:[DOS_INDOS]
 i21_hooked:
+        ; A CLIENT'S FS AND GS, which a call that went to real mode has
+        ; left the kernel's in - and which the IRETD would null.
+        test    byte ptr [ebp+F_CS],4
+        jz      i21_pop
+        call    dpmi_fsgs
+i21_pop:
         popad
         pop     ebp
         pop     es
@@ -359,6 +375,8 @@ int25_entry:
         push    ebp
         pushad
         mov     ebp,esp
+        mov     word ptr [ebp+F_FS],fs  ; a client's (disk_absback)
+        mov     word ptr [ebp+F_GS],gs
         mov     ax,SEL_DATA32           ; ...and so is the reason these are
         mov     ds,ax                   ; reloaded, which is that the gate
         mov     es,ax                   ; leaves them holding the caller's
@@ -389,6 +407,8 @@ int26_entry:
         push    ebp
         pushad
         mov     ebp,esp
+        mov     word ptr [ebp+F_FS],fs  ; a client's (disk_absback)
+        mov     word ptr [ebp+F_GS],gs
         mov     ax,SEL_DATA32
         mov     ds,ax
         mov     es,ax
@@ -465,6 +485,12 @@ disk_absback:
         mov     eax,[absbx]
         mov     [ebp+F_EBX],eax
         pop     eax
+        ; A client's FS and GS, which a BIOS call for the sectors has
+        ; left the kernel's in (dpmi_fsgs).
+        test    byte ptr [ebp+F_CS],4
+        jz      dab_r0
+        call    dpmi_fsgs
+dab_r0:
         ret
 
 ;---------------------------------------------------------------------

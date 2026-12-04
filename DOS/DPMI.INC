@@ -68,7 +68,9 @@
 ;   unlock - succeed by doing nothing, which is the correct answer
 ;   for a host that never pages anything out.
 ;
-;   Nested clients, and more than one at a time.  There is one LDT.
+;   More than one client at a time, side by side.  There is one LDT.
+;   A client a client's program starts takes it in turn: the first is
+;   put aside whole while the second runs (dpmi_nest, dpmi_unnest).
 ;
 ;   Protection between the client and the kernel.  Every page is
 ;   marked user (V86 needs that, see PMDOS.INC), so a client that
@@ -255,7 +257,13 @@ dpmi_switch:
         cmp     byte ptr ds:[dpmi_on],0
         je      dsw_refuse
         cmp     dword ptr ds:[dpmi_active],0
-        jne     dsw_refuse                      ; one client, one LDT
+        jne     dsw_nest
+        mov     dword ptr ds:[dpmi_r0esp],DPMI_KSTACK
+        jmp     short dsw_first
+dsw_nest:
+        call    dpmi_nest                       ; a client's program, starting
+        jc      dsw_refuse                      ; a client of its own
+dsw_first:
 
 ;--- the far return address, off the guest's stack -------------------
         mov     eax,dword ptr [vdm_ctx+V86C_SS]
@@ -394,6 +402,7 @@ dsw_noenv:
         call    dpmi_setdesc
 
         call    dpmi_cbclr                      ; a new client holds none
+        call    dpmi_cbkeep                     ; ...nor its parent's, if any
 
         ; ...and no handlers.  The last client's were selectors in a
         ; table that has just been wiped.
@@ -456,7 +465,8 @@ dsw_refuse:
 ;=====================================================================
 dpmi_toring3:
         cli
-        mov     dword ptr ds:[TSS_BASE + TSS_ESP0],DPMI_KSTACK
+        mov     eax,dword ptr ds:[dpmi_r0esp]   ; DPMI_KSTACK, or under the
+        mov     dword ptr ds:[TSS_BASE + TSS_ESP0],eax  ; parent's (dpmi_nest)
 
         push    (DPMI_IDX_SS SHL 3) + DPMI_SELBITS
         push    dword ptr ds:[dpmi_r3esp]
@@ -646,6 +656,8 @@ dpmi_int31:
         push    ebp
         pushad
         mov     ebp,esp
+        mov     word ptr [ebp+F_FS],fs          ; see dpmi_fsgs
+        mov     word ptr [ebp+F_GS],gs
         mov     ax,ds
         mov     bx,es
         mov     cx,SEL_DATA32
@@ -807,11 +819,56 @@ d31_dsok:
         jnc     d31_esok
         mov     word ptr [ebp+F_ES],0
 d31_esok:
+        call    dpmi_fsgs
         popad
         pop     ebp
         pop     es
         pop     ds
         iretd
+
+;---------------------------------------------------------------------
+; dpmi_fsgs - EBP -> a frame int21_entry's shape, from a client: FS and
+;             GS back from its F_FS and F_GS, where the gate put them on
+;             the way in.  Either one that no longer names a segment
+;             the client can load comes back null, as DS and ES do at
+;             d31_return.  At ring 0, with DS the kernel's.  Everything
+;             else preserved.
+;
+; FS AND GS ARE THE CLIENT'S AND THE HOST NEVER KEPT THEM.  No gate
+; touches them, but the call behind it may run real mode - a simulated
+; interrupt, a reflected one, a BIOS call for the disk - and every way
+; back from there (exc_common, rm_call) leaves the kernel's SEL_DATA32
+; in both.  The IRETD to ring 3 then nulls a selector of DPL 0, and the
+; client came back from its INT 31h with FS and GS zero.  DOS/32A keeps
+; selectors there across its calls: its loader read WCC386.EXE's
+; headers through a null DS made from FS, which QEMU does not fault,
+; and the bytes went into the vector table at 0:0.  The specification
+; has a host preserve every register a call does not answer in.
+;---------------------------------------------------------------------
+dpmi_fsgs:
+        push    eax
+        push    ebx
+        mov     bl,2                            ; loaded as data, or null
+        mov     ax,word ptr [ebp+F_FS]
+        call    dfg_vet
+        mov     fs,ax
+        mov     ax,word ptr [ebp+F_GS]
+        call    dfg_vet
+        mov     gs,ax
+        pop     ebx
+        pop     eax
+        ret
+
+;--- AX = a selector the client had: kept if it still loads (the host's
+;--- own, TI clear, are left alone), 0 if it does not.  BL = 2.
+dfg_vet:
+        test    al,4
+        jz      dfv_out
+        call    dpmi_rawsel
+        jnc     dfv_out
+        xor     eax,eax
+dfv_out:
+        ret
 
 ;---------------------------------------------------------------------
 ; 0000h - allocate CX descriptors, contiguous.  AX = the first.
@@ -1632,6 +1689,17 @@ d31_freeinfo:
 ; 0501h / 0502h / 0503h - extended memory blocks, out of the kernel's
 ; own arena.  The client gets a LINEAR address and a handle; making a
 ; descriptor over it is a separate call and its own business.
+;
+; THE HANDLE IS THE BLOCK'S OWN ADDRESS, and the arena header in front
+; of it is the whole record: its size, its owner, and in its tag
+; DPMI_MEMTAG, which says 0501h made it.  This was a table of 32, and
+; wrong twice over.  DJGPP's sbrk takes a heap 64K at a time, so cc1
+; ran out of memory at 3.5MB with a hundred megabytes free.  And a
+; client's entries were never cleared when it ended: 4Ch's sweep
+; (arena_freeown) gave the memory back and left the slots taken, so a
+; boot's third DOS/4GW program was told there was no memory at all.
+; Now that sweep is all the cleaning up there is, and how many blocks
+; a client may have is the arena's business, not a table's.
 ;---------------------------------------------------------------------
 d31_memalloc:
         movzx   ebx,word ptr [ebp+F_EBX]
@@ -1639,53 +1707,39 @@ d31_memalloc:
         mov     bx,word ptr [ebp+F_ECX]
         or      ebx,ebx
         jz      d31_badval
-        call    dpmi_memslot                    ; ESI = a free entry, EAX = the
-        jc      d31_nomem                       ; handle that names it
-        mov     dword ptr ds:[dpmi_hand],eax
-        mov     dword ptr ds:[dpmi_msize],ebx
         call    arena_alloc                     ; EBX bytes -> EAX
         jc      d31_nomem
-        mov     dword ptr [esi+DM_FLAGS],1
-        mov     dword ptr [esi+DM_ADDR],eax
-        mov     ebx,dword ptr ds:[dpmi_msize]
-        mov     dword ptr [esi+DM_SIZE],ebx
-        mov     ebx,dword ptr ds:[cur_own]
-        mov     dword ptr [esi+DM_OWN],ebx
+        mov     dword ptr [eax-MCB_LEN+MCB_TAG],DPMI_MEMTAG
 
         ; BX:CX and SI:DI are HIGH:LOW, both of them - the same order
         ; the size came in as.  Getting this the other way round hands
         ; the client a base with its halves swapped, and the first
         ; thing it does with the selector is a page fault a long way
         ; from here.
-        mov     word ptr [ebp+F_ECX],ax
+dma_put:
+        mov     word ptr [ebp+F_ECX],ax         ; the address...
+        mov     word ptr [ebp+F_EDI],ax         ; ...and the handle, the same
         shr     eax,16
         mov     word ptr [ebp+F_EBX],ax
-        mov     eax,dword ptr ds:[dpmi_hand]
-        mov     word ptr [ebp+F_EDI],ax
-        shr     eax,16
         mov     word ptr [ebp+F_ESI],ax
         jmp     d31_ok
 
 d31_memfree:
-        call    dpmi_memfind                    ; ESI, from the handle in SI:DI
+        call    dpmi_memfind                    ; EDX = the block, from SI:DI
         jc      d31_badhandle
-        mov     edx,dword ptr [esi+DM_ADDR]
+        mov     dword ptr [edx-MCB_LEN+MCB_TAG],0
         call    arena_free
-        mov     dword ptr [esi+DM_FLAGS],0
         jmp     d31_ok
 
 d31_memresize:
-        call    dpmi_memfind
+        call    dpmi_memfind                    ; EDX = the block, from SI:DI
         jc      d31_badhandle
         movzx   ebx,word ptr [ebp+F_EBX]
         shl     ebx,16
         mov     bx,word ptr [ebp+F_ECX]
         or      ebx,ebx
         jz      d31_badval
-        mov     edx,dword ptr [esi+DM_ADDR]
-        push    esi
         call    arena_resize                    ; in place where it can be
-        pop     esi
         jnc     dmr_put
 
         ; AND WHERE IT CANNOT, IT MOVES: the specification gives the
@@ -1696,34 +1750,27 @@ d31_memresize:
         ; contents carried over (as much as both hold), the old one
         ; freed.  A client with a selector over the old address moves
         ; it itself; that is the bargain 0503h has always been.
-        push    esi
-        push    ebx
-        call    arena_alloc                     ; EBX bytes -> EAX
-        pop     ebx
-        pop     esi
+        ;
+        ; THE HANDLE MOVES WITH IT, because the handle is the address:
+        ; SI:DI comes back new, as the specification has 0503h return.
+        call    arena_alloc                     ; EBX bytes -> EAX (EDX kept)
         jc      d31_nomem
-        push    esi                             ; the entry
+        mov     dword ptr [eax-MCB_LEN+MCB_TAG],DPMI_MEMTAG
         push    eax                             ; the new block
-        mov     ecx,dword ptr [esi+DM_SIZE]
+        mov     ecx,dword ptr [edx-MCB_LEN+MCB_SIZE]
         cmp     ecx,ebx
         jbe     dmr_len
         mov     ecx,ebx
 dmr_len:
-        mov     edx,dword ptr [esi+DM_ADDR]     ; the old block
-        mov     esi,edx
+        mov     esi,edx                         ; the old block
         mov     edi,eax
         call    mem_move                        ; (EMS.INC; everything kept)
+        mov     dword ptr [edx-MCB_LEN+MCB_TAG],0
         call    arena_free                      ; EDX: the old one goes
         pop     edx                             ; EDX: the new one
-        pop     esi
-        mov     dword ptr [esi+DM_ADDR],edx
 dmr_put:
-        mov     dword ptr [esi+DM_SIZE],ebx
         mov     eax,edx                         ; where it is now
-        mov     word ptr [ebp+F_ECX],ax         ; BX:CX, high then low
-        shr     eax,16
-        mov     word ptr [ebp+F_EBX],ax
-        jmp     d31_ok
+        jmp     dma_put                         ; BX:CX and SI:DI
 
 ;---------------------------------------------------------------------
 ; 0604h - the page size, which is the one thing about paging a client
@@ -1826,44 +1873,37 @@ dew_out:
         ret
 
 ;---------------------------------------------------------------------
-; dpmi_memslot / dpmi_memfind - the memory block table
+; dpmi_memfind - the handle in SI:DI -> EDX = the block it names.  CF
+;                set unless it is a block 0501h made for THIS client:
+;                inside the arena, on a block boundary, in use, tagged,
+;                and owned by the program asking.  A wrong number from a
+;                client is refused, never freed or resized - and never
+;                read past the arena, because the range is checked
+;                before the header in front of it is.
 ;---------------------------------------------------------------------
-dpmi_memslot:
-        push    ecx
-        mov     esi,OFFSET dpmi_memtab
-        mov     ecx,DPMI_MAXMEM
-        xor     eax,eax
-dms_one:
-        inc     eax                             ; handles are one-based
-        cmp     dword ptr [esi+DM_FLAGS],0
-        je      dms_got
-        add     esi,DM_LEN
-        loop    dms_one
-        pop     ecx
-        stc
-        ret
-dms_got:
-        pop     ecx
-        clc
-        ret
-
 dpmi_memfind:
-        movzx   eax,word ptr [ebp+F_ESI]
-        shl     eax,16
-        mov     ax,word ptr [ebp+F_EDI]
-        or      eax,eax
-        jz      dmf_bad
-        cmp     eax,DPMI_MAXMEM
-        ja      dmf_bad
-        dec     eax
-        imul    eax,DM_LEN
-        mov     esi,OFFSET dpmi_memtab
-        add     esi,eax
-        cmp     dword ptr [esi+DM_FLAGS],0
-        je      dmf_bad
+        push    eax
+        movzx   edx,word ptr [ebp+F_ESI]
+        shl     edx,16
+        mov     dx,word ptr [ebp+F_EDI]
+        test    edx,0Fh
+        jnz     dmf_bad                         ; blocks start on 16 bytes
+        cmp     edx,ARENA_BASE + MCB_LEN
+        jb      dmf_bad
+        cmp     edx,[arena_top]
+        jae     dmf_bad
+        cmp     dword ptr [edx-MCB_LEN+MCB_SIG],SIG_USED
+        jne     dmf_bad
+        cmp     dword ptr [edx-MCB_LEN+MCB_TAG],DPMI_MEMTAG
+        jne     dmf_bad
+        mov     eax,dword ptr ds:[cur_own]
+        cmp     dword ptr [edx-MCB_LEN+MCB_OWNER],eax
+        jne     dmf_bad
+        pop     eax
         clc
         ret
 dmf_bad:
+        pop     eax
         stc
         ret
 
@@ -2247,7 +2287,8 @@ dpmi_rawpm:
         setnz   byte ptr [edx]
 dwp_frame:
         cli
-        mov     dword ptr ds:[TSS_BASE + TSS_ESP0],DPMI_KSTACK
+        mov     eax,dword ptr ds:[dpmi_r0esp]
+        mov     dword ptr ds:[TSS_BASE + TSS_ESP0],eax
         movzx   eax,word ptr [vdm_ctx+V86C_EDX]         ; SS
         or      al,3
         push    eax
@@ -2436,8 +2477,8 @@ dpmi_cbfind:
         shr     eax,1
         imul    esi,eax,DCB_LEN
         add     esi,OFFSET dpmi_cbtab
-        cmp     dword ptr [esi+DCB_FLAGS],0
-        je      dcf_bad
+        cmp     dword ptr [esi+DCB_FLAGS],1     ; 2 is a parent's (dpmi_cbkeep):
+        jne     dcf_bad                         ; not this client's to free
         clc
         ret
 dcf_bad:
@@ -2647,8 +2688,9 @@ dpmi_rmcs_out:
 dpmi_docall:
         imul    esi,eax,DCB_LEN
         add     esi,OFFSET dpmi_cbtab
-        cmp     dword ptr [esi+DCB_FLAGS],0
-        je      dcl_refuse                      ; a slot nobody owns
+        cmp     dword ptr [esi+DCB_FLAGS],1
+        jne     dcl_refuse                      ; a slot nobody owns, or a
+                                                ; parent's put aside (2)
         cmp     dword ptr ds:[dpmi_active],0
         je      dcl_refuse                      ; ...or no client to own it
         cmp     dword ptr ds:[dpmi_cbact],0
@@ -2801,6 +2843,8 @@ dpmi_reflect:
         push    ebp
         pushad
         mov     ebp,esp
+        mov     word ptr [ebp+F_FS],fs          ; see dpmi_fsgs
+        mov     word ptr [ebp+F_GS],gs
         mov     ax,SEL_DATA32
         mov     ds,ax
         mov     es,ax
@@ -2821,11 +2865,13 @@ dpmi_reflect:
         call    dpmi_vendor
         jc      dre_pass                        ; AL stays 8Ah: no such thing
         mov     byte ptr [ebp+F_EAX],0
-        jmp     dre_out
+        jmp     short dre_back
 dre_pass:
         mov     eax,dword ptr [ebp+RF_VEC]
         lea     esi,[ebp+RF_EIP]
         call    dpmi_pmint
+dre_back:
+        call    dpmi_fsgs
 
 dre_out:
         popad
@@ -2913,12 +2959,24 @@ dpi_out:
 ;---------------------------------------------------------------------
 ; dpmi_swint - from dpmi_fault, which has been told a client faulted.
 ;              EBP -> what PMIO's hook is given (HK_*).  CF clear if it
-;              was an INT n, which has been dealt with, and PMIO is to
-;              resume the client; everything preserved either way.
+;              was an INT n, INT3 or INTO, which has been dealt with,
+;              and PMIO is to resume the client; everything preserved
+;              either way.
 ;
 ; The error code of a fault on a gate names the vector and says it was
 ; the interrupt table that refused, and the instruction has to agree:
 ; an INT n is two bytes, CD and the number.
+;
+; INT3 (CCh) AND INTO (CEh) ARE ONE BYTE, and their vectors, 3 and 4,
+; are exceptions, whose gates are the kernel's: from a client each is a
+; #GP that named the vector, and they were not recognised here, so a
+; breakpoint, or an INTO with the overflow flag set, ended the client.
+; They are delivered as the processor delivers them through a gate a
+; program may use - as the trap they are, past the byte, with no error
+; code: to the client's exception handler (0203h), else its interrupt
+; handler (0205h), else real mode's (dpmi_asint).  A debugger puts its
+; breakpoints on exception 3.  With nowhere to go, the #GP is put back
+; as it came and dfa_exc reports it.
 ;---------------------------------------------------------------------
 dpmi_swint:
         pushad
@@ -2926,8 +2984,29 @@ dpmi_swint:
         call    dpmi_base
         jc      dsw_no
         mov     eax,dword ptr [ebp+HK_IRET]
-        cmp     byte ptr [ebx+eax],0CDh
+        mov     cl,byte ptr [ebx+eax]
+        cmp     cl,0CDh
+        je      dsw_intn
+        mov     eax,3
+        cmp     cl,0CCh
+        je      dsw_trap
+        mov     eax,4
+        cmp     cl,0CEh
         jne     dsw_no
+dsw_trap:
+        lea     edx,[eax*8+2]
+        cmp     edx,dword ptr [ebp+HK_ERR]
+        jne     dsw_no
+        inc     dword ptr [ebp+HK_IRET]         ; a trap: past the byte
+        mov     dword ptr [ebp+HK_ERR],0        ; and no error code
+        call    dpmi_excgo
+        jnc     dsw_done
+        call    dpmi_asint
+        jnc     dsw_done
+        dec     dword ptr [ebp+HK_IRET]         ; nobody's: the #GP again
+        mov     dword ptr [ebp+HK_ERR],edx
+        jmp     short dsw_no
+dsw_intn:
         movzx   eax,byte ptr [ebx+eax+1]
         lea     edx,[eax*8+2]
         cmp     edx,dword ptr [ebp+HK_ERR]
@@ -2938,6 +3017,7 @@ dpmi_swint:
         lea     ebp,[ebp+HK_REGS]
         call    dpmi_pmint
         pop     ebp
+dsw_done:
         popad
         clc
         ret
@@ -3926,6 +4006,113 @@ dps_no:
 ;=====================================================================
 
 ;---------------------------------------------------------------------
+; dpmi_nullhit - from dpmi_fault, for a #DB: CF clear if it was the
+;                kernel's null-pointer guard (IO\NULLTRAP.INC) and
+;                nothing else, and the client goes on.  DR6 is cleared
+;                either way.  Everything preserved.
+;
+; THE GUARD IS THE KERNEL'S AND THE LOW MEMORY IS THE CLIENT'S.  A
+; client shares the first megabyte with the box it came from, so its
+; write to the real-mode vector table through a selector based at 0 is
+; as legitimate as a DOS program's, which the guard is never armed for
+; (NULLTRAP.INC).  The data breakpoint is a trap and the write is done;
+; the client did not ask for the breakpoint and cannot do anything with
+; it.  As its exception 1 it ended the client, and a client with a
+; handler on every exception - DOS/4GW - would have been handed a debug
+; exception out of nowhere.
+;
+; DR6 IS CLEARED WHOLE, because every bit in it is sticky.  A single
+; step leaves BS set for good, and the next guard hit looked like a step
+; as well and went to the client (DPMIEXC's check 9, after its 7 and 8).
+;---------------------------------------------------------------------
+dpmi_nullhit:
+        push    eax
+        push    ecx
+        mov     eax,dr6
+        xor     ecx,ecx
+        mov     dr6,ecx
+        test    al,0Fh                          ; B0-B3: the four guards
+        jz      dnh_no
+        test    eax,4000h                       ; BS: a single step as well,
+        jnz     dnh_no                          ; and that one is the client's
+        pop     ecx
+        pop     eax
+        clc
+        ret
+dnh_no:
+        pop     ecx
+        pop     eax
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; dpmi_asint - from dpmi_fault, for an exception the client has no
+;              handler for (0203h): EAX = the vector, EBP on
+;              pm3_fault's frame.  Exceptions 0, 1, 3, 4, 5 and 7 are
+;              the client's interrupts of the same numbers, as the
+;              specification has it: the frame is pointed at its
+;              protected-mode handler (0205h), and pm3_fault resumes
+;              ring 3 there.  With none, a trap - 1, 3 or 4, which has
+;              been stepped past - goes to the real-mode one and the
+;              client goes on.  CF for anything else, with nothing
+;              changed: a fault (0, 5, 7) would only be taken again
+;              after a real-mode handler, and real mode's 5 is PRINT
+;              SCREEN.  2 is the NMI, and it is the report's.
+;              Everything preserved.
+;
+; The handler is entered as an interrupt gate enters one: interrupts
+; off, and TF and NT clear.  TF clear above all: exception 1 is TF's
+; own trap, and a handler entered with TF still set traps on its own
+; first instruction, and again on that one's, all the way down the
+; stack.  The flags the handler's IRET puts back still have it set, so
+; a client that leaves it set goes on stepping - as on the processor.
+;---------------------------------------------------------------------
+dpmi_asint:
+        cmp     eax,7
+        ja      das_none
+        cmp     eax,6                           ; an invalid opcode is no
+        je      das_none                        ; interrupt of anybody's
+        cmp     eax,2
+        je      das_none
+        pushad
+        lea     esi,[ebp+HK_IRET]
+        lea     ebx,[dpmi_pmvec + eax * 8]
+        cmp     word ptr [ebx+4],0
+        je      das_rm
+        call    dpmi_enter
+        jc      das_rm
+        and     dword ptr [esi+8],NOT (EFL_TF OR EFL_NT)
+        mov     edx,dword ptr ds:[dpmi_pvif]
+        or      edx,edx
+        jz      das_done
+        mov     byte ptr [edx],0
+        jmp     short das_done
+das_rm:
+        cmp     eax,1
+        je      das_trap
+        cmp     eax,3
+        je      das_trap
+        cmp     eax,4
+        jne     das_no
+das_trap:
+        ; dpmi_rmreflect hands real mode only the arithmetic flags, so
+        ; TF does not follow it there.  What the handler leaves in the
+        ; registers is the client's, as dfp_send has it.
+        mov     edx,dword ptr [esi+8]
+        lea     ebp,[ebp+HK_REGS]
+        call    dpmi_rmreflect                  ; (AL = the vector)
+        jc      das_no
+das_done:
+        popad
+        clc
+        ret
+das_no:
+        popad
+das_none:
+        stc
+        ret
+
+;---------------------------------------------------------------------
 ; dpmi_excgo - from dpmi_fault: EAX = the vector, EBP on pm3_fault's
 ;              frame.  CF if the client has no handler for it (or the
 ;              handler cannot be entered), with nothing changed;
@@ -4178,22 +4365,25 @@ dxd_say:
 ;=====================================================================
 dpmi_exit:
         cli
+        ; The code goes to the box now, before dpmi_drop: a client its
+        ; parent client started gives the parent's variables back there,
+        ; and a code kept among them would come back as the parent's.
         movzx   eax,al
-        mov     dword ptr ds:[dpmi_exitcode],eax
+        mov     dword ptr ds:[vdm_exit],eax
         call    dpmi_drop
         mov     esp,dword ptr ds:[vdm_esp]
         mov     byte ptr ds:[DOS_INDOS],0       ; the client's own 4Ch frame
         sti                                     ; went with the stack; at the
                                                 ; top, vdm_done puts the
                                                 ; shell's depth back
-        mov     eax,dword ptr ds:[dpmi_exitcode]
-        mov     dword ptr ds:[vdm_exit],eax
         mov     dword ptr ds:[vdm_extype],VDX_NORMAL
         jmp     vdm_exitprog
 
 ;---------------------------------------------------------------------
 ; dpmi_drop - the client is going: its callbacks, its descriptor table
 ;             and the host's idea that there is one.  EAX trashed.
+;             A client its parent client started gives the parent back
+;             (dpmi_unnest): dpmi_active is then 1 again.
 ;---------------------------------------------------------------------
 dpmi_drop:
         call    dpmi_cbclr              ; its callbacks go with it: the
@@ -4217,6 +4407,213 @@ ddr_noenv:
         lldt    ax                              ; no client, no table
         mov     dword ptr ds:[dpmi_active],0
         mov     dword ptr ds:[dpmi_rmact],0
+        cmp     dword ptr ds:[dpmi_level],0
+        je      ddr_out
+        call    dpmi_unnest                     ; the client that started it
+ddr_out:
+        ret
+
+;---------------------------------------------------------------------
+; dpmi_nest - from dpmi_switch, with a client running: a program the
+;             client started is switching to protected mode as well.
+;             CF if it may not, with nothing changed (the refusal there
+;             always was).  Otherwise the running client is put aside
+;             whole - its variables, its descriptor table and its
+;             interrupt flag - and the host is as it was before any
+;             client, but for what is the machine's, for the new one.
+;             When the new one ends, dpmi_drop brings the other back.
+;
+; A CLIENT STARTING A CLIENT is how DJGPP's gcc works: the driver runs
+; cc1, as and ld through a simulated INT 21h (0300h), and each of them
+; is a DPMI program too.  There was one of everything here - one table,
+; one set of vectors, handlers and callbacks - so the second switch was
+; refused, and gcc said "Load error: can't switch mode".  It is allowed
+; from inside such a simulated interrupt, by a program deeper than the
+; client's own, and not while a callback procedure runs: that stack is
+; the machine's, and the procedure is in the middle of using it.
+;
+; WHAT THE NEW CLIENT HAS OF ITS OWN besides the state:
+;
+;   a scratch real-mode stack.  The parent's 0300h ran on the shared
+;   one, and a real-mode handler on the way to DOS may have left a
+;   frame on it that the parent's call comes back through.  One for
+;   each level, made the first time and kept.
+;
+;   its ring-0 stack, which starts where the parent's simulated
+;   interrupt's loop stands (dpmi_rmesp).  Nothing under that is live
+;   once the new client is in protected mode - dpmi_switch never comes
+;   back - and when it ends, vdm_rmleave unwinds to that loop again.
+;   So each level has the room under DPMI_KSTACK that one client has.
+;
+;   its callbacks.  The landing pads are the machine's: the parent's
+;   are marked taken in the new table (dpmi_cbkeep), so the new client
+;   is given others, and a call to one of the parent's reaches nobody
+;   while the parent is put aside.
+;---------------------------------------------------------------------
+dpmi_nest:
+        pushad
+        cmp     dword ptr ds:[dpmi_rmact],0
+        je      dns_no
+        mov     eax,dword ptr ds:[vdm_depth]
+        cmp     eax,dword ptr ds:[dpmi_depth]
+        jbe     dns_no
+        cmp     dword ptr ds:[dpmi_cbact],0
+        jne     dns_no
+        mov     ebx,dword ptr ds:[dpmi_level]
+        cmp     ebx,DPMI_NESTMAX
+        jae     dns_no
+
+        ; The level's save area and its scratch real-mode stack: the
+        ; machine's (arena_sysalloc, lm_sysalloc), which no program's
+        ; end sweeps away, and kept for the next client at this depth.
+        ;
+        ; FROM THE TOP, both, and upper memory before conventional.
+        ; They are made while the new client's program has its memory,
+        ; and they stay: first fit put the real-mode stack straight
+        ; after that program, and every program after it in the boot
+        ; found conventional memory cut in two around it (DPMINEST,
+        ; then MCBTEST in RUNTESTS).  The save area did the same to
+        ; the arena.
+        cmp     dword ptr [dpmi_nestarea + ebx*4],0
+        jne     dns_area
+        push    ebx
+        push    dword ptr [alloc_strat]
+        mov     dword ptr [alloc_strat],AF_LAST
+        mov     ebx,DPMI_NESTLEN
+        call    arena_sysalloc                  ; EBX bytes -> EAX
+        pop     dword ptr [alloc_strat]         ; (POP keeps the carry)
+        pop     ebx
+        jc      dns_no
+        mov     dword ptr [dpmi_nestarea + ebx*4],eax
+dns_area:
+        cmp     word ptr [dpmi_neststk + ebx*2],0
+        jne     dns_stk
+        push    ebx
+        push    dword ptr [alloc_strat]
+        mov     dword ptr [alloc_strat],40h + AF_LAST   ; upper first, then
+        mov     ebx,(DPMI_RMSTK + 15) / 16              ; low, from the top
+        call    lm_sysalloc                     ; EBX paragraphs -> AX
+        pop     dword ptr [alloc_strat]
+        pop     ebx
+        jc      dns_no
+        mov     word ptr [dpmi_neststk + ebx*2],ax
+dns_stk:
+
+        ; Put aside: the state, the table, the interrupt flag.
+        mov     edi,dword ptr [dpmi_nestarea + ebx*4]
+        cld
+        mov     esi,OFFSET dpmi_state
+        mov     ecx,DPMI_STLEN
+        rep     movsb
+        mov     esi,DPMI_LDT
+        mov     ecx,(DPMI_LDT_ENT * 8) / 4
+        rep     movsd
+        xor     eax,eax
+        mov     edx,dword ptr ds:[dpmi_pvif]
+        or      edx,edx
+        jz      dns_vif
+        mov     al,byte ptr [edx]
+dns_vif:
+        stosd
+
+        ; And the host as it was before any client, but for the four
+        ; that are the machine's.  dpmi_switch does the rest.
+        mov     esi,dword ptr ds:[dpmi_rmesp]   ; the parent's loop
+        push    dword ptr ds:[dpmi_pvif]
+        push    dword ptr ds:[dpmi_excbase]
+        push    dword ptr ds:[dpmi_cbbase]
+        movzx   eax,word ptr ds:[dpmi_cbseg]
+        push    eax
+        mov     edi,OFFSET dpmi_state
+        mov     ecx,DPMI_STLEN
+        xor     eax,eax
+        rep     stosb
+        pop     eax
+        mov     word ptr ds:[dpmi_cbseg],ax
+        pop     dword ptr ds:[dpmi_cbbase]
+        pop     dword ptr ds:[dpmi_excbase]
+        pop     dword ptr ds:[dpmi_pvif]
+        mov     dword ptr ds:[dpmi_fpeip],-1    ; as at boot
+        mov     dword ptr ds:[dpmi_fpcs],-1
+        mov     dword ptr ds:[dpmi_r0esp],esi
+        mov     ax,word ptr [dpmi_neststk + ebx*2]
+        mov     word ptr ds:[dpmi_stkseg],ax
+        inc     dword ptr ds:[dpmi_level]
+        popad
+        clc
+        ret
+dns_no:
+        popad
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; dpmi_unnest - from dpmi_drop, which has just ended a client its
+;               parent client started: the parent comes back as
+;               dpmi_nest put it aside, with its table loaded again and
+;               its 0040h lent again, and dpmi_unnested set for
+;               vdm_rmleave - the end goes on in the parent's loop, not
+;               the box's.  Everything preserved.
+;
+; The two stacks the host makes once are the machine's, and the client
+; that ended may be the one that made them: they are kept as they are
+; now, not as they were.
+;---------------------------------------------------------------------
+dpmi_unnest:
+        pushad
+        dec     dword ptr ds:[dpmi_level]
+        mov     ebx,dword ptr ds:[dpmi_level]
+        mov     esi,dword ptr [dpmi_nestarea + ebx*4]
+        push    dword ptr ds:[dpmi_excbase]
+        push    dword ptr ds:[dpmi_cbbase]
+        cld
+        mov     edi,OFFSET dpmi_state
+        mov     ecx,DPMI_STLEN
+        rep     movsb
+        mov     edi,DPMI_LDT
+        mov     ecx,(DPMI_LDT_ENT * 8) / 4
+        rep     movsd
+        lodsd
+        mov     edx,dword ptr ds:[dpmi_pvif]
+        or      edx,edx
+        jz      dun_vif
+        mov     byte ptr [edx],al
+dun_vif:
+        pop     dword ptr ds:[dpmi_cbbase]
+        pop     dword ptr ds:[dpmi_excbase]
+        mov     ax,SEL_LDT
+        lldt    ax
+        call    r3_lend40
+        mov     byte ptr ds:[dpmi_unnested],1
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; dpmi_cbkeep - from dpmi_switch, after dpmi_cbclr: in a client its
+;               parent client started, each callback the parent holds
+;               is marked taken (2) in the new table.  0303h gives the
+;               new client other landing pads, and dpmi_docall and
+;               dpmi_cbfind answer only to 1.  Everything preserved.
+;---------------------------------------------------------------------
+dpmi_cbkeep:
+        pushad
+        mov     ebx,dword ptr ds:[dpmi_level]
+        or      ebx,ebx
+        jz      dck_out
+        mov     esi,dword ptr [dpmi_nestarea + ebx*4 - 4]
+        add     esi,OFFSET dpmi_cbtab - OFFSET dpmi_state
+        mov     edi,OFFSET dpmi_cbtab
+        mov     ecx,DPMI_MAXCB
+dck_one:
+        cmp     dword ptr [esi+DCB_FLAGS],0
+        je      dck_next
+        mov     dword ptr [edi+DCB_FLAGS],2
+dck_next:
+        add     esi,DCB_LEN
+        add     edi,DCB_LEN
+        loop    dck_one
+dck_out:
+        popad
         ret
 
 ;=====================================================================
@@ -4249,7 +4646,16 @@ dfa_notraw:
         ; A REAL FAULT, and the client may have a handler for it
         ; (0203h).  Only when it has not is the client finished here.
 dfa_exc:
+        cmp     eax,1
+        jne     dfa_notnull
+        call    dpmi_nullhit
+        jnc     dfa_back
+dfa_notnull:
         call    dpmi_excgo
+        jnc     dfa_back
+        ; No handler for it: the low exceptions are the client's
+        ; interrupts of the same numbers (dpmi_asint).
+        call    dpmi_asint
         jc      dfa_real
 dfa_back:
         ret
@@ -4354,19 +4760,15 @@ dfa_nocr2:
         cmp     dword ptr ds:[dpmi_active],0
         je      dfa_stray
 
-        ; The client is finished, and so is the box it was.  This is
-        ; the same unwind a ^C does, for the same reason: we are deep
-        ; inside a fault handler on a stack that is about to stop
-        ; meaning anything.
-        cli
-        call    dpmi_drop
-        mov     esp,dword ptr ds:[vdm_esp]
-        mov     eax,dword ptr ds:[vdm_indos]
-        mov     byte ptr ds:[DOS_INDOS],al
-        sti
-        mov     dword ptr ds:[vdm_exit],0
-        mov     dword ptr ds:[vdm_extype],VDX_CRITERR
-        jmp     vdm_done
+        ; The client is finished - the client and nothing else.  This
+        ; is the unwind a ^C does (vdm_killprog), for the same reason:
+        ; we are deep inside a fault handler on a stack that is about to
+        ; stop meaning anything.  It used to end the box here by going
+        ; to vdm_done with the stack put back by hand, and a client that
+        ; COMMAND.COM had started took COMMAND.COM with it: its 4Bh
+        ; never returned, and the machine sat in the kernel or reset.
+        mov     eax,VDX_CRITERR
+        jmp     vdm_killprog
 dfa_stray:
         mov     esi,OFFSET msgDpmiNoClient
         call    dword ptr ds:[IOS_PANIC]
@@ -4377,6 +4779,23 @@ _DDATA  SEGMENT
 ; Data
 ;=====================================================================
 dpmi_on         db  1                   ; CONFIG.SYS DPMI=ON|OFF
+dpmi_unnested   db  0                   ; a client a client started has just
+                                        ; been dropped (dpmi_unnest, for
+                                        ; vdm_rmleave)
+                db  0,0
+dpmi_level      dd  0                   ; clients put aside (dpmi_nest)
+dpmi_nestarea   dd  DPMI_NESTMAX dup(0) ; where each level is kept
+dpmi_neststk    dw  DPMI_NESTMAX dup(0) ; and each level's scratch
+                                        ; real-mode stack
+                dw  0
+
+; THE RUNNING CLIENT, ALL OF IT, from here to dpmi_state_end: what
+; dpmi_nest puts aside when a client's program starts another client,
+; and dpmi_unnest brings back.  Four in it are the machine's and not
+; the client's, and stay through both: dpmi_pvif, dpmi_cbseg,
+; dpmi_excbase and dpmi_cbbase.
+dpmi_state      LABEL BYTE
+dpmi_r0esp      dd  0                  ; its ring-0 stack's top (TSS_ESP0)
 dpmi_is32       db  0                   ; the running client's word size
 dpmi_gran       db  DGRAN_16
 dpmi_rmint      db  0
@@ -4422,11 +4841,8 @@ dpmi_ceip       dd  0                   ; ... and where the switch returns to
 dpmi_cesp       dd  0
 dpmi_r3eip      dd  0                   ; where dpmi_toring3 is going
 dpmi_r3esp      dd  0
-dpmi_exitcode   dd  0
 dpmi_segcnt     dd  0
 dpmi_first      dd  0                   ; scratch for the allocators below
-dpmi_hand       dd  0
-dpmi_msize      dd  0
 dpmi_dseg       dd  0
 dpmi_dsel       dd  0
 dpmi_fvec       dd  0                   ; what the fault reporter was told
@@ -4459,9 +4875,15 @@ dpmi_segmap     dw  (DPMI_SEGMAX * 2) dup(0)    ; segment, selector
 dpmi_cbtab      db  (DPMI_MAXCB * DCB_LEN) dup(0)
 dpmi_pmvec      dd  (256 * 2) dup(0)    ; offset, then selector, per vector
 dpmi_exc        dd  (DPMI_MAXEXC * 2) dup(0)    ; ...and per exception, 0203h
-dpmi_memtab     db  (DPMI_MAXMEM * DM_LEN) dup(0)
 dpmi_refcs      db  RMCS_LEN dup(0)
 dpmi_savectx    db  V86C_SIZE dup(0)
+dpmi_state_end  LABEL BYTE
+DPMI_STLEN      EQU     dpmi_state_end - dpmi_state
+; A level's save area: the state, the descriptor table, the interrupt
+; flag in a dword.
+DPMI_NESTLEN    EQU     DPMI_STLEN + DPMI_LDT_ENT * 8 + 4
+.ERRE   DGRAN_16 EQ 0, <dpmi_nest leaves dpmi_gran zero>
+.ERRE   DRC_INT EQ 0, <dpmi_nest leaves dpmi_rmcall zero>
 
 msgDpmiFault    db  13,10,'DPMI client fault ',0
 msgDpmiAt       db  ' at ',0
