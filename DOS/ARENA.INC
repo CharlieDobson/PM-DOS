@@ -8,7 +8,8 @@
 ;   +0  dd  signature: 'M' in-use, 'Z' free, 'E' end-of-arena
 ;   +4  dd  payload size in bytes (16-byte granular)
 ;   +8  dd  owner: the [cur_own] of whoever allocated it, 0 = kernel
-;   +12 dd  reserved
+;   +12 dd  tag: 0 from arena_alloc; a caller that must know its own
+;           blocks again puts a mark here (DPMI.INC's DPMI_MEMTAG)
 ;
 ; The owner is what makes 4Ch able to reclaim memory a program never
 ; freed itself.  It is an OWNER ID, not a PSP address, because nested
@@ -21,6 +22,7 @@
 MCB_SIG         EQU     0
 MCB_SIZE        EQU     4
 MCB_OWNER       EQU     8
+MCB_TAG         EQU     12
 MCB_LEN         EQU     16
 
 SIG_USED        EQU     'M'
@@ -233,6 +235,10 @@ aa_whole:
         mov     dword ptr [esi+MCB_SIG],SIG_USED
         mov     eax,dword ptr [cur_own]         ; who to reclaim it from
         mov     [esi+MCB_OWNER],eax
+        ; THE TAG STARTS AT 0, whatever the bytes were: a header made by
+        ; a split above sits in what was somebody's data a moment ago,
+        ; and a mark found there by chance would pass for a real one
+        mov     dword ptr [esi+MCB_TAG],0
         lea     eax,[esi+MCB_LEN]
         clc
         jmp     short aa_out
