@@ -1074,16 +1074,17 @@ DPE_BADHANDLE   EQU     8023h
 DPE_BADADDR     EQU     8025h
 DPE_NOCB        EQU     8015h                   ; callback unavailable
 
-; Memory blocks handed out by 21h/0501h.  The handle IS the index of
-; one of these, plus one, so that zero is never a valid handle.
+DPMI_NESTMAX    EQU     3                       ; clients a client's program may
+                                                ; start, one inside the other
+                                                ; (dpmi_nest)
 DPMI_SEGMAX     EQU     32                      ; 0002h remembers this many
                                                 ; segment-to-selector answers
-DPMI_MAXMEM     EQU     32
-DM_FLAGS        EQU     0                       ; dd - 0 free, 1 taken
-DM_ADDR         EQU     4                       ; dd - flat address
-DM_SIZE         EQU     8                       ; dd - bytes
-DM_OWN          EQU     12                      ; dd - the owner id that took it
-DM_LEN          EQU     16
+
+; Memory blocks handed out by 31h/0501h are arena blocks, and the
+; handle IS the block's address.  This mark, in the arena header's tag
+; (ARENA.INC MCB_TAG), says 0501h made the block; DPMI.INC's
+; dpmi_memfind checks it, and the owner, before 0502h or 0503h touch it.
+DPMI_MEMTAG     EQU     424D5044h               ; "DPMB"
 
 ;---------------------------------------------------------------------
 ; The VDM's conventional memory: everything from the end of the XFER
