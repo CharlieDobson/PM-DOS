@@ -40306,3 +40306,174 @@ same).  -All -Update recorded those 49, and a plain -All then matched
 (HD16.IMG patched in place - PMDOS.SYS, TESTS\DPMINEST.COM - and booted
 to its menu and prompt; PMDOS.IMG, TESTS.IMG and HD32.IMG copied;
 .bak-20261203-2108).  Not committed.
+
+
+=====================================================================
+CTTY COM1 WORKS: A READ OF THE SERIAL PORT WAITS, AND 0Ah EDITS AND
+ECHOES ON ANY DEVICE (2026-12-03)
+=====================================================================
+
+Charlie asked whether PM-DOS should have a CTTY command, so that the
+console could go to a serial port.  It has had one since v0.41, in
+CMD.EXE and COMMAND.COM, but the only test it ever had was TESTDEV
+counting the bytes an ECHO sent it.  Reading the kernel said the other
+half could not work, and QEMU with COM1 on a TCP socket agreed: after
+CTTY COM1 the port sent 45,034 bytes in nine seconds, "C:\>" and a
+CR LF over and over, and VER typed at the terminal ran as V, E and R -
+three bad commands.
+
+  A SERIAL PORT WITH NO BYTE WAITING READ AS THE END OF THE INPUT.
+dev_in asks INT 14h for the line status and gives up when no byte is
+there, on purpose: a program reading a port with nothing on it could
+not be got out of.  And 0Ah from any device but CON took the file
+path, where the end of the input ends the line.  So every pause in the
+typing was an empty line, and the shell answered each one with a
+prompt.
+  dev_get (new, after dev_in) is the read that waits, and std_in (so
+01h, 07h, 08h and 0Ah) and 3Fh's device loop use it now.  For the
+serial port it asks for the line status until a byte is ready and then
+receives it, as MS-DOS's AUX driver waits (msaux.asm, AUX$READ).
+Each round without a byte looks at the machine's own keyboard by
+brk_check's rules, as MS-DOS's input loop does (STATCHK, DSKSTATCHK),
+so a ^C or the Break key there ends the wait - except under 07h, which
+takes ^C as a key.  A Break mark that may not be acted on there ends
+the read as end of input and is left for the console, as md_com leaves
+it.  The wait does not HLT: nothing raises an interrupt for the port,
+and a receiver that holds one byte would lose most of a pasted line in
+one timer tick.  It gives irx_try and INT 28h their turn instead.  A
+port whose word at 40:00 is 0 reads as end of input at once, as
+before.  A time-out, framing or parity error gives no byte and the
+wait goes on; an overrun's byte is kept (the byte lost was the one
+before it).
+  06h stays on dev_in, because it must never wait; so does 03h, which
+waits in its own way; and so do FCB reads of a device.
+  0Ah FROM ANY DEVICE BUT CON IS TYPED, EDITED AND ECHOED (f0A_dev),
+the echo going through standard output.  MS-DOS has one editor,
+whatever handle 0 is (strin.asm, $STD_CON_STRING_INPUT).  Backspace
+and DEL both rub out, as in MS-DOS; the LF of a terminal's CR LF is
+dropped with the other control characters; a ^C from the terminal
+prints ^C there and breaks (ctrl_break prints it on the screen as
+well).  NUL and the printer as standard input still give an empty
+line.
+  3Fh FROM THE SERIAL PORT IN COOKED MODE ENDS AT A CR OR A ^Z, which
+is kept, as a loaded driver's read already did (READDEV): DOS reads
+every cooked device a line at a time.  Now that the read waits, C's
+stdin, which asks for a whole buffer, would otherwise wait for the
+buffer to fill instead of for the Enter key.
+  RUN (QEMU, a copy of IMAGES\HD16.IMG with the kernel put on by
+FATREPL; COM1 on TCP, the keyboard through the monitor): CTTY COM1
+typed at the keyboard, then from the terminal: VER; ECHX, DEL, O ONE;
+ECHZ, BS, O TWO with CR LF; a 75-character line pasted in one write;
+ECHO ABC and ^C (^C and a new prompt on the terminal); COMMAND, VER
+and EXIT (COMMAND.COM in a box, through the same 0Ah); TYPE COM1, a
+line typed (TYPE sends it back), then Ctrl+C at the machine's own
+keyboard (the prompt again); TYPE COM1 and Ctrl+Break the same; CTTY
+CON from the terminal, after which a line typed at the keyboard echoes
+on the screen.  527 bytes came down the line in all.  At the limit:
+DEL and BS on an empty line do nothing; a 300-character line pasted
+into CMD.EXE keeps its first 115 and drops the rest, and into
+COMMAND.COM its first 127, where a DEL at the full buffer rubs one out
+and the Z after it is taken.  Both shells go on as before.
+  NOT YET AS MS-DOS HAS IT: MS-DOS's CTTY also gives the device the
+console bits (4401h, DL OR 3), so 3Fh on it edits and echoes as on the
+keyboard.  Here a program reading standard input through 3Fh under
+CTTY - FIND, SORT, a C program - gets its lines without an echo, each
+ending in a CR with no LF (FIND printed three typed lines as one).
+Not done.  Not run on real hardware or 86Box: an IBM-style BIOS waits
+for DSR before it hands over a byte, so the cable needs that wire;
+SeaBIOS does not ask for it.
+  BIN: PMDOS.SYS, the only file BUILD.CMD changed, byte for byte the
+kernel tested; 198,616 bytes as before, because _DOS is filled out to
+a page (26000h in the map, before and after) and the new code went
+into the fill.  RUNTESTS -All: 134 matched on all seven rows, nothing
+re-recorded (no test reads the serial port); NLSTESTS nine rows ok.
+  DELIVERED: BIN and IMAGES by BUILD.CMD and MKHD.CMD (HD16, HD32 and
+PMDOS.IMG are the images that changed); the VM at 21:58 (HD16.IMG
+patched in place - PMDOS.SYS - and a copy booted, CTTY COM1, VER and
+DIR from the terminal; PMDOS.IMG and HD32.IMG copied;
+.bak-20261203-2158).  Not committed.
+
+
+=====================================================================
+CTTY'S DEVICE IS THE CONSOLE: 4401h BITS 0 AND 1, A LINE FROM 3Fh,
+0Bh ASKS THE PORT; A LINE STARTING WITH ^Z ENDS THE KEYBOARD'S INPUT
+(2026-12-04)
+=====================================================================
+
+The "not yet as MS-DOS has it" of the entry above, at Charlie's word.
+MS-DOS's CTTY writes a CR LF to the device and then gives it the
+console bits with 4401h (tcmd2b.asm, "Make sure has CON attributes";
+COMMAND's start-up device argument does the same in init.asm, without
+the CR LF).  A read through 3Fh of a device with the console-input bit
+is then a console read: a line typed, edited and echoed, the CR
+followed by an LF.  Here 4401h kept only bit 5, and a program reading
+standard input under CTTY - FIND, SORT, a C program - got the typing
+without an echo and lines ending in a bare CR.
+
+  THE KERNEL.  SFTF_CONIN (0080h) and SFTF_CONOUT (0100h), PMDOS.INC.
+44h/01h sets them from bits 0 and 1, as it sets SFTF_RAW from bit 5;
+44h/00h reports them from the handle.  CON reports its own bits
+whatever is set.  3Fh on a device that is not CON, in cooked mode,
+with SFTF_CONIN, goes to f3F_ccon: f3F_con's line done for the device
+the handle is on - dev_get for the keys, dev_out for the echo, as
+MS-DOS makes the device the console for the length of the read
+(ConSwap).  Backspace and DEL rub out, the LF of a CR LF and a NUL are
+dropped, ^C says ^C on the terminal and breaks.  A fresh open of COM1
+has neither bit, so TYPE COM1 and COPY COM1 still read a line at a time
+with no echo, as before and as MS-DOS has them.
+  0Bh ASKS THE PORT (aux_stat, INT 14h AH=03h, the byte left where it
+is): with standard input on a serial port it said "nothing" whatever
+was waiting, so a program that looks before it reads would have looked
+for ever.  NUL, a printer and a loaded driver still say nothing.
+  ^C TYPED AT THE TERMINAL BREAKS 01h AND 08h TOO (std_in, dev_brk),
+as MS-DOS's STATCHK finds it at the front of standard input.  It came
+back to the program as a 03h, so a PAUSE in a batch file took it for
+"any key" and went on, where MS-DOS asks "Terminate batch job (Y/N)?".
+Only from a device with the console bit, and not for 07h: "PROG <
+COM1" reads a 03h as the byte it is.  dev_brk says "^C" on the
+terminal, as f3F_ccon's ^C does now through it.
+  A LINE THAT STARTS WITH ^Z IS THE END OF THE INPUT, at the keyboard
+(f3F_con) and at the terminal (f3F_ccon): 0 bytes, and the LF echoed,
+as MS-DOS's READCON gives it (disk.asm).  This was wrong at the
+keyboard all along: SORT took "^Z Enter" for one more line and waited
+for the next for ever, and the only way out was a reboot.  SORT, pear,
+apple, ^Z, Enter at the keyboard now prints apple and pear.
+  THE SHELLS.  CMD.EXE's CTTY (BATCH.INC) and COMMAND.COM's
+(BUILTIN.INC) write the CR LF - it has to go, which is MS-DOS's test
+that there is a device to write to - and set the bits; COMMAND.COM's
+"COMMAND COM1" sets them (INIT16.INC).  CMD.EXE's ^C path, which puts
+the console back over handles 0 and 1 by opening ctty_name, sets them
+too (CMD.ASM): the first run had FIND without an echo after a ^C at the
+terminal, because that open was a plain serial port.  TWO TESTS OF
+"IS THIS THE CONSOLE?" HAD TO LEARN BIT 4, the screen's own (INT 29h),
+which a terminal never has: CMD.EXE's DOSKEY editor (DOSKEY.INC), which
+places a cursor, and COMMAND.COM's CLS (BUILTIN.INC), which now asks
+what MS-DOS's CLS asks (devid_SPECIAL) and sends ESC [2J to the
+terminal instead of clearing the machine's own screen.  ANSI.SYS's
+header has bit 4 (0C053h), as CON's 80D3h has.  CMD.EXE's CLS clears
+the machine's screen through F000h whatever standard output is, as it
+did; not changed.
+  RUN (QEMU, COM1 on TCP): COMMAND COM1 typed at the keyboard - FIND
+"B" with ABC, XYZ (CR LF), BBB, ^Z Enter echoes each line and prints
+ABC and BBB; CLS sends ESC [2J; EXIT.  Then CTTY COM1 (a CR LF, then
+the prompt), and from the terminal: FIND the same, with a DEL; SORT
+with PEAR, APPLE, FIG, ^Z Enter prints APPLE FIG PEAR; PAUSE waits for
+a key typed at the terminal; COMMAND, CTTY CON (its prompt on the
+screen), CTTY COM1 typed at the keyboard (back on the terminal), VER,
+EXIT; CTTY CON; at the keyboard ECHO LOCAL-BACK, then Up and Enter
+recalls it - the DOSKEY editor still runs on the screen.  A batch file
+of ECHO, PAUSE, ECHO run from the terminal: ^C there says ^C and
+"Terminate batch job (Y/N)?" there, Y ends it and N goes on to the
+last ECHO; Ctrl+C at the machine's own keyboard while PAUSE waits on
+the port asks the same question at the terminal.  The first entry's
+run and its 300-character lines again, all as they were, and FIND
+after a ^C at the terminal echoed.
+  RUNTESTS -All: 134 matched on all seven rows, before the ^C
+change and after it, nothing re-recorded; NLSTESTS nine rows ok.  BIN:
+PMDOS.SYS 198,616 (still inside _DOS's page), CMD.EXE 42,717 ->
+42,790, COMMAND.COM 33,814 -> 33,852 - the three files BUILD.CMD
+changed, byte for byte the ones tested.
+  DELIVERED: BIN and IMAGES by BUILD.CMD and MKHD.CMD; the VM at 05:54
+(HD16.IMG patched in place - PMDOS.SYS, CMD.EXE, COMMAND.COM - and a
+copy put through this entry's terminal run; PMDOS.IMG and HD32.IMG
+copied; .bak-20261204-0554).  Committed with the entry above.

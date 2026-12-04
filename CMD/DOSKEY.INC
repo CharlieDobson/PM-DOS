@@ -24,7 +24,9 @@
 ; WHAT IS DIFFERENT, AND WHY:
 ;
 ;   - The editor only runs when standard input AND standard output are
-;     the console (4400h: device, and the console bit on each).  With
+;     the console (4400h: device, and the console bit on each, and on
+;     standard output bit 4 too, the screen's own - CTTY gives its
+;     device the console bits).  With
 ;     either redirected - COMMAND < FILE, a CTTY to a serial port - the
 ;     line comes from 21h/0Ah as it always did, because a file cannot
 ;     press F3 and a terminal on COM1 cannot be told where its cursor
@@ -173,9 +175,10 @@ kyr_inok:
         mov     ebx,1
         int     21h
         jc      kyr_not
-        and     dl,82h                  ; a device, and console output
-        cmp     dl,82h
-        jne     kyr_not
+        and     dl,92h                  ; a device, console output, and
+        cmp     dl,92h                  ; the screen itself (bit 4, INT 29h):
+        jne     kyr_not                 ; CTTY's terminal has the console
+                                        ; bits too, and no cursor to place
 
         mov     ax,0F003h               ; the screen as it is NOW - a DOS
         int     21h                     ; box may have left it 43 or 50

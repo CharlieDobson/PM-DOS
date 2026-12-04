@@ -264,8 +264,11 @@ cmd_cls:
         jc      cls_esc
         test    dl,80h                  ; a device...
         jz      cls_esc
-        test    dl,03h                  ; ...that is the console
-        jz      cls_esc
+        test    dl,10h                  ; ...that is the screen: bit 4, as
+        jz      cls_esc                 ; MS-DOS's CLS asks (devid_SPECIAL).
+                                        ; Not the console bits, which CTTY
+                                        ; gives a terminal on COM1 as well -
+                                        ; whose screen ESC [2J clears
         mov     ah,0Fh
         int     10h                     ; AH = columns, BH = page
         mov     [cls_cols],ah
@@ -298,6 +301,11 @@ cls_esc:
 
 ;---------------------------------------------------------------------
 ; CTTY device
+;
+; As MS-DOS's (tcmd2b.asm): a CR LF to the device first, which has to
+; go, then 4401h with bits 0 and 1 - the device is the console's input
+; and output, and the kernel reads a line from it through 3Fh as from
+; the keyboard, edited and echoed.
 ;---------------------------------------------------------------------
 cmd_ctty:
         mov     di,OFFSET arg1
@@ -313,6 +321,17 @@ cmd_ctty:
         jc      ctty_close
         test    dl,80h
         jz      ctty_close              ; a file is not a terminal
+        push    dx
+        mov     dx,OFFSET str_crlf
+        mov     cx,2
+        mov     ah,40h
+        int     21h
+        pop     dx
+        jc      ctty_close
+        xor     dh,dh
+        or      dl,3                    ; the console's input and output
+        mov     ax,4401h
+        int     21h
         xor     cx,cx
 ctty_dup:
         mov     ah,46h

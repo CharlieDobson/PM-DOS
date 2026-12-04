@@ -1647,6 +1647,20 @@ f09_done:
 ;       From a redirected stdin: one line of the file, no echo and no
 ;       editing - the CR LF convention is honoured and a bare LF
 ;       terminates too, so LF-only files still read line by line.
+;
+; FROM ANOTHER DEVICE - CTTY COM1's terminal, above all - the line is
+; typed, and it is edited and echoed as the keyboard's is, the echo
+; going to standard output, back down the same line.  That is MS-DOS's
+; rule (strin.asm, $STD_CON_STRING_INPUT): one editor, whatever handle
+; 0 is.  This used to read every device as a file, and a serial port
+; with no byte waiting read as the end of one, so after CTTY COM1 every
+; pause in the typing ended the line: each character ran as a command
+; of its own, nothing was echoed, and an empty line came back - with a
+; prompt sent down the wire for it - as often as the port was asked.
+; Backspace and DEL both rub out, as in MS-DOS (DEL is what most
+; terminals send for the Backspace key); the LF of a terminal's CR LF
+; is dropped with the other control characters; ^C breaks, and says so
+; on the terminal.
 ;=====================================================================
 fn0A:
         mov     edi,[ebp+F_EDX]
@@ -1663,8 +1677,7 @@ fn0A:
         test    dword ptr [edx+SFT_FLAGS],SFTF_DEVICE
         jz      f0A_file
         cmp     dword ptr [edx+SFT_DEVID],DEV_CON
-        jne     f0A_file                ; only the console has line editing;
-                                        ; every other device is a byte source
+        jne     f0A_dev                 ; a terminal, or NUL: see f0A_dev
 f0A_key:
         call    dos_conchk              ; ^S and ^P are DOS's here, as ever
         cmp     al,3                    ; ^C breaks line input too
@@ -1730,6 +1743,55 @@ f0A_feol:
         mov     [edi+1],bl
         jmp     i21_ok
 
+;--- stdin is another device: typed at, edited, echoed to stdout ------
+; std_in waits for a serial port (dev_get) and reads NUL and the
+; printer as end of input, which ends the line - as does a Break key at
+; the machine's own keyboard that could not be acted on.
+f0A_dev:
+        call    std_in
+        jc      f0A_feol
+        cmp     al,3
+        jne     f0A_dnobrk
+        mov     al,'^'                  ; ctrl_break says it on the screen;
+        call    std_out                 ; the one typing it is here
+        mov     al,'C'
+        call    std_out
+        mov     al,13
+        call    std_out
+        mov     al,10
+        call    std_out
+        call    ctrl_break
+        jmp     f0A_dev
+f0A_dnobrk:
+        cmp     al,13
+        je      f0A_dcr
+        cmp     al,8
+        je      f0A_dbs
+        cmp     al,7Fh
+        je      f0A_dbs
+        cmp     al,32
+        jb      f0A_dev                 ; LF and the other control keys
+        cmp     ebx,ecx
+        jae     f0A_dev                 ; line full - swallow it
+        mov     [edi+ebx+2],al
+        inc     ebx
+        call    std_out
+        jmp     f0A_dev
+f0A_dbs:
+        or      ebx,ebx
+        jz      f0A_dev
+        dec     ebx
+        mov     al,8
+        call    std_out
+        mov     al,' '
+        call    std_out
+        mov     al,8
+        call    std_out
+        jmp     f0A_dev
+f0A_dcr:
+        call    std_out                 ; the CR, as the console echoes it
+        jmp     f0A_feol
+
 ;=====================================================================
 ; 0Bh - console status -> AL = FFh if a key is waiting.  A file as
 ;       stdin always has one waiting - until it does not.
@@ -1746,8 +1808,8 @@ fn0B:
         test    dword ptr [edx+SFT_FLAGS],SFTF_DEVICE
         jz      f0B_file
         cmp     dword ptr [edx+SFT_DEVID],DEV_CON
-        jne     f0B_dead                ; NUL and a silent port: nothing, and
-        cmp     byte ptr [con_pending],0        ; there never will be
+        jne     f0B_dev                 ; a port, NUL, a printer: see f0B_dev
+        cmp     byte ptr [con_pending],0
         jne     f0B_yes                 ; a scan code owed IS a key waiting
         call    con_kst
         mov     al,0
@@ -1757,8 +1819,15 @@ f0B_yes:
 f0B_none:
         mov     [ebp+F_EAX],al
         jmp     i21_ok
-f0B_dead:
-        mov     al,0
+        ; A SERIAL PORT IS ASKED, as MS-DOS asks its AUX driver (a read
+        ; that leaves the byte where it is): after CTTY COM1 a key at
+        ; the terminal is the key waiting, and a program that looks
+        ; before it reads - as most that wait for "any key" do - would
+        ; otherwise look for ever.  NUL, a printer and a loaded driver
+        ; have nothing, and never will.
+f0B_dev:
+        mov     edx,dword ptr [edx+SFT_DEVID]
+        call    aux_stat
         jmp     short f0B_none
 f0B_file:
         mov     al,0FFh
@@ -4489,10 +4558,11 @@ pi_next:
 ; immediate end of file - which is exactly the answer that makes
 ; "PROG < NUL" behave, and the reason DOS programs test for it.
 ;
-; The serial port does NOT block.  A DOS box waiting forever on a port
-; with nothing attached would be indistinguishable from a hung kernel,
-; and there is no way out of it from the keyboard, so a port with no
-; byte ready reads as end of file too.
+; The serial port does NOT block HERE: a port with no byte ready reads
+; as end of file too.  That is what 06h needs, which must never wait,
+; and what 03h's own wait is built on.  The reads that wait for a byte
+; as DOS's do - 01h, 07h, 08h, 0Ah and 3Fh - come through dev_get,
+; below, whose wait the keyboard can end.
 ;---------------------------------------------------------------------
 dev_in:
         cmp     dl,DEV_CON
@@ -4533,6 +4603,135 @@ di_aux:
 di_none:
         pop     edx
         stc
+        ret
+
+;---------------------------------------------------------------------
+; dev_get - dev_in for a read that waits: 01h, 07h, 08h, 0Ah and 3Fh.
+;           Every device but the serial port is dev_in as it is.
+;           -> AL, AH = 0.  CF set at end of input.  Every register
+;           but EAX preserved.
+;
+; A SERIAL PORT IS WAITED ON, as MS-DOS's AUX driver waits (msaux.asm,
+; AUX$READ).  CTTY COM1 depends on it: the shell's line comes from the
+; port, and a read that called a pause in the typing the end of input
+; ended the line at every pause.
+;
+; THE KEYBOARD CAN END THE WAIT, which is why dev_in never waited: a
+; program reading a port with nothing on it could not be got out of.
+; Each round looks at the machine's own keyboard as MS-DOS's input
+; loop does (STATCHK, DSKSTATCHK) - a ^C or the Break key there is
+; acted on by brk_check's rules - except for 07h, which takes ^C as a
+; key.  A Break mark that is not acted on here ends the read as end of
+; input instead, and stays for the console to find, as md_com leaves
+; it.
+;
+; A PORT THE BIOS DID NOT FIND (its word at 40:00 is 0) has nothing to
+; wait for, and reads as end of input at once, as before.
+;
+; THE WAIT DOES NOT SLEEP.  Nothing raises an interrupt for the port,
+; and its receiver holds one byte, so a HLT until the next timer tick
+; would drop most of a line pasted into the terminal.  Each round gives
+; a resident driver's owed interrupt and INT 28h their turn instead, as
+; MS-DOS's input loop gives INT 28h its turn.
+;
+; A RECEIVE THAT FAILS - a time-out, a framing or a parity error - gives
+; no byte, and the wait goes on.  An overrun's byte is good: the one
+; lost was the one before it.  A BIOS that waits for DSR first (IBM's
+; does) times out on every byte from a cable without that wire, and
+; reads nothing at all through it; Ctrl+Break still ends the wait.
+;---------------------------------------------------------------------
+dev_get:
+        cmp     dl,DEV_AUX
+        jne     dev_in                  ; its RET is ours
+        push    ecx
+        movzx   ecx,dh                  ; the port's number
+        cmp     ecx,4
+        jae     dg_none
+        cmp     word ptr ds:[BDA_COM1 + ecx*2],0
+        je      dg_none                 ; no such port: nothing will come
+dg_poll:
+        call    dev_prep                ; INT 14h AH=03h - line status
+        mov     byte ptr ds:[RMR_EAX+1],03h
+        mov     byte ptr ds:[RMR_EDX],dh
+        mov     al,14h
+        call    dword ptr ds:[IOS_REALINT]
+        test    byte ptr ds:[RMR_EAX+1],1       ; data ready?
+        jz      dg_idle
+        call    dev_prep                ; INT 14h AH=02h - receive
+        mov     byte ptr ds:[RMR_EAX+1],02h
+        mov     byte ptr ds:[RMR_EDX],dh
+        mov     al,14h
+        call    dword ptr ds:[IOS_REALINT]
+        test    byte ptr ds:[RMR_EAX+1],8Ch     ; time-out, framing, parity
+        jnz     dg_idle
+        movzx   eax,byte ptr ds:[RMR_EAX]
+        pop     ecx
+        clc
+        ret
+dg_idle:
+        cmp     byte ptr [sin_raw],0    ; 07h: ^C is a key, not a break
+        jne     dg_mark
+        call    brk_check
+dg_mark:
+        cmp     byte ptr ds:[DOSDATA + GNLS_BRKFLAG],0
+        jne     dg_none                 ; a Break that was not acted on
+        call    irx_try
+        jnc     dg_poll                 ; something ran: look again at once
+        call    dos_int28
+        jmp     dg_poll
+dg_none:
+        pop     ecx
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; dev_brk - a ^C typed at the device in EDX, which is the console (CTTY):
+;           "^C" and a new line back to it, where the person typing is,
+;           then ctrl_break - which says it on the screen too, and
+;           returns only if the INT 23h handler lets the read go on.
+;           All registers preserved.
+;---------------------------------------------------------------------
+dev_brk:
+        push    eax
+        mov     al,'^'
+        call    dev_out
+        mov     al,'C'
+        call    dev_out
+        mov     al,13
+        call    dev_out
+        mov     al,10
+        call    dev_out
+        pop     eax
+        jmp     ctrl_break              ; its RET is ours
+
+;---------------------------------------------------------------------
+; aux_stat - AL = FFh if EDX is a serial port with a byte waiting, 0
+;            if not, and 0 for every other device.  INT 14h AH=03h,
+;            which reads the line status and leaves the byte.  Every
+;            register but EAX preserved.
+;---------------------------------------------------------------------
+aux_stat:
+        xor     eax,eax
+        cmp     dl,DEV_AUX
+        jne     ast_out
+        push    ecx
+        movzx   ecx,dh                  ; the port's number
+        cmp     ecx,4
+        jae     ast_none
+        cmp     word ptr ds:[BDA_COM1 + ecx*2],0
+        je      ast_none                ; no such port
+        call    dev_prep
+        mov     byte ptr ds:[RMR_EAX+1],03h
+        mov     byte ptr ds:[RMR_EDX],dh
+        mov     al,14h
+        call    dword ptr ds:[IOS_REALINT]
+        xor     eax,eax
+        test    byte ptr ds:[RMR_EAX+1],1       ; data ready?
+        jz      ast_none
+        mov     al,0FFh
+ast_none:
+        pop     ecx
+ast_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -4812,13 +5011,18 @@ f3F_dev:
         call    sft_dev
         cmp     dl,DEV_CON
         je      f3F_con
+        test    dword ptr [esi+SFT_FLAGS],SFTF_RAW
+        jnz     f3F_other
+        test    dword ptr [esi+SFT_FLAGS],SFTF_CONIN
+        jnz     f3F_ccon                ; CTTY's terminal: a line, typed
+f3F_other:
         mov     ecx,[ebp+F_ECX]
         mov     edi,[ebp+F_EDX]
         xor     ebx,ebx                 ; bytes delivered
 f3Fo_lp:
         cmp     ebx,ecx
         jae     f3Fo_done
-        call    dev_in
+        call    dev_get                 ; which waits for the serial port
         jc      f3Fo_done               ; end of input, and NUL is always
         mov     [edi+ebx],al            ; at the end of its input
         inc     ebx
@@ -4826,8 +5030,17 @@ f3Fo_lp:
         ; reads one (DOS4SRC disk.asm, READDEV): up to a CR or a ^Z, and
         ; the one that ends it is kept.  RMDOS reads it the same way, so
         ; a driver answers alike on both sides of the handover.
+        ;
+        ; SO DOES THE SERIAL PORT, now that a read of it waits: DOS
+        ; reads every cooked device that way, AUX among them.  Without
+        ; it a program reading a line from a CTTY terminal - through C's
+        ; stdin, which asks for a whole buffer - would wait for the
+        ; buffer to fill rather than for the Enter key.
         cmp     dl,DEV_LOADED
+        je      f3Fo_cooked
+        cmp     dl,DEV_AUX
         jne     f3Fo_lp
+f3Fo_cooked:
         test    dword ptr [esi+SFT_FLAGS],SFTF_RAW
         jnz     f3Fo_lp
         cmp     al,13
@@ -4883,10 +5096,24 @@ f3Fd_bs:
         call    con_echo
         jmp     short f3Fd_key
 f3Fd_cr:
-        mov     byte ptr [edi+edx],13
-        inc     edx
         mov     al,13
         call    con_echo
+        ; A LINE THAT STARTS WITH ^Z IS THE END OF THE INPUT, as MS-DOS
+        ; reads the console (disk.asm, READCON): nothing is given, and
+        ; the LF goes to the screen.  It is how SORT, or anything that
+        ; reads to the end, is told the typing is over - SORT took the
+        ; ^Z line as one more line and waited for the next for ever.
+        or      edx,edx
+        jz      f3Fd_crst
+        cmp     byte ptr [edi],1Ah
+        jne     f3Fd_crst
+        mov     al,10
+        call    con_echo
+        xor     edx,edx
+        jmp     f3Fd_done
+f3Fd_crst:
+        mov     byte ptr [edi+edx],13
+        inc     edx
         cmp     edx,ecx
         jae     f3Fd_done
         mov     byte ptr [edi+edx],10
@@ -4895,6 +5122,86 @@ f3Fd_cr:
         call    con_echo
 f3Fd_done:
         mov     [ebp+F_EAX],edx
+        jmp     i21_ok
+
+;--- another device that is the console: CTTY COM1's terminal ---------
+; What f3F_con does for the keyboard, done for the device the handle
+; is on: a line typed there, edited, and echoed back to it, the CR
+; followed by an LF.  MS-DOS reads a device with the console bit the
+; same way, making it the console for the length of the read
+; (ConSwap), so the echo goes where the typing comes from.  A program
+; reading a line from standard input under CTTY - FIND, SORT, a C
+; program's stdin - sees the person's typing and gets CR LF lines.
+;
+; Backspace and DEL rub out (DEL is most terminals' Backspace key); the
+; LF of a terminal's CR LF and a NUL are dropped; everything else is
+; kept as the keyboard's is, and a line that starts with ^Z is the end
+; of the input, as there.  ^C says so on the terminal and breaks.  End
+; of input - a port
+; the BIOS does not know, or a Break at the machine's own keyboard
+; that could not be acted on - ends the read with what there is.
+; ESI = the SFT, DL/DH = the device (sft_dev).
+f3F_ccon:
+        mov     ecx,[ebp+F_ECX]
+        mov     edi,[ebp+F_EDX]
+        mov     edx,[esi+SFT_DEVID]
+        xor     ebx,ebx                 ; bytes delivered
+f3Fc_key:
+        cmp     ebx,ecx
+        jae     f3Fc_done
+        call    dev_get                 ; waits for the serial port
+        jc      f3Fc_done
+        cmp     al,3
+        jne     f3Fc_nobrk
+        call    dev_brk
+        jmp     f3Fc_key
+f3Fc_nobrk:
+        cmp     al,13
+        je      f3Fc_cr
+        cmp     al,8
+        je      f3Fc_bs
+        cmp     al,7Fh
+        je      f3Fc_bs
+        cmp     al,10
+        je      f3Fc_key                ; a terminal's CR LF is one Enter
+        or      al,al
+        jz      f3Fc_key
+        mov     [edi+ebx],al
+        inc     ebx
+        call    dev_out
+        jmp     f3Fc_key
+f3Fc_bs:
+        or      ebx,ebx
+        jz      f3Fc_key
+        dec     ebx
+        mov     al,8
+        call    dev_out
+        mov     al,' '
+        call    dev_out
+        mov     al,8
+        call    dev_out
+        jmp     f3Fc_key
+f3Fc_cr:
+        call    dev_out                 ; AL = 13
+        or      ebx,ebx                 ; a line that starts with ^Z is
+        jz      f3Fc_crst               ; the end of the input, as at
+        cmp     byte ptr [edi],1Ah      ; the keyboard (f3Fd_cr)
+        jne     f3Fc_crst
+        mov     al,10
+        call    dev_out
+        xor     ebx,ebx
+        jmp     f3Fc_done
+f3Fc_crst:
+        mov     byte ptr [edi+ebx],13
+        inc     ebx
+        cmp     ebx,ecx
+        jae     f3Fc_done
+        mov     byte ptr [edi+ebx],10
+        inc     ebx
+        mov     al,10
+        call    dev_out
+f3Fc_done:
+        mov     [ebp+F_EAX],ebx
         jmp     i21_ok
 
 ;--- and the same console with the cooking turned off -----------------
@@ -5669,21 +5976,39 @@ f44_raw:
         ; a program that sets raw mode and reads it back to check is
         ; doing the ordinary thing.
         test    dword ptr [esi+SFT_FLAGS],SFTF_RAW
-        jz      f44_have
+        jz      f44_cin
         or      dx,0020h
+        ; ...and so are bits 0 and 1 when 01h set them: CTTY makes the
+        ; device it moves to the console's input and output, and a
+        ; program that asks whether a person is typing at it is told so
+        ; of the terminal as it would be of the keyboard.
+f44_cin:
+        test    dword ptr [esi+SFT_FLAGS],SFTF_CONIN
+        jz      f44_cout
+        or      dx,0001h
+f44_cout:
+        test    dword ptr [esi+SFT_FLAGS],SFTF_CONOUT
+        jz      f44_have
+        or      dx,0002h
 f44_have:
         mov     [ebp+F_EDX],dx
         jmp     i21_ok
 
-;--- 01h: raw mode, which is the only bit that means anything here ----
+;--- 01h: raw mode, and the console bits -----------------------------
 ; DH must be zero (DOS says so, and it is how the call is told apart
 ; from a block-device 01h), and only a character device can be set.
 ;
 ; Raw - "binary" - mode means the driver stops interpreting: no line
 ; editing, no echo, no ^C, and no ^Z ending the input.  For CON that is
 ; a real behavioural change and 3Fh honours it below; for the other
-; devices there was never any cooking to turn off, and the bit is
-; remembered so that a 00h read-back agrees with what was set.
+; devices the cooking is a line at a time, and raw mode turns that off.
+;
+; Bits 0 and 1 say the device is the console's input and output.  CTTY
+; sets both on the device it moves the console to, as MS-DOS's does
+; (tcmd2b.asm, "Make sure has CON attributes"), and a cooked 3Fh then
+; reads a line from it as it would from the keyboard - edited, echoed,
+; with an LF after the CR (f3F_ccon).  They are remembered on the
+; handle, like bit 5: CON reports them whatever is set.
 f44_set:
         cmp     byte ptr [ebp+F_EDX+1],0
         jne     f44_unsup
@@ -5691,7 +6016,15 @@ f44_set:
         jc      f44_bad
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
         jz      f44_unsup               ; a file has no device data to set
-        and     dword ptr [esi+SFT_FLAGS],NOT SFTF_RAW
+        and     dword ptr [esi+SFT_FLAGS],NOT (SFTF_RAW OR SFTF_CONIN OR SFTF_CONOUT)
+        test    byte ptr [ebp+F_EDX],01h
+        jz      f44_snoin
+        or      dword ptr [esi+SFT_FLAGS],SFTF_CONIN
+f44_snoin:
+        test    byte ptr [ebp+F_EDX],02h
+        jz      f44_snoout
+        or      dword ptr [esi+SFT_FLAGS],SFTF_CONOUT
+f44_snoout:
         test    byte ptr [ebp+F_EDX],20h
         jz      i21_ok
         or      dword ptr [esi+SFT_FLAGS],SFTF_RAW
@@ -10071,9 +10404,30 @@ sin_break:
         call    ctrl_break              ; returning means carry on
         jmp     short sin_key
 sin_dev:                                ; stdin redirected to NUL or a port
-        mov     edx,dword ptr [edx+SFT_DEVID]
-        call    dev_in
-        pop     edx                     ; the pop leaves CF alone
+        push    esi
+        mov     esi,edx                 ; the SFT
+        mov     edx,dword ptr [esi+SFT_DEVID]
+sid_key:
+        call    dev_get                 ; which waits for the port
+        jc      sid_out
+        ; ^C TYPED AT CTTY'S TERMINAL BREAKS, as at the keyboard (sin_got)
+        ; and as MS-DOS's STATCHK finds it at the front of standard input
+        ; - so a PAUSE in a batch file asks "Terminate batch job?" there.
+        ; Not for 07h, and not from a device that is not the console:
+        ; "PROG < COM1" reads a 03h as the byte it is.
+        cmp     al,3
+        jne     sid_ok
+        cmp     byte ptr [sin_raw],0
+        jne     sid_ok
+        test    dword ptr [esi+SFT_FLAGS],SFTF_CONIN
+        jz      sid_ok
+        call    dev_brk
+        jmp     short sid_key
+sid_ok:
+        clc
+sid_out:
+        pop     esi                     ; the pops leave CF alone
+        pop     edx
         ret
 sin_file0:
         pop     edx

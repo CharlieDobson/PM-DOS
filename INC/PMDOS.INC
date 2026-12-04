@@ -5225,6 +5225,12 @@ SFTF_DIRTY      EQU     0004h
 SFTF_DIRROOT    EQU     0008h                   ; SFT_DIRSTART is the fixed root
 SFTF_SETDT      EQU     0010h                   ; 57h set the stamp: keep it
 SFTF_RAW        EQU     0020h                   ; 44h/01h put it in binary mode
+SFTF_CONIN      EQU     0080h                   ; 44h/01h bit 0: the console's
+                                                ; input - CTTY says so of the
+                                                ; device it moves to; 3Fh then
+                                                ; reads a line from it as from
+                                                ; the keyboard (f3F_ccon)
+SFTF_CONOUT     EQU     0100h                   ; 44h/01h bit 1: its output
 SFTF_NET        EQU     0040h                   ; a file on a network drive: its
                                                 ; bytes are on an SMB server, read
                                                 ; and written through the NDTF_REDIR

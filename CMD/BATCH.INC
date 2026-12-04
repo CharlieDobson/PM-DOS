@@ -2417,6 +2417,15 @@ fid_out:
 ; to open the literal string "CON", and after a CTTY both would have
 ; quietly moved the console back.
 ;
+; AND THE DEVICE IS TOLD IT IS THE CONSOLE, as MS-DOS tells it: a CR
+; LF written to it first, which has to go (MS-DOS's test that there is
+; something to write to, and the terminal's first line starts clean),
+; then 4401h with bits 0 and 1 set.  The kernel then reads a line from
+; it through 3Fh as from the keyboard - edited, echoed back, CR LF -
+; so FIND, SORT and a C program's stdin work at the terminal, and a
+; program that asks 4400h whether a person is typing is told yes.  The
+; DOSKEY editor is not fooled: it also wants bit 4, the screen's own.
+;
 ; WHAT IT CANNOT DO IS UNDO ITSELF.  "CTTY AUX" on a machine with
 ; nothing on the serial port leaves an interpreter reading a device
 ; that has nothing to say, and there is no keyboard left to type
@@ -2443,6 +2452,18 @@ cmd_ctty:
         jc      ctty_shut
         test    dl,80h                  ; a character device, or a file
         jz      ctty_shut               ; wearing the name of one?
+
+        push    edx
+        mov     edx,OFFSET msg_crlf     ; a line, which it has to take
+        mov     ecx,2
+        mov     ah,40h
+        int     21h
+        pop     edx
+        jc      ctty_shut
+        movzx   edx,dl                  ; DH 0, as 01h wants it
+        or      dl,3                    ; the console's input and output
+        mov     ax,4401h
+        int     21h
 
         xor     ecx,ecx                 ; stdin
         call    ctty_force

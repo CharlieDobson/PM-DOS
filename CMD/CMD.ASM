@@ -500,6 +500,21 @@ cg_vfyok:
         movzx   eax,ax
         mov     [cb_hdl],eax
         mov     ebx,eax
+        ; ...and it is told it is the console again, as CTTY told it
+        ; (cmd_ctty): a fresh open of COM1 is a plain serial port, and
+        ; after a ^C at the terminal FIND and SORT would read it without
+        ; an echo.  CON is the console whatever is set.
+        mov     ax,4400h
+        int     21h
+        jc      cb_force
+        test    dl,80h
+        jz      cb_force
+        movzx   edx,dl
+        or      dl,3
+        mov     ax,4401h
+        int     21h
+cb_force:
+        mov     ebx,[cb_hdl]
         xor     ecx,ecx
         mov     ah,46h
         int     21h
