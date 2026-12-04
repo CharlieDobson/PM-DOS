@@ -166,7 +166,11 @@ ins_loop:
         jc      ins_notdev
         test    dl,80h
         jz      ins_notdev
-        xor     cx,cx                   ; a device: it is the console now
+        xor     dh,dh                   ; a device: it is the console now,
+        or      dl,3                    ; and is told so, as MS-DOS's
+        mov     ax,4401h                ; init.asm tells it (no CR LF here:
+        int     21h                     ; that is CTTY's)
+        xor     cx,cx
 ins_ctty:
         mov     ah,46h
         int     21h
