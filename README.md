@@ -39,3 +39,14 @@ released under the MIT License at https://github.com/microsoft/MS-DOS
 (its v4.0\src folder: DOS4SRC dos\file.asm is v4.0/src/DOS/FILE.ASM).
 Where a comment says what MS-DOS 6.22 does and gives a date, that is
 what MS-DOS 6.22 did when it was run.
+
+## Code from elsewhere
+CMD\XARC\ARC\RAR3DEC.C and RAR3DEC.H adapt the decompression code of
+UnRAR, by Alexander L. Roshal.  Under the UnRAR license that code may
+be used to extract RAR archives, which is all XARC does with it, but it
+may not be used to develop a RAR (WinRAR) compatible archiver.  The code
+in those two files is under that license's terms, not the MIT License's.
+
+CMD\FC\FC.C's text comparison and the lock table in DOS\SHARE.INC follow
+Microsoft's MS-DOS 4.0 source, released under the MIT License; the
+notice is in each of the two files.
