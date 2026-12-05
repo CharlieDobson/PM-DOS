@@ -39,6 +39,23 @@
  * change comes back from the driver already encrypted (DRV\SMBFS\PWL.C,
  * INC\REDIR.H pwl_req).  NET LOGOFF disconnects the network drives and
  * has the driver forget the list.
+ *
+ * ONE LIST, SEVERAL ACCOUNTS (2026-12-04).  One user on two domains -
+ * OFFICE\jsmith and HOME\jsmith, each with its own password - in one
+ * list, and NET USE told which to use.  The list always held a password
+ * per domain (or server) AND user - but the only way in was NET USE's
+ * "Save this password?", and /LIST and /DELETE: knew only the domain.
+ * So:
+ *
+ *   NET PASSWORD /ADD:domain\name [password | *]
+ *   NET PASSWORD /DELETE:domain[\name]
+ *   NET USE ... /USER:domain\name           (no password: the saved one)
+ *
+ * and /LIST names each one as domain\name.  The driver needed nothing new.
+ *
+ * HELP.  NET /?, NET HELP and NET alone list the commands; NET command /?
+ * and NET HELP command give the one command's syntax and switches, as the
+ * Windows for Workgroups NET does (in words of our own).
  */
 #include "socklib.h"
 #include "redir.h"
@@ -97,6 +114,37 @@ static void say_logon( uint32_t srvstatus )
     }
 }
 
+/* a saved password's account: domain\name, or the domain alone when the
+   password was saved with no user name */
+static void put_account( const char *domain, const char *user )
+{
+    sl_puts( domain );
+    if ( user[0] ) {
+        sl_putc( '\\' );
+        sl_puts( user );
+    }
+}
+
+/* [domain\]name, split at the first backslash into the domain - or the
+   server, for an account on the server itself - and the user name.
+   domain is "" when there is no backslash.  0 when a part is empty or
+   does not fit (dmax and nmax count the NUL). */
+static int split_user( const char *text, char *domain, unsigned int dmax, char *name, unsigned int nmax )
+{
+    unsigned int split;
+
+    for ( split = 0; text[split] && text[split] != '\\'; split++ ) ;
+    domain[0] = 0;
+    if ( text[split] == '\\' ) {
+        if ( split == 0 || split >= dmax ) return 0;
+        sl_strcpy( domain, text, split + 1 );
+        text += split + 1;
+    }
+    if ( text[0] == 0 || sl_strlen( text ) >= nmax ) return 0;
+    sl_strcpy( name, text, nmax );
+    return 1;
+}
+
 static void say_mapfail( int code, const netuse_req *nu )
 {
     switch ( nu->step ) {
@@ -108,7 +156,7 @@ static void say_mapfail( int code, const netuse_req *nu )
         return;
     case MNT_NOSAVED:
         sl_puts( "No password is saved for " );
-        sl_puts( nu->domain[0] ? nu->domain : nu->server );
+        put_account( nu->domain[0] ? nu->domain : nu->server, nu->user );
         sl_puts( ".  Give the password, or * to type it.\r\n" );
         return;
     case MNT_NONAME:
@@ -251,6 +299,24 @@ static void get_secret( char *buf, int max )
     }
     buf[n] = 0;
     sl_puts( "\r\n" );
+}
+
+/* A new password, read twice: the caller has asked for the first time,
+   and again_prompt asks for the second.  1 when the two are the same;
+   otherwise out is wiped too.  max is 64 at most. */
+static int get_new_secret( char *out, int max, const char *again_prompt )
+{
+    static char again[64];
+    int         same;
+
+    get_secret( out, max );
+    sl_puts( again_prompt );
+    sl_flush();
+    get_secret( again, (int)sizeof( again ) );
+    same = ( sl_strcmp( out, again ) == 0 );
+    sl_memzero( again, sizeof( again ) );
+    if ( !same ) sl_memzero( out, (unsigned int)max );
+    return same;
 }
 
 /* a line typed with echo (a user name); from a redirected file, its first
@@ -598,7 +664,7 @@ static void reconnect( void )
 static void do_logon( int argc, char **argv )
 {
     const char *name = NULL, *pass = NULL;
-    static char typed[32], first[64], again[64];
+    static char typed[32], first[64];
     int         i, yes = 0, rc;
 
     for ( i = 1; i < argc; i++ ) {
@@ -645,13 +711,7 @@ static void do_logon( int argc, char **argv )
         } else {
             sl_puts( "Type a password for the list: " );
             sl_flush();
-            get_secret( first, sizeof( first ) );
-            sl_puts( "Type the password again: " );
-            sl_flush();
-            get_secret( again, sizeof( again ) );
-            if ( sl_strcmp( first, again ) != 0 ) {
-                sl_memzero( first, sizeof( first ) );
-                sl_memzero( again, sizeof( again ) );
+            if ( !get_new_secret( first, (int)sizeof( first ), "Type the password again: " ) ) {
                 sl_puts( "The two passwords are not the same.  The list was not made.\r\n" );
                 return;
             }
@@ -660,7 +720,6 @@ static void do_logon( int argc, char **argv )
         sl_strcpy( pq.owner, name, sizeof( pq.owner ) );
         sl_strcpy( pq.pass, first, sizeof( pq.pass ) );
         sl_memzero( first, sizeof( first ) );
-        sl_memzero( again, sizeof( again ) );
         if ( call_pwl( PWL_CREATE ) ) { sl_puts( "No network redirector found.\r\n" ); return; }
         if ( pq.status != PWLE_OK ) { say_pwl( pq.status ); return; }
         if ( !save_list() ) {
@@ -735,21 +794,27 @@ static void do_logoff( int argc, char **argv )
     sl_puts( owner ); sl_puts( " is logged off.\r\n" );
 }
 
-/* NET PASSWORD [name] | /LIST | /DELETE:domain-or-server */
+/* NET PASSWORD /ADD:domain\name [password | *] | /DELETE:domain[\name] |
+   /LIST | [name] */
 static void do_password( int argc, char **argv )
 {
-    const char *name = NULL, *forget = NULL, *val;
-    static char typed[32], first[64], again[64];
+    const char *word = NULL, *forget = NULL, *add = NULL, *name, *val;
+    static char typed[32], first[64], domain[64], user[64];
     int         i, list = 0, open;
     unsigned    index;
 
     for ( i = 1; i < argc; i++ ) {
         if ( sl_strcasecmp( argv[i], "/LIST" ) == 0 || sl_strcasecmp( argv[i], "/L" ) == 0 ) list = 1;
         else if ( match_opt( argv[i], "/DELETE:", &val ) || match_opt( argv[i], "/D:", &val ) ) forget = val;
+        else if ( match_opt( argv[i], "/ADD:", &val ) || match_opt( argv[i], "/A:", &val ) ) add = val;
         else if ( argv[i][0] == '/' ) {
             sl_puts( "Invalid switch - " ); sl_puts( argv[i] ); sl_puts( "\r\n" );
             return;
-        } else name = argv[i];
+        } else word = argv[i];      /* /ADD:'s password; else the list's user */
+    }
+    if ( list + ( forget != NULL ) + ( add != NULL ) > 1 ) {
+        sl_puts( "Use only one of /ADD:, /DELETE: and /LIST.\r\n" );
+        return;
     }
     open = pwl_open();
     if ( open < 0 ) { sl_puts( "No network redirector found.\r\n" ); return; }
@@ -761,8 +826,8 @@ static void do_password( int argc, char **argv )
             pwl_reset();
             pq.index = index;
             if ( call_pwl( PWL_GETCRED ) || pq.status != PWLE_OK ) break;
-            sl_puts( "  " ); sl_puts( pq.target );
-            if ( pq.user[0] ) { sl_puts( ", as " ); sl_puts( pq.user ); }
+            sl_puts( "  " );
+            put_account( pq.target, pq.user );
             sl_puts( "\r\n" );
         }
         if ( index == 0 ) sl_puts( "  none\r\n" );
@@ -784,22 +849,74 @@ static void do_password( int argc, char **argv )
         return;
     }
 
+    /* /DELETE:domain\name - that user's; /DELETE:domain - all of them */
     if ( forget ) {
         if ( !open ) { say_pwl( PWLE_LOCKED ); return; }
+        if ( !split_user( forget, domain, sizeof( domain ), user, sizeof( user ) ) ) {
+            sl_puts( "Use /DELETE:domain\\name or /DELETE:domain.\r\n" );
+            return;
+        }
+        if ( domain[0] == 0 ) {                 /* no backslash: the domain alone */
+            sl_strcpy( domain, user, sizeof( domain ) );
+            user[0] = 0;
+        }
         list_path( owner );
         pwl_reset();
-        sl_strcpy( pq.target, forget, sizeof( pq.target ) );
+        sl_strcpy( pq.target, domain, sizeof( pq.target ) );
+        sl_strcpy( pq.user, user, sizeof( pq.user ) );
         if ( call_pwl( PWL_DELCRED ) ) return;
         if ( pq.status == PWLE_NOTFOUND ) {
-            sl_puts( "No password is saved for " ); sl_puts( forget ); sl_puts( ".\r\n" );
+            sl_puts( "No password is saved for " ); put_account( domain, user ); sl_puts( ".\r\n" );
             return;
         }
         if ( pq.status != PWLE_OK ) { say_pwl( pq.status ); return; }
-        if ( save_list() ) { sl_puts( "The password for " ); sl_puts( forget ); sl_puts( " is no longer saved.\r\n" ); }
+        if ( save_list() ) {
+            sl_puts( user[0] ? "The password for " : "The passwords for " );
+            put_account( domain, user );
+            sl_puts( user[0] ? " is no longer saved.\r\n" : " are no longer saved.\r\n" );
+        }
+        return;
+    }
+
+    /* /ADD:domain\name - a password saved without connecting anything.
+       It cannot be checked here, so a typed one is typed twice. */
+    if ( add ) {
+        if ( !open ) { say_pwl( PWLE_LOCKED ); return; }
+        if ( !split_user( add, domain, sizeof( domain ), user, sizeof( user ) ) || domain[0] == 0 ) {
+            sl_puts( "Use /ADD:domain\\name.  For an account on a server, put the server's\r\n"
+                     "name in front.\r\n" );
+            return;
+        }
+        if ( word && !( word[0] == '*' && word[1] == 0 ) ) {
+            if ( sl_strlen( word ) >= sizeof( first ) ) {
+                sl_puts( "The password is too long: 63 characters at most.\r\n" );
+                return;
+            }
+            sl_strcpy( first, word, sizeof( first ) );
+        } else {
+            sl_puts( "Password for " ); put_account( domain, user ); sl_puts( ": " );
+            sl_flush();
+            if ( !get_new_secret( first, (int)sizeof( first ), "Type the password again: " ) ) {
+                sl_puts( "The two passwords are not the same.  Nothing was saved.\r\n" );
+                return;
+            }
+        }
+        list_path( owner );
+        pwl_reset();
+        sl_strcpy( pq.target, domain, sizeof( pq.target ) );
+        sl_strcpy( pq.user, user, sizeof( pq.user ) );
+        sl_strcpy( pq.secret, first, sizeof( pq.secret ) );
+        sl_memzero( first, sizeof( first ) );
+        if ( call_pwl( PWL_ADDCRED ) ) { sl_puts( "No network redirector found.\r\n" ); return; }
+        if ( pq.status != PWLE_OK ) { say_pwl( pq.status ); return; }
+        if ( save_list() ) {
+            sl_puts( "The password for " ); put_account( domain, user ); sl_puts( " is saved.\r\n" );
+        }
         return;
     }
 
     /* a new password for the list */
+    name = word;
     if ( open ) name = owner;
     else if ( name == NULL ) {
         sl_puts( "User name: " );
@@ -822,21 +939,14 @@ static void do_password( int argc, char **argv )
     get_secret( pq.pass, sizeof( pq.pass ) );
     sl_puts( "New password: " );
     sl_flush();
-    get_secret( first, sizeof( first ) );
-    sl_puts( "Type the new password again: " );
-    sl_flush();
-    get_secret( again, sizeof( again ) );
-    if ( sl_strcmp( first, again ) != 0 ) {
+    if ( !get_new_secret( first, (int)sizeof( first ), "Type the new password again: " ) ) {
         sl_memzero( pq.pass, sizeof( pq.pass ) );
-        sl_memzero( first, sizeof( first ) );
-        sl_memzero( again, sizeof( again ) );
         sl_puts( "The two new passwords are not the same.  Nothing was changed.\r\n" );
         return;
     }
     sl_strcpy( pq.owner, name, sizeof( pq.owner ) );
     sl_strcpy( pq.newpass, first, sizeof( pq.newpass ) );
     sl_memzero( first, sizeof( first ) );
-    sl_memzero( again, sizeof( again ) );
     if ( call_pwl( PWL_CHANGE ) ) return;
     if ( pq.status != PWLE_OK ) { say_pwl( pq.status ); return; }
     if ( save_list() ) sl_puts( "The password list's password is changed.\r\n" );
@@ -846,16 +956,104 @@ static void do_password( int argc, char **argv )
     }
 }
 
-static void usage( void )
-{
-    sl_puts( "usage: NET USE K: \\\\server\\share [password | *] [/USER:[domain\\]name] [/SMB1]\r\n"
-             "               [/PERSISTENT:YES|NO] [/SAVEPW:NO] [/YES | /NO]\r\n"
-             "       NET USE K: /DELETE\r\n"
-             "       NET USE\r\n"
-             "       NET LOGON [name [password | *]] [/YES]\r\n"
-             "       NET LOGOFF [/YES]\r\n"
-             "       NET PASSWORD [name | /LIST | /DELETE:domain-or-server]\r\n" );
-}
+/* ================================================================ */
+/* help: NET /?, NET command /?, NET HELP [command]                  */
+/* ================================================================ */
+
+static const char help_net[] =
+    "Connects network drives and keeps the passwords for the drives.\r\n"
+    "\r\n"
+    "NET USE        Connects or disconnects a network drive, or lists the drives.\r\n"
+    "NET LOGON      Opens your password list and reconnects your saved drives.\r\n"
+    "NET LOGOFF     Disconnects the network drives and closes the password list.\r\n"
+    "NET PASSWORD   Saves and removes passwords, or changes the list's password.\r\n"
+    "NET HELP       Shows help for a NET command.\r\n"
+    "\r\n"
+    "For help with a command, type NET command /? (for example, NET USE /?).\r\n";
+
+static const char help_use[] =
+    "Connects a drive letter to a shared directory on another computer,\r\n"
+    "disconnects the drive letter, or lists the network drives.\r\n"
+    "\r\n"
+    "NET USE drive: \\\\server\\share [password | *] [/USER:[domain\\]name]\r\n"
+    "        [/SMB1] [/PERSISTENT:YES|NO] [/SAVEPW:NO] [/YES | /NO]\r\n"
+    "NET USE drive: /DELETE\r\n"
+    "NET USE\r\n"
+    "\r\n"
+    "  drive:              The drive letter to connect, up to LASTDRIVE=.\r\n"
+    "  \\\\server\\share      The computer's name or IP address, and the share.\r\n"
+    "  password            The password for the share.  * asks for the password.\r\n"
+    "  /USER:domain\\name   The user name to connect as.  Put the domain in front,\r\n"
+    "                      or the server's name for an account on the server.\r\n"
+    "  /SMB1               Uses SMB1 without trying SMB2 and SMB3 first.\r\n"
+    "  /PERSISTENT:YES|NO  YES has NET LOGON connect the drive again.  NO stops\r\n"
+    "                      that.\r\n"
+    "  /SAVEPW:NO          Does not offer to save the password.\r\n"
+    "  /YES                Answers Yes to any question.\r\n"
+    "  /NO                 Answers No to any question.\r\n"
+    "  /DELETE             Disconnects the drive letter.\r\n"
+    "\r\n"
+    "After NET LOGON, NET USE with no password uses the password saved for\r\n"
+    "domain\\name in the password list.  When none is saved, NET USE asks for\r\n"
+    "the password and offers to save the password.  NET USE with no options\r\n"
+    "lists the network drives.\r\n";
+
+static const char help_logon[] =
+    "Opens your password list, so NET USE can use the passwords saved in the\r\n"
+    "list, and connects the drives saved with NET USE /PERSISTENT:YES.\r\n"
+    "\r\n"
+    "NET LOGON [name [password | *]] [/YES]\r\n"
+    "\r\n"
+    "  name       Your user name.  NET LOGON asks for the name if none is given.\r\n"
+    "  password   The password list's own password.  * asks for the password,\r\n"
+    "             as does leaving the password out.\r\n"
+    "  /YES       Makes a new password list without asking first.\r\n"
+    "\r\n"
+    "The password list is the file NAME.PWL in the directory NET.EXE is in.\r\n"
+    "The first NET LOGON for a name makes a new list.  NET LOGOFF closes the\r\n"
+    "list.\r\n";
+
+static const char help_logoff[] =
+    "Disconnects every network drive and closes the password list.\r\n"
+    "\r\n"
+    "NET LOGOFF [/YES]\r\n"
+    "\r\n"
+    "  /YES   Disconnects the drives without asking first.\r\n";
+
+static const char help_password[] =
+    "Saves and removes the passwords in your password list, lists the saved\r\n"
+    "passwords, or changes the password list's own password.\r\n"
+    "\r\n"
+    "NET PASSWORD /ADD:domain\\name [password | *]\r\n"
+    "NET PASSWORD /DELETE:domain[\\name]\r\n"
+    "NET PASSWORD /LIST\r\n"
+    "NET PASSWORD [name]\r\n"
+    "\r\n"
+    "  /ADD:domain\\name      Saves a password for a user on a domain.  For an\r\n"
+    "                        account on a server, put the server's name in\r\n"
+    "                        front.  NET PASSWORD asks for the password if none\r\n"
+    "                        is given.\r\n"
+    "  /DELETE:domain\\name   Removes the password saved for the user.  With\r\n"
+    "                        only the domain, removes every password saved for\r\n"
+    "                        the domain.\r\n"
+    "  /LIST                 Lists the saved passwords by domain\\name, and the\r\n"
+    "                        drives NET LOGON connects.  The passwords are never\r\n"
+    "                        shown.\r\n"
+    "  name                  Changes the password of name's password list, or\r\n"
+    "                        of the open list.\r\n"
+    "\r\n"
+    "/ADD:, /DELETE: and /LIST need NET LOGON first.  To use a saved password,\r\n"
+    "give NET USE the same /USER:domain\\name.\r\n";
+
+static const char help_help[] =
+    "Shows help for a NET command.\r\n"
+    "\r\n"
+    "NET HELP [command]\r\n"
+    "\r\n"
+    "  command   USE, LOGON, LOGOFF or PASSWORD.  Without a command, NET HELP\r\n"
+    "            lists the NET commands.\r\n"
+    "\r\n"
+    "NET command /? shows the same help as NET HELP command.\r\n";
 
 /* NET USE */
 static void do_use( int argc, char **argv )
@@ -963,27 +1161,19 @@ static void do_use( int argc, char **argv )
         sl_puts( "The share name should look like \\\\server\\share.\r\n" );
         return;
     }
+    /* /USER:domain\name - and, with no password, the one saved for that
+       domain\name is used */
     who = user;
-    if ( user ) {
-        /* /USER:domain\name - the domain is whatever comes before the
-           first backslash */
-        unsigned int split;
-        for ( split = 0; user[split] && user[split] != '\\'; split++ ) ;
-        if ( user[split] == '\\' ) {
-            if ( split >= sizeof( req.domain ) || user[split + 1] == 0 ) {
-                sl_puts( "The user name should look like domain\\name or name.\r\n" );
-                return;
-            }
-            sl_strcpy( req.domain, user, split + 1 );
-            user += split + 1;
-        }
-        sl_strcpy( req.user, user, sizeof( req.user ) );
+    if ( user && !split_user( user, req.domain, sizeof( req.domain ), req.user, sizeof( req.user ) ) ) {
+        sl_puts( "The user name should look like domain\\name or name.\r\n" );
+        return;
     }
     if ( smb1 ) req.flags |= NUF_SMB1;
 
-    /* NO PASSWORD, AND A LIST IS OPEN: the saved one.  If the list has
-       none for this domain or server, it is asked for - and offered to
-       the list once it has worked. */
+    /* NO PASSWORD, AND A LIST IS OPEN: the saved one - for the domain
+       (the server, with none) and the user, when /USER: names one; the
+       driver's pwl_fill matches both.  If the list has none, it is asked
+       for - and offered to the list once it has worked. */
     rc = -1;
     if ( pass == NULL && logged ) {
         req.flags |= NUF_SAVED;
@@ -1074,16 +1264,55 @@ static void do_use( int argc, char **argv )
     }
 }
 
+/* ================================================================ */
+/* the commands                                                      */
+/* ================================================================ */
+
+static void do_help( int argc, char **argv );
+
+typedef struct {
+    const char *name;
+    const char *help;
+    void      ( *run )( int argc, char **argv );
+} net_command;
+
+static const net_command commands[] = {
+    { "USE",      help_use,      do_use },
+    { "LOGON",    help_logon,    do_logon },
+    { "LOGOFF",   help_logoff,   do_logoff },
+    { "PASSWORD", help_password, do_password },
+    { "HELP",     help_help,     do_help }
+};
+
+static const net_command *find_command( const char *name )
+{
+    unsigned int i;
+    for ( i = 0; i < sizeof( commands ) / sizeof( commands[0] ); i++ )
+        if ( sl_strcasecmp( name, commands[i].name ) == 0 ) return &commands[i];
+    return NULL;
+}
+
+/* NET HELP [command] */
+static void do_help( int argc, char **argv )
+{
+    const net_command *cmd = ( argc >= 2 ) ? find_command( argv[1] ) : NULL;
+    sl_puts( cmd ? cmd->help : help_net );
+}
+
 void __cdecl dos_entry( void )
 {
-    char **argv;
-    int    argc;
+    const net_command *cmd = NULL;
+    char             **argv;
+    int                argc, i;
 
     argc = sl_args( &argv );
-    if ( argc >= 1 && sl_strcasecmp( argv[0], "USE" ) == 0 ) do_use( argc, argv );
-    else if ( argc >= 1 && sl_strcasecmp( argv[0], "LOGON" ) == 0 ) do_logon( argc, argv );
-    else if ( argc >= 1 && sl_strcasecmp( argv[0], "LOGOFF" ) == 0 ) do_logoff( argc, argv );
-    else if ( argc >= 1 && sl_strcasecmp( argv[0], "PASSWORD" ) == 0 ) do_password( argc, argv );
-    else usage();
+    if ( argc >= 1 ) cmd = find_command( argv[0] );
+    if ( cmd == NULL ) {
+        sl_puts( help_net );            /* NET alone, NET /?, or no such command */
+    } else {
+        for ( i = 1; i < argc; i++ ) if ( sl_strcmp( argv[i], "/?" ) == 0 ) break;
+        if ( i < argc ) sl_puts( cmd->help );
+        else cmd->run( argc, argv );
+    }
     sl_flush();
 }

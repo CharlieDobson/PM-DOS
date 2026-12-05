@@ -566,14 +566,19 @@ To change every .LST to .TXT:
 To rename a directory:
 
     ren oldwork archive
-#topic SET|Set
-Shows, sets or removes environment variables.
+#topic SET|Set|SET=
+Shows, sets or removes environment variables.  SET can be used at the
+command prompt or in CONFIG.SYS.
 
 {b}Syntax{p}
 
     SET [variable=[string]]
 
 Type SET on its own to see every variable and its value.
+
+In CONFIG.SYS, use this syntax:
+
+    SET variable=string
 
 {b}Parameters{p}
 
@@ -587,10 +592,13 @@ string
 
 {b}Related Commands{p}
 
-SET in CONFIG.SYS sets a variable before AUTOEXEC.BAT runs: see
-[[SET (CONFIG.SYS)|SET=]].  PATH and PROMPT are variables too: see
-[[PATH]] and [[PROMPT]].
+PATH and PROMPT are variables too: see [[PATH]] and [[PROMPT]].
 #notes
+{b}In CONFIG.SYS{p}
+
+SET in CONFIG.SYS sets a variable before AUTOEXEC.BAT runs.  Every
+program inherits the variable, the shell included.
+
 {b}Who sees a variable{p}
 
 Every program started from the shell gets a copy of the environment
@@ -621,6 +629,10 @@ To remove it:
 To see them all:
 
     set
+
+To set a variable for every program from CONFIG.SYS:
+
+    SET TEMP=C:\TEMP
 #topic SHIFT|Shift
 Moves the batch file's parameters down one: %1 becomes %0, %2 becomes
 %1, and so on.
