@@ -2,6 +2,10 @@ PM-DOS - Protected Mode DOS, a 32-bit DOS kernel
 ================================================
 Started 2026-08-06.  Version 0.71.
 
+DOS4SRC, wherever it is cited below, is Microsoft's MS-DOS 4.0 source,
+released under the MIT License at https://github.com/microsoft/MS-DOS
+(v4.0\src).
+
 The VDM - running 16-bit DOS programs
 -------------------------------------
 Started 2026-08-08.  IO\VM86.INC (the monitor) and DOS\VDM.INC (the
