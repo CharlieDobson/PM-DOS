@@ -32,3 +32,10 @@ Written in assembly and C, and built with Open Watcom 1.9 (WASM, WCC386
 and WLINK).  Run BUILD.CMD with Open Watcom on the PATH: the programs go
 to BIN and the diskette images to IMAGES.  MKHD.CMD then makes the
 FAT16 and FAT32 hard disk images in IMAGES.
+
+## Sources
+Comments that cite DOS4SRC mean Microsoft's MS-DOS 4.0 source code,
+released under the MIT License at https://github.com/microsoft/MS-DOS
+(its v4.0\src folder: DOS4SRC dos\file.asm is v4.0/src/DOS/FILE.ASM).
+Where a comment says what MS-DOS 6.22 does and gives a date, that is
+what MS-DOS 6.22 did when it was run.
