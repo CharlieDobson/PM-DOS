@@ -10,52 +10,51 @@ menu, or press F1.  To leave, press ALT, F, X.
 
 <\aAbout PM-DOS\vAbout PM-DOS\v>
 
-<\aAhci\vAHCI=\v>                     <\aFc\vFC\v>                       <\aPrompt\vPROMPT\v>
-<\aAnsi.sys\vANSI.SYS\v>                 <\aFcbs\vFCBS=\v>                     <\aQbasic\vQBASIC\v>
-<\aAttrib\vATTRIB\v>                   <\aFdisk\vFDISK\v>                    <\aRamdisk.sys\vRAMDISK.SYS\v>
-<\aAutocheck\vAUTOCHECK=\v>                <\aFiles\vFILES=\v>                    <\aRd\vRD\v>
-<\aBatch\vBatch Commands\v>                    <\aFind\vFIND\v>                     <\aRem\vREM\v>
-<\aBreak\vBREAK\v>                    <\aFor\vFOR\v>                      <\aRen\vREN\v>
-<\aBreak (CONFIG.SYS)\vBREAK=\v>       <\aFormat\vFORMAT\v>                   <\aSblaster.sys\vSBLASTER.SYS\v>
-<\aBuffers\vBUFFERS=\v>                  <\aFtp\vFTP\v>                      <\aScandisk\vSCANDISK\v>
-<\aCache\vCACHE\v>                    <\aGoto\vGOTO\v>                     <\aScsi\vSCSI=\v>
-<\aCache (CONFIG.SYS)\vCACHE=\v>       <\aHelp\vHELP\v>                     <\aSet\vSET\v>
-<\aCall\vCALL\v>                     <\aIde32\vIDE32=\v>                    <\aSet (CONFIG.SYS)\vSET=\v>
-<\aCd\vCD\v>                       <\aIdecable\vIDECABLE=\v>                 <\aSetup\vSETUP\v>
-<\aCdex\vCDEX\v>                     <\aIdedma\vIDEDMA=\v>                   <\aSetver\vSETVER\v>
-<\aCdrom\vCDROM=\v>                    <\aIf\vIF\v>                       <\aShare\vSHARE=\v>
-<\aChcp\vCHCP\v>                     <\aInclude\vINCLUDE=\v>                  <\aShell\vSHELL=\v>
-<\aChkdsk\vCHKDSK\v>                   <\aInstall\vINSTALL=\v>                  <\aShift\vSHIFT\v>
-<\aChoice\vCHOICE\v>                   <\aInstallhigh\vINSTALLHIGH=\v>              <\aShutdown\vSHUTDOWN\v>
-<\aCls\vCLS\v>                      <\aInternational\vInternational Commands\v>            <\aSmbfs.sys\vSMBFS.SYS\v>
-<\aCmd\vCMD\v>                      <\aIpconfig\vIPCONFIG\v>                 <\aSmbsrv\vSMBSRV\v>
-<\aCommand\vCOMMAND\v>                  <\aIsapnp\vISAPNP\v>                   <\aSntp\vSNTP\v>
-<\aCONFIG\vCONFIG.SYS Commands\v>                   <\aKeyb\vKEYB\v>                     <\aSort\vSORT\v>
-<\aCopy\vCOPY\v>                     <\aKeyrate\vKEYRATE=\v>                  <\aStacks\vSTACKS=\v>
-<\aCountry\vCOUNTRY=\v>                  <\aLabel\vLABEL\v>                    <\aStarting\vStarting PM-DOS\v>
-<\aCtty\vCTTY\v>                     <\aLastdrive\vLASTDRIVE=\v>                <\aSubmenu\vSUBMENU=\v>
-<\aDate\vDATE\v>                     <\aLfn\vLFN=\v>                      <\aSwitches\vSWITCHES=\v>
-<\aDebug\vDEBUG\v>                    <\aLoadhigh\vLOADHIGH\v>                 <\aSys\vSYS\v>
-<\aDefrag\vDEFRAG\v>                   <\aMd\vMD\v>                       <\aTcpip.sys\vTCPIP.SYS\v>
-<\aDel\vDEL\v>                      <\aMem\vMEM\v>                      <\aTelnet\vTELNET\v>
-<\aDeltree\vDELTREE\v>                  <\aMenucolor\vMENUCOLOR=\v>                <\aTime\vTIME\v>
-<\aDevice\vDEVICE=\v>                   <\aMenudefault\vMENUDEFAULT=\v>              <\aTree\vTREE\v>
-<\aDevicehigh\vDEVICEHIGH=\v>               <\aMenuitem\vMENUITEM=\v>                 <\aTreeView\vTREEVIEW\v>
-<\aDir\vDIR\v>                      <\aMode\vMODE\v>                     <\aType\vTYPE\v>
-<\aDiskcomp\vDISKCOMP\v>                 <\aMore\vMORE\v>                     <\aUndelete\vUNDELETE\v>
-<\aDiskcopy\vDISKCOPY\v>                 <\aMount\vMOUNT\v>                    <\aUndelete (CONFIG.SYS)\vUNDELETE=\v>
-<\aDos\vDOS=\v>                      <\aMove\vMOVE\v>                     <\aUsb\vUSB\v>
-<\aDoskey\vDOSKEY\v>                   <\aMplay\vMPLAY\v>                    <\aUsb (CONFIG.SYS)\vUSB=\v>
-<\aDosshell\vDOSSHELL\v>                 <\aMulti-config\vMultiple Configurations\v>             <\aVer\vVER\v>
-<\aDpmi\vDPMI=\v>                     <\aNet\vNET\v>                      <\aVerify\vVERIFY\v>
-<\aDrivparm\vDRIVPARM=\v>                 <\aNetbeui.sys\vNETBEUI.SYS\v>              <\aVme\vVME=\v>
-<\aEcho\vECHO\v>                     <\aNulltrap\vNULLTRAP=\v>                 <\aVol\vVOL\v>
-<\aEdit\vEDIT\v>                     <\aNumlock\vNUMLOCK=\v>                  <\aWget\vWGET\v>
-<\aEl3c515.sys\vEL3C515.SYS\v>              <\aPath\vPATH\v>                     <\aWincache\vWINCACHE=\v>
-<\aEms\vEMS=\v>                      <\aPause\vPAUSE\v>                    <\aX87emu.sys\vX87EMU.SYS\v>
-<\aEs1371.sys\vES1371.SYS\v>               <\aPing\vPING\v>                     <\aXarc\vXARC\v>
-<\aExit\vEXIT\v>                     <\aPmd\vPMD\v>                      <\aXcopy\vXCOPY\v>
-<\aExp16.sys\vEXP16.SYS\v>                <\aPmwrite\vPMWRITE\v>
+<\aAhci\vAHCI\v>                     <\aFcbs\vFCBS\v>                     <\aPrompt\vPROMPT\v>
+<\aANSI.SYS\vANSI.SYS\v>                 <\aFdisk\vFDISK\v>                    <\aQbasic\vQBASIC\v>
+<\aAttrib\vATTRIB\v>                   <\aFiles\vFILES\v>                    <\aRAMDISK.SYS\vRAMDISK.SYS\v>
+<\aAutocheck\vAUTOCHECK\v>                <\aFind\vFIND\v>                     <\aRd\vRD\v>
+<\aBatch\vBatch Commands\v>                    <\aFor\vFOR\v>                      <\aRem\vREM\v>
+<\aBreak\vBREAK\v>                    <\aFormat\vFORMAT\v>                   <\aRen\vREN\v>
+<\aBuffers\vBUFFERS\v>                  <\aFtp\vFTP\v>                      <\aSBLASTER.SYS\vSBLASTER.SYS\v>
+<\aCache\vCACHE\v>                    <\aGoto\vGOTO\v>                     <\aScandisk\vSCANDISK\v>
+<\aCall\vCALL\v>                     <\aHelp\vHELP\v>                     <\aScsi\vSCSI\v>
+<\aCd\vCD\v>                       <\aIde32\vIDE32\v>                    <\aSet\vSET\v>
+<\aCdex\vCDEX\v>                     <\aIdecable\vIDECABLE\v>                 <\aSetup\vSETUP\v>
+<\aCdrom\vCDROM\v>                    <\aIdedma\vIDEDMA\v>                   <\aSetver\vSETVER\v>
+<\aChcp\vCHCP\v>                     <\aIf\vIF\v>                       <\aSETVER.EXE\vSETVER.EXE\v>
+<\aChkdsk\vCHKDSK\v>                   <\aInclude\vINCLUDE\v>                  <\aShare\vSHARE\v>
+<\aChoice\vCHOICE\v>                   <\aInstall\vINSTALL\v>                  <\aShell\vSHELL\v>
+<\aCls\vCLS\v>                      <\aInstallhigh\vINSTALLHIGH\v>              <\aShift\vSHIFT\v>
+<\aCmd\vCMD\v>                      <\aInternational\vInternational Commands\v>            <\aShutdown\vSHUTDOWN\v>
+<\aCommand\vCOMMAND\v>                  <\aIpconfig\vIPCONFIG\v>                 <\aSMBFS.SYS\vSMBFS.SYS\v>
+<\aCONFIG\vCONFIG.SYS Commands\v>                   <\aIsapnp\vISAPNP\v>                   <\aSmbsrv\vSMBSRV\v>
+<\aCopy\vCOPY\v>                     <\aKeyb\vKEYB\v>                     <\aSntp\vSNTP\v>
+<\aCountry\vCOUNTRY\v>                  <\aKeyrate\vKEYRATE\v>                  <\aSort\vSORT\v>
+<\aCtty\vCTTY\v>                     <\aLabel\vLABEL\v>                    <\aStacks\vSTACKS\v>
+<\aDate\vDATE\v>                     <\aLastdrive\vLASTDRIVE\v>                <\aStarting\vStarting PM-DOS\v>
+<\aDebug\vDEBUG\v>                    <\aLfn\vLFN\v>                      <\aSubmenu\vSUBMENU\v>
+<\aDefrag\vDEFRAG\v>                   <\aLoadhigh\vLOADHIGH\v>                 <\aSwitches\vSWITCHES\v>
+<\aDel\vDEL\v>                      <\aMd\vMD\v>                       <\aSys\vSYS\v>
+<\aDeltree\vDELTREE\v>                  <\aMem\vMEM\v>                      <\aTCPIP.SYS\vTCPIP.SYS\v>
+<\aDevice\vDEVICE\v>                   <\aMenucolor\vMENUCOLOR\v>                <\aTelnet\vTELNET\v>
+<\aDevicehigh\vDEVICEHIGH\v>               <\aMenudefault\vMENUDEFAULT\v>              <\aTime\vTIME\v>
+<\aDir\vDIR\v>                      <\aMenuitem\vMENUITEM\v>                 <\aTree\vTREE\v>
+<\aDiskcomp\vDISKCOMP\v>                 <\aMode\vMODE\v>                     <\aTreeView\vTREEVIEW\v>
+<\aDiskcopy\vDISKCOPY\v>                 <\aMore\vMORE\v>                     <\aType\vTYPE\v>
+<\aDos\vDOS\v>                      <\aMount\vMOUNT\v>                    <\aUndelete\vUNDELETE\v>
+<\aDoskey\vDOSKEY\v>                   <\aMove\vMOVE\v>                     <\aUsb\vUSB\v>
+<\aDosshell\vDOSSHELL\v>                 <\aMplay\vMPLAY\v>                    <\aVer\vVER\v>
+<\aDpmi\vDPMI\v>                     <\aMulti-config\vMultiple Configurations\v>             <\aVerify\vVERIFY\v>
+<\aDrivparm\vDRIVPARM\v>                 <\aNet\vNET\v>                      <\aVme\vVME\v>
+<\aEcho\vECHO\v>                     <\aNETBEUI.SYS\vNETBEUI.SYS\v>              <\aVol\vVOL\v>
+<\aEdit\vEDIT\v>                     <\aNulltrap\vNULLTRAP\v>                 <\aWget\vWGET\v>
+<\aEL3C515.SYS\vEL3C515.SYS\v>              <\aNumlock\vNUMLOCK\v>                  <\aWincache\vWINCACHE\v>
+<\aEms\vEMS\v>                      <\aPath\vPATH\v>                     <\aX87EMU.SYS\vX87EMU.SYS\v>
+<\aES1371.SYS\vES1371.SYS\v>               <\aPause\vPAUSE\v>                    <\aXarc\vXARC\v>
+<\aExit\vEXIT\v>                     <\aPing\vPING\v>                     <\aXcopy\vXCOPY\v>
+<\aEXP16.SYS\vEXP16.SYS\v>                <\aPmd\vPMD\v>
+<\aFc\vFC\v>                       <\aPmwrite\vPMWRITE\v>
 
 Every command and every CONFIG.SYS statement PM-DOS has is listed.  A
 command's topic says what it does, how it is written, and what each
@@ -272,10 +271,12 @@ says what happens when the machine starts.
  ş Type HELP on its own for the contents.
 
  ş Type HELP and the name of a command or a CONFIG.SYS statement to
-   open at its topic.  For example:
+   open at its topic.  A device driver needs its full file name.  For
+   example:
 
    help copy
    help country
+   help ramdisk.sys
 
  A name PM-DOS Help does not know gets "Match not found", and then the
  contents.
@@ -700,6 +701,7 @@ To run a batch file under the 16-bit shell and see what it prints:
                                      
 .context BREAK
 .context Break
+.context BREAK=
 .topic BREAK
 .freeze 3
 \i\aNotes\vBREAK--Notes\v  \aExamples\vBREAK--Examples\v\p
@@ -707,7 +709,8 @@ To run a batch file under the 16-bit shell and see what it prints:
  
                                     BREAK
  
-Turns extended Ctrl+C checking on or off.
+Turns extended Ctrl+C checking on or off.  BREAK can be used at the
+command prompt or in CONFIG.SYS.
 
 \bSyntax\p
 
@@ -715,19 +718,20 @@ Turns extended Ctrl+C checking on or off.
 
 Type BREAK on its own to see the setting.
 
+In CONFIG.SYS, use this syntax:
+
+    BREAK=ON | OFF
+
 \bParameters\p
 
 ON
     PM-DOS checks for Ctrl+C during disk work as well as during screen
-    and keyboard work.
+    and keyboard work, so Ctrl+C can stop a program that is busy with
+    files.
 
 OFF
     PM-DOS checks for Ctrl+C during screen and keyboard work only.
-    This is the setting at startup.
-
-\bRelated Commands\p
-
-BREAK= in CONFIG.SYS sets the same flag at boot.  See <\aBREAK (CONFIG.SYS)\vBREAK=\v>.
+    This is the default setting.
  
                                      
 .context BREAK--Notes
@@ -763,6 +767,11 @@ To turn extended checking on:
 To see whether it is on:
 
     break
+
+To turn extended checking on every time the computer starts, add this
+line to CONFIG.SYS:
+
+    BREAK=ON
  
                                      
 .context CALL
@@ -2555,6 +2564,7 @@ To rename a directory:
                                      
 .context SET
 .context Set
+.context SET=
 .topic SET
 .freeze 3
 \i\aNotes\vSET--Notes\v  \aExamples\vSET--Examples\v\p
@@ -2562,13 +2572,18 @@ To rename a directory:
  
                                      SET
  
-Shows, sets or removes environment variables.
+Shows, sets or removes environment variables.  SET can be used at the
+command prompt or in CONFIG.SYS.
 
 \bSyntax\p
 
     SET [variable=[string]]
 
 Type SET on its own to see every variable and its value.
+
+In CONFIG.SYS, use this syntax:
+
+    SET variable=string
 
 \bParameters\p
 
@@ -2582,9 +2597,7 @@ string
 
 \bRelated Commands\p
 
-SET in CONFIG.SYS sets a variable before AUTOEXEC.BAT runs: see
-<\aSET (CONFIG.SYS)\vSET=\v>.  PATH and PROMPT are variables too: see
-<\aPATH\vPATH\v> and <\aPROMPT\vPROMPT\v>.
+PATH and PROMPT are variables too: see <\aPATH\vPATH\v> and <\aPROMPT\vPROMPT\v>.
  
                                      
 .context SET--Notes
@@ -2595,6 +2608,11 @@ SET in CONFIG.SYS sets a variable before AUTOEXEC.BAT runs: see
  
                                 SETÄÄNotes
  
+\bIn CONFIG.SYS\p
+
+SET in CONFIG.SYS sets a variable before AUTOEXEC.BAT runs.  Every
+program inherits the variable, the shell included.
+
 \bWho sees a variable\p
 
 Every program started from the shell gets a copy of the environment
@@ -2634,6 +2652,10 @@ To remove it:
 To see them all:
 
     set
+
+To set a variable for every program from CONFIG.SYS:
+
+    SET TEMP=C:\\TEMP
  
                                      
 .context SHIFT
@@ -2964,7 +2986,6 @@ see <\aStarting PM-DOS\vStarting\v>.
  
                                      
 .context ANSI.SYS
-.context Ansi.sys
 .topic ANSI.SYS
 .freeze 3
 \i\aNotes\vANSI.SYS--Notes\v  \aExamples\vANSI.SYS--Examples\v\p
@@ -3000,7 +3021,7 @@ give keys new meanings, by writing escape sequences to the screen.
 
 \bRelated Commands\p
 
-ANSI.SYS is loaded with <\aDEVICE=\vDEVICE=\v>.  <\aPROMPT\vPROMPT\v> can send escape
+ANSI.SYS is loaded with <\aDEVICE=\vDEVICE\v>.  <\aPROMPT\vPROMPT\v> can send escape
 sequences with $E.
  
                                      
@@ -3201,6 +3222,7 @@ backup:
                                      
 .context CACHE
 .context Cache
+.context CACHE=
 .topic CACHE
 .freeze 3
 \i\aNotes\vCACHE--Notes\v  \aExamples\vCACHE--Examples\v\p
@@ -3209,6 +3231,8 @@ backup:
                                     CACHE
  
 Shows what the disk cache built into PM-DOS is doing, and controls it.
+In CONFIG.SYS, CACHE= sets the size of the disk cache, and whether the
+cache writes behind.
 
 \bSyntax\p
 
@@ -3216,6 +3240,13 @@ Shows what the disk cache built into PM-DOS is doing, and controls it.
 
 Type CACHE on its own for the report: each drive and how it is cached,
 and the cache's size.
+
+In CONFIG.SYS, use this syntax:
+
+    CACHE=max[,min[,ON | OFF]]
+    CACHE=OFF
+
+The default is cache=[total_mem / 8],on.
 
 \bParameters\p
 
@@ -3247,11 +3278,31 @@ drive-
     Adds the hit and miss counts and the number of elements to the
     report.
 
+\bParameters in CONFIG.SYS\p
+
+max
+    The most the cache may grow to, in KB.  Use K or M to specify
+    kilobytes or megabytes respectively.  E.g.: CACHE=4M is CACHE=4096.
+    Default value is 1/8 of extended memory.
+
+min
+    The smallest value the cache can shrink to.  Default value for
+    min is a 1/4 the value of max.  With less than 2MB of extended
+    memory there is no cache.  The same number twice gives a fixed
+    size.
+
+ON | OFF
+    Write-behind, for hard disks only.  Default is ON.  Data
+    in cache is written before the prompt returns.  OFF disables
+    write caching, and so does VERIFY ON.
+
+OFF
+    When used alone with no other options, disables disk cache entirely.
+
 \bRelated Commands\p
 
-The cache's size is set by <\aCACHE=\vCACHE=\v> in CONFIG.SYS, and the one
-Windows uses by <\aWINCACHE=\vWINCACHE=\v>.  <\aSHUTDOWN\vSHUTDOWN\v> writes everything out
-before switching off.
+For the cache under Windows, see <\aWINCACHE=\vWINCACHE\v>.  <\aSHUTDOWN\vSHUTDOWN\v>
+writes everything out before switching off.
  
                                      
 .context CACHE--Notes
@@ -3302,6 +3353,14 @@ way:
 To stop caching drive A: and keep write-behind on for C:
 
     cache a- c+
+
+To set a 4MB cache, add this line to CONFIG.SYS:
+
+    CACHE=4M
+
+For a fixed 2MB cache that does not write behind:
+
+    CACHE=2048,2048,OFF
  
                                      
 .context CDEX
@@ -3321,7 +3380,7 @@ Lists the CD-ROM drives and their drive letters.
 
 \bRelated Commands\p
 
-<\aCDROM=\vCDROM=\v> in CONFIG.SYS chooses the first letter; <\aSCSI=\vSCSI=\v> turns the
+<\aCDROM=\vCDROM\v> in CONFIG.SYS chooses the first letter; <\aSCSI=\vSCSI\v> turns the
 SCSI drivers on and off.  To give an .ISO file a drive letter, see
 <\aMOUNT\vMOUNT\v>.
  
@@ -3396,7 +3455,7 @@ filename
 \bRelated Commands\p
 
 For a check that asks about each problem, keeps an undo disk and can
-scan the surface, see <\aSCANDISK\vSCANDISK\v>.  <\aAUTOCHECK=\vAUTOCHECK=\v> in CONFIG.SYS runs
+scan the surface, see <\aSCANDISK\vSCANDISK\v>.  <\aAUTOCHECK=\vAUTOCHECK\v> in CONFIG.SYS runs
 CHKDSK at startup on a disk that was not shut down properly.
  
                                      
@@ -4238,7 +4297,6 @@ To open every .TXT file in the directory, read-only, in 50 lines:
  
                                      
 .context EL3C515.SYS
-.context El3c515.sys
 .topic EL3C515.SYS
 .freeze 3
 \i\aNotes\vEL3C515.SYS--Notes\v  \aExamples\vEL3C515.SYS--Examples\v\p
@@ -4283,7 +4341,7 @@ Loads the driver for a 3Com Fast EtherLink ISA (3C515) network card.
 
 \bRelated Commands\p
 
-Load <\aTCPIP.SYS\vTCPIP.SYS\v> on a <\aDEVICE=\vDEVICE=\v> line below this one.
+Load <\aTCPIP.SYS\vTCPIP.SYS\v> on a <\aDEVICE=\vDEVICE\v> line below this one.
  
                                      
 .context EL3C515.SYS--Notes
@@ -4327,7 +4385,6 @@ To use a card set to port 280 and line 3:
  
                                      
 .context ES1371.SYS
-.context Es1371.sys
 .topic ES1371.SYS
 .freeze 3
 \i\aNotes\vES1371.SYS--Notes\v  \aExamples\vES1371.SYS--Examples\v\p
@@ -4392,7 +4449,6 @@ more memory for the sound waiting to be played.
  
                                      
 .context EXP16.SYS
-.context Exp16.sys
 .topic EXP16.SYS
 .freeze 3
 \i\aNotes\vEXP16.SYS--Notes\v  \aExamples\vEXP16.SYS--Examples\v\p
@@ -4439,7 +4495,7 @@ Loads the driver for an Intel EtherExpress 16 network card.
 
 \bRelated Commands\p
 
-Load <\aTCPIP.SYS\vTCPIP.SYS\v> on a <\aDEVICE=\vDEVICE=\v> line below this one.
+Load <\aTCPIP.SYS\vTCPIP.SYS\v> on a <\aDEVICE=\vDEVICE\v> line below this one.
  
                                      
 .context EXP16.SYS--Notes
@@ -5262,7 +5318,7 @@ address a DHCP server lent it.
 
 \bRelated Commands\p
 
-The address comes from <\aTCPIP.SYS\vTCPIP.SYS\v>, which is loaded with <\aDEVICE=\vDEVICE=\v>.
+The address comes from <\aTCPIP.SYS\vTCPIP.SYS\v>, which is loaded with <\aDEVICE=\vDEVICE\v>.
  
                                      
 .context IPCONFIG--Notes
@@ -5646,7 +5702,7 @@ program that will fit.
 \bRelated Commands\p
 
 To put a program in upper memory, see <\aLOADHIGH\vLOADHIGH\v>; to set upper
-memory up, see <\aDOS\vDOS\v>.  For expanded memory, see <\aEMS=\vEMS=\v>.
+memory up, see <\aDOS\vDOS\v>.  For expanded memory, see <\aEMS=\vEMS\v>.
  
                                      
 .context MEM--Notes
@@ -5783,7 +5839,7 @@ yyy
 
 \bRelated Commands\p
 
-To set the keyboard repeat when the machine starts, see <\aKEYRATE=\vKEYRATE=\v>.
+To set the keyboard repeat when the machine starts, see <\aKEYRATE=\vKEYRATE\v>.
 To change the country's code page, see <\aCHCP\vCHCP\v>.
  
                                      
@@ -6007,7 +6063,7 @@ or a network drive first.
 
 Diskette, hard disk and .ISO images can be used while Windows runs,
 in File Manager and in DOS windows.  .ISO images need RMCD.SYS, as
-the CD-ROM drive does (see <\aCDROM=\vCDROM=\v>).  Up to four .ISO images can
+the CD-ROM drive does (see <\aCDROM=\vCDROM\v>).  Up to four .ISO images can
 be used at a time.  An image on a network drive needs PMDOS.386 in
 386 enhanced mode, as the network drive does (see <\aNET\vNET\v>).  exFAT
 images cannot be used while Windows runs.
@@ -6170,7 +6226,7 @@ spectrum analyzer.
 
 \bRelated Commands\p
 
-The sound card needs its driver, loaded with <\aDEVICE=\vDEVICE=\v>: see
+The sound card needs its driver, loaded with <\aDEVICE=\vDEVICE\v>: see
 <\aSBLASTER.SYS\vSBLASTER.SYS\v> and <\aES1371.SYS\vES1371.SYS\v>.
  
                                      
@@ -6273,9 +6329,15 @@ keeps the passwords NET USE needs.
     NET USE
     NET LOGON [name [password]] [/YES]
     NET LOGOFF [/YES]
-    NET PASSWORD [name | /LIST | /DELETE:name]
+    NET PASSWORD /ADD:domain\\name [password]
+    NET PASSWORD /DELETE:domain[\\name]
+    NET PASSWORD /LIST
+    NET PASSWORD [name]
+    NET HELP [command]
 
-NET USE on its own lists the drive letters that are connected.
+NET USE on its own lists the drive letters that are connected.  NET
+command /? or NET HELP command shows the syntax of one command, and NET
+/? lists the commands.
 
 \bParameters\p
 
@@ -6289,11 +6351,16 @@ drive:
 
 password
     The password for the share, or for the user named with /USER:.
-    With NET LOGON, the password list's own password.
+    With NET LOGON, the password list's own password.  With NET
+    PASSWORD /ADD:, the password to save.
 
 name
     With NET LOGON and NET PASSWORD, the user the password list belongs
     to.  NET LOGON asks for the name when none is given.
+
+command
+    With NET HELP, the command to show help for: USE, LOGON, LOGOFF or
+    PASSWORD.
 
 \bSwitches\p
 
@@ -6318,14 +6385,20 @@ name
 /YES, /NO
     Answer the question NET would ask, for a batch file.
 
-/LIST
-    With NET PASSWORD, lists the domains and servers that have a
-    password saved, and the drives NET LOGON connects.  The passwords
-    themselves are never shown.
+/ADD:domain\\name
+    With NET PASSWORD, saves a password in the open password list for a
+    user on a domain.  For an account on a server, put the server's name
+    in front.  NET PASSWORD asks for the password twice when none is
+    given.  /A: is the short form.
 
-/DELETE:name
-    With NET PASSWORD, removes the password saved for a domain or
-    server.
+/LIST
+    With NET PASSWORD, lists the saved passwords by domain\\name, and the
+    drives NET LOGON connects.  The passwords themselves are never shown.
+
+/DELETE:domain[\\name]
+    With NET PASSWORD, removes the password saved for that user on a
+    domain or server.  With only the domain or server, removes every
+    password saved for the domain or server.
 
 \bRelated Commands\p
 
@@ -6362,10 +6435,17 @@ LOGON in AUTOEXEC.BAT.
 NET LOGON opens a user's password list, NAME.PWL in the same directory
 as NET.EXE, with the list's own password.  The first NET LOGON for a
 name makes the list.  While the list is open, NET USE without a
-password uses the one saved for the domain, or for the server when
-/USER: names no domain.  If no password is saved, NET USE asks for one
-and then offers to save the password.  NET LOGON also connects the
-drives that were connected with /PERSISTENT:YES.
+password uses the one saved for the domain and user named with /USER:,
+or for the server when /USER: names no domain.  If no password is
+saved, NET USE asks for one and then offers to save the password.  NET
+LOGON also connects the drives that were connected with
+/PERSISTENT:YES.
+
+One list holds up to 24 passwords, so the same name can have a
+different password on each domain, such as OFFICE\\jsmith and
+HOME\\jsmith.  NET PASSWORD /ADD: saves a password without connecting a
+drive.  To pick which password NET USE uses, give the same domain\\name
+with /USER:.
 
 NET LOGOFF disconnects the network drives and closes the list.
 Restarting the computer closes the list too.  NET PASSWORD changes the
@@ -6481,13 +6561,29 @@ To see what the password list holds:
 
     net password /list
 
+To save passwords for JSMITH on two domains, each typed when asked:
+
+    net password /add:office\\jsmith
+    net password /add:home\\jsmith
+
+To connect K: with the password saved for HOME\\jsmith:
+
+    net use k: \\\\server\\files /user:home\\jsmith
+
+To remove the password saved for HOME\\jsmith:
+
+    net password /delete:home\\jsmith
+
 To close the list and disconnect the network drives:
 
     net logoff
+
+To see the syntax of NET USE:
+
+    net use /?
  
                                      
 .context NETBEUI.SYS
-.context Netbeui.sys
 .topic NETBEUI.SYS
 .freeze 3
 \i\aNotes\vNETBEUI.SYS--Notes\v  \aExamples\vNETBEUI.SYS--Examples\v\p
@@ -6516,7 +6612,7 @@ without TCP/IP.
 
 \bRelated Commands\p
 
-Load the network card's driver on a <\aDEVICE=\vDEVICE=\v> line above this one.
+Load the network card's driver on a <\aDEVICE=\vDEVICE\v> line above this one.
 NETBEUI.SYS and <\aTCPIP.SYS\vTCPIP.SYS\v> can both be loaded, in either order.
  
                                      
@@ -6960,7 +7056,6 @@ To run a program and return to DOS when it executes SYSTEM:
  
                                      
 .context RAMDISK.SYS
-.context Ramdisk.sys
 .topic RAMDISK.SYS
 .freeze 3
 \i\aNotes\vRAMDISK.SYS--Notes\v  \aExamples\vRAMDISK.SYS--Examples\v\p
@@ -7007,7 +7102,7 @@ entries
 
 \bRelated Commands\p
 
-RAMDISK.SYS is loaded with <\aDEVICE=\vDEVICE=\v>.  Each DEVICE= line makes one
+RAMDISK.SYS is loaded with <\aDEVICE=\vDEVICE\v>.  Each DEVICE= line makes one
 more RAM disk.
  
                                      
@@ -7062,7 +7157,6 @@ To make a 1 MB RAM disk whose root directory holds 128 files:
  
                                      
 .context SBLASTER.SYS
-.context Sblaster.sys
 .topic SBLASTER.SYS
 .freeze 3
 \i\aNotes\vSBLASTER.SYS--Notes\v  \aExamples\vSBLASTER.SYS--Examples\v\p
@@ -7239,7 +7333,7 @@ drive:
 \bRelated Commands\p
 
 For the report alone, see <\aCHKDSK\vCHKDSK\v>.  To put the files into one piece
-afterwards, see <\aDEFRAG\vDEFRAG\v>.  <\aAUTOCHECK=\vAUTOCHECK=\v> in CONFIG.SYS checks a disk
+afterwards, see <\aDEFRAG\vDEFRAG\v>.  <\aAUTOCHECK=\vAUTOCHECK\v> in CONFIG.SYS checks a disk
 at startup when it was not shut down properly.
  
                                      
@@ -7478,7 +7572,7 @@ n.nn
 \bRelated Commands\p
 
 The version table is used only when CONFIG.SYS loads it with
-<\aDEVICE=\vDEVICE=\v>.
+<\aDEVICE=\vDEVICE\v>.  See <\aSETVER.EXE\vSETVER.EXE\v>.
  
                                      
 .context SETVER--Notes
@@ -7554,6 +7648,66 @@ VER shows.  PM-DOS's own 32-bit programs are not affected.
     setver c:\\old netx.exe 5.00
  
                                      
+.context SETVER.EXE
+.topic SETVER.EXE
+.freeze 3
+\i\aNotes\vSETVER.EXE--Notes\v  \aExamples\vSETVER.EXE--Examples\v\p
+\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
+ 
+                                  SETVER.EXE
+ 
+Loads SETVER's version table into memory.  The table gives a DOS
+version number to each program listed in it.
+
+\bSyntax\p
+
+    DEVICE=[drive:][path]SETVER.EXE
+
+\bParameters\p
+
+[drive:][path]
+    Location of the SETVER.EXE file.
+
+\bRelated Commands\p
+
+<\aSETVER\vSETVER\v> lists and changes the table.  See also <\aDEVICE=\vDEVICE\v>.
+ 
+                                     
+.context SETVER.EXE--Notes
+.topic SETVER.EXE--Notes
+.freeze 3
+\i\aExamples\vSETVER.EXE--Examples\v  \aSyntax\vSETVER.EXE\v\p
+\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
+ 
+                            SETVER.EXEÄÄNotes
+ 
+\bWhere the line goes\p
+
+Put the line above any driver listed in the table.  The table uses
+less than 1K of memory.  The CONFIG.SYS that Setup writes already has
+this line.
+
+\bChanges to the table\p
+
+Changes made with SETVER take effect the next time the computer
+starts.
+
+\bWithout SETVER.EXE\p
+
+Every DOS program is told version 6.22.
+ 
+                                     
+.context SETVER.EXE--Examples
+.topic SETVER.EXE--Examples
+.freeze 3
+\i\aSyntax\vSETVER.EXE\v  \aNotes\vSETVER.EXE--Notes\v\p
+\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
+ 
+                           SETVER.EXEÄÄExamples
+ 
+    DEVICE=C:\\SETVER.EXE
+ 
+                                     
 .context SHUTDOWN
 .context Shutdown
 .topic SHUTDOWN
@@ -7613,7 +7767,6 @@ machine off.
  
                                      
 .context SMBFS.SYS
-.context Smbfs.sys
 .topic SMBFS.SYS
 .freeze 3
 \i\aNotes\vSMBFS.SYS--Notes\v  \aExamples\vSMBFS.SYS--Examples\v\p
@@ -7636,7 +7789,7 @@ letters.
 \bRelated Commands\p
 
 Load the network card's driver, and <\aTCPIP.SYS\vTCPIP.SYS\v> or <\aNETBEUI.SYS\vNETBEUI.SYS\v>,
-on <\aDEVICE=\vDEVICE=\v> lines above this one.  To connect a drive letter, see
+on <\aDEVICE=\vDEVICE\v> lines above this one.  To connect a drive letter, see
 <\aNET\vNET\v>.
  
                                      
@@ -7991,7 +8144,6 @@ To make the diskette in A: boot:
  
                                      
 .context TCPIP.SYS
-.context Tcpip.sys
 .topic TCPIP.SYS
 .freeze 3
 \i\aNotes\vTCPIP.SYS--Notes\v  \aExamples\vTCPIP.SYS--Examples\v\p
@@ -8054,7 +8206,7 @@ NET USE use.
 
 \bRelated Commands\p
 
-Load the network card's driver on a <\aDEVICE=\vDEVICE=\v> line above this one.  To
+Load the network card's driver on a <\aDEVICE=\vDEVICE\v> line above this one.  To
 see the address, see <\aIPCONFIG\vIPCONFIG\v>.  To see whether another computer
 answers, see <\aPING\vPING\v>.
  
@@ -8436,6 +8588,7 @@ To see drive C: on the graphics screen:
                                      
 .context UNDELETE
 .context Undelete
+.context UNDELETE=
 .topic UNDELETE
 .freeze 3
 \i\aNotes\vUNDELETE--Notes\v  \aExamples\vUNDELETE--Examples\v\p
@@ -8443,7 +8596,8 @@ To see drive C: on the graphics screen:
  
                                    UNDELETE
  
-Restores deleted files.
+Restores deleted files.  In CONFIG.SYS, UNDELETE= turns delete
+protection on or off.
 
 \bSyntax\p
 
@@ -8453,6 +8607,10 @@ Restores deleted files.
 
 UNDELETE on its own lists the files deleted from the current
 directory and asks about each one.
+
+In CONFIG.SYS, use this syntax:
+
+    UNDELETE=ON | OFF
 
 \bParameters\p
 
@@ -8480,10 +8638,20 @@ name
 /STATUS
     Shows what is being kept and how much room it takes.
 
+\bParameters in CONFIG.SYS\p
+
+ON
+    Enables delete protection on a drive.  Up to ten percent of the
+    free space is used, with the oldest files getting purged first.
+    This is the default setting.
+
+OFF
+    Disables delete protection.  UNDELETE.386 does nothing under
+    Windows as well.
+
 \bRelated Commands\p
 
-<\aUNDELETE=\vUNDELETE=\v> in CONFIG.SYS turns delete protection off.  See <\aDEL\vDEL\v>
-for what is never kept.
+See <\aDEL\vDEL\v> for what is never kept.
  
                                      
 .context UNDELETE--Notes
@@ -8545,10 +8713,15 @@ To bring back every deleted .DOC file in \\LETTERS:
 To free the space the kept files take on drive C:
 
     undelete c: /purge
+
+To turn delete protection off, add this line to CONFIG.SYS:
+
+    UNDELETE=OFF
  
                                      
 .context USB
 .context Usb
+.context USB=
 .topic USB
 .freeze 3
 \i\aNotes\vUSB--Notes\v  \aExamples\vUSB--Examples\v\p
@@ -8557,17 +8730,37 @@ To free the space the kept files take on drive C:
                                      USB
  
 Lists the USB controllers, the devices plugged into them, and the USB
-disk units with their drive letters.
+disk units with their drive letters.  In CONFIG.SYS, USB= turns
+PM-DOS's USB support on or off, and specifies how many drive letters
+to keep for USB disks.
 
 \bSyntax\p
 
     USB
 
+In CONFIG.SYS, use this syntax:
+
+    USB=ON | OFF
+    USB=ON,n
+
+\bParameters in CONFIG.SYS\p
+
+ON
+    PM-DOS drives the USB controllers itself.  USB keyboards, mice
+    and disks work, and one drive letter is kept for a USB disk, after
+    every other letter.  This is the default setting.
+
+ON,n
+    Enable and reserve n letters, up to 4, for a machine with more than one
+    USB disk plugged in at once.
+
+OFF
+    The controllers are left to the BIOS.  A USB keyboard or disk then
+    works only as far as the BIOS's own USB support takes it.
+
 \bRelated Commands\p
 
-<\aUSB=\vUSB=\v> in CONFIG.SYS turns PM-DOS's USB support off and on and says
-how many drive letters are kept for USB disks.  <\aFDISK\vFDISK\v> and
-<\aFORMAT\vFORMAT\v> work on a USB disk as on any other.
+<\aFDISK\vFDISK\v> and <\aFORMAT\vFORMAT\v> work on a USB disk as on any other.
  
                                      
 .context USB--Notes
@@ -8594,6 +8787,9 @@ letter says "Not ready" until the next one comes.  Nothing is printed
 when a device is plugged in or removed: this command is how to see what
 the kernel found.
 
+Attaching a USB drive will connect it to the first letter, and so on up
+to the maximum reserved letters specified.
+
 A disk that was plugged in before the machine started, and that the
 BIOS showed as a hard disk, keeps the letter the boot gave it (D:, say)
 and is listed under that letter here.  Its USB letter stays empty.  A
@@ -8609,6 +8805,18 @@ has finished or the prompt has come back.
 A USB keyboard and a USB mouse work from the moment the kernel has
 taken the controllers, which is just after CONFIG.SYS.  Until then the
 BIOS drives them, as it did before PM-DOS started.
+
+\bWhen USB= takes effect\p
+
+The controllers are taken from the BIOS once CONFIG.SYS has been read,
+so the line can be anywhere in the file.  Safe mode (Shift or F5 at
+start) always leaves the controllers to the BIOS regardless of setting.
+
+\bUnder Windows\p
+
+When Windows or another real-mode program takes control of the machine,
+the USB controllers go back to the BIOS until the application ends and
+control returns to PM-DOS.
  
                                      
 .context USB--Examples
@@ -8619,7 +8827,17 @@ BIOS drives them, as it did before PM-DOS started.
  
                               USBÄÄExamples
  
+To list the controllers, the devices and the disk units:
+
     usb
+
+To keep two letters for USB disks, add this line to CONFIG.SYS:
+
+    USB=ON,2
+
+To leave USB to the BIOS:
+
+    USB=OFF
  
                                      
 .context WGET
@@ -8716,7 +8934,6 @@ To save a page with redirection:
  
                                      
 .context X87EMU.SYS
-.context X87emu.sys
 .topic X87EMU.SYS
 .freeze 3
 \i\aNotes\vX87EMU.SYS--Notes\v  \aExamples\vX87EMU.SYS--Examples\v\p
@@ -8738,7 +8955,7 @@ that has none.
 
 \bRelated Commands\p
 
-X87EMU.SYS is loaded with <\aDEVICE=\vDEVICE=\v>.
+X87EMU.SYS is loaded with <\aDEVICE=\vDEVICE\v>.
  
                                      
 .context X87EMU.SYS--Notes
@@ -9112,32 +9329,32 @@ in CONFIG.SYS", so a typing mistake shows.
 
 The statements MS-DOS had:
 
-\i<\aBreak\vBREAK=\v>                    <\aLastdrive\vLASTDRIVE=\v>\p
-\i<\aBuffers\vBUFFERS=\v>                  <\aMenucolor\vMENUCOLOR=\v>\p
-\i<\aCountry\vCOUNTRY=\v>                  <\aMenudefault\vMENUDEFAULT=\v>\p
-\i<\aDevice\vDEVICE=\v>                   <\aMenuitem\vMENUITEM=\v>\p
-\i<\aDevicehigh\vDEVICEHIGH=\v>               <\aNumlock\vNUMLOCK=\v>\p
-\i<\aDos\vDOS=\v>                      <\aRem\vREM\v>\p
-\i<\aDrivparm\vDRIVPARM=\v>                 <\aSet\vSET=\v>\p
-\i<\aFcbs\vFCBS=\v>                     <\aShell\vSHELL=\v>\p
-\i<\aFiles\vFILES=\v>                    <\aStacks\vSTACKS=\v>\p
-\i<\aInclude\vINCLUDE=\v>                  <\aSubmenu\vSUBMENU=\v>\p
-\i<\aInstall\vINSTALL=\v>                  <\aSwitches\vSWITCHES=\v>\p
-\i<\aInstallhigh\vINSTALLHIGH=\v>\p
+\i<\aBreak\vBREAK\v>                    <\aLastdrive\vLASTDRIVE\v>\p
+\i<\aBuffers\vBUFFERS\v>                  <\aMenucolor\vMENUCOLOR\v>\p
+\i<\aCountry\vCOUNTRY\v>                  <\aMenudefault\vMENUDEFAULT\v>\p
+\i<\aDevice\vDEVICE\v>                   <\aMenuitem\vMENUITEM\v>\p
+\i<\aDevicehigh\vDEVICEHIGH\v>               <\aNumlock\vNUMLOCK\v>\p
+\i<\aDos\vDOS\v>                      <\aRem\vREM\v>\p
+\i<\aDrivparm\vDRIVPARM\v>                 <\aSet\vSET\v>\p
+\i<\aFcbs\vFCBS\v>                     <\aShell\vSHELL\v>\p
+\i<\aFiles\vFILES\v>                    <\aStacks\vSTACKS\v>\p
+\i<\aInclude\vINCLUDE\v>                  <\aSubmenu\vSUBMENU\v>\p
+\i<\aInstall\vINSTALL\v>                  <\aSwitches\vSWITCHES\v>\p
+\i<\aInstallhigh\vINSTALLHIGH\v>\p
 
 The statements that are PM-DOS's own.  On MS-DOS these jobs took a
 driver or a program - EMM386, SMARTDRV, SHARE, MODE - and on PM-DOS
 they are in the kernel, so those programs are not loaded:
 
-\i<\aAhci\vAHCI=\v>                     <\aKeyrate\vKEYRATE=\v>\p
-\i<\aAutocheck\vAUTOCHECK=\v>                <\aLfn\vLFN=\v>\p
-\i<\aCache\vCACHE=\v>                    <\aNulltrap\vNULLTRAP=\v>\p
-\i<\aCdrom\vCDROM=\v>                    <\aScsi\vSCSI=\v>\p
-\i<\aDpmi\vDPMI=\v>                     <\aShare\vSHARE=\v>\p
-\i<\aEms\vEMS=\v>                      <\aUndelete\vUNDELETE=\v>\p
-\i<\aIde32\vIDE32=\v>                    <\aUsb\vUSB=\v>\p
-\i<\aIdecable\vIDECABLE=\v>                 <\aVme\vVME=\v>\p
-\i<\aIdedma\vIDEDMA=\v>                   <\aWincache\vWINCACHE=\v>\p
+\i<\aAhci\vAHCI\v>                     <\aKeyrate\vKEYRATE\v>\p
+\i<\aAutocheck\vAUTOCHECK\v>                <\aLfn\vLFN\v>\p
+\i<\aCache\vCACHE\v>                    <\aNulltrap\vNULLTRAP\v>\p
+\i<\aCdrom\vCDROM\v>                    <\aScsi\vSCSI\v>\p
+\i<\aDpmi\vDPMI\v>                     <\aShare\vSHARE\v>\p
+\i<\aEms\vEMS\v>                      <\aUndelete\vUNDELETE\v>\p
+\i<\aIde32\vIDE32\v>                    <\aUsb\vUSB\v>\p
+\i<\aIdecable\vIDECABLE\v>                 <\aVme\vVME\v>\p
+\i<\aIdedma\vIDEDMA\v>                   <\aWincache\vWINCACHE\v>\p
 
 CONFIG.SYS can also hold several configurations, with a menu at
 startup to choose one.  See <\aMultiple Configurations\vMulti-config\v>.
@@ -9170,7 +9387,7 @@ AUTOEXEC.BAT.
 \bWhat has to be in the root\p
 
 PMIO.SYS, PMDOS.SYS, CONFIG.SYS and AUTOEXEC.BAT.  Everything else can
-be in a directory of its own: <\aSHELL=\vSHELL=\v> says which, and the kernel
+be in a directory of its own: <\aSHELL=\vSHELL\v> says which, and the kernel
 looks for its other files beside the shell, then in the root.
 
 \bSafe mode\p
@@ -9179,7 +9396,7 @@ PM-DOS waits two seconds after "Starting PM-DOS..." for Shift or F5.
 With either pressed it says "Safe mode", skips CONFIG.SYS and
 AUTOEXEC.BAT, and goes straight to the prompt.  Use this when a line
 in either file stops the machine from starting.  SWITCHES=/F skips
-the wait, and SWITCHES=/N turns the keys off: see <\aSWITCHES=\vSWITCHES=\v>.
+the wait, and SWITCHES=/N turns the keys off: see <\aSWITCHES=\vSWITCHES\v>.
 
 \bConfirming each line\p
 
@@ -9218,7 +9435,7 @@ is written.  <\aSHUTDOWN\vSHUTDOWN\v> switches it off.
 PM-DOS can show dates, times and numbers the way a country writes
 them, sort its letters in its order, and take its keyboard.
 
-\i<\aCountry\vCOUNTRY=\v>\p
+\i<\aCountry\vCOUNTRY\v>\p
     In CONFIG.SYS: the country, and with it the date order, the
     separators, the currency, and the table of capitals.  The tables
     come from COUNTRY.SYS.
@@ -9263,15 +9480,15 @@ chooses which block is used:
 \bThe blocks\p
 
 [menu]
-    The startup menu.  It holds <\aMENUITEM=\vMENUITEM=\v>, <\aSUBMENU=\vSUBMENU=\v>,
-    <\aMENUDEFAULT=\vMENUDEFAULT=\v>, <\aMENUCOLOR=\vMENUCOLOR=\v> and <\aNUMLOCK=\vNUMLOCK=\v> lines only.
+    The startup menu.  It holds <\aMENUITEM=\vMENUITEM\v>, <\aSUBMENU=\vSUBMENU\v>,
+    <\aMENUDEFAULT=\vMENUDEFAULT\v>, <\aMENUCOLOR=\vMENUCOLOR\v> and <\aNUMLOCK=\vNUMLOCK\v> lines only.
 
 [common]
     Lines used by every configuration.  The lines above the first
     block are common too.  There can be more than one [common] block.
 
 [name]
-    A configuration, used when it is chosen.  <\aINCLUDE=\vINCLUDE=\v> adds the
+    A configuration, used when it is chosen.  <\aINCLUDE=\vINCLUDE\v> adds the
     lines of another block.
 
 Without a [menu] block, only the common lines are used.
@@ -9296,14 +9513,15 @@ so AUTOEXEC.BAT can do something different for each one:
     :END
  
                                      
-.context AHCI=
+.context AHCI
 .context Ahci
-.topic AHCI=
+.context AHCI=
+.topic AHCI
 .freeze 3
-\i\aNotes\vAHCI=--Notes\v  \aExamples\vAHCI=--Examples\v\p
+\i\aNotes\vAHCI--Notes\v  \aExamples\vAHCI--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                    AHCI=
+                                     AHCI
  
 Turns PM-DOS's own driver for SATA disks and CD-ROM drives in AHCI
 mode on or off.
@@ -9328,13 +9546,13 @@ OFF
 \\TESTS\\AHCITEST shows what PM-DOS found on the controller.
  
                                      
-.context AHCI=--Notes
-.topic AHCI=--Notes
+.context AHCI--Notes
+.topic AHCI--Notes
 .freeze 3
-\i\aExamples\vAHCI=--Examples\v  \aSyntax\vAHCI=\v\p
+\i\aExamples\vAHCI--Examples\v  \aSyntax\vAHCI\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                               AHCI=ÄÄNotes
+                               AHCIÄÄNotes
  
 \bWhen it takes effect\p
 
@@ -9363,25 +9581,26 @@ are left to the BIOS, which is reading the image through one of them.
 Under Windows, a CD-ROM drive on an AHCI controller isn't there.
  
                                      
-.context AHCI=--Examples
-.topic AHCI=--Examples
+.context AHCI--Examples
+.topic AHCI--Examples
 .freeze 3
-\i\aSyntax\vAHCI=\v  \aNotes\vAHCI=--Notes\v\p
+\i\aSyntax\vAHCI\v  \aNotes\vAHCI--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                             AHCI=ÄÄExamples
+                              AHCIÄÄExamples
  
     AHCI=OFF
  
                                      
-.context AUTOCHECK=
+.context AUTOCHECK
 .context Autocheck
-.topic AUTOCHECK=
+.context AUTOCHECK=
+.topic AUTOCHECK
 .freeze 3
-\i\aNotes\vAUTOCHECK=--Notes\v  \aExamples\vAUTOCHECK=--Examples\v\p
+\i\aNotes\vAUTOCHECK--Notes\v  \aExamples\vAUTOCHECK--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                  AUTOCHECK=
+                                  AUTOCHECK
  
 Says what happens at startup to a hard disk that was not shut down
 properly.
@@ -9408,13 +9627,13 @@ OFF
 See <\aCHKDSK\vCHKDSK\v> and <\aSCANDISK\vSCANDISK\v>.
  
                                      
-.context AUTOCHECK=--Notes
-.topic AUTOCHECK=--Notes
+.context AUTOCHECK--Notes
+.topic AUTOCHECK--Notes
 .freeze 3
-\i\aExamples\vAUTOCHECK=--Examples\v  \aSyntax\vAUTOCHECK=\v\p
+\i\aExamples\vAUTOCHECK--Examples\v  \aSyntax\vAUTOCHECK\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                            AUTOCHECK=ÄÄNotes
+                             AUTOCHECKÄÄNotes
  
 \bThe mark\p
 
@@ -9430,85 +9649,26 @@ CHKDSK.EXE has to be in the shell's directory or in the root of the
 boot drive.
  
                                      
-.context AUTOCHECK=--Examples
-.topic AUTOCHECK=--Examples
+.context AUTOCHECK--Examples
+.topic AUTOCHECK--Examples
 .freeze 3
-\i\aSyntax\vAUTOCHECK=\v  \aNotes\vAUTOCHECK=--Notes\v\p
+\i\aSyntax\vAUTOCHECK\v  \aNotes\vAUTOCHECK--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                           AUTOCHECK=ÄÄExamples
+                           AUTOCHECKÄÄExamples
  
     AUTOCHECK=ASK
  
                                      
-.context BREAK=
-.context Break (CONFIG.SYS)
-.topic BREAK=
-.freeze 3
-\i\aNotes\vBREAK=--Notes\v  \aExamples\vBREAK=--Examples\v\p
-\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
- 
-                                    BREAK=
- 
-Sets the extended Ctrl+C checking flag at startup.
-
-\bSyntax\p
-
-    BREAK=ON | OFF
-
-\bParameters\p
-
-ON
-    PM-DOS checks for Ctrl+C during disk work as well as during screen
-    and keyboard work, so Ctrl+C can stop a program that is busy with
-    files.
-
-OFF
-    PM-DOS checks for Ctrl+C during screen and keyboard work only.
-    This is the default setting.
-
-\bRelated Commands\p
-
-The <\aBREAK\vBREAK\v> command changes the setting at the prompt.
- 
-                                     
-.context BREAK=--Notes
-.topic BREAK=--Notes
-.freeze 3
-\i\aExamples\vBREAK=--Examples\v  \aSyntax\vBREAK=\v\p
-\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
- 
-                              BREAK=ÄÄNotes
- 
-\bCtrl+Break\p
-
-Ctrl+Break works like Ctrl+C, but goes ahead of any keys already
-typed.
-
-\bPrograms\p
-
-Programs read the setting with INT 21h AX=3300h.
- 
-                                     
-.context BREAK=--Examples
-.topic BREAK=--Examples
-.freeze 3
-\i\aSyntax\vBREAK=\v  \aNotes\vBREAK=--Notes\v\p
-\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
- 
-                             BREAK=ÄÄExamples
- 
-    BREAK=ON
- 
-                                     
-.context BUFFERS=
+.context BUFFERS
 .context Buffers
-.topic BUFFERS=
+.context BUFFERS=
+.topic BUFFERS
 .freeze 3
-\i\aExamples\vBUFFERS=--Examples\v\p
+\i\aExamples\vBUFFERS--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                   BUFFERS=
+                                   BUFFERS
  
 For backwards compatibility only.
 
@@ -9516,100 +9676,30 @@ For backwards compatibility only.
 
     BUFFERS=n[,m]
 
-PM-DOS uses its own disk cache, set by <\aCACHE=\vCACHE=\v>, and ignores
+PM-DOS uses its own disk cache, set by <\aCACHE=\vCACHE\v>, and ignores
 this setting.
  
                                      
-.context BUFFERS=--Examples
-.topic BUFFERS=--Examples
+.context BUFFERS--Examples
+.topic BUFFERS--Examples
 .freeze 3
-\i\aSyntax\vBUFFERS=\v\p
+\i\aSyntax\vBUFFERS\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                            BUFFERS=ÄÄExamples
+                            BUFFERSÄÄExamples
  
     BUFFERS=30,8
  
                                      
-.context CACHE=
-.context Cache (CONFIG.SYS)
-.topic CACHE=
-.freeze 3
-\i\aNotes\vCACHE=--Notes\v  \aExamples\vCACHE=--Examples\v\p
-\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
- 
-                                    CACHE=
- 
-Sets the size of the disk cache, and whether it writes behind.
-
-\bSyntax\p
-
-    CACHE=max[,min[,ON | OFF]]
-    CACHE=OFF
-
-The default is cache=[total_mem / 8],on.
-
-\bParameters\p
-
-max
-    The most the cache may grow to, in KB.  Use K or M to specify 
-    kilobytes or megabytes respectively.  E.g.: CACHE=4M is CACHE=4096.
-    Default value is 1/8 of extended memory.
-
-min
-    The smallest value the cache can shrink to.  Default value for
-    min is a 1/4 the value of max.  With less than 2MB of extended
-    memory there is no cache.  The same number twice gives a fixed
-    size.
-
-ON | OFF
-    Write-behind, for hard disks only.  Default is ON.  Data
-    in cache is written before the prompt returns.  OFF disables
-    write caching, and so does VERIFY ON.
-
-OFF
-    When used alone with no other options, disables disk cache entirely.
-
-\bRelated Commands\p
-
-The <\aCACHE\vCACHE\v> command shows the cache and controls it while the
-machine runs.  For the cache under Windows, see <\aWINCACHE=\vWINCACHE=\v>.
- 
-                                     
-.context CACHE=--Notes
-.topic CACHE=--Notes
-.freeze 3
-\i\aExamples\vCACHE=--Examples\v  \aSyntax\vCACHE=\v\p
-\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
- 
-                              CACHE=ÄÄNotes
- 
-\bWhat is cached\p
-
-Floppies, CD-ROMs and drives from loaded block drivers are only
-read-cached.  Hard disks are read- and write-cached.
- 
-                                     
-.context CACHE=--Examples
-.topic CACHE=--Examples
-.freeze 3
-\i\aSyntax\vCACHE=\v  \aNotes\vCACHE=--Notes\v\p
-\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
- 
-                             CACHE=ÄÄExamples
- 
-    CACHE=4M
-    CACHE=2048,2048,OFF
- 
-                                     
-.context CDROM=
+.context CDROM
 .context Cdrom
-.topic CDROM=
+.context CDROM=
+.topic CDROM
 .freeze 3
-\i\aNotes\vCDROM=--Notes\v  \aExamples\vCDROM=--Examples\v\p
+\i\aNotes\vCDROM--Notes\v  \aExamples\vCDROM--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                    CDROM=
+                                    CDROM
  
 Chooses the drive letter of the first CD-ROM drive.
 
@@ -9626,17 +9716,17 @@ x
 
 \bRelated Commands\p
 
-<\aCDEX\vCDEX\v> lists the drives and their letters.  <\aSCSI=\vSCSI=\v> is for drives
+<\aCDEX\vCDEX\v> lists the drives and their letters.  <\aSCSI=\vSCSI\v> is for drives
 on SCSI cards.
  
                                      
-.context CDROM=--Notes
-.topic CDROM=--Notes
+.context CDROM--Notes
+.topic CDROM--Notes
 .freeze 3
-\i\aExamples\vCDROM=--Examples\v  \aSyntax\vCDROM=\v\p
+\i\aExamples\vCDROM--Examples\v  \aSyntax\vCDROM\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                              CDROM=ÄÄNotes
+                               CDROMÄÄNotes
  
 \bUnder Windows\p
 
@@ -9653,25 +9743,26 @@ When PM-DOS is started from a CD-ROM, the drive it was started from
 gets this letter, and the other CD-ROM drives follow it.
  
                                      
-.context CDROM=--Examples
-.topic CDROM=--Examples
+.context CDROM--Examples
+.topic CDROM--Examples
 .freeze 3
-\i\aSyntax\vCDROM=\v  \aNotes\vCDROM=--Notes\v\p
+\i\aSyntax\vCDROM\v  \aNotes\vCDROM--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                             CDROM=ÄÄExamples
+                             CDROMÄÄExamples
  
     CDROM=R
  
                                      
-.context COUNTRY=
+.context COUNTRY
 .context Country
-.topic COUNTRY=
+.context COUNTRY=
+.topic COUNTRY
 .freeze 3
-\i\aNotes\vCOUNTRY=--Notes\v  \aExamples\vCOUNTRY=--Examples\v\p
+\i\aNotes\vCOUNTRY--Notes\v  \aExamples\vCOUNTRY--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                   COUNTRY=
+                                   COUNTRY
  
 Sets the country: how dates, times, numbers and money are written,
 which letters are capitals of which, and how SORT orders them.
@@ -9701,13 +9792,13 @@ file
 <\aInternational Commands\vInternational\v>.
  
                                      
-.context COUNTRY=--Notes
-.topic COUNTRY=--Notes
+.context COUNTRY--Notes
+.topic COUNTRY--Notes
 .freeze 3
-\i\aExamples\vCOUNTRY=--Examples\v  \aSyntax\vCOUNTRY=\v\p
+\i\aExamples\vCOUNTRY--Examples\v  \aSyntax\vCOUNTRY\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                             COUNTRY=ÄÄNotes
+                              COUNTRYÄÄNotes
  
 \bWhat follows the country\p
 
@@ -9750,27 +9841,28 @@ in the video card.
     386 Slovenia        852 850    421 Slovakia        852 850
  
                                      
-.context COUNTRY=--Examples
-.topic COUNTRY=--Examples
+.context COUNTRY--Examples
+.topic COUNTRY--Examples
 .freeze 3
-\i\aSyntax\vCOUNTRY=\v  \aNotes\vCOUNTRY=--Notes\v\p
+\i\aSyntax\vCOUNTRY\v  \aNotes\vCOUNTRY--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                            COUNTRY=ÄÄExamples
+                            COUNTRYÄÄExamples
  
     COUNTRY=049
     COUNTRY=049,850
     COUNTRY=049,,C:\\DOS\\COUNTRY.SYS
  
                                      
-.context DEVICE=
+.context DEVICE
 .context Device
-.topic DEVICE=
+.context DEVICE=
+.topic DEVICE
 .freeze 3
-\i\aNotes\vDEVICE=--Notes\v  \aExamples\vDEVICE=--Examples\v\p
+\i\aNotes\vDEVICE--Notes\v  \aExamples\vDEVICE--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                   DEVICE=
+                                    DEVICE
  
 Loads a device driver.
 
@@ -9788,17 +9880,17 @@ options
 
 \bRelated Commands\p
 
-<\aDEVICEHIGH=\vDEVICEHIGH=\v> loads a driver into upper memory.  A resident program
-goes in with <\aINSTALL=\vINSTALL=\v>.
+<\aDEVICEHIGH=\vDEVICEHIGH\v> loads a driver into upper memory.  A resident program
+goes in with <\aINSTALL=\vINSTALL\v>.
  
                                      
-.context DEVICE=--Notes
-.topic DEVICE=--Notes
+.context DEVICE--Notes
+.topic DEVICE--Notes
 .freeze 3
-\i\aExamples\vDEVICE=--Examples\v  \aSyntax\vDEVICE=\v\p
+\i\aExamples\vDEVICE--Examples\v  \aSyntax\vDEVICE\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                              DEVICE=ÄÄNotes
+                              DEVICEÄÄNotes
  
 \bWhat PM-DOS has already\p
 
@@ -9822,18 +9914,18 @@ with DEVICE= or with INSTALL= in CONFIG.SYS.
 
 \b.EXE drivers\p
 
-A driver can be an .EXE file, such as SETVER.EXE.  DEVICE=C:\\SETVER.EXE
+A driver can be an .EXE file, such as <\aSETVER.EXE\vSETVER.EXE\v>.  DEVICE=C:\\SETVER.EXE
 loads the version table that <\aSETVER\vSETVER\v> keeps.  Put the line above any
 driver listed in the table.
  
                                      
-.context DEVICE=--Examples
-.topic DEVICE=--Examples
+.context DEVICE--Examples
+.topic DEVICE--Examples
 .freeze 3
-\i\aSyntax\vDEVICE=\v  \aNotes\vDEVICE=--Notes\v\p
+\i\aSyntax\vDEVICE\v  \aNotes\vDEVICE--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                            DEVICE=ÄÄExamples
+                             DEVICEÄÄExamples
  
     DEVICE=C:\\WINDOWS\\IFSHLP.SYS
     DEVICE=C:\\DRIVERS\\ASPI4DOS.SYS
@@ -9841,14 +9933,15 @@ driver listed in the table.
     DEVICE=C:\\SETVER.EXE
  
                                      
-.context DEVICEHIGH=
+.context DEVICEHIGH
 .context Devicehigh
-.topic DEVICEHIGH=
+.context DEVICEHIGH=
+.topic DEVICEHIGH
 .freeze 3
-\i\aNotes\vDEVICEHIGH=--Notes\v  \aExamples\vDEVICEHIGH=--Examples\v\p
+\i\aNotes\vDEVICEHIGH--Notes\v  \aExamples\vDEVICEHIGH--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                 DEVICEHIGH=
+                                  DEVICEHIGH
  
 Loads a 16-bit DOS device driver into upper memory.
 
@@ -9866,17 +9959,17 @@ options
 
 \bRelated Commands\p
 
-Upper memory is set up by <\aDOS=\vDOS=\v>.  See <\aDEVICE=\vDEVICE=\v> for what a driver
+Upper memory is set up by <\aDOS=\vDOS\v>.  See <\aDEVICE=\vDEVICE\v> for what a driver
 is, and <\aLOADHIGH\vLOADHIGH\v> for programs.
  
                                      
-.context DEVICEHIGH=--Notes
-.topic DEVICEHIGH=--Notes
+.context DEVICEHIGH--Notes
+.topic DEVICEHIGH--Notes
 .freeze 3
-\i\aExamples\vDEVICEHIGH=--Examples\v  \aSyntax\vDEVICEHIGH=\v\p
+\i\aExamples\vDEVICEHIGH--Examples\v  \aSyntax\vDEVICEHIGH\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                            DEVICEHIGH=ÄÄNotes
+                            DEVICEHIGHÄÄNotes
  
 \bWhen it loads low\p
 
@@ -9884,26 +9977,27 @@ Without DOS=UMB, or when no upper memory block is big enough, the
 driver loads in conventional memory and works just the same.
  
                                      
-.context DEVICEHIGH=--Examples
-.topic DEVICEHIGH=--Examples
+.context DEVICEHIGH--Examples
+.topic DEVICEHIGH--Examples
 .freeze 3
-\i\aSyntax\vDEVICEHIGH=\v  \aNotes\vDEVICEHIGH=--Notes\v\p
+\i\aSyntax\vDEVICEHIGH\v  \aNotes\vDEVICEHIGH--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                          DEVICEHIGH=ÄÄExamples
+                           DEVICEHIGHÄÄExamples
  
     DOS=UMB
     DEVICEHIGH=C:\\DRIVERS\\ANSI.SYS
  
                                      
-.context DOS=
+.context DOS
 .context Dos
-.topic DOS=
+.context DOS=
+.topic DOS
 .freeze 3
-\i\aExamples\vDOS=--Examples\v\p
+\i\aExamples\vDOS--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                     DOS=
+                                     DOS
  
 Sets up upper memory for 16-bit drivers and programs to load into.
 
@@ -9925,29 +10019,30 @@ NOUMB
 
 \bRelated Commands\p
 
-See <\aDEVICEHIGH=\vDEVICEHIGH=\v>, <\aINSTALLHIGH=\vINSTALLHIGH=\v> and <\aLOADHIGH\vLOADHIGH\v>.  <\aMEM\vMEM\v> shows
-the blocks.  <\aEMS=\vEMS=\v>'s page frame takes 64K of the same room.
+See <\aDEVICEHIGH=\vDEVICEHIGH\v>, <\aINSTALLHIGH=\vINSTALLHIGH\v> and <\aLOADHIGH\vLOADHIGH\v>.  <\aMEM\vMEM\v> shows
+the blocks.  <\aEMS=\vEMS\v>'s page frame takes 64K of the same room.
  
                                      
-.context DOS=--Examples
-.topic DOS=--Examples
+.context DOS--Examples
+.topic DOS--Examples
 .freeze 3
-\i\aSyntax\vDOS=\v\p
+\i\aSyntax\vDOS\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                              DOS=ÄÄExamples
+                              DOSÄÄExamples
  
     DOS=HIGH,UMB
  
                                      
-.context DPMI=
+.context DPMI
 .context Dpmi
-.topic DPMI=
+.context DPMI=
+.topic DPMI
 .freeze 3
-\i\aExamples\vDPMI=--Examples\v\p
+\i\aExamples\vDPMI--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                    DPMI=
+                                     DPMI
  
 Turns the integrated DPMI host on or off.
 
@@ -9964,25 +10059,26 @@ OFF
     Disables the integrated DPMI host.
  
                                      
-.context DPMI=--Examples
-.topic DPMI=--Examples
+.context DPMI--Examples
+.topic DPMI--Examples
 .freeze 3
-\i\aSyntax\vDPMI=\v\p
+\i\aSyntax\vDPMI\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                             DPMI=ÄÄExamples
+                              DPMIÄÄExamples
  
     DPMI=OFF
  
                                      
-.context DRIVPARM=
+.context DRIVPARM
 .context Drivparm
-.topic DRIVPARM=
+.context DRIVPARM=
+.topic DRIVPARM
 .freeze 3
 
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                  DRIVPARM=
+                                   DRIVPARM
  
 For backwards compatibility only.  Has no effect under PM-DOS.
 
@@ -9994,14 +10090,15 @@ For backwards compatibility only.  Has no effect under PM-DOS.
 PM-DOS queries the drives themselves.  MULTITRACK= is ignored the same way.
  
                                      
-.context EMS=
+.context EMS
 .context Ems
-.topic EMS=
+.context EMS=
+.topic EMS
 .freeze 3
-\i\aNotes\vEMS=--Notes\v  \aExamples\vEMS=--Examples\v\p
+\i\aNotes\vEMS--Notes\v  \aExamples\vEMS--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                     EMS=
+                                     EMS
  
 Enables or disables expanded memory (LIM 4.0) for 16-bit DOS programs.
 
@@ -10026,17 +10123,17 @@ segment
 
 \bRelated Commands\p
 
-<\aMEM\vMEM\v> shows the frame and the pages.  See <\aDOS=\vDOS=\v> for the upper
+<\aMEM\vMEM\v> shows the frame and the pages.  See <\aDOS=\vDOS\v> for the upper
 memory it shares.
  
                                      
-.context EMS=--Notes
-.topic EMS=--Notes
+.context EMS--Notes
+.topic EMS--Notes
 .freeze 3
-\i\aExamples\vEMS=--Examples\v  \aSyntax\vEMS=\v\p
+\i\aExamples\vEMS--Examples\v  \aSyntax\vEMS\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                               EMS=ÄÄNotes
+                                EMSÄÄNotes
  
 \bWhat it does\p
 
@@ -10047,26 +10144,27 @@ for application use.  EMS memory is pooled with extended memory up
 to 32MB.
  
                                      
-.context EMS=--Examples
-.topic EMS=--Examples
+.context EMS--Examples
+.topic EMS--Examples
 .freeze 3
-\i\aSyntax\vEMS=\v  \aNotes\vEMS=--Notes\v\p
+\i\aSyntax\vEMS\v  \aNotes\vEMS--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                              EMS=ÄÄExamples
+                              EMSÄÄExamples
  
     EMS=AUTO
     EMS=D000
  
                                      
-.context FCBS=
+.context FCBS
 .context Fcbs
-.topic FCBS=
+.context FCBS=
+.topic FCBS
 .freeze 3
-\i\aExamples\vFCBS=--Examples\v\p
+\i\aExamples\vFCBS--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                    FCBS=
+                                     FCBS
  
 For backwards compatibility only.  Has no effect under PM-DOS.
 
@@ -10075,25 +10173,26 @@ For backwards compatibility only.  Has no effect under PM-DOS.
     FCBS=n[,m]
  
                                      
-.context FCBS=--Examples
-.topic FCBS=--Examples
+.context FCBS--Examples
+.topic FCBS--Examples
 .freeze 3
-\i\aSyntax\vFCBS=\v\p
+\i\aSyntax\vFCBS\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                             FCBS=ÄÄExamples
+                              FCBSÄÄExamples
  
     FCBS=4,0
  
                                      
-.context FILES=
+.context FILES
 .context Files
-.topic FILES=
+.context FILES=
+.topic FILES
 .freeze 3
-\i\aExamples\vFILES=--Examples\v\p
+\i\aExamples\vFILES--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                    FILES=
+                                    FILES
  
 Sets how many files can be open at once, across the whole system.
 
@@ -10108,25 +10207,26 @@ n
     is running.
  
                                      
-.context FILES=--Examples
-.topic FILES=--Examples
+.context FILES--Examples
+.topic FILES--Examples
 .freeze 3
-\i\aSyntax\vFILES=\v\p
+\i\aSyntax\vFILES\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                             FILES=ÄÄExamples
+                             FILESÄÄExamples
  
     FILES=40
  
                                      
-.context IDE32=
+.context IDE32
 .context Ide32
-.topic IDE32=
+.context IDE32=
+.topic IDE32
 .freeze 3
-\i\aNotes\vIDE32=--Notes\v  \aExamples\vIDE32=--Examples\v\p
+\i\aNotes\vIDE32--Notes\v  \aExamples\vIDE32--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                    IDE32=
+                                    IDE32
  
 Chooses 32-bit reads from the IDE data port.
 
@@ -10149,41 +10249,42 @@ ON
 
 \bRelated Commands\p
 
-<\aIDEDMA=\vIDEDMA=\v> chooses DMA, which does not use the data port at all.
+<\aIDEDMA=\vIDEDMA\v> chooses DMA, which does not use the data port at all.
  
                                      
-.context IDE32=--Notes
-.topic IDE32=--Notes
+.context IDE32--Notes
+.topic IDE32--Notes
 .freeze 3
-\i\aExamples\vIDE32=--Examples\v  \aSyntax\vIDE32=\v\p
+\i\aExamples\vIDE32--Examples\v  \aSyntax\vIDE32\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                              IDE32=ÄÄNotes
+                               IDE32ÄÄNotes
  
 \bIf a disk reads garbage\p
 
 A disk that reads incorrectly or produces garbage should use IDE32=OFF.
  
                                      
-.context IDE32=--Examples
-.topic IDE32=--Examples
+.context IDE32--Examples
+.topic IDE32--Examples
 .freeze 3
-\i\aSyntax\vIDE32=\v  \aNotes\vIDE32=--Notes\v\p
+\i\aSyntax\vIDE32\v  \aNotes\vIDE32--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                             IDE32=ÄÄExamples
+                             IDE32ÄÄExamples
  
     IDE32=OFF
  
                                      
-.context IDECABLE=
+.context IDECABLE
 .context Idecable
-.topic IDECABLE=
+.context IDECABLE=
+.topic IDECABLE
 .freeze 3
-\i\aExamples\vIDECABLE=--Examples\v\p
+\i\aExamples\vIDECABLE--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                  IDECABLE=
+                                   IDECABLE
  
 Specifies IDE cable in use.
 
@@ -10203,28 +10304,29 @@ AUTO
 
 \bRelated Commands\p
 
-Put the line above <\aIDEDMA=\vIDEDMA=\v>.
+Put the line above <\aIDEDMA=\vIDEDMA\v>.
  
                                      
-.context IDECABLE=--Examples
-.topic IDECABLE=--Examples
+.context IDECABLE--Examples
+.topic IDECABLE--Examples
 .freeze 3
-\i\aSyntax\vIDECABLE=\v\p
+\i\aSyntax\vIDECABLE\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                           IDECABLE=ÄÄExamples
+                            IDECABLEÄÄExamples
  
     IDECABLE=80
  
                                      
-.context IDEDMA=
+.context IDEDMA
 .context Idedma
-.topic IDEDMA=
+.context IDEDMA=
+.topic IDEDMA
 .freeze 3
-\i\aNotes\vIDEDMA=--Notes\v  \aExamples\vIDEDMA=--Examples\v\p
+\i\aNotes\vIDEDMA--Notes\v  \aExamples\vIDEDMA--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                   IDEDMA=
+                                    IDEDMA
  
 Chooses how IDE disks move their data.
 
@@ -10252,16 +10354,16 @@ mode
 
 \bRelated Commands\p
 
-See <\aIDECABLE=\vIDECABLE=\v> and <\aIDE32=\vIDE32=\v>.
+See <\aIDECABLE=\vIDECABLE\v> and <\aIDE32=\vIDE32\v>.
  
                                      
-.context IDEDMA=--Notes
-.topic IDEDMA=--Notes
+.context IDEDMA--Notes
+.topic IDEDMA--Notes
 .freeze 3
-\i\aExamples\vIDEDMA=--Examples\v  \aSyntax\vIDEDMA=\v\p
+\i\aExamples\vIDEDMA--Examples\v  \aSyntax\vIDEDMA\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                              IDEDMA=ÄÄNotes
+                              IDEDMAÄÄNotes
  
 \bWhen a transfer fails\p
 
@@ -10269,26 +10371,27 @@ A DMA transfer that fails puts that disk back to PIO until the next
 boot.  A CRC error above UDMA2 drops the disk to UDMA2 first.
  
                                      
-.context IDEDMA=--Examples
-.topic IDEDMA=--Examples
+.context IDEDMA--Examples
+.topic IDEDMA--Examples
 .freeze 3
-\i\aSyntax\vIDEDMA=\v  \aNotes\vIDEDMA=--Notes\v\p
+\i\aSyntax\vIDEDMA\v  \aNotes\vIDEDMA--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                            IDEDMA=ÄÄExamples
+                             IDEDMAÄÄExamples
  
     IDEDMA=ON
     IDEDMA=UDMA2
  
                                      
-.context INCLUDE=
+.context INCLUDE
 .context Include
-.topic INCLUDE=
+.context INCLUDE=
+.topic INCLUDE
 .freeze 3
-\i\aExamples\vINCLUDE=--Examples\v\p
+\i\aExamples\vINCLUDE--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                   INCLUDE=
+                                   INCLUDE
  
 Adds the lines of another configuration block at this point.
 
@@ -10310,13 +10413,13 @@ including itself is reported, and that INCLUDE= line is skipped.
 See <\aMultiple Configurations\vMulti-config\v>.
  
                                      
-.context INCLUDE=--Examples
-.topic INCLUDE=--Examples
+.context INCLUDE--Examples
+.topic INCLUDE--Examples
 .freeze 3
-\i\aSyntax\vINCLUDE=\v\p
+\i\aSyntax\vINCLUDE\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                            INCLUDE=ÄÄExamples
+                            INCLUDEÄÄExamples
  
     [NORMAL]
     INCLUDE=BASE
@@ -10327,14 +10430,15 @@ See <\aMultiple Configurations\vMulti-config\v>.
     FILES=40
  
                                      
-.context INSTALL=
+.context INSTALL
 .context Install
-.topic INSTALL=
+.context INSTALL=
+.topic INSTALL
 .freeze 3
-\i\aNotes\vINSTALL=--Notes\v  \aExamples\vINSTALL=--Examples\v\p
+\i\aNotes\vINSTALL--Notes\v  \aExamples\vINSTALL--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                   INSTALL=
+                                   INSTALL
  
 Runs a 16-bit program, usually one that stays resident, before the
 shell starts.
@@ -10353,17 +10457,17 @@ options
 
 \bRelated Commands\p
 
-<\aINSTALLHIGH=\vINSTALLHIGH=\v> loads the program into upper memory.  A driver goes
-in with <\aDEVICE=\vDEVICE=\v>.
+<\aINSTALLHIGH=\vINSTALLHIGH\v> loads the program into upper memory.  A driver goes
+in with <\aDEVICE=\vDEVICE\v>.
  
                                      
-.context INSTALL=--Notes
-.topic INSTALL=--Notes
+.context INSTALL--Notes
+.topic INSTALL--Notes
 .freeze 3
-\i\aExamples\vINSTALL=--Examples\v  \aSyntax\vINSTALL=\v\p
+\i\aExamples\vINSTALL--Examples\v  \aSyntax\vINSTALL\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                             INSTALL=ÄÄNotes
+                              INSTALLÄÄNotes
  
 \bWhen it runs\p
 
@@ -10375,25 +10479,26 @@ A TSR that extends the BIOS, such as a printer redirector or a VBE
 driver, has to be loaded with INStALL=.
  
                                      
-.context INSTALL=--Examples
-.topic INSTALL=--Examples
+.context INSTALL--Examples
+.topic INSTALL--Examples
 .freeze 3
-\i\aSyntax\vINSTALL=\v  \aNotes\vINSTALL=--Notes\v\p
+\i\aSyntax\vINSTALL\v  \aNotes\vINSTALL--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                            INSTALL=ÄÄExamples
+                            INSTALLÄÄExamples
  
     INSTALL=C:\\UTILS\\REDIR.EXE
  
                                      
-.context INSTALLHIGH=
+.context INSTALLHIGH
 .context Installhigh
-.topic INSTALLHIGH=
+.context INSTALLHIGH=
+.topic INSTALLHIGH
 .freeze 3
-\i\aExamples\vINSTALLHIGH=--Examples\v\p
+\i\aExamples\vINSTALLHIGH--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                 INSTALLHIGH=
+                                 INSTALLHIGH
  
 Runs a 16-bit program before the shell starts, in upper memory.
 
@@ -10406,29 +10511,30 @@ conventional memory and runs just the same.
 
 \bRelated Commands\p
 
-See <\aINSTALL=\vINSTALL=\v> and <\aDOS=\vDOS=\v>.
+See <\aINSTALL=\vINSTALL\v> and <\aDOS=\vDOS\v>.
  
                                      
-.context INSTALLHIGH=--Examples
-.topic INSTALLHIGH=--Examples
+.context INSTALLHIGH--Examples
+.topic INSTALLHIGH--Examples
 .freeze 3
-\i\aSyntax\vINSTALLHIGH=\v\p
+\i\aSyntax\vINSTALLHIGH\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                          INSTALLHIGH=ÄÄExamples
+                          INSTALLHIGHÄÄExamples
  
     DOS=UMB
     INSTALLHIGH=C:\\UTILS\\REDIR.EXE
  
                                      
-.context KEYRATE=
+.context KEYRATE
 .context Keyrate
-.topic KEYRATE=
+.context KEYRATE=
+.topic KEYRATE
 .freeze 3
-\i\aNotes\vKEYRATE=--Notes\v  \aExamples\vKEYRATE=--Examples\v\p
+\i\aNotes\vKEYRATE--Notes\v  \aExamples\vKEYRATE--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                   KEYRATE=
+                                   KEYRATE
  
 Sets how fast a held key repeats.
 
@@ -10448,38 +10554,39 @@ delay
     1 to 4 quarter seconds before the first repeat.
  
                                      
-.context KEYRATE=--Notes
-.topic KEYRATE=--Notes
+.context KEYRATE--Notes
+.topic KEYRATE--Notes
 .freeze 3
-\i\aExamples\vKEYRATE=--Examples\v  \aSyntax\vKEYRATE=\v\p
+\i\aExamples\vKEYRATE--Examples\v  \aSyntax\vKEYRATE\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                             KEYRATE=ÄÄNotes
+                              KEYRATEÄÄNotes
  
 \bDOSBox\p
 
 DOSBox 0.74 stops taking keys at KEYRATE=32,1.  Use 31,1 there.
  
                                      
-.context KEYRATE=--Examples
-.topic KEYRATE=--Examples
+.context KEYRATE--Examples
+.topic KEYRATE--Examples
 .freeze 3
-\i\aSyntax\vKEYRATE=\v  \aNotes\vKEYRATE=--Notes\v\p
+\i\aSyntax\vKEYRATE\v  \aNotes\vKEYRATE--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                            KEYRATE=ÄÄExamples
+                            KEYRATEÄÄExamples
  
     KEYRATE=31,1
  
                                      
-.context LASTDRIVE=
+.context LASTDRIVE
 .context Lastdrive
-.topic LASTDRIVE=
+.context LASTDRIVE=
+.topic LASTDRIVE
 .freeze 3
-\i\aNotes\vLASTDRIVE=--Notes\v  \aExamples\vLASTDRIVE=--Examples\v\p
+\i\aNotes\vLASTDRIVE--Notes\v  \aExamples\vLASTDRIVE--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                  LASTDRIVE=
+                                  LASTDRIVE
  
 Sets the highest drive letter programs should look for.
 
@@ -10500,13 +10607,13 @@ x
 <\aMOUNT\vMOUNT\v> takes the free letters.
  
                                      
-.context LASTDRIVE=--Notes
-.topic LASTDRIVE=--Notes
+.context LASTDRIVE--Notes
+.topic LASTDRIVE--Notes
 .freeze 3
-\i\aExamples\vLASTDRIVE=--Examples\v  \aSyntax\vLASTDRIVE=\v\p
+\i\aExamples\vLASTDRIVE--Examples\v  \aSyntax\vLASTDRIVE\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                            LASTDRIVE=ÄÄNotes
+                             LASTDRIVEÄÄNotes
  
 \bUnder Windows\p
 
@@ -10514,25 +10621,26 @@ Network drives Windows for Workgroups connects can only use letters up
 to LASTDRIVE.  Under Windows, the default setting is Z.
  
                                      
-.context LASTDRIVE=--Examples
-.topic LASTDRIVE=--Examples
+.context LASTDRIVE--Examples
+.topic LASTDRIVE--Examples
 .freeze 3
-\i\aSyntax\vLASTDRIVE=\v  \aNotes\vLASTDRIVE=--Notes\v\p
+\i\aSyntax\vLASTDRIVE\v  \aNotes\vLASTDRIVE--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                           LASTDRIVE=ÄÄExamples
+                           LASTDRIVEÄÄExamples
  
     LASTDRIVE=Z
  
                                      
-.context LFN=
+.context LFN
 .context Lfn
-.topic LFN=
+.context LFN=
+.topic LFN
 .freeze 3
-\i\aExamples\vLFN=--Examples\v\p
+\i\aExamples\vLFN--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                     LFN=
+                                     LFN
  
 Turns long file names on or off.
 
@@ -10550,25 +10658,26 @@ OFF
     names.
  
                                      
-.context LFN=--Examples
-.topic LFN=--Examples
+.context LFN--Examples
+.topic LFN--Examples
 .freeze 3
-\i\aSyntax\vLFN=\v\p
+\i\aSyntax\vLFN\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                              LFN=ÄÄExamples
+                              LFNÄÄExamples
  
     LFN=OFF
  
                                      
-.context MENUCOLOR=
+.context MENUCOLOR
 .context Menucolor
-.topic MENUCOLOR=
+.context MENUCOLOR=
+.topic MENUCOLOR
 .freeze 3
-\i\aExamples\vMENUCOLOR=--Examples\v\p
+\i\aExamples\vMENUCOLOR--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                  MENUCOLOR=
+                                  MENUCOLOR
  
 Sets the colors of the startup menu.  Used only in a menu block.
 
@@ -10595,28 +10704,29 @@ blink.
 
 \bRelated Commands\p
 
-See <\aMENUITEM=\vMENUITEM=\v> and <\aMultiple Configurations\vMulti-config\v>.
+See <\aMENUITEM=\vMENUITEM\v> and <\aMultiple Configurations\vMulti-config\v>.
  
                                      
-.context MENUCOLOR=--Examples
-.topic MENUCOLOR=--Examples
+.context MENUCOLOR--Examples
+.topic MENUCOLOR--Examples
 .freeze 3
-\i\aSyntax\vMENUCOLOR=\v\p
+\i\aSyntax\vMENUCOLOR\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                           MENUCOLOR=ÄÄExamples
+                           MENUCOLORÄÄExamples
  
     MENUCOLOR=15,1
  
                                      
-.context MENUDEFAULT=
+.context MENUDEFAULT
 .context Menudefault
-.topic MENUDEFAULT=
+.context MENUDEFAULT=
+.topic MENUDEFAULT
 .freeze 3
-\i\aExamples\vMENUDEFAULT=--Examples\v\p
+\i\aExamples\vMENUDEFAULT--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                 MENUDEFAULT=
+                                 MENUDEFAULT
  
 Sets the menu choice that starts highlighted, and how long the menu
 waits before using it.  Used only in a menu block.
@@ -10640,28 +10750,29 @@ Pressing any key stops the countdown.
 
 \bRelated Commands\p
 
-See <\aMENUITEM=\vMENUITEM=\v> and <\aMultiple Configurations\vMulti-config\v>.
+See <\aMENUITEM=\vMENUITEM\v> and <\aMultiple Configurations\vMulti-config\v>.
  
                                      
-.context MENUDEFAULT=--Examples
-.topic MENUDEFAULT=--Examples
+.context MENUDEFAULT--Examples
+.topic MENUDEFAULT--Examples
 .freeze 3
-\i\aSyntax\vMENUDEFAULT=\v\p
+\i\aSyntax\vMENUDEFAULT\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                          MENUDEFAULT=ÄÄExamples
+                          MENUDEFAULTÄÄExamples
  
     MENUDEFAULT=NORMAL,10
  
                                      
-.context MENUITEM=
+.context MENUITEM
 .context Menuitem
-.topic MENUITEM=
+.context MENUITEM=
+.topic MENUITEM
 .freeze 3
-\i\aExamples\vMENUITEM=--Examples\v\p
+\i\aExamples\vMENUITEM--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                  MENUITEM=
+                                   MENUITEM
  
 Adds a choice to the startup menu.  Used only in a menu block.
 
@@ -10683,30 +10794,31 @@ A menu has up to nine choices.
 
 \bRelated Commands\p
 
-<\aSUBMENU=\vSUBMENU=\v> adds a choice that opens another menu.  See
+<\aSUBMENU=\vSUBMENU\v> adds a choice that opens another menu.  See
 <\aMultiple Configurations\vMulti-config\v>.
  
                                      
-.context MENUITEM=--Examples
-.topic MENUITEM=--Examples
+.context MENUITEM--Examples
+.topic MENUITEM--Examples
 .freeze 3
-\i\aSyntax\vMENUITEM=\v\p
+\i\aSyntax\vMENUITEM\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                           MENUITEM=ÄÄExamples
+                            MENUITEMÄÄExamples
  
     MENUITEM=NORMAL,Normal start
     MENUITEM=NOUSB,Leave USB to the BIOS
  
                                      
-.context NULLTRAP=
+.context NULLTRAP
 .context Nulltrap
-.topic NULLTRAP=
+.context NULLTRAP=
+.topic NULLTRAP
 .freeze 3
-\i\aExamples\vNULLTRAP=--Examples\v\p
+\i\aExamples\vNULLTRAP--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                  NULLTRAP=
+                                   NULLTRAP
  
 Stops a 32-bit program that writes through a null pointer.
 
@@ -10725,25 +10837,26 @@ OFF
     For a program that writes to low memory on purpose.
  
                                      
-.context NULLTRAP=--Examples
-.topic NULLTRAP=--Examples
+.context NULLTRAP--Examples
+.topic NULLTRAP--Examples
 .freeze 3
-\i\aSyntax\vNULLTRAP=\v\p
+\i\aSyntax\vNULLTRAP\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                           NULLTRAP=ÄÄExamples
+                            NULLTRAPÄÄExamples
  
     NULLTRAP=OFF
  
                                      
-.context NUMLOCK=
+.context NUMLOCK
 .context Numlock
-.topic NUMLOCK=
+.context NUMLOCK=
+.topic NUMLOCK
 .freeze 3
-\i\aExamples\vNUMLOCK=--Examples\v\p
+\i\aExamples\vNUMLOCK--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                   NUMLOCK=
+                                   NUMLOCK
  
 Turns Num Lock on or off at startup.
 
@@ -10758,25 +10871,26 @@ before the startup menu appears, so it decides whether the keypad
 moves the highlight or types a number.
  
                                      
-.context NUMLOCK=--Examples
-.topic NUMLOCK=--Examples
+.context NUMLOCK--Examples
+.topic NUMLOCK--Examples
 .freeze 3
-\i\aSyntax\vNUMLOCK=\v\p
+\i\aSyntax\vNUMLOCK\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                            NUMLOCK=ÄÄExamples
+                            NUMLOCKÄÄExamples
  
     NUMLOCK=OFF
  
                                      
-.context SCSI=
+.context SCSI
 .context Scsi
-.topic SCSI=
+.context SCSI=
+.topic SCSI
 .freeze 3
-\i\aNotes\vSCSI=--Notes\v  \aExamples\vSCSI=--Examples\v\p
+\i\aNotes\vSCSI--Notes\v  \aExamples\vSCSI--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                    SCSI=
+                                     SCSI
  
 Turns PM-DOS's own SCSI CD-ROM drivers on or off.
 
@@ -10800,13 +10914,13 @@ OFF
 <\aCDEX\vCDEX\v> lists the drives and the card each is on.
  
                                      
-.context SCSI=--Notes
-.topic SCSI=--Notes
+.context SCSI--Notes
+.topic SCSI--Notes
 .freeze 3
-\i\aExamples\vSCSI=--Examples\v  \aSyntax\vSCSI=\v\p
+\i\aExamples\vSCSI--Examples\v  \aSyntax\vSCSI\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                               SCSI=ÄÄNotes
+                               SCSIÄÄNotes
  
 \bOther cards\p
 
@@ -10816,140 +10930,26 @@ drives are used through it.  The card's IRQ must then be 3, 4, 5, 7,
 9, 10 or 11.
  
                                      
-.context SCSI=--Examples
-.topic SCSI=--Examples
+.context SCSI--Examples
+.topic SCSI--Examples
 .freeze 3
-\i\aSyntax\vSCSI=\v  \aNotes\vSCSI=--Notes\v\p
+\i\aSyntax\vSCSI\v  \aNotes\vSCSI--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                             SCSI=ÄÄExamples
+                              SCSIÄÄExamples
  
     SCSI=OFF
  
                                      
-.context USB=
-.context Usb (CONFIG.SYS)
-.topic USB=
-.freeze 3
-\i\aNotes\vUSB=--Notes\v  \aExamples\vUSB=--Examples\v\p
-\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
- 
-                                     USB=
- 
-Turns PM-DOS's USB support on or off, and specifies how many drive
-letters to keep for USB disks.
-
-\bSyntax\p
-
-    USB=ON | OFF
-    USB=ON,n
-
-\bParameters\p
-
-ON
-    PM-DOS drives the USB controllers itself.  USB keyboards, mice
-    and disks work, and one drive letter is kept for a USB disk, after
-    every other letter.  This is the default setting.
-
-ON,n
-    Enable and reserve n letters, up to 4, for a machine with more than one
-    USB disk plugged in at once.
-
-OFF
-    The controllers are left to the BIOS.  A USB keyboard or disk then
-    works only as far as the BIOS's own USB support takes it.
-
-\bRelated Commands\p
-
-<\aUSB\vUSB\v> lists the controllers, the devices and the disk units.
- 
-                                     
-.context USB=--Notes
-.topic USB=--Notes
-.freeze 3
-\i\aExamples\vUSB=--Examples\v  \aSyntax\vUSB=\v\p
-\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
- 
-                               USB=ÄÄNotes
- 
-\bWhen it takes effect\p
-
-The controllers are taken from the BIOS once CONFIG.SYS has been read,
-so the line can be anywhere in the file.  Safe mode (Shift or F5 at
-start) always leaves the controllers to the BIOS regardless of setting.
-
-\bThe drive letter\p
-
-USB disks are handled like any other removable media.  The drive letter
-will be available regardless whether a drive is plugged in or not.
-Attaching a USB drive will connect it to the first letter, and so on up to
-the maximum reserved letters specified.  A drive letter with no disk
-will report "Not ready."
-
-A disk plugged in during boot keeps the letter the boot process
-gave it, and its USB letter stays empty.  A blank disk gets no letter
-from the boot process.
-
-\bUnder Windows\p
-
-When Windows or another real-mode program takes control of the machine,
-the USB controllers go back to the BIOS until the application ends and
-control returns to PM-DOS.
- 
-                                     
-.context USB=--Examples
-.topic USB=--Examples
-.freeze 3
-\i\aSyntax\vUSB=\v  \aNotes\vUSB=--Notes\v\p
-\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
- 
-                              USB=ÄÄExamples
- 
-    USB=ON,2
-    USB=OFF
- 
-                                     
-.context SET=
-.context Set (CONFIG.SYS)
-.topic SET=
-.freeze 3
-\i\aExamples\vSET=--Examples\v\p
-\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
- 
-                                     SET=
- 
-Sets an environment variable before AUTOEXEC.BAT runs.
-
-\bSyntax\p
-
-    SET name=value
-
-Every program inherits the variable, the shell included.
-
-\bRelated Commands\p
-
-The <\aSET\vSET\v> command does the same at the prompt.
- 
-                                     
-.context SET=--Examples
-.topic SET=--Examples
-.freeze 3
-\i\aSyntax\vSET=\v\p
-\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
- 
-                              SET=ÄÄExamples
- 
-    SET TEMP=C:\\TEMP
- 
-                                     
-.context SHARE=
+.context SHARE
 .context Share
-.topic SHARE=
+.context SHARE=
+.topic SHARE
 .freeze 3
-\i\aExamples\vSHARE=--Examples\v\p
+\i\aExamples\vSHARE--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                    SHARE=
+                                    SHARE
  
 Turns file sharing and record locking on or off.
 
@@ -10973,25 +10973,26 @@ OFF
     File sharing services are not loaded.
  
                                      
-.context SHARE=--Examples
-.topic SHARE=--Examples
+.context SHARE--Examples
+.topic SHARE--Examples
 .freeze 3
-\i\aSyntax\vSHARE=\v\p
+\i\aSyntax\vSHARE\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                             SHARE=ÄÄExamples
+                             SHAREÄÄExamples
  
     SHARE=100
  
                                      
-.context SHELL=
+.context SHELL
 .context Shell
-.topic SHELL=
+.context SHELL=
+.topic SHELL
 .freeze 3
-\i\aNotes\vSHELL=--Notes\v  \aExamples\vSHELL=--Examples\v\p
+\i\aNotes\vSHELL--Notes\v  \aExamples\vSHELL--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                    SHELL=
+                                    SHELL
  
 Chooses the command interpreter, and with it the directory PM-DOS
 keeps its files in.
@@ -11018,13 +11019,13 @@ options
 See <\aCMD\vCMD\v> for the switches, and <\aStarting PM-DOS\vStarting\v>.
  
                                      
-.context SHELL=--Notes
-.topic SHELL=--Notes
+.context SHELL--Notes
+.topic SHELL--Notes
 .freeze 3
-\i\aExamples\vSHELL=--Examples\v  \aSyntax\vSHELL=\v\p
+\i\aExamples\vSHELL--Examples\v  \aSyntax\vSHELL\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                              SHELL=ÄÄNotes
+                               SHELLÄÄNotes
  
 \bA system in C:\\DOS\p
 
@@ -11037,25 +11038,26 @@ This automatically places C:\\DOS in the PATH as well if one
 is not specified.
  
                                      
-.context SHELL=--Examples
-.topic SHELL=--Examples
+.context SHELL--Examples
+.topic SHELL--Examples
 .freeze 3
-\i\aSyntax\vSHELL=\v  \aNotes\vSHELL=--Notes\v\p
+\i\aSyntax\vSHELL\v  \aNotes\vSHELL--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                             SHELL=ÄÄExamples
+                             SHELLÄÄExamples
  
     SHELL=C:\\DOS\\CMD.EXE /P
  
                                      
-.context STACKS=
+.context STACKS
 .context Stacks
-.topic STACKS=
+.context STACKS=
+.topic STACKS
 .freeze 3
-\i\aExamples\vSTACKS=--Examples\v\p
+\i\aExamples\vSTACKS--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                   STACKS=
+                                    STACKS
  
 For backwards compatibility only.  Has no effect under PM-DOS.
 
@@ -11064,25 +11066,26 @@ For backwards compatibility only.  Has no effect under PM-DOS.
     STACKS=n,s
  
                                      
-.context STACKS=--Examples
-.topic STACKS=--Examples
+.context STACKS--Examples
+.topic STACKS--Examples
 .freeze 3
-\i\aSyntax\vSTACKS=\v\p
+\i\aSyntax\vSTACKS\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                            STACKS=ÄÄExamples
+                             STACKSÄÄExamples
  
     STACKS=9,256
  
                                      
-.context SUBMENU=
+.context SUBMENU
 .context Submenu
-.topic SUBMENU=
+.context SUBMENU=
+.topic SUBMENU
 .freeze 3
-\i\aExamples\vSUBMENU=--Examples\v\p
+\i\aExamples\vSUBMENU--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                   SUBMENU=
+                                   SUBMENU
  
 Adds a choice to the startup menu that opens another menu.  Used only
 in a menu block.
@@ -11105,16 +11108,16 @@ BACKSPACE on any menu goes back to the first one.
 
 \bRelated Commands\p
 
-See <\aMENUITEM=\vMENUITEM=\v> and <\aMultiple Configurations\vMulti-config\v>.
+See <\aMENUITEM=\vMENUITEM\v> and <\aMultiple Configurations\vMulti-config\v>.
  
                                      
-.context SUBMENU=--Examples
-.topic SUBMENU=--Examples
+.context SUBMENU--Examples
+.topic SUBMENU--Examples
 .freeze 3
-\i\aSyntax\vSUBMENU=\v\p
+\i\aSyntax\vSUBMENU\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                            SUBMENU=ÄÄExamples
+                            SUBMENUÄÄExamples
  
     [menu]
     MENUITEM=NORMAL,Normal start
@@ -11125,14 +11128,15 @@ See <\aMENUITEM=\vMENUITEM=\v> and <\aMultiple Configurations\vMulti-config\v>.
     MENUITEM=PCNET,PCnet card
  
                                      
-.context SWITCHES=
+.context SWITCHES
 .context Switches
-.topic SWITCHES=
+.context SWITCHES=
+.topic SWITCHES
 .freeze 3
-\i\aExamples\vSWITCHES=--Examples\v\p
+\i\aExamples\vSWITCHES--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                  SWITCHES=
+                                   SWITCHES
  
 Changes what the startup keys do.
 
@@ -11157,67 +11161,26 @@ Changes what the startup keys do.
 See <\aStarting PM-DOS\vStarting\v>.
  
                                      
-.context SWITCHES=--Examples
-.topic SWITCHES=--Examples
+.context SWITCHES--Examples
+.topic SWITCHES--Examples
 .freeze 3
-\i\aSyntax\vSWITCHES=\v\p
+\i\aSyntax\vSWITCHES\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                           SWITCHES=ÄÄExamples
+                            SWITCHESÄÄExamples
  
     SWITCHES=/F
  
                                      
-.context UNDELETE=
-.context Undelete (CONFIG.SYS)
-.topic UNDELETE=
-.freeze 3
-\i\aExamples\vUNDELETE=--Examples\v\p
-\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
- 
-                                  UNDELETE=
- 
-Turns delete protection on or off.
-
-\bSyntax\p
-
-    UNDELETE=ON | OFF
-
-\bParameters\p
-
-ON
-    Enables delete protection on a drive.  Up to ten percent of the
-    free space is used, with the oldest files getting purged first.
-    This is the default setting.
-
-OFF
-    Disables delete protection.  UNDELETE.386 does nothing under
-    Windows as well.
-
-\bRelated Commands\p
-
-See <\aUNDELETE\vUNDELETE\v> and <\aDEL\vDEL\v>.
- 
-                                     
-.context UNDELETE=--Examples
-.topic UNDELETE=--Examples
-.freeze 3
-\i\aSyntax\vUNDELETE=\v\p
-\b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
- 
-                           UNDELETE=ÄÄExamples
- 
-    UNDELETE=OFF
- 
-                                     
-.context VME=
+.context VME
 .context Vme
-.topic VME=
+.context VME=
+.topic VME
 .freeze 3
-\i\aExamples\vVME=--Examples\v\p
+\i\aExamples\vVME--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                     VME=
+                                     VME
  
 Lets the processor handle a DOS program's interrupt flag instructions.
 
@@ -11238,25 +11201,26 @@ OFF
     problem with a DOS program comes from VME.
  
                                      
-.context VME=--Examples
-.topic VME=--Examples
+.context VME--Examples
+.topic VME--Examples
 .freeze 3
-\i\aSyntax\vVME=\v\p
+\i\aSyntax\vVME\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                              VME=ÄÄExamples
+                              VMEÄÄExamples
  
     VME=OFF
  
                                      
-.context WINCACHE=
+.context WINCACHE
 .context Wincache
-.topic WINCACHE=
+.context WINCACHE=
+.topic WINCACHE
 .freeze 3
-\i\aNotes\vWINCACHE=--Notes\v  \aExamples\vWINCACHE=--Examples\v\p
+\i\aNotes\vWINCACHE--Notes\v  \aExamples\vWINCACHE--Examples\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                                  WINCACHE=
+                                   WINCACHE
  
 Sets the cache used while Windows runs.
 
@@ -11282,16 +11246,16 @@ OFF
 
 \bRelated Commands\p
 
-For the cache the rest of the time, see <\aCACHE=\vCACHE=\v>.
+For the cache the rest of the time, see <\aCACHE=\vCACHE\v>.
  
                                      
-.context WINCACHE=--Notes
-.topic WINCACHE=--Notes
+.context WINCACHE--Notes
+.topic WINCACHE--Notes
 .freeze 3
-\i\aExamples\vWINCACHE=--Examples\v  \aSyntax\vWINCACHE=\v\p
+\i\aExamples\vWINCACHE--Examples\v  \aSyntax\vWINCACHE\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                             WINCACHE=ÄÄNotes
+                             WINCACHEÄÄNotes
  
 \bWhy a second cache\p
 
@@ -11303,13 +11267,13 @@ driver can turn it off when it takes over.  Write caching is always
 disabled.
  
                                      
-.context WINCACHE=--Examples
-.topic WINCACHE=--Examples
+.context WINCACHE--Examples
+.topic WINCACHE--Examples
 .freeze 3
-\i\aSyntax\vWINCACHE=\v  \aNotes\vWINCACHE=--Notes\v\p
+\i\aSyntax\vWINCACHE\v  \aNotes\vWINCACHE--Notes\v\p
 \b\iÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ\p
  
-                           WINCACHE=ÄÄExamples
+                            WINCACHEÄÄExamples
  
     WINCACHE=2M,LOG
  

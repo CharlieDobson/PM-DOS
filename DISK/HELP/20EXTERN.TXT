@@ -1,6 +1,6 @@
 #! 20EXTERN.TXT - the external commands, ANSI.SYS to FTP.  Each
 #! topic's switches are the ones the program's own /? lists.
-#topic ANSI.SYS|Ansi.sys
+#topic ANSI.SYS
 Lets programs move the cursor, clear the screen, change colours and
 give keys new meanings, by writing escape sequences to the screen.
 
@@ -29,7 +29,7 @@ give keys new meanings, by writing escape sequences to the screen.
 
 {b}Related Commands{p}
 
-ANSI.SYS is loaded with [[DEVICE=]].  [[PROMPT]] can send escape
+ANSI.SYS is loaded with [[DEVICE=|DEVICE]].  [[PROMPT]] can send escape
 sequences with $E.
 #notes
 {b}Escape sequences{p}
@@ -180,8 +180,10 @@ To mark every .TXT file below the current directory as needing a
 backup:
 
     attrib +a *.txt /s
-#topic CACHE|Cache
+#topic CACHE|Cache|CACHE=
 Shows what the disk cache built into PM-DOS is doing, and controls it.
+In CONFIG.SYS, CACHE= sets the size of the disk cache, and whether the
+cache writes behind.
 
 {b}Syntax{p}
 
@@ -189,6 +191,13 @@ Shows what the disk cache built into PM-DOS is doing, and controls it.
 
 Type CACHE on its own for the report: each drive and how it is cached,
 and the cache's size.
+
+In CONFIG.SYS, use this syntax:
+
+    CACHE=max[,min[,ON | OFF]]
+    CACHE=OFF
+
+The default is cache=[total_mem / 8],on.
 
 {b}Parameters{p}
 
@@ -220,11 +229,31 @@ drive-
     Adds the hit and miss counts and the number of elements to the
     report.
 
+{b}Parameters in CONFIG.SYS{p}
+
+max
+    The most the cache may grow to, in KB.  Use K or M to specify
+    kilobytes or megabytes respectively.  E.g.: CACHE=4M is CACHE=4096.
+    Default value is 1/8 of extended memory.
+
+min
+    The smallest value the cache can shrink to.  Default value for
+    min is a 1/4 the value of max.  With less than 2MB of extended
+    memory there is no cache.  The same number twice gives a fixed
+    size.
+
+ON | OFF
+    Write-behind, for hard disks only.  Default is ON.  Data
+    in cache is written before the prompt returns.  OFF disables
+    write caching, and so does VERIFY ON.
+
+OFF
+    When used alone with no other options, disables disk cache entirely.
+
 {b}Related Commands{p}
 
-The cache's size is set by [[CACHE=]] in CONFIG.SYS, and the one
-Windows uses by [[WINCACHE=]].  [[SHUTDOWN]] writes everything out
-before switching off.
+For the cache under Windows, see [[WINCACHE=|WINCACHE]].  [[SHUTDOWN]]
+writes everything out before switching off.
 #notes
 {b}What is cached{p}
 
@@ -257,6 +286,14 @@ way:
 To stop caching drive A: and keep write-behind on for C:
 
     cache a- c+
+
+To set a 4MB cache, add this line to CONFIG.SYS:
+
+    CACHE=4M
+
+For a fixed 2MB cache that does not write behind:
+
+    CACHE=2048,2048,OFF
 #topic CDEX|Cdex
 Lists the CD-ROM drives and their drive letters.
 
@@ -266,7 +303,7 @@ Lists the CD-ROM drives and their drive letters.
 
 {b}Related Commands{p}
 
-[[CDROM=]] in CONFIG.SYS chooses the first letter; [[SCSI=]] turns the
+[[CDROM=|CDROM]] in CONFIG.SYS chooses the first letter; [[SCSI=|SCSI]] turns the
 SCSI drivers on and off.  To give an .ISO file a drive letter, see
 [[MOUNT]].
 #notes
@@ -313,7 +350,7 @@ filename
 {b}Related Commands{p}
 
 For a check that asks about each problem, keeps an undo disk and can
-scan the surface, see [[SCANDISK]].  [[AUTOCHECK=]] in CONFIG.SYS runs
+scan the surface, see [[SCANDISK]].  [[AUTOCHECK=|AUTOCHECK]] in CONFIG.SYS runs
 CHKDSK at startup on a disk that was not shut down properly.
 #notes
 {b}exFAT{p}
@@ -910,7 +947,7 @@ To edit a file:
 To open every .TXT file in the directory, read-only, in 50 lines:
 
     edit *.txt /r /h
-#topic EL3C515.SYS|El3c515.sys
+#topic EL3C515.SYS
 Loads the driver for a 3Com Fast EtherLink ISA (3C515) network card.
 
 {b}Syntax{p}
@@ -948,7 +985,7 @@ Loads the driver for a 3Com Fast EtherLink ISA (3C515) network card.
 
 {b}Related Commands{p}
 
-Load [[TCPIP.SYS]] on a [[DEVICE=]] line below this one.
+Load [[TCPIP.SYS]] on a [[DEVICE=|DEVICE]] line below this one.
 #notes
 {b}Choosing the connector{p}
 
@@ -971,7 +1008,7 @@ To let Plug and Play choose the port and line:
 To use a card set to port 280 and line 3:
 
     device=c:\dos\el3c515.sys /p:280 /i:3
-#topic ES1371.SYS|Es1371.sys
+#topic ES1371.SYS
 Loads the driver for an Ensoniq AudioPCI or a Creative Sound Blaster
 PCI card, so that PM-DOS programs such as MPLAY can play sound.
 
@@ -1008,7 +1045,7 @@ The driver takes about 80K.  While a program plays, the driver takes
 more memory for the sound waiting to be played.
 #examples
     device=c:\dos\es1371.sys
-#topic EXP16.SYS|Exp16.sys
+#topic EXP16.SYS
 Loads the driver for an Intel EtherExpress 16 network card.
 
 {b}Syntax{p}
@@ -1048,7 +1085,7 @@ Loads the driver for an Intel EtherExpress 16 network card.
 
 {b}Related Commands{p}
 
-Load [[TCPIP.SYS]] on a [[DEVICE=]] line below this one.
+Load [[TCPIP.SYS]] on a [[DEVICE=|DEVICE]] line below this one.
 #notes
 {b}Choosing the connector{p}
 

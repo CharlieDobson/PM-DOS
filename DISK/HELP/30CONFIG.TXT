@@ -14,32 +14,32 @@ in CONFIG.SYS", so a typing mistake shows.
 
 The statements MS-DOS had:
 
-{i}[[Break|BREAK=]]                    [[Lastdrive|LASTDRIVE=]]{p}
-{i}[[Buffers|BUFFERS=]]                  [[Menucolor|MENUCOLOR=]]{p}
-{i}[[Country|COUNTRY=]]                  [[Menudefault|MENUDEFAULT=]]{p}
-{i}[[Device|DEVICE=]]                   [[Menuitem|MENUITEM=]]{p}
-{i}[[Devicehigh|DEVICEHIGH=]]               [[Numlock|NUMLOCK=]]{p}
-{i}[[Dos|DOS=]]                      [[Rem|REM]]{p}
-{i}[[Drivparm|DRIVPARM=]]                 [[Set|SET=]]{p}
-{i}[[Fcbs|FCBS=]]                     [[Shell|SHELL=]]{p}
-{i}[[Files|FILES=]]                    [[Stacks|STACKS=]]{p}
-{i}[[Include|INCLUDE=]]                  [[Submenu|SUBMENU=]]{p}
-{i}[[Install|INSTALL=]]                  [[Switches|SWITCHES=]]{p}
-{i}[[Installhigh|INSTALLHIGH=]]{p}
+{i}[[Break|BREAK]]                    [[Lastdrive|LASTDRIVE]]{p}
+{i}[[Buffers|BUFFERS]]                  [[Menucolor|MENUCOLOR]]{p}
+{i}[[Country|COUNTRY]]                  [[Menudefault|MENUDEFAULT]]{p}
+{i}[[Device|DEVICE]]                   [[Menuitem|MENUITEM]]{p}
+{i}[[Devicehigh|DEVICEHIGH]]               [[Numlock|NUMLOCK]]{p}
+{i}[[Dos|DOS]]                      [[Rem|REM]]{p}
+{i}[[Drivparm|DRIVPARM]]                 [[Set|SET]]{p}
+{i}[[Fcbs|FCBS]]                     [[Shell|SHELL]]{p}
+{i}[[Files|FILES]]                    [[Stacks|STACKS]]{p}
+{i}[[Include|INCLUDE]]                  [[Submenu|SUBMENU]]{p}
+{i}[[Install|INSTALL]]                  [[Switches|SWITCHES]]{p}
+{i}[[Installhigh|INSTALLHIGH]]{p}
 
 The statements that are PM-DOS's own.  On MS-DOS these jobs took a
 driver or a program - EMM386, SMARTDRV, SHARE, MODE - and on PM-DOS
 they are in the kernel, so those programs are not loaded:
 
-{i}[[Ahci|AHCI=]]                     [[Keyrate|KEYRATE=]]{p}
-{i}[[Autocheck|AUTOCHECK=]]                [[Lfn|LFN=]]{p}
-{i}[[Cache|CACHE=]]                    [[Nulltrap|NULLTRAP=]]{p}
-{i}[[Cdrom|CDROM=]]                    [[Scsi|SCSI=]]{p}
-{i}[[Dpmi|DPMI=]]                     [[Share|SHARE=]]{p}
-{i}[[Ems|EMS=]]                      [[Undelete|UNDELETE=]]{p}
-{i}[[Ide32|IDE32=]]                    [[Usb|USB=]]{p}
-{i}[[Idecable|IDECABLE=]]                 [[Vme|VME=]]{p}
-{i}[[Idedma|IDEDMA=]]                   [[Wincache|WINCACHE=]]{p}
+{i}[[Ahci|AHCI]]                     [[Keyrate|KEYRATE]]{p}
+{i}[[Autocheck|AUTOCHECK]]                [[Lfn|LFN]]{p}
+{i}[[Cache|CACHE]]                    [[Nulltrap|NULLTRAP]]{p}
+{i}[[Cdrom|CDROM]]                    [[Scsi|SCSI]]{p}
+{i}[[Dpmi|DPMI]]                     [[Share|SHARE]]{p}
+{i}[[Ems|EMS]]                      [[Undelete|UNDELETE]]{p}
+{i}[[Ide32|IDE32]]                    [[Usb|USB]]{p}
+{i}[[Idecable|IDECABLE]]                 [[Vme|VME]]{p}
+{i}[[Idedma|IDEDMA]]                   [[Wincache|WINCACHE]]{p}
 
 CONFIG.SYS can also hold several configurations, with a menu at
 startup to choose one.  See [[Multiple Configurations|Multi-config]].
@@ -64,7 +64,7 @@ AUTOEXEC.BAT.
 {b}What has to be in the root{p}
 
 PMIO.SYS, PMDOS.SYS, CONFIG.SYS and AUTOEXEC.BAT.  Everything else can
-be in a directory of its own: [[SHELL=]] says which, and the kernel
+be in a directory of its own: [[SHELL=|SHELL]] says which, and the kernel
 looks for its other files beside the shell, then in the root.
 
 {b}Safe mode{p}
@@ -73,7 +73,7 @@ PM-DOS waits two seconds after "Starting PM-DOS..." for Shift or F5.
 With either pressed it says "Safe mode", skips CONFIG.SYS and
 AUTOEXEC.BAT, and goes straight to the prompt.  Use this when a line
 in either file stops the machine from starting.  SWITCHES=/F skips
-the wait, and SWITCHES=/N turns the keys off: see [[SWITCHES=]].
+the wait, and SWITCHES=/N turns the keys off: see [[SWITCHES=|SWITCHES]].
 
 {b}Confirming each line{p}
 
@@ -105,7 +105,7 @@ is written.  [[SHUTDOWN]] switches it off.
 PM-DOS can show dates, times and numbers the way a country writes
 them, sort its letters in its order, and take its keyboard.
 
-{i}[[Country|COUNTRY=]]{p}
+{i}[[Country|COUNTRY]]{p}
     In CONFIG.SYS: the country, and with it the date order, the
     separators, the currency, and the table of capitals.  The tables
     come from COUNTRY.SYS.
@@ -142,15 +142,15 @@ chooses which block is used:
 {b}The blocks{p}
 
 [menu]
-    The startup menu.  It holds [[MENUITEM=]], [[SUBMENU=]],
-    [[MENUDEFAULT=]], [[MENUCOLOR=]] and [[NUMLOCK=]] lines only.
+    The startup menu.  It holds [[MENUITEM=|MENUITEM]], [[SUBMENU=|SUBMENU]],
+    [[MENUDEFAULT=|MENUDEFAULT]], [[MENUCOLOR=|MENUCOLOR]] and [[NUMLOCK=|NUMLOCK]] lines only.
 
 [common]
     Lines used by every configuration.  The lines above the first
     block are common too.  There can be more than one [common] block.
 
 [name]
-    A configuration, used when it is chosen.  [[INCLUDE=]] adds the
+    A configuration, used when it is chosen.  [[INCLUDE=|INCLUDE]] adds the
     lines of another block.
 
 Without a [menu] block, only the common lines are used.
@@ -173,8 +173,7 @@ so AUTOEXEC.BAT can do something different for each one:
     :NOUSB
     ECHO USB is left to the BIOS.
     :END
-#topic AHCI=|Ahci
-#title AHCI=
+#topic AHCI|Ahci|AHCI=
 Turns PM-DOS's own driver for SATA disks and CD-ROM drives in AHCI
 mode on or off.
 
@@ -224,8 +223,7 @@ are left to the BIOS, which is reading the image through one of them.
 Under Windows, a CD-ROM drive on an AHCI controller isn't there.
 #examples
     AHCI=OFF
-#topic AUTOCHECK=|Autocheck
-#title AUTOCHECK=
+#topic AUTOCHECK|Autocheck|AUTOCHECK=
 Says what happens at startup to a hard disk that was not shut down
 properly.
 
@@ -264,97 +262,18 @@ CHKDSK.EXE has to be in the shell's directory or in the root of the
 boot drive.
 #examples
     AUTOCHECK=ASK
-#topic BREAK=|Break (CONFIG.SYS)
-#title BREAK=
-Sets the extended Ctrl+C checking flag at startup.
-
-{b}Syntax{p}
-
-    BREAK=ON | OFF
-
-{b}Parameters{p}
-
-ON
-    PM-DOS checks for Ctrl+C during disk work as well as during screen
-    and keyboard work, so Ctrl+C can stop a program that is busy with
-    files.
-
-OFF
-    PM-DOS checks for Ctrl+C during screen and keyboard work only.
-    This is the default setting.
-
-{b}Related Commands{p}
-
-The [[BREAK]] command changes the setting at the prompt.
-#notes
-{b}Ctrl+Break{p}
-
-Ctrl+Break works like Ctrl+C, but goes ahead of any keys already
-typed.
-
-{b}Programs{p}
-
-Programs read the setting with INT 21h AX=3300h.
-#examples
-    BREAK=ON
-#topic BUFFERS=|Buffers
-#title BUFFERS=
+#topic BUFFERS|Buffers|BUFFERS=
 For backwards compatibility only.
 
 {b}Syntax{p}
 
     BUFFERS=n[,m]
 
-PM-DOS uses its own disk cache, set by [[CACHE=]], and ignores
+PM-DOS uses its own disk cache, set by [[CACHE=|CACHE]], and ignores
 this setting.
 #examples
     BUFFERS=30,8
-#topic CACHE=|Cache (CONFIG.SYS)
-#title CACHE=
-Sets the size of the disk cache, and whether it writes behind.
-
-{b}Syntax{p}
-
-    CACHE=max[,min[,ON | OFF]]
-    CACHE=OFF
-
-The default is cache=[total_mem / 8],on.
-
-{b}Parameters{p}
-
-max
-    The most the cache may grow to, in KB.  Use K or M to specify 
-    kilobytes or megabytes respectively.  E.g.: CACHE=4M is CACHE=4096.
-    Default value is 1/8 of extended memory.
-
-min
-    The smallest value the cache can shrink to.  Default value for
-    min is a 1/4 the value of max.  With less than 2MB of extended
-    memory there is no cache.  The same number twice gives a fixed
-    size.
-
-ON | OFF
-    Write-behind, for hard disks only.  Default is ON.  Data
-    in cache is written before the prompt returns.  OFF disables
-    write caching, and so does VERIFY ON.
-
-OFF
-    When used alone with no other options, disables disk cache entirely.
-
-{b}Related Commands{p}
-
-The [[CACHE]] command shows the cache and controls it while the
-machine runs.  For the cache under Windows, see [[WINCACHE=]].
-#notes
-{b}What is cached{p}
-
-Floppies, CD-ROMs and drives from loaded block drivers are only
-read-cached.  Hard disks are read- and write-cached.
-#examples
-    CACHE=4M
-    CACHE=2048,2048,OFF
-#topic CDROM=|Cdrom
-#title CDROM=
+#topic CDROM|Cdrom|CDROM=
 Chooses the drive letter of the first CD-ROM drive.
 
 {b}Syntax{p}
@@ -370,7 +289,7 @@ x
 
 {b}Related Commands{p}
 
-[[CDEX]] lists the drives and their letters.  [[SCSI=]] is for drives
+[[CDEX]] lists the drives and their letters.  [[SCSI=|SCSI]] is for drives
 on SCSI cards.
 #notes
 {b}Under Windows{p}
@@ -388,8 +307,7 @@ When PM-DOS is started from a CD-ROM, the drive it was started from
 gets this letter, and the other CD-ROM drives follow it.
 #examples
     CDROM=R
-#topic COUNTRY=|Country
-#title COUNTRY=
+#topic COUNTRY|Country|COUNTRY=
 Sets the country: how dates, times, numbers and money are written,
 which letters are capitals of which, and how SORT orders them.
 
@@ -460,8 +378,7 @@ in the video card.
     COUNTRY=049
     COUNTRY=049,850
     COUNTRY=049,,C:\DOS\COUNTRY.SYS
-#topic DEVICE=|Device
-#title DEVICE=
+#topic DEVICE|Device|DEVICE=
 Loads a device driver.
 
 {b}Syntax{p}
@@ -478,8 +395,8 @@ options
 
 {b}Related Commands{p}
 
-[[DEVICEHIGH=]] loads a driver into upper memory.  A resident program
-goes in with [[INSTALL=]].
+[[DEVICEHIGH=|DEVICEHIGH]] loads a driver into upper memory.  A resident program
+goes in with [[INSTALL=|INSTALL]].
 #notes
 {b}What PM-DOS has already{p}
 
@@ -503,7 +420,7 @@ with DEVICE= or with INSTALL= in CONFIG.SYS.
 
 {b}.EXE drivers{p}
 
-A driver can be an .EXE file, such as SETVER.EXE.  DEVICE=C:\SETVER.EXE
+A driver can be an .EXE file, such as [[SETVER.EXE]].  DEVICE=C:\SETVER.EXE
 loads the version table that [[SETVER]] keeps.  Put the line above any
 driver listed in the table.
 #examples
@@ -511,8 +428,7 @@ driver listed in the table.
     DEVICE=C:\DRIVERS\ASPI4DOS.SYS
     DEVICE=C:\NE2000.SYS /P:300 /I:10
     DEVICE=C:\SETVER.EXE
-#topic DEVICEHIGH=|Devicehigh
-#title DEVICEHIGH=
+#topic DEVICEHIGH|Devicehigh|DEVICEHIGH=
 Loads a 16-bit DOS device driver into upper memory.
 
 {b}Syntax{p}
@@ -529,7 +445,7 @@ options
 
 {b}Related Commands{p}
 
-Upper memory is set up by [[DOS=]].  See [[DEVICE=]] for what a driver
+Upper memory is set up by [[DOS=|DOS]].  See [[DEVICE=|DEVICE]] for what a driver
 is, and [[LOADHIGH]] for programs.
 #notes
 {b}When it loads low{p}
@@ -539,8 +455,7 @@ driver loads in conventional memory and works just the same.
 #examples
     DOS=UMB
     DEVICEHIGH=C:\DRIVERS\ANSI.SYS
-#topic DOS=|Dos
-#title DOS=
+#topic DOS|Dos|DOS=
 Sets up upper memory for 16-bit drivers and programs to load into.
 
 {b}Syntax{p}
@@ -561,12 +476,11 @@ NOUMB
 
 {b}Related Commands{p}
 
-See [[DEVICEHIGH=]], [[INSTALLHIGH=]] and [[LOADHIGH]].  [[MEM]] shows
-the blocks.  [[EMS=]]'s page frame takes 64K of the same room.
+See [[DEVICEHIGH=|DEVICEHIGH]], [[INSTALLHIGH=|INSTALLHIGH]] and [[LOADHIGH]].  [[MEM]] shows
+the blocks.  [[EMS=|EMS]]'s page frame takes 64K of the same room.
 #examples
     DOS=HIGH,UMB
-#topic DPMI=|Dpmi
-#title DPMI=
+#topic DPMI|Dpmi|DPMI=
 Turns the integrated DPMI host on or off.
 
 {b}Syntax{p}
@@ -582,8 +496,7 @@ OFF
     Disables the integrated DPMI host.
 #examples
     DPMI=OFF
-#topic DRIVPARM=|Drivparm
-#title DRIVPARM=
+#topic DRIVPARM|Drivparm|DRIVPARM=
 For backwards compatibility only.  Has no effect under PM-DOS.
 
 {b}Syntax{p}
@@ -592,8 +505,7 @@ For backwards compatibility only.  Has no effect under PM-DOS.
              [/T:tracks]
 
 PM-DOS queries the drives themselves.  MULTITRACK= is ignored the same way.
-#topic EMS=|Ems
-#title EMS=
+#topic EMS|Ems|EMS=
 Enables or disables expanded memory (LIM 4.0) for 16-bit DOS programs.
 
 {b}Syntax{p}
@@ -617,7 +529,7 @@ segment
 
 {b}Related Commands{p}
 
-[[MEM]] shows the frame and the pages.  See [[DOS=]] for the upper
+[[MEM]] shows the frame and the pages.  See [[DOS=|DOS]] for the upper
 memory it shares.
 #notes
 {b}What it does{p}
@@ -630,8 +542,7 @@ to 32MB.
 #examples
     EMS=AUTO
     EMS=D000
-#topic FCBS=|Fcbs
-#title FCBS=
+#topic FCBS|Fcbs|FCBS=
 For backwards compatibility only.  Has no effect under PM-DOS.
 
 {b}Syntax{p}
@@ -639,8 +550,7 @@ For backwards compatibility only.  Has no effect under PM-DOS.
     FCBS=n[,m]
 #examples
     FCBS=4,0
-#topic FILES=|Files
-#title FILES=
+#topic FILES|Files|FILES=
 Sets how many files can be open at once, across the whole system.
 
 {b}Syntax{p}
@@ -654,8 +564,7 @@ n
     is running.
 #examples
     FILES=40
-#topic IDE32=|Ide32
-#title IDE32=
+#topic IDE32|Ide32|IDE32=
 Chooses 32-bit reads from the IDE data port.
 
 {b}Syntax{p}
@@ -677,15 +586,14 @@ ON
 
 {b}Related Commands{p}
 
-[[IDEDMA=]] chooses DMA, which does not use the data port at all.
+[[IDEDMA=|IDEDMA]] chooses DMA, which does not use the data port at all.
 #notes
 {b}If a disk reads garbage{p}
 
 A disk that reads incorrectly or produces garbage should use IDE32=OFF.
 #examples
     IDE32=OFF
-#topic IDECABLE=|Idecable
-#title IDECABLE=
+#topic IDECABLE|Idecable|IDECABLE=
 Specifies IDE cable in use.
 
 {b}Syntax{p}
@@ -704,11 +612,10 @@ AUTO
 
 {b}Related Commands{p}
 
-Put the line above [[IDEDMA=]].
+Put the line above [[IDEDMA=|IDEDMA]].
 #examples
     IDECABLE=80
-#topic IDEDMA=|Idedma
-#title IDEDMA=
+#topic IDEDMA|Idedma|IDEDMA=
 Chooses how IDE disks move their data.
 
 {b}Syntax{p}
@@ -735,7 +642,7 @@ mode
 
 {b}Related Commands{p}
 
-See [[IDECABLE=]] and [[IDE32=]].
+See [[IDECABLE=|IDECABLE]] and [[IDE32=|IDE32]].
 #notes
 {b}When a transfer fails{p}
 
@@ -744,8 +651,7 @@ boot.  A CRC error above UDMA2 drops the disk to UDMA2 first.
 #examples
     IDEDMA=ON
     IDEDMA=UDMA2
-#topic INCLUDE=|Include
-#title INCLUDE=
+#topic INCLUDE|Include|INCLUDE=
 Adds the lines of another configuration block at this point.
 
 {b}Syntax{p}
@@ -772,8 +678,7 @@ See [[Multiple Configurations|Multi-config]].
     [BASE]
     DOS=HIGH,UMB
     FILES=40
-#topic INSTALL=|Install
-#title INSTALL=
+#topic INSTALL|Install|INSTALL=
 Runs a 16-bit program, usually one that stays resident, before the
 shell starts.
 
@@ -791,8 +696,8 @@ options
 
 {b}Related Commands{p}
 
-[[INSTALLHIGH=]] loads the program into upper memory.  A driver goes
-in with [[DEVICE=]].
+[[INSTALLHIGH=|INSTALLHIGH]] loads the program into upper memory.  A driver goes
+in with [[DEVICE=|DEVICE]].
 #notes
 {b}When it runs{p}
 
@@ -804,8 +709,7 @@ A TSR that extends the BIOS, such as a printer redirector or a VBE
 driver, has to be loaded with INStALL=.
 #examples
     INSTALL=C:\UTILS\REDIR.EXE
-#topic INSTALLHIGH=|Installhigh
-#title INSTALLHIGH=
+#topic INSTALLHIGH|Installhigh|INSTALLHIGH=
 Runs a 16-bit program before the shell starts, in upper memory.
 
 {b}Syntax{p}
@@ -817,12 +721,11 @@ conventional memory and runs just the same.
 
 {b}Related Commands{p}
 
-See [[INSTALL=]] and [[DOS=]].
+See [[INSTALL=|INSTALL]] and [[DOS=|DOS]].
 #examples
     DOS=UMB
     INSTALLHIGH=C:\UTILS\REDIR.EXE
-#topic KEYRATE=|Keyrate
-#title KEYRATE=
+#topic KEYRATE|Keyrate|KEYRATE=
 Sets how fast a held key repeats.
 
 {b}Syntax{p}
@@ -845,8 +748,7 @@ delay
 DOSBox 0.74 stops taking keys at KEYRATE=32,1.  Use 31,1 there.
 #examples
     KEYRATE=31,1
-#topic LASTDRIVE=|Lastdrive
-#title LASTDRIVE=
+#topic LASTDRIVE|Lastdrive|LASTDRIVE=
 Sets the highest drive letter programs should look for.
 
 {b}Syntax{p}
@@ -871,8 +773,7 @@ Network drives Windows for Workgroups connects can only use letters up
 to LASTDRIVE.  Under Windows, the default setting is Z.
 #examples
     LASTDRIVE=Z
-#topic LFN=|Lfn
-#title LFN=
+#topic LFN|Lfn|LFN=
 Turns long file names on or off.
 
 {b}Syntax{p}
@@ -889,8 +790,7 @@ OFF
     names.
 #examples
     LFN=OFF
-#topic MENUCOLOR=|Menucolor
-#title MENUCOLOR=
+#topic MENUCOLOR|Menucolor|MENUCOLOR=
 Sets the colors of the startup menu.  Used only in a menu block.
 
 {b}Syntax{p}
@@ -916,11 +816,10 @@ blink.
 
 {b}Related Commands{p}
 
-See [[MENUITEM=]] and [[Multiple Configurations|Multi-config]].
+See [[MENUITEM=|MENUITEM]] and [[Multiple Configurations|Multi-config]].
 #examples
     MENUCOLOR=15,1
-#topic MENUDEFAULT=|Menudefault
-#title MENUDEFAULT=
+#topic MENUDEFAULT|Menudefault|MENUDEFAULT=
 Sets the menu choice that starts highlighted, and how long the menu
 waits before using it.  Used only in a menu block.
 
@@ -943,11 +842,10 @@ Pressing any key stops the countdown.
 
 {b}Related Commands{p}
 
-See [[MENUITEM=]] and [[Multiple Configurations|Multi-config]].
+See [[MENUITEM=|MENUITEM]] and [[Multiple Configurations|Multi-config]].
 #examples
     MENUDEFAULT=NORMAL,10
-#topic MENUITEM=|Menuitem
-#title MENUITEM=
+#topic MENUITEM|Menuitem|MENUITEM=
 Adds a choice to the startup menu.  Used only in a menu block.
 
 {b}Syntax{p}
@@ -968,13 +866,12 @@ A menu has up to nine choices.
 
 {b}Related Commands{p}
 
-[[SUBMENU=]] adds a choice that opens another menu.  See
+[[SUBMENU=|SUBMENU]] adds a choice that opens another menu.  See
 [[Multiple Configurations|Multi-config]].
 #examples
     MENUITEM=NORMAL,Normal start
     MENUITEM=NOUSB,Leave USB to the BIOS
-#topic NULLTRAP=|Nulltrap
-#title NULLTRAP=
+#topic NULLTRAP|Nulltrap|NULLTRAP=
 Stops a 32-bit program that writes through a null pointer.
 
 {b}Syntax{p}
@@ -992,8 +889,7 @@ OFF
     For a program that writes to low memory on purpose.
 #examples
     NULLTRAP=OFF
-#topic NUMLOCK=|Numlock
-#title NUMLOCK=
+#topic NUMLOCK|Numlock|NUMLOCK=
 Turns Num Lock on or off at startup.
 
 {b}Syntax{p}
@@ -1007,8 +903,7 @@ before the startup menu appears, so it decides whether the keypad
 moves the highlight or types a number.
 #examples
     NUMLOCK=OFF
-#topic SCSI=|Scsi
-#title SCSI=
+#topic SCSI|Scsi|SCSI=
 Turns PM-DOS's own SCSI CD-ROM drivers on or off.
 
 {b}Syntax{p}
@@ -1038,78 +933,7 @@ drives are used through it.  The card's IRQ must then be 3, 4, 5, 7,
 9, 10 or 11.
 #examples
     SCSI=OFF
-#topic USB=|Usb (CONFIG.SYS)
-#title USB=
-Turns PM-DOS's USB support on or off, and specifies how many drive
-letters to keep for USB disks.
-
-{b}Syntax{p}
-
-    USB=ON | OFF
-    USB=ON,n
-
-{b}Parameters{p}
-
-ON
-    PM-DOS drives the USB controllers itself.  USB keyboards, mice
-    and disks work, and one drive letter is kept for a USB disk, after
-    every other letter.  This is the default setting.
-
-ON,n
-    Enable and reserve n letters, up to 4, for a machine with more than one
-    USB disk plugged in at once.
-
-OFF
-    The controllers are left to the BIOS.  A USB keyboard or disk then
-    works only as far as the BIOS's own USB support takes it.
-
-{b}Related Commands{p}
-
-[[USB]] lists the controllers, the devices and the disk units.
-#notes
-{b}When it takes effect{p}
-
-The controllers are taken from the BIOS once CONFIG.SYS has been read,
-so the line can be anywhere in the file.  Safe mode (Shift or F5 at
-start) always leaves the controllers to the BIOS regardless of setting.
-
-{b}The drive letter{p}
-
-USB disks are handled like any other removable media.  The drive letter
-will be available regardless whether a drive is plugged in or not.
-Attaching a USB drive will connect it to the first letter, and so on up to
-the maximum reserved letters specified.  A drive letter with no disk
-will report "Not ready."
-
-A disk plugged in during boot keeps the letter the boot process
-gave it, and its USB letter stays empty.  A blank disk gets no letter
-from the boot process.
-
-{b}Under Windows{p}
-
-When Windows or another real-mode program takes control of the machine,
-the USB controllers go back to the BIOS until the application ends and
-control returns to PM-DOS.
-#examples
-    USB=ON,2
-    USB=OFF
-#topic SET=|Set (CONFIG.SYS)
-#title SET=
-Sets an environment variable before AUTOEXEC.BAT runs.
-
-{b}Syntax{p}
-
-    SET name=value
-
-Every program inherits the variable, the shell included.
-
-{b}Related Commands{p}
-
-The [[SET]] command does the same at the prompt.
-#examples
-    SET TEMP=C:\TEMP
-#topic SHARE=|Share
-#title SHARE=
+#topic SHARE|Share|SHARE=
 Turns file sharing and record locking on or off.
 
 {b}Syntax{p}
@@ -1132,8 +956,7 @@ OFF
     File sharing services are not loaded.
 #examples
     SHARE=100
-#topic SHELL=|Shell
-#title SHELL=
+#topic SHELL|Shell|SHELL=
 Chooses the command interpreter, and with it the directory PM-DOS
 keeps its files in.
 
@@ -1169,8 +992,7 @@ This automatically places C:\DOS in the PATH as well if one
 is not specified.
 #examples
     SHELL=C:\DOS\CMD.EXE /P
-#topic STACKS=|Stacks
-#title STACKS=
+#topic STACKS|Stacks|STACKS=
 For backwards compatibility only.  Has no effect under PM-DOS.
 
 {b}Syntax{p}
@@ -1178,8 +1000,7 @@ For backwards compatibility only.  Has no effect under PM-DOS.
     STACKS=n,s
 #examples
     STACKS=9,256
-#topic SUBMENU=|Submenu
-#title SUBMENU=
+#topic SUBMENU|Submenu|SUBMENU=
 Adds a choice to the startup menu that opens another menu.  Used only
 in a menu block.
 
@@ -1201,7 +1022,7 @@ BACKSPACE on any menu goes back to the first one.
 
 {b}Related Commands{p}
 
-See [[MENUITEM=]] and [[Multiple Configurations|Multi-config]].
+See [[MENUITEM=|MENUITEM]] and [[Multiple Configurations|Multi-config]].
 #examples
     [menu]
     MENUITEM=NORMAL,Normal start
@@ -1210,8 +1031,7 @@ See [[MENUITEM=]] and [[Multiple Configurations|Multi-config]].
     [CARDS]
     MENUITEM=NE2000,NE2000 card
     MENUITEM=PCNET,PCnet card
-#topic SWITCHES=|Switches
-#title SWITCHES=
+#topic SWITCHES|Switches|SWITCHES=
 Changes what the startup keys do.
 
 {b}Syntax{p}
@@ -1235,32 +1055,7 @@ Changes what the startup keys do.
 See [[Starting PM-DOS|Starting]].
 #examples
     SWITCHES=/F
-#topic UNDELETE=|Undelete (CONFIG.SYS)
-#title UNDELETE=
-Turns delete protection on or off.
-
-{b}Syntax{p}
-
-    UNDELETE=ON | OFF
-
-{b}Parameters{p}
-
-ON
-    Enables delete protection on a drive.  Up to ten percent of the
-    free space is used, with the oldest files getting purged first.
-    This is the default setting.
-
-OFF
-    Disables delete protection.  UNDELETE.386 does nothing under
-    Windows as well.
-
-{b}Related Commands{p}
-
-See [[UNDELETE]] and [[DEL]].
-#examples
-    UNDELETE=OFF
-#topic VME=|Vme
-#title VME=
+#topic VME|Vme|VME=
 Lets the processor handle a DOS program's interrupt flag instructions.
 
 {b}Syntax{p}
@@ -1280,8 +1075,7 @@ OFF
     problem with a DOS program comes from VME.
 #examples
     VME=OFF
-#topic WINCACHE=|Wincache
-#title WINCACHE=
+#topic WINCACHE|Wincache|WINCACHE=
 Sets the cache used while Windows runs.
 
 {b}Syntax{p}
@@ -1306,7 +1100,7 @@ OFF
 
 {b}Related Commands{p}
 
-For the cache the rest of the time, see [[CACHE=]].
+For the cache the rest of the time, see [[CACHE=|CACHE]].
 #notes
 {b}Why a second cache{p}
 

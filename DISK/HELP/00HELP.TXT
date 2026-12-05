@@ -207,10 +207,12 @@ says what happens when the machine starts.
  {o} Type HELP on its own for the contents.
 
  {o} Type HELP and the name of a command or a CONFIG.SYS statement to
-   open at its topic.  For example:
+   open at its topic.  A device driver needs its full file name.  For
+   example:
 
    help copy
    help country
+   help ramdisk.sys
 
  A name PM-DOS Help does not know gets "Match not found", and then the
  contents.

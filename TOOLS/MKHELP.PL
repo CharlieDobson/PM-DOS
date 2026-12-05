@@ -203,17 +203,29 @@ for my $t ( @topics ) {
 close $o;
 printf "%s: %d topics, %d listed in the contents, %d lines, %d bytes\n", $out, $n, scalar( @listed ), $lines, -s $out;
 
-# ---- every link must lead somewhere
+# ---- every name leads to one topic, and every link somewhere
 my %ctx;
+my $bad = 0;
+sub context {
+    my ( $name, $title ) = @_;
+    if ( $ctx{ lc $name } ) {
+        print "\"$name\" names both \"$ctx{ lc $name }\" and \"$title\"\n";
+        $bad++;
+        return;
+    }
+    $ctx{ lc $name } = $title;
+}
 for my $t ( @topics ) {
-    $ctx{ lc $_ } = 1 for @{ $t->{names} };
+    my %own;                    # LASTDRIVE and Lastdrive are one name
+    for my $name ( @{ $t->{names} } ) {
+        context( $name, $t->{title} ) unless $own{ lc $name }++;
+    }
     if ( $t->{kind} eq 'topic' ) {
-        $ctx{ lc "$t->{names}[0]--Notes" } = 1 if @{ $t->{notes} };
-        $ctx{ lc "$t->{names}[0]--Examples" } = 1 if @{ $t->{examples} };
+        context( "$t->{names}[0]--Notes", $t->{title} ) if @{ $t->{notes} };
+        context( "$t->{names}[0]--Examples", $t->{title} ) if @{ $t->{examples} };
     }
 }
 open( my $chk, '<:raw', $out ) or die;
-my $bad = 0;
 while ( my $l = <$chk> ) {
     $l =~ s/\r?\n$//;
     if ( $l !~ /^\./ && shown_len( $l ) > $WIDTH ) {
