@@ -40477,3 +40477,132 @@ changed, byte for byte the ones tested.
 (HD16.IMG patched in place - PMDOS.SYS, CMD.EXE, COMMAND.COM - and a
 copy put through this entry's terminal run; PMDOS.IMG and HD32.IMG
 copied; .bak-20261204-0554).  Committed with the entry above.
+
+
+=====================================================================
+HELP NAMES THINGS AS MS-DOS'S HELP DOES: STATEMENTS WITHOUT THE =,
+DRIVERS BY THEIR FILE NAME (2026-12-04)
+=====================================================================
+
+Charlie: a driver CONFIG.SYS can load is asked for and listed by its
+full file name (RAMDISK.SYS), and a statement by its bare name
+(Buffers), with no = needed.  MS-DOS 6.22's HELP.HLP, decoded with
+MASM 6.11's HELPMAKE /D, is the model: its contents list RAMDRIVE.SYS,
+HIMEM.SYS and EMM386.EXE in capitals beside Buffers and Lastdrive, its
+topics are titled BUFFERS, and BREAK is one topic for the prompt and
+CONFIG.SYS alike.
+  STATEMENTS (30CONFIG.TXT): "#topic LASTDRIVE=|Lastdrive" became
+"#topic LASTDRIVE|Lastdrive|LASTDRIVE=" and the #title lines went, so
+the title is LASTDRIVE; the = name is kept as a third context, so
+HELP LASTDRIVE= still opens it.  Every [[X=]] link now leads to X and
+still says X= on the screen.
+  THE FIVE NAMES THAT ARE A COMMAND AND A STATEMENT - BREAK, CACHE,
+SET, UNDELETE, USB - are one topic each, in the command's part (his
+choice of three ways).  The statement's syntax goes under the
+command's ("In CONFIG.SYS, use this syntax:"), its parameters under
+"Parameters in CONFIG.SYS" (BREAK and SET share theirs), its examples
+after the command's, its notes after the command's; the notes that
+said the same as the command's were left out (BREAK='s two, CACHE='s
+"What is cached", most of USB='s "The drive letter").  The statement
+topics and "Break (CONFIG.SYS)" and the rest in the contents are gone.
+  DRIVERS: "#topic RAMDISK.SYS|Ramdisk.sys" lost its second name, so
+the contents shows RAMDISK.SYS; none of the ten ever answered to the
+bare name.  NEW SETVER.EXE TOPIC (21EXTERN.TXT), his choice, as MS-DOS
+has Setver and SETVER.EXE: the DEVICE= line, where it goes, and that
+without it every DOS program is told 6.22.  00HELP's "Starting PM-DOS
+Help from the Command Line" says a driver needs its full name.
+  MKHELP.PL now refuses a context two topics share: the renames could
+have put LASTDRIVE on two topics, and HELP.EXE would only ever have
+found the first.
+  388 topics (398), 133 in the contents, HELP.HLP 325,811 bytes.  The
+parts and HELP.HLP matched (cmp) before the change.  RUN (DOSBox-X,
+HLPTEST screens): HELP RAMDISK and HELP ANSI "Match not found",
+HELP RAMDISK.SYS, LASTDRIVE, LASTDRIVE=, BREAK, USB=, SETVER.EXE open
+their topics; the contents pages.  RUNTESTS' disks have no HELP.HLP.
+  DELIVERED: IMAGES\PMDOS2.IMG by BUILD.CMD's own line (every other file
+on it the same), the Setup set by BUILD.CMD's Setup step (DISK1 = 4
+bytes of SETUP.INF, DISK3 the same; BIN was the 05:45 build), HD16 by
+FATREPL.PL, and HD32 in place by a scratch FAT32 version of FATREPL -
+NOT by MKHD, because IMAGES\HD32.IMG carries REVEAL, DISKSTAT, MSD,
+EXEHDR, NMAKE and MEM622 in TESTS that MKHD's MKDISK line does not.
+CHKDSK clean and FC /B equal on both, under PM-DOS.  The VM: HD16.IMG
+(FATREPL), HD32.IMG and PMDOS2.IMG (from 11-26, now this build's) at
+16:41, .bak-20261204-1641.  Committed with the entry below.
+
+
+
+=====================================================================
+NET: SEVERAL ACCOUNTS IN ONE PASSWORD LIST, AND HELP FOR EACH
+COMMAND (2026-12-04)
+=====================================================================
+
+Charlie: NET USE /? and NET LOGON /? should give that command's own
+help, and one password list should keep the same user name on two
+domains, each with its own password, with NET USE told which to use.
+  THE LIST COULD ALREADY HOLD BOTH.  PWL.C keeps each password under a
+domain (or, with none, the server) AND a user, and pwl_fill matches
+both, so NET USE /USER:domain\name with no password always found the
+right one.  What was missing was a way in and a way to see it: a
+password got into the list only through NET USE's "Save this
+password?", NET PASSWORD /LIST printed "OFFICE, as jsmith", and
+/DELETE: took only the domain, so it removed every user's password
+there.  SMBFS.SYS is unchanged; all of this is CMD\NET\NET\NET.C.
+  NET PASSWORD /ADD:domain\name [password | *] saves a password in the
+open list without connecting anything (/A: the short form).  Nothing
+can check it there, so a typed one is typed twice.  The domain is
+required: for an account on a server, the server's name goes in front,
+which is what NET USE looks for when /USER: names no domain.  A
+password over 63 characters is refused rather than cut short.
+  NET PASSWORD /DELETE:domain\name removes that user's password;
+/DELETE:domain still removes them all.  /LIST shows domain\name.
+NET USE's "No password is saved for ..." names the user as well.
+/USER:\name, /USER:domain\ and a name too long for its field are
+refused now instead of being cut short or passed on empty.
+  SHARED PIECES: split_user (domain\name, for NET USE's /USER: and for
+/ADD: and /DELETE:), put_account, and get_new_secret (a password typed
+twice), which NET LOGON's new list and NET PASSWORD's new list password
+each did in a copy of their own.
+  HELP: NET, NET /? and NET HELP list the commands; NET USE /?, NET
+HELP USE and the same for LOGON, LOGOFF, PASSWORD and HELP give one
+command's syntax and switches, laid out as Windows for Workgroups' NET
+does but in our own words.  /? anywhere after the command name counts.
+A command NET does not have shows the list, as the old usage screen
+did.  No line is wider than 76 columns.  NET.EXE 16,312 -> 20,988.
+  HELP.HLP: the NET topic's syntax, entries for /ADD:, /DELETE:domain
+[\name], /LIST and NET HELP's command, a paragraph on several accounts
+in one list, and four examples.  The parts and HELP.HLP matched (cmp)
+before the change.  388 topics, 327,267 bytes.
+  RUN (QEMU, E1000.SYS + TCPIP.SYS + SMBFS.SYS, NET USE /SMB1 to the
+Perl SMB1 peer from the rig zips, listening on 127.0.0.1:139, which
+the guest reaches as 10.0.2.2:139 - one host connection for each guest
+connection, which guestfwd does not give).  The peer's challenge is
+fixed, so one password always gives one NT response.  K: with two
+passwords typed gave the two references; with one name saved on two
+domains by /ADD:, L: and M: given each domain\name and no password
+gave the matching responses, with the right account and domain, both
+drives connected at once; after NET LOGOFF and NET LOGON, M: (saved
+with /PERSISTENT:YES) came back with its own domain's password.  Also:
+every help screen; /ADD: with * from a redirected file, twice the same
+and twice different; /ADD: without a domain, too long, and with /LIST;
+/DELETE: of one user, of a domain, and of nothing saved; NET LOGON's
+new list and NET PASSWORD's change and mismatch through
+get_new_secret; NET USE's save offer, and the saved password used
+after it.
+  DELIVERED: BIN\NET.EXE, built in a scratch mirror whose build of the
+old source was byte for byte the old BIN\NET.EXE; DISK\HELP.HLP;
+IMAGES\PMDOS2.IMG by BUILD.CMD's line (with the old HELP.HLP it gave
+today's image exactly); HD16 by FATREPL.PL; HD32 in place by
+fat32put.pl, a version of the scratch FAT32 replacer that adds
+clusters, as both files outgrew their 512-byte-cluster chains; CHKDSK
+clean and FC /B equal on HD16 and HD32 under PM-DOS.  The Setup set by
+BUILD.CMD's Setup step, which carries Charlie's new SETUP.MSG as well
+(his word), made again at 19:51 after his last two fixes to it; only
+HELP.HL_, NET.EX_, SETUP.INF and SETUP.MSG differ from the 16:33 set.
+The VM: HD16.IMG (FATREPL), HD32.IMG (fat32put.pl) and PMDOS2.IMG,
+.bak-20261204-1922, with the same CHKDSK and FC checks.  RUNTESTS:
+RMTEST (five clusters fewer free) and CACHETST ("a write is owed" 5 ->
+4) moved on the rows; re-recorded by a full -All -Update, then a
+plain -All: 134 x 7 ok.  BASELINE\ is not in git, so the new answers
+live on this machine only.  Committed with the help names entry above
+and Charlie's SETUP.MSG.  Rigs:
+C:\Temp\pmdos-net-accounts-rigs-20261204.zip.

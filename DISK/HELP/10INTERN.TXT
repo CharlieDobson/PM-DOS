@@ -134,8 +134,9 @@ runs COMMAND.COM.  COMMAND cannot run 32-bit DOS applications.
 To run a batch file under the 16-bit shell and see what it prints:
 
     command /c test.bat
-#topic BREAK|Break
-Turns extended Ctrl+C checking on or off.
+#topic BREAK|Break|BREAK=
+Turns extended Ctrl+C checking on or off.  BREAK can be used at the
+command prompt or in CONFIG.SYS.
 
 {b}Syntax{p}
 
@@ -143,19 +144,20 @@ Turns extended Ctrl+C checking on or off.
 
 Type BREAK on its own to see the setting.
 
+In CONFIG.SYS, use this syntax:
+
+    BREAK=ON | OFF
+
 {b}Parameters{p}
 
 ON
     PM-DOS checks for Ctrl+C during disk work as well as during screen
-    and keyboard work.
+    and keyboard work, so Ctrl+C can stop a program that is busy with
+    files.
 
 OFF
     PM-DOS checks for Ctrl+C during screen and keyboard work only.
-    This is the setting at startup.
-
-{b}Related Commands{p}
-
-BREAK= in CONFIG.SYS sets the same flag at boot.  See [[BREAK (CONFIG.SYS)|BREAK=]].
+    This is the default setting.
 #notes
 {b}What the setting does here{p}
 
@@ -173,6 +175,11 @@ To turn extended checking on:
 To see whether it is on:
 
     break
+
+To turn extended checking on every time the computer starts, add this
+line to CONFIG.SYS:
+
+    BREAK=ON
 #topic CALL|Call
 Runs one batch file from another, and then carries on with the first.
 

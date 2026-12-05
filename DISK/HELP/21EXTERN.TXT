@@ -77,7 +77,7 @@ address a DHCP server lent it.
 
 {b}Related Commands{p}
 
-The address comes from [[TCPIP.SYS]], which is loaded with [[DEVICE=]].
+The address comes from [[TCPIP.SYS]], which is loaded with [[DEVICE=|DEVICE]].
 #notes
 {b}Where the address comes from{p}
 
@@ -349,7 +349,7 @@ program that will fit.
 {b}Related Commands{p}
 
 To put a program in upper memory, see [[LOADHIGH]]; to set upper
-memory up, see [[DOS]].  For expanded memory, see [[EMS=]].
+memory up, see [[DOS]].  For expanded memory, see [[EMS=|EMS]].
 #notes
 {b}What the numbers mean{p}
 
@@ -458,7 +458,7 @@ yyy
 
 {b}Related Commands{p}
 
-To set the keyboard repeat when the machine starts, see [[KEYRATE=]].
+To set the keyboard repeat when the machine starts, see [[KEYRATE=|KEYRATE]].
 To change the country's code page, see [[CHCP]].
 #notes
 {b}Nothing stays in memory{p}
@@ -617,7 +617,7 @@ or a network drive first.
 
 Diskette, hard disk and .ISO images can be used while Windows runs,
 in File Manager and in DOS windows.  .ISO images need RMCD.SYS, as
-the CD-ROM drive does (see [[CDROM=]]).  Up to four .ISO images can
+the CD-ROM drive does (see [[CDROM=|CDROM]]).  Up to four .ISO images can
 be used at a time.  An image on a network drive needs PMDOS.386 in
 386 enhanced mode, as the network drive does (see [[NET]]).  exFAT
 images cannot be used while Windows runs.
@@ -733,7 +733,7 @@ spectrum analyzer.
 
 {b}Related Commands{p}
 
-The sound card needs its driver, loaded with [[DEVICE=]]: see
+The sound card needs its driver, loaded with [[DEVICE=|DEVICE]]: see
 [[SBLASTER.SYS]] and [[ES1371.SYS]].
 #notes
 {b}What it plays{p}
@@ -808,9 +808,15 @@ keeps the passwords NET USE needs.
     NET USE
     NET LOGON [name [password]] [/YES]
     NET LOGOFF [/YES]
-    NET PASSWORD [name | /LIST | /DELETE:name]
+    NET PASSWORD /ADD:domain\name [password]
+    NET PASSWORD /DELETE:domain[\name]
+    NET PASSWORD /LIST
+    NET PASSWORD [name]
+    NET HELP [command]
 
-NET USE on its own lists the drive letters that are connected.
+NET USE on its own lists the drive letters that are connected.  NET
+command /? or NET HELP command shows the syntax of one command, and NET
+/? lists the commands.
 
 {b}Parameters{p}
 
@@ -824,11 +830,16 @@ drive:
 
 password
     The password for the share, or for the user named with /USER:.
-    With NET LOGON, the password list's own password.
+    With NET LOGON, the password list's own password.  With NET
+    PASSWORD /ADD:, the password to save.
 
 name
     With NET LOGON and NET PASSWORD, the user the password list belongs
     to.  NET LOGON asks for the name when none is given.
+
+command
+    With NET HELP, the command to show help for: USE, LOGON, LOGOFF or
+    PASSWORD.
 
 {b}Switches{p}
 
@@ -853,14 +864,20 @@ name
 /YES, /NO
     Answer the question NET would ask, for a batch file.
 
-/LIST
-    With NET PASSWORD, lists the domains and servers that have a
-    password saved, and the drives NET LOGON connects.  The passwords
-    themselves are never shown.
+/ADD:domain\name
+    With NET PASSWORD, saves a password in the open password list for a
+    user on a domain.  For an account on a server, put the server's name
+    in front.  NET PASSWORD asks for the password twice when none is
+    given.  /A: is the short form.
 
-/DELETE:name
-    With NET PASSWORD, removes the password saved for a domain or
-    server.
+/LIST
+    With NET PASSWORD, lists the saved passwords by domain\name, and the
+    drives NET LOGON connects.  The passwords themselves are never shown.
+
+/DELETE:domain[\name]
+    With NET PASSWORD, removes the password saved for that user on a
+    domain or server.  With only the domain or server, removes every
+    password saved for the domain or server.
 
 {b}Related Commands{p}
 
@@ -888,10 +905,17 @@ LOGON in AUTOEXEC.BAT.
 NET LOGON opens a user's password list, NAME.PWL in the same directory
 as NET.EXE, with the list's own password.  The first NET LOGON for a
 name makes the list.  While the list is open, NET USE without a
-password uses the one saved for the domain, or for the server when
-/USER: names no domain.  If no password is saved, NET USE asks for one
-and then offers to save the password.  NET LOGON also connects the
-drives that were connected with /PERSISTENT:YES.
+password uses the one saved for the domain and user named with /USER:,
+or for the server when /USER: names no domain.  If no password is
+saved, NET USE asks for one and then offers to save the password.  NET
+LOGON also connects the drives that were connected with
+/PERSISTENT:YES.
+
+One list holds up to 24 passwords, so the same name can have a
+different password on each domain, such as OFFICE\jsmith and
+HOME\jsmith.  NET PASSWORD /ADD: saves a password without connecting a
+drive.  To pick which password NET USE uses, give the same domain\name
+with /USER:.
 
 NET LOGOFF disconnects the network drives and closes the list.
 Restarting the computer closes the list too.  NET PASSWORD changes the
@@ -998,10 +1022,27 @@ To see what the password list holds:
 
     net password /list
 
+To save passwords for JSMITH on two domains, each typed when asked:
+
+    net password /add:office\jsmith
+    net password /add:home\jsmith
+
+To connect K: with the password saved for HOME\jsmith:
+
+    net use k: \\server\files /user:home\jsmith
+
+To remove the password saved for HOME\jsmith:
+
+    net password /delete:home\jsmith
+
 To close the list and disconnect the network drives:
 
     net logoff
-#topic NETBEUI.SYS|Netbeui.sys
+
+To see the syntax of NET USE:
+
+    net use /?
+#topic NETBEUI.SYS
 Loads the NetBEUI network protocol, which older Windows networks use
 without TCP/IP.
 
@@ -1023,7 +1064,7 @@ without TCP/IP.
 
 {b}Related Commands{p}
 
-Load the network card's driver on a [[DEVICE=]] line above this one.
+Load the network card's driver on a [[DEVICE=|DEVICE]] line above this one.
 NETBEUI.SYS and [[TCPIP.SYS]] can both be loaded, in either order.
 #notes
 {b}What NetBEUI is used for{p}
@@ -1333,7 +1374,7 @@ To start QBasic:
 To run a program and return to DOS when it executes SYSTEM:
 
     qbasic /run games\nibbles
-#topic RAMDISK.SYS|Ramdisk.sys
+#topic RAMDISK.SYS
 Uses part of the computer's memory as a disk drive.
 
 {b}Syntax{p}
@@ -1373,7 +1414,7 @@ entries
 
 {b}Related Commands{p}
 
-RAMDISK.SYS is loaded with [[DEVICE=]].  Each DEVICE= line makes one
+RAMDISK.SYS is loaded with [[DEVICE=|DEVICE]].  Each DEVICE= line makes one
 more RAM disk.
 #notes
 {b}The drive letter{p}
@@ -1407,7 +1448,7 @@ To make a 4 MB RAM disk:
 To make a 1 MB RAM disk whose root directory holds 128 files:
 
     device=c:\dos\ramdisk.sys 1024 512 128
-#topic SBLASTER.SYS|Sblaster.sys
+#topic SBLASTER.SYS
 Loads the driver for a Sound Blaster, or a card that works like one,
 so that PM-DOS programs such as MPLAY can play sound.
 
@@ -1548,7 +1589,7 @@ drive:
 {b}Related Commands{p}
 
 For the report alone, see [[CHKDSK]].  To put the files into one piece
-afterwards, see [[DEFRAG]].  [[AUTOCHECK=]] in CONFIG.SYS checks a disk
+afterwards, see [[DEFRAG]].  [[AUTOCHECK=|AUTOCHECK]] in CONFIG.SYS checks a disk
 at startup when it was not shut down properly.
 #notes
 {b}exFAT{p}
@@ -1731,7 +1772,7 @@ n.nn
 {b}Related Commands{p}
 
 The version table is used only when CONFIG.SYS loads it with
-[[DEVICE=]].
+[[DEVICE=|DEVICE]].  See [[SETVER.EXE]].
 #notes
 {b}Why SETVER is needed{p}
 
@@ -1787,6 +1828,39 @@ VER shows.  PM-DOS's own 32-bit programs are not affected.
     setver * 5.00
     setver edlin.exe /delete
     setver c:\old netx.exe 5.00
+#topic SETVER.EXE
+Loads SETVER's version table into memory.  The table gives a DOS
+version number to each program listed in it.
+
+{b}Syntax{p}
+
+    DEVICE=[drive:][path]SETVER.EXE
+
+{b}Parameters{p}
+
+[drive:][path]
+    Location of the SETVER.EXE file.
+
+{b}Related Commands{p}
+
+[[SETVER]] lists and changes the table.  See also [[DEVICE=|DEVICE]].
+#notes
+{b}Where the line goes{p}
+
+Put the line above any driver listed in the table.  The table uses
+less than 1K of memory.  The CONFIG.SYS that Setup writes already has
+this line.
+
+{b}Changes to the table{p}
+
+Changes made with SETVER take effect the next time the computer
+starts.
+
+{b}Without SETVER.EXE{p}
+
+Every DOS program is told version 6.22.
+#examples
+    DEVICE=C:\SETVER.EXE
 #topic SHUTDOWN|Shutdown
 Writes cached data to the disks, then switches the computer
 off.
@@ -1817,7 +1891,7 @@ Any argument but /? is refused: a mistyped switch must not switch the
 machine off.
 #examples
     shutdown
-#topic SMBFS.SYS|Smbfs.sys
+#topic SMBFS.SYS
 Lets PM-DOS use shared directories on other computers as drive
 letters.
 
@@ -1833,7 +1907,7 @@ letters.
 {b}Related Commands{p}
 
 Load the network card's driver, and [[TCPIP.SYS]] or [[NETBEUI.SYS]],
-on [[DEVICE=]] lines above this one.  To connect a drive letter, see
+on [[DEVICE=|DEVICE]] lines above this one.  To connect a drive letter, see
 [[NET]].
 #notes
 {b}How the server is found{p}
@@ -2055,7 +2129,7 @@ works on a disk that already has files on it.
 To make the diskette in A: boot:
 
     sys a:
-#topic TCPIP.SYS|Tcpip.sys
+#topic TCPIP.SYS
 Loads the TCP/IP network protocol, which the network commands and
 NET USE use.
 
@@ -2111,7 +2185,7 @@ NET USE use.
 
 {b}Related Commands{p}
 
-Load the network card's driver on a [[DEVICE=]] line above this one.  To
+Load the network card's driver on a [[DEVICE=|DEVICE]] line above this one.  To
 see the address, see [[IPCONFIG]].  To see whether another computer
 answers, see [[PING]].
 #notes
@@ -2387,8 +2461,9 @@ To see how drive D: is used:
 To see drive C: on the graphics screen:
 
     treeview c: /g
-#topic UNDELETE|Undelete
-Restores deleted files.
+#topic UNDELETE|Undelete|UNDELETE=
+Restores deleted files.  In CONFIG.SYS, UNDELETE= turns delete
+protection on or off.
 
 {b}Syntax{p}
 
@@ -2398,6 +2473,10 @@ Restores deleted files.
 
 UNDELETE on its own lists the files deleted from the current
 directory and asks about each one.
+
+In CONFIG.SYS, use this syntax:
+
+    UNDELETE=ON | OFF
 
 {b}Parameters{p}
 
@@ -2425,10 +2504,20 @@ name
 /STATUS
     Shows what is being kept and how much room it takes.
 
+{b}Parameters in CONFIG.SYS{p}
+
+ON
+    Enables delete protection on a drive.  Up to ten percent of the
+    free space is used, with the oldest files getting purged first.
+    This is the default setting.
+
+OFF
+    Disables delete protection.  UNDELETE.386 does nothing under
+    Windows as well.
+
 {b}Related Commands{p}
 
-[[UNDELETE=]] in CONFIG.SYS turns delete protection off.  See [[DEL]]
-for what is never kept.
+See [[DEL]] for what is never kept.
 #notes
 {b}How it works{p}
 
@@ -2472,19 +2561,43 @@ To bring back every deleted .DOC file in \LETTERS:
 To free the space the kept files take on drive C:
 
     undelete c: /purge
-#topic USB|Usb
+
+To turn delete protection off, add this line to CONFIG.SYS:
+
+    UNDELETE=OFF
+#topic USB|Usb|USB=
 Lists the USB controllers, the devices plugged into them, and the USB
-disk units with their drive letters.
+disk units with their drive letters.  In CONFIG.SYS, USB= turns
+PM-DOS's USB support on or off, and specifies how many drive letters
+to keep for USB disks.
 
 {b}Syntax{p}
 
     USB
 
+In CONFIG.SYS, use this syntax:
+
+    USB=ON | OFF
+    USB=ON,n
+
+{b}Parameters in CONFIG.SYS{p}
+
+ON
+    PM-DOS drives the USB controllers itself.  USB keyboards, mice
+    and disks work, and one drive letter is kept for a USB disk, after
+    every other letter.  This is the default setting.
+
+ON,n
+    Enable and reserve n letters, up to 4, for a machine with more than one
+    USB disk plugged in at once.
+
+OFF
+    The controllers are left to the BIOS.  A USB keyboard or disk then
+    works only as far as the BIOS's own USB support takes it.
+
 {b}Related Commands{p}
 
-[[USB=]] in CONFIG.SYS turns PM-DOS's USB support off and on and says
-how many drive letters are kept for USB disks.  [[FDISK]] and
-[[FORMAT]] work on a USB disk as on any other.
+[[FDISK]] and [[FORMAT]] work on a USB disk as on any other.
 #notes
 {b}What the lines say{p}
 
@@ -2502,6 +2615,9 @@ letter says "Not ready" until the next one comes.  Nothing is printed
 when a device is plugged in or removed: this command is how to see what
 the kernel found.
 
+Attaching a USB drive will connect it to the first letter, and so on up
+to the maximum reserved letters specified.
+
 A disk that was plugged in before the machine started, and that the
 BIOS showed as a hard disk, keeps the letter the boot gave it (D:, say)
 and is listed under that letter here.  Its USB letter stays empty.  A
@@ -2517,8 +2633,30 @@ has finished or the prompt has come back.
 A USB keyboard and a USB mouse work from the moment the kernel has
 taken the controllers, which is just after CONFIG.SYS.  Until then the
 BIOS drives them, as it did before PM-DOS started.
+
+{b}When USB= takes effect{p}
+
+The controllers are taken from the BIOS once CONFIG.SYS has been read,
+so the line can be anywhere in the file.  Safe mode (Shift or F5 at
+start) always leaves the controllers to the BIOS regardless of setting.
+
+{b}Under Windows{p}
+
+When Windows or another real-mode program takes control of the machine,
+the USB controllers go back to the BIOS until the application ends and
+control returns to PM-DOS.
 #examples
+To list the controllers, the devices and the disk units:
+
     usb
+
+To keep two letters for USB disks, add this line to CONFIG.SYS:
+
+    USB=ON,2
+
+To leave USB to the BIOS:
+
+    USB=OFF
 #topic WGET|Wget
 Fetches a file from a web server.
 
@@ -2584,7 +2722,7 @@ To save a file:
 To save a page with redirection:
 
     wget http://example.com/ > page.htm
-#topic X87EMU.SYS|X87emu.sys
+#topic X87EMU.SYS
 Does the work of a math coprocessor for PM-DOS programs on a computer
 that has none.
 
@@ -2599,7 +2737,7 @@ that has none.
 
 {b}Related Commands{p}
 
-X87EMU.SYS is loaded with [[DEVICE=]].
+X87EMU.SYS is loaded with [[DEVICE=|DEVICE]].
 #notes
 {b}Which computers need X87EMU.SYS{p}
 
