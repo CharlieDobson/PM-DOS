@@ -425,12 +425,13 @@ static int extract_text( const char *path )
     return rc != WE_OK;
 }
 
-/* the next word of the command line, or a name in quotes: 0 at the end */
+/* the next word of the command line, or a name in quotes: 0 at the end,
+   1 a word, -1 a word longer than MAX holds (its start is in WORD) */
 static int next_word( const char **line, char *word, unsigned int max )
 {
     const char *cur = *line;
     unsigned int used = 0;
-    int quoted = 0;
+    int quoted = 0, cut = 0;
 
     while ( *cur == ' ' || *cur == '\t' ) {
         cur++;
@@ -443,12 +444,14 @@ static int next_word( const char **line, char *word, unsigned int max )
             quoted = !quoted;
         } else if ( used + 1 < max ) {
             word[used++] = *cur;
+        } else {
+            cut = 1;
         }
         cur++;
     }
     word[used] = 0;
     *line = cur;
-    return 1;
+    return cut ? -1 : 1;
 }
 
 void pw_main( void )
@@ -457,7 +460,7 @@ void pw_main( void )
     static const int widths[] = { 640, 800, 1024, 1280 };
     const char *line;
     char word[PATH_LEN];
-    int key, cmd, index, mode, want_w = -1, want_h = 0, ok, extract = 0, failed = 0;
+    int key, cmd, index, mode, want_w = -1, want_h = 0, ok, extract = 0, failed = 0, got;
     unsigned int start_page = 0;
 
     sys_init();
@@ -507,8 +510,14 @@ void pw_main( void )
             txt_codepage = country.codepage;
         }
         line = sys_cmdline();
-        while ( next_word( &line, word, sizeof( word ) ) ) {
-            if ( word[0] != '/' && extract_text( word ) ) {
+        while ( (got = next_word( &line, word, sizeof( word ) )) != 0 ) {
+            if ( word[0] == '/' ) {
+                continue;
+            }
+            if ( got < 0 ) {
+                say2( "Name too long - ", word );   /* cut, it could be another file's */
+                failed = 1;
+            } else if ( extract_text( word ) ) {
                 failed = 1;
             }
         }
@@ -539,8 +548,13 @@ void pw_main( void )
     app_layout();
     cmds_init();
     line = sys_cmdline();
-    while ( next_word( &line, word, sizeof( word ) ) ) {
-        if ( word[0] != '/' && file_open( word, 0 ) && start_page > 0 && PDFV != NULL && PDFV->pages > 0 ) {
+    while ( (got = next_word( &line, word, sizeof( word ) )) != 0 ) {
+        if ( word[0] == '/' ) {
+            continue;
+        }
+        if ( got < 0 ) {
+            msg_box2( word, "That name is too long.", MB_OK );  /* as file_open says it */
+        } else if ( file_open( word, 0 ) && start_page > 0 && PDFV != NULL && PDFV->pages > 0 ) {
             PDFV->page = (int)(start_page > (unsigned int)PDFV->pages ? (unsigned int)PDFV->pages : start_page) - 1;
         }
     }

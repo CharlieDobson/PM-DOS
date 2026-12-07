@@ -34,18 +34,12 @@
 #define ALT_A   KEY_EXT( 0x1E )
 #define ALT_E   KEY_EXT( 0x12 )
 
+/* the name's extension, where it can be cut off (name_ext, ARCICON.C) */
 static char *ext_of( char *path )
 {
-    char *at, *dot = NULL;
+    const char *ext = name_ext( path );
 
-    for ( at = path; *at; at++ ) {
-        if ( *at == '\\' || *at == '/' || *at == ':' ) {
-            dot = NULL;
-        } else if ( *at == '.' ) {
-            dot = at;
-        }
-    }
-    return dot;
+    return ext != NULL ? path + ( ext - path ) : NULL;
 }
 
 /* 2 for .7Z, 1 for .ZIP, 0 for anything else */

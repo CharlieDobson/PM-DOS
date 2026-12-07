@@ -98,11 +98,12 @@ int   pdfview_render( int page, int32_t zoom, int turn, const PVBLOCK *block );
    A single large image is not interrupted. */
 void  pdfview_poll( int (*poll)( void ) );
 
-/* A page's text as lines, top to bottom, in code page 437, with spaces
-   where the page had columns.  One block from the heap - the lines'
-   addresses and then the lines, each ending in a NUL - which is the
-   caller's to xfree.  A page with no text is PV_OK and no lines. */
-int   pdfview_text( int page, char ***lines, int *count );
+/* A page's text as lines, top to bottom, in "codepage" (the screen's:
+   437, 850, 866 ...), with spaces where the page had columns.  One
+   block from the heap - the lines' addresses and then the lines, each
+   ending in a NUL - which is the caller's to xfree.  A page with no
+   text is PV_OK and no lines. */
+int   pdfview_text( int page, int codepage, char ***lines, int *count );
 
 /* the program's part: see MEMORY above */
 int   pdfview_reclaim( void );          /* 1 if something was given back */

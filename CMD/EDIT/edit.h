@@ -184,6 +184,9 @@ void         doc_set_path( DOC *doc, const char *path );
 LINE        *doc_line( DOC *doc, unsigned int line );
 int          doc_insert( DOC *doc, POS *at, const char *text, unsigned int len );  /* moves "at" */
 int          doc_delete( DOC *doc, POS from, POS to );
+unsigned int doc_joined_len( DOC *doc, POS from, POS to );    /* the line a join leaves */
+int          doc_replace( DOC *doc, POS at, unsigned int old_len, const char *text,
+                          unsigned int new_len );       /* -1 = the line would be too long */
 char        *doc_extract( DOC *doc, POS from, POS to, unsigned int *len );         /* xfree it */
 unsigned int doc_col_of( DOC *doc, LINE *line, unsigned int index );  /* byte -> screen column */
 unsigned int doc_index_of( DOC *doc, LINE *line, unsigned int col );  /* screen column -> byte */
@@ -265,6 +268,7 @@ int   clip_has( void );
 void  clip_set( char *text, unsigned int len );  /* takes the block over */
 void  edit_main( void );
 void  out_of_memory( void );        /* says so, and goes on */
+void  line_too_long( void );        /* the same, for a line past MAX_LINE */
 void  app_abandon( void );          /* test mode's end: out, saving nothing */
 void  app_show_doc( VIEW *view, DOC *doc );
 

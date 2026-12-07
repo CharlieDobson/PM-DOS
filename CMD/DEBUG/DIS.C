@@ -378,6 +378,21 @@ static uint32_t rel_target( DEC *d, int32_t disp )
     return ( d->at.off + d->pos + disp );
 }
 
+/* A jump's, call's or loop's target, printed: IP or EIP by the operand
+   size, with its four or eight digits.  The target, cut the same way. */
+static uint32_t op_target( DEC *d, int32_t disp )
+{
+    uint32_t to = rel_target( d, disp );
+
+    if ( d->opsize == 32 ) {
+        op_hex( to, 8 );
+    } else {
+        to &= 0xFFFF;
+        op_hex( to, 4 );
+    }
+    return to;
+}
+
 static void two_rm( DEC *d, const char *name, int dir, int size );
 static void note_mem( DEC *d, MODRM *m, int size );
 static const char *reg_name( int which, int size );
@@ -479,9 +494,8 @@ static void decode_one( DEC *d )
     if ( op >= 0x70 && op <= 0x7F ) {
         int8_t disp = (int8_t)fetch( d );
         set_mnem( jcc[op - 0x70] );
-        op_hex( rel_target( d, disp ) & ( sz == 32 ? 0xFFFFFFFFUL : 0xFFFF ), sz == 32 ? 8 : 4 );
         d->out->kind = DK_JUMP;
-        d->out->target = rel_target( d, disp );
+        d->out->target = op_target( d, disp );
         goto done;
     }
     if ( op >= 0x91 && op <= 0x97 ) { set_mnem( "XCHG" ); op_str( reg_name( op - 0x90, sz ) ); op_str( sz == 32 ? ",EAX" : ",AX" ); goto done; }
@@ -614,10 +628,10 @@ static void decode_one( DEC *d )
     case 0xDC: case 0xDD: case 0xDE: case 0xDF:
         decode_fpu( d, op );
         break;
-    case 0xE0: set_mnem( "LOOPNZ" ); op_hex( rel_target( d, (int8_t)fetch( d ) ), 4 ); d->out->kind = DK_LOOP; break;
-    case 0xE1: set_mnem( "LOOPZ" ); op_hex( rel_target( d, (int8_t)fetch( d ) ), 4 ); d->out->kind = DK_LOOP; break;
-    case 0xE2: set_mnem( "LOOP" ); op_hex( rel_target( d, (int8_t)fetch( d ) ), 4 ); d->out->kind = DK_LOOP; break;
-    case 0xE3: set_mnem( sz == 32 ? "JECXZ" : "JCXZ" ); op_hex( rel_target( d, (int8_t)fetch( d ) ), 4 ); d->out->kind = DK_JUMP; break;
+    case 0xE0: set_mnem( "LOOPNZ" ); op_target( d, (int8_t)fetch( d ) ); d->out->kind = DK_LOOP; break;
+    case 0xE1: set_mnem( "LOOPZ" ); op_target( d, (int8_t)fetch( d ) ); d->out->kind = DK_LOOP; break;
+    case 0xE2: set_mnem( "LOOP" ); op_target( d, (int8_t)fetch( d ) ); d->out->kind = DK_LOOP; break;
+    case 0xE3: set_mnem( d->adsize == 32 ? "JECXZ" : "JCXZ" ); op_target( d, (int8_t)fetch( d ) ); d->out->kind = DK_JUMP; break;
     case 0xE4: set_mnem( "IN" ); op_str( "AL," ); op_hex( fetch( d ), 2 ); break;
     case 0xE5: set_mnem( "IN" ); op_str( sz == 32 ? "EAX," : "AX," ); op_hex( fetch( d ), 2 ); break;
     case 0xE6: set_mnem( "OUT" ); op_hex( fetch( d ), 2 ); op_str( ",AL" ); break;
@@ -625,15 +639,14 @@ static void decode_one( DEC *d )
     case 0xE8: {
         int32_t disp = sz == 32 ? (int32_t)fetch32( d ) : (int32_t)(int16_t)fetch16( d );
         set_mnem( "CALL" );
-        op_hex( rel_target( d, disp ) & ( sz == 32 ? 0xFFFFFFFFUL : 0xFFFF ), sz == 32 ? 8 : 4 );
         d->out->kind = DK_CALL;
-        d->out->target = rel_target( d, disp );
+        d->out->target = op_target( d, disp );
         break;
     }
     case 0xE9: {
         int32_t disp = sz == 32 ? (int32_t)fetch32( d ) : (int32_t)(int16_t)fetch16( d );
         set_mnem( "JMP" );
-        op_hex( rel_target( d, disp ) & ( sz == 32 ? 0xFFFFFFFFUL : 0xFFFF ), sz == 32 ? 8 : 4 );
+        op_target( d, disp );
         d->out->kind = DK_JUMP;
         break;
     }
@@ -645,7 +658,7 @@ static void decode_one( DEC *d )
         d->out->kind = DK_JUMP;
         break;
     }
-    case 0xEB: set_mnem( "JMP" ); op_hex( rel_target( d, (int8_t)fetch( d ) ) & 0xFFFF, 4 ); d->out->kind = DK_JUMP; break;
+    case 0xEB: set_mnem( "JMP" ); op_target( d, (int8_t)fetch( d ) ); d->out->kind = DK_JUMP; break;
     case 0xEC: set_mnem( "IN" ); op_str( "AL,DX" ); break;
     case 0xED: set_mnem( "IN" ); op_str( sz == 32 ? "EAX,DX" : "AX,DX" ); break;
     case 0xEE: set_mnem( "OUT" ); op_str( "DX,AL" ); break;

@@ -1,6 +1,6 @@
 /* ==========================================================================
- * SMB1HOST.C - prove SMB1.C on the host over Winsock before the VM.
- *   wcl386 -q -bt=nt -fe=smb1host.exe smb1host.c smb1.c smb2.c smbcrypt.c wsock32.lib
+ * SMB1HOST.C - prove SMB1.C on the host over Winsock before the VM.  In CMD\NET\SMB:
+ *   wcl386 -q -bt=nt -i=..\TLS -fe=smb1host.exe smb1host.c smb1.c smb2.c smbcrypt.c smbsign.c ..\TLS\sha.c ..\TLS\sha512.c ..\TLS\aes.c wsock32.lib
  *   smb1host.exe [ip] [port] [share] [user] [pass] [domain]
  * Defaults: 127.0.0.1 8445 PMSHARE pmdostest PmdosSmb!2026 WORKGROUP
  * ========================================================================== */

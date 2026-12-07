@@ -40,6 +40,8 @@ typedef struct {
     uint32_t     file_pos;  /* the file's position of buf[0] (reading) or of the end (writing) */
     int          at_eof;    /* reading: the end, or Ctrl+Z, has been reached */
     int          past_end;  /* BINARY: a read went past the end */
+    int          key_ahead; /* KYBD: a key looked at and not yet taken, or -1 */
+    unsigned int rec_pos;   /* RANDOM: where INPUT # reads next in the record */
     int          col;
     int          width;
     uint8_t     *record;
@@ -163,8 +165,31 @@ static int read_byte( QFILE *f, int peek )
     int rc, ch;
 
     if ( f->dev == DV_KYBD ) {
-        ch = con_key( 1 ) & 0xFF;
+        /* a key looked at is kept for the read that takes it */
+        if ( f->key_ahead < 0 ) {
+            f->key_ahead = con_key( 1 ) & 0xFF;
+        }
+        ch = f->key_ahead;
+        if ( !peek ) {
+            f->key_ahead = -1;
+        }
         return ch;
+    }
+    if ( f->mode == FM_RANDOM && f->dev == DV_FILE ) {
+        /* as QBasic: INPUT # and LINE INPUT # read the record - what GET
+           brought or FIELD's variables hold, from its start after OPEN,
+           GET and PUT - and a look past its end is error 50 */
+        if ( f->rec_pos >= f->reclen ) {
+            vm_error( E_FIELD_OVERFLOW );
+        }
+        ch = f->record[f->rec_pos];
+        if ( !peek ) {
+            f->rec_pos++;
+        }
+        return ch;
+    }
+    if ( f->buf == NULL ) {
+        vm_error( E_BAD_MODE );                 /* a device opened for RANDOM: nothing to read with */
     }
     if ( f->at_eof ) {
         return -1;
@@ -191,6 +216,15 @@ static int read_byte( QFILE *f, int peek )
         f->buf_pos++;
     }
     return ch;
+}
+
+/* after a CR: a LF right after it belongs to the line's end.  The
+   keyboard is not waited on for one - Enter ends the line there */
+static void skip_lf( QFILE *f )
+{
+    if ( f->dev != DV_KYBD && read_byte( f, 1 ) == 10 ) {
+        read_byte( f, 0 );
+    }
 }
 
 /* the position the program sees, 1-based */
@@ -349,6 +383,7 @@ static void do_open( const char *path, int mode, int num, int32_t reclen )
     f->width = dev == DV_LPT ? 80 : dev == DV_SCRN || dev == DV_CONS ? con_width() : 0;
     f->reclen = reclen > 0 ? (unsigned int)reclen : 128;
     f->bpos = 1;
+    f->key_ahead = -1;
     str_cpyn( f->name, path, sizeof( f->name ) );
     if ( mode == FM_INPUT || mode == FM_OUTPUT || mode == FM_APPEND ) {
         f->buf = (uint8_t *)try_alloc( SEQBUF );
@@ -717,9 +752,7 @@ int file_input_item( int num, char *buf, int max, int *quoted, int want_string )
                 break;
             }
             if ( ch == 13 ) {
-                if ( read_byte( f, 1 ) == 10 ) {
-                    read_byte( f, 0 );
-                }
+                skip_lf( f );
                 break;
             }
         }
@@ -731,9 +764,7 @@ int file_input_item( int num, char *buf, int max, int *quoted, int want_string )
             break;
         }
         if ( ch == 13 ) {
-            if ( read_byte( f, 1 ) == 10 ) {
-                read_byte( f, 0 );
-            }
+            skip_lf( f );
             break;
         }
         if ( ch == 10 && !want_string ) {
@@ -752,9 +783,7 @@ int file_input_item( int num, char *buf, int max, int *quoted, int want_string )
                     read_byte( f, 0 );
                 } else if ( ch == 13 ) {
                     read_byte( f, 0 );
-                    if ( read_byte( f, 1 ) == 10 ) {
-                        read_byte( f, 0 );
-                    }
+                    skip_lf( f );
                 } else if ( ch == 10 ) {
                     read_byte( f, 0 );
                 }
@@ -787,9 +816,7 @@ int file_line_input( int num, char *buf, int max )
             break;
         }
         if ( ch == 13 ) {
-            if ( read_byte( f, 1 ) == 10 ) {
-                read_byte( f, 0 );
-            }
+            skip_lf( f );
             break;
         }
         if ( len < max ) {
@@ -1196,6 +1223,7 @@ static void get_put( int is_put )
         }
         f->recno = recno;
         f->bpos = recno + 1;
+        f->rec_pos = 0;                         /* INPUT # starts the record again */
         return;
     }
     /* BINARY */
@@ -1379,7 +1407,7 @@ void rtf_FILES( void )
     cwd[0] = (char)('A' + drive);
     cwd[1] = ':';
     cwd[2] = '\\';
-    sys_get_cwd( drive, cwd + 3 );
+    sys_get_cwd( drive, cwd + 3, sizeof( cwd ) - 3 );
     con_write( cwd, str_len( cwd ) );
     con_newline();
     rc = sys_find_first( pattern, ATTR_DIR | ATTR_ARCHIVE | ATTR_READONLY, &rec, &handle );

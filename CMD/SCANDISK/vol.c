@@ -781,14 +781,12 @@ int fat_rewrite( void )
     uint32_t piece = vol.fattype == 12 ? vol.fatbytes : FW_BLOCK;
     uint32_t off, len, sec, nsec, lba;
     unsigned int copy;
+    HOLD *hold = hold_new();
     uint8_t *mine, *theirs;
     int bad = 0, same;
 
-    mine = (uint8_t *)try_alloc( piece );
-    theirs = (uint8_t *)try_alloc( piece );
-    if ( mine == NULL || theirs == NULL ) {
-        out_of_memory();
-    }
+    mine = (uint8_t *)hold_alloc( hold, 0, piece );
+    theirs = (uint8_t *)hold_alloc( hold, 1, piece );
     for ( off = 0; off < vol.fatbytes; off += piece ) {
         len = vol.fatbytes - off < piece ? vol.fatbytes - off : piece;
         nsec = len / vol.bps;
@@ -818,8 +816,7 @@ int fat_rewrite( void )
         }
         scan_tick();
     }
-    xfree( theirs );
-    xfree( mine );
+    hold_end( hold );
     return bad ? -1 : 0;
 }
 
@@ -858,20 +855,22 @@ uint32_t fat_count_free( void )
 /* FAT32: keep the FSInfo free cluster count honest after a repair */
 void fsinfo_update( uint32_t free_clusters )
 {
+    HOLD *hold;
     uint8_t *fsi;
 
     /* the FSInfo layout assumes at least a 512-byte sector */
     if ( vol.fattype != 32 || vol.fsinfo_sec == 0 || vol.bps < 512 ) {
         return;
     }
-    fsi = (uint8_t *)xalloc( vol.bps );
+    hold = hold_new();
+    fsi = (uint8_t *)hold_alloc( hold, 0, vol.bps );
     if ( read_secs( vol.fsinfo_sec, 1, fsi ) == 0 &&
          RD32( fsi ) == 0x41615252ul && RD32( fsi + 484 ) == 0x61417272ul &&
          RD32( fsi + 488 ) != free_clusters ) {
         WR32( fsi + 488, free_clusters );
         write_secs( vol.fsinfo_sec, 1, fsi, WR_UNKNOWN );
     }
-    xfree( fsi );
+    hold_end( hold );
 }
 
 /* ------------------------------------------------------------------ */
@@ -886,6 +885,25 @@ void dir_free( DIRBUF *dir )
     dir->nent = 0;
 }
 
+/* the clusters in dir->clus read into memory */
+static int dir_read( DIRBUF *dir )
+{
+    unsigned int index, nclus = dir->clus.count;
+
+    dir->nent = nclus * (vol.bpc / 32);
+    dir->data = (uint8_t *)try_alloc( nclus ? nclus * vol.bpc : 32 );
+    if ( dir->data == NULL ) {
+        out_of_memory();
+    }
+    for ( index = 0; index < nclus; index++ ) {
+        if ( read_secs( clus_lba( dir->clus.items[index] ), vol.spc,
+                        dir->data + index * vol.bpc ) != 0 ) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int dir_load_list( DIRBUF *dir, const U32LIST *clus )
 {
     unsigned int index, nclus = clus->count;
@@ -897,42 +915,30 @@ int dir_load_list( DIRBUF *dir, const U32LIST *clus )
     for ( index = 0; index < nclus; index++ ) {
         list_add( &dir->clus, clus->items[index] );
     }
-    dir->nent = nclus * (vol.bpc / 32);
-    dir->data = (uint8_t *)try_alloc( nclus ? nclus * vol.bpc : 32 );
-    if ( dir->data == NULL ) {
-        out_of_memory();
-    }
-    for ( index = 0; index < nclus; index++ ) {
-        if ( read_secs( clus_lba( clus->items[index] ), vol.spc,
-                        dir->data + index * vol.bpc ) != 0 ) {
-            return -1;
-        }
-    }
-    return 0;
+    return dir_read( dir );
 }
 
-/* follow a chain through the FAT as it stands */
+/* follow a chain through the FAT as it stands.  The chain goes straight
+   into the directory's own list: a FAT32 FAT block that stops answering
+   leaves the check from inside fat_get(), and the list is then let go
+   of with the directory (HOLD). */
 int dir_load_chain( DIRBUF *dir, uint32_t first )
 {
-    U32LIST chain;
     uint32_t clus = first, next;
-    int rc;
 
-    mem_set( &chain, 0, sizeof( chain ) );
-    while ( CLUS_OK( clus ) && chain.count < vol.nclus ) {
-        if ( chain.count * vol.bpc >= MAX_DIR_BYTES ) {
+    mem_set( dir, 0, sizeof( *dir ) );
+    while ( CLUS_OK( clus ) && dir->clus.count < vol.nclus ) {
+        if ( dir->clus.count * vol.bpc >= MAX_DIR_BYTES ) {
             break;
         }
-        list_add( &chain, clus );
+        list_add( &dir->clus, clus );
         next = fat_get( clus );
         if ( IS_EOC( next ) ) {
             break;
         }
         clus = next;
     }
-    rc = dir_load_list( dir, &chain );
-    list_free( &chain );
-    return rc;
+    return dir_read( dir );
 }
 
 int dir_load_root( DIRBUF *dir )
@@ -947,7 +953,17 @@ int dir_load_root( DIRBUF *dir )
     return read_secs( vol.root_sec, vol.root_secs, dir->data ) != 0 ? -1 : 0;
 }
 
-/* FAT32 only: append a zeroed cluster to a directory (the root) */
+/* FAT32 only: append a zeroed cluster to a directory (the root).  0; -1
+   when there is no room for one (not FAT32, more chain than was loaded,
+   no free cluster, no memory); -2 when the new cluster would not take
+   its zeroes, or the FAT would not take it.
+
+   The FAT is written here, in two steps, each to every copy before the
+   next begins: the new cluster's end mark, then the link to it from the
+   directory's last cluster.  A write refused in the first step leaves
+   at most a lost cluster, and in the second a chain that ends where it
+   did or in the new cluster - never a chain that runs into a free one,
+   in any copy. */
 int dir_extend( DIRBUF *dir )
 {
     uint32_t clus;
@@ -973,18 +989,27 @@ int dir_extend( DIRBUF *dir )
     if ( write_secs( clus_lba( clus ), vol.spc, grown + nclus * vol.bpc,
                      WR_DIR | WR_NOUNDO ) != 0 ) {
         xfree( grown );
-        return -1;
+        return -2;
     }
-    fat_set( clus, vol.eoc_val );
-    fat_set( dir->clus.items[nclus - 1], clus );
-    if ( vol.map ) {
-        vol.map[clus] |= MF_USED;
-    }
+    /* the directory takes the memory before the FAT is touched: a FAT32
+       block read can leave the check (scan_quit), and whoever holds the
+       directory lets go of it then */
     xfree( dir->data );
     dir->data = grown;
     list_add( &dir->clus, clus );
     dir->nent += vol.bpc / 32;
-    return 0;
+    fat_set( clus, vol.eoc_val );
+    if ( fat_commit() != 0 ) {
+        /* nothing links to it: free again in memory, and in every copy
+           at the next commit */
+        fat_set( clus, 0 );
+        return -2;
+    }
+    if ( vol.map ) {
+        vol.map[clus] |= MF_USED;
+    }
+    fat_set( dir->clus.items[nclus - 1], clus );
+    return fat_commit() != 0 ? -2 : 0;
 }
 
 /* write the sector holding entry idx back to the disk */

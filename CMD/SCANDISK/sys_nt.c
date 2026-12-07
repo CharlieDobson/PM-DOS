@@ -22,6 +22,12 @@
  * environment makes sectors unreadable, as it does on PM-DOS (VOL.C).
  * Answers read from standard input are echoed when it is not a console,
  * so a transcript looks as it would on screen.
+ *
+ * A DISK THAT FAILS PART WAY.  SDRFAIL=n makes the n-th read of sectors
+ * fail and SDWFAIL=n the n-th write, that one only, counted over every
+ * image: a sector that read before and does not now, or one write that
+ * was refused.  SDIOLOG=1 says each read and write with its number, so
+ * that n can be picked.
  */
 #include "scandisk.h"
 
@@ -64,6 +70,9 @@ static uint32_t img_base[MAX_IMG];     /* where the volume starts: a partition *
 static int      nimg, img_ro;
 static char     img_cwd[260];
 static char     undo_dir[260], boot_dir[260] = ".";
+static unsigned int reads, writes;      /* sector transfers so far */
+static unsigned int rfail_at, wfail_at; /* SDRFAIL, SDWFAIL: the one that fails */
+static int      io_log;                 /* SDIOLOG: every transfer is said */
 
 int main( void )
 {
@@ -74,6 +83,30 @@ int main( void )
 static void err( const char *msg )
 {
     sys_stdout( msg, str_len( msg ) );
+}
+
+static unsigned int env_number( const char *name )
+{
+    const char *text = sys_getenv( name );
+    unsigned int val = 0;
+
+    for ( ; text && *text >= '0' && *text <= '9'; text++ ) {
+        val = val * 10 + (unsigned int)(*text - '0');
+    }
+    return val;
+}
+
+/* a transfer counted, said, and failed when it is the one to fail */
+static int io_fails( const char *what, unsigned int *count, unsigned int fail_at, uint32_t lba, uint32_t secs )
+{
+    char line[80];
+
+    (*count)++;
+    if ( io_log ) {
+        sfmt( line, sizeof( line ), "  %s %u: sector %u, %u\r\n", what, *count, lba, secs );
+        sys_stdout( line, str_len( line ) );
+    }
+    return fail_at != 0 && *count == fail_at;
 }
 
 static int harness_option( const char *tok )
@@ -167,6 +200,9 @@ int sys_init( void )
     }
     tail[0] = ' ';
     str_cpy( tail + 1, cur );
+    rfail_at = env_number( "SDRFAIL" );
+    wfail_at = env_number( "SDWFAIL" );
+    io_log = env_number( "SDIOLOG" ) != 0;
     return 0;
 }
 
@@ -368,6 +404,9 @@ int sys_read_sec( int drv, uint32_t lba, uint32_t count, uint32_t bps, void *buf
     if ( which < 0 || seek_sec( which, lba ) != 0 ) {
         return 27;
     }
+    if ( io_fails( "read", &reads, rfail_at, lba, count ) ) {
+        return 23;                              /* a data error */
+    }
     if ( !ReadFile( img[which], buf, count * img_bps[which], &got, NULL ) ||
          got != count * img_bps[which] ) {
         return 27;
@@ -384,6 +423,9 @@ int sys_write_sec( int drv, uint32_t lba, uint32_t count, uint32_t bps, const vo
     (void)kind;
     if ( which < 0 || img_ro || seek_sec( which, lba ) != 0 ) {
         return 19;
+    }
+    if ( io_fails( "write", &writes, wfail_at, lba, count ) ) {
+        return 29;                              /* a write fault */
     }
     if ( !WriteFile( img[which], buf, count * img_bps[which], &put, NULL ) ||
          put != count * img_bps[which] ) {

@@ -1446,8 +1446,9 @@ for %%F in (CMD.EXE CHOICE.COM MORE.COM SORT.COM SYS.COM FORMAT.COM MEM.EXE FDIS
 for %%F in (QBASIC.EXE QBRUN.EXE) do TOOLS\D32BIND.EXE BIN\%%F TOOLS\D32STUB.EXE || goto :fail
 rem SETUP is the one with a 16-bit version of its own: the MS-DOS half
 rem upgrades the DOS it runs on, the PM-DOS half installs from a Setup
-rem disk.  See "SETUP" above.
-TOOLS\D32BIND.EXE BIN\SETUP.EXE CMD\SETUP\SETUP16.EXE || goto :fail
+rem disk.  See "SETUP" above.  It takes /T like the rest: Setup never
+rem looks behind its own image, and the zeros cost Setup disk 1 25K.
+TOOLS\D32BIND.EXE BIN\SETUP.EXE CMD\SETUP\SETUP16.EXE /T || goto :fail
 
 echo === HELLO.COM (a real 16-bit .COM, for the VDM) ===
 rem An ordinary real-mode DOS program.  It is not part of the kernel;

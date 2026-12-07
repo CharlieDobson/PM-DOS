@@ -45,6 +45,9 @@ extern VOLUME vol;
 #define CLUS_OK( clus ) ((clus) >= 2 && (clus) <= vol.maxclus)
 #define IS_EOC( val )   ((val) >= vol.eoc_min)
 
+/* no directory is read past 65536 entries, as in the DOS kernel */
+#define MAX_DIR_BYTES (65536ul * 32ul)
+
 int      vol_open( int drive );
 void     bpb_from_dpb( const uint8_t *dpb, uint8_t *sector ); /* for SYS_*.C */
 int      fat_load( void );
@@ -70,7 +73,8 @@ typedef struct {
 int  dir_load_root( DIRBUF *dir );                      /* uses FAT for FAT32 */
 int  dir_load_list( DIRBUF *dir, const U32LIST *clus ); /* explicit clusters */
 int  dir_load_chain( DIRBUF *dir, uint32_t first, uint32_t limit );
-int  dir_extend( DIRBUF *dir );                         /* FAT32: add cluster */
+int  dir_extend( DIRBUF *dir );         /* FAT32: add a cluster; with /F its
+                                           end mark, then the link, written */
 void dir_free( DIRBUF *dir );
 int  dir_write_entry( DIRBUF *dir, unsigned int idx );  /* honours vol.writes */
 

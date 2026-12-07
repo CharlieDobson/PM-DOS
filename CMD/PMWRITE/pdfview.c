@@ -253,7 +253,7 @@ int pdfview_render( int page, int32_t zoom, int turn, const PVBLOCK *block )
     return settle( why );
 }
 
-int pdfview_text( int page, char ***lines, int *count )
+int pdfview_text( int page, int codepage, char ***lines, int *count )
 {
     static char **block;
     TEXTPAGE *text;
@@ -271,7 +271,7 @@ int pdfview_text( int page, char ***lines, int *count )
     why = rt_setjmp( &trap );
     if ( why == 0 ) {
         pdf_page_begin();
-        text = text_extract( page );
+        text = text_extract( page, codepage );
         if ( text == NULL ) {
             why = PV_NOPAGE;
         } else if ( text->count > 0 ) {

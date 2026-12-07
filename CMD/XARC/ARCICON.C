@@ -305,48 +305,114 @@ int icon_folder( void )  { return s_folder; }
 int icon_file( void )    { return s_file; }
 int icon_mark( void )    { return s_mark; }
 
-/* by extension - the archive ones the same list XARC.C opens as archives,
-   so what is drawn as a parcel and what Enter opens are one answer */
-int icon_for_name( const char *name )
+/*---- What a file is, by its name -------------------------------------------
+ * One list answers both questions about a file: the icon its row gets, and
+ * what Enter does with it - opens it as an archive, shows it as text, or
+ * offers to extract it - so the picture and the action cannot disagree.
+ * .BAT is the one row with two different answers: a program to look at, and
+ * a text to read.  .EXE is not opened: a self-extractor would open, but so
+ * does every other program, and File > Browse Into is there for those.  A
+ * name with no extension at all - README, MAKEFILE - is nearly always text,
+ * and gets the plain page.
+ *
+ * The extension is the last component's: a dot in a folder name (V1.2\README)
+ * says nothing about the file.
+ *---------------------------------------------------------------------------*/
+#define FK_OTHER    0           /* Enter offers to extract it */
+#define FK_ARCHIVE  1           /* Enter opens it             */
+#define FK_TEXT     2           /* Enter shows it             */
+
+static const struct {
+    const char *ext;
+    const int  *icon;
+    int         kind;
+} kinds[] = {
+    { ".7Z",  &s_7z,    FK_ARCHIVE }, { ".ZIP", &s_zip,   FK_ARCHIVE },
+    { ".RAR", &s_rar,   FK_ARCHIVE }, { ".CAB", &s_cab,   FK_ARCHIVE },
+    { ".IMZ", &s_image, FK_ARCHIVE }, { ".IMG", &s_image, FK_ARCHIVE },
+    { ".IMA", &s_image, FK_ARCHIVE }, { ".DSK", &s_image, FK_ARCHIVE },
+    { ".EXE", &s_prog,  FK_OTHER },   { ".COM", &s_prog,  FK_OTHER },
+    { ".DLL", &s_prog,  FK_OTHER },   { ".BAT", &s_prog,  FK_TEXT },
+    { ".TXT", &s_text,  FK_TEXT },    { ".DOC", &s_text,  FK_TEXT },
+    { ".ME",  &s_text,  FK_TEXT },    { ".1ST", &s_text,  FK_TEXT },
+    { ".NFO", &s_text,  FK_TEXT },    { ".DIZ", &s_text,  FK_TEXT },
+    { ".ASC", &s_text,  FK_TEXT },    { ".MD",  &s_text,  FK_TEXT },
+    { ".LOG", &s_text,  FK_TEXT },    { ".INI", &s_text,  FK_TEXT },
+    { ".CFG", &s_text,  FK_TEXT },    { ".C",   &s_text,  FK_TEXT },
+    { ".H",   &s_text,  FK_TEXT },    { ".CPP", &s_text,  FK_TEXT },
+    { ".HPP", &s_text,  FK_TEXT },    { ".ASM", &s_text,  FK_TEXT },
+    { ".INC", &s_text,  FK_TEXT },    { NULL,   NULL,     FK_OTHER }
+};
+
+/* the extension of the last component of 'path', dot included, or NULL */
+const char *name_ext( const char *path )
 {
-    const char *dot = NULL;
+    const char *at, *dot = NULL;
+
+    if ( path == NULL ) {
+        return NULL;
+    }
+    for ( at = path; *at; at++ ) {
+        if ( *at == '\\' || *at == '/' || *at == ':' ) {
+            dot = NULL;
+        } else if ( *at == '.' ) {
+            dot = at;
+        }
+    }
+    return dot;
+}
+
+/* FK_* for 'name', and its icon in *icon when that is not NULL */
+static int kind_of( const char *name, int *icon )
+{
+    const char *ext = name_ext( name );
     char up[8];
     int at, len;
 
+    if ( icon != NULL ) {
+        *icon = s_file;
+    }
     if ( name == NULL ) {
-        return s_file;
+        return FK_OTHER;
     }
-    for ( at = 0; name[at]; at++ ) {
-        if ( name[at] == '.' ) {
-            dot = name + at;
-        }
+    if ( ext == NULL ) {
+        return FK_TEXT;
     }
-    if ( dot == NULL ) {
-        return s_file;
-    }
-    for ( len = 0; len < 7 && dot[len]; len++ ) {
-        up[len] = (char)toupper( (unsigned char)dot[len] );
+    for ( len = 0; len < 7 && ext[len]; len++ ) {
+        up[len] = (char)toupper( (unsigned char)ext[len] );
     }
     up[len] = 0;
-    if ( !strcmp( up, ".7Z" ) )  return s_7z;
-    if ( !strcmp( up, ".ZIP" ) ) return s_zip;
-    if ( !strcmp( up, ".RAR" ) ) return s_rar;
-    if ( !strcmp( up, ".CAB" ) ) return s_cab;
-    if ( len >= 2 && up[len - 1] == '_' ) return s_mslz;
-    if ( !strcmp( up, ".IMZ" ) || !strcmp( up, ".IMG" ) || !strcmp( up, ".IMA" )
-         || !strcmp( up, ".DSK" ) ) {
-        return s_image;
+    for ( at = 0; kinds[at].ext != NULL; at++ ) {
+        if ( !strcmp( up, kinds[at].ext ) ) {
+            if ( icon != NULL ) {
+                *icon = *kinds[at].icon;
+            }
+            return kinds[at].kind;
+        }
     }
-    if ( !strcmp( up, ".EXE" ) || !strcmp( up, ".COM" ) || !strcmp( up, ".BAT" )
-         || !strcmp( up, ".DLL" ) ) {
-        return s_prog;
+    if ( len >= 2 && up[len - 1] == '_' ) {     /* COMPRESS.EXE's: SETUP.EX_ */
+        if ( icon != NULL ) {
+            *icon = s_mslz;
+        }
+        return FK_ARCHIVE;
     }
-    if ( !strcmp( up, ".TXT" ) || !strcmp( up, ".DOC" ) || !strcmp( up, ".MD" )
-         || !strcmp( up, ".ME" ) || !strcmp( up, ".DIZ" ) || !strcmp( up, ".NFO" )
-         || !strcmp( up, ".INI" ) || !strcmp( up, ".LOG" ) || !strcmp( up, ".C" )
-         || !strcmp( up, ".H" ) || !strcmp( up, ".CPP" ) || !strcmp( up, ".HPP" )
-         || !strcmp( up, ".ASM" ) || !strcmp( up, ".INC" ) ) {
-        return s_text;
-    }
-    return s_file;
+    return FK_OTHER;
+}
+
+int icon_for_name( const char *name )
+{
+    int icon;
+
+    (void)kind_of( name, &icon );
+    return icon;
+}
+
+int name_is_archive( const char *name )
+{
+    return kind_of( name, NULL ) == FK_ARCHIVE;
+}
+
+int name_is_text( const char *name )
+{
+    return kind_of( name, NULL ) == FK_TEXT;
 }

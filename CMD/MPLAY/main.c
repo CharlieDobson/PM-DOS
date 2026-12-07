@@ -714,7 +714,10 @@ void cmd_do( int cmd )
         break;
     case CM_SAVELIST:
         str_cpyt( path, set.last_dir, sizeof( path ) );
-        str_catn( path, "PLAYLIST.M3U", sizeof( path ) );
+        len = str_len( path );
+        if ( !str_catn( path, "PLAYLIST.M3U", sizeof( path ) ) ) {
+            path[len] = 0;              /* the directory alone, with no part of a name */
+        }
         index = 0;
         if ( fbox_save( "Save Playlist", path, list_types, 1, &index ) ) {
             rc = plist_save( path );
@@ -991,11 +994,13 @@ static void key_do( int key )
 /* ------------------------------------------------------------------ */
 /* the start                                                           */
 /* ------------------------------------------------------------------ */
+/* the next word of the command line, or a name in quotes: 0 at the end,
+   1 a word, -1 a word longer than MAX holds (its start is in WORD) */
 static int next_word( const char **line, char *word, unsigned int max )
 {
     const char *at = *line;
     unsigned int len = 0;
-    int quoted = 0;
+    int quoted = 0, cut = 0;
 
     while ( *at == ' ' || *at == '\t' ) {
         at++;
@@ -1011,6 +1016,8 @@ static int next_word( const char **line, char *word, unsigned int max )
     while ( *at && (quoted ? *at != '"' : (*at != ' ' && *at != '\t')) ) {
         if ( len + 1 < max ) {
             word[len++] = *at;
+        } else {
+            cut = 1;
         }
         at++;
     }
@@ -1019,7 +1026,7 @@ static int next_word( const char **line, char *word, unsigned int max )
     }
     word[len] = 0;
     *line = at;
-    return 1;
+    return cut ? -1 : 1;
 }
 
 void screen_apply( int index )
@@ -1041,7 +1048,7 @@ void mp_main( void )
     static const int heights[] = { 480, 600, 768, 1024 };
     const char *line;
     char word[PATH_LEN];
-    int key, cmd, index, mode, want_w = -1, want_h = 0, ok;
+    int key, cmd, index, mode, want_w = -1, want_h = 0, ok, got;
 
     sys_init();
     sys_break_install();
@@ -1103,8 +1110,13 @@ void mp_main( void )
     key_idle = idle;
     /* the files on the command line, played from the first */
     line = sys_cmdline();
-    while ( next_word( &line, word, sizeof( word ) ) ) {
-        if ( word[0] != '/' ) {
+    while ( (got = next_word( &line, word, sizeof( word ) )) != 0 ) {
+        if ( word[0] == '/' ) {
+            continue;
+        }
+        if ( got < 0 ) {
+            msg_box2( word, "That name is too long.", MB_OK );  /* cut, it could be another file's */
+        } else {
             plist_add( word );
         }
     }

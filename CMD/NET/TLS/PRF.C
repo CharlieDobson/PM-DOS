@@ -5,59 +5,100 @@
 #include "sha.h"
 #include "sha512.h"
 #include <string.h>
-#include <stdlib.h>
+
+/* HMAC (RFC 2104) over the message one || two || three, hashed a piece
+   at a time, so nothing is put together in a buffer and nothing can
+   fail.  hlen 48 is HMAC-SHA384, anything else HMAC-SHA256; a piece may
+   be empty.  The output is written last, so 'out' may be 'one'. */
+static void hmac_parts( int hlen, const uint8_t *key, int keylen,
+                        const uint8_t *one, int onelen,
+                        const uint8_t *two, int twolen,
+                        const uint8_t *three, int threelen, uint8_t *out )
+{
+    SHA256_CTX ctx256;
+    SHA384_CTX ctx384;
+    uint8_t    k0[SHA384_BLOCK_LEN], pad[SHA384_BLOCK_LEN], inner[SHA384_DIGEST_LEN];
+    int        block = ( hlen == 48 ) ? SHA384_BLOCK_LEN : SHA_BLOCK_LEN;
+    int        i;
+
+    memset( k0, 0, sizeof( k0 ) );
+    if ( keylen > block ) {
+        if ( hlen == 48 ) {
+            sha384( key, (unsigned int)keylen, k0 );
+        } else {
+            sha256( key, (unsigned int)keylen, k0 );
+        }
+    } else {
+        memcpy( k0, key, keylen );
+    }
+
+    for ( i = 0; i < block; i++ ) pad[i] = (uint8_t)( k0[i] ^ 0x36 );
+    if ( hlen == 48 ) {
+        sha384_init( &ctx384 );
+        sha384_update( &ctx384, pad, (unsigned int)block );
+        sha384_update( &ctx384, one, (unsigned int)onelen );
+        sha384_update( &ctx384, two, (unsigned int)twolen );
+        sha384_update( &ctx384, three, (unsigned int)threelen );
+        sha384_final( &ctx384, inner );
+    } else {
+        sha256_init( &ctx256 );
+        sha256_update( &ctx256, pad, (unsigned int)block );
+        sha256_update( &ctx256, one, (unsigned int)onelen );
+        sha256_update( &ctx256, two, (unsigned int)twolen );
+        sha256_update( &ctx256, three, (unsigned int)threelen );
+        sha256_final( &ctx256, inner );
+    }
+
+    for ( i = 0; i < block; i++ ) pad[i] = (uint8_t)( k0[i] ^ 0x5C );
+    if ( hlen == 48 ) {
+        sha384_init( &ctx384 );
+        sha384_update( &ctx384, pad, (unsigned int)block );
+        sha384_update( &ctx384, inner, SHA384_DIGEST_LEN );
+        sha384_final( &ctx384, out );
+    } else {
+        sha256_init( &ctx256 );
+        sha256_update( &ctx256, pad, (unsigned int)block );
+        sha256_update( &ctx256, inner, SHA256_DIGEST_LEN );
+        sha256_final( &ctx256, out );
+    }
+}
+
+/* P_hash (RFC 5246 5) of hlen 32 (P_SHA256) or 48 (P_SHA384):
+     A(1) = HMAC(secret, label || seed),  A(i+1) = HMAC(secret, A(i)),
+     out  = HMAC(secret, A(1) || label || seed) || HMAC(secret, A(2) || ...
+   UNTIL 2026-12-06 EACH PRF PUT label || seed AND A(i) || label || seed
+   TOGETHER WITH malloc, and a failed one gave zeros for its output - for
+   the master secret, the key block or a Finished value, with nothing to
+   say so (CRYPTO-9).  The pieces are hashed where they lie now. */
+static void p_hash( int hlen, const uint8_t *secret, int secretlen,
+                    const char *label, const uint8_t *seed, int seedlen,
+                    uint8_t *out, int outlen )
+{
+    const uint8_t *lab = (const uint8_t *)label;
+    int     llen = (int)strlen( label ), done = 0, n;
+    uint8_t ahash[SHA384_DIGEST_LEN], block[SHA384_DIGEST_LEN];
+
+    if ( outlen <= 0 ) return;
+
+    hmac_parts( hlen, secret, secretlen, lab, llen, seed, seedlen, NULL, 0, ahash );
+    while ( done < outlen ) {
+        hmac_parts( hlen, secret, secretlen, ahash, hlen, lab, llen, seed, seedlen, block );
+        n = outlen - done;
+        if ( n > hlen ) n = hlen;
+        memcpy( out + done, block, n );
+        done += n;
+        hmac_parts( hlen, secret, secretlen, ahash, hlen, NULL, 0, NULL, 0, ahash );
+    }
+    memset( ahash, 0, sizeof( ahash ) );
+    memset( block, 0, sizeof( block ) );
+}
 
 void tls12_prf(const uint8_t *secret, int secretlen,
                const char *label,
                const uint8_t *seed, int seedlen,
                uint8_t *out, int outlen)
 {
-    int   llen = (int)strlen(label);
-    int   lslen = llen + seedlen;      /* the P_hash "seed" = label || seed */
-    uint8_t *ls;                       /* label || seed                     */
-    uint8_t *tmp;                      /* A(i) || label || seed             */
-    uint8_t A[SHA256_DIGEST_LEN];
-    uint8_t Anew[SHA256_DIGEST_LEN];
-    uint8_t block[SHA256_DIGEST_LEN];
-    int   done = 0;
-
-    if (outlen <= 0)
-        return;
-
-    ls  = (uint8_t *)malloc(lslen);
-    tmp = (uint8_t *)malloc(SHA256_DIGEST_LEN + lslen);
-    if (ls == NULL || tmp == NULL) {   /* out of memory: zero-fill defensively */
-        if (ls)  free(ls);
-        if (tmp) free(tmp);
-        memset(out, 0, outlen);
-        return;
-    }
-    memcpy(ls, label, llen);
-    memcpy(ls + llen, seed, seedlen);
-
-    /* A(1) = HMAC(secret, A(0)=seed) */
-    hmac_sha256(secret, secretlen, ls, lslen, A);
-
-    while (done < outlen) {
-        int n;
-        /* HMAC(secret, A(i) || seed) */
-        memcpy(tmp, A, SHA256_DIGEST_LEN);
-        memcpy(tmp + SHA256_DIGEST_LEN, ls, lslen);
-        hmac_sha256(secret, secretlen, tmp, SHA256_DIGEST_LEN + lslen, block);
-
-        n = outlen - done;
-        if (n > SHA256_DIGEST_LEN)
-            n = SHA256_DIGEST_LEN;
-        memcpy(out + done, block, n);
-        done += n;
-
-        /* A(i+1) = HMAC(secret, A(i)) */
-        hmac_sha256(secret, secretlen, A, SHA256_DIGEST_LEN, Anew);
-        memcpy(A, Anew, SHA256_DIGEST_LEN);
-    }
-
-    free(tmp);
-    free(ls);
+    p_hash( SHA256_DIGEST_LEN, secret, secretlen, label, seed, seedlen, out, outlen );
 }
 
 /* P_SHA384 variant (digest length 48).  Same structure as tls12_prf. */
@@ -66,48 +107,7 @@ void tls12_prf_sha384(const uint8_t *secret, int secretlen,
                       const uint8_t *seed, int seedlen,
                       uint8_t *out, int outlen)
 {
-    int   llen = (int)strlen(label);
-    int   lslen = llen + seedlen;
-    uint8_t *ls, *tmp;
-    uint8_t A[SHA384_DIGEST_LEN];
-    uint8_t Anew[SHA384_DIGEST_LEN];
-    uint8_t block[SHA384_DIGEST_LEN];
-    int   done = 0;
-
-    if (outlen <= 0)
-        return;
-
-    ls  = (uint8_t *)malloc(lslen);
-    tmp = (uint8_t *)malloc(SHA384_DIGEST_LEN + lslen);
-    if (ls == NULL || tmp == NULL) {
-        if (ls)  free(ls);
-        if (tmp) free(tmp);
-        memset(out, 0, outlen);
-        return;
-    }
-    memcpy(ls, label, llen);
-    memcpy(ls + llen, seed, seedlen);
-
-    hmac_sha384(secret, secretlen, ls, lslen, A);   /* A(1) */
-
-    while (done < outlen) {
-        int n;
-        memcpy(tmp, A, SHA384_DIGEST_LEN);
-        memcpy(tmp + SHA384_DIGEST_LEN, ls, lslen);
-        hmac_sha384(secret, secretlen, tmp, SHA384_DIGEST_LEN + lslen, block);
-
-        n = outlen - done;
-        if (n > SHA384_DIGEST_LEN)
-            n = SHA384_DIGEST_LEN;
-        memcpy(out + done, block, n);
-        done += n;
-
-        hmac_sha384(secret, secretlen, A, SHA384_DIGEST_LEN, Anew);
-        memcpy(A, Anew, SHA384_DIGEST_LEN);
-    }
-
-    free(tmp);
-    free(ls);
+    p_hash( SHA384_DIGEST_LEN, secret, secretlen, label, seed, seedlen, out, outlen );
 }
 
 /* --------------------------------------------------------------------------

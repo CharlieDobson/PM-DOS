@@ -328,10 +328,14 @@ int card_send( const uint8_t *frame, unsigned int len )
 {
     volatile VDESC *desc;
     uint8_t *buf;
-    unsigned int n, index;
+    unsigned int index;
+    NET_WAIT wait;
 
     tx_reclaim();
-    for ( n = 0; n < 400000L && tx_prod - tx_cons >= TXBUF; n++ ) tx_reclaim();
+    if ( tx_prod - tx_cons >= TXBUF ) {
+        net_wait_begin( &wait, NET_TXWAIT_US );
+        while ( tx_prod - tx_cons >= TXBUF && !net_wait_over( &wait ) ) tx_reclaim();
+    }
     if ( tx_prod - tx_cons >= TXBUF ) { net_stats.txerrors++; return 0; }
     buf = txbuf[tx_prod % TXBUF];
     if ( len < 60 ) {

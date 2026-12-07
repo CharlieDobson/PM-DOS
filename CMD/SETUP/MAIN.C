@@ -1071,7 +1071,10 @@ static void windows_only( void )
     path_join( path, path, "TCPIP.SYS", sizeof( path ) );
     opt.want_net = cfg_has_device( "TCPIP.SYS" ) || plat_get_attr( path, &attr ) == 0;
     opt.win_change = windows_page( 1 );
-    copy_all();
+    /* Windows' settings never name files that were not copied */
+    if ( copy_all() ) {
+        cannot_text( tx_copy_part );
+    }
     if ( opt.win_change && win_apply() ) {
         cannot_text( tx_w_cant );
     }
@@ -1139,20 +1142,46 @@ static void windows_done( void )
     dlg_run( &dlg, A_NOTE, tx_keys_e, keys, 0 );
 }
 
-static void complete( int floppy )
+/* CONFIG.SYS or AUTOEXEC.BAT that Setup could not write (CF_ bits),
+   named before the last box */
+static void cfg_failed( int bad )
+{
+    char names[48], one[20], text[120];
+
+    if ( !bad ) {
+        return;
+    }
+    names[0] = 0;
+    if ( bad & CF_CONFIG ) {
+        sfmt( names, sizeof( names ), "%c:\\CONFIG.SYS", tgt.final );
+    }
+    if ( bad & CF_AUTOEXEC ) {
+        sfmt( one, sizeof( one ), "%c:\\AUTOEXEC.BAT", tgt.final );
+        if ( names[0] ) {
+            str_catn( names, tx_and, sizeof( names ) );
+        }
+        str_catn( names, one, sizeof( names ) );
+    }
+    sfmt( text, sizeof( text ), tx_cant_cfg, names );
+    ui_notice( "", text, A_BAR, tx_keys_e );
+}
+
+/* "whole" = every file copied and written: only then does the box say
+   PM-DOS is installed */
+static void complete( int floppy, int whole )
 {
     static const int keys[] = { K_ENTER, 0 };
     char line[80], old[100], kept[300];
     DLG dlg;
 
-    dlg_start( &dlg, floppy ? "" : tx_done_title, 48 );
+    dlg_start( &dlg, floppy || !whole ? "" : tx_done_title, 48 );
     dlg_blank( &dlg );
     if ( floppy ) {
         dlg_para( &dlg, tx_fl_done );
         dlg_blank( &dlg );
         dlg_bullet( &dlg, tx_leave_enter );
     } else {
-        sfmt( line, sizeof( line ), tx_done_1, inf.version );
+        sfmt( line, sizeof( line ), whole ? tx_done_1 : tx_done_part, inf.version );
         dlg_para( &dlg, line );
         if ( tgt.state == TG_MSDOS ) {
             sfmt( old, sizeof( old ), tx_done_old, undo_dir() );
@@ -1262,7 +1291,7 @@ static void switches( int *floppy )
 void setup_main( void )
 {
     char name[16];
-    int floppy = 0, rc, resumed;
+    int floppy = 0, resumed, stopped, bad;
 
     test_mode = plat_getenv( "SETUPTEST" ) != NULL;
     mem_set( &opt, 0, sizeof( opt ) );
@@ -1346,7 +1375,7 @@ void setup_main( void )
         if ( floppy_install() ) {
             leave( 1 );
         }
-        complete( 1 );
+        complete( 1, 1 );
         leave( 0 );
     }
 
@@ -1378,23 +1407,29 @@ void setup_main( void )
             undo_disk();
         }
     }
-    copy_all();
+    /* A copy that was stopped, or a CONFIG.SYS or AUTOEXEC.BAT that could
+       not be written, is said, and the last box does not say PM-DOS is
+       installed */
+    stopped = copy_all();
+    if ( stopped ) {
+        ui_notice( "", tx_copy_part, A_BAR, tx_keys_e );
+    }
     if ( tgt.state == TG_MSDOS ) {
-        rc = cfg_upgrade( 1 );
+        bad = cfg_upgrade( 1 );
     } else if ( tgt.state == TG_PMDOS ) {
-        rc = opt.nls_changed ? cfg_upgrade( 0 ) : 0;
+        bad = opt.nls_changed ? cfg_upgrade( 0 ) : 0;
     } else {
-        rc = cfg_write_new();
+        bad = cfg_write_new();
     }
     /* Networking's lines go in a new system and over another DOS; a
        PM-DOS upgrade keeps its CONFIG.SYS as it is */
     if ( opt.want_net && tgt.state != TG_PMDOS ) {
-        rc |= cfg_net();
+        bad |= cfg_net();
     }
+    cfg_failed( bad );
     if ( opt.want_win && opt.win_change && win_apply() ) {
         ui_notice( "", tx_w_cant, A_BAR, tx_keys_e );
     }
-    (void)rc;
     if ( disk_bootable() ) {
         cannot( tx_cant_boot );
     }
@@ -1402,6 +1437,6 @@ void setup_main( void )
     undo_finish();
     plat_flush();
     remove_disks();
-    complete( 0 );
+    complete( 0, !stopped && !bad );
     restart();
 }

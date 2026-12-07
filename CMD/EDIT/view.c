@@ -4,10 +4,12 @@
  *
  * THE CURSOR IS A SCREEN COLUMN, not a byte, and it may stand past the
  * end of the line: DOS's editor lets it, and typing there fills the gap
- * with spaces.  Inside the text it only ever stands at the start of a
- * character - a tab is crossed in one step - so turning it into a byte
- * (doc_index_of) is exact wherever something can be typed.  "want" is
- * the column Up and Down try to get back to across shorter lines.
+ * with spaces.  The keys that move it a character or a word stop only
+ * at the start of one - a tab is crossed in one step.  Ctrl+PgUp and
+ * PgDn, the scroll bar and a bookmark move it by columns and can leave
+ * it inside a tab's: doc_index_of then answers the tab, and Backspace
+ * there takes the tab.  "want" is the column Up and Down try to get
+ * back to across shorter lines.
  *
  * A SELECTION is the stretch between an anchor and the cursor, a
  * character at a time, lines included.  Shift with any movement key
@@ -171,6 +173,17 @@ void view_goto( VIEW *view, unsigned int line, unsigned int col, int select )
     view_keep_visible( view );
 }
 
+/* a delete that joins two lines: one that would leave a line longer
+   than MAX_LINE is refused, and said so */
+static int join_fits( VIEW *view, POS from, POS to )
+{
+    if ( to.line > from.line && doc_joined_len( view->doc, from, to ) > MAX_LINE ) {
+        line_too_long();
+        return 0;
+    }
+    return 1;
+}
+
 void view_delete_sel( VIEW *view )
 {
     POS from, to;
@@ -180,6 +193,9 @@ void view_delete_sel( VIEW *view )
         return;
     }
     view_sel_range( view, &from, &to );
+    if ( !join_fits( view, from, to ) ) {
+        return;
+    }
     if ( doc_delete( view->doc, from, to ) ) {
         view->sel = 0;
         view->line = from.line;
@@ -643,6 +659,9 @@ static void back_space( VIEW *view )
         from.col = doc_line( view->doc, from.line )->len;
         to.line = view->line;
         to.col = 0;
+        if ( !join_fits( view, from, to ) ) {
+            return;
+        }
         if ( !doc_delete( view->doc, from, to ) ) {
             out_of_memory();
             return;
@@ -655,7 +674,11 @@ static void back_space( VIEW *view )
         to.line = view->line;
         to.col = doc_index_of( view->doc, text, view->col );
         from.line = view->line;
-        from.col = to.col - 1;
+        if ( doc_col_of( view->doc, text, to.col ) < view->col ) {
+            from.col = to.col++;                /* inside a tab's columns: the tab goes */
+        } else {
+            from.col = to.col - 1;
+        }
         doc_delete( view->doc, from, to );
         view->col = doc_col_of( view->doc, cur_line( view ), from.col );
     }
@@ -688,6 +711,9 @@ static void delete_char( VIEW *view )
         }
         to.line = view->line + 1;
         to.col = 0;
+    }
+    if ( !join_fits( view, from, to ) ) {
+        return;
     }
     if ( !doc_delete( view->doc, from, to ) ) {
         out_of_memory();

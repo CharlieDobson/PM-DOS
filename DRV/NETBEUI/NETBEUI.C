@@ -41,6 +41,44 @@
 
 #define NULL ((void *)0)
 
+uint32_t int_off( void );
+#pragma aux int_off = "pushfd" "pop eax" "cli" value [eax] modify exact [eax];
+void     int_back( uint32_t flags );
+#pragma aux int_back = "push eax" "popfd" parm [eax] modify exact [];
+
+/* A TICK COUNT THAT DOES NOT GO BACK, as TCPIP.SYS keeps (TCPIP.C).
+   nds_ticks() is the BIOS's count at 40:6C, and that goes back to 0 at
+   midnight.  Every deadline here is a count compared by difference, so a
+   deadline set before midnight for after it was not met until the same
+   time the next day: an I-frame lost in the last second of the day was
+   never sent again and its link never declared down, and a call begun
+   then never failed - the session hung with its drive still connected.
+   This counts on across midnight instead.  A count that goes back by
+   more than an hour's worth is not midnight but a program setting the
+   clock, and counts as no time.  Ticks and calls both ask, so the
+   interrupts are off while it adds. */
+#define TICKS_PER_DAY 1573040UL
+#define TICKS_HOUR    65543UL
+
+static uint32_t tk_bios, tk_count;
+
+static uint32_t ticks( void )
+{
+    uint32_t flags = int_off();
+    uint32_t bios = nds_ticks(), step;
+
+    if ( bios >= tk_bios ) step = bios - tk_bios;
+    else {
+        step = TICKS_PER_DAY - tk_bios + bios;
+        if ( step > TICKS_HOUR ) step = 0;
+    }
+    tk_bios = bios;
+    tk_count += step;
+    bios = tk_count;
+    int_back( flags );
+    return bios;
+}
+
 /* ---------------------------------------------------------------- */
 /* the wire                                                          */
 /* ---------------------------------------------------------------- */
@@ -428,10 +466,17 @@ static void ctl_queue( LINK *l, const uint8_t *h )
     l->ctl_n++;
 }
 
-/* send the I-frame built in l->frame (its N(S) and N(R) set now) */
+/* send the I-frame built in l->frame, its N(R) and poll bit set now.
+   ITS N(S) IS THE ONE IT WAS FIRST SENT WITH (link_send_i).  It was set
+   here from V(S), which link_send_i moves on as soon as the frame has
+   gone, so every frame sent again - after T1, an RNR or a REJ - carried
+   the next frame's number.  The other end took the resend of a frame it
+   never had as one out of order, or the resend of a frame it had as a new
+   one, never acknowledged it, and the link went down after N2 tries with
+   every session on it: a cable out for a moment during a copy lost the
+   NET USE drive (2026-12-06). */
 static void link_put_i( LINK *l, uint8_t pf )
 {
-    l->frame[16] = (uint8_t)( l->vs << 1 );
     l->frame[17] = (uint8_t)( ( l->vr << 1 ) | ( pf ? 1 : 0 ) );
     nic_send( l->frame, l->flen );
     l->ackowed = 0;                     /* N(R) went with it */
@@ -451,11 +496,12 @@ static void link_send_i( LINK *l, const uint8_t *h, const uint8_t *data, unsigne
     mem_copy( f + 18, h, NB_IHDR );
     if ( dlen ) mem_copy( f + 18 + NB_IHDR, data, dlen );
     l->flen = ETH_HDR + llen;
+    f[16] = (uint8_t)( l->vs << 1 );    /* N(S), for good */
     link_put_i( l, 0 );
     l->vs = (uint8_t)( ( l->vs + 1 ) & 0x7F );
     l->unacked = 1;
     l->tries = 0;
-    l->t1_at = nds_ticks() + T1;
+    l->t1_at = ticks() + T1;
 }
 
 /* N(R) came: with one frame out, it is acknowledged when N(R) is V(S) */
@@ -739,7 +785,7 @@ static void ui_in( const uint8_t *src, const uint8_t *p, unsigned int plen )
             s->qcorr = rc;              /* the caller's NAME_QUERY correlator */
             s->rsn = lsn;               /* the caller's session number */
             s->sent_si = 0;
-            s->at = nds_ticks() + T_SESSION;
+            s->at = ticks() + T_SESSION;
         }
         ui_send( src, NB_NAME_RECOGNIZED, 0, s->lsn, rc, s->icorr, p + 28, my_names[n] );
         break;
@@ -770,7 +816,7 @@ static void ui_in( const uint8_t *src, const uint8_t *p, unsigned int plen )
                 if ( l == NULL ) { s->state = NBX_FAIL; s->err = NBE_LINK; break; }
                 l->state = LS_SETUP;
                 l->tries = 0;
-                l->t1_at = nds_ticks() + T1;
+                l->t1_at = ticks() + T1;
                 u_send( src, SAP_NB, U_SABME | U_PF, NULL, 0 );
             }
             s->link = link_index( l );
@@ -889,12 +935,12 @@ static void frame_in( const uint8_t *f, unsigned int len )
     case S_RR:  l->busy = 0; break;
     case S_RNR:                         /* busy, but there: start counting again */
         l->busy = 1;
-        l->t1_at = nds_ticks() + T1;
+        l->t1_at = ticks() + T1;
         if ( cr ) l->tries = 0;
         break;
     case S_REJ:
         l->busy = 0;
-        if ( l->unacked ) { link_put_i( l, 0 ); l->t1_at = nds_ticks() + T1; }
+        if ( l->unacked ) { link_put_i( l, 0 ); l->t1_at = ticks() + T1; }
         break;
     }
     if ( !cr && pf ) {                  /* a poll: answer where we are */
@@ -931,7 +977,7 @@ static void pump( void )
 
 static void timers( void )
 {
-    uint32_t now = nds_ticks();
+    uint32_t now = ticks();
     int i;
 
     for ( i = 0; i < LINK_MAX; i++ ) {
@@ -998,7 +1044,7 @@ static SESS *sess_open( void )
         s->tx = (uint8_t *)nds_alloc( NB_MSGMAX );
         if ( s->rx == NULL || s->tx == NULL ) { sess_buffers_free( s ); return NULL; }
         s->lsn = lsn_alloc();
-        s->started = nds_ticks();
+        s->started = ticks();
         return s;
     }
     return NULL;
@@ -1050,7 +1096,7 @@ static int do_find( void *buf, uint32_t len, uint32_t *answer )
         find.tries = 0;
         find.state = NBF_PENDING;
         find.active = 1;
-        find.at = nds_ticks() + T_QUERY;
+        find.at = ticks() + T_QUERY;
         ui_send( nb_group, NB_NAME_QUERY, 0, 0, 0, find.corr, find.name, my_names[0] );
     }
     req->state = NBF_PENDING;
@@ -1073,7 +1119,7 @@ static int do_call( void *buf, uint32_t len, uint32_t *answer )
     s->state = NBX_CALLING;
     s->step = SS_QUERY;
     s->qcorr = new_corr();
-    s->at = nds_ticks() + T_QUERY;
+    s->at = ticks() + T_QUERY;
     ui_send( nb_group, NB_NAME_QUERY, 0, s->lsn, 0, s->qcorr, s->rname, my_names[0] );
     *answer = (uint32_t)( s - sess ) + 1;
     return 0;
@@ -1319,8 +1365,8 @@ int __cdecl nd_init( const char *line )
     for ( round = 0; round < N_QUERY && !name_conflict; round++ ) {
         for ( n = 0; n < 2; n++ )
             ui_send( nb_group, NB_ADD_NAME_QUERY, 0, 0, 0, add_corr, NULL, my_names[n] );
-        start = nds_ticks();
-        while ( !name_conflict && nds_ticks() - start < T_QUERY ) ;
+        start = ticks();
+        while ( !name_conflict && ticks() - start < T_QUERY ) ;
     }
     if ( name_conflict ) {
         running = 0;

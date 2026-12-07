@@ -68,8 +68,7 @@ static void seg_print( void *ctx, const LSEG *seg )
     case SEG_TEXT:
     case SEG_MADE:
         for ( index = 0; index < seg->count; index++ ) {
-            put_unit( col + (int)index, seg->upper && seg->text[index] >= 'a' && seg->text[index] <= 'z' ?
-                      (uint32_t)seg->text[index] - 0x20 : seg->text[index] );
+            put_unit( col + (int)index, seg->upper ? wch_upper( seg->text[index] ) : seg->text[index] );
         }
         break;
     case SEG_TAB:

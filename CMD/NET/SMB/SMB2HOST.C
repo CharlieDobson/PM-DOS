@@ -1,6 +1,6 @@
 /* ==========================================================================
- * SMB2HOST.C - prove SMB2.C on the host over Winsock before the VM.
- *   wcl386 -q -bt=nt -fe=smb2host.exe smb2host.c smb2.c smbcrypt.c wsock32.lib
+ * SMB2HOST.C - prove SMB2.C on the host over Winsock before the VM.  In CMD\NET\SMB:
+ *   wcl386 -q -bt=nt -i=..\TLS -fe=smb2host.exe smb2host.c smb2.c smbcrypt.c smbsign.c ..\TLS\sha.c ..\TLS\sha512.c ..\TLS\aes.c wsock32.lib
  *   smb2host.exe [ip] [share] [user] [pass] [domain]
  * Defaults: 127.0.0.1 PMSHARE pmdostest PmdosSmb!2026 <computername>
  * ========================================================================== */

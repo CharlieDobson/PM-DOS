@@ -400,6 +400,33 @@ static void rx_drain( void )
     }
 }
 
+/* THE RING RAN OVER: the DP8390's recovery, as NE2000.SYS has it, and in
+   the datasheet's order.  The chip is stopped, given the 1.6 ms the
+   datasheet asks for to finish a frame on the wire (its reset bit is
+   not a sure sign), the remote count cleared, started in loopback,
+   drained, and taken out of loopback; a transmit the stop cut off is
+   sent again.  Draining with the chip running, as this did before, can
+   leave a real WD8003 or WD8013 not receiving, or lose the frame being
+   sent - and the 8-bit board's ring is only four frames long */
+static void card_overflow( void )
+{
+    int resend;
+
+    net_stats.overflows++;
+    resend = ( nic_rd( NE_CR ) & CR_TXP ) != 0;
+    nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STP );
+    net_delay_us( 1600 );
+    nic_wr( NE_RBCR0, 0 );
+    nic_wr( NE_RBCR1, 0 );
+    if ( resend && ( nic_rd( NE_ISR ) & ( ISR_PTX | ISR_TXE ) ) ) resend = 0;
+    nic_wr( NE_TCR, TCR_LB );
+    nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STA );
+    rx_drain();
+    nic_wr( NE_ISR, ISR_OVW );
+    nic_wr( NE_TCR, 0 );
+    if ( resend ) nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_TXP | CR_STA );
+}
+
 int card_service( void )
 {
     uint8_t  isr;
@@ -411,7 +438,9 @@ int card_service( void )
         isr = nic_rd( NE_ISR );
         if ( !( isr & ISR_ALL ) ) break;
         mine = 1;
-        if ( isr & ( ISR_PRX | ISR_RXE ) ) {
+        if ( isr & ISR_OVW ) {
+            card_overflow();
+        } else if ( isr & ( ISR_PRX | ISR_RXE ) ) {
             nic_wr( NE_ISR, ISR_PRX | ISR_RXE );
             if ( isr & ISR_RXE ) net_stats.rxerrors++;
             rx_drain();
@@ -420,7 +449,6 @@ int card_service( void )
             nic_wr( NE_ISR, ISR_PTX | ISR_TXE );
             if ( isr & ISR_TXE ) net_stats.txerrors++;
         }
-        if ( isr & ISR_OVW ) { nic_wr( NE_ISR, ISR_OVW ); net_stats.overflows++; rx_drain(); }
         if ( isr & ISR_CNT ) nic_wr( NE_ISR, ISR_CNT );
     }
     return mine;

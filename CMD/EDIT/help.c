@@ -26,7 +26,7 @@ static const char *const topic_index[] = {
     "@JChanging text",
     "@KPrinting",
     "@LSettings",
-    "@MColours",
+    "@MColors",
     "@NThe mouse",
     NULL
 };
@@ -215,11 +215,11 @@ static const char *const topic_settings[] = {
 };
 
 static const char *const topic_colors[] = {
-    "Colours",
+    "Colors",
     "",
     "Choose the part of the screen - the text, the menus and dialogs,",
     "or the status bar - and a foreground and background for it.  The",
-    "colours last until the editor is left.",
+    "colors last until the editor is left.",
     "",
     "@AThe list of subjects",
     NULL
@@ -367,10 +367,12 @@ void help_show( int topic_no )
                 link = line;
                 key = K_ENTER;
             }
-            if ( key == K_TAB && link >= 0 ) {
-                link = next_link( topic, count, link, 1 );
-            } else if ( key == K_SHTAB && link >= 0 ) {
-                link = next_link( topic, count, link, -1 );
+            /* with no link chosen - a scroll lets go of it - Tab looks
+               from the top of the box down, Shift+Tab from its foot up */
+            if ( key == K_TAB ) {
+                link = next_link( topic, count, link >= 0 ? link : first - 1, 1 );
+            } else if ( key == K_SHTAB ) {
+                link = next_link( topic, count, link >= 0 ? link : first + rows, -1 );
             } else if ( key == K_DOWN ) {
                 if ( first + rows < count ) {
                     first++;

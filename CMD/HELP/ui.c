@@ -524,7 +524,7 @@ static void draw_list( DLG *dlg, CTL *ctl, int focus )
 
 void dlg_draw( DLG *dlg )
 {
-    int index, row, col, len;
+    int index, row, col, len, shown;
     CTL *ctl;
     const char *text, *end;
     uint8_t attr;
@@ -560,7 +560,13 @@ void dlg_draw( DLG *dlg )
             while ( *text ) {
                 end = str_chr( text, '\n' );
                 len = end ? (int)(end - text) : (int)str_len( text );
-                scr_putn( row++, ctl->width ? col + (ctl->width - len) / 2 : col, text, len,
+                /* a line wider than its room - a long path - is cut at
+                   the edge, not drawn over the frame */
+                shown = ctl->width ? ctl->width : dlg->cols - 1 - ctl->col;
+                if ( shown > len ) {
+                    shown = len;
+                }
+                scr_putn( row++, ctl->width ? col + (ctl->width - shown) / 2 : col, text, shown,
                           pal.dlg );
                 text += len + (end ? 1 : 0);
             }
@@ -1013,6 +1019,9 @@ int dlg_run( DLG *dlg )
             answer = dlg_mouse( dlg, &armed );
             continue;
         }
+        /* Shift selects only in the text: in a field, a list or a row
+           of buttons a moving key with Shift is the key alone */
+        key &= ~K_SHIFT;
         ctl = &dlg->ctl[dlg->focus];
         switch ( key ) {
         case K_ESC:
@@ -1100,10 +1109,16 @@ int msg_box2( const char *line1, const char *line2, int buttons, const char *hel
     CTL ctl[5];
     DLG dlg;
     int width, len, nbtn = 0, index, col, total = 0;
+    unsigned int room = sizeof( text );
     static const char *labels[4];
     static int ids[4];
 
-    str_cpyn( text, line1, sizeof( text ) );
+    /* a first line too long for both is cut, and a short second line -
+       the reason, or the question - is kept whole */
+    if ( line2 && *line2 && str_len( line2 ) < sizeof( text ) / 2 ) {
+        room -= str_len( line2 ) + 1;
+    }
+    str_cpyn( text, line1, room );
     if ( line2 && *line2 ) {
         str_catn( text, "\n", sizeof( text ) );
         str_catn( text, line2, sizeof( text ) );

@@ -85,7 +85,7 @@ int make_full( const char *in, char *out )
     abs[2] = '\\';
     abs[3] = 0;
     if ( !is_sep( rest[0] ) ) {
-        rc = sys_get_cwd( drv, abs + 3 );
+        rc = sys_get_cwd( drv, abs + 3, sizeof( abs ) - 3 );
         if ( rc != 0 ) {
             return rc;
         }

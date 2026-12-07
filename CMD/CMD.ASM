@@ -3929,6 +3929,33 @@ cyo_done:
         call    cp_parse
         jc      cp_usage
 
+;--- one item after the sources, and no more -------------------------
+; After the first item and whatever '+' joins to it, ONE item may stand
+; on its own: the destination.  A second is refused before anything is
+; read or made, as MS-DOS 6.22 refuses it - "COPY A B C" and "COPY A+B
+; C D" are both "Too many parameters" there, where taking the extra
+; items as sources would write over the last one.  It is also what a
+; quoted long name in a .BAT file comes to, where a quote is an
+; ordinary character: COPY X "A B" is the three items X, "A and B".
+        xor     ecx,ecx                 ; items no '+' joins, after the first
+        mov     ebx,1
+cp_unj:
+        cmp     ebx,[cp_nitem]
+        jae     cp_unjdone
+        cmp     byte ptr [cp_glue+ebx],0
+        jne     cp_unjnext
+        inc     ecx
+cp_unjnext:
+        inc     ebx
+        jmp     short cp_unj
+cp_unjdone:
+        cmp     ecx,1
+        jbe     cp_destq
+        mov     edx,OFFSET msg_manyparm
+        call    print
+        ret
+cp_destq:
+
 ;--- who is the destination? -----------------------------------------
         mov     ebx,[cp_nitem]
         cmp     ebx,1
@@ -4037,7 +4064,9 @@ cp_finish:
         cmp     dword ptr [cp_count],0
         jne     cp_report
         cmp     dword ptr [cp_nskip],0  ; nothing copied because the answer
-        jne     cp_report               ; was No: "0 file(s) copied", as DOS
+        jne     cp_report               ; was No, or because the file was
+                                        ; its own destination: "0 file(s)
+                                        ; copied", as DOS
         mov     edx,OFFSET msg_notfound
         call    print
         ret
@@ -4611,8 +4640,9 @@ cpx_chosen:
         jc      cpx_go
         mov     edx,OFFSET msg_self     ; reading into our own output
         call    print
-        clc
-        ret
+        inc     dword ptr [cp_nskip]    ; refused, not missing: the report
+        clc                             ; is "0 file(s) copied", as MS-DOS
+        ret                             ; 6.22 gives it, not "File not found"
 
 cpx_go:
         push    esi
@@ -7875,6 +7905,7 @@ msg_dup     db  'Duplicate file name',13,10,'$'
 msg_badparam db 'Invalid parameter',13,10,'$'
 msg_rwmem   db  'Insufficient memory',13,10,'$'
 msg_toomany db  'Too many open files',13,10,'$'
+msg_manyparm db 'Too many parameters',13,10,'$'
 msg_genfail db  'General failure',13,10,'$'
 msg_sure    db  'All files in the directory will be deleted!',13,10
             db  'Are you sure (Y/N)? ','$'
@@ -7974,7 +8005,8 @@ cp_zbyte    db  0                       ; and the one written to end the
 cp_nitem    dd  0
 cp_first    dd  0                       ; first source item to copy
 cp_count    dd  0                       ; files copied, for the report
-cp_nskip    dd  0                       ; ...and the ones the answer skipped
+cp_nskip    dd  0                       ; ...and the ones passed over: the
+                                        ; answer was No, or onto itself
 cp_dstptr   dd  0                       ; 0 = no destination named
 cp_hdl      dw  0
 cp_pend     db  0                       ; a '+' is waiting for its item

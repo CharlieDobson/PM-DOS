@@ -1126,6 +1126,19 @@ int gfx_get_px( int x, int y )
     return gpages[gapage][(unsigned int)y * (unsigned int)gm->w + (unsigned int)x];
 }
 
+/* one pixel of a page from POKE or BLOAD: a write to video memory is not
+   held to the viewport, only to the screen */
+void gfx_poke_px( int page, int x, int y, int c )
+{
+    if ( gm == NULL || page < 0 || page >= gm->pages || x < 0 || x >= gm->w || y < 0 || y >= gm->h ) {
+        return;
+    }
+    gpages[page][(unsigned int)y * (unsigned int)gm->w + (unsigned int)x] = (uint8_t)c;
+    if ( page == gvpage ) {
+        mark( x, y, x, y );
+    }
+}
+
 /* a run of one row, for BF and PAINT: x0 <= x1 */
 void gfx_hline( int x0, int x1, int y, int c )
 {

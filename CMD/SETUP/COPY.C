@@ -444,13 +444,29 @@ void source_again( void )
     }
 }
 
+/* A read-only, hidden or system file refuses 3Ch and 41h: those
+   attributes taken off a file Setup is about to write over or delete.
+   -> the attributes it had, 0 when there is no such file */
+uint16_t attr_off( const char *path )
+{
+    uint16_t attr;
+
+    if ( plat_get_attr( path, &attr ) ) {
+        return 0;
+    }
+    if ( attr & (FA_RDONLY | FA_HIDDEN | FA_SYSTEM) ) {
+        plat_set_attr( path, 0 );
+    }
+    return attr;
+}
+
 /* One try at a file.  -> 0 done, 1 the source could not be read, 2
    "dest" could not be written.  A failed try leaves no "dest" and
    takes back what it added to the gauge. */
 static int copy_try( const INFFILE *file, const char *dest, int quiet )
 {
     char src[PATHLEN];
-    uint16_t in, out, date, time, attr;
+    uint16_t in, out, date, time;
     uint32_t written = 0, gauge_at = gauge_done;
     SINK sink;
     int rc;
@@ -465,10 +481,7 @@ static int copy_try( const INFFILE *file, const char *dest, int quiet )
     if ( plat_get_ftime( in, &date, &time ) ) {
         date = time = 0;
     }
-    /* a read-only, hidden or system file of that name would refuse 3Ch */
-    if ( plat_get_attr( dest, &attr ) == 0 && (attr & (FA_RDONLY | FA_HIDDEN | FA_SYSTEM)) ) {
-        plat_set_attr( dest, 0 );
-    }
+    attr_off( dest );
     if ( plat_create( dest, &out ) ) {
         plat_close( in );
         return 2;
@@ -766,13 +779,11 @@ int held_copy( HELD *held, const INFFILE *file )
    what is held and takes back what the gauge counted, for a retry. */
 int held_write( HELD *held, const char *path, uint16_t attr )
 {
-    uint16_t handle, done, old;
+    uint16_t handle, done;
     uint32_t gauge_at = gauge_done;
     int i, rc = 0;
 
-    if ( plat_get_attr( path, &old ) == 0 && (old & (FA_RDONLY | FA_HIDDEN | FA_SYSTEM)) ) {
-        plat_set_attr( path, 0 );
-    }
+    attr_off( path );
     if ( plat_create( path, &handle ) ) {
         return 1;
     }

@@ -301,6 +301,19 @@ static void test_dns( void )
     else { out_str( "no answer (no resolver?)" ); note(); }
 }
 
+/* A socket closed, used or not: the stack does not know when a program
+   ends, and keeps a socket nobody closed until the machine restarts.
+   -> 0, which is what open_connect gives for no connection */
+static int sock_close( uint32_t handle )
+{
+    SOCK_HANDLE hreq;
+    int err;
+
+    hreq.handle = handle;
+    sk( SOCK_CLOSE, &hreq, sizeof( hreq ), &err );
+    return 0;
+}
+
 static int open_connect( int type, uint32_t ip, uint16_t port )
 {
     SOCK_OPENREQ oreq;
@@ -319,17 +332,19 @@ static int open_connect( int type, uint32_t ip, uint16_t port )
     creq.ip = ip;
     creq.port = port;
     sk( SOCK_CONNECT, &creq, sizeof( creq ), &err );
-    if ( err ) return 0;
+    if ( err ) return sock_close( handle );
 
     start = now_cs();
     for ( ;; ) {
         mem_zero( &st, sizeof( st ) );
         st.handle = handle;
         state = sk( SOCK_STATE, &st, SOCKSTAT_LEN, &err );
-        if ( err ) return 0;
-        if ( state == SS_ESTABLISHED ) return (int)handle;
-        if ( state == SS_ERROR || state == SS_CLOSED ) return 0;
-        if ( since( start ) > WAIT_CONN ) return 0;
+        if ( err ) return sock_close( handle );
+        /* SS_CLOSING too, as SOCKLIB's sl_connect: a server that accepts
+           and ends at once was connected to, and the read says so */
+        if ( state == SS_ESTABLISHED || state == SS_CLOSING ) return (int)handle;
+        if ( state == SS_ERROR || state == SS_CLOSED ) return sock_close( handle );
+        if ( since( start ) > WAIT_CONN ) return sock_close( handle );
     }
 }
 
@@ -356,7 +371,6 @@ static void test_tcp( void )
     static const char request[] =
         "GET / HTTP/1.0\r\nHost: example.com\r\nConnection: close\r\n\r\n";
     SOCK_IO *msg = (SOCK_IO *)io;
-    SOCK_HANDLE hreq;
     SOCK_STAT st;
     unsigned int start, got, total = 0, state;
     uint32_t ip;
@@ -375,7 +389,7 @@ static void test_tcp( void )
     msg->len = sizeof( request ) - 1;
     for ( i = 0; i < (int)msg->len; i++ ) io[SOCK_IO_HDR + i] = (uint8_t)request[i];
     got = sk( SOCK_SEND, io, SOCK_IO_HDR + msg->len, &err );
-    if ( err ) { out_str( "send failed" ); fail(); return; }
+    if ( err ) { sock_close( (uint32_t)handle ); out_str( "send failed" ); fail(); return; }
 
     start = now_cs();
     for ( ;; ) {
@@ -395,8 +409,7 @@ static void test_tcp( void )
         }
     }
 
-    hreq.handle = handle;
-    sk( SOCK_CLOSE, &hreq, sizeof( hreq ), &err );
+    sock_close( (uint32_t)handle );
 
     out_ip( ip );
     out_str( ", " );

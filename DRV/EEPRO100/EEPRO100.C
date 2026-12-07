@@ -84,7 +84,8 @@
 #define TXCBSZ      ( 16 + 8 + 1536 )   /* the block, its one buffer entry, the frame */
 #define RFD_SIZE    1520                /* what a descriptor may be given */
 
-#define SPIN        400000L
+#define SPIN        400000L             /* port reads: the bus times these */
+#define CB_WAIT_US  100000              /* a command block, in microseconds */
 
 static uint8_t *rfd[RFDN];              /* receive frame descriptors */
 static uint8_t *txcb[TXN];              /* transmit command blocks */
@@ -258,16 +259,16 @@ int card_find( void )
     return 0;
 }
 
-/* run one command block through the CU and wait for it to complete */
+/* run one command block through the CU and wait for it to complete:
+   an address setup or a configure takes microseconds */
 static int run_cb( uint8_t *cb )
 {
-    unsigned int n;
+    NET_WAIT wait;
 
     if ( !scb_cmd( CUC_START, (uint32_t)cb ) ) return 0;
-    for ( n = 0; n < SPIN; n++ ) {
-        if ( *(volatile uint16_t *)cb & CB_C ) return 1;
-    }
-    return 0;
+    net_wait_begin( &wait, CB_WAIT_US );
+    while ( !( *(volatile uint16_t *)cb & CB_C ) && !net_wait_over( &wait ) ) ;
+    return ( *(volatile uint16_t *)cb & CB_C ) != 0;
 }
 
 int card_setup( void )

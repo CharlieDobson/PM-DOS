@@ -49,10 +49,13 @@ char *xa_lstrcpyn( char *dst, const char *src, int count );
 #define lstrlen( s )    ((int)strlen( s ))
 #define wsprintf        sprintf
 
-/* A name in a 7z or a RAR5 is Unicode; DOS's is a byte a character.  Each
-   code point below 256 becomes the byte of the same value and anything
-   above it '_', and MultiByteToWideChar is the exact inverse, so a name
-   the writer stores comes back unchanged. */
+/* A name in an archive is Unicode (a 7z's UTF-16, a RAR5's and a zip's
+   UTF-8, a CAB's when it says so); DOS's is a byte a character in the
+   code page in use.  Both go through that page's table of what 80h to FFh
+   are (PMDOSPLT.C), and a character the page has not got becomes '_'.
+   MultiByteToWideChar is the inverse, so a name XARC stores from the disk
+   comes back as the same bytes under the same code page.  cp, flags,
+   defChar and usedDef are not looked at. */
 int  WideCharToMultiByte( unsigned cp, DWORD flags,
                           const WCHAR *wstr, int wlen,
                           char *dst, int dstBytes,

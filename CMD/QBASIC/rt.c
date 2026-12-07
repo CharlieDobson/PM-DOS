@@ -55,31 +55,29 @@ char *str_cpy( char *dst, const char *src )
     return start;
 }
 
-/* a copy that stops short of "max" bytes including the NUL */
+/* a copy that stops short of "max" bytes including the NUL: what fits is
+   copied and ended, and 0 says the text was cut */
 int str_cpyn( char *dst, const char *src, unsigned int max )
 {
     unsigned int len = str_len( src );
 
+    if ( max == 0 ) {
+        return 0;
+    }
     if ( len + 1 > max ) {
+        mem_cpy( dst, src, max - 1 );
+        dst[max - 1] = 0;
         return 0;
     }
     mem_cpy( dst, src, len + 1 );
     return 1;
 }
 
-/* as much of src as fits in max bytes, always ended */
+/* as much of src as fits in max bytes, always ended: str_cpyn when the
+   caller does not ask whether the text was cut */
 void str_cpyt( char *dst, const char *src, unsigned int max )
 {
-    unsigned int len = str_len( src );
-
-    if ( max == 0 ) {
-        return;
-    }
-    if ( len > max - 1 ) {
-        len = max - 1;
-    }
-    mem_cpy( dst, src, len );
-    dst[len] = 0;
+    str_cpyn( dst, src, max );
 }
 
 int str_catn( char *dst, const char *src, unsigned int max )

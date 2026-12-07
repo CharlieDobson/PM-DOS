@@ -1961,6 +1961,14 @@ SYM *c_label_ref( int module_level )
     if ( cc->immediate && (sym == NULL || sym->addr == NOADDR) ) {
         c_fail( "Label not defined" );      /* nothing is left to define it */
     }
+    /* as QBasic: a DEF FN's labels are reached only from inside it, and
+       ON ERROR, RESUME, RESTORE, RUN and an event's GOSUB reach only the
+       labels outside every DEF FN (define_label checks a reference made
+       before its label) */
+    cc->label_in_fn = module_level ? 0 : cc->in_deffn + 1;
+    if ( sym != NULL && sym->addr != NOADDR && sym->in_fn != cc->label_in_fn && !cc->checking ) {
+        c_fail( "Label not defined" );
+    }
     if ( sym == NULL ) {
         sym = sym_add( scope, upper, 0, SK_LABEL );
     }
@@ -1984,6 +1992,7 @@ void c_emit_label( SYM *label )
     fix->line = cc->line;
     fix->col = tok->col;
     fix->len = tok->len;
+    fix->in_fn = cc->label_in_fn;
     fix->next = label->fixups;
     label->fixups = fix;
     c_emit32( 0 );

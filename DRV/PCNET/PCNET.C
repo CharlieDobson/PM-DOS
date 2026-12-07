@@ -54,7 +54,6 @@
 #define TLEN_RLEN   0x2030      /* RLEN=3 at bits 4-7, TLEN=2 at 12-15 */
 
 #define SPIN_INIT   1000000L
-#define SPIN_TX     400000L
 
 static volatile uint32_t *rxr, *txr; /* the rings, four dwords a descriptor */
 static uint8_t *rxbuf[RXN];
@@ -176,13 +175,12 @@ int card_send( const uint8_t *frame, unsigned int len )
     static uint8_t pad[64];
     int entry = tx_cur;
     volatile uint32_t *d = txr + entry * 4;
-    unsigned int n;
+    NET_WAIT wait;
 
     if ( d[1] & OWN ) {
-        for ( n = 0; n < SPIN_TX; n++ ) {
-            if ( !( d[1] & OWN ) ) break;
-        }
-        if ( n == SPIN_TX ) { net_stats.txerrors++; return 0; }
+        net_wait_begin( &wait, NET_TXWAIT_US );
+        while ( ( d[1] & OWN ) && !net_wait_over( &wait ) ) ;
+        if ( d[1] & OWN ) { net_stats.txerrors++; return 0; }
     }
     if ( len < 60 ) {
         net_memzero( pad, sizeof( pad ) );

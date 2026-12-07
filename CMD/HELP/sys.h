@@ -106,7 +106,7 @@ void  sys_find_close( uint32_t handle );
 int   sys_get_drive( void );
 void  sys_set_drive( int drv );
 int   sys_drive_valid( int drv );
-int   sys_get_cwd( int drv, char *buf );    /* "DIR\SUB", no drive, no lead '\' */
+int   sys_get_cwd( int drv, char *buf, unsigned int max );  /* "DIR\SUB", no drive, no lead '\' */
 int   sys_chdir( const char *path );
 int   sys_truename( const char *path, char *out, int form );
 

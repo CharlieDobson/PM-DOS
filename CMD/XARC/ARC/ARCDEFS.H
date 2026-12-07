@@ -290,6 +290,16 @@ void   ArcMemReportKB( uint32_t *sysFreeKB, uint32_t *largestKB, uint32_t *budge
 void ArcFsName( char *dst, int dstSize, const char *name, int isDir );
 void ArcResetNames( void );
 
+/*---- A stored UTF-8 name into the local code page ------------------------- *
+ * For the formats that store names in UTF-8: RAR5 always, a cabinet's files
+ * with attribute 80h.  'srcLen' bytes of 'src' (RAR5 names are not NUL-ended;
+ * a NUL ends the name early), decoded to UTF-16 and through
+ * WideCharToMultiByte, the way SZARC turns 7z's UTF-16 names into the code
+ * page.  A malformed sequence, and anything outside the 16-bit range, becomes
+ * '_'.  At most SZ_MAX_NAME - 1 characters; 'dst' is always NUL-ended.
+ *-------------------------------------------------------------------------- */
+void ArcUtf8Name( const char *src, int srcLen, char *dst, int dstSize );
+
 /*---- What ArcFsName decided about the entry it was just given ------------- *
  * Not every stored name turns into a file.  Two cases produce no output at
  * all, and neither of them can be reported through 'dst', because a path is

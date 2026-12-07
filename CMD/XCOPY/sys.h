@@ -60,7 +60,7 @@ int   sys_lfn( void );                      /* the long-name calls answer */
 
 int   sys_get_drive( void );
 int   sys_drive_valid( int drv );
-int   sys_get_cwd( int drv, char *buf );    /* "DIR\SUB", no drive, no lead '\' */
+int   sys_get_cwd( int drv, char *buf, unsigned int max );  /* "DIR\SUB", no drive, no lead '\' */
 int   sys_truename( const char *path, char *out, int form );   /* 7160h CL */
 int   sys_get_attr( const char *path, uint16_t *attr );
 int   sys_set_attr( const char *path, uint16_t attr );

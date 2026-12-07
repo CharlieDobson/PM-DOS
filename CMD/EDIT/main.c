@@ -84,6 +84,12 @@ void out_of_memory( void )
     }
 }
 
+/* a join or a change refused: the line it would make is past MAX_LINE */
+void line_too_long( void )
+{
+    msg_box( "A line cannot be longer than 4096 characters.", MB_OK );
+}
+
 void app_status( const char *text )
 {
     status_hint = text;
@@ -244,6 +250,33 @@ static void full_name( const char *path, char *out )
     }
 }
 
+/* a complaint from the command line, said once the screen is up: a
+   short second line - the reason - is kept whole, and the first is cut
+   to leave room for it */
+static void pending_two( const char *line1, const char *line2 )
+{
+    unsigned int room = sizeof( pending );
+
+    if ( pending[0] == 0 ) {
+        if ( str_len( line2 ) < sizeof( pending ) / 2 ) {
+            room -= str_len( line2 ) + 1;
+        }
+        str_cpyn( pending, line1, room );
+        str_catn( pending, "\n", sizeof( pending ) );
+        str_catn( pending, line2, sizeof( pending ) );
+    }
+}
+
+/* why "path" did not open: in a box, or kept for when the screen is up */
+static void open_failed( const char *path, int rc )
+{
+    if ( ui_ready ) {
+        msg_box2( path, err_text( rc ), MB_OK );
+    } else {
+        pending_two( path, err_text( rc ) );
+    }
+}
+
 /* open "path" in the active window.  From the command line a name that
    is not there is a new file of that name; from the dialog it is an
    error.  1 = the window shows it now. */
@@ -281,13 +314,7 @@ static int open_file( const char *path, int from_cmdline )
     }
     if ( rc != 0 ) {
         doc_free( doc );
-        if ( ui_ready ) {
-            msg_box2( path, err_text( rc ), MB_OK );
-        } else if ( pending[0] == 0 ) {
-            str_cpyn( pending, path, sizeof( pending ) );
-            str_catn( pending, "\n", sizeof( pending ) );
-            str_catn( pending, err_text( rc ), sizeof( pending ) );
-        }
+        open_failed( path, rc );
         return 0;
     }
     add_doc( doc );
@@ -299,9 +326,11 @@ static int open_file( const char *path, int from_cmdline )
             msg_box2( "Lines longer than 4096 characters have been split.",
                       "Saving the file will keep them split.", MB_OK );
         } else if ( pending[0] == 0 ) {
-            str_cpyn( pending, doc->name, sizeof( pending ) );
-            str_catn( pending, ": lines longer than 4096 characters\nhave been split.",
-                      sizeof( pending ) );
+            static const char said[] = ": lines longer than 4096 characters\nhave been split.";
+
+            /* the name is cut to leave room for what is said of it */
+            str_cpyn( pending, doc->name, sizeof( pending ) - (sizeof( said ) - 1) );
+            str_catn( pending, said, sizeof( pending ) );
         }
     }
     return 1;
@@ -676,17 +705,18 @@ static void open_arg( const char *arg )
     mem_cpy( dir, arg, len );
     dir[len] = 0;
     if ( sys_find_first( arg, ATTR_READONLY | ATTR_ARCHIVE, &rec, &handle ) != 0 ) {
-        if ( pending[0] == 0 ) {
-            str_cpyn( pending, arg, sizeof( pending ) );
-            str_catn( pending, "\nNo files match it.", sizeof( pending ) );
-        }
+        pending_two( arg, "No files match it." );
         return;
     }
     do {
         if ( !(rec.attr & ATTR_DIR) && ndocs < MAX_DOCS ) {
-            str_cpyn( path, dir, sizeof( path ) );
-            str_catn( path, short_names ? rec.alias : rec.name, sizeof( path ) );
-            open_file( path, 1 );
+            /* a name cut short would be another file's, or a new one */
+            if ( str_cpyn( path, dir, sizeof( path ) )
+                 && str_catn( path, short_names ? rec.alias : rec.name, sizeof( path ) ) ) {
+                open_file( path, 1 );
+            } else {
+                open_failed( path, ERR_NOPATH );
+            }
         }
     } while ( sys_find_next( handle, &rec ) == 0 );
     sys_find_close( handle );

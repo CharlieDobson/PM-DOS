@@ -1059,16 +1059,34 @@ static int ini_path( char *path, unsigned int max )
         return 0;
     }
     str_fit( path, sys_program_dir(), max );
-    str_catn( path, "DOSSHELL.INI", max );
+    return str_catn( path, "DOSSHELL.INI", max );  /* cut, the name would be another file's */
+}
+
+/* THE FILE IS NEVER WRITTEN OVER ITSELF.  ini_save writes the new one
+   beside it under this name - the same name with the extension $$$ -
+   and puts it in the old one's place only when the whole of it is on
+   the disk.  A write that fails leaves the old file as it was.  1, or 0
+   when the name will not fit. */
+static int ini_temp( const char *path, char *tmp, unsigned int max )
+{
+    const char *dot = str_rchr( path_name( path ), '.' );
+    unsigned int keep = dot ? (unsigned int)(dot - path) : str_len( path );
+
+    if ( keep + 5 > max ) {
+        return 0;
+    }
+    mem_cpy( tmp, path, keep );
+    /* a settings file that is itself named .$$$ takes .$$1 */
+    str_cpy( tmp + keep, dot && str_icmp( dot, ".$$$" ) == 0 ? ".$$1" : ".$$$" );
     return 1;
 }
 
 void ini_load( void )
 {
-    char path[PATH_MAX], *key, *value;
+    char path[PATH_MAX], tmp[PATH_MAX], *key, *value;
     uint32_t handle, size = 0;
     unsigned int done = 0;
-    int section = 0, have_groups = 0;
+    int section = 0, have_groups = 0, rc = ERR_NOFILE;
 
     items = (PITEM *)xalloc( (unsigned int)(MAX_ITEMS + 1) * sizeof( PITEM ) );
     mem_set( items, 0, (unsigned int)(MAX_ITEMS + 1) * sizeof( PITEM ) );
@@ -1078,7 +1096,16 @@ void ini_load( void )
     items[0].parent = -1;
     str_cpy( items[0].title, "Main" );
 
-    if ( ini_path( path, sizeof( path ) ) && sys_open_read( path, &handle ) == 0 ) {
+    if ( ini_path( path, sizeof( path ) ) ) {
+        rc = sys_open_read( path, &handle );
+        /* no file, but the new one beside it: a save that stopped
+           between taking the old file away and renaming the new one,
+           which by then was whole */
+        if ( rc == ERR_NOFILE && ini_temp( path, tmp, sizeof( tmp ) ) ) {
+            rc = sys_open_read( tmp, &handle );
+        }
+    }
+    if ( rc == 0 ) {
         if ( sys_file_size( handle, &size ) == 0 && size > 0 && size < 0x40000UL ) {
             ini_buf = (char *)try_alloc( size + 1 );
             if ( ini_buf ) {
@@ -1226,14 +1253,14 @@ void ini_save( void )
 {
     static const char *const views[] = { "single", "dual", "all", "program/file", "program" };
     static const char *const sorts[] = { "name", "extension", "date", "size", "diskorder" };
-    char path[PATH_MAX];
-    int index;
+    char path[PATH_MAX], tmp[PATH_MAX];
+    int index, rc;
 
-    if ( !ini_path( path, sizeof( path ) ) ) {
+    if ( !ini_path( path, sizeof( path ) ) || !ini_temp( path, tmp, sizeof( tmp ) ) ) {
         return;
     }
     sys_crit_seen();
-    if ( sys_create( path, &out_handle ) != 0 ) {
+    if ( sys_create( tmp, &out_handle ) != 0 ) {
         sys_crit_seen();
         return;                         /* a disk that cannot be written: no matter */
     }
@@ -1259,6 +1286,19 @@ void ini_save( void )
     out( "\r\n[programstarter]\r\n" );
     write_item( 0, 0 );
     out_flush();
-    sys_close( out_handle );
+    if ( sys_close( out_handle ) != 0 ) {
+        out_failed = 1;
+    }
+    /* Whole: the old file out of the way, then the new one renamed into
+       its place - and should the rename fail, ini_load reads the new
+       one where it is.  Not whole: the old file stays as it was.  What
+       goes is not kept for UNDELETE, any more than the file the old
+       way wrote over itself was. */
+    rc = out_failed ? -1 : sys_delete_nokeep( path );
+    if ( rc == 0 || rc == ERR_NOFILE ) {
+        sys_rename( tmp, path );
+    } else {
+        sys_delete_nokeep( tmp );
+    }
     sys_crit_seen();
 }

@@ -66,6 +66,29 @@ static void note( uint16_t uni, fx xpos, fx ypos, fx advance, fx size )
     char_count++;
 }
 
+/* A character as the text screen shows it, in "codepage": the cells
+   into "out" (eight bytes), and how many.  None for a character that is
+   no character - a control, a joiner, a private one; a space for one
+   that is a space of some width. */
+static int text_cells( int codepage, uint16_t uni, char *out )
+{
+    if ( uni < 0x20 || uni == 0x7F ) {
+        if ( uni == 9 ) {
+            out[0] = ' ';
+            return 1;
+        }
+        return 0;
+    }
+    if ( uni == 0xA0 || (uni >= 0x2000 && uni <= 0x200A) ) {
+        out[0] = ' ';
+        return 1;
+    }
+    if ( (uni >= 0x200B && uni <= 0x200F) || uni == 0xFEFF || (uni >= 0xE000 && uni <= 0xF8FF) ) {
+        return 0;
+    }
+    return cp_screen( codepage, uni, out );
+}
+
 /* by height, or across within "count" that are one line */
 static void sort_chars( TCHAR *list, unsigned int count, int across )
 {
@@ -87,14 +110,14 @@ static void sort_chars( TCHAR *list, unsigned int count, int across )
     }
 }
 
-TEXTPAGE *text_extract( int index )
+TEXTPAGE *text_extract( int index, int codepage )
 {
     static char line[LINE_MAX + 8];
     PAGE page;
     VIEW view;
     TEXTPAGE *tp;
     TCHAR *ch;
-    char **lines, cells[4];
+    char **lines, cells[8];
     unsigned int start, end, at, sum = 0, seen = 0, line_cap, count = 0;
     int32_t cell, left = 0x7FFFFFFFL, top, tall, gap, prev_end, prev_y = -1, prev_tall = 0, target;
     int col, cells_count, index2, blank;
@@ -156,7 +179,7 @@ TEXTPAGE *text_extract( int index )
         prev_end = 0;
         for ( at = start; at < end; at++ ) {
             ch = &chars[at];
-            cells_count = uni_to_cp437( ch->uni, cells );
+            cells_count = text_cells( codepage, ch->uni, cells );
             if ( cells_count == 0 ) {
                 continue;
             }

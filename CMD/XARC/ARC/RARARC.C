@@ -1382,8 +1382,11 @@ static void SolidFlush( SolidSink *s )
 
 static void SolidFinishFile( SolidSink *s )
 {
+    int wrote;
+
     if ( s->curIdx < 0 ) return;
     SolidFlush( s );
+    wrote = ( s->out != NULL );
     if ( s->out ) { fclose( s->out ); s->out = NULL; }
     if ( s->rc == SZ_OK && s->curReq )
     {
@@ -1400,6 +1403,11 @@ static void SolidFinishFile( SolidSink *s )
             if ( e->dosAttr ) SetFileDosAttr( s->outPath, e->attrib, 0 );
         }
     }
+    /* A member whose last write or CRC failed is not left on disk under its
+     * own name, looking whole: the non-solid path, RAR5, CAB and SZDD all
+     * remove a failed file too.  Only a file this run created is touched. */
+    if ( wrote && s->rc != SZ_OK )
+        remove( s->outPath );
     s->curIdx = -1;
 }
 
@@ -1620,8 +1628,21 @@ static int SolidExtract( RarArchive *z, const int *indices, int count,
                 rc = SZ_ERR_BADPASS;
         }
 
-        if ( rc == SZ_OK ) { SolidFinishFile( &sink ); rc = sink.rc; }
-        if ( sink.out ) fclose( sink.out );
+        /* The member still open when the chain stops.  Complete - the chain
+         * stopped on a later member, before its first byte - it is checked
+         * and kept or removed like any other.  Cut short, it is removed:
+         * out is set only for a file this run created, so a file kept by a
+         * declined overwrite is never touched. */
+        if ( rc == SZ_OK || ( sink.curIdx >= 0 && sink.fileRemaining == 0 ) )
+        {
+            SolidFinishFile( &sink );
+            if ( rc == SZ_OK ) rc = sink.rc;
+        }
+        if ( sink.out )
+        {
+            fclose( sink.out );
+            remove( sink.outPath );
+        }
         if ( packBuf ) free( packBuf );
         if ( ctx3 ) Rar3Free( ctx3 );
         if ( ctx2 ) Rar2Free( ctx2 );

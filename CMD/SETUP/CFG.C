@@ -168,12 +168,43 @@ int lines_read( LINES *lines, const char *path )
     return 0;
 }
 
+/* "path" with the extension .$$$, in the same directory: where a file
+   Setup rewrites is written first.  1 = there is no such name */
+static int temp_path( char *temp, const char *path, int max )
+{
+    char *dot, *slash;
+
+    str_cpyn( temp, path, max );
+    dot = str_rchr( temp, '.' );
+    slash = str_rchr( temp, '\\' );
+    if ( dot == NULL || (slash && dot < slash) ) {
+        dot = temp + str_len( temp );
+    }
+    if ( (int)(dot - temp) + 5 > max ) {
+        return 1;
+    }
+    *dot = 0;
+    str_catn( temp, ".$$$", max );
+    return !str_icmp( temp, path );
+}
+
+/* The lines as the file "path".  They go into a new file beside it
+   (NAME.$$$), which takes the old file's place only once every line is
+   written: a full disk or a write error leaves the old file as it was.
+   A read-only, hidden or system file keeps those attributes.  0 = the
+   file is written whole */
 int lines_write( LINES *lines, const char *path )
 {
-    uint16_t handle, done;
+    char temp[PATHLEN];
+    uint16_t handle, done, attr;
     int i, rc = 0;
 
-    if ( plat_create( path, &handle ) ) {
+    if ( temp_path( temp, path, sizeof( temp ) ) ) {
+        return 1;
+    }
+    attr_off( temp );                   /* one a stopped Setup left */
+    plat_delete( temp );
+    if ( plat_create( temp, &handle ) ) {
         return 1;
     }
     for ( i = 0; i < lines->n && rc == 0; i++ ) {
@@ -186,7 +217,28 @@ int lines_write( LINES *lines, const char *path )
     if ( plat_close( handle ) ) {
         rc = 1;
     }
-    return rc;
+    if ( rc == 0 ) {
+        /* the old file goes only now: 56h does not write over a file */
+        attr = attr_off( path ) & (FA_RDONLY | FA_HIDDEN | FA_SYSTEM | FA_ARCH);
+        rc = plat_delete( path );
+        if ( rc == E_NOFILE ) {
+            rc = 0;                     /* a new file */
+        }
+        if ( rc == 0 ) {
+            if ( plat_rename( temp, path ) ) {
+                return 1;               /* the new text is left in NAME.$$$ */
+            }
+            if ( attr & (FA_RDONLY | FA_HIDDEN | FA_SYSTEM) ) {
+                plat_set_attr( path, (uint16_t)(attr | FA_ARCH) );
+            }
+            return 0;
+        }
+        if ( attr & (FA_RDONLY | FA_HIDDEN | FA_SYSTEM) ) {
+            plat_set_attr( path, attr );        /* left as it was */
+        }
+    }
+    plat_delete( temp );
+    return 1;
 }
 
 /* "C:\CONFIG.SYS" on the drive as it is now */
@@ -290,6 +342,18 @@ const char *bat_command( const char *line )
         }
     }
     return line;
+}
+
+/* what follows a batch command's word ("GR,,C:\DOS\KEYBOARD.SYS" after
+   "C:\DOS\KEYB.COM"): the word ends where program_of ends it, at a
+   blank, a tab or a '/', however long its path */
+const char *bat_args( const char *cmd )
+{
+    cmd = skip_blanks( cmd );
+    while ( *cmd && *cmd != ' ' && *cmd != '\t' && *cmd != '/' ) {
+        cmd++;
+    }
+    return skip_blanks( cmd );
 }
 
 static int named_in( char **list, int count, const char *name )
@@ -440,7 +504,7 @@ void cfg_read_current( void )
             const KEYBDEF *kb;
             char code[4];
             int n = 0;
-            cmd = skip_blanks( cmd + 4 );
+            cmd = bat_args( cmd );
             while ( n < 2 && *cmd && *cmd != ',' && *cmd != ' ' ) {
                 code[n++] = (char)ch_upper( (uint8_t)*cmd++ );
             }
@@ -538,10 +602,18 @@ static int write_template( char **tmpl, int count, const char *name, int is_cfg 
     return rc;
 }
 
+/* -> the files not written (CF_) */
 int cfg_write_new( void )
 {
-    return write_template( inf.config, inf.nconfig, "CONFIG.SYS", 1 ) |
-           write_template( inf.autoexec, inf.nautoexec, "AUTOEXEC.BAT", 0 );
+    int bad = 0;
+
+    if ( write_template( inf.config, inf.nconfig, "CONFIG.SYS", 1 ) ) {
+        bad |= CF_CONFIG;
+    }
+    if ( write_template( inf.autoexec, inf.nautoexec, "AUTOEXEC.BAT", 0 ) ) {
+        bad |= CF_AUTOEXEC;
+    }
+    return bad;
 }
 
 /* ------------------------------------------------------------------ */
@@ -815,12 +887,19 @@ static int upgrade_autoexec( int full )
 }
 
 /* full = an upgrade from another DOS; 0 = a reinstall of PM-DOS, which
-   changes only the country and keyboard lines */
+   changes only the country and keyboard lines.  -> the files not
+   changed (CF_) */
 int cfg_upgrade( int full )
 {
-    int emm_ems = 0;
+    int emm_ems = 0, bad = 0;
 
-    return upgrade_config( full, &emm_ems ) | upgrade_autoexec( full );
+    if ( upgrade_config( full, &emm_ems ) ) {
+        bad |= CF_CONFIG;
+    }
+    if ( upgrade_autoexec( full ) ) {
+        bad |= CF_AUTOEXEC;
+    }
+    return bad;
 }
 
 /* The first of "names" a DEVICE=, DEVICEHIGH=, INSTALL= or INSTALLHIGH=
@@ -862,7 +941,7 @@ int cfg_has_device( const char *name )
    TCPIP.SYS and SMBFS.SYS), %DOSDIR% filled in, unless CONFIG.SYS
    loads TCPIP.SYS already.  They go before the first [menu] block, where
    every configuration reads them, or at the end of a file with none.
-   0 = done or nothing to do */
+   0 = done or nothing to do, CF_CONFIG = CONFIG.SYS not changed */
 int cfg_net( void )
 {
     LINES lines;
@@ -874,7 +953,7 @@ int cfg_net( void )
     }
     root_path( path, "CONFIG.SYS" );
     if ( lines_read( &lines, path ) ) {
-        return 1;
+        return CF_CONFIG;
     }
     for ( at = 0; at < lines.n; at++ ) {
         if ( *skip_blanks( lines.line[at] ) == '[' ) {
@@ -889,7 +968,7 @@ int cfg_net( void )
     }
     rc = lines_write( &lines, path );
     lines_free( &lines );
-    return rc;
+    return rc ? CF_CONFIG : 0;
 }
 
 /* a startup floppy's two files */

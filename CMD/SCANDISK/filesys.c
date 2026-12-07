@@ -110,56 +110,78 @@ static int next_name( DIRBUF *root, uint8_t *name, unsigned int *seq )
     return 0;
 }
 
-/* a free slot in the root: a deleted entry, or the end marker */
-static unsigned int free_slot( DIRBUF *root, unsigned int *pos )
+/* A free slot in the root, a deleted entry or the end marker, into
+   *slot: 0.  -1 when the root has no room for one, -2 when the cluster
+   it was to grow by would not take a write. */
+static int free_slot( DIRBUF *root, unsigned int *pos, unsigned int *slot )
 {
     unsigned int idx;
     uint8_t first;
+    int rc;
 
     for ( ;; ) {
         for ( idx = *pos; idx < root->nent; idx++ ) {
             first = root->data[idx * DE_LEN];
+            if ( first == 0 && idx + 1 == root->nent && !root->fixed_root &&
+                 root->clus.count != 0 &&
+                 CLUS_OK( fat_get( root->clus.items[root->clus.count - 1] ) ) ) {
+                /* an end mark in the last entry loaded, with the chain
+                   going on past the 2 MB limit: the entry after it is
+                   on disk, not here, and cannot be made the end mark
+                   (as CHKDSK's LOST.C and LABEL's FAT.C have it) */
+                break;
+            }
             if ( first == DEL_MARK || first == 0 ) {
                 *pos = idx + 1;
                 /* the entry after a used end marker is the end now */
                 if ( first == 0 && idx + 1 < root->nent ) {
                     root->data[(idx + 1) * DE_LEN] = 0;
                 }
-                return idx;
+                *slot = idx;
+                return 0;
             }
         }
         *pos = root->nent;
-        if ( dir_extend( root ) != 0 ) {        /* FAT32 only */
-            return 0xFFFFFFFFul;
+        rc = dir_extend( root );                /* FAT32 only */
+        if ( rc != 0 ) {
+            return rc;
         }
         st.root_clus++;
     }
 }
 
-/* each chain a file in the root; -> how many were made */
-static unsigned int recover( unsigned int chains )
+/* each chain a file in the root; -> how many were made.  *why is NULL
+   when the root's room is what ran out, or else what went wrong. */
+static unsigned int recover( unsigned int chains, const char **why )
 {
-    DIRBUF root;
+    HOLD *hold = hold_new();    /* the root */
+    DIRBUF *root = &hold->dir;
     uint32_t     clus;
     unsigned int slot, pos = 0, seq = 0, made = 0;
     uint32_t     len, walk;
     uint64_t size;
     uint8_t *ent, name[11];
-    int bad = 0;
+    int rc;
 
-    if ( dir_load_root( &root ) != 0 ) {
-        dir_free( &root );
+    *why = NULL;
+    if ( dir_load_root( root ) != 0 ) {
+        hold_end( hold );
+        *why = "The root directory cannot be read.";
         return 0;
     }
     for ( clus = 2; clus <= vol.maxclus && made < chains; clus++ ) {
         if ( (vol.map[clus] & (MF_HEAD | MF_LOST)) != (MF_HEAD | MF_LOST) ) {
             continue;
         }
-        slot = free_slot( &root, &pos );
-        if ( slot == 0xFFFFFFFFul || !next_name( &root, name, &seq ) ) {
+        rc = free_slot( root, &pos, &slot );
+        if ( rc == -2 ) {
+            *why = "A sector could not be written.";
             break;
         }
-        ent = root.data + slot * DE_LEN;
+        if ( rc != 0 || !next_name( root, name, &seq ) ) {
+            break;
+        }
+        ent = root->data + slot * DE_LEN;
         mem_set( ent, 0, DE_LEN );
         mem_cpy( ent, name, 11 );
         ent[DE_ATTR] = A_ARCH;
@@ -168,10 +190,14 @@ static unsigned int recover( unsigned int chains )
         len = chain_length( clus );
         size = mul32( len, vol.bpc );
         WR32( ent + DE_SIZE, hi32( size ) ? 0xFFFFFFFFul : lo32( size ) );
-        if ( dir_write_entry( &root, slot ) != 0 ||
-             (slot + 1 < root.nent && (slot + 1) * DE_LEN / vol.bps != slot * DE_LEN / vol.bps &&
-              dir_write_entry( &root, slot + 1 ) != 0) ) {
-            bad = 1;
+        /* the next entry's sector first, when it is another one: the end
+           mark may have moved there, and so old entries behind the new
+           one are never live, and a write that fails leaves the root as
+           it was (CHKDSK's order) */
+        if ( (slot + 1 < root->nent && (slot + 1) * DE_LEN / vol.bps != slot * DE_LEN / vol.bps &&
+              dir_write_entry( root, slot + 1 ) != 0) ||
+             dir_write_entry( root, slot ) != 0 ) {
+            *why = "A sector could not be written.";
             break;
         }
         for ( walk = clus; CLUS_OK( walk ) && len; len-- ) {
@@ -182,8 +208,7 @@ static unsigned int recover( unsigned int chains )
         made++;
         scan_tick();
     }
-    dir_free( &root );
-    (void)bad;
+    hold_end( hold );
     return made;
 }
 
@@ -191,6 +216,7 @@ static void lost_clusters( void )
 {
     uint32_t     clus, val, lost = 0;
     unsigned int chains, made;
+    const char *why;
     char bytes[40];
     int act;
 
@@ -234,11 +260,17 @@ static void lost_clusters( void )
             st.lost_kept = lost;
             return;
         }
-        made = recover( chains );
-        fat_commit();                           /* a FAT32 root that grew */
+        made = recover( chains, &why );
+        /* what is left to write: the cluster a FAT32 root was to grow by,
+           free again after its end mark was refused (VOL.C: dir_extend) */
+        if ( fat_commit() != 0 && why == NULL ) {
+            why = "A sector of the file allocation table could not be written.";
+        }
         st.orph_cnt = made;
         st.lost_kept = lost - st.orph_clus;
-        if ( made == chains ) {
+        if ( why != NULL ) {
+            pb_failed( "%s", why );
+        } else if ( made == chains ) {
             pb_fixed();
             log_line( "   Saved as %,u file%s named FILEnnnn.CHK in the root directory.",
                       made, made == 1 ? "" : "s" );
@@ -295,7 +327,8 @@ static int cross_stands( const CROSSREC *cr, DIRBUF *dir )
  */
 static const char *cross_copy( const CROSSREC *cr, DIRBUF *dir )
 {
-    U32LIST src, dst;
+    HOLD *hold = hold_new();    /* the shared clusters, the copy's, and a cluster */
+    U32LIST *src = &hold->list[0], *dst = &hold->list[1];
     uint32_t     clus;
     unsigned int index;
     uint32_t     fresh = 1, own = 0, need, take, size, right;
@@ -303,8 +336,6 @@ static const char *cross_copy( const CROSSREC *cr, DIRBUF *dir )
     const char *why = NULL;
     uint64_t bytes;
 
-    mem_set( &src, 0, sizeof( src ) );
-    mem_set( &dst, 0, sizeof( dst ) );
     size = RD32( ent + DE_SIZE );
     if ( cr->prev ) {
         for ( clus = entry_first( ent ); CLUS_OK( clus ) && own <= vol.nclus; clus = fat_get( clus ) ) {
@@ -316,53 +347,50 @@ static const char *cross_copy( const CROSSREC *cr, DIRBUF *dir )
     }
     need = size / vol.bpc + (size % vol.bpc ? 1 : 0);
     take = need > own ? need - own : 0;
-    for ( clus = cr->clus; CLUS_OK( clus ) && src.count < take; clus = fat_get( clus ) ) {
+    for ( clus = cr->clus; CLUS_OK( clus ) && src->count < take; clus = fat_get( clus ) ) {
         if ( vol.map[clus] & MF_CUR ) {
             break;                              /* the chain came round again */
         }
         vol.map[clus] |= MF_CUR;
-        list_add( &src, clus );
+        list_add( src, clus );
         if ( IS_EOC( fat_get( clus ) ) ) {
             break;
         }
     }
-    for ( index = 0; index < src.count; index++ ) {
-        vol.map[src.items[index]] &= ~MF_CUR;
+    for ( index = 0; index < src->count; index++ ) {
+        vol.map[src->items[index]] &= ~MF_CUR;
     }
-    for ( index = 0; index < src.count; index++ ) {
+    for ( index = 0; index < src->count; index++ ) {
         fresh = fat_free_after( fresh );
         if ( fresh == 0 ) {
             why = "There is not enough free space on the drive for a copy of the clusters.";
             break;
         }
         vol.map[fresh] |= MF_USED;              /* not to be handed out twice */
-        list_add( &dst, fresh );
+        list_add( dst, fresh );
     }
-    buf = (uint8_t *)try_alloc( vol.bpc );
-    if ( buf == NULL ) {
-        out_of_memory();
-    }
-    for ( index = 0; why == NULL && index < src.count; index++ ) {
-        if ( read_secs( clus_lba( src.items[index] ), vol.spc, buf ) != 0 ) {
+    buf = (uint8_t *)hold_alloc( hold, 0, vol.bpc );
+    for ( index = 0; why == NULL && index < src->count; index++ ) {
+        if ( read_secs( clus_lba( src->items[index] ), vol.spc, buf ) != 0 ) {
             mem_set( buf, 0, vol.bpc );         /* the surface scan's to report */
         }
-        if ( write_secs( clus_lba( dst.items[index] ), vol.spc, buf, WR_DATA | WR_NOUNDO ) != 0 ) {
+        if ( write_secs( clus_lba( dst->items[index] ), vol.spc, buf, WR_DATA | WR_NOUNDO ) != 0 ) {
             why = "A cluster of the copy could not be written.";
         }
         scan_tick();
     }
-    xfree( buf );
+    hold_drop( hold, 0 );
     if ( why == NULL ) {
-        for ( index = 0; index < dst.count; index++ ) {
-            fat_set( dst.items[index], index + 1 < dst.count ? dst.items[index + 1] : vol.eoc_val );
+        for ( index = 0; index < dst->count; index++ ) {
+            fat_set( dst->items[index], index + 1 < dst->count ? dst->items[index + 1] : vol.eoc_val );
         }
         if ( cr->prev ) {
-            fat_set( cr->prev, dst.count ? dst.items[0] : vol.eoc_val );
+            fat_set( cr->prev, dst->count ? dst->items[0] : vol.eoc_val );
         } else {
-            entry_set_first( ent, dst.count ? dst.items[0] : 0 );
+            entry_set_first( ent, dst->count ? dst->items[0] : 0 );
         }
         /* and its size, should the clusters it has now not bear it out */
-        bytes = mul32( own + dst.count, vol.bpc );
+        bytes = mul32( own + dst->count, vol.bpc );
         if ( (uint64_t)size > bytes || bytes - size >= (uint64_t)vol.bpc ) {
             right = hi32( bytes ) ? 0xFFFFFFFFul : lo32( bytes );
             WR32( ent + DE_SIZE, right );
@@ -371,34 +399,40 @@ static const char *cross_copy( const CROSSREC *cr, DIRBUF *dir )
             why = "A sector could not be written.";
         }
     } else {
-        for ( index = 0; index < dst.count; index++ ) {
-            vol.map[dst.items[index]] &= ~MF_USED;
+        for ( index = 0; index < dst->count; index++ ) {
+            vol.map[dst->items[index]] &= ~MF_USED;
         }
     }
-    list_free( &dst );
-    list_free( &src );
+    hold_end( hold );
     return why;
 }
 
 static void cross_links( void )
 {
+    HOLD *hold;                 /* the entry's directory, and the owner's path */
     CROSSREC *cr;
-    DIRBUF dir;
+    DIRBUF *dir;
     OWNER own;
     const char *why;
     unsigned int index;
 
+    if ( cross_count == 0 ) {
+        return;
+    }
+    hold = hold_new();
+    dir = &hold->dir;
     for ( index = 0; index < cross_count; index++ ) {
         cr = &cross_list[index];
         fe_progress( cross_count + index, cross_count * 2 );
-        if ( !cross_stands( cr, &dir ) ) {
-            dir_free( &dir );
+        if ( !cross_stands( cr, dir ) ) {
+            dir_free( dir );
             continue;
         }
         owner_find( cr->clus, &own );
+        hold->block[0] = own.path;
         if ( !own.found || (own.dir_first == cr->dir_first && own.idx == cr->idx) ) {
-            xfree( own.path );                  /* the other one has gone */
-            dir_free( &dir );
+            hold_drop( hold, 0 );               /* the other one has gone */
+            dir_free( dir );
             continue;
         }
         if ( cr->is_dir ) {
@@ -418,7 +452,7 @@ static void cross_links( void )
                               "The files %s and %s are cross-linked: from cluster %,u on, both "
                               "are recorded as being in the same clusters.  At most one of "
                               "them is whole.", own.path, cr->path, cr->clus ) == ACT_FIX ) {
-            why = cross_copy( cr, &dir );
+            why = cross_copy( cr, dir );
             if ( why == NULL ) {
                 pb_fixed();
                 log_para( "Each file has clusters of its own now.  Look at both: the one the "
@@ -428,9 +462,10 @@ static void cross_links( void )
                 pb_failed( "%s", why );
             }
         }
-        xfree( own.path );
-        dir_free( &dir );
+        hold_drop( hold, 0 );                   /* own.path */
+        dir_free( dir );
     }
+    hold_end( hold );
 }
 
 void check_filesys( void )

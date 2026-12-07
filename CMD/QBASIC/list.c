@@ -10,7 +10,9 @@
  *
  * What the lexer cannot tell - a minus that is a sign, LINE's "-(",
  * DEFINT's "A-Z" - the compiler has marked on the tokens while it read
- * the line (TF_UNARY, TF_TIGHT); this file goes by the marks.
+ * the line (TF_UNARY, TF_TIGHT); this file goes by the marks.  A line
+ * no compiler has read (one loaded from a file) gets the same marks
+ * from list_mark, by the compiler's rules.
  */
 #include "qb.h"
 
@@ -255,6 +257,119 @@ static int space_between( TOKEN *first, TOKEN *prev, TOKEN *cur )
         return 1;
     }
     return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* the marks, for a line the compiler has not read                     */
+/* ------------------------------------------------------------------ */
+
+/* the reserved words that are a whole value with nothing after them: a
+   + or - straight after one is an operator */
+static int value_word( int kw )
+{
+    switch ( kw ) {
+    case KW_CSRLIN: case KW_DATE_S: case KW_ERDEV: case KW_ERDEV_S: case KW_ERL:
+    case KW_ERR: case KW_FREEFILE: case KW_INKEY_S: case KW_RND: case KW_TIME_S:
+    case KW_TIMER:
+        return 1;
+    }
+    return 0;
+}
+
+static int deftype_word( int kw )
+{
+    return kw == KW_DEFINT || kw == KW_DEFLNG || kw == KW_DEFSNG || kw == KW_DEFDBL || kw == KW_DEFSTR;
+}
+
+static int corner_word( int kw )
+{
+    return kw == KW_LINE || kw == KW_VIEW || kw == KW_WINDOW || kw == KW_GET;
+}
+
+/* The compiler's rules (CEXPR.C's parse_unary and parse_pow, COMP.C's
+   DEFtype, GET, VIEW, WINDOW and LINE): a + or - where a value has to
+   start is a sign - after an operator, "(", ",", ";", "=", a reserved
+   word that is not a value by itself, or a SUB's name that begins a
+   statement (its first argument); the - between the two corners of
+   LINE, VIEW, WINDOW and GET, and between DEFINT's letters, takes no
+   blanks. */
+void list_mark( TOKEN *toks )
+{
+    TOKEN *tok, *prev = NULL;
+    int start = 1, stmt = -1, depth = 0, comma = 0, corner = 0, value = 0;
+    uint32_t tabspc = 0;        /* bit n: the ( at depth n is TAB's or SPC's */
+
+    for ( tok = toks; tok->kind != TK_EOL; prev = tok, tok++ ) {
+        if ( start && tok->kind != TK_LINENUM && tok->kind != TK_LABEL ) {
+            /* a statement's first word: a keyword, or the name of a SUB
+               called without CALL (or of a variable given a value) */
+            start = tok->kind == TK_KW && tok->kw == KW_ELSE;  /* ELSE x = -1: one follows */
+            stmt = tok->kind == TK_KW ? tok->kw : -1;
+            depth = comma = corner = 0;
+            tabspc = 0;
+            if ( tok->kind == TK_KW || tok->kind == TK_ID ) {
+                value = 0;
+                continue;
+            }
+        }
+        switch ( tok->kind ) {
+        case TK_MINUS:
+        case TK_PLUS:
+            if ( tok->kind == TK_MINUS && depth == 0 && !comma && !corner && corner_word( stmt )
+                 && prev != NULL && (prev->kind == TK_RPAREN || (prev->kind == TK_KW && prev->kw == KW_LINE)) ) {
+                tok->flags |= TF_TIGHT;         /* LINE (x1, y1)-(x2, y2), LINE -(x, y) */
+                corner = 1;
+            } else if ( tok->kind == TK_MINUS && depth == 0 && deftype_word( stmt )
+                        && prev != NULL && prev->kind == TK_ID && prev->len == 1 ) {
+                tok->flags |= TF_TIGHT;         /* DEFINT A-Z */
+            } else if ( !value ) {
+                tok->flags |= TF_UNARY;
+            }
+            value = 0;
+            break;
+        case TK_COLON:
+            start = 1;
+            value = 0;
+            break;
+        case TK_KW:
+            if ( tok->kw == KW_THEN || tok->kw == KW_ELSE ) {
+                start = 1;                      /* a statement follows */
+            }
+            value = value_word( tok->kw );
+            break;
+        case TK_LPAREN:
+            if ( depth < 32 && prev != NULL && prev->kind == TK_KW && (prev->kw == KW_TAB || prev->kw == KW_SPC) ) {
+                tabspc |= 1UL << depth;
+            }
+            depth++;
+            value = 0;
+            break;
+        case TK_RPAREN:
+            if ( depth > 0 ) {
+                depth--;
+            }
+            /* PRINT TAB(n) -1: the ) of TAB( or SPC( ends no value */
+            value = !(depth < 32 && (tabspc & (1UL << depth)));
+            if ( depth < 32 ) {
+                tabspc &= ~(1UL << depth);
+            }
+            break;
+        case TK_COMMA:
+            if ( depth == 0 ) {
+                comma = 1;
+            }
+            value = 0;
+            break;
+        case TK_NUM:
+        case TK_STR:
+        case TK_ID:
+            value = 1;
+            break;
+        default:
+            value = 0;
+            break;
+        }
+    }
 }
 
 int list_line( const char *src, unsigned int len, TOKEN *toks, char *out, unsigned int max )

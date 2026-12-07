@@ -141,27 +141,6 @@ static void tables_make( void )
     tables_made = 1;
 }
 
-/* the weights for mixing three to eight channels to two, in halves.  The
-   channels come in FLAC's order: left, right, center, bass, then the
-   surrounds; the seven-channel layout has one rear channel, at index 4.
-   Each row adds up to the number of channels, which is the divisor. */
-static const uint8_t mix_left[6][MAX_CH] = {
-    { 2, 0, 1 },
-    { 2, 0, 2, 0 },
-    { 2, 0, 1, 2, 0 },
-    { 2, 0, 1, 1, 2, 0 },
-    { 2, 0, 1, 1, 1, 2, 0 },
-    { 2, 0, 1, 1, 2, 0, 2, 0 }
-};
-static const uint8_t mix_right[6][MAX_CH] = {
-    { 0, 2, 1 },
-    { 0, 2, 0, 2 },
-    { 0, 2, 1, 0, 2 },
-    { 0, 2, 1, 1, 0, 2 },
-    { 0, 2, 1, 1, 1, 0, 2 },
-    { 0, 2, 1, 1, 0, 2, 0, 2 }
-};
-
 /* acc[0..1], a 64-bit number, plus lhs * rhs */
 static void mul_add( uint32_t *acc, int32_t lhs, int32_t rhs );
 #pragma aux mul_add = \
@@ -901,8 +880,7 @@ static int next_frame( FLAC *fl )
 /* frame "at" of the block as 16-bit left and right */
 static void frame_lr( const FLAC *fl, unsigned int at, int32_t *left, int32_t *right )
 {
-    const uint8_t *wl, *wr;
-    int32_t val, sum_l = 0, sum_r = 0;
+    int32_t val[MAX_CH];
     int ch, nch = fl->channels;
 
     if ( nch <= 2 ) {
@@ -910,15 +888,10 @@ static void frame_lr( const FLAC *fl, unsigned int at, int32_t *left, int32_t *r
         *right = nch == 1 ? *left : (fl->samp[1][at] >> fl->cut) << fl->raise;
         return;
     }
-    wl = mix_left[nch - 3];
-    wr = mix_right[nch - 3];
     for ( ch = 0; ch < nch; ch++ ) {
-        val = (fl->samp[ch][at] >> fl->cut) << fl->raise;
-        sum_l += val * wl[ch];
-        sum_r += val * wr[ch];
+        val[ch] = (fl->samp[ch][at] >> fl->cut) << fl->raise;
     }
-    *left = sum_l / nch;
-    *right = sum_r / nch;
+    dec_mix( val, (unsigned int)nch, left, right );
 }
 
 /* as much of the block as there is room for */

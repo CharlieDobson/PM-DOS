@@ -24,7 +24,8 @@
  *   INSERT COMMAND puts a line into CONFIG.SYS or AUTOEXEC.BAT, in
  *   place of the line that sets the same thing if there is one and
  *   that is wanted.  The rest of the file is written back as it was
- *   read, byte for byte.
+ *   read, byte for byte, into a new file that takes the old one's
+ *   place only when the whole of it is written.
  *
  *   TEST PRINTER sends the printable characters to a port as text, or
  *   as a PostScript page that draws them.
@@ -178,32 +179,34 @@ void cmd_view( int index )
 #define FIND_DEPTH      24
 
 static char find_spec[64];
-static char find_from[PATH_MAX];
+static char find_from[PATH_MAX + 3];    /* "X:\" and the longest directory 7147h gives */
 static int  find_subdirs = 1, find_boot, find_all;
 static TEXT find_found;
 
 /* "dir" ends in a backslash.  Its files that match first, then - one
-   search finished before the next is begun - each directory in it. */
+   search finished before the next is begun - each directory in it.
+   A search is closed only when its find-first worked: the number of
+   one that failed is not PMD's, and 71A1h ends whatever search holds
+   that number, another program's included. */
 static void search_dir( const char *dir, int depth )
 {
     static FINDREC rec;
     char path[PATH_MAX];
     TEXT subs;
     uint32_t handle;
-    int rc, index;
+    int index;
 
     if ( find_found.count >= FIND_MAX || str_len( dir ) + 70 > PATH_MAX ) {
         return;
     }
     sfmt( path, sizeof( path ), "%s%s", dir, find_spec );
-    for ( rc = sys_find_first( path, 0x27, &rec, &handle ); rc == 0;
-          rc = sys_find_next( handle, &rec ) ) {
-        if ( !(rec.attr & (ATTR_DIR | ATTR_VOLUME)) && find_found.count < FIND_MAX ) {
-            sfmt( path, sizeof( path ), "%s%s", dir, rec.name );
-            tx_add( &find_found, path );
-        }
-    }
-    if ( rc != ERR_NOFILE || handle ) {
+    if ( sys_find_first( path, 0x27, &rec, &handle ) == 0 ) {
+        do {
+            if ( !(rec.attr & (ATTR_DIR | ATTR_VOLUME)) && find_found.count < FIND_MAX ) {
+                sfmt( path, sizeof( path ), "%s%s", dir, rec.name );
+                tx_add( &find_found, path );
+            }
+        } while ( sys_find_next( handle, &rec ) == 0 );
         sys_find_close( handle );
     }
     crit_take();
@@ -212,14 +215,12 @@ static void search_dir( const char *dir, int depth )
     }
     tx_init( &subs );
     sfmt( path, sizeof( path ), "%s*.*", dir );
-    handle = 0;
-    for ( rc = sys_find_first( path, 0x37, &rec, &handle ); rc == 0;
-          rc = sys_find_next( handle, &rec ) ) {
-        if ( (rec.attr & ATTR_DIR) && rec.name[0] != '.' ) {
-            tx_add( &subs, rec.name );
-        }
-    }
-    if ( rc != ERR_NOFILE || handle ) {
+    if ( sys_find_first( path, 0x37, &rec, &handle ) == 0 ) {
+        do {
+            if ( (rec.attr & ATTR_DIR) && rec.name[0] != '.' ) {
+                tx_add( &subs, rec.name );
+            }
+        } while ( sys_find_next( handle, &rec ) == 0 );
         sys_find_close( handle );
     }
     crit_take();
@@ -330,7 +331,7 @@ void cmd_find_file( void )
     if ( find_from[0] == 0 ) {
         drv = sys_get_drive();
         sfmt( find_from, sizeof( find_from ), "%c:\\", 'A' + drv );
-        sys_get_cwd( drv, find_from + 3 );
+        sys_get_cwd( drv, find_from + 3, sizeof( find_from ) - 3 );
     }
     mem_set( ctl, 0, sizeof( ctl ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
@@ -816,13 +817,40 @@ static int find_line( const char *data, unsigned int size, const char *command, 
     return 0;
 }
 
+/* THE FILE IS NOT WRITTEN OVER ITSELF.  The new text goes into a file
+   beside it, the same name with the extension $$$, which takes the old
+   one's place only when the whole of it is on the disk: a full disk or
+   a write fault leaves the old file as it was.  1, or 0 when the name
+   will not fit. */
+static int temp_beside( const char *path, char *tmp, unsigned int max )
+{
+    const char *name = path, *at, *dot;
+    unsigned int keep;
+
+    for ( at = path; *at; at++ ) {
+        if ( *at == '\\' || *at == '/' || *at == ':' ) {
+            name = at + 1;
+        }
+    }
+    dot = str_rchr( name, '.' );
+    keep = dot ? (unsigned int)(dot - path) : str_len( path );
+    if ( keep + 5 > max ) {
+        return 0;
+    }
+    mem_cpy( tmp, path, keep );
+    /* a file that is itself named .$$$ takes .$$1 */
+    str_cpy( tmp + keep, dot && str_icmp( dot, ".$$$" ) == 0 ? ".$$1" : ".$$$" );
+    return 1;
+}
+
 static void insert_into( const char *path, const char *command )
 {
     static char shown[70];
+    char tmp[PATH_MAX];
     uint32_t handle, size = 0;
     unsigned int done, start = 0, length = 0;
     char *data = NULL;
-    int rc, replace = 0;
+    int rc, closed, replace = 0, gone = 0;
 
     rc = sys_open_read( path, &handle );
     if ( rc == 0 ) {
@@ -867,7 +895,7 @@ static void insert_into( const char *path, const char *command )
         replace = rc == ID_YES;
     }
 
-    rc = sys_create( path, &handle );
+    rc = temp_beside( path, tmp, sizeof( tmp ) ) ? sys_create( tmp, &handle ) : ERR_NOPATH;
     if ( rc == 0 ) {
         if ( replace ) {
             rc = sys_write( handle, data, start, &done );
@@ -891,14 +919,28 @@ static void insert_into( const char *path, const char *command )
                 rc = sys_write( handle, "\r\n", 2, &done );
             }
         }
-        if ( rc ) {
-            sys_close( handle );
-        } else {
-            rc = sys_close( handle );
+        closed = sys_close( handle );
+        if ( rc == 0 ) {
+            rc = closed;
+        }
+        /* whole: the old file out of the way, the new one into its
+           place; neither the old file nor a new one that failed is kept
+           for UNDELETE, any more than the file written over itself was */
+        if ( rc == 0 ) {
+            rc = sys_delete_nokeep( path );
+            if ( rc == 0 || rc == ERR_NOFILE ) {
+                gone = 1;
+                rc = sys_rename( tmp, path );
+            }
+        }
+        if ( rc && !gone ) {
+            sys_delete_nokeep( tmp );
         }
     }
     xfree( data );
-    if ( rc ) {
+    if ( rc && gone ) {
+        msg_box2( "The new file is still named", tmp, MB_OK );
+    } else if ( rc ) {
         msg_box2( err_text( rc ), path, MB_OK );
     } else {
         msg_box2( replace ? "The line was replaced in" : "The line was added to", path, MB_OK );

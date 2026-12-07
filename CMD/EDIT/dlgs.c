@@ -85,23 +85,26 @@ typedef struct {
     STRLIST files, dirs;
     char    name[PATH_MAX];
     char    pattern[PATH_MAX];
-    char    dirtext[PATH_MAX];
+    char    dirtext[PATH_MAX + 3];      /* "X:\" and the longest directory 7147h gives */
     char    result[PATH_MAX];
     int     files_ctl, dirs_ctl, ok_ctl;
 } FDATA;
 
-static void cur_dir( char *out )
+/* "X:\DIR" into "max" bytes (at least 4) */
+static void cur_dir( char *out, unsigned int max )
 {
     int drv = sys_get_drive();
 
     out[0] = (char)('A' + drv);
     out[1] = ':';
     out[2] = '\\';
-    sys_get_cwd( drv, out + 3 );
+    sys_get_cwd( drv, out + 3, max - 3 );
 }
 
-/* a name as typed, made whole: drive, directory and all */
-static void make_path( const char *name, char *out )
+/* a name as typed, made whole: drive, directory and all.  0 when the
+   whole of it does not fit in a path - a cut one would name another
+   file. */
+static int make_path( const char *name, char *out )
 {
     int drv;
     const char *rest = name;
@@ -117,16 +120,16 @@ static void make_path( const char *name, char *out )
     out[1] = ':';
     out[2] = 0;
     if ( rest[0] == '\\' || rest[0] == '/' ) {
-        str_catn( out, rest, PATH_MAX );
-        return;
+        return str_catn( out, rest, PATH_MAX );
     }
     out[2] = '\\';
     out[3] = 0;
-    if ( sys_get_cwd( drv, dir ) == 0 && dir[0] ) {
-        str_catn( out, dir, PATH_MAX );
-        str_catn( out, "\\", PATH_MAX );
+    if ( sys_get_cwd( drv, dir, sizeof( dir ) ) == 0 && dir[0] ) {
+        if ( !str_catn( out, dir, PATH_MAX ) || !str_catn( out, "\\", PATH_MAX ) ) {
+            return 0;
+        }
     }
-    str_catn( out, rest, PATH_MAX );
+    return str_catn( out, rest, PATH_MAX );
 }
 
 static void fill_lists( FDATA *fd, int with_files )
@@ -138,7 +141,7 @@ static void fill_lists( FDATA *fd, int with_files )
 
     sl_free( &fd->files );
     sl_free( &fd->dirs );
-    cur_dir( fd->dirtext );
+    cur_dir( fd->dirtext, sizeof( fd->dirtext ) );
     if ( with_files && sys_find_first( fd->pattern, ATTR_READONLY | ATTR_ARCHIVE, &rec, &handle ) == 0 ) {
         do {
             if ( !(rec.attr & ATTR_DIR) ) {
@@ -293,7 +296,10 @@ static int file_activate( DLG *dlg, int ctl )
         }
         return 0;
     }
-    make_path( fd->name, fd->result );
+    if ( !make_path( fd->name, fd->result ) ) {
+        msg_box2( fd->name, err_text( ERR_NOPATH ), MB_OK );
+        return 0;
+    }
     return ID_OK;
 }
 
@@ -586,7 +592,7 @@ static void replace_all( int verify )
     DOC *doc = view->doc;
     POS at = view_pos( view ), limit, found, end;
     unsigned int find_len = str_len( find_text ), change_len = str_len( change_text );
-    int wrapped = 0, changed = 0, answer;
+    int wrapped = 0, changed = 0, stopped = 0, answer, rc;
     LINE *line = doc_line( doc, at.line );
 
     if ( at.col > line->len ) {
@@ -617,17 +623,20 @@ static void replace_all( int verify )
                 continue;
             }
         }
-        end = found;
-        end.col += find_len;
-        if ( !doc_delete( doc, found, end ) ) {
-            out_of_memory();
+        /* one call that changes nothing unless the new text fits: the
+           match is never taken out with nothing put in its place */
+        rc = doc_replace( doc, found, find_len, change_text, change_len );
+        if ( rc <= 0 ) {
+            if ( rc < 0 ) {
+                line_too_long();
+            } else {
+                out_of_memory();
+            }
+            stopped = 1;
             break;
         }
         at = found;
-        if ( change_len && !doc_insert( doc, &at, change_text, change_len ) ) {
-            out_of_memory();
-            break;
-        }
+        at.col += change_len;
         /* a change before the starting point, on its line, moves it */
         if ( found.line == limit.line && found.col < limit.col ) {
             limit.col = limit.col + change_len - find_len;
@@ -639,7 +648,9 @@ static void replace_all( int verify )
     if ( changed ) {
         view_goto( view, at.line, doc_col_of( doc, doc_line( doc, at.line ), at.col ), 0 );
     }
-    msg_box( changed ? "Change complete." : "Match not found.", MB_OK );
+    if ( !stopped ) {
+        msg_box( changed ? "Change complete." : "Match not found.", MB_OK );
+    }
 }
 
 static int find_press( DLG *dlg, int ctl )
@@ -941,7 +952,7 @@ void dlg_colors( void )
     mem_set( ctl, 0, sizeof( ctl ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
     colour_part = 0;
-    ctl[0].type = CT_TEXT; ctl[0].row = 2; ctl[0].col = 3; ctl[0].text = "Choose a part of the screen and its colours.";
+    ctl[0].type = CT_TEXT; ctl[0].row = 2; ctl[0].col = 3; ctl[0].text = "Choose a part of the screen and its colors.";
     ctl[1].type = CT_TEXT; ctl[1].row = 3; ctl[1].col = 3; ctl[1].text = "They last until the editor is left.";
     ctl[2].type = CT_LABEL; ctl[2].row = 5; ctl[2].col = 3; ctl[2].text = "Part:";
     ctl[3].type = CT_RADIO; ctl[3].row = 6; ctl[3].col = 4; ctl[3].text = "&Text";
@@ -977,7 +988,7 @@ void dlg_colors( void )
             return;
         }
         if ( (ctl[7].sel & 7) == ctl[8].sel ) {
-            msg_box( "The text would not show: its colour is the background's.", MB_OK );
+            msg_box( "The text would not show: its color is the background's.", MB_OK );
             continue;
         }
         colour_apply( colour_part, ctl[7].sel, ctl[8].sel );

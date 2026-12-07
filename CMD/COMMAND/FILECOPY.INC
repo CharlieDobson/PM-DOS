@@ -91,6 +91,32 @@ cpy_noenv:
         jne     cpy_have
         jmp     need_arg
 cpy_have:
+        ; ONE ITEM AFTER THE SOURCES, AND NO MORE.  After the first item
+        ; and whatever '+' joins to it, one item may stand on its own:
+        ; the destination.  A second is "Too many parameters" before
+        ; anything is read or made, as MS-DOS 6.22 answers COPY A B C and
+        ; COPY A+B J C alike; taking the extra items as sources wrote them
+        ; over the last one.  CMD.EXE's COPY has the same rule.
+        xor     dx,dx                   ; DX = items no '+' joins, after
+        mov     cx,1                    ; the first
+cpy_unj:
+        cmp     cx,[cp_n]
+        jae     cpy_unjdone
+        mov     ax,cx
+        call    cp_item
+        cmp     byte ptr [bx+CPI_PLUS],0
+        jne     cpy_unjnext
+        inc     dx
+cpy_unjnext:
+        inc     cx
+        jmp     cpy_unj
+cpy_unjdone:
+        cmp     dx,1
+        jbe     cpy_dest
+        mov     si,OFFSET msg_toomany
+        call    puts_err
+        jmp     cp_quit
+cpy_dest:
         ; the destination is the last name, if there are two or more
         ; and the last is not joined on with '+'
         mov     word ptr [cp_dest],-1
@@ -122,14 +148,10 @@ cpy_plusnext:
 cpy_plusdone:
         cmp     byte ptr [cp_concat],0
         jne     cpy_modes
-        cmp     word ptr [cp_nsrc],1
-        je      cpy_one
-        mov     si,OFFSET msg_toomany
-        call    puts_err
-        jmp     cp_quit
-cpy_one:
         ; ...or one wildcard source onto one file that is not a
-        ; directory: COPY *.TXT ALL.TXT joins them
+        ; directory: COPY *.TXT ALL.TXT joins them.  (Without a '+',
+        ; the rule at cpy_have has left one source and at most a
+        ; destination.)
         cmp     word ptr [cp_dest],-1
         je      cpy_modes
         xor     ax,ax

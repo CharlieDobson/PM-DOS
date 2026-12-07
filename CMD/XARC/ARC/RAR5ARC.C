@@ -765,7 +765,7 @@ int Rar5OpenPw( const char *path, const char *pw, Rar5Archive **out )
             if ( !b.err )
             {
                 Rar5Entry *e;
-                unsigned j; int k = 0, last;
+                int      k, last;
                 uint32_t avail = (uint32_t)( b.end - b.p );
                 int      g     = Rar5Grow( z );
 
@@ -780,12 +780,11 @@ int Rar5OpenPw( const char *path, const char *pw, Rar5Archive **out )
                 e = &z->entries[z->numEntries];
                 if ( nameLen > avail ) nameLen = avail;
 
-                for ( j = 0; j < nameLen && k < SZ_MAX_NAME - 1; j++ )
-                {
-                    char c = (char)b.p[j];
-                    e->name[k++] = ( c == '/' ) ? '\\' : c;
-                }
-                e->name[k] = '\0';
+                /* The name is UTF-8 by the format: into the code page, the
+                 * way CAB and 7z names go, then '/' to '\'. */
+                ArcUtf8Name( (const char *)b.p, (int)nameLen, e->name, SZ_MAX_NAME );
+                for ( k = 0; e->name[k]; k++ )
+                    if ( e->name[k] == '/' ) e->name[k] = '\\';
                 last = k - 1;
 
                 e->size       = unpSize;

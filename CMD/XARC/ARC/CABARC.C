@@ -28,7 +28,7 @@
  * and hand back its output; see MSZIPDEC.H, LZXDEC.H and QTMDEC.H.
  *===========================================================================*/
 
-#include <windows.h>     /* lstrcpyn, WideCharToMultiByte */
+#include <windows.h>     /* lstrcpyn */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -174,42 +174,6 @@ static int CabReadString( VolFile *fp, char *dst, int keep )
     }
     dst[len] = '\0';
     return SZ_OK;
-}
-
-/* A UTF-8 name (attribute 0x80) into the local code page, the way SZARC
- * turns 7z's UTF-16 names into one.  Outside the 16-bit range, and for
- * anything malformed, '_'. */
-static void CabUtf8Name( const char *src, char *dst, int dstSize )
-{
-    WCHAR          wide[CAB_NAME_MAX + 1];
-    const uint8_t *in = (const uint8_t *)src;
-    int            len = 0;
-
-    while ( *in && len < CAB_NAME_MAX )
-    {
-        uint32_t ch = *in++;
-
-        if ( ch >= 0xC0 && ch < 0xE0 && ( in[0] & 0xC0 ) == 0x80 )
-        {
-            ch = ( ( ch & 0x1F ) << 6 ) | ( in[0] & 0x3F );
-            in += 1;
-        }
-        else if ( ch >= 0xE0 && ch < 0xF0 && ( in[0] & 0xC0 ) == 0x80 &&
-                  ( in[1] & 0xC0 ) == 0x80 )
-        {
-            ch = ( ( ch & 0x0F ) << 12 ) | ( (uint32_t)( in[0] & 0x3F ) << 6 ) |
-                 ( in[1] & 0x3F );
-            in += 2;
-        }
-        else if ( ch >= 0x80 )
-        {
-            ch = '_';
-            while ( ( *in & 0xC0 ) == 0x80 ) in++;
-        }
-        wide[len++] = (WCHAR)ch;
-    }
-    wide[len] = 0;
-    WideCharToMultiByte( CP_ACP, 0, wide, -1, dst, dstSize, NULL, NULL );
 }
 
 /*---- The header ------------------------------------------------------------
@@ -470,7 +434,8 @@ static int CabReadVolume( CabArchive *cab, int volIdx, int *joinFolder )
         ent->attrib  = attrib & CAB_ATTR_SHOWN;
         ent->folder  = (int)iFolder;        /* resolved below */
 
-        if ( attrib & CAB_ATTR_UTF8 ) CabUtf8Name( raw, ent->name, SZ_MAX_NAME );
+        if ( attrib & CAB_ATTR_UTF8 )
+            ArcUtf8Name( raw, (int)strlen( raw ), ent->name, SZ_MAX_NAME );
         else lstrcpyn( ent->name, raw, SZ_MAX_NAME );
         for ( i = 0; ent->name[i]; i++ )
             if ( ent->name[i] == '/' ) ent->name[i] = '\\';

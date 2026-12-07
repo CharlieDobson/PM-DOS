@@ -30,7 +30,10 @@
  * already written, or still in the part not yet, or for a moment in
  * both - never in neither.  Sorting moves entries both ways and has no
  * such order; OPTIM.C writes a sorted directory somewhere else and
- * changes over to it.
+ * changes over to it, and where it has to stay where it is (a root
+ * always) MOVE.C writes it in an order of its own (dir_rewrite).  When
+ * no such order exists, the sort is given up (dir_unsort) and the
+ * directory is only squeezed.
  */
 #include "defrag.h"
 
@@ -231,7 +234,7 @@ static int arrange( unsigned int dirno, int sort, int apply )
     /* the root goes out in whole sectors, and its entries need not fill
        the last one */
     unsigned int bytes = di->buf.fixed_root ? vol.root_secs * vol.bps : di->buf.nent * 32;
-    unsigned int end, at = 0, index, *order, *who;
+    unsigned int end, at = 0, index, part, *order, *who, *from;
     const GROUP *grp;
     uint8_t *image;
     int changed;
@@ -240,10 +243,14 @@ static int arrange( unsigned int dirno, int sort, int apply )
     order = order_of( dirno, sort );
     image = (uint8_t *)xzalloc( bytes ? bytes : 32 );
     who = (unsigned int *)xzalloc( (di->buf.nent ? di->buf.nent : 1) * sizeof( unsigned int ) );
+    from = (unsigned int *)xalloc( (end ? end : 1) * sizeof( unsigned int ) );
     for ( index = 0; index < ngroups; index++ ) {
         grp = &groups[order[index]];
         mem_cpy( image + at * 32, di->buf.data + grp->first * 32, grp->count * 32 );
         who[at + grp->count - 1] = grp->node;
+        for ( part = 0; part < grp->count; part++ ) {
+            from[at + part] = grp->first + part;
+        }
         at += grp->count;
     }
     xfree( order );
@@ -252,12 +259,16 @@ static int arrange( unsigned int dirno, int sort, int apply )
     if ( !changed || !apply ) {
         xfree( image );
         xfree( who );
+        xfree( from );
         return changed;
     }
     /* the directory as it was is kept until the next one is arranged:
-       whoever writes this one where it lies needs both (MOVE.C) */
+       whoever writes this one where it lies needs both (MOVE.C), and
+       where each entry was */
     xfree( arranged.old );
+    xfree( arranged.from );
     arranged.old = di->buf.data;
+    arranged.from = from;
     arranged.dirno = dirno;
     arranged.sorted = sort != SORT_NONE;
     arranged.old_end = end;
@@ -284,10 +295,42 @@ int dir_check( unsigned int dirno, int sort )
     return arrange( dirno, sort, 0 );
 }
 
+/* The sort of the directory just arranged is given up, before anything
+   of it is written: the directory is put back as it was - its entries,
+   and who is in which - and arranged again with no sort.  1 = squeezing
+   still changes it. */
+int dir_unsort( unsigned int dirno )
+{
+    DIRINFO *di = &dirs[dirno];
+    unsigned int *who, index;
+
+    if ( arranged.old == NULL || arranged.dirno != dirno ) {
+        return 0;
+    }
+    who = (unsigned int *)xzalloc( (di->buf.nent ? di->buf.nent : 1) * sizeof( unsigned int ) );
+    for ( index = 0; index < arranged.new_end; index++ ) {
+        who[arranged.from[index]] = di->who[index];
+    }
+    xfree( di->buf.data );
+    di->buf.data = arranged.old;
+    arranged.old = NULL;
+    xfree( arranged.from );
+    arranged.from = NULL;
+    xfree( di->who );
+    di->who = who;
+    for ( index = 0; index < di->buf.nent; index++ ) {
+        if ( who[index] != N_NONE ) {
+            nodes[who[index]].ent = index;
+        }
+    }
+    return arrange( dirno, SORT_NONE, 1 );
+}
+
 /* the drive is being let go: nothing is remembered of its directories */
 void dir_forget( void )
 {
     xfree( arranged.old );
+    xfree( arranged.from );
     mem_set( &arranged, 0, sizeof( arranged ) );
     arranged.dirno = 0xFFFFFFFFul;
 }

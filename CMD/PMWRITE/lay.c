@@ -69,7 +69,10 @@ struct LAY {
     int           height;
     LPAGE        *page;
     unsigned int  npages, page_cap;
+    unsigned int  npages_was;   /* npages before this lay_update */
     unsigned int  page_no, page_count;
+    int           changed;      /* something was measured again or moved since lay_changed... */
+    int           chg_top, chg_bottom;  /* ...between these */
     unsigned int *note_no;      /* what number each note is shown as */
     unsigned int  note_cap;
     uint16_t      made[MADE_MAX];
@@ -152,18 +155,9 @@ static void lay_drop( WPARA *para )
     }
 }
 
-static uint32_t to_upper( uint32_t code )
-{
-    if ( (code >= 'a' && code <= 'z') || (code >= 0xE0 && code <= 0xFE && code != 0xF7) ||
-         (code >= 0x3B1 && code <= 0x3C9 && code != 0x3C2) || (code >= 0x430 && code <= 0x44F) ) {
-        return code - 0x20;
-    }
-    return code;
-}
-
 static int is_lower( uint32_t code )
 {
-    return to_upper( code ) != code;
+    return wch_upper( code ) != code;
 }
 
 static void run_metrics( LAY *lay, const CHP *chp, RUNM *rm )
@@ -210,7 +204,7 @@ static int char_adv( LAY *lay, const RUNM *rm, uint32_t code, int *size, int *up
         *upper = 1;
     }
     if ( *upper ) {
-        code = to_upper( code );
+        code = wch_upper( code );
     }
     if ( code == WCH_NBSP ) {
         code = ' ';
@@ -307,7 +301,7 @@ static unsigned int label_text( LAY *lay, const PAP *pap, unsigned int number )
     }
     if ( capital ) {
         for ( index = 0; index < used; index++ ) {
-            lay->made[index] = (uint16_t)to_upper( lay->made[index] );
+            lay->made[index] = (uint16_t)wch_upper( lay->made[index] );
         }
     }
     if ( used < MADE_MAX ) {
@@ -941,9 +935,32 @@ int lay_page_height( LAY *lay )
     return lay->grid ? height / GRID_H * GRID_H : height;
 }
 
+/* the story from "top" to "bottom" looks different now: lay_changed
+   says so */
+static void lay_mark( LAY *lay, int top, int bottom )
+{
+    if ( !lay->changed || top < lay->chg_top ) {
+        lay->chg_top = top;
+    }
+    if ( !lay->changed || bottom > lay->chg_bottom ) {
+        lay->chg_bottom = bottom;
+    }
+    lay->changed = 1;
+}
+
+int lay_changed( LAY *lay, int *top, int *bottom )
+{
+    int was = lay->changed;
+
+    *top = lay->chg_top;
+    *bottom = lay->chg_bottom;
+    lay->changed = 0;
+    return was;
+}
+
 static int page_start( LAY *lay, unsigned int para, unsigned int line, int y )
 {
-    LPAGE *grown;
+    LPAGE *grown, *was;
     unsigned int cap;
 
     if ( lay->npages == lay->page_cap ) {
@@ -955,6 +972,14 @@ static int page_start( LAY *lay, unsigned int para, unsigned int line, int y )
         lay->page = grown;
         lay->page_cap = cap;
     }
+    /* a page that starts somewhere else has its mark somewhere else */
+    was = lay->npages < lay->npages_was ? &lay->page[lay->npages] : NULL;
+    if ( was == NULL || was->para != para || was->line != line || was->y != y ) {
+        if ( was != NULL ) {
+            lay_mark( lay, was->y, was->y );
+        }
+        lay_mark( lay, y, y );
+    }
     lay->page[lay->npages].para = para;
     lay->page[lay->npages].line = line;
     lay->page[lay->npages].y = y;
@@ -962,14 +987,16 @@ static int page_start( LAY *lay, unsigned int para, unsigned int line, int y )
     return 1;
 }
 
-/* the paragraph's lines brought up to date for a column */
-static LPARA *para_measure( LAY *lay, unsigned int pi, int col_x, int col_w, unsigned int number )
+/* the paragraph's lines brought up to date for a column: "*changed" is
+   set if they were made again or moved across */
+static LPARA *para_measure( LAY *lay, unsigned int pi, int col_x, int col_w, unsigned int number, int *changed )
 {
     WPARA *para = lay->story->para[pi];
     LPARA *lp = (LPARA *)para->lay;
     int again = 0;
 
     if ( lp == NULL ) {
+        *changed = 1;
         lp = (LPARA *)try_alloc( sizeof( LPARA ) );
         if ( lp == NULL ) {
             return NULL;
@@ -980,6 +1007,9 @@ static LPARA *para_measure( LAY *lay, unsigned int pi, int col_x, int col_w, uns
     }
     if ( lp->owner != lay->owner || lp->col_w != col_w || lp->number != number || lp->line == NULL ) {
         again = 1;
+    }
+    if ( again || lp->col_x != col_x ) {
+        *changed = 1;
     }
     if ( lp->owner != lay->owner && lp->owner != 0 ) {
         lay_epoch++;                    /* taken from the LAY that had it */
@@ -1080,7 +1110,7 @@ int lay_update( LAY *lay )
     int rule[MAX_CELLS + 1];
     int width, y = 0, used = 0, page_h, cell_y, row_h, left, edge, bottom, block;
     unsigned int pi = 0, last, scan, li, number, level, cell, index, cells = 1;
-    int ok = 1, forced = 0, is_row;
+    int ok = 1, forced = 0, is_row, changed;
 
     width = lay->width_set ? lay->width_set : doc->page.width - doc->page.left - doc->page.right;
     if ( lay->grid ) {
@@ -1100,6 +1130,7 @@ int lay_update( LAY *lay )
     number_notes( lay );
     mem_set( counters, 0, sizeof( counters ) );
     page_h = lay_page_height( lay );
+    lay->npages_was = lay->npages;
     lay->npages = 0;
     if ( !page_start( lay, 0, 0, 0 ) ) {
         ok = 0;
@@ -1113,6 +1144,7 @@ int lay_update( LAY *lay )
         cell = 0;
         cell_y = 0;
         row_h = 0;
+        changed = 0;
         for ( scan = pi; scan <= last; scan++ ) {
             para = story->para[scan];
             /* its number, if it is in a numbered list */
@@ -1135,9 +1167,9 @@ int lay_update( LAY *lay )
                 left = rule[index];
                 edge = rule[index + 1];
                 lp = para_measure( lay, scan, left + (lay->grid ? GRID_W : CELL_PAD),
-                                   edge - left - 2 * (lay->grid ? GRID_W : CELL_PAD), number );
+                                   edge - left - 2 * (lay->grid ? GRID_W : CELL_PAD), number, &changed );
             } else {
-                lp = para_measure( lay, scan, 0, width, number );
+                lp = para_measure( lay, scan, 0, width, number, &changed );
             }
             if ( lp == NULL ) {
                 ok = 0;
@@ -1159,9 +1191,17 @@ int lay_update( LAY *lay )
         for ( scan = pi; scan <= last; scan++ ) {
             lp = lp_of( lay, scan );
             if ( lp != NULL ) {
+                if ( lp->block_top != y || lp->block_h != row_h ) {
+                    changed = 1;
+                }
                 lp->block_top = y;
                 lp->block_h = row_h;
             }
+        }
+        /* a block made again or moved is painted again, whole: the
+           paragraphs a command changed, not only the caret's */
+        if ( changed ) {
+            lay_mark( lay, y, y + row_h );
         }
         /* pages */
         para = story->para[pi];
@@ -1205,6 +1245,9 @@ int lay_update( LAY *lay )
         }
         y += row_h;
         pi = last + 1;
+    }
+    for ( index = lay->npages; index < lay->npages_was; index++ ) {
+        lay_mark( lay, lay->page[index].y, lay->page[index].y );   /* a page start that is gone */
     }
     lay->height = y;
     lay->serial = doc->serial;

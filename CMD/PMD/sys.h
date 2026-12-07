@@ -119,11 +119,13 @@ int   sys_close( uint32_t handle );
 int   sys_file_size( uint32_t handle, uint32_t *size ); /* and back to the start */
 int   sys_seek_end( uint32_t handle );
 int   sys_get_attr( const char *path, uint16_t *attr );
+int   sys_delete_nokeep( const char *path );    /* and not kept for UNDELETE */
+int   sys_rename( const char *from, const char *to );
 int   sys_find_first( const char *pattern, uint16_t attrs, FINDREC *rec, uint32_t *handle );
 int   sys_find_next( uint32_t handle, FINDREC *rec );
 void  sys_find_close( uint32_t handle );
 int   sys_get_drive( void );
-int   sys_get_cwd( int drv, char *buf );    /* "DIR\SUB", no drive, no lead '\' */
+int   sys_get_cwd( int drv, char *buf, unsigned int max );  /* "DIR\SUB", no drive, no lead '\' */
 int   sys_truename( const char *path, char *out, int form );
 int   sys_is_device( uint32_t handle );
 int   sys_share_active( void );                /* SHARE=ON: file sharing is enforced */

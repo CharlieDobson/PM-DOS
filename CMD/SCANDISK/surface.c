@@ -111,14 +111,12 @@ static void system_area( void )
    place; NULL, or why it could not be done */
 static const char *relocate( uint32_t clus, const OWNER *own, uint32_t *lost_secs )
 {
-    uint8_t *buf = (uint8_t *)try_alloc( vol.bpc );
+    HOLD *hold = hold_new();
+    uint8_t *buf = (uint8_t *)hold_alloc( hold, 0, vol.bpc );
     uint32_t sec, fresh = clus, next = fat_get( clus ), scan;
     unsigned int tries;
     const char *why = NULL;
 
-    if ( buf == NULL ) {
-        out_of_memory();
-    }
     *lost_secs = 0;
     for ( sec = 0; sec < vol.spc; sec++ ) {
         if ( read_secs( clus_lba( clus ) + sec, 1, buf + sec * vol.bps ) != 0 &&
@@ -147,7 +145,7 @@ static const char *relocate( uint32_t clus, const OWNER *own, uint32_t *lost_sec
             break;
         }
     }
-    xfree( buf );
+    hold_end( hold );
     if ( why != NULL ) {
         fat_commit();
         return why;
@@ -182,6 +180,7 @@ static void bad_cluster( uint32_t clus )
 {
     uint32_t val = fat_get( clus ), lost_secs;
     const char *why;
+    HOLD *hold;                 /* the owner's path */
     OWNER own;
 
     st.surf_bad++;
@@ -204,6 +203,8 @@ static void bad_cluster( uint32_t clus )
         return;
     }
     owner_find( clus, &own );
+    hold = hold_new();
+    hold->block[0] = own.path;
     if ( pb_found( PB_BADCLUS,
                    "Cluster %,u of drive %c: cannot be read.  The cluster is part of %s.",
                    clus, 'A' + vol.drive,
@@ -221,7 +222,7 @@ static void bad_cluster( uint32_t clus )
             }
         }
     }
-    xfree( own.path );
+    hold_end( hold );
 }
 
 /* ------------------------------------------------------------------ */
@@ -232,15 +233,14 @@ void surface_scan( void )
 {
     uint32_t per = SYS_MAX_XFER / vol.bpc, clus, count, index;
     unsigned int pass;
+    HOLD *hold;                 /* run_buf */
     int failed;
 
     if ( per == 0 ) {
         per = 1;
     }
-    run_buf = (uint8_t *)try_alloc( per * vol.bpc > SYS_MAX_XFER ? per * vol.bpc : SYS_MAX_XFER );
-    if ( run_buf == NULL ) {
-        out_of_memory();
-    }
+    hold = hold_new();
+    run_buf = (uint8_t *)hold_alloc( hold, 0, per * vol.bpc > SYS_MAX_XFER ? per * vol.bpc : SYS_MAX_XFER );
     moved_clusters = 0;
     st.surface = 2;                             /* until it reaches the end */
     fe_surface_begin();
@@ -274,7 +274,7 @@ void surface_scan( void )
     if ( moved_clusters && vol.fattype == 32 ) {
         fsinfo_update( fat_count_free() );
     }
-    xfree( run_buf );
+    hold_end( hold );
     run_buf = NULL;
     st.surface = 1;
 }

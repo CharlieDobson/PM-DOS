@@ -46,12 +46,18 @@ unsigned int str_len( const char *str )
     return len;
 }
 
-/* a copy that stops short of "max" bytes including the NUL */
+/* a copy that stops short of "max" bytes including the NUL: what does
+   not fit is cut, the copy is ended all the same, and 0 says it was cut */
 int str_cpyn( char *dst, const char *src, unsigned int max )
 {
     unsigned int len = str_len( src );
 
+    if ( max == 0 ) {
+        return 0;
+    }
     if ( len + 1 > max ) {
+        mem_cpy( dst, src, max - 1 );
+        dst[max - 1] = 0;
         return 0;
     }
     mem_cpy( dst, src, len + 1 );

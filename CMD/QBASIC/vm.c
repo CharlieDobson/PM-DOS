@@ -1340,6 +1340,9 @@ static int run_loop( void )
             PROC *proc;
             CELL value;
             int is_str = 0;
+            if ( vm.nframes == 0 ) {
+                FAIL( E_INTERNAL );             /* END DEF with no DEF FN called (as OP_RET's test) */
+            }
             SYNC();
             frame = &vm.frames[vm.nframes - 1];
             proc = frame->proc;

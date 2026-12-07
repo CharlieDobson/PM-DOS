@@ -44,7 +44,10 @@ static unsigned drives;
 #define SHOTDIR     "C:\\SHOTS\\"
 #define MAXLINE     200
 
-static char     line[MAXLINE];
+/* The buffers are sized from the list line they take apart: a NAME or
+   a command can be nearly the whole of it, and the log line holds both
+   with up to 62 characters of words and numbers around them */
+static char     line[MAXLINE + 80];
 static char     item[MAXLINE];
 static HINSTANCE childInst;
 static HWND     found[16];
@@ -53,7 +56,7 @@ static HTASK    wantTask;
 static int      shotsTaken;
 static const char *curName;         /* the program being run, for SHOT */
 static int      curShot;
-static char     shotName[40];
+static char     shotName[MAXLINE + 8];      /* NAME_n */
 
 /* one line onto the end of the log, and the file closed again */
 static void note( const char *text )
@@ -104,7 +107,7 @@ static void pause( DWORD ms )
 /*--- the screen into a BMP ------------------------------------------*/
 static int screenshot( const char *name )
 {
-    char     path[80];
+    char     path[sizeof( SHOTDIR ) + sizeof( shotName ) + 4];
     HDC      screen, mem;
     HBITMAP  bmp, old;
     int      width, height, bits, planes, depth, colours;
@@ -366,8 +369,8 @@ static void closeProgram( const char *name, HINSTANCE inst )
                       nfound == 0 ? (LPSTR)"ended by itself" : (LPSTR)"STILL OPEN after 40 s" );
             note( line );
             if ( nfound > 0 ) {
-                wsprintf( item, "%s_2", (LPSTR)name );
-                screenshot( item );
+                wsprintf( shotName, "%s_2", (LPSTR)name );
+                screenshot( shotName );
             }
             return;
         }
@@ -415,8 +418,9 @@ static void closeProgram( const char *name, HINSTANCE inst )
     if ( nfound > 0 ) {
         wsprintf( line, "%s: STILL THERE after WM_CLOSE (%d window(s))", (LPSTR)name, nfound );
         note( line );
-        wsprintf( item, "%s_2", (LPSTR)name );
-        screenshot( item );
+        /* its own buffer, as SHOT's: the name is a piece of item */
+        wsprintf( shotName, "%s_2", (LPSTR)name );
+        screenshot( shotName );
     } else {
         wsprintf( line, "%s: closed", (LPSTR)name );
         note( line );
@@ -537,7 +541,7 @@ static void runOne( char *spec )
     if ( *cmd == '*' ) {
         cmd++;                          /* *command: leave the directory alone */
     } else {
-        char dir[128];
+        char dir[MAXLINE];              /* the command is a piece of item */
         char *end;
         lstrcpy( dir, cmd );
         end = strchr( dir, ' ' );

@@ -259,12 +259,42 @@ static void copy_page( void )
     scr_status( "", NULL );
 }
 
+/* cfg_floppy() could not write the startup disk's CONFIG.SYS or
+   AUTOEXEC.BAT: the one that is not there is named, as MAIN.C's
+   cfg_failed() names drive C:'s.  The disk was emptied before Setup
+   wrote to it, so a file that is there was written whole (CFG.C:
+   lines_write); should both be there, both are named. */
+static void cfg_floppy_failed( void )
+{
+    char names[40], one[20], text[80];
+    uint16_t attr;
+    int pass, i;
+
+    names[0] = 0;
+    for ( pass = 0; pass < 2 && names[0] == 0; pass++ ) {
+        for ( i = 0; i < 2; i++ ) {
+            sfmt( one, sizeof( one ), "%c:\\%s", 'A' + target, i ? "AUTOEXEC.BAT" : "CONFIG.SYS" );
+            if ( pass == 1 || plat_get_attr( one, &attr ) != 0 ) {
+                if ( names[0] ) {
+                    str_catn( names, tx_and, sizeof( names ) );
+                }
+                str_catn( names, one, sizeof( names ) );
+            }
+        }
+    }
+    sfmt( text, sizeof( text ), tx_cant_cfg, names );
+    ui_notice( "", text, A_BAR, tx_keys_e );
+}
+
 /* The files, in rounds of as many as memory holds when the Setup disks
-   are read in the same drive; one at a time straight across when not */
+   are read in the same drive; one at a time straight across when not.
+   1 when Setup stopped, or when the disk's CONFIG.SYS or AUTOEXEC.BAT
+   could not be written (named in a notice first): only a disk with
+   both is called finished. */
 int floppy_install( void )
 {
     HELD *held;
-    int *which, nheld, next = 0, i, rc, formatted = 0, same, again;
+    int *which, nheld, next = 0, i, rc, formatted = 0, same, again, bad;
     char path[20];
     INFFILE *file;
     uint16_t attr;
@@ -358,11 +388,15 @@ int floppy_install( void )
             }
         }
     }
-    cfg_floppy( target );
+    bad = cfg_floppy( target );
     plat_flush();
     gauge_finish();
     xfree( held );
     xfree( which );
+    if ( bad ) {
+        cfg_floppy_failed();
+        return 1;
+    }
     return 0;
 }
 

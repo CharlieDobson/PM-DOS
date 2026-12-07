@@ -370,6 +370,29 @@ int doc_delete( DOC *doc, POS from, POS to )
     return 1;
 }
 
+/* "len" bytes of one line at "at" give way to "text" (no line breaks in
+   it), and "at" moves past the new text.  0 when the line would pass
+   MAX_LINE or there is no memory - and then the line is as it was. */
+int doc_replace( DOC *doc, POS *at, unsigned int len, const char *text, unsigned int text_len )
+{
+    LINE *line = &doc->lines[at->line];
+    unsigned int new_len;
+
+    if ( at->col > line->len || len > line->len - at->col ) {
+        return 0;
+    }
+    new_len = line->len - len + text_len;
+    if ( new_len > MAX_LINE || !line_reserve( line, new_len ) ) {
+        return 0;
+    }
+    mem_cpy( line->text + at->col + text_len, line->text + at->col + len, line->len - at->col - len );
+    mem_cpy( line->text + at->col, text, text_len );
+    line->len = (uint16_t)new_len;
+    at->col += text_len;
+    doc->modified = 1;
+    return 1;
+}
+
 char *doc_extract( DOC *doc, POS from, POS to, unsigned int *len )
 {
     unsigned int total = 0, index, start, end;

@@ -93,6 +93,10 @@ int      uni_fallback( uint32_t code, char *out );
 /* ...so: a character written in a code page, as itself or as the
    nearest thing, or as '?'.  -> bytes written (1 to 8). */
 int      cp_put( int codepage, uint32_t code, char *out );
+/* ...and as the text screen shows it, which can also draw a character
+   as one that looks the same, or as one of the PC's pictures below
+   20h.  Only for showing: never for text that is written or read back. */
+int      cp_screen( int codepage, uint32_t code, char *out );
 
 /* the next character of UTF-8 at *cur, which moves past it; bad bytes
    are 0xFFFD each.  "end" is where the text stops. */

@@ -66,6 +66,8 @@ extern const char tx_help[];
 
 extern const char tx_stop_1[], tx_stop_2[];
 extern const char tx_finished[];
+extern const char tx_unsorted_1[];      /* "...one directory of drive %c:..." */
+extern const char tx_unsorted_n[];      /* "...%u directories of drive %c:..." */
 extern const char tx_done_1[];          /* "Drive %c: has been optimized." */
 extern const char tx_done_2[];
 

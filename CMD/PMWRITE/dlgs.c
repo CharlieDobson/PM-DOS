@@ -526,7 +526,7 @@ void dlg_paragraph( void )
 static void tabs_text( const PAP *pap, char *buf, unsigned int max )
 {
     char one[24];
-    unsigned int value;
+    unsigned int value, have;
     int index;
 
     buf[0] = 0;
@@ -536,7 +536,9 @@ static void tabs_text( const PAP *pap, char *buf, unsigned int max )
         sfmt( one, sizeof( one ), "%s%u.%02u%c%s", index ? " " : "", value / 100, value % 100,
               "LCRD"[pap->tabs[index].kind & 3], pap->tabs[index].lead == LEAD_DOTS ? "." :
               pap->tabs[index].lead == LEAD_DASHES ? "-" : pap->tabs[index].lead == LEAD_LINE ? "_" : "" );
+        have = str_len( buf );
         if ( !str_catn( buf, one, max ) ) {
+            buf[have] = 0;              /* a stop whole or not at all */
             break;
         }
     }

@@ -490,12 +490,11 @@ void card_stop( void )
 int card_send( const uint8_t *frame, unsigned int len )
 {
     int entry = tx_cur;
-    unsigned int n;
+    NET_WAIT wait;
 
     if ( !( txd[entry].word3 & XD_DD ) ) {
-        for ( n = 0; n < 400000L; n++ ) {
-            if ( txd[entry].word3 & XD_DD ) break;
-        }
+        net_wait_begin( &wait, NET_TXWAIT_US );
+        while ( !( txd[entry].word3 & XD_DD ) && !net_wait_over( &wait ) ) ;
         if ( !( txd[entry].word3 & XD_DD ) ) { net_stats.txerrors++; return 0; }
     }
     net_memcpy( txbuf[entry], frame, len );

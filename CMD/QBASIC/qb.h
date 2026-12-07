@@ -513,6 +513,8 @@ int          doc_delete_lines( DOC *doc, unsigned int at, unsigned int count );
 int          doc_append( DOC *doc, const char *text, unsigned int len );
 int          doc_insert( DOC *doc, POS *at, const char *text, unsigned int len );  /* moves "at" */
 int          doc_delete( DOC *doc, POS from, POS to );  /* 0: no memory, or too long a join */
+int          doc_replace( DOC *doc, POS *at, unsigned int len, const char *text, unsigned int text_len );
+                                        /* in one line; moves "at"; 0: too long, or no memory */
 unsigned int doc_joined_len( DOC *doc, POS from, POS to );
 char        *doc_extract( DOC *doc, POS from, POS to, unsigned int *len );         /* xfree it */
 unsigned int doc_col_of( DOC *doc, LINE *line, unsigned int index );
@@ -573,6 +575,7 @@ void     pack_free( PROGRAM *prog );
 
 /* LIST.C */
 int   list_line( const char *src, unsigned int len, TOKEN *toks, char *out, unsigned int max ); /* -1: too long */
+void  list_mark( TOKEN *toks );     /* the compiler's marks, on a line it has not read */
 void  names_reset( void );
 int   names_learn( const char *name, unsigned int len ); /* 1 = its spelling changed */
 const char *names_spelling( const char *name, unsigned int len );

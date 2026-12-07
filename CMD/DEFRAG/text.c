@@ -170,6 +170,10 @@ const char tx_help[] =
 const char tx_stop_1[] = "DEFRAG was interrupted";
 const char tx_stop_2[] = "Do you want to cancel\nthe optimization?";
 const char tx_finished[] = "Finished condensing";
+const char tx_unsorted_1[] =
+    "The files in one directory of drive %c: were not sorted. The directory is too full to sort safely.";
+const char tx_unsorted_n[] =
+    "The files in %u directories of drive %c: were not sorted. The directories are too full to sort safely.";
 const char tx_done_1[] = "Drive %c: has been optimized.";
 const char tx_done_2[] = "You can optimize another drive,\nchange the settings for this drive,\nor leave DEFRAG.";
 

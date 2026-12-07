@@ -115,7 +115,7 @@ int sys_init( void )
         }
         str_fit( tail, full, sizeof( tail ) );
     }
-    sys_get_cwd( sys_get_drive(), probe );     /* are there long names? */
+    sys_get_cwd( sys_get_drive(), probe, sizeof( probe ) );    /* are there long names? */
 
     /* ^C is a key, and a drive that will not answer is failed and the
        shell says so itself */
@@ -754,6 +754,24 @@ int sys_delete( const char *path )
     return path_call( path, 0x7141, 0x4100 );   /* ESI = 0: no wildcards */
 }
 
+/* A file of the shell's own that UNDELETE has no use for - the old
+   DOSSHELL.INI once the new one is whole, or a new one that is not -
+   and that PM-DOS would keep (UNDELETE=ON).  F1h AL=19h deletes without
+   keeping, as XCOPY's and MOVE's deletes do; a kernel that has no such
+   call says "invalid function" and gets the ordinary delete. */
+int sys_delete_nokeep( const char *path )
+{
+    REGS regs;
+
+    clear( &regs );
+    regs.edx = (uint32_t)path;
+    call21( &regs, 0xF119 );
+    if ( !CF( regs ) || AX( regs ) != 0x0001 ) {
+        return result( &regs );
+    }
+    return sys_delete( path );
+}
+
 int sys_mkdir( const char *path )
 {
     return path_call( path, 0x7139, 0x3900 );
@@ -924,25 +942,36 @@ void sys_set_drive( int drv )
     call21( &regs, 0x0E00 );
 }
 
-int sys_get_cwd( int drv, char *buf )
+/* 7147h writes as much as 260 bytes, the LFN API's promise, so the
+   answer is taken whole here and goes to "buf" only when "max" holds
+   all of the path: ERR_NOPATH when it does not, and "buf" is then "" */
+int sys_get_cwd( int drv, char *buf, unsigned int max )
 {
     REGS regs;
+    char whole[PATH_MAX];
+    int rc;
 
-    buf[0] = 0;
+    whole[0] = 0;
+    clear( &regs );
     if ( lfn_ok ) {
+        regs.edx = (uint32_t)drv + 1;
+        regs.esi = (uint32_t)whole;
+        call21( &regs, 0x7147 );
+    }
+    if ( !lfn_ok || lfn_missing( &regs ) ) {
         clear( &regs );
         regs.edx = (uint32_t)drv + 1;
-        regs.esi = (uint32_t)buf;
-        call21( &regs, 0x7147 );
-        if ( !lfn_missing( &regs ) ) {
-            return result( &regs );
-        }
+        regs.esi = (uint32_t)whole;
+        call21( &regs, 0x4700 );
     }
-    clear( &regs );
-    regs.edx = (uint32_t)drv + 1;
-    regs.esi = (uint32_t)buf;
-    call21( &regs, 0x4700 );
-    return result( &regs );
+    rc = result( &regs );
+    if ( rc == 0 && !str_cpyn( buf, whole, max ) ) {
+        rc = ERR_NOPATH;                        /* too long for "buf" */
+    }
+    if ( rc != 0 && max > 0 ) {
+        buf[0] = 0;
+    }
+    return rc;
 }
 
 int sys_truename( const char *path, char *out, int form )

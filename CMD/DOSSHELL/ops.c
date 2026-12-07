@@ -503,7 +503,10 @@ void op_rename( void )
         }
         str_fit( target, pick->path, sizeof( target ) );
         *(char *)path_name( target ) = 0;
-        str_catn( target, name, sizeof( target ) );
+        if ( !str_catn( target, name, sizeof( target ) ) ) {
+            msg_error( pick->path, ERR_NOPATH );    /* cut, the name would be another */
+            break;
+        }
         if ( pick->is_dir ) {                   /* not from inside the directory */
             root[0] = pick->path[0];
             root[1] = ':';
@@ -632,7 +635,9 @@ void op_mkdir( void )
         str_upper( name );
     }
     wins_mark( win->drive );
-    tree_add( win->tree, win->node, name );
+    if ( tree_add( win->tree, win->node, name ) < 0 ) {
+        msg_box( err_text( -1 ), MB_OK );   /* made, but the tree has no room for it */
+    }
     wins_restore( win->drive );
     tree_space( win->tree );
 }

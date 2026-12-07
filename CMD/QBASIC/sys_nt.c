@@ -765,9 +765,15 @@ int sys_drive_valid( int drv )
     return drv == 2;
 }
 
-int sys_get_cwd( int drv, char *buf )
+int sys_get_cwd( int drv, char *buf, unsigned int max )
 {
     (void)drv;
+    if ( strlen( host_cwd ) >= max ) {
+        if ( max ) {
+            buf[0] = 0;
+        }
+        return ERR_TOOLONG;
+    }
     strcpy( buf, host_cwd );
     return 0;
 }

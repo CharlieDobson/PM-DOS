@@ -172,7 +172,7 @@ static int screen_char( uint32_t code )
     if ( code < 0x80 ) {
         return code < 0x20 ? ' ' : (int)code;
     }
-    cp_put( country.codepage ? country.codepage : CP_437, code, near_buf );
+    cp_screen( country.codepage ? country.codepage : CP_437, code, near_buf );
     return (uint8_t)near_buf[0];
 }
 
@@ -217,8 +217,8 @@ static void cell_seg( void *ctx, const LSEG *seg )
     case SEG_TEXT:
         for ( index = 0; index < seg->count; index++ ) {
             code = seg->text[index];
-            if ( seg->upper && code >= 'a' && code <= 'z' ) {
-                code -= 0x20;
+            if ( seg->upper ) {
+                code = (int)wch_upper( (uint32_t)code );
             }
             cell_put( cc, seg->x + (int)index * GRID_W, screen_char( (uint32_t)code ), attr,
                       cell_selected( cc, seg->off + index ) );
@@ -459,9 +459,8 @@ static void pix_text( const PIXCTX *pc, const LSEG *seg, const CHP *chp, int fg,
         }
         for ( index = 0; index < part; index++ ) {
             piece[index] = seg->text[done + index];
-            if ( seg->upper && ((piece[index] >= 'a' && piece[index] <= 'z') ||
-                                (piece[index] >= 0xE0 && piece[index] <= 0xFE && piece[index] != 0xF7)) ) {
-                piece[index] -= 0x20;
+            if ( seg->upper ) {
+                piece[index] = (uint16_t)wch_upper( piece[index] );
             }
             if ( piece[index] == WCH_NBSP ) {
                 piece[index] = ' ';
@@ -678,23 +677,35 @@ static void page_paint( int pane, int x0, int y0, int x1, int y1 )
 /* what must be painted again, from what has changed since last time */
 static void page_damage( EDITOR *ed )
 {
-    int top, height, block_top, block_h, y0, y1, x, y, high;
+    int top, height, block_top, block_h, y0, y1, x, y, high, laid_top, laid_bottom, laid;
     int whole = 0;
 
     lay_para_box( ed->lay, ed->caret.para, &top, &height, &block_top, &block_h );
+    /* what the layout made again or moved: asked every turn, so that
+       nothing is left over for a later one */
+    laid = lay_changed( ed->lay, &laid_top, &laid_bottom );
     if ( seen.doc != cur_doc || seen.ed != ed || seen.story != ed->story || seen.scroll_x != ed->scroll_x ||
          seen.scroll_y != ed->scroll_y || seen.zoom != set.zoom || seen.marks != set.show_marks ||
          seen.x != page_x || seen.y != page_y || seen.w != page_w || seen.h != page_h ) {
         whole = 1;
-    } else if ( seen.serial != ed->doc->serial ) {
+    } else if ( seen.serial != ed->doc->serial || laid ) {
         y0 = seen.block_top < block_top ? seen.block_top : block_top;
         y1 = seen.block_bottom > block_top + block_h ? seen.block_bottom : block_top + block_h;
+        if ( laid && laid_top < y0 ) {
+            y0 = laid_top;              /* the other paragraphs a command changed */
+        }
+        if ( laid && laid_bottom > y1 ) {
+            y1 = laid_bottom;
+        }
         if ( seen.height != lay_height( ed->lay ) ) {
             y1 = ed->scroll_y + ed->view_h;     /* everything below it moved */
         }
         pane_damage( PANE_PAGE, page_x, page_y + view_px( y0 - ed->scroll_y ) - 2, page_x + page_w - 1,
                      page_y + view_px( y1 - ed->scroll_y ) + 2 );
-    } else if ( wpos_cmp( seen.caret, ed->caret ) != 0 || wpos_cmp( seen.anchor, ed->anchor ) != 0 ) {
+    }
+    /* in the same turn as a change, too: a key that types and one that
+       selects can be read before one paint */
+    if ( !whole && (wpos_cmp( seen.caret, ed->caret ) != 0 || wpos_cmp( seen.anchor, ed->anchor ) != 0) ) {
         if ( wpos_cmp( seen.caret, seen.anchor ) != 0 || ed_has_sel( ed ) ) {
             /* the selection changed between the old caret and the new */
             lay_caret( ed->lay, wpos_clamp( ed->story, seen.caret ), &x, &y0, &high );
@@ -946,7 +957,7 @@ static void pdf_draw( void )
         xfree( pdf->lines );
         pdf->lines = NULL;
         pdf->nlines = 0;
-        rc = pdfview_text( pdf->page, &pdf->lines, &pdf->nlines );
+        rc = pdfview_text( pdf->page, country.codepage ? country.codepage : CP_437, &pdf->lines, &pdf->nlines );
         pdf->lines_page = pdf->page;
         pdf->top = 0;
         if ( rc != PV_OK ) {

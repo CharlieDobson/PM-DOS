@@ -304,7 +304,7 @@ static int run_drive( int drive )
 {
     char date[16], time[16];
     uint16_t dos_date, dos_time;
-    int why;
+    int why, quit;
 
     check_reset();
     if ( log_text.count ) {
@@ -345,12 +345,35 @@ static int run_drive( int drive )
         fe_phase( PH_COUNT );
     }
 
-    /* however it ended: the kernel reads the volume afresh, and is told
-       when it can be trusted again */
+    /* however it ended: what a check left through scan_quit() was
+       holding is let go of (PROBLEM.C), the kernel reads the volume
+       afresh, and is told when it can be trusted again */
+    hold_end_all();
     fat_forget();
     sys_reset_drive( drive );
     if ( st.logical_done && st.found == st.fixed && !st.ftrunc ) {
         sys_mark_checked( drive );
+    }
+    /* The summary's free clusters (TEXT.C) are counted here, where a
+       FAT32 FAT block that stops reading can still leave through
+       scan_quit(): once run_drive() has returned, there is nowhere for
+       it to go. */
+    if ( st.logical_done ) {
+        quit = rt_setjmp( &quit_jmp );
+        if ( quit == 0 ) {
+            st.free_clus = fat_count_free();
+            st.counted = 1;
+        } else if ( why == 0 ) {
+            why = quit;
+        }
+    }
+    /* A drive given up part way - a FAT that stopped answering, an Undo
+       file that would take no more - is a problem not repaired, as one
+       that could not be started on is (no_drive), unless one already
+       counts: the exit code is not 0 or 254 for a check that did not
+       finish. */
+    if ( why == Q_DRIVE && st.found == st.fixed ) {
+        st.found++;
     }
     sys_unlock( drive, vol.fattype == 32 );
     locked = -1;

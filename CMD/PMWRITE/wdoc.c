@@ -27,6 +27,63 @@ int wd_failed( const WDOC *doc )
     return doc == NULL || doc->failed;
 }
 
+/* Latin Extended-A goes capital, small, capital, small - with the pairs
+   the other way round in two stretches of it - and has six letters
+   with no partner in it.  -> 1 for a letter that pairs, and whether its
+   capital is the odd one of the pair */
+static int latin_a_pair( uint32_t code, int *odd_capital )
+{
+    if ( code < 0x100 || code > 0x17F || code == 0x130 || code == 0x131 || code == 0x138 ||
+         code == 0x149 || code == 0x178 || code == 0x17F ) {
+        return 0;
+    }
+    *odd_capital = (code >= 0x139 && code <= 0x148) || (code >= 0x179 && code <= 0x17E);
+    return 1;
+}
+
+uint32_t wch_upper( uint32_t code )
+{
+    int odd_capital;
+
+    if ( (code >= 'a' && code <= 'z') || (code >= 0xE0 && code <= 0xFE && code != 0xF7) ||
+         (code >= 0x3B1 && code <= 0x3C9 && code != 0x3C2) || (code >= 0x430 && code <= 0x44F) ) {
+        return code - 0x20;
+    }
+    if ( code >= 0x450 && code <= 0x45F ) {
+        return code - 0x50;
+    }
+    if ( code == 0x3C2 ) {
+        return 0x3A3;                   /* the final sigma is a sigma */
+    }
+    if ( code == 0xFF ) {
+        return 0x178;
+    }
+    if ( latin_a_pair( code, &odd_capital ) && (int)(code & 1) != odd_capital ) {
+        return code - 1;
+    }
+    return code;
+}
+
+uint32_t wch_lower( uint32_t code )
+{
+    int odd_capital;
+
+    if ( (code >= 'A' && code <= 'Z') || (code >= 0xC0 && code <= 0xDE && code != 0xD7) ||
+         (code >= 0x391 && code <= 0x3A9) || (code >= 0x410 && code <= 0x42F) ) {
+        return code + 0x20;
+    }
+    if ( code >= 0x400 && code <= 0x40F ) {
+        return code + 0x50;
+    }
+    if ( code == 0x178 ) {
+        return 0xFF;
+    }
+    if ( latin_a_pair( code, &odd_capital ) && (int)(code & 1) == odd_capital ) {
+        return code + 1;
+    }
+    return code;
+}
+
 /* room for "need" items of "size" bytes in an array that doubles */
 static int grow( WDOC *doc, void **array, unsigned int *cap, unsigned int need, unsigned int size )
 {

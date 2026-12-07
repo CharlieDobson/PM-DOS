@@ -12,7 +12,9 @@
  * where there are two (83h for a word immediate a signed byte holds,
  * AX's short forms first, 87h for XCHG).  For a native program the
  * same instructions take the 386's 32-bit registers and addressing,
- * [EBX+ESI*4+10] with its SIB byte.  The 8087 instructions are found
+ * [EBX+ESI*4+10] with its SIB byte, and their 32-bit names (MOVSD,
+ * CWDE, PUSHFD, JECXZ); a 16-bit operand there takes 66h, as a 32-bit
+ * one does in 16-bit code.  The 8087 instructions are found
  * by trying encodings until the disassembler reads one back as the
  * line, so A and U cannot disagree.  A line it cannot assemble is
  * "^ Error" with the caret where the parser stopped, as the command
@@ -50,16 +52,21 @@ typedef struct {
     int      disp32;           /* 32-bit O_MEM: the displacement is four bytes */
 } OPND;
 
+/* A's line, and what one line can make: an instruction is 15 bytes at
+   most, but DB and DW data run as long as the line does */
+#define ASM_LINE        80
+
 static int     use32;
-static uint8_t code[DIS_MAX];
+static uint8_t code[ASM_LINE];
 static int     clen;
 static ADDR    asm_at;
 
 static void emit( uint8_t b )
 {
-    if ( clen < DIS_MAX ) {
-        code[clen++] = b;
+    if ( clen >= (int)sizeof( code ) ) {
+        syntax_error();
     }
+    code[clen++] = b;
 }
 
 static void emit16( uint16_t w )
@@ -74,6 +81,26 @@ static void emit32( uint32_t v )
     emit( (uint8_t)( v >> 8 ) );
     emit( (uint8_t)( v >> 16 ) );
     emit( (uint8_t)( v >> 24 ) );
+}
+
+/* 66h, the operand-size prefix, for an operand of SZ bits that is not
+   the code's own size: a 32-bit one in 16-bit code, a 16-bit one in a
+   native program.  Bytes and unsized operands take none. */
+static void emit_opsize( int sz )
+{
+    if ( ( sz == 32 && !use32 ) || ( sz == 16 && use32 ) ) {
+        emit( 0x66 );
+    }
+}
+
+/* an immediate of the operand's size */
+static void emit_imm( int sz, uint32_t v )
+{
+    if ( sz == 32 ) {
+        emit32( v );
+    } else {
+        emit16( (uint16_t)v );
+    }
 }
 
 /* the parser reads from lp, with syntax_error() on anything wrong */
@@ -276,6 +303,7 @@ static int parse_operand( OPND *o )
     int r;
 
     o->kind = O_NONE;
+    o->reg = 0;
     o->size = 0;
     o->is_far = 0;
     skip_blanks();
@@ -362,6 +390,18 @@ static int op_size( OPND *o )
     return o->size;
 }
 
+/* a general register: AL to BH, AX to DI, EAX to EDI */
+static int is_reg( const OPND *o )
+{
+    return o->kind >= O_REG8 && o->kind <= O_REG32;
+}
+
+/* what a ModRM's r/m field can name: a general register or memory */
+static int is_rm( const OPND *o )
+{
+    return o->kind == O_MEM || is_reg( o );
+}
+
 /* the arithmetic group, MOV, TEST, XCHG and the like: a reg/mem pair or
    an immediate.  OP0 is the "rm,reg" byte-form opcode base. */
 static int asm_arith( const char *mnem, int family, OPND *a, OPND *b )
@@ -370,17 +410,17 @@ static int asm_arith( const char *mnem, int family, OPND *a, OPND *b )
 
     (void)mnem;
     /* reg,reg or reg,mem or mem,reg */
-    if ( ( a->kind == O_MEM || a->kind >= O_REG8 ) && ( b->kind >= O_REG8 && b->kind <= O_REG32 ) ) {
+    if ( is_rm( a ) && is_reg( b ) ) {
         sz = op_size( b );
         if ( sz == 8 ) emit( (uint8_t)( family * 8 + 0 ) );
-        else { if ( sz == 32 && !use32 ) emit( 0x66 ); emit( (uint8_t)( family * 8 + 1 ) ); }
+        else { emit_opsize( sz ); emit( (uint8_t)( family * 8 + 1 ) ); }
         emit_modrm( a, b->reg );
         return 1;
     }
-    if ( a->kind >= O_REG8 && a->kind <= O_REG32 && b->kind == O_MEM ) {
+    if ( is_reg( a ) && b->kind == O_MEM ) {
         sz = op_size( a );
         if ( sz == 8 ) emit( (uint8_t)( family * 8 + 2 ) );
-        else { if ( sz == 32 && !use32 ) emit( 0x66 ); emit( (uint8_t)( family * 8 + 3 ) ); }
+        else { emit_opsize( sz ); emit( (uint8_t)( family * 8 + 3 ) ); }
         emit_modrm( b, a->reg );
         return 1;
     }
@@ -393,9 +433,9 @@ static int asm_arith( const char *mnem, int family, OPND *a, OPND *b )
         /* AL/AX/EAX,imm short forms */
         if ( a->kind == O_REG8 && a->reg == 0 ) { emit( (uint8_t)( family * 8 + 4 ) ); emit( (uint8_t)b->imm ); return 1; }
         if ( ( a->kind == O_REG16 || a->kind == O_REG32 ) && a->reg == 0 ) {
-            if ( sz == 32 && !use32 ) emit( 0x66 );
+            emit_opsize( sz );
             emit( (uint8_t)( family * 8 + 5 ) );
-            if ( sz == 32 ) emit32( b->imm ); else emit16( (uint16_t)b->imm );
+            emit_imm( sz, b->imm );
             return 1;
         }
         if ( sz == 8 ) {
@@ -405,12 +445,12 @@ static int asm_arith( const char *mnem, int family, OPND *a, OPND *b )
                WORD PTR [BX],1 (83 1F 01) */
             uint32_t v = sz == 32 ? b->imm : b->imm & 0xFFFF;
             uint32_t top = sz == 32 ? 0xFFFFFF80UL : 0xFF80UL;
-            if ( sz == 32 && !use32 ) emit( 0x66 );
+            emit_opsize( sz );
             if ( v < 0x80 || v >= top ) {
                 emit( 0x83 ); emit_modrm( a, family ); emit( (uint8_t)v );
             } else {
                 emit( 0x81 ); emit_modrm( a, family );
-                if ( sz == 32 ) emit32( b->imm ); else emit16( (uint16_t)b->imm );
+                emit_imm( sz, b->imm );
             }
         }
         return 1;
@@ -632,9 +672,9 @@ static int assemble_insn( void )
         return 1;
     }
 
-    /* DB / DW */
+    /* DB / DW, as long as the line */
     if ( str_icmp( m, "DB" ) == 0 ) {
-        clen = (int)get_list( code, DIS_MAX );
+        clen = (int)get_list( code, sizeof( code ) );
         return 1;
     }
     if ( str_icmp( m, "DW" ) == 0 ) {
@@ -669,21 +709,21 @@ static int assemble_insn( void )
         if ( b.kind == O_SREG && ( a.kind == O_MEM || a.kind == O_REG16 ) ) {
             emit( 0x8C ); emit_modrm( &a, b.reg ); return 1;
         }
-        if ( ( a.kind >= O_REG8 && a.kind <= O_REG32 ) && b.kind == O_IMM ) {
+        if ( is_reg( &a ) && b.kind == O_IMM ) {
             int sz = op_size( &a );
             if ( sz == 8 ) { emit( (uint8_t)( 0xB0 + a.reg ) ); emit( (uint8_t)b.imm ); return 1; }
-            if ( sz == 32 && !use32 ) emit( 0x66 );
+            emit_opsize( sz );
             emit( (uint8_t)( 0xB8 + a.reg ) );
-            if ( sz == 32 ) emit32( b.imm ); else emit16( (uint16_t)b.imm );
+            emit_imm( sz, b.imm );
             return 1;
         }
         if ( a.kind == O_MEM && b.kind == O_IMM ) {
             int sz = a.size;
             if ( sz == 0 ) return 0;
             if ( sz == 8 ) { emit( 0xC6 ); emit_modrm( &a, 0 ); emit( (uint8_t)b.imm ); return 1; }
-            if ( sz == 32 && !use32 ) emit( 0x66 );
+            emit_opsize( sz );
             emit( 0xC7 ); emit_modrm( &a, 0 );
-            if ( sz == 32 ) emit32( b.imm ); else emit16( (uint16_t)b.imm );
+            emit_imm( sz, b.imm );
             return 1;
         }
         /* AL or AX and a plain address: A0h-A3h, as 6.22 wrote MOV AX,[1234]
@@ -691,24 +731,24 @@ static int assemble_insn( void )
         {
             OPND *r = NULL, *mem = NULL;
             int to_mem = 0;
-            if ( a.kind >= O_REG8 && a.kind <= O_REG32 && a.reg == 0 && b.kind == O_MEM ) { r = &a; mem = &b; }
-            if ( b.kind >= O_REG8 && b.kind <= O_REG32 && b.reg == 0 && a.kind == O_MEM ) { r = &b; mem = &a; to_mem = 1; }
+            if ( is_reg( &a ) && a.reg == 0 && b.kind == O_MEM ) { r = &a; mem = &b; }
+            if ( is_reg( &b ) && b.reg == 0 && a.kind == O_MEM ) { r = &b; mem = &a; to_mem = 1; }
             if ( r && mem->mem_mod == 0 && !mem->has_sib && mem->mem_rm == ( use32 ? 5 : 6 ) ) {
                 int sz = op_size( r );
-                if ( sz == 32 && !use32 ) emit( 0x66 );
+                emit_opsize( sz );
                 emit( (uint8_t)( 0xA0 + ( to_mem ? 2 : 0 ) + ( sz == 8 ? 0 : 1 ) ) );
                 if ( use32 ) emit32( mem->imm ); else emit16( (uint16_t)mem->imm );
                 return 1;
             }
         }
-        if ( ( a.kind == O_MEM || ( a.kind >= O_REG8 && a.kind <= O_REG32 ) ) && ( b.kind >= O_REG8 && b.kind <= O_REG32 ) ) {
+        if ( is_rm( &a ) && is_reg( &b ) ) {
             int sz = op_size( &b );
-            if ( sz == 8 ) emit( 0x88 ); else { if ( sz == 32 && !use32 ) emit( 0x66 ); emit( 0x89 ); }
+            if ( sz == 8 ) emit( 0x88 ); else { emit_opsize( sz ); emit( 0x89 ); }
             emit_modrm( &a, b.reg ); return 1;
         }
-        if ( ( a.kind >= O_REG8 && a.kind <= O_REG32 ) && b.kind == O_MEM ) {
+        if ( is_reg( &a ) && b.kind == O_MEM ) {
             int sz = op_size( &a );
-            if ( sz == 8 ) emit( 0x8A ); else { if ( sz == 32 && !use32 ) emit( 0x66 ); emit( 0x8B ); }
+            if ( sz == 8 ) emit( 0x8A ); else { emit_opsize( sz ); emit( 0x8B ); }
             emit_modrm( &b, a.reg ); return 1;
         }
         return 0;
@@ -722,22 +762,33 @@ static int assemble_insn( void )
         return 1;
     }
     if ( str_icmp( m, "INTO" ) == 0 ) { emit( 0xCE ); return 1; }
-    if ( str_icmp( m, "IRET" ) == 0 ) { emit( 0xCF ); return 1; }
 
-    /* the zero-operand instructions */
+    /* the zero-operand instructions.  SZ is the operand size of the ones
+       that have one: a word form takes 66h in a native program, and the
+       dword forms are a native program's only, as U names them there. */
     {
-        static const struct { const char *n; uint8_t b; } simple[] = {
-            {"NOP",0x90},{"RET",0xC3},{"RETF",0xCB},{"CLC",0xF8},{"STC",0xF9},
-            {"CLI",0xFA},{"STI",0xFB},{"CLD",0xFC},{"STD",0xFD},{"CMC",0xF5},
-            {"HLT",0xF4},{"WAIT",0x9B},{"FWAIT",0x9B},{"PUSHF",0x9C},{"POPF",0x9D},
-            {"SAHF",0x9E},{"LAHF",0x9F},{"CBW",0x98},{"CWD",0x99},{"XLAT",0xD7},
-            {"MOVSB",0xA4},{"MOVSW",0xA5},{"CMPSB",0xA6},{"CMPSW",0xA7},
-            {"STOSB",0xAA},{"STOSW",0xAB},{"LODSB",0xAC},{"LODSW",0xAD},
-            {"SCASB",0xAE},{"SCASW",0xAF},{"DAA",0x27},{"DAS",0x2F},
-            {"AAA",0x37},{"AAS",0x3F},{NULL,0}
+        static const struct { const char *n; uint8_t b; uint8_t sz; } simple[] = {
+            {"NOP",0x90,0},{"RET",0xC3,0},{"RETF",0xCB,0},{"CLC",0xF8,0},{"STC",0xF9,0},
+            {"CLI",0xFA,0},{"STI",0xFB,0},{"CLD",0xFC,0},{"STD",0xFD,0},{"CMC",0xF5,0},
+            {"HLT",0xF4,0},{"WAIT",0x9B,0},{"FWAIT",0x9B,0},{"PUSHF",0x9C,16},{"POPF",0x9D,16},
+            {"SAHF",0x9E,0},{"LAHF",0x9F,0},{"CBW",0x98,16},{"CWD",0x99,16},{"XLAT",0xD7,0},
+            {"MOVSB",0xA4,0},{"MOVSW",0xA5,16},{"CMPSB",0xA6,0},{"CMPSW",0xA7,16},
+            {"STOSB",0xAA,0},{"STOSW",0xAB,16},{"LODSB",0xAC,0},{"LODSW",0xAD,16},
+            {"SCASB",0xAE,0},{"SCASW",0xAF,16},{"DAA",0x27,0},{"DAS",0x2F,0},
+            {"AAA",0x37,0},{"AAS",0x3F,0},{"IRET",0xCF,16},
+            {"PUSHFD",0x9C,32},{"POPFD",0x9D,32},{"CWDE",0x98,32},{"CDQ",0x99,32},
+            {"MOVSD",0xA5,32},{"CMPSD",0xA7,32},{"STOSD",0xAB,32},{"LODSD",0xAD,32},
+            {"SCASD",0xAF,32},{"IRETD",0xCF,32},{NULL,0,0}
         };
         for ( i = 0; simple[i].n; i++ ) {
-            if ( str_icmp( m, simple[i].n ) == 0 ) { emit( simple[i].b ); return 1; }
+            if ( str_icmp( m, simple[i].n ) == 0 ) {
+                if ( simple[i].sz == 32 && !use32 ) {
+                    return 0;
+                }
+                emit_opsize( simple[i].sz );
+                emit( simple[i].b );
+                return 1;
+            }
         }
     }
 
@@ -746,7 +797,7 @@ static int assemble_insn( void )
         int push = str_icmp( m, "PUSH" ) == 0;
         if ( !parse_operand( &a ) ) return 0;
         if ( a.kind == O_REG16 || a.kind == O_REG32 ) {
-            if ( a.kind == O_REG32 && !use32 ) emit( 0x66 );
+            emit_opsize( op_size( &a ) );
             emit( (uint8_t)( ( push ? 0x50 : 0x58 ) + a.reg ) ); return 1;
         }
         if ( a.kind == O_SREG ) {
@@ -756,6 +807,9 @@ static int assemble_insn( void )
             emit( 0x0F ); emit( push ? ( a.reg == 4 ? 0xA0 : 0xA8 ) : ( a.reg == 4 ? 0xA1 : 0xA9 ) ); return 1;
         }
         if ( a.kind == O_MEM ) {
+            if ( use32 ) {
+                emit_opsize( a.size );  /* 16-bit code keeps 6.22's bytes */
+            }
             if ( push ) { emit( 0xFF ); emit_modrm( &a, 6 ); } else { emit( 0x8F ); emit_modrm( &a, 0 ); }
             return 1;
         }
@@ -767,14 +821,14 @@ static int assemble_insn( void )
         int dec = str_icmp( m, "DEC" ) == 0;
         if ( !parse_operand( &a ) ) return 0;
         if ( a.kind == O_REG16 || a.kind == O_REG32 ) {
-            if ( a.kind == O_REG32 && !use32 ) emit( 0x66 );
+            emit_opsize( op_size( &a ) );
             emit( (uint8_t)( ( dec ? 0x48 : 0x40 ) + a.reg ) ); return 1;
         }
         {
             int sz = op_size( &a );
             if ( sz == 0 ) return 0;
             if ( sz == 8 ) { emit( 0xFE ); emit_modrm( &a, dec ? 1 : 0 ); }
-            else { if ( sz == 32 && !use32 ) emit( 0x66 ); emit( 0xFF ); emit_modrm( &a, dec ? 1 : 0 ); }
+            else { emit_opsize( sz ); emit( 0xFF ); emit_modrm( &a, dec ? 1 : 0 ); }
             return 1;
         }
     }
@@ -801,6 +855,9 @@ static int assemble_insn( void )
             emit( 0xFF ); emit_modrm( &a, call ? 3 : 5 ); return 1;
         }
         if ( a.kind == O_MEM || a.kind == O_REG16 || a.kind == O_REG32 ) {
+            if ( use32 ) {
+                emit_opsize( op_size( &a ) );   /* 16-bit code keeps 6.22's bytes */
+            }
             emit( 0xFF ); emit_modrm( &a, call ? 2 : 4 ); return 1;
         }
         return 0;
@@ -815,12 +872,18 @@ static int assemble_insn( void )
             return 1;
         }
     }
+    /* E3h tests CX or ECX by the address size: in a native program it is
+       JECXZ, and JCXZ takes 67h */
     if ( str_icmp( m, "LOOP" ) == 0 || str_icmp( m, "LOOPZ" ) == 0 ||
-         str_icmp( m, "LOOPNZ" ) == 0 || str_icmp( m, "JCXZ" ) == 0 ) {
+         str_icmp( m, "LOOPNZ" ) == 0 || str_icmp( m, "JCXZ" ) == 0 ||
+         ( use32 && str_icmp( m, "JECXZ" ) == 0 ) ) {
         uint8_t b = str_icmp( m, "LOOPNZ" ) == 0 ? 0xE0 : str_icmp( m, "LOOPZ" ) == 0 ? 0xE1 :
                str_icmp( m, "LOOP" ) == 0 ? 0xE2 : 0xE3;
         int32_t rel;
         if ( !parse_operand( &a ) || a.kind != O_IMM ) return 0;
+        if ( use32 && str_icmp( m, "JCXZ" ) == 0 ) {
+            emit( 0x67 );
+        }
         rel = (int32_t)( a.imm - ( asm_at.off + clen + 2 ) );
         if ( rel < -128 || rel >= 128 ) return 0;
         emit( b ); emit( (uint8_t)rel ); return 1;
@@ -831,6 +894,7 @@ static int assemble_insn( void )
         if ( !parse_operand( &a ) ) return 0;
         skip_blanks(); if ( *lp == ',' ) lp++;
         if ( !parse_operand( &b ) ) return 0;
+        emit_opsize( op_size( &a ) );
         if ( b.kind == O_IMM ) { emit( a.kind == O_REG8 ? 0xE4 : 0xE5 ); emit( (uint8_t)b.imm ); return 1; }
         emit( a.kind == O_REG8 ? 0xEC : 0xED ); return 1;
     }
@@ -838,6 +902,7 @@ static int assemble_insn( void )
         if ( !parse_operand( &a ) ) return 0;
         skip_blanks(); if ( *lp == ',' ) lp++;
         if ( !parse_operand( &b ) ) return 0;
+        emit_opsize( op_size( &b ) );
         if ( a.kind == O_IMM ) { emit( b.kind == O_REG8 ? 0xE6 : 0xE7 ); emit( (uint8_t)a.imm ); return 1; }
         emit( b.kind == O_REG8 ? 0xEE : 0xEF ); return 1;
     }
@@ -846,9 +911,9 @@ static int assemble_insn( void )
     if ( str_icmp( m, "TEST" ) == 0 ) {
         na = parse_operand( &a ); skip_blanks(); if ( *lp == ',' ) lp++; nb = parse_operand( &b );
         if ( !na || !nb ) return 0;
-        if ( b.kind >= O_REG8 && b.kind <= O_REG32 ) {
+        if ( is_rm( &a ) && is_reg( &b ) ) {
             int sz = op_size( &b );
-            if ( sz == 8 ) emit( 0x84 ); else { if ( sz == 32 && !use32 ) emit( 0x66 ); emit( 0x85 ); }
+            if ( sz == 8 ) emit( 0x84 ); else { emit_opsize( sz ); emit( 0x85 ); }
             emit_modrm( &a, b.reg ); return 1;
         }
         if ( b.kind == O_IMM ) {
@@ -856,12 +921,12 @@ static int assemble_insn( void )
             if ( sz == 0 ) return 0;
             if ( a.kind == O_REG8 && a.reg == 0 ) { emit( 0xA8 ); emit( (uint8_t)b.imm ); return 1; }
             if ( ( a.kind == O_REG16 || a.kind == O_REG32 ) && a.reg == 0 ) {
-                if ( sz == 32 && !use32 ) emit( 0x66 ); emit( 0xA9 );
-                if ( sz == 32 ) emit32( b.imm ); else emit16( (uint16_t)b.imm ); return 1;
+                emit_opsize( sz ); emit( 0xA9 );
+                emit_imm( sz, b.imm ); return 1;
             }
             if ( sz == 8 ) { emit( 0xF6 ); emit_modrm( &a, 0 ); emit( (uint8_t)b.imm ); }
-            else { if ( sz == 32 && !use32 ) emit( 0x66 ); emit( 0xF7 ); emit_modrm( &a, 0 );
-                   if ( sz == 32 ) emit32( b.imm ); else emit16( (uint16_t)b.imm ); }
+            else { emit_opsize( sz ); emit( 0xF7 ); emit_modrm( &a, 0 );
+                   emit_imm( sz, b.imm ); }
             return 1;
         }
         return 0;
@@ -873,16 +938,16 @@ static int assemble_insn( void )
         int sz;
         na = parse_operand( &a ); skip_blanks(); if ( *lp == ',' ) lp++; nb = parse_operand( &b );
         if ( !na || !nb ) return 0;
-        if ( a.kind >= O_REG8 && a.kind <= O_REG32 && ( b.kind == O_MEM || ( b.kind >= O_REG8 && b.kind <= O_REG32 ) ) ) {
+        if ( is_reg( &a ) && is_rm( &b ) ) {
             r = &a; rm = &b;
-        } else if ( a.kind == O_MEM && b.kind >= O_REG8 && b.kind <= O_REG32 ) {
+        } else if ( a.kind == O_MEM && is_reg( &b ) ) {
             r = &b; rm = &a;
         } else {
             return 0;
         }
         sz = op_size( r );
         if ( rm->kind != O_MEM && op_size( rm ) != sz ) return 0;
-        if ( sz == 32 && !use32 ) emit( 0x66 );
+        emit_opsize( sz );
         emit( sz == 8 ? 0x86 : 0x87 ); emit_modrm( rm, r->reg ); return 1;
     }
 
@@ -890,6 +955,7 @@ static int assemble_insn( void )
     if ( str_icmp( m, "LEA" ) == 0 || str_icmp( m, "LES" ) == 0 || str_icmp( m, "LDS" ) == 0 ) {
         na = parse_operand( &a ); skip_blanks(); if ( *lp == ',' ) lp++; nb = parse_operand( &b );
         if ( !na || !nb || !( a.kind == O_REG16 || a.kind == O_REG32 ) || b.kind != O_MEM ) return 0;
+        emit_opsize( op_size( &a ) );
         emit( str_icmp( m, "LEA" ) == 0 ? 0x8D : str_icmp( m, "LES" ) == 0 ? 0xC4 : 0xC5 );
         emit_modrm( &b, a.reg ); return 1;
     }
@@ -905,7 +971,7 @@ static int assemble_insn( void )
                 if ( !parse_operand( &a ) ) return 0;
                 sz = op_size( &a );
                 if ( sz == 0 ) return 0;
-                if ( sz == 8 ) emit( 0xF6 ); else { if ( sz == 32 && !use32 ) emit( 0x66 ); emit( 0xF7 ); }
+                if ( sz == 8 ) emit( 0xF6 ); else { emit_opsize( sz ); emit( 0xF7 ); }
                 emit_modrm( &a, g3[i].reg );
                 return 1;
             }
@@ -923,11 +989,11 @@ static int assemble_insn( void )
                 sz = op_size( &a );
                 if ( sz == 0 ) return 0;
                 if ( b.kind == O_IMM && b.imm == 1 ) {
-                    if ( sz == 8 ) emit( 0xD0 ); else { if ( sz == 32 && !use32 ) emit( 0x66 ); emit( 0xD1 ); }
+                    if ( sz == 8 ) emit( 0xD0 ); else { emit_opsize( sz ); emit( 0xD1 ); }
                     emit_modrm( &a, g2[i].reg ); return 1;
                 }
                 if ( b.kind == O_REG8 && b.reg == 1 ) {     /* CL */
-                    if ( sz == 8 ) emit( 0xD2 ); else { if ( sz == 32 && !use32 ) emit( 0x66 ); emit( 0xD3 ); }
+                    if ( sz == 8 ) emit( 0xD2 ); else { emit_opsize( sz ); emit( 0xD3 ); }
                     emit_modrm( &a, g2[i].reg ); return 1;
                 }
                 return 0;
@@ -944,7 +1010,7 @@ static int assemble_insn( void )
 
 void cmd_assemble( void )
 {
-    static char buf[80];
+    static char buf[ASM_LINE];
     ADDR     addr;
     uint32_t jb[3];
 
