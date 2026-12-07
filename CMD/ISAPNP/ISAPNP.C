@@ -271,6 +271,16 @@ static void out_hex( uint32_t val, int digits )
     for ( i = digits - 1; i >= 0; i-- ) out_ch( hexdig[(val >> (i * 4)) & 15] );
 }
 
+/* VAL in hex with DIGITS digits, or with as many more as it needs: a
+   port of 1000h or more, memory at 1 MB or more */
+static void out_hex_min( uint32_t val, int digits )
+{
+    while ( digits < 8 && ( val >> ( digits * 4 ) ) != 0 ) {
+        digits++;
+    }
+    out_hex( val, digits );
+}
+
 static void out_dec( unsigned int val )
 {
     char buf[12];
@@ -913,7 +923,7 @@ static void list_setting( const SETTING *set )
         out_str( "  I/O" );
         for ( i = 0; i < set->nio; i++ ) {
             out_ch( ' ' );
-            out_hex( set->io[i], 3 );
+            out_hex_min( set->io[i], 3 );
         }
     }
     if ( set->nirq ) {
@@ -934,7 +944,7 @@ static void list_setting( const SETTING *set )
         out_str( "  MEM" );
         for ( i = 0; i < set->nmem; i++ ) {
             out_ch( ' ' );
-            out_hex( set->mem[i], 5 );
+            out_hex_min( set->mem[i], 5 );
         }
     }
 }

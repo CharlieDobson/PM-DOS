@@ -49,6 +49,14 @@
 #define WCH_FILENAME    0xE004  /* the document's file name */
 #define WCH_IS_FIELD( ch )  ((ch) >= 0xE000 && (ch) <= 0xE004)
 
+/* A letter as its capital, and as its small letter: ASCII, Latin-1,
+   Latin Extended-A, Greek and Cyrillic, which is what the code pages
+   PMWRITE reads have letters from.  Anything else comes back as it
+   is.  ALL CAPS and SMALL CAPS are measured and drawn by wch_upper
+   alike, on every screen and in every file written. */
+uint32_t wch_upper( uint32_t code );
+uint32_t wch_lower( uint32_t code );
+
 /* ------------------------------------------------------------------ */
 /* character properties                                                */
 /* ------------------------------------------------------------------ */

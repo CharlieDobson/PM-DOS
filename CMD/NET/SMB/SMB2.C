@@ -178,6 +178,7 @@ static int recv_msg( smb2_client *cl )
 #define ST_SUCCESS           0x00000000UL
 #define ST_MORE_PROCESSING   0xC0000016UL
 #define ST_NO_MORE_FILES     0x80000006UL
+#define ST_NO_SUCH_FILE      0xC000000FUL
 
 static uint8_t *build_header( smb2_client *cl, int cmd )
 {
@@ -1132,6 +1133,12 @@ int smb2_list_dir( smb2_client *cl, const char *dir, const char *pattern,
         if ( send_msg( cl, msglen ) != 0 ) { rc = -1; break; }
         if ( recv_msg( cl ) != 0 ) { rc = -1; break; }
         if ( cl->last_status == ST_NO_MORE_FILES ) break;
+        /* NOTHING MATCHED: Windows and Samba answer a first query that
+           finds nothing with STATUS_NO_SUCH_FILE.  The directory is there -
+           the CREATE above opened it - so the listing is empty, and not
+           "no such directory", which made 4300h, 4301h, DEL and REN of a
+           name that is not there say 3 where MS-DOS says 2 (2026-12-06) */
+        if ( cl->last_status == ST_NO_SUCH_FILE ) break;
         if ( cl->last_status != ST_SUCCESS ) { rc = -1; break; }
         if ( cl->recvlen < 64 + 8 ) { rc = -1; break; }
 

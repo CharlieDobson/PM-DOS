@@ -5,9 +5,6 @@
 
 VOLUME vol;
 
-/* no directory is read past 65536 entries, as in the DOS kernel */
-#define MAX_DIR_BYTES (65536ul * 32ul)
-
 /* ------------------------------------------------------------------ */
 /* boot sector                                                         */
 /* ------------------------------------------------------------------ */
@@ -497,6 +494,36 @@ static int fat_write_copy( unsigned int copy )
     return 0;
 }
 
+/* a FAT copy CHKDSK writes: every one, or only the active one when the
+   FAT32 BPB says the copies are not mirrored */
+static int fat_copy_used( unsigned int copy )
+{
+    return vol.mirror || copy == vol.active_fat;
+}
+
+/* FAT16 or FAT32: the sector holding cluster clus's entry, from memory
+   to every copy in use, now.  -1 if a copy refused it. */
+static int fat_write_entry( uint32_t clus )
+{
+    uint32_t off = clus * (uint32_t)(vol.fattype / 8);
+    const uint8_t *sec = fat_entry( clus, 0 ) - off % vol.bps;
+    unsigned int i;
+    int rc = 0;
+    char num[12];
+
+    for ( i = 0; i < vol.nfats; i++ ) {
+        if ( !fat_copy_used( i ) ) {
+            continue;
+        }
+        if ( write_secs( vol.rsvd + i * vol.fatsz + off / vol.bps, 1, sec,
+                         WR_FAT ) != 0 ) {
+            out_msg( H_ERR, M_BADW, fmt_dec( i + 1, num ), NULL, NULL );
+            rc = -1;
+        }
+    }
+    return rc;
+}
+
 /* write the FAT back to every copy in use; -1 if no copy was written */
 int fat_write( void )
 {
@@ -504,7 +531,7 @@ int fat_write( void )
     char num[12];
 
     for ( i = 0; i < vol.nfats; i++ ) {
-        if ( !vol.mirror && i != vol.active_fat ) {
+        if ( !fat_copy_used( i ) ) {
             continue;
         }
         count++;
@@ -617,18 +644,29 @@ int dir_load_root( DIRBUF *dir )
     return read_secs( vol.root_sec, vol.root_secs, dir->data );
 }
 
-/* FAT32 only: append a zeroed cluster to a directory (the root) */
+/* FAT32 only: append a zeroed cluster to a directory (the root).  0; -1
+   when it cannot: not FAT32, more chain than was loaded, no free
+   cluster, no memory, or a write refused.
+
+   With /F the FAT is written here, in two steps, each to every copy in
+   use before the next begins: the new cluster's end mark, then the link
+   to it from the directory's last cluster (SCANDISK's VOL.C does the
+   same).  A write refused in the first step leaves at most a lost
+   cluster, and in the second a chain that ends where it did or in the
+   new cluster - never a chain that runs into a free one, in any copy.
+   The rest of the FAT is written at the end, as before. */
 int dir_extend( DIRBUF *dir )
 {
-    uint32_t clus;
+    uint32_t clus, last;
     unsigned int nclus = dir->clus.count;
     uint8_t *nd;
 
     if ( vol.fattype != 32 || nclus == 0 ) {
         return -1;
     }
+    last = dir->clus.items[nclus - 1];
     /* only a chain loaded to its end mark can take another cluster */
-    if ( !IS_EOC( fat_get( dir->clus.items[nclus - 1] ) ) ) {
+    if ( !IS_EOC( fat_get( last ) ) ) {
         return -1;
     }
     for ( clus = 2; clus <= vol.maxclus; clus++ ) {
@@ -653,8 +691,21 @@ int dir_extend( DIRBUF *dir )
         return -1;
     }
     fat_set( clus, vol.eoc_val );
-    fat_set( dir->clus.items[nclus - 1], clus );
+    if ( vol.writes && fat_write_entry( clus ) != 0 ) {
+        /* nothing links to it: free again in memory, and in every copy
+           when the FAT is written at the end */
+        fat_set( clus, 0 );
+        xfree( nd );
+        return -1;
+    }
     vol.map[clus] |= MF_USED;
+    fat_set( last, clus );
+    if ( vol.writes && fat_write_entry( last ) != 0 ) {
+        /* the link stays in memory and goes to every copy again at the
+           end: the root is then one zeroed cluster longer */
+        xfree( nd );
+        return -1;
+    }
     xfree( dir->data );
     dir->data = nd;
     list_add( &dir->clus, clus );

@@ -72,6 +72,7 @@ static int  exit_code;
 static int  optimized;          /* a run has finished: /B has a reason */
 static int  method_set;         /* by a switch or in its box: what DEFRAG
                                    suggests does not change it */
+static char last_word[160];     /* /F or /U: said once the screen is gone */
 
 enum { ST_PICK, ST_READ, ST_MENU, ST_RUN };
 
@@ -106,6 +107,10 @@ void leave( int code )
     if ( screen_up ) {
         fe_finish();
         screen_up = 0;
+    }
+    if ( last_word[0] ) {
+        say( last_word );
+        say( "\r\n" );
     }
     if ( opt.restart && optimized ) {
         sys_restart();
@@ -368,6 +373,28 @@ static int find_scandisk( char *path, unsigned int max )
     return sys_exists( path );
 }
 
+/* Directories the run could not sort where they are (MOVE.C): said in a
+   box, or with /F and /U, where nobody is asked anything, on standard
+   output when DEFRAG ends */
+static void unsorted_note( int drive )
+{
+    char line[sizeof( last_word )];
+
+    if ( unsorted_dirs == 0 ) {
+        return;
+    }
+    if ( unsorted_dirs == 1 ) {
+        sfmt( line, sizeof( line ), tx_unsorted_1, 'A' + drive );
+    } else {
+        sfmt( line, sizeof( line ), tx_unsorted_n, unsorted_dirs, 'A' + drive );
+    }
+    if ( opt.unattended ) {
+        str_cpyn( last_word, line, sizeof( last_word ) );
+    } else {
+        fe_message( line, 0 );
+    }
+}
+
 /* 1 = ScanDisk ran, whatever it found */
 static int run_scandisk( int drive )
 {
@@ -480,6 +507,7 @@ static void session( void )
                 optimized = 1;
                 exit_code = 0;
                 fe_finished();
+                unsorted_note( drive );
                 if ( opt.unattended ) {
                     leave( 0 );
                 }

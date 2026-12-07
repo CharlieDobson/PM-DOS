@@ -243,9 +243,11 @@ typedef struct {
     int      nvis;
     char     label[12];
     uint32_t free_kb, total_kb;
+    int      failed;            /* why the last read failed: -1 memory, a DOS error */
 } DTREE;
 
 DTREE *tree_get( int drive, int reread );       /* NULL: the drive cannot be read */
+int    tree_failed( int drive );                /* ...and why: -1 memory, a DOS error */
 extern int tree_reading;                        /* inside tree_get, reading a drive */
 void   tree_path( DTREE *tree, int node, char *buf );   /* "C:\A\B"; the root is "C:\" */
 int    tree_find( DTREE *tree, const char *path );      /* the nearest node there is */
@@ -253,7 +255,7 @@ int    tree_vis_of( DTREE *tree, int node );    /* its line, opening what hides 
 void   tree_open( DTREE *tree, int node, int whole_branch );
 void   tree_open_all( DTREE *tree );
 void   tree_close( DTREE *tree, int node );
-int    tree_add( DTREE *tree, int parent, const char *name );
+int    tree_add( DTREE *tree, int parent, const char *name );  /* -1: no memory */
 void   tree_remove( DTREE *tree, int node );
 void   tree_space( DTREE *tree );               /* free and total, asked again */
 

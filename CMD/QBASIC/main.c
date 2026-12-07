@@ -1839,12 +1839,12 @@ static void usage( void )
          "\r\n"
          "QBASIC [/B] [/EDITOR] [/G] [/H] [/MBF] [/NOHI] [[/RUN] [drive:][path]filename]\r\n"
          "\r\n"
-         "  /B      Accepted, for a black-and-white screen; the colours stay.\r\n"
+         "  /B      Accepted, for a black-and-white screen; the colors stay.\r\n"
          "  /EDITOR Runs EDIT, the text editor, on the file.\r\n"
          "  /G      Accepted; the screen is always written at full speed.\r\n"
          "  /H      Shows as many lines as the display can.\r\n"
          "  /MBF    MKS$, MKD$, CVS and CVD use Microsoft Binary Format.\r\n"
-         "  /NOHI   Accepted, for a screen without bright colours.\r\n"
+         "  /NOHI   Accepted, for a screen without bright colors.\r\n"
          "  /RUN    Runs the program before showing it.\r\n"
          "  filename The program to load.\r\n" );
     sys_exit( 0 );

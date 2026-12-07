@@ -900,9 +900,10 @@ int card_send( const uint8_t *frame, unsigned int len )
     }
     tx_status_pop();                              /* a stopped transmitter
                                                      would never make room */
-    /* wait for room: the preamble is four bytes plus the frame */
+    /* wait for room: the preamble is four bytes plus the frame, padded
+       to a doubleword */
     for ( n = 0; n < SPIN_TX; n++ ) {
-        if ( inw( net_port + W1_TXFREE ) >= use + 4 ) break;
+        if ( inw( net_port + W1_TXFREE ) >= ( ( use + 3 ) & ~3U ) + 4 ) break;
     }
     if ( n == SPIN_TX ) { net_stats.txerrors++; return 0; }
     outw( net_port + W1_TXFIFO, (uint16_t)use );  /* length */
@@ -910,6 +911,12 @@ int card_send( const uint8_t *frame, unsigned int len )
     words = use / 2;
     for ( n = 0; n < words; n++ ) outw( net_port + W1_TXFIFO, ( (uint16_t)frame[n * 2] ) | ( (uint16_t)frame[n * 2 + 1] << 8 ) );
     if ( use & 1 ) outw( net_port + W1_TXFIFO, frame[use - 1] );
+    /* THE FRAME ENDS ON A DOUBLEWORD in the FIFO, as on the 3C515 (and in
+       Linux's 3c509.c and FreeBSD's if_ep.c).  The words above end on a
+       word, so a length of 4n+1 or 4n+2 is one word short: the card then
+       took the first word of the next frame's preamble as the pad, and
+       framed every frame after it two bytes off */
+    if ( ( use + 1 ) & 2 ) outw( net_port + W1_TXFIFO, 0 );
     return 1;
 }
 

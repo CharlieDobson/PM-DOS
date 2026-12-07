@@ -243,6 +243,13 @@ extern const int codec_count;
 int  dec_open( SRC *src, const char *path, const DECOPT *opt,
                const CODEC **codec, void **state, DECINFO *info );
 
+/* One frame of 3 to MIX_MAX_CH channels mixed to left and right, for
+   the channel order wave files and FLAC share: left, right, center,
+   bass, then the surrounds (dectab.c has the weights).  Vorbis has an
+   order of its own and its own table. */
+#define MIX_MAX_CH      8
+void dec_mix( const int32_t *val, unsigned int nch, int32_t *left, int32_t *right );
+
 /* ------------------------------------------------------------------ */
 /* tags                                                                */
 /*                                                                     */

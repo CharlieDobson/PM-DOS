@@ -538,10 +538,7 @@ static void net_start_out( void )
         if ( str_icmp( name, "NET" ) ) {
             continue;
         }
-        while ( *cmd && *cmd != ' ' && *cmd != '\t' ) {
-            cmd++;
-        }
-        if ( !str_nicmp( skip_blanks( cmd ), "START", 5 ) ) {
+        if ( !str_nicmp( bat_args( cmd ), "START", 5 ) ) {
             lines_rem( &autoexec, i );
             auto_dirty = 1;
         }
@@ -599,7 +596,10 @@ static int card_swap( void )
             char first[40];
             field_of( val + 1, 0, first, sizeof( first ) );
             if ( !str_icmp( first, id ) ) {
-                if ( list_edit( val + 1, NULL, 0, id, "ms$pmdos", value, sizeof( value ) ) ) {
+                /* the key, its '=' and the new list must all fit, or the
+                   line stays as it is - as list_edit leaves a list */
+                if ( list_edit( val + 1, NULL, 0, id, "ms$pmdos", value, sizeof( value ) ) &&
+                     (int)(val - v) + 2 + str_len( value ) <= (int)sizeof( line ) ) {
                     str_cpyn( line, v, (int)(val - v) + 2 );    /* "lana0=" */
                     str_catn( line, value, sizeof( line ) );
                     lines_set( &proto, i, line );

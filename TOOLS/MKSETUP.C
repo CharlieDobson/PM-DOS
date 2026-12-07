@@ -366,7 +366,10 @@ static void read_version(void)
 typedef struct { char line[160]; char name[40]; } ROW;
 static ROW crow[96], krow[96];
 static int ncrow, nkrow;
-static int allpages[16], nallpages;
+/* Every code page a country names, for the United States layout's row:
+   at most MAXPAGES of them, of five digits at most */
+#define MAXPAGES    16
+static int allpages[MAXPAGES], nallpages;
 
 static int byname(const void *a, const void *b)
 {
@@ -376,8 +379,10 @@ static int byname(const void *a, const void *b)
 static void note_page(int page)
 {
     int i;
+    if ( page < 1 || page > 65535 ) die( "a code page out of range in", "NLS\\COUNTRY.DEF" );
     for (i = 0; i < nallpages; i++) if (allpages[i] == page) return;
-    if (nallpages < 16) allpages[nallpages++] = page;
+    if ( nallpages >= MAXPAGES ) die( "too many code pages in", "NLS\\COUNTRY.DEF" );
+    allpages[nallpages++] = page;
 }
 
 static void read_countries(void)
@@ -417,6 +422,7 @@ static void read_keyboards(void)
     unsigned long len;
     char *text = (char *)load("NLS\\KEYBOARD.DEF", &len), *line, *next;
     char code[8] = "", name[40] = "", list[40] = "";
+    char all[MAXPAGES * 6];             /* five digits and a blank a page */
     int id = 0, i;
 
     if (!text) die("cannot read", "NLS\\KEYBOARD.DEF");
@@ -460,9 +466,9 @@ static void read_keyboards(void)
     }
     /* the layout the BIOS has, which needs no KEYB and no code page */
     strcpy(krow[nkrow].name, "United States");
-    list[0] = 0;
-    for (i = 0; i < nallpages; i++) sprintf(list + strlen(list), "%s%d", i ? " " : "", allpages[i]);
-    sprintf(krow[nkrow].line, "US,0,United States,%s", list);
+    all[0] = 0;
+    for (i = 0; i < nallpages; i++) sprintf(all + strlen(all), "%s%d", i ? " " : "", allpages[i]);
+    sprintf(krow[nkrow].line, "US,0,United States,%s", all);
     nkrow++;
     qsort(krow, nkrow, sizeof(ROW), byname);
 }

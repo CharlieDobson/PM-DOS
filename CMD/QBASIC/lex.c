@@ -6,8 +6,9 @@
  * line.  A name keeps its dots - "a.b" may be a record and its field or
  * one name, and only the compiler knows which - and its suffix is noted
  * apart from it.  What the lexer cannot know (a sign or a subtraction,
- * LINE's "-(") COMP.C marks on the tokens while it reads them, and
- * LIST.C goes by the marks.
+ * LINE's "-(") COMP.C marks on the tokens while it reads them - LIST.C's
+ * list_mark does, for a line loaded from a file - and LIST.C goes by
+ * the marks.
  */
 #include "qb.h"
 

@@ -61,28 +61,185 @@ static void seq_inc(uint8_t seq[8])
             break;                              /* stop when no carry */
 }
 
-/* HMAC-SHA1 over seq || type || ver || len(frag) || frag. */
-static void record_mac(const tls_keys *k, int type, const uint8_t *frag,
-                       int flen, uint8_t mac[20])
-{
-    uint8_t hdr[13];            /* seq(8) + type(1) + ver(2) + len(2) */
-    uint8_t *m;
-    int mlen = 13 + flen;
+/* ---- the record MAC: HMAC-SHA1 over seq || type || ver || len || frag ----
+   UNTIL 2026-12-06 THE 13 HEADER BYTES AND THE FRAGMENT WERE COPIED
+   TOGETHER into a malloc'd block first, and a failed malloc made the MAC
+   twenty zeros (CRYPTO-9).  The header and the fragment are hashed where
+   they lie now, so there is nothing to allocate. */
 
-    memcpy(hdr, k->seq, 8);
+/* the 13 bytes the MAC covers before the fragment */
+static void mac_header( const tls_keys *k, int type, uint32_t flen, uint8_t hdr[13] )
+{
+    memcpy( hdr, k->seq, 8 );
     hdr[8]  = (uint8_t)type;
     hdr[9]  = TLS_VER_HI;
     hdr[10] = TLS_VER_LO;
-    hdr[11] = (uint8_t)((flen >> 8) & 0xFF);
-    hdr[12] = (uint8_t)(flen & 0xFF);
+    hdr[11] = (uint8_t)( ( flen >> 8 ) & 0xFF );
+    hdr[12] = (uint8_t)( flen & 0xFF );
+}
 
-    m = (uint8_t *)malloc(mlen);
-    if (m == NULL) { memset(mac, 0, 20); return; }
-    memcpy(m, hdr, 13);
-    if (flen > 0)
-        memcpy(m + 13, frag, flen);
-    hmac_sha1(k->mac_key, TLS_MAC_LEN, m, mlen, mac);
-    free(m);
+/* a hash begun on the MAC key XOR 'with' (36h inner, 5Ch outer): the key
+   is TLS_MAC_LEN bytes, less than a block, so the rest of it is zeros */
+static void mac_begin( SHA1_CTX *ctx, const uint8_t *key, uint8_t with )
+{
+    uint8_t pad[SHA_BLOCK_LEN];
+    int     i;
+
+    for ( i = 0; i < SHA_BLOCK_LEN; i++ ) {
+        pad[i] = (uint8_t)( ( i < TLS_MAC_LEN ? key[i] : 0 ) ^ with );
+    }
+    sha1_init( ctx );
+    sha1_update( ctx, pad, SHA_BLOCK_LEN );
+}
+
+/* the outer hash, over the inner one */
+static void mac_end( const uint8_t *key, const uint8_t inner[20], uint8_t mac[20] )
+{
+    SHA1_CTX ctx;
+
+    mac_begin( &ctx, key, 0x5C );
+    sha1_update( &ctx, inner, SHA1_DIGEST_LEN );
+    sha1_final( &ctx, mac );
+}
+
+static void record_mac(const tls_keys *k, int type, const uint8_t *frag,
+                       int flen, uint8_t mac[20])
+{
+    SHA1_CTX ctx;
+    uint8_t  hdr[13], inner[SHA1_DIGEST_LEN];
+
+    mac_header( k, type, (uint32_t)flen, hdr );
+    mac_begin( &ctx, k->mac_key, 0x36 );
+    sha1_update( &ctx, hdr, 13 );
+    if ( flen > 0 ) sha1_update( &ctx, frag, (unsigned int)flen );
+    sha1_final( &ctx, inner );
+    mac_end( k->mac_key, inner, mac );
+}
+
+/* ---- the CBC record's padding and MAC, in one path and one time ----
+
+   CONSTANT-TIME HELPERS: all ones or all zeros, made by arithmetic
+   alone - no branch and no table depends on what they are given. */
+static uint32_t ct_top( uint32_t x )             { return 0U - ( x >> 31 ); }
+static uint32_t ct_zero( uint32_t x )            { return ct_top( ~x & ( x - 1 ) ); }
+static uint32_t ct_eq( uint32_t a, uint32_t b )  { return ct_zero( a ^ b ); }
+static uint32_t ct_lt( uint32_t a, uint32_t b )
+{
+    return ct_top( a ^ ( ( a ^ b ) | ( ( a - b ) ^ b ) ) );
+}
+
+/* THE INNER HASH OF THE MAC IN A TIME THAT DOES NOT SAY HOW LONG THE
+   FRAGMENT IS.  Its length 'dlen' comes from the padding, which is secret
+   until the MAC is right; it lies between 'lo' and 'hi', which come from
+   the record's length alone.  Every block a fragment of 'hi' bytes would
+   need is hashed, and in the last few - where a fragment of any length
+   from 'lo' to 'hi' could end - each byte is the fragment's, the 80h
+   after it, a zero, or the length in bits, chosen by masks.  The state is
+   kept from the block the length went into.  (The answer of the Lucky
+   Thirteen paper, as OpenSSL's ssl3_cbc_digest_record has it.)  The ipad
+   is one whole block, so hdr || fragment starts on a block's edge. */
+static void mac_inner_ct( const tls_keys *k, const uint8_t hdr[13], const uint8_t *data,
+                          uint32_t dlen, uint32_t lo, uint32_t hi,
+                          uint8_t inner[SHA1_DIGEST_LEN] )
+{
+    SHA1_CTX ctx;
+    uint8_t  block[SHA_BLOCK_LEN], lenb[8];
+    uint32_t total  = 13 + dlen;                        /* secret, as dlen */
+    uint32_t bits   = ( SHA_BLOCK_LEN + total ) * 8;    /* ipad and all */
+    uint32_t endblk = ( total + 8 ) / SHA_BLOCK_LEN;    /* where the length goes */
+    uint32_t first  = ( 13 + lo ) / SHA_BLOCK_LEN;      /* before it: all fragment */
+    uint32_t last   = ( 13 + hi + 8 ) / SHA_BLOCK_LEN;  /* the most there can be */
+    uint32_t tmax   = 13 + hi;
+    uint32_t state[5], blk, pos, value, keep;
+    int      i, j;
+
+    memset( lenb, 0, 4 );
+    lenb[4] = (uint8_t)( bits >> 24 );
+    lenb[5] = (uint8_t)( bits >> 16 );
+    lenb[6] = (uint8_t)( bits >> 8 );
+    lenb[7] = (uint8_t)bits;
+    memset( state, 0, sizeof( state ) );
+
+    mac_begin( &ctx, k->mac_key, 0x36 );
+    if ( first > 0 ) {                                  /* the same for every length */
+        sha1_update( &ctx, hdr, 13 );
+        sha1_update( &ctx, data, first * SHA_BLOCK_LEN - 13 );
+    }
+    for ( blk = first; blk <= last; blk++ ) {
+        for ( j = 0; j < SHA_BLOCK_LEN; j++ ) {
+            pos = blk * SHA_BLOCK_LEN + (uint32_t)j;
+            if ( pos < 13 ) {
+                value = hdr[pos];
+            } else if ( pos < tmax ) {
+                value = data[pos - 13];
+            } else {
+                value = 0;
+            }
+            value = ( value & ct_lt( pos, total ) ) | ( 0x80 & ct_eq( pos, total ) );
+            if ( j >= SHA_BLOCK_LEN - 8 ) {
+                value |= lenb[j - ( SHA_BLOCK_LEN - 8 )] & ct_eq( blk, endblk );
+            }
+            block[j] = (uint8_t)value;
+        }
+        sha1_update( &ctx, block, SHA_BLOCK_LEN );     /* no partial block: one compression */
+        keep = ct_eq( blk, endblk );
+        for ( i = 0; i < 5; i++ ) state[i] |= ctx.h[i] & keep;
+    }
+    for ( i = 0; i < 5; i++ ) {
+        inner[4 * i]     = (uint8_t)( state[i] >> 24 );
+        inner[4 * i + 1] = (uint8_t)( state[i] >> 16 );
+        inner[4 * i + 2] = (uint8_t)( state[i] >> 8 );
+        inner[4 * i + 3] = (uint8_t)state[i];
+    }
+}
+
+/* A RECORD'S PADDING AND MAC, CHECKED IN ONE PATH AND IN ONE TIME
+   (CRYPTO-14).  Until 2026-12-06 a bad padding was refused before any MAC
+   was made, a good one only after HMAC over a length the padding chose,
+   and the MAC compared with an early exit: the time a record took to be
+   refused said whether its padding was right - the CBC padding oracle.
+   Now the last 256 bytes are looked at whatever the padding says, a bad
+   padding counts as none, the MAC is made by mac_inner_ct, the MAC that
+   came is read out of every place it could start, and the two are
+   compared to the last byte.  ~0 if the record is good, *plen the
+   fragment's length; 0 if not, for either cause. */
+static uint32_t cbc_check( const tls_keys *k, int type, const uint8_t *padded,
+                           uint32_t clen, uint32_t *plen )
+{
+    uint32_t padval = padded[clen - 1];
+    uint32_t good, diff = 0, scan, dlen, lo, hi, at, sel;
+    uint8_t  hdr[13], inner[SHA1_DIGEST_LEN], mine[TLS_MAC_LEN], theirs[TLS_MAC_LEN];
+    int      i;
+
+    /* padval + 1 bytes, each of them padval, after a MAC */
+    good = ct_lt( padval, clen - TLS_MAC_LEN );
+    scan = ( clen < 256 ) ? clen : 256;
+    for ( at = 0; at < scan; at++ ) {
+        diff |= ct_lt( at, padval + 1 ) & ( padded[clen - 1 - at] ^ padval );
+    }
+    good &= ct_zero( diff );
+
+    hi = clen - TLS_MAC_LEN;                    /* no padding */
+    lo = ( hi > 256 ) ? hi - 256 : 0;           /* the most there can be */
+    dlen = hi - ( ( padval + 1 ) & good );
+
+    mac_header( k, type, dlen, hdr );
+    mac_inner_ct( k, hdr, padded, dlen, lo, hi, inner );
+    mac_end( k->mac_key, inner, mine );
+
+    memset( theirs, 0, sizeof( theirs ) );
+    for ( at = lo; at <= hi; at++ ) {
+        sel = ct_eq( at, dlen );
+        for ( i = 0; i < TLS_MAC_LEN; i++ ) {
+            theirs[i] |= (uint8_t)( padded[at + (uint32_t)i] & sel );
+        }
+    }
+    diff = 0;
+    for ( i = 0; i < TLS_MAC_LEN; i++ ) diff |= (uint32_t)( mine[i] ^ theirs[i] );
+    good &= ct_zero( diff );
+
+    *plen = dlen;
+    return good;
 }
 
 int tls_plain_record(int content_type, const uint8_t *data, int len,
@@ -301,8 +458,9 @@ int tls_unprotect(tls_keys *k, const uint8_t *rec, int reclen,
                   int *content_type, uint8_t *out, int outcap)
 {
     const uint8_t *iv, *cipher;
-    uint8_t *padded, mac[20], mac2[20];
-    int type, len, clen, padval, i, contentlen, plen, bad;
+    uint8_t *padded;
+    uint32_t plen;
+    int type, len, clen;
 
     if (k->is_gcm == 2)
         return tls_unprotect13(k, rec, reclen, content_type, out, outcap);
@@ -321,38 +479,23 @@ int tls_unprotect(tls_keys *k, const uint8_t *rec, int reclen,
     iv = rec + TLS_REC_HDR;
     cipher = iv + TLS_IV_LEN;
     clen = len - TLS_IV_LEN;
+    if ( clen < TLS_MAC_LEN + 1 ) return -1;    /* the length alone: no MAC fits */
 
     padded = (uint8_t *)malloc(clen);
     if (padded == NULL)
         return -1;
     aes_cbc_decrypt(k->rk, k->nr, iv, cipher, padded, clen);
 
-    /* Verify padding (constant value = padval, padval+1 bytes). */
-    padval = padded[clen - 1];
-    bad = 0;
-    if (padval + 1 > clen)
-        bad = 1;
-    else
-        for (i = 0; i <= padval; i++)
-            if (padded[clen - 1 - i] != (uint8_t)padval)
-                bad = 1;
-    if (bad) { free(padded); return -1; }
-
-    contentlen = clen - (padval + 1);           /* fragment || MAC */
-    if (contentlen < TLS_MAC_LEN) { free(padded); return -1; }
-    plen = contentlen - TLS_MAC_LEN;
-    if (plen > outcap) { free(padded); return -1; }
-
-    memcpy(mac, padded + plen, TLS_MAC_LEN);     /* received MAC */
-    if (plen > 0)
-        memcpy(out, padded, plen);
-
-    /* Recompute the MAC over the recovered fragment and compare. */
-    record_mac(k, type, out, plen, mac2);
-    if (memcmp(mac, mac2, TLS_MAC_LEN) != 0) { free(padded); return -1; }
+    /* the one verdict, then the length it gave: known good by now */
+    if ( cbc_check( k, type, padded, (uint32_t)clen, &plen ) == 0 ||
+         outcap < 0 || plen > (uint32_t)outcap ) {
+        free( padded );
+        return -1;
+    }
+    if ( plen > 0 ) memcpy( out, padded, plen );
 
     free(padded);
     seq_inc(k->seq);
     *content_type = type;
-    return plen;
+    return (int)plen;
 }

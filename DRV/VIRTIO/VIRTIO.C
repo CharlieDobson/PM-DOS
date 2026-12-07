@@ -485,11 +485,14 @@ int card_send( const uint8_t *frame, unsigned int len )
 {
     VQUEUE *q = &vq[VQ_TX];
     uint8_t *hdr;
-    unsigned int n;
+    NET_WAIT wait;
     int entry, head;
 
     tx_reclaim();
-    for ( n = 0; n < 400000L && tx_free == 0; n++ ) tx_reclaim();
+    if ( tx_free == 0 ) {
+        net_wait_begin( &wait, NET_TXWAIT_US );
+        while ( tx_free == 0 && !net_wait_over( &wait ) ) tx_reclaim();
+    }
     if ( tx_free == 0 ) { net_stats.txerrors++; return 0; }
     for ( entry = 0; entry < TXN && tx_busy[entry]; entry++ ) ;
     if ( entry == TXN ) { net_stats.txerrors++; return 0; }

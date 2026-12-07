@@ -256,7 +256,8 @@ int card_find( void )
         if ( net_pci_find( one, 0 ) ) break;
     }
     if ( chip->device == 0 ) { net_strcpy( net_name, "3Com 3C90x" ); return 1; }
-    net_strcpy( net_name, chip->name );
+    if ( net_line ) net_strcpy( net_name, chip->name );     /* after a park the name
+                                                               choose_xcvr built stands */
     net_pci_enable( net_pciaddr );
     net_port = (uint16_t)net_pci_bar( net_pciaddr, 0, &isio );
     if ( net_port == 0 || !isio ) return 1;

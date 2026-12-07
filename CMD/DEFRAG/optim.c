@@ -867,6 +867,7 @@ int optimize( void )
         return DFE_NOFREE;
     }
     hint = 0;
+    unsorted_dirs = 0;
     tree_unplace();
     tmp_src = (uint32_t *)xalloc( move_limit() * sizeof( uint32_t ) );
     rc = opt.method == METHOD_FULL ? run_full() : run_unfrag();
@@ -877,11 +878,15 @@ int optimize( void )
     list_free( &rest );
     fe_activity( ACT_IDLE, 0, 0 );
 
-    /* the drive as it is now, and the FAT32 notes about its free space */
+    /* the drive as it is now, and the FAT32 notes about its free space -
+       but not after a write that failed, when the FAT in memory need not
+       be what the disk has (MOVE.C) */
     tree_stats();
-    for ( clus = 2; clus <= vol.maxclus && !is_free( clus ); clus++ ) {
+    if ( rc != DFE_WRITE ) {
+        for ( clus = 2; clus <= vol.maxclus && !is_free( clus ); clus++ ) {
+        }
+        fsinfo_update( dst.free, clus <= vol.maxclus ? clus : 0xFFFFFFFFul );
     }
-    fsinfo_update( dst.free, clus <= vol.maxclus ? clus : 0xFFFFFFFFul );
     if ( rc == 0 ) {
         fe_progress( work_total ? work_total : 1, work_total ? work_total : 1 );
     }

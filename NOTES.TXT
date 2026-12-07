@@ -40610,3 +40610,312 @@ plain -All: 134 x 7 ok.  BASELINE\ is not in git, so the new answers
 live on this machine only.  Committed with the help names entry above
 and Charlie's SETUP.MSG.  Rigs:
 C:\Temp\pmdos-net-accounts-rigs-20261204.zip.
+
+
+=====================================================================
+THE C REVIEW, AND ITS FIRST BATCH: FILES THAT COULD BE LOST AND
+BUFFERS THAT COULD BE OVERRUN (2026-12-06)
+=====================================================================
+
+Charlie: review the C code the way the assembly was reviewed, for
+efficiency and for functions kept more than once; then apply the
+findings by the same rule - make the changes, a bug fix goes ahead, ask
+first where a change would make something worse.
+  THE REVIEW (read only, 2026-12-05): 641 C files, 326,302 lines, in
+four groups of seven areas, each area read by one reader working from a
+map of every function body in the tree, then the top findings and every
+bug read again by a second reader who tried to prove them wrong.  358
+findings: 96 kept more than once, 140 slow on a path that runs often,
+74 bugs, 24 dead code, 24 size.  130 were read again: 86 held as
+written, 44 held with a number or a scope corrected, none fell.  The
+reports are in C:\Temp\pmdos-c-review (PMDOS-C-REVIEW-ALL.TXT first).
+The biggest single thing: each native program carries its own copy of
+the runtime (RT.C in 18 places, SYS_D32.C in 17) and the full-screen
+programs their own copy of the screen layer, and a fix made in one copy
+stayed there.  A shared CMD\LIB is a later batch.
+  BATCH 1 is the checked bugs that could lose a file or write past a
+buffer, in nine programs and four build tools:
+  DEFRAG - a move went on to its next step after a write of the step
+before had failed, and could join a file to clusters never written.
+relink() now stops at the first failed write; the order of writes when
+they succeed is unchanged (every write and every final image the same
+as before on HD16 and HD32, /U, /F and four sort orders).  At worst a
+failure now leaves lost clusters and FAT copies that differ, as a power
+cut at that write would.  Refusing one write at a time on the Windows
+host build, 7,869 runs: no file damaged by a move (the old code damaged
+a file in 14 of 46 /U runs).
+  SCANDISK - free_slot had lost the end-mark guard CHKDSK's and LABEL's
+have; a failed write in the repair step was reported as "the root
+directory has room for only ..."; a drive given up part way kept its
+buffers while the run went on to the next drive (a HOLD list in
+PROBLEM.C now holds what a check keeps, and the drive frees it).
+  CHKDSK - looked for the volume label in the first cluster of a FAT32
+root only; a label further down the root now shows.
+  PMD - Insert Command emptied CONFIG.SYS or AUTOEXEC.BAT before writing
+the new one; Find File closed searches it had not opened.
+  DOSSHELL - DOSSHELL.INI was written over itself, so a failed write
+left half a file and the program groups were gone at the next start; a
+drive whose directories did not fit in memory ended the shell; the
+viewer read a byte per call to index a file and showed a file too long
+for its line table cut short without a word (now 16K a read, and a
+message, then hex).
+  PMD's Insert Command, DOSSHELL.INI and Setup's CONFIG.SYS and
+AUTOEXEC.BAT are now written the same safe way: the new file as
+NAME.$$$, then the old one deleted (not kept by UNDELETE - the new
+SYS_D32.C call in PMD and DOSSHELL is 21h/F1h AL=19h, as XCOPY and MOVE
+use), then the rename.  On a full 128K RAM disk the old file stays whole.
+  XCOPY - dropped the result of a directory read and of the target's
+close; both are reported now, and a copy whose close or date fails is
+deleted.
+  SETUP - said "PM-DOS is installed" when CONFIG.SYS or AUTOEXEC.BAT
+could not be rewritten, or the copy was stopped (now a notice names the
+file, and the last box says "not completely installed"); read the old
+system's KEYB line by skipping four characters, so a KEYB written with
+its path lost its layout; copied a PROTOCOL.INI line into a fixed buffer
+with no bound; left a box on the screen after F3 and ESC inside a dialog
+(the 16-bit half's data group had no room for a second save area: the
+box under the Exit box draws itself again instead).  The 16-bit half's
+DGROUP has 208 bytes left.  BUILD.CMD now binds SETUP.EXE with /T like
+the other programs (the review's SETUP-3): 216,440 -> 192,638.
+  XARC - a 7z header's substream counts were summed in 32 bits before
+the only check, and a second EmptyStream property ran past the
+EmptyFile bits: both could write past a block on opening an archive;
+packed sizes were read from the wrong pack stream once a BCJ2 folder was
+in the archive, and BCJ2's side streams were left out of the memory
+check; deleting from a 7z failed when packing the header ran out of
+memory; a floppy image's first clusters took the FAT32 high word that
+OS/2 and NT use for the EA handle; a solid RAR member that failed its CRC
+was left on the disk; RAR5 and UTF-8 zip names were copied as raw bytes
+(one ArcUtf8Name now serves CAB, RAR5 and zip); the extension lists for
+"archive" and "text" disagreed and took the extension from the whole
+stored path.  The same back-end files are byte for byte the same in
+S:\CPP\DU32\XARCHIVE and S:\CPP\DU-OS2\XARCHIVE, so the same defects are
+there; those trees were not touched.
+  TOOLS - MKSETUP wrote 48 bytes into a 40-byte buffer in every build
+(its output is unchanged); MKDISK let a partition's ending cylinder wrap
+past 1023, and wrote a floppy's long names with no check for room in the
+root (it now stops with "root full"); WINSWEEP's buffers were shorter
+than the line they take; SOCKTEST left its socket open on five failure
+paths.
+  The questions this batch leaves for Charlie (wording of the new
+messages, and some policy) are in C:\Temp\pmdos-c-apply\QUESTIONS-1.TXT,
+with seven older defects found on the way.  The agents' reports, with
+every test: DISK.TXT, SHELL.TXT, SETUP.TXT, ARC.TXT there.
+  DELIVERED: one full BUILD.CMD and MKHD.CMD in the tree (BIN before it
+in C:\Temp\pmdos-c-apply\bin-baseline-before-20261205-2337.zip); BIN
+differs only in CHKDSK, DEFRAG, DOSSHELL, PMD, SCANDISK, SETUP, XARC,
+XCOPY and TESTS\SOCKTEST.  RUNTESTS: RMTEST (21 clusters more free) and
+CACHETST ("a write is owed" 4 -> 5) moved on the rows; re-recorded by a
+full -All -Update, then a plain -All: 134 x 7 (the update caught the
+386-4 LOCKTEST "num lock, held" noise; that file was put back from
+before, and the confirming run matches it).  NLSTESTS all rows ok.  The
+VM: HD16.IMG patched in place by name (Charlie's CONFIG.SYS and
+AUTOEXEC.BAT untouched; every patched file the same as BIN by MD5;
+CHKDSK clean booted headless), HD32, PMDOS, PMDOS3 and TESTS copied,
+backups .bak-20261206-1200.  Not committed.
+
+
+=====================================================================
+THE C REVIEW, SECOND BATCH: THE RUNTIME'S COPIES, EDIT, QBASIC,
+PMWRITE, MPLAY, AND THE SORT THAT COULD DROP ROOT ENTRIES (2026-12-06)
+=====================================================================
+
+  RUNTIME (the review's RT-3 and RT-7), in every program that carries
+its own copy: str_cpyn wrote NOTHING when the text did not fit - not
+even an ending zero - and 95 callers never looked, so EDIT's title bar
+showed stack bytes after a name of 77 characters and a message box the
+last message's text; it now copies what fits, ends the text and says
+it was cut.  Seven callers that would have acted on a cut name now
+refuse (EDIT's Open and Save As, a wildcard on its command line,
+DOSSHELL's rename and its settings file, PMWRITE's file_open).
+sys_get_cwd took no size, and EDIT and PMD gave it a buffer three
+bytes short: in a 259-character directory PMD's overrun ticked "Search
+boot drive" in Find File by itself.  It takes a size now everywhere.
+  EDIT: joining two lines had no limit (refused past 4,096 characters
+now); Backspace inside a tab's columns deleted the wrong byte; Tab in
+the help box died once the box scrolled; Change deleted the match and
+then inserted, so the halves could part and each changed line left its
+pool (on a 4MB machine 40,000 changes used up the memory; now none).
+"colour" -> "color" in what a user sees.  Shift with a movement key
+was lost in EDIT's, HELP's and PMD's dialogs.  A dialog line wider than
+its box is cut at the frame.  EDTEST's ED4 (the help's subject list is
+reached now) and ED9 ("colors") read differently on purpose.
+  QBASIC, each checked against QBasic 1.1 itself in QEMU: loading a
+program re-spaced every line from marks the compiler had not set ("x =
+-1" came back "X = - 1"); retyping a name in a new case does not touch
+the spacing now.  Jumps into or out of a DEF FN are "Label not defined"
+and END DEF checks its frame (the old build could fault); CALL
+ABSOLUTE's string argument is released (200 calls lost 20,200 bytes);
+POKE and BLOAD reach the SCREEN 1 and 2 pixels and SCREEN 13 ignores
+VIEW, as on the real screen; a KYBD: file no longer loses keys; INPUT #
+on a RANDOM file reads the record buffer as QBasic does, instead of a
+NULL pointer; and the four fixes EDIT had that QBASIC's copies lacked.
+  PMWRITE and MPLAY: a message of more than 16 lines spilled over its
+buttons; after an edit only the caret's paragraph was painted again on
+a graphics screen (19,046 stale pixels in one test, now none); four
+different rules for capitals (ALL CAPS Greek and Cyrillic was measured
+as capitals and drawn as small letters - one rule now, in WDOC.C); the
+PDF text view kept its own converter to code page 437 whatever the
+screen's code page was (one converter in CP.C now); a 5.1 WAV played
+its center channel on the left only (WAV and FLAC share one down-mix
+table in DECTAB.C now and give the same samples).
+  DEFRAG (batch 1's D1): sorting a directory with no room for a second
+copy wrote it straight through, and a power cut during that write
+dropped root entries.  The rewrite now goes in steps; before a step
+overwrites the only copy of an entry, the entry is copied further on.
+After any write every entry is still there.  Cutting and refusing each
+write in turn, 2,544 runs: nothing lost (the old build lost 1-21 root
+entries in 12 of 20).  A directory with no free entry at all is not
+sorted, and DEFRAG says so.  The final images are byte for byte as
+before; the rewrite takes more writes (a 480-entry FAT16 root, 274
+sectors instead of 1).  MOVE.C's header has the design.
+  SCANDISK: growing a FAT32 root now writes the end mark to every FAT
+copy before the link (D2); a drive given up part way ends with exit
+code 255, not 0 (D3); the free count no longer runs after the check's
+error exit has gone (it ended the run early with exit 0).  SETUP's
+startup floppy no longer says it finished when CONFIG.SYS or
+AUTOEXEC.BAT could not be written (D4); the 16-bit DGROUP has 192
+bytes left.
+  The questions this batch leaves (wording, policy, five more corners
+of QBasic 1.1) are in C:\Temp\pmdos-c-apply\QUESTIONS-2.TXT, with four
+more defects seen on the way; the reports: RTED.TXT, QB.TXT, PW.TXT,
+DISK2.TXT there.
+  DELIVERED: one full BUILD.CMD and MKHD.CMD in the tree (BIN before it
+in C:\Temp\pmdos-c-apply\bin-baseline-before-batch2-*.zip); BIN differs
+in DEFRAG (+4,560), DELTREE, DOSSHELL, EDIT, HELP, MODE, MOUNT, MPLAY,
+PMD, PMWRITE, QBASIC (+1,980), QBRUN, SCANDISK, SETUP, TREE and XCOPY.
+RUNTESTS: RMTEST (9 clusters fewer free) and CACHETST (owed write 5 ->
+4); re-recorded by a full -All -Update, then a plain -All: 134 x 7
+(the 386-4 LOCKTEST noise again caught by the update and put back).
+NLSTESTS all rows ok.  The VM: HD16 patched in place by name (15
+programs; Charlie's CONFIG.SYS and AUTOEXEC.BAT untouched; MD5 = BIN;
+CHKDSK clean booted headless), HD32, PMDOS, PMDOS2 and PMDOS3 copied,
+backups .bak-20261206-1448.  Not committed.
+
+
+=====================================================================
+THE C REVIEW, THIRD BATCH: DEBUG, COPY, THE NETWORK CARDS AND STACK,
+SMB, TLS ON A 386, AND XARC'S NAMES (2026-12-06)
+=====================================================================
+
+  DEBUG: A in a native program assembled a 16-bit operand as a 32-bit
+one (one emit_opsize/emit_imm pair now replaces 19 prefix tests; U
+reads all 89 test lines back as typed, and 16-bit code assembles as
+before); the arithmetic group and TEST took any first operand and
+built it from an unset field (a reversed ADD ES,AX is "^ Error" now, as
+MS-DOS 6.22 says); DB took at most 16 bytes and DW dropped what was
+past 8 words; U printed native short-jump and LOOP targets with four
+digits.  A native program's A also takes the 32-bit names U prints.
+ISAPNP cut the top digit off a port above FFFh or a memory address above
+FFFFFh.
+  CMD.EXE COPY took every item but the last as a source: COPY A B C
+joined into, or overwrote, the last file; MS-DOS 6.22 says "Too many
+parameters", and so does CMD.EXE now, before anything is opened.  (A
+quoted long name in a .BAT is not a bug: a .BAT takes quotes as
+ordinary characters - see v0.13 and 11-24.)  CHKDSK grows a FAT32 root
+the way SCANDISK now does: end mark in every FAT copy, then the link.
+DOSSHELL's dialogs move between buttons on Shift+arrows (Space used to
+copy the file).  PMWRITE and MPLAY: Ctrl+1, Ctrl+2 and Ctrl+5 never
+arrived (the kernel makes every Ctrl key a control code, so Ctrl+2
+right-aligned the paragraph); translate() reads the digit row by scan
+code now.  Their file box keeps a long path inside its frame, and a
+command-line name over 259 characters is refused, not cut.
+  THE CARDS: EL3C509 did not pad a frame to a doubleword; WD80X3
+handled a ring overflow without the 8390's stop and restart; six wait
+loops (and two more in VIRTIO and VMXNET3) counted passes instead of
+measuring time - 100 ms now, from NETCORE; a failed start left the
+card's ring pool allocated (80K, now none) and the card still able to
+write into it (it is stopped first now); EL3C90X and EL3C515 lost the
+transceiver text from their name after an un-park.
+  TCPIP.SYS: after a close nothing was sent again, so a lost FIN or
+last segment lost a put for good (FTP said "sent 3000 bytes", the
+server had 0); the retransmit time only grew (1, 2, 4, 6 s and stayed:
+a single loss is sent again after 1 s now - three 200K puts 102 s ->
+77 s); the ARP cache took every stranger and threw out the address in
+use first; nothing that arrived was checksummed (IP, TCP and UDP are
+now, and a damaged packet is dropped); a socket whose peer never
+closes is given back after 65 s.  NETBEUI.SYS timed everything by the
+BIOS count that goes to 0 at midnight.  FTP went on with a transfer
+the server refused (a refused get emptied the local file) and counted
+bytes not written (a full disk now stops it).  WINSOCK.DLL's bind()
+reached the stack at last, and it builds from INC\SOCKET.H.
+  SMB: a name not there in a directory that is (Windows' "no such
+file") was answered "path not found" - 2 now, as MS-DOS gives; the
+NT-dialect SMB1 write ignored the size the server takes (a "Write
+error" and a 0-byte file against a server of 4,356 bytes; now 284K
+both ways).
+  TLS: rng_init ran RDTSC on every processor, so WGET's https and the
+kernel's TLS socket faulted on a 386 or 486; the time-stamp counter is
+used only where CPUID says it is there, and the seed comes from 256
+reads of the 8254, the clock and the interrupt counts otherwise (about
+55 ms a connection).  A failed allocation in the record MAC or the
+PRFs gave zeros; nothing is allocated there now.  A CBC record with a
+bad padding was refused sooner than one with a bad MAC; both take one
+path and one time now.  Live TLS 1.2 against OpenSSL, three CBC suites
+and GCM, from WGET and the kernel socket.
+  XARC on PM-DOS wrote every accented name as its Latin-1 byte (e-acute
+came out as code page 437's Theta); names go through the active code
+page's table from COUNTRY.SYS now, both ways.
+  The questions this batch leaves are in
+C:\Temp\pmdos-c-apply\QUESTIONS-3.TXT, with seven more defects seen on
+the way; the reports: DBG.TXT, NET.TXT, SMBTLS.TXT there.  The same
+TLS defects CRYPTO-9 and -14 are in DU32's NSTLS32, and XARC's name
+mapping in DU32's DOS build and DU-OS2: not touched.
+  DELIVERED: one full BUILD.CMD and MKHD.CMD in the tree (BIN before it
+in C:\Temp\pmdos-c-apply\bin-baseline-before-batch3-*.zip); BIN
+differs in CHKDSK, CMD.EXE, DEBUG, DOSSHELL, ISAPNP, FTP, WGET,
+WINSOCK.DLL, MPLAY, PMWRITE, XARC, every card driver but NE2000.SYS,
+NETBEUI.SYS, SMBFS.SYS, TCPIP.SYS (122,436 -> 124,136) and
+TESTS\SMBTEST.  RUNTESTS: RMTEST alone moved; re-recorded by a full
+-All -Update, then a plain -All: 134 x 7.  NLSTESTS all rows ok.  The
+VM: HD16 patched in place by name (29 files and TESTS\SMBTEST.EXE;
+Charlie's CONFIG.SYS and AUTOEXEC.BAT untouched; MD5 = BIN; CHKDSK
+clean booted headless), HD32, PMDOS, PMDOS2 and PMDOS3 copied, backups
+.bak-20261206-1814.  Not committed.
+
+
+=====================================================================
+THE C REVIEW, FOURTH BATCH: WHAT THE FIRST THREE TURNED UP - NAMES
+THAT WINDOWS REFUSES, COPY, NETBEUI AFTER AN OUTAGE (2026-12-06)
+=====================================================================
+
+  THE KERNEL made a name with " * ? < > | or a control character in it:
+nothing looked at a new name's characters but the 8.3 form's '?'.
+Measured: Windows 98 (the Win9x VM, unattended) and MS-DOS 6.22 (the
+QEMU oracle) refuse all of them in every position; the old kernel made
+138 of the 162 names Windows refuses, A"B.TXT and LNG<NA~1.TEX among
+them, and RENTEST.BAT left a file called RN_OLD.TXT" in the root every
+run.  FAT.INC's new rp_newname refuses them where a name is MADE -
+create (3Ch, 5Bh, 6Ch, 716Ch, FCB 16h), MD (39h, 7139h) and a rename's
+new name (56h, 7156h) - with the codes Windows and 6.22 give (56h 3,
+7156h 2; 7156h's answer for a wildcard moved 3 -> 2 with it).  An old
+bad name can still be opened, renamed and deleted.  ':' is NOT refused
+yet: neither shell strips a device name's colon as 6.22's COMMAND.COM
+does, so "ECHO x > NUL:" would fail (QUESTIONS-4.TXT A1).
+  COMMAND.COM's COPY A+B J C joined A, B and J over C; it says "Too many
+parameters" now, as CMD.EXE does since the third batch and as 6.22
+does.  CMD.EXE's COPY A A counted nothing and ended "File not found";
+it ends "0 file(s) copied", in 6.22's order.
+  NETBEUI.SYS sent every frame it sent AGAIN with the NEXT frame's
+number, so one lost frame or acknowledgement jammed the link until it
+dropped; SMBFS's hangup sat behind it and SMBSRV kept serving the dead
+session, refusing every new call - a 3 s outage lost the drive for
+good in 3 of 6 places.  A resent frame keeps its own number now: 30 of
+30 rounds come back equal, as over TCP/IP on the same wire.  SMBFS's
+waits (DRVSOCK.C) all ended at midnight - the BIOS count wraps at
+1,573,040, not 2^32 - and keep the count that goes on now, as TCPIP.C
+and NETBEUI.C do (one shared source is QUESTIONS-4.TXT B1; QEMU's -rtc
+base= does not move the BIOS count - a 12-byte INT 1Ah/01h program
+does).  TCPIP.SYS: with no socket free, a new connection takes the one
+longest in TIME_WAIT, as other stacks do (TIME_WAIT not shortened): an
+FTP script of 30 small puts failed after 7, now none.
+  The questions: C:\Temp\pmdos-c-apply\QUESTIONS-4.TXT; the reports:
+ASM.TXT and NET2.TXT there.
+  DELIVERED: one full BUILD.CMD and MKHD.CMD in the tree; BIN differs in
+PMDOS.SYS (198,616 still: the new code fits the 4K padding), CMD.EXE,
+COMMAND.COM, NETBEUI.SYS, SMBFS.SYS and TCPIP.SYS.  RUNTESTS -All 134
+x 7 on the first run, no baseline moved; NLSTESTS all rows ok.  The VM:
+HD16 patched in place by name (the kernel among them; Charlie's
+CONFIG.SYS and AUTOEXEC.BAT untouched; MD5 = BIN; booted headless with
+his CONFIG.SYS: CHKDSK clean, VER, COPY), HD32 and PMDOS copied,
+backups .bak-20261206-1931.  Not committed.

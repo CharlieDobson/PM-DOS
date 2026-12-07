@@ -782,7 +782,7 @@ static int edit_key( DLG *dlg, CTL *ctl, int key )
 {
     int len = (int)str_len( ctl->buf );
 
-    switch ( key & ~K_SHIFT ) {
+    switch ( key ) {
     case K_LEFT:
         ctl->fresh = 0;
         if ( ctl->caret > 0 ) {
@@ -852,7 +852,7 @@ static int list_key( DLG *dlg, CTL *ctl, int key )
 {
     int rows = ctl->height - 2, old = ctl->sel, index, letter;
 
-    switch ( key & ~K_SHIFT ) {
+    switch ( key ) {
     case K_UP:   ctl->sel--;         break;
     case K_DOWN: ctl->sel++;         break;
     case K_PGUP: ctl->sel -= rows - 1; break;
@@ -1105,6 +1105,10 @@ int dlg_run( DLG *dlg )
             answer = dlg_mouse( dlg, &armed );
             continue;
         }
+        /* Shift selects only in the file lists: in a field, a list, a
+           radio group or a row of buttons a moving key with Shift is the
+           key alone */
+        key &= ~K_SHIFT;
         ctl = &dlg->ctl[dlg->focus];
         switch ( key ) {
         case K_ESC:

@@ -12,6 +12,11 @@
 
 void __cdecl int21( REGS *regs );
 
+/* RNG.C's seed, on a processor with no time-stamp counter (rng_timer)
+   and on every one (rng_counts) */
+uint32_t rng_timer( void );
+int      rng_counts( uint32_t *out, int max );
+
 /* ---- memory and string primitives ---- */
 
 void *memcpy( void *to, const void *from, size_t len )
@@ -68,6 +73,59 @@ char *strchr( const char *s, int ch )
 {
     for ( ; *s; s++ ) if ( *s == (char)ch ) return (char *)s;
     return ( ch == 0 ) ? (char *)s : (void *)0;
+}
+
+/* ---- noise for the TLS seed (RNG.C) ---- */
+
+/* A PROGRAM'S IN AND OUT REACH THE TIMER THROUGH THE KERNEL: they fault
+   at IOPL 0 and are done for it (RING3.INC), and port 43h is only
+   watched there for a new divisor, which a latch command is not.  Each
+   is a trip through the kernel, which is noise too. */
+uint8_t pm_inb( uint16_t port );
+#pragma aux pm_inb = "in al,dx" parm [dx] value [al] modify exact [al];
+void    pm_outb( uint16_t port, uint8_t value );
+#pragma aux pm_outb = "out dx,al" parm [dx] [al] modify exact [];
+
+uint32_t rng_timer( void )
+{
+    uint32_t low, high;
+
+    pm_outb( 0x43, 0x00 );              /* latch channel 0 */
+    low = pm_inb( 0x40 );
+    high = pm_inb( 0x40 );
+    return ( high << 8 ) | low;
+}
+
+/* the date and the time (2Ah, 2Ch), and for each interrupt line how many
+   it has taken, how many went to a DOS box and how many nobody claimed
+   (21h/F1h AL=12h, BUS_IRQSTAT).  The kernel counts the lines it does not
+   keep for itself, so this is mostly the network card's count of frames
+   since the machine started; the timer, keyboard and disk lines say 0 */
+int rng_counts( uint32_t *out, int max )
+{
+    REGS regs;
+    int  have = 0, line;
+
+    memset( &regs, 0, sizeof( regs ) );
+    regs.eax = 0x2A00;
+    int21( &regs );
+    if ( have < max ) out[have++] = ( regs.ecx << 16 ) ^ regs.edx;
+    memset( &regs, 0, sizeof( regs ) );
+    regs.eax = 0x2C00;
+    int21( &regs );
+    if ( have < max ) out[have++] = ( regs.ecx << 16 ) ^ regs.edx;
+
+    for ( line = 0; line < 16 && have + 3 <= max; line++ ) {
+        memset( &regs, 0, sizeof( regs ) );
+        regs.eax = ( (uint32_t)BUS_IRQSTAT << 16 ) | 0xF112UL;
+        regs.edx = (uint32_t)line;
+        int21( &regs );
+        if ( CF( regs ) ) break;
+        out[have++] = regs.ebx;
+        out[have++] = regs.ecx;
+        out[have++] = regs.edx;
+    }
+    return have;
 }
 
 /* ---- the heap: one DOS block, first fit ---- */

@@ -518,6 +518,7 @@ const char tx_cperr_read[] = "Setup could not read the file %s.";
 const char tx_cperr_write[] = "Setup could not write the file %s.";
 const char tx_cperr_retry[] = "To try again, press ENTER.";
 const char tx_cperr_skip[] = "To go on without this file, press ESC.";
+const char tx_copy_part[] = "Setup could not copy all of the PM-DOS files.";
 const char tx_wp_title[] = "DISK WRITE ERROR";
 const char tx_remove[] = "Remove any disks from your floppy disk drives, and then press ENTER.";
 const char tx_formatting_fl[] = "Formatting the disk. Please wait.";
@@ -533,6 +534,8 @@ const char tx_cap_2880[] = "2.88 MB";
 
 const char tx_done_title[] = "PM-DOS Setup Complete";
 const char tx_done_1[] = "PM-DOS %s is installed on your computer.";
+const char tx_done_part[] = "PM-DOS %s is not completely installed.";
+const char tx_cant_cfg[] = "Setup could not write %s.";
 const char tx_done_old[] =
     "Your old CONFIG.SYS and AUTOEXEC.BAT are saved in %s as CONFIG.DAT "
     "and AUTOEXEC.DAT.";

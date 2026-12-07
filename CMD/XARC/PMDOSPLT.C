@@ -23,6 +23,7 @@
  * The FILETIME arithmetic is 64-bit, done in 32-bit pieces (XSYS.H):
  * XARC links none of Watcom's run-time helpers.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
@@ -47,14 +48,191 @@ char *xa_lstrcpyn( char *dst, const char *src, int count )
     return dst;
 }
 
+/* ------------------------------------------------------------------ */
+/* names between Unicode and the code page in use                      */
+/* ------------------------------------------------------------------ */
+
+/* A NAME IN AN ARCHIVE IS UNICODE - a 7z's UTF-16, a RAR5's and a zip's
+ * UTF-8, a CAB's when it says so - and a name on a DOS disk is bytes in
+ * the code page in use.  Until 2026-12-06 U+0080 to U+00FF became the
+ * byte of the same value and the rest '_', whatever the page: an e with
+ * an acute accent came out as E9h, a Greek theta in 437, which has the e
+ * at 82h.  Now a name goes through the page's table of what 80h to FFh
+ * are, the one the kernel turns long names on the disk with:
+ * COUNTRY.SYS's table 80h for the country and page in use (6501h), and
+ * code page 437's, the kernel's own, with no COUNTRY= line, for a pair
+ * without the table and when the file is not found.  A character the
+ * page has not got is '_', as the kernel makes it.
+ *
+ * The kernel keeps its table to itself, so the file is read here, from
+ * where the kernel looks for it unless COUNTRY= named another: beside
+ * the interpreter (COMSPEC), then in the root of the boot drive. */
+static const WCHAR cp437_high[128] = {
+    0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7,     /* 80h */
+    0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5,
+    0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9,     /* 90h */
+    0x00FF, 0x00D6, 0x00DC, 0x00A2, 0x00A3, 0x00A5, 0x20A7, 0x0192,
+    0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA,     /* A0h */
+    0x00BF, 0x2310, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556,     /* B0h */
+    0x2555, 0x2563, 0x2551, 0x2557, 0x255D, 0x255C, 0x255B, 0x2510,
+    0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F,     /* C0h */
+    0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567,
+    0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256B,     /* D0h */
+    0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580,
+    0x03B1, 0x00DF, 0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4,     /* E0h */
+    0x03A6, 0x0398, 0x03A9, 0x03B4, 0x221E, 0x03C6, 0x03B5, 0x2229,
+    0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248,     /* F0h */
+    0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0
+};
+
+static WCHAR cp_high[128];          /* the page in use's 80h-FFh */
+static int   cp_ready;
+
+/* 'want' bytes at 'where' in the file; 1 if they were all there */
+static int read_at( FILE *fp, uint32_t where, void *buf, size_t want )
+{
+    return fseek( fp, (long)where, SEEK_SET ) == 0 && fread( buf, 1, want, fp ) == want;
+}
+
+/* COUNTRY.SYS (MS-DOS's layout, PMDOS.INC's CSYS_) at 'path': the
+   UCS-2 table of the pair 'country' and 'page' into cp_high.  1 if the
+   file has the pair and the pair has the table */
+static int table_from( const char *path, unsigned int country, unsigned int page )
+{
+    FILE    *fp = fopen( path, "rb" );
+    uint8_t  rec[16];
+    uint32_t at, pairs, tables, data;
+    int      found = 0;
+
+    if ( fp == NULL ) {
+        return 0;
+    }
+    /* FFh 'COUNTRY', kind 1 at 12h, and where the list of pairs is at 13h */
+    if ( !read_at( fp, 0, rec, 16 ) || rec[0] != 0xFF || memcmp( rec + 1, "COUNTRY", 7 ) != 0 ||
+         !read_at( fp, 0x12, rec, 5 ) || rec[0] != 1 ) {
+        fclose( fp );
+        return 0;
+    }
+    at = RD32( rec + 1 );
+    if ( !read_at( fp, at, rec, 2 ) ) {
+        fclose( fp );
+        return 0;
+    }
+    /* each pair: its length, country, page, ... and where its tables are */
+    for ( pairs = RD16( rec ), at += 2; pairs > 0 && pairs <= 512; pairs--, at += RD16( rec ) + 2 ) {
+        if ( !read_at( fp, at, rec, 14 ) ) {
+            break;
+        }
+        if ( RD16( rec + 2 ) != country || RD16( rec + 4 ) != page ) {
+            continue;
+        }
+        /* its tables: a length, the table's number and where it is */
+        at = RD32( rec + 10 );
+        if ( !read_at( fp, at, rec, 2 ) ) {
+            break;
+        }
+        for ( tables = RD16( rec ), at += 2; tables > 0 && tables <= 16; tables--, at += RD16( rec ) + 2 ) {
+            if ( !read_at( fp, at, rec, 8 ) ) {
+                break;
+            }
+            if ( RD16( rec + 2 ) != 0x80 ) {
+                continue;
+            }
+            /* FFh, a seven-letter name, the length and 128 words, which
+               are little-endian there as a WCHAR is here */
+            data = RD32( rec + 4 );
+            if ( read_at( fp, data, rec, 10 ) && rec[0] == 0xFF && RD16( rec + 8 ) >= 256 &&
+                 read_at( fp, data + 10, cp_high, sizeof( cp_high ) ) ) {
+                found = 1;
+            }
+            break;
+        }
+        break;
+    }
+    fclose( fp );
+    return found;
+}
+
+/* the table of the page in use: worked out at the first name, as no
+   code page changes while XARC runs */
+static const WCHAR *page_table( void )
+{
+    REGS        regs;
+    uint8_t     info[41];
+    char        path[128];
+    const char *shell = getenv( "COMSPEC" );
+    unsigned    country, page;
+    int         cut = 0, at;
+
+    if ( cp_ready ) {
+        return cp_high;
+    }
+    cp_ready = 1;
+    memcpy( cp_high, cp437_high, sizeof( cp_high ) );
+
+    /* 6501h: the country and the code page in use */
+    xa_clear( &regs );
+    regs.ebx = 0xFFFF;
+    regs.edx = 0xFFFF;
+    regs.ecx = sizeof( info );
+    regs.edi = (uint32_t)info;
+    if ( xa_dos( &regs, 0x6501 ) != 0 ) {
+        return cp_high;
+    }
+    country = RD16( info + 3 );
+    page = RD16( info + 5 );
+    if ( page == 437 && country == 1 ) {
+        return cp_high;                     /* the kernel's own, built in */
+    }
+
+    /* beside the interpreter, then the boot drive's root */
+    if ( shell != NULL && strlen( shell ) < sizeof( path ) - 12 ) {
+        for ( at = 0; shell[at]; at++ ) {
+            path[at] = shell[at];
+            if ( shell[at] == '\\' || shell[at] == ':' ) {
+                cut = at + 1;
+            }
+        }
+        strcpy( path + cut, "COUNTRY.SYS" );
+        if ( cut > 0 && table_from( path, country, page ) ) {
+            return cp_high;
+        }
+    }
+    xa_clear( &regs );
+    if ( xa_dos( &regs, 0x3305 ) == 0 && (regs.edx & 0xFF) >= 1 && (regs.edx & 0xFF) <= 26 ) {
+        path[0] = (char)( 'A' + (regs.edx & 0xFF) - 1 );
+        strcpy( path + 1, ":\\COUNTRY.SYS" );
+        if ( table_from( path, country, page ) ) {
+            return cp_high;
+        }
+    }
+    memcpy( cp_high, cp437_high, sizeof( cp_high ) );     /* a part-read table goes */
+    return cp_high;
+}
+
 int WideCharToMultiByte( unsigned cp, DWORD flags, const WCHAR *wstr, int wlen,
                          char *dst, int dstBytes, const char *defChar, int *usedDef )
 {
-    int at = 0;
+    const WCHAR *high = page_table();
+    int at = 0, index;
 
     (void)cp; (void)flags; (void)wlen; (void)defChar; (void)usedDef;
+    if ( dstBytes <= 0 ) {
+        return 0;
+    }
     while ( wstr[at] && at < dstBytes - 1 ) {
-        dst[at] = wstr[at] < 0x100 ? (char)wstr[at] : '_';
+        if ( wstr[at] < 0x80 ) {
+            dst[at] = (char)wstr[at];
+        } else {
+            dst[at] = '_';
+            for ( index = 0; index < 128; index++ ) {
+                if ( high[index] == wstr[at] ) {
+                    dst[at] = (char)( 0x80 + index );
+                    break;
+                }
+            }
+        }
         at++;
     }
     dst[at] = 0;
@@ -66,11 +244,14 @@ int WideCharToMultiByte( unsigned cp, DWORD flags, const WCHAR *wstr, int wlen,
 int MultiByteToWideChar( unsigned cp, DWORD flags, const char *src, int srcLen,
                          WCHAR *wdst, int wdstChars )
 {
+    const WCHAR *high = page_table();
     int at, len = srcLen < 0 ? (int)strlen( src ) + 1 : srcLen;
+    unsigned char byte;
 
     (void)cp; (void)flags;
     for ( at = 0; at < len && at < wdstChars; at++ ) {
-        wdst[at] = (WCHAR)(unsigned char)src[at];
+        byte = (unsigned char)src[at];
+        wdst[at] = byte < 0x80 ? (WCHAR)byte : high[byte - 0x80];
     }
     return at;
 }

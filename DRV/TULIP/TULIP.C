@@ -78,7 +78,6 @@
 #define BUFSZ   1536
 
 #define SPIN_RESET  1000000L
-#define SPIN_TX     400000L
 
 #define TD_SETUP 0x08000000L    /* this transmit is a setup frame */
 
@@ -190,6 +189,7 @@ int card_setup( void )
 {
     unsigned int n;
     int i;
+    NET_WAIT wait;
 
     outl( net_port + CSR0, 0x00000001L );
     for ( n = 0; n < 1000; n++ ) eedelay();
@@ -242,9 +242,8 @@ int card_setup( void )
         txr[0 * 4 + 1] = ( txr[0 * 4 + 1] & D_TER ) | TD_SETUP | 192;
         txr[0 * 4 + 2] = (uint32_t)setupbuf;
         outl( net_port + CSR1, 1 );              /* poll the transmit ring */
-        for ( n = 0; n < SPIN_TX; n++ ) {
-            if ( !( txr[0 * 4 + 0] & D_OWN ) ) break;
-        }
+        net_wait_begin( &wait, NET_TXWAIT_US );
+        while ( ( txr[0 * 4 + 0] & D_OWN ) && !net_wait_over( &wait ) ) ;
         /* leave descriptor 0 free, and go on from descriptor 1: the chip
            took 0 for the setup frame and looks at 1 next.  Going back
            to 0 put the driver one behind the chip - the first frame sat
@@ -269,13 +268,12 @@ int card_send( const uint8_t *frame, unsigned int len )
     static uint8_t pad[64];
     int entry = tx_cur;
     volatile uint32_t *d = txr + entry * 4;
-    unsigned int n;
+    NET_WAIT wait;
 
     if ( d[0] & D_OWN ) {
-        for ( n = 0; n < SPIN_TX; n++ ) {
-            if ( !( d[0] & D_OWN ) ) break;
-        }
-        if ( n == SPIN_TX ) { net_stats.txerrors++; return 0; }
+        net_wait_begin( &wait, NET_TXWAIT_US );
+        while ( ( d[0] & D_OWN ) && !net_wait_over( &wait ) ) ;
+        if ( d[0] & D_OWN ) { net_stats.txerrors++; return 0; }
     }
     if ( len < 60 ) {
         net_memzero( pad, sizeof( pad ) );

@@ -1832,32 +1832,6 @@ void we_paste( WDOC *doc, STORY *story, WPOS *pos, WDOC *piece )
 /* looking for text                                                    */
 /* ------------------------------------------------------------------ */
 
-/* a letter as its small one: ASCII, Latin-1, Greek and Cyrillic, which
-   is what the code pages PMWRITE reads have letters from */
-static uint32_t fold( uint32_t code )
-{
-    if ( code >= 'A' && code <= 'Z' ) {
-        return code + 0x20;
-    }
-    if ( (code >= 0xC0 && code <= 0xDE && code != 0xD7) || (code >= 0x391 && code <= 0x3A9) ||
-         (code >= 0x410 && code <= 0x42F) ) {
-        return code + 0x20;
-    }
-    if ( code >= 0x400 && code <= 0x40F ) {
-        return code + 0x50;
-    }
-    if ( code >= 0x100 && code <= 0x17F && code != 0x130 && code != 0x131 && code != 0x138 &&
-         code != 0x149 && code != 0x178 && code != 0x17F ) {
-        /* Latin Extended-A goes capital, small, capital, small - with
-           the pairs the other way round in two stretches of it */
-        if ( (code >= 0x139 && code <= 0x148) || (code >= 0x179 && code <= 0x17E) ) {
-            return (code & 1) ? code + 1 : code;
-        }
-        return (code & 1) ? code : code + 1;
-    }
-    return code;
-}
-
 static int is_word( uint32_t code )
 {
     return (code >= '0' && code <= '9') || (code >= 'A' && code <= 'Z') ||
@@ -1874,7 +1848,7 @@ static int match_at( const WPARA *para, unsigned int off, const uint16_t *what, 
     }
     for ( index = 0; index < len; index++ ) {
         if ( (flags & WF_CASE) ? para->text[off + index] != what[index]
-                               : fold( para->text[off + index] ) != fold( what[index] ) ) {
+                               : wch_lower( para->text[off + index] ) != wch_lower( what[index] ) ) {
             return 0;
         }
     }

@@ -1,5 +1,6 @@
 /*
- * DECTAB.C - every codec MPLAY has, and the choice of one for a file
+ * DECTAB.C - every codec MPLAY has, the choice of one for a file, and
+ * the mix of more than two channels to two that wave and FLAC share
  * (DEC.H).
  *
  * A CODEC IS IN THE TABLE WHEN ITS HAVE_ IS DEFINED, so a test program
@@ -123,6 +124,45 @@ const CODEC *const codecs[] = {
 };
 
 const int codec_count = sizeof( codecs ) / sizeof( codecs[0] ) - 1;
+
+/* The weights for mixing three to eight channels to two, in halves.
+   The channels come in the order of the speaker bits of a wave file's
+   WAVE_FORMAT_EXTENSIBLE, which FLAC's order copies: left, right,
+   center, bass, then the surrounds; the seven-channel layout has one
+   rear channel, at index 4.  Each row adds up to the number of
+   channels, which is the divisor, and each channel's left and right
+   weights add up to 2, so the average of the two sides is the average
+   of every channel. */
+static const uint8_t mix_left[MIX_MAX_CH - 2][MIX_MAX_CH] = {
+    { 2, 0, 1 },
+    { 2, 0, 2, 0 },
+    { 2, 0, 1, 2, 0 },
+    { 2, 0, 1, 1, 2, 0 },
+    { 2, 0, 1, 1, 1, 2, 0 },
+    { 2, 0, 1, 1, 2, 0, 2, 0 }
+};
+static const uint8_t mix_right[MIX_MAX_CH - 2][MIX_MAX_CH] = {
+    { 0, 2, 1 },
+    { 0, 2, 0, 2 },
+    { 0, 2, 1, 0, 2 },
+    { 0, 2, 1, 1, 0, 2 },
+    { 0, 2, 1, 1, 1, 0, 2 },
+    { 0, 2, 1, 1, 0, 2, 0, 2 }
+};
+
+void dec_mix( const int32_t *val, unsigned int nch, int32_t *left, int32_t *right )
+{
+    const uint8_t *wl = mix_left[nch - 3], *wr = mix_right[nch - 3];
+    int32_t sum_l = 0, sum_r = 0;
+    unsigned int ch;
+
+    for ( ch = 0; ch < nch; ch++ ) {
+        sum_l += val[ch] * wl[ch];
+        sum_r += val[ch] * wr[ch];
+    }
+    *left = sum_l / (int32_t)nch;
+    *right = sum_r / (int32_t)nch;
+}
 
 /* the extension of a path, in capitals, without the dot */
 static void path_ext( const char *path, char *ext )

@@ -70,12 +70,43 @@ static uint8_t nat_irq;           /* the native line, kept across a bridge wake 
 static uint8_t nat_flags;         /* the native NICF_*, the same */
 static unsigned char probe_hooked[16];
 
+/* THE BLOCKS A LOAD TAKES.  A card's rings and buffers are net_alloc'd
+   in card_find, and when the load then fails - a card that would not
+   start, no memory for the queue - the kernel frees the driver's image
+   and nothing else: 16K to 99K of the arena stayed gone until the next
+   boot.  So what net_alloc hands out while nd_init runs is noted here,
+   and a load that fails gives it all back.  Eight is more than any card
+   takes (VIRTIO two, and the queue) */
+#define INIT_BLOCKS 8
+static void *init_block[INIT_BLOCKS];
+static unsigned int init_blocks;
+static unsigned char in_init;
+
 /* ---------------------------------------------------------------- */
 /* the services, wrapped                                             */
 /* ---------------------------------------------------------------- */
 
-void    *net_alloc( unsigned int bytes )  { return nds_alloc( bytes ); }
-void     net_free( void *block ) { nds_free( block ); }
+void *net_alloc( unsigned int bytes )
+{
+    void *block = nds_alloc( bytes );
+
+    if ( block != 0 && in_init && init_blocks < INIT_BLOCKS ) init_block[init_blocks++] = block;
+    return block;
+}
+
+void net_free( void *block )
+{
+    unsigned int i;
+
+    for ( i = 0; i < init_blocks; i++ ) {
+        if ( init_block[i] == block ) {
+            init_block[i] = init_block[--init_blocks];
+            break;
+        }
+    }
+    nds_free( block );
+}
+
 void     net_print( const char *text ) { nds_print( text ); }
 uint32_t net_ticks( void )       { return nds_ticks(); }
 
@@ -97,7 +128,7 @@ static uint16_t pit_count( void )
     return (uint16_t)( ( high << 8 ) | low );
 }
 
-/* At least USEC microseconds (EL3C509.SYS's wait, shared).  In the
+/* A WAIT MEASURED BY THE TIMER (EL3C509.SYS's wait, shared).  In the
    square-wave mode the BIOS leaves channel 0 in, the count goes down by
    two a step, so five counts in two are taken as a microsecond - longer
    than that in the other mode, never shorter.  A count that goes up has
@@ -105,19 +136,37 @@ static uint16_t pit_count( void )
    The guard is for a timer that does not move: reading it is four bus
    cycles, so the guard is never what ends the wait on a machine whose
    timer runs.  An empty loop is no measure of time: on a Pentium 4 a
-   5,000-pass loop is gone in a couple of microseconds. */
+   5,000-pass loop is gone in a couple of microseconds, and 400,000 looks
+   at a descriptor in memory are over in a few hundred - less than one
+   full frame takes at 10 Mbit.  So a loop that watches the card's
+   memory asks net_wait_over between its looks. */
+void net_wait_begin( NET_WAIT *wait, unsigned int usec )
+{
+    wait->want = usec * 5 / 2;
+    wait->got = 0;
+    wait->guard = usec * 8 + 64;
+    wait->last = pit_count();
+}
+
+int net_wait_over( NET_WAIT *wait )
+{
+    uint16_t now;
+
+    if ( wait->got >= wait->want || wait->guard == 0 ) return 1;
+    now = pit_count();
+    wait->got += ( now <= wait->last ) ? (unsigned int)( wait->last - now ) : (unsigned int)wait->last;
+    wait->last = now;
+    wait->guard--;
+    return wait->got >= wait->want || wait->guard == 0;
+}
+
+/* at least USEC microseconds */
 void net_delay_us( unsigned int usec )
 {
-    unsigned int want = usec * 5 / 2, got = 0, guard = usec * 8 + 64;
-    uint16_t last, now;
+    NET_WAIT wait;
 
-    last = pit_count();
-    while ( got < want && guard ) {
-        now = pit_count();
-        got += ( now <= last ) ? (unsigned int)( last - now ) : (unsigned int)last;
-        last = now;
-        guard--;
-    }
+    net_wait_begin( &wait, usec );
+    while ( !net_wait_over( &wait ) ) ;
 }
 
 /* ---------------------------------------------------------------- */
@@ -448,6 +497,14 @@ static void add_dec( char *to, unsigned int value )
     *to = 0;
 }
 
+/* a load that failed: the blocks it took, given back */
+static void init_undo( void )
+{
+    while ( init_blocks ) nds_free( init_block[--init_blocks] );
+    in_init = 0;
+    queue = 0;
+}
+
 static void say_found( void )
 {
     char text[128];
@@ -481,9 +538,11 @@ int __cdecl nd_init( const char *line )
         return 1;
     }
     net_line = line;
+    in_init = 1;
     if ( card_find() ) {
         net_line = 0;
         probe_drop();
+        init_undo();
         msg[0] = 0;
         add_str( msg, net_name[0] ? net_name : "This card" );
         add_str( msg, ": not found\r\n" );
@@ -494,6 +553,7 @@ int __cdecl nd_init( const char *line )
     if ( queue == 0 ) {
         net_line = 0;
         probe_drop();
+        init_undo();
         net_print( "no memory for the receive queue\r\n" );
         return 1;
     }
@@ -516,14 +576,18 @@ int __cdecl nd_init( const char *line )
     net_line = 0;
     if ( failed ) {
         net_print( "the card would not start\r\n" );
-        /* the kernel frees this driver: let go of the line, the clock
-           and the queue first */
+        /* the kernel frees this driver: the card quieted first, so that
+           it neither interrupts nor writes into the rings given back
+           below, then the line, the clock, the queue and the rings let
+           go of */
+        card_stop();
         nds_tickunhook();
         if ( net_irq != NIC_NOIRQ ) nds_irqunhook( net_irq );
-        nds_free( queue );
-        queue = 0;
+        init_undo();
         return 1;
     }
+    in_init = 0;
+    init_blocks = 0;                            /* the driver's for good */
     running = 1;
     say_found();
     return 0;

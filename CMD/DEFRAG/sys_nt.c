@@ -19,6 +19,11 @@
  * one write later than the last, and the image looked at after each.
  * The exit code is then 99.
  *
+ * A WRITE THAT FAILS.  DFWFAIL=n makes the n-th write of sectors fail,
+ * with nothing of it written, and the writes after it go through: a
+ * disk that refused one write.  @ro is a disk that refuses every write.
+ * DFWLOG=1 says each write, so that n can be picked.
+ *
  * DFBAD in the environment makes sectors unreadable, as it does on
  * PM-DOS (VOL.C).
  */
@@ -54,6 +59,7 @@ static uint32_t     img_bps = 512;
 static uint32_t     img_base;           /* where the volume starts: a partition */
 static int          img_ro;
 static unsigned int crash_at, torn, writes;
+static unsigned int fail_at;            /* DFWFAIL: the write that fails */
 static int          write_log;          /* DFWLOG: every write is said */
 
 int main( void )
@@ -157,6 +163,7 @@ int sys_init( void )
     str_cpy( tail + 1, cur );
     crash_at = env_number( "DFCRASH" );
     torn = env_number( "DFTORN" );
+    fail_at = env_number( "DFWFAIL" );
     write_log = env_number( "DFWLOG" ) != 0;
     return 0;
 }
@@ -368,6 +375,9 @@ int sys_write_sec( int drv, uint32_t lba, uint32_t count, uint32_t bps, const vo
         }
         CloseHandle( img );
         ExitProcess( 99 );
+    }
+    if ( fail_at != 0 && writes == fail_at ) {
+        return 29;                              /* a write fault */
     }
     if ( !WriteFile( img, buf, count * img_bps, &put, NULL ) || put != count * img_bps ) {
         return 29;

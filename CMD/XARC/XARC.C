@@ -1439,41 +1439,6 @@ static void temp_root( char *dst, int size )
     }
 }
 
-/* worth opening rather than extracting with Enter.  .EXE is left out on
-   purpose: a self-extractor opens, but so does every other program, and
-   File > Browse Into is there for those. */
-static int looks_like_archive( const char *name )
-{
-    static const char *const known[] = {
-        ".7Z", ".ZIP", ".RAR", ".CAB", ".IMZ", ".IMG", ".IMA", ".DSK", NULL
-    };
-    const char *dot = NULL;
-    char up[8];
-    int at, len;
-
-    if ( name == NULL ) {
-        return 0;
-    }
-    for ( at = 0; name[at]; at++ ) {
-        if ( name[at] == '.' ) {
-            dot = name + at;
-        }
-    }
-    if ( dot == NULL ) {
-        return 0;
-    }
-    for ( len = 0; len < 7 && dot[len]; len++ ) {
-        up[len] = (char)toupper( (unsigned char)dot[len] );
-    }
-    up[len] = 0;
-    for ( at = 0; known[at]; at++ ) {
-        if ( !strcmp( up, known[at] ) ) {
-            return 1;
-        }
-    }
-    return len >= 2 && up[len - 1] == '_';     /* COMPRESS.EXE's: SETUP.EX_ */
-}
-
 /* one entry into "dir", and the name it was given - ArcFsName decides
    that, so it is asked afterwards.  Folders are left out for the length
    of it, and nobody is asked to name a temp file. */
@@ -1639,41 +1604,6 @@ static void browse_into( int index )
 /* ------------------------------------------------------------------ */
 /* reading a text file without extracting it                           */
 /* ------------------------------------------------------------------ */
-
-/* a readme is for reading.  No extension at all - README, MAKEFILE -
-   is nearly always text. */
-static int is_probably_text( const char *name )
-{
-    static const char *const known[] = {
-        ".TXT", ".DOC", ".NFO", ".ME", ".1ST", ".DIZ", ".ASC",
-        ".LOG", ".INI", ".BAT", ".CFG", ".C", ".H", ".ASM", NULL
-    };
-    const char *dot = NULL;
-    char up[8];
-    int at, len;
-
-    if ( name == NULL ) {
-        return 0;
-    }
-    for ( at = 0; name[at]; at++ ) {
-        if ( name[at] == '.' ) {
-            dot = name + at;
-        }
-    }
-    if ( dot == NULL ) {
-        return 1;
-    }
-    for ( len = 0; len < 7 && dot[len]; len++ ) {
-        up[len] = (char)toupper( (unsigned char)dot[len] );
-    }
-    up[len] = 0;
-    for ( at = 0; known[at]; at++ ) {
-        if ( !strcmp( up, known[at] ) ) {
-            return 1;
-        }
-    }
-    return 0;
-}
 
 /* F2: the archive's comment, in the viewer - only zip, RAR4 and KWAJ
    have anywhere to keep one */
@@ -2140,7 +2070,7 @@ static void act_enter_disk( int row )
     if ( !full[0] ) {
         return;
     }
-    if ( is_probably_text( dirscan_name( &g_dir, row ) ) ) {
+    if ( name_is_text( dirscan_name( &g_dir, row ) ) ) {
         view_disk_file( full, dirscan_name( &g_dir, row ) );
         return;
     }
@@ -2165,7 +2095,7 @@ static void on_double( void *user, int row )
         return;
     }
     idx = view_index( row );
-    if ( idx >= 0 && !ArcEntryIsDir( g_arc, idx ) && looks_like_archive( ArcEntryName( g_arc, idx ) ) ) {
+    if ( idx >= 0 && !ArcEntryIsDir( g_arc, idx ) && name_is_archive( ArcEntryName( g_arc, idx ) ) ) {
         browse_into( idx );
     }
 }
@@ -2194,11 +2124,11 @@ static void on_activate( void *user, int row )
     if ( idx < 0 ) {
         return;
     }
-    if ( !ArcEntryIsDir( g_arc, idx ) && looks_like_archive( ArcEntryName( g_arc, idx ) ) ) {
+    if ( !ArcEntryIsDir( g_arc, idx ) && name_is_archive( ArcEntryName( g_arc, idx ) ) ) {
         browse_into( idx );
         return;
     }
-    if ( !ArcEntryIsDir( g_arc, idx ) && is_probably_text( ArcEntryName( g_arc, idx ) ) ) {
+    if ( !ArcEntryIsDir( g_arc, idx ) && name_is_text( ArcEntryName( g_arc, idx ) ) ) {
         view_entry( idx );
         return;
     }

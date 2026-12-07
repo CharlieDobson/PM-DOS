@@ -113,7 +113,16 @@ static const char *ent_alias( const ENTRY *ent )
     return (const char *)(ent + 1) + ent->namelen + 1;
 }
 
-/* every entry of "dir" matching "pattern": files, or directories */
+/* a search's answer that only says there is nothing more: 0; anything
+   else is a directory that could not be read */
+static int search_end( int rc )
+{
+    return rc == ERR_NOFILE || rc == ERR_NOMORE ? 0 : rc;
+}
+
+/* every entry of "dir" matching "pattern": files, or directories.  0,
+   none included; or the error that stopped the search, with what was
+   found before it on the list */
 static int list_dir( const char *dir, const char *pattern, int dirs, ELIST *list )
 {
     char spec[PATH_MAX];
@@ -132,7 +141,7 @@ static int list_dir( const char *dir, const char *pattern, int dirs, ELIST *list
     }
     rc = sys_find_first( spec, attrs, &rec, &handle );
     if ( rc != 0 ) {
-        return rc == ERR_NOMORE ? ERR_NOFILE : rc;
+        return search_end( rc );
     }
     do {
         if ( dirs ) {
@@ -144,21 +153,18 @@ static int list_dir( const char *dir, const char *pattern, int dirs, ELIST *list
             continue;
         }
         list_add( list, &rec );
-    } while ( sys_find_next( handle, &rec ) == 0 );
+    } while ( (rc = sys_find_next( handle, &rec )) == 0 );
     sys_find_close( handle );
-    return 0;
+    return search_end( rc );
 }
 
 /* ------------------------------------------------------------------ */
 /* errors                                                              */
 /* ------------------------------------------------------------------ */
 
-/* one file went wrong: say why, and stop unless /C */
-static int file_error( int code, const char *src, const char *dst )
+/* say why, count it, and stop unless /C */
+static int report_error( int code )
 {
-    if ( opt.quiet ) {
-        out_msg( M_COPYERR, src, dst );
-    }
     out_line( msg_error( code ) );
     errors++;
     if ( code == ERR_DISKFULL ) {
@@ -167,6 +173,23 @@ static int file_error( int code, const char *src, const char *dst )
         error_exit = EXIT_WRITE;
     }
     return opt.cont ? 0 : -1;
+}
+
+/* one file went wrong */
+static int file_error( int code, const char *src, const char *dst )
+{
+    if ( opt.quiet ) {
+        out_msg( M_COPYERR, src, dst );
+    }
+    return report_error( code );
+}
+
+/* a source directory could not be read to the end: its name, which no
+   line has shown yet, and why */
+static int dir_error( int code, const char *dir )
+{
+    out_line( dir );
+    return report_error( code );
 }
 
 static int check_break( void )
@@ -226,13 +249,15 @@ static int ensure_dir( void )
 /* one file                                                            */
 /* ------------------------------------------------------------------ */
 
-/* the bytes, the time and the attributes.  0, or a DOS error code */
+/* the bytes, the time and the attributes.  0, or a DOS error code.  The
+   close of the copy counts: it is where the last data and the
+   directory entry are written. */
 static int copy_data( const char *src, const char *dst, const ENTRY *ent )
 {
     uint32_t in, out;
     unsigned int got, put;
     uint16_t attr;
-    int rc;
+    int rc, closed;
 
     rc = sys_open_read( src, &in );
     if ( rc != 0 ) {
@@ -258,9 +283,12 @@ static int copy_data( const char *src, const char *dst, const ENTRY *ent )
         }
     }
     if ( rc == 0 ) {
-        sys_set_ftime( out, ent->date, ent->time );
+        rc = sys_set_ftime( out, ent->date, ent->time );
     }
-    sys_close( out );
+    closed = sys_close( out );
+    if ( rc == 0 ) {
+        rc = closed;
+    }
     sys_close( in );
     if ( rc != 0 ) {
         sys_delete( dst );                      /* never leave half a file */
@@ -441,7 +469,12 @@ static int walk( void )
         }
     }
 
-    list_dir( dir, job.pattern, 0, &files );
+    /* A directory that could not be read to the end is an error like a
+       file that could not be copied; with /C what was listed is copied. */
+    rc = list_dir( dir, job.pattern, 0, &files );
+    if ( rc != 0 ) {
+        rc = dir_error( rc, dir );
+    }
     for ( pos = 0; rc == 0 && (ent = list_next( &files, &pos )) != NULL; ) {
         if ( check_break() ) {
             rc = -1;
@@ -452,7 +485,10 @@ static int walk( void )
     xfree( files.buf );
 
     if ( rc == 0 && opt.subdirs ) {
-        list_dir( dir, "*.*", 1, &subs );
+        rc = list_dir( dir, "*.*", 1, &subs );
+        if ( rc != 0 ) {
+            rc = dir_error( rc, dir );
+        }
         slen = str_len( src_rel );
         dlen = str_len( dst_rel );
         for ( pos = 0; rc == 0 && (ent = list_next( &subs, &pos )) != NULL; ) {

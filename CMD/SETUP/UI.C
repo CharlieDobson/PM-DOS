@@ -142,17 +142,43 @@ void dlg_draw( DLG *dlg, int attr )
     }
 }
 
+/* What a box or a help page covers, to be put back when it goes: the
+   cells under it and the status line's keys.  Static, not on the stack:
+   the 16-bit half has 16K of stack. */
+typedef struct {
+    uint16_t under[SCR_ROWS * SCR_COLS];
+    char     keep[100];
+} SAVED;
+
+static void screen_keep( SAVED *saved )
+{
+    scr_save( saved->under );
+    str_cpyn( saved->keep, status_now(), sizeof( saved->keep ) );
+}
+
+static void screen_back( const SAVED *saved )
+{
+    scr_restore( saved->under );
+    scr_status( saved->keep, NULL );
+}
+
 /* Draw the box over the screen, wait for one of "keys" (NULL = any key
    with a character), take the box away again.  F3 opens the Exit box
-   when it is not one of the keys and "f3" is set. */
+   when it is not one of the keys and "f3" is set.
+   What the box covers is kept in one place - a second would not fit in
+   the 16-bit half's 64K of data - so only the first box keeps it.  The
+   Exit box, opened over a box, keeps nothing: once it goes, the box
+   under it puts back what it kept and is drawn again. */
 int dlg_run( DLG *dlg, int attr, const char *status, const int *keys, int f3 )
 {
-    static uint16_t under[SCR_ROWS * SCR_COLS];
-    static char keep[100];
-    int key;
+    static SAVED saved;
+    static int open;
+    int key, first = !open;
 
-    scr_save( under );
-    str_cpyn( keep, status_now(), sizeof( keep ) );
+    if ( first ) {
+        screen_keep( &saved );
+    }
+    open++;
     for ( ;; ) {
         dlg_draw( dlg, attr );
         scr_status( status, NULL );
@@ -162,10 +188,15 @@ int dlg_run( DLG *dlg, int attr, const char *status, const int *keys, int f3 )
         }
         if ( key == K_F3 && f3 ) {
             ui_exit_box();
+            if ( first ) {
+                scr_restore( saved.under );     /* the Exit box gone */
+            }
         }
     }
-    scr_restore( under );
-    scr_status( keep, NULL );
+    open--;
+    if ( first ) {
+        screen_back( &saved );
+    }
     return key;
 }
 
@@ -251,16 +282,14 @@ int scr_page( int row, int attr, const char *text )
 void ui_help( const char *heading, const char *text )
 {
     static int open;
-    static uint16_t under[SCR_ROWS * SCR_COLS];
-    static char keep[100];
+    static SAVED saved;
     int key, i;
 
     if ( open || text == NULL ) {
         return;
     }
     open = 1;
-    scr_save( under );
-    str_cpyn( keep, status_now(), sizeof( keep ) );
+    screen_keep( &saved );
     for ( ;; ) {
         scr_fill( 0, 0, SCR_ROWS, SCR_COLS, A_BAR, ' ' );
         scr_fill( 1, 1, 2, 79, A_HELPHEAD, ' ' );
@@ -278,13 +307,11 @@ void ui_help( const char *heading, const char *text )
             break;
         }
         if ( key == K_F3 ) {
-            scr_restore( under );
-            scr_status( keep, NULL );
+            screen_back( &saved );
             ui_exit_box();
         }
     }
-    scr_restore( under );
-    scr_status( keep, NULL );
+    screen_back( &saved );
     open = 0;
 }
 

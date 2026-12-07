@@ -205,7 +205,7 @@ static int start_dir( int drv, char *out )
     abs[2] = '\\';
     abs[3] = 0;
     if ( typed[0] != '\\' ) {
-        rc = sys_get_cwd( drv, abs + 3 );   /* PATH_MAX bytes, and there are more */
+        rc = sys_get_cwd( drv, abs + 3, sizeof( abs ) - 3 );
         if ( rc != 0 ) {
             return rc;
         }

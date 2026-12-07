@@ -113,6 +113,16 @@ static uint32_t ticks( void )
 #define TCP_MSS      1460
 #define IP_BCAST     0xFFFFFFFFL
 
+/* the retransmit timeout, in ticks: a second at first, doubled at each
+   timeout up to about six, and back to a second when new data is
+   acknowledged */
+#define TCP_RTO_FIRST  18
+#define TCP_RTO_MAX    109
+
+/* how long a socket the program has closed waits in FIN_WAIT_2 for the
+   peer's FIN: a minute, as other stacks wait */
+#define TCP_FIN2_TICKS 1092
+
 /* the internal TCP states (SOCKET.H's SS_* are what a program sees) */
 #define T_CLOSED     0
 #define T_LISTEN     1
@@ -438,12 +448,25 @@ static uint32_t get32( const uint8_t *buf )
            ( (uint32_t)buf[2] << 8 ) | buf[3];
 }
 
-/* the Internet checksum, over data read as big-endian 16-bit words */
+/* THE INTERNET CHECKSUM, over data read as big-endian 16-bit words.  A
+   one's complement sum does not care which way round the two bytes of
+   every word are taken (RFC 1071), so the words are added as the
+   processor reads them - one load a word, not two loads and a shift -
+   and the folded sum is turned round once at the end.  The odd last
+   byte is the high half of a word, as on the wire.  A frame is far below
+   the 65,537 words that would carry out of the 32-bit part.  Every
+   segment that arrives is summed, so this runs over every byte */
 static uint32_t cksum_add( const uint8_t *buf, unsigned int len, uint32_t sum )
 {
-    unsigned int i;
-    for ( i = 0; i + 1 < len; i += 2 ) sum += ( (uint32_t)buf[i] << 8 ) | buf[i + 1];
-    if ( i < len ) sum += (uint32_t)buf[i] << 8;
+    const uint16_t *word = (const uint16_t *)buf;
+    unsigned int words = len / 2;
+    uint32_t part = 0;
+
+    while ( words-- ) part += *word++;
+    part = ( part & 0xFFFF ) + ( part >> 16 );
+    part = ( part & 0xFFFF ) + ( part >> 16 );
+    sum += ( ( part & 0xFF ) << 8 ) | ( part >> 8 );
+    if ( len & 1 ) sum += (uint32_t)buf[len - 1] << 8;
     return sum;
 }
 
@@ -494,15 +517,27 @@ static void nic_service( void )
 #define ARP_N   8
 #define ARP_RETRY 3             /* ticks: a send that waited on ARP goes again */
 
+/* "at" is when an entry was last learned or used, so the one replaced
+   when all are taken is the one used longest ago - not the gateway's,
+   learned at boot and used for every frame since */
 static struct { uint32_t ip; uint8_t mac[6]; uint8_t valid; uint32_t at; } arp[ARP_N];
 
-static uint8_t *arp_find( uint32_t ip )
+static int arp_slot( uint32_t ip )
 {
     int i;
     for ( i = 0; i < ARP_N; i++ ) {
-        if ( arp[i].valid && arp[i].ip == ip ) return arp[i].mac;
+        if ( arp[i].valid && arp[i].ip == ip ) return i;
     }
-    return NULL;
+    return -1;
+}
+
+static uint8_t *arp_find( uint32_t ip )
+{
+    int i = arp_slot( ip );
+
+    if ( i < 0 ) return NULL;
+    arp[i].at = ticks();
+    return arp[i].mac;
 }
 
 static void arp_put( uint32_t ip, const uint8_t *mac )
@@ -558,7 +593,16 @@ static void arp_input( const uint8_t *frame, unsigned int len )
     sender_ip = get32( frame + 28 );
     target_ip = get32( frame + 38 );
 
-    arp_put( sender_ip, frame + 22 );   /* learn the sender either way */
+    /* LEARN WHO TALKS TO US.  Every ARP frame heard was learned, the
+       other stations' broadcast questions to each other too, and eight of
+       those pushed out the address in use: its next frame was dropped for
+       an ARP question, and TCP waited a second or more to send it again.
+       An address already known is brought up to date from any frame; a
+       new one is learned only from a question for us or the answer to
+       ours */
+    if ( sender_ip != 0 && ( arp_slot( sender_ip ) >= 0 || ( if_ip && target_ip == if_ip ) ) ) {
+        arp_put( sender_ip, frame + 22 );
+    }
 
     if ( op == ARP_REQUEST && if_ip && target_ip == if_ip ) {
         arp_send( ARP_REPLY, sender_ip, frame + 22 );
@@ -612,20 +656,35 @@ static int ip_send( uint32_t dst, uint8_t proto, unsigned int plen )
     return nic_send( tx_frame, ETH_HDR + 20 + plen );
 }
 
-/* the checksum over the pseudo-header and the L4 data at +34 */
-static uint16_t l4_cksum( uint32_t src, uint32_t dst, uint8_t proto, unsigned int plen )
+/* the sum of the pseudo-header TCP and UDP put in front of their own */
+static uint32_t pseudo_sum( uint32_t src, uint32_t dst, uint8_t proto, unsigned int plen )
 {
     uint8_t pseudo[12];
-    uint32_t sum;
 
     put32( pseudo, src );
     put32( pseudo + 4, dst );
     pseudo[8] = 0;
     pseudo[9] = proto;
     put16( pseudo + 10, (uint16_t)plen );
-    sum = cksum_add( pseudo, 12, 0 );
-    sum = cksum_add( tx_frame + 34, plen, sum );
-    return cksum_done( sum );
+    return cksum_add( pseudo, 12, 0 );
+}
+
+/* the checksum over the pseudo-header and the L4 data at +34 */
+static uint16_t l4_cksum( uint32_t src, uint32_t dst, uint8_t proto, unsigned int plen )
+{
+    return cksum_done( cksum_add( tx_frame + 34, plen, pseudo_sum( src, dst, proto, plen ) ) );
+}
+
+/* NOTHING THAT ARRIVED WAS CHECKSUMMED: a segment damaged where the
+   Ethernet CRC does not reach - in a router, on a link further along -
+   went into the file being written, or into an SMB answer, with nothing
+   said.  A segment is good when it and its pseudo-header, its own
+   checksum among them, sum to all ones; one that is not is dropped, and
+   the peer sends it again.  No card driver here hands up a frame whose
+   checksum is left for the card to fill */
+static int l4_sum_ok( uint32_t src, uint32_t dst, uint8_t proto, const uint8_t *seg, unsigned int len )
+{
+    return cksum_done( cksum_add( seg, len, pseudo_sum( src, dst, proto, len ) ) ) == 0;
 }
 
 /* ---------------------------------------------------------------- */
@@ -659,7 +718,7 @@ static void nbns_input( uint32_t src, uint16_t sport, const uint8_t *data, unsig
 static SOCKET *udp_socket_for( uint16_t port );
 static void udp_queue( SOCKET *s, uint32_t src, uint16_t sport, const uint8_t *data, unsigned int dlen );
 
-static void udp_input( uint32_t src, const uint8_t *uh, unsigned int len )
+static void udp_input( uint32_t src, uint32_t dst, const uint8_t *uh, unsigned int len )
 {
     uint16_t sport, dport, ulen;
     const uint8_t *data;
@@ -671,6 +730,8 @@ static void udp_input( uint32_t src, const uint8_t *uh, unsigned int len )
     dport = get16( uh + 2 );
     ulen = get16( uh + 4 );
     if ( ulen < 8 || ulen > len ) ulen = (uint16_t)len;
+    /* a checksum of 0 is a sender that sent none */
+    if ( get16( uh + 6 ) != 0 && !l4_sum_ok( src, dst, IP_UDP, uh, ulen ) ) return;
     data = uh + 8;
     dlen = ulen - 8;
 
@@ -751,6 +812,7 @@ static int icmp_echo( uint32_t dst, uint16_t id, uint16_t seq )
 static void icmp_input( uint32_t src, const uint8_t *ic, unsigned int len )
 {
     if ( len < 8 ) return;
+    if ( cksum_done( cksum_add( ic, len, 0 ) ) != 0 ) return;     /* damaged */
     if ( ic[0] == ICMP_ECHOREQ ) {
         /* answer a ping to us, in place: swap type to a reply */
         uint8_t *out = tx_frame + 34;
@@ -789,6 +851,7 @@ static void ip_input( const uint8_t *frame, unsigned int len )
     if ( ( ih[0] >> 4 ) != 4 ) return;
     ihl = ( ih[0] & 0x0F ) * 4;
     if ( ihl < 20 || len < ETH_HDR + ihl ) return;
+    if ( cksum_done( cksum_add( ih, ihl, 0 ) ) != 0 ) return;      /* a damaged header */
     total = get16( ih + 2 );
     if ( total < ihl || total > len - ETH_HDR ) total = len - ETH_HDR;
     plen = total - ihl;
@@ -799,7 +862,7 @@ static void ip_input( const uint8_t *frame, unsigned int len )
 
     switch ( ih[9] ) {
     case IP_ICMP: icmp_input( src, l4, plen ); break;
-    case IP_UDP:  udp_input( src, l4, plen ); break;
+    case IP_UDP:  udp_input( src, dst, l4, plen ); break;
     case IP_TCP:  tcp_input( src, dst, l4, plen ); break;
     }
 }
@@ -1960,7 +2023,7 @@ static void tcp_rst( uint32_t dst, uint16_t lport, uint16_t rport, uint32_t seq,
 
 static void tcp_arm( SOCKET *s )
 {
-    if ( s->rto == 0 ) s->rto = 18;
+    if ( s->rto == 0 ) s->rto = TCP_RTO_FIRST;
     s->rto_at = ticks() + s->rto;
 }
 
@@ -1969,7 +2032,19 @@ static void tcp_send_data( SOCKET *s )
 {
     uint32_t usable, avail, off, chunk;
 
-    if ( s->tstate != T_ESTAB && s->tstate != T_CLOSEWAIT ) return;
+    /* AFTER THE CLOSE, A RESEND.  Once our FIN is out (FIN_WAIT_1,
+       CLOSING, LAST_ACK) nothing new is sent, but tcp_timers sends again
+       what was lost: it puts snd_nxt back at snd_una and clears finsent,
+       and the data and the FIN go out below as they did the first time.
+       This returned for every state but ESTABLISHED and CLOSE_WAIT, so a
+       lost FIN, or a lost segment just before it, was never sent again
+       and the peer never saw the end (FTP's put).  With finsent still
+       set nothing is owed, and snd_nxt stands one past the data, which
+       the loop below would read as bytes to send */
+    if ( s->tstate != T_ESTAB && s->tstate != T_CLOSEWAIT ) {
+        if ( s->finsent ) return;
+        if ( s->tstate != T_FINWAIT1 && s->tstate != T_CLOSING && s->tstate != T_LASTACK ) return;
+    }
 
     for ( ;; ) {
         off = s->snd_nxt - s->snd_una;
@@ -2034,6 +2109,7 @@ static void tcp_input( uint32_t src, uint32_t dst, const uint8_t *th, uint32_t l
     SOCKET  *s;
 
     if ( len < 20 ) return;
+    if ( !l4_sum_ok( src, dst, IP_TCP, th, len ) ) return;
     sport = get16( th );
     dport = get16( th + 2 );
     seq = get32( th + 4 );
@@ -2094,6 +2170,9 @@ static void tcp_input( uint32_t src, uint32_t dst, const uint8_t *th, uint32_t l
             s->snd_nxt = ack;
             s->tstate = T_ESTAB;
             s->rto_at = 0;
+            s->rto = TCP_RTO_FIRST;     /* a SYN sent twice does not slow the
+                                           connection for good */
+            s->retries = 0;
             tcp_xmit( s, s->snd_nxt, TCP_ACK, 0, 0 );
             tcp_send_data( s );
         } else if ( flags & TCP_SYN ) {
@@ -2120,6 +2199,11 @@ static void tcp_input( uint32_t src, uint32_t dst, const uint8_t *th, uint32_t l
             s->txlen -= databytes;
             s->snd_una = ack;
             s->retries = 0;
+            /* THE TIMEOUT COMES BACK DOWN.  It doubled at each timeout and
+               nothing brought it back, so after one bad patch every later
+               loss on the connection waited six seconds, not one - for
+               the whole life of a NET USE drive's connection */
+            s->rto = TCP_RTO_FIRST;
             if ( s->snd_una == s->snd_nxt ) s->rto_at = 0;
             else tcp_arm( s );
         }
@@ -2160,9 +2244,11 @@ static void tcp_input( uint32_t src, uint32_t dst, const uint8_t *th, uint32_t l
         }
     }
 
-    /* our FIN's acknowledgement moves the close along */
+    /* our FIN's acknowledgement moves the close along.  FIN_WAIT_2 has a
+       deadline: a peer that never sends its FIN (it crashed, or the route
+       went) held the socket for good, and there are only SOCK_MAX */
     if ( s->finacked ) {
-        if ( s->tstate == T_FINWAIT1 ) s->tstate = T_FINWAIT2;
+        if ( s->tstate == T_FINWAIT1 ) { s->tstate = T_FINWAIT2; s->wait_at = ticks() + TCP_FIN2_TICKS; }
         else if ( s->tstate == T_CLOSING ) { s->tstate = T_TIMEWAIT; s->wait_at = ticks() + 36; }
         else if ( s->tstate == T_LASTACK ) { s->tstate = T_CLOSED; s->used = 0; }
     }
@@ -2180,7 +2266,7 @@ static void tcp_timers( void )
         SOCKET *s = &sock[i];
         if ( !s->used || s->type != SOCK_STREAM ) continue;
 
-        if ( s->tstate == T_TIMEWAIT && (int32_t)( now - s->wait_at ) >= 0 ) {
+        if ( ( s->tstate == T_TIMEWAIT || s->tstate == T_FINWAIT2 ) && (int32_t)( now - s->wait_at ) >= 0 ) {
             s->tstate = T_CLOSED;
             s->used = 0;
             continue;
@@ -2198,7 +2284,7 @@ static void tcp_timers( void )
             continue;
         }
         s->rto *= 2;
-        if ( s->rto > 109 ) s->rto = 109;              /* about six seconds */
+        if ( s->rto > TCP_RTO_MAX ) s->rto = TCP_RTO_MAX;   /* about six seconds */
 
         if ( s->tstate == T_SYNSENT ) {
             tcp_xmit( s, s->iss, TCP_SYN, 0, 0 );
@@ -2218,11 +2304,35 @@ static void tcp_timers( void )
 /* the socket table                                                  */
 /* ---------------------------------------------------------------- */
 
+/* A FREE SOCKET, OR THE ONE THAT HAS WAITED LONGEST IN TIME_WAIT.  The
+   side that closes a connection first waits two seconds in TIME_WAIT, to
+   answer the peer's FIN again if the peer did not hear the last ACK, and
+   there are only SOCK_MAX sockets.  An FTP put closes first (the end of
+   the file is the end of the stream), so a script of small puts in a row
+   held every socket in TIME_WAIT and the eighth put said "cannot open the
+   data connection" (2026-12-06).  When no socket is free, the TIME_WAIT
+   socket that has waited longest is taken, as other stacks do when their
+   table is full; a FIN the peer sends it again is then answered with a
+   reset, which ends that connection at the peer just the same.  TIME_WAIT
+   still runs its full time while there is room. */
 static SOCKET *sock_free_slot( void )
 {
+    SOCKET *oldest = NULL;
     int i;
-    for ( i = 0; i < SOCK_MAX; i++ ) if ( !sock[i].used ) return &sock[i];
-    return NULL;
+
+    for ( i = 0; i < SOCK_MAX; i++ ) {
+        SOCKET *s = &sock[i];
+        if ( !s->used ) return s;
+        if ( s->type == SOCK_STREAM && s->tstate == T_TIMEWAIT &&
+             ( oldest == NULL || (int32_t)( s->wait_at - oldest->wait_at ) < 0 ) ) {
+            oldest = s;
+        }
+    }
+    if ( oldest != NULL ) {
+        oldest->tstate = T_CLOSED;
+        oldest->used = 0;
+    }
+    return oldest;
 }
 
 static SOCKET *sock_by_handle( unsigned int handle )

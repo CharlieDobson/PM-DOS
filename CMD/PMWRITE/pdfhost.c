@@ -23,7 +23,8 @@
  *   PDFHOST view file.pdf p out.bmp zoom% turn [gray] [x y w h]
  *                                    through PDFVIEW.H: the page, or the
  *                                    tile of it at x, y
- *   PDFHOST lines file.pdf p         pdfview_text's lines
+ *   PDFHOST lines file.pdf p [cp]    pdfview_text's lines, in code page cp
+ *                                    (437 when not given; "text" is 437)
  *   PDFHOST jpeg in.jpg out.bmp [file.pdf page.bmp]
  *                                    pdfview_jpeg; with a PDF, that is open
  *                                    meanwhile and its first page drawn after
@@ -57,6 +58,8 @@
 #include "gfx.h"
 #include "tf.h"
 #include "pdfview.h"
+
+#define CP_SCREEN       437     /* a page's text, as a PC's screen shows it */
 
 int mem_reclaim( void )
 {
@@ -165,7 +168,7 @@ static void text_page( int index )
     why = rt_setjmp( &trap );
     if ( why == 0 ) {
         pdf_page_begin();
-        tp = text_extract( index );
+        tp = text_extract( index, CP_SCREEN );
         if ( tp ) {
             for ( line = 0; line < tp->count; line++ ) {
                 printf( "%s\n", tp->lines[line] );
@@ -338,7 +341,7 @@ static int cmd_leak( int rounds, int count, char **paths )
                     free( block.pix );
                     drawn++;
                 }
-                if ( pdfview_text( index, &lines, &got ) == PV_OK ) {
+                if ( pdfview_text( index, CP_SCREEN, &lines, &got ) == PV_OK ) {
                     xfree( lines );
                 }
                 pdf_trap = &trap;
@@ -426,13 +429,13 @@ static int cmd_view( int argc, char **argv )
     return why;
 }
 
-static int cmd_lines( const char *path, int page )
+static int cmd_lines( const char *path, int page, int codepage )
 {
     char **lines;
     int count, index, why = open_file( path );
 
     if ( why == PV_OK ) {
-        why = pdfview_text( page, &lines, &count );
+        why = pdfview_text( page, codepage, &lines, &count );
     }
     if ( why != PV_OK ) {
         printf( "%s: %s\n", path, why_text( why ) );
@@ -854,7 +857,7 @@ int main( int argc, char **argv )
         return cmd_view( argc, argv );
     }
     if ( argc >= 4 && strcmp( argv[1], "lines" ) == 0 ) {
-        return cmd_lines( argv[2], atoi( argv[3] ) - 1 );
+        return cmd_lines( argv[2], atoi( argv[3] ) - 1, argc >= 5 ? atoi( argv[4] ) : CP_SCREEN );
     }
     if ( argc >= 4 && strcmp( argv[1], "jpeg" ) == 0 ) {
         return cmd_jpeg( argv[2], argv[3], argc > 5 ? argv[4] : NULL, argc > 5 ? argv[5] : NULL );

@@ -49,6 +49,9 @@ static int line_reserve( LINE *line, unsigned int need )
     unsigned int cap;
     char *grown;
 
+    if ( need > 65535u ) {
+        return 0;                               /* a LINE's length is 16 bits */
+    }
     if ( need <= line->cap ) {
         return 1;
     }
@@ -594,7 +597,18 @@ int doc_insert( DOC *doc, POS *at, const char *text, unsigned int len )
     return 1;
 }
 
-/* the text from "from" up to (not including) "to" */
+/* the length of the line a delete from "from" to "to" leaves, when it
+   joins two lines (MAX_LINE is the most a line may be) */
+unsigned int doc_joined_len( DOC *doc, POS from, POS to )
+{
+    LINE *last = &doc->lines[to.line];
+
+    return from.col + (to.col < last->len ? last->len - to.col : 0);
+}
+
+/* the text from "from" up to (not including) "to".  0 when there was no
+   memory, or when the line it would leave is longer than MAX_LINE - and
+   then the document is as it was. */
 int doc_delete( DOC *doc, POS from, POS to )
 {
     LINE *first, *last;
@@ -602,6 +616,9 @@ int doc_delete( DOC *doc, POS from, POS to )
 
     if ( to.line < from.line || (to.line == from.line && to.col <= from.col) ) {
         return 1;
+    }
+    if ( from.col > MAX_LINE || (to.line > from.line && doc_joined_len( doc, from, to ) > MAX_LINE) ) {
+        return 0;
     }
     first = &doc->lines[from.line];
     if ( from.col > first->len ) {              /* past the end: pad it out */
@@ -637,6 +654,37 @@ int doc_delete( DOC *doc, POS from, POS to )
              (doc->count - to.line - 1) * sizeof( LINE ) );
     doc->count -= to.line - from.line;
     mem_set( doc->lines + doc->count, 0, (to.line - from.line) * sizeof( LINE ) );
+    doc->modified = 1;
+    return 1;
+}
+
+/* "old_len" bytes at "at", on one line, in place of "new_len" bytes of
+   "text" (no line end in it): one step of Change.  1 when done; 0 when
+   there was no memory and -1 when the line would be longer than
+   MAX_LINE - and then the line is as it was.  Everything that can fail
+   is asked first, the tail of the line moves once, and a line still in
+   its pool stays there unless it grows. */
+int doc_replace( DOC *doc, POS at, unsigned int old_len, const char *text, unsigned int new_len )
+{
+    LINE *line = &doc->lines[at.line];
+    unsigned int tail;
+
+    if ( at.col > line->len ) {
+        at.col = line->len;
+    }
+    if ( old_len > line->len - at.col ) {
+        old_len = line->len - at.col;
+    }
+    if ( line->len - old_len + new_len > MAX_LINE ) {
+        return -1;
+    }
+    if ( new_len > old_len && !line_reserve( line, line->len - old_len + new_len ) ) {
+        return 0;
+    }
+    tail = line->len - at.col - old_len;
+    mem_cpy( line->text + at.col + new_len, line->text + at.col + old_len, tail );
+    mem_cpy( line->text + at.col, text, new_len );
+    line->len = (uint16_t)(line->len - old_len + new_len);
     doc->modified = 1;
     return 1;
 }

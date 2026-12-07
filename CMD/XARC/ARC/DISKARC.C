@@ -112,6 +112,15 @@ static uint32_t GetU32( const uint8_t *p )
            ( (uint32_t)p[2] << 16 ) | ( (uint32_t)p[3] << 24 );
 }
 
+/* A directory record's first cluster.  The low word only: this reader opens
+ * FAT12 and FAT16 alone (ParseBoot), and there the word at 14h is not part
+ * of the cluster number - OS/2, and NT for its OS/2 programs, keep a file's
+ * extended-attribute handle in it.  Only FAT32 puts the high word there. */
+static uint32_t FirstCluster( const uint8_t *rec )
+{
+    return GetU16( rec + 0x1A );
+}
+
 /*---- Boot-sector / BPB geometry ------------------------------------------ *
  * Fills 'd' geometry from a 512-byte (or larger) boot buffer and validates
  * it.  Returns SZ_OK if this looks like a FAT12/16 volume, else SZ_ERR_SIG.
@@ -428,7 +437,7 @@ static void AddEntry( DiskArchive *d, const char *prefix, const char *name,
     { int i = 0; while ( name[i] && pn < SZ_MAX_NAME - 1 ) path[pn++] = name[i++]; }
     path[pn] = '\0';
 
-    cluster = ( GetU16( rec + 0x14 ) << 16 ) | GetU16( rec + 0x1A );
+    cluster = FirstCluster( rec );
 
     e = &d->entries[d->numEntries++];
     lstrcpyn( e->name, path, SZ_MAX_NAME );
@@ -963,8 +972,7 @@ static int DeleteOne( DiskArchive *d, const DiskEntry *e, uint8_t *dirty )
     rc = ReadRaw( d, off, DIRENT_SIZE, rec );
     if ( rc != SZ_OK ) return rc;
     if ( rec[0] == 0x00 || rec[0] == 0xE5 || rec[0x0B] == ATTR_LFN ||
-         ( ( GetU16( rec + 0x14 ) << 16 ) | GetU16( rec + 0x1A ) ) !=
-             e->firstCluster ||
+         FirstCluster( rec ) != e->firstCluster ||
          ( ( rec[0x0B] & ATTR_DIRECTORY ) != 0 ) != ( e->isDir != 0 ) )
         return SZ_ERR_FORMAT;
 

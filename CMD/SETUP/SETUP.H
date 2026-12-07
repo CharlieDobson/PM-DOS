@@ -365,13 +365,18 @@ void     source_again( void );          /* a diskette source read afresh */
 void     disk_forget( void );
 int      file_wanted( const INFFILE *file );    /* the choices install it */
 int      file_copy( const char *from, const char *to ); /* 0 = copied     */
+uint16_t attr_off( const char *path );  /* read-only, hidden, system off;
+                                           -> what it had, 0 = no file   */
 
 /* BBOARD.C - what Setup shows above the gauge for each disk, from
    SETUP.MSG (the file's format is at the top of BBOARD.C) */
 void billboard_load( void );            /* SETUP.MSG, if the source has one */
 int  billboard_draw( int disk );        /* 0 = drawn; 1 = the disk has none */
 
-/* CFG.C */
+/* CFG.C.  cfg_write_new, cfg_upgrade and cfg_net answer with the files
+   they could not write: 0 = every one written */
+#define CF_CONFIG       0x01            /* CONFIG.SYS                    */
+#define CF_AUTOEXEC     0x02            /* AUTOEXEC.BAT                  */
 int  cfg_write_new( void );
 int  cfg_upgrade( int full );
 int  cfg_floppy( int drive );
@@ -396,8 +401,9 @@ void lines_set( LINES *lines, int at, const char *text );
 void lines_delete( LINES *lines, int at );
 void lines_rem( LINES *lines, int at ); /* "REM " in front               */
 int  lines_read( LINES *lines, const char *path );  /* 0 = read; absent = none */
-int  lines_write( LINES *lines, const char *path );
+int  lines_write( LINES *lines, const char *path ); /* 0 = written whole */
 const char *bat_command( const char *line );    /* past @ and LOADHIGH  */
+const char *bat_args( const char *cmd );        /* past the command word */
 void program_of( const char *cmd, char *name, int max, int keep_ext );
 
 /* WINCFG.C - Windows 3.1 and Windows for Workgroups 3.11 on the drive,
@@ -437,7 +443,7 @@ int  uninstall_main( void );
 int  floppy_format( int drive, const char *label,
                     void (*progress)( uint32_t done, uint32_t total ) );
 int  floppy_has_tag( int drive, const char *tag );
-int  floppy_install( void );
+int  floppy_install( void );            /* 0 = the startup disk is whole */
 int  floppy_is_startup( int drive );
 int  startup_again( void );
 void floppy_target( int drive );

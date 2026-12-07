@@ -110,7 +110,7 @@ int sys_init( void )
         }
         str_cpyn( tail, full, sizeof( tail ) );
     }
-    sys_get_cwd( sys_get_drive(), probe );     /* are there long names? */
+    sys_get_cwd( sys_get_drive(), probe, sizeof( probe ) );    /* are there long names? */
 
     /* a drive that will not answer is failed, not asked about */
     clear( &regs );
@@ -673,6 +673,56 @@ int sys_get_attr( const char *path, uint16_t *attr )
     return result( &regs );
 }
 
+/* Insert Command writes a new file and renames it into place.  What it
+   deletes - the old file once the new one is whole, or a new one that
+   is not - UNDELETE has no use for, and PM-DOS would keep it
+   (UNDELETE=ON).  F1h AL=19h deletes without keeping, as XCOPY's and
+   MOVE's deletes do; a kernel that has no such call says "invalid
+   function" and gets the ordinary delete. */
+int sys_delete_nokeep( const char *path )
+{
+    REGS regs;
+
+    clear( &regs );
+    regs.edx = (uint32_t)path;
+    call21( &regs, 0xF119 );
+    if ( !CF( regs ) || AX( regs ) != 0x0001 ) {
+        return result( &regs );
+    }
+    if ( lfn_ok ) {
+        clear( &regs );
+        regs.edx = (uint32_t)path;      /* ESI = 0: no wildcards */
+        call21( &regs, 0x7141 );
+        if ( !lfn_missing( &regs ) ) {
+            return result( &regs );
+        }
+    }
+    clear( &regs );
+    regs.edx = (uint32_t)path;
+    call21( &regs, 0x4100 );
+    return result( &regs );
+}
+
+int sys_rename( const char *from, const char *to )
+{
+    REGS regs;
+
+    if ( lfn_ok ) {
+        clear( &regs );
+        regs.edx = (uint32_t)from;
+        regs.edi = (uint32_t)to;
+        call21( &regs, 0x7156 );
+        if ( !lfn_missing( &regs ) ) {
+            return result( &regs );
+        }
+    }
+    clear( &regs );
+    regs.edx = (uint32_t)from;
+    regs.edi = (uint32_t)to;
+    call21( &regs, 0x5600 );
+    return result( &regs );
+}
+
 /* ------------------------------------------------------------------ */
 /* searching                                                           */
 /* ------------------------------------------------------------------ */
@@ -797,25 +847,36 @@ int sys_get_drive( void )
     return (int)(regs.eax & 0xFF);
 }
 
-int sys_get_cwd( int drv, char *buf )
+/* 7147h writes as much as 260 bytes, the LFN API's promise, so the
+   answer is taken whole here and goes to "buf" only when "max" holds
+   all of the path: ERR_NOPATH when it does not, and "buf" is then "" */
+int sys_get_cwd( int drv, char *buf, unsigned int max )
 {
     REGS regs;
+    char whole[PATH_MAX];
+    int rc;
 
-    buf[0] = 0;
+    whole[0] = 0;
+    clear( &regs );
     if ( lfn_ok ) {
+        regs.edx = (uint32_t)drv + 1;
+        regs.esi = (uint32_t)whole;
+        call21( &regs, 0x7147 );
+    }
+    if ( !lfn_ok || lfn_missing( &regs ) ) {
         clear( &regs );
         regs.edx = (uint32_t)drv + 1;
-        regs.esi = (uint32_t)buf;
-        call21( &regs, 0x7147 );
-        if ( !lfn_missing( &regs ) ) {
-            return result( &regs );
-        }
+        regs.esi = (uint32_t)whole;
+        call21( &regs, 0x4700 );
     }
-    clear( &regs );
-    regs.edx = (uint32_t)drv + 1;
-    regs.esi = (uint32_t)buf;
-    call21( &regs, 0x4700 );
-    return result( &regs );
+    rc = result( &regs );
+    if ( rc == 0 && !str_cpyn( buf, whole, max ) ) {
+        rc = ERR_NOPATH;                        /* too long for "buf" */
+    }
+    if ( rc != 0 && max > 0 ) {
+        buf[0] = 0;
+    }
+    return rc;
 }
 
 int sys_truename( const char *path, char *out, int form )

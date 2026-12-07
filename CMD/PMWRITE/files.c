@@ -229,8 +229,10 @@ int file_open( const char *path, int as_text )
     uint32_t len;
     int index;
 
-    if ( sys_truename( path, full, 2 ) != 0 ) {
-        str_cpyn( full, path, PATH_LEN );
+    /* a name cut to fit could be another file's */
+    if ( sys_truename( path, full, 2 ) != 0 && !str_cpyn( full, path, PATH_LEN ) ) {
+        msg_box2( path, "That name is too long.", MB_OK );
+        return 0;
     }
     index = doc_find( full );
     if ( index >= 0 && !as_text ) {
@@ -597,8 +599,8 @@ static void print_seg( void *ctx, const LSEG *seg )
             continue;                   /* left of the paper: an indent below nothing */
         }
         code = seg->text[index];
-        if ( seg->upper && code >= 'a' && code <= 'z' ) {
-            code -= 0x20;
+        if ( seg->upper ) {
+            code = (int)wch_upper( (uint32_t)code );
         }
         cp_put( country.codepage ? country.codepage : CP_437, (uint32_t)code, near_buf );
         pc->row[col + (int)index] = near_buf[0];

@@ -31,6 +31,8 @@
 
 #define MAX_TYPES       24
 #define MAX_NAMES       4000    /* entries a list is let grow to */
+#define FB_COLS         72      /* the box's width, frames and all */
+#define FB_DIR_COL      38      /* where "Directories:", its line and list start */
 
 enum { C_NAME_LABEL, C_NAME, C_FILES, C_DIRS_LABEL, C_DIRS, C_DIRTEXT, C_TYPE_LABEL, C_TYPE,
        C_DRIVE_LABEL, C_DRIVE, C_OK, C_CANCEL, C_COUNT };
@@ -44,7 +46,7 @@ typedef struct {
     STRLIST files, dirs;
     char    name[PATH_LEN];             /* the field */
     char    pattern[PATH_LEN];          /* the patterns the files are chosen by */
-    char    dirtext[40];                /* the directory, cut to fit its line */
+    char    dirtext[FB_COLS - 1 - FB_DIR_COL + 1];  /* the directory, cut to end at the right frame */
     char    result[PATH_LEN];
     const FBTYPE *types;
     int     ntypes;
@@ -264,7 +266,7 @@ static int make_path( const char *name, char *out )
     }
     out[2] = '\\';
     out[3] = 0;
-    if ( sys_get_cwd( drv, dir ) == 0 && dir[0] ) {
+    if ( sys_get_cwd( drv, dir, sizeof( dir ) ) == 0 && dir[0] ) {
         if ( !str_catn( out, dir, PATH_LEN ) || !str_catn( out, "\\", PATH_LEN ) ) {
             return 0;
         }
@@ -342,15 +344,15 @@ static int go_to( const char *where )
     return 1;
 }
 
-/* the current directory, whole: "C:\DOCS\LETTERS" */
-static void cur_dir( char *out )
+/* the current directory, whole: "C:\DOCS\LETTERS" in "max" bytes */
+static void cur_dir( char *out, unsigned int max )
 {
     int drv = sys_get_drive();
 
     out[0] = (char)('A' + drv);
     out[1] = ':';
     out[2] = '\\';
-    if ( sys_get_cwd( drv, out + 3 ) != 0 ) {
+    if ( sys_get_cwd( drv, out + 3, max - 3 ) != 0 ) {
         out[3] = 0;
     }
 }
@@ -365,7 +367,7 @@ static void fill_lists( FDATA *fd )
     sl_free( &fd->files );
     sl_free( &fd->dirs );
     /* the directory's name, its end kept when it is too long to show */
-    cur_dir( dir );
+    cur_dir( dir, sizeof( dir ) );
     len = str_len( dir );
     if ( len < sizeof( fd->dirtext ) ) {
         str_cpy( fd->dirtext, dir );
@@ -641,7 +643,7 @@ static int fb_run( const char *title, char *path, const FBTYPE *types, int ntype
 
     /* where things stand, for Cancel to put back */
     start_drive = sys_get_drive();
-    cur_dir( start_dir );
+    cur_dir( start_dir, sizeof( start_dir ) );
 
     /* where to start: the directory of the path that came in, and its
        name in the field if it has one */
@@ -677,10 +679,10 @@ static int fb_run( const char *title, char *path, const FBTYPE *types, int ntype
     ctl_edit( &ctl[C_NAME], 3, 3, 31, fd->name, PATH_LEN );
     ctl_list( &ctl[C_FILES], 5, 2, 34, 8, "&Files", NULL, 0 );
     ctl[C_FILES].item = files_item;
-    ctl_label( &ctl[C_DIRS_LABEL], 2, 38, "&Directories:" );
-    ctl_list( &ctl[C_DIRS], 5, 38, 20, 8, NULL, NULL, 0 );
+    ctl_label( &ctl[C_DIRS_LABEL], 2, FB_DIR_COL, "&Directories:" );
+    ctl_list( &ctl[C_DIRS], 5, FB_DIR_COL, 20, 8, NULL, NULL, 0 );
     ctl[C_DIRS].item = dirs_item;
-    ctl_text( &ctl[C_DIRTEXT], 3, 38, 0, fd->dirtext );
+    ctl_text( &ctl[C_DIRTEXT], 3, FB_DIR_COL, 0, fd->dirtext );
     ctl_label( &ctl[C_TYPE_LABEL], 14, 3, "List Files of &Type:" );
     ctl_drop( &ctl[C_TYPE], 15, 3, 32, fd->type_label, ntypes );
     ctl[C_TYPE].sel = first;
@@ -691,7 +693,7 @@ static int fb_run( const char *title, char *path, const FBTYPE *types, int ntype
     ctl_button( &ctl[C_CANCEL], 7, 60, "Cancel", ID_CANCEL, 0 );
     dlg.title = title;
     dlg.rows = 18;
-    dlg.cols = 72;
+    dlg.cols = FB_COLS;
     dlg.ctl = ctl;
     dlg.nctl = C_COUNT;
     dlg.focus = C_NAME;

@@ -540,7 +540,8 @@ int card_find( void )
 
     el_called = 1;
     el_card_irq = NIC_NOIRQ;
-    net_strcpy( net_name, "3Com 3C515" );
+    if ( net_line ) net_strcpy( net_name, "3Com 3C515" );  /* after a park the name
+                                                               el_say_xcvr built stands */
     if ( net_opt_port ) {
         /* a card already at a known base (/P:) */
         net_port = (uint16_t)net_opt_port;

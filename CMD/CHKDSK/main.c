@@ -168,47 +168,75 @@ static void check_drive( void )
 /* volume identification                                               */
 /* ------------------------------------------------------------------ */
 
-/* first volume label entry of the root (first root cluster on FAT32) */
+/* The FAT32 entry of "clus", read from the disk: the volume line comes
+   before the FAT is loaded, as it does in DOS CHKDSK.  0 when the
+   sector will not read. */
+static uint32_t root_link( uint32_t clus, uint8_t *buf )
+{
+    uint32_t off = clus * 4;
+
+    if ( read_secs( vol.rsvd + vol.active_fat * vol.fatsz + off / vol.bps, 1, buf ) != 0 ) {
+        return 0;
+    }
+    return RD32( buf + off % vol.bps ) & 0x0FFFFFFFul;
+}
+
+/* First volume label entry of the root.  On FAT32 the root's chain is
+   followed, as far as a directory is read (2 MB): LABEL puts a new
+   label in the first free entry, which can be past the first cluster. */
 static int find_label( char *label, uint16_t *date, uint16_t *time )
 {
-    uint32_t lba, nsec, sec;
+    uint32_t lba, nsec, sec, clus = 0, nclus = 1;
     unsigned int i, per = vol.bps / DE_LEN;
     uint8_t *buf = (uint8_t *)xalloc( vol.bps ), *ent;
-    int found = 0;
+    int found = 0, ended = 0;
 
     if ( vol.fattype == 32 ) {
-        if ( !CLUS_OK( vol.root_clus ) ) {
+        clus = vol.root_clus;
+        if ( !CLUS_OK( clus ) ) {
             xfree( buf );
             return 0;
         }
-        lba = clus_lba( vol.root_clus );
+        lba = clus_lba( clus );
         nsec = vol.spc;
     } else {
         lba = vol.root_sec;
         nsec = vol.root_secs;
     }
-    for ( sec = 0; sec < nsec && !found; sec++ ) {
-        if ( read_secs( lba + sec, 1, buf ) != 0 ) {
+    for ( ;; ) {
+        for ( sec = 0; sec < nsec && !found && !ended; sec++ ) {
+            if ( read_secs( lba + sec, 1, buf ) != 0 ) {
+                ended = 1;
+                break;
+            }
+            for ( i = 0; i < per; i++ ) {
+                ent = buf + i * DE_LEN;
+                if ( ent[0] == 0 ) {
+                    ended = 1;
+                    break;
+                }
+                if ( ent[0] == DEL_MARK || IS_LFN( ent ) ) {
+                    continue;
+                }
+                if ( (ent[DE_ATTR] & (A_VOLID | A_DIR)) == A_VOLID ) {
+                    mem_cpy( label, ent, 11 );
+                    label[11] = 0;
+                    *date = RD16( ent + DE_DATE );
+                    *time = RD16( ent + DE_TIME );
+                    found = 1;
+                    break;
+                }
+            }
+        }
+        if ( found || ended || vol.fattype != 32 || nclus * vol.bpc >= MAX_DIR_BYTES ) {
             break;
         }
-        for ( i = 0; i < per; i++ ) {
-            ent = buf + i * DE_LEN;
-            if ( ent[0] == 0 ) {
-                sec = nsec;
-                break;
-            }
-            if ( ent[0] == DEL_MARK || IS_LFN( ent ) ) {
-                continue;
-            }
-            if ( (ent[DE_ATTR] & (A_VOLID | A_DIR)) == A_VOLID ) {
-                mem_cpy( label, ent, 11 );
-                label[11] = 0;
-                *date = RD16( ent + DE_DATE );
-                *time = RD16( ent + DE_TIME );
-                found = 1;
-                break;
-            }
+        clus = root_link( clus, buf );
+        if ( !CLUS_OK( clus ) ) {
+            break;
         }
+        lba = clus_lba( clus );
+        nclus++;
     }
     xfree( buf );
     return found;
