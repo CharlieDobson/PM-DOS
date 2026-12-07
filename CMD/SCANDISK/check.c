@@ -47,6 +47,7 @@ static unsigned int cross_cap;
 static int          depth;
 static uint32_t     claimed;    /* clusters claimed so far: the progress */
 static char         rootpath[4];
+static uint8_t     *seen;       /* owner_find: a bit for each directory gone into */
 
 static void walk_dir( DIRBUF *dir, uint32_t self, uint32_t parent, const char *path, int is_root );
 
@@ -62,6 +63,7 @@ void check_reset( void )
     cross_count = cross_cap = 0;
     claimed = 0;
     depth = 0;
+    seen = NULL;                /* a HOLD's, let go of with it */
     mem_set( &st, 0, sizeof( st ) );
 }
 
@@ -103,7 +105,8 @@ static void entry0_set( uint8_t *sec, uint8_t id )
 
 void check_media( void )
 {
-    uint8_t *sec = (uint8_t *)xalloc( vol.bps );
+    HOLD *hold = hold_new();
+    uint8_t *sec = (uint8_t *)hold_alloc( hold, 0, vol.bps );
     unsigned int copy;
     uint32_t     lba;
     uint8_t id = 0, want;
@@ -163,7 +166,7 @@ void check_media( void )
             }
         }
     }
-    xfree( sec );
+    hold_end( hold );
     fe_progress( 1, 1 );
 }
 
@@ -173,13 +176,15 @@ void check_media( void )
 
 void check_fats( void )
 {
-    FATSTAT *stat = (FATSTAT *)xzalloc( vol.nfats * sizeof( FATSTAT ) );
+    HOLD *hold = hold_new();
+    FATSTAT *stat = (FATSTAT *)hold_alloc( hold, 0, vol.nfats * sizeof( FATSTAT ) );
     uint32_t     differing = 0;
     unsigned int copy, best = NONE, primary = NONE, kept = 0, readable = 0;
     uint32_t     clus, val;
     unsigned int unread = NONE;
     int act;
 
+    mem_set( stat, 0, vol.nfats * sizeof( FATSTAT ) );
     fat_compare( stat, &differing );
     for ( copy = 0; copy < vol.nfats; copy++ ) {
         if ( !vol.mirror && copy != vol.active_fat ) {
@@ -204,7 +209,7 @@ void check_fats( void )
         pb_found( PB_FATREAD,
                   "No copy of the file allocation table of drive %c: can be read.  "
                   "The drive cannot be checked.", 'A' + vol.drive );
-        xfree( stat );
+        hold_end( hold );
         scan_quit( Q_DRIVE );
     }
 
@@ -214,7 +219,7 @@ void check_fats( void )
                         "Copy %u can be, and ScanDisk can write copy %u again from it.",
                         unread + 1, 'A' + vol.drive, best + 1, unread + 1 );
         if ( fat_load( best ) != 0 ) {
-            xfree( stat );
+            hold_end( hold );
             scan_quit( Q_DRIVE );
         }
         if ( act == ACT_FIX ) {
@@ -232,7 +237,7 @@ void check_fats( void )
                         'A' + vol.drive, differing, differing == 1 ? " differs" : "s differ", best + 1,
                         kept > 2 ? "s" : "", best + 1 );
         if ( fat_load( act == ACT_FIX ? best : primary ) != 0 ) {
-            xfree( stat );
+            hold_end( hold );
             scan_quit( Q_DRIVE );
         }
         if ( act == ACT_FIX ) {
@@ -243,10 +248,10 @@ void check_fats( void )
             }
         }
     } else if ( fat_load( primary ) != 0 ) {
-        xfree( stat );
+        hold_end( hold );
         scan_quit( Q_DRIVE );
     }
-    xfree( stat );
+    hold_end( hold );
 
     /* the map, and what the FAT itself says is in use */
     vol.map = (uint8_t *)try_alloc( vol.maxclus + 1 );
@@ -716,12 +721,9 @@ static void do_subdir( DIRBUF *pd, uint32_t pself, unsigned int lfn_first, unsig
 {
     uint8_t *ent = pd->data + idx * DE_LEN;
     uint32_t first = entry_first( ent );
-    DIRBUF dir;
-    U32LIST list;
+    HOLD *hold;
     CHAIN ch;
 
-    mem_set( &dir, 0, sizeof( dir ) );
-    mem_set( &list, 0, sizeof( list ) );
     mem_set( &ch, 0, sizeof( ch ) );
 
     if ( !clus_live( first ) ) {
@@ -733,10 +735,12 @@ static void do_subdir( DIRBUF *pd, uint32_t pself, unsigned int lfn_first, unsig
         }
         return;
     }
-    claim_chain( first, &list, &ch );
+    hold = hold_new();                          /* the directory, and its chain */
+    claim_chain( first, &hold->list[0], &ch );
     if ( ch.count == 0 ) {
         /* its first cluster is somebody else's: a second name for a
            directory already walked, or a way round in a circle */
+        hold_end( hold );
         if ( pb_found( PB_BADDIR,
                        "The entry for the directory %s points at cluster %,u, which already "
                        "belongs to another file or directory.", path, first ) == ACT_DELETE ) {
@@ -768,12 +772,12 @@ static void do_subdir( DIRBUF *pd, uint32_t pself, unsigned int lfn_first, unsig
         pb_found( PB_DIRREAD, "The directory %s is too many directories deep to be checked.",
                   path );
         st.ftrunc = 1;
-    } else if ( dir_load_list( &dir, &list ) != 0 ) {
+    } else if ( dir_load_list( &hold->dir, &hold->list[0] ) != 0 ) {
         pb_found( PB_DIRREAD,
                   "The directory %s cannot be read.  The files in the directory, and in any "
                   "directory below, have not been checked.", path );
         st.ftrunc = 1;
-    } else if ( check_dots( &dir, first, pself, path ) != 0 ) {
+    } else if ( check_dots( &hold->dir, first, pself, path ) != 0 ) {
         if ( pb_found( PB_BADDIR,
                        "The entry for %s says it is a directory, but the clusters it points at "
                        "do not hold one.", path ) == ACT_DELETE ) {
@@ -786,11 +790,10 @@ static void do_subdir( DIRBUF *pd, uint32_t pself, unsigned int lfn_first, unsig
         }
     } else {
         depth++;
-        walk_dir( &dir, first, pself, path, 0 );
+        walk_dir( &hold->dir, first, pself, path, 0 );
         depth--;
     }
-    dir_free( &dir );
-    list_free( &list );
+    hold_end( hold );
 }
 
 typedef struct {
@@ -804,7 +807,8 @@ typedef struct {
  */
 static void walk_dir( DIRBUF *dir, uint32_t self, uint32_t parent, const char *path, int is_root )
 {
-    WALKBUF *walk = (WALKBUF *)xalloc( sizeof( WALKBUF ) );
+    HOLD *hold = hold_new();                    /* block 0 the WALKBUF, 1 a child's path */
+    WALKBUF *walk = (WALKBUF *)hold_alloc( hold, 0, sizeof( WALKBUF ) );
     unsigned int idx, lfn_first;
     char *child;
     uint8_t *ent;
@@ -844,6 +848,7 @@ static void walk_dir( DIRBUF *dir, uint32_t self, uint32_t parent, const char *p
         }
         lfn_begin( &walk->run );
         child = path_join( path, walk->name );
+        hold->block[1] = child;
 
         if ( (ent[DE_ATTR] & 0xC0) || (ent[DE_ATTR] & (A_VOLID | A_DIR)) == (A_VOLID | A_DIR) ) {
             if ( pb_found( PB_ATTR, "The entry for %s has attributes that mean nothing.",
@@ -877,17 +882,16 @@ static void walk_dir( DIRBUF *dir, uint32_t self, uint32_t parent, const char *p
                 do_file( dir, self, idx, child );
             }
         }
-        xfree( child );
+        hold_drop( hold, 1 );                   /* the child's path */
         fe_progress( claimed, st.used_clus );
     }
     lfn_orphan( dir, &walk->run, idx, path );
-    xfree( walk );
+    hold_end( hold );
 }
 
 void check_dirs( void )
 {
-    DIRBUF dir;
-    U32LIST list;
+    HOLD *hold;
     CHAIN ch;
     int rc;
 
@@ -895,8 +899,7 @@ void check_dirs( void )
     rootpath[1] = ':';
     rootpath[2] = '\\';
     rootpath[3] = 0;
-    mem_set( &list, 0, sizeof( list ) );
-    mem_set( &dir, 0, sizeof( dir ) );
+    hold = hold_new();                          /* the root, and its chain */
     fe_progress( 0, st.used_clus );
     if ( vol.fattype == 32 ) {
         if ( !clus_live( vol.root_clus ) ) {
@@ -906,7 +909,7 @@ void check_dirs( void )
                       "checked.", 'A' + vol.drive, vol.root_clus );
             scan_quit( Q_DRIVE );
         }
-        claim_chain( vol.root_clus, &list, &ch );
+        claim_chain( vol.root_clus, &hold->list[0], &ch );
         st.root_clus = ch.count;
         if ( ch.badlink &&
              pb_found( PB_CHAIN,
@@ -917,9 +920,9 @@ void check_dirs( void )
             fat_set( ch.last, vol.eoc_val );
             outcome( fat_commit() );
         }
-        rc = dir_load_list( &dir, &list );
+        rc = dir_load_list( &hold->dir, &hold->list[0] );
     } else {
-        rc = dir_load_root( &dir );
+        rc = dir_load_root( &hold->dir );
     }
     if ( rc != 0 ) {
         /* nothing below it can be found; a surface scan can still say
@@ -929,10 +932,9 @@ void check_dirs( void )
                   "the drive has been checked.", 'A' + vol.drive );
         st.ftrunc = 1;
     } else {
-        walk_dir( &dir, 0, 0, rootpath, 1 );
+        walk_dir( &hold->dir, 0, 0, rootpath, 1 );
     }
-    dir_free( &dir );
-    list_free( &list );
+    hold_end( hold );
     fe_progress( 1, 1 );
 }
 
@@ -946,7 +948,6 @@ int dir_load_first( DIRBUF *dir, uint32_t first )
     return first == 0 ? dir_load_root( dir ) : dir_load_chain( dir, first );
 }
 
-static uint8_t *seen;           /* a bit for each directory gone into */
 static uint32_t want_clus;
 
 static int seen_take( uint32_t clus )
@@ -981,8 +982,8 @@ static int chain_has( uint32_t first, uint32_t *prev )
 
 static int own_walk( uint32_t dir_first, const char *path, OWNER *own, int level )
 {
+    HOLD *hold;                 /* the directory; block 0 the WALKBUF, 1 a child's path */
     WALKBUF *walk;
-    DIRBUF dir;
     unsigned int idx;
     uint32_t     first, prev;
     char *child;
@@ -992,14 +993,15 @@ static int own_walk( uint32_t dir_first, const char *path, OWNER *own, int level
     if ( level > MAX_DEPTH ) {
         return 0;
     }
-    if ( dir_load_first( &dir, dir_first ) != 0 ) {
-        dir_free( &dir );
+    hold = hold_new();
+    if ( dir_load_first( &hold->dir, dir_first ) != 0 ) {
+        hold_end( hold );
         return 0;
     }
-    walk = (WALKBUF *)xalloc( sizeof( WALKBUF ) );
+    walk = (WALKBUF *)hold_alloc( hold, 0, sizeof( WALKBUF ) );
     lfn_begin( &walk->run );
-    for ( idx = 0; idx < dir.nent && !found; idx++ ) {
-        ent = dir.data + idx * DE_LEN;
+    for ( idx = 0; idx < hold->dir.nent && !found; idx++ ) {
+        ent = hold->dir.data + idx * DE_LEN;
         if ( ent[0] == 0 ) {
             break;
         }
@@ -1029,6 +1031,7 @@ static int own_walk( uint32_t dir_first, const char *path, OWNER *own, int level
             continue;
         }
         child = path_join( path, walk->name );
+        hold->block[1] = child;
         if ( chain_has( first, &prev ) ) {
             own->found = 1;
             own->dir_first = dir_first;
@@ -1036,17 +1039,17 @@ static int own_walk( uint32_t dir_first, const char *path, OWNER *own, int level
             own->prev = prev;
             own->is_dir = (ent[DE_ATTR] & A_DIR) != 0;
             own->path = child;
+            hold->block[1] = NULL;              /* the caller's now */
             found = 1;
             break;
         }
         if ( (ent[DE_ATTR] & A_DIR) && !seen_take( first ) ) {
             found = own_walk( first, child, own, level + 1 );
         }
-        xfree( child );
+        hold_drop( hold, 1 );
         scan_tick();
     }
-    xfree( walk );
-    dir_free( &dir );
+    hold_end( hold );
     return found;
 }
 
@@ -1056,6 +1059,7 @@ static int own_walk( uint32_t dir_first, const char *path, OWNER *own, int level
 void owner_find( uint32_t clus, OWNER *own )
 {
     uint32_t prev;
+    HOLD *hold;
 
     mem_set( own, 0, sizeof( *own ) );
     want_clus = clus;
@@ -1067,28 +1071,30 @@ void owner_find( uint32_t clus, OWNER *own )
         own->path = str_dup( rootpath );
         return;
     }
-    seen = (uint8_t *)xzalloc( (vol.maxclus >> 3) + 1 );
+    hold = hold_new();
+    seen = (uint8_t *)hold_alloc( hold, 0, (vol.maxclus >> 3) + 1 );
+    mem_set( seen, 0, (vol.maxclus >> 3) + 1 );
     own_walk( 0, rootpath, own, 0 );
-    xfree( seen );
+    hold_end( hold );
     seen = NULL;
 }
 
 /* the ".." of every directory in the directory at "first" names "to" */
 static int children_repoint( uint32_t first, uint32_t to )
 {
-    DIRBUF dir;
+    HOLD *hold = hold_new();    /* the directory, and a sector */
     uint8_t *sec, *ent;
     unsigned int idx;
     uint32_t     child;
     int bad = 0;
 
-    if ( dir_load_first( &dir, first ) != 0 ) {
-        dir_free( &dir );
+    if ( dir_load_first( &hold->dir, first ) != 0 ) {
+        hold_end( hold );
         return -1;
     }
-    sec = (uint8_t *)xalloc( vol.bps );
-    for ( idx = 0; idx < dir.nent; idx++ ) {
-        ent = dir.data + idx * DE_LEN;
+    sec = (uint8_t *)hold_alloc( hold, 0, vol.bps );
+    for ( idx = 0; idx < hold->dir.nent; idx++ ) {
+        ent = hold->dir.data + idx * DE_LEN;
         if ( ent[0] == 0 ) {
             break;
         }
@@ -1108,8 +1114,7 @@ static int children_repoint( uint32_t first, uint32_t to )
             }
         }
     }
-    xfree( sec );
-    dir_free( &dir );
+    hold_end( hold );
     return bad ? -1 : 0;
 }
 
@@ -1120,7 +1125,7 @@ static int children_repoint( uint32_t first, uint32_t to )
  */
 int owner_repoint( const OWNER *own, uint32_t from, uint32_t to )
 {
-    DIRBUF dir;
+    HOLD *hold;                 /* the directory, and a sector */
     uint8_t *sec;
     int rc = 0;
 
@@ -1129,11 +1134,12 @@ int owner_repoint( const OWNER *own, uint32_t from, uint32_t to )
         fat_set( own->prev, to );
         return 0;
     }
+    hold = hold_new();
+    sec = (uint8_t *)hold_alloc( hold, 0, vol.bps );
     if ( own->is_root ) {
         /* the FAT32 root starts where the boot sector says */
-        sec = (uint8_t *)xalloc( vol.bps );
         if ( read_secs( 0, 1, sec ) != 0 ) {
-            xfree( sec );
+            hold_end( hold );
             return -1;
         }
         WR32( sec + 44, to );
@@ -1143,33 +1149,32 @@ int owner_repoint( const OWNER *own, uint32_t from, uint32_t to )
             WR32( sec + 44, to );
             write_secs( vol.backup_sec, 1, sec, WR_UNKNOWN );
         }
-        xfree( sec );
+        hold_end( hold );
         if ( rc == 0 ) {
             vol.root_clus = to;
             rc = children_repoint( to, 0 );
         }
         return rc;
     }
-    if ( dir_load_first( &dir, own->dir_first ) != 0 || own->idx >= dir.nent ) {
-        dir_free( &dir );
+    if ( dir_load_first( &hold->dir, own->dir_first ) != 0 || own->idx >= hold->dir.nent ) {
+        hold_end( hold );
         return -1;
     }
-    entry_set_first( dir.data + own->idx * DE_LEN, to );
-    rc = dir_write_entry( &dir, own->idx );
-    dir_free( &dir );
+    entry_set_first( hold->dir.data + own->idx * DE_LEN, to );
+    rc = dir_write_entry( &hold->dir, own->idx );
+    dir_free( &hold->dir );
     if ( rc == 0 && own->is_dir ) {
         /* a directory's first cluster holds its own "." */
-        sec = (uint8_t *)xalloc( vol.bps );
         if ( read_secs( clus_lba( to ), 1, sec ) == 0 && sfn_is_dot( sec ) == 1 ) {
             entry_set_first( sec, to );
             if ( write_secs( clus_lba( to ), 1, sec, WR_DIR | WR_NOUNDO ) != 0 ) {
                 rc = -1;
             }
         }
-        xfree( sec );
         if ( children_repoint( to, to ) != 0 ) {
             rc = -1;
         }
     }
+    hold_end( hold );
     return rc;
 }

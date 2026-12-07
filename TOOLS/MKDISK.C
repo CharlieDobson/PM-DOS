@@ -222,6 +222,34 @@ static void fat12_set(uint8_t *fat, int c, int v)
     }
 }
 
+/* A CHS triple for the partition table, from the disk's geometry.  Past
+   cylinder 1023, which is as far as CHS reaches, it stays at 1023, the
+   last head and the last sector, as MKMULTI's does and as every tool has
+   since disks passed 8GB: the LBA fields are the real answer, and these
+   are there so that something reading only CHS sees a legal value rather
+   than a wrapped one. */
+static void putchs( uint8_t *p, uint32_t lba )
+{
+    uint32_t cyl = lba / SECPERCYL;
+    uint32_t head = ( lba / SPT ) % HEADS;
+    uint32_t sector = lba % SPT + 1;
+
+    if ( cyl > 1023 ) {
+        cyl = 1023;
+        head = HEADS - 1;
+        sector = SPT;
+    }
+    p[0] = (uint8_t)head;
+    p[1] = (uint8_t)( sector | ( ( cyl >> 2 ) & 0xC0 ) );
+    p[2] = (uint8_t)( cyl & 0xFF );
+}
+
+/* the root entries a long name takes: its pieces and the short entry */
+static int lfn_entries( const char *lname )
+{
+    return ( (int)strlen( lname ) + 12 ) / 13 + 1;
+}
+
 /* load a signed 512-byte boot sector file */
 static int load_bootsec(const char *path, uint8_t *buf)
 {
@@ -410,12 +438,29 @@ static int build_floppy(int argc, char **argv)
        disk carries them. */
     if (!nolfn) {
         static const char content[] = "This file wears a long name.\r\n";
+        static const char *const lnames[3] = {
+            "Long File Name.txt", "MixedCaseName.txt", "Long Directory"
+        };
         int csize = (int)sizeof content - 1;
-        int cclus = clus++;
-        int mclus = clus++;
-        int nestclus = clus++;
-        int dclus = clus++;
+        int cclus, mclus, nestclus, dclus;
         uint8_t *de, *dd;
+
+        /* the set's room, asked for as the file loop asks: its root
+           entries, and a cluster each for the three files and the
+           directory.  Past entry 224 would be the first file's sector. */
+        if ( dirent + lfn_entries( lnames[0] ) + lfn_entries( lnames[1] ) +
+             lfn_entries( lnames[2] ) > ROOTENT ) {
+            fprintf( stderr, "root full\n" );
+            return 1;
+        }
+        if ( clus + 4 > NCLUS + 2 ) {
+            fprintf( stderr, "disk full\n" );
+            return 1;
+        }
+        cclus = clus++;
+        mclus = clus++;
+        nestclus = clus++;
+        dclus = clus++;
 
         memcpy( sec( DATALBA + (long)( cclus - 2 ) ), content, csize );
         memcpy( sec( DATALBA + (long)( mclus - 2 ) ), content, csize );
@@ -428,7 +473,7 @@ static int build_floppy(int argc, char **argv)
         /* The long-named fixtures stay in the ROOT whatever -dir left
            set: LFNTEST.BAT looks for them there. */
         de = sec(ROOTLBA) + dirent * 32;
-        dirent += lfn_chain(de, "Long File Name.txt",
+        dirent += lfn_chain(de, lnames[0],
                             (const uint8_t *)"LONGFI~1TXT");
         de = sec(ROOTLBA) + dirent * 32;
         memcpy(de, "LONGFI~1TXT", 11);
@@ -438,7 +483,7 @@ static int build_floppy(int argc, char **argv)
         dirent++;
 
         de = sec(ROOTLBA) + dirent * 32;
-        dirent += lfn_chain(de, "MixedCaseName.txt",
+        dirent += lfn_chain(de, lnames[1],
                             (const uint8_t *)"MIXEDC~1TXT");
         de = sec(ROOTLBA) + dirent * 32;
         memcpy(de, "MIXEDC~1TXT", 11);
@@ -448,7 +493,7 @@ static int build_floppy(int argc, char **argv)
         dirent++;
 
         de = sec(ROOTLBA) + dirent * 32;
-        dirent += lfn_chain(de, "Long Directory",
+        dirent += lfn_chain(de, lnames[2],
                             (const uint8_t *)"LONGDI~1   ");
         de = sec(ROOTLBA) + dirent * 32;
         memcpy(de, "LONGDI~1   ", 11);
@@ -611,7 +656,6 @@ static int build_hd(int fat32, long mb, int argc, char **argv, int firstfile,
     /*--- MBR ---------------------------------------------------------*/
     {
         uint8_t *m = sec(0), *pe = m + 0x1BE;
-        uint32_t endcyl = cyls - 1;
 
         if (mbrfile) {                              /* real bootstrap  */
             if (load_bootsec(mbrfile, code)) return 1;
@@ -621,11 +665,9 @@ static int build_hd(int fat32, long mb, int argc, char **argv, int firstfile,
            the SYS test target - a disk the MBR will chain into once
            SYS has put a real VBR there */
         pe[0] = (uint8_t)((vbrfile || active) ? 0x80 : 0x00);
-        pe[1] = 1; pe[2] = 1; pe[3] = 0;            /* CHS start 0/1/1 */
+        putchs( pe + 1, plba );                     /* CHS start: track 1 */
         pe[4] = (uint8_t)(fat32 ? 0x0B : 0x06);
-        pe[5] = HEADS - 1;                          /* CHS end: head   */
-        pe[6] = (uint8_t)(SPT | ((endcyl >> 2) & 0xC0));
-        pe[7] = (uint8_t)(endcyl & 0xFF);
+        putchs( pe + 5, total - 1 );                /* CHS end         */
         put32(pe + 8,  plba);
         put32(pe + 12, psec);
         m[510] = 0x55; m[511] = 0xAA;

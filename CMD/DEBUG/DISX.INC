@@ -281,7 +281,7 @@ static void decode_0f( DEC *d )
         nm[0] = 'J';
         str_cpy( nm + 1, cc_name[op - 0x80] );
         set_mnem( nm );
-        op_hex( rel_target( d, disp ) & ( sz == 32 ? 0xFFFFFFFFUL : 0xFFFF ), sz == 32 ? 8 : 4 );
+        op_target( d, disp );
         d->out->kind = DK_JUMP;
         return;
     }

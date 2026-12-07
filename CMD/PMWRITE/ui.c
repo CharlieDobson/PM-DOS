@@ -1901,10 +1901,13 @@ int ctl_button_width( const char *text )
 
 #define MSG_MAX         600     /* a message's characters */
 #define MSG_WIDE        60      /* ...and how long a line of it may be */
+#define MSG_LINES       16      /* ...and how many lines the box shows */
 
 /* "text" into "out" with every line no longer than MSG_WIDE: broken at
-   a blank where there is one.  Returns the lines, and the longest. */
-static int wrap( const char *text, char *out, unsigned int max, int *widest )
+   a blank where there is one.  The text ends with the line "most_lines"
+   so that the box holds every line drawn.  Returns the lines, and the
+   longest. */
+static int wrap( const char *text, char *out, unsigned int max, int most_lines, int *widest )
 {
     unsigned int len = 0;
     int col = 0, lines = 1, last_blank = -1, index;
@@ -1914,6 +1917,9 @@ static int wrap( const char *text, char *out, unsigned int max, int *widest )
         if ( *text == '\n' ) {
             if ( col > *widest ) {
                 *widest = col;
+            }
+            if ( lines == most_lines ) {
+                break;
             }
             out[len++] = '\n';
             col = 0;
@@ -1925,17 +1931,25 @@ static int wrap( const char *text, char *out, unsigned int max, int *widest )
             if ( last_blank >= 0 ) {
                 /* the blank becomes the break, and what follows it is
                    the start of the new line */
-                out[last_blank] = '\n';
                 index = (int)len - last_blank - 1;
                 if ( col - index - 1 > *widest ) {
                     *widest = col - index - 1;
                 }
+                if ( lines == most_lines ) {
+                    len = (unsigned int)last_blank;
+                    col = 0;
+                    break;
+                }
+                out[last_blank] = '\n';
                 col = index;
             } else {
-                out[len++] = '\n';
                 if ( col > *widest ) {
                     *widest = col;
                 }
+                if ( lines == most_lines ) {
+                    break;
+                }
+                out[len++] = '\n';
                 col = 0;
             }
             lines++;
@@ -1968,10 +1982,7 @@ int msg_text( const char *title, const char *text, int buttons )
     if ( lines_buf == NULL ) {
         return ID_CANCEL;
     }
-    lines = wrap( text, lines_buf, MSG_MAX, &width );
-    if ( lines > 16 ) {
-        lines = 16;
-    }
+    lines = wrap( text, lines_buf, MSG_MAX, MSG_LINES, &width );
     switch ( buttons ) {
     case MB_YESNO:
         labels[0] = "&Yes"; ids[0] = ID_YES;

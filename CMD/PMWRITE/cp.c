@@ -9,7 +9,10 @@
  *
  * WHAT A CODE PAGE HAS NOT GOT is written as the nearest thing in
  * ASCII (uni_fallback) - a curly quote as a straight one, a letter
- * without its accent - before it is given up as a question mark.
+ * without its accent - before it is given up as a question mark.  The
+ * text screen (cp_screen) first tries a character of the page that
+ * looks the same, and the PC's pictures below 20h: a Greek beta as the
+ * page's sharp s, a section sign as picture 15h.
  */
 #include "fmt.h"
 
@@ -105,22 +108,27 @@ static const struct {
     uint16_t    code;
     const char *text;
 } nearest[] = {
-    { 0x00A0, " " },   { 0x00A1, "!" },   { 0x00A6, "|" },   { 0x00A9, "(c)" },
-    { 0x00AB, "<<" },  { 0x00AD, "-" },   { 0x00AE, "(R)" }, { 0x00B1, "+/-" },
-    { 0x00B2, "2" },   { 0x00B3, "3" },   { 0x00B4, "'" },   { 0x00B7, "." },
+    { 0x00A0, " " },   { 0x00A1, "!" },   { 0x00A4, "*" },   { 0x00A6, "|" },
+    { 0x00A8, "\"" },  { 0x00A9, "(c)" }, { 0x00AB, "<<" },  { 0x00AD, "-" },
+    { 0x00AE, "(R)" }, { 0x00AF, "-" },   { 0x00B1, "+/-" }, { 0x00B2, "2" },
+    { 0x00B3, "3" },   { 0x00B4, "'" },   { 0x00B7, "." },   { 0x00B8, "," },
     { 0x00B9, "1" },   { 0x00BB, ">>" },  { 0x00BC, "1/4" }, { 0x00BD, "1/2" },
-    { 0x00BE, "3/4" }, { 0x00BF, "?" },   { 0x00C6, "AE" },  { 0x00DF, "ss" },
-    { 0x00E6, "ae" },  { 0x0152, "OE" },  { 0x0153, "oe" },  { 0x0192, "f" },
-    { 0x02C6, "^" },   { 0x02DC, "~" },   { 0x2002, " " },   { 0x2003, " " },
-    { 0x2009, " " },   { 0x2010, "-" },   { 0x2011, "-" },   { 0x2012, "-" },
-    { 0x2013, "-" },   { 0x2014, "--" },  { 0x2015, "--" },  { 0x2018, "'" },
-    { 0x2019, "'" },   { 0x201A, "," },   { 0x201C, "\"" },  { 0x201D, "\"" },
-    { 0x201E, "\"" },  { 0x2020, "+" },   { 0x2022, "*" },   { 0x2026, "..." },
-    { 0x2030, "o/oo" }, { 0x2032, "'" },  { 0x2033, "\"" },  { 0x2039, "<" },
-    { 0x203A, ">" },   { 0x2044, "/" },   { 0x20AC, "EUR" }, { 0x2122, "(TM)" },
-    { 0x2190, "<-" },  { 0x2192, "->" },  { 0x2212, "-" },   { 0x2215, "/" },
-    { 0x2219, "." },   { 0x2260, "<>" },  { 0x2264, "<=" },  { 0x2265, ">=" },
-    { 0x25A0, "*" },   { 0x25CF, "*" },   { 0xFB01, "fi" },  { 0xFB02, "fl" }
+    { 0x00BE, "3/4" }, { 0x00BF, "?" },   { 0x00C6, "AE" },  { 0x00DE, "Th" },
+    { 0x00DF, "ss" },  { 0x00E6, "ae" },  { 0x00FE, "th" },  { 0x0152, "OE" },
+    { 0x0153, "oe" },  { 0x0192, "f" },   { 0x02C6, "^" },   { 0x02C7, "v" },
+    { 0x02DC, "~" },   { 0x2002, " " },   { 0x2003, " " },   { 0x2009, " " },
+    { 0x2010, "-" },   { 0x2011, "-" },   { 0x2012, "-" },   { 0x2013, "-" },
+    { 0x2014, "--" },  { 0x2015, "--" },  { 0x2018, "'" },   { 0x2019, "'" },
+    { 0x201A, "," },   { 0x201B, "'" },   { 0x201C, "\"" },  { 0x201D, "\"" },
+    { 0x201E, "\"" },  { 0x2020, "+" },   { 0x2021, "#" },   { 0x2022, "*" },
+    { 0x2026, "..." }, { 0x2030, "o/oo" }, { 0x2032, "'" },  { 0x2033, "\"" },
+    { 0x2039, "<" },   { 0x203A, ">" },   { 0x2044, "/" },   { 0x20AC, "EUR" },
+    { 0x2122, "(TM)" }, { 0x2190, "<-" }, { 0x2192, "->" },  { 0x2212, "-" },
+    { 0x2215, "/" },   { 0x2217, "*" },   { 0x2219, "." },   { 0x2260, "<>" },
+    { 0x2264, "<=" },  { 0x2265, ">=" },  { 0x22C5, "." },   { 0x25A0, "*" },
+    { 0x25AA, "*" },   { 0x25CB, "o" },   { 0x25CF, "*" },   { 0x25E6, "o" },
+    { 0xFB00, "ff" },  { 0xFB01, "fi" },  { 0xFB02, "fl" },  { 0xFB03, "ffi" },
+    { 0xFB04, "ffl" }
 };
 
 int uni_fallback( uint32_t code, char *out )
@@ -149,11 +157,49 @@ int uni_fallback( uint32_t code, char *out )
     return 1;
 }
 
-int cp_put( int codepage, uint32_t code, char *out )
+/* For the screen only, never for a file: a character the code page has
+   not got, drawn as one it has that looks the same... */
+static const struct {
+    uint16_t code, like;
+} alike[] = {
+    { 0x03B2, 0x00DF }, { 0x03BC, 0x00B5 }, { 0x2022, 0x2219 }, { 0x22C5, 0x00B7 },
+    { 0x25AA, 0x25A0 }, { 0x25CF, 0x2219 }
+};
+
+/* ...or as one of the PC's own pictures at 01h-1Fh and 7Fh, which the
+   font of every DOS code page draws */
+static const struct {
+    uint16_t code;
+    uint8_t  byte;
+} pictures[] = {
+    { 0x00A7, 0x15 }, { 0x00B6, 0x14 }, { 0x0394, 0x7F }, { 0x2206, 0x7F }, { 0x2666, 0x04 }
+};
+
+static int screen_byte( int codepage, uint32_t code )
+{
+    unsigned int index;
+
+    for ( index = 0; index < sizeof( alike ) / sizeof( alike[0] ); index++ ) {
+        if ( alike[index].code == code ) {
+            return cp_from_uni( codepage, alike[index].like );
+        }
+    }
+    for ( index = 0; index < sizeof( pictures ) / sizeof( pictures[0] ); index++ ) {
+        if ( pictures[index].code == code ) {
+            return pictures[index].byte;
+        }
+    }
+    return -1;
+}
+
+static int put_one( int codepage, uint32_t code, char *out, int screen )
 {
     int byte = cp_from_uni( codepage, code );
     int len;
 
+    if ( byte < 0 && screen ) {
+        byte = screen_byte( codepage, code );
+    }
     if ( byte >= 0 ) {
         out[0] = (char)byte;
         return 1;
@@ -164,6 +210,16 @@ int cp_put( int codepage, uint32_t code, char *out )
         len = 1;
     }
     return len;
+}
+
+int cp_put( int codepage, uint32_t code, char *out )
+{
+    return put_one( codepage, code, out, 0 );
+}
+
+int cp_screen( int codepage, uint32_t code, char *out )
+{
+    return put_one( codepage, code, out, 1 );
 }
 
 /* ------------------------------------------------------------------ */

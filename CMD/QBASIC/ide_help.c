@@ -95,6 +95,12 @@ static int read_whole( const char *path )
         got += done;
     }
     sys_close( handle );
+    if ( got < size ) {
+        /* read part way: not used cut short; the next place is tried */
+        xfree( file );
+        file = NULL;
+        return rc ? rc : -1;
+    }
     file_len = got;
     file[got] = 0;
     return 0;

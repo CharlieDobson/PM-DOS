@@ -21,6 +21,42 @@
 
 /* ---- the clock: the 18.2 Hz tick, and milliseconds turned into ticks -- */
 
+uint32_t int_off( void );
+#pragma aux int_off = "pushfd" "pop eax" "cli" value [eax] modify exact [eax];
+void     int_back( uint32_t flags );
+#pragma aux int_back = "push eax" "popfd" parm [eax] modify exact [];
+
+/* A TICK COUNT THAT DOES NOT GO BACK, as TCPIP.SYS and NETBEUI.SYS keep.
+   nds_ticks() is the BIOS's count at 40:6C, and that goes back to 0 at
+   midnight - at 1,573,040, not at 2^32.  since() took the difference as
+   one that wraps cleanly, so every wait in progress at midnight ended at
+   once: a copy to a NET USE drive then said "Write error" (2026-12-06).
+   This counts on across midnight instead.  A count that goes back by
+   more than an hour's worth is not midnight but a program setting the
+   clock, and counts as no time.  The interrupts are off while it adds,
+   as in the two stacks. */
+#define TICKS_PER_DAY 1573040UL
+#define TICKS_HOUR    65543UL
+
+static uint32_t tk_bios, tk_count;
+
+static uint32_t ticks( void )
+{
+    uint32_t flags = int_off();
+    uint32_t bios = nds_ticks(), step;
+
+    if ( bios >= tk_bios ) step = bios - tk_bios;
+    else {
+        step = TICKS_PER_DAY - tk_bios + bios;
+        if ( step > TICKS_HOUR ) step = 0;
+    }
+    tk_bios = bios;
+    tk_count += step;
+    bios = tk_count;
+    int_back( flags );
+    return bios;
+}
+
 static uint32_t ms_ticks( uint32_t ms )
 {
     /* 18.2065 Hz: ticks ~= ms * 0.0182.  Round up, and never zero, so a
@@ -31,7 +67,7 @@ static uint32_t ms_ticks( uint32_t ms )
 
 static uint32_t since( uint32_t start )
 {
-    return nds_ticks() - start;             /* unsigned: wraps cleanly */
+    return ticks() - start;                 /* never less than start */
 }
 
 /* ---- the socket call (NDS_SOCKCALL) ---- */
@@ -77,7 +113,7 @@ void dsock_nbname( char *out )
 int dsock_up( uint32_t ms )
 {
     SOCK_IF info;
-    uint32_t start = nds_ticks(), limit = ms_ticks( ms );
+    uint32_t start = ticks(), limit = ms_ticks( ms );
     int err;
 
     for ( ;; ) {
@@ -93,7 +129,7 @@ int dsock_up( uint32_t ms )
 uint32_t dsock_resolve( const char *name, uint32_t ms )
 {
     SOCK_RES req;
-    uint32_t start = nds_ticks(), limit = ms_ticks( ms );
+    uint32_t start = ticks(), limit = ms_ticks( ms );
     unsigned int state;
     int err;
 
@@ -162,7 +198,7 @@ int dsock_connect( int handle, uint32_t ip, uint16_t port, uint32_t ms )
 {
     SOCK_CONNREQ req;
     SOCK_STAT st;
-    uint32_t start = nds_ticks(), limit = ms_ticks( ms );
+    uint32_t start = ticks(), limit = ms_ticks( ms );
     unsigned int state;
     int err;
 
@@ -187,7 +223,7 @@ int dsock_connect( int handle, uint32_t ip, uint16_t port, uint32_t ms )
 int dsock_send( int handle, const void *data, unsigned int len, uint32_t ms )
 {
     const uint8_t *ptr = (const uint8_t *)data;
-    uint32_t start = nds_ticks(), limit = ms_ticks( ms );
+    uint32_t start = ticks(), limit = ms_ticks( ms );
     unsigned int done = 0, state;
     int err;
     SOCK_STAT st;
@@ -211,7 +247,7 @@ int dsock_send( int handle, const void *data, unsigned int len, uint32_t ms )
             if ( state != SS_ESTABLISHED && state != SS_CLOSING ) return (int)done;
             dsock_idle();
         } else {
-            start = nds_ticks();
+            start = ticks();
         }
     }
     return (int)done;
@@ -244,7 +280,7 @@ static int dsock_closed( int handle )
 
 int dsock_recvwait( int handle, void *buf, unsigned int max, uint32_t ms )
 {
-    uint32_t start = nds_ticks(), limit = ms_ticks( ms );
+    uint32_t start = ticks(), limit = ms_ticks( ms );
     int got;
 
     for ( ;; ) {
@@ -293,7 +329,7 @@ uint32_t dnb_call( const char *name, uint8_t suffix, uint32_t ms )
 {
     NB_NAMEREQ req;
     NB_STAT st;
-    uint32_t handle, start = nds_ticks(), limit = ms_ticks( ms );
+    uint32_t handle, start = ticks(), limit = ms_ticks( ms );
     unsigned int state;
     int err, i;
 
@@ -327,7 +363,7 @@ int dnb_send( uint32_t handle, const void *data, unsigned int len, uint32_t ms )
     NB_IO *io = (NB_IO *)buf;
     NB_STAT st;
     const uint8_t *p = (const uint8_t *)data;
-    uint32_t start = nds_ticks(), limit = ms_ticks( ms );
+    uint32_t start = ticks(), limit = ms_ticks( ms );
     unsigned int n, got;
     int err;
 
@@ -354,7 +390,7 @@ int dnb_send( uint32_t handle, const void *data, unsigned int len, uint32_t ms )
 unsigned int dnb_wait( uint32_t handle, uint32_t ms )
 {
     NB_STAT st;
-    uint32_t start = nds_ticks(), limit = ms_ticks( ms );
+    uint32_t start = ticks(), limit = ms_ticks( ms );
 
     for ( ;; ) {
         if ( nb_state( handle, &st ) != NBX_UP ) return st.state == NBX_CLOSED && st.rxready ? st.rxready : 0;

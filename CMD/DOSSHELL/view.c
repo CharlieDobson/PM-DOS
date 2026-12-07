@@ -7,7 +7,8 @@
  * through once first, to note where each line of the screen starts: a
  * line ends at a line feed or when the screen is full, and a tab goes
  * to the next eighth column.  The hexadecimal view needs no such list -
- * sixteen bytes a line, wherever they fall.
+ * sixteen bytes a line, wherever they fall - so a file with more lines
+ * than memory can list opens in it, after a box that says so.
  *
  * F9 changes between the two views, as it opened the viewer.
  */
@@ -26,25 +27,33 @@ static int          hex;
 static unsigned int top;           /* the first line showing */
 static const char *shown_path;
 
-static int byte_at( uint32_t pos )
+/* The window of the file round "pos" read into the cache, unless it is
+   there already: 0, or the read's error.  The cache may then still end
+   before "pos" - a file shorter now than its size said.  A read that
+   fails leaves the cache empty, not holding part of what it held. */
+static int cache_load( uint32_t pos )
 {
     uint32_t start;
     unsigned int done;
+    int rc;
 
-    if ( pos >= size ) {
-        return -1;
+    if ( pos >= cache_pos && pos < cache_pos + cache_len ) {
+        return 0;
     }
-    if ( pos < cache_pos || pos >= cache_pos + cache_len ) {
-        start = pos & ~(CACHE_SIZE / 2 - 1);
-        if ( sys_seek( handle, start ) != 0
-             || sys_read( handle, cache, CACHE_SIZE, &done ) != 0 || done == 0 ) {
-            return -1;
-        }
-        cache_pos = start;
-        cache_len = done;
-        if ( pos >= cache_pos + cache_len ) {
-            return -1;
-        }
+    start = pos & ~(CACHE_SIZE / 2 - 1);
+    rc = sys_seek( handle, start );
+    if ( rc == 0 ) {
+        rc = sys_read( handle, cache, CACHE_SIZE, &done );
+    }
+    cache_pos = start;
+    cache_len = rc == 0 ? done : 0;
+    return rc;
+}
+
+static int byte_at( uint32_t pos )
+{
+    if ( pos >= size || cache_load( pos ) != 0 || pos >= cache_pos + cache_len ) {
+        return -1;
     }
     return cache[pos - cache_pos];
 }
@@ -69,42 +78,56 @@ static int line_note( uint32_t pos )
     return 1;
 }
 
-/* where the lines start, for a screen "width" columns wide */
-static void index_lines( int width )
+/* Where the lines start, for a screen "width" columns wide: 0, or why
+   the list ends before the file does - -1 when there is no memory for
+   more of it, or the read's error.  The file is gone through a cache's
+   worth at a time, by a pointer: a call for every byte was the cost of
+   opening a large file. */
+static int index_lines( int width )
 {
-    uint32_t pos;
-    int col = 0, ch;
+    uint32_t pos = 0, end, shown = 0;
+    const uint8_t *at;
+    int col = 0, ch, rc;
 
     nlines = 0;
     if ( !line_note( 0 ) ) {
-        return;
+        return -1;
     }
-    for ( pos = 0; pos < size; pos++ ) {
-        ch = byte_at( pos );
-        if ( ch < 0 ) {
-            break;
+    while ( pos < size ) {
+        rc = cache_load( pos );
+        if ( rc != 0 ) {
+            return rc;
         }
-        if ( ch == '\n' ) {
-            if ( pos + 1 < size && !line_note( pos + 1 ) ) {
-                break;
+        end = cache_pos + cache_len < size ? cache_pos + cache_len : size;
+        if ( pos >= end ) {
+            break;                              /* shorter now: that is its end */
+        }
+        for ( at = cache + (pos - cache_pos); pos < end; pos++ ) {
+            ch = *at++;
+            if ( ch == '\n' ) {
+                if ( pos + 1 < size && !line_note( pos + 1 ) ) {
+                    return -1;
+                }
+                col = 0;
+                continue;
             }
-            col = 0;
-            continue;
-        }
-        if ( ch == '\r' ) {
-            continue;
-        }
-        col = ch == '\t' ? (col + 8) & ~7 : col + 1;
-        if ( col > width ) {                    /* this one starts a new line */
-            if ( !line_note( pos ) ) {
-                break;
+            if ( ch == '\r' ) {
+                continue;
             }
-            col = ch == '\t' ? 8 : 1;
+            col = ch == '\t' ? (col + 8) & ~7 : col + 1;
+            if ( col > width ) {                /* this one starts a new line */
+                if ( !line_note( pos ) ) {
+                    return -1;
+                }
+                col = ch == '\t' ? 8 : 1;
+            }
         }
-        if ( (pos & 0xFFFF) == 0xFFFF ) {
+        if ( pos - shown >= 0x10000UL ) {
+            shown = pos;
             busy_show( "Reading the file...", shown_path );
         }
     }
+    return 0;
 }
 
 static unsigned int total_lines( void )
@@ -117,9 +140,15 @@ static void draw_text_line( int row, unsigned int line, int width )
     uint32_t pos = line_at[line], end = line + 1 < nlines ? line_at[line + 1] : size;
     int col = 0, ch;
 
+    /* A line feed ends the line: in a whole list it is the line's last
+       byte anyway, and the last line of a list that stopped short would
+       otherwise run the rest of the file together. */
     for ( ; pos < end && col < width; pos++ ) {
         ch = byte_at( pos );
-        if ( ch < 0 || ch == '\n' || ch == '\r' ) {
+        if ( ch < 0 || ch == '\n' ) {
+            break;
+        }
+        if ( ch == '\r' ) {
             continue;
         }
         if ( ch == '\t' ) {
@@ -225,7 +254,14 @@ void view_file( const char *path )
     hex = 0;
     top = 0;
     busy_show( "Reading the file...", path );
-    index_lines( scr_cols - 2 );
+    rc = index_lines( scr_cols - 2 );
+    if ( rc == -1 ) {
+        /* the hexadecimal view needs no list of lines */
+        msg_box( "There is not enough memory to show the whole file as text.", MB_OK );
+        hex = 1;
+    } else if ( rc != 0 ) {
+        msg_error( path, rc );
+    }
     for ( ;; ) {
         rows = scr_rows - 3;
         scr_cursor( 0, 0, CUR_HIDE );

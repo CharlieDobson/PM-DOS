@@ -200,7 +200,9 @@ typedef struct {
 int      dir_load_root( DIRBUF *dir );
 int      dir_load_list( DIRBUF *dir, const U32LIST *clus );
 int      dir_load_chain( DIRBUF *dir, uint32_t first );
-int      dir_extend( DIRBUF *dir );                         /* FAT32: one more cluster */
+int      dir_extend( DIRBUF *dir );    /* FAT32: one more cluster, the FAT written.
+                                          0; -1 = no room for one; -2 = it or the
+                                          FAT would not take a write */
 void     dir_free( DIRBUF *dir );
 int      dir_write_entry( DIRBUF *dir, unsigned int idx );  /* the sector it is in */
 uint32_t entry_first( const uint8_t *ent );
@@ -250,6 +252,9 @@ typedef struct {
     unsigned int found, fixed;     /* problems, and the ones put right */
     int          ftrunc;           /* part of the tree could not be read */
     int          logical_done;     /* the four checks ran to their end */
+    int          counted;          /* ...and free_clus was counted then */
+    uint32_t     free_clus;        /* for the summary, which comes after the
+                                      check and cannot leave it (scan_quit) */
     int          surface;          /* 0 not run, 1 finished, 2 left early */
     uint32_t     surf_examined, surf_bad;
 } STATS;
@@ -342,6 +347,24 @@ enum {
 };
 void  scan_quit( int why );
 void  scan_tick( void );        /* a safe place to stop: is one asked for? */
+
+/* what a check holds across anything that can end in scan_quit(): let
+   go of by hold_end(), or by run_drive() through hold_end_all() when
+   the drive was left (PROBLEM.C) */
+#define HOLD_LISTS      2
+#define HOLD_BLOCKS     2
+typedef struct HOLD {
+    struct HOLD *next, *prev;
+    DIRBUF       dir;
+    U32LIST      list[HOLD_LISTS];
+    void        *block[HOLD_BLOCKS];
+} HOLD;
+
+HOLD *hold_new( void );
+void *hold_alloc( HOLD *hold, int slot, unsigned int size );    /* block[slot] */
+void  hold_drop( HOLD *hold, int slot );                        /* block[slot] freed */
+void  hold_end( HOLD *hold );                                   /* all it holds, and it */
+void  hold_end_all( void );
 
 /* the log: its lines fit the window ScanDisk shows the log in, and one
    that begins with '\1' is a heading there */

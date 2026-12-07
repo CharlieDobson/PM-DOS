@@ -1349,16 +1349,25 @@ int ZipOpen( const char *path, ZipArchive **out )
                 }
             }
         }
-        for ( j = 0; fname[j]; j++ )
-            e->name[j] = ( fname[j] == '/' ) ? '\\' : fname[j];
-        e->name[j] = '\0';
+        /* Bit 11 marks a UTF-8 name: into the code page, the way RAR5, CAB
+         * and 7z names go.  Any other name is taken as stored. */
+        if ( ch.flags & 0x0800 )
+            ArcUtf8Name( fname, (int)strlen( fname ), e->name, SZ_MAX_NAME );
+        else
+        {
+            for ( j = 0; fname[j]; j++ )
+                e->name[j] = fname[j];
+            e->name[j] = '\0';
+        }
+        for ( j = 0; e->name[j]; j++ )
+            if ( e->name[j] == '/' ) e->name[j] = '\\';
 #if defined(_WIN32)
         /* A name made on MS-DOS, OS/2 or NT is in the OEM code page - PKZIP
          * and every DOS tool wrote it that way, and so does ZIPWRITE.C -
          * while a Win32 file name is ANSI.  The two only differ above 127,
          * and only a name with an accent in it would ever show it, but that
          * one would extract as the wrong file.  Bit 11 marks a UTF-8 name,
-         * which is neither and is left alone. */
+         * which is neither and was converted above. */
         if ( !( ch.flags & 0x0800 ) )
         {
             unsigned host = (unsigned)( ch.verMade >> 8 );

@@ -501,39 +501,81 @@ static int learn_names( const char *text, unsigned int len )
     return changed_any;
 }
 
-/* one line put in QBasic's form, as it stands; 0 if it will not lex */
-static int relist( DOC *doc, unsigned int line )
-{
-    static char out[MAX_LINE + 64];
-    LINE *ln = doc_line( doc, line );
-    int count, col;
-    const char *msg;
-
-    if ( ln->len == 0 ) {
-        return 1;
-    }
-    count = lex_line( ln->text, ln->len, check_toks, 256, &col, &msg );
-    if ( count < 0 ) {
-        return 0;
-    }
-    if ( list_line( ln->text, ln->len, check_toks, out, sizeof( out ) ) < 0 ) {
-        return 1;                               /* too long once listed: left as it is */
-    }
-    if ( str_len( out ) != ln->len || mem_cmp( out, ln->text, ln->len ) != 0 ) {
-        doc_set_line( doc, line, out, str_len( out ) );
-    }
-    return 1;
-}
-
-/* every line of the program, after a name's spelling changed */
-static void relist_all( void )
+/* every line of the program, the module's first, through "fn" */
+static void each_line( void (*fn)( DOC *doc, unsigned int line ) )
 {
     int t;
     unsigned int line;
 
     for ( t = 0; t < ptext.ntexts; t++ ) {
         for ( line = 0; line < ptext.texts[t]->count; line++ ) {
-            relist( ptext.texts[t], line );
+            fn( ptext.texts[t], line );
+        }
+    }
+}
+
+static void learn_line( DOC *doc, unsigned int line )
+{
+    LINE *ln = doc_line( doc, line );
+
+    learn_names( ln->text ? ln->text : "", ln->len );
+}
+
+/* a loaded line put in QBasic's form.  No compiler has read it, so the
+   marks the listing goes by (a sign, LINE's -( and DEFINT's A-Z) are
+   put on its tokens first */
+static void relist( DOC *doc, unsigned int line )
+{
+    static char out[MAX_LINE + 64];
+    LINE *ln = doc_line( doc, line );
+    int len, col;
+    const char *msg;
+
+    if ( ln->len == 0 || lex_line( ln->text, ln->len, check_toks, 256, &col, &msg ) < 0 ) {
+        return;
+    }
+    list_mark( check_toks );
+    len = list_line( ln->text, ln->len, check_toks, out, sizeof( out ) );
+    if ( len < 0 ) {
+        return;                                 /* too long once listed: left as it is */
+    }
+    if ( (unsigned int)len != ln->len || mem_cmp( out, ln->text, ln->len ) != 0 ) {
+        doc_set_line( doc, line, out, (unsigned int)len );
+    }
+}
+
+/* a line's names in their spellings now.  A name keeps its length, so
+   only its letters change and the line's spacing stays as it is; each
+   part between dots goes by its own spelling, as LIST.C's put_name */
+static void respell( DOC *doc, unsigned int line )
+{
+    LINE *ln = doc_line( doc, line );
+    int count, col, i;
+    const char *msg, *spell;
+    unsigned int nlen, start, end;
+    char *name;
+
+    if ( ln->len == 0 ) {
+        return;
+    }
+    count = lex_line( ln->text, ln->len, check_toks, 256, &col, &msg );
+    for ( i = 0; i < count; i++ ) {
+        if ( check_toks[i].kind != TK_ID && check_toks[i].kind != TK_LABEL ) {
+            continue;
+        }
+        name = ln->text + check_toks[i].col;
+        nlen = check_toks[i].len;
+        if ( check_toks[i].kind == TK_ID && check_toks[i].kw ) {
+            nlen--;                             /* the suffix */
+        }
+        for ( start = 0; start < nlen; start = end + 1 ) {
+            for ( end = start; end < nlen && name[end] != '.'; end++ ) {
+            }
+            spell = names_spelling( name + start, end - start );
+            if ( spell != NULL && mem_cmp( name + start, spell, end - start ) != 0 ) {
+                mem_cpy( name + start, spell, end - start );
+                doc->modified = 1;
+            }
         }
     }
 }
@@ -542,18 +584,9 @@ static void relist_all( void )
    line in QBasic's form */
 void view_learn_program( void )
 {
-    int t;
-    unsigned int line;
-    LINE *ln;
-
     names_reset();
-    for ( t = 0; t < ptext.ntexts; t++ ) {
-        for ( line = 0; line < ptext.texts[t]->count; line++ ) {
-            ln = doc_line( ptext.texts[t], line );
-            learn_names( ln->text ? ln->text : "", ln->len );
-        }
-    }
-    relist_all();
+    each_line( learn_line );
+    each_line( relist );
 }
 
 /* SUB name or FUNCTION name, typed in the module: the line goes to a
@@ -649,8 +682,10 @@ int view_leave_line( VIEW *view )
         return 0;
     }
     if ( learn_names( ln->text, ln->len ) ) {
+        /* a name typed in a new case: every line takes the new spelling,
+           this one too (it was listed with the old one) */
         doc_set_line( view->doc, line, out, str_len( out ) );
-        relist_all();
+        each_line( respell );
     } else if ( str_len( out ) != ln->len || mem_cmp( out, ln->text, ln->len ) != 0 ) {
         doc_set_line( view->doc, line, out, str_len( out ) );
     }
@@ -1096,8 +1131,12 @@ static int shift_block( VIEW *view, int out )
         at.col = 0;
         if ( out ) {
             remove = 0;
-            while ( remove < text->len && remove < (unsigned int)tab_size && text->text[remove] == ' ' ) {
-                remove++;
+            if ( text->len && text->text[0] == '\t' ) {
+                remove = 1;                     /* a leading tab goes as one */
+            } else {
+                while ( remove < text->len && remove < (unsigned int)tab_size && text->text[remove] == ' ' ) {
+                    remove++;
+                }
             }
             if ( remove ) {
                 POS end = at;

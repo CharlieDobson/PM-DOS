@@ -1469,17 +1469,24 @@ static int ext_key( int scan, int shift )
  * 01h Esc.  A key file's plain byte has no scan code (0), and is
  * Backspace, Tab, Enter or Esc unless the file holds Ctrl down.
  * Ctrl+Enter comes as a line feed and Ctrl+Backspace as 7Fh, from
- * those keys.
+ * those keys.  The kernel makes a control code of every key Ctrl is
+ * held with, the digit row's too - Ctrl+1 is 11h, Ctrl+2 12h, Ctrl+=
+ * 1Dh - so a control code from one of those keys (scan codes 02h to
+ * 0Dh) is that key with Ctrl, not Ctrl and a letter.
  */
 static int translate( int raw, int shift )
 {
     static const char punct[] = "[\\]^-";       /* 1Bh..1Fh */
+    static const char digit_row[] = "1234567890-=";     /* 02h..0Dh */
     int ascii = raw & 0xFF;
     int scan = (raw >> 8) & 0xFF;
     int ctrl = (shift & SH_CTRL) != 0;
 
     if ( ascii == 0 || (ascii == 0xE0 && scan != 0) ) {
         return ext_key( scan, shift );
+    }
+    if ( ascii < 0x20 && scan >= 0x02 && scan <= 0x0D ) {
+        return digit_row[scan - 0x02] | K_CTRL | held( shift, 1 );
     }
     switch ( ascii ) {
     case 0x08:

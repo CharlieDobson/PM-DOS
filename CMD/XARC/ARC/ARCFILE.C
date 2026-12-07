@@ -2196,6 +2196,46 @@ void ArcFsName( char *dst, int dstSize, const char *name, int isDir )
     dst[di] = '\0';
 }
 
+/*---- A UTF-8 name into the local code page (see ARCDEFS.H) --------------- */
+void ArcUtf8Name( const char *src, int srcLen, char *dst, int dstSize )
+{
+    WCHAR          wide[SZ_MAX_NAME];
+    const uint8_t *in  = (const uint8_t *)src;
+    const uint8_t *end = in + ( srcLen > 0 ? srcLen : 0 );
+    int            len = 0;
+
+    if ( dstSize <= 0 ) return;
+    while ( in < end && *in && len < SZ_MAX_NAME - 1 )
+    {
+        uint32_t ch = *in++;
+
+        if ( ch >= 0xC0 && ch < 0xE0 && end - in >= 1 &&
+             ( in[0] & 0xC0 ) == 0x80 )
+        {
+            ch = ( ( ch & 0x1F ) << 6 ) | ( in[0] & 0x3F );
+            in += 1;
+            if ( ch < 0x80 ) ch = '_';          /* a long way round to ASCII */
+        }
+        else if ( ch >= 0xE0 && ch < 0xF0 && end - in >= 2 &&
+                  ( in[0] & 0xC0 ) == 0x80 && ( in[1] & 0xC0 ) == 0x80 )
+        {
+            ch = ( ( ch & 0x0F ) << 12 ) | ( (uint32_t)( in[0] & 0x3F ) << 6 ) |
+                 ( in[1] & 0x3F );
+            in += 2;
+            if ( ch < 0x800 || ( ch >= 0xD800 && ch < 0xE000 ) ) ch = '_';
+        }
+        else if ( ch >= 0x80 )
+        {
+            ch = '_';
+            while ( in < end && ( *in & 0xC0 ) == 0x80 ) in++;
+        }
+        wide[len++] = (WCHAR)ch;
+    }
+    wide[len] = 0;
+    WideCharToMultiByte( CP_ACP, 0, wide, -1, dst, dstSize, NULL, NULL );
+    dst[dstSize - 1] = '\0';        /* even where the code page ran it over */
+}
+
 /*===========================================================================
  * Deleting entries (see ARCFILE.H)
  *

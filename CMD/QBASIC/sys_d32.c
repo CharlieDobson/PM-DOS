@@ -106,7 +106,7 @@ int sys_init( void )
         }
         str_cpyn( tail, full, sizeof( tail ) );
     }
-    sys_get_cwd( sys_get_drive(), probe );     /* are there long names? */
+    sys_get_cwd( sys_get_drive(), probe, sizeof( probe ) );    /* are there long names? */
     return 0;
 }
 
@@ -1104,25 +1104,44 @@ int sys_drive_valid( int drv )
     return !(CF( regs ) && AX( regs ) == ERR_BADDRIVE);
 }
 
-int sys_get_cwd( int drv, char *buf )
+/* 7147h writes up to 260 bytes (47h 64), so the answer comes into a
+   buffer of that size and is refused when it does not fit "max" */
+int sys_get_cwd( int drv, char *buf, unsigned int max )
 {
     REGS regs;
+    char dir[PATH_MAX];
+    int rc = -1;
 
+    if ( max == 0 ) {
+        return ERR_TOOLONG;
+    }
     buf[0] = 0;
+    dir[0] = 0;
     if ( lfn_ok ) {
         clear( &regs );
         regs.edx = (uint32_t)drv + 1;
-        regs.esi = (uint32_t)buf;
+        regs.esi = (uint32_t)dir;
         call21( &regs, 0x7147 );
         if ( !lfn_missing( &regs ) ) {
-            return result( &regs );
+            rc = result( &regs );
         }
     }
-    clear( &regs );
-    regs.edx = (uint32_t)drv + 1;
-    regs.esi = (uint32_t)buf;
-    call21( &regs, 0x4700 );
-    return result( &regs );
+    if ( rc < 0 ) {
+        clear( &regs );
+        regs.edx = (uint32_t)drv + 1;
+        regs.esi = (uint32_t)dir;
+        call21( &regs, 0x4700 );
+        rc = result( &regs );
+    }
+    if ( rc != 0 ) {
+        return rc;
+    }
+    dir[PATH_MAX - 1] = 0;
+    if ( str_len( dir ) >= max ) {
+        return ERR_TOOLONG;
+    }
+    str_cpy( buf, dir );
+    return 0;
 }
 
 int sys_chdir( const char *path )

@@ -213,7 +213,6 @@ uint16_t name_to_uni( const char *name );
 const char *uni_to_name( uint16_t uni );
 void  enc_base( int which, uint16_t *uni );
 const char *enc_std_name( int code );
-int   uni_to_cp437( uint16_t uni, char *out );
 
 /* ------------------------------------------------------------------ */
 /* fonts                                                               */
@@ -417,13 +416,16 @@ void  shade_fill( SHADE *shade, CANVAS *cv, const CLIP *clip, int alpha, int ble
 void  page_render( PAGE *page, VIEW *view, CANVAS *cv );
 extern int (*render_poll)( void );
 
-/* TEXT.C: the page as lines of text, in the screen's character set */
+/* TEXT.C: the page as lines of text, in the code page the text screen
+   shows (437, 850, 866 ...), each character as CP.C's cp_screen makes
+   it */
 typedef struct {
     int    count;
     char **lines;
 } TEXTPAGE;
 
-TEXTPAGE *text_extract( int index );
+TEXTPAGE *text_extract( int index, int codepage );
+int       cp_screen( int codepage, uint32_t code, char *out );   /* CP.C: -> bytes; "out" has room for 8 */
 
 /* what INTERP.C hands each character of a page to, when it is reading
    and not drawing: where it is in points from the page's top left

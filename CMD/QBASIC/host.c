@@ -2,13 +2,15 @@
  * HOST.C - QBHOST.EXE: a QBasic program run from a Windows console, for
  * checking the interpreter against real QBasic's results.
  *
- *   QBHOST [-root dir] [-keys file] [-screen file] [-list] [-pack]
+ *   QBHOST [-root dir] [-keys file] [-screen file] [-list] [-relist] [-pack]
  *          [-make out.exe qbrun.exe [-nodebug]] program.bas
  *
  * -root    the folder that stands for C:\ (default: the current one)
  * -keys    the keys a program reads, one a line (SYS_NT.C says how)
  * -screen  the text screen at the end, written to a file, a row a line
  * -list    each line as QBasic would show it, instead of running
+ * -relist  each line as the editor puts a loaded line in form (no
+ *          compiler: LIST.C's list_mark), to hold against -list
  * -pack    the compiled program packed as Make EXE File packs it, and
  *          what PACK.C reads back run in its place
  * -make    out.exe qbrun.exe: what Make EXE File writes, written, and
@@ -171,11 +173,40 @@ static int list_program( void )
     return 0;
 }
 
+/* -relist: as IDE_VIEW.C's relist does with a line loaded from a file */
+static int relist_program( void )
+{
+    static TOKEN toks[256];
+    int t, col;
+    unsigned int l;
+    char out[MAX_LINE + 64];
+    const char *msg;
+
+    for ( t = 0; t < ptext.ntexts; t++ ) {
+        DOC *doc = ptext.texts[t];
+        for ( l = 0; l < doc->count; l++ ) {
+            LINE *ln = &doc->lines[l];
+            const char *text = ln->text ? ln->text : "";
+            if ( lex_line( text, ln->len, toks, 256, &col, &msg ) < 0 ) {
+                printf( "%.*s\n", ln->len, text );
+                continue;
+            }
+            list_mark( toks );
+            if ( list_line( text, ln->len, toks, out, sizeof( out ) ) < 0 ) {
+                printf( "%.*s\n", ln->len, text );
+            } else {
+                printf( "%s\n", out );
+            }
+        }
+    }
+    return 0;
+}
+
 int main( int argc, char **argv )
 {
     const char *file = NULL, *screen_file = NULL;
     const char *make_exe = NULL, *make_rt = NULL;
-    int i, rc, why, list = 0, pack = 0;
+    int i, rc, why, list = 0, relist = 0, pack = 0;
     int debug = 1;
     unsigned int run_at = 0, n;
     PROGRAM *prog;
@@ -191,6 +222,8 @@ int main( int argc, char **argv )
             screen_file = argv[++i];
         } else if ( strcmp( argv[i], "-list" ) == 0 ) {
             list = 1;
+        } else if ( strcmp( argv[i], "-relist" ) == 0 ) {
+            relist = 1;
         } else if ( strcmp( argv[i], "-pack" ) == 0 ) {
             pack = 1;
         } else if ( strcmp( argv[i], "-make" ) == 0 && i + 2 < argc ) {
@@ -203,7 +236,7 @@ int main( int argc, char **argv )
         }
     }
     if ( file == NULL ) {
-        fprintf( stderr, "usage: qbhost [-root dir] [-keys file] [-screen file] [-list] [-pack]\n"
+        fprintf( stderr, "usage: qbhost [-root dir] [-keys file] [-screen file] [-list] [-relist] [-pack]\n"
                          "              [-make out.exe qbrun.exe [-nodebug]] program.bas\n" );
         return 2;
     }
@@ -216,6 +249,9 @@ int main( int argc, char **argv )
     }
     if ( list ) {
         return list_program();
+    }
+    if ( relist ) {
+        return relist_program();
     }
     if ( make_exe != NULL ) {
         return make_file( file, make_exe, make_rt, debug );

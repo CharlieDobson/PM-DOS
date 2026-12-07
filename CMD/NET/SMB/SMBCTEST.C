@@ -1,8 +1,11 @@
 /* ==========================================================================
- * SMBCTEST.C - known-answer tests for SMBCRYPT.C.  Host build:
- *   wcl386 -bt=nt -fe=smbctest.exe smbctest.c smbcrypt.c
+ * SMBCTEST.C - known-answer tests for SMBCRYPT.C and SMBSIGN.C's AES-CMAC.
+ * Host build, in CMD\NET\SMB:
+ *   wcl386 -bt=nt -i=..\TLS -fe=smbctest.exe smbctest.c smbcrypt.c smbsign.c ..\TLS\aes.c ..\TLS\sha.c
  * Vectors: RFC 1320/1321 (MD4/MD5), RFC 2202 (HMAC-MD5), the classic RC4
- * strings, the NT hash of "password", and the MS-NLMP NTOWFv2 example.
+ * strings, the NT hash of "password", the MS-NLMP NTOWFv2 example, the
+ * FIPS DES worked example, the LM hash, MS-NLMP's NTLMv1 response, and
+ * RFC 4493 (AES-CMAC).
  * ========================================================================== */
 #include "smbcrypt.h"
 #include "smbsign.h"

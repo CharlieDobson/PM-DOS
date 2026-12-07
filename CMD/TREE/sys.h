@@ -52,7 +52,7 @@ int   sys_break_hit( void );
 
 int   sys_get_drive( void );
 int   sys_drive_valid( int drv );
-int   sys_get_cwd( int drv, char *buf );     /* "DIR\SUB", no drive, no lead '\' */
+int   sys_get_cwd( int drv, char *buf, unsigned int max );  /* "DIR\SUB", no drive, no lead '\' */
 int   sys_get_attr( const char *path, uint16_t *attr );
 int   sys_volume_label( int drv, char *label );     /* LABEL_LEN + 1 bytes */
 int   sys_volume_serial( int drv, uint32_t *serial );

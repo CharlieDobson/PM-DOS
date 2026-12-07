@@ -4090,6 +4090,26 @@ lsx_adv:
 ;            it is not.  EDI = OFFSET name_buf; nothing else changed.
 ;            Create, open, delete, MD, RD, rename, the attribute call
 ;            and EXEC each asked this in five lines.
+; rp_newname - rp_plain for a name about to be MADE: a new file, a new
+;            directory, the new name of a rename.  CF as well when the
+;            name holds a character no name may: a control character, or
+;            " * ? < > |.  Windows 98 refuses each of them in a long name
+;            and in an 8.3 one, and MS-DOS 6.22 in any name, with the
+;            answers a wildcard gets - so a caller gives this CF its
+;            wildcard answer (rp_noname is 0).  The wildcard test alone
+;            missed them all, and '*' and '?' past the eighth character
+;            as well: it reads the 8.3 rendering, which has dropped
+;            them.  The text tested is the final component as typed
+;            (rp_fptr, rp_flen).  A name already on the disk is not
+;            tested, so a file made before this can still be opened,
+;            renamed and deleted.
+;            ':' IS REFUSED BY BOTH OF THEM TOO, AND NOT YET HERE.  MS-DOS
+;            6.22's COMMAND.COM takes one ':' off the end of a name it
+;            redirects or copies to ("> NUL:" is the device, "> FOO:"
+;            makes FOO); neither shell here does, so "> NUL:" makes a
+;            file called NUL:, and refusing ':' alone would turn that
+;            into "File creation error".  Left out until the shells
+;            take the ':' off (2026-12-06).
 ; dir_newslot - a slot for the new name resolve_parent left: a name
 ;            only a long name can spell gets its ~N alias (into
 ;            name_buf) and its chain, any other the first free entry.
@@ -4103,6 +4123,47 @@ rp_plain:
         mov     edi,OFFSET name_buf
         cmp     byte ptr [rp_noname],0
         je      chk_wild                ; (its carry: a wildcard)
+        stc
+        ret
+
+rp_newname:
+        call    rp_plain
+        jc      rpn_out
+        push    eax
+        push    ecx
+        push    esi
+        mov     esi,[rp_fptr]
+        mov     ecx,[rp_flen]
+        jecxz   rpn_ok
+rpn_lp:
+        mov     al,[esi]
+        cmp     al,20h                  ; a control character
+        jb      rpn_bad
+        cmp     al,'"'
+        je      rpn_bad
+        cmp     al,'*'
+        je      rpn_bad
+        cmp     al,'?'
+        je      rpn_bad
+        cmp     al,'<'
+        je      rpn_bad
+        cmp     al,'>'
+        je      rpn_bad
+        cmp     al,'|'
+        je      rpn_bad
+        inc     esi
+        loop    rpn_lp
+rpn_ok:
+        pop     esi
+        pop     ecx
+        pop     eax
+        clc
+rpn_out:
+        ret
+rpn_bad:
+        pop     esi
+        pop     ecx
+        pop     eax
         stc
         ret
 

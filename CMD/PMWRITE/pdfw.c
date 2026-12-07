@@ -324,14 +324,6 @@ static void put_text_byte( OUT *out, int byte )
     }
 }
 
-static uint32_t upper_of( uint32_t code )
-{
-    if ( (code >= 'a' && code <= 'z') || (code >= 0xE0 && code <= 0xFE && code != 0xF7) ) {
-        return code - 0x20;
-    }
-    return code;
-}
-
 /*
  * The code a character has in a font of drawings, the character added
  * to one if it is new: the font's number in the high part, the code -
@@ -466,7 +458,7 @@ static void put_text( PDFW *pw, const CHP *chp, int size, int x, int base_y, con
     while ( pos < count ) {
         code = utf16_get( text, count, &pos );
         if ( upper ) {
-            code = upper_of( code );
+            code = wch_upper( code );
         }
         if ( code == WCH_NBSP ) {
             code = ' ';

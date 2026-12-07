@@ -119,6 +119,33 @@ static int ftp_pasv( void )
     return data;
 }
 
+/* THE DATA CONNECTION AND THE COMMAND THAT USES IT: the data socket once
+   the server says the transfer is starting (a 1xx reply), else 0 with
+   the data socket closed.  Any answer used to be taken as a go-ahead, so
+   a RETR, STOR or LIST the server refused waited 20 seconds on a data
+   connection nothing would come down.  The server's refusal is already
+   on the screen */
+static int ftp_start( const char *verb, const char *arg )
+{
+    int data, code;
+
+    data = ftp_pasv();
+    if ( data == 0 ) { sl_puts( "ftp: cannot open the data connection\r\n" ); return 0; }
+    code = ftp_cmd( verb, arg );
+    if ( code < 100 || code > 199 ) { sl_sclose( data ); return 0; }
+    return data;
+}
+
+static void file_close( int handle )
+{
+    REGS regs;
+
+    sl_memzero( &regs, sizeof( regs ) );
+    regs.eax = 0x3E00;
+    regs.ebx = (uint32_t)handle;
+    int21( &regs );
+}
+
 /* ---- the commands ---- */
 
 /* USER, then PASS if the server asks for one.  ask: read the password
@@ -169,9 +196,8 @@ static void do_list( const char *arg )
 {
     int data, got;
     if ( !ctrl ) { sl_puts( "Not connected.\r\n" ); return; }
-    data = ftp_pasv();
-    if ( data == 0 ) { sl_puts( "ftp: cannot open the data connection\r\n" ); return; }
-    if ( ftp_cmd( "LIST", arg ) < 0 ) { sl_sclose( data ); return; }
+    data = ftp_start( "LIST", arg );
+    if ( data == 0 ) return;
     for ( ;; ) {
         got = sl_recvwait( data, xfer, sizeof( xfer ), 2000 );
         if ( got <= 0 ) break;
@@ -186,44 +212,68 @@ static void do_list( const char *arg )
     ftp_reply();                        /* the 226 completion */
 }
 
+/* THE LOCAL FILE IS MADE ONLY ONCE THE SERVER SAYS THE FILE IS COMING:
+   it was made first, so asking for a name the server did not have cut a
+   local file of that name to nothing.  A write that fails stops the
+   writing, not the reading: the rest is read and dropped, so that the
+   server ends the transfer and answers on the control connection as it
+   should, and the count is of the bytes written */
 static void do_get( const char *remote, const char *local )
 {
-    int data, got, handle;
-    unsigned int total = 0;
+    int data, got, handle = -1, stopped = 0;
+    unsigned int total = 0, put;
     REGS regs;
 
     if ( !ctrl ) { sl_puts( "Not connected.\r\n" ); return; }
     if ( local == NULL || *local == 0 ) local = remote;
+    data = ftp_start( "RETR", remote );
+    if ( data == 0 ) return;
     sl_memzero( &regs, sizeof( regs ) );
     regs.eax = 0x3C00; regs.ecx = 0; regs.edx = (uint32_t)local;
     int21( &regs );
-    if ( CF( regs ) ) { sl_puts( "ftp: cannot create " ); sl_puts( local ); sl_puts( "\r\n" ); return; }
-    handle = (int)regs.eax;
-
-    data = ftp_pasv();
-    if ( data == 0 ) { sl_puts( "ftp: cannot open the data connection\r\n" ); sl_memzero(&regs,sizeof(regs)); regs.eax=0x3E00; regs.ebx=handle; int21(&regs); return; }
-    if ( ftp_cmd( "RETR", remote ) < 0 ) {
-        sl_sclose( data );
-        sl_memzero( &regs, sizeof( regs ) ); regs.eax = 0x3E00; regs.ebx = handle; int21( &regs );
-        return;
+    if ( CF( regs ) ) {
+        sl_puts( "ftp: cannot create " ); sl_puts( local ); sl_puts( "\r\n" );
+        stopped = 1;
+    } else {
+        handle = (int)regs.eax;
     }
     for ( ;; ) {
         got = sl_recvwait( data, xfer, sizeof( xfer ), 2000 );
-        if ( got <= 0 ) break;
-        total += got;
+        if ( got <= 0 ) {
+            if ( !stopped && !sl_closed( data ) ) {
+                sl_puts( "ftp: nothing came for 20 seconds\r\n" );
+                stopped = 1;
+            }
+            break;
+        }
+        if ( stopped ) continue;
         sl_memzero( &regs, sizeof( regs ) );
         regs.eax = 0x4000; regs.ebx = handle; regs.ecx = (uint32_t)got; regs.edx = (uint32_t)xfer;
         int21( &regs );
+        put = CF( regs ) ? 0 : (unsigned int)( regs.eax & 0xFFFF );
+        total += put;
+        if ( CF( regs ) ) {
+            sl_puts( "ftp: cannot write " ); sl_puts( local ); sl_puts( "\r\n" );
+            stopped = 1;
+        } else if ( put < (unsigned int)got ) {
+            sl_puts( "ftp: the disk is full\r\n" );
+            stopped = 1;
+        }
     }
     sl_sclose( data );
-    sl_memzero( &regs, sizeof( regs ) ); regs.eax = 0x3E00; regs.ebx = handle; int21( &regs );
+    if ( handle >= 0 ) file_close( handle );
     ftp_reply();
-    sl_puts( "got " ); sl_putu( total ); sl_puts( " bytes\r\n" );
+    if ( handle < 0 ) return;
+    if ( stopped ) { sl_puts( "ftp: the transfer stopped after " ); sl_putu( total ); sl_puts( " bytes\r\n" ); }
+    else { sl_puts( "got " ); sl_putu( total ); sl_puts( " bytes\r\n" ); }
 }
 
+/* the count is of the bytes the stack took: a send that times out, or a
+   file that cannot be read, stops the transfer and says so - it went on
+   reading and said every byte had been sent */
 static void do_put( const char *local, const char *remote )
 {
-    int data, got, handle;
+    int data, got, sent, handle, stopped = 0;
     unsigned int total = 0;
     REGS regs;
 
@@ -235,26 +285,32 @@ static void do_put( const char *local, const char *remote )
     if ( CF( regs ) ) { sl_puts( "ftp: cannot open " ); sl_puts( local ); sl_puts( "\r\n" ); return; }
     handle = (int)regs.eax;
 
-    data = ftp_pasv();
-    if ( data == 0 ) { sl_puts( "ftp: cannot open the data connection\r\n" ); sl_memzero(&regs,sizeof(regs)); regs.eax=0x3E00; regs.ebx=handle; int21(&regs); return; }
-    if ( ftp_cmd( "STOR", remote ) < 0 ) {
-        sl_sclose( data );
-        sl_memzero( &regs, sizeof( regs ) ); regs.eax = 0x3E00; regs.ebx = handle; int21( &regs );
-        return;
-    }
+    data = ftp_start( "STOR", remote );
+    if ( data == 0 ) { file_close( handle ); return; }
     for ( ;; ) {
         sl_memzero( &regs, sizeof( regs ) );
         regs.eax = 0x3F00; regs.ebx = handle; regs.ecx = sizeof( xfer ); regs.edx = (uint32_t)xfer;
         int21( &regs );
+        if ( CF( regs ) ) {
+            sl_puts( "ftp: cannot read " ); sl_puts( local ); sl_puts( "\r\n" );
+            stopped = 1;
+            break;
+        }
         got = (int)regs.eax;
         if ( got <= 0 ) break;
-        total += got;
-        sl_send( data, xfer, (uint32_t)got, 3000 );
+        sent = sl_send( data, xfer, (uint32_t)got, 3000 );
+        if ( sent > 0 ) total += (unsigned int)sent;
+        if ( sent < got ) {
+            sl_puts( "ftp: the server stopped taking the file\r\n" );
+            stopped = 1;
+            break;
+        }
     }
     sl_sclose( data );
-    sl_memzero( &regs, sizeof( regs ) ); regs.eax = 0x3E00; regs.ebx = handle; int21( &regs );
+    file_close( handle );
     ftp_reply();
-    sl_puts( "sent " ); sl_putu( total ); sl_puts( " bytes\r\n" );
+    if ( stopped ) { sl_puts( "ftp: the transfer stopped after " ); sl_putu( total ); sl_puts( " bytes\r\n" ); }
+    else { sl_puts( "sent " ); sl_putu( total ); sl_puts( " bytes\r\n" ); }
 }
 
 static void do_close( void )

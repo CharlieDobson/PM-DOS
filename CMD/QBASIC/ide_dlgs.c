@@ -116,14 +116,15 @@ typedef struct {
     int     name_ctl, files_ctl, dirs_ctl;
 } FDATA;
 
-static void cur_dir( char *out )
+/* "X:\DIR" into "max" bytes (at least 4) */
+static void cur_dir( char *out, unsigned int max )
 {
     int drv = sys_get_drive();
 
     out[0] = (char)('A' + drv);
     out[1] = ':';
     out[2] = '\\';
-    if ( sys_get_cwd( drv, out + 3 ) != 0 ) {
+    if ( sys_get_cwd( drv, out + 3, max - 3 ) != 0 ) {
         out[3] = 0;
     }
 }
@@ -149,7 +150,7 @@ static int make_path( const char *name, char *out )
     }
     out[2] = '\\';
     out[3] = 0;
-    if ( sys_get_cwd( drv, dir ) == 0 && dir[0] ) {
+    if ( sys_get_cwd( drv, dir, sizeof( dir ) ) == 0 && dir[0] ) {
         if ( !str_catn( out, dir, PATH_MAX ) || !str_catn( out, "\\", PATH_MAX ) ) {
             return 0;
         }
@@ -166,7 +167,7 @@ static void fill_lists( FDATA *fd, int with_files )
 
     sl_free( &fd->files );
     sl_free( &fd->dirs );
-    cur_dir( fd->dirtext );
+    cur_dir( fd->dirtext, sizeof( fd->dirtext ) );
     if ( with_files && sys_find_first( fd->pattern, ATTR_READONLY | ATTR_ARCHIVE, &rec, &handle ) == 0 ) {
         do {
             if ( !(rec.attr & ATTR_DIR) ) {
@@ -914,8 +915,8 @@ static int ask_change( void )
 static void change_all( int verify )
 {
     VIEW *view = app_view();
-    int text = view->text, start_text = view->text, wrapped = 0, changes = 0, answer;
-    POS at = view_pos( view ), found, end, start = at;
+    int text = view->text, start_text = view->text, wrapped = 0, changes = 0, answer, stopped = 0;
+    POS at = view_pos( view ), found, start = at;
     unsigned int find_len = str_len( find_text ), change_len = str_len( change_text );
     DOC *doc;
 
@@ -955,19 +956,22 @@ static void change_all( int verify )
                 continue;
             }
         }
-        end = found;
-        end.col += find_len;
-        if ( !doc_delete( doc, found, end ) ) {
-            out_of_memory();
-            break;
-        }
+        /* the match and its change in one step: a change that cannot be
+           made leaves the match where it was */
         at = found;
-        if ( change_len && !doc_insert( doc, &at, change_text, change_len ) ) {
-            out_of_memory();
+        if ( !doc_replace( doc, &at, find_len, change_text, change_len ) ) {
+            if ( doc_line( doc, found.line )->len - find_len + change_len > MAX_LINE ) {
+                msg_box( "Line too long", MB_OK, 1 );
+            } else {
+                out_of_memory();
+            }
+            stopped = 1;
             break;
         }
         if ( text == start_text && found.line == start.line && found.col < start.col ) {
-            start.col = start.col + change_len - find_len;
+            /* where the search began moves with the text before it */
+            start.col = found.col + find_len <= start.col ? start.col - find_len + change_len
+                                                          : found.col + change_len;
         }
         doc->modified = 1;
         ptext.modified = 1;
@@ -976,7 +980,9 @@ static void change_all( int verify )
     }
     view->sel = 0;
     view_fixup( view->doc );
-    msg_box( changes ? "Change complete" : "Match not found", MB_OK, 1 );
+    if ( !stopped ) {
+        msg_box( changes ? "Change complete" : "Match not found", MB_OK, 1 );
+    }
 }
 
 static int find_press( DLG *dlg, int ctl )

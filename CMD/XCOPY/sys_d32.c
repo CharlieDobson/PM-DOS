@@ -118,7 +118,7 @@ int sys_init( void )
        directory the long way and see. */
     {
         char probe[PATH_MAX];
-        sys_get_cwd( sys_get_drive(), probe );
+        sys_get_cwd( sys_get_drive(), probe, sizeof( probe ) );
     }
     return 0;
 }
@@ -267,25 +267,36 @@ int sys_drive_valid( int drv )
     return !(CF( regs ) && AX( regs ) == ERR_BADDRIVE);
 }
 
-int sys_get_cwd( int drv, char *buf )
+/* 7147h writes as much as 260 bytes, the LFN API's promise, so the
+   answer is taken whole here and goes to "buf" only when "max" holds
+   all of the path: ERR_NOPATH when it does not, and "buf" is then "" */
+int sys_get_cwd( int drv, char *buf, unsigned int max )
 {
     REGS regs;
+    char whole[PATH_MAX];
+    int rc;
 
-    buf[0] = 0;
+    whole[0] = 0;
+    clear( &regs );
     if ( lfn_ok ) {
+        regs.edx = (uint32_t)drv + 1;
+        regs.esi = (uint32_t)whole;
+        call21( &regs, 0x7147 );
+    }
+    if ( !lfn_ok || lfn_missing( &regs ) ) {
         clear( &regs );
         regs.edx = (uint32_t)drv + 1;
-        regs.esi = (uint32_t)buf;
-        call21( &regs, 0x7147 );
-        if ( !lfn_missing( &regs ) ) {
-            return result( &regs );
-        }
+        regs.esi = (uint32_t)whole;
+        call21( &regs, 0x4700 );
     }
-    clear( &regs );
-    regs.edx = (uint32_t)drv + 1;
-    regs.esi = (uint32_t)buf;
-    call21( &regs, 0x4700 );
-    return result( &regs );
+    rc = result( &regs );
+    if ( rc == 0 && !str_cpyn( buf, whole, max ) ) {
+        rc = ERR_NOPATH;                        /* too long for "buf" */
+    }
+    if ( rc != 0 && max > 0 ) {
+        buf[0] = 0;
+    }
+    return rc;
 }
 
 int sys_truename( const char *path, char *out, int form )

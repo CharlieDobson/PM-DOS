@@ -51,14 +51,42 @@ static void tree_free( DTREE *tree )
     tree->valid = 0;
 }
 
-/* room for one more node at "at", the ones from there on moved up */
+/* A DRIVE THAT DOES NOT FIT IN MEMORY IS A DRIVE THAT CANNOT BE READ,
+   not the end of the shell: the tree's memory is asked for with
+   try_alloc, and a refusal fails the drive the way a missing disk does,
+   with the settings and the program list still to be saved at the end.
+   A copy of a name, or NULL when there is no room for one. */
+static char *name_copy( const char *name )
+{
+    unsigned int len = str_len( name ) + 1;
+    char *copy = (char *)try_alloc( len );
+
+    if ( copy ) {
+        mem_cpy( copy, name, len );
+    }
+    return copy;
+}
+
+/* room for one more node at "at", the ones from there on moved up: its
+   index, or -1 with the tree as it was when there is no memory */
 static int node_insert( DTREE *tree, int at, const char *name, int parent, int depth )
 {
     TNODE *bigger;
-    int index;
+    int *vis, index;
+    char *copy = name_copy( name );
 
+    if ( copy == NULL ) {
+        return -1;
+    }
     if ( tree->count == tree->cap ) {
-        bigger = (TNODE *)xalloc( (unsigned int)(tree->cap + 64) * sizeof( TNODE ) );
+        bigger = (TNODE *)try_alloc( (unsigned int)(tree->cap + 64) * sizeof( TNODE ) );
+        vis = (int *)try_alloc( (unsigned int)(tree->cap + 64) * sizeof( int ) );
+        if ( bigger == NULL || vis == NULL ) {
+            xfree( bigger );
+            xfree( vis );
+            xfree( copy );
+            return -1;
+        }
         if ( tree->count ) {
             mem_cpy( bigger, tree->node, (unsigned int)tree->count * sizeof( TNODE ) );
         }
@@ -66,7 +94,7 @@ static int node_insert( DTREE *tree, int at, const char *name, int parent, int d
         tree->node = bigger;
         tree->cap += 64;
         xfree( tree->vis );
-        tree->vis = (int *)xalloc( (unsigned int)tree->cap * sizeof( int ) );
+        tree->vis = vis;
     }
     if ( at < tree->count ) {
         mem_cpy( tree->node + at + 1, tree->node + at, (unsigned int)(tree->count - at) * sizeof( TNODE ) );
@@ -77,7 +105,7 @@ static int node_insert( DTREE *tree, int at, const char *name, int parent, int d
         }
     }
     tree->count++;
-    tree->node[at].name = str_dup( name );
+    tree->node[at].name = copy;
     tree->node[at].parent = parent;
     tree->node[at].depth = (uint8_t)depth;
     tree->node[at].flags = 0;
@@ -171,11 +199,36 @@ static void scan_note( void )
     busy_show( "Reading disk information...", line );
 }
 
+/* one more name in scan_dir's list: 0 when there is no memory for it */
+static int name_add( char ***names, int *count, int *cap, const char *name )
+{
+    char **bigger;
+
+    if ( *count == *cap ) {
+        bigger = (char **)try_alloc( (unsigned int)(*cap + 32) * sizeof( char * ) );
+        if ( bigger == NULL ) {
+            return 0;
+        }
+        if ( *count ) {
+            mem_cpy( bigger, *names, (unsigned int)*count * sizeof( char * ) );
+        }
+        xfree( *names );
+        *names = bigger;
+        *cap += 32;
+    }
+    (*names)[*count] = name_copy( name );
+    if ( (*names)[*count] == NULL ) {
+        return 0;
+    }
+    (*count)++;
+    return 1;
+}
+
 /* The directories inside "node", whose path with a backslash after it
    is in scan_path, and theirs. */
 static void scan_dir( DTREE *tree, int node )
 {
-    char **names = NULL, **bigger;
+    char **names = NULL;
     int count = 0, cap = 0, index, child, rc;
     uint32_t handle;
     unsigned int len = str_len( scan_path );
@@ -191,16 +244,10 @@ static void scan_dir( DTREE *tree, int node )
             if ( !(rec.attr & ATTR_DIR) || rec.name[0] == '.' ) {
                 continue;
             }
-            if ( count == cap ) {
-                bigger = (char **)xalloc( (unsigned int)(cap + 32) * sizeof( char * ) );
-                if ( count ) {
-                    mem_cpy( bigger, names, (unsigned int)count * sizeof( char * ) );
-                }
-                xfree( names );
-                names = bigger;
-                cap += 32;
+            if ( !name_add( &names, &count, &cap, rec.name ) ) {
+                scan_failed = -1;       /* err_text's "not enough memory" */
+                break;
             }
-            names[count++] = str_dup( rec.name );
         } while ( sys_find_next( handle, &rec ) == 0 );
         sys_find_close( handle );
     } else if ( node == 0 && rc != ERR_NOMORE && rc != ERR_NOFILE ) {
@@ -214,6 +261,10 @@ static void scan_dir( DTREE *tree, int node )
     for ( index = 0; index < count && !scan_failed; index++ ) {
         child = node_insert( tree, tree->count, names[index], node,
                              tree->node[node].depth + 1 );
+        if ( child < 0 ) {
+            scan_failed = -1;
+            break;
+        }
         scan_count++;
         scan_note();
         /* Only a directory whose whole path tree_path can write is gone
@@ -265,12 +316,16 @@ DTREE *tree_get( int drive, int reread )
     scan_count = 0;
     scan_failed = 0;
     sys_crit_seen();
-    node_insert( tree, 0, "", -1, 0 );
-    tree_reading = 1;
-    busy_show( "Reading disk information...", NULL );
-    scan_shown = sys_hundredths();
-    scan_dir( tree, 0 );
-    tree_reading = 0;
+    if ( node_insert( tree, 0, "", -1, 0 ) < 0 ) {
+        scan_failed = -1;
+    } else {
+        tree_reading = 1;
+        busy_show( "Reading disk information...", NULL );
+        scan_shown = sys_hundredths();
+        scan_dir( tree, 0 );
+        tree_reading = 0;
+    }
+    tree->failed = scan_failed;
     if ( scan_failed ) {
         tree_free( tree );
         return NULL;
@@ -280,6 +335,13 @@ DTREE *tree_get( int drive, int reread )
     tree_space( tree );
     tree->valid = 1;
     return tree;
+}
+
+/* why tree_get last gave NULL for the drive: -1 for memory, a DOS
+   error, or 0 */
+int tree_failed( int drive )
+{
+    return drive >= 0 && drive < 26 ? trees[drive].failed : 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -403,7 +465,8 @@ void tree_close( DTREE *tree, int node )
 /* what the shell itself changed                                       */
 /* ------------------------------------------------------------------ */
 
-/* a directory made inside "parent": into the tree where its name sorts */
+/* a directory made inside "parent": into the tree where its name sorts.
+   Its node, or -1 when there is no memory for it. */
 int tree_add( DTREE *tree, int parent, const char *name )
 {
     int index, end = subtree_end( tree, parent ), at = end;
@@ -415,6 +478,9 @@ int tree_add( DTREE *tree, int parent, const char *name )
         }
     }
     at = node_insert( tree, at, name, parent, tree->node[parent].depth + 1 );
+    if ( at < 0 ) {
+        return -1;
+    }
     fix_last( tree, parent );
     tree->node[parent].flags |= TN_OPEN;
     vis_build( tree );

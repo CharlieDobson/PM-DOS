@@ -75,6 +75,7 @@ static int ndescs;
 int       gfx_width_px( void );
 uint8_t  *gfx_page( int page );
 int       gfx_active_page( void );
+void      gfx_poke_px( int page, int x, int y, int c );
 uint16_t *con_page_cells( int page );
 void      con_page_changed( int page, unsigned int first, unsigned int count );
 int       con_cols( void );
@@ -548,8 +549,22 @@ static void mem_write( uint32_t lin, int val )
     }
     if ( lin >= 0xA0000UL && lin < 0xAFA00UL && mode == 13 ) {
         uint32_t off = lin - 0xA0000UL;
-        void gfx_plot( int x, int y, int c );
-        gfx_plot( (int)(off % 320), (int)(off / 320), val );
+        gfx_poke_px( gfx_active_page(), (int)(off % 320), (int)(off / 320), val );
+        return;
+    }
+    if ( lin >= 0xB8000UL && lin < 0xBC000UL && (mode == 1 || mode == 2) ) {
+        /* the CGA layout mem_read reads, the other way: even rows from
+           B800:0000, odd ones from B800:2000, the leftmost pixel highest */
+        uint32_t at = lin - 0xB8000UL, row, col;
+        int bpp = mode == 1 ? 2 : 1, ppb = 8 / bpp, x;
+        row = (at & 0x1FFF) / 80 * 2 + (at >= 0x2000 ? 1 : 0);
+        col = (at & 0x1FFF) % 80;
+        if ( row < 200 ) {
+            for ( x = 0; x < ppb; x++ ) {
+                gfx_poke_px( 0, (int)(col * (uint32_t)ppb) + x, (int)row,
+                             (val >> ((ppb - 1 - x) * bpp)) & ((1 << bpp) - 1) );
+            }
+        }
         return;
     }
     if ( (lin >= 0x41AUL && lin < 0x43EUL) || (lin >= 0x480UL && lin < 0x484UL) ) {

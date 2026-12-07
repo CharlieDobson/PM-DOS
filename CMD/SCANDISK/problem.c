@@ -124,6 +124,71 @@ void scan_quit( int why )
     rt_longjmp( &quit_jmp, why );
 }
 
+/*
+ * WHAT A CHECK HOLDS.  scan_quit() leaves a check from wherever it is,
+ * and none of the functions it leaves gets to free what it had.  After
+ * Q_DRIVE the run goes on to the next drive, so a check holds its
+ * directories, lists and buffers in a HOLD: one block on the heap, in a
+ * list that run_drive() lets go of whole (hold_end_all) when a drive is
+ * left that way.
+ */
+static HOLD *holds;
+
+HOLD *hold_new( void )
+{
+    HOLD *hold = (HOLD *)xzalloc( sizeof( HOLD ) );
+
+    hold->next = holds;
+    if ( holds != NULL ) {
+        holds->prev = hold;
+    }
+    holds = hold;
+    return hold;
+}
+
+/* "size" bytes as block "slot" of the hold */
+void *hold_alloc( HOLD *hold, int slot, unsigned int size )
+{
+    xfree( hold->block[slot] );
+    hold->block[slot] = xalloc( size );
+    return hold->block[slot];
+}
+
+void hold_drop( HOLD *hold, int slot )
+{
+    xfree( hold->block[slot] );
+    hold->block[slot] = NULL;
+}
+
+void hold_end( HOLD *hold )
+{
+    int slot;
+
+    dir_free( &hold->dir );
+    for ( slot = 0; slot < HOLD_LISTS; slot++ ) {
+        list_free( &hold->list[slot] );
+    }
+    for ( slot = 0; slot < HOLD_BLOCKS; slot++ ) {
+        xfree( hold->block[slot] );
+    }
+    if ( hold->prev != NULL ) {
+        hold->prev->next = hold->next;
+    } else {
+        holds = hold->next;
+    }
+    if ( hold->next != NULL ) {
+        hold->next->prev = hold->prev;
+    }
+    xfree( hold );
+}
+
+void hold_end_all( void )
+{
+    while ( holds != NULL ) {
+        hold_end( holds );
+    }
+}
+
 /* between one piece of work and the next: has ^C been pressed, or Exit
    chosen?  The front end says, and does not come back if so. */
 void scan_tick( void )

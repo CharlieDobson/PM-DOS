@@ -85,7 +85,7 @@ static const MITEM debug_items[] = {
 };
 
 static const MITEM options_items[] = {
-    { "&Display...",     "", CMD_DISPLAY,  "The colours, the scroll bars and the tab stops", "m.display" },
+    { "&Display...",     "", CMD_DISPLAY,  "The colors, the scroll bars and the tab stops", "m.display" },
     { "Help &Path...",   "", CMD_HELPPATH, "Where QBASIC.HLP is kept", "m.helppath" },
     { "&Syntax Checking", "", CMD_SYNTAX,  "Each line checked as the cursor leaves it, or not", "m.syntax" }
 };
@@ -1150,6 +1150,7 @@ int dlg_run( DLG *dlg )
             answer = dlg_mouse( dlg, &armed );
             continue;
         }
+        key &= ~K_SHIFT;                        /* nothing in a box selects: Shift+arrow is the arrow */
         ctl = &dlg->ctl[dlg->focus];
         switch ( key ) {
         case K_ESC:

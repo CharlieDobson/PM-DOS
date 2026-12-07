@@ -30,15 +30,42 @@
  * cluster for a moment is wrong in a way nothing follows, since DOS
  * finds a parent by its path.
  *
+ * A DIRECTORY ARRANGED WHERE IT LIES - a root always - is written in an
+ * order that keeps the same promise for its entries: squeezed, first
+ * sector to last (DIRS.C); sorted, twice over or in steps (dir_rewrite,
+ * at the end of this file); and when neither can be done, not sorted.
+ *
  * WHAT IS IN MEMORY IS KEPT AS THE DISK IS: own[] and prev[], each
  * node's first cluster, and for a directory its list of clusters and
  * the entries themselves.
+ *
+ * A WRITE THAT FAILS ends the move at the step it belongs to, and the
+ * run with it: every caller gives DFE_WRITE back, and MAIN.C stops.
+ * Nothing of a later step is written, so the drive is left as a power
+ * cut at that moment would leave it:
+ *
+ *   1  nothing has happened.
+ *   2  the new clusters are made free again in memory, and the FAT is
+ *      written once more when the drive is let go (MAIN.C:
+ *      release_drive).  Whatever part of their chain stays on the disk
+ *      is lost clusters.
+ *   3  the file is its old clusters or its new ones, both whole - in
+ *      one copy of the FAT the one and in another the other, if the
+ *      copies were not all written - and the clusters it is not in are
+ *      lost.  A directory's ".." entries may name its old first
+ *      cluster, which is still there.
+ *   4  the old clusters, or some of them, are lost clusters.
+ *
+ * After such a failure what is in memory is not put back as the disk
+ * is: the run is over, and letting the drive go writes the FAT and
+ * nothing else.
  */
 #include "defrag.h"
 
 #define MOVE_BYTES      (128u * 1024u)  /* the most one move carries */
 
 uint32_t move_error_clus;
+unsigned int unsorted_dirs;
 
 static uint8_t *xbuf;
 static uint32_t xbuf_clus;      /* how many clusters it holds */
@@ -109,38 +136,52 @@ static int link_children( unsigned int dirno, uint32_t first )
     return bad ? -1 : 0;
 }
 
+/* a sector of the FAT or of a directory would not take a write: MAIN.C
+   says so, without a cluster */
+static int relink_failed( void )
+{
+    move_error_clus = 0;
+    return DFE_WRITE;
+}
+
 /* steps 2 to 4, and the tables: "count" clusters of "node" that were
-   src[] and followed "before" are dst.. now */
+   src[] and followed "before" are dst.. now.  A step that cannot be
+   written is the last one (A WRITE THAT FAILS, above). */
 static int relink( unsigned int node, uint32_t before, const uint32_t *src, uint32_t count, uint32_t dst )
 {
     uint32_t after = fat_get( src[count - 1] ), index;
-    int bad = 0;
+    int rc = 0;
 
     for ( index = 0; index < count; index++ ) {
         fat_set( dst + index, index + 1 < count ? dst + index + 1 : after );
     }
     if ( fat_commit() != 0 ) {
-        bad = 1;
+        /* nothing links to them yet: free again, in every copy, when
+           the drive is let go */
+        for ( index = 0; index < count; index++ ) {
+            fat_set( dst + index, 0 );
+        }
+        return relink_failed();
     }
     if ( before == 0 ) {
         if ( link_entry( node, dst ) != 0 ) {
-            bad = 1;
+            return relink_failed();
         }
         nodes[node].first = dst;
         if ( (nodes[node].flags & NF_DIR) && link_children( nodes[node].dir, dst ) != 0 ) {
-            bad = 1;
+            return relink_failed();
         }
     } else {
         fat_set( before, dst );
         if ( fat_commit() != 0 ) {
-            bad = 1;
+            return relink_failed();
         }
     }
     for ( index = 0; index < count; index++ ) {
         fat_set( src[index], 0 );
     }
     if ( fat_commit() != 0 ) {
-        bad = 1;
+        rc = relink_failed();
     }
 
     for ( index = 0; index < count; index++ ) {
@@ -156,11 +197,7 @@ static int relink( unsigned int node, uint32_t before, const uint32_t *src, uint
     if ( CLUS_OK( after ) ) {
         prev[after] = dst + count - 1;
     }
-    if ( bad ) {
-        move_error_clus = dst;
-        return DFE_WRITE;
-    }
-    return 0;
+    return rc;
 }
 
 /*
@@ -282,7 +319,7 @@ int move_dir( unsigned int dirno, uint32_t dst )
  *
  * Stopped anywhere, every entry is in the directory at least once.
  * It takes room for both, and without it (0 is the answer) the caller
- * writes the directory straight through.
+ * goes on to the steps below.
  */
 static int rewrite_twice( DIRBUF *dir, const uint8_t *old, unsigned int old_end, unsigned int new_end )
 {
@@ -320,6 +357,616 @@ static int rewrite_twice( DIRBUF *dir, const uint8_t *old, unsigned int old_end,
     return bad ? -1 : 1;
 }
 
+/*
+ * A SORTED DIRECTORY WITHOUT ROOM FOR TWO COPIES - a root more than
+ * half full - is written in STEPS, front to back, and after every write
+ * each entry is still in the directory whole, before the end mark.  (An
+ * entry here is a long name's entries and the 8.3 entry after them,
+ * which go together.)
+ *
+ *   A step writes the new order over as much of a sector as it can,
+ *   from where the last step stopped.  An entry whose one kept copy the
+ *   step would write over, and whose new place the step does not make
+ *   whole, is first STASHED: copied further on, into room that holds
+ *   nothing needed - deleted entries, a copy that has been kept
+ *   somewhere else since, or the unused part past the end mark, which
+ *   then moves on past the copy.  From then on the stash is its kept
+ *   copy.  A stash lies past what the step writes, and is written
+ *   before it: the stashes a step needs go out together, a sector each,
+ *   and none of them is put where another one of them was kept - that
+ *   room is used only once their writes are made - so that while they
+ *   go out, the copies kept before them are all still on the disk.
+ *
+ *   A stash goes where it fits best, into the shortest run of free
+ *   entries that holds it, so that the long runs are there for long
+ *   names.  When no run is long enough though the free entries are
+ *   there, apart, one-entry groups - which fit anywhere - are moved out
+ *   of the way of one (steps_gather).  When there is still no room for
+ *   the next entry in the way, the step stops short of it, where an
+ *   entry of the new order starts.  When that entry is the first the
+ *   step would write over, it is stashed anywhere past its own place -
+ *   and only when there is no room for it even there is there no order
+ *   at all.
+ *
+ *   Last, the step over the sector with the new end mark puts everything
+ *   past it out of sight, and the sectors after that are cleared.
+ *
+ * So the room needed is room for one entry at a time: as many free
+ * entries, deleted ones among them, as the longest entry that has to
+ * move from one sector to another.  With none at all no order of writes
+ * can sort the directory where it is - every write of a sector would
+ * have to keep the same entries in it - and with fewer than a long name
+ * in the way there is no room for a whole second copy of that name.
+ * When the steps cannot be found the directory is NOT SORTED: dir_unsort()
+ * leaves it squeezed only, the run goes on, and MAIN.C says so at the
+ * end.
+ *
+ * The whole order is worked out in memory before a sector is written,
+ * and then made the same way, so nothing reaches the disk unless every
+ * step was found.  Each step is checked before it is written: every
+ * kept copy in its sector whole, and the end mark after all of them.
+ *
+ * WHAT A STOP IN THE MIDDLE LEAVES: every entry whole at least once,
+ * and some there twice - a stash or an old place, and the new place -
+ * with the same name and the same first cluster, as in the rewrite
+ * above.  A copy that is not kept may also have lost part of its long
+ * name to a stash, which leaves its 8.3 entry with a long name that is
+ * not whole, and that DOS ignores; what is left of a long name in front
+ * of a stash is deleted with the stash.  A long name of the new order
+ * that lies across the end of a sector is written in two steps, and in
+ * between, the part written first stands in front of deleted entries:
+ * the step clears where the rest goes before it begins (steps_clear) -
+ * or, with no room for that, stops where the long name starts.  Only
+ * when even that leaves it nothing to write does the part stand in front
+ * of what the next sector holds, as in the rewrite above.
+ */
+#define NO_ROOM 0xFFFFFFFFu
+#define FRESH   0xFFFFFFFFu     /* hold: a kept copy given up for a stash
+                                   that is not written yet */
+
+typedef struct {
+    DIRBUF        *dir;
+    const uint8_t *want;        /* the directory in its new order */
+    uint8_t       *disk;        /* ...and as the disk has it, step by step */
+    unsigned int   per;         /* entries in a sector */
+    unsigned int   secs;
+    unsigned int   nent;        /* a fixed root's may end inside its last
+                                   sector */
+    unsigned int   end;         /* the end mark: nothing past it is seen */
+    unsigned int   front;       /* the new order is written up to here */
+    unsigned int   ngroups;
+    unsigned int   done;        /* groups whole in their new place, in order */
+    unsigned int  *start;       /* each group's first entry in the new order;
+                                   start[ngroups] is the new end */
+    unsigned int  *home;        /* each group's kept copy */
+    unsigned int  *hold;        /* each entry: 1 + the group whose kept copy
+                                   it is part of, 0 = none, or FRESH */
+    uint8_t       *dirty;       /* each sector: stashed in, not written */
+    unsigned int   lo, hi;      /* ...all of them in [lo, hi) */
+    unsigned int  *freed;       /* the copies given up for stashes not yet */
+    unsigned int  *freed_len;   /* written: where, and how many entries */
+    unsigned int   nfreed;
+    int            write;       /* 0 = only worked out */
+} STEPS;
+
+static unsigned int steps_count( const STEPS *st, unsigned int grp )
+{
+    return st->start[grp + 1] - st->start[grp];
+}
+
+/* the group whose kept copy entry "idx" is part of, 1 up; 0 = none */
+static unsigned int steps_holder( const STEPS *st, unsigned int idx )
+{
+    return st->hold[idx] == FRESH ? 0 : st->hold[idx];
+}
+
+/* group "grp"'s kept copy is the one at "at" from now on.  "fresh": the
+   one it leaves is still wanted on the disk until the stashes are
+   written (steps_flush). */
+static void steps_keep( STEPS *st, unsigned int grp, unsigned int at, int fresh )
+{
+    unsigned int count = steps_count( st, grp ), part;
+
+    for ( part = 0; part < count; part++ ) {
+        if ( st->hold[st->home[grp] + part] == grp + 1 ) {
+            st->hold[st->home[grp] + part] = fresh ? FRESH : 0;
+        }
+    }
+    if ( fresh ) {
+        st->freed[st->nfreed] = st->home[grp];
+        st->freed_len[st->nfreed++] = count;
+    }
+    st->home[grp] = at;
+    for ( part = 0; part < count; part++ ) {
+        st->hold[at + part] = grp + 1;
+    }
+}
+
+/* entries "from" to "to" have been changed: where the end mark is now */
+static void steps_end( STEPS *st, unsigned int from, unsigned int to )
+{
+    unsigned int idx;
+
+    if ( from > st->end ) {
+        return;
+    }
+    for ( idx = from; idx < to && idx < st->end; idx++ ) {
+        if ( st->disk[idx * 32] == 0 ) {
+            st->end = idx;
+            return;
+        }
+    }
+    while ( st->end < st->nent && st->disk[st->end * 32] != 0 ) {
+        st->end++;
+    }
+}
+
+/* Sector "sec" as it is to be now: every kept copy in it whole and before
+   the end mark, or nothing is written - and then written, unless this is
+   the working out.  0, or -1. */
+static int steps_put( STEPS *st, unsigned int sec )
+{
+    unsigned int idx, grp, last = (sec + 1) * st->per;
+
+    for ( idx = sec * st->per; idx < last && idx < st->nent; idx++ ) {
+        if ( steps_holder( st, idx ) == 0 ) {
+            continue;
+        }
+        grp = st->hold[idx] - 1;
+        if ( idx >= st->end ||
+             mem_cmp( st->disk + idx * 32, st->want + (st->start[grp] + idx - st->home[grp]) * 32, 32 ) != 0 ) {
+            return -1;
+        }
+    }
+    if ( st->write && dir_write_sec( st->dir, st->disk, sec ) != 0 ) {
+        return -1;
+    }
+    return 0;
+}
+
+/* Room for "count" entries in a row, from "from" on, that hold nothing
+   needed and start no further on than the end mark: the shortest such
+   run there is, so that the long runs are left for long names - one
+   just as long is taken at once.  NO_ROOM. */
+static unsigned int steps_room( STEPS *st, unsigned int count, unsigned int from )
+{
+    unsigned int idx = from, run, best = NO_ROOM, best_run = 0;
+
+    while ( idx < st->nent && idx <= st->end ) {
+        if ( st->hold[idx] != 0 ) {
+            idx++;
+            continue;
+        }
+        for ( run = 1; idx + run < st->nent && st->hold[idx + run] == 0; run++ ) {
+        }
+        if ( run == count ) {
+            return idx;
+        }
+        if ( run > count && (best == NO_ROOM || run < best_run) ) {
+            best = idx;
+            best_run = run;
+        }
+        idx += run;
+    }
+    return best;
+}
+
+/* The stashes made since the last time, written, last sector first: a
+   stash across two sectors has its 8.3 entry on the disk before its long
+   name, never the long name in front of an entry that is not its own.
+   The room they gave up can be used from now on.  0, or -1. */
+static int steps_flush( STEPS *st )
+{
+    unsigned int sec, idx, part;
+
+    for ( sec = st->hi; sec > st->lo; sec-- ) {
+        if ( st->dirty[sec - 1] ) {
+            st->dirty[sec - 1] = 0;
+            if ( steps_put( st, sec - 1 ) != 0 ) {
+                return -1;
+            }
+        }
+    }
+    st->lo = st->secs;
+    st->hi = 0;
+    for ( idx = 0; idx < st->nfreed; idx++ ) {
+        for ( part = 0; part < st->freed_len[idx]; part++ ) {
+            if ( st->hold[st->freed[idx] + part] == FRESH ) {
+                st->hold[st->freed[idx] + part] = 0;
+            }
+        }
+    }
+    st->nfreed = 0;
+    return 0;
+}
+
+/* sector "sec" is to be written with the next stashes */
+static void steps_dirty( STEPS *st, unsigned int sec )
+{
+    st->dirty[sec] = 1;
+    if ( sec < st->lo ) {
+        st->lo = sec;
+    }
+    if ( sec + 1 > st->hi ) {
+        st->hi = sec + 1;
+    }
+}
+
+/* Group "grp" copied to "at", which is its kept copy from now on; the
+   write waits for steps_flush().  Entries of a long name right in front
+   of it that belong to no kept copy - what is left of one given up - are
+   deleted, so that they are never read as its long name: in the stash's
+   own sector with it, and in the sector before by a write of their own
+   first.  0, or -1. */
+static int steps_stash( STEPS *st, unsigned int grp, unsigned int at )
+{
+    unsigned int count = steps_count( st, grp ), sec, idx, left = at;
+    uint8_t *ent;
+
+    if ( st->nfreed == st->per && steps_flush( st ) != 0 ) {
+        return -1;
+    }
+    while ( left > st->front ) {
+        ent = st->disk + (left - 1) * 32;
+        if ( st->hold[left - 1] != 0 || ent[0] == 0 || ent[0] == DEL_MARK || !IS_LFN( ent ) ) {
+            break;
+        }
+        left--;
+    }
+    if ( left / st->per < at / st->per && steps_flush( st ) != 0 ) {
+        return -1;
+    }
+    for ( idx = left; idx < at; idx++ ) {
+        st->disk[idx * 32] = DEL_MARK;
+        steps_dirty( st, idx / st->per );
+    }
+    if ( left / st->per < at / st->per && steps_flush( st ) != 0 ) {
+        return -1;
+    }
+    mem_cpy( st->disk + at * 32, st->want + st->start[grp] * 32, count * 32 );
+    steps_end( st, at, at + count );
+    steps_keep( st, grp, at, 1 );
+    for ( sec = at / st->per; sec <= (at + count - 1) / st->per; sec++ ) {
+        steps_dirty( st, sec );
+    }
+    return 0;
+}
+
+/* No run of "count" free entries from "from" on, though the free entries
+   may be there, apart: the window of "count" entries with the fewest in
+   it to move - and only one-entry groups, which fit anywhere - has those
+   stashed into free entries outside it, and written.  The window, or
+   NO_ROOM; -1 in *rc when a write failed. */
+static unsigned int steps_gather( STEPS *st, unsigned int count, unsigned int from, int *rc )
+{
+    unsigned int idx, part, need, grp, spot, best = NO_ROOM, best_need = count + 1;
+
+    *rc = 0;
+    for ( idx = from; idx + count <= st->nent && idx < st->end; idx++ ) {
+        for ( need = part = 0; part < count; part++ ) {
+            grp = st->hold[idx + part];
+            if ( grp == FRESH || (grp != 0 && steps_count( st, grp - 1 ) != 1) ) {
+                break;
+            }
+            need += grp != 0;
+        }
+        if ( part == count && need < best_need ) {
+            best = idx;
+            best_need = need;
+        }
+    }
+    for ( part = 0; best != NO_ROOM && part < count; part++ ) {
+        grp = steps_holder( st, best + part );
+        if ( grp == 0 ) {
+            continue;
+        }
+        for ( spot = from; spot <= st->end && spot < st->nent; spot++ ) {
+            if ( st->hold[spot] == 0 && (spot < best || spot >= best + count) ) {
+                break;
+            }
+        }
+        if ( spot > st->end || spot >= st->nent ) {
+            best = NO_ROOM;                 /* nowhere for it: as it was */
+        } else if ( steps_stash( st, grp - 1, spot ) != 0 ) {
+            *rc = -1;
+            return NO_ROOM;
+        }
+    }
+    *rc = steps_flush( st );
+    return *rc == 0 ? best : NO_ROOM;
+}
+
+/* the group of the new order whose place takes in entry "idx", looked
+   for from the first one not yet whole; ngroups when none does */
+static unsigned int steps_group( const STEPS *st, unsigned int idx )
+{
+    unsigned int grp = st->done;
+
+    while ( grp < st->ngroups && st->start[grp + 1] <= idx ) {
+        grp++;
+    }
+    return grp;
+}
+
+/* where a step that has to stop at "cut" stops: at the start of the
+   group of the new order "cut" falls inside, so that no part of a long
+   name is left in front of what the sector still holds */
+static unsigned int steps_edge( const STEPS *st, unsigned int cut )
+{
+    unsigned int grp = steps_group( st, cut );
+
+    return grp < st->ngroups && st->start[grp] < cut ? st->start[grp] : cut;
+}
+
+/* the end of the group of the new order that lies across "stop", the end
+   of a sector; "stop" when none does */
+static unsigned int steps_across( const STEPS *st, unsigned int stop )
+{
+    unsigned int grp = steps_group( st, stop );
+
+    return grp < st->ngroups && st->start[grp] < stop ? st->start[grp + 1] : stop;
+}
+
+/* room for "count" from "from" on; failing that, the room the stashes
+   not yet written gave up is set free by writing them, and looked at
+   too, and last a run is gathered.  NO_ROOM; -1 in *rc when a write
+   failed. */
+static unsigned int steps_find( STEPS *st, unsigned int count, unsigned int from, int *rc )
+{
+    unsigned int room = steps_room( st, count, from );
+
+    *rc = 0;
+    if ( room == NO_ROOM && st->nfreed ) {
+        *rc = steps_flush( st );
+        room = *rc == 0 ? steps_room( st, count, from ) : NO_ROOM;
+    }
+    if ( room == NO_ROOM && *rc == 0 ) {
+        room = steps_gather( st, count, from, rc );
+    }
+    return room;
+}
+
+/* Entries "from" to "to", at the start of the next sector, where the
+   rest of a long name of the new order goes that a step is about to
+   begin: made to hold nothing that the part written first could be read
+   as the long name of - kept copies stashed past "to", what else is
+   there deleted - and that written with the step's stashes.  0; 1 when
+   there is no room for a kept copy; -1 when a write failed. */
+static int steps_clear( STEPS *st, unsigned int from, unsigned int to )
+{
+    unsigned int idx, grp, room;
+    int rc;
+
+    for ( idx = from; idx < to; idx++ ) {
+        grp = steps_holder( st, idx );
+        if ( grp == 0 ) {
+            continue;
+        }
+        room = steps_find( st, steps_count( st, grp - 1 ), to, &rc );
+        if ( rc != 0 ) {
+            return -1;
+        }
+        if ( room == NO_ROOM ) {
+            return 1;
+        }
+        if ( steps_stash( st, grp - 1, room ) != 0 ) {
+            return -1;
+        }
+    }
+    if ( steps_flush( st ) != 0 ) {
+        return -1;
+    }
+    for ( idx = from; idx < to && idx < st->end; idx++ ) {
+        if ( st->hold[idx] == 0 && st->disk[idx * 32] != DEL_MARK ) {
+            st->disk[idx * 32] = DEL_MARK;
+            steps_dirty( st, idx / st->per );
+        }
+    }
+    return 0;
+}
+
+/* 1 = written in its new order; 0 = there is no order (only when working
+   it out); -1 = a write failed, or the steps went wrong part way */
+static int steps_run( STEPS *st )
+{
+    unsigned int sec, idx, at = 0, stop, cut, grp, room, old_end, tail, limit;
+    int fail = st->write ? -1 : 0, dirty, rc;
+
+    /* What lies past the end mark is cleared first: a stash that moves
+       the end mark on must bring nothing else into sight. */
+    for ( sec = st->end / st->per; sec < st->secs; sec++ ) {
+        dirty = 0;
+        for ( idx = sec * st->per > st->end ? sec * st->per : st->end;
+              idx < (sec + 1) * st->per && idx < st->nent; idx++ ) {
+            if ( st->disk[idx * 32] != 0 ) {
+                mem_set( st->disk + idx * 32, 0, 32 );
+                dirty = 1;
+            }
+        }
+        if ( dirty && steps_put( st, sec ) != 0 ) {
+            return fail;
+        }
+    }
+
+    for ( sec = 0; sec < st->secs; sec++ ) {
+        stop = (sec + 1) * st->per;
+        while ( at < stop ) {
+            /* a long name of the new order across the end of the sector:
+               where the rest of it goes is cleared first, and the step's
+               stashes keep out of it; with no room for that, the step
+               stops where the long name starts */
+            cut = stop;
+            tail = steps_across( st, stop );
+            if ( tail > stop ) {
+                rc = steps_clear( st, stop, tail );
+                if ( rc < 0 ) {
+                    return fail;
+                }
+                if ( rc > 0 ) {
+                    if ( steps_edge( st, stop ) > at ) {
+                        cut = steps_edge( st, stop );
+                    }
+                    tail = stop;
+                }
+            }
+            limit = cut;
+            /* the kept copies the step would write over and leave not
+               whole anywhere: stashed past the step, or the step ends
+               before the first that cannot be */
+            idx = at;
+            while ( idx < cut ) {
+                if ( steps_holder( st, idx ) == 0 ) {
+                    idx++;
+                    continue;
+                }
+                grp = st->hold[idx] - 1;
+                if ( st->home[grp] == st->start[grp] || st->start[grp + 1] <= cut ) {
+                    idx = st->home[grp] + steps_count( st, grp );   /* safe as it is */
+                    continue;
+                }
+                room = steps_find( st, steps_count( st, grp ), cut == stop ? tail : cut, &rc );
+                if ( rc != 0 ) {
+                    return fail;
+                }
+                if ( room == NO_ROOM ) {
+                    /* a shorter step, all looked at again: one that ends
+                       where an entry of the new order starts */
+                    cut = st->home[grp] > at ? st->home[grp] : at;
+                    idx = at;
+                    if ( steps_edge( st, cut ) > at ) {
+                        cut = steps_edge( st, cut );
+                    } else if ( steps_edge( st, cut ) < cut ) {
+                        /* it would end inside the long name it starts
+                           with: the one in the way goes past that long
+                           name instead, when there is room, and the whole
+                           step is looked at again; when there is none, the
+                           step writes part of the long name */
+                        room = steps_find( st, steps_count( st, grp ),
+                                           st->start[steps_group( st, cut ) + 1], &rc );
+                        if ( rc != 0 || (room != NO_ROOM && steps_stash( st, grp, room ) != 0) ) {
+                            return fail;
+                        }
+                        if ( room != NO_ROOM ) {
+                            cut = limit;
+                        }
+                    }
+                    continue;
+                }
+                if ( steps_stash( st, grp, room ) != 0 ) {
+                    return fail;
+                }
+            }
+            if ( cut == at ) {
+                /* the very next entry is in the way: anywhere past it */
+                if ( steps_holder( st, at ) == 0 ) {
+                    return fail;
+                }
+                grp = st->hold[at] - 1;
+                room = steps_find( st, steps_count( st, grp ), at, &rc );
+                if ( rc != 0 || room == NO_ROOM || steps_stash( st, grp, room ) != 0 ) {
+                    return fail;
+                }
+                continue;
+            }
+
+            /* the stashes, and then the step */
+            if ( steps_flush( st ) != 0 ) {
+                return fail;
+            }
+            dirty = mem_cmp( st->disk + at * 32, st->want + at * 32, (cut - at) * 32 ) != 0;
+            old_end = st->end;
+            if ( dirty ) {
+                mem_cpy( st->disk + at * 32, st->want + at * 32, (cut - at) * 32 );
+                steps_end( st, at, cut );
+            }
+            at = cut;
+            st->front = at;
+            while ( st->done < st->ngroups && st->start[st->done + 1] <= at ) {
+                steps_keep( st, st->done, st->start[st->done], 0 );
+                st->done++;
+            }
+            for ( idx = st->end; idx < old_end; idx++ ) {
+                if ( steps_holder( st, idx ) != 0 ) {
+                    return fail;            /* a kept copy put out of sight */
+                }
+            }
+            if ( dirty && steps_put( st, sec ) != 0 ) {
+                return fail;
+            }
+        }
+    }
+    if ( st->done != st->ngroups || mem_cmp( st->disk, st->want, st->secs * vol.bps ) != 0 ) {
+        return fail;
+    }
+    return 1;
+}
+
+/* The steps worked out ("write" 0) or made (1), from what dir_arrange
+   left: 1, 0 or -1 as steps_run() */
+static int steps_make( DIRBUF *dir, int write )
+{
+    STEPS st;
+    unsigned int idx, grp, part, begin, count;
+    int rc;
+
+    mem_set( &st, 0, sizeof( st ) );
+    st.dir = dir;
+    st.want = dir->data;
+    st.write = write;
+    st.per = vol.bps / 32;
+    st.secs = dir->fixed_root ? vol.root_secs : dir->clus.count * vol.spc;
+    st.nent = dir->nent;
+    st.disk = (uint8_t *)xalloc( st.secs * vol.bps );
+    mem_cpy( st.disk, arranged.old, st.secs * vol.bps );
+    st.hold = (unsigned int *)xzalloc( st.secs * st.per * sizeof( unsigned int ) );
+    st.start = (unsigned int *)xalloc( (arranged.new_end + 1) * sizeof( unsigned int ) );
+    st.home = (unsigned int *)xalloc( (arranged.new_end + 1) * sizeof( unsigned int ) );
+    st.dirty = (uint8_t *)xzalloc( st.secs );
+    st.lo = st.secs;
+    st.freed = (unsigned int *)xalloc( st.per * sizeof( unsigned int ) );
+    st.freed_len = (unsigned int *)xalloc( st.per * sizeof( unsigned int ) );
+    while ( st.end < st.nent && st.disk[st.end * 32] != 0 ) {
+        st.end++;
+    }
+
+    /* the groups of the new order, and each one's kept copy: where it
+       was, which is still whole on the disk */
+    for ( idx = begin = 0; idx < arranged.new_end; idx++ ) {
+        if ( !IS_LFN( st.want + idx * 32 ) ) {
+            st.start[st.ngroups++] = begin;
+            begin = idx + 1;
+        }
+    }
+    st.start[st.ngroups] = begin;
+    rc = begin == arranged.new_end;
+    for ( grp = 0; grp < st.ngroups && rc; grp++ ) {
+        count = steps_count( &st, grp );
+        st.home[grp] = arranged.from[st.start[grp]];
+        for ( part = 0; part < count && rc; part++ ) {
+            idx = st.home[grp] + part;
+            rc = arranged.from[st.start[grp] + part] == idx && idx < st.end && st.hold[idx] == 0 &&
+                 mem_cmp( st.disk + idx * 32, st.want + (st.start[grp] + part) * 32, 32 ) == 0;
+            st.hold[idx] = grp + 1;
+        }
+    }
+    rc = rc ? steps_run( &st ) : write ? -1 : 0;
+    xfree( st.disk );
+    xfree( st.hold );
+    xfree( st.start );
+    xfree( st.home );
+    xfree( st.dirty );
+    xfree( st.freed );
+    xfree( st.freed_len );
+    return rc;
+}
+
+static int rewrite_steps( DIRBUF *dir )
+{
+    int rc = steps_make( dir, 0 );
+
+    return rc == 1 ? steps_make( dir, 1 ) : rc;
+}
+
 /* a directory written where it is */
 int dir_rewrite( unsigned int dirno )
 {
@@ -330,8 +977,16 @@ int dir_rewrite( unsigned int dirno )
     fe_activity( ACT_SORT, first, dir->fixed_root ? 0 : dir->clus.count );
     if ( arranged.old != NULL && arranged.dirno == dirno && arranged.sorted ) {
         rc = rewrite_twice( dir, arranged.old, arranged.old_end, arranged.new_end );
+        if ( rc == 0 ) {
+            rc = rewrite_steps( dir );
+        }
+        if ( rc == 0 ) {
+            /* no order of writes keeps every entry: squeezed, not sorted */
+            unsorted_dirs++;
+            rc = dir_unsort( dirno ) ? 0 : 1;
+        }
     }
-    /* squeezed only, or no room for two: first sector to last (DIRS.C) */
+    /* squeezed only: first sector to last (DIRS.C) */
     rc = rc == 0 ? dir_write_all( dir ) : rc < 0 ? -1 : 0;
     fe_activity( ACT_IDLE, 0, 0 );
     if ( rc != 0 ) {

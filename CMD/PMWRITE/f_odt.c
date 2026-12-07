@@ -2263,6 +2263,7 @@ static void odt_meta( ODT *ctx, XML *xml )
     WDOC *doc = ctx->doc;
     char word[INFO_LEN];
     const char *from;
+    unsigned int have;
     int depth = xml->depth;
 
     while ( xml_child( xml, depth ) ) {
@@ -2279,10 +2280,11 @@ static void odt_meta( ODT *ctx, XML *xml )
             xml_gather( xml, word, INFO_LEN );
             for ( from = word; *from == ' '; from++ ) {
             }
-            if ( doc->keywords[0] && *from ) {
-                str_catn( doc->keywords, ", ", INFO_LEN );
+            have = str_len( doc->keywords );
+            if ( (have && *from && !str_catn( doc->keywords, ", ", INFO_LEN ))
+                 || !str_catn( doc->keywords, from, INFO_LEN ) ) {
+                doc->keywords[have] = 0;        /* a keyword whole or not at all */
             }
-            str_catn( doc->keywords, from, INFO_LEN );
         } else if ( xml_is( xml, NS_META, "keywords" ) ) {
             /* OpenOffice 1 put them in a list of their own */
             continue;

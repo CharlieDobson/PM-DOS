@@ -107,11 +107,25 @@ extern NIC_STATBLOCK net_stats;         /* the card bumps the error and
                                            overflow fields; the core keeps
                                            rx/tx frames, bytes, dropped */
 
-void    *net_alloc( unsigned int bytes );   /* the kernel's, never reclaimed */
+void    *net_alloc( unsigned int bytes );   /* the kernel's; what a load takes
+                                               is given back if the load fails */
 void     net_free( void *block );
 void     net_print( const char *text );
 uint32_t net_ticks( void );
 void     net_delay_us( unsigned int usec ); /* at least that long, by the PIT */
+
+/* a wait measured by the PIT, for a loop that watches memory the card
+   writes (a descriptor, a command block): begin it with the most it may
+   last, then ask net_wait_over between looks, which answers 1 once that
+   long has passed.  A count of passes is no measure of time */
+typedef struct {
+    unsigned int want, got, guard;
+    uint16_t last;
+} NET_WAIT;
+void     net_wait_begin( NET_WAIT *wait, unsigned int usec );
+int      net_wait_over( NET_WAIT *wait );
+#define  NET_TXWAIT_US  100000      /* for a transmit slot: a full ring at
+                                       10 Mbit frees one in 1.2 ms */
 
 /* the PCI bus, for a card that lives on it.  net_pci_find takes a list
    of (vendor, device) pairs ended by {0,0} and returns the first

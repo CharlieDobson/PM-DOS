@@ -1,8 +1,9 @@
 /*
  * NAMES.C - what a character is called, in each of the places that
- * call it something: a glyph's name in a font, its Unicode number, its
- * code in the encodings PDF defines, and the character on a PC's text
- * screen that will do for it.
+ * call it something: a glyph's name in a font, its Unicode number and
+ * its code in the encodings PDF defines.  The character on a PC's text
+ * screen that will do for it is CP.C's (cp_screen), in the screen's
+ * code page.
  *
  * The first 229 names are in the order of the Compact Font Format's
  * standard strings, so that a CFF font's string number below 229 is an
@@ -322,100 +323,4 @@ const char *enc_std_name( int code )
         }
     }
     return NULL;
-}
-
-/* ------------------------------------------------------------------ */
-/* the text screen                                                     */
-/* ------------------------------------------------------------------ */
-
-/* Unicode A0h to FFh in code page 437: a character, or 0 for one that
-   takes more than one, or a letter without its accent */
-static const uint8_t latin1_437[96] = {
-    ' ',  0xAD, 0x9B, 0x9C, '*',  0x9D, '|',  0x15, '"',  0,    0xA6, 0xAE, 0xAA, '-',  0,    '-',
-    0xF8, 0xF1, 0xFD, '3',  '\'', 0xE6, 0x14, 0xFA, ',',  '1',  0xA7, 0xAF, 0xAC, 0xAB, 0,    0xA8,
-    'A',  'A',  'A',  'A',  0x8E, 0x8F, 0x92, 0x80, 'E',  0x90, 'E',  'E',  'I',  'I',  'I',  'I',
-    'D',  0xA5, 'O',  'O',  'O',  'O',  0x99, 'x',  'O',  'U',  'U',  'U',  0x9A, 'Y',  'T',  0xE1,
-    0x85, 0xA0, 0x83, 'a',  0x84, 0x86, 0x91, 0x87, 0x8A, 0x82, 0x88, 0x89, 0x8D, 0xA1, 0x8C, 0x8B,
-    'd',  0xA4, 0x95, 0xA2, 0x93, 'o',  0x94, 0xF6, 'o',  0x97, 0xA3, 0x96, 0x81, 'y',  't',  0x98 };
-
-typedef struct {
-    uint16_t    uni;
-    const char *text;
-} UNITEXT;
-
-static const UNITEXT others[] = {
-    { 0x00A9, "(c)" }, { 0x00AE, "(R)" }, { 0x00BE, "3/4" }, { 0x0131, "i" }, { 0x0141, "L" },
-    { 0x0142, "l" }, { 0x0152, "OE" }, { 0x0153, "oe" }, { 0x0192, "\x9F" }, { 0x02C6, "^" },
-    { 0x02C7, "v" }, { 0x02DC, "~" }, { 0x0393, "\xE2" }, { 0x0394, "\x7F" }, { 0x0398, "\xE9" },
-    { 0x03A3, "\xE4" }, { 0x03A6, "\xE8" }, { 0x03A9, "\xEA" }, { 0x03B1, "\xE0" }, { 0x03B2, "\xE1" },
-    { 0x03B4, "\xEB" }, { 0x03B5, "\xEE" }, { 0x03BC, "\xE6" }, { 0x03C0, "\xE3" }, { 0x03C3, "\xE5" },
-    { 0x03C4, "\xE7" }, { 0x03C6, "\xED" }, { 0x2010, "-" }, { 0x2011, "-" }, { 0x2012, "-" },
-    { 0x2013, "-" }, { 0x2014, "--" }, { 0x2015, "--" }, { 0x2018, "'" }, { 0x2019, "'" },
-    { 0x201A, "," }, { 0x201B, "'" }, { 0x201C, "\"" }, { 0x201D, "\"" }, { 0x201E, "\"" },
-    { 0x2020, "+" }, { 0x2021, "#" }, { 0x2022, "\xF9" }, { 0x2026, "..." }, { 0x2030, "o/oo" },
-    { 0x2032, "'" }, { 0x2033, "\"" }, { 0x2039, "<" }, { 0x203A, ">" }, { 0x2044, "/" },
-    { 0x207F, "\xFC" }, { 0x20AC, "EUR" }, { 0x2122, "(TM)" }, { 0x2190, "<-" }, { 0x2192, "->" },
-    { 0x2212, "-" }, { 0x2215, "/" }, { 0x2217, "*" }, { 0x2219, "\xF9" }, { 0x221A, "\xFB" },
-    { 0x221E, "\xEC" }, { 0x2229, "\xEF" }, { 0x2248, "\xF7" }, { 0x2260, "!=" }, { 0x2261, "\xF0" },
-    { 0x2264, "\xF3" }, { 0x2265, "\xF2" }, { 0x2320, "\xF4" }, { 0x2321, "\xF5" }, { 0x22C5, "\xFA" },
-    { 0x2500, "\xC4" }, { 0x2502, "\xB3" }, { 0x25A0, "\xFE" }, { 0x25AA, "\xFE" }, { 0x25CF, "\xF9" },
-    { 0x25CB, "o" }, { 0x25E6, "o" }, { 0x2666, "\x04" }, { 0xFB00, "ff" }, { 0xFB01, "fi" },
-    { 0xFB02, "fl" }, { 0xFB03, "ffi" }, { 0xFB04, "ffl" }, { 0xFFFD, "?" }
-};
-
-/* A Unicode character as the text screen can show it: the characters
-   into "out" (four at most), and how many.  None for a character that
-   is no character - a soft hyphen's cousins, a private one. */
-int uni_to_cp437( uint16_t uni, char *out )
-{
-    static const char plain[] = "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiJjJjKkk";
-    unsigned int index;
-    int count = 0, base;
-
-    if ( uni < 0x20 ) {
-        if ( uni == 9 ) {
-            out[count++] = ' ';
-        }
-        return count;
-    }
-    if ( uni < 0x7F ) {
-        out[0] = (char)uni;
-        return 1;
-    }
-    if ( uni >= 0xA0 && uni <= 0xFF && latin1_437[uni - 0xA0] ) {
-        out[0] = (char)latin1_437[uni - 0xA0];
-        return 1;
-    }
-    for ( index = 0; index < sizeof( others ) / sizeof( others[0] ); index++ ) {
-        if ( others[index].uni == uni ) {
-            for ( count = 0; others[index].text[count]; count++ ) {
-                out[count] = others[index].text[count];
-            }
-            return count;
-        }
-    }
-    if ( uni >= 0x0100 && uni <= 0x017F ) {
-        /* a Latin letter with something on it: the letter */
-        if ( uni <= 0x0138 ) {
-            out[0] = plain[uni - 0x0100];
-            return 1;
-        }
-        base = uni <= 0x0149 ? "LlLlLlLlLlNnNnNnn"[uni - 0x0139]
-             : uni <= 0x0177 ? "NnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYy"[uni - 0x014A]
-             : "YZzZzZzs"[uni - 0x0178];
-        out[0] = (char)base;
-        return 1;
-    }
-    if ( uni >= 0x2000 && uni <= 0x200A ) {
-        out[0] = ' ';
-        return 1;
-    }
-    if ( uni >= 0xE000 && uni <= 0xF8FF ) {
-        return 0;
-    }
-    if ( (uni >= 0x200B && uni <= 0x200F) || uni == 0xFEFF || uni == 0x00AD ) {
-        return 0;
-    }
-    out[0] = '?';
-    return 1;
 }

@@ -247,6 +247,8 @@ enum {
 int   dir_arrange( unsigned int dirno, int sort );  /* 1 = it has to be written now */
 int   dir_check( unsigned int dirno, int sort );    /* 1 = arranging would change it */
 void  dir_children( unsigned int dirno, int sort, U32LIST *out ); /* in that order */
+int   dir_unsort( unsigned int dirno ); /* the sort given up: squeezed only;
+                                           1 = that still has to be written */
 void  dir_forget( void );
 
 /* what dir_arrange last changed, for whoever has to write it */
@@ -255,16 +257,21 @@ typedef struct {
     int          sorted;        /* not only squeezed: entries went both ways */
     unsigned int old_end, new_end; /* entries in use, before and after */
     uint8_t     *old;           /* the directory as it was */
+    unsigned int *from;         /* each entry of the new order: where it was */
 } ARRANGED;
 extern ARRANGED arranged;
 
-/* MOVE.C: 0, or DFE_READ / DFE_WRITE with nothing changed */
+/* MOVE.C: 0, or DFE_READ / DFE_WRITE with every file still whole: what
+   a write that failed leaves is at the top of MOVE.C */
 int      move_run( unsigned int node, uint32_t before, const uint32_t *src, uint32_t count, uint32_t dst );
 int      move_dir( unsigned int dirno, uint32_t dst );  /* a whole directory, from memory */
 int      dir_rewrite( unsigned int dirno );             /* where it is */
 uint32_t move_limit( void );                            /* the most clusters in one move */
 void     move_done( void );
-extern uint32_t move_error_clus;                        /* the cluster a failure was at */
+extern uint32_t move_error_clus;                        /* the cluster a failure was at,
+                                                           0 = the FAT or a directory */
+extern unsigned int unsorted_dirs;                      /* sorts given up in this run:
+                                                           too full to sort in place */
 
 int   optimize( void );         /* DFE_* */
 int   optimize_needed( void );  /* 1 = the chosen method has work to do */

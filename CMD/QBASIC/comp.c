@@ -208,13 +208,24 @@ static void compile_line_label_only( void )
 /* labels                                                              */
 /* ------------------------------------------------------------------ */
 
+/* "Label not defined" at a reference the compile has already passed */
+static void label_fail( const FIXUP *fix )
+{
+    cc->err->text = fix->text;
+    cc->err->line = fix->line;
+    cc->err->col = fix->col;
+    cc->err->len = fix->len > 0 ? fix->len : 1;
+    str_cpy( cc->err->msg, "Label not defined" );
+    rt_longjmp( &cc->fail, 1 );
+}
+
 static void define_label( int module_level, TOKEN *tok )
 {
     char upper[NAME_MAX + 1];
     SCOPE *scope = (module_level || cc->procscope == NULL) ? &cc->module : cc->procscope;
     SYM *sym;
     FIXUP *fix;
-    int len, i;
+    int len, i, in_fn = cc->in_deffn + 1;
 
     if ( tok->kind == TK_LINENUM ) {
         fmt_dec( (unsigned int)tok->num, 0, upper );
@@ -236,7 +247,11 @@ static void define_label( int module_level, TOKEN *tok )
     }
     sym->addr = c_here();
     sym->data_at = cc->ndata;
+    sym->in_fn = in_fn;                         /* a DEF FN's labels are its own */
     for ( fix = sym->fixups; fix != NULL; fix = fix->next ) {
+        if ( fix->in_fn != in_fn ) {
+            label_fail( fix );                  /* a jump into or out of a DEF FN */
+        }
         c_patch32( fix->at, fix->len < 0 ? sym->data_at : sym->addr );
     }
     sym->fixups = NULL;
@@ -250,13 +265,7 @@ static void check_labels( SCOPE *scope )
     for ( i = 0; i < NBUCKET; i++ ) {
         for ( sym = scope->bucket[i]; sym != NULL; sym = sym->next ) {
             if ( sym->kind == SK_LABEL && sym->addr == NOADDR && sym->fixups != NULL ) {
-                FIXUP *fix = sym->fixups;
-                cc->err->text = fix->text;
-                cc->err->line = fix->line;
-                cc->err->col = fix->col;
-                cc->err->len = fix->len > 0 ? fix->len : 1;
-                str_cpy( cc->err->msg, "Label not defined" );
-                rt_longjmp( &cc->fail, 1 );
+                label_fail( sym->fixups );
             }
         }
     }
@@ -279,6 +288,7 @@ static void emit_data_label( SYM *label )
     fix->line = cc->line;
     fix->col = tok->col;
     fix->len = -(int)tok->len - 1;              /* negative: a DATA number */
+    fix->in_fn = cc->label_in_fn;
     fix->next = label->fixups;
     label->fixups = fix;
     c_emit32( 0 );
@@ -609,6 +619,14 @@ static void call_sub( int parens )
     c_call_back( base );
 }
 
+/* an expression's value that nothing takes: a string's reference goes too */
+static void expr_dropped( void )
+{
+    QTYPE type = expr();                        /* (IS_STRT reads its argument twice) */
+
+    c_op( IS_STRT( type ) ? OP_POPS : OP_POPN );
+}
+
 static void st_call( void )
 {
     if ( c_accept_kw( KW_ABSOLUTE ) ) {
@@ -623,8 +641,7 @@ static void st_call( void )
             } else {
                 cc->tp = save;
                 cc->code_len = at;
-                expr();
-                c_op( OP_POPN );
+                expr_dropped();
             }
             if ( !c_accept( TK_COMMA ) ) {
                 break;
@@ -3532,10 +3549,11 @@ void c_statement( void )
         c_rt( RT_BSAVE );
         return;
     case KW_CLEAR:
-        /* CLEAR [, [, stack]]: the numbers mean nothing here */
+        /* CLEAR [, [, stack]]: the numbers mean nothing here, but they
+           are numbers (a string is QBasic's Type mismatch) */
         while ( !c_at_end() ) {
             if ( !c_accept( TK_COMMA ) ) {
-                expr();
+                expr_dbl();
                 c_op( OP_POPN );
             }
         }

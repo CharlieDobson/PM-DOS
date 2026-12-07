@@ -46,6 +46,12 @@ void  lay_stale( LAY *lay );
 /* bring it up to date with the document.  0 if memory ran out: what
    could not be measured has no lines and is not shown. */
 int   lay_update( LAY *lay );
+/* what lay_update has measured again or moved since this was last
+   asked: 0 for nothing, else 1 and from where to where down the story
+   (a table row, a paragraph or a page's start, whole).  Asking forgets
+   it.  A screen paints that much again after a command that changed
+   more than the caret's paragraph. */
+int   lay_changed( LAY *lay, int *top, int *bottom );
 
 int   lay_width( LAY *lay );            /* what the lines are broken to */
 int   lay_height( LAY *lay );           /* of the whole story */

@@ -13,8 +13,8 @@ void  mem_cpy( void *dst, const void *src, unsigned int len );
 
 unsigned int str_len( const char *str );
 char        *str_cpy( char *dst, const char *src );
-int          str_cpyn( char *dst, const char *src, unsigned int max );  /* 0 = it did not fit */
-int          str_catn( char *dst, const char *src, unsigned int max );  /* 0 = it did not fit */
+int          str_cpyn( char *dst, const char *src, unsigned int max );  /* what fits, ended; 0 = cut */
+int          str_catn( char *dst, const char *src, unsigned int max );  /* what fits, ended; 0 = cut */
 void         str_cpyt( char *dst, const char *src, unsigned int max );  /* what fits, ended */
 int          str_icmp( const char *lhs, const char *rhs );
 int          str_nicmp( const char *lhs, const char *rhs, unsigned int len );

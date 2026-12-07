@@ -365,6 +365,13 @@ void win_set_node( FWIN *win, int node )
     list_show( &win->tree_top, tree_vis_of( win->tree, node ), win_rows( win ) );
 }
 
+/* what to say of a drive tree_get could not read: "not_ready", unless
+   it was memory that ran short */
+static const char *unread_text( int drive, const char *not_ready )
+{
+    return tree_failed( drive ) == -1 ? err_text( -1 ) : not_ready;
+}
+
 /* Another drive in the window: its directories read if they have not
    been, and the directory DOS has as that drive's current one shown. */
 void win_set_drive( FWIN *win, int drive )
@@ -377,7 +384,8 @@ void win_set_drive( FWIN *win, int drive )
     if ( tree == NULL ) {
         path[0] = (char)('A' + drive);
         str_cpy( path + 1, ": cannot be read." );
-        msg_box2( path, "The drive is not ready, or there is no disk in the drive.", MB_OK );
+        msg_box2( path, unread_text( drive, "The drive is not ready, or there is no disk in the drive." ),
+                  MB_OK );
         return;
     }
     win->drive = win->drive_cur = drive;
@@ -388,7 +396,7 @@ void win_set_drive( FWIN *win, int drive )
     win->stale = 1;
     win->cur = win->top = win->anchor = 0;
     flist_free( &win->files );
-    if ( sys_get_cwd( drive, cwd ) == 0 && cwd[0] ) {
+    if ( sys_get_cwd( drive, cwd, sizeof( path ) - 3 ) == 0 && cwd[0] ) {
         path[0] = (char)('A' + drive);
         str_cpy( path + 1, ":\\" );
         str_catn( path, cwd, sizeof( path ) );
@@ -426,7 +434,7 @@ void wins_reread( int drive )
         }
     }
     if ( tree == NULL ) {
-        msg_box( "The drive is not ready.", MB_OK );
+        msg_box( unread_text( drive, "The drive is not ready." ), MB_OK );
     }
 }
 
@@ -853,7 +861,8 @@ static void draw_files( FWIN *win, int focused )
         }
     }
     if ( win->files.count == 0 ) {
-        empty = !win_ok( win ) ? (tree_reading ? "" : "The drive is not ready.")
+        empty = !win_ok( win )
+                ? (tree_reading ? "" : unread_text( win->drive, "The drive is not ready." ))
                 : win->search ? "No files were found."
                 : "No files in this directory.";
         scr_put( win->row_top, left + 3, empty, pal.pane );
@@ -1558,7 +1567,7 @@ static void files_press( FWIN *win, int item )
     } else {
         dest[0] = (char)('A' + drop_drive);
         str_cpy( dest + 1, ":\\" );
-        if ( sys_get_cwd( drop_drive, cwd ) == 0 ) {
+        if ( sys_get_cwd( drop_drive, cwd, sizeof( dest ) - 3 ) == 0 ) {
             str_catn( dest, cwd, sizeof( dest ) );
         }
     }
@@ -1803,7 +1812,7 @@ void shell_main( void )
     drive = sys_get_drive();
     wins[0].drive = wins[0].drive_cur = drive;
     wins[0].tree = tree_get( drive, 0 );
-    if ( win_ok( &wins[0] ) && sys_get_cwd( drive, cwd ) == 0 ) {
+    if ( win_ok( &wins[0] ) && sys_get_cwd( drive, cwd, sizeof( path ) - 3 ) == 0 ) {
         path[0] = (char)('A' + drive);
         str_cpy( path + 1, ":\\" );
         str_catn( path, cwd, sizeof( path ) );

@@ -18,11 +18,10 @@
  *                  coefficients the file itself lists
  *   EXTENSIBLE     code FFFEh, which names one of the above by a GUID
  *
- * MORE THAN TWO CHANNELS ARE MIXED TO TWO: the even-numbered channels
- * to the left, the odd ones to the right.  Wave files keep left first,
- * then right, center, low frequency and the surrounds, so that puts
- * each surround on its own side and splits the center and the bass
- * between them.
+ * MORE THAN TWO CHANNELS ARE MIXED TO TWO by dec_mix (DECTAB.C), with
+ * the weights FLAC uses: wave files keep left first, then right,
+ * center, low frequency and the surrounds, as FLAC does.  Each surround
+ * goes to its own side, and the center and the bass go to both.
  *
  * HALF AND QUARTER RATE are the average of two or four frames, which
  * costs almost nothing here and saves the player a resampler.  One
@@ -44,7 +43,7 @@
 #define WF_IMAADPCM     0x0011
 #define WF_EXTENSIBLE   0xFFFE
 
-#define MAX_CHANNELS    8
+#define MAX_CHANNELS    MIX_MAX_CH      /* as many as dec_mix takes */
 #define MAX_COEFS       32
 #define IN_SIZE         16384UL         /* bytes read at a time */
 
@@ -363,7 +362,7 @@ static int next_frame( WAVSTATE *wav, int32_t *out )
 {
     unsigned int nch = wav->channels, ch, have, made;
     const uint8_t *at;
-    int32_t val, left = 0, right = 0;
+    int32_t val[MAX_CHANNELS], left, right;
 
     if ( wav->tag == WF_IMAADPCM || wav->tag == WF_MSADPCM ) {
         if ( wav->blk_used >= wav->blk_have ) {
@@ -384,12 +383,7 @@ static int next_frame( WAVSTATE *wav, int32_t *out )
             }
         }
         for ( ch = 0; ch < nch; ch++ ) {
-            val = wav->blk[wav->blk_used * nch + ch];
-            if ( ch & 1 ) {
-                right += val;
-            } else {
-                left += val;
-            }
+            val[ch] = wav->blk[wav->blk_used * nch + ch];
         }
         wav->blk_used++;
     } else {
@@ -399,20 +393,15 @@ static int next_frame( WAVSTATE *wav, int32_t *out )
         }
         at = wav->in + wav->in_used;
         for ( ch = 0; ch < nch; ch++ ) {
-            val = pcm_sample( wav, at + ch * (wav->bits / 8) );
-            if ( ch & 1 ) {
-                right += val;
-            } else {
-                left += val;
-            }
+            val[ch] = pcm_sample( wav, at + ch * (wav->bits / 8) );
         }
         wav->in_used += wav->block;
     }
-    if ( nch == 1 ) {
-        right = left;
-    } else if ( nch > 2 ) {
-        left /= (int32_t)((nch + 1) / 2);
-        right /= (int32_t)(nch / 2);
+    if ( nch > 2 ) {
+        dec_mix( val, nch, &left, &right );
+    } else {
+        left = val[0];
+        right = val[nch - 1];
     }
     if ( wav->out_ch == 1 ) {
         out[0] = nch == 1 ? left : (left + right) >> 1;

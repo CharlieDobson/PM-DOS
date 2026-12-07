@@ -500,6 +500,9 @@ int   icon_folder( void );
 int   icon_file( void );
 int   icon_mark( void );
 int   icon_for_name( const char *name );
+int   name_is_archive( const char *name );     /* Enter opens it            */
+int   name_is_text( const char *name );        /* Enter shows it            */
+const char *name_ext( const char *path );      /* last component's, or NULL */
 
 /* ------------------------------------------------------------------ */
 /* COMPDLG.C                                                           */

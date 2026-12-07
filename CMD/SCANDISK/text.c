@@ -303,10 +303,10 @@ void summary_text( TEXT *text )
               st.surf_examined, vol.nclus, st.surf_bad );
         tx_wrap( text, line, LOG_WIDTH );
     }
-    if ( !st.logical_done || vol.map == NULL ) {
+    if ( !st.logical_done || !st.counted || vol.map == NULL ) {
         return;
     }
-    avail = fat_count_free();
+    avail = st.free_clus;
     tx_add( text, "" );
     row( text, vol.nclus, "on the drive in all", 0, NULL, NULL );
     if ( st.hid_cnt ) {

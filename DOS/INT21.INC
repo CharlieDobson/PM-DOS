@@ -2747,8 +2747,10 @@ f3C_file:
         je      f3C_noname
         call    resolve_parent
         jc      oc_nopath               ; a directory on the way, the drive
-        call    rp_plain                ; one name, and no wildcard in it
-        jc      oc_notplain             ; or the root, or ends in "\"
+        call    rp_newname              ; one name, no wildcard, and none of
+        jc      oc_notplain             ; " < > | or a control character
+                                        ; (2, as a wildcard) - or the root,
+                                        ; or it ends in "\"
 
         call    fat_srchname
         jc      f3C_new
@@ -3508,8 +3510,9 @@ mkdir_core:
         je      f39_nopath
         call    resolve_parent
         jc      f39_nopath
-        call    rp_plain                ; one name, and no wildcard in it
-        jc      f39_notplain
+        call    rp_newname              ; one name, no wildcard, and none of
+        jc      f39_notplain            ; " < > | or a control character
+                                        ; (3, as a wildcard)
 
         ; name must be entirely unclaimed, file or directory
         call    fat_srchname
@@ -7134,8 +7137,8 @@ f56_nochain:
         mov     al,[cur_vol]
         cmp     al,[ren_drv]
         jne     f56_notsame
-        call    rp_plain                ; one name, and no wildcard in it
-        jc      f56_nopath
+        call    rp_newname              ; one name, no wildcard, and none of
+        jc      f56_badnew              ; " < > | or a control character
 
         call    fat_srchname
         jnc     f56_taken
@@ -7399,6 +7402,16 @@ fcn_out:
 
 f56_nofile:
         jmp     i21_enofile
+; A NEW NAME THAT CANNOT BE MADE: a wildcard in it, or one of " < > | or
+; a control character (rp_newname).  3 to 56h, as MS-DOS 6.22 answers it;
+; 2 to 7156h, as Windows 98 answers it - each measured 2026-12-06 for
+; every one of those characters, in a long name and an 8.3 one.  A new
+; name that ends in "\" is 3 to both.
+f56_badnew:
+        cmp     byte ptr [rp_noname],0
+        jne     f56_nopath
+        cmp     byte ptr [ebp+F_EAX+1],71h
+        je      f56_nofile
 f56_nopath:
         jmp     i21_enopath
 f56_exists:

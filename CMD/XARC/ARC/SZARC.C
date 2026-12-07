@@ -78,6 +78,10 @@
 /* A folder record: room for four coders with AES-sized properties. */
 #define SZ_FOLDER_RAW_MAX   256
 
+/* The staging buffer of each filter stage in extraction (BCJ, Delta, BCJ2's
+ * output), and of a stored folder's copy.  The memory estimate counts BCJ2's. */
+#define SZ_BCJ_BUF   32768
+
 /*---- Internal structures ------------------------------------------------- *
  * A folder is a small graph of coders.  Every coder is parsed STRUCTURALLY,
  * whatever its id: the layout (coder count, per-coder in/out stream counts,
@@ -138,6 +142,7 @@ typedef struct {
     uint32_t numInStreams;
     uint32_t numPackStreams;/* packed streams this folder consumes           */
     uint32_t firstPackStream;/* index of the first, into a->packSizes[]      */
+    int      firstEntry;    /* first entry stored in this folder, -1 none    */
     /* packed stream n (folder-relative) feeds folder in-stream packToIn[n] */
     uint32_t packToIn[SZ_MAX_FOLDER_STRMS];
     /* bind pair b joins out-stream bpOut[b] to in-stream bpIn[b] */
@@ -203,6 +208,10 @@ struct SzArchive {
  * declaration in C89 and quietly assume the wrong prototype; saying it out
  * loud is what keeps the two builds agreeing. */
 static int SzFolderKey( SzArchive *a, const SzFolder *fo, AesCbcState *cbc );
+
+/* The same for the BCJ2 helper the memory estimate (SzFolderMemCost) asks,
+ * defined with the streaming reader that it serves. */
+static int SzCoderPackIndex( SzArchive *a, SzFolder *fo, int coderIdx );
 
 /*---- Buffer reader over the (decoded) header ----------------------------- */
 typedef struct {
@@ -988,8 +997,18 @@ static int ReadSubStreamsInfo( ParseState *ps )
     id = RdByte( r );
     if ( id == k7zNumUnpackStream )
     {
+        /* Each count is checked as it is read, not only their sum: a sum
+         * of unchecked 32-bit counts can wrap round to a small total, and
+         * the loops below would then fill ps->subs to the true counts, far
+         * past the block sized from the wrapped one.  At most SZ_MAX_FOLDERS
+         * counts of at most ARC_MAX_ENTRIES each cannot wrap. */
         for ( f = 0; f < a->numFolders; f++ )
+        {
             a->numUnpack[f] = RdNum( r );
+            if ( r->err ) return SZ_ERR_TOOBIG;
+            rc = ArcCheckEntryCount( a->numUnpack[f] );
+            if ( rc != SZ_OK ) return rc;
+        }
         id = RdByte( r );
     }
 
@@ -1234,7 +1253,11 @@ static int ReadFilesInfo( ParseState *ps )
         switch ( propType )
         {
         case k7zEmptyStream:
+            /* Counted afresh each time: a second EmptyStream property must
+             * not add to the first, or EmptyFile below would read more bits
+             * than emptyFile[] has room for. */
             RdBits( r, emptyStream, numFiles );
+            numEmptyStreams = 0;
             for ( i = 0; i < numFiles; i++ )
                 if ( emptyStream[i] ) numEmptyStreams++;
             break;
@@ -1325,15 +1348,23 @@ static int ReadFilesInfo( ParseState *ps )
         r->p = next;       /* resync to the declared property end */
     }
 
-    /* Map files to substreams / mark directories and empty files. */
+    /* Map files to substreams / mark directories and empty files.  Each
+     * folder also notes its first entry, which is the one SzEntryPacked
+     * reports the folder's packed size on. */
     {
         uint32_t subIdx = 0, emptyIdx = 0;
+        for ( i = 0; i < a->numFolders; i++ )
+            a->folders[i].firstEntry = -1;
         for ( i = 0; i < numFiles; i++ )
         {
             if ( !emptyStream[i] )
             {
+                SzFolder *fo;
                 if ( subIdx >= ps->numSubs )
                     return SZ_ERR_FORMAT;
+                fo = &a->folders[ps->subs[subIdx].folder];
+                if ( fo->firstEntry < 0 )
+                    fo->firstEntry = (int)i;
                 a->entries[i].folderIndex    = (int)ps->subs[subIdx].folder;
                 a->entries[i].offsetInFolder = ps->subs[subIdx].offsetInFolder;
                 a->entries[i].size           = ps->subs[subIdx].size;
@@ -1556,36 +1587,108 @@ static uint32_t SzDictCost( uint32_t dictSize, uint32_t unpackSize )
     return dictSize;
 }
 
-/*---- What one folder's dictionary will cost, from its coder props --------- *
- * The same arithmetic the three decode sites do inline, gathered in one place
- * so SzMemNeeded below cannot drift from what actually gets allocated.
+/* x + y, held at 0xFFFFFFFF rather than wrapping: memory figures and packed
+ * totals added from header fields must not come out small. */
+static uint32_t SzAddSat( uint32_t x, uint32_t y )
+{
+    return ( x > 0xFFFFFFFFUL - y ) ? 0xFFFFFFFFUL : x + y;
+}
+
+/*---- The dictionary an LZMA or LZMA2 coder's props declare ---------------- *
+ * The one place the props are turned into a size: LZMA keeps it in bytes 1-4,
+ * LZMA2 in one byte (40 = 4 GB - 1).  SZ_ERR_UNSUPPORTED for props this
+ * decoder cannot read.  Every decode site and SzMemNeeded below ask this, so
+ * the estimate cannot drift from what actually gets allocated.
  *-------------------------------------------------------------------------- */
+static int SzPropsDict( int lzma2, const uint8_t *props, uint32_t propsSize,
+                        uint32_t *dictSize )
+{
+    if ( lzma2 )
+    {
+        if ( propsSize < 1 || props[0] > 40 ) return SZ_ERR_UNSUPPORTED;
+        *dictSize = ( props[0] == 40 )
+            ? 0xFFFFFFFFUL
+            : ( (uint32_t)( 2 | ( props[0] & 1 ) ) << ( props[0] / 2 + 11 ) );
+        return SZ_OK;
+    }
+    if ( propsSize < 5 ) return SZ_ERR_UNSUPPORTED;
+    *dictSize = props[1] | ( (uint32_t)props[2] << 8 ) |
+              ( (uint32_t)props[3] << 16 ) | ( (uint32_t)props[4] << 24 );
+    return SZ_OK;
+}
+
+/* The same, weighed against this machine before a decode: SZ_ERR_NORAM when
+ * the window the decoder will really allocate (SzDictCost) is over budget. */
+static int SzDictCheck( int lzma2, const uint8_t *props, uint32_t propsSize,
+                        uint32_t unpackSize, uint32_t *dictSize )
+{
+    int rc = SzPropsDict( lzma2, props, propsSize, dictSize );
+
+    if ( rc == SZ_OK && SzDictCost( *dictSize, unpackSize ) > SZ_MAX_DICT_SIZE )
+        rc = SZ_ERR_NORAM;
+    return rc;
+}
+
+/*---- What one folder's dictionary will cost, from its coder props --------- */
 static uint32_t SzFolderDictCost( const SzFolder *fo )
 {
-    if ( fo->method == SZ_M_LZMA && fo->propsSize >= 5 )
+    uint32_t dictSize;
+
+    if ( fo->method != SZ_M_LZMA && fo->method != SZ_M_LZMA2 )
+        return 0;                           /* stored, or nothing we decode */
+    if ( SzPropsDict( fo->method == SZ_M_LZMA2, fo->props, fo->propsSize,
+                      &dictSize ) != SZ_OK )
+        return 0;
+    return SzDictCost( dictSize, fo->mainUnpackSize );
+}
+
+/* A packed stream's size by its absolute index, 0 for none. */
+static uint32_t SzPackSizeAt( SzArchive *a, int packIdx )
+{
+    if ( packIdx < 0 || (uint32_t)packIdx >= a->numPackStreams ) return 0;
+    return a->packSizes[packIdx];
+}
+
+/*---- What one folder costs to extract -------------------------------------- *
+ * Its dictionary, and for BCJ2 the side streams as well.  SzStreamFolderEx
+ * decodes the CALL and JUMP streams whole and reads the rc stream whole before
+ * the main coder starts, and holds all three and a SZ_BCJ_BUF stage for the
+ * whole main decode.  They grow with the folder - 4 bytes for every CALL and
+ * JMP it converted - and their sizes are in the header.  Each side stream is
+ * decoded from a buffer of its packed bytes, and with a small main dictionary
+ * that moment can be the larger, so the cost is the largest of the three.
+ *-------------------------------------------------------------------------- */
+static uint32_t SzFolderMemCost( SzArchive *a, SzFolder *fo )
+{
+    uint32_t cost = SzFolderDictCost( fo );
+
+    if ( fo->isBcj2 )
     {
-        uint32_t dictSize = fo->props[1] | ( (uint32_t)fo->props[2] << 8 ) |
-                          ( (uint32_t)fo->props[3] << 16 ) |
-                          ( (uint32_t)fo->props[4] << 24 );
-        return SzDictCost( dictSize, fo->mainUnpackSize );
+        uint32_t callOut = fo->coders[fo->bcj2Call].unpackSize;
+        uint32_t jumpOut = fo->coders[fo->bcj2Jump].unpackSize;
+        uint32_t callIn  = SzPackSizeAt( a, SzCoderPackIndex( a, fo, fo->bcj2Call ) );
+        uint32_t jumpIn  = SzPackSizeAt( a, SzCoderPackIndex( a, fo, fo->bcj2Jump ) );
+        uint32_t rcIn    = SzPackSizeAt( a, (int)( fo->firstPackStream + fo->bcj2RcPack ) );
+        uint32_t held    = SzAddSat( callOut, jumpOut );
+        uint32_t step;
+
+        /* the main decode, with the three side streams and the stage held */
+        cost = SzAddSat( cost, SzAddSat( held, SzAddSat( rcIn, SZ_BCJ_BUF ) ) );
+        step = SzAddSat( callIn, callOut );         /* CALL being decoded   */
+        if ( step > cost ) cost = step;
+        step = SzAddSat( held, jumpIn );            /* JUMP, CALL kept      */
+        if ( step > cost ) cost = step;
     }
-    if ( fo->method == SZ_M_LZMA2 && fo->propsSize >= 1 && fo->props[0] <= 40 )
-    {
-        uint8_t  pbyte    = fo->props[0];
-        uint32_t dictSize = ( pbyte == 40 )
-            ? 0xFFFFFFFFUL
-            : ( (uint32_t)( 2 | ( pbyte & 1 ) ) << ( pbyte / 2 + 11 ) );
-        return SzDictCost( dictSize, fo->mainUnpackSize );
-    }
-    return 0;                               /* stored, or nothing we decode */
+    return cost;
 }
 
 /*---- The largest single extraction this archive will ask for -------------- *
  * Extraction to disk STREAMS a folder (LzmaDecodeStream / Lzma2DecodeStream),
  * so the dictionary is the whole story - there is no packed buffer and no
- * output buffer to add to it.  The answer is therefore the biggest dictionary
- * any one folder will allocate, and folders are decoded one at a time, so
- * they do not add up.
+ * output buffer to add to it - except for a BCJ2 folder, whose side streams
+ * are held whole (SzFolderMemCost).  The answer is therefore the biggest cost
+ * of any one folder, and folders are decoded one at a time, so they do not
+ * add up.
  *
  * Measured against the tracking allocator: a .7z whose largest folder costs a
  * 64 MB dictionary peaks at 65.7 MB with a 64 MB largest block, and one at
@@ -1601,7 +1704,7 @@ uint32_t SzMemNeeded( SzArchive *a )
     {
         uint32_t c;
         if ( a->folders[i].unsupported ) continue;
-        c = SzFolderDictCost( &a->folders[i] );
+        c = SzFolderMemCost( a, &a->folders[i] );
         if ( c > best ) best = c;
     }
     return best;
@@ -1670,41 +1773,19 @@ static int DecodeFolder( SzArchive *a, uint32_t fIdx, uint8_t **outBufOut )
         }
         else if ( fo->method == SZ_M_LZMA )
         {
-            if ( fo->propsSize < 5 )
-                rc = SZ_ERR_UNSUPPORTED;
-            else
-            {
-                uint32_t dictSize = fo->props[1] | ( (uint32_t)fo->props[2] << 8 ) |
-                                  ( (uint32_t)fo->props[3] << 16 ) |
-                                  ( (uint32_t)fo->props[4] << 24 );
-                if ( SzDictCost( dictSize, mainSize ) > SZ_MAX_DICT_SIZE )
-                    rc = SZ_ERR_NORAM;
-                else
-                    rc = LzmaDecode( fo->props, fo->propsSize,
-                                     packBuf, packSize, outBuf, mainSize );
-            }
+            uint32_t dictSize;
+            rc = SzDictCheck( 0, fo->props, fo->propsSize, mainSize, &dictSize );
+            if ( rc == SZ_OK )
+                rc = LzmaDecode( fo->props, fo->propsSize,
+                                 packBuf, packSize, outBuf, mainSize );
         }
         else /* SZ_M_LZMA2 */
         {
-            if ( fo->propsSize < 1 )
-                rc = SZ_ERR_UNSUPPORTED;
-            else
-            {
-                uint8_t pbyte = fo->props[0];
-                if ( pbyte > 40 )
-                    rc = SZ_ERR_UNSUPPORTED;
-                else
-                {
-                    uint32_t dictSize = ( pbyte == 40 )
-                        ? 0xFFFFFFFFUL
-                        : ( (uint32_t)( 2 | ( pbyte & 1 ) ) << ( pbyte / 2 + 11 ) );
-                    if ( SzDictCost( dictSize, mainSize ) > SZ_MAX_DICT_SIZE )
-                        rc = SZ_ERR_NORAM;
-                    else
-                        rc = Lzma2Decode( pbyte, packBuf, packSize,
-                                          outBuf, mainSize );
-                }
-            }
+            uint32_t dictSize;
+            rc = SzDictCheck( 1, fo->props, fo->propsSize, mainSize, &dictSize );
+            if ( rc == SZ_OK )
+                rc = Lzma2Decode( fo->props[0], packBuf, packSize,
+                                  outBuf, mainSize );
         }
 
         if ( rc == SZ_OK && fo->filter == SZ_F_BCJ_X86 )
@@ -2045,21 +2126,33 @@ const char *SzEntryMethod( SzArchive *a, int index )
     return buf;
 }
 
+/* The folder's packed size, reported on its first member only.  It is the
+ * sum of every packed stream the folder owns - four for BCJ2 - and those
+ * start at firstPackStream, not at the folder's own number: past a BCJ2
+ * folder the two no longer match. */
 uint32_t SzEntryPacked( SzArchive *a, int index )
 {
-    SzEntry *e;
-    int      i;
+    SzEntry  *e;
+    SzFolder *fo;
+    uint32_t  sum = 0, k;
 
     if ( !a || index < 0 || index >= a->numEntries )
         return 0xFFFFFFFFUL;
     e = &a->entries[index];
-    if ( e->folderIndex < 0 )
+    if ( e->folderIndex < 0 || (uint32_t)e->folderIndex >= a->numFolders )
         return 0xFFFFFFFFUL;
-    /* report the folder's pack size only on its first member */
-    for ( i = 0; i < index; i++ )
-        if ( a->entries[i].folderIndex == e->folderIndex )
-            return 0xFFFFFFFFUL;
-    return a->packSizes[e->folderIndex];
+    fo = &a->folders[e->folderIndex];
+    if ( fo->firstEntry != index )
+        return 0xFFFFFFFFUL;
+    for ( k = 0; k < fo->numPackStreams; k++ )
+    {
+        uint32_t p = fo->firstPackStream + k;
+        if ( p >= a->numPackStreams ) break;
+        sum = SzAddSat( sum, a->packSizes[p] );
+    }
+    /* 0xFFFFFFFF is the "nothing to report" answer, so a full one stops
+     * just short of it. */
+    return ( sum == 0xFFFFFFFFUL ) ? 0xFFFFFFFEUL : sum;
 }
 
 int SzOpen( const char *path, SzArchive **out )
@@ -2400,7 +2493,6 @@ static int SzFolderKey( SzArchive *a, const SzFolder *fo, AesCbcState *cbc )
 }
 
 /*---- BCJ x86 stage: filters the decoder's output on its way to the sink --- */
-#define SZ_BCJ_BUF   32768
 
 typedef struct {
     SzBcj    st;
@@ -2725,37 +2817,16 @@ static int SzDecodeSubCoder( SzArchive *a, SzFolder *fo, int coderIdx,
         if ( packSize != unpackSize ) rc = SZ_ERR_DATA;
         else memcpy( dst, packBuf, unpackSize );
     }
-    else if ( cd->kind == SZ_C_LZMA )
+    else if ( cd->kind == SZ_C_LZMA || cd->kind == SZ_C_LZMA2 )
     {
-        if ( cd->propsSize < 5 ) rc = SZ_ERR_UNSUPPORTED;
-        else
-        {
-            uint32_t dictSize = cd->props[1] | ( (uint32_t)cd->props[2] << 8 ) |
-                              ( (uint32_t)cd->props[3] << 16 ) |
-                              ( (uint32_t)cd->props[4] << 24 );
-            if ( SzDictCost( dictSize, unpackSize ) > SZ_MAX_DICT_SIZE )
-                 rc = SZ_ERR_NORAM;
-            else rc = LzmaDecode( cd->props, cd->propsSize,
-                                  packBuf, packSize, dst, unpackSize );
-        }
-    }
-    else if ( cd->kind == SZ_C_LZMA2 )
-    {
-        if ( cd->propsSize < 1 ) rc = SZ_ERR_UNSUPPORTED;
-        else
-        {
-            uint8_t pb = cd->props[0];
-            if ( pb > 40 ) rc = SZ_ERR_UNSUPPORTED;
-            else
-            {
-                uint32_t dictSize = ( pb == 40 )
-                    ? 0xFFFFFFFFUL
-                    : ( (uint32_t)( 2 | ( pb & 1 ) ) << ( pb / 2 + 11 ) );
-                if ( SzDictCost( dictSize, unpackSize ) > SZ_MAX_DICT_SIZE )
-                     rc = SZ_ERR_NORAM;
-                else rc = Lzma2Decode( pb, packBuf, packSize, dst, unpackSize );
-            }
-        }
+        int      lzma2 = ( cd->kind == SZ_C_LZMA2 );
+        uint32_t dictSize;
+
+        rc = SzDictCheck( lzma2, cd->props, cd->propsSize, unpackSize, &dictSize );
+        if ( rc == SZ_OK )
+            rc = lzma2 ? Lzma2Decode( cd->props[0], packBuf, packSize, dst, unpackSize )
+                       : LzmaDecode( cd->props, cd->propsSize,
+                                     packBuf, packSize, dst, unpackSize );
     }
     else
         rc = SZ_ERR_UNSUPPORTED;
@@ -3208,45 +3279,25 @@ static int SzStreamFolderEx( SzArchive *a, uint32_t fIdx, const char *destDir,
         }
         else if ( fo->method == SZ_M_LZMA )
         {
-            if ( fo->propsSize < 5 )
-                rc = SZ_ERR_UNSUPPORTED;
-            else
-            {
-                uint32_t dictSize = fo->props[1] | ( (uint32_t)fo->props[2] << 8 ) |
-                                  ( (uint32_t)fo->props[3] << 16 ) |
-                                  ( (uint32_t)fo->props[4] << 24 );
-                if ( SzDictCost( dictSize, fo->mainUnpackSize ) > SZ_MAX_DICT_SIZE )
-                    rc = SZ_ERR_NORAM;
-                else
-                    rc = LzmaDecodeStream( fo->props, fo->propsSize,
-                                           SzReadPacked, &src, packSize,
-                                           fo->mainUnpackSize, dictSize,
-                                           emit, emitUser );
-            }
+            uint32_t dictSize;
+            rc = SzDictCheck( 0, fo->props, fo->propsSize, fo->mainUnpackSize,
+                              &dictSize );
+            if ( rc == SZ_OK )
+                rc = LzmaDecodeStream( fo->props, fo->propsSize,
+                                       SzReadPacked, &src, packSize,
+                                       fo->mainUnpackSize, dictSize,
+                                       emit, emitUser );
         }
         else /* SZ_M_LZMA2 */
         {
-            if ( fo->propsSize < 1 )
-                rc = SZ_ERR_UNSUPPORTED;
-            else
-            {
-                uint8_t pbyte = fo->props[0];
-                if ( pbyte > 40 )
-                    rc = SZ_ERR_UNSUPPORTED;
-                else
-                {
-                    uint32_t dictSize = ( pbyte == 40 )
-                        ? 0xFFFFFFFFUL
-                        : ( (uint32_t)( 2 | ( pbyte & 1 ) ) << ( pbyte / 2 + 11 ) );
-                    if ( SzDictCost( dictSize, fo->mainUnpackSize ) > SZ_MAX_DICT_SIZE )
-                        rc = SZ_ERR_NORAM;
-                    else
-                        rc = Lzma2DecodeStream( pbyte,
-                                                SzReadPacked, &src, packSize,
-                                                fo->mainUnpackSize, dictSize,
-                                                emit, emitUser );
-                }
-            }
+            uint32_t dictSize;
+            rc = SzDictCheck( 1, fo->props, fo->propsSize, fo->mainUnpackSize,
+                              &dictSize );
+            if ( rc == SZ_OK )
+                rc = Lzma2DecodeStream( fo->props[0],
+                                        SzReadPacked, &src, packSize,
+                                        fo->mainUnpackSize, dictSize,
+                                        emit, emitUser );
         }
     }
 
@@ -4172,6 +4223,7 @@ static int SzdFinish( SzdJob *j, HBuf *h, long base )
         SzdOut       o;
         uint8_t      lzProps[5], aesProps[SZD_AES_PROPS], iv[16];
         uint32_t     inT = 0, outT = 0;
+        int          prc = SZ_OK;           /* how the packing itself went */
 
         memset( &o, 0, sizeof( o ) );
         o.mem = &packed;
@@ -4185,13 +4237,22 @@ static int SzdFinish( SzdJob *j, HBuf *h, long base )
         LzmaEncPropsInit( &p, SzwDictFor( hdrLen ) );
         LzmaEncPropsBytes( &p, lzProps );
         if ( rc == SZ_OK )
-            rc = LzmaEncode( &p, SzdMemRead, &m, SzdPut, &o, 0, 0, &inT, &outT );
-        if ( rc == SZ_OK && !SzdPutEnd( &o ) ) rc = SZ_ERR_MEMORY;
-        if ( rc == SZ_OK && packed.failed )   rc = SZ_ERR_MEMORY;
+            prc = LzmaEncode( &p, SzdMemRead, &m, SzdPut, &o, 0, 0, &inT, &outT );
+        if ( prc == SZ_OK && !SzdPutEnd( &o ) ) prc = SZ_ERR_MEMORY;
+        if ( prc == SZ_OK && packed.failed )   prc = SZ_ERR_MEMORY;
+
+        /* The packing runs from memory to memory, so it fails only for want
+         * of memory - the encoder alone wants over a megabyte, even for a
+         * small header.  A plain header is then written as it is, just as
+         * SzWriteArchive does when it makes an archive; the delete has done
+         * all its work by now and is not thrown away over an option.  An
+         * encrypted header has to be packed, so there the failure stands. */
+        if ( prc != SZ_OK && j->a->hdrEncrypted )
+            rc = prc;
 
         /* Plain, a header has to be worth packing; encrypted, it is packed
          * whatever the saving, since that is how it gets encrypted. */
-        if ( rc == SZ_OK && ( o.rk || o.written + 32 < hdrLen ) )
+        if ( rc == SZ_OK && prc == SZ_OK && ( o.rk || o.written + 32 < hdrLen ) )
         {
             HByte( &rec, k7zEncodedHeader );
             HByte( &rec, k7zPackInfo );

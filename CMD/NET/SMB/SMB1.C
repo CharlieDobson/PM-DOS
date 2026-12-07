@@ -294,6 +294,7 @@ static int nbt_session_request( smb1_client *cl, const char *server )
 
 #define CAP_NT_SMBS   0x00000010UL
 #define CAP_NT_STATUS 0x00000040UL
+#define CAP_LARGE_WRITEX 0x00008000UL   /* WRITE_ANDX may pass MaxBufferSize */
 
 /* the dialects offered, oldest first; the server answers with the index
    of the newest one it speaks.  All but the last are LAN Manager
@@ -615,6 +616,17 @@ static uint32_t dos_utime( unsigned int date, unsigned int time )
 
 #define SEARCH_ENTRY  43            /* key 21, attr 1, time 2, date 2, size 4, name 13 */
 
+/* the answer to the first SEARCH or FIND_FIRST2 that matched nothing in a
+   directory that is there: STATUS_NO_SUCH_FILE (Windows and Samba's),
+   STATUS_NO_MORE_FILES, or LAN Manager's "file not found" (2) and "no
+   more files" (18).  An empty listing, not a failure; the path-not-found
+   answers stay failures. */
+static int no_match( uint32_t status )
+{
+    return status == 0xC000000FUL || status == 0x80000006UL ||
+           status == 0x00020001UL || status == 0x00120001UL;
+}
+
 /* SEARCH (0x81) the whole directory: the first call names "\dir\????????.???",
    each next one carries the last entry's resume key.  The server ends the
    search itself when it runs out ("no more files", or a count of 0). */
@@ -656,7 +668,7 @@ static int list_dir_search( smb1_client *cl, const char *dir,
         if ( cl->last_status != 0 ) {
             /* "no more files" (18) or "file not found" (2): the end, or an
                empty directory */
-            if ( cl->last_status == 0x00120001UL || cl->last_status == 0x00020001UL ) return 0;
+            if ( no_match( cl->last_status ) ) return 0;
             return first ? -1 : 0;
         }
         if ( r_wordcount( cl ) < 1 ) return -1;
@@ -897,7 +909,11 @@ int smb1_list_dir( smb1_client *cl, const char *dir, const char *pattern,
                 level = FIND_DIR_LEVEL;
                 continue;
             }
-            if ( first ) rc = -1;                    /* FINDFIRST failed */
+            /* NOTHING MATCHED is an empty listing, as SEARCH's is above.
+               Until 2026-12-06 it failed here, and a name that is not
+               there read as "no such directory" on a Windows or Samba
+               server: 4300h, 4301h, DEL and REN said 3 for MS-DOS's 2 */
+            if ( first && !no_match( cl->last_status ) ) rc = -1;   /* FINDFIRST failed */
             break;                                   /* NEXT: no more (ok) */
         }
 
@@ -1115,6 +1131,16 @@ int smb1_write( smb1_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t of
         if ( len > cl->max_buffer - 64 ) len = cl->max_buffer - 64;
         return write_core( cl, fh, off_lo, buf, len );
     }
+    /* NO MORE THAN THE SERVER SAID IT TAKES: its MaxBufferSize is the whole
+       message, and WRITE_ANDX's own part of it is 64 bytes (header, 14
+       words, the count and a pad byte) - unless it said CAP_LARGE_WRITEX.
+       Until 2026-12-06 up to 8,064 bytes went to every NT-dialect server,
+       one that announced 4,356 as well (SMB-8).  A READ_ANDX answer is
+       bounded by our own MaxBufferSize, so a read is not clipped here. */
+    if ( !( cl->capabilities & CAP_LARGE_WRITEX ) && len > cl->max_buffer - 64 ) {
+        len = cl->max_buffer - 64;
+    }
+    if ( len <= 0 ) return -1;
     p = smb1_begin( cl, 0x2F );                       /* WRITE_ANDX */
     w = p + 1;
 

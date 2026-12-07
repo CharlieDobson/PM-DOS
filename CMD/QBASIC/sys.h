@@ -42,6 +42,7 @@
 #define ERR_SHARE       32
 #define ERR_EXISTS      80
 #define ERR_DISKFULL    112
+#define ERR_TOOLONG     206     /* a name or path longer than the room for it */
 
 #ifdef PATH_MAX
 #undef PATH_MAX                 /* the host build's C library has its own */
@@ -158,7 +159,7 @@ void  sys_find_close( uint32_t handle );
 int   sys_get_drive( void );
 void  sys_set_drive( int drv );
 int   sys_drive_valid( int drv );
-int   sys_get_cwd( int drv, char *buf );    /* "DIR\SUB", no drive, no lead '\' */
+int   sys_get_cwd( int drv, char *buf, unsigned int max ); /* "DIR\SUB", no drive, no lead '\' */
 int   sys_chdir( const char *path );
 int   sys_truename( const char *path, char *out, int form );
 int   sys_disk_free( int drv, uint32_t *bytes );

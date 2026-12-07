@@ -38,6 +38,7 @@ typedef struct FIXUP {
     int          text;          /* where the reference was, for the error */
     unsigned int line;
     int          col, len;
+    int          in_fn;         /* the label it may reach: 1 + a DEF FN, 0 outside one */
 } FIXUP;
 
 typedef struct SYM {
@@ -55,6 +56,7 @@ typedef struct SYM {
     unsigned int cstr;                /* SK_CONST string: its constant number */
     unsigned int addr;                /* SK_LABEL: where, or NOADDR */
     unsigned int data_at;             /* SK_LABEL: the DATA item RESTORE goes to */
+    int          in_fn;               /* SK_LABEL: 1 + the DEF FN it is in, 0 for none */
     FIXUP       *fixups;
     int          rec;                 /* SK_TYPE: its number */
 } SYM;
@@ -172,6 +174,7 @@ typedef struct {
     int32_t       lineno;       /* the last line number, for ERL */
     int           uses_events;
     int           in_deffn;     /* the DEF FN being compiled, or -1 */
+    int           label_in_fn;  /* the last c_label_ref's FIXUP.in_fn, for its emit */
     int           sl_then;      /* one-line IFs whose THEN part is being read */
     SCOPE        *deffn_scope;
     unsigned int  pending_data_label;
