@@ -342,7 +342,7 @@ int undo_disk( void )
     if ( held ) {
         ui_working( tx_ud_write );
         while ( held_read( &prog, self ) ) {
-            rc = copy_retry_box( tx_cperr_read, self );
+            rc = copy_retry_box( tx_cperr_read, self, tx_ud_skip );
             plat_vol_remount( drive );  /* a disk put back is seen */
             if ( !rc ) {
                 return 1;
@@ -353,7 +353,7 @@ int undo_disk( void )
     disk_boot = (uint8_t *)xalloc( 512 );
     path_join( path, olddos, "BOOTSECT.DOS", sizeof( path ) );
     while ( read_sector_file( path, boot ) ) {
-        if ( !copy_retry_box( tx_cperr_read, path ) ) {
+        if ( !copy_retry_box( tx_cperr_read, path, tx_ud_skip ) ) {
             if ( held ) {
                 held_free( &prog );
             }
@@ -444,9 +444,11 @@ int undo_finish( void )
 }
 
 /* ------------------------------------------------------------------ */
-/* UNINSTAL                                                            */
+/* UNINSTAL - the 16-bit half's alone: the Uninstall disk starts the   */
+/* old DOS, and only the MS-DOS program can run there (HALF32, PLAT.H) */
 /* ------------------------------------------------------------------ */
 
+#if !HALF32
 typedef struct {
     char product[16];
     char olddos[PATHLEN];
@@ -680,3 +682,4 @@ int uninstall_main( void )
     plat_restart();
     return 0;
 }
+#endif

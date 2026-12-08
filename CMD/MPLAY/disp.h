@@ -32,17 +32,17 @@
  *
  * THE PALETTE IS A CONTRACT.  A pixel is a number:
  *
- *      0 to 15     the sixteen VGA colours (black, blue, green, cyan,
+ *      0 to 15     the sixteen VGA colors (black, blue, green, cyan,
  *                  red, magenta, brown, light grey, dark grey and the
  *                  bright eight, white last)
- *     16 to 231    a colour cube: 16 + 36 * red + 6 * green + blue,
+ *     16 to 231    a color cube: 16 + 36 * red + 6 * green + blue,
  *                  each 0 to 5 and standing for 0, 51, 102, 153, 204
  *                  and 255
  *    232 to 255    24 greys: level 8 + 10 * n
  *
  * gfx_colors is 256 when all of them can be shown and 16 when only the
  * first sixteen can (a planar mode); gfx_rgb gives the nearest number
- * there is for a colour either way.  In a 16-colour mode a pixel's
+ * there is for a color either way.  In a 16-color mode a pixel's
  * upper four bits are not shown.
  *
  * COORDINATES.  Cells are (row, col) from 0.  Pixels are (x, y) from
@@ -92,9 +92,9 @@ void  scr_resume( void );
 /*                                                                     */
 /*   DB_LFB8     a VBE linear frame buffer, a byte a pixel             */
 /*   DB_LFBHI    a VBE linear frame buffer of 15, 16, 24 or 32 bits a  */
-/*               pixel - still 256 colours to the program, turned into */
+/*               pixel - still 256 colors to the program, turned into  */
 /*               the screen's pixels as they are copied out            */
-/*   DB_PLANAR   the VGA's own 16-colour planes: 640x480 is BIOS mode  */
+/*   DB_PLANAR   the VGA's own 16-color planes: 640x480 is BIOS mode   */
 /*               12h, 800x600 BIOS mode 6Ah where the card has it      */
 /*                                                                     */
 /* A mode on the list can still fail to set (some BIOSes list what     */
@@ -153,7 +153,7 @@ int   disp_error( void );       /* why the last disp_set_mode returned 0 */
 #define CELL_W          8       /* a cell on a graphics screen, in pixels */
 #define CELL_H          16
 
-/* an attribute is a text screen's: the text colour in the low four
+/* an attribute is a text screen's: the text color in the low four
    bits, the background in the high four - sixteen of each on a
    graphics screen, eight backgrounds on a text one */
 #define ATTR( fg, bg )  ((uint8_t)(((bg) << 4) | (fg)))
@@ -165,8 +165,8 @@ int   disp_error( void );       /* why the last disp_set_mode returned 0 */
 #define CELLF_LEFT      0x10000000UL
 #define CELLF_RIGHT     0x20000000UL
 #define CELLF_UNDER     0x40000000UL    /* the character underlined */
-/* ...and what colour those lines are.  With neither of these they are
-   the cell's text colour; CELLF_RAISE makes the top and left ones white
+/* ...and what color those lines are.  With neither of these they are
+   the cell's text color; CELLF_RAISE makes the top and left ones white
    and the bottom and right ones dark grey, so that a run of cells
    stands out of the screen like a button, CELLF_SINK the other way round,
    like a well; both together (CELLF_FRAME) make them all black. */
@@ -201,7 +201,7 @@ void  scr_box( int top, int left, int bottom, int right, uint8_t attr );
 
 /* the shadow a box casts: two columns to its right and a row below
    take "attr" and keep their characters.  A pane's pixels under a
-   shadow are covered by plain cells of that colour. */
+   shadow are covered by plain cells of that color. */
 void  scr_shadow( int top, int left, int bottom, int right, uint8_t attr );
 
 /* The cursor of the cells: CUR_HIDE, CUR_LINE or CUR_BLOCK at a cell.
@@ -214,7 +214,7 @@ uint32_t scr_cell( int row, int col );  /* what was drawn there: character in bi
 void     scr_flush( void );             /* what changed, to the screen */
 void     scr_repaint( void );           /* the next scr_flush sends everything again */
 
-/* the colour (a pixel number, 0 to 15) of the spare lines under the
+/* the color (a pixel number, 0 to 15) of the spare lines under the
    last row of cells - 800x600 has eight */
 void  scr_desk( int color );
 
@@ -266,7 +266,7 @@ void  pane_pointer( int pane, int shape );
 /*                                                                     */
 /* All of these draw into the picture in memory, cut to the clip       */
 /* rectangle, and note what they changed; scr_flush puts it on the     */
-/* screen.  On a text screen they do nothing.  A colour is a pixel     */
+/* screen.  On a text screen they do nothing.  A color is a pixel      */
 /* number - see the palette at the top.                                */
 /* ------------------------------------------------------------------ */
 
@@ -277,11 +277,11 @@ void  gfx_clip( int x0, int y0, int x1, int y1 );
 void  gfx_clip_all( void );
 void  gfx_clip_get( int *x0, int *y0, int *x1, int *y1 );
 
-/* the nearest pixel number for a colour written 0x00RRGGBB - of all
-   256 on a 256-colour screen, of the first sixteen on a 16-colour one */
+/* the nearest pixel number for a color written 0x00RRGGBB - of all
+   256 on a 256-color screen, of the first sixteen on a 16-color one */
 int   gfx_rgb( uint32_t rgb );
 
-/* the colour of a pixel number, as 0x00RRGGBB */
+/* the color of a pixel number, as 0x00RRGGBB */
 uint32_t gfx_color_rgb( int color );
 
 void  gfx_rect( int x, int y, int w, int h, int color );      /* filled */
@@ -290,7 +290,7 @@ void  gfx_vline( int x, int y, int len, int color );
 void  gfx_outline( int x, int y, int w, int h, int color );   /* its four edges, one pixel */
 
 /* A frame with depth, drawn just inside the rectangle; the middle is
-   not touched.  The colours are the sixteen-colour ones: white for
+   not touched.  The colors are the sixteen-color ones: white for
    light, dark grey for shade, black.
      FR_RAISED   one pixel: light along the top and left, shade along
                  the bottom and right
@@ -313,7 +313,7 @@ void  gfx_text( int x, int y, const char *text, int len, int fg, int bg );
 
 /* A 16x16 icon: sixteen strings of sixteen characters, a character a
    pixel.  '.' is nothing (what is there shows through), '#' is the
-   colour "ink", and a letter is one of the sixteen colours whatever
+   color "ink", and a letter is one of the sixteen colors whatever
    "ink" is:
        k black      b blue          g green        c cyan
        r red        m magenta       n brown        w light grey
@@ -329,23 +329,23 @@ void  gfx_icon( int x, int y, const char *const *rows, int ink, int disabled );
 void  gfx_blit( int x, int y, int w, int h, const uint8_t *src, int stride );
 
 /* A block of COVERAGE - 0 is all background, 255 all foreground, as an
-   antialiasing rasterizer makes for text - in colour "fg" over colour
-   "bg".  On a 256-colour screen the shades between are mixed from the
-   colour cube and the greys; on a 16-colour one a pixel is "fg" when
+   antialiasing rasterizer makes for text - in color "fg" over color
+   "bg".  On a 256-color screen the shades between are mixed from the
+   color cube and the greys; on a 16-color one a pixel is "fg" when
    its coverage is 128 or more.  bg < 0 mixes with what is in the
    picture already (slower). */
 void  gfx_cover( int x, int y, int w, int h, const uint8_t *cov, int stride, int fg, int bg );
 
-/* The coverage from which a pixel is "fg" on a 16-colour screen: 128
+/* The coverage from which a pixel is "fg" on a 16-color screen: 128
    until this is called, 1 to 255.  At 128 a thin upright stroke that
    falls across two pixels, half in each, vanishes; at 96 or so it is
    kept, two pixels wide, and everything is a little bolder.  (The
    environment variable MPCUT sets it too, for trying values.)  It does
-   nothing on a 256-colour screen. */
+   nothing on a 256-color screen. */
 void  gfx_cover_cut( int level );
 
 /* Every pixel of the rectangle turned into its opposite (black and
-   white change places, navy and yellow, a cube colour and the one
+   white change places, navy and yellow, a cube color and the one
    across the cube); doing it twice puts everything back.  For a
    selection. */
 void  gfx_invert( int x, int y, int w, int h );

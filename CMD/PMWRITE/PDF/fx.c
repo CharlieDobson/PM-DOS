@@ -150,7 +150,7 @@ fx fx_cos( int deg )
 
 /* base^expo for a base of 0 or more: 2^(expo * log2 base).  The
    logarithm is a bit at a time by squaring; the power of two is a
-   polynomial.  Good to three or four digits, which is a colour. */
+   polynomial.  Good to three or four digits, which is a color. */
 fx fx_pow( fx base, fx expo )
 {
     int32_t whole, frac, mant, prod, result;

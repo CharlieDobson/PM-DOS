@@ -76,7 +76,7 @@ int   mouse_present( void );
 /* ------------------------------------------------------------------ */
 /* the screen                                                          */
 /*                                                                     */
-/* A cell is a character and its colours, as on a text screen.  On a   */
+/* A cell is a character and its colors, as on a text screen.  On a    */
 /* graphics screen a cell can be more - a picture in place of the      */
 /* character, the edge of a panel, part of a button - and those bits   */
 /* a text screen never sees.                                           */
@@ -108,7 +108,7 @@ enum {
     PIC_MAP,                    /* two blocks of the surface map, one above
                                    the other: MB_* of the upper in the low
                                    four bits of the character and of the lower
-                                   in the high four, MC_* where the colours go */
+                                   in the high four, MC_* where the colors go */
     PIC_TICK,                   /* a check that is done: two cells */
     PIC_NOW,                    /* the check being made: two cells */
     PIC_ASK,                    /* a question: four cells by two rows */
@@ -214,7 +214,7 @@ typedef struct {
 } BTNROW;
 
 void  btn_set( BTNROW *row, const BTN *btn, int count, int focus, int on_desk );
-void  btn_draw( BTNROW *row, int at_row, int left, int width );     /* centred in that span */
+void  btn_draw( BTNROW *row, int at_row, int left, int width );     /* centered in that span */
 void  btn_draw_from( BTNROW *row, int at_row, int col );            /* from that column on */
 int   btn_width( const BTNROW *row );
 int   btn_key( BTNROW *row, int key );  /* an id when one is chosen, else 0 */

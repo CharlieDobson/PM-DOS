@@ -68,7 +68,18 @@ void __cdecl fib_yield( void );
 #define E_NOMEM    8
 #define E_BADDRIVE 15
 #define E_CURDIR   16              /* a drive's current directory */
+#define E_NOTREADY 21              /* a listing that broke off part way */
 #define E_GENERAL  0x1F
+#define E_NETBUSY  54              /* the server is gone and cannot be reached */
+/* E_NOTREADY and E_NETBUSY are what Microsoft's redirector answers a DOS
+   program in those two cases, measured 2026-12-08 (MS-DOS 6.22, Windows
+   for Workgroups 3.11's VREDIR, a DOS box): a find-next whose listing
+   broke off raised a critical error, INT 24h code 2, "not ready" (21 in
+   59h's numbering); an open, 4300h or find-first on a drive whose server
+   had gone answered 59h's 54, "network busy" (MS-DOS then narrows AX to
+   the call's own codes, 5 or 18; this kernel passes the 54 on).  This
+   redirector has no way to raise INT 24h, so the 21 comes back as the
+   call's error */
 
 /* a cached directory entry, ready for the DTA */
 typedef struct {
@@ -587,9 +598,13 @@ static int conn_lost( const netconn *c )
            st == 0x00050002UL;          /* SMB1 ERRSRV/ERRinvnid */
 }
 
+/* requests put to a server in the op redir_dispatch is running (net_gone) */
+static unsigned int g_asked;
+
 /* every request this drive makes is on its own tree */
 static void sess_tree( session *s )
 {
+    g_asked++;
     if ( s->nc->proto == 1 ) s->nc->u.c1.tree_id = s->tid;
     else                     s->nc->u.c2.tree_id = s->tid;
 }
@@ -1228,8 +1243,23 @@ static int do_findfirst( redir_req *r )
     scopy( s->lpat, pat, (int)sizeof( s->lpat ) );
     s->flong = ( r->spare == 1 );              /* NR_SPARE 1: 714Eh's find */
     s->fsrch = (uint8_t)r->attr;
-    if ( sess_list_dir( s, dir, "*", collect, s ) != 0 && s->fseen == 0 ) {
-        r->status = E_NOPATH;                  /* the directory is not there */
+    if ( sess_list_dir( s, dir, "*", collect, s ) != 0 ) {
+        /* A LISTING THAT BROKE OFF IS NO LISTING.  The directory is read
+           whole here, and when that stopped part way - the connection lost
+           between two pieces, a server's error in the middle of a big
+           directory - the entries that had come were handed out as the
+           whole of it: a program saw a smaller directory and no error.
+           It fails "not ready", E_NOTREADY (it was "general failure", 31,
+           from 2026-12-07 to 2026-12-08); and redir_dispatch runs it
+           again on a new connection when the old one was lost.  With no
+           entry come and the connection down, the server is gone:
+           E_NETBUSY, as any request then.  A server that refuses the
+           directory outright, on a connection still up, says it is not
+           there */
+        if ( s->fseen != 0 )             r->status = E_NOTREADY;
+        else if ( conn_broken( s->nc ) ) r->status = E_NETBUSY;
+        else                             r->status = E_NOPATH;
+        list_reset( s );
         return 0;
     }
     /* what matched did not all fit: no listing, rather than part of one
@@ -1939,6 +1969,21 @@ static int redir_run( unsigned int op, redir_req *r );
    made again and the request run once more from a copy of how it came. */
 static redir_req g_rreq;                   /* the request as it came, for the rerun */
 
+/* A REQUEST THAT FAILED BECAUSE THE SERVER IS GONE SAYS SO.  It was
+   answered as the name's fault: on a connection that was down and could
+   not be made again, an open or 4300h looked for the name (lookup), found
+   no listing, and said "path not found" (3) - a program was told the file
+   was not there when no server had been asked.  A request that went to
+   the server and failed while the connection is down is answered
+   E_NETBUSY, as Microsoft's redirector answers it.  What failed before
+   the server was asked (a bad name, no free handle) keeps its answer, and
+   so does a listing that broke off part way (E_NOTREADY, do_findfirst) */
+static void net_gone( session *s, redir_req *r )
+{
+    if ( r->status != 0 && r->status != E_NOTREADY && g_asked != 0 && conn_broken( s->nc ) )
+        r->status = E_NETBUSY;
+}
+
 static int redir_dispatch( unsigned int op, redir_req *r )
 {
     session *s = (session *)0;
@@ -1949,14 +1994,22 @@ static int redir_dispatch( unsigned int op, redir_req *r )
          r->drive < NET_DRIVES )
         s = g_sess[r->drive];
     if ( s == (session *)0 ) return redir_run( op, r );
-    if ( sess_ready( s ) != 0 ) return redir_run( op, r );     /* the server is not
-                                              there: the answer says so, once */
+    if ( sess_ready( s ) != 0 ) {               /* the server is not there: the
+                                                   answer says so, once */
+        g_asked = 0;
+        rc = redir_run( op, r );
+        if ( g_sess[r->drive] == s ) net_gone( s, r );
+        return rc;
+    }
     memcpy( &g_rreq, r, sizeof( g_rreq ) );
+    g_asked = 0;
     rc = redir_run( op, r );
     if ( g_sess[r->drive] == s && conn_lost( s->nc ) && conn_revive( s ) == 0 ) {
         memcpy( r, &g_rreq, sizeof( *r ) );
+        g_asked = 0;
         rc = redir_run( op, r );
     }
+    if ( g_sess[r->drive] == s ) net_gone( s, r );
     return rc;
 }
 

@@ -6,7 +6,25 @@
  * form with the suffix their type needs (1.0 -> 1!, 1E3 -> 1000!,
  * &h1f -> &H1F), one blank round an operator and after a comma, a
  * semicolon or a colon.  A remark, DATA and a string stay exactly as
- * typed, and so does the indentation.
+ * typed, and so does the indentation (tabs in it become QBasic's tabs).
+ *
+ * QBASIC KEEPS SOME OF THE TYPED SPACING, by screen column, and this
+ * file keeps the same (each rule checked against QBasic 1.1):
+ *   - a ' remark starts in the column it was typed in, or straight after
+ *     the code if the code now reaches past that column ("x = 1'c");
+ *   - the statement after a colon, a label or a line number keeps its
+ *     column when two or more blanks were typed before it;
+ *   - the AS of DIM, REDIM, COMMON, SHARED, STATIC and of a TYPE's
+ *     element keeps its column (not the AS of a parameter).
+ * And QBasic's other habits: PRINT, LPRINT, WRITE, CLOSE, CLEAR,
+ * LOCATE, COLOR, CLS, ELSE and DEF SEG have a blank after them even
+ * before a colon ("PRINT : PRINT"); a comma or semicolon after a
+ * statement's word or after another one has a blank before it
+ * ("LOCATE , , 1"); TAB( and SPC( in a PRINT list take a semicolon after
+ * them ("PRINT TAB(5);"); DEF FN, a SUB called without CALL, FOR's STEP,
+ * the SCREEN and PLAY statements and VIEW/WINDOW SCREEN put a blank
+ * before their "("; DEFtype's letters and LINE's B and BF are capitals;
+ * commas that end a LINE or CIRCLE statement are left out.
  *
  * What the lexer cannot tell - a minus that is a sign, LINE's "-(",
  * DEFINT's "A-Z" - the compiler has marked on the tokens while it read
@@ -108,15 +126,24 @@ const char *names_spelling( const char *name, unsigned int len )
 /* the line                                                            */
 /* ------------------------------------------------------------------ */
 
+#define TAB_COLS    8           /* a tab in a loaded line: to the next multiple of 8 */
+
 typedef struct {
     char        *out;
     unsigned int len, max;
+    unsigned int col;           /* the screen column the next byte goes to */
     int          cut;           /* something did not fit */
 } OUTBUF;
+
+static unsigned int next_col( unsigned int col, int ch )
+{
+    return ch == '\t' ? (col / TAB_COLS + 1) * TAB_COLS : col + 1;
+}
 
 static void put( OUTBUF *buf, const char *text, unsigned int len )
 {
     while ( len > 0 && buf->len + 1 < buf->max ) {
+        buf->col = next_col( buf->col, *text );
         buf->out[buf->len++] = *text++;
         len--;
     }
@@ -131,6 +158,34 @@ static void put_ch( OUTBUF *buf, int ch )
     char one = (char)ch;
 
     put( buf, &one, 1 );
+}
+
+static void put_blanks( OUTBUF *buf, unsigned int count )
+{
+    while ( count-- > 0 ) {
+        put_ch( buf, ' ' );
+    }
+}
+
+/* the screen column of a byte of the typed line, tabs counted as QBasic
+   counts them; "at" and "col" remember the last answer, so a line read
+   from left to right is read once */
+typedef struct {
+    const char  *src;
+    unsigned int at, col;
+} SRCCOL;
+
+static unsigned int src_col( SRCCOL *sc, unsigned int pos )
+{
+    if ( pos < sc->at ) {
+        sc->at = 0;
+        sc->col = 0;
+    }
+    while ( sc->at < pos ) {
+        sc->col = next_col( sc->col, sc->src[sc->at] );
+        sc->at++;
+    }
+    return sc->col;
 }
 
 static void put_cstr( OUTBUF *buf, const char *text )
@@ -219,22 +274,150 @@ static int tight_paren( int kw )
     return 0;
 }
 
-/* a blank between these two?  "first" is the line's first token */
-static int space_between( TOKEN *first, TOKEN *prev, TOKEN *cur )
+static int is_kw( const TOKEN *tok, int kw )
+{
+    return tok != NULL && tok->kind == TK_KW && tok->kw == kw;
+}
+
+static int deftype_word( int kw )
+{
+    return kw == KW_DEFINT || kw == KW_DEFLNG || kw == KW_DEFSNG || kw == KW_DEFDBL || kw == KW_DEFSTR;
+}
+
+/* a statement starts after these */
+static int ends_statement( const TOKEN *tok )
+{
+    return tok->kind == TK_COLON || is_kw( tok, KW_THEN ) || is_kw( tok, KW_ELSE );
+}
+
+/* Is toks[at], a name token, one of the program's names?  Not a DEFtype
+   statement's letters, nor LINE's B or BF: those QBasic shows as capitals
+   and they take no part in the spellings. */
+int list_is_name( const char *src, const TOKEN *toks, int at )
+{
+    int i, start = 1, first = -1, depth = 0, commas = 0;
+    const TOKEN *tok = &toks[at];
+
+    for ( i = 0; i < at; i++ ) {
+        if ( start && toks[i].kind != TK_LINENUM && toks[i].kind != TK_LABEL ) {
+            first = i;
+            start = 0;
+            depth = commas = 0;
+        }
+        if ( toks[i].kind == TK_LPAREN ) {
+            depth++;
+        } else if ( toks[i].kind == TK_RPAREN && depth > 0 ) {
+            depth--;
+        } else if ( toks[i].kind == TK_COMMA && depth == 0 ) {
+            commas++;
+        }
+        if ( ends_statement( &toks[i] ) ) {
+            start = 1;
+        }
+    }
+    if ( first < 0 || toks[first].kind != TK_KW || tok->kind != TK_ID ) {
+        return 1;
+    }
+    if ( deftype_word( toks[first].kw ) ) {
+        return 0;
+    }
+    /* LINE (x1, y1)-(x2, y2), color, B: the box is the third argument */
+    if ( toks[first].kw == KW_LINE && !is_kw( &toks[first + 1], KW_INPUT ) && depth == 0 && commas == 2
+         && toks[at - 1].kind == TK_COMMA && tok->kw == 0
+         && ((tok->len == 1 && ch_upper( src[tok->col] ) == 'B')
+             || (tok->len == 2 && ch_upper( src[tok->col] ) == 'B' && ch_upper( src[tok->col + 1] ) == 'F')) ) {
+        return 0;
+    }
+    return 1;
+}
+
+/* what list_line knows of the line so far */
+typedef struct {
+    OUTBUF       buf;
+    SRCCOL       sc;
+    const TOKEN *first;         /* the statement's first token */
+    const TOKEN *before;        /* the token before the one just listed */
+    int          stmt_kw;       /* the statement's reserved word, or -1 */
+    int          in_print;      /* the statement is PRINT or LPRINT */
+    int          depth;         /* parentheses open in the statement */
+    int          call_paren;    /* the next ( is a SUB call's, made without CALL */
+    int          tabspc;        /* TAB( or SPC( of the PRINT list is open */
+    unsigned int sep_end;       /* after a colon, label or line number: where its blanks start */
+} LISTER;
+
+/* QBasic lists these with a blank after them even when nothing follows:
+   "PRINT : PRINT", "CLS  ELSE", "PRINT , , : x" */
+static int blank_after( const LISTER *ls, const TOKEN *tok )
+{
+    if ( tok->kind == TK_KW ) {
+        switch ( tok->kw ) {
+        case KW_PRINT: case KW_LPRINT: case KW_WRITE: case KW_CLOSE: case KW_CLEAR:
+        case KW_LOCATE: case KW_COLOR: case KW_CLS:
+            return tok == ls->first;            /* the statements, not VIEW PRINT */
+        case KW_ELSE:
+            return !is_kw( ls->before, KW_CASE );
+        case KW_SEG:
+            return is_kw( ls->before, KW_DEF );
+        }
+        return 0;
+    }
+    /* a PRINT list's commas and semicolons */
+    return ls->in_print && ls->depth == 0 && (tok->kind == TK_COMMA || tok->kind == TK_SEMI);
+}
+
+/* QBasic keeps the column of these AS words: DIM's, REDIM's, COMMON's,
+   SHARED's, STATIC's, and a TYPE element's ("Title    AS STRING * 20") */
+static int keeps_as( const LISTER *ls, const TOKEN *prev )
+{
+    if ( ls->depth != 0 ) {
+        return 0;                               /* a parameter's */
+    }
+    switch ( ls->stmt_kw ) {
+    case KW_DIM: case KW_REDIM: case KW_COMMON: case KW_SHARED: case KW_STATIC:
+        return 1;
+    }
+    return ls->first != NULL && ls->first->kind == TK_ID && prev == ls->first;
+}
+
+/* the blanks between the token listed last and the next */
+static unsigned int blanks_before( LISTER *ls, const TOKEN *prev, const TOKEN *cur )
 {
     int pk = prev->kind, ck = cur->kind;
+    unsigned int after = (unsigned int)blank_after( ls, prev ), from, target;
 
     if ( ck == TK_EOL ) {
         return 0;
     }
-    if ( ck == TK_COMMA || ck == TK_SEMI || ck == TK_COLON || ck == TK_RPAREN || ck == TK_DOT ) {
+    if ( pk == TK_COLON || pk == TK_LABEL || pk == TK_LINENUM ) {
+        /* the next statement: in its typed column if two blanks or more
+           went before it, else one blank */
+        from = src_col( &ls->sc, ls->sep_end );
+        target = src_col( &ls->sc, cur->col );
+        if ( target >= from + 2 && target > ls->buf.col + 1 ) {
+            return target - ls->buf.col;
+        }
+        return 1;
+    }
+    if ( ck == TK_REM && (cur->flags & TF_APOS) ) {
+        /* a remark: in the column it was typed in, or straight after */
+        target = src_col( &ls->sc, cur->col );
+        return target > ls->buf.col + after ? target - ls->buf.col : after;
+    }
+    if ( ck == TK_COLON ) {
+        return after;
+    }
+    if ( ck == TK_COMMA || ck == TK_SEMI ) {
+        /* an argument left out shows as a blank: "LOCATE , , 1" */
+        if ( pk == TK_COMMA || pk == TK_SEMI || (pk == TK_KW && (prev == ls->first || prev->kw == KW_INPUT)) ) {
+            return 1;
+        }
+        return after;
+    }
+    if ( ck == TK_RPAREN || ck == TK_DOT ) {
         return 0;
     }
     if ( pk == TK_LPAREN || pk == TK_DOT || pk == TK_HASH ) {
         return 0;
-    }
-    if ( pk == TK_LINENUM || pk == TK_LABEL ) {
-        return 1;
     }
     if ( (pk == TK_MINUS || pk == TK_PLUS) && (prev->flags & TF_UNARY) ) {
         return 0;
@@ -245,18 +428,56 @@ static int space_between( TOKEN *first, TOKEN *prev, TOKEN *cur )
     if ( ck == TK_MINUS && (cur->flags & TF_TIGHT) ) {
         return pk == TK_KW;                     /* LINE -(x, y), but A-Z and )-( */
     }
+    if ( is_kw( cur, KW_ELSE ) ) {
+        return 1 + after;                       /* "PRINT  ELSE" */
+    }
+    if ( is_kw( cur, KW_AS ) && keeps_as( ls, prev ) ) {
+        target = src_col( &ls->sc, cur->col );
+        return target > ls->buf.col + 1 ? target - ls->buf.col : 1;
+    }
     if ( ck == TK_LPAREN ) {
         if ( pk == TK_ID ) {
-            /* SUB name (params) and FUNCTION's: a blank; a call: none */
-            return prev > first && prev[-1].kind == TK_KW
-                   && (prev[-1].kw == KW_SUB || prev[-1].kw == KW_FUNCTION);
+            /* SUB, FUNCTION and DEF FN name (params), and a SUB called
+               without CALL: a blank; an array or a function: none */
+            if ( is_kw( ls->before, KW_SUB ) || is_kw( ls->before, KW_FUNCTION ) || is_kw( ls->before, KW_DEF ) ) {
+                return 1;
+            }
+            return (unsigned int)ls->call_paren;
         }
-        if ( pk == TK_KW && tight_paren( prev->kw ) ) {
-            return 0;
+        if ( pk == TK_KW ) {
+            switch ( prev->kw ) {
+            case KW_STEP:
+                return ls->stmt_kw == KW_FOR;   /* FOR's STEP (x); the graphics STEP(x, y) */
+            case KW_SCREEN:
+                return prev == ls->first || is_kw( ls->before, KW_VIEW ) || is_kw( ls->before, KW_WINDOW );
+            case KW_PLAY:
+                return prev == ls->first;       /* the statement; PLAY(n) the function */
+            }
+            return !tight_paren( prev->kw );
         }
         return 1;
     }
     return 1;
+}
+
+/* a statement that begins with a name and "(": a SUB called without
+   CALL, unless "=" or "." follows the ")" (an array given a value) */
+static int sub_call_paren( const TOKEN *tok )
+{
+    int depth = 0;
+
+    if ( tok->kind != TK_ID || tok[1].kind != TK_LPAREN ) {
+        return 0;
+    }
+    for ( tok++; tok->kind != TK_EOL; tok++ ) {
+        if ( tok->kind == TK_LPAREN ) {
+            depth++;
+        } else if ( tok->kind == TK_RPAREN && --depth == 0 ) {
+            tok++;
+            break;
+        }
+    }
+    return tok->kind != TK_EQ && tok->kind != TK_DOT;
 }
 
 /* ------------------------------------------------------------------ */
@@ -276,9 +497,14 @@ static int value_word( int kw )
     return 0;
 }
 
-static int deftype_word( int kw )
+/* can a value start with this reserved word?  (a function, NOT, or a
+   word that is a value by itself) */
+int list_starts_value( int kw )
 {
-    return kw == KW_DEFINT || kw == KW_DEFLNG || kw == KW_DEFSNG || kw == KW_DEFDBL || kw == KW_DEFSTR;
+    if ( kw == KW_KEY || kw == KW_COM || kw == KW_STEP ) {
+        return 0;                               /* in tight_paren as statements only */
+    }
+    return kw == KW_NOT || tight_paren( kw ) || value_word( kw );
 }
 
 static int corner_word( int kw )
@@ -372,107 +598,333 @@ void list_mark( TOKEN *toks )
     }
 }
 
-int list_line( const char *src, unsigned int len, TOKEN *toks, char *out, unsigned int max )
+/* the indentation: as typed, but when a tab is in it QBasic writes it
+   back as tabs for each eight columns and blanks for the rest */
+static unsigned int put_indent( OUTBUF *buf, const char *src, unsigned int len )
 {
-    OUTBUF buf;
-    TOKEN *tok, *prev = NULL;
-    char num[40];
-    unsigned int lead = 0;
+    unsigned int lead = 0, width = 0;
+    int tabbed = 0;
 
-    buf.out = out;
-    buf.len = 0;
-    buf.max = max;
-    buf.cut = 0;
-    out[0] = 0;
-    /* the indentation, as typed */
     while ( lead < len && (src[lead] == ' ' || src[lead] == '\t') ) {
+        tabbed |= src[lead] == '\t';
+        width = next_col( width, src[lead] );
         lead++;
     }
-    put( &buf, src, lead );
-    for ( tok = toks; ; tok++ ) {
-        if ( tok->kind == TK_EOL ) {
-            break;
+    if ( !tabbed ) {
+        put( buf, src, lead );
+        return lead;
+    }
+    while ( width >= TAB_COLS ) {
+        put_ch( buf, '\t' );
+        width -= TAB_COLS;
+    }
+    put_blanks( buf, width );
+    return buf->len;
+}
+
+/* QBasic leaves out the commas that end a LINE or CIRCLE statement
+   ("LINE (1, 1)-(2, 2),," lists as "LINE (1, 1)-(2, 2)") */
+static int dropped_comma( const LISTER *ls, const TOKEN *tok )
+{
+    if ( tok->kind != TK_COMMA || ls->depth != 0 || ls->first == NULL
+         || !(ls->stmt_kw == KW_CIRCLE || (ls->stmt_kw == KW_LINE && !is_kw( ls->first + 1, KW_INPUT ))) ) {
+        return 0;
+    }
+    while ( tok->kind == TK_COMMA ) {
+        tok++;
+    }
+    return tok->kind == TK_EOL || tok->kind == TK_COLON || tok->kind == TK_REM || is_kw( tok, KW_ELSE );
+}
+
+static void put_upper( OUTBUF *buf, const char *text, unsigned int len )
+{
+    while ( len-- > 0 ) {
+        put_ch( buf, ch_upper( *text++ ) );
+    }
+}
+
+int list_line( const char *src, unsigned int len, TOKEN *toks, char *out, unsigned int max )
+{
+    static const TOKEN semi = { TK_SEMI, 0, 0, 0, 1, 0, 0.0 };  /* the ; QBasic puts after TAB( ) */
+    LISTER ls;
+    TOKEN *tok;
+    const TOKEN *prev = NULL;
+    char num[40];
+    unsigned int lead, gap;
+    int stmt_start = 1, at;
+
+    mem_set( &ls, 0, sizeof( ls ) );
+    ls.buf.out = out;
+    ls.buf.max = max;
+    ls.sc.src = src;
+    ls.stmt_kw = -1;
+    out[0] = 0;
+    lead = put_indent( &ls.buf, src, len );
+    for ( tok = toks; tok->kind != TK_EOL; tok++ ) {
+        if ( dropped_comma( &ls, tok ) ) {
+            continue;
         }
         if ( prev != NULL ) {
-            if ( tok->kind == TK_REM && (tok->flags & TF_APOS) ) {
-                /* a remark keeps the gap before it, as typed */
-                unsigned int from = prev->col + prev->len, gap = tok->col > from ? tok->col - from : 1;
-                while ( gap-- ) {
-                    put_ch( &buf, ' ' );
-                }
-            } else if ( space_between( toks, prev, tok ) ) {
-                put_ch( &buf, ' ' );
-            }
+            gap = blanks_before( &ls, prev, tok );
+            put_blanks( &ls.buf, gap );
+        }
+        if ( stmt_start && tok->kind != TK_LINENUM && tok->kind != TK_LABEL ) {
+            /* a statement begins: what it is decides some of the spacing */
+            stmt_start = 0;
+            ls.first = tok;
+            ls.stmt_kw = tok->kind == TK_KW ? tok->kw : -1;
+            ls.in_print = ls.stmt_kw == KW_PRINT || ls.stmt_kw == KW_LPRINT;
+            ls.depth = 0;
+            ls.tabspc = 0;
+            ls.call_paren = sub_call_paren( tok );
         }
         switch ( tok->kind ) {
         case TK_KW:
-            put_cstr( &buf, kw_name( tok->kw ) );
+            put_cstr( &ls.buf, kw_name( tok->kw ) );
             break;
         case TK_ID: {
             unsigned int nlen = tok->len - (tok->kw ? 1 : 0);
-            put_name( &buf, src + tok->col, nlen );
+            if ( !list_is_name( src, toks, (int)(tok - toks) ) ) {
+                put_upper( &ls.buf, src + tok->col, nlen );     /* DEFINT A-Z, LINE's B */
+            } else {
+                put_name( &ls.buf, src + tok->col, nlen );
+            }
             if ( tok->kw ) {
-                put_ch( &buf, tok->kw );
+                put_ch( &ls.buf, tok->kw );
             }
             break;
         }
         case TK_LABEL:
-            put_name( &buf, src + tok->col, tok->len );
-            put_ch( &buf, ':' );
+            put_name( &ls.buf, src + tok->col, tok->len );
+            put_ch( &ls.buf, ':' );
+            /* the statement's blanks start after the colon */
+            for ( at = tok->col + tok->len; at < (int)len && src[at] != ':'; at++ ) {
+            }
+            ls.sep_end = (unsigned int)at + 1;
             break;
         case TK_LINENUM:
             num_fmt_l( (int32_t)tok->num, num );
-            put_cstr( &buf, num );
+            put_cstr( &ls.buf, num );
+            ls.sep_end = (unsigned int)tok->col + tok->len;
             break;
         case TK_NUM:
             if ( tok->flags & (TF_HEX | TF_OCT) ) {
-                put_radix( &buf, tok );
+                put_radix( &ls.buf, tok );
             } else {
                 num_fmt_lit( tok->num, tok->ntype, num );
-                put_cstr( &buf, num );
+                put_cstr( &ls.buf, num );
             }
             break;
         case TK_REM:
             if ( tok->flags & TF_APOS ) {
-                put( &buf, src + tok->col, tok->len );
+                put( &ls.buf, src + tok->col, tok->len );
             } else {
-                put_cstr( &buf, "REM" );
-                put( &buf, src + tok->col + 3, tok->len - 3 );
+                put_cstr( &ls.buf, "REM" );
+                put( &ls.buf, src + tok->col + 3, tok->len - 3 );
             }
             break;
         case TK_STR:
         case TK_DATA:
         case TK_BAD:
-            put( &buf, src + tok->col, tok->len );
+            put( &ls.buf, src + tok->col, tok->len );
             break;
-        case TK_PLUS:   put_ch( &buf, '+' ); break;
-        case TK_MINUS:  put_ch( &buf, '-' ); break;
-        case TK_STAR:   put_ch( &buf, '*' ); break;
-        case TK_SLASH:  put_ch( &buf, '/' ); break;
-        case TK_BSLASH: put_ch( &buf, '\\' ); break;
-        case TK_CARET:  put_ch( &buf, '^' ); break;
-        case TK_EQ:     put_ch( &buf, '=' ); break;
-        case TK_LT:     put_ch( &buf, '<' ); break;
-        case TK_GT:     put_ch( &buf, '>' ); break;
-        case TK_LE:     put_cstr( &buf, "<=" ); break;
-        case TK_GE:     put_cstr( &buf, ">=" ); break;
-        case TK_NE:     put_cstr( &buf, "<>" ); break;
-        case TK_LPAREN: put_ch( &buf, '(' ); break;
-        case TK_RPAREN: put_ch( &buf, ')' ); break;
-        case TK_COMMA:  put_ch( &buf, ',' ); break;
-        case TK_SEMI:   put_ch( &buf, ';' ); break;
-        case TK_COLON:  put_ch( &buf, ':' ); break;
-        case TK_HASH:   put_ch( &buf, '#' ); break;
-        case TK_DOT:    put_ch( &buf, '.' ); break;
+        case TK_PLUS:   put_ch( &ls.buf, '+' ); break;
+        case TK_MINUS:  put_ch( &ls.buf, '-' ); break;
+        case TK_STAR:   put_ch( &ls.buf, '*' ); break;
+        case TK_SLASH:  put_ch( &ls.buf, '/' ); break;
+        case TK_BSLASH: put_ch( &ls.buf, '\\' ); break;
+        case TK_CARET:  put_ch( &ls.buf, '^' ); break;
+        case TK_EQ:     put_ch( &ls.buf, '=' ); break;
+        case TK_LT:     put_ch( &ls.buf, '<' ); break;
+        case TK_GT:     put_ch( &ls.buf, '>' ); break;
+        case TK_LE:     put_cstr( &ls.buf, "<=" ); break;
+        case TK_GE:     put_cstr( &ls.buf, ">=" ); break;
+        case TK_NE:     put_cstr( &ls.buf, "<>" ); break;
+        case TK_LPAREN:
+            put_ch( &ls.buf, '(' );
+            if ( ls.in_print && ls.depth == 0 && prev != NULL && (is_kw( prev, KW_TAB ) || is_kw( prev, KW_SPC )) ) {
+                ls.tabspc = 1;
+            }
+            ls.call_paren = 0;
+            ls.depth++;
+            break;
+        case TK_RPAREN:
+            put_ch( &ls.buf, ')' );
+            if ( ls.depth > 0 ) {
+                ls.depth--;
+            }
+            if ( ls.tabspc && ls.depth == 0 ) {
+                /* PRINT TAB(n) and SPC(n) take a semicolon after them */
+                ls.tabspc = 0;
+                if ( tok[1].kind != TK_SEMI ) {
+                    put_ch( &ls.buf, ';' );
+                    ls.before = tok;
+                    prev = &semi;
+                    continue;
+                }
+            }
+            break;
+        case TK_COMMA:  put_ch( &ls.buf, ',' ); break;
+        case TK_SEMI:   put_ch( &ls.buf, ';' ); break;
+        case TK_COLON:
+            put_ch( &ls.buf, ':' );
+            ls.sep_end = (unsigned int)tok->col + 1;
+            break;
+        case TK_HASH:   put_ch( &ls.buf, '#' ); break;
+        case TK_DOT:    put_ch( &ls.buf, '.' ); break;
         }
+        if ( ends_statement( tok ) && !(is_kw( tok, KW_ELSE ) && is_kw( prev, KW_CASE )) ) {
+            stmt_start = 1;                     /* (CASE ELSE is not IF's ELSE) */
+        }
+        ls.before = prev;
         prev = tok;
     }
     /* no blanks at the end */
-    while ( buf.len > lead && out[buf.len - 1] == ' ' ) {
-        out[--buf.len] = 0;
+    while ( ls.buf.len > lead && out[ls.buf.len - 1] == ' ' ) {
+        out[--ls.buf.len] = 0;
     }
-    if ( buf.cut || buf.len > MAX_LINE ) {
+    if ( ls.buf.cut || ls.buf.len > MAX_LINE ) {
         return -1;                              /* too long once listed: the caller keeps the line */
     }
-    return (int)buf.len;
+    return (int)ls.buf.len;
+}
+
+/* ------------------------------------------------------------------ */
+/* a loaded program                                                    */
+/* ------------------------------------------------------------------ */
+
+TOKEN list_toks[LIST_TOKS];     /* for a line no compiler reads; IDE_VIEW.C's too */
+
+/* the names on a line, learnt as spelt there: -> 1 if one changed */
+int names_learn_line( const char *text, unsigned int len )
+{
+    int count, i, changed_any = 0, col;
+    const char *msg;
+    unsigned int nlen;
+
+    count = lex_line( text, len, list_toks, LIST_TOKS, &col, &msg );
+    for ( i = 0; i < count; i++ ) {
+        if ( (list_toks[i].kind == TK_ID || list_toks[i].kind == TK_LABEL) && list_is_name( text, list_toks, i ) ) {
+            nlen = list_toks[i].len;
+            if ( list_toks[i].kind == TK_ID && list_toks[i].kw ) {
+                nlen--;                         /* the suffix */
+            }
+            changed_any |= names_learn( text + list_toks[i].col, nlen );
+        }
+    }
+    return changed_any;
+}
+
+/* a line no compiler has read, in QBasic's form -> its length, or -1 if
+   it is to stay as it is (it does not lex, or grows too long) */
+int list_loaded_line( const char *text, unsigned int len, char *out, unsigned int max )
+{
+    int col;
+    const char *msg;
+
+    if ( len == 0 || lex_line( text, len, list_toks, LIST_TOKS, &col, &msg ) < 0 ) {
+        return -1;
+    }
+    list_mark( list_toks );
+    return list_line( text, len, list_toks, out, max );
+}
+
+/* A program loaded: its names learnt in the order they come (the last
+   spelling of each is the one), then every line in QBasic's form - but a
+   line the line check refuses with a syntax error ("Expected: ..." or
+   "Syntax error") stays exactly as it was typed, as QBasic keeps it and
+   says so at Run.  Only a line the form would change is checked (a
+   program QBasic saved costs no checking), and a text's lines are
+   checked in one pass (COMP.C's comp_lines_*). */
+/* the load indicator's second half: a line of the two passes done */
+static void form_progress( uint32_t *done, uint32_t total, int *shown )
+{
+    int percent;
+
+    (*done)++;
+    if ( load_percent != NULL ) {
+        percent = 50 + load_share( *done, total, 50 );
+        if ( percent != *shown ) {
+            *shown = percent;
+            load_percent( percent );
+        }
+    }
+}
+
+/* the line in QBasic's form, if that changes it: -> its length, or -1 */
+static int form_of( LINE *ln, char *out, unsigned int max )
+{
+    int len = list_loaded_line( ln->text ? ln->text : "", ln->len, out, max );
+
+    if ( len < 0 || ((unsigned int)len == ln->len && mem_cmp( out, ln->text, ln->len ) == 0) ) {
+        return -1;
+    }
+    return len;
+}
+
+void list_loaded_program( void )
+{
+    static char out[MAX_LINE + 64];
+    int t, len, shown = -1;
+    unsigned int line, changes;
+    uint32_t done = 0, total = 0;
+    DOC *doc;
+    LINE *ln;
+    uint8_t *change;
+    void *chk;
+
+    for ( t = 0; t < ptext.ntexts; t++ ) {
+        total += ptext.texts[t]->count * 3;     /* learnt, looked at, put in form */
+    }
+    names_reset();
+    for ( t = 0; t < ptext.ntexts; t++ ) {
+        doc = ptext.texts[t];
+        for ( line = 0; line < doc->count; line++ ) {
+            ln = doc_line( doc, line );
+            names_learn_line( ln->text ? ln->text : "", ln->len );
+            form_progress( &done, total, &shown );
+        }
+    }
+    for ( t = 0; t < ptext.ntexts; t++ ) {
+        doc = ptext.texts[t];
+        /* which lines the form changes: those are checked */
+        change = (uint8_t *)try_alloc( doc->count + 1 );
+        changes = 0;
+        for ( line = 0; line < doc->count; line++ ) {
+            form_progress( &done, total, &shown );
+            if ( change != NULL ) {
+                change[line] = form_of( doc_line( doc, line ), out, sizeof( out ) ) >= 0;
+                changes += change[line];
+            }
+        }
+        if ( change != NULL && changes == 0 ) {
+            /* in QBasic's form already (a program QBasic saved): nothing
+               to check, nothing to change */
+            for ( line = 0; line < doc->count; line++ ) {
+                form_progress( &done, total, &shown );
+            }
+            xfree( change );
+            continue;
+        }
+        chk = change != NULL ? comp_lines_begin( &ptext, t ) : NULL;
+        for ( line = 0; line < doc->count; line++ ) {
+            form_progress( &done, total, &shown );
+            if ( change != NULL && !change[line] ) {
+                if ( chk != NULL ) {
+                    comp_lines_next( chk, line, 0 );    /* (its part in the lines below) */
+                }
+                continue;
+            }
+            if ( chk != NULL && comp_lines_next( chk, line, 1 ) ) {
+                continue;                       /* refused: kept as typed */
+            }
+            ln = doc_line( doc, line );
+            len = form_of( ln, out, sizeof( out ) );
+            if ( len >= 0 ) {
+                doc_set_line( doc, line, out, (unsigned int)len );
+            }
+        }
+        comp_lines_end( chk );
+        xfree( change );
+    }
 }

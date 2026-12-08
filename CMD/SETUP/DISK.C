@@ -57,6 +57,10 @@ static uint16_t len_s2;
 
 static uint8_t sec[SECSIZE];
 
+/* The partition table, the partitioning and the format are the 32-bit
+   half's alone (HALF32, PLAT.H): the 16-bit half meets drive C: as the
+   running DOS has it, and never writes a table or a new file system. */
+#if HALF32
 static int is_fat( uint8_t type )
 {
     return type == 0x01 || type == 0x04 || type == 0x06 || type == 0x0B ||
@@ -67,6 +71,7 @@ static int is_ext( uint8_t type )
 {
     return type == 0x05 || type == 0x0F || type == 0x85;
 }
+#endif
 
 /* ------------------------------------------------------------------ */
 /* the boot code from the Setup disk                                   */
@@ -411,6 +416,7 @@ static void packed_examine( void )
     tgt.packed_drive = at;
 }
 
+#if HALF32
 /* Where partitions may end, as FDISK has it (fd_dskend).  A disk the
    BIOS describes whole - one under 1024 cylinders of the BIOS's
    geometry - ends at the BIOS's last cylinder, which is usually one
@@ -502,43 +508,44 @@ static int letter_of( int bios, uint32_t start )
     }
     return -1;
 }
+#endif
 
 void disk_examine( void )
 {
     DRIVEINFO di;
-    DISKINFO dk;
     BPB bpb;
+#if HALF32
+    DISKINFO dk;
     int i, j, table;
     const uint8_t *ent;
     uint32_t lba, size;
+#endif
 
     mem_set( &tgt, 0, sizeof( tgt ) );
     tgt.final = 'C';
     tgt.drive = 2;
     tgt.slot = -1;
 
-    if ( !(plat_caps & PC_PARTITION) ) {
-        /* the 16-bit half: drive C:, as DOS sees it */
-        if ( plat_drive( 2, &di ) || !(di.flags & DI_PRESENT) ) {
-            tgt.state = TG_NODISK;
-            return;
-        }
-        if ( !(di.flags & DI_FIXED) ) {
-            tgt.state = TG_FOREIGN;
-            return;
-        }
-        if ( plat_vol_read( 2, 0, 1, sec ) || bpb_read( sec, &bpb ) ) {
-            tgt.state = TG_RAW;
-            return;
-        }
-        tgt.reserved = bpb.rsvd;
-        tgt.fat = bpb.fat;
-        tgt.part_lba = bpb.hidden;
-        tgt.part_secs = bpb.total;
-        examine_volume();
+#if !HALF32
+    /* the 16-bit half: drive C:, as DOS sees it */
+    if ( plat_drive( 2, &di ) || !(di.flags & DI_PRESENT) ) {
+        tgt.state = TG_NODISK;
         return;
     }
-
+    if ( !(di.flags & DI_FIXED) ) {
+        tgt.state = TG_FOREIGN;
+        return;
+    }
+    if ( plat_vol_read( 2, 0, 1, sec ) || bpb_read( sec, &bpb ) ) {
+        tgt.state = TG_RAW;
+        return;
+    }
+    tgt.reserved = bpb.rsvd;
+    tgt.fat = bpb.fat;
+    tgt.part_lba = bpb.hidden;
+    tgt.part_secs = bpb.total;
+    examine_volume();
+#else
     /* the 32-bit half: the disk, its table, then the volume */
     /* The Setup files in the root of BIOS disk 80h are a USB stick or a
        Zip disk the machine started from: the hard disk is the next one */
@@ -629,8 +636,10 @@ void disk_examine( void )
     tgt.reserved = bpb.rsvd;
     tgt.fat = bpb.fat;
     examine_volume();
+#endif
 }
 
+#if HALF32
 /* nonzero when the unformatted partition is the one Setup made */
 int disk_marked( void )
 {
@@ -1018,6 +1027,7 @@ int disk_format( void (*progress)( uint32_t done, uint32_t total ) )
     plat_disk_free( tgt.drive, &tgt.free_kb, &done );
     return 0;
 }
+#endif                                  /* HALF32: the partition, the format */
 
 /* ------------------------------------------------------------------ */
 /* the boot code on an existing volume                                 */

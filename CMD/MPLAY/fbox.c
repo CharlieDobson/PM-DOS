@@ -362,18 +362,12 @@ static void fill_lists( FDATA *fd )
     FINDREC *rec;
     uint32_t handle;
     char dir[PATH_LEN + 4];
-    unsigned int len;
 
     sl_free( &fd->files );
     sl_free( &fd->dirs );
     /* the directory's name, its end kept when it is too long to show */
     cur_dir( dir, sizeof( dir ) );
-    len = str_len( dir );
-    if ( len < sizeof( fd->dirtext ) ) {
-        str_cpy( fd->dirtext, dir );
-    } else {
-        sfmt( fd->dirtext, sizeof( fd->dirtext ), "...%s", dir + len - (sizeof( fd->dirtext ) - 4) );
-    }
+    str_cpy_tail( fd->dirtext, dir, sizeof( fd->dirtext ) );
     rec = (FINDREC *)try_alloc( sizeof( FINDREC ) );
     if ( rec == NULL ) {
         return;
@@ -520,7 +514,7 @@ static int take_name( DLG *dlg )
     }
     sys_crit_seen();
     if ( !make_path( fd->name, fd->result ) ) {
-        msg_box( "That name is too long.", MB_OK );
+        msg_too_long( fd->name );
         return 0;
     }
     /* a name with no extension gets the listed kind's */
@@ -528,7 +522,7 @@ static int take_name( DLG *dlg )
     if ( str_chr( last, '.' ) == NULL && default_ext( fd->pattern, ext, sizeof( ext ) ) ) {
         if ( fd->save || sys_get_attr( fd->result, &attr ) != 0 ) {
             if ( !str_catn( fd->result, ext, PATH_LEN ) ) {
-                msg_box( "That name is too long.", MB_OK );
+                msg_too_long( fd->name );
                 return 0;
             }
         }

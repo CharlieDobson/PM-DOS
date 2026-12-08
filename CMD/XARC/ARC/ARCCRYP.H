@@ -33,10 +33,11 @@
  *   RAR3       - AES-128-CBC keyed by 262144 rounds of SHA-1, which also
  *                produce the IV a byte at a time.  No check value either.
  *
- * PASSWORD ENCODING.  Three of the four hash the password as UTF-16LE, so the
- * bytes the user typed must be widened, and what a byte MEANS depends on the
- * front end that collected it - see PwToUtf16 below.  ASCII passwords, which
- * is nearly all of them, are identical under every interpretation.
+ * PASSWORD ENCODING.  7z and RAR3 hash the password as UTF-16LE and RAR5 as
+ * UTF-8, so the bytes the user typed are turned into Unicode first, through
+ * the code page they were typed in - see PwToUtf16 below.  The two zip
+ * schemes hash the typed bytes as they are.  ASCII passwords, which is
+ * nearly all of them, are identical under every interpretation.
  *===========================================================================*/
 
 #ifndef ARCCRYP_H
@@ -59,12 +60,12 @@
  * the case that matters, because an archive is usually created on a machine
  * that is not the one opening it, and only ASCII survives that trip reliably.
  *
- * For bytes >= 0x80 there is no single right answer, so we pick the one that
- * matches where the text came from: codepage 437 on DOS and OS/2, where the
- * user typed at a codepage-437 console, and Latin-1 on Win32s, where the edit
- * control hands back CP1252 (identical to Latin-1 across most of the range).
- * Selected at compile time by AC_OEM_PASSWORDS, which the DOS and OS/2 builds
- * define.  Returns the number of UTF-16 code units written.
+ * For bytes >= 0x80 the answer is the code page the text was typed in, so the
+ * password goes through MultiByteToWideChar: the ANSI code page on Win32s,
+ * where an edit control hands it over, and the code page in use on DOS, OS/2
+ * and PM-DOS (their COMPAT.C and PMDOSPLT.C tables, the ones the names go
+ * through).  AC_OEM_PASSWORDS is no longer consulted.  At most outMax code
+ * units; returns the number of UTF-16 code units written.
  *--------------------------------------------------------------------------*/
 int  PwToUtf16( const char *pw, uint8_t *out, int outMax );
 

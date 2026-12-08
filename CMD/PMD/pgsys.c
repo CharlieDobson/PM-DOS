@@ -365,7 +365,7 @@ static VIDEO *get_video( void )
         ega = 1;
     }
     if ( vid->adapter == NULL ) {
-        /* 12h, BL=10h: an EGA changes BL, and says colour or mono in BH */
+        /* 12h, BL=10h: an EGA changes BL, and says color or mono in BH */
         mem_set( &regs, 0, sizeof( regs ) );
         regs.eax = 0x1200;
         regs.ebx = 0x0010;

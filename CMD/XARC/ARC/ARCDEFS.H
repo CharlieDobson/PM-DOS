@@ -85,6 +85,13 @@
                                * every other failure of a compression job is
                                * one of the codes above, meaning what it
                                * means for an extraction.                  */
+#define SZ_ERR_PWDAMAGED  17  /* an ENCRYPTED part failed to decode and the
+                               * format has no password check to say why: a
+                               * wrong password and a damaged archive look
+                               * the same.  Today a 7z's encrypted header
+                               * (-mhe) - encrypted DATA stays SZ_ERR_BADPASS
+                               * so the front end asks again.  Said as both,
+                               * never as "corrupt" alone (2026-12-07).    */
 
 /*---- Configurable limits (keep memory manageable on era hardware) -------- *
  * The extractor refuses archives that would exceed these, with a clear

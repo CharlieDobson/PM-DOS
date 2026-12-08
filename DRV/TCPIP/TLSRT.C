@@ -90,9 +90,12 @@ char *strchr( const char *s, int ch )
 
 /* ---- noise for the TLS seed (RNG.C) ---- */
 
-/* the timer's ports, read the way NETCORE.C's pit_count reads them: the
-   latch command and the two bytes with interrupts off, so that nothing
-   else reading the timer comes between them */
+/* the timer's ports, read with interrupts off so that nothing else
+   reading the timer comes between the command and the bytes.  The
+   driver reads the timer itself rather than asking NDS_CLOCK: the seed
+   may be made from the tick, with interrupts off for all 55 ms of it,
+   and the kernel's clock then holds still in the square-wave mode's
+   second half until a tick is counted, where the timer itself runs on */
 uint8_t  rt_inb( uint16_t port );
 #pragma aux rt_inb = "in al,dx" parm [dx] value [al] modify exact [al];
 void     rt_outb( uint16_t port, uint8_t value );
@@ -102,16 +105,30 @@ uint32_t rt_intoff( void );
 void     rt_intback( uint32_t flags );
 #pragma aux rt_intback = "push eax" "popfd" parm [eax] modify exact [];
 
+/* how far channel 0 is into its period, in counts of its input: the
+   read-back command latches the status with the count, and in the
+   square-wave mode the BIOS sets the count runs down by two twice a
+   period, the output high for the first half (as TCPIP.C's ping clock
+   read it before the kernel had NDS_CLOCK) */
 uint32_t rng_timer( void )
 {
     uint32_t flags = rt_intoff();
-    uint32_t low, high;
+    uint32_t status, low, high, count, into;
 
-    rt_outb( 0x43, 0x00 );              /* latch channel 0 */
+    rt_outb( 0x43, 0xC2 );              /* read-back: status and count, channel 0 */
+    status = rt_inb( 0x40 );
     low = rt_inb( 0x40 );
     high = rt_inb( 0x40 );
     rt_intback( flags );
-    return ( high << 8 ) | low;
+    count = ( high << 8 ) | low;
+    if ( count == 0 ) count = 0x10000UL;
+    if ( ( status & 0x06 ) == 0x06 ) {
+        into = ( 0x10000UL - count ) / 2;
+        if ( !( status & 0x80 ) ) into += 0x8000UL;
+    } else {
+        into = 0x10000UL - count;
+    }
+    return into & 0xFFFFUL;
 }
 
 /* the BIOS's tick count, and for each interrupt line how many it has

@@ -118,7 +118,8 @@ void lines_delete( LINES *lines, int at )
     lines->n--;
 }
 
-/* a file's lines; 0 = read (an absent file is no lines, and read) */
+/* a file's lines; 0 = read (an absent file is no lines, and read).
+   Either way "lines" is set up and the caller frees it */
 int lines_read( LINES *lines, const char *path )
 {
     uint16_t handle, done;
@@ -241,10 +242,101 @@ int lines_write( LINES *lines, const char *path )
     return 1;
 }
 
+/* After a lines_write that failed: when the old file had gone and
+   NAME.$$$, written whole, could not take its name, the rename is
+   tried again.  Only a retry after such a failure calls this - a
+   NAME.$$$ found at any other time is one a stopped Setup left part
+   written, and lines_write clears it.  1 = "path" is there now */
+int lines_settle( const char *path )
+{
+    char temp[PATHLEN];
+    uint16_t attr;
+
+    if ( temp_path( temp, path, sizeof( temp ) ) || plat_get_attr( path, &attr ) == 0 ||
+         plat_get_attr( temp, &attr ) ) {
+        return 0;
+    }
+    return plat_rename( temp, path ) == 0;
+}
+
+/* One of the files Setup writes, offered again while it fails: "write"
+   is one try at it (0 = written), and the box is the one a file that
+   could not be copied gets - ENTER tries again, ESC skips the file.
+   "path" is the file's name in the box.  Each try reads the file as it
+   is, which lines_write leaves whole when it fails; lines_settle first
+   finishes a rename the try before could not.  At ESC too: a new file
+   that only lacks its name is better in its place than no file at all.
+   -> 0 = written, 1 = the user skipped it */
+int cfg_retry( int (*write)( int which ), int which, const char *path )
+{
+    while ( write( which ) ) {
+        if ( !copy_retry_box( tx_cperr_write, path, tx_cperr_skip ) ) {
+            return lines_settle( path ) ? 0 : 1;
+        }
+        if ( lines_settle( path ) ) {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+/* "C:\CONFIG.SYS", "C:\AUTOEXEC.BAT", or both joined by " and ": the
+   files of "bad" (CF_ bits; CF_NET is CONFIG.SYS too) on the drive of
+   "letter", for a note */
+void cfg_names( char *names, int max, int bad, int letter )
+{
+    char one[20];
+
+    names[0] = 0;
+    if ( bad & (CF_CONFIG | CF_NET) ) {
+        sfmt( names, max, "%c:\\CONFIG.SYS", letter );
+    }
+    if ( bad & CF_AUTOEXEC ) {
+        sfmt( one, sizeof( one ), "%c:\\AUTOEXEC.BAT", letter );
+        if ( names[0] ) {
+            str_catn( names, tx_and, max );
+        }
+        str_catn( names, one, max );
+    }
+}
+
 /* "C:\CONFIG.SYS" on the drive as it is now */
 static void root_path( char *path, const char *name )
 {
     sfmt( path, PATHLEN, "%c:\\%s", 'A' + tgt.drive, name );
+}
+
+/* SAVING WHAT COULD NOT BE WRITTEN.  When the user goes on without drive
+   C:'s CONFIG.SYS or AUTOEXEC.BAT, Setup writes the same lines again into
+   the PM-DOS directory as CONFIG.NEW or AUTOEXEC.NEW (MAIN.C cfg_save_new),
+   for the user to copy into place.  While save_dir is set, the functions
+   below still read the files in the root as they are, and write NAME.NEW
+   there instead; Networking's lines go into the CONFIG.NEW just saved, if
+   there is one.  Empty = the root, as always. */
+static char save_dir[PATHLEN];
+
+void cfg_save_to( const char *dir )
+{
+    str_cpyn( save_dir, dir ? dir : "", sizeof( save_dir ) );
+}
+
+/* where Setup writes "name" (CONFIG.SYS, AUTOEXEC.BAT): the root, or
+   NAME.NEW in save_dir */
+static void out_path( char *path, const char *name )
+{
+    char base[16], *dot;
+
+    if ( !save_dir[0] ) {
+        root_path( path, name );
+        return;
+    }
+    str_cpyn( base, name, sizeof( base ) );
+    dot = str_chr( base, '.' );
+    if ( dot ) {
+        *dot = 0;
+    }
+    str_catn( base, ".NEW", sizeof( base ) );
+    path_join( path, save_dir, base, PATHLEN );
 }
 
 /* ------------------------------------------------------------------ */
@@ -588,8 +680,8 @@ static int write_template( char **tmpl, int count, const char *name, int is_cfg 
         }
     }
     (void)is_cfg;
-    root_path( path, name );
-    if ( plat_get_attr( path, &attr ) == 0 ) {
+    out_path( path, name );
+    if ( !save_dir[0] && plat_get_attr( path, &attr ) == 0 ) {
         str_cpyn( old, path, sizeof( old ) );
         str_cpyn( str_rchr( old, '.' ), ".OLD", 5 );
         plat_set_attr( old, 0 );
@@ -602,18 +694,14 @@ static int write_template( char **tmpl, int count, const char *name, int is_cfg 
     return rc;
 }
 
-/* -> the files not written (CF_) */
-int cfg_write_new( void )
+/* A new system's CONFIG.SYS or AUTOEXEC.BAT ("which": CF_CONFIG or
+   CF_AUTOEXEC).  0 = written */
+int cfg_write_new( int which )
 {
-    int bad = 0;
-
-    if ( write_template( inf.config, inf.nconfig, "CONFIG.SYS", 1 ) ) {
-        bad |= CF_CONFIG;
+    if ( which == CF_CONFIG ) {
+        return write_template( inf.config, inf.nconfig, "CONFIG.SYS", 1 );
     }
-    if ( write_template( inf.autoexec, inf.nautoexec, "AUTOEXEC.BAT", 0 ) ) {
-        bad |= CF_AUTOEXEC;
-    }
-    return bad;
+    return write_template( inf.autoexec, inf.nautoexec, "AUTOEXEC.BAT", 0 );
 }
 
 /* ------------------------------------------------------------------ */
@@ -647,15 +735,17 @@ static void device_path( LINES *lines, int at, const char *val, const char *name
     xfree( made );
 }
 
-static int upgrade_config( int full, int *emm_ems )
+static int upgrade_config( int full )
 {
     LINES lines;
     char path[PATHLEN], word[24], name[16], line[LINELEN];
     const char *val;
     int i, j, top = 0, have_country = 0, have_setver = 0, have_x87 = 0, rc;
+    int emm_ems = 0;
 
     root_path( path, "CONFIG.SYS" );
     if ( lines_read( &lines, path ) ) {
+        lines_free( &lines );
         return 1;
     }
     for ( i = 0; i < lines.n; i++ ) {
@@ -676,10 +766,10 @@ static int upgrade_config( int full, int *emm_ems )
                     char upper[LINELEN];
                     str_cpyn( upper, val, sizeof( upper ) );
                     str_upper( upper );
-                    *emm_ems = 1;
+                    emm_ems = 1;
                     for ( j = 0; upper[j]; j++ ) {
                         if ( !str_nicmp( upper + j, "NOEMS", 5 ) ) {
-                            *emm_ems = 0;
+                            emm_ems = 0;
                         }
                     }
                 }
@@ -727,7 +817,7 @@ static int upgrade_config( int full, int *emm_ems )
                 lines_insert( &lines, top++, inf.cfgadd[j] );
             }
         }
-        if ( *emm_ems ) {
+        if ( emm_ems ) {
             int found = 0;
             for ( i = 0; i < lines.n; i++ ) {
                 cfg_keyword( lines.line[i], word, sizeof( word ) );
@@ -740,6 +830,7 @@ static int upgrade_config( int full, int *emm_ems )
             }
         }
     }
+    out_path( path, "CONFIG.SYS" );
     rc = lines_write( &lines, path );
     lines_free( &lines );
     return rc;
@@ -817,6 +908,7 @@ static int upgrade_autoexec( int full )
 
     root_path( path, "AUTOEXEC.BAT" );
     if ( lines_read( &lines, path ) ) {
+        lines_free( &lines );
         return 1;
     }
     for ( i = 0; i < lines.n; i++ ) {
@@ -881,51 +973,53 @@ static int upgrade_autoexec( int full )
         }
         lines_insert( &lines, at, line );
     }
+    out_path( path, "AUTOEXEC.BAT" );
     rc = lines_write( &lines, path );
     lines_free( &lines );
     return rc;
 }
 
 /* full = an upgrade from another DOS; 0 = a reinstall of PM-DOS, which
-   changes only the country and keyboard lines.  -> the files not
-   changed (CF_) */
-int cfg_upgrade( int full )
+   changes only the country and keyboard lines.  One file ("which":
+   CF_CONFIG or CF_AUTOEXEC); 0 = written */
+int cfg_upgrade( int full, int which )
 {
-    int emm_ems = 0, bad = 0;
-
-    if ( upgrade_config( full, &emm_ems ) ) {
-        bad |= CF_CONFIG;
-    }
-    if ( upgrade_autoexec( full ) ) {
-        bad |= CF_AUTOEXEC;
-    }
-    return bad;
+    return which == CF_CONFIG ? upgrade_config( full ) : upgrade_autoexec( full );
 }
 
 /* The first of "names" a DEVICE=, DEVICEHIGH=, INSTALL= or INSTALLHIGH=
-   line of drive C:'s CONFIG.SYS loads - in any configuration of a menu,
+   line of a CONFIG.SYS's lines loads - in any configuration of a menu,
    and not in a REM line.  -> its index, or -1 */
-int cfg_loads( const char *const *names, int count )
+static int lines_load( const LINES *lines, const char *const *names, int count )
 {
-    LINES lines;
-    char path[PATHLEN], word[24], prog[16];
+    char word[24], prog[16];
     int i, j, found = -1;
 
-    root_path( path, "CONFIG.SYS" );
-    if ( lines_read( &lines, path ) ) {
-        return -1;
-    }
-    for ( i = 0; i < lines.n && found < 0; i++ ) {
-        cfg_keyword( lines.line[i], word, sizeof( word ) );
+    for ( i = 0; i < lines->n && found < 0; i++ ) {
+        cfg_keyword( lines->line[i], word, sizeof( word ) );
         if ( !str_icmp( word, "DEVICE" ) || !str_icmp( word, "DEVICEHIGH" ) ||
              !str_icmp( word, "INSTALL" ) || !str_icmp( word, "INSTALLHIGH" ) ) {
-            program_of( cfg_value( lines.line[i] ), prog, sizeof( prog ), 1 );
+            program_of( cfg_value( lines->line[i] ), prog, sizeof( prog ), 1 );
             for ( j = 0; j < count && found < 0; j++ ) {
                 if ( !str_icmp( prog, names[j] ) ) {
                     found = j;
                 }
             }
         }
+    }
+    return found;
+}
+
+/* the same for drive C:'s CONFIG.SYS.  -> its index, or -1 */
+int cfg_loads( const char *const *names, int count )
+{
+    LINES lines;
+    char path[PATHLEN];
+    int found = -1;
+
+    root_path( path, "CONFIG.SYS" );
+    if ( lines_read( &lines, path ) == 0 ) {
+        found = lines_load( &lines, names, count );
     }
     lines_free( &lines );
     return found;
@@ -941,19 +1035,31 @@ int cfg_has_device( const char *name )
    TCPIP.SYS and SMBFS.SYS), %DOSDIR% filled in, unless CONFIG.SYS
    loads TCPIP.SYS already.  They go before the first [menu] block, where
    every configuration reads them, or at the end of a file with none.
-   0 = done or nothing to do, CF_CONFIG = CONFIG.SYS not changed */
+   While Setup saves what it could not write, the file is the CONFIG.NEW
+   saved just before, if there is one.
+   0 = done or nothing to do, 1 = CONFIG.SYS not changed */
 int cfg_net( void )
 {
+    static const char *const tcpip[] = { "TCPIP.SYS" };
     LINES lines;
     char path[PATHLEN], line[LINELEN];
+    uint16_t attr;
     int i, at, rc;
 
-    if ( inf.nnetcfg == 0 || cfg_has_device( "TCPIP.SYS" ) ) {
+    if ( inf.nnetcfg == 0 ) {
         return 0;
     }
-    root_path( path, "CONFIG.SYS" );
+    out_path( path, "CONFIG.SYS" );
+    if ( !save_dir[0] || plat_get_attr( path, &attr ) ) {
+        root_path( path, "CONFIG.SYS" );
+    }
     if ( lines_read( &lines, path ) ) {
-        return CF_CONFIG;
+        lines_free( &lines );
+        return 1;
+    }
+    if ( lines_load( &lines, tcpip, 1 ) >= 0 ) {
+        lines_free( &lines );
+        return 0;
     }
     for ( at = 0; at < lines.n; at++ ) {
         if ( *skip_blanks( lines.line[at] ) == '[' ) {
@@ -966,44 +1072,62 @@ int cfg_net( void )
             lines_insert( &lines, at++, line );
         }
     }
+    out_path( path, "CONFIG.SYS" );
     rc = lines_write( &lines, path );
     lines_free( &lines );
-    return rc ? CF_CONFIG : 0;
+    return rc ? 1 : 0;
 }
 
-/* a startup floppy's two files */
-int cfg_floppy( int drive )
+/* [config.net]'s lines as the user would type them, for a note: "DEVICE=
+   C:\DOS\NE2000.SYS, DEVICE=C:\DOS\TCPIP.SYS and DEVICE=C:\DOS\SMBFS.SYS" */
+void cfg_net_text( char *text, int max )
+{
+    char line[LINELEN];
+    int i;
+
+    text[0] = 0;
+    for ( i = 0; i < inf.nnetcfg; i++ ) {
+        fill_dosdir( line, inf.netcfg[i], sizeof( line ) );
+        if ( i ) {
+            str_catn( text, i == inf.nnetcfg - 1 ? tx_and : ", ", max );
+        }
+        str_catn( text, line, max );
+    }
+}
+
+/* A startup floppy's CONFIG.SYS or AUTOEXEC.BAT ("which": CF_CONFIG or
+   CF_AUTOEXEC).  0 = written */
+int cfg_floppy( int drive, int which )
 {
     LINES lines;
     char path[PATHLEN], line[LINELEN];
     int i, rc;
 
     lines_init( &lines, 16 );
-    for ( i = 0; i < inf.nbootcfg; i++ ) {
-        if ( !str_icmp( inf.bootcfg[i], "%COUNTRY%" ) ) {
-            country_line( line, sizeof( line ) );
-        } else {
-            str_cpyn( line, inf.bootcfg[i], sizeof( line ) );
+    if ( which == CF_CONFIG ) {
+        for ( i = 0; i < inf.nbootcfg; i++ ) {
+            if ( !str_icmp( inf.bootcfg[i], "%COUNTRY%" ) ) {
+                country_line( line, sizeof( line ) );
+            } else {
+                str_cpyn( line, inf.bootcfg[i], sizeof( line ) );
+            }
+            if ( line[0] ) {
+                lines_add( &lines, line );
+            }
         }
+        sfmt( path, sizeof( path ), "%c:\\CONFIG.SYS", 'A' + drive );
+    } else {
+        lines_add( &lines, "@ECHO OFF" );
+        lines_add( &lines, "PROMPT $P$G" );
+        sfmt( line, sizeof( line ), "PATH %c:\\", 'A' + drive );
+        lines_add( &lines, line );
+        keyb_line( line, sizeof( line ) );
         if ( line[0] ) {
             lines_add( &lines, line );
         }
+        sfmt( path, sizeof( path ), "%c:\\AUTOEXEC.BAT", 'A' + drive );
     }
-    sfmt( path, sizeof( path ), "%c:\\CONFIG.SYS", 'A' + drive );
     rc = lines_write( &lines, path );
-    lines_free( &lines );
-
-    lines_init( &lines, 16 );
-    lines_add( &lines, "@ECHO OFF" );
-    lines_add( &lines, "PROMPT $P$G" );
-    sfmt( line, sizeof( line ), "PATH %c:\\", 'A' + drive );
-    lines_add( &lines, line );
-    keyb_line( line, sizeof( line ) );
-    if ( line[0] ) {
-        lines_add( &lines, line );
-    }
-    sfmt( path, sizeof( path ), "%c:\\AUTOEXEC.BAT", 'A' + drive );
-    rc |= lines_write( &lines, path );
     lines_free( &lines );
     return rc;
 }

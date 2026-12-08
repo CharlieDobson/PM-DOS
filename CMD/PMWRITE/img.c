@@ -5,7 +5,7 @@
  * (FLATE.C checks the stream's own checksum), and each line's filter
  * undone in place.  An interlaced picture is seven smaller pictures,
  * each with lines of its own, spread over the big one.  Whatever the
- * file's depth and colour type, a pixel comes out as blue, green, red;
+ * file's depth and color type, a pixel comes out as blue, green, red;
  * a pixel that is partly clear is mixed with white, which is the paper
  * it will be shown on.
  *
@@ -214,7 +214,7 @@ typedef struct {
     uint8_t  pal[256][3];       /* red, green, blue */
     uint8_t  pal_alpha[256];
     int      npal;
-    int      has_key;           /* one colour is clear */
+    int      has_key;           /* one color is clear */
     uint32_t key[3];
 } PNG;
 
@@ -538,7 +538,7 @@ static uint8_t *dib_decode( const uint8_t *dib, uint32_t len, const uint8_t *bit
          (depth != 1 && depth != 4 && depth != 8 && depth != 16 && depth != 24 && depth != 32) ) {
         return NULL;
     }
-    /* plain rows only; a 16 or 32 bit one may name its colour masks, of
+    /* plain rows only; a 16 or 32 bit one may name its color masks, of
        which the usual two layouts are known */
     if ( compress == 3 && (depth == 16 || depth == 32) ) {
         if ( head == 40 && IN_RANGE( 40, 12, len ) ) {

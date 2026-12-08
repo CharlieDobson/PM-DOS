@@ -74,7 +74,7 @@ uint32_t wch_lower( uint32_t code );
 #define CF_OUTLINE      0x0800
 #define CF_SHADOW       0x1000
 
-#define COLOR_AUTO      0xFF000000UL    /* the window's own text colour */
+#define COLOR_AUTO      0xFF000000UL    /* the window's own text color */
 #define RGB( red, green, blue ) \
     (((uint32_t)(red) << 16) | ((uint32_t)(green) << 8) | (uint32_t)(blue))
 
@@ -82,7 +82,7 @@ typedef struct {
     uint16_t font;      /* which of the document's fonts */
     uint16_t size;      /* half points */
     uint16_t flags;     /* CF_* */
-    uint8_t  hilite;    /* 0 for none, or 1 + one of the sixteen colours */
+    uint8_t  hilite;    /* 0 for none, or 1 + one of the sixteen colors */
     uint8_t  spare;     /* always 0, so that equal CHPs compare equal */
     uint32_t color;     /* 00RRGGBB, or COLOR_AUTO */
 } CHP;

@@ -3,7 +3,7 @@
  *
  * Sixteen rows of sixteen characters, a character a pixel, in the
  * letters DISP.H's gfx_icon reads: '.' nothing, '#' the ink (black on
- * a button that can be pressed), and a letter for a colour - k black,
+ * a button that can be pressed), and a letter for a color - k black,
  * b blue, n brown, w light grey, d dark grey, y yellow, W white, B
  * bright blue, r red.  They were drawn for this program.
  */

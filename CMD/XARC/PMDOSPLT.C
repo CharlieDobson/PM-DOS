@@ -64,9 +64,11 @@ char *xa_lstrcpyn( char *dst, const char *src, int count )
  * without the table and when the file is not found.  A character the
  * page has not got is '_', as the kernel makes it.
  *
- * The kernel keeps its table to itself, so the file is read here, from
- * where the kernel looks for it unless COUNTRY= named another: beside
- * the interpreter (COMSPEC), then in the root of the boot drive. */
+ * The kernel hands its table out (21h/F1h AL=2Ch, since 2026-12-07),
+ * from whichever file COUNTRY= named.  A kernel from before the call
+ * answers 1, and then the file is read here, from where that kernel
+ * looks for it unless COUNTRY= named another: beside the interpreter
+ * (COMSPEC), then in the root of the boot drive. */
 static const WCHAR cp437_high[128] = {
     0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7,     /* 80h */
     0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5,
@@ -163,13 +165,24 @@ static const WCHAR *page_table( void )
     char        path[128];
     const char *shell = getenv( "COMSPEC" );
     unsigned    country, page;
-    int         cut = 0, at;
+    int         cut = 0, at, rc;
 
     if ( cp_ready ) {
         return cp_high;
     }
     cp_ready = 1;
+
+    /* 21h/F1h AL=2Ch: the kernel's own table, from whichever file */
+    xa_clear( &regs );
+    regs.edi = (uint32_t)cp_high;
+    rc = xa_dos( &regs, 0xF12C );
+    if ( rc == 0 ) {
+        return cp_high;
+    }
     memcpy( cp_high, cp437_high, sizeof( cp_high ) );
+    if ( rc != 1 ) {
+        return cp_high;                     /* 1: a kernel before the call */
+    }
 
     /* 6501h: the country and the code page in use */
     xa_clear( &regs );

@@ -547,15 +547,38 @@ static uint32_t nb_listen( void )
     return err ? 0 : h;
 }
 
+/* TWO LISTENS, SO A CLIENT THAT CALLS AGAIN IS TAKEN.  One client is
+   served at a time, and while it was there was no listen at all: a
+   client that gave up its session and called again before its hangup
+   reached here was told "nobody listening", and every command on its
+   drive failed until this side's wait ran out (2026-12-06).  The second
+   listen takes that call; the session waits, as a TCP/IP connection
+   waits to be accepted, until the one being served is over.  NB_LISTENS
+   handles, 0 for one that could not be had (NETBEUI.SYS has four
+   sessions) */
+#define NB_LISTENS 2
+
+/* the listen in slot k answered, served or not: hang it up and listen
+   again in its place */
+static void nb_relisten( uint32_t *nbh, int k )
+{
+    int err;
+
+    if ( nbh[k] ) nbc( NB_HANGUP, &nbh[k], sizeof( nbh[k] ), &err );
+    nbh[k] = nb_listen();
+}
+
 void __cdecl dos_entry( void )
 {
     char   **argv;
-    int      argc, lh = 0, nh, tcp, err;
+    int      argc, lh = 0, nh, tcp, err, k;
     dosfs    fs;
-    uint32_t peer_ip, nbh = 0;
+    uint32_t peer_ip, nbh[NB_LISTENS];
     uint16_t peer_port;
     NB_STAT  st;
     NB_IF nbif;
+
+    sl_memzero( nbh, sizeof( nbh ) );
 
     argc = sl_args( &argv );
     sl_strcpy( fs.root, ( argc >= 1 && argv[0][0] ) ? argv[0] : "C:\\", sizeof( fs.root ) );
@@ -592,8 +615,8 @@ void __cdecl dos_entry( void )
         if ( lh == 0 || !sl_listen( lh, 139 ) ) { sl_puts( "SMBSRV: cannot listen on port 139.\r\n" ); tcp = 0; }
     }
     if ( nb_row >= 0 ) {
-        nbh = nb_listen();
-        if ( nbh == 0 ) { sl_puts( "SMBSRV: cannot listen on NetBEUI.\r\n" ); nb_row = -1; }
+        for ( k = 0; k < NB_LISTENS; k++ ) nbh[k] = nb_listen();
+        if ( nbh[0] == 0 ) { sl_puts( "SMBSRV: cannot listen on NetBEUI.\r\n" ); nb_row = -1; }
     }
     if ( !tcp && nb_row < 0 ) { sl_flush(); return; }
 
@@ -614,24 +637,30 @@ void __cdecl dos_entry( void )
                 sl_puts( "SMBSRV: client done.\r\n" ); sl_flush();
             }
         }
-        if ( nb_row >= 0 && nb_state( nbh, &st ) != NBX_LISTEN ) {
+        for ( k = 0; nb_row >= 0 && k < NB_LISTENS; k++ ) {
+            if ( nbh[k] == 0 ) {                /* one that could not be had: again */
+                nbh[k] = nb_listen();
+                continue;
+            }
+            if ( nb_state( nbh[k], &st ) == NBX_LISTEN ) continue;
             if ( st.state == NBX_UP ) {
                 nbconn c;
                 sl_memzero( &c, sizeof( c ) );
-                c.h = nbh;
+                c.h = nbh[k];
                 sl_puts( "SMBSRV: NetBEUI client connected.\r\n" ); sl_flush();
                 smbsrv_serve( nb_send, nb_recv, (void *)&c, &DOSVFS, &fs, "PMSHARE" );
                 sl_puts( "SMBSRV: client done.\r\n" ); sl_flush();
             }
-            nbc( NB_HANGUP, &nbh, sizeof( nbh ), &err );
-            nbh = nb_listen();
-            if ( nbh == 0 ) { sl_puts( "SMBSRV: cannot listen on NetBEUI.\r\n" ); nb_row = -1; }
+            nb_relisten( nbh, k );
+            if ( nbh[0] == 0 && nbh[1] == 0 ) { sl_puts( "SMBSRV: cannot listen on NetBEUI.\r\n" ); nb_row = -1; }
         }
         if ( stop_asked() ) break;
         if ( !tcp && nb_row < 0 ) break;
     }
     if ( tcp ) sl_sclose( lh );
-    if ( nb_row >= 0 && nbh ) nbc( NB_HANGUP, &nbh, sizeof( nbh ), &err );
+    for ( k = 0; nb_row >= 0 && k < NB_LISTENS; k++ ) {
+        if ( nbh[k] ) nbc( NB_HANGUP, &nbh[k], sizeof( nbh[k] ), &err );
+    }
     if ( srv_breaks ) sl_puts( "SMBSRV: stopped.\r\n" );
     sl_flush();
 }

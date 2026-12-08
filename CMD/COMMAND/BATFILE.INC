@@ -386,7 +386,13 @@ bx_done:
 ; bat_param - AL = 0-9: that argument of the running batch file, counted
 ;             from the current SHIFT, onto DI (not past [bx_end]).
 ;             Arguments are separated the way DOS separated them: by
-;             blanks, commas, semicolons and equals signs.
+;             blanks, commas, semicolons and equals signs - outside
+;             quotes.  A quoted span is part of its argument, quotes and
+;             all, as Windows 95's COMMAND.COM has it (Windows 98 SE
+;             measured, 2026-12-07): CALL X "a b" c is %1 "a b" and %2 c,
+;             "a,b" is one, and a quote nobody closes runs to the end.
+;             The quotes stay so that %1 reads as one name wherever the
+;             file puts it.  MS-DOS 6.22 split "a b" in two.
 ;---------------------------------------------------------------------
 bat_param:
         push    si
@@ -397,13 +403,14 @@ bpa_skip:
         call    skip_dl
         cmp     byte ptr [si],0
         je      bpa_out
+        xor     ah,ah                   ; AH = inside a quoted span
         or      bx,bx
         jz      bpa_copy
 bpa_over:
         mov     al,[si]
         or      al,al
         jz      bpa_out
-        call    is_dl
+        call    bpa_ends
         je      bpa_next
         inc     si
         jmp     bpa_over
@@ -414,7 +421,7 @@ bpa_copy:
         mov     al,[si]
         or      al,al
         jz      bpa_out
-        call    is_dl
+        call    bpa_ends
         je      bpa_out
         inc     si
         cmp     di,[bx_end]
@@ -423,6 +430,21 @@ bpa_copy:
         jmp     bpa_copy
 bpa_out:
         pop     si
+        ret
+
+; bpa_ends - ZF if AL ends an argument: a delimiter outside quotes.  A
+;            '"' turns AH (inside a quoted span) over and ends nothing.
+bpa_ends:
+        cmp     al,'"'
+        jne     bpe_dl
+        xor     ah,1
+        or      sp,sp                   ; NZ
+        ret
+bpe_dl:
+        or      ah,ah
+        jnz     bpe_out                 ; NZ: inside quotes
+        call    is_dl
+bpe_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -541,6 +563,7 @@ gt_gone:
 ;---------------------------------------------------------------------
 cmd_if:
         mov     byte ptr [if_not],0
+        mov     byte ptr [if_isexist],0
         call    skip_bl
         mov     di,OFFSET w_not
         call    word_is
@@ -554,18 +577,21 @@ if_what:
         mov     di,OFFSET w_exist
         call    word_is
         je      if_exist
-        ; string1==string2
+        ; STRING1==STRING2 AS MS-DOS 6.22 AND WINDOWS 98 BOTH READ IT
+        ; (measured 2026-12-07, every probe the same in the two): string1
+        ; ends at a delimiter and may not be empty; whatever follows it
+        ; is passed over up to the first '=', which must begin "==".  So
+        ; IF "%1"=="" with a quoted "a b" for %1 compares ""a with "",
+        ; IF A B==A and IF A,B==A are true, IF A=B==A is "Syntax error".
+        ; Until then anything but blanks between string1 and "==" was
+        ; "Syntax error", and a ',' was part of string1.
         mov     di,OFFSET if_str1
         xor     cx,cx
 if_s1:
         mov     al,[si]
         or      al,al
         jz      if_syntax
-        cmp     al,'='
-        je      if_s1end
-        cmp     al,' '
-        je      if_s1end
-        cmp     al,9
+        call    is_dl
         je      if_s1end
         inc     si
         cmp     cx,LINE_MAX - 1
@@ -578,7 +604,15 @@ if_s1end:
         mov     byte ptr [di],0
         or      cx,cx
         jz      if_syntax
-        call    skip_bl
+if_seek:
+        mov     al,[si]
+        or      al,al
+        jz      if_syntax
+        cmp     al,'='
+        je      if_eq
+        inc     si
+        jmp     if_seek
+if_eq:
         cmp     word ptr [si],'=='
         jne     if_syntax
         add     si,2
@@ -633,10 +667,20 @@ if_errlev:
         jmp     short if_decide
 
 if_exist:
+        mov     byte ptr [if_isexist],1
         mov     di,OFFSET if_str1
         call    get_arg
         or      cx,cx
         jz      if_syntax
+        cmp     byte ptr [ga_quoted],0  ; IF EXIST "Joined File.TXT": its
+        je      ife_find                ; 8.3 form, for 4Eh
+        push    si
+        mov     si,OFFSET if_str1
+        mov     cx,LINE_MAX
+        xor     al,al
+        call    q_short
+        pop     si
+ife_find:
         push    si
         call    set_dta
         mov     dx,OFFSET if_str1
@@ -654,7 +698,17 @@ if_decide:
         call    skip_dl
         pop     ax
         cmp     byte ptr [si],0
-        je      if_syntax               ; a condition with nothing to do
+        jne     if_hascmd
+        ; A CONDITION WITH NOTHING TO DO is "Syntax error", true or not -
+        ; but an IF EXIST that is false says nothing, as MS-DOS 6.22 and
+        ; Windows 98 both answer (measured 2026-12-07; this said "Syntax
+        ; error" to it until then)
+        cmp     byte ptr [if_isexist],0
+        je      if_syntax
+        or      al,al
+        jnz     if_syntax
+        ret
+if_hascmd:
         or      al,al
         jz      if_out
         jmp     dispatch
@@ -704,12 +758,22 @@ for_parse:
         inc     si
         mov     di,OFFSET for_set
         mov     cx,LINE_MAX
+        xor     ah,ah                   ; AH = inside a quoted span
 for_setcp:
         lodsb
         or      al,al
         jz      for_syntax
+        cmp     byte ptr [bat_quotes],0 ; in a batch file a ')' in quotes
+        je      for_setnq               ; is part of an item, and a quote
+        cmp     al,'"'                  ; never closed takes the ')' with
+        jne     for_setnq               ; it: "Syntax error", as Windows
+        xor     ah,1                    ; 98's FOR says
+for_setnq:
+        or      ah,ah
+        jnz     for_setkeep
         cmp     al,')'
         je      for_setend
+for_setkeep:
         stosb
         loop    for_setcp
         jmp     for_syntax
@@ -738,12 +802,25 @@ for_next:
         je      for_done
         mov     di,OFFSET for_val
         xor     cx,cx
+        xor     ah,ah                   ; AH = inside a quoted span
 for_icp:
         mov     al,[si]
         or      al,al
         jz      for_iend
+        cmp     byte ptr [bat_quotes],0 ; a batch file's item: quotes group
+        je      for_inq                 ; and are dropped, and a quoted
+        cmp     al,'"'                  ; pattern is still one - Windows
+        jne     for_iq                  ; 98's FOR %%F IN ("*.TXT") lists
+        xor     ah,1                    ; the files
+        inc     si
+        jmp     for_icp
+for_iq:
+        or      ah,ah
+        jnz     for_itake
+for_inq:
         call    is_dl
         je      for_iend
+for_itake:
         inc     si
         cmp     cx,PATH_MAX - 1
         jae     for_icp
@@ -1002,12 +1079,13 @@ w_in        db  'IN',0
 w_do        db  'DO',0
 
 if_not      db  0
+if_isexist  db  0                       ; the IF being run is IF EXIST
 br_pos      dd  0
 bx_end      dw  0
 for_nsaved  dw  0
 for_saves   dw  FOR_PARKMAX dup(0)
 gt_label    db  10 dup(0)
-bs_full     db  NAME_MAX dup(0)
+bs_full     db  TRUE_MAX dup(0)         ; 60h's answer: up to 128 bytes
 if_str1     db  LINE_MAX dup(0)
 if_str2     db  LINE_MAX dup(0)
 for_line    db  EXP_MAX + 3 dup(0)

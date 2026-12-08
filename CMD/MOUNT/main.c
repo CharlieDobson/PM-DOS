@@ -344,8 +344,16 @@ static int mount_loaded( int letter, const char *arg, int ro, int imz )
     int err, took, why;
 
     /* the name it will be saved back to, whole: a cut-off name in the
-       kernel's 80 bytes would be somebody else's file */
+       kernel's 80 bytes would be somebody else's file.  The 8.3 form
+       names only what is there (an image that is not is 3, path not
+       found, as on Windows 98), so a name it will not give is asked for
+       in the canonical form, which does not look - and the open below
+       then says which part is missing: the image (file not found) or
+       its directory (path not found), as MOUNT said before 2026-12-07 */
     err = sys_truename( arg, canon, 1 );
+    if ( err ) {
+        err = sys_truename( arg, canon, 0 );
+    }
     if ( err ) {
         return mount_failed( arg, why_file( err ), err );
     }

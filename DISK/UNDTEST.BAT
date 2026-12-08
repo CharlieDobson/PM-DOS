@@ -1,7 +1,7 @@
 @ECHO OFF
 REM UNDTEST.BAT - delete protection (UNDELETE=ON) and UNDELETE.EXE
 REM
-REM   CMD /C UNDTEST.BAT > C:\UOUT.TXT
+REM   CMD /C UNDTEST.BAT, with its output redirected to C:\UOUT.TXT
 REM
 REM Each check prints OK or FAIL; the listings between them are there
 REM to be read.  It starts by emptying C:\RECYCLED for good, so run it

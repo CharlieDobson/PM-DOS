@@ -426,7 +426,8 @@ static int extract_text( const char *path )
 }
 
 /* the next word of the command line, or a name in quotes: 0 at the end,
-   1 a word, -1 a word longer than MAX holds (its start is in WORD) */
+   1 a word, -1 a word longer than MAX holds - a name's end is in WORD,
+   for the message that says so; a switch's start */
 static int next_word( const char **line, char *word, unsigned int max )
 {
     const char *cur = *line;
@@ -445,6 +446,10 @@ static int next_word( const char **line, char *word, unsigned int max )
         } else if ( used + 1 < max ) {
             word[used++] = *cur;
         } else {
+            if ( used > 1 && word[0] != '/' ) {
+                mem_cpy( word, word + 1, used - 1 );
+                word[used - 1] = *cur;
+            }
             cut = 1;
         }
         cur++;
@@ -515,7 +520,10 @@ void pw_main( void )
                 continue;
             }
             if ( got < 0 ) {
-                say2( "Name too long - ", word );   /* cut, it could be another file's */
+                /* never used cut, which could be another file's name: its
+                   end is said, on one line with this */
+                str_cpy_tail( word, word, 61 );
+                say2( "Path too long - ", word );
                 failed = 1;
             } else if ( extract_text( word ) ) {
                 failed = 1;
@@ -526,7 +534,7 @@ void pw_main( void )
     tf_init();
     disp_init();
     screen_on = 1;
-    /* on a screen of sixteen colours type is all ink or none: at this
+    /* on a screen of sixteen colors type is all ink or none: at this
        level a thin stroke that falls across two pixels keeps both */
     gfx_cover_cut( 96 );
     settings_load();
@@ -553,7 +561,7 @@ void pw_main( void )
             continue;
         }
         if ( got < 0 ) {
-            msg_box2( word, "That name is too long.", MB_OK );  /* as file_open says it */
+            msg_too_long( word );       /* as file_open says it */
         } else if ( file_open( word, 0 ) && start_page > 0 && PDFV != NULL && PDFV->pages > 0 ) {
             PDFV->page = (int)(start_page > (unsigned int)PDFV->pages ? (unsigned int)PDFV->pages : start_page) - 1;
         }

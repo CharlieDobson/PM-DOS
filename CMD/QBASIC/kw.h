@@ -3,9 +3,9 @@
  * whatever is wanted of each: QB.H makes the KW_* numbers of it and
  * LEX.C the table of spellings, so the two cannot drift apart.  The
  * order is alphabetical by spelling, which LEX.C's search relies on.
+ * ABSOLUTE is not here: QBasic takes it as a name (COMP.C's st_call).
  */
 KW( ABS,        "ABS" )
-KW( ABSOLUTE,   "ABSOLUTE" )
 KW( ACCESS,     "ACCESS" )
 KW( AND,        "AND" )
 KW( ANY,        "ANY" )

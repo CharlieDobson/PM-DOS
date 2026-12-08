@@ -672,7 +672,9 @@ void dlg_draw( DLG *dlg )
             while ( *text ) {
                 end = str_chr( text, '\n' );
                 len = end ? (int)(end - text) : (int)str_len( text );
-                scr_putn( row++, ctl->width ? col + (ctl->width - len) / 2 : col, text, len, pal.menu );
+                /* a line wider than the box is cut at its edge, as QBasic's */
+                scr_putn( row++, ctl->width ? col + (ctl->width > len ? (ctl->width - len) / 2 : 0) : col, text,
+                          ctl->width && len > ctl->width ? ctl->width : len, pal.menu );
                 text += len + (end ? 1 : 0);
             }
             break;
@@ -1232,22 +1234,28 @@ int dlg_run( DLG *dlg )
 /* message boxes                                                       */
 /* ------------------------------------------------------------------ */
 
-/* QBasic's: seven rows with the words in the middle one (eight with two
-   lines), a line, and the buttons centred under it */
-int msg_box2( const char *line1, const char *line2, int buttons, int help )
+/* QBasic's: seven rows with the words in the middle one (a row more for
+   each line more), a line, and the buttons centred under it */
+int msg_box_lines( const char *const *lines, int count, int buttons, int help )
 {
     /* not static: Help on the box can open a second one over it */
-    char text[200];
+    char text[300];
     const char *labels[4];
     int ids[4];
     CTL ctl[5];
     DLG dlg;
-    int width, len, nbtn = 0, index, col, total = 0, two = line2 && *line2;
+    int width = 0, len, nbtn = 0, index, col, total = 0;
 
-    str_cpyt( text, line1, sizeof( text ) );
-    if ( two ) {
-        str_catn( text, "\n", sizeof( text ) );
-        str_catn( text, line2, sizeof( text ) );
+    text[0] = 0;
+    for ( index = 0; index < count; index++ ) {
+        if ( index > 0 ) {
+            str_catn( text, "\n", sizeof( text ) );
+        }
+        str_catn( text, lines[index], sizeof( text ) );
+        len = (int)str_len( lines[index] );
+        if ( len > width ) {
+            width = len;
+        }
     }
     if ( buttons == MB_YESNOCANCEL ) {
         labels[0] = " &Yes ";   ids[0] = ID_YES;
@@ -1266,11 +1274,6 @@ int msg_box2( const char *line1, const char *line2, int buttons, int help )
         labels[nbtn] = " &Help ";
         ids[nbtn] = ID_HELP;
         nbtn++;
-    }
-    width = (int)str_len( line1 );
-    len = two ? (int)str_len( line2 ) : 0;
-    if ( len > width ) {
-        width = len;
     }
     width += 6;
     for ( index = 0; index < nbtn; index++ ) {
@@ -1292,14 +1295,14 @@ int msg_box2( const char *line1, const char *line2, int buttons, int help )
     col = (width - total) / 2;
     for ( index = 0; index < nbtn; index++ ) {
         ctl[1 + index].type = CT_BUTTON;
-        ctl[1 + index].row = two ? 6 : 5;
+        ctl[1 + index].row = 4 + count;
         ctl[1 + index].col = col;
         ctl[1 + index].text = labels[index];
         ctl[1 + index].id = ids[index];
         ctl[1 + index].is_default = index == 0;
         col += scr_hotlen( labels[index] ) + 5;
     }
-    dlg.rows = two ? 8 : 7;
+    dlg.rows = 6 + count;
     /* off the line the cursor is on, which the message is about */
     {
         int crow, ccol, kind;
@@ -1313,14 +1316,23 @@ int msg_box2( const char *line1, const char *line2, int buttons, int help )
         }
     }
     dlg.cols = width;
-    dlg.sep = two ? 5 : 4;
+    dlg.sep = 3 + count;
     dlg.ctl = ctl;
     dlg.nctl = 1 + nbtn;
     dlg.focus = 1;
     /* Help on an error: the topic for its message, if there is one */
-    dlg.help = !help ? "m.message" : help_has( line1 ) ? line1
-               : str_nicmp( line1, "Expected:", 9 ) == 0 ? "m.expected" : "m.message";
+    dlg.help = !help ? "m.message" : help_has( lines[0] ) ? lines[0]
+               : str_nicmp( lines[0], "Expected:", 9 ) == 0 ? "m.expected" : "m.message";
     return dlg_run( &dlg );
+}
+
+int msg_box2( const char *line1, const char *line2, int buttons, int help )
+{
+    const char *lines[2];
+
+    lines[0] = line1;
+    lines[1] = line2;
+    return msg_box_lines( lines, line2 && *line2 ? 2 : 1, buttons, help );
 }
 
 int msg_box( const char *text, int buttons, int help )

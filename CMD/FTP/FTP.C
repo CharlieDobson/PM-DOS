@@ -136,6 +136,78 @@ static int ftp_start( const char *verb, const char *arg )
     return data;
 }
 
+/* A TRANSFER STOPPED HERE IS ABORTED AT THE SERVER (RFC 959 4.1.3).  It
+   was only ended: a put that stopped early closed the data connection,
+   which in stream mode is the end of the file, so the server kept a short
+   file as a whole one; a get that could not write went on taking the
+   rest of the file to throw it away.  ABOR is sent as BSD's and Windows'
+   ftp send it: Telnet's Interrupt Process (IAC IP), then its Synch's data
+   mark (IAC DM), then the command.  As in BSD, IAC IP IAC go as TCP
+   urgent data (SOCK_SENDURG), so the urgent pointer lands on the DM and a
+   server busy with the transfer is told to look at the control
+   connection; DM ABOR follow in line.  A TCPIP.SYS without urgent data
+   takes every byte in line, as a server that keeps urgent data in line
+   reads them anyway.  The server then closes the data connection and
+   answers twice: 426 for the transfer it stopped and 226 for the ABOR -
+   or, if the transfer had ended first, its 226 and 225 or 226 for an ABOR
+   with nothing to stop.  A server that does not know ABOR answers it 500
+   or 502 and ends the transfer as it would have.  Either way two replies
+   are owed */
+#define ABOR_URGENT 3                   /* IAC IP IAC: the urgent part */
+
+/* count bytes on the control connection as TCP urgent data; the answer
+   is how many the stack took, 0 from a stack without SOCK_SENDURG */
+static unsigned int send_urgent( const char *bytes, unsigned int count )
+{
+    static uint8_t ubuf[SOCK_IO_HDR + ABOR_URGENT];
+    SOCK_IO *msg = (SOCK_IO *)ubuf;
+    REGS regs;
+
+    if ( count > ABOR_URGENT ) count = ABOR_URGENT;
+    sl_memzero( ubuf, sizeof( ubuf ) );
+    msg->handle = ctrl;
+    msg->len = count;
+    sl_memcpy( ubuf + SOCK_IO_HDR, bytes, count );
+    sl_memzero( &regs, sizeof( regs ) );
+    regs.eax = ( (uint32_t)SOCK_SENDURG << 16 ) | 0xF126;
+    regs.ecx = SOCK_IO_HDR + count;
+    regs.edi = (uint32_t)ubuf;
+    int21( &regs );
+    if ( CF( regs ) || regs.eax > count ) return 0;
+    return (unsigned int)regs.eax;
+}
+
+static void ftp_abort_send( void )
+{
+    static const char abor[] = "\377\364\377\362ABOR\r\n";
+    unsigned int urgent;
+
+    sl_puts( "ftp: stopping the transfer (ABOR)\r\n" );
+    urgent = send_urgent( abor, ABOR_URGENT );
+    sl_send( ctrl, abor + urgent, sizeof( abor ) - 1 - urgent, 1500 );
+}
+
+static void ftp_abort_replies( void )
+{
+    if ( ftp_reply() == 0 ) return;     /* nothing came: no second either */
+    ftp_reply();
+}
+
+/* after the ABOR of a put: the server closes the data connection once it
+   has stopped the transfer.  Up to 2 seconds for that, and then this side
+   closes it: a server that reads the control connection only between
+   transfers takes the close as the end of the file, and answers the ABOR
+   after */
+static void ftp_abort_wait( int data )
+{
+    uint32_t start = sl_now();
+    SOCK_STAT st;
+
+    while ( sl_since( start ) < 200 && sl_state( data, &st ) == SS_ESTABLISHED ) {
+        sl_recv( data, xfer, sizeof( xfer ) );          /* a put's has nothing */
+    }
+}
+
 static void file_close( int handle )
 {
     REGS regs;
@@ -194,13 +266,20 @@ static void do_open( const char *host, uint16_t port )
 
 static void do_list( const char *arg )
 {
-    int data, got;
+    int data, got, aborted = 0;
     if ( !ctrl ) { sl_puts( "Not connected.\r\n" ); return; }
     data = ftp_start( "LIST", arg );
     if ( data == 0 ) return;
     for ( ;; ) {
         got = sl_recvwait( data, xfer, sizeof( xfer ), 2000 );
-        if ( got <= 0 ) break;
+        if ( got <= 0 ) {
+            if ( !sl_closed( data ) ) {
+                sl_puts( "ftp: nothing came for 20 seconds\r\n" );
+                ftp_abort_send();
+                aborted = 1;
+            }
+            break;
+        }
         {
             REGS regs;
             sl_memzero( &regs, sizeof( regs ) );
@@ -209,18 +288,19 @@ static void do_list( const char *arg )
         }
     }
     sl_sclose( data );
-    ftp_reply();                        /* the 226 completion */
+    if ( aborted ) ftp_abort_replies();
+    else ftp_reply();                   /* the 226 completion */
 }
 
 /* THE LOCAL FILE IS MADE ONLY ONCE THE SERVER SAYS THE FILE IS COMING:
    it was made first, so asking for a name the server did not have cut a
    local file of that name to nothing.  A write that fails stops the
-   writing, not the reading: the rest is read and dropped, so that the
-   server ends the transfer and answers on the control connection as it
-   should, and the count is of the bytes written */
+   writing and sends ABOR; what still comes is read and dropped until the
+   server closes the data connection, so that the control connection
+   stays in step, and the count is of the bytes written */
 static void do_get( const char *remote, const char *local )
 {
-    int data, got, handle = -1, stopped = 0;
+    int data, got, handle = -1, stopped = 0, aborted = 0;
     unsigned int total = 0, put;
     REGS regs;
 
@@ -238,11 +318,17 @@ static void do_get( const char *remote, const char *local )
         handle = (int)regs.eax;
     }
     for ( ;; ) {
+        if ( stopped && !aborted ) {
+            ftp_abort_send();
+            aborted = 1;
+        }
         got = sl_recvwait( data, xfer, sizeof( xfer ), 2000 );
         if ( got <= 0 ) {
-            if ( !stopped && !sl_closed( data ) ) {
+            if ( !aborted && !sl_closed( data ) ) {
                 sl_puts( "ftp: nothing came for 20 seconds\r\n" );
                 stopped = 1;
+                ftp_abort_send();
+                aborted = 1;
             }
             break;
         }
@@ -262,15 +348,16 @@ static void do_get( const char *remote, const char *local )
     }
     sl_sclose( data );
     if ( handle >= 0 ) file_close( handle );
-    ftp_reply();
+    if ( aborted ) ftp_abort_replies();
+    else ftp_reply();
     if ( handle < 0 ) return;
     if ( stopped ) { sl_puts( "ftp: the transfer stopped after " ); sl_putu( total ); sl_puts( " bytes\r\n" ); }
     else { sl_puts( "got " ); sl_putu( total ); sl_puts( " bytes\r\n" ); }
 }
 
 /* the count is of the bytes the stack took: a send that times out, or a
-   file that cannot be read, stops the transfer and says so - it went on
-   reading and said every byte had been sent */
+   file that cannot be read, stops the transfer, sends ABOR and says so -
+   it went on reading and said every byte had been sent */
 static void do_put( const char *local, const char *remote )
 {
     int data, got, sent, handle, stopped = 0;
@@ -306,9 +393,15 @@ static void do_put( const char *local, const char *remote )
             break;
         }
     }
+    if ( stopped ) {                    /* ABOR before the close, which would
+                                           end the file as if it were whole */
+        ftp_abort_send();
+        ftp_abort_wait( data );
+    }
     sl_sclose( data );
     file_close( handle );
-    ftp_reply();
+    if ( stopped ) ftp_abort_replies();
+    else ftp_reply();
     if ( stopped ) { sl_puts( "ftp: the transfer stopped after " ); sl_putu( total ); sl_puts( " bytes\r\n" ); }
     else { sl_puts( "sent " ); sl_putu( total ); sl_puts( " bytes\r\n" ); }
 }

@@ -15,7 +15,10 @@
  * MS-DOS runs the first and PM-DOS the second (see D32BIND.C).  What
  * the halves are allowed to do differs only through the platform layer
  * (PLAT.H) and the plat_caps bits it sets; every screen, every file
- * rule and the copying itself are this one source.
+ * rule and the copying itself are this one source.  What only one half
+ * can reach - the partitioning, the format and SETUP /W, or Uninstall -
+ * is left out of the other at compile time (HALF32, PLAT.H), the words
+ * with it (TEXT.H).
  *
  * WRITTEN FOR A 16-BIT INT.  An "int" here is only ever a small count,
  * a row, a key or a flag.  Sizes, sector numbers and offsets are uint32_t,
@@ -90,6 +93,9 @@
 #define FF_WIN          0x20    /* part of the Windows support (W)       */
 #define FF_NET          0x40    /* part of Networking (L); with FF_WIN,  */
                                 /* only when both are installed          */
+#define FF_MISSED       0x80    /* not SETUP.INF's: the user skipped the */
+                                /* file at its error box (copy_all,      */
+                                /* floppy_install)                       */
 
 typedef struct {
     uint8_t  disk;              /* 1..                                   */
@@ -314,6 +320,9 @@ int  ui_field( FIELD *fld );            /* -> the key that ended it      */
 
 int  ui_notice( const char *title, const char *text, int attr,
                 const char *keys );    /* waits for ENTER               */
+void ui_notice_wide( const char *text );        /* the same, 56 wide, for */
+                                        /* a note of what to do next     */
+void note_add( char *text, int max, const char *para ); /* "\n\n" para   */
 int  ui_exit_box( void );               /* F3                            */
 void ui_help( const char *heading, const char *text );
 int  scr_page( int row, int attr, const char *text );
@@ -351,7 +360,7 @@ void gauge_start( uint32_t total );
 void gauge_finish( void );
 
 /* COPY.C */
-int      copy_all( void );              /* 0 = done, else stopped        */
+int      copy_all( void );              /* -> the files not copied, 0 = all */
 int      copy_one( const INFFILE *file, const char *dest, int quiet );
 int      expand_file( uint16_t in, uint16_t out, uint32_t *written );
 int      source_find( void );           /* 0 = SETUP.INF was found       */
@@ -360,7 +369,13 @@ int      disk_wanted( int disk );       /* 0 = the disk is in the drive  */
 uint32_t copy_total( int floppy );
 void     copy_dest( const INFFILE *file, char *dest, int max );
 int      copy_rootdest( const INFFILE *file, char *dest, int max ); /* 1 = has one */
-int      copy_retry_box( const char *fmt, const char *name ); /* 1 = retry, 0 = skip */
+int      copy_retry_box( const char *fmt, const char *name, const char *esc );
+                                        /* 1 = retry, 0 = skip; esc = what */
+                                        /* ESC does, NULL = not offered   */
+int      file_needed( const INFFILE *file );    /* PM-DOS can't start    */
+                                        /* without it: never skipped     */
+void     copy_missed_text( char *text, int max );       /* the FF_MISSED  */
+                                        /* files, for a note             */
 void     source_again( void );          /* a diskette source read afresh */
 void     disk_forget( void );
 int      file_wanted( const INFFILE *file );    /* the choices install it */
@@ -373,19 +388,31 @@ uint16_t attr_off( const char *path );  /* read-only, hidden, system off;
 void billboard_load( void );            /* SETUP.MSG, if the source has one */
 int  billboard_draw( int disk );        /* 0 = drawn; 1 = the disk has none */
 
-/* CFG.C.  cfg_write_new, cfg_upgrade and cfg_net answer with the files
-   they could not write: 0 = every one written */
+/* CFG.C.  One file at a time, so that the one that fails can be tried
+   again (cfg_retry): "which" is CF_CONFIG or CF_AUTOEXEC, and each
+   answers 0 when the file is written whole */
 #define CF_CONFIG       0x01            /* CONFIG.SYS                    */
 #define CF_AUTOEXEC     0x02            /* AUTOEXEC.BAT                  */
-int  cfg_write_new( void );
-int  cfg_upgrade( int full );
-int  cfg_floppy( int drive );
+#define CF_NET          0x04            /* Networking's lines in CONFIG.SYS */
+int  cfg_write_new( int which );
+int  cfg_upgrade( int full, int which );
+int  cfg_floppy( int drive, int which );
+int  cfg_retry( int (*write)( int which ), int which, const char *path );
+                                        /* write offered again while it
+                                           fails: 0 = written, 1 = skipped */
+void cfg_save_to( const char *dir );    /* the calls above write NAME.NEW
+                                           in "dir" instead, NULL = the
+                                           root again (MAIN.C cfg_save_new) */
+void cfg_net_text( char *text, int max );       /* "DEVICE=..., ... and   */
+                                        /* DEVICE=...": [config.net]'s   */
+void cfg_names( char *names, int max, int bad, int letter );
+                                        /* "C:\CONFIG.SYS and C:\AUTOEXEC.BAT" */
 void cfg_read_current( void );          /* country, keyboard and DOS dir
                                            of the system being upgraded */
 int  cfg_has_device( const char *name );        /* CONFIG.SYS loads it */
 int  cfg_loads( const char *const *names, int count ); /* which, or -1   */
 int  cfg_net( void );                   /* [config.net]'s lines, if no   */
-                                        /* TCPIP.SYS is loaded           */
+                                        /* TCPIP.SYS is loaded: 0 = done */
 
 /* A text file as its lines, each as long as it is (CFG.C).  WINCFG.C
    edits Windows' .INI files with the same calls. */
@@ -402,6 +429,9 @@ void lines_delete( LINES *lines, int at );
 void lines_rem( LINES *lines, int at ); /* "REM " in front               */
 int  lines_read( LINES *lines, const char *path );  /* 0 = read; absent = none */
 int  lines_write( LINES *lines, const char *path ); /* 0 = written whole */
+int  lines_settle( const char *path );  /* a NAME.$$$ that lines_write
+                                           could not rename: 1 = it is
+                                           "path" now                    */
 const char *bat_command( const char *line );    /* past @ and LOADHIGH  */
 const char *bat_args( const char *cmd );        /* past the command word */
 void program_of( const char *cmd, char *name, int max, int keep_ext );

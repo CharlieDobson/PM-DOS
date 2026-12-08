@@ -15,6 +15,7 @@
  *   7303h, 36h    how full a disk is
  *   38h, 6601h    how the country writes a number, a date and a time,
  *                 and which code page the screen's characters are in
+ *   F1h/2Ch       that code page's table: what its 80h-FFh are
  *
  * AND A GRAPHICS SCREEN.  A native program cannot set a video mode or
  * reach video memory.  21h/F1h AL=1Fh does the first (VBF_SET: a BIOS
@@ -187,6 +188,19 @@ int sys_init( void )
         country.codepage = (int)(regs.ebx & 0xFFFF);
     }
     return 0;
+}
+
+/* 21h/F1h AL=2Ch: what 80h-FFh of the code page in use are, the table
+   the kernel turns long names with.  A kernel before the call answers
+   CF and 1, and "high" is left alone. */
+int sys_cp_table( uint16_t *high )
+{
+    REGS regs;
+
+    clear( &regs );
+    regs.edi = (uint32_t)high;
+    call21( &regs, F1( 0x2C, 0 ) );
+    return CF( regs ) ? 0 : (int)(regs.eax & 0xFFFF);
 }
 
 const char *sys_cmdline( void )

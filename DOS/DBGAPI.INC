@@ -601,6 +601,8 @@ dxl_next:
         mov     eax,[dbx_own]
         call    arena_freeown
         call    xms_relown
+        mov     eax,[dbx_own]           ; and the drivers that keep things
+        call    nd_progend              ; for a program (NDLOAD.INC)
         call    dos_commit
 
         mov     eax,[dbx_depth]                 ; its mouse handlers (4Ch's

@@ -19,6 +19,7 @@ unsigned int str_len( const char *str );
 char        *str_cpy( char *dst, const char *src );
 int          str_cpyn( char *dst, const char *src, unsigned int max );  /* 0 = it did not fit: cut, ended */
 int          str_catn( char *dst, const char *src, unsigned int max );  /* 0 = it did not fit: cut, ended */
+int          str_cpy_tail( char *dst, const char *src, unsigned int max );  /* a path: its end, 0 = cut */
 void         str_cpyt( char *dst, const char *src, unsigned int max );  /* what fits, and ended */
 int          str_icmp( const char *lhs, const char *rhs );
 int          str_nicmp( const char *lhs, const char *rhs, unsigned int len );

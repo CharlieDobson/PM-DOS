@@ -50,18 +50,20 @@ static const FLGEO *geo_of( int drive )
    letter that works until it is finished), by letter on MS-DOS */
 static int fd_write( int drive, uint32_t lba, uint16_t count, const void *buf )
 {
-    if ( plat_caps & PC_32BIT ) {
-        return plat_disk_write( drive, lba, count, buf );
-    }
+#if HALF32
+    return plat_disk_write( drive, lba, count, buf );
+#else
     return plat_vol_write( drive, lba, count, buf );
+#endif
 }
 
 static int fd_read( int drive, uint32_t lba, uint16_t count, void *buf )
 {
-    if ( plat_caps & PC_32BIT ) {
-        return plat_disk_read( drive, lba, count, buf );
-    }
+#if HALF32
+    return plat_disk_read( drive, lba, count, buf );
+#else
     return plat_vol_read( drive, lba, count, buf );
+#endif
 }
 
 /* 0 = done; 2 = write-protected; 1 = the disk can't be used */
@@ -259,42 +261,53 @@ static void copy_page( void )
     scr_status( "", NULL );
 }
 
-/* cfg_floppy() could not write the startup disk's CONFIG.SYS or
-   AUTOEXEC.BAT: the one that is not there is named, as MAIN.C's
-   cfg_failed() names drive C:'s.  The disk was emptied before Setup
-   wrote to it, so a file that is there was written whole (CFG.C:
-   lines_write); should both be there, both are named. */
-static void cfg_floppy_failed( void )
+/* One try at the startup disk's CONFIG.SYS or AUTOEXEC.BAT ("which",
+   for cfg_retry).  The startup disk goes back in first if another took
+   its place while the error box was up. */
+static int floppy_cfg( int which )
 {
-    char names[40], one[20], text[80];
-    uint16_t attr;
-    int pass, i;
-
-    names[0] = 0;
-    for ( pass = 0; pass < 2 && names[0] == 0; pass++ ) {
-        for ( i = 0; i < 2; i++ ) {
-            sfmt( one, sizeof( one ), "%c:\\%s", 'A' + target, i ? "AUTOEXEC.BAT" : "CONFIG.SYS" );
-            if ( pass == 1 || plat_get_attr( one, &attr ) != 0 ) {
-                if ( names[0] ) {
-                    str_catn( names, tx_and, sizeof( names ) );
-                }
-                str_catn( names, one, sizeof( names ) );
-            }
-        }
+    while ( !floppy_is_startup( target ) ) {
+        startup_again();
     }
-    sfmt( text, sizeof( text ), tx_cant_cfg, names );
-    ui_notice( "", text, A_BAR, tx_keys_e );
+    return cfg_floppy( target, which );
+}
+
+/* The note when the startup disk is not whole: the files the user
+   skipped (FF_MISSED), the CONFIG.SYS or AUTOEXEC.BAT not written (CF_
+   bits), and how to make the disk again */
+static void floppy_failed( int missed, int bad )
+{
+    char text[500], names[40];
+    int len;
+
+    text[0] = 0;
+    if ( missed ) {
+        copy_missed_text( text, sizeof( text ) );
+    }
+    if ( bad ) {
+        cfg_names( names, sizeof( names ), bad, 'A' + target );
+        if ( text[0] ) {
+            str_catn( text, " ", sizeof( text ) );
+        }
+        len = str_len( text );
+        sfmt( text + len, sizeof( text ) - len, tx_cant_cfg, names );
+    }
+    note_add( text, sizeof( text ), tx_fl_again );
+    ui_notice_wide( text );
 }
 
 /* The files, in rounds of as many as memory holds when the Setup disks
    are read in the same drive; one at a time straight across when not.
-   1 when Setup stopped, or when the disk's CONFIG.SYS or AUTOEXEC.BAT
-   could not be written (named in a notice first): only a disk with
-   both is called finished. */
+   A file the user skips at its error box is marked FF_MISSED, and the
+   rest go on; CONFIG.SYS and AUTOEXEC.BAT are each offered again while
+   they fail.  1 when a file was skipped or not written (named in a note
+   first), and MAIN.C's last box then says the disk is not complete: only
+   a whole disk is called finished. */
 int floppy_install( void )
 {
     HELD *held;
-    int *which, nheld, next = 0, i, rc, formatted = 0, same, again, bad;
+    int *which, nheld, next = 0, i, rc, formatted = 0, same, again, part;
+    int missed = 0, bad = 0;
     char path[20];
     INFFILE *file;
     uint16_t attr;
@@ -321,23 +334,17 @@ int floppy_install( void )
             if ( !(file->flags & FF_FLOPPY) || file->where == WH_SETUP ) {
                 continue;
             }
-            while ( disk_wanted( file->disk ) ) {
-                if ( !copy_retry_box( tx_cperr_read, inf.disktag[file->disk] ) ) {
-                    for ( i = 0; i < nheld; i++ ) {
-                        held_free( &held[i] );
-                    }
-                    xfree( held );
-                    xfree( which );
-                    return 1;
-                }
-            }
+            /* a diskette is asked for until it is in; a source that is
+               not one is read all the same (copy_all says why) */
+            disk_wanted( file->disk );
             copy_page();
             for ( ;; ) {
                 rc = held_copy( &held[nheld], file );
                 if ( rc == 0 || (rc == 3 && nheld) ) {
                     break;
                 }
-                again = copy_retry_box( tx_cperr_read, file->src );
+                again = copy_retry_box( tx_cperr_read, file->src,
+                                        file_needed( file ) ? NULL : tx_cperr_skip );
                 source_again();
                 if ( !again ) {
                     break;
@@ -347,7 +354,9 @@ int floppy_install( void )
                 break;                  /* memory is full: write these */
             }
             if ( rc ) {
-                continue;               /* the user went on without it */
+                file->flags |= FF_MISSED;       /* the user skipped it */
+                missed++;
+                continue;
             }
             which[nheld++] = next;
         }
@@ -374,27 +383,31 @@ int floppy_install( void )
             sfmt( path, sizeof( path ), "%c:\\%s", 'A' + target, file->dst );
             attr = (file->flags & FF_SYSTEM) ? FA_RDONLY | FA_HIDDEN | FA_SYSTEM : 0;
             while ( held_write( &held[i], path, attr ) ) {
-                if ( !copy_retry_box( tx_cperr_write, path ) ) {
+                if ( !copy_retry_box( tx_cperr_write, path,
+                                      file_needed( file ) ? NULL : tx_cperr_skip ) ) {
+                    file->flags |= FF_MISSED;
+                    missed++;
                     break;
                 }
             }
             held_free( &held[i] );
         }
     }
-    if ( same && !floppy_is_startup( target ) ) {
-        while ( !floppy_is_startup( target ) ) {
-            if ( startup_again() ) {
-                return 1;
-            }
+    /* the two files Setup writes itself, the startup disk back in the
+       drive first (floppy_cfg) */
+    for ( part = CF_CONFIG; part <= CF_AUTOEXEC; part <<= 1 ) {
+        sfmt( path, sizeof( path ), "%c:\\%s", 'A' + target,
+              part == CF_CONFIG ? "CONFIG.SYS" : "AUTOEXEC.BAT" );
+        if ( cfg_retry( floppy_cfg, part, path ) ) {
+            bad |= part;
         }
     }
-    bad = cfg_floppy( target );
     plat_flush();
     gauge_finish();
     xfree( held );
     xfree( which );
-    if ( bad ) {
-        cfg_floppy_failed();
+    if ( missed || bad ) {
+        floppy_failed( missed, bad );
         return 1;
     }
     return 0;

@@ -5945,6 +5945,8 @@ vt_nomem:
                                         ; already taken the pages: this
                                         ; drops the windows and the rows
                                         ; and deliberately frees nothing
+        mov     eax,[cur_own]           ; and the drivers that keep things
+        call    nd_progend              ; for a program (NDLOAD.INC)
 vt_resident:
         ; AND WHAT IT WROTE IS ON THE DISK, as fn4C makes sure of for a
         ; D32 program - and a guest never goes through fn4C, so until
@@ -6394,6 +6396,9 @@ vdm_subptr:
                                         ; unit's model - r3_pflags leaves
                                         ; USBF_PROBE's EDI alone by hand
         db  0F1h, 2Ah,  P_DI            ; the AHCI report's buffer
+        db  0F1h, 2Ch,  P_DI            ; the code page's Unicode table.
+                                        ; 2Dh has no row: it answers in
+                                        ; registers
         db  0F1h, 21h,  P_SI            ; the registers a BIOS call is given
                                         ; and gives back.  20h's pointer
                                         ; depends on its function, so

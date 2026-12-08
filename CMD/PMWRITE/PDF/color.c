@@ -1,17 +1,17 @@
 /*
- * COLOR.C - colour spaces and the functions that go with them.
+ * COLOR.C - color spaces and the functions that go with them.
  *
- * Every colour ends as red, green and blue, eight bits each, because
+ * Every color ends as red, green and blue, eight bits each, because
  * that is what a screen is.  The device spaces and the calibrated ones
  * that stand for them (CalGray, CalRGB, ICCBased by how many
  * components it has) are taken at their word; Lab is converted; an
- * Indexed space is turned into a table of finished colours when it is
+ * Indexed space is turned into a table of finished colors when it is
  * loaded, so an image that uses it costs a lookup a pixel; Separation
  * and DeviceN run their tint transform into the alternate space.
  *
  * A FUNCTION is one of PDF's four kinds - sampled, exponential,
  * stitching, or a small PostScript program - or an array of them.
- * They are worked in 16.16, which is ample for a colour.
+ * They are worked in 16.16, which is ample for a color.
  */
 #include "gfx.h"
 
@@ -580,7 +580,7 @@ void func_eval( FUNC *fn, const fx *in, fx *out )
 }
 
 /* ------------------------------------------------------------------ */
-/* colour spaces                                                       */
+/* color spaces                                                       */
 /* ------------------------------------------------------------------ */
 
 static uint32_t pack_rgb( int red, int green, int blue )
@@ -679,7 +679,7 @@ void cs_initial( CSPACE *cs, fx *comps )
     }
 }
 
-/* an Indexed space's table, as finished colours */
+/* an Indexed space's table, as finished colors */
 static void index_table( CSPACE *cs, const uint8_t *data, uint32_t len )
 {
     CSPACE *base = cs->base;

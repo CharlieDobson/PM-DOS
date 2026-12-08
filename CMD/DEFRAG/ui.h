@@ -77,7 +77,7 @@ int   mouse_present( void );
 /* ------------------------------------------------------------------ */
 /* the screen                                                          */
 /*                                                                     */
-/* A cell is a character and its colours, as on a text screen.  On a   */
+/* A cell is a character and its colors, as on a text screen.  On a    */
 /* graphics screen a cell can be more - a picture in place of the      */
 /* character, a line along one of its edges - and those bits a text    */
 /* screen never sees.                                                  */
@@ -97,7 +97,7 @@ enum {
     PIC_NONE,
     PIC_BAR,                    /* a piece of the progress bar: the character
                                    is how many of its eight columns are done,
-                                   and the colour outside it in the top four
+                                   and the color outside it in the top four
                                    bits */
     PIC_BLOCK,                  /* a block of the map: the character is a BK_* */
     PIC_RADIO,                  /* a round button, two cells: bit 0 its right
@@ -192,7 +192,7 @@ const char *ui_hint_now( void );
 int   ui_common_key( int key );
 void  ui_help( void );              /* the window of text F1 opens */
 
-/* A box.  "title" NULL: one with no title.  "error": in the colours of
+/* A box.  "title" NULL: one with no title.  "error": in the colors of
    something wrong. */
 void  ui_frame( int top, int left, int bottom, int right, const char *title, int error );
 /* 1 = the mouse event is a press on the box in a title's corner */
@@ -215,12 +215,12 @@ typedef struct {
     int     focus;              /* 1 = the keys are on the buttons */
     int     armed;              /* the one the mouse went down on, or -1 */
     int     row[BTN_MAX], col[BTN_MAX];
-    uint8_t ground;             /* the colours they stand on */
+    uint8_t ground;             /* the colors they stand on */
 } BTNROW;
 
 void  btn_set( BTNROW *row, const BTN *btn, int count, int width, int chosen );
 void  btn_draw_at( BTNROW *row, int index, int at_row, int col, uint8_t ground );
-/* all of them along one row, centred in "width" cells from "left" */
+/* all of them along one row, centered in "width" cells from "left" */
 void  btn_draw( BTNROW *row, int at_row, int left, int width, int gap, uint8_t ground );
 int   btn_key( BTNROW *row, int key );  /* an id when one is chosen, else 0 */
 

@@ -55,15 +55,19 @@
  * (a frame is loaded only when the last is away), and the shared-
  * memory cousins of the 8390 - the WD8003, the 3C503 - which reach
  * the same chip through a window of memory rather than a port and
- * are a driver of their own.
+ * are a driver of their own.  The chip's half of this driver -
+ * starting it, the ring, the overflow, a frame sent - is DRV\DP8390.C,
+ * which WD80X3.SYS shares; this file is the board, the remote DMA and
+ * the queue.
  *
- * Built by BUILD.CMD: wcc386 -3r -s -zl, behind DRV\NDSTART.ASM,
- * linked twice and put together by D32DRV.  No C library: the few
- * routines one would supply are at the bottom.
+ * Built by BUILD.CMD: wcc386 -3r -s -zl, behind DRV\NDSTART.ASM, with
+ * DRV\DP8390.C, linked twice and put together by D32DRV.  No C
+ * library: the few routines one would supply are at the bottom.
  */
 #define ND_DRIVER
 #include "ndrv.h"
 #include "nic.h"
+#include "dp8390.h"
 
 /* ---------------------------------------------------------------- */
 /* the processor: ports and the interrupt flag, in ring 0           */
@@ -91,77 +95,19 @@ void     int_back( uint32_t flags );
 #pragma aux int_back = "push eax" "popfd" parm [eax] modify exact [];
 
 /* ---------------------------------------------------------------- */
-/* the DP8390                                                        */
+/* the board around the DP8390 (the chip's registers: DP8390.H)      */
 /* ---------------------------------------------------------------- */
 
-#define NE_CR       0x00    /* command, every page */
-#define NE_PSTART   0x01    /* page 0, written */
-#define NE_PSTOP    0x02
-#define NE_BNRY     0x03
-#define NE_TPSR     0x04
-#define NE_TBCR0    0x05
-#define NE_TBCR1    0x06
-#define NE_ISR      0x07
-#define NE_RSAR0    0x08
-#define NE_RSAR1    0x09
-#define NE_RBCR0    0x0A
-#define NE_RBCR1    0x0B
-#define NE_RCR      0x0C
-#define NE_TCR      0x0D
-#define NE_DCR      0x0E
-#define NE_IMR      0x0F
-#define NE_RSR      0x0C    /* page 0, read */
-#define NE_CNTR0    0x0D
-#define NE_CNTR1    0x0E
-#define NE_CNTR2    0x0F
-#define NE_PAR0     0x01    /* page 1 */
-#define NE_CURR     0x07
-#define NE_MAR0     0x08
 #define NE_DATA     0x10    /* the remote DMA port */
 #define NE_RESET    0x1F
 
-#define CR_STP      0x01
-#define CR_STA      0x02
-#define CR_TXP      0x04
-#define CR_RD0      0x08    /* remote read */
-#define CR_RD1      0x10    /* remote write */
-#define CR_RD2      0x20    /* no remote DMA */
-#define CR_PAGE0    0x00
-#define CR_PAGE1    0x40
-
-#define ISR_PRX     0x01    /* a frame arrived */
-#define ISR_PTX     0x02    /* a frame went */
-#define ISR_RXE     0x04    /* ...with an error */
-#define ISR_TXE     0x08
-#define ISR_OVW     0x10    /* the ring ran over */
-#define ISR_CNT     0x20    /* a tally counter is half full */
-#define ISR_RDC     0x40    /* a remote DMA finished */
-#define ISR_RST     0x80    /* the chip is stopped */
-#define ISR_ALL     (ISR_PRX | ISR_PTX | ISR_RXE | ISR_TXE | ISR_OVW | ISR_CNT)
-
-#define DCR_WTS     0x01    /* word transfers */
-#define DCR_LS      0x08    /* not loopback (the DMA's own) */
-#define DCR_FT1     0x40    /* FIFO threshold 8 words */
-
-#define RCR_AB      0x04    /* take broadcasts */
-#define RCR_AM      0x08    /* take multicast (filtered by the MAR hash) */
-#define RCR_MON     0x20    /* take nothing */
-
-#define TCR_LB      0x02    /* internal loopback */
-
-#define RSR_PRX     0x01    /* the frame in the ring is whole */
-
-#define IMR_WANTED  (ISR_PRX | ISR_PTX | ISR_RXE | ISR_TXE | ISR_OVW)
-
 /* where the chip's memory is, in pages: 8K from 20h on an NE1000, 16K
-   from 40h on an NE2000; six pages hold the longest frame to send and
-   the rest is the receive ring */
-#define TX_PAGES    6
+   from 40h on an NE2000; TX_PAGES of it hold the longest frame to send
+   and the rest is the receive ring */
 
 /* how long a bounded wait is - port reads, a microsecond each on real
    hardware and nothing on an emulator */
 #define SPIN_RESET  100000L
-#define SPIN_TXP    200000L
 #define SPIN_RDC    200000L
 
 /* ---------------------------------------------------------------- */
@@ -175,11 +121,9 @@ void     int_back( uint32_t flags );
 
 static uint16_t port;                   /* the card's first port */
 static uint8_t  irq = NIC_NOIRQ;        /* its line, or polled */
-static unsigned char word;              /* 16-bit transfers */
 static uint8_t  bus;                    /* NICB_* */
 static uint32_t pciaddr;
 static uint8_t  mac[6];
-static uint8_t  tx_page, rx_start, rx_stop;
 static unsigned char running;           /* set up and started */
 static unsigned char parked;            /* Windows has the machine */
 static unsigned char probing;           /* the line is being looked for */
@@ -244,7 +188,7 @@ static void remote_read( uint16_t addr, void *buf, unsigned int len )
     outb( port + NE_RSAR0, (uint8_t)addr );
     outb( port + NE_RSAR1, (uint8_t)( addr >> 8 ) );
     outb( port + NE_CR, CR_PAGE0 | CR_RD0 | CR_STA );
-    if ( word ) {
+    if ( dp_word ) {
         insw( port + NE_DATA, buf, ( len + 1 ) / 2 );
     } else {
         insb( port + NE_DATA, buf, len );
@@ -266,7 +210,7 @@ static int remote_write( uint16_t addr, const void *buf, unsigned int len )
     outb( port + NE_RSAR0, (uint8_t)addr );
     outb( port + NE_RSAR1, (uint8_t)( addr >> 8 ) );
     outb( port + NE_CR, CR_PAGE0 | CR_RD1 | CR_STA );
-    if ( word ) {
+    if ( dp_word ) {
         outsw( port + NE_DATA, buf, len / 2 );
     } else {
         outsb( port + NE_DATA, buf, len );
@@ -362,15 +306,65 @@ static void q_filled( unsigned int len )
 }
 
 /* ---------------------------------------------------------------- */
-/* the card                                                          */
+/* what the chip's half (DP8390.C) asks of the board                 */
 /* ---------------------------------------------------------------- */
 
-static void card_stop( void )
+/* the chip's memory, through the remote DMA */
+void dp_read( uint16_t addr, void *buf, unsigned int len )
 {
-    outb( port + NE_CR, CR_PAGE0 | CR_RD2 | CR_STP );
-    outb( port + NE_IMR, 0 );
-    outb( port + NE_ISR, 0xFF );
+    remote_read( addr, buf, len );
 }
+
+/* a frame from the ring goes into the queue's next slot, after its
+   length word; there is room for one byte more than the longest frame,
+   which a word read of an odd length writes */
+uint8_t *dp_rx_slot( void )
+{
+    return q_fill_slot() + 2;
+}
+
+void dp_rx_done( unsigned int len )
+{
+    q_filled( len );
+}
+
+/* the timer's channel 0, latched: it counts down at 1,193,182 a second
+   whatever the processor and the bus are */
+static uint16_t pit_count( void )
+{
+    uint32_t flags = int_off();
+    uint16_t low, high;
+
+    outb( 0x43, 0x00 );                 /* latch channel 0 */
+    low = inb( 0x40 );
+    high = inb( 0x40 );
+    int_back( flags );
+    return (uint16_t)( ( high << 8 ) | low );
+}
+
+/* AT LEAST USEC MICROSECONDS, by the timer (the overflow's 1.6 ms):
+   NETCORE.C's wait, which this driver does not link.  In the square-wave
+   mode the BIOS leaves channel 0 in, the count goes down by two a step,
+   so five counts in two are taken as a microsecond - longer than that in
+   the other mode, never shorter.  A count that goes up has been reloaded,
+   and only what was left before the reload is counted.  The guard ends
+   the wait on a timer that does not move; a look is four trips across
+   the bus, so it is never what ends the wait on one that does */
+void dp_delay_us( unsigned int usec )
+{
+    uint32_t want = (uint32_t)usec * 5 / 2, got = 0, guard = (uint32_t)usec * 8 + 64;
+    uint16_t last = pit_count(), now;
+
+    while ( got < want && guard-- > 0 ) {
+        now = pit_count();
+        got += ( now <= last ) ? (uint32_t)( last - now ) : (uint32_t)last;
+        last = now;
+    }
+}
+
+/* ---------------------------------------------------------------- */
+/* the card                                                          */
+/* ---------------------------------------------------------------- */
 
 /* the reset port: reading it resets the chip, writing it back is
    what the NE2000's own driver did, and the stopped chip says so in
@@ -389,15 +383,15 @@ static int card_reset( void )
 
 /* the address PROM, 32 bytes at the start of the card's memory, read
    with the chip stopped and in loopback.  1 if it is an 8390's and
-   the station address is a usable one; mac[] and word are set */
+   the station address is a usable one; mac[] and dp_word are set */
 static int card_prom( int try_word )
 {
     uint8_t prom[32];
     int i, doubled, pair;
 
-    word = (unsigned char)try_word;
+    dp_word = (unsigned char)try_word;
     outb( port + NE_CR, CR_PAGE0 | CR_RD2 | CR_STP );
-    outb( port + NE_DCR, (uint8_t)( DCR_FT1 | DCR_LS | ( word ? DCR_WTS : 0 ) ) );
+    outb( port + NE_DCR, (uint8_t)( DCR_FT1 | DCR_LS | ( dp_word ? DCR_WTS : 0 ) ) );
     outb( port + NE_RBCR0, 0 );
     outb( port + NE_RBCR1, 0 );
     outb( port + NE_IMR, 0 );
@@ -439,118 +433,13 @@ static int card_probe( void )
     return card_prom( 0 );
 }
 
-/* from a stopped chip to a running one, as the datasheet orders it:
-   the registers written in loopback, the station address on page 1,
-   then started, and only then taken out of loopback */
+/* from a stopped chip to a running one (DP8390.C) */
 static void card_setup( void )
 {
-    int i;
-
-    outb( port + NE_CR, CR_PAGE0 | CR_RD2 | CR_STP );
-    outb( port + NE_DCR, (uint8_t)( DCR_FT1 | DCR_LS | ( word ? DCR_WTS : 0 ) ) );
-    outb( port + NE_RBCR0, 0 );
-    outb( port + NE_RBCR1, 0 );
-    outb( port + NE_RCR, RCR_MON );
-    outb( port + NE_TCR, TCR_LB );
-    outb( port + NE_TPSR, tx_page );
-    outb( port + NE_PSTART, rx_start );
-    outb( port + NE_BNRY, rx_start );
-    outb( port + NE_PSTOP, rx_stop );
-    outb( port + NE_ISR, 0xFF );
-    outb( port + NE_IMR, 0 );
-    outb( port + NE_CR, CR_PAGE1 | CR_RD2 | CR_STP );
-    for ( i = 0; i < 6; i++ ) outb( port + NE_PAR0 + i, mac[i] );
-    /* all-ones multicast hash: take every multicast address.  The NetBEUI
-       functional address 03-00-00-00-00-01 is a multicast, so a card that is
-       to carry NetBEUI must accept multicast, not only broadcast */
-    for ( i = 0; i < 8; i++ ) outb( port + NE_MAR0 + i, 0xFF );
-    outb( port + NE_CURR, (uint8_t)( rx_start + 1 ) );
-    outb( port + NE_CR, CR_PAGE0 | CR_RD2 | CR_STP );
-    outb( port + NE_CR, CR_PAGE0 | CR_RD2 | CR_STA );
-    outb( port + NE_ISR, 0xFF );
-    outb( port + NE_IMR, (uint8_t)( polled ? 0 : IMR_WANTED ) );
-    outb( port + NE_TCR, 0 );
-    outb( port + NE_RCR, (uint8_t)( RCR_AB | RCR_AM ) );
+    dp_base = port;
+    dp_stats = &stats;
+    dp_setup( mac, 0, (uint8_t)( polled ? 0 : IMR_WANTED ) );
     running = 1;
-}
-
-/* the ring, emptied into the queue.  Interrupts are off: the caller
-   is the interrupt handler, the clock, or a call that turned them
-   off.  Bounded by the ring's size in frames, not by CURR, which the
-   chip moves while this runs */
-static void card_drain( void )
-{
-    uint8_t  curr, bnry, next, hdr[4];
-    uint16_t count, addr, first;
-    unsigned int len, n;
-    uint8_t *slot;
-
-    for ( n = 0; n < 64; n++ ) {
-        outb( port + NE_CR, CR_PAGE1 | CR_RD2 | CR_STA );
-        curr = inb( port + NE_CURR );
-        outb( port + NE_CR, CR_PAGE0 | CR_RD2 | CR_STA );
-        bnry = inb( port + NE_BNRY );
-        next = (uint8_t)( bnry + 1 );
-        if ( next >= rx_stop ) next = rx_start;
-        if ( next == curr ) break;
-
-        remote_read( (uint16_t)next << 8, hdr, 4 );
-        count = (uint16_t)( hdr[2] | ( hdr[3] << 8 ) );
-        /* a frame that is whole, of a length a frame can have, whose
-           next page is in the ring: anything else is a ring the chip
-           and the driver no longer agree about, and it is started
-           again from empty */
-        if ( !( hdr[0] & RSR_PRX ) || count < 4 + NIC_HDRLEN || count > 4 + NIC_MAXFRAME + 4
-                || hdr[1] < rx_start || hdr[1] >= rx_stop ) {
-            stats.rxerrors++;
-            outb( port + NE_CR, CR_PAGE0 | CR_RD2 | CR_STP );
-            outb( port + NE_BNRY, rx_start );
-            outb( port + NE_CR, CR_PAGE1 | CR_RD2 | CR_STP );
-            outb( port + NE_CURR, (uint8_t)( rx_start + 1 ) );
-            outb( port + NE_CR, CR_PAGE0 | CR_RD2 | CR_STA );
-            break;
-        }
-        len = count - 4;
-        slot = q_fill_slot() + 2;
-        addr = (uint16_t)( ( (uint16_t)next << 8 ) + 4 );
-        /* the ring wraps at PSTOP and the chip's DMA may or may not:
-           a frame that crosses it is read in two pieces that do not */
-        first = (uint16_t)( ( (uint16_t)rx_stop << 8 ) - addr );
-        if ( len > first ) {
-            remote_read( addr, slot, first );
-            remote_read( (uint16_t)rx_start << 8, slot + first, len - first );
-        } else {
-            remote_read( addr, slot, len );
-        }
-        q_filled( len );
-        /* BNRY trails the page after the frame by one, as the chip
-           wants it; the page before the ring's first is its last */
-        outb( port + NE_BNRY, (uint8_t)( hdr[1] == rx_start ? rx_stop - 1 : hdr[1] - 1 ) );
-    }
-}
-
-/* the ring ran over: the datasheet's recovery.  A transmit that was
-   in progress is sent again afterwards */
-static void card_overflow( void )
-{
-    unsigned int n;
-    int resend;
-
-    stats.overflows++;
-    resend = ( inb( port + NE_CR ) & CR_TXP ) != 0;
-    outb( port + NE_CR, CR_PAGE0 | CR_RD2 | CR_STP );
-    for ( n = 0; n < SPIN_RESET; n++ ) {
-        if ( inb( port + NE_ISR ) & ISR_RST ) break;
-    }
-    outb( port + NE_RBCR0, 0 );
-    outb( port + NE_RBCR1, 0 );
-    if ( resend && ( inb( port + NE_ISR ) & ( ISR_PTX | ISR_TXE ) ) ) resend = 0;
-    outb( port + NE_TCR, TCR_LB );
-    outb( port + NE_CR, CR_PAGE0 | CR_RD2 | CR_STA );
-    card_drain();
-    outb( port + NE_ISR, ISR_OVW );
-    outb( port + NE_TCR, 0 );
-    if ( resend ) outb( port + NE_CR, CR_PAGE0 | CR_RD2 | CR_TXP | CR_STA );
 }
 
 /* a frame to the wire.  Interrupts off, so that the handler's reads
@@ -558,7 +447,7 @@ static void card_overflow( void )
    card took it */
 static int card_send( const uint8_t *frame, unsigned int len )
 {
-    unsigned int n, loaded;
+    unsigned int loaded;
     uint32_t flags;
     int ok;
 
@@ -569,58 +458,17 @@ static int card_send( const uint8_t *frame, unsigned int len )
     }
     loaded = ( len + 1 ) & ~1L;
     flags = int_off();
-    for ( n = 0; n < SPIN_TXP; n++ ) {
-        if ( !( inb( port + NE_CR ) & CR_TXP ) ) break;
-    }
-    if ( n == SPIN_TXP ) {
-        stats.txerrors++;
+    if ( !dp_tx_wait() ) {
         int_back( flags );
         return 0;
     }
-    ok = remote_write( (uint16_t)tx_page << 8, txbuf, loaded );
-    outb( port + NE_TPSR, tx_page );
-    outb( port + NE_TBCR0, (uint8_t)len );
-    outb( port + NE_TBCR1, (uint8_t)( len >> 8 ) );
-    outb( port + NE_CR, CR_PAGE0 | CR_RD2 | CR_TXP | CR_STA );
+    ok = remote_write( (uint16_t)( (unsigned int)dp_tx_page << 8 ), txbuf, loaded );
+    dp_tx_go( len );
     stats.txframes++;
     stats.txbytes += len;
     if ( !ok ) stats.txerrors++;
     int_back( flags );
     return 1;
-}
-
-/* what the card has to say, and the answer to it.  Interrupts off.
-   1 if any of it was the card's */
-static int card_service( void )
-{
-    uint8_t  isr;
-    unsigned int n;
-    int      mine = 0;
-
-    for ( n = 0; n < 8; n++ ) {
-        outb( port + NE_CR, CR_PAGE0 | CR_RD2 | CR_STA );
-        isr = inb( port + NE_ISR );
-        if ( !( isr & ISR_ALL ) ) break;
-        mine = 1;
-        if ( isr & ISR_OVW ) {
-            card_overflow();
-        } else if ( isr & ( ISR_PRX | ISR_RXE ) ) {
-            outb( port + NE_ISR, ISR_PRX | ISR_RXE );
-            if ( isr & ISR_RXE ) stats.rxerrors++;
-            card_drain();
-        }
-        if ( isr & ( ISR_PTX | ISR_TXE ) ) {
-            outb( port + NE_ISR, ISR_PTX | ISR_TXE );
-            if ( isr & ISR_TXE ) stats.txerrors++;
-        }
-        if ( isr & ISR_CNT ) {
-            inb( port + NE_CNTR0 );
-            inb( port + NE_CNTR1 );
-            inb( port + NE_CNTR2 );
-            outb( port + NE_ISR, ISR_CNT );
-        }
-    }
-    return mine;
 }
 
 /* ---------------------------------------------------------------- */
@@ -841,7 +689,7 @@ static int find_isa( void )
         if ( !isa_ports[i] ) return 0;
     }
     bus = NICB_ISA;
-    str_cpy( card_name, word ? "NE2000 (ISA)" : "NE1000 (ISA)" );
+    str_cpy( card_name, dp_word ? "NE2000 (ISA)" : "NE1000 (ISA)" );
     return 1;
 }
 
@@ -871,7 +719,7 @@ static void find_irq( void )
     outb( port + NE_RSAR0, 0 );
     outb( port + NE_RSAR1, 0 );
     outb( port + NE_CR, CR_PAGE0 | CR_RD0 | CR_STA );
-    if ( word ) {
+    if ( dp_word ) {
         insw( port + NE_DATA, dummy, 1 );
     } else {
         insb( port + NE_DATA, dummy, 2 );
@@ -1003,14 +851,14 @@ int __cdecl nd_init( const char *line )
         nds_print( "NE2000.SYS: no NE2000 found\r\n" );
         return 1;
     }
-    if ( word ) {
-        tx_page = 0x40;
-        rx_start = 0x40 + TX_PAGES;
-        rx_stop = 0x80;
+    if ( dp_word ) {
+        dp_tx_page = 0x40;
+        dp_rx_start = 0x40 + TX_PAGES;
+        dp_rx_stop = 0x80;
     } else {
-        tx_page = 0x20;
-        rx_start = 0x20 + TX_PAGES;
-        rx_stop = 0x40;
+        dp_tx_page = 0x20;
+        dp_rx_start = 0x20 + TX_PAGES;
+        dp_rx_stop = 0x40;
     }
 
     /* the queue */
@@ -1044,12 +892,12 @@ void __cdecl nd_park( int back )
     flags = int_off();
     if ( !back ) {
         parked = 1;
-        if ( running ) card_stop();
+        if ( running ) dp_stop();
         running = 0;
     } else {
         parked = 0;
         card_reset();
-        card_prom( word );
+        card_prom( dp_word );
         card_setup();
     }
     int_back( flags );
@@ -1057,7 +905,7 @@ void __cdecl nd_park( int back )
 
 void __cdecl nd_halt( void )
 {
-    if ( running ) card_stop();
+    if ( running ) dp_stop();
     running = 0;
 }
 
@@ -1075,7 +923,7 @@ int __cdecl nd_irq( uint32_t line )
         return 1;
     }
     if ( !running ) return 0;
-    if ( card_service() ) {
+    if ( dp_service() ) {
         stats.irqs++;
         return 1;
     }
@@ -1092,7 +940,7 @@ void __cdecl nd_tick( void )
 
     if ( !running || probing ) return;
     if ( polled ) {
-        card_service();
+        dp_service();
         return;
     }
     outb( port + NE_CR, CR_PAGE0 | CR_RD2 | CR_STA );
@@ -1102,7 +950,7 @@ void __cdecl nd_tick( void )
         return;
     }
     if ( tick_seen ) {
-        card_service();
+        dp_service();
         tick_seen = 0;
     } else {
         tick_seen = 1;
@@ -1128,7 +976,7 @@ int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
         info->mtu = 1500;
         info->port = port;
         info->irq = irq;
-        info->flags = (uint8_t)( ( polled ? NICF_POLLED : 0 ) | ( word ? NICF_WORD : 0 ) );
+        info->flags = (uint8_t)( ( polled ? NICF_POLLED : 0 ) | ( dp_word ? NICF_WORD : 0 ) );
         info->pciaddr = pciaddr;
         str_cpy( info->name, card_name );
         *answer = NICI_LEN;

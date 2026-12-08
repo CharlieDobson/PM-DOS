@@ -324,12 +324,14 @@ bsa_cp:
         mov     al,[esi]
         or      al,al
         jz      bsa_endtok
-        cmp     dword ptr [edi+BF_CMD],0        ; only a .CMD's
-        je      bsa_noq                         ; arguments group by
-        cmp     al,'"'                          ; quotes - and the
-        jne     bsa_noq                         ; quotes are KEPT, so
-        xor     ah,1                            ; %1 re-parses right
-        jmp     short bsa_keep                  ; wherever it lands
+        cmp     al,'"'                  ; arguments group by quotes - a
+        jne     bsa_noq                 ; .BAT file's as well since
+        xor     ah,1                    ; 2026-12-07, as Windows 95's
+        jmp     short bsa_keep          ; ("a,b" is one, and a quote
+                                        ; never closed runs to the end)
+                                        ; - and the quotes are KEPT, so
+                                        ; %1 re-parses right wherever
+                                        ; it lands
 bsa_noq:
         or      ah,ah
         jnz     bsa_keep                ; inside quotes nothing splits
@@ -557,9 +559,20 @@ bat_getline:
         call    bat_rawline
         jc      bgl_eof
 
-        ; the line parses by its file's class: .CMD advanced, .BAT strict
+        ; THE LINE PARSES BY ITS FILE'S CLASS: a .CMD file NT's way, and
+        ; a .BAT file the way Windows 95's COMMAND.COM reads one (q_word,
+        ; CMD.ASM).  Until 2026-12-07 a .BAT took quotes as ordinary
+        ; characters, so DEL "Long Directory Name\A.BAS" said "Path not
+        ; found".  What an MS-DOS 6.22 batch file means does not move:
+        ; a line without a quote reads exactly as it did, IF's strings
+        ; and ECHO's text keep their quotes, and a quoted < > or | was
+        ; already text to MS-DOS 6.22 (measured beside Windows 98).
         mov     esi,[bat_cur]
-        mov     eax,[esi+BF_CMD]
+        mov     al,AP_W95
+        cmp     dword ptr [esi+BF_CMD],0
+        je      bgl_class
+        mov     al,AP_NT
+bgl_class:
         mov     [adv_parse],al
 
         mov     esi,OFFSET line_buf
@@ -970,6 +983,7 @@ call_out:
 cmd_if:
         mov     esi,[arg_ptr]
         mov     byte ptr [if_not],0
+        mov     byte ptr [if_isexist],0
 if_again:
         call    skip_blanks
         cmp     byte ptr [esi],0
@@ -1003,6 +1017,7 @@ if_errlvl:
 ;--- everyone learned to write "IF EXIST dir\NUL".  The test walks
 ;--- the long find so a (possibly quoted) long name tests true.
 if_exist:
+        mov     byte ptr [if_isexist],1
         call    next_arg
         jc      if_syntax
         push    esi
@@ -1018,12 +1033,25 @@ if_exist:
         jmp     if_true
 
 ;--- IF str1==str2: case sensitive, as MS-DOS 6.22 has it
+;
+; A .BAT FILE'S IF FINDS ITS TWO STRINGS AS MS-DOS 6.22 AND WINDOWS 98
+; BOTH DO (measured 2026-12-07, every probe the same in the two): the
+; first ends at a blank, a tab, ',', ';' or '=' and may not be empty;
+; whatever follows it is passed over up to the first '=', which must
+; begin "=="; blanks after the "==" are passed over too.  So IF "%1"==""
+; with a quoted "a b" for %1 compares ""a with "" - false, where this
+; said "Syntax error" - and IF "%1" == "" GOTO X, IF A ==A and IF A,B==A
+; are true; IF A=B==A and IF ==A are "Syntax error".  The prompt and a
+; .CMD file read IF as before.
 if_strcmp:
         mov     edi,OFFSET if_s1
         call    if_grab
+        cmp     byte ptr [adv_parse],AP_W95
+        je      ifs_w95
         cmp     word ptr [esi],3D3Dh    ; "=="
         jne     if_syntax
         add     esi,2
+ifs_two:
         mov     edi,OFFSET if_s2
         call    if_grab
         call    skip_blanks
@@ -1047,11 +1075,36 @@ ifc_ne:
         pop     esi
         jmp     short if_false
 
+ifs_w95:
+        cmp     byte ptr [if_s1],0      ; IF ==A: no first string
+        je      if_syntax
+ifs_seek:
+        mov     al,[esi]
+        or      al,al
+        jz      if_syntax               ; IF A ECHO X: no "=="
+        cmp     al,'='
+        je      ifs_eq
+        inc     esi
+        jmp     short ifs_seek
+ifs_eq:
+        cmp     byte ptr [esi+1],'='
+        jne     if_syntax
+        add     esi,2
+        call    skip_blanks
+        jmp     ifs_two
+
 if_true:
+        mov     al,[if_not]
+        xor     al,1                    ; AL = 1: the command would run
+        call    if_hascmd
+        jc      if_syntax
         cmp     byte ptr [if_not],0
         je      if_run
         ret
 if_false:
+        mov     al,[if_not]
+        call    if_hascmd
+        jc      if_syntax
         cmp     byte ptr [if_not],0
         jne     if_run
         ret
@@ -1065,6 +1118,30 @@ if_none:
 if_syntax:
         mov     edx,OFFSET msg_syntax
         call    print
+        ret
+
+; if_hascmd - CF when, in a .BAT file, nothing follows the condition:
+;             "IF A==A" alone is "Syntax error" to MS-DOS 6.22 and
+;             Windows 98 (measured 2026-12-07), true or not, and so is
+;             "IF ERRORLEVEL 0" - but "IF EXIST X" with no X is not.
+;             AL = 1 when the command would run.  ESI kept.
+if_hascmd:
+        cmp     byte ptr [adv_parse],AP_W95
+        jne     ihc_ok
+        push    esi
+        call    skip_blanks
+        cmp     byte ptr [esi],0
+        pop     esi
+        jne     ihc_ok
+        cmp     byte ptr [if_isexist],0
+        je      ihc_bad
+        or      al,al
+        jz      ihc_ok
+ihc_bad:
+        stc
+        ret
+ihc_ok:
+        clc
         ret
 
 ;---------------------------------------------------------------------
@@ -1129,8 +1206,10 @@ idl_out:
 
 ;---------------------------------------------------------------------
 ; if_grab - copy one comparison operand from ESI to EDI, stopping at
-;           '=', a blank or the end.  Verbatim: the comparison is
-;           case sensitive, so nothing may be folded on the way in.
+;           '=', a blank or the end - and in a .BAT file at ',' and ';'
+;           too, as MS-DOS 6.22 does (IF A,B==A is true there).
+;           Verbatim: the comparison is case sensitive, so nothing may
+;           be folded on the way in.
 ;---------------------------------------------------------------------
 if_grab:
         push    ecx
@@ -1139,6 +1218,11 @@ ig_lp:
         mov     al,[esi]
         or      al,al
         jz      ig_end
+        cmp     byte ptr [adv_parse],AP_W95
+        jne     ig_nt
+        call    if_dl
+        je      ig_end
+ig_nt:
         cmp     al,'='
         je      ig_end
         cmp     al,' '
@@ -1190,12 +1274,22 @@ fr_classic:
 
         mov     edi,OFFSET for_list     ; the set, up to ')'
         xor     ecx,ecx
+        xor     ah,ah                   ; AH = inside a quoted span
 fr_set:
         mov     al,[esi]
         or      al,al
         jz      for_syntax
+        cmp     byte ptr [adv_parse],AP_W95     ; in a .BAT file a ')' in
+        jne     fr_setq                         ; quotes is part of an
+        cmp     al,'"'                          ; item, and a quote never
+        jne     fr_setq                         ; closed takes the ')' with
+        xor     ah,1                            ; it: "Syntax error", as
+fr_setq:                                        ; Windows 98's FOR says
+        or      ah,ah
+        jnz     fr_setkeep
         cmp     al,')'
         je      fr_setend
+fr_setkeep:
         cmp     ecx,FORLIST_MAX - 1
         jae     fr_setskip
         mov     [edi],al
@@ -1237,6 +1331,11 @@ fr_icp:
         cmp     al,'"'                  ; substituted body re-parses
         jne     fr_inoq
         xor     ah,1
+        cmp     byte ptr [adv_parse],AP_W95     ; ...but a .BAT file's
+        je      fr_icsk                         ; item loses them, and a
+                                                ; quoted pattern is
+                                                ; expanded: Windows 98's
+                                                ; FOR (measured 12-07)
         jmp     short fr_ikeep
 fr_inoq:
         or      ah,ah
@@ -2562,7 +2661,11 @@ km_no:
 
 ;---------------------------------------------------------------------
 ; next_arg - copy the next blank-delimited word at ESI into tok_buf
-;            verbatim, ESI past it.  CF set if there is none.
+;            verbatim, ESI past it.  CF set if there is none.  A quoted
+;            word is one word and loses its quotes: at the prompt and
+;            in a .CMD file when the quote leads, in a .BAT file
+;            wherever it stands (q_word, which leaves the line's copy
+;            of the word without its quotes too).
 ;---------------------------------------------------------------------
 next_arg:
         call    skip_blanks
@@ -2571,6 +2674,8 @@ next_arg:
         push    ecx
         mov     edi,OFFSET tok_buf
         xor     ecx,ecx
+        cmp     byte ptr [adv_parse],AP_W95     ; a .BAT file: a quote
+        je      nx_w95                          ; anywhere in the word
         cmp     byte ptr [adv_parse],0  ; a quoted word is one word,
         je      nx_cp                   ; quotes shed on the way in
         cmp     byte ptr [esi],'"'
@@ -2609,6 +2714,24 @@ nx_cp:
 nx_skip:
         inc     esi
         jmp     short nx_cp
+nx_w95:
+        push    edx
+        mov     al,1
+        call    q_word                  ; the word, its quotes gone
+nx_wcp:
+        mov     al,[esi]
+        or      al,al
+        jz      nx_wdone
+        inc     esi
+        cmp     ecx,TOK_MAX - 1
+        jae     nx_wcp
+        mov     [edi],al
+        inc     edi
+        inc     ecx
+        jmp     short nx_wcp
+nx_wdone:
+        mov     esi,edx                 ; on past it
+        pop     edx
 nx_end:
         mov     byte ptr [edi],0
         pop     ecx
@@ -2641,9 +2764,9 @@ c_once      db  0                       ; /C: 1 = its command is waiting,
 c_line      db  CMDLINE_MAX + 2 dup(0)  ; ...and what it is
 call_flag   db  0
 if_not      db  0
+if_isexist  db  0                       ; the IF being run is IF EXIST
 for_var     db  0
-for_busy    db  0
-            db  0                       ; pad
+for_busy    db  0                       ; (if_isexist took the pad byte)
 
 lit_not     db  'NOT',0
 lit_errlvl  db  'ERRORLEVEL',0

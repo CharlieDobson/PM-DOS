@@ -581,6 +581,13 @@ int sys_close( uint32_t handle )
     return close( (int)handle ) < 0 ? ERR_BADHANDLE : 0;
 }
 
+/* the twin of 4406h: here a handle is taken to have a byte ready */
+int sys_input_ready( uint32_t handle )
+{
+    (void)handle;
+    return 1;
+}
+
 int sys_seek( uint32_t handle, uint32_t pos )
 {
     return lseek( (int)handle, (long)pos, SEEK_SET ) < 0 ? ERR_ACCESS : 0;
@@ -795,13 +802,25 @@ int sys_chdir( const char *path )
 
 int sys_truename( const char *path, char *out, int form )
 {
-    char host[MAX_PATH * 2];
+    char host[MAX_PATH * 2], full[MAX_PATH * 2];
+    DWORD got;
 
-    (void)form;
     host_path( path, host );
-    if ( GetFullPathNameA( host, PATH_MAX, out, NULL ) == 0 ) {
-        return win_error();
+    got = GetFullPathNameA( host, sizeof( full ), full, NULL );
+    if ( got == 0 || got >= sizeof( full ) ) {
+        return got == 0 ? win_error() : ERR_TOOLONG;
     }
+    /* TN_SAME: the short path, as 7160h CL=1 gives it (an existing file) */
+    if ( form == TN_SAME ) {
+        got = GetShortPathNameA( full, out, PATH_MAX );
+        if ( got > 0 && got < PATH_MAX ) {
+            return 0;
+        }
+    }
+    if ( strlen( full ) >= PATH_MAX ) {
+        return ERR_TOOLONG;
+    }
+    strcpy( out, full );
     return 0;
 }
 

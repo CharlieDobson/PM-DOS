@@ -145,6 +145,7 @@ rc_normal:
         add     edi,OFFSET rp_names
         mov     [rc_start],esi          ; where this component's text is
         mov     byte ptr [fc_long],0
+        mov     byte ptr [fc_x83],0
         call    fn_conv                 ; ESI advances to the separator
         jc      rc_badpath
         ; keep the raw text beside the 8.3 rendering: when fn_conv was
@@ -159,7 +160,8 @@ rc_normal:
         cmp     eax,LFN_MAX-1           ; a component longer than a
         ja      rc_badpath              ; whole LFN can never match
         mov     [rp_llen+ecx*4],eax
-        mov     al,[fc_long]
+        mov     al,[fc_long]            ; RPL_LOSSY and RPL_NO83
+        or      al,[fc_x83]
         mov     [rp_lflag+ecx],al
         inc     ecx
 
@@ -219,17 +221,7 @@ wt_lp:
         mov     edi,edx
         imul    edi,11
         add     edi,OFFSET rp_names
-        cmp     byte ptr [rp_lflag+edx],0       ; 8.3 was lossy here?
-        je      wt_nolong
-        mov     eax,[rp_lptr+edx*4]             ; arm the long half -
-        mov     [srch_long],eax                 ; fat_search consumes it
-        mov     eax,[rp_llen+edx*4]
-        mov     [srch_llen],eax
-        ; ...and ONLY the long half.  The 8.3 rendering of this
-        ; component threw characters away, so anything it matches on
-        ; the way past is a different directory with a similar name.
-        mov     byte ptr [srch_lonly],1
-wt_nolong:
+        call    rp_armlong              ; its long text, when it has to be
         mov     al,[srch_attr]          ; preserve the caller's filter
         push    eax
         mov     byte ptr [srch_attr],ATTR_DIR
@@ -285,6 +277,32 @@ wt_done:
         clc
         ret
 
+;---------------------------------------------------------------------
+; rp_armlong - arm fat_search's long half for component EDX of rp_names
+;              by what rp_lflag says of it: its typed text ONLY when the
+;              8.3 rendering lost something (RPL_LOSSY - anything that
+;              rendering matches is another file with a similar name);
+;              its typed text BESIDE the 8.3 rendering when it holds one
+;              of + , ; = [ ] (RPL_NO83 - "A+B.TXT" is the long name of
+;              A_B~1.TXT, and the 8.3 entry an older kernel wrote with a
+;              '+' in it is still found by its name).  Nothing when it is
+;              neither.  fat_search consumes what this arms.  EAX is used.
+;              The walk, resolve_parent and path_render (INT21.INC) each
+;              had the lossy half of this written out.
+;---------------------------------------------------------------------
+rp_armlong:
+        mov     al,[rp_lflag+edx]
+        or      al,al
+        jz      ral_out
+        and     al,RPL_LOSSY
+        mov     [srch_lonly],al
+        mov     eax,[rp_lptr+edx*4]
+        mov     [srch_long],eax
+        mov     eax,[rp_llen+edx*4]
+        mov     [srch_llen],eax
+ral_out:
+        ret
+
 ;=====================================================================
 ; resolve_parent - ESI = ASCIIZ path.  On success the directory
 ; context is the path's parent and name_buf holds the final component
@@ -322,31 +340,25 @@ resolve_parent:
         pop     esi
 
         ; export the final component's raw text, and when its 8.3
-        ; rendering was lossy, ARM the long-name match for the
-        ; caller's own fat_search (consume-once - 4Eh disarms it to
-        ; keep the classic find pure 8.3)
-        push    esi
-        mov     esi,[rp_cnt]
-        dec     esi
-        mov     al,[rp_lflag+esi]
+        ; rendering was lossy or holds + , ; = [ ], ARM the long-name
+        ; match for the caller's own fat_search (consume-once - 4Eh
+        ; disarms it to keep the classic find pure 8.3)
+        ; (when lossy, the 8.3 pattern in name_buf is a lie about this
+        ; name - see the long note in fat_search.  It is still filled
+        ; in, because a CREATE needs somewhere to start from when it
+        ; goes looking for a free ~N alias; it just may not MATCH.)
+        push    edx
+        mov     edx,[rp_cnt]
+        dec     edx
+        mov     al,[rp_lflag+edx]
+        and     al,RPL_LOSSY
         mov     [rp_flong],al
-        mov     eax,[rp_lptr+esi*4]
+        mov     eax,[rp_lptr+edx*4]
         mov     [rp_fptr],eax
-        mov     eax,[rp_llen+esi*4]
+        mov     eax,[rp_llen+edx*4]
         mov     [rp_flen],eax
-        cmp     byte ptr [rp_flong],0
-        je      rpx_noarm
-        mov     eax,[rp_fptr]
-        mov     [srch_long],eax
-        mov     eax,[rp_flen]
-        mov     [srch_llen],eax
-        ; and the 8.3 pattern in name_buf is a lie about this name -
-        ; see the long note in fat_search.  It is still filled in,
-        ; because a CREATE needs somewhere to start from when it goes
-        ; looking for a free ~N alias; it just may not MATCH.
-        mov     byte ptr [srch_lonly],1
-rpx_noarm:
-        pop     esi
+        call    rp_armlong
+        pop     edx
         clc
         jmp     short rpx_out
 
@@ -492,43 +504,147 @@ names_len:
         push    ecx
         push    edx
         push    esi
-        xor     eax,eax
-        or      ecx,ecx
+        mov     edx,ecx                 ; EDX = components left
+        xor     ebx,ebx                 ; EBX = the length so far
+        or      edx,edx
         jz      nl_done
 nl_comp:
-        xor     edx,edx                 ; the name part
-nl_n1:
-        cmp     edx,8
-        jae     nl_ext
-        cmp     byte ptr [esi+edx],' '
-        je      nl_ext
-        inc     eax
-        inc     edx
-        jmp     short nl_n1
-nl_ext:
-        cmp     byte ptr [esi+8],' '    ; an extension, and its dot
-        je      nl_sep
-        inc     eax
-        mov     edx,8
-nl_e1:
-        cmp     edx,11
-        jae     nl_sep
-        cmp     byte ptr [esi+edx],' '
-        je      nl_sep
-        inc     eax
-        inc     edx
-        jmp     short nl_e1
+        mov     ecx,8                   ; the name part, as name83_put
+        call    n83_part                ; shows it
+        add     ebx,ecx
+        push    esi
+        add     esi,8
+        mov     ecx,3                   ; an extension, and its dot
+        call    n83_part
+        pop     esi
+        jecxz   nl_sep
+        lea     ebx,[ebx+ecx+1]
 nl_sep:
         add     esi,11
-        dec     ecx
+        dec     edx
         jz      nl_done
-        inc     eax                     ; the backslash between them
+        inc     ebx                     ; the backslash between them
         jmp     short nl_comp
 nl_done:
+        mov     eax,ebx
         pop     esi
         pop     edx
         pop     ecx
         pop     ebx
+        ret
+
+;---------------------------------------------------------------------
+; n83_part - how much of a blank-padded 8.3 part to show: ESI -> it, ECX
+;            = its width (8 or 3) -> ECX = the count.  Up to its first
+;            blank; with [n83_inner] set, up to its last non-blank, a
+;            blank inside kept - "LONG DIR" for "Long Directory Name",
+;            as MS-DOS 6.22's and Windows 98's 60h render a component
+;            typed with one (measured 2026-12-07).  Others kept.
+;            names_len and name83_put (INT21.INC) both ask it, so the
+;            measure and the rendering cannot disagree.
+;---------------------------------------------------------------------
+n83_part:
+        push    eax
+        cmp     byte ptr [n83_inner],0
+        jne     n8p_last
+        xor     eax,eax
+n8p_first:
+        cmp     eax,ecx
+        jae     n8p_out
+        cmp     byte ptr [esi+eax],' '
+        je      n8p_out
+        inc     eax
+        jmp     short n8p_first
+n8p_last:
+        mov     eax,ecx
+n8p_back:
+        or      eax,eax
+        jz      n8p_out
+        cmp     byte ptr [esi+eax-1],' '
+        jne     n8p_out
+        dec     eax
+        jmp     short n8p_back
+n8p_out:
+        mov     ecx,eax
+        pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; rp_chktext - does component EDX's text, as typed, hold a character no
+;              name of its kind may?  AH = 0: a long name's rule - a
+;              control character, " : < > | (ch_bad); AH = 1: an 8.3
+;              name's - those and + , ; = [ ] (ch_no83).  CF when it
+;              does.  Registers kept.  A component the current
+;              directory seeded has no text, and passes.
+; rp_chkall  - every component of the last resolution through it (AH as
+;              there).  CF with AX = ERR_NOFILE when the one that fails
+;              is the last and names a file (no "\" after it), and
+;              ERR_NOPATH when it is any other - Windows 98's answers to
+;              60h and 7160h (measured 2026-12-07: "C:\TN\A+B.TXT" 2 and
+;              "C:\TN\X+Y\Z.TXT" 3 to 60h, "A|B.TXT" 2 to both).
+;---------------------------------------------------------------------
+rp_chktext:
+        push    eax
+        push    ecx
+        push    esi
+        mov     esi,[rp_lptr+edx*4]
+        or      esi,esi
+        jz      rct_ok
+        mov     ecx,[rp_llen+edx*4]
+        jecxz   rct_ok
+rct_lp:
+        mov     al,[esi]
+        call    ch_bad
+        je      rct_bad
+        or      ah,ah
+        jz      rct_next
+        call    ch_no83
+        je      rct_bad
+rct_next:
+        inc     esi
+        loop    rct_lp
+rct_ok:
+        pop     esi
+        pop     ecx
+        pop     eax
+        clc
+        ret
+rct_bad:
+        pop     esi
+        pop     ecx
+        pop     eax
+        stc
+        ret
+
+rp_chkall:
+        push    ecx
+        push    edx
+        xor     edx,edx
+rca_lp:
+        cmp     edx,[rp_cnt]
+        jae     rca_ok
+        call    rp_chktext
+        jc      rca_bad
+        inc     edx
+        jmp     short rca_lp
+rca_ok:
+        pop     edx
+        pop     ecx
+        clc
+        ret
+rca_bad:
+        mov     ecx,[rp_cnt]
+        dec     ecx
+        mov     eax,ERR_NOPATH
+        cmp     edx,ecx
+        jne     rca_out
+        cmp     byte ptr [rp_noname],0
+        jne     rca_out
+        mov     eax,ERR_NOFILE
+rca_out:
+        pop     edx
+        pop     ecx
+        stc
         ret
 _DOS    ENDS
 _DDATA  SEGMENT
@@ -537,14 +653,17 @@ _DDATA  SEGMENT
 ; Path state
 ;=====================================================================
 rp_cnt      dd  0
+n83_inner   db  0                       ; n83_part: show a blank inside a
+            db  0,0,0                   ; part (60h's answer)
 rp_noname   db  0
 rp_baddrv   db  0                       ; the DRIVE is what failed
             db  0,0
 rp_names    db  MAX_DEPTH * 11 dup(0)
 
 ; the long-name shadow of rp_names: per component, a pointer into the
-; CALLER's path string plus its length, and a flag saying the 8.3
-; rendering was lossy (so only the long text can really match it)
+; CALLER's path string plus its length, and flags: RPL_LOSSY, the 8.3
+; rendering was lossy (so only the long text can really match it), and
+; RPL_NO83, it holds + , ; = [ ] (so the long text may match it too)
 rc_start    dd  0                       ; scratch: component text start
 rp_lptr     dd  MAX_DEPTH dup(0)
 rp_llen     dd  MAX_DEPTH dup(0)

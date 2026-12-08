@@ -912,13 +912,72 @@ static int ask_change( void )
     return dlg_run( &dlg );
 }
 
+/* the lines a Change All could not change, as many as the box names */
+#define UNCHANGED_MAX   12
+#define UNCHANGED_COLS  64      /* the most the line naming them holds */
+
+typedef struct {
+    int          text;
+    unsigned int line;          /* 0-based, in its text */
+} UNCHANGED;
+
+/* the box after a Change All that met changes it could not make: those
+   lines, by the line number the status bar shows in the module or in the
+   procedure, and then that the others were made */
+static void report_unchanged( const UNCHANGED *list, int named, int total, int changes, int why )
+{
+    static const char *const reasons[] = { "", "too long", "out of memory", "too long or out of memory" };
+    char head[80], where[UNCHANGED_COLS + 24], item[NAME_MAX + 24], num[16];
+    const char *lines[3];
+    int i, shown = 0, text = -1;
+
+    str_cpy( head, total == 1 ? "The change could not be made on this line (" : "The change could not be made on these lines (" );
+    str_catn( head, reasons[why & 3], sizeof( head ) );
+    str_catn( head, "):", sizeof( head ) );
+    where[0] = 0;
+    for ( i = 0; i < named; i++ ) {
+        /* "GORILLA.BAS line 12, 40; Center line 3" */
+        item[0] = 0;
+        if ( list[i].text != text ) {
+            if ( i > 0 ) {
+                str_catn( item, "; ", sizeof( item ) );
+            }
+            str_catn( item, list[i].text == 0 ? ptext.name : ptext.texts[list[i].text]->pname, sizeof( item ) );
+            str_catn( item, " line ", sizeof( item ) );
+        } else {
+            str_catn( item, ", ", sizeof( item ) );
+        }
+        num_fmt_l( (int32_t)(list[i].line + 1), num );
+        str_catn( item, num, sizeof( item ) );
+        if ( str_len( where ) + str_len( item ) > UNCHANGED_COLS ) {
+            break;
+        }
+        str_catn( where, item, sizeof( where ) );
+        text = list[i].text;
+        shown++;
+    }
+    if ( shown < total ) {
+        str_catn( where, " and ", sizeof( where ) );
+        num_fmt_l( (int32_t)(total - shown), num );
+        str_catn( where, num, sizeof( where ) );
+        str_catn( where, " more", sizeof( where ) );
+    }
+    lines[0] = head;
+    lines[1] = where;
+    lines[2] = "All other changes were made.";
+    msg_box_lines( lines, changes > 0 ? 3 : 2, MB_OK, 0 );
+}
+
 static void change_all( int verify )
 {
     VIEW *view = app_view();
-    int text = view->text, start_text = view->text, wrapped = 0, changes = 0, answer, stopped = 0;
+    int text = view->text, start_text = view->text, wrapped = 0, changes = 0, answer;
+    int named = 0, total = 0, why = 0, last_text = -1;
+    unsigned int last_line = 0;
     POS at = view_pos( view ), found, start = at;
     unsigned int find_len = str_len( find_text ), change_len = str_len( change_text );
     DOC *doc;
+    UNCHANGED list[UNCHANGED_MAX];
 
     if ( text < 0 ) {
         return;
@@ -957,16 +1016,24 @@ static void change_all( int verify )
             }
         }
         /* the match and its change in one step: a change that cannot be
-           made leaves the match where it was */
+           made leaves the match where it was, its line is noted (once),
+           and the search goes on past it */
         at = found;
         if ( !doc_replace( doc, &at, find_len, change_text, change_len ) ) {
-            if ( doc_line( doc, found.line )->len - find_len + change_len > MAX_LINE ) {
-                msg_box( "Line too long", MB_OK, 1 );
-            } else {
-                out_of_memory();
+            why |= doc_line( doc, found.line )->len - find_len + change_len > MAX_LINE ? 1 : 2;
+            if ( total == 0 || last_text != text || last_line != found.line ) {
+                if ( named < UNCHANGED_MAX ) {
+                    list[named].text = text;
+                    list[named].line = found.line;
+                    named++;
+                }
+                last_text = text;
+                last_line = found.line;
+                total++;
             }
-            stopped = 1;
-            break;
+            at = found;
+            at.col += find_len ? find_len : 1;
+            continue;
         }
         if ( text == start_text && found.line == start.line && found.col < start.col ) {
             /* where the search began moves with the text before it */
@@ -980,7 +1047,9 @@ static void change_all( int verify )
     }
     view->sel = 0;
     view_fixup( view->doc );
-    if ( !stopped ) {
+    if ( total > 0 ) {
+        report_unchanged( list, named, total, changes, why );
+    } else {
         msg_box( changes ? "Change complete" : "Match not found", MB_OK, 1 );
     }
 }

@@ -4,11 +4,11 @@
  *
  * AN ICON IS SIXTEEN STRINGS, a character a pixel, as wide as the
  * cells it takes: 8, 16 or 32 pixels.  '.' is the cell's background
- * showing through and '#' the cell's own text colour, so an arrow or a
- * check box follows the colour scheme; a letter is one of the sixteen
- * colours, whatever the scheme (GFX.C's icon_color has the list - k is
- * black, W white, w and d the greys, y yellow, small letters the dark
- * colours and capitals the bright ones).
+ * showing through and '#' the cell's own text color, so an arrow or a
+ * check box follows the color scheme; a letter is one of the sixteen
+ * colors, whatever the scheme (GFX.C's icon_color has the list - k is
+ * black, W white, w and d the grays, y yellow, small letters the dark
+ * colors and capitals the bright ones).
  *
  * THEY ARE DRAWN FOR A 16-LINE CELL.  A 14-line cell leaves out the
  * first and the last line, and an 8-line cell shows the odd lines

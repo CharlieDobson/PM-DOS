@@ -1,5 +1,5 @@
 /*
- * SCR.C - the screen in memory, the colours, the keyboard and the mouse.
+ * SCR.C - the screen in memory, the colors, the keyboard and the mouse.
  *
  * EVERYTHING IS DRAWN INTO MEMORY FIRST, as EDIT draws.  The whole
  * screen - title, menu bar, lists, status bar, whatever dialogs are
@@ -321,7 +321,7 @@ void scr_flag( int row, int col, int len, uint32_t flags )
 
 /* The lines along the top and bottom of a title bar - where a cell has
    lines to spare for them.  An 8-line cell is all character, and a bar
-   there is its colour and nothing else. */
+   there is its color and nothing else. */
 uint32_t scr_bar_edges( void )
 {
     return gfx_on && dmodes[scr_mode].font > 8 ? CF_TOP | CF_BOTTOM : 0;
@@ -362,8 +362,8 @@ void scr_box( int top, int left, int bottom, int right, uint8_t attr )
 }
 
 /* the shadow a box casts: two columns to its right, one row below.
-   What is under it keeps its characters and loses its colours - and
-   its icons, which have colours of their own. */
+   What is under it keeps its characters and loses its colors - and
+   its icons, which have colors of their own. */
 void scr_shadow( int top, int left, int bottom, int right )
 {
     int row, col;

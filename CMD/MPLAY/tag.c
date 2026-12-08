@@ -1,14 +1,16 @@
 /*
- * TAG.C - titles and names from a file's tags, made into code page 437
- * for the screen (DEC.H).
+ * TAG.C - titles and names from a file's tags, made into the code page
+ * in use for the screen (DEC.H).
  *
  * TAGS COME IN THREE ENCODINGS.  ID3 version 1 and many version 2
  * frames are Latin-1, newer ID3 frames and Vorbis comments are UTF-8,
  * and ID3's other choice and every WMA field are UTF-16.  The screen
- * has code page 437, which holds the accented letters of the western
- * European languages and little else.
+ * shows the code page in use, and the kernel hands out what its 80h-FFh
+ * are (sys_cp_table), asked once, at the first tag.  A kernel from
+ * before that call, and MPHOST on Windows, have no table to give, and
+ * code page 437's is used, as before.
  *
- * A LETTER 437 LACKS LOSES ITS ACCENT before it becomes a question
+ * A LETTER THE PAGE LACKS LOSES ITS ACCENT before it becomes a question
  * mark: an A with a tilde shows as A, which reads better in a title
  * than a row of question marks.  The curly quotation marks and the
  * dashes a word processor makes become their plain forms.
@@ -18,6 +20,7 @@
  * version 1 pads with them.
  */
 #include "rt.h"
+#include "sys.h"
 #include "dec.h"
 
 /* what code page 437 has from 80h to FFh */
@@ -40,21 +43,30 @@ static const uint16_t cp437_high[128] = {
     0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0
 };
 
+static uint16_t page_high[128];     /* the code page in use's 80h-FFh */
+static int      page_asked;
+
 /* Latin-1's letters from C0h to FFh with the accent taken off, for the
-   ones 437 does not have ('?' where there is no plain letter) */
+   ones the page does not have ('?' where there is no plain letter) */
 static const char latin1_plain[65] =
     "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPs"
     "aaaaaaaceeeeiiiidnooooo/ouuuuypy";
 
-int tag_437( uint32_t uni )
+int tag_char( uint32_t uni )
 {
     int i;
 
+    if ( !page_asked ) {
+        page_asked = 1;
+        if ( sys_cp_table( page_high ) == 0 ) {
+            mem_cpy( page_high, cp437_high, sizeof( page_high ) );
+        }
+    }
     if ( uni >= 0x20 && uni < 0x7F ) {
         return (int)uni;
     }
     for ( i = 0; i < 128; i++ ) {
-        if ( cp437_high[i] == uni ) {
+        if ( page_high[i] == uni ) {
             return 0x80 + i;
         }
     }
@@ -91,7 +103,7 @@ static void put_char( char *dst, unsigned int max, unsigned int *len, uint32_t u
         return;
     }
     if ( *len + 1 < max ) {
-        dst[(*len)++] = (char)tag_437( uni );
+        dst[(*len)++] = (char)tag_char( uni );
     }
 }
 

@@ -2,10 +2,10 @@
 REM RENTEST.BAT - REN with wildcards, REN and MOVE on a directory, and
 REM COPY's /Y, /-Y and COPYCMD.  In \RT on the current drive.
 REM
-REM Every line ends ">> %LOG%", for DIRTEST.BAT's reason.
+REM Each line appends what it prints to the file LOG names, as in DIRTEST.BAT.
 REM
 REM COPY's questions are answered from files: Y.ANS holds a Y and N.ANS
-REM an N, and "< N.ANS" is how a batch file says No to a prompt.  In a
+REM an N, and N.ANS as standard input is how a batch file says No.  In a
 REM batch file COPY does not ask at all unless /-Y or COPYCMD=/-Y says
 REM to, which is the first thing checked.
 IF "%LOG%"=="" SET LOG=CON

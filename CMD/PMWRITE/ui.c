@@ -207,7 +207,7 @@ int key_service( int key )
 }
 
 /* "&File" with its access key shown or not.  A graphics look gives the
-   key no colour of its own and underlines it. */
+   key no color of its own and underlines it. */
 static void put_hot( int row, int col, const char *text, uint8_t attr, uint8_t hot, int show )
 {
     const char *amp;
@@ -1905,15 +1905,17 @@ int ctl_button_width( const char *text )
 
 /* "text" into "out" with every line no longer than MSG_WIDE: broken at
    a blank where there is one.  The text ends with the line "most_lines"
-   so that the box holds every line drawn.  Returns the lines, and the
-   longest. */
+   so that the box holds every line drawn, and a text cut there - or at
+   the end of "out" - has "..." at the end of its last line to say so.
+   Returns the lines, and the longest. */
 static int wrap( const char *text, char *out, unsigned int max, int most_lines, int *widest )
 {
-    unsigned int len = 0;
-    int col = 0, lines = 1, last_blank = -1, index;
+    unsigned int len = 0, line_start = 0;
+    int col = 0, lines = 1, last_blank = -1, index, cut = 0;
+    const char *rest;
 
     *widest = 0;
-    for ( ; *text && len + 2 < max; text++ ) {
+    for ( ; *text && len + 5 < max; text++ ) {         /* 3 of the 5 for "..." */
         if ( *text == '\n' ) {
             if ( col > *widest ) {
                 *widest = col;
@@ -1922,6 +1924,7 @@ static int wrap( const char *text, char *out, unsigned int max, int most_lines, 
                 break;
             }
             out[len++] = '\n';
+            line_start = len;
             col = 0;
             lines++;
             last_blank = -1;
@@ -1936,11 +1939,13 @@ static int wrap( const char *text, char *out, unsigned int max, int most_lines, 
                     *widest = col - index - 1;
                 }
                 if ( lines == most_lines ) {
+                    cut = index > 0;        /* the word after the blank is left out */
                     len = (unsigned int)last_blank;
                     col = 0;
                     break;
                 }
                 out[last_blank] = '\n';
+                line_start = (unsigned int)last_blank + 1;
                 col = index;
             } else {
                 if ( col > *widest ) {
@@ -1950,6 +1955,7 @@ static int wrap( const char *text, char *out, unsigned int max, int most_lines, 
                     break;
                 }
                 out[len++] = '\n';
+                line_start = len;
                 col = 0;
             }
             lines++;
@@ -1960,6 +1966,28 @@ static int wrap( const char *text, char *out, unsigned int max, int most_lines, 
         }
         out[len++] = *text;
         col++;
+    }
+    /* more to say than was shown, past blanks and line ends: the last
+       line shown ends in "..." */
+    for ( rest = text; *rest == ' ' || *rest == '\n'; rest++ ) {
+    }
+    if ( cut || *rest ) {
+        if ( len - line_start > MSG_WIDE - 3 ) {
+            /* room for it: back to the end of a word, when the line has
+               a blank before the word it would cut */
+            len = line_start + MSG_WIDE - 3;
+            for ( index = (int)len; index > (int)line_start && out[index] != ' '; index-- ) {
+            }
+            if ( index > (int)line_start ) {
+                len = (unsigned int)index;
+            }
+        }
+        while ( len > line_start && out[len - 1] == ' ' ) {
+            len--;
+        }
+        mem_cpy( out + len, "...", 3 );
+        len += 3;
+        col = (int)(len - line_start);
     }
     out[len] = 0;
     if ( col > *widest ) {
@@ -2082,6 +2110,16 @@ void msg_error( const char *what, int rc )
     msg_box2( what, err_text( rc ), MB_OK );
 }
 
+/* a path too long to be used - never cut and used, which could be
+   another file - said with its end on one line, the file's name */
+void msg_too_long( const char *path )
+{
+    char shown[MSG_WIDE + 1];
+
+    str_cpy_tail( shown, path, sizeof( shown ) );
+    msg_box2( shown, "The path is too long.", MB_OK );
+}
+
 int input_box( const char *title, const char *label, char *buf, int max, int width )
 {
     CTL ctl[4];
@@ -2159,4 +2197,15 @@ void busy_show( const char *line1, const char *line2 )
     }
     scr_cursor( 0, 0, CUR_HIDE );
     scr_flush();
+}
+
+/* the same with a path under "what": one wider than the box's line, at
+   most scr_cols - 10, is shown by its end */
+void busy_path( const char *what, const char *path )
+{
+    char shown[PATH_LEN];
+    unsigned int room = (unsigned int)(scr_cols - 10) + 1;
+
+    str_cpy_tail( shown, path, room < sizeof( shown ) ? room : sizeof( shown ) );
+    busy_show( what, shown );
 }
