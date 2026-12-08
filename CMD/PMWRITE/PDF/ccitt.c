@@ -6,7 +6,7 @@
  * A row is runs, white then black then white: in one dimension each
  * run's length is a code from a table (T.4's), and in two a run's end
  * is mostly said as "under the one above, or one to the left, or
- * right".  So a row is kept as the places where the colour changes,
+ * right".  So a row is kept as the places where the color changes,
  * which is what the next row is decoded against, and turned into bits
  * to hand over.
  *
@@ -53,7 +53,7 @@ static const char *const black_codes[64 + 27] = {
     "0000001010011", "0000001010100", "0000001010101", "0000001011010", "0000001011011",
     "0000001100100", "0000001100101" };
 
-/* 1792, 1856, ... 2560: the same in either colour */
+/* 1792, 1856, ... 2560: the same in either color */
 static const char *const long_codes[13] = {
     "00000001000", "00000001100", "00000001101", "000000010010", "000000010011",
     "000000010100", "000000010101", "000000010110", "000000010111", "000000011100",
@@ -82,7 +82,7 @@ typedef struct {
     uint32_t     bits;
     int          nbits, src_ended;
     int          row, next_2d, ended, started;
-    int         *ref, *cur;             /* where the colour changes */
+    int         *ref, *cur;             /* where the color changes */
     uint8_t     *out;
     unsigned int rowbytes;
 } FAX;
@@ -159,7 +159,7 @@ static void eat( FAX *fax, int count )
     }
 }
 
-/* a run's length in one colour: the make-up codes added up, then the
+/* a run's length in one color: the make-up codes added up, then the
    one that ends it.  -1 if the bits are no code at all. */
 static int run_length( FAX *fax, IN *src, int black )
 {

@@ -44,6 +44,14 @@ COPYBUF_SIZE    EQU     8192
 ; that will not fit rather than writing past the end of the buffer.
 SPATH_MAX       EQU     LFN_MAX
 
+; adv_parse: how a line's quotes are read.  bat_getline sets it for
+; each line of a batch file, the prompt and COMMAND /C for theirs.
+AP_STRICT       EQU     0               ; a quote is an ordinary character
+AP_NT           EQU     1               ; the prompt and .CMD files: NT's
+                                        ; reading, a leading quote groups
+AP_W95          EQU     2               ; .BAT files: Windows 95's
+                                        ; COMMAND.COM's reading (q_word)
+
 ; Command switches, as sw_scan reports them: one bit per letter, bit 0
 ; for /A up to bit 25 for /Z.  Up here rather than beside sw_scan
 ; because wasm cannot size a forward-referenced EQU used as an
@@ -782,6 +790,9 @@ ce_known:
         call    ce_puts
         test    byte ptr [ce_flags],CE_CHARDEV
         jnz     ce_nodrive              ; a device has no drive letter
+        ; (and here no name: MS-DOS 6.22 says "... writing device PRN",
+        ; but the header the kernel hands a native handler in ESI is a
+        ; flat address, which this program's slot cannot reach)
         mov     esi,OFFSET ce_reading
         test    byte ptr [ce_flags],CE_WRITE
         jz      ce_dir
@@ -1906,6 +1917,11 @@ dir_havearg:
         ; SOMEDIR\*.* instead.  The probe goes through the long find
         ; so a quoted "DIR "Long Directory"" resolves too.
         call    unquote_arg
+        cmp     byte ptr [esi],0        ; DIR "" is DIR: dir_tail below
+        jne     dir_named               ; reads the character after the
+        mov     esi,OFFSET pat_all      ; last, and an empty argument has
+        jmp     dir_pat                 ; none - it read past the end
+dir_named:
 
         ; "DIR D:" and "DIR PATH\" already SAY directory - glue *.*
         ; straight on, no probing.  No backslash after the colon, so
@@ -2494,7 +2510,7 @@ dfm_none:
 ; (the kernel hands back the 8.3 in both fields when it does not)
 ;---------------------------------------------------------------------
 ; dir_sayplace - the "Directory of" line, taken from the PATTERN in
-; ESI rather than from the current directory.  21h/7160h renders the
+; ESI rather than from the current directory.  true_pat renders the
 ; pattern absolute (its final component as typed, wildcards and all),
 ; and cutting that final component off leaves precisely the directory
 ; being listed - which is what DIR C:\SUB should have said all along
@@ -2505,9 +2521,8 @@ dfm_none:
 dir_sayplace:
         pushad
         mov     edi,OFFSET dir_hdrbuf
-        mov     ecx,2                   ; CL = 2, the long form
-        mov     ax,7160h
-        int     21h
+        mov     cl,2                    ; the long form
+        call    true_pat
         jc      dsp_cwd
 
         mov     edi,OFFSET dir_hdrbuf
@@ -2842,7 +2857,7 @@ dir_dfltord db  'GN',0
 ; dir_resolve - split the pattern in ESI into the DIRECTORY it lives
 ;               in and the PATTERN within that directory.
 ;
-; 21h/7160h renders the thing absolute, wildcards and all, and the
+; true_pat renders the thing absolute, wildcards and all, and the
 ; last backslash is the join between the two halves.  Splitting once
 ; here is what lets /S exist: every directory of the walk lists the
 ; same dir_fpat, and nothing below this knows where it is.
@@ -2850,20 +2865,13 @@ dir_dfltord db  'GN',0
 dir_resolve:
         pushad
         mov     edi,OFFSET dir_hdrbuf
-        mov     ecx,2                   ; CL = 2, the long form
-        mov     ax,7160h
-        int     21h
-        jnc     drs_have
+        mov     cl,2                    ; the long form
         ; LFN=OFF takes the whole 71h family away, and this used to take
         ; /S with it: DIR /S listed one directory, DEL /S deleted in one,
         ; and neither said so.  The classic TRUENAME answers the same
-        ; question in 8.3 names, which is all such a system has.
-        cmp     ax,7100h
-        jne     drs_fail
-        mov     esi,[esp+4]             ; ESI as it came in (PUSHAD's copy)
-        mov     edi,OFFSET dir_hdrbuf
-        mov     ah,60h
-        int     21h
+        ; question in 8.3 names, which is all such a system has - and
+        ; true_name asks it then.
+        call    true_pat
         jc      drs_fail
 drs_have:
         mov     esi,OFFSET dir_hdrbuf
@@ -4100,12 +4108,27 @@ cp_usage:
 ; cp_parse - cut [arg_ptr] into cp_items / cp_glue / cp_nitem.
 ;            CF set if there is nothing to do.  Quoted items survive
 ;            whole in advanced mode, spaces and all.
+;
+; AN ITEM ENDS WHERE MS-DOS 6.22's COPY ENDS ONE (measured 2026-12-07):
+; at a blank, a tab, ',', ';' or '=' ("COPY A.TXT,K8" copies A.TXT to
+; K8), at a '+' or a switch, and at a ':' past its second character,
+; which goes with it: "NUL:" is NUL and "FOO:" makes or reads FOO;
+; "COPY S1:S2" copies S1 to S2; "FOO:BAR", "NUL:.TXT" and "K5::" are two
+; items each, so "COPY A.TXT FOO:BAR" is "Too many parameters".  A ':'
+; first is kept (":K6" is refused as a name), and the second
+; character's is a drive's.  Until then an item ran to a blank or a '+',
+; and a name ending in ':' was a place to copy into: NUL:A.TXT.
 ;---------------------------------------------------------------------
 cp_parse:
         xor     ebx,ebx
         mov     byte ptr [cp_pend],0
 cpp_next:
-        call    skip_blanks
+        mov     al,[esi]                ; past the delimiters
+        call    is_dosdl
+        jne     cpp_atitem
+        inc     esi
+        jmp     short cpp_next
+cpp_atitem:
         mov     al,[esi]
         or      al,al
         jz      cpp_done
@@ -4145,8 +4168,8 @@ cpp_swplain:
 cpp_item:
         cmp     ebx,CP_MAXITEM
         jae     cpp_done
-        cmp     byte ptr [adv_parse],0
-        je      cpp_bare
+        cmp     byte ptr [adv_parse],AP_NT
+        jne     cpp_bare
         cmp     al,'"'
         jne     cpp_bare
         inc     esi
@@ -4167,14 +4190,30 @@ cpp_qend:
 cpp_bare:
         call    cpp_record
         inc     ebx
+        mov     byte ptr [cp_inq],0
 cpp_scan:
         mov     al,[esi]
         or      al,al
         jz      cpp_done
-        cmp     al,' '
+        cmp     byte ptr [adv_parse],AP_W95
+        jne     cpp_unq
+        cmp     al,'"'                  ; a .BAT file: nothing inside a
+        jne     cpp_qin                 ; quoted span ends the item, the
+        xor     byte ptr [cp_inq],1     ; span may be anywhere in it, and
+        jmp     short cpp_step          ; the quotes go at cpp_done
+cpp_qin:
+        cmp     byte ptr [cp_inq],0
+        jne     cpp_step
+cpp_unq:
+        call    is_dosdl
         je      cpp_cut
-        cmp     al,9
-        je      cpp_cut
+        cmp     al,':'                  ; past the item's second character:
+        jne     cpp_notcolon            ; the end of it (see above)
+        mov     edx,esi
+        sub     edx,[cp_items+ebx*4-4]
+        cmp     edx,2
+        jae     cpp_cut
+cpp_notcolon:
         cmp     al,'+'
         je      cpp_plus
         cmp     al,'/'                  ; "FILE.TXT/B" is a real form, and
@@ -4204,6 +4243,22 @@ cpp_cut:
         jmp     cpp_next
 cpp_done:
         mov     [cp_nitem],ebx
+        cmp     byte ptr [adv_parse],AP_W95
+        jne     cpp_bare_all
+        push    ebx                     ; a .BAT file's items lose their
+        push    esi                     ; quotes, now that they are cut
+cpp_unquote:
+        or      ebx,ebx
+        jz      cpp_unquoted
+        dec     ebx
+        mov     esi,[cp_items+ebx*4]
+        xor     al,al
+        call    q_word
+        jmp     short cpp_unquote
+cpp_unquoted:
+        pop     esi
+        pop     ebx
+cpp_bare_all:
         or      ebx,ebx
         jz      cpp_fail
         clc
@@ -4368,8 +4423,13 @@ cpi_last:
         dec     edi
         cmp     byte ptr [edi],'\'
         je      cpi_yes
-        cmp     byte ptr [edi],':'
+        cmp     byte ptr [edi],':'      ; "X:" is a drive; a ':' further on
+        jne     cpi_notdrv              ; ended the item (cp_parse)
+        mov     eax,edi
+        sub     eax,esi
+        cmp     eax,1
         je      cpi_yes
+cpi_notdrv:
         call    is_dotdir               ; "." and ".." need no asking,
         jnc     cpi_yes                 ; and the find cannot answer
                                         ; when one of them is the root
@@ -4591,16 +4651,40 @@ cpm_popout:
 
 ;---------------------------------------------------------------------
 ; cp_samefile - CF clear if the path at ESI and cp_dest name the same
-;               thing, letter for letter, ignoring case.  Not a
-;               complete answer (".\A" and "A" are the same file and
-;               do not compare equal), but it catches COPY A A and,
-;               more importantly, a wildcard that has just matched the
-;               file it is being concatenated into.
+;               file: their full names (true_name, the 8.3 form) are
+;               the same, ignoring case.  So ".\A.TXT", "C:A.TXT",
+;               "C:\DIR\..\A.TXT" and A.TXT's long name all count as
+;               A.TXT, and so does a wildcard that has just matched the
+;               file it is being concatenated into.  When the kernel will
+;               name neither, the two are compared as typed.
+;
+; THE COMPARE WAS ONLY EVER AS TYPED, letter for letter, which caught
+; COPY A A and nothing else: "COPY A.TXT .\A.TXT" made the destination
+; - truncating A.TXT - while A.TXT was open as the source.  The content
+; survived the test only because the clusters the create had just freed
+; were read back before anything took them.  MS-DOS 6.22 refuses every
+; one of these forms (measured 2026-12-07): "File cannot be copied onto
+; itself", and "0 file(s) copied".
 ;---------------------------------------------------------------------
 cp_samefile:
+        push    eax
+        push    ecx
         push    esi
         push    edi
-        mov     edi,OFFSET cp_dest
+        mov     edi,OFFSET cp_tsrc
+        mov     cl,1                    ; the 8.3 form: one spelling a file
+        call    true_name
+        jc      cps_typed
+        mov     esi,OFFSET cp_dest
+        mov     edi,OFFSET cp_tdst
+        mov     cl,1
+        call    true_name
+        jc      cps_typed
+        mov     esi,OFFSET cp_tsrc      ; EDI = cp_tdst
+        jmp     short cps_cmp
+cps_typed:
+        mov     esi,[esp+4]             ; the source as it came in...
+        mov     edi,OFFSET cp_dest      ; ...and the destination as typed
 cps_cmp:
         mov     al,[esi]
         mov     ah,[edi]
@@ -4617,12 +4701,172 @@ cps_cmp:
 cps_same:
         pop     edi
         pop     esi
+        pop     ecx
+        pop     eax
         clc
         ret
 cps_differ:
         pop     edi
         pop     esi
+        pop     ecx
+        pop     eax
         stc
+        ret
+
+;---------------------------------------------------------------------
+; true_name - the path at ESI, fully qualified, into the SPATH_MAX bytes
+;             at EDI: 21h/7160h in the form CL asks for (0 canonical, 1
+;             the 8.3 form, 2 the long form), or, when the long-name
+;             calls are not there (7100h: LFN=OFF), the classic 60h,
+;             which answers in 8.3 names anyway.  CF when neither will
+;             say.  EAX and ECX are used; ESI and EDI are kept.
+;             COPY's same-file test and DIR's split of a pattern ask it.
+;---------------------------------------------------------------------
+true_name:
+        push    esi
+        push    edi
+        movzx   ecx,cl                  ; CH = 0
+        mov     ax,7160h
+        int     21h
+        jnc     tn_out
+        cmp     ax,7100h
+        jne     tn_fail
+        mov     esi,[esp+4]             ; (the kernel may have moved them)
+        mov     edi,[esp]
+        mov     ah,60h
+        int     21h
+tn_out:
+        pop     edi                     ; POP keeps the flags
+        pop     esi
+        ret
+tn_fail:
+        stc
+        jmp     short tn_out
+
+;---------------------------------------------------------------------
+; true_pat - true_name for a path whose last component may be a pattern
+;            or a name that is not there yet.  7160h's CL = 1 and 2 name
+;            only what is there - 2 for a wildcard, 3 for a name that is
+;            not, as Windows 98's do (measured 2026-12-07) - so when the
+;            whole will not be named, the directory part is ("." on the
+;            end of it), and the last component goes back on as typed:
+;            what 7160h itself answered until then.  ESI, EDI and CL as
+;            true_name; CF when even the directory will not be named.
+;            DIR's split of a pattern and its "Directory of" ask it.
+;---------------------------------------------------------------------
+true_pat:
+        mov     [tp_form],cl
+        push    ecx
+        call    true_name
+        pop     ecx
+        jnc     tpa_ret
+        pushad
+        xor     ebx,ebx                 ; EBX = just past the last \ / :
+        xor     edx,edx
+tpa_scan:
+        mov     al,[esi+edx]
+        or      al,al
+        jz      tpa_split
+        inc     edx
+        cmp     al,'\'
+        je      tpa_mark
+        cmp     al,'/'
+        je      tpa_mark
+        cmp     al,':'
+        jne     tpa_scan
+tpa_mark:
+        mov     ebx,edx
+        jmp     short tpa_scan
+tpa_split:
+        cmp     ebx,SPATH_MAX - 2       ; the directory part and a "."
+        jae     tpa_fail
+        push    esi
+        push    edi
+        mov     ecx,ebx
+        mov     edi,OFFSET tp_dir
+        rep     movsb
+        mov     word ptr [edi],'.'      ; "." and the NUL
+        pop     edi
+        pop     esi
+        push    esi
+        mov     esi,OFFSET tp_dir
+        mov     cl,[tp_form]
+        call    true_name               ; into the caller's EDI
+        pop     esi
+        jc      tpa_fail
+        xor     ecx,ecx                 ; ECX = its length
+tpa_end:
+        cmp     byte ptr [edi+ecx],0
+        je      tpa_atend
+        inc     ecx
+        jmp     short tpa_end
+tpa_atend:
+        add     edi,ecx
+        cmp     byte ptr [edi-1],'\'    ; "C:\" has its separator
+        je      tpa_tail
+        mov     byte ptr [edi],'\'
+        inc     edi
+        inc     ecx
+tpa_tail:
+        add     esi,ebx                 ; the last component, as typed
+tpa_cp:
+        cmp     ecx,SPATH_MAX - 1
+        jae     tpa_fail
+        lodsb
+        stosb
+        inc     ecx
+        or      al,al
+        jnz     tpa_cp
+        popad
+        clc
+tpa_ret:
+        ret
+tpa_fail:
+        popad
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; colon_cut - the ASCIIZ name at ESI as MS-DOS 6.22's DEL and REN read a
+;             name (measured 2026-12-07): ':'s in front of it are dropped
+;             (":D7" is D7), and it ends at a ':' past the drive's own,
+;             whatever follows ("DEL FOO:" is FOO, "D1::" D1, "D3:X" D3,
+;             "D5:.TXT" D5; "REN R3:X R4" renames R3).  A bare "X:" is
+;             still a drive.  In place; every register kept.  (COPY's
+;             items end at such a ':' in cp_parse, and a redirection's
+;             name loses one in rdp_name, REDIR.INC.)
+;---------------------------------------------------------------------
+colon_cut:
+        push    eax
+        push    esi
+        push    edi
+        mov     edi,esi
+cct_lead:
+        cmp     byte ptr [esi],':'
+        jne     cct_move
+        inc     esi
+        jmp     short cct_lead
+cct_move:
+        mov     al,[esi]                ; the text back over them, and cut
+        or      al,al                   ; at a ':' past its second byte
+        jz      cct_end
+        cmp     al,':'
+        jne     cct_keep
+        mov     eax,edi
+        sub     eax,[esp+4]             ; (the start: ESI as pushed)
+        cmp     eax,2
+        jae     cct_end
+        mov     al,':'
+cct_keep:
+        mov     [edi],al
+        inc     esi
+        inc     edi
+        jmp     short cct_move
+cct_end:
+        mov     byte ptr [edi],0
+        pop     edi
+        pop     esi
+        pop     eax
         ret
 
 ;---------------------------------------------------------------------
@@ -4645,6 +4889,7 @@ cpx_chosen:
         ret                             ; 6.22 gives it, not "File not found"
 
 cpx_go:
+        mov     [cp_srcp],esi           ; for cpx_rerr
         push    esi
         mov     edx,esi
         mov     ax,3D00h                ; the source
@@ -4688,7 +4933,7 @@ cpx_pump:
         mov     edx,OFFSET copy_buf
         mov     ah,3Fh
         int     21h
-        jc      cpx_werr
+        jc      cpx_rerr
         or      eax,eax
         jz      cpx_done
         mov     ecx,eax
@@ -4820,11 +5065,8 @@ cmo_break:
         call    print
         jmp     cmd_gohome
 cpx_nodst:
-        call    cp_shutsrc
         mov     edx,OFFSET msg_nodest
-        call    print
-        stc
-        ret
+        jmp     short cpx_dsay
 cpx_full:
         call    cp_shutsrc
         mov     edx,OFFSET msg_full
@@ -4832,10 +5074,36 @@ cpx_full:
         stc
         ret
 cpx_werr:
-        call    cp_shutsrc
         mov     edx,OFFSET msg_wrerr
-        call    print
+cpx_dsay:
+        push    esi
+        mov     esi,OFFSET cp_dest
+        call    cpx_say
+        pop     esi
         stc
+        ret
+cpx_rerr:
+        mov     edx,OFFSET msg_wrerr    ; what a failed read always said
+        mov     esi,[cp_srcp]           ; the source
+        call    cpx_say
+        stc
+        ret
+
+; cpx_say - the source is closed and the message at EDX printed - unless
+;           INT 24h was answered Fail, when the file at ESI is named
+;           instead, as MS-DOS 6.22's COPY names it: "Stopped by Fail -
+;           A:\CONFIG.SYS" (fail_note, asked first, while 59h still has
+;           the answer).
+cpx_say:
+        call    fail_note
+        pushfd
+        push    edx
+        call    cp_shutsrc
+        pop     edx
+        popfd
+        jc      cpx_said
+        call    print
+cpx_said:
         ret
 
 ;---------------------------------------------------------------------
@@ -4976,6 +5244,8 @@ cmd_del:
         mov     [del_sw],eax
         cmp     byte ptr [esi],0        ; "DEL /P" and nothing else
         je      cd_usage
+        call    colon_cut               ; "DEL FOO:" is FOO, as MS-DOS 6.22
+                                        ; reads it ("DEL NUL:" is NUL)
 
         ; deleting everything wants a nod first - unless /P is going
         ; to ask about every one of them anyway
@@ -5263,6 +5533,10 @@ RW_LONG         EQU     13              ; which starts here
 cmd_ren:
         call    two_args
         jc      rn_usage
+        mov     esi,[arg1_ptr]          ; "REN R1: R2:" is R1 to R2, and
+        call    colon_cut               ; "REN R3:X R4" R3 to R4, as MS-DOS
+        mov     esi,[arg2_ptr]          ; 6.22's REN reads them
+        call    colon_cut
         mov     esi,[arg2_ptr]          ; the new name: no drive, no path
 rw_chk:
         mov     al,[esi]
@@ -5996,6 +6270,131 @@ cmd_echodot:
         call    put_crlf
         ret
 
+;---------------------------------------------------------------------
+; od_dev - CF clear when standard output is a device that is not the
+;          console: PRN, AUX, NUL.  Asked once for each place handle 1
+;          points: [od_state] goes back to 0 at each command line
+;          (exec_line) and whenever handle 1 changes (redir_apply,
+;          redir_restore).  Every register kept.
+;
+; od_write - ECX bytes at EDX to such a device, with 40h: out_dl and
+;            print send there with it rather than with 02h and 09h,
+;            whose failures nobody can see.  Every register kept.
+;
+; A WRITE THAT INT 24h'S FAIL ENDED ENDS THE COMMAND'S OUTPUT at the end
+; of that line, as MS-DOS 6.22's COMMAND.COM stops (measured 2026-12-08,
+; a printer that is off): after it only the line's end is tried - "ECHO
+; X > PRN" asks twice, for "X" and for the line end, VER once, for its
+; opening blank line - and then nothing more is written, and fail_note
+; says "Stopped by Fail".  Until then a printer that was off was asked
+; about once a character: ECHO X > PRN asked three times, VER > PRN
+; twenty.  The console and files go as they always did.
+;---------------------------------------------------------------------
+od_dev:
+        cmp     byte ptr [od_state],0
+        jne     odd_known
+        pushad
+        mov     byte ptr [od_state],1
+        mov     ax,4400h
+        mov     ebx,1
+        int     21h
+        jc      odd_set
+        test    dl,80h
+        jz      odd_set                 ; a file
+        test    dl,02h
+        jnz     odd_set                 ; the console
+        mov     byte ptr [od_state],2
+odd_set:
+        popad
+odd_known:
+        cmp     byte ptr [od_state],2
+        je      odd_yes
+        stc
+        ret
+odd_yes:
+        clc
+        ret
+
+od_write:
+        cmp     byte ptr [od_stop],0
+        jne     odw_out
+        jecxz   odw_out
+        pushad
+        lea     esi,[edx+ecx]           ; ESI -> past the last byte
+        cmp     byte ptr [od_fail],0
+        je      odw_go
+        cmp     byte ptr [esi-1],10     ; after a Fail only the line end
+        jne     odw_done                ; is tried
+odw_go:
+        mov     ebx,1
+        mov     ah,40h
+        int     21h
+        jnc     odw_wrote
+        mov     byte ptr [od_fail],1
+odw_wrote:
+        cmp     byte ptr [od_fail],0
+        je      odw_done
+        cmp     byte ptr [esi-1],10     ; the line is finished
+        jne     odw_done
+        xor     esi,esi
+        call    fail_note
+        jc      odw_stop
+        mov     byte ptr [od_fail],0    ; not a Fail: output goes on
+        jmp     short odw_done
+odw_stop:
+        mov     byte ptr [od_stop],1
+odw_done:
+        popad
+odw_out:
+        ret
+
+; od_reset - standard output may point somewhere else now (od_dev), and
+;            its output is on again.  Every register kept.
+od_reset:
+        mov     byte ptr [od_state],0
+        mov     byte ptr [od_fail],0
+        mov     byte ptr [od_stop],0
+        ret
+
+;---------------------------------------------------------------------
+; fail_note - after a call that failed: when it failed because INT 24h
+;             was answered Fail (59h: ERR_FAIL24), "Stopped by Fail" on
+;             STDERR - with " - " and the name at ESI after it when ESI
+;             is not 0 - and CF set.  CF clear: some other error, and
+;             nothing said.  MS-DOS 6.22's COMMAND.COM reports a Fail the
+;             same way after ECHO, COPY and MD (measured 2026-12-08), in
+;             its own words.  Every register kept.
+;---------------------------------------------------------------------
+fail_note:
+        pushad
+        push    esi
+        mov     ah,59h
+        xor     ebx,ebx
+        int     21h
+        pop     esi
+        cmp     ax,ERR_FAIL24
+        jne     fno_not
+        mov     esi,OFFSET msg_failed
+        call    ce_puts
+        mov     esi,[esp+4]             ; the saved ESI (pushad's slot)
+        or      esi,esi
+        jz      fno_end
+        push    esi
+        mov     esi,OFFSET msg_faildash
+        call    ce_puts
+        pop     esi
+        call    ce_puts
+fno_end:
+        mov     esi,OFFSET ce_crlf
+        call    ce_puts
+        popad
+        stc
+        ret
+fno_not:
+        popad
+        clc
+        ret
+
 echo_state:
         mov     edx,OFFSET msg_echois
         call    print
@@ -6210,6 +6609,8 @@ cmd_md:
 md_out:
         ret
 md_fail:
+        call    fail_note               ; answered Fail: "Stopped by Fail -
+        jc      md_out                  ; A:\X", as 6.22 names it
         mov     edx,OFFSET msg_mdfail
         call    print
         ret
@@ -6665,10 +7066,24 @@ pp_put_drive:
 print:
         cmp     byte ptr [ob_on],0
         jne     pr_buf
+        call    od_dev
+        jnc     pr_dev
         push    eax
         mov     ah,09h
         int     21h
         pop     eax
+        ret
+pr_dev:
+        push    ecx
+        xor     ecx,ecx
+pr_len:
+        cmp     byte ptr [edx+ecx],'$'
+        je      pr_write
+        inc     ecx
+        jmp     short pr_len
+pr_write:
+        call    od_write                ; the string in one write
+        pop     ecx
         ret
 pr_buf:
         push    edx
@@ -6710,8 +7125,21 @@ OB_SIZE         EQU     512
 out_dl:
         cmp     byte ptr [ob_on],0
         jne     odl_buf
+        call    od_dev
+        jnc     odl_dev
         mov     ah,02h
         int     21h
+        ret
+odl_dev:
+        push    ecx
+        push    edx
+        mov     [od_byte],dl
+        mov     edx,OFFSET od_byte
+        mov     ecx,1
+        call    od_write
+        pop     edx
+        pop     ecx
+        mov     al,dl                   ; as 02h leaves it
         ret
 odl_buf:
 IFDEF CMD_BRKTEST
@@ -6866,6 +7294,23 @@ sk_step:
 sk_out:
         ret
 
+; is_dosdl - ZF set when AL is one of MS-DOS's delimiters: a blank, a
+;            tab, ',', ';' or '='.  6.22's COMMAND.COM ends a COPY item
+;            and a redirection's name at each of them.  Every register
+;            kept.
+is_dosdl:
+        cmp     al,' '
+        je      idd2_out
+        cmp     al,9
+        je      idd2_out
+        cmp     al,','
+        je      idd2_out
+        cmp     al,';'
+        je      idd2_out
+        cmp     al,'='
+idd2_out:
+        ret
+
 ; need_arg - ESI = [arg_ptr], surrounding quotes stripped in advanced
 ;            mode; CF + message if there is none.  [arg_ptr] is
 ;            updated too, so a handler re-reading it sees the same
@@ -6876,6 +7321,11 @@ need_arg:
         je      na_none
         call    unquote_arg
         mov     [arg_ptr],esi
+        cmp     byte ptr [adv_parse],AP_W95     ; a .BAT file's TYPE "" has
+        jne     na_have                         ; no argument either, as
+        cmp     byte ptr [esi],0                ; Windows 98 answers it
+        je      na_none
+na_have:
         clc
         ret
 na_none:
@@ -6885,13 +7335,25 @@ na_none:
         ret
 
 ;---------------------------------------------------------------------
-; unquote_arg - in advanced mode, a leading '"' at ESI is stripped and
+; unquote_arg - NT's way (AP_NT), a leading '"' at ESI is stripped and
 ;               its closing partner (or the end of the text) becomes
-;               the terminator, IN PLACE.  ESI comes back pointing at
-;               the bare text.  Strict (.BAT) mode returns unchanged:
-;               quotes are ordinary characters there.
+;               the terminator, IN PLACE.  In a .BAT file (AP_W95) every
+;               quote in the text is taken out, and nothing else moves
+;               (q_word): text with no quote in it is left exactly as a
+;               strict line left it.  ESI comes back pointing at the
+;               bare text.
 ;---------------------------------------------------------------------
 unquote_arg:
+        cmp     byte ptr [adv_parse],AP_W95
+        jne     uq_nt
+        push    eax
+        push    edx
+        xor     al,al                   ; the whole text is the argument
+        call    q_word
+        pop     edx
+        pop     eax
+        ret
+uq_nt:
         cmp     byte ptr [adv_parse],0
         je      uq_out
         cmp     byte ptr [esi],'"'
@@ -6913,16 +7375,111 @@ uq_done:
 uq_out:
         ret
 
+;---------------------------------------------------------------------
+; q_word - one word of a .BAT file's line as Windows 95's COMMAND.COM
+;          reads a name (Windows 98 SE measured, 2026-12-07): a '"'
+;          ANYWHERE opens or closes a quoted span, a blank inside one
+;          belongs to the word, a span nobody closes runs to the end of
+;          the line, and every quote is dropped - "A".TXT is A.TXT,
+;          MD Q"D makes QD, and MD "Q Dir"X the directory Q DirX.
+;
+;          ESI -> the word.  It is compacted IN PLACE and ended with a
+;          NUL; ESI is kept.  AL = 1: the word ends at a blank or a tab
+;          outside quotes.  AL = 0: it runs to the end of the text, as
+;          a strict line's argument always did - with no quote in it,
+;          nothing moves.  EDX comes back where reading goes on: past
+;          the blank that ended the word, or on the NUL that ended the
+;          text.  EAX is lost.
+;---------------------------------------------------------------------
+q_word:
+        push    ebx
+        push    edi
+        mov     bl,al                   ; BL = a blank ends the word
+        xor     bh,bh                   ; BH = inside a quoted span
+        mov     edi,esi                 ; the copy trails the reading
+        mov     edx,esi
+qw_lp:
+        mov     al,[edx]
+        or      al,al
+        jz      qw_end
+        inc     edx
+        cmp     al,'"'
+        jne     qw_char
+        xor     bh,1
+        jmp     short qw_lp
+qw_char:
+        or      bh,bh
+        jnz     qw_keep
+        or      bl,bl
+        jz      qw_keep
+        cmp     al,' '
+        je      qw_end
+        cmp     al,9
+        je      qw_end
+qw_keep:
+        mov     [edi],al
+        inc     edi
+        jmp     short qw_lp
+qw_end:
+        mov     byte ptr [edi],0        ; never past EDX's character: the
+        pop     edi                     ; copy has only ever trailed it
+        pop     ebx
+        ret
+
+;---------------------------------------------------------------------
+; q_toggle - ESI -> a '"' met while a line is searched for < > and |,
+;            AH = 1 while a quoted span is open.  AH comes back as it
+;            stands after this quote: a quoted < > or | is text.  At the
+;            prompt and in a .CMD file every quote opens or closes one,
+;            and a span nobody closes runs to the end of the line.  In a
+;            .BAT file a quote with no partner after it opens nothing,
+;            as MS-DOS 6.22's COMMAND.COM and Windows 98's read a line
+;            (measured 2026-12-07): ECHO Don"t > F and ECHO "a" b" > F
+;            both write F, and ECHO a"b | FIND "a" pipes nothing.
+;---------------------------------------------------------------------
+q_toggle:
+        or      ah,ah
+        jnz     qtg_close
+        cmp     byte ptr [adv_parse],AP_W95
+        jne     qtg_open
+        push    esi
+qtg_look:
+        inc     esi
+        cmp     byte ptr [esi],0
+        je      qtg_alone
+        cmp     byte ptr [esi],'"'
+        jne     qtg_look
+        pop     esi
+qtg_open:
+        mov     ah,1
+        ret
+qtg_alone:
+        pop     esi                     ; AH stays 0
+        ret
+qtg_close:
+        xor     ah,ah
+        ret
+
 ; two_args - split [arg_ptr] into [arg1_ptr] / [arg2_ptr].  CF if
-;            either is missing.  In advanced mode a "quoted argument"
-;            is one argument, spaces and all, and the quotes are
-;            stripped; otherwise the split is at the first blank,
-;            exactly as it always was.
+;            either is missing.  At the prompt and in a .CMD file a
+;            "quoted argument" is one argument, spaces and all, and the
+;            quotes are stripped; in a .BAT file the first is a word as
+;            q_word reads one and the second loses its quotes.  With no
+;            quote, the split is at the first blank, exactly as it
+;            always was.
 two_args:
         mov     esi,[arg_ptr]
         cmp     byte ptr [esi],0
         je      ta_fail
 
+        cmp     byte ptr [adv_parse],AP_W95
+        jne     ta_nt
+        mov     [arg1_ptr],esi
+        mov     al,1
+        call    q_word
+        mov     esi,edx
+        jmp     short ta_gap
+ta_nt:
         cmp     byte ptr [adv_parse],0
         je      ta_bare1
         cmp     byte ptr [esi],'"'
@@ -7890,6 +8447,13 @@ msg_totlist db  13,10,'Total files listed:',13,10,'$'
 msg_badattr db  'Invalid switch - /A accepts H, S, D, A and R',13,10,'$'
 env_dircmd  db  'DIRCMD',0
 msg_mdfail  db  'Unable to create directory',13,10,'$'
+msg_failed  db  'Stopped by Fail',0     ; fail_note: STDERR, ASCIIZ
+msg_faildash db ' - ',0
+od_state    db  0                       ; od_dev: 0 not asked, 1 the console
+                                        ; or a file, 2 another device
+od_fail     db  0                       ; od_write: a write was answered Fail
+od_stop     db  0                       ; ...and the command's output ended
+od_byte     db  0                       ; out_dl's one byte for od_write
 msg_cdfail  db  'Invalid directory',13,10,'$'
 msg_rdfail  db  'Invalid path, not directory,',13,10
             db  'or directory not empty.',13,10,'$'
@@ -7963,9 +8527,9 @@ lit_dosshell db 'COMMAND.COM',0         ; what COMSPEC names: see set_comspec
 echo_flag   db  1
 break_flag  db  0
 verify_flag db  0
-adv_parse   db  1                       ; quotes group arguments: the
-                                        ; console and .CMD files yes,
-                                        ; .BAT files never
+adv_parse   db  AP_NT                   ; how quotes are read: AP_NT at
+                                        ; the console and in .CMD files,
+                                        ; AP_W95 in .BAT files
 
 break_esp   dd  0                       ; int23_hand's longjmp target
 cb_hdl      dd  0
@@ -8008,9 +8572,11 @@ cp_count    dd  0                       ; files copied, for the report
 cp_nskip    dd  0                       ; ...and the ones passed over: the
                                         ; answer was No, or onto itself
 cp_dstptr   dd  0                       ; 0 = no destination named
+cp_srcp     dd  0                       ; the source cp_file is reading
 cp_hdl      dw  0
 cp_pend     db  0                       ; a '+' is waiting for its item
 cp_glued    db  0                       ; a '+' appeared anywhere
+cp_inq      db  0                       ; cp_parse is inside a quoted span
 cp_append   db  0                       ; "COPY A+B": open A, seek end
 cp_todir    db  0                       ; the destination is a place
 cp_concat   db  0                       ; ...so there is one output
@@ -8021,6 +8587,10 @@ _CMDB   SEGMENT
 cp_dest     db  SPATH_MAX dup(?)
 cp_srcbuf   db  SPATH_MAX dup(?)
 cp_dirbuf   db  SPATH_MAX dup(?)
+cp_tsrc     db  SPATH_MAX dup(?)        ; cp_samefile: the source's full name
+cp_tdst     db  SPATH_MAX dup(?)        ; ...and the destination's
+tp_dir      db  SPATH_MAX dup(?)        ; true_pat: the directory part + "."
+tp_form     db  ?                       ; ...and the CL it was asked with
 _CMDB   ENDS
 _CMD    SEGMENT
 dir_sw      dd  0                       ; the /switches DIR was given

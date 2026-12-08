@@ -1,11 +1,11 @@
 /*
- * SHADE.C - shadings: a colour that changes from place to place.
+ * SHADE.C - shadings: a color that changes from place to place.
  *
  * The two that documents use are drawn: the axial one, a blend along a
  * line (a button's gradient, a chart's bar), and the radial one, a
  * blend outward from a point.  Either is a function of one number, so
  * the function is asked once for each of 256 steps along the blend,
- * and a pixel's colour is then a matter of finding how far along it
+ * and a pixel's color is then a matter of finding how far along it
  * is: for the axial one that is a straight-line function of where the
  * pixel is, worked out once a row and stepped across it; for the
  * radial one it is a square root a pixel.

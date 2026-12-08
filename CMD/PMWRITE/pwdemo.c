@@ -10,7 +10,7 @@
  * greyed, one with a check mark), a status line, and between them ONE
  * PANE with a pattern that uses every call there is for drawing in
  * pixels - rectangles, lines, the five frames, text, an icon as it is
- * and greyed, a block of all 256 colours, antialiasing ramps, a patch
+ * and greyed, a block of all 256 colors, antialiasing ramps, a patch
  * turned into its opposite, the caret (the arrow keys move it) and the
  * I-beam pointer.  On a text screen the same rows hold characters.
  *
@@ -142,7 +142,7 @@ static void test_paint( int pane, int x0, int y0, int x1, int y1 )
     gfx_rect( px + 32, py + 72, 24, 22, pal.px_face );
     gfx_frame( px + 32, py + 72, 24, 22, FR_BUTTON );
     gfx_icon( px + 36, py + 75, disk_icon, pal.px_ink, 1 );
-    /* lines in the sixteen colours */
+    /* lines in the sixteen colors */
     for ( index = 0; index < 16; index++ ) {
         gfx_hline( px + 72, py + 72 + index, 100, index );
         gfx_vline( px + 180 + index * 2, py + 72, 22, index );
@@ -162,7 +162,7 @@ static void test_paint( int pane, int x0, int y0, int x1, int y1 )
         gfx_cover( px, py + 168, 256, 16, block, 256, pal.px_select, -1 );
         xfree( block );
     }
-    /* colours asked for by what they are */
+    /* colors asked for by what they are */
     for ( index = 0; index < 8; index++ ) {
         gfx_rect( px + 272 + index * 20, py + 104, 18, 16,
                   gfx_rgb( ((uint32_t)(index * 36) << 16) | ((uint32_t)(255 - index * 36) << 8) | 0x80UL ) );

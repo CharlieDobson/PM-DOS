@@ -117,7 +117,7 @@ ce2_print:
         je      ce2_line
         inc     si
 ce2_line:
-        call    puts
+        call    puts                    ; (a printer that is off: out_w)
         jmp     crlf
 
 ;---------------------------------------------------------------------
@@ -218,6 +218,9 @@ cmd_md:
         mov     ah,39h
         int     21h
         jnc     md_out
+        mov     si,OFFSET arg1          ; answered Fail: "Stopped by Fail -
+        call    fail_note               ; A:\X", as 6.22 names it
+        jc      md_out
         mov     si,OFFSET msg_mdfail
         call    puts_err
 md_out:
@@ -1220,6 +1223,7 @@ ts_ok:
 ;---------------------------------------------------------------------
 cmd_del:
         mov     byte ptr [del_ask],0
+        mov     byte ptr [del_quoted],0
         mov     byte ptr [arg1],0
 del_args:
         mov     di,OFFSET arg2
@@ -1238,6 +1242,8 @@ del_args:
 del_spec:
         cmp     byte ptr [arg1],0
         jne     del_toomany
+        mov     al,[ga_quoted]
+        mov     [del_quoted],al
         push    si
         mov     si,OFFSET arg2
         mov     di,OFFSET arg1
@@ -1259,6 +1265,13 @@ del_argsdone:
         jmp     need_arg
 del_have:
         mov     si,OFFSET arg1
+        call    colon_cut               ; "DEL FOO:" is FOO, "D3:X" D3, as 6.22
+        cmp     byte ptr [del_quoted],0 ; DEL "Joined File.TXT": its 8.3
+        je      del_plain               ; form, for 4Eh (q_short)
+        mov     cx,NAME_MAX - 4         ; room for dir_to_spec's "\*.*"
+        xor     al,al
+        call    q_short
+del_plain:
         call    dir_to_spec             ; a directory -> dir\*.*
         ; *.* is everything, and asked about
         mov     si,OFFSET arg1
@@ -1331,7 +1344,8 @@ del_out:
 
 ;---------------------------------------------------------------------
 ; dir_to_spec - the path at SI names a directory (it is one, or it
-;               ends in '\' or ':', or its last part is . or ..): add
+;               ends in '\', or is a bare drive "X:", or its last part
+;               is . or ..): add
 ;               *.* to it, in place.  Room for it is the caller's.
 ;---------------------------------------------------------------------
 dir_to_spec:
@@ -1344,8 +1358,11 @@ dir_to_spec:
         mov     al,[di-1]
         cmp     al,'\'
         je      dts_add
-        cmp     al,':'
+        cmp     al,':'                  ; "X:" is a drive; "FOO:" is not,
+        jne     dts_notdrv              ; and is not FOO:*.* either
+        cmp     cx,2
         je      dts_add
+dts_notdrv:
         call    has_wild
         jc      dts_out
         ; "." or ".." as the last part
@@ -1401,9 +1418,13 @@ cmd_ren:
         mov     di,OFFSET arg1
         call    get_arg
         jcxz    ren_need
+        mov     al,[ga_quoted]
+        mov     [del_quoted],al
         mov     di,OFFSET arg2
         call    get_arg
         jcxz    ren_need
+        mov     al,[ga_quoted]
+        mov     [ren_quoted],al
         push    si
         mov     di,OFFSET arg3
         call    get_arg
@@ -1415,7 +1436,10 @@ cmd_ren:
 ren_need:
         jmp     need_arg
 ren_2args:
-        mov     si,OFFSET arg2
+        mov     si,OFFSET arg1          ; "REN R1: R2:" is R1 to R2, and
+        call    colon_cut               ; "REN R3:X R4" R3 to R4, as MS-DOS
+        mov     si,OFFSET arg2          ; 6.22's REN reads them
+        call    colon_cut
 ren_chk:
         lodsb
         or      al,al
@@ -1428,6 +1452,24 @@ ren_badparm:
         mov     si,OFFSET msg_badparm
         jmp     puts_err
 ren_ok:
+        ; QUOTED NAMES (get_arg): the old one in its 8.3 form, for 4Eh
+        ; (q_short), and a new one with no '*' or '?' is taken whole,
+        ; as typed - apply_pattern would keep only its first two dotted
+        ; parts, and REN "Copy of A.BAS" "Renamed.A.BAS" means that name
+        cmp     byte ptr [ren_quoted],0
+        je      ren_newpat
+        mov     si,OFFSET arg2
+        call    has_wild
+        jc      ren_newpat
+        mov     byte ptr [ren_quoted],2 ; 2: arg2 is the name, whole
+ren_newpat:
+        cmp     byte ptr [del_quoted],0
+        je      ren_oldok
+        mov     si,OFFSET arg1
+        mov     cx,NAME_MAX - 13        ; arg3 holds its directory and
+        xor     al,al                   ; an 8.3 name
+        call    q_short
+ren_oldok:
         mov     si,OFFSET arg1
         call    name_part
         mov     [del_namep],di
@@ -1497,9 +1539,16 @@ ren_each:
         mov     si,OFFSET arg1
         mov     di,OFFSET arg4
         call    ren_dirpart
+        cmp     byte ptr [ren_quoted],2
+        je      ren_whole
         mov     si,OFFSET ren_old
         mov     bx,OFFSET arg2
         call    apply_pattern           ; onto DI
+        jmp     short ren_call
+ren_whole:
+        mov     si,OFFSET arg2
+        call    strcpy
+ren_call:
         mov     dx,OFFSET arg3
         mov     di,OFFSET arg4
         mov     ah,56h
@@ -1695,6 +1744,8 @@ cls_cols    db  0
 cd_drv      db  0
 type_eof    db  0
 del_ask     db  0
+del_quoted  db  0                       ; DEL's name, REN's old or new name
+ren_quoted  db  0                       ; came out of quotes (get_arg)
 del_found   db  0
 ren_err     db  0
 lh_link     db  0
@@ -1719,9 +1770,12 @@ ap_ext      dw  0
 ap_out      dw  0
 ap_dot      dw  0
 arg1        db  NAME_MAX dup(0)
-arg2        db  NAME_MAX dup(0)
+arg2        db  TRUE_MAX dup(0)         ; TRUENAME's 60h answer goes here
 arg3        db  NAME_MAX dup(0)
-arg4        db  NAME_MAX dup(0)
+; REN's new name: the old one's directory (up to 82 characters, see
+; ren_oldok) and a pattern's result (up to 79 typed plus the source's 11).
+; It had NAME_MAX, and a long directory and a long new name ran past it.
+arg4        db  NAME_MAX + PATH_MAX dup(0)
 ren_old     db  14 dup(0)
 set_buf     db  LINE_MAX + PATH_MAX + 2 dup(0)
 short_buf   db  34 dup(0)

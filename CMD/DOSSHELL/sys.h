@@ -179,7 +179,7 @@ int   sys_vbe_mode( int mode, uint8_t *info );
 int   sys_video_set( uint32_t mode, uint32_t *selector, uint32_t *bytes, uint32_t *pitch );
 void  sys_video_restore( void );            /* the text screen from before */
 /* "count" DAC entries from "first": blue, green, red and a zero each,
-   six bits a colour */
+   six bits a color */
 int   sys_video_palette( int first, int count, const uint8_t *entries );
 
 /* DOSINT.ASM: bytes to the frame buffer, and a port */

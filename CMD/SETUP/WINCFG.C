@@ -344,6 +344,7 @@ static int find_on_path( void )
 
     sfmt( path, sizeof( path ), "%c:\\AUTOEXEC.BAT", 'A' + tgt.drive );
     if ( lines_read( &lines, path ) ) {
+        lines_free( &lines );
         return 0;
     }
     for ( i = 0; i < lines.n && !win.found; i++ ) {

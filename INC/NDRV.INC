@@ -67,8 +67,10 @@
 ;           the kernel's table (ND_*), EDX -> the DEVICE= line as the
 ;           file saw it: the path and whatever followed it, ended by
 ;           CR, LF and a zero.  CF clear: installed.  CF set: refused,
-;           and the driver's memory is given back - so a driver that
-;           refuses after hooking anything unhooks it first.  CF set
+;           and the driver's memory is given back, its NDS_ALLOC blocks
+;           with its image - so a driver that refuses after hooking
+;           anything unhooks it first, and stops a card it gave a block
+;           to.  CF set
 ;           with EAX = NDI_QUIET is the same refusal without the
 ;           kernel's message: a driver that is not needed on this
 ;           machine (X87EMU.SYS, where there is a coprocessor), so that
@@ -98,6 +100,35 @@
 ;           a buffer the program owns and the kernel has checked, ECX
 ;           = its length (0: no buffer), ESI -> the driver's row.
 ;           Answers EAX, and CF with AX an error code (ERR_*).
+;           EDX = WHOSE CALL IT IS (since NDS_VERSION 8; nothing
+;           before): the owner number of the program it is for - the
+;           kernel's own number for a running program, which handles,
+;           memory and locks are kept by and which ND_ENDED names when
+;           it ends.  A program's call through 21h/F1h AL=25h NDF_CALL
+;           or AL=26h carries the caller's; a call through the WfW
+;           bridge carries the program that started Windows'.  0 is
+;           nobody's: another driver's NDS_NICCALL, NDS_SOCKCALL and
+;           NDS_FLAGCALL, and the kernel's own calls (its network-drive
+;           branches) - a socket opened that way outlives every program.
+;           FUNCTIONS ND_KFN AND UP ARE THE KERNEL'S NOTICES (ND_ENDED
+;           below), never a program's: NDF_CALL and the bridge refuse
+;           them with ERR_FUNC before a driver sees them.
+;
+; THE REFUSAL GIVES BACK EVERY BLOCK.  An INIT that answers CF loses its
+; image and every block it took through NDS_ALLOC (each is marked with
+; its row, NDB_TAG): a driver that has handed one to its card stops the
+; card before it refuses.
+;
+; THE PROGRAM-ENDED NOTICE (NDTF_ENDS in the table's flags, since
+; NDS_VERSION 8).  When a program ends - 4Ch, a fault, ^C, an Abort, a
+; DOS program's end in a box, a program a debugger held thrown away -
+; every driver whose flags have NDTF_ENDS gets a CALL with EBX =
+; ND_ENDED, EDI -> a dword holding the owner number that ended (as EDX
+; carried it at the program's calls), ECX = 4, EDX = 0.  After the
+; program's files, memory and locks have gone, with interrupts on; CALL
+; time's rules.  The answer is not looked at.  A driver that keeps
+; things for a program (TCPIP.SYS its sockets) lets them go here.  A
+; DOS program that goes resident has not ended.
 ;---------------------------------------------------------------------
 NDT_SIG         EQU     0               ; dd - NDT_SIGVAL
 NDT_VER         EQU     4               ; dw - NDT_VERSION
@@ -156,6 +187,19 @@ NDTF_NETBIOS    EQU     0020h           ; NetBIOS over NetBEUI (DRV\NETBEUI):
 NDTF_AUDIO      EQU     0040h           ; a sound card (DRV\SBLASTER, DRV\ES1371):
                                         ; CALL answers the AUD_* functions in
                                         ; INC\AUDIO.H
+NDTF_ENDS       EQU     0080h           ; not a kind but a wish: tell this
+                                        ; driver when a program ends (ND_ENDED,
+                                        ; above).  Since NDS_VERSION 8
+
+ND_KFN          EQU     0FFFF0000h      ; CALL functions from here up are the
+                                        ; kernel's, never a program's
+ND_ENDED        EQU     0FFFF0001h      ; a program has ended: EDI -> its
+                                        ; owner number, ECX = 4
+
+NDB_TAG         EQU     4E440000h       ; 'N','D' over a row number: the
+                                        ; mark (ARENA.INC MCB_TAG) on every
+                                        ; block NDS_ALLOC gives that row's
+                                        ; driver
 
 ;---------------------------------------------------------------------
 ; ONE UNIT of a disk driver - one drive letter - as INIT describes it.
@@ -214,7 +258,28 @@ NDUF_MEMORY     EQU     01h             ; one block of memory, for life
 ;   NDS_FREE        EDX = a block from NDS_ALLOC
 ;   NDS_PRINT       ESI -> ASCIIZ, to the console (IOS_CONSTR).  INIT
 ;                   and CALL time only
-;   NDS_TICKS       -> EAX = the 18.2Hz tick count (IOS_TICKS)
+;   NDS_TICKS       -> EAX = the 18.2Hz tick count, compared by
+;                   difference.  SINCE NDS_VERSION 8 IT GOES ON PAST
+;                   MIDNIGHT (IOS_CLOCK CKF_COUNT): one for every tick of
+;                   the timer, whatever 40:6C is set to - TIME, DATE or
+;                   a program's INT 1Ah/01h, forward or back - so a
+;                   deadline set before midnight comes due when it
+;                   should and the count never goes back or jumps.
+;                   While the BIOS counts instead (a BIOS call, the
+;                   machine parked for Windows) it follows 40:6C: a
+;                   step back of up to an hour is midnight, a longer one
+;                   no time - except that while parked a move of more
+;                   than an hour either way is what the clock chip says
+;                   has passed since the park (so 40:6C set back across
+;                   midnight is not a day forward, and a long park over
+;                   midnight still counts).  It starts at 40:6C at boot
+;                   and wraps only at 2^32 (seven years); unsigned now -
+;                   then is the
+;                   time between.  Before version 8 it was 40:6C itself
+;                   (IOS_TICKS), which goes back to 0 at midnight - still
+;                   at linear 46Ch for a driver that wants the time of
+;                   day.  Any time, interrupts on or off, the WfW
+;                   bridge's calls too
 ;   NDS_BUS         AH = a BUS_* function (PMDOS.INC): the PCI bus,
 ;                   device memory, the interrupt lines, ISA Plug and
 ;                   Play (IOS_BUS)
@@ -277,6 +342,19 @@ NDUF_MEMORY     EQU     01h             ; one block of memory, for life
 ;                   driver that keeps a file of settings or data, as
 ;                   TCPIP.SYS does TCPIP.INI and CACERT.BND.  INIT time
 ;                   only: ERR_FUNC at any other.  Since NDS_VERSION 7
+;   NDS_CLOCK       -> EAX = NDS_TICKS's count, ECX = how far into that
+;                   tick, in counts of the timer's 1,193,182 Hz input
+;                   (0-65535; 0.84 microseconds each), EDX = 40:6C at
+;                   the same moment.  The 8254's counter and the tick
+;                   count read together with interrupts off (IOS_CLOCK
+;                   CKF_FINE): EAX * 65536 + ECX is a fine time that
+;                   never goes back.  EAX can be one ahead of NDS_TICKS
+;                   while the tick's interrupt waits.  Preserves EBX,
+;                   ESI, EDI, EBP.  Any time, the tick and an interrupt
+;                   handler too.  For timing a round trip and for a
+;                   random seed's noise (TLS).  While Windows runs (the
+;                   bridge) the part within the tick is only as good as
+;                   Windows leaves the timer.  Since NDS_VERSION 8
 ;---------------------------------------------------------------------
 NDS_VER         EQU     0
 NDS_ALLOC       EQU     4
@@ -295,9 +373,11 @@ NDS_STAMP       EQU     52
 NDS_FLAGCALL    EQU     56
 NDS_FPUEMU      EQU     60
 NDS_READFILE    EQU     64
-NDS_LEN         EQU     68
+NDS_CLOCK       EQU     68
+NDS_LEN         EQU     72
 
-NDS_VERSION     EQU     7
+NDS_VERSION     EQU     8               ; 8: NDS_TICKS goes on past midnight,
+                                        ; NDS_CLOCK, EDX at CALL, ND_ENDED
 
 ;---------------------------------------------------------------------
 ; THE KERNEL'S ROW for a loaded driver - EDI at INIT and CALL, and what
@@ -330,6 +410,8 @@ ND_MAX          EQU     8               ; drivers, in total
 ;               buffer of ECX bytes (0: none) -> what the driver's CALL
 ;               entry answers.  CF and AX = ERR_BADDRIVE for a row
 ;               there is not, ERR_FUNC for a driver with no CALL entry
+;               or a function ND_KFN and up.  The driver is told whose
+;               call it is (EDX at CALL, above)
 ;   NDF_MEM     DL = a row -> ECX = the bytes that row's driver holds
 ;               through NDS_ALLOC now (the blocks' payload, headers not
 ;               counted), EDX = how many blocks.  Its image is ND_SIZE

@@ -176,6 +176,9 @@ typedef struct {
     int           in_deffn;     /* the DEF FN being compiled, or -1 */
     int           label_in_fn;  /* the last c_label_ref's FIXUP.in_fn, for its emit */
     int           sl_then;      /* one-line IFs whose THEN part is being read */
+    const char   *more;         /* what QBasic says could come where the statement
+                                   stopped, for a stray word there ("REM" with no
+                                   colon): NULL "end-of-statement", "!x" message x */
     SCOPE        *deffn_scope;
     unsigned int  pending_data_label;
     int           immediate;    /* an Immediate line in a stopped program */
@@ -272,6 +275,7 @@ QTYPE  value_type( QTYPE vtype );               /* a fixed string's value is a s
 SYM   *c_array_slot( int need_dims );           /* name() for LBOUND, ERASE... */
 int    const_expr( CELL *val, QTYPE *type, STR **sval );
 void   c_call_args( PROC *proc, int parens );
+int    c_whole_array( int at_end );     /* the line check: "name()" passed over */
 void   c_call_back( int base );                 /* after the call: element copies back */
 int    c_is_proc_name( TOKEN *tok, int kind );
 SYM   *c_label_ref( int module_level );         /* a line number or label; fixup */

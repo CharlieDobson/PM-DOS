@@ -52,7 +52,9 @@ char *xa_lstrcpyn( char *dst, const char *src, int count );
 /* A name in an archive is Unicode (a 7z's UTF-16, a RAR5's and a zip's
    UTF-8, a CAB's when it says so); DOS's is a byte a character in the
    code page in use.  Both go through that page's table of what 80h to FFh
-   are (PMDOSPLT.C), and a character the page has not got becomes '_'.
+   are - the kernel's own, from 21h/F1h AL=2Ch, or for a kernel before
+   that call COUNTRY.SYS's, read in PMDOSPLT.C - and a character the page
+   has not got becomes '_'.
    MultiByteToWideChar is the inverse, so a name XARC stores from the disk
    comes back as the same bytes under the same code page.  cp, flags,
    defChar and usedDef are not looked at. */

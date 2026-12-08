@@ -1,16 +1,16 @@
 /*
- * DLGS.C - the colour schemes, and the dialogs that are not about one
+ * DLGS.C - the color schemes, and the dialogs that are not about one
  * file operation: Confirmation, File Display Options, Display, Colors,
  * Show Information, Search, Run, Associate and About.
  *
- * A COLOUR SCHEME IS TWO PALETTES, one for a text screen and one for a
+ * A COLOR SCHEME IS TWO PALETTES, one for a text screen and one for a
  * graphics screen, because the two are not the same kind of thing: a
- * text screen has eight background colours and marks an access key by
- * its colour; a graphics screen has sixteen, so the lists can be black
+ * text screen has eight background colors and marks an access key by
+ * its color; a graphics screen has sixteen, so the lists can be black
  * on white, and underlines the key instead.  Most of the schemes are
- * one design with a different strong colour in it - the blue of the
+ * one design with a different strong color in it - the blue of the
  * first is taken out and green, cyan, red or magenta put in.  The last
- * scheme is black and white, for a screen that shows colours as greys.
+ * scheme is black and white, for a screen that shows colors as grays.
  */
 #include "shell.h"
 
@@ -62,7 +62,7 @@ static const PALETTE mono_gfx = {
     0xF0, 0xF8,  0xF0, 0xF8, 0x0F, 0xF0, 0x0F, 0xF0, 0x0F, 0x87
 };
 
-/* "strong" is the colour that stands where the first scheme has blue;
+/* "strong" is the color that stands where the first scheme has blue;
    0 for a scheme that is its own two tables */
 static const struct {
     const char    *name;

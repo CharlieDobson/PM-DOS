@@ -28,7 +28,7 @@ HELP.HLP is plain text in the layout Microsoft's HELPMAKE took: EDIT
 can change it.  A topic starts with one or more .context lines naming
 it, a .topic line with its title, and .freeze with how many lines
 stay at the top; then its text.  In the text, \b and \p turn bold on
-and off, \i and \p the link colour, and a link is written as
+and off, \i and \p the link color, and a link is written as
 \aWORDS\vNAME\v, with the brackets round it typed as they are.
 
 On the PM-DOS source disk the file is made from the parts in
@@ -445,7 +445,7 @@ DELAY=d
 display
     40 or 80 for the columns, or BW40, BW80, CO40, CO80 or MONO for
     the screen mode.  MONO and the others also choose between a
-    monochrome and a colour adapter when the machine has both.  ,n
+    monochrome and a color adapter when the machine has both.  ,n
     sets the lines, as LINES= does.
 
 yyy
@@ -2998,7 +2998,7 @@ as for COPY and MOVE.
 
 0 indicates success; all files were copied, 1 nothing was found to
 copy, 2 stopped with Ctrl+C, 4 could not start or out of space, 5 a
-file could not be read or written.
+file could not be read or written, 6 a directory was too large to read.
 #examples
 To copy a directory and everything under it to another drive:
 

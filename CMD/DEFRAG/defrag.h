@@ -229,7 +229,8 @@ void  map_count( uint32_t clus, int used, int fixed, int done ); /* +1 or -1 eac
 /* the work                                                            */
 /* ------------------------------------------------------------------ */
 
-/* why a run stops: the exit codes are MS-DOS DEFRAG's */
+/* why a run stops: the exit codes are MS-DOS DEFRAG's, and 10 the next
+   one free */
 enum {
     DFE_OK      = 0,
     DFE_INTERNAL = 1,           /* something that cannot be */
@@ -240,7 +241,10 @@ enum {
     DFE_WRITE   = 6,            /* a cluster would not write */
     DFE_ALLOC   = 7,            /* the file system is not sound */
     DFE_MEMORY  = 8,
-    DFE_NOMEM   = 9             /* not enough memory for this drive */
+    DFE_NOMEM   = 9,            /* not enough memory for this drive */
+    DFE_UNSORTED = 10           /* finished with errors: optimized, but a
+                                   directory too full to sort safely was
+                                   only squeezed (unsorted_dirs) */
 };
 
 /* DIRS.C: a directory put in order, in memory only */

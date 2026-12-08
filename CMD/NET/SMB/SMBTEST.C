@@ -3,8 +3,10 @@
  * to prove the SMB2 engine (SMB2.C) on PM-DOS the way SOCKTEST proved the
  * stack.  Built over CMD\NET\SOCKLIB.C behind CMD\NET\NETSTART.ASM.
  *
- *   SMBTEST server share user pass [domain]
- *     e.g.  SMBTEST 10.0.2.2 PMSHARE pmdostest PmdosSmb!2026 KELDOR
+ *   SMBTEST server share user [pass | *] [domain]
+ *     e.g.  SMBTEST 10.0.2.2 PMSHARE pmdostest * KELDOR
+ *   The password is the fourth word, or, when that is missing or "*", the
+ *   environment's PMSMBPASS; it is written in no source.
  */
 #include "socklib.h"
 #include "smb2.h"
@@ -60,10 +62,12 @@ void __cdecl dos_entry( void )
     if ( argc >= 1 ) server = argv[0];
     if ( argc >= 2 ) share  = argv[1];
     if ( argc >= 3 ) user   = argv[2];
-    if ( argc >= 4 ) pass   = argv[3];
+    if ( argc >= 4 && sl_strcmp( argv[3], "*" ) != 0 ) pass = argv[3];
+    else pass = sl_getenv( "PMSMBPASS" );
     if ( argc >= 5 ) domain = argv[4];
     if ( server == NULL || share == NULL || user == NULL || pass == NULL ) {
-        sl_puts( "usage: SMBTEST server share user pass [domain]\r\n" );
+        sl_puts( "usage: SMBTEST server share user [pass | *] [domain]\r\n" );
+        sl_puts( "  no password given: give it, or set PMSMBPASS\r\n" );
         sl_flush();
         return;
     }

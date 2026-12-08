@@ -225,11 +225,16 @@ static int is_dir_path( const char *path )
     return sys_get_attr( path, &attr ) == 0 && (attr & ATTR_DIR);
 }
 
+/* one file under two spellings?  7160h's 8.3 form (CL = 1) walks the path
+   and names each part by its alias, so "LONGDI~1\A.TXT" and "Long Dir\
+   A.TXT" come back the same; CL = 0 does not walk (Windows 98's, and the
+   kernel's since 2026-12-07) and would call them two files.  A name that
+   is not there cannot be the other one: compared as typed. */
 static int same_file( const char *one, const char *other )
 {
     char full1[PATH_MAX], full2[PATH_MAX];
 
-    if ( sys_truename( one, full1, 0 ) || sys_truename( other, full2, 0 ) ) {
+    if ( sys_truename( one, full1, 1 ) || sys_truename( other, full2, 1 ) ) {
         return str_icmp( one, other ) == 0;
     }
     return str_icmp( full1, full2 ) == 0;

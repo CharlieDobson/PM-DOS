@@ -24,6 +24,7 @@
  * here is computed once per archive and cached by the caller, never per entry.
  *===========================================================================*/
 
+#include <windows.h>    /* MultiByteToWideChar: the password into Unicode */
 #include "arccryp.h"
 #include "crc32.h"
 #include "aes.h"
@@ -32,63 +33,99 @@
 
 /*===========================================================================
  * Password widening
+ *
+ * A password arrives as the bytes the user typed: in the ANSI code page on
+ * Win32s (an edit control), in the code page in use on DOS, OS/2 and PM-DOS
+ * (the keyboard, an entry field, the command line).  Each format keys from it
+ * in its own form - the forms 7-Zip and unrar use, read in their sources:
+ *
+ *   7z AES, RAR 3.x   the Unicode password as UTF-16LE         PwToUtf16
+ *   RAR5              the Unicode password as UTF-8            PwToUtf8
+ *   zip, both kinds   the typed bytes as they are.  The format says nothing
+ *                     about them: PKZIP on DOS used the OEM code page, and
+ *                     Windows tools - 7-Zip 17 and later among them - the
+ *                     ANSI code page, which are what each platform types.
+ *
+ * The Unicode comes from MultiByteToWideChar: Windows' own on Win32s, and on
+ * DOS, OS/2 and PM-DOS the code page tables in COMPAT.C and PMDOSPLT.C, which
+ * follow the code page in use - the same tables the archive names go
+ * through.  Until 2026-12-06 the DOS, OS/2 and PM-DOS builds read bytes
+ * 80h-FFh as code page 437 whatever the page, Win32s read them as Latin-1,
+ * and RAR5 took the typed bytes as they were, so a password with an accent
+ * in it only worked by luck.
  *===========================================================================*/
 
-/*
- * Codepage 437 -> Unicode for the high half.  This is the table a DOS or OS/2
- * user's keyboard actually produces, and it is NOT Latin-1: the two agree on
- * almost nothing above 0x7F, because CP437 spends most of its high half on box
- * drawing.  An archive whose password contains, say, an e-acute is only
- * portable between machines that agree on this mapping, which is exactly why
- * every archiver's documentation quietly suggests sticking to ASCII.
- */
-#ifdef AC_OEM_PASSWORDS
-static const uint16_t g_highMap[128] = {
-/* 80 */ 0x00C7,0x00FC,0x00E9,0x00E2,0x00E4,0x00E0,0x00E5,0x00E7,
-/* 88 */ 0x00EA,0x00EB,0x00E8,0x00EF,0x00EE,0x00EC,0x00C4,0x00C5,
-/* 90 */ 0x00C9,0x00E6,0x00C6,0x00F4,0x00F6,0x00F2,0x00FB,0x00F9,
-/* 98 */ 0x00FF,0x00D6,0x00DC,0x00A2,0x00A3,0x00A5,0x20A7,0x0192,
-/* A0 */ 0x00E1,0x00ED,0x00F3,0x00FA,0x00F1,0x00D1,0x00AA,0x00BA,
-/* A8 */ 0x00BF,0x2310,0x00AC,0x00BD,0x00BC,0x00A1,0x00AB,0x00BB,
-/* B0 */ 0x2591,0x2592,0x2593,0x2502,0x2524,0x2561,0x2562,0x2556,
-/* B8 */ 0x2555,0x2563,0x2551,0x2557,0x255D,0x255C,0x255B,0x2510,
-/* C0 */ 0x2514,0x2534,0x252C,0x251C,0x2500,0x253C,0x255E,0x255F,
-/* C8 */ 0x255A,0x2554,0x2569,0x2566,0x2560,0x2550,0x256C,0x2567,
-/* D0 */ 0x2568,0x2564,0x2565,0x2559,0x2558,0x2552,0x2553,0x256B,
-/* D8 */ 0x256A,0x2518,0x250C,0x2588,0x2584,0x258C,0x2590,0x2580,
-/* E0 */ 0x03B1,0x00DF,0x0393,0x03C0,0x03A3,0x03C3,0x00B5,0x03C4,
-/* E8 */ 0x03A6,0x0398,0x03A9,0x03B4,0x221E,0x03C6,0x03B5,0x2229,
-/* F0 */ 0x2261,0x00B1,0x2265,0x2264,0x2320,0x2321,0x00F7,0x2248,
-/* F8 */ 0x00B0,0x2219,0x00B7,0x221A,0x207F,0x00B2,0x25A0,0x00A0
-};
-#endif
+/* The typed password as at most 'max' UTF-16 code units; the count.  At most
+ * 'max' bytes are converted: one byte is never fewer than one character. */
+static int PwWide( const char *pw, WCHAR *wide, int max )
+{
+    int len = (int)strlen( pw ), count;
+
+    if ( len > max ) len = max;
+    if ( len <= 0 ) return 0;
+    count = MultiByteToWideChar( CP_ACP, 0, pw, len, wide, max );
+    return ( count > 0 && count <= max ) ? count : 0;
+}
 
 int PwToUtf16( const char *pw, uint8_t *out, int outMax )
 {
-    const uint8_t *p = (const uint8_t *)pw;
-    int            n = 0;
+    WCHAR wide[ AC_MAX_PW ];
+    int   count, i;
 
-    while ( *p && n < outMax )
+    if ( outMax > AC_MAX_PW ) outMax = AC_MAX_PW;
+    count = PwWide( pw, wide, outMax );
+    for ( i = 0; i < count; i++ )
     {
-        uint16_t u;
-
-        if ( *p < 0x80 )
-            u = (uint16_t)*p;
-        else
-#ifdef AC_OEM_PASSWORDS
-            u = g_highMap[ *p - 0x80 ];
-#else
-            u = (uint16_t)*p;       /* Latin-1 / CP1252: the byte IS the code
-                                     * point across the range that matters   */
-#endif
-
-        out[ n * 2 + 0 ] = (uint8_t)( u & 0xFF );
-        out[ n * 2 + 1 ] = (uint8_t)( u >> 8 );
-        n++;
-        p++;
+        out[ i * 2 + 0 ] = (uint8_t)( wide[i] & 0xFF );
+        out[ i * 2 + 1 ] = (uint8_t)( wide[i] >> 8 );
     }
+    return count;
+}
 
-    return n;
+/* The password as UTF-8, for RAR5: at most AC_MAX_PW code units, so at most
+ * AC_MAX_PW * 3 bytes (a surrogate pair is two units and four bytes).  The
+ * byte count; 'out' is not NUL-ended. */
+#define AC_MAX_PW_UTF8  ( AC_MAX_PW * 3 )
+
+static int PwToUtf8( const char *pw, uint8_t out[ AC_MAX_PW_UTF8 ] )
+{
+    WCHAR wide[ AC_MAX_PW ];
+    int   count = PwWide( pw, wide, AC_MAX_PW ), i, len = 0;
+
+    for ( i = 0; i < count; i++ )
+    {
+        uint32_t ch = wide[i];
+
+        if ( ch >= 0xD800 && ch < 0xDC00 && i + 1 < count &&
+             wide[i + 1] >= 0xDC00 && wide[i + 1] < 0xE000 )
+        {
+            ch = 0x10000UL + ( ( ch - 0xD800 ) << 10 ) + ( wide[i + 1] - 0xDC00 );
+            i++;
+        }
+        if ( ch < 0x80 )
+        {
+            out[len++] = (uint8_t)ch;
+        }
+        else if ( ch < 0x800 )
+        {
+            out[len++] = (uint8_t)( 0xC0 | ( ch >> 6 ) );
+            out[len++] = (uint8_t)( 0x80 | ( ch & 0x3F ) );
+        }
+        else if ( ch < 0x10000UL )
+        {
+            out[len++] = (uint8_t)( 0xE0 | ( ch >> 12 ) );
+            out[len++] = (uint8_t)( 0x80 | ( ( ch >> 6 ) & 0x3F ) );
+            out[len++] = (uint8_t)( 0x80 | ( ch & 0x3F ) );
+        }
+        else
+        {
+            out[len++] = (uint8_t)( 0xF0 | ( ch >> 18 ) );
+            out[len++] = (uint8_t)( 0x80 | ( ( ch >> 12 ) & 0x3F ) );
+            out[len++] = (uint8_t)( 0x80 | ( ( ch >> 6 ) & 0x3F ) );
+            out[len++] = (uint8_t)( 0x80 | ( ch & 0x3F ) );
+        }
+    }
+    return len;
 }
 
 /*===========================================================================
@@ -410,8 +447,9 @@ int ZipAesDeriveKeys( const char *pw, const uint8_t *salt, int strength,
 
     total = kb * 2 + 2;
 
-    /* Zip AES hashes the password as raw BYTES, not UTF-16 - the one scheme
-     * of the three that does, which is why PwToUtf16 is not called here. */
+    /* Zip AES hashes the password as the typed BYTES, not UTF-16 or UTF-8:
+     * the format names no code page, and 7-Zip hands it the ANSI code page's
+     * bytes (its UTF-8 path is compiled out) - see "Password widening". */
     Pbkdf2Sha1( (const uint8_t *)pw, (int)strlen( pw ),
                 salt, ZipAesSaltLen( strength ), 1000, material, total );
 
@@ -506,13 +544,14 @@ void Rar5DeriveKeys( const char *pw, const uint8_t salt[16], int kdfCount,
     uint8_t  check[32];
     unsigned counts[3];
     uint8_t *outs[3];
-    int      pwLen = (int)strlen( pw );
+    uint8_t  pwUtf8[ AC_MAX_PW_UTF8 ];      /* RAR5 keys from UTF-8 */
+    int      pwLen = PwToUtf8( pw, pwUtf8 );
     int      i, k;
 
     memcpy( sb, salt, 16 );
     sb[16] = 0; sb[17] = 0; sb[18] = 0; sb[19] = 1;   /* INT(1), big-endian */
 
-    hmac_sha256( (const uint8_t *)pw, pwLen, sb, 20, U );
+    hmac_sha256( pwUtf8, pwLen, sb, 20, U );
     memcpy( Fn, U, 32 );                    /* the chain after one iteration */
 
     /* The first leg is 2^kdfCount MINUS ONE more, because the iteration above
@@ -534,7 +573,7 @@ void Rar5DeriveKeys( const char *pw, const uint8_t salt[16], int kdfCount,
 
         for ( j = 0; j < counts[i]; j++ )
         {
-            hmac_sha256( (const uint8_t *)pw, pwLen, U, 32, Un );
+            hmac_sha256( pwUtf8, pwLen, U, 32, Un );
             memcpy( U, Un, 32 );
             for ( k = 0; k < 32; k++ )
                 Fn[k] ^= U[k];

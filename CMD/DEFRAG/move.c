@@ -218,7 +218,7 @@ int move_run( unsigned int node, uint32_t before, const uint32_t *src, uint32_t 
     }
     unplace( node );
 
-    /* the data out of where it is, a run of neighbours at a time */
+    /* the data out of where it is, a run of neighbors at a time */
     for ( index = 0; index < count; index += run ) {
         for ( run = 1; index + run < count && src[index + run] == src[index] + run; run++ ) {
         }
@@ -399,7 +399,7 @@ static int rewrite_twice( DIRBUF *dir, const uint8_t *old, unsigned int old_end,
  * in the way there is no room for a whole second copy of that name.
  * When the steps cannot be found the directory is NOT SORTED: dir_unsort()
  * leaves it squeezed only, the run goes on, and MAIN.C says so at the
- * end.
+ * end: in a box, and with /F or /U by the exit code (DFE_UNSORTED).
  *
  * The whole order is worked out in memory before a sector is written,
  * and then made the same way, so nothing reaches the disk unless every
@@ -409,10 +409,11 @@ static int rewrite_twice( DIRBUF *dir, const uint8_t *old, unsigned int old_end,
  * WHAT A STOP IN THE MIDDLE LEAVES: every entry whole at least once,
  * and some there twice - a stash or an old place, and the new place -
  * with the same name and the same first cluster, as in the rewrite
- * above.  A copy that is not kept may also have lost part of its long
- * name to a stash, which leaves its 8.3 entry with a long name that is
- * not whole, and that DOS ignores; what is left of a long name in front
- * of a stash is deleted with the stash.  A long name of the new order
+ * above.  What is left of a copy that is not kept is never left with
+ * part of a long name in front of an entry: the pieces of a long name
+ * that no kept copy has are deleted before any write leaves them in
+ * front of another entry, or in front of their own with the rest of
+ * the long name gone (steps_put).  A long name of the new order
  * that lies across the end of a sector is written in two steps, and in
  * between, the part written first stands in front of deleted entries:
  * the step clears where the rest goes before it begins (steps_clear) -
@@ -428,6 +429,8 @@ typedef struct {
     DIRBUF        *dir;
     const uint8_t *want;        /* the directory in its new order */
     uint8_t       *disk;        /* ...and as the disk has it, step by step */
+    uint8_t       *ondisk;      /* ...and as it is on the disk now: "disk"
+                                   without the stashes not yet written */
     unsigned int   per;         /* entries in a sector */
     unsigned int   secs;
     unsigned int   nent;        /* a fixed root's may end inside its last
@@ -501,14 +504,112 @@ static void steps_end( STEPS *st, unsigned int from, unsigned int to )
     }
 }
 
+/* Entry "idx" is a piece of a long name that no kept copy has - what is
+   left of a copy given up - past the new order.  Nothing needs it, and
+   it is never left in front of an 8.3 entry it is not part of. */
+static int steps_loose( const STEPS *st, unsigned int idx )
+{
+    const uint8_t *ent = st->disk + idx * 32;
+
+    return idx >= st->front && idx < st->nent && st->hold[idx] == 0 && ent[0] != 0 &&
+           ent[0] != DEL_MARK && IS_LFN( ent );
+}
+
+/* entry "idx" of an image is a live piece of a long name */
+static int steps_piece( const uint8_t *img, unsigned int idx )
+{
+    const uint8_t *ent = img + idx * 32;
+
+    return ent[0] != 0 && ent[0] != DEL_MARK && IS_LFN( ent );
+}
+
+/* entry "idx" on the disk is a kept copy's, and written: what runs on
+   from it is that copy's own */
+static int steps_kept_there( const STEPS *st, unsigned int idx )
+{
+    return st->hold[idx] != 0 && mem_cmp( st->disk + idx * 32, st->ondisk + idx * 32, 32 ) == 0;
+}
+
+/* entries [from, to) of the image differ from the disk */
+static int steps_changes( const STEPS *st, unsigned int from, unsigned int to )
+{
+    return from < to && mem_cmp( st->disk + from * 32, st->ondisk + from * 32, (to - from) * 32 ) != 0;
+}
+
+/* The pieces of a long name in [from, to), which the write about to be
+   made would leave standing in front of an entry they are not part of,
+   or in front of their own with the rest of the long name gone: deleted
+   on the disk by a write of sector "sec" as the disk has it.  Where the
+   image still holds what the disk does, it loses them too; a stash not
+   written yet stays to be written.  A kept copy's are never touched.
+   0, or -1. */
+static int steps_strand( STEPS *st, unsigned int sec, unsigned int from, unsigned int to )
+{
+    unsigned int idx;
+
+    for ( idx = from; idx < to; idx++ ) {
+        if ( !steps_piece( st->ondisk, idx ) ) {
+            continue;
+        }
+        if ( mem_cmp( st->disk + idx * 32, st->ondisk + idx * 32, 32 ) == 0 ) {
+            if ( st->hold[idx] != 0 ) {
+                return -1;
+            }
+            st->disk[idx * 32] = DEL_MARK;
+        }
+        st->ondisk[idx * 32] = DEL_MARK;
+    }
+    return st->write && dir_write_sec( st->dir, st->ondisk, sec ) != 0 ? -1 : 0;
+}
+
 /* Sector "sec" as it is to be now: every kept copy in it whole and before
    the end mark, or nothing is written - and then written, unless this is
-   the working out.  0, or -1. */
+   the working out.  First the pieces of long names that would be left
+   wrong: this sector's own loose ones are deleted in its write; a long
+   name on the disk that runs from the sector before into this one, when
+   this write changes what it leads to, loses the pieces in the sector
+   before, and one that runs from this sector into the next, when this
+   write changes its start, loses those in the next - each by a write of
+   that sector first (steps_strand).  So after any write no piece of a
+   long name stands in front of an entry it is not part of, nor in front
+   of its own with the rest of it gone.  0, or -1. */
 static int steps_put( STEPS *st, unsigned int sec )
 {
-    unsigned int idx, grp, last = (sec + 1) * st->per;
+    unsigned int idx, grp, first = sec * st->per, last = (sec + 1) * st->per, from, to;
+    const uint8_t *ent;
 
-    for ( idx = sec * st->per; idx < last && idx < st->nent; idx++ ) {
+    if ( last > st->nent ) {
+        last = st->nent;
+    }
+    for ( idx = first; idx < last; idx++ ) {
+        if ( steps_loose( st, idx ) ) {
+            st->disk[idx * 32] = DEL_MARK;
+        }
+    }
+    ent = st->disk + first * 32;
+    if ( first > 0 && first < last && steps_piece( st->ondisk, first - 1 ) && ent[0] != 0 &&
+         ent[0] != DEL_MARK && !steps_kept_there( st, first - 1 ) ) {
+        for ( to = first; to < last && steps_piece( st->ondisk, to ); to++ ) {
+        }
+        for ( from = first - 1; from > first - st->per && steps_piece( st->ondisk, from - 1 ); from-- ) {
+        }
+        if ( steps_changes( st, first, to < last ? to + 1 : last ) &&
+             steps_strand( st, sec - 1, from, first ) != 0 ) {
+            return -1;
+        }
+    }
+    if ( last < st->nent && last > first && steps_piece( st->ondisk, last ) &&
+         steps_piece( st->ondisk, last - 1 ) && !steps_kept_there( st, last ) ) {
+        for ( from = last - 1; from > first && steps_piece( st->ondisk, from - 1 ); from-- ) {
+        }
+        for ( to = last + 1; to < last + st->per && to < st->nent && steps_piece( st->ondisk, to ); to++ ) {
+        }
+        if ( steps_changes( st, from, last ) && steps_strand( st, sec + 1, last, to ) != 0 ) {
+            return -1;
+        }
+    }
+    st->dirty[sec] = 0;
+    for ( idx = first; idx < last; idx++ ) {
         if ( steps_holder( st, idx ) == 0 ) {
             continue;
         }
@@ -521,6 +622,7 @@ static int steps_put( STEPS *st, unsigned int sec )
     if ( st->write && dir_write_sec( st->dir, st->disk, sec ) != 0 ) {
         return -1;
     }
+    mem_cpy( st->ondisk + sec * vol.bps, st->disk + sec * vol.bps, vol.bps );
     return 0;
 }
 
@@ -918,6 +1020,8 @@ static int steps_make( DIRBUF *dir, int write )
     st.nent = dir->nent;
     st.disk = (uint8_t *)xalloc( st.secs * vol.bps );
     mem_cpy( st.disk, arranged.old, st.secs * vol.bps );
+    st.ondisk = (uint8_t *)xalloc( st.secs * vol.bps );
+    mem_cpy( st.ondisk, arranged.old, st.secs * vol.bps );
     st.hold = (unsigned int *)xzalloc( st.secs * st.per * sizeof( unsigned int ) );
     st.start = (unsigned int *)xalloc( (arranged.new_end + 1) * sizeof( unsigned int ) );
     st.home = (unsigned int *)xalloc( (arranged.new_end + 1) * sizeof( unsigned int ) );
@@ -951,6 +1055,7 @@ static int steps_make( DIRBUF *dir, int write )
     }
     rc = rc ? steps_run( &st ) : write ? -1 : 0;
     xfree( st.disk );
+    xfree( st.ondisk );
     xfree( st.hold );
     xfree( st.start );
     xfree( st.home );

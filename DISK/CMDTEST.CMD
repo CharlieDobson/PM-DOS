@@ -25,7 +25,7 @@ REM reason.  A test that cannot find its fixture has to SAY so; this
 REM one said it and nobody was reading.
 ECHO - a quoted argument rides through CALL as one %%1:
 CALL \TESTS\SUBQ.CMD "Quoted Long Name.txt"
-ECHO - and a .BAT called from here stays strict:
+ECHO - and a .BAT called from here takes the quotes too:
 CALL \TESTS\BATQ.BAT
 ECHO - clean up:
 DEL "Quoted Long Name.txt"

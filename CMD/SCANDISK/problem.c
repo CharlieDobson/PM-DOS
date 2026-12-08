@@ -40,6 +40,7 @@ static const struct {
     { CAT_CHAIN,    CH_FIX     },       /* PB_FIRST       */
     { CAT_BADENT,   CH_DELETE  },       /* PB_BADDIR      */
     { CAT_CROSS,    CH_FIX     },       /* PB_CROSS       */
+    { CAT_CROSS,    CH_FIX     },       /* PB_TWIN        */
     { CAT_LOST,     CH_SAVEDEL },       /* PB_LOST        */
     { CAT_BADCLUS,  CH_FIX     },       /* PB_BADCLUS     */
     { CAT_NONE,     CH_NONE    },       /* PB_SYSAREA     */

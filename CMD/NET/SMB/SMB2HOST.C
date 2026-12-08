@@ -1,8 +1,10 @@
 /* ==========================================================================
  * SMB2HOST.C - prove SMB2.C on the host over Winsock before the VM.  In CMD\NET\SMB:
  *   wcl386 -q -bt=nt -i=..\TLS -fe=smb2host.exe smb2host.c smb2.c smbcrypt.c smbsign.c ..\TLS\sha.c ..\TLS\sha512.c ..\TLS\aes.c wsock32.lib
- *   smb2host.exe [ip] [share] [user] [pass] [domain]
- * Defaults: 127.0.0.1 PMSHARE pmdostest PmdosSmb!2026 <computername>
+ *   smb2host.exe [ip] [share] [user] [pass | *] [domain]
+ * Defaults: 127.0.0.1 PMSHARE pmdostest (from PMSMBPASS) <computername>
+ * The password is the fourth word, or, when that is missing or "*", the
+ * environment's PMSMBPASS; it is written in no source.
  * ========================================================================== */
 #include "smb2.h"
 #include <winsock.h>
@@ -40,11 +42,16 @@ int main( int argc, char **argv )
     const char *ip     = ( argc > 1 ) ? argv[1] : "127.0.0.1";
     const char *share  = ( argc > 2 ) ? argv[2] : "PMSHARE";
     const char *user   = ( argc > 3 ) ? argv[3] : "pmdostest";
-    const char *pass   = ( argc > 4 ) ? argv[4] : "PmdosSmb!2026";
+    const char *pass   = ( argc > 4 && strcmp( argv[4], "*" ) != 0 ) ? argv[4] : getenv( "PMSMBPASS" );
     char domain[64];
     int rc;
 
-    if ( argc > 5 ) { strcpy( domain, argv[5] ); }
+    if ( pass == NULL ) {
+        printf( "smb2host [ip] [share] [user] [pass | *] [domain]\n"
+                "  no password: give it, or set PMSMBPASS\n" );
+        return 1;
+    }
+    if ( argc > 5 ) { strncpy( domain, argv[5], sizeof( domain ) - 1 ); domain[sizeof( domain ) - 1] = 0; }
     else { DWORD n = sizeof( domain ); if ( !GetComputerName( domain, &n ) ) strcpy( domain, "." ); }
 
     if ( WSAStartup( 0x0101, &wsa ) != 0 ) { printf( "WSAStartup failed\n" ); return 1; }

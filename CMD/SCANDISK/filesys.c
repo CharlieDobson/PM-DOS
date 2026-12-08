@@ -14,6 +14,11 @@
  * that each is a whole file again and the one whose data it really is
  * has it.  A directory that runs into another file's clusters is ended
  * where it does instead: a copy of a file is no part of a directory.
+ * Two entries alike in every byte, long name and all, in one directory
+ * are not two files but one entry written twice - what a directory
+ * rewrite stopped part way leaves (DEFRAG's sort) - and the second is
+ * deleted instead; so is the one without the long name, when only one of
+ * the two has its long name.
  */
 #include "scandisk.h"
 
@@ -407,6 +412,105 @@ static const char *cross_copy( const CROSSREC *cr, DIRBUF *dir )
     return why;
 }
 
+/* the long name's entries right in front of entry "idx" */
+static unsigned int lfn_count( const DIRBUF *dir, unsigned int idx )
+{
+    const uint8_t *ent;
+    unsigned int count = 0;
+
+    while ( count < idx ) {
+        ent = dir->data + (idx - count - 1) * DE_LEN;
+        if ( ent[0] == 0 || ent[0] == DEL_MARK || !IS_LFN( ent ) ) {
+            break;
+        }
+        count++;
+    }
+    return count;
+}
+
+/* the "count" entries in front of entry "idx" are its whole long name:
+   every one carries the 8.3 name's checksum, numbered down to 1, the
+   first marked as the last part */
+static int lfn_whole( const DIRBUF *dir, unsigned int idx, unsigned int count )
+{
+    const uint8_t *ent;
+    uint8_t sum = lfn_checksum( dir->data + idx * DE_LEN );
+    unsigned int part;
+
+    for ( part = 0; part < count; part++ ) {
+        ent = dir->data + (idx - count + part) * DE_LEN;
+        if ( ent[13] != sum || (unsigned int)(ent[0] & 0x3F) != count - part ||
+             ((ent[0] & 0x40) != 0) != (part == 0) ) {
+            return 0;
+        }
+    }
+    return count != 0;
+}
+
+/* The file's entry and the owner's are one entry there twice - what a
+   directory rewrite stopped part way leaves: in the same directory, both
+   the first cluster's, alike in every byte of the 8.3 entry, and the long
+   name the same - or one of the two with its whole long name and the
+   other with none.  1, and in *victim the entry to delete: the second
+   one, or the one without the long name - never the one with it.
+   Anything less is a cross-link. */
+static int cross_twin( const CROSSREC *cr, const OWNER *own, const DIRBUF *dir, unsigned int *victim )
+{
+    unsigned int count, own_count;
+
+    if ( cr->is_dir || own->is_dir || own->is_root || own->dir_first != cr->dir_first ||
+         own->prev != 0 || cr->prev != 0 || own->idx == cr->idx || own->idx >= dir->nent ||
+         mem_cmp( dir->data + own->idx * DE_LEN, dir->data + cr->idx * DE_LEN, DE_LEN ) != 0 ) {
+        return 0;
+    }
+    count = lfn_count( dir, cr->idx );
+    own_count = lfn_count( dir, own->idx );
+    *victim = cr->idx;
+    if ( count == own_count &&
+         mem_cmp( dir->data + (own->idx - count) * DE_LEN, dir->data + (cr->idx - count) * DE_LEN,
+                  count * DE_LEN ) == 0 ) {
+        return 1;
+    }
+    if ( count == 0 && lfn_whole( dir, own->idx, own_count ) ) {
+        return 1;
+    }
+    if ( own_count == 0 && lfn_whole( dir, cr->idx, count ) ) {
+        *victim = own->idx;
+        return 1;
+    }
+    return 0;
+}
+
+/* Entry "victim" of the directory deleted, with its long name if it has
+   one: NULL, or why not.  The 8.3 entry's sector goes first, so that what
+   is left for a moment is a long name in front of a deleted entry, which
+   belongs to nothing. */
+static const char *twin_delete( unsigned int victim, DIRBUF *dir )
+{
+    unsigned int count = lfn_count( dir, victim ), part, idx, sec, last_sec = 0;
+    const uint8_t *ent = dir->data + victim * DE_LEN;
+
+    for ( part = 0; part <= count; part++ ) {
+        dir->data[(victim - part) * DE_LEN] = DEL_MARK;
+    }
+    for ( part = 0; part <= count; part++ ) {
+        idx = victim - part;
+        sec = idx * DE_LEN / vol.bps;
+        if ( part == 0 || sec != last_sec ) {
+            if ( dir_write_entry( dir, idx ) != 0 ) {
+                return "A sector could not be written.";
+            }
+            last_sec = sec;
+        }
+    }
+    if ( ent[DE_ATTR] & A_HIDDEN ) {
+        st.hid_cnt--;                           /* the walk counted it */
+    } else {
+        st.fil_cnt--;
+    }
+    return NULL;
+}
+
 static void cross_links( void )
 {
     HOLD *hold;                 /* the entry's directory, and the owner's path */
@@ -414,7 +518,8 @@ static void cross_links( void )
     DIRBUF *dir;
     OWNER own;
     const char *why;
-    unsigned int index;
+    unsigned int index, victim;
+    int act;
 
     if ( cross_count == 0 ) {
         return;
@@ -435,7 +540,29 @@ static void cross_links( void )
             dir_free( dir );
             continue;
         }
-        if ( cr->is_dir ) {
+        if ( cross_twin( cr, &own, dir, &victim ) ) {
+            /* named by the entry that stays: the one with the long name */
+            if ( lfn_count( dir, cr->idx ) == lfn_count( dir, own.idx ) ) {
+                act = pb_found( PB_TWIN,
+                                "The file %s is in its directory twice: two entries alike in "
+                                "every way.  ScanDisk can delete the second entry; the file is "
+                                "not touched.", cr->path );
+            } else {
+                act = pb_found( PB_TWIN,
+                                "The file %s is in its directory twice: two entries alike in "
+                                "every way, but only one has the long name.  ScanDisk can "
+                                "delete the one without it; the file is not touched.",
+                                victim == cr->idx ? own.path : cr->path );
+            }
+            if ( act == ACT_FIX ) {
+                why = twin_delete( victim, dir );
+                if ( why == NULL ) {
+                    pb_fixed();
+                } else {
+                    pb_failed( "%s", why );
+                }
+            }
+        } else if ( cr->is_dir ) {
             if ( pb_found( PB_CROSS,
                            "The directory %s and %s are cross-linked: from cluster %,u on, "
                            "both are recorded as being in the same clusters.  The directory "

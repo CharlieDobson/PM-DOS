@@ -110,8 +110,34 @@ static void one_statement( void )
     unsigned int first = cc->nlocs;
 
     stmt_mark();
+    cc->more = NULL;
     c_statement();
     stmt_finish( first );
+}
+
+/* is the token "back" places before the current one this reserved word? */
+static int c_kw_back( int back, int kw )
+{
+    return cc->tp >= back && cc->toks[cc->tp - back].kind == TK_KW && cc->toks[cc->tp - back].kw == kw;
+}
+
+/* may a REM start here?  After THEN, or after an IF's ELSE */
+static int rem_may_start( void )
+{
+    return c_kw_back( 1, KW_THEN ) || (c_kw_back( 1, KW_ELSE ) && !c_kw_back( 2, KW_CASE ));
+}
+
+/* a statement ended at something that cannot follow it: QBasic names
+   what could have come there (QBasic's own words, checked one by one) */
+static void stray_word( void )
+{
+    if ( cc->more == NULL ) {
+        c_expect_msg( "end-of-statement" );
+    }
+    if ( cc->more[0] == '!' ) {
+        c_fail( cc->more + 1 );
+    }
+    c_expect_msg( cc->more );
 }
 
 /* statements up to the end of the line - or, inside a one-line IF, up
@@ -134,7 +160,9 @@ void c_statements_until_eol( int stop_at_else )
             c_next();
             continue;
         }
-        if ( c_is( TK_EOL ) || c_is( TK_REM ) ) {
+        /* a ' remark may follow a statement; REM must start one (as after
+           THEN or ELSE: "IF x THEN REM c") */
+        if ( c_is( TK_EOL ) || (c_is( TK_REM ) && ((c_tok()->flags & TF_APOS) || rem_may_start())) ) {
             return;
         }
         if ( c_is_kw( KW_ELSE ) ) {
@@ -143,7 +171,7 @@ void c_statements_until_eol( int stop_at_else )
             }
             c_fail( "ELSE without IF" );
         }
-        c_expect_msg( "end-of-statement" );
+        stray_word();
     }
 }
 
@@ -574,14 +602,59 @@ static int is_assignment( void )
     return cc->toks[at].kind == TK_EQ || cc->toks[at].kind == TK_DOT;
 }
 
+/* an assignment's shape with no "=" in it ("Foo (a).x"): QBasic wants
+   the "=" where the statement ends, before it looks at the names */
+static void need_equals( void )
+{
+    int at, depth = 0;
+
+    for ( at = cc->tp; ; at++ ) {
+        TOKEN *tok = &cc->toks[at];
+        if ( tok->kind == TK_LPAREN ) {
+            depth++;
+        } else if ( tok->kind == TK_RPAREN && depth > 0 ) {
+            depth--;
+        } else if ( depth == 0 && tok->kind == TK_EQ ) {
+            return;
+        } else if ( tok->kind == TK_EOL || (depth == 0 && (tok->kind == TK_COLON || tok->kind == TK_REM
+                                                           || (tok->kind == TK_KW && tok->kw == KW_ELSE))) ) {
+            c_fail_at( at, "Expected: =" );
+        }
+    }
+}
+
 static void call_sub( int parens )
 {
     TOKEN *tok = c_tok();
     char upper[NAME_MAX + 1];
     SYM *sym;
     PROC *proc;
-    int base;
+    int base, at, depth = 0;
 
+    if ( !parens && tok[1].kind == TK_LPAREN ) {
+        /* "Foo (a)" without CALL: the value in parentheses is the first
+           argument, and only a comma or the statement's end may follow
+           it - QBasic refuses "Foo (a) + 1"; with a comma inside, as
+           "Foo (a, b)", QBasic takes an array and wants "=" after it */
+        int listed = 0;
+        for ( at = cc->tp + 1; cc->toks[at].kind != TK_EOL; at++ ) {
+            if ( cc->toks[at].kind == TK_LPAREN ) {
+                depth++;
+            } else if ( cc->toks[at].kind == TK_RPAREN && --depth == 0 ) {
+                at++;
+                break;
+            } else if ( cc->toks[at].kind == TK_COMMA && depth == 1 ) {
+                listed = 1;
+            }
+        }
+        if ( listed && depth == 0 ) {
+            c_fail_at( at, "Expected: =" );
+        }
+        if ( cc->toks[at].kind != TK_COMMA && cc->toks[at].kind != TK_EOL && cc->toks[at].kind != TK_COLON
+             && cc->toks[at].kind != TK_REM && !(cc->toks[at].kind == TK_KW && cc->toks[at].kw == KW_ELSE) ) {
+            c_fail_at( at, "Expected: end-of-statement" );
+        }
+    }
     c_name_of( tok, upper );
     sym = sym_find( &cc->module, upper, 0, SK_PROC );
     if ( sym == NULL || cc->procs[sym->proc].kind != PK_SUB ) {
@@ -591,13 +664,17 @@ static void call_sub( int parens )
             if ( parens && c_accept( TK_LPAREN ) ) {
                 if ( !c_is( TK_RPAREN ) ) {
                     do {
-                        expr();
+                        if ( !c_whole_array( 0 ) ) {
+                            expr();
+                        }
                     } while ( c_accept( TK_COMMA ) );
                 }
                 c_need( TK_RPAREN, ")" );
             } else if ( !c_at_end() ) {
                 do {
-                    expr();
+                    if ( !c_whole_array( 1 ) ) {
+                        expr();
+                    }
                 } while ( c_accept( TK_COMMA ) );
             }
             return;
@@ -629,8 +706,17 @@ static void expr_dropped( void )
 
 static void st_call( void )
 {
-    if ( c_accept_kw( KW_ABSOLUTE ) ) {
+    char upper[NAME_MAX + 1];
+
+    if ( !c_is( TK_ID ) ) {
+        c_expect_msg( "identifier" );
+    }
+    /* ABSOLUTE is a name, not a reserved word (as in QBasic): CALL of it
+       is machine code unless the program has a SUB of that name */
+    c_name_of( c_tok(), upper );
+    if ( c_tok()->kw == 0 && str_cmp( upper, "ABSOLUTE" ) == 0 && sym_find( &cc->module, upper, 0, SK_PROC ) == NULL ) {
         /* machine code: there is no real mode here to run it in */
+        c_next();
         c_need( TK_LPAREN, "(" );
         for ( ;; ) {
             VREF ref;
@@ -652,10 +738,8 @@ static void st_call( void )
         c_rt( RT_CALLABS );
         return;
     }
-    if ( !c_is( TK_ID ) ) {
-        c_expect_msg( "identifier" );
-    }
     call_sub( 1 );
+    cc->more = ", or ) or end-of-statement";    /* QBasic's words for "CALL Foo(a) REM" */
 }
 
 /* ------------------------------------------------------------------ */
@@ -685,9 +769,16 @@ static void print_value( QTYPE type, int using )
     }
 }
 
+/* what QBasic expects where a PRINT list stops at a stray word */
+static const char *const print_more[] = {
+    "!Syntax error",                            /* nothing after PRINT */
+    "TAB or SPC or , or ; or expression or USING or end-of-statement",  /* after , or ; */
+    ", or ; or end-of-statement"                /* after an item */
+};
+
 static void st_print( int lprint )
 {
-    int using = 0, last_sep = 0;
+    int using = 0, last_sep = 0, where = 0;
 
     if ( !lprint && c_accept( TK_HASH ) ) {
         expr_long();
@@ -702,9 +793,13 @@ static void st_print( int lprint )
         c_rt( RT_PRUSING );
         using = 1;
     }
+    if ( using || cc->toks[cc->tp > 0 ? cc->tp - 1 : 0].kind == TK_COMMA ) {
+        where = 1;                              /* after USING x; or #n, */
+    }
     while ( !c_at_end() ) {
         if ( c_accept( TK_SEMI ) ) {
             last_sep = 1;
+            where = 1;
             continue;
         }
         if ( !using && c_accept_kw( KW_USING ) ) {
@@ -714,6 +809,7 @@ static void st_print( int lprint )
             c_rt( RT_PRUSING );
             using = 1;
             last_sep = 1;
+            where = 1;
             continue;
         }
         if ( c_accept( TK_COMMA ) ) {
@@ -721,24 +817,29 @@ static void st_print( int lprint )
                 c_rt( RT_PRCOMMA );
             }
             last_sep = 1;
+            where = 1;
             continue;
         }
-        if ( !using && (c_is_kw( KW_TAB ) || c_is_kw( KW_SPC )) ) {
+        if ( c_is( TK_RPAREN ) || c_is( TK_EQ ) || c_is( TK_STAR ) || c_is( TK_SLASH ) || c_is( TK_HASH )
+             || (c_tok()->kind == TK_KW && !list_starts_value( c_tok()->kw )) ) {
+            break;                              /* no item starts so: QBasic names what could */
+        }
+        where = 2;
+        if ( c_is_kw( KW_TAB ) || c_is_kw( KW_SPC ) ) {
+            /* (in a PRINT USING list too, as QBasic: blanks between fields) */
             int tab = c_is_kw( KW_TAB );
             c_next();
             c_need( TK_LPAREN, "(" );
             expr_long();
             c_need( TK_RPAREN, ")" );
             c_rt( tab ? RT_PRTAB : RT_PRSPC );
-            last_sep = 1;
-            if ( c_at_end() ) {
-                last_sep = 0;
-            }
+            last_sep = 1;                       /* QBasic: no new line after it, even last ("PRINT TAB(5);") */
             continue;
         }
         print_value( expr(), using );
         last_sep = 0;
     }
+    cc->more = print_more[where];
     if ( using ) {
         c_push_l( last_sep ? 0 : 1 );
         c_rt( RT_PRUEND );
@@ -768,6 +869,7 @@ static void st_write( void )
         default:        c_rt( RT_WRNUMD ); break;
         }
         if ( !c_accept( TK_COMMA ) && !c_accept( TK_SEMI ) ) {
+            cc->more = print_more[2];           /* QBasic: "WRITE 1 REM" */
             break;
         }
         c_rt( RT_WRSEP );
@@ -848,6 +950,7 @@ static void st_input( void )
         item_store( store_target( &ref ), RT_INITEMI, RT_INITEML, RT_INITEMS, RT_INITEMD,
                     RT_INITEMSTR, RT_INITEMFS );
     } while ( c_accept( TK_COMMA ) );
+    cc->more = ", or end-of-statement";
 }
 
 static void st_line_input( void )
@@ -873,6 +976,7 @@ static void st_line_input( void )
     }
     c_push_l( TKIND( type ) == TY_FSTR ? (int32_t)TARG( type ) : 0 );
     c_rt( RT_LINEIN );
+    cc->more = "# or ; or string constant or variable or end-of-statement";   /* QBasic's words */
 }
 
 /* ------------------------------------------------------------------ */
@@ -946,8 +1050,8 @@ static void st_if( void )
         return;
     }
     c_need_kw( KW_THEN );
-    if ( c_is( TK_EOL ) || c_is( TK_REM ) ) {
-        /* a block IF */
+    if ( c_is( TK_EOL ) || (c_is( TK_REM ) && (c_tok()->flags & TF_APOS)) ) {
+        /* a block IF ("IF x THEN REM c" is a one-line IF, as QBasic's) */
         blk = block_open( B_IF );
         blk->patch = c_jump( OP_JZ );
         cc->locs[myloc].end_pc = c_here();       /* RESUME NEXT: into the THEN part */
@@ -1117,10 +1221,16 @@ static void st_next( void )
     char upper[NAME_MAX + 1];
     int first = 1;
 
+    if ( c_at_end() ) {
+        cc->more = "variable or end-of-statement";
+    }
     for ( ;; ) {
         blk = block_top( B_FOR );
         if ( blk == NULL ) {
             if ( cc->checking ) {
+                if ( !c_at_end() ) {
+                    cc->more = ", or end-of-statement";
+                }
                 while ( !c_at_end() ) {
                     c_next();
                 }
@@ -1152,6 +1262,9 @@ static void st_next( void )
         block_close( blk );
         first = 0;
         if ( !c_accept( TK_COMMA ) ) {
+            if ( cc->more == NULL ) {
+                cc->more = ", or end-of-statement";     /* after "NEXT i", as QBasic says */
+            }
             break;
         }
     }
@@ -1559,6 +1672,11 @@ static void st_on( void )
 
 static void st_resume( void )
 {
+    /* QBasic refuses RESUME in a SUB, a FUNCTION or a DEF FN when the
+       program is compiled, not when the line is typed */
+    if ( !cc->checking && !cc->immediate && (cc->procscope != NULL || cc->in_deffn >= 0) ) {
+        c_fail_tok( "Illegal in procedure or DEF FN" );
+    }
     if ( c_at_end() ) {
         c_op( OP_RESUME );
     } else if ( c_accept_kw( KW_NEXT ) ) {
@@ -1957,16 +2075,18 @@ static void st_dim( int how )
                               || sym->scope == SC_FRAME || sym->scope == SC_REF
                               || (sym->flags & SF_DYNAMIC);
                 int flags;
-                if ( sym->flags & SF_IMPLICIT ) {
+                /* (the line check reads the other DIMs first: these are
+                   for the compile, as QBasic finds them only then) */
+                if ( (sym->flags & SF_IMPLICIT) && !cc->checking ) {
                     c_fail_at( at_bounds - 1, "Array already dimensioned" );
                 }
-                if ( sym->ndims && sym->ndims != ndims && how != D_REDIM ) {
+                if ( sym->ndims && sym->ndims != ndims && how != D_REDIM && !cc->checking ) {
                     c_fail_at( at_bounds - 1, "Wrong number of dimensions" );
                 }
-                if ( how == D_REDIM && (sym->flags & SF_DIMMED) && !(sym->flags & SF_DYNAMIC) ) {
+                if ( how == D_REDIM && (sym->flags & SF_DIMMED) && !(sym->flags & SF_DYNAMIC) && !cc->checking ) {
                     c_fail_at( at_bounds - 1, "Array already dimensioned" );
                 }
-                if ( !dynamic && (sym->flags & SF_DIMMED) ) {
+                if ( !dynamic && (sym->flags & SF_DIMMED) && !cc->checking ) {
                     c_fail_at( at_bounds - 1, "Array already dimensioned" );
                 }
                 sym->ndims = (uint8_t)ndims;
@@ -2012,6 +2132,7 @@ static void st_dim( int how )
             }
         }
         if ( !c_accept( TK_COMMA ) ) {
+            cc->more = ", or end-of-statement";
             break;
         }
     }
@@ -2485,6 +2606,7 @@ static void st_close( void )
 {
     if ( c_at_end() ) {
         c_rt( RT_CLOSEALL );
+        cc->more = "# or expression or end-of-statement";
         return;
     }
     do {
@@ -2541,6 +2663,9 @@ static void st_get_put( int is_put )
     }
     file_num();
     if ( c_accept( TK_COMMA ) ) {
+        if ( c_at_end() ) {
+            c_expect_msg( "expression or ," );  /* QBasic: "GET #1," */
+        }
         if ( c_is( TK_COMMA ) ) {
             c_push_l( NO_RECORD );
         } else {
@@ -2615,16 +2740,28 @@ static void st_lock( int unlock )
 /* the screen                                                          */
 /* ------------------------------------------------------------------ */
 
+/* after a comma an argument must come: QBasic refuses "LOCATE 1,",
+   "COLOR ,", "SCREEN 1," */
+static void arg_after_comma( void )
+{
+    if ( c_at_end() ) {
+        c_expect_msg( "expression" );
+    }
+}
+
 static void st_screen( void )
 {
     int mask = 0;
 
     opt_long( &mask, 1 );
     if ( c_accept( TK_COMMA ) ) {
+        arg_after_comma();
         opt_long( &mask, 2 );
         if ( c_accept( TK_COMMA ) ) {
+            arg_after_comma();
             opt_long( &mask, 4 );
             if ( c_accept( TK_COMMA ) ) {
+                arg_after_comma();
                 opt_long( &mask, 8 );
             } else {
                 c_push_l( 0 );
@@ -2650,11 +2787,17 @@ static void opt_list( int count, int routine )
     for ( i = 0; i < count; i++ ) {
         opt_long( &mask, 1 << i );
         if ( !c_accept( TK_COMMA ) ) {
+            if ( (mask & (1 << i)) && i + 1 < count ) {
+                cc->more = ",";                 /* QBasic: "LOCATE 1 )" -> "Expected: ," */
+            } else if ( i == 0 ) {
+                cc->more = "!Expected: expression";     /* "LOCATE REM c" */
+            }
             for ( i++; i < count; i++ ) {
                 c_push_l( 0 );
             }
             break;
         }
+        arg_after_comma();
     }
     c_push_l( mask );
     c_rt( routine );
@@ -2863,13 +3006,20 @@ static void st_circle( void )
 
     c_need( TK_COMMA, "," );
     expr_dbl();
+    cc->more = ", or end-of-statement";         /* "CIRCLE (x, y), r REM" */
     if ( c_accept( TK_COMMA ) ) {
+        /* (QBasic takes one comma after the radius with nothing after it,
+           and lists the line without it; LIST.C) */
+        cc->more = NULL;
         opt_long( &flags, 2 );
         if ( c_accept( TK_COMMA ) ) {
+            arg_after_comma();
             opt_dbl( &flags, 4 );
             if ( c_accept( TK_COMMA ) ) {
+                arg_after_comma();
                 opt_dbl( &flags, 8 );
                 if ( c_accept( TK_COMMA ) ) {
+                    arg_after_comma();
                     opt_dbl( &flags, 16 );
                 } else {
                     c_op( OP_CD ); c_emitd( 0 );
@@ -2900,6 +3050,7 @@ static void st_paint( void )
     int flags = coord();
 
     if ( c_accept( TK_COMMA ) ) {
+        arg_after_comma();                      /* as QBasic: "PAINT (1, 1)," */
         if ( !c_is( TK_COMMA ) && !c_at_end() ) {
             if ( TKIND( c_peek_type() ) == TY_STR ) {
                 c_push_l( 0 );
@@ -2915,6 +3066,7 @@ static void st_paint( void )
             c_op32( OP_CSTR, c_const_str( "", 0 ) );
         }
         if ( c_accept( TK_COMMA ) ) {
+            arg_after_comma();
             opt_long( &flags, 8 );
             if ( c_accept( TK_COMMA ) ) {
                 expr_str();
@@ -2980,6 +3132,7 @@ static void st_end( void )
         }
     } else {
         c_op( OP_END );
+        cc->more = "DEF or FUNCTION or IF or SELECT or SUB or TYPE or end-of-statement";
     }
 }
 
@@ -3232,6 +3385,7 @@ void c_statement( void )
 
     if ( tok->kind == TK_ID ) {
         if ( is_assignment() ) {
+            need_equals();
             st_assign();
             return;
         }
@@ -3293,6 +3447,7 @@ void c_statement( void )
     case KW_RETURN:
         if ( c_at_end() ) {
             c_op( cc->immediate ? OP_IMMRETURN : OP_RETURN );
+            cc->more = "label or line number or end-of-statement";
         } else {
             SYM *label;
             if ( cc->immediate ) {
@@ -3396,6 +3551,7 @@ void c_statement( void )
     case KW_CLS:
         if ( c_at_end() ) {
             c_push_l( -1 );
+            cc->more = "expression or end-of-statement";
         } else {
             expr_long();
         }
@@ -4268,10 +4424,134 @@ void comp_immediate_done( PROGRAM *prog, unsigned int code_len, unsigned int nlo
     prog->nlocs = nlocs;
 }
 
+/* For the line check, the program's arrays and records, as QBasic knows
+   them when a line is typed: the DIM, REDIM, COMMON, SHARED and STATIC
+   statements of the module and of the line's own procedure are read
+   first (not the line itself; what is wrong in them is their own lines'
+   business), so "PUT (x, y), b", "ERASE b", "UBOUND(b)" and "rr(1).f"
+   are taken as QBasic takes them */
+static void declared_names( int text, unsigned int skip )
+{
+    SCOPE *procscope = cc->procscope, *scope;
+    uint8_t deftype[26];
+    unsigned int line;
+    int t, kw;
+    TOKEN *tok;
+
+    for ( t = 0; t <= text; t += text > 0 ? text : 1 ) {
+        cc->procscope = t == 0 ? NULL : procscope;
+        scope = t == 0 ? &cc->module : procscope;
+        cc->scope = scope;
+        mem_cpy( deftype, scope->deftype, sizeof( deftype ) );
+        for ( line = 0; line < cc->pt->texts[t]->count; line++ ) {
+            if ( t == text && line == skip ) {
+                continue;
+            }
+            if ( rt_setjmp( &cc->fail ) != 0 ) {
+                continue;
+            }
+            open_line( t, line );
+            skip_label();
+            tok = c_tok();
+            if ( tok->kind != TK_KW ) {
+                continue;
+            }
+            kw = tok->kw;
+            c_next();
+            if ( deftype_kw( kw ) ) {
+                st_deftype( deftype_kw( kw ), scope->deftype );
+            } else if ( (kw == KW_SUB || kw == KW_FUNCTION) && t > 0 && c_is( TK_ID ) ) {
+                PROC tmp;
+                c_next();
+                param_list( &tmp, scope, scope->deftype, 0 );   /* the procedure's parameters */
+            } else if ( kw == KW_DIM ) {
+                st_dim( D_DIM );
+            } else if ( kw == KW_REDIM ) {
+                st_dim( D_REDIM );
+            } else if ( kw == KW_COMMON ) {
+                st_dim( D_COMMON );
+            } else if ( kw == KW_SHARED && t > 0 ) {
+                st_dim( D_SHARED );
+            } else if ( kw == KW_STATIC && t > 0 ) {
+                st_dim( D_STATIC );
+            }
+        }
+        mem_cpy( scope->deftype, deftype, sizeof( deftype ) );
+    }
+    cc->procscope = procscope;
+    cc->scope = procscope != NULL ? procscope : &cc->module;
+}
+
 /* The editor's check of one line as it is left: its syntax, in the
-   setting the rest of the program gives it (TYPEs, CONSTs, the DEFtype
-   letters above it).  1 = it is good, and "out" is the line as QBasic
-   would show it; 0 = "err" says what and where. */
+   setting the rest of the program gives it (TYPEs, CONSTs, arrays and
+   records, the DEFtype letters above it).  1 = it is good, and "out" is
+   the line as QBasic would show it; 0 = "err" says what and where. */
+/* the line check's setting: what the rest of the program declares, as
+   far as it can be read (a fault elsewhere is not the line's), and the
+   scope of the line's text */
+static void check_setting( int text, unsigned int skip )
+{
+    if ( rt_setjmp( &cc->fail ) == 0 ) {
+        pass0();
+    }
+    cc->nblocks = 0;
+    if ( text > 0 ) {
+        cc->procscope = scope_new( -1 );
+        cc->scope = cc->procscope;
+    } else {
+        cc->scope = &cc->module;
+        mem_set( cc->module.deftype, TY_SINGLE, 26 );
+    }
+    declared_names( text, skip );
+}
+
+/* the open line's part in how the lines below it are read: a TYPE's
+   start and end, DEFtype letters */
+static void line_setting( int *in_type )
+{
+    int at = c_is( TK_LINENUM ) ? 1 : 0;
+
+    if ( cc->toks[at].kind == TK_LABEL ) {
+        at++;
+    }
+    if ( cc->toks[at].kind == TK_KW && cc->toks[at].kw == KW_TYPE ) {
+        *in_type = 1;
+    } else if ( cc->toks[at].kind == TK_KW && cc->toks[at].kw == KW_END
+             && cc->toks[at + 1].kind == TK_KW && cc->toks[at + 1].kw == KW_TYPE ) {
+        *in_type = 0;
+    }
+    while ( cc->toks[at].kind == TK_KW && deftype_kw( cc->toks[at].kw ) ) {
+        cc->tp = at + 1;
+        st_deftype( deftype_kw( cc->toks[at].kw ), cc->scope->deftype );
+        if ( !c_is( TK_COLON ) ) {
+            break;
+        }
+        at = cc->tp + 1;
+    }
+}
+
+/* the open line checked on its own (a fault longjmps) */
+static void check_open_line( int in_type )
+{
+    if ( in_type ) {
+        /* a TYPE's element: name AS type, or the END TYPE */
+        skip_label();
+        if ( c_is_kw( KW_END ) ) {
+            c_next();
+            c_need_kw( KW_TYPE );
+        } else if ( c_is( TK_ID ) ) {
+            c_next();
+            c_need_kw( KW_AS );
+            parse_as_type( 0, 1 );
+        }
+        if ( !c_is( TK_EOL ) && !c_is( TK_REM ) ) {
+            c_expect_msg( "end-of-statement" );
+        }
+    } else {
+        compile_line();
+    }
+}
+
 int comp_check_line( PROGTEXT *pt, int text, unsigned int line, const char *src, unsigned int len,
                      char *out, unsigned int outmax, CERR *err )
 {
@@ -4291,42 +4571,11 @@ int comp_check_line( PROGTEXT *pt, int text, unsigned int line, const char *src,
         return 1;
     }
     state->checking = 1;
-
-    /* what the rest of the program declares, as far as it can be read:
-       a fault elsewhere is not this line's */
-    if ( rt_setjmp( &state->fail ) == 0 ) {
-        pass0();
-    }
-    cc->nblocks = 0;
-    if ( text > 0 ) {
-        cc->procscope = scope_new( -1 );
-        cc->scope = cc->procscope;
-    } else {
-        cc->scope = &cc->module;
-        mem_set( cc->module.deftype, TY_SINGLE, 26 );
-    }
+    check_setting( text, line );
     if ( rt_setjmp( &state->fail ) == 0 ) {
         for ( above = 0; above < line; above++ ) {
-            int at;
             open_line( text, above );
-            at = c_is( TK_LINENUM ) ? 1 : 0;
-            if ( cc->toks[at].kind == TK_LABEL ) {
-                at++;
-            }
-            if ( cc->toks[at].kind == TK_KW && cc->toks[at].kw == KW_TYPE ) {
-                in_type = 1;
-            } else if ( cc->toks[at].kind == TK_KW && cc->toks[at].kw == KW_END
-                     && cc->toks[at + 1].kind == TK_KW && cc->toks[at + 1].kw == KW_TYPE ) {
-                in_type = 0;
-            }
-            while ( cc->toks[at].kind == TK_KW && deftype_kw( cc->toks[at].kw ) ) {
-                cc->tp = at + 1;
-                st_deftype( deftype_kw( cc->toks[at].kw ), cc->scope->deftype );
-                if ( !c_is( TK_COLON ) ) {
-                    break;
-                }
-                at = cc->tp + 1;
-            }
+            line_setting( &in_type );
         }
     }
     cc->nblocks = 0;
@@ -4336,23 +4585,7 @@ int comp_check_line( PROGTEXT *pt, int text, unsigned int line, const char *src,
     mem_set( err, 0, sizeof( *err ) );
     if ( rt_setjmp( &state->fail ) == 0 ) {
         lex_src( src, len );
-        if ( in_type ) {
-            /* a TYPE's element: name AS type, or the END TYPE */
-            skip_label();
-            if ( c_is_kw( KW_END ) ) {
-                c_next();
-                c_need_kw( KW_TYPE );
-            } else if ( c_is( TK_ID ) ) {
-                c_next();
-                c_need_kw( KW_AS );
-                parse_as_type( 0, 1 );
-            }
-            if ( !c_is( TK_EOL ) && !c_is( TK_REM ) ) {
-                c_expect_msg( "end-of-statement" );
-            }
-        } else {
-            compile_line();
-        }
+        check_open_line( in_type );
         if ( list_line( src, len, cc->toks, out, outmax ) < 0 ) {
             /* longer than a line once spaced out: as it was typed */
             if ( len >= outmax ) {
@@ -4368,4 +4601,83 @@ int comp_check_line( PROGTEXT *pt, int text, unsigned int line, const char *src,
     state_free( state );
     cc = NULL;
     return ok;
+}
+
+/* ------------------------------------------------------------------ */
+/* the lines of a loaded text, checked in order                        */
+/* ------------------------------------------------------------------ */
+
+/* comp_check_line reads the program's declarations again for each line:
+   right for a line typed, too slow for every line of a long program as
+   it loads.  These read them once for a text and then take its lines in
+   order, each checked on its own as comp_check_line checks it (only the
+   names the earlier lines made stay known - they change no syntax). */
+static CERR   lines_err;
+static int    lines_text, lines_in_type;
+static SCOPE *lines_scope;
+
+void *comp_lines_begin( PROGTEXT *pt, int text )
+{
+    COMP *state;
+
+    mem_set( &lines_err, 0, sizeof( lines_err ) );
+    state = state_new( pt, &lines_err );
+    if ( state == NULL ) {
+        return NULL;
+    }
+    state->checking = 1;
+    check_setting( text, (unsigned int)-1 );
+    lines_text = text;
+    lines_in_type = 0;
+    lines_scope = cc->procscope;
+    cc = NULL;
+    return state;
+}
+
+static void lines_reset( void )
+{
+    cc->nblocks = 0;
+    cc->in_deffn = -1;
+    cc->sl_then = 0;
+    cc->procscope = lines_scope;
+    cc->scope = lines_scope != NULL ? lines_scope : &cc->module;
+}
+
+/* the text's next line; "check": is it to be judged?  -> 1 if the check
+   refuses it with a syntax error ("Expected: ..." or "Syntax error"),
+   which QBasic says when it reads the line */
+int comp_lines_next( void *handle, unsigned int line, int check )
+{
+    int refused = 0;
+
+    cc = (COMP *)handle;
+    if ( check ) {
+        lines_reset();
+        cc->pass = 2;
+        cc->text = lines_text;
+        cc->line = line;
+        mem_set( &lines_err, 0, sizeof( lines_err ) );
+        if ( rt_setjmp( &cc->fail ) == 0 ) {
+            open_line( lines_text, line );
+            check_open_line( lines_in_type );
+        } else {
+            refused = str_nicmp( lines_err.msg, "Expected:", 9 ) == 0 || str_icmp( lines_err.msg, "Syntax error" ) == 0;
+        }
+        lines_reset();
+    }
+    if ( rt_setjmp( &cc->fail ) == 0 ) {
+        open_line( lines_text, line );
+        line_setting( &lines_in_type );
+    }
+    cc = NULL;
+    return refused;
+}
+
+void comp_lines_end( void *handle )
+{
+    if ( handle != NULL ) {
+        cc = (COMP *)handle;
+        state_free( cc );
+        cc = NULL;
+    }
 }

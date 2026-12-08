@@ -214,6 +214,28 @@ int ui_notice( const char *title, const char *text, int attr, const char *keys )
     return dlg_run( &dlg, attr, keys, enter, 1 );
 }
 
+/* The same in grey with no title, 56 wide: a note of what Setup could
+   not do and what to do about it, a paragraph or three ("\n\n" between
+   them), which at 40 would not fit the screen's height */
+void ui_notice_wide( const char *text )
+{
+    static const int enter[] = { K_ENTER, 0 };
+    DLG dlg;
+
+    dlg_start( &dlg, "", 56 );
+    dlg_blank( &dlg );
+    dlg_para( &dlg, text );
+    dlg_blank( &dlg );
+    dlg_run( &dlg, A_BAR, tx_keys_e, enter, 1 );
+}
+
+/* a paragraph more for such a note, after a blank line */
+void note_add( char *text, int max, const char *para )
+{
+    str_catn( text, "\n\n", max );
+    str_catn( text, para, max );
+}
+
 /* F3, wherever it is pressed: the "Exiting Setup" box.  A second F3
    leaves; ESC goes back to where Setup was. */
 int ui_exit_box( void )

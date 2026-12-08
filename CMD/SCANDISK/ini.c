@@ -101,7 +101,7 @@ static void set_environment( const char *name, const char *value )
 
     if ( word_is( name, "Display" ) ) {
         /* MS-DOS's words are Auto, Mono, Color and Off.  There is one
-           text screen here, a colour one, and all four mean that one. */
+           text screen here, a color one, and all four mean that one. */
         opt.graphics = word_is( value, "Graphics" );
     } else if ( word_is( name, "Mouse" ) ) {
         opt.mouse = on_off( value, opt.mouse );

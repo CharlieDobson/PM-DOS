@@ -530,6 +530,33 @@ nul_out:
         pop     ebx
         ret
 
+;=====================================================================
+; fF1_cpuni - 21h/F1h AL=2Ch: what bytes 80h-FFh of the code page in use
+;             are in Unicode.  EDI -> 256 bytes: the 128 UCS-2 words of
+;             nls_uni, 80h's first.  -> EAX = the code page, EBX = the
+;             country.  A DOS box's program too: ES:DI (VDM.INC's
+;             vdm_subptr).
+;
+; THE TABLE A LONG NAME GOES THROUGH, so a program that turns names into
+; Unicode itself - XARC writing a 7z or a zip, PMWRITE - makes the same
+; characters the kernel does.  XARC read it out of COUNTRY.SYS for want
+; of this, and missed it when COUNTRY= named a file somewhere else.
+;=====================================================================
+fF1_cpuni:
+        mov     ecx,128 * 2
+        call    cbuf_di
+        jc      buf_deny
+        mov     esi,OFFSET nls_uni
+        mov     edi,[ebp+F_EDI]
+        mov     ecx,128 * 2 / 4
+        cld
+        rep     movsd
+        movzx   eax,word ptr [ctry_page]
+        mov     [ebp+F_EAX],eax
+        movzx   eax,word ptr [ctry_code]
+        mov     [ebp+F_EBX],eax
+        jmp     i21_ok
+
 ;---------------------------------------------------------------------
 ; nls_mapptr - EAX = the far address a 16-bit program calls to have AL
 ;              upper-cased: the twelve bytes at GNLS_CASEMAP.

@@ -262,10 +262,10 @@ static void do_stroke( void )
 }
 
 /* ------------------------------------------------------------------ */
-/* colour                                                              */
+/* color                                                              */
 /* ------------------------------------------------------------------ */
 
-static void colour_device( int stroke, CSPACE *cs, OBJ *args, int nargs )
+static void color_device( int stroke, CSPACE *cs, OBJ *args, int nargs )
 {
     PAINT *paint = stroke ? &gs->stroke : &gs->fill;
     fx comps[MAX_COMPS];
@@ -285,7 +285,7 @@ static void colour_device( int stroke, CSPACE *cs, OBJ *args, int nargs )
     paint->none = cs->none;
 }
 
-static void colour_pattern( int stroke, const char *name, OBJ *args, int nargs )
+static void color_pattern( int stroke, const char *name, OBJ *args, int nargs )
 {
     PAINT *paint = stroke ? &gs->stroke : &gs->fill;
     CSPACE *cs = stroke ? gs->stroke_cs : gs->fill_cs;
@@ -312,8 +312,8 @@ static void colour_pattern( int stroke, const char *name, OBJ *args, int nargs )
         }
         return;
     }
-    /* a tiling pattern is not laid out: an uncoloured one is painted
-       as its colour, thinned, and a coloured one as a pale grey */
+    /* a tiling pattern is not laid out: an uncolored one is painted
+       as its color, thinned, and a colored one as a pale grey */
     if ( dict_int( dict, "PaintType", 1 ) == 2 && cs->base ) {
         cs_initial( cs->base, comps );
         for ( index = 0; index < nargs && index < MAX_COMPS; index++ ) {
@@ -326,12 +326,12 @@ static void colour_pattern( int stroke, const char *name, OBJ *args, int nargs )
     }
 }
 
-static void colour_set( int stroke, OBJ *args, int nargs )
+static void color_set( int stroke, OBJ *args, int nargs )
 {
     if ( nargs && args[nargs - 1].type == T_NAME ) {
-        colour_pattern( stroke, (const char *)args[nargs - 1].u.str.ptr, args, nargs - 1 );
+        color_pattern( stroke, (const char *)args[nargs - 1].u.str.ptr, args, nargs - 1 );
     } else {
-        colour_device( stroke, stroke ? gs->stroke_cs : gs->fill_cs, args, nargs );
+        color_device( stroke, stroke ? gs->stroke_cs : gs->fill_cs, args, nargs );
     }
 }
 
@@ -777,7 +777,7 @@ static void operate( LEX *lex, const char *op, OBJ *args, int nargs )
             ctm_changed();
         } else if ( IS( "cs" ) ) {
             NEED( 1 );
-            colour_device( 0, cs_load( &args[0], resources ), args, 0 );
+            color_device( 0, cs_load( &args[0], resources ), args, 0 );
         }
         return;
     case 'm':
@@ -822,7 +822,7 @@ static void operate( LEX *lex, const char *op, OBJ *args, int nargs )
             path_line( &path, x1, y1 );
             path_close( &path );
         } else if ( IS( "rg" ) ) {
-            colour_device( 0, &cs_devrgb, args, nargs );
+            color_device( 0, &cs_devrgb, args, nargs );
         }
         return;
     case 'S':
@@ -830,7 +830,7 @@ static void operate( LEX *lex, const char *op, OBJ *args, int nargs )
             do_stroke();
             path_done();
         } else if ( IS( "SC" ) || IS( "SCN" ) ) {
-            colour_set( 1, args, nargs );
+            color_set( 1, args, nargs );
         }
         return;
     case 's':
@@ -839,7 +839,7 @@ static void operate( LEX *lex, const char *op, OBJ *args, int nargs )
             do_stroke();
             path_done();
         } else if ( IS( "sc" ) || IS( "scn" ) ) {
-            colour_set( 0, args, nargs );
+            color_set( 0, args, nargs );
         } else if ( IS( "sh" ) ) {
             NEED( 1 );
             if ( !reading && args[0].type == T_NAME ) {
@@ -918,7 +918,7 @@ static void operate( LEX *lex, const char *op, OBJ *args, int nargs )
         return;                                     /* d0 and d1 say nothing needed here */
     case 'g':
         if ( op[1] == 0 ) {
-            colour_device( 0, &cs_devgray, args, nargs );
+            color_device( 0, &cs_devgray, args, nargs );
         } else if ( IS( "gs" ) ) {
             NEED( 1 );
             if ( args[0].type == T_NAME ) {
@@ -927,23 +927,23 @@ static void operate( LEX *lex, const char *op, OBJ *args, int nargs )
         }
         return;
     case 'G':
-        colour_device( 1, &cs_devgray, args, nargs );
+        color_device( 1, &cs_devgray, args, nargs );
         return;
     case 'R':
         if ( IS( "RG" ) ) {
-            colour_device( 1, &cs_devrgb, args, nargs );
+            color_device( 1, &cs_devrgb, args, nargs );
         }
         return;
     case 'k':
-        colour_device( 0, &cs_devcmyk, args, nargs );
+        color_device( 0, &cs_devcmyk, args, nargs );
         return;
     case 'K':
-        colour_device( 1, &cs_devcmyk, args, nargs );
+        color_device( 1, &cs_devcmyk, args, nargs );
         return;
     case 'C':
         if ( IS( "CS" ) ) {
             NEED( 1 );
-            colour_device( 1, cs_load( &args[0], resources ), args, 0 );
+            color_device( 1, cs_load( &args[0], resources ), args, 0 );
         }
         return;
     case 'D':

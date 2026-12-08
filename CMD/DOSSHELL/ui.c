@@ -82,7 +82,7 @@ static const MITEM options_items[] = {
     { "Show &Information...",      "", CMD_INFO,     "The file, the selection, the directory and the disk" },
     { NULL,                        NULL, 0,          NULL },
     { "&Display...",               "", CMD_DISPLAY,  "Text or graphics, and how many lines" },
-    { "C&olors...",                "", CMD_COLORS,   "The colour scheme" }
+    { "C&olors...",                "", CMD_COLORS,   "The color scheme" }
 };
 
 static const MITEM view_items[] = {

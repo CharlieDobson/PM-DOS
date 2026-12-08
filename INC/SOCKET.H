@@ -55,6 +55,11 @@
                                  datagrams arrive on and leave from; answer =
                                  the port.  ERR_FUNC from a TCPIP.SYS older
                                  than 2026-11-20 */
+#define SOCK_SENDURG   18     /* as SOCK_SEND, but the bytes are TCP urgent data
+                                 (BSD's MSG_OOB): the urgent pointer marks the
+                                 last of the bytes; the bytes stay in line.  TCP
+                                 only (ERR_BADDATA on UDP or TLS).  ERR_FUNC from
+                                 a TCPIP.SYS older than 2026-12-08 */
 
 /* SOCK_DHCP's one word: what to do with the lease */
 #define DHCPOP_RELEASE 1      /* give the address back and stay without one */

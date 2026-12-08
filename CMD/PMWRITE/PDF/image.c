@@ -18,7 +18,7 @@
  */
 #include "gfx.h"
 
-#define K_COLOUR    0           /* blue, green, red (and alpha, if keyed) */
+#define K_COLOR    0           /* blue, green, red (and alpha, if keyed) */
 #define K_STENCIL   1           /* one bit: paint or not */
 #define K_ALPHA     2           /* a soft mask: how much */
 
@@ -30,7 +30,7 @@ typedef struct {
     int          has_key;
     int          key[MAX_COMPS * 2];
     fx           dec[MAX_COMPS * 2];
-    uint32_t    *lut;           /* one component: each value's colour */
+    uint32_t    *lut;           /* one component: each value's color */
     unsigned int rowbytes;
     uint8_t     *raw, *pix;
     int          chans;
@@ -121,7 +121,7 @@ static void decode_row( SCALER *sc )
         return;
     }
     /* any space, any depth: each sample through its decode, each pixel
-       through the colour space */
+       through the color space */
     for ( col = 0; col < width; col++, pix += sc->chans ) {
         hit = sc->has_key;
         for ( comp = 0; comp < sc->ncomp; comp++ ) {
@@ -160,14 +160,14 @@ static void scaler_open( SCALER *sc, IN *in, int width, int height, int bpc, CSP
     sc->bpc = bpc;
     sc->cs = cs;
     sc->kind = kind;
-    sc->ncomp = kind == K_COLOUR ? cs->ncomp : 1;
+    sc->ncomp = kind == K_COLOR ? cs->ncomp : 1;
     if ( kind == K_ALPHA && cs ) {
-        sc->ncomp = cs->ncomp;                      /* a soft mask written in colour */
+        sc->ncomp = cs->ncomp;                      /* a soft mask written in color */
     }
     if ( sc->ncomp < 1 ) {
         sc->ncomp = 1;
     }
-    sc->chans = kind == K_COLOUR ? 3 : 1;
+    sc->chans = kind == K_COLOR ? 3 : 1;
     sc->dw = dw;
     sc->dh = dh;
     sc->col1 = dw;
@@ -178,9 +178,9 @@ static void scaler_open( SCALER *sc, IN *in, int width, int height, int bpc, CSP
         sc->dec[index * 2] = 0;
         sc->dec[index * 2 + 1] = FX_ONE;
     }
-    if ( kind == K_COLOUR && cs->kind == CS_INDEXED ) {
+    if ( kind == K_COLOR && cs->kind == CS_INDEXED ) {
         sc->dec[1] = I2FX( (1L << (bpc > 8 ? 8 : bpc)) - 1 );
-    } else if ( kind == K_COLOUR && cs->kind == CS_LAB ) {
+    } else if ( kind == K_COLOR && cs->kind == CS_LAB ) {
         sc->dec[1] = 100 * FX_ONE;
         sc->dec[2] = cs->range[0];
         sc->dec[3] = cs->range[1];
@@ -194,7 +194,7 @@ static void scaler_open( SCALER *sc, IN *in, int width, int height, int bpc, CSP
     }
     sc->invert = sc->dec[0] > sc->dec[1];
 
-    if ( kind == K_COLOUR && sc->ncomp == 1 ) {
+    if ( kind == K_COLOR && sc->ncomp == 1 ) {
         /* one component: every value it can have, worked out once */
         peak = (1UL << (bpc > 8 ? 8 : bpc)) - 1;
         sc->lut = (uint32_t *)pool_big( doc.page_pool, (peak + 1) * sizeof( uint32_t ) );
@@ -372,7 +372,7 @@ static IN *open_data( OBJ *holder, IN *in, int last, int *bpc, CSPACE **cs, int 
 
 void image_draw( IMGREQ *req )
 {
-    static SCALER colour, mask;
+    static SCALER color, mask;
     DICT *dict = req->dict, *mdict;
     OBJ holder, *obj, *mobj;
     ARR *decode, *key;
@@ -390,7 +390,7 @@ void image_draw( IMGREQ *req )
     int have_mask = 0, global = req->fill->alpha, filtered;
 
     /* a page that was given up may have left these as they were */
-    mem_set( &colour, 0, sizeof( colour ) );
+    mem_set( &color, 0, sizeof( color ) );
     mem_set( &mask, 0, sizeof( mask ) );
     if ( width < 1 || height < 1 || width > 32000 || height > 32000 ) {
         return;
@@ -471,9 +471,9 @@ void image_draw( IMGREQ *req )
         return;
     }
     decode = dict_get2( dict, "Decode", "D" )->type == T_ARR ? dict_get2( dict, "Decode", "D" )->u.arr : NULL;
-    scaler_open( &colour, in, width, height, bpc, cs, stencil ? K_STENCIL : K_COLOUR, decode, dw, dh );
+    scaler_open( &color, in, width, height, bpc, cs, stencil ? K_STENCIL : K_COLOR, decode, dw, dh );
 
-    /* a mask of its own: soft, a stencil, or a range of colours */
+    /* a mask of its own: soft, a stencil, or a range of colors */
     mobj = dict_get( dict, "SMask" );
     obj = dict_get( dict, "Mask" );
     if ( !stencil && mobj->type != T_STREAM && obj->type == T_STREAM ) {
@@ -506,10 +506,10 @@ void image_draw( IMGREQ *req )
         }
     } else if ( !stencil && obj->type == T_ARR ) {
         key = obj->u.arr;
-        colour.has_key = 1;
-        colour.chans = 4;
-        for ( index = 0; index < colour.ncomp * 2 && index < MAX_COMPS * 2; index++ ) {
-            colour.key[index] = (int)obj_int( arr_get( key, (unsigned int)index ) );
+        color.has_key = 1;
+        color.chans = 4;
+        for ( index = 0; index < color.ncomp * 2 && index < MAX_COMPS * 2; index++ ) {
+            color.key[index] = (int)obj_int( arr_get( key, (unsigned int)index ) );
         }
     }
 
@@ -534,8 +534,8 @@ void image_draw( IMGREQ *req )
     }
     count = last - first;
     if ( count > 0 ) {
-        colour.col0 = mask.col0 = first;
-        colour.col1 = mask.col1 = last;
+        color.col0 = mask.col0 = first;
+        color.col1 = mask.col1 = last;
         bgr = (uint8_t *)pool_big( doc.page_pool, (uint32_t)dw * 3 + 8 );
         alpha = (uint8_t *)pool_big( doc.page_pool, (uint32_t)dw + 8 );
         plain = *req->fill;
@@ -555,7 +555,7 @@ void image_draw( IMGREQ *req )
                 }
                 ypos = 0;
             }
-            if ( !scaler_next( &colour, index ) ) {
+            if ( !scaler_next( &color, index ) ) {
                 break;
             }
             if ( have_mask && !scaler_next( &mask, index ) ) {
@@ -564,16 +564,16 @@ void image_draw( IMGREQ *req )
             if ( !index ) {
                 continue;
             }
-            /* the row as the canvas wants it: colours, and how much of each */
-            row = colour.done + first * colour.chans;
-            for ( index = 0; index < count; index++, row += colour.chans ) {
+            /* the row as the canvas wants it: colors, and how much of each */
+            row = color.done + first * color.chans;
+            for ( index = 0; index < count; index++, row += color.chans ) {
                 if ( stencil ) {
                     alpha[index] = row[0];
                 } else {
                     bgr[index * 3] = row[0];
                     bgr[index * 3 + 1] = row[1];
                     bgr[index * 3 + 2] = row[2];
-                    alpha[index] = colour.has_key ? row[3] : 255;
+                    alpha[index] = color.has_key ? row[3] : 255;
                 }
                 if ( have_mask ) {
                     alpha[index] = (uint8_t)((alpha[index] * mask.done[first + index] + 127) / 255);
@@ -604,7 +604,7 @@ void image_draw( IMGREQ *req )
                     paint_row( req->cv, req->clip, &plain, ypos, xpos, xpos + count, alpha );
                 } else {
                     paint_pixels( req->cv, req->clip, ypos, xpos, count, bgr,
-                                  have_mask || colour.has_key || global != 255 ? alpha : NULL,
+                                  have_mask || color.has_key || global != 255 ? alpha : NULL,
                                   req->fill->blend );
                 }
             } else {
@@ -627,5 +627,5 @@ void image_draw( IMGREQ *req )
     if ( have_mask || mask.raw ) {
         scaler_close( &mask );
     }
-    scaler_close( &colour );
+    scaler_close( &color );
 }

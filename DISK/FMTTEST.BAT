@@ -21,7 +21,7 @@ REM and the five things FORMAT refuses.  A hard disk's side of it - the
 REM bad cluster marks /Q keeps and /C tests - needs a volume with marks
 REM in it, and no batch file can make one.
 REM
-REM Every line ends ">> %LOG%", for DIRTEST.BAT's reason.
+REM Each line appends what it prints to the file LOG names, as in DIRTEST.BAT.
 IF "%LOG%"=="" SET LOG=CON
 ECHO === FMTTEST: /U, every track >> %LOG%
 FORMAT B: /U < FMT1.KEY >> %LOG%

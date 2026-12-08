@@ -15,10 +15,10 @@
  *   A VBE LINEAR FRAME BUFFER OF 15, 16, 24 OR 32 BITS A PIXEL: the
  *   picture is still a byte a pixel, and each changed run of a line is
  *   turned into the screen's pixels through a table of 256 of them as
- *   it is copied.  A card that lists 1024x768 in high colour only is
+ *   it is copied.  A card that lists 1024x768 in high color only is
  *   served this way, and the rest of the program never knows.
  *
- *   THE VGA'S PLANES, 16 COLOURS (BIOS mode 12h, 640x480, and 6Ah,
+ *   THE VGA'S PLANES, 16 COLORS (BIOS mode 12h, 640x480, and 6Ah,
  *   800x600, on the cards that have it): four bit planes behind one
  *   64K window.  The changed lines are turned into planes in memory
  *   first and then written a plane at a time, so a whole screen costs
@@ -72,7 +72,7 @@
 /* tables too big to be in the image: one block, allocated once */
 typedef struct {
     uint8_t  font[16 * 256];
-    uint32_t rgb[256];          /* a pixel number's colour, 00RRGGBB */
+    uint32_t rgb[256];          /* a pixel number's color, 00RRGGBB */
     uint32_t packed[256];       /* ...and as the screen's own pixel */
     uint8_t  opposite[256];     /* gfx_invert's pairs */
     uint8_t  dac[256][4];       /* blue, green, red, 0: six bits each */
@@ -101,7 +101,7 @@ static uint16_t *dirty_lo, *dirty_hi;   /* a line's changed pixels: lo > hi for 
 static int have_font, tried_font;
 
 static int clip_x0, clip_y0, clip_x1, clip_y1;
-static int cover_cut = 128;    /* 16 colours: the coverage that is ink */
+static int cover_cut = 128;    /* 16 colors: the coverage that is ink */
 
 static int ptr_x, ptr_y, ptr_shape, ptr_on;
 static int cur_row, cur_col, cur_kind = CUR_HIDE, cur_color;
@@ -248,9 +248,9 @@ static unsigned int distance( uint32_t rgb, int red, int green, int blue )
            + sq( (int)(rgb & 0xFF) - blue );
 }
 
-/* The nearest of the sixteen, and on a 256-colour screen the nearer
+/* The nearest of the sixteen, and on a 256-color screen the nearer
    still of the cube's and the grey ramp's.  One of the sixteen wins a
-   tie, so that black, white and the VGA's own colours are themselves. */
+   tie, so that black, white and the VGA's own colors are themselves. */
 int gfx_rgb( uint32_t rgb )
 {
     int red = (int)((rgb >> 16) & 0xFF), green = (int)((rgb >> 8) & 0xFF), blue = (int)(rgb & 0xFF);
@@ -327,7 +327,7 @@ static int depth_of( const uint8_t *info )
         return 8;
     }
     if ( model == 6 || (model == 4 && bits > 8) ) {
-        /* direct colour: 15 is sometimes called 16 with a five-bit green */
+        /* direct color: 15 is sometimes called 16 with a five-bit green */
         if ( bits == 16 && info[0x21] == 5 ) {
             return 15;
         }
@@ -612,7 +612,7 @@ static void free_picture( void )
     car_on = 0;
 }
 
-/* one colour's bits into their place in a pixel: "size" bits of an
+/* one color's bits into their place in a pixel: "size" bits of an
    eight-bit level, "pos" bits up */
 static uint32_t field( uint32_t level, int size, int pos )
 {
@@ -622,7 +622,7 @@ static uint32_t field( uint32_t level, int size, int pos )
     return (level >> (8 - size)) << pos;
 }
 
-/* the 256 colours as this mode's pixels, from the mode's own account
+/* the 256 colors as this mode's pixels, from the mode's own account
    of where red, green and blue are */
 static void pack_colors( const uint8_t *info, int depth )
 {
@@ -764,7 +764,7 @@ void gfx_cell( int row, int col, CELL cell )
         return;
     }
     arms = box_arms( ch );
-    /* the edge lines: the text colour, or lit from the top left */
+    /* the edge lines: the text color, or lit from the top left */
     near_edge = far_edge = fg;
     if ( (cell & CELLF_FRAME) == CELLF_FRAME ) {
         near_edge = far_edge = 0;
@@ -901,7 +901,7 @@ void gfx_outline( int x, int y, int w, int h, int color )
     gfx_rect( x + w - 1, y + 1, 1, h - 2, color );
 }
 
-/* one ring of a frame: its top and left in one colour, its bottom and
+/* one ring of a frame: its top and left in one color, its bottom and
    right in another */
 static void ring( int x, int y, int w, int h, int top_left, int bottom_right )
 {
@@ -975,7 +975,7 @@ void gfx_text( int x, int y, const char *text, int len, int fg, int bg )
     mark( x0, y0, x1, y1 );
 }
 
-/* a letter of an icon as a colour: -1 for the pixel that is not there */
+/* a letter of an icon as a color: -1 for the pixel that is not there */
 static int icon_color( int ch, int ink )
 {
     switch ( ch ) {
@@ -1054,7 +1054,7 @@ void gfx_blit( int x, int y, int w, int h, const uint8_t *src, int stride )
     mark( x0, y0, x1, y1 );
 }
 
-/* a colour "level" sixteenths of the way from one to another */
+/* a color "level" sixteenths of the way from one to another */
 static int mix( uint32_t from, uint32_t to, int level )
 {
     uint32_t red = (((from >> 16) & 0xFF) * (16 - level) + ((to >> 16) & 0xFF) * level + 8) / 16;
@@ -1064,7 +1064,7 @@ static int mix( uint32_t from, uint32_t to, int level )
     return gfx_rgb( (red << 16) | (green << 8) | blue );
 }
 
-/* On a 16-colour screen a pixel is ink or it is not, and where the
+/* On a 16-color screen a pixel is ink or it is not, and where the
    line is drawn decides what thin strokes do: at 128 a stem that falls
    across two pixels, half in each, is in neither and is gone; lower,
    it is in both and two pixels wide. */
@@ -1419,7 +1419,7 @@ static void put32( uint8_t *at, uint32_t val )
 
 /* a Windows bitmap, a byte a pixel: what is in the picture, with the
    pointer, the cursor and the caret, which is what the screen was
-   sent.  A 16-colour screen shows the low four bits of a pixel, and so
+   sent.  A 16-color screen shows the low four bits of a pixel, and so
    does this. */
 int gfx_snapshot( const char *path )
 {

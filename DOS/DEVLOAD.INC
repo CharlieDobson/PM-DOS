@@ -1158,7 +1158,8 @@ dlc_out:
 ;=====================================================================
 ; dl_out - write AL to loaded device number DH.  No error return, in
 ;          keeping with every other dev_out path: the DOS character
-;          output calls this serves have never had one.
+;          output calls this serves have never had one.  A Fail moves
+;          crit_nfail, which is how 40h knows to fail (fn40).
 ;
 ; NO ERROR RETURN IS NOT THE SAME AS NO ERROR, and until v0.41 this
 ; routine treated them as the same thing: it called the driver, the
@@ -1213,7 +1214,13 @@ dl_crit:
         push    ebx
         push    esi
         and     eax,0FFh                ; the driver's own reason, which is
-        mov     esi,[dl_hdrflat]        ; already a DOS error code
+                                        ; already a DOS error code
+        mov     esi,[dl_pktflat]        ; ...and a read or a write, which
+        cmp     byte ptr [esi+REQ_CMD],DEVC_READ        ; the handler is
+        je      dlcr_read                               ; told in AH
+        mov     ah,CE_WRITE
+dlcr_read:
+        mov     esi,[dl_hdrflat]
         mov     ebx,[dl_drvseg]         ; ...and the same header as a guest's
         shl     ebx,16                  ; handler has to be shown it: BP:SI,
         or      ebx,[dl_hdroff]         ; which is a segment and an offset

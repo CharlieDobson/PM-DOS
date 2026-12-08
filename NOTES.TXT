@@ -40918,4 +40918,116 @@ x 7 on the first run, no baseline moved; NLSTESTS all rows ok.  The VM:
 HD16 patched in place by name (the kernel among them; Charlie's
 CONFIG.SYS and AUTOEXEC.BAT untouched; MD5 = BIN; booted headless with
 his CONFIG.SYS: CHKDSK clean, VER, COPY), HD32 and PMDOS copied,
-backups .bak-20261206-1931.  Not committed.
+backups .bak-20261206-1931.  Committed with the three batches before
+it as 6161673.
+
+
+=====================================================================
+THE C REVIEW, CHARLIE'S ANSWERS CARRIED OUT: WHAT MS-DOS 6.22, WINDOWS
+98 AND QBASIC 1.1 DO, MEASURED AND MATCHED (2026-12-08)
+=====================================================================
+
+The four batches left five lists of questions; Charlie answered them
+all, and this is the work of those answers, with what it turned up on
+the way.  The lists with his answers, and a report for each piece, are
+in C:\Temp\pmdos-c-apply (QUESTIONS-1..5.TXT; SETUP2, ANS1, ANS2, QB2,
+NAMES, SVC, WRT, NET3, CPCALL, XAPORT .TXT).  What is left for the next
+batch is NEXT-BATCH.TXT there.
+
+  THE KERNEL AND PMIO (they ship together, with both shells and every
+32-bit driver):
+  - A NEW NAME may not hold ':' either, and a name with + , ; = [ ] gets
+a long name and an alias as Windows makes one (A+B.TXT is A_B~1.TXT);
+a DOS program's classic call is refused such a name with 6.22's codes.
+The four truename calls (60h, 7160h CL=0, 1, 2) answer as Windows 98
+does on 46 measured paths (BIN's answered 21 to 27 of them).
+  - A WRITE THAT FAILED WAS REPORTED AS DONE.  The IDE driver never
+read the drive's status after a PIO write's last sector, and the cache
+flush that followed wiped the error: every failed ONE-sector write
+(INT 26h, 7305h as DEFRAG and SCANDISK use it, a DOS box's INT 13h, the
+cache's directory and FAT sectors) came back as written, wherever PIO
+is used - any 486's ISA or VLB controller, IDEDMA=OFF.  The status is
+read now, and the flush's own result too (a drive with no flush command
+is remembered).  A write answered Fail or Abort is not asked about
+again, as on 6.22 (the question came back for ever); a disallowed
+Ignore or Retry is Fail, a disallowed Fail is Abort; a printer or
+serial port that does not answer raises 6.22's critical error, and each
+answer gives a program what 6.22 gives.
+  - THE CLOCK LOST TICKS DURING DISK WORK (a third to two thirds of
+them, on QEMU, DOSBox-X and 86Box alike): the disk drivers' wait loops
+held interrupts off longer than a tick.  Each look at the drive lets a
+waiting interrupt in now, in ATA, AHCI and both SCSI drivers: none is
+lost.  TIME and DATE set the BIOS count as MS-DOS does.
+  - FOR DRIVERS: NDS_TICKS is a count that never goes back - not at
+midnight, not when a program sets the BIOS clock (NDS_VERSION 8) - so
+TCPIP.SYS, NETBEUI.SYS and SMBFS.SYS dropped their own; NDS_CLOCK is
+that count with the 8254's place inside the tick; a driver's CALL gets
+the calling program's owner number, and a driver that sets NDTF_ENDS is
+told when a program ends; the loader frees everything a refused driver
+took.  FOR PROGRAMS: 21h/F1h AL=2Ch hands out the active code page's
+128 Unicode values (XARC, PMWRITE and MPLAY use it, so XARC no longer
+hunts for COUNTRY.SYS and MPLAY's tags come out in the page in use),
+and AL=2Dh the fine clock.
+  THE SHELLS: a device name's colon is taken off where 6.22's
+COMMAND.COM takes it off (ECHO X > NUL: made a file called NUL:; DEL
+FOO: in COMMAND.COM asked to delete *.*); COPY, DEL, REN and
+redirection names end where 6.22 ends them; COPY onto the same file
+under another spelling is refused (CMD.EXE overwrote its source in 10
+of 11 forms); a .BAT takes quoted long names as Windows 98's
+COMMAND.COM does, a line with no quote reading exactly as before, and
+IF in a .BAT follows 6.22's rule; "Stopped by Fail" where 6.22 says
+"Fail on INT 24".  COMMAND.COM's truename buffers were 96 bytes for a
+call that writes 128.
+  THE NETWORK: one DP8390.C for NE2000 and WD80X3; a seed pool in
+TCPIP.SYS stirred by frames and calls, and TCP sequence numbers from a
+keyed hash of the connection (RFC 6528); an ended program's sockets
+are closed (they were held for good); 16 sockets; urgent data, which
+FTP's ABOR now uses; a local port is never picked twice.  SMBFS
+answers a server that is gone with 54 and a listing that broke off
+with 21, as Windows for Workgroups' redirector was measured to, and no
+longer hands out part of a listing as the whole.  SMBSRV answers an
+empty match as Windows does, announces and serves large reads and
+writes, and keeps a second NetBEUI listen.  The SMB2 half of batch 3's
+"missing name" fix is now proven against a Windows share.  The test
+hosts take the share's password from the command line or PMSMBPASS.
+  SETUP: its words moved to a far segment and each half lost the code
+only the other can reach - the 16-bit data group has 19K free (it had
+192 bytes), SETUP.EXE 182,094.  A file that could not be written is
+offered again (Retry or Skip); ESC at a file that could not be copied
+skips that one file (never PMIO.SYS, PMDOS.SYS or CMD.EXE); the notes
+say what to do next, and the lines Setup meant to write are saved as
+CONFIG.NEW and AUTOEXEC.NEW beside the DOS files.  Run on an empty
+disk from the three Setup disks, 64MB (FAT16) and 2.5GB (FAT32):
+partition, restart, format, copy, and PM-DOS starts from C:.
+  THE PROGRAMS: DEFRAG's careful sort leaves no piece of a long name in
+front of another entry (0 of 2,548 cut runs; it was 12) and ends with
+exit code 10 when a directory was too full to sort; SCANDISK deletes
+an exact twin entry, and one that lost its long name, instead of
+copying the file (455 cut drives: every file whole, nothing left
+over); XCOPY says "Directory too large", errorlevel 6; DOSSHELL's
+viewer refuses a file too long for it.  EDIT says "The path is too
+long.", shows a long path by its end, and Change All goes on past a
+line it cannot change and names those lines.  QBASIC: KYBD:, CONS:,
+EOF() on devices, RESUME in a DEF FN, every listing rule, the errors
+for a line QBasic refuses and where they come, each checked against
+QBasic 1.1 itself - the three samples load and save byte for byte as
+QBasic writes them (they were 52, 73 and 81 lines off); a whole array
+passed as an argument no longer stops the line check; "Loading
+NAME.BAS  42%" while a program loads.  XARC takes an accented password
+through the code page; a wrong one on a 7z with an encrypted header
+says so.  "colour" is "color" everywhere a user reads it, the help
+included (20EXTERN.TXT, 21EXTERN.TXT; HELP.HLP made again, 327,360
+bytes; the parts gave HELP.HLP exactly before the change).
+  DELIVERED: one full BUILD.CMD and MKHD.CMD in the tree (BIN before it
+in C:\Temp\pmdos-c-apply\bin-baseline-before-answers-*.zip); 42 BIN
+files differ - PMDOS.SYS 202,728 (one page more), PMIO.SYS 94,864,
+CMD.EXE 44,096, COMMAND.COM 35,740, QBASIC.EXE 301,128, TCPIP.SYS
+128,436, every 32-bit driver (NDSTART changed).  RUNTESTS -All: RMTEST
+alone moved (14 clusters fewer free); a full -All -Update, then a
+plain -All: 134 x 7.  NLSTESTS all rows ok.  The VM: HD16 patched in
+place by name (41 files, HELP.HLP, TESTS\SMBTEST.EXE and 11 test batch
+files; Charlie's CONFIG.SYS and AUTOEXEC.BAT untouched; MD5 = BIN;
+booted headless with his CONFIG.SYS: CHKDSK clean), HD32, PMDOS,
+PMDOS2, PMDOS3 and TESTS copied, backups .bak-20261208-0742.  The
+XArchive trees outside this one (DU32, DU-OS2) carry the same back-end
+fixes, versions 1.2, 2.2 and 1.2, uncommitted there.

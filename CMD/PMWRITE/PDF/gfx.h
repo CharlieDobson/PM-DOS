@@ -4,7 +4,7 @@
  *
  * A PAGE IS DRAWN INTO A CANVAS, which is memory, and the screen is
  * given the canvas afterwards (VIDEO.C).  A canvas is one byte a pixel
- * (grey, for the 16-colour VGA screen) or three (blue, green, red, for
+ * (grey, for the 16-color VGA screen) or three (blue, green, red, for
  * every VBE mode), and it covers a rectangle of the page in pixels -
  * all of it when there is the memory, the part on the screen when
  * there is not.
@@ -16,14 +16,14 @@
  * WHAT IS DRAWN.  Paths filled and stroked, with dashes, joins and
  * caps; clipping to any path; text in the file's own fonts - TrueType,
  * Type 1, CFF, Type 3, simple or composite - and in a built-in face
- * where the file has none (SFONT.C); every colour space but the ones
+ * where the file has none (SFONT.C); every color space but the ones
  * below; axial and radial shadings; images through Flate, LZW, DCT,
  * CCITT and the ASCII filters, with their masks; forms within forms;
  * constant alpha, and the blend modes Multiply, Screen, Darken and
  * Lighten.
  *
  * WHAT IS NOT, and what is there instead:
- *   a tiling pattern          a tint of its colour, or a pale grey
+ *   a tiling pattern          a tint of its color, or a pale grey
  *   a mesh shading, or one    nothing
  *     that is a function of
  *     both coordinates
@@ -79,7 +79,7 @@ void view_setup( VIEW *view, PAGE *page, fx zoom, int turn );
 #define BM_SCREEN       3
 #define BM_LIGHTEN      4
 
-/* what a shape is filled with: one colour, or a colour for each pixel
+/* what a shape is filled with: one color, or a color for each pixel
    asked of "row" (a shading) */
 typedef struct PAINT PAINT;
 struct PAINT {
@@ -160,7 +160,7 @@ int   path_as_rect( const PATH *path, int *x0, int *y0, int *x1, int *y1 );
 void  path_bounds( const PATH *path, fx *x0, fx *y0, fx *x1, fx *y1 );
 
 /* ------------------------------------------------------------------ */
-/* colour                                                              */
+/* color                                                              */
 /* ------------------------------------------------------------------ */
 
 #define CS_GRAY     0
@@ -182,8 +182,8 @@ struct CSPACE {
     uint8_t   none;             /* a separation called /None: paints nothing */
     uint8_t   spare;
     CSPACE   *base;             /* Indexed: what the table was in; Separation:
-                                   the alternate; Pattern: the colour's space */
-    uint32_t *table;            /* Indexed: finished colours, 00RRGGBB */
+                                   the alternate; Pattern: the color's space */
+    uint32_t *table;            /* Indexed: finished colors, 00RRGGBB */
     int       hival;
     FUNC     *tint;
     fx        range[4];         /* Lab: a and b */
@@ -399,12 +399,12 @@ typedef struct {
     const FMAT *fm;
     CANVAS *cv;
     const CLIP *clip;
-    const PAINT *fill;          /* a stencil's colour; and any image's alpha */
+    const PAINT *fill;          /* a stencil's color; and any image's alpha */
 } IMGREQ;
 
 void  image_draw( IMGREQ *req );
 
-/* SHADE.C: a shading, which is a colour for every point */
+/* SHADE.C: a shading, which is a color for every point */
 typedef struct SHADE SHADE;
 
 SHADE *shade_load( OBJ *shading, const RMAT *ctm, DICT *res );

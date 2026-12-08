@@ -26,13 +26,13 @@
  *                 program without saving or asking anything.  It must
  *                 not return.
  *
- * COLOURS are all in one PALETTE, "pal".  There are two looks and
+ * COLORS are all in one PALETTE, "pal".  There are two looks and
  * ui_look picks the one for the screen: on a text screen Word for
  * DOS's - a grey menu bar and grey dialogs over a blue document, black
  * for what is lit, a cyan line for messages; on a graphics screen
  * Word 6's - light grey bars and dialogs with edges that stand out,
  * navy for titles and for what is selected, a white page on a darker
- * grey desk.  The application takes the colours of its own parts from
+ * grey desk.  The application takes the colors of its own parts from
  * the same place: the attributes for its cells, and the pixel numbers
  * (px_...) for what it draws in its panes.
  */
@@ -59,10 +59,10 @@ extern const char *ui_name;
 extern void (*ui_help)( const char *topic );
 
 /* ------------------------------------------------------------------ */
-/* colours                                                             */
+/* colors                                                             */
 /* ------------------------------------------------------------------ */
 typedef struct {
-    /* cells: attributes (text colour in the low half, background in
+    /* cells: attributes (text color in the low half, background in
        the high half) */
     uint8_t desk;           /* the screen where nothing else is */
     uint8_t title;          /* a title bar: the program's, a dialog's on a graphics screen */
@@ -110,7 +110,7 @@ extern PALETTE pal;
 /* LOOK_AUTO is the look that goes with the screen (LOOK_TEXT or
    LOOK_GRAPHICS by gfx_on) and is what to call after disp_init and
    after every mode change; LOOK_MONO is a text screen in black, white
-   and bright white for a display with no colour.  A look that was
+   and bright white for a display with no color.  A look that was
    asked for by name stays until another is. */
 enum { LOOK_AUTO, LOOK_TEXT, LOOK_GRAPHICS, LOOK_MONO };
 void  ui_look( int look );
@@ -331,6 +331,9 @@ int   msg_box2( const char *line1, const char *line2, int buttons );
 void  msg_error( const char *what, int rc );
 const char *err_text( int rc );
 
+/* "The path is too long." under the end of "path" */
+void  msg_too_long( const char *path );
+
 /* One line asked for: a title, a label before the field, and the text,
    which starts as "buf" holds it.  "width" is the field's, in cells.
    -> 1 for OK, 0 for Cancel (and buf as it was). */
@@ -339,6 +342,7 @@ int   input_box( const char *title, const char *label, char *buf, int max, int w
 /* A box that says what is going on while it goes on: no buttons, drawn
    and sent at once.  The next redraw of the screen leaves it out. */
 void  busy_show( const char *line1, const char *line2 );
+void  busy_path( const char *what, const char *path );     /* the path shown by its end */
 
 /* ------------------------------------------------------------------ */
 /* a scroll bar down a column of cells                                 */

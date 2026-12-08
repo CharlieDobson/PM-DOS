@@ -14,7 +14,9 @@
  * THE DISKS.  Every Setup disk carries a file named in SETUP.INF's
  * [disks], DISK1 on disk 1 and so on, and that is what Setup looks for.
  * A wrong disk brings the same request back, as 6.22's did.  A source
- * that is not a diskette has all the tags or is not a Setup source.
+ * that is not a diskette has all the tags; should one be missing, the
+ * files of that disk are tried all the same, and a file that is not
+ * there gets its own error box (copy_all).
  *
  * PACKED FILES are SZDD, the format MS-DOS 5's EXPAND reads: a 14-byte
  * header, then LZSS with a 4K window that starts full of spaces and is
@@ -415,12 +417,16 @@ int copy_rootdest( const INFFILE *file, char *dest, int max )
     return 1;
 }
 
-/* A file that could not be read or written.  -> 1 = ENTER, try again;
-   0 = ESC, go on without it */
-int copy_retry_box( const char *fmt, const char *name )
+/* A file that could not be read or written.  ENTER tries again.  ESC
+   does what "esc" says - skips the one file (tx_cperr_skip), or goes on
+   without the Uninstall disk - and with "esc" NULL, for a file PM-DOS
+   can't start without, ESC is not offered: F3 is the way out.
+   -> 1 = ENTER, try again; 0 = ESC */
+int copy_retry_box( const char *fmt, const char *name, const char *esc )
 {
-    static const int keys[] = { K_ENTER, K_ESC, 0 };
-    char line[80];
+    static const int retry_esc[] = { K_ENTER, K_ESC, 0 };
+    static const int retry[] = { K_ENTER, 0 };
+    char line[PATHLEN + 40];
     DLG dlg;
 
     sfmt( line, sizeof( line ), fmt, name );
@@ -428,10 +434,26 @@ int copy_retry_box( const char *fmt, const char *name )
     dlg_blank( &dlg );
     dlg_para( &dlg, line );
     dlg_blank( &dlg );
+    if ( esc == NULL ) {
+        dlg_para( &dlg, tx_cperr_need );
+        dlg_blank( &dlg );
+    }
     dlg_para( &dlg, tx_cperr_retry );
-    dlg_para( &dlg, tx_cperr_skip );
+    dlg_para( &dlg, esc ? esc : tx_exit_f3 );
     dlg_blank( &dlg );
-    return dlg_run( &dlg, A_BAR, tx_keys_retry, keys, 1 ) == K_ENTER;
+    return dlg_run( &dlg, A_BAR, esc ? tx_keys_retry : tx_keys_retry_x,
+                    esc ? retry_esc : retry, 1 ) == K_ENTER;
+}
+
+/* The files PM-DOS cannot start without: the two system files the boot
+   code loads (S and F in SETUP.LST: PMIO.SYS and PMDOS.SYS) and the
+   interpreter, the DOS file with a copy in the root (R: CMD.EXE).  The
+   error box for one of them offers no ESC; a startup floppy needs the
+   same three. */
+int file_needed( const INFFILE *file )
+{
+    return (file->flags & FF_ROOTTOO) ||
+           (file->flags & (FF_SYSTEM | FF_FLOPPY)) == (FF_SYSTEM | FF_FLOPPY);
 }
 
 /* After a read error, before the source is read again: a diskette may
@@ -515,7 +537,8 @@ static int copy_try( const INFFILE *file, const char *dest, int quiet )
 }
 
 /* One file from the source to "dest", expanded on the way if packed.
-   On an error the user picks: try again, or go on without the file.
+   On an error the user picks: try again, or skip the file - but for
+   one PM-DOS can't start without, only try again (or F3).
    -> 0 done, 1 not done (the user was told unless "quiet") */
 int copy_one( const INFFILE *file, const char *dest, int quiet )
 {
@@ -530,7 +553,8 @@ int copy_one( const INFFILE *file, const char *dest, int quiet )
             return 1;
         }
         again = copy_retry_box( rc == 2 ? tx_cperr_write : tx_cperr_read,
-                                rc == 2 ? dest : file->src );
+                                rc == 2 ? dest : file->src,
+                                file_needed( file ) ? NULL : tx_cperr_skip );
         if ( rc == 1 ) {
             source_again();             /* either way: the next file too */
         }
@@ -648,11 +672,16 @@ static void copy_screen( void )
 
 /* Every file to drive C:, disk by disk.  The directory is made first;
    on an upgrade the old command each new one replaces is moved out of
-   the way (UNDO.C) before the new one is written.  -> 0 when all went */
+   the way (UNDO.C) before the new one is written.
+   A file the user skips at its error box is marked FF_MISSED and the
+   copy goes on with the next file.  A source that is not a diskette
+   and lacks a disk's tag file is read all the same: each file of that
+   disk it does not have gets its own box, which names the file.
+   -> how many files were not copied, 0 = every one */
 int copy_all( void )
 {
     char dest[PATHLEN];
-    int disk, i;
+    int disk, i, missed = 0;
     INFFILE *file;
 
     gauge_done = 0;
@@ -668,14 +697,10 @@ int copy_all( void )
             if ( file->disk != disk || !file_wanted( file ) ) {
                 continue;
             }
-            /* the next disk: asked for when it is a diskette, and its
-               billboard put up once it is in */
+            /* the next disk: a diskette is asked for until it is in, and
+               its billboard put up */
             if ( disk_now != disk || copy_disk != disk ) {
-                while ( disk_now != disk && disk_wanted( disk ) ) {
-                    if ( !copy_retry_box( tx_cperr_read, inf.disktag[disk] ) ) {
-                        return 1;
-                    }
-                }
+                disk_wanted( disk );
                 copy_disk = disk;
                 copy_screen();
             }
@@ -683,20 +708,63 @@ int copy_all( void )
             if ( opt.upgrade && file->where == WH_DOS ) {
                 undo_save( dest );
             }
-            if ( copy_one( file, dest, 0 ) ) {
-                gauge_done += file->size;       /* skipped: count it anyway */
-            }
             /* ...and its root copy, from the same disk.  An upgrade does
-               not keep an old file of that name: no DOS has one there */
-            if ( copy_rootdest( file, dest, sizeof( dest ) ) && copy_one( file, dest, 0 ) ) {
+               not keep an old file of that name: no DOS has one there.
+               A file skipped is counted by the gauge all the same, and
+               so is the root copy that goes with it */
+            if ( copy_one( file, dest, 0 ) ) {
                 gauge_done += file->size;
+                if ( copy_rootdest( file, dest, sizeof( dest ) ) ) {
+                    gauge_done += file->size;
+                }
+                file->flags |= FF_MISSED;
+                missed++;
+            } else if ( copy_rootdest( file, dest, sizeof( dest ) ) && copy_one( file, dest, 0 ) ) {
+                gauge_done += file->size;
+                file->flags |= FF_MISSED;
+                missed++;
             }
             copy_screen();
         }
     }
     gauge_done = gauge_total;
     copy_screen();
-    return 0;
+    return missed;
+}
+
+/* "Setup could not copy all of the PM-DOS files. Files not copied:
+   EDIT.EXE, HELP.HLP and 3 more." - the files skipped (FF_MISSED), the
+   first six by name */
+void copy_missed_text( char *text, int max )
+{
+    char names[6 * 14 + 24], more[12];
+    int i, count = 0, shown = 0, len;
+
+    names[0] = 0;
+    for ( i = 0; i < inf.nfiles; i++ ) {
+        if ( inf.file[i].flags & FF_MISSED ) {
+            count++;
+        }
+    }
+    for ( i = 0; i < inf.nfiles && shown < 6; i++ ) {
+        if ( !(inf.file[i].flags & FF_MISSED) ) {
+            continue;
+        }
+        if ( shown ) {
+            str_catn( names, shown == count - 1 ? tx_and : ", ", sizeof( names ) );
+        }
+        str_catn( names, inf.file[i].dst, sizeof( names ) );
+        shown++;
+    }
+    if ( count > shown ) {
+        sfmt( more, sizeof( more ), tx_more, count - shown );
+        str_catn( names, tx_and, sizeof( names ) );
+        str_catn( names, more, sizeof( names ) );
+    }
+    str_cpyn( text, tx_copy_part, max );
+    str_catn( text, " ", max );
+    len = str_len( text );
+    sfmt( text + len, max - len, tx_copy_names, names );
 }
 
 /* ------------------------------------------------------------------ */

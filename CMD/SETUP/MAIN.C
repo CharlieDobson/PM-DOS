@@ -35,8 +35,11 @@
 
 CHOICES opt;
 static char title[64];
+#if HALF32
 static int  made_partition;             /* Setup made it this run, or the */
                                         /* run before the restart         */
+#endif
+static int  undo_made;                  /* the Uninstall disk was made    */
 
 const char *setup_title( void )
 {
@@ -197,6 +200,9 @@ static int choice_page( const char *para1, const char *para2,
     return ui_list( &list );
 }
 
+#if HALF32
+/* The partitioning and the format, the 32-bit half's alone (PLAT.H) */
+
 /* the restart after the partition is written */
 static void restart_box( void )
 {
@@ -254,6 +260,7 @@ static void format_drive( void )
         cannot( tx_cant_format );
     }
 }
+#endif
 
 /* "1,234 KB", or "1,234 MB" from ten megabytes up */
 static void size_text( char *buf, int max, uint32_t kb )
@@ -310,6 +317,14 @@ static void packed_text( char *text, int max )
    the 16-bit half, which runs from that drive, says how. */
 static void packed_page( void )
 {
+#if !HALF32
+    char para[400];
+
+    packed_text( para, sizeof( para ) );
+    str_catn( para, " ", sizeof( para ) );
+    str_catn( para, tx_pk_16, sizeof( para ) );
+    cannot_text( para );
+#else
     static const int keys[] = { 'Y', 'y', K_ESC, 0 };
     const char *items[2];
     char para[400], para2[300], item0[60];
@@ -317,11 +332,6 @@ static void packed_page( void )
     int key;
 
     packed_text( para, sizeof( para ) );
-    if ( !(plat_caps & PC_PARTITION) ) {
-        str_catn( para, " ", sizeof( para ) );
-        str_catn( para, tx_pk_16, sizeof( para ) );
-        cannot_text( para );
-    }
     sfmt( para2, sizeof( para2 ), tx_pk_2, 'A' + tgt.drive, 'A' + tgt.drive );
     sfmt( item0, sizeof( item0 ), tx_pk_item, 'A' + tgt.drive );
     items[0] = item0;
@@ -350,7 +360,16 @@ static void packed_page( void )
     }
     format_drive();
     tgt.packed = PK_NONE;
+#endif
 }
+
+/* The second item of the upgrade and reinstall pages: the 32-bit half
+   can leave for FDISK, the 16-bit half only leave */
+#if HALF32
+#define ITEM_LEAVE      tx_item_fdisk
+#else
+#define ITEM_LEAVE      tx_item_exit
+#endif
 
 /* Get drive C: ready, or decide it is.  Comes back when the settings
    are next; restarts or leaves otherwise. */
@@ -358,7 +377,6 @@ static void prepare_disk( void )
 {
     const char *items[2];
     char item0[70], para[300];
-    int full_32 = (plat_caps & PC_PARTITION) != 0;
 
     ui_working( tx_checking );
     disk_examine();
@@ -371,14 +389,24 @@ static void prepare_disk( void )
     }
 
     switch ( tgt.state ) {
+#if !HALF32
+    /* the 16-bit half installs over a DOS that runs, or on a drive that
+       DOS formatted and holds no system */
     case TG_NODISK:
-        cannot( full_32 ? tx_cant_nodisk : tx_cant_nodos );
+    case TG_EMPTY:
+    case TG_FREE:
+    case TG_FULL:
+    case TG_RAW:
+        cannot( tx_cant_nodos );
+        break;
+    case TG_BLANK:
+        break;
+#else
+    case TG_NODISK:
+        cannot( tx_cant_nodisk );
         break;
     case TG_EMPTY:
     case TG_FREE:
-        if ( !full_32 ) {
-            cannot( tx_cant_nodos );
-        }
         items[0] = tx_unal_item;
         items[1] = tgt.state == TG_EMPTY ? tx_item_exit : tx_item_fdisk;
         if ( choice_page( tx_unal_1, tx_unal_2, items, 2, tx_keys_ehx,
@@ -391,12 +419,9 @@ static void prepare_disk( void )
         restart_box();
         break;
     case TG_FULL:
-        cannot( full_32 ? tx_cant_full : tx_cant_nodos );
+        cannot( tx_cant_full );
         break;
     case TG_RAW:
-        if ( !full_32 ) {
-            cannot( tx_cant_nodos );
-        }
         made_partition = disk_marked();
         if ( !made_partition ) {
             sfmt( para, sizeof( para ), tx_raw_1, 'A' + tgt.drive );
@@ -410,20 +435,20 @@ static void prepare_disk( void )
         }
         format_drive();
         break;
-    case TG_BLANK:
-        if ( full_32 ) {
-            char free_text[24];
-            size_text( free_text, sizeof( free_text ), tgt.free_kb );
-            sfmt( para, sizeof( para ), tx_inst_1, 'A' + tgt.drive, free_text );
-            sfmt( item0, sizeof( item0 ), tx_inst_item, 'A' + tgt.drive );
-            items[0] = item0;
-            items[1] = tx_item_fdisk;
-            if ( choice_page( para, tx_inst_2, items, 2, tx_keys_ehx,
-                              tx_h_inst, tx_h_inst_text ) != 0 ) {
-                leave( 2 );
-            }
+    case TG_BLANK: {
+        char free_text[24];
+        size_text( free_text, sizeof( free_text ), tgt.free_kb );
+        sfmt( para, sizeof( para ), tx_inst_1, 'A' + tgt.drive, free_text );
+        sfmt( item0, sizeof( item0 ), tx_inst_item, 'A' + tgt.drive );
+        items[0] = item0;
+        items[1] = tx_item_fdisk;
+        if ( choice_page( para, tx_inst_2, items, 2, tx_keys_ehx,
+                          tx_h_inst, tx_h_inst_text ) != 0 ) {
+            leave( 2 );
         }
         break;
+    }
+#endif
     case TG_MSDOS: {
         char para2[300];
         sfmt( para, sizeof( para ), tx_upg_1, tgt.sysname, 'A' + tgt.drive );
@@ -431,7 +456,7 @@ static void prepare_disk( void )
               "OLD_DOS" );
         sfmt( item0, sizeof( item0 ), tx_upg_item, tgt.sysname );
         items[0] = item0;
-        items[1] = full_32 ? tx_item_fdisk : tx_item_exit;
+        items[1] = ITEM_LEAVE;
         if ( choice_page( para, para2, items, 2, tx_keys_ehx,
                           tx_h_upg, tx_h_upg_text ) != 0 ) {
             leave( 2 );
@@ -456,7 +481,7 @@ static void prepare_disk( void )
             sfmt( para, sizeof( para ), tx_re_1, 'A' + tgt.drive );
         }
         items[0] = up ? tx_up_item : tgt.pmver > mine ? tx_re_newer_item : tx_re_item;
-        items[1] = full_32 ? tx_item_fdisk : tx_item_exit;
+        items[1] = ITEM_LEAVE;
         if ( choice_page( para, NULL, items, 2, tx_keys_ehx,
                           up ? tx_h_up : tx_h_re, up ? tx_h_up_text : tx_h_re_text ) != 0 ) {
             leave( 2 );
@@ -1043,9 +1068,11 @@ static int windows_page( int only )
     }
 }
 
+#if HALF32
 /* SETUP /W: the Windows support for a PM-DOS that is installed, after
    Windows came.  No restart: the files are PM-DOS's own and Windows
-   reads its settings when it starts. */
+   reads its settings when it starts.  The 32-bit half's alone: the
+   16-bit half refuses /W before its screen opens. */
 static void windows_only( void )
 {
     char path[PATHLEN];
@@ -1073,13 +1100,17 @@ static void windows_only( void )
     opt.win_change = windows_page( 1 );
     /* Windows' settings never name files that were not copied */
     if ( copy_all() ) {
-        cannot_text( tx_copy_part );
+        char text[400];
+        copy_missed_text( text, sizeof( text ) );
+        note_add( text, sizeof( text ), tx_w_again );
+        cannot_text( text );
     }
     if ( opt.win_change && win_apply() ) {
         cannot_text( tx_w_cant );
     }
     plat_flush();
 }
+#endif
 
 /* ------------------------------------------------------------------ */
 /* the end                                                             */
@@ -1119,6 +1150,7 @@ static int kept_text( char *text, int max )
     return 1;
 }
 
+#if HALF32
 /* the last box of SETUP /W: no restart */
 static void windows_done( void )
 {
@@ -1141,48 +1173,212 @@ static void windows_done( void )
     dlg_blank( &dlg );
     dlg_run( &dlg, A_NOTE, tx_keys_e, keys, 0 );
 }
+#endif
 
-/* CONFIG.SYS or AUTOEXEC.BAT that Setup could not write (CF_ bits),
-   named before the last box */
-static void cfg_failed( int bad )
+/* One try at one of drive C:'s files: "which" is CF_CONFIG, CF_AUTOEXEC,
+   or CF_NET for Networking's lines in CONFIG.SYS.  What is written is
+   decided by what is on the drive: another DOS's files are upgraded, a
+   PM-DOS's get only a changed country or keyboard, a new system gets
+   SETUP.INF's.  0 = written, or nothing to write */
+static int cfg_step( int which )
 {
-    char names[48], one[20], text[120];
+    if ( which == CF_NET ) {
+        return cfg_net();
+    }
+    if ( tgt.state == TG_MSDOS ) {
+        return cfg_upgrade( 1, which );
+    }
+    if ( tgt.state == TG_PMDOS ) {
+        return opt.nls_changed ? cfg_upgrade( 0, which ) : 0;
+    }
+    return cfg_write_new( which );
+}
+
+/* CONFIG.SYS, AUTOEXEC.BAT and Networking's lines, each offered again
+   while it fails (cfg_retry).  Networking's lines go only in a new system
+   and over another DOS - a PM-DOS upgrade keeps its CONFIG.SYS as it is -
+   and not into a CONFIG.SYS the user skipped, which stays as it was.
+   -> the CF_ bits of what was not written */
+static int cfg_files( void )
+{
+    char path[20];
+    int which, bad = 0;
+
+    for ( which = CF_CONFIG; which <= CF_NET; which <<= 1 ) {
+        if ( which == CF_NET && (!opt.want_net || tgt.state == TG_PMDOS) ) {
+            continue;
+        }
+        if ( which == CF_NET && (bad & CF_CONFIG) ) {
+            if ( inf.nnetcfg && !cfg_has_device( "TCPIP.SYS" ) ) {
+                bad |= CF_NET;          /* named in the note instead */
+            }
+            continue;
+        }
+        sfmt( path, sizeof( path ), "%c:\\%s", 'A' + tgt.drive,
+              which == CF_AUTOEXEC ? "AUTOEXEC.BAT" : "CONFIG.SYS" );
+        if ( cfg_retry( cfg_step, which, path ) ) {
+            bad |= which;
+        }
+    }
+    return bad;
+}
+
+/* What could not be written is saved whole in the PM-DOS directory - the
+   lines meant for CONFIG.SYS as CONFIG.NEW, for AUTOEXEC.BAT as
+   AUTOEXEC.NEW - for the user to copy into place once PM-DOS starts.
+   The same calls write them (cfg_save_to), reading the files in the root
+   as they are.  Networking's lines go into a CONFIG.NEW only with the
+   rest of the file: never into one without the SHELL= line.  A NAME.NEW
+   a Setup before left is cleared first.  No box here: what cannot be
+   saved is left out of the note, which then reads as before.
+   -> the CF_ bits saved */
+static int cfg_save_new( int bad )
+{
+    char dir[PATHLEN], path[PATHLEN];
+    int saved = 0;
+
+    str_cpyn( dir, opt.dosdir, sizeof( dir ) );
+    dir[0] = (char)('A' + tgt.drive);   /* the directory as it is now */
+    if ( bad & (CF_CONFIG | CF_NET) ) {
+        path_join( path, dir, "CONFIG.NEW", sizeof( path ) );
+        attr_off( path );
+        plat_delete( path );
+    }
+    if ( bad & CF_AUTOEXEC ) {
+        path_join( path, dir, "AUTOEXEC.NEW", sizeof( path ) );
+        attr_off( path );
+        plat_delete( path );
+    }
+    cfg_save_to( dir );
+    if ( (bad & CF_CONFIG) && cfg_step( CF_CONFIG ) == 0 ) {
+        saved |= CF_CONFIG;
+    }
+    if ( (bad & CF_NET) && ((saved & CF_CONFIG) || !(bad & CF_CONFIG)) &&
+         cfg_step( CF_NET ) == 0 ) {
+        saved |= CF_NET;
+    }
+    if ( (bad & CF_AUTOEXEC) && cfg_step( CF_AUTOEXEC ) == 0 ) {
+        saved |= CF_AUTOEXEC;
+    }
+    cfg_save_to( NULL );
+    return saved;
+}
+
+/* "Setup saved the lines it meant to write in C:\DOS\CONFIG.NEW. Once
+   PM-DOS starts, type COPY C:\DOS\CONFIG.NEW C:\CONFIG.SYS." */
+static void saved_step( char *text, int max, const char *saved, const char *name )
+{
+    char from[PATHLEN], to[20], para[300];
+
+    path_join( from, opt.dosdir, saved, sizeof( from ) );
+    sfmt( to, sizeof( to ), "%c:\\%s", tgt.final, name );
+    sfmt( para, sizeof( para ), tx_fix_saved, from, from, to );
+    note_add( text, max, para );
+}
+
+/* The note after CONFIG.SYS or AUTOEXEC.BAT could not be written (CF_
+   bits "bad"), and what to do once PM-DOS starts.  A file saved as NAME.NEW
+   (CF_ bits "saved") is to be copied into place; for one that could not
+   be saved: the line CONFIG.SYS needs to find the system, the lines of
+   Networking, the PATH - or, for a PM-DOS reinstalled, Setup again for
+   the country and keyboard */
+static void cfg_failed( int bad, int saved )
+{
+    char names[48], one[20], lines[400], para[400], text[900];
+    const char *dir = opt.dosdir;
+    char final = tgt.final;
+    uint16_t attr;
+    int nls = 0;
 
     if ( !bad ) {
         return;
     }
-    names[0] = 0;
-    if ( bad & CF_CONFIG ) {
-        sfmt( names, sizeof( names ), "%c:\\CONFIG.SYS", tgt.final );
-    }
-    if ( bad & CF_AUTOEXEC ) {
-        sfmt( one, sizeof( one ), "%c:\\AUTOEXEC.BAT", tgt.final );
-        if ( names[0] ) {
-            str_catn( names, tx_and, sizeof( names ) );
-        }
-        str_catn( names, one, sizeof( names ) );
-    }
+    cfg_names( names, sizeof( names ), bad, final );
     sfmt( text, sizeof( text ), tx_cant_cfg, names );
-    ui_notice( "", text, A_BAR, tx_keys_e );
+    if ( saved & (CF_CONFIG | CF_NET) ) {
+        saved_step( text, sizeof( text ), "CONFIG.NEW", "CONFIG.SYS" );
+        if ( (bad & CF_NET) && !(saved & CF_NET) ) {
+            cfg_net_text( lines, sizeof( lines ) );
+            sfmt( para, sizeof( para ), tx_fix_net, lines );
+            str_catn( text, " ", sizeof( text ) );
+            str_catn( text, para, sizeof( text ) );
+        }
+    } else if ( tgt.state == TG_PMDOS ) {
+        nls = bad & CF_CONFIG;
+    } else {
+        if ( bad & CF_CONFIG ) {
+            sfmt( para, sizeof( para ), tx_fix_cfg, dir, final, dir );
+            note_add( text, sizeof( text ), para );
+        }
+        if ( bad & CF_NET ) {
+            cfg_net_text( lines, sizeof( lines ) );
+            if ( bad & CF_CONFIG ) {
+                sfmt( para, sizeof( para ), tx_fix_net, lines );
+                str_catn( text, " ", sizeof( text ) );
+                str_catn( text, para, sizeof( text ) );
+            } else {
+                sfmt( para, sizeof( para ), tx_fix_net_only, dir, final, lines );
+                note_add( text, sizeof( text ), para );
+            }
+        }
+    }
+    if ( saved & CF_AUTOEXEC ) {
+        saved_step( text, sizeof( text ), "AUTOEXEC.NEW", "AUTOEXEC.BAT" );
+    } else if ( (bad & CF_AUTOEXEC) && tgt.state == TG_PMDOS ) {
+        nls = 1;
+    } else if ( bad & CF_AUTOEXEC ) {
+        /* with no AUTOEXEC.BAT at all, the PATH line is a new line */
+        sfmt( one, sizeof( one ), "%c:\\AUTOEXEC.BAT", 'A' + tgt.drive );
+        sfmt( para, sizeof( para ), plat_get_attr( one, &attr ) == 0 ? tx_fix_path
+                                                                   : tx_fix_path_new,
+              dir, final, dir );
+        note_add( text, sizeof( text ), para );
+    }
+    if ( nls ) {
+        note_add( text, sizeof( text ), tx_fix_nls );
+    }
+    ui_notice_wide( text );
+}
+
+/* The note after a copy the user skipped files of: which, and what to
+   do next */
+static void copy_failed( void )
+{
+    char text[400];
+
+    copy_missed_text( text, sizeof( text ) );
+    note_add( text, sizeof( text ), tx_copy_again );
+    ui_notice_wide( text );
 }
 
 /* "whole" = every file copied and written: only then does the box say
-   PM-DOS is installed */
+   PM-DOS is installed, or the startup disk finished.  When it is not, the
+   box says so, and that the notes before it said what to finish (and,
+   after an upgrade with an Uninstall disk, that the disk puts the old DOS
+   back); the line about HELP makes room for that */
 static void complete( int floppy, int whole )
 {
     static const int keys[] = { K_ENTER, 0 };
-    char line[80], old[100], kept[300];
+    char line[200], old[100], kept[300];
     DLG dlg;
 
     dlg_start( &dlg, floppy || !whole ? "" : tx_done_title, 48 );
     dlg_blank( &dlg );
     if ( floppy ) {
-        dlg_para( &dlg, tx_fl_done );
+        dlg_para( &dlg, whole ? tx_fl_done : tx_fl_part );
         dlg_blank( &dlg );
         dlg_bullet( &dlg, tx_leave_enter );
     } else {
         sfmt( line, sizeof( line ), whole ? tx_done_1 : tx_done_part, inf.version );
+        if ( !whole ) {
+            str_catn( line, " ", sizeof( line ) );
+            str_catn( line, tx_done_steps, sizeof( line ) );
+        }
         dlg_para( &dlg, line );
+        if ( !whole && undo_made ) {
+            dlg_blank( &dlg );
+            dlg_para( &dlg, tx_done_undo );
+        }
         if ( tgt.state == TG_MSDOS ) {
             sfmt( old, sizeof( old ), tx_done_old, undo_dir() );
             dlg_blank( &dlg );
@@ -1194,8 +1390,10 @@ static void complete( int floppy, int whole )
         }
         dlg_blank( &dlg );
         dlg_bullet( &dlg, tx_done_enter );
-        dlg_blank( &dlg );
-        dlg_bullet( &dlg, tx_done_help );
+        if ( whole ) {
+            dlg_blank( &dlg );
+            dlg_bullet( &dlg, tx_done_help );
+        }
     }
     dlg_blank( &dlg );
     dlg_run( &dlg, A_NOTE, tx_keys_e, keys, 0 );
@@ -1290,31 +1488,36 @@ static void switches( int *floppy )
 
 void setup_main( void )
 {
+#if !HALF32
     char name[16];
+#endif
     int floppy = 0, resumed, stopped, bad;
 
     test_mode = plat_getenv( "SETUPTEST" ) != NULL;
     mem_set( &opt, 0, sizeof( opt ) );
+#if !HALF32
+    /* the 16-bit half is Uninstall too, under that name (UNDO.C) */
     path_name( name, plat_self(), sizeof( name ) );
     if ( !str_icmp( name, "UNINSTAL.EXE" ) ) {
         plat_exit( uninstall_main() );
     }
+#endif
     switches( &floppy );
 
-    if ( !(plat_caps & PC_32BIT) ) {
-        if ( opt.win_only ) {
-            say_and_go( tx_w_16 );      /* /W is for a PM-DOS installed */
-        }
-        if ( !plat_cpu386() ) {
-            say_and_go( tx_need386 );
-        }
-        if ( plat_windows() ) {
-            say_and_go( tx_inwin );
-        }
-        if ( plat_pmdos() ) {
-            say_and_go( tx_onrmdos );   /* PM-DOS's real-mode DOS */
-        }
+#if !HALF32
+    if ( opt.win_only ) {
+        say_and_go( tx_w_16 );          /* /W is for a PM-DOS installed */
     }
+    if ( !plat_cpu386() ) {
+        say_and_go( tx_need386 );
+    }
+    if ( plat_windows() ) {
+        say_and_go( tx_inwin );
+    }
+    if ( plat_pmdos() ) {
+        say_and_go( tx_onrmdos );       /* PM-DOS's real-mode DOS */
+    }
+#endif
     if ( source_find() ) {
         say_and_go( tx_noinf );
     }
@@ -1352,6 +1555,8 @@ void setup_main( void )
           inf.product, inf.version );
     scr_open();
 
+    resumed = 0;
+#if HALF32
     if ( opt.win_only ) {
         windows_only();
         windows_done();
@@ -1361,22 +1566,20 @@ void setup_main( void )
     /* Started again after the restart that follows the partitioning:
        Setup's own partition, not yet formatted, goes straight to the
        format, without the welcome - as 6.22's second pass did */
-    resumed = 0;
-    if ( !floppy && (plat_caps & PC_PARTITION) ) {
+    if ( !floppy ) {
         disk_examine();
         resumed = tgt.state == TG_RAW && disk_marked();
     }
+#endif
     if ( !floppy && !resumed && welcome() == 2 ) {
         floppy = 1;
         sfmt( title, sizeof( title ), tx_title_floppy, inf.product, inf.version );
     }
     if ( floppy ) {
         settings( 1 );
-        if ( floppy_install() ) {
-            leave( 1 );
-        }
-        complete( 1, 1 );
-        leave( 0 );
+        stopped = floppy_install();     /* 1: its note said what is missing */
+        complete( 1, !stopped );
+        leave( stopped ? 1 : 0 );
     }
 
     prepare_disk();
@@ -1404,36 +1607,27 @@ void setup_main( void )
             cannot( tx_cant_boot );
         }
         if ( !opt.no_uninstall ) {
-            undo_disk();
+            undo_made = undo_disk() == 0;
         }
     }
-    /* A copy that was stopped, or a CONFIG.SYS or AUTOEXEC.BAT that could
-       not be written, is said, and the last box does not say PM-DOS is
-       installed */
+    /* Files the user skipped, or a CONFIG.SYS or AUTOEXEC.BAT that could
+       not be written, are named with what to do about them, and the last
+       box does not say PM-DOS is installed */
     stopped = copy_all();
     if ( stopped ) {
-        ui_notice( "", tx_copy_part, A_BAR, tx_keys_e );
+        copy_failed();
     }
-    if ( tgt.state == TG_MSDOS ) {
-        bad = cfg_upgrade( 1 );
-    } else if ( tgt.state == TG_PMDOS ) {
-        bad = opt.nls_changed ? cfg_upgrade( 0 ) : 0;
-    } else {
-        bad = cfg_write_new();
-    }
-    /* Networking's lines go in a new system and over another DOS; a
-       PM-DOS upgrade keeps its CONFIG.SYS as it is */
-    if ( opt.want_net && tgt.state != TG_PMDOS ) {
-        bad |= cfg_net();
-    }
-    cfg_failed( bad );
+    bad = cfg_files();
+    cfg_failed( bad, bad ? cfg_save_new( bad ) : 0 );
     if ( opt.want_win && opt.win_change && win_apply() ) {
         ui_notice( "", tx_w_cant, A_BAR, tx_keys_e );
     }
     if ( disk_bootable() ) {
         cannot( tx_cant_boot );
     }
+#if HALF32
     disk_activate( made_partition );
+#endif
     undo_finish();
     plat_flush();
     remove_disks();

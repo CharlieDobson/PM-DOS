@@ -19,9 +19,10 @@
 ;                                        0 and *answer is EAX, else ERR_*
 ;   int  nd_irq( u32 line )              1: the device was asking
 ;   void nd_tick( void )
-; and gets nds_alloc, nds_free, nds_print, nds_ticks, nds_bus,
-; nds_irqhook, nds_irqunhook, nds_tickhook, nds_tickunhook, and the
-; kernel's row in nds_row.
+; and gets nds_alloc, nds_free, nds_print, nds_ticks, nds_clock,
+; nds_bus, nds_irqhook, nds_irqunhook, nds_tickhook, nds_tickunhook,
+; the kernel's row in nds_row, and in nds_caller whose call nd_call is
+; answering.
 ;
 ; ES IS MADE DS at every entry, because C compiled flat assumes it
 ; and the kernel promises it only at INIT.  The C side preserves
@@ -60,6 +61,7 @@
         public  _nds_alloc, _nds_free, _nds_print, _nds_ticks, _nds_bus
         public  _nds_irqhook, _nds_irqunhook, _nds_tickhook, _nds_tickunhook
         public  _nds_niccount, _nds_niccall, _nds_sockcall, _nds_flagcall
+        public  _nds_clock
 
 ;=====================================================================
 ; THE ENTRIES - the kernel's register contracts, into C
@@ -103,11 +105,20 @@ _ndv_halt:
         ret
 
 ;--- CALL: EBX = the function, EDI -> the buffer, ECX = its length,
-;--- ESI -> the row -> EAX, or CF and AX = ERR_*
+;--- ESI -> the row, EDX = whose call it is -> EAX, or CF and AX = ERR_*.
+;--- EDX goes into nds_caller for the length of the call; from a kernel
+;--- before NDS_VERSION 8 it means nothing, and nds_caller is 0.
 _ndv_call:
         push    ds
         pop     es
         cld
+        mov     eax,[nds_services]
+        cmp     word ptr [eax+NDS_VER],8
+        jae     ndc_who
+        xor     edx,edx
+ndc_who:
+        push    dword ptr [_nds_caller] ; the outer call's, if one is open
+        mov     [_nds_caller],edx
         mov     dword ptr [nds_answer],0
         push    OFFSET nds_answer
         push    ecx
@@ -115,6 +126,7 @@ _ndv_call:
         push    ebx
         call    _nd_call
         add     esp,16
+        pop     dword ptr [_nds_caller]
         or      eax,eax
         jnz     ndv_error
         mov     eax,[nds_answer]
@@ -184,10 +196,41 @@ _nds_print:
         pop     esi
         ret
 
-;--- u32 nds_ticks( void )
+;--- u32 nds_ticks( void ) - since NDS_VERSION 8 a count that goes on
+;--- past midnight; before it, 40:6C
 _nds_ticks:
         mov     edx,[nds_services]
         call    dword ptr [edx+NDS_TICKS]
+        ret
+
+;--- u32 nds_clock( u32 *into, u32 *bios ) - the tick count, and into
+;--- *into how far into the tick in counts of the timer's 1,193,182 Hz
+;--- input, into *bios 40:6C, all three read together; either pointer
+;--- may be 0.  From a kernel before NDS_VERSION 8: nds_ticks() and 0
+;--- into the tick
+_nds_clock:
+        mov     edx,[nds_services]
+        cmp     word ptr [edx+NDS_VER],8
+        jb      nck_old
+        call    dword ptr [edx+NDS_CLOCK]       ; -> EAX, ECX, EDX
+        jmp     short nck_put
+nck_old:
+        call    dword ptr [edx+NDS_TICKS]
+        mov     edx,eax
+        xor     ecx,ecx
+nck_put:
+        push    eax
+        mov     eax,[esp+8]                     ; into
+        or      eax,eax
+        jz      nck_nointo
+        mov     [eax],ecx
+nck_nointo:
+        mov     eax,[esp+12]                    ; bios
+        or      eax,eax
+        jz      nck_nobios
+        mov     [eax],edx
+nck_nobios:
+        pop     eax
         ret
 
 ;--- int nds_bus( REGS *regs ) - the registers in, the registers and
@@ -365,6 +408,9 @@ nds_services    dd      0               ; the kernel's table, for life
 nds_answer      dd      0               ; what nd_call answered
         public  _nds_row
 _nds_row        dd      0
+        public  _nds_caller
+_nds_caller     dd      0               ; whose CALL is running: EDX at
+                                        ; the entry (NDS_VERSION 8)
 
 ; THE LAST BYTES OF THE IMAGE, so that wlink writes the BSS out as
 ; zeroes to reach them (the link orders class D32END after BSS).

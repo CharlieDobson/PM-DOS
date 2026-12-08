@@ -44,7 +44,10 @@ cmd_dir:
         mov     byte ptr [dir_areq],0
         mov     byte ptr [dir_aexc],0
         mov     byte ptr [dir_nkeys],0
-        mov     byte ptr [dir_spec],0
+        mov     word ptr [dir_spec],0   ; both: the drive test below reads
+                                        ; [dir_spec+1], and a ':' left there
+                                        ; by "DIR C:\X" made the next plain
+                                        ; DIR "Invalid drive specification"
 
         ; DIRCMD first, so that the command line wins
         mov     byte ptr [dir_cmdtxt],0
@@ -338,6 +341,13 @@ dir_args:
         mov     si,OFFSET dir_word
         mov     di,OFFSET dir_spec
         call    strcpy
+        cmp     byte ptr [ga_quoted],0  ; DIR "Long Directory Name": its
+        je      da_plain                ; 8.3 form, which 60h and 4Eh
+        mov     si,OFFSET dir_spec      ; take (q_short), with room for
+        mov     cx,NAME_MAX - 4         ; dir_to_spec's "\*.*" - the
+        mov     al,1                    ; directories too, for 60h
+        call    q_short
+da_plain:
         pop     si
         jmp     dir_args
 da_switch:
@@ -1517,8 +1527,12 @@ vh_media    db  26 dup(0)
 dir_word    db  PATH_MAX dup(0)
 dir_spec    db  NAME_MAX dup(0)
 dir_pat     db  16 dup(0)
-dir_full    db  NAME_MAX + 16 dup(0)
-dir_cur     db  NAME_MAX + 16 dup(0)
-dir_srch    db  NAME_MAX + 16 dup(0)
-dir_line    db  NAME_MAX + 32 dup(0)
+; dir_full is 60h's answer, up to TRUE_MAX bytes, and dir_cur its
+; directory part; dir_srch is dir_cur and a pattern (dir_pat, 16), and
+; dir_line under /S /B dir_cur and a name.  Until 2026-12-07 they were
+; NAME_MAX + 16 and + 32, and a long answer ran on into the next one.
+dir_full    db  TRUE_MAX dup(0)
+dir_cur     db  TRUE_MAX dup(0)
+dir_srch    db  TRUE_MAX + 16 dup(0)
+dir_line    db  TRUE_MAX + 32 dup(0)
 dir_cmdtxt  db  LINE_MAX dup(0)

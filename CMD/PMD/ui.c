@@ -506,7 +506,7 @@ static void draw_list( DLG *dlg, CTL *ctl, int focus )
     if ( ctl->sel >= ctl->top + rows ) {
         ctl->top = ctl->sel - rows + 1;
     }
-    /* a list sits on the dialog's own colour, its chosen entry dark */
+    /* a list sits on the dialog's own color, its chosen entry dark */
     for ( index = 0; index < rows; index++ ) {
         item = ctl->top + index;
         scr_fill( top + 1 + index, left + 1, ctl->width - 2, ' ', pal.dlg );
@@ -786,7 +786,7 @@ static int list_key( DLG *dlg, CTL *ctl, int key )
         letter = ch_upper( key );
         for ( index = 1; index <= ctl->count; index++ ) {
             int at = (ctl->sel + index) % ctl->count;
-            const char *text = ctl->item( dlg, at );
+            const char *text = ctl->match ? ctl->match( dlg, at ) : ctl->item( dlg, at );
             if ( ch_upper( text[0] ) == letter
                  || (text[0] == '[' && ch_upper( text[1] ) == letter) ) {
                 ctl->sel = at;
@@ -1104,13 +1104,28 @@ int dlg_run( DLG *dlg )
 int msg_box2( const char *line1, const char *line2, int buttons )
 {
     static char text[200];
+    char fit[PATH_MAX];
     CTL ctl[4];
     DLG dlg;
     int width, len, nbtn = 0, index, col, total = 0;
-    unsigned int room = sizeof( text );
+    unsigned int room = sizeof( text ), show;
     static const char *labels[4];
     static int ids[4];
 
+    /* a path wider than the box's line, a blank short of each side, is
+       shown by its end, the file's name, after "..." */
+    show = (unsigned int)(scr_cols - 8) + 1;
+    if ( show > sizeof( fit ) ) {
+        show = sizeof( fit );
+    }
+    if ( (buttons & MB_PATH1) && line1 ) {
+        str_cpy_tail( fit, line1, show );
+        line1 = fit;
+    } else if ( (buttons & MB_PATH2) && line2 ) {
+        str_cpy_tail( fit, line2, show );
+        line2 = fit;
+    }
+    buttons &= ~(MB_PATH1 | MB_PATH2);
     /* a first line too long for both is cut, and a short second line -
        the reason, or the question - is kept whole */
     if ( line2 && *line2 && str_len( line2 ) < sizeof( text ) / 2 ) {

@@ -27,7 +27,7 @@
  *   \\   a backslash
  *
  * A link with no \v after it leads to the context its own text names.
- * Every '<', '>', 0x11 and 0x10 is shown in the link colour, which is
+ * Every '<', '>', 0x11 and 0x10 is shown in the link color, which is
  * how the brackets round a link light up without being marked.
  * A line starting with a '.' that is not a directive above is text.
  *
@@ -361,7 +361,7 @@ void hlp_render( unsigned int line, RLINE *out )
             }
         }
     }
-    /* every bracket is shown in the link colour, as the original shows
+    /* every bracket is shown in the link color, as the original shows
        them, whether or not a link is inside - bold ones stay bold */
     for ( index = 0; index < out->len; index++ ) {
         if ( is_bracket( out->ch[index] ) && out->attr[index] == pal.text ) {

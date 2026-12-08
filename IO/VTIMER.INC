@@ -131,6 +131,10 @@ vtu_none:
 ; Back means the timer is as somebody else left it.  Windows puts it
 ; back to 18.2 Hz on its way out and nothing here watched it in the
 ; meantime, so the count is believed to be the BIOS's again.
+;
+; And the clock that does not go back (ck_park) follows 40:6C while the
+; machine is somebody else's, with the clock chip read at the park to
+; judge it by; the drivers' waits open no window for it.
 ;=====================================================================
 vt_park:
         push    edi
@@ -139,6 +143,8 @@ vt_park:
         jz      vtp_none
         mov     byte ptr [edi+VTS_OURS],al
 vtp_none:
+        call    ck_park
+        mov     byte ptr [io_iwin],al   ; 0 down, 1 back
         or      al,al
         jz      vtp_out
         mov     dword ptr [vt_div],PIT_FULL
@@ -371,3 +377,516 @@ tkr_skip:
         ret
 
 tk_hooks        dd      TK_MAX dup(0)
+
+;=====================================================================
+; THE CLOCK THAT DOES NOT GO BACK - IOS_CLOCK, for the drivers and
+; programs that time things by difference.
+;
+; 40:6C goes back to nothing at midnight (irq_timer), and anything a
+; program or TIME writes there, so a wait timed by it that was running
+; at midnight ended at once, and a deadline set just before midnight
+; came due the next day.  TCPIP.SYS, NETBEUI.SYS and SMBFS.SYS each
+; kept a copy of the cure (2026-11-02, 2026-12-06): this is that cure,
+; kept once, for everybody.
+;
+; THE COUNT IS THE TIMER'S OWN: one for every whole tick irq_timer
+; counts, whatever 40:6C is made to say.  A program that sets 40:6C -
+; INT 1Ah/01h, or a write - forward, back, or back across midnight, moves
+; nothing here; TIME and DATE (CKF_SETBIOS) neither.  (Until 2026-12-07
+; it followed 40:6C, and a program setting the count back from 00:30 to
+; 23:30 moved it on by 23 hours.)
+;
+; WHEN THE ROM COUNTS INSTEAD, the count follows 40:6C for that while:
+; during a BIOS call (rq_down / rq_up, RMCALL.INC: ck_rmdown, ck_rmup),
+; when the ROM's handler is the one counting and only the ROM runs, and
+; while the machine is parked (vt_park: ck_park), when the BIOS or
+; Windows counts and a driver the WfW bridge calls still asks.  Then a
+; step forward is time, a step back by less than an hour's worth is
+; midnight and counts as the time it was, and a step back by more is a
+; clock being set and counts as nothing.
+;
+; WHILE PARKED, THE CLOCK CHIP JUDGES WHAT 40:6C CANNOT SAY (ck_judge).
+; It is read at the park; a step forward of more than an hour, or back
+; by more than a midnight explains, is then whatever the chip says has
+; passed since the park, less what is counted since.  So a program
+; setting 40:6C back across midnight while parked - which reads as a
+; step forward of nearly a day - moves the count by the time that
+; really passed, and a park that spans midnight and lasts more than an
+; hour with no driver asking still counts (2026-12-07; until then the
+; first was a day forward and the second no time).  Without a chip
+; reading - no chip, or it was set back meanwhile - the rule above.
+;
+; THE FINE TIME is that count with the timer's own counter beside it:
+; how far into the tick, in counts of its 1,193,182 Hz input, read
+; with interrupts off so that the two belong together.  A period that
+; has ended with its interrupt still waiting (interrupts were off) is
+; counted, and the answer never goes back - a tick lost while
+; interrupts were off for too long holds it still until it catches
+; up, rather than letting it step back.
+;=====================================================================
+
+;---------------------------------------------------------------------
+; ck_svc - IOS_CLOCK.  AL = a CKF_* function (PMDOS.INC).  CF if there
+;          is no such function.
+;---------------------------------------------------------------------
+ck_svc:
+        cmp     al,CKF_COUNT
+        je      ckc_count
+        cmp     al,CKF_FINE
+        je      ckq_fine
+        cmp     al,CKF_SETBIOS
+        je      cks_set
+        stc
+        ret
+
+; CKF_COUNT -> EAX = the count.  Everything else preserved.
+ckc_count:
+        pushfd
+        cli
+        call    ck_step
+        popfd
+        clc
+        ret
+
+; CKF_SETBIOS - EDX = ticks since midnight: into 40:6C, and the midnight
+; flag at 40:70 cleared, as INT 1Ah/01h does.  The count does not move.
+; CF, and nothing written, for a count that is not a time of day.
+; Everything preserved.
+cks_set:
+        cmp     edx,TICKS_PER_DAY
+        jae     cks_bad
+        pushfd
+        cli
+        push    eax
+        call    ck_step
+        mov     dword ptr ds:[BDA_TICKS],edx
+        mov     byte ptr ds:[BDA_TICKROLL],0
+        mov     dword ptr [ck_bios],edx
+        pop     eax
+        popfd
+        clc
+        ret
+cks_bad:
+        stc
+        ret
+
+; CKF_FINE -> EAX = the count, ECX = counts of the timer's input into
+; that tick (0-65535), EDX = 40:6C at the same moment.  EAX * 65536 +
+; ECX never goes back.  EAX can be one ahead of CKF_COUNT while the
+; tick's interrupt waits.  EBX, ESI, EDI and EBP preserved.
+ckq_fine:
+        pushfd
+        cli
+        push    ebx
+        push    esi
+        push    edi
+        call    ck_step
+        mov     esi,eax                 ; ESI = the count
+        mov     edi,dword ptr ds:[BDA_TICKS]    ; EDI = 40:6C, the same moment
+        mov     al,0C2h                 ; read-back: status and count of
+        out     PIT_CTRL,al             ; channel 0
+        in      al,PIT_CH0
+        mov     bl,al                   ; BL = the status
+        in      al,PIT_CH0
+        mov     cl,al
+        in      al,PIT_CH0
+        mov     ch,al
+        mov     al,0Ah                  ; OCW3: the request register, which
+        out     PIC1_CMD,al             ; is where everything here leaves it
+        in      al,PIC1_CMD
+        mov     bh,al                   ; BH bit 0: a tick's interrupt waits
+        movzx   ecx,cx
+        mov     edx,dword ptr [vt_div]  ; the period, in counts
+        or      ecx,ecx
+        jz      ckq_full                ; 0 is the whole period
+        cmp     ecx,edx
+        jbe     ckq_cnt
+ckq_full:
+        mov     ecx,edx                 ; (or a new divisor not loaded yet)
+ckq_cnt:
+        mov     eax,edx
+        sub     eax,ecx                 ; gone in this period, counted down
+        test    bl,02h                  ; by one (mode 2)...
+        jz      ckq_into
+        test    bl,04h
+        jz      ckq_into
+        shr     eax,1                   ; ...or by two, twice (mode 3, the
+        test    bl,80h                  ; square wave): the output is low in
+        jnz     ckq_into                ; the second half
+        mov     ecx,edx
+        shr     ecx,1
+        add     eax,ecx
+ckq_into:
+        add     eax,dword ptr [vt_acc]  ; and the periods before it this tick
+        test    bh,1
+        jz      ckq_nowait
+        add     eax,edx                 ; a period ended, its interrupt waits
+ckq_nowait:
+        mov     ecx,eax
+        shr     eax,16
+        add     esi,eax                 ; whole ticks in that
+        and     ecx,0FFFFh
+        ; NEVER BACK: against the last answer, the ticks by difference so
+        ; that the count going round 2^32 is not a step back
+        mov     eax,esi
+        sub     eax,dword ptr [ck_ft]
+        jg      ckq_new
+        jl      ckq_old
+        cmp     ecx,dword ptr [ck_fc]
+        jae     ckq_new
+ckq_old:
+        mov     esi,dword ptr [ck_ft]
+        mov     ecx,dword ptr [ck_fc]
+ckq_new:
+        mov     dword ptr [ck_ft],esi
+        mov     dword ptr [ck_fc],ecx
+        mov     eax,esi
+        mov     edx,edi
+        pop     edi
+        pop     esi
+        pop     ebx
+        popfd
+        clc
+        ret
+
+;---------------------------------------------------------------------
+; ck_step - the count -> EAX.  Interrupts off.  Everything else kept.
+;           While the machine is parked it is brought up to 40:6C
+;           first; otherwise irq_timer keeps it.
+;---------------------------------------------------------------------
+ck_step:
+        cmp     byte ptr [ck_parked],0
+        je      cst_have
+        call    ck_follow
+cst_have:
+        mov     eax,dword ptr [ck_mono]
+        ret
+
+;---------------------------------------------------------------------
+; ck_tick - irq_timer, a whole tick, 40:6C just moved: one more.
+;           Interrupts off.  Everything preserved.
+;---------------------------------------------------------------------
+ck_tick:
+        push    eax
+        inc     dword ptr [ck_mono]
+        mov     eax,dword ptr ds:[BDA_TICKS]
+        mov     dword ptr [ck_bios],eax
+        pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; ck_follow - what 40:6C moved since ck_bios, onto the count: forward is
+;             time, back by up to an hour's worth is midnight, back by
+;             more is a clock set (nothing); while parked, more than an
+;             hour either way is ck_judge's.  Interrupts off.
+;             Everything preserved.
+; ck_rmdown / ck_rmup - either side of a BIOS call (rq_down, rq_up):
+;             where 40:6C stood, and what the ROM's handler counted.
+; ck_park   - AL = 0: from here 40:6C is followed, and the clock chip is
+;             read; AL = 1: brought up to it once more, and the timer
+;             counts again (vt_park).
+;---------------------------------------------------------------------
+ck_follow:
+        push    eax
+        push    edx
+        mov     eax,dword ptr ds:[BDA_TICKS]
+        mov     edx,eax
+        sub     eax,dword ptr [ck_bios]
+        jae     cfw_fwd                 ; on, or the same
+        add     eax,TICKS_PER_DAY       ; back: midnight came in between...
+        cmp     eax,CKF_HOUR
+        jbe     cfw_on
+        xor     eax,eax                 ; ...or the clock was set back
+        jmp     short cfw_long
+cfw_fwd:
+        cmp     eax,CKF_HOUR
+        jbe     cfw_on
+cfw_long:
+        cmp     byte ptr [ck_parked],0
+        je      cfw_on
+        call    ck_judge
+cfw_on:
+        mov     dword ptr [ck_bios],edx
+        add     dword ptr [ck_mono],eax
+        pop     edx
+        pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; ck_judge - parked, and 40:6C moved more than an hour forward, or back
+;            by more than a midnight explains.  EAX = the step the rule
+;            gives -> EAX = what the clock chip says has passed since
+;            the park, less what is counted since, never below 0; or
+;            the step as it was if the chip was not read at the park,
+;            cannot be read now, was set back, or says years.
+;            Interrupts off.  Everything else preserved.
+;---------------------------------------------------------------------
+CK_RTCMAX       EQU     100000000       ; seconds: three years and more
+
+ck_judge:
+        cmp     byte ptr [ck_rtcok],0
+        je      ckj_ret
+        push    ecx
+        push    edx
+        mov     ecx,eax                 ; the step, should the chip not say
+        call    rtc_secs
+        jc      ckj_keep
+        sub     eax,dword ptr [ck_rtc0]
+        jb      ckj_keep
+        cmp     eax,CK_RTCMAX
+        ja      ckj_keep
+        mov     edx,TICKS_PER_DAY       ; seconds to ticks
+        mul     edx
+        mov     ecx,86400
+        div     ecx                     ; EAX = ticks since the park
+        mov     edx,dword ptr [ck_mono]
+        sub     edx,dword ptr [ck_pmono]        ; counted since
+        sub     eax,edx
+        jae     ckj_out
+        xor     eax,eax
+        jmp     short ckj_out
+ckj_keep:
+        mov     eax,ecx
+ckj_out:
+        pop     edx
+        pop     ecx
+ckj_ret:
+        ret
+
+;---------------------------------------------------------------------
+; rtc_secs - the clock chip's date and time -> EAX = seconds since
+;            2000-01-01; CF if it cannot be read (no chip, or numbers
+;            that are no date).  Everything else preserved.
+;
+; Read once its update bit is clear, which leaves 244 microseconds
+; before the next update begins - time for the six registers - and with
+; interrupts off, so that nothing else's index goes to port 70h between
+; one of ours and its read.  Register B says BCD or binary, and 12 or 24
+; hours.  The year is 2000-2099.
+;---------------------------------------------------------------------
+RTC_WAIT        EQU     4000            ; looks at the update bit, at most
+
+rtc_secs:
+        pushfd
+        cli
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        mov     ecx,RTC_WAIT
+rts_uip:
+        mov     al,0Ah
+        call    rtc_in
+        test    al,80h
+        jz      rts_read
+        dec     ecx
+        jnz     rts_uip
+        jmp     rts_bad
+rts_read:
+        mov     al,0Bh
+        call    rtc_in
+        mov     bh,al                   ; BH = register B
+        mov     al,00h
+        call    rtc_in
+        call    rtc_cvt
+        jc      rts_bad
+        cmp     eax,59
+        ja      rts_bad
+        mov     esi,eax                 ; ESI = seconds into the day
+        mov     al,02h
+        call    rtc_in
+        call    rtc_cvt
+        jc      rts_bad
+        cmp     eax,59
+        ja      rts_bad
+        imul    eax,eax,60
+        add     esi,eax
+        mov     al,04h
+        call    rtc_in
+        mov     bl,al                   ; BL bit 7: PM, in 12-hour form
+        and     al,7Fh
+        call    rtc_cvt
+        jc      rts_bad
+        test    bh,02h
+        jnz     rts_h24
+        dec     eax                     ; 12-hour: 1-12...
+        cmp     eax,11
+        ja      rts_bad
+        inc     eax
+        cmp     eax,12
+        jne     rts_h12
+        xor     eax,eax                 ; ...where 12 is 0
+rts_h12:
+        test    bl,80h
+        jz      rts_h24
+        add     eax,12
+rts_h24:
+        cmp     eax,23
+        ja      rts_bad
+        imul    eax,eax,3600
+        add     esi,eax
+        mov     al,07h                  ; the day of the month
+        call    rtc_in
+        call    rtc_cvt
+        jc      rts_bad
+        dec     eax
+        cmp     eax,30
+        ja      rts_bad
+        mov     edi,eax                 ; EDI = days into the month
+        mov     al,08h
+        call    rtc_in
+        call    rtc_cvt
+        jc      rts_bad
+        dec     eax
+        cmp     eax,11
+        ja      rts_bad
+        mov     ecx,eax                 ; ECX = the month, 0-11
+        mov     al,09h
+        call    rtc_in
+        call    rtc_cvt
+        jc      rts_bad
+        cmp     eax,99
+        ja      rts_bad
+        movzx   edx,word ptr [rtc_mdays+ecx*2]
+        add     edi,edx                 ; the months before
+        cmp     ecx,2
+        jb      rts_early
+        test    al,3
+        jnz     rts_early
+        inc     edi                     ; past February in a leap year
+rts_early:
+        mov     edx,eax
+        imul    eax,eax,365
+        add     edi,eax                 ; the years before
+        add     edx,3
+        shr     edx,2
+        add     edi,edx                 ; and their leap days
+        imul    eax,edi,86400
+        add     eax,esi
+        clc
+        jmp     short rts_out
+rts_bad:
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        popfd
+        stc
+        ret
+rts_out:
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        popfd
+        clc
+        ret
+
+;--- rtc_in - AL = a clock chip register -> AL = what it holds
+rtc_in:
+        out     70h,al
+        in      al,71h
+        ret
+
+;--- rtc_cvt - AL as the chip holds it, BH = register B -> EAX, binary;
+;--- CF for BCD that is not
+rtc_cvt:
+        test    bh,04h
+        jnz     rtv_bin
+        mov     ah,al
+        and     al,0Fh
+        cmp     al,9
+        ja      rtv_bad
+        shr     ah,4
+        cmp     ah,9
+        ja      rtv_bad
+        aad                             ; AL = AH * 10 + AL
+rtv_bin:
+        movzx   eax,al
+        clc
+        ret
+rtv_bad:
+        stc
+        ret
+
+rtc_mdays       dw      0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334
+
+ck_rmdown:
+        push    eax
+        mov     eax,dword ptr ds:[BDA_TICKS]
+        mov     dword ptr [ck_bios],eax
+        pop     eax
+        ret
+
+ck_rmup:
+        jmp     ck_follow
+
+ck_park:
+        pushfd
+        cli
+        or      al,al
+        jnz     ckp_back
+        push    eax
+        mov     eax,dword ptr ds:[BDA_TICKS]
+        mov     dword ptr [ck_bios],eax
+        mov     eax,dword ptr [ck_mono]
+        mov     dword ptr [ck_pmono],eax
+        call    rtc_secs                ; where ck_judge measures from
+        mov     dword ptr [ck_rtc0],eax
+        setnc   byte ptr [ck_rtcok]
+        pop     eax
+        mov     byte ptr [ck_parked],1
+        popfd
+        ret
+ckp_back:
+        call    ck_follow
+        mov     byte ptr [ck_parked],0
+        popfd
+        ret
+
+ck_mono         dd      0               ; the count (pm_entry starts it at
+                                        ; 40:6C)
+ck_bios         dd      0               ; 40:6C as the count last saw it
+ck_ft           dd      0               ; CKF_FINE's last answer: the count
+ck_fc           dd      0               ; ...and the counts into it
+ck_parked       db      0               ; 1: the BIOS or Windows counts
+ck_rtcok        db      0               ; 1: the chip was read at the park,
+ck_rtc0         dd      0               ; ...saying this (rtc_secs)
+ck_pmono        dd      0               ; the count at the park
+
+;=====================================================================
+; IO_WINDOW - a driver waiting on its hardware lets the clock in.
+;
+; A DOS call is served with interrupts off, from the gate to the IRET,
+; and a disk transfer inside one spends nearly all its time waiting for
+; the drive.  A wait longer than a tick lost the ticks that fell in it:
+; 40:6C and every driver's timeouts ran slow - a quarter slow for a
+; download written to the disk in QEMU, a third on an emulated 486 with
+; an old IDE drive, two thirds for a COPY (2026-12-07, SVC.TXT).  So
+; each look at the hardware in such a wait (ATA, AHCI, the SCSI
+; adapters) opens a window of one instruction for whatever interrupt is
+; waiting, and the flags go back as they were: a caller that had
+; interrupts off has them off again before the next look.  None of
+; those devices interrupts while it is waited on, and nothing an
+; interrupt runs reaches a disk driver.  Not until the machine is up
+; (pm_entry), and not while it is parked (vt_park): a probe at boot
+; comes before the handlers are ready, and Windows' interrupts are not
+; this kernel's to take.  The diskette goes through the BIOS, whose
+; handler counts the ticks of its calls (ck_rmup).
+;
+; "shut" is a label of the caller's, unique to each use.
+;=====================================================================
+IO_WINDOW MACRO shut
+        cmp     byte ptr [io_iwin],0
+        je      shut
+        pushfd
+        sti
+        nop                             ; the one instruction it is taken in
+        popfd
+shut:
+        ENDM
+
+io_iwin         db      0               ; 1: the waits open the window

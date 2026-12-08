@@ -179,8 +179,14 @@ vsf_copy:
         jc      vsf_fail
         mov     al,[fat_drive]
         mov     ecx,1
+        movzx   edx,byte ptr [cache_error]      ; another write's failure,
+        mov     byte ptr [cache_error],0        ; kept aside
         call    cache_flushrange                ; on the disk now, ahead of
-        add     ebx,[fat_spf]                   ; whatever is written next
+        mov     al,[cache_error]                ; whatever is written next
+        mov     byte ptr [cache_error],dl
+        or      al,al
+        jnz     vsf_unwrit
+        add     ebx,[fat_spf]
         dec     esi
         jnz     vsf_copy
 
@@ -189,6 +195,17 @@ vsf_copy:
         popad
         clc
         ret
+
+        ; THE SECTOR WOULD NOT WRITE, and the cache went on holding it
+        ; dirty: the next commit, whoever made it, asked loudly about the
+        ; kernel's own housekeeping - on a disk that refuses writes, at
+        ; every commit for good (WRT.TXT, A).  It is dropped instead: a
+        ; bit that did not get there is the same as one never set, and
+        ; the caller hears CF as before.
+vsf_unwrit:
+        mov     al,[fat_drive]
+        mov     ecx,1
+        call    cache_droprange
 vsf_fail:
         pop     eax
         mov     byte ptr [crit_busy],al

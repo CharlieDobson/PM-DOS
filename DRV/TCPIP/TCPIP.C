@@ -44,47 +44,17 @@ uint32_t __cdecl nds_stamp( void );
 
 #define NULL ((void *)0)
 
-/* the timer's ports and the interrupt flag, for fine_now - the one
-   piece of hardware the stack reads itself */
-uint8_t  inb( uint16_t port );
-#pragma aux inb = "in al,dx" parm [dx] value [al] modify exact [al];
-void     outb( uint16_t port, uint8_t value );
-#pragma aux outb = "out dx,al" parm [dx] [al] modify exact [];
-uint32_t int_off( void );
-#pragma aux int_off = "pushfd" "pop eax" "cli" value [eax] modify exact [eax];
-void     int_back( uint32_t flags );
-#pragma aux int_back = "push eax" "popfd" parm [eax] modify exact [];
-
-/* A TICK COUNT THAT DOES NOT GO BACK.  nds_ticks() is the BIOS's count
-   at 40:6C, and that goes back to 0 at midnight.  Every deadline here is
-   a count compared by difference, so a deadline set before midnight for
-   after it was not met until the same time the next day: a 24-hour lease
-   taken in the afternoon was never renewed, and a TCP retransmission due
-   at 23:59:59 waited a day (2026-11-02).  This counts on across midnight
-   instead.  A count that goes back by more than an hour's worth is not
-   midnight but a program setting the clock, and counts as no time.  Ticks
-   and socket calls both ask, so the interrupts are off while it adds. */
+/* THE TIME.  Every deadline here is a tick count compared by difference,
+   so the count must not go back: one that went back to 0 at midnight held
+   a deadline set before midnight until the same time the next day - a
+   24-hour lease taken in the afternoon was never renewed, and a TCP
+   retransmission due at 23:59:59 waited a day (2026-11-02).  This file
+   kept a count of its own that went on past midnight; since NDS_VERSION
+   8 nds_ticks() is that count for every driver (the kernel's), so it is
+   asked directly.  (On an older kernel it is 40:6C again, and a deadline
+   across midnight waits a day as it once did: TCPIP.SYS and PMDOS.SYS go
+   together.)  A day of ticks is still the measure of a day below. */
 #define TICKS_PER_DAY 1573040UL
-#define TICKS_HOUR    65543UL
-
-static uint32_t tk_bios, tk_count;
-
-static uint32_t ticks( void )
-{
-    uint32_t flags = int_off();
-    uint32_t bios = nds_ticks(), step;
-
-    if ( bios >= tk_bios ) step = bios - tk_bios;
-    else {
-        step = TICKS_PER_DAY - tk_bios + bios;
-        if ( step > TICKS_HOUR ) step = 0;
-    }
-    tk_bios = bios;
-    tk_count += step;
-    bios = tk_count;
-    int_back( flags );
-    return bios;
-}
 
 /* ---------------------------------------------------------------- */
 /* the wire                                                          */
@@ -109,6 +79,7 @@ static uint32_t ticks( void )
 #define TCP_RST      0x04
 #define TCP_PSH      0x08
 #define TCP_ACK      0x10
+#define TCP_URG      0x20
 
 #define TCP_MSS      1460
 #define IP_BCAST     0xFFFFFFFFL
@@ -140,7 +111,10 @@ static uint32_t ticks( void )
 /* the sockets                                                       */
 /* ---------------------------------------------------------------- */
 
-#define SOCK_MAX     8
+/* SIXTEEN SOCKETS: eight ran out under a program holding several
+   connections while others waited in TIME_WAIT.  Each takes its two
+   buffers from the arena at load, 8K a socket */
+#define SOCK_MAX     16
 #define RXCAP        4096
 #define TXCAP        4096
 
@@ -150,6 +124,8 @@ typedef struct {
     uint8_t tstate;             /* T_* */
     uint8_t err;                /* why it failed: NET_REFUSED, NET_TLSCERT... */
     uint8_t why;                /* CERT_* with NET_TLSCERT */
+    uint32_t owner;             /* the program's owner number (nds_caller),
+                                   0 for nobody's: SMBFS, the kernel */
 
     uint32_t lip, rip;          /* local and remote address */
     uint16_t lport, rport;
@@ -172,6 +148,9 @@ typedef struct {
     uint32_t finseq;            /* ...occupying this sequence */
     uint8_t  finacked;
     uint8_t  closing;           /* the app has asked to close */
+    uint8_t  urgent;            /* urgent data is owed: snd_up holds */
+    uint32_t snd_up;            /* ...the sequence just past it (BSD's
+                                   urgent pointer, RFC 6093) */
 
     unsigned int rto;           /* the retransmit timeout, in ticks */
     uint32_t rto_at;            /* when to retransmit next (0: no timer) */
@@ -304,7 +283,7 @@ static uint32_t res_done_at;
 static void res_end( void )
 {
     res.active = 0;
-    res_done_at = ticks();
+    res_done_at = nds_ticks();
 }
 
 #define RS_WINS      0          /* the WINS server, by NetBIOS name */
@@ -327,7 +306,7 @@ static struct {
     uint32_t master;            /* the zone's primary server */
     uint32_t ip;                /* the address being sent */
     uint32_t done_ip;           /* the address last taken; 0 none */
-    uint32_t done_at;           /* ticks() when it was */
+    uint32_t done_at;           /* nds_ticks() when it was */
     uint32_t retry_at;          /* after no answer: try again then; 0 not */
     uint16_t state, rcode;      /* DREG_*, and the server's answer */
     char     owner[128];        /* the name the record is for */
@@ -476,7 +455,9 @@ static uint16_t cksum_done( uint32_t sum )
     return (uint16_t)( ~sum & 0xFFFF );
 }
 
-/* a pseudo-random seed for sequence numbers and ids, out of the clock */
+/* pseudo-random numbers for ids and ports, out of the clock (and, from
+   the first connection on, the ISN key too: isn_key).  A TCP connection's
+   first sequence number is isn_make's */
 static uint32_t rnd_state;
 static uint32_t rnd( void )
 {
@@ -536,7 +517,7 @@ static uint8_t *arp_find( uint32_t ip )
     int i = arp_slot( ip );
 
     if ( i < 0 ) return NULL;
-    arp[i].at = ticks();
+    arp[i].at = nds_ticks();
     return arp[i].mac;
 }
 
@@ -553,7 +534,7 @@ static void arp_put( uint32_t ip, const uint8_t *mac )
     arp[slot].ip = ip;
     mem_copy( arp[slot].mac, mac, 6 );
     arp[slot].valid = 1;
-    arp[slot].at = ticks();
+    arp[slot].at = nds_ticks();
 }
 
 static void arp_send( uint16_t op, uint32_t target_ip, const uint8_t *target_mac )
@@ -755,43 +736,185 @@ static void udp_input( uint32_t src, uint32_t dst, const uint8_t *uh, unsigned i
 
 /* A CLOCK FINER THAN THE TICK, FOR PING.  A reply on a LAN takes well
    under a millisecond, and timed by the 55ms tick every round trip read
-   "<55ms" or "55ms" (2026-11-01).  Channel 0 of the timer says how far
-   into the tick it is.  The 8254's read-back command latches the count
-   and the status together; in the square-wave mode the BIOS sets, the
-   count runs down by two twice a tick, the output high for the first
-   half.  The answer is in timer counts, 1,193,182 a second, and wraps
-   after an hour.  A tick not yet counted (interrupts off) would make the
-   clock go back, so it stands still instead. */
+   "<55ms" or "55ms" (2026-11-01).  The kernel's fine clock (NDS_CLOCK)
+   says how far into the tick it is, in counts of the timer's input,
+   1,193,182 a second, and never goes back; this read the timer itself
+   until the kernel had the call.  The answer wraps after an hour.  From
+   a kernel before NDS_VERSION 8 there is no fraction: whole ticks. */
 #define FINE_PER_MS  1193UL
-
-static uint32_t fine_last;
 
 static uint32_t fine_now( void )
 {
-    uint32_t flags, tick, into, now, count;
-    uint8_t  status, low, high;
+    uint32_t into, tick = nds_clock( &into, NULL );
 
-    do {
-        tick = ticks();
-        flags = int_off();
-        outb( 0x43, 0xC2 );             /* read-back: count + status, channel 0 */
-        status = inb( 0x40 );
-        low = inb( 0x40 );
-        high = inb( 0x40 );
-        int_back( flags );
-    } while ( ticks() != tick );
-    count = ( (uint32_t)high << 8 ) | low;
-    if ( count == 0 ) count = 0x10000UL;
-    if ( ( status & 0x06 ) == 0x06 ) {          /* mode 3, the square wave */
-        into = ( 0x10000UL - count ) / 2;
-        if ( !( status & 0x80 ) ) into += 0x8000UL;     /* output low: second half */
-    } else {                                    /* mode 2, the rate generator */
-        into = 0x10000UL - count;
+    return tick * 0x10000UL + into;
+}
+
+/* ---------------------------------------------------------------- */
+/* the seed pool, for the TLS sockets                                */
+/* ---------------------------------------------------------------- */
+
+/* NOISE THE STACK HEARS ANYWAY.  A TLS socket's random numbers (RNG.C)
+   are seeded from the time-stamp counter, or on a 386 or 486 from 55 ms
+   of reads of the timer: a few tens of bits there, not a sure 128.  So
+   the times things happen to the stack are kept as well: when each frame
+   is taken off the card and when each socket call comes, read on the
+   kernel's fine clock (0.84 us).  A station on the wire can see when a
+   frame went, but not where this machine's timer stood when the frame
+   was taken in, nor when a program's call came.  Each time is mixed into
+   one word of the pool and the next event goes to the next word; nothing
+   is lost by the mixing (a rotate and an exclusive or).  tls_begin hashes
+   the whole pool into the socket's seed, and stirs it on, so no two
+   sockets get the same.  It costs one read of the clock an event, about
+   five port reads and writes */
+#define SEED_WORDS   16                 /* a power of two */
+
+static uint32_t seed_pool[SEED_WORDS];
+static unsigned int seed_at;
+
+static void seed_stir( uint32_t extra )
+{
+    uint32_t into, tick, word;
+
+    tick = nds_clock( &into, NULL );
+    word = seed_pool[seed_at];
+    word = ( word << 5 ) | ( word >> 27 );
+    word ^= ( tick << 16 ) + into;
+    word ^= ( extra << 13 ) | ( extra >> 19 );
+    seed_pool[seed_at] = word;
+    seed_at = ( seed_at + 1 ) & ( SEED_WORDS - 1 );
+}
+
+/* ---------------------------------------------------------------- */
+/* a connection's first sequence number (RFC 6528)                   */
+/* ---------------------------------------------------------------- */
+
+/* GUESSABLE SEQUENCE NUMBERS.  A connection's first sequence number came
+   from rnd(), the LCG seeded at load from the clock and the card's
+   address: one number seen told the next, so a station off the path could
+   forge a connection's segments or reset it.  Now it is RFC 6528's M + F:
+   M a clock running at a quarter of the timer's input (3.35 us), F a
+   keyed hash of the two addresses and the two ports, so a connection's
+   numbers still climb with time (old segments stay old) and another
+   connection's tell nothing.  The hash is SipHash-2-4, a keyed function
+   with a few words of state - the WfW bridge calls the stack on a small
+   stack.  The 128-bit key is drawn from the seed pool at the first
+   connection, by when the pool holds the load's frames and the first
+   program's calls, and stays for the boot; rnd() is stirred with it too,
+   for the ports and ids it picks after.  Its 64-bit words are kept as
+   two halves: a driver links no 64-bit shift helpers (__U8LS, __U8RS) */
+typedef struct {
+    uint32_t lo, hi;
+} SIPW;
+
+static void sip_add( SIPW *to, const SIPW *from )
+{
+    to->lo += from->lo;
+    to->hi += from->hi + ( to->lo < from->lo ? 1 : 0 );
+}
+
+static void sip_xor( SIPW *to, const SIPW *from )
+{
+    to->lo ^= from->lo;
+    to->hi ^= from->hi;
+}
+
+static void sip_rotl( SIPW *word, int bits )     /* 0 < bits < 32 */
+{
+    uint32_t lo = word->lo, hi = word->hi;
+
+    word->lo = ( lo << bits ) | ( hi >> ( 32 - bits ) );
+    word->hi = ( hi << bits ) | ( lo >> ( 32 - bits ) );
+}
+
+static void sip_rotl32( SIPW *word )
+{
+    uint32_t lo = word->lo;
+
+    word->lo = word->hi;
+    word->hi = lo;
+}
+
+static void sip_round( SIPW *v )
+{
+    sip_add( &v[0], &v[1] ); sip_rotl( &v[1], 13 ); sip_xor( &v[1], &v[0] ); sip_rotl32( &v[0] );
+    sip_add( &v[2], &v[3] ); sip_rotl( &v[3], 16 ); sip_xor( &v[3], &v[2] );
+    sip_add( &v[0], &v[3] ); sip_rotl( &v[3], 21 ); sip_xor( &v[3], &v[0] );
+    sip_add( &v[2], &v[1] ); sip_rotl( &v[1], 17 ); sip_xor( &v[1], &v[2] ); sip_rotl32( &v[2] );
+}
+
+static uint32_t sip_le32( const uint8_t *from )
+{
+    return (uint32_t)from[0] | ( (uint32_t)from[1] << 8 ) |
+           ( (uint32_t)from[2] << 16 ) | ( (uint32_t)from[3] << 24 );
+}
+
+/* SipHash-2-4 of len bytes under the key k0, k1 (each the key's eight
+   bytes taken little-endian, as the reference code takes them) */
+static SIPW siphash( SIPW k0, SIPW k1, const uint8_t *data, unsigned int len )
+{
+    SIPW v[4], m;
+    unsigned int i, left = len & 7;
+    const uint8_t *end = data + ( len - left );
+
+    v[0].lo = k0.lo ^ 0x70736575UL; v[0].hi = k0.hi ^ 0x736F6D65UL;
+    v[1].lo = k1.lo ^ 0x6E646F6DUL; v[1].hi = k1.hi ^ 0x646F7261UL;
+    v[2].lo = k0.lo ^ 0x6E657261UL; v[2].hi = k0.hi ^ 0x6C796765UL;
+    v[3].lo = k1.lo ^ 0x79746573UL; v[3].hi = k1.hi ^ 0x74656462UL;
+    for ( ; data != end; data += 8 ) {
+        m.lo = sip_le32( data );
+        m.hi = sip_le32( data + 4 );
+        sip_xor( &v[3], &m );
+        sip_round( v );
+        sip_round( v );
+        sip_xor( &v[0], &m );
     }
-    now = tick * 0x10000UL + into;
-    if ( (int32_t)( now - fine_last ) < 0 && fine_last - now < 0x10000UL ) now = fine_last;
-    fine_last = now;
-    return now;
+    m.lo = 0;
+    m.hi = (uint32_t)( len & 0xFF ) << 24;
+    for ( i = 0; i < left; i++ ) {
+        if ( i < 4 ) m.lo |= (uint32_t)data[i] << ( 8 * i );
+        else m.hi |= (uint32_t)data[i] << ( 8 * ( i - 4 ) );
+    }
+    sip_xor( &v[3], &m );
+    sip_round( v );
+    sip_round( v );
+    sip_xor( &v[0], &m );
+    v[2].lo ^= 0xFF;
+    for ( i = 0; i < 4; i++ ) sip_round( v );
+    sip_xor( &v[0], &v[1] );
+    sip_xor( &v[0], &v[2] );
+    sip_xor( &v[0], &v[3] );
+    return v[0];
+}
+
+static SIPW    isn_k0, isn_k1;
+static uint8_t isn_keyed;
+
+static uint32_t isn_make( const SOCKET *s )
+{
+    static const SIPW fixed[4] = {
+        { 0x50D3C0DEUL, 0x15B7A9E1UL }, { 0x7E3779B9UL, 0x2545F491UL },
+        { 0x9E3779B1UL, 0x85EBCA77UL }, { 0xC2B2AE3DUL, 0x27D4EB2FUL }
+    };
+    uint8_t  tuple[12];
+    uint32_t into, tick;
+
+    if ( !isn_keyed ) {
+        /* the pool compressed twice, under two different fixed keys: what
+           is secret is the pool */
+        seed_stir( 0x49534E4BUL );
+        isn_k0 = siphash( fixed[0], fixed[1], (const uint8_t *)seed_pool, sizeof( seed_pool ) );
+        isn_k1 = siphash( fixed[2], fixed[3], (const uint8_t *)seed_pool, sizeof( seed_pool ) );
+        rnd_state ^= isn_k1.lo;
+        isn_keyed = 1;
+    }
+    put32( tuple, s->lip );
+    put32( tuple + 4, s->rip );
+    put16( tuple + 8, s->lport );
+    put16( tuple + 10, s->rport );
+    tick = nds_clock( &into, NULL );
+    tick = tick * 16384UL + into / 4 + siphash( isn_k0, isn_k1, tuple, sizeof( tuple ) ).lo;
+    return tick ? tick : 1;             /* 0 is SOCK_ACCEPT's "taken" */
 }
 
 static int icmp_echo( uint32_t dst, uint16_t id, uint16_t seq )
@@ -1165,13 +1288,13 @@ static void dhcp_start( void )
     dhcp_state = DH_DISCOVER;
     dhcp_send( DHCP_DISCOVER );
     dhcp_wait = TICKS_SEC;              /* 1s, 2s, 4s ... up to DH_BACKOFF */
-    dhcp_next = ticks() + dhcp_wait;
+    dhcp_next = nds_ticks() + dhcp_wait;
 }
 
 /* the lease's three deadlines, from the ACK's lease, T1 and T2 */
 static void dhcp_schedule( uint32_t lease, uint32_t t1, uint32_t t2 )
 {
-    uint32_t now = ticks();
+    uint32_t now = nds_ticks();
 
     dhcp_bound_at = now;
     if ( lease == DH_FOREVER || lease >= DH_LONGEST ) {
@@ -1262,7 +1385,7 @@ static void dhcp_input( const uint8_t *uh, unsigned int len )
         dhcp_state = DH_REQUEST;
         dhcp_tries = 0;
         dhcp_send( DHCP_REQUEST );
-        dhcp_next = ticks() + 2 * TICKS_SEC;
+        dhcp_next = nds_ticks() + 2 * TICKS_SEC;
     } else if ( type == DHCP_ACK && dhcp_state != DH_DISCOVER ) {
         if ( yiaddr == 0 ) return;
         if_ip = yiaddr;
@@ -1293,7 +1416,7 @@ static void dhcp_input( const uint8_t *uh, unsigned int len )
 /* every tick: resend what is unanswered, and keep the lease */
 static void dhcp_tick( void )
 {
-    uint32_t now = ticks();
+    uint32_t now = nds_ticks();
 
     switch ( dhcp_state ) {
     case DH_DISCOVER:
@@ -1358,7 +1481,7 @@ static void dhcp_renew( void )
         if ( dhcp_state == DH_BOUND ) dhcp_state = DH_RENEW;
         dhcp_xid = rnd();
         dhcp_send( DHCP_REQUEST );
-        dhcp_next = ticks() + 4 * TICKS_SEC;    /* one more try soon */
+        dhcp_next = nds_ticks() + 4 * TICKS_SEC;    /* one more try soon */
     } else {
         dhcp_start();
     }
@@ -1497,7 +1620,7 @@ static void dns_input( const uint8_t *dns, unsigned int len )
     if ( rcode == 2 || rcode == 5 ) {
         /* this server could not, or would not: the next one has a turn */
         if ( ++res.tries > 3 ) { res.state = NET_FAIL; res_end(); }
-        else res.give_up = ticks() + ( dns_send() ? 18 : ARP_RETRY );
+        else res.give_up = nds_ticks() + ( dns_send() ? 18 : ARP_RETRY );
         return;
     }
     if ( rcode != 0 ) { res.state = NET_FAIL; res_end(); return; }
@@ -1619,7 +1742,7 @@ static void reg_send( void )
         reg.asked = dst;
         n = dns_query( reg.id, reg.owner, 6 );
     }
-    reg.give_up = ticks() + ( !udp_send( dst, 53, reg.lport, NULL, n ) ? ARP_RETRY :
+    reg.give_up = nds_ticks() + ( !udp_send( dst, 53, reg.lport, NULL, n ) ? ARP_RETRY :
                               reg.step == RG_UPDATE ? 36 : 18 );
 }
 
@@ -1662,10 +1785,10 @@ static void reg_end( uint16_t state, uint16_t rcode )
     reg.retry_at = 0;
     if ( state == DREG_DONE ) {
         reg.done_ip = reg.ip;
-        reg.done_at = ticks();
+        reg.done_at = nds_ticks();
         if ( if_static ) reg_begin( RJ_PTR );
     } else if ( state == DREG_NOANSWER ) {
-        reg.retry_at = ticks() + REG_RETRY;
+        reg.retry_at = nds_ticks() + REG_RETRY;
     }
 }
 
@@ -1703,7 +1826,7 @@ static void reg_input( uint32_t src, const uint8_t *dns, unsigned int len )
         return;
     }
     if ( rcode != 0 && rcode != 3 ) {   /* not this server: the next, when time is up */
-        reg.give_up = ticks();
+        reg.give_up = nds_ticks();
         return;
     }
 
@@ -1946,7 +2069,7 @@ static void res_next( uint8_t step )
     else sent = nbns_send();
     /* a send that is waiting on ARP goes again as soon as the answer
        can be in */
-    res.give_up = ticks() + ( !sent ? ARP_RETRY : step == RS_BCAST ? 14 : 18 );
+    res.give_up = nds_ticks() + ( !sent ? ARP_RETRY : step == RS_BCAST ? 14 : 18 );
 }
 
 /* a lookup's time is up: ask again, or move on */
@@ -1997,6 +2120,15 @@ static void tcp_xmit( SOCKET *s, uint32_t seq, uint8_t flags, unsigned int off, 
     put16( th + 14, (uint16_t)s->wnd_adv );
     put16( th + 16, 0 );
     put16( th + 18, 0 );
+    /* URGENT DATA NOT YET ACKNOWLEDGED: every segment from before its end
+       says so, with the pointer to the byte past it, as BSD and every
+       stack since put it (RFC 6093); one too far ahead to say in 16 bits
+       says as far as it can */
+    if ( s->urgent && SEQ_GT( s->snd_up, seq ) ) {
+        uint32_t ahead = s->snd_up - seq;
+        th[13] = (uint8_t)( flags | TCP_URG );
+        put16( th + 18, (uint16_t)( ahead > 0xFFFFUL ? 0xFFFFUL : ahead ) );
+    }
     for ( i = 0; i < dlen; i++ ) {
         th[20 + i] = s->txbuf[( s->txstart + off + i ) % TXCAP];
     }
@@ -2024,7 +2156,7 @@ static void tcp_rst( uint32_t dst, uint16_t lport, uint16_t rport, uint32_t seq,
 static void tcp_arm( SOCKET *s )
 {
     if ( s->rto == 0 ) s->rto = TCP_RTO_FIRST;
-    s->rto_at = ticks() + s->rto;
+    s->rto_at = nds_ticks() + s->rto;
 }
 
 /* send whatever data the window now allows, and a FIN if it is time */
@@ -2130,11 +2262,12 @@ static void tcp_input( uint32_t src, uint32_t dst, const uint8_t *th, uint32_t l
             SOCKET *c = sock_free_slot();
             if ( c == NULL ) { tcp_rst( src, dport, sport, 0, seq + 1, 1 ); return; }
             sock_reset( c, SOCK_STREAM );
+            c->owner = lis->owner;      /* the listener's, until SOCK_ACCEPT */
             c->lip = dst; c->rip = src;
             c->lport = dport; c->rport = sport;
             c->irs = seq;
             c->rcv_nxt = seq + 1;
-            c->iss = rnd();
+            c->iss = isn_make( c );
             c->snd_una = c->iss;
             c->snd_nxt = c->iss;
             c->snd_wnd = window ? window : 1;
@@ -2152,10 +2285,13 @@ static void tcp_input( uint32_t src, uint32_t dst, const uint8_t *th, uint32_t l
 
     if ( flags & TCP_RST ) {
         /* a reset to our SYN is "nobody is listening there"; to a
-           connection that was up, the server dropping it */
+           connection that was up, the server dropping it.  A socket its
+           program has closed is nobody's any more, and is free now, as
+           the retransmit timer's give-up frees one: it was kept for good */
         s->err = s->tstate == T_SYNSENT ? NET_REFUSED : NET_RESET;
         s->tstate = T_CLOSED;
         s->rto_at = 0;
+        if ( s->closing ) s->used = 0;
         return;
     }
 
@@ -2198,6 +2334,7 @@ static void tcp_input( uint32_t src, uint32_t dst, const uint8_t *th, uint32_t l
             s->txstart = ( s->txstart + databytes ) % TXCAP;
             s->txlen -= databytes;
             s->snd_una = ack;
+            if ( s->urgent && SEQ_GEQ( s->snd_una, s->snd_up ) ) s->urgent = 0;
             s->retries = 0;
             /* THE TIMEOUT COMES BACK DOWN.  It doubled at each timeout and
                nothing brought it back, so after one bad patch every later
@@ -2214,7 +2351,9 @@ static void tcp_input( uint32_t src, uint32_t dst, const uint8_t *th, uint32_t l
         else return;
     }
 
-    /* data, if it is the next in order */
+    /* data, if it is the next in order.  A segment with URG set is taken
+       the same way: its urgent bytes stay in the stream, in order (BSD's
+       SO_OOBINLINE; RFC 6093 asks no more), and the pointer is not kept */
     if ( dlen && SEQ_LEQ( seq, s->rcv_nxt ) && SEQ_GT( seq + dlen, s->rcv_nxt ) ) {
         uint32_t skip = s->rcv_nxt - seq;
         unsigned int take = dlen - skip;
@@ -2238,9 +2377,9 @@ static void tcp_input( uint32_t src, uint32_t dst, const uint8_t *th, uint32_t l
         switch ( s->tstate ) {
         case T_ESTAB:    s->tstate = T_CLOSEWAIT; break;
         case T_FINWAIT1: s->tstate = s->finacked ? T_TIMEWAIT : T_CLOSING;
-                         if ( s->tstate == T_TIMEWAIT ) s->wait_at = ticks() + 36;
+                         if ( s->tstate == T_TIMEWAIT ) s->wait_at = nds_ticks() + 36;
                          break;
-        case T_FINWAIT2: s->tstate = T_TIMEWAIT; s->wait_at = ticks() + 36; break;
+        case T_FINWAIT2: s->tstate = T_TIMEWAIT; s->wait_at = nds_ticks() + 36; break;
         }
     }
 
@@ -2248,8 +2387,8 @@ static void tcp_input( uint32_t src, uint32_t dst, const uint8_t *th, uint32_t l
        deadline: a peer that never sends its FIN (it crashed, or the route
        went) held the socket for good, and there are only SOCK_MAX */
     if ( s->finacked ) {
-        if ( s->tstate == T_FINWAIT1 ) { s->tstate = T_FINWAIT2; s->wait_at = ticks() + TCP_FIN2_TICKS; }
-        else if ( s->tstate == T_CLOSING ) { s->tstate = T_TIMEWAIT; s->wait_at = ticks() + 36; }
+        if ( s->tstate == T_FINWAIT1 ) { s->tstate = T_FINWAIT2; s->wait_at = nds_ticks() + TCP_FIN2_TICKS; }
+        else if ( s->tstate == T_CLOSING ) { s->tstate = T_TIMEWAIT; s->wait_at = nds_ticks() + 36; }
         else if ( s->tstate == T_LASTACK ) { s->tstate = T_CLOSED; s->used = 0; }
     }
 
@@ -2260,7 +2399,7 @@ static void tcp_input( uint32_t src, uint32_t dst, const uint8_t *th, uint32_t l
 static void tcp_timers( void )
 {
     int i;
-    uint32_t now = ticks();
+    uint32_t now = nds_ticks();
 
     for ( i = 0; i < SOCK_MAX; i++ ) {
         SOCKET *s = &sock[i];
@@ -2374,6 +2513,33 @@ static uint16_t udp_port_pick( void )
     return port;
 }
 
+/* A CONNECTION'S OWN PORT: one no TCP socket has, listening, connected or
+   waiting in TIME_WAIT.  It was picked at random and not looked at, so 1
+   connection in 16,384 to the same server port took the port of an older
+   socket: the server's answers went to that one and the connect timed
+   out.  The low 14 bits of rnd() run through every value, so there is
+   always one to find among SOCK_MAX sockets */
+static int tcp_port_used( uint16_t port )
+{
+    int i;
+
+    for ( i = 0; i < SOCK_MAX; i++ ) {
+        if ( sock[i].used && sock[i].type == SOCK_STREAM &&
+             ( sock[i].lport == port || ( sock[i].listening && sock[i].listenport == port ) ) ) return 1;
+    }
+    return 0;
+}
+
+static uint16_t tcp_port_pick( void )
+{
+    uint16_t port;
+
+    do {
+        port = (uint16_t)( 0xC000 + ( rnd() & 0x3FFF ) );
+    } while ( tcp_port_used( port ) );
+    return port;
+}
+
 /* a datagram's frame in the UDP socket's buffer: length, address, port */
 static void udp_queue( SOCKET *s, uint32_t src, uint16_t sport, const uint8_t *data, unsigned int dlen )
 {
@@ -2464,12 +2630,12 @@ static unsigned int sock_rxready( SOCKET *s )
    certificate's dates are in: a few hours out at the very edges of a
    certificate's life, which are weeks or years apart. */
 static uint32_t clk_stamp;      /* NDS_STAMP: the date << 16 | the time; 0 none */
-static uint32_t clk_at;         /* ticks() when it was taken */
+static uint32_t clk_at;         /* nds_ticks() when it was taken */
 
 static void clock_take( void )
 {
     clk_stamp = nds_stamp();
-    clk_at = ticks();
+    clk_at = nds_ticks();
 }
 
 /* days from 1970-01-01 to a date, and back - H. Hinnant's civil calendar
@@ -2521,7 +2687,7 @@ static void clock_now14( char *out )
     out[0] = 0;
     if ( ( ( date >> 5 ) & 15 ) == 0 || ( ( date >> 5 ) & 15 ) > 12 || ( date & 31 ) == 0 ) return;
     secs = ( time >> 11 ) * 3600UL + ( ( time >> 5 ) & 63 ) * 60 + ( time & 31 ) * 2;
-    secs += ticks_secs( ticks() - clk_at );
+    secs += ticks_secs( nds_ticks() - clk_at );
     days = days_of( 1980 + ( date >> 9 ), ( date >> 5 ) & 15, date & 31 ) + secs / 86400UL;
     secs %= 86400UL;
     date_of( days, &y, &m, &d );
@@ -2663,6 +2829,8 @@ static void tls_begin( SOCKET *s )
     }
     rng_init( s->rng );
     rng_stir( s->rng, (const uint8_t *)&s->iss, 4 ); /* a little extra entropy */
+    rng_stir( s->rng, (const uint8_t *)seed_pool, sizeof( seed_pool ) );
+    seed_stir( (uint32_t)s );           /* the next socket's pool differs */
     s->tc = tls_new( s->rng );
     if ( s->tc == NULL ) { s->tls_state = TLSX_FAIL; s->err = NET_TLSFAIL; return; }
     if ( tls_ca && tls_catotal > 0 && tls_calen == tls_catotal ) {
@@ -2796,6 +2964,7 @@ static void pump( void )
     while ( budget-- > 0 ) {
         len = nic_recv( rx_frame, sizeof( rx_frame ) );
         if ( len == 0 ) break;
+        seed_stir( len );               /* when it came */
         eth_input( rx_frame, len );
     }
     tls_service();      /* advance any TLS socket over the bytes just taken in */
@@ -2803,7 +2972,7 @@ static void pump( void )
 
 static void timers( void )
 {
-    uint32_t now = ticks();
+    uint32_t now = nds_ticks();
 
     dhcp_tick();
     tcp_timers();
@@ -2853,7 +3022,7 @@ static int do_ifstat( void *buf, uint32_t len, uint32_t *answer )
     if ( len >= SOCKIF_LEN2 ) {
         if ( if_up && if_dhcp == DHS_BOUND ) {
             info->dhcpsrv = dhcp_server_ip;
-            info->leaseage = ticks_secs( ticks() - dhcp_bound_at );
+            info->leaseage = ticks_secs( nds_ticks() - dhcp_bound_at );
         }
         info->dhstate = dhcp_state < 6 ? dhst[dhcp_state] : DHST_OFF;
         info->acks = dhcp_acks;
@@ -2898,9 +3067,28 @@ static int do_open( void *buf, uint32_t len, uint32_t *answer )
     s = sock_free_slot();
     if ( s == NULL ) return ERR_GENERAL;
     sock_reset( s, (uint8_t)base );
+    s->owner = nds_caller;
     if ( ( req->type & SOCK_TLS ) && base == SOCK_STREAM ) s->tls = 1;
     *answer = sock_handle( s );
     return 0;
+}
+
+/* SOCK_CLOSE's work: a datagram, listening or dead socket is free at
+   once; a connection sends what is left and its FIN, and the stack frees
+   it when the close is over */
+static void sock_close( SOCKET *s )
+{
+    if ( s->tls ) {                     /* drop the crypto; the TCP close runs on */
+        tls_release( s );
+        s->tls = 0; s->tls_state = TLSX_IDLE; s->tls_eof = 0;
+    }
+
+    if ( s->type == SOCK_DGRAM || s->tstate == T_CLOSED || s->listening ) {
+        s->used = 0;
+        return;
+    }
+    s->closing = 1;
+    if ( s->tstate == T_ESTAB || s->tstate == T_CLOSEWAIT ) tcp_send_data( s );
 }
 
 static int do_close( void *buf, uint32_t len )
@@ -2911,19 +3099,46 @@ static int do_close( void *buf, uint32_t len )
     if ( len < sizeof( SOCK_HANDLE ) ) return ERR_BADLEN;
     s = sock_by_handle( req->handle );
     if ( s == NULL ) return ERR_BADDATA;
-
-    if ( s->tls ) {                     /* drop the crypto; the TCP close runs on */
-        tls_release( s );
-        s->tls = 0; s->tls_state = TLSX_IDLE; s->tls_eof = 0;
-    }
-
-    if ( s->type == SOCK_DGRAM || s->tstate == T_CLOSED || s->listening ) {
-        s->used = 0;
-        return 0;
-    }
-    s->closing = 1;
-    if ( s->tstate == T_ESTAB || s->tstate == T_CLOSEWAIT ) tcp_send_data( s );
+    sock_close( s );
     return 0;
+}
+
+/* A PROGRAM HAS ENDED (ND_ENDED): ITS SOCKETS COME BACK.  A program
+   stopped by Ctrl+C or a fault, or one that never closed, held its
+   sockets until the next boot - there are only SOCK_MAX.  Each socket
+   keeps the owner number of the program that opened or accepted it, and
+   the kernel says which number has ended.  A socket the program had
+   closed already is left to finish its close.  The others are closed as
+   SOCK_CLOSE would, except that a connection with bytes nobody will now
+   read, or one not yet up, is reset and freed at once (RFC 2525: a
+   close that leaves data unread is a reset), so the peer stops sending.
+   Owner 0 is nobody's - SMBFS's connections and the kernel's - and is
+   never closed this way */
+static void sock_ended( uint32_t owner )
+{
+    int i;
+
+    if ( owner == 0 ) return;
+    for ( i = 0; i < SOCK_MAX; i++ ) {
+        SOCKET *s = &sock[i];
+
+        if ( !s->used || s->owner != owner ) continue;
+        s->owner = 0;
+        if ( s->closing ) continue;
+        if ( s->type == SOCK_STREAM && !s->listening && s->tstate != T_CLOSED &&
+             ( s->rxlen != 0 || s->trxlen != 0 || s->taplen > s->tapstart ||
+               s->tstate == T_SYNSENT || s->tstate == T_SYNRCVD || s->tls_state == TLSX_HS ) ) {
+            /* a SYN of ours unanswered needs no reset: an answer that
+               comes now finds no socket and is reset then */
+            if ( s->tstate != T_SYNSENT ) tcp_rst( s->rip, s->lport, s->rport, s->snd_nxt, s->rcv_nxt, 1 );
+            tls_release( s );
+            s->tstate = T_CLOSED;
+            s->rto_at = 0;
+            s->used = 0;
+            continue;
+        }
+        sock_close( s );
+    }
 }
 
 static int do_connect( void *buf, uint32_t len )
@@ -2947,9 +3162,9 @@ static int do_connect( void *buf, uint32_t len )
         if ( s->lport == 0 ) s->lport = udp_port_pick();
         return 0;
     }
-    s->lport = (uint16_t)( 0xC000 + ( rnd() & 0x3FFF ) );
+    s->lport = tcp_port_pick();
 
-    s->iss = rnd();
+    s->iss = isn_make( s );
     s->snd_una = s->iss;
     s->snd_nxt = s->iss;
     s->snd_wnd = TCP_MSS;
@@ -3025,11 +3240,13 @@ static int do_accept( void *buf, uint32_t len, uint32_t *answer )
              c->lport == lis->listenport &&
              ( c->tstate == T_ESTAB || c->tstate == T_CLOSEWAIT ) &&
              c->iss != 0 ) {
-            /* hand it over once: clear iss so it is not accepted twice */
+            /* hand it over once: clear iss so it is not accepted twice.
+               It is the accepting program's from now on */
             req->newh = sock_handle( c );
             req->ip = c->rip;
             req->port = c->rport;
             c->iss = 0;
+            c->owner = nds_caller;
             break;
         }
     }
@@ -3037,7 +3254,12 @@ static int do_accept( void *buf, uint32_t len, uint32_t *answer )
     return 0;
 }
 
-static int do_send( void *buf, uint32_t len, uint32_t *answer )
+/* SOCK_SEND, and SOCK_SENDURG with urgent set: the bytes queued by this
+   call are TCP urgent data (BSD's MSG_OOB).  The urgent pointer goes just
+   past the last of them and rides every segment sent until the peer has
+   acknowledged that far; the bytes themselves stay in line, in order.
+   Urgent data has no meaning on UDP or inside TLS */
+static int do_send( void *buf, uint32_t len, uint32_t *answer, int urgent )
 {
     SOCK_IO *io = (SOCK_IO *)buf;
     const uint8_t *data = (const uint8_t *)buf + SOCK_IO_HDR;
@@ -3049,6 +3271,7 @@ static int do_send( void *buf, uint32_t len, uint32_t *answer )
     if ( s == NULL ) return ERR_BADDATA;
     dlen = io->len;
     if ( dlen > len - SOCK_IO_HDR ) return ERR_BADLEN;
+    if ( urgent && ( s->type != SOCK_STREAM || s->tls ) ) return ERR_BADDATA;
 
     if ( s->type == SOCK_DGRAM ) {
         uint32_t dst = io->ip ? io->ip : s->rip;
@@ -3089,6 +3312,10 @@ static int do_send( void *buf, uint32_t len, uint32_t *answer )
             s->txbuf[( s->txstart + s->txlen + i ) % TXCAP] = data[i];
         }
         s->txlen += dlen;
+    }
+    if ( urgent && dlen != 0 ) {
+        s->snd_up = s->snd_una + s->txlen;
+        s->urgent = 1;
     }
     tcp_send_data( s );
     *answer = dlen;
@@ -3179,7 +3406,7 @@ static int do_resolve( void *buf, uint32_t len, uint32_t *answer )
 
     if ( res.active == 0 && str_same( res.name, req->name ) &&
          ( res.state == NET_DONE ||
-           ( res.state == NET_FAIL && ticks() - res_done_at < RES_HOLD ) ) ) {
+           ( res.state == NET_FAIL && nds_ticks() - res_done_at < RES_HOLD ) ) ) {
         req->ip = res.ip;
         req->state = res.state;
         *answer = res.state;
@@ -3229,7 +3456,7 @@ static int do_ping( void *buf, uint32_t len, uint32_t *answer )
         ping.rtt = 0;
         ping.tries = 0;
         ping.active = 1;
-        ping.sent_at = ticks();
+        ping.sent_at = nds_ticks();
         ping.sent_fine = fine_now();
         ping.give_up = ping.sent_at + ( icmp_echo( ping.ip, ping.id, ping.seq ) ? 18 : ARP_RETRY );
     }
@@ -3807,9 +4034,24 @@ int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
     int result;
 
     pumping = 1;
+    seed_stir( fn ^ ( nds_caller << 8 ) );     /* when the call came */
     pump();
+    /* A CALLER POLLING THE STACK HOLDS THE TICK OFF, as NETBEUI.SYS has
+       it: a tick that comes while a call runs finds pumping set and does
+       nothing.  SMBFS polls from the redirector with interrupts on, so
+       its ticks land in its calls, and the timers ran only when one fell
+       between two: a SYN that went out before ARP had answered was not
+       sent again, and NET USE to a server on the same wire found nobody
+       on 445 or 139 (2026-12-07).  So every call runs the timers too;
+       they do nothing until a deadline has come */
+    timers();
 
     switch ( fn ) {
+    case ND_ENDED:                      /* the kernel's notice, NDTF_ENDS */
+        if ( len >= 4 ) sock_ended( *(uint32_t *)buf );
+        *answer = 0;
+        result = 0;
+        break;
     case SOCK_IFSTAT:  result = do_ifstat( buf, len, answer ); break;
     case SOCK_DHCP:    result = do_dhcp( buf, len, answer ); break;
     case SOCK_OPEN:    result = do_open( buf, len, answer ); break;
@@ -3818,7 +4060,8 @@ int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
     case SOCK_LISTEN:  result = do_listen( buf, len ); break;
     case SOCK_BIND:    result = do_bind( buf, len, answer ); break;
     case SOCK_ACCEPT:  result = do_accept( buf, len, answer ); break;
-    case SOCK_SEND:    result = do_send( buf, len, answer ); break;
+    case SOCK_SEND:    result = do_send( buf, len, answer, 0 ); break;
+    case SOCK_SENDURG: result = do_send( buf, len, answer, 1 ); break;
     case SOCK_RECV:    result = do_recv( buf, len, answer ); break;
     case SOCK_STATE:   result = do_state( buf, len, answer ); break;
     case SOCK_RESOLVE: result = do_resolve( buf, len, answer ); break;
@@ -3880,7 +4123,7 @@ int __cdecl nd_init( const char *line )
     names_settle();
     if ( !take_static() ) return 1;
 
-    rnd_state = ticks() ^ ( (uint32_t)if_mac[5] << 16 ) ^ get32( if_mac + 1 );
+    rnd_state = nds_ticks() ^ ( (uint32_t)if_mac[5] << 16 ) ^ get32( if_mac + 1 );
 
     /* the socket buffers, once, from the arena (never freed, never from
        a tick) */
@@ -3918,8 +4161,8 @@ int __cdecl nd_init( const char *line )
        lease, so the address can be shown; without one the clock keeps
        asking, more slowly, and IPCONFIG shows when one arrives */
     dhcp_start();
-    start = ticks();
-    while ( dhcp_state != DH_BOUND && ticks() - start < 5 * TICKS_SEC + 1 ) ;
+    start = nds_ticks();
+    while ( dhcp_state != DH_BOUND && nds_ticks() - start < 5 * TICKS_SEC + 1 ) ;
     if ( dhcp_state == DH_BOUND ) say_address();
     else nds_print( "Failed to get IP address\r\n" );
     return 0;
@@ -3956,7 +4199,7 @@ void __cdecl nd_tick( void )
 /* ---------------------------------------------------------------- */
 
 const ND_TABLE nd_table = {
-    NDT_SIGVAL, NDT_VERSION, NDTF_STACK,
+    NDT_SIGVAL, NDT_VERSION, NDTF_STACK | NDTF_ENDS,
     { 'T', 'C', 'P', 'I', 'P', ' ', ' ', ' ' },
     ndv_init, ndv_park, ndv_halt, ndv_call
 };

@@ -263,6 +263,7 @@ int   menu_run( int key );          /* F10, Alt, Alt+letter -> a command or 0 */
 void  menu_draw_bar( int selected, int show_hot, int lit );
 int   msg_box( const char *text, int buttons, int help );
 int   msg_box2( const char *line1, const char *line2, int buttons, int help );
+int   msg_box_lines( const char *const *lines, int count, int buttons, int help );
 
 enum { CT_LABEL, CT_EDIT, CT_CHECK, CT_RADIO, CT_LIST, CT_BUTTON, CT_TEXT, CT_FRAME, CT_SAMPLE };
 

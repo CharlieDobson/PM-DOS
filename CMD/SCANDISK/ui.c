@@ -13,7 +13,7 @@
  * it is pressed AND let go on.  A row with no button lit - the buttons
  * under a check that is running - is worked by the letters and the
  * mouse alone.  Buttons on the screen itself cast a shadow; buttons in
- * a box do not.  On a graphics screen a button is a raised grey face,
+ * a box do not.  On a graphics screen a button is a raised gray face,
  * taller than its row of text, with a heavy outline round the one that
  * is lit and its letter underlined.
  *
@@ -216,9 +216,9 @@ int btn_key( BTNROW *row, int key )
 /* ------------------------------------------------------------------ */
 /* a box                                                               */
 /*                                                                     */
-/* On a text screen: grey, a white line round it with the title in the */
+/* On a text screen: gray, a white line round it with the title in the */
 /* top of the line, and a rule across it over the row the buttons are  */
-/* in.  On a graphics screen: a raised grey panel, the title in a bar  */
+/* in.  On a graphics screen: a raised gray panel, the title in a bar  */
 /* along its top.  Either way it casts a shadow.                       */
 /* ------------------------------------------------------------------ */
 

@@ -21,6 +21,21 @@
 #define PC_RESTART      0x0004  /* may restart the machine itself        */
 extern unsigned plat_caps;
 
+/* The half being compiled: wcc386 defines __386__, wcc does not.  Code
+   and words only one half can reach are left out of the other with
+   "#if HALF32" and "#if !HALF32" - the partitioning, the format and
+   SETUP /W are the 32-bit half's alone, Uninstall the 16-bit half's.
+   plat_caps still says the same at run time; the #if keeps the bytes
+   out of the half that would never use them.  (A test build on another
+   system may set HALF32 itself.) */
+#ifndef HALF32
+#ifdef __386__
+#define HALF32          1
+#else
+#define HALF32          0
+#endif
+#endif
+
 /* file attributes */
 #define FA_RDONLY       0x01
 #define FA_HIDDEN       0x02

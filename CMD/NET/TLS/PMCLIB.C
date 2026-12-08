@@ -77,35 +77,65 @@ char *strchr( const char *s, int ch )
 
 /* ---- noise for the TLS seed (RNG.C) ---- */
 
-/* A PROGRAM'S IN AND OUT REACH THE TIMER THROUGH THE KERNEL: they fault
-   at IOPL 0 and are done for it (RING3.INC), and port 43h is only
-   watched there for a new divisor, which a latch command is not.  Each
-   is a trip through the kernel, which is noise too. */
+/* THE KERNEL'S FINE CLOCK (21h/F1h AL=2Dh): ECX is how far the timer is
+   into its tick, in counts of its 1,193,182 Hz input, read by the kernel
+   with interrupts off, so no other program's read of the timer comes
+   between its command and its two bytes.  The timer was read here by the
+   latch command and two IN instructions, three trips through the kernel
+   (a program's IN and OUT fault at IOPL 0 and are done for it,
+   RING3.INC); one trip now, and each trip is noise too.  A kernel before
+   2026-12-07 answers ERR_FUNC, and the timer is read as it was, its
+   count turned to run up */
 uint8_t pm_inb( uint16_t port );
 #pragma aux pm_inb = "in al,dx" parm [dx] value [al] modify exact [al];
 void    pm_outb( uint16_t port, uint8_t value );
 #pragma aux pm_outb = "out dx,al" parm [dx] [al] modify exact [];
 
+static int fine_clock = 1;              /* 0 once the kernel has said ERR_FUNC */
+
+/* the fine clock's three words: EAX the tick count, ECX into the tick,
+   EDX 40:6C.  0 from a kernel without the call */
+static int fine_read( REGS *regs )
+{
+    if ( !fine_clock ) return 0;
+    memset( regs, 0, sizeof( *regs ) );
+    regs->eax = 0xF100UL | F1_CLOCK;
+    int21( regs );
+    if ( CF( *regs ) ) {
+        fine_clock = 0;
+        return 0;
+    }
+    return 1;
+}
+
 uint32_t rng_timer( void )
 {
+    REGS     regs;
     uint32_t low, high;
 
+    if ( fine_read( &regs ) ) return regs.ecx & 0xFFFFUL;
     pm_outb( 0x43, 0x00 );              /* latch channel 0 */
     low = pm_inb( 0x40 );
     high = pm_inb( 0x40 );
-    return ( high << 8 ) | low;
+    return ( 0x10000UL - ( ( high << 8 ) | low ) ) & 0xFFFFUL;
 }
 
-/* the date and the time (2Ah, 2Ch), and for each interrupt line how many
-   it has taken, how many went to a DOS box and how many nobody claimed
-   (21h/F1h AL=12h, BUS_IRQSTAT).  The kernel counts the lines it does not
-   keep for itself, so this is mostly the network card's count of frames
-   since the machine started; the timer, keyboard and disk lines say 0 */
+/* the fine clock once more (the ticks since the machine started, and
+   where the timer stands now), the date and the time (2Ah, 2Ch), and for
+   each interrupt line how many it has taken, how many went to a DOS box
+   and how many nobody claimed (21h/F1h AL=12h, BUS_IRQSTAT).  The kernel
+   counts the lines it does not keep for itself, so this is mostly the
+   network card's count of frames since the machine started; the timer,
+   keyboard and disk lines say 0 */
 int rng_counts( uint32_t *out, int max )
 {
     REGS regs;
     int  have = 0, line;
 
+    if ( fine_read( &regs ) && have + 2 <= max ) {
+        out[have++] = regs.eax;
+        out[have++] = ( regs.ecx << 16 ) ^ regs.edx;
+    }
     memset( &regs, 0, sizeof( regs ) );
     regs.eax = 0x2A00;
     int21( &regs );

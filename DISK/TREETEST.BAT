@@ -15,7 +15,7 @@ REM   1  the drawing, from a path: ONE (with TWO and THREE under it,
 REM      THREE last), then FOUR, last of all
 REM   2  /F: the files above the subdirectories, and the empty line
 REM      after them with its bar
-REM   3  /A: the same tree in + - \ |
+REM   3  /A: the same tree in plain ASCII: plus, minus, backslash, bar
 REM   4  no path: the heading line is "C:." and the tree is the
 REM      current directory's
 REM   5  a relative path, and a backslash on the end, which is dropped

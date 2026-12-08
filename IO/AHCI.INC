@@ -1641,7 +1641,8 @@ sai_lp:
         test    dword ptr [edi+AHX_CI],1
         jz      sai_done
         in      al,80h
-        dec     ecx
+        IO_WINDOW sai_shut              ; the clock, while the command runs
+        dec     ecx                     ; (VTIMER.INC)
         jnz     sai_lp
         jmp     short sai_bad
 sai_done:
@@ -1992,7 +1993,8 @@ saw_lp:
         test    eax,edx
         jz      saw_ok
         in      al,80h
-        dec     ecx
+        IO_WINDOW saw_shut              ; the clock, while it waits
+        dec     ecx                     ; (VTIMER.INC)
         jnz     saw_lp
         mov     eax,[edi+ebx]                   ; one last look
         test    eax,edx

@@ -1601,7 +1601,8 @@ cache_wbsilent:
 ; cache_wbloud - EBP is dirty and we are NOT inside dio_try.  Write it
 ;                through disk_wrsure, so a failure raises the ordinary
 ;                critical error and the user is asked Abort, Retry,
-;                Fail about the sector that would not write.
+;                Fail about the sector that would not write - once:
+;                answered Fail or Abort, the run is let go (cwb_go).
 ;
 ; disk_wrsure rather than disk_write because disk_write refuses when
 ; the CURRENT volume is an ISO one - a statement about the volume the
@@ -1648,6 +1649,19 @@ cwb_grow:
         inc     edi
         jmp     short cwb_grow
 cwb_go:
+        ; THE LOUD WRITER LETS THE RUN GO BEFORE IT WRITES IT.  Asked
+        ; about and answered, a write that failed is over: MS-DOS drops
+        ; a buffer its handler answered Fail or Abort for, and asks
+        ; nothing about it again (measured on 6.22, SVC\src\WP.ASM).
+        ; This kept the block dirty, so the same sectors were asked
+        ; about at every commit after - every 0Dh, every program's end,
+        ; on any drive - and a disk that would take no writes asked for
+        ; ever (WRT.TXT, A).  Before the write, because an Abort leaves
+        ; through 4Ch and does not come back here.
+        cmp     dword ptr [esp],OFFSET disk_wrsure
+        jne     cwb_kept
+        call    cwb_clear
+cwb_kept:
         push    esi
         push    edx
         push    edi
@@ -1664,31 +1678,67 @@ cwb_go:
         pop     edx
         pop     esi
         jc      cwb_bad
+        cmp     dword ptr [esp],OFFSET disk_wrsure
+        je      cwb_lp                          ; let go already
+        call    cwb_clear                       ; exactly that run
+        jmp     short cwb_lp
+cwb_bad:
+        ; The loud one's handler said Fail (Abort does not come back):
+        ; the run is let go, and what the cache held of it too, so that
+        ; a read finds what the disk really has.  On to the next run.
+        cmp     dword ptr [esp],OFFSET disk_wrsure
+        jne     cwb_silent
+        call    cwb_forget
+        mov     byte ptr [cache_error],1        ; for the status (CSTF_ERROR)
+        jmp     short cwb_lp
+cwb_silent:
+        ; The silent writer raised nothing: the block stays dirty, so
+        ; that the next commit tries again and says so.
+        mov     byte ptr [cache_error],1
+        jmp     short cwb_out
+cwb_done:                                       ; cwb_clear counted it
+cwb_out:                                        ; off when it came clean
+        pop     eax                             ; the writer's address
+        popad
+        ret
 
-        mov     ecx,edi                         ; clear exactly that run
+;---------------------------------------------------------------------
+; cwb_clear  - EBP's run of EDI sectors from index EDX: owed no more.
+;              The block off the dirty count if that was the last of it.
+; cwb_forget - the same run: not held any more (CBLK_VALID).
+;              Both preserve every register.
+;---------------------------------------------------------------------
+cwb_clear:
+        push    eax
+        push    ecx
+        call    cwb_mask                        ; AL = the run's bits, off
+        and     [ebp+CBLK_DIRTY],al
+        jnz     cwc_out
+        cmp     dword ptr [cache_dirty],0
+        je      cwc_out
+        dec     dword ptr [cache_dirty]
+cwc_out:
+        pop     ecx
+        pop     eax
+        ret
+
+cwb_forget:
+        push    eax
+        push    ecx
+        call    cwb_mask
+        and     [ebp+CBLK_VALID],al
+        pop     ecx
+        pop     eax
+        ret
+
+cwb_mask:                                       ; EAX = NOT (the run's bits)
+        mov     ecx,edi
         mov     eax,1
         shl     eax,cl
         dec     eax
         mov     ecx,edx
         shl     eax,cl
         not     eax
-        and     [ebp+CBLK_DIRTY],al
-        jmp     short cwb_lp
-cwb_bad:
-        ; The silent writer raised nothing; the loud one's handler said
-        ; Fail, or Abort came back as one.  Either way the sector is not
-        ; on the disk and there is nothing further to be done about it
-        ; here: the block stays dirty, so that the next commit tries
-        ; again and says so.
-        mov     byte ptr [cache_error],1
-        jmp     short cwb_out
-cwb_done:
-        cmp     dword ptr [cache_dirty],0
-        je      cwb_out
-        dec     dword ptr [cache_dirty]
-cwb_out:
-        pop     eax                             ; the writer's address
-        popad
         ret
 
 ; the silent writer: dio_raw's write, with nothing raised

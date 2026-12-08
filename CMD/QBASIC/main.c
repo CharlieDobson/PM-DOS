@@ -416,9 +416,61 @@ static void new_program( void )
     program_changed_whole();
 }
 
+/* ------------------------------------------------------------------ */
+/* the load indicator                                                  */
+/* ------------------------------------------------------------------ */
+
+static const char *load_name;
+static int         load_shown;
+
+/* "Loading GORILLA.BAS  42%" on the status line, drawn there at once:
+   prog_load and LIST.C call it each time the whole percent moves */
+static void show_load( int percent )
+{
+    char text[96], num[12], name[61];
+    int row = scr_rows - 1;
+
+    if ( percent == load_shown ) {
+        return;
+    }
+    load_shown = percent;
+    str_cpyn( name, load_name, sizeof( name ) );    /* a long name cut, the percent kept on screen */
+    str_cpy( text, " Loading " );
+    str_catn( text, name, sizeof( text ) );
+    str_catn( text, "  ", sizeof( text ) );
+    num_fmt_l( (int32_t)percent, num );
+    str_catn( text, num, sizeof( text ) );
+    str_catn( text, "%", sizeof( text ) );
+    scr_fill( row, 0, scr_cols, ' ', pal.status );
+    scr_put( row, 0, text, pal.status );
+    scr_flush();
+}
+
+/* a program read and put in form, the indicator on the status line the
+   while (it goes when the next frame draws the status line) */
+static int load_with_indicator( const char *path )
+{
+    const char *slash = str_rchr( path, '\\' );
+    int rc;
+
+    if ( slash == NULL ) {
+        slash = str_rchr( path, ':' );
+    }
+    load_name = slash ? slash + 1 : path;
+    load_shown = -1;
+    load_percent = show_load;
+    show_load( 0 );
+    rc = prog_load( path );
+    if ( rc == 0 ) {
+        view_learn_program();
+    }
+    load_percent = NULL;
+    return rc;
+}
+
 static int load_program( const char *path )
 {
-    int rc = prog_load( path );
+    int rc = load_with_indicator( path );
 
     if ( rc != 0 ) {
         /* a file that would not open leaves the program as it was;
@@ -429,7 +481,6 @@ static int load_program( const char *path )
         }
         return 0;
     }
-    view_learn_program();
     ptext.modified = 0;
     program_changed_whole();
     return 1;
@@ -529,6 +580,16 @@ static void show_place( int text, unsigned int line, int col, int len, int selec
     view->want = view->col;
 }
 
+/* a compile error: its place lit with the message over it, and then the
+   cursor at the start of the place, where QBasic 1.1 leaves it */
+static void show_compile_error( const CERR *err )
+{
+    show_place( err->text, err->line, err->col, err->len > 0 ? err->len : 1, 1 );
+    msg_box( err->msg, MB_OK, 1 );
+    views[active].sel = 0;
+    show_place( err->text, err->line, err->col, 0, 0 );
+}
+
 /* compiled, and the run made ready: 0 if it has an error (shown) */
 static int start_run( void )
 {
@@ -537,9 +598,7 @@ static int start_run( void )
     end_run();
     prog = comp_program( &ptext, &err );
     if ( prog == NULL ) {
-        show_place( err.text, err.line, err.col, err.len > 0 ? err.len : 1, 1 );
-        msg_box( err.msg, MB_OK, 1 );
-        views[active].sel = 0;
+        show_compile_error( &err );
         return 0;
     }
     if ( !vm_begin( prog ) ) {
@@ -1127,9 +1186,7 @@ static void make_exe( void )
 
     made = comp_program( &ptext, &err );
     if ( made == NULL ) {
-        show_place( err.text, err.line, err.col, err.len > 0 ? err.len : 1, 1 );
-        msg_box( err.msg, MB_OK, 1 );
-        views[active].sel = 0;
+        show_compile_error( &err );
         return;
     }
     blob = pack_program( made, (opt_mbf ? PK_MBF : 0) | (debug ? PK_DEBUG : 0), module, &blen );
@@ -1155,7 +1212,7 @@ static void make_exe( void )
         msg_box( "QBRUN.EXE does not belong to this version of QBasic.", MB_OK, 0 );
         return;
     }
-    if ( sys_truename( exe, full_exe, 0 ) == 0 && sys_truename( runtime, full_rt, 0 ) == 0
+    if ( sys_truename( exe, full_exe, TN_SAME ) == 0 && sys_truename( runtime, full_rt, TN_SAME ) == 0
       && str_icmp( full_exe, full_rt ) == 0 ) {
         rc = ERR_ACCESS;                        /* QBRUN.EXE itself is not written over */
     } else {
@@ -1967,7 +2024,7 @@ void qbasic_main( void )
     views[2].doc = imm_doc;
     prog_clear();
     if ( has_file ) {
-        if ( prog_load( file ) != 0 ) {
+        if ( load_with_indicator( file ) != 0 ) {
             if ( opt_run ) {
                 scr_done();
                 say( "File not found\r\n" );
@@ -1980,7 +2037,6 @@ void qbasic_main( void )
                 str_cpyn( ptext.name, slash ? slash + 1 : file, sizeof( ptext.name ) );
             }
         } else {
-            view_learn_program();
             ptext.modified = 0;
         }
     }

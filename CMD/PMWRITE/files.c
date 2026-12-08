@@ -200,7 +200,7 @@ static WDOC *load_doc( const char *path, const uint8_t *data, uint32_t len, cons
         no_memory();
         return NULL;
     }
-    busy_show( "Reading", path );
+    busy_path( "Reading", path );
     mouse_shape( MP_WAIT );
     fmt_pdf_password( password );
     rc = formats[id]->load( data, len, doc );
@@ -231,7 +231,7 @@ int file_open( const char *path, int as_text )
 
     /* a name cut to fit could be another file's */
     if ( sys_truename( path, full, 2 ) != 0 && !str_cpyn( full, path, PATH_LEN ) ) {
-        msg_box2( path, "That name is too long.", MB_OK );
+        msg_too_long( path );
         return 0;
     }
     index = doc_find( full );
@@ -381,7 +381,7 @@ static int write_doc( EDITOR *ed, const char *path, int id, int variant )
         msg_box2( path, "PMWRITE uses that name while it saves. Choose another.", MB_OK );
         return 0;
     }
-    busy_show( "Saving", path );
+    busy_path( "Saving", path );
     mouse_shape( MP_WAIT );
     out = out_file( temp );
     if ( out == NULL ) {

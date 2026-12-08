@@ -667,9 +667,12 @@ static int list_dir_search( smb1_client *cl, const char *dir,
         if ( smb1_txrx( cl, q ) < 0 ) return -1;
         if ( cl->last_status != 0 ) {
             /* "no more files" (18) or "file not found" (2): the end, or an
-               empty directory */
+               empty directory.  Any other answer fails the listing, a later
+               round's as well: it was taken as the end, and the entries of
+               the rounds before were handed out as the whole directory
+               (2026-12-07) */
             if ( no_match( cl->last_status ) ) return 0;
-            return first ? -1 : 0;
+            return -1;
         }
         if ( r_wordcount( cl ) < 1 ) return -1;
         count = (int)get16( r_words( cl ) );
@@ -692,7 +695,8 @@ static int list_dir_search( smb1_client *cl, const char *dir,
         }
         memcpy( key, rb + 3 + ( count - 1 ) * SEARCH_ENTRY, 21 );
         first = 0;
-        if ( ++rounds > 4096 ) return 0;             /* a server that never ends */
+        if ( ++rounds > 4096 ) return -1;            /* a server that never ends:
+                                                        no listing, not part of one */
     }
 }
 
@@ -912,9 +916,13 @@ int smb1_list_dir( smb1_client *cl, const char *dir, const char *pattern,
             /* NOTHING MATCHED is an empty listing, as SEARCH's is above.
                Until 2026-12-06 it failed here, and a name that is not
                there read as "no such directory" on a Windows or Samba
-               server: 4300h, 4301h, DEL and REN said 3 for MS-DOS's 2 */
-            if ( first && !no_match( cl->last_status ) ) rc = -1;   /* FINDFIRST failed */
-            break;                                   /* NEXT: no more (ok) */
+               server: 4300h, 4301h, DEL and REN said 3 for MS-DOS's 2.
+               "No more files" ends a FIND_NEXT2 as well.  ANY OTHER ANSWER
+               FAILS THE LISTING, A FIND_NEXT2'S TOO: it was taken as the
+               end, and the entries before it were handed out as the whole
+               directory - a smaller directory and no error (2026-12-07) */
+            if ( !no_match( cl->last_status ) ) rc = -1;
+            break;
         }
 
         /* FIND_FIRST2's parameters: SID, SearchCount, EndOfSearch, ...;

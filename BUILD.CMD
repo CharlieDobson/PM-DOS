@@ -879,31 +879,12 @@ rem so a program linked against the stock winsock import library binds to
 rem it.  -zu: in a DLL, DS is not SS.  Built by CMD\NET\WINSOCK\MKWSK.CMD
 rem alone until 0.72, when Setup began to install it; these are its lines.
 rem Setup knows the DLL as PM-DOS's by its description (WINCFG.C ours).
+rem The module name, the description and the export list are WINSOCK.LNK,
+rem which MKWSK.CMD links with too.
 cd CMD\NET\WINSOCK
 wasm -q -zq wskglue.asm                         || goto :fail
 wcc -q -bt=windows -bd -ml -s -zu -i=%WATCOM%\h\win -i=%WATCOM%\h winsock.c || goto :fail
-wlink system windows_dll name ..\..\..\BIN\WINSOCK.DLL option quiet ^
-    option modname=WINSOCK option description 'PM-DOS Windows Sockets 1.1 (WfW bridge)' ^
-    file winsock.obj file wskglue.obj ^
-    export WSAStartup.115 export WSACleanup.116 ^
-    export accept.1 export bind.2 export closesocket.3 export connect.4 ^
-    export getpeername.5 export getsockname.6 export getsockopt.7 ^
-    export htonl.8 export htons.9 export inet_addr.10 export inet_ntoa.11 ^
-    export ioctlsocket.12 export listen.13 export ntohl.14 export ntohs.15 ^
-    export recv.16 export recvfrom.17 export select.18 export send.19 ^
-    export sendto.20 export setsockopt.21 export shutdown.22 export socket.23 ^
-    export gethostbyaddr.51 export gethostbyname.52 export getprotobyname.53 ^
-    export getprotobynumber.54 export getservbyname.55 export getservbyport.56 ^
-    export gethostname.57 ^
-    export WSAAsyncSelect.101 export WSAAsyncGetHostByAddr.102 ^
-    export WSAAsyncGetHostByName.103 export WSAAsyncGetProtoByNumber.104 ^
-    export WSAAsyncGetProtoByName.105 export WSAAsyncGetServByPort.106 ^
-    export WSAAsyncGetServByName.107 export WSACancelAsyncRequest.108 ^
-    export WSASetBlockingHook.109 export WSAUnhookBlockingHook.110 ^
-    export WSAGetLastError.111 export WSASetLastError.112 ^
-    export WSACancelBlockingCall.113 export WSAIsBlocking.114 ^
-    export __WSAFDIsSet.151 export WEP.500 ^
-    export ws_ontimer.200 || goto :fail
+wlink system windows_dll name ..\..\..\BIN\WINSOCK.DLL option quiet @winsock.lnk || goto :fail
 cd ..\..\..
 rem UNDELETE.386 is UNDELETE=ON while Windows runs in 386 enhanced mode,
 rem when the kernel is parked and nothing else keeps a deleted file.
@@ -2172,13 +2153,15 @@ rem first 32-bit driver written in C: DRV\NDSTART.ASM is its start and
 rem its face to the kernel, NE2000.C the driver.  The link orders the
 rem C classes as a command's are ordered, with D32END last so that the
 rem BSS is in the file; then twice, at 0 and at 10000000h, and D32DRV
-rem puts the two together, as NDTEST.SYS above.
+rem puts the two together, as NDTEST.SYS above.  DRV\DP8390.C is the
+rem chip's half, shared with WD80X3.SYS, built here for this driver.
 cd DRV\NE2000
 wasm -q -i=..\..\INC -fo=ndstart.obj ..\NDSTART.ASM || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\..\INC ne2000.c || goto :fail
-wlink form raw bin option offset=0x0 name ne2000_0.bin file ndstart.obj,ne2000.obj ^
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\..\INC -i=.. ne2000.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\..\INC -i=.. -fo=dp8390.obj ..\DP8390.C || goto :fail
+wlink form raw bin option offset=0x0 name ne2000_0.bin file ndstart.obj,ne2000.obj,dp8390.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
-wlink form raw bin option offset=0x10000000 name ne2000_1.bin file ndstart.obj,ne2000.obj ^
+wlink form raw bin option offset=0x10000000 name ne2000_1.bin file ndstart.obj,ne2000.obj,dp8390.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 TOOLS\D32DRV.EXE BIN\NE2000.SYS TOOLS\DRVSTUB.BIN DRV\NE2000\NE2000_0.BIN DRV\NE2000\NE2000_1.BIN || goto :fail
@@ -2188,10 +2171,11 @@ rem NE2000.SYS above was the first card and stands alone; every card
 rem after it is NDSTART.ASM + NETCORE.C (the queue, the counts, the
 rem DEVICE= line, the PCI bus, the four NIC_ functions) + the chip's
 rem own source.  The two shared objects are built once here and linked
-rem into each driver below.
+rem into each driver below, and DP8390.C (the 8390 chip) for WD80X3.SYS.
 cd DRV
 wasm -q -i=..\INC -fo=ndstart.obj NDSTART.ASM    || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\INC netcore.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\INC dp8390.c || goto :fail
 cd ..
 
 echo === RTL8139.SYS (Realtek RTL8139 Fast Ethernet, PCI) ===
@@ -2267,9 +2251,9 @@ TOOLS\D32DRV.EXE BIN\EL3C515.SYS TOOLS\DRVSTUB.BIN DRV\EL3C515\el3c515_0.bin DRV
 echo === WD80X3.SYS (WD/SMC shared-memory 8390, ISA: WD8003, WD8013) ===
 cd DRV\WD80X3
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\..\INC -i=.. wd80x3.c || goto :fail
-wlink form raw bin option offset=0x0 name wd80x3_0.bin file ..\ndstart.obj,..\netcore.obj,wd80x3.obj ^
+wlink form raw bin option offset=0x0 name wd80x3_0.bin file ..\ndstart.obj,..\netcore.obj,wd80x3.obj,..\dp8390.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
-wlink form raw bin option offset=0x10000000 name wd80x3_1.bin file ..\ndstart.obj,..\netcore.obj,wd80x3.obj ^
+wlink form raw bin option offset=0x10000000 name wd80x3_1.bin file ..\ndstart.obj,..\netcore.obj,wd80x3.obj,..\dp8390.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 TOOLS\D32DRV.EXE BIN\WD80X3.SYS TOOLS\DRVSTUB.BIN DRV\WD80X3\wd80x3_0.bin DRV\WD80X3\wd80x3_1.bin || goto :fail

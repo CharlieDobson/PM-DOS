@@ -24,9 +24,21 @@ static unsigned int  get16( const uint8_t *p ) { return (unsigned int)p[0] | ( (
 static uint32_t      get32( const uint8_t *p ) { return (uint32_t)p[0] | ( (uint32_t)p[1] << 8 ) | ( (uint32_t)p[2] << 16 ) | ( (uint32_t)p[3] << 24 ); }
 static int slen( const char *s ) { int n = 0; while ( s[n] ) n++; return n; }
 
-#define SRV_BUF   33792
-#define SRV_FIDS  64
+/* THE SIZES SERVED.  MaxBufferSize is what a request or an answer may
+   be, but a client told CAP_LARGE_READX and CAP_LARGE_WRITEX (an NT
+   dialect's NEGOTIATE) may read up to 64K-1 bytes a READ_ANDX and write
+   as much as one NetBIOS message carries (17 bits of length) a
+   WRITE_ANDX.  So the request buffer holds any NetBIOS message, and the
+   answer buffer a READ_ANDX of 64K-1 with its header.  SRV_TRANS is the
+   most a TRANS2 answer's data may be, which the client's own MaxDataCount
+   and MaxBufferSize cut further */
+#define SRV_IN     131072
+#define SRV_OUT    ( 65536 + 1024 )
+#define SRV_TRANS  33280
+#define SRV_FIDS   64
 #define SRV_MAXBUF 16644            /* the MaxBufferSize we announce */
+#define CAP_LARGE_READX  0x4000UL
+#define CAP_LARGE_WRITEX 0x8000UL
 
 typedef struct {
     smb_send_fn    send;
@@ -46,8 +58,8 @@ typedef struct {
     int            sall;
     unsigned int   sattr;
     int            ssent;
-    uint8_t        in[SRV_BUF];
-    uint8_t        out[SRV_BUF];
+    uint8_t        in[SRV_IN];
+    uint8_t        out[SRV_OUT];
     int            inlen;
 } srv_conn;
 
@@ -74,12 +86,12 @@ static int recv_msg( srv_conn *c )
         if ( read_n( c, hdr, 4 ) < 0 ) return -1;
         len = ( ( hdr[1] & 1 ) << 16 ) | ( hdr[2] << 8 ) | hdr[3];
         if ( hdr[0] == 0x81 ) {                         /* SESSION REQUEST */
-            if ( len > 0 ) { if ( len > SRV_BUF ) return -1; if ( read_n( c, c->in, len ) < 0 ) return -1; }
+            if ( len > 0 ) { if ( len > SRV_IN ) return -1; if ( read_n( c, c->in, len ) < 0 ) return -1; }
             { uint8_t ok[4]; ok[0] = 0x82; ok[1] = 0; ok[2] = 0; ok[3] = 0; if ( send_all( c, ok, 4 ) < 0 ) return -1; }
             continue;
         }
         if ( len == 0 ) continue;
-        if ( len > SRV_BUF ) return -1;
+        if ( len > SRV_IN ) return -1;
         if ( read_n( c, c->in, len ) < 0 ) return -1;
         return len;
     }
@@ -131,7 +143,7 @@ static int reply( srv_conn *c, int cmd, uint32_t status,
 {
     uint8_t *p = c->out + 4;            /* SMB header start */
     int n;
-    if ( wlen < 0 || blen < 0 || wlen > 510 || 4 + 33 + wlen + 2 + blen > SRV_BUF ) return -1;
+    if ( wlen < 0 || blen < 0 || wlen > 510 || blen > 0xFFFF || 4 + 33 + wlen + 2 + blen > SRV_OUT ) return -1;
     memset( c->out, 0, 37 );
     p[0] = 0xFF; p[1] = 'S'; p[2] = 'M'; p[3] = 'B';
     p[4] = (uint8_t)cmd;
@@ -319,7 +331,8 @@ static void do_negotiate( srv_conn *c, const uint8_t *bytes, int bc,
         put32( w + 7, SRV_MAXBUF );                  /* MaxBufferSize */
         put32( w + 11, 65535 );                      /* MaxRawSize */
         put32( w + 15, 0 );                          /* SessionKey */
-        put32( w + 19, 0x10UL | 0x40UL | 0x08UL );   /* Caps: NT_SMBS|NT_STATUS|LARGE_FILES */
+        put32( w + 19, 0x10UL | 0x40UL | 0x08UL |    /* Caps: NT_SMBS|NT_STATUS|LARGE_FILES */
+                       CAP_LARGE_READX | CAP_LARGE_WRITEX );    /* SRV_IN, SRV_OUT */
         put32( w + 23, 0 ); put32( w + 27, 0 );      /* SystemTime (0) */
         put16( w + 31, 0 );                          /* ServerTimeZone */
         w[33] = 8;                                   /* EncryptionKeyLength */
@@ -419,7 +432,7 @@ static void do_read( srv_conn *c, const uint8_t *words,
     int n, total;
 
     if ( fx < 0 ) { reply0( c, 0x2E, 0xC0000008UL, tid, uid, pid, mid ); return; }
-    if ( maxc > SRV_BUF - 128 ) maxc = SRV_BUF - 128;
+    if ( maxc > SRV_OUT - 128 ) maxc = SRV_OUT - 128;  /* 64K-1 fits: CAP_LARGE_READX */
 
     /* lay out the reply and read straight into the data offset (60), so
        the payload needs no copy: hdr 32 + wc 1 + words 24 + bc 2 + pad 1 */
@@ -437,7 +450,10 @@ static void do_read( srv_conn *c, const uint8_t *words,
     put16( p + 43, (unsigned int)( n & 0xFFFF ) );         /* DataLength (words+10) */
     put16( p + 45, 60 );                                   /* DataOffset (words+12) */
     if ( !c->lm ) put16( p + 47, (unsigned int)( ( n >> 16 ) & 0xFFFF ) );   /* DataLengthHigh */
-    put16( p + 57, (unsigned int)( n + 1 ) );              /* ByteCount = pad + data */
+    put16( p + 57, (unsigned int)( n + 1 > 0xFFFF ? 0xFFFF : n + 1 ) );   /* ByteCount = pad +
+                                                              data (a 64K-1 read's
+                                                              does not fit: DataLength
+                                                              says it) */
 
     total = 4 + 60 + n;
     c->out[0] = 0; c->out[1] = (uint8_t)( ( ( total - 4 ) >> 16 ) & 1 );
@@ -468,6 +484,8 @@ static void do_write( srv_conn *c, const uint8_t *words, int wc, const uint8_t *
     memset( w, 0, sizeof( w ) );
     w[0] = 0xFF;
     put16( w + 4, (unsigned int)( n & 0xFFFF ) );    /* Count */
+    if ( !c->lm ) put16( w + 8, (unsigned int)( ( n >> 16 ) & 0xFFFF ) );   /* CountHigh: a
+                                                        write past 64K (CAP_LARGE_WRITEX) */
     reply( c, 0x2F, 0, tid, uid, pid, mid, w, 12, (uint8_t *)0, 0 );
 }
 
@@ -609,7 +627,7 @@ static void do_trans2( srv_conn *c, const uint8_t *words, int wc, const uint8_t 
 {
     int poff, pcnt, setup, maxdata, cap;
     const uint8_t *parm;
-    static uint8_t data[SRV_BUF - 512];
+    static uint8_t data[SRV_TRANS];
 
     /* the client's offsets are untrusted: keep the parameter block inside
        the received message */
@@ -649,6 +667,13 @@ static void do_trans2( srv_conn *c, const uint8_t *words, int wc, const uint8_t 
         dlen = build_listing( c, level, flags & 0x04, data, cap, want, &cnt, &eos, &lastname );
         if ( cnt < 0 ) { reply0( c, 0x32, 0xC000003AUL, tid, uid, pid, mid ); return; }
         if ( cnt == 0 && c->lm ) { reply0( c, 0x32, 0x80000006UL, tid, uid, pid, mid ); return; }   /* DOS: no more files */
+        /* NOTHING MATCHED, in a directory that is there: STATUS_NO_SUCH_FILE,
+           as Windows and Samba answer.  This answered success with no
+           entries, so the rig's own server never showed what a client does
+           with Windows' answer: the PM-DOS client before 2026-12-06 said
+           "path not found" (3) for a missing name on Windows, and now says
+           2 on both */
+        if ( cnt == 0 ) { reply0( c, 0x32, 0xC000000FUL, tid, uid, pid, mid ); return; }
         put16( rparm + 0, 1 );                    /* SID */
         put16( rparm + 2, (unsigned int)cnt );    /* SearchCount */
         put16( rparm + 4, (unsigned int)eos );    /* EndOfSearch */
@@ -872,7 +897,8 @@ static void do_core_read( srv_conn *c, const uint8_t *words, int wc,
     if ( fx < 0 ) { reply0( c, 0x0A, 0xC0000008UL, tid, uid, pid, mid ); return; }
     maxc = (int)get16( words + 2 );
     off = get32( words + 4 );
-    if ( maxc > SRV_BUF - 128 ) maxc = SRV_BUF - 128;
+    if ( maxc > 0xFFFF - 48 ) maxc = 0xFFFF - 48;    /* the answer's lengths are
+                                                        words, its own too */
 
     memset( p, 0, 48 );
     p[0] = 0xFF; p[1] = 'S'; p[2] = 'M'; p[3] = 'B';
@@ -984,7 +1010,7 @@ static void do_search( srv_conn *c, int cmd, const uint8_t *words, int wc,
        go straight where reply() puts the bytes (after wc 1, one word, bc) */
     out = c->out + 4 + 33 + 2 + 2;
     cap = ( c->cli_max - 48 ) / SEARCH_ENTRY;
-    if ( cap > ( SRV_BUF - 4 - 37 - 3 ) / SEARCH_ENTRY ) cap = ( SRV_BUF - 4 - 37 - 3 ) / SEARCH_ENTRY;
+    if ( cap > ( 0xFFFF - 3 ) / SEARCH_ENTRY ) cap = ( 0xFFFF - 3 ) / SEARCH_ENTRY;
     if ( maxcount > cap ) maxcount = cap;
     it = c->fs->vfindopen( c->fsctx, g_sdirs[slot] );
     if ( it == (void *)0 ) { reply0( c, cmd, 0xC000003AUL, tid, uid, pid, mid ); return; }
@@ -1031,7 +1057,7 @@ void smbsrv_serve( smb_send_fn send, smb_recv_fn recv, void *ioctx,
     memset( c, 0, sizeof( *c ) );
     c->send = send; c->recv = recv; c->ioctx = ioctx; c->fs = fs; c->fsctx = fsctx;
     c->share = sharename;
-    c->cli_max = SRV_BUF;
+    c->cli_max = SRV_TRANS + 512;       /* until SESSION_SETUP gives the client's */
 
     for ( ;; ) {
         const uint8_t *smb, *words, *bytes;
@@ -1082,7 +1108,7 @@ void smbsrv_serve( smb_send_fn send, smb_recv_fn recv, void *ioctx,
         case 0x71: reply0( c, 0x71, 0, tid, uid, pid, mid ); break;
         case 0x74: { uint8_t w[6]; memset( w, 0, sizeof( w ) ); w[0] = 0xFF; reply( c, 0x74, 0, tid, uid, pid, mid, w, 6, (uint8_t *)0, 0 ); break; }
         case 0x2B:     /* ECHO: the reply is longer than the request */
-            if ( bc > SRV_BUF - 41 ) bc = SRV_BUF - 41;
+            if ( bc > SRV_OUT - 41 ) bc = SRV_OUT - 41;
             reply( c, 0x2B, 0, tid, uid, pid, mid, (uint8_t *)words, 2, (uint8_t *)bytes, bc );
             break;
         case 0x2D: if ( wc >= 15 ) do_open( c, words, bytes, bc, tid, uid, pid, mid ); else reply0( c, cmd, 0xC0000002UL, tid, uid, pid, mid ); break;

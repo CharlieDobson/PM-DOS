@@ -1,6 +1,6 @@
 /*
- * SCR.C - the screen in memory, the colours, the keyboard and the
- * mouse.  EDIT's, with PMD's colours.
+ * SCR.C - the screen in memory, the colors, the keyboard and the
+ * mouse.  EDIT's, with PMD's colors.
  *
  * EVERYTHING IS DRAWN INTO MEMORY FIRST.  The whole screen - menu bar,
  * the buttons and what they summarise, whatever pages and dialogs are
@@ -38,7 +38,7 @@ static int       cur_row, cur_col, cur_kind = CUR_LINE;
 static int       shown_row = -1, shown_col = -1, shown_kind = -1;
 
 /* ------------------------------------------------------------------ */
-/* colours                                                             */
+/* colors                                                             */
 /* ------------------------------------------------------------------ */
 
 static void scr_palette( void )

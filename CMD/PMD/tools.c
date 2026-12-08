@@ -149,17 +149,21 @@ int file_to_text( const char *path, TEXT *text )
     return 0;
 }
 
+/* "title" is a path: one too wide for the window's top keeps its end */
 static void view_file( const char *title, const char *path )
 {
     TEXT text;
+    char shown[PATH_MAX];
+    unsigned int room = (unsigned int)(scr_cols - 6) + 1;
     int rc;
 
     tx_init( &text );
     rc = file_to_text( path, &text );
     if ( rc ) {
-        msg_box2( err_text( rc ), path, MB_OK );
+        msg_box2( err_text( rc ), path, MB_OK | MB_PATH2 );
     } else {
-        text_window( title, &text, NULL );
+        str_cpy_tail( shown, title, room < sizeof( shown ) ? room : sizeof( shown ) );
+        text_window( shown, &text, NULL );
     }
     tx_free( &text );
 }
@@ -233,7 +237,28 @@ static void search_dir( const char *dir, int depth )
     tx_free( &subs );
 }
 
+#define FF_LIST         1
+#define FF_DISPLAY      2
+#define FF_INFO         3
+
+/* a found file as the list shows it: a path too long for the list's line
+   by its end, the file's name.  find_found keeps the whole path, which
+   Display File and File Info are given. */
 static const char *found_item( DLG *dlg, int index )
+{
+    static char shown[PATH_MAX];
+    unsigned int room = (unsigned int)(dlg->ctl[FF_LIST].width - 3) + 1;
+
+    if ( index >= find_found.count ) {
+        return "";
+    }
+    str_cpy_tail( shown, find_found.line[index], room < sizeof( shown ) ? room : sizeof( shown ) );
+    return shown;
+}
+
+/* what a typed letter finds in the list: the whole path's first letter,
+   its drive, as before the lines were cut */
+static const char *found_match( DLG *dlg, int index )
 {
     (void)dlg;
     return index < find_found.count ? find_found.line[index] : "";
@@ -246,19 +271,15 @@ static void file_info( const char *path )
     uint32_t handle = 0;
 
     if ( sys_find_first( path, 0x27, &rec, &handle ) ) {
-        msg_box2( err_text( ERR_NOFILE ), path, MB_OK );
+        msg_box2( err_text( ERR_NOFILE ), path, MB_OK | MB_PATH2 );
         return;
     }
     sys_find_close( handle );
     sfmt( line, sizeof( line ), "%,u bytes   %02u-%02u-%02u  %2u:%02u", rec.size,
           (rec.date >> 5) & 0x0F, rec.date & 0x1F, (80 + (rec.date >> 9)) % 100, rec.time >> 11,
           (rec.time >> 5) & 0x3F );
-    msg_box2( path, line, MB_OK );
+    msg_box2( path, line, MB_OK | MB_PATH1 );
 }
-
-#define FF_LIST         1
-#define FF_DISPLAY      2
-#define FF_INFO         3
 
 static int found_activate( DLG *dlg, int ctl )
 {
@@ -293,6 +314,7 @@ static void found_dialog( void )
     ctl[FF_LIST].height = 13;
     ctl[FF_LIST].count = find_found.count;
     ctl[FF_LIST].item = found_item;
+    ctl[FF_LIST].match = found_match;
     ctl[FF_DISPLAY].type = CT_BUTTON;
     ctl[FF_DISPLAY].row = 16;
     ctl[FF_DISPLAY].col = 12;
@@ -858,7 +880,7 @@ static void insert_into( const char *path, const char *command )
         if ( rc == 0 && size > 0x100000UL ) {
             /* no CONFIG.SYS is a megabyte, and size + 1 must not wrap */
             sys_close( handle );
-            msg_box2( "The file is too big to change here.", path, MB_OK );
+            msg_box2( "The file is too big to change here.", path, MB_OK | MB_PATH2 );
             return;
         }
         if ( rc == 0 ) {
@@ -874,11 +896,11 @@ static void insert_into( const char *path, const char *command )
         sys_close( handle );
         if ( rc ) {
             xfree( data );
-            msg_box2( err_text( rc ), path, MB_OK );
+            msg_box2( err_text( rc ), path, MB_OK | MB_PATH2 );
             return;
         }
     } else if ( rc != ERR_NOFILE ) {
-        msg_box2( err_text( rc ), path, MB_OK );
+        msg_box2( err_text( rc ), path, MB_OK | MB_PATH2 );
         return;
     }
     while ( size && data[size - 1] == 0x1A ) {      /* an old editor's Ctrl+Z */
@@ -939,11 +961,12 @@ static void insert_into( const char *path, const char *command )
     }
     xfree( data );
     if ( rc && gone ) {
-        msg_box2( "The new file is still named", tmp, MB_OK );
+        msg_box2( "The new file is still named", tmp, MB_OK | MB_PATH2 );
     } else if ( rc ) {
-        msg_box2( err_text( rc ), path, MB_OK );
+        msg_box2( err_text( rc ), path, MB_OK | MB_PATH2 );
     } else {
-        msg_box2( replace ? "The line was replaced in" : "The line was added to", path, MB_OK );
+        msg_box2( replace ? "The line was replaced in" : "The line was added to", path,
+                  MB_OK | MB_PATH2 );
     }
 }
 

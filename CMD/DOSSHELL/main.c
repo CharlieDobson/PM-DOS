@@ -12,7 +12,7 @@
  * own, and so is every line of it: a native PM-DOS program, flat and
  * 32-bit, that reaches the screen, the disk and other programs through
  * the kernel.  What that buys is long file names in every list, a
- * 640x480 screen in 256 colours where the video BIOS has VBE 2.0, and
+ * 640x480 screen in 256 colors where the video BIOS has VBE 2.0, and
  * no swapping to disk to make room for a program - the kernel gives
  * each one a slot of its own.  What it costs is the Task Swapper,
  * which was the MS-DOS Shell freezing one DOS program to run another:
@@ -1519,7 +1519,7 @@ static int drop_find( void )
 static void files_press( FWIN *win, int item )
 {
     int shift = mouse.shift, was_sel, dragged = 0, got, row = mouse.row, col = mouse.col;
-    int move, have;
+    int move, have, rc;
     char dest[PATH_MAX], cwd[PATH_MAX];
     PICKS picks;
 
@@ -1565,9 +1565,21 @@ static void files_press( FWIN *win, int item )
     if ( drop_node >= 0 ) {
         tree_path( wins[drop_win].tree, drop_node, dest );
     } else {
+        /* the drive's current directory - and when that is too long for
+           a path, nowhere: not the root in its place */
         dest[0] = (char)('A' + drop_drive);
         str_cpy( dest + 1, ":\\" );
-        if ( sys_get_cwd( drop_drive, cwd, sizeof( dest ) - 3 ) == 0 ) {
+        rc = sys_get_cwd( drop_drive, cwd, sizeof( dest ) - 3 );
+        if ( rc == ERR_NOPATH ) {
+            dest[2] = 0;                        /* "X:" */
+            str_cpy( cwd, "The path of the current directory of drive " );
+            str_catn( cwd, dest, sizeof( cwd ) );
+            str_catn( cwd, " is too long.", sizeof( cwd ) );
+            drop_win = drop_node = drop_drive = -1;
+            msg_box( cwd, MB_OK );
+            return;
+        }
+        if ( rc == 0 ) {
             str_catn( dest, cwd, sizeof( dest ) );
         }
     }
@@ -1779,7 +1791,7 @@ static int parse_args( const char *args )
     }
     if ( chosen >= 0 ) {
         if ( want256 && dmodes[chosen].kind == VK_VGA ) {
-            chosen += 3;                /* the same lines, in 256 colours */
+            chosen += 3;                /* the same lines, in 256 colors */
         }
         opt.display = chosen;
     } else if ( want256 ) {

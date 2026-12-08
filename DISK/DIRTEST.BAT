@@ -1,9 +1,9 @@
 @ECHO OFF
 REM DIRTEST.BAT - DIR's switches: /A /B /L /O /C /4 and DIRCMD.
 REM
-REM Every line ends ">> %LOG%" so that a harness can collect the lot
-REM into one file - CALL does not carry redirection into a batch file,
-REM so it has to be written on each line.  Run by hand, LOG is CON.
+REM Each line appends what it prints to the file LOG names, so that a
+REM harness can collect the lot into one file - CALL does not carry
+REM redirection into a batch file.  Run by hand, LOG is CON.
 REM
 REM The fixture, in \DT on the current drive:
 REM   A.TXT   plain

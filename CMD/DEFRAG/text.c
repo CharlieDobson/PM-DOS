@@ -205,7 +205,7 @@ const char tx_read_error[] = "Cluster %,u of drive %c: could not be read. DEFRAG
 const char tx_write_error[] = "Cluster %,u of drive %c: could not be written. DEFRAG has stopped.";
 const char tx_system_error[] =
     "A directory or the file allocation table of drive %c: could not be "
-    "written. DEFRAG has stopped.";
+    "written. DEFRAG has stopped. Run ScanDisk to check the drive.";
 const char tx_internal[] = "DEFRAG met something it did not expect on drive %c: and has stopped.";
 const char tx_no_memory[] = "Insufficient memory";
 const char tx_no_restart[] = "The computer could not be restarted.";

@@ -496,7 +496,7 @@ static void draw_list( DLG *dlg, CTL *ctl, int focus )
     if ( ctl->sel >= ctl->top + rows ) {
         ctl->top = ctl->sel - rows + 1;
     }
-    /* a list sits on the dialog's own colour, its chosen entry dark */
+    /* a list sits on the dialog's own color, its chosen entry dark */
     for ( index = 0; index < rows; index++ ) {
         item = ctl->top + index;
         scr_fill( top + 1 + index, left + 1, ctl->width - 2, ' ', pal.dlg );

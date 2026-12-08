@@ -154,6 +154,13 @@ const char *pb_info( int kind )
                "its own, with a copy of as much of the shared part as its size says it "
                "has, so that both files can be opened and deleted safely.  Afterwards "
                "look at both files: one of them is damaged from the shared cluster on.";
+    case PB_TWIN:
+        return "A directory has two entries for one file, alike in every way: the same "
+               "name, size, date, attributes and clusters, and the same long name - or the "
+               "long name on one of them only.  A program that rearranges a directory "
+               "leaves this when it is stopped part way.  The repair deletes the second "
+               "entry, or the one without the long name.  The file and its data are not "
+               "touched.";
     case PB_LOST:
         return "Lost clusters are marked as in use, but no file has them.  They are left "
                "behind when a program is stopped while writing a file.  Save makes each "

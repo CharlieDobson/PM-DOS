@@ -11,7 +11,8 @@
  * and says "Reading source file(s)..." first.  So: names as they are on
  * the disk, every switch it has, its messages and its questions, and
  * DOS's errorlevels (0 copied, 1 nothing found, 2 ^C, 4 could not
- * start or out of space, 5 a read or write failed).
+ * start or out of space, 5 a read or write failed) - and one more of
+ * its own, 6: a source directory too large to list in memory.
  *
  * THE DESTINATION IS WORKED OUT BEFORE ANYTHING IS COPIED, and it is
  * one of four things.  A directory, if it is one, ends in a backslash,

@@ -3,8 +3,9 @@ REM FORFTEST.BAT - FOR /F over a file, a string and a command, with
 REM each of its options; and CMD /C, which the command form runs
 REM through.  In \FT on the current drive.
 REM
-REM Every line ends ">> %LOG%", for DIRTEST.BAT's reason - and inside a
-REM FOR the redirection belongs to the body, so it is written there.
+REM Each line appends what it prints to the file LOG names, as in
+REM DIRTEST.BAT - and inside a FOR that belongs to the body, so it is
+REM written there.
 IF "%LOG%"=="" SET LOG=CON
 ECHO === FORFTEST: making \FT === >> %LOG%
 MD \FT

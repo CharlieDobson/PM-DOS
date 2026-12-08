@@ -105,6 +105,7 @@ svc_table:
         dd      exc_report      ; IOS_EXCREP
         dd      v86_vmesvc      ; IOS_VME
         dd      blk_medium      ; IOS_DRVMEDIUM
+        dd      ck_svc          ; IOS_CLOCK
 
 ;=====================================================================
 ; pm_entry - first instruction executed in 32-bit protected mode.
@@ -137,6 +138,8 @@ ENDIF
         ; the two seconds are two seconds of the clock running.
         mov     eax,dword ptr ds:[BDA_TICKS]
         mov     dword ptr ds:[GV_BOOTTICK],eax
+        mov     dword ptr [ck_bios],eax         ; and the count that goes on
+        mov     dword ptr [ck_mono],eax         ; past midnight starts there
 
         call    idt_init
         lidt    fword ptr [pm_idtr]
@@ -185,6 +188,8 @@ IFDEF PMDOS_DEBUG
 ENDIF
 
         sti
+        mov     byte ptr [io_iwin],1    ; and the disk waits let it run
+                                        ; (VTIMER.INC, IO_WINDOW)
         call    ms_init                 ; the mouse, with the clock running:
                                         ; a PS/2 one can take a second to
                                         ; answer a reset, and a serial one
@@ -226,7 +231,8 @@ set_vector:
 ; Straight out of the BIOS data area, which as of v0.32 is where that
 ; counter lives.  The kernel used to keep a private one that started
 ; at zero on boot while 40:6C stood still; there is now one clock, and
-; this reads it.
+; this reads it.  It goes back to nothing at midnight: what times a wait
+; by difference wants IOS_CLOCK, which follows it and goes on.
 ;=====================================================================
 get_ticks:
         mov     eax,dword ptr ds:[BDA_TICKS]

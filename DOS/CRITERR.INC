@@ -489,25 +489,16 @@ ca_out:
 
 ;=====================================================================
 ; crit_dev - A CHARACTER DEVICE DRIVER SAID NO.  AL = the low byte of
-;            the status word it put in the request packet, ESI = the
-;            flat address of its device header, EBX = the same header
-;            as a real-mode far pointer.  Returns AL = the handler's
-;            answer.
+;            the status word it put in the request packet, AH =
+;            CE_WRITE for a write and 0 for a read, ESI = the flat
+;            address of its device header, EBX = the same header as a
+;            real-mode far pointer.  Returns AL = the handler's answer.
 ;
 ; TWO POINTERS TO ONE HEADER because there are two kinds of handler
 ; and they cannot hold the same thing.  A native one is shown the flat
 ; address; a DOS box's is shown BP:SI, which has to be a segment and
-; an offset.  A loaded driver is the only device in this kernel where
-; both exist - it lives below 1MB, which is where drivers live.
-;
-; This is the other half of INT 24h and it has been on the roadmap
-; since v0.20 waiting for something to raise it.  The wait was real:
-; the only character devices were CON, NUL, PRN and AUX, and the first
-; two cannot fail while the other two are reached through the BIOS,
-; which answers by not answering.  A DEVICE= driver is the first
-; character device in this kernel that can report a reason - and until
-; now dl_out threw the reason away, so a driver saying "out of paper"
-; and a driver saying "done" were the same event.
+; an offset.  A loaded driver lives below 1MB, which is where drivers
+; live, and so do the PRN and AUX headers in the low DOS data.
 ;
 ; NO TRANSLATION TABLE, unlike crit_disk.  A block driver's status
 ; byte is INT 13h's and has to be mapped; a character driver's IS a
@@ -515,14 +506,14 @@ ca_out:
 ; - the numbering in the packet and the numbering INT 24h publishes
 ; are the same numbering, and have been since DOS 2.0.
 ;
-; FAIL IS NOT OFFERED, and that is a statement about the call rather
-; than about the device.  dev_out has no error return and never had
-; one: 02h, 09h and the rest of the DOS character-output calls cannot
-; report that a byte did not go anywhere.  So a handler answering Fail
-; would get exactly what Ignore gives it - the byte is lost, the call
-; says nothing - and offering a choice with no consequence is worse
-; than not offering it.  Retry, Ignore and Abort all mean different
-; things here, and those three are what AH allows.
+; ALL FOUR ANSWERS, as MS-DOS 6.22 offers them for a character device
+; (measured, SVC\src\P24B.ASM, 2026-12-07: AH = BFh for a write - the
+; device bit, all three answers, the data area and the write bit).
+; Until then Fail was not offered here, because dev_out has no error
+; return; but 40h has one, and on MS-DOS a Fail ends the write with CF
+; set and AX = 5 - fn40 now sees it (crit_nfail moves) and says so.
+; The calls with nowhere to say it (02h, 05h, 09h and the rest) lose
+; the byte, as Ignore does, and the next byte is asked about afresh.
 ;=====================================================================
 crit_dev:
         push    ebx
@@ -535,23 +526,175 @@ crit_dev:
         jbe     cdv_code
         mov     edi,CERR_GENERAL        ; a driver inventing its own
 cdv_code:
-        mov     edx,[crit_rmhdr]        ; the handler is shown the driver,
-        push    edx                     ; whichever kind of handler it is
-        mov     [crit_hdr],esi
-        mov     [crit_rmhdr],ebx
-        mov     ah,CE_CHARDEV OR CE_RETRY_OK OR CE_IGNORE_OK
-        xor     al,al                   ; there is no drive; DOS says AL is
-                                        ; undefined when bit 7 is set, and
-                                        ; zero is a better undefined than
-                                        ; whatever was in the register
-        call    crit_raise
-        mov     dword ptr [crit_hdr],OFFSET crit_devhdr
-        pop     edx
-        mov     [crit_rmhdr],edx        ; ...and the low copy of it back
+        and     ah,CE_WRITE
+        or      ah,CE_CHARDEV OR CE_IGNORE_OK OR CE_RETRY_OK OR CE_FAIL_OK OR CE_AREA_DATA
+        call    crit_chr
         pop     edi
         pop     esi
         pop     edx
         pop     ecx
+        pop     ebx
+        ret
+
+;---------------------------------------------------------------------
+; crit_chr - the critical error for a character device.  AH = the
+;            flags, EDI = the code, ESI and EBX = its header, flat and
+;            as a real-mode far pointer.  -> AL = the answer.  EDX used.
+;
+; The handler is shown the device, whichever kind of handler it is,
+; and the block stand-in goes back afterwards (crit_hdrback; an Abort
+; puts it back on its way out).  AL is 0: there is no drive, DOS says
+; AL is undefined when bit 7 is set, and zero is a better undefined
+; than whatever was in the register.
+;---------------------------------------------------------------------
+crit_chr:
+        mov     [crit_hdr],esi
+        mov     [crit_rmhdr],ebx
+        xor     al,al
+        call    crit_raise
+crit_hdrback:
+        mov     dword ptr [crit_hdr],OFFSET crit_devhdr
+        mov     edx,[crit_rmdef]
+        mov     [crit_rmhdr],edx
+        ret
+
+;=====================================================================
+; crit_prn - AL to the printer DH names (0 = LPT1): dev_out's PRN.
+; crit_aux - AL to the serial port DH names (0 = COM1): dev_out's AUX.
+;            All registers preserved.
+;
+; A PRINTER OR SERIAL PORT THAT REFUSES THE BYTE IS A CRITICAL ERROR, as
+; MS-DOS 6.22 has it (measured, SVC\src\P24B.ASM, with LPT1 and COM1
+; pointed where nothing answers): AH = BFh, DI = 0Ah "write fault", the
+; header is PRN's or AUX's, and COMMAND says "Write fault error writing
+; device PRN" and "Abort, Retry, Ignore, Fail?".  What a program gets:
+;
+;   Retry   the byte is sent again
+;   Ignore  the byte counts as sent; the next one is tried (40h with
+;           three bytes asks three times and answers CF clear, AX = 3)
+;   Fail    the byte is not sent; 40h stops there with CF set and AX =
+;           5 (fn40), and 05h, 04h and the rest go on as if Ignored
+;   Abort   the program ends
+;
+; Until now the byte went nowhere and nothing was asked: a printer that
+; was off took each byte's time-out and printed nothing, and the program
+; was told all was well.
+;
+; THE PRINTER IS ASKED FOR ITS STATUS BEFORE EACH BYTE, and the byte is
+; sent only if that is not an error, as MS-DOS's PRN does it: a printer
+; that is off or out of paper is reported at once instead of after the
+; BIOS has waited out a time-out.  Two goes at it before it is an error.
+; Out of a status (lpt_err): out of paper alone is 09h, "printer out of
+; paper"; an I/O error is 0Ah; "selected" with "out of paper", which is
+; what a port with no printer on it answers, is an I/O error too; a
+; time-out with neither is 02h, "not ready".  After the byte only a
+; time-out is a refusal - the other bits are the printer's business
+; once it has taken the byte - and MODE's retrying ended by Break (AH =
+; FFh, md_lpt) is 0Ch, "general failure", at once.
+;
+; THE SERIAL PORT IS ONLY SENT THE BYTE, and a time-out is 0Ah.
+;=====================================================================
+crit_prn:
+        pushad
+        movzx   esi,dh                  ; the port, which md_lpt does not keep
+        movzx   edi,al                  ; the byte
+cpn_byte:
+        mov     ebp,2                   ; two goes
+cpn_go:
+        mov     ah,02h                  ; the status
+        mov     edx,esi
+        call    md_lpt
+        call    lpt_err
+        jc      cpn_again
+        mov     eax,edi
+        mov     ah,00h                  ; the byte
+        mov     edx,esi
+        call    md_lpt
+        cmp     ah,0FFh
+        je      cpn_break
+        call    lpt_err
+        jnc     cpn_out
+        test    ah,01h
+        jz      cpn_out                 ; taken: no time-out
+cpn_again:
+        dec     ebp
+        jnz     cpn_go
+        movzx   ecx,al
+        jmp     short cpn_ask
+cpn_break:
+        mov     ecx,CERR_GENERAL
+cpn_ask:
+        mov     eax,GLOL_HPRN
+        call    crit_bios
+        cmp     al,CERR_RETRY
+        je      cpn_byte
+cpn_out:                                ; sent, Ignored or Failed
+        popad
+        ret
+
+crit_aux:
+        pushad
+        movzx   esi,dh
+        movzx   edi,al
+cau_byte:
+        mov     eax,edi
+        mov     ah,01h                  ; INT 14h AH=01h: send AL
+        mov     edx,esi
+        call    md_com
+        test    ah,80h                  ; timed out
+        jz      cau_out
+        mov     ecx,CERR_WRFAULT
+        mov     eax,GLOL_HAUX
+        call    crit_bios
+        cmp     al,CERR_RETRY
+        je      cau_byte
+cau_out:
+        popad
+        ret
+
+;--- lpt_err - AH = an INT 17h status.  CF and AL = the error code if it
+;--- is an error (see crit_prn); AH with "no printer" made an I/O error.
+lpt_err:
+        mov     al,ah
+        and     al,30h
+        cmp     al,30h                  ; selected and out of paper at once:
+        jne     lpe_bits                ; no printer there
+        and     ah,NOT 20h
+        or      ah,08h
+lpe_bits:
+        test    ah,28h                  ; out of paper, I/O error
+        jz      lpe_time
+        mov     al,CERR_PAPER
+        test    ah,20h
+        jnz     lpe_err
+        mov     al,CERR_WRFAULT
+lpe_err:
+        stc
+        ret
+lpe_time:
+        mov     al,CERR_NOTREADY
+        test    ah,01h                  ; timed out
+        jnz     lpe_err
+        clc
+        ret
+
+;--- crit_bios - the critical error for PRN or AUX, a write: ECX = the
+;--- code, EAX = the header's offset in the low DOS data (GLOL_HPRN,
+;--- GLOL_HAUX).  -> AL = the answer.  Everything else preserved: a
+;--- Retry starts again from the port and the byte in ESI and EDI.
+crit_bios:
+        push    ebx
+        push    edx
+        push    esi
+        push    edi
+        lea     esi,[eax+DOSDATA]
+        lea     ebx,[eax+DOSDATA_SEG*65536]
+        mov     edi,ecx
+        mov     ah,CE_CHARDEV OR CE_IGNORE_OK OR CE_RETRY_OK OR CE_FAIL_OK OR CE_AREA_DATA OR CE_WRITE
+        call    crit_chr
+        pop     edi
+        pop     esi
+        pop     edx
         pop     ebx
         ret
 
@@ -579,6 +722,7 @@ crit_init:
         movzx   edi,ax
         shl     edi,16
         mov     [crit_rmhdr],edi                ; offset zero within it
+        mov     [crit_rmdef],edi                ; (and what crit_chr puts back)
         shr     edi,16
         shl     edi,4
         mov     esi,OFFSET crit_devhdr
@@ -822,6 +966,49 @@ ch_no:
         ret
 
 ;=====================================================================
+; crit_allowed - [crit_resp], the handler's answer, made one the error
+;                allows ([crit_allow], AH as the handler was given it).
+;                Everything preserved.
+;
+; MS-DOS'S RULE: an Ignore or a Retry the flags do not allow is taken as
+; Fail, and a Fail they do not allow as Abort.  The answer was used as
+; it came: a handler answering Ignore to a disk error - which offers
+; Retry and Fail only - had the failed sectors forgotten as if written
+; (WRT.TXT, B).  Measured on MS-DOS 6.22 (SVC\src\WP.ASM): Ignore to a
+; write-protected diskette's error came back exactly as Fail did.
+;
+; A character device's error offers all four (crit_dev), so it is never
+; changed here; until 2026-12-07 it offered no Fail, and a Fail to one
+; was taken as Ignore.
+;=====================================================================
+crit_allowed:
+        push    eax
+        mov     al,[crit_resp]
+        mov     ah,[crit_allow]
+        cmp     al,CERR_IGNORE
+        jne     cal_retry
+        test    ah,CE_IGNORE_OK
+        jnz     cal_out
+        mov     al,CERR_FAIL
+        jmp     short cal_fail
+cal_retry:
+        cmp     al,CERR_RETRY
+        jne     cal_fail
+        test    ah,CE_RETRY_OK
+        jnz     cal_out
+        mov     al,CERR_FAIL
+cal_fail:
+        cmp     al,CERR_FAIL
+        jne     cal_out
+        test    ah,CE_FAIL_OK
+        jnz     cal_out
+        mov     al,CERR_ABORT
+cal_out:
+        mov     [crit_resp],al
+        pop     eax
+        ret
+
+;=====================================================================
 ; crit_raise - AH = flags, AL = drive, DI = error code.  Calls the
 ;              INT 24h vector and returns its answer in AL.
 ;
@@ -846,6 +1033,7 @@ crit_raise:
         ret
 cr_go:
         mov     byte ptr [crit_busy],1
+        mov     [crit_allow],ah         ; what the answer may be
         ; The DOS-visible half of the same fact.  It sits one byte
         ; below the InDOS flag because that is where a great deal of
         ; TSR code looks for it - having asked 34h for InDOS and then
@@ -870,7 +1058,7 @@ cr_ourown:
         pushad
         movzx   edi,di                  ; the code, and nothing above it
         mov     esi,[crit_hdr]          ; whose driver it was - the block
-        xor     ebp,ebp                 ; stand-in unless crit_dev said
+        xor     ebp,ebp                 ; stand-in unless crit_chr said
         int     24h
         and     eax,3                   ; an answer of 4 is an answer
         mov     [crit_resp],al          ; of 3
@@ -878,6 +1066,7 @@ cr_ourown:
 cr_answered:
         mov     byte ptr [crit_busy],0
         mov     byte ptr ds:[DOS_ERRFLG],0
+        call    crit_allowed            ; an answer the error does not allow
         mov     al,[crit_resp]
         cmp     al,CERR_ABORT
         je      cr_abort
@@ -896,6 +1085,11 @@ cr_abort:
         ; means flushing them, on the disk that just failed, and the
         ; answer to any error there is "fail quietly", not another
         ; question.  4Ch clears it as it leaves.
+        ;
+        ; And the block stand-in goes back as the header the next error
+        ; shows: a character device's stayed there after an Abort, and
+        ; the next disk error handed its handler the printer.
+        call    crit_hdrback
         mov     byte ptr [crit_busy],1
         mov     byte ptr ds:[DOS_ERRFLG],1
         mov     ax,4C00h
@@ -933,13 +1127,15 @@ crit_devhdr dd  -1                      ; no next driver
 ; device error points this at the REAL driver's header, because there
 ; is one and because the attribute word is the field a handler reads:
 ; showing it the block stand-in would be telling it the printer was a
-; disk.  crit_dev puts it back on the way out.
+; disk.  crit_chr puts it back on the way out.
 crit_hdr    dd  OFFSET crit_devhdr
 
 ; ...and the same thing again as a REAL-MODE far pointer, for a guest's
 ; handler, which cannot hold the one above.  crit_init fills in the low
-; copy of the block stand-in; crit_dev points it at the real driver.
+; copy of the block stand-in; crit_chr points it at the real device and
+; puts crit_rmdef, the low copy, back.
 crit_rmhdr  dd  0
+crit_rmdef  dd  0
 
 crit_rmcs   db  ((RMCS_LEN + 3) / 4) * 4 dup (0)
 cg_ax       dw  0                       ; the register set crit_raise was
@@ -952,8 +1148,9 @@ cg_sp       dd  0                       ; that goes straight home ends up
 
 crit_busy   db  0                       ; a handler is running
 crit_resp   db  CERR_FAIL
+crit_allow  db  0                       ; AH, the answers it may have (in
+                                        ; what was a byte of padding)
 crit_failed db  0                       ; Fail answered in this INT 21h
-            db  0
 crit_nfail  dd  0                       ; critical errors answered Fail,
                                         ; ever.  The recycler compares it
                                         ; before and after trying to keep

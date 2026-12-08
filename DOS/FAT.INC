@@ -87,6 +87,12 @@ CLUSBUF_SIZE    EQU     32768           ; one cluster, up to 64 sectors
 ; name renders to; it is only naming it back to a caller that has a
 ; ceiling, and that ceiling is the caller's own.
 MAX_DEPTH       EQU     32              ; nested directories supported
+; what rp_lflag (PATH.INC) says of a component, one bit each: its 8.3
+; rendering lost something, so only a long name may match it; and it
+; holds one of + , ; = [ ], which an 8.3 entry may not, so a long name
+; may match it beside the 8.3 one, and a new one needs a long name
+RPL_LOSSY       EQU     1
+RPL_NO83        EQU     2
 MAX_DRIVES      EQU     LASTDRIVE       ; shared with COMMAND.COM
                                         ; (MAX_PHYS, the hard disks the
                                         ; block layer has numbers for, is
@@ -3882,23 +3888,56 @@ la_map:
         sub     al,20h
         ret
 la_m1:
-        cmp     al,'+'
-        je      la_mbad
-        cmp     al,','
-        je      la_mbad
-        cmp     al,';'
-        je      la_mbad
-        cmp     al,'='
-        je      la_mbad
-        cmp     al,'['
-        je      la_mbad
-        cmp     al,']'
+        call    ch_no83
         je      la_mbad
         cmp     al,'"'
         je      la_mbad
         ret
 la_mbad:
         mov     al,'_'
+        ret
+
+; ch_no83 - ZF set when AL is one of + , ; = [ ]: the characters a long
+;           name may hold and an 8.3 name may not.  Windows 98 gives a
+;           new name holding one a long name and a ~N alias (A_B~1.TXT
+;           for "A+B.TXT"); MS-DOS 6.22 refuses it.  Every register kept.
+;           The alias maker, the 8.3 converter and rp_newname ask it.
+ch_no83:
+        cmp     al,'+'
+        je      cn8_out
+        cmp     al,','
+        je      cn8_out
+        cmp     al,';'
+        je      cn8_out
+        cmp     al,'='
+        je      cn8_out
+        cmp     al,'['
+        je      cn8_out
+        cmp     al,']'
+cn8_out:
+        ret
+
+; ch_bad - ZF set when AL is a character no name may hold, long or 8.3:
+;          a control character, or " : < > |.  ('*' and '?' are a
+;          pattern's, and each caller says what they are to it.)  Every
+;          register kept.  rp_newname asks it of a new name, and 60h and
+;          7160h of a path (rp_chktext, PATH.INC).
+ch_bad:
+        cmp     al,20h
+        jae     cbd_print
+        cmp     al,al                   ; ZF: a control character
+        ret
+cbd_print:
+        cmp     al,'"'
+        je      cbd_out
+        cmp     al,':'
+        je      cbd_out
+        cmp     al,'<'
+        je      cbd_out
+        cmp     al,'>'
+        je      cbd_out
+        cmp     al,'|'
+cbd_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -4093,8 +4132,9 @@ lsx_adv:
 ; rp_newname - rp_plain for a name about to be MADE: a new file, a new
 ;            directory, the new name of a rename.  CF as well when the
 ;            name holds a character no name may: a control character, or
-;            " * ? < > |.  Windows 98 refuses each of them in a long name
-;            and in an 8.3 one, and MS-DOS 6.22 in any name, with the
+;            " * ? < > | (and ':', below).  Windows 98 refuses each of
+;            them in a long name and in an 8.3 one, and MS-DOS 6.22 in
+;            any name, with the
 ;            answers a wildcard gets - so a caller gives this CF its
 ;            wildcard answer (rp_noname is 0).  The wildcard test alone
 ;            missed them all, and '*' and '?' past the eighth character
@@ -4103,13 +4143,24 @@ lsx_adv:
 ;            (rp_fptr, rp_flen).  A name already on the disk is not
 ;            tested, so a file made before this can still be opened,
 ;            renamed and deleted.
-;            ':' IS REFUSED BY BOTH OF THEM TOO, AND NOT YET HERE.  MS-DOS
-;            6.22's COMMAND.COM takes one ':' off the end of a name it
-;            redirects or copies to ("> NUL:" is the device, "> FOO:"
-;            makes FOO); neither shell here does, so "> NUL:" makes a
-;            file called NUL:, and refusing ':' alone would turn that
-;            into "File creation error".  Left out until the shells
-;            take the ':' off (2026-12-06).
+;            ':' TOO, past a drive's own: both of them refuse it in every
+;            name, with the same answers, and MS-DOS 6.22 refuses "NUL:"
+;            and "CON:" themselves - the device without its colon is the
+;            shells' business, which take one ':' off a redirection's
+;            name and COPY's as 6.22's COMMAND.COM does.  Until 2026-12-07
+;            "ECHO x > NUL:" made a file called NUL: here.
+;            + , ; = [ ] MAKE A LONG NAME.  No 8.3 entry may hold one,
+;            and until 2026-12-07 one in a name shaped like 8.3 went
+;            straight into the entry (A+B.TXT).  Windows 98 makes such a
+;            name a long name with a ~N alias (A_B~1.TXT) through 716Ch,
+;            7139h and 7156h, and MS-DOS 6.22 refuses it - 3Ch 2, 39h 3,
+;            56h 3, as a wildcard; so does Windows 98 through 3Ch and 39h,
+;            whatever the name's shape.  So here: the 71h calls, and the
+;            classic ones from PM-DOS's own programs and the kernel, whose
+;            classic calls make long names (CMD.EXE's COPY and REN and MD
+;            make theirs that way), make the long name and its alias
+;            (rp_flong is set for them); a DOS program's classic call, and
+;            any call under LFN=OFF, is refused (nm_dosplain, INT21.INC).
 ; dir_newslot - a slot for the new name resolve_parent left: a name
 ;            only a long name can spell gets its ~N alias (into
 ;            name_buf) and its chain, any other the first free entry.
@@ -4132,27 +4183,31 @@ rp_newname:
         push    eax
         push    ecx
         push    esi
+        xor     ah,ah                   ; AH = 1: one of + , ; = [ ] seen
         mov     esi,[rp_fptr]
         mov     ecx,[rp_flen]
         jecxz   rpn_ok
 rpn_lp:
         mov     al,[esi]
-        cmp     al,20h                  ; a control character
-        jb      rpn_bad
-        cmp     al,'"'
+        call    ch_bad                  ; a control character, " : < > |
         je      rpn_bad
         cmp     al,'*'
         je      rpn_bad
         cmp     al,'?'
         je      rpn_bad
-        cmp     al,'<'
-        je      rpn_bad
-        cmp     al,'>'
-        je      rpn_bad
-        cmp     al,'|'
-        je      rpn_bad
+        call    ch_no83
+        jne     rpn_next
+        mov     ah,1
+rpn_next:
         inc     esi
         loop    rpn_lp
+        or      ah,ah
+        jz      rpn_ok
+        cmp     byte ptr [lfn_on],0     ; no long names: as MS-DOS 6.22
+        je      rpn_bad
+        call    nm_dosplain             ; a DOS program's classic call:
+        jc      rpn_bad                 ; as MS-DOS 6.22 too
+        mov     byte ptr [rp_flong],1   ; anything else: a long name
 rpn_ok:
         pop     esi
         pop     ecx
@@ -4433,6 +4488,12 @@ fff_full:
 ; typed.  The resolver then matches the raw text against LFNs instead
 ; of trusting the mangled pattern, which used to open the WRONG file:
 ; "LONGFILENAME.TXT" truncated to LONGFILE.TXT and matched it.
+; [fc_x83] is set to RPL_NO83 when the component holds one of + , ; = [ ]
+; (ch_no83): the pattern keeps them and still matches an 8.3 entry an
+; older kernel wrote with one, but such a name made now is a long name
+; with a ~N alias (rp_newname) that the pattern does not match, so the
+; resolver lets its long text match too (rp_armlong, PATH.INC).  The
+; caller clears both flags.
 ;=====================================================================
 fn_conv:
         push    ebx
@@ -4501,6 +4562,10 @@ fc_case:
         ; answer for it.
         push    eax
         mov     al,ah
+        call    ch_no83                 ; + , ; = [ ]: kept, but a long
+        jne     fc_ok83                 ; name may answer for it too
+        mov     byte ptr [fc_x83],RPL_NO83
+fc_ok83:
         call    nls_upname
         jnc     fc_folded
         mov     byte ptr [fc_long],1
@@ -4624,7 +4689,7 @@ _DDATA  SEGMENT
 srch_attr   db  0                       ; attribute filter for fat_search
 cur_vol     db  0                       ; logical drive held in vol_state
 fc_long     db  0                       ; fn_conv: 8.3 rendering was lossy
-            db  0                       ; alignment
+fc_x83      db  0                       ; fn_conv: RPL_NO83, + , ; = [ ] in it
 
 ; long-name search and collection state (per-operation scratch)
 srch_long   dd  0                       ; ASCIIZ fragment to also match

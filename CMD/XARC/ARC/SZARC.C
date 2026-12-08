@@ -2032,6 +2032,14 @@ int SzOpenPw( const char *path, const char *pw, SzArchive **out )
             {
                 a->hdrEncrypted = tmp->folders[0].encrypted;
                 rc = DecodeFolder( tmp, 0, &hdr2 );
+                /* 7z keeps no password check value, so the wrong password
+                 * turns an encrypted header into noise that the decoder or
+                 * the header's CRC refuses - just as damage would.  Say both
+                 * rather than "corrupt" alone.  A header that decodes and
+                 * passes its CRC was read with the right password, so what
+                 * goes wrong after that is the archive's. */
+                if ( a->hdrEncrypted && ( rc == SZ_ERR_DATA || rc == SZ_ERR_CRC ) )
+                    rc = SZ_ERR_PWDAMAGED;
             }
         }
 
@@ -3514,6 +3522,7 @@ const char *SzErrorText( int code )
                                    "set to one place and open the first.";
     case SZ_ERR_NOFILES:    return "No files to compress: nothing matched, or "
                                    "everything that matched was excluded.";
+    case SZ_ERR_PWDAMAGED:  return "Wrong password, or the archive is damaged.";
     default:                return "Unknown error.";
     }
 }

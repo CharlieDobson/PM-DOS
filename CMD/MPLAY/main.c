@@ -995,7 +995,8 @@ static void key_do( int key )
 /* the start                                                           */
 /* ------------------------------------------------------------------ */
 /* the next word of the command line, or a name in quotes: 0 at the end,
-   1 a word, -1 a word longer than MAX holds (its start is in WORD) */
+   1 a word, -1 a word longer than MAX holds - a name's end is in WORD,
+   for the message that says so; a switch's start */
 static int next_word( const char **line, char *word, unsigned int max )
 {
     const char *at = *line;
@@ -1017,6 +1018,10 @@ static int next_word( const char **line, char *word, unsigned int max )
         if ( len + 1 < max ) {
             word[len++] = *at;
         } else {
+            if ( len > 1 && word[0] != '/' ) {
+                mem_cpy( word, word + 1, len - 1 );
+                word[len - 1] = *at;
+            }
             cut = 1;
         }
         at++;
@@ -1115,7 +1120,7 @@ void mp_main( void )
             continue;
         }
         if ( got < 0 ) {
-            msg_box2( word, "That name is too long.", MB_OK );  /* cut, it could be another file's */
+            msg_too_long( word );       /* never used cut: it could be another file's */
         } else {
             plist_add( word );
         }

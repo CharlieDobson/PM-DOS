@@ -756,6 +756,33 @@ static QTYPE fields( VREF *ref, QTYPE type, const char *chain )
     return type;
 }
 
+/* The line check, which knows no procedure's parameters: "name()" - a
+   whole array passed to a SUB or a FUNCTION - is passed over where an
+   argument may stand, before a comma or a ")" (or, "at_end", the end of
+   the statement: "S b()").  -> 1 if it was one */
+int c_whole_array( int at_end )
+{
+    TOKEN *tok = c_tok();
+    int next;
+
+    if ( !cc->checking || tok->kind != TK_ID || tok[1].kind != TK_LPAREN || tok[2].kind != TK_RPAREN ) {
+        return 0;
+    }
+    next = tok[3].kind;
+    if ( next != TK_COMMA && next != TK_RPAREN
+         && !(at_end && (next == TK_EOL || next == TK_COLON || next == TK_REM
+                         || (next == TK_KW && tok[3].kw == KW_ELSE))) ) {
+        if ( at_end ) {
+            return 0;
+        }
+        c_fail_at( cc->tp + 3, "Expected: )" );     /* QBasic: "F(b() + 1)" */
+    }
+    c_next();
+    c_next();
+    c_next();
+    return 1;
+}
+
 /* subscripts in parentheses after an array's name; the slot's address
    is emitted first */
 static void subscripts( SYM *sym )
@@ -766,7 +793,17 @@ static void subscripts( SYM *sym )
     sym_addr( sym, 0 );
     c_need( TK_LPAREN, "(" );
     for ( ;; ) {
-        type = expr();
+        if ( c_whole_array( 0 ) ) {
+            type = TY_LONG;                     /* (a FUNCTION's argument, which the check takes for a subscript) */
+        } else {
+            type = expr();
+        }
+        if ( cc->checking && !IS_NUMT( type ) ) {
+            /* the line check knows no FUNCTION: "Trim$(a$)" looks like
+               an array's element here - QBasic takes it when typed (the
+               check's code is not kept) */
+            type = TY_LONG;
+        }
         need_num( type );
         c_convert( type, TY_LONG );
         count++;
@@ -951,6 +988,9 @@ int c_var( VREF *ref, int for_store, int allow_whole )
         if ( allow_whole && c_peek( 1 )->kind == TK_RPAREN ) {
             /* name(): the whole array */
             sym = var_lookup( base, sfx, SK_ARRAY, 0, &type, 0, 0 );
+            if ( sym == NULL && cc->checking ) {
+                sym = var_lookup( base, sfx, SK_ARRAY, 1, &type, 0, 0 );   /* (as in c_array_slot) */
+            }
             if ( sym == NULL ) {
                 c_fail_tok( "Array not defined" );
             }
@@ -1099,6 +1139,11 @@ SYM *c_array_slot( int need_dims )
     }
     c_name_of( tok, upper );
     sym = var_lookup( upper, tok->ntype, SK_ARRAY, 0, &type, 0, 0 );
+    if ( sym == NULL && cc->checking ) {
+        /* the line check: a module's array seen from a procedure, say -
+           QBasic does not look at names when a line is typed */
+        sym = var_lookup( upper, tok->ntype, SK_ARRAY, 1, &type, 0, 0 );
+    }
     if ( sym == NULL ) {
         c_fail( "Array not defined" );
     }

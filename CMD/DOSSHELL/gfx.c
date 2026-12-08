@@ -7,18 +7,18 @@
  * byte a pixel, whatever the hardware is - and gfx_flush() copies the
  * scan lines that changed to the screen in the form the mode wants:
  *
- *   EGA 640x350 and VGA 640x480, 16 colours (BIOS modes 10h and 12h):
+ *   EGA 640x350 and VGA 640x480, 16 colors (BIOS modes 10h and 12h):
  *   four bit planes behind one 64K window.  The changed lines are
  *   turned into planes in memory first and then written a plane at a
  *   time, so a whole screen costs four writes to the sequencer's map
  *   mask and not one for every byte - which matters here, because a
  *   port write from ring 3 is a fault the kernel has to answer.
  *
- *   VBE 640x480, 256 colours (mode 101h, or whichever the BIOS lists
+ *   VBE 640x480, 256 colors (mode 101h, or whichever the BIOS lists
  *   for that): a linear frame buffer, a byte a pixel as the picture
  *   is, copied a line at a time.  It needs VBE 2.0, because a banked
  *   mode would want a trip to the BIOS for every 64K drawn - the
- *   kernel will not set one.  The first sixteen colours are the VGA's;
+ *   kernel will not set one.  The first sixteen colors are the VGA's;
  *   the rest are shades that title bars fade through (CF_GRAD).
  *
  * THE KERNEL SETS THE MODE (21h/F1h AL=1Fh) and answers with a
@@ -344,10 +344,10 @@ static int font_load( int height )
 }
 
 /* ------------------------------------------------------------------ */
-/* colours                                                             */
+/* colors                                                              */
 /* ------------------------------------------------------------------ */
 
-/* A ramp for each of the eight plain colours: darker than the colour
+/* A ramp for each of the eight plain colors: darker than the color
    at the left of the screen, lighter at the right. */
 static void build_dac( void )
 {
@@ -417,7 +417,7 @@ static void clean_all( void )
 }
 
 /* A new scheme, or a new mode: the strip below the last line of text,
-   which no cell covers, takes the colour of the screen behind the
+   which no cell covers, takes the color of the screen behind the
    lists.  The DAC is set when the mode is. */
 void gfx_scheme( int scheme )
 {

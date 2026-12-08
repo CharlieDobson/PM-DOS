@@ -2,7 +2,7 @@
  * PMD.H - what the parts of PMD share.
  *
  *   MAIN.C     the command line, the main screen, the commands
- *   SCR.C      the screen in memory, colours, the keyboard, the mouse
+ *   SCR.C      the screen in memory, colors, the keyboard, the mouse
  *   UI.C       the menu bar, dialogs, message boxes, the text window
  *   TEXT.C     a page as lines of text; reading the ROMs
  *   CPU.C      the processor: CPUID where there is one
@@ -274,6 +274,8 @@ void  out_of_memory( void );
 #define MB_OK           1
 #define MB_YESNO        2
 #define MB_OKCANCEL     4
+#define MB_PATH1        0x100   /* added to the buttons: msg_box2's first line is a path, */
+#define MB_PATH2        0x200   /* or its second - one too wide is shown by its end */
 #define ID_OK           1
 #define ID_CANCEL       2
 #define ID_YES          3
@@ -298,6 +300,8 @@ typedef struct CTL {
     int  *value;            /* CT_CHECK and CT_RADIO: *value, CT_RADIO: == id */
     int   count;            /* CT_LIST */
     const char *(*item)( struct DLG *dlg, int index );
+    const char *(*match)( struct DLG *dlg, int index );    /* CT_LIST: what a typed
+                                letter looks at, when not what "item" shows */
     int   sel, top;
     int   is_default;       /* CT_BUTTON: Enter presses it */
     void (*draw)( struct DLG *dlg, struct CTL *ctl );   /* CT_CUSTOM */
@@ -322,7 +326,7 @@ void  dlg_draw( DLG *dlg );
 void  ui_redraw( void );            /* the whole screen, dialogs and all */
 
 /* a window of text with a title and an OK button: a page, or a file.
-   "mark" picks out a block of it in another colour - the memory map -
+   "mark" picks out a block of it in another color - the memory map -
    or is NULL */
 typedef struct {
     int     first, lines;           /* which lines of the text */

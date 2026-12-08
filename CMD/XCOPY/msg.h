@@ -34,6 +34,7 @@ extern const char M_OVERWRITE[];
 extern const char M_ARROW[];
 extern const char M_FROMDEV[];
 extern const char M_TODEV[];
+extern const char M_DIRBIG[];
 
 const char *msg_error( int code );          /* a DOS error code as text */
 

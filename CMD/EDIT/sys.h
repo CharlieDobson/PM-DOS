@@ -29,6 +29,7 @@
 #define ERR_BADDRIVE    15
 #define ERR_NOMORE      18
 #define ERR_DISKFULL    112
+#define ERR_TOOLONG     206     /* a name or path longer than the room for it */
 
 #define PATH_MAX        260
 

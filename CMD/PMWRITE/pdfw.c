@@ -115,9 +115,9 @@ typedef struct {
     uint32_t    *image;         /* the object each picture was written as, or 0 */
     uint32_t    *used;          /* pictures on this page */
     unsigned int nused, used_cap;
-    uint32_t     color;         /* the fill colour last set on this page */
+    uint32_t     color;         /* the fill color last set on this page */
     int          color_set;
-    uint32_t     stroke;        /* and the colour of a pen, which a font of drawings uses */
+    uint32_t     stroke;        /* and the color of a pen, which a font of drawings uses */
     int          stroke_set;
     XFONT       *xfont[XFONT_MOST];
     unsigned int nxfont;
@@ -152,7 +152,7 @@ static void put_tw( OUT *out, int twips )
     out_byte( out, ' ' );
 }
 
-/* a colour's part, 0 to 255, as 0 to 1 */
+/* a color's part, 0 to 255, as 0 to 1 */
 static void put_unit( OUT *out, uint32_t part )
 {
     uint32_t thousandths = (part * 1000 + 127) / 255;
@@ -366,7 +366,7 @@ static uint32_t xfont_code( PDFW *pw, int base, TFACE *face, uint32_t code )
     return (pw->nxfont++ << 8) | 1;
 }
 
-/* the pen's colour, for what is stroked: a drawing, a bold that is made */
+/* the pen's color, for what is stroked: a drawing, a bold that is made */
 static void set_stroke( PDFW *pw, uint32_t color )
 {
     if ( color == COLOR_AUTO ) {
@@ -508,7 +508,7 @@ static void put_text( PDFW *pw, const CHP *chp, int size, int x, int base_y, con
             if ( glyph ) {
                 out_fmt( pw->page, "/T%u ", (uint32_t)efont );
             } else if ( drawn ) {
-                /* a drawing is stroked: the pen has the text's colour */
+                /* a drawing is stroked: the pen has the text's color */
                 set_stroke( pw, chp->color );
                 out_fmt( pw->page, "/X%u ", drawn >> 8 );
             } else {
@@ -795,7 +795,7 @@ static void write_xfonts( PDFW *pw )
     }
 }
 
-/* a JPEG file's size and colours: 0 if it is not one this can use */
+/* a JPEG file's size and colors: 0 if it is not one this can use */
 static int jpeg_info( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height, uint32_t *comps )
 {
     uint32_t pos = 2, seg;

@@ -45,6 +45,7 @@ RXNAME_MAX      EQU     SPATH_MAX
 ; exec_line - run the command line at ESI, honouring < > >> and |.
 ;=====================================================================
 exec_line:
+        call    od_reset                ; a command line: output on (CMD.ASM)
         push    esi
         xor     ah,ah                   ; AH = inside a quoted span
 xl_pscan:
@@ -55,7 +56,7 @@ xl_pscan:
         je      xl_pnq                  ; '|' is text, not a pipe
         cmp     al,'"'
         jne     xl_pnq
-        xor     ah,1
+        call    q_toggle
 xl_pnq:
         or      ah,ah
         jnz     xl_pstep
@@ -121,7 +122,7 @@ rdp_lp:
         je      rdp_nq                  ; copied through, quotes kept
         cmp     al,'"'                  ; for the argument parsing
         jne     rdp_nq                  ; downstream
-        xor     ah,1
+        call    q_toggle
         jmp     short rdp_copy
 rdp_nq:
         or      ah,ah
@@ -184,24 +185,37 @@ rdp_term:
         ret
 
 ;---------------------------------------------------------------------
-; rdp_name - copy the filename at ESI (leading blanks skipped) to
-;            EDI, ASCIIZ.  Stops at a blank, another redirector, a
-;            pipe, or the end of the line.
+; rdp_name - copy the filename at ESI (leading delimiters skipped) to
+;            EDI, ASCIIZ.  Stops at a delimiter, a '/', another
+;            redirector, a pipe, or the end of the line; ESI is left ON
+;            what stopped it, which stays in the command line.
+;
+; THE DELIMITERS ARE , ; = AS WELL AS BLANKS, as MS-DOS 6.22 reads a
+; redirection (measured 2026-12-07): "ECHO x > F1,F2" writes "x ,F2" into
+; F1, "> ,P1" is P1, "> I1/I2" is I1 and "/I2" goes to the command, and
+; "SORT < A.TXT,B.TXT" reads A.TXT and hands SORT ",B.TXT".  Until then
+; the name ran to the next blank, and "> A,B.TXT" made A,B.TXT.  At the
+; prompt and in a .CMD file a quoted name runs to its closing quote; in
+; a .BAT file quotes anywhere in the name group and are dropped, as
+; Windows 98's COMMAND.COM reads one (measured 2026-12-07): "> "R30
+; File.TXT" b" writes R30 File.TXT and leaves " b" to the command, and
+; > "Long"Name.txt and > S5"X.TXT make LongName.txt and S5X.TXT.
+; (MS-DOS 6.22 said "Syntax error" to all three.)
 ;---------------------------------------------------------------------
 rdp_name:
         push    ecx
+        push    edx
 rdn_skip:
-        cmp     byte ptr [esi],' '
-        je      rdn_step
-        cmp     byte ptr [esi],9
+        mov     al,[esi]
+        call    is_dosdl
         jne     rdn_go
-rdn_step:
         inc     esi
         jmp     short rdn_skip
 rdn_go:
         xor     ecx,ecx
-        cmp     byte ptr [adv_parse],0  ; a quoted name runs to the
-        je      rdn_lp                  ; closing quote, spaces and
+        xor     dh,dh                   ; DH = inside a quoted span
+        cmp     byte ptr [adv_parse],AP_NT      ; a quoted name runs to the
+        jne     rdn_lp                  ; closing quote, spaces and
         cmp     byte ptr [esi],'"'      ; all, and the quotes are
         jne     rdn_lp                  ; shed - the kernel never
         inc     esi                     ; sees them
@@ -229,9 +243,19 @@ rdn_lp:
         mov     al,[esi]
         or      al,al
         jz      rdn_end
-        cmp     al,' '
+        cmp     byte ptr [adv_parse],AP_W95
+        jne     rdn_unq
+        cmp     al,'"'
+        jne     rdn_qin
+        xor     dh,1
+        jmp     short rdn_full
+rdn_qin:
+        or      dh,dh
+        jnz     rdn_take
+rdn_unq:
+        call    is_dosdl                ; blank, tab , ; =
         je      rdn_end
-        cmp     al,9
+        cmp     al,'/'
         je      rdn_end
         cmp     al,'<'
         je      rdn_end
@@ -239,6 +263,7 @@ rdn_lp:
         je      rdn_end
         cmp     al,'|'
         je      rdn_end
+rdn_take:
         cmp     ecx,RXNAME_MAX - 1
         jae     rdn_long
         mov     [edi],al
@@ -251,7 +276,18 @@ rdn_long:
         or      byte ptr [rx_flags],RX_LONG
         jmp     short rdn_full
 rdn_end:
+        ; ONE ':' ON THE END IS A DEVICE'S, as MS-DOS 6.22's COMMAND.COM
+        ; reads it, and it is taken off: "> NUL:" is NUL, "< FOO:" reads
+        ; FOO, "> NUL::" asks for NUL: (and is refused), "> NUL:.TXT"
+        ; keeps its colon.  The kernel refuses a ':' in a new name, as
+        ; that DOS does; until 2026-12-07 "> NUL:" made a file NUL:.
+        jecxz   rdn_term
+        cmp     byte ptr [edi-1],':'
+        jne     rdn_term
+        dec     edi
+rdn_term:
         mov     byte ptr [edi],0
+        pop     edx
         pop     ecx
         ret
 
@@ -366,6 +402,7 @@ rda_gotout:
         pop     ecx
         pop     ebx
 rda_outdone:
+        call    od_reset                ; handle 1 may be a device now
         pop     edi
         pop     esi
         clc
@@ -426,6 +463,7 @@ rdr_in:
         int     21h
         call    own_shut
 rdr_done:
+        call    od_reset                ; ...and back to what it was
         pop     ecx
         pop     ebx
         pop     eax
@@ -455,7 +493,7 @@ pip_scan:
         je      pip_nq
         cmp     al,'"'
         jne     pip_nq
-        xor     ah,1
+        call    q_toggle
 pip_nq:
         or      ah,ah
         jnz     pip_step

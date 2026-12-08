@@ -41,7 +41,8 @@
  * disk that does not say what it is goes ahead: every hard disk from
  * before ATA-7 is one of those.
  *
- * THE EXIT CODE, as MS-DOS has it:
+ * THE EXIT CODE, as MS-DOS has it, and 10, the next one free, for what
+ * that one never did:
  *
  *     0   the drive was optimized
  *     1   something that should not be possible
@@ -52,6 +53,10 @@
  *     6   a cluster could not be written
  *     7   the file system has errors (run ScanDisk)
  *     9   not enough memory for this drive
+ *    10   finished with errors: the drive was optimized, but a directory
+ *         too full to sort safely was only squeezed (MOVE.C)
+ *
+ * (8, MS-DOS's other memory error, is what a failed start answers.)
  *
  * /SKIPHIGH, /LCD, /BW and /G0 are MS-DOS's and mean nothing here: they
  * are taken and do nothing, so that a batch file written for MS-DOS
@@ -72,7 +77,6 @@ static int  exit_code;
 static int  optimized;          /* a run has finished: /B has a reason */
 static int  method_set;         /* by a switch or in its box: what DEFRAG
                                    suggests does not change it */
-static char last_word[160];     /* /F or /U: said once the screen is gone */
 
 enum { ST_PICK, ST_READ, ST_MENU, ST_RUN };
 
@@ -107,10 +111,6 @@ void leave( int code )
     if ( screen_up ) {
         fe_finish();
         screen_up = 0;
-    }
-    if ( last_word[0] ) {
-        say( last_word );
-        say( "\r\n" );
     }
     if ( opt.restart && optimized ) {
         sys_restart();
@@ -374,13 +374,13 @@ static int find_scandisk( char *path, unsigned int max )
 }
 
 /* Directories the run could not sort where they are (MOVE.C): said in a
-   box, or with /F and /U, where nobody is asked anything, on standard
-   output when DEFRAG ends */
+   box.  With /F and /U nothing is said; the exit code, DFE_UNSORTED, is
+   what says so. */
 static void unsorted_note( int drive )
 {
-    char line[sizeof( last_word )];
+    char line[160];
 
-    if ( unsorted_dirs == 0 ) {
+    if ( unsorted_dirs == 0 || opt.unattended ) {
         return;
     }
     if ( unsorted_dirs == 1 ) {
@@ -388,11 +388,7 @@ static void unsorted_note( int drive )
     } else {
         sfmt( line, sizeof( line ), tx_unsorted_n, unsorted_dirs, 'A' + drive );
     }
-    if ( opt.unattended ) {
-        str_cpyn( last_word, line, sizeof( last_word ) );
-    } else {
-        fe_message( line, 0 );
-    }
+    fe_message( line, 0 );
 }
 
 /* 1 = ScanDisk ran, whatever it found */
@@ -505,16 +501,16 @@ static void session( void )
             fe_run( 0 );
             if ( rc == DFE_OK ) {
                 optimized = 1;
-                exit_code = 0;
+                exit_code = unsorted_dirs ? DFE_UNSORTED : DFE_OK;
                 fe_finished();
                 unsorted_note( drive );
                 if ( opt.unattended ) {
-                    leave( 0 );
+                    leave( exit_code );
                 }
                 switch ( fe_done() ) {
                 case DONE_ANOTHER:      state = ST_PICK;    break;
                 case DONE_CONFIGURE:    state = ST_MENU;    break;
-                default:                leave( 0 );
+                default:                leave( exit_code );
                 }
                 break;
             }

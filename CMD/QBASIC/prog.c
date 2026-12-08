@@ -3,20 +3,41 @@
  * a file and saved back to one.
  *
  * QBASIC SHOWS EACH PROCEDURE ON ITS OWN, so a file is cut up as it is
- * read: SUB or FUNCTION to its END starts a procedure's text, and the
- * remarks, blank lines and DEFtype statements just above a SUB go with
- * it, because that is where QBasic puts them when it saves.  A
- * procedure in a file whose module has DEFINT A-Z (or any other DEFtype)
- * before it is given those statements at its top, as QBasic does, so
- * that each text says by itself what its unsuffixed names are.
+ * read, as QBasic 1.1 cuts it: SUB or FUNCTION to its END is a
+ * procedure's text, with the remarks just above the SUB line (the blank
+ * lines above those go); what comes after an END SUB and is not the next
+ * procedure's goes to the module's end.  A procedure is given DEFtype
+ * statements at its top for what its names are (DEFINT A-Z, say), as
+ * QBasic shows it, so that each text says that by itself.
  *
  * SAVING puts the module first and then the procedures in the order of
- * their names, and adds a DECLARE at the top of the module for every
- * procedure that has none.
+ * their names, each after a blank line, and the file ends with one.  A
+ * procedure's DEFtype lines, and a $STATIC or $DYNAMIC above it, are
+ * written only where the file does not say the same already: QBasic 1.1
+ * writes its own samples back byte for byte that way.  A DECLARE goes
+ * at the top of the module for every FUNCTION that has none, and for a
+ * SUB called without CALL.
  */
 #include "qb.h"
 
 PROGTEXT ptext;
+
+/* The editor's load indicator: told the percent done while a program is
+   read (the first half) and put in form (LIST.C, the second half).
+   NULL where nobody shows it (QBHOST). */
+void (*load_percent)( int percent );
+
+/* "done" of "total" as a part of "span" (at most 100), without overflow */
+int load_share( uint32_t done, uint32_t total, int span )
+{
+    if ( total == 0 || done >= total ) {
+        return span;
+    }
+    if ( total <= 0x01000000UL ) {
+        return (int)(done * (uint32_t)span / total);
+    }
+    return (int)(done / (total / (uint32_t)span));
+}
 
 static void free_texts( void )
 {
@@ -148,42 +169,52 @@ static int is_lead_line( const char *text, unsigned int len, uint8_t *deftype )
     return 2;
 }
 
+/* the DEFtype statement giving "type" to every letter "deftype" gives it
+   ("DEFINT A-Z", "DEFLNG I-N, X") -> its length, 0 if no letter has it */
+static int defline( char *line, int type, const uint8_t *deftype )
+{
+    static const char *const kws[] = { "", "DEFINT", "DEFLNG", "DEFSNG", "DEFDBL", "DEFSTR" };
+    int letter, start, len = 0;
+
+    for ( letter = 0; letter < 26; ) {
+        if ( deftype[letter] != type ) {
+            letter++;
+            continue;
+        }
+        start = letter;
+        while ( letter < 26 && deftype[letter] == type ) {
+            letter++;
+        }
+        if ( len == 0 ) {
+            str_cpy( line, kws[type] );
+            len = (int)str_len( line );
+            line[len++] = ' ';
+        } else {
+            line[len++] = ',';
+            line[len++] = ' ';
+        }
+        line[len++] = (char)('A' + start);
+        if ( letter - 1 > start ) {
+            line[len++] = '-';
+            line[len++] = (char)('A' + letter - 1);
+        }
+    }
+    line[len] = 0;
+    return len;
+}
+
 /* DEFINT A-Z and the like: the statements that make "deftype" from all
    SINGLE, a type at a time */
 static int add_deflines( DOC *doc, unsigned int at, const uint8_t *deftype )
 {
-    static const char *const kws[] = { "", "DEFINT", "DEFLNG", "", "DEFDBL", "DEFSTR" };
     char line[128];
-    int type, letter, start, added = 0, len;
+    int type, added = 0, len;
 
     for ( type = TY_INT; type <= TY_STR; type++ ) {
         if ( type == TY_SINGLE ) {
             continue;
         }
-        len = 0;
-        for ( letter = 0; letter < 26; ) {
-            if ( deftype[letter] != type ) {
-                letter++;
-                continue;
-            }
-            start = letter;
-            while ( letter < 26 && deftype[letter] == type ) {
-                letter++;
-            }
-            if ( len == 0 ) {
-                str_cpy( line, kws[type] );
-                len = (int)str_len( line );
-                line[len++] = ' ';
-            } else {
-                line[len++] = ',';
-                line[len++] = ' ';
-            }
-            line[len++] = (char)('A' + start);
-            if ( letter - 1 > start ) {
-                line[len++] = '-';
-                line[len++] = (char)('A' + letter - 1);
-            }
-        }
+        len = defline( line, type, deftype );
         if ( len ) {
             if ( !doc_insert_line( doc, at + (unsigned int)added, line, (unsigned int)len ) ) {
                 return -1;
@@ -192,6 +223,53 @@ static int add_deflines( DOC *doc, unsigned int at, const uint8_t *deftype )
         }
     }
     return added;
+}
+
+/* what a loaded line is, for where it goes */
+enum { LK_OTHER, LK_BLANK, LK_REM, LK_DEF };
+
+static int line_kind( const char *text, unsigned int len )
+{
+    int count;
+    TOKEN *tok = first_tokens( text, len, &count );
+
+    if ( tok == NULL || line_toks[0].kind == TK_LINENUM || line_toks[0].kind == TK_LABEL ) {
+        return LK_OTHER;
+    }
+    if ( tok[0].kind == TK_EOL ) {
+        return LK_BLANK;
+    }
+    if ( tok[0].kind == TK_REM ) {
+        return LK_REM;
+    }
+    if ( tok[0].kind == TK_KW && (tok[0].kw == KW_DEFINT || tok[0].kw == KW_DEFLNG || tok[0].kw == KW_DEFSNG
+                                  || tok[0].kw == KW_DEFDBL || tok[0].kw == KW_DEFSTR) ) {
+        return LK_DEF;
+    }
+    return LK_OTHER;
+}
+
+/* a remark that is the $STATIC or $DYNAMIC metacommand: 1 or 2, else 0 */
+static int meta_of( const char *text, unsigned int len )
+{
+    int count;
+    unsigned int pos;
+    TOKEN *tok = first_tokens( text, len, &count );
+
+    if ( tok == NULL || tok[0].kind != TK_REM || line_toks[0].kind == TK_LINENUM || line_toks[0].kind == TK_LABEL ) {
+        return 0;
+    }
+    pos = tok[0].col + ((tok[0].flags & TF_APOS) ? 1 : 3);
+    while ( pos < len && (text[pos] == ' ' || text[pos] == '\t') ) {
+        pos++;
+    }
+    if ( len - pos >= 7 && str_nicmp( text + pos, "$STATIC", 7 ) == 0 ) {
+        return 1;
+    }
+    if ( len - pos >= 8 && str_nicmp( text + pos, "$DYNAMIC", 8 ) == 0 ) {
+        return 2;
+    }
+    return 0;
 }
 
 static int defs_differ( const uint8_t *deftype )
@@ -266,6 +344,65 @@ static void drop_first_empty( DOC *doc )
     }
 }
 
+static void pending_drop( PENDING *p )
+{
+    unsigned int i;
+
+    for ( i = 0; i < p->count; i++ ) {
+        xfree( p->text[i] );
+    }
+    p->count = 0;
+}
+
+static DOC *new_proc_text( const char *name, int kind );
+
+/* A SUB or FUNCTION line read.  As QBasic: the remarks just above it
+   (no blank line between) go into the procedure's text, and the blank
+   lines above them go; a DEFtype statement right above the SUB line is
+   the procedure's (the DEFtype lines its text starts with say what it
+   made), one higher up among the remarks stays the module's.  The rest
+   of what was waiting goes to the module's end.  The text starts with
+   DEFtype lines for what its names are, as QBasic shows it. */
+static int start_proc( PENDING *pend, const char *line, unsigned int len, const char *name, int kind,
+                       const uint8_t *deftype, DOC **cur )
+{
+    unsigned int n = pend->count, k = n, j, i, last_rem = n;
+    int ok = 1, lk;
+    DOC *doc;
+
+    while ( k > 0 && ((lk = line_kind( pend->text[k - 1], pend->len[k - 1] )) == LK_REM || lk == LK_DEF) ) {
+        k--;
+    }
+    for ( j = k; j > 0 && line_kind( pend->text[j - 1], pend->len[j - 1] ) == LK_BLANK; j-- ) {
+    }
+    for ( i = k; i < n; i++ ) {
+        if ( line_kind( pend->text[i], pend->len[i] ) == LK_REM ) {
+            last_rem = i;
+        }
+    }
+    for ( i = 0; i < n && ok; i++ ) {
+        if ( i < j || (last_rem < n && i >= k && i < last_rem && line_kind( pend->text[i], pend->len[i] ) == LK_DEF) ) {
+            ok = doc_append( ptext.texts[0], pend->text[i], pend->len[i] );
+        }
+    }
+    doc = ok ? new_proc_text( name, kind ) : NULL;
+    if ( doc == NULL || (defs_differ( deftype ) && add_deflines( doc, 1, deftype ) < 0) ) {
+        ok = 0;
+    }
+    for ( i = k; i < n && ok; i++ ) {
+        if ( line_kind( pend->text[i], pend->len[i] ) == LK_REM ) {
+            ok = doc_append( doc, pend->text[i], pend->len[i] );
+        }
+    }
+    if ( ok ) {
+        ok = doc_append( doc, line, len );
+        drop_first_empty( doc );
+    }
+    pending_drop( pend );
+    *cur = doc;
+    return ok;
+}
+
 static DOC *new_proc_text( const char *name, int kind )
 {
     DOC *doc;
@@ -285,7 +422,7 @@ static DOC *new_proc_text( const char *name, int kind )
 
 int prog_load( const char *path )
 {
-    uint32_t handle;
+    uint32_t handle, size, read_bytes = 0;
     unsigned int got, pos, len = 0;
     uint8_t *buf;
     char *line;
@@ -311,12 +448,16 @@ int prog_load( const char *path )
     prog_clear();
     mem_set( deftype, TY_SINGLE, sizeof( deftype ) );
     mem_set( &pend, 0, sizeof( pend ) );
+    if ( sys_file_size( handle, &size ) != 0 ) {
+        size = 0;
+    }
     /* state: 0 the module, 1 inside a procedure, 2 after one */
     for ( ;; ) {
         rc = sys_read( handle, buf, 8192, &got );
         if ( rc != 0 || got == 0 ) {
             break;
         }
+        read_bytes += got;
         for ( pos = 0; pos <= got && ok; pos++ ) {
             int ch = pos < got ? buf[pos] : -1, end_line = 0;
             if ( ch == 26 ) {
@@ -352,28 +493,7 @@ int prog_load( const char *path )
                     state = 2;
                 }
             } else if ( prog_line_proc( line, len, name, &kind ) ) {
-                cur = new_proc_text( name, kind );
-                if ( cur == NULL ) {
-                    ok = 0;
-                    break;
-                }
-                {
-                    unsigned int i;
-                    int has_def = 0;
-                    /* the file's own DEFtype line above the procedure: no other added */
-                    for ( i = 0; i < pend.count; i++ ) {
-                        uint8_t tmp[26];
-                        mem_cpy( tmp, deftype, 26 );
-                        if ( is_lead_line( pend.text[i], pend.len[i], tmp ) == 2 ) {
-                            has_def = 1;
-                        }
-                    }
-                    if ( !has_def && defs_differ( deftype ) && add_deflines( cur, 1, deftype ) < 0 ) {
-                        ok = 0;
-                    }
-                }
-                ok = ok && pending_flush( &pend, cur ) && doc_append( cur, line, len );
-                drop_first_empty( cur );
+                ok = start_proc( &pend, line, len, name, kind, deftype, &cur );
                 state = 1;
             } else if ( is_lead_line( line, len, deftype ) ) {
                 ok = pending_add( &pend, line, len );
@@ -382,6 +502,9 @@ int prog_load( const char *path )
                 state = state == 2 ? 2 : 0;
             }
             len = 0;
+        }
+        if ( load_percent != NULL ) {
+            load_percent( load_share( read_bytes, size, 50 ) );     /* the reading: the first half */
         }
         if ( at_eof || !ok ) {
             break;
@@ -546,6 +669,20 @@ static void w_line( WRITER *w, const char *text, unsigned int len )
     w_bytes( w, "\r\n", 2 );
 }
 
+/* a name's letters, upper case and without its suffix */
+static void name_key( const char *text, unsigned int len, char *key )
+{
+    unsigned int n;
+
+    if ( len > 0 && lex_suffix_type( text[len - 1] ) != TY_NONE ) {
+        len--;
+    }
+    for ( n = 0; n < len && n < NAME_MAX; n++ ) {
+        key[n] = (char)ch_upper( text[n] );
+    }
+    key[n] = 0;
+}
+
 /* does the module already DECLARE this procedure? */
 static int has_declare( const char *name, int kind )
 {
@@ -554,12 +691,8 @@ static int has_declare( const char *name, int kind )
     int count;
     TOKEN *tok;
     char upper[NAME_MAX + 2], have[NAME_MAX + 2];
-    unsigned int n;
 
-    str_cpyn( upper, name, sizeof( upper ) );
-    for ( n = 0; upper[n]; n++ ) {
-        upper[n] = (char)ch_upper( upper[n] );
-    }
+    name_key( name, str_len( name ), upper );
     for ( i = 0; i < doc->count; i++ ) {
         LINE *ln = &doc->lines[i];
         tok = first_tokens( ln->text ? ln->text : "", ln->len, &count );
@@ -568,10 +701,7 @@ static int has_declare( const char *name, int kind )
           || tok[2].kind != TK_ID ) {
             continue;
         }
-        for ( n = 0; n < tok[2].len && n < NAME_MAX + 1; n++ ) {
-            have[n] = (char)ch_upper( ln->text[tok[2].col + n] );
-        }
-        have[n] = 0;
+        name_key( ln->text + tok[2].col, tok[2].len, have );
         if ( str_cmp( have, upper ) == 0 ) {
             return 1;
         }
@@ -579,67 +709,240 @@ static int has_declare( const char *name, int kind )
     return 0;
 }
 
-/* DECLARE SUB name (the parameters of its heading) */
-static int declare_for( DOC *doc, char *out, unsigned int max )
+/* is this SUB called without CALL anywhere in the program?  (QBasic
+   writes a DECLARE for such a SUB, and for every FUNCTION) */
+static int called_bare( const char *name )
 {
-    unsigned int i, at;
+    TOKEN *toks = line_toks;
+    char want[NAME_MAX + 2], have[NAME_MAX + 2];
+    int t, count, i, start, col;
+    unsigned int line;
+    const char *msg;
     LINE *ln;
-    const char *paren;
-    int count;
-    TOKEN *tok;
 
-    for ( i = 0; i < doc->count; i++ ) {
-        ln = &doc->lines[i];
-        tok = first_tokens( ln->text ? ln->text : "", ln->len, &count );
-        if ( tok == NULL || count < 2 || tok[0].kind != TK_KW || (tok[0].kw != KW_SUB && tok[0].kw != KW_FUNCTION) ) {
-            continue;
-        }
-        str_cpy( out, "DECLARE " );
-        str_catn( out, tok[0].kw == KW_SUB ? "SUB " : "FUNCTION ", max );
-        at = str_len( out );
-        if ( at + tok[1].len + 1 < max ) {
-            mem_cpy( out + at, ln->text + tok[1].col, tok[1].len );
-            out[at + tok[1].len] = 0;
-        }
-        str_catn( out, " (", max );
-        paren = NULL;
-        {
-            unsigned int k;
-            for ( k = tok[1].col + tok[1].len; k < ln->len; k++ ) {
-                if ( ln->text[k] == '(' ) {
-                    paren = ln->text + k + 1;
-                    break;
+    name_key( name, str_len( name ), want );
+    for ( t = 0; t < ptext.ntexts; t++ ) {
+        for ( line = 0; line < ptext.texts[t]->count; line++ ) {
+            ln = &ptext.texts[t]->lines[line];
+            count = lex_line( ln->text ? ln->text : "", ln->len, toks, 256, &col, &msg );
+            for ( i = 0, start = 1; i < count; i++ ) {
+                if ( toks[i].kind == TK_LINENUM || toks[i].kind == TK_LABEL ) {
+                    continue;
                 }
-                if ( ln->text[k] != ' ' ) {
-                    break;
+                if ( start && toks[i].kind == TK_ID ) {
+                    name_key( ln->text + toks[i].col, toks[i].len, have );
+                    if ( str_cmp( have, want ) == 0 ) {
+                        return 1;
+                    }
                 }
+                start = toks[i].kind == TK_COLON
+                        || (toks[i].kind == TK_KW && (toks[i].kw == KW_THEN || toks[i].kw == KW_ELSE));
             }
         }
-        if ( paren != NULL ) {
-            /* to the ) that closes the list: a( ) in it is an array */
-            const char *close = paren;
-            int depth = 1;
-            unsigned int plen;
-            while ( close < ln->text + ln->len ) {
-                if ( *close == '(' ) {
-                    depth++;
-                } else if ( *close == ')' && --depth == 0 ) {
-                    break;
-                }
-                close++;
-            }
-            plen = (unsigned int)(close - paren);
-            at = str_len( out );
-            if ( at + plen + 2 > max ) {
-                return 0;                       /* too long for a line: no DECLARE */
-            }
-            mem_cpy( out + at, paren, plen );
-            out[at + plen] = 0;
-        }
-        str_catn( out, ")", max );
-        return 1;
     }
     return 0;
+}
+
+/* the suffix a name of type "type" is written with */
+static char type_suffix( int type )
+{
+    switch ( type ) {
+    case TY_INT:    return '%';
+    case TY_LONG:   return '&';
+    case TY_DOUBLE: return '#';
+    case TY_STR:    return '$';
+    }
+    return '!';
+}
+
+/* the procedure's text up to its SUB or FUNCTION line: the types its
+   DEFtype lines give, from all SINGLE -> the heading's line, or count */
+static unsigned int proc_heading( DOC *doc, uint8_t *deftype )
+{
+    unsigned int i;
+    char name[NAME_MAX + 2];
+    int kind;
+    LINE *ln;
+
+    mem_set( deftype, TY_SINGLE, 26 );
+    for ( i = 0; i < doc->count; i++ ) {
+        ln = &doc->lines[i];
+        if ( prog_line_proc( ln->text ? ln->text : "", ln->len, name, &kind ) ) {
+            return i;
+        }
+        is_lead_line( ln->text ? ln->text : "", ln->len, deftype );
+    }
+    return doc->count;
+}
+
+static void out_add( char *out, unsigned int max, const char *text, unsigned int len )
+{
+    unsigned int at = str_len( out );
+
+    while ( len-- > 0 && at + 1 < max ) {
+        out[at++] = *text++;
+    }
+    out[at] = 0;
+}
+
+static void out_add_type( char *out, unsigned int max, const char *name, unsigned int len, const uint8_t *deftype )
+{
+    char sfx[2];
+    int letter = ch_upper( name[0] ) - 'A';
+
+    sfx[0] = type_suffix( letter >= 0 && letter < 26 ? deftype[letter] : TY_SINGLE );
+    sfx[1] = 0;
+    out_add( out, max, name, len );
+    out_add( out, max, sfx, 1 );
+}
+
+/* DECLARE SUB name (its parameters), as QBasic writes one: each name
+   with the suffix of its type unless AS gives the type, a FUNCTION's
+   name too ("DECLARE FUNCTION Bar! (a%, b AS STRING)") -> 0 if none */
+static int declare_for( DOC *doc, char *out, unsigned int max )
+{
+    uint8_t deftype[26];
+    unsigned int at = proc_heading( doc, deftype );
+    LINE *ln;
+    int count, i, depth;
+    TOKEN *tok;
+    const char *text;
+
+    if ( at >= doc->count ) {
+        return 0;
+    }
+    ln = &doc->lines[at];
+    text = ln->text ? ln->text : "";
+    tok = first_tokens( text, ln->len, &count );
+    if ( tok == NULL || count < 2 || tok[1].kind != TK_ID ) {
+        return 0;
+    }
+    str_cpyn( out, tok[0].kw == KW_SUB ? "DECLARE SUB " : "DECLARE FUNCTION ", max );
+    if ( tok[0].kw == KW_FUNCTION && tok[1].kw == 0 ) {
+        out_add_type( out, max, text + tok[1].col, tok[1].len, deftype );
+    } else {
+        out_add( out, max, text + tok[1].col, tok[1].len );
+    }
+    out_add( out, max, " (", 2 );
+    i = 2;
+    if ( tok[i].kind == TK_LPAREN ) {
+        for ( i++; tok[i].kind == TK_ID; ) {
+            /* a parameter: name, (), AS type */
+            int has_as = 0, j;
+            for ( j = i + 1, depth = 0; tok[j].kind != TK_EOL; j++ ) {
+                if ( tok[j].kind == TK_LPAREN ) {
+                    depth++;
+                } else if ( tok[j].kind == TK_RPAREN && --depth < 0 ) {
+                    break;
+                } else if ( depth == 0 && tok[j].kind == TK_COMMA ) {
+                    break;
+                } else if ( depth == 0 && tok[j].kind == TK_KW && tok[j].kw == KW_AS ) {
+                    has_as = 1;
+                }
+            }
+            if ( tok[i].kw == 0 && !has_as ) {
+                out_add_type( out, max, text + tok[i].col, tok[i].len, deftype );
+            } else {
+                out_add( out, max, text + tok[i].col, tok[i].len );
+            }
+            for ( i++; i < j; i++ ) {
+                if ( tok[i].kind == TK_LPAREN || tok[i].kind == TK_RPAREN ) {
+                    out_add( out, max, tok[i].kind == TK_LPAREN ? "(" : ")", 1 );
+                } else {
+                    out_add( out, max, " ", 1 );
+                    if ( tok[i].kind == TK_KW ) {
+                        out_add( out, max, kw_name( tok[i].kw ), str_len( kw_name( tok[i].kw ) ) );
+                    } else {
+                        out_add( out, max, text + tok[i].col, tok[i].len );
+                    }
+                }
+            }
+            if ( tok[i].kind != TK_COMMA ) {
+                break;
+            }
+            out_add( out, max, ", ", 2 );
+            i++;
+        }
+    }
+    out_add( out, max, ")", 1 );
+    return str_len( out ) + 1 < max;
+}
+
+/* the DEFtype lines that turn the types "from" into "to": a line for each
+   type some letter must change to, naming every letter of that type */
+static void w_deflines( WRITER *w, const uint8_t *from, const uint8_t *to )
+{
+    char line[128];
+    int type, letter, len;
+
+    for ( type = TY_INT; type <= TY_STR; type++ ) {
+        for ( letter = 0; letter < 26; letter++ ) {
+            if ( to[letter] == type && from[letter] != type ) {
+                break;
+            }
+        }
+        if ( letter < 26 ) {
+            len = defline( line, type, to );
+            w_line( w, line, (unsigned int)len );
+        }
+    }
+}
+
+/* a line written: the state a reader of the file has after it */
+typedef struct {
+    uint8_t deftype[26];        /* DEFtype's letters */
+    int     meta;               /* 1 $STATIC (QBasic's default), 2 $DYNAMIC */
+    int     blank;              /* the last line written was blank (or none was) */
+} WSTATE;
+
+static void w_text_line( WRITER *w, WSTATE *ws, LINE *ln )
+{
+    const char *text = ln->text ? ln->text : "";
+    int meta = meta_of( text, ln->len );
+
+    w_line( w, text, ln->len );
+    if ( meta ) {
+        ws->meta = meta;
+    }
+    ws->blank = line_kind( text, ln->len ) == LK_BLANK;
+}
+
+/* A procedure, as QBasic writes one: a blank line before it; DEFtype
+   lines only if what it needs is not what the file says already (QBasic
+   shows them at the top of each procedure, but writes them only then);
+   the same for a $STATIC or $DYNAMIC above it */
+static void w_proc( WRITER *w, WSTATE *ws, DOC *doc )
+{
+    uint8_t need[26];
+    unsigned int at = proc_heading( doc, need ), i;
+    LINE *ln;
+    int meta;
+
+    if ( !ws->blank ) {
+        w_line( w, "", 0 );
+    }
+    if ( mem_cmp( need, ws->deftype, 26 ) != 0 ) {
+        w_deflines( w, ws->deftype, need );
+        mem_cpy( ws->deftype, need, 26 );
+    }
+    for ( i = 0; i < doc->count; i++ ) {
+        ln = &doc->lines[i];
+        if ( i < at ) {
+            if ( line_kind( ln->text ? ln->text : "", ln->len ) == LK_DEF ) {
+                continue;
+            }
+            meta = meta_of( ln->text ? ln->text : "", ln->len );
+            if ( meta ) {
+                if ( meta != ws->meta ) {
+                    w_line( w, meta == 1 ? "REM $STATIC" : "REM $DYNAMIC", meta == 1 ? 11 : 12 );
+                    ws->meta = meta;
+                    ws->blank = 0;
+                }
+                continue;
+            }
+        }
+        w_text_line( w, ws, ln );
+    }
 }
 
 int prog_save( const char *path )
@@ -650,11 +953,14 @@ int prog_save( const char *path )
     int t, order[MAX_PROCS + 1], n, j, k, added = 0;
     static char decl[MAX_LINE + 1];
     const char *slash;
+    WSTATE ws;
 
-    /* the DECLAREs the module lacks go at its top first, as QBasic's do */
+    /* the DECLAREs the module lacks go at its top first, as QBasic's do:
+       for every FUNCTION, and for a SUB called without CALL */
     for ( t = 1; t < ptext.ntexts; t++ ) {
         doc = ptext.texts[t];
-        if ( !has_declare( doc->pname, doc->pkind ) && declare_for( doc, decl, sizeof( decl ) ) ) {
+        if ( !has_declare( doc->pname, doc->pkind ) && (doc->pkind == PK_FUNC || called_bare( doc->pname ))
+             && declare_for( doc, decl, sizeof( decl ) ) ) {
             if ( !doc_insert_line( ptext.texts[0], (unsigned int)added, decl, str_len( decl ) ) ) {
                 return ERR_NOMEM;
             }
@@ -672,13 +978,17 @@ int prog_save( const char *path )
         xfree( w );
         return rc;
     }
+    mem_set( ws.deftype, TY_SINGLE, sizeof( ws.deftype ) );
+    ws.meta = 1;
+    ws.blank = 1;
     doc = ptext.texts[0];
     for ( i = 0; i < doc->count; i++ ) {
         /* a module that is one empty line is nothing at all */
         if ( doc->count == 1 && doc->lines[0].len == 0 ) {
             break;
         }
-        w_line( w, doc->lines[i].text ? doc->lines[i].text : "", doc->lines[i].len );
+        is_lead_line( doc->lines[i].text ? doc->lines[i].text : "", doc->lines[i].len, ws.deftype );
+        w_text_line( w, &ws, &doc->lines[i] );
     }
     /* the procedures, by name */
     n = 0;
@@ -693,13 +1003,10 @@ int prog_save( const char *path )
         order[t + 1] = k;
     }
     for ( j = 0; j < n; j++ ) {
-        doc = ptext.texts[order[j]];
-        if ( doc->lines[0].len != 0 ) {
-            w_line( w, "", 0 );                 /* a blank line before each */
-        }
-        for ( i = 0; i < doc->count; i++ ) {
-            w_line( w, doc->lines[i].text ? doc->lines[i].text : "", doc->lines[i].len );
-        }
+        w_proc( w, &ws, ptext.texts[order[j]] );
+    }
+    if ( !ws.blank ) {
+        w_line( w, "", 0 );                     /* QBasic ends a file with a blank line */
     }
     if ( w->used && w->rc == 0 ) {
         w->rc = sys_write( w->handle, w->buf, w->used, &done );

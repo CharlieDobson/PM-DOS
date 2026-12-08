@@ -2,7 +2,7 @@
  * SHELL.H - what the parts of DOSSHELL share.
  *
  *   MAIN.C   the command line, the lists on the screen, the loop
- *   SCR.C    the screen in memory, colours, the keyboard, the mouse
+ *   SCR.C    the screen in memory, colors, the keyboard, the mouse
  *   GFX.C    a graphics screen: modes, fonts, the picture, the pointer
  *   ICONS.C  the pictures a graphics screen puts beside names
  *   UI.C     the menu bar, menus, dialogs and message boxes
@@ -94,7 +94,7 @@ void  mouse_done( void );
 /* ------------------------------------------------------------------ */
 /* the screen                                                          */
 /*                                                                     */
-/* A cell is a character and its colours, as on a text screen, and on  */
+/* A cell is a character and its colors, as on a text screen, and on   */
 /* a graphics screen it may be more: a slice of an icon in place of    */
 /* the character, and lines along its edges.                           */
 /* ------------------------------------------------------------------ */
@@ -105,7 +105,7 @@ typedef uint32_t CELL;
 #define CF_LEFT         0x10000000UL
 #define CF_RIGHT        0x20000000UL
 #define CF_UNDER        0x40000000UL    /* the character underlined */
-#define CF_GRAD         0x80000000UL    /* 256 colours: a shaded background */
+#define CF_GRAD         0x80000000UL    /* 256 colors: a shaded background */
 #define CELL_ICON( id, slice )  (((uint32_t)(id) << 16) | ((uint32_t)(slice) << 24))
 
 typedef struct {
@@ -207,7 +207,7 @@ extern const ICON icons[IC_COUNT];
 extern const char *const pointer_shape[16];
 
 extern int gfx_adapter;         /* VK_TEXT (no graphics), VK_EGA or VK_VGA */
-extern int gfx_vbe;             /* the VBE mode for 640x480 in 256 colours, or 0 */
+extern int gfx_vbe;             /* the VBE mode for 640x480 in 256 colors, or 0 */
 extern int gfx_colors;          /* 16 or 256, on a graphics screen */
 
 void  gfx_probe( void );
@@ -217,7 +217,7 @@ void  gfx_cell( int row, int col, CELL cell );
 void  gfx_flush( void );
 void  gfx_caret( int row, int col, int kind, int color );
 void  gfx_pointer( int px, int py, int show );
-void  gfx_scheme( int scheme );         /* the colours a new scheme or mode needs */
+void  gfx_scheme( int scheme );         /* the colors a new scheme or mode needs */
 int   gfx_snapshot( const char *path ); /* the picture as a .BMP file */
 
 /* ------------------------------------------------------------------ */

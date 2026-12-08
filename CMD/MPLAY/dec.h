@@ -149,7 +149,7 @@ typedef struct {
     uint32_t kbps;              /* average bits a second / 1000, 0 when not known */
     uint32_t length_ms;         /* the play time, 0 when not known */
     char     format[48];        /* how it is coded, shown to the user: "MPEG-1 layer 3, joint stereo" */
-    char     title[TAG_LEN];    /* code page 437 (tag_* below), "" for none */
+    char     title[TAG_LEN];    /* the code page in use (tag_* below), "" for none */
     char     artist[TAG_LEN];
     char     album[TAG_LEN];
 } DECINFO;
@@ -254,13 +254,14 @@ void dec_mix( const int32_t *val, unsigned int nch, int32_t *left, int32_t *righ
 /* tags                                                                */
 /*                                                                     */
 /* Titles and names arrive as Latin-1, UTF-8 or UTF-16; the screen     */
-/* shows code page 437.  These turn one into the other (a character    */
-/* 437 lacks becomes '?'), cut to "max" bytes with the 0, and drop     */
-/* control characters and trailing blanks.                             */
+/* shows the code page in use (437 where the kernel cannot say which). */
+/* These turn one into the other (a character the page lacks becomes   */
+/* the letter without its accent, or '?'), cut to "max" bytes with the */
+/* 0, and drop control characters and trailing blanks.                 */
 /* ------------------------------------------------------------------ */
 void tag_latin1( char *dst, unsigned int max, const uint8_t *src, unsigned int len );
 void tag_utf8( char *dst, unsigned int max, const uint8_t *src, unsigned int len );
 void tag_utf16( char *dst, unsigned int max, const uint8_t *src, unsigned int len, int big_endian );
-int  tag_437( uint32_t uni );           /* one character: the 437 code, or '?' */
+int  tag_char( uint32_t uni );          /* one character: its byte in the page, or '?' */
 
 #endif

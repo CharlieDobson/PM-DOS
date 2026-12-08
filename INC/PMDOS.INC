@@ -2985,6 +2985,54 @@ IOS_DRVMEDIUM   EQU     IOSVC + 124h            ; AL = a BIOS drive -> AL =
                                                 ; DSKF_SOLID, DSKF_SPINS or 0:
                                                 ; what the disk says it is
                                                 ; (blk_medium, IO\BLOCK.INC)
+IOS_CLOCK       EQU     IOSVC + 128h            ; AL = a CKF_* function: the
+                                                ; tick count that goes on past
+                                                ; midnight, the fine time, and
+                                                ; 40:6C set (IO\VTIMER.INC)
+
+; IOS_CLOCK's functions.  CF for a function there is not.
+;   CKF_COUNT    -> EAX = the 18.2 Hz tick count that goes on past
+;                   midnight: one for every tick irq_timer counts, and
+;                   nothing for what is written to 40:6C.  While the
+;                   ROM counts (a BIOS call) or the machine is parked it
+;                   follows 40:6C: a step back by less than an hour
+;                   (CKF_HOUR) is midnight, by more a clock being set
+;                   (no time); parked, a move of more than an hour
+;                   either way is what the clock chip says has passed
+;                   since the park.  Starts at 40:6C at boot, wraps at 2^32
+;                   (seven years).  Compare two by difference.
+;                   Everything else preserved
+;   CKF_FINE     -> EAX = that count, ECX = how far into the tick, in
+;                   counts of the timer's 1,193,182 Hz input (0-65535),
+;                   EDX = 40:6C at the same moment.  EAX * 65536 + ECX
+;                   never goes back; EAX can be one ahead of CKF_COUNT
+;                   while the tick's interrupt waits.  EBX, ESI, EDI,
+;                   EBP preserved.  May be called with interrupts off
+;   CKF_SETBIOS  EDX = ticks since midnight (below TICKS_PER_DAY): into
+;                   40:6C, the midnight flag at 40:70 cleared - INT 1Ah
+;                   /01h's job - and CKF_COUNT does not move.  CF for a
+;                   count that is not a time of day.  Everything
+;                   preserved
+CKF_COUNT       EQU     0
+CKF_FINE        EQU     1
+CKF_SETBIOS     EQU     2
+CKF_HOUR        EQU     65543                   ; TICKS_PER_DAY / 24, rounded up
+
+; Two 21h/F1h calls for any program, a DOS box's too (DOS\INT21.INC):
+;   F1_CPUNI  AL = 2Ch, EDI (a box's ES:DI) -> 256 bytes -> the 128 UCS-2
+;             words of bytes 80h-FFh in the code page in use, 80h's
+;             first - the table long names go through (COUNTRY.SYS's
+;             table 80h, or 437's built in); EAX = the code page, EBX =
+;             the country.  CF, AX = ERR_ACCESS for a buffer that is not
+;             the program's
+;   F1_CLOCK  AL = 2Dh -> CKF_FINE's answer: EAX = the tick count that
+;             goes on past midnight, ECX = counts of the timer's input
+;             into that tick, EDX = 40:6C; and BX = the count's high
+;             word, since a DOS program is handed 16 bits of each
+;             register: it reads BX:AX, CX, and DX the low word of 40:6C
+; A kernel older than 2026-12-06 answers both CF, AX = ERR_FUNC.
+F1_CPUNI        EQU     2Ch
+F1_CLOCK        EQU     2Dh
 
 ;---------------------------------------------------------------------
 ; AHCI.  The adapter is found and its ports looked at during boot, and

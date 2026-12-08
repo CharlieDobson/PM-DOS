@@ -114,7 +114,8 @@ rm_busy         db      0               ; 1 from rm_int's first instruction
 ; it is masked.
 ;=====================================================================
 rq_down:
-        push    eax
+        call    ck_rmdown               ; the ROM counts the ticks now
+        push    eax                     ; (VTIMER.INC)
         mov     eax,dword ptr [vt_div]
         mov     dword ptr ds:[GV_VTDIV],eax
         mov     eax,dword ptr [vt_acc]
@@ -128,7 +129,8 @@ rq_down:
         ret
 
 rq_up:
-        push    eax
+        call    ck_rmup                 ; and what it counted goes on the
+        push    eax                     ; clock (VTIMER.INC)
         push    ebx
         mov     eax,dword ptr ds:[GV_VTACC]
         mov     dword ptr [vt_acc],eax

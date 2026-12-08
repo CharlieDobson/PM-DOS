@@ -698,89 +698,10 @@ int plat_drive( int drive, DRIVEINFO *di )
     return 0;
 }
 
-/* the BIOS's geometry of a disk (INT 13h AH=08h) */
-static int geometry( int bios, uint16_t *spt, uint16_t *heads, uint16_t *cyls )
-{
-    union REGS r;
-    struct SREGS s;
-
-    segread( &s );
-    r.h.ah = 0x08;
-    r.h.dl = (uint8_t)bios;
-    r.x.di = 0;
-    s.es = 0;
-    int86x( 0x13, &r, &r, &s );
-    if ( r.x.cflag || (r.h.cl & 0x3F) == 0 ) {
-        return 1;
-    }
-    *spt = r.h.cl & 0x3F;
-    *heads = (uint16_t)r.h.dh + 1;
-    *cyls = (uint16_t)(((r.h.cl & 0xC0) << 2) | r.h.ch) + 1;
-    return 0;
-}
-
-int plat_disk( int bios, DISKINFO *dk )
-{
-    uint16_t cyls;
-
-    mem_set( dk, 0, sizeof( *dk ) );
-    if ( geometry( bios, &dk->spt, &dk->heads, &cyls ) ) {
-        return 1;
-    }
-    dk->present = 1;
-    dk->total = (uint32_t)cyls * dk->heads * dk->spt;
-    return 0;
-}
-
-static int bios_io( uint8_t func, int bios, uint32_t lba, uint16_t count, void far *buf )
-{
-    union REGS r;
-    struct SREGS s;
-    uint16_t spt, heads, cyls, cyl;
-    unsigned int tries;
-    uint8_t far *at = (uint8_t far *)buf;
-
-    if ( geometry( bios, &spt, &heads, &cyls ) ) {
-        return 21;
-    }
-    while ( count-- ) {
-        cyl = (uint16_t)(lba / ((uint32_t)spt * heads));
-        for ( tries = 0; tries < 3; tries++ ) {
-            segread( &s );
-            r.h.ah = func;
-            r.h.al = 1;
-            r.h.ch = (uint8_t)cyl;
-            r.h.cl = (uint8_t)((lba % spt) + 1) | (uint8_t)((cyl >> 2) & 0xC0);
-            r.h.dh = (uint8_t)((lba / spt) % heads);
-            r.h.dl = (uint8_t)bios;
-            r.x.bx = FP_OFF( at );
-            s.es = FP_SEG( at );
-            int86x( 0x13, &r, &r, &s );
-            if ( !r.x.cflag ) {
-                break;
-            }
-            r.h.ah = 0;
-            r.h.dl = (uint8_t)bios;
-            int86( 0x13, &r, &r );
-        }
-        if ( tries == 3 ) {
-            return 21;
-        }
-        lba++;
-        at += 512;
-    }
-    return 0;
-}
-
-int plat_disk_read( int bios, uint32_t lba, uint16_t count, void *buf )
-{
-    return bios_io( 0x02, bios, lba, count, buf );
-}
-
-int plat_disk_write( int bios, uint32_t lba, uint16_t count, const void *buf )
-{
-    return bios_io( 0x03, bios, lba, count, (void far *)buf );
-}
+/* No plat_disk, plat_disk_read or plat_disk_write here: a physical
+   disk by the BIOS is for the partition table, the format and a
+   diskette made by drive number, which are the 32-bit half's (HALF32,
+   PLAT.H).  This half reads and writes volumes through DOS. */
 
 /* INT 25h and 26h leave the flags on the stack; nonzero = an error,
    AH the BIOS's status (03h: write-protected) */

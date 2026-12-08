@@ -112,6 +112,12 @@ typedef struct {
 } COUNTRY;
 extern COUNTRY country;
 
+/* the code page in use as the kernel turns long names with it (21h/F1h
+   AL=2Ch): what 80h-FFh are, 128 UCS-2 words into "high".  -> the page,
+   437, 850 ...; 0 when there is no such call (a kernel before it, or
+   Windows), and then "high" is left alone */
+int   sys_cp_table( uint16_t *high );
+
 /* the mouse: INT 33h, positions in the driver's virtual pixels */
 int   sys_mouse_reset( void );  /* -> buttons, 0 for no mouse; hides it */
 void  sys_mouse_show( int show );
@@ -194,7 +200,7 @@ int   sys_vbe_mode( int mode, uint8_t *info );
 int   sys_video_set( uint32_t mode, uint32_t *selector, uint32_t *bytes, uint32_t *pitch );
 void  sys_video_restore( void );            /* the text screen from before */
 /* "count" DAC entries from "first": blue, green, red and a zero each,
-   six bits a colour */
+   six bits a color */
 int   sys_video_palette( int first, int count, const uint8_t *entries );
 
 /* DOSINT.ASM: bytes to the frame buffer, and a port */

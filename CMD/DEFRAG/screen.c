@@ -723,7 +723,7 @@ void fe_legend( void )
     ui_hint( tx_hint_legend );
     while ( answer == 0 ) {
         ui_paint_under();
-        /* this one is in the screen's own colours */
+        /* this one is in the screen's own colors */
         if ( gfx_on ) {
             for ( row = top; row < top + high; row++ ) {
                 scr_fill( row, left, wide, ' ', pal.desk );

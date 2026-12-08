@@ -318,7 +318,8 @@ enum {
     PB_FIRST,                   /* a file whose first cluster is not one    */
     PB_BADDIR,                  /* a directory that is not a directory      */
     PB_CROSS,                   /* two files in the same clusters           */
-    PB_LOST,                    /* clusters in use by nothing               */
+    PB_TWIN,                    /* one file's entry there twice, exactly    */
+    PB_LOST,                  /* clusters in use by nothing               */
     PB_BADCLUS,                 /* a cluster that cannot be read            */
     PB_SYSAREA,                 /* a sector of the system area cannot be read */
     PB_DIRREAD,                 /* a directory cannot be read               */

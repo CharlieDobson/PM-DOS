@@ -4,7 +4,7 @@
  *   MAIN.C   the command line, the windows, the commands, the loop
  *   DOC.C    a file in memory: lines, loading, saving, editing
  *   VIEW.C   a window onto a document: drawing, the cursor, selection
- *   SCR.C    the screen in memory, colours, the keyboard
+ *   SCR.C    the screen in memory, colors, the keyboard
  *   UI.C     the menu bar, menus, dialogs and message boxes
  *   DLGS.C   Open, Save As, Find, Replace, Print, Settings, Colors
  *   HELP.C   the help viewer and its text
@@ -269,6 +269,7 @@ void  clip_set( char *text, unsigned int len );  /* takes the block over */
 void  edit_main( void );
 void  out_of_memory( void );        /* says so, and goes on */
 void  line_too_long( void );        /* the same, for a line past MAX_LINE */
+extern const char too_long_line[];  /* ...and what it says */
 void  app_abandon( void );          /* test mode's end: out, saving nothing */
 void  app_show_doc( VIEW *view, DOC *doc );
 
@@ -279,6 +280,8 @@ void  app_show_doc( VIEW *view, DOC *doc );
 #define MB_YESNO        2
 #define MB_YESNOCANCEL  3
 #define MB_OKCANCEL     4
+#define MB_PATH1        0x100   /* added to the buttons: msg_box2's first line is a path, */
+#define MB_PATH2        0x200   /* or its second - one too wide is shown by its end */
 #define ID_OK           1
 #define ID_CANCEL       2
 #define ID_YES          3

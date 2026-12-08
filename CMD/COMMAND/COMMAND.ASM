@@ -40,6 +40,8 @@ LINE_MAX        EQU     128             ; DOS's own: 127 characters + CR
 TAIL_MAX        EQU     126             ; what a PSP command tail holds
 PATH_MAX        EQU     80              ; a DOS path: d:\ + 64 + a name
 NAME_MAX        EQU     96              ; a path we build, with room
+TRUE_MAX        EQU     128             ; what 60h may write: its contract
+CTN_MAX         EQU     260             ; ...and 7160h (FILECOPY.INC)
 EXP_MAX         EQU     255             ; a batch line after %-expansion
 VERB_MAX        EQU     66
 STACK_SIZE      EQU     3072
@@ -64,12 +66,18 @@ SM_DONE         EQU     3               ; /C's command has been run
 ; One batch level - see bat_push.  Only the running level is addressed
 ; directly (bat_cur); the ones it CALLed from are parked in blocks of
 ; their own, so a level costs nothing until it is nested.
+; The name is 60h's answer, and 60h may write TRUE_MAX bytes: until
+; 2026-12-07 it had 96, and a batch file run by a relative name from a
+; deep current directory wrote its name over BCO_POS and BCO_SHIFT.
 BCO_NAME        EQU     0               ; the file, fully qualified
-BCO_POS         EQU     96              ; dd: where its next line starts
-BCO_SHIFT       EQU     100             ; dw: SHIFTs so far
-BCO_ARGS        EQU     102             ; "%0 %1 ...", as it was called
-BCO_LEN         EQU     232
-BCO_PARAS       EQU     15
+BCO_POS         EQU     TRUE_MAX        ; dd: where its next line starts
+BCO_SHIFT       EQU     BCO_POS + 4     ; dw: SHIFTs so far
+BCO_ARGS        EQU     BCO_SHIFT + 2   ; "%0 %1 ...", as it was called
+BCO_LEN         EQU     BCO_ARGS + LINE_MAX + 2
+BCO_PARAS       EQU     (BCO_LEN + 15) / 16
+IF BCO_PARAS * 16 LT BCO_LEN
+        .ERR    <COMMAND.ASM: BCO_PARAS does not hold BCO_LEN>
+ENDIF
 
 ; A row of int_table
 IT_NAME         EQU     0
@@ -112,6 +120,8 @@ main_loop:
         mov     sp,[main_sp]
         mov     byte ptr [cc_broken],0
         mov     byte ptr [call_flag],0
+        mov     byte ptr [out_fail],0   ; the prompt is written (out_w)
+        mov     byte ptr [out_stop],0
         call    get_command
         jc      main_loop
         call    exec_line
@@ -134,9 +144,11 @@ main_loop:
 ; X.BAT has to run X.BAT to its end before it leaves.
 ;---------------------------------------------------------------------
 get_command:
+        mov     byte ptr [bat_quotes],0
         cmp     word ptr [bat_depth],0
         je      gc_nobat
-        jmp     bat_next
+        mov     byte ptr [bat_quotes],1 ; a batch file's line: quoted names
+        jmp     bat_next                ; (get_arg)
 gc_nobat:
         mov     al,[single_mode]
         cmp     al,SM_NONE
@@ -434,21 +446,51 @@ exec_line:
         jnz     pipeline
         jmp     exec_simple
 
-; find_pipe - DI -> the first '|' in the ASCIIZ at SI, or 0.  Quotes
-;             mean nothing here, as they meant nothing to DOS 6.22.
+; find_pipe - DI -> the first '|' in the ASCIIZ at SI, or 0.  A '|'
+;             between two quotes is text (q_pair): ECHO "a | b" prints
+;             it, as MS-DOS 6.22 and Windows 98 both do (measured
+;             2026-12-07).  Until then it was a pipe here.
 find_pipe:
         mov     di,si
 fpp_loop:
         mov     al,[di]
         or      al,al
         jz      fpp_none
+        cmp     al,'"'
+        jne     fpp_bar
+        call    q_pair
+        jmp     short fpp_step
+fpp_bar:
         cmp     al,'|'
         je      fpp_out
+fpp_step:
         inc     di
         jmp     fpp_loop
 fpp_none:
         xor     di,di
 fpp_out:
+        ret
+
+;---------------------------------------------------------------------
+; q_pair - DI -> a '"' in a line searched for < > or |.  When another
+;          '"' follows, DI comes back on it and what is between them is
+;          text; when none does, DI is left on this one, which is an
+;          ordinary character - "ECHO Don"t > F" writes F, under MS-DOS
+;          6.22 and Windows 98 alike.  AL is lost.
+;---------------------------------------------------------------------
+q_pair:
+        push    di
+qp_look:
+        inc     di
+        mov     al,[di]
+        or      al,al
+        jz      qp_alone
+        cmp     al,'"'
+        jne     qp_look
+        add     sp,2                    ; keep the partner's DI
+        ret
+qp_alone:
+        pop     di
         ret
 
 ;---------------------------------------------------------------------
@@ -653,6 +695,8 @@ h3_d:
 ; is written with >> - so the body is left to find them itself.
 ;=====================================================================
 exec_simple:
+        mov     byte ptr [out_fail],0   ; output on (out_w)
+        mov     byte ptr [out_stop],0
         push    si
         call    skip_dl
         mov     di,OFFSET cn_for
@@ -671,6 +715,8 @@ es_copy:
         lodsb
         or      al,al
         jz      es_copied
+        cmp     al,'"'
+        je      es_quote
         cmp     al,'<'
         je      es_lt
         cmp     al,'>'
@@ -678,6 +724,25 @@ es_copy:
         cmp     di,OFFSET seg_buf + EXP_MAX
         jae     es_copy
         stosb
+        jmp     es_copy
+es_quote:
+        ; A QUOTED < OR > IS TEXT, as find_pipe's '|' is: the quote, what
+        ; follows it up to its partner and the partner go through as
+        ; they are (q_pair; none: the quote alone).
+        push    di
+        lea     di,[si-1]
+        call    q_pair
+        mov     bx,di                   ; BX -> the span's last character
+        pop     di
+        dec     si
+es_qcp:
+        lodsb
+        cmp     di,OFFSET seg_buf + EXP_MAX
+        jae     es_qnext
+        stosb
+es_qnext:
+        cmp     si,bx
+        jbe     es_qcp
         jmp     es_copy
 es_lt:
         mov     bx,OFFSET rd_inname
@@ -749,20 +814,46 @@ es_toolong:
         ret
 
 ; rd_name - the file after < or >: SI after the sign, BX -> buffer.
-;           Blanks first, then everything up to a blank, a sign or the
-;           end.  SI is left after it.
+;           Delimiters first, then everything up to a delimiter, a '/',
+;           a sign or the end.  SI is left ON what ended it, which stays
+;           in the command line.
+;
+; THE DELIMITERS ARE , ; = AS WELL AS BLANKS, as MS-DOS 6.22 reads a
+; redirection (measured 2026-12-07): "ECHO x > F1,F2" writes "x ,F2" into
+; F1, "> ,P1" is P1, "> I1/I2" is I1 and "/I2" goes to the command, and
+; "SORT < A.TXT,B.TXT" reads A.TXT and hands SORT ",B.TXT".  Until then
+; the name ran to the next blank, and "> A,B.TXT" made A,B.TXT.
+;
+; IN A BATCH FILE QUOTES IN THE NAME GROUP AND ARE DROPPED, as Windows
+; 98's COMMAND.COM reads one (measured 2026-12-07): > "R30 File.TXT" b
+; writes R30 File.TXT and leaves " b" to the command, > "Long"Name.txt
+; makes LongName.txt.  MS-DOS 6.22 said "Syntax error" to both, and at
+; the prompt a quote is still part of the name.
 rd_name:
-        call    skip_bl
+        call    skip_dl
         push    di
+        push    dx
         mov     di,bx
         xor     cx,cx
+        xor     dl,dl                   ; DL = inside a quoted span
 rdn_loop:
         mov     al,[si]
         or      al,al
         jz      rdn_end
-        cmp     al,' '
+        cmp     byte ptr [bat_quotes],0
+        je      rdn_unq
+        cmp     al,'"'
+        jne     rdn_qin
+        xor     dl,1
+        inc     si
+        jmp     rdn_loop
+rdn_qin:
+        or      dl,dl
+        jnz     rdn_take
+rdn_unq:
+        call    is_dl                   ; blank, tab , ; =
         je      rdn_end
-        cmp     al,9
+        cmp     al,'/'
         je      rdn_end
         cmp     al,'<'
         je      rdn_end
@@ -770,6 +861,7 @@ rdn_loop:
         je      rdn_end
         cmp     al,'|'
         je      rdn_end
+rdn_take:
         inc     si
         cmp     cx,PATH_MAX - 1
         jae     rdn_over
@@ -781,7 +873,18 @@ rdn_over:
         mov     byte ptr [rd_long],1    ; too long to be a DOS path
         jmp     rdn_loop
 rdn_end:
+        ; ONE ':' ON THE END IS A DEVICE'S, and MS-DOS 6.22 takes it off:
+        ; "> NUL:" is NUL, "< FOO:" reads FOO, "> NUL::" asks for NUL:
+        ; (and is refused), "> NUL:.TXT" keeps its colon.  The kernel
+        ; refuses a ':' in a new name, as that DOS does; until 2026-12-07
+        ; "> NUL:" made a file called NUL:.
+        jcxz    rdn_term
+        cmp     byte ptr [di-1],':'
+        jne     rdn_term
+        dec     di
+rdn_term:
         mov     byte ptr [di],0
+        pop     dx
         pop     di
         ret
 
@@ -951,6 +1054,25 @@ dispatch:
         call    get_verb
         mov     [args_ptr],si
 
+        cmp     byte ptr [verb_quoted],0
+        je      dp_plain
+        ; A QUOTED VERB is a program or a batch file, never one of ours:
+        ; quotes make it a file, as Windows 98 runs CALL "CALLED.BAT" X.
+        ; In its 8.3 form (q_short), for find_program's 4Eh; one cut to
+        ; fit verb_buf would be some other file.
+        cmp     byte ptr [verb_quoted],1
+        jne     dp_badverb
+        cmp     byte ptr [verb_buf],0
+        je      dp_badverb
+        mov     si,OFFSET verb_buf
+        mov     cx,VERB_MAX
+        xor     al,al
+        call    q_short
+        jmp     short dp_external
+dp_badverb:
+        mov     si,OFFSET msg_badcmd
+        jmp     puts_err
+dp_plain:
         cmp     byte ptr [verb_buf+2],0 ; X:
         jne     dp_notdrv
         cmp     byte ptr [verb_buf+1],':'
@@ -976,10 +1098,52 @@ dp_external:
 ; get_verb - the command word at SI into verb_buf, upper case.  SI is
 ;            left on the character that ended it, which is where the
 ;            arguments start - "DIR/W" hands DIR "/W".
+;
+; In a batch file a verb that starts with a quote is read as get_arg
+; reads a name there - quotes anywhere group and are dropped - and kept
+; as typed; [verb_quoted] says so (2: it did not fit).
 ;---------------------------------------------------------------------
 get_verb:
         mov     di,OFFSET verb_buf
         xor     cx,cx
+        mov     byte ptr [verb_quoted],0
+        cmp     byte ptr [bat_quotes],0
+        je      gv_loop
+        cmp     byte ptr [si],'"'
+        jne     gv_loop
+        mov     byte ptr [verb_quoted],1
+        push    dx
+        xor     dl,dl                   ; DL = inside a quoted span
+gv_qlp:
+        mov     al,[si]
+        or      al,al
+        jz      gv_qend
+        cmp     al,'"'
+        jne     gv_qch
+        xor     dl,1
+        inc     si
+        jmp     gv_qlp
+gv_qch:
+        or      dl,dl
+        jnz     gv_qtake
+        call    is_dl
+        je      gv_qend
+        cmp     al,'/'
+        je      gv_qend
+gv_qtake:
+        inc     si
+        cmp     cx,VERB_MAX - 1
+        jae     gv_qlong
+        mov     [di],al
+        inc     di
+        inc     cx
+        jmp     gv_qlp
+gv_qlong:
+        mov     byte ptr [verb_quoted],2
+        jmp     gv_qlp
+gv_qend:
+        pop     dx
+        jmp     short gv_end
 gv_loop:
         mov     al,[si]
         or      al,al
@@ -1855,20 +2019,67 @@ set_dta:
 
 ; putc - AL to standard output.  Everything preserved.
 putc:
-        push    ax
-        push    bx
         push    cx
         push    dx
         mov     [pc_byte],al
         mov     dx,OFFSET pc_byte
         mov     cx,1
+        call    out_w
+        pop     dx
+        pop     cx
+        ret
+
+;---------------------------------------------------------------------
+; out_w - CX bytes at DS:DX to standard output (putc, puts, puts_n).
+;         Everything preserved.
+;
+; A WRITE THERE THAT INT 24h'S FAIL ENDED ENDS THE COMMAND'S OUTPUT at
+; the end of that line, as MS-DOS 6.22's COMMAND.COM stops (measured
+; 2026-12-08, a printer that is off): the line's end is still written -
+; "ECHO X > PRN" asks twice, for "X " and for the line end, VER once, for
+; its opening blank line - and then nothing more is, and fail_note says
+; "Stopped by Fail".  What comes between on that line is not tried.
+; Until then every write was asked about in turn: VER > PRN asked eight
+; times.  exec_simple starts each command with output on, main_loop the
+; prompt.  TYPE writes for itself, and 6.22's TYPE says nothing after a
+; Fail either.
+;---------------------------------------------------------------------
+out_w:
+        cmp     byte ptr cs:[out_stop],0
+        jne     ow_out
+        jcxz    ow_out
+        push    ax
+        push    bx
+        push    si
+        mov     si,dx
+        add     si,cx                   ; SI -> past the last byte
+        cmp     byte ptr cs:[out_fail],0
+        je      ow_write
+        cmp     byte ptr [si-1],10      ; after a Fail only the line end
+        jne     ow_done                 ; is tried
+ow_write:
         mov     bx,1
         mov     ah,40h
         int     21h
-        pop     dx
-        pop     cx
+        jnc     ow_wrote
+        mov     byte ptr cs:[out_fail],1
+ow_wrote:
+        cmp     byte ptr cs:[out_fail],0
+        je      ow_done
+        cmp     byte ptr [si-1],10      ; the line is finished
+        jne     ow_done
+        xor     si,si
+        call    fail_note
+        jc      ow_stop
+        mov     byte ptr cs:[out_fail],0   ; not a Fail: output goes on
+        jmp     short ow_done
+ow_stop:
+        mov     byte ptr cs:[out_stop],1
+ow_done:
+        pop     si
         pop     bx
         pop     ax
+ow_out:
         ret
 
 ; puts - the ASCIIZ at DS:SI.  Everything preserved.
@@ -1900,6 +2111,11 @@ pts_len:
 pts_go:
         jcxz    pts_out
         mov     dx,si
+        cmp     bx,1
+        jne     pts_raw
+        call    out_w                   ; standard output: see out_w
+        jmp     short pts_out
+pts_raw:
         mov     ah,40h
         int     21h
 pts_out:
@@ -1912,18 +2128,10 @@ pts_out:
 
 ; puts_n - CX bytes at DS:SI
 puts_n:
-        push    ax
-        push    bx
         push    dx
-        jcxz    ptn_out
         mov     dx,si
-        mov     bx,1
-        mov     ah,40h
-        int     21h
-ptn_out:
+        call    out_w
         pop     dx
-        pop     bx
-        pop     ax
         ret
 
 crlf:
@@ -1931,6 +2139,52 @@ crlf:
         mov     si,OFFSET str_crlf
         call    puts
         pop     si
+        ret
+
+;---------------------------------------------------------------------
+; fail_note - after a call that failed: when it failed because INT 24h
+;             was answered Fail (59h: 83), "Stopped by Fail" on standard
+;             error - with " - " and the name at SI after it when SI is
+;             not 0 - and CF set.  CF clear: some other error, and
+;             nothing said.  MS-DOS 6.22 reports a Fail so after ECHO,
+;             COPY and MD (measured 2026-12-08: "ECHO X > PRN" to a
+;             printer that is off, COPY and MD onto a write-protected
+;             diskette), in its own words.  Every register kept.
+;---------------------------------------------------------------------
+fail_note:
+        pusha
+        push    ds
+        push    es
+        mov     ah,59h                  ; which also loses CL, DX, SI, DI,
+        xor     bx,bx                   ; BP, DS and ES
+        int     21h
+        pop     es
+        pop     ds
+        cmp     ax,83
+        jne     fno_not
+        push    ds                      ; the messages and the names are
+        push    cs                      ; ours, whatever DS the caller had
+        pop     ds
+        mov     si,OFFSET msg_failed
+        call    puts_err
+        mov     bp,sp
+        mov     si,[bp+4]               ; pusha's SI, past the DS pushed
+        or      si,si
+        jz      fno_end
+        push    si
+        mov     si,OFFSET msg_faildash
+        call    puts_err
+        pop     si
+        call    puts_err
+fno_end:
+        call    crlf_err
+        pop     ds
+        popa
+        stc
+        ret
+fno_not:
+        popa
+        clc
         ret
 
 crlf_err:
@@ -2150,6 +2404,57 @@ sl_out:
         pop     si
         ret
 
+; colon_cut - the ASCIIZ name at SI as MS-DOS 6.22's DEL and REN read a
+;             name (measured 2026-12-07): ':'s in front of it are dropped
+;             (":D7" is D7), and it ends at a ':' past the drive's own,
+;             whatever follows ("DEL FOO:" is FOO, "D1::" D1, "D3:X" D3,
+;             "D5:.TXT" D5; "REN R3:X R4" renames R3).  A bare "X:" is
+;             still a drive.  In place; every register kept.  Until then
+;             "DEL FOO:" here was "FOO:*.*", and asked whether to delete
+;             every file in the current directory.  (COPY's items end at
+;             such a ':' in cp_parse, and a redirection's name loses one
+;             in rd_name.)
+colon_cut:
+        push    ax
+        push    cx
+        push    di
+        push    si
+ccu_lead:
+        cmp     byte ptr [si],':'
+        jne     ccu_led
+        inc     si
+        jmp     ccu_lead
+ccu_led:
+        pop     di                      ; the text moves back over them
+        push    di
+        cmp     si,di
+        je      ccu_scan
+        call    strcpy
+ccu_scan:
+        pop     si
+        push    si
+        xor     cx,cx
+ccu_lp:
+        mov     al,[si]
+        or      al,al
+        jz      ccu_out
+        cmp     al,':'
+        jne     ccu_next
+        cmp     cx,2                    ; the second character's is a drive's
+        jb      ccu_next
+        mov     byte ptr [si],0
+        jmp     short ccu_out
+ccu_next:
+        inc     si
+        inc     cx
+        jmp     ccu_lp
+ccu_out:
+        pop     si
+        pop     di
+        pop     cx
+        pop     ax
+        ret
+
 ; stricmp - ZF if the ASCIIZ at SI and DI are equal, case ignored
 stricmp:
         push    ax
@@ -2257,15 +2562,53 @@ hw_out:
 ; get_arg - the next argument at SI into the buffer at DI (at most
 ;           PATH_MAX - 1 characters), ended by a delimiter or a '/'.
 ;           SI is left after it; CX = its length (0: there was none).
+;
+; IN A BATCH FILE A NAME MAY BE QUOTED, as Windows 95's COMMAND.COM
+; reads one (Windows 98 SE measured, 2026-12-07): a '"' anywhere opens
+; or closes a quoted span, nothing inside one ends the argument, a span
+; nobody closes runs to the end of the line, and the quotes themselves
+; are dropped - TYPE "Long Directory Name\A.BAS", TYPE "A".TXT, MD Q"D
+; (QD), TYPE "" ("Required parameter missing").  [ga_quoted] says
+; whether there was a quote (see q_short).  At the prompt a quote is an
+; ordinary character, as it was.
 ;---------------------------------------------------------------------
 get_arg:
         call    skip_dl
         push    di
+        push    dx
         xor     cx,cx
+        xor     dx,dx                   ; DL = inside quotes, DH = quoted
 ga_loop:
         mov     al,[si]
         or      al,al
         jz      ga_end
+        cmp     byte ptr [bat_quotes],0
+        je      ga_unq
+        cmp     al,'"'
+        jne     ga_qin
+        xor     dl,1
+        mov     dh,1
+        inc     si
+        jmp     ga_loop
+ga_qin:
+        or      dl,dl
+        jz      ga_unq
+        inc     si                      ; inside quotes: part of the name
+        cmp     cx,PATH_MAX - 1
+        jae     ga_cut
+        mov     [di],al
+        inc     di
+        inc     cx
+        jmp     ga_loop
+ga_cut:
+        ; NO ROOM FOR THE REST, and a name cut to fit would be some other
+        ; file - "DEL" of one could delete it.  Its last character becomes
+        ; a '"', which no DOS takes in a name, so whatever the command
+        ; does with it fails ("File not found").  Until 2026-12-07 the
+        ; name was cut short and used.
+        mov     byte ptr [di-1],'"'
+        jmp     ga_loop
+ga_unq:
         call    is_dl
         je      ga_end
         cmp     al,'/'
@@ -2275,7 +2618,7 @@ ga_loop:
 ga_take:
         inc     si
         cmp     cx,PATH_MAX - 1
-        jae     ga_loop
+        jae     ga_cut
         mov     [di],al
         inc     di
         inc     cx
@@ -2299,14 +2642,212 @@ ga_swarg:
         je      ga_end
         inc     si
         cmp     cx,PATH_MAX - 1
-        jae     ga_swarg
+        jae     ga_swcut
         mov     [di],al
         inc     di
         inc     cx
         jmp     ga_swarg
+ga_swcut:
+        mov     byte ptr [di-1],'"'     ; as ga_cut: "Invalid switch"
+        jmp     ga_swarg
 ga_end:
         mov     byte ptr [di],0
+        mov     [ga_quoted],dh
+        pop     dx
         pop     di
+        ret
+
+;---------------------------------------------------------------------
+; q_short - SI -> a name that came out of quotes in a batch file, in a
+;           buffer of CX bytes.  Its 8.3 form goes in its place when the
+;           DOS can say what that is (7160h CL=1), because every command
+;           here works through the classic calls and 4Eh matches only
+;           8.3 names: DEL "Joined File.TXT" finds C:\QT\JOINED~1.TXT.
+;           A name that is not there, or whose last part is a pattern,
+;           is left as typed - the classic calls find long directories
+;           on the way, so DEL "Long Directory Name\*.TXT" works and
+;           shows the names as typed - unless AL = 1: then the
+;           directories before the last part take their 8.3 form, for
+;           DIR, whose "Directory of" comes from 60h, and 60h answers
+;           only for 8.3 directories ("Long Directory Name\*.TXT" is
+;           C:\QT\LONGDI~1\*.TXT).  A device's answer ("C:/NUL"), an
+;           answer that will not fit, and a DOS without 7160h leave the
+;           name as it was, and so does a name that is 8.3 all through
+;           (q_plain): COPY "A.TXT" + "B.TXT" X shows A.TXT and B.TXT as
+;           they were typed.  Every register kept.
+;---------------------------------------------------------------------
+q_short:
+        pusha
+        call    q_plain
+        jnc     qs_out
+        mov     [qs_dirsok],al
+        mov     [qs_name],si
+        mov     [qs_size],cx
+        call    name_part               ; DI -> the last part
+        mov     [qs_last],di
+        push    si
+        mov     si,di
+        call    has_wild
+        pop     si
+        jc      qs_dirs                 ; a pattern: the directories only
+        call    qs_ask
+        jc      qs_dirs
+        jmp     short qs_put
+qs_dirs:
+        ; the directories before the last part, for DIR - when there are
+        ; any, and they are more than "\" or "X:\", which have no other
+        ; form
+        cmp     byte ptr [qs_dirsok],0
+        je      qs_out
+        mov     di,[qs_last]
+        cmp     di,si
+        je      qs_out
+        cmp     byte ptr [di-1],'\'
+        jne     qs_out                  ; "X:NAME": a drive's own place
+        lea     ax,[si+1]
+        cmp     di,ax
+        je      qs_out                  ; "\NAME"
+        cmp     byte ptr [di-2],':'
+        je      qs_out                  ; "X:\NAME"
+        mov     byte ptr [di-1],0       ; the directories alone...
+        call    qs_ask
+        mov     byte ptr [di-1],'\'     ; (MOV keeps the flags)
+        jc      qs_out
+        ; ...then "\" and the last part after them, in ctn_buf
+        push    si
+        mov     si,OFFSET ctn_buf
+        call    strlen
+        mov     bx,cx                   ; BX = the directories' length
+        mov     si,[qs_last]
+        call    strlen
+        add     cx,bx
+        add     cx,2                    ; the '\' and the NUL
+        cmp     cx,CTN_MAX
+        pop     si
+        ja      qs_out
+        mov     di,OFFSET ctn_buf
+        add     di,bx
+        mov     byte ptr [di],'\'
+        inc     di
+        push    si
+        mov     si,[qs_last]
+        call    strcpy
+        pop     si
+qs_put:
+        ; the answer in ctn_buf over the name, if it fits
+        push    si
+        mov     si,OFFSET ctn_buf
+        call    strlen
+        pop     si
+        inc     cx                      ; and its NUL
+        cmp     cx,[qs_size]
+        ja      qs_out
+        mov     di,si
+        mov     si,OFFSET ctn_buf
+        call    strcpy
+qs_out:
+        popa
+        ret
+
+; q_plain - CF clear when every part of the path at SI is an 8.3 name
+;           as it stands: up to 8 characters, then at most one dot and 3
+;           more (or "." or ".."), and no blank and none of + , ; = [ ]
+;           in it.  Wildcards count as characters.  Every register kept.
+q_plain:
+        push    ax
+        push    bx
+        push    cx
+        push    si
+qpl_part:
+        xor     bx,bx                   ; BX = characters in this field
+        xor     cx,cx                   ; CL = dots, CH = 1 after a character
+qpl_lp:
+        lodsb
+        or      al,al
+        jz      qpl_yes
+        cmp     al,'\'
+        je      qpl_part
+        cmp     al,'/'
+        je      qpl_part
+        cmp     al,':'
+        je      qpl_part
+        cmp     al,'.'
+        je      qpl_dot
+        push    di
+        mov     di,OFFSET qpl_bad
+qpl_bl:
+        cmp     byte ptr [di],0
+        je      qpl_good
+        cmp     al,[di]
+        je      qpl_badch
+        inc     di
+        jmp     qpl_bl
+qpl_badch:
+        pop     di
+        jmp     short qpl_no
+qpl_good:
+        pop     di
+        or      ch,ch
+        jnz     qpl_char
+        or      cl,cl
+        jnz     qpl_no                  ; ".X": a dot first, then a name
+qpl_char:
+        mov     ch,1
+        inc     bx
+        or      cl,cl
+        jnz     qpl_ext
+        cmp     bx,8
+        ja      qpl_no
+        jmp     qpl_lp
+qpl_ext:
+        cmp     bx,3
+        ja      qpl_no
+        jmp     qpl_lp
+qpl_dot:
+        or      ch,ch
+        jz      qpl_lead                ; "." or "..", so far
+        or      cl,cl
+        jnz     qpl_no                  ; a second dot after a name
+        inc     cl
+        xor     bx,bx
+        jmp     qpl_lp
+qpl_lead:
+        inc     cl
+        cmp     cl,2
+        ja      qpl_no
+        jmp     qpl_lp
+qpl_yes:
+        clc
+        jmp     short qpl_out
+qpl_no:
+        stc
+qpl_out:
+        pop     si
+        pop     cx
+        pop     bx
+        pop     ax
+        ret
+
+qpl_bad     db  ' +,;=[]',0
+
+; qs_ask - 7160h CL=1 for the ASCIIZ at SI into ctn_buf.  CF if there is
+;          no answer, or the answer is a device's ("C:/NUL").  SI kept.
+qs_ask:
+        push    di
+        push    si
+        mov     di,OFFSET ctn_buf
+        mov     cx,1                    ; CL = 1: the 8.3 form, CH = 0
+        mov     ax,7160h
+        stc
+        int     21h
+        pop     si
+        pop     di
+        jc      qsa_out
+        cmp     byte ptr [ctn_buf+2],'/'
+        clc
+        jne     qsa_out
+        stc
+qsa_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -2741,6 +3282,8 @@ msg_denied  db  'Access denied',13,10,0
 msg_toobig  db  'Program too big to fit in memory',13,10,0
 msg_execfail db 'EXEC failure',13,10,0
 msg_nocreate db 'File creation error',13,10,0
+msg_failed  db  'Stopped by Fail',0     ; fail_note
+msg_faildash db ' - ',0
 msg_rdlong  db  'Redirection path too long',13,10,0
 msg_pipefail db 'Intermediate file error during pipe',13,10,0
 msg_nomem   db  'Insufficient memory',13,10,0
@@ -2814,6 +3357,13 @@ errlevel    db  0
 crit_fail   db  0
 crit_abort  db  0
 call_flag   db  0
+bat_quotes  db  0                       ; the line is a batch file's: quotes
+                                        ; group names (get_arg)
+ga_quoted   db  0                       ; get_arg's argument had a quote
+out_fail    db  0                       ; a write to standard output failed,
+out_stop    db  0                       ; ...and the command's output ends
+                                        ; (out_w)
+verb_quoted db  0                       ; get_verb's verb was quoted: 2 = cut
 for_active  db  0
 cc_broken   db  0                       ; a child ended by ^C or Abort: the
                                         ; FOR or pipe it was part of stops
@@ -2867,6 +3417,10 @@ pl_bar      dw  0
 pl_this     dw  0
 pn_dest     dw  0
 pn_tail     dw  0
+qs_name     dw  0                       ; q_short: the name, its buffer's
+qs_size     dw  0                       ; size, and where its last part
+qs_last     dw  0                       ; starts, and whether its directories
+qs_dirsok   db  0                       ; may be shortened alone
 fp_name     dw  0
 fp_extp     dw  0
 fp_end      dw  0

@@ -251,23 +251,54 @@ cp_parse:
 cpa_notplus:
         cmp     al,'/'
         je      cpa_switch
-        ; a name, up to a delimiter, a '+' or a '/'
+        ; a name, up to a delimiter, a '+', a '/' or a ':' past its
+        ; second character - and in a batch file none of those inside
+        ; quotes, which may be anywhere in it and are dropped (get_arg's
+        ; rule): COPY "A.TXT" + "B.TXT" "Joined File.TXT"
         mov     ax,[cp_n]
         cmp     ax,CP_MAXITEMS
         jae     cpa_toomany
         call    cp_item
         mov     di,bx
         xor     cx,cx
+        xor     dx,dx                   ; DL = inside quotes, DH = quoted
 cpa_name:
         mov     al,[si]
         or      al,al
         jz      cpa_nend
+        cmp     byte ptr [bat_quotes],0
+        je      cpa_unq
+        cmp     al,'"'
+        jne     cpa_qin
+        xor     dl,1
+        mov     dh,1
+        inc     si
+        jmp     cpa_name
+cpa_qin:
+        or      dl,dl
+        jnz     cpa_take
+cpa_unq:
         call    is_dl
         je      cpa_nend
         cmp     al,'+'
         je      cpa_nend
         cmp     al,'/'
         je      cpa_nend
+        ; A ':' PAST THE DRIVE'S OWN ENDS THE NAME, AND GOES WITH IT, as
+        ; MS-DOS 6.22's COPY reads its items (measured 2026-12-07): "NUL:"
+        ; is NUL and "FOO:" makes or reads FOO; "COPY S1:S2" copies S1 to
+        ; S2, "A.TXT+B.TXT:K3" joins into K3; "FOO:BAR", "NUL:.TXT" and
+        ; "K5::" are two items, so "COPY A.TXT FOO:BAR" is "Too many
+        ; parameters".  A ':' first is kept (":K6" is refused as a name),
+        ; and the second character's is a drive's.  Until then a name
+        ; ending in ':' was a place to copy into: NUL:A.TXT.
+        cmp     al,':'
+        jne     cpa_take
+        cmp     cx,2
+        jb      cpa_take
+        inc     si
+        jmp     short cpa_nend
+cpa_take:
         inc     si
         cmp     cx,PATH_MAX - 1
         jae     cpa_name
@@ -277,6 +308,15 @@ cpa_name:
         jmp     cpa_name
 cpa_nend:
         mov     byte ptr [di],0
+        or      dh,dh                   ; a quoted name: its 8.3 form, for
+        jz      cpa_named               ; the source's 4Eh (q_short)
+        push    si
+        mov     si,bx
+        mov     cx,PATH_MAX
+        xor     al,al
+        call    q_short
+        pop     si
+cpa_named:
         mov     al,[cp_curmode]
         mov     [bx+CPI_MODE],al
         mov     al,[cp_pendplus]
@@ -358,8 +398,9 @@ cpa_toomany:
         ret
 
 ;---------------------------------------------------------------------
-; cp_isdir - CF clear if the path at SI is a directory: it ends in '\'
-;            or ':', its last part is . or .., or DOS says so.
+; cp_isdir - CF clear if the path at SI is a directory: it ends in '\',
+;            it is a bare drive "X:", its last part is . or .., or DOS
+;            says so.
 ;---------------------------------------------------------------------
 cp_isdir:
         push    ax
@@ -373,8 +414,11 @@ cp_isdir:
         mov     al,[di-1]
         cmp     al,'\'
         je      cid_yes
-        cmp     al,':'
+        cmp     al,':'                  ; "X:" is a drive; "NUL:" is not
+        jne     cid_notdrv
+        cmp     cx,2
         je      cid_yes
+cid_notdrv:
         call    name_part
         cmp     byte ptr [di],'.'
         jne     cid_ask
@@ -536,33 +580,70 @@ cpp_stop:
         ret
 
 ;---------------------------------------------------------------------
-; cp_same - CF if cp_from and cp_to are one file.  TRUENAME settles it
-;           where it can; a DOS that will not say is compared as typed.
+; cp_same - CF if cp_from and cp_to are one file: their full names
+;           (cp_truename) are the same, case ignored.
 ;---------------------------------------------------------------------
 cp_same:
         mov     si,OFFSET cp_from
         mov     di,OFFSET cp_true1
-        mov     ah,60h
-        int     21h
-        jc      cps_raw
+        call    cp_truename
         mov     si,OFFSET cp_to
         mov     di,OFFSET cp_true2
-        mov     ah,60h
-        int     21h
-        jc      cps_raw
+        call    cp_truename
         mov     si,OFFSET cp_true1
         mov     di,OFFSET cp_true2
-        jmp     short cps_cmp
-cps_raw:
-        mov     si,OFFSET cp_from
-        mov     di,OFFSET cp_to
-cps_cmp:
         call    stricmp
         jne     cps_no
         stc
         ret
 cps_no:
         clc
+        ret
+
+;---------------------------------------------------------------------
+; cp_truename - the path at SI, fully qualified, into the TRUE_MAX bytes
+;               at DI: 7160h's 8.3 form (CL = 1) when the DOS has it and
+;               the answer fits, else 60h, else the path as typed.  AX
+;               and CX are used; SI and DI are kept.
+;
+; 7160h FIRST BECAUSE PM-DOS's 60h DOES NOT WALK THE PATH: it names a
+; long name typed in full ("Longername.txt") by its 8.3 rendering
+; (LONGERNA.TXT), where the file the kernel opens for it is LONGER~1.TXT
+; - so "COPY LONGER~1.TXT Longername.txt" passed the 60h test and was
+; made over its own source.  7160h's answer names the entry itself.  On
+; MS-DOS 6.22 it is 7100h and 60h answers, as before.  Its answer may
+; be 260 bytes, which is why it goes through ctn_buf first.
+;---------------------------------------------------------------------
+cp_truename:
+        mov     [ctn_si],si
+        mov     [ctn_di],di
+        mov     di,OFFSET ctn_buf
+        mov     ax,7160h
+        mov     cx,1
+        stc
+        int     21h
+        jc      ctn_classic
+        cmp     ax,7100h                ; a DOS that left CF alone
+        je      ctn_classic
+        mov     si,OFFSET ctn_buf
+        call    strlen
+        cmp     cx,TRUE_MAX
+        jae     ctn_classic
+        mov     di,[ctn_di]
+        call    strcpy
+        jmp     short ctn_out
+ctn_classic:
+        mov     si,[ctn_si]
+        mov     di,[ctn_di]
+        mov     ah,60h                  ; at most 128 bytes, TRUE_MAX
+        int     21h
+        jnc     ctn_out
+        mov     si,[ctn_si]             ; neither will say: as typed (a
+        mov     di,[ctn_di]             ; NAME_MAX name, so it fits)
+        call    strcpy
+ctn_out:
+        mov     si,[ctn_si]
+        mov     di,[ctn_di]
         ret
 
 ;---------------------------------------------------------------------
@@ -649,14 +730,21 @@ cpf_src:
         jz      cpf_srcmode
         mov     byte ptr [cp_smode],CPM_ASCII   ; a device is text
 cpf_srcmode:
+        mov     byte ptr [cp_wfail],0
         mov     dx,OFFSET cp_to
         xor     cx,cx
         mov     ah,3Ch
         int     21h
         jnc     cpf_dst
+        mov     si,OFFSET cp_to         ; answered Fail: "Stopped by Fail -
+        call    fail_note               ; A:\CONFIG.SYS", as 6.22 names it
+        pushf                           ; (asked first, while 59h has it)
         call    cp_closesrc
+        popf
+        jc      cpf_said
         mov     si,OFFSET msg_denied
         call    puts_err
+cpf_said:
         stc
         ret
 cpf_dst:
@@ -688,6 +776,14 @@ cpf_close:
         clc
         ret
 cpf_full:
+        mov     byte ptr [cpf_failed],0
+        cmp     byte ptr [cp_wfail],0   ; a write that INT 24h's Fail ended:
+        je      cpf_shut                ; "Stopped by Fail - PRN", not "disk
+        mov     si,OFFSET cp_to         ; full"
+        call    fail_note
+        jnc     cpf_shut
+        mov     byte ptr [cpf_failed],1
+cpf_shut:
         call    cp_closedst
         call    cp_closesrc
         cmp     byte ptr [cp_dstdev],0
@@ -695,6 +791,8 @@ cpf_full:
         mov     dx,OFFSET cp_to         ; half a file is not a copy, and
         call    del_nokeep              ; not worth keeping either
 cpf_fullmsg:
+        cmp     byte ptr [cpf_failed],0
+        jne     cpf_said
         mov     si,OFFSET msg_diskfull
         call    puts_err
         stc
@@ -803,7 +901,7 @@ cpu_write:
         int     21h
         pop     ds
         pop     cx
-        jc      cpu_full
+        jc      cpu_wfail
         cmp     ax,cx
         jb      cpu_full
 cpu_wrote:
@@ -812,6 +910,8 @@ cpu_wrote:
 cpu_done:
         clc
         ret
+cpu_wfail:
+        mov     byte ptr [cp_wfail],1   ; the write itself failed (cpf_full)
 cpu_full:
         stc
         ret
@@ -824,7 +924,10 @@ cp_ctlz:
         mov     cx,1
         mov     ah,40h
         int     21h
-        jc      ccz_bad
+        jnc     ccz_wrote
+        mov     byte ptr [cp_wfail],1
+        jmp     short ccz_bad
+ccz_wrote:
         cmp     ax,1
         jb      ccz_bad
         clc
@@ -887,12 +990,7 @@ cpj_dirname:
 cpj_true:
         mov     si,OFFSET cp_to
         mov     di,OFFSET cp_dtrue
-        mov     ah,60h
-        int     21h
-        jnc     cpj_sources
-        mov     si,OFFSET cp_to
-        mov     di,OFFSET cp_dtrue
-        call    strcpy
+        call    cp_truename
 cpj_sources:
         mov     word ptr [cp_i],0
 cpj_item:
@@ -930,13 +1028,7 @@ cpj_file:
         ; is it the destination?
         mov     si,OFFSET cp_from
         mov     di,OFFSET cp_true1
-        mov     ah,60h
-        int     21h
-        jnc     cpj_cmp
-        mov     si,OFFSET cp_from
-        mov     di,OFFSET cp_true1
-        call    strcpy
-cpj_cmp:
+        call    cp_truename
         mov     si,OFFSET cp_true1
         mov     di,OFFSET cp_dtrue
         call    stricmp
@@ -1108,12 +1200,17 @@ cp_eof      db  0
 cp_append   db  0
 cp_opened   db  0
 cp_z        db  0
+cp_wfail    db  0                       ; a write to the destination failed
+cpf_failed  db  0                       ; ...and fail_note said why
 cp_items    db  CP_MAXITEMS * CPI_LEN dup(0)
 cp_src      db  NAME_MAX dup(0)
 cp_dst      db  NAME_MAX dup(0)
 cp_pat      db  16 dup(0)
 cp_from     db  NAME_MAX dup(0)
 cp_to       db  NAME_MAX dup(0)
-cp_true1    db  NAME_MAX dup(0)
-cp_true2    db  NAME_MAX dup(0)
-cp_dtrue    db  NAME_MAX dup(0)
+cp_true1    db  TRUE_MAX dup(0)         ; full names (cp_truename): 60h
+cp_true2    db  TRUE_MAX dup(0)         ; answers up to 128 bytes, which
+cp_dtrue    db  TRUE_MAX dup(0)         ; NAME_MAX's 96 did not hold
+ctn_buf     db  CTN_MAX dup(0)          ; 7160h's answer, up to 260
+ctn_si      dw  0
+ctn_di      dw  0

@@ -651,7 +651,8 @@ nwr_lp:
         jnz     nwr_ok
         test    al,N5S_BSY
         jz      nwr_free
-        dec     ecx
+        IO_WINDOW nwr_shut              ; the clock, while the target is
+        dec     ecx                     ; slow (VTIMER.INC)
         jnz     nwr_lp
         mov     al,1
         pop     ecx
@@ -678,6 +679,7 @@ nwf_lp:
         call    ncr_csbs
         test    al,N5S_BSY
         jz      nwf_out
+        IO_WINDOW nwf_shut
         dec     ecx
         jnz     nwf_lp
 nwf_out:
@@ -838,7 +840,8 @@ pdm_wait:
         cmp     al,N5P_DIN
         jne     pdm_stop                ; the target has moved on: short
 pdm_next:
-        dec     ebx
+        IO_WINDOW pdm_shut              ; the clock, between the pieces
+        dec     ebx                     ; (VTIMER.INC)
         jnz     pdm_wait
         jmp     short pdm_fail
 pdm_read:

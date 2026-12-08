@@ -596,7 +596,7 @@ void scr_box( int top, int left, int bottom, int right, uint8_t attr )
 }
 
 /* the shadow a box casts: two columns to its right, one row below.
-   What is under it keeps its characters and loses its colours; a
+   What is under it keeps its characters and loses its colors; a
    pane's pixels cannot be dimmed, so there the shadow is plain. */
 void scr_shadow( int top, int left, int bottom, int right, uint8_t attr )
 {

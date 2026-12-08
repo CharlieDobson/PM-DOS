@@ -25,7 +25,7 @@
  * put in the order the format wants - shorter first, then by their
  * capitals - and the tree is made by splitting that list at its middle
  * again and again.  Such a tree has every level full but the last, so
- * colouring the last level red and the rest black makes it the
+ * coloring the last level red and the rest black makes it the
  * red-black tree the format asks for.
  */
 #include "cfb.h"

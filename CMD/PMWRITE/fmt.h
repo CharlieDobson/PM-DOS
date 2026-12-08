@@ -81,6 +81,8 @@ uint8_t *out_take( OUT *out, uint32_t *len );
 #define CP_LATIN1       28591   /* ISO 8859-1: a byte is its own code point */
 #define CP_UTF8         65001
 
+/* a page there is a table for: one of the above, or on PM-DOS the code
+   page in use, whose table the kernel hands out (21h/F1h AL=2Ch) */
 int      cp_known( int codepage );
 /* a byte of a code page as Unicode: 0xFFFD for one that is nothing */
 uint16_t cp_to_uni( int codepage, int byte );

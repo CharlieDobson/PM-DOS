@@ -1,6 +1,6 @@
 /*
- * SCR.C - the screen in memory, the colours, the keyboard and the
- * mouse.  EDIT's, by way of PMD, with ScanDisk's colours.
+ * SCR.C - the screen in memory, the colors, the keyboard and the
+ * mouse.  EDIT's, by way of PMD, with ScanDisk's colors.
  *
  * EVERYTHING IS DRAWN INTO MEMORY FIRST.  The whole screen - the checks
  * and their ticks, the surface map, whatever boxes are open - is
@@ -9,16 +9,16 @@
  * given.  Nothing ever has to remember what was under a box.
  *
  * ONE SCREEN, TWO WAYS OF SHOWING IT.  On a text screen the runs of
- * changed cells go to the kernel as characters and colours.  On a
+ * changed cells go to the kernel as characters and colors.  On a
  * graphics screen (SCANDISK /G) each changed cell goes to GFX.C, which
  * paints it - and a cell may then be more than a character: see UI.H.
  * What draws those extras asks gfx_on first and writes plain
  * characters when the screen is text.
  *
- * THE COLOURS ARE MS-DOS SCANDISK'S: grey and light cyan on blue, grey
- * boxes with white lines, buttons that are dark grey.  Dark grey is a
+ * THE COLORS ARE MS-DOS SCANDISK'S: gray and light cyan on blue, gray
+ * boxes with white lines, buttons that are dark gray.  Dark gray is a
  * background a text screen does not have until the adapter is told that
- * the top bit of a cell's colours means "bright" and not "blink" -
+ * the top bit of a cell's colors means "bright" and not "blink" -
  * which INT 10h/1003h would do, and a native program has no INT 10h.
  * On a VGA the bit is in the attribute controller's mode register and
  * SCR.C sets it there, and puts it back; on anything else the buttons
@@ -58,7 +58,7 @@ static int       cur_row, cur_col, cur_kind = CUR_LINE;
 static int       shown_row = -1, shown_col = -1, shown_kind = -1;
 
 /* ------------------------------------------------------------------ */
-/* colours                                                             */
+/* colors                                                              */
 /* ------------------------------------------------------------------ */
 
 #define ATTR_STATUS     6       /* the status port, counted from the CRTC's */
@@ -78,7 +78,7 @@ static void attr_mode_set( unsigned value )
     port_out( ATTR_INDEX, value );
 }
 
-/* VGA text: the top bit of a cell's colours stops meaning "blink".  An
+/* VGA text: the top bit of a cell's colors stops meaning "blink".  An
    EGA cannot be asked what its register holds, so it is left alone. */
 static void blink_off( void )
 {
@@ -107,17 +107,17 @@ static void blink_back( void )
 
 static void scr_palette( void )
 {
-    pal.desk = 0x17;                /* grey on blue */
+    pal.desk = 0x17;                /* gray on blue */
     pal.bright = 0x1B;              /* light cyan on blue */
     pal.rule = 0x1B;
     pal.mark = 0x1B;
-    pal.button = 0x87;              /* grey on dark grey */
+    pal.button = 0x87;              /* gray on dark gray */
     pal.button_hot = 0x8F;
-    pal.button_focus = 0x8F;        /* white on dark grey */
+    pal.button_focus = 0x8F;        /* white on dark gray */
     pal.button_down = 0x70;
     pal.button_shadow = 0x10;       /* black, on the screen's blue */
-    pal.dlg = 0x70;                 /* black on grey */
-    pal.dlg_frame = 0x7F;           /* white on grey */
+    pal.dlg = 0x70;                 /* black on gray */
+    pal.dlg_frame = 0x7F;           /* white on gray */
     pal.dlg_bright = 0x7F;
     pal.dlg_caption = 0x1F;
     pal.shadow = 0x08;
@@ -127,8 +127,8 @@ static void scr_palette( void )
     pal.map_read = 0x0E;            /* yellow on black */
     pal.map_bad = 0x4F;             /* white on red */
     if ( gfx_on ) {
-        /* a button is a grey face with black on it whatever is lit, and
-           the bar is two colours of pixels: done on what is not */
+        /* a button is a gray face with black on it whatever is lit, and
+           the bar is two colors of pixels: done on what is not */
         pal.button = pal.button_hot = pal.button_focus = pal.button_down = 0x70;
         pal.dlg_frame = 0x78;
         pal.dlg_bright = 0x71;
@@ -136,7 +136,7 @@ static void scr_palette( void )
         pal.bar_done = 0x0E;
         gfx_map_colors( 11, 14, 12 );
     } else if ( !bright_bg ) {
-        pal.button = 0x07;          /* no dark grey to be had */
+        pal.button = 0x07;          /* no dark gray to be had */
         pal.button_hot = 0x0F;
         pal.button_focus = 0x0F;
     }
@@ -294,7 +294,7 @@ void scr_fill( int row, int col, int len, int ch, uint8_t attr )
     }
 }
 
-/* other colours for what is there.  A graphics cell loses whatever
+/* other colors for what is there.  A graphics cell loses whatever
    else it was - an edge, a button, a picture - and is its character. */
 void scr_recolor( int row, int col, int len, uint8_t attr )
 {
