@@ -405,7 +405,7 @@ static int blend_chan( int mode, int dst, int src )
     return src;
 }
 
-/* "count" pixels of colour at (x0, ypos): bgr is 3 bytes each; alpha a
+/* "count" pixels of color at (x0, ypos): bgr is 3 bytes each; alpha a
    byte each, or NULL for all opaque.  For images and shadings. */
 void paint_pixels( CANVAS *cv, const CLIP *clip, int ypos, int x0, int count, const uint8_t *bgr,
                    const uint8_t *alpha, int blend )
@@ -513,7 +513,7 @@ void paint_row( CANVAS *cv, const CLIP *clip, const PAINT *paint, int ypos, int 
         cov = work_cov;
     }
     if ( paint->row ) {
-        /* a colour for each pixel */
+        /* a color for each pixel */
         paint->row( paint, ypos, x0, count, work_bgr );
         if ( alpha != 255 ) {
             if ( cov != work_cov ) {

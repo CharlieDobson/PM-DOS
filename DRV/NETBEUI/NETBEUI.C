@@ -41,43 +41,14 @@
 
 #define NULL ((void *)0)
 
-uint32_t int_off( void );
-#pragma aux int_off = "pushfd" "pop eax" "cli" value [eax] modify exact [eax];
-void     int_back( uint32_t flags );
-#pragma aux int_back = "push eax" "popfd" parm [eax] modify exact [];
-
-/* A TICK COUNT THAT DOES NOT GO BACK, as TCPIP.SYS keeps (TCPIP.C).
-   nds_ticks() is the BIOS's count at 40:6C, and that goes back to 0 at
-   midnight.  Every deadline here is a count compared by difference, so a
-   deadline set before midnight for after it was not met until the same
-   time the next day: an I-frame lost in the last second of the day was
+/* THE TIME: nds_ticks(), the kernel's count since NDS_VERSION 8, which
+   goes on past midnight and never goes back.  Every deadline here is a
+   count compared by difference, and with the BIOS's count at 40:6C - 0
+   again at midnight - an I-frame lost in the last second of the day was
    never sent again and its link never declared down, and a call begun
-   then never failed - the session hung with its drive still connected.
-   This counts on across midnight instead.  A count that goes back by
-   more than an hour's worth is not midnight but a program setting the
-   clock, and counts as no time.  Ticks and calls both ask, so the
-   interrupts are off while it adds. */
-#define TICKS_PER_DAY 1573040UL
-#define TICKS_HOUR    65543UL
-
-static uint32_t tk_bios, tk_count;
-
-static uint32_t ticks( void )
-{
-    uint32_t flags = int_off();
-    uint32_t bios = nds_ticks(), step;
-
-    if ( bios >= tk_bios ) step = bios - tk_bios;
-    else {
-        step = TICKS_PER_DAY - tk_bios + bios;
-        if ( step > TICKS_HOUR ) step = 0;
-    }
-    tk_bios = bios;
-    tk_count += step;
-    bios = tk_count;
-    int_back( flags );
-    return bios;
-}
+   then never failed: the session hung with its drive still connected.
+   This file kept a count of its own for that until the kernel had one
+   (2026-12-07); NETBEUI.SYS and PMDOS.SYS go together. */
 
 /* ---------------------------------------------------------------- */
 /* the wire                                                          */
@@ -200,6 +171,9 @@ typedef struct {
     unsigned char txhold;               /* NO_RECEIVE: wait for them */
     unsigned char txresync;
     unsigned int txbuilt;               /* NB_SENDP parts so far */
+    uint32_t owner;                     /* the program's owner number
+                                           (nds_caller), 0 for nobody's:
+                                           SMBFS's, through NDS_FLAGCALL */
 } SESS;
 
 static LINK links[LINK_MAX];
@@ -423,7 +397,14 @@ static unsigned char link_index( LINK *l )
 
 static void sess_buffers_free( SESS *s );
 
-/* the link is gone: every session on it ends */
+/* the link is gone: every session on it ends.  A LISTEN THAT HAS
+   ANSWERED A CALL IS ON NO LINK YET - its session starts on whichever
+   link the SESSION_INITIALIZE comes on, and T_SESSION ends the wait - so
+   it is left alone.  It was sent back to listening when its s->link,
+   never set for it, happened to name this link: a caller whose link had
+   gone at its end found the name, started a new link with SABME, and the
+   SABME's tearing down of the stale link here undid the answer, so the
+   SESSION_INITIALIZE that followed was dropped (2026-12-07) */
 static void link_down( LINK *l )
 {
     int i;
@@ -431,11 +412,7 @@ static void link_down( LINK *l )
 
     for ( i = 0; i < SESS_MAX; i++ ) {
         SESS *s = &sess[i];
-        if ( s->state == NBX_FREE || s->link != idx ) continue;
-        if ( s->state == NBX_LISTEN && s->step == SS_ANSWERED ) {
-            s->step = SS_NONE;          /* back to listening */
-            continue;
-        }
+        if ( s->state == NBX_FREE || s->state == NBX_LISTEN || s->link != idx ) continue;
         if ( s->state == NBX_UP ) { s->state = NBX_CLOSED; s->err = NBE_LINK; }
         else if ( s->state == NBX_CALLING && s->step >= SS_LINK ) { s->state = NBX_FAIL; s->err = NBE_LINK; }
     }
@@ -454,6 +431,42 @@ static void link_reset( LINK *l )
     l->tries = 0;
     l->ctl_n = 0;
     l->ctl_head = 0;
+}
+
+/* THE OTHER END HAS NO LINK WITH US (DM, or FRMR).  After an outage
+   longer than N2 tries of T1 (about 9 s) the server has let its end go
+   and ours is still up, with nothing to send to find that out: the next
+   call's SESSION_INITIALIZE went out on it, was answered DM, and failed,
+   and only the call after made a new link (2026-12-06).  So a call
+   waiting on the link starts a new one (SABME) and sends its
+   SESSION_INITIALIZE again once it is up.  The sessions that were up on
+   the old link end: the other end has lost them.  A link starting
+   (SABME out) that is answered DM is refused for good, so this cannot go
+   round */
+static void link_refused( LINK *l )
+{
+    int i, waiting = 0;
+    unsigned char idx = link_index( l );
+
+    if ( l->state == LS_UP ) {
+        for ( i = 0; i < SESS_MAX; i++ ) {
+            if ( sess[i].state == NBX_CALLING && sess[i].link == idx && sess[i].step >= SS_LINK ) waiting = 1;
+        }
+    }
+    if ( !waiting ) {
+        link_down( l );
+        return;
+    }
+    for ( i = 0; i < SESS_MAX; i++ ) {
+        SESS *s = &sess[i];
+        if ( s->state == NBX_FREE || s->state == NBX_LISTEN || s->link != idx ) continue;
+        if ( s->state == NBX_UP ) { s->state = NBX_CLOSED; s->err = NBE_LINK; }
+        else if ( s->state == NBX_CALLING && s->step >= SS_LINK ) { s->step = SS_LINK; s->sent_si = 0; }
+    }
+    link_reset( l );
+    l->state = LS_SETUP;
+    l->t1_at = nds_ticks() + T1;
+    u_send( l->mac, SAP_NB, U_SABME | U_PF, NULL, 0 );
 }
 
 /* a session control frame, to go when the link is free */
@@ -501,7 +514,7 @@ static void link_send_i( LINK *l, const uint8_t *h, const uint8_t *data, unsigne
     l->vs = (uint8_t)( ( l->vs + 1 ) & 0x7F );
     l->unacked = 1;
     l->tries = 0;
-    l->t1_at = ticks() + T1;
+    l->t1_at = nds_ticks() + T1;
 }
 
 /* N(R) came: with one frame out, it is acknowledged when N(R) is V(S) */
@@ -785,7 +798,7 @@ static void ui_in( const uint8_t *src, const uint8_t *p, unsigned int plen )
             s->qcorr = rc;              /* the caller's NAME_QUERY correlator */
             s->rsn = lsn;               /* the caller's session number */
             s->sent_si = 0;
-            s->at = ticks() + T_SESSION;
+            s->at = nds_ticks() + T_SESSION;
         }
         ui_send( src, NB_NAME_RECOGNIZED, 0, s->lsn, rc, s->icorr, p + 28, my_names[n] );
         break;
@@ -816,7 +829,7 @@ static void ui_in( const uint8_t *src, const uint8_t *p, unsigned int plen )
                 if ( l == NULL ) { s->state = NBX_FAIL; s->err = NBE_LINK; break; }
                 l->state = LS_SETUP;
                 l->tries = 0;
-                l->t1_at = ticks() + T1;
+                l->t1_at = nds_ticks() + T1;
                 u_send( src, SAP_NB, U_SABME | U_PF, NULL, 0 );
             }
             s->link = link_index( l );
@@ -883,7 +896,7 @@ static void frame_in( const uint8_t *f, unsigned int len )
         case U_DM:
         case U_FRMR:
             l = link_find( src );
-            if ( l ) link_down( l );
+            if ( l ) link_refused( l );
             return;
         case U_XID:
             if ( !cr ) {
@@ -935,12 +948,12 @@ static void frame_in( const uint8_t *f, unsigned int len )
     case S_RR:  l->busy = 0; break;
     case S_RNR:                         /* busy, but there: start counting again */
         l->busy = 1;
-        l->t1_at = ticks() + T1;
+        l->t1_at = nds_ticks() + T1;
         if ( cr ) l->tries = 0;
         break;
     case S_REJ:
         l->busy = 0;
-        if ( l->unacked ) { link_put_i( l, 0 ); l->t1_at = ticks() + T1; }
+        if ( l->unacked ) { link_put_i( l, 0 ); l->t1_at = nds_ticks() + T1; }
         break;
     }
     if ( !cr && pf ) {                  /* a poll: answer where we are */
@@ -977,7 +990,7 @@ static void pump( void )
 
 static void timers( void )
 {
-    uint32_t now = ticks();
+    uint32_t now = nds_ticks();
     int i;
 
     for ( i = 0; i < LINK_MAX; i++ ) {
@@ -1044,7 +1057,8 @@ static SESS *sess_open( void )
         s->tx = (uint8_t *)nds_alloc( NB_MSGMAX );
         if ( s->rx == NULL || s->tx == NULL ) { sess_buffers_free( s ); return NULL; }
         s->lsn = lsn_alloc();
-        s->started = ticks();
+        s->started = nds_ticks();
+        s->owner = nds_caller;
         return s;
     }
     return NULL;
@@ -1096,7 +1110,7 @@ static int do_find( void *buf, uint32_t len, uint32_t *answer )
         find.tries = 0;
         find.state = NBF_PENDING;
         find.active = 1;
-        find.at = ticks() + T_QUERY;
+        find.at = nds_ticks() + T_QUERY;
         ui_send( nb_group, NB_NAME_QUERY, 0, 0, 0, find.corr, find.name, my_names[0] );
     }
     req->state = NBF_PENDING;
@@ -1119,7 +1133,7 @@ static int do_call( void *buf, uint32_t len, uint32_t *answer )
     s->state = NBX_CALLING;
     s->step = SS_QUERY;
     s->qcorr = new_corr();
-    s->at = ticks() + T_QUERY;
+    s->at = nds_ticks() + T_QUERY;
     ui_send( nb_group, NB_NAME_QUERY, 0, s->lsn, 0, s->qcorr, s->rname, my_names[0] );
     *answer = (uint32_t)( s - sess ) + 1;
     return 0;
@@ -1219,14 +1233,12 @@ static int do_state( void *buf, uint32_t len, uint32_t *answer )
     return 0;
 }
 
-static int do_hangup( void *buf, uint32_t len )
+/* a session ended from this side: SESSION_END to the other end if it is
+   up, and the slot free */
+static void sess_hangup( SESS *s )
 {
-    SESS *s;
     uint8_t h[NB_IHDR];
 
-    if ( len < 4 ) return ERR_BADLEN;
-    s = sess_by_handle( *(uint32_t *)buf );
-    if ( s == NULL ) return ERR_BADDATA;
     if ( s->state == NBX_UP && links[s->link].used ) {
         ihdr( h, NB_SESSION_END, 0, 0, 0, 0, s->rsn, s->lsn );
         ctl_queue( &links[s->link], h );
@@ -1234,7 +1246,34 @@ static int do_hangup( void *buf, uint32_t len )
     }
     sess_buffers_free( s );
     s->state = NBX_FREE;
+}
+
+static int do_hangup( void *buf, uint32_t len )
+{
+    SESS *s;
+
+    if ( len < 4 ) return ERR_BADLEN;
+    s = sess_by_handle( *(uint32_t *)buf );
+    if ( s == NULL ) return ERR_BADDATA;
+    sess_hangup( s );
     return 0;
+}
+
+/* A PROGRAM HAS ENDED (ND_ENDED): ITS SESSIONS AND LISTENS COME BACK.
+   A program that ended without hanging up - by a fault, or by Ctrl+C
+   where it has no handler of its own - kept its listens and sessions for
+   good, and the next program had that many fewer of SESS_MAX.  Each
+   session keeps the owner number of the program that called or listened;
+   the kernel says which number has ended.  Owner 0 is nobody's (SMBFS's
+   sessions) and is never ended this way */
+static void sess_ended( uint32_t owner )
+{
+    int i;
+
+    if ( owner == 0 ) return;
+    for ( i = 0; i < SESS_MAX; i++ ) {
+        if ( sess[i].state != NBX_FREE && sess[i].owner == owner ) sess_hangup( &sess[i] );
+    }
 }
 
 int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
@@ -1246,6 +1285,11 @@ int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
     timers();                           /* a program polling us holds the tick off */
 
     switch ( fn ) {
+    case ND_ENDED:                      /* the kernel's notice, NDTF_ENDS */
+        if ( len >= 4 ) sess_ended( *(uint32_t *)buf );
+        *answer = 0;
+        result = 0;
+        break;
     case NB_IFSTAT: result = do_ifstat( buf, len, answer ); break;
     case NB_FIND:   result = do_find( buf, len, answer ); break;
     case NB_CALL:   result = do_call( buf, len, answer ); break;
@@ -1365,8 +1409,8 @@ int __cdecl nd_init( const char *line )
     for ( round = 0; round < N_QUERY && !name_conflict; round++ ) {
         for ( n = 0; n < 2; n++ )
             ui_send( nb_group, NB_ADD_NAME_QUERY, 0, 0, 0, add_corr, NULL, my_names[n] );
-        start = ticks();
-        while ( !name_conflict && ticks() - start < T_QUERY ) ;
+        start = nds_ticks();
+        while ( !name_conflict && nds_ticks() - start < T_QUERY ) ;
     }
     if ( name_conflict ) {
         running = 0;
@@ -1419,7 +1463,7 @@ void __cdecl nd_tick( void )
 /* ---------------------------------------------------------------- */
 
 const ND_TABLE nd_table = {
-    NDT_SIGVAL, NDT_VERSION, NDTF_NETBIOS,
+    NDT_SIGVAL, NDT_VERSION, NDTF_NETBIOS | NDTF_ENDS,
     { 'N', 'E', 'T', 'B', 'E', 'U', 'I', ' ' },
     ndv_init, ndv_park, ndv_halt, ndv_call
 };

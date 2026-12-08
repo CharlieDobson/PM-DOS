@@ -475,7 +475,11 @@ fio_dwr:
         cmp     ebx,ecx
         jae     fio_ddone
         mov     al,[edi+ebx]
-        call    dev_out
+        push    dword ptr [crit_nfail]  ; a Fail to INT 24h ends the record,
+        call    dev_out                 ; as it ends a 40h (fn40), rather
+        pop     eax                     ; than asking again for each byte
+        cmp     eax,[crit_nfail]
+        jne     fio_ddone
         inc     ebx
         jmp     short fio_dwr
 fio_ddone:

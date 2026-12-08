@@ -304,7 +304,7 @@ void run_file( const char *path )
 }
 
 /* %1 to %3 in a program's commands: each one asked for, once, and put
-   in wherever it stands.  0 = a box was cancelled. */
+   in wherever it stands.  0 = a box was canceled. */
 static int fill_parameters( const PITEM *item, char *out, unsigned int max )
 {
     char value[MAX_PROMPTS][64];

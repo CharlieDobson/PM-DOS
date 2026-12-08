@@ -174,7 +174,7 @@ static const RWORD rtf_words[] = {
 
 #define RTF_NWORDS      (sizeof( rtf_words ) / sizeof( rtf_words[0] ))
 
-/* the sixteen colours a highlighter has, in Word's order */
+/* the sixteen colors a highlighter has, in Word's order */
 static const uint32_t rtf_ico[17] = {
     COLOR_AUTO, 0x000000UL, 0x0000FFUL, 0x00FFFFUL, 0x00FF00UL, 0xFF00FFUL, 0xFF0000UL,
     0xFFFF00UL, 0xFFFFFFUL, 0x000080UL, 0x008080UL, 0x008000UL, 0x800080UL, 0x800000UL,
@@ -602,7 +602,7 @@ static void rtf_put_field( RTF *ctx, RFIELD *field )
 }
 
 /* ------------------------------------------------------------------ */
-/* pictures, fonts, colours, styles: what a destination gathers        */
+/* pictures, fonts, colors, styles: what a destination gathers        */
 /* ------------------------------------------------------------------ */
 
 static void rtf_pict_byte( RTF *ctx, uint32_t value )

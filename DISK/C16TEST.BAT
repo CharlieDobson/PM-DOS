@@ -1,7 +1,7 @@
 @ECHO OFF
 REM C16TEST.BAT - the 16-bit COMMAND.COM, the shell DOS programs get.
 REM Run it through that shell, from CMD.EXE:
-REM     COMMAND /C C16TEST.BAT >> %LOG%
+REM     COMMAND /C C16TEST.BAT, its output appended to the file LOG names
 REM Everything here is DOS 6.22's batch language and internal commands,
 REM and its output was checked line for line against MS-DOS 6.22's own
 REM COMMAND.COM running the same file (see NOTES.TXT, v0.60).  Nothing

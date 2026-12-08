@@ -12,7 +12,7 @@ REM is what the editor made of the keys.  MKKEYS.PL says what each one
 REM must hold.
 REM
 REM KEYFILE names the key file; it is \TESTS\KEYTEST.KEY on the images.
-REM Every line ends ">> %LOG%", for DIRTEST.BAT's reason.
+REM Each line appends what it prints to the file LOG names, as in DIRTEST.BAT.
 IF "%LOG%"=="" SET LOG=CON
 IF "%KEYFILE%"=="" SET KEYFILE=\TESTS\KEYTEST.KEY
 ECHO === KEYTEST === >> %LOG%

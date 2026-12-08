@@ -1,3 +1,3 @@
 @ECHO OFF
-ECHO in a .BAT quotes are plain text, so this TYPE must fail:
+ECHO a .BAT takes a quoted long name as one name, so this TYPE works:
 TYPE "Quoted Long Name.txt"

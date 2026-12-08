@@ -1021,9 +1021,10 @@ dck_key:
 ;
 ; A PRINTER THAT DOES NOT TAKE THE BYTE TURNS THE ECHO OFF.  MS-DOS asks
 ; INT 24h about it, and waits out a time-out on every character until it
-; is answered; PM-DOS has never raised a critical error for a printer,
-; and an echo with nothing on the end of it would make each character
-; to the screen a time-out long.  ^P again tries again.
+; is answered; here the echo goes to INT 17h itself and not through PRN
+; (crit_prn, which asks as MS-DOS does), because an echo with nothing on
+; the end of it would make each character to the screen a question.
+; ^P again tries again.
 ;---------------------------------------------------------------------
 con_echo:
         call    con_put
@@ -2259,6 +2260,27 @@ cch_none:
         stc
         ret
 
+;---------------------------------------------------------------------
+; clk_setbios - EAX = hundredths since midnight: 40:6C set to that many
+;               ticks and its midnight flag cleared (IOS_CLOCK
+;               CKF_SETBIOS), which is what MS-DOS's clock driver does
+;               with INT 1Ah/01h whenever the time or the date is set.
+;               The count the drivers time by does not move.  2Ch
+;               starts from the chip again.  Everything preserved.
+;---------------------------------------------------------------------
+clk_setbios:
+        pushad
+        mov     edx,19663               ; 1,573,040 ticks to 8,640,000
+        mul     edx                     ; hundredths
+        mov     ecx,108000
+        div     ecx                     ; EAX = the tick, below a day's
+        mov     edx,eax
+        mov     al,CKF_SETBIOS
+        call    dword ptr ds:[IOS_CLOCK]
+        mov     byte ptr [clk_state],CLKS_NEW
+        popad
+        ret
+
 clk_state   db  CLKS_NEW
 clk_asked   dd  0                       ; the tick count when it was asked
 clk_ticks   dd  0                       ; ...and when the count started
@@ -2267,6 +2289,10 @@ clk_hunds   dd  0                       ; the hundredths the count started at
 ;=====================================================================
 ; 2Bh - set date.  CX = year, DH = month, DL = day.
 ;       -> AL = 0 accepted, FFh rejected.
+;
+; The chip is given the date, and 40:6C the time of day 2Ch has: MS-DOS
+; writes its clock driver the date and the time together, and the
+; driver sets the BIOS's count, midnight flag and all (clk_setbios).
 ;=====================================================================
 fn2B:
         movzx   eax,word ptr [ebp+F_ECX]
@@ -2312,6 +2338,8 @@ fn2B:
         mov     byte ptr ds:[RMR_EDX],cl
         mov     al,1Ah
         call    dword ptr ds:[IOS_REALINT]
+        call    clk_now                 ; and the time of day, as 2Ch has it,
+        call    clk_setbios             ; written to 40:6C with the date
         mov     byte ptr [ebp+F_EAX],0
         jmp     i21_ok
 f2B_bad:
@@ -2319,8 +2347,15 @@ f2B_bad:
         jmp     i21_ok
 
 ;=====================================================================
-; 2Dh - set time.  CH = hour, CL = minute, DH = second.
+; 2Dh - set time.  CH = hour, CL = minute, DH = second, DL = hundredths.
 ;       -> AL = 0 accepted, FFh rejected.
+;
+; THE CHIP AND THE BIOS'S COUNT BOTH, as MS-DOS sets both.  This used to
+; set the chip alone, and 40:6C - which INT 1Ah/00h, a DOS program
+; timing itself and every driver's timeouts read - kept the old time
+; until the machine restarted.  The count the drivers time by (NDS_TICKS)
+; does not move: a wait running across a TIME is not cut short or made
+; longer.  A DL over 99 is taken as 0, as it always was here.
 ;=====================================================================
 fn2D:
         mov     al,[ebp+F_ECX+1]
@@ -2355,7 +2390,24 @@ fn2D:
         mov     byte ptr ds:[RMR_EDX],0 ; no DST
         mov     al,1Ah
         call    dword ptr ds:[IOS_REALINT]
-        mov     byte ptr [clk_state],CLKS_NEW   ; 2Ch starts from the chip again
+
+        ; AND THE BIOS'S COUNT, which is what a DOS program, INT 1Ah/00h
+        ; and every driver's timeouts read: the time given, DL's
+        ; hundredths with it (MS-DOS's 2Dh takes them too)
+        movzx   eax,byte ptr [ebp+F_ECX+1]      ; hours
+        imul    eax,eax,60
+        movzx   ecx,byte ptr [ebp+F_ECX]        ; minutes
+        add     eax,ecx
+        imul    eax,eax,60
+        movzx   ecx,byte ptr [ebp+F_EDX+1]      ; seconds
+        add     eax,ecx
+        imul    eax,eax,100
+        movzx   ecx,byte ptr [ebp+F_EDX]        ; hundredths
+        cmp     ecx,99
+        ja      f2D_nohund
+        add     eax,ecx
+f2D_nohund:
+        call    clk_setbios             ; and 2Ch starts from the chip again
         mov     byte ptr [ebp+F_EAX],0
         jmp     i21_ok
 f2D_bad:
@@ -2748,7 +2800,8 @@ f3C_file:
         call    resolve_parent
         jc      oc_nopath               ; a directory on the way, the drive
         call    rp_newname              ; one name, no wildcard, and none of
-        jc      oc_notplain             ; " < > | or a control character
+        jc      oc_notplain             ; " : < > | or a control character,
+                                        ; nor + , ; = [ ] from a DOS program
                                         ; (2, as a wildcard) - or the root,
                                         ; or it ends in "\"
 
@@ -2937,6 +2990,36 @@ oc_notplain:
         mov     ax,ERR_NOPATH           ; a name that ends in "\"
 ocn_out:
         stc
+        ret
+
+;---------------------------------------------------------------------
+; nm_dosplain - CF set when the call in the frame at EBP is a classic
+;               one (not the 71h family) made by a DOS program: from a
+;               DOS box (k21u's frame: the kernel's CS and F_EIP 1) or
+;               from a DPMI client (a selector in a table of its own).
+;               Clear for a native program and for the kernel itself.
+;               Every register kept.  rp_newname asks it of a new name
+;               holding + , ; = [ ]: a DOS program asking through 3Ch,
+;               39h or 56h is answered as MS-DOS 6.22 answers it (and
+;               Windows 98, through 3Ch and 39h), with a refusal; PM-DOS's
+;               own programs make long names through the classic calls.
+;               The frame is read only then, so the recycler's mkdir_core,
+;               which runs inside some other call, is never asked.
+;---------------------------------------------------------------------
+nm_dosplain:
+        cmp     byte ptr [ebp+F_EAX+1],71h
+        je      ndpl_no                 ; the long-name calls make them
+        test    byte ptr [ebp+F_CS],4
+        jnz     ndpl_yes                ; a DPMI client
+        cmp     word ptr [ebp+F_CS],SEL_CODE32
+        jne     ndpl_no                 ; a native program
+        cmp     dword ptr [ebp+F_EIP],1
+        jne     ndpl_no                 ; the kernel's own
+ndpl_yes:
+        stc
+        ret
+ndpl_no:
+        clc
         ret
 
 ;=====================================================================
@@ -3153,31 +3236,8 @@ fn60:
         call    cbuf_di
         jc      buf_deny
         mov     esi,[ebp+F_ESI]
-        mov     al,[cur_drive]
-        cmp     byte ptr [esi+1],':'
-        jne     f60_devdrv
-        mov     al,[esi]
-        and     al,NOT 20h              ; the letter, upper case
-        sub     al,'A'
-f60_devdrv:
         mov     edi,[ebp+F_EDI]
-        add     al,'A'
-        mov     [edi],al
-        mov     byte ptr [edi+1],':'
-        mov     byte ptr [edi+2],'/'
-        add     edi,3
-        mov     esi,OFFSET dev_name     ; dev_find left it there, padded
-        mov     ecx,8
-f60_devname:
-        mov     al,[esi]
-        cmp     al,' '
-        je      f60_devend
-        mov     [edi],al
-        inc     esi
-        inc     edi
-        loop    f60_devname
-f60_devend:
-        mov     byte ptr [edi],0
+        call    dev_trname
         jmp     i21_ok
 
 f60_file:
@@ -3188,6 +3248,13 @@ f60_file:
         jnc     f60_net                 ; names are the server's (NETFS.INC)
         call    resolve_core
         jc      f60_bad
+        ; A CHARACTER NO 8.3 NAME MAY HOLD is 2 in the last component and
+        ; 3 before it, as Windows 98's 60h and MS-DOS 6.22's answer it
+        ; ("C:\TN\A+B.TXT" 2, "C:\TN\X+Y\Z.TXT" 3, '[' ',' '"' '|' ':'
+        ; likewise; measured 2026-12-07).  This rendered them.
+        mov     ah,1
+        call    rp_chkall
+        jc      f60_fail
 
         mov     ecx,128                 ; on the answer, so it is also the
         call    cbuf_di                 ; measure of what may be written
@@ -3202,9 +3269,15 @@ f60_file:
         ; refused here and can still be opened, which is the honest
         ; split: the limit belongs to this call's buffer, not to the
         ; filesystem.
+        ;
+        ; A BLANK INSIDE A COMPONENT IS KEPT: "Long Directory Name" is
+        ; LONG DIR here, as 60h on Windows 98 and MS-DOS 6.22 renders it
+        ; (2026-12-07) - this said LONG (n83_inner, PATH.INC).
         mov     esi,OFFSET rp_names
         mov     ecx,[rp_cnt]
+        mov     byte ptr [n83_inner],1
         call    names_len               ; -> EAX
+        mov     byte ptr [n83_inner],0
         xor     ebx,ebx                 ; A NAME THAT ENDS IN "\" KEEPS IT,
         cmp     byte ptr [rp_noname],0  ; as MS-DOS spells it: "C:\DOS\"
         je      f60_nosl                ; (OPENCR2, 2026-12-01) - this
@@ -3226,13 +3299,17 @@ f60_nosl:
         add     edi,3
         mov     esi,OFFSET rp_names
         mov     ecx,[rp_cnt]
+        mov     byte ptr [n83_inner],1
         call    names_string            ; (every register kept)
+        mov     byte ptr [n83_inner],0
         or      ebx,ebx
         jz      f60_done
         mov     byte ptr [edi+edx-1],'\'
         mov     byte ptr [edi+edx],0
 f60_done:
         jmp     i21_ok
+f60_fail:
+        jmp     i21_fail
 f60_net:
         push    eax
         mov     ecx,128                 ; the API's ceiling, as below
@@ -3246,6 +3323,41 @@ f60_nopath:                             ; too, as MS-DOS says (it was 15)
         jmp     i21_enopath
 f60_noname:
         jmp     i21_enofile
+
+;---------------------------------------------------------------------
+; dev_trname - a device's full name, "D:/NAME", at EDI: ESI = the path
+;              that named it, dev_name as dev_find left it.  60h and
+;              7160h answer every spelling of a device so - Windows 98's
+;              60h and 7160h CL=0, 1 and 2 all said C:/NUL to "NUL" and
+;              to "C:\TN\NUL" (measured 2026-12-07).  EAX, ECX, ESI and
+;              EDI are used.
+;---------------------------------------------------------------------
+dev_trname:
+        mov     al,[cur_drive]
+        cmp     byte ptr [esi+1],':'
+        jne     dtn_drv
+        mov     al,[esi]
+        and     al,NOT 20h              ; the letter, upper case
+        sub     al,'A'
+dtn_drv:
+        add     al,'A'
+        mov     [edi],al
+        mov     byte ptr [edi+1],':'
+        mov     byte ptr [edi+2],'/'
+        add     edi,3
+        mov     esi,OFFSET dev_name     ; dev_find left it there, padded
+        mov     ecx,8
+dtn_name:
+        mov     al,[esi]
+        cmp     al,' '
+        je      dtn_end
+        mov     [edi],al
+        inc     esi
+        inc     edi
+        loop    dtn_name
+dtn_end:
+        mov     byte ptr [edi],0
+        ret
 
 ;=====================================================================
 ; 66h - the global code page, which CHCP asks and sets.  6601h answers
@@ -3511,7 +3623,8 @@ mkdir_core:
         call    resolve_parent
         jc      f39_nopath
         call    rp_newname              ; one name, no wildcard, and none of
-        jc      f39_notplain            ; " < > | or a control character
+        jc      f39_notplain            ; " : < > | or a control character,
+                                        ; nor + , ; = [ ] from a DOS program
                                         ; (3, as a wildcard)
 
         ; name must be entirely unclaimed, file or directory
@@ -4312,7 +4425,9 @@ dp_file:
 ; dev_out - write AL to the device whose id is in EDX.  All registers
 ;           preserved.  There is no error return, and there is nowhere
 ;           for one to go: the DOS character-output calls this serves
-;           have never had one.
+;           have never had one.  A printer, serial port or loaded driver
+;           that refuses the byte raises INT 24h (crit_prn, crit_aux,
+;           crit_dev in CRITERR.INC), and a Fail moves crit_nfail (fn40).
 ;---------------------------------------------------------------------
 dev_out:
         cmp     dl,DEV_CON
@@ -4330,33 +4445,10 @@ do_loaded:
 do_con:
         jmp     con_put                 ; the screen, or ANSI.SYS's
 
-do_prn:                                 ; INT 17h AH=00h - print AL on DX
-        push    eax
-        push    ebx
-        push    ecx
-        push    edx
-        mov     ah,00h
-        movzx   edx,dh                  ; the unit becomes the port
-        call    md_lpt                  ; MODE's route and RETRY= with it
-        pop     edx
-        pop     ecx
-        pop     ebx
-        pop     eax
-        ret
-
-do_aux:                                 ; INT 14h AH=01h - send AL on DX
-        push    eax
-        push    ebx
-        push    ecx
-        push    edx
-        mov     ah,01h
-        movzx   edx,dh
-        call    md_com
-        pop     edx
-        pop     ecx
-        pop     ebx
-        pop     eax
-        ret
+do_prn:                                 ; INT 17h through md_lpt, and INT 24h
+        jmp     crit_prn                ; if the printer refuses (CRITERR.INC)
+do_aux:                                 ; INT 14h through md_com, the same
+        jmp     crit_aux
 
 ;---------------------------------------------------------------------
 ; md_lpt - INT 17h, under MODE's settings (fF1_mode).  AX = the call's
@@ -5410,6 +5502,7 @@ f40_noz:
         jne     f40_lp
         cmp     dword ptr [dl_conrow],-1
         je      f40_lp
+        push    dword ptr [crit_nfail]  ; see f40_put
         or      edi,edi
         jz      f40_rawrun
         call    con_wrun
@@ -5418,7 +5511,10 @@ f40_rawrun:
         mov     eax,[dl_conrow]
         call    dl_write
 f40_conran:
+        pop     eax
         xor     ecx,ecx
+        cmp     eax,[crit_nfail]
+        jne     f40_fail24
         jmp     short f40_devdone
 f40_lp:
         mov     al,[esi]
@@ -5427,6 +5523,11 @@ f40_lp:
         cmp     al,1Ah
         je      f40_devdone
 f40_put:
+        ; A FAIL TO INT 24h ENDS THE WRITE: CF and AX = 5, as MS-DOS
+        ; 6.22's 40h has it (SVC\src\P24B.ASM).  crit_nfail moves when
+        ; one is answered (crit_raise) - dev_out itself has no error
+        ; return.  Retry and Ignore were dev_out's to carry out.
+        push    dword ptr [crit_nfail]
         or      edi,edi
         jz      f40_out
         call    brk_out1
@@ -5436,6 +5537,9 @@ f40_put:
 f40_out:
         call    dev_out
 f40_next:
+        pop     eax
+        cmp     eax,[crit_nfail]
+        jne     f40_fail24
         inc     esi
         dec     ecx
         jnz     f40_lp
@@ -5444,6 +5548,9 @@ f40_devdone:
         sub     eax,ecx                 ; what was not reached by a ^Z
         mov     [ebp+F_EAX],eax
         jmp     i21_ok
+f40_fail24:
+        mov     ax,ERR_ACCESS
+        jmp     i21_fail
 
 ;--- plain file -------------------------------------------------------
 f40_file:
@@ -7138,7 +7245,8 @@ f56_nochain:
         cmp     al,[ren_drv]
         jne     f56_notsame
         call    rp_newname              ; one name, no wildcard, and none of
-        jc      f56_badnew              ; " < > | or a control character
+        jc      f56_badnew              ; " : < > | or a control character,
+                                        ; nor + , ; = [ ] from a DOS program
 
         call    fat_srchname
         jnc     f56_taken
@@ -7402,11 +7510,11 @@ fcn_out:
 
 f56_nofile:
         jmp     i21_enofile
-; A NEW NAME THAT CANNOT BE MADE: a wildcard in it, or one of " < > | or
-; a control character (rp_newname).  3 to 56h, as MS-DOS 6.22 answers it;
-; 2 to 7156h, as Windows 98 answers it - each measured 2026-12-06 for
-; every one of those characters, in a long name and an 8.3 one.  A new
-; name that ends in "\" is 3 to both.
+; A NEW NAME THAT CANNOT BE MADE: a wildcard in it, or one of " : < > |
+; or a control character, or + , ; = [ ] from a DOS program (rp_newname).
+; 3 to 56h, as MS-DOS 6.22 answers it; 2 to 7156h, as Windows 98 answers
+; it - each measured 2026-12-06 for every one of those characters, in a
+; long name and an 8.3 one.  A new name that ends in "\" is 3 to both.
 f56_badnew:
         cmp     byte ptr [rp_noname],0
         jne     f56_nopath
@@ -8641,6 +8749,9 @@ f4C_next:
         mov     eax,[cur_own]
         call    arena_freeown
         call    xms_relown
+        mov     eax,[cur_own]           ; ...and the drivers that keep
+        call    nd_progend              ; things for it: its sockets
+                                        ; (NDLOAD.INC, ND_ENDED)
 
         ; AND EVERYTHING THE PROGRAM WROTE IS ON THE DISK BEFORE IT IS
         ; CALLED ENDED.  After the handle sweep, because closing a
@@ -9715,6 +9826,7 @@ f747_zf:
         add     eax,LFN_MAX-1           ; 260 bytes is what the LFN API
         mov     [prd_lim],eax           ; promises here, NUL included
         mov     byte ptr [prd_mode],1
+        mov     byte ptr [prd_strict],0
         call    path_render
         jc      f747_np
         jmp     i21_ok
@@ -9726,8 +9838,19 @@ f747_np:
 ;--- 7160h truename ---------------------------------------------------
 ; CL = 0 canonical, 1 the 8.3 form (the same thing here - canonical
 ; IS 8.3), 2 the long form.  ESI -> path, EDI -> the caller's buffer.
-; Existence is only demanded of the intermediates, as ever with
-; truename; a missing or wildcarded final component renders as typed.
+;
+; WINDOWS 98'S ANSWERS, measured 2026-12-07 (NAMES.TXT): CL = 1 and 2
+; name only what is there - a last component that is not is 3, and one
+; holding a wildcard 2 (this rendered both as typed); a device is
+; "D:/NAME" in any directory (this said C:\TN\NUL); a "\" on the end is
+; kept, after a file's name too (this dropped it); " : < > | and the
+; control characters are 2 in the last component, 3 before it.  CL = 0
+; does not walk at all (path_canon): every typed component but the last
+; in capitals, in full, the last as typed, whether or not any of it is
+; there - "C:\TN\LONG DIRECTORY NAME\long file name.txt".  Until then CL
+; = 0 walked as CL = 1 does.  A program that asks whether two spellings
+; name one file has to ask CL = 1, which walks (DOSSHELL's same_file
+; does; NAMES.TXT, Q6).
 fn7160:
         mov     al,[ebp+F_ECX]
         cmp     al,2
@@ -9738,13 +9861,27 @@ fn7160:
         mov     ah,1
 f760_m:
         mov     [prd_mode],ah
+        or      al,al                   ; CL = 1 and 2: the last component
+        setnz   byte ptr [prd_strict]   ; must be there (path_render)
         mov     ecx,LFN_MAX             ; 260 bytes; this keeps the 260
         call    cbuf_di                 ; bytes out of the kernel
         jc      buf_deny
         mov     esi,[ebp+F_ESI]
         call    net_drive_num           ; a share's names are the server's:
         jnc     f760_net                ; the driver says (NETFS.INC)
+        mov     esi,[ebp+F_ESI]
+        call    dev_find
+        jc      f760_file
+        mov     esi,[ebp+F_ESI]
+        mov     edi,[ebp+F_EDI]
+        call    dev_trname
+        jmp     i21_ok
+f760_file:
+        mov     esi,[ebp+F_ESI]
         call    resolve_core
+        jc      f760_err
+        xor     ah,ah                   ; a long name's characters
+        call    rp_chkall
         jc      f760_err
         mov     edi,[ebp+F_EDI]
         mov     al,[cur_vol]
@@ -9757,9 +9894,27 @@ f760_m:
         mov     eax,[ebp+F_EDI]         ; the drive and backslash came
         add     eax,LFN_MAX-1           ; out of the same 260 bytes
         mov     [prd_lim],eax
+        cmp     byte ptr [prd_strict],0 ; CL = 0: the text, not the disk
+        jne     f760_walk
+        call    path_canon
+        jmp     short f760_rendered
+f760_walk:
         call    path_render
+f760_rendered:
         jc      f760_err
+        cmp     byte ptr [rp_noname],0  ; a "\" on the end stays on
+        je      f760_ok
+        cmp     dword ptr [rp_cnt],0    ; (the root has its own)
+        je      f760_ok
+        mov     edi,[prd_out]
+        cmp     edi,[prd_lim]
+        jae     f760_long
+        mov     word ptr [edi],'\'      ; '\' and the NUL
+f760_ok:
         jmp     i21_ok
+f760_long:
+        mov     ax,ERR_NOPATH           ; as path_render says it
+        jmp     i21_fail
 f760_bad:
         jmp     i21_unsup
 f760_err:
@@ -9770,13 +9925,88 @@ f760_net:
         jmp     net_canon
 
 ;---------------------------------------------------------------------
+; path_canon - 7160h CL = 0 as Windows 98 answers it (measured 2026-12-
+; 07): rp_names[0..rp_cnt-1] written at [prd_out] from the TEXT, with
+; nothing looked up - each typed component in capitals (nls_uplong) and
+; in full, but the last, which stays as typed unless a "\" follows it;
+; a component the current directory seeded, which has no text, as its
+; 8.3 name.  Separated by '\' and ended by a NUL, [prd_out] left on the
+; NUL; CF with AX = ERR_NOPATH when it will not fit before [prd_lim].
+;---------------------------------------------------------------------
+path_canon:
+        pushad
+        mov     edi,[prd_out]
+        xor     edx,edx
+pcn_lp:
+        cmp     edx,[rp_cnt]
+        jae     pcn_done
+        or      edx,edx                 ; a separator before every
+        jz      pcn_nosep               ; component but the first
+        cmp     edi,[prd_lim]
+        jae     pcn_long
+        mov     byte ptr [edi],'\'
+        inc     edi
+pcn_nosep:
+        mov     esi,[rp_lptr+edx*4]
+        or      esi,esi
+        jnz     pcn_text
+        mov     eax,[prd_lim]           ; seeded: its 8.3 name, up to
+        sub     eax,edi                 ; twelve characters
+        cmp     eax,12
+        jb      pcn_long
+        mov     esi,edx
+        imul    esi,11
+        add     esi,OFFSET rp_names
+        call    name83_put
+        jmp     short pcn_next
+pcn_text:
+        mov     ecx,[rp_llen+edx*4]
+        mov     bl,1                    ; BL = 1: in capitals
+        mov     eax,[rp_cnt]
+        dec     eax
+        cmp     edx,eax
+        jne     pcn_copy
+        cmp     byte ptr [rp_noname],0
+        jne     pcn_copy
+        xor     bl,bl                   ; the last name: as typed
+pcn_copy:
+        jecxz   pcn_next
+pcn_ch:
+        cmp     edi,[prd_lim]
+        jae     pcn_long
+        mov     al,[esi]
+        or      bl,bl
+        jz      pcn_put
+        call    nls_uplong
+pcn_put:
+        mov     [edi],al
+        inc     esi
+        inc     edi
+        loop    pcn_ch
+pcn_next:
+        inc     edx
+        jmp     pcn_lp
+pcn_done:
+        mov     byte ptr [edi],0
+        mov     [prd_out],edi
+        popad
+        clc
+        ret
+pcn_long:
+        popad
+        mov     ax,ERR_NOPATH
+        stc
+        ret
+
+;---------------------------------------------------------------------
 ; path_render - walk rp_names[0..rp_cnt-1] from the volume root and
 ; write each component at [prd_out] (advanced as it goes), separated
 ; by '\', NUL-terminated.  [prd_mode] = 0 renders every component as
 ; its 8.3 alias, 1 as its primary name (the LFN when it wears one).
 ; A final component that does not exist, or holds wildcards, renders
-; from what was typed instead.  Intermediates must exist as
-; directories: CF with AX = ERR_NOPATH otherwise.
+; from what was typed instead - or, with [prd_strict] set (7160h CL = 1
+; and 2), is CF with AX = ERR_NOPATH or ERR_NOFILE.  Intermediates must
+; exist as directories: CF with AX = ERR_NOPATH otherwise.
 ;---------------------------------------------------------------------
 ; [prd_lim] IS ONE PAST THE LAST BYTE THE TEXT MAY OCCUPY, and the
 ; terminating NUL is allowed to land exactly on it.  Every caller sets
@@ -9822,19 +10052,11 @@ prd_nosep:
         cmp     edx,eax                 ; keeps the wildcards
         jne     prd_mid
         call    chk_wild
-        jc      prd_astyped
+        jc      prd_wild
 prd_mid:
-        cmp     byte ptr [rp_lflag+edx],0
-        je      prd_nolong
-        mov     eax,[rp_lptr+edx*4]     ; only the long text can spell
-        mov     [srch_long],eax         ; this one - arm the match...
-        mov     eax,[rp_llen+edx*4]
-        mov     [srch_llen],eax
-        mov     byte ptr [srch_lonly],1 ; ...and mean it: the comment
-                                        ; above says "only", and until
-                                        ; this line the 8.3 rendering
-                                        ; could still answer first
-prd_nolong:
+        call    rp_armlong              ; the long text, alone when the
+                                        ; 8.3 rendering lost something
+                                        ; (PATH.INC)
         mov     byte ptr [srch_attr],ATTR_DIR
         xor     ebx,ebx
         call    fat_search
@@ -9893,9 +10115,20 @@ prd_step:
 
 prd_miss:
         mov     eax,[rp_cnt]            ; only the FINAL component may
-        dec     eax                     ; be missing
-        cmp     edx,eax
+        dec     eax                     ; be missing - and not even that
+        cmp     edx,eax                 ; when [prd_strict] says (7160h
+        jne     prd_np                  ; CL = 1 and 2, as Windows 98: 3)
+        cmp     byte ptr [prd_strict],0
         jne     prd_np
+        jmp     short prd_astyped
+prd_wild:
+        cmp     byte ptr [prd_strict],0 ; a wildcarded final component:
+        je      prd_astyped             ; as typed, or 2 when strict
+        mov     esp,[prd_sp]
+        popad
+        mov     ax,ERR_NOFILE
+        stc
+        ret
 prd_astyped:
         ; render the typed text when we still have it, else the pattern
         push    edi                     ; EDI -> the 11-byte pattern
@@ -10139,34 +10372,38 @@ name83_str:
 ;---------------------------------------------------------------------
 name83_put:
         push    ebx
-        xor     ebx,ebx
+        push    ecx
+        mov     ecx,8                   ; how much of each part shows is
+        call    n83_part                ; n83_part's to say (PATH.INC),
+        xor     ebx,ebx                 ; which names_len asks as well
 n83_n:
-        cmp     ebx,8
+        cmp     ebx,ecx
         jae     n83_dot
         mov     al,[esi+ebx]
-        cmp     al,' '
-        je      n83_dot
         mov     [edi],al
         inc     edi
         inc     ebx
         jmp     short n83_n
 n83_dot:
-        cmp     byte ptr [esi+8],' '
-        je      n83_z
+        push    esi
+        add     esi,8
+        mov     ecx,3
+        call    n83_part
+        pop     esi
+        jecxz   n83_z
         mov     byte ptr [edi],'.'
         inc     edi
-        mov     ebx,8
+        xor     ebx,ebx
 n83_e:
-        cmp     ebx,11
+        cmp     ebx,ecx
         jae     n83_z
-        mov     al,[esi+ebx]
-        cmp     al,' '
-        je      n83_z
+        mov     al,[esi+ebx+8]
         mov     [edi],al
         inc     edi
         inc     ebx
         jmp     short n83_e
 n83_z:
+        pop     ecx
         pop     ebx
         ret
 
@@ -10247,7 +10484,8 @@ find_tblp   dd  0                       ; FIND_MAX entries, in the arena -
 f6c_dx      dd  0                       ; 716Ch: the caller's DX parked
 f6c_act     db  0                       ; ...and the action taken
 prd_mode    db  0                       ; path_render: 1 = long names
-            db  0,0
+prd_strict  db  0                       ; ...and 1 = the last must be there
+            db  0
 prd_out     dd  0                       ; path_render's output cursor
 prd_lim     dd  0                       ; ...and one past its last byte
 prd_sp      dd  0                       ; ...and the stack to come back to
@@ -11646,6 +11884,16 @@ fF0_text:
 ;                   IMEM_COPY  BL = letter, EDI -> ECX bytes of room ->
 ;                              ECX = the image's length, copied there,
 ;                              EDX = its write count then
+;       AL = 2Ch: EDI -> 256 bytes: what bytes 80h-FFh of the code page
+;                 in use are in Unicode, 128 UCS-2 words, 80h's first -
+;                 the table long names go through (COUNTRY.SYS's table
+;                 80h, or code page 437's built in).  -> EAX = the code
+;                 page, EBX = the country (fF1_cpuni, NLS.INC)
+;       AL = 2Dh: -> EAX = the tick count that goes on past midnight,
+;                 ECX = counts of the timer's 1,193,182 Hz input into
+;                 that tick, EDX = 40:6C: read together, EAX * 65536 +
+;                 ECX never goes back.  BX = the count's high word, for
+;                 a DOS program, which reads BX:AX (fF1_clock, NDLOAD.INC)
 ;
 ; 30h has to keep lying about being DOS 5 so that ordinary programs
 ; recognise us, which leaves nothing there to report what the kernel
@@ -11656,7 +11904,7 @@ fF0_text:
 ; sector to a FAT32 volume without reimplementing the cluster-count
 ; rule the kernel already knows.
 ;=====================================================================
-fF1_NSUB        EQU     44              ; subfunctions 00h up to this, less one
+fF1_NSUB        EQU     46              ; subfunctions 00h up to this, less one
 fnF1:
         movzx   eax,byte ptr [ebp+F_EAX]        ; AL = the subfunction
         cmp     eax,fF1_NSUB
@@ -11681,6 +11929,7 @@ fF1_table:
         dd      fF1_lowmem, fF1_biosq, fF1_keyb, fF1_kbinj      ; 20h
         dd      fF1_usb, fF1_ndrv, fF1_sock, fF1_netuse         ; 24h
         dd      fF1_mode, fF1_dbg, fF1_ahci, fF1_imem           ; 28h
+        dd      fF1_cpuni, fF1_clock                            ; 2Ch
 IF ($ - fF1_table) NE fF1_NSUB * 4
         .ERR    <fF1_table does not hold fF1_NSUB subfunctions>
 ENDIF

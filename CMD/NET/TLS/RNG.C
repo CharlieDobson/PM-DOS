@@ -52,7 +52,10 @@ static int tsc_present( void )
 
 /* WHAT THE RUNTIME READS FOR IT - PMCLIB.C's for a program, TLSRT.C's
    for the TCP/IP driver:
-     rng_timer   the 8254's channel 0 count, as it runs (16 bits)
+     rng_timer   how far the 8254's channel 0 is into its period, in counts
+                 of its 1,193,182 Hz input, running up (16 bits): the
+                 driver reads the timer itself, a program asks the kernel
+                 (21h/F1h AL=2Dh)
      rng_counts  the clock and the interrupt counts the kernel keeps (the
                  network card's, mostly), up to 'max' words into 'out';
                  how many it wrote */
@@ -63,17 +66,19 @@ int      rng_counts( uint32_t *out, int max );
 
 /* WITHOUT THE COUNTER, THE TIMER.  The 8254 counts 1,193,182 times a
    second off a crystal of its own, and every read of it is a trip
-   across the bus at the processor's pace.  A sample is how many reads
-   fit while the count runs down NOISE_GAP, and where it stands after
-   the last: the phase of the two clocks, the memory refresh and the
-   interrupts that land meanwhile move both.  Little of that is in any
-   one sample, so there are many: NOISE_SAMPLES of them, about 55 ms in
-   the square-wave mode the BIOS leaves channel 0 in (it counts down
-   by two) and 110 ms in the rate-generator mode.  The time is the
-   timer's, the same on a 386 as on a 486.  NOISE_READS ends a sample
+   across the bus at the processor's pace (a program's, a trip through
+   the kernel).  A sample is how many reads fit while the timer runs
+   NOISE_GAP counts on, and where it stands after the last: the phase of
+   the two clocks, the memory refresh and the interrupts that land
+   meanwhile move both.  Little of that is in any one sample, so there
+   are many: NOISE_SAMPLES of them, 214 us each, about 55 ms in all.
+   The time is the timer's, the same on a 386 as on a 486, and the same
+   in either of the timer's modes now that rng_timer gives counts of its
+   input (the raw count goes down by two in the square-wave mode, and
+   the same samples took 110 ms in the other).  NOISE_READS ends a sample
    on a timer that does not move. */
 #define NOISE_SAMPLES   256
-#define NOISE_GAP       512
+#define NOISE_GAP       256
 #define NOISE_READS     2048
 
 static void timer_noise( SHA256_CTX *ctx )
@@ -87,7 +92,7 @@ static void timer_noise( SHA256_CTX *ctx )
         do {
             now = rng_timer();
             reads++;
-        } while ( ( ( start - now ) & 0xFFFFUL ) < NOISE_GAP && reads < NOISE_READS );
+        } while ( ( ( now - start ) & 0xFFFFUL ) < NOISE_GAP && reads < NOISE_READS );
         sample[0] = now;
         sample[1] = reads;
         sha256_update( ctx, sample, sizeof( sample ) );

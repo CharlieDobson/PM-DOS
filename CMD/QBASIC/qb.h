@@ -535,6 +535,8 @@ extern PROGTEXT ptext;
 
 void  prog_clear( void );
 int   prog_load( const char *path );        /* DOS error, -1 no memory */
+extern void (*load_percent)( int percent ); /* the editor's load indicator, or NULL */
+int   load_share( uint32_t done, uint32_t total, int span ); /* done/total of span */
 int   prog_save( const char *path );
 int   prog_find( const char *name );        /* the text of a procedure, or -1 */
 int   prog_add_proc( const char *name, int kind );  /* -> its text, -1 */
@@ -560,6 +562,9 @@ void    comp_free( PROGRAM *prog );
 int     comp_check_line( PROGTEXT *pt, int text, unsigned int line, const char *src, unsigned int len,
                          char *out, unsigned int outmax, CERR *err );
                         /* 1 = fine and "out" is the line QBasic would show */
+void   *comp_lines_begin( PROGTEXT *pt, int text );     /* a loaded text's lines in order; NULL */
+int     comp_lines_next( void *chk, unsigned int line, int check ); /* 1 = a syntax error */
+void    comp_lines_end( void *chk );
 
 /* PACK.C: a compiled program as bytes, for Make EXE File and QBRUN.EXE */
 #define PK_MBF      0x01        /* QBASIC /MBF was in force */
@@ -576,8 +581,15 @@ void     pack_free( PROGRAM *prog );
 /* LIST.C */
 int   list_line( const char *src, unsigned int len, TOKEN *toks, char *out, unsigned int max ); /* -1: too long */
 void  list_mark( TOKEN *toks );     /* the compiler's marks, on a line it has not read */
+int   list_is_name( const char *src, const TOKEN *toks, int at );   /* 0: DEFINT's letters, LINE's B */
+int   list_starts_value( int kw );  /* a function, NOT, a value word */
+#define LIST_TOKS   256
+extern TOKEN list_toks[LIST_TOKS];  /* lexing room, for a line at a time */
+int   list_loaded_line( const char *text, unsigned int len, char *out, unsigned int max ); /* -1: keep it */
+void  list_loaded_program( void );  /* a program loaded: names learnt, lines in form */
 void  names_reset( void );
 int   names_learn( const char *name, unsigned int len ); /* 1 = its spelling changed */
+int   names_learn_line( const char *text, unsigned int len ); /* 1 = a spelling changed */
 const char *names_spelling( const char *name, unsigned int len );
 
 /* ------------------------------------------------------------------ */

@@ -931,6 +931,8 @@ irq_timer:
         mov     byte ptr ds:[BDA_TICKROLL],1    ; flag INT 1Ah/00h reads
 it_noroll:
         mov     dword ptr ds:[BDA_TICKS],eax
+        call    ck_tick                 ; and the count that goes on past
+                                        ; midnight (VTIMER.INC, IOS_CLOCK)
 it_noday:
 IFDEF V86_TCOUNT
         call    tc_tick                 ; the trap counts, every five seconds

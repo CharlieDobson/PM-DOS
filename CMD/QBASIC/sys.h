@@ -148,6 +148,7 @@ int   sys_size_keep( uint32_t handle, uint32_t *size );  /* the position kept */
 int   sys_truncate( uint32_t handle );                   /* the file ends here */
 int   sys_rewind( uint32_t handle );
 int   sys_is_device( uint32_t handle );
+int   sys_input_ready( uint32_t handle );                /* 1: a byte is waiting */
 int   sys_get_attr( const char *path, uint16_t *attr );
 int   sys_delete( const char *path );
 int   sys_rename( const char *from, const char *to );
@@ -162,6 +163,10 @@ int   sys_drive_valid( int drv );
 int   sys_get_cwd( int drv, char *buf, unsigned int max ); /* "DIR\SUB", no drive, no lead '\' */
 int   sys_chdir( const char *path );
 int   sys_truename( const char *path, char *out, int form );
+#define TN_SAME     1           /* sys_truename's form for "is it the same file?": 7160h
+                                   CL=1, the short path, one for every spelling of a
+                                   file (CL=0 need not walk the path: Windows 98's
+                                   does not), or 60h where 7160h is not there */
 int   sys_disk_free( int drv, uint32_t *bytes );
 
 #endif

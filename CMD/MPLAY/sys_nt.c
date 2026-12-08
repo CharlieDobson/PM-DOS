@@ -196,6 +196,13 @@ void sys_now( DATETIME *now )
     now->second = 0;
 }
 
+/* no kernel to ask: the callers keep their own tables */
+int sys_cp_table( uint16_t *high )
+{
+    (void)high;
+    return 0;
+}
+
 int sys_bus( uint32_t fn, uint32_t *regs )
 {
     (void)fn;

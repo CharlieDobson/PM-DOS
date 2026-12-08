@@ -77,6 +77,7 @@ const char M_OVERWRITE[] = "Overwrite %1 (Yes/No/All)? ";
 const char M_ARROW[]     = "%1 -> %2";
 const char M_FROMDEV[]   = "Cannot XCOPY from a reserved device";
 const char M_TODEV[]     = "Cannot XCOPY to a reserved device";
+const char M_DIRBIG[]    = "Directory too large";
 
 const char *msg_error( int code )
 {

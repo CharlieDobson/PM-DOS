@@ -88,6 +88,7 @@ typedef struct {
     char    dirtext[PATH_MAX + 3];      /* "X:\" and the longest directory 7147h gives */
     char    result[PATH_MAX];
     int     files_ctl, dirs_ctl, ok_ctl;
+    int     dir_room;                   /* the directory line's width, a blank short of the frame */
 } FDATA;
 
 /* "X:\DIR" into "max" bytes (at least 4) */
@@ -142,6 +143,8 @@ static void fill_lists( FDATA *fd, int with_files )
     sl_free( &fd->files );
     sl_free( &fd->dirs );
     cur_dir( fd->dirtext, sizeof( fd->dirtext ) );
+    /* a directory too long for its line is shown by its end */
+    str_cpy_tail( fd->dirtext, fd->dirtext, (unsigned int)fd->dir_room + 1 );
     if ( with_files && sys_find_first( fd->pattern, ATTR_READONLY | ATTR_ARCHIVE, &rec, &handle ) == 0 ) {
         do {
             if ( !(rec.attr & ATTR_DIR) ) {
@@ -297,7 +300,7 @@ static int file_activate( DLG *dlg, int ctl )
         return 0;
     }
     if ( !make_path( fd->name, fd->result ) ) {
-        msg_box2( fd->name, err_text( ERR_NOPATH ), MB_OK );
+        msg_box2( fd->name, err_text( ERR_TOOLONG ), MB_OK | MB_PATH1 );
         return 0;
     }
     return ID_OK;
@@ -341,6 +344,7 @@ int dlg_open( char *path )
     dlg.data = &fd;
     dlg.changed = file_changed;
     dlg.activate = file_activate;
+    fd.dir_room = dlg.cols - 2 - ctl[2].col;
     refresh( &dlg, 1 );
     answer = dlg_run( &dlg );
     if ( answer == ID_OK ) {
@@ -390,6 +394,7 @@ int dlg_saveas( DOC *doc, char *path )
     dlg.data = &fd;
     dlg.changed = file_changed;
     dlg.activate = file_activate;
+    fd.dir_room = dlg.cols - 2 - ctl[2].col;
     refresh( &dlg, 0 );
     answer = dlg_run( &dlg );
     if ( answer == ID_OK ) {
@@ -586,18 +591,125 @@ static int ask_change( void )
     return dlg_run( &dlg );
 }
 
+/* the lines a Change (All, or Find and Verify) could not change - each
+   would be too long - to name at its end: the first ones met, and how
+   many there were */
+#define SKIP_KEEP       12
+#define SKIP_ROOM       68      /* the list's line in the box */
+
+typedef struct {
+    unsigned int line[SKIP_KEEP];   /* numbered from 1 */
+    unsigned int kept, total, last;
+} SKIPS;
+
+/* a line a change could not be made in, counted once */
+static void skip_note( SKIPS *skips, unsigned int line )
+{
+    unsigned int index;
+
+    if ( skips->total && skips->last == line ) {
+        return;
+    }
+    for ( index = 0; index < skips->kept; index++ ) {
+        if ( skips->line[index] == line ) {
+            return;
+        }
+    }
+    skips->last = line;
+    if ( skips->kept < SKIP_KEEP ) {
+        skips->line[skips->kept++] = line;
+    }
+    skips->total++;
+}
+
+/* "The change could not be made on lines 12, 40 and 41." with the
+   first "shown" numbers, and "and n more" for the rest */
+static void skip_list( char *out, unsigned int max, const SKIPS *skips, unsigned int shown )
+{
+    char num[12];
+    unsigned int index;
+
+    str_cpyn( out, skips->total == 1 ? "The change could not be made on line "
+              : "The change could not be made on lines ", max );
+    for ( index = 0; index < shown; index++ ) {
+        if ( index > 0 ) {
+            str_catn( out, index + 1 == shown && shown == skips->total ? " and " : ", ", max );
+        }
+        str_catn( out, fmt_dec( skips->line[index], 0, num ), max );
+    }
+    if ( shown < skips->total ) {
+        str_catn( out, " and ", max );
+        str_catn( out, fmt_dec( skips->total - shown, 0, num ), max );
+        str_catn( out, " more", max );
+    }
+    str_catn( out, ".", max );
+}
+
+/* after a Change: why some lines were not changed, which ones - as
+   many as fit, in order down the file - and, when it is so, that every
+   other change was made */
+static void skip_report( SKIPS *skips, int others )
+{
+    static char text[200];
+    char list[160];
+    CTL ctl[2];
+    DLG dlg;
+    unsigned int shown, index, back, hold;
+    int lines = others ? 3 : 2, width = SKIP_ROOM + 4;
+
+    if ( width > scr_cols - 4 ) {
+        width = scr_cols - 4;
+    }
+    for ( index = 1; index < skips->kept; index++ ) {
+        hold = skips->line[index];
+        for ( back = index; back > 0 && skips->line[back - 1] > hold; back-- ) {
+            skips->line[back] = skips->line[back - 1];
+        }
+        skips->line[back] = hold;
+    }
+    shown = skips->kept;
+    for ( ;; ) {
+        skip_list( list, sizeof( list ), skips, shown );
+        if ( shown == 1 || (int)str_len( list ) <= width - 4 ) {
+            break;
+        }
+        shown--;
+    }
+    str_cpyn( text, too_long_line, sizeof( text ) );
+    str_catn( text, "\n", sizeof( text ) );
+    str_catn( text, list, sizeof( text ) );
+    if ( others ) {
+        str_catn( text, "\nEvery other change was made.", sizeof( text ) );
+    }
+    mem_set( ctl, 0, sizeof( ctl ) );
+    mem_set( &dlg, 0, sizeof( dlg ) );
+    ctl[0].type = CT_TEXT; ctl[0].row = 2; ctl[0].col = 1; ctl[0].width = width - 2;
+    ctl[0].text = text;
+    ctl[1].type = CT_BUTTON; ctl[1].row = lines + 3; ctl[1].col = (width - 8) / 2 + 1;
+    ctl[1].text = "OK"; ctl[1].id = ID_OK; ctl[1].is_default = 1;
+    dlg.rows = lines + 5;
+    dlg.cols = width;
+    dlg.ctl = ctl;
+    dlg.nctl = 2;
+    dlg.focus = 1;
+    dlg.help = HELP_REPLACE;
+    dlg_run( &dlg );
+}
+
 static void replace_all( int verify )
 {
     VIEW *view = app_view();
     DOC *doc = view->doc;
     POS at = view_pos( view ), limit, found, end;
     unsigned int find_len = str_len( find_text ), change_len = str_len( change_text );
-    int wrapped = 0, changed = 0, stopped = 0, answer, rc;
+    int wrapped = 0, changed = 0, stopped = 0, cancelled = 0, answer, rc;
     LINE *line = doc_line( doc, at.line );
+    SKIPS skips;
 
     if ( at.col > line->len ) {
         at.col = line->len;
     }
+    mem_set( &skips, 0, sizeof( skips ) );
     limit = at;                             /* where it started, to stop at */
     for ( ;; ) {
         end.line = doc->count - 1;
@@ -615,6 +727,7 @@ static void replace_all( int verify )
             select_match( view, found );
             answer = ask_change();
             if ( answer == ID_CANCEL ) {
+                cancelled = 1;
                 break;
             }
             if ( answer == ID_NO ) {
@@ -626,14 +739,22 @@ static void replace_all( int verify )
         /* one call that changes nothing unless the new text fits: the
            match is never taken out with nothing put in its place */
         rc = doc_replace( doc, found, find_len, change_text, change_len );
-        if ( rc <= 0 ) {
-            if ( rc < 0 ) {
-                line_too_long();
-            } else {
-                out_of_memory();
-            }
+        if ( rc == 0 ) {                    /* no memory: the change stops here */
+            out_of_memory();
             stopped = 1;
             break;
+        }
+        if ( rc < 0 ) {
+            /* the line would be too long: this match stays as it is, and
+               the change goes on past it.  Named at the end; said now as
+               well when each change is asked for. */
+            if ( verify ) {
+                line_too_long();
+            }
+            skip_note( &skips, found.line + 1 );
+            at = found;
+            at.col += find_len ? find_len : 1;
+            continue;
         }
         at = found;
         at.col += change_len;
@@ -648,7 +769,10 @@ static void replace_all( int verify )
     if ( changed ) {
         view_goto( view, at.line, doc_col_of( doc, doc_line( doc, at.line ), at.col ), 0 );
     }
-    if ( !stopped ) {
+    if ( skips.total ) {
+        /* "every other change" only when it went through to its end */
+        skip_report( &skips, changed && !stopped && !cancelled );
+    } else if ( !stopped ) {
         msg_box( changed ? "Change complete." : "Match not found.", MB_OK );
     }
 }
@@ -891,31 +1015,31 @@ void dlg_settings( void )
 /* Colors                                                              */
 /* ------------------------------------------------------------------ */
 
-static const char *colours[16] = {
+static const char *colors[16] = {
     "Black", "Blue", "Green", "Cyan", "Red", "Magenta", "Brown", "White",
     "Gray", "Bright Blue", "Bright Green", "Bright Cyan", "Bright Red", "Pink",
     "Yellow", "Bright White"
 };
 
-static const char *colour_item( DLG *dlg, int index )
+static const char *color_item( DLG *dlg, int index )
 {
     (void)dlg;
-    return colours[index & 15];
+    return colors[index & 15];
 }
 
-static int colour_part;
+static int color_part;
 
-static void colour_pick( DLG *dlg, int ctl )
+static void color_pick( DLG *dlg, int ctl )
 {
-    uint8_t attr = colour_part == 0 ? pal.text : colour_part == 1 ? pal.menu : pal.status;
+    uint8_t attr = color_part == 0 ? pal.text : color_part == 1 ? pal.menu : pal.status;
 
-    if ( ctl == 3 || ctl == 4 || ctl == 5 ) {   /* another part: show its colours */
+    if ( ctl == 3 || ctl == 4 || ctl == 5 ) {   /* another part: show its colors */
         dlg->ctl[7].sel = attr & 0x0F;
         dlg->ctl[8].sel = (attr >> 4) & 0x07;
     }
 }
 
-static void colour_apply( int part, int fg, int bg )
+static void color_apply( int part, int fg, int bg )
 {
     uint8_t attr = (uint8_t)((bg << 4) | fg);
     uint8_t inverse = (uint8_t)(((fg & 7) << 4) | bg);
@@ -951,21 +1075,21 @@ void dlg_colors( void )
 
     mem_set( ctl, 0, sizeof( ctl ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
-    colour_part = 0;
+    color_part = 0;
     ctl[0].type = CT_TEXT; ctl[0].row = 2; ctl[0].col = 3; ctl[0].text = "Choose a part of the screen and its colors.";
     ctl[1].type = CT_TEXT; ctl[1].row = 3; ctl[1].col = 3; ctl[1].text = "They last until the editor is left.";
     ctl[2].type = CT_LABEL; ctl[2].row = 5; ctl[2].col = 3; ctl[2].text = "Part:";
     ctl[3].type = CT_RADIO; ctl[3].row = 6; ctl[3].col = 4; ctl[3].text = "&Text";
-    ctl[3].value = &colour_part; ctl[3].id = 0;
+    ctl[3].value = &color_part; ctl[3].id = 0;
     ctl[4].type = CT_RADIO; ctl[4].row = 7; ctl[4].col = 4; ctl[4].text = "&Menus and dialogs";
-    ctl[4].value = &colour_part; ctl[4].id = 1;
+    ctl[4].value = &color_part; ctl[4].id = 1;
     ctl[5].type = CT_RADIO; ctl[5].row = 8; ctl[5].col = 4; ctl[5].text = "&Status bar";
-    ctl[5].value = &colour_part; ctl[5].id = 2;
+    ctl[5].value = &color_part; ctl[5].id = 2;
     ctl[6].type = CT_TEXT; ctl[6].row = 10; ctl[6].col = 3; ctl[6].text = "";
     ctl[7].type = CT_LIST; ctl[7].row = 5; ctl[7].col = 28; ctl[7].width = 18; ctl[7].height = 8;
-    ctl[7].text = "&Foreground"; ctl[7].count = 16; ctl[7].item = colour_item;
+    ctl[7].text = "&Foreground"; ctl[7].count = 16; ctl[7].item = color_item;
     ctl[8].type = CT_LIST; ctl[8].row = 5; ctl[8].col = 48; ctl[8].width = 18; ctl[8].height = 8;
-    ctl[8].text = "&Background"; ctl[8].count = 8; ctl[8].item = colour_item;
+    ctl[8].text = "&Background"; ctl[8].count = 8; ctl[8].item = color_item;
     ctl[9].type = CT_BUTTON; ctl[9].row = 14; ctl[9].col = 14; ctl[9].text = "OK";
     ctl[9].id = ID_OK; ctl[9].is_default = 1;
     ctl[10].type = CT_BUTTON; ctl[10].row = 14; ctl[10].col = 26; ctl[10].text = "Cancel";
@@ -979,8 +1103,8 @@ void dlg_colors( void )
     dlg.nctl = 12;
     dlg.focus = 3;
     dlg.help = HELP_COLORS;
-    dlg.changed = colour_pick;
-    colour_pick( &dlg, 3 );
+    dlg.changed = color_pick;
+    color_pick( &dlg, 3 );
     for ( ;; ) {
         answer = dlg_run( &dlg );
         if ( answer != ID_OK ) {
@@ -991,7 +1115,7 @@ void dlg_colors( void )
             msg_box( "The text would not show: its color is the background's.", MB_OK );
             continue;
         }
-        colour_apply( colour_part, ctl[7].sel, ctl[8].sel );
+        color_apply( color_part, ctl[7].sel, ctl[8].sel );
         return;
     }
 }

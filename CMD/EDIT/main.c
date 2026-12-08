@@ -40,6 +40,7 @@ static int          next_untitled = 1;
 static int          opt_binary, opt_readonly, opt_mono, opt_lines;
 static int          ui_ready;
 static char         pending[160];    /* a complaint from the command line */
+static int          pending_path;    /* ...whose first line is a path */
 
 static const char usage[] =
     "Starts the PM-DOS Editor, which creates and changes ASCII files.\r\n"
@@ -67,6 +68,7 @@ const char *err_text( int rc )
     case ERR_ACCESS:    return "Access denied.";
     case ERR_BADDRIVE:  return "That drive does not exist.";
     case ERR_DISKFULL:  return "The disk is full.";
+    case ERR_TOOLONG:   return "The path is too long.";
     case 19:            return "The disk is write-protected.";
     case 21:            return "The drive is not ready.";
     case ERR_NOMEM:
@@ -85,9 +87,11 @@ void out_of_memory( void )
 }
 
 /* a join or a change refused: the line it would make is past MAX_LINE */
+const char too_long_line[] = "A line cannot be longer than 4096 characters.";
+
 void line_too_long( void )
 {
-    msg_box( "A line cannot be longer than 4096 characters.", MB_OK );
+    msg_box( too_long_line, MB_OK );
 }
 
 void app_status( const char *text )
@@ -250,20 +254,21 @@ static void full_name( const char *path, char *out )
     }
 }
 
-/* a complaint from the command line, said once the screen is up: a
-   short second line - the reason - is kept whole, and the first is cut
-   to leave room for it */
-static void pending_two( const char *line1, const char *line2 )
+/* a complaint from the command line about a path, said once the screen
+   is up: a short second line - the reason - is kept whole, and the path
+   is cut to leave room for it, its end kept */
+static void pending_two( const char *path, const char *why )
 {
     unsigned int room = sizeof( pending );
 
     if ( pending[0] == 0 ) {
-        if ( str_len( line2 ) < sizeof( pending ) / 2 ) {
-            room -= str_len( line2 ) + 1;
+        if ( str_len( why ) < sizeof( pending ) / 2 ) {
+            room -= str_len( why ) + 1;
         }
-        str_cpyn( pending, line1, room );
+        str_cpy_tail( pending, path, room );
         str_catn( pending, "\n", sizeof( pending ) );
-        str_catn( pending, line2, sizeof( pending ) );
+        str_catn( pending, why, sizeof( pending ) );
+        pending_path = 1;
     }
 }
 
@@ -271,7 +276,7 @@ static void pending_two( const char *line1, const char *line2 )
 static void open_failed( const char *path, int rc )
 {
     if ( ui_ready ) {
-        msg_box2( path, err_text( rc ), MB_OK );
+        msg_box2( path, err_text( rc ), MB_OK | MB_PATH1 );
     } else {
         pending_two( path, err_text( rc ) );
     }
@@ -355,15 +360,15 @@ int app_save( DOC *doc, int ask_name )
         }
         if ( str_icmp( path, doc->path ) != 0 && sys_get_attr( path, &attr ) == 0 ) {
             if ( attr & ATTR_DIR ) {
-                msg_box2( path, "is a directory.", MB_OK );
+                msg_box2( path, "is a directory.", MB_OK | MB_PATH1 );
                 return 0;
             }
-            if ( msg_box2( path, "exists already.  Replace it?", MB_YESNO ) != ID_YES ) {
+            if ( msg_box2( path, "exists already.  Replace it?", MB_YESNO | MB_PATH1 ) != ID_YES ) {
                 return 0;
             }
         }
         if ( find_doc( path ) >= 0 && docs[find_doc( path )] != doc ) {
-            msg_box2( path, "is open in another window: close it first.", MB_OK );
+            msg_box2( path, "is open in another window: close it first.", MB_OK | MB_PATH1 );
             return 0;
         }
     } else {
@@ -371,7 +376,7 @@ int app_save( DOC *doc, int ask_name )
     }
     rc = doc_save( doc, path );
     if ( rc != 0 ) {
-        msg_box2( path, err_text( rc ), MB_OK );
+        msg_box2( path, err_text( rc ), MB_OK | MB_PATH1 );
         return 0;
     }
     doc->readonly = 0;
@@ -683,7 +688,8 @@ static void one_switch( const char *sw, unsigned int len )
 /* one name from the command line: every file a wildcard matches */
 static void open_arg( const char *arg )
 {
-    char dir[PATH_MAX], path[PATH_MAX];
+    static char path[PATH_MAX * 2];         /* the directory and a name, both whole */
+    char dir[PATH_MAX];
     const char *last = arg, *scan;
     FINDREC rec;
     uint32_t handle;
@@ -710,12 +716,13 @@ static void open_arg( const char *arg )
     }
     do {
         if ( !(rec.attr & ATTR_DIR) && ndocs < MAX_DOCS ) {
+            str_cpy( path, dir );
+            str_catn( path, short_names ? rec.alias : rec.name, sizeof( path ) );
             /* a name cut short would be another file's, or a new one */
-            if ( str_cpyn( path, dir, sizeof( path ) )
-                 && str_catn( path, short_names ? rec.alias : rec.name, sizeof( path ) ) ) {
+            if ( str_len( path ) < PATH_MAX ) {
                 open_file( path, 1 );
             } else {
-                open_failed( path, ERR_NOPATH );
+                open_failed( path, ERR_TOOLONG );
             }
         }
     } while ( sys_find_next( handle, &rec ) == 0 );
@@ -727,7 +734,7 @@ static void parse_line( const char *line )
     char arg[PATH_MAX];
     const char *start;
     unsigned int used;
-    int quoted;
+    int quoted, cut;
 
     for ( ;; ) {
         while ( blank( *line ) ) {
@@ -746,16 +753,24 @@ static void parse_line( const char *line )
         }
         used = 0;
         quoted = 0;
+        cut = 0;
         while ( *line && (quoted || (!blank( *line ) && *line != '/')) ) {
             if ( *line == '"' ) {
                 quoted = !quoted;
             } else if ( used < PATH_MAX - 1 ) {
                 arg[used++] = *line;
+            } else {
+                /* too long for a path: its end is kept, for the message */
+                mem_cpy( arg, arg + 1, used - 1 );
+                arg[used - 1] = *line;
+                cut = 1;
             }
             line++;
         }
         arg[used] = 0;
-        if ( used ) {
+        if ( cut ) {
+            pending_two( arg, err_text( ERR_TOOLONG ) );   /* a cut name could be another file */
+        } else if ( used ) {
             open_arg( arg );
         }
     }
@@ -998,7 +1013,7 @@ void edit_main( void )
         if ( brk ) {
             *brk = 0;
         }
-        msg_box2( pending, brk ? brk + 1 : NULL, MB_OK );
+        msg_box2( pending, brk ? brk + 1 : NULL, MB_OK | (pending_path ? MB_PATH1 : 0) );
     }
     for ( ;; ) {
         app_draw();

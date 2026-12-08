@@ -42,6 +42,19 @@ typedef struct {
 #define NDTF_DISK    0x0010              /* units are drive letters */
 #define NDTF_NETBIOS 0x0020              /* CALL answers INC\NETBIOS.H */
 #define NDTF_AUDIO   0x0040              /* CALL answers INC\AUDIO.H */
+#define NDTF_ENDS    0x0080              /* not a kind but a wish: CALL is
+                                            told ND_ENDED when a program
+                                            ends (NDS_VERSION 8) */
+
+/* CALL functions from ND_KFN up are the kernel's notices, never a
+   program's (NDF_CALL and the WfW bridge refuse them).  ND_ENDED: a
+   program has ended, its files, memory and locks already gone; buf ->
+   a uint32_t, the owner number that ended (what nds_caller held at its
+   calls), len 4.  Sent with interrupts on, at CALL time, to every
+   driver whose table has NDTF_ENDS; the answer is not looked at.  A
+   DOS program that goes resident has not ended. */
+#define ND_KFN       0xFFFF0000UL
+#define ND_ENDED     0xFFFF0001UL
 #define NDT_DISKVER  2                   /* the version a disk driver's
                                             table carries */
 #define NDUF_MEMORY  0x01                /* a unit that is memory */
@@ -84,6 +97,21 @@ typedef struct {
 #define NDF_CALL     2                   /* EBX = fn, EDI -> ECX bytes */
 #define NDF_MEM      3                   /* -> ECX = bytes NDS_ALLOC'd,
                                             EDX = blocks */
+
+/* TWO MORE 21h/F1h CALLS a C program makes with REGS (PMDOS.INC and
+   DOS\INT21.INC have them too), any program, a DOS box's as well:
+   F1_CPUNI  EAX = 0xF12C, EDI -> 256 bytes -> the 128 UCS-2 values of
+             bytes 0x80-0xFF in the code page in use (0x80's first), the
+             table long names go through; EAX = the code page, EBX = the
+             country.  CF and AX = 5 for a buffer that is not the
+             program's.  ERR_FUNC (1) from a kernel before 2026-12-06
+   F1_CLOCK  EAX = 0xF12D -> EAX = the 18.2 Hz tick count that goes on
+             past midnight (nds_ticks()'s), ECX = counts of the timer's
+             1,193,182 Hz input into that tick (0-65535), EDX = 40:6C;
+             read together, EAX * 65536 + ECX never goes back.  EBX =
+             the count's high word (a 16-bit DOS program reads BX:AX) */
+#define F1_CPUNI     0x2C
+#define F1_CLOCK     0x2D
 
 /* the errors a CALL entry answers with (PMDOS.INC's ERR_*) */
 #define ERR_FUNC     1
@@ -137,7 +165,21 @@ void __cdecl ndv_call( void );
 void *__cdecl nds_alloc( uint32_t bytes );        /* 0 if none; never reclaimed */
 void  __cdecl      nds_free( void *block );
 void  __cdecl      nds_print( const char *text ); /* ASCIIZ, to the console */
-uint32_t   __cdecl nds_ticks( void );             /* the 18.2Hz count */
+uint32_t   __cdecl nds_ticks( void );             /* the 18.2Hz count; since
+                                                     NDS_VERSION 8 it goes on
+                                                     past midnight and never
+                                                     goes back: now - then */
+uint32_t   __cdecl nds_clock( uint32_t *into, uint32_t *bios );
+                                             /* nds_ticks()'s count, with
+                                                *into = counts of the timer's
+                                                1,193,182 Hz input into that
+                                                tick (0-65535) and *bios =
+                                                40:6C, read together: count
+                                                * 65536 + *into never goes
+                                                back.  Either pointer may be
+                                                0.  Any time, the tick too.
+                                                Before NDS_VERSION 8:
+                                                nds_ticks() and 0 */
 int   __cdecl      nds_bus( REGS *regs );         /* AH = BUS_*; 1 if CF clear */
 int   __cdecl      nds_irqhook( uint32_t line );  /* nd_irq on it; 1 if hooked */
 int   __cdecl      nds_irqunhook( uint32_t line );
@@ -161,6 +203,15 @@ int   __cdecl nds_flagcall( uint32_t flag, uint32_t fn, void *buf, uint32_t len,
                                              /* 0: EAX = *answer; else ERR_* */
 
 extern ND_ROW *nds_row;                      /* the kernel's row for us */
+
+/* WHOSE CALL nd_call is answering (NDS_VERSION 8; 0 from an older
+   kernel): the owner number of the program it is for - the caller of
+   21h/F1h AL=25h NDF_CALL or AL=26h, or for the WfW bridge the program
+   that started Windows - or 0 for nobody's: another driver's
+   nds_niccall, nds_sockcall and nds_flagcall, and the kernel's own
+   calls.  Keep it with what the call makes (a socket) and let that go
+   at ND_ENDED with the same number.  Read it during nd_call only. */
+extern uint32_t nds_caller;
 
 #endif /* ND_DRIVER */
 

@@ -1,7 +1,7 @@
 #! 20EXTERN.TXT - the external commands, ANSI.SYS to FTP.  Each
 #! topic's switches are the ones the program's own /? lists.
 #topic ANSI.SYS
-Lets programs move the cursor, clear the screen, change colours and
+Lets programs move the cursor, clear the screen, change colors and
 give keys new meanings, by writing escape sequences to the screen.
 
 {b}Syntax{p}
@@ -51,14 +51,14 @@ left out of a cursor movement counts as 1.
     ESC[2J      Clears the screen and moves the cursor to the top left
                 corner.
     ESC[K       Clears from the cursor to the end of the line.
-    ESC[n;...m  Sets the colours.  See below.
+    ESC[n;...m  Sets the colors.  See below.
     ESC[=nh     Sets screen mode n.  See below.
     ESC[=7h     Text wraps at the end of a line.  This is the default
                 setting.
     ESC[=7l     Text stops at the end of a line.
     ESC[k;...p  Gives key k a new meaning.  See below.
 
-{b}Colours{p}
+{b}Colors{p}
 
     0  Normal        30  Black text      40  Black background
     1  Bright        31  Red text        41  Red background
@@ -69,17 +69,17 @@ left out of a cursor movement counts as 1.
                      36  Cyan text       46  Cyan background
                      37  White text      47  White background
 
-On a colour screen underline shows as blue text.
+On a color screen underline shows as blue text.
 
 {b}Screen modes{p}
 
-    0   40x25 black and white      13  320x200, 16 colours
-    1   40x25 colour               14  640x200, 16 colours
+    0   40x25 black and white      13  320x200, 16 colors
+    1   40x25 color                14  640x200, 16 colors
     2   80x25 black and white      15  640x350 black and white
-    3   80x25 colour               16  640x350, 16 colours
-    4   320x200, 4 colours         17  640x480, 2 colours
-    5   320x200 black and white    18  640x480, 16 colours
-    6   640x200 black and white    19  320x200, 256 colours
+    3   80x25 color                16  640x350, 16 colors
+    4   320x200, 4 colors          17  640x480, 2 colors
+    5   320x200 black and white    18  640x480, 16 colors
+    6   640x200 black and white    19  320x200, 256 colors
 
 {b}New meanings for keys{p}
 
@@ -652,6 +652,7 @@ file is left where it is.
     6    a cluster could not be written
     7    the file system has errors: run ScanDisk
     9    not enough memory
+    10   finished with errors: a directory was too full to sort safely
 
 /SKIPHIGH, /LCD, /BW and /G0 are MS-DOS's switches: they are accepted
 and do nothing.
@@ -864,7 +865,7 @@ With no switch, the shell starts the way it was last left.
     EGA; the others are 640 by 480 and need a VGA.
 
 /256
-    With /G:M1, /G:M2 or /G:H2: 256 colours.  Needs VBE 2.0.
+    With /G:M1, /G:M2 or /G:H2: 256 colors.  Needs VBE 2.0.
 
 {b}Related Commands{p}
 
@@ -885,14 +886,14 @@ PM-DOS does not swap programs.
 
 {b}Settings{p}
 
-The view, the colours and the program groups are kept in DOSSHELL.INI
+The view, the colors and the program groups are kept in DOSSHELL.INI
 beside DOSSHELL.EXE.
 #examples
 To start the shell in 50-line text mode:
 
     dosshell /t:h
 
-To start it in graphics with 256 colours:
+To start it in graphics with 256 colors:
 
     dosshell /g:m2 /256
 #topic EDIT|Edit
@@ -911,7 +912,7 @@ Starts the PM-DOS Editor, for making and changing text files.
 {b}Switches{p}
 
 /B
-    Black and white, for a monochrome screen on a colour card.
+    Black and white, for a monochrome screen on a color card.
 
 /H
     As many lines as the screen can show: 43 or 50.

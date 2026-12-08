@@ -424,6 +424,6 @@ void cmd_report( void )
     rc = report_write( path, items, &who );
     app_status( NULL );
     if ( rc ) {
-        msg_box2( err_text( rc ), path, MB_OK );
+        msg_box2( err_text( rc ), path, MB_OK | MB_PATH2 );
     }
 }

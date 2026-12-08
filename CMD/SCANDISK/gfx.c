@@ -55,7 +55,7 @@
 #define SEQ_MAPMASK     2
 
 /* a button: the scan lines it takes of the rows above and below, and
-   the colours of its face and its edges */
+   the colors of its face and its edges */
 #define CAP             4
 #define BORDER          3
 #define FACE            7
@@ -65,7 +65,7 @@
 
 /* a picture's pixel that is not one */
 #define CLEAR           0xFF
-#define AS_TEXT         0xFE    /* the cell's own foreground colour */
+#define AS_TEXT         0xFE    /* the cell's own foreground color */
 
 #define ICON_W          32
 #define ICON_H          28      /* two rows of an EGA's 14-line cells */
@@ -569,8 +569,8 @@ static void paint_char( int ch, int fg, int bg, int under )
     }
 }
 
-/* a piece of the progress bar: "done" of its columns in one colour and
-   the rest in the other, between two lines, with the screen's colour
+/* a piece of the progress bar: "done" of its columns in one color and
+   the rest in the other, between two lines, with the screen's color
    above and below them */
 static void paint_bar( int data, int fg, int bg, CELL cell )
 {
@@ -648,7 +648,7 @@ static void paint_icon( int kind, int data, int fg, int bg )
     }
 }
 
-/* the edges of a panel: one line in the cell's colour, or - raised - a
+/* the edges of a panel: one line in the cell's color, or - raised - a
    black line with a light one inside it at the top and the left and a
    dark one at the bottom and the right */
 static void paint_edges( CELL cell, int fg )

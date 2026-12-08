@@ -4,14 +4,14 @@
  * ON A TEXT SCREEN a document is cells: LAY.C has set it for a screen
  * of characters ten to the inch, so a twip position divided by a
  * cell's size is a column and a row.  What cannot be shown as it is -
- * bold, italic, underlining - is shown by colour, as Word for DOS did.
+ * bold, italic, underlining - is shown by color, as Word for DOS did.
  *
  * ON A GRAPHICS SCREEN it is type.  The page is a pane (DISP.H): the
  * screen layer asks for a rectangle of it to be painted, and paint
  * draws the lines that touch the rectangle - each piece of text into a
  * block of coverage (TF.H) which is then laid on the page in its
- * colour.  The selection is the same rectangle turned to its opposite
- * colours.  Because a keystroke changes one paragraph, only what is
+ * color.  The selection is the same rectangle turned to its opposite
+ * colors.  Because a keystroke changes one paragraph, only what is
  * below the top of that paragraph is painted again after one, and only
  * the paragraph itself when the text below it did not move.
  *
@@ -122,7 +122,7 @@ int view_reclaim( void )
 /* a text screen                                                       */
 /* ------------------------------------------------------------------ */
 
-/* the colours a look has on a text screen: Word for DOS's way of
+/* the colors a look has on a text screen: Word for DOS's way of
    showing what a character cell cannot */
 static uint8_t look_attr( const CHP *chp )
 {
@@ -142,7 +142,7 @@ static uint8_t look_attr( const CHP *chp )
             fore |= 8;
         }
         if ( fore == (back >> 4) ) {
-            fore ^= 7;                  /* never the colour of the paper */
+            fore ^= 7;                  /* never the color of the paper */
         }
     }
     if ( chp->flags & CF_BOLD ) {
@@ -312,8 +312,8 @@ static void text_draw( EDITOR *ed )
 
 static const uint8_t bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
 
-/* a colour's part nudged up or down by where the pixel is, so that the
-   few colours a screen has mix into the ones between: "spread" is how
+/* a color's part nudged up or down by where the pixel is, so that the
+   few colors a screen has mix into the ones between: "spread" is how
    far apart the screen's own are */
 static int dither( int value, int xpos, int ypos, int spread )
 {
@@ -330,7 +330,7 @@ static void bgr_to_pixels( const uint8_t *bgr, uint8_t *pix, int count, int xpos
     int index, spread;
 
     for ( index = 0; index < count; index++, bgr += 3 ) {
-        /* 256 colours have greys ten apart and colours fifty-one apart;
+        /* 256 colors have greys ten apart and colors fifty-one apart;
            sixteen have four greys and little else */
         spread = gfx_colors != 256 ? 96 : bgr[0] == bgr[1] && bgr[1] == bgr[2] ? 10 : 51;
         pix[index] = (uint8_t)gfx_rgb( ((uint32_t)dither( bgr[2], xpos + index, ypos, spread ) << 16) |
@@ -530,7 +530,7 @@ static void pix_seg( void *ctx, const LSEG *seg )
     }
 }
 
-/* the part of a line that is selected, turned to its opposite colours */
+/* the part of a line that is selected, turned to its opposite colors */
 static void pix_selection( EDITOR *ed, unsigned int pi, unsigned int li, const LINFO *info, const PIXCTX *pc )
 {
     WPOS from, to, start, end;

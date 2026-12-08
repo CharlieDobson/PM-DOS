@@ -13,12 +13,14 @@
 #include "sys.h"
 #include "msg.h"
 
-/* the errorlevels DOS's XCOPY documents */
+/* the errorlevels DOS's XCOPY documents, and the next one up for what
+   that one never met */
 #define EXIT_OK     0           /* files were copied                    */
 #define EXIT_NONE   1           /* nothing was found to copy            */
 #define EXIT_BREAK  2           /* ended by ^C                          */
 #define EXIT_INIT   4           /* before any copying, or out of space  */
 #define EXIT_WRITE  5           /* a file could not be read or written  */
+#define EXIT_DIRBIG 6           /* a source directory too large to list */
 
 #define DATE_NONE   0
 #define DATE_SINCE  1           /* /D:date - on or after                 */

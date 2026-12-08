@@ -4,7 +4,7 @@ REM them: DIR/W, CD.., CD\DOS, MEM/F - and a switch in FRONT of a name.
 REM
 REM All of it is what a real machine said the first time somebody sat
 REM down at one: DIR/W was a bad command and DIR /W *.TXT found no
-REM files.  Every line ends ">> %LOG%", for DIRTEST.BAT's reason.
+REM files.  Each line appends its output to LOG's file, as in DIRTEST.BAT.
 REM
 REM The fixture, in \GT on the current drive:
 REM   A.TXT, B.TXT   plain

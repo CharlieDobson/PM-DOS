@@ -100,6 +100,38 @@ int str_catn( char *dst, const char *src, unsigned int max )
     return str_cpyn( dst + have, src, max - have );
 }
 
+/* a path copied into "max" bytes, the NUL included.  One too long for
+   them keeps its end - the file's name and the directories nearest it -
+   after "..." where it was cut, from a backslash when the part kept has
+   one: "...\DIR\FILE.TXT".  0 says it was cut. */
+int str_cpy_tail( char *dst, const char *src, unsigned int max )
+{
+    unsigned int len = str_len( src ), from, at;
+
+    if ( max == 0 ) {
+        return 0;
+    }
+    if ( len + 1 <= max ) {
+        mem_cpy( dst, src, len + 1 );
+        return 1;
+    }
+    if ( max < 5 ) {                        /* no room for "..." and a character */
+        mem_cpy( dst, src + len - (max - 1), max - 1 );
+        dst[max - 1] = 0;
+        return 0;
+    }
+    from = len - (max - 4);                 /* the most that fits after "..." */
+    for ( at = from; at + 1 < len; at++ ) {
+        if ( src[at] == '\\' || src[at] == '/' ) {
+            from = at;
+            break;
+        }
+    }
+    mem_cpy( dst + 3, src + from, len - from + 1 );     /* first: dst may be src */
+    mem_cpy( dst, "...", 3 );
+    return 0;
+}
+
 /* as much of a string as there is room for: for a name that is shown,
    where a cut one is better than none */
 void str_cpyt( char *dst, const char *src, unsigned int max )

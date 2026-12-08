@@ -1,5 +1,5 @@
 /*
- * SCR.C - the screen in memory, the colours, and the keyboard.
+ * SCR.C - the screen in memory, the colors, and the keyboard.
  *
  * EVERYTHING IS DRAWN INTO MEMORY FIRST.  The whole screen - menu bar,
  * windows, status bar, whatever dialogs are open - is painted into
@@ -39,7 +39,7 @@ static int       cur_row, cur_col, cur_kind = CUR_LINE;
 static int       shown_row = -1, shown_col = -1, shown_kind = -1;
 
 /* ------------------------------------------------------------------ */
-/* colours                                                             */
+/* colors                                                             */
 /* ------------------------------------------------------------------ */
 
 void scr_palette( int mono )

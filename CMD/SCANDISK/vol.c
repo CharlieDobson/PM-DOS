@@ -955,8 +955,10 @@ int dir_load_root( DIRBUF *dir )
 
 /* FAT32 only: append a zeroed cluster to a directory (the root).  0; -1
    when there is no room for one (not FAT32, more chain than was loaded,
-   no free cluster, no memory); -2 when the new cluster would not take
-   its zeroes, or the FAT would not take it.
+   no free cluster); -2 when the new cluster would not take its zeroes,
+   or the FAT would not take it.  No memory for the larger directory
+   ends the run, as it does for any directory read (dir_read), before
+   anything has been written.
 
    The FAT is written here, in two steps, each to every copy before the
    next begins: the new cluster's end mark, then the link to it from the
@@ -980,10 +982,7 @@ int dir_extend( DIRBUF *dir )
     if ( clus == 0 ) {
         return -1;
     }
-    grown = (uint8_t *)try_alloc( (nclus + 1) * vol.bpc );
-    if ( grown == NULL ) {
-        return -1;
-    }
+    grown = (uint8_t *)xalloc( (nclus + 1) * vol.bpc );
     mem_cpy( grown, dir->data, nclus * vol.bpc );
     mem_set( grown + nclus * vol.bpc, 0, vol.bpc );
     if ( write_secs( clus_lba( clus ), vol.spc, grown + nclus * vol.bpc,

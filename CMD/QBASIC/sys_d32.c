@@ -858,6 +858,17 @@ int sys_is_device( uint32_t handle )
     return !CF( regs ) && (regs.edx & 0x80) != 0;
 }
 
+/* 4406h: is a byte waiting to be read?  (a device: without waiting) */
+int sys_input_ready( uint32_t handle )
+{
+    REGS regs;
+
+    clear( &regs );
+    regs.ebx = handle;
+    call21( &regs, 0x4406 );
+    return !CF( regs ) && (regs.eax & 0xFF) != 0;
+}
+
 int sys_get_attr( const char *path, uint16_t *attr )
 {
     REGS regs;

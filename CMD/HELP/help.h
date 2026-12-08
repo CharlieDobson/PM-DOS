@@ -3,10 +3,10 @@
  *
  *   MAIN.C   the command line, the commands, the status bar, the loop
  *   HLP.C    the help file: loading it, its topics and contexts, and
- *            a line of it rendered into characters, colours and links
+ *            a line of it rendered into characters, colors and links
  *   VIEW.C   the help window: drawing, the cursor, the links, the
  *            scroll bar, the mouse
- *   SCR.C    the screen in memory, colours, the keyboard, the mouse
+ *   SCR.C    the screen in memory, colors, the keyboard, the mouse
  *   UI.C     the menu bar, menus, dialogs and message boxes
  *   DLGS.C   Find, Print, Printer Setup, About
  *

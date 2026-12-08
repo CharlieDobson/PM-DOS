@@ -7,8 +7,9 @@
  * through once first, to note where each line of the screen starts: a
  * line ends at a line feed or when the screen is full, and a tab goes
  * to the next eighth column.  The hexadecimal view needs no such list -
- * sixteen bytes a line, wherever they fall - so a file with more lines
- * than memory can list opens in it, after a box that says so.
+ * sixteen bytes a line, wherever they fall.  A file with more lines than
+ * memory can list is not opened at all: a box says there is not enough
+ * memory, and the file list comes back.
  *
  * F9 changes between the two views, as it opened the viewer.
  */
@@ -26,6 +27,8 @@ static unsigned int nlines, line_cap;
 static int          hex;
 static unsigned int top;           /* the first line showing */
 static const char *shown_path;
+
+static const char no_memory[] = "There is not enough memory to show the file.";
 
 /* The window of the file round "pos" read into the cache, unless it is
    there already: 0, or the read's error.  The cache may then still end
@@ -229,6 +232,15 @@ static void scroll_to( long line )
     top = (unsigned int)line;
 }
 
+/* the file closed and its line list let go of, as the viewer ends */
+static void view_close( void )
+{
+    sys_close( handle );
+    xfree( line_at );
+    line_at = NULL;
+    nlines = line_cap = 0;
+}
+
 void view_file( const char *path )
 {
     int key, rc, rows, part;
@@ -245,8 +257,8 @@ void view_file( const char *path )
         cache = (uint8_t *)try_alloc( CACHE_SIZE );
     }
     if ( cache == NULL ) {
-        sys_close( handle );
-        msg_box( "There is not enough memory to show the file.", MB_OK );
+        view_close();
+        msg_box( no_memory, MB_OK );
         return;
     }
     shown_path = path;
@@ -256,10 +268,12 @@ void view_file( const char *path )
     busy_show( "Reading the file...", path );
     rc = index_lines( scr_cols - 2 );
     if ( rc == -1 ) {
-        /* the hexadecimal view needs no list of lines */
-        msg_box( "There is not enough memory to show the whole file as text.", MB_OK );
-        hex = 1;
-    } else if ( rc != 0 ) {
+        /* more lines than memory can list: the file is not shown */
+        view_close();
+        msg_box( no_memory, MB_OK );
+        return;
+    }
+    if ( rc != 0 ) {
         msg_error( path, rc );
     }
     for ( ;; ) {
@@ -284,10 +298,7 @@ void view_file( const char *path )
         case K_ESC:
         case K_ENTER:
         case K_F3:
-            sys_close( handle );
-            xfree( line_at );
-            line_at = NULL;
-            nlines = line_cap = 0;
+            view_close();
             return;
         case K_F9:
             /* the same place in the file, in the other view */

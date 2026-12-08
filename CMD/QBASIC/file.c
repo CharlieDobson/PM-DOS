@@ -40,7 +40,7 @@ typedef struct {
     uint32_t     file_pos;  /* the file's position of buf[0] (reading) or of the end (writing) */
     int          at_eof;    /* reading: the end, or Ctrl+Z, has been reached */
     int          past_end;  /* BINARY: a read went past the end */
-    int          key_ahead; /* KYBD: a key looked at and not yet taken, or -1 */
+    int          key_ahead; /* KYBD: or COMn: a byte looked at and not yet taken, or -1 */
     unsigned int rec_pos;   /* RANDOM: where INPUT # reads next in the record */
     int          col;
     int          width;
@@ -175,6 +175,26 @@ static int read_byte( QFILE *f, int peek )
         }
         return ch;
     }
+    if ( f->dev == DV_COM ) {
+        /* the port, a byte at a time as it comes, opened for INPUT or for
+           RANDOM alike (QBasic reads it in both) */
+        if ( f->key_ahead < 0 ) {
+            uint8_t one;
+            rc = sys_read( f->handle, &one, 1, &done );
+            if ( rc != 0 ) {
+                dos_fail( rc );
+            }
+            if ( done == 0 ) {
+                return -1;
+            }
+            f->key_ahead = one;
+        }
+        ch = f->key_ahead;
+        if ( !peek ) {
+            f->key_ahead = -1;
+        }
+        return ch;
+    }
     if ( f->mode == FM_RANDOM && f->dev == DV_FILE ) {
         /* as QBasic: INPUT # and LINE INPUT # read the record - what GET
            brought or FIELD's variables hold, from its start after OPEN,
@@ -219,10 +239,11 @@ static int read_byte( QFILE *f, int peek )
 }
 
 /* after a CR: a LF right after it belongs to the line's end.  The
-   keyboard is not waited on for one - Enter ends the line there */
+   keyboard and a port are not waited on for one - the CR ends the line
+   there, and a LF that comes after is a blank the next INPUT # passes */
 static void skip_lf( QFILE *f )
 {
-    if ( f->dev != DV_KYBD && read_byte( f, 1 ) == 10 ) {
+    if ( f->dev != DV_KYBD && f->dev != DV_COM && read_byte( f, 1 ) == 10 ) {
         read_byte( f, 0 );
     }
 }
@@ -278,7 +299,9 @@ static int already_open_for_write( const char *path, int except )
     char full[PATH_MAX], other[PATH_MAX];
     int i;
 
-    if ( sys_truename( path, full, 0 ) != 0 ) {
+    /* the short path names a file one way, whatever spelling it was
+       opened by ("LONGDI~1\A.BAS", "Long Directory Name\A.BAS") */
+    if ( sys_truename( path, full, TN_SAME ) != 0 ) {
         str_cpyn( full, path, sizeof( full ) );
     }
     for ( i = 1; i <= MAX_FILES; i++ ) {
@@ -286,7 +309,7 @@ static int already_open_for_write( const char *path, int except )
         if ( f == NULL || i == except || f->dev != DV_FILE ) {
             continue;
         }
-        if ( sys_truename( f->name, other, 0 ) != 0 ) {
+        if ( sys_truename( f->name, other, TN_SAME ) != 0 ) {
             str_cpyn( other, f->name, sizeof( other ) );
         }
         if ( str_icmp( full, other ) == 0 ) {
@@ -316,11 +339,14 @@ static void do_open( const char *path, int mode, int num, int32_t reclen )
     if ( reclen == 0 || reclen < -1 || reclen > 32767 ) {
         vm_error( E_BAD_RECLEN );
     }
-    if ( dev == DV_KYBD && mode != FM_INPUT && mode != FM_RANDOM ) {
-        vm_error( E_BAD_MODE );
+    if ( dev == DV_KYBD && mode != FM_INPUT ) {
+        vm_error( E_BAD_MODE );                 /* as QBasic: plain OPEN "KYBD:" (RANDOM) too */
     }
-    if ( (dev == DV_SCRN || dev == DV_LPT) && mode == FM_INPUT ) {
-        vm_error( E_BAD_MODE );
+    if ( (dev == DV_SCRN || dev == DV_LPT) && (mode == FM_INPUT || mode == FM_APPEND) ) {
+        vm_error( E_BAD_MODE );                 /* as QBasic: not for APPEND either */
+    }
+    if ( dev == DV_CONS && mode != FM_OUTPUT ) {
+        vm_error( E_BAD_MODE );                 /* as QBasic: CONS: is for OUTPUT only */
     }
     if ( dev == DV_FILE ) {
         /* QBasic: a file open already may be opened again for anything but
@@ -362,7 +388,9 @@ static void do_open( const char *path, int mode, int num, int32_t reclen )
     case DV_COM:
         mem_cpy( devname, path, 4 );
         devname[4] = 0;
-        rc = sys_open_write( devname, &handle );
+        /* a port is read as well as written, unless it is for output */
+        rc = dev == DV_COM && mode != FM_OUTPUT && mode != FM_APPEND ? sys_open( devname, OPEN_RW, &handle )
+                                                                     : sys_open_write( devname, &handle );
         if ( rc != 0 ) {
             vm_error( E_DEV_UNAVAIL );
         }
@@ -873,16 +901,27 @@ void rtf_INPUTSF( void )
 /* positions                                                           */
 /* ------------------------------------------------------------------ */
 
+/* EOF, LOC and LOF of the keyboard, the screen or a printer: QBasic says
+   error 5, whatever the mode */
+static void no_position( QFILE *f )
+{
+    if ( f->dev == DV_KYBD || f->dev == DV_SCRN || f->dev == DV_LPT ) {
+        vm_error( E_ILLEGAL_CALL );
+    }
+}
+
 void rtf_EOF( void )
 {
     QFILE *f = get_file( (int)POP_L() );
 
+    if ( f->dev == DV_COM && f->mode != FM_OUTPUT && f->mode != FM_APPEND ) {
+        /* a port is at its end when nothing waits to be read */
+        PUSH_L( f->key_ahead >= 0 || sys_input_ready( f->handle ) ? 0 : -1 );
+        return;
+    }
+    no_position( f );
     switch ( f->mode ) {
     case FM_INPUT:
-        if ( f->dev == DV_KYBD ) {
-            PUSH_L( 0 );
-            return;
-        }
         PUSH_L( read_byte( f, 1 ) < 0 ? -1 : 0 );
         return;
     case FM_BINARY:
@@ -896,7 +935,7 @@ void rtf_EOF( void )
         PUSH_L( f->past_end ? -1 : 0 );        /* only once a GET has gone past the end */
         return;
     }
-    PUSH_L( -1 );                               /* a file being written is at its end */
+    vm_error( E_BAD_MODE );                     /* as QBasic: OUTPUT and APPEND (and CONS:) */
 }
 
 void rtf_LOF( void )
@@ -904,6 +943,7 @@ void rtf_LOF( void )
     QFILE *f = get_file( (int)POP_L() );
     uint32_t size = 0;
 
+    no_position( f );
     if ( f->dev != DV_FILE ) {
         PUSH_L( 0 );
         return;
@@ -920,6 +960,7 @@ void rtf_LOC( void )
     QFILE *f = get_file( (int)POP_L() );
     uint32_t pos;
 
+    no_position( f );
     switch ( f->mode ) {
     case FM_INPUT:
         PUSH_L( (int32_t)(seq_position( f ) / 128 + 1) );

@@ -1608,6 +1608,7 @@ void rtf_LOCATE( void )
     int mask = (int)POP_L();
     int32_t stop = POP_L(), start = POP_L(), cursor = POP_L(), col = POP_L(), row = POP_L();
 
+    need( !(mask & 16) || (mask & 8) );         /* as QBasic: a stop line with no start is error 5 */
     if ( mask & 1 ) {
         if ( view_set ) {
             need( row >= view_top && row <= view_bot );

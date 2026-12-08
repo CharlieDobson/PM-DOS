@@ -9,7 +9,7 @@
  *                  under them Pause, More Info and Exit
  *   the surface    a box over the checks: a map of the drive, a block
  *                  for so many clusters - unused, partly used, used,
- *                  bad - changing colour as the scan reads, the counts
+ *                  bad - changing color as the scan reads, the counts
  *                  beside it, and More Info and Exit
  *   the summary    what was found on the drive, and View Log
  *

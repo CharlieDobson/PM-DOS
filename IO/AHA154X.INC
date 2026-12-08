@@ -809,7 +809,8 @@ ahx_wait:
         cmp     byte ptr [ebp+AHB_MBI],0
         jne     ahx_done
         in      al,dx
-        dec     ecx
+        IO_WINDOW ahx_shut              ; the clock, while the card works
+        dec     ecx                     ; (VTIMER.INC)
         jnz     ahx_wait
         jmp     short ahx_hung
 

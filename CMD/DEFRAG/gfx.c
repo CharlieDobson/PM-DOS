@@ -509,8 +509,8 @@ static void paint_char( int ch, int fg, int bg, int under )
     }
 }
 
-/* a piece of the progress bar: "done" of its columns in one colour and
-   the rest in the other, between two lines, with the screen's colour
+/* a piece of the progress bar: "done" of its columns in one color and
+   the rest in the other, between two lines, with the screen's color
    above and below them */
 static void paint_bar( int data, int fg, int bg, CELL cell )
 {
@@ -533,8 +533,8 @@ static void paint_bar( int data, int fg, int bg, CELL cell )
 
 /*
  * A block of the map: a tile seven pixels wide with a line of the
- * screen's colour above and below it and a column of it to the right,
- * so that neighbours do not run together.  Space in use is a solid
+ * screen's color above and below it and a column of it to the right,
+ * so that neighbors do not run together.  Space in use is a solid
  * tile with a dot in its middle, as MS-DOS DEFRAG's is; free space is
  * every other pixel of the same tile.
  */
@@ -556,7 +556,7 @@ static void paint_block( int kind, int fg, int bg )
 }
 
 /* one cell of a picture that is "wide" pixels across and "high" lines:
-   '#' the cell's own colour, 'o' the same when "dot" is set, 'k' black,
+   '#' the cell's own color, 'o' the same when "dot" is set, 'k' black,
    'W' white, anything else what is behind */
 static void paint_shape( const char *const shape[], int high, int left, int dot, int fg, int bg )
 {
@@ -573,7 +573,7 @@ static void paint_shape( const char *const shape[], int high, int left, int dot,
     }
 }
 
-/* a line along an edge of the cell, in its own colour */
+/* a line along an edge of the cell, in its own color */
 static void paint_edges( CELL cell, int fg )
 {
     int line, px;

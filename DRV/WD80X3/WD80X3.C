@@ -43,9 +43,12 @@
  * of it kept here once started one page behind CURR, so every header
  * read was the wrong page and the ring was reset for every frame.)
  *
- * On the shared base (DRV\NETDRV.H, NETCORE.C).
+ * On the shared base (DRV\NETDRV.H, NETCORE.C), and the chip's half -
+ * starting it, the ring, the overflow, a frame sent - is DRV\DP8390.C,
+ * which NE2000.SYS shares.
  */
 #include "netdrv.h"
+#include "dp8390.h"
 
 /* the board's control registers, from the I/O base */
 #define WD_MSR      0x00        /* memory select: reset, enable, window A13-A18 */
@@ -64,73 +67,46 @@
 #define LAAR_M16EN  0x80        /* ...and the memory window be 16-bit */
 #define ID_SOFTCFG  0x20        /* the board is configured by software */
 
-/* the DP8390, as offsets from WD_8390 (same chip as the NE2000) */
-#define NE_CR       0x00
-#define NE_PSTART   0x01
-#define NE_PSTOP    0x02
-#define NE_BNRY     0x03
-#define NE_TPSR     0x04
-#define NE_TBCR0    0x05
-#define NE_TBCR1    0x06
-#define NE_ISR      0x07
-#define NE_RBCR0    0x0A
-#define NE_RBCR1    0x0B
-#define NE_RCR      0x0C
-#define NE_TCR      0x0D
-#define NE_DCR      0x0E
-#define NE_IMR      0x0F
-#define NE_PAR0     0x01        /* page 1 */
-#define NE_CURR     0x07        /* page 1 */
-#define NE_MAR0     0x08        /* page 1: the multicast hash, eight bytes */
-
-#define CR_STP      0x01
-#define CR_STA      0x02
-#define CR_TXP      0x04
-#define CR_RD0      0x08        /* remote read: only for the line probe */
-#define CR_RD2      0x20        /* no remote DMA: the RAM is in the window */
-#define CR_PAGE0    0x00
-#define CR_PAGE1    0x40
-
-#define ISR_PRX     0x01
-#define ISR_PTX     0x02
-#define ISR_RXE     0x04
-#define ISR_TXE     0x08
-#define ISR_OVW     0x10
-#define ISR_CNT     0x20
-#define ISR_RDC     0x40
-#define ISR_ALL     ( ISR_PRX | ISR_PTX | ISR_RXE | ISR_TXE | ISR_OVW | ISR_CNT )
-
-#define DCR_WTS     0x01
-#define DCR_LS      0x08
-#define DCR_FT1     0x40
-#define RCR_AB      0x04
-#define RCR_AM      0x08        /* take multicast (filtered by the MAR hash) */
-#define RCR_MON     0x20
-#define TCR_LB      0x02
-#define RSR_PRX     0x01
-#define IMR_WANTED  ( ISR_PRX | ISR_PTX | ISR_RXE | ISR_TXE | ISR_OVW )
-
-#define TX_PAGES    6
-#define SPIN_TXP    200000L
+/* the DP8390's registers (DP8390.H) start at WD_8390; the RAM is in the
+   window, so every command but the line probe's says CR_RD2 */
 #define PROBE_TICKS 4           /* the line probe's wait, in ticks */
 
 static uint32_t win;                    /* the mapped memory window */
 static uint32_t membase;                /* its physical address */
 static unsigned int ramsize;            /* 8K or 16K */
-static uint8_t  tx_page, rx_start, rx_stop;
-static unsigned char word;
 
 static const uint16_t wd_ports[] = { 0x280, 0x300, 0x240, 0x340, 0x2A0, 0x380, 0 };
 
 static uint8_t reg( int off ) { return inb( net_port + off ); }
 static void setreg( int off, uint8_t v ) { outb( net_port + off, v ); }
-static uint8_t nic_rd( int r ) { return inb( net_port + WD_8390 + r ); }
-static void nic_wr( int r, uint8_t v ) { outb( net_port + WD_8390 + r, v ); }
 
 /* a page of the card's RAM, in the window */
 static uint8_t *page_at( unsigned int page )
 {
     return (uint8_t *)( win + ( page << 8 ) );
+}
+
+/* WHAT THE CHIP'S HALF (DP8390.C) ASKS OF THE BOARD: the chip's memory
+   is the window; a frame goes to NETCORE's queue; the timer's wait is
+   NETCORE's */
+void dp_read( uint16_t addr, void *buf, unsigned int len )
+{
+    net_memcpy( buf, (uint8_t *)( win + addr ), len );
+}
+
+uint8_t *dp_rx_slot( void )
+{
+    return net_rx_begin();
+}
+
+void dp_rx_done( unsigned int len )
+{
+    net_rx_commit( len );
+}
+
+void dp_delay_us( unsigned int usec )
+{
+    net_delay_us( usec );
 }
 
 /* is there an SMC board at net_port?  The checksum of the eight PROM
@@ -163,56 +139,31 @@ static int wd_is16( void )
 }
 
 /* the board reset, its window placed at membase and enabled, and the
-   8390 set up and started with the ring empty: the station address,
-   every multicast address (NetBEUI's functional address 03-00-00-00-
-   00-01 is one), IMR as given.  LOOP puts the chip in internal loopback
-   (DCR's LS clear and TCR's LB set), where a frame sent never reaches
-   the wire.  The window's address is split: MSR carries bits A13-A18,
-   and on a 16-bit board LAAR carries A19-A23 */
+   8390 set up and started with the ring empty (DP8390.C: the station
+   address, every multicast address, IMR as given; LOOP keeps it in
+   internal loopback, where a frame sent never reaches the wire).  The
+   window's address is split: MSR carries bits A13-A18, and on a 16-bit
+   board LAAR carries A19-A23 */
 static void chip_init( int loop, uint8_t imr )
 {
-    int i;
-
     setreg( WD_MSR, MSR_RESET );
     net_delay_us( 2000 );
     setreg( WD_MSR, 0 );
-    if ( word ) setreg( WD_LAAR, (uint8_t)( LAAR_L16EN | LAAR_M16EN | ( ( membase >> 19 ) & 0x1F ) ) );
+    if ( dp_word ) setreg( WD_LAAR, (uint8_t)( LAAR_L16EN | LAAR_M16EN | ( ( membase >> 19 ) & 0x1F ) ) );
     setreg( WD_MSR, (uint8_t)( MSR_MENB | ( ( membase >> 13 ) & 0x3F ) ) );
 
-    tx_page = 0;
-    rx_start = TX_PAGES;
-    rx_stop = (uint8_t)( ramsize >> 8 );        /* last page + 1 */
-
-    nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STP );
-    nic_wr( NE_DCR, (uint8_t)( DCR_FT1 | ( loop ? 0 : DCR_LS ) | ( word ? DCR_WTS : 0 ) ) );
-    nic_wr( NE_RBCR0, 0 );
-    nic_wr( NE_RBCR1, 0 );
-    nic_wr( NE_RCR, RCR_MON );
-    nic_wr( NE_TCR, TCR_LB );
-    nic_wr( NE_TPSR, tx_page );
-    nic_wr( NE_PSTART, rx_start );
-    nic_wr( NE_BNRY, rx_start );
-    nic_wr( NE_PSTOP, rx_stop );
-    nic_wr( NE_ISR, 0xFF );
-    nic_wr( NE_IMR, 0 );
-    nic_wr( NE_CR, CR_PAGE1 | CR_RD2 | CR_STP );
-    for ( i = 0; i < 6; i++ ) nic_wr( NE_PAR0 + i, net_mac[i] );
-    for ( i = 0; i < 8; i++ ) nic_wr( NE_MAR0 + i, 0xFF );
-    nic_wr( NE_CURR, (uint8_t)( rx_start + 1 ) ); /* BNRY + 1: the ring is empty */
-    nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STP );
-    nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STA );
-    nic_wr( NE_ISR, 0xFF );
-    nic_wr( NE_TCR, (uint8_t)( loop ? TCR_LB : 0 ) );
-    nic_wr( NE_RCR, (uint8_t)( RCR_AB | RCR_AM ) );
-    nic_wr( NE_IMR, imr );
+    dp_tx_page = 0;
+    dp_rx_start = TX_PAGES;
+    dp_rx_stop = (uint8_t)( ramsize >> 8 );     /* last page + 1 */
+    dp_setup( net_mac, loop, imr );
 }
 
 /* the line probe's answer: the board is interrupting, and is quieted */
 static int probe_isr( void )
 {
-    if ( !( nic_rd( NE_ISR ) & ( ISR_RDC | ISR_PTX | ISR_PRX ) ) ) return 0;
-    nic_wr( NE_IMR, 0 );
-    nic_wr( NE_ISR, 0xFF );
+    if ( !( dp_rd( NE_ISR ) & ( ISR_RDC | ISR_PTX | ISR_PRX ) ) ) return 0;
+    dp_wr( NE_IMR, 0 );
+    dp_wr( NE_ISR, 0xFF );
     return 1;
 }
 
@@ -236,26 +187,23 @@ static void find_line( void )
     net_probe_isr = probe_isr;
     net_irq_probe_begin();
     chip_init( 1, 0 );
-    nic_wr( NE_IMR, ISR_RDC );
-    nic_wr( NE_CR, CR_PAGE0 | CR_RD0 | CR_STA );    /* a read of nothing */
+    dp_wr( NE_IMR, ISR_RDC );
+    dp_wr( NE_CR, CR_PAGE0 | CR_RD0 | CR_STA );     /* a read of nothing */
     probe_wait();
     if ( net_probe_hit == NIC_NOIRQ ) {
-        nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STA );
-        nic_wr( NE_ISR, 0xFF );
-        frame = page_at( tx_page );
+        dp_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STA );
+        dp_wr( NE_ISR, 0xFF );
+        frame = page_at( dp_tx_page );
         net_memzero( frame, 60 );
         net_memcpy( frame, net_mac, 6 );            /* to itself, from itself */
         net_memcpy( frame + 6, net_mac, 6 );
-        nic_wr( NE_TPSR, tx_page );
-        nic_wr( NE_TBCR0, 60 );
-        nic_wr( NE_TBCR1, 0 );
-        nic_wr( NE_IMR, ISR_PTX | ISR_PRX );
-        nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_TXP | CR_STA );
+        dp_wr( NE_IMR, ISR_PTX | ISR_PRX );
+        dp_tx_go( 60 );
         probe_wait();
     }
-    nic_wr( NE_IMR, 0 );
-    nic_wr( NE_ISR, 0xFF );
-    nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STP );
+    dp_wr( NE_IMR, 0 );
+    dp_wr( NE_ISR, 0xFF );
+    dp_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STP );
     net_irq_probe_end();
     net_probe_isr = 0;
 }
@@ -276,11 +224,13 @@ int card_find( void )
         }
         if ( !wd_ports[i] ) return 1;
     }
+    dp_base = (uint16_t)( net_port + WD_8390 );
+    dp_stats = &net_stats;
 
-    word = (unsigned char)wd_is16();
-    ramsize = word ? 0x4000 : 0x2000;
+    dp_word = (unsigned char)wd_is16();
+    ramsize = dp_word ? 0x4000 : 0x2000;
     net_bus = NICB_ISA;
-    net_flags = (uint8_t)( word ? NICF_WORD : 0 );
+    net_flags = (uint8_t)( dp_word ? NICF_WORD : 0 );
 
     /* the window: /M:, or where the board decodes */
     if ( net_opt_mem ) {
@@ -290,7 +240,7 @@ int card_find( void )
         if ( msr == 0 || msr == 0xFF ) {
             membase = 0xD0000L;
         } else {
-            high = (uint8_t)( word ? reg( WD_LAAR ) & 0x1F : 0x01 );
+            high = (uint8_t)( dp_word ? reg( WD_LAAR ) & 0x1F : 0x01 );
             if ( high == 0x1F ) high = 0x01;            /* no register 5 */
             membase = ( (uint32_t)( msr & 0x3F ) << 13 ) | ( (uint32_t)high << 19 );
         }
@@ -308,7 +258,7 @@ int card_find( void )
         net_print( "WD80X3: the card's memory window cannot be reached\r\n" );
         return 1;
     }
-    net_strcpy( net_name, word ? "WD8013 (shared memory)" : "WD8003 (shared memory)" );
+    net_strcpy( net_name, dp_word ? "WD8013 (shared memory)" : "WD8003 (shared memory)" );
 
     /* the line: /I: (2 is 9 on an AT), or found at the load */
     if ( net_opt_irq == 2 ) net_opt_irq = 9;
@@ -325,133 +275,28 @@ int card_setup( void )
 
 void card_stop( void )
 {
-    nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STP );
-    nic_wr( NE_IMR, 0 );
-    nic_wr( NE_ISR, 0xFF );
+    dp_stop();
     setreg( WD_MSR, (uint8_t)( ( membase >> 13 ) & 0x3F ) ); /* window off */
 }
 
 int card_send( const uint8_t *frame, unsigned int len )
 {
-    unsigned int n;
-    uint8_t *dst = page_at( tx_page );
+    uint8_t *dst = page_at( dp_tx_page );
 
-    for ( n = 0; n < SPIN_TXP; n++ ) {
-        if ( !( nic_rd( NE_CR ) & CR_TXP ) ) break;
-    }
-    if ( n == SPIN_TXP ) { net_stats.txerrors++; return 0; }
+    if ( !dp_tx_wait() ) return 0;
     net_memcpy( dst, frame, len );
     if ( len < 60 ) { net_memzero( dst + len, 60 - len ); len = 60; }
-    nic_wr( NE_TPSR, tx_page );
-    nic_wr( NE_TBCR0, (uint8_t)len );
-    nic_wr( NE_TBCR1, (uint8_t)( len >> 8 ) );
-    nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_TXP | CR_STA );
+    dp_tx_go( len );
     return 1;
 }
 
-/* the ring emptied into the queue: the next frame is at BNRY + 1 */
-static void rx_drain( void )
-{
-    uint8_t  curr, bnry, next, page;
-    uint8_t *hdr;
-    unsigned int count, len, n, off, end, first;
-    uint8_t *slot;
-
-    for ( n = 0; n < 64; n++ ) {
-        nic_wr( NE_CR, CR_PAGE1 | CR_RD2 | CR_STA );
-        curr = nic_rd( NE_CURR );
-        nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STA );
-        bnry = nic_rd( NE_BNRY );
-        page = (uint8_t)( bnry + 1 );
-        if ( page >= rx_stop ) page = rx_start;
-        if ( page == curr ) break;
-
-        hdr = page_at( page );
-        next = hdr[1];
-        count = (uint16_t)( hdr[2] | ( hdr[3] << 8 ) );
-        /* a frame that is whole, of a length a frame can have, whose
-           next page is in the ring: anything else is a ring the chip
-           lost hold of, and it is started again empty */
-        if ( !( hdr[0] & RSR_PRX ) || count < 4 + NIC_HDRLEN || count > 4 + NIC_MAXFRAME + 4
-                || next < rx_start || next >= rx_stop ) {
-            net_stats.rxerrors++;
-            nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STP );
-            nic_wr( NE_BNRY, rx_start );
-            nic_wr( NE_CR, CR_PAGE1 | CR_RD2 | CR_STP );
-            nic_wr( NE_CURR, (uint8_t)( rx_start + 1 ) );
-            nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STA );
-            break;
-        }
-        len = count - 4;
-        if ( len > NIC_MAXFRAME ) len = NIC_MAXFRAME;   /* the CRC, on a real chip */
-        slot = net_rx_begin();
-        off = ( (uint32_t)page << 8 ) + 4;
-        /* a frame that runs off the end of the ring goes on at rx_start */
-        end = (uint32_t)rx_stop << 8;
-        first = end - off;
-        if ( len > first ) {
-            net_memcpy( slot, (uint8_t *)( win + off ), first );
-            net_memcpy( slot + first, (uint8_t *)( win + ( (uint32_t)rx_start << 8 ) ), len - first );
-        } else {
-            net_memcpy( slot, (uint8_t *)( win + off ), len );
-        }
-        net_rx_commit( len );
-        nic_wr( NE_BNRY, (uint8_t)( next == rx_start ? rx_stop - 1 : next - 1 ) );
-    }
-}
-
-/* THE RING RAN OVER: the DP8390's recovery, as NE2000.SYS has it, and in
-   the datasheet's order.  The chip is stopped, given the 1.6 ms the
-   datasheet asks for to finish a frame on the wire (its reset bit is
-   not a sure sign), the remote count cleared, started in loopback,
-   drained, and taken out of loopback; a transmit the stop cut off is
-   sent again.  Draining with the chip running, as this did before, can
-   leave a real WD8003 or WD8013 not receiving, or lose the frame being
-   sent - and the 8-bit board's ring is only four frames long */
-static void card_overflow( void )
-{
-    int resend;
-
-    net_stats.overflows++;
-    resend = ( nic_rd( NE_CR ) & CR_TXP ) != 0;
-    nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STP );
-    net_delay_us( 1600 );
-    nic_wr( NE_RBCR0, 0 );
-    nic_wr( NE_RBCR1, 0 );
-    if ( resend && ( nic_rd( NE_ISR ) & ( ISR_PTX | ISR_TXE ) ) ) resend = 0;
-    nic_wr( NE_TCR, TCR_LB );
-    nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STA );
-    rx_drain();
-    nic_wr( NE_ISR, ISR_OVW );
-    nic_wr( NE_TCR, 0 );
-    if ( resend ) nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_TXP | CR_STA );
-}
-
+/* the ring (DP8390.C emptying it into NETCORE's queue) and the ring
+   overflow's recovery, in the datasheet's order: the 8-bit board's ring
+   is only four frames long, so a burst while interrupts are held off
+   runs it over */
 int card_service( void )
 {
-    uint8_t  isr;
-    unsigned int n;
-    int      mine = 0;
-
-    for ( n = 0; n < 8; n++ ) {
-        nic_wr( NE_CR, CR_PAGE0 | CR_RD2 | CR_STA );
-        isr = nic_rd( NE_ISR );
-        if ( !( isr & ISR_ALL ) ) break;
-        mine = 1;
-        if ( isr & ISR_OVW ) {
-            card_overflow();
-        } else if ( isr & ( ISR_PRX | ISR_RXE ) ) {
-            nic_wr( NE_ISR, ISR_PRX | ISR_RXE );
-            if ( isr & ISR_RXE ) net_stats.rxerrors++;
-            rx_drain();
-        }
-        if ( isr & ( ISR_PTX | ISR_TXE ) ) {
-            nic_wr( NE_ISR, ISR_PTX | ISR_TXE );
-            if ( isr & ISR_TXE ) net_stats.txerrors++;
-        }
-        if ( isr & ISR_CNT ) nic_wr( NE_ISR, ISR_CNT );
-    }
-    return mine;
+    return dp_service();
 }
 
 const ND_TABLE nd_table = {

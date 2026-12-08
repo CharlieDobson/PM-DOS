@@ -51,6 +51,8 @@ ND_PROBELEN        EQU     D32_DRVSTUB + D32H_SIZE ; what is read to decide:
 NM_BYTES        EQU     0               ; dd - the blocks' payload, bytes
 NM_BLOCKS       EQU     4               ; dd - how many blocks
 NM_LEN          EQU     8
+.ERRNZ  NM_LEN - 8, <ndsv_alloc finds the row by shifting by 3>
+.ERRNZ  (ND_MAX - 1) AND NOT 0FFFFh, <a row does not fit under NDB_TAG>
 
 ;=====================================================================
 ; nd_load - ESI -> the DEVICE= line.
@@ -287,8 +289,9 @@ ndl_entnext:
         mov     [edi+ND_FLAGS],eax
         mov     dword ptr [edi+ND_PARKS],0
         mov     dword ptr [edi+ND_UNPARKS],0
-        ; NOTHING ALLOCATED YET.  The counts go with the row, and a
-        ; driver refused in this row before may have left some behind.
+        ; NOTHING ALLOCATED YET.  The counts go with the row; a driver
+        ; refused in this row before left nothing (nd_freerow), and the
+        ; counts start clean whatever it did.
         mov     eax,[nd_count]
         mov     dword ptr [nd_mem+eax*NM_LEN+NM_BYTES],0
         mov     dword ptr [nd_mem+eax*NM_LEN+NM_BLOCKS],0
@@ -337,7 +340,14 @@ ndl_nounits:
         jmp     ndl_fail
 
 ndl_refused:
+        ; EVERY BLOCK IT TOOK GOES BACK WITH IT, whatever the driver did
+        ; or forgot to do: its NDS_ALLOC blocks carry its row's mark
+        ; (ndsv_alloc), and nothing could reach them once its image was
+        ; gone.  A card driver that failed half way used to leave its
+        ; rings behind until the next boot.
         push    eax                     ; INIT's answer
+        mov     eax,[nd_count]          ; the row INIT ran in
+        call    nd_freerow
         mov     edx,[nd_blk]
         call    arena_free
         pop     eax
@@ -381,6 +391,41 @@ ndl_fail:
         popad
         mov     eax,[nd_err]
         stc
+        ret
+
+;---------------------------------------------------------------------
+; nd_freerow - EAX = a row: every block NDS_ALLOC gave the driver in it
+;              back to the arena (the kernel's blocks marked NDB_TAG +
+;              the row), and its counts to nothing.  For a driver that
+;              refused INIT, whose row is the next one's.  Everything
+;              preserved.
+;---------------------------------------------------------------------
+nd_freerow:
+        pushad
+        mov     dword ptr [nd_mem+eax*NM_LEN+NM_BYTES],0
+        mov     dword ptr [nd_mem+eax*NM_LEN+NM_BLOCKS],0
+        mov     ebx,eax
+        or      ebx,NDB_TAG             ; EBX = the mark
+        mov     esi,ARENA_BASE
+nfw_walk:
+        mov     eax,[esi+MCB_SIG]
+        cmp     eax,SIG_END
+        je      nfw_out
+        cmp     eax,SIG_USED
+        jne     nfw_next
+        cmp     dword ptr [esi+MCB_OWNER],0
+        jne     nfw_next
+        cmp     [esi+MCB_TAG],ebx
+        jne     nfw_next
+        lea     edx,[esi+MCB_LEN]
+        call    arena_free
+nfw_next:
+        add     esi,[esi+MCB_SIZE]      ; bounded at the top, as every
+        add     esi,MCB_LEN             ; walk of the chain is (ARENA.INC)
+        cmp     esi,[arena_top]
+        jb      nfw_walk
+nfw_out:
+        popad
         ret
 
 ;=====================================================================
@@ -467,6 +512,73 @@ ndh_out:
         ret
 
 ;=====================================================================
+; nd_progend - EAX = the owner number of a program that has ended, its
+;              files, memory and locks already gone: every driver whose
+;              flags ask for it (NDTF_ENDS) is told, in loading order,
+;              through its CALL entry - EBX = ND_ENDED, EDI -> a dword
+;              holding the number, ECX = 4, EDX = 0.  With interrupts
+;              on, as a CALL always has them (a stack closing a socket
+;              may send).  The answers are not looked at.  Everything
+;              preserved.
+;
+; From fn4C (a native program: its own 4Ch, ^C, a fault, an Abort),
+; vdm_cleanup (a DOS program, unless it went resident) and dbx_release
+; (a program a debugger held, thrown away).  STACK-15: a socket whose
+; program had gone was held until the machine restarted.
+;=====================================================================
+nd_progend:
+        pushad
+        mov     ebp,eax
+        mov     ecx,[nd_count]
+        mov     esi,OFFSET nd_tab
+npe_next:
+        jecxz   npe_out
+        test    dword ptr [esi+ND_FLAGS],NDTF_ENDS
+        jz      npe_skip
+        mov     [nd_endown],ebp         ; afresh for each: it is the
+        pushad                          ; driver's to read, not to keep
+        mov     ebx,ND_ENDED
+        mov     edi,OFFSET nd_endown
+        mov     ecx,4
+        xor     edx,edx
+        call    nd_callon               ; interrupts on for the call only
+        popad
+npe_skip:
+        add     esi,ND_LEN
+        dec     ecx
+        jmp     npe_next
+npe_out:
+        popad
+        ret
+
+;=====================================================================
+; fF1_clock - 21h/F1h AL=2Dh: the fine time, for any program, a DOS
+;             box's too - registers only (IOS_CLOCK CKF_FINE).
+;             -> EAX = the 18.2 Hz tick count that goes on past
+;                midnight (what NDS_TICKS gives a driver), ECX = how far
+;                into that tick in counts of the timer's 1,193,182 Hz
+;                input (0-65535), EDX = 40:6C at the same moment.
+;                EAX * 65536 + ECX never goes back.  BX = the count's
+;                high word as well: a DOS program is handed sixteen bits
+;                of each register (vdm_result), and reads BX:AX.
+;
+; A program that read the timer itself latched it and read two bytes
+; in three trips through the kernel, any of which a driver reading the
+; timer from an interrupt could come between (SMBTLS.TXT, CRYPTO-8);
+; this reads the two together with interrupts off, and gives the tick
+; count with them.
+;=====================================================================
+fF1_clock:
+        mov     al,CKF_FINE
+        call    dword ptr ds:[IOS_CLOCK]
+        mov     [ebp+F_EAX],eax
+        mov     [ebp+F_ECX],ecx
+        mov     [ebp+F_EDX],edx
+        shr     eax,16
+        mov     [ebp+F_EBX],eax
+        jmp     i21_ok
+
+;=====================================================================
 ; nd_find_flag - EAX = an NDTF_* flag (one bit), EDX = a 0-based index:
 ;                ESI -> the index-th loaded driver whose ND_FLAGS has
 ;                that flag, CF if there is no such row.  Preserves every
@@ -519,6 +631,32 @@ ncr_nofn:
         ret
 
 ;=====================================================================
+; nd_callon - nd_call_row with interrupts ON for the length of the
+;             call, and the caller's flag back afterwards; the driver's
+;             carry is kept.  The same registers.
+;
+; NDRV.INC PROMISES A CALL INTERRUPTS ON, and the drivers were written
+; to it: a card's interrupt and the clock's tick go on while a program's
+; request runs, as they do for the redirector (net_fire).  A program's
+; 21h/F1h AL=25h and AL=26h came in through the INT 21h gate with them
+; off and called the driver so (measured 2026-12-07: 40:6C stood still
+; through a CALL that waited), until this.  Not the WfW bridge's road
+; (brg_entry): Windows' interrupts are not this kernel's to take.
+;=====================================================================
+nd_callon:
+        pushfd
+        sti
+        call    nd_call_row
+        jc      nco_no
+        popfd
+        clc
+        ret
+nco_no:
+        popfd                           ; AX, the driver's error, is kept
+        stc
+        ret
+
+;=====================================================================
 ; brg_entry - the one routine the Windows-for-Workgroups bridge VxD
 ;             (PMDOS.386, step 7) calls, through a CR3 switch into this
 ;             PARKED kernel's own page directory, to reach a loaded
@@ -554,7 +692,15 @@ IFDEF BRG_READCALL
         clc                             ; pop es, cld, mov...): proves the
         ret                             ; arena code survives and is mapped
 ENDIF
+        cmp     ebx,ND_KFN              ; the kernel's notices are not
+        jae     brge_kfn                ; Windows' to send
+        mov     edx,[cur_own]           ; whose: the program that started
+                                        ; Windows, parked under it
         call    nd_call_row             ; ESI = row, EBX/ECX/EDI set -> EAX
+        ret
+brge_kfn:
+        mov     ax,ERR_FUNC
+        stc
         ret
 brg_block:
         ; EDI = the block_req buffer (a linear 1:1 address the VxD mapped);
@@ -620,14 +766,19 @@ fnd_nobuf:
         imul    esi,edx,ND_LEN
         add     esi,OFFSET nd_tab
         mov     ebx,[ebp+F_EBX]
+        cmp     ebx,ND_KFN              ; the kernel's notices: a program
+        jae     fnd_kfn                 ; could end another's sockets
         mov     ecx,[ebp+F_ECX]
         mov     edi,[ebp+F_EDI]
-        call    nd_call_row             ; ESI -> the row, as promised
+        mov     edx,[cur_own]           ; whose call it is
+        call    nd_callon               ; ESI -> the row, as promised
         jc      fnd_said_no
         mov     [ebp+F_EAX],eax
         jmp     i21_ok
 fnd_said_no:
         jmp     i21_fail                ; AX = the driver's error
+fnd_kfn:
+        jmp     i21_unsup
 
 ; NDF_MEM: what the row's driver holds through NDS_ALLOC, as ndsv_alloc
 ; and ndsv_free counted it.  The image itself is ND_SIZE in the row.
@@ -670,7 +821,8 @@ fsk_nobuf:
         mov     ebx,eax                 ; the socket function
         mov     ecx,[ebp+F_ECX]
         mov     edi,[ebp+F_EDI]
-        call    nd_call_row             ; ESI -> the stack's row
+        mov     edx,[cur_own]           ; whose socket call it is
+        call    nd_callon               ; ESI -> the stack's row
         jc      fsk_said_no
         mov     [ebp+F_EAX],eax
         jmp     i21_ok
@@ -703,6 +855,7 @@ nds_table:
         dd      OFFSET ndsv_flagcall             ; NDS_FLAGCALL
         dd      OFFSET ndsv_fpuemu               ; NDS_FPUEMU
         dd      OFFSET ndsv_readfile             ; NDS_READFILE
+        dd      OFFSET ndsv_clock                ; NDS_CLOCK
 IF ($ - nds_table) NE NDS_LEN
         .ERR    <nds_table does not match NDS_LEN in NDRV.INC>
 ENDIF
@@ -711,7 +864,8 @@ ENDIF
 ;--- whatever the running program's strategy is and whoever it is: a
 ;--- driver's memory outlives every program.  The block goes on the
 ;--- count of the driver whose code made the call (nd_whose), which is
-;--- what NDF_MEM reads back for MEM /D.
+;--- what NDF_MEM reads back for MEM /D, and carries that driver's row
+;--- in its tag (NDB_TAG), which is what a refusal frees by.
 ndsv_alloc:
         push    ebx
         mov     ebx,[alloc_strat]
@@ -731,6 +885,10 @@ ndsv_alloc:
         mov     edx,[eax-MCB_LEN+MCB_SIZE]
         add     [esi+NM_BYTES],edx
         inc     dword ptr [esi+NM_BLOCKS]
+        sub     esi,OFFSET nd_mem       ; and marked with its row, which is
+        shr     esi,3                   ; how a refusal finds every block
+        or      esi,NDB_TAG             ; its driver had (nd_freerow)
+        mov     [eax-MCB_LEN+MCB_TAG],esi
 nda_nobody:
         pop     esi
         pop     edx
@@ -808,8 +966,21 @@ ndw_none:
 
 ndsv_print:
         jmp     dword ptr ds:[IOS_CONSTR]
+
+;--- ndsv_ticks - -> EAX: the tick count that goes on past midnight
+;--- (NDS_VERSION 8).  It was 40:6C itself, and every driver that timed
+;--- a wait by it kept its own cure for midnight (TCPIP, NETBEUI,
+;--- SMBFS's DRVSOCK).  A driver that still has one gets a count that
+;--- never wraps at a day, which its cure passes through unchanged.
 ndsv_ticks:
-        jmp     dword ptr ds:[IOS_TICKS]
+        mov     al,CKF_COUNT
+        jmp     dword ptr ds:[IOS_CLOCK]
+
+;--- ndsv_clock - -> EAX = that count, ECX = counts of the timer's input
+;--- into the tick, EDX = 40:6C, read together (IOS_CLOCK CKF_FINE).
+ndsv_clock:
+        mov     al,CKF_FINE
+        jmp     dword ptr ds:[IOS_CLOCK]
 ndsv_bus:
         jmp     dword ptr ds:[IOS_BUS]
 ndsv_irqhook:
@@ -868,6 +1039,7 @@ ndsv_niccall:
         mov     eax,NDTF_NIC
         call    nd_find_flag                    ; ESI -> that NIC's row
         jc      nvl_norow
+        xor     edx,edx                         ; nobody's call: a driver's
         jmp     nd_call_row                     ; EBX, ECX, EDI already set
 nvl_norow:
         mov     ax,ERR_BADDRIVE
@@ -882,10 +1054,10 @@ nvl_norow:
 ndsv_sockcall:
         push    ebx
         mov     eax,NDTF_STACK
-        xor     edx,edx
-        call    nd_find_flag                    ; ESI -> the stack's row
-        pop     ebx
-        jc      nscl_nostack
+        xor     edx,edx                         ; the first, and then EDX = 0
+        call    nd_find_flag                    ; at the CALL: nobody's - a
+        pop     ebx                             ; redirector's socket outlives
+        jc      nscl_nostack                    ; every program
         jmp     nd_call_row                     ; EBX, ECX, EDI already set
 nscl_nostack:
         mov     ax,ERR_GENERAL
@@ -898,7 +1070,7 @@ nscl_nostack:
 ;--- ndsv_sockcall for any flag; the buffer is the caller's kernel memory.
 ndsv_flagcall:
         push    ebx
-        xor     edx,edx
+        xor     edx,edx                         ; the first, and nobody's call
         call    nd_find_flag                    ; ESI -> the driver's row
         pop     ebx
         jc      nfcl_none
@@ -1002,6 +1174,7 @@ nd_total    dd  0                       ; ...and the BSS: what stays
 nd_blk     dd  0                       ; the block
 nd_err      dd  0
 nd_callee   dd  0                       ; an entry, while it runs
+nd_endown   dd  0                       ; ND_ENDED's dword: who ended
 
 ; The probe buffer is read into for every DEVICE= line and holds
 ; nothing between them: below the arena, and not in the file.

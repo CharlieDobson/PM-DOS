@@ -44,6 +44,7 @@ static unsigned int copylen;
 static unsigned int copied;             /* files copied, or listed with /L */
 static unsigned int matched;            /* files the pattern found at all */
 static int          too_long;           /* a path would not fit */
+static int          unlisted;           /* a source directory not read to the end */
 static int          errors;
 static int          error_exit;
 static int          overwrite_all;
@@ -53,29 +54,35 @@ static int          broken;             /* ^C */
 /* the lists                                                           */
 /* ------------------------------------------------------------------ */
 
-static void list_add( ELIST *list, const FINDREC *rec )
+/* 0, or ERR_NOMEM when the list cannot grow: what is listed stays */
+static int list_add( ELIST *list, const FINDREC *rec )
 {
     unsigned int nlen = str_len( rec->name ), alen = str_len( rec->alias );
     unsigned int need = sizeof( ENTRY ) + nlen + 1 + alen + 1;
+    unsigned int cap;
     ENTRY *ent;
     uint8_t *grown;
 
     if ( nlen > 255 ) {
         too_long = 1;
-        return;
+        return 0;
     }
     need = (need + 3) & ~3u;
     if ( list->used + need > list->cap ) {
-        list->cap = list->cap ? list->cap * 2 : 2048;
-        while ( list->used + need > list->cap ) {
-            list->cap *= 2;
+        cap = list->cap ? list->cap * 2 : 2048;
+        while ( list->used + need > cap ) {
+            cap *= 2;
         }
-        grown = (uint8_t *)xalloc( list->cap );
+        grown = (uint8_t *)try_alloc( cap );
+        if ( grown == NULL ) {
+            return ERR_NOMEM;
+        }
         if ( list->used ) {
             mem_cpy( grown, list->buf, list->used );
         }
         xfree( list->buf );
         list->buf = grown;
+        list->cap = cap;
     }
     ent = (ENTRY *)(list->buf + list->used);
     ent->size = rec->size;
@@ -86,6 +93,7 @@ static void list_add( ELIST *list, const FINDREC *rec )
     mem_cpy( ent + 1, rec->name, nlen + 1 );
     mem_cpy( (uint8_t *)(ent + 1) + nlen + 1, rec->alias, alen + 1 );
     list->used += need;
+    return 0;
 }
 
 static ENTRY *list_next( ELIST *list, unsigned int *pos )
@@ -121,8 +129,9 @@ static int search_end( int rc )
 }
 
 /* every entry of "dir" matching "pattern": files, or directories.  0,
-   none included; or the error that stopped the search, with what was
-   found before it on the list */
+   none included; or the error that stopped the search - ERR_NOMEM when
+   the list would not fit in memory - with what was found before it on
+   the list */
 static int list_dir( const char *dir, const char *pattern, int dirs, ELIST *list )
 {
     char spec[PATH_MAX];
@@ -152,7 +161,10 @@ static int list_dir( const char *dir, const char *pattern, int dirs, ELIST *list
         } else if ( rec.attr & (ATTR_DIR | ATTR_VOLUME) ) {
             continue;
         }
-        list_add( list, &rec );
+        rc = list_add( list, &rec );
+        if ( rc != 0 ) {
+            break;
+        }
     } while ( (rc = sys_find_next( handle, &rec )) == 0 );
     sys_find_close( handle );
     return search_end( rc );
@@ -162,17 +174,22 @@ static int list_dir( const char *dir, const char *pattern, int dirs, ELIST *list
 /* errors                                                              */
 /* ------------------------------------------------------------------ */
 
-/* say why, count it, and stop unless /C */
-static int report_error( int code )
+/* say why, count it, and stop unless /C.  The errorlevel is the first
+   error's, except that a full disk's (4) stands over any other. */
+static int report_error( const char *why, int level )
 {
-    out_line( msg_error( code ) );
+    out_line( why );
     errors++;
-    if ( code == ERR_DISKFULL ) {
-        error_exit = EXIT_INIT;
-    } else if ( error_exit == 0 ) {
-        error_exit = EXIT_WRITE;
+    if ( level == EXIT_INIT || error_exit == 0 ) {
+        error_exit = level;
     }
     return opt.cont ? 0 : -1;
+}
+
+/* a DOS error code, said as text */
+static int code_error( int code )
+{
+    return report_error( msg_error( code ), code == ERR_DISKFULL ? EXIT_INIT : EXIT_WRITE );
 }
 
 /* one file went wrong */
@@ -181,15 +198,26 @@ static int file_error( int code, const char *src, const char *dst )
     if ( opt.quiet ) {
         out_msg( M_COPYERR, src, dst );
     }
-    return report_error( code );
+    return code_error( code );
 }
 
-/* a source directory could not be read to the end: its name, which no
-   line has shown yet, and why */
+/* A source directory could not be read to the end: its name, which no
+   line has shown yet, and why.  ERR_NOMEM is a directory too large, with
+   an errorlevel of its own: XCOPY's list of it would not fit in memory,
+   or - on a share - the redirector's would not (SMBFS lists a directory
+   whole at the find-first and answers 8 when its matches pass 65,535 or
+   its memory).  A local find never fails for a directory's size: the
+   kernel walks the entries one by one.  The rest keep their own text and
+   errorlevel 5 - "Too many open files" is the kernel's 32 searches in
+   use, the others a disk's or a network's errors. */
 static int dir_error( int code, const char *dir )
 {
     out_line( dir );
-    return report_error( code );
+    unlisted = 1;
+    if ( code == ERR_NOMEM ) {
+        return report_error( M_DIRBIG, EXIT_DIRBIG );
+    }
+    return code_error( code );
 }
 
 static int check_break( void )
@@ -536,7 +564,8 @@ int copy_run( void )
     if ( broken ) {
         return EXIT_BREAK;
     }
-    if ( matched == 0 && !opt.tree ) {
+    /* nothing matched - unless what was not listed might have */
+    if ( matched == 0 && !opt.tree && !unlisted ) {
         out_msg( M_NOTFOUND, job.pattern, NULL );
     }
     if ( too_long ) {

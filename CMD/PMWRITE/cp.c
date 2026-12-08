@@ -5,7 +5,8 @@
  * page, and the text screen is one too, so text is turned one way when
  * a file is read and the other when it is written or shown.  The
  * tables are CPTAB.C's, a hundred and twenty-eight entries for the
- * upper half of each page; the lower half of every page here is ASCII.
+ * upper half of each page, and the kernel's for the code page in use
+ * (below); the lower half of every page here is ASCII.
  *
  * WHAT A CODE PAGE HAS NOT GOT is written as the nearest thing in
  * ASCII (uni_fallback) - a curly quote as a straight one, a letter
@@ -15,6 +16,7 @@
  * page's sharp s, a section sign as picture 15h.
  */
 #include "fmt.h"
+#include "sys.h"
 
 extern const uint16_t cp_tab_437[128], cp_tab_850[128], cp_tab_852[128], cp_tab_860[128],
                  cp_tab_863[128], cp_tab_865[128], cp_tab_866[128], cp_tab_1250[128],
@@ -34,10 +36,35 @@ static const struct {
 
 #define NPAGES  (sizeof( pages ) / sizeof( pages[0] ))
 
+/* THE CODE PAGE IN USE - the screen's, the keyboard's, a text file's on
+ * this machine - goes through the kernel's own table for it
+ * (sys_cp_table): what COUNTRY.SYS holds for the country and page,
+ * wherever COUNTRY= put the file, so a page with no table here (737,
+ * 857...) is shown and typed too.  Asked once, at the first character:
+ * no code page changes while PMWRITE runs.  For a pair its file has no
+ * table for (MS-DOS's own COUNTRY.SYS has none) the kernel answers with
+ * 437's, which says nothing about any other page: that page keeps the
+ * table here, if there is one.  A kernel from before the call, and
+ * Windows, have no table to give, and the tables here are all there
+ * is, as before. */
+static uint16_t inuse_high[128];        /* the kernel's table... */
+static int      inuse_page;             /* ...for this page; 0 for none */
+static int      inuse_asked;
+
 static const uint16_t *high_of( int codepage )
 {
     unsigned int index;
 
+    if ( !inuse_asked ) {
+        inuse_asked = 1;
+        inuse_page = sys_cp_table( inuse_high );
+        if ( inuse_page != CP_437 && mem_cmp( inuse_high, cp_tab_437, sizeof( inuse_high ) ) == 0 ) {
+            inuse_page = 0;             /* 437's, standing in for a pair without one */
+        }
+    }
+    if ( inuse_page != 0 && codepage == inuse_page ) {
+        return inuse_high;
+    }
     for ( index = 0; index < NPAGES; index++ ) {
         if ( pages[index].page == codepage ) {
             return pages[index].high;

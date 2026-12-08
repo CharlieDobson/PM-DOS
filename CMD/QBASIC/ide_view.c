@@ -479,28 +479,6 @@ void view_word_at( VIEW *view, char *out, unsigned int max )
 /* leaving a line                                                      */
 /* ------------------------------------------------------------------ */
 
-static TOKEN check_toks[256];
-
-/* the names on a line, learnt as spelt there: -> 1 if one changed */
-static int learn_names( const char *text, unsigned int len )
-{
-    int count, i, changed_any = 0, col;
-    const char *msg;
-    unsigned int nlen;
-
-    count = lex_line( text, len, check_toks, 256, &col, &msg );
-    for ( i = 0; i < count; i++ ) {
-        if ( check_toks[i].kind == TK_ID || check_toks[i].kind == TK_LABEL ) {
-            nlen = check_toks[i].len;
-            if ( nlen > 0 && lex_suffix_type( text[check_toks[i].col + nlen - 1] ) != TY_NONE ) {
-                nlen--;
-            }
-            changed_any |= names_learn( text + check_toks[i].col, nlen );
-        }
-    }
-    return changed_any;
-}
-
 /* every line of the program, the module's first, through "fn" */
 static void each_line( void (*fn)( DOC *doc, unsigned int line ) )
 {
@@ -511,36 +489,6 @@ static void each_line( void (*fn)( DOC *doc, unsigned int line ) )
         for ( line = 0; line < ptext.texts[t]->count; line++ ) {
             fn( ptext.texts[t], line );
         }
-    }
-}
-
-static void learn_line( DOC *doc, unsigned int line )
-{
-    LINE *ln = doc_line( doc, line );
-
-    learn_names( ln->text ? ln->text : "", ln->len );
-}
-
-/* a loaded line put in QBasic's form.  No compiler has read it, so the
-   marks the listing goes by (a sign, LINE's -( and DEFINT's A-Z) are
-   put on its tokens first */
-static void relist( DOC *doc, unsigned int line )
-{
-    static char out[MAX_LINE + 64];
-    LINE *ln = doc_line( doc, line );
-    int len, col;
-    const char *msg;
-
-    if ( ln->len == 0 || lex_line( ln->text, ln->len, check_toks, 256, &col, &msg ) < 0 ) {
-        return;
-    }
-    list_mark( check_toks );
-    len = list_line( ln->text, ln->len, check_toks, out, sizeof( out ) );
-    if ( len < 0 ) {
-        return;                                 /* too long once listed: left as it is */
-    }
-    if ( (unsigned int)len != ln->len || mem_cmp( out, ln->text, ln->len ) != 0 ) {
-        doc_set_line( doc, line, out, (unsigned int)len );
     }
 }
 
@@ -558,14 +506,15 @@ static void respell( DOC *doc, unsigned int line )
     if ( ln->len == 0 ) {
         return;
     }
-    count = lex_line( ln->text, ln->len, check_toks, 256, &col, &msg );
+    count = lex_line( ln->text, ln->len, list_toks, LIST_TOKS, &col, &msg );
     for ( i = 0; i < count; i++ ) {
-        if ( check_toks[i].kind != TK_ID && check_toks[i].kind != TK_LABEL ) {
-            continue;
+        if ( (list_toks[i].kind != TK_ID && list_toks[i].kind != TK_LABEL)
+             || !list_is_name( ln->text, list_toks, i ) ) {
+            continue;                           /* (DEFINT's letters are no names) */
         }
-        name = ln->text + check_toks[i].col;
-        nlen = check_toks[i].len;
-        if ( check_toks[i].kind == TK_ID && check_toks[i].kw ) {
+        name = ln->text + list_toks[i].col;
+        nlen = list_toks[i].len;
+        if ( list_toks[i].kind == TK_ID && list_toks[i].kw ) {
             nlen--;                             /* the suffix */
         }
         for ( start = 0; start < nlen; start = end + 1 ) {
@@ -581,12 +530,10 @@ static void respell( DOC *doc, unsigned int line )
 }
 
 /* a program loaded: its names learnt in the order they come, then every
-   line in QBasic's form */
+   line in QBasic's form (LIST.C) */
 void view_learn_program( void )
 {
-    names_reset();
-    each_line( learn_line );
-    each_line( relist );
+    list_loaded_program();
 }
 
 /* SUB name or FUNCTION name, typed in the module: the line goes to a
@@ -681,7 +628,7 @@ int view_leave_line( VIEW *view )
         view_keep_visible( view );
         return 0;
     }
-    if ( learn_names( ln->text, ln->len ) ) {
+    if ( names_learn_line( ln->text, ln->len ) ) {
         /* a name typed in a new case: every line takes the new spelling,
            this one too (it was listed with the old one) */
         doc_set_line( view->doc, line, out, str_len( out ) );

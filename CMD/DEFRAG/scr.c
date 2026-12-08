@@ -1,6 +1,6 @@
 /*
- * SCR.C - the screen in memory, the colours, the keyboard and the
- * mouse.  EDIT's, by way of PMD and SCANDISK, with DEFRAG's colours.
+ * SCR.C - the screen in memory, the colors, the keyboard and the
+ * mouse.  EDIT's, by way of PMD and SCANDISK, with DEFRAG's colors.
  *
  * EVERYTHING IS DRAWN INTO MEMORY FIRST.  The whole screen - the map,
  * the two boxes under it, the menu, whatever box is open - is painted
@@ -10,21 +10,21 @@
  * thousand blocks costs a write for the one that changed.
  *
  * ONE SCREEN, TWO WAYS OF SHOWING IT.  On a text screen the runs of
- * changed cells go to the kernel as characters and colours.  On a
+ * changed cells go to the kernel as characters and colors.  On a
  * graphics screen (DEFRAG /G) each changed cell goes to GFX.C, which
  * paints it - and a cell may then be more than a character: see UI.H.
  * What draws those extras asks gfx_on first and writes plain
  * characters when the screen is text.
  *
- * THE COLOURS ARE MS-DOS DEFRAG'S: white on bright blue, a white line
+ * THE COLORS ARE MS-DOS DEFRAG'S: white on bright blue, a white line
  * along the top and the bottom, boxes that are bright cyan.  Every one
  * of those is a background a text screen does not have until the
- * adapter is told that the top bit of a cell's colours means "bright"
+ * adapter is told that the top bit of a cell's colors means "bright"
  * and not "blink" - which INT 10h/1003h would do, and a native program
  * has no INT 10h.  On a VGA the bit is in the attribute controller's
  * mode register and SCR.C sets it there, and puts it back; on anything
  * else the same screen is drawn in the eight backgrounds there are:
- * blue, grey and cyan.
+ * blue, gray and cyan.
  *
  * THE KEYBOARD AND THE MOUSE arrive through key_get(), which waits, and
  * key_poll(), which does not: a drive that is being optimized looks for
@@ -60,7 +60,7 @@ static int       cur_row, cur_col, cur_kind = CUR_LINE;
 static int       shown_row = -1, shown_col = -1, shown_kind = -1;
 
 /* ------------------------------------------------------------------ */
-/* colours                                                             */
+/* colors                                                              */
 /* ------------------------------------------------------------------ */
 
 #define ATTR_STATUS     6       /* the status port, counted from the CRTC's */
@@ -80,7 +80,7 @@ static void attr_mode_set( unsigned value )
     port_out( ATTR_INDEX, value );
 }
 
-/* VGA text: the top bit of a cell's colours stops meaning "blink".  An
+/* VGA text: the top bit of a cell's colors stops meaning "blink".  An
    EGA cannot be asked what its register holds, so it is left alone. */
 static void blink_off( void )
 {
@@ -124,7 +124,7 @@ static void scr_palette( void )
         pal.dlg_focus = 0xBC;
         pal.err = 0x4F;             /* white on red */
         pal.err_title = 0x4E;
-        pal.btn = 0x70;             /* black on grey */
+        pal.btn = 0x70;             /* black on gray */
         pal.btn_default = 0x71;     /* blue */
         pal.btn_focus = 0xF1;       /* blue on white */
         pal.list_sel = 0x0F;
@@ -136,7 +136,7 @@ static void scr_palette( void )
     pal.desk = 0x1F;                /* white on blue */
     pal.desk_title = 0x1E;
     pal.done = 0x1E;
-    pal.bar = 0x70;                 /* black on grey */
+    pal.bar = 0x70;                 /* black on gray */
     pal.bar_hot = 0x74;
     pal.bar_sel = 0x0F;
     pal.hint = 0x74;
@@ -309,7 +309,7 @@ void scr_fill( int row, int col, int len, int ch, uint8_t attr )
     }
 }
 
-/* other colours for what is there.  A graphics cell loses whatever
+/* other colors for what is there.  A graphics cell loses whatever
    else it was - an edge, a button, a picture - and is its character. */
 void scr_recolor( int row, int col, int len, uint8_t attr )
 {

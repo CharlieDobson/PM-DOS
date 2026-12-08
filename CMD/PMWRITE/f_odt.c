@@ -484,7 +484,7 @@ static const uint32_t odt_hilites[16] = {
     0x000080UL, 0x008080UL, 0x008000UL, 0x800080UL, 0x800000UL, 0x808000UL, 0x808080UL, 0xC0C0C0UL
 };
 
-/* the highlighter nearest a background colour */
+/* the highlighter nearest a background color */
 static int odt_hilite( uint32_t rgb )
 {
     int part, far_off, best = 0x7FFFFFFFL;

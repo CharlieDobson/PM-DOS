@@ -518,7 +518,7 @@ static int read_header( JPEG *jp, IN *src )
             jp->restart = get16( src );
             in_skip( src, (uint32_t)(len > 2 ? len - 2 : 0) );
             break;
-        case 0xEE:                                  /* Adobe's: which colour transform */
+        case 0xEE:                                  /* Adobe's: which color transform */
             if ( len >= 12 ) {
                 in_skip( src, 11 );
                 jp->adobe = get8( src ) + 1;
@@ -595,7 +595,7 @@ IN *flt_dct( IN *src, DICT *parms )
                                                      (uint32_t)jp->comp[index].plane_w * (uint32_t)jp->comp[index].vs * 8 );
     }
     jp->row = (uint8_t *)pool_big( doc.page_pool, (uint32_t)jp->width * (uint32_t)jp->ncomp + 8 );
-    /* Y, Cb, Cr unless something says the samples are already colours */
+    /* Y, Cb, Cr unless something says the samples are already colors */
     jp->transform = (int)dict_int( parms, "ColorTransform", -1 );
     if ( jp->transform < 0 ) {
         if ( jp->adobe ) {

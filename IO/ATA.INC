@@ -100,6 +100,7 @@ ATA_ST_BSY      EQU     80h
 
 ; Error register bits
 ATA_ER_ICRC     EQU     80h             ; an Ultra DMA burst failed its CRC
+ATA_ER_ABRT     EQU     04h             ; the command was refused
 
 ; Device control register (the separate control port)
 ATA_DC_NIEN     EQU     02h             ; stop the drive asserting IRQ
@@ -338,6 +339,14 @@ ENDIF
         jc      ai_next
         or      byte ptr [esi+ATD_FLAGS],ATDF_PRESENT
         inc     dword ptr [ata_count]
+        ; whether it says it has FLUSH CACHE: word 83 bit 12, in a word
+        ; that is valid (bits 15:14 = 01b) - for ata_flush
+        mov     byte ptr [ata_flcap+ebx],0
+        mov     ax,word ptr [ata_idbuf+ATA_ID_CMDSET]
+        and     ax,0D000h
+        cmp     ax,5000h
+        jne     ai_next
+        mov     byte ptr [ata_flcap+ebx],1
 ai_next:
         mov     edi,dword ptr [ata_plog]        ; and how it ended
         mov     al,byte ptr [ata_stage]
@@ -963,6 +972,15 @@ ata_delay:
         ret
 
 ;=====================================================================
+; THE CLOCK RUNS WHILE THE DRIVE WORKS.  A disk transfer inside a DOS
+; call spends nearly all its time in the three waits below, with
+; interrupts off; each look at the drive lets a waiting interrupt in
+; (IO_WINDOW, VTIMER.INC), or the timer's ticks were lost - a third of
+; them on an emulated 486 copying files (2026-12-07, SVC.TXT).  The
+; drives send no interrupt of their own (nIEN).
+;=====================================================================
+
+;=====================================================================
 ; ata_waitbsy - spin until BSY clears.  DX = base port.
 ;               CF set on timeout or a floating bus.
 ;=====================================================================
@@ -978,6 +996,7 @@ awb_lp:
         je      awb_fail
         test    al,ATA_ST_BSY
         jz      awb_ok
+        IO_WINDOW awb_shut
         dec     ecx
         jnz     awb_lp
 awb_fail:
@@ -991,6 +1010,106 @@ awb_ok:
         pop     ecx
         pop     eax
         clc
+        ret
+
+;=====================================================================
+; ata_waitok - ata_waitbsy, and then the drive's answer: CF if BSY never
+;              cleared or the status says ERR or DF.  DX = base port.
+;              Everything preserved.  After the last sector of a write,
+;              after a flush, and after a DMA transfer.
+;=====================================================================
+ata_waitok:
+        call    ata_waitbsy
+        jc      aok_out
+        call    ata_stok
+aok_out:
+        ret
+
+; ata_stok - the status register now: CF if ERR or DF.  DX = base port.
+; Everything preserved.
+ata_stok:
+        push    eax
+        push    edx
+        add     edx,ATA_STATUS
+        in      al,dx
+        pop     edx
+        test    al,ATA_ST_ERR OR ATA_ST_DF      ; clears CF
+        pop     eax
+        jz      ask_out
+        stc
+ask_out:
+        ret
+
+;=====================================================================
+; ata_flush - FLUSH CACHE (E7h) to the device at ESI, DX = its base
+;             port, and its answer.  CF if the flush failed.
+;             Everything preserved.
+;
+; E7h ON EVERY DRIVE, 48-bit ones included.  It empties the whole write
+; cache whatever the drive's size; the EXT form (EAh) differs only in
+; reporting a failing LBA in 48 bits, which nothing here reads - and
+; DOSBox-X advertises the 48-bit feature set, refuses EAh ("Unknown
+; IDE/ATA command EA") and aborts, so after every write there the flush
+; was simply not done.  E7h is the one command both ends agree on.
+;
+; ITS ANSWER COUNTS.  A drive with its write cache on takes a write into
+; the cache and reports a sector it then cannot write at the flush; the
+; flush's status was never read, so that failure was lost.  But E7h is
+; ATA-4's, and many drives of the 486 years have not got it and refuse
+; it: ERR with ABRT and nothing else in the error register, from a drive
+; whose IDENTIFY word 83 does not claim the command (ata_flcap), is "no
+; flush on this drive" - remembered, and E7h not sent to it again.  Any
+; other refusal fails the write.
+;=====================================================================
+ata_flush:
+        push    eax
+        push    ecx
+        call    ata_devno                       ; -> ECX
+        cmp     byte ptr [ata_noflush+ecx],0
+        jne     afl_ok
+        mov     al,ATA_CMD_FLUSH
+        call    ata_cmdout
+        call    ata_waitok
+        jnc     afl_ok
+        push    edx
+        add     edx,ATA_STATUS
+        in      al,dx
+        mov     ah,al
+        sub     edx,ATA_STATUS - ATA_ERROR
+        in      al,dx
+        pop     edx
+        test    ah,ATA_ST_BSY OR ATA_ST_DF      ; never finished, or a fault
+        jnz     afl_bad
+        cmp     al,ATA_ER_ABRT                  ; refused, and nothing more
+        jne     afl_bad
+        cmp     byte ptr [ata_flcap+ecx],0      ; ...by a drive that never
+        jne     afl_bad                         ; said it had the command
+        mov     byte ptr [ata_noflush+ecx],1
+afl_ok:
+        pop     ecx
+        pop     eax
+        clc
+        ret
+afl_bad:
+        pop     ecx
+        pop     eax
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; ata_devno - ESI -> a device's entry -> ECX = its index in ata_devs.
+;---------------------------------------------------------------------
+ata_devno:
+        push    eax
+        push    edx
+        mov     eax,esi
+        sub     eax,OFFSET ata_devs
+        xor     edx,edx
+        mov     ecx,ATD_LEN
+        div     ecx
+        mov     ecx,eax
+        pop     edx
+        pop     eax
         ret
 
 ;=====================================================================
@@ -1014,6 +1133,7 @@ awd_lp:
         test    al,ATA_ST_DRQ
         jnz     awd_ok
 awd_next:
+        IO_WINDOW awd_shut
         dec     ecx
         jnz     awd_lp
 awd_fail:
@@ -2838,6 +2958,7 @@ adr_wait:
         jnz     adr_stop
         test    al,BM_ST_ACTIVE
         jz      adr_stop
+        IO_WINDOW adr_shut
         dec     ecx
         jnz     adr_wait
 adr_stop:
@@ -2857,12 +2978,8 @@ adr_stop:
         jc      adr_bmfault             ; a drive that never came back is
                                         ; not evidence against itself, but
                                         ; there is nothing else to blame
-        push    edx
-        add     edx,ATA_STATUS
-        in      al,dx
-        pop     edx
-        test    al,ATA_ST_ERR OR ATA_ST_DF
-        jnz     adr_drvfault
+        call    ata_stok                ; ERR or DF: the drive's own error
+        jc      adr_drvfault
 
         test    byte ptr [ata_bmst],BM_ST_ERR
         jnz     adr_bmfault
@@ -3417,20 +3534,19 @@ arw_moved:
 arw_written:
 
         ; writes have to be flushed or the drive may lie about being done
+        ;
+        ; AND THE LAST SECTOR'S OWN ANSWER IS READ FIRST.  The wait for
+        ; each sector's DRQ fails on ERR, but after the last one there is
+        ; no next DRQ to wait for: this waited for BSY alone and sent the
+        ; flush, whose clean finish wiped the error, so a write that
+        ; failed on its last sector - a one-sector write on its only one
+        ; - was reported done (WRT.TXT: DEFRAG's root writes to a disk
+        ; that refused them, 2026-12-07).  ata_waitok reads the status.
         cmp     byte ptr [ata_dir],0
         je      arw_advance
-        call    ata_waitbsy
+        call    ata_waitok
         jc      arw_fail
-        ; FLUSH CACHE (E7h) on every drive, 48-bit ones included.  It
-        ; empties the whole write cache whatever the drive's size; the
-        ; EXT form (EAh) differs only in reporting a failing LBA in 48
-        ; bits, which nothing here reads - and DOSBox-X advertises the
-        ; 48-bit feature set, refuses EAh ("Unknown IDE/ATA command EA")
-        ; and aborts, so after every write there the flush was simply
-        ; not done.  E7h is the one command both ends agree on.
-        mov     al,ATA_CMD_FLUSH
-        call    ata_cmdout
-        call    ata_waitbsy
+        call    ata_flush               ; and the flush's own answer
         jc      arw_fail
 
 arw_advance:
@@ -3555,6 +3671,9 @@ ata_usedma   db 0                       ; this chunk, not this device
 ata_p32      db 0                       ; ditto, for the data port width
 ata_bmbad   db  0                       ; the last failure was the engine's
 ata_bmst    db  0                       ; and its status when it ended
+ata_flcap   db  ATA_MAXDEV dup(0)       ; 1: IDENTIFY claims FLUSH CACHE
+ata_noflush db  ATA_MAXDEV dup(0)       ; 1: it refused E7h and never
+                                        ; claimed it - none sent (ata_flush)
 ata_bdone   db  0                       ; ata_biosread has asked the BIOS
             db  0, 0, 0
 ata_nhost   dd  0                       ; controllers in ata_hosts
