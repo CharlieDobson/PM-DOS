@@ -1518,22 +1518,42 @@ GLOL_SIZE       EQU     GLOL_HPRN + DEVH_LEN
 ; Attribute words.  Bit 15 says character device and the rest say what
 ; kind of one.
 ;
-; CON DELIBERATELY DOES NOT SET BIT 4.  That bit means "this console
-; accepts INT 29h", the fast write DOS uses to put a character on the
-; screen without going through the device at all - and PM-DOS reflects
-; INT 29h to an IRET, which SWALLOWS the character.  Claiming the bit
-; would make well-behaved software choose the one path where its
-; output disappears.  It goes back the day INT 29h writes a character.
+; THE WORDS ARE MS-DOS 6.22'S WHERE PM-DOS ANSWERS WHAT EACH BIT PROMISES
+; (measured, KERN3\src\K3D.ASM, 2026-12-09: NUL 8004h, CON 8013h, AUX and
+; COM1-4 8000h, PRN and LPT1-3 A0C0h, CLOCK$ 8008h, its disks 08C2h).
+;
+; CON SETS BIT 4, "this console takes INT 29h", the fast write: a DOS
+; box's INT 29h writes the character (VDM.INC vdm_s29) - it was an IRET
+; that lost it, and the bit was left clear until 2026-12-09 so that no
+; program would choose that path.
+;
+; PRN IS 80C0h, NOT 6.22's A0C0h.  Bits 6 and 7 - the generic IOCTL and
+; its query - are 44h's 0Ch and 10h, which PRN answers (INT21.INC
+; f44_prnioc, f44_qchar).  Bit 13, "output until busy", promises a
+; request a program sends the driver itself through the header, and
+; these headers' entries are a RETF: nothing reaches a driver there.
+; It was 8000h until 2026-12-09.  CLOCK$, COM1-4 and LPT1-3 have no
+; headers of their own here (dev_tab); a critical error on LPTn or COMn
+; shows a copy of PRN's or AUX's with the port's name (CRITERR.INC).
 DEV_ATTR_NUL    EQU     8004h           ; character, and the bit bucket
-DEV_ATTR_CON    EQU     8003h           ; character, is stdin, is stdout
+DEV_ATTR_CON    EQU     8013h           ; character, INT 29h, stdout, stdin
 DEV_ATTR_AUX    EQU     8000h           ; character, and nothing special
-DEV_ATTR_PRN    EQU     8000h
+DEV_ATTR_PRN    EQU     80C0h           ; character, generic IOCTL, query
 DEV_ATTR_CHAR   EQU     8000h           ; the bit that says which kind
 DEV_ATTR_IOCTL  EQU     4000h           ; takes IOCTL read and write (02h-05h)
 DEV_ATTR_OCRM   EQU     0800h           ; wants to hear about opens and closes
 DEV_ATTR_GENIOCTL EQU   0040h           ; takes the generic IOCTL (0Ch/0Dh)
 DEV_ATTR_BIG    EQU     0002h           ; block only: understands a 32-bit
                                         ; sector number in a request packet
+DEV_ATTR_QUERY  EQU     0080h           ; takes the generic IOCTL's query
+                                        ; (44h 10h/11h)
+; What 4409h answers for a drive (INT21.INC f44_remote), as MS-DOS 6.22
+; answers with its drivers' words: the kernel's own disks as IO.SYS's
+; disk driver - open, close and removable media (4408h), the query
+; (4411h), the generic IOCTL (440Dh-440Fh), 32-bit sectors - and a
+; 32-bit driver's unit (RAMDISK.SYS) as RAMDRIVE.SYS's header says.
+DEV_ATTR_DISK   EQU     DEV_ATTR_OCRM OR DEV_ATTR_QUERY OR DEV_ATTR_GENIOCTL OR DEV_ATTR_BIG
+DEV_ATTR_D32    EQU     DEV_ATTR_OCRM
 
 ;---------------------------------------------------------------------
 ; THE REQUEST PACKET - how a loaded driver is spoken to.
@@ -2999,7 +3019,10 @@ IOS_CLOCK       EQU     IOSVC + 128h            ; AL = a CKF_* function: the
 ;                   (CKF_HOUR) is midnight, by more a clock being set
 ;                   (no time); parked, a move of more than an hour
 ;                   either way is what the clock chip says has passed
-;                   since the park.  Starts at 40:6C at boot, wraps at 2^32
+;                   since the park, a step forward of more than a
+;                   second goes no further than the chip, and days the
+;                   chip saw go by in a park are added at its end
+;                   (VTIMER.INC ck_cap, ck_days).  Starts at 40:6C at boot, wraps at 2^32
 ;                   (seven years).  Compare two by difference.
 ;                   Everything else preserved
 ;   CKF_FINE     -> EAX = that count, ECX = how far into the tick, in
@@ -3013,9 +3036,18 @@ IOS_CLOCK       EQU     IOSVC + 128h            ; AL = a CKF_* function: the
 ;                   /01h's job - and CKF_COUNT does not move.  CF for a
 ;                   count that is not a time of day.  Everything
 ;                   preserved
+;   CKF_PARKSET  EDX = the flat address of a byte the parked DOS sets
+;                   CK_CLKSET in when a DOS box sets DATE or TIME (the
+;                   handoff block's RMH_FLAGS, DOS\PARK.INC), or 0: at
+;                   the end of that park the days the clock chip says
+;                   went by are not counted when it is set.  For the
+;                   next park only.  Everything preserved (since
+;                   2026-12-08; an older PMIO.SYS answers CF)
 CKF_COUNT       EQU     0
 CKF_FINE        EQU     1
 CKF_SETBIOS     EQU     2
+CKF_PARKSET     EQU     3
+CK_CLKSET       EQU     80h                     ; RMDOS.INC's RMHF_CLKSET
 CKF_HOUR        EQU     65543                   ; TICKS_PER_DAY / 24, rounded up
 
 ; Two 21h/F1h calls for any program, a DOS box's too (DOS\INT21.INC):
@@ -3960,6 +3992,21 @@ ERR_NOTSAME     EQU     11h                     ; not same device (56h)
 ERR_EXISTS      EQU     80                      ; file already exists
 ERR_FAIL24      EQU     83                      ; 59h's code after INT 24h
                                                 ; was answered Fail
+ERR_BADACCESS   EQU     12                      ; invalid access code (3Dh)
+ERR_WRPROT      EQU     19                      ; write protect: INT 24h's
+                                                ; code 0, and 59h's code for
+                                                ; any question is INT 24h's
+                                                ; plus this (crit_raise)
+ERR_NOTRDY      EQU     21                      ; not ready - a redirector's
+                                                ; answer for a listing that
+                                                ; broke off, which the kernel
+                                                ; makes the critical error
+                                                ; (NETFS.INC, net_crit)
+ERR_NOTDOS      EQU     26                      ; not a DOS disk
+ERR_NETBUSY     EQU     54                      ; network busy - a redirector's
+                                                ; answer for a server that is
+                                                ; gone; 59h's code, behind the
+                                                ; call's own (err_narrow)
 ERR_NOTSUP      EQU     50                      ; request not supported - DOS's
                                                 ; "network request not supported",
                                                 ; and F1h AL=0Fh's answer for a
@@ -4000,9 +4047,17 @@ ERR_GENERAL     EQU     1Fh                     ; general failure - what DOS
 ; raises one and the handler that answers it.
 ;
 ; AH carries the flags below, AL the failing drive (0 = A:), DI the
-; error code, and ESI the device header - DOS passed BP:SI and a flat
-; pointer is the same address, so EBP is left zero.  The handler
-; answers in AL with one of the CERR_* values.
+; error code, and ESI the device header - DOS passed BP:SI; EBP is left
+; zero.  The handler answers in AL with one of the CERR_* values.
+;
+; ESI FOR A NATIVE PROGRAM'S HANDLER is an offset in its own slot: the
+; kernel copies the header (DEVH_LEN bytes: the attribute word at
+; DEVH_ATTR, bit 15 set for a character device; the eight-character
+; name at DEVH_NAME) onto the handler's stack just above its IRETD
+; frame, so ESI = ESP + 12 at entry and the copy lasts until the IRETD
+; (RING3.INC, rt_here).  The kernel's own flat address of the header
+; would be one the program cannot read.  A disk's header is the block
+; stand-in: attributes 0, the number of drives where a name would be.
 ;---------------------------------------------------------------------
 CE_WRITE        EQU     01h             ; clear = read, set = write
 CE_AREA_FAT     EQU     02h             ; bits 2-1: 0 DOS, 1 FAT,
@@ -5386,6 +5441,9 @@ DEV_LOADED      EQU     4                       ; anything a DEVICE= line put
                                                 ; in dl_tab, which is why the
                                                 ; unit byte is a byte and not
                                                 ; a port number here
+CPN_CHAR        EQU     DEV_CON                 ; crit_prn's DL for one
+                                                ; character on its own (^P's
+                                                ; echo, 05h): CRITERR.INC
 DEV_EMM         EQU     5                       ; EMMXXXX0, and only when there
                                                 ; is expanded memory to find.
                                                 ; It needs no code in dev_out

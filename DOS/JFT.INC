@@ -398,6 +398,8 @@ jp_nomem:
         mov     word ptr [ebp+F_EAX],ERR_NOMEM
 jp_err:
         or      dword ptr [ebp+F_FLAGS],FL_CF
+        mov     ax,word ptr [ebp+F_EAX]
+        call    err_note                ; and 59h says so (INT21.INC)
         popad
         stc
         ret
@@ -447,8 +449,10 @@ jq_full:
         ; No room in the program's table: the file it just opened is
         ; closed again and the open fails, exactly as DOS fails it.
         call    jft_release
-        mov     word ptr [ebp+F_EAX],ERR_NOHANDLES
+        mov     ax,ERR_NOHANDLES
+        mov     word ptr [ebp+F_EAX],ax
         or      dword ptr [ebp+F_FLAGS],FL_CF
+        call    err_note
         jmp     short jq_out
 
 ;=====================================================================

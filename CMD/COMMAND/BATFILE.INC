@@ -763,11 +763,10 @@ for_setcp:
         lodsb
         or      al,al
         jz      for_syntax
-        cmp     byte ptr [bat_quotes],0 ; in a batch file a ')' in quotes
-        je      for_setnq               ; is part of an item, and a quote
-        cmp     al,'"'                  ; never closed takes the ')' with
-        jne     for_setnq               ; it: "Syntax error", as Windows
-        xor     ah,1                    ; 98's FOR says
+        cmp     al,'"'                  ; a ')' in quotes is part of an
+        jne     for_setnq               ; item, and a quote never closed
+        xor     ah,1                    ; takes the ')' with it: "Syntax
+                                        ; error", as Windows 98's FOR says
 for_setnq:
         or      ah,ah
         jnz     for_setkeep
@@ -807,17 +806,15 @@ for_icp:
         mov     al,[si]
         or      al,al
         jz      for_iend
-        cmp     byte ptr [bat_quotes],0 ; a batch file's item: quotes group
-        je      for_inq                 ; and are dropped, and a quoted
-        cmp     al,'"'                  ; pattern is still one - Windows
-        jne     for_iq                  ; 98's FOR %%F IN ("*.TXT") lists
-        xor     ah,1                    ; the files
+        cmp     al,'"'                  ; quotes in an item group and are
+        jne     for_iq                  ; dropped, and a quoted pattern is
+        xor     ah,1                    ; still one - Windows 98's FOR %%F
+                                        ; IN ("*.TXT") lists the files
         inc     si
         jmp     for_icp
 for_iq:
         or      ah,ah
         jnz     for_itake
-for_inq:
         call    is_dl
         je      for_iend
 for_itake:

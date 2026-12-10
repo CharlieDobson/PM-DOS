@@ -213,8 +213,8 @@ n2_ok:
 ; (SATTRIB), the first match into SEARCHBUF (as DOS points the DTA).
 ;---------------------------------------------------------------------
 n2_findfirst:
-        call    n2_reqzero
-        mov     dword ptr [n2_req+NR_OP],REDIR_FINDFIRST
+        mov     al,REDIR_FINDFIRST
+        call    n2_reqop
         ; the path, after the "X:" prefix, out of the SDA - by
         ; n2_setpath, as every other call's is.  This had an older
         ; copy of that loop whose NUL, for a name of 260 characters,
@@ -234,7 +234,15 @@ n2_findfirst:
         ; straight back (DOS4SRC dos\search.asm), so it has to be DOS's
         ; own - nothing matched 18, as on a disk, and a directory that is
         ; not there 3.  This said 2 for both, and for "O:\" (18 too).
+        ; A LISTING THAT BROKE OFF (21) is the critical error "not ready",
+        ; reading, Retry and Fail, as the kernel's net_find raises it and
+        ; Microsoft's redirector does (rd_ncrit): a Retry lists again, a
+        ; Fail is 83, which the client makes 18 (rd_netout).  Anything
+        ; else - 54 for a server that is gone - goes back as it is, for
+        ; the client to narrow.
 nff_nofile:
+        cmp     ax,ERR_NOTRDY
+        je      nff_broke               ; RMNET3.INC
         cmp     ax,ERR_NOFILE
         jne     n2_fail                 ; 3, or the driver's own reason
         mov     ax,N2_ERR_NOMORE
@@ -251,8 +259,8 @@ n2_findnext:
         test    eax,eax                                 ; no listing is that long
         js      nfn_nomore
         mov     [n2_saveidx],eax
-        call    n2_reqzero
-        mov     dword ptr [n2_req+NR_OP],REDIR_FINDNEXT
+        mov     al,REDIR_FINDNEXT
+        call    n2_reqop
         mov     eax,[n2_savegen]
         mov     dword ptr [n2_req+NR_GEN],eax
         mov     eax,[n2_saveidx]
@@ -274,10 +282,10 @@ nfn_nomore:
 n2_diskinfo:
         push    esi
         push    edi
-        call    n2_reqzero
-        mov     dword ptr [n2_req+NR_OP],REDIR_INFO
+        mov     al,REDIR_INFO
+        call    n2_reqop
         call    n2_do
-        jc      ndi_guess
+        jc      ndi_why                         ; RMNET3.INC
         mov     eax,dword ptr [n2_req+NR_COUNT]         ; sectors per unit
         mul     dword ptr [n2_req+NR_RESULT]            ; x bytes per sector
         jc      ndi_guess
@@ -333,7 +341,7 @@ n2c_out:
 ; (REDIR_ISDIR); DOS makes it the drive's current directory when it is.
 ;---------------------------------------------------------------------
 n2_chdir:
-        mov     dword ptr [n2_pathfn],REDIR_ISDIR
+        mov     al,REDIR_ISDIR
         jmp     n2_pathop
 
 ;---------------------------------------------------------------------
@@ -345,13 +353,13 @@ n2_chdir:
 ; answers 0 or an access error, which becomes the DOS error in AX.
 ;---------------------------------------------------------------------
 n2_delete:
-        mov     dword ptr [n2_pathfn],REDIR_DELETE
+        mov     al,REDIR_DELETE
         jmp     n2_pathop
 n2_mkdir:
-        mov     dword ptr [n2_pathfn],REDIR_MKDIR
+        mov     al,REDIR_MKDIR
         jmp     n2_pathop
 n2_rmdir:
-        mov     dword ptr [n2_pathfn],REDIR_RMDIR
+        mov     al,REDIR_RMDIR
         jmp     short n2_pathop
 
 ;---------------------------------------------------------------------
@@ -363,11 +371,10 @@ n2_rmdir:
 ; (2026-11-26).  110Eh, setting them, is in RMNET3.INC.
 ;---------------------------------------------------------------------
 n2_getattr:
-        mov     dword ptr [n2_pathfn],REDIR_GETATTR
-n2_pathop:
-        call    n2_reqzero
-        mov     eax,[n2_pathfn]
-        mov     dword ptr [n2_req+NR_OP],eax
+        mov     al,REDIR_GETATTR
+n2_pathop:                              ; AL = the REDIR_* op
+        mov     byte ptr [n2_pathfn],al         ; (the dword's rest stays 0)
+        call    n2_reqop
         call    n2_setpath
         call    n2_do                           ; AX = why, on failure
         jc      n2_fail
@@ -384,8 +391,8 @@ n2_pathop:
 ; One REDIR_RENAME op; the driver moves it within the share.
 ;---------------------------------------------------------------------
 n2_rename:
-        call    n2_reqzero
-        mov     dword ptr [n2_req+NR_OP],REDIR_RENAME
+        mov     al,REDIR_RENAME
+        call    n2_reqop
         call    n2_setpath                      ; SD_WFP+2 -> NR_PATH (old)
         ; the new name: SD_RENWFP+2 -> NR_SHARE
         push    si
@@ -583,7 +590,13 @@ nrb_out:
 ;--- n2_rwtrip - EBX = REDIR_READ or REDIR_WRITE, EAX = n2_rwbuf's
 ;--- address: the request for n2_chunk bytes at the position plus what is
 ;--- done, sent.  -> EAX = what the driver moved, never more than
-;--- n2_chunk; ZF when nothing (the bridge, the server, or a 0).  ECX lost.
+;--- n2_chunk, ZF when that is 0; or CF and AX = why the trip failed (the
+;--- bridge, the server - n2_do).  ECX lost.
+;---
+;--- A FAILED TRIP IS THE CALL'S FAILURE, as a redirector's read and
+;--- write fail under MS-DOS: until 2026-12-08 it was taken for the end
+;--- of the file (a read) or a full disk (a write), and a read on a
+;--- handle whose server had gone answered "nothing left" with no error.
 n2_rwtrip:
         push    eax
         call    n2_reqzero
@@ -598,14 +611,14 @@ n2_rwtrip:
         pop     eax
         mov     dword ptr [n2_req+NR_BUFPTR],eax
         call    n2_do
-        mov     eax,0                                   ; (MOV: the carry stays)
-        jc      nrt_out
+        jc      nrt_fail                                ; AX = why
         mov     eax,dword ptr [n2_req+NR_RESULT]
         cmp     eax,[n2_chunk]                          ; never more than was asked:
         jbe     nrt_out                                 ; the copies are sized by it
         mov     eax,[n2_chunk]
 nrt_out:
-        or      eax,eax
+        or      eax,eax                                 ; (CF clear)
+nrt_fail:
         ret
 
 ;---------------------------------------------------------------------
@@ -623,6 +636,7 @@ nrd_loop:
         call    n2_rwbuf
         mov     ebx,REDIR_READ
         call    n2_rwtrip                               ; -> EAX = bytes read
+        jc      nrd_fail                                ; RMNET3.INC
         jz      nrd_end
         cmp     dword ptr [n2_dmax],0
         jne     nrd_moved                               ; already in the caller's buffer
@@ -664,8 +678,8 @@ n2_write:
         ; which the driver turns into the server's end of file, and the
         ; file's size is the position after it.  Until 2026-11-30 nothing
         ; was sent and the file kept its length.
-        call    n2_reqzero
-        mov     dword ptr [n2_req+NR_OP],REDIR_WRITE
+        mov     al,REDIR_WRITE
+        call    n2_reqop
         mov     eax,[n2_handle]
         mov     dword ptr [n2_req+NR_HANDLE],eax
         mov     eax,[n2_pos]
@@ -702,6 +716,7 @@ nwr_buf:
         call    n2_rwbuf
         mov     ebx,REDIR_WRITE
         call    n2_rwtrip                               ; -> EAX = bytes written
+        jc      nwr_fail                                ; RMNET3.INC
         jz      nwr_end
         add     [n2_done],eax
         cmp     eax,[n2_chunk]
@@ -986,9 +1001,15 @@ n2in_no:
         ret
 
 ;---------------------------------------------------------------------
+; n2_reqop - n2_reqzero, and NR_OP = AL: every op is below 256.  Ten
+; sites wrote a dword of op after the clearing until 2026-12-08.
 ; n2_reqzero - clear n2_req and set NR_DRIVE from n2_letter.  The caller
 ; sets NR_OP.  Registers kept.
 ;---------------------------------------------------------------------
+n2_reqop:
+        call    n2_reqzero
+        mov     byte ptr [n2_req+NR_OP],al
+        ret
 n2_reqzero:
         push    eax
         push    cx

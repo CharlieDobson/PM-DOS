@@ -111,7 +111,10 @@ ky_pending:
         or      esi,esi
         jz      kyp_none
         push    esi
+        cmp     byte ptr [echo_flag],0  ; ECHO OFF hides the prompt here
+        je      kyp_noprompt            ; too (get_line)
         call    put_prompt
+kyp_noprompt:
         pop     esi
         mov     edi,OFFSET cmd_buf + 2
         xor     ecx,ecx

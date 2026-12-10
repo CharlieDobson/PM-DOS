@@ -588,9 +588,10 @@ extern TOKEN list_toks[LIST_TOKS];  /* lexing room, for a line at a time */
 int   list_loaded_line( const char *text, unsigned int len, char *out, unsigned int max ); /* -1: keep it */
 void  list_loaded_program( void );  /* a program loaded: names learnt, lines in form */
 void  names_reset( void );
-int   names_learn( const char *name, unsigned int len ); /* 1 = its spelling changed */
 int   names_learn_line( const char *text, unsigned int len ); /* 1 = a spelling changed */
 const char *names_spelling( const char *name, unsigned int len );
+unsigned int names_part( const char *text, unsigned int len );  /* the first name in a
+                            name token: all of it, or a record's name before its dot */
 
 /* ------------------------------------------------------------------ */
 /* numbers                                                             */

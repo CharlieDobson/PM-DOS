@@ -1705,7 +1705,7 @@ wlink form raw bin name ..\BIN\TESTS\WINTEST.COM file wintest.obj order clname C
 cd ..
 
 echo === SDSTAT.COM (what the SMARTDRV interface answers) ===
-rem For a DOS box under Windows, where RMDOS's own cache answers INT
+rem For a DOS box under Windows, where RMCACHE.SYS's cache answers INT
 rem 2Fh 4A10h; against a real SMARTDRV 4.x it prints the same lines,
 rem which is the comparison.  See DOS\RMCACHE.INC.
 cd TOOLS
@@ -1754,6 +1754,23 @@ cd DOS
 wasm -q -i=..\INC rmcd.asm                         || goto :fail
 wlink form raw bin option offset=0x0 name ..\BIN\RMCD.SYS file rmcd.obj || goto :fail
 cd ..
+
+echo === RMCACHE.SYS (the disk cache while Windows has the machine) ===
+rem RMDOS's sector cache and SMARTDRV's INT 2Fh 4A10h, a file of its own
+rem since 2026-12-09: the park loads it into a block after RMDOS's 64K
+rem and RMCD.SYS's room, its tables after it in the same block, and
+rem RMDOS calls it through a table of far entries.  Without it there is
+rem no cache under Windows.  A raw image from offset 0.  See
+rem DOS\RMCACHE.ASM and DOS\RMCLINK.INC.
+cd DOS
+wasm -q -i=..\INC rmcache.asm                      || goto :fail
+wlink form raw bin option offset=0x0 name ..\BIN\RMCACHE.SYS file rmcache.obj || goto :fail
+cd ..
+rem Its block is conventional memory in every DOS box under Windows, with
+rem the tables, all in one segment: 4096 is RCC_IMGMAX (INC\RMDOS.INC),
+rem the most image that leaves room for the largest cache's tables
+rem (RMC_MAXKB).  RMCACHE.ASM and the park check the same number.
+TOOLS\FSIZE.EXE -max 4096 BIN\RMCACHE.SYS "RCC_IMGMAX: room for the largest cache's tables after it in one segment" || goto :fail
 
 echo === RMTEST.COM (a DOS program with no PM-DOS underneath it) ===
 rem Runs on RMDOS, in real mode, after the handover.  Every INT 21h it
@@ -2840,7 +2857,7 @@ TOOLS\MKDISK.EXE IMAGES\PMDOS.IMG BIN\BOOT.BIN -nolfn BIN\PMIO.SYS BIN\PMDOS.SYS
     BIN\FDISK.EXE BIN\MOUNT.EXE BIN\CACHE.EXE BIN\UNDELETE.EXE BIN\CDEX.EXE BIN\MOVE.EXE BIN\DELTREE.EXE BIN\TREE.EXE BIN\ATTRIB.EXE BIN\CHKDSK.EXE BIN\LABEL.EXE BIN\XCOPY.EXE BIN\EDIT.EXE ^
     BIN\FC.EXE BIN\FIND.EXE BIN\DISKCOPY.COM BIN\DISKCOMP.COM BIN\ISAPNP.EXE BIN\SHUTDOWN.EXE BIN\PMD.EXE BIN\DOSSHELL.EXE BIN\SCANDISK.EXE BIN\DEFRAG.EXE ^
     BIN\KEYB.COM BIN\COUNTRY.SYS BIN\KEYBOARD.SYS BIN\USB.EXE BIN\SETVER.EXE BIN\ANSI.SYS BIN\RAMDISK.SYS BIN\X87EMU.SYS ^
-    BIN\RMDOS.SYS BIN\RMCD.SYS README.TXT DISK\CONFIG.SYS DISK\SCANDISK.INI DISK\AUTOEXEC.BAT || goto :fail
+    BIN\RMDOS.SYS BIN\RMCD.SYS BIN\RMCACHE.SYS README.TXT DISK\CONFIG.SYS DISK\SCANDISK.INI DISK\AUTOEXEC.BAT || goto :fail
 
 rem === PMDOS2.IMG - the help disk (HELP.IMG until 2026-10-25) ===
 rem HELP.EXE and HELP.HLP, which is 200K of text: the boot floppy was

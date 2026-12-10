@@ -397,6 +397,26 @@ cd_raise:
         call    bios2log                ; the handler speaks A: = 0
         call    crit_raise
 
+        ; A MEDIUM THAT TAKES NO WRITES, answered Fail: what is owed to it
+        ; goes too, at the next commit (dos_commit).  A write-protected or
+        ; absent diskette refuses every write, and MS-DOS 6.22 asks once
+        ; and nothing more - not about the FAT and directory sectors the
+        ; same call left owed, which this asked about one by one when the
+        ; program ended (KERN3.TXT, A2).  A sector that will not write on
+        ; a disk that takes the rest keeps its own question.
+        cmp     al,CERR_FAIL
+        jne     cd_asked
+        cmp     byte ptr [dio_wr],0
+        je      cd_asked
+        cmp     edi,CERR_WRPROT
+        je      cd_drop
+        cmp     edi,CERR_NOTREADY
+        jne     cd_asked
+cd_drop:
+        mov     ah,[dio_drv]
+        inc     ah
+        mov     [crit_dropwr],ah        ; the BIOS unit, plus 1
+cd_asked:
         pop     edi
         pop     esi
         pop     edx
@@ -508,7 +528,8 @@ ca_out:
 ;
 ; ALL FOUR ANSWERS, as MS-DOS 6.22 offers them for a character device
 ; (measured, SVC\src\P24B.ASM, 2026-12-07: AH = BFh for a write - the
-; device bit, all three answers, the data area and the write bit).
+; device bit, all three answers, the data area and the write bit) -
+; while ^P's echo is off; with it on, Abort and Retry (crit_chrok).
 ; Until then Fail was not offered here, because dev_out has no error
 ; return; but 40h has one, and on MS-DOS a Fail ends the write with CF
 ; set and AX = 5 - fn40 now sees it (crit_nfail moves) and says so.
@@ -527,13 +548,39 @@ crit_dev:
         mov     edi,CERR_GENERAL        ; a driver inventing its own
 cdv_code:
         and     ah,CE_WRITE
-        or      ah,CE_CHARDEV OR CE_IGNORE_OK OR CE_RETRY_OK OR CE_FAIL_OK OR CE_AREA_DATA
+        call    crit_chrok
         call    crit_chr
         pop     edi
         pop     esi
         pop     edx
         pop     ecx
         pop     ebx
+        ret
+
+;---------------------------------------------------------------------
+; crit_chrok - AH = CE_WRITE for a write, 0 for a read -> AH = INT 24h's
+;              AH for a character device: the device bit, the data area,
+;              Retry - and Ignore and Fail only while ^P's echo is off.
+;              Everything else kept.
+;
+; THE PRINTER ECHO AS IT IS WHEN THE REQUEST FAILS, as MS-DOS 6.22
+; chooses (measured, KERN3\src\K3QC.ASM and K3Q.ASM, 2026-12-09): with
+; the echo on, every character device's question - the echo's own, a 40h
+; to COM2 or LPT2, a loaded driver's - offers Abort and Retry (AH 97h for
+; a write); with it off, all four (BFh).  Ctrl+P typed at the question
+; turns the echo over, so the Retry after it is asked about the other
+; way: the echo's question goes two, four, two, four answers.  Until
+; 2026-12-09 the echo's question was Abort and Retry for its whole retry
+; chain, and every other device's all four.  Inside a handler no question
+; is asked at all (crit_raise), so MS-DOS's "all four in an INT 24h" has
+; nothing to change here.
+;---------------------------------------------------------------------
+crit_chrok:
+        or      ah,CE_CHARDEV OR CE_RETRY_OK OR CE_AREA_DATA
+        cmp     byte ptr [prn_echo],0
+        jne     cck_out
+        or      ah,CE_IGNORE_OK OR CE_FAIL_OK
+cck_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -593,41 +640,64 @@ crit_hdrback:
 ; FFh, md_lpt) is 0Ch, "general failure", at once.
 ;
 ; THE SERIAL PORT IS ONLY SENT THE BYTE, and a time-out is 0Ah.
+;
+; ONE CHARACTER ON ITS OWN - ^P's echo (pe_char) and 05h, which pass DL
+; = CPN_CHAR - IS TWO REQUESTS, as MS-DOS 6.22's RAWOUT2 makes it (an
+; output status, then the write), and each is asked about: a status that
+; is an error asks, Retry asks the printer again, Fail sends nothing, and
+; Ignore sends the byte anyway; a byte that is then refused asks again,
+; and Retry sends that byte again.  Measured (KERN3\src\K3QC.ASM, K3Q.ASM,
+; 2026-12-09): one 05h to a printer that is not there, answered Ignore,
+; is asked about twice, and answered Fail once.  A WRITE TO PRN (40h; DL
+; = DEV_PRN) is one request on MS-DOS - its driver looks at the status
+; itself - and one question each time the byte is refused, Retry starting
+; from the status again.  Until 2026-12-09 the echo and 05h were the same.
+; (CPN_CHAR is in PMDOS.INC.)
 ;=====================================================================
 crit_prn:
         pushad
         movzx   esi,dh                  ; the port, which md_lpt does not keep
         movzx   edi,al                  ; the byte
-cpn_byte:
+cpn_stat:
         mov     ebp,2                   ; two goes
 cpn_go:
         mov     ah,02h                  ; the status
         mov     edx,esi
         call    md_lpt
         call    lpt_err
-        jc      cpn_again
+        jnc     cpn_send
+        dec     ebp
+        jnz     cpn_go
+        movzx   ecx,al
+        mov     eax,GLOL_HPRN
+        call    crit_bios               ; the status is an error
+        cmp     al,CERR_RETRY
+        je      cpn_stat
+        cmp     byte ptr [esp+20],DEV_PRN       ; the DL pushed
+        je      cpn_out                 ; a write to PRN: the byte is done with
+        cmp     al,CERR_IGNORE
+        jne     cpn_out                 ; one character, Failed: not sent
+cpn_send:
         mov     eax,edi
         mov     ah,00h                  ; the byte
         mov     edx,esi
         call    md_lpt
+        mov     ecx,CERR_GENERAL
         cmp     ah,0FFh
-        je      cpn_break
+        je      cpn_refused             ; MODE's retrying, ended by Break
         call    lpt_err
         jnc     cpn_out
         test    ah,01h
         jz      cpn_out                 ; taken: no time-out
-cpn_again:
-        dec     ebp
-        jnz     cpn_go
         movzx   ecx,al
-        jmp     short cpn_ask
-cpn_break:
-        mov     ecx,CERR_GENERAL
-cpn_ask:
+cpn_refused:
         mov     eax,GLOL_HPRN
         call    crit_bios
         cmp     al,CERR_RETRY
-        je      cpn_byte
+        jne     cpn_out
+        cmp     byte ptr [esp+20],DEV_PRN
+        je      cpn_stat                ; a write to PRN: from the status again
+        jmp     short cpn_send          ; one character: the byte again
 cpn_out:                                ; sent, Ignored or Failed
         popad
         ret
@@ -680,17 +750,54 @@ lpe_time:
 
 ;--- crit_bios - the critical error for PRN or AUX, a write: ECX = the
 ;--- code, EAX = the header's offset in the low DOS data (GLOL_HPRN,
-;--- GLOL_HAUX).  -> AL = the answer.  Everything else preserved: a
-;--- Retry starts again from the port and the byte in ESI and EDI.
+;--- GLOL_HAUX).  -> AL = the answer.  Everything else preserved: a Retry
+;--- starts again from the port and the byte in ESI and EDI.  The answers
+;--- offered are crit_chrok's.
+;---
+;--- LPT2, LPT3 AND COM2-COM4 ARE NAMED, as MS-DOS's own headers name
+;--- them ("Write fault error writing device LPT2"): the low DOS data has
+;--- PRN's and AUX's alone, so their header is copied to crit_init's
+;--- second one, below 1MB, and given the port's name.  Until 2026-12-08
+;--- a refusal on LPT2 showed PRN.  ESI = the port (0 = LPT1 or COM1).
 crit_bios:
         push    ebx
         push    edx
         push    esi
         push    edi
+        push    eax
+        mov     ah,CE_WRITE
+        call    crit_chrok              ; AH = the flags
+        mov     dl,ah
+        pop     eax
+        push    edx                             ; DL = the flags
+        mov     edx,esi                         ; the port
         lea     esi,[eax+DOSDATA]
         lea     ebx,[eax+DOSDATA_SEG*65536]
+        or      edx,edx
+        jz      cbi_hdr                         ; PRN or AUX itself
+        mov     edi,[crit_chrflat]
+        or      edi,edi
+        jz      cbi_hdr                         ; no copy: PRN's or AUX's
+        push    ecx
+        push    edi
+        mov     ecx,DEVH_LEN
+        cld
+        rep     movsb
+        pop     edi
+        pop     ecx
+        mov     dword ptr [edi+DEVH_NAME+4],'    '
+        cmp     eax,GLOL_HPRN
+        mov     dword ptr [edi+DEVH_NAME],'1TPL'        ; "LPT1" (MOVs keep
+        je      cbi_num                                 ; the flags)
+        mov     dword ptr [edi+DEVH_NAME],'1MOC'        ; "COM1"
+cbi_num:
+        add     byte ptr [edi+DEVH_NAME+3],dl           ; the port's digit
+        mov     esi,edi
+        mov     ebx,[crit_rmchr]
+cbi_hdr:
         mov     edi,ecx
-        mov     ah,CE_CHARDEV OR CE_IGNORE_OK OR CE_RETRY_OK OR CE_FAIL_OK OR CE_AREA_DATA OR CE_WRITE
+        pop     eax                             ; AL = the flags
+        mov     ah,al
         call    crit_chr
         pop     edi
         pop     esi
@@ -716,17 +823,22 @@ crit_bios:
 ;=====================================================================
 crit_init:
         pushad
-        mov     ebx,(DEVH_LEN + 15) / 16
-        call    lm_sysalloc
+        mov     ebx,(DEVH_LEN * 2 + 15) / 16    ; and a character device's,
+        call    lm_sysalloc                     ; for crit_bios
         jc      ci_none
         movzx   edi,ax
         shl     edi,16
         mov     [crit_rmhdr],edi                ; offset zero within it
         mov     [crit_rmdef],edi                ; (and what crit_chr puts back)
+        add     edi,DEVH_LEN
+        mov     [crit_rmchr],edi                ; the second, DEVH_LEN in
         shr     edi,16
         shl     edi,4
+        lea     eax,[edi+DEVH_LEN]
+        mov     [crit_chrflat],eax
         mov     esi,OFFSET crit_devhdr
         mov     ecx,DEVH_LEN
+        cld
         rep     movsb
 ci_none:
         popad
@@ -971,11 +1083,16 @@ ch_no:
 ;                Everything preserved.
 ;
 ; MS-DOS'S RULE: an Ignore or a Retry the flags do not allow is taken as
-; Fail, and a Fail they do not allow as Abort.  The answer was used as
-; it came: a handler answering Ignore to a disk error - which offers
-; Retry and Fail only - had the failed sectors forgotten as if written
-; (WRT.TXT, B).  Measured on MS-DOS 6.22 (SVC\src\WP.ASM): Ignore to a
-; write-protected diskette's error came back exactly as Fail did.
+; Fail - and that Fail stands, offered or not - while a Fail the handler
+; gave itself where the flags do not allow one is taken as Abort.  The
+; answer was used as it came: a handler answering Ignore to a disk error
+; - which offers Retry and Fail only - had the failed sectors forgotten
+; as if written (WRT.TXT, B).  Measured on MS-DOS 6.22 (SVC\src\WP.ASM):
+; Ignore to a write-protected diskette's error came back exactly as Fail
+; did; and (KERN3\src\K3P6.ASM, 2026-12-08) to ^P's echo, which offers
+; Abort and Retry alone, Ignore went on to the next character and Fail
+; ended the program.  Until 2026-12-08 an Ignore not offered went on to
+; the Fail test and became Abort.
 ;
 ; A character device's error offers all four (crit_dev), so it is never
 ; changed here; until 2026-12-07 it offered no Fail, and a Fail to one
@@ -990,13 +1107,14 @@ crit_allowed:
         test    ah,CE_IGNORE_OK
         jnz     cal_out
         mov     al,CERR_FAIL
-        jmp     short cal_fail
+        jmp     short cal_out
 cal_retry:
         cmp     al,CERR_RETRY
         jne     cal_fail
         test    ah,CE_RETRY_OK
         jnz     cal_out
         mov     al,CERR_FAIL
+        jmp     short cal_out
 cal_fail:
         cmp     al,CERR_FAIL
         jne     cal_out
@@ -1034,6 +1152,34 @@ crit_raise:
 cr_go:
         mov     byte ptr [crit_busy],1
         mov     [crit_allow],ah         ; what the answer may be
+
+        ; 59h SAYS THE QUESTION from the moment it is asked - inside the
+        ; handler, and after the call when the answer was Ignore or a
+        ; Retry that worked: the code is INT 24h's plus 19 (0 write
+        ; protect is 19, 0Ah write fault 29, 0Ch general failure 31),
+        ; with the class and action of its row in err_xlat, and the
+        ; locus a disk's (2) or a character device's (4) where the row
+        ; leaves it to the device.  MS-DOS 6.22, measured (KERN3\src\
+        ; K3E.ASM, 2026-12-09): 19 0Bh/07h/2 for a write-protected
+        ; diskette, 31 0Dh/04h/2 for a drive with no diskette, 29
+        ; 05h/04h/4 for a printer or a serial port that refuses - and
+        ; after the Ignore, still.  A Fail makes it 83 as before
+        ; (i21_fail).  59h kept what came before until 2026-12-09.
+        push    eax
+        movzx   eax,di
+        add     eax,ERR_WRPROT
+        mov     word ptr [last_err],ax
+        mov     byte ptr [err_onnet],0
+        pop     eax
+        mov     byte ptr [crit_loc],2
+        test    ah,CE_CHARDEV
+        jz      cr_loc
+        mov     byte ptr [crit_loc],4
+cr_loc:
+        mov     word ptr [crit_f59],010Dh       ; 59h after a Fail: class
+                                        ; unknown, locus unknown - a disk's
+                                        ; and a device's (err_classify); the
+                                        ; network's says its own (net_crit)
         ; The DOS-visible half of the same fact.  It sits one byte
         ; below the InDOS flag because that is where a great deal of
         ; TSR code looks for it - having asked 34h for InDOS and then
@@ -1136,6 +1282,8 @@ crit_hdr    dd  OFFSET crit_devhdr
 ; puts crit_rmdef, the low copy, back.
 crit_rmhdr  dd  0
 crit_rmdef  dd  0
+crit_rmchr  dd  0                       ; crit_init's second header, for an
+crit_chrflat dd 0                       ; LPTn or COMn: seg:off, and flat
 
 crit_rmcs   db  ((RMCS_LEN + 3) / 4) * 4 dup (0)
 cg_ax       dw  0                       ; the register set crit_raise was
@@ -1151,6 +1299,16 @@ crit_resp   db  CERR_FAIL
 crit_allow  db  0                       ; AH, the answers it may have (in
                                         ; what was a byte of padding)
 crit_failed db  0                       ; Fail answered in this INT 21h
+crit_f59    db  0Dh, 01h                ; 59h's class and locus for 83, "fail
+                                        ; on INT 24h": the failed error's
+crit_dropwr db  0                       ; a medium that took no write, Fail
+                                        ; answered: its BIOS unit + 1, for
+                                        ; dos_commit to let go (crit_disk)
+crit_loc    db  2                       ; 59h's locus for the question's
+                                        ; code where err_xlat leaves it to
+                                        ; the device: 2 a disk, 4 a
+                                        ; character device (crit_raise).
+                                        ; (The dword below stays aligned.)
 crit_nfail  dd  0                       ; critical errors answered Fail,
                                         ; ever.  The recycler compares it
                                         ; before and after trying to keep

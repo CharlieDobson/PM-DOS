@@ -35,6 +35,10 @@ void __cdecl fib_init( uint32_t stacktop, void ( *entry )( void ) );
 void __cdecl fib_enter( void );
 void __cdecl fib_yield( void );
 
+/* NDSTART.ASM: 1 if the kernel's services are at least that NDS_VERSION;
+   if not, 0, with "SMBFS.SYS needs a newer PM-DOS kernel" said */
+int __cdecl nds_needs( uint32_t version );
+
 /* ---- limits ---- */
 #define NET_DRIVES     26          /* = LASTDRIVE, A: to Z: */
 #define NET_OPEN_MAX   16          /* open files per mounted share */
@@ -1941,6 +1945,9 @@ int __cdecl nd_init( const char *line )
 {
     int i;
     (void)line;
+    /* DRVSOCK.C times every wait by the kernel's count, which goes on
+       past midnight only since NDS_VERSION 8 */
+    if ( !nds_needs( 8 ) ) return 1;
     for ( i = 0; i < NET_DRIVES; i++ ) g_sess[i] = (session *)0;
     nds_print( "SMBFS: SMB2/3 + SMB1 network redirector ready.\r\n" );
     return 0;

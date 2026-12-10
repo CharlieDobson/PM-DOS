@@ -1019,37 +1019,129 @@ dck_key:
 ; device, so "DIR > LIST.TXT" is not printed - and "DIR > NUL" is, as
 ; MS-DOS has it.  To LPT1, where 05h prints.
 ;
-; A PRINTER THAT DOES NOT TAKE THE BYTE TURNS THE ECHO OFF.  MS-DOS asks
-; INT 24h about it, and waits out a time-out on every character until it
-; is answered; here the echo goes to INT 17h itself and not through PRN
-; (crit_prn, which asks as MS-DOS does), because an echo with nothing on
-; the end of it would make each character to the screen a question.
-; ^P again tries again.
+; A PRINTER THAT DOES NOT TAKE THE BYTE IS ASKED ABOUT, as PRN is
+; (crit_prn): MS-DOS's echo goes through PRN, so each character the
+; printer refuses is its INT 24h - "Write fault error writing device
+; PRN" - and the echo stays on until ^P turns it off.  Until 2026-12-08
+; the echo went to INT 17h itself and turned itself off at the first
+; refusal, saying nothing.  While a handler is printing its own question
+; (crit_busy) the echo is left out: a printer question inside it would
+; be failed, and a write to CON stops at a Fail (fn40), which cut the
+; handler's own text to pieces.
+;
+; THE ECHO'S QUESTION IS NOT THE CALL'S, as on MS-DOS 6.22 (measured,
+; KERN3\src\K3P6.ASM, 2026-12-08): with the echo on it offers Abort and
+; Retry alone (crit_chrok), and an Ignore - taken as Fail, the one not
+; offered - loses that character only: 40h of four bytes to CON answers
+; CF clear, AX = 4, with each byte asked about, and 59h does not say 83.
+; So the Fail count and the call's Fail flag are put back as they were.
+; A Fail the handler gives itself ends the program (crit_allowed).  A
+; Ctrl+P typed at the question turns the echo off, and the Retry after
+; it is asked about with all four answers; the character is one on its
+; own, a status and then the byte, each asked about (crit_prn, CPN_CHAR).
 ;---------------------------------------------------------------------
 con_echo:
+        cmp     al,9
+        je      ce_tab
         call    con_put
 pe_char:
         cmp     byte ptr [prn_echo],0
         jne     pe_on
+pe_skip:
         ret
 pe_on:
-        push    eax
+        cmp     byte ptr [crit_busy],0
+        jne     pe_skip
         push    edx
         mov     edx,[std_outp]
         test    dword ptr [edx+SFT_FLAGS],SFTF_DEVICE
         jz      pe_out
-        cmp     word ptr ds:[BDA_LPT1],0
-        je      pe_off                  ; no printer port at all
-        call    dev_prep
-        mov     byte ptr ds:[RMR_EAX],al        ; AH = 00h: print AL on LPT1
-        mov     al,17h
-        call    dword ptr ds:[IOS_REALINT]
-        test    byte ptr ds:[RMR_EAX+1],29h     ; time-out, I/O error, no paper
-        jz      pe_out
-pe_off:
-        mov     byte ptr [prn_echo],0
+        push    dword ptr [crit_nfail]
+        movzx   edx,byte ptr [crit_failed]
+        push    edx
+        mov     edx,CPN_CHAR            ; DH = 0: LPT1, where 05h prints;
+        call    crit_prn                ; DL: one character on its own
+        pop     edx
+        mov     [crit_failed],dl
+        pop     dword ptr [crit_nfail]
 pe_out:
         pop     edx
+        ret
+ce_tab:                                 ; a TAB: spaces, on paper too
+        push    eax
+        push    ecx
+        call    con_tabn
+        mov     al,' '
+ce_tlp:
+        call    con_echo
+        loop    ce_tlp
+        pop     ecx
+        pop     eax
+        ret
+
+;--- con_tabn - ECX = the spaces a TAB is now: to the next eighth column
+;--- of DOS's count (con_col), 1 to 8
+con_tabn:
+        movzx   ecx,byte ptr [con_col]
+        and     ecx,7
+        neg     ecx
+        add     ecx,8
+        ret
+
+;---------------------------------------------------------------------
+; dos_outt - AL through handle 1 as DOS's cooked character output puts
+;            it - 02h, 09h, the echo of 01h and 0Ah: DOS's column
+;            counted (con_count) wherever handle 1 goes, a TAB as spaces
+;            to that count's next eighth column, and each character on
+;            paper too while ^P has the echo on.  All registers
+;            preserved.
+;
+; MS-DOS 6.22 does all of that whatever handle 1 is (measured, KERN3\src\
+; K3TB2.ASM, 2026-12-10): 02h and 09h make a TAB spaces in a file, down a
+; serial port and on the printer's echo as on the screen, and the count
+; goes on through them - "XYZ" to a file after "A" TAB "B" "C" TAB "D",
+; then a 02h TAB on the screen, is four spaces.  06h and a 40h to a file
+; write a TAB as it is and do not count.  Until 2026-12-10 only the
+; screen made spaces, from where the cursor was, and the printer and a
+; file got the TAB.
+;---------------------------------------------------------------------
+dos_outt:
+        cmp     al,9
+        je      dot_tab
+        push    edx
+        mov     edx,[std_outp]
+        test    dword ptr [edx+SFT_FLAGS],SFTF_DEVICE
+        jz      dot_count
+        cmp     dword ptr [edx+SFT_DEVID],DEV_CON
+        je      dot_put                 ; con_put counts it
+dot_count:
+        call    con_count
+dot_put:
+        pop     edx
+        call    std_out
+        jmp     pe_char
+dot_tab:
+        push    eax
+        push    ecx
+        push    edx
+        call    con_tabn
+        mov     edx,[std_outp]
+        test    dword ptr [edx+SFT_FLAGS],SFTF_DEVICE
+        jnz     dot_tdev
+        add     [con_col],cl            ; to a file: the spaces in one write
+        push    esi
+        mov     esi,OFFSET dlc_spaces
+        call    std_write
+        pop     esi
+        jmp     short dot_tout
+dot_tdev:
+        mov     al,' '
+dot_tlp:
+        call    dos_outt
+        loop    dot_tlp
+dot_tout:
+        pop     edx
+        pop     ecx
         pop     eax
         ret
 
@@ -1059,12 +1151,31 @@ pe_out:
 ;---------------------------------------------------------------------
 ; Outcome helpers.  Handlers end with one of these.
 ;---------------------------------------------------------------------
+i21_okw0:                               ; the caller's AX = 0 (4Eh, 4Fh)
+        mov     word ptr [ebp+F_EAX],0
 i21_ok:
         and     dword ptr [ebp+F_FLAGS],NOT FL_CF
         ret
 
+; i21_failn - AX = the code, for a call on a network drive that the
+;             redirector refused: 59h's locus is then 2, as MS-DOS says
+;             it for every error on a share of Microsoft's redirector
+;             (err_classify).
+; i21_failx - the same, AX = the code the call answers and DX = the
+;             code 59h is to keep: a redirector's own (54 for a server
+;             that is gone) behind the one the call may answer
+;             (err_narrow, NETFS.INC net_fail).
+i21_failn:
+        mov     edx,eax
+i21_failx:
+        mov     word ptr [ebp+F_EAX],ax
+        mov     eax,edx
+        mov     byte ptr [err_onnet],1
+        jmp     short i21_fnote
 i21_fail:                               ; AX = error code
         mov     word ptr [ebp+F_EAX],ax
+        mov     byte ptr [err_onnet],0
+i21_fnote:
         mov     word ptr [last_err],ax  ; and 59h can ask about it later
         cmp     byte ptr [crit_failed],0
         je      i21_failed
@@ -1076,6 +1187,22 @@ i21_fail:                               ; AX = error code
         mov     word ptr [last_err],ERR_FAIL24
 i21_failed:
         or      dword ptr [ebp+F_FLAGS],FL_CF
+        ret
+
+;---------------------------------------------------------------------
+; err_note - AX = an error a call answers that does not end through
+;            i21_fail: an FCB call's (AL = FFh), and a DOS box's own
+;            answers (VDM.INC, JFT.INC).  59h is to say it, at its
+;            table's locus.  Registers kept.
+;
+; 59h SAID THE ERROR BEFORE until 2026-12-08: a DOS program's 3Eh of a
+; handle it never had, 48h of more than there is, 49h of no block were
+; answered in the box, and 59h after them told of whatever had failed
+; earlier (KERN3.TXT; MS-DOS 6.22: 6, 8 and 9).
+;---------------------------------------------------------------------
+err_note:
+        mov     word ptr [last_err],ax
+        mov     byte ptr [err_onnet],0
         ret
 
 ; THE ERRORS A HANDLER ENDS WITH MOST, each loaded here once and reached
@@ -1351,9 +1478,8 @@ fn01:
         call    con_extin
         jc      f01_eof
         mov     [ebp+F_EAX],ax
-        call    std_out                 ; echo follows stdout, so a
-        call    pe_char                 ; redirected stdout captures it
-        jmp     i21_ok
+        call    dos_outt                ; echo follows stdout, so a
+        jmp     i21_ok                  ; redirected stdout captures it
 f01_eof:
         mov     word ptr [ebp+F_EAX],001Ah
         jmp     i21_ok
@@ -1364,8 +1490,7 @@ f01_eof:
 fn02:
         call    brk_out1                ; every 64th looks at the keyboard
         mov     al,[ebp+F_EDX]
-        call    std_out
-        call    pe_char                 ; and ^P prints it as well
+        call    dos_outt                ; and ^P prints it as well
         mov     [ebp+F_EAX],al
         jmp     i21_ok
 
@@ -1410,8 +1535,8 @@ fn04:
 fn05:
         call    stat_check
         mov     al,[ebp+F_EDX]
-        mov     edx,DEV_PRN
-        call    dev_out
+        mov     edx,CPN_CHAR            ; LPT1, one character on its own: a
+        call    crit_prn                ; status, then the byte (CRITERR.INC)
         jmp     i21_ok
 
 ;=====================================================================
@@ -1592,7 +1717,8 @@ cei_out:
 ;=====================================================================
 ; 09h - print the '$'-terminated string at EDX.
 ;       To the screen a character at a time as always; to a
-;       redirected stdout as ONE block write, because file_wchunk
+;       redirected stdout a block write for each run between TABs
+;       (a TAB is spaces there too - dos_outt), because file_wchunk
 ;       writes its cluster through on every call and DIR's output at
 ;       a cluster write per character would be felt on real iron.
 ;=====================================================================
@@ -1622,8 +1748,7 @@ f09_lp:
         cmp     al,'$'
         je      f09_done
         call    brk_out1                ; the keyboard every 64th, as 02h
-        call    dev_out
-        call    pe_char
+        call    dos_outt
         inc     esi
         jmp     short f09_lp
 f09_file:
@@ -1637,7 +1762,36 @@ f09_wr:
         mov     ecx,edi
         sub     ecx,esi
         call    brk_out                 ; redirected, and still looked for:
-        call    std_write               ; the keyboard is not the file
+                                        ; the keyboard is not the file
+        ; TO A FILE AS TO THE SCREEN: a TAB as spaces and DOS's column
+        ; counted (dos_outt), the runs between TABs a write each
+f09_frun:
+        jecxz   f09_done
+        xor     edx,edx
+f09_fscan:
+        cmp     edx,ecx
+        jae     f09_fwr
+        cmp     byte ptr [esi+edx],9
+        je      f09_fwr
+        inc     edx
+        jmp     short f09_fscan
+f09_fwr:
+        or      edx,edx
+        jz      f09_ftab
+        push    ecx
+        mov     ecx,edx
+        call    std_write
+        call    cwr_count
+        pop     ecx
+        add     esi,edx
+        sub     ecx,edx
+        jmp     short f09_frun
+f09_ftab:
+        mov     al,9
+        call    dos_outt
+        inc     esi
+        dec     ecx
+        jmp     short f09_frun
 f09_done:
         mov     byte ptr [ebp+F_EAX],'$'
         jmp     i21_ok
@@ -1658,10 +1812,33 @@ f09_done:
 ; pause in the typing ended the line: each character ran as a command
 ; of its own, nothing was echoed, and an empty line came back - with a
 ; prompt sent down the wire for it - as often as the port was asked.
-; Backspace and DEL both rub out, as in MS-DOS (DEL is what most
-; terminals send for the Backspace key); the LF of a terminal's CR LF
-; is dropped with the other control characters; ^C breaks, and says so
-; on the terminal.
+; ^C breaks, and says so on the terminal.
+;
+; THE TEMPLATE, AS ON MS-DOS 6.22 (measured key by key, KERN3\src\
+; K30A.ASM, 2026-12-10).  The buffer as it comes is the template, if its
+; count is less than its room and a CR follows the text; the new line is
+; built here (f0A_line) and the buffer gets it at Enter, so the caller
+; that leaves the buffer alone between calls has the last line back:
+;   F1, Right  one character of the template    F2 x  up to the next x
+;   F3         the rest of the template          F4 x  skip up to x
+;   Del        skip one                          Ins   insert on or off
+;   F5         "@", and the line so far is the template; a new line
+;   Esc        "\", the line given up, the template kept; a new line
+;   F6         a ^Z, shown "^Z"                  F7    a 00h, "^@"
+;   BS, DEL, Left  rub out the last one          ^J    a new line, kept
+;                                                      out of the buffer
+; The new line begins under where the first began, the column DOS
+; counted (con_col).  Copies turn insert off; a typed character takes
+; the template's place unless inserting.  F2 and F4 look from the
+; character after the next one, and do nothing if x is not there.  A
+; control code is shown "^A" (14h and 15h as their glyphs); a TAB is
+; spaces, and rubbing one out takes back as many as 6.22 does (f0A_tabw).
+; A full line rings the bell.  Enter echoes the CR alone.  A LF first on
+; a line is dropped (a terminal's CR LF), ^F always, and an extended key
+; that is not one of these.  The echo goes through handle 1, cooked, as
+; MS-DOS's does (dos_outt) - "DATE > X" has the typing in X.  Until
+; 2026-12-10 there was no template, control keys were dropped, and from
+; the keyboard the echo went to the screen whatever handle 1 was.
 ;=====================================================================
 fn0A:
         mov     edi,[ebp+F_EDX]
@@ -1677,43 +1854,220 @@ fn0A:
         mov     edx,[std_inp]
         test    dword ptr [edx+SFT_FLAGS],SFTF_DEVICE
         jz      f0A_file
+        ; TYPED: the keyboard, or another device (CTTY COM1's terminal)
+        mov     byte ptr [f0A_dev],0
         cmp     dword ptr [edx+SFT_DEVID],DEV_CON
-        jne     f0A_dev                 ; a terminal, or NUL: see f0A_dev
+        je      f0A_typed
+        mov     byte ptr [f0A_dev],1
+f0A_typed:
+        mov     [f0A_room],cl
+        ; THE TEMPLATE is the buffer as it came: its count and its text,
+        ; if the count is less than the room and a CR is where the count
+        ; says - else there is none
+        movzx   eax,byte ptr [edi+1]
+        cmp     al,[edi]
+        jae     f0A_notmpl
+        cmp     byte ptr [edi+eax+2],13
+        je      f0A_tmpl
+f0A_notmpl:
+        xor     eax,eax
+f0A_tmpl:
+        mov     [f0A_tlen],al
+f0A_new:                                ; a line begins, or begins again
+        mov     al,[con_col]
+        mov     [f0A_col],al
+        mov     byte ptr [f0A_n],0
+        mov     byte ptr [f0A_tp],0
+        mov     byte ptr [f0A_ins],0
+        call    f0A_get
+        jc      f0A_eof
+        cmp     al,10                   ; a LF first is not part of a line
+        jne     f0A_have                ; (a terminal's CR LF, "<")
 f0A_key:
-        call    dos_conchk              ; ^S and ^P are DOS's here, as ever
-        cmp     al,3                    ; ^C breaks line input too
-        jne     f0A_nobrk
-        call    ctrl_break
-        jmp     short f0A_key
-f0A_nobrk:
-        cmp     al,13
-        je      f0A_cr
+        call    f0A_get                 ; -> AX
+        jc      f0A_eof
+f0A_have:
+        or      al,al
+        jz      f0A_ext
+        cmp     al,6                    ; ^F: nothing, as on MS-DOS
+        je      f0A_key
         cmp     al,8
         je      f0A_bs
-        cmp     al,32                   ; drop other control keys
-        jb      f0A_key
-        cmp     ebx,ecx
-        jae     f0A_key                 ; line full - swallow it
-        mov     [edi+ebx+2],al
-        inc     ebx
-        call    con_echo                ; the echo, on paper too with ^P
-        jmp     short f0A_key
-f0A_bs:
-        or      ebx,ebx
-        jz      f0A_key
-        dec     ebx
+        cmp     al,7Fh
+        je      f0A_bs
+        cmp     al,13
+        je      f0A_cr
+        cmp     al,10
+        je      f0A_lf
+        cmp     al,1Bh
+        je      f0A_kill
+f0A_save:                               ; AL into the line, shown
+        movzx   edx,byte ptr [f0A_n]
+        cmp     dl,[f0A_room]
+        jae     f0A_full
+        mov     [f0A_line+edx],al
+        inc     byte ptr [f0A_n]
+        call    f0A_show
+        cmp     byte ptr [f0A_ins],0
+        jne     f0A_key                 ; inserting: the template stays put
+        mov     dl,[f0A_tp]
+        cmp     dl,[f0A_tlen]
+        jae     f0A_key
+        inc     byte ptr [f0A_tp]       ; typing over the template
+        jmp     f0A_key
+f0A_full:
+        mov     al,7                    ; the bell, and the key is lost
+        call    dos_outt
+        jmp     f0A_key
+f0A_ext:                                ; AH = the key's scan code
+        mov     esi,OFFSET f0A_keys
+f0A_xlp:
+        cmp     byte ptr [esi],0
+        je      f0A_key                 ; not an editing key: nothing
+        cmp     ah,[esi]
+        je      f0A_xgo
+        add     esi,5
+        jmp     short f0A_xlp
+f0A_xgo:
+        jmp     dword ptr [esi+1]
+
+f0A_f6:
+        mov     al,1Ah                  ; F6: a ^Z, typed
+        jmp     f0A_save
+f0A_f7:
+        xor     al,al                   ; F7: a 00h, typed
+        jmp     f0A_save
+f0A_inskey:
+        not     byte ptr [f0A_ins]
+        jmp     f0A_key
+f0A_skip1:                              ; Del: one of the template passed over
+        mov     al,[f0A_tp]
+        cmp     al,[f0A_tlen]
+        jae     f0A_key
+        inc     byte ptr [f0A_tp]
+        jmp     f0A_key
+f0A_skipto:                             ; F4 x: the template passed over up
+        call    f0A_find                ; to the next x
+        jc      f0A_key
+        add     [f0A_tp],cl
+        jmp     f0A_key
+f0A_copy1:                              ; F1, Right: one of the template
+        mov     ecx,1
+        jmp     short f0A_copyn
+f0A_copyall:                            ; F3: the rest of the template
+        movzx   ecx,byte ptr [f0A_tlen]
+        movzx   eax,byte ptr [f0A_tp]
+        sub     ecx,eax
+        jmp     short f0A_copyn
+f0A_copyto:                             ; F2 x: the template up to the next x
+        call    f0A_find
+        jc      f0A_key
+f0A_copyn:                              ; ECX of the template into the line
+        mov     byte ptr [f0A_ins],0    ; (any copy ends inserting)
+f0A_cplp:
+        jecxz   f0A_cpdone
+        movzx   edx,byte ptr [f0A_n]
+        cmp     dl,[f0A_room]
+        jae     f0A_cpdone              ; the line is full
+        movzx   eax,byte ptr [f0A_tp]
+        cmp     al,[f0A_tlen]
+        jae     f0A_cpdone              ; the template is used up
+        mov     al,[edi+eax+2]
+        mov     [f0A_line+edx],al
+        inc     byte ptr [f0A_n]
+        inc     byte ptr [f0A_tp]
+        call    f0A_show
+        dec     ecx
+        jmp     short f0A_cplp
+f0A_cpdone:
+        jmp     f0A_key
+
+f0A_bs:                                 ; BS, DEL, Left: the last one off
+        movzx   edx,byte ptr [f0A_n]
+        or      edx,edx
+        jz      f0A_bsback
+        dec     edx
+        mov     [f0A_n],dl
+        movzx   eax,byte ptr [f0A_line+edx]
+        mov     ecx,1                   ; the cells it took: one...
+        cmp     al,20h
+        jae     f0A_rub
+        cmp     al,14h
+        je      f0A_rub
+        cmp     al,15h
+        je      f0A_rub
+        inc     ecx                     ; ...two for "^X"...
+        cmp     al,9
+        jne     f0A_rub
+        call    f0A_tabw                ; ...a TAB's spaces
+f0A_rub:
+        jecxz   f0A_bsback
         mov     al,8
-        call    con_echo
+        call    dos_outt
         mov     al,' '
-        call    con_echo
+        call    dos_outt
         mov     al,8
-        call    con_echo
-        jmp     short f0A_key
-f0A_cr:
-        mov     byte ptr [edi+ebx+2],13
-        mov     [edi+1],bl
-        mov     al,13
-        call    con_echo
+        call    dos_outt
+        loop    f0A_rub
+f0A_bsback:
+        cmp     byte ptr [f0A_ins],0    ; and the template one back
+        jne     f0A_key
+        cmp     byte ptr [f0A_tp],0
+        je      f0A_key
+        dec     byte ptr [f0A_tp]
+        jmp     f0A_key
+
+f0A_lf:                                 ; ^J: a new line on the screen, and
+        mov     al,13                   ; nothing in the buffer
+        call    dos_outt
+        mov     al,10
+        call    dos_outt
+        jmp     f0A_key
+
+f0A_reedit:                             ; F5: "@", and what is typed is the
+        mov     al,'@'                  ; template from here on
+        call    dos_outt
+        movzx   ecx,byte ptr [f0A_n]
+        mov     [f0A_tlen],cl
+        jecxz   f0A_putnew
+        mov     esi,OFFSET f0A_line
+        push    edi
+        add     edi,2
+        cld
+        rep     movsb
+        pop     edi
+        jmp     short f0A_putnew
+f0A_kill:                               ; Esc: "\", and the line given up
+        mov     al,'\'
+        call    dos_outt
+f0A_putnew:                             ; a new line, under where this one
+        mov     al,13                   ; began, and the typing again
+        call    dos_outt
+        mov     al,10
+        call    dos_outt
+        movzx   ecx,byte ptr [f0A_col]
+        jecxz   fpn_go
+        mov     al,' '
+fpn_lp:
+        call    dos_outt
+        loop    fpn_lp
+fpn_go:
+        jmp     f0A_new
+
+f0A_cr:                                 ; Enter: the CR echoed, and the line
+        mov     al,13                   ; and its CR the caller's
+        call    dos_outt
+f0A_eof:                                ; (a device that ended: as typed)
+        movzx   ecx,byte ptr [f0A_n]
+        mov     [edi+1],cl
+        mov     byte ptr [f0A_line+ecx],13
+        inc     ecx
+        mov     esi,OFFSET f0A_line
+        push    edi
+        add     edi,2
+        cld
+        rep     movsb
+        pop     edi
 f0A_done:
         jmp     i21_ok
 
@@ -1744,15 +2098,38 @@ f0A_feol:
         mov     [edi+1],bl
         jmp     i21_ok
 
-;--- stdin is another device: typed at, edited, echoed to stdout ------
-; std_in waits for a serial port (dev_get) and reads NUL and the
-; printer as end of input, which ends the line - as does a Break key at
-; the machine's own keyboard that could not be acted on.
-f0A_dev:
-        call    std_in
-        jc      f0A_feol
+;--- f0A_get - the next key typed -> AX: AL the character, or AL = 0 and
+;--- AH the scan code of a key that has none.  CF set if the device the
+;--- line is typed at has ended (NUL, a printer, a Break key not acted
+;--- on: std_in), which ends the line as it stands.
+;--- FROM ANOTHER DEVICE A 00h IS LOST, and the byte after it is a key of
+;--- its own, as on MS-DOS 6.22 at CTTY COM1's terminal (measured,
+;--- KERN3\src\K3CT.ASM, 2026-12-10: "X" 00h 3Dh is "X=") - its AUX
+;--- driver keeps a byte looked at ahead in a one-byte buffer where 00h
+;--- means empty.  So a terminal has no F-keys, there as here.
+f0A_get:
+        cmp     byte ptr [f0A_dev],0
+        jne     fgt_dev
+fgt_con:
+        call    dos_conchk              ; ^S and ^P are DOS's here, as ever
+        cmp     al,3                    ; ^C breaks line input too
+        jne     fgt_ok
+        call    ctrl_break
+        jmp     short fgt_con
+fgt_ok:
+        clc
+        ret
+fgt_dev:
+        call    std_in                  ; a ^C at CTTY's terminal is std_in's
+        jc      fgt_out                 ; (dev_brk)
         cmp     al,3
-        jne     f0A_dnobrk
+        je      fgt_brk
+        or      al,al
+        jz      fgt_dev                 ; lost, as on 6.22
+        clc
+fgt_out:
+        ret
+fgt_brk:
         mov     al,'^'                  ; ctrl_break says it on the screen;
         call    std_out                 ; the one typing it is here
         mov     al,'C'
@@ -1762,36 +2139,95 @@ f0A_dev:
         mov     al,10
         call    std_out
         call    ctrl_break
-        jmp     f0A_dev
-f0A_dnobrk:
-        cmp     al,13
-        je      f0A_dcr
-        cmp     al,8
-        je      f0A_dbs
-        cmp     al,7Fh
-        je      f0A_dbs
-        cmp     al,32
-        jb      f0A_dev                 ; LF and the other control keys
-        cmp     ebx,ecx
-        jae     f0A_dev                 ; line full - swallow it
-        mov     [edi+ebx+2],al
-        inc     ebx
-        call    std_out
-        jmp     f0A_dev
-f0A_dbs:
-        or      ebx,ebx
-        jz      f0A_dev
-        dec     ebx
-        mov     al,8
-        call    std_out
-        mov     al,' '
-        call    std_out
-        mov     al,8
-        call    std_out
-        jmp     f0A_dev
-f0A_dcr:
-        call    std_out                 ; the CR, as the console echoes it
-        jmp     f0A_feol
+        jmp     short fgt_dev
+
+;--- f0A_show - AL, a character put in the line, shown as MS-DOS 6.22
+;--- shows it (measured, KERN3\src\K30A.ASM): from a space up as it is,
+;--- a TAB as spaces, 14h and 15h as their glyphs, any other control code
+;--- as "^" and its letter - ^A is "^A", F7's 00h "^@".  Through handle
+;--- 1, cooked (dos_outt), as all of 0Ah's echo goes.  All registers
+;--- preserved.
+f0A_show:
+        cmp     al,20h
+        jae     dos_outt
+        cmp     al,9
+        je      dos_outt
+        cmp     al,14h
+        je      dos_outt
+        cmp     al,15h
+        je      dos_outt
+        push    eax
+        mov     al,'^'
+        call    dos_outt
+        mov     al,[esp]
+        or      al,40h
+        call    dos_outt
+        pop     eax
+        ret
+
+;--- f0A_tabw - ECX = the cells to rub out for the TAB at f0A_line+EDX
+;--- (MS-DOS 6.22, measured: KERN3\src\K30A.ASM, tests 16 and 28-36):
+;--- count the characters back to the TAB before it - or back to the
+;--- line's start, adding the column the line began in - and one more for
+;--- each control code among them (14h and 15h too, which take one cell);
+;--- the TAB took 8 less that count modulo 8, 1 to 8.  6.22 counts from
+;--- the line, not from where the TAB was drawn.
+f0A_tabw:
+        push    eax
+        push    edx
+        xor     ecx,ecx
+ftw_lp:
+        or      edx,edx
+        jz      ftw_start
+        dec     edx
+        mov     al,[f0A_line+edx]
+        cmp     al,9
+        je      ftw_have
+        inc     ecx
+        cmp     al,20h
+        jae     ftw_lp
+        inc     ecx                     ; a control code: one more
+        jmp     short ftw_lp
+ftw_start:
+        movzx   eax,byte ptr [f0A_col]
+        add     ecx,eax
+ftw_have:
+        and     ecx,7
+        neg     ecx
+        add     ecx,8
+        pop     edx
+        pop     eax
+        ret
+
+;--- f0A_find - the key typed after F2 or F4, looked for in the template
+;--- from the character after the next one on -> ECX = how far ahead of
+;--- the template's position it is; CF set if it is not there, or the
+;--- key was one with no character (dropped), as on MS-DOS.  EAX, EDX.
+f0A_find:
+        call    f0A_get
+        jc      ffd_no
+        or      al,al
+        jz      ffd_no
+        movzx   edx,byte ptr [f0A_tp]
+        movzx   ecx,byte ptr [f0A_tlen]
+        sub     ecx,edx                 ; what is left of the template
+        cmp     ecx,1
+        jbe     ffd_no                  ; nothing after the next one
+        dec     ecx
+ffd_lp:
+        inc     edx
+        cmp     [edi+edx+2],al
+        je      ffd_yes
+        loop    ffd_lp
+ffd_no:
+        stc
+        ret
+ffd_yes:
+        movzx   ecx,byte ptr [f0A_tp]
+        neg     ecx
+        add     ecx,edx
+        clc
+        ret
 
 ;=====================================================================
 ; 0Bh - console status -> AL = FFh if a key is waiting.  A file as
@@ -2726,8 +3162,10 @@ f36_free_ok:
         mov     [ebp+F_EBX],bx
         jmp     i21_ok
 f36_bad:
-        mov     word ptr [ebp+F_EAX],0FFFFh     ; DOS: AX=FFFF = bad drive
-        jmp     i21_ok
+        mov     word ptr [ebp+F_EAX],0FFFFh     ; DOS: AX=FFFF = bad drive,
+        mov     ax,ERR_BADDRIVE                 ; and 59h says 15, as MS-DOS
+        call    err_note                        ; 6.22's does (KERN3.TXT, it
+        jmp     i21_ok                          ; said the error before)
 
 ;=====================================================================
 ; 3Ch - create/truncate file.  EDX -> path, CX = attributes.
@@ -2783,7 +3221,9 @@ create_core:
         push    esi
         call    dev_find                ; a device is a fine create target -
         jc      f3C_file                ; "> NUL" is a create, and so is
-        pop     ecx                     ; "> PRN"
+        call    dev_where               ; "> PRN" - in a directory that is
+        jc      oc_devnodir             ; there (dev_where)
+        pop     ecx
         mov     edx,eax
         call    sft_new
         jc      f3C_full
@@ -2797,6 +3237,8 @@ f3C_file:
         pop     esi
         cmp     byte ptr [esi],0        ; "" names nothing: 2
         je      f3C_noname
+        call    oc_lastwild             ; and so does a wildcard, wherever
+        jc      f3C_noname              ; it is (oc_lastwild)
         call    resolve_parent
         jc      oc_nopath               ; a directory on the way, the drive
         call    rp_newname              ; one name, no wildcard, and none of
@@ -2980,6 +3422,48 @@ oc_nopath:
         mov     ax,ERR_NOPATH
         stc
         ret
+
+;---------------------------------------------------------------------
+; oc_lastwild - ESI -> an ASCIIZ path: CF if its last name holds a '*' or
+;               a '?'.  Registers kept.
+;
+; AN OPEN OR A CREATE OF A WILDCARD IS 2 WHATEVER THE PATH BEFORE IT:
+; MS-DOS 6.22 answers 3Dh, 3Ch and 6Ch of C:\DEV\*.*, C:\NOSUCH\*.* and
+; C:\K3D\DEV\*.* with 2 as it does C:\K3D\*.* (measured, KERN3\src\
+; K3W.ASM -dWILD, 2026-12-09; Windows 98 too, for C:\DEV\*.*), where
+; this said 3 for a directory that is not there.  A device's name with
+; a wildcard extension - C:\DEV\NUL.* - is still the device (dev_find
+; comes first), as on 6.22.
+;---------------------------------------------------------------------
+oc_lastwild:
+        push    eax
+        push    esi
+        xor     ah,ah                   ; AH = 1: a wildcard in this name
+olw_lp:
+        lodsb
+        or      al,al
+        jz      olw_end
+        cmp     al,'\'
+        je      olw_name
+        cmp     al,'/'
+        je      olw_name
+        cmp     al,':'
+        je      olw_name
+        cmp     al,'*'
+        je      olw_wild
+        cmp     al,'?'
+        jne     olw_lp
+olw_wild:
+        mov     ah,1
+        jmp     short olw_lp
+olw_name:
+        xor     ah,ah
+        jmp     short olw_lp
+olw_end:
+        shr     ah,1                    ; CF = the last name's
+        pop     esi
+        pop     eax
+        ret
 oc_notplain:
         mov     ax,ERR_NOFILE           ; a wildcard
         cmp     byte ptr [rp_noname],0
@@ -3160,7 +3644,10 @@ f5A_net:
         call    net_send                ; CF: AX = why
         jnc     f5A_taken
         cmp     ax,ERR_NOFILE
-        jne     f5A_fail
+        je      f5A_free
+        mov     edi,[f5a_tail]          ; the server's refusal: in 5Ah's own
+        mov     byte ptr [edi],0        ; words, 59h the server's (net_fail)
+        jmp     net_fail
 f5A_free:
         ; The name is free and the frame's EDX already points at the
         ; whole path, so the ordinary create does the rest.  It will
@@ -3893,7 +4380,9 @@ fn3B:
         jc      f3B_fail
         call    cwd_here
         jc      f3B_fail
-        jmp     i21_ok
+        jmp     i21_okw0                ; AX = 0, as MS-DOS 6.22 answers a
+                                        ; 3Bh that worked, on a disk and on
+                                        ; a share (KERN3.TXT, measured)
 
 ;---------------------------------------------------------------------
 ; cwd_here - the directory walk_to has just reached becomes the current
@@ -3973,6 +4462,8 @@ open_core:
         push    esi
         call    dev_find
         jc      f3D_file
+        call    dev_where               ; in a directory that is there
+        jc      oc_devnodir             ; (or none, or \DEV\): 3 if not
         pop     ecx                     ; the path, not needed further
         mov     edx,eax
         call    sft_new
@@ -3991,11 +4482,18 @@ oc_devno:
         mov     dword ptr [esi+SFT_FLAGS],0     ; the slot back, unused
         stc
         ret
+oc_devnodir:                            ; (create_core's too)
+        pop     esi
+        mov     ax,ERR_NOPATH
+        stc
+        ret
 
 f3D_file:
         pop     esi
         cmp     byte ptr [esi],0        ; "" names nothing: 2
         je      f3D_nofile
+        call    oc_lastwild             ; and so does a wildcard, wherever
+        jc      f3D_nofile              ; it is (oc_lastwild)
         call    resolve_parent
         jc      oc_nopath               ; a directory on the way, the drive
         call    rp_plain                ; one name, and no wildcard in it
@@ -4132,8 +4630,9 @@ f3D_share:                              ; AX = ERR_SHARING already, and
         stc                             ; INT 24h has had its say
         ret
 
-f3D_deny:
-        jmp     i21_eaccess
+f3D_deny:                               ; access 3: "invalid access code",
+        mov     ax,ERR_BADACCESS        ; 12, as MS-DOS 6.22 answers 3D7Fh
+        jmp     i21_fail                ; (KERN3.TXT, measured; it was 5)
 
 oc_long     dd  0                       ; srch_long and srch_llen, as
 oc_llen     dd  0                       ; open_core's search found them
@@ -4405,20 +4904,95 @@ df_no:
 ; look it up, which is what MS-DOS answers: "ATTRIB NUL" there says
 ; file not found, and "DEL NUL" says access denied.
 ;---------------------------------------------------------------------
+;
+; A DEVICE IN A DIRECTORY THAT IS NOT THERE IS 3, as MS-DOS 6.22 answers
+; every call about one (dev_where): its path is walked before the last
+; name is looked at.
 dev_deny:                               ; -> ERR_ACCESS
         call    dev_find
         jc      dp_file
         mov     ax,ERR_ACCESS
-        clc
-        ret
+        jmp     short dp_where
 dev_hide:                               ; -> ERR_NOFILE
         call    dev_find
         jc      dp_file
         mov     ax,ERR_NOFILE
+dp_where:
+        push    eax
+        call    dev_where
+        pop     eax
+        jnc     dp_dev
+        mov     ax,ERR_NOPATH
+dp_dev:
         clc
         ret
 dp_file:
         stc
+        ret
+
+;---------------------------------------------------------------------
+; dev_where - ESI -> a path whose last name dev_find has just called a
+;             device.  CF when the directory in front of it is not
+;             there; CF clear when it is, when there is none ("NUL",
+;             "C:NUL"), on a share, and for MS-DOS's \DEV\ at the root
+;             of a drive ("C:\DEV\NUL" and "\DEV\NUL" with no DEV
+;             directory).  Every register kept.
+;
+; MS-DOS 6.22 (KERN3.TXT, measured, K3W.COM): C:\NOSUCH\NUL is 3 to 4Eh,
+; 3Dh, 4300h, 3Ch and 6Ch; C:\DEV\NUL and \DEV\NUL are NUL wherever there
+; is no DEV directory; C:\DEV\K3D\NUL and C:\K3D\DEV\NUL are 3.  Until
+; 2026-12-08 the device opened whatever its directory was.  On a share
+; Microsoft's redirector opens it in any directory, there or not.
+;---------------------------------------------------------------------
+dev_where:
+        pushad
+        mov     edx,esi
+        cmp     byte ptr [esi+1],':'
+        jne     dwh_from
+        add     edx,2                   ; EDX = past the drive
+dwh_from:
+        xor     ecx,ecx                 ; ECX -> the last separator
+        mov     edi,edx
+dwh_scan:
+        mov     al,[edi]
+        or      al,al
+        jz      dwh_scanned
+        cmp     al,'\'
+        je      dwh_sep
+        cmp     al,'/'
+        jne     dwh_next
+dwh_sep:
+        mov     ecx,edi
+dwh_next:
+        inc     edi
+        jmp     short dwh_scan
+dwh_scanned:
+        or      ecx,ecx
+        jz      dwh_ok                  ; no directory in front of it
+        mov     eax,ecx                 ; "\DEV\": the last separator four
+        sub     eax,edx                 ; on from a first one
+        cmp     eax,4
+        jne     dwh_look
+        mov     al,[edx]
+        cmp     al,'\'
+        je      dwh_dev
+        cmp     al,'/'
+        jne     dwh_look
+dwh_dev:
+        mov     eax,[edx+1]             ; "DEV" and the separator
+        or      eax,00202020h           ; the letters in lower case
+        and     eax,00FFFFFFh
+        cmp     eax,'ved'               ; "dev" (wasm stores it reversed)
+        je      dwh_ok
+dwh_look:
+        call    net_drive_num           ; ESI: a share's is the server's
+        jnc     dwh_ok
+        call    resolve_parent
+        jc      dwh_out                 ; CF: not there
+dwh_ok:
+        clc
+dwh_out:
+        popad
         ret
 
 ;---------------------------------------------------------------------
@@ -5469,7 +6043,11 @@ fn40:
 ; listening has no way to say so through this call.
 ;
 ; EXCEPT THAT A LOADED DRIVER IN COOKED MODE IS NOT GIVEN A ^Z, as DOS
-; gives it none (WRTDEV): the write ends there and says so in AX.
+; gives it none (WRTDEV): the write ends there and says so in AX.  NOR
+; IS THE SCREEN: MS-DOS 6.22's cooked write to CON of "X" ^Z "YZ" shows
+; "X" and answers AX = 1 (measured, KERN3\src\K3Z.ASM, 2026-12-09); in
+; raw mode it shows all four.  The screen went on past the ^Z until then
+; - and showed nothing for it, the console dropping control codes.
 ;
 ; AND THE SCREEN IN COOKED MODE LOOKS AT THE KEYBOARD every 64th
 ; character, and goes to the printer too while ^P is on, as 02h does -
@@ -5483,6 +6061,7 @@ fn40:
         cmp     dl,DEV_CON
         jne     f40_notcon
         inc     edi
+        inc     ebx                     ; ...which a ^Z ends, as a driver's
 f40_notcon:
         cmp     dl,DEV_LOADED
         jne     f40_noz
@@ -5505,14 +6084,17 @@ f40_noz:
         push    dword ptr [crit_nfail]  ; see f40_put
         or      edi,edi
         jz      f40_rawrun
+        call    f40_zlen                ; cooked: up to a ^Z
         call    con_wrun
+        neg     ecx
+        add     ecx,[ebp+F_ECX]         ; what a ^Z kept back
         jmp     short f40_conran
 f40_rawrun:
         mov     eax,[dl_conrow]
         call    dl_write
+        xor     ecx,ecx
 f40_conran:
         pop     eax
-        xor     ecx,ecx
         cmp     eax,[crit_nfail]
         jne     f40_fail24
         jmp     short f40_devdone
@@ -5531,10 +6113,20 @@ f40_put:
         or      edi,edi
         jz      f40_out
         call    brk_out1
+        cmp     dl,DEV_CON
+        jne     f40_cdev
+        call    con_echo                ; the screen goes on paper with ^P,
+        jmp     short f40_next          ; a TAB as spaces on both (K3TB2)
+f40_cdev:
         call    dev_out
-        call    pe_char                 ; the screen goes on paper with ^P
+        call    pe_char
         jmp     short f40_next
 f40_out:
+        cmp     dl,DEV_CON              ; the screen in raw mode: as it is,
+        jne     f40_dout                ; a TAB its glyph (con_putraw)
+        call    con_putraw
+        jmp     short f40_next
+f40_dout:
         call    dev_out
 f40_next:
         pop     eax
@@ -5551,6 +6143,32 @@ f40_devdone:
 f40_fail24:
         mov     ax,ERR_ACCESS
         jmp     i21_fail
+
+;--- f40_zlen - ESI, ECX = a write: ECX cut to the bytes before its first
+;--- ^Z when EBX says a ^Z ends it (the cooked console's run, above).
+;--- Everything else kept.
+f40_zlen:
+        or      ebx,ebx
+        jz      fzl_out
+        push    eax
+        push    edi
+        push    ecx
+        mov     edi,esi
+        mov     al,1Ah
+        cld
+        repne   scasb
+        pop     eax                     ; the length asked for
+        jne     fzl_none                ; no ^Z in it
+        lea     ecx,[edi-1]             ; EDI is past the ^Z
+        sub     ecx,esi
+        jmp     short fzl_pop
+fzl_none:
+        mov     ecx,eax
+fzl_pop:
+        pop     edi
+        pop     eax
+fzl_out:
+        ret
 
 ;--- plain file -------------------------------------------------------
 f40_file:
@@ -5989,7 +6607,22 @@ f42_bad:
 ;   0Ch  generic IOCTL to a loaded driver   (BX, CX, DS:DX, SI, DI)
 ;   0Dh  generic IOCTL to a block device:   (BL = drive, CX = 0860h,
 ;        get device parameters only          DS:DX -> the block)
-;   0Eh  get logical drive map              (BL = drive -> AL = 0)
+;   0Eh  get logical drive map              (BL = drive -> AL = 0, or
+;                                            for A:/B: of one diskette
+;                                            drive the letter that has it)
+;   0Fh  set it                             (BL = drive -> AL as 0Eh)
+;   10h  can 0Ch do this for the handle?    (BX, CX -> CF clear or not)
+;   11h  can 0Dh do this for the drive?     (BL, CX -> CF clear or not)
+;   0Ch also for PRN and LPTn: the printer's iteration count, 0545h set
+;        and 0565h get, as MS-DOS 6.22's PRN answers them
+;
+; 0Fh, 10h, 11h AND PRN'S 0Ch CAME WITH THE ATTRIBUTE WORDS (2026-12-09):
+; 4409h now answers a drive's as MS-DOS 6.22 does (08C2h for a disk of
+; the kernel's own), and PRN's header says it takes the generic IOCTL
+; and its query (80C0h) - bits that promise exactly these calls, which
+; MS-DOS 6.22 answers (measured, KERN3\src\K3G.ASM).  A function the
+; device does not have is CF, AX = 5 and 59h 22 "bad command", a call of
+; the wrong category for it 1, as 6.22 answers.
 ;
 ; Still refused: 04h, 05h and the rest of 0Dh, the block-device IOCTLs
 ; - a driver drive's requests would have to reach it through the unit
@@ -6028,6 +6661,12 @@ fn44:
         je      f44_retry
         cmp     al,0Eh
         je      f44_drvmap
+        cmp     al,0Fh
+        je      f44_drvset
+        cmp     al,10h
+        je      f44_qchar
+        cmp     al,11h
+        je      f44_qblk
         jmp     f44_unsup
 
 ;--- 00h: what kind of handle is this? --------------------------------
@@ -6279,6 +6918,8 @@ f44_genchar:
         jz      f44_unsup
         call    sft_dev
         call    con_devid               ; MODE CON LINES= is ANSI.SYS's
+        cmp     dl,DEV_PRN
+        je      f44_prnioc
         cmp     dl,DEV_LOADED
         jne     f44_unsup
         mov     eax,[ebp+F_EDX]
@@ -6287,6 +6928,77 @@ f44_genchar:
         movzx   edi,word ptr [ebp+F_EDI]
         call    dl_genioctl
         jc      f44_drverr
+        jmp     i21_ok
+
+;--- 0Ch on PRN or LPTn (DH = the port, 0 = LPT1): category 05h, the
+;--- printer's iteration count - 45h sets it from the word at DS:DX, 65h
+;--- puts it there.  MS-DOS 6.22's PRN starts at 80 (measured).  PM-DOS
+;--- keeps the count and gives it back; how long a printer is waited for
+;--- is still the BIOS's time-out and MODE's retry (crit_prn).
+f44_prnioc:
+        movzx   edx,dh
+        cmp     edx,2
+        ja      f44_badcmd
+        mov     ax,[ebp+F_ECX]
+        cmp     ah,05h
+        jne     f44_badcmd
+        cmp     al,45h
+        je      fpi_ok
+        cmp     al,65h
+        jne     f44_badcmd
+fpi_ok:
+        push    eax
+        mov     ecx,2
+        call    cbuf_dx
+        pop     eax
+        jc      buf_deny
+        mov     edi,[ebp+F_EDX]
+        cmp     al,45h
+        jne     fpi_get
+        mov     cx,[edi]
+        mov     [prn_iter+edx*2],cx
+        jmp     i21_ok
+fpi_get:
+        mov     cx,[prn_iter+edx*2]
+        mov     [edi],cx
+        jmp     i21_ok
+
+;--- 10h: would 0Ch do CX for the handle BX?  PRN and LPTn: 0545h and
+;--- 0565h (f44_prnioc).  A device whose header does not say it takes
+;--- the query - the console, AUX, NUL, a loaded driver's - is 1, as
+;--- MS-DOS 6.22 answers for CON and COM1; a file 1 too.
+f44_qchar:
+        call    sft_getbx
+        jc      f44_bad
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
+        jz      f44_unsup
+        call    sft_dev
+        cmp     dl,DEV_PRN
+        jne     f44_unsup
+        cmp     word ptr [ebp+F_ECX],0545h
+        je      i21_ok
+        cmp     word ptr [ebp+F_ECX],0565h
+        je      i21_ok
+        ; (fall through)
+;--- f44_badcmd - a generic IOCTL function the device has not got: CF,
+;--- AX = 5 and 59h 22, "bad command", as MS-DOS 6.22 answers (K3G).
+f44_badcmd:
+        mov     word ptr [ebp+F_EAX],ERR_ACCESS
+        mov     word ptr [last_err],ERR_BADFUNC
+        mov     byte ptr [err_onnet],0
+        jmp     i21_failed
+
+;--- 11h: would 0Dh do CX for the drive BL?  Category 08h, function 60h
+;--- - get device parameters, the one 0Dh has (f44_genblk); any other
+;--- function of the category is "bad command", any other category 1,
+;--- as MS-DOS 6.22 answers (it has more of them).  A CD-ROM's, a
+;--- share's and a RAM disk's letter take no 0Dh at all: 1 (f44_gendrv).
+f44_qblk:
+        call    f44_gendrv
+        cmp     byte ptr [ebp+F_ECX+1],08h
+        jne     f44_unsup
+        cmp     byte ptr [ebp+F_ECX],60h
+        jne     f44_badcmd
         jmp     i21_ok
 
 ;--- 08h: can the media be changed? -----------------------------------
@@ -6321,19 +7033,79 @@ f44_fixed:
         jmp     i21_ok
 
 ;--- 09h: is the drive somebody else's? -------------------------------
-; DX is the device attribute word, and bit 12 is "remote".  Everything
-; here is local but a CD-ROM (see 08h), so it is clear - but the call
-; still has to VALIDATE the drive, because "no" and "there is no such
-; drive" are different answers and a program that gets the first for a
-; drive that does not exist will go on to use it.
+; DX is the attribute word of the driver behind the drive, and bit 12 is
+; "remote" - MS-DOS 6.22's rule, measured (KERN3\src\K3D.ASM, 2026-12-09):
+;
+;   a diskette, a hard disk                 08C2h  IO.SYS's disk driver
+;   a RAM disk (RAMDRIVE.SYS)               0800h  its header's word
+;   a CD-ROM (MSCDEX), a share (WfW)        1000h  remote, and nothing else
+;   a SUBST letter                          8000h  with the host's word
+;   no such drive                           CF, 15
+;
+; and so here: the kernel's own disks, USB disks and mounted images are
+; DEV_ATTR_DISK, a real-mode block driver's unit its header's word, a
+; 32-bit driver's (RAMDISK.SYS's) DEV_ATTR_D32, a CD-ROM (see 08h) and a
+; NET USE letter 1000h.  PM-DOS has no SUBST.  The call still VALIDATES
+; the drive, because "no" and "there is no such drive" are different
+; answers.  It said 0 for every local drive until 2026-12-09, and 0 for
+; a NET USE letter until 2026-12-08.  AX is left as it came; 6.22 leaves
+; something of its own there.
 f44_remote:
         call    f44_drive
         jc      f44_baddrv
-        mov     dword ptr [ebp+F_EDX],0
-        test    byte ptr [ebx+DRV_FLAGS],DRVF_CDROM
-        jz      i21_ok
-        mov     dword ptr [ebp+F_EDX],1000h     ; a CD-ROM: see 08h
+        call    f44_word
+        mov     [ebp+F_EDX],edx
         jmp     i21_ok
+
+;--- f44_word - EBX = a drive's drv_tbl row -> EDX = the word 4409h
+;--- answers for it (f44_remote).  Everything else kept.
+f44_word:
+        mov     edx,1000h                       ; remote
+        cmp     byte ptr [ebx+DRV_TYPE],NET_DRV_TYPE
+        je      f44w_out
+        test    byte ptr [ebx+DRV_FLAGS],DRVF_CDROM
+        jnz     f44w_out
+        mov     edx,DEV_ATTR_DISK
+        test    byte ptr [ebx+DRV_FLAGS],DRVF_DRIVER
+        jz      f44w_out
+        push    eax
+        push    ecx
+        mov     edx,DEV_ATTR_D32
+        mov     al,[ebx+DRV_BIOS]
+        call    dl_unitfar                      ; a real-mode driver's: EAX =
+        jc      f44w_d32                        ; its header, segment:offset
+        movzx   edx,ax
+        shr     eax,16
+        shl     eax,4
+        movzx   edx,word ptr [eax+edx+DEVH_ATTR]
+f44w_d32:
+        pop     ecx
+        pop     eax
+f44w_out:
+        ret
+
+;--- f44_gendrv - f44_drive for the block IOCTLs, 0Dh, 0Eh, 0Fh and 11h:
+;--- EBX = the row and AL = the drive (0 = A:), or no return - the call
+;--- ends 15 for no such drive, and 1 for one whose word (f44_word) does
+;--- not have the generic IOCTL bit: a CD-ROM, a share, a RAM disk.  As
+;--- MS-DOS 6.22 answers all four for MSCDEX's letter and RAMDRIVE.SYS's
+;--- (measured, KERN3\src\K3M.ASM, 2026-12-09), where this answered 0Eh
+;--- for every letter and 0Dh and 11h for a RAM disk.
+f44_gendrv:
+        call    f44_drive
+        jc      f44g_bad
+        push    edx
+        call    f44_word
+        test    edx,DEV_ATTR_GENIOCTL
+        pop     edx
+        jz      f44g_unsup
+        ret
+f44g_bad:
+        pop     eax                             ; our caller's return
+        jmp     f44_baddrv
+f44g_unsup:
+        pop     eax
+        jmp     f44_unsup
 
 ;--- 0Bh: how hard to try when a file is locked -----------------------
 ; Accepted and discarded.  PM-DOS is single-tasking and has no record
@@ -6344,13 +7116,55 @@ f44_retry:
         jmp     i21_ok
 
 ;--- 0Eh: does this drive answer to another letter? -------------------
-; AL = 0 means "it has only this one".  Since v0.26 a letter IS a
-; volume and no volume has two letters, so zero is the whole truth.
+;--- 0Fh: make this letter the one it answers to ----------------------
+; AL = 0 means "it has only this one", and since v0.26 a letter IS a
+; volume - but for A: and B: ON A MACHINE WITH ONE DISKETTE DRIVE, which
+; are the one drive: there AL is the letter that has it now, 1 = A:,
+; and 0Fh gives it to the letter asked about and answers that letter.
+; MS-DOS 6.22, measured (KERN3\src\K3M.ASM, 2026-12-09): one drive,
+; 0Eh A: and B: 1; 0Fh B: 2, after which 0Eh A: and B: say 2; 0Fh A: 1.
+; Two drives, a hard disk: 0 for both calls.  A CD-ROM's and a RAM
+; disk's letter: 1, invalid function (f44_gendrv).  RMDOS answers 0Eh
+; the same way (its f44_drvmap).  This answered 0 for A: and B:, and
+; refused 0Fh, until 2026-12-09.  Which letter has the drive is only
+; kept for these two calls: the kernel does not ask for the diskette
+; to be swapped when the other letter is used, as MS-DOS does.
 f44_drvmap:
-        call    f44_drive
-        jc      f44_baddrv
-        mov     byte ptr [ebp+F_EAX],0
+        call    f44_gendrv
+        call    f44_onefd               ; -> CF and DL = the letter that
+        jnc     f44m_set                ; has it, for A: or B: of one drive
+        xor     dl,dl
+f44m_set:
+        mov     byte ptr [ebp+F_EAX],dl
         jmp     i21_ok
+f44_drvset:
+        call    f44_gendrv
+        call    f44_onefd
+        jc      f44m_none
+        inc     al                      ; the letter asked about, 1 = A:
+        mov     [fd_owner],al
+        mov     dl,al
+        jmp     short f44m_set
+f44m_none:
+        xor     dl,dl
+        jmp     short f44m_set
+
+;--- f44_onefd - EBX = a drive's row, AL = the drive (0 = A:): CF clear
+;--- if it is A: or B: and the machine has one diskette drive (the BIOS's
+;--- count, i13_fdcount), with DL = the letter that has the drive now.
+f44_onefd:
+        cmp     al,1
+        ja      f44o_no
+        test    byte ptr [ebx+DRV_FLAGS],DRVF_FLOPPY
+        jz      f44o_no
+        cmp     byte ptr [i13_fdcount],1
+        jne     f44o_no
+        mov     dl,[fd_owner]
+        clc
+        ret
+f44o_no:
+        stc
+        ret
 
 ;---------------------------------------------------------------------
 ; f44_drive - the drive in BL (0 = default, 1 = A:), looked up.
@@ -6417,10 +7231,7 @@ f44_unsup:
 ; says the drive is, and the disk is read only when bit 0 asks for it,
 ; so that the question about an empty drive is not a critical error.
 f44_genblk:
-        call    f44_drive               ; -> EBX = the row, AL = the drive
-        jc      f44_baddrv
-        test    byte ptr [ebx+DRV_FLAGS],DRVF_CDROM
-        jnz     f44_unsup
+        call    f44_gendrv              ; -> EBX = the row, AL = the drive
         cmp     word ptr [ebp+F_ECX],0860h
         jne     f44_unsup
         mov     [f4d_drive],al
@@ -6575,6 +7386,44 @@ f4b_hidden:
         pop     ecx
         ret
 
+prn_iter        dw      80, 80, 80              ; LPT1-3's iteration counts
+                                                ; (f44_prnioc)
+fd_owner        db      1                       ; one diskette drive: the letter
+                                                ; that has it, 1 = A: (f44_drvmap)
+; 0Ah's line editor (fn0A): where the line began (DOS's column), the
+; line's room, the template's length and the place in it, the count
+; typed, insert on, and the line typed at another device than CON
+f0A_col         db      0
+f0A_room        db      0
+f0A_tlen        db      0
+f0A_tp          db      0
+f0A_n           db      0
+f0A_ins         db      0
+f0A_dev         db      0
+f0A_keys        db      3Bh                     ; the keys with no character:
+                dd      f0A_copy1               ; F1
+                db      4Dh
+                dd      f0A_copy1               ; Right
+                db      3Ch
+                dd      f0A_copyto              ; F2
+                db      3Dh
+                dd      f0A_copyall             ; F3
+                db      3Eh
+                dd      f0A_skipto              ; F4
+                db      3Fh
+                dd      f0A_reedit              ; F5
+                db      40h
+                dd      f0A_f6                  ; F6
+                db      41h
+                dd      f0A_f7                  ; F7
+                db      4Bh
+                dd      f0A_bs                  ; Left
+                db      52h
+                dd      f0A_inskey              ; Ins
+                db      53h
+                dd      f0A_skip1               ; Del
+                db      0
+f0A_line        db      256 dup (0)             ; the line as it is typed
 f4d_drive       db      0
 f4d_bios        db      0
 f4d_fdt         db      0
@@ -7009,6 +7858,32 @@ ec_have:
         mov     bh,[esi+1]              ; class
         mov     bl,[esi+2]              ; action
         mov     ch,[esi+3]              ; locus
+        cmp     ch,0FFh                 ; the device's: the critical error's
+        jne     ec_loc                  ; (crit_raise)
+        mov     ch,byte ptr [crit_loc]
+ec_loc:
+        ; AN ERROR ON A SHARE IS AT LOCUS 2, "block device", whatever its
+        ; code: what MS-DOS 6.22 says under Windows for Workgroups 3.11's
+        ; redirector for 1, 2, 3, 5, 18, 54 and 80 (measured, KERN3.TXT),
+        ; where the same codes on a disk say 1.  i21_failn and i21_failx
+        ; set the flag, i21_fail and fcb_fail clear it; both callers ask
+        ; about last_err.
+        cmp     byte ptr [err_onnet],0
+        je      ec_f24
+        mov     ch,2
+ec_f24:
+        ; 83, "FAIL ON INT 24h", HAS THE CLASS AND LOCUS OF THE CRITICAL
+        ; ERROR THAT WAS FAILED: unknown and unknown for a disk's or a
+        ; printer's, hardware and block device for the network's "not
+        ; ready" (MS-DOS 6.22, measured: 13/4/1 after a write-protected
+        ; diskette and a dead printer, 5/4/2 after a listing that broke
+        ; off under Microsoft's redirector).  crit_raise and net_crit say
+        ; which.
+        cmp     ax,ERR_FAIL24
+        jne     ec_out
+        mov     bh,byte ptr [crit_f59]
+        mov     ch,byte ptr [crit_f59+1]
+ec_out:
         pop     esi
         ret
 
@@ -7021,26 +7896,139 @@ ec_have:
 ;           04 abort after cleanup  05 immediate abort  06 ignore
 ;           07 retry after user intervention
 ; Locus:    01 unknown  02 block device  03 network  04 serial  05 memory
+;
+; THE ROWS MARKED "m" ARE MS-DOS 6.22'S ANSWERS, MEASURED (2026-12-08,
+; KERN3\src\K3P.C, each code made to happen and 59h asked): its classes
+; and actions are DOS4SRC dos\ms_table.asm's, and its locus is 1 for
+; every one of them - the table's "disk" and "memory" are not what 59h
+; says.  Until then 2, 3, 15 and 80 said locus 2, 8 and 9 locus 5, 5 and
+; 80 action 4, 1 and 9 action 5, 17 class 7, and 12 and 18 were not in
+; the table at all (13/5/1).  54 is what Microsoft's redirector leaves
+; for a server that is gone (Windows for Workgroups 3.11, NET3.TXT).
+; The rows not marked were not measured and are as they were.
 err_xlat:
-        db  ERR_FUNC,      07h, 05h, 01h
-        db  ERR_NOFILE,    08h, 03h, 02h
-        db  ERR_NOPATH,    08h, 03h, 02h
-        db  ERR_NOHANDLES, 01h, 04h, 01h
-        db  ERR_ACCESS,    03h, 04h, 02h
-        db  ERR_BADHANDLE, 07h, 04h, 01h
+        db  ERR_FUNC,      07h, 04h, 01h   ; m
+        db  ERR_NOFILE,    08h, 03h, 01h   ; m
+        db  ERR_NOPATH,    08h, 03h, 01h   ; m
+        db  ERR_NOHANDLES, 01h, 04h, 01h   ; m
+        db  ERR_ACCESS,    03h, 03h, 01h   ; m
+        db  ERR_BADHANDLE, 07h, 04h, 01h   ; m
         db  ERR_BADMCB,    04h, 05h, 05h
-        db  ERR_NOMEM,     01h, 04h, 05h
-        db  ERR_BADBLOCK,  07h, 05h, 05h
+        db  ERR_NOMEM,     01h, 04h, 01h   ; m
+        db  ERR_BADBLOCK,  07h, 04h, 01h   ; m
         db  ERR_EXEFMT,    09h, 04h, 01h
-        db  ERR_BADDRIVE,  08h, 03h, 02h
-        db  ERR_NOTSAME,   07h, 04h, 02h
-        db  ERR_BADFUNC,   07h, 05h, 01h
-        db  ERR_EXISTS,    0Ch, 04h, 02h
-        db  ERR_FAIL24,    0Dh, 04h, 01h   ; DOS4SRC dos\ms_table.asm
+        db  ERR_BADACCESS, 07h, 04h, 01h   ; m
+        db  ERR_BADDRIVE,  08h, 03h, 01h   ; m
+        db  ERR_CURDIR,    03h, 03h, 01h   ; m
+        db  ERR_NOTSAME,   0Dh, 03h, 01h   ; m
+        db  ERR_NOMORE,    08h, 03h, 01h   ; m
+        ; THE CRITICAL ERRORS' CODES, 19 and up (INT 24h's code plus 19,
+        ; crit_raise): DOS4SRC dos\mstable.asm's ERR_TABLE_24, which is
+        ; what MS-DOS 6.22 answers where measured (KERN3\src\K3E.ASM and
+        ; K3G.ASM, 2026-12-09, marked m).  A locus of FFh is the table's
+        ; "the device's": 2 for a disk, 4 for a character device
+        ; (crit_loc) - 6.22 says 2 and 4 there.  The rows from the table's
+        ; "disk" are FFh too: they are raised on disks only, and 6.22's
+        ; 19 said 2.  22's row was 07h/05h until 2026-12-09.
+        db  ERR_WRPROT,    0Bh, 07h, 0FFh  ; m
+        db  20,            04h, 05h, 01h
+        db  ERR_NOTRDY,    05h, 07h, 0FFh
+        db  ERR_BADFUNC,   04h, 05h, 01h   ; m (class and action)
+        db  23,            0Bh, 04h, 0FFh
+        db  ERR_BADLEN,    04h, 05h, 01h
+        db  25,            05h, 01h, 0FFh
+        db  ERR_NOTDOS,    0Bh, 07h, 0FFh
+        db  27,            0Bh, 04h, 0FFh
+        db  28,            02h, 07h, 04h
+        db  ERR_WRFAULT,   05h, 04h, 0FFh  ; m
+        db  30,            05h, 04h, 0FFh
+        db  ERR_GENERAL,   0Dh, 04h, 0FFh  ; m
+        db  ERR_SHARING,   0Ah, 02h, 0FFh
+        db  ERR_LOCKVIOL,  0Ah, 02h, 0FFh
+        db  34,            0Bh, 07h, 0FFh
+        db  35,            07h, 04h, 01h
+        db  ERR_SHAREBUF,  01h, 04h, 05h
+        db  ERR_NETBUSY,   02h, 02h, 02h   ; m (the redirector's)
+        db  ERR_EXISTS,    0Ch, 03h, 01h   ; m
+        db  ERR_FAIL24,    0Dh, 04h, 01h   ; m (and see ec_have)
         db  ERR_DISKFULL,  01h, 04h, 02h
         db  0
 err_unknown:
         db  0,             0Dh, 05h, 01h
+
+;=====================================================================
+; err_narrow - AX = an error code, BL = the INT 21h function it is the
+;              answer to.  -> AX = the code that call may give: itself
+;              when it is one of the call's own, the call's last one
+;              when it is not, and itself for a call with no list.
+;              Everything else preserved.
+;
+; MS-DOS ANSWERS EVERY CALL WITH ONE OF THAT CALL'S OWN CODES and keeps
+; the real one for 59h: its table of the codes each call may give, and
+; the rule that the last one stands in for any other, are DOS4SRC
+; dos\ms_table.asm's (I21_MAP_E_TAB).  Measured on MS-DOS 6.22 under
+; Windows for Workgroups 3.11's redirector with the server gone
+; (NET3.TXT, and KERN3\wfw\PROBE2.C for the calls NET3 did not ask):
+; the redirector says 54, and 3Dh and 4300h answer 5, 4Eh 18, with 59h
+; saying 54 after each.  PM-DOS's own file code answers each call in
+; MS-DOS's codes already, call by call; this is for a redirector's
+; answers (NETFS.INC, net_fail), which went to the caller as they came.
+;=====================================================================
+err_narrow:
+        push    ecx
+        push    esi
+        mov     esi,OFFSET err_calls
+ern_call:
+        movzx   ecx,byte ptr [esi+1]    ; how many codes this call has
+        cmp     byte ptr [esi],0FFh
+        je      ern_out                 ; no list: as it came
+        cmp     [esi],bl
+        je      ern_codes
+        lea     esi,[esi+ecx+2]
+        jmp     short ern_call
+ern_codes:
+        add     esi,2
+        or      ah,ah
+        jz      ern_code
+        add     esi,ecx                 ; a code over 255 is nobody's own
+        jmp     short ern_last
+ern_code:
+        cmp     al,[esi]
+        je      ern_out                 ; one of the call's own
+        inc     esi
+        loop    ern_code
+ern_last:
+        movzx   eax,byte ptr [esi-1]    ; the last stands in
+ern_out:
+        pop     esi
+        pop     ecx
+        ret
+
+;--- the function, how many codes, the codes; the last is the stand-in.
+;--- 0FFh ends it.
+err_calls:
+        db  39h, 3, ERR_NOPATH, ERR_NOFILE, ERR_ACCESS
+        db  3Ah, 4, ERR_CURDIR, ERR_NOPATH, ERR_NOFILE, ERR_ACCESS
+        db  3Bh, 2, ERR_NOFILE, ERR_NOPATH
+        db  3Ch, 4, ERR_NOPATH, ERR_NOFILE, ERR_NOHANDLES, ERR_ACCESS
+        db  3Dh, 6, ERR_NOPATH, ERR_NOFILE, ERR_BADACCESS, ERR_NOHANDLES
+        db          ERR_NOTDOS, ERR_ACCESS
+        db  3Eh, 1, ERR_BADHANDLE
+        db  3Fh, 2, ERR_BADHANDLE, ERR_ACCESS
+        db  40h, 2, ERR_BADHANDLE, ERR_ACCESS
+        db  41h, 3, ERR_NOPATH, ERR_NOFILE, ERR_ACCESS
+        db  43h, 4, ERR_NOPATH, ERR_NOFILE, ERR_FUNC, ERR_ACCESS
+        db  4Eh, 3, ERR_NOPATH, ERR_NOFILE, ERR_NOMORE
+        db  4Fh, 1, ERR_NOMORE
+        db  56h, 5, ERR_NOTSAME, ERR_NOPATH, ERR_NOFILE, ERR_CURDIR
+        db          ERR_ACCESS
+        db  5Ah, 4, ERR_NOPATH, ERR_NOFILE, ERR_NOHANDLES, ERR_ACCESS
+        db  5Bh, 5, ERR_EXISTS, ERR_NOPATH, ERR_NOFILE, ERR_NOHANDLES
+        db          ERR_ACCESS
+        db  6Ch, 10, ERR_NOPATH, ERR_NOFILE, ERR_BADACCESS, ERR_NOHANDLES
+        db          ERR_EXISTS, ERR_NOMEM, ERR_NOTDOS, ERR_BADDATA
+        db          ERR_FUNC, ERR_ACCESS
+        db  0FFh, 0
 
 ;=====================================================================
 ; 58h - memory allocation strategy and the UMB link state.
@@ -7674,7 +8662,13 @@ f4B_noenv:
         call    exec_kind
         cmp     eax,EK_NOFILE
         jne     f4B_found
+        ; ON A SHARE AS WELL: a server that is gone is the open's 5, and
+        ; 59h says that 5, at locus 2 - what MS-DOS 6.22 answers a 4B00h
+        ; under Microsoft's redirector (KERN3.TXT, measured).  err_onnet is
+        ; the open's (i21_failn / i21_fail set it either way).
         mov     ax,[exec_operr]
+        cmp     byte ptr [err_onnet],0
+        jne     i21_failn
         jmp     i21_fail
 f4B_found:
         cmp     byte ptr [dbx_loading],0        ; a debugger can hold only a
@@ -9018,8 +10012,15 @@ f4E_named:
         call    ctx_save                ; the directory being searched
         mov     [edi+13h],al
         mov     [edi+0Fh],edx
+        mov     esi,[ebp+F_EDX]
+        call    find_dev                ; a device's name, in a directory
+        jnc     f4E_dev                 ; that is there
         xor     ebx,ebx                 ; start of the directory
         jmp     short find_common
+f4E_dev:
+        mov     edi,[dta_ptr]
+        call    find_devfill
+        jmp     i21_okw0
 
 ;=====================================================================
 ; 4Fh - find next, from the state left in the DTA
@@ -9099,7 +10100,12 @@ f4E_n1:                                 ; the name, a dot if there is an
 f4E_z:
         mov     byte ptr [edi],0
         pop     ebx
-        jmp     i21_ok
+f4E_found:
+        ; AX = 0 AFTER A FIND THAT FOUND, 4Eh and 4Fh, as MS-DOS 6.22
+        ; answers both on a disk and on a share of Microsoft's redirector
+        ; (measured 2026-12-08, KERN3\src\K3P.C; NET3.TXT).  The caller's
+        ; 4E00h was left there.
+        jmp     i21_okw0
 
 f4E_none:
         mov     ax,ERR_NOMORE
@@ -9121,11 +10127,101 @@ f4E_nf:
 ; distinction the caller wanted.  MS-DOS says 3 for the drive as well
 ; (OPENCR2, 2026-12-01), and so does this now.
 f4E_rpfail:
+        call    find_devroot            ; \DEV\NUL with no DEV directory
+        jnc     f4E_devroot
         cmp     ax,ERR_BADDRIVE
         je      f4E_nopath
         jmp     i21_fail
 f4E_nopath:
         jmp     i21_enopath
+f4E_devroot:
+        mov     edi,[dta_ptr]           ; no drive to search on: the 4Fh
+        mov     byte ptr [edi],0FFh     ; after it is 18
+        call    find_devfill
+        jmp     i21_okw0
+
+;---------------------------------------------------------------------
+; find_devroot - the find's path at F_EDX did not resolve: CF clear if
+;                it is a device under MS-DOS's \DEV\ at a drive's root,
+;                which is found whether or not there is a DEV directory
+;                (MS-DOS 6.22 and Windows 98, measured: K3W.COM); CF set,
+;                and AX as it came, if not.  EAX kept on CF; ESI lost.
+;---------------------------------------------------------------------
+find_devroot:
+        push    eax
+        mov     esi,[ebp+F_EDX]
+        call    find_dev
+        jc      fdr_no
+        call    dev_where               ; with the directory not there,
+        jc      fdr_no                  ; only \DEV\ passes
+        pop     eax
+        ret
+fdr_no:
+        pop     eax
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; find_dev - ESI -> a find's path, whose directory is there (or is a
+;            share's).  CF clear when its last name is a character
+;            device's and the search is not for the volume label alone
+;            (CL = 08h); dev_name is then the device's name.  EAX lost,
+;            the rest kept.
+;
+; A DEVICE IS FOUND IN ANY DIRECTORY THAT IS THERE, as MS-DOS 6.22
+; finds it (KERN3.TXT, measured): 4Eh of C:\DIR\NUL, NUL., NUL.TXT, CON,
+; PRN, AUX, LPT1, COM1 or CLOCK$ with CX = 0 or 16h answers CF clear and
+; AX = 0, attribute 40h, the time and date now and the device's name
+; without the extension, and the 4Fh after it 18; a label-only search,
+; a wildcard (NU?, N*.*) and a directory that is not there (3) find
+; none.  On a share Microsoft's redirector finds one in any directory,
+; there or not.  IF EXIST DIR\NUL - the batch file's test for a
+; directory - is that 4Eh, or 714Eh.  Until 2026-12-08 all said 18.
+;---------------------------------------------------------------------
+find_dev:
+        cmp     byte ptr [ebp+F_ECX],ATTR_VOLUME
+        je      fdv_no
+        jmp     dev_find                ; CF clear: a device (dev_name)
+fdv_no:
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; find_devfill - EDI -> a 4Eh record (the DTA): the found half of it for
+;                the device find_dev found - attribute 40h, the time and
+;                date now, size 0 (MS-DOS leaves a number there that is
+;                no size), and the name at +1Eh.  Registers kept.
+;---------------------------------------------------------------------
+find_devfill:
+        pushad
+        mov     byte ptr [edi+15h],40h  ; a device
+        call    get_dostime
+        mov     [edi+16h],ax
+        call    get_dosdate
+        mov     [edi+18h],ax
+        mov     dword ptr [edi+1Ah],0
+        add     edi,1Eh
+        call    dev_nameout
+        popad
+        ret
+
+;--- dev_nameout - dev_name, its blanks dropped, to EDI as ASCIIZ.  EDI
+;--- past the NUL; EAX, ECX and ESI lost.
+dev_nameout:
+        mov     esi,OFFSET dev_name
+        mov     ecx,8
+dno_lp:
+        mov     al,[esi]
+        cmp     al,' '
+        je      dno_end
+        mov     [edi],al
+        inc     esi
+        inc     edi
+        loop    dno_lp
+dno_end:
+        mov     byte ptr [edi],0
+        inc     edi
+        ret
 
 ;=====================================================================
 ; 43h - file attributes.  EDX -> path; AL = 0 reads them into CX,
@@ -9466,8 +10562,56 @@ f7e_plcopy:
 f7e_plset:
         mov     [ebx+FH_PLEN],ecx
 
+        test    byte ptr [ebp+F_ECX+1],NOT 40h ; CH: bits a device has not
+        jnz     f7e_walk
+        mov     esi,[ebp+F_EDX]
+        call    find_dev                ; a device's name, in a directory
+        jnc     f7e_dev                 ; that is there: as 4Eh finds it
+f7e_walk:
         mov     byte ptr [f71_first],1
         jmp     f71_step
+        ; THE DEVICE AS 4Eh ANSWERS IT (find_dev), in the long record, and a
+        ; handle whose find-next walks the directory for the name and finds
+        ; no file: 18.  Windows 98 SE answers so (KERN3.TXT, K3W.COM): CF
+        ; clear, a handle, attribute 40h, the name as the long name and no
+        ; short one, and 714Fh 18; a directory that is not there 3, and
+        ; \DEV\ as 4Eh has it.
+f7e_dev:
+        call    lfn_devrec
+        mov     edx,[f71_hdl]
+        mov     byte ptr [edx+FH_INUSE],1
+        mov     eax,[f71_hidx]
+        mov     word ptr [ebp+F_EAX],ax
+        mov     word ptr [ebp+F_ECX],0
+        jmp     i21_ok
+
+;--- lfn_devrec - the 318-byte record at F_EDI for the device find_dev
+;--- found: attribute 40h, the three times now (DOS's date and time, as
+;--- f7s_hit writes them), size 0, the name as the long name and the short
+;--- one empty, as Windows 98 leaves it.  Registers kept.
+lfn_devrec:
+        pushad
+        mov     edi,[ebp+F_EDI]
+        push    edi
+        xor     eax,eax
+        mov     ecx,79
+        rep     stosd
+        stosw                           ; 79 * 4 + 2 = 318, zeroed
+        pop     edi
+        mov     byte ptr [edi],40h      ; a device
+        call    get_dosdate
+        shl     eax,16
+        push    eax
+        call    get_dostime
+        pop     edx
+        mov     dx,ax                   ; date high, time low
+        mov     [edi+4],edx
+        mov     [edi+0Ch],edx
+        mov     [edi+14h],edx
+        add     edi,2Ch                 ; the long name; the 8.3 one at
+        call    dev_nameout             ; +130h stays empty
+        popad
+        ret
 
 ;--- 714Fh find next --------------------------------------------------
 fn714F:
@@ -9624,7 +10768,16 @@ f7s_done:
 f71_nofile:
         jmp     i21_enofile
 f71_rpfail:
+        test    byte ptr [ebp+F_ECX+1],NOT 40h  ; \DEV\NUL with no DEV
+        jnz     f71_rperr                       ; directory: the device,
+        call    find_devroot                    ; as 4Eh finds it
+        jnc     f71_devroot
+f71_rperr:
         jmp     i21_fail                ; AX = resolve_parent's - see f4E_rpfail
+f71_devroot:
+        mov     ebx,[f71_hdl]
+        mov     byte ptr [ebx+FH_DRIVE],0FFh    ; no drive: 714Fh is 18
+        jmp     f7e_dev
 f71_nomore:
         cmp     byte ptr [f71_first],0
         je      f71_nm2
@@ -10247,6 +11400,8 @@ f6c_look:
         mov     esi,[ebp+F_ESI]         ; does it exist?
         cmp     byte ptr [esi],0        ; "" names nothing: 2
         je      f6c_nofile
+        call    oc_lastwild             ; a wildcard: 2, wherever it is
+        jc      f6c_nofile
         call    resolve_parent
         jc      f6c_path                ; 3, as open_core answers it
         call    rp_plain                ; one name, and no wildcard in it
@@ -13995,8 +15150,9 @@ sft_nextstamp dd 1                      ; the next SFT claim id.  Never 0.
 ; distance is the one form all three can use.
 p29_adv     dd  0
 last_err    dw  0                       ; what 59h reports; set by i21_fail
-            dw  0
-con_pending db  0                       ; second byte of an extended key,
+err_onnet   db  0                       ; 1: last_err came from a share
+            db  0                       ; (59h's locus, err_classify)
+con_pending db  0                      ; second byte of an extended key,
                                         ; waiting for the next raw-mode read
 create_new  db  0                       ; 3Ch may truncate; 5Bh and 5Ah may not
             db  0,0,0

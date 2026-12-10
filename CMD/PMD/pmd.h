@@ -316,7 +316,10 @@ typedef struct DLG {
     int   focus;
     void *data;
     /* changed: a control's value moved; activate: Enter on a list, or a
-       button - return an id to close the dialog, 0 to stay */
+       button - return an id to close the dialog, 0 to stay.  Enter (or a
+       double click) on a list calls activate for the list and, when that
+       answers 0 and the dialog has a default button, again for the
+       button: what the button does belongs in the button's call alone */
     void (*changed)( struct DLG *dlg, int ctl );
     int  (*activate)( struct DLG *dlg, int ctl );
 } DLG;

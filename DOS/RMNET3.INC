@@ -89,8 +89,8 @@ n2_uncapi:
         bt      dword ptr [rd_netmap],ecx
         jnc     nua_out
         mov     [n2_letter],dl
-        call    n2_reqzero
-        mov     dword ptr [n2_req+NR_OP],REDIR_UNC
+        mov     al,REDIR_UNC
+        call    n2_reqop
         call    n2_do
         mov     ax,15                           ; (MOV: the carry stays)
         jc      nua_out
@@ -114,3 +114,98 @@ nua_out:
         pop     ds
 nua_ret:
         iret
+
+;=====================================================================
+; WHEN A SERVER IS GONE (2026-12-08): what MS-DOS 6.22 answers under
+; Windows for Workgroups 3.11's own redirector, measured (KERN3.TXT),
+; and what the kernel answers on its own NET USE letters (NETFS.INC):
+; each call in its own words with 59h keeping the redirector's code, and
+; the critical error "not ready" for a listing that broke off and for a
+; read or a write on a handle whose server is gone.  Behind the slots,
+; for the room: the code in front of them is full.
+;=====================================================================
+
+;---------------------------------------------------------------------
+; rd_ncrit - rd_crit's question for a redirector's drive (RMDISK.INC):
+;            AL = the drive (A: = 0), AH = INT 24h's AH (what was being
+;            done, and the answers offered); DI is 2, "not ready", and
+;            BP:SI the block stand-in.  -> AL = CRA_RETRY or CRA_FAIL;
+;            everything else kept.  After it 59h's 83 is class 5, locus
+;            2 (rd_f59), as MS-DOS says it then.  For this DOS's own
+;            redirector, RMNET2.INC - MS-DOS asks the same question under
+;            Microsoft's (the kernel's net_crit, NETFS.INC).
+;---------------------------------------------------------------------
+rd_ncrit:
+        mov     word ptr [rcr_hdp],OFFSET rd_blkdev
+        mov     byte ptr [rd_xcode],2           ; not ready
+        call    rcr_given
+        mov     word ptr [rd_f59],0205h         ; hardware, block device
+        ret
+;--- rcr_given - AX = INT 24h's AX, [rd_xcode] its DI, [rcr_hdp] its
+;--- BP:SI: rd_crit's question asked with them as given (rcr_netask).
+rcr_given:
+        mov     [rcr_net],ax
+        mov     byte ptr [rcr_isnet],1
+        jmp     rcr_may                         ; rd_crit past its first lines
+rcr_netask:                                     ; rd_crit's, for rcr_given
+        mov     ax,[rcr_net]
+        mov     [cr24_ah],ah
+        mov     [cr24_drv],al
+        mov     ax,[rcr_hdp]
+        mov     word ptr [cr24_hdr],ax
+        mov     word ptr [cr24_hdr+2],cs        ; both headers are ours
+        jmp     rcr_hdr
+
+;---------------------------------------------------------------------
+; RMNET2.INC's ends for these.  nff_broke: a find-first whose listing
+; broke off (21) - the critical error, reading; Retry lists again, Fail
+; is 83, which the client makes 18.  nrd_fail / nwr_fail: a read's or a
+; write's trip failed (AX = why) - for a server that is gone (54) the
+; critical error, Retry the trip again, Fail 83 (the client makes it
+; 5); any other reason the call's failure as it came.  ndi_why: 110Ch
+; with the server gone fails (the client's 36h then says FFFFh, and 59h
+; 54) where a server that only would not say is given a guess.
+;---------------------------------------------------------------------
+nff_broke:
+        call    n2_rwgone
+        je      n2_findfirst
+        jmp     n2_fail
+nrd_fail:
+        call    n2_rwgone
+        je      nrd_loop
+        jmp     n2_fail
+nwr_fail:
+        call    n2_rwgone
+        je      nwr_loop
+        jmp     n2_fail
+ndi_why:
+        cmp     ax,ERR_NETBUSY
+        jne     ndi_guess
+        pop     edi                             ; n2_diskinfo's
+        pop     esi
+        jmp     n2_fail
+
+;--- n2_rwgone - AX = why a read's or a write's trip failed.  -> ZF for a
+;--- Retry; NZ and AX = 83 for a Fail, or AX as it came when the server is
+;--- not what is gone.  Other registers kept.
+n2_rwgone:
+        cmp     ax,ERR_NOTRDY                   ; (a listing, nff_broke)
+        je      nrg_ask
+        cmp     ax,ERR_NETBUSY
+        jne     nrg_out                         ; NZ: as it came
+nrg_ask:
+        mov     al,[n2_letter]
+        mov     ah,CEA_FAIL OR CEA_RETRY        ; "reading", for a write
+        call    rd_ncrit                        ; too: MS-DOS's AH (18h)
+        cmp     al,CRA_RETRY
+        je      nrg_out
+        mov     ax,ERR_FAIL24                   ; (MOV keeps the NZ)
+nrg_out:
+        ret
+
+;--- f36_nbad - RMDISK.INC's 36h on a redirector's drive that would not
+;--- say: AX = FFFFh, and 59h the redirector's reason (54 for a server
+;--- that is gone, as MS-DOS says it).
+f36_nbad:
+        mov     [rd_lasterr],ax
+        jmp     f36_bad

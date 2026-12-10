@@ -281,11 +281,15 @@ static void file_info( const char *path )
     msg_box2( path, line, MB_OK | MB_PATH1 );
 }
 
+/* Display File and File Info.  Enter or a double click on the list comes
+   here for the list first and then, the list having answered 0, for the
+   default button (Display File): the button's call shows the file, so
+   the list's call shows nothing - the file came up twice when both did. */
 static int found_activate( DLG *dlg, int ctl )
 {
     int sel = dlg->ctl[FF_LIST].sel;
 
-    if ( find_found.count == 0 || ctl > FF_INFO ) {
+    if ( find_found.count == 0 || ctl < FF_DISPLAY || ctl > FF_INFO ) {
         return 0;
     }
     if ( ctl == FF_INFO ) {
@@ -688,13 +692,16 @@ static const char *area_item( DLG *dlg, int index )
     return line;
 }
 
+/* OK: the strings of the chosen area.  Enter or a double click on the
+   list is OK pressed (see found_activate): only the button's call
+   searches, or the strings would be shown twice. */
 static int browse_activate( DLG *dlg, int ctl )
 {
     const char *one[2];
     TEXT text;
     int sel = dlg->ctl[1].sel;
 
-    if ( dlg->ctl[ctl].type == CT_BUTTON && dlg->ctl[ctl].id == ID_CANCEL ) {
+    if ( dlg->ctl[ctl].type != CT_BUTTON || dlg->ctl[ctl].id == ID_CANCEL ) {
         return 0;
     }
     tx_init( &text );

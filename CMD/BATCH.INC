@@ -32,6 +32,8 @@ FORLIST_MAX     EQU     160
 FORBODY_MAX     EQU     160
 FORLINE_MAX     EQU     200
 FORNAMES_MAX    EQU     1024
+FORITEM_MAX     EQU     TOK_MAX + 16    ; a directory part and an 8.3 name
+FR_PFX          EQU     01h             ; for_names: a directory record
 
 ; for_exec's park: one slot of a FOR's state for each batch level.  The
 ; two lengths below are checked against the variables where FOR /F's
@@ -54,7 +56,9 @@ BF_ARGV         EQU     12              ; BF_ARGC dd, 0 = absent
 BF_TEXT         EQU     BF_ARGV + BF_ARGC * 4
 BF_CMD          EQU     BF_TEXT + BAT_ATEXT     ; dd - 1 = a .CMD file
 BF_PATH         EQU     BF_CMD + 4              ; BF_PATHMAX bytes
-BF_LEN          EQU     BF_PATH + BF_PATHMAX
+BF_ECHO         EQU     BF_PATH + BF_PATHMAX    ; dd - ECHO as the file found
+                                                ; it (bat_pop puts it back)
+BF_LEN          EQU     BF_ECHO + 4
 
 ;=====================================================================
 ; cmd_startup - read our own command tail and act on it.
@@ -175,12 +179,26 @@ bat_launch:
         mov     [bl_handle],eax
         call    own_open                ; for a ^C: see own_add
 
-        ; chain unless this is a CALL: the running file is finished
+        ; ECHO AS THE FILE FINDS IT is what it gives back when it ends
+        ; (bat_pop): MS-DOS 6.22 puts the prompt's ECHO back after a file
+        ; that turned it off, and a CALLer's back after a CALLed file
+        ; changed it (measured 2026-12-09, SHELL3 q\m6p2).
+        movzx   eax,byte ptr [echo_flag]
+        mov     [bl_echo],eax
+
+        ; chain unless this is a CALL: the running file is finished.  A
+        ; file run from another without CALL goes on with ECHO as it is,
+        ; and gives back, when it ends, what the first of the chain found.
         cmp     byte ptr [call_flag],0
         jne     bl_nochain
-        cmp     dword ptr [bat_cur],0
-        je      bl_nochain
-        call    bat_pop
+        mov     eax,[bat_cur]
+        or      eax,eax
+        jz      bl_nochain
+        mov     eax,[eax+BF_ECHO]
+        mov     [bl_echo],eax
+        movzx   eax,byte ptr [echo_flag]
+        call    bat_pop                 ; (which puts the first one's back)
+        mov     [echo_flag],al
 bl_nochain:
 
         cmp     dword ptr [bat_lvl],BAT_MAX
@@ -190,6 +208,8 @@ bl_nochain:
         imul    edi,BF_LEN
         add     edi,OFFSET bat_stk
         mov     dword ptr [edi+BF_POS],0
+        mov     eax,[bl_echo]
+        mov     [edi+BF_ECHO],eax
 
         ; THE FILE IS NOT KEPT OPEN.  Its fully qualified name goes in
         ; the frame and the handle is closed now: bat_rawline opens it
@@ -402,6 +422,8 @@ bat_pop:
         mov     esi,[bat_cur]
         or      esi,esi
         jz      bpop_out
+        mov     eax,[esi+BF_ECHO]       ; ECHO back as the file found it
+        mov     [echo_flag],al          ; (bat_launch)
         mov     eax,[bat_lvl]           ; nothing to close: see bat_launch
         dec     eax
         mov     [bat_lvl],eax
@@ -1041,17 +1063,34 @@ if_exist:
 ; begin "=="; blanks after the "==" are passed over too.  So IF "%1"==""
 ; with a quoted "a b" for %1 compares ""a with "" - false, where this
 ; said "Syntax error" - and IF "%1" == "" GOTO X, IF A ==A and IF A,B==A
-; are true; IF A=B==A and IF ==A are "Syntax error".  The prompt and a
-; .CMD file read IF as before.
+; are true; IF A=B==A and IF ==A are "Syntax error".
+;
+; THE PROMPT AND A .CMD FILE READ IT THE SAME WAY (2026-12-08): MS-DOS
+; 6.22's prompt gives the same answers as its batch files (IFP.TXT,
+; measured), and NT takes IF A ==A too.  They wanted "==" right after
+; the first string - IF A ==A was "Syntax error" - read no blanks after
+; it - IF A== A was false, comparing A with nothing - and gave up on
+; IF "a b"=="a b".  The one thing that is theirs alone, as it is NT's:
+; a quoted span is part of its string, blanks and all (if_grab), so
+; that last one is true.
 if_strcmp:
         mov     edi,OFFSET if_s1
         call    if_grab
-        cmp     byte ptr [adv_parse],AP_W95
-        je      ifs_w95
-        cmp     word ptr [esi],3D3Dh    ; "=="
+        cmp     byte ptr [if_s1],0      ; IF ==A: no first string
+        je      if_syntax
+ifs_seek:
+        mov     al,[esi]
+        or      al,al
+        jz      if_syntax               ; IF A ECHO X: no "=="
+        cmp     al,'='
+        je      ifs_eq
+        inc     esi
+        jmp     short ifs_seek
+ifs_eq:
+        cmp     byte ptr [esi+1],'='
         jne     if_syntax
         add     esi,2
-ifs_two:
+        call    skip_blanks
         mov     edi,OFFSET if_s2
         call    if_grab
         call    skip_blanks
@@ -1074,24 +1113,6 @@ ifc_eq:
 ifc_ne:
         pop     esi
         jmp     short if_false
-
-ifs_w95:
-        cmp     byte ptr [if_s1],0      ; IF ==A: no first string
-        je      if_syntax
-ifs_seek:
-        mov     al,[esi]
-        or      al,al
-        jz      if_syntax               ; IF A ECHO X: no "=="
-        cmp     al,'='
-        je      ifs_eq
-        inc     esi
-        jmp     short ifs_seek
-ifs_eq:
-        cmp     byte ptr [esi+1],'='
-        jne     if_syntax
-        add     esi,2
-        call    skip_blanks
-        jmp     ifs_two
 
 if_true:
         mov     al,[if_not]
@@ -1120,14 +1141,12 @@ if_syntax:
         call    print
         ret
 
-; if_hascmd - CF when, in a .BAT file, nothing follows the condition:
-;             "IF A==A" alone is "Syntax error" to MS-DOS 6.22 and
-;             Windows 98 (measured 2026-12-07), true or not, and so is
+; if_hascmd - CF when nothing follows the condition: "IF A==A" alone is
+;             "Syntax error" to MS-DOS 6.22 and Windows 98 (measured
+;             2026-12-07; 6.22's prompt 12-08), true or not, and so is
 ;             "IF ERRORLEVEL 0" - but "IF EXIST X" with no X is not.
 ;             AL = 1 when the command would run.  ESI kept.
 if_hascmd:
-        cmp     byte ptr [adv_parse],AP_W95
-        jne     ihc_ok
         push    esi
         call    skip_blanks
         cmp     byte ptr [esi],0
@@ -1205,30 +1224,37 @@ idl_out:
         ret
 
 ;---------------------------------------------------------------------
-; if_grab - copy one comparison operand from ESI to EDI, stopping at
-;           '=', a blank or the end - and in a .BAT file at ',' and ';'
-;           too, as MS-DOS 6.22 does (IF A,B==A is true there).
+; if_grab - copy one comparison operand from ESI to EDI, stopping at the
+;           end or at one of DOS's delimiters - a blank, a tab, '=', ','
+;           or ';', as MS-DOS 6.22 does (IF A,B==A is true there).  At
+;           the prompt and in a .CMD file (AP_NT) a quoted span is part
+;           of the operand whatever is in it, and keeps its quotes, as
+;           NT's IF has it; a .BAT file's quote is an ordinary character
+;           here, as MS-DOS 6.22's and Windows 98's is.
 ;           Verbatim: the comparison is case sensitive, so nothing may
 ;           be folded on the way in.
 ;---------------------------------------------------------------------
 if_grab:
         push    ecx
+        push    edx
         xor     ecx,ecx
+        xor     dl,dl                   ; DL = inside a quoted span
 ig_lp:
         mov     al,[esi]
         or      al,al
         jz      ig_end
-        cmp     byte ptr [adv_parse],AP_W95
-        jne     ig_nt
+        cmp     byte ptr [adv_parse],AP_NT
+        jne     ig_dl
+        cmp     al,'"'
+        jne     ig_inq
+        xor     dl,1
+ig_inq:
+        or      dl,dl
+        jnz     ig_take
+ig_dl:
         call    if_dl
         je      ig_end
-ig_nt:
-        cmp     al,'='
-        je      ig_end
-        cmp     al,' '
-        je      ig_end
-        cmp     al,9
-        je      ig_end
+ig_take:
         cmp     ecx,TOK_MAX - 1
         jae     ig_skip
         mov     [edi],al
@@ -1239,6 +1265,7 @@ ig_skip:
         jmp     short ig_lp
 ig_end:
         mov     byte ptr [edi],0
+        pop     edx
         pop     ecx
         ret
 
@@ -1311,11 +1338,22 @@ fr_setend:
 
         mov     edi,OFFSET for_names
         mov     eax,edi
-        add     eax,FORNAMES_MAX - 2
+        add     eax,FORNAMES_MAX - 1    ; (the last byte: the list's end)
         mov     [fr_lim],eax
+        mov     byte ptr [fr_pfxon],0
+        mov     byte ptr [fr_full],0
         mov     esi,OFFSET for_list
 fr_item:
-        call    bat_sep
+        ; THE SET'S ITEMS STAND APART AT MS-DOS'S DELIMITERS - a blank, a
+        ; tab, ',', ';' and '=' too: FOR %F IN (c=d) is c and then d under
+        ; MS-DOS 6.22 (measured 2026-12-08) and under NT.  '=' was part of
+        ; an item.
+        mov     al,[esi]
+        call    is_dosdl
+        jne     fr_itemat
+        inc     esi
+        jmp     short fr_item
+fr_itemat:
         cmp     byte ptr [esi],0
         je      fr_items_done
 
@@ -1340,8 +1378,8 @@ fr_icp:
 fr_inoq:
         or      ah,ah
         jnz     fr_ikeep
-        call    bat_issep
-        jnc     fr_icpd
+        call    is_dosdl
+        je      fr_icpd
 fr_ikeep:
         cmp     ecx,TOK_MAX - 1
         jae     fr_icsk
@@ -1358,25 +1396,67 @@ fr_icpd:
         call    has_wild
         jnc     fr_plain
 
-        ; a pattern: every match becomes an item of its own
+        ; A PATTERN: EVERY FILE IT MATCHES BECOMES AN ITEM OF ITS OWN, with
+        ; the pattern's drive and directory in front of it as typed, as
+        ; MS-DOS 6.22 hands them over (measured 2026-12-08): FOR %F IN
+        ; (SUB\*.TXT) DO TYPE %F is TYPE SUB\S1.TXT.  The bare name was
+        ; handed over, which TYPE then looked for in the current
+        ; directory.  Files only, as there: the find asked for
+        ; directories as well, and "." and ".." came with them.
+        ;
+        ; The directory part is stored once, in a FR_PFX record ahead of
+        ; the pattern's names (fr_run puts the two together), so a long
+        ; directory does not cost the list its length again for every
+        ; file: with it in front of each name, \TESTS\*.BAT outgrew
+        ; for_names.
+        call    cp_basename             ; ESI -> the pattern's own part
+        mov     ecx,esi
+        sub     ecx,OFFSET tok_buf      ; ECX = the drive and directory
+        jnz     fr_pfxneed
+        cmp     byte ptr [fr_pfxon],0
+        je      fr_pfxset               ; none, and none before it either
+fr_pfxneed:
+        mov     esi,OFFSET tok_buf
+        mov     al,FR_PFX
+        call    fr_addname              ; FR_PFX, the part, a NUL
+        jc      fr_nomatch
+        mov     al,0
+        jecxz   fr_pfxoff
+        mov     al,1
+fr_pfxoff:
+        mov     [fr_pfxon],al           ; whether names from here have one
+fr_pfxset:
         mov     edx,OFFSET tok_buf
-        mov     ecx,ATTR_DIR
+        xor     ecx,ecx
         mov     ah,4Eh
         int     21h
         jc      fr_nomatch
 fr_match:
         mov     esi,OFFSET dta + 1Eh
+        xor     al,al
         call    fr_addname
+        jc      fr_nomatch              ; full: no part of a name goes in
         mov     ah,4Fh
         int     21h
         jnc     fr_match
 fr_nomatch:
         pop     esi
-        jmp     short fr_item
+        jmp     fr_item
 
 fr_plain:
+        cmp     byte ptr [fr_pfxon],0   ; a name typed whole after a
+        je      fr_plainadd             ; pattern's names: an empty FR_PFX
+        mov     byte ptr [fr_pfxon],0   ; ends that pattern's directory
         mov     esi,OFFSET tok_buf
+        xor     ecx,ecx
+        mov     al,FR_PFX
         call    fr_addname
+        jc      fr_plainout
+fr_plainadd:
+        mov     esi,OFFSET tok_buf
+        xor     al,al
+        call    fr_addname
+fr_plainout:
         pop     esi
         jmp     fr_item
 
@@ -1387,14 +1467,30 @@ fr_items_done:
         mov     byte ptr [for_busy],1
         mov     dword ptr [for_nv],1    ; one variable: the item
         mov     esi,OFFSET for_names
+        mov     ebx,OFFSET fr_nopfx     ; EBX = the directory names get
 fr_run:
         cmp     byte ptr [esi],0
         je      fr_done
+        cmp     byte ptr [esi],FR_PFX
+        jne     fr_name
+        inc     esi
+        mov     ebx,esi                 ; the next names' directory
+        jmp     short fr_step
+fr_name:
+        push    ebx
         push    esi
-        mov     [for_vp],esi
+        mov     edi,OFFSET for_item     ; the directory and the name, cut
+        mov     edx,OFFSET for_item + FORITEM_MAX       ; to fit (never:
+        push    esi                     ; a part is under TOK_MAX, a found
+        mov     esi,ebx                 ; name 12 characters)
+        call    path_cat
+        pop     esi
+        call    path_cat
+        mov     dword ptr [for_vp],OFFSET for_item
         call    for_subst
         call    for_exec
         pop     esi
+        pop     ebx
         cmp     byte ptr [fx_stop],0
         jne     fr_done                 ; a pass chained to a batch file
 fr_step:
@@ -1581,24 +1677,54 @@ fup_out:
         ret
 
 ;---------------------------------------------------------------------
-; fr_addname - append the ASCIIZ at ESI to for_names at EDI
+; fr_addname - one entry onto for_names at EDI, EDI left past it: with
+;              AL = 0 the ASCIIZ at ESI (an item); with AL = FR_PFX that
+;              byte and the ECX bytes at ESI (the drive and directory of
+;              the pattern whose names follow), and a NUL either way.  CF,
+;              and nothing added, when it would not fit below [fr_lim] -
+;              and every later entry is refused too ([fr_full]), so the
+;              list stops at a whole item and skips none.  It used to put
+;              in what fitted: the last item was a cut name, which the
+;              body was then run on.  EDI moves; nothing else.
 ;---------------------------------------------------------------------
 fr_addname:
         push    eax
-fa_lp:
-        mov     al,[esi]
-        cmp     edi,[fr_lim]
-        jae     fa_out
-        mov     [edi],al
-        inc     edi
-        inc     esi
+        push    ecx
+        push    esi
+        cmp     byte ptr [fr_full],0
+        jne     fan_full
         or      al,al
-        jnz     fa_lp
+        jnz     fan_room                ; ECX is the length
+        xor     ecx,ecx
+fan_cnt:
+        cmp     byte ptr [esi+ecx],0
+        je      fan_room
+        inc     ecx
+        jmp     short fan_cnt
+fan_room:
+        push    eax
+        lea     eax,[edi+ecx+2]         ; the text, a NUL, a lead byte
+        cmp     eax,[fr_lim]
         pop     eax
-        ret
-fa_out:
+        ja      fan_full
+        or      al,al
+        jz      fan_text
+        stosb                           ; FR_PFX
+fan_text:
+        rep     movsb
         mov     byte ptr [edi],0
+        inc     edi
+        pop     esi
+        pop     ecx
         pop     eax
+        clc
+        ret
+fan_full:
+        mov     byte ptr [fr_full],1
+        pop     esi
+        pop     ecx
+        pop     eax
+        stc
         ret
 
 ;---------------------------------------------------------------------
@@ -2750,10 +2876,14 @@ bat_cur     dd  0                       ; -> active frame, 0 = keyboard
 bat_lvl     dd  0
 bl_path     dd  0
 bl_handle   dd  0
+bl_echo     dd  0                       ; the new frame's BF_ECHO
 bl_name0    dd  0                       ; %0 override, set by the caller
 bsa_lim     dd  0
 be_resume   dd  0
 fr_lim      dd  0
+fr_pfxon    db  0                       ; FOR: names now get a pattern's directory
+fr_full     db  0                       ; ...and for_names is full (fr_addname)
+fr_nopfx    db  0                       ; the empty directory (fr_run)
 
 errorlevel  db  0                       ; last external command's code
 perm_flag   db  0                       ; started with /P
@@ -2820,6 +2950,7 @@ for_list    db  FORLIST_MAX dup(?)
 for_body    db  FORBODY_MAX dup(?)
 for_line    db  FORLINE_MAX dup(?)
 for_names   db  FORNAMES_MAX dup(?)
+for_item    db  FORITEM_MAX dup(?)      ; one item, its directory in front
 _CMDB   ENDS
 _CMD    SEGMENT
 

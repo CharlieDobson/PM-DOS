@@ -11,6 +11,22 @@
 
         INCLUDE RMSDA.INC               ; the SDA's offsets, shared with RMCD
 
+;--- error codes past RMDOS.INC's few, for 59h's table and rd_netout's
+;--- (ERR_CURDIR and ERR_NOTSAME are RMNAME.INC's)
+ERR_BADACCESS   EQU 12                  ; invalid access code
+ERR_BADDATA     EQU 13                  ; invalid data
+ERR_NOMORE      EQU 18                  ; no more files
+ERR_WRPROT      EQU 19                  ; write protect: INT 24h's code 0,
+                                        ; and every INT 24h code plus 19 is
+                                        ; 59h's while the question is asked
+                                        ; (rcr_note, RMDEV3.INC)
+ERR_NOTRDY      EQU 21                  ; not ready: a redirector's listing
+                                        ; that broke off (RMNET2.INC)
+ERR_BADFUNC     EQU 22                  ; bad command: a generic IOCTL
+                                        ; function the device has not got
+ERR_NOTDOS      EQU 26                  ; not a DOS disk
+ERR_NETBUSY     EQU 54                  ; network busy: a server that is gone
+
 ;--- the list of lists, in the shape a real-mode program walks -------
 LL_MCBSEG       EQU 00h                 ; dw, and it is at [ES:BX-2]
 LL_PTR          EQU 02h                 ; where ES:BX points
@@ -198,8 +214,10 @@ rsi_devtab:
         db  'CON     '                  ; INT 29h is served here (i29)
         dw  8000h
         db  'AUX     '
-        dw  8000h
-        db  'PRN     '
+        dw  80C0h                       ; PRN: character, and the generic
+        db  'PRN     '                  ; IOCTL and its query (440Ch, 4410h:
+                                        ; RMIOCTL.INC), as the kernel's
+                                        ; DEV_ATTR_PRN (8000h until 2026-12-09)
 
 ;=====================================================================
 ; 2Ah - the date -> CX = year, DH = month, DL = day, AL = weekday
@@ -421,7 +439,8 @@ fn2D:
         xor     dl,dl                   ; no daylight saving
         mov     ah,03h                  ; CH hour CL minute DH second
 f2T_set:
-        int     1Ah
+        or      byte ptr [h_flags],RMHF_CLKSET  ; for the kernel's tick count
+        int     1Ah                             ; (PARK.INC, VTIMER.INC)
         jmp     i21_ok0
 f2T_bad:
         jmp     i21_okff
@@ -655,51 +674,68 @@ fn54:
         mov     al,[rd_verify]
         jmp     i21_okal
 
-;=====================================================================
-; 59h - the last error, with its class, action and locus.
-;
-; Derived from the code rather than stored, exactly as the kernel does
-; it - which is why there is a table here and not three variables.
-;=====================================================================
-fn59:
-        mov     ax,[rd_lasterr]
-        mov     [bp+F_AX],ax
-        mov     si,OFFSET rd_errtab
-f59_scan:
-        movzx   cx,byte ptr [si]
-        or      cx,cx
-        jz      f59_unknown
-        cmp     cx,ax
-        je      f59_have
-        add     si,4
-        jmp     short f59_scan
-f59_unknown:
-        mov     si,OFFSET rd_errunk
-f59_have:
-        mov     bh,[si+1]
-        mov     bl,[si+2]
-        mov     [bp+F_BX],bx
-        mov     ch,[si+3]
-        mov     byte ptr [bp+F_CX+1],ch
-        jmp     i21_ok
+;--- 59h, the last error: RMDEV3.INC, behind the stack slots, with the
+;--- rows for the critical errors' codes (2026-12-09).
 
-rd_errtab:
-        db  ERR_FUNC,      07h, 05h, 01h
-        db  ERR_NOFILE,    08h, 03h, 02h
-        db  ERR_NOPATH,    08h, 03h, 02h
-        db  ERR_NOHANDLES, 01h, 04h, 01h
-        db  ERR_ACCESS,    03h, 04h, 02h
-        db  ERR_BADHANDLE, 07h, 04h, 01h
-        db  ERR_BADMCB,    04h, 05h, 05h
-        db  ERR_NOMEM,     01h, 04h, 05h
-        db  ERR_BADBLOCK,  07h, 05h, 05h
-        db  ERR_EXEFMT,    09h, 04h, 01h
-        db  ERR_BADDRIVE,  08h, 03h, 02h
-        db  ERR_EXISTS,    0Ch, 04h, 02h
-        db  ERR_FAIL24,    0Dh, 04h, 01h   ; DOS4SRC dos/ms_table.asm
-        db  0
-rd_errunk:
-        db  0, 0Dh, 07h, 01h
+;---------------------------------------------------------------------
+; rd_netout - from i21_out, every call: if a redirector refused in this
+;             call (net_call set rd_netcf) and the call failed, AX
+;             becomes the call's own code and 59h keeps the redirector's
+;             (rd_lasterr, as i21_fail left it).  BP = the frame.
+;             Registers kept.
+;
+; MS-DOS ANSWERS EVERY CALL WITH ONE OF THAT CALL'S OWN CODES, the last
+; of its list standing in for any other (DOS4SRC dos\ms_table.asm,
+; I21_MAP_E_TAB; the kernel's err_narrow has the lists whole).  This DOS
+; has no room for the lists: the codes a redirector gives that are in
+; them - 1 to 18, and 80 for a file that is there - go to the caller as
+; they come, and any other is the call's stand-in, rd_stand: 54, a
+; server that is gone, is 5 to an open, 3 to 3Bh, 18 to a find.
+;---------------------------------------------------------------------
+rd_netout:
+        push    ax
+        xor     al,al
+        xchg    al,[rd_netcf]           ; taken, and cleared for the next
+        or      al,al
+        jz      rno_out
+        test    byte ptr [bp+F_FL],FL_CF
+        jz      rno_out
+        push    si
+        push    es
+        mov     ax,[bp+F_AX]            ; the redirector's code
+        cmp     ax,18
+        jbe     rno_kept
+        cmp     ax,ERR_EXISTS
+        je      rno_kept
+        les     si,dword ptr [bp+F_OWNOFF]
+        mov     al,es:[si+F_AX+1]       ; the function, as it was asked
+        mov     si,OFFSET rd_stand
+rno_look:
+        cmp     byte ptr [si],0
+        je      rno_kept                ; a call with no list: as it came
+        cmp     [si],al
+        je      rno_put
+        add     si,2
+        jmp     short rno_look
+rno_put:
+        movzx   ax,byte ptr [si+1]
+        mov     [bp+F_AX],ax
+rno_kept:
+        pop     es
+        pop     si
+rno_out:
+        pop     ax
+        ret
+
+;--- the call, and its stand-in: the last of its list (4Bh: what an EXEC
+;--- on a share whose server is gone answers, measured).  0 ends it.
+rd_stand    db  39h, ERR_ACCESS,  3Ah, ERR_ACCESS,  3Bh, ERR_NOPATH
+            db  3Ch, ERR_ACCESS,  3Dh, ERR_ACCESS,  3Eh, ERR_BADHANDLE
+            db  3Fh, ERR_ACCESS,  40h, ERR_ACCESS,  41h, ERR_ACCESS
+            db  43h, ERR_ACCESS,  4Bh, ERR_ACCESS,  4Eh, ERR_NOMORE
+            db  4Fh, ERR_NOMORE,  56h, ERR_ACCESS,  5Ah, ERR_ACCESS
+            db  5Bh, ERR_ACCESS,  6Ch, ERR_ACCESS,  0
+
 
 ;=====================================================================
 ; 5Dh - and the one subfunction of it that matters here.
@@ -1410,20 +1446,21 @@ i2F_share:
         mov     al,0FFh
         iret
 
-;--- 4A10h: SMARTDRV's own interface, answered for the cache in
-;--- RMCACHE.INC - a program asking "is SMARTDRV there?" gets BABEh and
-;--- the figures, and a program telling it to stop caching a drive is
-;--- obeyed.  1606h: Windows is leaving; the cache writes its log if it
-;--- was asked to.  Both leave the caller's DS and ES alone.
+;--- 4A10h: SMARTDRV's own interface, answered by RMCACHE.SYS - a
+;--- program asking "is SMARTDRV there?" gets BABEh and the figures, and
+;--- a program telling it to stop caching a drive is obeyed; with no
+;--- RMCACHE.SYS, an IRET, as MS-DOS with no SMARTDRV (RMCLINK.INC).
+;--- 1606h: Windows is leaving; the cache writes its log if it was asked
+;--- to.  Both leave the caller's DS and ES alone.
 i2F_bambi:
-        jmp     cm_api
+        jmp     dword ptr cs:[rc_api]
 i2F_pmnet:
         jmp     n2_uncapi
 i2F_winexit:
 IFDEF EXIT_TRACE
         XTMARK16 50,057h                ; 'W'
 ENDIF
-        call    cm_winexit
+        call    dword ptr cs:[rc_winex]
         iret
 i2F_iret:
         iret

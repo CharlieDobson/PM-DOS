@@ -1,0 +1,422 @@
+;=====================================================================
+; RMDEV3.INC - a device's name in a directory, and PRN and AUX - behind
+;              the stack slots
+;
+; Included from RMDOS.ASM after RMNET3.INC.  What came on 2026-12-08,
+; when the default cache gave up 128K of its tables in RMDOS's segment
+; for code, and on 2026-12-09, when the cache left for RMCACHE.SYS.  The
+; kernel has each of these too (INT21.INC, CRITERR.INC), measured
+; against MS-DOS 6.22 and Windows 98 (KERN3.TXT, K3W.COM).
+;=====================================================================
+
+;---------------------------------------------------------------------
+; r4_dev - 4Eh comes here first (the dispatch table, RMDOS.ASM).  A device's name in
+; a directory that is there - or under \DEV\, or on a redirector's drive
+; - is found, as MS-DOS 6.22 finds it: AX = 0, attribute 40h, the time
+; and date now, size 0, the name without its extension, and the 4Fh
+; after it 18 (the record names no drive).  Not for a search for the
+; volume label alone (CX = 08h).  In a directory that is not there: 3.
+; Anything else is 4Eh's own (fn4E, RMFILE2.INC).
+;---------------------------------------------------------------------
+r4_dev:
+        cmp     byte ptr [bp+F_CX],08h
+        je      r4_go
+        call    rd_esdx                 ; ES:SI = the caller's DS:DX
+        call    dev_name
+        jc      r4_go
+        call    rd_devdir
+        jc      r4_fail
+        mov     es,[rd_dtaseg]
+        mov     di,[rd_dtaoff]
+        mov     byte ptr es:[di],7Fh    ; no drive: the 4Fh after it is 18
+        mov     byte ptr es:[di+15h],40h        ; a device
+        call    rd_stamp                ; AX = the time, DX = the date
+        mov     es:[di+16h],ax
+        mov     es:[di+18h],dx
+        and     dword ptr es:[di+1Ah],0 ; size 0
+        add     di,1Eh
+        mov     si,OFFSET rd_devname
+        mov     cx,8
+        cld
+r4_name:
+        lodsb
+        cmp     al,' '
+        je      r4_end
+        stosb
+        loop    r4_name
+r4_end:
+        mov     byte ptr es:[di],0
+        jmp     i21_okw0
+r4_fail:
+        jmp     i21_enopath
+r4_go:
+        jmp     fn4E
+
+
+;---------------------------------------------------------------------
+; sdo_unit - sub_devopen's (RMFILE2.INC): SI = the new entry, AL = its
+; DEV_*.  An LPTn or a COMn keeps its own name in the entry, where
+; sft_devname wrote PRN or AUX: dw_prn reads the port's number from it.
+; Only these four characters, and never CON's (sft_devname says why).
+; Every register kept.
+;---------------------------------------------------------------------
+sdo_unit:
+        cmp     al,DEV_PRN
+        je      sdu_name
+        cmp     al,DEV_AUX
+        jne     sdu_out
+sdu_name:
+        push    dword ptr [rd_devname]
+        pop     dword ptr [si+SFT_NAME]
+sdu_out:
+        ret
+
+;---------------------------------------------------------------------
+; dw_prn - dev_write's PRN and AUX (dw_own, RMFILE2.INC; SI and DS are
+; pushed, dw_sink takes them): ECX bytes at ES:DI, each to its port
+; (rd_chrout); an answer of Fail stops it, and the call fails as MS-DOS
+; fails it (i21_cfail: 5, 59h 83).  Until 2026-12-08 RMDOS's PRN and
+; AUX took every byte and sent none.
+;---------------------------------------------------------------------
+dw_prn:
+        push    ecx
+        push    di
+        mov     bl,al                   ; DEV_PRN or DEV_AUX
+        mov     dl,byte ptr [si+SFT_NAME+3]     ; "LPT2": its digit
+        sub     dl,'1'
+        cmp     dl,4
+        jb      dwp_unit
+        xor     dl,dl                   ; PRN, AUX: the first
+dwp_unit:
+        xor     dh,dh
+dwp_lp:
+        or      ecx,ecx
+        jz      dwp_out
+        mov     al,es:[di]
+        call    rd_chrout
+        jc      dwp_out
+        inc     di
+        dec     ecx
+        jmp     short dwp_lp
+dwp_out:
+        pop     di
+        pop     ecx
+        jmp     dw_sink
+
+;---------------------------------------------------------------------
+; rd_chrout - AL to a port: BL = DEV_PRN (LPTn) or DEV_AUX (COMn), or
+;             DEV_CON for ^P's echo to LPTn; DX = n - 1.  As the
+;             kernel's crit_prn and crit_aux: a printer is
+;             asked its status first, two goes, and the byte sent only
+;             if that is not an error; a serial port is sent the byte and
+;             a time-out is 0Ah.  A refusal is the critical error
+;             (rd_ccrit): Retry sends it again, Ignore goes on, Fail
+;             -> CF.  Every register kept.
+;
+; ^P'S ECHO IS ONE CHARACTER ON ITS OWN, two requests on MS-DOS 6.22 - an
+; output status, then the byte - and each is asked about (the kernel's
+; crit_prn, CPN_CHAR; measured, KERN3\src\K3Q.ASM and K3QC.ASM): Ignore
+; at the status's question sends the byte anyway, and a byte refused then
+; is asked about again, Retry sending that byte again.  An Ignore that
+; was not offered (the echo on: Abort and Retry) loses the character, as
+; a Fail would.  And the echo's question is not the call's (the kernel's
+; pe_char): a Fail to it leaves the call as it was.  Until 2026-12-09 the
+; echo was one question, the status's.
+;---------------------------------------------------------------------
+rd_chrout:
+        pusha
+        mov     bh,al                   ; the byte
+        mov     al,[rd_cerr]
+        mov     [rco_cerr],al           ; for the echo's way out
+rco_send:
+        cmp     bl,DEV_AUX
+        je      rco_aux
+        mov     cx,2
+rco_stat:
+        mov     ah,02h                  ; the printer's status
+        int     17h
+        call    rco_lerr                ; -> CF, DI = the code
+        jnc     rco_byte
+        loop    rco_stat
+        call    rd_ccrit                ; the status is an error -> AL
+        cmp     al,CRA_RETRY
+        je      rco_send
+        cmp     bl,DEV_CON
+        jne     rco_ans                 ; a write to PRN: done with the byte
+        or      al,al
+        jnz     rco_ans                 ; the echo, Failed: not sent
+        test    byte ptr [cr24_ah],CEA_IGNORE
+        jz      rco_ans                 ; an Ignore not offered: not sent
+rco_byte:
+        mov     al,bh
+        mov     ah,00h
+        int     17h
+        test    ah,01h                  ; after the byte, a time-out alone
+        jz      rco_ok
+        call    rco_lerr
+        call    rd_ccrit                ; -> AL
+        cmp     al,CRA_RETRY
+        jne     rco_ans
+        cmp     bl,DEV_CON
+        je      rco_byte                ; the echo: the byte again
+        jmp     short rco_send          ; PRN: from the status again
+rco_aux:
+        mov     al,bh
+        mov     ah,01h
+        int     14h
+        test    ah,80h                  ; timed out
+        jz      rco_ok
+        mov     di,0Ah                  ; write fault
+        call    rd_ccrit                ; -> AL
+        cmp     al,CRA_RETRY
+        je      rco_send
+rco_ans:
+        cmp     bl,DEV_CON
+        jne     rco_call
+        ; the echo: a Fail to it is not the call's - but an Abort still is
+        test    byte ptr [rd_cerr],RCE_ABORT
+        jnz     rco_call
+        mov     ah,[rco_cerr]
+        mov     [rd_cerr],ah
+        jmp     short rco_ok
+rco_call:
+        cmp     al,CRA_FAIL
+        jae     rco_fail
+        test    byte ptr [cr24_ah],CEA_IGNORE
+        jnz     rco_ok                  ; Ignore: on to the next
+        or      byte ptr [rd_cerr],RCE_FAILED   ; one not offered (^P's echo
+rco_fail:                               ; on) is Fail, as DOS makes it
+        popa
+        stc
+        ret
+rco_ok:
+        popa
+        clc
+        ret
+rco_cerr    db  0                       ; rd_cerr as the echo found it
+
+;---------------------------------------------------------------------
+; rd_ccrit - a port refused a byte: DI = the code, BL = DEV_PRN or
+;            DEV_AUX (DEV_CON: ^P's echo, to LPT1), DX = the port's
+;            number less one.  The critical error as MS-DOS asks it for
+;            a character device (AH = BFh: a write to the data area, all
+;            four answers; 59h's 83 is then class 13, locus 1; while ^P's
+;            echo is on 97h, Abort and Retry alone, for the echo and for
+;            every other device - the echo as it is when the byte is
+;            refused, the kernel's crit_chrok, measured on 6.22: K3QC.ASM;
+;            an Ignore not offered loses the character alone, rd_crit),
+;            BP:SI at a character device's header with
+;            the port's own name - PRN, AUX, LPT2, COM3 - as MS-DOS's own
+;            header for it says (the handler reads the attribute and the
+;            name).  -> AL = the answer; every other register kept.
+;---------------------------------------------------------------------
+rd_ccrit:
+        push    eax
+        mov     ax,di
+        mov     [rd_xcode],al
+        mov     eax,' NRP'              ; "PRN " (stored reversed)
+        or      dl,dl
+        jz      rcc_prn
+        mov     eax,'1TPL'              ; "LPT1", and the number on it
+rcc_prn:
+        cmp     bl,DEV_AUX
+        jne     rcc_name                ; PRN, LPTn, and ^P's echo
+        mov     eax,' XUA'              ; "AUX "
+        or      dl,dl
+        jz      rcc_name
+        mov     eax,'1MOC'              ; "COM1"
+rcc_name:
+        mov     dword ptr [rcc_dev+0Ah],eax
+        add     byte ptr [rcc_dev+0Dh],dl
+        mov     word ptr [rcc_dev+4],80C0h      ; PRN's and LPTn's attribute,
+        cmp     bl,DEV_AUX                      ; as their header has it
+        jne     rcc_attr                        ; (RMINFO.INC, rsi_devtab)
+        mov     word ptr [rcc_dev+4],8000h      ; AUX's and COMn's
+rcc_attr:
+        mov     word ptr [rcr_hdp],OFFSET rcc_dev
+        pop     eax
+        mov     ax,0BF00h               ; ^P's echo off: all four
+        cmp     byte ptr [rd_pflag],0
+        je      rcc_ask
+        mov     ah,97h                  ; on: Abort and Retry
+rcc_ask:
+        call    rcr_given
+        mov     word ptr [rd_f59],010Dh         ; unknown, unknown
+        ret
+
+rcc_dev     dd  -1                      ; the header rd_ccrit shows: a
+            dw  8000h                   ; character device, the attribute of
+            dw  0, 0                    ; PRN's or AUX's, and the name
+            db  8 dup(' ')
+
+;--- f36_bdrv - RMDISK.INC's 36h on a drive that is not there: AX =
+;--- FFFFh, and 59h says 15, as MS-DOS 6.22's does (it said the error
+;--- before).
+f36_bdrv:
+        mov     word ptr [rd_lasterr],ERR_BADDRIVE
+        jmp     f36_bad
+
+;---------------------------------------------------------------------
+; rcr_note - rd_crit's (RMDISK.INC), as the question is about to be
+;            asked: 59h says it from now on - INT 24h's code plus 19
+;            ([rd_xcode]), and a disk's locus, 2, or a character
+;            device's, 4, for the rows that leave the locus to the
+;            device - inside the handler, and after the call when the
+;            answer was Ignore or a Retry that worked.  A Fail makes it
+;            83 (i21_cfail).  The kernel's crit_raise; MS-DOS 6.22
+;            measured (KERN3\src\K3E.ASM): 19 0Bh/07h/2 for a write-
+;            protected diskette, 31 0Dh/04h/2 for an empty drive, 29
+;            05h/04h/4 for a printer that refuses, and after the Ignore
+;            still.  59h kept what came before until 2026-12-09.  Every
+;            register kept.
+;---------------------------------------------------------------------
+rcr_note:
+        push    ax
+        movzx   ax,byte ptr [rd_xcode]
+        add     ax,ERR_WRPROT
+        mov     [rd_lasterr],ax
+        mov     al,2                    ; a block device
+        test    byte ptr [cr24_ah],80h
+        jz      rcn_loc
+        mov     al,4                    ; a character device
+rcn_loc:
+        mov     [rd_c24loc],al
+        pop     ax
+        ret
+
+;---------------------------------------------------------------------
+; rd_lastwild - after net_canon (rd_canbuf "D:\..."): CF if the last name
+;               has a '*' or a '?' in it.  An open or a create of one is
+;               2 whether the directories in front of it are there or not
+;               - MS-DOS 6.22 measured (K3W.ASM -dWILD: C:\NOSUCH\*.*,
+;               C:\DEV\*.*, C:\K3D\DEV\*.*, as C:\K3D\*.*) and the
+;               kernel's oc_lastwild - where RMDOS walked the path first
+;               and said 3.  Every register kept.
+;---------------------------------------------------------------------
+rd_lastwild:
+        push    ax
+        push    si
+        mov     si,OFFSET rd_canbuf
+        mov     ah,0                    ; nothing wild in this name yet
+        cld
+rlw_lp:
+        lodsb
+        or      al,al
+        jz      rlw_end
+        cmp     al,'\'
+        jne     rlw_char
+        mov     ah,0                    ; a new name starts
+        jmp     short rlw_lp
+rlw_char:
+        cmp     al,'*'
+        je      rlw_wild
+        cmp     al,'?'
+        jne     rlw_lp
+rlw_wild:
+        mov     ah,1
+        jmp     short rlw_lp
+rlw_end:
+        cmp     ah,1                    ; CF if AH is 0: not wild
+        cmc
+        pop     si
+        pop     ax
+        ret
+
+;---------------------------------------------------------------------
+; f43_dev - fn43's (RMFILE2.INC): 4300h of a device's name.  2 where the
+;           device is - "NUL", "C:\DIR\NUL", "\DEV\NUL", a redirector's
+;           drive - and 3 where the directory in front of it is not
+;           (rd_devdir), as MS-DOS 6.22's Get_File_Info answers (the
+;           kernel's dev_hide).  \DEV\NUL said 3 until 2026-12-09.
+;           ES:SI = the name.  Does not come back.
+;---------------------------------------------------------------------
+f43_dev:
+        call    rd_devdir
+        jc      f43_nopath
+        jmp     f43_nofile
+
+;=====================================================================
+; 59h - the last error, with its class, action and locus.
+;
+; Derived from the code rather than stored, exactly as the kernel does
+; it - which is why there is a table here and not three variables.  In
+; RMINFO.INC, in front of the stack slots, until 2026-12-09.
+;=====================================================================
+fn59:
+        mov     ax,[rd_lasterr]
+        mov     [bp+F_AX],ax
+        mov     si,OFFSET rd_errtab
+f59_scan:
+        movzx   cx,byte ptr [si]
+        or      cx,cx
+        jz      f59_unknown
+        cmp     cx,ax
+        je      f59_have
+        add     si,4
+        jmp     short f59_scan
+f59_unknown:
+        mov     si,OFFSET rd_errunk
+f59_have:
+        mov     bh,[si+1]
+        mov     bl,[si+2]
+        mov     ch,[si+3]
+        cmp     ch,0FFh                 ; the device's: the critical error's
+        jne     f59_f24                 ; (rcr_note)
+        mov     ch,[rd_c24loc]
+f59_f24:
+        ; 83's class and locus are the failed critical error's: the
+        ; kernel's err_classify says why (INT21.INC)
+        cmp     ax,ERR_FAIL24
+        jne     f59_out
+        mov     cx,word ptr [rd_f59]    ; CL the class, CH the locus
+        mov     bh,cl
+f59_out:
+        mov     [bp+F_BX],bx
+        mov     byte ptr [bp+F_CX+1],ch
+        jmp     i21_ok
+
+;--- code, class, action, locus: the kernel's err_xlat, row for row,
+;--- whose "m" rows are MS-DOS 6.22's measured answers (INT21.INC says
+;--- which).  A locus of FFh is the device's (rcr_note).  12, 16, 17 and
+;--- 19-36 came on 2026-12-09, with the room.  A zero code ends it.
+rd_errtab:
+        db  ERR_FUNC,      07h, 04h, 01h
+        db  ERR_NOFILE,    08h, 03h, 01h
+        db  ERR_NOPATH,    08h, 03h, 01h
+        db  ERR_NOHANDLES, 01h, 04h, 01h
+        db  ERR_ACCESS,    03h, 03h, 01h
+        db  ERR_BADHANDLE, 07h, 04h, 01h
+        db  ERR_BADMCB,    04h, 05h, 05h
+        db  ERR_NOMEM,     01h, 04h, 01h
+        db  ERR_BADBLOCK,  07h, 04h, 01h
+        db  ERR_EXEFMT,    09h, 04h, 01h
+        db  ERR_BADACCESS, 07h, 04h, 01h
+        db  ERR_BADDRIVE,  08h, 03h, 01h
+        db  ERR_CURDIR,    03h, 03h, 01h
+        db  ERR_NOTSAME,   0Dh, 03h, 01h
+        db  ERR_NOMORE,    08h, 03h, 01h
+        db  ERR_WRPROT,    0Bh, 07h, 0FFh
+        db  20,            04h, 05h, 01h
+        db  ERR_NOTRDY,    05h, 07h, 0FFh
+        db  ERR_BADFUNC,   04h, 05h, 01h
+        db  23,            0Bh, 04h, 0FFh
+        db  24,            04h, 05h, 01h
+        db  25,            05h, 01h, 0FFh
+        db  ERR_NOTDOS,    0Bh, 07h, 0FFh
+        db  27,            0Bh, 04h, 0FFh
+        db  28,            02h, 07h, 04h
+        db  29,            05h, 04h, 0FFh
+        db  30,            05h, 04h, 0FFh
+        db  31,            0Dh, 04h, 0FFh
+        db  32,            0Ah, 02h, 0FFh
+        db  33,            0Ah, 02h, 0FFh
+        db  34,            0Bh, 07h, 0FFh
+        db  35,            07h, 04h, 01h
+        db  36,            01h, 04h, 05h
+        db  ERR_NETBUSY,   02h, 02h, 02h
+        db  ERR_EXISTS,    0Ch, 03h, 01h
+        db  ERR_FAIL24,    0Dh, 04h, 01h
+        db  0
+rd_errunk:
+        db  0, 0Dh, 07h, 01h
+rd_c24loc   db  2                       ; the critical error's locus (rcr_note)

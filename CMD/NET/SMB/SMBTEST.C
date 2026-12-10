@@ -3,10 +3,13 @@
  * to prove the SMB2 engine (SMB2.C) on PM-DOS the way SOCKTEST proved the
  * stack.  Built over CMD\NET\SOCKLIB.C behind CMD\NET\NETSTART.ASM.
  *
- *   SMBTEST server share user [pass | *] [domain]
- *     e.g.  SMBTEST 10.0.2.2 PMSHARE pmdostest * KELDOR
- *   The password is the fourth word, or, when that is missing or "*", the
- *   environment's PMSMBPASS; it is written in no source.
+ *   SMBTEST server share [user | *] [pass | *] [domain]
+ *     e.g.  SMBTEST 10.0.2.2 PMSHARE * * KELDOR
+ *   The user is the third word, or, when that is missing or "*", the
+ *   environment's PMSMBUSER, or pmdostest.  The password is the fourth
+ *   word, or, when that is missing or "*", the environment's PMSMBPASS;
+ *   it is written in no source.  A word or variable longer than 255
+ *   characters is refused (SMB2.C would cut it short).
  */
 #include "socklib.h"
 #include "smb2.h"
@@ -21,6 +24,31 @@ static int smb_recv( void *ctx, uint8_t *buf, int len )
 }
 
 static smb2_client g_cl;
+
+/* the longest word taken: SMB2.C turns the user, the domain and the
+   password into UTF-16 in 512-byte buffers and cuts what does not fit,
+   which would only make a logon fail without saying why */
+#define WORD_MAX 255
+
+/* a word, or the variable when the word is missing or "*", or the
+   default (NULL for none) */
+static const char *word_or_env( int argc, char **argv, int index, const char *var, const char *dflt )
+{
+    const char *value;
+
+    if ( argc > index && sl_strcmp( argv[index], "*" ) != 0 ) return argv[index];
+    value = sl_getenv( var );
+    return value != NULL ? value : dflt;
+}
+
+static int too_long( const char *word, const char *what )
+{
+    if ( word == NULL || sl_strlen( word ) <= WORD_MAX ) return 0;
+    sl_puts( "SMBTEST: the " );
+    sl_puts( what );
+    sl_puts( " is longer than 255 characters\r\n" );
+    return 1;
+}
 
 static void put_hex16( uint32_t value )
 {
@@ -61,13 +89,16 @@ void __cdecl dos_entry( void )
     argc = sl_args( &argv );
     if ( argc >= 1 ) server = argv[0];
     if ( argc >= 2 ) share  = argv[1];
-    if ( argc >= 3 ) user   = argv[2];
-    if ( argc >= 4 && sl_strcmp( argv[3], "*" ) != 0 ) pass = argv[3];
-    else pass = sl_getenv( "PMSMBPASS" );
+    user = word_or_env( argc, argv, 2, "PMSMBUSER", "pmdostest" );
+    pass = word_or_env( argc, argv, 3, "PMSMBPASS", NULL );
     if ( argc >= 5 ) domain = argv[4];
-    if ( server == NULL || share == NULL || user == NULL || pass == NULL ) {
-        sl_puts( "usage: SMBTEST server share user [pass | *] [domain]\r\n" );
-        sl_puts( "  no password given: give it, or set PMSMBPASS\r\n" );
+    if ( server == NULL || share == NULL || pass == NULL ) {
+        sl_puts( "usage: SMBTEST server share [user | *] [pass | *] [domain]\r\n" );
+        sl_puts( "  no password given: give it, or set PMSMBPASS (the user: PMSMBUSER)\r\n" );
+        sl_flush();
+        return;
+    }
+    if ( too_long( user, "user name" ) || too_long( pass, "password" ) ) {
         sl_flush();
         return;
     }

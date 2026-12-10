@@ -493,14 +493,15 @@ static void each_line( void (*fn)( DOC *doc, unsigned int line ) )
 }
 
 /* a line's names in their spellings now.  A name keeps its length, so
-   only its letters change and the line's spacing stays as it is; each
-   part between dots goes by its own spelling, as LIST.C's put_name */
+   only its letters change and the line's spacing stays as it is; a name
+   token is taken name by name (a record and its elements, or one name
+   with dots in it), as LIST.C's put_name takes it */
 static void respell( DOC *doc, unsigned int line )
 {
     LINE *ln = doc_line( doc, line );
     int count, col, i;
     const char *msg, *spell;
-    unsigned int nlen, start, end;
+    unsigned int nlen, start, part;
     char *name;
 
     if ( ln->len == 0 ) {
@@ -517,12 +518,11 @@ static void respell( DOC *doc, unsigned int line )
         if ( list_toks[i].kind == TK_ID && list_toks[i].kw ) {
             nlen--;                             /* the suffix */
         }
-        for ( start = 0; start < nlen; start = end + 1 ) {
-            for ( end = start; end < nlen && name[end] != '.'; end++ ) {
-            }
-            spell = names_spelling( name + start, end - start );
-            if ( spell != NULL && mem_cmp( name + start, spell, end - start ) != 0 ) {
-                mem_cpy( name + start, spell, end - start );
+        for ( start = 0; start < nlen; start += part + 1 ) {
+            part = names_part( name + start, nlen - start );
+            spell = names_spelling( name + start, part );
+            if ( spell != NULL && mem_cmp( name + start, spell, part ) != 0 ) {
+                mem_cpy( name + start, spell, part );
                 doc->modified = 1;
             }
         }
