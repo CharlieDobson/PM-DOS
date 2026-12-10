@@ -508,7 +508,8 @@ IFDEF DBG_LPT
         mov     al,RDBGM_RESUME
         call    rdbg_mark
 ENDIF
-        cli
+        call    rd_sisin                ; RMDOS's per-machine data, for WIN386
+        cli                             ; (RMCON2.INC)
         mov     ax,word ptr [h_frame + RMI_SS - RMH_IRET]
         mov     bx,word ptr [h_frame + RMI_ESP - RMH_IRET]
         mov     ss,ax
@@ -2002,6 +2003,9 @@ rd_c24sp    dw  0
 rd_c24slot  dw  0                       ; ...and the asking call's F_SLOT
 rd_frame    dw  0                       ; the frame of the call in progress,
 rd_frss     dw  0                       ; for rd_crit
+IF (OFFSET rd_frss - OFFSET rd_cerr) NE 11
+        .ERR    <RMDOS.ASM: rd_cerr to rd_frss are one instance item (RMCON2.INC, rd_inst): keep them thirteen bytes in a row>
+ENDIF
 rd_stkdep   db  0
 rd_psp      dw  0
 rd_drive    db  0

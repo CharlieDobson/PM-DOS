@@ -1642,7 +1642,11 @@ f06_got:
 f06_other:                              ; NUL or a serial port: whatever it
         mov     edx,dword ptr [ebx+SFT_DEVID]   ; has, without a wait
         call    dev_in
-        jc      f06_none
+        jnc     f06_got2
+        call    std_isnul               ; NUL: a 00h, ZF clear, as MS-DOS
+        jnz     f06_none                ; 6.22's (K3RD.ASM)
+        xor     eax,eax
+f06_got2:
         mov     [ebp+F_EAX],ax
         and     dword ptr [ebp+F_FLAGS],NOT FL_ZF
         jmp     i21_ok
@@ -1706,12 +1710,35 @@ con_extin:
         ret
 cei_read:
         call    std_in
-        jc      cei_out                 ; end of input: nothing to park
+        jc      cei_end                 ; end of input: nothing to park
         or      al,al
         jnz     cei_out
         mov     [con_pending],ah        ; extended: the scan code follows
         clc
 cei_out:
+        ret
+cei_end:                                ; NUL GIVES A 00h, as MS-DOS 6.22's
+        call    std_isnul               ; (KERN3\src\K3RD.ASM): a program
+        jnz     cei_eof                 ; reading it is not at an end
+        xor     eax,eax
+        ret                             ; (CF clear)
+cei_eof:
+        stc
+        ret
+
+;--- std_isnul - ZF set if handle 0 is the NUL device.  Every register
+;--- kept.
+std_isnul:
+        push    edx
+        mov     edx,[std_inp]
+        test    dword ptr [edx+SFT_FLAGS],SFTF_DEVICE
+        jz      sisn_no
+        cmp     dword ptr [edx+SFT_DEVID],DEV_NUL
+        jmp     short sisn_out
+sisn_no:
+        or      esp,esp                 ; ZF clear
+sisn_out:
+        pop     edx
         ret
 
 ;=====================================================================
@@ -2260,9 +2287,14 @@ f0B_none:
         ; that leaves the byte where it is): after CTTY COM1 a key at
         ; the terminal is the key waiting, and a program that looks
         ; before it reads - as most that wait for "any key" do - would
-        ; otherwise look for ever.  NUL, a printer and a loaded driver
-        ; have nothing, and never will.
+        ; otherwise look for ever.  A printer and a loaded driver have
+        ; nothing, and never will.  NUL HAS ONE, ALWAYS - a 00h, which
+        ; 01h, 06h, 07h and 08h give at once - as MS-DOS 6.22's NUL
+        ; (KERN3\src\K3RD.ASM); a program waiting for "any key" after
+        ; CTTY NUL went on there, and waited here for ever.
 f0B_dev:
+        call    std_isnul
+        je      f0B_yes
         mov     edx,dword ptr [edx+SFT_DEVID]
         call    aux_stat
         jmp     short f0B_none
@@ -11816,6 +11848,16 @@ sin_dev:                                ; stdin redirected to NUL or a port
 sid_key:
         call    dev_get                 ; which waits for the port
         jc      sid_out
+        ; A 00h FROM A SERIAL PORT IS LOST, as MS-DOS 6.22's AUX driver
+        ; loses it: it keeps a byte it looked at ahead where 00h means
+        ; "none", and DOS looks ahead before every read (KERN3\src\
+        ; K3CT.ASM: "X" 00h 3Dh is "X=").  0Ah dropped it already
+        ; (f0A_get); 01h, 07h and 08h took it for a key's lead.
+        cmp     dl,DEV_AUX
+        jne     sid_brk
+        or      al,al
+        jz      sid_key
+sid_brk:
         ; ^C TYPED AT CTTY'S TERMINAL BREAKS, as at the keyboard (sin_got)
         ; and as MS-DOS's STATCHK finds it at the front of standard input
         ; - so a PAUSE in a batch file asks "Terminate batch job?" there.
