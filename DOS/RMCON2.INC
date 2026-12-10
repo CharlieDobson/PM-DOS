@@ -111,6 +111,483 @@ cnt_out:
         ret
 
 ;=====================================================================
+; rd_sisin - Windows in enhanced mode is starting, and RMDOS is about to
+; hand back its INT 2Fh AX=1605h (rd_resume, RMDOS.ASM): RMDOS's own
+; startup block goes at the front of the chain the broadcast carries in
+; ES:BX, as a program with data of its own for each machine puts its
+; block there (SMARTDRV's, MS-DOS's).  Its instance list names what is
+; one console's, so WIN386 gives each virtual machine its own copy and
+; swaps them as it switches, as MS-DOS 6.22 keeps them for each machine:
+;   con_pend, rd_conch, rd_pflag, rd_carpos (4 bytes, in a row) - the
+;     owed half of an extended key, 02h's and 06h's byte, ^P's echo, and
+;     DOS's column;
+;   rd_charco - the count of characters out, for the look at the keyboard
+;     every 64th (con_outchk);
+;   RL_BRKFLAG, in the low block - the Break key's mark, which the INT 1Bh
+;     of the box whose keyboard it was makes;
+;   rd_cerr to rd_frss (13 bytes, in a row) - the call's refusals, its
+;     frame and the critical error's stack: a call waiting for a key lets
+;     go of DOS (con_idle), another box's call comes in, and the first
+;     must find its own when it goes on;
+;   rd_f59 and rd_c24loc - what 59h tells of a critical error answered
+;     Fail, as the error itself is each box's (the swappable area).
+; Each was one for all until 2026-12-10: a TAB in one box stopped where
+; another's output had left the count, ^P in one box printed another's
+; output, a key's scan code owed to one box was read by another, and
+; Ctrl+Break in one box broke the next box to read.  Not here: 0Ah's
+; line (con_idle keeps it on the waiting call's stack; the template
+; between calls is the caller's buffer), and the rest of the critical
+; error's state (cr24_*, rcc_dev): a call keeps hold of DOS while its
+; INT 24h handler runs (crit_in), so no other box's call comes in.
+; Already each box's: BREAK ON/OFF, the process, DTA, drive and last
+; error (the swappable area DOSMGR instances, sda_sync), INT 23h and 24h
+; (each box's vectors and PSPs), and a CTTY device (handles 0-2 in the
+; process's own table).  Machine-wide: the drivers, the volumes, the
+; caches, the file table.  Standard mode (DX bit 0 set) runs one DOS
+; program at a time and gets nothing.
+;=====================================================================
+rd_sisin:
+        cmp     word ptr cs:[h_frame + RMI_GS - RMH_IRET],1605h
+        jne     rsi_out                 ; not Windows' broadcast
+        test    byte ptr cs:[h_frame + RMI_EDX - RMH_IRET],1
+        jnz     rsi_out                 ; standard mode
+        push    ax
+        mov     ax,word ptr cs:[h_frame + RMI_EBX - RMH_IRET]
+        mov     word ptr cs:[rd_sis + 2],ax     ; the chain as it came
+        mov     ax,word ptr cs:[h_frame + RMI_ES - RMH_IRET]
+        mov     word ptr cs:[rd_sis + 4],ax
+        mov     word ptr cs:[rd_sis + 10h],cs   ; the list, and its items,
+        mov     word ptr cs:[rd_inst + 2],cs    ; in this segment...
+        mov     word ptr cs:[rd_inst + 8],cs
+        mov     word ptr cs:[rd_inst + 20],cs
+        mov     word ptr cs:[rd_inst + 26],cs
+        mov     word ptr cs:[rd_inst + 32],cs
+        mov     ax,word ptr cs:[rd_lowseg]      ; ...and in the low block
+        mov     word ptr cs:[rd_inst + 14],ax
+        mov     word ptr cs:[h_frame + RMI_EBX - RMH_IRET],OFFSET rd_sis
+        mov     word ptr cs:[h_frame + RMI_ES - RMH_IRET],cs
+        pop     ax
+rsi_out:
+        ret
+
+rd_sis      db  3, 0                    ; version 3.0
+            dd  0                       ; the next block in the chain
+            dd  0                       ; a virtual device to load: none
+            dd  0                       ; its reference data
+            dw  OFFSET rd_inst, 0       ; the instance list
+rd_inst     dw  OFFSET con_pend, 0, 4   ; con_pend to rd_carpos
+            dw  OFFSET rd_charco, 0, 2
+            dw  RL_BRKFLAG, 0, 1        ; (the low block's segment)
+            dw  OFFSET rd_cerr, 0, 13   ; rd_cerr to rd_frss
+            dw  OFFSET rd_f59, 0, 2
+            dw  OFFSET rd_c24loc, 0, 1
+            dd  0                       ; the list's end
+IF (OFFSET rd_carpos - OFFSET con_pend) NE 3
+        .ERR    <RMCON2.INC: con_pend, rd_conch, rd_pflag, rd_carpos are no longer four bytes in a row>
+ENDIF
+; (rd_cerr to rd_frss: RMDOS.ASM checks they are thirteen bytes in a row)
+
+;=====================================================================
+; INPUT THROUGH HANDLE 0.  01h, 06h, 07h, 08h, 0Ah and 0Bh read what
+; standard input is, as the kernel's do (std_in) and MS-DOS's: the
+; keyboard when it is CON, a serial port's terminal after CTTY COM1, a
+; file when it is redirected.  Until 2026-12-10 they read the keyboard
+; whatever handle 0 was: "PROG < FILE" in a DOS box under Windows read
+; the keyboard, and after CTTY COM1 the terminal's keys never came.
+;
+; AT THE END OF A FILE, as the kernel: 01h, 07h and 08h answer 1Ah,
+; 0Ah ends its line, 0Bh says nothing is waiting and 06h gives nothing.
+; (MS-DOS 6.22 answers 0Bh and 06h the same, and waits for ever in the
+; other four until ^C - KERN3\src\K3RD.ASM.)  NUL gives a 00h at once
+; and 0Bh says one is waiting, as MS-DOS 6.22's NUL (K3RD); 0Ah takes
+; NUL, PRN and a printer as the end of the line, as the kernel does.
+;=====================================================================
+RIN_CON     EQU 0                       ; the keyboard: CON, or no handle 0
+RIN_AUX     EQU 1                       ; a serial port, DL its number
+RIN_NUL     EQU 2                       ; NUL
+RIN_DEV     EQU 3                       ; PRN, or a driver CONFIG.SYS loaded
+RIN_FILE    EQU 4                       ; a file, here or a redirector's
+
+;--- rd_in0 - what handle 0 is -> AL = RIN_*, SI = its entry (if it has
+;--- one), DL = a serial port's number (0 for COM1).  DS = CS.  Every
+;--- other register kept.
+rd_in0:
+        push    bx
+        xor     bx,bx
+        call    sft_get                 ; -> SI
+        mov     al,RIN_CON
+        jc      ri0_out                 ; no handle 0: the keyboard
+        call    sft_isnet
+        je      ri0_file
+        test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
+        jz      ri0_file
+        mov     bl,[si+SFT_DRIVE]
+        cmp     bl,DEV_CON
+        je      ri0_out
+        mov     al,RIN_NUL
+        cmp     bl,DEV_NUL
+        je      ri0_out
+        mov     al,RIN_DEV
+        cmp     bl,DEV_AUX
+        jne     ri0_out
+        mov     al,RIN_AUX
+        mov     dl,byte ptr [si+SFT_NAME+3]     ; "COM2": its digit (dw_prn)
+        sub     dl,'1'
+        cmp     dl,4
+        jb      ri0_out
+        xor     dl,dl                   ; AUX: COM1
+        jmp     short ri0_out
+ri0_file:
+        mov     al,RIN_FILE
+ri0_out:
+        pop     bx
+        ret
+
+;--- rd_byte0 - the next byte through handle 0 for 01h, 07h, 08h and
+;--- 0Ah, waited for -> AL; CF set at the end of the input (a file's
+;--- end, NUL, PRN).  The keyboard's keys as con_inck and con_in give
+;--- them (an extended key a 00h, then its scan code); ^C, at the
+;--- keyboard or at a serial port's terminal, breaks - not for 07h
+;--- ([rd_inraw]), which reads it as a key.  Every other register kept.
+rd_byte0:
+        push    bx
+        push    cx
+        push    dx
+        push    si
+        push    di
+        push    es
+rb0_again:
+        call    rd_in0
+        cmp     al,RIN_CON
+        je      rb0_con
+        cmp     al,RIN_AUX
+        je      rb0_aux
+        cmp     al,RIN_FILE
+        je      rb0_file
+        cmp     al,RIN_DEV
+        jne     rb0_end                 ; NUL
+        cmp     byte ptr [si+SFT_DRIVE],DEV_DRV
+        jne     rb0_end                 ; PRN: nothing to read
+rb0_file:                               ; one byte, as 3Fh reads it
+        mov     cx,1
+        push    cs
+        pop     es
+        mov     di,OFFSET rd_inch
+        call    rd_hread
+        jc      rb0_end
+        jcxz    rb0_end
+        mov     al,[rd_inch]
+        jmp     short rb0_ok
+rb0_con:
+        cmp     byte ptr [rd_inraw],0
+        jne     rb0_raw
+        call    con_inck
+        cmp     al,3
+        jne     rb0_ok
+        call    con_break               ; back only if the handler went back
+        jmp     short rb0_again         ; (and not inside 0Ah): another key
+rb0_raw:
+        call    con_in
+        jmp     short rb0_ok
+rb0_aux:
+        call    rd_auxget
+        jc      rb0_end
+        or      al,al                   ; a 00h from a serial port is lost,
+        jz      rb0_aux                 ; as MS-DOS 6.22's AUX loses it
+                                        ; (K3CT.ASM; the kernel's std_in)
+        cmp     al,3
+        jne     rb0_ok
+        cmp     byte ptr [rd_inraw],0
+        jne     rb0_ok
+        call    rd_auxbrk
+        jmp     short rb0_again
+rb0_ok:
+        clc
+        jmp     short rb0_out
+rb0_end:
+        stc
+rb0_out:
+        pop     es
+        pop     di
+        pop     si
+        pop     dx
+        pop     cx
+        pop     bx
+        ret
+
+;--- rd_hread - CX bytes through the entry at SI into ES:DI, as 3Fh
+;--- reads them -> CX moved; CF and AX if the read failed.
+rd_hread:
+        call    sft_isnet
+        jne     rhr_own
+        mov     ax,1108h                ; a redirector's file (RMNET.INC)
+        jmp     net_xfer
+rhr_own:
+        movzx   ecx,cx
+        test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
+        jnz     rhr_dev
+        mov     byte ptr [rd_iowr],0
+        jmp     file_io
+rhr_dev:
+        jmp     dev_read
+
+;--- rd_auxget - DL = a serial port: its next byte, waited for, as the
+;--- kernel's dev_get -> AL; CF if the wait ended without one (the port
+;--- is not there, or the Break key was pressed and not acted on).
+;--- Between looks the keyboard is asked for a ^C (not for 07h) and
+;--- INT 28h has its turn.  A receive with a time-out, framing or parity
+;--- error gives nothing, and the wait goes on.
+rd_auxget:
+        push    bx
+        push    dx
+        push    es
+        movzx   bx,dl
+        shl     bx,1
+        mov     ax,40h
+        mov     es,ax
+        cmp     word ptr es:[bx],0      ; 40:00 - no such port
+        je      rag_end
+        xor     dh,dh
+rag_poll:
+        mov     ah,03h                  ; the line's status
+        int     14h
+        test    ah,01h                  ; data ready?
+        jz      rag_idle
+        mov     ah,02h
+        int     14h
+        test    ah,8Ch
+        jnz     rag_idle
+        clc
+        jmp     short rag_out
+rag_idle:
+        cmp     byte ptr [rd_inraw],0
+        jne     rag_mark
+        call    con_chkc                ; a ^C at the keyboard
+rag_mark:
+        call    con_marked
+        jnz     rag_end                 ; a Break not acted on: no more
+        call    con_idle
+        jmp     short rag_poll
+rag_end:
+        stc
+rag_out:
+        pop     es
+        pop     dx
+        pop     bx
+        ret
+
+;--- rd_auxbrk - a ^C typed at CTTY's terminal: "^C" and a new line back
+;--- down the wire (handle 1), and the program's INT 23h, as con_break
+;--- (and inside 0Ah the call starts again).  Back only if the handler
+;--- went back.
+rd_auxbrk:
+        push    ax
+        push    dx
+        mov     dl,'^'
+        call    rd_outt
+        mov     dl,'C'
+        call    rd_outt
+        mov     dl,13
+        call    rd_outt
+        mov     dl,10
+        call    rd_outt
+        pop     dx
+        jmp     con_brk23               ; AX is on the stack, as it wants
+
+;--- rd_statck - the keyboard looked at before 0Bh, 04h and 05h, as the
+;--- kernel's stat_check: a ^C always (con_chkc); ^S and ^P only while
+;--- handle 0 is the keyboard - to a program reading a file they are
+;--- its data, not DOS's.  Every register kept.
+rd_statck:
+        push    ax
+        push    dx
+        push    si
+        call    rd_in0
+        cmp     al,RIN_CON
+        pop     si
+        pop     dx
+        pop     ax
+        je      con_statchk             ; its RET is ours
+        jmp     con_chkc
+
+;=====================================================================
+; 01h - a character through handle 0, echoed through handle 1.  At the
+;       end of a file 1Ah and no echo, from NUL a 00h (rd_byte0).
+;=====================================================================
+fn01:
+        mov     byte ptr [rd_inraw],0
+        call    rd_byte0
+        jc      f01_end
+        push    ax
+        mov     dl,al
+        call    rd_outt
+        pop     ax
+        jmp     i21_okal
+f01_end:
+        call    rd_endch                ; 1Ah, or NUL's 00h
+        jmp     i21_okal
+
+;--- rd_endch - AL for a read that found the end of handle 0's input:
+;--- 00h for NUL (MS-DOS 6.22's: a NUL read gives a 00h), 1Ah else.
+rd_endch:
+        push    dx
+        push    si
+        call    rd_in0
+        cmp     al,RIN_NUL
+        mov     al,0
+        je      rec_out
+        mov     al,1Ah
+rec_out:
+        pop     si
+        pop     dx
+        ret
+
+;=====================================================================
+; 07h / 08h - a character through handle 0, no echo; 07h reads ^C as a
+;             key, 08h breaks on it.
+;=====================================================================
+fn07:
+        mov     byte ptr [rd_inraw],1
+        jmp     short f08_go
+fn08:
+        mov     byte ptr [rd_inraw],0
+f08_go:
+        call    rd_byte0
+        mov     byte ptr [rd_inraw],0
+        jnc     f08_have
+        call    rd_endch
+f08_have:
+        jmp     i21_okal
+
+;=====================================================================
+; 06h with DL = FFh - a character through handle 0 if one is there,
+;       without waiting (ZF clear), or ZF set and AL = 0.  No ^C check:
+;       an editor wants the keystroke.  From NUL a 00h, ZF clear, as
+;       MS-DOS 6.22 gives it (K3RD).
+;=====================================================================
+rd_06in:
+        call    rd_in0
+        cmp     al,RIN_CON
+        je      r06_con
+        cmp     al,RIN_FILE
+        je      r06_file
+        cmp     al,RIN_NUL
+        je      r06_nul
+        cmp     al,RIN_AUX
+        jne     r06_none                ; PRN, a loaded driver
+        xor     dh,dh                   ; a serial port: a byte if one has
+        mov     ah,03h                  ; come in
+        int     14h
+        test    ah,01h
+        jz      r06_none
+        mov     ah,02h
+        int     14h
+        test    ah,8Ch
+        jnz     r06_none
+        jmp     short r06_got
+r06_file:
+        mov     byte ptr [rd_inraw],1
+        call    rd_byte0
+        mov     byte ptr [rd_inraw],0
+        jc      r06_none
+        jmp     short r06_got
+r06_nul:
+        xor     al,al
+        jmp     short r06_got
+r06_con:
+        call    con_stat
+        jz      r06_none
+        call    con_in
+r06_got:
+        mov     byte ptr [bp+F_AX],al
+        and     word ptr [bp+F_FL],NOT FL_ZF
+        jmp     i21_ok
+r06_none:
+        mov     byte ptr [bp+F_AX],0
+        or      word ptr [bp+F_FL],FL_ZF
+        jmp     i21_ok
+
+;=====================================================================
+; 0Bh - is a character waiting at handle 0?  AL = FFh yes, 00h no.  A
+;       ^C at the keyboard is acted on first, BREAK ON or OFF, and ^S
+;       and ^P too while handle 0 is the keyboard (rd_statck).  A file
+;       has one until its end; a serial port when a byte has come in;
+;       NUL always (MS-DOS 6.22's, K3RD); PRN and a loaded driver never.
+;=====================================================================
+fn0B:
+        call    rd_statck
+        call    rd_in0
+        cmp     al,RIN_CON
+        je      f0B_con
+        cmp     al,RIN_NUL
+        je      f0B_yes
+        cmp     al,RIN_FILE
+        je      f0B_file
+        cmp     al,RIN_AUX
+        jne     f0B_no
+        xor     dh,dh
+        mov     ah,03h
+        int     14h
+        test    ah,01h
+        jz      f0B_no
+        jmp     short f0B_yes
+f0B_file:
+        mov     eax,dword ptr [si+SFT_POS]
+        cmp     eax,dword ptr [si+SFT_SIZE]
+        jb      f0B_yes
+        jmp     short f0B_no
+f0B_con:
+        call    con_stat
+        jz      f0B_no
+f0B_yes:
+        jmp     i21_okff
+f0B_no:
+        jmp     i21_ok0
+
+;=====================================================================
+; 0Ch - throw away what is typed ahead, then do the input call in AL.
+;
+; Only 01h, 06h, 07h, 08h and 0Ah may follow; anything else is a flush
+; and nothing more, which is what DOS did and what programs rely on to
+; clear the buffer without reading.  Only the keyboard is flushed, as
+; the kernel's: a file's input is not typed ahead, and draining it would
+; eat it.
+;=====================================================================
+fn0C:
+        call    rd_in0
+        cmp     al,RIN_CON
+        jne     f0C_dry
+f0C_drain:
+        mov     ah,01h                  ; the BIOS's buffer
+        int     16h
+        jz      f0C_flushed
+        xor     ah,ah
+        int     16h
+        jmp     short f0C_drain
+f0C_flushed:
+        mov     byte ptr [con_pend],0
+        call    con_unmark              ; and the Break key's ^C, as MS-DOS's
+                                        ; CON's flush clears ALTAH
+f0C_dry:
+        mov     al,byte ptr [bp+F_AX]
+        cmp     al,01h
+        je      f0C_go
+        cmp     al,06h
+        je      f0C_go
+        cmp     al,07h
+        je      f0C_go
+        cmp     al,08h
+        je      f0C_go
+        cmp     al,0Ah
+        je      f0C_go
+        jmp     i21_ok0
+f0C_go:
+        movzx   bx,al
+        shl     bx,1
+        mov     byte ptr [bp+F_AX+1],al ; the frame has to say which call it
+        jmp     word ptr [i21_tab + bx] ; became, for the ones that look
+
+;=====================================================================
 ; 04h / 05h - a byte to AUX (COM1) and to PRN (LPT1).  DL = the byte.
 ;
 ; AS THE KERNEL'S, and they were missing here until 2026-12-10, so a
@@ -124,7 +601,7 @@ cnt_out:
 ; program.
 ;=====================================================================
 fn04:
-        call    con_statchk
+        call    rd_statck
         mov     ah,[rd_cerr]            ; as the call found it
         mov     al,byte ptr [bp+F_DX]
         mov     bl,DEV_AUX
@@ -137,7 +614,7 @@ f04_out:
         jmp     i21_ok
 
 fn05:
-        call    con_statchk
+        call    rd_statck
         mov     al,byte ptr [bp+F_DX]
         mov     bl,DEV_CON              ; one character on its own, to LPT1
         xor     dx,dx                   ; (a Fail to it is not the call's)
@@ -242,6 +719,12 @@ fn0A:
         jz      r0a_done
         dec     al
         mov     [r0a_room],al
+        mov     byte ptr [rd_inraw],0
+        call    rd_in0                  ; what handle 0 is
+        mov     [r0a_kind],al
+        cmp     al,RIN_FILE
+        je      r0a_file
+        les     bx,[r0a_buf]
         movzx   si,byte ptr es:[bx+1]   ; the template: the count less than
         mov     ax,si                   ; the room, and a CR after the text
         cmp     al,es:[bx]
@@ -260,10 +743,12 @@ r0a_new:                                ; a line begins, or begins again
         mov     [r0a_tp],al
         mov     [r0a_ins],al
         call    r0a_get
+        jc      r0a_end
         cmp     al,10                   ; a LF first is not part of a line
         jne     r0a_have
 r0a_key:
         call    r0a_get
+        jc      r0a_end
 r0a_have:
         or      al,al
         jz      r0a_ext
@@ -439,6 +924,7 @@ r0a_pngo:
 r0a_cr:                                 ; Enter: the CR echoed, and the line
         mov     dl,13                   ; and its CR the caller's
         call    rd_outt
+r0a_end:                                ; (the input's end: the line as typed)
         movzx   cx,byte ptr [r0a_n]
         les     di,[r0a_buf]
         mov     es:[di+1],cl
@@ -453,10 +939,48 @@ r0a_cr:                                 ; Enter: the CR echoed, and the line
 r0a_done:
         jmp     i21_ok
 
-;--- r0a_get - the next key -> AX: AL the character, or AL = 0 and AH
-;--- the scan code of a key that has none.  ^C breaks (con_break), and a
-;--- handler that comes back starts the call again (r0a_again).  ^S and
-;--- ^P are DOS's (con_inck).  Every other register kept.  The line and
+;--- 0Ah FROM A FILE, as the kernel's (f0A_file): one line of it, no echo
+;--- and no editing; CR LF ends it, and a bare LF too, so a file of LF
+;--- lines reads line by line; the file's end ends it; past the room the
+;--- rest of the line is passed over.  (MS-DOS 6.22 runs its editor over
+;--- a file's bytes, echoed, and waits at the end - K3RD.ASM.)
+r0a_file:
+        xor     dx,dx                   ; DX = the count
+rf_lp:
+        call    rd_byte0
+        jc      rf_eol
+        cmp     al,13
+        je      rf_cr
+        cmp     al,10
+        je      rf_eol
+        cmp     dl,[r0a_room]
+        jae     rf_lp
+        les     bx,[r0a_buf]
+        mov     si,dx
+        mov     es:[bx+si+2],al
+        inc     dx
+        jmp     short rf_lp
+rf_cr:
+        call    rd_byte0                ; the LF of a CR LF pair
+        jc      rf_eol
+        cmp     al,10
+        je      rf_eol
+        push    dx                      ; not a LF: it is the next line's
+        call    rd_in0
+        dec     dword ptr [si+SFT_POS]
+        pop     dx
+rf_eol:
+        les     bx,[r0a_buf]
+        mov     si,dx
+        mov     byte ptr es:[bx+si+2],13
+        mov     es:[bx+1],dl
+        jmp     i21_ok
+
+;--- r0a_get - the next key through handle 0 -> AX: AL the character, or
+;--- AL = 0 and AH the scan code of a key that has none; CF at the end of
+;--- the input (NUL, PRN).  ^C breaks (rd_byte0), and a handler that
+;--- comes back starts the call again (r0a_again).  ^S and ^P are DOS's
+;--- (con_inck).  Every other register kept.  The line and
 ;--- its state wait on this call's stack while Windows runs another box
 ;--- (con_idle, RMCON.INC).
 r0a_get:
@@ -467,17 +991,18 @@ r0a_get:
         push    di
         push    es
 r0g_again:
-        call    con_inck
-        cmp     al,3
-        jne     r0g_key
-        call    con_break               ; back only if not inside 0Ah
-        jmp     short r0g_again
-r0g_key:
+        call    rd_byte0                ; through handle 0; ^C breaks there
+        jc      r0g_back                ; the end of the input
         or      al,al
         jnz     r0g_back
-        call    con_inck                ; the scan code, owed (con_pend)
-        mov     ah,al
+        cmp     byte ptr [r0a_kind],RIN_CON
+        jne     r0g_again               ; from a device a 00h is lost, as at
+                                        ; MS-DOS 6.22's CTTY (the kernel's
+                                        ; f0A_get)
+        call    rd_byte0                ; the keyboard: the scan code, owed
+        mov     ah,al                   ; (con_pend)
         xor     al,al
+        clc
 r0g_back:
         pop     es
         pop     di
@@ -549,6 +1074,7 @@ r0t_have:
 ;--- character (dropped).  AX, BX, SI and ES are used.
 r0a_find:
         call    r0a_get
+        jc      r0f_no                  ; (the next r0a_get ends the line)
         or      al,al
         jz      r0f_no
         movzx   si,byte ptr [r0a_tp]
@@ -597,7 +1123,7 @@ r0a_keys    db  3Bh                     ; the keys with no character
             db  53h
             dw  r0a_skip1               ; Del
             db  0
-r0a_state   LABEL BYTE                  ; what r0a_get puts by - in this
+r0a_state   LABEL BYTE                  ; what con_idle puts by - in this
 r0a_buf     dd  0                       ; order, the line last: the caller's
 r0a_bpsp    dw  0                       ; buffer, BP less SP as 0Ah came in,
 r0a_col     db  0                       ; where the line began (rd_carpos),
@@ -606,4 +1132,7 @@ r0a_tlen    db  0                       ; template's length and the place in
 r0a_tp      db  0                       ; it, the characters typed, FFh while
 r0a_n       db  0                       ; inserting
 r0a_ins     db  0
+r0a_kind    db  0                       ; what handle 0 is (RIN_*)
+rd_inraw    db  0                       ; 1: 07h's read, ^C a key
+rd_inch     db  0                       ; the byte rd_byte0 read
 r0a_line    db  256 dup (0)             ; the line as it is typed

@@ -180,7 +180,8 @@ ci_have:
 ; at its prompt.  So they are put by before the INT 28h and back after
 ; it, by every waiter, which is right because each puts back its own
 ; before it looks at them again.  (Until 2026-12-10 0Ah kept its line on
-; the stack itself.)
+; the stack itself.)  The column is each box's under enhanced mode too
+; (rd_sisin, RMCON2.INC); the copy here is the same byte, kept.
 con_idle:
         push    cx
         push    dx
@@ -307,8 +308,9 @@ con_break:
         call    con_outp
         mov     dl,10
         call    con_outp
-        int     23h
-        pop     ax
+con_brk23:                              ; (rd_auxbrk, RMCON2.INC: the ^C
+        int     23h                     ; was said at the terminal; AX on
+        pop     ax                      ; the stack)
         cmp     byte ptr [bp+F_AX+1],0Ah        ; a handler that went back
         je      r0a_again               ; during 0Ah: the call starts again
 cb_no:                                  ; (RMCON2.INC)
@@ -583,21 +585,6 @@ fn00:
         jmp     fn4C
 
 ;=====================================================================
-; 01h - read a character with echo
-;=====================================================================
-fn01:
-        call    con_inck
-        call    con_break
-        push    ax
-        mov     dl,al
-        cmp     al,0                    ; the second half of an extended key
-        je      f01_noecho              ; is not a printable thing
-        call    rd_outt                 ; through handle 1, a TAB as spaces
-f01_noecho:
-        pop     ax
-        jmp     i21_okal
-
-;=====================================================================
 ; con_write - ES:DI = bytes, ECX = how many, out through HANDLE 1 of
 ;             the running program, which is where DOS sends 02h, 06h
 ;             and 09h.  Redirected, they go to the file; otherwise to
@@ -696,89 +683,13 @@ f06_said:
         mov     byte ptr [bp+F_AX],dl
         jmp     i21_ok
 f06_in:
-        call    con_stat
-        jz      f06_none
-        call    con_in
-        mov     byte ptr [bp+F_AX],al
-        and     word ptr [bp+F_FL],NOT FL_ZF
-        jmp     i21_ok
-f06_none:
-        mov     byte ptr [bp+F_AX],0
-        or      word ptr [bp+F_FL],FL_ZF
-        jmp     i21_ok
+        jmp     rd_06in                 ; through handle 0 (RMCON2.INC)
 
 ;=====================================================================
-; 07h - character input, no echo, no Ctrl-C check
-; 08h - character input, no echo, with the check
+; 01h, 07h, 08h, 09h, 0Ah, 0Bh, 0Ch and 06h's input are in RMCON2.INC,
+; behind the stack slots, where the room is: they read through handle
+; 0, a TAB is spaces in a file too, and 0Ah has the template.
 ;=====================================================================
-fn07:
-        call    con_in
-        jmp     i21_okal
-
-fn08:
-        call    con_inck
-        call    con_break
-        jmp     i21_okal
-
-;=====================================================================
-; 09h and 0Ah are in RMCON2.INC, behind the stack slots, where the room
-; is: a TAB is spaces in a file too, and 0Ah has the template.
-;=====================================================================
-
-;=====================================================================
-; 0Bh - is there a keystroke waiting?  AL = FFh yes, 00h no.  A ^C, ^S
-;       or ^P is acted on first, BREAK ON or OFF, as MS-DOS does.
-;=====================================================================
-fn0B:
-        call    con_statchk
-        call    con_stat
-        jz      f0B_none
-        jmp     i21_okff
-f0B_none:
-        jmp     i21_ok0
-
-;=====================================================================
-; 0Ch - throw away what is typed ahead, then do the input call in AL.
-;
-; Only 01h, 06h, 07h, 08h and 0Ah may follow; anything else is a flush
-; and nothing more, which is what DOS did and what programs rely on to
-; clear the buffer without reading.
-;=====================================================================
-fn0C:
-        mov     ah,01h                  ; drain the BIOS buffer
-f0C_drain:
-        push    bx
-        mov     ah,01h
-        int     16h
-        pop     bx
-        jz      f0C_dry
-        push    bx
-        xor     ah,ah
-        int     16h
-        pop     bx
-        jmp     short f0C_drain
-f0C_dry:
-        mov     byte ptr [con_pend],0
-        call    con_unmark              ; and the Break key's ^C, as MS-DOS's
-                                        ; CON's flush clears ALTAH
-
-        mov     al,byte ptr [bp+F_AX]
-        cmp     al,01h
-        je      f0C_go
-        cmp     al,06h
-        je      f0C_go
-        cmp     al,07h
-        je      f0C_go
-        cmp     al,08h
-        je      f0C_go
-        cmp     al,0Ah
-        je      f0C_go
-        jmp     i21_ok0
-f0C_go:
-        movzx   bx,al
-        shl     bx,1
-        mov     byte ptr [bp+F_AX+1],al ; the frame has to say which call it
-        jmp     word ptr [i21_tab + bx] ; became, for the ones that look
 
 ;=====================================================================
 ; Data

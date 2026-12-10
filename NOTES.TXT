@@ -41420,4 +41420,40 @@ clusters bigger), SFTSCAN and CACHETST's owed write (4 again) moved; a
 full -All -Update, then a plain -All: 134 x 7.  NLSTESTS all rows ok.
 The VM: HD16 patched in place by name (Charlie's CONFIG.SYS and
 AUTOEXEC.BAT untouched; a copy booted headless: CHKDSK clean), HD32 and
-PMDOS copied, backups .bak-20261210-0533.
+PMDOS copied, backups .bak-20261210-0533.  Committed as 06c99c4.
+
+  THE SAME DAY: RMDOS'S CONSOLE INPUT, AND EACH DOS BOX'S OWN STATE
+(KERN3.TXT "TENTH PASS"; bug fixes under the standing rule):
+  - In a DOS box under Windows, and parked, RMDOS's 01h, 06h, 07h, 08h,
+0Ah, 0Bh and 0Ch read the keyboard whatever handle 0 was, so "PROG <
+FILE" read the keyboard and CTTY COM1 waited on it.  They read through
+handle 0 now, as the kernel does: the keyboard, a COM port (^C and
+Break end the wait), a file, NUL or a driver; ^S, ^P and 0Ch's flush
+apply only to the keyboard.  CTTY COM1 in a box matches 6.22 byte for
+byte.  Measured on 6.22 and matched, in the kernel too: NUL as input
+(0Bh FF, 01h/07h/08h 00 at once, 06h 00 with ZF clear); a 00h byte from
+a serial port is lost.  In a standard-mode box Windows' own switcher
+reads the keys, as on 6.22.
+  - Past the end of a redirected file 6.22 waits for ever (only ^C gets
+out) and edits and echoes a file line in 0Ah; PM-DOS returns 1Ah and
+reads the line as it is, so "CMD < SCRIPT" ends - left as it is until
+Charlie decides.
+  - RMDOS kept ONE copy of its console and critical-error state for
+every DOS box: the column count for tab stops, the ^P echo, a pending
+extended-key byte, the Break mark, the output count for the keyboard
+check, a waiting call's critical-error frame and stack, and 59h after a
+Fail.  Windows runs another box's call while one waits for a key, so ^P
+in one box printed the other's output, a key or a Break went to the
+wrong box, and a box could be left stuck ("Application still active" at
+Windows' exit).  RMDOS hands them to WIN386 as instance data at INT 2Fh
+1605h, as SMARTDRV does, so each enhanced-mode box has its own; standard
+mode runs one program at a time.  Two boxes under WfW now keep their
+printer output, keys and Breaks apart.
+  DELIVERED: BUILD.CMD and MKHD.CMD in the tree (BIN before it in
+C:\Temp\pmdos-c-apply\bin-baseline-before-pass8-*.zip); PMDOS.SYS and
+RMDOS.SYS (51,510) byte for byte the tested ones.  RUNTESTS -All: RMTEST
+(a cluster) and SFTSCAN (the kernel's tables) moved; a full -All
+-Update, then a plain -All: 134 x 7.  NLSTESTS all rows ok.  The VM:
+HD16 patched in place by name (Charlie's CONFIG.SYS and AUTOEXEC.BAT
+untouched; a copy booted headless: CHKDSK clean), HD32 and PMDOS copied,
+backups .bak-20261210-0723.
