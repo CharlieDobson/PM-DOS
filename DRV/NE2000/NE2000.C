@@ -443,21 +443,25 @@ static void card_setup( void )
 }
 
 /* a frame to the wire.  Interrupts off, so that the handler's reads
-   of the ring do not land in the middle of this write.  1 if the
-   card took it */
+   of the ring do not land in the middle of this write - and from the
+   first line, because txbuf is the one buffer every send is made up
+   in: a send from the clock's tick (TCPIP's, NETBEUI's) that came in
+   while a program's send was still copying wrote its own frame there,
+   and the program's frame then went out with the tick's first bytes
+   (found reading, 2026-12-08).  1 if the card took it */
 static int card_send( const uint8_t *frame, unsigned int len )
 {
     unsigned int loaded;
     uint32_t flags;
     int ok;
 
+    flags = int_off();
     mem_copy( txbuf, frame, len );
     if ( len < 60 ) {
         mem_zero( txbuf + len, 60 - len );
         len = 60;
     }
     loaded = ( len + 1 ) & ~1L;
-    flags = int_off();
     if ( !dp_tx_wait() ) {
         int_back( flags );
         return 0;
@@ -990,19 +994,24 @@ int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
         return 0;
 
     case NIC_RECV:
-        /* the head slot is nobody else's while it is counted: the
-           handler writes the tail or the spare.  So it is copied with
-           interrupts on and let go with them off */
-        if ( q_count == 0 ) {
-            *answer = 0;
-            return 0;
-        }
-        slot = q_slot( q_head );
-        got = *(uint16_t *)slot;
-        mem_copy( buf, slot + 2, got < len ? got : len );
+        /* THE WHOLE TAKING WITH INTERRUPTS OFF.  The handler writes the
+           tail or the spare and never the head, but a second reader does
+           read the head: a CALL runs with interrupts on, and TCPIP's
+           tick asks for a frame through NDS_NICCALL.  Its NIC_RECV could
+           come in on top of a program's that was still copying and take
+           the same frame, and both then moved the head on: one frame
+           handed out twice, the next skipped - and with one frame
+           queued, a count below zero (found reading for NICTEST's lost
+           replies, 2026-12-08) */
         flags = int_off();
-        q_head = ( q_head + 1 ) % QN;
-        q_count--;
+        got = 0;
+        if ( q_count != 0 ) {
+            slot = q_slot( q_head );
+            got = *(uint16_t *)slot;
+            mem_copy( buf, slot + 2, got < len ? got : len );
+            q_head = ( q_head + 1 ) % QN;
+            q_count--;
+        }
         int_back( flags );
         *answer = got;
         return 0;
@@ -1036,16 +1045,15 @@ int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
         b = *(uint32_t *)buf;
         if ( b < 1 || b > NIC_BINDS || !binds[b - 1].used ) return ERR_BADDATA;
         b--;
-        if ( binds[b].count == 0 ) {
-            *answer = 0;
-            return 0;
+        flags = int_off();              /* whole, as NIC_RECV is */
+        got = 0;
+        if ( binds[b].count != 0 ) {
+            slot = binds[b].q + binds[b].head * QSLOT;
+            got = *(uint16_t *)slot;
+            mem_copy( (uint8_t *)buf + 4, slot + 2, got < len - 4 ? got : len - 4 );
+            binds[b].head = ( binds[b].head + 1 ) % BQN;
+            binds[b].count--;
         }
-        slot = binds[b].q + binds[b].head * QSLOT;
-        got = *(uint16_t *)slot;
-        mem_copy( (uint8_t *)buf + 4, slot + 2, got < len - 4 ? got : len - 4 );
-        flags = int_off();
-        binds[b].head = ( binds[b].head + 1 ) % BQN;
-        binds[b].count--;
         int_back( flags );
         *answer = got;
         return 0;

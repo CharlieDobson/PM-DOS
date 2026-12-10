@@ -11233,17 +11233,25 @@ Sets the cache used while Windows runs.
 \bParameters\p
 
 size
-    In KB, or with K or M after it, up to 23M.  Without the line, an
-    eighth of free extended memory is used, up to 2M.  A size over 2M
-    also uses conventional memory for the cache's tables: 6K plus
-    about 2.5K for each megabyte of cache.
+    In KB, or with K or M after it, up to 22,116K.  A larger size is
+    cut to 22,116K.  Without the line, the size goes by the extended
+    memory free when Windows starts, as with MS-DOS's SMARTDRV:
+
+        Free extended memory    Cache
+        up to 1024K             none
+        1025K to 2048K          256K
+        2049K to 4096K          512K
+        4097K to 6144K          1024K
+        more than 6144K         2048K
+
+    CACHE= does not change this size.
 
 LOG
     Writes RMCACHE.LOG on the boot drive when Windows exits, with the
     hit counts.
 
 OFF
-    No cache under Windows.
+    No cache under Windows, and no conventional memory used for one.
 
 \bRelated Commands\p
 
@@ -11266,6 +11274,16 @@ mode disk cache for use with Windows 3.x.  MS-DOS's SMARTDRV disk
 cache is emulated so that Windows for Workgroups 32-bit file access
 driver can turn it off when it takes over.  Write caching is always
 disabled.
+
+\bRMCACHE.SYS\p
+
+The cache is RMCACHE.SYS, kept with RMDOS.SYS.  Without RMCACHE.SYS
+there is no cache under Windows, and this line has no effect.  No
+message is shown.
+
+While Windows runs, the cache uses conventional memory, so each MS-DOS
+Prompt has less: about 9K, plus 2.5K for each megabyte of cache (14K
+at 2048K).  WINCACHE=OFF gives the memory back.
  
                                      
 .context WINCACHE--Examples
@@ -11276,6 +11294,6 @@ disabled.
  
                             WINCACHEÄÄExamples
  
-    WINCACHE=2M,LOG
+    WINCACHE=1M,LOG
  
                                      

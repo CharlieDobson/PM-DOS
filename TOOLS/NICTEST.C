@@ -25,7 +25,10 @@
  *
  * Every line is a check, and the last line is how many failed.
  * Needs a card driver loaded by CONFIG.SYS - NE2000.SYS - and a
- * network behind the card that serves DHCP.  Built as FC.EXE is:
+ * network behind the card that serves DHCP.  And NO STACK ON THE CARD:
+ * with TCPIP.SYS loaded the three wire checks are not run, because the
+ * stack takes the frames they wait for (stack_reads below).  Built as
+ * FC.EXE is:
  * CSTART.ASM is the startup and the INT 21h thunk; what a library
  * would have supplied is at the bottom.
  */
@@ -601,11 +604,18 @@ static int wait_for( int what, unsigned int arg, unsigned int timeout )
 /* the checks                                                        */
 /* ---------------------------------------------------------------- */
 
+/* a driver's name from its row: eight bytes, blank padded */
+static void out_name( const char *name )
+{
+    int i;
+
+    for ( i = 0; i < 8 && name[i] != ' '; i++ ) out_ch( name[i] );
+}
+
 static int find_driver( void )
 {
     ND_ROW row;
     unsigned int count, max, i;
-    int j;
 
     check( "a card driver among the 32-bit drivers" );
     count = nd_count( &max );
@@ -616,7 +626,7 @@ static int find_driver( void )
         out_str( "row " );
         out_dec( i );
         out_str( ", " );
-        for ( j = 0; j < 8 && row.name[j] != ' '; j++ ) out_ch( row.name[j] );
+        out_name( row.name );
         ok();
         return TRUE;
     }
@@ -627,6 +637,41 @@ static int find_driver( void )
     out_dec( count );
     out_str( " loaded: nothing to test here" );
     out_nl();
+    return FALSE;
+}
+
+/* A STACK ON THE CARD READS THE FRAMES THIS TEST WAITS FOR.  A card
+   driver has one queue for NIC_RECV, and whoever asks first is given the
+   frame.  TCPIP.SYS asks on every tick of the clock - right after the
+   card driver's own tick, which empties the card into the queue - and
+   throws away the answers to questions it never put (it reads the first
+   card, the one tested here).  A frame the card's interrupt brought in
+   was nearly always this test's; one the clock brought in was always the
+   stack's.  Measured on QEMU with TCPIP.SYS loaded (2026-12-08), with the
+   card drivers' own races mended: a run in 30 to 60 lost one to three
+   echo replies (e1000, ne2k_pci), and with E1000.SYS /POLL every run lost
+   the DHCP offer.  So with a stack loaded the wire checks are not run,
+   and the line says why.  1 if one is loaded */
+static int stack_reads( void )
+{
+    ND_ROW row;
+    unsigned int count, max, i;
+
+    count = nd_count( &max );
+    for ( i = 0; i < count; i++ ) {
+        if ( !nd_info( (unsigned char)i, &row ) ) continue;
+        if ( !( row.flags & NDTF_STACK ) ) continue;
+        check( "DHCP, ARP and a ping" );
+        out_str( "not run: " );
+        out_name( row.name );
+        out_str( ".SYS is loaded" );
+        out_nl();
+        out_str( "  (" );
+        out_name( row.name );
+        out_str( ".SYS takes the card's frames; SOCKTEST tests the card through the stack)" );
+        out_nl();
+        return TRUE;
+    }
     return FALSE;
 }
 
@@ -846,8 +891,10 @@ void __cdecl dos_entry( void )
     }
     if ( ask_info() ) {
         bad_lengths();
-        drain();
-        if ( dhcp() && arp() ) ping();
+        if ( !stack_reads() ) {
+            drain();
+            if ( dhcp() && arp() ) ping();
+        }
         stats();
     }
     out_str( "  checks failed here: " );

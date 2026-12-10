@@ -160,8 +160,9 @@ nul_skip:
 ; 59h - what was that failure, exactly?
 ;
 ; Asked immediately after the refused delete above, so the answer is
-; known: code 5, class 03 (authorization), action 04 (abort after
-; cleanup), locus 02 (block device).
+; known: code 5, class 03 (authorization), action 03 (ask the user),
+; locus 01 (unknown) - what MS-DOS 6.22 answers for a 5 on a local
+; drive (measured 2026-12-08; PM-DOS said 03/04/02 until then).
 ;=====================================================================
         mov     dx,OFFSET t_exterr
         call    puts
@@ -210,9 +211,9 @@ nul_skip:
         jne     xerr_bad
         cmp     bh,03h
         jne     xerr_bad
-        cmp     bl,04h
+        cmp     bl,03h
         jne     xerr_bad
-        cmp     ch,02h
+        cmp     ch,01h
         jne     xerr_bad
         call    good
         jmp     short do_stamp

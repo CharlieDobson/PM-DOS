@@ -124,6 +124,11 @@ main_loop:
         mov     byte ptr [out_stop],0
         call    get_command
         jc      main_loop
+        push    si                      ; an empty line owes no line end
+        call    skip_bl                 ; before the next prompt (gc_prompt)
+        cmp     byte ptr [si],0
+        pop     si
+        setne   byte ptr [crlf_owed]
         call    exec_line
         cmp     byte ptr [crit_abort],0
         je      main_loop
@@ -144,11 +149,9 @@ main_loop:
 ; X.BAT has to run X.BAT to its end before it leaves.
 ;---------------------------------------------------------------------
 get_command:
-        mov     byte ptr [bat_quotes],0
         cmp     word ptr [bat_depth],0
         je      gc_nobat
-        mov     byte ptr [bat_quotes],1 ; a batch file's line: quoted names
-        jmp     bat_next                ; (get_arg)
+        jmp     bat_next
 gc_nobat:
         mov     al,[single_mode]
         cmp     al,SM_NONE
@@ -188,7 +191,15 @@ gc_prompt:
 gcp_shown:
         cmp     byte ptr [echo_on],0    ; ECHO OFF at the prompt hides
         je      gcp_read                ; the prompt, as it always has
+        ; THE LINE END BEFORE THE PROMPT comes after a line with a
+        ; command in it, and not after an empty one: MS-DOS 6.22 puts
+        ; the prompts one under the other when Enter is pressed on an
+        ; empty line (measured 2026-12-09, SHELL3 q\m6p1).  crlf_owed is
+        ; set in main_loop.
+        cmp     byte ptr [crlf_owed],0
+        je      gcp_noeol
         call    crlf
+gcp_noeol:
         call    show_prompt
 gcp_read:
         call    read_line
@@ -206,8 +217,8 @@ gcp_have:
         ret
 
 ;---------------------------------------------------------------------
-; read_line - one line from standard input into line_buf.  CF: end of
-;             file.  SI -> the text, ASCIIZ.
+; read_line - one line from standard input.  CF: end of file.  SI -> the
+;             text, ASCIIZ, in cmd_text (line_buf is 0Ah's, and stays).
 ;
 ; From the console, DOSKEY first and DOS's 0Ah if it is not there -
 ; AX=4810h comes back unchanged when nobody answers it, which is the
@@ -224,8 +235,13 @@ read_line:
         test    dl,80h
         jz      rl_file
 
+        ; THE BUFFER IS 0Ah's TEMPLATE TOO.  Its count and its CR are
+        ; left as the last line left them, so F3, F1 and the other
+        ; template keys give that line back, as at MS-DOS 6.22's prompt;
+        ; the line is parsed from a copy (cmd_text), because parsing cuts
+        ; it up.  Until 2026-12-10 the count was set to 0 before each call
+        ; and the CR overwritten after it, and there was never a template.
         mov     byte ptr [line_buf],LINE_MAX
-        mov     byte ptr [line_buf+1],0
         mov     dx,OFFSET line_buf
         mov     ax,4810h
         int     2Fh
@@ -237,14 +253,31 @@ read_line:
 rl_got:
         mov     al,0Ah                  ; 0Ah echoed the CR and stopped
         call    putc
-        movzx   bx,byte ptr [line_buf+1]
-        mov     byte ptr [line_buf+2+bx],0
         mov     si,OFFSET line_buf+2
+        movzx   cx,byte ptr [line_buf+1]
+        call    rl_copy
         clc
         ret
 
+; rl_copy - the CX characters at SI into cmd_text, ending in a 0, and
+;           SI -> cmd_text.  CX is at most 127, 0Ah's own limit.
+rl_copy:
+        mov     di,OFFSET cmd_text
+rlc_lp:
+        jcxz    rlc_end
+        mov     al,[si]
+        mov     [di],al
+        inc     si
+        inc     di
+        dec     cx
+        jmp     short rlc_lp
+rlc_end:
+        mov     byte ptr [di],0
+        mov     si,OFFSET cmd_text
+        ret
+
 rl_file:
-        mov     di,OFFSET line_buf+2
+        mov     di,OFFSET cmd_text      ; (never into 0Ah's template)
         xor     cx,cx
 rlf_next:
         push    cx
@@ -276,10 +309,10 @@ rlf_eof:
         ret
 rlf_end:
         mov     byte ptr [di],0
-        mov     si,OFFSET line_buf+2
+        mov     si,OFFSET cmd_text
         call    puts
         call    crlf
-        mov     si,OFFSET line_buf+2
+        mov     si,OFFSET cmd_text
         clc
         ret
 
@@ -761,6 +794,8 @@ es_gt1:
         ; keeps PROG and ARG apart.
         mov     bx,OFFSET rd_outname
         call    rd_name
+        mov     al,[rd_lastq]
+        mov     [rd_outq],al
         jmp     es_copy
 es_copied:
         mov     byte ptr [di],0
@@ -824,11 +859,13 @@ es_toolong:
 ; "SORT < A.TXT,B.TXT" reads A.TXT and hands SORT ",B.TXT".  Until then
 ; the name ran to the next blank, and "> A,B.TXT" made A,B.TXT.
 ;
-; IN A BATCH FILE QUOTES IN THE NAME GROUP AND ARE DROPPED, as Windows
-; 98's COMMAND.COM reads one (measured 2026-12-07): > "R30 File.TXT" b
-; writes R30 File.TXT and leaves " b" to the command, > "Long"Name.txt
-; makes LongName.txt.  MS-DOS 6.22 said "Syntax error" to both, and at
-; the prompt a quote is still part of the name.
+; QUOTES IN THE NAME GROUP AND ARE DROPPED, as Windows 98's COMMAND.COM
+; reads one in a batch file, at its prompt and after /C (measured
+; 2026-12-07 and -08): > "R30 File.TXT" b writes R30 File.TXT and leaves
+; " b" to the command, > "Long"Name.txt makes LongName.txt.  MS-DOS 6.22
+; said "Syntax error" to both.  (Until 2026-12-08 a quote at the prompt
+; was part of the name.)  [rd_lastq] says whether there was a quote: a
+; quoted output name is made through 716Ch (open_output, lfn_create).
 rd_name:
         call    skip_dl
         push    di
@@ -836,15 +873,15 @@ rd_name:
         mov     di,bx
         xor     cx,cx
         xor     dl,dl                   ; DL = inside a quoted span
+        mov     byte ptr [rd_lastq],0
 rdn_loop:
         mov     al,[si]
         or      al,al
         jz      rdn_end
-        cmp     byte ptr [bat_quotes],0
-        je      rdn_unq
         cmp     al,'"'
         jne     rdn_qin
         xor     dl,1
+        mov     byte ptr [rd_lastq],1
         inc     si
         jmp     rdn_loop
 rdn_qin:
@@ -954,9 +991,8 @@ oo_wronly:
 oo_create:
         pop     dx
         push    dx
-        xor     cx,cx
-        mov     ah,3Ch
-        int     21h
+        mov     al,[rd_outq]            ; > "A,B+C.TXT": 716Ch (lfn_create)
+        call    lfn_create
         jc      oo_fail
         mov     bx,ax
 oo_have:
@@ -1099,16 +1135,16 @@ dp_external:
 ;            left on the character that ended it, which is where the
 ;            arguments start - "DIR/W" hands DIR "/W".
 ;
-; In a batch file a verb that starts with a quote is read as get_arg
-; reads a name there - quotes anywhere group and are dropped - and kept
-; as typed; [verb_quoted] says so (2: it did not fit).
+; A verb that starts with a quote is read as get_arg reads a name -
+; quotes anywhere group and are dropped - and kept as typed;
+; [verb_quoted] says so (2: it did not fit).  It is always a program or
+; a batch file: Windows 98's COMMAND /C "DIR /B" is "Bad command or file
+; name" (measured 2026-12-08).
 ;---------------------------------------------------------------------
 get_verb:
         mov     di,OFFSET verb_buf
         xor     cx,cx
         mov     byte ptr [verb_quoted],0
-        cmp     byte ptr [bat_quotes],0
-        je      gv_loop
         cmp     byte ptr [si],'"'
         jne     gv_loop
         mov     byte ptr [verb_quoted],1
@@ -1674,7 +1710,9 @@ ch_common:
         call    abandon
         call    crlf
         call    ask_endbat
-        jmp     main_loop
+        mov     byte ptr [crlf_owed],0  ; the line end above is the one 6.22
+        jmp     main_loop               ; writes after a ^C: one blank line
+                                        ; under "^C" (SHELL3 q\m6r3)
 
 ;---------------------------------------------------------------------
 ; abandon - undo everything a command in progress may have left: the
@@ -1793,15 +1831,12 @@ int24_hand:
 
 ce_ask:
         call    savhand
-        mov     ah,0Fh                  ; start on a line of our own
-        int     10h
-        mov     ah,03h
-        int     10h
-        or      dl,dl
-        jz      ce_col0
+        ; A LINE END BEFORE THE MESSAGE, always, as MS-DOS 6.22 and
+        ; Windows 98 write theirs (measured 2026-12-09, SHELL3 q\m6c1,
+        ; m6q5, w98q5): a blank line under a finished line, the next line
+        ; under a half-written one.
         mov     si,OFFSET ce_crlf
         call    ce_puts
-ce_col0:
         mov     bx,[ce_code]
         xor     bh,bh
         cmp     bl,CE_MAXCODE
@@ -1848,6 +1883,7 @@ ce_nl:
         call    ce_puts
 
         ; the question, with only the answers AH allows
+ce_question:
         mov     si,OFFSET ce_abort
         call    ce_puts
         test    byte ptr [ce_flags],CE_RETRY_OK
@@ -1867,9 +1903,21 @@ ce_q3:
 ce_q4:
         mov     si,OFFSET ce_query
         call    ce_puts
-ce_key:
-        mov     ah,08h                  ; no echo: a key that means
-        int     21h                     ; nothing is read again in silence
+        ; EVERY KEY IS SHOWN AS TYPED, and one that is not an answer
+        ; offered gets the question again on the next line, as MS-DOS
+        ; 6.22 asks it (measured 2026-12-09: "Abort, Retry, Ignore,
+        ; Fail?x", then the question again).  An extended key is one key:
+        ; its scan code is read too, and a blank shown for the pair.
+        mov     ah,08h
+        int     21h
+        mov     dl,al                   ; DL = the key as typed
+        or      al,al
+        jnz     ce_keyin
+        mov     ah,08h
+        int     21h
+        mov     dl,' '
+        jmp     short ce_nokey
+ce_keyin:
         call    upcase
         mov     ah,[ce_flags]
         mov     bl,2
@@ -1880,22 +1928,30 @@ ce_key:
         jne     ce_notr
         test    ah,CE_RETRY_OK
         jnz     ce_keyok
-        jmp     ce_key
+        jmp     short ce_nokey
 ce_notr:
         xor     bl,bl
         cmp     al,'I'
         jne     ce_noti
         test    ah,CE_IGNORE_OK
         jnz     ce_keyok
-        jmp     ce_key
+        jmp     short ce_nokey
 ce_noti:
         mov     bl,3
         cmp     al,'F'
-        jne     ce_key
+        jne     ce_nokey
         test    ah,CE_FAIL_OK
-        jz      ce_key
+        jnz     ce_keyok
+ce_nokey:
+        cmp     dl,08h                  ; Backspace: 6.22's echo steps back
+        je      ce_nobs                 ; onto the '?', which stays, and
+        mov     ah,02h                  ; the line end follows - the same
+        int     21h                     ; screen as writing nothing, where
+ce_nobs:                                ; PM-DOS's 02h rubs the '?' out
+        mov     si,OFFSET ce_crlf
+        call    ce_puts
+        jmp     ce_question
 ce_keyok:
-        mov     dl,al
         mov     ah,02h
         int     21h
         mov     si,OFFSET ce_crlf
@@ -2150,16 +2206,20 @@ crlf:
 ;             COPY and MD (measured 2026-12-08: "ECHO X > PRN" to a
 ;             printer that is off, COPY and MD onto a write-protected
 ;             diskette), in its own words.  Every register kept.
+;
+;             A NETWORK DRIVE WHOSE SERVER IS GONE (A10, 2026-12-08): the
+;             DOS answers each call with one of its own codes (5, 3, 18)
+;             and keeps the redirector's 54 for 59h - MS-DOS under Windows
+;             for Workgroups, and PM-DOS's kernel (KERN3\A10-INTERFACE.
+;             TXT).  The command's own message would say "Access denied"
+;             or "File not found" of a file that may well be there; 59h's
+;             54 is said instead (msg_netgone, no name), and [fn_net] set.
 ;---------------------------------------------------------------------
 fail_note:
         pusha
-        push    ds
-        push    es
-        mov     ah,59h                  ; which also loses CL, DX, SI, DI,
-        xor     bx,bx                   ; BP, DS and ES
-        int     21h
-        pop     es
-        pop     ds
+        call    ask59
+        cmp     ax,54                   ; a network drive's server is gone
+        je      fno_net                 ; (A10, above)
         cmp     ax,83
         jne     fno_not
         push    ds                      ; the messages and the names are
@@ -2182,9 +2242,50 @@ fno_end:
         popa
         stc
         ret
+fno_net:
+        ; with no name and no more from the command: MS-DOS 6.22's
+        ; COMMAND.COM says its "Extended Error 54" alone after DIR's
+        ; volume line, TYPE, COPY (no count), DEL, REN, MD, RD and CD
+        ; (measured under Windows for Workgroups, 2026-12-08)
+        push    ds
+        push    cs
+        pop     ds
+        mov     si,OFFSET msg_netgone
+        call    puts_err
+        call    crlf_err
+        mov     byte ptr [fn_net],1     ; (COPY: no count after it)
+        pop     ds
+        popa
+        stc
+        ret
 fno_not:
         popa
         clc
+        ret
+
+; ask59 - AX = the extended error 59h holds (the last call that failed);
+;         every other register kept (59h loses BX, CX, DX, SI, DI, BP,
+;         DS and ES)
+ask59:
+        push    bx
+        push    cx
+        push    dx
+        push    si
+        push    di
+        push    bp
+        push    ds
+        push    es
+        mov     ah,59h
+        xor     bx,bx
+        int     21h
+        pop     es
+        pop     ds
+        pop     bp
+        pop     di
+        pop     si
+        pop     dx
+        pop     cx
+        pop     bx
         ret
 
 crlf_err:
@@ -2563,14 +2664,14 @@ hw_out:
 ;           PATH_MAX - 1 characters), ended by a delimiter or a '/'.
 ;           SI is left after it; CX = its length (0: there was none).
 ;
-; IN A BATCH FILE A NAME MAY BE QUOTED, as Windows 95's COMMAND.COM
-; reads one (Windows 98 SE measured, 2026-12-07): a '"' anywhere opens
-; or closes a quoted span, nothing inside one ends the argument, a span
-; nobody closes runs to the end of the line, and the quotes themselves
-; are dropped - TYPE "Long Directory Name\A.BAS", TYPE "A".TXT, MD Q"D
-; (QD), TYPE "" ("Required parameter missing").  [ga_quoted] says
-; whether there was a quote (see q_short).  At the prompt a quote is an
-; ordinary character, as it was.
+; A NAME MAY BE QUOTED, as Windows 95's COMMAND.COM reads one in a batch
+; file, at its prompt and after /C (Windows 98 SE measured, 2026-12-07
+; and -08): a '"' anywhere opens or closes a quoted span, nothing inside
+; one ends the argument, a span nobody closes runs to the end of the
+; line, and the quotes themselves are dropped - TYPE "Long Directory
+; Name\A.BAS", TYPE "A".TXT, MD Q"D (QD), TYPE "" ("Required parameter
+; missing").  [ga_quoted] says whether there was a quote (see q_short).
+; Until 2026-12-08 a quote at the prompt was an ordinary character.
 ;---------------------------------------------------------------------
 get_arg:
         call    skip_dl
@@ -2582,8 +2683,6 @@ ga_loop:
         mov     al,[si]
         or      al,al
         jz      ga_end
-        cmp     byte ptr [bat_quotes],0
-        je      ga_unq
         cmp     al,'"'
         jne     ga_qin
         xor     dl,1
@@ -2658,7 +2757,7 @@ ga_end:
         ret
 
 ;---------------------------------------------------------------------
-; q_short - SI -> a name that came out of quotes in a batch file, in a
+; q_short - SI -> a name that came out of quotes, in a
 ;           buffer of CX bytes.  Its 8.3 form goes in its place when the
 ;           DOS can say what that is (7160h CL=1), because every command
 ;           here works through the classic calls and 4Eh matches only
@@ -2848,6 +2947,95 @@ qs_ask:
         jne     qsa_out
         stc
 qsa_out:
+        ret
+
+;---------------------------------------------------------------------
+; THE LONG-NAME CALLS, FOR A QUOTED NAME (2026-12-08).  Windows 98's
+; COMMAND.COM makes, renames and removes through 71xxh, so a quoted
+; "A,B+C.TXT", "D;E=F.TXT", "G+H.TXT" or "M,N" is made as a long name with
+; an 8.3 alias of its own (measured on Windows 98 SE: QTB.BAT b1-b11 and
+; c13, in a batch file, at the prompt and after /C).  A DOS program's
+; classic calls refuse such a name, as MS-DOS 6.22's do, and that rule is
+; kept for a name typed bare.  Each helper takes AL = 1 for a quoted name
+; and asks the classic call when AL = 0, or when the DOS has no long-name
+; calls (7100h: PM-DOS with LFN=OFF in CONFIG.SYS, or MS-DOS itself),
+; which then refuses the name as before.
+;
+; lfn_create - DX -> a name: make it, or empty it if it is there (3Ch
+;              with CX = 0; 716Ch, action 12h).  AX = the handle.
+; lfn_mkdir  - DX -> a name: 39h / 7139h.
+; lfn_rmdir  - DX -> a name: 3Ah / 713Ah.
+; lfn_chdir  - DX -> a name: 3Bh / 713Bh.
+; lfn_rename - DX -> the old name, DI -> the new one (ES = DS): 56h /
+;              7156h.
+; All four: CF, and AX = the error, on failure.  Every other register
+; kept.
+;---------------------------------------------------------------------
+lfn_create:
+        push    bx
+        push    cx
+        push    dx
+        push    si
+        push    di
+        or      al,al
+        jz      lcr_classic
+        mov     si,dx                   ; DS:SI = the name
+        mov     bx,0002h                ; read and write, as 3Ch opens it
+        xor     cx,cx                   ; no attributes
+        mov     dx,0012h                ; empty it if there, make it if not
+        xor     di,di                   ; no number for the alias
+        mov     ax,716Ch
+        stc
+        int     21h
+        jnc     lcr_out
+        cmp     ax,7100h                ; no long-name calls: the classic
+        je      lcr_none                ; one
+        stc
+        jmp     short lcr_out
+lcr_none:
+        mov     dx,si
+lcr_classic:
+        xor     cx,cx
+        mov     ah,3Ch
+        int     21h
+lcr_out:
+        pop     di
+        pop     si
+        pop     dx
+        pop     cx
+        pop     bx
+        ret
+
+lfn_mkdir:
+        mov     ah,39h
+        jmp     short lfn_dircall
+lfn_rmdir:
+        mov     ah,3Ah
+        jmp     short lfn_dircall
+lfn_chdir:
+        mov     ah,3Bh
+        jmp     short lfn_dircall
+lfn_rename:
+        mov     ah,56h
+lfn_dircall:                            ; AH = the classic call, AL = quoted
+        push    bx
+        mov     bl,ah                   ; BL = it, for the second try
+        or      al,al
+        jz      ldc_classic
+        mov     al,ah                   ; 71h and the classic number in AL:
+        mov     ah,71h                  ; 7139h, 713Ah, 713Bh, 7156h
+        stc
+        int     21h
+        jnc     ldc_out
+        cmp     ax,7100h
+        je      ldc_classic
+        stc
+        jmp     short ldc_out
+ldc_classic:
+        mov     ah,bl
+        int     21h
+ldc_out:
+        pop     bx
         ret
 
 ;---------------------------------------------------------------------
@@ -3283,6 +3471,8 @@ msg_toobig  db  'Program too big to fit in memory',13,10,0
 msg_execfail db 'EXEC failure',13,10,0
 msg_nocreate db 'File creation error',13,10,0
 msg_failed  db  'Stopped by Fail',0     ; fail_note
+msg_netgone db  'Network server not answering',0        ; fail_note: 59h 54
+fn_net      db  0                       ; fail_note said msg_netgone
 msg_faildash db ' - ',0
 msg_rdlong  db  'Redirection path too long',13,10,0
 msg_pipefail db 'Intermediate file error during pipe',13,10,0
@@ -3353,13 +3543,12 @@ pipe_ctr    dw  0
 permanent   db  0
 single_mode db  SM_NONE
 echo_on     db  1
+crlf_owed   db  1                       ; a line end before the next prompt
 errlevel    db  0
 crit_fail   db  0
 crit_abort  db  0
 call_flag   db  0
-bat_quotes  db  0                       ; the line is a batch file's: quotes
-                                        ; group names (get_arg)
-ga_quoted   db  0                       ; get_arg's argument had a quote
+ga_quoted   db  0                      ; get_arg's argument had a quote
 out_fail    db  0                       ; a write to standard output failed,
 out_stop    db  0                       ; ...and the command's output ends
                                         ; (out_w)
@@ -3375,6 +3564,8 @@ pl_first    db  0
 fp_hasext   db  0
 rd_append   db  0
 rd_long     db  0                       ; a redirection's name did not fit
+rd_lastq    db  0                       ; rd_name's name had a quote in it
+rd_outq     db  0                       ; ...and so did the output's
 pn_triedroot db 0
 on_pmdos    db  0                       ; 30h's OEM byte said PM-DOS's kernel
 fn_sep      db  1, 0                    ; a word: put_dec saves it whole
@@ -3437,7 +3628,8 @@ rd_stack    dw  RD_MAX * 2 dup(0)
 bat_segs    dw  BAT_MAX dup(0)
 self_path   db  PATH_MAX dup(0)         ; this file - for /? (set by init)
 dta         db  44 dup(0)
-line_buf    db  LINE_MAX + 4 dup(0)
+line_buf    db  LINE_MAX + 4 dup(0)     ; 0Ah's buffer, and its template
+cmd_text    db  LINE_MAX + 2 dup(0)     ; the line read, to parse (read_line)
 single_cmd  db  LINE_MAX + 2 dup(0)
 seg_buf     db  EXP_MAX + 3 dup(0)
 exp_line    db  EXP_MAX + 3 dup(0)

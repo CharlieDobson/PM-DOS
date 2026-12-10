@@ -164,9 +164,12 @@ cd_arg:
         jmp     short cd_show
 cd_set:
         mov     dx,OFFSET arg1
-        mov     ah,3Bh
-        int     21h
+        mov     al,[ga_quoted]          ; CD "M,N": 713Bh (lfn_chdir)
+        call    lfn_chdir
         jnc     cd_out
+        mov     si,OFFSET arg1
+        call    fail_note               ; a network server that is gone
+        jc      cd_out
         mov     si,OFFSET msg_baddir
         call    puts_err
 cd_out:
@@ -215,8 +218,8 @@ cmd_md:
         call    get_arg
         jcxz    need_arg
         mov     dx,OFFSET arg1
-        mov     ah,39h
-        int     21h
+        mov     al,[ga_quoted]          ; MD "M,N": 7139h (lfn_mkdir)
+        call    lfn_mkdir
         jnc     md_out
         mov     si,OFFSET arg1          ; answered Fail: "Stopped by Fail -
         call    fail_note               ; A:\X", as 6.22 names it
@@ -231,9 +234,12 @@ cmd_rd:
         call    get_arg
         jcxz    need_arg
         mov     dx,OFFSET arg1
-        mov     ah,3Ah
-        int     21h
+        mov     al,[ga_quoted]          ; RD "M,N": 713Ah (lfn_rmdir)
+        call    lfn_rmdir
         jnc     rd_out
+        mov     si,OFFSET arg1
+        call    fail_note               ; a network server that is gone
+        jc      rd_out
         mov     si,OFFSET msg_rdfail
         call    puts_err
 rd_out:
@@ -605,7 +611,7 @@ cmd_type:
         jz      type_need
         mov     si,OFFSET arg1
         call    has_wild
-        jc      type_nf
+        jc      type_nfname
         mov     dx,OFFSET arg1
         mov     ax,3D00h
         int     21h
@@ -664,8 +670,28 @@ type_close:
 type_need:
         jmp     need_arg
 type_nf:
-        mov     si,OFFSET msg_notfound
-        jmp     puts_err
+        ; "File not found - NAME", in capitals, as MS-DOS 6.22's TYPE
+        ; says it (measured 2026-12-08: "TYPE sub\nosuch.txt" is "File not
+        ; found - SUB\NOSUCH.TXT").  The name was left out.  A network
+        ; server that is gone (59h 54) is said as that (fail_note).
+        mov     si,OFFSET arg1
+        call    fail_note
+        jc      type_nfout
+type_nfname:                            ; (a pattern: no call was made)
+        mov     si,OFFSET msg_fnf2
+        call    puts_err
+        mov     si,OFFSET arg1
+type_nfch:
+        lodsb
+        or      al,al
+        jz      type_nfend
+        call    upcase
+        call    putc_err
+        jmp     type_nfch
+type_nfend:
+        jmp     crlf_err
+type_nfout:
+        ret
 
 ;---------------------------------------------------------------------
 ; work_big - a work block of up to BX paragraphs, or the largest there
@@ -1297,6 +1323,9 @@ del_go:
         mov     ah,4Eh
         int     21h
         jnc     del_each
+        xor     si,si
+        call    fail_note               ; a network server that is gone
+        jc      del_out                 ; (59h 54): said, and that is all
         cmp     ax,3                    ; a directory on the way that is
         jne     del_none                ; not there: "path not found", as
         mov     si,OFFSET msg_pathnf    ; DOS says
@@ -1327,6 +1356,9 @@ del_now:
         mov     ah,41h
         int     21h
         jnc     del_next
+        xor     si,si
+        call    fail_note               ; a network server that is gone
+        jc      del_next
         mov     si,OFFSET msg_denied
         call    puts_err
 del_next:
@@ -1551,8 +1583,8 @@ ren_whole:
 ren_call:
         mov     dx,OFFSET arg3
         mov     di,OFFSET arg4
-        mov     ah,56h
-        int     21h
+        mov     al,[ren_quoted]         ; a quoted new name: 7156h, so
+        call    lfn_rename              ; "G+H.TXT" can be made (lfn_rename)
         pop     bx
         jnc     ren_next
         mov     byte ptr [ren_err],1
@@ -1567,6 +1599,9 @@ ren_done:
 ren_none:
         call    work_free
 ren_dup:
+        xor     si,si
+        call    fail_note               ; a network server that is gone
+        jc      ren_out
         mov     si,OFFSET msg_dupfile
         call    puts_err
 ren_out:

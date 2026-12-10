@@ -1051,12 +1051,14 @@ vwr_namenext:
         jmp     short vwr_nametry
 vwr_match:
         ; RMDOS's 64K, RMCD.SYS's room after it when there is a CD-ROM
-        ; for it to serve (PARK.INC, park_loadcd), and the cache tables'
-        ; block after that when WINCACHE= asked for more than RMDOS's
-        ; segment holds (park_cmparas) - in the one block, so that all of
-        ; it is below WIN386 and global to every virtual machine, as
-        ; MSCDEX and SMARTDRV loaded before Windows were.  What does not
-        ; fit is left out: the tables first, then RMCD's room.
+        ; for it to serve (PARK.INC, park_loadcd), and RMCACHE.SYS's
+        ; block after that when there is a cache (park_cmparas) - in the
+        ; one block, so that all of it is below WIN386 and global to
+        ; every virtual machine, as MSCDEX and SMARTDRV loaded before
+        ; Windows were.  What does not fit is left out: the cache first,
+        ; then RMCD's room.  The cache's size is reckoned afresh for this
+        ; start of Windows (park_wckb) and kept for the park.
+        mov     dword ptr ds:[park_wcdef],-1
         call    park_rmalloc                    ; -> AX = the segment (PARK.INC:
         jc      vwr_out                         ; the park asks for the same
                                                 ; block by the same routine).
@@ -3339,10 +3341,9 @@ vdm_alloc:
         call    lm_setown
         jmp     vdm_okloop
 va_fail:
-        mov     word ptr [vdm_ctx+V86C_EAX],ERR_NOMEM
-        mov     word ptr [vdm_ctx+V86C_EBX],bx
-        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
-        jmp     vdm_loop
+        mov     word ptr [vdm_ctx+V86C_EBX],bx  ; the most there is
+        mov     ax,ERR_NOMEM
+        jmp     vdm_failax
 
 vdm_dealloc:                                    ; 49h - ES = the block
         mov     eax,dword ptr [vdm_ctx+V86C_ES]
@@ -3360,10 +3361,9 @@ vdm_setblock:                                   ; 4Ah - ES, BX paragraphs
         jc      vsb_fail
         jmp     vdm_okloop
 vsb_fail:
-        mov     word ptr [vdm_ctx+V86C_EAX],ERR_NOMEM
         mov     word ptr [vdm_ctx+V86C_EBX],bx
-        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
-        jmp     vdm_loop
+        mov     ax,ERR_NOMEM
+        jmp     vdm_failax
 
 vdm_getpsp:                                     ; 62h/51h - BX = our PSP
         movzx   eax,word ptr ds:[vdm_curpsp]
@@ -4188,7 +4188,7 @@ vdm_child:
         cmp     eax,EK_NOFILE
         jne     vc_found
         mov     ax,word ptr ds:[exec_operr]     ; (INT21.INC, exec_kind)
-        jmp     vdm_failax
+        jmp     vdm_failex
 vc_found:
         cmp     eax,EK_D32
         je      vdm_d32
@@ -4795,11 +4795,23 @@ vxf_fmt:
 ;              the loop.  vdm_failax - it did not: AX is the DOS error
 ;              the box gets, with carry.  Two dozen handlers ended in
 ;              one or the other, written out.
+;              vdm_failax records it for 59h (err_note); vdm_failex is
+;              an EXEC's refusal with its open's answer, whose locus 59h
+;              keeps, and none at all when the open's INT 24h was
+;              answered Fail (59h then says 83); vdm_failin is a kernel
+;              call's own answer, which 59h already has.
 ;---------------------------------------------------------------------
 vdm_okloop:
         and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
         jmp     vdm_loop
+vdm_failex:
+        cmp     byte ptr [crit_failed],0
+        jne     vdm_failin
+        mov     word ptr [last_err],ax
+        jmp     short vdm_failin
 vdm_failax:
+        call    err_note
+vdm_failin:
         mov     word ptr [vdm_ctx+V86C_EAX],ax
         or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
         jmp     vdm_loop
@@ -5029,7 +5041,7 @@ vdm_seek:
         jmp     vdm_okloop
 vsk_fail:
         mov     eax,dword ptr ds:[k21_eax]
-        jmp     vdm_failax
+        jmp     vdm_failin
 
 ;=====================================================================
 ; Ways out.  There are three, and the difference between them is what

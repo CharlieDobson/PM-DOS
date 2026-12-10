@@ -229,10 +229,66 @@ nf_fail:
 ; Common error tails - set AX and fail.
 ;---------------------------------------------------------------------
 net_err_general:
-        jmp     i21_egeneral
+        mov     ax,ERR_GENERAL
+        jmp     short net_fail
 net_err_status:
         mov     ax,word ptr [net_req+NR_STATUS]
-        jmp     i21_fail
+
+;---------------------------------------------------------------------
+; net_fail - the end of a call on a net drive that failed: AX = the
+;            redirector's code.  The caller gets the code its call may
+;            give (err_narrow) and 59h keeps the redirector's own.
+;
+; AS MS-DOS ANSWERS FOR MICROSOFT'S REDIRECTOR, measured on MS-DOS 6.22
+; under Windows for Workgroups 3.11 with the server gone (NET3.TXT, and
+; KERN3.TXT for the other calls): the redirector says 54, "network
+; busy"; 3Dh and 4300h answer 5 and 4Eh 18, and 59h says 54 (class 2,
+; action 2, locus 2) after each.  SMBFS gives the redirector's codes
+; since 2026-12-08, and until now they went to the caller as they came:
+; 54 from an open, where a program looks for 2, 3 or 5.
+;
+; A LONG-NAME CALL (71xxh) ANSWERS AS ITS CLASSIC TWIN: 716Ch as 6Ch,
+; 714Eh as 4Eh, 7141h as 41h - the twin is the call's AL.  A choice, not
+; a measurement: Windows 95 with a server gone was not measured, and a
+; program that handles a classic call's codes handles these.
+;---------------------------------------------------------------------
+net_fail:
+        mov     edx,eax                         ; 59h's
+        mov     bl,byte ptr [ebp+F_EAX+1]       ; the call, as it was asked
+        cmp     bl,71h
+        jne     nfl_call
+        mov     bl,byte ptr [ebp+F_EAX]         ; a long-name call: its twin
+nfl_call:
+        call    err_narrow
+        jmp     i21_failx
+
+;---------------------------------------------------------------------
+; net_crit - AL = a net drive whose server is gone or whose listing
+;            broke off part way, AH = INT 24h's AH for what was being
+;            done (CE_*: a read or a write, and the answers offered).
+;            The critical error "not ready" for that drive.  -> AL = the
+;            answer: CERR_RETRY or CERR_FAIL (an Abort does not come
+;            back).  Everything else preserved.
+;
+; MS-DOS 6.22 UNDER MICROSOFT'S REDIRECTOR RAISES EXACTLY THIS (NET3.TXT
+; and KERN3.TXT, measured): INT 24h with DI = 2, and AH = 18h - reading,
+; Retry and Fail - at a find-next that could not be answered and at a
+; read on a handle whose server is gone; AH = 08h, Fail alone, at the
+; close of a handle whose written bytes could not be delivered.  After
+; Fail the call says its own code (18, 5 or 6) and 59h says 83, class 5,
+; action 4, locus 2.  SMBFS reads a whole listing at the find-first, so
+; that is the find it is raised in here; a Retry asks again.
+;---------------------------------------------------------------------
+net_crit:
+        push    edi
+        mov     edi,CERR_NOTREADY
+        call    crit_raise
+        cmp     al,CERR_FAIL
+        jne     nct_out
+        mov     word ptr [crit_f59],0205h       ; 59h's class and locus for
+nct_out:                                        ; the 83 (err_classify)
+        pop     edi
+        ret
 
 ;---------------------------------------------------------------------
 ; net_send - net_fire, with the answer as a DOS call gives one: CF
@@ -344,7 +400,7 @@ net_open:
         mov     [net_req+NR_COUNT],eax         ; NR_SPARE stays 0: 3Dh opens
                                                 ; an existing file, never creates
         call    net_newsft                      ; -> ESI = the entry
-        jc      i21_fail
+        jc      net_fail
         movzx   eax,byte ptr [ebp+F_EAX]
         and     eax,3
         mov     [esi+SFT_MODE],eax
@@ -372,7 +428,7 @@ net_create:
         mov     dword ptr [net_req+NR_SPARE],NR_CREATENEW ; the old one
 ncr_fire:
         call    net_newsft                      ; -> ESI = the entry
-        jc      i21_fail
+        jc      net_fail
         mov     dword ptr [esi+SFT_MODE],2
         mov     dword ptr [esi+SFT_SHARE],0
         jmp     net_tellh
@@ -412,7 +468,7 @@ nlo_t1:
         mov     dword ptr [net_req+NR_SPARE],NR_OPENIF  ; 11h: open or make it
 nlo_fire:
         call    net_newsft                      ; -> ESI = the entry
-        jc      i21_fail
+        jc      net_fail
         movzx   eax,byte ptr [ebp+F_EBX]
         and     eax,3
         mov     [esi+SFT_MODE],eax
@@ -440,10 +496,45 @@ nlo_done:
 net_read:
         mov     ebx,REDIR_READ
         call    net_rw                          ; -> EAX = bytes read
-        jc      i21_fail
+        jc      nrd_fail
         add     [esi+SFT_POS],eax
         mov     [ebp+F_EAX],eax
         jmp     i21_ok
+        ; A HANDLE WHOSE SERVER IS GONE (54) is the critical error "not
+        ; ready", reading, Retry and Fail, as MS-DOS 6.22 raises it under
+        ; Microsoft's redirector (net_crit): Retry reads again, Fail ends
+        ; the call with 5 and 59h says 83.  Any other refusal is the
+        ; call's code at once.
+nrd_fail:
+        cmp     ax,ERR_NETBUSY
+        jne     net_fail
+        call    nrw_crit
+        je      net_read
+        jmp     net_fail                        ; AX = 83: the call's 5
+
+;---------------------------------------------------------------------
+; nrw_crit - ESI -> a net handle's SFT entry whose server is gone (a
+;            3Fh's or a 40h's).  net_crit for its drive, with AH = 18h:
+;            "reading", Retry and Fail - for a write too, which is what
+;            MS-DOS 6.22 asks under Microsoft's redirector for a 40h it
+;            cannot deliver, of 16K or of nothing (KERN3.TXT, measured).
+;            -> ZF for Retry; NZ and AX = ERR_FAIL24 for Fail.  ESI kept.
+;
+; NO QUESTION AT THE CLOSE.  MS-DOS asks one there (AH = 08h, Fail ->
+; 6) only for bytes its redirector kept back from a short 40h and could
+; not deliver; this redirector keeps none back - every 40h reaches the
+; server or fails, and asks, at once - so a close, as MS-DOS's after a
+; 40h that failed, has nothing to ask about.
+;---------------------------------------------------------------------
+nrw_crit:
+        mov     al,byte ptr [esi+SFT_DRIVE]
+        mov     ah,CE_FAIL_OK OR CE_RETRY_OK
+        call    net_crit
+        cmp     al,CERR_RETRY
+        je      nrc_out
+        mov     ax,ERR_FAIL24                   ; (MOV keeps the NZ)
+nrc_out:
+        ret
 
 ;=====================================================================
 ; net_write - 40h on a net handle.  ESI -> the SFT entry.  The source
@@ -455,7 +546,7 @@ net_read:
 net_write:
         mov     ebx,REDIR_WRITE
         call    net_rw                          ; -> EAX = bytes written
-        jc      i21_fail
+        jc      nwr_fail
         cmp     eax,[net_req+NR_COUNT]         ; never more than was asked
         jbe     nw_counted
         mov     eax,[net_req+NR_COUNT]
@@ -474,6 +565,14 @@ nw_size:
 nw_sized:
         mov     [ebp+F_EAX],eax
         jmp     i21_ok
+        ; a handle whose server is gone: the question, as for a read
+        ; (nrw_crit); Retry writes again, Fail is 5 and 59h 83
+nwr_fail:
+        cmp     ax,ERR_NETBUSY
+        jne     net_fail
+        call    nrw_crit
+        je      net_write
+        jmp     net_fail
 
 ;=====================================================================
 ; net_close - CLOSE a net handle on the server and free the SFT entry.
@@ -512,6 +611,13 @@ ncl_send:
 ;            driver and fills the DTA with the first match.
 ;=====================================================================
 net_find:
+        mov     [net_fdrv],al
+        mov     esi,[ebp+F_EDX]
+        call    find_dev                ; a device's name: found, in any
+        jnc     nfi_dev                 ; directory, as Microsoft's
+                                        ; redirector answers it (find_dev)
+nfi_again:
+        mov     al,[net_fdrv]
         mov     ebx,REDIR_FINDFIRST
         call    net_req_begin                   ; AL = drive
         mov     esi,[ebp+F_EDX]
@@ -525,15 +631,37 @@ net_find:
         cmp     dword ptr [net_req+NR_STATUS],0
         jne     nf_status
         call    net_fill_dta
-        jmp     i21_ok
+        jmp     i21_okw0                        ; AX = 0, as on a disk (f4E_found)
 nf_status:
         ; "Nothing matched" is the driver's ERR_NOFILE and 4Eh's
         ; ERR_NOMORE, as fn4E says it on a local drive.  714Eh shares
         ; the driver's answer and keeps the 2 (nlf_nomatch).
         cmp     dword ptr [net_req+NR_STATUS],ERR_NOFILE
+        je      nf_none
+        ; A LISTING THAT BROKE OFF is the critical error (net_crit): a
+        ; Retry lists again; a Fail ends the call with its own code,
+        ; 18, and 59h says 83.
+        cmp     dword ptr [net_req+NR_STATUS],ERR_NOTRDY
         jne     net_err_status
+        mov     al,[net_fdrv]
+        mov     ah,CE_FAIL_OK OR CE_RETRY_OK    ; reading
+        call    net_crit
+        cmp     al,CERR_RETRY
+        je      nfi_again
+        jmp     net_err_status
+nf_none:
         mov     ax,ERR_NOMORE
-        jmp     i21_fail
+        jmp     i21_failn
+        ; a listing id no find has: the 4Fh after it is the driver's "no
+        ; more" (a new find ran), 18
+nfi_dev:
+        mov     edi,[dta_ptr]
+        mov     al,[net_fdrv]
+        mov     [edi],al
+        mov     word ptr [edi+0Dh],0FFFFh
+        mov     dword ptr [edi+0Fh],0FFFFFFFFh
+        call    find_devfill
+        jmp     i21_okw0
 
 ;=====================================================================
 ; net_findnext - 4Fh on a net drive.  AL = the net drive, EDI = the
@@ -552,10 +680,16 @@ net_findnext:
         cmp     dword ptr [net_req+NR_STATUS],0
         jne     net_findnext_none
         call    net_fill_dta
-        jmp     i21_ok
+        jmp     i21_okw0                        ; AX = 0 (f4E_found)
 net_findnext_none:
+        ; The end of the listing is 18, whichever of 2 and 18 the driver
+        ; calls it; anything else is 18 to the caller as well (4Fh has no
+        ; other code) and itself to 59h (net_fail).
+        mov     ax,word ptr [net_req+NR_STATUS]
+        cmp     ax,ERR_NOFILE
+        jne     net_fail
         mov     ax,ERR_NOMORE
-        jmp     i21_fail
+        jmp     i21_failn
 
 ;---------------------------------------------------------------------
 ; net_fill_dta - copy the entry the driver returned in net_req into the
@@ -619,7 +753,13 @@ nlf_have:
         mov     [ebx+FH_OWNER],eax
         mov     al,[net_lfndrv]
         mov     [ebx+FH_DRIVE],al
+        test    byte ptr [ebp+F_ECX+1],NOT 40h ; a device's name, as 4Eh
+        jnz     nlf_again                       ; finds it (net_find, and
+        mov     esi,[ebp+F_EDX]                 ; fn714E's f7e_dev)
+        call    find_dev
+        jnc     nlf_dev
 
+nlf_again:
         mov     al,[net_lfndrv]
         mov     ebx,REDIR_FINDFIRST
         call    net_req_begin
@@ -645,10 +785,34 @@ nlf_have:
         mov     word ptr [ebp+F_ECX],0
         jmp     i21_ok
 nlf_nomatch:
-        mov     ax,word ptr [net_req+NR_STATUS] ; nothing matched / no path
-        jmp     i21_fail
+        ; a listing that broke off: the critical error, as for 4Eh
+        ; (net_crit).  Then the call answers as 4Eh does (net_fail):
+        ; nothing matched keeps the driver's 2 and a directory that is
+        ; not there its 3, as before; after a Fail, or with the server
+        ; gone, 18.
+        cmp     dword ptr [net_req+NR_STATUS],ERR_NOTRDY
+        jne     nlf_code
+        mov     al,[net_lfndrv]
+        mov     ah,CE_FAIL_OK OR CE_RETRY_OK    ; reading
+        call    net_crit
+        cmp     al,CERR_RETRY
+        je      nlf_again
+nlf_code:
+        mov     ax,word ptr [net_req+NR_STATUS]
+        jmp     net_fail
 nlf_general:
-        jmp     i21_egeneral
+        mov     ax,ERR_GENERAL
+        jmp     net_fail
+nlf_dev:
+        mov     ebx,[net_fh]
+        mov     dword ptr [ebx+FH_DIR],0FFFFFFFFh       ; no find's listing id:
+        mov     dword ptr [ebx+FH_NEXT],0FFFFFFFFh      ; 714Fh is 18 (nfi_dev)
+        mov     byte ptr [ebx+FH_INUSE],1
+        call    lfn_devrec
+        mov     eax,[net_fhidx]
+        mov     word ptr [ebp+F_EAX],ax
+        mov     word ptr [ebp+F_ECX],0
+        jmp     i21_ok
 
 ;=====================================================================
 ; net_lfn_next - 714Fh on a net find handle.  EBX -> the handle entry,
@@ -665,17 +829,26 @@ net_lfn_next:
         mov     eax,[ebx+FH_DIR]                ; the listing id
         mov     [net_req+NR_GEN],eax
         call    net_fire
-        jc      nln_nomore
+        jc      nln_general
         cmp     dword ptr [net_req+NR_STATUS],0
-        jne     nln_nomore
+        jne     nln_status
         mov     ebx,[net_fh]
         mov     eax,[net_req+NR_COUNT]
         mov     [ebx+FH_NEXT],eax
         call    net_lfn_fill
         jmp     i21_ok
-nln_nomore:
-        mov     ax,12h                          ; no more files
-        jmp     i21_fail
+        ; 18 to the caller whatever stopped it, as 4Fh (net_findnext_none):
+        ; the end of the listing, or the driver's own reason, which 59h
+        ; keeps (net_fail)
+nln_general:
+        mov     ax,ERR_GENERAL
+        jmp     net_fail
+nln_status:
+        mov     ax,word ptr [net_req+NR_STATUS]
+        cmp     ax,ERR_NOFILE
+        jne     net_fail
+        mov     ax,ERR_NOMORE
+        jmp     i21_failn
 
 ;---------------------------------------------------------------------
 ; net_lfn_fill - fill the 318-byte LFN find record at F_EDI from the
@@ -800,11 +973,12 @@ nren_nodrv:
 ;            figures (net_size) as 32K clusters - 64 sectors of 512 -
 ;            in 36h's 16-bit registers, so a share over 2GB says 2GB,
 ;            as on MS-DOS 7; 7303h (net_f73) gives the whole figure.
-;            A server that will not say gets 65,535 clusters, all free.
+;            A server that will not say gets 65,535 clusters, all free;
+;            one that is gone, AX = FFFFh (ni_why).
 ;=====================================================================
 net_info:
         call    net_size
-        jc      ni_guess
+        jc      ni_why
         mov     word ptr [ebp+F_EAX],64         ; sectors per cluster
         mov     word ptr [ebp+F_ECX],512        ; bytes per sector
         mov     eax,dword ptr [net_tsec]
@@ -815,6 +989,16 @@ net_info:
         mov     edx,dword ptr [net_fsec+4]
         call    ni_clus
         mov     word ptr [ebp+F_EBX],ax         ; free clusters
+        jmp     i21_ok
+        ; A SERVER THAT IS GONE (54): AX = FFFFh, as for a drive that is
+        ; not there, with 59h saying 54 - what MS-DOS 6.22 answers under
+        ; Microsoft's redirector (KERN3.TXT, measured).  36h has no carry.
+ni_why:
+        cmp     dword ptr [net_req+NR_STATUS],ERR_NETBUSY
+        jne     ni_guess
+        mov     word ptr [ebp+F_EAX],0FFFFh
+        mov     word ptr [last_err],ERR_NETBUSY
+        mov     byte ptr [err_onnet],1
         jmp     i21_ok
 ni_guess:
         mov     word ptr [ebp+F_EAX],64
@@ -1019,7 +1203,11 @@ ncd_ask:
         jne     ncd_fire
         mov     dword ptr [net_req+NR_SPARE],1  ; its 8.3 form within 63
 ncd_fire:
-        jmp     net_finish
+        call    net_fire                        ; net_finish, but AX = 0 when
+        jc      net_err_general                 ; it worked, as MS-DOS 6.22
+        cmp     dword ptr [net_req+NR_STATUS],0 ; answers 3Bh on a share
+        jne     net_err_status                  ; (KERN3.TXT, measured) and
+        jmp     i21_okw0                        ; fn3B on a disk
 ncd_nopath:
         mov     ax,ERR_NOPATH
 ncd_fail:
@@ -1372,7 +1560,7 @@ _DDATA  SEGMENT
 net_nudrive db  0
 net_lfndrv  db  0
 net_cddrv   db  0                       ; net_chdir: the drive
-            db  0
+net_fdrv    db  0                       ; net_find: the drive, for a Retry
 net_tmph    dw  0
             dw  0
 net_cl_esi  dd  0

@@ -40,6 +40,9 @@
 /* TCPSVC.ASM: the two kernel services NDSTART.ASM does not bridge */
 int __cdecl nds_readfile( const char *path, void *buf, uint32_t room, uint32_t *got, uint32_t *size );
 uint32_t __cdecl nds_stamp( void );
+/* NDSTART.ASM: 1 if the kernel's services are at least that NDS_VERSION;
+   if not, 0, with "TCPIP.SYS needs a newer PM-DOS kernel" said */
+int __cdecl nds_needs( uint32_t version );
 #include "rng.h"
 
 #define NULL ((void *)0)
@@ -51,9 +54,10 @@ uint32_t __cdecl nds_stamp( void );
    retransmission due at 23:59:59 waited a day (2026-11-02).  This file
    kept a count of its own that went on past midnight; since NDS_VERSION
    8 nds_ticks() is that count for every driver (the kernel's), so it is
-   asked directly.  (On an older kernel it is 40:6C again, and a deadline
-   across midnight waits a day as it once did: TCPIP.SYS and PMDOS.SYS go
-   together.)  A day of ticks is still the measure of a day below. */
+   asked directly.  On an older kernel it is 40:6C again, and a deadline
+   across midnight would wait a day as it once did: nd_init refuses to
+   load on one (nds_needs).  A day of ticks is still the measure of a day
+   below. */
 #define TICKS_PER_DAY 1573040UL
 
 /* ---------------------------------------------------------------- */
@@ -4103,6 +4107,11 @@ int __cdecl nd_init( const char *line )
     NIC_INFOBLOCK info;
     uint32_t answer, start;
     int i;
+
+    /* the kernel's count (THE TIME, above), its fine clock and its word
+       when a program ends: none of them before NDS_VERSION 8.  Asked
+       before anything is taken or hooked */
+    if ( !nds_needs( 8 ) ) return 1;
 
     if ( nds_niccount() == 0 ) {
         nds_print( "TCP/IP: no network card is loaded - load the card driver first\r\n" );

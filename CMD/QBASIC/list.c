@@ -36,17 +36,42 @@
 
 /* ------------------------------------------------------------------ */
 /* the spellings                                                       */
+/*                                                                     */
+/* ONE TABLE FOR EVERY NAME of the program - variables, procedures,    */
+/* labels, DEF FN functions, types and the elements of types alike -   */
+/* and a name is shown everywhere in the case it was last typed in.    */
+/* Each rule here was measured on QBasic 1.1:                          */
+/*   - an element shares its spelling with a variable, a label, a type */
+/*     or a procedure of the same name (typing one.g respells G = 3);  */
+/*   - "a.b" is ONE name, dots and all (my.var and MY.other and VAR    */
+/*     have nothing in common), unless a has been declared "a AS type" */
+/*     with one of the program's own types - DIM, REDIM, COMMON,       */
+/*     SHARED, STATIC, a parameter, an array, a TYPE's element.  Then  */
+/*     a is the name and .b an element, a name of its own (and so on   */
+/*     down a.b.c).  The declaration counts from where it stands: a    */
+/*     file's a.b above its DIM a AS type is still one name;           */
+/*   - a FUNCTION's name keeps the spelling of its FUNCTION line or of */
+/*     a DECLARE FUNCTION line: the name typed anywhere else in another*/
+/*     case - a call, the assignment inside the FUNCTION, a variable,  */
+/*     an element - changes nothing, and that line takes the           */
+/*     FUNCTION's spelling.  (A SUB's name and a DEF FN's are respelled*/
+/*     by a call, like any other name.)                                */
 /* ------------------------------------------------------------------ */
 
 typedef struct NAME {
     struct NAME *next;
-    uint8_t len;
-    char    text[NAME_MAX + 1]; /* as last typed */
+    uint8_t  len;
+    uint8_t  record;            /* declared "name AS type", a type of the program's */
+    uint8_t  function;          /* a FUNCTION's name */
+    uint32_t record_at;         /* "record": load_at when it was declared */
+    char     text[NAME_MAX + 1];    /* as last typed */
 } NAME;
 
 #define NBUCKETS    256
 
 static NAME *names[NBUCKETS];
+static uint32_t load_at;        /* while a program loads: its lines counted in the
+                                   order they are read, from 1; otherwise 0 */
 
 static unsigned int hash_name( const char *name, unsigned int len )
 {
@@ -71,6 +96,7 @@ void names_reset( void )
         }
         names[i] = NULL;
     }
+    load_at = 0;
 }
 
 static NAME *find_name( const char *name, unsigned int len )
@@ -85,34 +111,59 @@ static NAME *find_name( const char *name, unsigned int len )
     return NULL;
 }
 
-/* -> 1 if the spelling changed (or the name is new) */
-int names_learn( const char *name, unsigned int len )
+/* the name's entry, made if it is new (spelled as here) -> NULL: no
+   memory, or no name; *made says which */
+static NAME *enter_name( const char *name, unsigned int len, int *made )
 {
     NAME *cur;
     unsigned int hash;
 
+    *made = 0;
     if ( len == 0 || len > NAME_MAX ) {
-        return 0;
+        return NULL;
     }
     cur = find_name( name, len );
     if ( cur != NULL ) {
-        if ( mem_cmp( cur->text, name, len ) == 0 ) {
-            return 0;
-        }
-        mem_cpy( cur->text, name, len );
-        return 1;
+        return cur;
     }
     cur = (NAME *)try_alloc( sizeof( NAME ) );
     if ( cur == NULL ) {
-        return 0;
+        return NULL;
     }
     hash = hash_name( name, len );
     cur->len = (uint8_t)len;
+    cur->record = 0;
+    cur->function = 0;
+    cur->record_at = 0;
     mem_cpy( cur->text, name, len );
     cur->text[len] = 0;
     cur->next = names[hash];
     names[hash] = cur;
-    return 0;
+    *made = 1;
+    return cur;
+}
+
+/* A name as it stands on a line.  "function": the line is the name's
+   FUNCTION or DECLARE FUNCTION line, which alone respells a FUNCTION's
+   name.  -> 1 if the spelling changed (not for a new name) */
+static int learn_name( const char *name, unsigned int len, int function )
+{
+    int made;
+    NAME *cur = enter_name( name, len, &made );
+
+    if ( cur == NULL ) {
+        return 0;
+    }
+    if ( function ) {
+        cur->function = 1;
+    } else if ( cur->function ) {
+        return 0;                               /* the FUNCTION's spelling stays */
+    }
+    if ( made || mem_cmp( cur->text, name, len ) == 0 ) {
+        return 0;
+    }
+    mem_cpy( cur->text, name, len );
+    return 1;
 }
 
 const char *names_spelling( const char *name, unsigned int len )
@@ -120,6 +171,26 @@ const char *names_spelling( const char *name, unsigned int len )
     NAME *cur = find_name( name, len );
 
     return cur ? cur->text : NULL;
+}
+
+/* The first name in a name token: all of text[0..len), dots and all,
+   unless the part before its first dot has been declared "AS type" with
+   a type of the program's - then that part, and what follows the dot is
+   an element, looked at the same way.  -> the name's length */
+unsigned int names_part( const char *text, unsigned int len )
+{
+    unsigned int dot;
+    NAME *cur;
+
+    for ( dot = 0; dot < len && text[dot] != '.'; dot++ ) {
+    }
+    if ( dot < len ) {
+        cur = find_name( text, dot );
+        if ( cur != NULL && cur->record && (load_at == 0 || cur->record_at <= load_at) ) {
+            return dot;
+        }
+    }
+    return len;
 }
 
 /* ------------------------------------------------------------------ */
@@ -193,23 +264,19 @@ static void put_cstr( OUTBUF *buf, const char *text )
     put( buf, text, str_len( text ) );
 }
 
-/* a name, a part at a time between its dots, each in its own spelling */
+/* a name token: each name in it (names_part) in its own spelling */
 static void put_name( OUTBUF *buf, const char *text, unsigned int len )
 {
-    unsigned int start = 0, end;
+    unsigned int start, part;
     const char *spell;
 
-    while ( start < len ) {
-        end = start;
-        while ( end < len && text[end] != '.' ) {
-            end++;
-        }
-        spell = names_spelling( text + start, end - start );
-        put( buf, spell ? spell : text + start, end - start );
-        if ( end < len ) {
+    for ( start = 0; start < len; start += part + 1 ) {
+        part = names_part( text + start, len - start );
+        spell = names_spelling( text + start, part );
+        put( buf, spell ? spell : text + start, part );
+        if ( start + part < len ) {
             put_ch( buf, '.' );
         }
-        start = end + 1;
     }
 }
 
@@ -795,21 +862,74 @@ int list_line( const char *src, unsigned int len, TOKEN *toks, char *out, unsign
 
 TOKEN list_toks[LIST_TOKS];     /* for a line no compiler reads; IDE_VIEW.C's too */
 
+/* Is toks[at], a name with no suffix, declared here "name AS type" (or
+   "name(...) AS type") with a type that is no reserved word - one of the
+   program's own?  "first" is its statement's first token: NAME a AS b,
+   OPEN f AS n and FIELD's widths declare nothing. */
+static int declares_record( const TOKEN *toks, int at, int first )
+{
+    const TOKEN *tok = &toks[at + 1];
+    int depth;
+
+    if ( toks[at].kind != TK_ID || toks[at].kw || (toks[at].flags & TF_FN) ) {
+        return 0;
+    }
+    if ( is_kw( &toks[first], KW_NAME ) || is_kw( &toks[first], KW_OPEN ) || is_kw( &toks[first], KW_FIELD ) ) {
+        return 0;
+    }
+    if ( tok->kind == TK_LPAREN ) {
+        for ( depth = 0; tok->kind != TK_EOL; tok++ ) {
+            if ( tok->kind == TK_LPAREN ) {
+                depth++;
+            } else if ( tok->kind == TK_RPAREN && --depth == 0 ) {
+                tok++;
+                break;
+            }
+        }
+    }
+    return is_kw( tok, KW_AS ) && tok[1].kind == TK_ID && tok[1].kw == 0;
+}
+
 /* the names on a line, learnt as spelt there: -> 1 if one changed */
 int names_learn_line( const char *text, unsigned int len )
 {
-    int count, i, changed_any = 0, col;
-    const char *msg;
-    unsigned int nlen;
+    int count, i, changed_any = 0, col, start = 1, first = 0, function, made;
+    const char *msg, *name;
+    unsigned int nlen, at, part;
+    const TOKEN *tok;
+    NAME *cur;
 
     count = lex_line( text, len, list_toks, LIST_TOKS, &col, &msg );
     for ( i = 0; i < count; i++ ) {
-        if ( (list_toks[i].kind == TK_ID || list_toks[i].kind == TK_LABEL) && list_is_name( text, list_toks, i ) ) {
-            nlen = list_toks[i].len;
-            if ( list_toks[i].kind == TK_ID && list_toks[i].kw ) {
+        tok = &list_toks[i];
+        if ( start && tok->kind != TK_LINENUM && tok->kind != TK_LABEL ) {
+            first = i;
+            start = 0;
+        }
+        if ( (tok->kind == TK_ID || tok->kind == TK_LABEL) && list_is_name( text, list_toks, i ) ) {
+            name = text + tok->col;
+            nlen = tok->len;
+            if ( tok->kind == TK_ID && tok->kw ) {
                 nlen--;                         /* the suffix */
             }
-            changed_any |= names_learn( text + list_toks[i].col, nlen );
+            /* FUNCTION name, DECLARE FUNCTION name: the lines that spell it */
+            function = (i == first + 1 && is_kw( &list_toks[first], KW_FUNCTION ))
+                       || (i == first + 2 && is_kw( &list_toks[first], KW_DECLARE )
+                           && is_kw( &list_toks[first + 1], KW_FUNCTION ));
+            for ( at = 0; at < nlen; at += part + 1 ) {
+                part = names_part( name + at, nlen - at );
+                changed_any |= learn_name( name + at, part, function );
+            }
+            if ( declares_record( list_toks, i, first ) ) {
+                cur = enter_name( name, nlen, &made );
+                if ( cur != NULL && !cur->record ) {
+                    cur->record = 1;
+                    cur->record_at = load_at;
+                }
+            }
+        }
+        if ( ends_statement( tok ) ) {
+            start = 1;
         }
     }
     return changed_any;
@@ -867,7 +987,7 @@ void list_loaded_program( void )
     static char out[MAX_LINE + 64];
     int t, len, shown = -1;
     unsigned int line, changes;
-    uint32_t done = 0, total = 0;
+    uint32_t done = 0, total = 0, before, lines_read = 0;
     DOC *doc;
     LINE *ln;
     uint8_t *change;
@@ -881,18 +1001,22 @@ void list_loaded_program( void )
         doc = ptext.texts[t];
         for ( line = 0; line < doc->count; line++ ) {
             ln = doc_line( doc, line );
+            load_at++;                          /* this line's place in the load */
             names_learn_line( ln->text ? ln->text : "", ln->len );
             form_progress( &done, total, &shown );
         }
     }
     for ( t = 0; t < ptext.ntexts; t++ ) {
         doc = ptext.texts[t];
+        before = lines_read;                    /* the lines of the texts before this one */
+        lines_read += doc->count;
         /* which lines the form changes: those are checked */
         change = (uint8_t *)try_alloc( doc->count + 1 );
         changes = 0;
         for ( line = 0; line < doc->count; line++ ) {
             form_progress( &done, total, &shown );
             if ( change != NULL ) {
+                load_at = before + line + 1;    /* a.b: by the declarations down to here */
                 change[line] = form_of( doc_line( doc, line ), out, sizeof( out ) ) >= 0;
                 changes += change[line];
             }
@@ -909,6 +1033,7 @@ void list_loaded_program( void )
         chk = change != NULL ? comp_lines_begin( &ptext, t ) : NULL;
         for ( line = 0; line < doc->count; line++ ) {
             form_progress( &done, total, &shown );
+            load_at = before + line + 1;
             if ( change != NULL && !change[line] ) {
                 if ( chk != NULL ) {
                     comp_lines_next( chk, line, 0 );    /* (its part in the lines below) */
@@ -927,4 +1052,5 @@ void list_loaded_program( void )
         comp_lines_end( chk );
         xfree( change );
     }
+    load_at = 0;                                /* loaded: every declaration counts */
 }

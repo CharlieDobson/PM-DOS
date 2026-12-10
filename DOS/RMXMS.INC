@@ -131,13 +131,8 @@ RXE_NOUMB       EQU     0B1h            ; "no UMBs are available" - B0h is
 RXE_UMBTOOBIG   EQU     0B1h
 RXE_BADUMB      EQU     0B2h
 
-; The move descriptor, which the caller passes in DS:SI
-XM_LEN          EQU     0               ; dd - bytes, and it must be even
-XM_SRCH         EQU     4               ; dw - handle, 0 = the offset is seg:off
-XM_SRCO         EQU     6               ; dd
-XM_DSTH         EQU     10
-XM_DSTO         EQU     12
-XM_SIZE         EQU     16
+; The move descriptor the caller passes in DS:SI, XM_*, is in RMVOL.INC:
+; RMCACHE.SYS fills one too.
 
 ;=====================================================================
 ; rx_init - take the range PM-DOS gave us and find the A20 gate.

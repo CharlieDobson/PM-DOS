@@ -77,28 +77,43 @@
 ; HOW BIG, AND WHY THAT IS THE KERNEL'S DECISION.
 ;
 ; RMH_WINCACHE says, in KB.  PARK.INC fills it from WINCACHE= in
-; CONFIG.SYS, or from an eighth of the pool when the line is absent,
-; and 0 means none.  SMARTDRV took two sizes, one for DOS and one for
+; CONFIG.SYS, or SMARTDRV's own default for Windows by the free XMS when
+; the line is absent (2048K at most; park_wckb), and 0 means none.  If the XMS pool has not got that much, there is no
+; cache (cm_init).  SMARTDRV took two sizes, one for DOS and one for
 ; Windows, and shrank to the second on INT 2Fh 1605h - the broadcast
 ; this file never sees, because 1605h is what parks PM-DOS and this
 ; file comes into existence AFTER it.  So there is one size, the
 ; Windows one, and the shrink SMARTDRV did at 1605h is done here by
 ; never being bigger.
 ;
-; WHERE THE TABLES ARE (2026-11-01).  The chain heads, the bounce
-; buffer and the directory are no longer in the image: 16K of it, for
-; a 4MB cache whatever size was asked for.  cm_place puts them in the
-; room rd_layout leaves after the file table in this segment, which
-; costs nothing the park has not taken already and holds the tables of
-; an RMC_TAILKB cache at least (RMDOS.ASM checks that at build time) -
-; or, when WINCACHE= asked for more, in the block the kernel reserved
-; for them after this segment (RMH_CMSEG), the one case that costs a
-; DOS box conventional memory, and only for the machine that asked.
-; RMC_TAILKB is 2M since 2026-11-26: the other 2M's tables are code.
-; Either way they are at FS:[cmv_hashp], FS:[cmv_bncp] and
-; FS:[cmv_dirp], and every way into this file - cm_init, cm_xfer,
-; cm_dropdrive, cm_api, cm_winexit - loads FS and gives the caller's
-; back.  A cache bigger than the room it got is cut to fit.
+; A FILE OF ITS OWN: RMCACHE.SYS (2026-12-09, Charlie's call).  This was
+; RMDOS's code and its tables were in RMDOS's segment - 13.9K of the 64K
+; RMDOS has for everything.  Now RMCACHE.ASM assembles this file on its
+; own, the park loads it into a block after RMDOS's 64K and RMCD.SYS's
+; room (park_loadcc), and RMDOS calls it through a table of far entries
+; that points at RMDOS's own stand-ins - the bare transfer, a RETF, an
+; IRET - when there is no RMCACHE.SYS, or WINCACHE=OFF, or the file is
+; another version (RMCLINK.INC).  Then there is no cache under Windows,
+; and 4A10h answers as MS-DOS with no SMARTDRV: an IRET, every register
+; as it was (measured, KERN3\src\K3S.ASM).  Nothing is said on the
+; screen either way.
+;
+; WHERE THE TABLES ARE: in the same block, from the paragraph after this
+; image to the end of the block, which the park sized for the cache it
+; asks for (RCC_PARAS, park_cmparas) - FS:[cmv_hashp], FS:[cmv_bncp] and
+; FS:[cmv_dirp], FS being this segment.  Every way into this file -
+; cc_init, cc_xfer, cc_dropdrive, cc_droprange, cc_winexit, cm_api -
+; sets DS to this segment and gives the caller's back, and loads FS when
+; the tables are wanted.  A cache bigger than the room it got is cut to
+; fit.  Until 2026-11-01 the tables were in RMDOS's image, and until
+; 2026-12-09 after its file table.
+;
+; WHAT IT READS OF RMDOS, it reads in RMDOS's segment (GS, cc_rmseg) at
+; the offsets RMDOS handed it at cc_init (RCX_*, RMDOS.INC): the volume
+; table, the transfer's drive, flags and direction, rd_shared and the
+; file count - and the handoff header's own fields, whose offsets are
+; fixed (RMH_*).  What it calls of RMDOS - the bare transfer, the XMS
+; entry and the two movers - it calls FAR, through the same block.
 ;
 ;---------------------------------------------------------------------
 ; REPLACEMENT is the clock: a reference bit an element gets when it is
@@ -115,8 +130,8 @@
 ; which costs the fill.  Nothing here is read after it is freed except
 ; a slot's bytes, which are still the bytes they were.
 ;
-; Included by RMDOS.ASM after RMXMS.INC.  Real mode throughout; CS =
-; DS = SS as everywhere in this image.
+; Included by RMCACHE.ASM.  Real mode throughout; DS = CS inside, SS the
+; caller's (RMDOS's, or a program's for 4A10h).
 ;=====================================================================
 
 CM_ESECS        EQU 8                   ; sectors an element holds
@@ -146,9 +161,127 @@ ENDIF
 CEF_REF         EQU 01h                 ; used since the hand went by
 
 ;=====================================================================
-; cm_init - take the memory and start empty.  Called from rd_entry
-;           after rx_init, and BEFORE the IRET into Windows' loader,
-;           which is the next thing to ask the pool what is free.
+; THE WAYS IN - each FAR (cm_api: JMPed to from INT 2Fh, ends IRET),
+; each with DS = this segment inside and the caller's DS given back.
+;=====================================================================
+
+;--- cc_init - RMDOS's rd_ccattach, from rd_entry after rx_init and
+;--- BEFORE the IRET into Windows' loader, which is the next thing to ask
+;--- the pool what is free: ES:DI = RMDOS's RCX_ block, ES its segment.
+;--- Where RMDOS's things are is kept, and then cm_init.  All kept.
+cc_init:
+        push    ds
+        push    gs
+        pushad
+        push    cs
+        pop     ds
+        mov     [cc_rmseg],es
+        mov     ax,es:[di+RCX_VOLS]
+        mov     [cc_pvols],ax
+        mov     ax,es:[di+RCX_BIOS]
+        mov     [cc_pbios],ax
+        mov     ax,es:[di+RCX_VFLAGS]
+        mov     [cc_pvflags],ax
+        mov     ax,es:[di+RCX_RW]
+        mov     [cc_prw],ax
+        mov     ax,es:[di+RCX_SHARED]
+        mov     [cc_pshared],ax
+        mov     ax,es:[di+RCX_NSFT]
+        mov     [cc_pnsft],ax
+        mov     ax,es:[di+RCX_RAW]
+        mov     word ptr [cc_raw],ax
+        mov     word ptr [cc_raw+2],es
+        mov     ax,es:[di+RCX_XMS]
+        mov     word ptr [cc_xms],ax
+        mov     word ptr [cc_xms+2],es
+        mov     ax,es:[di+RCX_DOMOVE]
+        mov     word ptr [cc_domove],ax
+        mov     word ptr [cc_domove+2],es
+        mov     ax,es:[di+RCX_MOVE15]
+        mov     word ptr [cc_move15],ax
+        mov     word ptr [cc_move15+2],es
+        mov     gs,[cc_rmseg]
+        call    cm_init
+        popad
+        pop     gs
+        pop     ds
+        retf
+
+;--- cc_xfer - rd_xfer's: EAX = the first sector, ECX = how many, ES:BX =
+;--- the buffer, SI = the volume (in RMDOS's segment), and RMDOS's rd_rw,
+;--- rd_bios and rd_vflags for this transfer, which are copied here with
+;--- the volume's start and size.  -> CF on error.  EDX lost (rd_xfer
+;--- keeps the rest with a PUSHAD).
+cc_xfer:
+        push    ds
+        push    cs
+        pop     ds
+        push    di
+        push    gs
+        mov     gs,[cc_rmseg]
+        mov     di,[cc_pbios]
+        mov     dl,gs:[di]
+        mov     [cv_bios],dl
+        mov     di,[cc_pvflags]
+        mov     dl,gs:[di]
+        mov     [cv_vflags],dl
+        mov     di,[cc_prw]
+        mov     dl,gs:[di]
+        mov     [cv_rw],dl
+        mov     edx,dword ptr gs:[si+VOL_START]
+        mov     [cv_vstart],edx
+        mov     edx,dword ptr gs:[si+VOL_TOTSEC]
+        mov     [cv_vtot],edx
+        pop     gs
+        pop     di
+        call    cm_xfer
+        pop     ds                      ; (POP keeps the carry)
+        retf
+
+;--- cc_dropdrive - RMDISK.INC's vol_forget: AL = a BIOS drive, all of
+;--- whose sectors are forgotten.  All kept.
+cc_dropdrive:
+        push    ds
+        push    cs
+        pop     ds
+        call    cm_dropdrive
+        pop     ds
+        retf
+
+;--- cc_droprange - RMIMG.INC's rir_dropcache: EAX, ECX sectors of
+;--- RMDOS's [rd_bios] disk forgotten.  All kept, ES too.
+cc_droprange:
+        push    ds
+        push    cs
+        pop     ds
+        cmp     byte ptr [cmv_on],0
+        je      ccd_out
+        pushad
+        push    es                      ; cm_advance moves ES
+        push    fs
+        push    gs
+        mov     gs,[cc_rmseg]
+        mov     di,[cc_pbios]
+        mov     dl,gs:[di]
+        mov     [cv_bios],dl
+        mov     fs,[cmv_tseg]
+        call    cm_droprange
+        pop     gs
+        pop     fs
+        pop     es
+        popad
+ccd_out:
+        pop     ds
+        retf
+
+;--- cc_winexit - RMINFO.INC's 1606h: the log, if asked for.  All kept.
+cc_winexit:
+        call    cm_winexit
+        retf
+
+;=====================================================================
+; cm_init - take the memory and start empty.  GS = RMDOS's segment, DS
+;           this one.
 ;=====================================================================
 cm_init:
         pusha
@@ -158,9 +291,9 @@ cm_init:
         mov     byte ptr [cmv_tested],0
         mov     byte ptr [cmv_mover],0
         mov     word ptr [cmv_nel],0
-        mov     ax,[h_wincache]
+        mov     ax,gs:[RMH_WINCACHE]
         mov     [cmv_kb],ax
-        mov     ax,[h_wcflags]
+        mov     ax,gs:[RMH_WCFLAGS]
         mov     [cmv_flags],ax
         call    cm_place                ; where the tables go, how many fit
         mov     ax,[cmv_kb]
@@ -178,19 +311,17 @@ cmi_sized:
         mov     [cmv_dirend],ax
 
         ; One element more than the directory names: the self-test's.
-        ; PUSH CS / CALL, because the entry ends in a RETF.
+        ; FAR, through RMDOS's driver entry, which ends in a RETF.
         mov     dx,[cmv_nel]
         inc     dx
         shl     dx,2                    ; elements -> KB
         mov     ah,09h
-        push    cs
-        call    rx_entry
+        call    dword ptr [cc_xms]
         or      ax,ax
         jz      cmi_nomem
         mov     [cmv_handle],dx
         mov     ah,0Ch                  ; lock: where is it, really?
-        push    cs
-        call    rx_entry
+        call    dword ptr [cc_xms]
         or      ax,ax
         jz      cmi_nomem               ; (the handle is leaked; nothing
                                         ; will ever use it)
@@ -209,33 +340,23 @@ cmi_nomem:
         jmp     short cmi_out
 
 ;---------------------------------------------------------------------
-; cm_place - where the tables go: the block the kernel reserved for
-;            them (RMH_CMSEG, which it does only when WINCACHE= asked
-;            for more than this segment holds), else the room after
-;            the file table in this segment (rd_tailfree, RD_TAILEND).
-;            -> cmv_tseg, the three offsets in it, and cmv_nmax = the
-;            entries that fit, 0 if none do.
+; cm_place - where the tables go: this block, from the paragraph after
+;            the image to the block's end as the park sized it
+;            (RCC_PARAS), one segment at most.  -> cmv_tseg, the three
+;            offsets in it, and cmv_nmax = the entries that fit, 0 if
+;            none do.
 ;---------------------------------------------------------------------
 cm_place:
         pushad
-        mov     ax,[h_cmseg]
-        or      ax,ax
-        jz      cmp_tail
-        mov     [cmv_tseg],ax
-        movzx   edx,word ptr [h_cmparas]
+        mov     [cmv_tseg],cs
+        movzx   edx,word ptr [rc_paras]
         cmp     edx,1000h
         jbe     cmp_blklen
         mov     edx,1000h               ; one segment's worth, at most
 cmp_blklen:
         shl     edx,4                   ; where the room ends
-        xor     ax,ax                   ; the block is all theirs
-        jmp     short cmp_lay
-cmp_tail:
-        mov     [cmv_tseg],cs
-        mov     ax,[rd_tailfree]
-        inc     ax
-        and     ax,0FFFEh               ; words in it
-        mov     edx,RD_TAILEND
+        mov     ax,OFFSET rc_imgend + 15
+        and     ax,0FFF0h               ; the paragraph after the image
 cmp_lay:
         mov     [cmv_hashp],ax
         movzx   eax,ax                  ; in thirty-two bits: with no room
@@ -263,9 +384,9 @@ cmp_none:
         ret
 
 ;=====================================================================
-; cm_xfer - rd_xfer's one call: EAX = first sector, ECX = how many,
-;           ES:BX = the buffer, SI = the volume, [rd_rw] and the rd_*
-;           copies of the volume set.  CF on error.
+; cm_xfer - cc_xfer's: EAX = first sector, ECX = how many, ES:BX = the
+;           buffer, SI = the volume (RMDOS's segment), and cv_* the
+;           transfer's drive, flags and direction.  CF on error.
 ;
 ; The decisions that bypass the cache are all here, so that the read
 ; and write paths can assume they are wanted.
@@ -273,10 +394,10 @@ cmp_none:
 cm_xfer:
         cmp     byte ptr [cmv_on],0
         je      cmx_raw
-        test    byte ptr [rd_vflags],VF_FLOPPY OR VF_DRIVER
+        test    byte ptr [cv_vflags],VF_FLOPPY OR VF_DRIVER
         jnz     cmx_raw                 ; a driver's unit is its business:
                                         ; RAMDRIVE is memory already
-        cmp     byte ptr [rd_bios],80h
+        cmp     byte ptr [cv_bios],80h
         jb      cmx_raw
 
         ; The tables, at FS, for the length of the transfer
@@ -294,9 +415,9 @@ cm_xfer:
         call    cm_selftest
         jc      cmx_rawfs
 cmx_mode:
-        cmp     byte ptr [rd_rw],0
+        cmp     byte ptr [cv_rw],0
         jne     cmx_write
-        test    byte ptr [rd_vflags],VF_NOREAD
+        test    byte ptr [cv_vflags],VF_NOREAD
         jnz     cmx_rawfs
         call    cm_read
         pop     fs                      ; the carry is cm_read's
@@ -309,7 +430,8 @@ cmx_rawfs:
         pop     fs
 cmx_raw:
         mov     byte ptr [cmv_last],'.'
-        jmp     rd_raw
+        call    dword ptr [cc_raw]      ; RMDOS's rd_raw, FAR -> CF
+        ret
 
 ;=====================================================================
 ; cm_read - the registers of cm_xfer.  Each piece of the request that
@@ -376,15 +498,15 @@ cm_readmiss:
         jne     cmq_direct              ; the bounce is in use (cm_winexit)
         cmp     word ptr [cmv_n],CM_ESECS
         je      cmq_direct              ; a whole element: no bounce needed
-        cmp     dword ptr [si+VOL_TOTSEC],0
+        cmp     dword ptr [cv_vtot],0
         je      cmq_direct              ; not mounted yet: no end to clip at
 
         ; The whole element, clipped at the end of the volume
         mov     edx,eax
         and     edx,NOT (CM_ESECS - 1)
         mov     [cmv_elba],edx
-        mov     ecx,dword ptr [si+VOL_START]
-        add     ecx,dword ptr [si+VOL_TOTSEC]
+        mov     ecx,[cv_vstart]
+        add     ecx,[cv_vtot]
         sub     ecx,edx                 ; sectors from the element to the end
         jbe     cmq_direct
         cmp     ecx,CM_ESECS
@@ -404,7 +526,7 @@ cmq_cnt:
         pop     es
         mov     bx,[cmv_bncp]
         mov     eax,[cmv_elba]
-        call    rd_raw
+        call    dword ptr [cc_raw]
         pop     bx
         pop     es
         pop     eax
@@ -440,7 +562,7 @@ cmq_cnt:
 
 cmq_direct:
         movzx   ecx,word ptr [cmv_n]
-        call    rd_raw
+        call    dword ptr [cc_raw]
         jc      cmq_fail
         cmp     byte ptr [cmv_on],0
         je      cmq_ok
@@ -452,7 +574,7 @@ cmq_direct:
 
 cmq_rawonly:
         movzx   ecx,word ptr [cmv_n]
-        call    rd_raw
+        call    dword ptr [cc_raw]
         jc      cmq_fail
 cmq_ok:
         popad
@@ -470,11 +592,11 @@ cmq_fail:
 ;=====================================================================
 cm_write:
         pushad
-        call    rd_raw
+        call    dword ptr [cc_raw]
         jc      cmw_fail
         cmp     byte ptr [cmv_on],0
         je      cmw_ok
-        test    byte ptr [rd_vflags],VF_NOREAD OR VF_NOWRITE
+        test    byte ptr [cv_vflags],VF_NOREAD OR VF_NOWRITE
         jnz     cmw_drop
 cmw_loop:
         or      ecx,ecx
@@ -608,7 +730,7 @@ cm_hash:
         pop     eax
         ret
 
-;--- cm_find - EAX = any sector, [rd_bios] = the disk -> CF clear and
+;--- cm_find - EAX = any sector, [cv_bios] = the disk -> CF clear and
 ;--- DI = the entry holding its element, or CF set and DI = CM_NONE.
 ;--- BX kept: it is the caller's buffer.
 cm_find:
@@ -617,7 +739,7 @@ cm_find:
         push    dx
         push    si
         and     eax,NOT (CM_ESECS - 1)
-        mov     dl,[rd_bios]
+        mov     dl,[cv_bios]
         call    cm_hash
         mov     si,fs:[bx]
 cmf_walk:
@@ -790,7 +912,7 @@ cm_dropall:
         ret
 
 ;--- cm_dropdrive - AL = a BIOS drive: forget everything held for it.
-;--- A way in from RMDISK.INC, so it loads FS itself.
+;--- From cc_dropdrive and cma_drive, so it loads FS itself.
 cm_dropdrive:
         pusha
         push    fs
@@ -829,12 +951,12 @@ cm_move:
         smsw    ax
         test    al,1
         jnz     cmm_v86
-        call    rx_domove               ; ours: leave real mode and back
+        call    dword ptr [cc_domove]   ; RMDOS's: leave real mode and back
         jmp     short cmm_out
 cmm_v86:
         cmp     byte ptr [cmv_mover],2
         je      cmm_xms
-        call    rx_move15               ; the monitor's 87h
+        call    dword ptr [cc_move15]   ; the monitor's 87h
         jmp     short cmm_out
 cmm_xms:
         call    cm_xmove                ; the monitor's XMS
@@ -880,8 +1002,7 @@ cxm_go:
         mov     ds,ax
         mov     si,OFFSET cmv_xdesc
         mov     ah,0Bh
-        push    cs
-        call    rx_entry
+        call    dword ptr [cc_xms]
         pop     es
         pop     ds
         or      ax,ax
@@ -934,7 +1055,7 @@ cm_fill:
         call    cm_take
         and     eax,NOT (CM_ESECS - 1)
         mov     dword ptr fs:[di+CE_LBA],eax
-        mov     dl,[rd_bios]
+        mov     dl,[cv_bios]
         mov     fs:[di+CE_BIOS],dl
         mov     byte ptr fs:[di+CE_VALID],0
         mov     byte ptr fs:[di+CE_FLAGS],0
@@ -1075,6 +1196,8 @@ cm_api:
         pop     ds
         push    fs
         mov     fs,[cmv_tseg]
+        push    gs
+        mov     gs,[cc_rmseg]           ; RMDOS's volume table, for BX=3
         call    cm_apilog
         cmp     bx,0
         je      cma_stats
@@ -1087,6 +1210,7 @@ cm_api:
         cmp     bx,4
         je      cma_info
 cma_done:
+        pop     gs
         pop     fs
         pop     ds
 cma_none:
@@ -1117,58 +1241,62 @@ cma_drive:
         cmp     bp,LASTDRIVE
         jae     cma_nodrive
         push    si
+        push    di
+        mov     di,[cc_pshared]         ; RMDOS's rd_shared, at GS:DI
         imul    si,bp,VOL_LEN
-        add     si,OFFSET rd_vols
-        test    byte ptr [si+VOL_FLAGS],VF_PRESENT
+        add     si,[cc_pvols]           ; ...and the volume, at GS:SI
+        test    byte ptr gs:[si+VOL_FLAGS],VF_PRESENT
         jz      cma_notours
-        test    byte ptr [si+VOL_FLAGS],VF_FLOPPY
+        test    byte ptr gs:[si+VOL_FLAGS],VF_FLOPPY
         jnz     cma_notours
         ; TOLD TO START OR STOP, the drive is marked stale as well: that is
         ; what IFSMGR.386 says round VFAT's use of the disk, which writes
         ; it without this DOS (vol_forget in RMDISK.INC).  DL=0 only asks.
         or      dl,dl
         jz      cma_state
-        or      byte ptr [si+VOL_FLAGS],VF_STALE
+        or      byte ptr gs:[si+VOL_FLAGS],VF_STALE
         ; AND rd_shared COUNTS THE DRIVES WHOSE READS ARE OFF (2026-11-21):
         ; that is IFSMGR taking a disk for Windows' own file system, and
         ; from then until it gives the disk back this DOS is one of two
         ; that write it - see i21_cdone in RMDOS.ASM for what follows.
         cmp     dl,1
         jne     cma_d2
-        test    byte ptr [si+VOL_FLAGS],VF_NOREAD
+        test    byte ptr gs:[si+VOL_FLAGS],VF_NOREAD
         jz      cma_state
-        and     byte ptr [si+VOL_FLAGS],NOT VF_NOREAD AND 0FFh
-        dec     byte ptr [rd_shared]
+        and     byte ptr gs:[si+VOL_FLAGS],NOT VF_NOREAD AND 0FFh
+        dec     byte ptr gs:[di]
         jmp     short cma_state
 cma_d2:
         cmp     dl,2
         jne     cma_d3
-        test    byte ptr [si+VOL_FLAGS],VF_NOREAD
+        test    byte ptr gs:[si+VOL_FLAGS],VF_NOREAD
         jnz     cma_dropit
-        or      byte ptr [si+VOL_FLAGS],VF_NOREAD
-        inc     byte ptr [rd_shared]
+        or      byte ptr gs:[si+VOL_FLAGS],VF_NOREAD
+        inc     byte ptr gs:[di]
         jmp     short cma_dropit
 cma_d3:
         cmp     dl,3
         jne     cma_d4
-        and     byte ptr [si+VOL_FLAGS],NOT VF_NOWRITE AND 0FFh
+        and     byte ptr gs:[si+VOL_FLAGS],NOT VF_NOWRITE AND 0FFh
         jmp     short cma_state
 cma_d4:
         cmp     dl,4
         jne     cma_state
-        or      byte ptr [si+VOL_FLAGS],VF_NOWRITE
+        or      byte ptr gs:[si+VOL_FLAGS],VF_NOWRITE
 cma_dropit:
         push    ax
-        mov     al,[si+VOL_BIOS]
+        mov     al,gs:[si+VOL_BIOS]
         call    cm_dropdrive
         pop     ax
 cma_state:
-        mov     dl,[si+VOL_FLAGS]
+        mov     dl,gs:[si+VOL_FLAGS]
         and     dl,VF_NOREAD OR VF_NOWRITE
+        pop     di
         pop     si
         mov     ax,CM_SIG
         jmp     cma_done
 cma_notours:
+        pop     di
         pop     si
 cma_nodrive:
         mov     dl,0FFh
@@ -1201,10 +1329,12 @@ cm_winexit:
         pusha
         push    ds
         push    es
+        push    gs
         push    cs
         pop     ds
         push    cs
         pop     es
+        mov     gs,[cc_rmseg]           ; RMDOS's file count, volumes, boot
         cmp     word ptr [cmv_nel],0
         je      cme_out
         test    word ptr [cmv_flags],RMWC_LOG
@@ -1258,7 +1388,8 @@ cm_winexit:
         call    cm_puthex
         mov     si,OFFSET cme_m18       ; and the file table's size
         call    cm_puts
-        mov     ax,[rd_nsft]
+        mov     si,[cc_pnsft]
+        mov     ax,gs:[si]
         call    cm_puthex
         call    cm_putcrlf
 
@@ -1309,9 +1440,9 @@ cme_call:
         ; The drives as they stand
 cme_drives:
         xor     cx,cx
-        mov     si,OFFSET rd_vols
+        mov     si,[cc_pvols]
 cme_drv:
-        test    byte ptr [si+VOL_FLAGS],VF_PRESENT
+        test    byte ptr gs:[si+VOL_FLAGS],VF_PRESENT
         jz      cme_drvnext
         push    si
         mov     si,OFFSET cme_m12
@@ -1324,13 +1455,13 @@ cme_drv:
         mov     si,OFFSET cme_m13
         call    cm_puts
         pop     si
-        mov     al,[si+VOL_BIOS]
+        mov     al,gs:[si+VOL_BIOS]
         call    cm_puthex2
         push    si
         mov     si,OFFSET cme_m14
         call    cm_puts
         pop     si
-        mov     al,[si+VOL_FLAGS]
+        mov     al,gs:[si+VOL_FLAGS]
         call    cm_puthex2
         call    cm_putcrlf
 cme_drvnext:
@@ -1340,7 +1471,7 @@ cme_drvnext:
         jb      cme_drv
 
         ; And out it goes
-        mov     al,[h_bootdrv]
+        mov     al,gs:[RMH_BOOTDRV]
         add     al,'A'
         mov     [cmv_logname],al
         mov     ah,3Ch
@@ -1362,6 +1493,7 @@ cme_drvnext:
 cme_done:
         mov     byte ptr [cmv_nora],0
 cme_out:
+        pop     gs
         pop     es
         pop     ds
         popa
@@ -1439,8 +1571,9 @@ cm_putcrlf:
 cmv_on      db  0                       ; 1 = caching
 cmv_tested  db  0                       ; the V86 mover has been proved
 cmv_allhit  db  0                       ; this read came entirely from here
-cmv_last    db  '.'                     ; what the last transfer was, for
-                                        ; the port E9h trace
+                                        ; (cmv_last, the last transfer for
+                                        ; RMDOS's port E9h trace, is in the
+                                        ; header: RCC_LAST, RMCACHE.ASM)
 cmv_nora    db  0                       ; no read-ahead: the bounce is busy
 cmv_mover   db  0                       ; under a monitor: 1 INT 15h, 2 the
                                         ; XMS entry - cm_selftest decides
@@ -1471,6 +1604,26 @@ cmv_tseg    dw  0
 cmv_hashp   dw  0
 cmv_bncp    dw  0
 cmv_dirp    dw  0
-rd_shared   db  0                       ; drives whose reads the cache has been
-                                        ; told to leave alone - see cma_drive
 cmv_nmax    dw  0                       ; directory entries the room holds
+
+; RMDOS, as cc_init was told of it (RCX_*, RMDOS.INC): its segment, the
+; offsets in it of what this file reads, and the far ways into it
+cc_rmseg    dw  0
+cc_pvols    dw  0                       ; the volume table
+cc_pbios    dw  0                       ; rd_bios, rd_vflags, rd_rw: the
+cc_pvflags  dw  0                       ; transfer's drive, its volume's flags
+cc_prw      dw  0                       ; and the direction
+cc_pshared  dw  0                       ; rd_shared (cma_drive)
+cc_pnsft    dw  0                       ; rd_nsft (the log)
+cc_raw      dd  0                       ; rd_raw: EAX ECX ES:BX SI -> CF
+cc_xms      dd  0                       ; the XMS driver's entry
+cc_domove   dd  0                       ; rx_domove: ESI EDI ECX -> CF
+cc_move15   dd  0                       ; rx_move15: the same, INT 15h 87h
+
+; This transfer's, copied at cc_xfer (and cc_droprange's drive)
+cv_bios     db  0
+cv_vflags   db  0
+cv_rw       db  0
+            db  0
+cv_vstart   dd  0                       ; the volume's first sector
+cv_vtot     dd  0                       ; ...and its size, 0 if not mounted

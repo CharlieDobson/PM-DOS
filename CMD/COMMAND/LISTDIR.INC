@@ -94,6 +94,33 @@ dir_drvgot:
         int     21h
         cmp     ax,0FFFFh
         jne     dir_drvok
+        ; ...but a network drive whose server is gone answers 36h so too,
+        ; with 59h 54: MS-DOS 6.22's DIR under Windows for Workgroups
+        ; gives the volume line and "Extended Error 54" and stops
+        ; (measured 2026-12-08); this said "Invalid drive specification".
+        ; 47h first, which asks no server: a drive that is not there
+        ; fails it (and 59h then says 15), so a 54 left from an earlier
+        ; command is not read as this drive's.  (4409h would be the
+        ; question, but PM-DOS's does not call a share remote.)
+        mov     dl,[dir_drv]
+        mov     si,OFFSET pm_cwd
+        mov     ah,47h
+        int     21h
+        jc      dir_drvbad
+        call    ask59
+        cmp     ax,54
+        jne     dir_drvbad
+        test    word ptr [dir_flags],DRF_B
+        jnz     dir_netmsg
+        call    crlf
+        mov     dl,[dir_drv]
+        call    vol_header
+dir_netmsg:
+        mov     si,OFFSET msg_netgone
+        call    puts_err
+        call    crlf_err
+        jmp     dir_quit
+dir_drvbad:
         mov     si,OFFSET msg_baddrv
         call    puts_err
         jmp     dir_quit
@@ -166,6 +193,7 @@ dir_ready2:
         mov     word ptr [dir_lines],0
         mov     byte ptr [dir_col],0
         mov     word ptr [dir_hdrs],0
+        mov     word ptr [dir_e59],0
         mov     dword ptr [dir_tcount],0
         mov     dword ptr [dir_tbytes],0
         mov     byte ptr [dir_depth],0
@@ -205,6 +233,17 @@ dir_free:
         call    dir_freeline
         jmp     short dir_end
 dir_nf:
+        mov     si,OFFSET msg_netgone   ; a network drive whose server is
+        cmp     word ptr [dir_e59],54   ; gone, and a listing that broke off
+        je      dir_nfnote              ; with its question answered Fail
+        mov     si,OFFSET msg_failed    ; (83): said in fail_note's words,
+        cmp     word ptr [dir_e59],83   ; even under /B, not "File not
+        jne     dir_nfplain             ; found"
+dir_nfnote:
+        call    puts_err
+        call    crlf_err
+        jmp     short dir_end
+dir_nfplain:
         test    word ptr [dir_flags],DRF_B
         jnz     dir_end                 ; /B says nothing, as MS-DOS's does
         mov     si,OFFSET msg_notfound
@@ -623,7 +662,7 @@ dfl_search:
         mov     cx,16h
         mov     ah,4Eh
         int     21h
-        jc      dfl_end
+        jc      dfl_ferr
         test    word ptr [dir_flags],DRF_O
         jnz     dfl_collect
 dfl_stream:
@@ -685,6 +724,14 @@ dfc_show:
         inc     bx
         jmp     dfc_show
 
+dfl_ferr:
+        ; WHY THE FIND FAILED, for the end (dir_nf): 59h's code, which
+        ; tells a network drive whose server is gone (54) from an empty
+        ; directory (18) - the find's own AX is 18 for both.
+        push    ax
+        call    ask59
+        mov     [dir_e59],ax
+        pop     ax
 dfl_end:
         cmp     dword ptr [dir_lcount],0
         je      dfl_out
@@ -1503,6 +1550,7 @@ dir_lines   dw  0
 dir_hdrs    dw  0
 dir_n       dw  0
 dir_gap     dw  0
+dir_e59     dw  0                       ; 59h after a find that failed (dfl_ferr)
 dir_tcount  dd  0
 dir_tbytes  dd  0
 dir_lcount  dd  0

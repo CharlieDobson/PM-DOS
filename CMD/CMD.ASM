@@ -214,8 +214,16 @@ ce_nosep:
 ;=====================================================================
 main_loop:
         call    get_line
-        jc      main_loop               ; blank, label, or batch EOF
+        jc      ml_blank                ; blank, label, or batch EOF
+        push    esi                     ; a line with a command in it owes
+        call    skip_blanks             ; a line end before the next
+        cmp     byte ptr [esi],0        ; prompt; an empty one, a label or
+        pop     esi                     ; a batch EOF owes none
+        setne   byte ptr [pr_owed]      ; (pr_linestart)
         call    exec_line
+        jmp     main_loop
+ml_blank:
+        mov     byte ptr [pr_owed],0
         jmp     main_loop
 
 ;---------------------------------------------------------------------
@@ -408,7 +416,14 @@ gl_console:
         call    ky_pending
         jnc     gl_out
 
+        ; ECHO OFF HIDES THE PROMPT, line end and all, until ECHO ON, as
+        ; in MS-DOS 6.22 (measured 2026-12-09): what is typed meanwhile
+        ; starts where the last output stopped, and a PROMPT set
+        ; meanwhile is the one ECHO ON shows.
+        cmp     byte ptr [echo_flag],0
+        je      gl_noprompt
         call    put_prompt
+gl_noprompt:
         mov     esi,OFFSET cmd_buf
         mov     byte ptr [esi],CMDLINE_MAX
         call    ky_readline             ; the editor, history and all -
@@ -498,6 +513,9 @@ cg_vfyok:
         mov     byte ptr [fx_stop],0
         mov     byte ptr [call_flag],0
         mov     dword ptr [ky_pendp],0  ; and the rest of a macro with it
+        mov     byte ptr [pr_owed],1    ; a line end before the prompt, as
+                                        ; 6.22 writes one after an Abort
+                                        ; (SHELL3 q\m6c2; pr_linestart)
 
         mov     edx,OFFSET ctty_name    ; consoles back over 0 and 1 - and
                                         ; the CONSOLE, which is not always
@@ -768,17 +786,40 @@ int24_hand:
         mov     [ce_drive],al
         mov     [ce_code],di
 
-;--- the message starts on a line of its own.  Whatever was running
-;--- when the disk gave out was most likely half way through a line
-;--- of its own output, and " Volume in drive is Not ready reading
-;--- drive B" is not a sentence.
-        mov     ax,0F001h               ; where is the cursor?
-        int     21h
-        or      dl,dl
-        jz      ce_atcol0
+;--- THE DEVICE'S NAME, for "Write fault error writing device PRN" as
+;--- MS-DOS 6.22 says it.  The kernel copies the header of the device that
+;--- failed onto this handler's stack just above the IRETD frame, and ESI
+;--- is the copy (KERN3, 2026-12-08: PMDOS.INC, the note above CE_WRITE);
+;--- an older kernel handed a kernel address there, which this program
+;--- cannot read - never ESP + 12, so that is the test.  The name is
+;--- taken now: an Abort of our own command leaves through cmd_gohome,
+;--- which gives the stack back.
+        mov     byte ptr [ce_dname],0   ; no name known
+        lea     ebx,[esp+12]
+        cmp     esi,ebx
+        jne     ce_named
+        test    word ptr [esi+DEVH_ATTR],8000h
+        jz      ce_named                ; a disk's stand-in: no name in it
+        xor     ecx,ecx
+ce_namelp:                              ; the eight characters, up to the
+        mov     al,[esi+DEVH_NAME+ecx]  ; first blank
+        cmp     al,' '
+        jbe     ce_nameend
+        mov     [ce_dname+ecx],al
+        inc     ecx
+        cmp     ecx,8
+        jb      ce_namelp
+ce_nameend:
+        mov     byte ptr [ce_dname+ecx],0
+ce_named:
+
+;--- A LINE END BEFORE THE MESSAGE, always, as MS-DOS 6.22 and Windows
+;--- 98 write theirs (measured 2026-12-09, SHELL3 q\m6c1, m6q5, w98q5):
+;--- a blank line under a line that was finished - the command line,
+;--- the answer before - and the next line under a half-written one, so
+;--- " Volume in drive is Not ready reading drive B" is never one line.
         mov     esi,OFFSET ce_crlf
         call    ce_puts
-ce_atcol0:
 
 ;--- "Not ready reading drive A" -------------------------------------
         movzx   eax,byte ptr [ce_code]
@@ -789,15 +830,25 @@ ce_known:
         mov     esi,dword ptr [ce_msgtbl+eax*4]
         call    ce_puts
         test    byte ptr [ce_flags],CE_CHARDEV
-        jnz     ce_nodrive              ; a device has no drive letter
-        ; (and here no name: MS-DOS 6.22 says "... writing device PRN",
-        ; but the header the kernel hands a native handler in ESI is a
-        ; flat address, which this program's slot cannot reach)
-        mov     esi,OFFSET ce_reading
+        jz      ce_where                ; a disk: its drive letter
+        cmp     byte ptr [ce_dname],0   ; a device: its name, when the
+        je      ce_nodrive              ; kernel gave one
+ce_where:
+        mov     esi,OFFSET ce_reading   ; " reading" / " writing"
         test    byte ptr [ce_flags],CE_WRITE
         jz      ce_dir
         mov     esi,OFFSET ce_writing
 ce_dir:
+        call    ce_puts
+        test    byte ptr [ce_flags],CE_CHARDEV
+        jz      ce_drvname
+        mov     esi,OFFSET ce_devword   ; " device PRN"
+        call    ce_puts
+        mov     esi,OFFSET ce_dname
+        call    ce_puts
+        jmp     short ce_nodrive
+ce_drvname:
+        mov     esi,OFFSET ce_drvword   ; " drive A"
         call    ce_puts
         mov     al,[ce_drive]
         add     al,'A'
@@ -820,7 +871,30 @@ ce_nodrive:
         movzx   eax,ax
         mov     [ce_hdl],eax
 
-;--- "Abort, Retry, Fail? " ------------------------------------------
+;--- HANDLE 0 ON THAT CONSOLE while the question is up, and the key read
+;--- through 21h/08h: the way COMMAND.COM reads it (savhand), and the
+;--- way MS-DOS 6.22 and Windows 98 read theirs.  Every key comes back on
+;--- its own, Backspace and the arrow and function keys too, and the
+;--- kernel still takes Ctrl+P - the printer echo on or off, which is the
+;--- way out of the echo's Abort/Retry loop.  Standard input may be a
+;--- file; the copy parked here (ce_in0) is put back before the answer
+;--- goes (ce_unpark).  No handle to spare: the console is read through
+;--- 3Fh instead, which echoes the key itself (ce_getkey).
+        mov     dword ptr [ce_in0],-1
+        xor     ebx,ebx
+        mov     ah,45h
+        int     21h
+        jc      ce_ask
+        movzx   eax,ax
+        mov     [ce_in0],eax
+        mov     ebx,[ce_hdl]
+        xor     ecx,ecx
+        mov     ah,46h
+        int     21h
+        jnc     ce_ask
+        call    ce_unpark               ; (handle 0 as it was)
+
+;--- "Abort, Retry, Fail?" -------------------------------------------
 ce_ask:
         mov     esi,OFFSET ce_abort
         call    ce_puts
@@ -842,20 +916,23 @@ ce_p4:
         mov     esi,OFFSET ce_query
         call    ce_puts
 
-;--- ...and it is asked ONCE.  A key that means nothing here is read
-;--- again in silence, which is what DOS did: reprinting the question
-;--- after every stray keystroke turns a leaned-on keyboard into a
-;--- screenful of prompts.
+;--- EVERY KEY IS SHOWN AFTER THE '?' AS TYPED (ce_showkey), and one
+;--- that is not an answer offered gets the question again on the next
+;--- line - as MS-DOS 6.22 and Windows 98 ask it, key for key (measured
+;--- 2026-12-09: "Abort, Retry?f", then "Abort, Retry?" below; SHELL3
+;--- q\m6q5, w98q5).  An arrow or function key is one key: its scan code
+;--- is read too, and a blank shown for the pair, where they show the
+;--- 00h they read first.
 ce_key1:
-        mov     ebx,[ce_hdl]
-        mov     ecx,1
-        mov     edx,OFFSET ce_key
-        mov     ah,3Fh
-        int     21h
-        jc      ce_badkey
-        or      eax,eax
-        jz      ce_badkey               ; CON at end of file: no answer
-        mov     al,[ce_key]
+        call    ce_getkey
+        jc      ce_badkey               ; CON at end of file: no answer
+        mov     [ce_key],al
+        or      al,al
+        jnz     ce_keyin
+        call    ce_getkey
+        mov     byte ptr [ce_key],' '
+        jmp     short ce_nokey
+ce_keyin:
         call    upcase
         mov     ah,[ce_flags]
         cmp     al,'A'                  ; abort is never disallowed
@@ -866,27 +943,35 @@ ce_notA:
         cmp     al,'R'
         jne     ce_notR
         test    ah,CE_RETRY_OK
-        jz      ce_key1
+        jz      ce_nokey
         mov     al,CERR_RETRY
         jmp     short ce_answer
 ce_notR:
         cmp     al,'I'
         jne     ce_notI
         test    ah,CE_IGNORE_OK
-        jz      ce_key1
+        jz      ce_nokey
         mov     al,CERR_IGNORE
         jmp     short ce_answer
 ce_notI:
         cmp     al,'F'
-        jne     ce_key1
+        jne     ce_nokey
         test    ah,CE_FAIL_OK
-        jz      ce_key1
+        jnz     ce_isfail
+ce_nokey:
+        call    ce_showkey
+        mov     esi,OFFSET ce_crlf
+        call    ce_puts
+        jmp     ce_ask
+ce_isfail:
         mov     al,CERR_FAIL
 
 ce_answer:
         mov     [ce_resp],al
-        mov     esi,OFFSET ce_crlf      ; a device read echoes the key
-        call    ce_puts                 ; itself; the line break is ours
+        call    ce_showkey
+        mov     esi,OFFSET ce_crlf
+        call    ce_puts
+        call    ce_unpark
         mov     ebx,[ce_hdl]
         mov     ah,3Eh
         int     21h
@@ -896,6 +981,7 @@ ce_answer:
         iretd
 
 ce_badkey:
+        call    ce_unpark
         mov     ebx,[ce_hdl]
         mov     ah,3Eh
         int     21h
@@ -913,6 +999,76 @@ ce_aborted:
 ce_ourown:
         jmp     cmd_gohome              ; our own command: straight
                                         ; back to the prompt
+
+;---------------------------------------------------------------------
+; ce_getkey - AL = the next key of the answer.  Through 21h/08h when
+;             handle 0 is on the console (ce_in0), as COMMAND.COM reads
+;             it: no echo, every key on its own, Ctrl+P taken by the
+;             kernel.  Otherwise one byte of ce_hdl through 3Fh, which
+;             echoes it.  CF: nothing to read.  EAX, EBX, ECX, EDX lost.
+;---------------------------------------------------------------------
+ce_getkey:
+        cmp     dword ptr [ce_in0],-1
+        je      cgk_con
+        mov     ah,08h
+        int     21h
+        clc
+        ret
+cgk_con:
+        mov     ebx,[ce_hdl]
+        mov     ecx,1
+        mov     edx,OFFSET ce_key
+        mov     ah,3Fh
+        int     21h
+        jc      cgk_none
+        or      eax,eax
+        jz      cgk_none
+        mov     al,[ce_key]
+        clc
+        ret
+cgk_none:
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; ce_showkey - the key in ce_key after the '?', as MS-DOS 6.22 shows it.
+;              Nothing when 3Fh read it (it showed it itself), and
+;              nothing for Backspace: 6.22's echo steps back onto the
+;              '?', which stays, and the line end follows - the same
+;              screen as writing nothing, where PM-DOS's console would
+;              rub the '?' out.  Every register kept.
+;---------------------------------------------------------------------
+ce_showkey:
+        cmp     dword ptr [ce_in0],-1
+        je      csk_out
+        cmp     byte ptr [ce_key],08h
+        je      csk_out
+        push    esi
+        mov     esi,OFFSET ce_key       ; (ce_key+1 is the 0 after it)
+        call    ce_puts
+        pop     esi
+csk_out:
+        ret
+
+;---------------------------------------------------------------------
+; ce_unpark - handle 0 back as it was before the question, and the copy
+;             parked in ce_in0 closed.  Every register kept.
+;---------------------------------------------------------------------
+ce_unpark:
+        pushad
+        mov     ebx,[ce_in0]
+        cmp     ebx,-1
+        je      ceu_out
+        xor     ecx,ecx
+        mov     ah,46h
+        int     21h
+        mov     ebx,[ce_in0]
+        mov     ah,3Eh
+        int     21h
+        mov     dword ptr [ce_in0],-1
+ceu_out:
+        popad
+        ret
 
 ;---------------------------------------------------------------------
 ; ce_puts - the ASCIIZ string at ESI to STDERR, which redirection
@@ -953,20 +1109,23 @@ ce_m05      db  'Bad request structure length',0
 ce_m06      db  'Seek error',0
 ce_m07      db  'Invalid media type',0
 ce_m08      db  'Sector not found',0
-ce_m09      db  'Printer out of paper',0
-ce_m0A      db  'Write fault',0
-ce_m0B      db  'Read fault',0
+ce_m09      db  'Printer out of paper error',0      ; (with "error", as
+ce_m0A      db  'Write fault error',0               ; COMMAND.COM's and
+ce_m0B      db  'Read fault error',0                ; MS-DOS 6.22's say them)
 ce_m0C      db  'General failure',0
 ce_m0D      db  'Sharing violation',0
 ce_m0E      db  'Lock violation',0
 
-ce_reading  db  ' reading drive ',0
-ce_writing  db  ' writing drive ',0
+ce_reading  db  ' reading',0
+ce_writing  db  ' writing',0
+ce_drvword  db  ' drive ',0
+ce_devword  db  ' device ',0
+ce_dname    db  9 dup(0)                ; the device's name (int24_hand)
 ce_abort    db  'Abort',0
 ce_retry    db  ', Retry',0
 ce_ignore   db  ', Ignore',0
 ce_fail     db  ', Fail',0
-ce_query    db  '? ',0
+ce_query    db  '?',0                   ; the key's echo right after, as 6.22
 ce_crlf     db  13,10,0
 ce_letter   db  0,0
 ce_key      db  0,0
@@ -978,6 +1137,8 @@ ce_resp     db  0
 ce_code     dw  0
             dw  0
 ce_hdl      dd  0
+ce_in0      dd  -1                      ; handle 0 parked while the question
+                                        ; is up, or -1 (int24_hand)
 
 ;=====================================================================
 ; exec_core - run the single command at ESI.  Callers go through
@@ -1711,6 +1872,7 @@ xfind_first:
         call    own_add
         pop     ecx
         pop     eax
+        call    xf_alias
         jmp     short xf_out
 xf_nolfn:
         cmp     ax,7100h                ; unsupported - not "no files"
@@ -1742,7 +1904,10 @@ xfind_next:
         mov     edi,OFFSET find_data
         mov     ax,714Fh
         int     21h
-        ret                             ; CF is the answer
+        jc      xf_none
+        call    xf_alias
+        clc
+        ret
 xn_classic:
         push    edx
         mov     edx,OFFSET dta          ; 4Fh resumes from the DTA -
@@ -1768,6 +1933,38 @@ xfind_close:
         mov     ax,71A1h
         int     21h
 xc_out:
+        ret
+
+; xf_alias - a long-name result whose 8.3 field is empty gets the long
+;            name there.  Windows 98 leaves the field empty for a device
+;            ("DIR NUL"), and so does the PM-DOS kernel; DIR, DEL and COPY
+;            read the 8.3 field.  A long name too long for the field leaves
+;            the field empty.  Registers kept; flags not.
+xf_alias:
+        cmp     byte ptr [find_data+130h],0
+        jne     xa_out
+        push    eax
+        push    ecx
+        push    esi
+        push    edi
+        mov     esi,OFFSET find_data + 2Ch
+        mov     edi,OFFSET find_data + 130h
+        mov     ecx,13                  ; an 8.3 name and its NUL
+xa_cp:
+        mov     al,[esi]
+        mov     [edi],al
+        or      al,al
+        jz      xa_done
+        inc     esi
+        inc     edi
+        loop    xa_cp
+        mov     byte ptr [find_data+130h],0     ; did not fit
+xa_done:
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     eax
+xa_out:
         ret
 
 ; xf_recast - the classic DTA result into the find_data record
@@ -1882,15 +2079,35 @@ dir_attrok:
         je      dir_baddrv              ; is always there (the kernel's
                                         ; answer since 2026-12-01, as
                                         ; MS-DOS's; it was 15)
+        call    ask59                   ; a network drive whose server is
+        mov     byte ptr [dir_netgone],0        ; gone: the label's find
+        cmp     ax,ERR_NETBUSY                  ; answers 18 with 59h 54
+        jne     dir_nolabel
+        mov     byte ptr [dir_netgone],1
+dir_nolabel:
         mov     al,0                    ; AL = whether a label is in the DTA
         jmp     short dir_haslabel
 dir_lblfound:
+        mov     byte ptr [dir_netgone],0
         mov     al,1
 dir_haslabel:
         test    dword ptr [dir_sw],SW_B
-        jnz     dir_hdr2
+        jnz     dir_hdrnet
         call    vol_line
-        jmp     short dir_hdr2
+        cmp     byte ptr [dir_netgone],0        ; the volume line waits for
+        je      dir_hdrnet                      ; the heading to end it
+        call    put_crlf
+dir_hdrnet:
+        ; THE SERVER IS GONE: the volume line, then that, and no more -
+        ; MS-DOS 6.22's DIR under Windows for Workgroups says "Volume in
+        ; drive K has no label" and "Extended Error 54" and stops
+        ; (measured 2026-12-08); this went on to "Directory of" and "No
+        ; files found", an empty directory.
+        cmp     byte ptr [dir_netgone],0
+        je      dir_hdr2
+        mov     edx,OFFSET msg_netdir
+        call    print
+        ret
 dir_baddrv:
         mov     edx,OFFSET msg_baddrv
         call    print
@@ -2096,6 +2313,18 @@ dir_listnone:                           ; the find answered; nothing kept
 dir_listerr:                            ; the find failed: AX = why
         movzx   eax,ax
         mov     [dir_ferr],eax
+        ; ...or 59h, when it tells more: a network drive whose server is
+        ; gone answers the find 18, as an empty directory does, and
+        ; keeps 54 for 59h (KERN3\A10-INTERFACE.TXT)
+        call    ask59
+        cmp     ax,ERR_NETBUSY
+        je      dlr_59h
+        cmp     ax,ERR_FAIL24           ; a listing that broke off, and INT
+        jne     dlr_out                 ; 24h answered Fail
+dlr_59h:
+        movzx   eax,ax
+        mov     [dir_ferr],eax
+dlr_out:
         stc
         ret
 
@@ -2498,9 +2727,21 @@ dfm_handles:
         ret
 dfm_general:
         cmp     eax,ERR_GENERAL
-        jne     dfm_none
+        jne     dfm_net
         mov     edx,OFFSET msg_genfail
         clc
+        ret
+dfm_net:
+        cmp     eax,ERR_NETBUSY         ; the server of a network drive is
+        jne     dfm_fail                ; gone (dir_listerr)
+        mov     edx,OFFSET msg_netdir
+        clc
+        ret
+dfm_fail:
+        cmp     eax,ERR_FAIL24          ; the listing broke off and the
+        jne     dfm_none                ; question was answered Fail: said
+        mov     edx,OFFSET msg_faildir  ; as the other commands say it
+        clc                             ; (fail_note), not "No files found"
         ret
 dfm_none:
         stc
@@ -3504,13 +3745,194 @@ ps_full:
 
 ; say_toolong - "Path too long: " and the name at ESI, for a file that
 ;               is skipped because its path would not fit
+; say_named   - the '$' message at EDX, the name at ESI and a line end:
+;               "File not found - NAME" (msg_nfdash).  Every register kept.
 say_toolong:
         push    edx
         mov     edx,OFFSET msg_toolong
+        call    say_named
+        pop     edx
+        ret
+say_named:
         call    print
         call    print_asciiz
         call    put_crlf
-        pop     edx
+        ret
+
+;---------------------------------------------------------------------
+; say_nf - "File not found - " and the name at ESI as MS-DOS 6.22's COPY
+;          and TYPE show it (measured 2026-12-08): in capitals, with a
+;          '*' in the last part written out as the places it stands for -
+;          "sub\no*.txt" is SUB\NO??????.TXT, "OUT\*.*" is
+;          OUT\????????.???.  A name with any part that is no 8.3 name (a
+;          long name; 6.22 has none) is shown as typed.  Every register
+;          kept.
+;---------------------------------------------------------------------
+say_nf:
+        pushad
+        mov     edx,OFFSET msg_nfdash
+        call    print
+        mov     edi,esi                 ; EDI = the whole name
+        call    cp_basename
+        mov     ebx,esi                 ; EBX = its last part
+        mov     esi,edi
+        call    nf_is83
+        mov     esi,edi
+        jc      snf_typed
+snf_dir:                                ; the directories, in capitals
+        cmp     esi,ebx
+        jae     snf_last
+        lodsb
+        call    upcase
+        mov     dl,al
+        call    out_dl
+        jmp     short snf_dir
+snf_last:
+        mov     ecx,8                   ; the name's eight places...
+        call    nf_field
+        cmp     byte ptr [esi],'.'
+        jne     snf_end
+        mov     dl,'.'
+        call    out_dl
+        inc     esi
+        mov     ecx,3                   ; ...and the extension's three
+        call    nf_field
+        jmp     short snf_end
+snf_typed:
+        call    print_asciiz
+snf_end:
+        call    put_crlf
+        popad
+        ret
+
+; nf_field - one part of an 8.3 name from ESI, up to a '.' or the end, in
+;            capitals; a '*' fills what is left of its ECX places with '?'
+;            and ends it.  ESI is left on the '.' or the NUL.
+nf_field:
+        mov     al,[esi]
+        or      al,al
+        jz      nff_out
+        cmp     al,'.'
+        je      nff_out
+        inc     esi
+        cmp     al,'*'
+        je      nff_star
+        call    upcase
+        mov     dl,al
+        call    out_dl
+        dec     ecx                     ; (nf_is83: never past its places)
+        jmp     short nf_field
+nff_star:
+        jecxz   nff_skip
+        mov     dl,'?'
+        call    out_dl
+        dec     ecx
+        jmp     short nff_star
+nff_skip:                               ; what follows a '*' in its part
+        mov     al,[esi]                ; is not shown, as 6.22 drops it
+        or      al,al
+        jz      nff_out
+        cmp     al,'.'
+        je      nff_out
+        inc     esi
+        jmp     short nff_skip
+nff_out:
+        ret
+
+; nf_is83 - CF clear when every part of the path at ESI is an 8.3 name
+;           or pattern: a name of 1 to 8 characters and, after one '.',
+;           at most 3 - a '*' standing for none of them, and anything
+;           after a '*' in its field not counted (6.22 does not show it);
+;           "." and ".." and the empty parts of "C:\" pass.  EAX, ECX,
+;           EDX, ESI used.
+nf_is83:
+        mov     al,[esi]
+        or      al,al
+        jz      n83_yes
+        call    is_pathend
+        jne     n83_part1
+        inc     esi                     ; an empty part: nothing to look at
+        jmp     short nf_is83
+n83_part1:
+        cmp     al,'.'                  ; "." or ".." standing alone
+        jne     n83_name
+        mov     edx,esi
+        inc     edx
+        cmp     byte ptr [edx],'.'
+        jne     n83_dots
+        inc     edx
+n83_dots:
+        mov     al,[edx]
+        or      al,al
+        jz      n83_dotok
+        call    is_pathend
+        jne     n83_no                  ; ".TXT": no name before the dot
+n83_dotok:
+        mov     esi,edx
+        jmp     short nf_is83
+n83_name:
+        mov     edx,esi                 ; EDX = where the name starts
+        mov     ecx,8
+        call    n83_part
+        jc      n83_no
+        cmp     esi,edx
+        je      n83_no                  ; no name before the dot
+        cmp     byte ptr [esi],'.'
+        jne     nf_is83                 ; at a separator or the end
+        inc     esi                     ; past the '.'
+        mov     ecx,3
+        call    n83_part
+        jc      n83_no
+        cmp     byte ptr [esi],'.'      ; a second '.'
+        jne     nf_is83
+n83_no:
+        stc
+        ret
+n83_yes:
+        clc
+        ret
+; n83_part - ESI over one field (to a '.', a separator or the end); CF if
+;            more than ECX characters stand before a '*' in it, or one of
+;            them is a blank or + , ; = [ ], which no 8.3 name holds.
+n83_part:
+        mov     ah,0                    ; AH = 1 after a '*'
+n83_lp:
+        mov     al,[esi]
+        or      al,al
+        jz      n83_ok
+        cmp     al,'.'
+        je      n83_ok
+        call    is_pathend
+        je      n83_ok
+        push    edi
+        mov     edi,OFFSET n83_bad
+n83_badlp:
+        cmp     byte ptr [edi],0
+        je      n83_good
+        cmp     al,[edi]
+        je      n83_badch
+        inc     edi
+        jmp     short n83_badlp
+n83_badch:
+        pop     edi
+        jmp     short n83_long
+n83_good:
+        pop     edi
+        inc     esi
+        cmp     al,'*'
+        jne     n83_char
+        mov     ah,1
+n83_char:
+        or      ah,ah
+        jnz     n83_lp
+        jecxz   n83_long
+        dec     ecx
+        jmp     short n83_lp
+n83_ok:
+        clc
+        ret
+n83_long:
+        stc
         ret
 
 dir_unrecord:                           ; ESI -> the record
@@ -3819,13 +4241,20 @@ dsc_eq:
 cmd_type:
         call    need_arg
         jc      ct_out
+        push    esi
         mov     edx,esi
         mov     ax,3D00h
         int     21h
+        pop     esi
         jc      ct_cant
         movzx   ebx,ax
         movzx   eax,ax                  ; for a ^C: see own_add
         call    own_open
+        ; TO THE FIRST CTRL-Z AND NO FURTHER: the end of a text file.
+        ; MS-DOS 6.22's TYPE stops there, on the screen and into a file
+        ; alike - a ^Z in the middle, at the end, a file of nothing else,
+        ; a line typed at TYPE CON (measured 2026-12-09) - and the ^Z
+        ; itself is not written.
 ct_lp:
         mov     ecx,COPYBUF_SIZE
         mov     edx,OFFSET copy_buf
@@ -3835,19 +4264,99 @@ ct_lp:
         or      eax,eax
         jz      ct_close
         mov     ecx,eax
+        call    buf_zcut                ; CF: a Ctrl-Z, and the end
+        pushfd
+        jecxz   ct_wrote
         push    ebx
         mov     ebx,1                   ; stdout
+        mov     edx,OFFSET copy_buf
         mov     ah,40h
         int     21h
         pop     ebx
-        jmp     short ct_lp
+ct_wrote:
+        popfd
+        jnc     ct_lp
 ct_close:
         call    own_shut
 ct_out:
         ret
 ct_cant:
-        mov     edx,OFFSET msg_notfound
+        call    fail_note               ; a network server that is gone
+        jc      ct_out                  ; (59h 54): said, and that is all
+        call    drv_bad                 ; "TYPE Q:X.TXT" on no drive Q:
+        jnc     ct_nf
+        mov     edx,OFFSET msg_baddrv
         call    print
+        ret
+ct_nf:
+        call    say_nf                  ; "File not found - NAME", as
+        ret                             ; MS-DOS 6.22's TYPE names it
+
+;---------------------------------------------------------------------
+; buf_zcut - ECX = bytes read into copy_buf.  A Ctrl-Z among them: ECX =
+;            the bytes before the first one, and CF set (a text file ends
+;            there).  None: ECX as it was, CF clear.  For TYPE and for
+;            COPY /A.  Every other register kept.
+;---------------------------------------------------------------------
+buf_zcut:
+        or      ecx,ecx                 ; (CF clear)
+        jz      bz_out
+        push    eax
+        push    edi
+        push    ecx
+        mov     edi,OFFSET copy_buf
+        mov     al,1Ah
+        repne   scasb
+        pop     ecx                     ; POP leaves scasb's flags alone
+        jne     bz_none
+        mov     ecx,edi
+        sub     ecx,OFFSET copy_buf
+        dec     ecx                     ; up to, not with, the Ctrl-Z
+        pop     edi
+        pop     eax
+        stc
+        ret
+bz_none:
+        pop     edi
+        pop     eax
+        clc
+bz_out:
+        ret
+
+;---------------------------------------------------------------------
+; drv_bad - CF set when the name at ESI starts with a drive letter and a
+;           ':' and this machine has no such drive (4409h answers 0Fh, as
+;           it does without touching a disk).  MS-DOS 6.22's COPY and
+;           TYPE say "Invalid drive specification" then (measured
+;           2026-12-08), where the open's own answer is only "path not
+;           found".  Every register kept.
+;---------------------------------------------------------------------
+drv_bad:
+        push    eax
+        push    ebx
+        push    edx
+        cmp     byte ptr [esi+1],':'
+        jne     dvb_ok
+        mov     al,[esi]
+        call    upcase
+        sub     al,'A'
+        cmp     al,26
+        jae     dvb_ok                  ; no letter: not a drive
+        inc     al
+        mov     bl,al                   ; BL = the drive, 1 = A:
+        mov     ax,4409h
+        int     21h
+        jnc     dvb_ok
+        cmp     ax,ERR_BADDRIVE
+        jne     dvb_ok
+        stc
+        jmp     short dvb_out
+dvb_ok:
+        clc
+dvb_out:
+        pop     edx
+        pop     ebx
+        pop     eax
         ret
 
 ;=====================================================================
@@ -3859,8 +4368,9 @@ ct_cant:
 ; sources and, unless a '+' claimed it, a destination.
 ;
 ; The destination decides the shape of the whole operation.  If it is
-; a PLACE - a directory, a bare drive, a trailing backslash, or absent
-; altogether - then every source keeps its own name and lands there,
+; a PLACE - a directory, a bare drive, a root, or absent altogether (a
+; '\' after any other directory is refused, as 6.22 refuses it) - then
+; every source keeps its own name and lands there,
 ; which is the commonest COPY form there is and the one PM-DOS could
 ; not do before v0.21.  If it is a FILE, then there is one output and
 ; everything is concatenated into it, which is why "COPY *.TXT ALL"
@@ -3873,12 +4383,44 @@ ct_cant:
 ;
 ; A source that would be read into its own destination is skipped with
 ; a warning rather than growing forever.
+;
+; AS MS-DOS 6.22'S COPY DOES IT (measured 2026-12-08, CPA.BAT and CPB.BAT
+; on the real thing; Windows 98's agrees where it was asked):
+;
+;   A DESTINATION WITH A WILDCARD IN IT IS A TEMPLATE: each source's own
+;   name goes through it as REN's does (rw_newname), so "COPY SUB\*.TXT
+;   X*.TXT" makes X1.TXT from S1.TXT and "COPY A.TXT *.BAK" makes A.BAK.
+;   It is never a join unless a '+' asks for one, and then the one output
+;   is named from the first source.  Until then the template was handed
+;   to the create as a name: "Unable to create destination".
+;
+;   THE NAMES ARE LISTED as they are copied when the command has a
+;   wildcard, a directory or a '+' among its sources, and THE COUNT IS OF
+;   FILES MADE: a join is one, however many went into it.
+;
+;   A SOURCE THAT IS A DIRECTORY is every file in it.
+;
+;   A FILE THAT IS ITS OWN DESTINATION ends the COPY there, with the
+;   count - unless it is the first of a join, when the rest are appended
+;   to it ("COPY A+B A", "COPY ?.TXT A.TXT").  A later one of a join is
+;   passed over with the message.
+;
+;   "COPY A B+C": the last name is the destination and the ones a '+'
+;   joins to it in between are not read - A goes to C.
+;
+;   "COPY A+,," gives A today's date and time.
+;
+;   NOTHING WRITTEN IS NOTHING MADE: an empty source, NUL, or a join of
+;   empty files makes no destination and is not counted (cp_shutdst).
+;
+;   A missing source is named ("File not found - X"), and the count line
+;   comes after it, and after every other ending but a path or a drive
+;   that is not there.
 ;=====================================================================
 CP_MAXITEM      EQU     16
 
 cmd_copy:
         mov     dword ptr [cp_count],0
-        mov     dword ptr [cp_nskip],0
         mov     dword ptr [cp_first],0
         mov     dword ptr [cp_dstptr],0
         mov     byte ptr [cp_append],0
@@ -3887,6 +4429,13 @@ cmd_copy:
         mov     byte ptr [cp_verify],0
         mov     byte ptr [cp_curmode],CPM_UNSET
         mov     byte ptr [cp_ztail],0
+        mov     byte ptr [cp_list],0
+        mov     byte ptr [cp_dwild],0
+        mov     byte ptr [cp_comma],0
+        mov     byte ptr [cp_touch],0
+        mov     byte ptr [cp_nocount],0
+        mov     byte ptr [cp_dopen],0
+        mov     byte ptr [fn_net],0
         mov     dword ptr [copy_src],-1
         mov     dword ptr [copy_dst],-1
 
@@ -3964,6 +4513,47 @@ cp_unjdone:
         ret
 cp_destq:
 
+;--- a '+' with nothing after it --------------------------------------
+; "COPY A+,," is the form that gives A the date and time of now (the
+; commas stand for the sources and the destination that are not there);
+; "COPY A+" alone is A onto itself, and refused as that.
+        cmp     dword ptr [cp_nitem],1
+        jne     cp_lastq
+        cmp     byte ptr [cp_glued],0
+        je      cp_lastq
+        mov     al,[cp_comma]
+        mov     [cp_touch],al
+        mov     [cp_glued],al           ; no commas: no join either
+cp_lastq:
+
+;--- "COPY A B+C": the destination is the LAST name --------------------
+; The item no '+' joins is where MS-DOS 6.22 and Windows 98 start the
+; destination, and each name a '+' joins on after it takes its place:
+; "COPY A B+C" copies A to C and reads neither B nor C, "COPY A+B C+D"
+; joins A and B into D.  (This appended B and C onto A.)
+        mov     ebx,1
+cp_lastlp:
+        cmp     ebx,[cp_nitem]
+        jae     cp_lastdone
+        cmp     byte ptr [cp_glue+ebx],0
+        je      cp_lasthit
+        inc     ebx
+        jmp     short cp_lastlp
+cp_lasthit:
+        mov     eax,[cp_nitem]
+        dec     eax
+        cmp     ebx,eax
+        jae     cp_lastdone             ; it is the last already
+        mov     ecx,[cp_items+eax*4]
+        mov     [cp_items+ebx*4],ecx
+        mov     cl,[cp_mode+eax]
+        mov     [cp_mode+ebx],cl
+        inc     ebx
+        mov     [cp_nitem],ebx
+cp_lastdone:
+        mov     al,[cp_glued]           ; a '+' anywhere: the names are
+        mov     [cp_list],al            ; listed (cp_sayname)
+
 ;--- who is the destination? -----------------------------------------
         mov     ebx,[cp_nitem]
         cmp     ebx,1
@@ -3976,9 +4566,33 @@ cp_destq:
         mov     [cp_nitem],ebx
         mov     al,[cp_mode+ebx]        ; the destination's own /A or /B
         mov     [cp_dmode],al
-        jmp     short cp_havedest
+        ; A '\' AFTER A DIRECTORY THAT IS NOT A ROOT is refused, as MS-DOS
+        ; 6.22 and Windows 98 refuse "COPY A.TXT OUT\" (measured 2026-12-08,
+        ; OUT there or not, \X\OUT\, C:OUT\, ..\, SUB\\, a pattern or a '+'
+        ; before it, "Long Dir\" quoted): "Invalid directory", and no count.
+        ; "\", "X:\" and "OUT\." are places.  Until then OUT\ was OUT.
+        mov     esi,[cp_dstptr]
+        call    cp_tailsep
+        jnc     cp_havedest
+        mov     edi,esi                 ; ('/' at the end is not this case:
+cp_dsend:                               ; Windows 98 copies into OUT/, and
+        cmp     byte ptr [edi+1],0      ; 6.22 calls it a switch)
+        je      cp_dslast
+        inc     edi
+        jmp     short cp_dsend
+cp_dslast:
+        cmp     byte ptr [edi],'/'
+        je      cp_havedest
+        mov     edx,OFFSET msg_cdfail   ; "Invalid directory"
+        call    print
+        ret
 cp_nodest:
-        mov     byte ptr [cp_dmode],CPM_UNSET
+        ; No destination is written, so no /A or /B stands after one: the
+        ; output takes the one in force at the end of the line.  It was
+        ; left unset, and a join's default - text - then ended "COPY /B
+        ; A+B" and "COPY /B A+,," with a Ctrl-Z the /B had ruled out.
+        mov     al,[cp_curmode]
+        mov     [cp_dmode],al
         cmp     dword ptr [cp_nitem],1
         jbe     cp_havedest             ; one source, no destination:
                                         ; the current directory
@@ -3988,19 +4602,35 @@ cp_nodest:
         mov     dword ptr [cp_first],1
 cp_havedest:
 
-;--- a place to put files, or one file to make? ----------------------
-        call    cp_isplace
+;--- a place to put files, a template, or one file to make? -----------
         mov     byte ptr [cp_todir],0
+        mov     esi,[cp_dstptr]
+        or      esi,esi
+        jz      cp_askplace
+        call    drv_bad                 ; "COPY A.TXT Q:" on no drive Q:,
+        jnc     cp_dstdrv               ; before anything is read (6.22)
+        mov     edx,OFFSET msg_baddrv
+        call    print
+        ret
+cp_dstdrv:
+        call    has_wild                ; a template names no place, and a
+        jnc     cp_askplace             ; find of it would answer with
+        mov     byte ptr [cp_dwild],1   ; whatever it matched first
+        jmp     short cp_notdir
+cp_askplace:
+        call    cp_isplace
         jc      cp_notdir
         mov     byte ptr [cp_todir],1
 cp_notdir:
-        ; One output file unless every source keeps its own name.  A
-        ; '+' asks for a join even into a directory, where DOS named
-        ; the result after the first source.
-        mov     al,1
-        cmp     byte ptr [cp_todir],0
-        je      cp_setcat
+        ; One output file unless every source keeps its own name: in a
+        ; place, or through a template.  A '+' asks for a join even
+        ; then, and DOS named the result after the first source.
         mov     al,[cp_glued]
+        cmp     byte ptr [cp_todir],0
+        jne     cp_setcat
+        cmp     byte ptr [cp_dwild],0
+        jne     cp_setcat
+        mov     al,1
 cp_setcat:
         mov     [cp_concat],al
 
@@ -4011,9 +4641,21 @@ cp_setcat:
 ; because joining files is a text operation - it exists so that three
 ; text files become one, and a text file of that era ended at its
 ; first Ctrl-Z whatever came after.
-        mov     al,CPM_BINARY
+;
+; A PATTERN COPIED INTO ONE FILE IS A JOIN TOO, and text like any other:
+; MS-DOS 6.22's "COPY ?.TXT J8" reads each file to its Ctrl-Z and ends
+; J8 with one (measured 2026-12-08).  Only a '+' made it text here.
         cmp     byte ptr [cp_glued],0
-        je      cp_dflt
+        jne     cp_dtext
+        cmp     byte ptr [cp_concat],0
+        je      cp_dbin
+        mov     esi,[cp_items]          ; (no '+': the one source item)
+        call    has_wild
+        jc      cp_dtext
+cp_dbin:
+        mov     al,CPM_BINARY
+        jmp     short cp_dflt
+cp_dtext:
         mov     al,CPM_ASCII
 cp_dflt:
         mov     ah,al
@@ -4021,6 +4663,8 @@ cp_dflt:
 cp_dlp:
         cmp     ecx,[cp_nitem]
         jae     cp_dend
+        cmp     byte ptr [cp_mode+ecx],CPM_BINARY       ; /B typed for it
+        sete    byte ptr [cp_xbin+ecx]                  ; (cp_file: a device)
         cmp     byte ptr [cp_mode+ecx],CPM_UNSET
         jne     cp_dnext
         mov     [cp_mode+ecx],al
@@ -4048,12 +4692,22 @@ cp_novfy:
 
 ;--- walk the sources ------------------------------------------------
         mov     ebx,[cp_first]
+        or      ebx,ebx
+        jz      cp_item
+        mov     esi,[cp_items]          ; "COPY A+B": A is listed too,
+        mov     edx,esi                 ; though it is only added to - when
+        mov     ax,4300h                ; it is there (6.22 lists only B
+        int     21h                     ; for "COPY NOA+B")
+        jc      cp_item
+        call    cp_sayname
 cp_item:
         cmp     ebx,[cp_nitem]
         jae     cp_finish
         mov     esi,[cp_items+ebx*4]
         mov     al,[cp_mode+ebx]        ; this source's own reading of
         mov     [cp_srcmode],al         ; where its end is
+        mov     al,[cp_xbin+ebx]
+        mov     [cp_srcxb],al
         push    ebx
         call    cp_source
         pop     ebx
@@ -4061,28 +4715,23 @@ cp_item:
         inc     ebx
         jmp     short cp_item
 
+; However the COPY ended, the count comes last - "0 file(s) copied" after
+; a source that is not there (which cp_file or cp_source has named), an
+; answer of No, a file that is its own destination or a destination
+; that could not be made - as MS-DOS 6.22 ends each of them.  Only a path
+; or a drive that is not there ends without it (cp_nocount), as there.
 cp_stop:
-        call    cp_shut
-        call    cp_vfyback
-        ret
-
 cp_finish:
+        call    cp_appq                 ; "COPY E+NOSUCH": E is still to judge
         call    cp_shut
         call    cp_vfyback
-        cmp     dword ptr [cp_count],0
-        jne     cp_report
-        cmp     dword ptr [cp_nskip],0  ; nothing copied because the answer
-        jne     cp_report               ; was No, or because the file was
-                                        ; its own destination: "0 file(s)
-                                        ; copied", as DOS
-        mov     edx,OFFSET msg_notfound
-        call    print
-        ret
-cp_report:
+        cmp     byte ptr [cp_nocount],0
+        jne     cp_reported
         mov     eax,[cp_count]
-        call    pdec10
+        call    pdec9
         mov     edx,OFFSET msg_copied
         call    print
+cp_reported:
         ret
 
 ; VERIFY goes back to whatever it was, however the copy ended.  A /V
@@ -4127,6 +4776,10 @@ cpp_next:
         call    is_dosdl
         jne     cpp_atitem
         inc     esi
+        cmp     al,','                  ; a comma after a '+': "A+,,"
+        jne     cpp_next                ; (cmd_copy)
+        mov     al,[cp_pend]
+        or      [cp_comma],al
         jmp     short cpp_next
 cpp_atitem:
         mov     al,[esi]
@@ -4459,17 +5112,47 @@ cpi_no:
 ;             (out of space, or the destination will not open).
 ;---------------------------------------------------------------------
 cp_source:
+        mov     byte ptr [cp_iswild],0
+        call    drv_bad                 ; no such drive, or a '\' on the end
+        jc      cps_baddrv              ; of a directory ("COPY SUB\ OUT"):
+        call    cp_tailsep              ; MS-DOS 6.22 ends the COPY there,
+        jc      cps_nopath              ; with no count (measured 12-08)
         call    has_wild
-        jnc     cp_plain
+        jc      cps_wild
 
+        ; A DIRECTORY NAMED AS A SOURCE IS EVERY FILE IN IT: "COPY SUB
+        ; OUT" is "COPY SUB\*.* OUT", as MS-DOS 6.22 reads it, and so are
+        ; ".", ".." and a bare "X:".  (This said "File not found".)
+        call    cp_isdirsrc
+        jc      cp_plain
+        push    esi
+        mov     ebx,OFFSET cp_srcbuf
+        mov     edi,ebx
+        mov     edx,OFFSET cp_srcbuf + SPATH_MAX
+        call    path_cat
+        jc      cps_dirpop
+        call    path_sep
+        jc      cps_dirpop
+        mov     esi,OFFSET lit_allfiles
+        call    path_cat
+cps_dirpop:
+        pop     esi
+        jc      cps_dirlong
+        mov     esi,OFFSET cp_srcbuf
+
+cps_wild:
+        mov     byte ptr [cp_iswild],1
+        mov     byte ptr [cp_list],1    ; each file is named as it is copied
         push    esi                     ; remember the pattern's own
         call    cp_srcdir               ; directory - the find only
         pop     esi                     ; ever answers with bare names
         jc      cps_dirlong
+        push    esi
         mov     edx,esi
         xor     ecx,ecx                 ; ordinary files, no directories
         call    xfind_first
-        jc      cps_none
+        pop     esi
+        jc      cps_nomatch
         mov     [cp_hdl],ax
 cps_lp:
         mov     esi,OFFSET find_data + 2Ch
@@ -4484,8 +5167,34 @@ cps_more:
         jnc     cps_lp
         mov     bx,[cp_hdl]
         call    xfind_close
-cps_none:
         clc
+        ret
+cps_nomatch:
+        call    fail_note               ; a network server that is gone
+        jc      cps_noted               ; (59h 54): said, not "not found"
+        cmp     ax,ERR_NOPATH           ; "COPY NODIR\*.TXT X"
+        je      cps_nopath
+        cmp     byte ptr [cp_glued],0   ; one of a '+' join is passed over
+        jne     cps_quiet               ; without a word, as in 6.22
+        call    say_nf                  ; "File not found - ????????.NON"
+cps_quiet:
+        clc
+        ret
+cps_noted:                              ; fail_note had its say: after a Fail
+        cmp     byte ptr [fn_net],0     ; the COPY goes on, as 6.22's does;
+        je      cps_quiet               ; a server that is gone ends it with
+        mov     byte ptr [cp_nocount],1 ; no count, as 6.22's "Extended Error
+        stc                             ; 54" does (measured 2026-12-08)
+        ret
+cps_nopath:
+        mov     edx,OFFSET msg_pathnf
+        jmp     short cps_noplace
+cps_baddrv:
+        mov     edx,OFFSET msg_baddrv
+cps_noplace:
+        call    print
+        mov     byte ptr [cp_nocount],1
+        stc
         ret
 cps_long:
         mov     esi,OFFSET find_data + 2Ch      ; this one is skipped
@@ -4506,9 +5215,133 @@ cp_plain:
         ret
 
 ;---------------------------------------------------------------------
+; cp_tailsep - CF set when the source item at ESI ends in a '\' (or '/')
+;              that is not a root's own: "SUB\" or "..\SUB\", which
+;              MS-DOS 6.22's COPY answers "Path not found" (measured
+;              2026-12-08) - but not "\" or "X:\".  Every register kept.
+;---------------------------------------------------------------------
+cp_tailsep:
+        push    eax
+        push    edi
+        mov     edi,esi
+cts_end:
+        cmp     byte ptr [edi],0
+        je      cts_at
+        inc     edi
+        jmp     short cts_end
+cts_at:
+        mov     eax,edi
+        sub     eax,esi                 ; EAX = the length
+        jz      cts_no
+        mov     al,[edi-1]
+        cmp     al,'\'
+        je      cts_sep
+        cmp     al,'/'
+        jne     cts_no
+cts_sep:
+        mov     eax,edi
+        sub     eax,esi
+        cmp     eax,1
+        je      cts_no                  ; "\"
+        cmp     eax,3
+        jne     cts_yes
+        cmp     byte ptr [esi+1],':'
+        je      cts_no                  ; "X:\"
+cts_yes:
+        stc
+        jmp     short cts_out
+cts_no:
+        clc
+cts_out:
+        pop     edi
+        pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; cp_isdirsrc - CF clear if the source item at ESI (no wildcards in it)
+;               names a directory: ".", "..", a bare "X:", or what 4300h
+;               says is one.  ESI kept.
+;---------------------------------------------------------------------
+cp_isdirsrc:
+        push    eax
+        push    ecx
+        push    edx
+        call    is_dotdir
+        jnc     cid_out
+        cmp     byte ptr [esi+1],':'    ; (an item is never empty)
+        jne     cid_ask
+        cmp     byte ptr [esi+2],0
+        je      cid_out                 ; CF is clear
+cid_ask:
+        push    esi
+        mov     edx,esi
+        mov     ax,4300h
+        int     21h
+        pop     esi
+        jc      cid_out
+        test    cl,ATTR_DIR
+        jnz     cid_out                 ; TEST clears CF
+        stc
+cid_out:
+        pop     edx
+        pop     ecx
+        pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; cp_sayname - the name at ESI on a line of its own, when this COPY lists
+;              what it copies (cp_list): a wildcard, a directory or a '+'
+;              among its sources.  Every register kept.
+;---------------------------------------------------------------------
+cp_sayname:
+        cmp     byte ptr [cp_list],0
+        je      csn_out
+        call    print_asciiz
+        call    put_crlf
+csn_out:
+        ret
+
+;---------------------------------------------------------------------
+; cp_stampnow - the file on handle EBX is given the date and time of
+;               now (5701h): "COPY A+,,".  Every register kept.
+;---------------------------------------------------------------------
+cp_stampnow:
+        pushad
+        mov     ah,2Ah                  ; CX = year, DH = month, DL = day
+        int     21h
+        movzx   esi,cx
+        sub     esi,1980
+        shl     esi,9
+        movzx   eax,dh
+        shl     eax,5
+        or      esi,eax
+        movzx   eax,dl
+        or      esi,eax                 ; SI = the date
+        mov     ah,2Ch                  ; CH = hour, CL = minute, DH = second
+        int     21h
+        movzx   eax,ch
+        shl     eax,11
+        movzx   edi,cl
+        shl     edi,5
+        or      eax,edi
+        movzx   edi,dh
+        shr     edi,1
+        or      eax,edi
+        mov     ecx,eax                 ; CX = the time
+        mov     edx,esi
+        mov     ebx,[esp+16]            ; (pushad's EBX)
+        mov     ax,5701h
+        int     21h
+        popad
+        ret
+
+;---------------------------------------------------------------------
 ; cp_srcdir - ESI -> a path; cp_dirbuf gets everything up to and
-;             including its last '\' or ':' (empty if it has neither).
+;             including its last '\', '/' or ':' (empty if it has none).
 ;             CF, and cp_dirbuf empty, if that part is too long for it.
+;             ('/' is the kernel's separator as much as '\' is: REN
+;             SUB/A.TXT B.TXT renames inside SUB, and FOR's SUB/*.TXT
+;             hands over SUB/S1.TXT.)
 ;---------------------------------------------------------------------
 cp_srcdir:
         push    eax
@@ -4525,9 +5358,7 @@ csd_scan:
         or      al,al
         jz      csd_have
         inc     ecx
-        cmp     al,'\'
-        je      csd_mark
-        cmp     al,':'
+        call    is_pathend
         jne     csd_scan
 csd_mark:
         mov     edx,ecx
@@ -4581,8 +5412,19 @@ cpf_out:
 
 ;---------------------------------------------------------------------
 ; cp_basename - ESI -> a path; returns ESI -> the part after its last
-;               '\' or ':'.
+;               '\', '/' or ':'.
+; is_pathend  - ZF set when AL is '\', '/' or ':', the characters a
+;               directory or a drive ends at.  Every register kept.
 ;---------------------------------------------------------------------
+is_pathend:
+        cmp     al,'\'
+        je      ipe_out
+        cmp     al,'/'
+        je      ipe_out
+        cmp     al,':'
+ipe_out:
+        ret
+
 cp_basename:
         push    eax
         push    ecx
@@ -4592,9 +5434,7 @@ cpb_lp:
         or      al,al
         jz      cpb_done
         inc     esi
-        cmp     al,'\'
-        je      cpb_mark
-        cmp     al,':'
+        call    is_pathend
         jne     cpb_lp
 cpb_mark:
         mov     ecx,esi
@@ -4606,10 +5446,12 @@ cpb_done:
         ret
 
 ;---------------------------------------------------------------------
-; cp_makedst - cp_dest = where the file at ESI is to go.  Either the
-;              destination as typed, or the destination directory with
-;              the source's own name on the end.  CF if that is too
-;              long to be a path.
+; cp_makedst - cp_dest = where the file at ESI is to go.  The
+;              destination as typed; or the destination directory with
+;              the source's own name on the end; or, when the destination
+;              is a template (cp_dwild), its directory part with the
+;              source's name put through it (rw_newname, REN's).  CF if
+;              that is too long to be a path.
 ;---------------------------------------------------------------------
 cp_makedst:
         push    ebx
@@ -4621,9 +5463,35 @@ cp_makedst:
         mov     edx,OFFSET cp_dest + SPATH_MAX
         cmp     byte ptr [cp_todir],0
         jne     cpm_dir
+        cmp     byte ptr [cp_dwild],0
+        jne     cpm_tpl
 
         mov     esi,[cp_dstptr]         ; a file, named outright
         call    path_cat
+        jmp     short cpm_out
+
+cpm_tpl:
+        push    ecx
+        push    esi
+        mov     esi,[cp_dstptr]
+        call    cp_basename             ; ESI -> the template itself
+        mov     [rw_tpl],esi
+        mov     ecx,esi
+        mov     esi,[cp_dstptr]
+        sub     ecx,esi                 ; what stands before it
+        cmp     ecx,SPATH_MAX - 1
+        cmc                             ; CF when that alone is too long
+        jc      cpm_tplpop
+        rep     movsb
+        mov     byte ptr [edi],0
+        mov     esi,[esp]               ; the source...
+        call    cp_basename             ; ...its own name...
+        call    rw_newname              ; ...through the template
+        mov     esi,OFFSET rw_nbuf
+        call    path_cat
+cpm_tplpop:
+        pop     esi
+        pop     ecx
         jmp     short cpm_out
 
 cpm_dir:
@@ -4880,15 +5748,6 @@ cp_file:
         call    cp_makedst
         jc      cpx_dstlong
 cpx_chosen:
-        call    cp_samefile
-        jc      cpx_go
-        mov     edx,OFFSET msg_self     ; reading into our own output
-        call    print
-        inc     dword ptr [cp_nskip]    ; refused, not missing: the report
-        clc                             ; is "0 file(s) copied", as MS-DOS
-        ret                             ; 6.22 gives it, not "File not found"
-
-cpx_go:
         mov     [cp_srcp],esi           ; for cpx_rerr
         push    esi
         mov     edx,esi
@@ -4900,7 +5759,69 @@ cpx_go:
         mov     [copy_src],eax
         mov     cl,OWN_FILE             ; for a ^C: see own_add
         call    own_add
+        call    cp_sayname              ; it is there: listed (cp_list)
 
+        ; A DEVICE AS THE SOURCE IS READ AS TEXT, to its Ctrl-Z, and /B
+        ; typed for one is refused, as MS-DOS 6.22 and Windows 98 refuse
+        ; "COPY /B NUL X" (measured 2026-12-08) - a binary read of CON
+        ; would never end.  Until then a device was read as the switches
+        ; said, binary when nothing did.
+        push    edx
+        mov     ebx,eax
+        mov     ax,4400h
+        int     21h
+        jc      cpx_notdev
+        test    dl,80h
+        jz      cpx_notdev
+        cmp     byte ptr [cp_srcxb],0
+        jne     cpx_binread
+        mov     byte ptr [cp_srcmode],CPM_ASCII
+cpx_notdev:
+        pop     edx
+
+        call    cp_samefile
+        jc      cpx_go
+        ; READING INTO OUR OWN OUTPUT.  Four cases, MS-DOS 6.22's:
+        call    cp_shutsrc
+        mov     edx,OFFSET msg_self
+        cmp     byte ptr [cp_concat],0
+        je      cpx_selfend             ; file by file: the COPY ends here
+        cmp     byte ptr [cp_opened],0
+        mov     edx,OFFSET msg_lost     ; a later one of a join: what was in
+        jne     cpx_selfsay             ; it is gone, and it is passed over
+        mov     edx,OFFSET msg_self
+        mov     al,[cp_glued]
+        or      al,[cp_iswild]
+        jz      cpx_selfsay             ; "COPY A A": refused, "0 file(s)"
+        ; the first of a join: the others are appended to it, as "COPY
+        ; A+B" appends ("COPY A+B A", "COPY ?.TXT A.TXT" - which made A
+        ; anew and lost what was in it)
+        mov     byte ptr [cp_append],1
+        call    cp_opendst
+        jc      cpx_nodst
+        mov     byte ptr [cp_opened],1
+        cmp     byte ptr [cp_touch],0
+        je      cpx_keep
+        cmp     dword ptr [cp_wrote],0  ; an empty A: nothing copied, and A
+        je      cpx_keep                ; deleted at the close (below)
+        mov     ebx,[copy_dst]          ; "COPY A+,,": dated now, and that
+        call    cp_stampnow             ; is one file copied
+        inc     dword ptr [cp_count]
+        clc
+        ret
+        ; ("COPY E+,," on an EMPTY E: 6.22 and Windows 98 list E, say "0
+        ; file(s) copied" and DELETE E (measured 2026-12-08); the owner's
+        ; word was to match them, and cp_shutdst does.)
+cpx_selfend:
+        call    print
+        stc
+        ret
+cpx_selfsay:
+        call    print
+        clc
+        ret
+
+cpx_go:
         ; THE SOURCE'S DATE, which the copy is given at its close
         ; (cp_shutdst) unless the copy is not the same file: joined, or
         ; read or written as text - MS-DOS's rule (DOS4SRC cmd\command\
@@ -4946,16 +5867,10 @@ cpx_pump:
         ; same byte as a byte, which is why the two modes exist.
         cmp     byte ptr [cp_srcmode],CPM_ASCII
         jne     cpx_write
-        push    ecx
-        mov     edi,OFFSET copy_buf
-        mov     al,1Ah
-        repne   scasb
-        pop     ecx                     ; the count back - POP leaves the
-        jne     cpx_write               ; flags scasb set alone
-        mov     ecx,edi
-        sub     ecx,OFFSET copy_buf
-        dec     ecx                     ; ...and the Ctrl-Z itself stays
-        mov     byte ptr [cp_ztail],1   ; behind
+        call    buf_zcut
+        jnc     cpx_write
+        mov     byte ptr [cp_ztail],1   ; ...and the Ctrl-Z itself stays
+                                        ; behind
 cpx_write:
         or      ecx,ecx
         jz      cpx_chkz
@@ -4963,6 +5878,7 @@ cpx_write:
         mov     ah,40h
         int     21h
         jc      cpx_werr
+        add     [cp_wrote],eax          ; (cp_shutdst: something was written)
         cmp     eax,ecx
         jb      cpx_full
 cpx_chkz:
@@ -4972,28 +5888,49 @@ cpx_chkz:
 
 cpx_done:
         mov     byte ptr [cp_ztail],0
-        inc     dword ptr [cp_count]
         call    cp_shutsrc
         cmp     byte ptr [cp_concat],0
-        jne     cpx_keep                ; the output stays open for the
-        call    cp_shutdst              ; next source
-cpx_keep:
+        jne     cpx_joined
+        cmp     dword ptr [cp_wrote],0  ; an empty file is not a copy: not
+        je      cpx_nocopy              ; counted, and not kept (cp_shutdst)
+        inc     dword ptr [cp_count]
+cpx_nocopy:
+        call    cp_shutdst
+        clc
+        ret
+cpx_joined:
+        cmp     dword ptr [cp_wrote],0  ; a join is one file, whatever went
+        je      cpx_keep                ; into it - once something has; the
+        mov     dword ptr [cp_count],1  ; output stays open for the next
+cpx_keep:                               ; source
         clc
         ret
 
 cpx_nosrc:
-        mov     edx,OFFSET msg_notfound
-        call    print
+        call    fail_note               ; a network server that is gone
+        jc      cps_noted               ; (59h 54): said, not "not found"
+        cmp     ax,ERR_NOPATH           ; "COPY NODIR\X.TXT Y": "Path not
+        je      cps_nopath              ; found", the end, no count (6.22)
+        cmp     byte ptr [cp_glued],0   ; one of a '+' join: passed over
+        jne     cpx_quiet               ; without a word, as in 6.22
+        call    say_nf                  ; "File not found - NAME"
+cpx_quiet:
         clc                             ; one bad name is not the end
         ret
 cpx_dstlong:
         call    say_toolong             ; no name it could be written
         clc                             ; under: skipped, like a bad one
         ret
+cpx_binread:
+        pop     edx
+        call    cp_shutsrc              ; the COPY ends there, with its
+        mov     edx,OFFSET msg_binread  ; count, as 6.22's does
+        call    print
+        stc
+        ret
 cpx_declined:
         call    cp_shutsrc              ; No: this one is skipped, and not
-        inc     dword ptr [cp_nskip]    ; copied, and the rest go on
-        clc
+        clc                             ; copied, and the rest go on
         ret
 
 ;---------------------------------------------------------------------
@@ -5065,7 +6002,21 @@ cmo_break:
         call    print
         jmp     cmd_gohome
 cpx_nodst:
+        ; (AX is the create's or the open's.)  A directory or a drive
+        ; that is not there is said as that, and ends the COPY without
+        ; the count, as MS-DOS 6.22's "Path not found" and "Invalid drive
+        ; specification" do.
         mov     edx,OFFSET msg_nodest
+        cmp     ax,ERR_NOPATH
+        je      cpx_nopath
+        cmp     ax,ERR_BADDRIVE
+        jne     cpx_dsay
+        mov     edx,OFFSET msg_baddrv
+        jmp     short cpx_noplace
+cpx_nopath:
+        mov     edx,OFFSET msg_pathnf
+cpx_noplace:
+        mov     byte ptr [cp_nocount],1
         jmp     short cpx_dsay
 cpx_full:
         call    cp_shutsrc
@@ -5104,6 +6055,10 @@ cpx_say:
         jc      cpx_said
         call    print
 cpx_said:
+        cmp     byte ptr [fn_net],0     ; a server that is gone: no count
+        je      cpx_saidout             ; after it (cps_noted)
+        mov     byte ptr [cp_nocount],1
+cpx_saidout:
         ret
 
 ;---------------------------------------------------------------------
@@ -5122,6 +6077,8 @@ cp_opendst:
 cpo_inexact:
         mov     byte ptr [cp_inexact],1
 cpo_exact:
+        mov     dword ptr [cp_wrote],0  ; nothing in it yet (cp_shutdst)
+        mov     byte ptr [cp_dopen],1   ; (cp_appq)
         cmp     byte ptr [cp_append],0
         jne     cpo_append
         mov     edx,OFFSET cp_dest
@@ -5133,11 +6090,10 @@ cpo_exact:
         mov     [copy_dst],eax
         mov     cl,OWN_FILE
         call    own_add
-        clc
-        ret
+        jmp     short cpo_isdev
 cpo_append:
         mov     edx,OFFSET cp_dest
-        mov     ax,3D01h                ; write access to what is there
+        mov     ax,3D02h                ; what is there, read and written
         int     21h
         jc      cpo_fail
         movzx   eax,ax
@@ -5146,8 +6102,51 @@ cpo_append:
         call    own_add
         mov     ebx,eax
         xor     ecx,ecx
-        mov     ax,4202h                ; ...positioned at its end
+        mov     ax,4202h                ; ...positioned at its end - and
+        int     21h                     ; what is there counts as written:
+        jc      cpo_isdev               ; "COPY A+E" keeps A, one file
+        mov     [cp_wrote],eax          ; (6.22), and an empty A is not one
+        ; ADDED TO AS TEXT, A IS WRITTEN OVER ITS OWN ^Z: the one at its
+        ; end goes, and the copy's own comes at the new end (cp_shutdst).
+        ; MS-DOS 6.22 leaves one ^Z, at the end (measured: CPA.BAT case 34,
+        ; COPY C.DAT+A.TXT), and COMMAND.COM does the same (cpj_open);
+        ; this left the old one in the middle, where TYPE stops.
+        or      eax,eax
+        jz      cpo_isdev
+        cmp     byte ptr [cp_dmode],CPM_ASCII
+        jne     cpo_isdev
+        lea     ecx,[eax-1]
+        mov     ax,4200h                ; its last byte
         int     21h
+        jc      cpo_atend
+        mov     ecx,1
+        mov     edx,OFFSET cp_zbyte     ; (the ^Z's own byte, free here)
+        mov     ah,3Fh
+        int     21h
+        jc      cpo_atend
+        cmp     eax,1
+        jne     cpo_atend
+        cmp     byte ptr [cp_zbyte],1Ah
+        jne     cpo_atend
+        mov     ecx,[cp_wrote]          ; a ^Z: the writing starts on it
+        dec     ecx
+        mov     ax,4200h
+        int     21h
+        jmp     short cpo_isdev
+cpo_atend:
+        xor     ecx,ecx                 ; anything else: after it
+        mov     ax,4202h
+        int     21h
+cpo_isdev:
+        mov     byte ptr [cp_dstdev],0  ; a device is written to, never
+        mov     ebx,[copy_dst]          ; deleted (cp_shutdst)
+        mov     ax,4400h
+        int     21h
+        jc      cpo_ok
+        test    dl,80h
+        jz      cpo_ok
+        mov     byte ptr [cp_dstdev],1
+cpo_ok:
         clc
         ret
 cpo_fail:
@@ -5183,6 +6182,38 @@ cp_shutdst:
         cmp     ebx,-1
         je      cpsd_out
 
+        ; NOTHING WRITTEN, NOTHING MADE: a copy of an empty file, of NUL,
+        ; or a join of empty files leaves no destination at all - the one
+        ; that was there before goes too - and no Ctrl-Z is put in it, as
+        ; MS-DOS 6.22 and Windows 98 leave it (measured 2026-12-08: COPY
+        ; E.TXT X.TXT, COPY NUL X.TXT, COPY E.TXT+F.TXT J, COPY E.TXT X /A:
+        ; "0 file(s) copied" and no X; an X that was there is gone).
+        ; Until then the empty file was made and counted.  An EMPTY file
+        ; appended to goes the same way - COPY E+F, E+,, and E+NOSUCH with
+        ; E empty delete E in 6.22 and Windows 98 alike (measured 2026-12-
+        ; 09; the owner: "match 6.22 and 98") - and one that held something
+        ; counts as written (cp_opendst).  A device is left alone.
+        cmp     dword ptr [cp_wrote],0
+        jne     cpsd_zq
+        push    ecx
+        mov     eax,ebx
+        mov     cl,OWN_FILE
+        call    own_del
+        pop     ecx
+        mov     ah,3Eh
+        int     21h
+        mov     dword ptr [copy_dst],-1
+        mov     byte ptr [cp_opened],0
+        cmp     byte ptr [cp_dstdev],0
+        jne     cpsd_out
+        mov     edx,OFFSET cp_dest
+        call    cp_unmake
+        jmp     short cpsd_out
+cpsd_zq:
+        cmp     byte ptr [cp_concat],0  ; a join that holds something is one
+        je      cpsd_zq2                ; file copied, even when only what
+        mov     dword ptr [cp_count],1  ; was there to append to: "COPY A+
+cpsd_zq2:                               ; J2" with no J2 (6.22)
         ; /A on the DESTINATION puts the Ctrl-Z back on, which is the
         ; other half of the same convention: a text file made by
         ; joining text files should end the way one does.
@@ -5231,6 +6262,64 @@ cpsd_out:
 cp_shut:
         call    cp_shutsrc
         call    cp_shutdst
+        ret
+
+; cp_unmake - the file at EDX deleted, as one that was never made: not
+;             kept for UNDELETE (21h/F1h AL=19h, COMMAND.COM's del_nokeep
+;             too); 41h on a kernel without that call.  Every register
+;             kept.
+cp_unmake:
+        pushad
+        mov     ax,0F119h
+        int     21h
+        jnc     cpun_out
+        cmp     ax,1                    ; "invalid function": an older kernel
+        jne     cpun_out
+        mov     edx,[esp+20]            ; (pushad's EDX)
+        mov     ah,41h
+        int     21h
+cpun_out:
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; cp_appq - the append form ("COPY E+NOSUCH": cp_first) whose output was
+;           never opened, because no source after the first was there.
+;           6.22 and Windows 98 take the first file as the output all the
+;           same: an empty one is deleted, "0 file(s) copied", and one that
+;           holds something is one file copied ("COPY A.TXT+ J2.TXT")
+;           (measured 2026-12-08 and -09).  Registers are not kept.
+;---------------------------------------------------------------------
+cp_appq:
+        cmp     dword ptr [cp_first],0
+        je      cpaq_out
+        cmp     byte ptr [cp_nocount],0 ; ended on a path or a drive: as it
+        jne     cpaq_out                ; is
+        cmp     byte ptr [cp_dopen],0
+        jne     cpaq_out                ; opened: cp_shutdst decided
+        mov     edx,[cp_dstptr]
+        mov     ax,3D00h
+        int     21h
+        jc      cpaq_out                ; not there: nothing to say
+        movzx   ebx,ax
+        xor     ecx,ecx
+        mov     ax,4202h                ; EAX = its size (a device: CF)
+        int     21h
+        pushfd
+        push    eax
+        mov     ah,3Eh
+        int     21h
+        pop     eax
+        popfd
+        jc      cpaq_out
+        or      eax,eax
+        jz      cpaq_del
+        mov     dword ptr [cp_count],1
+        ret
+cpaq_del:
+        mov     edx,[cp_dstptr]
+        call    cp_unmake
+cpaq_out:
         ret
 
 ;=====================================================================
@@ -5373,6 +6462,15 @@ cd_none:
         ; a file that is currently a mounted drive letter, and one
         ; open by somebody.  The old message is kept for the case it
         ; was always right about - nothing matched the pattern.
+        ;
+        ; A network drive whose server is gone (59h 54) is said as that
+        ; (fail_note), after a call of this DEL's own that failed.
+        cmp     word ptr [del_err],0
+        je      cd_nonote
+        xor     esi,esi
+        call    fail_note
+        jc      cd_out
+cd_nonote:
         cmp     word ptr [del_err],ERR_ACCESS
         jne     cd_nopath
         mov     edx,OFFSET msg_denied
@@ -5555,6 +6653,8 @@ rw_badparm:
         call    print
         ret
 rw_chkok:
+        mov     eax,[arg2_ptr]          ; the template rw_newname applies
+        mov     [rw_tpl],eax
         mov     esi,[arg1_ptr]
         call    cp_srcdir               ; cp_dirbuf = the old name's directory
         jc      rw_toolong
@@ -5672,6 +6772,9 @@ rw_free:
 rw_out:
         ret
 rw_none:
+        xor     esi,esi
+        call    fail_note               ; a network server that is gone
+        jc      rw_out
         mov     edx,OFFSET msg_notfound
         cmp     ax,ERR_NOPATH
         jne     rwn_say
@@ -5699,6 +6802,11 @@ rw_toolong:
 ;          what PM-DOS said for a taken name before it said 5, and a
 ;          redirector may still say it.
 rn_say:
+        push    esi
+        xor     esi,esi
+        call    fail_note               ; a network server that is gone
+        pop     esi
+        jc      rs_ret
         push    eax
         push    ecx
         push    edx
@@ -5725,6 +6833,7 @@ rs_out:
         pop     edx
         pop     ecx
         pop     eax
+rs_ret:
         ret
 rn_usage:
         mov     edx,OFFSET msg_needarg
@@ -5733,19 +6842,20 @@ rn_usage:
 
 ;---------------------------------------------------------------------
 ; rw_newname - ESI -> an old name (no path).  rw_nbuf = the new name
-;              it gets: the second argument as it stands, or, when that
+;              it gets: the text at [rw_tpl] as it stands, or, when that
 ;              has wildcards in it, the old name through it as a
-;              template.
+;              template.  REN's second argument, and the name part of
+;              COPY's destination (cp_makedst).
 ;---------------------------------------------------------------------
 rw_newname:
         pushad
         mov     [rw_src],esi
-        mov     esi,[arg2_ptr]
+        mov     esi,[rw_tpl]
         call    has_wild
         jc      rwn_tpl
         mov     edi,OFFSET rw_nbuf      ; no wildcards: it is the name
         mov     edx,edi
-        mov     esi,[arg2_ptr]
+        mov     esi,[rw_tpl]
         mov     ecx,260
         call    dir_cpn
         popad
@@ -5755,7 +6865,7 @@ rwn_tpl:
         call    rw_lastdot              ; ECX = its length, EAX = its dot
         mov     [rw_slen],ecx
         mov     [rw_sdot],eax
-        mov     esi,[arg2_ptr]
+        mov     esi,[rw_tpl]
         call    rw_lastdot
         mov     [rw_tlen],ecx
         mov     [rw_tdot],eax
@@ -5763,7 +6873,7 @@ rwn_tpl:
         mov     edi,OFFSET rw_nbuf      ; the part before the dot...
         mov     esi,[rw_src]
         mov     ecx,[rw_sdot]
-        mov     ebx,[arg2_ptr]
+        mov     ebx,[rw_tpl]
         mov     edx,[rw_tdot]
         call    rw_field
 
@@ -5785,7 +6895,7 @@ rwn_tpl:
 rwn_noext:
         xor     ecx,ecx
 rwn_ext:
-        mov     ebx,[arg2_ptr]
+        mov     ebx,[rw_tpl]
         mov     eax,[rw_tdot]
         lea     ebx,[ebx+eax+1]
         mov     edx,[rw_tlen]
@@ -6357,6 +7467,28 @@ od_reset:
         ret
 
 ;---------------------------------------------------------------------
+; ask59 - AX = the extended error 59h holds (the last call that failed);
+;         every other register kept.
+;---------------------------------------------------------------------
+ask59:
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        mov     ah,59h
+        xor     ebx,ebx
+        int     21h
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+
+;---------------------------------------------------------------------
 ; fail_note - after a call that failed: when it failed because INT 24h
 ;             was answered Fail (59h: ERR_FAIL24), "Stopped by Fail" on
 ;             STDERR - with " - " and the name at ESI after it when ESI
@@ -6364,14 +7496,21 @@ od_reset:
 ;             nothing said.  MS-DOS 6.22's COMMAND.COM reports a Fail the
 ;             same way after ECHO, COPY and MD (measured 2026-12-08), in
 ;             its own words.  Every register kept.
+;
+;             A NETWORK DRIVE WHOSE SERVER IS GONE (A10, 2026-12-08): the
+;             kernel answers each call with one of its own codes (5, 3,
+;             18) and keeps the redirector's 54 for 59h, as MS-DOS does
+;             under Windows for Workgroups (KERN3\A10-INTERFACE.TXT).  The
+;             command's own message would say "Access denied" or "File
+;             not found" of a file that may well be there; 59h's 54 is
+;             said instead (msg_netgone, no name), on standard output
+;             where that message would have gone, and [fn_net] is set.
 ;---------------------------------------------------------------------
 fail_note:
         pushad
-        push    esi
-        mov     ah,59h
-        xor     ebx,ebx
-        int     21h
-        pop     esi
+        call    ask59
+        cmp     ax,ERR_NETBUSY          ; 54: the network drive's server is
+        je      fno_net                 ; gone (A10, above)
         cmp     ax,ERR_FAIL24
         jne     fno_not
         mov     esi,OFFSET msg_failed
@@ -6387,6 +7526,20 @@ fail_note:
 fno_end:
         mov     esi,OFFSET ce_crlf
         call    ce_puts
+        popad
+        stc
+        ret
+fno_net:
+        ; where the command's own message would have gone: standard
+        ; output, as this shell's messages go - and with no name and no
+        ; more from the command: MS-DOS 6.22's COMMAND.COM says its
+        ; "Extended Error 54" alone after DIR's volume line, TYPE, COPY
+        ; (no count), DEL, REN, MD, RD and CD (measured under Windows for
+        ; Workgroups, 2026-12-08)
+        mov     esi,OFFSET msg_netgone
+        call    print_asciiz
+        call    put_crlf
+        mov     byte ptr [fn_net],1     ; (COPY: no count after it)
         popad
         stc
         ret
@@ -6629,8 +7782,11 @@ cmd_cd:
         jc      cd_fail
         ret
 cd_fail:
+        call    fail_note               ; a network server that is gone
+        jc      cd_failed
         mov     edx,OFFSET msg_cdfail
         call    print
+cd_failed:
         ret
 cd_show:
         call    put_cwd
@@ -6650,6 +7806,8 @@ cmd_rd:
 rd_out:
         ret
 rd_fail:
+        call    fail_note               ; a network server that is gone
+        jc      rd_out
         mov     edx,OFFSET msg_rdfail
         call    print
         ret
@@ -6913,6 +8071,52 @@ es_full:
         stc
         ret
 
+;---------------------------------------------------------------------
+; pr_linestart - the line end that comes before a prompt.
+;
+; MS-DOS 6.22's COMMAND.COM writes one before the prompt after every line
+; that ran, and none after an empty line (measured 2026-12-09, SHELL3
+; q\m6p1).  It does not look at the cursor: output that ended its own
+; line gets a blank line under it (VER, ECHO, DIR > file, CLS - whose
+; prompt is on the screen's second line), and output that did not - a
+; program's, a TYPE's, even one written through the BIOS - gets its
+; prompt on the next line.  pr_owed is that debt (main_loop).
+;
+; To that, the owner's rule (2026-12-09): a prompt on the console also
+; starts on a new line when the cursor is not at the start of one.  It
+; matters where 6.22 owed nothing: a batch file that ran with ECHO OFF
+; and left its last line open, where 6.22 put the prompt right after
+; it.  Only on the console, because the cursor says nothing about a
+; file that standard output was sent to.  Every register kept.
+;---------------------------------------------------------------------
+pr_linestart:
+        push    eax
+        push    ebx
+        push    edx
+        cmp     byte ptr [pr_owed],0
+        je      pls_col
+        mov     byte ptr [pr_owed],0
+        jmp     short pls_crlf
+pls_col:
+        mov     ax,4400h                ; standard output: the console?
+        mov     ebx,1
+        int     21h
+        jc      pls_out
+        and     dl,82h                  ; a device, and the console output
+        cmp     dl,82h
+        jne     pls_out
+        mov     ax,0F001h               ; where is the cursor?
+        int     21h
+        or      dl,dl
+        jz      pls_out                 ; at the start of a line
+pls_crlf:
+        call    put_crlf
+pls_out:
+        pop     edx
+        pop     ebx
+        pop     eax
+        ret
+
 ;=====================================================================
 ; The prompt.  PROMPT codes: $P path, $N drive, $G > $L < $B | $Q =
 ; $D date, $T time, $V version, $H backspace, $_ newline, $E escape,
@@ -6921,6 +8125,7 @@ es_full:
 put_prompt:
         call    ob_end                  ; (nothing is ever left collecting
                                         ; by the time a prompt is due)
+        call    pr_linestart
         mov     esi,OFFSET name_prompt
         call    env_find
         jnc     pp_have
@@ -6992,9 +8197,9 @@ pp_esc:
         mov     dl,27
         jmp     short pp_ch
 pp_bs:
-        ; BACKSPACE, SPACE, BACKSPACE, as MS-DOS's $H prints it.  The
-        ; kernel's console rubs out with a backspace alone, but ANSI.SYS
-        ; - like every console DOS ever had - only moves the cursor
+        ; BACKSPACE, SPACE, BACKSPACE, as MS-DOS's $H prints it: a
+        ; backspace alone only moves the cursor, on the kernel's console
+        ; (since 2026-12-09, as on 6.22) and on ANSI.SYS alike
         mov     dl,8
         call    out_dl
         mov     dl,' '
@@ -7880,6 +9085,10 @@ pdec10:
         push    ecx
         mov     ecx,10
         jmp     short pdecN
+pdec9:                                  ; COPY's count, as wide as MS-DOS's
+        push    ecx
+        mov     ecx,9
+        jmp     short pdecN
 pdec4:
         push    ecx
         mov     ecx,-4
@@ -8426,6 +9635,8 @@ msg_bad     db  'Bad command or file name',13,10,'$'
 msg_lhbare  db  'Required parameter missing',13,10,'$'
 msg_needarg db  'Required parameter missing',13,10,'$'
 msg_notfound db 'File not found',13,10,'$'
+msg_nfdash  db  'File not found - ','$' ; ...and the name (say_named)
+n83_bad     db  ' +,;=[]',0             ; no 8.3 name holds one (n83_part)
 msg_pathnf  db  'Path not found',13,10,'$'
 msg_rencur  db  'A current directory cannot be renamed',13,10,'$'
 msg_toolong db  'Path too long: ','$'
@@ -8448,6 +9659,11 @@ msg_badattr db  'Invalid switch - /A accepts H, S, D, A and R',13,10,'$'
 env_dircmd  db  'DIRCMD',0
 msg_mdfail  db  'Unable to create directory',13,10,'$'
 msg_failed  db  'Stopped by Fail',0     ; fail_note: STDERR, ASCIIZ
+msg_netgone db  'Network server not answering',0        ; fail_note: 59h 54
+msg_netdir  db  'Network server not answering',13,10,'$' ; DIR (dir_ferrmsg)
+fn_net      db  0                       ; fail_note said msg_netgone
+dir_netgone db  0                       ; DIR: the label's find said 59h 54
+msg_faildir db  'Stopped by Fail',13,10,'$'             ; ...the same
 msg_faildash db ' - ',0
 od_state    db  0                       ; od_dev: 0 not asked, 1 the console
                                         ; or a file, 2 another device
@@ -8462,6 +9678,8 @@ msg_ovw1    db  'Overwrite ','$'
 msg_ovw2    db  ' (Yes/No/All)?','$'
 env_copycmd db  'COPYCMD',0
 msg_self    db  'File cannot be copied onto itself',13,10,'$'
+msg_lost    db  'Content of destination lost before copy',13,10,'$'
+msg_binread db  'Cannot read a device in binary mode',13,10,'$'
 msg_nodest  db  'Unable to create destination',13,10,'$'
 msg_wrerr   db  'Write error',13,10,'$'
 msg_full    db  'Insufficient disk space',13,10,'$'
@@ -8517,6 +9735,7 @@ name_prompt db  'PROMPT',0
 name_comspec db 'COMSPEC',0
 dflt_prompt db  '$P$G',0
 lit_pathdel db  'PATH=',0               ; a value-less entry = delete
+lit_allfiles db '*.*',0                 ; COPY: a directory as a source
 lit_comspec db  'COMSPEC='              ; 8 bytes, then the path
 COMSPEC_PFX     EQU     8
 lit_dosshell db 'COMMAND.COM',0         ; what COMSPEC names: see set_comspec
@@ -8525,6 +9744,7 @@ lit_dosshell db 'COMMAND.COM',0         ; what COMSPEC names: see set_comspec
 ; Data
 ;=====================================================================
 echo_flag   db  1
+pr_owed     db  0                       ; a line end before the next prompt
 break_flag  db  0
 verify_flag db  0
 adv_parse   db  AP_NT                   ; how quotes are read: AP_NT at
@@ -8569,8 +9789,11 @@ cp_zbyte    db  0                       ; and the one written to end the
 cp_nitem    dd  0
 cp_first    dd  0                       ; first source item to copy
 cp_count    dd  0                       ; files copied, for the report
-cp_nskip    dd  0                       ; ...and the ones passed over: the
-                                        ; answer was No, or onto itself
+cp_list     db  0                       ; the sources are named as they are
+                                        ; copied: a wildcard, a directory, a '+'
+cp_dwild    db  0                       ; the destination is a template
+cp_comma    db  0                       ; a ',' came after a '+' (cp_parse)
+cp_touch    db  0                       ; "COPY A+,,": A is dated now
 cp_dstptr   dd  0                       ; 0 = no destination named
 cp_srcp     dd  0                       ; the source cp_file is reading
 cp_hdl      dw  0
@@ -8582,6 +9805,14 @@ cp_todir    db  0                       ; the destination is a place
 cp_concat   db  0                       ; ...so there is one output
 cp_opened   db  0                       ; and it is already open
 cp_ovw      db  0                       ; replace without asking: /Y
+cp_iswild   db  0                       ; the source item is a pattern
+cp_xbin     db  CP_MAXITEM dup(0)       ; /B was typed for the item
+cp_srcxb    db  0                       ; ...for the source being read now
+cp_dstdev   db  0                       ; the output is a device
+cp_dopen    db  0                       ; an output was opened (cp_appq)
+cp_wrote    dd  0                       ; bytes in the output (cp_shutdst)
+cp_nocount  db  0                       ; ended on a path or a drive that is
+                                        ; not there: no "file(s) copied"
 _CMD    ENDS
 _CMDB   SEGMENT
 cp_dest     db  SPATH_MAX dup(?)
@@ -8670,6 +9901,7 @@ del_pfx     dd  0
 rw_n        dd  0                       ; REN: files the pattern matched
 rw_fill     dd  0                       ; ...and how many were collected
 rw_blk      dd  0                       ; the block they were collected in
+rw_tpl      dd  0                       ; the template (rw_newname)
 rw_src      dd  0                       ; the old name being renamed
 rw_slen     dd  0                       ; ...its length and its last dot
 rw_sdot     dd  0

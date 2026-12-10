@@ -48,7 +48,11 @@
    never sent again and its link never declared down, and a call begun
    then never failed: the session hung with its drive still connected.
    This file kept a count of its own for that until the kernel had one
-   (2026-12-07); NETBEUI.SYS and PMDOS.SYS go together. */
+   (2026-12-07); on a kernel before it nd_init refuses to load. */
+
+/* NDSTART.ASM: 1 if the kernel's services are at least that NDS_VERSION;
+   if not, 0, with "NETBEUI.SYS needs a newer PM-DOS kernel" said */
+int __cdecl nds_needs( uint32_t version );
 
 /* ---------------------------------------------------------------- */
 /* the wire                                                          */
@@ -1370,6 +1374,11 @@ int __cdecl nd_init( const char *line )
     uint32_t answer, start;
     int bad, n, round;
     char text[64];
+
+    /* the kernel's count (THE TIME, above) and its word when a program
+       ends: neither before NDS_VERSION 8.  Asked before anything is taken
+       or hooked */
+    if ( !nds_needs( 8 ) ) return 1;
 
     if ( nds_niccount() == 0 ) {
         nds_print( "NetBEUI: no network card is loaded - load the card driver first\r\n" );

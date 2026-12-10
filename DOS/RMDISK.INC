@@ -10,67 +10,8 @@
 ; would then have to agree about forever.
 ;=====================================================================
 
-VOL_BIOS        EQU 00h                 ; db  BIOS drive number
-VOL_FLAGS       EQU 01h                 ; db  VF_*
-VOL_START       EQU 02h                 ; dd  absolute LBA of the boot sector
-VOL_SPC         EQU 06h                 ; db  sectors per cluster
-VOL_FATTYPE     EQU 07h                 ; db  12, 16 or 32
-VOL_NFATS       EQU 08h                 ; db
-VOL_MEDIA       EQU 09h                 ; db
-VOL_RSVD        EQU 0Ah                 ; dw  reserved sectors
-VOL_ROOTENT     EQU 0Ch                 ; dw  root entries, 0 on FAT32
-VOL_SPT         EQU 0Eh                 ; dw  sectors per track
-VOL_HEADS       EQU 10h                 ; dw
-VOL_SPF         EQU 12h                 ; dd  sectors per FAT
-VOL_TOTSEC      EQU 16h                 ; dd
-VOL_FATLBA      EQU 1Ah                 ; dd  absolute, first FAT
-VOL_ROOTLBA     EQU 1Eh                 ; dd  absolute, FAT12/16 root
-VOL_DATALBA     EQU 22h                 ; dd  absolute, cluster 2
-VOL_CLUSTERS    EQU 26h                 ; dd  data clusters; the last is +1
-VOL_ROOTCLUS    EQU 2Ah                 ; dd  FAT32 only
-VOL_FREEHINT    EQU 2Eh                 ; dd  where to start looking
-VOL_DRVHDR      EQU 32h                 ; dd  VF_DRIVER: the driver's header;
-                                        ;     a memory unit's (VOL_UNIT is
-                                        ;     VU_MEM): where the kernel keeps
-                                        ;     its size and address
-VOL_UNIT        EQU 36h                 ; db  ...and its number for the unit
-VOL_TICK        EQU 38h                 ; dd  VF_FLOPPY: the BIOS tick count
-                                        ;     when it was last asked for
-VOL_MSECS       EQU 3Ch                 ; dd  a memory unit: its sectors,
-VOL_MBASE       EQU 40h                 ; dd  and where sector 0 is, flat -
-                                        ;     both read again at each mount
-VOL_LEN         EQU 44h
-
-; VOL_UNIT for a VF_DRIVER volume that has no real driver behind it
-VU_USB          EQU 0FFh                ; a USB disk, through the bridge
-VU_MEM          EQU 0FEh                ; a 32-bit driver's memory unit
-VU_IMG          EQU 0FDh                ; a MOUNTed image (RMIMG.INC); its
-                                        ; VOL_BIOS is the kernel's unit for it
-
-VOL_SAME_TICKS  EQU 36                  ; two seconds of them - see rd_getvol
-
-VF_PRESENT      EQU 01h
-VF_FLOPPY       EQU 02h
-VF_MOUNTED      EQU 04h
-VF_LBA          EQU 08h                 ; INT 13h extensions are there
-VF_DRIVER       EQU 10h                 ; a unit of a driver CONFIG.SYS loaded:
-                                        ; its sectors come through request
-                                        ; packets, not INT 13h (RMDEV.INC)
-VF_STALE        EQU 20h                 ; somebody else may have written it:
-                                        ; a redirector held the letter, or
-                                        ; SMARTDRV's interface was told to
-                                        ; stop or start caching it, which
-                                        ; IFSMGR.386 does round VFAT's use of
-                                        ; the disk.  rd_getvol forgets what
-                                        ; is held of it and mounts it again
-                                        ; (vol_forget)
-VF_NOWRITE      EQU 40h                 ; the cache keeps no writes for it -
-VF_NOREAD       EQU 80h                 ; and no reads.  SMARTDRV's two bits,
-                                        ; in SMARTDRV's places: INT 2Fh 4A10h
-                                        ; BX=3 answers the byte as it stands.
-                                        ; See RMCACHE.INC
-
-SECSIZE         EQU 512
+        INCLUDE RMVOL.INC               ; the volume record, VOL_* and VF_*,
+                                        ; and SECSIZE - shared with RMCACHE.SYS
 
 ;--- a drive parameter block, MS-DOS 4's 21h bytes (DOS4SRC inc/dpb.inc),
 ;--- one a drive, in the block below 64K at RL_DPB (RMDOS.INC)
@@ -494,7 +435,7 @@ vfg_dir:
         call    dir_forget
 vfg_cache:
         mov     al,[si+VOL_BIOS]
-        call    cm_dropdrive
+        call    dword ptr [rc_dropd]    ; the cache forgets it (RMCLINK.INC)
         and     byte ptr [si+VOL_FLAGS],NOT (VF_STALE OR VF_MOUNTED) AND 0FFh
         pop     ax
         ret
@@ -775,9 +716,10 @@ rd_volset:
 ; opcodes, and two copies of the CHS arithmetic is how the write path
 ; ends up being the one that was never tested.
 ;
-; THE CACHE SITS HERE, between the request and the BIOS: cm_xfer
-; (RMCACHE.INC) answers what it holds, reads ahead for what it does
-; not, and calls rd_raw for the transfers that have to happen.  Every
+; THE CACHE SITS HERE, between the request and the BIOS: RMCACHE.SYS's
+; cc_xfer, through rc_xfer (RMCLINK.INC), answers what it holds, reads
+; ahead for what it does not, and calls rd_raw for the transfers that
+; have to happen; with no RMCACHE.SYS, rc_xfer is rd_raw.  Every
 ; sector RMDOS moves comes through this one door - the FAT window, the
 ; directory sector, file data, INT 25h/26h, a boot sector being
 ; mounted - which is what makes a cache under it coherent.
@@ -799,11 +741,18 @@ rx_setup:
 IFDEF RMDOS_E9
         call    e9_disk                 ; the request, on port E9h
 ENDIF
-        call    cm_xfer
+        call    dword ptr [rc_xfer]
         jc      rx_fail
 rx_ok:
 IFDEF RMDOS_E9
-        mov     al,[cmv_last]           ; H hit, M miss, W write, . raw
+        mov     al,'.'                  ; H hit, M miss, W write, . raw:
+        cmp     word ptr [rc_seg],0     ; RMCACHE.SYS's word for it
+        je      rxo_e9
+        push    es
+        mov     es,[rc_seg]
+        mov     al,es:[RCC_LAST]
+        pop     es
+rxo_e9:
         out     0E9h,al
         mov     al,'+'
         call    e9_diskend
@@ -885,8 +834,13 @@ ENDIF
 ; retry writes from are one copy for every VM; letting another machine
 ; into this DOS while the user decides would let it overwrite them.  A
 ; handler must keep to the console and 59h, as DOS has always said.
+;
+; rd_ncrit (RMNET3.INC) asks the same question for a redirector's drive.
 ;=====================================================================
 rd_crit:
+        mov     word ptr [rd_f59],010Dh         ; 59h after a Fail: 83, class
+        mov     byte ptr [rcr_isnet],0          ; and locus unknown (fn59)
+rcr_may:
         cmp     byte ptr [rd_noi24],0
         jne     rcr_quiet
         cmp     byte ptr [rd_indos],0
@@ -905,6 +859,8 @@ rd_crit:
         push    es
         push    fs
 
+        cmp     byte ptr [rcr_isnet],0
+        jne     rcr_netask              ; a redirector's drive (rd_ncrit)
         ; AH: what was being read or written, and what the answer may be
         call    cr24_area                 ; -> CL
         mov     ah,cl
@@ -934,6 +890,7 @@ rcr_read:
         jz      rcr_hdr                 ; the bridge's and a RAM disk's have none
         mov     dword ptr [cr24_hdr],edx
 rcr_hdr:
+        call    rcr_note                ; 59h says the question (RMDEV3.INC)
 
         ; THE FRAME, under the caller's own pushes - or under us, when no
         ; stack slot was free and this call is running on the caller's
@@ -1002,15 +959,30 @@ rcr_place:
         call    sda_sync
 
         ; THE ANSWER.  Anything past Fail is Abort, as DOS takes it; an
-        ; answer that was not offered is Fail, as DOS makes it.
+        ; answer that was not offered is Fail, as DOS makes it - but for
+        ; a character device's: ^P's echo offers Abort and Retry alone
+        ; (rd_ccrit), and MS-DOS 6.22 lets an Ignore to it lose that
+        ; character alone, the call going on (measured, KERN3 K3P6).
+        ; A FAIL THAT WAS NOT OFFERED IS ABORT, as DOS makes it: a Fail
+        ; to the echo's question ends the program, as MS-DOS 6.22's does
+        ; and the kernel's (crit_allowed).  It lost the character alone
+        ; until 2026-12-09.
         cmp     al,CRA_FAIL
         jbe     rcr_known
         mov     al,CRA_ABORT
 rcr_known:
         cmp     al,CRA_RETRY
         je      rcr_out
+        or      al,al                   ; Ignore, where it was offered, or
+        jnz     rcr_noign               ; a character device's (rd_ccrit)
+        test    byte ptr [cr24_ah],0A0h
+        jnz     rcr_out
+rcr_noign:
         cmp     al,CRA_ABORT
-        jne     rcr_fail
+        je      rcr_abort
+        test    byte ptr [cr24_ah],CEA_FAIL
+        jnz     rcr_fail
+rcr_abort:
         or      byte ptr [rd_cerr],RCE_ABORT
 rcr_fail:
         or      byte ptr [rd_cerr],RCE_FAILED
@@ -1067,6 +1039,10 @@ cr24_ds       dw  0
 cr24_es       dw  0
 cr24_ss       dw  0
 cr24_sp       dw  0
+rcr_net       dw  0                     ; rd_ncrit's AX
+rcr_isnet     db  0                     ; 1: rd_ncrit or rd_ccrit asked
+rcr_hdp       dw  0                     ; ...with this header (BP:SI;
+                                        ; ours: the segment is CS)
 
 ;=====================================================================
 ; rd_norm - ES:BX made the same address with BX below 16, so that a
@@ -1504,7 +1480,7 @@ fn36:
         call    net_drive               ; a redirector's drive: it says
         jnz     f36_net                 ; (110Ch, DOS's DISK_INFO)
         call    rd_getvol
-        jc      f36_bad
+        jc      f36_bdrv                ; (59h's 15: RMDEV3.INC)
 
         movzx   ax,byte ptr [si+VOL_SPC]
         mov     [bp+F_AX],ax
@@ -1528,7 +1504,7 @@ f36_bad:
         jmp     i21_ok                  ; 36h says no with FFFFh, not carry
 f36_net:
         call    net_dinfo               ; -> AL, AH, BX, CX, DX
-        jc      f36_bad
+        jc      f36_nbad                ; FFFFh, and 59h the reason (RMNET3)
         xor     ah,ah                   ; AH was the media byte
         mov     [bp+F_AX],ax
         mov     [bp+F_BX],dx            ; free

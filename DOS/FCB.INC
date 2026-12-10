@@ -1603,7 +1603,7 @@ fcb_ok:
 fcb_deny:                               ; a caller's FCB or DTA that is not
         mov     ax,ERR_ACCESS           ; all its own - see fcb_get
 fcb_fail:                               ; AX = the reason, for 59h
-        mov     word ptr [last_err],ax
+        call    err_note
         mov     byte ptr [ebp+F_EAX],0FFh
         jmp     i21_ok
 _DOS    ENDS

@@ -101,6 +101,7 @@ FL_ZF       EQU 0040h
 CEA_WRITE   EQU 01h                     ; AH: a write
 CEA_FAIL    EQU 08h                     ; ...the handler may answer Fail
 CEA_RETRY   EQU 10h                     ; ...or Retry
+CEA_IGNORE  EQU 20h                     ; ...or Ignore
 CRA_IGNORE   EQU 0                       ; the answers, in AL
 CRA_RETRY    EQU 1
 CRA_ABORT    EQU 2
@@ -300,6 +301,8 @@ IFDEF RMDOS_MARK
         call    rd_vmark
 ENDIF
         mov     word ptr [h_why],RMW_EXIT
+        call    rd_cctab                ; the cache's way in: RMDOS's own
+                                        ; stand-ins until rd_ccattach
 IFDEF DBG_LPT
         call    rdbg_init               ; somewhere low to write from - see
         call    rdbg_saveframe0         ; RMDBG.INC, and v0.51
@@ -419,7 +422,7 @@ IFDEF DBG_LPT
         call    rdbg_mark
 ENDIF
         call    rx_init                 ; extended memory, and the A20 gate
-        call    cm_init                 ; and the sector cache out of it,
+        call    rd_ccattach             ; and RMCACHE.SYS's cache out of it,
                                         ; BEFORE Windows counts what is left
 IFDEF RMDOS_E9
         call    e9_mcbs                 ; where we are, and what else is
@@ -1276,13 +1279,14 @@ i23:
         mov     ax,4C00h
         int     21h
 
-;--- 29h - fast console write.  AL = the character -------------------
+;--- 29h - fast console write.  AL = the character, as it is: a TAB is
+;--- its glyph, as MS-DOS 6.22's (KERN3\src\K3TAB.ASM) --------------
 i29:
         push    ax
         push    bx
         push    dx
         mov     dl,al
-        call    con_out
+        call    con_raw
         pop     dx
         pop     bx
         pop     ax
@@ -1538,6 +1542,9 @@ i21_bad:
         mov     byte ptr [bp+F_AX],0
 
 i21_out:
+        ; A REDIRECTOR'S REFUSAL IS ANSWERED IN THE CALL'S OWN WORDS, and
+        ; 59h keeps the redirector's code (rd_netout, RMINFO.INC).
+        call    rd_netout
         ; A DISK THE USER ANSWERED FAIL ABOUT: the call fails, whatever
         ; its handler went on to say - see i21_cfail.  And an Abort ends
         ; the program, there and then, and does not come back here.
@@ -1858,7 +1865,7 @@ i21_fail:                               ; AX = the error code
 ;=====================================================================
 i21_tab:
         dw  fn00,      fn01,      fn02,      i21_unsup   ; 00-03
-        dw  i21_unsup, i21_unsup, fn06,      fn07        ; 04-07
+        dw  fn04,      fn05,      fn06,      fn07        ; 04-07
         dw  fn08,      fn09,      fn0A,      fn0B        ; 08-0B
         dw  fn0C,      fn0D,      fn0E,      i21_unsup   ; 0C-0F
         dw  i21_unsup, i21_unsup, i21_unsup, fn13        ; 10-13
@@ -1876,7 +1883,8 @@ i21_tab:
         dw  fn40,      fn41,      fn42,      fn43        ; 40-43
         dw  fn44,      fn45,      fn46,      fn47        ; 44-47
         dw  fn48,      fn49,      fn4A,      fn4B        ; 48-4B
-        dw  fn4C,      fn4D,      fn4E,      fn4F        ; 4C-4F
+        dw  fn4C,      fn4D,      r4_dev,    fn4F        ; 4C-4F (r4_dev:
+                                                         ; RMDEV3.INC)
         dw  fn50,      fn51,      fn52,      i21_unsup   ; 50-53
         dw  fn54,      fn55,      fn56,      fn57        ; 54-57
         dw  fn58,      fn59,      fn5A,      fn5B        ; 58-5B
@@ -1948,8 +1956,9 @@ rs_done:
 
         INCLUDE RMXMS2.INC              ; extended memory, second part: the
                                         ; entry, the calls, the block move
-        INCLUDE RMCACHE.INC             ; after it: the sector cache lives in
-                                        ; that memory and moves through it
+        INCLUDE RMCLINK.INC             ; the way to RMCACHE.SYS, the sector
+                                        ; cache - a file of its own since
+                                        ; 2026-12-09 (RMCACHE.ASM)
         INCLUDE RMBRG.INC               ; the way into the parked kernel from
                                         ; real mode - the net letters under
                                         ; Windows in standard mode (RMNET2's
@@ -1959,6 +1968,14 @@ rs_done:
         INCLUDE RMXOPEN.INC             ; 6Ch, the extended open - behind the
                                         ; slots because the room is here
         INCLUDE RMNET3.INC              ; ...and the net server's newer calls
+        INCLUDE RMDEV3.INC              ; a device's name in a directory,
+                                        ; PRN and AUX (2026-12-08); 59h and
+                                        ; what the critical error tells it
+        INCLUDE RMIOCTL.INC             ; 44h (RMFILE2.INC's until 2026-12-09)
+        INCLUDE RMCON2.INC              ; 04h, 05h, 09h and 0Ah's editor, and
+                                        ; output through handle 1 as DOS
+                                        ; cooks it - behind the slots, where
+                                        ; the room is (2026-12-10)
         INCLUDE RMIMG.INC               ; MOUNTed images' sectors, the rows
                                         ; to Z:, and the volume table
 IFDEF RMDOS_E9
@@ -1991,6 +2008,10 @@ rd_drive    db  0
 rd_ncds     db  LASTDRIVE               ; letters there are, LASTDRIVE= as
                                         ; MS-DOS counts it (rd_sysinit)
 rd_lasterr  dw  0
+rd_f59      db  0Dh, 01h                ; 59h's class and locus for 83: the
+                                        ; failed critical error's (rd_crit)
+rd_netcf    db  0                       ; a redirector refused in this call
+                                        ; (net_call; rd_netout at i21_out)
 rd_verify   db  0
 rd_brkchk   db  0                       ; BREAK: 33h, and RMHF_BREAK at entry
 rd_charco   dw  0                       ; characters out, for con_outchk
@@ -2026,24 +2047,22 @@ rd_stkpsp   dw  RD_STKLVL dup (0)
 ;--- included where linear 10000h falls - see the note there.
 
 ;--- THE END OF THE IMAGE, and the start of the room rd_layout lays the
-;--- file table out in, with the sector cache's tables after it.  It has
-;--- to hold the most FILES= can ask for and an RMC_TAILKB cache's
-;--- tables, because that is what RMDOS.INC promises the kernel:
-;--- park_cmparas reserves no block of their own below it.
+;--- file table out in.  It has to hold the most FILES= can ask for.
+;--- The sector cache's tables were after the file table until
+;--- 2026-12-09, and are RMCACHE.SYS's own now, in its own block.
 rd_imgend:
 IFDEF RD_STKFLOAT
-;--- A TRACE BUILD (2026-11-21) is bigger than the room for a 2M cache's
-;--- tables allows, and the big ones had stopped assembling.  What
-;--- one has to have room for is a file table of DOS's floor: rd_layout
+;--- A TRACE BUILD (2026-11-21) has more image than the room after it
+;--- once allowed, and the big ones had stopped assembling.  What one
+;--- has to have room for is a file table of DOS's floor: rd_layout
 ;--- gives a trace build as many entries as there is room for, if that
-;--- is fewer than FILES= says, and cm_place gives the cache as many as
-;--- are left - none, with the LPT trace's sixteen kilobytes aboard.
+;--- is fewer than FILES= says.
 IF (rd_imgend - h_sig) + RMH_BASE + 15 + 12 + (SFT_MIN + 1) * SFT_LEN GT RD_TAILEND
         .ERR    <RMDOS.ASM: no room after a trace build's image for a file table of SFT_MIN entries>
 ENDIF
 ELSE
-IF (rd_imgend - h_sig) + RMH_BASE + 15 + 12 + (SFT_MAX + 1) * SFT_LEN + RMC_HEAD + (RMC_TAILKB / 4) * RMC_ENTLEN GT RD_TAILEND
-        .ERR    <RMDOS.ASM: the room after the image is too small for FILES= and an RMC_TAILKB cache>
+IF (rd_imgend - h_sig) + RMH_BASE + 15 + 12 + (SFT_MAX + 1) * SFT_LEN GT RD_TAILEND
+        .ERR    <RMDOS.ASM: the room after the image is too small for FILES=>
 ENDIF
 ENDIF
 

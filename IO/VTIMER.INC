@@ -413,7 +413,11 @@ tk_hooks        dd      TK_MAX dup(0)
 ; step forward of nearly a day - moves the count by the time that
 ; really passed, and a park that spans midnight and lasts more than an
 ; hour with no driver asking still counts (2026-12-07; until then the
-; first was a day forward and the second no time).  Without a chip
+; first was a day forward and the second no time).  A step forward of a
+; second to an hour goes no further than the chip (ck_cap), and the
+; whole days the chip saw go by are added at the end of the park
+; (ck_days) - 2026-12-08: until then 40:6C set forward was counted, and
+; a park of days with nobody asking was less than a day.  Without a chip
 ; reading - no chip, or it was set back meanwhile - the rule above.
 ;
 ; THE FINE TIME is that count with the timer's own counter beside it:
@@ -436,7 +440,17 @@ ck_svc:
         je      ckq_fine
         cmp     al,CKF_SETBIOS
         je      cks_set
+        cmp     al,CKF_PARKSET
+        je      cks_pset
         stc
+        ret
+
+; CKF_PARKSET - EDX = where the parked DOS says the clock was set (a
+; byte, CK_CLKSET), or 0.  Read at the end of the next park (ck_days).
+; Everything preserved.
+cks_pset:
+        mov     dword ptr [ck_setp],edx
+        clc
         ret
 
 ; CKF_COUNT -> EAX = the count.  Everything else preserved.
@@ -600,16 +614,149 @@ ck_follow:
         jmp     short cfw_long
 cfw_fwd:
         cmp     eax,CKF_HOUR
-        jbe     cfw_on
+        jbe     cfw_short
 cfw_long:
         cmp     byte ptr [ck_parked],0
         je      cfw_on
         call    ck_judge
+        jmp     short cfw_on
+cfw_short:
+        ; A STEP FORWARD OF A SECOND TO AN HOUR, WHILE PARKED, is held to
+        ; what the clock chip says (ck_cap): 40:6C set forward - INT
+        ; 1Ah/01h - is not time, and until 2026-12-08 it was counted.  A
+        ; step of under a second, the drivers' every look, reads no chip.
+        cmp     byte ptr [ck_parked],0
+        je      cfw_on
+        cmp     eax,CK_CAPMIN
+        jbe     cfw_on
+        call    ck_cap
 cfw_on:
         mov     dword ptr [ck_bios],edx
         add     dword ptr [ck_mono],eax
         pop     edx
         pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; ck_cap - parked, 40:6C one to CKF_HOUR ticks on: EAX = that step ->
+;          EAX = no more than leaves the count CK_SLACK ahead of what
+;          the clock chip says has passed since the park.  A chip now
+;          behind the count by more than that was set back (TIME in a
+;          DOS box): it is not believed again until the next park, and
+;          the step stands.  No chip reading: the step stands.
+;          Interrupts off.  Everything else preserved.
+;---------------------------------------------------------------------
+CK_CAPMIN       EQU     18              ; ticks: a second
+CK_SLACK        EQU     37              ; ticks: two seconds, the chip's
+                                        ; whole seconds and the two
+                                        ; crystals' difference
+
+ck_cap:
+        cmp     byte ptr [ck_rtcok],0
+        je      ccp_ret
+        push    ecx
+        push    edx
+        mov     ecx,eax                 ; the step
+        call    ck_chiptk               ; -> EAX = the chip's ticks since
+        jc      ccp_keep                ; the park, EDX = counted since
+        add     eax,CK_SLACK
+        sub     eax,edx                 ; how far the count may go on
+        jb      ccp_setback
+        cmp     eax,ecx
+        jbe     ccp_out                 ; less than 40:6C says: the chip's
+ccp_keep:
+        mov     eax,ecx
+ccp_out:
+        pop     edx
+        pop     ecx
+ccp_ret:
+        ret
+ccp_setback:
+        mov     byte ptr [ck_rtcok],0
+        jmp     short ccp_keep
+
+;---------------------------------------------------------------------
+; ck_chiptk - parked, the chip read at the park: EAX = the ticks the
+;             clock chip says have passed since the park, EDX = the ticks
+;             counted since; CF if the chip cannot be read now, or says
+;             it went back or forward by years.  Interrupts off.  ECX
+;             preserved.
+;---------------------------------------------------------------------
+ck_chiptk:
+        call    rtc_secs
+        jc      cct_out
+        sub     eax,dword ptr [ck_rtc0]
+        jb      cct_out
+        cmp     eax,CK_RTCMAX
+        ja      cct_bad
+        push    ecx
+        mov     edx,TICKS_PER_DAY       ; seconds to ticks
+        mul     edx
+        mov     ecx,86400
+        div     ecx
+        pop     ecx
+        mov     edx,dword ptr [ck_mono]
+        sub     edx,dword ptr [ck_pmono]
+        clc
+cct_out:
+        ret
+cct_bad:
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; ck_days - the park is over (ck_park AL = 1): days the count did not
+;           see.  A park longer than a day with nobody asking in it
+;           counted only what 40:6C moved, less than a day, though days
+;           went by (until 2026-12-08).  When the chip says at least an
+;           hour more than is counted, and the two agree on the time of
+;           day - the difference is whole days, give or take CK_TODSLOP -
+;           the whole days are added.  A difference that is not whole
+;           days is a clock that was set, and is left.  Interrupts off.
+;           Everything preserved.
+;
+; WHAT IT CANNOT TELL APART: DATE set forward in a DOS box while
+; parked moves the chip by whole days and 40:6C not at all, the same as
+; days going by, and is counted as them - the count jumps on, deadlines
+; come early and are renewed.  Counting nothing for real days (before)
+; left them late, which is the worse of the two.
+;---------------------------------------------------------------------
+CK_TODSLOP      EQU     2184            ; ticks: two minutes
+
+ck_days:
+        cmp     byte ptr [ck_rtcok],0
+        je      ckd_ret
+        pushad
+        ; DATE OR TIME SET IN A DOS BOX while parked (RMDOS's RMHF_CLKSET,
+        ; CKF_PARKSET): the chip's days are a clock set, not time
+        mov     eax,dword ptr [ck_setp]
+        or      eax,eax
+        jz      ckd_chip
+        test    byte ptr [eax],CK_CLKSET
+        jnz     ckd_out
+ckd_chip:
+        call    ck_chiptk
+        jc      ckd_out
+        sub     eax,edx                 ; the chip's, less what is counted
+        jbe     ckd_out
+        cmp     eax,CKF_HOUR
+        jb      ckd_out
+        xor     edx,edx
+        mov     ecx,TICKS_PER_DAY
+        div     ecx                     ; EAX = days, EDX = the rest
+        cmp     edx,CK_TODSLOP
+        jbe     ckd_whole
+        cmp     edx,TICKS_PER_DAY - CK_TODSLOP
+        jb      ckd_out                 ; not whole days: a clock set
+        inc     eax                     ; all but a day: one more
+ckd_whole:
+        or      eax,eax
+        jz      ckd_out
+        mul     ecx
+        add     dword ptr [ck_mono],eax
+ckd_out:
+        popad
+ckd_ret:
         ret
 
 ;---------------------------------------------------------------------
@@ -629,18 +776,8 @@ ck_judge:
         push    ecx
         push    edx
         mov     ecx,eax                 ; the step, should the chip not say
-        call    rtc_secs
-        jc      ckj_keep
-        sub     eax,dword ptr [ck_rtc0]
-        jb      ckj_keep
-        cmp     eax,CK_RTCMAX
-        ja      ckj_keep
-        mov     edx,TICKS_PER_DAY       ; seconds to ticks
-        mul     edx
-        mov     ecx,86400
-        div     ecx                     ; EAX = ticks since the park
-        mov     edx,dword ptr [ck_mono]
-        sub     edx,dword ptr [ck_pmono]        ; counted since
+        call    ck_chiptk               ; EAX = the chip's ticks since the
+        jc      ckj_keep                ; park, EDX = counted since
         sub     eax,edx
         jae     ckj_out
         xor     eax,eax
@@ -843,6 +980,8 @@ ck_park:
         ret
 ckp_back:
         call    ck_follow
+        call    ck_days                 ; and the days nobody saw go by
+        mov     dword ptr [ck_setp],0   ; the park's own: told again next time
         mov     byte ptr [ck_parked],0
         popfd
         ret
@@ -856,6 +995,7 @@ ck_parked       db      0               ; 1: the BIOS or Windows counts
 ck_rtcok        db      0               ; 1: the chip was read at the park,
 ck_rtc0         dd      0               ; ...saying this (rtc_secs)
 ck_pmono        dd      0               ; the count at the park
+ck_setp         dd      0               ; CKF_PARKSET's byte, or 0
 
 ;=====================================================================
 ; IO_WINDOW - a driver waiting on its hardware lets the clock in.

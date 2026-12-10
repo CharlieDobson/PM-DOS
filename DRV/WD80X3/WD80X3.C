@@ -7,8 +7,11 @@
  * these boards map the chip's RAM into a window of the machine's memory
  * and the driver reads and writes it directly.  That makes the chip
  * programming the NE2000's and the packet moves plain memory copies.
- * 86Box offers the WD8003E, WD8003EB and WD8013EBT; this is proved on
- * its WD8013EBT and WD8003E.
+ * 86Box offers the WD8003E, WD8003EB and WD8013EBT.  What is known
+ * (2026-12-08): on 86Box's WD8013EBT and WD8003E it loads, finds the
+ * board and sends, and receives nothing - every frame that comes in
+ * counts as a receive error, the same with the driver before DP8390.C;
+ * it has never been run on a real board.
  *
  * FINDING IT.  The board's control registers are at an ISA port (0x280,
  * 0x300, 0x240, 0x340...) and bytes 8-15 there carry the station address,

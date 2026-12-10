@@ -27,7 +27,9 @@
 CPI_NAME        EQU     0
 CPI_MODE        EQU     PATH_MAX
 CPI_PLUS        EQU     PATH_MAX + 1
-CPI_LEN         EQU     PATH_MAX + 2
+CPI_QUOTED      EQU     PATH_MAX + 2    ; 1: made through 716Ch (lfn_create)
+CPI_XBIN        EQU     PATH_MAX + 3    ; 1: /B was typed for it
+CPI_LEN         EQU     PATH_MAX + 4
 CP_MAXITEMS     EQU     12
 
 CPM_ASCII       EQU     0
@@ -45,6 +47,10 @@ cmd_copy:
         mov     word ptr [cp_count],0
         mov     byte ptr [cp_curmode],CPM_UNSET
         mov     byte ptr [cp_pendplus],0
+        mov     byte ptr [cp_anyplus],0
+        mov     byte ptr [cp_comma],0
+        mov     byte ptr [fn_net],0
+        mov     byte ptr [cp_nocount],0
         mov     byte ptr [cp_verify],0
         mov     byte ptr [cp_lastfile],0
         ; asked about overwriting: at the prompt yes, in a batch file no
@@ -112,24 +118,64 @@ cpy_unjnext:
         jmp     cpy_unj
 cpy_unjdone:
         cmp     dx,1
-        jbe     cpy_dest
+        jbe     cpy_touchq
         mov     si,OFFSET msg_toomany
         call    puts_err
         jmp     cp_quit
+cpy_touchq:
+        ; "COPY A+,," - the commas standing for the sources and the
+        ; destination that are not there - gives A the date and time of
+        ; now, as MS-DOS 6.22 and Windows 98 do (measured 2026-12-08: A is
+        ; listed, "1 file(s) copied").  "COPY A+" alone is A onto itself,
+        ; and refused as that.  This took both as A onto itself.
+        cmp     word ptr [cp_n],1
+        jne     cpy_dest
+        mov     al,[cp_pendplus]
+        and     al,[cp_comma]
+        jz      cpy_dest
+        xor     ax,ax
+        call    cp_item
+        mov     si,bx
+        call    has_wild
+        jc      cpy_dest                ; a pattern: as before
+        jmp     cp_touch
 cpy_dest:
-        ; the destination is the last name, if there are two or more
-        ; and the last is not joined on with '+'
+        ; THE DESTINATION IS THE LAST NAME, when an item after the first
+        ; stands without a '+' before it - and the sources are the ones
+        ; before that item: "COPY A B+C" copies A to C and reads neither B
+        ; nor C, "COPY A+B C+D" joins A and B into D, as MS-DOS 6.22 and
+        ; Windows 98 copy them (measured 2026-12-08).  Only a last name
+        ; standing alone was taken, and "COPY A B+C" appended B and C to A.
         mov     word ptr [cp_dest],-1
         mov     ax,[cp_n]
         mov     [cp_nsrc],ax
-        cmp     ax,2
-        jb      cpy_nodest
-        dec     ax
+        mov     cx,1
+cpy_dfind:
+        cmp     cx,[cp_n]
+        jae     cpy_nodest
+        mov     ax,cx
         call    cp_item                 ; BX -> item AX
         cmp     byte ptr [bx+CPI_PLUS],0
-        jne     cpy_nodest
+        je      cpy_dfound
+        inc     cx
+        jmp     cpy_dfind
+cpy_dfound:
+        mov     [cp_nsrc],cx
+        mov     ax,[cp_n]
+        dec     ax
         mov     [cp_dest],ax
-        mov     [cp_nsrc],ax
+        ; A '\' AFTER A DIRECTORY THAT IS NOT A ROOT is refused, as MS-DOS
+        ; 6.22 and Windows 98 refuse "COPY A.TXT OUT\" (measured 2026-12-08,
+        ; OUT there or not, \X\OUT\, C:OUT\, ..\, SUB\\, a pattern or a '+'
+        ; before it, "Long Dir\" quoted): "Invalid directory", and no count.
+        ; "\", "X:\" and "OUT\." are places.  Until then OUT\ was OUT.
+        call    cp_item                 ; BX -> the destination
+        mov     si,bx
+        call    cp_tailbs
+        jnc     cpy_nodest
+        mov     si,OFFSET msg_baddir
+        call    puts_err
+        jmp     cp_quit
 cpy_nodest:
         ; a concatenation?  Any '+' among the sources...
         mov     byte ptr [cp_concat],0
@@ -180,6 +226,8 @@ cpy_mloop:
         jae     cpy_mdone
         mov     ax,cx
         call    cp_item
+        cmp     byte ptr [bx+CPI_MODE],CPM_BINARY       ; /B typed for it
+        sete    byte ptr [bx+CPI_XBIN]                  ; (a device: cp_devsrc)
         cmp     byte ptr [bx+CPI_MODE],CPM_UNSET
         jne     cpy_mnext
         mov     [bx+CPI_MODE],dl
@@ -212,6 +260,10 @@ cpy_done:
         xor     dl,dl
         int     21h
         call    work_free
+        cmp     byte ptr [fn_net],0     ; a network server that is gone: its
+        jne     cp_quit                 ; message and no count, as 6.22
+        cmp     byte ptr [cp_nocount],0 ; nor after "Path not found"
+        jne     cp_quit
         mov     eax,0
         mov     ax,[cp_count]
         mov     bx,9
@@ -220,6 +272,90 @@ cpy_done:
         call    puts
 cp_quit:
         ret
+
+;---------------------------------------------------------------------
+; cp_touch - "COPY A+,,": item 0 (at BX) is listed and given the date and
+;            time of now, and the count said.  As text (no /B) it ends in
+;            one ^Z - the one there, or one put on the end - as 6.22
+;            leaves it (COPY D.TXT+,, made 5 bytes 6, COPY /B E.TXT+,,
+;            kept 5; measured 2026-12-08).  Reached by a jump from
+;            cmd_copy, and returns for it.
+;---------------------------------------------------------------------
+cp_touch:
+        mov     al,[bx+CPI_MODE]
+        cmp     al,CPM_UNSET            ; a '+' line: text unless /B said
+        jne     ct_mode
+        mov     al,CPM_ASCII
+ct_mode:
+        mov     [cp_dmode],al
+        mov     si,bx
+        mov     di,OFFSET cp_to
+        call    strcpy
+        mov     byte ptr [cp_append],1  ; opened where it ends, back over a
+        mov     byte ptr [cp_opened],0  ; ^Z when it is text (cpj_open)
+        call    cpj_open
+        jnc     ct_open
+        mov     si,OFFSET msg_fnf2      ; "File not found - A.TXT"
+        call    puts_err
+        mov     si,OFFSET cp_to
+        call    puts_err
+        call    crlf_err
+        jmp     short ct_count
+ct_open:
+        mov     si,OFFSET cp_to
+        call    puts
+        call    crlf
+        ; AN EMPTY A: "0 file(s) copied", and A is DELETED, as 6.22 and
+        ; Windows 98 do it (measured 2026-12-08; the owner: "match 6.22 and
+        ; 98").
+        cmp     dword ptr [cp_wrote],0
+        jne     ct_full
+        call    cp_closedst
+        mov     dx,OFFSET cp_to
+        call    del_nokeep
+        jmp     short ct_count
+ct_full:
+        cmp     byte ptr [cp_dmode],CPM_ASCII
+        jne     ct_stamp
+        call    cp_ctlz
+ct_stamp:
+        mov     ah,2Ah                  ; CX = year, DH = month, DL = day
+        int     21h
+        sub     cx,1980
+        shl     cx,9
+        xor     ax,ax
+        mov     al,dh
+        shl     ax,5
+        or      cx,ax
+        xor     dh,dh
+        or      cx,dx
+        push    cx                      ; the date
+        mov     ah,2Ch                  ; CH = hour, CL = minute, DH = second
+        int     21h
+        xor     ax,ax
+        mov     al,ch
+        shl     ax,11
+        xor     ch,ch
+        shl     cx,5
+        or      ax,cx
+        mov     cl,dh
+        xor     ch,ch
+        shr     cx,1
+        or      ax,cx
+        mov     cx,ax                   ; CX = the time
+        pop     dx                      ; DX = the date
+        mov     bx,[h_dst]
+        mov     ax,5701h
+        int     21h
+        call    cp_closedst
+        mov     word ptr [cp_count],1
+ct_count:
+        mov     eax,0
+        mov     ax,[cp_count]
+        mov     bx,9
+        call    put_num
+        mov     si,OFFSET msg_copied
+        jmp     puts
 
 ; cp_item - AX = an item's number; BX -> it
 cp_item:
@@ -238,13 +374,22 @@ cp_item:
 ;            printed) if a switch is not one or there are too many.
 ;---------------------------------------------------------------------
 cp_parse:
-        call    skip_dl
-        mov     al,[si]
-        or      al,al
+        mov     al,[si]                 ; past the delimiters - noting a ','
+        or      al,al                   ; after a '+': "COPY A+,," (cmd_copy)
         jz      cpa_done
+        call    is_dl
+        jne     cpa_atitem
+        inc     si
+        cmp     al,','
+        jne     cp_parse
+        mov     al,[cp_pendplus]
+        or      [cp_comma],al
+        jmp     cp_parse
+cpa_atitem:
         cmp     al,'+'
         jne     cpa_notplus
         inc     si
+        mov     byte ptr [cp_anyplus],1
         mov     byte ptr [cp_pendplus],1
         mov     byte ptr [cp_lastfile],0
         jmp     cp_parse
@@ -252,9 +397,9 @@ cpa_notplus:
         cmp     al,'/'
         je      cpa_switch
         ; a name, up to a delimiter, a '+', a '/' or a ':' past its
-        ; second character - and in a batch file none of those inside
-        ; quotes, which may be anywhere in it and are dropped (get_arg's
-        ; rule): COPY "A.TXT" + "B.TXT" "Joined File.TXT"
+        ; second character - and none of those inside quotes, which may
+        ; be anywhere in it and are dropped (get_arg's rule): COPY
+        ; "A.TXT" + "B.TXT" "Joined File.TXT"
         mov     ax,[cp_n]
         cmp     ax,CP_MAXITEMS
         jae     cpa_toomany
@@ -266,8 +411,6 @@ cpa_name:
         mov     al,[si]
         or      al,al
         jz      cpa_nend
-        cmp     byte ptr [bat_quotes],0
-        je      cpa_unq
         cmp     al,'"'
         jne     cpa_qin
         xor     dl,1
@@ -301,13 +444,21 @@ cpa_unq:
 cpa_take:
         inc     si
         cmp     cx,PATH_MAX - 1
-        jae     cpa_name
+        jae     cpa_cut
         mov     [di],al
         inc     di
         inc     cx
         jmp     cpa_name
+cpa_cut:
+        ; NO ROOM FOR THE REST: the last character becomes a '"', which
+        ; no DOS takes in a name, so the item fails as a whole (get_arg's
+        ; ga_cut).  It was cut short and used - a copy into some other
+        ; file than the one typed.
+        mov     byte ptr [di-1],'"'
+        jmp     cpa_name
 cpa_nend:
         mov     byte ptr [di],0
+        mov     [bx+CPI_QUOTED],dh
         or      dh,dh                   ; a quoted name: its 8.3 form, for
         jz      cpa_named               ; the source's 4Eh (q_short)
         push    si
@@ -453,11 +604,26 @@ cp_plain:
         call    cp_item
         mov     al,[bx+CPI_MODE]
         mov     [cp_smode],al
+        mov     al,[bx+CPI_XBIN]
+        mov     [cp_sxbin],al
         mov     si,bx
         mov     di,OFFSET cp_src
         call    strcpy
-        ; a directory as the source is everything in it
-        mov     byte ptr [cp_show],0
+        ; "COPY SUB\ X": "Path not found", and no count, as 6.22 says it
+        ; (measured 2026-12-08); this copied SUB\*.*
+        mov     si,OFFSET cp_src
+        call    cp_tailbs
+        jnc     cpp_srcbs
+        mov     si,OFFSET msg_pathnf
+        call    puts_err
+        mov     byte ptr [cp_nocount],1
+        ret
+cpp_srcbs:
+        ; a directory as the source is everything in it; the names are
+        ; shown for a pattern, a directory, or a '+' on the line ("COPY A
+        ; B+C" lists A, as MS-DOS 6.22 does)
+        mov     al,[cp_anyplus]
+        mov     [cp_show],al
         mov     si,OFFSET cp_src
         call    has_wild
         jnc     cpp_nowild
@@ -475,10 +641,13 @@ cpp_srcok:
         ; the destination, and what kind
         mov     byte ptr [cp_dst],0
         mov     byte ptr [cp_dmode],CPM_BINARY
+        mov     byte ptr [cp_dq],0
         mov     ax,[cp_dest]
         cmp     ax,-1
         je      cpp_dstkind
         call    cp_item
+        mov     al,[bx+CPI_QUOTED]
+        mov     [cp_dq],al
         mov     al,[bx+CPI_MODE]
         mov     [cp_dmode],al
         mov     si,bx
@@ -522,6 +691,9 @@ cpp_go:
         mov     ah,4Eh
         int     21h
         jnc     cpp_each
+        mov     si,OFFSET cp_src
+        call    fail_note               ; a network server that is gone
+        jc      cpp_stop
         mov     si,OFFSET msg_fnf2
         call    puts_err
         xor     ax,ax
@@ -570,6 +742,8 @@ cpp_notsame:
 cpp_copy:
         call    cp_file
         jc      cpp_stop
+        cmp     byte ptr [cp_made],0    ; an empty file: listed, not counted
+        je      cpp_next
         inc     word ptr [cp_count]
 cpp_next:
         call    set_dta
@@ -717,8 +891,12 @@ cp_file:
         mov     ax,3D00h
         int     21h
         jnc     cpf_src
+        mov     si,OFFSET cp_from
+        call    fail_note               ; a network server that is gone
+        jc      cpf_nosrc
         mov     si,OFFSET msg_notfound
         call    puts_err
+cpf_nosrc:
         stc
         ret
 cpf_src:
@@ -728,13 +906,14 @@ cpf_src:
         mov     [cp_srcdev],al
         or      al,al
         jz      cpf_srcmode
+        call    cp_devbin               ; /B typed for a device: refused
+        jc      cpf_binread
         mov     byte ptr [cp_smode],CPM_ASCII   ; a device is text
 cpf_srcmode:
         mov     byte ptr [cp_wfail],0
         mov     dx,OFFSET cp_to
-        xor     cx,cx
-        mov     ah,3Ch
-        int     21h
+        mov     al,[cp_dq]              ; a quoted destination: 716Ch
+        call    lfn_create
         jnc     cpf_dst
         mov     si,OFFSET cp_to         ; answered Fail: "Stopped by Fail -
         call    fail_note               ; A:\CONFIG.SYS", as 6.22 names it
@@ -747,14 +926,38 @@ cpf_srcmode:
 cpf_said:
         stc
         ret
+cpf_binread:
+        call    cp_closesrc
+        stc
+        ret
 cpf_dst:
         mov     [h_dst],ax
         mov     bx,ax
         call    cp_isdev
         mov     [cp_dstdev],al
+        mov     dword ptr [cp_wrote],0
+        mov     byte ptr [cp_made],0
         mov     al,[cp_smode]
         call    cp_pump
         jc      cpf_full
+        ; NOTHING WRITTEN, NOTHING MADE: a copy of an empty file or of NUL
+        ; leaves no destination - one that was there goes too - and is
+        ; not counted, as MS-DOS 6.22 and Windows 98 do it (measured
+        ; 2026-12-08: COPY E.TXT X.TXT, COPY NUL X.TXT, COPY E.TXT X /A:
+        ; "0 file(s) copied" and no X).  It was made, and counted.
+        cmp     dword ptr [cp_wrote],0
+        jne     cpf_made
+        call    cp_closedst
+        call    cp_closesrc
+        cmp     byte ptr [cp_dstdev],0  ; a device is left alone
+        jne     cpf_nothing
+        mov     dx,OFFSET cp_to
+        call    del_nokeep
+cpf_nothing:
+        clc
+        ret
+cpf_made:
+        mov     byte ptr [cp_made],1
         cmp     byte ptr [cp_dmode],CPM_ASCII
         jne     cpf_stamp
         call    cp_ctlz
@@ -843,6 +1046,53 @@ cp_closedst:
 ccd_out:
         ret
 
+; cp_tailbs - CF when the name at SI ends in a '\' that is not a root's
+;             own ("\", "X:\"): "OUT\", "..\", "SUB\\".  As a destination
+;             MS-DOS 6.22 refuses it "Invalid directory", as a source
+;             "Path not found" (measured 2026-12-08).  Every register kept.
+cp_tailbs:
+        push    cx
+        push    di
+        call    strlen
+        jcxz    ctb_no
+        mov     di,si
+        add     di,cx
+        cmp     byte ptr [di-1],'\'
+        jne     ctb_no
+        cmp     cx,1
+        je      ctb_no                  ; "\"
+        cmp     cx,3
+        jne     ctb_yes
+        cmp     byte ptr [si+1],':'
+        je      ctb_no                  ; "X:\"
+ctb_yes:
+        stc
+        jmp     short ctb_out
+ctb_no:
+        clc
+ctb_out:
+        pop     di
+        pop     cx
+        ret
+
+; cp_devbin - the source is a device: CF, and the message said, when /B
+;             was typed for it ([cp_sxbin]).  A device is read as text, to
+;             its ^Z; MS-DOS 6.22 and Windows 98 refuse "COPY /B NUL X"
+;             (measured 2026-12-08), and a binary read of CON would never
+;             end.  The COPY ends there, with its count.
+cp_devbin:
+        cmp     byte ptr [cp_sxbin],0
+        je      cdb_ok
+        push    si
+        mov     si,OFFSET msg_binread
+        call    puts_err
+        pop     si
+        stc
+        ret
+cdb_ok:
+        clc
+        ret
+
 ; cp_isdev - AL = 1 if handle BX is a device
 cp_isdev:
         mov     ax,4400h
@@ -902,6 +1152,10 @@ cpu_write:
         pop     ds
         pop     cx
         jc      cpu_wfail
+        push    eax                     ; something written (cp_file,
+        movzx   eax,ax                  ; cpj_end: a destination with
+        add     [cp_wrote],eax          ; nothing in it is not kept)
+        pop     eax
         cmp     ax,cx
         jb      cpu_full
 cpu_wrote:
@@ -956,6 +1210,8 @@ cp_join:
         mov     byte ptr [cp_append],1
 cpj_named:
         call    cp_item
+        mov     al,[bx+CPI_QUOTED]
+        mov     [cp_dq],al
         mov     al,[bx+CPI_MODE]
         mov     [cp_dmode],al
         mov     si,bx
@@ -1000,6 +1256,8 @@ cpj_item:
         call    cp_item
         mov     al,[bx+CPI_MODE]
         mov     [cp_smode],al
+        mov     al,[bx+CPI_XBIN]
+        mov     [cp_sxbin],al
         mov     si,bx
         mov     di,OFFSET cp_src
         call    strcpy
@@ -1016,7 +1274,11 @@ cpj_srcok:
         xor     cx,cx
         mov     ah,4Eh
         int     21h
-        jc      cpj_inext
+        jnc     cpj_file
+        xor     si,si                   ; a source not there is passed over
+        call    fail_note               ; in silence, but a network server
+        jnc     cpj_inext               ; that is gone ends the join
+        jmp     cpj_end
 cpj_file:
         mov     si,OFFSET cp_src
         mov     di,OFFSET cp_from
@@ -1033,18 +1295,24 @@ cpj_file:
         mov     di,OFFSET cp_dtrue
         call    stricmp
         jne     cpj_copy
-        cmp     byte ptr [cp_append],0
-        je      cpj_lost
-        cmp     word ptr [cp_i],0
+        ; THE DESTINATION AMONG THE SOURCES.  The first file of the join
+        ; is appended to - "COPY A+B", but "COPY A+B A" and "COPY ?.TXT
+        ; A.TXT" too, as MS-DOS 6.22 does (measured 2026-12-08); those two
+        ; made A anew, and what was in it was lost.  A later one has been
+        ; written over by then: named, and passed over with the message.
+        cmp     byte ptr [cp_opened],0
         jne     cpj_lost
-        ; the first source, appended to: its name, and that is all
-        mov     si,OFFSET cp_from
+        mov     byte ptr [cp_append],1
+        mov     si,OFFSET cp_from       ; its name, and that is all
         call    puts
         call    crlf
         call    cpj_open
         jc      cpj_fail
         jmp     short cpj_fnext
 cpj_lost:
+        mov     si,OFFSET cp_from
+        call    puts
+        call    crlf
         mov     si,OFFSET msg_lost
         call    puts_err
         jmp     short cpj_fnext
@@ -1064,6 +1332,8 @@ cpj_copy:
         or      al,al
         mov     al,[cp_smode]
         jz      cpj_pump
+        call    cp_devbin               ; /B typed for a device: refused
+        jc      cpj_binread
         mov     al,CPM_ASCII
 cpj_pump:
         call    cp_pump
@@ -1082,6 +1352,23 @@ cpj_inext:
 cpj_end:
         cmp     byte ptr [cp_opened],0
         je      cpj_none
+        ; NOTHING WRITTEN, NOTHING MADE: a join of empty files (or NUL)
+        ; leaves no destination and is not counted, as 6.22 and Windows 98
+        ; do it (measured 2026-12-08: COPY E.TXT+F.TXT J lists E and F,
+        ; "0 file(s) copied", no J).  An EMPTY file appended to goes the
+        ; same way - COPY E+F and E+NOSUCH with E empty delete E in 6.22
+        ; and Windows 98 alike (measured 2026-12-09; the owner: "match 6.22
+        ; and 98"); one that held something counts as written (cpj_open).
+        cmp     dword ptr [cp_wrote],0
+        jne     cpj_some
+        call    cp_closedst
+        cmp     byte ptr [cp_dstdev],0
+        jne     cpj_empty
+        mov     dx,OFFSET cp_to
+        call    del_nokeep
+cpj_empty:
+        ret
+cpj_some:
         cmp     byte ptr [cp_dmode],CPM_ASCII
         jne     cpj_close
         call    cp_ctlz
@@ -1090,7 +1377,12 @@ cpj_close:
         call    cp_closedst
         mov     word ptr [cp_count],1
         ret
+cpj_binread:
+        call    cp_closesrc             ; the COPY ends there, with its count
+        jmp     cpj_end
 cpj_none:
+        cmp     byte ptr [fn_net],0     ; said already (fail_note)
+        jne     cpj_failed
         mov     si,OFFSET msg_notfound
         jmp     puts_err
 cpj_full:
@@ -1098,8 +1390,13 @@ cpj_full:
         mov     si,OFFSET msg_diskfull
         jmp     puts_err
 cpj_fail:
+        mov     si,OFFSET cp_to
+        call    fail_note               ; a network server that is gone
+        jc      cpj_failed
         mov     si,OFFSET msg_denied
         jmp     puts_err
+cpj_failed:
+        ret
 
 ; cpj_open - the destination, opened the first time it is needed: made
 ;            new, or, when appending, opened and wound to its end (back
@@ -1107,6 +1404,7 @@ cpj_fail:
 cpj_open:
         cmp     byte ptr [cp_opened],0
         jne     cpo_ok
+        mov     dword ptr [cp_wrote],0  ; nothing in it yet (cpj_end)
         cmp     byte ptr [cp_append],0
         je      cpo_create
         mov     dx,OFFSET cp_to
@@ -1119,7 +1417,9 @@ cpj_open:
         xor     dx,dx
         mov     ax,4202h
         int     21h
-        mov     cx,dx
+        mov     word ptr [cp_wrote],ax  ; what is there counts as written:
+        mov     word ptr [cp_wrote+2],dx        ; "COPY A+E" keeps A, one
+        mov     cx,dx                   ; file (6.22), an empty A is none
         mov     dx,ax
         or      ax,cx
         jz      cpo_done
@@ -1150,12 +1450,14 @@ cpo_end:
         jmp     short cpo_done
 cpo_create:
         mov     dx,OFFSET cp_to
-        xor     cx,cx
-        mov     ah,3Ch
-        int     21h
+        mov     al,[cp_dq]              ; a quoted destination: 716Ch
+        call    lfn_create
         jc      cpo_bad
         mov     [h_dst],ax
 cpo_done:
+        mov     bx,[h_dst]              ; a device output is never deleted
+        call    cp_isdev                ; (cpj_end)
+        mov     [cp_dstdev],al
         mov     byte ptr [cp_opened],1
 cpo_ok:
         clc
@@ -1174,6 +1476,7 @@ msg_self    db  'File cannot be copied onto itself',13,10,0
 msg_lost    db  'Content of destination lost before copy',13,10,0
 msg_diskfull db 'Insufficient disk space',13,10,0
 msg_fnf2    db  'File not found - ',0
+msg_binread db  'Cannot read a device in binary mode',13,10,0
 
 cp_argp     dw  0
 cp_n        dw  0
@@ -1184,6 +1487,8 @@ cp_srcname  dw  0
 cp_i        dw  0
 cp_curmode  db  0
 cp_pendplus db  0
+cp_anyplus  db  0                       ; a '+' somewhere on the line
+cp_comma    db  0                       ; a ',' after a '+' with no name between
 cp_lastfile db  0
 cp_verify   db  0
 cp_oldverify db 0
@@ -1200,12 +1505,18 @@ cp_eof      db  0
 cp_append   db  0
 cp_opened   db  0
 cp_z        db  0
+cp_dq       db  0                       ; the destination was quoted: 716Ch
+cp_sxbin    db  0                       ; /B typed for the source (cp_devbin)
+cp_made     db  0                       ; cp_file wrote a destination
+cp_nocount  db  0                       ; no "file(s) copied" line after it
+cp_wrote    dd  0                       ; bytes in the destination so far
 cp_wfail    db  0                       ; a write to the destination failed
 cpf_failed  db  0                       ; ...and fail_note said why
 cp_items    db  CP_MAXITEMS * CPI_LEN dup(0)
 cp_src      db  NAME_MAX dup(0)
 cp_dst      db  NAME_MAX dup(0)
-cp_pat      db  16 dup(0)
+cp_pat      db  PATH_MAX dup(0)         ; the destination's name part: an
+                                        ; item's, up to PATH_MAX - 1 (it had 16)
 cp_from     db  NAME_MAX dup(0)
 cp_to       db  NAME_MAX dup(0)
 cp_true1    db  TRUE_MAX dup(0)         ; full names (cp_truename): 60h

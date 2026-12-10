@@ -348,16 +348,32 @@ int sys_ioctl_write( int handle, const void *buf, unsigned int len )
     return result( &regs );
 }
 
+/* 0, or the driver's refusal as 59h gives it (19 + the device's status
+   code: 22 unknown command, 26 not prepared ...).  AX alone will not
+   do: MS-DOS narrows a device's refusal of 440Ch to 5 in AX and leaves
+   the real code to 59h, and PM-DOS does the same since 2026-12-09 -
+   MODE then took PRN's "unknown command" for a plain failure and said
+   nothing where 6.22 says the code page operation is not supported */
 int sys_genioctl( int handle, int cat, int func, void *block )
 {
     REGS regs;
+    int  code;
 
     clear( &regs );
     regs.ebx = (uint32_t)handle;
     regs.ecx = ((uint32_t)cat << 8) | (uint32_t)func;
     regs.edx = (uint32_t)block;
     call21( &regs, 0x440C );
-    return result( &regs );
+    code = result( &regs );
+    if ( code == 0 ) {
+        return 0;
+    }
+    clear( &regs );
+    call21( &regs, 0x5900 );            /* BX = 0 */
+    if ( AX( regs ) != 0 ) {
+        code = (int)AX( regs );
+    }
+    return code;
 }
 
 int sys_break( int set, int on )

@@ -432,19 +432,11 @@ rio_read:
 ;                 kept, flags not.
 ;---------------------------------------------------------------------
 rir_dropcache:
-        cmp     byte ptr [cmv_on],0
-        je      rdc_out
         pushad
-        push    es                              ; cm_advance moves ES
-        push    fs
-        mov     fs,[cmv_tseg]
         mov     eax,[rir_hlba]
         mov     ecx,[rir_run]
-        call    cm_droprange
-        pop     fs
-        pop     es
-        popad
-rdc_out:
+        call    dword ptr [rc_dropr]            ; RMCACHE.SYS's, or a RETF
+        popad                                   ; (RMCLINK.INC)
         ret
 
 ;---------------------------------------------------------------------

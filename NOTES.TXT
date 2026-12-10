@@ -41031,3 +41031,393 @@ booted headless with his CONFIG.SYS: CHKDSK clean), HD32, PMDOS,
 PMDOS2, PMDOS3 and TESTS copied, backups .bak-20261208-0742.  The
 XArchive trees outside this one (DU32, DU-OS2) carry the same back-end
 fixes, versions 1.2, 2.2 and 1.2, uncommitted there.
+
+
+=====================================================================
+THE C REVIEW, WHAT THE ANSWERS' ROUND LEFT: DIR\NUL, A SERVER THAT IS
+GONE, COPY AS 6.22 COPIES, TWO CALLS AT ONCE IN A DRIVER (2026-12-08)
+=====================================================================
+
+The answers' round left a list (NEXT-BATCH.TXT in
+C:\Temp\pmdos-c-apply): eleven bugs and seven questions.  Charlie said
+yes to the bugs and answered the questions, and this is that work, with
+what it turned up.  A report for each piece is in the same folder
+(KERN3, SHELL3, NET4, APPS3, DOSF3 .TXT; the two files the kernel work
+wrote for the shells are KERN3\A4-INTERFACE.TXT and A10-INTERFACE.TXT).
+Everything was measured first on the original: MS-DOS 6.22 alone and
+under Windows for Workgroups 3.11's redirector, Windows 98's
+COMMAND.COM, QBasic 1.1.
+
+  THE KERNEL, PMIO AND RMDOS (they ship with both shells and every
+32-bit driver):
+  - IF EXIST DIR\NUL IS TRUE.  A device name inside a directory that is
+there is found by 4Eh and 714Eh and opened, as on 6.22 (714Eh's record
+as Windows 98 fills it: the short name empty); inside a directory that
+is not there the answer is 3 for every call, where PM-DOS opened the
+device.  \DEV\NUL at the root still opens NUL.  RMDOS does the same, so
+the test works in a DOS box under Windows too.
+  - A SERVER THAT IS GONE.  SMBFS's 54 and 21 went straight to the
+program.  Each call now answers in its own code as MS-DOS does (5, 18,
+3; FFFFh from 36h) and 59h keeps 54, class 2, action 2, locus 2; a
+listing that broke off, and a read or write on a handle whose server
+is gone, raise the "not ready" critical error (AH=18h, DI=2): Retry
+asks the server again, Fail gives 5 or 18 and 59h says 83.  A find and
+a 3Bh that work answer AX=0 (it was 4E00h, 3B00h).  The 71xxh calls
+answer as their classic twins - a choice, Windows 95 on a dead share
+was not measured.  4409h says "remote" (DX 1000h) for a network drive;
+36h on a drive that is not there sets 59h to 15.  59h's class, action
+and locus are 6.22's for every code measured (a 5 was 3/4/2, it is
+3/3/1: DEVTEST's expectation was PM-DOS's old answer and is corrected),
+and 59h is right after a DOS program's refused 3Eh, 48h, 49h and 4Ah
+(it kept the error before); 3D7Fh answers 12.
+  - A NATIVE PROGRAM'S INT 24h HANDLER can read the device header (it
+was handed an address it could not read): CMD.EXE now names the
+device.
+  - A WRITE-PROTECTED DISKETTE is asked about once.  After Fail the
+question came back four more times when the program had ended: the
+cache tried the refused sectors again.  They are dropped, as the hard
+disk's were in the last round.
+  - PRINTERS AND SERIAL PORTS: the ^P echo asks on each refused byte
+and stays on (it turned itself off without a word), and its question
+offers Abort and Retry only, as 6.22's; an error on LPT2, LPT3 or
+COM2-COM4 names that port (it said PRN or AUX); in a DOS box under
+Windows PRN, AUX, LPTn and COMn reach the port (RMDOS sent them
+nowhere) and a refusal raises the critical error there too.
+  - RMDOS HAD ONE BYTE LEFT.  The cache it keeps for Windows gave up
+128K of its tables' room (Charlie's call): without a WINCACHE= line the
+cache under Windows is at most 1920K, it was 2M, and a larger one takes
+conventional memory for its tables as before.  The help and CONFIG.TXT
+say 1920K.  RMDOS has 3 and 12 bytes left; two things did not fit and
+are listed below.
+  - THE DRIVERS' COUNT WHILE WINDOWS RUNS: a BIOS clock set forward by
+less than an hour in a DOS box is held to the clock chip (30 minutes
+forward added 32,769 ticks to the count, now 38); a park of days counts
+those days (two days gave 1 tick, now 3,146,081); and a DATE or TIME
+set in a DOS box is flagged by RMDOS, so the chip's days are not
+counted for that park.
+  The kernel takes 16 bytes more of conventional memory.
+
+  THE SHELLS:
+  - A SERVER THAT IS GONE: both shells ask 59h after a failed call and
+say "Network server not answering", alone, with no name and no count,
+where 6.22's COMMAND.COM under Windows for Workgroups says "Extended
+Error 54" (they said "No files found", "File not found", "Access
+denied", "Invalid drive specification"); DIR stops after the volume
+line as 6.22's does.  For a listing that broke off both ask "Not ready
+reading drive L", Abort, Retry, Fail, and after Fail DIR says "Stopped
+by Fail".
+  - CMD.EXE NAMES THE DEVICE: "Write fault error writing device PRN",
+"Write protect error writing drive A".
+  - COPY AS 6.22 COPIES (Charlie: "Let's fix copy").  An empty file, or
+NUL, copies nothing and makes nothing: "0 file(s) copied", in a
+wildcard copy the name is listed and not counted, and a destination
+that was there is deleted, as measured on 6.22 and Windows 98.  COPY
+NUL X no longer makes an empty file.  A device read with /B is refused.
+COPY X DIR\ is "Invalid directory" (\, C:\, DIR\. and DIR\*.* are taken
+as before).  CMD.EXE: COPY SUB\*.TXT X*.TXT uses the destination as a
+pattern (it said "Unable to create destination"); joins list their
+files and count one; COPY A B+C copies A to C and COPY A+,, dates A, as
+6.22; FOR keeps the directory of what it found (SUB\S1.TXT).
+COMMAND.COM: COPY A+B A wiped A (it appends B now), COPY A B+C appended
+both onto A, a destination pattern longer than 16 bytes ran over its
+buffer, and a name too long for a buffer was cut short and used.
+  - IF A ==A is taken at CMD.EXE's prompt and in a .CMD file, by 6.22's
+rule (14 of 16 measured lines; the two left hold quoted strings with
+blanks, read as NT reads them).
+  - COMMAND.COM AND QUOTES (Charlie: match Windows 95): its prompt and
+COMMAND /C read quoted long names as a .BAT does, every case as Windows
+98's; and a quoted name the classic calls refuse ("A,B+C.TXT") goes
+through the long-name calls in redirection, COPY, MD, RD, CD and REN.
+With LFN=OFF the classic calls refuse it as before.
+
+  THE DRIVERS AND THE NETWORK:
+  - TWO CALLS AT ONCE.  A program's call into a driver runs with
+interrupts on, and the clock's tick is where TCPIP.SYS and NETBEUI.SYS
+make theirs.  NDSTART kept every call's answer in one cell: the call
+on top left its answer for the one beneath (NIC_INFO came back with a
+length of 0; 4 wrong answers in 29 million calls, 0 in 80 million
+after).  The answer is on the call's own stack now.  A card driver's
+NIC_RECV copied the frame with interrupts on, so a tick could take the
+same frame - one frame handed out twice, the next one lost; and two
+sends could build their frames in the same buffer.  Each taking and
+each send runs whole with interrupts off (NETCORE.C, NE2000.C).  The
+PM-DOS SDK's two NDSTART files have the first fix.
+  - NICTEST's lost ping replies were the test's own: with TCPIP.SYS
+loaded both read the card's one queue, and TCPIP takes and drops
+replies it did not ask for.  NICTEST leaves its three wire checks out
+then and says why.
+  - TCPIP.SYS, NETBEUI.SYS AND SMBFS.SYS REFUSE AN OLDER KERNEL
+(Charlie's call): "TCPIP.SYS needs a newer PM-DOS kernel", by one
+helper in NDSTART (nds_needs), asked before anything is taken.  On a
+kernel before NDS_VERSION 8 they loaded and a wait across midnight
+lasted a day.
+  - THE TEST SHARE'S ACCOUNT is out of the bridge's sources (Charlie:
+not in .asm files): PMDOS.386's self-test and BA2API.COM read
+PMSMBUSER and PMSMBPASS from the environment, as SMB1HOST, SMB2HOST and
+SMBTEST now do.  The self-test passed under Windows for Workgroups
+against the rig's own peer with a made-up account.  The PMDOS.386 that
+ships is the same bytes.  SMBSRVHOST.C and SMB1HOST.C bound what they
+copy from the command line.  WD80X3.C's comment says what is known: the
+driver loads and sends on 86Box's two boards, receives nothing there,
+and has never run on a real board.
+
+  THE PROGRAMS: PMD showed a found file twice on Enter or a double
+click (Find File and the Memory Browser: the list and the default
+button both acted), and left the main screen's hint under an open
+dialog.  QBASIC, measured on QBasic 1.1: only a FUNCTION's own line or
+its DECLARE respells its name (typing rr(1).f made FUNCTION F into
+FUNCTION f); a dotted name is one name unless its first part is a
+record (my.var was saved as my.VAR beside a variable VAR); on save a
+DECLARE is added for every SUB that is called, with CALL or without,
+in the order met.  37 of 38 files QBasic saved load and save byte for
+byte; the samples still do.
+
+  OUTSIDE THIS TREE, uncommitted there: the DOSForms toolkit of the
+Dobson Utilities reads every key through one routine, DfKeyPoll, which
+takes E0h for a grey key only with a grey key's scan code beside it -
+a typed O-acute (code page 850) or Cyrillic er (866) was dropped or
+swallowed the next key; the DOS XArc and REVEAL use it; the progress
+box takes every waiting key, so an Esc is not held up; XArc's DOS
+version is 2.1 again (2.1 had not gone out).
+
+  LEFT: RMDOS has no room for two things - a Fail to the ^P echo's
+question does not end the program there, and 4300h of \DEV\NUL says 3.
+The question for a read or write on a handle whose server is gone was
+not run in the shells (it needs a server that dies in the middle of a
+copy).  The broken listing could not be measured on 6.22: its DIR hung
+the DOS box.  QBASIC: a call on a line QBasic refuses still counts for
+the added DECLARE.  Questions for Charlie are at the end of KERN3.TXT
+(6-10), SHELL3.TXT (COPY E+,, on an empty file) and DOSF3.TXT (Q5).
+
+  DELIVERED: BUILD.CMD and MKHD.CMD in the tree (BIN before it in
+C:\Temp\pmdos-c-apply\bin-baseline-before-next-*.zip); 28 BIN files
+differ - PMDOS.SYS 202,740, PMIO.SYS 95,056, RMDOS.SYS 50,677, CMD.EXE
+46,451, COMMAND.COM 36,806, QBASIC.EXE 302,276, PMD.EXE 70,421,
+TCPIP.SYS 128,568, NETBEUI.SYS 21,612, SMBFS.SYS 102,908 and every C
+driver (NDSTART) - and in BIN\TESTS DEVTEST.COM, NICTEST.EXE,
+SMBTEST.EXE and BA2API.COM (the old build held the account).  The
+kernel and RMDOS are byte for byte the ones the kernel work tested, the
+shells the ones the shell work tested.  RUNTESTS -All: 11 of 134
+moved, the same on all seven machines - nine by one paragraph (the 16
+bytes), RMTEST by four clusters, DEVTEST by its corrected 59h line; a
+full -All -Update, then a plain -All: 134 x 7.  RUNTESTS.PS1's mask for
+NICTEST's counts fits its line again.  NLSTESTS all rows ok.  HELP.HLP
+made again (327,366; the parts gave it exactly before the change).  The
+VM: HD16 patched in place by name (29 root files and three in TESTS;
+Charlie's CONFIG.SYS and AUTOEXEC.BAT untouched; MD5 = BIN; a copy
+booted headless: CHKDSK clean, IF EXIST C:\TESTS\NUL true in both
+shells, COPY NUL X "0 file(s) copied", COPY X C:\TESTS\ "Invalid
+directory"), HD32, PMDOS, PMDOS2, PMDOS3 and TESTS copied, backups
+.bak-20261208-1938.
+
+  CHARLIE'S LAST ANSWERS, CARRIED OUT THE NEXT MORNING (2026-12-09).
+Each matched to what MS-DOS 6.22 was measured to do (KERN3.TXT "FOURTH
+PASS", SHELL3.TXT "COPY E+,,"):
+  - 4409h answers by the drive's kind as 6.22 does: 08C2h for PM-DOS's
+own disks, USB disks and mounted images (it was 0), 0800h for
+RAMDISK.SYS, a DOS driver's drive its header word, 1000h for CD-ROM
+and network drives.  So that 08C2h's bits are true, 440Fh and 4411h
+answer (4411h yes only for 0860h, the one 440Dh function PM-DOS has).
+RMDOS gives 08C2h for its drives too.
+  - 59h while a critical error is being asked, and after an Ignore or a
+Retry that worked, says the question's error as 6.22 does (a write
+fault on a printer 29, an empty drive 31, a write-protected diskette
+19, with 6.22's class, action and locus).  Not in RMDOS: no room.
+  - Device headers: CON 8013h as 6.22.  PRN 80C0h, not 6.22's A0C0h:
+PRN and LPTn now answer 440Ch 0545h/0565h and 4410h, which bits 6 and 7
+promise, but bit 13 promises output-until-busy through the header,
+which PM-DOS's PRN does not do, so it stays clear.
+  - An open or a create whose last name holds a wildcard answers 2, as
+6.22 and Windows 98 do, through every open and create call (it was 3
+where the directory was missing).  Not in RMDOS: no room.
+  - RMDOS's two gaps from the night before stay (Charlie's call), and
+the cache for Windows stays at 1920K.
+  - COPY onto an empty file it only appends to or dates (COPY E+,,,
+COPY E+F with both empty, COPY F+NOSUCH) deletes that file, as 6.22 and
+Windows 98 do; CMD.EXE's COPY A+ B now counts 1, as theirs.
+  - CMD.EXE read the short name of a device from a find, which the
+night before's kernel leaves empty as Windows 98 does: DIR NUL showed
+no name and DEL NUL said "Path not found" with the CMD.EXE then
+delivered.  CMD.EXE takes the long name when the short one is empty.
+  - MODE: the kernel now hands a device's refusal of 440Ch back in AX as
+5, as MS-DOS does, with the device's own code in 59h; MODE read AX and
+lost "Code page operation not supported on this device" for PRN (the
+regression caught it in MODE and MODE4).  MODE reads 59h, as MS-DOS's
+MODE must.
+  DELIVERED: BUILD.CMD and MKHD.CMD in the tree (BIN before it in
+C:\Temp\pmdos-c-apply\bin-baseline-before-pass4-*.zip); kernel, RMDOS
+and both shells byte for byte the tested ones; RUNTESTS -All 134 x 7
+with no baseline moved, NLSTESTS all rows ok.  The VM: HD16 patched in
+place by name (PMDOS.SYS, RMDOS.SYS, CMD.EXE 46,611, COMMAND.COM
+36,805, MODE.EXE 18,116; Charlie's CONFIG.SYS and AUTOEXEC.BAT
+untouched; a copy booted headless: CHKDSK clean, IF EXIST C:\TESTS\NUL
+true, DIR NUL names NUL, DEL NUL "Access denied", MODE's code page
+lines), HD32, PMDOS and PMDOS2 copied, backups .bak-20261209-0605.
+
+  AND THE SAME EVENING (2026-12-09), three more of his answers:
+  - 440Eh and 440Fh on a machine with one diskette drive answer as 6.22
+does: A: and B: say 1, and 440Fh moves the drive to the other letter
+(PM-DOS does not ask for the diskette to be swapped, as MS-DOS does;
+the letter only changes these two calls).  With two drives, or on a
+hard disk, 0.  On a letter whose 4409h word lacks the generic-IOCTL
+bit - RAMDISK.SYS, a CD-ROM, a network drive - 440Dh, 440Eh, 440Fh and
+4411h fail with 1, as 6.22's RAMDRIVE and MSCDEX letters do; CHKDSK,
+LABEL, SCANDISK, DEFRAG and COMMAND.COM's DIR take a 1 there as "no
+lock needed" or go on to the next call, so nothing changes for them.
+  - CMD.EXE's TYPE stops at the first ^Z and does not write it, as
+6.22's and COMMAND.COM's do, to the screen and through > and >>.  That
+showed a fault in CMD.EXE's text-mode append (COPY A+B, COPY A+,,): it
+wrote on after the target's own ^Z, which stayed in the middle of the
+file; it writes over that ^Z now, as 6.22 does.
+  - Both shells ask a critical error's question again, on the next
+line, after a key that is not one of its answers, and show the key
+right after the "?", as 6.22 does.
+  - How RMDOS might find room is written up for Charlie in
+C:\Temp\pmdos-c-apply\RMDOS-SPACE.TXT (15 bytes free today); nothing in
+RMDOS changed for it.
+  DELIVERED: BUILD.CMD and MKHD.CMD in the tree (BIN before it in
+C:\Temp\pmdos-c-apply\bin-baseline-before-pass5-*.zip); kernel, RMDOS
+and both shells byte for byte the tested ones (PMDOS.SYS 202,740,
+CMD.EXE 46,748, COMMAND.COM 36,830); RUNTESTS -All 134 x 7 with no
+baseline moved, NLSTESTS all rows ok.  The VM: HD16 patched in place by
+name (PMDOS.SYS, CMD.EXE, COMMAND.COM; Charlie's CONFIG.SYS and
+AUTOEXEC.BAT untouched; a copy booted headless: CHKDSK clean, a joined
+copy keeps its closing ^Z and TYPE stops before it), HD32 and PMDOS
+copied, backups .bak-20261209-1748.
+
+
+=====================================================================
+RMDOS'S ROOM: THE WINDOWS CACHE AS RMCACHE.SYS, AND WHAT THE ROOM LET
+IN; THE CONSOLE AND THE QUESTIONS AS 6.22 HAS THEM (2026-12-09)
+=====================================================================
+
+RMDOS had 15 bytes free, so six things already matched to 6.22 in the
+kernel could not go into it.  What fills RMDOS and the ways out are in
+C:\Temp\pmdos-c-apply\RMDOS-SPACE.TXT; Charlie chose his own idea, the
+cache as a file of its own (KERN3.TXT, sixth to eighth passes;
+SHELL3.TXT from "Q4 AND Q5" on).
+
+  RMCACHE.SYS.  The real-mode sector cache used while Windows runs -
+its code, its tables, SMARTDRV's INT 2Fh 4A10h interface, RMCACHE.LOG -
+is a file of its own (DOS\RMCACHE.ASM, 3,269 bytes, held to 4,096),
+kept with RMDOS.SYS and loaded by the park into a block of its own
+after RMDOS's 64K and RMCD's room.  RMDOS keeps six hooks into it
+through a table of far entries; without the file they do nothing.  No
+file, another version, no memory for the block: no cache, WINCACHE= is
+ignored, and nothing is said (Charlie's rule).  4A10h then answers as
+MS-DOS with no SMARTDRV loaded.  No UMB is possible: the park turns
+paging off, and PM-DOS's upper memory exists only through paging.
+RMDOS.SYS went from 50,677 to 47,903 bytes, and its segment from 15
+bytes free to 13,731.
+  The size, with no WINCACHE= line, is SMARTDRV's for Windows, as
+measured on 6.22: by the extended memory free when Windows starts -
+none up to 1024K, 256K to 2048K, 512K to 4096K, 1024K to 6144K, 2048K
+above (each bound checked a kilobyte either side).  CACHE= has nothing
+to do with it, and the 32-bit cache did not change.  The largest
+WINCACHE= is 22,116K (the file now shares the segment with the
+tables); a larger size is cut to it, silently as before.
+  The cost: each DOS box under Windows has less conventional memory
+while the cache is used - about 9K plus 2.5K a megabyte of cache: at
+2048K, 14,544 bytes in standard mode, 12K or 16K in enhanced mode
+(WIN386 gives whole pages).  WINCACHE=OFF or no file costs nothing.
+Windows' own free memory follows the cache, as with SMARTDRV.  The help
+(WINCACHE=, DISK\CONFIG.TXT) says all of this.  Windows 3.1 enhanced
+and standard and WfW 3.11 with and without 32-bit file access start
+and exit with the file, without it and with WINCACHE=OFF, at 4, 6, 8
+and 32MB, and with a CD-ROM.
+  Found on the way: the park worked out the cache block's size again
+at load time instead of keeping the size it had reserved, so a cache
+file that grew in between would have overrun its block; it keeps the
+reserved size and loads no cache that does not fit.
+  WHAT THE ROOM LET IN - the six pieces, each as the kernel does them
+and as 6.22 measured, now in a DOS box under Windows too: a Fail to the
+^P echo's question ends the program; 4300h of \DEV\NUL answers 2; 59h
+while a critical error is asked and after an Ignore or a Retry; an open
+or create with a wildcard in its last name answers 2; 440Fh and 4411h,
+and the generic-IOCTL refusals with 1 on letters without the bit; PRN's
+header 80C0h with 440Ch 0545h/0565h and 4410h.  467 bytes.
+  ONE DISKETTE DRIVE: 440Eh and 440Fh answer as 6.22 for A: and B:
+(the drive's letter is remembered and 440Fh moves it; PM-DOS does not
+ask for the diskette to be swapped).
+
+  THE CONSOLE AS 6.22 HAS IT (no ANSI.SYS): every control code but BEL,
+BS, TAB, CR and LF is drawn as its glyph (Esc shows its arrow; they
+were dropped); a backspace on its own only moves the cursor back - the
+line editors all rub out with backspace, space, backspace, as before;
+a text-mode write to CON stops at its first ^Z; Esc in a typed line
+writes "\" and starts the line again on the next one; RMDOS's 0Ah
+echoes Enter as CR alone (it wrote a line too many).
+  A CHARACTER DEVICE'S QUESTION offers Abort and Retry while the ^P
+echo is on and all four answers while it is off, as the echo is when
+the write fails - so the echo's question changes each time Ctrl+P is
+typed at it, as on 6.22 and Windows 98; one character to a printer is
+two requests, the status and the byte, each asked about.
+
+  THE SHELLS, as 6.22 and Windows 98's COMMAND.COM (measured in real
+mode, booted to its own prompt): a critical error's message starts on
+a line of its own; the question takes every key as they do and asks
+again for one that is not an answer (CMD.EXE reads it through 08h now,
+as COMMAND.COM does, so Ctrl+P still works); COMMAND.COM's Backspace
+leaves the "?".  CMD.EXE writes a line end before the prompt after any
+line with a command in it, as 6.22 does, and starts the prompt on a new
+line wherever the cursor is not at the start of one (Charlie's rule); a
+batch file puts ECHO back as it found it; ECHO OFF at the prompt hides
+the prompt.  CMD.EXE's TYPE stops at the first ^Z, and its text-mode
+append writes over the target's ^Z (it wrote on after it).  COMMAND.COM
+writes no blank line after Enter on an empty line, and a ^C at either
+prompt leaves one blank line.  COPY onto an empty file it only appends
+to or dates deletes it, as 6.22 and Windows 98 do.
+  MODE reads a device's refusal of 440Ch from 59h, as MS-DOS's MODE
+must: the kernel narrows it to 5 in AX as MS-DOS does.
+
+  DELIVERED: BUILD.CMD and MKHD.CMD in the tree (BIN before it in
+C:\Temp\pmdos-c-apply\bin-baseline-before-pass6-*.zip); every tested
+file byte for byte (PMIO.SYS 95,036, PMDOS.SYS 202,836, RMDOS.SYS
+49,370 with 13,090 bytes free, RMCACHE.SYS 3,269, CMD.EXE 47,110,
+COMMAND.COM 36,849).  Setup still fits three disks (RMCACHE.SY_ on disk
+1 beside RMCD.SY_).  RUNTESTS -All: CMD.OUT (the line end before the
+prompt), RMTEST (a cluster for RMCACHE.SYS), SFTSCAN (the kernel's
+tables moved) and CACHETST on six rows (a write owed 5, not 4 - it has
+gone both ways before) moved; a full -All -Update, then a plain -All:
+134 x 7.  NLSTESTS all rows ok.  HELP.HLP made again (327,997; only
+WINCACHE= differs).  The VM: HD16 patched in place by name (six files
+and RMCACHE.SYS added; Charlie's CONFIG.SYS and AUTOEXEC.BAT untouched;
+a copy booted headless: CHKDSK clean), HD32, PMDOS and PMDOS2 copied,
+backups .bak-20261209-2228.
+
+  AND THE NEXT MORNING (2026-12-10), four more of his answers
+(KERN3.TXT "NINTH PASS", SHELL3.TXT "COMMAND.COM'S TEMPLATE"):
+  - TAB as 6.22: 06h, INT 29h and a raw write to CON draw its glyph;
+02h, 09h, a cooked write and the 01h/0Ah echoes make it spaces, to the
+next stop by DOS's own column count (CR sets it to 0, BS takes one off)
+and not by the cursor - also into a file, down a serial port and on the
+printer echo.  Kernel and RMDOS.
+  - 0Ah has 6.22's template editing: F1 to F7, Ins and Del, a typed
+control key shown as ^A, F5's "@", Esc's "\" (36 key cases equal to
+6.22, natively, parked and in a WfW DOS box); a CTTY terminal's 00h is
+lost as on 6.22; ^C with an INT 23h handler that returns starts the
+line again in a DOS box under Windows too.  COMMAND.COM keeps the line
+as 0Ah left it, so F3 recalls the last command as on 6.22 (it emptied
+the buffer before every read); a line read from a file never becomes
+the template.  6.22 loses the template after a program that used the
+memory its COMMAND.COM reloads, and after COMMAND /C; PM-DOS's keeps it
+(Charlie's call).  CMD.EXE has its own line editor and did not change.
+  - RMDOS gained 04h and 05h (a DOS program printing through 05h under
+Windows got "invalid function"); 05h is two requests as in the kernel.
+4400h of PRN, LPTn, AUX and COMn in a DOS box answers 80C0h.
+  - Found while reviewing: RMDOS kept ONE copy of 0Ah's line for every
+DOS box, and Windows runs another box's 0Ah while one waits for a key -
+two boxes at their prompts mixed their typing ("abcd" came back "d").
+The waiting call keeps its line, state and column on its own stack now.
+  Left for the next round: in a DOS box under Windows, RMDOS's 01h, 08h
+and 0Ah read the keyboard whatever handle 0 is (CTTY half works there),
+and its DOS column count is shared by every box (6.22 keeps one each).
+  DELIVERED: BUILD.CMD and MKHD.CMD in the tree (BIN before it in
+C:\Temp\pmdos-c-apply\bin-baseline-before-pass7-*.zip); every tested
+file byte for byte (PMIO.SYS 94,988, PMDOS.SYS 202,836, RMDOS.SYS
+50,659, COMMAND.COM 36,993).  RUNTESTS -All: RMTEST (RMDOS.SYS two
+clusters bigger), SFTSCAN and CACHETST's owed write (4 again) moved; a
+full -All -Update, then a plain -All: 134 x 7.  NLSTESTS all rows ok.
+The VM: HD16 patched in place by name (Charlie's CONFIG.SYS and
+AUTOEXEC.BAT untouched; a copy booted headless: CHKDSK clean), HD32 and
+PMDOS copied, backups .bak-20261210-0533.

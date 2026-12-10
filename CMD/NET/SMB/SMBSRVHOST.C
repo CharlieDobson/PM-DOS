@@ -3,7 +3,8 @@
  * the CRT, enumeration via FindFirstFile) under the server core, over
  * Winsock, so the proven PM-DOS SMB1 client (SMB1HOST) can mount it.
  *   wcl386 -q -bt=nt -fe=smbsrvhost.exe smbsrvhost.c smbsrv.c wsock32.lib
- *   smbsrvhost.exe [port] [rootdir]      (default 8446 .)
+ *   smbsrvhost.exe [port] [rootdir]      (default 8446 .; rootdir 259
+ *                                         characters at most)
  * ========================================================================== */
 #include "smbsrv.h"
 #include <winsock.h>
@@ -19,38 +20,48 @@ static int io_recv( void *ctx, uint8_t *buf, int len ) { (void)ctx; return recv(
 
 typedef struct { char root[260]; FILE *fh[16]; } hostfs;
 
-/* join the served root with a share-relative, backslash path; reject ".." */
-static int joinpath( hostfs *fs, const char *rel, char *out )
+#define HOST_PATH 520   /* a joined path's buffer.  The root (259 at most)
+                           and a client's path (SMBSRV.C's 299 at most) do
+                           not always fit together: joinpath then says 0 */
+
+/* join the served root with a share-relative, backslash path into OUT,
+   CAP bytes.  0 for ".." (out of the share) and for a path that does not
+   fit - before 2026-12-08 there was no bound: a root near 259 characters
+   and a client's path near 299 ran past the 520-byte buffers, and a part
+   longer than 259 characters was cut short to another name */
+static int joinpath( hostfs *fs, const char *rel, char *out, size_t cap )
 {
-    int n = 0, i, started;
-    const char *p = rel;
-    for ( i = 0; fs->root[i]; i++ ) out[n++] = fs->root[i];
-    while ( *p == '\\' || *p == '/' ) p++;
-    started = 1;
-    while ( *p ) {
-        char comp[260]; int cl = 0;
-        while ( *p && *p != '\\' && *p != '/' ) { if ( cl < 259 ) comp[cl++] = *p; p++; }
-        comp[cl] = 0;
-        while ( *p == '\\' || *p == '/' ) p++;
-        if ( cl == 0 ) continue;
-        if ( comp[0] == '.' && comp[1] == 0 ) continue;
-        if ( comp[0] == '.' && comp[1] == '.' && comp[2] == 0 ) return 0;   /* unsafe */
-        out[n++] = '\\';
-        for ( i = 0; i < cl; i++ ) out[n++] = comp[i];
-        (void)started;
+    size_t used, len;
+    const char *at = rel, *part;
+
+    used = strlen( fs->root );
+    if ( used >= cap ) return 0;
+    memcpy( out, fs->root, used );
+    for ( ;; ) {
+        while ( *at == '\\' || *at == '/' ) at++;
+        if ( *at == 0 ) break;
+        part = at;
+        while ( *at && *at != '\\' && *at != '/' ) at++;
+        len = (size_t)( at - part );
+        if ( len == 1 && part[0] == '.' ) continue;
+        if ( len == 2 && part[0] == '.' && part[1] == '.' ) return 0;     /* out of the share */
+        if ( used + 1 + len >= cap ) return 0;                           /* too long */
+        out[used++] = '\\';
+        memcpy( out + used, part, len );
+        used += len;
     }
-    out[n] = 0;
+    out[used] = 0;
     return 1;
 }
 
 static int h_open( void *ctx, const char *path, int write, int dispo, uint32_t *size, int *action )
 {
     hostfs *fs = (hostfs *)ctx;
-    char full[520];
+    char full[HOST_PATH];
     FILE *f = (FILE *)0;
     int slot, existed;
 
-    if ( !joinpath( fs, path, full ) ) return -3;
+    if ( !joinpath( fs, path, full, sizeof( full ) ) ) return -3;
     for ( slot = 0; slot < 16; slot++ ) if ( fs->fh[slot] == (FILE *)0 ) break;
     if ( slot == 16 ) return -4;
 
@@ -105,9 +116,9 @@ static hiter g_iter;
 static void *h_findopen( void *ctx, const char *dir )
 {
     hostfs *fs = (hostfs *)ctx;
-    char full[520];
+    char full[HOST_PATH];
     int n;
-    if ( !joinpath( fs, dir, full ) ) return (void *)0;
+    if ( !joinpath( fs, dir, full, sizeof( full ) - 2 ) ) return (void *)0;    /* room for "\*" */
     n = (int)strlen( full );
     if ( n == 0 || full[n - 1] != '\\' ) full[n++] = '\\';
     full[n++] = '*'; full[n] = 0;
@@ -142,16 +153,16 @@ static int h_err( void )
     if ( code == 183 ) return -5;
     return -1;
 }
-static int h_mkdir( void *ctx, const char *path ) { char f[520]; if ( !joinpath( (hostfs *)ctx, path, f ) ) return -3; return CreateDirectoryA( f, 0 ) ? 0 : h_err(); }
-static int h_rmdir( void *ctx, const char *path ) { char f[520]; if ( !joinpath( (hostfs *)ctx, path, f ) ) return -3; return RemoveDirectoryA( f ) ? 0 : h_err(); }
-static int h_unlink( void *ctx, const char *path ) { char f[520]; if ( !joinpath( (hostfs *)ctx, path, f ) ) return -3; return DeleteFileA( f ) ? 0 : h_err(); }
+static int h_mkdir( void *ctx, const char *path ) { char f[HOST_PATH]; if ( !joinpath( (hostfs *)ctx, path, f, sizeof( f ) ) ) return -3; return CreateDirectoryA( f, 0 ) ? 0 : h_err(); }
+static int h_rmdir( void *ctx, const char *path ) { char f[HOST_PATH]; if ( !joinpath( (hostfs *)ctx, path, f, sizeof( f ) ) ) return -3; return RemoveDirectoryA( f ) ? 0 : h_err(); }
+static int h_unlink( void *ctx, const char *path ) { char f[HOST_PATH]; if ( !joinpath( (hostfs *)ctx, path, f, sizeof( f ) ) ) return -3; return DeleteFileA( f ) ? 0 : h_err(); }
 
 static int h_stat( void *ctx, const char *path, srv_dirent *de )
 {
-    char f[520];
+    char f[HOST_PATH];
     WIN32_FILE_ATTRIBUTE_DATA fa;
     memset( de, 0, sizeof( *de ) );
-    if ( !joinpath( (hostfs *)ctx, path, f ) ) return -1;
+    if ( !joinpath( (hostfs *)ctx, path, f, sizeof( f ) ) ) return -1;
     if ( !GetFileAttributesExA( f, GetFileExInfoStandard, &fa ) ) return -1;
     de->attr = fa.dwFileAttributes & 0x37;
     de->size = fa.nFileSizeLow;
@@ -162,16 +173,16 @@ static int h_stat( void *ctx, const char *path, srv_dirent *de )
 }
 static int h_rename( void *ctx, const char *from, const char *to )
 {
-    char f[520], t[520];
-    if ( !joinpath( (hostfs *)ctx, from, f ) || !joinpath( (hostfs *)ctx, to, t ) ) return -3;
+    char f[HOST_PATH], t[HOST_PATH];
+    if ( !joinpath( (hostfs *)ctx, from, f, sizeof( f ) ) || !joinpath( (hostfs *)ctx, to, t, sizeof( t ) ) ) return -3;
     if ( MoveFileA( f, t ) ) return 0;
     if ( GetLastError() == ERROR_ALREADY_EXISTS ) return -80;   /* as the DOS side: the name is taken */
     return h_err();
 }
 static int h_setattr( void *ctx, const char *path, unsigned int attr )
 {
-    char f[520];
-    if ( !joinpath( (hostfs *)ctx, path, f ) ) return -3;
+    char f[HOST_PATH];
+    if ( !joinpath( (hostfs *)ctx, path, f, sizeof( f ) ) ) return -3;
     return SetFileAttributesA( f, attr ? attr : FILE_ATTRIBUTE_NORMAL ) ? 0 : h_err();
 }
 static int h_fstat( void *ctx, int h, srv_dirent *de )
@@ -218,10 +229,19 @@ int main( int argc, char **argv )
     SOCKET lis;
     struct sockaddr_in sa;
     int port = ( argc > 1 ) ? atoi( argv[1] ) : 8446;
+    const char *root = ( argc > 2 ) ? argv[2] : ".";
     hostfs fs;
 
+    /* the folder into root[260] with no bound was an overrun of the stack
+       for a longer argument (2026-12-08): refused now, never cut short -
+       a shorter name would be another folder */
+    if ( port < 1 || port > 65535 ) { printf( "smbsrvhost: the port must be from 1 to 65535\n" ); return 1; }
+    if ( strlen( root ) >= sizeof( fs.root ) ) {
+        printf( "smbsrvhost: the folder name is longer than %u characters\n", (unsigned int)( sizeof( fs.root ) - 1 ) );
+        return 1;
+    }
     memset( &fs, 0, sizeof( fs ) );
-    strcpy( fs.root, ( argc > 2 ) ? argv[2] : "." );
+    strcpy( fs.root, root );
 
     if ( WSAStartup( 0x0101, &wsa ) != 0 ) { printf( "WSAStartup failed\n" ); return 1; }
     lis = socket( AF_INET, SOCK_STREAM, 0 );

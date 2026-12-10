@@ -22,6 +22,12 @@
 ; the VxD the way any V86 program reaches a VxD: INT 2Fh AX=1684h with
 ; the device id in BX hands back a far call-in address in ES:DI.
 ;
+; THE SHARE'S ACCOUNT IS IN NO SOURCE (2026-12-08): the user name and
+; the password come from the environment, PMSMBUSER and PMSMBPASS - the
+; variable the host test programs read the password from, and one for
+; the name beside it.  The rig sets both before WIN; without them this
+; program says so and stops.
+;
 ; Linked with:  wlink form raw bin order clname CODE offset=0x100
 ;=====================================================================
         .386
@@ -55,10 +61,31 @@ SETTLE_TICKS    EQU     36              ; ~2s to let DHCP bind before the first 
 RETRY_TICKS     EQU     18              ; ~1s between mount retries
 MOUNT_TRIES     EQU     12
 POLL_MAX        EQU     60000           ; a wedged op gives up, it does not hang
+ACCT_MAX        EQU     63              ; NR_USER and NR_PASS hold 64 each
+ENV_MAX         EQU     8000h           ; an environment block's most, 32K
 
 start:
         mov     dx,OFFSET msg_hi
         call    puts
+
+        ; the account, out of the environment
+        mov     si,OFFSET k_usr
+        mov     cx,K_USRLEN
+        mov     di,OFFSET s_usr
+        mov     bx,ACCT_MAX
+        call    get_env
+        jc      no_acct
+        mov     si,OFFSET k_pwd
+        mov     cx,K_PWDLEN
+        mov     di,OFFSET s_pwd
+        mov     bx,ACCT_MAX
+        call    get_env
+        jnc     have_acct
+no_acct:
+        mov     dx,OFFSET msg_noacct
+        call    puts
+        jmp     done
+have_acct:
 
         ; the VxD's V86 API entry (0:0 if there is no WIN386/VxD under us)
         xor     di,di
@@ -242,6 +269,83 @@ cz_lp:
         pop     si
         ret
 
+;---------------------------------------------------------------------
+; get_env - DS:SI -> a variable's name and its '=' ("PMSMBPASS="), CX =
+;           their length, DS:DI -> where the value goes, BX = the most
+;           characters it may have.  The value and its zero copied, or CF:
+;           no such variable, an empty one, or one longer than BX - a
+;           value is never cut short.  The block is the one PSP:2Ch
+;           names, read no further than its 32K.  Registers kept.
+;---------------------------------------------------------------------
+get_env:
+        push    ax
+        push    cx
+        push    si
+        push    di
+        push    es
+        mov     [ge_dst],di
+        mov     [ge_name],si
+        mov     [ge_nlen],cx
+        mov     ax,word ptr ds:[2Ch]
+        or      ax,ax
+        jz      ge_no                   ; no environment at all
+        mov     es,ax
+        xor     di,di                   ; ES:DI = a variable, "NAME=value",0
+        cld
+ge_var:
+        cmp     di,ENV_MAX
+        jae     ge_no
+        cmp     byte ptr es:[di],0
+        je      ge_no                   ; the empty string after the last
+        mov     si,[ge_name]
+        mov     cx,[ge_nlen]
+        mov     ax,di
+        repe    cmpsb                   ; DS:SI against ES:DI
+        je      ge_found                ; the name and its '=': DI is past them
+        mov     di,ax                   ; not this one: past its zero
+        mov     cx,ENV_MAX
+        sub     cx,di
+        xor     al,al
+        repne   scasb
+        jne     ge_no                   ; no zero before the block's end
+        jmp     ge_var
+ge_found:
+        mov     si,di                   ; ES:SI = the value; its length,
+        xor     cx,cx                   ; no further than one past BX
+ge_len:
+        cmp     si,ENV_MAX
+        jae     ge_no
+        cmp     byte ptr es:[si],0
+        je      ge_end
+        inc     si
+        inc     cx
+        cmp     cx,bx
+        jbe     ge_len
+        jmp     short ge_no             ; longer than the field
+ge_end:
+        jcxz    ge_no                   ; empty
+        inc     cx                      ; with its zero
+        mov     si,di
+        mov     di,[ge_dst]
+        push    ds
+        push    es
+        pop     ds                      ; DS = the environment
+        pop     es                      ; ES = this program
+        rep     movsb
+        push    es
+        pop     ds                      ; DS = this program again
+        clc
+        jmp     short ge_out
+ge_no:
+        stc
+ge_out:
+        pop     es
+        pop     di
+        pop     si
+        pop     cx
+        pop     ax
+        ret
+
 ;--- puts - print the $-terminated string at DS:DX.  Registers kept. --
 puts:
         push    ax
@@ -255,11 +359,20 @@ api_ent     dd  0
 
 s_srv       db  '10.0.2.200',0
 s_shr       db  'PMSHARE',0
-s_usr       db  'pmdostest',0
-s_pwd       db  'PmdosSmb!2026',0
+s_usr       db  ACCT_MAX + 1 dup (0)        ; from PMSMBUSER
+s_pwd       db  ACCT_MAX + 1 dup (0)        ; from PMSMBPASS
 s_pat       db  '*',0
 
+k_usr       db  'PMSMBUSER='
+K_USRLEN    EQU $ - k_usr
+k_pwd       db  'PMSMBPASS='
+K_PWDLEN    EQU $ - k_pwd
+ge_dst      dw  0                       ; get_env's: where the value goes,
+ge_name     dw  0                       ; the name it looks for,
+ge_nlen     dw  0                       ; and that name's length
+
 msg_hi      db  'BA2API: PMDOS.386 redirector API test',13,10,'$'
+msg_noacct  db  'BA2API: set PMSMBUSER and PMSMBPASS, 63 characters at most',13,10,'$'
 msg_noapi   db  'BA2API: no bridge API (INT 2Fh 1684h gave 0:0)',13,10,'$'
 msg_mok     db  'BA2API: mounted',13,10,'$'
 msg_mfail   db  'BA2API: mount failed',13,10,'$'

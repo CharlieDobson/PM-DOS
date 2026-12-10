@@ -1496,25 +1496,27 @@ dpk_none:
         ret
 
 ;---------------------------------------------------------------------
-; con_put    - AL to the console, as DOS's cooked output puts it there:
-;              a TAB is spaces to the next eighth column, which DOS does
-;              and not the driver.  All registers preserved.
-; con_putraw - AL to the console as it is (06h, INT 29h, raw mode).
+; con_put    - AL to the console, as DOS's cooked output puts it there
+;              (02h, 09h, a cooked 40h, the echo of 01h and 0Ah): DOS's
+;              own column count kept (con_count), and a TAB as spaces to
+;              the next eighth column BY THAT COUNT.  All registers
+;              preserved.
+; con_putraw - AL to the console as it is (06h, INT 29h, raw mode): a TAB
+;              is its glyph, and the count does not move.
+;
+; MS-DOS 6.22's TAB, measured (KERN3\src\K3TAB.ASM, 2026-12-09): 02h,
+; 09h, a cooked 40h and the echoes make it spaces, counted from DOS's own
+; column - the characters it has written since its last CR, a BS one
+; back, a control code's glyph not counted - and not from the cursor:
+; INT 29h "X" then a 02h TAB takes 8 spaces, and the cursor moved by the
+; BIOS to column 20 after "XYZ" takes 5.  06h, a raw 40h and INT 29h draw
+; the glyph.  This counted from the cursor until 2026-12-09, and the
+; console expanded a TAB whichever way it came.
 ;---------------------------------------------------------------------
 con_put:
-        cmp     dword ptr [dl_conrow],-1
-        jne     cp_drv
-        jmp     dword ptr ds:[IOS_CONOUT]
-cp_drv:
         cmp     al,9
-        jne     con_putraw
-        pushad
-        call    con_tabsp               ; -> ECX = the spaces
-        mov     esi,OFFSET dlc_spaces
-        mov     eax,[dl_conrow]
-        call    dl_write
-        popad
-        ret
+        je      cp_tab
+        call    con_count
 con_putraw:
         cmp     dword ptr [dl_conrow],-1
         jne     cpr_drv
@@ -1525,19 +1527,46 @@ cpr_drv:
         call    dl_out
         pop     edx
         ret
+cp_tab:
+        pushad
+        call    con_tabn                ; spaces to the count's next eighth
+        add     byte ptr [con_col],cl
+        cmp     dword ptr [dl_conrow],-1
+        jne     cpt_drv
+        mov     al,' '
+cpt_lp:
+        call    dword ptr ds:[IOS_CONOUT]
+        loop    cpt_lp
+        popad
+        ret
+cpt_drv:
+        mov     esi,OFFSET dlc_spaces
+        mov     eax,[dl_conrow]
+        call    dl_write
+        popad
+        ret
 
-;--- con_tabsp - ECX = the spaces from the cursor to the next tab stop,
-;--- by the BIOS data area's column for the page on show: the driver
-;--- keeps it, and nothing else knows where the cursor is
-con_tabsp:
-        push    eax
-        movzx   eax,byte ptr ds:[BDA_VPAGE]
-        and     eax,7
-        movzx   eax,byte ptr ds:[BDA_CURPOS + eax*2]
-        and     eax,7
-        mov     ecx,8
-        sub     ecx,eax
-        pop     eax
+;--- con_count - con_col, DOS's column, for AL written cooked (not a TAB,
+;--- con_put's): a character from 20h up one on, but DEL; CR back to 0;
+;--- BS one back; any other code - its glyph - nothing, as MS-DOS's OUTT
+;--- counts.  Everything kept.
+con_count:
+        cmp     al,20h
+        jb      cct_ctl
+        cmp     al,7Fh
+        je      cct_out
+        inc     byte ptr [con_col]
+        ret
+cct_ctl:
+        cmp     al,13
+        jne     cct_bs
+        mov     byte ptr [con_col],0
+        ret
+cct_bs:
+        cmp     al,8
+        jne     cct_out
+        dec     byte ptr [con_col]
+cct_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -1569,6 +1598,7 @@ cwr_run:
         mov     eax,[dl_conrow]
         call    dl_write
         call    cwr_echo
+        call    cwr_count               ; DOS's column, for the TABs
         pop     ecx
         add     esi,edx
         sub     ecx,edx
@@ -1576,12 +1606,24 @@ cwr_run:
 cwr_tab:
         call    brk_out1
         mov     al,9
-        call    con_put
-        call    pe_char
+        call    con_echo                ; spaces, on paper too
         inc     esi
         dec     ecx
         jmp     short cwr_lp
 cwr_out:
+        popad
+        ret
+
+;--- cwr_count - con_col moved over the ECX bytes at ESI (con_count)
+cwr_count:
+        pushad
+        jecxz   cwk_out
+cwk_lp:
+        mov     al,[esi]
+        call    con_count
+        inc     esi
+        loop    cwk_lp
+cwk_out:
         popad
         ret
 
@@ -1724,6 +1766,8 @@ cdi_out:
 dlc_conname db  'CON     '
 dlc_cls     db  1Bh,'[2J'
 dlc_spaces  db  8 dup (' ')
+con_col     db  0                       ; DOS's column: what cooked output has
+                                        ; written since its last CR (con_count)
 
 ;=====================================================================
 ; THE REST OF WHAT DOS SENDS A CHARACTER DRIVER (2026-10-06): IOCTL

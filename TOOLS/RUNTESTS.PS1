@@ -86,7 +86,7 @@ param(
 # -SysDir DOS builds the disk an installed system has: PMIO.SYS,
 # PMDOS.SYS and RMDOS.SYS in the root with CONFIG.SYS and AUTOEXEC.BAT,
 # and everything else - both interpreters, every program, COUNTRY.SYS,
-# KEYBOARD.SYS, RMCD.SYS - in C:\DOS, with SHELL=C:\DOS\CMD.EXE /P as
+# KEYBOARD.SYS, RMCD.SYS, RMCACHE.SYS - in C:\DOS, with SHELL=C:\DOS\CMD.EXE /P as
 # the LAST line of CONFIG.SYS, below any COUNTRY= line that has to find
 # its file by it.  Tests that list the root answer differently there,
 # so give such a run a -Name of its own.
@@ -220,7 +220,7 @@ $masks = @(
     , @( '(Zs while polling, 5s \.+ )\d+', '$1#' )
     # NICTEST: how many frames the card saw depends on how quickly the
     # emulator's network answered, and on what else it said
-    , @( 'frames out \d+, in \d+, interrupts \d+', 'frames out #, in #, interrupts #' )
+    , @( 'frames out \d+, in \d+, dropped for a full queue \d+, interrupts \d+', 'frames out #, in #, dropped for a full queue #, interrupts #' )
 )
 
 # "powershell -File" hands a list over as ONE string, so -Run is split
@@ -295,7 +295,7 @@ function New-Disk {
         # the card driver where $Cfg's DEVICE= line names it.
         $files = @( 'BIN\PMIO.SYS', 'BIN\PMDOS.SYS', 'BIN\RMDOS.SYS', 'BIN\NE2000.SYS', 'BIN\RAMDISK.SYS', "$stage\CONFIG.SYS", "$stage\AUTOEXEC.BAT", '-dir', $SysDir,
                     'BIN\CMD.EXE', 'BIN\COMMAND.COM' ) + $programs
-        $files += 'BIN\COUNTRY.SYS', 'BIN\KEYBOARD.SYS', 'BIN\RMCD.SYS'
+        $files += 'BIN\COUNTRY.SYS', 'BIN\KEYBOARD.SYS', 'BIN\RMCD.SYS', 'BIN\RMCACHE.SYS'
     }
     $files += '-dir', 'TESTS'
     $files += Get-ChildItem "$root\BIN\TESTS" -File | Sort-Object Name | ForEach-Object { "BIN\TESTS\$( $_.Name )" }

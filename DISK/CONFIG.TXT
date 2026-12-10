@@ -423,12 +423,16 @@ WINCACHE=OFF
     own, built the way SMARTDRV would have been: Windows programs
     that look for SMARTDRV find it, and Windows for Workgroups' 32-bit
     file access turns it off for the drives it takes over.  Size in
-    KB, or K or M, up to 23M.  Without the line it's an eighth of the
-    free extended memory, up to 4M.  Over 4M, the cache's tables also
-    take 6K plus about 2.5K per megabyte of conventional memory.
-    Writes always go straight through.  LOG
-    writes RMCACHE.LOG on the boot drive when Windows exits, with the
-    hit counts.
+    KB, or K or M, up to 22,116K.  Without the line it goes by the
+    extended memory free when Windows starts, as SMARTDRV's did: none
+    up to 1024K, 256K up to 2048K, 512K up to 4096K, 1024K up to
+    6144K, and 2048K above that.  CACHE= does not change it.  While
+    Windows runs the cache takes conventional memory, so each DOS
+    prompt has about 9K less, plus 2.5K per megabyte of cache.  The
+    cache is RMCACHE.SYS, kept with RMDOS.SYS: without that file there
+    is no cache under Windows and this line does nothing.  Writes
+    always go straight through.  LOG writes RMCACHE.LOG on the boot
+    drive when Windows exits, with the hit counts.
 
 SHARE=locks[,space]|ON|OFF
     File sharing and record locking.  ON with 20 locks by default.

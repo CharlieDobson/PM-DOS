@@ -180,6 +180,14 @@ uint32_t   __cdecl nds_clock( uint32_t *into, uint32_t *bios );
                                                 0.  Any time, the tick too.
                                                 Before NDS_VERSION 8:
                                                 nds_ticks() and 0 */
+int   __cdecl      nds_needs( uint32_t version );
+                                             /* 1 if the kernel's services
+                                                are at least that
+                                                NDS_VERSION; if not, 0 and
+                                                "<name>.SYS needs a newer
+                                                PM-DOS kernel" is said: ask
+                                                first in nd_init and refuse
+                                                on a 0.  INIT time only */
 int   __cdecl      nds_bus( REGS *regs );         /* AH = BUS_*; 1 if CF clear */
 int   __cdecl      nds_irqhook( uint32_t line );  /* nd_irq on it; 1 if hooked */
 int   __cdecl      nds_irqunhook( uint32_t line );

@@ -505,18 +505,24 @@ pd_skans        db      ' ans=', 0
 pd_skdat        db      ' data=', 0
 ENDIF                                   ; PD_TRACE
 
-; BA2 self-test: the SMB1 peer's address and credentials (the step-6
-; reference peer smb1peer.pl, reached through the rig's guest-forward at
-; 10.0.2.200:139), and the traces.  Resident, because the async tick runs
-; the test and the tick's code and data outlive Device_Init.
+; BA2 self-test: the SMB1 peer's address (the step-6 reference peer
+; smb1peer.pl, reached through the rig's guest-forward at 10.0.2.200:139)
+; and share, the account, and the traces.  Resident, because the async
+; tick runs the test and the tick's code and data outlive Device_Init.
 ; ONLY IN A BUILD THAT RUNS THE TEST (-d BA2_TICKSELFTEST): the shipped
 ; driver never reached it, and still carried the peer's address, account
 ; and password in its locked data.
+; THE ACCOUNT IS IN NO SOURCE (2026-12-08): pd_b2acct fills these two
+; at Device_Init from the environment WIN was started with - PMSMBPASS,
+; the variable the host test programs read the password from, and
+; PMSMBUSER beside it.
+PD_B2USRMAX     EQU     63                      ; NR_USER holds 64
+PD_B2PWDMAX     EQU     63                      ; NR_PASS holds 64
 IFDEF BA2_TICKSELFTEST
 pd_b2srv        db      '10.0.2.200', 0
 pd_b2shr        db      'PMSHARE', 0
-pd_b2usr        db      'pmdostest', 0
-pd_b2pwd        db      'PmdosSmb!2026', 0
+pd_b2usr        db      PD_B2USRMAX + 1 dup (0)
+pd_b2pwd        db      PD_B2PWDMAX + 1 dup (0)
 pd_b2pat        db      '*', 0
 pd_b2mnt        db      13, 10, 'PMDOS.386: BA2 mount begin (SMB1 \\10.0.2.200\PMSHARE), pumps=', 0
 pd_b2mok        db      13, 10, 'PMDOS.386: BA2 mounted, pumps=', 0
@@ -2781,6 +2787,11 @@ pd_devinit:
                                                 ; System VM) are preserved
         mov     esi,OFFSET FLAT:pd_hello
         call    pd_e9str
+IFDEF BA2_TICKSELFTEST
+        call    pd_b2acct                       ; the self-test's account,
+                                                ; while the environment is
+                                                ; there to be read
+ENDIF
 
         ; The parked kernel's globals, read 1:1 - CR3 and the bridge
         ; signature/entry it published.
@@ -3218,6 +3229,73 @@ pd_tramp_src:
                                                 ; an ISR/tick caller keeps its own
 pd_tramp_end:
 .ERRE   (pd_tramp_end - pd_tramp_src) LE 200h, <the trampoline overruns the low page's cells>
+
+IFDEF BA2_TICKSELFTEST
+; Get_Environment_String (VMM 00B5h, the DDK's, counted on from
+; Get_Profile_Boolean's 00B1h): ESI -> a name -> EDX -> its value, or CF
+; when there is none.  A start-up service.
+S_GET_ENV_STRING        EQU     000100B5h
+
+;---------------------------------------------------------------------
+; pd_b2acct - the BA2 self-test's account, from the environment WIN was
+; started with: PMSMBUSER into pd_b2usr and PMSMBPASS into pd_b2pwd,
+; where the tick's pt_b2prep finds them.  Either one missing, empty or
+; longer than its field, and the test is not run (pd_ba2 = 4) and one
+; line says so; a value is never cut short.  Registers kept.
+;---------------------------------------------------------------------
+pd_b2acct:
+        pushad
+        mov     esi,OFFSET FLAT:pd_b2kusr
+        mov     edi,OFFSET FLAT:pd_b2usr
+        mov     ecx,PD_B2USRMAX
+        call    pd_b2env
+        jc      pba_none
+        mov     esi,OFFSET FLAT:pd_b2kpwd
+        mov     edi,OFFSET FLAT:pd_b2pwd
+        mov     ecx,PD_B2PWDMAX
+        call    pd_b2env
+        jnc     pba_out
+pba_none:
+        mov     byte ptr [pd_ba2],4             ; done before it began
+        mov     esi,OFFSET FLAT:pd_b2noacct
+        call    pd_e9str
+pba_out:
+        popad
+        ret
+
+; pd_b2env - ESI -> a variable's name, EDI -> where its value goes, ECX =
+; the most characters the value may have: the value and its zero copied,
+; or CF.  EAX, ECX, EDX, ESI and EDI changed.
+pd_b2env:
+        push    edi
+        push    ecx
+        VXDCALL S_GET_ENV_STRING                ; -> EDX, or CF
+        pop     ecx
+        pop     edi
+        jc      pbe_no
+        mov     esi,edx
+        xor     eax,eax                         ; its length, no further
+pbe_len:                                        ; than one past the most
+        cmp     byte ptr [esi+eax],0
+        je      pbe_end
+        inc     eax
+        cmp     eax,ecx
+        jbe     pbe_len
+        jmp     short pbe_no                    ; longer than the field
+pbe_end:
+        or      eax,eax
+        jz      pbe_no                          ; empty
+        lea     ecx,[eax+1]                     ; with its zero
+        push    ds
+        pop     es
+        cld
+        rep     movsb
+        clc
+        ret
+pbe_no:
+        stc
+        ret
+ENDIF                                           ; BA2_TICKSELFTEST
 _ITEXT  ENDS
 
 _IDATA  SEGMENT
@@ -3241,6 +3319,11 @@ pd_msgkick      db      13, 10, 'PMDOS.386: BA1 name set, the tick will look up 
 pd_msgi13       db      13, 10, 'PMDOS.386: USB INT 13h hook, drive mask=', 0
 pd_msgarm       db      13, 10, 'PMDOS.386: async tick armed - the parked stack now runs', 13, 10, 0
 pd_resname      db      'example.com', 0
+IFDEF BA2_TICKSELFTEST
+pd_b2kusr       db      'PMSMBUSER', 0
+pd_b2kpwd       db      'PMSMBPASS', 0
+pd_b2noacct     db      13, 10, 'PMDOS.386: BA2 self-test not run: no PMSMBUSER and PMSMBPASS (63 characters at most) in the environment', 13, 10, 0
+ENDIF
 _IDATA  ENDS
 
         END

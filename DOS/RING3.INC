@@ -64,6 +64,11 @@ R3_CALLMAX      EQU     4               ; nested handler calls
 
 ; Where PUSHAD leaves EAX, counted from the bottom of the eight.
 R3_PAEAX        EQU     28
+R3_PAESI        EQU     4               ; ...and ESI
+
+; What an INT 24h handler is given of its own stack for a copy of the
+; device header (rt_here): DEVH_LEN, to a whole number of dwords.
+R3_HDRROOM      EQU     (DEVH_LEN + 3) AND 0FFFCh
 
 ;=====================================================================
 ; r3_useslot - EAX = how many programs deep EXEC is.  Point the two
@@ -1423,12 +1428,31 @@ rt_here:
         ; Where the handler's stack starts: below the program's own
         ; ESP as of its last entry to the kernel.  Three dwords are the
         ; frame its IRET will pop.
+        ;
+        ; AN INT 24h HANDLER GETS THE DEVICE HEADER ABOVE THAT FRAME, in
+        ; R3_HDRROOM bytes of its own stack, and ESI is the copy's
+        ; offset in its slot.  MS-DOS hands its handler BP:SI at the
+        ; header of the device that failed: the attribute word says
+        ; character device or disk and the eight bytes at DEVH_NAME are
+        ; the name COMMAND prints ("... writing device PRN").  crit_raise
+        ; put the header's flat address in ESI, and a program's DS is its
+        ; slot: [ESI] there was the program's own memory at that offset,
+        ; or a fault, so no native handler could name the device
+        ; (NAMES.TXT, fourth pass).  The copy is the stack's until the
+        ; handler returns; r3_ret puts r3_lastesp back and the room is
+        ; the program's again.
         mov     ecx,[r3_lastesp]
-        cmp     ecx,12
+        xor     esi,esi                         ; room above the frame
+        cmp     ebx,24h
+        jne     rt_room
+        mov     esi,R3_HDRROOM
+rt_room:
+        lea     edx,[esi+12]                    ; all of it
+        cmp     ecx,edx
         jb      rt_unwind
         cmp     ecx,[r3_size]
         ja      rt_unwind
-        sub     ecx,12
+        sub     ecx,edx
         mov     edx,[r3_base]
         add     edx,ecx
         ; Inside the slot is not enough: the bottom page of it is the
@@ -1439,7 +1463,7 @@ rt_here:
         push    eax
         push    ecx
         mov     eax,edx
-        mov     ecx,12
+        lea     ecx,[esi+12]
         call    dword ptr ds:[IOS_USRWOK]
         pop     ecx
         pop     eax
@@ -1447,6 +1471,21 @@ rt_here:
         mov     dword ptr [edx],SLOT_PSP + PSP_R3RET    ; EIP: the trampoline
         mov     dword ptr [edx+4],SEL_PROG_CS
         mov     dword ptr [edx+8],EFL_IF OR 2
+        or      esi,esi
+        jz      rt_nohdr
+        push    ecx
+        push    edi
+        mov     esi,[crit_hdr]                  ; the device that failed, or
+        lea     edi,[edx+12]                    ; the block stand-in
+        mov     ecx,DEVH_LEN
+        rep     movsb
+        mov     word ptr [edi],0                ; R3_HDRROOM's last two bytes
+        pop     edi
+        pop     ecx
+        lea     esi,[ecx+12]                    ; where the handler reads it:
+        mov     [esp+R3_PAESI],esi              ; its ESI (crit_raise's own
+                                                ; registers are under a pushad)
+rt_nohdr:
 
         inc     dword ptr [r3_calldep]
 

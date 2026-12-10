@@ -27,7 +27,7 @@
    2^32 - and with it every wait in progress at midnight ended at once: a
    copy to a NET USE drive said "Write error" (2026-12-06).  This file
    kept a count of its own for that until the kernel had one (2026-12-07);
-   SMBFS.SYS and PMDOS.SYS go together. */
+   on a kernel before it SMBFS.SYS refuses to load (SMBFS.C, nd_init). */
 static uint32_t ms_ticks( uint32_t ms )
 {
     /* 18.2065 Hz: ticks ~= ms * 0.0182.  Round up, and never zero, so a

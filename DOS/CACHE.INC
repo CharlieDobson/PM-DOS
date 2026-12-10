@@ -1082,6 +1082,9 @@ cuo_no:
 ; the loops below readable.
 ;=====================================================================
 cache_io:
+        cmp     byte ptr [crit_dropwr],0
+        jne     cio_newwr
+cio_go:
         push    ebx
         push    ecx
         push    edx
@@ -1096,6 +1099,24 @@ cache_io:
         pop     ecx
         pop     ebx
         ret
+        ; A WRITE TO A MEDIUM THAT REFUSED ONE (crit_dropwr), in a later
+        ; call than the one answered Fail: it may take writes again - a
+        ; diskette put in, a tab moved - so what it is owed is written at
+        ; the commit after all, and asked about if it fails.  Writes of
+        ; the refused call itself (crit_failed) do not count.
+cio_newwr:
+        cmp     edx,IOS_WRBLK
+        jne     cio_go
+        cmp     byte ptr [crit_failed],0
+        jne     cio_go
+        push    eax
+        mov     ah,[crit_dropwr]
+        dec     ah
+        cmp     ah,al
+        pop     eax
+        jne     cio_go
+        mov     byte ptr [crit_dropwr],0
+        jmp     short cio_go
 
 cache_iobody:
         cmp     byte ptr [cache_on],0
@@ -2162,6 +2183,24 @@ cache_stmiss:
 dos_commit:
         pushad
 
+        ; A MEDIUM THAT TOOK NO WRITE, ANSWERED FAIL (crit_disk): what is
+        ; owed to it - the filesystem's FAT and directory sectors and the
+        ; cache's blocks - is let go unwritten, as vol_syncdrv's mode 1
+        ; lets it go after somebody else's write, and is not asked about
+        ; again.  MS-DOS 6.22 asks once.
+        movzx   eax,byte ptr [crit_dropwr]
+        or      eax,eax
+        jz      dcm_disks
+        mov     byte ptr [crit_dropwr],0
+        dec     eax                             ; the BIOS unit
+        push    eax
+        mov     ah,1                            ; forget, do not write
+        xor     ebx,ebx
+        mov     ecx,0FFFFFFFFh
+        call    vol_syncdrv
+        pop     eax
+        call    cache_dropdrv
+dcm_disks:
         ; Every mounted volume, by the DISK it lives on.  vol_syncdrv
         ; already walks every volume on a disk and flushes the mounted
         ; ones, so this only has to name each disk once; the inner
