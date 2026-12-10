@@ -45,7 +45,7 @@
 ; and the assembler would encode every instruction in it for 16-bit
 ; code.  It finds its own data through EBP, the segment's linear base.
 ;
-; Included by RMDOS.ASM after RMCACHE.INC, behind the stack slots.
+; Included by RMDOS.ASM after RMCLINK.INC, behind the stack slots.
 ;=====================================================================
 
 ;--- the kernel's globals block (INC\PMDOS.INC: GV_BASE = 1F00h) -----

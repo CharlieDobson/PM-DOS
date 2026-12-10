@@ -2434,11 +2434,14 @@ cz_bad:
 ; WINCACHE=size[,LOG] / WINCACHE=OFF - the cache RMDOS keeps while
 ; Windows runs (DOS\RMCACHE.INC).  One size, because RMDOS only exists
 ; while Windows does: in KB, or with K or M as CACHE= takes them, and
-; at most RMC_MAXKB (23,756K).  Past RMC_TAILKB (2M) its tables take a
-; block of conventional memory of their own (RMDOS.INC).  Without the
-; line the park sizes it from what it hands over - an eighth, and at
-; most 2M, so the tables stay in RMDOS's segment.  LOG writes
-; RMCACHE.LOG on the boot drive when
+; at most RMC_MAXKB (22,116K) - a larger size is cut to it, silently.
+; The cache is RMCACHE.SYS, which the park loads with its tables into a
+; block of conventional memory after RMDOS's 64K (park_cmparas); without
+; that file this line does nothing, and says nothing (Charlie's call).
+; Without the line it is SMARTDRV's default for Windows by the free XMS
+; at the park - 2048K from 6145K free, less below - whatever CACHE= says
+; (park_wckb, park_sdtab).
+; LOG writes RMCACHE.LOG on the boot drive when
 ; Windows exits: the hit count and every SMARTDRV call that was made,
 ; which is how a file system's use of the interface is read without a
 ; debugger.
@@ -2777,8 +2780,9 @@ cfgc_max    dd  0
 cfgc_min    dd  0
 cfgc_lazy   db  0
             db  0,0,0
-cfgc_winkb  dd -1                      ; WINCACHE= in KB; -1 = the park
-                                        ; decides.  PARK.INC reads both
+cfgc_winkb  dd -1                      ; WINCACHE= in KB; -1 = no line, and
+                                        ; then SMARTDRV's default (PARK.INC,
+                                        ; park_wckb).  PARK.INC reads both
 cfgc_winflg dw  0                       ; RMWC_*
             dw  0
 cfg_pass    dd  0                       ; which walk over the file this is

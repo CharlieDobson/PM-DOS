@@ -8,53 +8,86 @@
 ; Windows has the adapter in.  The BIOS is the one path that is still
 ; the BIOS afterwards.
 ;
-; TAB IS EXPANDED HERE AND NOWHERE ELSE.  AH=0Eh does carriage return,
-; line feed, backspace and bell and does NOT do tab - it prints a
-; graphic character for it.  DOS's CON device expands tabs to the next
-; eight-column stop, and a program printing a columned listing through
-; 09h is relying on that.
+; A TAB IS SPACES WHERE DOS COOKS ITS OUTPUT, as MS-DOS 6.22 has it
+; (the kernel's con_put and dos_outt; measured, KERN3\src\K3TAB.ASM and
+; K3TB2.ASM): 02h, 09h, a cooked write to CON and the echoes make it
+; spaces to the next eighth column OF DOS'S OWN COUNT (rd_carpos) - the
+; characters it has written since its last CR, a BS one back, a control
+; code's glyph not counted, whatever handle 1 is - and 06h, a raw write
+; to CON and INT 29h draw its glyph.  AH=0Eh does carriage return, line
+; feed, backspace and bell and draws a glyph for a TAB.  Until 2026-12-10
+; every path made spaces, to the next eighth column of the cursor.
 ;=====================================================================
 
 ;---------------------------------------------------------------------
-; con_out - DL = the character, out to the console.
+; con_out - DL = the character, to the console as a cooked write puts
+;           it: counted (con_count), a TAB as spaces.  All registers
+;           preserved.
+; con_raw - DL to the console as it is (06h, INT 29h, a raw write): a
+;           TAB its glyph, and nothing counted.  All registers preserved.
 ;---------------------------------------------------------------------
 con_out:
         push    ax
         push    bx
         push    cx
         push    dx
-
         cmp     dl,9
         jne     co_one
-
-        ; A tab is however many spaces reach the next eight-column
-        ; stop, and where that is has to be asked of the BIOS rather
-        ; than counted here: this is not the only thing writing to the
-        ; screen and a private column counter would drift from it the
-        ; first time anything else printed.
-        mov     ah,03h
-        xor     bh,bh
-        int     10h                     ; DL = column
-        mov     al,dl
-        and     al,7
-        mov     cl,8
-        sub     cl,al
-        movzx   cx,cl
+        call    con_tabn
         mov     dl,' '
 co_tab:
         push    cx
+        call    con_count
         call    co_raw
         pop     cx
         loop    co_tab
         jmp     short co_done
-
 co_one:
+        call    con_count
+        jmp     short co_put
+con_raw:
+        push    ax
+        push    bx
+        push    cx
+        push    dx
+co_put:
         call    co_raw
 co_done:
         pop     dx
         pop     cx
         pop     bx
         pop     ax
+        ret
+
+;--- con_count - rd_carpos, DOS's column, for DL written cooked: from a
+;--- space up one on, but DEL; CR back to 0; BS one back; any other code -
+;--- its glyph - nothing, as the kernel's con_count.  Everything kept.
+con_count:
+        cmp     dl,20h
+        jb      cct_ctl
+        cmp     dl,7Fh
+        je      cct_out
+        inc     byte ptr cs:[rd_carpos]
+        ret
+cct_ctl:
+        cmp     dl,13
+        jne     cct_bs
+        mov     byte ptr cs:[rd_carpos],0
+        ret
+cct_bs:
+        cmp     dl,8
+        jne     cct_out
+        dec     byte ptr cs:[rd_carpos]
+cct_out:
+        ret
+
+;--- con_tabn - CX = the spaces a TAB is now, 1 to 8: to the next eighth
+;--- column of rd_carpos
+con_tabn:
+        mov     cl,cs:[rd_carpos]
+        and     cx,7
+        neg     cx
+        add     cx,8
         ret
 
 co_raw:
@@ -139,12 +172,64 @@ ci_have:
 ; the INT 28h a DOS box waiting at a prompt holds InDOS at one and
 ; Windows waits with it.
 ;---------------------------------------------------------------------
+;
+; 0Ah'S LINE WAITS ON THIS STACK, and DOS's column with it.  RMDOS has one
+; copy of them (r0a_state, RMCON2.INC; rd_carpos), where MS-DOS has one
+; for each box - Windows instances its CARPOS, STARTPOS and INBUF - and
+; another box's call may use them while this one waits: two boxes, each
+; at its prompt.  So they are put by before the INT 28h and back after
+; it, by every waiter, which is right because each puts back its own
+; before it looks at them again.  (Until 2026-12-10 0Ah kept its line on
+; the stack itself.)
 con_idle:
+        push    cx
+        push    dx
+        push    si
+        push    di
+        push    es
+        push    ds
+        push    cs
+        pop     ds
+        mov     dl,[rd_carpos]
+        push    dx
+        mov     cx,OFFSET r0a_line      ; the state, and the line so far
+        sub     cx,OFFSET r0a_state
+        add     cl,[r0a_n]
+        adc     ch,0
+        sub     sp,cx
+        mov     di,sp
+        push    cx
+        push    ss
+        pop     es
+        mov     si,OFFSET r0a_state
+        cld
+        rep     movsb
         call    sda_sync
         call    crit_out                ; another machine may have DOS
         int     28h                     ; while this one waits
         call    crit_in
         call    sda_pull
+        pop     cx
+        mov     dx,cx
+        mov     si,sp
+        push    ss
+        pop     ds
+        push    cs
+        pop     es
+        mov     di,OFFSET r0a_state
+        cld
+        rep     movsb
+        push    cs
+        pop     ds
+        add     sp,dx
+        pop     dx
+        mov     [rd_carpos],dl
+        pop     ds
+        pop     es
+        pop     di
+        pop     si
+        pop     dx
+        pop     cx
         ret
 
 ;---------------------------------------------------------------------
@@ -224,7 +309,9 @@ con_break:
         call    con_outp
         int     23h
         pop     ax
-cb_no:
+        cmp     byte ptr [bp+F_AX+1],0Ah        ; a handler that went back
+        je      r0a_again               ; during 0Ah: the call starts again
+cb_no:                                  ; (RMCON2.INC)
         ret
 
 ;---------------------------------------------------------------------
@@ -360,18 +447,46 @@ coc_out:
 
 ;---------------------------------------------------------------------
 ; con_outp  - DL to the screen (con_out), and to the printer as well
-;             while ^P has the echo on.  All registers preserved.
+;             while ^P has the echo on; a TAB as spaces on both, as
+;             MS-DOS 6.22's echo has it (K3TB2.ASM).  All registers
+;             preserved.
 ; con_echo  - the printer half alone, for DL just written to the screen
 ;             through 01h, 02h, 09h, 0Ah, or a write to CON in cooked
 ;             mode.
 ; con_echos - the same for CX bytes at ES:DI.
 ;
 ; As the kernel's pe_char: only while standard output is a device, to
-; LPT1 through INT 17h, and a printer that does not take the byte turns
-; the echo off.  RMDOS's own PRN goes nowhere, so the echo goes to the
-; BIOS and not through it.
+; LPT1 the way PRN goes (rd_chrout, RMDEV3.INC): a byte the printer
+; refuses is the critical error, as on MS-DOS, and the echo stays on
+; until ^P - it turned itself off until 2026-12-08.
 ;---------------------------------------------------------------------
+;--- rco_lerr - rd_chrout's (RMDEV3.INC), here for the room: AH = an INT
+;--- 17h status -> CF and DI = the code, or CF clear.  "Selected" and
+;--- "out of paper" at once is no printer, an I/O error 0Ah; out of paper
+;--- 09h; an I/O error 0Ah; a time-out 02h - the kernel's lpt_err.
+rco_lerr:
+        mov     di,0Ah
+        mov     al,ah
+        and     al,30h
+        cmp     al,30h
+        je      rle_err
+        mov     di,09h
+        test    ah,20h
+        jnz     rle_err
+        mov     di,0Ah
+        test    ah,08h
+        jnz     rle_err
+        mov     di,02h
+        test    ah,01h
+        jnz     rle_err
+        ret                             ; (TEST leaves the carry clear)
+rle_err:
+        stc
+        ret
+
 con_outp:
+        cmp     dl,9
+        je      cop_tab
         call    con_out
 con_echo:
         cmp     byte ptr cs:[rd_pflag],0
@@ -389,22 +504,27 @@ ce_on:
         test    byte ptr [si+2Bh],01h   ; SFT_FLAGS and SFF_DEVICE, as in
         jz      ce_out                  ; con_write
 ce_dev:
-        mov     ax,40h
-        mov     es,ax
-        cmp     word ptr es:[08h],0     ; LPT1's port
-        je      ce_off
+        cmp     byte ptr [rd_errmode],0 ; a handler asking: its own text is
+        jne     ce_out                  ; not echoed (the kernel's pe_char)
         mov     al,dl
-        xor     ah,ah                   ; AH = 00h: print AL
-        xor     dx,dx
-        int     17h
-        test    ah,29h                  ; time-out, I/O error, no paper
-        jz      ce_out
-ce_off:
-        mov     byte ptr [rd_pflag],0
-ce_out:
+        mov     bl,DEV_CON              ; the echo's own question
+        xor     dx,dx                   ; LPT1
+        call    rd_chrout               ; and asked about if refused, as
+ce_out:                                 ; PRN is (RMDEV3.INC)
         pop     es
         pop     ds
         popad
+        ret
+cop_tab:                                ; a TAB: spaces, on paper too
+        push    cx
+        push    dx
+        call    con_tabn
+        mov     dl,' '
+cop_lp:
+        call    con_outp
+        loop    cop_lp
+        pop     dx
+        pop     cx
         ret
 
 con_echos:
@@ -472,7 +592,7 @@ fn01:
         mov     dl,al
         cmp     al,0                    ; the second half of an extended key
         je      f01_noecho              ; is not a printable thing
-        call    con_outp
+        call    rd_outt                 ; through handle 1, a TAB as spaces
 f01_noecho:
         pop     ax
         jmp     i21_okal
@@ -547,13 +667,7 @@ fn02:
         mov     cx,1                    ; every 64th looks at the keyboard
         call    con_outchk
         mov     dl,byte ptr [bp+F_DX]
-        mov     [rd_conch],dl
-        push    cs
-        pop     es
-        mov     di,OFFSET rd_conch
-        mov     ecx,1
-        call    con_write
-        call    con_echo                ; and ^P prints it as well
+        call    rd_outt                 ; and ^P prints it as well
         mov     byte ptr [bp+F_AX],dl
         jmp     i21_ok
 
@@ -567,12 +681,18 @@ fn06:
         mov     dl,byte ptr [bp+F_DX]
         cmp     dl,0FFh
         je      f06_in
+        call    rd_h1scr                ; the screen takes it as it is, a
+        jne     f06_hnd                 ; TAB its glyph, as 6.22's 06h
+        call    con_raw
+        jmp     short f06_said
+f06_hnd:
         mov     [rd_conch],dl
         push    cs
         pop     es
         mov     di,OFFSET rd_conch
         mov     ecx,1
         call    con_write
+f06_said:
         mov     byte ptr [bp+F_AX],dl
         jmp     i21_ok
 f06_in:
@@ -601,131 +721,9 @@ fn08:
         jmp     i21_okal
 
 ;=====================================================================
-; 09h - write the $-terminated string at DS:DX
+; 09h and 0Ah are in RMCON2.INC, behind the stack slots, where the room
+; is: a TAB is spaces in a file too, and 0Ah has the template.
 ;=====================================================================
-fn09:
-        mov     es,[bp+F_DS]
-        mov     di,[bp+F_DX]
-        xor     ecx,ecx                 ; up to the dollar, and all of it
-f09_len:                                ; in one write
-        cmp     byte ptr es:[di],'$'
-        je      f09_have
-        inc     di
-        inc     cx
-        jnz     f09_len                 ; 64K without one: enough
-f09_have:
-        call    con_outchk              ; the keyboard every 64th, as 02h
-        mov     di,[bp+F_DX]
-        call    con_write
-        call    con_echos
-        mov     byte ptr [bp+F_AX],'$'
-        jmp     i21_ok
-
-;=====================================================================
-; 0Ah - buffered input at DS:DX.  [0] = room, [1] = how much was read,
-;       [2..] = the text, ending in a carriage return.
-;
-; BACKSPACE HAS TO ERASE AND NOT JUST MOVE.  The BIOS does the moving;
-; the space and the second backspace are DOS's, and a program that
-; edits its input line looks wrong without them.
-;=====================================================================
-fn0A:
-        push    ds
-        mov     ds,[bp+F_DS]
-        mov     bx,[bp+F_DX]
-        mov     cl,[bx]                 ; room, including the return
-        xor     ch,ch
-        or      cl,cl
-        jz      f0A_done
-        dec     cx                      ; the return needs a place too
-        xor     si,si                   ; how many so far
-f0A_key:
-        push    ds
-        push    bx
-        push    cx
-        push    si
-        mov     ax,cs
-        mov     ds,ax
-        call    con_inck
-        call    con_break
-        pop     si
-        pop     cx
-        pop     bx
-        pop     ds
-
-        cmp     al,13
-        je      f0A_end
-        cmp     al,8
-        je      f0A_bs
-        or      al,al                   ; extended keys are not text
-        jz      f0A_key
-        cmp     si,cx
-        jae     f0A_full
-        mov     [bx+si+2],al
-        inc     si
-        push    ds
-        push    bx
-        push    cx
-        push    si
-        mov     dl,al
-        mov     ax,cs
-        mov     ds,ax
-        call    con_outp
-        pop     si
-        pop     cx
-        pop     bx
-        pop     ds
-        jmp     short f0A_key
-f0A_full:
-        push    ds
-        push    bx
-        push    cx
-        push    si
-        mov     ax,cs
-        mov     ds,ax
-        mov     dl,7                    ; the bell, which is what DOS did
-        call    con_outp
-        pop     si
-        pop     cx
-        pop     bx
-        pop     ds
-        jmp     short f0A_key
-f0A_bs:
-        or      si,si
-        jz      f0A_key
-        dec     si
-        push    ds
-        push    bx
-        push    cx
-        push    si
-        mov     ax,cs
-        mov     ds,ax
-        mov     dl,8
-        call    con_outp
-        mov     dl,' '
-        call    con_outp
-        mov     dl,8
-        call    con_outp
-        pop     si
-        pop     cx
-        pop     bx
-        pop     ds
-        jmp     f0A_key
-f0A_end:
-        mov     byte ptr [bx+si+2],13
-        mov     ax,si                   ; how many characters, into
-        mov     [bx+1],al               ; the count byte DOS puts there
-        push    ds
-        mov     ax,cs
-        mov     ds,ax
-        mov     dl,13
-        call    con_outp
-        mov     dl,10
-        call    con_outp
-        pop     ds
-f0A_done:
-        pop     ds
-        jmp     i21_ok
 
 ;=====================================================================
 ; 0Bh - is there a keystroke waiting?  AL = FFh yes, 00h no.  A ^C, ^S
@@ -789,3 +787,4 @@ con_pend    db  0                       ; the second byte of an extended key
 rd_conch    db  0                       ; the one byte 02h and 06h write
 rd_pflag    db  0                       ; ^P: FFh while the printer echoes
                                         ; the screen (con_echo)
+rd_carpos   db  0                       ; DOS's column (con_count)

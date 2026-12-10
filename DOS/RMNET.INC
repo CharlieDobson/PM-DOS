@@ -108,12 +108,18 @@ ciu_out:
 ; it the same either way: Canonicalize runs before DOS looks at whose
 ; the drive is.
 ;=====================================================================
+;--- rd_esdx - ES:SI = the caller's DS:DX, BP the frame.  Nothing else
+;--- changed.  Ten handlers had the two loads written out (2026-12-08).
+rd_esdx:
+        mov     es,[bp+F_DS]
+        mov     si,[bp+F_DX]
+        ret
+
 ;--- net_canon_dx - net_canon on the caller's DS:DX, the path of 39h,
 ;--- 3Ah, 3Bh, 41h, 43h, 4Eh and 56h.  ES:SI is left at it, as the
 ;--- two loads in each of them left it.
 net_canon_dx:
-        mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
+        call    rd_esdx
         ; falls into net_canon
 net_canon:
         call    rd_canon                ; -> rd_canbuf, AL = drive
@@ -268,6 +274,11 @@ net_call:
         int     2Fh
         pop     ds                      ; the word, thrown away - POP leaves
         pop     ds                      ; the carry where the INT put it
+        jnc     ncl_out
+        ; A REFUSAL: the call it is part of answers in its own words, and
+        ; 59h keeps this code (rd_netout, at i21_out)
+        mov     byte ptr cs:[rd_netcf],1        ; (MOV keeps the carry)
+ncl_out:
         ret
 
 ;=====================================================================
@@ -707,8 +718,8 @@ nfd_call:
         stosw
         call    net_pack
         pop     ds
-        jmp     i21_ok
-nfd_fail:
+        jmp     i21_okw0                ; AX = 0, as MS-DOS answers a find
+nfd_fail:                               ; that found (KERN3.TXT, measured)
         jmp     i21_fail
 
 ;--- net_findnext - 4Fh, for a search a redirector started (the DTA's

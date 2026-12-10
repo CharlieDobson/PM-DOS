@@ -112,6 +112,7 @@ pk_keeppsp:
         call    park_loadrm             ; -> [park_seg]
         jc      pk_noimage
         call    park_loadcd             ; -> [park_cdseg], 0 for no CD
+        call    park_loadcc             ; -> [park_ccseg], 0 for no cache
 
         cmp     dword ptr [park_prog],0
         je      pk_nofill
@@ -526,7 +527,7 @@ plr_opened:
         ; still why it is worth keeping.
         mov     byte ptr [park_high],0
 IFDEF RMDOS_HIGH
-        jmp     short plr_hma           ; BUILD rmhigh - what the default
+        jmp     plr_hma                 ; BUILD rmhigh - what the default
                                         ; was up to v0.52, kept reachable
                                         ; so the two can be compared one
                                         ; build apart instead of one
@@ -587,18 +588,21 @@ plr_low:
         lea     esi,[eax-1]
         shl     esi,4
         ; Which of what vl_winres asks for it holds: RMDOS's 64K, and
-        ; RMCD's room and the cache tables' block, either or both.  The
-        ; tables are always more than RMCD's room, so the length says.
+        ; RMCD's room and RMCACHE.SYS's block, either or both.  The
+        ; cache's block is always more than RMCD's room (its tables'
+        ; heads alone are 6K, and the file is more than 2K), so the
+        ; length says.
         movzx   ecx,word ptr [esi+RMCB_LEN]
         sub     ecx,PARK_RMPARAS
         jb      plr_fresh
-        call    park_cmparas            ; EBX = the tables', or 0
+        call    park_cmparas            ; EBX = RMCACHE.SYS's block, or 0
         or      ebx,ebx
         jz      plr_rescd
         cmp     ecx,ebx
         jb      plr_rescd
         sub     ecx,ebx
-        mov     byte ptr [park_cmroom],1        ; reserved with the tables
+        mov     dword ptr [park_ccparas],ebx    ; (park_loadcc holds it to this)
+        mov     byte ptr [park_cmroom],1        ; reserved with RMCACHE.SYS's
 plr_rescd:
         or      ecx,ecx
         jz      plr_ressize
@@ -630,15 +634,15 @@ plr_fresh:
         ; is image-plus-nothing and is the RIGHT answer.  Low it stays.
         ;
         ; With RMCD.SYS's room after it when there is a CD-ROM for it,
-        ; and the cache tables' block after that when WINCACHE= asked
-        ; for one - the same block vl_winres reserves, the same size.
-        ; What does not fit is left out, the tables first (RMDOS then
-        ; keeps the cache its own segment holds), RMCD's room next.
+        ; and RMCACHE.SYS's block after that when there is a cache -
+        ; the same block vl_winres reserves, the same size.  What does
+        ; not fit is left out, the cache first (there is then none under
+        ; Windows), RMCD's room next.
         mov     byte ptr [park_cdroom],0
         mov     byte ptr [park_cmroom],0
         call    park_rmalloc            ; -> AX = the segment, ESI = RMDOS's
         jc      plr_nolow               ; paragraphs and RMCD's room if it got
-                                        ; it, EDI = the tables', or 0
+                                        ; it, EDI = RMCACHE.SYS's, or 0
 plr_fits:
         cmp     esi,PARK_RMPARAS
         je      plr_fitcm
@@ -646,6 +650,7 @@ plr_fits:
 plr_fitcm:
         or      edi,edi
         jz      plr_got
+        mov     dword ptr [park_ccparas],edi
         mov     byte ptr [park_cmroom],1
         jmp     short plr_got
 plr_nolow:
@@ -661,7 +666,7 @@ plr_got:
 
 plr_hma:
         mov     byte ptr [park_cdroom],0        ; nowhere for RMCD up there,
-        mov     byte ptr [park_cmroom],0        ; nor for the cache's tables
+        mov     byte ptr [park_cmroom],0        ; nor for RMCACHE.SYS: no cache
         mov     eax,dword ptr [park_size]
         add     eax,256                 ; and a little room to grow into
         cmp     eax,10000h
@@ -745,11 +750,11 @@ park_fsize:
 ;---------------------------------------------------------------------
 ; park_rmalloc - the low block RMDOS goes in: its 64K, RMCD.SYS's room
 ;               after it when there is a CD-ROM for it to serve, and
-;               the cache tables' block after that when WINCACHE= asked
-;               for one.  What does not fit is left out, the tables
-;               first and RMCD's room next.
+;               RMCACHE.SYS's block after that when there is a cache
+;               (park_cmparas).  What does not fit is left out, the
+;               cache first and RMCD's room next.
 ;               -> AX = the segment, ESI = RMDOS's paragraphs with
-;               RMCD's if it got them, EDI = the tables' paragraphs or
+;               RMCD's if it got them, EDI = the cache's paragraphs or
 ;               0.  CF if not even RMDOS's 64K fits.  EBX is lm_alloc's.
 ;
 ; ONE ROUTINE, BECAUSE TWO CALLERS HAVE TO AGREE.  vl_winres (VDM.INC)
@@ -761,7 +766,7 @@ park_fsize:
 ;---------------------------------------------------------------------
 park_rmalloc:
         call    park_cmparas
-        mov     edi,ebx                 ; EDI = the tables' paragraphs, or 0
+        mov     edi,ebx                 ; EDI = RMCACHE.SYS's paragraphs, or 0
         mov     esi,PARK_RMPARAS        ; ESI = RMDOS's, and RMCD's room
         call    park_cdneed             ; a CD-ROM, or an .ISO image
         jc      pra_try
@@ -785,33 +790,249 @@ pra_out:
         ret
 
 ;---------------------------------------------------------------------
-; park_cmparas - EBX = the paragraphs of RMDOS's cache tables when they
-;               want a block of their own, after RMDOS's 64K and RMCD's
-;               room; 0 when RMDOS's segment holds them.  Only a
-;               WINCACHE= line asking for more than RMC_TAILKB gets one
-;               - without the line the park never sizes the cache past
-;               that (park_fillhdr) - so no conventional memory goes to
-;               it unasked.  See RMDOS.INC, RMC_*.  Everything else kept.
+; park_wckb - EAX = the kilobytes of cache RMDOS is to keep under
+;             Windows, 0 for none: WINCACHE='s size when the line gives
+;             one (0 for WINCACHE=OFF); without it SMARTDRV's own default
+;             for Windows by the XMS there is to hand over (park_sdtab,
+;             park_wcfree), whatever CACHE= says; never more than
+;             RMC_MAXKB, silently.  Every other register kept.
+;
+; RECKONED ONCE FOR EACH START OF WINDOWS, and kept (park_wcdef) until
+; the park is over: park_cmparas sizes RMCACHE.SYS's block by this when
+; WIN386.EXE's reservation is made (VDM.INC, vl_winres, which forgets
+; the last reckoning first) and again when the park takes it, and the
+; two must agree to the paragraph or the reservation is not taken; and
+; park_fillhdr hands over the same size, which the block was made for.
+;
+; SMARTDRV'S RULE (Charlie, 2026-12-09: "the real mode cache should
+; default to 2048K and not the size specified by CACHE=", and "on low
+; memory machines, the real mode cache should follow SMARTDRV's rules").
+; Until then it was an eighth of the pool, at most 1920K.
+;---------------------------------------------------------------------
+park_wckb:
+        mov     eax,dword ptr [cfgc_winkb]
+        cmp     eax,-1
+        jne     pwk_cap
+        mov     eax,dword ptr [park_wcdef]
+        cmp     eax,-1
+        jne     pwk_cap                 ; reckoned already, this time
+        push    esi
+        call    park_wcfree             ; -> EAX bytes
+        shr     eax,10                  ; free, in KB
+        mov     esi,OFFSET park_sdtab
+pwk_row:
+        cmp     eax,dword ptr [esi]
+        jbe     pwk_hit                 ; up to this much free...
+        add     esi,8
+        jmp     short pwk_row
+pwk_hit:
+        mov     eax,dword ptr [esi+4]   ; ...this much cache
+        mov     dword ptr [park_wcdef],eax
+        pop     esi
+pwk_cap:
+        cmp     eax,RMC_MAXKB
+        jbe     pwk_out
+        mov     eax,RMC_MAXKB
+pwk_out:
+        ret
+
+;---------------------------------------------------------------------
+; park_wcfree - EAX = the XMS the park will hand Windows, in bytes, as
+;               near as it can be told before the park: the arena's
+;               largest free block, and what PM-DOS's own cache holds,
+;               which it gives back first (cache_park), less what the
+;               park keeps for the kernel (PARK_XMSKEEP) - park_xmsgrab's
+;               sum, ahead of time.  It is what XMS reports free to a
+;               DOS program at the park, before the cache takes its
+;               part: SMARTDRV's measure, which is the XMS free as it
+;               loads (KERN3.TXT, the seventh pass).  Every other
+;               register kept.
+;---------------------------------------------------------------------
+park_wcfree:
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        call    arena_avail             ; -> EAX, the largest free block
+        add     eax,dword ptr [cache_curb]
+        sub     eax,PARK_XMSKEEP
+        jnc     pwf_out
+        xor     eax,eax
+pwf_out:
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+
+;---------------------------------------------------------------------
+; park_cmparas - EBX = the paragraphs of RMCACHE.SYS's block, after
+;               RMDOS's 64K and RMCD's room: the file, and the cache's
+;               tables after it, for the cache the park will ask for
+;               (park_wckb).  One segment at most.  0 - no block, and no
+;               cache under Windows - for WINCACHE=OFF, and for no
+;               RMCACHE.SYS or one that is not
+;               this RMDOS's (park_ccprobe), without a word: WINCACHE= is
+;               then ignored (Charlie's call).  See RMDOS.INC, RMC_* and
+;               RCC_*.  Everything else kept.
+;
+; THE CACHE WAS RMDOS'S OWN UNTIL 2026-12-09, its tables in RMDOS's
+; segment, and this block was only for a WINCACHE= over 1920K.  Now the
+; cache's code and its tables are out of RMDOS's 64K, and a DOS box
+; under Windows has this block's paragraphs less while a cache is there.
 ;---------------------------------------------------------------------
 park_cmparas:
         push    eax
+        push    ecx
         xor     ebx,ebx
-        mov     eax,dword ptr [cfgc_winkb]
-        cmp     eax,-1
-        je      pcm_out
-        cmp     eax,RMC_TAILKB
-        jbe     pcm_out
-        cmp     eax,RMC_MAXKB
-        jbe     pcm_size
-        mov     eax,RMC_MAXKB
-pcm_size:
+        call    park_wckb
+        or      eax,eax
+        jz      pcm_out                 ; no cache
+        call    park_ccprobe            ; -> ECX = RMCACHE.SYS's bytes
+        jc      pcm_out                 ; none, or not this RMDOS's
         shr     eax,2                   ; KB -> 4K elements
         imul    eax,eax,RMC_ENTLEN
         add     eax,RMC_HEAD + 15
-        shr     eax,4
-        mov     ebx,eax
+        shr     eax,4                   ; the tables' paragraphs
+        add     ecx,15
+        shr     ecx,4
+        add     eax,ecx                 ; ...after the file's: one segment at
+        mov     ebx,eax                 ; most, as RCC_IMGMAX and RMC_MAXKB
+                                        ; are set (RMDOS.INC)
 pcm_out:
+        pop     ecx
         pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; park_ccprobe - RMCACHE.SYS, found as RMCD.SYS is (sys_open: beside the
+;               interpreter, then the boot drive's root), and its header
+;               read: CF clear and ECX = its size if it is RMCACHE.SYS of
+;               this RMDOS's version (RCC_SIGV, RCC_VERV) and no longer
+;               than RCC_IMGMAX, so that the largest cache's tables fit
+;               after it in one segment; CF otherwise.  Opened and
+;               closed here, on its own handle: park_loadrm calls this
+;               (park_rmalloc) while RMDOS.SYS is open.  Everything else
+;               kept.
+;---------------------------------------------------------------------
+park_ccprobe:
+        push    eax
+        push    ebx
+        push    edx
+        push    esi
+        mov     esi,OFFSET park_ccname
+        xor     al,al
+        call    sys_open
+        jc      pcp_none
+        mov     word ptr [park_cchnd],ax
+        movzx   ebx,ax
+        mov     eax,4202h               ; its size: seek to the end
+        xor     ecx,ecx
+        xor     edx,edx
+        call    k21
+        jc      pcp_close
+        cmp     eax,RCC_LEN
+        jb      pcp_close
+        cmp     eax,RCC_IMGMAX
+        ja      pcp_close               ; RMC_MAXKB's tables would not fit
+        mov     dword ptr [park_ccsize],eax
+        movzx   ebx,word ptr [park_cchnd]
+        mov     eax,4200h
+        xor     ecx,ecx
+        xor     edx,edx
+        call    k21
+        jc      pcp_close
+        movzx   ebx,word ptr [park_cchnd]
+        mov     edx,OFFSET park_cchdr
+        mov     ecx,RCC_LEN
+        mov     eax,3F00h
+        call    k21
+        jc      pcp_close
+        cmp     eax,RCC_LEN
+        jne     pcp_close
+        cmp     dword ptr [park_cchdr+RCC_SIG],RCC_SIGV
+        jne     pcp_close
+        cmp     word ptr [park_cchdr+RCC_VER],RCC_VERV
+        jne     pcp_close               ; another release's: not loaded
+        movzx   ebx,word ptr [park_cchnd]
+        mov     eax,3E00h
+        call    k21
+        mov     ecx,dword ptr [park_ccsize]
+        pop     esi
+        pop     edx
+        pop     ebx
+        pop     eax
+        clc
+        ret
+pcp_close:
+        movzx   ebx,word ptr [park_cchnd]
+        mov     eax,3E00h
+        call    k21
+pcp_none:
+        pop     esi
+        pop     edx
+        pop     ebx
+        pop     eax
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; park_loadcc - RMCACHE.SYS into its block after RMDOS's 64K and RMCD's
+;               room, when the block has it (park_cmroom), and the
+;               block's length written into its header (RCC_PARAS).
+;               -> park_ccseg, or 0 for no cache under Windows this time:
+;               no file, another version, a file that has grown past the
+;               block set aside for it (park_ccparas, from park_loadrm).
+;               Not an error, and nothing is said.
+;               All registers kept.
+;---------------------------------------------------------------------
+park_loadcc:
+        pushad
+        mov     word ptr [park_ccseg],0
+        cmp     byte ptr [park_cmroom],0
+        je      plcc_out
+        call    park_cmparas            ; EBX = the block, park_ccsize the file
+        or      ebx,ebx
+        jz      plcc_out
+        cmp     ebx,dword ptr [park_ccparas]    ; more than was set aside for it
+        ja      plcc_out                ; (the file has grown since): none
+        mov     dword ptr [park_ccparas],ebx
+        mov     esi,OFFSET park_ccname
+        xor     al,al
+        call    sys_open
+        jc      plcc_out
+        mov     word ptr [park_cchnd],ax
+        movzx   edx,word ptr [park_seg]
+        add     edx,PARK_RMPARAS
+        cmp     byte ptr [park_cdroom],0
+        je      plcc_seg
+        add     edx,PARK_CDPARAS
+plcc_seg:
+        mov     word ptr [park_ccsegt],dx
+        shl     edx,4                   ; flat
+        movzx   ebx,word ptr [park_cchnd]
+        mov     ecx,dword ptr [park_ccsize]
+        mov     eax,3F00h
+        call    k21
+        jc      plcc_close
+        cmp     eax,dword ptr [park_ccsize]
+        jne     plcc_close
+        cmp     dword ptr [edx+RCC_SIG],RCC_SIGV
+        jne     plcc_close
+        cmp     word ptr [edx+RCC_VER],RCC_VERV
+        jne     plcc_close
+        mov     eax,dword ptr [park_ccparas]
+        mov     word ptr [edx+RCC_PARAS],ax
+        mov     ax,word ptr [park_ccsegt]
+        mov     word ptr [park_ccseg],ax
+plcc_close:
+        movzx   ebx,word ptr [park_cchnd]
+        mov     eax,3E00h
+        call    k21
+plcc_out:
+        popad
         ret
 
 ;---------------------------------------------------------------------
@@ -1390,6 +1611,16 @@ pfh_flaglo:
         or      al,RMHF_BREAK
 pfh_flagout:
         mov     byte ptr [edi + RMH_FLAGS],al
+        ; ...and RMDOS's answer in the same byte: RMHF_CLKSET when a DOS
+        ; box sets DATE or TIME while parked.  The tick count drivers time
+        ; by is told where to look (CKF_PARKSET), so that the days the
+        ; clock chip then says went by are not counted (VTIMER.INC
+        ; ck_days).  A PMIO.SYS without the function says CF: no matter.
+        push    edx
+        lea     edx,[edi + RMH_FLAGS]
+        mov     al,CKF_PARKSET
+        call    dword ptr ds:[IOS_CLOCK]
+        pop     edx
 
         mov     ax,word ptr [park_pspseg]
         or      ax,ax
@@ -1445,40 +1676,25 @@ pfh_drives:
         mov     dword ptr [edi + RMH_STUBS],eax
 
         ; The cache RMDOS keeps under Windows: WINCACHE= in CONFIG.SYS,
-        ; up to RMC_MAXKB, or an eighth of the pool when the line is
-        ; absent - and then never more than RMDOS's own segment holds
-        ; the tables for, so that a machine that did not ask for a big
-        ; cache gives no conventional memory to one.  Sized from the
-        ; pool AFTER park_xmsgrab, which is why it is here and not in
-        ; the config pass.  See RMDOS.INC, RMH_WINCACHE.
-        mov     eax,dword ptr [cfgc_winkb]
-        mov     ecx,RMC_MAXKB
-        cmp     eax,-1
-        jne     pfh_wcgiven
-        mov     eax,dword ptr [park_xmslen]
-        shr     eax,13                  ; bytes -> an eighth, in KB
-        mov     ecx,RMC_TAILKB
-pfh_wcgiven:
-        cmp     eax,ecx
-        jbe     pfh_wcfits
-        mov     eax,ecx
-pfh_wcfits:
+        ; or without it SMARTDRV's default by the XMS handed over, up to
+        ; RMC_MAXKB (park_wckb) - the size RMCACHE.SYS's block was made
+        ; for (park_cmparas).  It comes out of this pool; RMCACHE.SYS
+        ; takes what it asks for or, if the pool has not got it, none
+        ; (cm_init).  Until 2026-12-09, with no line, an eighth of the
+        ; pool.  See RMDOS.INC, RMH_WINCACHE.
+        call    park_wckb
         mov     word ptr [edi + RMH_WINCACHE],ax
         mov     ax,word ptr [cfgc_winflg]
         mov     word ptr [edi + RMH_WCFLAGS],ax
 
-        ; ...and where its tables go: the block reserved after RMDOS's
-        ; segment and RMCD's room, or 0 for RMDOS's own segment
-        xor     eax,eax
+        ; ...and RMCACHE.SYS, which is the cache: its block after
+        ; RMDOS's segment and RMCD's room, as park_loadcc loaded it, or 0
+        ; for none - and then RMDOS has no cache, whatever the size says
+        movzx   eax,word ptr [park_ccseg]
         xor     ebx,ebx
-        cmp     byte ptr [park_cmroom],0
-        je      pfh_cmset
-        call    park_cmparas            ; EBX = its length
-        movzx   eax,word ptr [park_seg]
-        add     eax,PARK_RMPARAS
-        cmp     byte ptr [park_cdroom],0
-        je      pfh_cmset
-        add     eax,PARK_CDPARAS
+        or      eax,eax
+        jz      pfh_cmset
+        mov     ebx,dword ptr [park_ccparas]
 pfh_cmset:
         mov     word ptr [edi + RMH_CMSEG],ax
         mov     word ptr [edi + RMH_CMPARAS],bx
@@ -2465,8 +2681,10 @@ prl_wasHMA:
         mov     word ptr [park_seg],0
         mov     word ptr [park_cdseg],0         ; RMCD went with the block
         mov     byte ptr [park_cdroom],0
-        mov     byte ptr [park_cmroom],0        ; and so did the cache's tables
+        mov     byte ptr [park_cmroom],0        ; and so did RMCACHE.SYS
+        mov     word ptr [park_ccseg],0
 prl_none:
+        mov     dword ptr [park_wcdef],-1       ; the next Windows reckons again
         popad
         ret
 _DOS    ENDS
@@ -2479,10 +2697,18 @@ park_name   db  'A:\RMDOS.SYS',0      ; park_loadrm: the name from +3, and
                                         ; the whole of it with the current
                                         ; drive's letter
 park_cdname db  'RMCD.SYS',0
+park_ccname db  'RMCACHE.SYS',0
 park_cdroom db  0                       ; the block has RMCD's room after
                                         ; RMDOS's 64K
-park_cmroom db  0                       ; ...and the cache tables' block
-                                        ; after that (park_cmparas)
+park_cmroom db  0                       ; ...and RMCACHE.SYS's block after
+                                        ; that (park_cmparas)
+park_ccseg  dw  0                       ; RMCACHE.SYS is loaded there, or 0
+park_ccsegt dw  0                       ; (park_loadcc's, until it is)
+park_cchnd  dw  0                       ; park_ccprobe's and park_loadcc's file
+park_ccsize dd  0                       ; ...its size
+park_ccparas dd 0                       ; ...and its block's paragraphs: as
+                                        ; set aside (park_loadrm), then as used
+park_cchdr  db  RCC_LEN dup(0)          ; its header, as park_ccprobe read it
 park_cdseg  dw  0                       ; RMCD.SYS is loaded there, or 0
 park_cdsize dd  0
 park_nisos  db  0                       ; park_isoimgs: the .ISO images,
@@ -2498,6 +2724,20 @@ pfh_ximg    db  0                       ; pfh_rows: images go over (RMX_ rows)
 park_lowsaved db 0                      ; park_lowkeep holds the DOS data
                                         ; segment, until park_recover puts
                                         ; it back
+;--- park_wckb's: MS-DOS 6.22's SMARTDRV.EXE with no sizes, its "cache
+;--- size while running Windows" by the XMS it finds free as it loads,
+;--- in KB - measured (KERN3\run\sd*, r*, t*: QEMU at 2-16MB, and
+;--- RAMDRIVE.SYS /E taking XMS before it, 2026-12-09): free up to 1024K,
+;--- no cache; to 2048K, 256K; to 4096K, 512K; to 6144K, 1024K; more,
+;--- 2048K.  Each bound is the last kilobyte of its row (1024K free:
+;--- none; 1025K: 256K).  RMC_DEFKB is the last row's.
+        ALIGN   4
+park_wcdef  dd  -1                      ; park_wckb's reckoning, KB; -1 none
+park_sdtab  dd  1024, 0
+            dd  2048, 256
+            dd  4096, 512
+            dd  6144, 1024
+            dd  0FFFFFFFFh, RMC_DEFKB
 ; park_lowkeep is 4K of nothing until a park fills it, so it is not in
 ; the file: it is in _KBSS2 after clus_buf (DOSMAIN.ASM).  That is the
 ; kernel's memory as much as this is - a park hands RMDOS the arena's

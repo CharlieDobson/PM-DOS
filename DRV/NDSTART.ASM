@@ -21,8 +21,9 @@
 ;   void nd_tick( void )
 ; and gets nds_alloc, nds_free, nds_print, nds_ticks, nds_clock,
 ; nds_bus, nds_irqhook, nds_irqunhook, nds_tickhook, nds_tickunhook,
-; the kernel's row in nds_row, and in nds_caller whose call nd_call is
-; answering.
+; the kernel's row in nds_row, in nds_caller whose call nd_call is
+; answering, and nds_needs, which refuses a kernel too old for the
+; driver in one line.
 ;
 ; ES IS MADE DS at every entry, because C compiled flat assumes it
 ; and the kernel promises it only at INIT.  The C side preserves
@@ -61,7 +62,7 @@
         public  _nds_alloc, _nds_free, _nds_print, _nds_ticks, _nds_bus
         public  _nds_irqhook, _nds_irqunhook, _nds_tickhook, _nds_tickunhook
         public  _nds_niccount, _nds_niccall, _nds_sockcall, _nds_flagcall
-        public  _nds_clock
+        public  _nds_clock, _nds_needs
 
 ;=====================================================================
 ; THE ENTRIES - the kernel's register contracts, into C
@@ -108,6 +109,16 @@ _ndv_halt:
 ;--- ESI -> the row, EDX = whose call it is -> EAX, or CF and AX = ERR_*.
 ;--- EDX goes into nds_caller for the length of the call; from a kernel
 ;--- before NDS_VERSION 8 it means nothing, and nds_caller is 0.
+;---
+;--- A CALL CAN COME IN ON TOP OF ANOTHER: a program's call runs with
+;--- interrupts on, and the clock's tick is where another driver makes
+;--- its own (TCPIP's and NETBEUI's ticks ask a card driver for its
+;--- frames through NDS_NICCALL).  So the answer is kept on this call's
+;--- stack, as nds_caller is.  It was one cell for every call, and the
+;--- call on top left its own answer there for the one beneath: NICTEST's
+;--- NIC_INFO came back with a length of 0 (once in 400 runs with
+;--- TCPIP.SYS loaded), and a frame just taken off the queue could come
+;--- back as "none" (2026-12-08).
 _ndv_call:
         push    ds
         pop     es
@@ -119,17 +130,19 @@ _ndv_call:
 ndc_who:
         push    dword ptr [_nds_caller] ; the outer call's, if one is open
         mov     [_nds_caller],edx
-        mov     dword ptr [nds_answer],0
-        push    OFFSET nds_answer
+        push    0                       ; this call's answer
+        mov     eax,esp
+        push    eax                     ; -> it
         push    ecx
         push    edi
         push    ebx
         call    _nd_call
         add     esp,16
+        pop     edx                     ; what nd_call answered
         pop     dword ptr [_nds_caller]
         or      eax,eax
         jnz     ndv_error
-        mov     eax,[nds_answer]
+        mov     eax,edx
         clc
         ret
 ndv_error:
@@ -231,6 +244,44 @@ nck_nointo:
         mov     [eax],edx
 nck_nobios:
         pop     eax
+        ret
+
+;--- int nds_needs( u32 version ) - 1 if the kernel's services are at
+;--- least that NDS_VERSION.  If not: 0, and the console is told
+;--- "<name>.SYS needs a newer PM-DOS kernel", the name the table's.
+;--- For a driver that cannot do without what a version brought (TCPIP,
+;--- NETBEUI and SMBFS time every wait by NDS_VERSION 8's count, which
+;--- does not go back at midnight): the first thing its nd_init asks,
+;--- and it refuses on a 0 - before it takes a block or hooks anything,
+;--- because a kernel that old gives back a refused driver's image and
+;--- nothing else.  INIT time only (NDS_PRINT).
+_nds_needs:
+        mov     edx,[nds_services]
+        movzx   eax,word ptr [edx+NDS_VER]
+        cmp     eax,[esp+4]
+        jb      ndn_old
+        mov     eax,1
+        ret
+ndn_old:
+        push    esi
+        xor     ecx,ecx                 ; the name: eight bytes, blank
+ndn_name:                               ; padded, said to its first blank
+        mov     al,[_nd_table+NDT_NAME+ecx]
+        cmp     al,' '
+        jbe     ndn_named
+        mov     [ndn_who+ecx],al
+        inc     ecx
+        cmp     ecx,8
+        jb      ndn_name
+ndn_named:
+        mov     byte ptr [ndn_who+ecx],0        ; the ninth byte at most
+        mov     esi,OFFSET ndn_who
+        call    dword ptr [edx+NDS_PRINT]
+        mov     edx,[nds_services]
+        mov     esi,OFFSET ndn_tail
+        call    dword ptr [edx+NDS_PRINT]
+        pop     esi
+        xor     eax,eax
         ret
 
 ;--- int nds_bus( REGS *regs ) - the registers in, the registers and
@@ -405,12 +456,14 @@ nsc_out:
                                         ; service not bridged here
                                         ; (DRV\TCPIP\TCPSVC.ASM)
 nds_services    dd      0               ; the kernel's table, for life
-nds_answer      dd      0               ; what nd_call answered
         public  _nds_row
 _nds_row        dd      0
         public  _nds_caller
 _nds_caller     dd      0               ; whose CALL is running: EDX at
                                         ; the entry (NDS_VERSION 8)
+ndn_who         db      9 dup (0)       ; nds_needs' line: the table's
+                                        ; name and a zero, then ndn_tail
+ndn_tail        db      '.SYS needs a newer PM-DOS kernel',13,10,0
 
 ; THE LAST BYTES OF THE IMAGE, so that wlink writes the BSS out as
 ; zeroes to reach them (the link orders class D32END after BSS).

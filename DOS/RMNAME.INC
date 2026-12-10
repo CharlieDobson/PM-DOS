@@ -560,8 +560,7 @@ fn56:
         ; new name was not looked at, so "REN X.TXT NUL" made a file called
         ; NUL - one nothing could open again, every open of the name being
         ; the device's.
-        mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
+        call    rd_esdx                 ; ES:SI = the caller's DS:DX
         call    dev_name
         jnc     ren_access
         mov     es,[bp+F_ES]
@@ -1009,8 +1008,7 @@ fnF1:
         je      lf_go
         jmp     i21_ok0
 lf_go:
-        mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
+        call    rd_esdx                 ; ES:SI = the caller's DS:DX
         call    rd_path                 ; -> EBX parent, rd_fcb, SI volume
         jc      lf_none
         mov     byte ptr [lf_expect],0

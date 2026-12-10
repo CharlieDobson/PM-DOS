@@ -58,7 +58,7 @@
 ;=====================================================================
 
 RMDOS_SIG       EQU     00444D52h               ; 'RMD' as the dword reads in memory
-RMDOS_VER       EQU     0107h                   ; 1.07 - this contract.  1.00 had no
+RMDOS_VER       EQU     0108h                   ; 1.08 - this contract.  1.00 had no
                                         ; extended memory in it, 1.01 no
                                         ; RMH_STUBS, 1.02 no RMH_LOWSEG, 1.03
                                         ; no RMH_WINCACHE, 1.04 no country
@@ -66,7 +66,10 @@ RMDOS_VER       EQU     0107h                   ; 1.07 - this contract.  1.00 ha
                                         ; cache tables' block, 1.06 no
                                         ; RMH_XROWS (rows to Z:, images) -
                                         ; and a 1.07 RMDOS reads its drives
-                                        ; nowhere else.  RMDOS
+                                        ; nowhere else; up to 1.07 RMH_CMSEG
+                                        ; was a block of the cache's tables,
+                                        ; and from 1.08 it is RMCACHE.SYS
+                                        ; (2026-12-09).  RMDOS
                                         ; checks it: an image built for another
                                         ; layout would read the header wrong,
                                         ; and says so instead
@@ -239,35 +242,85 @@ RMF_LEN         EQU     1Ah
 ; PM-DOS's own cache gave its memory back before the park (cache_park)
 ; and is not there to be asked; RMDOS builds one of its own out of the
 ; XMS pool above, and answers SMARTDRV's INT 2Fh 4A10h for it.  See
-; DOS\RMCACHE.INC.  WINCACHE= in CONFIG.SYS sets the size; absent, the
-; kernel derives one from the pool, and 0 means none.
+; DOS\RMCACHE.INC.  WINCACHE= in CONFIG.SYS sets the size; absent, it is
+; SMARTDRV's default for Windows by the free XMS, at most RMC_DEFKB,
+; whatever CACHE= says; 0 means none (the kernel's park_wckb).
 ;---------------------------------------------------------------------
 RMH_WINCACHE    EQU     RMH_BASE + 34h  ; dw  kilobytes of cache, 0 for none
 RMH_WCFLAGS     EQU     RMH_BASE + 36h  ; dw  RMWC_*
 RMWC_LOG        EQU     0001h           ; write RMCACHE.LOG when Windows exits
 
-; WHERE THE CACHE'S TABLES GO (1.06).  The chain heads, the read-ahead
-; element and a 10-byte entry for each 4K element of cache.  RMDOS puts
-; them in its own segment, in the room after the image and the file
-; table (rd_layout), which costs no memory the park has not taken
-; already; a cache of RMC_TAILKB or less always fits there.  Only a
-; WINCACHE= line asking for more gets a block of its own, reserved with
-; RMDOS's segment (park_cmparas), so the memory a DOS box loses to it is
-; paid only by a machine that asked for the bigger cache - there are no
-; UMBs to put it in, because the park turns paging off.  One block is
-; one segment, which is the RMC_MAXKB ceiling.
+; WHERE THE CACHE IS (1.08, 2026-12-09): RMCACHE.SYS, a file of its own
+; (DOS\RMCACHE.ASM), which the park loads into a block after RMDOS's
+; 64K and RMCD.SYS's room - its code, and after it in the same block the
+; chain heads, the read-ahead element and a 10-byte entry for each 4K
+; element of cache.  The block is sized for the cache the park will ask
+; for (park_cmparas), so a DOS box under Windows loses that much
+; conventional memory while there is a cache; with WINCACHE=OFF, or no
+; RMCACHE.SYS, or one of another version, no block is taken and there is
+; no cache - without a word: WINCACHE= is then simply ignored (Charlie's
+; call).  There are no UMBs to put the block in: the park turns paging
+; off.  One block is one segment, code and tables, which is the ceiling.
+; Until 1.07 the tables were in RMDOS's own segment, after the file
+; table, and only a WINCACHE= over 1920K had a block for them.
+;
+; THE LARGEST CACHE IS WHAT ONE SEGMENT HOLDS after the file: RMCACHE.SYS
+; is held to RCC_IMGMAX bytes (RMCACHE.ASM's check, park_ccprobe, and
+; BUILD.CMD's FSIZE line), so RMC_MAXEL entries always fit after it, and
+; WINCACHE= is cut to RMC_MAXKB, silently, as it always was cut to the
+; most there was (Charlie, 2026-12-09: "never ask for more than can be
+; had").  It was 23,756K, a whole segment of tables, while they were
+; alone in one.
 RMC_HEAD        EQU     6144            ; the chain heads (2K) and the
                                         ; read-ahead element (4K)
 RMC_ENTLEN      EQU     10              ; an entry, RMCACHE.INC's CE_LEN
-RMC_TAILKB      EQU     2048            ; what RMDOS's own segment holds.
-                                        ; 4096 until 2026-11-26, when the
-                                        ; segment had 9 bytes left for code
-                                        ; and 0.72 needed room for 6Ch and
-                                        ; the MOUNTed drives: 2M is what
-                                        ; SMARTDRV gives Windows by default,
-                                        ; and the 5K is code (Charlie's call)
-RMC_MAXEL       EQU     (10000h - RMC_HEAD) / RMC_ENTLEN
-RMC_MAXKB       EQU     RMC_MAXEL * 4   ; 23,756K: a whole segment of tables
+RMC_DEFKB       EQU     2048            ; the cache with no WINCACHE= line
+                                        ; and more than 6144K free, whatever
+                                        ; CACHE= says - SMARTDRV's own rule,
+                                        ; less below that (PARK.INC,
+                                        ; park_sdtab; Charlie, 2026-12-09).
+                                        ; It was an eighth of the XMS pool,
+                                        ; up to 1920K
+RCC_IMGMAX      EQU     4096            ; the most image RMCACHE.SYS may have
+RMC_MAXEL       EQU     (10000h - RCC_IMGMAX - RMC_HEAD) / RMC_ENTLEN
+RMC_MAXKB       EQU     RMC_MAXEL * 4   ; 22,116K (5,529 elements of 4K)
+
+;--- RMCACHE.SYS's header: the park fills in RCC_PARAS; RMDOS checks the
+;--- signature and the version, and calls through the entries ---------
+RCC_SIGV        EQU     'CCMR'          ; "RMCC", as a dword reads it
+RCC_VERV        EQU     1               ; this header and the RCX_ block
+                                        ; below.  Neither the park nor RMDOS
+                                        ; uses a file of another version, and
+                                        ; says nothing about one
+RCC_SIG         EQU     00h             ; dd  RCC_SIGV
+RCC_VER         EQU     04h             ; dw  RCC_VERV
+RCC_INIT        EQU     06h             ; dw  FAR, ES:DI = RMDOS's RCX_ block
+RCC_XFER        EQU     08h             ; dw  FAR: rd_raw's registers -> CF
+RCC_DROPD       EQU     0Ah             ; dw  FAR: AL = a BIOS drive to forget
+RCC_DROPR       EQU     0Ch             ; dw  FAR: EAX, ECX on [rd_bios]'s disk
+RCC_WINEX       EQU     0Eh             ; dw  FAR: Windows is leaving (1606h)
+RCC_API         EQU     10h             ; dw  INT 2Fh 4A10h, JMPed to: ends IRET
+RCC_IMAGE       EQU     12h             ; dw  the image's bytes: the tables go
+                                        ;     from the paragraph after it
+RCC_PARAS       EQU     14h             ; dw  the block's paragraphs (the park)
+RCC_LAST        EQU     16h             ; db  the last transfer: H, M, W or .
+RCC_LEN         EQU     18h
+RCC_ENTRIES     EQU     5               ; RCC_XFER to RCC_API, as RMDOS's table
+;--- what RMDOS hands RMCACHE.SYS at RCC_INIT, in its own segment (ES):
+;--- where the cache reads what it needs of RMDOS, and the far ways into
+;--- it.  Offsets in RMDOS's segment; each "far" one ends in a RETF, sets
+;--- RMDOS's DS itself and keeps the caller's.
+RCX_VOLS        EQU     00h             ; dw  the volume table (VOL_*, RMVOL.INC)
+RCX_BIOS        EQU     02h             ; dw  db: the transfer's BIOS drive
+RCX_VFLAGS      EQU     04h             ; dw  db: ...its volume's VF_*
+RCX_RW          EQU     06h             ; dw  db: ...0 read, 1 write
+RCX_SHARED      EQU     08h             ; dw  db: drives VFAT shares (rd_shared)
+RCX_NSFT        EQU     0Ah             ; dw  dw: FILES= (rd_nsft), for the log
+RCX_RAW         EQU     0Ch             ; dw  far rd_raw: EAX ECX ES:BX SI -> CF
+RCX_XMS         EQU     0Eh             ; dw  far: the XMS driver's entry
+RCX_DOMOVE      EQU     10h             ; dw  far rx_domove: ESI EDI ECX -> CF
+RCX_MOVE15      EQU     12h             ; dw  far rx_move15: the same, INT 15h
+RCX_LEN         EQU     14h
 
 ; The register frame RMDOS IRETs to when RMH_RUNSEG is zero.  This is
 ; how Windows is resumed: WIN386 is already loaded and already running
@@ -332,8 +385,9 @@ RMH_CTRYLEN     EQU     34
 RMH_FILES       EQU     RMH_CTRY + RMH_CTRYLEN  ; dw  FILES=, the kernel's
                                         ; files_max: RMDOS's file table has
                                         ; that many entries (rd_layout)
-RMH_CMSEG       EQU     RMH_FILES + 2   ; dw  the cache tables' own block,
-                                        ; or 0: they go in RMDOS's segment
+RMH_CMSEG       EQU     RMH_FILES + 2   ; dw  RMCACHE.SYS's block, or 0 for no
+                                        ; cache (1.08; the tables' own block
+                                        ; until 1.07)
 RMH_CMPARAS     EQU     RMH_CMSEG + 2   ; dw  ...and its length
 ;--- EVERY LETTER'S ROW (1.07, 2026-11-26).  The rows above stop at P:,
 ;--- and the kernel's letters go to Z: since 0.70; a NET USE or a MOUNT
@@ -472,6 +526,13 @@ RMHF_BREAK      EQU     08h             ; BREAK is ON: RMDOS starts with
                                         ; RMDOS_VER stay as they were: an
                                         ; RMDOS that does not know it
                                         ; starts with BREAK OFF
+RMHF_CLKSET     EQU     80h             ; SET BY RMDOS, the other way: a DOS
+                                        ; box's DATE or TIME (2Bh, 2Dh) set
+                                        ; the clock while parked, so the
+                                        ; clock chip's days since the park
+                                        ; are not time (the kernel's tick
+                                        ; count: VTIMER.INC ck_days, told the
+                                        ; byte's place by CKF_PARKSET)
 
 ;--- RMH_WHY: why the excursion ended --------------------------------
 RMW_EXIT        EQU     0               ; the program called 4Ch, or Windows

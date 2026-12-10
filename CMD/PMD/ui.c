@@ -1002,8 +1002,10 @@ int dlg_run( DLG *dlg )
         dlg->ctl[dlg->focus].caret = (int)str_len( dlg->ctl[dlg->focus].buf );
     }
     ui_push( dlg );
-    app_status( "Enter=Execute   Esc=Cancel   Tab=Next Field   Arrow=Next Item" );
     while ( answer == 0 ) {
+        /* said on every pass: a box or a text window opened from this
+           dialog (File Info, Display File) clears the hint as it closes */
+        app_status( "Enter=Execute   Esc=Cancel   Tab=Next Field   Arrow=Next Item" );
         scr_cursor( 0, 0, CUR_HIDE );
         ui_redraw();
         scr_flush();

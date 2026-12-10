@@ -100,8 +100,25 @@ con_cls:
         ret
 
 ;=====================================================================
-; con_out - write AL to the screen, honouring CR, LF, BS and TAB.
-;           All registers preserved.
+; con_out - write AL to the screen as the BIOS's teletype does: CR, LF,
+;           BS back one column (not past the first), BEL nothing - and
+;           every other byte, the control codes and TAB too, drawn as its
+;           glyph, wrapping and scrolling as a letter does.  All registers
+;           preserved.  (DOS's cooked output makes a TAB spaces before it
+;           gets here - con_put, DOS\DEVLOAD.INC - and INT 29h, 06h and a
+;           raw write draw it, as MS-DOS 6.22's console does: K3TAB.ASM.
+;           TAB was spaces here, whichever way it came, until 2026-12-09.)
+;
+; AS MS-DOS 6.22's CONSOLE SHOWS THEM (measured, KERN3\src\K3ESC.ASM,
+; 2026-12-09; no ANSI.SYS): 02h, 06h, 09h, 40h, INT 29h and a typed key's
+; echo all draw 00h-1Fh but BEL, BS, CR and LF as their glyphs (Esc is
+; the left arrow) and move on one cell, at the end of a line and the foot
+; of the screen as a letter would; and BS only steps back - "F[x" and a
+; BS leave "F[x".  Until 2026-12-09 this dropped every other control code
+; ("A[]" for "A" Esc "]") and rubbed out under a BS.  Whoever wants a
+; character gone writes BS, space, BS, as DOS's own line editing does and
+; the kernel's (0Ah, 3Fh from the console) and both shells' already did.
+; ANSI.SYS, when it is loaded, is the console instead and does its own.
 ;=====================================================================
 con_out:
         pushad
@@ -115,14 +132,10 @@ con_out:
         je      co_lf
         cmp     bl,8
         je      co_bs
-        cmp     bl,9
-        je      co_tab
         cmp     bl,7
         je      co_out                  ; bell - nothing to ring yet
-        cmp     bl,32
-        jb      co_out                  ; drop other control codes
 
-        call    co_putc
+        call    co_putc                 ; and the other codes as glyphs
         jmp     short co_upd
 
 co_cr:
@@ -136,24 +149,7 @@ co_lf:
 co_bs:
         cmp     dword ptr [cur_col],0
         je      co_upd
-        dec     dword ptr [cur_col]
-        call    co_offset
-        mov     ah,byte ptr [cur_attr]
-        mov     al,' '
-        mov     [edi],ax
-        jmp     short co_upd
-
-co_tab:
-        mov     eax,[cur_col]
-        add     eax,8
-        and     eax,NOT 7
-        cmp     eax,[con_cols]
-        jb      co_tab1
-        mov     dword ptr [cur_col],0
-        call    co_newline
-        jmp     short co_upd
-co_tab1:
-        mov     dword ptr [cur_col],eax
+        dec     dword ptr [cur_col]     ; back, and nothing rubbed out
 
 co_upd:
         call    con_curupd

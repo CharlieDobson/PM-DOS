@@ -272,7 +272,9 @@ NDUF_MEMORY     EQU     01h             ; one block of memory, for life
 ;                   than an hour either way is what the clock chip says
 ;                   has passed since the park (so 40:6C set back across
 ;                   midnight is not a day forward, and a long park over
-;                   midnight still counts).  It starts at 40:6C at boot
+;                   midnight still counts), a step forward of more than
+;                   a second goes no further than the chip, and the days
+;                   a park lasted are counted at its end.  It starts at 40:6C at boot
 ;                   and wraps only at 2^32 (seven years); unsigned now -
 ;                   then is the
 ;                   time between.  Before version 8 it was 40:6C itself

@@ -80,7 +80,11 @@ sfti_dev:
 sft_setdev:
         push    ax
         push    bx
-        mov     word ptr [si+SFT_DEVINFO],8080h  ; a character device
+        mov     word ptr [si+SFT_DEVINFO],80C0h  ; a character device, not
+                                                ; at its end: PRN, AUX, LPTn
+                                                ; and COMn, as the kernel's
+                                                ; 4400h answers them (and
+                                                ; MS-DOS 6.22's PRN, K3G.ASM)
         movzx   bx,al
         imul    bx,bx,RL_DEVLEN
         add     bx,RL_DEVS                      ; CON, AUX, PRN in that order
@@ -90,7 +94,8 @@ sft_setdev:
 sdi_notcon:                                     ; standard in and out
         cmp     al,DEV_NUL
         jne     sdi_notnul
-        mov     word ptr [si+SFT_DEVINFO],8084h  ; ...the bit bucket
+        mov     word ptr [si+SFT_DEVINFO],80C4h  ; ...the bit bucket, as
+                                                ; MS-DOS 6.22 says it
         mov     bx,RL_NULDEV
 sdi_notnul:
         mov     [si+SFT_DEVPTR],bx
@@ -294,6 +299,44 @@ dvn_no:
         stc
         ret
 
+;---------------------------------------------------------------------
+; rd_devdir - (here, in front of the stack slots, for the room; used
+;             by RMDEV3.INC too) ES:SI = a path whose last name dev_name has just called a
+;             device.  CF when the directory in front of it
+;             is not there; CF clear when it is, when there is none
+;             ("NUL"), for MS-DOS's \DEV\ at a root ("C:\DEV\NUL" with
+;             no DEV directory), and on a redirector's drive, where it
+;             is the redirector's business.  Every other register kept.
+;
+; MS-DOS walks the path before it looks at the last name: C:\NOSUCH\NUL
+; is 3 to 4Eh, 3Dh, 3Ch, 6Ch and 4300h, and C:\DEV\K3D\NUL as well.
+; Until 2026-12-08 the device opened whatever its directory was.
+;---------------------------------------------------------------------
+rd_devdir:
+        pushad
+        call    net_canon               ; -> rd_canbuf "D:\...", NZ a
+        jc      rdv_out                 ; redirector's
+        jnz     rdv_ok
+        cmp     dword ptr [rd_canbuf+2],'VED\'  ; "\DEV" (stored reversed)
+        jne     rdv_walk
+        mov     di,OFFSET rd_canbuf+6
+        cmp     byte ptr [di],'\'
+        jne     rdv_walk
+rdv_one:                                ; and nothing after it but the name
+        inc     di
+        cmp     byte ptr [di],0
+        je      rdv_ok
+        cmp     byte ptr [di],'\'
+        jne     rdv_one
+rdv_walk:
+        call    rd_path                 ; the directories in front of it:
+        jmp     short rdv_out           ; CF if not there
+rdv_ok:
+        clc
+rdv_out:
+        popad                           ; (POPAD keeps the flags)
+        ret
+
 ;=====================================================================
 ; sub_devopen - AL = DEV_*, and it becomes an open handle.  The entry
 ;               is built exactly as sfti_dev builds the inherited
@@ -324,6 +367,7 @@ sub_devopen:
         je      sdo_driver
         call    sft_devname
         call    sft_setdev
+        call    sdo_unit                ; LPTn, COMn: its own name (RMDEV3)
         jmp     short sdo_jft
 sdo_driver:
         ; A LOADED DRIVER: its header, its name, its attributes - and an
@@ -459,7 +503,7 @@ sg_bad:
 ;
 ; BIT 15 ALONE IS NOT ENOUGH HERE, though it is in MS-DOS.  This DOS's
 ; own devices keep in that word what 4400h answers - 80D3h for CON,
-; 8080h for AUX and PRN - and 4400h's high byte is the device header's,
+; 80C0h for AUX and PRN - and 4400h's high byte is the device header's,
 ; whose bit 15 means "a character device".  MS-DOS keeps the flags alone
 ; in the entry and builds 4400h's answer when asked; here the answer is
 ; kept, so a device's bit 15 is set, and the first child to end with
@@ -931,8 +975,8 @@ fio_have:
         ; WHOLE SECTORS GO STRAIGHT BETWEEN THE DISK AND THE CALLER.
         ; The note at the head of this routine was written when one
         ; BIOS call per sector was the price of everything and a copy
-        ; through rd_datbuf cost nothing beside it.  With RMCACHE.INC
-        ; underneath, a run of sectors is one lookup and one move, and
+        ; through rd_datbuf cost nothing beside it.  With the cache
+        ; (RMCACHE.SYS) underneath, a run of sectors is one lookup and one move, and
         ; KRNL386 loading a 40K segment is ten of those instead of
         ; eighty copies.  So a request that starts on a sector boundary
         ; with at least a sector to go takes as many whole sectors as
@@ -1138,8 +1182,7 @@ fn3C:
 fn5B:
         mov     byte ptr [rd_crnew],1
 f3C_common:
-        mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
+        call    rd_esdx                 ; ES:SI = the caller's DS:DX
         mov     cx,[bp+F_CX]
         mov     [rd_crattr],cl
         call    sub_create
@@ -1154,8 +1197,7 @@ f3C_bad:
 
 ;--- 3Dh open --------------------------------------------------------
 fn3D:
-        mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
+        call    rd_esdx                 ; ES:SI = the caller's DS:DX
         mov     ax,[bp+F_AX]
         call    sub_open
         jc      f3D_bad
@@ -1252,10 +1294,28 @@ f40_dev:
         jne     f40_devgo
         test    byte ptr [si+SFT_DEVINFO],DIF_RAW
         jnz     f40_devgo               ; raw: not looked through
+        ; COOKED, A ^Z ENDS IT: MS-DOS 6.22 writes "X" of "X" ^Z "YZ" and
+        ; answers 1; raw, all four (the kernel's f40_zlen, KERN3\src\
+        ; K3Z.ASM).  02h, 06h and 09h draw a ^Z, as 6.22's do.  This wrote
+        ; all four either way until 2026-12-09.
+        jecxz   f40_zcut
+        push    edi
+        push    ecx
+        mov     al,1Ah
+        cld
+        repne   scasb                   ; ES:DI, CX
+        pop     eax                     ; the length asked for
+        jne     f40_noz
+        sub     eax,ecx                 ; up to and with the ^Z...
+        dec     eax                     ; ...and without it
+f40_noz:
+        mov     ecx,eax
+        pop     edi
+f40_zcut:
         call    con_outchk              ; the screen: the keyboard every
-        call    dev_write               ; 64th, as 02h has it (RMCON.INC),
-        call    con_echos               ; and on paper too with ^P
-        jmp     short f40_devok
+        call    con_cooks               ; 64th, as 02h has it (RMCON.INC),
+        jmp     short f40_devok         ; and on paper too with ^P, a TAB
+                                        ; as spaces on both (RMCON2.INC)
 f40_devgo:
         call    dev_write
         jc      f40_deverr              ; only a loaded driver can fail
@@ -1483,8 +1543,7 @@ fn41:
         call    net_canon_dx
         jc      f41_bad
         jnz     f41_net
-        mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
+        call    rd_esdx                 ; ES:SI = the caller's DS:DX
         call    dev_name
         jnc     f41_ro
         call    rd_path                 ; (a "\" at the end: net_canon's 3)
@@ -1557,8 +1616,7 @@ f41_net:
 ; There is no carry: FCB calls answer in AL.
 ;=====================================================================
 fn13:
-        mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
+        call    rd_esdx                 ; ES:SI = the caller's DS:DX
         mov     byte ptr [f13_attr],0
         cmp     byte ptr es:[si],0FFh
         jne     f13_std
@@ -1741,8 +1799,7 @@ fn43:
         jne     f43_canon
         test    word ptr [bp+F_CX],0FFFFh XOR (ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE)
         jz      f43_canon
-        mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
+        call    rd_esdx                 ; ES:SI = the caller's DS:DX
         call    rd_canon                ; -> AL = the drive
         jc      f43_nopath
         call    cds_inuse               ; (RMNET.INC)
@@ -1755,13 +1812,14 @@ f43_canon:
         jc      f43_bad
         jnz     f43_net
         ; A DEVICE IS 5 TO 4301h: Set_File_Attribute's set_check_device.
-        ; 4300h's "not found" is Get_File_Info's.  This said 2 for both.
-        cmp     byte ptr [bp+F_AX],1
-        jne     f43_path
-        mov     es,[bp+F_DS]
-        mov     si,[bp+F_DX]
+        ; 4300h's "not found" is Get_File_Info's - 2, or 3 where the
+        ; directory in front of it is not there (f43_dev, RMDEV3.INC).
+        call    rd_esdx                 ; ES:SI = the caller's DS:DX
         call    dev_name
-        jnc     f43_deny
+        jc      f43_path
+        cmp     byte ptr [bp+F_AX],1
+        je      f43_deny
+        jb      f43_dev                 ; (AL past 1: f43_set's refusal)
 f43_path:
         call    rd_path
         jc      f43_bad
@@ -1882,388 +1940,7 @@ f57_netset:
 f57_fn:
         jmp     i21_unsup
 
-;--- 44h IOCTL, and only the parts that say what a handle IS ---------
-; Windows asks 4400h about every handle it opens to find out whether
-; it is talking to a file or to the console, and behaves differently
-; for the answer.  The rest of the family is device control, and the
-; only devices here that can be controlled are the drivers CONFIG.SYS
-; loaded: 01h, 02h, 03h, 06h, 07h and 0Ch reach those (f44_drv*).
-fn44:
-        mov     al,byte ptr [bp+F_AX]
-        or      al,al
-        jz      f44_get
-        cmp     al,1
-        je      f44_set
-        cmp     al,2
-        je      f44_ioin
-        cmp     al,3
-        je      f44_ioout
-        cmp     al,0Ch
-        je      f44_genchar
-        cmp     al,6
-        je      f44_instat
-        cmp     al,7
-        je      f44_outstat
-        cmp     al,8
-        je      f44_changeable
-        cmp     al,9
-        je      f44_remote
-        cmp     al,0Ah
-        je      f44_hremote
-        cmp     al,0Bh
-        je      f44_retry
-        cmp     al,0Dh
-        je      f44_generic
-        cmp     al,0Eh
-        je      f44_drvmap
-        jmp     i21_unsup
-f44_get:
-        call    i21_hsft
-        mov     dx,[si+SFT_DEVINFO]     ; a device's word, or a file's
-                                        ; drive - sft_setdev and
-                                        ; sub_fromdir wrote it
-        mov     [bp+F_DX],dx
-        mov     [bp+F_AX],dx
-        jmp     i21_ok
-f44_set:
-        ; RAW OR COOKED, for a loaded driver: the one bit DOS lets a
-        ; program change, and READDEV and WRTDEV's rules turn on it.
-        ; This DOS's own devices read and write the same either way,
-        ; but they keep the bit too: 4400h then answers what was set,
-        ; and a write to the console in raw mode is not looked through
-        ; for a ^C (f40_dev), which is MS-DOS's rule.  A file is still
-        ; answered with nothing done.
-        call    i21_hsft
-        call    sft_isnet
-        je      f44_setown
-        test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
-        jz      f44_setown
-        cmp     byte ptr [bp+F_DX+1],0
-        jne     f44_unsup
-        and     byte ptr [si+SFT_DEVINFO],NOT DIF_RAW
-        mov     al,byte ptr [bp+F_DX]
-        and     al,DIF_RAW
-        or      byte ptr [si+SFT_DEVINFO],al
-f44_setown:
-        jmp     i21_ok
-f44_instat:
-        call    i21_hsft
-        mov     al,DVC_INSTAT
-        call    f44_drvstat
-        jmp     i21_okal                  ; it is busy
-f44_outstat:
-        call    i21_hsft
-        mov     al,DVC_OUTSTAT
-        call    f44_drvstat
-        jmp     i21_okal
-
-;--- f44_isdrv - SI = an SFT -> CF clear if it is a loaded driver ----
-;--- A redirector's file is not, whatever it keeps where SFF_* would be.
-f44_isdrv:
-        call    sft_isnet
-        je      f44i_no
-        test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
-        jz      f44i_no
-        cmp     byte ptr [si+SFT_DRIVE],DEV_DRV
-        jne     f44i_no
-        clc
-        ret
-f44i_no:
-        stc
-        ret
-
-;--- f44_drvstat - SI = an SFT, AL = the status request -> AL = 00h if
-;--- a loaded driver answers busy, FFh otherwise.  A driver that fails
-;--- the request is not busy for the asking.
-f44_drvstat:
-        call    f44_isdrv
-        jc      f44s_ready
-        call    drv_short
-        jc      f44s_ready
-        test    ax,DVS_BUSY
-        jz      f44s_ready
-        mov     al,00h
-        ret
-f44s_ready:
-        mov     al,0FFh
-        ret
-
-;--- 02h and 03h: IOCTL read and write, DS:DX the buffer, CX the count,
-;--- AX what moved.  Only a loaded driver whose header says it takes
-;--- IOCTL requests; anything else is "invalid function", as DOS says
-;--- of a device without the bit.  This is the call IFSMGR.386 makes
-;--- of IFSHLP.SYS (RMDEV.INC).
-f44_ioin:
-        mov     al,DVC_IOCTLIN
-        jmp     short f44_io
-f44_ioout:
-        mov     al,DVC_IOCTLOUT
-f44_io:
-        call    i21_hsft
-        call    f44_isdrv
-        jc      f44_unsup
-        test    word ptr [si+SFT_DEVINFO],DVA_IOCTL
-        jz      f44_unsup
-        mov     cx,[bp+F_CX]
-        mov     es,[bp+F_DS]
-        mov     di,[bp+F_DX]
-        call    drv_xfer
-        jc      f44_drverr
-        jmp     i21_okcx
-f44_drverr:
-        call    drv_err
-        jmp     i21_fail
-
-;--- 0Ch: the generic IOCTL for a character device.  CH the category,
-;--- CL the function, DS:DX the parameter block, SI and DI passed on.
-;--- A loaded driver whose header has the generic IOCTL bit.
-f44_genchar:
-        call    i21_hsft
-        call    f44_isdrv
-        jc      f44_unsup
-        call    drv_attr
-        test    ax,DVA_GENIOCTL
-        jz      f44_unsup
-        push    fs
-        push    bp
-        mov     bx,bp                   ; BX = the frame, BP = the packet
-        sub     sp,RQ_ROOM
-        mov     bp,sp
-        call    rq_zero
-        mov     byte ptr [bp+RQ_LEN],RQ_GLEN
-        mov     byte ptr [bp+RQ_CMD],DVC_GENIOCTL
-        mov     ax,[bx+F_CX]
-        mov     byte ptr [bp+RQ_GMINOR],al
-        mov     byte ptr [bp+RQ_GCAT],ah
-        mov     ax,[bx+F_SI]
-        mov     word ptr [bp+RQ_GSI],ax
-        mov     ax,[bx+F_DI]
-        mov     word ptr [bp+RQ_GDI],ax
-        mov     ax,[bx+F_DX]
-        mov     word ptr [bp+RQ_GPKT],ax
-        mov     ax,[bx+F_DS]
-        mov     word ptr [bp+RQ_GPKT+2],ax
-        lfs     di,dword ptr [si+SFT_DEVPTR]
-        mov     ax,ss
-        mov     es,ax
-        push    bx
-        mov     bx,bp
-        call    drv_call
-        pop     bx
-        lea     sp,[bp+RQ_ROOM]
-        pop     bp
-        pop     fs
-        jc      f44_drverr
-        jmp     i21_ok
-;--- 08h: can the media be changed?  AX = 0 removable, 1 fixed.  Out of
-;--- the volume table, with no mount: a floppy drive with no disk in it
-;--- must answer, not read.
-f44_changeable:
-        call    f44_notnet
-        call    f44_vol
-        jc      f44_baddrv
-        mov     word ptr [bp+F_AX],1
-        test    byte ptr [si+VOL_FLAGS],VF_FLOPPY
-        jz      f44_fixed
-        mov     word ptr [bp+F_AX],0
-f44_fixed:
-        jmp     i21_ok
-
-;--- 09h: is the drive somebody else's?  DX = the device attributes,
-;--- bit 12 remote: 1000h and nothing else for a redirector's drive, as
-;--- MS-DOS 6.22 answers it (measured, 2026-12-04), and 0
-;--- for a drive of this DOS's own, which is still checked.
-f44_remote:
-        mov     al,byte ptr [bp+F_BX]
-        call    drv_arg
-        call    net_drive
-        jz      f44r_ours
-        mov     word ptr [bp+F_DX],1000h
-        jmp     i21_ok
-f44r_ours:
-        call    f44_vol
-        jc      f44_baddrv
-        mov     word ptr [bp+F_DX],0
-        jmp     i21_ok
-
-;--- 0Ah: is the HANDLE somebody else's?  DX = DOS's flags word for it,
-;--- whose bit 15 says a redirector's file - for a device or a file of
-;--- this DOS's own, the same word 00h answers.
-f44_hremote:
-        call    i21_hsft
-        mov     dx,[si+SFT_DEVINFO]
-        mov     [bp+F_DX],dx
-        jmp     i21_ok
-
-;--- 0Bh: how hard to retry a locked region.  Accepted and forgotten.
-f44_retry:
-        jmp     i21_ok
-
-;--- 0Eh: does the drive answer to another letter?  AL = 0 if it is the
-;--- only one; otherwise the letter that has the drive now, 1 = A.
-;--- A MACHINE WITH ONE DISKETTE DRIVE HAS IT AS A: AND B:, and MS-DOS
-;--- says so here: 1 for both, A: having it.  Windows 3.1 asks, and
-;--- takes a B: whose answer is not its own letter for no drive at all
-;--- - the kernel gives B: a slot of its own whatever the machine has
-;--- (FAT.INC, disk_scan), so RMDOS answered 0 and File Manager showed
-;--- a second diskette drive.  How many there are is the BIOS's
-;--- equipment word, which is where MS-DOS learns it too.
-f44_drvmap:
-        call    f44_notnet
-        call    f44_vol                 ; -> SI, AL = the drive (0 = A)
-        jc      f44_baddrv
-        mov     byte ptr [bp+F_AX],0
-        test    byte ptr [si+VOL_FLAGS],VF_FLOPPY
-        jz      f44m_out
-        cmp     al,1
-        ja      f44m_out                ; past B: is nobody's alias
-        int     11h                     ; AX = the equipment word
-        test    al,01h                  ; no diskette drives at all, or
-        jz      f44m_out
-        test    al,0C0h                 ; two or more (bits 6-7 = the count
-        jnz     f44m_out                ; less one): each has its letter
-        mov     byte ptr [bp+F_AX],1    ; one drive, two letters, A:'s
-f44m_out:
-        jmp     i21_ok
-
-;--- 0Dh: the generic block device request.  CH = 08h is the disk
-;--- category, and CL = 60h, get device parameters, is the one that
-;--- is asked: DS:DX -> the block, special byte, device type, the
-;--- attributes, the cylinders, the media type and then the BPB as
-;--- the volume has it.  The volume is mounted for it, as DOS reads the
-;--- disk for it too.  Everything else in the category is refused.
-;---
-;--- CALMIRA ASKS ALL OF THESE, 08h, 09h, 0Eh and 0Dh/60h, for every
-;--- letter while it starts, and put up an "Error" form for each of
-;--- the thirty-odd refusals (2026-10-05, the enhanced-mode sweep).  On
-;--- MS-DOS 5 it starts clean.
-f44_generic:
-        cmp     byte ptr [bp+F_CX+1],08h
-        jne     f44_unsup
-        cmp     byte ptr [bp+F_CX],60h
-        jne     f44_unsup
-        mov     al,byte ptr [bp+F_BX]
-        call    drv_arg
-        ; A FLOPPY DRIVE IS NOT READ FOR THIS.  DOS answers 60h out of
-        ; the driver's default table for a diskette drive, and so does
-        ; this: a 1.44M diskette's BPB, whether or not there is a disk
-        ; in the drive.  Mounting it here would read it, and an empty
-        ; drive under Windows is a critical error nobody can answer -
-        ; Calmira asks about A: while it starts, and did stop there.
-        ; A hard disk is mounted (once, at the first use) and answers
-        ; with its own BPB.
-        push    ax
-        call    f44_vol                 ; -> SI, no mount
-        pop     ax
-        jc      f44_baddrv
-        test    byte ptr [si+VOL_FLAGS],VF_FLOPPY
-        jnz     f44g_floppy
-        call    rd_getvol               ; a hard disk: mounted, the BPB real
-        jc      f44_baddrv
-        mov     es,[bp+F_DS]
-        mov     di,[bp+F_DX]
-        mov     byte ptr es:[di+1],5    ; a fixed disk...
-        mov     word ptr es:[di+2],1    ; ...which cannot be changed
-        jmp     short f44g_type
-f44g_floppy:
-        mov     es,[bp+F_DS]
-        mov     di,[bp+F_DX]
-        mov     byte ptr es:[di+1],7    ; a 1.44M diskette drive
-        mov     word ptr es:[di+2],0    ; changeable
-        mov     word ptr es:[di+4],80   ; cylinders
-        mov     byte ptr es:[di+6],0    ; media type: 1.44M
-        mov     word ptr es:[di+7],SECSIZE
-        mov     byte ptr es:[di+9],1    ; sectors per cluster
-        mov     word ptr es:[di+0Ah],1  ; reserved
-        mov     byte ptr es:[di+0Ch],2  ; FATs
-        mov     word ptr es:[di+0Dh],224
-        mov     word ptr es:[di+0Fh],2880
-        mov     byte ptr es:[di+11h],0F0h
-        mov     word ptr es:[di+12h],9  ; sectors per FAT
-        mov     word ptr es:[di+14h],18 ; per track
-        mov     word ptr es:[di+16h],2  ; heads
-        mov     dword ptr es:[di+18h],0 ; hidden
-        mov     dword ptr es:[di+1Ch],0 ; the 32-bit total: none
-        jmp     i21_ok
-f44g_type:
-        movzx   eax,word ptr [si+VOL_SPT]
-        movzx   ebx,word ptr [si+VOL_HEADS]
-        mul     ebx                     ; EAX = sectors per cylinder
-        mov     ebx,eax
-        xor     ecx,ecx                 ; cylinders, 0 if there is no geometry
-        or      ebx,ebx
-        jz      f44g_cyl
-        mov     eax,dword ptr [si+VOL_TOTSEC]
-        xor     edx,edx
-        div     ebx
-        mov     ecx,eax
-        cmp     ecx,0FFFFh
-        jbe     f44g_cyl
-        mov     ecx,0FFFFh
-f44g_cyl:
-        mov     es:[di+4],cx            ; cylinders
-        mov     byte ptr es:[di+6],0    ; media type: other
-        mov     word ptr es:[di+7],SECSIZE
-        mov     al,[si+VOL_SPC]
-        mov     es:[di+9],al
-        mov     ax,[si+VOL_RSVD]
-        mov     es:[di+0Ah],ax
-        mov     al,[si+VOL_NFATS]
-        mov     es:[di+0Ch],al
-        mov     ax,[si+VOL_ROOTENT]
-        mov     es:[di+0Dh],ax
-        mov     eax,dword ptr [si+VOL_TOTSEC]
-        xor     cx,cx                   ; the 16-bit count, when it fits
-        cmp     eax,10000h
-        jae     f44g_big
-        mov     cx,ax
-        xor     eax,eax                 ; ...and then the 32-bit one is 0
-f44g_big:
-        mov     es:[di+0Fh],cx
-        mov     dword ptr es:[di+1Ch],eax
-        mov     al,[si+VOL_MEDIA]
-        mov     es:[di+11h],al
-        mov     eax,dword ptr [si+VOL_SPF]
-        cmp     byte ptr [si+VOL_FATTYPE],32
-        jne     f44g_spf
-        xor     eax,eax                 ; FAT32 says 0 here
-f44g_spf:
-        mov     es:[di+12h],ax
-        mov     ax,[si+VOL_SPT]
-        mov     es:[di+14h],ax
-        mov     ax,[si+VOL_HEADS]
-        mov     es:[di+16h],ax
-        mov     eax,dword ptr [si+VOL_START]
-        mov     dword ptr es:[di+18h],eax       ; hidden: the sectors before it
-        jmp     i21_ok
-
-;--- f44_notnet - BL = the drive (0 = default, 1 = A:).  Returns if it is
-;--- not a redirector's; if it is, the call ends "invalid function", as
-;--- MS-DOS ends 08h and 0Eh for one (MS-DOS 6.22,
-;--- measured 2026-12-04): the media is not this DOS's to describe.  Called,
-;--- so the return address is thrown away on that way out.
-f44_notnet:
-        mov     al,byte ptr [bp+F_BX]
-        call    drv_arg
-        call    net_drive
-        jnz     f44n_net
-        ret
-f44n_net:
-        pop     ax                      ; our return address
-        jmp     f44_unsup
-
-;--- f44_vol - BL = the drive (0 = default, 1 = A:) -> SI = its row in
-;--- the volume table, CF if there is no such drive.  The table only:
-;--- no mount, no read.
-f44_vol:
-        mov     al,byte ptr [bp+F_BX]
-        call    drv_arg
-        jmp     vol_row                 ; (RMDISK.INC)
-
-f44_baddrv:
-        jmp     i21_ebaddrv
-f44_unsup:
-        jmp     i21_unsup
+;--- 44h IOCTL: RMIOCTL.INC, behind the stack slots, where the room is.
 
 ;--- 39h, 3Ah, 3Bh - directories -------------------------------------
 fn3B:
@@ -2376,7 +2053,7 @@ f47_bad:
         jmp     i21_ebaddrv
 
 ;--- 4Eh find first, 4Fh find next -----------------------------------
-fn4E:
+fn4E:                                   ; (r4_dev, RMDEV3.INC, first)
         call    net_canon_dx            ; "C:\DOS\" is 3 there, as MS-DOS 6.22
         jc      f4E_bad                 ; says; rd_canon drops the "\", and
         jnz     f4E_net                 ; this looked for DOS in C:\ instead
@@ -2519,7 +2196,10 @@ f4F_found:
         mov     [rd_ffent],bx
         sub     bx,DE_LEN
         call    ff_fill
-        jmp     i21_ok
+        jmp     i21_okw0                ; AX = 0 after a find that found, 4Eh
+                                        ; and 4Fh, as MS-DOS 6.22 answers both
+                                        ; (KERN3.TXT, measured); the caller's
+                                        ; AX was left
 f4F_none:
         mov     word ptr [rd_ffvol],0
         mov     ax,12h                  ; no more files (was 2 up to v0.69)
@@ -2953,6 +2633,8 @@ sub_open:
         mov     [rd_opmode],ax
         call    dev_name                ; CON, AUX, PRN, NUL, LPTn, COMn,
         jc      so_notdev               ; or a driver CONFIG.SYS loaded?
+        call    rd_devdir               ; in a directory that is there, or
+        jc      so_bad                  ; none, or \DEV\: 3 if not (RMDEV3)
         mov     word ptr [rd_opfail],0
         call    sub_devopen             ; AL = which one
         jnc     so_good
@@ -2966,6 +2648,8 @@ so_notdev:
         call    net_canon               ; "C:\DIR\": 3 (its rn_trail)
         jc      so_bad
         jnz     so_net
+        call    rd_lastwild             ; "C:\NOSUCH\*.*": 2, not 3 (RMDEV3)
+        jc      so_nofile
         call    rd_path
         jc      so_bad
         call    so_name                 ; the root 5, a wildcard 2
@@ -3158,6 +2842,8 @@ sub_create:
         call    net_canon               ; "C:\DIR\": 3 (its rn_trail)
         jc      sc2_bad
         jnz     sc2_net
+        call    rd_lastwild             ; "C:\NOSUCH\*.*": 2, not 3 (RMDEV3)
+        jc      sc2_nofile
         call    rd_path
         jc      sc2_bad
         call    so_name                 ; the root 5, a wildcard 2
@@ -3500,9 +3186,15 @@ dw_own:
         cmp     al,DEV_NUL
         je      dw_sink
         cmp     al,DEV_CON
-        jne     dw_sink
+        jne     dw_prn                  ; PRN and AUX: RMDEV3.INC
         or      ecx,ecx
         jz      dw_done
+        push    bx
+        mov     bx,OFFSET con_out       ; cooked: a TAB as spaces
+        test    byte ptr [si+SFT_DEVINFO],DIF_RAW
+        jz      dw_cooked
+        mov     bx,OFFSET con_raw       ; raw: as it is (RMCON.INC)
+dw_cooked:
         push    ecx
         mov     si,di
         push    es
@@ -3515,13 +3207,14 @@ dw_loop:
         push    ds
         push    cs
         pop     ds
-        call    con_out
+        call    bx
         pop     ds
         pop     si
         pop     ecx
         dec     ecx
         jnz     dw_loop
         pop     ecx
+        pop     bx
 dw_done:
         pop     ds
         pop     si

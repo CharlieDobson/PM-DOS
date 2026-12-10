@@ -662,6 +662,21 @@ void __cdecl nd_tick( void )
     (void)tick_seen;
 }
 
+/* ONE SEND AND ONE TAKING OF A FRAME AT A TIME.  A CALL runs with
+   interrupts on - the redirector's always, a program's since 2026-12-07 -
+   and the clock's tick is where the protocol drivers make theirs
+   (TCPIP's and NETBEUI's ticks send, and ask for frames, through
+   NDS_NICCALL).  So NIC_SEND, NIC_RECV and NIC_RECVB each run whole with
+   interrupts off, as they always did when the caller was a tick.  Before,
+   a tick's send could come into the middle of a program's card_send and
+   take the same transmit slot; and a tick's NIC_RECV could take the frame
+   a program's NIC_RECV was still copying, after which both moved the
+   head on: one frame handed out twice and the next one skipped - and
+   when that frame was the only one queued, the count went below zero and
+   old slots were handed out as new frames from then on (found reading
+   for NICTEST's lost replies, 2026-12-08).  The longest wait inside is a
+   card's for a free transmit slot, which a tick's send already made with
+   interrupts off. */
 int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
 {
     NIC_INFOBLOCK *info;
@@ -669,6 +684,7 @@ int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
     uint32_t flags;
     unsigned int got;
     uint8_t *slot;
+    int sent;
 
     switch ( fn ) {
     case NIC_INFO:
@@ -689,21 +705,27 @@ int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
 
     case NIC_SEND:
         if ( len < NIC_MINFRAME || len > NIC_MAXFRAME ) return ERR_BADLEN;
-        if ( !running ) return ERR_GENERAL;
-        if ( !card_send( (const uint8_t *)buf, len ) ) return ERR_GENERAL;
-        net_stats.txframes++;
-        net_stats.txbytes += len;
+        flags = int_off();
+        sent = running && card_send( (const uint8_t *)buf, len );
+        if ( sent ) {
+            net_stats.txframes++;
+            net_stats.txbytes += len;
+        }
+        int_back( flags );
+        if ( !sent ) return ERR_GENERAL;
         *answer = len;
         return 0;
 
     case NIC_RECV:
-        if ( q_count == 0 ) { *answer = 0; return 0; }
-        slot = queue + q_head * QSLOT;
-        got = *(uint16_t *)slot;
-        net_memcpy( buf, slot + 2, got < len ? got : len );
         flags = int_off();
-        q_head = ( q_head + 1 ) % QN;
-        q_count--;
+        got = 0;
+        if ( q_count != 0 ) {
+            slot = queue + q_head * QSLOT;
+            got = *(uint16_t *)slot;
+            net_memcpy( buf, slot + 2, got < len ? got : len );
+            q_head = ( q_head + 1 ) % QN;
+            q_count--;
+        }
         int_back( flags );
         *answer = got;
         return 0;
@@ -737,16 +759,15 @@ int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
         b = *(uint32_t *)buf;
         if ( b < 1 || b > NIC_BINDS || !binds[b - 1].used ) return ERR_BADDATA;
         b--;
-        if ( binds[b].count == 0 ) {
-            *answer = 0;
-            return 0;
-        }
-        slot = binds[b].q + binds[b].head * QSLOT;
-        got = *(uint16_t *)slot;
-        net_memcpy( (uint8_t *)buf + 4, slot + 2, got < len - 4 ? got : len - 4 );
         flags = int_off();
-        binds[b].head = ( binds[b].head + 1 ) % BQN;
-        binds[b].count--;
+        got = 0;
+        if ( binds[b].count != 0 ) {
+            slot = binds[b].q + binds[b].head * QSLOT;
+            got = *(uint16_t *)slot;
+            net_memcpy( (uint8_t *)buf + 4, slot + 2, got < len - 4 ? got : len - 4 );
+            binds[b].head = ( binds[b].head + 1 ) % BQN;
+            binds[b].count--;
+        }
         int_back( flags );
         *answer = got;
         return 0;

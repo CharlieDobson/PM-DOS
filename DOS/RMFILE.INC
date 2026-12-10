@@ -1521,15 +1521,15 @@ rd_sfthp    dw  0                       ; the first block's header
 rd_sftp     dw  0                       ; ...its entries
 rd_nsft     dw  0                       ; ...how many: FILES=
 rd_sftep    dw  0                       ; the second block, one entry
-rd_tailfree dw  0                       ; the room after both (RMCACHE.INC)
 
 ;=====================================================================
 ; rd_layout - the room after the image: the file table, as many entries
 ;             as FILES= said, laid out as DOS lays out its blocks - a
 ;             header (next, count), the entries, and a second block of
 ;             one entry that ends the chain (see above for why both).
-;             What is left after it, from rd_tailfree, is the sector
-;             cache's to use (cm_init).  Runs before anything opens a
+;             What is left after it is not used: the sector cache's
+;             tables were there until 2026-12-09, and are RMCACHE.SYS's
+;             own now (RMCLINK.INC).  Runs before anything opens a
 ;             file or publishes the list of lists.
 ;=====================================================================
 rd_layout:
@@ -1575,7 +1575,6 @@ ENDIF
         add     bx,cx
         mov     [rd_sftep],bx
         lea     cx,[bx+6+SFT_LEN]
-        mov     [rd_tailfree],cx
         sub     cx,di                   ; all of it, zeroed
         xor     al,al
         cld

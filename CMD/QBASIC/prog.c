@@ -16,7 +16,8 @@
  * written only where the file does not say the same already: QBasic 1.1
  * writes its own samples back byte for byte that way.  A DECLARE goes
  * at the top of the module for every FUNCTION that has none, and for a
- * SUB called without CALL.
+ * SUB that the module or another procedure calls (with CALL or
+ * without), in the order QBasic met them reading the file.
  */
 #include "qb.h"
 
@@ -709,29 +710,42 @@ static int has_declare( const char *name, int kind )
     return 0;
 }
 
-/* is this SUB called without CALL anywhere in the program?  (QBasic
-   writes a DECLARE for such a SUB, and for every FUNCTION) */
-static int called_bare( const char *name )
+/* Is this SUB, the text "own", called anywhere in the program but in
+   itself - CALL name, or the name starting a statement?  (QBasic writes
+   a DECLARE for such a SUB, and for every FUNCTION; a SUB nothing else
+   calls gets none.)  -> 1 and *at: where its first call is, a
+   PLACE( line, token ) with the lines counted through the module and
+   then the procedures, the order the file was read in */
+#define PLACE( line, token )    (((uint32_t)(line) << 8) + (uint32_t)(token))   /* 256 tokens a line */
+
+static int first_call( const char *name, int own, uint32_t *at )
 {
     TOKEN *toks = line_toks;
     char want[NAME_MAX + 2], have[NAME_MAX + 2];
-    int t, count, i, start, col;
+    int t, count, i, start, col, called;
     unsigned int line;
+    uint32_t lines = 0;
     const char *msg;
     LINE *ln;
 
     name_key( name, str_len( name ), want );
     for ( t = 0; t < ptext.ntexts; t++ ) {
-        for ( line = 0; line < ptext.texts[t]->count; line++ ) {
+        for ( line = 0; t != own && line < ptext.texts[t]->count; line++ ) {
             ln = &ptext.texts[t]->lines[line];
             count = lex_line( ln->text ? ln->text : "", ln->len, toks, 256, &col, &msg );
             for ( i = 0, start = 1; i < count; i++ ) {
                 if ( toks[i].kind == TK_LINENUM || toks[i].kind == TK_LABEL ) {
                     continue;
                 }
-                if ( start && toks[i].kind == TK_ID ) {
+                /* the tokens end with TK_EOL, so toks[i + 1] is there */
+                called = start && toks[i].kind == TK_KW && toks[i].kw == KW_CALL;
+                if ( called ) {
+                    i++;
+                }
+                if ( (start || called) && toks[i].kind == TK_ID ) {
                     name_key( ln->text + toks[i].col, toks[i].len, have );
                     if ( str_cmp( have, want ) == 0 ) {
+                        *at = PLACE( lines + line, i );
                         return 1;
                     }
                 }
@@ -739,6 +753,7 @@ static int called_bare( const char *name )
                         || (toks[i].kind == TK_KW && (toks[i].kw == KW_THEN || toks[i].kw == KW_ELSE));
             }
         }
+        lines += ptext.texts[t]->count;
     }
     return 0;
 }
@@ -950,17 +965,45 @@ int prog_save( const char *path )
     WRITER *w;
     DOC *doc;
     unsigned int i, done;
-    int t, order[MAX_PROCS + 1], n, j, k, added = 0;
+    int t, order[MAX_PROCS + 1], n, j, k, added = 0, called;
+    uint32_t *met, lines, at;
     static char decl[MAX_LINE + 1];
     const char *slash;
     WSTATE ws;
 
-    /* the DECLAREs the module lacks go at its top first, as QBasic's do:
-       for every FUNCTION, and for a SUB called without CALL */
+    /* The DECLAREs the module lacks go at its top first, as QBasic's do:
+       for every FUNCTION, and for a SUB that is called from the module
+       or from another procedure (CALL or not).  QBasic writes
+       them in the order it met the procedures as it read the file: a SUB
+       at its first call or at its own text, whichever comes first, a
+       FUNCTION at its own text (a FUNCTION's name in an expression above
+       it is no meeting). */
+    met = (uint32_t *)try_alloc( (unsigned int)ptext.ntexts * sizeof( uint32_t ) );
+    if ( met == NULL ) {
+        return ERR_NOMEM;
+    }
+    n = 0;
+    lines = ptext.texts[0]->count;
     for ( t = 1; t < ptext.ntexts; t++ ) {
         doc = ptext.texts[t];
-        if ( !has_declare( doc->pname, doc->pkind ) && (doc->pkind == PK_FUNC || called_bare( doc->pname ))
-             && declare_for( doc, decl, sizeof( decl ) ) ) {
+        at = PLACE( lines, 0 );
+        called = doc->pkind == PK_SUB && first_call( doc->pname, t, &at );
+        if ( at > PLACE( lines, 0 ) ) {
+            at = PLACE( lines, 0 );             /* called further down only */
+        }
+        lines += doc->count;
+        if ( has_declare( doc->pname, doc->pkind ) || (doc->pkind != PK_FUNC && !called) ) {
+            continue;
+        }
+        for ( j = n++; j > 0 && met[order[j - 1]] > at; j-- ) {
+            order[j] = order[j - 1];
+        }
+        order[j] = t;
+        met[t] = at;
+    }
+    xfree( met );
+    for ( j = 0; j < n; j++ ) {
+        if ( declare_for( ptext.texts[order[j]], decl, sizeof( decl ) ) ) {
             if ( !doc_insert_line( ptext.texts[0], (unsigned int)added, decl, str_len( decl ) ) ) {
                 return ERR_NOMEM;
             }
