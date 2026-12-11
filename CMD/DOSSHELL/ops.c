@@ -144,7 +144,7 @@ static void progress( const char *doing, PICKS *picks, int index )
 {
     char line[PATH_MAX + 32], num[12];
 
-    str_fit( line, path_name( picks->item[index].path ), 48 );
+    str_cpyn( line, path_name( picks->item[index].path ), 48 );
     if ( picks->count > 1 ) {
         str_catn( line, "   (", sizeof( line ) );
         str_catn( line, fmt_dec( (unsigned int)index + 1, 0, num ), sizeof( line ) );
@@ -250,7 +250,7 @@ static void describe( const char *path, uint32_t size, uint16_t date, char *buf,
         shown = path + str_len( path ) - 40;
     }
     fmt_date( date, day );
-    str_fit( buf, shown, max );
+    str_cpyn( buf, shown, max );
     str_catn( buf, "   ", max );
     str_catn( buf, day, max );
     str_catn( buf, "   ", max );
@@ -267,7 +267,7 @@ static int replace_ask( PICK *pick, const char *target )
         sys_find_close( handle );
         describe( target, rec.size, rec.date, line, sizeof( line ) );
     } else {
-        str_fit( line, target, sizeof( line ) );
+        str_cpyn( line, target, sizeof( line ) );
     }
     str_catn( text, line, sizeof( text ) );
     str_catn( text, "\n\nWith file:\n  ", sizeof( text ) );
@@ -286,7 +286,7 @@ static void transfer( PICKS *picks, const char *dest, int move )
     uint16_t attr;
 
     if ( sys_truename( dest, full, 0 ) != 0 || full[0] == 0 ) {
-        str_fit( full, dest, sizeof( full ) );
+        str_cpyn( full, dest, sizeof( full ) );
     }
     into_dir = is_dir_path( full ) || is_dir_path( dest );
     if ( !into_dir && picks->count > 1 ) {
@@ -305,7 +305,7 @@ static void transfer( PICKS *picks, const char *dest, int move )
                 break;
             }
         } else {
-            str_fit( target, full, sizeof( target ) );
+            str_cpyn( target, full, sizeof( target ) );
         }
         if ( same_file( pick->path, target ) ) {
             msg_box2( "A file cannot be copied or moved onto itself:", pick->path, MB_OK );
@@ -496,7 +496,7 @@ void op_rename( void )
         pick = &picks.item[index];
         str_cpy( info, "Current name:  " );
         str_catn( info, path_name( pick->path ), sizeof( info ) );
-        str_fit( name, path_name( pick->path ), sizeof( name ) );
+        str_cpyn( name, path_name( pick->path ), sizeof( name ) );
         if ( !input_box( pick->is_dir ? "Rename Directory" : "Rename File", info,
                          "&New name:", name, 128, 34, HELP_FILES, 0 ) ) {
             break;
@@ -506,7 +506,7 @@ void op_rename( void )
             index--;
             continue;
         }
-        str_fit( target, pick->path, sizeof( target ) );
+        str_cpyn( target, pick->path, sizeof( target ) );
         *(char *)path_name( target ) = 0;
         if ( !str_catn( target, name, sizeof( target ) ) ) {
             msg_error( pick->path, ERR_NOPATH );    /* cut, the name would be another */

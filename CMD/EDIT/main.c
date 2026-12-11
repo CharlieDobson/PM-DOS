@@ -86,6 +86,13 @@ void out_of_memory( void )
     }
 }
 
+/* xalloc asks this before it gives up: EDIT keeps nothing it could
+   give back */
+int mem_reclaim( void )
+{
+    return 0;
+}
+
 /* a join or a change refused: the line it would make is past MAX_LINE */
 const char too_long_line[] = "A line cannot be longer than 4096 characters.";
 
@@ -989,6 +996,9 @@ void edit_main( void )
 {
     int key;
 
+    /* the heap grows 8K at a time: a big block goes to DOS as it is,
+       and a chunk mostly empty is memory no file gets */
+    heap_setup( 8u * 1024u, 64u );
     sys_init();
     sys_break_install();
     parse_line( sys_cmdline() );

@@ -113,7 +113,7 @@ int sys_init( void )
             }
             full++;
         }
-        str_fit( tail, full, sizeof( tail ) );
+        str_cpyn( tail, full, sizeof( tail ) );
     }
     sys_get_cwd( sys_get_drive(), probe, sizeof( probe ) );    /* are there long names? */
 
@@ -819,10 +819,10 @@ static void rec_from_lfn( FINDREC *rec )
     rec->time = *(uint16_t *)(find_rec + 0x14); /* last written, DOS's form */
     rec->date = *(uint16_t *)(find_rec + 0x16);
     rec->size = *(uint32_t *)(find_rec + 0x20);
-    str_fit( rec->name, (const char *)find_rec + 0x2C, sizeof( rec->name ) );
-    str_fit( rec->alias, (const char *)find_rec + 0x130, sizeof( rec->alias ) );
+    str_cpyn( rec->name, (const char *)find_rec + 0x2C, sizeof( rec->name ) );
+    str_cpyn( rec->alias, (const char *)find_rec + 0x130, sizeof( rec->alias ) );
     if ( rec->alias[0] == 0 ) {
-        str_fit( rec->alias, rec->name, sizeof( rec->alias ) );
+        str_cpyn( rec->alias, rec->name, sizeof( rec->alias ) );
     }
 }
 
@@ -832,8 +832,8 @@ static void rec_from_dta( FINDREC *rec )
     rec->time = *(uint16_t *)(find_rec + 0x16);
     rec->date = *(uint16_t *)(find_rec + 0x18);
     rec->size = *(uint32_t *)(find_rec + 0x1A);
-    str_fit( rec->name, (const char *)find_rec + 0x1E, 13 );
-    str_fit( rec->alias, rec->name, sizeof( rec->alias ) );
+    str_cpyn( rec->name, (const char *)find_rec + 0x1E, 13 );
+    str_cpyn( rec->alias, rec->name, sizeof( rec->alias ) );
 }
 
 static int dta_skip( void )
@@ -1161,7 +1161,7 @@ void sys_shell_path( char *buf, unsigned int max )
     if ( CF( regs ) || name[0] == 0 ) {
         str_cpy( name, "CMD.EXE" );
     }
-    str_fit( buf, name, max );
+    str_cpyn( buf, name, max );
 }
 
 /* F1h/00h: the kernel's version, which 30h cannot say - it answers as

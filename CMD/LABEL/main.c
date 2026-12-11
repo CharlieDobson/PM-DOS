@@ -53,6 +53,13 @@ void out_of_memory( void )
     finish( 1 );
 }
 
+/* xalloc asks this before it gives up: LABEL keeps nothing it could
+   give back */
+int mem_reclaim( void )
+{
+    return 0;
+}
+
 static char *drive_letter( char *buf )
 {
     buf[0] = (char)('A' + drive);

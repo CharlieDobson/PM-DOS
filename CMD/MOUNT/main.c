@@ -77,6 +77,33 @@ static void say_drive( int letter )
     say( text );
 }
 
+/* "val" in decimal, right-aligned in at least "width" characters, with
+   "sep" between each three digits (0 = none).  Ten digits and three
+   separators at most, so "buf" needs 14 bytes, or one more than "width"
+   when that is bigger. */
+static char *fmt_grp( unsigned int val, int width, int sep, char *buf )
+{
+    char digits[16];
+    int count = 0, pos = 0, done = 0;
+
+    do {
+        if ( sep && done && done % 3 == 0 ) {
+            digits[count++] = (char)sep;
+        }
+        digits[count++] = (char)('0' + val % 10);
+        val /= 10;
+        done++;
+    } while ( val );
+    while ( width-- > count ) {
+        buf[pos++] = ' ';
+    }
+    while ( count ) {
+        buf[pos++] = digits[--count];
+    }
+    buf[pos] = 0;
+    return buf;
+}
+
 static void say_num( unsigned int val, int width )
 {
     char text[24];
@@ -725,6 +752,7 @@ void mount_main( void )
 {
     ARGS args;
 
+    heap_setup( 32u * 1024u, 64u );         /* the heap grows 32K at a time */
     if ( sys_init() ) {
         sys_exit( 1 );
     }

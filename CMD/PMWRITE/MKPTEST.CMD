@@ -20,7 +20,8 @@ set DEFS=-dHAVE_PDF
 for %%H in (%PTFMT%) do set DEFS=!DEFS! -dHAVE_%%H
 set PDFS=f_pdf tf pdfview img PDF\fx PDF\stream PDF\lex PDF\doc PDF\xref PDF\filter PDF\inflate PDF\crypt PDF\ccitt PDF\dct PDF\color PDF\raster PDF\path PDF\names PDF\font PDF\ttf PDF\cff PDF\type1 PDF\sfont PDF\glyph PDF\image PDF\shade PDF\interp PDF\text
 wasm -q -fo=HOSTOBJ\PTEST\jmp.obj jmp.asm || goto :fail
-for %%F in (rt wdoc out cp cptab dump wedit lay pdfw flate crc fmttab f_txt f_stubs %PDFS% %PTSRC% sys_nt ptest) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 %DEFS% -i=. -i=PDF -fo=HOSTOBJ\PTEST\%%~nF.obj %%F.c || goto :fail
+for %%F in (rtmem rtstr rtdec rtheap rtalloc rtfmt rtpool) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 -fo=HOSTOBJ\PTEST\%%F.obj ..\LIB\%%F.c || goto :fail
+for %%F in (wdoc out cp cptab dump wedit lay pdfw flate crc fmttab f_txt f_stubs %PDFS% %PTSRC% sys_nt ptest) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 %DEFS% -i=. -i=PDF -i=..\LIB -fo=HOSTOBJ\PTEST\%%~nF.obj %%F.c || goto :fail
 wlink option quiet system nt name PTEST.EXE file HOSTOBJ\PTEST\*.obj || goto :fail
 echo PTEST.EXE built.
 popd

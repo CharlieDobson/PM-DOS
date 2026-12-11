@@ -22,6 +22,21 @@
 #include "sys.h"
 
 /* ------------------------------------------------------------------ */
+/* RT.C: DOSSHELL's own, beside the runtime in CMD\LIB                 */
+/* ------------------------------------------------------------------ */
+/* fmt_dec and fmt_group_set are declared in RT.H and are DOSSHELL's
+   own here (RT.C): its fmt_dec is fmt_num without the separator */
+void        str_upper( char *str );
+/* decimal, right-aligned in at least "width" characters, with the
+   country's separator between the thousands */
+char       *fmt_num( unsigned int val, int width, char *buf );
+char       *fmt_dec2( unsigned int val, char *buf );  /* two digits, a leading zero */
+const char *path_name( const char *path );  /* what follows the last \ or : */
+const char *path_ext( const char *path );   /* what follows the name's last dot, or "" */
+int         path_join( char *dst, const char *dir, const char *name, unsigned int max );
+int         wild_match( const char *pattern, const char *name );
+
+/* ------------------------------------------------------------------ */
 /* keys: ASCII as itself, extended keys as 100h + scan code            */
 /* ------------------------------------------------------------------ */
 #define K_EXT( scan )   (0x100 | (scan))

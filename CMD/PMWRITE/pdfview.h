@@ -14,7 +14,7 @@
  * fmt_pdf's load, nothing is open here.
  *
  * MEMORY.  The PDF code takes what it needs with xalloc and its pools
- * (RT.H), which call the program's mem_reclaim and, when that has no
+ * (RT.H, RTPOOL.H), which call the program's mem_reclaim and, when that has no
  * more to give, its out_of_memory.  Both must do their part:
  *
  *     int mem_reclaim( void )

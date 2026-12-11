@@ -303,7 +303,7 @@ static void cross_chain( uint32_t clus, const char *path )
     while ( CLUS_OK( clus ) && count++ <= vol.nclus ) {
         if ( vol.map[clus] & MF_CROSS ) {
             out_line( H_OUT, path );
-            out_msg( H_OUT, M_CROSS, fmt_dec( clus, num ), NULL, NULL );
+            out_msg( H_OUT, M_CROSS, fmt_u32( clus, num ), NULL, NULL );
             return;
         }
         next = fat_get( clus );
@@ -343,7 +343,7 @@ static void dot_fields( DIRBUF *dir, unsigned int idx, uint32_t expect, const ch
 {
     uint8_t *ent = dir->data + idx * DE_LEN;
     uint32_t clus = entry_first( ent );
-    char *dotpath = path_join( path, which == 1 ? "." : ".." );
+    char *dotpath = path_dup( path, which == 1 ? "." : ".." );
 
     if ( !(ent[DE_ATTR] & A_DIR) ) {
         dot_error( dotpath, path, M_BADATTR, errsub );
@@ -415,7 +415,7 @@ static int check_dots( DIRBUF *dir, uint32_t self, uint32_t parent, const char *
         *di = 0;
         dot_fields( dir, 0, self, path, 1, &errsub );
     } else {
-        dotpath = path_join( path, "." );
+        dotpath = path_dup( path, "." );
         dot_error( dotpath, path, M_NDOT, &errsub );
         if ( e0[0] == DEL_MARK ) {
             make_dot( dir, 0, 1, self );
@@ -441,7 +441,7 @@ static int check_dots( DIRBUF *dir, uint32_t self, uint32_t parent, const char *
         dot_fields( dir, idx, parent, path, 2, &errsub );
         return status;
     }
-    dotpath = path_join( path, ".." );
+    dotpath = path_dup( path, ".." );
     dot_error( dotpath, path, M_NDOT, &errsub );
     if ( e1 && (e1[0] == DEL_MARK ||
                 (e1[0] == 0 && (dir->nent < 3 || e1[DE_LEN] == 0))) ) {
@@ -477,7 +477,7 @@ static void lfn_broken( DIRBUF *dir, LFNRUN *run, unsigned int end, const uint8_
     }
     if ( sfn ) {
         sfn_name( sfn, nm );
-        objpath = path_join( path, nm );
+        objpath = path_dup( path, nm );
     } else {
         objpath = str_dup( path );
     }
@@ -690,7 +690,7 @@ static int process_dir( DIRBUF *dir, uint32_t self, uint32_t parent, const char 
         }
         lfn_begin( &walk->run );
 
-        child = path_join( path, walk->name );
+        child = path_dup( path, walk->name );
         if ( ent[DE_ATTR] & A_DIR ) {
             do_subdir( dir, self, i, child );
         } else if ( ent[DE_ATTR] & A_VOLID ) {

@@ -749,7 +749,7 @@ void key_init( void )
             dump_open = 1;
         }
         /* pictures go beside the log, named after it: T.SCR's are T01.BMP on */
-        str_fit( shot_stem, log, sizeof( shot_stem ) - 8 );
+        str_cpyn( shot_stem, log, sizeof( shot_stem ) - 8 );
         if ( *path_ext( shot_stem ) ) {
             ((char *)path_ext( shot_stem ))[-1] = 0;
         }

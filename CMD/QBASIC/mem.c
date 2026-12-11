@@ -16,6 +16,7 @@
  * next in its list.  The size alone says which kind it is.
  */
 #include "rt.h"
+#include "mem.h"
 #include "sys.h"
 
 typedef struct HBLK {

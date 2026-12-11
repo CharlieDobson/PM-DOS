@@ -39,7 +39,8 @@ if exist %OBJ%\*.obj del /q %OBJ%\*.obj
 set DEFS=
 for %%H in (%PWHAVE%) do set DEFS=!DEFS! -dHAVE_%%H
 wasm -q -fo=%OBJ%\jmp.obj jmp.asm || goto :fail
-for %%F in (rt wdoc out cp cptab dump fmttab f_txt f_stubs %PWSRC% sys_nt host) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 %DEFS% -i=. -i=PDF -fo=%OBJ%\%%~nF.obj %%F.c || goto :fail
+for %%F in (rtmem rtstr rtdec rtheap rtalloc rtfmt rtpool) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 -fo=%OBJ%\%%F.obj ..\LIB\%%F.c || goto :fail
+for %%F in (wdoc out cp cptab dump fmttab f_txt f_stubs %PWSRC% sys_nt host) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 %DEFS% -i=. -i=PDF -i=..\LIB -fo=%OBJ%\%%~nF.obj %%F.c || goto :fail
 wlink option quiet system nt name %EXE% file %OBJ%\*.obj || goto :fail
 echo %EXE% built.
 popd

@@ -13,9 +13,9 @@
  *   REPORT.C   the report: /F /P /S and File, Print Report
  *   TOOLS.C    Find File, the file viewer, Memory Block Display, Memory
  *              Browser, Insert Command, Test Printer, About
- *   RT.C       the runtime instead of a C library
  *   SYS_D32.C  every call to the kernel
  *   DOSINT.ASM startup, the interrupt thunks, ports, the processor
+ *   ..\LIB     the runtime instead of a C library (RT.H)
  */
 #ifndef PMD_H
 #define PMD_H

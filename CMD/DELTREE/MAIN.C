@@ -545,6 +545,7 @@ void deltree_main( void )
     const char *arg;
     int paths = 0;
 
+    heap_setup( 32u * 1024u, 64u );         /* the heap grows 32K at a time */
     work = (char *)try_alloc( PATH_MAX * 3 + ARGBUF_LEN + sizeof( FINDREC ) );
     if ( sys_init() != 0 || work == NULL ) {
         out( M_NOMEM );

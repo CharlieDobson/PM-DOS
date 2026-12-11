@@ -121,7 +121,7 @@ int app_running( void )
 /* the title of a text's window: the program's name, and a procedure's */
 const char *app_title( int text, char *buf, unsigned int max )
 {
-    str_cpyt( buf, ptext.name, max );           /* a long name: as much as fits */
+    str_cpyn( buf, ptext.name, max );           /* a long name: as much as fits */
     if ( text > 0 && text < ptext.ntexts ) {
         str_catn( buf, ":", max );
         str_catn( buf, ptext.texts[text]->pname, max );
@@ -1130,7 +1130,7 @@ static void base_name( const char *path, char *out, unsigned int max )
             start = scan + 1;
         }
     }
-    str_cpyt( out, start, max );
+    str_cpyn( out, start, max );
     dot = str_rchr( out, '.' );
     if ( dot != NULL ) {
         *dot = 0;

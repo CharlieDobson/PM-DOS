@@ -466,6 +466,7 @@ void xcopy_main( void )
     const char *env;
     int code;
 
+    heap_setup( 32u * 1024u, 64u );         /* the heap grows 32K at a time */
     sys_init();
     sys_break_install();
     if ( wants_help( sys_cmdline() ) ) {

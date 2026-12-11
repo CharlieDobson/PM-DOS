@@ -8,6 +8,7 @@
  */
 #include "msg.h"
 #include "rt.h"
+#include "rt64.h"
 
 const char M_HELP[] =
     "Checks a disk and displays a status report.\n"
@@ -226,7 +227,7 @@ char *fmt_num( uint64_t val, char *buf )
     return buf;
 }
 
-char *fmt_dec( uint32_t val, char *buf )
+char *fmt_u32( uint32_t val, char *buf )
 {
     char tmp[12];
     int len = 0;
@@ -280,7 +281,7 @@ char *fmt_date( uint16_t dos_date, char *buf )
     char *cur = buf;
     char year_buf[8];
 
-    fmt_dec( year, year_buf );
+    fmt_u32( year, year_buf );
     switch ( country.date_fmt ) {
     case 1:                                     /* D M Y */
         cur = two( day, cur );  *cur++ = country.date_sep;

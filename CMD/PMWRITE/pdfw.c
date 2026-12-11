@@ -610,7 +610,7 @@ static void write_efonts( PDFW *pw )
             crc /= 26;
         }
         name[6] = '+';
-        str_cpyt( name + 7, info.name, sizeof( name ) - 7 );
+        str_cpyn( name + 7, info.name, sizeof( name ) - 7 );
 
         obj_begin( pw, desc_obj );
         out_fmt( pw->out, "<< /Type /FontDescriptor /FontName /%s /Flags %u /FontBBox [%d %d %d %d] "

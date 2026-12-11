@@ -83,6 +83,13 @@ void out_of_memory( void )
     leave( 2 );
 }
 
+/* xalloc asks this before it gives up: SCANDISK keeps nothing it could
+   give back */
+int mem_reclaim( void )
+{
+    return 0;
+}
+
 static void usage_error( const char *text, const char *what )
 {
     say( text );

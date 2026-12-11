@@ -39,8 +39,6 @@
 #include "crc.h"
 #include "flate.h"
 
-#define RD16( ptr )     ((uint32_t)(ptr)[0] | ((uint32_t)(ptr)[1] << 8))
-
 #define MAX_BITS        15
 #define LIT_CODES       288     /* with the two that are never used */
 #define DIST_CODES      32      /* likewise */

@@ -95,6 +95,13 @@ void out_of_memory( void )
     sys_stdout( "DOSSHELL: not enough memory\r\n", 29 );
 }
 
+/* xalloc asks this before it gives up: DOSSHELL keeps nothing it could
+   give back */
+int mem_reclaim( void )
+{
+    return 0;
+}
+
 void app_status( const char *text )
 {
     status_hint = text;
@@ -920,7 +927,7 @@ static void draw_progs( void )
                 str_catn( text, "]", sizeof( text ) );
             }
         } else {
-            str_fit( text, items[item].title, sizeof( text ) );
+            str_cpyn( text, items[item].title, sizeof( text ) );
         }
         col = 2;
         if ( gfx_on ) {
@@ -1757,7 +1764,7 @@ static int parse_args( const char *args )
         for ( len = 0; args[len] && args[len] != ' ' && args[len] != '\t'
               && (len == 0 || args[len] != '/'); len++ ) {
         }
-        str_fit( word, args, (unsigned int)(len < 23 ? len + 1 : 24) );
+        str_cpyn( word, args, (unsigned int)(len < 23 ? len + 1 : 24) );
         str_upper( word );
         args += len;
         tag = NULL;
@@ -1805,6 +1812,7 @@ void shell_main( void )
     char cwd[PATH_MAX], path[PATH_MAX];
     int key, drive;
 
+    heap_setup( 16u * 1024u, 32u );         /* the heap grows 16K at a time */
     sys_init();
     opt.view = VIEW_PROGFILE;
     opt.sort_key = SORT_NAME;

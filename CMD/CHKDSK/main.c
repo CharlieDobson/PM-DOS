@@ -33,6 +33,13 @@ void out_of_memory( void )
     chkdsk_abort();
 }
 
+/* xalloc asks this before it gives up: CHKDSK keeps nothing it could
+   give back */
+int mem_reclaim( void )
+{
+    return 0;
+}
+
 static void finish( int code )
 {
     out_flush();
@@ -360,6 +367,7 @@ void chkdsk_main( void )
     char dn[4];
     uint8_t media;
 
+    heap_setup( 256u * 1024u, 64u );        /* the heap grows 256K at a time */
     if ( sys_init() != 0 ) {
         sys_exit( 255 );
     }

@@ -19,8 +19,9 @@ if not exist %OBJ% mkdir %OBJ%
 if exist %OBJ%\*.obj del /q %OBJ%\*.obj
 set ENGINE=fx stream lex doc xref filter inflate crypt ccitt dct color raster path names font ttf cff type1 sfont glyph image shade interp text
 wasm -q -fo=%OBJ%\jmp.obj jmp.asm || goto :fail
-for %%F in (%ENGINE%) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 -i=. -i=PDF -fo=%OBJ%\%%F.obj PDF\%%F.c || goto :fail
-for %%F in (rt tf pdfview cp cptab out sys_nt pdfhost) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 -i=. -i=PDF -fo=%OBJ%\%%F.obj %%F.c || goto :fail
+for %%F in (%ENGINE%) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 -i=. -i=PDF -i=..\LIB -fo=%OBJ%\%%F.obj PDF\%%F.c || goto :fail
+for %%F in (rtmem rtstr rtdec rtheap rtalloc rtfmt rtpool) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 -fo=%OBJ%\%%F.obj ..\LIB\%%F.c || goto :fail
+for %%F in (tf pdfview cp cptab out sys_nt pdfhost) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 -i=. -i=PDF -i=..\LIB -fo=%OBJ%\%%F.obj %%F.c || goto :fail
 wlink option quiet system nt name PDFHOST.EXE file %OBJ%\*.obj || goto :fail
 echo PDFHOST.EXE built.
 popd

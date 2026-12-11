@@ -16,15 +16,17 @@
  *   SCR.C      the screen in memory, keys, mouse          } host build
  *   GFX.C      that screen in a graphics mode             }
  *   HOSTFE.C   the front end as lines of text: the host build only
- *   RT.C       the runtime instead of a C library
  *   SYS_D32.C  every call to the kernel
  *   DOSINT.ASM startup and the interrupt thunks;  JMP.ASM  setjmp
+ *   ..\LIB     the runtime instead of a C library (RT.H, RT64.H, RTTEXT.H)
  */
 #ifndef DEFRAG_H
 #define DEFRAG_H
 
 #include "types.h"
 #include "rt.h"
+#include "rt64.h"
+#include "rttext.h"
 #include "sys.h"
 
 /* ------------------------------------------------------------------ */

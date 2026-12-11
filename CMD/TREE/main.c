@@ -47,6 +47,13 @@ void out_of_memory( void )
     quit( EXIT_ERROR );
 }
 
+/* xalloc asks this before it gives up: TREE keeps nothing it could
+   give back */
+int mem_reclaim( void )
+{
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* the command line                                                    */
 /* ------------------------------------------------------------------ */
@@ -292,6 +299,7 @@ void tree_main( void )
     uint32_t serial;
     int drv;
 
+    heap_setup( 32u * 1024u, 64u );         /* the heap grows 32K at a time */
     sys_init();
     sys_break_install();
     typed = (char *)xalloc( PATH_MAX );     /* out of the file, as WALK.C's */

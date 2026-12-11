@@ -25,17 +25,18 @@ if "%PWHAVE%"=="" if exist f_pdf.c set PWHAVE=PDF
 if "%PWFSRC%"=="" if exist f_pdf.c set PWFSRC=f_pdf
 set DEFS=
 for %%H in (%PWHAVE%) do set DEFS=!DEFS! -dHAVE_%%H
-set CC=wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=PDF %DEFS%
+set CC=wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=PDF -i=..\LIB %DEFS%
 set APP=main view bars cmds dlgs files icons
 set UI=scr gfx ui fbox sys_d32
-set CORE=rt wdoc out cp cptab fmttab wedit lay edit pdfw img flate crc f_txt f_stubs
+set CORE=wdoc out cp cptab fmttab wedit lay edit pdfw img flate crc f_txt f_stubs
+set RTOBJ=..\LIB\rtmem ..\LIB\rtstr ..\LIB\rtdec ..\LIB\rtheap ..\LIB\rtalloc ..\LIB\rtfmt ..\LIB\rtpool
 set PDFS=tf pdfview PDF\fx PDF\stream PDF\lex PDF\doc PDF\xref PDF\filter PDF\inflate PDF\crypt PDF\ccitt PDF\dct PDF\color PDF\raster PDF\path PDF\names PDF\font PDF\ttf PDF\cff PDF\type1 PDF\sfont PDF\glyph PDF\image PDF\shade PDF\interp PDF\text
 wasm -q -i=..\..\INC -fo="%OUT%\dosint.obj" dosint.asm || goto :fail
 wasm -q -fo="%OUT%\jmp.obj" jmp.asm || goto :fail
 echo name '%OUT%\PMWRITE.EXE'> "%OUT%\pmwrite.lnk"
 echo file '%OUT%\dosint.obj'>> "%OUT%\pmwrite.lnk"
 echo file '%OUT%\jmp.obj'>> "%OUT%\pmwrite.lnk"
-for %%F in (%APP% %UI% %CORE% %PDFS% %PWFSRC%) do (
+for %%F in (%APP% %UI% %CORE% %RTOBJ% %PDFS% %PWFSRC%) do (
     %CC% -fo="%OUT%\%%~nF.obj" %%F.c || goto :fail
     echo file '%OUT%\%%~nF.obj'>> "%OUT%\pmwrite.lnk"
 )

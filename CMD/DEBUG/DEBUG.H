@@ -21,6 +21,23 @@
 #include "rt.h"
 #include "sys.h"
 
+/* RT.C: DEBUG's own beside the runtime in CMD\LIB.  Its try_alloc (RT.H)
+   is 48h itself. */
+void *scratch_get( unsigned int size );  /* try_alloc's kind: one buffer, kept and reused */
+
+/* THE OUTPUT LINE.  Everything DEBUG says is built here and goes to
+   standard output in one write a line, as 6.22's did, so that a
+   redirected session is a file of whole lines. */
+void  out_ch( int ch );
+void  out_str( const char *str );
+void  out_hex( uint32_t val, int digits );
+void  out_spaces( int count );
+void  out_pad( int column );     /* spaces up to this column */
+int   out_col( void );
+void  out_nl( void );
+void  out_err( const char *msg );   /* a line to standard error */
+void  out_flush( void );
+
 #define MODE_16         0
 #define MODE_NAT        1
 

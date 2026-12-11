@@ -1314,7 +1314,7 @@ int msg_box2( const char *line1, const char *line2, int buttons )
 {
     char text[240];
 
-    str_fit( text, line1, sizeof( text ) );
+    str_cpyn( text, line1, sizeof( text ) );
     if ( line2 && *line2 ) {
         str_catn( text, "\n", sizeof( text ) );
         str_catn( text, line2, sizeof( text ) );

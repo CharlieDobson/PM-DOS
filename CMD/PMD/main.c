@@ -84,6 +84,13 @@ void out_of_memory( void )
     }
 }
 
+/* xalloc asks this before it gives up: PMD keeps nothing it could
+   give back */
+int mem_reclaim( void )
+{
+    return 0;
+}
+
 void app_abandon( void )
 {
     if ( screen_up ) {
@@ -371,6 +378,9 @@ void pmd_main( void )
     char name[PATH_MAX];
     int mode = 0, rc, index;
 
+    /* the heap grows 8K at a time: a big block goes to DOS as it is,
+       and a chunk mostly empty is memory no file gets */
+    heap_setup( 8u * 1024u, 64u );
     sys_init();
     sys_break_install();
     name[0] = 0;

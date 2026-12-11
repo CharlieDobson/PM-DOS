@@ -196,7 +196,7 @@ void dlg_file_options( void )
     DLG dlg;
     int hidden = opt.show_hidden, desc = opt.sort_desc, key = opt.sort_key;
 
-    str_fit( filter, opt.filter, sizeof( filter ) );
+    str_cpyn( filter, opt.filter, sizeof( filter ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
     ctl_label( &ctl[0], 2, 3, "&Name:" );
     ctl_edit( &ctl[1], 2, 10, 24, filter, sizeof( filter ) );
@@ -219,7 +219,7 @@ void dlg_file_options( void )
     if ( dlg_run( &dlg ) != ID_OK ) {
         return;
     }
-    str_fit( opt.filter, filter[0] ? filter : "*.*", sizeof( opt.filter ) );
+    str_cpyn( opt.filter, filter[0] ? filter : "*.*", sizeof( opt.filter ) );
     opt.sort_desc = desc;
     opt.sort_key = key;
     wins_stale_all();
@@ -389,7 +389,7 @@ void dlg_colors( void )
 
 static void info_pair( char *buf, unsigned int max, const char *label, const char *value )
 {
-    str_fit( buf, label, max );
+    str_cpyn( buf, label, max );
     str_catn( buf, value, max );
 }
 
@@ -408,7 +408,7 @@ int info_line( FWIN *win, int line, char *buf, unsigned int max )
     }
     switch ( line ) {
     case 0:
-        str_fit( buf, "File", max );
+        str_cpyn( buf, "File", max );
         return 1;
     case 1:
         info_pair( buf, max, "  Name   : ", ent ? ent->name : "" );
@@ -422,7 +422,7 @@ int info_line( FWIN *win, int line, char *buf, unsigned int max )
         info_pair( buf, max, "  Attr   : ", ent ? attrs : "" );
         return 1;
     case 3:
-        str_fit( buf, "Selected", max );
+        str_cpyn( buf, "Selected", max );
         return 1;
     case 4:
         info_pair( buf, max, "  Number : ",
@@ -432,7 +432,7 @@ int info_line( FWIN *win, int line, char *buf, unsigned int max )
         info_pair( buf, max, "  Size   : ", big_fmt( &win->files.selected, num ) );
         return 1;
     case 6:
-        str_fit( buf, "Directory", max );
+        str_cpyn( buf, "Directory", max );
         return 1;
     case 7:
         dir = ent ? ent->dir : win->node;
@@ -457,7 +457,7 @@ int info_line( FWIN *win, int line, char *buf, unsigned int max )
         }
         return 1;
     case 10:
-        str_fit( buf, "Disk", max );
+        str_cpyn( buf, "Disk", max );
         return 1;
     case 11:
         info_pair( buf, max, "  Name   : ", win->tree->label[0] ? win->tree->label : "none" );
@@ -538,7 +538,7 @@ void dlg_search( void )
     if ( dlg_run( &dlg ) != ID_OK || pattern[0] == 0 ) {
         return;
     }
-    str_fit( win->search_for, pattern, sizeof( win->search_for ) );
+    str_cpyn( win->search_for, pattern, sizeof( win->search_for ) );
     win->search = whole ? 2 : 1;
     win->stale = 1;
     win->cur = win->top = win->anchor = 0;
@@ -569,7 +569,7 @@ void dlg_associate( void )
         return;
     }
     flist_path( win->tree, &win->files.ent[win->cur], path );
-    str_fit( ext, path_ext( path ), sizeof( ext ) );
+    str_cpyn( ext, path_ext( path ), sizeof( ext ) );
     str_upper( ext );
     field[0] = 0;
     if ( str_cmp( ext, "EXE" ) != 0 && str_cmp( ext, "COM" ) != 0 && str_cmp( ext, "BAT" ) != 0
@@ -579,7 +579,7 @@ void dlg_associate( void )
             return;
         }
         found = assoc_program( ext );
-        str_fit( field, found ? found : "", sizeof( field ) );
+        str_cpyn( field, found ? found : "", sizeof( field ) );
         str_cpy( info, "Files ending in ." );
         str_catn( info, ext, sizeof( info ) );
         str_catn( info, " are opened with:", sizeof( info ) );

@@ -16,6 +16,9 @@
 #include "sys.h"
 #include "msg.h"
 
+/* RT.C: decimal, no sign, into at least 11 bytes; the length is returned */
+unsigned int num_str( char *buf, unsigned int val );
+
 /* the errorlevels MS-DOS's MODE leaves */
 #define EXIT_OK     0
 #define EXIT_ERROR  1

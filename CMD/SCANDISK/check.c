@@ -847,7 +847,7 @@ static void walk_dir( DIRBUF *dir, uint32_t self, uint32_t parent, const char *p
             sfn_name( ent, walk->name );
         }
         lfn_begin( &walk->run );
-        child = path_join( path, walk->name );
+        child = path_dup( path, walk->name );
         hold->block[1] = child;
 
         if ( (ent[DE_ATTR] & 0xC0) || (ent[DE_ATTR] & (A_VOLID | A_DIR)) == (A_VOLID | A_DIR) ) {
@@ -1030,7 +1030,7 @@ static int own_walk( uint32_t dir_first, const char *path, OWNER *own, int level
         if ( !CLUS_OK( first ) ) {
             continue;
         }
-        child = path_join( path, walk->name );
+        child = path_dup( path, walk->name );
         hold->block[1] = child;
         if ( chain_has( first, &prev ) ) {
             own->found = 1;
