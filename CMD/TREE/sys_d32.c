@@ -48,6 +48,22 @@ static int      lfn_ok = 1;
 static uint8_t *find_rec;       /* FREC_MAX: 714Eh's record, or the DTA of 4Eh */
 static uint8_t *label_dta;      /* LDTA_MAX: the volume label's search */
 
+/* A name out of a record the kernel filled: at most "len" bytes of it,
+   which need not end in a NUL, into "max" bytes that always do. */
+static void str_field( char *dst, const char *src, unsigned int len, unsigned int max )
+{
+    unsigned int pos = 0;
+
+    if ( max == 0 ) {
+        return;
+    }
+    while ( pos < len && pos + 1 < max && src[pos] ) {
+        dst[pos] = src[pos];
+        pos++;
+    }
+    dst[pos] = 0;
+}
+
 void __cdecl dos_entry( void )
 {
     tree_main();

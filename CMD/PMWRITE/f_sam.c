@@ -918,7 +918,7 @@ static unsigned int samw_style( SAMW *sw, const PAP *pap )
     *fresh = key;
     fresh->used = 1;
     sw->made++;
-    str_cpyt( cut, sw->sty[base].name, sw->made < 10 ? SAM_NAME_OUT - 1 : sw->made < 100 ? SAM_NAME_OUT - 2
+    str_cpyn( cut, sw->sty[base].name, sw->made < 10 ? SAM_NAME_OUT - 1 : sw->made < 100 ? SAM_NAME_OUT - 2
                                                                                        : SAM_NAME_OUT - 3 );
     sfmt( fresh->name, sizeof( fresh->name ), "%s~%u", cut, sw->made );
     return sw->nsty++;
@@ -1020,7 +1020,7 @@ static void samw_para( SAMW *sw, WPARA *para, int depth, int lead, int trail )
             if ( chp->font == base->font && chp->size == base->size && color == base->color ) {
                 samw_str( sw, "<:f>" );
             } else {
-                str_cpyt( face, sw->doc->font[chp->font < sw->doc->nfont ? chp->font : 0].name, FONT_NAME_LEN );
+                str_cpyn( face, sw->doc->font[chp->font < sw->doc->nfont ? chp->font : 0].name, FONT_NAME_LEN );
                 for ( index = 0; face[index]; index++ ) {
                     if ( face[index] == ',' || face[index] == '<' || face[index] == '>' ) {
                         face[index] = ' ';
@@ -1258,7 +1258,7 @@ static int sam_save( WDOC *doc, OUT *out, int variant )
     /* the document's styles first, each under a name Ami Pro can keep */
     for ( index = 0; index < doc->nstyle && index < MAX_STYLES; index++ ) {
         samw_key( &doc->style[index].pap, (int)index, &sw.sty[index] );
-        str_cpyt( cut, index == 0 ? "Body Text" : doc->style[index].name, SAM_NAME_OUT + 1 );
+        str_cpyn( cut, index == 0 ? "Body Text" : doc->style[index].name, SAM_NAME_OUT + 1 );
         for ( look = 0; cut[look]; look++ ) {
             if ( cut[look] == '@' || cut[look] == '<' || cut[look] == '>' || cut[look] == '[' ||
                  cut[look] == ']' || cut[look] < 0x20 || cut[look] > 0x7E ) {

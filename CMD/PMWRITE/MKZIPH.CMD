@@ -26,7 +26,8 @@ if not exist HOSTOBJ mkdir HOSTOBJ
 if not exist %OBJ% mkdir %OBJ%
 if exist %OBJ%\*.obj del /q %OBJ%\*.obj
 wasm -q -fo=%OBJ%\jmp.obj jmp.asm || goto :fail
-for %%F in (rt wdoc out cp cptab crc flate zip xml %MORE% sys_nt ziphost) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 %DEFS% -i=. -fo=%OBJ%\%%~nF.obj %%F.c || goto :fail
+for %%F in (rtmem rtstr rtdec rtheap rtalloc rtfmt rtpool) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 -fo=%OBJ%\%%F.obj ..\LIB\%%F.c || goto :fail
+for %%F in (wdoc out cp cptab crc flate zip xml %MORE% sys_nt ziphost) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 %DEFS% -i=. -i=..\LIB -fo=%OBJ%\%%~nF.obj %%F.c || goto :fail
 wlink option quiet system nt name ZIPHOST.EXE file %OBJ%\*.obj || goto :fail
 echo ZIPHOST.EXE built.
 popd

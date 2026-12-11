@@ -7,6 +7,7 @@
 
 #include "types.h"
 #include "rt.h"
+#include "rt64.h"
 
 typedef struct {
     int      drive;             /* 0 = A:                                  */

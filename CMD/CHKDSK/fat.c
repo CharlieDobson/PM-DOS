@@ -344,7 +344,7 @@ static FWBLK *fw_block( uint32_t off )
        is a disk that has changed under us */
     if ( read_secs( vol.rsvd + fw_copy * vol.fatsz + base / vol.bps,
                     fw_secs( base ), blk->data ) != 0 ) {
-        out_msg( H_ERR, M_BADR, fmt_dec( fw_copy + 1, num ), NULL, NULL );
+        out_msg( H_ERR, M_BADR, fmt_u32( fw_copy + 1, num ), NULL, NULL );
         chkdsk_abort();
     }
     return blk;
@@ -469,7 +469,7 @@ int fat_load( void )
             xfree( buf );
             return 0;
         }
-        out_msg( H_ERR, M_BADR, fmt_dec( copy + 1, num ), NULL, NULL );
+        out_msg( H_ERR, M_BADR, fmt_u32( copy + 1, num ), NULL, NULL );
     }
     xfree( buf );
     return -1;
@@ -517,7 +517,7 @@ static int fat_write_entry( uint32_t clus )
         }
         if ( write_secs( vol.rsvd + i * vol.fatsz + off / vol.bps, 1, sec,
                          WR_FAT ) != 0 ) {
-            out_msg( H_ERR, M_BADW, fmt_dec( i + 1, num ), NULL, NULL );
+            out_msg( H_ERR, M_BADW, fmt_u32( i + 1, num ), NULL, NULL );
             rc = -1;
         }
     }
@@ -536,7 +536,7 @@ int fat_write( void )
         }
         count++;
         if ( fat_write_copy( i ) != 0 ) {
-            out_msg( H_ERR, M_BADW, fmt_dec( i + 1, num ), NULL, NULL );
+            out_msg( H_ERR, M_BADW, fmt_u32( i + 1, num ), NULL, NULL );
             bad++;
         }
     }

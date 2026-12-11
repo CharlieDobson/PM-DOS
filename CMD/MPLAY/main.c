@@ -166,7 +166,7 @@ static void settings_load( void )
                     set.eq.band[index] = (int8_t)(ok ? clamp( value, -EQ_MAXDB * 2, EQ_MAXDB * 2 ) : 0);
                 }
             } else if ( str_nicmp( line, "LastDir=", 8 ) == 0 ) {
-                str_cpyt( set.last_dir, at, sizeof( set.last_dir ) );
+                str_cpyn( set.last_dir, at, sizeof( set.last_dir ) );
             } else {
                 value = take_int( &at, &ok );
                 if ( ok ) {
@@ -620,7 +620,7 @@ static int ask_file( const char *title, char *path, const FBTYPE *types, int nty
 {
     int type = 0;
 
-    str_cpyt( path, set.last_dir, PATH_LEN );
+    str_cpyn( path, set.last_dir, PATH_LEN );
     if ( !fbox_open( title, path, types, ntypes, &type ) ) {
         return 0;
     }
@@ -691,7 +691,7 @@ void cmd_do( int cmd )
     case CM_ADDDIR:
         if ( ask_file( "Add Directory - choose any file in it", path, media_types,
                        sizeof( media_types ) / sizeof( media_types[0] ) ) ) {
-            str_cpyt( dir, set.last_dir, sizeof( dir ) );
+            str_cpyn( dir, set.last_dir, sizeof( dir ) );
             len = str_len( dir );
             if ( len > 3 && dir[len - 1] == '\\' ) {
                 dir[len - 1] = 0;
@@ -713,7 +713,7 @@ void cmd_do( int cmd )
         }
         break;
     case CM_SAVELIST:
-        str_cpyt( path, set.last_dir, sizeof( path ) );
+        str_cpyn( path, set.last_dir, sizeof( path ) );
         len = str_len( path );
         if ( !str_catn( path, "PLAYLIST.M3U", sizeof( path ) ) ) {
             path[len] = 0;              /* the directory alone, with no part of a name */

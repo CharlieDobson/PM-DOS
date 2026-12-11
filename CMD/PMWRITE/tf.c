@@ -374,7 +374,7 @@ static void file_add( const char *path, const char *family, int style, uint32_t 
         return;
     }
     mem_set( file, 0, sizeof( TFILE ) );
-    str_cpyt( file->family, family, sizeof( file->family ) );
+    str_cpyn( file->family, family, sizeof( file->family ) );
     file->style = (uint8_t)style;
     file->fstype = fstype;
     str_cpy( file->path, path );

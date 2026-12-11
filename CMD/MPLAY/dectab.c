@@ -58,7 +58,7 @@ static int nowma_open( SRC *src, const DECOPT *opt, DECINFO *info, void **state 
     (void)src;
     (void)opt;
     *state = NULL;
-    str_cpyt( info->format, "Windows Media Audio is not supported", sizeof( info->format ) );
+    str_cpyn( info->format, "Windows Media Audio is not supported", sizeof( info->format ) );
     return DE_UNSUPPORTED;
 }
 
@@ -249,7 +249,7 @@ int dec_open( SRC *src, const char *path, const DECOPT *opt,
             result = rc;
         }
         if ( rc == DE_UNSUPPORTED ) {
-            str_cpyt( unsup, info->format, sizeof( unsup ) );
+            str_cpyn( unsup, info->format, sizeof( unsup ) );
         }
         if ( rc == DE_NOMEM || rc == DE_READ ) {
             break;
@@ -258,7 +258,7 @@ int dec_open( SRC *src, const char *path, const DECOPT *opt,
     src_close( src );
     if ( result == DE_UNSUPPORTED ) {
         mem_set( info, 0, sizeof( DECINFO ) );
-        str_cpyt( info->format, unsup, sizeof( info->format ) );
+        str_cpyn( info->format, unsup, sizeof( info->format ) );
     }
     return result;
 }

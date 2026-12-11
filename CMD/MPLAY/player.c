@@ -275,7 +275,7 @@ int pl_init( void )
     }
     if ( drv >= 0 ) {
         card.present = 1;
-        str_cpyt( card.name, hw.name, sizeof( card.name ) );
+        str_cpyn( card.name, hw.name, sizeof( card.name ) );
         card.flags = hw.flags;
         card.rate_max = hw.rate_max;
         card.rate_max2 = hw.rate_max2;
@@ -803,7 +803,7 @@ int pl_open( const char *path, DECINFO *info )
     int rc;
 
     pl_close();
-    str_cpyt( path_now, path, sizeof( path_now ) );
+    str_cpyn( path_now, path, sizeof( path_now ) );
     auto_step = 0;
     rc = open_at( 0, 0 );
     if ( info != NULL ) {

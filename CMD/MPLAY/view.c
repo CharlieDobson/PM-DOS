@@ -837,7 +837,7 @@ static void draw_list( void )
               plist[index].failed ? "(will not play) " : "" );
         len = (int)str_len( text );
         /* as much of the name as fits (the row cuts it shorter anyway) */
-        str_cpyt( text + len, plist_name( index ), sizeof( text ) - (unsigned int)len );
+        str_cpyn( text + len, plist_name( index ), sizeof( text ) - (unsigned int)len );
         if ( time_buf[0] && width > len + 10 ) {
             /* the name cut short of the time, with a blank between */
             scr_putw( plan.low_top + 1 + row, left, text, width - (int)str_len( time_buf ) - 2, attr );

@@ -9,7 +9,7 @@
  * range a file may use - and a position on the screen is an fx, a
  * 16.16 fixed-point number.
  *
- * MEMORY.  A page's objects come from a pool (RT.H) that is freed when
+ * MEMORY.  A page's objects come from a pool (RTPOOL.H) that is freed when
  * the page is done with, so nothing here frees an object.  A page that
  * cannot be finished - the file is damaged past reading, or memory
  * ran out - is left with pdf_fail(), which jumps back to whoever asked
@@ -21,6 +21,7 @@
 
 #include "types.h"
 #include "rt.h"
+#include "rtpool.h"
 #include "sys.h"
 
 /* ------------------------------------------------------------------ */

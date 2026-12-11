@@ -19,9 +19,6 @@
 #include "flate.h"
 #include "imz.h"
 
-#define RD16( ptr )     ((uint32_t)(ptr)[0] | ((uint32_t)(ptr)[1] << 8))
-#define RD32( ptr )     (RD16( ptr ) | (RD16( (ptr) + 2 ) << 16))
-
 #define SIG_LOCAL       0x04034B50UL
 #define SIG_CENTRAL     0x02014B50UL
 #define SIG_END         0x06054B50UL

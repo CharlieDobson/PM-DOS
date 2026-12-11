@@ -110,7 +110,7 @@ static int make_file( const char *file, const char *exe, const char *runtime, in
             base = scan + 1;
         }
     }
-    str_cpyt( module, base, sizeof( module ) );
+    str_cpyn( module, base, sizeof( module ) );
     dot = str_rchr( module, '.' );
     if ( dot != NULL ) {
         *dot = 0;

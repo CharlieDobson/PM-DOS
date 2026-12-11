@@ -648,10 +648,10 @@ static void subs_changed( DLG *dlg, int ctl )
 
     (void)ctl;
     if ( sel == 0 ) {
-        str_cpyt( subs_info, ptext.name, sizeof( subs_info ) );
+        str_cpyn( subs_info, ptext.name, sizeof( subs_info ) );
         str_catn( subs_info, " is the program's main module", sizeof( subs_info ) );
     } else {
-        str_cpyt( subs_info, ptext.texts[sel]->pname, sizeof( subs_info ) );
+        str_cpyn( subs_info, ptext.texts[sel]->pname, sizeof( subs_info ) );
         str_catn( subs_info, ptext.texts[sel]->pkind == PK_SUB ? " is a SUB in " : " is a FUNCTION in ",
                   sizeof( subs_info ) );
         str_catn( subs_info, ptext.name, sizeof( subs_info ) );
