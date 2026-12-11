@@ -390,7 +390,7 @@ rem each one has to be named here too: a directory missing from this
 rem list is one whose failed assembly links yesterday's object.  (A
 rem failed COMPILE does not need it - wcc386, unlike wasm, returns an
 rem error - but CHKDSK's and LABEL's startup is assembled like the rest.)
-for %%D in (PMWRITE MPLAY ANSI ATTRIB CACHE CDEX CHKDSK CHOICE DEBUG DEFRAG DELTREE DISKCOMP DISKCOPY DRIVES EDIT FC FDISK FIND FORMAT HELP ISAPNP KEYB LABEL LFNAPI LRGDISK MEM MODE MORE MOUNT MOVE PMD QBASIC SCANDISK SETUP SHUTDOWN SORT SYS TREE TREEVIEW UNDELETE USB XARC XCOPY NET SNTP WGET FTP TELNET IPCONFIG PING) do if exist CMD\%%D\*.obj del /q CMD\%%D\*.obj
+for %%D in (LIB PMWRITE MPLAY ANSI ATTRIB CACHE CDEX CHKDSK CHOICE DEBUG DEFRAG DELTREE DISKCOMP DISKCOPY DRIVES EDIT FC FDISK FIND FORMAT HELP ISAPNP KEYB LABEL LFNAPI LRGDISK MEM MODE MORE MOUNT MOVE PMD QBASIC SCANDISK SETUP SHUTDOWN SORT SYS TREE TREEVIEW UNDELETE USB XARC XCOPY NET SNTP WGET FTP TELNET IPCONFIG PING) do if exist CMD\%%D\*.obj del /q CMD\%%D\*.obj
 if exist CMD\NET\TLS\*.obj del /q CMD\NET\TLS\*.obj
 if exist NLS\*.obj del /q NLS\*.obj
 rem ...and the 32-bit drivers under DRV\, the shared base and a
@@ -574,6 +574,16 @@ echo === external commands ===
 rem One directory per command, CMD\<name>\, so each is two levels down
 rem where CMD.EXE is one: hence -i=..\..\INC, ..\..\BIN and the
 rem cd ..\.. that closes every block.
+rem CMD\LIB is the runtime the native C programs share in place of a C
+rem library - memory, strings, a heap, formatting; LIB\RT.H says which
+rem object holds what.  It is compiled once, here, before the first
+rem program that links it: each program finds the headers with
+rem -i=..\LIB and names the objects it uses in its link line.  SETUP
+rem keeps a runtime of its own, because it is built as a 16-bit
+rem program too.
+cd CMD\LIB
+for %%M in (rtmem rtstr rtdec rtheap rtalloc rtfmt rt64 rttext rtpool) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 %%M.c || goto :fail
+cd ..\..
 cd CMD\CHOICE
 wasm -q -i=..\..\INC choice.asm                 || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\CHOICE.COM file choice.obj || goto :fail
@@ -628,20 +638,18 @@ cd ..\..
 rem MOUNT ships: giving a file a drive letter is a thing a user does,
 rem not a thing a test does, and it is the only way to reach the
 rem kernel's F1h AL=0Fh..11h and 2Bh from a command line.  It is C
-rem since 2026-11-25, DELTREE's kind with DELTREE's runtime, because
-rem it unpacks and packs a .IMZ: PMWRITE's FLATE.C and CRC.C are
-rem compiled here from PMWRITE's folder as they stand, and MOUNT's
-rem RT.H declares the four calls FLATE.C makes of a runtime.
+rem since 2026-11-25, DELTREE's kind, because it unpacks and packs a
+rem .IMZ: PMWRITE's FLATE.C and CRC.C are compiled here from PMWRITE's
+rem folder as they stand, against the CMD\LIB runtime PMWRITE has too.
 cd CMD\MOUNT
 wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\PMWRITE main.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\PMWRITE imz.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 rt.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 sys_d32.c || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\PMWRITE -fo=flate.obj ..\PMWRITE\flate.c || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\PMWRITE -fo=crc.obj ..\PMWRITE\crc.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB -i=..\PMWRITE main.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB -i=..\PMWRITE imz.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB -i=..\PMWRITE -fo=flate.obj ..\PMWRITE\flate.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB -i=..\PMWRITE -fo=crc.obj ..\PMWRITE\crc.c     || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\MOUNT.EXE ^
-    file dosint.obj,main.obj,imz.obj,rt.obj,sys_d32.obj,flate.obj,crc.obj ^
+    file dosint.obj,main.obj,imz.obj,..\LIB\rtmem.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,sys_d32.obj,flate.obj,crc.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem CACHE is SMARTDRV /S for the cache that lives in the kernel: the
@@ -949,28 +957,26 @@ rem SYS_DPMI.C and SYS_NT.C are the same programs for DOS/32A and for a
 rem disk image on Windows; neither is built here.
 cd CMD\CHKDSK
 wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 main.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 scan.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 lost.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 frag.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 lfn.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 fat.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 msg.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 rt.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 sys_d32.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB scan.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB lost.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB frag.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB lfn.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB fat.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB msg.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\CHKDSK.EXE ^
-    file dosint.obj,main.obj,scan.obj,lost.obj,frag.obj,lfn.obj,fat.obj,msg.obj,rt.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,scan.obj,lost.obj,frag.obj,lfn.obj,fat.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rt64.obj,sys_d32.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 cd CMD\LABEL
 wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 main.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 fat.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 msg.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 rt.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 sys_d32.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB fat.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB msg.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\LABEL.EXE ^
-    file dosint.obj,main.obj,fat.obj,msg.obj,rt.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,fat.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rt64.obj,sys_d32.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem XCOPY is C the same way, with its own startup: DOSINT.ASM there also
@@ -978,44 +984,42 @@ rem carries the ^C handler, which only raises a flag between files -
 rem or ends the program at once when it is waiting on a question.
 cd CMD\XCOPY
 wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 main.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 copy.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 path.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 msg.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 rt.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 sys_d32.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB copy.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB path.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB msg.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\XCOPY.EXE ^
-    file dosint.obj,main.obj,copy.obj,path.obj,msg.obj,rt.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,copy.obj,path.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,sys_d32.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
-rem DELTREE is XCOPY's kind of C program with XCOPY's runtime, cut down.
+rem DELTREE is XCOPY's kind of C program, cut down.
 rem It has no ^C handler: the kernel's ends it, as MS-DOS's ended its
 rem DELTREE, and every delete is one call, so a break leaves a smaller
 rem tree and never a damaged one.  It deletes the ordinary way, so with
 rem UNDELETE=ON what it deleted can be brought back.
 cd CMD\DELTREE
 wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 main.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 rt.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 sys_d32.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\DELTREE.EXE ^
-    file dosint.obj,main.obj,rt.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,..\LIB\rtmem.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,sys_d32.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem TREE is the same again: XCOPY's startup with a ^C handler that only
 rem raises a flag, read after each line drawn.  It is compiled for size
-rem (-os, not -ox) and keeps its buffers on the heap, not in the BSS
+rem (-os, not -ox; the runtime from CMD\LIB is -ox, as for every
+rem program) and keeps its buffers on the heap, not in the BSS
 rem that this link writes out as zeroes, because it goes on the boot
 rem diskette, which is full; a tree is drawn as fast as the disk reads.
 cd CMD\TREE
 wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 main.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 walk.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 msg.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 rt.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 sys_d32.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB walk.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB msg.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\TREE.EXE ^
-    file dosint.obj,main.obj,walk.obj,msg.obj,rt.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,walk.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,sys_d32.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem MODE is TREE's kind of C program, with no heap and no ^C handler:
@@ -1026,17 +1030,17 @@ rem repeat are 21h/F0h AL=0Ch and 0Dh.  It goes on the help disk,
 rem because the boot disk is full.
 cd CMD\MODE
 wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 main.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 scan.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 com.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 lpt.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 cons.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 cp.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 msg.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 rt.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 sys_d32.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB scan.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB com.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB lpt.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB cons.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB cp.c      || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB msg.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB rt.c      || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\MODE.EXE ^
-    file dosint.obj,main.obj,scan.obj,com.obj,lpt.obj,cons.obj,cp.obj,msg.obj,rt.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,scan.obj,com.obj,lpt.obj,cons.obj,cp.obj,msg.obj,rt.obj,..\LIB\rtmem.obj,sys_d32.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem DEBUG is C with DOSINT.ASM's thunks (INT 21h/25h/26h, IN, OUT, a ^C
@@ -1047,19 +1051,19 @@ rem 386 opcodes for a native program.  On the help disk, the boot disk
 rem being full.
 cd CMD\DEBUG
 wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 main.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 mem.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 regs.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 cmds.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 file.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 run.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 dis.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 asm.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 rt.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 msg.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 sys_d32.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB mem.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB regs.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB cmds.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB file.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB run.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB dis.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB asm.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB rt.c      || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB msg.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\DEBUG.EXE ^
-    file dosint.obj,main.obj,mem.obj,regs.obj,cmds.obj,file.obj,run.obj,dis.obj,asm.obj,rt.obj,msg.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,mem.obj,regs.obj,cmds.obj,file.obj,run.obj,dis.obj,asm.obj,rt.obj,..\LIB\rtmem.obj,msg.obj,sys_d32.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem EDIT is C too.  It draws, reads keys and finds the shift state
@@ -1069,17 +1073,16 @@ rem own.  Its test mode (EDTEST, keys from a redirected file) is
 rem TOOLS\MKEDKEYS.PL's other half.
 cd CMD\EDIT
 wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 main.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 doc.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 view.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 scr.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 ui.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 dlgs.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 help.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 rt.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 sys_d32.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB doc.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB view.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB scr.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB ui.c      || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB dlgs.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB help.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\EDIT.EXE ^
-    file dosint.obj,main.obj,doc.obj,view.obj,scr.obj,ui.obj,dlgs.obj,help.obj,rt.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,doc.obj,view.obj,scr.obj,ui.obj,dlgs.obj,help.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,sys_d32.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem HELP is C, on EDIT's screen, menus and dialogs: MS-DOS 6's HELP -
@@ -1091,16 +1094,15 @@ rem HLPTEST and keys from a redirected file: DISK\HLPTEST.BAT, with
 rem key files MKEDKEYS.PL writes.
 cd CMD\HELP
 wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 main.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 hlp.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 view.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 scr.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 ui.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 dlgs.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 rt.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 sys_d32.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB hlp.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB view.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB scr.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB ui.c      || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB dlgs.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\HELP.EXE ^
-    file dosint.obj,main.obj,hlp.obj,view.obj,scr.obj,ui.obj,dlgs.obj,rt.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,hlp.obj,view.obj,scr.obj,ui.obj,dlgs.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,sys_d32.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem QBASIC is C: MS-DOS's QBasic 1.1 - the editor with its menus, help
@@ -1121,16 +1123,15 @@ cd CMD\QBASIC
 wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
 wasm -q jmp.asm                                 || goto :fail
 wasm -q -fpi87 fpu.asm                          || goto :fail
-for %%M in (main rt mem num bigdec lex list csym cexpr comp vm qstr rtlib cons using file gfx draw snd mach doc prog sys_d32 ide_dlgs ide_help ide_scr ide_ui ide_view pack rtmain) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -fpi87 %%M.c || goto :fail
+for %%M in (main mem num bigdec lex list csym cexpr comp vm qstr rtlib cons using file gfx draw snd mach doc prog sys_d32 ide_dlgs ide_help ide_scr ide_ui ide_view pack rtmain) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -fpi87 -i=..\LIB %%M.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\QBASIC.EXE ^
-    file dosint.obj,main.obj,rt.obj,mem.obj,num.obj,bigdec.obj,lex.obj,list.obj,csym.obj,cexpr.obj,comp.obj,vm.obj,qstr.obj,rtlib.obj,cons.obj,using.obj,file.obj,gfx.obj,draw.obj,snd.obj,mach.obj,doc.obj,prog.obj,sys_d32.obj,ide_dlgs.obj,ide_help.obj,ide_scr.obj,ide_ui.obj,ide_view.obj,pack.obj,jmp.obj,fpu.obj ^
+    file dosint.obj,main.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,mem.obj,num.obj,bigdec.obj,lex.obj,list.obj,csym.obj,cexpr.obj,comp.obj,vm.obj,qstr.obj,rtlib.obj,cons.obj,using.obj,file.obj,gfx.obj,draw.obj,snd.obj,mach.obj,doc.obj,prog.obj,sys_d32.obj,ide_dlgs.obj,ide_help.obj,ide_scr.obj,ide_ui.obj,ide_view.obj,pack.obj,jmp.obj,fpu.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\QBRUN.EXE ^
-    file dosint.obj,rtmain.obj,rt.obj,mem.obj,num.obj,bigdec.obj,vm.obj,qstr.obj,rtlib.obj,cons.obj,using.obj,file.obj,gfx.obj,draw.obj,snd.obj,mach.obj,pack.obj,sys_d32.obj,jmp.obj,fpu.obj ^
+    file dosint.obj,rtmain.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,mem.obj,num.obj,bigdec.obj,vm.obj,qstr.obj,rtlib.obj,cons.obj,using.obj,file.obj,gfx.obj,draw.obj,snd.obj,mach.obj,pack.obj,sys_d32.obj,jmp.obj,fpu.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
-rem FC is C, one file and its startup:
- 6.22's line resync is easier to
+rem FC is C, one file and its startup: 6.22's line resync is easier to
 rem keep exact in C than in assembler.  Linked as CHKDSK and LABEL are.
 cd CMD\FC
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
@@ -1155,20 +1156,19 @@ rem and keys from a redirected file, which TOOLS\MKEDKEYS.PL writes.
 rem -fpi87 for the coprocessor instructions in DOSINT.ASM.
 cd CMD\PMD
 wasm -q -fpi87 -i=..\..\INC dosint.asm         || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 main.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 scr.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 ui.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 text.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 cpu.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 pgsys.c   || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 pgmem.c   || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 pgport.c  || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 report.c  || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 tools.c   || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 rt.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 sys_d32.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB scr.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB ui.c      || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB text.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB cpu.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB pgsys.c   || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB pgmem.c   || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB pgport.c  || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB report.c  || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB tools.c   || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\PMD.EXE ^
-    file dosint.obj,main.obj,scr.obj,ui.obj,text.obj,cpu.obj,pgsys.obj,pgmem.obj,pgport.obj,report.obj,tools.obj,rt.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,scr.obj,ui.obj,text.obj,cpu.obj,pgsys.obj,pgmem.obj,pgport.obj,report.obj,tools.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,sys_d32.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem DOSSHELL is C: the MS-DOS Shell's lists, menus and program groups as
@@ -1181,22 +1181,22 @@ rem Its test mode is DSTEST and keys from a redirected file, which
 rem TOOLS\MKDSKEYS.PL writes for DISK\DSTEST.BAT.
 cd CMD\DOSSHELL
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 main.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 scr.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 gfx.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 icons.c   || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 ui.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 tree.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 files.c   || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 ops.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 view.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 progs.c   || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 dlgs.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 help.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 rt.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 sys_d32.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB scr.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB gfx.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB icons.c   || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB ui.c      || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB tree.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB files.c   || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB ops.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB view.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB progs.c   || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB dlgs.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB help.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB rt.c      || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\DOSSHELL.EXE ^
-    file dosint.obj,main.obj,scr.obj,gfx.obj,icons.obj,ui.obj,tree.obj,files.obj,ops.obj,view.obj,progs.obj,dlgs.obj,help.obj,rt.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,scr.obj,gfx.obj,icons.obj,ui.obj,tree.obj,files.obj,ops.obj,view.obj,progs.obj,dlgs.obj,help.obj,rt.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,sys_d32.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem PMWRITE is C: a word processor with the look of Word, in place of
@@ -1222,11 +1222,11 @@ cd CMD\PMWRITE
 set PWDEFS=-dHAVE_PDF -dHAVE_DOCX -dHAVE_ODT -dHAVE_DOC -dHAVE_RTF -dHAVE_WINWORD -dHAVE_WORDDOS -dHAVE_WRITE -dHAVE_WORDSTAR -dHAVE_WORDPERFECT -dHAVE_AMIPRO -dHAVE_WORDPRO
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
 wasm -q jmp.asm                                 || goto :fail
-for %%M in (main view bars cmds dlgs files icons scr gfx ui fbox sys_d32 rt wdoc out cp cptab fmttab wedit lay edit pdfw img flate crc zip xml cfb tf pdfview ^
-  f_txt f_rtf f_docx f_odt f_doc f_ww2 f_wdos f_ws f_wp f_sam f_lwp f_pdf f_stubs) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=PDF %PWDEFS% %%M.c || goto :fail
-for %%M in (fx stream lex doc xref filter inflate crypt ccitt dct color raster path names font ttf cff type1 sfont glyph image shade interp text) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=PDF -fo=%%M.obj PDF\%%M.c || goto :fail
+for %%M in (main view bars cmds dlgs files icons scr gfx ui fbox sys_d32 wdoc out cp cptab fmttab wedit lay edit pdfw img flate crc zip xml cfb tf pdfview ^
+  f_txt f_rtf f_docx f_odt f_doc f_ww2 f_wdos f_ws f_wp f_sam f_lwp f_pdf f_stubs) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=PDF -i=..\LIB %PWDEFS% %%M.c || goto :fail
+for %%M in (fx stream lex doc xref filter inflate crypt ccitt dct color raster path names font ttf cff type1 sfont glyph image shade interp text) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=PDF -i=..\LIB -fo=%%M.obj PDF\%%M.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\PMWRITE.EXE ^
-    file dosint.obj,jmp.obj,main.obj,view.obj,bars.obj,cmds.obj,dlgs.obj,files.obj,icons.obj,scr.obj,gfx.obj,ui.obj,fbox.obj,sys_d32.obj,rt.obj,wdoc.obj,out.obj,cp.obj,cptab.obj,fmttab.obj,wedit.obj,lay.obj,edit.obj,pdfw.obj,img.obj,flate.obj,crc.obj,zip.obj,xml.obj,cfb.obj,tf.obj,pdfview.obj ^
+    file dosint.obj,jmp.obj,main.obj,view.obj,bars.obj,cmds.obj,dlgs.obj,files.obj,icons.obj,scr.obj,gfx.obj,ui.obj,fbox.obj,sys_d32.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rtpool.obj,wdoc.obj,out.obj,cp.obj,cptab.obj,fmttab.obj,wedit.obj,lay.obj,edit.obj,pdfw.obj,img.obj,flate.obj,crc.obj,zip.obj,xml.obj,cfb.obj,tf.obj,pdfview.obj ^
     file f_txt.obj,f_rtf.obj,f_docx.obj,f_odt.obj,f_doc.obj,f_ww2.obj,f_wdos.obj,f_ws.obj,f_wp.obj,f_sam.obj,f_lwp.obj,f_pdf.obj,f_stubs.obj ^
     file fx.obj,stream.obj,lex.obj,doc.obj,xref.obj,filter.obj,inflate.obj,crypt.obj,ccitt.obj,dct.obj,color.obj,raster.obj,path.obj,names.obj,font.obj,ttf.obj,cff.obj,type1.obj,sfont.obj,glyph.obj,image.obj,shade.obj,interp.obj,text.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
@@ -1254,11 +1254,11 @@ cd CMD\MPLAY
 set MPDEFS=-dHAVE_VOC -dHAVE_MIDI -dHAVE_MP3 -dHAVE_OGG -dHAVE_FLAC
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
 wasm -q jmp.asm                                 || goto :fail
-for %%M in (main view plist dlgs player eqtd fft trig scr gfx ui fbox sys_d32 rt src eq tag dectab wav voc ^
-  midi mdopl mdsyn mdbank mp3 mp3l12 mp3l3 mp3syn mp3tab ogg vbdec vbmdct vbtab flac) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=..\..\INC %MPDEFS% %%M.c || goto :fail
+for %%M in (main view plist dlgs player eqtd fft trig scr gfx ui fbox sys_d32 src eq tag dectab wav voc ^
+  midi mdopl mdsyn mdbank mp3 mp3l12 mp3l3 mp3syn mp3tab ogg vbdec vbmdct vbtab flac) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=..\LIB -i=..\..\INC %MPDEFS% %%M.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\MPLAY.EXE ^
     file dosint.obj,jmp.obj,main.obj,view.obj,plist.obj,dlgs.obj,player.obj,eqtd.obj,fft.obj,trig.obj,scr.obj,gfx.obj,ui.obj,fbox.obj,sys_d32.obj ^
-    file rt.obj,src.obj,eq.obj,tag.obj,dectab.obj,wav.obj,voc.obj,midi.obj,mdopl.obj,mdsyn.obj,mdbank.obj ^
+    file ..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,src.obj,eq.obj,tag.obj,dectab.obj,wav.obj,voc.obj,midi.obj,mdopl.obj,mdsyn.obj,mdbank.obj ^
     file mp3.obj,mp3l12.obj,mp3l3.obj,mp3syn.obj,mp3tab.obj,ogg.obj,vbdec.obj,vbmdct.obj,vbtab.obj,flac.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
@@ -1315,25 +1315,24 @@ rem images, with HOSTFE.C for a front end; nothing here needs it.
 cd CMD\SCANDISK
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
 wasm -q jmp.asm                                 || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 main.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 ini.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 vol.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 lfn.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 check.c   || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 filesys.c || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 surface.c || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 undo.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 frag.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 problem.c || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 text.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 screen.c  || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 ui.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 scr.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 gfx.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 rt.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 sys_d32.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB ini.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB vol.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB lfn.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB check.c   || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB filesys.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB surface.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB undo.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB frag.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB problem.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB text.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB screen.c  || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB ui.c      || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB scr.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB gfx.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\SCANDISK.EXE ^
-    file dosint.obj,jmp.obj,main.obj,ini.obj,vol.obj,lfn.obj,check.obj,filesys.obj,surface.obj,undo.obj,frag.obj,problem.obj,text.obj,screen.obj,ui.obj,scr.obj,gfx.obj,rt.obj,sys_d32.obj ^
+    file dosint.obj,jmp.obj,main.obj,ini.obj,vol.obj,lfn.obj,check.obj,filesys.obj,surface.obj,undo.obj,frag.obj,problem.obj,text.obj,screen.obj,ui.obj,scr.obj,gfx.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rt64.obj,..\LIB\rttext.obj,sys_d32.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 
@@ -1354,21 +1353,20 @@ rem the power at any write (SYS_NT.C: DFCRASH); nothing here needs it.
 cd CMD\DEFRAG
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
 wasm -q jmp.asm                                 || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 main.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 vol.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 tree.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 dirs.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 move.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 optim.c   || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 text.c    || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 screen.c  || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 ui.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 scr.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 gfx.c     || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 rt.c      || goto :fail
-wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 sys_d32.c || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB vol.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB tree.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB dirs.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB move.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB optim.c   || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB text.c    || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB screen.c  || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB ui.c      || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB scr.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB gfx.c     || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\DEFRAG.EXE ^
-    file dosint.obj,jmp.obj,main.obj,vol.obj,tree.obj,dirs.obj,move.obj,optim.obj,text.obj,screen.obj,ui.obj,scr.obj,gfx.obj,rt.obj,sys_d32.obj ^
+    file dosint.obj,jmp.obj,main.obj,vol.obj,tree.obj,dirs.obj,move.obj,optim.obj,text.obj,screen.obj,ui.obj,scr.obj,gfx.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rt64.obj,..\LIB\rttext.obj,sys_d32.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 

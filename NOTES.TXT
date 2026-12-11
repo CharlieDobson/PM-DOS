@@ -41436,8 +41436,8 @@ a serial port is lost.  In a standard-mode box Windows' own switcher
 reads the keys, as on 6.22.
   - Past the end of a redirected file 6.22 waits for ever (only ^C gets
 out) and edits and echoes a file line in 0Ah; PM-DOS returns 1Ah and
-reads the line as it is, so "CMD < SCRIPT" ends - left as it is until
-Charlie decides.
+reads the line as it is, so "CMD < SCRIPT" ends - and stays so
+(Charlie's call, 2026-12-10: "Keep it").
   - RMDOS kept ONE copy of its console and critical-error state for
 every DOS box: the column count for tab stops, the ^P echo, a pending
 extended-key byte, the Break mark, the output count for the keyboard
@@ -41456,4 +41456,62 @@ RMDOS.SYS (51,510) byte for byte the tested ones.  RUNTESTS -All: RMTEST
 -Update, then a plain -All: 134 x 7.  NLSTESTS all rows ok.  The VM:
 HD16 patched in place by name (Charlie's CONFIG.SYS and AUTOEXEC.BAT
 untouched; a copy booted headless: CHKDSK clean), HD32 and PMDOS copied,
-backups .bak-20261210-0723.
+backups .bak-20261210-0723.  Committed as 7bf6a6d and pushed.
+
+
+=====================================================================
+THE C REVIEW'S REUSE STAGE, STEP 1: ONE RUNTIME IN CMD\LIB (2026-12-10)
+=====================================================================
+
+The last stage of the C review is its 284 reuse, efficiency, dead-code
+and size findings, done in steps that are each built, tested and
+delivered.  Step 1 is the review's RT-1 with RT-4, RT-5 and RT-11
+(C:\Temp\pmdos-c-review\G1-RT.TXT; the work is LIB1.TXT in
+C:\Temp\pmdos-c-apply).
+
+  The C runtime that 17 programs each carried a copy of - strings,
+memory, the heap, number formatting, the 64-bit helpers, text lists,
+pools - is one copy in CMD\LIB: types.h (the RD/WR macros read a value
+in one move), rt.h, and rt64.h, rttext.h and rtpool.h apart, because
+list_add, TEXT, pool_new and U64 already mean other things in programs
+that do not link those parts.  Nine objects, compiled once at the top of
+BUILD.CMD's external commands and named in each program's link line
+(rtmem, rtstr, rtdec, rtheap, rtalloc, rtfmt, rt64, rttext, rtpool), so
+a small program links only what it can use.  SETUP keeps its own (it is
+also built 16-bit); what only one program has stays with it (MODE's
+num_str, DOSSHELL's path and number helpers, DEBUG's output line and
+48h allocator, QBASIC's own heap in mem.h, TREE's str_field, MOUNT's
+fmt_grp).
+  A move, behaving as before, with these choices where the copies
+differed: mem_cpy and mem_set are PMWRITE's rep movsd / stosd form (a
+copy in either direction; SCANDISK on FAT32 went from 27 s to 21 s);
+heap_setup( chunk, min_split ) keeps each program's own chunk size (8K
+in EDIT, HELP and PMD, 16K in DOSSHELL, 32K in TREE, XCOPY, DELTREE and
+MOUNT, 256K in CHKDSK, 64K for the rest); xalloc is PMWRITE's
+(mem_reclaim, then out_of_memory, then exit 8 - each program ends as
+before); str_cpyt and str_fit are str_cpyn; CHKDSK's fmt_dec is fmt_u32
+and the block-returning path_join of CHKDSK and SCANDISK is path_dup.
+  48 runtime files are gone and 15 added; the sources are 6,273 lines
+shorter.  The 19 programs are 3,324 bytes smaller together (SCANDISK
+-2,836, CHKDSK -1,804, DEFRAG -1,420, LABEL -1,248); the small ones
+grew a few hundred bytes (TREE +480) with shared code they never call,
+which the review's RT-6 removes.  Also: BUILD.CMD's FC comment line had
+lost its "rem" in 0.61 (every build printed "'6.22's' is not
+recognized"), and tx_wrap looped for ever on a width below 1 (no caller
+gave one).
+  Tested: each program switched alone and run old against new in
+DOSBox-X with its own tests (TREETEST, XCTEST, DTTEST, IMGTEST, HLPTEST,
+PMDTEST, EDTEST, DSTEST, LABEL and CHKDSK on FAT12/16/32, DEFRAG on
+fragmented volumes, SCANDISK /CHECKONLY /SURFACE /AUTOFIX, QBASIC's key
+sessions and Make EXE File, DEBUG's scripts, MOUNT's .IMZ, MPLAY's
+formats, PMWRITE's screens) and the Windows hosts of MPLAY and PMWRITE
+byte for byte: the same apart from free space and times.
+  DELIVERED: BUILD.CMD and MKHD.CMD in the tree (BIN before it in
+C:\Temp\pmdos-c-apply\bin-baseline-before-lib1-*.zip); every program
+byte for byte the tested one but DEFRAG and SCANDISK (the tx_wrap
+guard).  RUNTESTS -All: RMTEST's free space moved; a full -All -Update,
+then a plain -All: 134 x 7.  NLSTESTS all rows ok.  The VM: HD16
+patched in place by name (18 programs; Charlie's CONFIG.SYS and
+AUTOEXEC.BAT untouched; a copy booted headless: CHKDSK clean, TREE,
+XCOPY of 80 files, DELTREE, MODE, MEM), HD32 and the PMDOS floppies
+copied, backups .bak-20261210-1811.

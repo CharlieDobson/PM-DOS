@@ -136,7 +136,7 @@ static int add_one( const char *path )
         return 0;
     }
     if ( sys_truename( path, full, 2 ) != 0 || full[0] == 0 ) {
-        str_cpyt( full, path, sizeof( full ) );
+        str_cpyn( full, path, sizeof( full ) );
     }
     entry = &plist[plist_count];
     mem_set( entry, 0, sizeof( PLENTRY ) );

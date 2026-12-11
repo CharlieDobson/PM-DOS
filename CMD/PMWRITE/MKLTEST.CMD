@@ -16,7 +16,8 @@ if exist HOSTOBJ\LTEST\*.obj del /q HOSTOBJ\LTEST\*.obj
 set DEFS=
 for %%H in (%LTFMT%) do set DEFS=!DEFS! -dHAVE_%%H
 wasm -q -fo=HOSTOBJ\LTEST\jmp.obj jmp.asm || goto :fail
-for %%F in (rt wdoc out cp cptab dump wedit lay tfstub fmttab f_txt f_stubs %LTSRC% sys_nt ltest) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 %DEFS% -i=. -i=PDF -fo=HOSTOBJ\LTEST\%%~nF.obj %%F.c || goto :fail
+for %%F in (rtmem rtstr rtdec rtheap rtalloc rtfmt rtpool) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 -fo=HOSTOBJ\LTEST\%%F.obj ..\LIB\%%F.c || goto :fail
+for %%F in (wdoc out cp cptab dump wedit lay tfstub fmttab f_txt f_stubs %LTSRC% sys_nt ltest) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 %DEFS% -i=. -i=PDF -i=..\LIB -fo=HOSTOBJ\LTEST\%%~nF.obj %%F.c || goto :fail
 wlink option quiet system nt name LTEST.EXE file HOSTOBJ\LTEST\*.obj || goto :fail
 echo LTEST.EXE built.
 popd

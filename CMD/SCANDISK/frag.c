@@ -107,7 +107,7 @@ static int step( uint32_t *cur, char **path, const char *name, DITER *it )
             }
             *np = 0;
         } else {
-            np = path_join( *path, it->lname[0] ? it->lname : it->sname );
+            np = path_dup( *path, it->lname[0] ? it->lname : it->sname );
             xfree( *path );
             *path = np;
         }
@@ -218,7 +218,7 @@ int frag_report( int drive, const char *spec )
                 count = pieces( entry_first( ent ) );
                 if ( count > 1 ) {
                     fragmented = 1;
-                    full = path_join( path, it->lname[0] ? it->lname : it->sname );
+                    full = path_dup( path, it->lname[0] ? it->lname : it->sname );
                     sfmt( line, sizeof( line ), "%s is in %,u pieces\r\n", full, count );
                     say( line );
                     xfree( full );

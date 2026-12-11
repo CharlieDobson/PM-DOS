@@ -82,7 +82,7 @@ static int  leaving;
 static int  seen_x, seen_y, seen_kind = -1;      /* the mouse's last event */
 
 /* ------------------------------------------------------------------ */
-/* what RT.C asks of a program                                         */
+/* what the runtime (CMD\LIB) asks of a program                        */
 /* ------------------------------------------------------------------ */
 
 int mem_reclaim( void )

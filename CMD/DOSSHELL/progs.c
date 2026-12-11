@@ -198,7 +198,7 @@ int run_command( const char *cmds, const char *dir, int pause )
            "C:\GAMES\" with "path not found", as MS-DOS 6.22 does (since
            2026-12-01), and the program would start somewhere else.  The
            root's own "\" - "C:\", "\" - stays. */
-        str_fit( start, dir, sizeof( start ) );
+        str_cpyn( start, dir, sizeof( start ) );
         dlen = str_len( start );
         if ( dlen > 1 && (start[dlen - 1] == '\\' || start[dlen - 1] == '/')
              && !(dlen == 3 && start[1] == ':') ) {
@@ -211,7 +211,7 @@ int run_command( const char *cmds, const char *dir, int pause )
     while ( *cur ) {
         for ( len = 0; cur[len] && cur[len] != ';'; len++ ) {
         }
-        str_fit( one, cur, (unsigned int)len + 1 < sizeof( one ) ? (unsigned int)len + 1 : sizeof( one ) );
+        str_cpyn( one, cur, (unsigned int)len + 1 < sizeof( one ) ? (unsigned int)len + 1 : sizeof( one ) );
         cur += len + (cur[len] == ';');
         for ( len = 0; one[len] == ' '; len++ ) {
         }
@@ -219,7 +219,7 @@ int run_command( const char *cmds, const char *dir, int pause )
             continue;
         }
         str_cpy( tail, " /C " );
-        str_fit( tail + 4, one + len, 122 );
+        str_cpyn( tail + 4, one + len, 122 );
         code = sys_exec( shell, tail, &error );
         if ( error ) {
             say( "The command could not be run: " );
@@ -297,7 +297,7 @@ void run_file( const char *path )
                   "File, Associate ties an extension to a program.", MB_OK );
         return;
     }
-    str_fit( line, program, sizeof( line ) );
+    str_cpyn( line, program, sizeof( line ) );
     str_catn( line, " ", sizeof( line ) );
     quote_onto( line, path, sizeof( line ) );
     run_command( line, NULL, 0 );
@@ -324,7 +324,7 @@ static int fill_parameters( const PITEM *item, char *out, unsigned int max )
         }
         if ( !asked[which] ) {
             prompt = &item->prompt[which];
-            str_fit( value[which], prompt->value, sizeof( value[which] ) );
+            str_cpyn( value[which], prompt->value, sizeof( value[which] ) );
             if ( !input_box( prompt->title[0] ? prompt->title : item->title,
                              prompt->info[0] ? prompt->info : "Type what the program is to be given.",
                              prompt->label[0] ? prompt->label : "Parameters:",
@@ -387,7 +387,7 @@ int prog_help( void )
     if ( item < 0 || items[item].help[0] == 0 ) {
         return 0;
     }
-    str_fit( text, items[item].help, sizeof( text ) );
+    str_cpyn( text, items[item].help, sizeof( text ) );
     for ( at = 0; text[at]; at++ ) {
         if ( text[at] == ' ' ) {
             blank = at;
@@ -725,10 +725,10 @@ void assoc_set( const char *ext, const char *program )
             return;
         }
         nassoc++;
-        str_fit( assoc[index].ext, ext, sizeof( assoc[index].ext ) );
+        str_cpyn( assoc[index].ext, ext, sizeof( assoc[index].ext ) );
         str_upper( assoc[index].ext );
     }
-    str_fit( assoc[index].program, program, sizeof( assoc[index].program ) );
+    str_cpyn( assoc[index].program, program, sizeof( assoc[index].program ) );
 }
 
 int assoc_count( void )
@@ -858,13 +858,13 @@ static void parse_dialog( PITEM *item )
                 prompt = &item->prompt[value[1] - '1'];
             }
         } else if ( str_icmp( key, "title" ) == 0 ) {
-            str_fit( prompt->title, value, sizeof( prompt->title ) );
+            str_cpyn( prompt->title, value, sizeof( prompt->title ) );
         } else if ( str_icmp( key, "info" ) == 0 ) {
-            str_fit( prompt->info, value, sizeof( prompt->info ) );
+            str_cpyn( prompt->info, value, sizeof( prompt->info ) );
         } else if ( str_icmp( key, "prompt" ) == 0 ) {
-            str_fit( prompt->label, value, sizeof( prompt->label ) );
+            str_cpyn( prompt->label, value, sizeof( prompt->label ) );
         } else if ( str_icmp( key, "default" ) == 0 ) {
-            str_fit( prompt->value, value, sizeof( prompt->value ) );
+            str_cpyn( prompt->value, value, sizeof( prompt->value ) );
         }
     }
 }
@@ -885,15 +885,15 @@ static void parse_program( int item )
 
     while ( ini_next( &key, &value ) && key[0] != '}' ) {
         if ( str_icmp( key, "title" ) == 0 ) {
-            str_fit( prog->title, value, sizeof( prog->title ) );
+            str_cpyn( prog->title, value, sizeof( prog->title ) );
         } else if ( str_icmp( key, "command" ) == 0 ) {
-            str_fit( prog->cmds, value, sizeof( prog->cmds ) );
+            str_cpyn( prog->cmds, value, sizeof( prog->cmds ) );
         } else if ( str_icmp( key, "help" ) == 0 ) {
-            str_fit( prog->help, value, sizeof( prog->help ) );
+            str_cpyn( prog->help, value, sizeof( prog->help ) );
         } else if ( str_icmp( key, "directory" ) == 0 ) {
-            str_fit( prog->dir, value, sizeof( prog->dir ) );
+            str_cpyn( prog->dir, value, sizeof( prog->dir ) );
         } else if ( str_icmp( key, "password" ) == 0 ) {
-            str_fit( prog->password, value, sizeof( prog->password ) );
+            str_cpyn( prog->password, value, sizeof( prog->password ) );
         } else if ( str_icmp( key, "pause" ) == 0 ) {
             prog->pause = is_on( value );
         } else if ( str_icmp( key, "dialog" ) == 0 ) {
@@ -910,11 +910,11 @@ static void parse_group( int group )
 
     while ( ini_next( &key, &value ) && key[0] != '}' ) {
         if ( str_icmp( key, "title" ) == 0 ) {
-            str_fit( items[group].title, value, sizeof( items[group].title ) );
+            str_cpyn( items[group].title, value, sizeof( items[group].title ) );
         } else if ( str_icmp( key, "help" ) == 0 ) {
-            str_fit( items[group].help, value, sizeof( items[group].help ) );
+            str_cpyn( items[group].help, value, sizeof( items[group].help ) );
         } else if ( str_icmp( key, "password" ) == 0 ) {
-            str_fit( items[group].password, value, sizeof( items[group].password ) );
+            str_cpyn( items[group].password, value, sizeof( items[group].password ) );
         } else if ( str_icmp( key, "program" ) == 0 || str_icmp( key, "group" ) == 0 ) {
             if ( ch_upper( key[0] ) == 'G' && group_depth >= GROUP_DEPTH_MAX ) {
                 if ( ini_open( value ) ) {
@@ -972,7 +972,7 @@ static void parse_state( const char *key, const char *value )
         opt.sort_desc = str_icmp( value, "descending" ) == 0;
     } else if ( str_icmp( key, "filter" ) == 0 ) {
         if ( value[0] ) {
-            str_fit( opt.filter, value, sizeof( opt.filter ) );
+            str_cpyn( opt.filter, value, sizeof( opt.filter ) );
         }
     } else if ( str_icmp( key, "hidden" ) == 0 ) {
         opt.show_hidden = is_on( value );
@@ -1052,13 +1052,13 @@ static int ini_path( char *path, unsigned int max )
     const char *test = sys_getenv( "DSTEST" );
 
     if ( named && *named ) {
-        str_fit( path, named, max );
+        str_cpyn( path, named, max );
         return 1;
     }
     if ( test && *test && !sys_stdin_is_console() ) {
         return 0;
     }
-    str_fit( path, sys_program_dir(), max );
+    str_cpyn( path, sys_program_dir(), max );
     return str_catn( path, "DOSSHELL.INI", max );  /* cut, the name would be another file's */
 }
 

@@ -31,6 +31,7 @@
 
 #include "types.h"
 #include "rt.h"
+#include "mem.h"
 #include "sys.h"
 
 /* ------------------------------------------------------------------ */

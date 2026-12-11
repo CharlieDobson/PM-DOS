@@ -183,7 +183,7 @@ void doc_name( int index )
         }
     }
     if ( *base ) {
-        str_cpyt( doc->name, base, sizeof( doc->name ) );
+        str_cpyn( doc->name, base, sizeof( doc->name ) );
     } else if ( doc->ed != NULL && doc->ed->untitled ) {
         sfmt( doc->name, sizeof( doc->name ), "Document%u", (uint32_t)doc->ed->untitled );
     } else {
@@ -215,9 +215,9 @@ int doc_add( EDITOR *ed, PDFDOCVIEW *pdf, const char *path )
     mem_set( doc, 0, sizeof( PWDOC ) );
     doc->ed = ed;
     doc->pdf = pdf;
-    str_cpyt( doc->path, path, PATH_LEN );
+    str_cpyn( doc->path, path, PATH_LEN );
     if ( ed != NULL ) {
-        str_cpyt( ed->path, path, PATH_LEN );
+        str_cpyn( ed->path, path, PATH_LEN );
     }
     doc_name( ndocs );
     ndocs++;

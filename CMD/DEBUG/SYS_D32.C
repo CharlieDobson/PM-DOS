@@ -14,8 +14,7 @@
  *     is read, written and run through 21h/F1h AL=29h, which the
  *     kernel answers for exactly this program (DOS\DBGAPI.INC).
  */
-#include "rt.h"
-#include "sys.h"
+#include "debug.h"
 
 typedef struct {
     uint32_t eax, ebx, ecx, edx, esi, edi;
