@@ -10,15 +10,16 @@
  *   DLGS.C   the dialog boxes
  *   FILES.C  opening and saving, in whatever format
  *
- * Under them: DISP.H and UI.H (the screen and its menus and dialogs),
- * EDIT.H (a document being edited), LAY.H (its lines), FMT.H (files).
+ * Under them: DISP.H and DUI.H in CMD\LIB (the screen and its menus and
+ * dialogs, shared with MPLAY), EDIT.H (a document being edited), LAY.H
+ * (its lines), FMT.H (files).
  */
 #ifndef PW_H
 #define PW_H
 
 #include "fmt.h"
 #include "edit.h"
-#include "ui.h"
+#include "dui.h"
 #include "tf.h"
 
 #define PW_VERSION      "1.0"

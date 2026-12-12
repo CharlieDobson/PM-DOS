@@ -1,7 +1,7 @@
 /*
  * DLGS.C - the dialog boxes.
  *
- * Each is a table of controls for UI.C's dialog engine, a call of
+ * Each is a table of controls for DUI.C's dialog engine, a call of
  * dlg_run, and then the answer put to the document through EDIT.C -
  * so each is one step for Undo.
  *

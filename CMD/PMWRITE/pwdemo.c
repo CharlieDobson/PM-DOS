@@ -1,10 +1,10 @@
 /*
  * PWDEMO.C - the smallest program that proves PMWRITE's display and
- * user-interface toolkit by itself: SCR.C, GFX.C, UI.C and FBOX.C over
- * SYS_D32.C.  NOT SHIPPED; MKDEMO.CMD builds it, and it is run in an
- * emulator from key files (PWTEST) to see that each part does what
- * DISP.H and UI.H say.  The word processor has a toolbar, a ruler and
- * a page of its own - none of that is drawn here.
+ * user-interface toolkit by itself: DSCR.C, DGFX.C, DUI.C and FBOX.C of
+ * CMD\LIB over SYS_D32.C.  NOT SHIPPED; MKDEMO.CMD builds it, and it is
+ * run in an emulator from key files (PWTEST) to see that each part does
+ * what DISP.H and DUI.H say.  The word processor has a toolbar, a ruler
+ * and a page of its own - none of that is drawn here.
  *
  * WHAT IS ON THE SCREEN: a menu bar of three menus (one line of them
  * greyed, one with a check mark), a status line, and between them ONE
@@ -21,7 +21,7 @@
  * arrive as different keys.
  */
 #include "rt.h"
-#include "ui.h"
+#include "dui.h"
 
 enum { CMD_OPEN = 1, CMD_SAVEAS, CMD_EXIT, CMD_STATUS, CMD_CONTROLS, CMD_DISPLAY, CMD_GREY,
        CMD_BUSY, CMD_ABOUT };
@@ -180,7 +180,7 @@ static void caret_place( int *x, int *y )
 }
 
 /* ------------------------------------------------------------------ */
-/* the application's side of UI.H                                      */
+/* the application's side of DUI.H                                     */
 /* ------------------------------------------------------------------ */
 
 void app_draw( void )
@@ -412,7 +412,7 @@ void pw_main( void )
 
     sys_init();
     sys_break_install();
-    disp_init();
+    disp_init( "PW" );
     ui_look( LOOK_AUTO );
     ui_name = "PWDEMO";
     menu_set( menus, 3, 0 );

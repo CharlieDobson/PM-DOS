@@ -99,7 +99,7 @@ int32_t tf_draw( TFACE *face, int32_t em, int32_t pen_x, int32_t base_y, const u
  * What the coverage tf_draw makes is shown on.  "cut" is 0 for a
  * screen that shows shades of it, which is how it starts.  On a screen
  * where a pixel is ink or paper - sixteen colors - it is the coverage
- * from which a pixel is ink (GFX.C's gfx_cover_cut), and tf_draw then
+ * from which a pixel is ink (DGFX.C's gfx_cover_cut), and tf_draw then
  * keeps the strokes of a file's face that are too thin to reach it,
  * one pixel wide: an outline from a file is not fitted to the pixels,
  * and without this the bar of an e is there in one word and gone in

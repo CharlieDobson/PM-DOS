@@ -1,6 +1,9 @@
 /*
- * SCR.C - the screen in memory, the display modes, the panes, the
+ * DSCR.C - the screen in memory, the display modes, the panes, the
  * keyboard and the mouse.  DISP.H is what the application sees of it.
+ * PMWRITE and MPLAY share it, with DGFX.C, DUI.C and FBOX.C; each
+ * compiles it from its own folder, against its own SYS.H.  (SCR.C here
+ * is the older layer's.)
  *
  * EVERYTHING IS DRAWN INTO MEMORY FIRST, as EDIT and DOSSHELL draw.
  * The whole screen - menu bar, status bar, whatever dialogs are open -
@@ -11,7 +14,7 @@
  * ONE SCREEN, TWO WAYS TO SHOW IT.  On a text screen a run of changed
  * cells goes to the kernel (21h/F0h AL=4) and the kernel's mouse driver
  * keeps the pointer; on a graphics screen each changed cell is painted
- * into GFX.C's picture from the ROM's font, and GFX.C keeps the
+ * into DGFX.C's picture from the ROM's font, and DGFX.C keeps the
  * pointer, the cursor and the caret.
  *
  * A PANE IS A HOLE IN THE CELLS.  Its cells carry CELLF_PANE and the
@@ -42,7 +45,8 @@
  * caret is blinking.  caret_blink( 0 ) is how a program on a battery
  * gets its sleep back.
  *
- * TEST MODE: with PWTEST naming a log file and standard input taken
+ * TEST MODE: with PWTEST (MPTEST for MPLAY - the first letters are the
+ * tag disp_init is given) naming a log file and standard input taken
  * from a file, the keys come from the file.  DISP.H lists the records.
  */
 #include "dispint.h"
@@ -120,6 +124,21 @@ static void fit( char *dst, const char *src, unsigned int max )
 static uint32_t since( uint32_t then, uint32_t now )
 {
     return now >= then ? now - then : now + 8640000UL - then;
+}
+
+/* the application's tag (disp_init), which begins the names of its test
+   settings in the environment: "PW" for PMWRITE, "MP" for MPLAY */
+static char env_tag[8];
+
+/* the setting the tag and "what" name - "TEST" is PWTEST in PMWRITE -
+   or NULL when it is not set.  A tag of 7 letters and "VIDEO" fit. */
+const char *disp_getenv( const char *what )
+{
+    char name[16];
+
+    fit( name, env_tag, sizeof( name ) );
+    str_catn( name, what, sizeof( name ) );
+    return sys_getenv( name );
 }
 
 static void forget_shown( void )
@@ -239,17 +258,17 @@ static int enter_text( const DISPMODE *mode )
     sys_screen_size( &rows, &cols );
     if ( rows != mode->rows || cols != mode->cols ) {
         if ( mode->cols != 80 ) {
-            return DE_REFUSED;
+            return DSE_REFUSED;
         }
         sys_set_lines( mode->rows );
         lines_changed = 1;
         sys_screen_size( &rows, &cols );
         if ( rows != mode->rows || cols != mode->cols ) {
-            return DE_REFUSED;
+            return DSE_REFUSED;
         }
     }
     adopt_text( rows, cols );
-    return DE_NONE;
+    return DSE_NONE;
 }
 
 static int enter_mode( int index )
@@ -261,13 +280,13 @@ static int enter_mode( int index )
         return enter_text( mode );
     }
     err = gfx_enter( mode );
-    if ( err != DE_NONE ) {
+    if ( err != DSE_NONE ) {
         return err;
     }
     gfx_on = 1;
     scr_rows = mode->rows;
     scr_cols = mode->cols;
-    return DE_NONE;
+    return DSE_NONE;
 }
 
 /* a mode is on the screen: nothing of the old one is left */
@@ -302,21 +321,21 @@ int disp_set_mode( int index )
     DISPMODE asked, before;
     int err, other, width;
 
-    last_error = DE_NONE;
+    last_error = DSE_NONE;
     if ( index < 0 || index >= nmodes ) {
-        last_error = DE_REFUSED;
+        last_error = DSE_REFUSED;
         return 0;
     }
     asked = modes[index];
     before = modes[mode_now];
     mouse_stop();
     err = enter_mode( index );
-    if ( err == DE_NONE ) {
+    if ( err == DSE_NONE ) {
         mode_set_done( index );
         return 1;
     }
     last_error = err;
-    if ( err == DE_REFUSED && index != 0 ) {
+    if ( err == DSE_REFUSED && index != 0 ) {
         drop_entry( index );            /* the BIOS has not got it after all */
     }
     if ( lines_changed && found_entry >= 0 ) {
@@ -325,7 +344,7 @@ int disp_set_mode( int index )
     /* THE NEXT BEST: the screen from before, then each graphics screen
        smaller than the one asked for, the largest first, then text. */
     other = same_entry( &before );
-    if ( other >= 0 && enter_mode( other ) == DE_NONE ) {
+    if ( other >= 0 && enter_mode( other ) == DSE_NONE ) {
         mode_set_done( other );
         return 0;
     }
@@ -336,15 +355,15 @@ int disp_set_mode( int index )
         }
         width = modes[other].width;
         err = enter_mode( other );
-        if ( err == DE_NONE ) {
+        if ( err == DSE_NONE ) {
             mode_set_done( other );
             return 0;
         }
-        if ( err == DE_REFUSED ) {
+        if ( err == DSE_REFUSED ) {
             drop_entry( other );
         }
     }
-    if ( enter_mode( 0 ) != DE_NONE ) {
+    if ( enter_mode( 0 ) != DSE_NONE ) {
         /* 25 lines of text refused: whatever text screen there is */
         gfx_leave();
         gfx_on = 0;
@@ -355,11 +374,12 @@ int disp_set_mode( int index )
     return 0;
 }
 
-void disp_init( void )
+void disp_init( const char *tag )
 {
     int rows, cols;
     unsigned int count;
 
+    fit( env_tag, tag != NULL ? tag : "", sizeof( env_tag ) );
     sys_screen_size( &rows, &cols );
     dos_rows = rows;
     dos_cols = cols;
@@ -1020,7 +1040,7 @@ void scr_flush( void )
 /* asked to wake for the mouse too, and every wake is a look at        */
 /* INT 33h: 05h and 06h for each button's presses and releases since   */
 /* the last look, and 03h for where the pointer is now.  On a graphics */
-/* screen the same look moves the pointer GFX.C draws.                 */
+/* screen the same look moves the pointer DGFX.C draws.                */
 /* ------------------------------------------------------------------ */
 
 #define MQ_SIZE         32
@@ -1039,6 +1059,12 @@ static uint32_t last_time;
 static int      moves_wanted;
 static int      shape_wanted = MP_ARROW;
 static int      testing;
+
+/* MPLAY: what runs while key_get waits (DISP.H), and a wait a key file
+   asks for (FF FA tt: tt tenths of a second, the idle running) */
+void (*key_idle)( void );
+static int      test_waiting;
+static uint32_t test_wait_start, test_wait_len;
 static int      test_shift;
 static int      click_here;     /* test mode: the input just before was a
                                    click, and here */
@@ -1201,7 +1227,7 @@ static void mouse_poll( void )
 
 /* After every mode set: the driver works the screen out again on a
    reset.  A text screen's pointer is the driver's own; a graphics
-   screen's is GFX.C's, so the driver's stays hidden and is only asked
+   screen's is DGFX.C's, so the driver's stays hidden and is only asked
    where it is - in pixels, once it has been told how many there are. */
 static void mouse_start( void )
 {
@@ -1334,7 +1360,7 @@ static int      shot_count;
 
 static void key_start( void )
 {
-    const char *log = sys_getenv( "PWTEST" );
+    const char *log = disp_getenv( "TEST" );
     char *name, *dot;
 
     if ( log && *log && !sys_stdin_is_console() ) {
@@ -1537,9 +1563,9 @@ static int test_key( void )
 
     byte = sys_stdin_byte();
     if ( byte < 0 ) {
-        /* PWHOLD: stay on whatever is showing - the keyboard from here
-           on, which nobody may be typing at */
-        if ( sys_getenv( "PWHOLD" ) ) {
+        /* PWHOLD (MPHOLD for MPLAY): stay on whatever is showing - the
+           keyboard from here on, which nobody may be typing at */
+        if ( disp_getenv( "HOLD" ) ) {
             testing = 0;
             shift_seen = sys_shift() & SH_KEYS;
             return 0;
@@ -1604,6 +1630,15 @@ static int test_key( void )
         }
         click_here = 0;
         return translate( lo | (hi << 8), test_shift );
+    case 0xFA:                              /* a wait, in tenths of a second */
+        lo = sys_stdin_byte();
+        if ( lo < 0 ) {
+            return K_EOF;
+        }
+        test_wait_len = (uint32_t)lo * 10;
+        test_wait_start = sys_hundredths();
+        test_waiting = 1;
+        return 0;
     case 0xFB:                              /* the wheel */
         lo = sys_stdin_byte();
         if ( lo < 0 ) {
@@ -1647,6 +1682,15 @@ static int key_wait( int hundredths )
             return K_MOUSE;
         }
         if ( testing ) {
+            if ( test_waiting ) {
+                if ( key_idle != NULL ) {
+                    key_idle();
+                }
+                if ( since( test_wait_start, sys_hundredths() ) < test_wait_len ) {
+                    continue;
+                }
+                test_waiting = 0;
+            }
             key = test_key();
             if ( key ) {
                 return key;
@@ -1655,7 +1699,7 @@ static int key_wait( int hundredths )
         }
         blinking = gfx_on && car_showing && car_blinks;
         flags = mouse_on ? KW_MOUSE : 0;
-        if ( hundredths >= 0 || blinking ) {
+        if ( hundredths >= 0 || blinking || key_idle != NULL ) {
             flags |= KW_NOWAIT;
         }
         got = sys_key_wait( shift_seen, &shift, flags );
@@ -1680,6 +1724,9 @@ static int key_wait( int hundredths )
             alt_armed = 0;
         }
         shift_seen = shift;
+        if ( key_idle != NULL ) {
+            key_idle();
+        }
         if ( blinking ) {
             blink();
         }

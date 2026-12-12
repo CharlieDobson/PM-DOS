@@ -586,7 +586,10 @@ rem of the full-screen programs, compiled twice (LIB\SCR.H): scr.obj for
 rem a text screen, scrg.obj for one that may be a graphics screen.  GFX.C
 rem is such a program's graphics screen (LIB\GFX.H), and GFXBLINK.C a
 rem VGA text screen with sixteen backgrounds.  UI.C is the menus and the
-rem dialogs on either kind of screen (LIB\UI.H).
+rem dialogs on either kind of screen (LIB\UI.H).  DSCR.C, DGFX.C, DUI.C
+rem and FBOX.C (DISP.H, DISPINT.H, DUI.H) are PMWRITE's and MPLAY's:
+rem each compiles them from its own folder, against its own SYS.H;
+rem nothing here does.
 cd CMD\LIB
 for %%M in (rtmem rtstr rtdec rtheap rtalloc rtfmt rt64 rttext rtpool) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 %%M.c || goto :fail
 for %%M in (d32core d32brk d32dir d32path d32file d32find d32con d32mouse d32vid d32prog d32exec d32self d32disk d32boot) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 %%M.c || goto :fail
@@ -1225,20 +1228,25 @@ rem (read only) and PDF.  F_STUBS.C stands in for a format whose file
 rem is left out, and PWDEFS says which ones are in: all of them.
 rem There is no floating point in it and no C library.  It is the first
 rem program bigger than the 512K slot EXEC starts a program with, which
-rem is what slot_fit in DOS\RING3.INC is for.  Its test mode is keys
-rem from a redirected file, written by MKPWKEYS.PL in its directory;
-rem MKPW.CMD there builds it alone into any folder, and MKHOST.CMD,
-rem MKETEST.CMD, MKLTEST.CMD and MKPTEST.CMD build its parts as Windows
-rem console programs for testing.  Nothing here needs those.
+rem is what slot_fit in DOS\RING3.INC is for.  Its screen, menus and
+rem dialogs are CMD\LIB's DSCR.C, DGFX.C, DUI.C and FBOX.C, which MPLAY
+rem has too: they are compiled here, from this folder, so that they
+rem find this folder's SYS.H (wcc386 looks in the current folder first).
+rem Its test mode is keys from a redirected file, written by
+rem TOOLS\MKPWKEYS.PL; MKPW.CMD here builds it alone into any folder,
+rem and MKHOST.CMD, MKETEST.CMD, MKLTEST.CMD and MKPTEST.CMD build its
+rem parts as Windows console programs for testing.  Nothing here needs
+rem those.
 cd CMD\PMWRITE
 set PWDEFS=-dHAVE_PDF -dHAVE_DOCX -dHAVE_ODT -dHAVE_DOC -dHAVE_RTF -dHAVE_WINWORD -dHAVE_WORDDOS -dHAVE_WRITE -dHAVE_WORDSTAR -dHAVE_WORDPERFECT -dHAVE_AMIPRO -dHAVE_WORDPRO
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
 wasm -q jmp.asm                                 || goto :fail
-for %%M in (main view bars cmds dlgs files icons scr gfx ui fbox sys_d32 wdoc out cp cptab fmttab wedit lay edit pdfw img flate crc zip xml cfb tf pdfview ^
+for %%M in (main view bars cmds dlgs files icons sys_d32 wdoc out cp cptab fmttab wedit lay edit pdfw img flate crc zip xml cfb tf pdfview ^
   f_txt f_rtf f_docx f_odt f_doc f_ww2 f_wdos f_ws f_wp f_sam f_lwp f_pdf f_stubs) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=PDF -i=..\LIB %PWDEFS% %%M.c || goto :fail
+for %%M in (dscr dgfx dui fbox) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=PDF -i=..\LIB %PWDEFS% -fo=%%M.obj ..\LIB\%%M.c || goto :fail
 for %%M in (fx stream lex doc xref filter inflate crypt ccitt dct color raster path names font ttf cff type1 sfont glyph image shade interp text) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=PDF -i=..\LIB -fo=%%M.obj PDF\%%M.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\PMWRITE.EXE ^
-    file dosint.obj,jmp.obj,main.obj,view.obj,bars.obj,cmds.obj,dlgs.obj,files.obj,icons.obj,scr.obj,gfx.obj,ui.obj,fbox.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32self.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rtpool.obj,wdoc.obj,out.obj,cp.obj,cptab.obj,fmttab.obj,wedit.obj,lay.obj,edit.obj,pdfw.obj,img.obj,flate.obj,crc.obj,zip.obj,xml.obj,cfb.obj,tf.obj,pdfview.obj ^
+    file dosint.obj,jmp.obj,main.obj,view.obj,bars.obj,cmds.obj,dlgs.obj,files.obj,icons.obj,dscr.obj,dgfx.obj,dui.obj,fbox.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32self.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rtpool.obj,wdoc.obj,out.obj,cp.obj,cptab.obj,fmttab.obj,wedit.obj,lay.obj,edit.obj,pdfw.obj,img.obj,flate.obj,crc.obj,zip.obj,xml.obj,cfb.obj,tf.obj,pdfview.obj ^
     file f_txt.obj,f_rtf.obj,f_docx.obj,f_odt.obj,f_doc.obj,f_ww2.obj,f_wdos.obj,f_ws.obj,f_wp.obj,f_sam.obj,f_lwp.obj,f_pdf.obj,f_stubs.obj ^
     file fx.obj,stream.obj,lex.obj,doc.obj,xref.obj,filter.obj,inflate.obj,crypt.obj,ccitt.obj,dct.obj,color.obj,raster.obj,path.obj,names.obj,font.obj,ttf.obj,cff.obj,type1.obj,sfont.obj,glyph.obj,image.obj,shade.obj,interp.obj,text.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
@@ -1246,7 +1254,8 @@ cd ..\..
 rem MPLAY is C: a media player - wave, VOC, MIDI, MP3, FLAC and Ogg Vorbis -
 rem with a playlist, a ten-band equalizer and a spectrum
 rem analyzer, on the text screen and on graphics screens up to
-rem 1280x1024 (PMWRITE's SCR, GFX, UI and FBOX, copied).  It plays
+rem 1280x1024 (CMD\LIB's DSCR.C, DGFX.C, DUI.C and FBOX.C, PMWRITE's
+rem too, compiled here against this folder's SYS.H).  It plays
 rem through a sound card driver (SBLASTER.SYS, ES1371.SYS: INC\AUDIO.H)
 rem and is silent without one.  Every codec is one CODEC in DEC.H, in
 rem fixed point with no floating point and no C library; MPDEFS says
@@ -1256,20 +1265,21 @@ rem decodes ahead into the driver's ring, resamples, and on a slow
 rem processor asks the codec for half or a quarter of the rate or one
 rem channel (the costs it uses were measured on a 486 DX4-100).  Its
 rem test mode is MPTEST naming a log and keys from a redirected file,
-rem written by MKPWKEYS.PL; MKMP.CMD builds it alone into any folder,
-rem and MKHOST.CMD builds the codecs as a Windows console program that
-rem decodes to a wave file.  Nothing here needs those.  WMA is left out:
-rem its decoder (WMA.C, ASF.C) needs WMATAB.C, tables from FFmpeg under
-rem the LGPL, which is not shipped; without HAVE_WMA, DECTAB.C turns a
-rem Windows Media file down by name.
+rem written by TOOLS\MKPWKEYS.PL; MKMP.CMD builds it alone into any
+rem folder, and MKHOST.CMD builds the codecs as a Windows console
+rem program that decodes to a wave file.  Nothing here needs those.
+rem WMA is left out: its decoder (WMA.C, ASF.C) needs WMATAB.C, tables
+rem from FFmpeg under the LGPL, which is not shipped; without HAVE_WMA,
+rem DECTAB.C turns a Windows Media file down by name.
 cd CMD\MPLAY
 set MPDEFS=-dHAVE_VOC -dHAVE_MIDI -dHAVE_MP3 -dHAVE_OGG -dHAVE_FLAC
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
 wasm -q jmp.asm                                 || goto :fail
-for %%M in (main view plist dlgs player eqtd fft trig scr gfx ui fbox sys_d32 src eq tag dectab wav voc ^
+for %%M in (main view plist dlgs player eqtd fft trig sys_d32 src eq tag dectab wav voc ^
   midi mdopl mdsyn mdbank mp3 mp3l12 mp3l3 mp3syn mp3tab ogg vbdec vbmdct vbtab flac) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=..\LIB -i=..\..\INC %MPDEFS% %%M.c || goto :fail
+for %%M in (dscr dgfx dui fbox) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=..\LIB -i=..\..\INC %MPDEFS% -fo=%%M.obj ..\LIB\%%M.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\MPLAY.EXE ^
-    file dosint.obj,jmp.obj,main.obj,view.obj,plist.obj,dlgs.obj,player.obj,eqtd.obj,fft.obj,trig.obj,scr.obj,gfx.obj,ui.obj,fbox.obj,sys_d32.obj ^
+    file dosint.obj,jmp.obj,main.obj,view.obj,plist.obj,dlgs.obj,player.obj,eqtd.obj,fft.obj,trig.obj,dscr.obj,dgfx.obj,dui.obj,fbox.obj,sys_d32.obj ^
     file ..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32self.obj ^
     file ..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,src.obj,eq.obj,tag.obj,dectab.obj,wav.obj,voc.obj,midi.obj,mdopl.obj,mdsyn.obj,mdbank.obj ^
     file mp3.obj,mp3l12.obj,mp3l3.obj,mp3syn.obj,mp3tab.obj,ogg.obj,vbdec.obj,vbmdct.obj,vbtab.obj,flac.obj ^
