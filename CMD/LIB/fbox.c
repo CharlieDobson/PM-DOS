@@ -27,7 +27,7 @@
  * The box says so and stays on the drive it was on.
  */
 #include "rt.h"
-#include "ui.h"
+#include "dui.h"
 
 #define MAX_TYPES       24
 #define MAX_NAMES       4000    /* entries a list is let grow to */

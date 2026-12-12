@@ -1,8 +1,8 @@
 /*
- * DISPINT.H - what SCR.C and GFX.C say to each other.  Not for the
+ * DISPINT.H - what DSCR.C and DGFX.C say to each other.  Not for the
  * application: DISP.H is the whole of what it may use.
  *
- * SCR.C keeps the cells, the panes, the keyboard and the mouse; GFX.C
+ * DSCR.C keeps the cells, the panes, the keyboard and the mouse; DGFX.C
  * keeps the picture and the hardware of a graphics screen.  The calls
  * here are the ones that cross: a cell to be painted, the cursor, the
  * caret and the pointer to be laid over the picture, a mode to be
@@ -21,14 +21,19 @@ typedef uint32_t CELL;          /* character 0-7, attribute 8-15, CELLF_* above 
 #define MAX_ROWS        64      /* 1280x1024 in 8x16 cells */
 #define MAX_COLS        160
 
-/* SYS_D32.C has it and SYS.H has not: how far a mouse wheel turned
-   since last asked, 0 for a driver without one */
+/* how far a mouse wheel turned since last asked, 0 for a driver without
+   one (D32MOUSE.C's; D32MOUSE.H, which SYS.H includes, has it too) */
 int   sys_mouse_wheel( void );
+
+/* a test setting from the environment: the application's tag
+   (disp_init) and "what" - "TEST", "HOLD", "VIDEO" or "CUT" - make its
+   name, PWTEST and the rest in PMWRITE.  NULL when it is not set. */
+const char *disp_getenv( const char *what );
 
 /* the graphics modes this machine offers, into "list": how many */
 int   gfx_probe( DISPMODE *list, int max );
 
-/* Into a graphics mode: DE_NONE when it is on the screen, the picture
+/* Into a graphics mode: DSE_NONE when it is on the screen, the picture
    empty; else why not, and then no picture exists and the screen may
    be in any mode at all - the caller sets another, or calls gfx_leave. */
 int   gfx_enter( const DISPMODE *mode );

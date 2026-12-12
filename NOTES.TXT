@@ -42065,3 +42065,41 @@ again.  The VM: HD16 patched (the ten programs, HELP.HLP,
 TESTS\ED15.KEY; a copy booted headless: CHKDSK clean, TREE, XCOPY,
 DELTREE, MODE, MEM), HD32, PMDOS, PMDOS2, PMDOS3 and TESTS copied,
 backups .bak-20261212-1609.
+
+PMWRITE AND MPLAY SHARE ONE SCREEN, MENU AND DIALOG LAYER (CMD\LIB)
+(2026-12-12; the C review's reuse step 3b, PWUI-1 with PWUI-3's names;
+C:\Temp\pmdos-c-apply\PWUI.TXT)
+  - PMWRITE and MPLAY each kept the same seven files - the screen in
+memory and its modes, the graphics screen, the menus and dialogs, the
+file box - and the key-file tool: 7,396 lines twice.  The 159 lines
+that differed were MPLAY's additions (key_idle, the FF FA wait record,
+ui_refresh, ui_busy, menu_loop), the DSE_ error names, the program's
+name and four environment names; no fix was in one copy only.  One
+copy now, MPLAY's text, in CMD\LIB as DSCR.C, DGFX.C, DUI.C, DUI.H,
+FBOX.C, DISP.H and DISPINT.H (the D names keep them apart from the
+SCR.C, GFX.C and UI.C that EDIT, HELP, PMD, DOSSHELL, DEFRAG and
+SCANDISK share).  Each program compiles them from its own folder, so
+that they find its own SYS.H (wcc386 looks in the current folder
+first).
+  - The test settings are named from a tag the program gives,
+disp_init( "PW" ) or disp_init( "MP" ): PWTEST, PWHOLD, PWVIDEO, PWCUT
+and MPTEST, MPHOLD, MPVIDEO, MPCUT as before.  ui_name is empty until
+the program sets it.  One TOOLS\MKPWKEYS.PL, with MPLAY's {WAIT n}; its
+key files are byte for byte the old tools' (NOTES entries above name
+the tool in CMD\PMWRITE and CMD\MPLAY: it is in TOOLS now).
+  - PWCUT did nothing in PMWRITE: MAIN.C set its own threshold (96)
+after disp_init had read PWCUT.  It is set before disp_init now, so
+PWCUT takes its place; without PWCUT the threshold is 96 as before.
+  DELIVERED: MPLAY.EXE 267,507 (+84, the tag; built from the moved text
+before the tag it was byte for byte the old one), PMWRITE.EXE 609,923
+(+532: MPLAY's additions 433, the tag 99); BIN byte for byte the
+tested mirror's but PMWRITE.EXE, 37 bytes in 42 where MAIN.C's two
+calls changed places.  The side builds: PWDEMO 67,296 -> 67,852,
+MKPW's PMWRITE 376,920 -> 377,492, MKMP's MPLAY 281,188 -> 281,280,
+the Windows test programs the same.  PWUI's DOSBox-X key-file runs of
+PMWRITE, PWDEMO and MPLAY on the text screen and with VIDEO 4 and 8:
+every log, .BMP and output file byte for byte the old programs'.
+RUNTESTS -All -Update then -All: 134 x 7 matched both times, BASELINE
+unchanged; NLSTESTS 9 rows matched.  VM: HD16.IMG (MPLAY.EXE and
+PMWRITE.EXE put in place, boot check clean), HD32.IMG, PMDOS2.IMG and
+PMDOS3.IMG; the old ones kept as .bak-20261212-1725.

@@ -324,7 +324,7 @@ static const MENU menus[] = {
 static int menu_row_set = -1;
 
 /* ------------------------------------------------------------------ */
-/* the application's side of UI.H                                     */
+/* the application's side of DUI.H                                    */
 /* ------------------------------------------------------------------ */
 void app_draw( void )
 {
@@ -1092,7 +1092,7 @@ void mp_main( void )
         sys_stdout( "MPLAY: not enough memory.\r\n", 27 );
         sys_exit( 8 );
     }
-    disp_init();
+    disp_init( "MP" );
     screen_on = 1;
     if ( want_w >= 0 ) {
         set.mode_w = want_w;

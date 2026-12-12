@@ -1,12 +1,14 @@
 #!/usr/bin/perl
-# mkpwkeys.pl SCRIPTS OUTDIR - key files for PMWRITE's test mode.
+# mkpwkeys.pl SCRIPTS OUTDIR - key files for the test mode of PMWRITE
+# and MPLAY (CMD\LIB\DSCR.C).
 #
-# PMWRITE (and PWDEMO) is tested the way EDIT and DOSSHELL are (see
-# TOOLS\MKEDKEYS.PL and MKDSKEYS.PL): with PWTEST naming a log and
-# standard input taken from a file, the keys come from the file, and
-# the program writes its screen into the log wherever the script says
-# {DUMP} and its picture as a .BMP beside the log wherever it says
-# {SHOT}.  DISP.H lists the bytes; this writes them from a script.
+# PMWRITE (and PWDEMO) and MPLAY are tested the way EDIT and DOSSHELL
+# are (see MKEDKEYS.PL and MKDSKEYS.PL here): with PWTEST - MPTEST for
+# MPLAY - naming a log and standard input taken from a file, the keys
+# come from the file, and the program writes its screen into the log
+# wherever the script says {DUMP} and its picture as a .BMP beside the
+# log wherever it says {SHOT}.  CMD\LIB\DISP.H lists the bytes; this
+# writes them from a script.
 #
 # SCRIPTS is a text file.  A line "=NAME" starts a script, which goes to
 # OUTDIR\NAME.KEY; the lines after it are the script, joined together
@@ -19,7 +21,7 @@
 #   {SHIFT+NAME} {CTRL+NAME} {ALT+NAME}
 #                         that key held with Shift, Ctrl or Alt - the
 #                         function keys, the arrows and their
-#                         neighbours, TAB, ENTER, BS, SPACE
+#                         neighbors, TAB, ENTER, BS, SPACE
 #   {CTRL+X}              Ctrl and a letter: {CTRL+I} is not {TAB}
 #   {CTRL+SHIFT+X}        Ctrl, Shift and a letter
 #   {ALT+X}               Alt and a letter or a digit
@@ -42,8 +44,9 @@
 #   {DCLICK r,c}  {PDCLICK x,y}     two of them: a double click
 #   {RCLICK r,c}  {PRCLICK x,y}     the right button's press and release
 #   {WHEEL n}                       the wheel, n notches (negative: away)
-#   {WAIT n}                        MPLAY: wait n tenths of a second (at most 255),
-#                                   playing meanwhile
+#   {WAIT n}                        wait n tenths of a second (at most 255),
+#                                   the program's idle work going on (MPLAY
+#                                   plays meanwhile)
 #
 # A script ends when its keys run out, which leaves the program without
 # saving anything.

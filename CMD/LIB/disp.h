@@ -1,7 +1,7 @@
 /*
- * DISP.H - the screen, the keyboard and the mouse, as PMWRITE sees
- * them: SCR.C and GFX.C.  UI.H (menus, dialogs, the file box) is built
- * on this and an application uses both.
+ * DISP.H - the screen, the keyboard and the mouse, as PMWRITE and MPLAY
+ * see them: DSCR.C and DGFX.C.  DUI.H (menus, dialogs, the file box) is
+ * built on this and an application uses both.
  *
  * ONE SCREEN OF CELLS, SHOWN TWO WAYS.  The screen is a grid of
  * character cells, scr_rows by scr_cols, and the whole of it is drawn
@@ -68,8 +68,12 @@
 /* Call once, after sys_init.  The text screen is taken as it is found
    (its contents are kept, to be put back by disp_done), the machine is
    asked what graphics it has, the mouse is found, and test mode starts
-   if MPTEST says so.  The screen is NOT cleared and no mode is set. */
-void  disp_init( void );
+   if the tag's TEST setting says so.  The screen is NOT cleared and no
+   mode is set.  "tag" is the application's two letters, which begin
+   the names of its test settings in the environment: "PW" for PMWRITE
+   reads PWTEST, PWHOLD, PWVIDEO and PWCUT; "MP" for MPLAY reads MPTEST,
+   MPHOLD, MPVIDEO and MPCUT. */
+void  disp_init( const char *tag );
 
 /* The screen as DOS programs expect it and as it was found: text, the
    lines it had, what was on it, the cursor where it was. */
@@ -101,9 +105,9 @@ void  scr_resume( void );
 /* they cannot do, and mode 6Ah is only known by trying it): see       */
 /* disp_set_mode.                                                      */
 /*                                                                     */
-/* FOR TESTING, the environment variable MPVIDEO narrows the choice to */
-/* one kind: 4 (planar only), 8, 15, 16, 24 or 32 (a linear frame      */
-/* buffer of that depth only).                                         */
+/* FOR TESTING, the tag's VIDEO setting (PWVIDEO, MPVIDEO) narrows the */
+/* choice to one kind: 4 (planar only), 8, 15, 16, 24 or 32 (a linear  */
+/* frame buffer of that depth only).                                   */
 /* ------------------------------------------------------------------ */
 enum { DB_TEXT, DB_PLANAR, DB_LFB8, DB_LFBHI };
 
@@ -137,7 +141,7 @@ int   disp_mode_find( int width, int height );
    taken off the list (the entries after it move up).
    EITHER WAY the screen is empty afterwards, scr_rows and scr_cols may
    have changed, and every pane is forgotten: lay the screen out again
-   and draw everything.  (ui_set_mode in UI.H does this and tells the
+   and draw everything.  (ui_set_mode in DUI.H does this and tells the
    user when it failed.) */
 int   disp_set_mode( int index );
 
@@ -340,8 +344,9 @@ void  gfx_cover( int x, int y, int w, int h, const uint8_t *cov, int stride, int
    until this is called, 1 to 255.  At 128 a thin upright stroke that
    falls across two pixels, half in each, vanishes; at 96 or so it is
    kept, two pixels wide, and everything is a little bolder.  (The
-   environment variable MPCUT sets it too, for trying values.)  It does
-   nothing on a 256-color screen. */
+   tag's CUT setting, PWCUT or MPCUT, sets it too when disp_init looks
+   at the machine, for trying values.)  It does nothing on a 256-color
+   screen. */
 void  gfx_cover_cut( int level );
 
 /* Every pixel of the rectangle turned into its opposite (black and
@@ -510,10 +515,11 @@ void  mouse_shape( int shape );
 /* ------------------------------------------------------------------ */
 /* TEST MODE                                                           */
 /*                                                                     */
-/* With the environment variable MPTEST naming a log file and standard */
-/* input taken from a file, keys come from the file and nothing waits. */
-/* The file is the tree's key-file notation (TOOLS\MKEDKEYS.PL), a     */
-/* little wider; MKPWKEYS.PL writes it from a script:                  */
+/* With the tag's TEST setting (PWTEST, MPTEST: disp_init) naming a    */
+/* log file and standard input taken from a file, keys come from the   */
+/* file and nothing waits.  The file is the tree's key-file notation   */
+/* (TOOLS\MKEDKEYS.PL), a little wider; TOOLS\MKPWKEYS.PL writes it    */
+/* from a script:                                                      */
 /*                                                                     */
 /*   a byte            that character, typed (01h-1Ah: Ctrl+A to       */
 /*                     Ctrl+Z, but 08h, 09h and 0Dh are Backspace, Tab */
@@ -525,6 +531,8 @@ void  mouse_shape( int shape );
 /*   FF FF             K_DUMP        FF FE    K_SHOT                   */
 /*   FF FC aa ss       a key given whole: character aa, scan code ss   */
 /*   FF FB dd          the wheel, dd notches (a signed byte)           */
+/*   FF FA tt          a wait of tt tenths of a second, key_idle       */
+/*                     running                                         */
 /*   FE bb rr cc       the mouse on the middle of cell rr, cc with     */
 /*                     buttons bb (1 left, 2 right) held               */
 /*   FF FD bb xl xh yl yh   the mouse at pixel x, y (two bytes each,   */
@@ -535,15 +543,15 @@ void  mouse_shape( int shape );
 /* buttons (INT 33h/04h, 21h/F0h AL=0Bh), so everything after that is  */
 /* the path a hand takes.  Two clicks on one spot with no key between  */
 /* are a double click.  At the end of the file key_get returns K_EOF   */
-/* (leave without saving anything) - or, with MPHOLD in the            */
-/* environment, the keyboard takes over.                               */
+/* (leave without saving anything) - or, with the tag's HOLD setting   */
+/* (PWHOLD, MPHOLD) in the environment, the keyboard takes over.       */
 /*                                                                     */
 /* scr_dump writes the cells to the log as text, a line a row (a       */
 /* pane's cells as blanks), then a line with the mode and the cursor.  */
 /* scr_shot writes the picture as an 8-bit .BMP beside the log, named  */
 /* after it with a number (T.LOG gives T01.BMP, T02.BMP...), and says  */
 /* so in the log; on a text screen it writes the line and no file.     */
-/* key_service in UI.H does both for every loop.                       */
+/* key_service in DUI.H does both for every loop.                      */
 /* ------------------------------------------------------------------ */
 void  scr_dump( void );
 void  scr_shot( void );

@@ -14,6 +14,9 @@ rem While some formats are still to be written, F_STUBS.C stands in for
 rem them:  set PWHAVE=PDF DOCX ODT  names the ones whose own code is
 rem there, and  set PWFSRC=f_pdf f_docx f_odt zip xml  the sources they
 rem add.  With neither set, PDF is taken to be there if F_PDF.C is.
+rem
+rem The screen, menus and dialogs are CMD\LIB's DSCR.C, DGFX.C, DUI.C
+rem and FBOX.C, compiled from this folder so that they find its SYS.H.
 rem ===================================================================
 setlocal enabledelayedexpansion
 pushd "%0\.."
@@ -27,7 +30,7 @@ set DEFS=
 for %%H in (%PWHAVE%) do set DEFS=!DEFS! -dHAVE_%%H
 set CC=wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=PDF -i=..\LIB %DEFS%
 set APP=main view bars cmds dlgs files icons
-set UI=scr gfx ui fbox sys_d32
+set UI=..\LIB\dscr ..\LIB\dgfx ..\LIB\dui ..\LIB\fbox sys_d32
 set CORE=wdoc out cp cptab fmttab wedit lay edit pdfw img flate crc f_txt f_stubs
 set RTOBJ=..\LIB\rtmem ..\LIB\rtstr ..\LIB\rtdec ..\LIB\rtheap ..\LIB\rtalloc ..\LIB\rtfmt ..\LIB\rtpool ..\LIB\d32core ..\LIB\d32dir ..\LIB\d32path ..\LIB\d32file ..\LIB\d32find ..\LIB\d32con ..\LIB\d32mouse ..\LIB\d32vid ..\LIB\d32prog ..\LIB\d32self
 set PDFS=tf pdfview PDF\fx PDF\stream PDF\lex PDF\doc PDF\xref PDF\filter PDF\inflate PDF\crypt PDF\ccitt PDF\dct PDF\color PDF\raster PDF\path PDF\names PDF\font PDF\ttf PDF\cff PDF\type1 PDF\sfont PDF\glyph PDF\image PDF\shade PDF\interp PDF\text

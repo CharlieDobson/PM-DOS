@@ -532,11 +532,13 @@ void pw_main( void )
         sys_exit( failed );
     }
     tf_init();
-    disp_init();
-    screen_on = 1;
     /* on a screen of sixteen colors type is all ink or none: at this
-       level a thin stroke that falls across two pixels keeps both */
+       level a thin stroke that falls across two pixels keeps both.  Set
+       before disp_init, so that a PWCUT to be tried takes its place. */
     gfx_cover_cut( 96 );
+    disp_init( "PW" );
+    ui_name = "PMWRITE";
+    screen_on = 1;
     settings_load();
     tf_font_dirs( font_dirs, 1 );
     if ( country.codepage && cp_known( country.codepage ) ) {

@@ -1,6 +1,7 @@
 /*
- * UI.H - menus, dialog boxes, message boxes and the file box, over the
- * cells of DISP.H: UI.C and FBOX.C.
+ * DUI.H - menus, dialog boxes, message boxes and the file box, over the
+ * cells of DISP.H: DUI.C and FBOX.C.  PMWRITE's and MPLAY's (UI.H here
+ * is the older layer's).
  *
  * EVERYTHING HERE IS DRAWN IN CELLS, so it is the same on a text screen
  * and a graphics one, give or take the lines round a button.  Nothing
@@ -36,8 +37,8 @@
  * the same place: the attributes for its cells, and the pixel numbers
  * (px_...) for what it draws in its panes.
  */
-#ifndef UI_H
-#define UI_H
+#ifndef DUI_H
+#define DUI_H
 
 #include "disp.h"
 
@@ -50,8 +51,8 @@ int   app_checked( int cmd );
 void  app_status( const char *hint );
 void  app_abandon( void );
 
-/* the program's name, for the title of a message box.  "PMWRITE" until
-   the application says otherwise. */
+/* the program's name, for the title of a message box.  Empty until the
+   application sets it, which it does before its first box. */
 extern const char *ui_name;
 
 /* F1 in a dialog, and a button whose answer is ID_HELP, call this with
@@ -212,7 +213,7 @@ int   menu_popup( const MENUITEM *items, int count, int row, int col );
 #define ID_USER         10      /* a dialog's own buttons count from here */
 
 enum { CT_LABEL,        /* words with an access key, naming the control after it */
-       CT_TEXT,         /* words: lines with \n between, centred in "width" if that is not 0 */
+       CT_TEXT,         /* words: lines with \n between, centered in "width" if that is not 0 */
        CT_FRAME,        /* a box round a group, "width" by "height", with a title */
        CT_EDIT,         /* an entry field of one line */
        CT_CHECK,        /* [X] a check box */
@@ -226,7 +227,7 @@ typedef struct CTL {
     int   type;                 /* CT_* */
     int   row, col;             /* inside the dialog */
     int   width, height;        /* cells: CT_EDIT, CT_DROP (width); CT_LIST, CT_FRAME (both,
-                                   borders included); CT_TEXT (width, to centre in) */
+                                   borders included); CT_TEXT (width, to center in) */
     const char *text;           /* with '&' before the access key; a CT_LIST's is its title */
     int   id;                   /* CT_BUTTON: its answer.  CT_RADIO: its value */
     int   disabled;             /* 1: greyed, and passed over */
@@ -261,7 +262,7 @@ typedef struct CTL {
 typedef struct DLG {
     const char *title;
     int   rows, cols;           /* the box, borders included */
-    int   placed;               /* 0: centred on the screen.  1: at top, left (it is
+    int   placed;               /* 0: centered on the screen.  1: at top, left (it is
                                    still moved to be wholly on the screen) */
     int   top, left;
     CTL  *ctl;
@@ -297,6 +298,8 @@ void  dlg_frame( int top, int left, int rows, int cols, const char *title );
 void  ui_push( DLG *dlg );
 void  ui_pop( void );
 void  ui_redraw( void );        /* app_draw and every dialog that is open; no flush */
+void  ui_refresh( void );       /* MPLAY: the screen as it stands, open menu included; no flush */
+int   ui_busy( void );          /* MPLAY: a menu or a dialog is open */
 
 /* controls, filled in a line at a time: each clears the CTL first */
 void  ctl_label( CTL *ctl, int row, int col, const char *text );

@@ -1,5 +1,6 @@
 /*
- * UI.C - the menu bar, its menus, dialog boxes and message boxes.
+ * DUI.C - the menu bar, its menus, dialog boxes and message boxes.
+ * PMWRITE's and MPLAY's, over DISP.H (UI.C here is the older layer's).
  *
  * EDIT'S MACHINERY BY WAY OF DOSSHELL'S AND QBASIC'S, with the menus
  * taken out of it: the tables are the application's (menu_set).
@@ -37,10 +38,10 @@
  * nothing casts a shadow.
  */
 #include "rt.h"
-#include "ui.h"
+#include "dui.h"
 
 PALETTE pal;
-const char *ui_name = "PMWRITE";
+const char *ui_name = "";
 void (*ui_help)( const char *topic );
 
 static int look_asked = LOOK_AUTO;
@@ -178,8 +179,8 @@ int ui_set_mode( int index )
     ui_look( look_asked );
     if ( !ok ) {
         switch ( disp_error() ) {
-        case DE_NOMEM:  why = "There is not enough memory for"; break;
-        case DE_NOFONT: why = "The video card's 8x16 font could not be read for"; break;
+        case DSE_NOMEM:  why = "There is not enough memory for"; break;
+        case DSE_NOFONT: why = "The video card's 8x16 font could not be read for"; break;
         default:        why = "The video card would not show"; break;
         }
         mode = disp_mode_info( disp_mode_now() );
@@ -521,7 +522,22 @@ int menu_wants( int key )
  * "sel" is -1 while the mouse has opened a menu without pointing at a
  * line: nothing is lit until it does, or a key moves.
  */
+/* the menu being run, for ui_refresh */
+static int mr_active, mr_menu, mr_open, mr_sel;
+
+static int menu_loop( int key );
+
 int menu_run( int key )
+{
+    int cmd;
+
+    mr_active = 1;
+    cmd = menu_loop( key );
+    mr_active = 0;
+    return cmd;
+}
+
+static int menu_loop( int key )
 {
     const MENUITEM *items;
     int menu = 0, open = 0, sel = 0, count, letter, index, tracking = 0, top = menu_row + 1;
@@ -559,6 +575,9 @@ int menu_run( int key )
         if ( open ) {
             pull_draw( items, count, top, menu_left( menu, pull_width( items, count ) ), sel );
         }
+        mr_menu = menu;
+        mr_open = open;
+        mr_sel = sel;
         scr_cursor( 0, 0, CUR_HIDE );
         caret_off();
         scr_flush();
@@ -808,6 +827,36 @@ void ui_redraw( void )
     for ( index = 0; index < depth && index < MAX_DIALOGS; index++ ) {
         dlg_draw( stack[index] );
     }
+}
+
+/* MPLAY: the screen drawn again as it stands - an open menu, the
+   dialogs, or the application alone - for key_idle to send with
+   scr_flush while a menu or a dialog waits */
+void ui_refresh( void )
+{
+    const MENUITEM *items;
+    int count;
+
+    if ( mr_active && menus != NULL && mr_menu >= 0 && mr_menu < nmenus ) {
+        items = menus[mr_menu].items;
+        count = menus[mr_menu].count;
+        app_draw();
+        menu_draw_bar( mr_menu, 1 );
+        if ( mr_open ) {
+            pull_draw( items, count, menu_row + 1, menu_left( mr_menu, pull_width( items, count ) ), mr_sel );
+        }
+        scr_cursor( 0, 0, CUR_HIDE );
+        caret_off();
+    } else if ( depth > 0 ) {
+        ui_redraw();
+    } else {
+        app_draw();
+    }
+}
+
+int ui_busy( void )
+{
+    return mr_active || depth > 0;
 }
 
 /* ------------------------------------------------------------------ */

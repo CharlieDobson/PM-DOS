@@ -1,7 +1,8 @@
 /*
  * MPLAY.H - what the parts of MPLAY's application share: the settings,
  * the playlist, the screen's plan and the commands.  The engine is
- * PLAYER.H; the screen, menus and dialogs are DISP.H and UI.H.
+ * PLAYER.H; the screen, menus and dialogs are DISP.H and DUI.H (CMD\LIB,
+ * shared with PMWRITE).
  */
 #ifndef MPLAY_H
 #define MPLAY_H
@@ -10,7 +11,7 @@
 #include "sys.h"
 #include "dec.h"
 #include "disp.h"
-#include "ui.h"
+#include "dui.h"
 #include "player.h"
 #include "audio.h"
 

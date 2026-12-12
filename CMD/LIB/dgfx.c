@@ -1,7 +1,8 @@
 /*
- * GFX.C - a graphics screen: the modes, the font, the picture, what is
+ * DGFX.C - a graphics screen: the modes, the font, the picture, what is
  * drawn into it and how it reaches the hardware.  DOSSHELL's GFX.C,
  * made to fit any of four sizes and given a way to draw in pixels.
+ * PMWRITE's and MPLAY's, with DSCR.C (GFX.C here is the older layer's).
  *
  * ONE PICTURE, THREE KINDS OF HARDWARE.  Everything is drawn into
  * "pic", a byte a pixel and as large as the screen, and gfx_flush()
@@ -32,7 +33,7 @@
  * ARE FOUND BY WHAT THEY ARE, never by their numbers: the BIOS's list
  * is read and each mode asked its size, its depth, its memory model
  * and whether it has a frame buffer.  A mode on the list can still
- * refuse to be set, and then gfx_enter says so and SCR.C sets another.
+ * refuse to be set, and then gfx_enter says so and DSCR.C sets another.
  *
  * THE KERNEL SETS THE MODE (21h/F1h AL=1Fh) and answers with a
  * selector for the frame buffer, which is all a native program is
@@ -299,11 +300,13 @@ uint32_t gfx_color_rgb( int color )
 /* what the machine has                                                */
 /* ------------------------------------------------------------------ */
 
-/* a number from the environment, or 0: PWVIDEO is the one kind of
-   screen to be used, PWCUT a threshold for gfx_cover to be tried with */
-static int env_number( const char *name )
+/* a test setting from the environment as a number, or 0 (disp_getenv:
+   "VIDEO" is PWVIDEO in PMWRITE, MPVIDEO in MPLAY).  VIDEO is the one
+   kind of screen to be used, CUT a threshold for gfx_cover to be tried
+   with. */
+static int env_number( const char *what )
 {
-    const char *text = sys_getenv( name );
+    const char *text = disp_getenv( what );
     int ok;
     unsigned int val;
 
@@ -390,9 +393,9 @@ int gfx_probe( DISPMODE *list, int max )
     if ( !vga ) {
         return 0;
     }
-    only = env_number( "PWVIDEO" );
-    if ( env_number( "PWCUT" ) ) {
-        gfx_cover_cut( env_number( "PWCUT" ) );
+    only = env_number( "VIDEO" );
+    if ( env_number( "CUT" ) ) {
+        gfx_cover_cut( env_number( "CUT" ) );
     }
     info = tab->info;
     for ( size = 0; size < 4; size++ ) {
@@ -654,11 +657,11 @@ int gfx_enter( const DISPMODE *mode )
 
     free_picture();
     if ( !tables_ready() ) {
-        return DE_NOMEM;
+        return DSE_NOMEM;
     }
     /* the font first: finding it sets a mode of its own */
     if ( !romfont_load() ) {
-        return DE_NOFONT;
+        return DSE_NOFONT;
     }
     planar = mode->backend == DB_PLANAR;
     px_bytes = mode->bpp <= 8 ? 1 : (mode->bpp + 7) / 8;
@@ -674,11 +677,11 @@ int gfx_enter( const DISPMODE *mode )
     if ( pic == NULL || linebuf == NULL || dirty_lo == NULL || dirty_hi == NULL
          || (planar && planes == NULL) || (px_bytes > 1 && hibuf == NULL) ) {
         free_picture();
-        return DE_NOMEM;
+        return DSE_NOMEM;
     }
     if ( !set_mode( planar ? (uint32_t)mode->vmode : ((uint32_t)mode->vmode | VMODE_LFB) ) ) {
         free_picture();
-        return DE_REFUSED;
+        return DSE_REFUSED;
     }
     if ( planar ) {
         /* The kernel saw the BIOS take the mode's number.  A BIOS can
@@ -688,7 +691,7 @@ int gfx_enter( const DISPMODE *mode )
              || vid_bytes < size / 8 ) {
             free_picture();
             mode_set = NO_MODE;
-            return DE_REFUSED;
+            return DSE_REFUSED;
         }
     } else {
         if ( !sys_vbe_mode( mode->vmode, tab->info )
@@ -696,7 +699,7 @@ int gfx_enter( const DISPMODE *mode )
              || vid_bytes < vid_pitch * (mode->height - 1) + (uint32_t)mode->width * px_bytes ) {
             free_picture();
             mode_set = NO_MODE;
-            return DE_REFUSED;
+            return DSE_REFUSED;
         }
         if ( px_bytes == 1 ) {
             sys_video_palette( 0, 256, &tab->dac[0][0] );
@@ -714,7 +717,7 @@ int gfx_enter( const DISPMODE *mode )
     mem_set( pic, 0, size );
     clean_all();
     gfx_clip_all();
-    return DE_NONE;
+    return DSE_NONE;
 }
 
 void gfx_leave( void )

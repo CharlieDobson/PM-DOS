@@ -11,7 +11,7 @@
  *   the timer     a clock finer than 2Ch's
  *
  * The ROM's font is read out of the first megabyte with 21h/F1h AL=20h -
- * see GFX.C for where it is found.
+ * see CMD\LIB\DGFX.C for where it is found.
  *
  * A DRIVE THAT WILL NOT ANSWER IS FAILED, from the first call on: the
  * INT 24h handler in DOSINT.ASM is installed by sys_init, so that a
