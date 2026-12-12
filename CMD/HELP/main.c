@@ -932,7 +932,7 @@ void help_main( void )
         view_show( topic );
     } else if ( asked[0] ) {
         app_frame();
-        msg_box( "Match not found", MB_OKHELP, CTX_HOWTO );
+        msg_box( "Match not found", MB_OKHELP, CTX_NOTFOUND );
         view_show( contents_topic() );
     } else {
         view_show( contents_topic() );

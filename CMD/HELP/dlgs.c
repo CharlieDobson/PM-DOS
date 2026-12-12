@@ -107,7 +107,7 @@ static void find_and_show( void )
         return;
     }
     app_status( NULL );
-    msg_box( "Match not found", MB_OKHELP, CTX_FIND_DLG );
+    msg_box( "Match not found", MB_OKHELP, CTX_NOTFOUND );
 }
 
 /* the word the cursor is on, or the one to its left */
