@@ -56,8 +56,8 @@ static QFILE   *files[MAX_FILES + 1];
 static uint32_t lpt_handle;
 static int      lpt_open, lpt_column = 1, lpt_wid = 80;
 
-/* a DOS error as QBasic's */
-static int dos_to_qb( int rc )
+/* a DOS error as QBasic's error number */
+int qb_error_of( int rc )
 {
     switch ( rc ) {
     case ERR_NOFILE:    return E_FILE_NOT_FOUND;
@@ -75,6 +75,40 @@ static int dos_to_qb( int rc )
     case ERR_NOMEM:     return E_OUT_OF_MEMORY;
     }
     return E_DEV_IO;
+}
+
+/* QBasic 1.1, a drive that will not answer under a running program
+   (measured, an empty diskette drive and a write-protected diskette):
+   run from the editor, every statement's error is the drive's - 57,
+   70 for write-protected - whatever the call answered itself; started
+   by QBASIC /RUN, it is the call's own, as for any failure (OPEN 76,
+   KILL 53, FILES 68; 75 write-protected), but for CHAIN's and RUN's
+   file, which is the drive's still.  1 while a program runs as /RUN
+   starts one, and in QBRUN, the nearest thing to it. */
+int file_own_errors;
+
+/* The error for a DOS call that just failed, "code" being the statement's
+   own for it: the drive's instead when a drive would not answer, but for
+   file_own_errors.  "always": the drive's either way. */
+static int crit_or( int code, int always )
+{
+    int crit;
+
+    if ( file_own_errors && !always ) {
+        return code;
+    }
+    crit = sys_crit_error();
+    return crit ? qb_error_of( crit ) : code;
+}
+
+int qb_crit_or( int code )
+{
+    return crit_or( code, 0 );
+}
+
+static int dos_to_qb( int rc )
+{
+    return crit_or( qb_error_of( rc ), 0 );
 }
 
 static void dos_fail( int rc )
@@ -1406,7 +1440,7 @@ static void dir_op( int (*op)( const char * ) )
     path_of( POP_STR(), path );
     rc = op( path );
     if ( rc != 0 ) {
-        vm_error( rc == ERR_NOPATH || rc == ERR_NOFILE ? E_PATH_NOT_FOUND : E_PATH_FILE );
+        vm_error( qb_crit_or( rc == ERR_NOPATH || rc == ERR_NOFILE ? E_PATH_NOT_FOUND : E_PATH_FILE ) );
     }
 }
 
@@ -1449,9 +1483,19 @@ void rtf_FILES( void )
     cwd[1] = ':';
     cwd[2] = '\\';
     sys_get_cwd( drive, cwd + 3, sizeof( cwd ) - 3 );
+    /* a drive that will not answer is the error before the directory is
+       written - the drive's, or "Device unavailable" under /RUN (QBasic
+       1.1's, measured: file_own_errors); no such file, after it */
+    rc = sys_find_first( pattern, ATTR_DIR | ATTR_ARCHIVE | ATTR_READONLY, &rec, &handle );
+    if ( rc != 0 ) {
+        int crit = sys_crit_error();
+
+        if ( crit ) {
+            vm_error( file_own_errors ? E_DEV_UNAVAIL : qb_error_of( crit ) );
+        }
+    }
     con_write( cwd, str_len( cwd ) );
     con_newline();
-    rc = sys_find_first( pattern, ATTR_DIR | ATTR_ARCHIVE | ATTR_READONLY, &rec, &handle );
     if ( rc != 0 ) {
         vm_error( E_FILE_NOT_FOUND );
     }
@@ -1737,7 +1781,7 @@ static void chain_path( STR *s, char *path )
     }
     rc = sys_open_read( path, &handle );
     if ( rc != 0 ) {
-        dos_fail( rc );
+        vm_error( crit_or( qb_error_of( rc ), 1 ) );    /* the drive's under /RUN too */
     }
     sys_close( handle );
 }

@@ -13,13 +13,20 @@
  *                   an environment of the program's own
  *   QBasic's cursor, its own shapes, in CGA's lines and scaled as a
  *   VGA BIOS scales them
+ *   2524h, 59h      a drive that will not answer: DOSINT.ASM's INT 24h
+ *                   handler fails the call and writes the error down
  */
 #include "d32sys.h"
 #include "sys.h"
 
 void qbasic_main( void );
+void __cdecl crit_handler( void );
+
+extern uint32_t crit_hits;      /* DOSINT.ASM: critical errors failed so far */
+extern uint16_t crit_code;      /* the last one's INT 24h code (DI) */
 
 static char     tail[300];
+static uint32_t crit_told;      /* crit_hits when the last one was told */
 
 void __cdecl dos_entry( void )
 {
@@ -33,10 +40,51 @@ void __cdecl dos_entry( void )
 int sys_init( void )
 {
     char probe[PATH_MAX];
+    REGS regs;
 
     sys_psp_init( tail, sizeof( tail ) );
+    /* a drive that will not answer is failed and written down, from the
+       first call on (QBASIC.EXE and QBRUN.EXE alike) */
+    clear( &regs );
+    regs.edx = (uint32_t)crit_handler;
+    call21( &regs, 0x2524 );
     sys_get_cwd( sys_get_drive(), probe, sizeof( probe ) );    /* are there long names? */
     return 0;
+}
+
+/* A drive that would not answer since the last that was told, in 59h's
+   numbers - 19 + the INT 24h code: 19 write-protected, 21 not ready, 31
+   general failure - or 0.  The editor's: it asks once before its calls
+   to forget older ones, and again after them, whatever calls came
+   between. */
+int sys_crit_since( void )
+{
+    if ( crit_hits == crit_told ) {
+        return 0;
+    }
+    crit_told = crit_hits;
+    return 19 + (int)(crit_code & 0xFF);
+}
+
+/* After a DOS call that failed: the error a drive that would not answer
+   made of it, as sys_crit_since() gives it, or 0 when that call was not
+   failed in INT 24h.  59h says 83 for a call that was (the call itself
+   answers in its own words, an open 3).  A running program's, which asks
+   only after a failure. */
+int sys_crit_error( void )
+{
+    REGS regs;
+
+    if ( crit_hits == crit_told ) {
+        return 0;
+    }
+    clear( &regs );
+    call21( &regs, 0x5900 );
+    if ( AX( regs ) != ERR_FAIL24 ) {
+        crit_told = crit_hits;
+        return 0;
+    }
+    return sys_crit_since();
 }
 
 const char *sys_environment( void )

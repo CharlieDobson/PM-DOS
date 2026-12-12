@@ -193,6 +193,7 @@ void qbasic_main( void )
     }
     fp_init();
     chain_ext = ".EXE";
+    file_own_errors = 1;                        /* a drive's errors as under QBASIC /RUN */
     con_capture_dos();
     screen_kept = 1;
     for ( ;; ) {

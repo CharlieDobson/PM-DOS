@@ -76,10 +76,8 @@ int       gfx_width_px( void );
 uint8_t  *gfx_page( int page );
 int       gfx_active_page( void );
 void      gfx_poke_px( int page, int x, int y, int c );
-uint16_t *con_page_cells( int page );
 void      con_page_changed( int page, unsigned int first, unsigned int count );
 int       con_cols( void );
-int       con_rows( void );
 int       con_last_scan( void );
 void      con_flush_keys( void );
 int       con_bda_byte( uint32_t off );
@@ -684,7 +682,7 @@ void rtf_BSAVE( void )
     }
     xfree( buf );
     if ( rc != 0 ) {
-        vm_error( rc == ERR_NOPATH ? E_PATH_NOT_FOUND : rc == ERR_DISKFULL ? E_DISK_FULL : E_PATH_FILE );
+        vm_error( qb_crit_or( rc == ERR_NOPATH ? E_PATH_NOT_FOUND : rc == ERR_DISKFULL ? E_DISK_FULL : E_PATH_FILE ) );
     }
 }
 
@@ -711,7 +709,7 @@ void rtf_BLOAD( void )
     qs_release( name );
     rc = sys_open( path, OPEN_READ, &handle );
     if ( rc != 0 ) {
-        vm_error( rc == ERR_NOFILE ? E_FILE_NOT_FOUND : rc == ERR_NOPATH ? E_PATH_NOT_FOUND : E_PATH_FILE );
+        vm_error( qb_crit_or( rc == ERR_NOFILE ? E_FILE_NOT_FOUND : rc == ERR_NOPATH ? E_PATH_NOT_FOUND : E_PATH_FILE ) );
     }
     if ( sys_read( handle, head, 7, &done ) != 0 || done != 7 || head[0] != 0xFD ) {
         sys_close( handle );

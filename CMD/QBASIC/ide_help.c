@@ -903,19 +903,39 @@ void help_keyword( VIEW *view )
 /* help boxes                                                          */
 /* ------------------------------------------------------------------ */
 
-/* a topic in a box of its own, over a menu or a dialog: its lines in an
-   inner box that scrolls, and OK under them */
+#define HB_ROWS     15          /* the most lines a help box shows, on any screen */
+#define HB_TEXT     10          /* the text's column: one in from the inner box's side */
+
+/* "line" brought into the window "first" .. "first + inner - 1" */
+static int hb_in_window( int line, int first, int inner )
+{
+    if ( line < first ) {
+        return first;
+    }
+    return line >= first + inner ? first + inner - 1 : line;
+}
+
+/* A topic in a box of its own, over a menu or a dialog: its lines in an
+   inner box that scrolls, and OK under them.  QBasic 1.1's, on a dialog,
+   a message and a menu command alike: the focus starts in the text, the
+   cursor on its first line a column in from the side.  There Up and Down
+   (Left and Right as well) go a line, stopping at the ends, Home and End
+   go to the first line and the last, and PgUp and PgDn move the text a
+   window, the cursor kept in it; F1, Space and letters do nothing.  Tab
+   and Shift+Tab go between the text and OK, which the arrows leave
+   alone.  Enter or Esc closes the box, and so does Space on OK. */
 void help_box( const char *name )
 {
     int topic = topic_or_missing( name ), rows, top, count, key, row, col, inner;
-    unsigned int first = 0;
+    int line = 0, first = 0, last_first, on_ok = 0;
     char title[80];
 
     if ( topic < 0 ) {
         return;
     }
     count = (int)topics[topic].count;
-    inner = count < 14 ? (count > 1 ? count : 1) : 14;
+    inner = count < HB_ROWS ? (count > 1 ? count : 1) : HB_ROWS;
+    last_first = count > inner ? count - inner : 0;
     rows = inner + 6;
     top = (scr_rows - rows) / 2;
     str_cpy( title, " HELP: " );
@@ -928,16 +948,16 @@ void help_box( const char *name )
         scr_putn( top, (80 - (int)str_len( title )) / 2, title, (int)str_len( title ), pal.menu );
         scr_box( top + 1, 8, top + 2 + inner, 71, pal.menu );
         for ( row = 0; row < inner; row++ ) {
-            if ( first + (unsigned int)row < (unsigned int)count ) {
-                render_line( topics[topic].first + first + (unsigned int)row, &rl, pal.menu );
-                for ( col = 0; col < rl.len && col < 62; col++ ) {
-                    scr_ch( top + 2 + row, 9 + col, rl.ch[col],
+            if ( first + row < count ) {
+                render_line( topics[topic].first + (unsigned int)(first + row), &rl, pal.menu );
+                for ( col = 0; col < rl.len && HB_TEXT + col < 71; col++ ) {
+                    scr_ch( top + 2 + row, HB_TEXT + col, rl.ch[col],
                             rl.attr[col] == pal.help_bold ? pal.menu_hot : rl.attr[col] );
                 }
             }
         }
         if ( count > inner ) {
-            int thumb = (int)(first * (unsigned int)(inner - 3) / (unsigned int)(count - inner));
+            int thumb = first * (inner - 3) / last_first;
             scr_ch( top + 2, 71, 0x18, pal.scroll );
             for ( row = 1; row < inner - 1; row++ ) {
                 scr_ch( top + 2 + row, 71, 0xB0, pal.scroll );
@@ -951,7 +971,11 @@ void help_box( const char *name )
         scr_ch( top + rows - 2, 36, '<', pal.menu_hot );
         scr_put( top + rows - 2, 37, "  OK  ", pal.menu );
         scr_ch( top + rows - 2, 43, '>', pal.menu_hot );
-        scr_cursor( top + rows - 2, 39, CUR_LINE );
+        if ( on_ok ) {
+            scr_cursor( top + rows - 2, 39, CUR_LINE );
+        } else {
+            scr_cursor( top + 2 + line - first, HB_TEXT, CUR_LINE );
+        }
         app_status_wide( " F1=Help   Enter=Execute   Esc=Cancel   Tab=Next Field   Arrow=Next Item" );
         scr_flush();
         key = key_get();
@@ -962,28 +986,71 @@ void help_box( const char *name )
             scr_dump();
             continue;
         }
-        if ( key == K_ENTER || key == K_ESC || key == ' ' ) {
-            break;
-        }
         if ( key == K_MOUSE ) {
             if ( mouse.kind == ME_UP && mouse.row == top + rows - 2 && mouse.col >= 36 && mouse.col <= 43 ) {
                 break;
             }
-            if ( mouse.kind == ME_DOWN && mouse.col == 71 ) {
-                key = mouse.row <= top + 2 ? K_UP : K_DOWN;
-            } else {
-                continue;
+            /* the scroll bar's arrow above the thumb, or below it */
+            if ( mouse.kind == ME_DOWN && mouse.col == 71 && count > inner ) {
+                if ( mouse.row <= top + 2 ) {
+                    if ( first > 0 ) {
+                        first--;
+                    }
+                } else if ( first < last_first ) {
+                    first++;
+                }
+                line = hb_in_window( line, first, inner );
             }
+            continue;
         }
-        if ( (key == K_DOWN || key == K_PGDN) && first + (unsigned int)inner < (unsigned int)count ) {
-            first += key == K_DOWN ? 1 : (unsigned int)inner;
-            if ( first + (unsigned int)inner > (unsigned int)count ) {
-                first = (unsigned int)(count - inner);
+        key &= ~K_SHIFT;                    /* Shift+arrow is the arrow */
+        if ( key == K_ENTER || key == K_ESC || (key == ' ' && on_ok) ) {
+            break;
+        }
+        if ( key == K_TAB || key == K_SHTAB ) {
+            on_ok = !on_ok;
+            continue;
+        }
+        if ( on_ok ) {
+            continue;
+        }
+        switch ( key ) {
+        case K_UP:
+        case K_LEFT:
+            if ( line > 0 ) {
+                line--;
             }
-        } else if ( key == K_UP && first > 0 ) {
-            first--;
-        } else if ( key == K_PGUP ) {
-            first = first > (unsigned int)inner ? first - (unsigned int)inner : 0;
+            break;
+        case K_DOWN:
+        case K_RIGHT:
+            if ( line + 1 < count ) {
+                line++;
+            }
+            break;
+        case K_HOME:
+        case K_CHOME:
+            line = 0;
+            break;
+        case K_END:
+        case K_CEND:
+            line = count > 0 ? count - 1 : 0;
+            break;
+        case K_PGUP:
+            first = first > inner ? first - inner : 0;
+            line = hb_in_window( line, first, inner );
+            break;
+        case K_PGDN:
+            first = first + inner < last_first ? first + inner : last_first;
+            line = hb_in_window( line, first, inner );
+            break;
+        default:
+            break;
+        }
+        /* the text follows the cursor */
+        if ( line < first ) {
+            first = line;
+        } else if ( line >= first + inner ) {
+            first = line - inner + 1;
         }
     }
     app_status( NULL );

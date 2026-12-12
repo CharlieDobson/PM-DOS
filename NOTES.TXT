@@ -41756,3 +41756,44 @@ headless: CHKDSK clean), HD32, PMDOS and PMDOS2 copied, backups
 HELP are QBASIC.EXE in other modes, so their dialog keys are to follow
 the QBasic 1.1 rules measured for QBASIC (after a check on 6.22); F1 in
 HELP's help box is to be measured on 6.22 and matched.
+
+QBASIC'S HELP BOX AND DISK ERRORS
+(2026-12-12; measured on QBasic 1.1 the same way, with a diskette drive
+empty and write-protected; C:\Temp\pmdos-c-apply\LIB2.TXT "QBASIC'S HELP
+BOX AND DISK ERRORS")
+  - The help box (F1 on a dialog, a message or a menu command): the
+cursor starts in the text, on the first line a column in.  The arrows
+go a line and stop at the ends, Home and End go to the first and last
+line, PgUp and PgDn move the text a window.  Tab goes between the text
+and OK; Enter or Esc closes the box, Space only from OK.  The text
+window is 15 lines at most (14 before).
+  - A drive that does not answer no longer brings up DOS's "Abort,
+Retry, Fail?" over the editor or a program: QBASIC.EXE and QBRUN.EXE
+have their own INT 24h handler (the one XARC and TREEVIEW use).  In the
+editor a box of its own says "Device I/O error" (no disk) or
+"Permission denied" (write-protected) over Retry, Cancel and Help.
+Open and Save As ask before moving to the drive, and Cancel leaves the
+dialog as it was; Save, Save As, loading and Make EXE File ask the
+same, and Retry tries again.
+  - QBASIC A:\X.BAS with no disk says the error where DOS's cursor is,
+asks for a key on the bottom line and goes back to DOS, before its own
+screen comes up.
+  - A running program gets an error number: from the editor the
+drive's for every statement (57, 70 write-protected); started by /RUN
+the statement's own (FILES 68), but CHAIN's and RUN's file the drive's.
+QBRUN.EXE does as /RUN does (it stopped at DOS's question before).
+  Left as they were: after a failed Save As and Cancel, QBasic 1.1 puts
+the new name in the title anyway, and the clone keeps the old name.  A
+real empty drive answers "Not ready", which QEMU cannot give; the clone
+calls it 71 "Disk not ready", not measured on QBasic.
+  Found in the kernel and passed on (KERN4): Alt let go during a
+diskette call is lost (Alt stays down afterwards); after INT 24h's
+Fail, KILL and NAME answer other codes than MS-DOS 6.22's; a failed
+rename on a write-protected diskette looks done until the disk is read
+again; and a failed delete there leaves the free space one cluster low.
+  DELIVERED: QBASIC.EXE 308,616, QBRUN.EXE 130,192; BIN byte for byte
+the tested mirror's.  RUNTESTS -All -Update moved RMTEST's free space
+only (three clusters, the two programs' growth), then a plain -All: 134
+x 7.  NLSTESTS all rows ok.  The VM: HD16 patched (QBASIC.EXE and
+QBRUN.EXE; a copy booted headless: CHKDSK clean, TREE, XCOPY, DELTREE,
+MODE, MEM), HD32 and PMDOS2 copied, backups .bak-20261212-0950.

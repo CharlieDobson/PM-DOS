@@ -360,6 +360,20 @@ static void end_run( void );
 static int ask_save( void );
 static void app_exit( void );
 
+/* A file the editor reads or writes would not go: a drive that would not
+   answer is asked about (Retry and Cancel, msg_disk_retry()), any other
+   error said in its own box.  -> 1 for Retry.  The call is made with a
+   sys_crit_since() before it, to forget older drive errors. */
+static int retry_or_say( int rc )
+{
+    int answer = msg_disk_retry();
+
+    if ( answer < 0 ) {
+        msg_box( err_text( rc ), MB_OK, 1 );
+    }
+    return answer > 0;
+}
+
 static int save_program( int ask_name )
 {
     char path[PATH_MAX];
@@ -372,28 +386,27 @@ static int save_program( int ask_name )
             return 0;
         }
     }
-    count = ptext.texts[0]->count;
-    rc = prog_save( path );
-    if ( ptext.texts[0]->count > count ) {
-        /* DECLARE lines went in at the top of the module: its windows
-           keep their places in the text, and a stopped program's lines
-           are not the ones it was compiled from */
-        unsigned int added = ptext.texts[0]->count - count;
-        int i;
-        for ( i = 0; i < 2; i++ ) {
-            if ( views[i].text == 0 ) {
-                views[i].top += added;
-                views[i].line += added;
-                views[i].sel_line += added;
+    do {
+        count = ptext.texts[0]->count;
+        sys_crit_since();
+        rc = prog_save( path );
+        if ( ptext.texts[0]->count > count ) {
+            /* DECLARE lines went in at the top of the module: its windows
+               keep their places in the text, and a stopped program's lines
+               are not the ones it was compiled from */
+            unsigned int added = ptext.texts[0]->count - count;
+            int i;
+            for ( i = 0; i < 2; i++ ) {
+                if ( views[i].text == 0 ) {
+                    views[i].top += added;
+                    views[i].line += added;
+                    views[i].sel_line += added;
+                }
             }
+            app_edited();
         }
-        app_edited();
-    }
-    if ( rc != 0 ) {
-        msg_box( err_text( rc ), MB_OK, 1 );
-        return 0;
-    }
-    return 1;
+    } while ( rc != 0 && retry_or_say( rc ) );
+    return rc == 0;
 }
 
 /* changes not saved: Yes saves, No goes on without, Cancel stops.
@@ -485,15 +498,18 @@ static int load_with_indicator( const char *path )
 
 static int load_program( const char *path )
 {
-    int rc = load_with_indicator( path );
+    int rc;
 
-    if ( rc != 0 ) {
-        /* a file that would not open leaves the program as it was;
-           prog_load() empties it after a failure part way */
-        program_changed_whole();
-        if ( ui_ready ) {
-            msg_box( err_text( rc ), MB_OK, 1 );
+    do {
+        sys_crit_since();
+        rc = load_with_indicator( path );
+        if ( rc != 0 ) {
+            /* a file that would not open leaves the program as it was;
+               prog_load() empties it after a failure part way */
+            program_changed_whole();
         }
+    } while ( rc != 0 && ui_ready && retry_or_say( rc ) );
+    if ( rc != 0 ) {
         return 0;
     }
     ptext.modified = 0;
@@ -1232,13 +1248,16 @@ static void make_exe( void )
     if ( sys_truename( exe, full_exe, TN_SAME ) == 0 && sys_truename( runtime, full_rt, TN_SAME ) == 0
       && str_icmp( full_exe, full_rt ) == 0 ) {
         rc = ERR_ACCESS;                        /* QBRUN.EXE itself is not written over */
+        msg_box( err_text( rc ), MB_OK, 1 );
     } else {
-        rc = write_exe( exe, body, rlen, blob, blen );
+        do {
+            sys_crit_since();
+            rc = write_exe( exe, body, rlen, blob, blen );
+        } while ( rc != 0 && retry_or_say( rc ) );  /* as Save does */
     }
     xfree( blob );
     xfree( body );
     if ( rc != 0 ) {
-        msg_box( err_text( rc ), MB_OK, 1 );
         return;
     }
     if ( answer == ID_MAKEEXIT ) {
@@ -2024,6 +2043,42 @@ static void run_editor( const char *file )
     sys_exit( sys_exec( comspec ? comspec : sys_shell(), tail, NULL ) == 0 ? 0 : 1 );
 }
 
+/* The program named on the command line, on a drive that will not answer:
+   QBasic 1.1 says the error where DOS's cursor is, asks for a key at the
+   foot of the screen, takes the request away again and goes back to DOS,
+   exit code 0, with or without /RUN - before its own screen comes up. */
+static void start_drive_check( const char *file )
+{
+    static const char prompt[] = "Press any key to continue";
+    char blank[sizeof( prompt )];
+    const char *text;
+    uint16_t attr;
+    int crit, key;
+
+    sys_crit_since();                           /* none left from before */
+    sys_get_attr( file, &attr );
+    crit = sys_crit_since();
+    if ( crit == 0 ) {
+        return;
+    }
+    text = err_message( qb_error_of( crit ) );
+    if ( con_page_cells( 0 ) == NULL ) {
+        say( text );                            /* no room for the screen's copy */
+        sys_exit( 0 );
+    }
+    con_write( text, str_len( text ) );
+    con_end_prompt( prompt );
+    sys_cursor( con_rows() - 1, 0 );            /* at the request's start, measured */
+    do {
+        key = key_get();
+    } while ( key == K_TICK || key == K_ALTTAP || key == K_DUMP || key == K_MOUSE );
+    mem_set( blank, ' ', sizeof( prompt ) - 1 );
+    blank[sizeof( prompt ) - 1] = 0;
+    con_end_prompt( blank );
+    con_exit();                                 /* the cursor after the error's words */
+    sys_exit( 0 );
+}
+
 void qbasic_main( void )
 {
     char file[PATH_MAX];
@@ -2046,6 +2101,9 @@ void qbasic_main( void )
     }
     con_capture_dos();
     key_init();
+    if ( has_file ) {
+        start_drive_check( file );
+    }
     scr_init( opt_lines );
     mouse_init();
     imm_doc = doc_new();
@@ -2081,7 +2139,9 @@ void qbasic_main( void )
     app_layout();
     if ( opt_run && has_file ) {
         frame();
+        file_own_errors = 1;                    /* QBasic 1.1's /RUN: FILE.C */
         run_program( GO_RUN, 1 );
+        file_own_errors = 0;
         opt_run = 0;
     } else if ( !has_file ) {
         frame();

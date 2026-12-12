@@ -254,12 +254,14 @@ void  app_set_bar_hot( int hot );   /* the menu bar's letters, Alt held */
 #define MB_OK           1
 #define MB_YESNOCANCEL  3
 #define MB_OKCANCEL     4
+#define MB_RETRYCANCEL  5
 #define ID_OK           1
 #define ID_CANCEL       2
 #define ID_YES          3
 #define ID_NO           4
 #define ID_HELP         5
 #define ID_MAKEEXIT     6       /* Make EXE File: Make EXE and Exit */
+#define ID_RETRY        7
 
 int   menu_run( int key );          /* F10, Alt, Alt+letter -> a command or 0 */
 void  menu_draw_bar( int selected, int show_hot, int lit );
@@ -267,6 +269,7 @@ int   msg_box( const char *text, int buttons, int help );
 extern int msg_about_row;   /* the screen row of the line the next box is an error about */
 int   msg_box2( const char *line1, const char *line2, int buttons, int help );
 int   msg_box_lines( const char *const *lines, int count, int buttons, int help );
+int   msg_disk_retry( void );       /* a drive that would not answer: -1 none, 1 Retry, 0 Cancel */
 
 enum { CT_LABEL, CT_EDIT, CT_CHECK, CT_RADIO, CT_LIST, CT_BUTTON, CT_TEXT, CT_FRAME, CT_SAMPLE };
 

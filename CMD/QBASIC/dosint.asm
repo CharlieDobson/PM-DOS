@@ -51,6 +51,14 @@ D32STACK        equ     10000h          ; 64K: the compiler's expressions
         public  _break_handler
         D32C_BREAK_NONE
 
+; INT 24h: a drive that will not answer is failed and written down, never
+; the shell's "Abort, Retry, Fail?" over the editor or a program's screen.
+; SYS_D32.C's sys_crit_error and sys_crit_since read what was written:
+; the IDE asks Retry or Cancel in a box of its own, a running program
+; gets QBasic's error.
+        public  _crit_handler
+        D32C_CRIT_NOTE
+
 ; void vid_put( unsigned long selector, unsigned long offset,
 ;               const void *src, unsigned long len )
 ; "len" bytes from the program's memory to the frame buffer.
@@ -67,6 +75,14 @@ D32STACK        equ     10000h          ; 64K: the compiler's expressions
 
         .data
 saved_esp       dd      0
+        public  _crit_hits
+        public  _crit_drive
+        public  _crit_flags
+        public  _crit_code
+_crit_hits      dd      0               ; critical errors failed so far
+_crit_code      dw      0               ; the last one's: DI, AL and AH
+_crit_drive     db      0
+_crit_flags     db      0
 
 ; THE LAST BYTES OF THE IMAGE, so that wlink writes the BSS out as
 ; zeroes to reach them (the link orders class D32END after BSS) and the

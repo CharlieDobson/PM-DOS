@@ -269,6 +269,56 @@ static int change_to( const char *where )
     return sys_chdir( path ) == 0;
 }
 
+/* Another directory or drive made current, and read once to see that it
+   answers.  A drive that will not is asked about over the dialog, as
+   QBasic 1.1 asks (msg_disk_retry()): Retry tries again, Cancel goes back to
+   the directory the dialog shows, its lists, name and focus as they were.
+   -> 1 moved, 0 not (no such directory), -1 Cancel */
+static int enter_dir( DLG *dlg, const char *where )
+{
+    FDATA *fd = (FDATA *)dlg->data;
+    FINDREC rec;
+    uint32_t handle;
+    int moved, answer;
+
+    for ( ;; ) {
+        sys_crit_since();                       /* none left from before */
+        moved = change_to( where );
+        if ( moved && sys_find_first( "*.*", ATTR_DIR, &rec, &handle ) == 0 ) {
+            sys_find_close( handle );
+        }
+        answer = msg_disk_retry();
+        if ( answer < 0 ) {
+            return moved;
+        }
+        if ( answer == 0 ) {
+            change_to( fd->dirtext );
+            return -1;
+        }
+    }
+}
+
+/* A typed name's attributes, a drive that will not answer asked about as
+   enter_dir() asks.  -> 0 found, 1 not there, -1 Cancel */
+static int name_attr( const char *name, uint16_t *attr )
+{
+    int answer;
+
+    for ( ;; ) {
+        sys_crit_since();                       /* none left from before */
+        if ( sys_get_attr( name, attr ) == 0 ) {
+            return 0;
+        }
+        answer = msg_disk_retry();
+        if ( answer < 0 ) {
+            return 1;
+        }
+        if ( answer == 0 ) {
+            return -1;
+        }
+    }
+}
+
 /* The entry chosen in a list, into the name field as QBasic 1.1 puts it:
    a file by its name; a directory as "SUB1\" and a drive as "C:", each
    with the pattern after it in Open ("SUB1\*.BAS", "C:*.BAS"). */
@@ -308,70 +358,79 @@ static int has_wild( const char *name )
 static int file_activate( DLG *dlg, int ctl )
 {
     FDATA *fd = (FDATA *)dlg->data;
+    char where[PATH_MAX];
+    const char *pattern;
     uint16_t attr;
     char *last;
     unsigned int len;
-    int dir_named;
+    int dir_named, moved, found = 1;
 
     if ( dlg->ctl[ctl].type == CT_BUTTON && dlg->ctl[ctl].id == ID_CANCEL ) {
         return ID_CANCEL;
     }
+    dlg->stay = 1;                              /* not OK yet, but for a file named */
     if ( ctl == fd->dirs_ctl && dlg->ctl[ctl].sel >= 0 && dlg->ctl[ctl].sel < fd->dirs.count ) {
-        if ( change_to( fd->dirs.item[dlg->ctl[ctl].sel] ) ) {
+        if ( enter_dir( dlg, fd->dirs.item[dlg->ctl[ctl].sel] ) > 0 ) {
             file_moved( dlg );
         }
-        dlg->stay = 1;                          /* another directory: not OK yet */
         return 0;
     }
     if ( ctl == fd->files_ctl || ctl == fd->dirs_ctl ) {
         file_changed( dlg, ctl );               /* nothing chosen: the name as it is */
     }
     if ( fd->name[0] == 0 ) {
-        dlg->stay = 1;
         return 0;
     }
+    /* The field is left as typed until the drive has answered: a Cancel
+       in the box about the drive keeps it so, as QBasic 1.1's does. */
     if ( has_wild( fd->name ) ) {
+        where[0] = 0;
         last = str_rchr( fd->name, '\\' );
         if ( last ) {
-            str_cpyn( fd->pattern, last + 1, sizeof( fd->pattern ) );
-            if ( last == fd->name + 2 && fd->name[1] == ':' ) {
-                last[1] = 0;                    /* C:\*.BAS: the root, not C:'s directory */
-            } else {
-                *last = 0;
+            pattern = last + 1;
+            len = (unsigned int)(last - fd->name);
+            if ( len == 0 || (len == 2 && fd->name[1] == ':') ) {
+                len++;                          /* \*.BAS, C:\*.BAS: the root, not C:'s directory */
             }
-            change_to( fd->name[0] ? fd->name : "\\" );
+            str_cpyn( where, fd->name, len + 1 );
         } else if ( fd->name[1] == ':' ) {
-            char drive[3];
-            drive[0] = fd->name[0];
-            drive[1] = ':';
-            drive[2] = 0;
-            change_to( drive );
-            str_cpyn( fd->pattern, fd->name + 2, sizeof( fd->pattern ) );
+            pattern = fd->name + 2;
+            str_cpyn( where, fd->name, 3 );
         } else {
-            str_cpyn( fd->pattern, fd->name, sizeof( fd->pattern ) );
+            pattern = fd->name;
         }
+        if ( where[0] && enter_dir( dlg, where ) < 0 ) {
+            return 0;
+        }
+        str_cpyn( fd->pattern, pattern, sizeof( fd->pattern ) );
         file_moved( dlg );
-        dlg->stay = 1;
         return 0;
     }
     /* a directory: "SUB1", "C:", or one ending in "\" as the list puts
        it there ("SUB1\", "..\"), the "\" dropped but for the root's */
-    len = str_len( fd->name );
-    dir_named = fd->name[len - 1] == '\\' || fd->name[len - 1] == '/';
-    if ( dir_named && len > 1 && fd->name[len - 2] != ':' ) {
-        fd->name[len - 1] = 0;
+    str_cpyn( where, fd->name, sizeof( where ) );
+    len = str_len( where );
+    dir_named = where[len - 1] == '\\' || where[len - 1] == '/';
+    if ( dir_named && len > 1 && where[len - 2] != ':' ) {
+        where[len - 1] = 0;
     }
-    if ( dir_named || (len == 2 && fd->name[1] == ':')
-         || (sys_get_attr( fd->name, &attr ) == 0 && (attr & ATTR_DIR)) ) {
-        if ( change_to( fd->name ) ) {
-            file_moved( dlg );
+    if ( !dir_named && !(len == 2 && where[1] == ':') ) {
+        found = name_attr( where, &attr );
+        if ( found < 0 ) {
+            return 0;
         }
-        dlg->stay = 1;
+    }
+    if ( dir_named || (len == 2 && where[1] == ':') || (found == 0 && (attr & ATTR_DIR)) ) {
+        moved = enter_dir( dlg, where );
+        if ( moved > 0 ) {
+            file_moved( dlg );
+        } else if ( moved == 0 ) {
+            str_cpy( fd->name, where );         /* no such directory: the name as it went */
+        }
         return 0;
     }
     if ( !make_path( fd->name, fd->result ) ) {
         msg_box( "Bad file name", MB_OK, 1 );   /* too long a path */
-        dlg->stay = 1;
         return 0;
     }
     /* a name with no extension is a .BAS file */
@@ -379,7 +438,6 @@ static int file_activate( DLG *dlg, int ctl )
     if ( str_chr( last ? last : fd->result, '.' ) == NULL
       && !str_catn( fd->result, ".BAS", sizeof( fd->result ) ) ) {
         msg_box( "Bad file name", MB_OK, 1 );
-        dlg->stay = 1;
         return 0;
     }
     /* a directory that is not there is said over the dialog, which stays
@@ -392,7 +450,6 @@ static int file_activate( DLG *dlg, int ctl )
         str_cpyn( dir, fd->result, (unsigned int)(last - fd->result) + 1 );
         if ( sys_get_attr( dir, &attr ) != 0 || !(attr & ATTR_DIR) ) {
             msg_box( err_text( ERR_NOPATH ), MB_OK, 1 );
-            dlg->stay = 1;
             return 0;
         }
     }

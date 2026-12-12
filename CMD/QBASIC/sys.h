@@ -37,6 +37,7 @@
 #define ERR_NOTREADY    21
 #define ERR_SHARE       32
 #define ERR_EXISTS      80
+#define ERR_FAIL24      83      /* 59h: the call was failed in INT 24h */
 #define ERR_TOOLONG     206     /* a name or path longer than the room for it */
 
 #ifdef PATH_MAX
@@ -45,6 +46,8 @@
 #define PATH_MAX        260
 
 int          sys_init( void );
+int          sys_crit_error( void );        /* after a failed call: 19 + INT 24h's code, or 0 */
+int          sys_crit_since( void );        /* any since the last told: 19 + the code, or 0 */
 const char  *sys_environment( void );       /* the block itself */
 int          sys_fpu_present( void );
 int          sys_exec( const char *program, const char *tail, const char *env ); /* DOS error; env NULL: QBasic's own */
