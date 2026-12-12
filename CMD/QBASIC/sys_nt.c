@@ -131,6 +131,18 @@ int sys_init( void )
     return 0;
 }
 
+/* Windows asks nobody about a drive that will not answer: the call's own
+   error is the error */
+int sys_crit_error( void )
+{
+    return 0;
+}
+
+int sys_crit_since( void )
+{
+    return 0;
+}
+
 const char *sys_cmdline( void )
 {
     return cmdline_tail;

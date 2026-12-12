@@ -82,6 +82,8 @@ enum {
 };
 
 const char *err_message( int code );        /* "Overflow"... */
+int         qb_error_of( int rc );          /* a DOS error as QBasic's number (FILE.C) */
+int         qb_crit_or( int code );         /* a call just failed: the drive's error, else code */
 
 /* ------------------------------------------------------------------ */
 /* string values                                                       */
@@ -644,6 +646,8 @@ void  con_newline( void );
 int   con_col( void );              /* 1-based, as POS(0) */
 int   con_row( void );
 int   con_width( void );
+int   con_rows( void );             /* the output screen's lines */
+uint16_t *con_page_cells( int page );   /* a text page's cells, NULL if it has none */
 void  con_flush( void );            /* what changed, onto the screen */
 void  con_show( void );             /* the whole output screen, again */
 void  con_exit( void );             /* ...as DOS gets it back */
@@ -703,6 +707,7 @@ int   file_flush_all( void );
 void  file_raise( int rc );           /* rc not 0: its error */
 void  file_reset_state( void );
 extern const char *chain_ext;         /* CHAIN's and RUN's file with no extension: ".BAS" */
+extern int file_own_errors;           /* 1: a drive that will not answer is the call's own error (/RUN, QBRUN) */
 
 /* the machine the run sees: the first megabyte as QBasic's programs
    expect it */
