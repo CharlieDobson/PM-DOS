@@ -191,6 +191,8 @@ static const char *dirs_item( DLG *dlg, int index )
     return index < fd->dirs.count ? fd->dirs.item[index] : "";
 }
 
+/* the lists afresh, nothing chosen in them: as in DOS 7's EDIT the
+   first arrow in a list chooses its first entry */
 static void refresh( DLG *dlg, int with_files )
 {
     FDATA *fd = (FDATA *)dlg->data;
@@ -198,11 +200,11 @@ static void refresh( DLG *dlg, int with_files )
     fill_lists( fd, with_files );
     if ( fd->files_ctl >= 0 ) {
         dlg->ctl[fd->files_ctl].count = fd->files.count;
-        dlg->ctl[fd->files_ctl].sel = 0;
+        dlg->ctl[fd->files_ctl].sel = -1;
         dlg->ctl[fd->files_ctl].top = 0;
     }
     dlg->ctl[fd->dirs_ctl].count = fd->dirs.count;
-    dlg->ctl[fd->dirs_ctl].sel = 0;
+    dlg->ctl[fd->dirs_ctl].sel = -1;
     dlg->ctl[fd->dirs_ctl].top = 0;
 }
 
@@ -231,12 +233,18 @@ static int change_to( const char *where )
     return sys_chdir( path ) == 0;
 }
 
+/* a list's entry is chosen: not none, and in the list */
+static int chosen( const CTL *list )
+{
+    return list->sel >= 0 && list->sel < list->count;
+}
+
 static void file_changed( DLG *dlg, int ctl )
 {
     FDATA *fd = (FDATA *)dlg->data;
     CTL *name = &dlg->ctl[1];
 
-    if ( ctl == fd->files_ctl && fd->files.count ) {
+    if ( ctl == fd->files_ctl && chosen( &dlg->ctl[ctl] ) ) {
         str_cpyn( fd->name, fd->files.item[dlg->ctl[ctl].sel], sizeof( fd->name ) );
         name->caret = (int)str_len( fd->name );
         name->fresh = 1;
@@ -260,7 +268,7 @@ static int file_activate( DLG *dlg, int ctl )
         return ID_CANCEL;
     }
     if ( ctl == fd->dirs_ctl ) {
-        if ( fd->dirs.count && change_to( fd->dirs.item[dlg->ctl[ctl].sel] ) ) {
+        if ( chosen( &dlg->ctl[ctl] ) && change_to( fd->dirs.item[dlg->ctl[ctl].sel] ) ) {
             refresh( dlg, with_files );
         }
         return 0;

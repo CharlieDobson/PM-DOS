@@ -1,8 +1,11 @@
 /*
  * UI.C - EDIT's menus and its ui_look.  The menu bar, the menus,
  * dialog boxes and message boxes are CMD\LIB\UI.C's (UI.H), which
- * began as this file and is shared with HELP, PMD and DOSSHELL; EDIT's
- * way is that file's own, so ui_look changes nothing but builds the
+ * began as this file and is shared with HELP, PMD and DOSSHELL.  The
+ * model is DOS 7's EDIT, measured there: the bar's first title in
+ * column 3, its letters unlit while a menu is pulled down and the
+ * hidden cursor on the title or item lit; in a dialog the arrows go by
+ * where the controls are (UI_ARROWS_PLACE).  ui_look also builds the
  * View menu's list of open files.
  */
 #include "edit.h"
@@ -103,7 +106,7 @@ static void dialog_help( DLG *dlg )
 }
 
 const UISTYLE ui_look = {
-    0,
+    UI_BAR_INSET | UI_BAR_HOT_OFF | UI_BAR_CARET | UI_ARROWS_PLACE,
     menus, NMENUS, 0,
     "F1=Help   Enter=Execute   Esc=Cancel   Tab=Next Field   Arrow=Next Item",
     { &pal.menu, &pal.menu_hot, &pal.menu_sel, &pal.menu_sel_hot, &pal.menu_off,

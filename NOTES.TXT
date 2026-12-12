@@ -41929,3 +41929,42 @@ the old file byte for byte).  RUNTESTS -All 134 x 7 with no baseline
 moved; NLSTESTS all rows ok.  The VM: HD16 patched (HELP.EXE,
 HELP.HLP; a copy booted headless: CHKDSK clean, TREE, XCOPY, DELTREE,
 MODE, MEM), HD32 and PMDOS2 copied, backups .bak-20261212-1206.
+
+EDIT'S KEYS AS DOS 7'S, HELP'S LOOK AS 6.22'S, PMD'S KEYS AS MSD'S
+(2026-12-12; Charlie chose DOS 7's EDIT for EDIT's keys; measured in
+headless QEMU on DOS 7's EDIT, MS-DOS 6.22's HELP and MSD.EXE 2.11;
+C:\Temp\pmdos-c-apply\LIB3.TXT "EDIT AS DOS 7, HELP'S LOOK, PMD")
+  - EDIT's dialog keys follow DOS 7's EDIT (CMD\LIB UI_ARROWS_PLACE):
+Up and Down go to the nearest control above or below that shares a
+column, Left and Right along a row of buttons or between lists side by
+side, option buttons by row and column, and Home and End do nothing on
+a button or a check box.  The rule fits all 176 readings of DOS 7's
+EDIT and 160 of 160 on the clone's own layouts.  Open's and Save As's
+lists start with nothing chosen; the first arrow chooses the first
+entry.  EDIT's bar starts at column 3, its letters go out while a menu
+is pulled down, and the hidden cursor sits on the title or item lit.
+  - HELP looks as 6.22's: the bar at column 3, a line in the File and
+Help menus, Search and Help 28 wide, Find, Print and Printer Setup at
+6.22's sizes with a line over their buttons, a frame round each field,
+Print's "Filename:" greyed while the printer is chosen, message box
+buttons 8 wide, the default's < > lit under a box Enter opened, a
+command's menu title lit while its boxes are up, and the cursor at 0,0
+while the bar is active (CMD\LIB UI_BAR_INSET, UI_BAR_HOLD,
+UI_BAR_HOME, UI_FIELD_BOX, UI_MSG_WIDE; MENU's new width).  20 of 27
+readings as 6.22's (4 before); the rest are F10, the topic text and one
+timing reading.
+  - PMD's dialog keys as MSD's: the arrows, Home and End do nothing on a
+button or a check box, option groups go round, and a command's menu
+title stays lit while it runs.  A dialog opened with the focus on an
+option that is not chosen now starts on the chosen one (CMD\LIB, all
+programs).  PMD's own test DISK\PMD4.KEY moved between check boxes with
+Down, so its report came out empty; TOOLS\MKPMDKEYS.PL now writes Tab.
+  DELIVERED: EDIT.EXE 67,548, HELP.EXE 42,665, PMD.EXE 79,025,
+DOSSHELL.EXE 108,835, DEFRAG.EXE 69,849 and SCANDISK.EXE 88,741 (the
+last three through CMD\LIB only); BIN byte for byte the tested
+mirror's.  RUNTESTS -All -Update moved RMTEST's free space only (6889h
+to 6881h, the programs' growth), then a plain -All: 134 x 7.  NLSTESTS all rows ok.  The VM: HD16 patched (the
+six programs, TESTS\PMD4.KEY, and QBASIC.HLP with the SUBs topic's new
+Delete line, which goes into the tree with the next QBASIC round; a
+copy booted headless: CHKDSK clean, TREE, XCOPY, DELTREE, MODE, MEM),
+HD32, PMDOS, PMDOS2 and TESTS copied, backups .bak-20261212-1403.

@@ -3,9 +3,12 @@
  * in.  The menu bar, the menus, dialog boxes and message boxes are
  * CMD\LIB\UI.C's (UI.H), EDIT's machinery shared with EDIT, HELP and
  * DOSSHELL.  PMD's way: the File menu is built when it opens, with the
- * files there are to look at in its middle; the arrows walk check boxes
- * as well as buttons; and there is no help to ask for.  A dialog's
- * CT_CUSTOM control - the memory map - draws itself.
+ * files there are to look at in its middle; and there is no help to ask
+ * for.  The keys in a dialog are MSD's, measured on MS-DOS 6.22's: the
+ * arrows, Home and End do nothing on a button or a check box, option
+ * buttons go round their group; and a command's menu title stays lit
+ * while the command runs.  A dialog's CT_CUSTOM control - the memory
+ * map - draws itself.
  *
  * A PAGE'S WINDOW (text_window) is sized to the text it is given, and
  * scrolls when the text is longer or wider than the screen allows.
@@ -81,7 +84,7 @@ static int menu_items( int menu, const MITEM **items )
 }
 
 const UISTYLE ui_look = {
-    UI_ARROWS_CHECKS,
+    UI_BUTTON_STILL | UI_RADIO_ROUND | UI_BAR_HOLD,
     menus, NMENUS, 0,
     "Enter=Execute   Esc=Cancel   Tab=Next Field   Arrow=Next Item",
     { &pal.menu, &pal.menu_hot, &pal.menu_sel, &pal.menu_sel_hot, &pal.menu_off,
