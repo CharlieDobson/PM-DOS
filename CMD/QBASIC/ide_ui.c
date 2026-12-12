@@ -1360,6 +1360,10 @@ int msg_box_lines( const char *const *lines, int count, int buttons, int help )
         labels[0] = "  OK  ";   ids[0] = ID_OK;
         labels[1] = "Cancel";   ids[1] = ID_CANCEL;
         nbtn = 2;
+    } else if ( buttons == MB_RETRYCANCEL ) {
+        labels[0] = "&Retry";   ids[0] = ID_RETRY;     /* QBasic 1.1's: R retries, C does nothing */
+        labels[1] = "Cancel";   ids[1] = ID_CANCEL;
+        nbtn = 2;
     } else {
         labels[0] = "  OK  ";   ids[0] = ID_OK;
         nbtn = 1;
@@ -1431,4 +1435,27 @@ int msg_box2( const char *line1, const char *line2, int buttons, int help )
 int msg_box( const char *text, int buttons, int help )
 {
     return msg_box2( text, NULL, buttons, help );
+}
+
+/* After the editor's own file calls: a drive that would not answer since
+   the last asking (SYS_D32.C), said as QBasic 1.1 says one - the error's
+   words over a Retry and Cancel box ("Device I/O error" for no disk,
+   "Permission denied" for a write-protected one).  A caller asks once
+   before its calls, to forget older ones.  -> -1 none, 1 Retry, 0 Cancel */
+int msg_disk_retry( void )
+{
+    int crit = sys_crit_since();
+
+    if ( crit == 0 ) {
+        return -1;
+    }
+    if ( msg_box( err_message( qb_error_of( crit ) ), MB_RETRYCANCEL, 1 ) != ID_RETRY ) {
+        return 0;
+    }
+    /* the box left on the screen and the cursor hidden while the drive
+       is tried again, as QBasic 1.1 shows a retry (measured); the next
+       box or the dialog's next drawing takes the box away */
+    scr_cursor( 0, 0, CUR_HIDE );
+    scr_flush();
+    return 1;
 }
