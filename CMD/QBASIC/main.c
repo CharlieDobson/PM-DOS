@@ -57,7 +57,7 @@ const char *err_text( int rc )
     case ERR_NOFILE:    return "File not found";
     case ERR_NOPATH:    return "Path not found";
     case ERR_NOHANDLES: return "Too many files";
-    case ERR_ACCESS:    return "Permission denied";
+    case ERR_ACCESS:    return "Path/File access error";    /* QBasic 1.1's, saving over a read-only file */
     case ERR_BADDRIVE:  return "Bad file name";
     case ERR_DISKFULL:  return "Disk full";
     case 19:            return "Disk write-protected";
@@ -588,6 +588,7 @@ static void show_place( int text, unsigned int line, int col, int len, int selec
 static void show_compile_error( const CERR *err )
 {
     show_place( err->text, err->line, err->col, err->len > 0 ? err->len : 1, 1 );
+    msg_about_row = view_screen_row( &views[active] );
     msg_box( err->msg, MB_OK, 1 );
     views[active].sel = 0;
     show_place( err->text, err->line, err->col, 0, 0 );
@@ -788,6 +789,7 @@ static void run_program( int how, int fresh )
             loc = &prog->locs[vm.fatal_stmt];
             show_place( loc->text, loc->line, loc->col, loc->len, 1 );
         }
+        msg_about_row = view_screen_row( &views[active] );
         msg_box( err_message( vm.fatal ), MB_OK, 1 );
         views[active].sel = 0;
         show_stop();
@@ -1406,9 +1408,18 @@ void app_command( int cmd )
         }
         break;
     case CMD_OPEN:
-        if ( ask_save() && dlg_open( path ) ) {
-            end_run();
-            load_program( path );
+        /* QBasic 1.1's order: the file chosen first; one that is not
+           there is said so, and only for one that is is the question
+           about the changes asked, before it is loaded */
+        if ( dlg_open( path ) ) {
+            uint16_t attr;
+
+            if ( sys_get_attr( path, &attr ) != 0 ) {
+                msg_box( err_text( ERR_NOFILE ), MB_OK, 1 );
+            } else if ( ask_save() ) {
+                end_run();
+                load_program( path );
+            }
         }
         break;
     case CMD_SAVE:

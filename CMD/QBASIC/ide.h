@@ -188,6 +188,7 @@ void  view_sel_range( VIEW *view, POS *from, POS *to );
 int   view_has_sel( VIEW *view );
 void  view_keep_visible( VIEW *view );
 int   view_text_rows( VIEW *view );
+int   view_screen_row( VIEW *view );    /* the screen row the cursor's line is on */
 POS   view_pos( VIEW *view );
 void  view_delete_sel( VIEW *view );
 int   view_insert_text( VIEW *view, const char *text, unsigned int len );
@@ -262,6 +263,7 @@ void  app_set_bar_hot( int hot );   /* the menu bar's letters, Alt held */
 int   menu_run( int key );          /* F10, Alt, Alt+letter -> a command or 0 */
 void  menu_draw_bar( int selected, int show_hot, int lit );
 int   msg_box( const char *text, int buttons, int help );
+extern int msg_about_row;   /* the screen row of the line the next box is an error about */
 int   msg_box2( const char *line1, const char *line2, int buttons, int help );
 int   msg_box_lines( const char *const *lines, int count, int buttons, int help );
 
@@ -298,9 +300,11 @@ typedef struct DLG {
     void (*changed)( struct DLG *dlg, int ctl );
     int  (*activate)( struct DLG *dlg, int ctl );
     int   stay;             /* set by activate: Enter was used up, the dialog stays */
+    int   placed;           /* top is this screen's row already: not a 25-line layout */
 } DLG;
 
 int   dlg_run( DLG *dlg );
+int   dlg_top( int top25, int rows );   /* a box's top row on this screen */
 void  dlg_draw( DLG *dlg );
 void  ui_push( DLG *dlg );
 void  ui_pop( void );

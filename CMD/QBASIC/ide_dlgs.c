@@ -341,6 +341,20 @@ static int file_activate( DLG *dlg, int ctl )
         dlg->stay = 1;
         return 0;
     }
+    /* a directory that is not there is said over the dialog, which stays
+       for the name to be put right - QBasic 1.1's Open and Save As; a
+       missing file is the caller's to say, the dialog gone */
+    last = str_rchr( fd->result, '\\' );
+    if ( last != NULL && last > fd->result + 2 ) {
+        char dir[PATH_MAX];
+
+        str_cpyn( dir, fd->result, (unsigned int)(last - fd->result) + 1 );
+        if ( sys_get_attr( dir, &attr ) != 0 || !(attr & ATTR_DIR) ) {
+            msg_box( err_text( ERR_NOPATH ), MB_OK, 1 );
+            dlg->stay = 1;
+            return 0;
+        }
+    }
     return ID_OK;
 }
 
@@ -899,6 +913,7 @@ static int ask_change( void )
 {
     CTL ctl[5];
     DLG dlg;
+    int row;
 
     mem_set( &dlg, 0, sizeof( dlg ) );
     put( &ctl[0], CT_TEXT, 1, 1, 0, "" );
@@ -907,7 +922,14 @@ static int ask_change( void )
     button( &ctl[3], 3, 28, " Cancel ", ID_CANCEL, 0 );
     button( &ctl[4], 3, 41, " &Help ", ID_HELP, 0 );
     dlg.title = "Change";
+    /* at the foot of the screen, unless the match is on one of its rows:
+       then near the top - QBasic 1.1's, on 25 and 50 lines alike */
     dlg.top = scr_rows - 6;
+    row = view_screen_row( app_view() );
+    if ( row >= dlg.top && row < dlg.top + 5 ) {
+        dlg.top = dlg_top( 2, 5 );
+    }
+    dlg.placed = 1;
     dlg.left = 13;
     dlg.rows = 5;
     dlg.cols = 53;

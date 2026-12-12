@@ -43,6 +43,11 @@ int view_text_rows( VIEW *view )
     return rows > 0 ? rows : 1;
 }
 
+int view_screen_row( VIEW *view )
+{
+    return view->row + 1 + (int)(view->line - view->top);
+}
+
 static LINE *cur_line( VIEW *view )
 {
     return doc_line( view->doc, view->line );
@@ -644,6 +649,7 @@ int view_leave_line( VIEW *view )
         view->line = line;
         view->col = doc_col_of( view->doc, ln, (unsigned int)(err.col + (err.len > 0 ? err.len : 1)) );
         view_keep_visible( view );
+        msg_about_row = view_screen_row( view );
         msg_box( err.msg, MB_OK, 1 );
         view->sel = 0;
         view->col = doc_col_of( view->doc, ln, (unsigned int)err.col );
@@ -1276,10 +1282,18 @@ static int edit_key( VIEW *view, int key )
 int view_key( VIEW *view, int key )
 {
     unsigned int old_line = view->line, now_line, now_col, now_want;
-    int was_dirty = view->dirty, done;
+    int was_dirty = view->dirty, done, split;
     DOC *old_doc = view->doc;
 
+    /* Enter with text after the cursor splits the line, and QBasic 1.1
+       checks neither half then, nor when the cursor goes over it later:
+       a bad half is said only when the program runs (measured) */
+    split = key == K_ENTER && !view_has_sel( view ) && view_pos( view ).col < cur_line( view )->len;
     done = edit_key( view, key );
+    if ( split && view->line != old_line ) {
+        view->dirty = 0;
+        return done;
+    }
     if ( view->doc != old_doc || !was_dirty || view->line == old_line ) {
         return done;
     }
