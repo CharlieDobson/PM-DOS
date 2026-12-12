@@ -164,7 +164,22 @@ try {
         while ( -not $proc.HasExited -and ( ( Get-Date ) - $start ).TotalSeconds -lt $Seconds ) {
             Start-Sleep -Seconds 2
             $printed = ''
-            try { $printed = [IO.File]::ReadAllText( $Lpt ) } catch { }
+            # Read with the file left open to writers: DOSBox-X closes its
+            # printer file after half a second of quiet and opens it again
+            # for the next byte, and ReadAllText's read-only share made
+            # that open fail while a read was in progress - the guest then
+            # got "Not ready writing device PRN" and sat at the question
+            # until the time ran out (2026-12-12: 1 run in 21 with the
+            # images on the network share, never with this read).
+            $fs = $null
+            try {
+                $fs = [IO.File]::Open( $Lpt, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite )
+                $sr = New-Object IO.StreamReader( $fs )
+                $printed = $sr.ReadToEnd()
+            } catch {
+            } finally {
+                if ( $fs ) { $fs.Dispose() }
+            }
             if ( $printed.Contains( $Until ) ) {
                 Start-Sleep -Seconds 2
                 if ( -not $proc.HasExited ) { $proc.Kill() }

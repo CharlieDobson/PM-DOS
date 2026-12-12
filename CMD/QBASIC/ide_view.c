@@ -72,21 +72,44 @@ static unsigned int snap( VIEW *view, unsigned int line, unsigned int col )
     return index < text->len ? doc_col_of( view->doc, text, index ) : col;
 }
 
-/* the window follows the cursor: a line at a time up and down, and
-   across in a jump that leaves the cursor well inside it */
+/* The window follows the cursor as QBasic 1.1's does (measured: LIB2's
+   QBASIC'S VIEW KEYS).  A cursor that has gone out of the window by
+   less than a quarter of the window's rows - or of its 78 columns -
+   has the window move just far enough to show it, on the edge it went
+   out at; one that has gone further, up or down, left or right, is
+   put a quarter of the window in from the top, or from the left.  So
+   Down on the last row scrolls a line, and Ctrl+End from the top of a
+   long program shows the end on row 4 of 18. */
 void view_keep_visible( VIEW *view )
 {
-    int rows = view_text_rows( view );
+    unsigned int rows = (unsigned int)view_text_rows( view );
+    unsigned int quarter = rows / 4, across = TEXT_COLS / 4;
 
     if ( view->line < view->top ) {
-        view->top = view->line;
-    } else if ( view->line >= view->top + (unsigned int)rows ) {
-        view->top = view->line - (unsigned int)rows + 1;
+        if ( view->top - view->line < quarter ) {
+            view->top = view->line;
+        } else {
+            view->top = view->line > quarter ? view->line - quarter : 0;
+        }
+    } else if ( view->line >= view->top + rows ) {
+        if ( view->line - (view->top + rows) + 1 < quarter ) {
+            view->top = view->line - rows + 1;
+        } else {
+            view->top = view->line > quarter ? view->line - quarter : 0;
+        }
     }
     if ( view->col < view->left ) {
-        view->left = view->col > 58 ? view->col - 58 : 0;
+        if ( view->left - view->col < across ) {
+            view->left = view->col;
+        } else {
+            view->left = view->col > across ? view->col - across : 0;
+        }
     } else if ( view->col >= view->left + TEXT_COLS ) {
-        view->left = view->col - 19;
+        if ( view->col - (view->left + TEXT_COLS) + 1 < across ) {
+            view->left = view->col - TEXT_COLS + 1;
+        } else {
+            view->left = view->col - across;
+        }
     }
 }
 
@@ -756,20 +779,29 @@ static int move_key( VIEW *view, int key )
         col = line_end( view, line );
         keep_want = 0;
         break;
+    /* A page is the window's height, and the cursor goes with it, as in
+       QBasic 1.1: PgUp does nothing with the first line at the top, and
+       goes no higher than line 1; PgDn does nothing unless the new top
+       line would come before the last (empty) line, and a cursor it
+       carries past the program stops on the program's last line. */
     case K_PGUP:
     case CTRL( 'R' ):
-        line = line > (unsigned int)(rows - 1) ? line - (unsigned int)(rows - 1) : 0;
-        view->top = view->top > (unsigned int)(rows - 1) ? view->top - (unsigned int)(rows - 1) : 0;
+        if ( view->top == 0 ) {
+            return 1;
+        }
+        line = line > (unsigned int)rows ? line - (unsigned int)rows : 0;
+        view->top = view->top > (unsigned int)rows ? view->top - (unsigned int)rows : 0;
         col = snap( view, line, view->want );
         break;
     case K_PGDN:
     case CTRL( 'C' ):
-        line += (unsigned int)(rows - 1);
-        if ( line >= view->doc->count ) {
-            line = view->doc->count - 1;
+        if ( view->top + (unsigned int)rows + 1 >= view->doc->count ) {
+            return 1;
         }
-        if ( view->top + (unsigned int)(rows - 1) < view->doc->count ) {
-            view->top += (unsigned int)(rows - 1);
+        view->top += (unsigned int)rows;
+        line += (unsigned int)rows;
+        if ( line + 1 >= view->doc->count ) {
+            line = view->doc->count - 2;        /* count > top + rows + 1 here */
         }
         col = snap( view, line, view->want );
         break;
@@ -805,8 +837,8 @@ static int move_key( VIEW *view, int key )
         break;
     case K_CDOWN:
     case CTRL( 'Z' ):
-        if ( view->top + 1 < view->doc->count ) {
-            view->top++;
+        if ( view->top + (unsigned int)rows < view->doc->count ) {
+            view->top++;                        /* no further than the last line on the last row */
         }
         if ( line < view->top ) {
             line = view->top;

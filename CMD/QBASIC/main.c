@@ -192,7 +192,10 @@ void app_layout( void )
         } else {
             imm = 3 + grow[2];
             if ( imm < 1 ) {
-                imm = 1;
+                imm = 1;                        /* the title alone */
+            }
+            if ( imm > 11 ) {
+                imm = 11;                       /* QBasic's Immediate window: 10 lines at most */
             }
             if ( imm > avail - 2 ) {
                 imm = avail - 2;
@@ -1832,9 +1835,18 @@ static void global_key( int key )
     case K_ALTPLUS:
     case K_ALTMINUS:
         if ( active < 3 && !maximized ) {
-            int target = active == 2 ? 2 : 0;
-            grow[target] += (key == K_ALTPLUS) == (active != 1) ? 1 : -1;
+            if ( active == 0 && nviews == 1 ) {
+                /* the one program window grows as the Immediate window
+                   shrinks, as in QBasic 1.1 */
+                grow[2] += key == K_ALTPLUS ? -1 : 1;
+            } else {
+                int target = active == 2 ? 2 : 0;
+                grow[target] += (key == K_ALTPLUS) == (active != 1) ? 1 : -1;
+            }
             app_layout();
+            if ( !help_rows() ) {
+                grow[2] = views[2].height - 3;  /* no more than the screen allowed is kept */
+            }
         }
         return;
     case K_DEL | K_SHIFT:

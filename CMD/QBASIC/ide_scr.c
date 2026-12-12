@@ -540,6 +540,11 @@ static int translate( int raw, int shift )
     if ( raw == K_BREAK ) {
         return K_BREAK;
     }
+    /* Alt with the keypad's + and - sizes the windows too, as in QBasic
+       1.1 (the main keyboard's Alt+= and Alt+- come as 83h and 82h) */
+    if ( (shift & SH_ALT) && (scan == 0x4E || scan == 0x4A) ) {
+        return scan == 0x4E ? K_ALTPLUS : K_ALTMINUS;
+    }
     if ( ascii == 0 || ascii == 0xE0 ) {
         return with_shift( K_EXT( scan ), shift );
     }

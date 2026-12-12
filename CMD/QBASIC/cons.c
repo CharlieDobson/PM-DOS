@@ -241,7 +241,7 @@ void con_cursor_visible( int on )
         if ( cur_start >= 0 ) {
             sys_cursor_lines( cur_start, cur_stop );
         } else {
-            sys_cursor_qb( CUR_LINE );
+            sys_cursor_lines( 7, 7 );           /* QBasic's on the program's screen */
         }
         sys_cursor( crow - 1, ccol - 1 );
     } else {
@@ -1701,6 +1701,7 @@ void rtf_WIDTH( void )
     view_top = 1;
     view_bot = rows - 1;
     view_set = 0;
+    cur_start = cur_stop = -1;          /* a new mode has QBasic's own cursor again */
     mark_all();
 }
 
@@ -1961,10 +1962,13 @@ int con_bda_byte( uint32_t off )
     case 0x4E: case 0x4F:
         word = mode ? 0 : (int)(page_size * (unsigned int)vpage);
         break;
+    /* the cursor's CGA lines as QBasic 1.1 leaves them there: its own
+       7-7 on the program's screen, LOCATE's, and 7-7 with bit 5 (off)
+       while the cursor is off - whatever shape it had */
     case 0x60:
-        return cur_stop >= 0 ? cur_stop : 7;
+        return cursor_on && cur_stop >= 0 ? cur_stop : 7;
     case 0x61:
-        return cur_start >= 0 ? cur_start : 6;
+        return !cursor_on ? 0x27 : cur_start >= 0 ? cur_start : 7;
     case 0x62:
         return vpage;
     case 0x63: case 0x64:
@@ -1994,10 +1998,13 @@ int con_bda_byte( uint32_t off )
 
 /* "Press any key to continue" at the start of the bottom row of the
    screen being shown, when a run from the editor ends: the program's
-   cursor and colours are left as they were */
+   colours and the program's cursor are left as they were, but a cursor
+   that shows stands after the prompt while the key is waited for, as
+   QBasic 1.1's does */
 void con_end_prompt( const char *text )
 {
     int save_page = apage, save_row = crow, save_col = ccol, save_wrap = wrapped, gpage = -1;
+    int end_col;
     uint8_t save_attr = attr;
 
     if ( pages[0] == NULL ) {
@@ -2014,6 +2021,7 @@ void con_end_prompt( const char *text )
     while ( *text && ccol < cols ) {
         con_putc( (uint8_t)*text++ );
     }
+    end_col = ccol - 1;
     apage = save_page;
     if ( gpage >= 0 ) {
         gfx_draw_on( gpage );
@@ -2023,4 +2031,7 @@ void con_end_prompt( const char *text )
     wrapped = save_wrap;
     attr = save_attr;
     con_flush();
+    if ( cursor_on && !gfx_mode() ) {
+        sys_cursor( rows - 1, end_col );
+    }
 }

@@ -60,7 +60,7 @@ int sys_find_first( const char *pattern, uint16_t attrs, FINDREC *rec, uint32_t 
         call21( &regs, 0x714E );
         if ( !lfn_missing( &regs ) ) {
             if ( CF( regs ) ) {
-                return (int)AX( regs );
+                return result( &regs );
             }
             *handle = AX( regs );
             rec_from_lfn( rec );
@@ -76,7 +76,7 @@ int sys_find_first( const char *pattern, uint16_t attrs, FINDREC *rec, uint32_t 
     regs.edx = (uint32_t)pattern;
     call21( &regs, 0x4E00 );
     if ( CF( regs ) ) {
-        return (int)AX( regs );
+        return result( &regs );
     }
     *handle = 0;
     if ( dta_skip() ) {
@@ -97,7 +97,7 @@ int sys_find_next( uint32_t handle, FINDREC *rec )
         regs.esi = 1;
         call21( &regs, 0x714F );
         if ( CF( regs ) ) {
-            return (int)AX( regs );
+            return result( &regs );
         }
         rec_from_lfn( rec );
         return 0;
@@ -106,7 +106,7 @@ int sys_find_next( uint32_t handle, FINDREC *rec )
         clear( &regs );
         call21( &regs, 0x4F00 );
         if ( CF( regs ) ) {
-            return (int)AX( regs );
+            return result( &regs );
         }
     } while ( dta_skip() );
     rec_from_dta( rec );

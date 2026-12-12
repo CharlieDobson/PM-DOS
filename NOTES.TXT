@@ -41581,4 +41581,52 @@ The other runs: 134 x 7.  NLSTESTS all rows ok.  The VM: HD16 patched in
 place by name (18 programs; Charlie's CONFIG.SYS and AUTOEXEC.BAT
 untouched; a copy booted headless: CHKDSK clean, TREE, XCOPY of 80
 files, DELTREE, MODE, MEM), HD32 and the PMDOS floppies copied, backups
-.bak-20261211-2336.
+.bak-20261211-2336.  Committed as f4c1b52 and pushed.
+
+  THE NEXT DAY (2026-12-12; LIB2.TXT "FOLLOW-UPS" and "QBASIC'S VIEW
+KEYS", KERN3.TXT "ELEVENTH PASS"):
+  - THE EXECLEAK HANG WAS THE TEST RIG.  DBXRUN.PS1's -Until watcher
+read the printer file every 2 s with a read-only share; DOSBox-X closes
+its printer file after half a second of quiet and opens it again for
+the next line, and an open that landed during a read failed ("Parallel
+1: Failed to open" in its log).  The guest then had a printer that was
+not ready, asked "Not ready writing device PRN / Abort, Retry, Ignore,
+Fail?" as it should, and waited for a key until the time ran out.
+RUNTESTS names the test whose START line it saw last - the one BEFORE
+the ECHO that failed - so EXECLEAK most likely ended well.  With the
+images on the network share (IMAGES on S:) a read holds the file for
+milliseconds: 3 runs in 64 stopped there; on C:, with the read every
+20 ms, 3 in 24; with the shared read, 0 in 16.  DBXRUN.PS1 reads with
+writers allowed now.  No kernel defect: about 2,900 EXECLEAK runs on
+DOSBox-X and QEMU never stopped inside it.
+  - The reuse stage's follow-ups (Charlie agreed): HELP no longer links
+the find calls (716 bytes), MPLAY and PMWRITE no longer link sys_exec;
+open_ext and the find calls take a carry with AX=0 as a failure, like
+the rest.
+  - QBASIC'S CURSOR, measured on QBasic 1.1 from the VGA's own registers:
+QBasic gives every shape in CGA lines and the BIOS scales it to the
+font.  The clone's overtype block began a line low on 8- and 14-line
+fonts, INPUT and LOCATE ,,1 showed the editor's underline (QBasic: the
+bottom line), LOCATE's start and stop lines were not scaled, a WIDTH
+that changes the mode kept the program's shape, the cursor stayed where
+the program left it at "Press any key", and PEEK(&H461) gave 6.  All 34
+readings match now.  QBRUN shares the files.
+  - QBASIC'S VIEW, measured the same way (346 readings, 344 match; the
+two left are not window placement): the window follows the cursor - by
+less than a quarter of its height it scrolls just far enough, further
+and the line lands a quarter of the height from the top, and across the
+same with 19 columns (Ctrl+End from line 1 shows the end on row 4 of
+18); PgUp and PgDn move a whole height and do nothing when the program
+fits; Ctrl+Down stops with the last line on the bottom row; Alt with
+keypad + and - resizes the active window (they typed + and -) and the
+Immediate window holds 10 lines at most; Find leaves the cursor at the
+start of the match.
+  DELIVERED: BUILD.CMD and MKHD.CMD in the tree (BIN before it in
+C:\Temp\pmdos-c-apply\bin-baseline-before-lib2f-*.zip); all 245 BIN
+files byte for byte the tested mirror's (QBASIC.EXE 305,248, QBRUN.EXE
+129,708, HELP.EXE 34,901).  RUNTESTS -All, now with the fixed watcher:
+RMTEST and CACHETST moved; a full -All -Update, then a plain -All: 134
+x 7.  NLSTESTS all rows ok.  The VM: HD16 patched in place by name (11
+programs; Charlie's CONFIG.SYS and AUTOEXEC.BAT untouched; a copy booted
+headless: CHKDSK clean, TREE, XCOPY, DELTREE, MODE), HD32 and the PMDOS
+floppies copied, backups .bak-20261212-0300.
