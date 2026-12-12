@@ -86,7 +86,7 @@ void __cdecl ntentry( void )
 
 static void err( const char *msg )
 {
-    sys_write( H_ERR, msg, str_len( msg ) );
+    sys_put( H_ERR, msg, str_len( msg ) );
 }
 
 static int opt_is( const char *tok, const char *name )
@@ -252,7 +252,7 @@ const char *sys_cmdline( void )
     return tail;
 }
 
-void sys_write( int handle, const char *buf, unsigned int len )
+void sys_put( int handle, const char *buf, unsigned int len )
 {
     uint32_t written;
 
@@ -293,8 +293,8 @@ int sys_read_line( char *buf, int max )
     }
     buf[len] = 0;
     if ( !console ) {
-        sys_write( H_OUT, buf, (unsigned int)len );
-        sys_write( H_OUT, "\r\n", 2 );
+        sys_put( H_OUT, buf, (unsigned int)len );
+        sys_put( H_OUT, "\r\n", 2 );
     }
     return (eof && len == 0) ? -1 : len;
 }
@@ -315,7 +315,7 @@ int sys_read_key( void )
         }
     } while ( ch == '\r' || ch == '\n' );
     if ( !console && ch >= ' ' ) {
-        sys_write( H_OUT, (const char *)&ch, 1 );
+        sys_put( H_OUT, (const char *)&ch, 1 );
     }
     return ch;
 }

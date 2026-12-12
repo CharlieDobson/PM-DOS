@@ -305,13 +305,13 @@ static int copy_data( const char *src, const char *dst, const ENTRY *ent )
         if ( rc != 0 || got == 0 ) {
             break;
         }
-        rc = sys_write_file( out, copybuf, got, &put );
+        rc = sys_write( out, copybuf, got, &put );
         if ( rc != 0 ) {
             break;
         }
     }
     if ( rc == 0 ) {
-        rc = sys_set_ftime( out, ent->date, ent->time );
+        rc = sys_set_ftime( out, ent->time, ent->date );
     }
     closed = sys_close( out );
     if ( rc == 0 ) {
@@ -319,7 +319,7 @@ static int copy_data( const char *src, const char *dst, const ENTRY *ent )
     }
     sys_close( in );
     if ( rc != 0 ) {
-        sys_delete( dst );                      /* never leave half a file */
+        sys_delete_nokeep( dst );               /* never leave half a file */
         return rc;
     }
     if ( opt.keep_attr ) {

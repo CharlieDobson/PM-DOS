@@ -102,7 +102,7 @@ const char *sys_cmdline( void )
     return tail;
 }
 
-void sys_write( int handle, const char *buf, unsigned int len )
+void sys_put( int handle, const char *buf, unsigned int len )
 {
     RMCS rmcs;
     unsigned int chunk;
@@ -149,7 +149,7 @@ int sys_read_line( char *buf, int max )
         }
         mem_cpy( buf, tb + 2, (unsigned int)len );
         buf[len] = 0;
-        sys_write( H_OUT, "\n", 1 );
+        sys_put( H_OUT, "\n", 1 );
         return len;
     }
     for ( ;; ) {
@@ -161,8 +161,8 @@ int sys_read_line( char *buf, int max )
         dos( &rmcs, 0x3F00 );
         if ( RCF( rmcs ) || RAX( rmcs ) == 0 ) {
             buf[len] = 0;
-            sys_write( H_OUT, buf, (unsigned int)len );
-            sys_write( H_OUT, "\r\n", 2 );
+            sys_put( H_OUT, buf, (unsigned int)len );
+            sys_put( H_OUT, "\r\n", 2 );
             return len ? len : -1;
         }
         if ( tb[0] == '\r' ) {
@@ -176,8 +176,8 @@ int sys_read_line( char *buf, int max )
         }
     }
     buf[len] = 0;
-    sys_write( H_OUT, buf, (unsigned int)len );
-    sys_write( H_OUT, "\r\n", 2 );
+    sys_put( H_OUT, buf, (unsigned int)len );
+    sys_put( H_OUT, "\r\n", 2 );
     return len;
 }
 
@@ -238,7 +238,7 @@ int sys_truename_drive( int drv )
     return ch_upper( tb[0x100] ) - 'A';
 }
 
-int sys_get_cwd( int drv, char *buf, int max )
+int sys_get_cwd( int drv, char *buf, unsigned int max )
 {
     RMCS rmcs;
 
@@ -259,7 +259,7 @@ int sys_get_cwd( int drv, char *buf, int max )
             return -1;
         }
     }
-    if ( (int)str_len( (char *)tb ) >= max ) {
+    if ( str_len( (char *)tb ) >= max ) {
         return -1;
     }
     str_cpy( buf, (char *)tb );

@@ -90,7 +90,7 @@ void scr_done( void )
     if ( lines_set ) {
         sys_set_lines( 25 );
     }
-    sys_cursor_shape( CUR_LINE );
+    sys_cursor_qb( CUR_LINE );
 }
 
 void scr_invalidate( void )
@@ -269,7 +269,7 @@ void scr_flush( void )
         mem_cpy( shown + base + first, want + base + first, (unsigned int)(last - first + 1) * 2 );
     }
     if ( cur_kind != shown_kind ) {
-        sys_cursor_shape( cur_kind );
+        sys_cursor_qb( cur_kind );
         shown_kind = cur_kind;
     }
     if ( cur_kind != CUR_HIDE && (cur_row != shown_row || cur_col != shown_col) ) {
