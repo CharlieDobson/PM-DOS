@@ -257,7 +257,7 @@ int menu_run( int key )
                : sel >= 0 ? items[sel].hint : "Choose a command";
         app_status( ui_look.menu_hint ? ui_look.menu_hint( hint ) : hint );
         app_draw();
-        menu_draw_bar( menu, !(ui_look.options & UI_BAR_HOT_OFF) );
+        menu_draw_bar( menu, !open || !(ui_look.options & UI_BAR_HOT_OFF) );
         if ( open ) {
             menu_draw_pull( menu, sel );
         }
@@ -427,24 +427,64 @@ void ui_redraw( void )
     }
 }
 
+int ui_depth( void )
+{
+    return depth;
+}
+
 /* ------------------------------------------------------------------ */
 /* drawing a dialog                                                    */
 /* ------------------------------------------------------------------ */
 
+/* a kind of control the focus goes to */
+static int takes_focus( const CTL *ctl )
+{
+    return ctl->type == CT_EDIT || ctl->type == CT_CHECK || ctl->type == CT_RADIO
+           || ctl->type == CT_LIST || ctl->type == CT_BUTTON;
+}
+
 static int focusable( CTL *ctl )
 {
-    return !ctl->off && (ctl->type == CT_EDIT || ctl->type == CT_CHECK || ctl->type == CT_RADIO
-           || ctl->type == CT_LIST || ctl->type == CT_BUTTON);
+    return !ctl->off && takes_focus( ctl );
+}
+
+/* what a label names: the first control after it of a kind the focus
+   goes to, or -1 when there is none or that one is greyed - a greyed
+   field's label does not hand its letter on to the button after it */
+static int label_target( DLG *dlg, int index )
+{
+    for ( index++; index < dlg->nctl; index++ ) {
+        if ( takes_focus( &dlg->ctl[index] ) ) {
+            return dlg->ctl[index].off ? -1 : index;
+        }
+    }
+    return -1;
+}
+
+/* a dialog's letter: lit, or - UI_HOT_ALT - lit once the dialog's "lit"
+   is set and in the colors of the rest before */
+static uint8_t hot_color( const DLG *dlg, uint8_t plain )
+{
+    return (ui_look.options & UI_HOT_ALT) && !dlg->lit ? plain : COLOR( dlg_hot );
+}
+
+/* how far a field's caret goes: the end of the text "len" long, or -
+   UI_FIELD_PAST - the field's last place */
+static int caret_last( const CTL *ctl, int len )
+{
+    return (ui_look.options & UI_FIELD_PAST) && ctl->max > 0 ? ctl->max - 1 : len;
 }
 
 static void draw_edit( DLG *dlg, CTL *ctl, int focus )
 {
     int row = dlg->top + ctl->row, col = dlg->left + ctl->col;
     int len = (int)str_len( ctl->buf ), shown, pos;
+    int last = caret_last( ctl, len );
     uint8_t attr;
 
-    if ( ctl->caret > len ) {
-        ctl->caret = len;
+    /* the caret may stand past the end of the text (UI_FIELD_PAST) */
+    if ( ctl->caret > last ) {
+        ctl->caret = last;
     }
     if ( ctl->caret < ctl->scroll ) {
         ctl->scroll = ctl->caret;
@@ -519,12 +559,12 @@ static void draw_list( DLG *dlg, CTL *ctl, int focus )
         }
     }
     if ( ctl->text ) {
-        scr_hot( top, left + 2, ctl->text, COLOR( dlg ), COLOR( dlg_hot ) );
+        scr_hot( top, left + 2, ctl->text, COLOR( dlg ), hot_color( dlg, COLOR( dlg ) ) );
     }
 }
 
 /* a check box or an option button: its mark, a blank and its label */
-static void draw_check( int row, int col, CTL *ctl, int focus )
+static void draw_check( const DLG *dlg, int row, int col, CTL *ctl, int focus )
 {
     int radio = ctl->type == CT_RADIO;
     int on = radio ? *ctl->value == ctl->id : *ctl->value != 0;
@@ -534,26 +574,31 @@ static void draw_check( int row, int col, CTL *ctl, int focus )
         return;
     }
     scr_put( row, col, radio ? (on ? "(\x07)" : "( )") : (on ? "[X]" : "[ ]"), COLOR( dlg ) );
-    scr_hot( row, col + 4, ctl->text, COLOR( dlg ), COLOR( dlg_hot ) );
+    scr_hot( row, col + 4, ctl->text, COLOR( dlg ), hot_color( dlg, COLOR( dlg ) ) );
     if ( focus ) {
         scr_cursor( row, col + 1, CUR_LINE );
     }
 }
 
-/* a button: its label between < and > */
-static void draw_button( int row, int col, const char *text, int focus )
+/* a button: its label between < and >.  With UI_BUTTON_ENDS the < >
+   are lit on the button Enter presses: the one with the focus, or the
+   default one while the focus is on no button. */
+static void draw_button( const DLG *dlg, int row, int col, const CTL *ctl, int focus )
 {
-    uint8_t attr = focus ? COLOR( button_focus ) : COLOR( button ), inside = attr, hot;
+    int ends = focus || ((ui_look.options & UI_BUTTON_ENDS) && ctl->is_default
+                         && dlg->ctl[dlg->focus].type != CT_BUTTON);
+    uint8_t attr = ends ? COLOR( button_focus ) : COLOR( button ), inside = attr, hot;
+    const char *text = ctl->text;
     int len = scr_hotlen( text );
 
     if ( ui_look.button ) {
         ui_look.button( row, col, text, focus );
         return;
     }
-    hot = focus ? attr : COLOR( dlg_hot );
+    hot = focus ? attr : hot_color( dlg, attr );
     if ( ui_look.options & UI_BUTTON_ENDS ) {
         inside = COLOR( button );
-        hot = COLOR( dlg_hot );
+        hot = hot_color( dlg, inside );
     }
     scr_ch( row, col, '<', attr );
     scr_ch( row, col + 1, ' ', inside );
@@ -597,7 +642,7 @@ void dlg_draw( DLG *dlg )
         switch ( ctl->type ) {
         case CT_LABEL:
             scr_hot( row, col, ctl->text, ctl->off ? COLOR( menu_off ) : COLOR( dlg ),
-                     ctl->off ? COLOR( menu_off ) : COLOR( dlg_hot ) );
+                     ctl->off ? COLOR( menu_off ) : hot_color( dlg, COLOR( dlg ) ) );
             break;
         case CT_RULE:
             scr_ch( row, dlg->left, 0xC7, COLOR( dlg ) );
@@ -628,13 +673,13 @@ void dlg_draw( DLG *dlg )
             break;
         case CT_CHECK:
         case CT_RADIO:
-            draw_check( row, col, ctl, focus );
+            draw_check( dlg, row, col, ctl, focus );
             break;
         case CT_LIST:
             draw_list( dlg, ctl, focus );
             break;
         case CT_BUTTON:
-            draw_button( row, col, ctl->text, focus );
+            draw_button( dlg, row, col, ctl, focus );
             break;
         case CT_CUSTOM:
             ctl->draw( dlg, ctl );
@@ -647,12 +692,71 @@ void dlg_draw( DLG *dlg )
 /* running a dialog                                                    */
 /* ------------------------------------------------------------------ */
 
-/* the arrows move the focus off a button as Tab does - and off a check
-   box, where the program says so */
+/* the arrows move the focus off a button as Tab does - unless the program
+   says they do nothing there (UI_BUTTON_STILL) - and off a check box,
+   where the program says so */
 static int walks( const CTL *ctl )
 {
-    return ctl->type == CT_BUTTON
+    return (ctl->type == CT_BUTTON && !(ui_look.options & UI_BUTTON_STILL))
            || (ctl->type == CT_CHECK && (ui_look.options & UI_ARROWS_CHECKS));
+}
+
+/* the focus to a control; a field gets it with its text offered whole,
+   the caret at the end, so that typing replaces it */
+static void focus_to( DLG *dlg, int index )
+{
+    CTL *ctl = &dlg->ctl[index];
+
+    dlg->focus = index;
+    if ( ctl->type == CT_EDIT ) {
+        ctl->fresh = 1;
+        ctl->caret = (int)str_len( ctl->buf );
+    }
+}
+
+/* a check box's X put in (1) or taken out (0), and the dialog told */
+static void check_set( DLG *dlg, int index, int on )
+{
+    *dlg->ctl[index].value = on;
+    if ( dlg->changed ) {
+        dlg->changed( dlg, index );
+    }
+}
+
+/* An option's own field: a field with a "value" belongs to the option
+   button of that group with its id (6.22 HELP's Print: File and its
+   file name).  While the option is chosen the field is the group's
+   stop, in the option's place: the focus goes there when the option is
+   chosen, and Up and Down in it go through the group as on the option.
+   The option of a field, or the field of an option: the index, or -1. */
+static int option_pair( DLG *dlg, int index )
+{
+    CTL *ctl = &dlg->ctl[index], *other;
+    int at, want = ctl->type == CT_RADIO ? CT_EDIT : CT_RADIO;
+
+    if ( ctl->value == NULL || (ctl->type != CT_RADIO && ctl->type != CT_EDIT) ) {
+        return -1;
+    }
+    for ( at = 0; at < dlg->nctl; at++ ) {
+        other = &dlg->ctl[at];
+        if ( other->type == want && other->value == ctl->value && other->id == ctl->id ) {
+            return at;
+        }
+    }
+    return -1;
+}
+
+/* an option chosen, the focus going to it - or to its own field - and
+   the dialog told */
+static void radio_set( DLG *dlg, int index )
+{
+    int field = option_pair( dlg, index );
+
+    *dlg->ctl[index].value = dlg->ctl[index].id;
+    focus_to( dlg, field >= 0 ? field : index );
+    if ( dlg->changed ) {
+        dlg->changed( dlg, index );
+    }
 }
 
 static int default_button( DLG *dlg )
@@ -681,15 +785,15 @@ static void move_focus( DLG *dlg, int step )
         if ( !focusable( ctl ) ) {
             continue;
         }
-        /* an option-button group is one stop: the one that is set */
-        if ( ctl->type == CT_RADIO && *ctl->value != ctl->id ) {
+        /* an option-button group is one stop: the one that is set, or
+           its own field in its place */
+        if ( ctl->type == CT_RADIO && (*ctl->value != ctl->id || option_pair( dlg, index ) >= 0) ) {
             continue;
         }
-        dlg->focus = index;
-        if ( ctl->type == CT_EDIT ) {
-            ctl->fresh = 1;
-            ctl->caret = (int)str_len( ctl->buf );
+        if ( ctl->type == CT_EDIT && option_pair( dlg, index ) >= 0 && *ctl->value != ctl->id ) {
+            continue;
         }
+        focus_to( dlg, index );
         return;
     }
 }
@@ -705,30 +809,22 @@ static int hot_jump( DLG *dlg, int letter )
         if ( ctl->text == NULL || ctl->type == CT_TEXT || scr_hotkey( ctl->text ) != letter ) {
             continue;
         }
-        target = index;
-        if ( ctl->type == CT_LABEL ) {          /* a label names what follows it */
-            while ( target < dlg->nctl && !focusable( &dlg->ctl[target] ) ) {
-                target++;
-            }
-            if ( target == dlg->nctl ) {
-                return 0;
-            }
+        target = ctl->type == CT_LABEL ? label_target( dlg, index ) : index;
+        if ( target < 0 || dlg->ctl[target].off ) {
+            return 0;
         }
-        dlg->focus = target;
         ctl = &dlg->ctl[target];
-        if ( ctl->type == CT_EDIT ) {
-            ctl->fresh = 1;
-            ctl->caret = (int)str_len( ctl->buf );
-        } else if ( ctl->type == CT_CHECK ) {
-            *ctl->value = !*ctl->value;
-            if ( dlg->changed ) {
-                dlg->changed( dlg, target );
-            }
-        } else if ( ctl->type == CT_RADIO ) {
-            *ctl->value = ctl->id;
-            if ( dlg->changed ) {
-                dlg->changed( dlg, target );
-            }
+        if ( ctl->type == CT_RADIO ) {
+            radio_set( dlg, target );
+            return 0;
+        }
+        if ( ctl->type == CT_EDIT && option_pair( dlg, target ) >= 0 ) {
+            radio_set( dlg, option_pair( dlg, target ) );   /* an option's field: the option */
+            return 0;
+        }
+        focus_to( dlg, target );
+        if ( ctl->type == CT_CHECK ) {
+            check_set( dlg, target, !*ctl->value );
         } else if ( ctl->type == CT_BUTTON ) {
             return target + 1;                  /* pressed */
         }
@@ -737,9 +833,15 @@ static int hot_jump( DLG *dlg, int letter )
     return 0;
 }
 
+/* a key in a field: 1 when the field took it.  With UI_FIELD_PAST the
+   caret goes on past the end of the text, as far as a full field's
+   would; out there Backspace only moves it back (a blank taken out, as
+   6.22's HELP has it), Del does nothing, and a letter typed comes after
+   blanks up to it. */
 static int edit_key( DLG *dlg, CTL *ctl, int key )
 {
-    int len = (int)str_len( ctl->buf );
+    int len = (int)str_len( ctl->buf ), before;
+    int last = caret_last( ctl, len );
 
     switch ( key ) {
     case K_LEFT:
@@ -750,7 +852,7 @@ static int edit_key( DLG *dlg, CTL *ctl, int key )
         return 1;
     case K_RIGHT:
         ctl->fresh = 0;
-        if ( ctl->caret < len ) {
+        if ( ctl->caret < last ) {
             ctl->caret++;
         }
         return 1;
@@ -766,6 +868,8 @@ static int edit_key( DLG *dlg, CTL *ctl, int key )
         if ( ctl->fresh ) {
             ctl->buf[0] = 0;
             ctl->caret = 0;
+        } else if ( ctl->caret > len ) {
+            ctl->caret--;
         } else if ( ctl->caret > 0 ) {
             mem_cpy( ctl->buf + ctl->caret - 1, ctl->buf + ctl->caret, (unsigned int)(len - ctl->caret + 1) );
             ctl->caret--;
@@ -795,7 +899,13 @@ static int edit_key( DLG *dlg, CTL *ctl, int key )
             len = 0;
         }
         ctl->fresh = 0;
-        if ( len < ctl->max - 1 ) {
+        before = len > ctl->caret ? len : ctl->caret;   /* the text's length, blanks put up to the caret */
+        if ( before < ctl->max - 1 ) {
+            if ( ctl->caret > len ) {
+                mem_set( ctl->buf + len, ' ', (unsigned int)(ctl->caret - len) );
+                ctl->buf[ctl->caret] = 0;
+                len = ctl->caret;
+            }
             mem_cpy( ctl->buf + ctl->caret + 1, ctl->buf + ctl->caret, (unsigned int)(len - ctl->caret + 1) );
             ctl->buf[ctl->caret++] = (char)key;
         }
@@ -818,6 +928,13 @@ static int list_key( DLG *dlg, CTL *ctl, int key )
     case K_PGDN: ctl->sel += rows - 1; break;
     case K_HOME: ctl->sel = 0;       break;
     case K_END:  ctl->sel = ctl->count - 1; break;
+    case K_LEFT:
+    case K_RIGHT:
+        if ( !(ui_look.options & UI_LIST_SIDEWAYS) ) {
+            return 0;
+        }
+        ctl->sel += key == K_LEFT ? -1 : 1;
+        break;
     default:
         if ( key < ' ' || key >= 0x100 || ctl->count == 0 ) {
             return 0;
@@ -852,19 +969,36 @@ static int list_key( DLG *dlg, CTL *ctl, int key )
     return 1;
 }
 
-static int radio_step( DLG *dlg, CTL *ctl, int step )
+static int same_group( DLG *dlg, int index, CTL *ctl )
 {
-    int index = (int)(ctl - dlg->ctl) + step;
+    return index >= 0 && index < dlg->nctl && dlg->ctl[index].type == CT_RADIO
+           && dlg->ctl[index].value == ctl->value;
+}
 
-    if ( index >= 0 && index < dlg->nctl && dlg->ctl[index].type == CT_RADIO
-         && dlg->ctl[index].value == ctl->value ) {
-        *ctl->value = dlg->ctl[index].id;
-        dlg->focus = index;
-        if ( dlg->changed ) {
-            dlg->changed( dlg, index );
+/* the next option button of the group, or the one before, chosen as the
+   focus goes to it; past an end of the group it stops, or - with
+   UI_RADIO_ROUND - it is the other end.  "from" is the option with the
+   focus, or its own field. */
+static void radio_step( DLG *dlg, int from, int step )
+{
+    CTL *ctl;
+    int index;
+
+    if ( dlg->ctl[from].type == CT_EDIT ) {
+        from = option_pair( dlg, from );
+    }
+    ctl = &dlg->ctl[from];
+    index = from + step;
+    if ( !same_group( dlg, index, ctl ) ) {
+        if ( !(ui_look.options & UI_RADIO_ROUND) ) {
+            return;
+        }
+        index = from;
+        while ( same_group( dlg, index - step, ctl ) ) {
+            index -= step;
         }
     }
-    return 1;
+    radio_set( dlg, index );
 }
 
 /* a button pressed: what the dialog answers, or 0 to stay open */
@@ -997,17 +1131,19 @@ static int dlg_mouse( DLG *dlg, int *armed )
     }
     ctl = &dlg->ctl[index];
     if ( ctl->type == CT_LABEL ) {              /* a label names what follows it */
-        for ( target = index + 1; target < dlg->nctl && !focusable( &dlg->ctl[target] ); target++ ) {
-        }
-        if ( target == dlg->nctl ) {
-            return 0;
-        }
-        dlg->focus = target;
-        if ( dlg->ctl[target].type == CT_EDIT ) {
-            dlg->ctl[target].fresh = 1;
-            dlg->ctl[target].caret = (int)str_len( dlg->ctl[target].buf );
+        target = label_target( dlg, index );
+        if ( target >= 0 && dlg->ctl[target].type == CT_EDIT && option_pair( dlg, target ) >= 0 ) {
+            radio_set( dlg, option_pair( dlg, target ) );   /* an option's field: the option */
+        } else if ( target >= 0 ) {
+            focus_to( dlg, target );
         }
         return 0;
+    }
+    if ( ctl->off ) {                           /* greyed: not reached */
+        return 0;
+    }
+    if ( ctl->type == CT_EDIT && option_pair( dlg, index ) >= 0 && *ctl->value != ctl->id ) {
+        return 0;                               /* an option's field, the option not chosen */
     }
     dlg->focus = index;
     switch ( ctl->type ) {
@@ -1019,16 +1155,10 @@ static int dlg_mouse( DLG *dlg, int *armed )
         }
         break;
     case CT_CHECK:
-        *ctl->value = !*ctl->value;
-        if ( dlg->changed ) {
-            dlg->changed( dlg, index );
-        }
+        check_set( dlg, index, !*ctl->value );
         break;
     case CT_RADIO:
-        *ctl->value = ctl->id;
-        if ( dlg->changed ) {
-            dlg->changed( dlg, index );
-        }
+        radio_set( dlg, index );
         break;
     case CT_LIST:
         return list_mouse( dlg, ctl, mouse.kind == ME_DOUBLE );
@@ -1039,11 +1169,15 @@ static int dlg_mouse( DLG *dlg, int *armed )
     return 0;
 }
 
+/* an Alt+letter is being answered: a box it opens - Alt still down - has
+   its letters lit from the start (UI_HOT_ALT) */
+static int alt_opens;
+
 /* a dialog until it is answered: the button's id, or what "activate"
    says; Esc presses Cancel, or is ID_CANCEL in a box without one */
 int dlg_run( DLG *dlg )
 {
-    int key, answer = 0, index, letter, armed = -1;
+    int key, answer = 0, index, letter, armed = -1, on;
     CTL *ctl;
 
     if ( dlg->top == 0 ) {
@@ -1060,10 +1194,9 @@ int dlg_run( DLG *dlg )
         dlg->focus = dlg->nctl - 1;
         move_focus( dlg, 1 );
     }
-    if ( dlg->ctl[dlg->focus].type == CT_EDIT ) {
-        dlg->ctl[dlg->focus].fresh = 1;
-        dlg->ctl[dlg->focus].caret = (int)str_len( dlg->ctl[dlg->focus].buf );
-    }
+    focus_to( dlg, dlg->focus );
+    dlg->lit = alt_opens;
+    alt_opens = 0;
     ui_push( dlg );
     while ( answer == 0 ) {
         /* said on every pass: a box opened from this dialog clears the
@@ -1087,6 +1220,11 @@ int dlg_run( DLG *dlg )
            list, a radio group or a row of buttons a moving key with
            Shift is the key alone */
         key &= ~K_SHIFT;
+        /* Alt down in the box, by itself or with a letter: the box's
+           letters are lit until it closes, as in 6.22's HELP */
+        if ( key_alt_letter( key ) || (key == K_TICK && key_alt_held()) ) {
+            dlg->lit = 1;
+        }
         ctl = &dlg->ctl[dlg->focus];
         switch ( key ) {
         case K_ESC:
@@ -1115,6 +1253,9 @@ int dlg_run( DLG *dlg )
         case K_ENTER:
             answer = enter_key( dlg );
             continue;
+        case K_TICK:                            /* Alt down or up (SCR_ALT_TICK): */
+        case K_ALTTAP:                          /* the letters drawn again */
+            continue;
         }
         if ( ctl->type == CT_EDIT && edit_key( dlg, ctl, key ) ) {
             continue;
@@ -1122,26 +1263,33 @@ int dlg_run( DLG *dlg )
         if ( ctl->type == CT_LIST && key != ' ' && list_key( dlg, ctl, key ) ) {
             continue;
         }
-        if ( ctl->type == CT_RADIO ) {
+        /* an option's own field has taken Left and Right already */
+        if ( ctl->type == CT_RADIO
+             || (ctl->type == CT_EDIT && option_pair( dlg, dlg->focus ) >= 0) ) {
             if ( key == K_UP || key == K_LEFT ) {
-                radio_step( dlg, ctl, -1 );
+                radio_step( dlg, dlg->focus, -1 );
                 continue;
             }
             if ( key == K_DOWN || key == K_RIGHT ) {
-                radio_step( dlg, ctl, 1 );
+                radio_step( dlg, dlg->focus, 1 );
                 continue;
             }
         }
         if ( key == ' ' ) {
             if ( ctl->type == CT_CHECK ) {
-                *ctl->value = !*ctl->value;
-                if ( dlg->changed ) {
-                    dlg->changed( dlg, dlg->focus );
-                }
+                check_set( dlg, dlg->focus, !*ctl->value );
             } else if ( ctl->type == CT_BUTTON ) {
                 answer = press( dlg, dlg->focus );
             } else if ( ctl->type == CT_LIST && dlg->activate && (ui_look.options & UI_SPACE_PICKS) ) {
                 answer = dlg->activate( dlg, dlg->focus );
+            }
+            continue;
+        }
+        if ( ctl->type == CT_CHECK && (ui_look.options & UI_ARROWS_MARK)
+             && (key == K_UP || key == K_LEFT || key == K_DOWN || key == K_RIGHT) ) {
+            on = key == K_UP || key == K_LEFT;
+            if ( (*ctl->value != 0) != on ) {
+                check_set( dlg, dlg->focus, on );
             }
             continue;
         }
@@ -1158,10 +1306,12 @@ int dlg_run( DLG *dlg )
             letter = ch_upper( key );
         }
         if ( letter ) {
+            alt_opens = key_alt_letter( key ) != 0;
             index = hot_jump( dlg, letter );
             if ( index ) {
                 answer = press( dlg, index - 1 );
             }
+            alt_opens = 0;
         }
     }
     ui_pop();
