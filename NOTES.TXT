@@ -41873,3 +41873,42 @@ backups .bak-20261212-1134.
 rewrapped to the box's 61 columns, the flow kept as a safety net; bold
 words in a help box are plain in QBASIC and HELP both; the "Match not
 found" box gets a topic of its own; EDIT's dialog keys are DOS 7.0's.
+
+A DISKETTE THAT REFUSES: THE KERNEL AS MS-DOS 6.22
+(2026-12-12; found when QBASIC got its own INT 24h handler; measured on
+MS-DOS 6.22 with an empty and a write-protected diskette in QEMU;
+C:\Temp\pmdos-c-apply\KERN4.TXT)
+  - A key let go during a diskette call was lost: IRQ 1 went to the
+BIOS's own INT 09h for the call, so the kernel never heard Alt come up,
+and Esc came as Alt+Esc in every program after.  IORM.ASM now keeps the
+keyboard's line shut during the kernel's BIOS calls after CONFIG.SYS;
+the byte waits in the keyboard controller.  RMDOS is not affected.
+  - After INT 24h's Fail the calls answer in their own words, as 6.22's:
+41h and 4301h 2, 56h 3, 3Eh and 68h 6 (the handle freed all the same),
+the FCB calls 59h 83, FCB 11h with nothing found 59h 18, 36h 59h 83, and
+INT 24h's AH 1Ah for an empty drive (was 18h).  RMDOS the same, and a
+refused create no longer keeps a handle open.  QBASIC's KILL answers 53
+for any failed search, as QBasic 1.1 does.
+  - A refused write no longer looks done and is no longer written later:
+the directory sector, the file's cluster, a FAT12 table and the free
+count are let go when the write is refused (crit_wrfail, vol_letgo,
+fat12_stale, crit_letgo), and read again from the disk.  Before, a
+failed rename showed the new name until the disk was read again, a
+failed delete left the free space a cluster low, and once the tab was
+moved the next write to the disk wrote the refused changes too.  Tab
+moved and a file made after: the diskette is as 6.22 leaves it.
+  Kept as they are (KERN4's questions, all as recommended): one INT 24h
+question per call, not per buffer; diskette writes go through at 40h;
+a disk that refuses drops everything owed to it.  Left for later:
+714Eh's 15 against 4Eh's 3 after a Fail (measure on the Win9x VM),
+32h's free count, RMDOS's missing FCB 11h/12h/17h.
+  DELIVERED: PMDOS.SYS 206,940 (code +445 bytes, the file a page
+longer, no memory cost), PMIO.SYS 94,988, RMDOS.SYS 51,583 (73 bytes of
+its tail room), QBASIC.EXE and QBRUN.EXE; the kernel files and QBRUN
+byte for byte KERN4's tested ones.  RUNTESTS -All -Update moved
+SFTSCAN's address lines (RMDOS's code moved) and RMTEST's free space
+(four clusters, PMDOS.SYS's growth), then a plain -All: 134 x 7.
+NLSTESTS all rows ok.  The VM: HD16 patched (the three kernel files and
+the two QBasic programs; a copy booted headless: CHKDSK clean, TREE,
+XCOPY, DELTREE, MODE, MEM as before), HD32, PMDOS and PMDOS2 copied,
+backups .bak-20261212-1152.
