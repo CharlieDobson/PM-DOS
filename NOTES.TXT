@@ -41836,3 +41836,40 @@ XCOPY, DELTREE, MODE, MEM), HD32, PMDOS and PMDOS2 copied, backups
 on: HELP's F1 box as 6.22's viewer, and two of the QBasic rules (6, 7)
 measured again, where 6.22's HELP reads otherwise (LIB2).  PMD can be
 measured against 6.22's MSD.EXE later; no original DOSSHELL is here.
+
+HELP'S HELP BOX, AND QBASIC'S FIELDS AND LETTERS AGAIN
+(2026-12-12; C:\Temp\pmdos-c-apply\LIB2.TXT "TWO RULES AGAIN AND HELP'S
+HELP BOX")
+  - Two of the QBasic rules measured that morning were wrong, and
+6.22's HELP (the same QBASIC.EXE) showed it: the rig had sent key names
+QEMU drops without a word, and one reading was never taken after Alt
+was let go.  Measured again in QBasic 1.1: Backspace past the end of a
+field moves the cursor back a place (to the start in an empty field),
+Del does nothing there, and Home goes to the first character that is
+not a blank.  A box's letters come on when Alt goes down in it and stay
+on until it closes; a box an Alt+letter opened starts lit, and so does
+the first box after an Alt+letter closed its dialog ("Change
+complete").  QBASIC and CMD\LIB's dialogs (UI_FIELD_PAST, UI_HOT_ALT)
+both do so now.
+  - QBASIC's Change: Cancel in the verify box ends it with nothing
+said, and the window goes back to where the Change began.  The help
+box is drawn over the screen as it was, so a pulled-down menu stays
+under it.
+  - HELP's F1 box is 6.22's: QBasic's help box, 68 columns, up to 15
+lines of text with a scroll bar, OK under it, the cursor in the text,
+QBasic's keys and the mouse.  Cell for cell as 6.22's but for "PM" for
+"MS".  HELP's own topics are written 72 columns wide, wider than the
+box's 61, so a line too wide is broken between words and the rest of
+its paragraph flowed after it.
+  DELIVERED: QBASIC.EXE 309,120, HELP.EXE 40,433, EDIT 65,488, PMD
+77,013, DOSSHELL 106,803 (the last three through CMD\LIB's fields only;
+QBRUN unchanged); BIN byte for byte the tested mirror's.  RUNTESTS
+-All -Update moved RMTEST's free space only (two clusters, HELP.EXE's
+growth), then a plain -All: 134 x 7.  NLSTESTS all rows ok.  The VM:
+HD16 patched (the five programs; a copy booted headless: CHKDSK clean,
+TREE, XCOPY, DELTREE, MODE, MEM), HD32, PMDOS and PMDOS2 copied,
+backups .bak-20261212-1134.
+  Charlie's answers the same day: HELP's box topics in 00HELP.TXT are
+rewrapped to the box's 61 columns, the flow kept as a safety net; bold
+words in a help box are plain in QBASIC and HELP both; the "Match not
+found" box gets a topic of its own; EDIT's dialog keys are DOS 7.0's.

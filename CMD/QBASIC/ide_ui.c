@@ -13,8 +13,10 @@
  *
  *   A dialog's buttons are "< OK >" with the brackets bright on the one
  *   Enter would press; an entry field has a box of its own; a list's
- *   scroll bar stands in its right-hand border.  Access letters show
- *   while Alt is held, as on the bar.
+ *   scroll bar stands in its right-hand border.  A box's access letters
+ *   come on when Alt goes down in it, by itself or with a letter, and
+ *   stay on until the box closes; a box an Alt+letter opened has them on
+ *   from the start.
  *
  * The words on the status line are this program's own.
  */
@@ -499,10 +501,10 @@ static int focusable( CTL *ctl )
            || ctl->type == CT_LIST || ctl->type == CT_BUTTON;
 }
 
-/* the letters show while Alt is held */
-static uint8_t hot_attr( void )
+/* a box's letters: lit once its "lit" is set (dlg_run) */
+static uint8_t hot_attr( const DLG *dlg )
 {
-    return key_alt_held() ? pal.menu_hot : pal.menu;
+    return dlg->lit ? pal.menu_hot : pal.menu;
 }
 
 static void draw_edit( DLG *dlg, CTL *ctl, int focus )
@@ -642,7 +644,7 @@ static void draw_list( DLG *dlg, CTL *ctl, int focus )
     }
     if ( ctl->text ) {
         len = scr_hotlen( ctl->text );
-        scr_hot( top - 1, left + (ctl->width - len) / 2, ctl->text, pal.menu, hot_attr() );
+        scr_hot( top - 1, left + (ctl->width - len) / 2, ctl->text, pal.menu, hot_attr( dlg ) );
     }
 }
 
@@ -656,7 +658,7 @@ static void draw_button( DLG *dlg, CTL *ctl, int index, int focus_is_button )
     }
     len = scr_hotlen( ctl->text );
     scr_ch( row, col, '<', bracket );
-    scr_hot( row, col + 1, ctl->text, pal.menu, hot_attr() );
+    scr_hot( row, col + 1, ctl->text, pal.menu, hot_attr( dlg ) );
     scr_ch( row, col + 1 + len, '>', bracket );
     if ( index == dlg->focus ) {
         for ( first = 0; ctl->text[first] == ' '; first++ ) {
@@ -693,7 +695,7 @@ void dlg_draw( DLG *dlg )
         col = dlg->left + ctl->col;
         switch ( ctl->type ) {
         case CT_LABEL:
-            scr_hot( row, col, ctl->text, pal.menu, hot_attr() );
+            scr_hot( row, col, ctl->text, pal.menu, hot_attr( dlg ) );
             break;
         case CT_TEXT:
             text = ctl->text;
@@ -723,14 +725,14 @@ void dlg_draw( DLG *dlg )
             break;
         case CT_CHECK:
             scr_put( row, col, *ctl->value ? "[X]" : "[ ]", pal.menu );
-            scr_hot( row, col + 4, ctl->text, pal.menu, hot_attr() );
+            scr_hot( row, col + 4, ctl->text, pal.menu, hot_attr( dlg ) );
             if ( index == dlg->focus ) {
                 scr_cursor( row, col + 1, CUR_LINE );
             }
             break;
         case CT_RADIO:
             scr_put( row, col, *ctl->value == ctl->id ? "(\x07)" : "( )", pal.menu );
-            scr_hot( row, col + 4, ctl->text, pal.menu, hot_attr() );
+            scr_hot( row, col + 4, ctl->text, pal.menu, hot_attr( dlg ) );
             if ( index == dlg->focus ) {
                 scr_cursor( row, col + 1, CUR_LINE );
             }
@@ -840,9 +842,22 @@ static int hot_jump( DLG *dlg, int letter )
     return 0;
 }
 
+/* where Home puts a field's caret: on the first character that is not a
+   blank (0 when there is none) */
+static int field_home( const char *text )
+{
+    int pos;
+
+    for ( pos = 0; text[pos] == ' '; pos++ ) {
+    }
+    return text[pos] ? pos : 0;
+}
+
 /* QBasic 1.1's fields: Right goes on past the end of the text (as far as
-   the field holds), a letter typed out there is put after spaces, and
-   Backspace and Del out there do nothing. */
+   the field holds) and a letter typed out there is put after spaces.
+   Out there Backspace moves the caret back a place - to the start in an
+   empty field - and Del does nothing.  Home goes to the first character
+   that is not a blank. */
 static int edit_key( DLG *dlg, CTL *ctl, int key )
 {
     int len = (int)str_len( ctl->buf ), before;
@@ -862,7 +877,7 @@ static int edit_key( DLG *dlg, CTL *ctl, int key )
         return 1;
     case K_HOME:
         ctl->fresh = 0;
-        ctl->caret = 0;
+        ctl->caret = field_home( ctl->buf );
         return 1;
     case K_END:
         ctl->fresh = 0;
@@ -872,7 +887,9 @@ static int edit_key( DLG *dlg, CTL *ctl, int key )
         if ( ctl->fresh ) {
             ctl->buf[0] = 0;
             ctl->caret = 0;
-        } else if ( ctl->caret > 0 && ctl->caret <= len ) {
+        } else if ( ctl->caret > len ) {
+            ctl->caret = len == 0 ? 0 : ctl->caret - 1;
+        } else if ( ctl->caret > 0 ) {
             mem_cpy( ctl->buf + ctl->caret - 1, ctl->buf + ctl->caret, (unsigned int)(len - ctl->caret + 1) );
             ctl->caret--;
         }
@@ -1202,11 +1219,24 @@ int dlg_top( int top25, int rows )
     return top25 + extra;
 }
 
+/* an Alt+letter in a box: the key count it came at (key_count) */
+static int          alt_letter;
+static unsigned int alt_letter_at;
+
+/* QBasic 1.1's letters: a box opens with them out, and they come on when
+   Alt goes down in it - by itself, or with any letter, one that names
+   nothing too - and stay on until it closes; the box under it keeps its
+   own.  The box an Alt+letter opens has them on from the start: the one
+   the letter's button opens, or the first one after the letter closed
+   its own box (Change's Alt+V and Alt+C: the box asking about the first
+   match, "Change complete", "Match not found"), no key in between. */
 int dlg_run( DLG *dlg )
 {
     int key, answer = 0, index, letter, armed = -1;
     CTL *ctl;
 
+    dlg->lit = alt_letter && key_count() == alt_letter_at;
+    alt_letter = 0;
     if ( !dlg->placed ) {
         dlg->top = dlg_top( dlg->top, dlg->rows );
         dlg->placed = 1;
@@ -1236,11 +1266,17 @@ int dlg_run( DLG *dlg )
             continue;
         }
         if ( key == K_TICK || key == K_ALTTAP ) {
-            continue;                           /* Alt down or up: the letters */
+            if ( key == K_ALTTAP || key_alt_held() ) {  /* Alt down: the letters on */
+                dlg->lit = 1;
+            }
+            continue;
         }
         if ( key == K_MOUSE ) {
             answer = dlg_mouse( dlg, &armed );
             continue;
+        }
+        if ( key_alt_letter( key ) ) {
+            dlg->lit = 1;
         }
         key &= ~K_SHIFT;                        /* nothing in a box selects: Shift+arrow is the arrow */
         ctl = &dlg->ctl[dlg->focus];
@@ -1310,6 +1346,8 @@ int dlg_run( DLG *dlg )
             letter = ch_upper( key );
         }
         if ( letter ) {
+            alt_letter = key_alt_letter( key ) != 0;
+            alt_letter_at = key_count();
             index = hot_jump( dlg, letter );
             if ( index ) {
                 answer = press( dlg, index - 1 );

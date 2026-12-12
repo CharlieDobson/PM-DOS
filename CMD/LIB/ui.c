@@ -833,11 +833,28 @@ static int hot_jump( DLG *dlg, int letter )
     return 0;
 }
 
+/* where Home puts a field's caret: the start, or - UI_FIELD_PAST - the
+   first character that is not a blank (the start when there is none) */
+static int field_home( const char *text )
+{
+    int pos = 0;
+
+    if ( ui_look.options & UI_FIELD_PAST ) {
+        while ( text[pos] == ' ' ) {
+            pos++;
+        }
+        if ( text[pos] == 0 ) {
+            pos = 0;
+        }
+    }
+    return pos;
+}
+
 /* a key in a field: 1 when the field took it.  With UI_FIELD_PAST the
    caret goes on past the end of the text, as far as a full field's
    would; out there Backspace only moves it back (a blank taken out, as
-   6.22's HELP has it), Del does nothing, and a letter typed comes after
-   blanks up to it. */
+   6.22's HELP has it), to the start in an empty field, Del does
+   nothing, and a letter typed comes after blanks up to it. */
 static int edit_key( DLG *dlg, CTL *ctl, int key )
 {
     int len = (int)str_len( ctl->buf ), before;
@@ -858,7 +875,7 @@ static int edit_key( DLG *dlg, CTL *ctl, int key )
         return 1;
     case K_HOME:
         ctl->fresh = 0;
-        ctl->caret = 0;
+        ctl->caret = field_home( ctl->buf );
         return 1;
     case K_END:
         ctl->fresh = 0;
@@ -869,7 +886,7 @@ static int edit_key( DLG *dlg, CTL *ctl, int key )
             ctl->buf[0] = 0;
             ctl->caret = 0;
         } else if ( ctl->caret > len ) {
-            ctl->caret--;
+            ctl->caret = len == 0 ? 0 : ctl->caret - 1;
         } else if ( ctl->caret > 0 ) {
             mem_cpy( ctl->buf + ctl->caret - 1, ctl->buf + ctl->caret, (unsigned int)(len - ctl->caret + 1) );
             ctl->caret--;

@@ -669,13 +669,23 @@ static int key_wait( int hundredths )
     }
 }
 
+/* the keys asked for so far: what came after a key, and what did not */
+static unsigned int keys_asked;
+
+unsigned int key_count( void )
+{
+    return keys_asked;
+}
+
 int key_get( void )
 {
+    keys_asked++;
     return key_wait( -1 );
 }
 
 int key_get_timed( int hundredths )
 {
+    keys_asked++;
     return key_wait( testing ? -1 : hundredths );
 }
 
