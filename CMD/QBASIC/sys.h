@@ -51,8 +51,8 @@ int          sys_exec( const char *program, const char *tail, const char *env );
 const char  *sys_shell( void );             /* the command interpreter, for SHELL */
 
 /* the screen: QBasic's own cursor (not sys_cursor_shape's) */
-void  sys_cursor_qb( int kind );            /* CUR_* */
-void  sys_cursor_lines( int first, int last );
+void  sys_cursor_qb( int kind );            /* CUR_*: the editor's */
+void  sys_cursor_lines( int first, int last );  /* CGA lines 0-7, scaled as a VGA does */
 int   sys_text_mode( int mode, int lines );     /* 21h/F0h AL=0Ch: 0-3, 7 */
 
 /* graphics: 21h/F1h AL=1Fh (D32VID.H), and the DAC read back */

@@ -1104,7 +1104,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB ui.c      || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB dlgs.c    || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\HELP.EXE ^
-    file dosint.obj,main.obj,hlp.obj,view.obj,scr.obj,ui.obj,dlgs.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32self.obj ^
+    file dosint.obj,main.obj,hlp.obj,view.obj,scr.obj,ui.obj,dlgs.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32file.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32self.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem QBASIC is C: MS-DOS's QBasic 1.1 - the editor with its menus, help
@@ -1230,7 +1230,7 @@ for %%M in (main view bars cmds dlgs files icons scr gfx ui fbox sys_d32 wdoc ou
   f_txt f_rtf f_docx f_odt f_doc f_ww2 f_wdos f_ws f_wp f_sam f_lwp f_pdf f_stubs) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=PDF -i=..\LIB %PWDEFS% %%M.c || goto :fail
 for %%M in (fx stream lex doc xref filter inflate crypt ccitt dct color raster path names font ttf cff type1 sfont glyph image shade interp text) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=PDF -i=..\LIB -fo=%%M.obj PDF\%%M.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\PMWRITE.EXE ^
-    file dosint.obj,jmp.obj,main.obj,view.obj,bars.obj,cmds.obj,dlgs.obj,files.obj,icons.obj,scr.obj,gfx.obj,ui.obj,fbox.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32exec.obj,..\LIB\d32self.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rtpool.obj,wdoc.obj,out.obj,cp.obj,cptab.obj,fmttab.obj,wedit.obj,lay.obj,edit.obj,pdfw.obj,img.obj,flate.obj,crc.obj,zip.obj,xml.obj,cfb.obj,tf.obj,pdfview.obj ^
+    file dosint.obj,jmp.obj,main.obj,view.obj,bars.obj,cmds.obj,dlgs.obj,files.obj,icons.obj,scr.obj,gfx.obj,ui.obj,fbox.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32self.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rtpool.obj,wdoc.obj,out.obj,cp.obj,cptab.obj,fmttab.obj,wedit.obj,lay.obj,edit.obj,pdfw.obj,img.obj,flate.obj,crc.obj,zip.obj,xml.obj,cfb.obj,tf.obj,pdfview.obj ^
     file f_txt.obj,f_rtf.obj,f_docx.obj,f_odt.obj,f_doc.obj,f_ww2.obj,f_wdos.obj,f_ws.obj,f_wp.obj,f_sam.obj,f_lwp.obj,f_pdf.obj,f_stubs.obj ^
     file fx.obj,stream.obj,lex.obj,doc.obj,xref.obj,filter.obj,inflate.obj,crypt.obj,ccitt.obj,dct.obj,color.obj,raster.obj,path.obj,names.obj,font.obj,ttf.obj,cff.obj,type1.obj,sfont.obj,glyph.obj,image.obj,shade.obj,interp.obj,text.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
@@ -1262,7 +1262,7 @@ for %%M in (main view plist dlgs player eqtd fft trig scr gfx ui fbox sys_d32 sr
   midi mdopl mdsyn mdbank mp3 mp3l12 mp3l3 mp3syn mp3tab ogg vbdec vbmdct vbtab flac) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=..\LIB -i=..\..\INC %MPDEFS% %%M.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\MPLAY.EXE ^
     file dosint.obj,jmp.obj,main.obj,view.obj,plist.obj,dlgs.obj,player.obj,eqtd.obj,fft.obj,trig.obj,scr.obj,gfx.obj,ui.obj,fbox.obj,sys_d32.obj ^
-    file ..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32exec.obj,..\LIB\d32self.obj ^
+    file ..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32self.obj ^
     file ..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,src.obj,eq.obj,tag.obj,dectab.obj,wav.obj,voc.obj,midi.obj,mdopl.obj,mdsyn.obj,mdbank.obj ^
     file mp3.obj,mp3l12.obj,mp3l3.obj,mp3syn.obj,mp3tab.obj,ogg.obj,vbdec.obj,vbmdct.obj,vbtab.obj,flac.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail

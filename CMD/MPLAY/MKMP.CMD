@@ -37,7 +37,7 @@ set CC=wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=..\LIB -i=
 set APP=main view plist dlgs player eqtd fft trig
 set UI=scr gfx ui fbox sys_d32
 set CORE=src eq tag dectab wav
-set RTOBJ=rtmem rtstr rtheap rtalloc rtfmt d32core d32dir d32path d32file d32find d32con d32mouse d32vid d32prog d32exec d32self
+set RTOBJ=rtmem rtstr rtheap rtalloc rtfmt d32core d32dir d32path d32file d32find d32con d32mouse d32vid d32prog d32self
 wasm -q -i=..\..\INC -fo="%OUT%\dosint.obj" dosint.asm || goto :fail
 wasm -q -fo="%OUT%\jmp.obj" jmp.asm || goto :fail
 echo name '%OUT%\MPLAY.EXE'> "%OUT%\mplay.lnk"

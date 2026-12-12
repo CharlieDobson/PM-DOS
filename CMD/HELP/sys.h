@@ -18,7 +18,6 @@
 #include "d32brk.h"
 #include "d32dir.h"
 #include "d32file.h"
-#include "d32find.h"
 #include "d32con.h"
 #include "d32mouse.h"
 #include "d32self.h"

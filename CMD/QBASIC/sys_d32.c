@@ -11,7 +11,8 @@
  *   2Ah-2Dh         the date and the time, read and set
  *   4B00h           SHELL: another program in a slot of its own, with
  *                   an environment of the program's own
- *   QBasic's cursor, its own shapes
+ *   QBasic's cursor, its own shapes, in CGA's lines and scaled as a
+ *   VGA BIOS scales them
  */
 #include "d32sys.h"
 #include "sys.h"
@@ -102,43 +103,49 @@ int sys_exec( const char *program, const char *args, const char *env )
 /* the screen                                                          */
 /* ------------------------------------------------------------------ */
 
-/* QBasic's cursor, not the other programs' (D32CON.C's sys_cursor_shape):
-   the shapes in the controller's scan lines for the font in use, as a
-   VGA BIOS would set them: an underline two lines up from the bottom of
-   a 14- or 16-line cell and on the last two of an 8-line one; a block
-   from the top of the cell to the second-last line. */
-void sys_cursor_qb( int kind )
-{
-    REGS regs;
-    int first, last;
-
-    clear( &regs );
-    if ( kind == CUR_HIDE ) {
-        regs.ecx = 0x2000;
-    } else {
-        if ( kind == CUR_BLOCK ) {
-            first = 1;
-            last = char_height - 1;
-        } else if ( char_height >= 14 ) {
-            first = char_height - 2;
-            last = char_height - 1;
-        } else {
-            first = char_height - 2;
-            last = char_height - 1;
-        }
-        regs.ecx = ((uint32_t)first << 8) | (uint32_t)last;
-    }
-    call21( &regs, F0( 0x06 ) );
-}
-
-/* LOCATE's own start and stop lines, as the program gave them */
+/* QBasic's cursor, not the other programs' (D32CON.C's sys_cursor_shape).
+   QBasic gives every shape in CGA's terms, as INT 10h AH=01h takes it:
+   start and end lines of an 8-line cell - 6-7 in the editor's insert
+   mode, 0-7 in overtype, 7-7 on the program's screen, LOCATE's as the
+   program gave them - and on a VGA the BIOS's cursor emulation scales a
+   shape that ends within those 8 lines to the font's height.  Measured,
+   QBasic 1.1 on a 16-line font: 6-7 shows 14-15, 0-7 1-15, 7-7 15-15,
+   3-3 7-7, and 12-13 stays 12-13; on the 8-line font of 43 and 50 lines
+   nothing is scaled.  F0h/06h takes scan lines as they are, so the
+   scaling - the VGA BIOS's own rule - is done here. */
 void sys_cursor_lines( int first, int last )
 {
     REGS regs;
+    int start = first & 0x1F, end = last & 0x1F;
 
+    if ( char_height > 8 && end < 8 ) {
+        if ( end != start + 1 ) {
+            start = (start + 1) * char_height / 8 - 1;
+        } else {
+            start = (end + 1) * char_height / 8 - 2;
+        }
+        end = (end + 1) * char_height / 8 - 1;
+    }
     clear( &regs );
-    regs.ecx = ((uint32_t)(first & 0x1F) << 8) | (uint32_t)(last & 0x1F);
+    regs.ecx = ((uint32_t)start << 8) | (uint32_t)end;
     call21( &regs, F0( 0x06 ) );
+}
+
+/* the editor's: the underline (6-7) for insert, the block (0-7) for
+   overtype, or none */
+void sys_cursor_qb( int kind )
+{
+    REGS regs;
+
+    if ( kind == CUR_HIDE ) {
+        clear( &regs );
+        regs.ecx = 0x2000;
+        call21( &regs, F0( 0x06 ) );
+    } else if ( kind == CUR_BLOCK ) {
+        sys_cursor_lines( 0, 7 );
+    } else {
+        sys_cursor_lines( 6, 7 );
+    }
 }
 
 /* F0h AL=0Ch: a text mode (1 for 40 columns, 3 for 80), with the scan

@@ -833,22 +833,29 @@ static int search_program( int text, POS from, POS *found )
 static void select_match( VIEW *view, int text, POS at )
 {
     LINE *line;
+    unsigned int start;
 
     if ( view->text != text ) {
         view_show_text( view, text );
     }
+    /* The match lit, with the cursor at its start.  The window follows as
+       for any move (view_keep_visible), first to the column just after
+       the match and then to the one just before it, which is where QBasic
+       1.1's Find leaves it (measured, LIB2's QBASIC'S VIEW KEYS: a match
+       near the window's edge comes in with a column to spare, one far
+       off ends 19 columns in). */
     line = doc_line( view->doc, at.line );
+    start = doc_col_of( view->doc, line, at.col );
     view->sel = 1;
     view->sel_line = at.line;
-    view->sel_col = doc_col_of( view->doc, line, at.col );
+    view->sel_col = doc_col_of( view->doc, line, at.col + str_len( find_text ) );
     view->line = at.line;
-    view->col = doc_col_of( view->doc, line, at.col + str_len( find_text ) );
-    view->want = view->col;
-    /* the match a few lines from the top, as QBasic shows it */
-    if ( view->line < view->top || view->line >= view->top + (unsigned int)view_text_rows( view ) ) {
-        view->top = view->line > 3 ? view->line - 3 : 0;
-    }
+    view->col = view->sel_col;
     view_keep_visible( view );
+    view->col = start > 0 ? start - 1 : 0;
+    view_keep_visible( view );
+    view->col = start;
+    view->want = view->col;
 }
 
 static int find_from_cursor( void )

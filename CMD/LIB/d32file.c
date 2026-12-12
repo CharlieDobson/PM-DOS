@@ -21,7 +21,7 @@ int open_ext( const char *path, uint32_t mode, uint32_t action, uint32_t *handle
         return -1;
     }
     if ( CF( regs ) ) {
-        return (int)AX( regs );
+        return result( &regs );
     }
     *handle = AX( regs );
     return 0;
