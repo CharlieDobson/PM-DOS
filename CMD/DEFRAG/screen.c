@@ -433,7 +433,7 @@ int fe_pick_drive( int now )
 
     reading = 0;
     for ( drive = 0; drive < 26; drive++ ) {
-        index = sys_drive_kind( drive );
+        index = sys_drive_usable( drive );
         if ( index != DK_NONE ) {
             if ( drive == now ) {
                 sel = count;

@@ -1,59 +1,26 @@
 /*
- * SYS_D32.C - DEBUG's system calls, PM-DOS native.
+ * SYS_D32.C - DEBUG's system calls, PM-DOS native: what only DEBUG has.
+ * The calls the native programs share are CMD\LIB's D32*.C (D32SYS.H
+ * says how a native program calls the kernel).  Where PM-DOS differs
+ * from DOS for DEBUG:
  *
- * DEBUG.EXE is a D32 image (DOSINT.ASM with -dD32), loaded at offset
- * 2000h of a program slot (512K to start with; 48h grows it) and run
- * at ring 3 with every pointer a 32-bit offset within the slot.  INT
- * 21h is the real-mode interface widened to 32 bits: pointers in EDX,
- * ESI, EDI and EBX, counts in ECX, CF and AX for errors.  Where PM-DOS
- * differs from DOS:
- *
- *   - 48h takes BYTES in EBX and returns the block's offset in EAX.
  *   - DEBUG's slot is all it can address.  The first megabyte is read
  *     through 21h/F1h AL=20h, and never written; the program it debugs
  *     is read, written and run through 21h/F1h AL=29h, which the
  *     kernel answers for exactly this program (DOS\DBGAPI.INC).
  */
+#include "d32sys.h"
 #include "debug.h"
 
-typedef struct {
-    uint32_t eax, ebx, ecx, edx, esi, edi;
-    uint32_t flags;             /* in: bit 0 = CF before the INT */
-} REGS;
-
-void __cdecl int21( REGS *regs );
 void __cdecl int25( REGS *regs );
 void __cdecl int26( REGS *regs );
-void __cdecl break_handler( void );
-
-#define CF( regs )  ((regs).flags & 1)
-#define AX( regs )  ((regs).eax & 0xFFFF)
 
 #define TAIL_MAX    128
 
-static uint8_t *psp;
 static char     tail[TAIL_MAX];
 static int      in_device = 1;  /* standard input is the keyboard */
-static int      lfn_ok = 1;
 
 void __cdecl dos_entry( void );
-
-static void call21( REGS *regs, uint32_t eax )
-{
-    regs->eax = eax;
-    regs->flags = 0;
-    int21( regs );
-}
-
-static void clear( REGS *regs )
-{
-    mem_set( regs, 0, sizeof( *regs ) );
-}
-
-static int result( REGS *regs )
-{
-    return CF( *regs ) ? (int)AX( *regs ) : 0;
-}
 
 /* ------------------------------------------------------------------ */
 /* the program, its command line and its console                       */
@@ -61,25 +28,9 @@ static int result( REGS *regs )
 
 int sys_init( void )
 {
-    REGS regs;
-    unsigned int len;
-
-    clear( &regs );
-    call21( &regs, 0x6200 );
-    psp = (uint8_t *)regs.ebx;
-    len = psp[0x80];
-    if ( len > 126 ) {
-        len = 126;
-    }
-    mem_cpy( tail, psp + 0x81, len );
-    tail[len] = 0;
+    sys_psp_init( tail, sizeof( tail ) );
     in_device = sys_is_device( H_IN );
     return 0;
-}
-
-const char *sys_cmdline( void )
-{
-    return tail;
 }
 
 int sys_is_device( int handle )
@@ -93,38 +44,6 @@ int sys_is_device( int handle )
         return 0;
     }
     return ( regs.edx & 0x80 ) != 0;
-}
-
-void sys_write( int handle, const char *buf, unsigned int len )
-{
-    REGS regs;
-
-    clear( &regs );
-    regs.ebx = (uint32_t)handle;
-    regs.ecx = len;
-    regs.edx = (uint32_t)buf;
-    call21( &regs, 0x4000 );
-}
-
-void sys_exit( int code )
-{
-    REGS regs;
-
-    clear( &regs );
-    call21( &regs, 0x4C00 | ((uint32_t)code & 0xFF) );
-}
-
-void *sys_mem_alloc( unsigned int size )
-{
-    REGS regs;
-
-    clear( &regs );
-    regs.ebx = size;
-    call21( &regs, 0x4800 );
-    if ( CF( regs ) ) {
-        return NULL;
-    }
-    return (void *)regs.eax;
 }
 
 void sys_mem_free( void *block )
@@ -236,28 +155,9 @@ int sys_get_key( void )
     return (int)( regs.eax & 0xFF );
 }
 
-void sys_break_install( void )
-{
-    REGS regs;
-
-    clear( &regs );
-    regs.edx = (uint32_t)break_handler;
-    call21( &regs, 0x2523 );
-}
-
 /* ------------------------------------------------------------------ */
 /* files                                                               */
 /* ------------------------------------------------------------------ */
-
-/* CF with AX = 7100h: the long-name call is not there */
-static int lfn_missing( REGS *regs )
-{
-    if ( CF( *regs ) && AX( *regs ) == 0x7100 ) {
-        lfn_ok = 0;
-        return 1;
-    }
-    return 0;
-}
 
 static int open_mode( const char *name, int create, int *err )
 {

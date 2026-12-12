@@ -86,7 +86,7 @@ const char M_NOMEM[]       = "Insufficient memory";
 
 void out_raw( int handle, const char *buf, unsigned int len )
 {
-    sys_write( handle, buf, len );
+    sys_put( handle, buf, len );
 }
 
 /* "\n" as CR LF, in runs, so a line is one or two writes */

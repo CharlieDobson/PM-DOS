@@ -114,7 +114,7 @@ static int     stopped;         /* "Fail" at a disk error: nothing more */
 
 static void out( const char *str )
 {
-    sys_write( H_OUT, str, str_len( str ) );
+    sys_put( H_OUT, str, str_len( str ) );
 }
 
 /* a message with %1 and %2 in it */
@@ -124,7 +124,7 @@ static void say( const char *msg, const char *one, const char *two )
 
     while ( *msg ) {
         if ( msg[0] == '%' && (msg[1] == '1' || msg[1] == '2') ) {
-            sys_write( H_OUT, run, (unsigned int)(msg - run) );
+            sys_put( H_OUT, run, (unsigned int)(msg - run) );
             out( msg[1] == '1' ? one : two );
             msg += 2;
             run = msg;
@@ -132,7 +132,7 @@ static void say( const char *msg, const char *one, const char *two )
             msg++;
         }
     }
-    sys_write( H_OUT, run, (unsigned int)(msg - run) );
+    sys_put( H_OUT, run, (unsigned int)(msg - run) );
 }
 
 /* Why work[] could not be deleted, by the long form of its name.  A
@@ -360,9 +360,9 @@ static int confirm( const char *msg )
             echo[0] = '\b';
             echo[1] = (char)key;
             if ( last ) {
-                sys_write( H_OUT, echo, 2 );
+                sys_put( H_OUT, echo, 2 );
             } else {
-                sys_write( H_OUT, echo + 1, 1 );
+                sys_put( H_OUT, echo + 1, 1 );
             }
             last = key;
         }

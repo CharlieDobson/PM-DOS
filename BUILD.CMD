@@ -576,13 +576,15 @@ rem where CMD.EXE is one: hence -i=..\..\INC, ..\..\BIN and the
 rem cd ..\.. that closes every block.
 rem CMD\LIB is the runtime the native C programs share in place of a C
 rem library - memory, strings, a heap, formatting; LIB\RT.H says which
-rem object holds what.  It is compiled once, here, before the first
-rem program that links it: each program finds the headers with
-rem -i=..\LIB and names the objects it uses in its link line.  SETUP
-rem keeps a runtime of its own, because it is built as a 16-bit
-rem program too.
+rem object holds what - and the system calls they share, the D32*.C
+rem objects, which LIB\D32CORE.H lists.  It is compiled once, here,
+rem before the first program that links it: each program finds the
+rem headers with -i=..\LIB and names the objects it uses in its link
+rem line.  SETUP keeps a runtime of its own, because it is built as a
+rem 16-bit program too.
 cd CMD\LIB
 for %%M in (rtmem rtstr rtdec rtheap rtalloc rtfmt rt64 rttext rtpool) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 %%M.c || goto :fail
+for %%M in (d32core d32brk d32dir d32path d32file d32find d32con d32mouse d32vid d32prog d32exec d32self d32disk d32boot) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 %%M.c || goto :fail
 cd ..\..
 cd CMD\CHOICE
 wasm -q -i=..\..\INC choice.asm                 || goto :fail
@@ -649,7 +651,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB -i=..\PMWRITE -fo=flate.obj ..\PMWRITE\flate.c || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB -i=..\PMWRITE -fo=crc.obj ..\PMWRITE\crc.c     || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\MOUNT.EXE ^
-    file dosint.obj,main.obj,imz.obj,..\LIB\rtmem.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,sys_d32.obj,flate.obj,crc.obj ^
+    file dosint.obj,main.obj,imz.obj,..\LIB\rtmem.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32dir.obj,flate.obj,crc.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem CACHE is SMARTDRV /S for the cache that lives in the kernel: the
@@ -966,7 +968,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB fat.c     || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB msg.c     || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\CHKDSK.EXE ^
-    file dosint.obj,main.obj,scan.obj,lost.obj,frag.obj,lfn.obj,fat.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rt64.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,scan.obj,lost.obj,frag.obj,lfn.obj,fat.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rt64.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32disk.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 cd CMD\LABEL
@@ -976,7 +978,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB fat.c     || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB msg.c     || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\LABEL.EXE ^
-    file dosint.obj,main.obj,fat.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rt64.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,fat.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rt64.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32disk.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem XCOPY is C the same way, with its own startup: DOSINT.ASM there also
@@ -990,7 +992,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB path.c    || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB msg.c     || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\XCOPY.EXE ^
-    file dosint.obj,main.obj,copy.obj,path.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,copy.obj,path.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem DELTREE is XCOPY's kind of C program, cut down.
@@ -1003,13 +1005,13 @@ wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\DELTREE.EXE ^
-    file dosint.obj,main.obj,..\LIB\rtmem.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,..\LIB\rtmem.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32find.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem TREE is the same again: XCOPY's startup with a ^C handler that only
 rem raises a flag, read after each line drawn.  It is compiled for size
-rem (-os, not -ox; the runtime from CMD\LIB is -ox, as for every
-rem program) and keeps its buffers on the heap, not in the BSS
+rem (-os, not -ox; the runtime and the system calls from CMD\LIB are
+rem -ox, as for every program) and keeps its buffers on the heap, not in the BSS
 rem that this link writes out as zeroes, because it goes on the boot
 rem diskette, which is full; a tree is drawn as fast as the disk reads.
 cd CMD\TREE
@@ -1019,7 +1021,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB walk.c    || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB msg.c     || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\TREE.EXE ^
-    file dosint.obj,main.obj,walk.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,walk.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32find.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem MODE is TREE's kind of C program, with no heap and no ^C handler:
@@ -1040,7 +1042,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB msg.c     || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB rt.c      || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\MODE.EXE ^
-    file dosint.obj,main.obj,scan.obj,com.obj,lpt.obj,cons.obj,cp.obj,msg.obj,rt.obj,..\LIB\rtmem.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,scan.obj,com.obj,lpt.obj,cons.obj,cp.obj,msg.obj,rt.obj,..\LIB\rtmem.obj,sys_d32.obj,..\LIB\d32core.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem DEBUG is C with DOSINT.ASM's thunks (INT 21h/25h/26h, IN, OUT, a ^C
@@ -1063,7 +1065,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB rt.c      || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB msg.c     || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -os -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\DEBUG.EXE ^
-    file dosint.obj,main.obj,mem.obj,regs.obj,cmds.obj,file.obj,run.obj,dis.obj,asm.obj,rt.obj,..\LIB\rtmem.obj,msg.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,mem.obj,regs.obj,cmds.obj,file.obj,run.obj,dis.obj,asm.obj,rt.obj,..\LIB\rtmem.obj,msg.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32brk.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem EDIT is C too.  It draws, reads keys and finds the shift state
@@ -1082,7 +1084,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB dlgs.c    || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB help.c    || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\EDIT.EXE ^
-    file dosint.obj,main.obj,doc.obj,view.obj,scr.obj,ui.obj,dlgs.obj,help.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,doc.obj,view.obj,scr.obj,ui.obj,dlgs.obj,help.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem HELP is C, on EDIT's screen, menus and dialogs: MS-DOS 6's HELP -
@@ -1102,7 +1104,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB ui.c      || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB dlgs.c    || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\HELP.EXE ^
-    file dosint.obj,main.obj,hlp.obj,view.obj,scr.obj,ui.obj,dlgs.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,hlp.obj,view.obj,scr.obj,ui.obj,dlgs.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32self.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem QBASIC is C: MS-DOS's QBasic 1.1 - the editor with its menus, help
@@ -1126,9 +1128,11 @@ wasm -q -fpi87 fpu.asm                          || goto :fail
 for %%M in (main mem num bigdec lex list csym cexpr comp vm qstr rtlib cons using file gfx draw snd mach doc prog sys_d32 ide_dlgs ide_help ide_scr ide_ui ide_view pack rtmain) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -fpi87 -i=..\LIB %%M.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\QBASIC.EXE ^
     file dosint.obj,main.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,mem.obj,num.obj,bigdec.obj,lex.obj,list.obj,csym.obj,cexpr.obj,comp.obj,vm.obj,qstr.obj,rtlib.obj,cons.obj,using.obj,file.obj,gfx.obj,draw.obj,snd.obj,mach.obj,doc.obj,prog.obj,sys_d32.obj,ide_dlgs.obj,ide_help.obj,ide_scr.obj,ide_ui.obj,ide_view.obj,pack.obj,jmp.obj,fpu.obj ^
+    file ..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\QBRUN.EXE ^
     file dosint.obj,rtmain.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,mem.obj,num.obj,bigdec.obj,vm.obj,qstr.obj,rtlib.obj,cons.obj,using.obj,file.obj,gfx.obj,draw.obj,snd.obj,mach.obj,pack.obj,sys_d32.obj,jmp.obj,fpu.obj ^
+    file ..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem FC is C, one file and its startup: 6.22's line resync is easier to
@@ -1168,7 +1172,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB report.c  || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB tools.c   || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\PMD.EXE ^
-    file dosint.obj,main.obj,scr.obj,ui.obj,text.obj,cpu.obj,pgsys.obj,pgmem.obj,pgport.obj,report.obj,tools.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,scr.obj,ui.obj,text.obj,cpu.obj,pgsys.obj,pgmem.obj,pgport.obj,report.obj,tools.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32self.obj,..\LIB\d32boot.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem DOSSHELL is C: the MS-DOS Shell's lists, menus and program groups as
@@ -1196,7 +1200,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB help.c    || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB rt.c      || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\DOSSHELL.EXE ^
-    file dosint.obj,main.obj,scr.obj,gfx.obj,icons.obj,ui.obj,tree.obj,files.obj,ops.obj,view.obj,progs.obj,dlgs.obj,help.obj,rt.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,scr.obj,gfx.obj,icons.obj,ui.obj,tree.obj,files.obj,ops.obj,view.obj,progs.obj,dlgs.obj,help.obj,rt.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32exec.obj,..\LIB\d32self.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem PMWRITE is C: a word processor with the look of Word, in place of
@@ -1226,7 +1230,7 @@ for %%M in (main view bars cmds dlgs files icons scr gfx ui fbox sys_d32 wdoc ou
   f_txt f_rtf f_docx f_odt f_doc f_ww2 f_wdos f_ws f_wp f_sam f_lwp f_pdf f_stubs) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=PDF -i=..\LIB %PWDEFS% %%M.c || goto :fail
 for %%M in (fx stream lex doc xref filter inflate crypt ccitt dct color raster path names font ttf cff type1 sfont glyph image shade interp text) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=PDF -i=..\LIB -fo=%%M.obj PDF\%%M.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\PMWRITE.EXE ^
-    file dosint.obj,jmp.obj,main.obj,view.obj,bars.obj,cmds.obj,dlgs.obj,files.obj,icons.obj,scr.obj,gfx.obj,ui.obj,fbox.obj,sys_d32.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rtpool.obj,wdoc.obj,out.obj,cp.obj,cptab.obj,fmttab.obj,wedit.obj,lay.obj,edit.obj,pdfw.obj,img.obj,flate.obj,crc.obj,zip.obj,xml.obj,cfb.obj,tf.obj,pdfview.obj ^
+    file dosint.obj,jmp.obj,main.obj,view.obj,bars.obj,cmds.obj,dlgs.obj,files.obj,icons.obj,scr.obj,gfx.obj,ui.obj,fbox.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32exec.obj,..\LIB\d32self.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rtpool.obj,wdoc.obj,out.obj,cp.obj,cptab.obj,fmttab.obj,wedit.obj,lay.obj,edit.obj,pdfw.obj,img.obj,flate.obj,crc.obj,zip.obj,xml.obj,cfb.obj,tf.obj,pdfview.obj ^
     file f_txt.obj,f_rtf.obj,f_docx.obj,f_odt.obj,f_doc.obj,f_ww2.obj,f_wdos.obj,f_ws.obj,f_wp.obj,f_sam.obj,f_lwp.obj,f_pdf.obj,f_stubs.obj ^
     file fx.obj,stream.obj,lex.obj,doc.obj,xref.obj,filter.obj,inflate.obj,crypt.obj,ccitt.obj,dct.obj,color.obj,raster.obj,path.obj,names.obj,font.obj,ttf.obj,cff.obj,type1.obj,sfont.obj,glyph.obj,image.obj,shade.obj,interp.obj,text.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
@@ -1258,6 +1262,7 @@ for %%M in (main view plist dlgs player eqtd fft trig scr gfx ui fbox sys_d32 sr
   midi mdopl mdsyn mdbank mp3 mp3l12 mp3l3 mp3syn mp3tab ogg vbdec vbmdct vbtab flac) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=..\LIB -i=..\..\INC %MPDEFS% %%M.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\MPLAY.EXE ^
     file dosint.obj,jmp.obj,main.obj,view.obj,plist.obj,dlgs.obj,player.obj,eqtd.obj,fft.obj,trig.obj,scr.obj,gfx.obj,ui.obj,fbox.obj,sys_d32.obj ^
+    file ..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32exec.obj,..\LIB\d32self.obj ^
     file ..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,src.obj,eq.obj,tag.obj,dectab.obj,wav.obj,voc.obj,midi.obj,mdopl.obj,mdsyn.obj,mdbank.obj ^
     file mp3.obj,mp3l12.obj,mp3l3.obj,mp3syn.obj,mp3tab.obj,ogg.obj,vbdec.obj,vbmdct.obj,vbtab.obj,flac.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
@@ -1333,6 +1338,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB gfx.c     || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\SCANDISK.EXE ^
     file dosint.obj,jmp.obj,main.obj,ini.obj,vol.obj,lfn.obj,check.obj,filesys.obj,surface.obj,undo.obj,frag.obj,problem.obj,text.obj,screen.obj,ui.obj,scr.obj,gfx.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rt64.obj,..\LIB\rttext.obj,sys_d32.obj ^
+    file ..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32disk.obj,..\LIB\d32boot.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 
@@ -1367,6 +1373,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB gfx.c     || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\DEFRAG.EXE ^
     file dosint.obj,jmp.obj,main.obj,vol.obj,tree.obj,dirs.obj,move.obj,optim.obj,text.obj,screen.obj,ui.obj,scr.obj,gfx.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rt64.obj,..\LIB\rttext.obj,sys_d32.obj ^
+    file ..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32exec.obj,..\LIB\d32disk.obj,..\LIB\d32boot.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 

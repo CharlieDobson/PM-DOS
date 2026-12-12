@@ -223,12 +223,12 @@ void con_exit( void )
         for ( row = 0; row < srows; row++ ) {
             sys_put_cells( (unsigned int)row * (unsigned int)scols, blank, (unsigned int)scols );
         }
-        sys_cursor_shape( CUR_LINE );
+        sys_cursor_qb( CUR_LINE );
         sys_cursor( 0, 0 );
         return;
     }
     con_show();
-    sys_cursor_shape( CUR_LINE );
+    sys_cursor_qb( CUR_LINE );
     sys_cursor( crow - 1, ccol - 1 );
 }
 
@@ -241,11 +241,11 @@ void con_cursor_visible( int on )
         if ( cur_start >= 0 ) {
             sys_cursor_lines( cur_start, cur_stop );
         } else {
-            sys_cursor_shape( CUR_LINE );
+            sys_cursor_qb( CUR_LINE );
         }
         sys_cursor( crow - 1, ccol - 1 );
     } else {
-        sys_cursor_shape( CUR_HIDE );
+        sys_cursor_qb( CUR_HIDE );
     }
 }
 

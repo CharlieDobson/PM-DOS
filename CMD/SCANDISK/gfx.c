@@ -204,10 +204,12 @@ int gfx_probe( void )
 
 static int set_mode( uint32_t mode )
 {
+    uint32_t pitch;                     /* a BIOS mode's: not needed here */
+
     if ( mode == mode_now ) {
         return 1;
     }
-    if ( sys_video_set( mode, &vid_sel, &vid_bytes ) != 0 ) {
+    if ( sys_video_set( mode, &vid_sel, &vid_bytes, &pitch ) != 0 ) {
         mode_now = 0xFFFF;
         return 0;
     }

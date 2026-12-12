@@ -100,7 +100,7 @@ const char *sys_cmdline( void )
     return tail;
 }
 
-void sys_write( int handle, const char *buf, unsigned int len )
+void sys_put( int handle, const char *buf, unsigned int len )
 {
     RMCS rmcs;
     unsigned int chunk;
@@ -164,15 +164,15 @@ int sys_read_line( char *buf, int max )
         }
         mem_cpy( buf, tb + 2, (unsigned int)len );
         buf[len] = 0;
-        sys_write( H_OUT, "\n", 1 );
+        sys_put( H_OUT, "\n", 1 );
         return len;
     }
     for ( ;; ) {
         ch = read_byte();
         if ( ch < 0 ) {
             buf[len] = 0;
-            sys_write( H_OUT, buf, (unsigned int)len );
-            sys_write( H_OUT, "\r\n", 2 );
+            sys_put( H_OUT, buf, (unsigned int)len );
+            sys_put( H_OUT, "\r\n", 2 );
             return len ? len : -1;
         }
         if ( ch == '\r' ) {
@@ -186,8 +186,8 @@ int sys_read_line( char *buf, int max )
         }
     }
     buf[len] = 0;
-    sys_write( H_OUT, buf, (unsigned int)len );
-    sys_write( H_OUT, "\r\n", 2 );
+    sys_put( H_OUT, buf, (unsigned int)len );
+    sys_put( H_OUT, "\r\n", 2 );
     return len;
 }
 
@@ -215,7 +215,7 @@ int sys_read_key( void )
     }
     if ( key >= ' ' ) {
         ch = (char)key;
-        sys_write( H_OUT, &ch, 1 );
+        sys_put( H_OUT, &ch, 1 );
     }
     return key;
 }
