@@ -167,6 +167,7 @@ enum {
 #define CTX_FIND_DLG    "Find Dialog"
 #define CTX_PRINT_DLG   "Print Dialog"
 #define CTX_SETUP_DLG   "Printer Setup Dialog"
+#define CTX_NOTFOUND    "Match Not Found"   /* the "Match not found" box's own topic */
 
 const char *err_text( int rc );     /* a DOS error, as a sentence */
 void  app_draw( void );             /* everything under the dialogs */
