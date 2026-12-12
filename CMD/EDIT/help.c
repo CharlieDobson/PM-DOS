@@ -316,7 +316,7 @@ void help_show( int topic_no )
             app_status( "Tab=Next Subject   Enter=Read It   Backspace=Back   Esc=Close Help" );
             ui_redraw();
             scr_box( top, left, bottom, right, pal.dlg );
-            scr_shadow( top, left, bottom, right );
+            scr_shadow( top, left, bottom, right, pal.shadow );
             scr_put( top, left + (right - left - 6) / 2, " Help ", pal.dlg );
             for ( row = 0; row < rows; row++ ) {
                 line = first + row;

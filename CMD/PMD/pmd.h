@@ -2,8 +2,10 @@
  * PMD.H - what the parts of PMD share.
  *
  *   MAIN.C     the command line, the main screen, the commands
- *   SCR.C      the screen in memory, colors, the keyboard, the mouse
- *   UI.C       the menu bar, dialogs, message boxes, the text window
+ *   SCR.C      the colors and the screen PMD started on; the screen in
+ *              memory, the keyboard and the mouse are CMD\LIB\SCR.C's
+ *   UI.C       the menus, the text window; the menu bar, dialogs and
+ *              message boxes are CMD\LIB\UI.C's
  *   TEXT.C     a page as lines of text; reading the ROMs
  *   CPU.C      the processor: CPUID where there is one
  *   PGSYS.C    the pages Computer, Video, OS Version, Network, Mouse,
@@ -23,74 +25,12 @@
 #include "types.h"
 #include "rt.h"
 #include "sys.h"
+#include "scr.h"
 
 #define PMD_VERSION     "1.00"
 
 /* ------------------------------------------------------------------ */
-/* keys: ASCII as itself, extended keys as 100h + scan code            */
-/* ------------------------------------------------------------------ */
-#define K_EXT( scan )   (0x100 | (scan))
-#define K_SHIFT         0x1000  /* added to a movement key with Shift down */
-
-#define K_BS            0x08
-#define K_TAB           0x09
-#define K_ENTER         0x0D
-#define K_ESC           0x1B
-#define K_SHTAB         K_EXT( 0x0F )
-#define K_F1            K_EXT( 0x3B )
-#define K_F3            K_EXT( 0x3D )
-#define K_F5            K_EXT( 0x3F )
-#define K_F10           K_EXT( 0x44 )
-#define K_HOME          K_EXT( 0x47 )
-#define K_UP            K_EXT( 0x48 )
-#define K_PGUP          K_EXT( 0x49 )
-#define K_LEFT          K_EXT( 0x4B )
-#define K_RIGHT         K_EXT( 0x4D )
-#define K_END           K_EXT( 0x4F )
-#define K_DOWN          K_EXT( 0x50 )
-#define K_PGDN          K_EXT( 0x51 )
-#define K_INS           K_EXT( 0x52 )
-#define K_DEL           K_EXT( 0x53 )
-#define K_CLEFT         K_EXT( 0x73 )
-#define K_CRIGHT        K_EXT( 0x74 )
-#define K_CEND          K_EXT( 0x75 )
-#define K_CPGDN         K_EXT( 0x76 )
-#define K_CHOME         K_EXT( 0x77 )
-#define K_CPGUP         K_EXT( 0x84 )
-
-#define K_ALTTAP        0x2000  /* Alt pressed and let go on its own */
-#define K_DUMP          0x2001  /* test mode: write the screen to the log */
-#define K_EOF           0x2002  /* test mode: the key file ran out */
-#define K_MOUSE         0x2003  /* the mouse: "mouse" says what it did */
-#define K_TICK          0x2004  /* key_get_timed: nothing, in the time */
-
-int   key_get( void );
-int   key_get_timed( int hundredths );  /* K_TICK when nothing came */
-int   key_shift( void );
-int   key_alt_letter( int key );    /* 'A'..'Z', '0'..'9', or 0 */
-void  key_init( void );
-int   key_testing( void );
-
-/* ------------------------------------------------------------------ */
-/* the mouse: the left button, as events on screen cells               */
-/* ------------------------------------------------------------------ */
-enum { ME_DOWN, ME_UP, ME_DRAG, ME_DOUBLE };
-
-typedef struct {
-    int kind;                   /* ME_* */
-    int row, col;               /* the cell it happened on */
-    int shift;                  /* the shift keys at the time */
-} MEVENT;
-
-extern MEVENT mouse;            /* what the last K_MOUSE was */
-
-void  mouse_init( void );       /* after scr_init: the screen's size */
-void  mouse_done( void );
-int   mouse_present( void );
-int   mouse_held( void );       /* the left button is down now */
-
-/* ------------------------------------------------------------------ */
-/* the screen                                                          */
+/* the colors                                                          */
 /* ------------------------------------------------------------------ */
 typedef struct {
     uint8_t desk;        /* the main screen behind the buttons */
@@ -117,23 +57,9 @@ typedef struct {
 } PALETTE;
 
 extern PALETTE pal;
-extern int scr_rows, scr_cols;
 
 void  scr_init( void );
 void  scr_done( void );
-void  scr_ch( int row, int col, int ch, uint8_t attr );
-void  scr_putn( int row, int col, const char *text, int len, uint8_t attr );
-void  scr_put( int row, int col, const char *text, uint8_t attr );
-void  scr_hot( int row, int col, const char *text, uint8_t attr, uint8_t hot_attr );
-int   scr_hotlen( const char *text );
-int   scr_hotkey( const char *text );
-void  scr_fill( int row, int col, int len, int ch, uint8_t attr );
-void  scr_recolor( int row, int col, int len, uint8_t attr );
-void  scr_box( int top, int left, int bottom, int right, uint8_t attr );
-void  scr_shadow( int top, int left, int bottom, int right );
-void  scr_cursor( int row, int col, int kind );
-void  scr_flush( void );
-void  scr_dump( void );             /* test mode */
 
 /* ------------------------------------------------------------------ */
 /* a page: lines of text                                               */
@@ -269,64 +195,12 @@ void  pmd_main( void );
 void  out_of_memory( void );
 
 /* ------------------------------------------------------------------ */
-/* menus, dialogs, message boxes                                       */
+/* menus, dialogs, message boxes: CMD\LIB\UI.H; UI.C has PMD's menus  */
 /* ------------------------------------------------------------------ */
-#define MB_OK           1
-#define MB_YESNO        2
-#define MB_OKCANCEL     4
-#define MB_PATH1        0x100   /* added to the buttons: msg_box2's first line is a path, */
-#define MB_PATH2        0x200   /* or its second - one too wide is shown by its end */
-#define ID_OK           1
-#define ID_CANCEL       2
-#define ID_YES          3
-#define ID_NO           4
+#include "ui.h"
 
-int   menu_run( int key );          /* F10, Alt, Alt+letter -> a command or 0 */
-void  menu_draw_bar( int selected, int show_hot );
 int   msg_box( const char *text, int buttons );
 int   msg_box2( const char *line1, const char *line2, int buttons );
-
-/* the dialog machinery - EDIT's */
-enum { CT_LABEL, CT_EDIT, CT_CHECK, CT_RADIO, CT_LIST, CT_BUTTON, CT_TEXT, CT_CUSTOM };
-
-struct DLG;
-typedef struct CTL {
-    int   type;
-    int   row, col, width, height;
-    const char *text;       /* with '&' before the access key */
-    int   id;               /* a button's answer, or a control's name */
-    char *buf;              /* CT_EDIT */
-    int   max, caret, scroll, fresh;
-    int  *value;            /* CT_CHECK and CT_RADIO: *value, CT_RADIO: == id */
-    int   count;            /* CT_LIST */
-    const char *(*item)( struct DLG *dlg, int index );
-    const char *(*match)( struct DLG *dlg, int index );    /* CT_LIST: what a typed
-                                letter looks at, when not what "item" shows */
-    int   sel, top;
-    int   is_default;       /* CT_BUTTON: Enter presses it */
-    void (*draw)( struct DLG *dlg, struct CTL *ctl );   /* CT_CUSTOM */
-} CTL;
-
-typedef struct DLG {
-    const char *title;
-    int   rows, cols;
-    int   top, left;
-    CTL  *ctl;
-    int   nctl;
-    int   focus;
-    void *data;
-    /* changed: a control's value moved; activate: Enter on a list, or a
-       button - return an id to close the dialog, 0 to stay.  Enter (or a
-       double click) on a list calls activate for the list and, when that
-       answers 0 and the dialog has a default button, again for the
-       button: what the button does belongs in the button's call alone */
-    void (*changed)( struct DLG *dlg, int ctl );
-    int  (*activate)( struct DLG *dlg, int ctl );
-} DLG;
-
-int   dlg_run( DLG *dlg );
-void  dlg_draw( DLG *dlg );
-void  ui_redraw( void );            /* the whole screen, dialogs and all */
 
 /* a window of text with a title and an OK button: a page, or a file.
    "mark" picks out a block of it in another color - the memory map -

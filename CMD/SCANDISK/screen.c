@@ -488,7 +488,8 @@ void fe_progress( unsigned int done, unsigned int total )
 void fe_start( void )
 {
     scr_init( opt.graphics );
-    key_init();
+    key_init( "SDTEST", "SDHOLD" );
+    key_poll_init();
     if ( opt.mouse ) {
         mouse_init();
     }
@@ -744,15 +745,7 @@ static void summary_screen( const BTN *btn )
     for ( ;; ) {
         show();
         key = key_get();
-        if ( key == K_EOF ) {
-            app_abandon();
-        }
-        if ( key == K_DUMP ) {
-            scr_dump();
-            continue;
-        }
-        if ( key == K_SHOT ) {
-            scr_shot();
+        if ( key_service( key ) ) {
             continue;
         }
         id = key == K_ESC || key == K_CTRLC ? ID_NEXT : btn_key( &sum_row, key );

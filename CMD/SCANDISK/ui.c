@@ -91,7 +91,7 @@ static void btn_one( BTNROW *row, int index, int at_row, int col )
         scr_fill( at_row, col, wide, ' ', pal.button );
         if ( quiet ) {
             scr_hot( at_row, col + 2, label, pal.button, pal.button );
-            scr_recolor( at_row, col, wide, pal.button );       /* and no underline */
+            scr_plain( at_row, col, wide, pal.button );         /* and no underline */
         } else {
             scr_hot( at_row, col + 2, label, pal.button, pal.button_hot );
         }
@@ -257,7 +257,7 @@ void ui_frame( int top, int left, int bottom, int right, const char *title )
         scr_fill( bottom - 2, left + 1, wide - 2, 0xC4, pal.dlg_frame );
         scr_ch( bottom - 2, right, 0xB4, pal.dlg_frame );
     }
-    scr_shadow( top, left, bottom, right );
+    scr_shadow( top, left, bottom, right, pal.shadow );
 }
 
 /* ------------------------------------------------------------------ */
@@ -303,15 +303,7 @@ int ui_dialog( const char *title, const TEXT *body, const BTN *btn, int count, i
         btn_draw( &row, bottom - 1, left + 1, wide - 2 );
         scr_flush();
         key = key_get();
-        if ( key == K_EOF ) {
-            app_abandon();
-        }
-        if ( key == K_DUMP ) {
-            scr_dump();
-            continue;
-        }
-        if ( key == K_SHOT ) {
-            scr_shot();
+        if ( key_service( key ) ) {
             continue;
         }
         if ( key == K_CTRLC && ctrlc ) {
@@ -415,15 +407,7 @@ int ui_text( const char *title, const TEXT *text, const BTN *btn, int count, int
         scr_flush();
 
         key = key_get();
-        if ( key == K_EOF ) {
-            app_abandon();
-        }
-        if ( key == K_DUMP ) {
-            scr_dump();
-            continue;
-        }
-        if ( key == K_SHOT ) {
-            scr_shot();
+        if ( key_service( key ) ) {
             continue;
         }
         if ( key == K_CTRLC && ctrlc ) {
