@@ -29,7 +29,7 @@ set CC=wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=PDF -i=..\
 set APP=main view bars cmds dlgs files icons
 set UI=scr gfx ui fbox sys_d32
 set CORE=wdoc out cp cptab fmttab wedit lay edit pdfw img flate crc f_txt f_stubs
-set RTOBJ=..\LIB\rtmem ..\LIB\rtstr ..\LIB\rtdec ..\LIB\rtheap ..\LIB\rtalloc ..\LIB\rtfmt ..\LIB\rtpool
+set RTOBJ=..\LIB\rtmem ..\LIB\rtstr ..\LIB\rtdec ..\LIB\rtheap ..\LIB\rtalloc ..\LIB\rtfmt ..\LIB\rtpool ..\LIB\d32core ..\LIB\d32dir ..\LIB\d32path ..\LIB\d32file ..\LIB\d32find ..\LIB\d32con ..\LIB\d32mouse ..\LIB\d32vid ..\LIB\d32prog ..\LIB\d32exec ..\LIB\d32self
 set PDFS=tf pdfview PDF\fx PDF\stream PDF\lex PDF\doc PDF\xref PDF\filter PDF\inflate PDF\crypt PDF\ccitt PDF\dct PDF\color PDF\raster PDF\path PDF\names PDF\font PDF\ttf PDF\cff PDF\type1 PDF\sfont PDF\glyph PDF\image PDF\shade PDF\interp PDF\text
 wasm -q -i=..\..\INC -fo="%OUT%\dosint.obj" dosint.asm || goto :fail
 wasm -q -fo="%OUT%\jmp.obj" jmp.asm || goto :fail

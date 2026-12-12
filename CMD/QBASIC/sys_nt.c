@@ -255,7 +255,7 @@ void sys_get_cursor( int *row, int *col )
     *col = cur_col;
 }
 
-void sys_cursor_shape( int kind )
+void sys_cursor_qb( int kind )
 {
     (void)kind;
 }
@@ -287,7 +287,7 @@ int sys_video_set( uint32_t mode, uint32_t *selector, uint32_t *bytes, uint32_t 
     *selector = 1;
     *bytes = sizeof( fake_vram );
     *pitch = 0;
-    return 1;
+    return 0;                           /* set, as D32VID.H says it */
 }
 
 void sys_video_restore( void )

@@ -604,7 +604,7 @@ static int hw_on( void )
     int rc;
 
     rc = sys_video_set( (uint32_t)gm->hw, &vid_sel, &bytes, &pitch );
-    if ( !rc ) {
+    if ( rc != 0 ) {                    /* the DOS error: the mode was not set */
         hw_set = 0;
         return 0;
     }

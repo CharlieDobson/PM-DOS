@@ -75,7 +75,7 @@ static int          ohandle = H_OUT;
 void out_flush( void )
 {
     if ( olen ) {
-        sys_write( ohandle, obuf, olen );
+        sys_put( ohandle, obuf, olen );
         olen = 0;
     }
 }

@@ -102,7 +102,7 @@ const char *msg_error( int code )
 
 static void raw( const char *buf, unsigned int len )
 {
-    sys_write( H_OUT, buf, len );
+    sys_put( H_OUT, buf, len );
 }
 
 /* "\n" as CR LF, in runs, so a line is one or two writes */

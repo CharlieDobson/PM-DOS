@@ -377,7 +377,7 @@ static void resolve_source( const char *arg )
     if ( *last == 0 || is_dot( last ) ) {
         isdir = 1;
     } else if ( !has_wild( last ) ) {
-        if ( sys_is_device( arg ) ) {
+        if ( sys_name_is_device( arg ) ) {
             out_line( M_FROMDEV );
             quit( EXIT_INIT );
         }
@@ -430,13 +430,13 @@ static void resolve_dest( const char *arg )
         isdir = 1;
     } else if ( sys_get_attr( arg, &attr ) == 0 ) {
         isdir = (attr & ATTR_DIR) != 0;
-        if ( !isdir && sys_is_device( arg ) ) {
+        if ( !isdir && sys_name_is_device( arg ) ) {
             out_line( M_TODEV );
             quit( EXIT_INIT );
         }
     } else if ( has_wild( last ) ) {
         isdir = 0;
-    } else if ( sys_is_device( arg ) ) {
+    } else if ( sys_name_is_device( arg ) ) {
         out_line( M_TODEV );
         quit( EXIT_INIT );
     } else if ( opt.assume_dir && multi ) {

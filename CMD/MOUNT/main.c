@@ -59,7 +59,7 @@ static int thou;                        /* the country's thousands separator */
 
 static void say( const char *text )
 {
-    sys_write( H_OUT, text, str_len( text ) );
+    sys_put( H_OUT, text, str_len( text ) );
 }
 
 static void eol( void )

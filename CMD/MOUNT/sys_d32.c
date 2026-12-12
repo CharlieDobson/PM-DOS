@@ -1,30 +1,17 @@
 /*
- * SYS_D32.C - MOUNT's system calls, PM-DOS native.
- *
- * MOUNT.EXE is a D32 image (DOSINT.ASM with -dD32), loaded at offset
- * 2000h of a program slot and run at ring 3 with every pointer a 32-bit
- * offset within the slot.  INT 21h is the real-mode interface widened
- * to 32 bits: pointers in EDX, ESI, EDI and EBX, counts in ECX, CF and
- * AX for errors.  48h takes BYTES in EBX and returns the block's offset
- * in EAX; 42h takes the offset in ECX and returns the position in EAX.
+ * SYS_D32.C - MOUNT's system calls, PM-DOS native: what only MOUNT has.
+ * The calls the native programs share are CMD\LIB's D32*.C; D32SYS.H
+ * says how a native program calls the kernel.  42h takes the offset in
+ * ECX and returns the position in EAX.
  *
  * The image calls are 21h/F1h AL=0Fh..11h and 2Bh (DOS\IMAGE.INC).
  * They are what a native program has instead of a pointer into the
  * kernel: it runs at ring 3 and cannot read the volume table.
  */
-#include "rt.h"
+#include "d32sys.h"
 #include "sys.h"
 
-typedef struct {
-    uint32_t eax, ebx, ecx, edx, esi, edi;
-    uint32_t flags;             /* in: bit 0 = CF before the INT */
-} REGS;
-
-void __cdecl int21( REGS *regs );
 void mount_main( void );
-
-#define CF( regs )  ((regs).flags & 1)
-#define AX( regs )  ((regs).eax & 0xFFFF)
 
 #define TAIL_LEN    300
 #define IO_PIECE    32768u      /* the most one 3Fh or 40h is asked for */
@@ -32,40 +19,9 @@ void mount_main( void );
 #define IMEM_LOAD   0           /* F1h AL=2Bh, bits 16-23 of EAX */
 #define IMEM_COPY   1
 
-static uint8_t *psp;
-static char    *tail;           /* TAIL_LEN, from 48h */
-static int      lfn_ok = 1;
-
 void __cdecl dos_entry( void )
 {
     mount_main();
-}
-
-static void call21( REGS *regs, uint32_t eax )
-{
-    regs->eax = eax;
-    regs->flags = 0;
-    int21( regs );
-}
-
-static void clear( REGS *regs )
-{
-    mem_set( regs, 0, sizeof( *regs ) );
-}
-
-/* CF with AX = 7100h: the long-name call is not there */
-static int lfn_missing( REGS *regs )
-{
-    if ( CF( *regs ) && AX( *regs ) == 0x7100 ) {
-        lfn_ok = 0;
-        return 1;
-    }
-    return 0;
-}
-
-static int result( REGS *regs )
-{
-    return CF( *regs ) ? (int)AX( *regs ) : 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -75,21 +31,12 @@ static int result( REGS *regs )
 int sys_init( void )
 {
     REGS regs;
-    unsigned int len;
+    char *tail = (char *)sys_mem_alloc( TAIL_LEN );     /* from 48h */
 
-    tail = (char *)sys_mem_alloc( TAIL_LEN );
     if ( tail == NULL ) {
         return 1;
     }
-    clear( &regs );
-    call21( &regs, 0x6200 );
-    psp = (uint8_t *)regs.ebx;
-    len = psp[0x80];
-    if ( len > 126 ) {
-        len = 126;
-    }
-    mem_cpy( tail, psp + 0x81, len );
-    tail[len] = 0;
+    sys_psp_init( tail, TAIL_LEN );
 
     /* does this DOS have the long-name calls?  Ask for the current
        directory the long way and see. */
@@ -102,32 +49,6 @@ int sys_init( void )
         lfn_missing( &regs );
     }
     return 0;
-}
-
-const char *sys_cmdline( void )
-{
-    return tail;
-}
-
-void sys_write( int handle, const char *buf, unsigned int len )
-{
-    REGS regs;
-
-    clear( &regs );
-    regs.ebx = (uint32_t)handle;
-    regs.ecx = len;
-    regs.edx = (uint32_t)buf;
-    call21( &regs, 0x4000 );
-}
-
-int sys_stdin_is_console( void )
-{
-    REGS regs;
-
-    clear( &regs );
-    regs.ebx = H_IN;
-    call21( &regs, 0x4400 );
-    return !CF( regs ) && (regs.edx & 0x81) == 0x81;
 }
 
 /* Keys typed before the question was on the screen are not answers to
@@ -182,55 +103,9 @@ int sys_read_key( void )
     return ch;
 }
 
-void sys_exit( int code )
-{
-    REGS regs;
-
-    clear( &regs );
-    call21( &regs, 0x4C00 | ((uint32_t)code & 0xFF) );
-}
-
 /* ------------------------------------------------------------------ */
 /* names and files                                                     */
 /* ------------------------------------------------------------------ */
-
-/* "out" has PATH_MAX bytes */
-int sys_truename( const char *path, char *out, int form )
-{
-    REGS regs;
-
-    out[0] = 0;
-    if ( lfn_ok ) {
-        clear( &regs );
-        regs.ecx = (uint32_t)form;
-        regs.esi = (uint32_t)path;
-        regs.edi = (uint32_t)out;
-        call21( &regs, 0x7160 );
-        if ( !lfn_missing( &regs ) ) {
-            return result( &regs );
-        }
-    }
-    clear( &regs );
-    regs.esi = (uint32_t)path;
-    regs.edi = (uint32_t)out;
-    call21( &regs, 0x6000 );
-    return result( &regs );
-}
-
-int sys_get_attr( const char *path, uint16_t *attr )
-{
-    REGS regs;
-
-    *attr = 0;
-    clear( &regs );
-    regs.edx = (uint32_t)path;
-    call21( &regs, 0x4300 );
-    if ( CF( regs ) ) {
-        return (int)AX( regs );
-    }
-    *attr = (uint16_t)regs.ecx;
-    return 0;
-}
 
 int sys_open( const char *path, int mode, uint32_t *handle )
 {
@@ -500,18 +375,4 @@ int sys_drive_type( int letter )
         return -1;
     }
     return (int)(regs.eax & 0xFF);
-}
-
-/* ------------------------------------------------------------------ */
-/* memory                                                              */
-/* ------------------------------------------------------------------ */
-
-void *sys_mem_alloc( unsigned int size )
-{
-    REGS regs;
-
-    clear( &regs );
-    regs.ebx = size;                        /* bytes, on PM-DOS */
-    call21( &regs, 0x4800 );
-    return CF( regs ) ? NULL : (void *)regs.eax;
 }

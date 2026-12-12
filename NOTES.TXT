@@ -41514,4 +41514,71 @@ then a plain -All: 134 x 7.  NLSTESTS all rows ok.  The VM: HD16
 patched in place by name (18 programs; Charlie's CONFIG.SYS and
 AUTOEXEC.BAT untouched; a copy booted headless: CHKDSK clean, TREE,
 XCOPY of 80 files, DELTREE, MODE, MEM), HD32 and the PMDOS floppies
-copied, backups .bak-20261210-1811.
+copied, backups .bak-20261210-1811.  Committed as 99f4d31.
+
+
+=====================================================================
+THE C REVIEW'S REUSE STAGE, STEP 2: ONE SYSTEM-CALL LAYER IN CMD\LIB
+(2026-12-11)
+=====================================================================
+
+The review's RT-2 with RT-8 (C:\Temp\pmdos-c-review\G1-RT.TXT; the work
+is LIB2.TXT in C:\Temp\pmdos-c-apply).  Charlie's calls for the stage:
+the shared code a small program links but never calls waits for the
+review's dead-code step (RT-6); each program keeps its own heap chunk.
+
+  The sys_d32.c layer the same 17 programs each carried is 14 objects
+in CMD\LIB, each with a header of its own name: d32core (psp, the
+command line through sys_psp_init, which reads CMDLINE; getenv, exit,
+memory, sys_put, the current drive), d32brk, d32dir, d32path, d32file,
+d32find, d32con, d32mouse, d32vid, d32prog, d32exec (sys_exec), d32self
+(where the program itself is), d32disk (the set of CHKDSK, LABEL, DEFRAG
+and SCANDISK) and d32boot (the boot drive: PMD, DEFRAG, SCANDISK); the
+internals in d32sys.h.  A program's SYS.H includes only the headers of
+what it links, and keeps a small SYS_D32.C of its own: the 17 went from
+16,661 lines to 4,883, with 2,192 in CMD\LIB.  SETUP keeps its own.
+Kept local, each with its reason in LIB2.TXT: DEBUG's, MODE's and
+MOUNT's file calls, QBASIC's extras and cursor shapes, MPLAY's and
+PMWRITE's break and critical-error handlers and clock, the crit_hit
+file calls of DEFRAG and SCANDISK, PMD's machine probes.
+  First the exact copies, moved; then each copy that had drifted, with
+the review's decision.  Where one copy had a fix the others lacked, the
+others have it now:
+  - CHKDSK, DEBUG, LABEL, MODE and MOUNT read only the PSP, so a command
+line past 126 characters was cut (a long image path to MOUNT); all read
+CMDLINE now.
+  - HELP, EDIT, DOSSHELL and QBASIC set the line count with a call that
+gives 50 lines on a VGA whatever is asked: QBASIC's screen came back at
+50 lines after WIDTH 80,43.  They use MPLAY's call (measured: 43).
+  - HELP, PMD and DOSSHELL looked for their own files only in the
+current directory and along PATH: HELP run by its full path from
+elsewhere could not find HELP.HLP.  The program's own path, behind its
+environment, comes first now.
+  - PMD's boot drive falls back to C: on a 0 ("@:\CONFIG.SYS"); PMD's
+disk-space answers are zeroed when the call fails; a carry with AX=0 is
+a failure (31), not a success; find records and the current directory
+always end in a NUL; mouse and cursor answers are masked to their
+sizes; HELP, PMD, EDIT and DOSSHELL create files read-write, as 3Ch
+does.  Renamed for one header: sys_put (the void sys_write),
+sys_cursor_qb, sys_drive_usable (DEFRAG), sys_name_is_device (XCOPY).
+  The 18 programs are 19,799 bytes bigger together; about 15,700 of it
+is code they link and never call, for RT-6.
+  Tested: every program old against new with its own tests in
+DOSBox-X - the same apart from free space and times; DEFRAGNT /F on
+copies of one image made the same 871 moves and the same image; the
+Windows hosts of QBASIC, MPLAY and PMWRITE gave the same results.
+  DELIVERED: BUILD.CMD and MKHD.CMD in the tree (BIN before it in
+C:\Temp\pmdos-c-apply\bin-baseline-before-lib2-*.zip); all 245 BIN
+files byte for byte the tested mirror's.  RUNTESTS -All: RMTEST (free
+space) and CACHETST (a write owed 5) moved; a full -All -Update, then
+three more full runs.  LOCKTEST's lights read 0 for 2 once on pentium-256
+and once on pentium-252, as seen before (noise; the recorded output was
+left as it was), and in one run EXECLEAK HUNG on pentium-256 - once in
+five full runs, not again in the two after it; nothing this step
+changed runs before or in it, and the kernel is 7bf6a6d's.  Left open:
+an intermittent fault in the kernel or the emulator, to be looked at.
+The other runs: 134 x 7.  NLSTESTS all rows ok.  The VM: HD16 patched in
+place by name (18 programs; Charlie's CONFIG.SYS and AUTOEXEC.BAT
+untouched; a copy booted headless: CHKDSK clean, TREE, XCOPY of 80
+files, DELTREE, MODE, MEM), HD32 and the PMDOS floppies copied, backups
+.bak-20261211-2336.

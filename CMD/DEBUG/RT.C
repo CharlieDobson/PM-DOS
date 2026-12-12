@@ -45,7 +45,7 @@ static int          out_column;
 void out_flush( void )
 {
     if ( out_len ) {
-        sys_write( H_OUT, out_buf, out_len );
+        sys_put( H_OUT, out_buf, out_len );
         out_len = 0;
     }
 }
@@ -113,7 +113,7 @@ void out_nl( void )
 void out_err( const char *msg )
 {
     out_flush();
-    sys_write( H_ERR, msg, str_len( msg ) );
-    sys_write( H_ERR, "\r\n", 2 );
+    sys_put( H_ERR, msg, str_len( msg ) );
+    sys_put( H_ERR, "\r\n", 2 );
     out_column = 0;
 }

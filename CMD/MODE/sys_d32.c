@@ -1,11 +1,7 @@
 /*
- * SYS_D32.C - MODE's system calls, PM-DOS native.
- *
- * MODE.EXE is a D32 image (DOSINT.ASM with -dD32), loaded at offset
- * 2000h of a program slot and run at ring 3 with every pointer a
- * 32-bit offset within the slot.  INT 21h is the real-mode interface
- * widened to 32 bits: pointers in EDX, ESI and EDI, counts in ECX, CF
- * and AX for errors.  48h takes bytes and returns the block's offset.
+ * SYS_D32.C - MODE's system calls, PM-DOS native: what only MODE has.
+ * The calls the native programs share are CMD\LIB's D32*.C; D32SYS.H
+ * says how a native program calls the kernel.
  *
  * WHAT MS-DOS'S MODE DID WITH THE BIOS, THIS ONE ASKS THE KERNEL FOR:
  *
@@ -25,24 +21,11 @@
  * program.  MS-DOS's MODE used INT 14h, which cannot go past 9600 on
  * an AT's BIOS and has no mark or space parity; the chip can.
  */
-#include "rt.h"
+#include "d32sys.h"
 #include "sys.h"
 #include "mode.h"
 
-typedef struct {
-    uint32_t eax, ebx, ecx, edx, esi, edi;
-    uint32_t flags;             /* in: bit 0 = CF before the INT */
-} REGS;
-
-void __cdecl int21( REGS *regs );
-
-#define CF( regs )  ((regs).flags & 1)
-#define AX( regs )  ((regs).eax & 0xFFFF)
-
 #define TAIL_MAX    130
-
-#define F0( al )            (0xF000UL | (al))
-#define F1( al, fn )        (0xF100UL | (al) | ((uint32_t)(fn) << 16))
 
 #define LMF_READ    0
 #define LMF_RAM     1
@@ -52,29 +35,11 @@ void __cdecl int21( REGS *regs );
 #define MDF_RETRY   2
 #define MDF_LPTOUT  3
 
-static uint8_t *psp;
 static char     tail[TAIL_MAX];
 
 void __cdecl dos_entry( void )
 {
     mode_main();
-}
-
-static void call21( REGS *regs, uint32_t eax )
-{
-    regs->eax = eax;
-    regs->flags = 0;
-    int21( regs );
-}
-
-static void clear( REGS *regs )
-{
-    mem_set( regs, 0, sizeof( *regs ) );
-}
-
-static int result( REGS *regs )
-{
-    return CF( *regs ) ? (int)AX( *regs ) : 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -83,43 +48,8 @@ static int result( REGS *regs )
 
 int sys_init( void )
 {
-    REGS regs;
-    unsigned int len;
-
-    clear( &regs );
-    call21( &regs, 0x6200 );
-    psp = (uint8_t *)regs.ebx;
-    len = psp[0x80];
-    if ( len > 126 ) {
-        len = 126;
-    }
-    mem_cpy( tail, psp + 0x81, len );
-    tail[len] = 0;
+    sys_psp_init( tail, sizeof( tail ) );
     return 0;
-}
-
-const char *sys_cmdline( void )
-{
-    return tail;
-}
-
-void sys_write( int handle, const char *buf, unsigned int len )
-{
-    REGS regs;
-
-    clear( &regs );
-    regs.ebx = (uint32_t)handle;
-    regs.ecx = len;
-    regs.edx = (uint32_t)buf;
-    call21( &regs, 0x4000 );
-}
-
-void sys_exit( int code )
-{
-    REGS regs;
-
-    clear( &regs );
-    call21( &regs, 0x4C00 | ((uint32_t)code & 0xFF) );
 }
 
 /* ------------------------------------------------------------------ */
@@ -390,14 +320,4 @@ int sys_break( int set, int on )
         call21( &regs, 0x3301 );
     }
     return was;
-}
-
-void *sys_mem_alloc( unsigned int size )
-{
-    REGS regs;
-
-    clear( &regs );
-    regs.ebx = size;                        /* bytes, on PM-DOS */
-    call21( &regs, 0x4800 );
-    return CF( regs ) ? NULL : (void *)regs.eax;
 }

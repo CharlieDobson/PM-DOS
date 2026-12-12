@@ -1,12 +1,13 @@
 /*
  * SYS.H - every call MODE makes to the operating system.
  *
- * SYS_D32.C is the one implementation: PM-DOS, native.  A native
- * program has no BIOS, no video memory and no BIOS data area of its
- * own, so the machine is reached through the kernel: 21h/F0h for the
- * screen and the keyboard, 21h/F1h for low memory, the BIOS's answers
- * and the printer and serial settings, and IN and OUT, which the
- * kernel carries out for a native program.
+ * SYS_D32.C is the one implementation: PM-DOS, native, with the calls
+ * the native programs share in CMD\LIB (D32CORE.H).  A native program
+ * has no BIOS, no video memory and no BIOS data area of its own, so the
+ * machine is reached through the kernel: 21h/F0h for the screen and the
+ * keyboard, 21h/F1h for low memory, the BIOS's answers and the printer
+ * and serial settings, and IN and OUT, which the kernel carries out for
+ * a native program.
  *
  * Errors are DOS error codes (1 = invalid function, 2 = file not
  * found, 5 = access denied ...); 0 is success.
@@ -14,7 +15,7 @@
 #ifndef SYS_H
 #define SYS_H
 
-#include "types.h"
+#include "d32core.h"
 
 #define H_OUT   1
 #define H_ERR   2
@@ -47,9 +48,6 @@ typedef struct {
 #define RETRY_P     4
 
 int   sys_init( void );
-const char *sys_cmdline( void );
-void  sys_write( int handle, const char *buf, unsigned int len );
-void  sys_exit( int code );
 
 uint16_t sys_low_word( uint32_t addr );
 uint8_t  sys_low_byte( uint32_t addr );
@@ -80,6 +78,5 @@ int   sys_setinfo( int handle, uint16_t info );   /* 4401h */
 int   sys_ioctl_write( int handle, const void *buf, unsigned int len ); /* 4403h */
 int   sys_genioctl( int handle, int cat, int func, void *block );  /* 440Ch */
 int   sys_break( int set, int on );               /* -> the setting before */
-void *sys_mem_alloc( unsigned int size );
 
 #endif

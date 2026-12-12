@@ -1,22 +1,22 @@
 /*
  * SYS.H - every call DEBUG makes to the operating system.
  *
- * SYS_D32.C is the one implementation: PM-DOS, native.  Errors are DOS
- * error codes (2 = file not found, 5 = access denied ...); 0 is
- * success.  Drives are 0-based (0 = A:).
+ * SYS_D32.C is the one implementation: PM-DOS, native, with the calls
+ * the native programs share in CMD\LIB (the D32*.H below).  Its files
+ * are its own: a handle is an int here, -1 when the open failed.
+ * Errors are DOS error codes (D32CORE.H); 0 is success.  Drives are
+ * 0-based (0 = A:).
  */
 #ifndef SYS_H
 #define SYS_H
 
-#include "types.h"
+#include "d32core.h"
+#include "d32brk.h"
 
 #define H_IN    0
 #define H_OUT   1
 #define H_ERR   2
 
-#define ERR_NOFILE      2
-#define ERR_ACCESS      5
-#define ERR_NOMEM       8
 #define ERR_EXEFMT      11
 #define ERR_BADDATA     13
 
@@ -39,17 +39,12 @@ typedef struct {
 #define SLOT_IMAGE      0x2000UL        /* ...and its image */
 
 int   sys_init( void );
-const char *sys_cmdline( void );        /* the command tail, NUL-ended */
-void  sys_write( int handle, const char *buf, unsigned int len );
-void  sys_exit( int code );
-void *sys_mem_alloc( unsigned int size );
 void  sys_mem_free( void *block );
 int   sys_is_device( int handle );
 
 int   sys_read_line( char *buf, unsigned int max );  /* -1 at the end of the input */
 int   sys_get_key( void );                           /* -1 at the end of the input */
 
-void  sys_break_install( void );
 extern uint8_t break_hit;
 extern uint8_t break_quiet;
 

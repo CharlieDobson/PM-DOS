@@ -354,9 +354,9 @@ int sys_truename_drive( int drv )
     return -1;
 }
 
-int sys_get_cwd( int drv, char *buf, int max )
+int sys_get_cwd( int drv, char *buf, unsigned int max )
 {
-    if ( drv != FIRST_DRIVE || (int)str_len( img_cwd ) >= max ) {
+    if ( drv != FIRST_DRIVE || str_len( img_cwd ) >= max ) {
         return -1;
     }
     str_cpy( buf, img_cwd );

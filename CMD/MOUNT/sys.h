@@ -1,31 +1,24 @@
 /*
  * SYS.H - every call MOUNT makes to the operating system.
  *
- * SYS_D32.C is the one implementation: PM-DOS, native.  Errors are DOS
- * error codes (2 = file not found, 3 = path not found, 5 = access
- * denied ...); 0 is success.
+ * SYS_D32.C is the one implementation: PM-DOS, native, with the calls
+ * the native programs share in CMD\LIB (D32CORE.H).  Errors are DOS
+ * error codes (D32CORE.H has the common ones); 0 is success.
  */
 #ifndef SYS_H
 #define SYS_H
 
-#include "types.h"
+#include "d32core.h"
+#include "d32dir.h"
 
 #define H_IN    0
 #define H_OUT   1
 
-#define ATTR_READONLY   0x01
-
-#define ERR_NOFILE      2
-#define ERR_NOPATH      3
-#define ERR_ACCESS      5
-#define ERR_NOMEM       8
 #define ERR_BADDATA     13
-#define ERR_BADDRIVE    15
 #define ERR_BADLEN      0x18    /* IMEM_COPY: the room is too small */
 #define ERR_WRFAULT     0x1D
 #define ERR_GENERAL     0x1F
 #define ERR_NOTSUP      50      /* F1h AL=0Fh: no clusters to map */
-#define ERR_DISKFULL    0x70
 #define ERR_EXISTS      80
 
 #define PATH_MAX        260     /* the long-name API's own limit, NUL included */
@@ -57,15 +50,9 @@ typedef struct {
 #define UM_SAVED        2       /* the changes up to "gen" were saved */
 
 int   sys_init( void );
-const char *sys_cmdline( void );
-void  sys_write( int handle, const char *buf, unsigned int len );
-int   sys_stdin_is_console( void );
 void  sys_key_flush( void );                /* drop what was typed ahead */
 int   sys_read_key( void );                 /* no echo; -1 at end of input */
-void  sys_exit( int code );
 
-int   sys_truename( const char *path, char *out, int form );                /* 7160h CL */
-int   sys_get_attr( const char *path, uint16_t *attr );
 int   sys_open( const char *path, int mode, uint32_t *handle );             /* 3Dh AL */
 int   sys_create( const char *path, uint32_t *handle );
 int   sys_read( uint32_t handle, void *buf, uint32_t len, uint32_t *got );
@@ -83,7 +70,5 @@ int   sys_img_copy( int letter, void *buf, uint32_t room, uint32_t *len, uint32_
 int   sys_img_unmount( int letter, int mode, uint32_t gen );
 int   sys_img_report( int slot, REPORT *rep );
 int   sys_drive_type( int letter );         /* F1h AL=1: -1 if it fails */
-
-void *sys_mem_alloc( unsigned int size );
 
 #endif

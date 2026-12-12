@@ -265,7 +265,7 @@ int sys_boot_drive( void )
     return 25;
 }
 
-int sys_drive_kind( int drv )
+int sys_drive_usable( int drv )
 {
     return drv == THE_DRIVE ? DK_FIXED : DK_NONE;
 }
@@ -282,7 +282,7 @@ int sys_drive_medium( int drv )
     return MED_DISK;
 }
 
-int sys_get_cwd( int drv, char *buf, int max )
+int sys_get_cwd( int drv, char *buf, unsigned int max )
 {
     (void)drv;
     (void)max;
