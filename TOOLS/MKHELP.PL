@@ -14,7 +14,7 @@
 #   #title TEXT             the title shown, when it is not NAME
 #   #notes                  the topic's Notes, as NAME--Notes
 #   #examples               ...and its Examples, as NAME--Examples
-#   #group NAME|Alias|...   a topic with a centred title and no frozen
+#   #group NAME|Alias|...   a topic with a centered title and no frozen
 #                           lines (Batch Commands)
 #   #plain NAME|Alias|...   a topic written out in full below it
 #   #contents               where the list of every #topic and #group
@@ -23,11 +23,14 @@
 #
 # In the text: [[NAME]] is a link to NAME, [[words|NAME]] a link that
 # says something else; {b} {i} {u} {p} are HELPMAKE's \b \i \u \p (bold,
-# the link colour, underline, plain); {<} {>} are the arrow brackets,
+# the link color, underline, plain); {<} {>} are the arrow brackets,
 # {-} a rule character, {=} a double one, {o} a bullet, {*} the
-# end-of-topic mark, {-x40} forty rule characters.  A backslash is a
-# backslash: the parts are written as the text reads, and this script
-# doubles each one for HELPMAKE's format, where \\ is the literal.
+# end-of-topic mark, {-x40} forty rule characters.  A box in a picture:
+# {ul} {ur} {ll} {lr} its corners, {bl} a side, {lt} {rt} where a rule
+# across it meets the left and right sides, {sh} a field's shading.
+# A backslash is a backslash: the parts are written as the text reads,
+# and this script doubles each one for HELPMAKE's format, where \\ is
+# the literal.
 # A line of '#' on its own, or starting '#!', is a comment.
 use strict;
 my $out = pop @ARGV or die "usage: mkhelp.pl SRC... OUT\n";
@@ -35,7 +38,8 @@ die "usage: mkhelp.pl SRC... OUT\n" unless @ARGV;
 
 my %map = ( '<' => chr(0x11), '>' => chr(0x10), '-' => chr(0xC4), '=' => chr(0xCD),
             'o' => chr(0xFE), '*' => chr(0x04), 'bl' => chr(0xB3), 'ul' => chr(0xDA),
-            'ur' => chr(0xBF), 'll' => chr(0xC0), 'lr' => chr(0xD9), 'sh' => chr(0xB1) );
+            'ur' => chr(0xBF), 'll' => chr(0xC0), 'lr' => chr(0xD9), 'sh' => chr(0xB1),
+            'lt' => chr(0xC3), 'rt' => chr(0xB4) );
 my $WIDTH = 78;                 # columns the window shows
 my $RULE  = 76;                 # the rule under the frozen links
 
@@ -49,7 +53,7 @@ sub expand {
     $l =~ s/\[\[([^\]]+)\]\]/<\\a$1\\v$1\\v>/g;
     $l =~ s/\{-x(\d+)\}/chr(0xC4) x $1/ge;
     $l =~ s/\{=x(\d+)\}/chr(0xCD) x $1/ge;
-    $l =~ s/\{(<|>|-|=|o|\*|bl|ul|ur|ll|lr|sh)\}/$map{$1}/g;
+    $l =~ s/\{(<|>|-|=|o|\*|bl|ul|ur|ll|lr|sh|lt|rt)\}/$map{$1}/g;
     return $l;
 }
 

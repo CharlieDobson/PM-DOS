@@ -209,6 +209,11 @@ void  scr_cursor( int row, int col, int kind );     /* CUR_* */
 /* the cursor hidden, and moved to "row" and "col" all the same, as a
    program that parks it there while it is hidden does */
 void  scr_cursor_park( int row, int col );
+/* typing over (1) or inserting (0): one state for the program's text and
+   its dialogs' fields, as in DOS 7's EDIT and 6.22's HELP; while it is
+   on, a cursor given as CUR_LINE is shown as CUR_BLOCK */
+void  scr_overtype( int on );
+int   scr_overtyping( void );
 void  scr_flush( void );
 void  scr_dump( void );             /* test mode: the screen into the log */
 

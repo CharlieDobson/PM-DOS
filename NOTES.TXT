@@ -42013,3 +42013,55 @@ the round.  Then two plain -All runs: every other test matched on
 every row, and each row's LOCKTEST matched in at least one run.  NLSTESTS all rows ok.  The VM: HD16 patched (QBASIC.EXE,
 QBRUN.EXE; a copy booted headless: CHKDSK clean, TREE, XCOPY, DELTREE,
 MODE, MEM), HD32 and PMDOS2 copied, backups .bak-20261212-1453.
+
+EDIT'S BOXES AS DOS 7'S; EVERY CURSOR AS THE ORIGINALS'; HELP'S PICTURE
+(2026-12-12; Charlie's answers to the entry above: F10 kept, PMD's
+fields as they are, EDIT's Find, Replace, Print and Save As as DOS 7's,
+the cursor as the originals', the Find picture redrawn; measured in
+headless QEMU; C:\Temp\pmdos-c-apply\LIB3.TXT "EDIT'S BOXES AS DOS 7'S,
+THE CURSOR, HELP'S PICTURES")
+  - The cursor: MS-DOS's own programs (6.22's HELP, MSD, DEFRAG,
+QBasic 1.1, DOS 7's EDIT) draw the line on scan lines 14-15 of a
+16-line cell and the block on 1-15; CMD\LIB drew 13-14 and 0-15.
+sys_cursor_shape now gives CGA's 6-7 and 0-7 through sys_cursor_lines,
+the VGA BIOS's scaling measured for QBASIC, which moved from QBASIC's
+SYS_D32.C into CMD\LIB\D32CON.C and is shared (EDIT, HELP, PMD,
+DOSSHELL, DEFRAG, SCANDISK, MPLAY, PMWRITE, QBASIC, QBRUN).
+  - Ins: one typing-over state per program, the cursor a block while it
+is on (scr_overtype).  In EDIT, Ins anywhere in a box switches it and
+fields type over (UI_INS_ANY); in HELP, Ins in the text or a field
+(UI_INS_FIELD); PMD's Ins does nothing, as MSD's.
+  - EDIT's boxes as DOS 7's: Find ("Match Whole Word Only" over "Match
+Case"); Change is now Replace ("Replace With", Replace, Replace All;
+the one-at-a-time box Replace, Skip, Cancel); Print names the port
+("Print to the printer on LPT1"); Save As shows Existing Files beside
+Directories with the buttons along the bottom.  A directory or drive
+chosen in Open or Save As goes into File Name ("SUB1\*.*", "A:"), and
+OK goes there.  EDIT's help names the boxes and buttons by DOS 7's
+names (HELP.C: "Replacing text", Match Case, Match Whole Word Only,
+Replace, Replace All).
+  - Fixed on the way: a pattern typed with a root ("C:\*.*") was used
+in the current directory; Esc or Cancel in Open or Save As left EDIT
+in whatever directory the box had looked into (now back where the box
+began, as DOS 7's; file_box_run serves both boxes); after a pattern,
+File Name came back with the caret at its end, so a letter typed went
+after it (now offered whole, as DOS 7's).
+  - DISK\HELP\00HELP.TXT: the Find Dialog Box picture redrawn to HELP's
+new box, the words as they were, the rule over its buttons meeting the
+sides in T-pieces (Charlie's answer: TOOLS\MKHELP.PL's new {lt} and
+{rt}); HELP.HLP regenerated (328,714 bytes; before the edit the parts
+reproduced it byte for byte).  EDIT's test ED15 clicks the new Find
+box (TOOLS\MKEDKEYS.PL, DISK\ED15.KEY).
+  DELIVERED: EDIT.EXE 68,340, HELP.EXE 42,993, PMD.EXE 79,321,
+DOSSHELL.EXE 109,147, DEFRAG.EXE 70,069, SCANDISK.EXE 88,961,
+MPLAY.EXE 267,423, PMWRITE.EXE 609,391, QBASIC.EXE 310,016, QBRUN.EXE
+130,164; BIN byte for byte the tested mirror's.  RUNTESTS -All
+-Update moved RMTEST's free space (6880h to 687Fh) and CACHETST's "a
+write is owed"
+back to 0004 (the disk's layout), then a plain -All: 134 x 7, LOCKTEST
+steady with nothing else running.  NLSTESTS all rows ok.  The T-pieces
+went into HELP.HLP after those runs: two bytes, the same size, MKHD run
+again.  The VM: HD16 patched (the ten programs, HELP.HLP,
+TESTS\ED15.KEY; a copy booted headless: CHKDSK clean, TREE, XCOPY,
+DELTREE, MODE, MEM), HD32, PMDOS, PMDOS2, PMDOS3 and TESTS copied,
+backups .bak-20261212-1609.

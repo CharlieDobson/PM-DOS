@@ -131,32 +131,49 @@ void sys_get_cursor( int *row, int *col )
     *col = (int)(regs.edx & 0xFF);
 }
 
-/* The shapes in the controller's scan lines for the font in use, as a
-   VGA BIOS would set them: an underline two lines up from the bottom of
-   a 14- or 16-line cell (0Dh-0Eh on the usual one) and on the last two
-   of an 8-line one; a block the whole height. */
+/* A shape given in CGA's terms, as INT 10h AH=01h takes it: the start
+   and end lines of an 8-line cell.  On a VGA the BIOS's cursor
+   emulation scales a shape that ends within those 8 lines to the font's
+   height; F0h/06h takes scan lines as they are, so the scaling - the
+   VGA BIOS's own rule - is done here.  Measured on QBasic 1.1 with a
+   16-line font: 6-7 shows 14-15, 0-7 1-15, 7-7 15-15, 3-3 7-7, and
+   12-13 stays 12-13; on the 8-line font of 43 and 50 lines nothing is
+   scaled. */
+void sys_cursor_lines( int first, int last )
+{
+    REGS regs;
+    int start = first & 0x1F, end = last & 0x1F;
+
+    if ( char_height > 8 && end < 8 ) {
+        if ( end != start + 1 ) {
+            start = (start + 1) * char_height / 8 - 1;
+        } else {
+            start = (end + 1) * char_height / 8 - 2;
+        }
+        end = (end + 1) * char_height / 8 - 1;
+    }
+    clear( &regs );
+    regs.ecx = ((uint32_t)start << 8) | (uint32_t)end;
+    call21( &regs, 0xF006 );
+}
+
+/* The shapes MS-DOS's own full-screen programs give (6.22's HELP, MSD,
+   DEFRAG and QBasic, DOS 7's EDIT; measured): the underline CGA's 6-7,
+   the block 0-7 - lines 14-15 and 1-15 of a 16-line font, 6-7 and 0-7
+   of an 8-line one. */
 void sys_cursor_shape( int kind )
 {
     REGS regs;
-    int first, last;
 
-    clear( &regs );
     if ( kind == CUR_HIDE ) {
+        clear( &regs );
         regs.ecx = 0x2000;
+        call21( &regs, 0xF006 );
+    } else if ( kind == CUR_BLOCK ) {
+        sys_cursor_lines( 0, 7 );
     } else {
-        if ( kind == CUR_BLOCK ) {
-            first = 0;
-            last = char_height - 1;
-        } else if ( char_height >= 14 ) {
-            first = char_height - 3;
-            last = char_height - 2;
-        } else {
-            first = char_height - 2;
-            last = char_height - 1;
-        }
-        regs.ecx = ((uint32_t)first << 8) | (uint32_t)last;
+        sys_cursor_lines( 6, 7 );
     }
-    call21( &regs, 0xF006 );
 }
 
 /* A text screen 80 columns wide with 25 lines, or 43, or 50.  F0h/0Ch

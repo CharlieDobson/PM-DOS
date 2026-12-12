@@ -45,6 +45,7 @@ static int   cell_rows, stride; /* what the cells were made for */
 static int   cur_row, cur_col, cur_kind = CUR_LINE;
 static int   cur_park;          /* hidden, and moved all the same */
 static int   shown_row = -1, shown_col = -1, shown_kind = -1;
+static int   typing_over;       /* scr_overtype: a line shown as a block */
 
 /* test mode */
 static int         testing;
@@ -317,6 +318,22 @@ void scr_cursor_park( int row, int col )
     cur_park = 1;
 }
 
+void scr_overtype( int on )
+{
+    typing_over = on != 0;
+}
+
+int scr_overtyping( void )
+{
+    return typing_over;
+}
+
+/* the cursor's shape as it is shown: a line is a block while typing over */
+static int kind_shown( void )
+{
+    return cur_kind == CUR_LINE && typing_over ? CUR_BLOCK : cur_kind;
+}
+
 #ifdef SCR_GFX
 void scr_flag( int row, int col, int len, uint32_t flags )
 {
@@ -386,9 +403,9 @@ static void flush_text( void )
         mem_cpy( srow + first, wrow + first, (unsigned int)(last - first + 1) * sizeof( CELL ) );
 #endif
     }
-    if ( cur_kind != shown_kind ) {
-        sys_cursor_shape( cur_kind );
-        shown_kind = cur_kind;
+    if ( kind_shown() != shown_kind ) {
+        shown_kind = kind_shown();
+        sys_cursor_shape( shown_kind );
     }
     if ( (cur_kind != CUR_HIDE || cur_park) && (cur_row != shown_row || cur_col != shown_col) ) {
         sys_cursor( cur_row, cur_col );
@@ -418,7 +435,7 @@ void scr_flush( void )
         }
         if ( style->caret != NULL ) {
             under = cell_at( cur_row, cur_col );
-            style->caret( cur_row, cur_col, cur_kind, under != NULL ? (int)((*under >> 8) & 0x0F) : 0 );
+            style->caret( cur_row, cur_col, kind_shown(), under != NULL ? (int)((*under >> 8) & 0x0F) : 0 );
         }
         gfx_flush();
         return;
@@ -497,7 +514,7 @@ void scr_dump( void )
     cat_dec( line, sizeof( line ), (unsigned int)cur_row );
     str_catn( line, ",", sizeof( line ) );
     cat_dec( line, sizeof( line ), (unsigned int)cur_col );
-    str_catn( line, cur_kind == CUR_BLOCK ? " block]" : cur_kind == CUR_HIDE ?
+    str_catn( line, kind_shown() == CUR_BLOCK ? " block]" : cur_kind == CUR_HIDE ?
               " hidden]" : " line]", sizeof( line ) );
     if ( style->dump_tail != NULL ) {
         style->dump_tail( line, sizeof( line ) );

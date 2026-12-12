@@ -23,7 +23,7 @@ static const char *const topic_index[] = {
     "@GOpening files",
     "@HSaving files",
     "@IFinding text",
-    "@JChanging text",
+    "@JReplacing text",
     "@KPrinting",
     "@LSettings",
     "@MColors",
@@ -173,7 +173,7 @@ static const char *const topic_find[] = {
     "Finding text",
     "",
     "Type what to look for; the word at the cursor is offered.  Match",
-    "Upper/Lowercase makes \"Cat\" and \"cat\" different; Whole Word",
+    "Case makes \"Cat\" and \"cat\" different; Match Whole Word Only",
     "skips it inside longer words.  The search starts at the cursor and",
     "goes round from the end to the top.  F3 finds the next one.",
     "",
@@ -182,11 +182,11 @@ static const char *const topic_find[] = {
 };
 
 static const char *const topic_replace[] = {
-    "Changing text",
+    "Replacing text",
     "",
-    "Type what to look for and what to put in its place.  Find and",
-    "Verify stops at each one and asks: Change it, Skip it, or Cancel",
-    "the rest.  Change All changes every one without asking.  Either",
+    "Type what to look for and what to put in its place.  Replace",
+    "stops at each one and asks: Replace it, Skip it, or Cancel the",
+    "rest.  Replace All changes every one without asking.  Either",
     "way it starts at the cursor and goes all the way round the file.",
     "",
     "@AThe list of subjects",

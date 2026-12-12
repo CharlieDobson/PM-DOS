@@ -885,6 +885,9 @@ static void global_key( int key )
     case K_F3:
         app_command( CMD_REPEAT );
         return;
+    case K_INS:                 /* typing over: only the cursor shows it here */
+        scr_overtype( !scr_overtyping() );
+        return;
     case K_CTRLF1:
         app_command( (key_shift() & SH_SHIFT) ? CMD_PREV : CMD_NEXT );
         return;

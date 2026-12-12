@@ -17,7 +17,8 @@
  * Right takes it out; option buttons go round their group; Right goes
  * past the end of a field's text; a box's letters come on when Alt goes
  * down in it, or with the Alt+letter that opened it, and stay on until
- * the box closes.
+ * the box closes; Ins in a field, as in the text, switches typing over
+ * (UI_INS_FIELD), the cursor a block while it is on.
  */
 #include "help.h"
 
@@ -75,7 +76,7 @@ static void dialog_help( DLG *dlg )
 const UISTYLE ui_look = {
     UI_HELP_RIGHT | UI_BAR_HOT_OFF | UI_FRAME2 | UI_BUTTON_ENDS | UI_MSG_RULE
     | UI_BUTTON_STILL | UI_ARROWS_MARK | UI_RADIO_ROUND | UI_LIST_SIDEWAYS | UI_FIELD_PAST | UI_HOT_ALT
-    | UI_BAR_INSET | UI_BAR_HOLD | UI_BAR_HOME | UI_FIELD_BOX | UI_MSG_WIDE,
+    | UI_BAR_INSET | UI_BAR_HOLD | UI_BAR_HOME | UI_FIELD_BOX | UI_MSG_WIDE | UI_INS_FIELD,
     menus, NMENUS, 0,
     "F1=Help   Enter=Execute   Esc=Cancel   Tab=Next Field   Arrow=Next Item",
     { &pal.menu, &pal.menu_hot, &pal.menu_sel, &pal.menu_sel_hot, &pal.menu_off,

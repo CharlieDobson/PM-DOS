@@ -180,6 +180,11 @@ int   ui_msg( const char *line1, const char *line2, int buttons, int help,
 #define UI_FIELD_BOX     0x100000   /* a frame round each entry field */
 #define UI_MSG_WIDE      0x200000   /* a message box's buttons 8 wide or more,
                                        3 apart, 2 in from the sides */
+/* Ins: typing over or inserting (scr_overtype), one state with the
+   program's own text; a field types over while it is on */
+#define UI_INS_FIELD     0x400000   /* Ins in a field (6.22's HELP) */
+#define UI_INS_ANY       0x800000   /* Ins on any part of a dialog (DOS 7's
+                                       EDIT) */
 
 /* a scroll bar's parts (UISTYLE's sbar_hit) */
 enum { SB_NONE, SB_UP, SB_DOWN, SB_PGUP, SB_PGDN, SB_THUMB };

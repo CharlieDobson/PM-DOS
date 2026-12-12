@@ -5,8 +5,9 @@
  * model is DOS 7's EDIT, measured there: the bar's first title in
  * column 3, its letters unlit while a menu is pulled down and the
  * hidden cursor on the title or item lit; in a dialog the arrows go by
- * where the controls are (UI_ARROWS_PLACE).  ui_look also builds the
- * View menu's list of open files.
+ * where the controls are (UI_ARROWS_PLACE), and Ins anywhere in it
+ * switches typing over, the editor's state (UI_INS_ANY).  ui_look also
+ * builds the View menu's list of open files.
  */
 #include "edit.h"
 
@@ -106,7 +107,7 @@ static void dialog_help( DLG *dlg )
 }
 
 const UISTYLE ui_look = {
-    UI_BAR_INSET | UI_BAR_HOT_OFF | UI_BAR_CARET | UI_ARROWS_PLACE,
+    UI_BAR_INSET | UI_BAR_HOT_OFF | UI_BAR_CARET | UI_ARROWS_PLACE | UI_INS_ANY,
     menus, NMENUS, 0,
     "F1=Help   Enter=Execute   Esc=Cancel   Tab=Next Field   Arrow=Next Item",
     { &pal.menu, &pal.menu_hot, &pal.menu_sel, &pal.menu_sel_hot, &pal.menu_off,
