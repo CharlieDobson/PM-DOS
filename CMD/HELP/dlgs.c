@@ -156,33 +156,35 @@ static int find_press( DLG *dlg, int ctl )
     if ( id == ID_CANCEL ) {
         return ID_CANCEL;
     }
-    if ( find_text[0] == 0 ) {
+    if ( ((const char *)dlg->data)[0] == 0 ) {
         return 0;                               /* nothing to look for: stays open */
     }
     return id;
 }
 
+/* The box works on copies, put back by OK: Esc keeps nothing that was
+   typed or ticked, as in MS-DOS 6.22's HELP. */
 int dlg_find( void )
 {
     CTL ctl[7];
     DLG dlg;
-    char offer[128];
-    int count = 0;
+    char text[sizeof( find_text )];
+    int count = 0, use_case = match_case, use_word = whole_word;
 
     mem_set( ctl, 0, sizeof( ctl ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
-    word_at_cursor( offer, sizeof( offer ) );
-    if ( offer[0] ) {
-        str_cpy( find_text, offer );
+    word_at_cursor( text, sizeof( text ) );
+    if ( text[0] == 0 ) {
+        str_cpy( text, find_text );
     }
     ctl[count].type = CT_LABEL; ctl[count].row = 2; ctl[count].col = 2;
-    ctl[count++].text = "Find &What:";
+    ctl[count++].text = "&Find What:";
     ctl[count].type = CT_EDIT; ctl[count].row = 2; ctl[count].col = 14; ctl[count].width = 43;
-    ctl[count].buf = find_text; ctl[count++].max = sizeof( find_text );
+    ctl[count].buf = text; ctl[count++].max = sizeof( text );
     ctl[count].type = CT_CHECK; ctl[count].row = 5; ctl[count].col = 4;
-    ctl[count].text = "&Match Upper/Lowercase"; ctl[count++].value = &match_case;
+    ctl[count].text = "&Match Upper/Lowercase"; ctl[count++].value = &use_case;
     ctl[count].type = CT_CHECK; ctl[count].row = 5; ctl[count].col = 38;
-    ctl[count].text = "Whole W&ord"; ctl[count++].value = &whole_word;
+    ctl[count].text = "&Whole Word"; ctl[count++].value = &use_word;
     ctl[count].type = CT_BUTTON; ctl[count].row = 7; ctl[count].col = 8;
     ctl[count].text = "OK"; ctl[count].id = ID_OK; ctl[count++].is_default = 1;
     ctl[count].type = CT_BUTTON; ctl[count].row = 7; ctl[count].col = 24;
@@ -196,10 +198,14 @@ int dlg_find( void )
     dlg.nctl = count;
     dlg.focus = 1;
     dlg.context = CTX_FIND_DLG;
+    dlg.data = text;                    /* the text typed, for find_press */
     dlg.activate = find_press;
-    if ( dlg_run( &dlg ) != ID_OK || find_text[0] == 0 ) {
+    if ( dlg_run( &dlg ) != ID_OK || text[0] == 0 ) {
         return 0;
     }
+    str_cpy( find_text, text );
+    match_case = use_case;
+    whole_word = use_word;
     have_find = 1;
     find_and_show();
     return 1;
@@ -233,24 +239,24 @@ void find_again( void )
 
 char print_port[8] = "LPT1";
 
-static int  print_where;                /* 1 printer, 2 file */
+static int  print_where = 1;            /* 1 printer, 2 file */
 static char print_file[PATH_MAX];
-static int  port_choice;
 
 static const char *const ports[] = { "LPT1", "LPT2", "LPT3", "COM1", "COM2" };
+static const char *const port_labels[] = { "LPT&1", "LPT&2", "LPT&3", "&COM1", "C&OM2" };
 
+/* Printer Setup: the port, by its own letter; Esc keeps nothing */
 static void dlg_printer_setup( void )
 {
-    CTL ctl[8];
+    CTL ctl[9];                         /* a label, five ports, three buttons */
     DLG dlg;
-    int count = 0, index;
+    int count = 0, index, choice = 0;
 
     mem_set( ctl, 0, sizeof( ctl ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
-    port_choice = 0;
     for ( index = 0; index < 5; index++ ) {
         if ( str_icmp( ports[index], print_port ) == 0 ) {
-            port_choice = index;
+            choice = index;
         }
     }
     ctl[count].type = CT_LABEL; ctl[count].row = 2; ctl[count].col = 3;
@@ -259,8 +265,8 @@ static void dlg_printer_setup( void )
         ctl[count].type = CT_RADIO;
         ctl[count].row = 4 + (index < 3 ? index : index - 3);
         ctl[count].col = index < 3 ? 5 : 21;
-        ctl[count].text = ports[index];
-        ctl[count].value = &port_choice;
+        ctl[count].text = port_labels[index];
+        ctl[count].value = &choice;
         ctl[count++].id = index;
     }
     ctl[count].type = CT_BUTTON; ctl[count].row = 8; ctl[count].col = 2;
@@ -274,29 +280,37 @@ static void dlg_printer_setup( void )
     dlg.cols = 40;
     dlg.ctl = ctl;
     dlg.nctl = count;
-    dlg.focus = 1 + port_choice;
+    dlg.focus = 1 + choice;
     dlg.context = CTX_SETUP_DLG;
     if ( dlg_run( &dlg ) == ID_OK ) {
-        str_cpy( print_port, ports[port_choice] );
+        str_cpy( print_port, ports[choice] );
     }
 }
 
-/* the file name field is reached only when File is chosen */
-static void print_changed( DLG *dlg, int ctl )
+/* what the Print box works on, put back by OK: Esc keeps nothing */
+typedef struct {
+    int  where;
+    char file[PATH_MAX];
+    char label[24];                     /* "&Printer on " and the port */
+} PRINTBOX;
+
+static void print_label( PRINTBOX *box )
 {
-    (void)ctl;
-    dlg->ctl[4].off = print_where != 2;
+    str_cpy( box->label, "&Printer on " );
+    str_catn( box->label, print_port, sizeof( box->label ) );
 }
 
 static int print_press( DLG *dlg, int ctl )
 {
+    PRINTBOX *box = (PRINTBOX *)dlg->data;
     int id = dlg->ctl[ctl].id;
 
     if ( id == ID_YES ) {                       /* Printer Setup... */
         dlg_printer_setup();
+        print_label( box );                     /* the port it chose */
         return 0;
     }
-    if ( id == ID_OK && print_where == 2 && print_file[0] == 0 ) {
+    if ( id == ID_OK && box->where == 2 && box->file[0] == 0 ) {
         return 0;
     }
     return id;
@@ -328,34 +342,35 @@ static int print_topic( const char *where, int is_file )
     return rc;
 }
 
+/* File's field is File's own (UI.H): the group's stop while File is
+   chosen, as in MS-DOS 6.22's HELP */
 int dlg_print( void )
 {
     CTL ctl[9];
     DLG dlg;
-    static char label[24];
-    int count = 0, rc;
+    static PRINTBOX box;
+    int count = 0, rc, field;
 
     if ( view.topic < 0 ) {
         return 0;
     }
     mem_set( ctl, 0, sizeof( ctl ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
-    if ( print_where == 0 ) {
-        print_where = 1;
-    }
-    str_cpy( label, "&Printer on " );
-    str_catn( label, print_port, sizeof( label ) );
+    box.where = print_where;
+    str_cpy( box.file, print_file );
+    print_label( &box );
     ctl[count].type = CT_LABEL; ctl[count].row = 2; ctl[count].col = 4;
     ctl[count++].text = "Print the current topic to:";
     ctl[count].type = CT_RADIO; ctl[count].row = 4; ctl[count].col = 6;
-    ctl[count].text = label; ctl[count].value = &print_where; ctl[count++].id = 1;
+    ctl[count].text = box.label; ctl[count].value = &box.where; ctl[count++].id = 1;
     ctl[count].type = CT_RADIO; ctl[count].row = 5; ctl[count].col = 6;
-    ctl[count].text = "&File"; ctl[count].value = &print_where; ctl[count++].id = 2;
+    ctl[count].text = "&File"; ctl[count].value = &box.where; ctl[count++].id = 2;
     ctl[count].type = CT_LABEL; ctl[count].row = 7; ctl[count].col = 4;
-    ctl[count++].text = "File&name:";
+    ctl[count++].text = "Filename:";
+    field = count;
     ctl[count].type = CT_EDIT; ctl[count].row = 7; ctl[count].col = 15; ctl[count].width = 32;
-    ctl[count].buf = print_file; ctl[count].max = sizeof( print_file );
-    ctl[count++].off = print_where != 2;
+    ctl[count].buf = box.file; ctl[count].max = sizeof( box.file );
+    ctl[count].value = &box.where; ctl[count++].id = 2;
     ctl[count].type = CT_BUTTON; ctl[count].row = 9; ctl[count].col = 2;
     ctl[count].text = "OK"; ctl[count].id = ID_OK; ctl[count++].is_default = 1;
     ctl[count].type = CT_BUTTON; ctl[count].row = 9; ctl[count].col = 11;
@@ -369,13 +384,15 @@ int dlg_print( void )
     dlg.cols = 54;
     dlg.ctl = ctl;
     dlg.nctl = count;
-    dlg.focus = print_where == 2 ? 2 : 1;
+    dlg.focus = box.where == 2 ? field : 1;
     dlg.context = CTX_PRINT_DLG;
-    dlg.changed = print_changed;
+    dlg.data = &box;
     dlg.activate = print_press;
     if ( dlg_run( &dlg ) != ID_OK ) {
         return 0;
     }
+    print_where = box.where;
+    str_cpy( print_file, box.file );
     rc = print_topic( print_where == 2 ? print_file : print_port, print_where == 2 );
     if ( rc ) {
         msg_box2( print_where == 2 ? "The file could not be written." : "The printer could not be written to.",

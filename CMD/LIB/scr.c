@@ -848,6 +848,11 @@ int key_shift( void )
     return testing ? test_shift : sys_shift();
 }
 
+int key_alt_held( void )
+{
+    return alt_armed;
+}
+
 static int is_move( int key )
 {
     switch ( key ) {
@@ -893,7 +898,7 @@ static int translate( int raw, int shift )
 
 static int test_key( void )
 {
-    int byte, next, before;
+    int byte, next, before, was;
 
     for ( ;; ) {
         byte = sys_stdin_byte();
@@ -919,6 +924,9 @@ static int test_key( void )
             continue;
         }
         click_here = 0;
+        if ( byte != 0xFF ) {
+            alt_armed = 0;                      /* a key: Alt is not alone now */
+        }
         if ( byte == 0 ) {
             next = sys_stdin_byte();
             return next < 0 ? K_EOF : with_shift( K_EXT( next ), test_shift );
@@ -944,8 +952,14 @@ static int test_key( void )
 #endif
         before = test_shift;
         test_shift = next & SH_KEYS;
+        was = alt_armed;
+        alt_armed = test_shift == SH_ALT && (before == SH_ALT ? was : 1);
         if ( before == SH_ALT && test_shift == 0 ) {
+            alt_armed = 0;
             return K_ALTTAP;
+        }
+        if ( alt_armed != was && (style->options & SCR_ALT_TICK) ) {
+            return K_TICK;
         }
     }
 }
@@ -985,11 +999,20 @@ static int key_wait( int hundredths )
         shift &= SH_KEYS;
         if ( (shift & SH_ALT) && !(shift_seen & SH_ALT) ) {
             alt_armed = shift == SH_ALT;
+            if ( alt_armed && (style->options & SCR_ALT_TICK) ) {
+                shift_seen = shift;
+                return K_TICK;
+            }
         } else if ( !(shift & SH_ALT) && (shift_seen & SH_ALT) && alt_armed ) {
             alt_armed = 0;
             shift_seen = shift;
             return K_ALTTAP;
         } else if ( shift & ~SH_ALT ) {
+            if ( alt_armed && (style->options & SCR_ALT_TICK) ) {
+                alt_armed = 0;
+                shift_seen = shift;
+                return K_TICK;
+            }
             alt_armed = 0;
         }
         shift_seen = shift;

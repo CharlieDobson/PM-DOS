@@ -53,7 +53,10 @@ typedef struct CTL {
     int   id;               /* a button's answer, or a control's name */
     char *buf;              /* CT_EDIT */
     int   max, caret, scroll, fresh;
-    int  *value;            /* CT_CHECK and CT_RADIO: *value, CT_RADIO: == id */
+    int  *value;            /* CT_CHECK and CT_RADIO: *value, CT_RADIO: == id;
+                               CT_EDIT, when set: the field is the own field
+                               of the option of this group with its id - the
+                               group's stop while that option is chosen */
     int   count;            /* CT_LIST */
     const char *(*item)( struct DLG *dlg, int index );
     int   sel, top;
@@ -82,6 +85,7 @@ typedef struct DLG {
        button: what the button does belongs in the button's call alone */
     void (*changed)( struct DLG *dlg, int ctl );
     int  (*activate)( struct DLG *dlg, int ctl );
+    int   lit;              /* UI_HOT_ALT: the letters are lit (dlg_run's) */
 } DLG;
 
 int   dlg_run( DLG *dlg );
@@ -89,6 +93,7 @@ void  dlg_draw( DLG *dlg );
 void  ui_push( DLG *dlg );          /* dialogs drawn over the program's screen */
 void  ui_pop( void );
 void  ui_redraw( void );            /* the whole screen, dialogs and all */
+int   ui_depth( void );             /* dialogs open now */
 
 /* ------------------------------------------------------------------ */
 /* message boxes                                                       */
@@ -117,15 +122,33 @@ int   ui_msg( const char *line1, const char *line2, int buttons, int help,
 #define UI_HELP_RIGHT    0x001  /* the last menu at the right end of the bar */
 #define UI_PULL_AT_TITLE 0x002  /* a pull-down starts a column left of its title,
                                    not two */
-#define UI_BAR_HOT_OFF   0x004  /* the bar's access keys unlit while it is up */
+#define UI_BAR_HOT_OFF   0x004  /* the bar's access keys unlit while a menu is
+                                   pulled down */
 #define UI_FRAME2        0x008  /* a dialog's frame is a double line */
-#define UI_BUTTON_ENDS   0x010  /* a button with the focus shows it in its < >
-                                   alone */
+#define UI_BUTTON_ENDS   0x010  /* the button Enter presses (the one with the
+                                   focus, or the default) shows it in its
+                                   < > alone */
 #define UI_MSG_RULE      0x020  /* a line across a message box, over its buttons */
 #define UI_ARROWS_CHECKS 0x040  /* the arrows walk check boxes, as Tab does */
 #define UI_SPACE_PICKS   0x080  /* Space on a list is the list's activate */
 #define UI_LIST_SKIP     0x100  /* a letter typed in a list passes over blanks
                                    and '[' at an entry's start */
+/* QBasic 1.1's dialog keys, which MS-DOS 6's HELP has (QBASIC /QHELP),
+   each its own: */
+#define UI_BUTTON_STILL  0x200  /* the arrows, Home and End do nothing on a
+                                   button */
+#define UI_ARROWS_MARK   0x400  /* Up or Left puts a check box's X in, Down
+                                   or Right takes it out */
+#define UI_RADIO_ROUND   0x800  /* option buttons go round their group */
+#define UI_LIST_SIDEWAYS 0x1000 /* Left and Right are Up and Down in a list */
+#define UI_FIELD_PAST    0x2000 /* Right goes past the end of a field's text,
+                                   and a letter typed there comes after
+                                   blanks */
+#define UI_HOT_ALT       0x4000 /* a dialog's letters show from when Alt goes
+                                   down in it (SCR_ALT_TICK), or from an
+                                   Alt+letter that opened it, until it
+                                   closes; the bar's not at all while a
+                                   dialog is up */
 
 /* a scroll bar's parts (UISTYLE's sbar_hit) */
 enum { SB_NONE, SB_UP, SB_DOWN, SB_PGUP, SB_PGDN, SB_THUMB };
