@@ -125,8 +125,6 @@ typedef struct {
     int          row, height;       /* on the screen: the title row and how many rows */
 } VIEW;
 
-extern int insert_mode;
-
 void  view_draw( VIEW *view, int active );
 void  view_place_cursor( VIEW *view );
 int   view_key( VIEW *view, int key );             /* 1 = it was an editing key */

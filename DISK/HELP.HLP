@@ -469,13 +469,17 @@ Shows the version of PM-DOS Help.
 
 Looks for text in every topic.
 
-здддддддддддддддд Find ддддддддддддддддддддддддддддддддддддд©
-Ё Find What: ╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠╠  Ё
-Ё                                                          Ё
-Ё   [ ] Match Upper/Lowercase          [ ] Whole Word     Ё
-Ё                                                          Ё
-Ё       < OK >          < Cancel >        < Help >         Ё
-юдддддддддддддддддддддддддддддддддддддддддддддддддддддддддды
+зддддддддддддддддддддддддд Find дддддддддддддддддддддддддд©
+Ё            здддддддддддддддддддддддддддддддддддддддддд© Ё
+Ё Find What: Ё                                          Ё Ё
+Ё            юдддддддддддддддддддддддддддддддддддддддддды Ё
+Ё                                                         Ё
+Ё                                                         Ё
+Ё    [ ] Match Upper/Lowercase        [ ] Whole Word      Ё
+Ё                                                         Ё
+цддддддддддддддддддддддддддддддддддддддддддддддддддддддддд╢
+Ё        < OK >         < Cancel >        < Help >        Ё
+юддддддддддддддддддддддддддддддддддддддддддддддддддддддддды
 
 Find What holds the text to look for; the word the cursor was
 on is offered.  Up to 127 characters.

@@ -78,28 +78,48 @@ static void sl_sort( STRLIST *list )
 }
 
 /* ------------------------------------------------------------------ */
+/* buttons                                                             */
+/* ------------------------------------------------------------------ */
+
+/* a button at "col" of the row, "width" from < to >: a dialog laid out
+   as DOS 7's gives each button DOS 7's width, so that the label sits
+   where DOS 7's does */
+static void put_button( CTL *ctl, int row, int col, int width, const char *text, int id )
+{
+    ctl->type = CT_BUTTON;
+    ctl->row = row;
+    ctl->col = col;
+    ctl->width = width;
+    ctl->text = text;
+    ctl->id = id;
+}
+
+/* ------------------------------------------------------------------ */
 /* Open and Save As                                                    */
 /* ------------------------------------------------------------------ */
 
 typedef struct {
     STRLIST files, dirs;
     char    name[PATH_MAX];
+    char    keep[PATH_MAX];             /* Save As: the name File Name comes back to */
     char    pattern[PATH_MAX];
     char    dirtext[PATH_MAX + 3];      /* "X:\" and the longest directory 7147h gives */
     char    result[PATH_MAX];
-    int     files_ctl, dirs_ctl, ok_ctl;
+    int     files_ctl, dirs_ctl;
+    int     save;                       /* Save As, not Open */
     int     dir_room;                   /* the directory line's width, a blank short of the frame */
 } FDATA;
 
-/* "X:\DIR" into "max" bytes (at least 4) */
-static void cur_dir( char *out, unsigned int max )
+/* "X:\DIR" into "max" bytes (at least 4).  0 when the directory does
+   not fit */
+static int cur_dir( char *out, unsigned int max )
 {
     int drv = sys_get_drive();
 
     out[0] = (char)('A' + drv);
     out[1] = ':';
     out[2] = '\\';
-    sys_get_cwd( drv, out + 3, max - 3 );
+    return sys_get_cwd( drv, out + 3, max - 3 ) == 0;
 }
 
 /* a name as typed, made whole: drive, directory and all.  0 when the
@@ -133,7 +153,7 @@ static int make_path( const char *name, char *out )
     return str_catn( out, rest, PATH_MAX );
 }
 
-static void fill_lists( FDATA *fd, int with_files )
+static void fill_lists( FDATA *fd )
 {
     FINDREC rec;
     uint32_t handle;
@@ -145,7 +165,7 @@ static void fill_lists( FDATA *fd, int with_files )
     cur_dir( fd->dirtext, sizeof( fd->dirtext ) );
     /* a directory too long for its line is shown by its end */
     str_cpy_tail( fd->dirtext, fd->dirtext, (unsigned int)fd->dir_room + 1 );
-    if ( with_files && sys_find_first( fd->pattern, ATTR_READONLY | ATTR_ARCHIVE, &rec, &handle ) == 0 ) {
+    if ( sys_find_first( fd->pattern, ATTR_READONLY | ATTR_ARCHIVE, &rec, &handle ) == 0 ) {
         do {
             if ( !(rec.attr & ATTR_DIR) ) {
                 sl_add( &fd->files, short_names ? rec.alias : rec.name );
@@ -193,16 +213,14 @@ static const char *dirs_item( DLG *dlg, int index )
 
 /* the lists afresh, nothing chosen in them: as in DOS 7's EDIT the
    first arrow in a list chooses its first entry */
-static void refresh( DLG *dlg, int with_files )
+static void refresh( DLG *dlg )
 {
     FDATA *fd = (FDATA *)dlg->data;
 
-    fill_lists( fd, with_files );
-    if ( fd->files_ctl >= 0 ) {
-        dlg->ctl[fd->files_ctl].count = fd->files.count;
-        dlg->ctl[fd->files_ctl].sel = -1;
-        dlg->ctl[fd->files_ctl].top = 0;
-    }
+    fill_lists( fd );
+    dlg->ctl[fd->files_ctl].count = fd->files.count;
+    dlg->ctl[fd->files_ctl].sel = -1;
+    dlg->ctl[fd->files_ctl].top = 0;
     dlg->ctl[fd->dirs_ctl].count = fd->dirs.count;
     dlg->ctl[fd->dirs_ctl].sel = -1;
     dlg->ctl[fd->dirs_ctl].top = 0;
@@ -239,16 +257,60 @@ static int chosen( const CTL *list )
     return list->sel >= 0 && list->sel < list->count;
 }
 
+/* A directory or a drive chosen in the list: File Name shows where it
+   leads, as DOS 7's EDIT does - "SUB1\*.*" or "C:*.*" in Open, the
+   pattern kept, "SUB1\" or "C:" in Save As - and OK goes there.  Open's
+   pattern is left off when there is no room for it; a name too long
+   for a path leaves File Name empty, so that OK does nothing. */
+static void dir_chosen( FDATA *fd, const char *entry )
+{
+    char text[PATH_MAX];
+    unsigned int len;
+
+    if ( entry[0] == '[' && entry[1] == '-' ) {         /* "[-C-]" */
+        text[0] = entry[2];
+        text[1] = ':';
+        text[2] = 0;
+    } else if ( !str_cpyn( text, entry, sizeof( text ) ) || !str_catn( text, "\\", sizeof( text ) ) ) {
+        fd->name[0] = 0;
+        return;
+    }
+    len = str_len( text );
+    if ( !fd->save && !str_catn( text, fd->pattern, sizeof( text ) ) ) {
+        text[len] = 0;
+    }
+    str_cpy( fd->name, text );
+}
+
+/* an entry chosen in a list: a file's name, or where a directory leads,
+   into File Name */
 static void file_changed( DLG *dlg, int ctl )
 {
     FDATA *fd = (FDATA *)dlg->data;
-    CTL *name = &dlg->ctl[1];
+    const CTL *list = &dlg->ctl[ctl];
 
-    if ( ctl == fd->files_ctl && chosen( &dlg->ctl[ctl] ) ) {
-        str_cpyn( fd->name, fd->files.item[dlg->ctl[ctl].sel], sizeof( fd->name ) );
-        name->caret = (int)str_len( fd->name );
-        name->fresh = 1;
+    if ( (ctl != fd->files_ctl && ctl != fd->dirs_ctl) || !chosen( list ) ) {
+        return;
     }
+    if ( ctl == fd->files_ctl ) {
+        str_cpyn( fd->name, fd->files.item[list->sel], sizeof( fd->name ) );
+    } else {
+        dir_chosen( fd, fd->dirs.item[list->sel] );
+    }
+    dlg->ctl[1].caret = (int)str_len( fd->name );
+    dlg->ctl[1].fresh = 1;
+}
+
+/* the directory or the pattern changed: File Name back to Open's
+   pattern, or to the name Save As began with, offered whole with the
+   caret at its start, so that typing replaces it (measured on DOS 7's) */
+static void name_back( DLG *dlg )
+{
+    FDATA *fd = (FDATA *)dlg->data;
+
+    str_cpy( fd->name, fd->save ? fd->keep : fd->pattern );
+    dlg->ctl[1].caret = 0;
+    dlg->ctl[1].fresh = 1;
 }
 
 static int has_wild( const char *name )
@@ -256,21 +318,32 @@ static int has_wild( const char *name )
     return str_chr( name, '*' ) != NULL || str_chr( name, '?' ) != NULL;
 }
 
+/* "\" or "C:\": a root, which has no attributes to ask for */
+static int is_root( const char *name )
+{
+    if ( name[0] && name[1] == ':' ) {
+        name += 2;
+    }
+    return name[0] == '\\' && name[1] == 0;
+}
+
 /* OK, or Enter on a list: what the typed name means */
 static int file_activate( DLG *dlg, int ctl )
 {
     FDATA *fd = (FDATA *)dlg->data;
     uint16_t attr;
-    char *last;
-    int with_files = fd->files_ctl >= 0;
+    char *last, dir[PATH_MAX];
+    unsigned int len;
+    int slash;
 
     if ( dlg->ctl[ctl].type == CT_BUTTON && dlg->ctl[ctl].id == ID_CANCEL ) {
         return ID_CANCEL;
     }
+    /* Enter on Directories: the entry chosen into File Name, and the
+       default button's call that follows (UI.C's enter_key) goes there
+       - the button's work stays in the button's call */
     if ( ctl == fd->dirs_ctl ) {
-        if ( chosen( &dlg->ctl[ctl] ) && change_to( fd->dirs.item[dlg->ctl[ctl].sel] ) ) {
-            refresh( dlg, with_files );
-        }
+        file_changed( dlg, ctl );
         return 0;
     }
     if ( ctl == fd->files_ctl ) {
@@ -282,9 +355,10 @@ static int file_activate( DLG *dlg, int ctl )
     if ( has_wild( fd->name ) ) {                  /* a new pattern, maybe elsewhere */
         last = str_rchr( fd->name, '\\' );
         if ( last ) {
-            *last = 0;
-            change_to( fd->name[0] ? fd->name : "\\" );
             str_cpyn( fd->pattern, last + 1, sizeof( fd->pattern ) );
+            /* a root keeps its backslash: "\*.*", "C:\*.*" */
+            last[last == fd->name || (last == fd->name + 2 && fd->name[1] == ':') ? 1 : 0] = 0;
+            change_to( fd->name );
         } else if ( fd->name[1] == ':' ) {
             char drive[3];
             drive[0] = fd->name[0];
@@ -295,15 +369,23 @@ static int file_activate( DLG *dlg, int ctl )
         } else {
             str_cpyn( fd->pattern, fd->name, sizeof( fd->pattern ) );
         }
-        str_cpy( fd->name, fd->pattern );
-        refresh( dlg, with_files );
+        name_back( dlg );
+        refresh( dlg );
         return 0;
     }
-    if ( (str_len( fd->name ) == 2 && fd->name[1] == ':')
-         || (sys_get_attr( fd->name, &attr ) == 0 && (attr & ATTR_DIR)) ) {
-        if ( change_to( fd->name ) ) {
-            str_cpy( fd->name, with_files ? fd->pattern : "" );
-            refresh( dlg, with_files );
+    /* a directory: one chosen in Save As ends in a backslash ("SUB1\",
+       "..\"), as only a directory's name can */
+    str_cpy( dir, fd->name );
+    len = str_len( dir );
+    slash = len > 1 && dir[len - 1] == '\\' && !is_root( dir );
+    if ( slash ) {
+        dir[len - 1] = 0;
+    }
+    if ( slash || (str_len( dir ) == 2 && dir[1] == ':') || is_root( dir ) || str_cmp( dir, ".." ) == 0
+         || (sys_get_attr( dir, &attr ) == 0 && (attr & ATTR_DIR)) ) {
+        if ( change_to( dir ) ) {
+            name_back( dlg );
+            refresh( dlg );
         }
         return 0;
     }
@@ -314,12 +396,34 @@ static int file_activate( DLG *dlg, int ctl )
     return ID_OK;
 }
 
+/* Open and Save As, run: the chosen file's whole name into "path".
+   Cancel or Esc goes back to the directory the box began in, as DOS 7's
+   EDIT does (measured), so that only OK moves EDIT's directory. */
+static int file_box_run( DLG *dlg, char *path )
+{
+    FDATA *fd = (FDATA *)dlg->data;
+    char start[PATH_MAX];
+    int known, answer;
+
+    known = cur_dir( start, sizeof( start ) );
+    fd->dir_room = dlg->cols - 2 - dlg->ctl[2].col;
+    refresh( dlg );
+    answer = dlg_run( dlg );
+    if ( answer == ID_OK ) {
+        str_cpy( path, fd->result );
+    } else if ( known ) {
+        change_to( start );
+    }
+    sl_free( &fd->files );
+    sl_free( &fd->dirs );
+    return answer == ID_OK;
+}
+
 int dlg_open( char *path )
 {
     static FDATA fd;
     CTL ctl[8];
     DLG dlg;
-    int answer;
 
     mem_set( &fd, 0, sizeof( fd ) );
     mem_set( ctl, 0, sizeof( ctl ) );
@@ -352,23 +456,17 @@ int dlg_open( char *path )
     dlg.data = &fd;
     dlg.changed = file_changed;
     dlg.activate = file_activate;
-    fd.dir_room = dlg.cols - 2 - ctl[2].col;
-    refresh( &dlg, 1 );
-    answer = dlg_run( &dlg );
-    if ( answer == ID_OK ) {
-        str_cpy( path, fd.result );
-    }
-    sl_free( &fd.files );
-    sl_free( &fd.dirs );
-    return answer == ID_OK;
+    return file_box_run( &dlg, path );
 }
 
+/* DOS 7's layout, measured: 22 rows of 49 columns; File Name; the
+   directory; Existing Files (the directory's files, *.* or the pattern
+   typed) beside Directories; OK, Cancel and Help along the bottom */
 int dlg_saveas( DOC *doc, char *path )
 {
     static FDATA fd;
-    CTL ctl[7];
+    CTL ctl[10];
     DLG dlg;
-    int answer;
     const char *last;
 
     mem_set( &fd, 0, sizeof( fd ) );
@@ -378,39 +476,36 @@ int dlg_saveas( DOC *doc, char *path )
         last = str_rchr( doc->path, '\\' );
         str_cpyn( fd.name, last ? last + 1 : doc->path, sizeof( fd.name ) );
     }
-    fd.files_ctl = -1;
-    fd.dirs_ctl = 3;
+    str_cpy( fd.keep, fd.name );
+    str_cpy( fd.pattern, "*.*" );
+    fd.save = 1;
+    fd.files_ctl = 4;
+    fd.dirs_ctl = 6;
     ctl[0].type = CT_LABEL; ctl[0].row = 2; ctl[0].col = 2; ctl[0].text = "File &Name:";
-    ctl[1].type = CT_EDIT;  ctl[1].row = 2; ctl[1].col = 14; ctl[1].width = 40;
+    ctl[1].type = CT_EDIT;  ctl[1].row = 2; ctl[1].col = 14; ctl[1].width = 32;
     ctl[1].buf = fd.name;   ctl[1].max = PATH_MAX;
     ctl[2].type = CT_TEXT;  ctl[2].row = 4; ctl[2].col = 2; ctl[2].text = fd.dirtext;
-    ctl[3].type = CT_LIST;  ctl[3].row = 5; ctl[3].col = 2; ctl[3].width = 30; ctl[3].height = 11;
-    ctl[3].text = "&Dirs/Drives"; ctl[3].item = dirs_item;
-    ctl[4].type = CT_BUTTON; ctl[4].row = 7; ctl[4].col = 38; ctl[4].text = "OK";
-    ctl[4].id = ID_OK; ctl[4].is_default = 1;
-    ctl[5].type = CT_BUTTON; ctl[5].row = 10; ctl[5].col = 38; ctl[5].text = "Cancel";
-    ctl[5].id = ID_CANCEL;
-    ctl[6].type = CT_BUTTON; ctl[6].row = 13; ctl[6].col = 38; ctl[6].text = "&Help";
-    ctl[6].id = ID_HELP;
+    ctl[3].type = CT_LABEL; ctl[3].row = 6; ctl[3].col = 3; ctl[3].text = "Existing &Files:";
+    ctl[4].type = CT_LIST;  ctl[4].row = 7; ctl[4].col = 2; ctl[4].width = 23; ctl[4].height = 12;
+    ctl[4].item = files_item;
+    ctl[5].type = CT_LABEL; ctl[5].row = 6; ctl[5].col = 27; ctl[5].text = "&Directories:";
+    ctl[6].type = CT_LIST;  ctl[6].row = 7; ctl[6].col = 26; ctl[6].width = 21; ctl[6].height = 12;
+    ctl[6].item = dirs_item;
+    put_button( &ctl[7], 20, 4, 8, "OK", ID_OK );
+    ctl[7].is_default = 1;
+    put_button( &ctl[8], 20, 19, 10, "Cancel", ID_CANCEL );
+    put_button( &ctl[9], 20, 37, 8, "&Help", ID_HELP );
     dlg.title = "Save As";
-    dlg.rows = 18;
-    dlg.cols = 58;
+    dlg.rows = 22;
+    dlg.cols = 49;
     dlg.ctl = ctl;
-    dlg.nctl = 7;
+    dlg.nctl = 10;
     dlg.focus = 1;
     dlg.help = HELP_SAVE;
     dlg.data = &fd;
     dlg.changed = file_changed;
     dlg.activate = file_activate;
-    fd.dir_room = dlg.cols - 2 - ctl[2].col;
-    refresh( &dlg, 0 );
-    answer = dlg_run( &dlg );
-    if ( answer == ID_OK ) {
-        str_cpy( path, fd.result );
-    }
-    sl_free( &fd.files );
-    sl_free( &fd.dirs );
-    return answer == ID_OK;
+    return file_box_run( &dlg, path );
 }
 
 /* ------------------------------------------------------------------ */
@@ -570,36 +665,33 @@ static void word_at_cursor( char *out, unsigned int max )
     }
 }
 
-/* one match: Change, Skip or Cancel */
+/* one match: Replace, Skip or Cancel - DOS 7's box, 6 rows of 45
+   columns low on the screen, no Help button (F1 still works) */
 static int ask_change( void )
 {
-    CTL ctl[5];
+    CTL ctl[4];
     DLG dlg;
 
     mem_set( ctl, 0, sizeof( ctl ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
-    ctl[0].type = CT_TEXT; ctl[0].row = 2; ctl[0].col = 1; ctl[0].width = 44;
-    ctl[0].text = "Change this one?";
-    ctl[1].type = CT_BUTTON; ctl[1].row = 4; ctl[1].col = 3; ctl[1].text = "&Change";
-    ctl[1].id = ID_YES; ctl[1].is_default = 1;
-    ctl[2].type = CT_BUTTON; ctl[2].row = 4; ctl[2].col = 15; ctl[2].text = "&Skip";
-    ctl[2].id = ID_NO;
-    ctl[3].type = CT_BUTTON; ctl[3].row = 4; ctl[3].col = 25; ctl[3].text = "Cancel";
-    ctl[3].id = ID_CANCEL;
-    ctl[4].type = CT_BUTTON; ctl[4].row = 4; ctl[4].col = 36; ctl[4].text = "&Help";
-    ctl[4].id = ID_HELP;
-    dlg.title = "Change";
+    ctl[0].type = CT_TEXT; ctl[0].row = 2; ctl[0].col = 1; ctl[0].width = 43;
+    ctl[0].text = "Replace this one?";
+    put_button( &ctl[1], 4, 3, 11, "&Replace", ID_YES );
+    ctl[1].is_default = 1;
+    put_button( &ctl[2], 4, 19, 8, "&Skip", ID_NO );
+    put_button( &ctl[3], 4, 32, 10, "Cancel", ID_CANCEL );
+    dlg.title = "Replace";
     dlg.rows = 6;
-    dlg.cols = 46;
+    dlg.cols = 45;
     dlg.top = scr_rows - 8;                 /* low, out of the match's way */
     dlg.ctl = ctl;
-    dlg.nctl = 5;
+    dlg.nctl = 4;
     dlg.focus = 1;
     dlg.help = HELP_REPLACE;
     return dlg_run( &dlg );
 }
 
-/* the lines a Change (All, or Find and Verify) could not change - each
+/* the lines a Replace (All, or one at a time) could not change - each
    would be too long - to name at its end: the first ones met, and how
    many there were */
 #define SKIP_KEEP       12
@@ -653,7 +745,7 @@ static void skip_list( char *out, unsigned int max, const SKIPS *skips, unsigned
     str_catn( out, ".", max );
 }
 
-/* after a Change: why some lines were not changed, which ones - as
+/* after a Replace: why some lines were not changed, which ones - as
    many as fit, in order down the file - and, when it is so, that every
    other change was made */
 static void skip_report( SKIPS *skips, int others )
@@ -798,13 +890,18 @@ static int find_press( DLG *dlg, int ctl )
     return id;
 }
 
-/* The box works on copies, put back by any answer but Cancel: Esc keeps
-   nothing that was typed or ticked, as in DOS 7's EDIT and 6.22's. */
+/* DOS 7's boxes, measured: Find 10 rows of 50 columns, Replace 12 of
+   58; the field 31 or 36 wide; the check boxes one over the other; the
+   buttons as wide as DOS 7's, so that each label sits where DOS 7's
+   does.  The box works on copies, put back by any answer but Cancel:
+   Esc keeps nothing that was typed or ticked, as in DOS 7's EDIT and
+   6.22's. */
 int dlg_find( int replace )
 {
     CTL ctl[10];
     DLG dlg;
     int answer, row, count = 0, use_case = match_case, use_word = whole_word;
+    int field = replace ? 18 : 15, width = replace ? 36 : 31;
     char text[sizeof( find_text )], change[sizeof( change_text )];
 
     mem_set( ctl, 0, sizeof( ctl ) );
@@ -814,42 +911,37 @@ int dlg_find( int replace )
         str_cpy( text, find_text );
     }
     str_cpy( change, change_text );
-    ctl[count].type = CT_LABEL; ctl[count].row = 2; ctl[count].col = 2;
-    ctl[count++].text = "Find &What:";
-    ctl[count].type = CT_EDIT; ctl[count].row = 2; ctl[count].col = 15; ctl[count].width = 40;
+    ctl[count].type = CT_LABEL; ctl[count].row = 2; ctl[count].col = 3;
+    ctl[count++].text = "Fi&nd What:";
+    ctl[count].type = CT_EDIT; ctl[count].row = 2; ctl[count].col = field; ctl[count].width = width;
     ctl[count].buf = text; ctl[count++].max = sizeof( text );
     row = 4;
     if ( replace ) {
-        ctl[count].type = CT_LABEL; ctl[count].row = 4; ctl[count].col = 2;
-        ctl[count++].text = "&Change To:";
-        ctl[count].type = CT_EDIT; ctl[count].row = 4; ctl[count].col = 15; ctl[count].width = 40;
+        ctl[count].type = CT_LABEL; ctl[count].row = 4; ctl[count].col = 3;
+        ctl[count++].text = "Re&place With:";
+        ctl[count].type = CT_EDIT; ctl[count].row = 4; ctl[count].col = field; ctl[count].width = width;
         ctl[count].buf = change; ctl[count++].max = sizeof( change );
         row = 6;
     }
-    ctl[count].type = CT_CHECK; ctl[count].row = row; ctl[count].col = 2;
-    ctl[count].text = "Match &Upper/Lowercase"; ctl[count++].value = &use_case;
-    ctl[count].type = CT_CHECK; ctl[count].row = row; ctl[count].col = 34;
-    ctl[count].text = "Whole Wor&d"; ctl[count++].value = &use_word;
+    ctl[count].type = CT_CHECK; ctl[count].row = row; ctl[count].col = 3;
+    ctl[count].text = "Match &Whole Word Only"; ctl[count++].value = &use_word;
+    ctl[count].type = CT_CHECK; ctl[count].row = row + 1; ctl[count].col = 3;
+    ctl[count].text = "Match &Case"; ctl[count++].value = &use_case;
     if ( replace ) {
-        ctl[count].type = CT_BUTTON; ctl[count].row = row + 2; ctl[count].col = 2;
-        ctl[count].text = "Find and &Verify"; ctl[count].id = ID_YES; ctl[count++].is_default = 1;
-        ctl[count].type = CT_BUTTON; ctl[count].row = row + 2; ctl[count].col = 23;
-        ctl[count].text = "Change &All"; ctl[count++].id = ID_NO;
-        ctl[count].type = CT_BUTTON; ctl[count].row = row + 2; ctl[count].col = 38;
-        ctl[count].text = "Cancel"; ctl[count++].id = ID_CANCEL;
-        ctl[count].type = CT_BUTTON; ctl[count].row = row + 2; ctl[count].col = 49;
-        ctl[count].text = "&Help"; ctl[count++].id = ID_HELP;
+        put_button( &ctl[count], row + 4, 2, 11, "&Replace", ID_YES );
+        ctl[count++].is_default = 1;
+        put_button( &ctl[count++], row + 4, 16, 15, "Replace &All", ID_NO );
+        put_button( &ctl[count++], row + 4, 34, 10, "Cancel", ID_CANCEL );
+        put_button( &ctl[count++], row + 4, 47, 8, "&Help", ID_HELP );
     } else {
-        ctl[count].type = CT_BUTTON; ctl[count].row = row + 2; ctl[count].col = 12;
-        ctl[count].text = "OK"; ctl[count].id = ID_OK; ctl[count++].is_default = 1;
-        ctl[count].type = CT_BUTTON; ctl[count].row = row + 2; ctl[count].col = 24;
-        ctl[count].text = "Cancel"; ctl[count++].id = ID_CANCEL;
-        ctl[count].type = CT_BUTTON; ctl[count].row = row + 2; ctl[count].col = 38;
-        ctl[count].text = "&Help"; ctl[count++].id = ID_HELP;
+        put_button( &ctl[count], row + 4, 5, 8, "OK", ID_OK );
+        ctl[count++].is_default = 1;
+        put_button( &ctl[count++], row + 4, 20, 10, "Cancel", ID_CANCEL );
+        put_button( &ctl[count++], row + 4, 37, 8, "&Help", ID_HELP );
     }
-    dlg.title = replace ? "Change" : "Find";
-    dlg.rows = row + 4;
-    dlg.cols = replace ? 60 : 58;
+    dlg.title = replace ? "Replace" : "Find";
+    dlg.rows = row + 6;
+    dlg.cols = replace ? 58 : 50;
     dlg.ctl = ctl;
     dlg.nctl = count;
     dlg.focus = 1;
@@ -889,10 +981,13 @@ int dlg_find( int replace )
 
 static int print_what;
 
+/* DOS 7's box, measured: 10 rows of 42 columns, the port named over
+   the two options */
 int dlg_print( void )
 {
-    CTL ctl[5];
+    CTL ctl[6];
     DLG dlg;
+    char port_line[40];
     VIEW *view = app_view();
     DOC *doc = view->doc;
     POS from, to;
@@ -904,22 +999,23 @@ int dlg_print( void )
     mem_set( ctl, 0, sizeof( ctl ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
     print_what = view_has_sel( view ) ? 1 : 2;
-    ctl[0].type = CT_RADIO; ctl[0].row = 2; ctl[0].col = 4; ctl[0].text = "&Selected Text Only";
-    ctl[0].value = &print_what; ctl[0].id = 1;
-    ctl[1].type = CT_RADIO; ctl[1].row = 3; ctl[1].col = 4; ctl[1].text = "&Complete Document";
-    ctl[1].value = &print_what; ctl[1].id = 2;
-    ctl[2].type = CT_BUTTON; ctl[2].row = 5; ctl[2].col = 4; ctl[2].text = "OK";
-    ctl[2].id = ID_OK; ctl[2].is_default = 1;
-    ctl[3].type = CT_BUTTON; ctl[3].row = 5; ctl[3].col = 14; ctl[3].text = "Cancel";
-    ctl[3].id = ID_CANCEL;
-    ctl[4].type = CT_BUTTON; ctl[4].row = 5; ctl[4].col = 26; ctl[4].text = "&Help";
-    ctl[4].id = ID_HELP;
+    str_cpy( port_line, "Print to the printer on " );
+    str_catn( port_line, print_port, sizeof( port_line ) );
+    ctl[0].type = CT_TEXT;  ctl[0].row = 2; ctl[0].col = 6; ctl[0].text = port_line;
+    ctl[1].type = CT_RADIO; ctl[1].row = 4; ctl[1].col = 9; ctl[1].text = "&Selected Text Only";
+    ctl[1].value = &print_what; ctl[1].id = 1;
+    ctl[2].type = CT_RADIO; ctl[2].row = 5; ctl[2].col = 9; ctl[2].text = "&Complete Document";
+    ctl[2].value = &print_what; ctl[2].id = 2;
+    put_button( &ctl[3], 8, 3, 8, "OK", ID_OK );
+    ctl[3].is_default = 1;
+    put_button( &ctl[4], 8, 15, 10, "Cancel", ID_CANCEL );
+    put_button( &ctl[5], 8, 29, 8, "&Help", ID_HELP );
     dlg.title = "Print";
-    dlg.rows = 7;
-    dlg.cols = 38;
+    dlg.rows = 10;
+    dlg.cols = 42;
     dlg.ctl = ctl;
-    dlg.nctl = 5;
-    dlg.focus = print_what == 1 ? 0 : 1;
+    dlg.nctl = 6;
+    dlg.focus = print_what == 1 ? 1 : 2;
     dlg.help = HELP_PRINT;
     if ( dlg_run( &dlg ) != ID_OK ) {
         return 0;

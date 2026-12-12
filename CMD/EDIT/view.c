@@ -21,8 +21,6 @@
  */
 #include "edit.h"
 
-int insert_mode = 1;
-
 static int prefix;              /* ^Q or ^K waiting for its second key */
 static int literal;             /* ^P: the next key goes in as it is */
 static struct {
@@ -370,7 +368,7 @@ void view_draw( VIEW *view, int is_active )
 void view_place_cursor( VIEW *view )
 {
     scr_cursor( view->row + 1 + (int)(view->line - view->top),
-                1 + (int)(view->col - view->left), insert_mode ? CUR_LINE : CUR_BLOCK );
+                1 + (int)(view->col - view->left), CUR_LINE );    /* a block while typing over */
 }
 
 /* ------------------------------------------------------------------ */
@@ -578,7 +576,7 @@ static void type_char( VIEW *view, int ch )
     view_delete_sel( view );
     text = cur_line( view );
     pos = view_pos( view );
-    if ( !insert_mode && pos.col < text->len ) {
+    if ( scr_overtyping() && pos.col < text->len ) {
         text->text[pos.col] = byte;
         view->doc->modified = 1;
         view->col = doc_col_of( view->doc, text, pos.col + 1 );
@@ -851,7 +849,7 @@ static void tab_key( VIEW *view, int back )
         return;
     }
     stop = (col / tab_size + 1) * tab_size;
-    if ( !insert_mode || col >= line_end( view, view->line ) || view->doc->readonly ) {
+    if ( scr_overtyping() || col >= line_end( view, view->line ) || view->doc->readonly ) {
         view_goto( view, view->line, stop, 0 );
         view->want = view->col;
         return;
@@ -948,7 +946,7 @@ int view_key( VIEW *view, int key )
         return 1;
     case K_INS:
     case CTRL( 'V' ):
-        insert_mode = !insert_mode;
+        scr_overtype( !scr_overtyping() );    /* the dialogs' fields too */
         return 1;
     case CTRL( 'Y' ):
         cut_line( view, 0 );

@@ -53,7 +53,8 @@ int          sys_fpu_present( void );
 int          sys_exec( const char *program, const char *tail, const char *env ); /* DOS error; env NULL: QBasic's own */
 const char  *sys_shell( void );             /* the command interpreter, for SHELL */
 
-/* the screen: QBasic's own cursor (not sys_cursor_shape's) */
+/* the screen: QBasic's cursor, in CGA's lines (on PM-DOS
+   sys_cursor_lines is CMD\LIB\D32CON.C's, shared) */
 void  sys_cursor_qb( int kind );            /* CUR_*: the editor's */
 void  sys_cursor_lines( int first, int last );  /* CGA lines 0-7, scaled as a VGA does */
 int   sys_text_mode( int mode, int lines );     /* 21h/F0h AL=0Ch: 0-3, 7 */

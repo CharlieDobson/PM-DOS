@@ -385,13 +385,17 @@ Shows the version of PM-DOS Help.
 
 Looks for text in every topic.
 
-{ul}{-x16} Find {-x37}{ur}
-{bl} Find What: {sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}{sh}  {bl}
-{bl}                                                          {bl}
-{bl}   [ ] Match Upper/Lowercase          [ ] Whole Word     {bl}
-{bl}                                                          {bl}
-{bl}       < OK >          < Cancel >        < Help >         {bl}
-{ll}{-x58}{lr}
+{ul}{-x25} Find {-x26}{ur}
+{bl}            {ul}{-x42}{ur} {bl}
+{bl} Find What: {bl}                                          {bl} {bl}
+{bl}            {ll}{-x42}{lr} {bl}
+{bl}                                                         {bl}
+{bl}                                                         {bl}
+{bl}    [ ] Match Upper/Lowercase        [ ] Whole Word      {bl}
+{bl}                                                         {bl}
+{lt}{-x57}{rt}
+{bl}        < OK >         < Cancel >        < Help >        {bl}
+{ll}{-x57}{lr}
 
 Find What holds the text to look for; the word the cursor was
 on is offered.  Up to 127 characters.

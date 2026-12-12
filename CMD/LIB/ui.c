@@ -954,7 +954,9 @@ static int field_home( const char *text )
    caret goes on past the end of the text, as far as a full field's
    would; out there Backspace only moves it back (a blank taken out, as
    6.22's HELP has it), to the start in an empty field, Del does
-   nothing, and a letter typed comes after blanks up to it. */
+   nothing, and a letter typed comes after blanks up to it.  While
+   typing over (scr_overtype) a letter takes the place of the one at
+   the caret. */
 static int edit_key( DLG *dlg, CTL *ctl, int key )
 {
     int len = (int)str_len( ctl->buf ), before;
@@ -1017,7 +1019,9 @@ static int edit_key( DLG *dlg, CTL *ctl, int key )
         }
         ctl->fresh = 0;
         before = len > ctl->caret ? len : ctl->caret;   /* the text's length, blanks put up to the caret */
-        if ( before < ctl->max - 1 ) {
+        if ( scr_overtyping() && ctl->caret < len ) {   /* typing over (Ins) */
+            ctl->buf[ctl->caret++] = (char)key;
+        } else if ( before < ctl->max - 1 ) {
             if ( ctl->caret > len ) {
                 mem_set( ctl->buf + len, ' ', (unsigned int)(ctl->caret - len) );
                 ctl->buf[ctl->caret] = 0;
@@ -1490,6 +1494,14 @@ int dlg_run( DLG *dlg )
         }
         if ( key == K_MOUSE ) {
             answer = dlg_mouse( dlg, &armed );
+            continue;
+        }
+        /* Ins (Shift+Ins is not it): typing over or inserting, where the
+           program says Ins does so */
+        if ( key == K_INS && ((ui_look.options & UI_INS_ANY)
+                              || ((ui_look.options & UI_INS_FIELD)
+                                  && dlg->ctl[dlg->focus].type == CT_EDIT)) ) {
+            scr_overtype( !scr_overtyping() );
             continue;
         }
         /* Shift selects only in the program's own text: in a field, a

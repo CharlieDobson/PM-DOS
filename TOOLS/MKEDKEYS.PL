@@ -106,9 +106,9 @@ my %scripts = (
          . '{ALT}FA{DUMP}\\ED\\Long Name.txt{ENTER}{DUMP}{ALT}FX',
 
     # 3: ED3.TXT is "one cat", "two cat", "three cats".  Find "cat"
-    #    (line 1), F3 (line 2); Replace cat with dog, Change All (all
-    #    three); Replace dog with pig, Find and Verify: Skip "dogs",
-    #    Change line 1's, Cancel at line 2's.
+    #    (line 1), F3 (line 2); Replace cat with dog, Replace All (all
+    #    three); Replace dog with pig, one at a time: Skip "dogs",
+    #    Replace line 1's, Cancel at line 2's.
     #    -> "one pig" CR LF "two dog" CR LF "three dogs" CR LF
     ED3 => '{ALT}SF{DUMP}cat{ENTER}{DUMP}{F3}{DUMP}'
          . '{ALT}SR{DUMP}cat{TAB}dog{ALT+A}{DUMP}{ENTER}'
@@ -180,12 +180,12 @@ my %scripts = (
     # 15: the scroll bars, a dialog and help, by mouse.  ED15.TXT is
     #     "line 1" to "line 40".  The down arrow (a line), the track below
     #     the box (a page), the box dragged near the top; the right arrow
-    #     and the left one.  Search, Find: "line 25" typed, Match
-    #     Upper/Lowercase clicked, OK clicked - the cursor goes to it.
+    #     and the left one.  Search, Find: "line 25" typed, Match Case
+    #     clicked (row 12), OK clicked (row 15) - the cursor goes to it.
     #     Then help from the status bar, and out.
     ED15 => '{DUMP}{CLICK 22,79}{DUMP}{CLICK 15,79}{DUMP}'
           . '{PRESS 12,79}{DRAG 4,79}{RELEASE 4,79}{DUMP}{CLICK 23,78}{DUMP}{CLICK 23,1}'
-          . '{CLICK 0,15}{CLICK 2,16}line 25{CLICK 12,14}{DUMP}{CLICK 14,25}{DUMP}'
+          . '{CLICK 0,15}{CLICK 2,16}line 25{CLICK 12,19}{DUMP}{CLICK 15,23}{DUMP}'
           . '{CLICK 24,18}{DUMP}{ESC}{CLICK 0,3}{CLICK 10,3}',
 
     # 16: two windows by mouse.  Ctrl+F6, a click in the top window and

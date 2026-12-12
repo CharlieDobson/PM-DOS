@@ -30,6 +30,7 @@ void  sys_get_cursor( int *row, int *col );
 #define CUR_LINE        1
 #define CUR_BLOCK       2
 void  sys_cursor_shape( int kind );
+void  sys_cursor_lines( int first, int last );  /* CGA's lines, scaled as a VGA does */
 int   sys_set_lines( int lines );       /* -> rows now */
 
 /* the keyboard: a key is AL = ASCII, AH = scan code */
