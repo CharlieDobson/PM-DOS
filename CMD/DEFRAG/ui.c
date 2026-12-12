@@ -61,17 +61,10 @@ void app_abandon( void )
 
 int ui_common_key( int key )
 {
-    switch ( key ) {
-    case K_EOF:
-        app_abandon();
+    if ( key_service( key ) ) {
         return 1;
-    case K_DUMP:
-        scr_dump();
-        return 1;
-    case K_SHOT:
-        scr_shot();
-        return 1;
-    case K_F1:
+    }
+    if ( key == K_F1 ) {
         if ( !in_help ) {
             ui_help();
         }
@@ -135,14 +128,14 @@ void ui_frame( int top, int left, int bottom, int right, const char *title, int 
         scr_flag( top, right, 1, CF_RIGHT );
         scr_flag( bottom, left, wide, CF_BOTTOM );
     } else {
-        scr_box( top, left, bottom, right, attr, 1 );
+        scr_box2( top, left, bottom, right, attr );
         if ( title ) {
             scr_ch( top, left + (wide - len - 2) / 2, ' ', attr );
             scr_put( top, left + (wide - len - 2) / 2 + 1, title, title_attr );
             scr_ch( top, left + (wide - len - 2) / 2 + 1 + len, ' ', attr );
         }
     }
-    scr_shadow( top, left, bottom, right );
+    scr_shadow( top, left, bottom, right, pal.shadow );
 }
 
 int ui_close_hit( int top, int left )
@@ -378,7 +371,7 @@ int ui_menu( int open )
         ui_hint( tx_menu[menu_at].hint );
         ui_paint_under();
         ui_menu_bar( 1 );
-        scr_box( MENU_TOP, MENU_LEFT, bottom, MENU_RIGHT, pal.bar, 0 );
+        scr_box( MENU_TOP, MENU_LEFT, bottom, MENU_RIGHT, pal.bar );
         for ( index = 0; index < MENU_ITEMS; index++ ) {
             item = &tx_menu[index];
             row = MENU_TOP + 1 + index;
@@ -393,7 +386,7 @@ int ui_menu( int open )
                 scr_put( row, MENU_RIGHT - 1 - (int)str_len( item->key ), item->key, attr );
             }
         }
-        scr_shadow( MENU_TOP, MENU_LEFT, bottom, MENU_RIGHT );
+        scr_shadow( MENU_TOP, MENU_LEFT, bottom, MENU_RIGHT, pal.shadow );
         scr_cursor( 0, 0, CUR_HIDE );
         scr_flush();
 

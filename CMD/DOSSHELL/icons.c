@@ -1,6 +1,6 @@
 /*
- * ICONS.C - the pictures a graphics screen puts beside names, and the
- * mouse pointer.
+ * ICONS.C - the pictures a graphics screen puts beside names.  The
+ * mouse pointer is CMD\LIB\GFX.C's.
  *
  * AN ICON IS SIXTEEN STRINGS, a character a pixel, as wide as the
  * cells it takes: 8, 16 or 32 pixels.  '.' is the cell's background
@@ -366,24 +366,4 @@ const ICON icons[IC_COUNT] = {
     { 16, check_on_rows },
     { 16, radio_off_rows },
     { 16, radio_on_rows }
-};
-
-/* the pointer: k its black edge, W its white inside */
-const char *const pointer_shape[16] = {
-    "k...............",
-    "kk..............",
-    "kWk.............",
-    "kWWk............",
-    "kWWWk...........",
-    "kWWWWk..........",
-    "kWWWWWk.........",
-    "kWWWWWWk........",
-    "kWWWWWWWk.......",
-    "kWWWWWWWWk......",
-    "kWWWWWkkkkk.....",
-    "kWWkWWk.........",
-    "kWk.kWWk........",
-    "kk..kWWk........",
-    "k....kWWk.......",
-    ".....kkkk......."
 };

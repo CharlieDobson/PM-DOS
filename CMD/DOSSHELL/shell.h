@@ -2,10 +2,14 @@
  * SHELL.H - what the parts of DOSSHELL share.
  *
  *   MAIN.C   the command line, the lists on the screen, the loop
- *   SCR.C    the screen in memory, colors, the keyboard, the mouse
- *   GFX.C    a graphics screen: modes, fonts, the picture, the pointer
+ *   SCR.C    the display modes, colors, icons, scroll bars; the screen
+ *            in memory, the keyboard and the mouse are CMD\LIB\SCR.C's
+ *   GFX.C    a cell on a graphics screen; the modes, the fonts, the
+ *            picture and the pointer are CMD\LIB\GFX.C's (GFX.H)
  *   ICONS.C  the pictures a graphics screen puts beside names
- *   UI.C     the menu bar, menus, dialogs and message boxes
+ *   UI.C     the menus, message boxes, and a dialog's look on a
+ *            graphics screen; the menu bar and the dialogs are
+ *            CMD\LIB\UI.C's
  *   TREE.C   a drive's directories
  *   FILES.C  the files of a directory, or of a whole drive
  *   OPS.C    copy, move, delete, rename, attributes, new directories
@@ -20,6 +24,10 @@
 #include "types.h"
 #include "rt.h"
 #include "sys.h"
+#define SCR_GFX                 /* 32-bit cells, which GFX.C may paint */
+#include "scr.h"
+#include "gfx.h"
+#include "ui.h"
 
 /* ------------------------------------------------------------------ */
 /* RT.C: DOSSHELL's own, beside the runtime in CMD\LIB                 */
@@ -37,84 +45,12 @@ int         path_join( char *dst, const char *dir, const char *name, unsigned in
 int         wild_match( const char *pattern, const char *name );
 
 /* ------------------------------------------------------------------ */
-/* keys: ASCII as itself, extended keys as 100h + scan code            */
-/* ------------------------------------------------------------------ */
-#define K_EXT( scan )   (0x100 | (scan))
-#define K_SHIFT         0x1000  /* added to a movement key with Shift down */
-
-#define K_BS            0x08
-#define K_TAB           0x09
-#define K_ENTER         0x0D
-#define K_ESC           0x1B
-#define K_SHTAB         K_EXT( 0x0F )
-#define K_F1            K_EXT( 0x3B )
-#define K_F3            K_EXT( 0x3D )
-#define K_F5            K_EXT( 0x3F )
-#define K_F7            K_EXT( 0x41 )
-#define K_F8            K_EXT( 0x42 )
-#define K_F9            K_EXT( 0x43 )
-#define K_F10           K_EXT( 0x44 )
-#define K_HOME          K_EXT( 0x47 )
-#define K_UP            K_EXT( 0x48 )
-#define K_PGUP          K_EXT( 0x49 )
-#define K_LEFT          K_EXT( 0x4B )
-#define K_RIGHT         K_EXT( 0x4D )
-#define K_END           K_EXT( 0x4F )
-#define K_DOWN          K_EXT( 0x50 )
-#define K_PGDN          K_EXT( 0x51 )
-#define K_INS           K_EXT( 0x52 )
-#define K_DEL           K_EXT( 0x53 )
-#define K_SHF5          K_EXT( 0x58 )
-#define K_SHF8          K_EXT( 0x5B )
-#define K_SHF9          K_EXT( 0x5C )
-#define K_ALTF4         K_EXT( 0x6B )
-#define K_CEND          K_EXT( 0x75 )
-#define K_CHOME         K_EXT( 0x77 )
-#define K_CSLASH        K_EXT( 0x95 )   /* Ctrl+/ on the number pad */
-#define K_CSTAR         K_EXT( 0x96 )   /* Ctrl+* on the number pad */
-#define K_CBSLASH       0x1C            /* Ctrl+\ */
-#define K_CTRL( letter ) (0x400 | (letter))     /* Ctrl+A is K_CTRL( 'A' ) */
-
-#define K_ALTTAP        0x2000  /* Alt pressed and let go on its own */
-#define K_DUMP          0x2001  /* test mode: write the screen to the log */
-#define K_EOF           0x2002  /* test mode: the key file ran out */
-#define K_MOUSE         0x2003  /* the mouse: "mouse" says what it did */
-#define K_TICK          0x2004  /* key_get_timed: nothing, in the time */
-#define K_SHOT          0x2005  /* test mode: the picture to a .BMP file */
-
-int   key_get( void );
-int   key_get_timed( int hundredths );  /* K_TICK when nothing came */
-int   key_shift( void );
-int   key_alt_letter( int key );    /* 'A'..'Z', '0'..'9', or 0 */
-void  key_init( void );
-int   key_testing( void );
-int   key_service( int key );       /* 1 = it was the test harness's, and done */
-
-/* ------------------------------------------------------------------ */
-/* the mouse: the left button, as events on screen cells               */
-/* ------------------------------------------------------------------ */
-enum { ME_DOWN, ME_UP, ME_DRAG, ME_DOUBLE };
-
-typedef struct {
-    int kind;                   /* ME_* */
-    int row, col;               /* the cell it happened on */
-    int shift;                  /* the shift keys at the time */
-} MEVENT;
-
-extern MEVENT mouse;            /* what the last K_MOUSE was */
-
-void  mouse_init( void );       /* after a mode is set: the screen's size */
-void  mouse_done( void );
-
-/* ------------------------------------------------------------------ */
 /* the screen                                                          */
 /*                                                                     */
 /* A cell is a character and its colors, as on a text screen, and on   */
 /* a graphics screen it may be more: a slice of an icon in place of    */
 /* the character, and lines along its edges.                           */
 /* ------------------------------------------------------------------ */
-typedef uint32_t CELL;
-
 #define CF_TOP          0x04000000UL    /* a line along the cell's top... */
 #define CF_BOTTOM       0x08000000UL
 #define CF_LEFT         0x10000000UL
@@ -152,8 +88,8 @@ typedef struct {
 } PALETTE;
 
 /* the screens there are: text ones, and graphics ones on three kinds
-   of hardware */
-enum { VK_TEXT, VK_EGA, VK_VGA, VK_VBE };
+   of hardware (GFX.H's GA_*, which gfx_open takes) */
+enum { VK_TEXT = GA_NONE, VK_EGA = GA_EGA, VK_VGA = GA_VGA, VK_VBE = GA_VBE };
 
 typedef struct {
     uint8_t kind;               /* VK_* */
@@ -168,9 +104,7 @@ typedef struct {
 extern const DMODE dmodes[NDMODES];
 
 extern PALETTE pal;
-extern int scr_rows, scr_cols;
 extern int scr_mode;            /* the dmodes[] entry on the screen */
-extern int gfx_on;              /* it is a graphics one */
 
 int      scr_mode_ok( int index );      /* this machine can show it */
 int      scr_init( int index );         /* the mode it settled on */
@@ -178,35 +112,19 @@ int      scr_set_mode( int index );     /* 1 = set */
 void     scr_done( void );
 void     scr_suspend( void );           /* the DOS screen, for a program */
 void     scr_resume( void );
-void     scr_repaint( void );           /* everything sent again */
 void     scr_palette( int scheme );
-void     scr_ch( int row, int col, int ch, uint8_t attr );
-void     scr_putn( int row, int col, const char *text, int len, uint8_t attr );
-void     scr_put( int row, int col, const char *text, uint8_t attr );
-void     scr_putw( int row, int col, const char *text, int width, uint8_t attr ); /* padded or cut to "width" */
-void     scr_hot( int row, int col, const char *text, uint8_t attr, uint8_t hot_attr );
-int      scr_hotlen( const char *text );
-int      scr_hotkey( const char *text );
-void     scr_fill( int row, int col, int len, int ch, uint8_t attr );
-void     scr_recolor( int row, int col, int len, uint8_t attr );
-void     scr_flag( int row, int col, int len, uint32_t flags );  /* CF_* onto cells */
 uint32_t scr_bar_edges( void );         /* CF_TOP | CF_BOTTOM, where there is room */
 int      scr_icon( int row, int col, int icon, uint8_t attr );   /* -> cells it took */
-void     scr_box( int top, int left, int bottom, int right, uint8_t attr );
-void     scr_shadow( int top, int left, int bottom, int right );
-void     scr_cursor( int row, int col, int kind );
-void     scr_flush( void );
-void     scr_dump( void );              /* test mode */
-void     scr_shot( void );              /* test mode */
 
-/* a scroll bar down a column: drawn, and what a press on it means */
-enum { SB_NONE, SB_UP, SB_DOWN, SB_PGUP, SB_PGDN, SB_THUMB };
+/* a scroll bar down a column: drawn, and what a press on it means
+   (UI.H's SB_*) */
 void  sbar_draw( int top, int bottom, int col, int first, int shown, int total );
 int   sbar_hit( int top, int bottom, int col, int first, int shown, int total, int row );
 int   sbar_drag( int top, int bottom, int shown, int total, int row );  /* -> first */
 
 /* ------------------------------------------------------------------ */
-/* GFX.C - a graphics screen                                           */
+/* GFX.C - a cell on a graphics screen; the screen itself is           */
+/* CMD\LIB\GFX.C's (GFX.H)                                             */
 /* ------------------------------------------------------------------ */
 enum { IC_NONE, IC_DIR, IC_DIR_PLUS, IC_DIR_MINUS, IC_FILE, IC_PROG,
        IC_GROUP, IC_ITEM, IC_FLOPPY, IC_FIXED, IC_CDROM, IC_OTHER,
@@ -219,21 +137,11 @@ typedef struct {
 } ICON;
 
 extern const ICON icons[IC_COUNT];
-extern const char *const pointer_shape[16];
 
 extern int gfx_adapter;         /* VK_TEXT (no graphics), VK_EGA or VK_VGA */
-extern int gfx_vbe;             /* the VBE mode for 640x480 in 256 colors, or 0 */
-extern int gfx_colors;          /* 16 or 256, on a graphics screen */
 
-void  gfx_probe( void );
 int   gfx_enter( const DMODE *mode );   /* 1 = the mode is on */
-void  gfx_leave( void );
-void  gfx_cell( int row, int col, CELL cell );
-void  gfx_flush( void );
-void  gfx_caret( int row, int col, int kind, int color );
-void  gfx_pointer( int px, int py, int show );
 void  gfx_scheme( int scheme );         /* the colors a new scheme or mode needs */
-int   gfx_snapshot( const char *path ); /* the picture as a .BMP file */
 
 /* ------------------------------------------------------------------ */
 /* a drive's directories                                               */
@@ -398,70 +306,20 @@ int   win_ok( const FWIN *win );    /* it has a drive that was read */
 int   kept_count( void );
 const char *kept_path( int index );
 void  kept_clear( void );
-
 /* ------------------------------------------------------------------ */
-/* menus, dialogs, message boxes                                       */
+/* menus, dialogs, message boxes: CMD\LIB\UI.H; UI.C has the shell's  */
+/* menus, its message boxes and the look of a dialog on a graphics    */
+/* screen                                                             */
 /* ------------------------------------------------------------------ */
-#define MB_OK           1
-#define MB_YESNO        2
-#define MB_YESNOCANCEL  3
-#define MB_OKCANCEL     4
-#define ID_OK           1
-#define ID_CANCEL       2
-#define ID_YES          3
-#define ID_NO           4
-#define ID_HELP         5
 #define ID_USER         10      /* a dialog's own buttons count from here */
 
 #define MENU_ROW        1       /* the menu bar's line; the title is above it */
 
-int   menu_run( int key );          /* F10, Alt, Alt+letter -> a command or 0 */
-void  menu_draw_bar( int selected, int show_hot );
 int   msg_box( const char *text, int buttons );
 int   msg_box2( const char *line1, const char *line2, int buttons );
 int   msg_text( const char *title, const char *text, int buttons, int help );   /* lines, \n between */
 void  msg_error( const char *what, int rc );    /* "what" and err_text( rc ) */
-
-/* the dialog machinery */
-enum { CT_LABEL, CT_EDIT, CT_CHECK, CT_RADIO, CT_LIST, CT_BUTTON, CT_TEXT };
-
-struct DLG;
-typedef struct CTL {
-    int   type;
-    int   row, col, width, height;
-    const char *text;       /* with '&' before the access key */
-    int   id;               /* a button's answer, or a control's name */
-    char *buf;              /* CT_EDIT */
-    int   max, caret, scroll, fresh;
-    int  *value;            /* CT_CHECK and CT_RADIO: *value, CT_RADIO: == id */
-    int   count;            /* CT_LIST */
-    const char *(*item)( struct DLG *dlg, int index );
-    int   sel, top;
-    int   is_default;       /* CT_BUTTON: Enter presses it */
-    int   hidden;           /* CT_EDIT: a password, shown as stars */
-} CTL;
-
-typedef struct DLG {
-    const char *title;
-    int   rows, cols;
-    int   top, left;
-    CTL  *ctl;
-    int   nctl;
-    int   focus;
-    int   help;             /* the help topic F1 and the Help button show */
-    void *data;
-    /* changed: a control's value moved; activate: Enter on a list, or a
-       button - return an id to close the dialog, 0 to stay */
-    void (*changed)( struct DLG *dlg, int ctl );
-    int  (*activate)( struct DLG *dlg, int ctl );
-} DLG;
-
-int   dlg_run( DLG *dlg );
-void  dlg_draw( DLG *dlg );
 void  dlg_frame( int top, int left, int rows, int cols, const char *title );
-void  ui_push( DLG *dlg );          /* dialogs drawn over the lists */
-void  ui_pop( void );
-void  ui_redraw( void );            /* the whole screen, dialogs and all */
 
 /* a box that says what is going on while it goes on: no buttons, drawn
    when asked.  busy_show( NULL, NULL ) takes it away. */
