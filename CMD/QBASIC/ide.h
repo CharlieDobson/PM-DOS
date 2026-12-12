@@ -80,6 +80,7 @@
 
 int   key_get( void );
 int   key_get_timed( int hundredths );  /* K_TICK when nothing came */
+unsigned int key_count( void );     /* the keys asked for so far */
 int   key_shift( void );
 int   key_alt_letter( int key );    /* 'A'..'Z', '0'..'9', or 0 */
 void  key_init( void );
@@ -234,6 +235,7 @@ void  app_layout( void );
 void  app_draw( void );             /* everything under the dialogs */
 void  app_status( const char *text );   /* a hint on the status line */
 void  app_status_wide( const char *text );  /* ...the whole line, no counter */
+void  app_status_draw( void );      /* the status line alone, drawn now */
 void  app_command( int cmd );
 int   app_can( int cmd );           /* can it be chosen right now? */
 int   app_checked( int cmd );       /* a bullet beside it (Trace, Syntax) */
@@ -305,6 +307,7 @@ typedef struct DLG {
     int  (*activate)( struct DLG *dlg, int ctl );
     int   stay;             /* set by activate: Enter was used up, the dialog stays */
     int   placed;           /* top is this screen's row already: not a 25-line layout */
+    int   lit;              /* the letters are lit (dlg_run's) */
 } DLG;
 
 int   dlg_run( DLG *dlg );

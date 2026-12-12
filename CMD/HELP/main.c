@@ -97,16 +97,14 @@ void app_abandon( void )
 /* the screen                                                          */
 /* ------------------------------------------------------------------ */
 
-void app_draw( void )
+/* the status line: the hint, or HELP's own line with the lock keys and
+   the cursor's place */
+static void draw_status( void )
 {
     char right[16];
     const char *left;
     int row = scr_rows - 1, shift;
 
-    /* the bar's letters while Alt is held, as in 6.22 - not while a
-       dialog is up */
-    menu_draw_bar( -1, key_alt_held() && ui_depth() == 0 );
-    view_draw();
     scr_fill( row, 0, scr_cols, ' ', pal.status );
     left = status_hint ? status_hint : status_text;
     scr_put( row, 1, left, pal.status );
@@ -124,6 +122,15 @@ void app_draw( void )
     sfmt( right, sizeof( right ), "%05u:%03u", view.topic < 0 ? 0 : view.line + 1,
           view.topic < 0 ? 0 : view.col + 1 );
     scr_put( row, scr_cols - 10, right, pal.status );
+}
+
+void app_draw( void )
+{
+    /* the bar's letters while Alt is held, as in 6.22 - not while a
+       dialog is up */
+    menu_draw_bar( -1, key_alt_held() && ui_depth() == 0 );
+    view_draw();
+    draw_status();
 }
 
 /* ------------------------------------------------------------------ */
@@ -222,77 +229,378 @@ static void follow_link( void )
     app_show( topic );
 }
 
+/* ------------------------------------------------------------------ */
+/* the help box                                                        */
+/* ------------------------------------------------------------------ */
+
 /* F1 in a menu or a dialog: the topic in a box over whatever is showing.
-   F1 in that box does nothing, as in MS-DOS 6.22's HELP: one box at a
-   time, so the box's text and title, kept here, are its own. */
+   MS-DOS 6.22's HELP has QBasic 1.1's help box (measured, LIB2's TWO
+   RULES AGAIN AND HELP'S HELP BOX): 68 columns in the middle of the
+   screen, the topic's lines in an inner box - 15 at most, with a scroll
+   bar in the inner box's right side when they do not all fit - and OK
+   under them.  The focus starts in the text, the cursor on its first
+   line a column in from the inner box's side.  There Up and Left go a
+   line back and Down and Right a line on, stopping at the ends; Home
+   and End, and Ctrl with them, go to the first line and the last; PgUp
+   and PgDn move the text a window, the cursor kept on its line while
+   that line is shown and brought to the window's edge when it is not.
+   F1, Space and letters do nothing.  Tab and Shift+Tab go between the
+   text and OK, where the arrows do nothing.  Enter and Esc close the
+   box, and Space on OK.
+   The box is drawn over the screen as it was - a menu pulled down stays
+   under it, as in 6.22 - and only the status line changes there.  F1 in
+   the box does nothing, so there is one box at a time and the buffers
+   kept here are its own.
+   6.22's topics fit the box; HELP.HLP's are written for the window, so
+   a line wider than the box is not cut at the scroll bar but broken
+   between words, and the rest of its paragraph flowed after it (hb_rows).
+   The cursor and the keys go by the box's rows. */
+
+#define HB_COLS     68          /* the box's width */
+#define HB_LINES    15          /* the most rows of text it shows */
+#define HB_WIDTH    (HB_COLS - 7)   /* the text's columns, up to the scroll bar */
+
+/* a row of the box, as drawn from the text's first column */
+typedef struct {
+    uint16_t len;
+    char     text[HB_WIDTH];
+} HROW;
+
+typedef struct {
+    int   topic;
+    HROW *rows;                 /* the text's rows, "count" of them */
+    int   count;
+    int   inner;                /* the rows the box shows */
+    int   first, line;          /* the first row shown, the cursor's row */
+    int   on_ok;                /* the focus is on OK, not in the text */
+    int   top, left;            /* the box's corner */
+} HBOX;
+
+static RLINE hb_rl;
+static char  hb_title[HB_COLS - 1];
+static char  hb_held[RL_MAX + HB_WIDTH + 2];   /* a paragraph's words not yet in rows */
+
+/* one more row: "indent" blanks, then "len" characters of "text" ("rows"
+   NULL: only counted).  indent + len is at most HB_WIDTH. */
+static void hb_row( HROW *rows, int *count, int indent, const char *text, int len )
+{
+    HROW *row;
+
+    while ( len > 0 && text[len - 1] == ' ' ) {
+        len--;
+    }
+    if ( rows ) {
+        row = &rows[*count];
+        mem_set( row->text, ' ', (unsigned int)indent );
+        mem_cpy( row->text + indent, text, (unsigned int)len );
+        row->len = (uint16_t)(indent + len);
+    }
+    (*count)++;
+}
+
+/* The first "len" characters of hb_held, which start with a word, as
+   rows "indent" in, each ending at the last blank that lets it fit (a
+   word wider than the box cut at the edge).  When they took more than
+   one row the last row's words are kept, at the start of hb_held, for
+   the paragraph's next line: their length, 0 when none were kept. */
+static int hb_flow( HROW *rows, int *count, int indent, int len )
+{
+    int pos = 0, room = HB_WIDTH - indent, cut, made = 0;
+
+    for ( ;; ) {
+        if ( len - pos <= room ) {
+            if ( made ) {
+                mem_cpy( hb_held, hb_held + pos, (unsigned int)(len - pos) );
+                return len - pos;
+            }
+            hb_row( rows, count, indent, hb_held + pos, len - pos );
+            return 0;
+        }
+        cut = pos + room;
+        while ( cut > pos && hb_held[cut] != ' ' ) {
+            cut--;
+        }
+        if ( cut == pos ) {
+            cut = pos + room;
+        }
+        hb_row( rows, count, indent, hb_held + pos, cut - pos );
+        made = 1;
+        for ( pos = cut; pos < len && hb_held[pos] == ' '; pos++ ) {
+        }
+        if ( pos >= len ) {
+            return 0;
+        }
+    }
+}
+
+/* The topic as the box's rows ("rows" NULL: only counted).  A line that
+   fits is a row as it is.  A wider one is broken between words, its
+   rows after the first indented as it is (at most half the box), and
+   the words of its last row go on with the paragraph's next line - one
+   indented the same - flowed the same way. */
+static int hb_lines( int topic, HROW *rows )
+{
+    unsigned int line, lines = topics[topic].count;
+    int count = 0, held = 0, indent = 0, join = 0, lead, len, end;
+
+    for ( line = 0; line < lines; line++ ) {
+        hlp_render( topics[topic].first + line, &hb_rl );
+        for ( len = hb_rl.len; len > 0 && hb_rl.ch[len - 1] == ' '; len-- ) {
+        }
+        for ( lead = 0; lead < len && hb_rl.ch[lead] == ' '; lead++ ) {
+        }
+        if ( held > 0 ) {
+            if ( len > 0 && lead == join ) {
+                end = hb_held[held - 1];
+                hb_held[held++] = ' ';
+                if ( end == '.' || end == '?' || end == '!' ) {
+                    hb_held[held++] = ' ';      /* two blanks after a sentence, as written */
+                }
+                mem_cpy( hb_held + held, hb_rl.ch + lead, (unsigned int)(len - lead) );
+                held = hb_flow( rows, &count, indent, held + len - lead );
+                continue;
+            }
+            hb_row( rows, &count, indent, hb_held, held );
+            held = 0;
+        }
+        if ( len <= HB_WIDTH ) {
+            hb_row( rows, &count, 0, (const char *)hb_rl.ch, len );
+            continue;
+        }
+        join = lead;
+        indent = lead < HB_WIDTH / 2 ? lead : HB_WIDTH / 2;
+        mem_cpy( hb_held, hb_rl.ch + lead, (unsigned int)(len - lead) );
+        held = hb_flow( rows, &count, indent, len - lead );
+    }
+    if ( held > 0 ) {
+        hb_row( rows, &count, indent, hb_held, held );
+    }
+    return count;
+}
+
+/* the topic's rows: "box->rows" made, 0 out of memory */
+static int hb_rows( HBOX *box )
+{
+    int count = hb_lines( box->topic, NULL );
+
+    box->rows = (HROW *)try_alloc( (unsigned int)(count > 0 ? count : 1) * sizeof( HROW ) );
+    if ( box->rows == NULL ) {
+        return 0;
+    }
+    box->count = hb_lines( box->topic, box->rows );
+    return 1;
+}
+
+static int hb_last_first( const HBOX *box )
+{
+    return box->count > box->inner ? box->count - box->inner : 0;
+}
+
+/* the cursor's line brought into the window, after the window moved */
+static void hb_cursor_in( HBOX *box )
+{
+    if ( box->line < box->first ) {
+        box->line = box->first;
+    } else if ( box->line >= box->first + box->inner ) {
+        box->line = box->first + box->inner - 1;
+    }
+}
+
+/* the window brought round the cursor's line, after the cursor moved */
+static void hb_window_on( HBOX *box )
+{
+    if ( box->line < box->first ) {
+        box->first = box->line;
+    } else if ( box->line >= box->first + box->inner ) {
+        box->first = box->line - box->inner + 1;
+    }
+}
+
+static void hb_draw( const HBOX *box )
+{
+    int bottom = box->top + box->inner + 5, right = box->left + HB_COLS - 1;
+    int bar = right - 2, text = box->left + 4, row, col, len;
+    const HROW *shown;
+
+    scr_box( box->top, box->left, bottom, right, pal.dlg );
+    scr_shadow( box->top, box->left, bottom, right, pal.shadow );
+    len = (int)str_len( hb_title );
+    scr_put( box->top, box->left + (HB_COLS - len) / 2, hb_title, pal.dlg );
+    scr_box( box->top + 1, box->left + 2, box->top + 2 + box->inner, bar, pal.dlg );
+    for ( row = 0; row < box->inner && box->first + row < box->count; row++ ) {
+        shown = &box->rows[box->first + row];
+        for ( col = 0; col < shown->len; col++ ) {
+            scr_ch( box->top + 2 + row, text + col, shown->text[col], pal.dlg );
+        }
+    }
+    if ( box->count > box->inner ) {            /* inner is HB_LINES here */
+        scr_ch( box->top + 2, bar, 0x18, pal.dlg );
+        for ( row = 1; row < box->inner - 1; row++ ) {
+            scr_ch( box->top + 2 + row, bar, 0xB0, pal.dlg );
+        }
+        scr_ch( box->top + 1 + box->inner, bar, 0x19, pal.dlg );
+        scr_ch( box->top + 3 + box->first * (box->inner - 3) / hb_last_first( box ), bar, ' ',
+                pal.thumb );
+    }
+    scr_ch( bottom - 2, box->left, 0xC3, pal.dlg );
+    scr_fill( bottom - 2, box->left + 1, HB_COLS - 2, 0xC4, pal.dlg );
+    scr_ch( bottom - 2, right, 0xB4, pal.dlg );
+    col = box->left + (HB_COLS - 8) / 2;        /* OK: Enter's button, its < > lit */
+    scr_ch( bottom - 1, col, '<', pal.button_focus );
+    scr_put( bottom - 1, col + 1, "  OK  ", pal.button );
+    scr_ch( bottom - 1, col + 7, '>', pal.button_focus );
+    if ( box->on_ok ) {
+        scr_cursor( bottom - 1, col + 3, CUR_LINE );
+    } else {
+        scr_cursor( box->top + 2 + box->line - box->first, text, CUR_LINE );
+    }
+}
+
+/* the mouse in the box: 1 when it closes the box.  A button let go on OK
+   that went down there; on the scroll bar the arrows move the text a
+   line and the bar above or below the scroll box a window; in the text
+   the cursor goes to the line pressed. */
+static int hb_mouse( HBOX *box, int *armed )
+{
+    int bottom = box->top + box->inner + 5, ok = box->left + (HB_COLS - 8) / 2;
+    int bar = box->left + HB_COLS - 3, on_ok, row = mouse.row - (box->top + 2), thumb, last;
+
+    on_ok = mouse.row == bottom - 1 && mouse.col >= ok && mouse.col < ok + 8;
+    if ( mouse.kind == ME_UP ) {
+        if ( *armed && on_ok ) {
+            return 1;
+        }
+        *armed = 0;
+        return 0;
+    }
+    if ( mouse.kind == ME_DRAG ) {
+        return 0;
+    }
+    if ( on_ok ) {
+        *armed = 1;
+        box->on_ok = 1;
+        return 0;
+    }
+    if ( row < 0 || row >= box->inner ) {
+        return 0;
+    }
+    if ( mouse.col == bar && box->count > box->inner ) {
+        last = hb_last_first( box );
+        thumb = 1 + box->first * (box->inner - 3) / last;
+        if ( row == 0 ) {
+            if ( box->first > 0 ) {
+                box->first--;
+            }
+        } else if ( row == box->inner - 1 ) {
+            if ( box->first < last ) {
+                box->first++;
+            }
+        } else if ( row < thumb ) {
+            box->first = box->first > box->inner ? box->first - box->inner : 0;
+        } else if ( row > thumb ) {
+            box->first = box->first + box->inner < last ? box->first + box->inner : last;
+        }
+        hb_cursor_in( box );
+    } else if ( mouse.col > box->left + 2 && mouse.col < bar && box->first + row < box->count ) {
+        box->on_ok = 0;
+        box->line = box->first + row;
+    }
+    return 0;
+}
+
 void help_show( const char *context )
 {
-    static char text[2200];
-    static char title[90];
-    static char line[RL_MAX + 1];
-    static int  showing;
-    CTL ctl[3];
-    DLG dlg;
-    int topic, rows, width = 64, len;
-    unsigned int index, count, used = 0;
+    static int showing;
+    HBOX box;
+    int key, armed = 0, last;
 
     if ( showing ) {
         return;
     }
-    topic = context ? hlp_find( context ) : -1;
-    if ( topic < 0 ) {
-        topic = hlp_find( CTX_HOWTO );
+    box.topic = context ? hlp_find( context ) : -1;
+    if ( box.topic < 0 ) {
+        box.topic = hlp_find( CTX_HOWTO );
     }
-    if ( topic < 0 ) {
+    if ( box.topic < 0 ) {
         return;
     }
-    count = topics[topic].count;
-    if ( count > 14 ) {
-        count = 14;
+    showing = 1;
+    if ( !hb_rows( &box ) ) {
+        out_of_memory();                        /* F1 in that box does nothing either */
+        showing = 0;
+        return;
     }
-    text[0] = 0;
-    for ( index = 0; index < count; index++ ) {
-        hlp_plain( topics[topic].first + index, line, sizeof( line ) );
-        len = (int)str_len( line );
-        if ( len > width - 8 ) {
-            len = width - 8;
+    box.inner = box.count < HB_LINES ? (box.count > 1 ? box.count : 1) : HB_LINES;
+    box.first = 0;
+    box.line = 0;
+    box.on_ok = 0;
+    box.left = (scr_cols - HB_COLS) / 2;
+    box.top = (scr_rows - (box.inner + 6)) / 2;
+    last = hb_last_first( &box );
+    str_cpy( hb_title, " PM-DOS Help: " );
+    str_catn( hb_title, topics[box.topic].title ? topics[box.topic].title : "", sizeof( hb_title ) - 1 );
+    str_catn( hb_title, " ", sizeof( hb_title ) );
+    app_status( ui_look.dlg_hint );
+    for ( ;; ) {
+        draw_status();
+        hb_draw( &box );
+        scr_flush();
+        key = key_get();
+        if ( key_service( key ) ) {
+            continue;
         }
-        if ( used + (unsigned int)len + 2 >= sizeof( text ) ) {
+        if ( key == K_MOUSE ) {
+            if ( hb_mouse( &box, &armed ) ) {
+                break;
+            }
+            continue;
+        }
+        key &= ~K_SHIFT;                        /* Shift+arrow is the arrow */
+        if ( key == K_ENTER || key == K_ESC || (key == ' ' && box.on_ok) ) {
             break;
         }
-        mem_cpy( text + used, line, (unsigned int)len );
-        used += (unsigned int)len;
-        text[used++] = '\n';
-    }
-    while ( used > 0 && text[used - 1] == '\n' ) {
-        used--;
-    }
-    text[used] = 0;
-    rows = 1;
-    for ( index = 0; index < used; index++ ) {
-        if ( text[index] == '\n' ) {
-            rows++;
+        if ( key == K_TAB || key == K_SHTAB ) {
+            box.on_ok = !box.on_ok;
+            continue;
         }
+        if ( box.on_ok ) {
+            continue;
+        }
+        switch ( key ) {
+        case K_UP:
+        case K_LEFT:
+            if ( box.line > 0 ) {
+                box.line--;
+            }
+            break;
+        case K_DOWN:
+        case K_RIGHT:
+            if ( box.line + 1 < box.count ) {
+                box.line++;
+            }
+            break;
+        case K_HOME:
+        case K_CHOME:
+            box.line = 0;
+            break;
+        case K_END:
+        case K_CEND:
+            box.line = box.count > 0 ? box.count - 1 : 0;
+            break;
+        case K_PGUP:
+            box.first = box.first > box.inner ? box.first - box.inner : 0;
+            hb_cursor_in( &box );
+            break;
+        case K_PGDN:
+            box.first = box.first + box.inner < last ? box.first + box.inner : last;
+            hb_cursor_in( &box );
+            break;
+        }
+        hb_window_on( &box );
     }
-    str_cpy( title, "PM-DOS Help: " );
-    str_catn( title, topics[topic].title ? topics[topic].title : "", sizeof( title ) );
-    mem_set( ctl, 0, sizeof( ctl ) );
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    ctl[0].type = CT_BOX; ctl[0].row = 1; ctl[0].col = 2;
-    ctl[0].width = width - 4; ctl[0].height = rows + 2;
-    ctl[1].type = CT_TEXT; ctl[1].row = 2; ctl[1].col = 4; ctl[1].text = text;
-    ctl[2].type = CT_BUTTON; ctl[2].row = rows + 4; ctl[2].col = (width - 6) / 2;
-    ctl[2].text = "OK"; ctl[2].id = ID_OK; ctl[2].is_default = 1;
-    dlg.title = title;
-    dlg.rows = rows + 6;
-    dlg.cols = width;
-    dlg.ctl = ctl;
-    dlg.nctl = 3;
-    dlg.focus = 2;
-    dlg.context = NULL;
-    showing = 1;
-    dlg_run( &dlg );
+    xfree( box.rows );
     showing = 0;
+    app_status( NULL );
 }
 
 /* ------------------------------------------------------------------ */
