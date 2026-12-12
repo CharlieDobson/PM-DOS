@@ -710,6 +710,55 @@ static void put_upper( OUTBUF *buf, const char *text, unsigned int len )
     }
 }
 
+/* Places in the line that the next list_line follows (list_follow):
+   each source column given becomes the column of the same place in the
+   listed line - in a token, as far into it as before (no further than
+   the token reaches once listed); in the blanks before a token, as many
+   blanks before it as there were (no more than the listing put there);
+   after the last token, the end.  A line kept as it was (too long once
+   listed) keeps its columns. */
+#define FOLLOW_MAX  2
+
+enum { FOLLOW_DONE, FOLLOW_LOOKING, FOLLOW_IN_TOKEN };
+
+static unsigned int *follow_cols;
+static int follow_count;
+
+void list_follow( unsigned int *cols, int count )
+{
+    follow_cols = count > 0 ? cols : NULL;
+    follow_count = count < 0 ? 0 : count > FOLLOW_MAX ? FOLLOW_MAX : count;
+}
+
+/* the places followed, as "tok" is about to be listed at "start_out",
+   the blanks before it from "before_out" */
+static void follow_token( unsigned int *cols, int *state, int count, const TOKEN *tok,
+                          unsigned int before_out, unsigned int start_out )
+{
+    unsigned int blanks, room = start_out - before_out;
+    int i;
+
+    for ( i = 0; i < count; i++ ) {
+        if ( state[i] == FOLLOW_IN_TOKEN ) {
+            /* in the token before this one: no further than it reached */
+            if ( cols[i] > before_out ) {
+                cols[i] = before_out;
+            }
+            state[i] = FOLLOW_DONE;
+        }
+        if ( state[i] == FOLLOW_LOOKING && cols[i] < (unsigned int)tok->col + tok->len ) {
+            if ( cols[i] <= tok->col ) {
+                blanks = tok->col - cols[i];
+                cols[i] = start_out - (blanks < room ? blanks : room);
+                state[i] = FOLLOW_DONE;
+            } else {
+                cols[i] = start_out + (cols[i] - tok->col);
+                state[i] = FOLLOW_IN_TOKEN;
+            }
+        }
+    }
+}
+
 int list_line( const char *src, unsigned int len, TOKEN *toks, char *out, unsigned int max )
 {
     static const TOKEN semi = { TK_SEMI, 0, 0, 0, 1, 0, 0.0 };  /* the ; QBasic puts after TAB( ) */
@@ -717,9 +766,16 @@ int list_line( const char *src, unsigned int len, TOKEN *toks, char *out, unsign
     TOKEN *tok;
     const TOKEN *prev = NULL;
     char num[40];
-    unsigned int lead, gap;
-    int stmt_start = 1, at;
+    unsigned int lead, gap, before_out;
+    unsigned int *cols = follow_cols, kept[FOLLOW_MAX];
+    int stmt_start = 1, at, nfollow = follow_count, state[FOLLOW_MAX], i;
 
+    follow_cols = NULL;                         /* (for this line alone) */
+    follow_count = 0;
+    for ( i = 0; i < nfollow; i++ ) {
+        kept[i] = cols[i];
+        state[i] = FOLLOW_LOOKING;
+    }
     mem_set( &ls, 0, sizeof( ls ) );
     ls.buf.out = out;
     ls.buf.max = max;
@@ -731,10 +787,12 @@ int list_line( const char *src, unsigned int len, TOKEN *toks, char *out, unsign
         if ( dropped_comma( &ls, tok ) ) {
             continue;
         }
+        before_out = prev != NULL ? ls.buf.len : 0;     /* (the first token's blanks: the indent) */
         if ( prev != NULL ) {
             gap = blanks_before( &ls, prev, tok );
             put_blanks( &ls.buf, gap );
         }
+        follow_token( cols, state, nfollow, tok, before_out, ls.buf.len );
         if ( stmt_start && tok->kind != TK_LINENUM && tok->kind != TK_LABEL ) {
             /* a statement begins: what it is decides some of the spacing */
             stmt_start = 0;
@@ -851,7 +909,16 @@ int list_line( const char *src, unsigned int len, TOKEN *toks, char *out, unsign
         out[--ls.buf.len] = 0;
     }
     if ( ls.buf.cut || ls.buf.len > MAX_LINE ) {
+        for ( i = 0; i < nfollow; i++ ) {
+            cols[i] = kept[i];
+        }
         return -1;                              /* too long once listed: the caller keeps the line */
+    }
+    for ( i = 0; i < nfollow; i++ ) {
+        /* past the last token, or in it: the end at most */
+        if ( state[i] == FOLLOW_LOOKING || cols[i] > ls.buf.len ) {
+            cols[i] = ls.buf.len;
+        }
     }
     return (int)ls.buf.len;
 }

@@ -953,9 +953,10 @@ void help_box( const char *name )
         for ( row = 0; row < inner; row++ ) {
             if ( first + row < count ) {
                 render_line( topics[topic].first + (unsigned int)(first + row), &rl, pal.menu );
+                /* bold words plain in a box, as HELP's box draws them */
                 for ( col = 0; col < rl.len && HB_TEXT + col < 71; col++ ) {
                     scr_ch( top + 2 + row, HB_TEXT + col, rl.ch[col],
-                            rl.attr[col] == pal.help_bold ? pal.menu_hot : rl.attr[col] );
+                            rl.attr[col] == pal.help_bold ? pal.menu : rl.attr[col] );
                 }
             }
         }

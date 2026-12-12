@@ -583,6 +583,7 @@ void     pack_free( PROGRAM *prog );
 
 /* LIST.C */
 int   list_line( const char *src, unsigned int len, TOKEN *toks, char *out, unsigned int max ); /* -1: too long */
+void  list_follow( unsigned int *cols, int count ); /* the next list_line turns these (2 at most) into its own */
 void  list_mark( TOKEN *toks );     /* the compiler's marks, on a line it has not read */
 int   list_is_name( const char *src, const TOKEN *toks, int at );   /* 0: DEFINT's letters, LINE's B */
 int   list_starts_value( int kw );  /* a function, NOT, a value word */

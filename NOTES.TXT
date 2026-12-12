@@ -41968,3 +41968,48 @@ six programs, TESTS\PMD4.KEY, and QBASIC.HLP with the SUBs topic's new
 Delete line, which goes into the tree with the next QBASIC round; a
 copy booted headless: CHKDSK clean, TREE, XCOPY, DELTREE, MODE, MEM),
 HD32, PMDOS, PMDOS2 and TESTS copied, backups .bak-20261212-1403.
+
+QBASIC'S CHANGE LISTS EACH LINE; THE BAR, THE CURSOR, THE SCROLL BARS
+(2026-12-12; measured in QBasic 1.1 in headless QEMU;
+C:\Temp\pmdos-c-apply\LIB2.TXT "BOLD, CHANGE, SUBS AND THE BAR" and
+"CHANGE'S COLUMN, THE WINDOW, THE SCROLL BARS")
+  - Bold words in a help box are drawn plain (Charlie's answer).
+  - Change lists each changed line at once, as QBasic 1.1 does:
+keywords in capitals, QBasic's spacing, a name's new case in every
+line, a line changed into SUB or FUNCTION in the module made a
+procedure.  A change that leaves an error ends the Change at that line
+with the error shown and no "Change complete".  The search goes on from
+the change's end where the listing put it (list_follow in LIST.C);
+QBasic 1.1 goes on at the column before the listing, so Change All of b
+to a+b on "x = b" loses the line ("Out of memory") and Find and Verify
+asks about the same b for ever.  That fault, Change All of a space to
+nothing never ending, a change making a SUB line hanging QBasic, and a
+Change All renaming a SUB by mistake are not followed.
+  - Under "Change complete" the window stands at the last change in its
+own text, and goes back to where the Change began after OK; another
+text's cursor ends at the start of the line of its last change.
+  - A menu's title stays lit while its command's boxes are up (not for
+F2, F3, Help > Contents or Run's errors); the cursor is parked at 0,0
+while the bar or a menu has the keys.
+  - The editor's scroll bars were missing after the help window closed
+(the screen laid out while the help window was still the active one);
+set_active in MAIN.C lays the screen out whenever the active window
+changes.
+  - F2's list keeps starting on the module: QBasic 1.1 does the same.
+After a failed Save As and Cancel the title keeps the old name
+(Charlie's answer; QBasic shows the new one).
+  - DISK\QBHELP\1MENUS.TXT: the SUBs dialog's Delete line in Charlie's
+words; DISK\QBASIC.HLP regenerated (210,477 bytes; before the edit the
+parts reproduced it byte for byte).
+  DELIVERED: QBASIC.EXE 310,056; QBRUN.EXE 130,200, the same code (one
+new prototype in QB.H reorders BSS labels in seven objects); both byte
+for byte the tested mirror's.  RUNTESTS -All -Update moved RMTEST's
+free space (6881h to 6880h, one cluster) and
+CACHETST's "a write is owed" (0004 to 0005 on six rows, the layout of
+the fuller disk; 0 failed), as LIB2 predicted.  It also took LOCKTEST's
+light-lag noise into two rows (the light 20 0 for 20 2 under host load,
+the lock right); those two files were put back from the baseline before
+the round.  Then two plain -All runs: every other test matched on
+every row, and each row's LOCKTEST matched in at least one run.  NLSTESTS all rows ok.  The VM: HD16 patched (QBASIC.EXE,
+QBRUN.EXE; a copy booted headless: CHKDSK clean, TREE, XCOPY, DELTREE,
+MODE, MEM), HD32 and PMDOS2 copied, backups .bak-20261212-1453.
