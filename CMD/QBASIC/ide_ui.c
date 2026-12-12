@@ -137,12 +137,19 @@ static int menu_col( int menu )
     return col;
 }
 
-/* selected: the lit title (-1 none); show_hot: the letters; lit: the
-   menu below it is open, and its title is lit whole */
+static int working_menu = -1;  /* the menu whose command is at work (menu_command) */
+
+/* selected: the lit title (-1 none, or the title of a menu whose command
+   is at work, lit whole); show_hot: the letters; lit: the menu below it
+   is open, and its title is lit whole */
 void menu_draw_bar( int selected, int show_hot, int lit )
 {
     int index, col, len;
 
+    if ( selected < 0 && working_menu >= 0 ) {
+        selected = working_menu;
+        lit = 1;
+    }
     scr_fill( 0, 0, scr_cols, ' ', pal.menu );
     for ( index = 0; index < NMENUS; index++ ) {
         col = menu_col( index );
@@ -279,13 +286,23 @@ static void menu_hint( const MITEM *item )
     app_status( line );
 }
 
+static int chosen_menu = -1;   /* the menu the last command came from */
+
+/* menu_run's way out with a command chosen from "menu" */
+static int chosen( int menu, int cmd )
+{
+    app_status( NULL );
+    chosen_menu = menu;
+    return cmd;
+}
+
 /*
  * F10 or a tap of Alt: the bar, with the first title lit.  Alt+letter:
  * that menu, open.  K_MOUSE pressed on the bar: the menu under the
  * pointer, open, following the pointer while the button is held.
  * Returns the command, or 0.
  */
-int menu_run( int key )
+static int menu_run( int key )
 {
     const MITEM *items;
     int menu = 0, open = 0, sel = 0, count, letter, index, tracking = 0;
@@ -359,8 +376,7 @@ int menu_run( int key )
                 if ( mouse.kind == ME_UP ) {
                     tracking = 0;
                     if ( app_can( items[sel].cmd ) ) {
-                        app_status( NULL );
-                        return items[sel].cmd;
+                        return chosen( menu, items[sel].cmd );
                     }
                 } else if ( mouse.kind != ME_DRAG ) {
                     tracking = 1;
@@ -420,8 +436,7 @@ int menu_run( int key )
                 continue;
             }
             if ( app_can( items[sel].cmd ) ) {
-                app_status( NULL );
-                return items[sel].cmd;
+                return chosen( menu, items[sel].cmd );
             }
             continue;
         }
@@ -444,14 +459,38 @@ int menu_run( int key )
         for ( index = 0; index < count; index++ ) {
             if ( items[index].text && scr_hotkey( items[index].text ) == letter ) {
                 if ( app_can( items[index].cmd ) ) {
-                    app_status( NULL );
-                    return items[index].cmd;
+                    return chosen( menu, items[index].cmd );
                 }
                 sel = index;
                 break;
             }
         }
     }
+}
+
+/* the commands that run the program */
+static int runs_program( int cmd )
+{
+    return cmd == CMD_START || cmd == CMD_RESTART || cmd == CMD_CONTINUE
+           || cmd == CMD_STEP || cmd == CMD_PSTEP;
+}
+
+/* The bar (menu_run's key) and the command chosen there, run.  As in
+   QBasic 1.1 (measured), the menu's title stays lit on the bar while
+   the command's boxes are up - a dialog, its help, a message - and goes
+   out when the command is done.  The commands that run the program
+   leave the bar plain: an error found as the program starts or as it
+   runs comes in a box with no title lit. */
+void menu_command( int key )
+{
+    int cmd = menu_run( key ), was = working_menu;
+
+    if ( cmd == 0 ) {
+        return;
+    }
+    working_menu = runs_program( cmd ) ? -1 : chosen_menu;
+    app_command( cmd );
+    working_menu = was;
 }
 
 /* ------------------------------------------------------------------ */

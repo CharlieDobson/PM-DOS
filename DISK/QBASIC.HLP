@@ -886,7 +886,8 @@ The list holds the module first, then its procedures.
 
 \bEdit in Active\p  Shows the chosen one in the window.
 \bDelete\p          Deletes the chosen procedure from the
-                program, after a question.
+                program.  When a module is selected,
+                clears the whole program.
 \bCancel\p          Closes the dialog.
 .context d.find
 .topic Find Dialog

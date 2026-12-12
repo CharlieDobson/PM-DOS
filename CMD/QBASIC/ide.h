@@ -195,6 +195,12 @@ void  view_delete_sel( VIEW *view );
 int   view_insert_text( VIEW *view, const char *text, unsigned int len );
 void  view_fixup( DOC *doc );
 int   view_leave_line( VIEW *view );         /* the line checked: 0 = it has an error */
+int   view_relist_line( int text, unsigned int line, unsigned int *cols, int count, CERR *err );
+                                    /* listed again, "cols" moved with it: 0 = an error */
+void  view_show_error( VIEW *view, unsigned int line, const CERR *err );
+#define SPLIT_NONE      (-1)    /* view_split_proc: the line is no SUB or FUNCTION line */
+#define SPLIT_FAILED    (-2)    /* ...one that could not be made (a box said why) */
+int   view_split_proc( int text, unsigned int line );   /* -> the new procedure's text */
 void  view_show_text( VIEW *view, int text );
 void  view_word_at( VIEW *view, char *out, unsigned int max );
 void  view_learn_program( void );   /* a program loaded: its names, its lines in form */
@@ -265,7 +271,7 @@ void  app_set_bar_hot( int hot );   /* the menu bar's letters, Alt held */
 #define ID_MAKEEXIT     6       /* Make EXE File: Make EXE and Exit */
 #define ID_RETRY        7
 
-int   menu_run( int key );          /* F10, Alt, Alt+letter -> a command or 0 */
+void  menu_command( int key );      /* F10, Alt, Alt+letter: the bar, and the command chosen */
 void  menu_draw_bar( int selected, int show_hot, int lit );
 int   msg_box( const char *text, int buttons, int help );
 extern int msg_about_row;   /* the screen row of the line the next box is an error about */

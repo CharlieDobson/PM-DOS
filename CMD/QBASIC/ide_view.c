@@ -564,34 +564,41 @@ void view_learn_program( void )
     list_loaded_program();
 }
 
-/* SUB name or FUNCTION name, typed in the module: the line goes to a
-   new procedure of its own, with a blank line and its END, and the
-   window shows it there.  -> 1 if it did */
-static int split_off_proc( VIEW *view, unsigned int line )
+/* SUB name or FUNCTION name, typed or changed into the module's line
+   "line": the line goes to a new procedure of its own, with a blank line
+   and its END.  -> the new procedure's text; SPLIT_NONE if the line is
+   no such heading (or "text" is not the module, or Syntax Checking is
+   off); SPLIT_FAILED if the procedure could not be made (a box has said
+   why) */
+int view_split_proc( int text, unsigned int line )
 {
-    LINE *ln = doc_line( view->doc, line );
+    DOC *module = ptext.texts[0], *doc;
+    LINE *ln;
     char name[NAME_MAX + 2], heading[MAX_LINE + 1];
-    int kind, text;
-    DOC *doc;
+    int kind, made;
 
-    if ( view->text != 0 || !prog_line_proc( ln->text, ln->len, name, &kind ) ) {
-        return 0;
+    if ( text != 0 || !syntax_check || line >= module->count ) {
+        return SPLIT_NONE;
+    }
+    ln = doc_line( module, line );
+    if ( !prog_line_proc( ln->text, ln->len, name, &kind ) ) {
+        return SPLIT_NONE;
     }
     if ( prog_find( name ) >= 0 ) {
         msg_box( "Duplicate definition", MB_OK, 1 );
-        return 1;
+        return SPLIT_FAILED;
     }
     {
         unsigned int len = ln->len > MAX_LINE ? MAX_LINE : ln->len;
         mem_cpy( heading, ln->text, len );
         heading[len] = 0;
     }
-    text = prog_add_proc( name, kind );
-    if ( text < 0 ) {
+    made = prog_add_proc( name, kind );
+    if ( made < 0 ) {
         out_of_memory();
-        return 1;
+        return SPLIT_FAILED;
     }
-    doc = ptext.texts[text];
+    doc = ptext.texts[made];
     /* the heading as it was typed, parameters and all, and a blank line */
     {
         unsigned int at;
@@ -608,64 +615,98 @@ static int split_off_proc( VIEW *view, unsigned int line )
     doc->at_col = 0;
     doc->at_top = 0;
     doc->at_left = 0;
-    doc_delete_lines( view->doc, line, 1 );
-    keep_last_empty( view->doc );
-    view_fixup( view->doc );
-    view->dirty = 0;
-    view_show_text( view, text );
+    doc_delete_lines( module, line, 1 );
+    keep_last_empty( module );
+    view_fixup( module );
+    return made;
+}
+
+/* A line of a text put in QBasic's listed form, as the cursor leaving
+   it puts it: keywords in capitals, QBasic's spacing, and the names as
+   the program spells them (a name in a new case respells every line of
+   the program).  Nothing is done with Syntax Checking off.  "cols" (as
+   many as "count", 2 at most; NULL for none): byte columns of the line,
+   each made the column of the same place in the line as listed.  -> 0
+   if the line has an error, which "err" names; the line and the columns
+   are then left as they are */
+int view_relist_line( int text, unsigned int line, unsigned int *cols, int count, CERR *err )
+{
+    static char out[MAX_LINE + 64];
+    DOC *doc = ptext.texts[text];
+    LINE *ln;
+    int ok;
+
+    if ( !syntax_check || line >= doc->count ) {
+        return 1;
+    }
+    ln = doc_line( doc, line );
+    if ( ln->len == 0 ) {
+        return 1;
+    }
+    list_follow( cols, count );
+    ok = comp_check_line( &ptext, text, line, ln->text, ln->len, out, sizeof( out ), err );
+    list_follow( NULL, 0 );                     /* (when the listing was not reached) */
+    if ( !ok ) {
+        return 0;
+    }
+    if ( names_learn_line( ln->text, ln->len ) ) {
+        /* a name in a new case: every line takes the new spelling, this
+           one too (it was listed with the old one) */
+        doc_set_line( doc, line, out, str_len( out ) );
+        each_line( respell );
+    } else if ( str_len( out ) != ln->len || mem_cmp( out, ln->text, ln->len ) != 0 ) {
+        doc_set_line( doc, line, out, str_len( out ) );
+    }
     return 1;
 }
 
-/* the cursor's line, typed on, checked as the cursor leaves it.
-   -> 0 if it has an error (shown, and the cursor put on it) */
+/* A line's error shown in the window: the place in the line lit, the
+   message in a box clear of it, and then the cursor left at the place */
+void view_show_error( VIEW *view, unsigned int line, const CERR *err )
+{
+    LINE *ln = doc_line( view->doc, line );
+
+    view->err_line = (int)line;
+    view->sel = 1;
+    view->sel_line = line;
+    view->sel_col = doc_col_of( view->doc, ln, (unsigned int)err->col );
+    view->line = line;
+    view->col = doc_col_of( view->doc, ln, (unsigned int)(err->col + (err->len > 0 ? err->len : 1)) );
+    view_keep_visible( view );
+    msg_about_row = view_screen_row( view );
+    msg_box( err->msg, MB_OK, 1 );
+    view->sel = 0;
+    view->col = doc_col_of( view->doc, ln, (unsigned int)err->col );
+    view->want = view->col;
+    view_keep_visible( view );
+}
+
+/* the cursor's line, typed on, checked as the cursor leaves it, and a
+   SUB or FUNCTION line in the module made a procedure of its own, which
+   the window then shows.  -> 0 if it has an error (shown, and the cursor
+   put on it) */
 int view_leave_line( VIEW *view )
 {
-    static char out[MAX_LINE + 64];
     CERR err;
-    LINE *ln;
     unsigned int line = view->line;
+    int text;
 
     if ( !view->dirty || view->text < 0 ) {
         view->dirty = 0;
         return 1;
     }
     view->dirty = 0;
-    if ( line >= view->doc->count ) {
+    if ( line >= view->doc->count || doc_line( view->doc, line )->len == 0 || !syntax_check ) {
         return 1;
     }
-    ln = doc_line( view->doc, line );
-    if ( ln->len == 0 ) {
-        return 1;
-    }
-    if ( !syntax_check ) {
-        return 1;
-    }
-    if ( !comp_check_line( &ptext, view->text, line, ln->text, ln->len, out, sizeof( out ), &err ) ) {
-        /* the place in the line shown, the message over it */
-        view->err_line = (int)line;
-        view->sel = 1;
-        view->sel_line = line;
-        view->sel_col = doc_col_of( view->doc, ln, (unsigned int)err.col );
-        view->line = line;
-        view->col = doc_col_of( view->doc, ln, (unsigned int)(err.col + (err.len > 0 ? err.len : 1)) );
-        view_keep_visible( view );
-        msg_about_row = view_screen_row( view );
-        msg_box( err.msg, MB_OK, 1 );
-        view->sel = 0;
-        view->col = doc_col_of( view->doc, ln, (unsigned int)err.col );
-        view->want = view->col;
-        view_keep_visible( view );
+    if ( !view_relist_line( view->text, line, NULL, 0, &err ) ) {
+        view_show_error( view, line, &err );
         return 0;
     }
-    if ( names_learn_line( ln->text, ln->len ) ) {
-        /* a name typed in a new case: every line takes the new spelling,
-           this one too (it was listed with the old one) */
-        doc_set_line( view->doc, line, out, str_len( out ) );
-        each_line( respell );
-    } else if ( str_len( out ) != ln->len || mem_cmp( out, ln->text, ln->len ) != 0 ) {
-        doc_set_line( view->doc, line, out, str_len( out ) );
+    text = view_split_proc( view->text, line );
+    if ( text >= 0 ) {
+        view_show_text( view, text );
     }
-    split_off_proc( view, line );
     return 1;
 }
 

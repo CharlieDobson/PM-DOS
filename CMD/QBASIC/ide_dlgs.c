@@ -1108,21 +1108,41 @@ static void report_unchanged( const UNCHANGED *list, int named, int total, int c
     msg_box_lines( lines, changes > 0 ? 3 : 2, MB_OK, 0 );
 }
 
+/* the places change_all follows through a listing (view_relist_line) */
+enum { AT_END, AT_START, AT_COUNT };
+
 /* The changes, from the cursor round to it again, each one asked about
    first when "verify" is set.  QBasic 1.1's (measured): Cancel in that
    box ends it with nothing said; otherwise the end is said in a box, over
-   the last match asked about.  Either way the window is then put back as
-   it was when the Change began - the text, the cursor and the scroll -
-   the cursor moved along with any change made before it on its line. */
+   the last match asked about, or after Change All with the window at the
+   last change made in its own text (or in the procedure a change there
+   made).  Either way the window is then put back as it was when the
+   Change began - the text, the cursor and the scroll - the cursor moved
+   along with any change made before it on its line.
+   Each change is listed at once, as the cursor leaving its line would
+   list it: keywords in capitals, QBasic's spacing, a name's new case in
+   every line, a SUB or FUNCTION line in the module made a procedure.
+   The search goes on from the change's end where the listing put it
+   (QBasic 1.1 goes on at the column it had, which can be inside its own
+   change: "x = b" with b changed to a+b), and the start behind a change
+   on its line moves the same way.  A line that then has an error ends
+   the Change there, and no box tells of the changes made: the window
+   goes to the line, the error is shown, and the cursor stays at the
+   error.  Another text a Change All goes through keeps its cursor at the
+   start of the line of its last change (QBasic 1.1's, measured). */
 static void change_all( int verify )
 {
     VIEW *view = app_view();
     int text = view->text, start_text = view->text, wrapped = 0, changes = 0, answer = 0;
-    int named = 0, total = 0, why = 0, last_text = -1, moved = 0;
+    int named = 0, total = 0, why = 0, last_text = -1, moved = 0, failed = 0, made, behind;
+    int window_text = view->text, done = 0;     /* the window's text, its last change at done_at */
     unsigned int last_line = 0, back_top = view->top, back_left = view->left, back_col = view->col;
-    POS at = view_pos( view ), found, start = at;
+    unsigned int cols[AT_COUNT];        /* followed through the listing */
+    POS at = view_pos( view ), found, start = at, done_at = at;
     unsigned int find_len = str_len( find_text ), change_len = str_len( change_text );
     DOC *doc;
+    LINE *ln;
+    CERR err;
     UNCHANGED list[UNCHANGED_MAX];
 
     if ( text < 0 ) {
@@ -1181,7 +1201,8 @@ static void change_all( int verify )
             at.col += find_len ? find_len : 1;
             continue;
         }
-        if ( text == start_text && found.line == start.line && found.col < start.col ) {
+        behind = text == start_text && found.line == start.line && found.col < start.col;
+        if ( behind ) {
             /* where the search began moves with the text before it */
             start.col = found.col + find_len <= start.col ? start.col - find_len + change_len
                                                           : found.col + change_len;
@@ -1191,10 +1212,88 @@ static void change_all( int verify )
         ptext.modified = 1;
         app_edited();
         changes++;
+        /* the line listed again (QBasic 1.1's, measured: at once, before
+           the next match on the same line is looked for), the change's end
+           and the start behind it followed */
+        cols[AT_END] = at.col;
+        cols[AT_START] = start.col;
+        if ( !view_relist_line( text, found.line, cols, behind ? AT_COUNT : AT_START, &err ) ) {
+            failed = 1;
+            break;
+        }
+        made = view_split_proc( text, found.line );
+        if ( made == SPLIT_FAILED ) {
+            failed = 2;
+            break;
+        }
+        if ( made >= 0 ) {
+            /* the line has gone to a procedure of its own: the search goes
+               on at the line now in its place, and where the search began
+               moves up with the lines below it */
+            if ( text == start_text && start.line >= found.line ) {
+                if ( start.line == found.line ) {
+                    start.col = 0;
+                    moved = 1;
+                } else {
+                    start.line--;
+                }
+            }
+            at.line = found.line;
+            at.col = 0;
+            if ( text == window_text ) {
+                /* the window goes with the line, as for a line typed, to
+                   where typing it leaves the cursor */
+                window_text = made;
+                done_at.line = ptext.texts[made]->at_line;
+                done_at.col = 0;
+                done = 1;
+            }
+            continue;
+        }
+        /* on from the change's end as listed (a change to nothing that
+           the listing puts back is passed over, where QBasic 1.1's Change
+           All finds it again for ever) */
+        at.col = cols[AT_END];
+        if ( behind ) {
+            start.col = cols[AT_START];
+        }
+        /* the cursor of the text changed goes to the start of the line
+           (QBasic 1.1's, measured: another text's, wherever it was) */
+        if ( text == window_text ) {
+            done_at.line = found.line;
+            done_at.col = 0;
+            done = 1;
+        }
+        if ( !verify && text != view->text ) {
+            doc->at_line = found.line;
+            doc->at_col = 0;
+        }
     }
     view->sel = 0;
     view_fixup( view->doc );
+    if ( failed ) {
+        /* the Change ends at the line: an error shown there (a box has
+           already said why a procedure could not be made) */
+        if ( view->text != text ) {
+            view_show_text( view, text );
+        }
+        if ( failed == 1 ) {
+            view_show_error( view, found.line, &err );
+        } else {
+            view_goto( view, found.line, doc_col_of( view->doc, doc_line( view->doc, found.line ), found.col ), 0 );
+            view->want = view->col;
+        }
+        return;
+    }
     if ( answer != ID_CANCEL ) {
+        if ( !verify && done ) {
+            /* while the box is up the window stands at its last change,
+               as Find leaves it at a match (QBasic 1.1's, measured: its
+               scroll box there; a procedure the Change made of a line in
+               it shown; changes in other texts leave it be) */
+            select_match( view, window_text, done_at );
+            view->sel = 0;
+        }
         if ( total > 0 ) {
             report_unchanged( list, named, total, changes, why );
         } else {
@@ -1206,9 +1305,15 @@ static void change_all( int verify )
     }
     view->sel = 0;
     view->line = start.line < view->doc->count ? start.line : view->doc->count - 1;
-    view->col = moved ? doc_col_of( view->doc, doc_line( view->doc, view->line ), start.col ) : back_col;
+    if ( moved ) {
+        /* (a listing may have made the line shorter) */
+        ln = doc_line( view->doc, view->line );
+        view->col = doc_col_of( view->doc, ln, start.col < ln->len ? start.col : ln->len );
+    } else {
+        view->col = back_col;
+    }
     view->want = view->col;
-    view->top = back_top;
+    view->top = back_top < view->doc->count ? back_top : view->doc->count - 1;
     view->left = back_left;
     view_keep_visible( view );
 }

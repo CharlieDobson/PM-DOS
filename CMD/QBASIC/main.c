@@ -231,6 +231,16 @@ void app_layout( void )
     }
 }
 
+/* the window that has the keys: the scroll bars go with it, as QBasic
+   1.1 draws them on that window alone (app_layout gives them out) */
+static void set_active( int index )
+{
+    if ( active != index ) {
+        active = index;
+        app_layout();
+    }
+}
+
 /* the status line: drawn with the rest by app_draw, and alone under a
    help box, which leaves the screen under it as it was */
 void app_status_draw( void )
@@ -1352,7 +1362,7 @@ static void new_procedure( int kind )
     }
     app_edited();
     if ( active > 1 ) {
-        active = 0;
+        set_active( 0 );
     }
     ptext.texts[text]->at_line = 0;
     ptext.texts[text]->at_col = 0;
@@ -1492,7 +1502,7 @@ void app_command( int cmd )
         pick = dlg_subs();
         if ( pick >= 0 ) {
             if ( active > 1 ) {
-                active = 0;
+                set_active( 0 );
             }
             view_show_text( &views[active], pick );
         }
@@ -1698,7 +1708,7 @@ static void global_key( int key );
 static void app_mouse( void )
 {
     VIEW *view;
-    int index, part, cmd, key;
+    int index, part, key;
 
     if ( mouse.kind != ME_DOWN && mouse.kind != ME_DOUBLE ) {
         return;
@@ -1707,10 +1717,7 @@ static void app_mouse( void )
         if ( !settle() ) {
             return;
         }
-        cmd = menu_run( K_MOUSE );
-        if ( cmd ) {
-            app_command( cmd );
-        }
+        menu_command( K_MOUSE );
         return;
     }
     if ( mouse.row == scr_rows - 1 ) {
@@ -1724,7 +1731,7 @@ static void app_mouse( void )
         if ( !settle() ) {
             return;
         }
-        active = 3;
+        set_active( 3 );
         help_mouse();
         return;
     }
@@ -1792,8 +1799,6 @@ static void next_window( int step )
 
 static void global_key( int key )
 {
-    int cmd;
-
     if ( key == K_MOUSE ) {
         app_mouse();
         return;
@@ -1805,10 +1810,7 @@ static void global_key( int key )
         if ( !settle() ) {
             return;
         }
-        cmd = menu_run( key );
-        if ( cmd ) {
-            app_command( cmd );
-        }
+        menu_command( key );
         return;
     }
     switch ( key ) {
@@ -1906,12 +1908,12 @@ static void global_key( int key )
     if ( active == 3 ) {
         if ( help_key( key ) ) {
             if ( !help_shown() ) {
-                active = 0;
+                set_active( 0 );                /* the help window closed */
             }
             return;
         }
         if ( key >= ' ' && key < 0x100 ) {
-            active = 0;                         /* typing goes to the program */
+            set_active( 0 );                    /* typing goes to the program */
         } else {
             return;
         }
