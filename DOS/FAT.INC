@@ -1511,11 +1511,7 @@ fm_is12:
         ja      fm_fail
 
         ; cache the first FAT copy whole
-        mov     al,[fat_drive]
-        mov     ebx,[fat_fatlba]
-        mov     ecx,[fat_spf]
-        mov     edi,OFFSET fat_buf
-        call    disk_read
+        call    fat12_load
         jc      fm_iofail
 fm_typed:
         call    fat_checkmedia
@@ -2251,6 +2247,8 @@ flp_chkmedia:
         jne     fkm_ask
         cmp     byte ptr [ebx+(fat12_dirty-vol_state)],0
         jne     fkm_ask
+        cmp     byte ptr [ebx+(fat12_stale-vol_state)],0
+        jne     fkm_ask                 ; nor one a refused write left
         cmp     dword ptr [ebx+(fat_fatlba-vol_state)],1
         jne     fkm_ask
         mov     edi,OFFSET fat_buf      ; what the FAT's first sector says
@@ -2283,9 +2281,15 @@ vol_select:
                                         ; volume table's business now, not
                                         ; a sum on the drive number
 vs_ok:
+        cmp     byte ptr [fat12_stale],0
+        jne     vs_reload
+vs_done:
         popad
         clc
         ret
+vs_reload:
+        call    fat12_load              ; the FAT12 table a refused write
+        jnc     vs_done                 ; left (vol_letgo), read again
 vs_fail:
         popad
         stc
@@ -2811,6 +2815,8 @@ fat_flush:
 
         cmp     byte ptr [fat12_dirty],0
         je      ffl_ok
+        cmp     byte ptr [fat12_stale],0
+        jne     ffl_stale
         mov     ebx,[fat_fatlba]
         call    fat_wrcopies
         mov     edx,ebx
@@ -2824,6 +2830,13 @@ ffl_copy:
         add     edx,[fat_spf]
         dec     esi
         jnz     ffl_copy
+        mov     byte ptr [fat12_dirty],0
+        jmp     short ffl_ok
+
+ffl_stale:
+        ; A TABLE THAT IS NOT THE DISK'S is never written: a write was
+        ; refused, and what was changed in the table after that, by the
+        ; same call going on, goes with the rest (vol_letgo).
         mov     byte ptr [fat12_dirty],0
         jmp     short ffl_ok
 
@@ -2869,6 +2882,12 @@ ffl_fail:
 ;           first, the way the filesystem's own first write would turn
 ;           it off (vfl_touch).  For the callers that know it is a
 ;           write: INT 26h, 21h/7305h and a DOS box's INT 13h.
+;
+;   AH = 3  A MEDIUM THAT REFUSED A WRITE (crit_letgo).  What each
+;           volume in the range owes it is let go, unwritten, and
+;           nothing is read and nothing remounted (vol_letgo): the
+;           sectors underneath are what they were.  The cache is the
+;           caller's to drop.
 ;
 ; Mode 1 DISCARDS rather than flushes, and that is the whole point:
 ; the sectors underneath have just been overwritten by somebody else,
@@ -2966,11 +2985,17 @@ vsd_take:
 
         cmp     byte ptr [vsd_mode],1
         je      vsd_forget
+        cmp     byte ptr [vsd_mode],3
+        je      vsd_letgo
         call    fat_flush
         cmp     byte ptr [vsd_mode],2           ; a write is coming: the bit
         jne     vsd_next                        ; goes off ahead of it
         call    vfl_touch
         jmp     vsd_next
+
+vsd_letgo:                                      ; mode 3: refused, let go
+        call    vol_letgo
+        jmp     short vsd_next
 
 ;--- mode 1: the sectors are somebody else's now ---------------------
 vsd_forget:
@@ -3002,8 +3027,8 @@ vsd_done:
         mov     al,[vsd_back]                   ; back to the caller's volume,
         call    vol_swap                        ; as it stands and not remounted
 
-        cmp     byte ptr [vsd_mode],1           ; see the note at the top:
-        je      vsd_out                         ; the flush half goes here,
+        test    byte ptr [vsd_mode],1           ; see the note at the top:
+        jnz     vsd_out                         ; the flush half goes here,
         mov     al,[vsd_bios]                   ; after every fat_flush the
         mov     ebx,[vsd_lba]                   ; walk above performed
         mov     ecx,[vsd_end]
@@ -3045,33 +3070,76 @@ vol_discard:
 ;---------------------------------------------------------------------
 vol_forget:
         pushad
+        call    vol_letgo
+        cmp     byte ptr [vol_fs],FS_FAT
+        jne     vfg_done
+        cmp     byte ptr [fat_type],12
+        jne     vfg_done
+        call    fat12_load                      ; now: the disk has changed
+        jnc     vfg_done                        ; under it, owed or not
+        mov     byte ptr [fat_ok],0
+vfg_done:
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; vol_letgo - what the loaded volume holds and has not written is let
+;             go, and nothing is read: the FAT sector, the directory
+;             sector, the file cluster, the walk cursor, the free-space
+;             hint and count, exFAT's bitmap - and a FAT12 table with
+;             changes in it, which is read again at the next vol_select
+;             (fat12_stale) rather than here.  Registers and flags kept.
+;
+; vol_forget's first half, for a write that was refused (crit_wrfail)
+; and what is owed after it (crit_letgo): no read, because the drive
+; that refused may be empty, and a read here would ask about it again
+; from inside the question just answered.
+;---------------------------------------------------------------------
+vol_letgo:
+        pushfd
         mov     dword ptr [fatsec_lba],-1
         mov     byte ptr [fatsec_dirty],0
         mov     dword ptr [sec_lba],-1
         mov     dword ptr [clusbuf_clus],-1
         mov     dword ptr [dc_curord],-1
         mov     dword ptr [fat_hint],2          ; the free-space hint was a
-                                                ; guess about a FAT that has
-                                                ; since been rewritten
+                                                ; guess about a FAT that is
+                                                ; not the disk's
         mov     dword ptr [fat_nfree],-1        ; ...and so was the count,
         inc     dword ptr [rcy_wgen]            ; and what delete protection
                                                 ; knew of UNDELETE.DAT
         cmp     byte ptr [vol_fs],FS_EXFAT
-        jne     vfg_fat
+        jne     vlg_fat
         call    xv_forget                       ; the bitmap and the runs too
-        jmp     short vfg_done
-vfg_fat:
-        cmp     byte ptr [fat_type],12
-        jne     vfg_done
+        jmp     short vlg_out
+vlg_fat:
+        cmp     byte ptr [fat12_dirty],0        ; a FAT12 table with nothing
+        je      vlg_out                         ; owed in it is the disk's
         mov     byte ptr [fat12_dirty],0
+        mov     byte ptr [fat12_stale],1
+vlg_out:
+        popfd
+        ret
+
+;---------------------------------------------------------------------
+; fat12_load - the loaded FAT12 volume's table read whole into fat_buf,
+;              from its first copy.  CF on a failed read, and the table
+;              is then still what it was.  Registers kept.
+;
+; The mount, vol_forget, and vol_select after vol_letgo: the one read.
+;---------------------------------------------------------------------
+fat12_load:
+        pushad
         mov     al,[fat_drive]
         mov     ebx,[fat_fatlba]
         mov     ecx,[fat_spf]
         mov     edi,OFFSET fat_buf
         call    disk_read
-        jnc     vfg_done
-        mov     byte ptr [fat_ok],0
-vfg_done:
+        jc      f12l_out
+        mov     byte ptr [fat12_stale],0
+        mov     byte ptr [fat12_dirty],0
+        mov     dword ptr [fat_nfree],-1        ; counted on another table
+f12l_out:
         popad
         ret
 
@@ -4756,7 +4824,11 @@ vol_fs      db  0                       ; FS_FAT or FS_ISO - out of the pad
 vol_vf      db  0                       ; the volume has a clean-shutdown
                                         ; flag (VOLFLAG.INC) - out of the
                                         ; same pad, for the same reason
-            db  0                       ; pad to a dword boundary
+fat12_stale db  0                       ; fat_buf is not the disk's FAT12:
+                                        ; a refused write's changes, let go
+                                        ; (vol_letgo) - read again before
+                                        ; use (vol_select), never written
+                                        ; (fat_flush).  The pad's last byte
 
 fat_media   db  0                       ; the BPB's media descriptor
 fat_lshift  db  0                       ; log2(BPB sector size / 512): the

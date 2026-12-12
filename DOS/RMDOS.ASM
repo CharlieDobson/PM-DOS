@@ -1660,11 +1660,13 @@ crit_abandon:
 ;=====================================================================
 ; i21_cfail - the call is over and a disk write in it was answered Fail
 ;             or Abort (rd_crit).  It fails as MS-DOS fails it: with its
-;             own error if it already has one and "access denied" if it
-;             thought it had worked, an FCB call with AL = FFh, and 59h
-;             saying 83, "fail on INT 24h", either way.  Abort then ends
-;             the program, as 4Ch would with the critical-error exit
-;             type (4Dh's AH = 2), and does not come back.
+;             own error if it already has one and, if it thought it had
+;             worked, what MS-DOS 6.22 says then (icf_setcode, in
+;             RMDEV3.INC: "access denied" but for five calls), an FCB
+;             call with AL = FFh, and 59h saying 83, "fail on INT 24h",
+;             either way.  Abort then ends the program, as 4Ch would
+;             with the critical-error exit type (4Dh's AH = 2), and
+;             does not come back.
 ;=====================================================================
 i21_cfail:
         push    es
@@ -1682,7 +1684,7 @@ i21_cfail:
 icf_handle:
         test    word ptr [bp+F_FL],FL_CF
         jnz     icf_abort               ; it failed already, in its own words
-        mov     word ptr [bp+F_AX],ERR_ACCESS
+        call    icf_setcode             ; AL = the function (RMDEV3.INC)
         or      word ptr [bp+F_FL],FL_CF
 icf_abort:
         test    byte ptr [rd_cerr],RCE_ABORT

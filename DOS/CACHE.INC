@@ -1082,9 +1082,6 @@ cuo_no:
 ; the loops below readable.
 ;=====================================================================
 cache_io:
-        cmp     byte ptr [crit_dropwr],0
-        jne     cio_newwr
-cio_go:
         push    ebx
         push    ecx
         push    edx
@@ -1099,24 +1096,12 @@ cio_go:
         pop     ecx
         pop     ebx
         ret
-        ; A WRITE TO A MEDIUM THAT REFUSED ONE (crit_dropwr), in a later
-        ; call than the one answered Fail: it may take writes again - a
-        ; diskette put in, a tab moved - so what it is owed is written at
-        ; the commit after all, and asked about if it fails.  Writes of
-        ; the refused call itself (crit_failed) do not count.
-cio_newwr:
-        cmp     edx,IOS_WRBLK
-        jne     cio_go
-        cmp     byte ptr [crit_failed],0
-        jne     cio_go
-        push    eax
-        mov     ah,[crit_dropwr]
-        dec     ah
-        cmp     ah,al
-        pop     eax
-        jne     cio_go
-        mov     byte ptr [crit_dropwr],0
-        jmp     short cio_go
+        ; A WRITE TO A MEDIUM THAT REFUSED ONE, in a later call than the
+        ; one answered Fail, no longer has what that call owed written
+        ; first: it was let go at the INT 21h before (crit_letgo), as
+        ; MS-DOS 6.22 lets it go - measured with the tab moved and a file
+        ; made after (KERN4.TXT, R).  Until 2026-12-12 it was written,
+        ; the refused rename and the rest with it.
 
 cache_iobody:
         cmp     byte ptr [cache_on],0
@@ -2164,6 +2149,40 @@ cache_stmiss:
         ret
 
 ;=====================================================================
+; crit_letgo - a medium that took no write, answered Fail (crit_dropwr,
+;              set by crit_wrfail): what is still owed to it is let go
+;              unwritten - every mounted volume's FAT and directory state
+;              on that disk (vol_syncdrv's mode 3) and the cache's blocks
+;              - and is not asked about again.  Registers kept.
+;
+; FROM THE NEXT INT 21h (i21_dispatch) AND FROM dos_commit, whichever
+; comes first, and not at the refusal itself: the refused call goes on
+; to its end, and what it changes on the way - a cluster freed back, a
+; size set - belongs to it as much as what was refused.  MS-DOS 6.22
+; asks about each buffer as the call writes it, and writes none of it
+; afterwards, not even once the tab is moved (KERN4.TXT, R).  Until
+; 2026-12-12 this was dos_commit's alone, and a later call's write to
+; the disk, once it took writes again, put the refused changes back.
+;=====================================================================
+crit_letgo:
+        cmp     byte ptr [crit_dropwr],0
+        je      clg_out
+        pushad
+        movzx   eax,byte ptr [crit_dropwr]
+        mov     byte ptr [crit_dropwr],0
+        dec     eax                             ; the BIOS unit
+        push    eax
+        mov     ah,3                            ; let go, read nothing
+        xor     ebx,ebx
+        mov     ecx,0FFFFFFFFh
+        call    vol_syncdrv
+        pop     eax
+        call    cache_dropdrv
+        popad
+clg_out:
+        ret
+
+;=====================================================================
 ; dos_commit - INT 21h AH=0Dh, and everything else that means "the
 ;              disk should now say what the filesystem says".
 ;
@@ -2182,24 +2201,7 @@ cache_stmiss:
 ;=====================================================================
 dos_commit:
         pushad
-
-        ; A MEDIUM THAT TOOK NO WRITE, ANSWERED FAIL (crit_disk): what is
-        ; owed to it - the filesystem's FAT and directory sectors and the
-        ; cache's blocks - is let go unwritten, as vol_syncdrv's mode 1
-        ; lets it go after somebody else's write, and is not asked about
-        ; again.  MS-DOS 6.22 asks once.
-        movzx   eax,byte ptr [crit_dropwr]
-        or      eax,eax
-        jz      dcm_disks
-        mov     byte ptr [crit_dropwr],0
-        dec     eax                             ; the BIOS unit
-        push    eax
-        mov     ah,1                            ; forget, do not write
-        xor     ebx,ebx
-        mov     ecx,0FFFFFFFFh
-        call    vol_syncdrv
-        pop     eax
-        call    cache_dropdrv
+        call    crit_letgo              ; a medium that refused, first
 dcm_disks:
         ; Every mounted volume, by the DISK it lives on.  vol_syncdrv
         ; already walks every volume on a disk and flushes the mounted

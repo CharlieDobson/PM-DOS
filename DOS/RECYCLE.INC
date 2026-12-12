@@ -371,7 +371,8 @@ ydl_ioerr:
 ;              user was asked, and the answer was Fail.  The delete is
 ;              writes to the same disk, so trying it would only ask the
 ;              same question again; the caller gets "access denied",
-;              which is what a plain delete answered Fail returns too.
+;              which is what a plain delete answered Fail returns too
+;              (and 41h answers 2 for both, as MS-DOS 6.22 does: fn41).
 rcy_giveup:
         mov     byte ptr [rcy_cok],0    ; the summary may be part-way
         call    rcy_close

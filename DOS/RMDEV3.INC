@@ -285,6 +285,60 @@ rcn_loc:
         ret
 
 ;---------------------------------------------------------------------
+; icf_setcode - i21_cfail's (RMDOS.ASM): a call that thought it had
+;               worked, though a write in it was answered Fail.  AL = the
+;               function -> [BP+F_AX] = what MS-DOS 6.22 answers then: 2
+;               for a delete and an attribute set, 3 for a rename, 6 for
+;               a close and a commit, 5 for the rest (measured, KERN4.TXT,
+;               K4 W and S; the kernel's i21_failcr and sft_close).  It
+;               was 5 for all.  6Ah is 68h's other number.  SI is kept.
+;
+; A CREATE THAT FAILED SO GIVES NO HANDLE, and the one it had made goes
+; again here, with nothing more written for it (ICF_DROP).  The program
+; was told 5 and not the handle, and kept it open to the end: a create
+; refused on a write-protected diskette cost a handle each time, and
+; the next 3Dh's handle was five higher than MS-DOS 6.22's (KERN4.TXT,
+; K4 W parked).
+;---------------------------------------------------------------------
+ICF_DROP    EQU 80h                     ; icf_tab: and the handle goes
+
+icf_setcode:
+        push    si
+        mov     si,OFFSET icf_tab - 2
+ics_next:
+        add     si,2
+        cmp     byte ptr [si],0
+        je      ics_got                 ; not one of them: 5
+        cmp     al,[si]
+        jne     ics_next
+ics_got:
+        mov     al,[si+1]
+        test    al,ICF_DROP
+        jz      ics_set
+        push    ax
+        push    bx
+        mov     bx,[bp+F_AX]            ; the handle it was to give back
+        call    sft_get                 ; -> SI
+        jc      ics_gone
+        and     byte ptr [si+SFT_FLAGS],NOT SFF_WRITTEN AND 0FFh
+        call    sub_close               ; closed, and nothing written
+ics_gone:
+        pop     bx
+        pop     ax
+        and     al,NOT ICF_DROP AND 0FFh
+ics_set:
+        mov     ah,0
+        mov     word ptr [bp+F_AX],ax
+        pop     si
+        ret
+
+icf_tab     db  41h,ERR_NOFILE,     43h,ERR_NOFILE,     56h,ERR_NOPATH
+            db  3Eh,ERR_BADHANDLE,  68h,ERR_BADHANDLE,  6Ah,ERR_BADHANDLE
+            db  3Ch,ERR_ACCESS OR ICF_DROP,     5Ah,ERR_ACCESS OR ICF_DROP
+            db  5Bh,ERR_ACCESS OR ICF_DROP,     6Ch,ERR_ACCESS OR ICF_DROP
+            db  0,ERR_ACCESS
+
+;---------------------------------------------------------------------
 ; rd_lastwild - after net_canon (rd_canbuf "D:\..."): CF if the last name
 ;               has a '*' or a '?' in it.  An open or a create of one is
 ;               2 whether the directories in front of it are there or not

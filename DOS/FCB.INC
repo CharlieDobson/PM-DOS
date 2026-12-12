@@ -161,7 +161,7 @@ f11_go:
         mov     byte ptr [srch_lonly],0 ; so this search is pure 8.3
         mov     edi,OFFSET fq_name
         call    fat_search
-        jc      f11_none
+        jc      f11_nomore
 
         ; ESI -> the live entry inside the sector cache and EBX is its
         ; index.  Copy it out before anything else touches the disk.
@@ -218,6 +218,12 @@ f11_plain:
         rep     movsb
         jmp     fcb_ok
 
+f11_nomore:
+        ; NOTHING (MORE) THERE: 59h says 18, as MS-DOS 6.22 says after
+        ; 11h and 12h (KERN4.TXT, K4 W; DOS4SRC search.asm, the search's
+        ; own error).  It said 2.
+        mov     ax,ERR_NOMORE
+        jmp     fcb_fail
 f11_none:
         mov     ax,ERR_NOFILE
         jmp     fcb_fail
@@ -1603,7 +1609,7 @@ fcb_ok:
 fcb_deny:                               ; a caller's FCB or DTA that is not
         mov     ax,ERR_ACCESS           ; all its own - see fcb_get
 fcb_fail:                               ; AX = the reason, for 59h
-        call    err_note
+        call    err_notecr              ; 83 after a Fail (INT21.INC)
         mov     byte ptr [ebp+F_EAX],0FFh
         jmp     i21_ok
 _DOS    ENDS

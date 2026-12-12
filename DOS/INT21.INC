@@ -300,6 +300,9 @@ i21_dispatch:
         cmp     byte ptr ds:[DOS_INDOS],1       ; the outermost call: no
         jne     i21_dnested                     ; Fail answered in it yet
         mov     byte ptr [crit_failed],0
+        cmp     byte ptr [crit_dropwr],0        ; ...and what an earlier one
+        je      i21_dnested                     ; owed to a disk that refused
+        call    crit_letgo                      ; it is let go (CACHE.INC)
 i21_dnested:
         movzx   eax,byte ptr [ebp+F_EAX+1]      ; AH = function
         cmp     eax,I21_MAXFN
@@ -1204,6 +1207,38 @@ err_note:
         mov     word ptr [last_err],ax
         mov     byte ptr [err_onnet],0
         ret
+
+;---------------------------------------------------------------------
+; err_notecr - err_note for a call INT 24h may have been answered Fail
+;              in (crit_failed): 59h then says 83, as i21_fail has it.
+;              36h's AX = FFFF and an FCB call's AL = FFh, after a Fail
+;              on an empty drive: 83, class 0Dh, locus 1 on MS-DOS 6.22
+;              (KERN4.TXT, K4 N; this said 15 and 2).  Not for a DOS
+;              box's own answers (VDM.INC), which no INT 21h here came
+;              in for to clear the flag.  Registers kept.
+;---------------------------------------------------------------------
+err_notecr:
+        call    err_note
+        cmp     byte ptr [crit_failed],0
+        je      enc_out
+        mov     word ptr [last_err],ERR_FAIL24
+enc_out:
+        ret
+
+;---------------------------------------------------------------------
+; i21_failcr - AX = the call's own error, DX = the one MS-DOS 6.22
+;              answers instead when INT 24h was answered Fail in the
+;              call (crit_failed).  59h says 83 either way (i21_fail).
+;
+; A REFUSED WRITE IS ANSWERED IN EACH CALL'S OWN WORDS on MS-DOS 6.22,
+; not "access denied" (measured, KERN4.TXT, K4 W, S and R): 41h and
+; 4301h 2, 56h 3, 3Eh and 68h 6 - the creates, 39h and 3Ah 5, as here.
+;---------------------------------------------------------------------
+i21_failcr:
+        cmp     byte ptr [crit_failed],0
+        je      i21_fail
+        mov     ax,dx
+        jmp     short i21_fail
 
 ; THE ERRORS A HANDLER ENDS WITH MOST, each loaded here once and reached
 ; by one jump: a handler's refusal used to be "mov ax,ERR_x / jmp
@@ -3196,7 +3231,7 @@ f36_free_ok:
 f36_bad:
         mov     word ptr [ebp+F_EAX],0FFFFh     ; DOS: AX=FFFF = bad drive,
         mov     ax,ERR_BADDRIVE                 ; and 59h says 15, as MS-DOS
-        call    err_note                        ; 6.22's does (KERN3.TXT, it
+        call    err_notecr                      ; 6.22's does (KERN3.TXT, it
         jmp     i21_ok                          ; said the error before)
 
 ;=====================================================================
@@ -4009,6 +4044,7 @@ fn68:
         call    sft_get
         jc      f68_bad
         call    sft_flush
+        jc      f68_bad                 ; refused: 6, still owed (sc_body)
         jmp     i21_ok
 f68_bad:
         jmp     i21_ebadh
@@ -4086,8 +4122,11 @@ f41_go:
         call    dir_seek                ; ESI -> the entry again: img_locked
         jc      f41_nofile              ; may have moved the cache
         call    rcy_delete              ; the long name, the chain, the
-        jc      i21_fail                ; entry - or all of it kept
+        jc      f41_failed              ; entry - or all of it kept
         jmp     i21_ok
+f41_failed:
+        mov     dx,ERR_NOFILE           ; a refused write: 2, as MS-DOS
+        jmp     i21_failcr              ; 6.22 answers it (DOS4SRC DOS_DELETE)
 
 f41_notplain:
         cmp     byte ptr [rp_noname],0  ; a wildcard: 3
@@ -5520,7 +5559,8 @@ fn3E:
         call    sft_get
         jc      f3E_bad
         call    sft_close               ; flushes size/cluster/FAT if dirty
-f3E_ok:
+        jc      f3E_bad                 ; refused: 6, the handle closed
+f3E_ok:                                 ; all the same (sc_body)
         jmp     i21_ok
 f3E_bad:
         jmp     i21_ebadh
@@ -5529,7 +5569,8 @@ f3E_bad:
 ; sft_flush - put the SFT entry at ESI on the disk: the size, the first
 ;             cluster, the stamp and the FAT.  The handle stays open
 ;             and stays usable, and the DIRTY bit is cleared because it
-;             is no longer true.
+;             is no longer true.  CF if a write was refused (Fail): the
+;             entry is still owed then, and DIRTY stays.
 ;
 ; This is the whole of what a close does apart from freeing the slot,
 ; which is why 68h and 3Eh are one routine with a flag: two copies of
@@ -5543,22 +5584,33 @@ sft_flush:
 
 ;---------------------------------------------------------------------
 ; sft_close - close the SFT entry at ESI, writing back the directory
-;             entry and the FAT if the file was written to.
+;             entry and the FAT if the file was written to.  CF if a
+;             write was refused (Fail); the slot is freed either way.
+;
+; AS MS-DOS 6.22 CLOSES ON A DISK THAT REFUSES: 3Eh and 68h answer 6,
+; the close frees the handle all the same, and a 68h's entry is owed
+; still - the close after it asks again (measured, KERN4.TXT, K4 S).
+; Both said "done" here.  A Fail answered while this runs is what says
+; so (crit_nfail), whichever write or read it was.
 ;---------------------------------------------------------------------
 sft_close:
         pushad
         mov     byte ptr [sc_keepopen],0
 sc_body:
+        mov     eax,[crit_nfail]
+        mov     [sc_nfail],eax
         test    dword ptr [esi+SFT_FLAGS],SFTF_NET
         jz      sc_notnet
         cmp     byte ptr [sc_keepopen],0
         jne     sc_netcommit            ; 68h commit: a net file has nothing
         call    net_close               ; to flush; a close ends the SMB handle
         popad                           ; (net_close frees the slot)
+        clc
         ret
 sc_netcommit:
         and     dword ptr [esi+SFT_FLAGS],NOT SFTF_DIRTY
         popad
+        clc
         ret
 sc_notnet:
         test    dword ptr [esi+SFT_FLAGS],SFTF_DIRTY
@@ -5613,19 +5665,38 @@ sc_clear:
         cmp     byte ptr [sc_keepopen],0
         je      sc_free
         ; A commit, not a close.  The entry keeps everything it had
-        ; except the claim that it has unwritten data in it.
+        ; except the claim that it has unwritten data in it - unless a
+        ; write was refused, and then that claim is still true.
+        call    sc_refused
+        jc      sc_owed
         and     dword ptr [esi+SFT_FLAGS],NOT SFTF_DIRTY
+sc_owed:
         popad
-        ret
+        ret                             ; CF: sc_refused's
 sc_free:
         call    dl_devclose             ; a loaded driver that asked to know
         call    share_release           ; its locks go with it
         mov     dword ptr [esi+SFT_FLAGS],0
+        call    sc_refused
         popad
+        ret                             ; CF: sc_refused's
+
+; sc_refused - CF if INT 24h was answered Fail since sc_body began
+sc_refused:
+        push    eax
+        mov     eax,[crit_nfail]
+        cmp     eax,[sc_nfail]
+        pop     eax
+        je      scr_none
+        stc
+        ret
+scr_none:
+        clc
         ret
 
 sc_keepopen db  0                       ; sft_flush, rather than sft_close
             db  0,0,0
+sc_nfail    dd  0                       ; crit_nfail as sc_body began
 
 ;=====================================================================
 ; 3Fh - read.  BX = handle, ECX = count, EDX -> buffer.
@@ -8558,7 +8629,9 @@ f56_notsame:
         mov     ax,ERR_NOTSAME
         jmp     i21_fail
 f56_deny:
-        jmp     i21_eaccess
+        mov     ax,ERR_ACCESS
+        mov     dx,ERR_NOPATH           ; a refused write: 3, as MS-DOS 6.22
+        jmp     i21_failcr              ; answers it (i21_failcr)
 
 ren_entry   db  32 dup(0)
 ren_first   dd  0                       ; first slot the old name holds
@@ -10351,7 +10424,7 @@ f43_set:
         or      al,ah
         mov     [esi+DE_ATTR],al
         call    fat_dirupdate
-        jc      f43_deny
+        jc      f43_wrfail
         ; AND THE DRIVE IN AL AND AH, which is what MS-DOS 6.22 leaves in
         ; AX - 0202h on C:, measured on MS-DOS 6.22 (F24B, 2026-12-01).
         ; 4301h left the caller's AX.  Not 7143h's: Windows 95's is not
@@ -10369,6 +10442,10 @@ f43_nofile:
         jmp     i21_enofile
 f43_deny:
         jmp     i21_eaccess
+f43_wrfail:
+        mov     ax,ERR_ACCESS
+        mov     dx,ERR_NOFILE           ; a refused write: 2, as MS-DOS 6.22
+        jmp     i21_failcr              ; answers it (i21_failcr)
 f43_nopath:
         jmp     i21_enopath
 f43_notplain:

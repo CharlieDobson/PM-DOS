@@ -395,33 +395,94 @@ cd_raise:
 
         mov     al,[dio_drv]
         call    bios2log                ; the handler speaks A: = 0
+        cmp     byte ptr [dio_wr],0     ; a write: an Abort lets go of what
+        je      cd_ask                  ; it carried too (cr_abort)
+        mov     [crit_dwr],edi
+cd_ask:
         call    crit_raise
+        mov     dword ptr [crit_dwr],-1
 
-        ; A MEDIUM THAT TAKES NO WRITES, answered Fail: what is owed to it
-        ; goes too, at the next commit (dos_commit).  A write-protected or
-        ; absent diskette refuses every write, and MS-DOS 6.22 asks once
-        ; and nothing more - not about the FAT and directory sectors the
-        ; same call left owed, which this asked about one by one when the
-        ; program ended (KERN3.TXT, A2).  A sector that will not write on
-        ; a disk that takes the rest keeps its own question.
+        ; A WRITE ANSWERED FAIL: what it carried is let go (crit_wrfail).
         cmp     al,CERR_FAIL
         jne     cd_asked
         cmp     byte ptr [dio_wr],0
         je      cd_asked
-        cmp     edi,CERR_WRPROT
-        je      cd_drop
-        cmp     edi,CERR_NOTREADY
-        jne     cd_asked
-cd_drop:
-        mov     ah,[dio_drv]
-        inc     ah
-        mov     [crit_dropwr],ah        ; the BIOS unit, plus 1
+        call    crit_wrfail
 cd_asked:
         pop     edi
         pop     esi
         pop     edx
         pop     ecx
         pop     ebx
+        ret
+
+;---------------------------------------------------------------------
+; crit_wrfail - a disk write was answered Fail, or Abort (cd_raise,
+;               cr_abort).  EDI = the code the handler was shown; the
+;               dio_* variables say which write it was.  Registers kept.
+;
+; WHAT THE WRITE CARRIED NEVER REACHED THE DISK, AND NOTHING GOES ON
+; SAYING IT DID.  MS-DOS lets go of a buffer before writing it (DOS4SRC
+; dos\buf.asm, BufWrite: "Free, in case write barfs"), so a buffer whose
+; write failed is read from the disk again at its next use; and an
+; error in the FAT makes the free count unknown (HardErr).  Measured on
+; MS-DOS 6.22 (KERN4.TXT, K4): after a rename, delete, create, MD, RD,
+; attribute or close refused on a write-protected diskette, 4Eh, 3Dh,
+; 36h and FCB 11h answer as if the call had never been made, and none
+; of it is written later, when the tab is moved and a file is made.
+; This kernel kept the directory sector, the file cluster, the FAT and
+; its count as the call had left them: the next search found the new
+; name, 36h was a cluster short, and once the tab moved the next write
+; to the disk wrote all of it.
+;
+; A MEDIUM THAT TAKES NO WRITE - write-protected, or not ready - takes
+; nothing that is owed to it either.  What the loaded volume holds
+; unwritten goes now (vol_letgo); the rest of the disk's, and whatever
+; the refused call goes on to change, at the next INT 21h or commit
+; (crit_letgo).  A disk that refused one sector and may take the rest
+; loses what that write carried and no more: the directory sector or
+; the file cluster, or with a FAT sector the FAT and its count.  The
+; other changes owed are written, as MS-DOS writes its other buffers.
+;---------------------------------------------------------------------
+crit_wrfail:
+        pushad
+        mov     al,[dio_drv]
+        cmp     edi,CERR_WRPROT
+        je      cwf_unit
+        cmp     edi,CERR_NOTREADY
+        jne     cwf_one
+cwf_unit:
+        inc     al
+        mov     [crit_dropwr],al        ; the BIOS unit, plus 1
+        dec     al
+        cmp     byte ptr [fat_ok],0
+        je      cwf_out
+        cmp     al,[fat_drive]
+        jne     cwf_out
+        call    vol_letgo
+        jmp     short cwf_out
+cwf_one:
+        cmp     byte ptr [fat_ok],0
+        je      cwf_out
+        cmp     al,[fat_drive]
+        jne     cwf_out
+        call    crit_area
+        cmp     ah,CE_AREA_FAT
+        jne     cwf_buf
+        call    vol_letgo               ; the FAT's sector: the FAT goes
+        jmp     short cwf_out
+cwf_buf:
+        mov     ebx,[sec_lba]           ; the directory sector, if the
+        sub     ebx,[dio_lba]           ; write was it
+        movzx   ecx,word ptr [dio_cnt]
+        cmp     ebx,ecx
+        jae     cwf_clus
+        mov     dword ptr [sec_lba],-1
+cwf_clus:
+        mov     dword ptr [clusbuf_clus],-1     ; the file's cluster: read
+        mov     dword ptr [dc_curord],-1        ; again, as is the walk
+cwf_out:
+        popad
         ret
 
 ;---------------------------------------------------------------------
@@ -474,18 +535,20 @@ ENDIF
 ;---------------------------------------------------------------------
 ; crit_area - AH = the area bits for the transfer in dio_lba.
 ;
-; Nothing is known about a volume before its BPB has been read, so a
-; failure during the mount is reported as the DOS area - which is
-; where the boot sector it was reading genuinely lives.  On FAT32 the
-; root is a cluster chain in the data area and gets reported as data,
-; which is what it is; the directory area means the FIXED root, and
-; only FAT12 and FAT16 have one.
+; A failure during the mount, before the BPB is known, is reported as
+; the FAT area, as MS-DOS reports its media check: AH = 1Ah for an
+; empty drive, measured on MS-DOS 6.22 (KERN4.TXT, K4 N).  It was the
+; DOS area here (18h) until 2026-12-12, for the boot sector the mount
+; reads.  On FAT32 the root is a cluster chain in the data area and
+; gets reported as data, which is what it is; the directory area means
+; the FIXED root, and only FAT12 and FAT16 have one.
 ;---------------------------------------------------------------------
 crit_area:
         push    ebx
-        xor     ah,ah
+        mov     ah,CE_AREA_FAT
         cmp     byte ptr [fat_ok],0
         je      ca_out
+        xor     ah,ah
         mov     bl,[dio_drv]            ; the layout in vol_state is
         cmp     bl,[fat_drive]          ; the LOADED volume's only
         jne     ca_out
@@ -1152,6 +1215,9 @@ crit_raise:
 cr_go:
         mov     byte ptr [crit_busy],1
         mov     [crit_allow],ah         ; what the answer may be
+        push    dword ptr [crit_dwr]    ; a disk write's code, this question's
+        pop     dword ptr [crit_dwq]    ; alone (cr_abort)
+        mov     dword ptr [crit_dwr],-1
 
         ; 59h SAYS THE QUESTION from the moment it is asked - inside the
         ; handler, and after the call when the answer was Ignore or a
@@ -1235,6 +1301,16 @@ cr_abort:
         ; And the block stand-in goes back as the header the next error
         ; shows: a character device's stayed there after an Abort, and
         ; the next disk error handed its handler the printer.
+        ;
+        ; A DISK WRITE ABORTED is let go as a failed one is (crit_wrfail):
+        ; the files the dying program leaves are closed onto the same
+        ; disk, and the next program would see what the write carried.
+        mov     edi,[crit_dwq]
+        cmp     edi,-1
+        je      cra_go
+        mov     dword ptr [crit_dwq],-1
+        call    crit_wrfail
+cra_go:
         call    crit_hdrback
         mov     byte ptr [crit_busy],1
         mov     byte ptr ds:[DOS_ERRFLG],1
@@ -1303,7 +1379,7 @@ crit_f59    db  0Dh, 01h                ; 59h's class and locus for 83, "fail
                                         ; on INT 24h": the failed error's
 crit_dropwr db  0                       ; a medium that took no write, Fail
                                         ; answered: its BIOS unit + 1, for
-                                        ; dos_commit to let go (crit_disk)
+                                        ; crit_letgo (crit_wrfail)
 crit_loc    db  2                       ; 59h's locus for the question's
                                         ; code where err_xlat leaves it to
                                         ; the device: 2 a disk, 4 a
@@ -1318,6 +1394,11 @@ crit_nfail  dd  0                       ; critical errors answered Fail,
                                         ; tried as well - one question
                                         ; for one DEL on a write-protected
                                         ; floppy, not two
+
+crit_dwr    dd  -1                      ; a disk write being asked about:
+                                        ; its code (cd_raise), -1 if not -
+crit_dwq    dd  -1                      ; and the question's own copy, for
+                                        ; cr_abort (crit_raise takes it)
 
 dio_drv     db  0                       ; the transfer in progress, kept
 dio_wr      db  0                       ; whole so a retry can repeat it

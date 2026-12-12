@@ -1377,7 +1377,10 @@ void rtf_KILL( void )
     path_of( POP_STR(), pattern );
     rc = sys_find_first( pattern, ATTR_ARCHIVE | ATTR_READONLY, &rec, &handle );
     if ( rc != 0 ) {
-        dos_fail( rc == ERR_NOMORE ? ERR_NOFILE : rc );
+        /* QBasic 1.1 (measured): 53 whatever the search said - no such
+           file, no such directory, and an empty drive under /RUN, where
+           its 4Eh answers 3 (714Eh here answers otherwise) */
+        dos_fail( ERR_NOFILE );
     }
     /* the directory part of the pattern, for each name found */
     str_cpy( path, pattern );
