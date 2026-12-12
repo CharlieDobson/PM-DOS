@@ -110,6 +110,7 @@ int   key_get_timed( int hundredths );  /* K_TICK when nothing came; no
 int   key_wait_for( int hundredths );   /* K_TICK after that long; 0 is
                                            one look */
 int   key_shift( void );
+int   key_alt_held( void );         /* Alt is down by itself, no key since */
 int   key_alt_letter( int key );    /* 'A'..'Z', '0'..'9', or 0 */
 /* the test harness's own keys: K_EOF abandons the program (its
    app_abandon), K_DUMP and K_SHOT are written.  1 = it was one. */
@@ -155,6 +156,10 @@ typedef uint16_t CELL;
 #define SCR_SHOT_STEM    0x08   /* a picture is named from the log's first
                                    six letters, and the log line gives the
                                    name only */
+#define SCR_ALT_TICK     0x10   /* Alt going down by itself, and another
+                                   shift key joining it, come as K_TICK, so
+                                   that letters shown while Alt is held
+                                   (key_alt_held) can come and go */
 
 typedef struct {
     int options;                /* SCR_* */

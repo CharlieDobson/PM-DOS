@@ -41797,3 +41797,42 @@ only (three clusters, the two programs' growth), then a plain -All: 134
 x 7.  NLSTESTS all rows ok.  The VM: HD16 patched (QBASIC.EXE and
 QBRUN.EXE; a copy booted headless: CHKDSK clean, TREE, XCOPY, DELTREE,
 MODE, MEM), HD32 and PMDOS2 copied, backups .bak-20261212-0950.
+
+EDIT AND HELP DIALOG KEYS
+(2026-12-12; the follow-up of step 3a; MS-DOS 6.22's HELP and EDIT,
+which are QBASIC.EXE in other modes, and DOS 7's EDIT measured in QEMU;
+C:\Temp\pmdos-c-apply\LIB3.TXT "EDIT AND HELP KEYS")
+  - HELP's dialogs take 6.22's keys, each a flag of its own in CMD\LIB's
+UI.H: the arrows, Home and End do nothing on a button; Up or Left puts
+a check box's X in, Down or Right takes it out; option buttons go round
+their group; Right goes past the end of a field's text.  A box's
+letters come on when Alt goes down in it, or when an Alt+letter opened
+it, and stay on until it closes.  The letters are 6.22's (Find What,
+Whole Word, Printer Setup's ports).  Print's file name is File's own
+field, the group's stop while File is chosen.  F1 in the help box does
+nothing.
+  - EDIT's model is DOS 7's EDIT, whose keys are not 6.22's, so EDIT
+got only what the two agree on: Esc keeps nothing in Find and Change,
+and the menu bar's letters go out while a box is up.  PMD and DOSSHELL
+are unchanged.
+  - Defects fixed: F1 in HELP's help box opened another box on the same
+static buffers (the outer box then showed the inner one's text); a
+label's letter skipped a greyed field and pressed the button after it
+(Alt+N in HELP's Print printed); a click gave a greyed field the focus;
+Print's "Printer on LPTn" stayed as it was after Printer Setup; Esc
+kept what was typed and ticked in Find, Change and Print; and HELP's
+Printer Setup put nine controls into an array of eight on the stack
+(Tab never reached Help).  Every other dialog's array was counted.
+  DELIVERED: EDIT 65,436, HELP 38,537, PMD 76,961, DOSSHELL 106,751,
+DEFRAG 69,805, SCANDISK 88,693 (the last four through the shared ui.c
+and scr.c only); BIN byte for byte the tested mirror's but QBASIC.EXE
+and QBRUN.EXE, which are 77d3cfc's.  RUNTESTS -All -Update moved
+RMTEST's free space only (four clusters, the six programs' growth),
+then a plain -All: 134 x 7.  NLSTESTS all rows ok.  The VM: HD16
+patched (the six programs; a copy booted headless: CHKDSK clean, TREE,
+XCOPY, DELTREE, MODE, MEM), HD32, PMDOS and PMDOS2 copied, backups
+.bak-20261212-1020.
+  Open: EDIT's dialog keys, DOS 7's or 6.22's (Charlie's call).  Sent
+on: HELP's F1 box as 6.22's viewer, and two of the QBasic rules (6, 7)
+measured again, where 6.22's HELP reads otherwise (LIB2).  PMD can be
+measured against 6.22's MSD.EXE later; no original DOSSHELL is here.

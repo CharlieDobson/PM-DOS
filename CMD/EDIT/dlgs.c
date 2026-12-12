@@ -784,41 +784,44 @@ static int find_press( DLG *dlg, int ctl )
     if ( id == ID_CANCEL ) {
         return ID_CANCEL;
     }
-    if ( find_text[0] == 0 ) {
-        return 0;
+    if ( ((const char *)dlg->data)[0] == 0 ) {
+        return 0;                               /* nothing to look for: stays open */
     }
     return id;
 }
 
+/* The box works on copies, put back by any answer but Cancel: Esc keeps
+   nothing that was typed or ticked, as in DOS 7's EDIT and 6.22's. */
 int dlg_find( int replace )
 {
     CTL ctl[10];
     DLG dlg;
-    int answer, row, count = 0;
-    char offer[128];
+    int answer, row, count = 0, use_case = match_case, use_word = whole_word;
+    char text[sizeof( find_text )], change[sizeof( change_text )];
 
     mem_set( ctl, 0, sizeof( ctl ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
-    word_at_cursor( offer, sizeof( offer ) );
-    if ( offer[0] ) {
-        str_cpy( find_text, offer );
+    word_at_cursor( text, sizeof( text ) );
+    if ( text[0] == 0 ) {
+        str_cpy( text, find_text );
     }
+    str_cpy( change, change_text );
     ctl[count].type = CT_LABEL; ctl[count].row = 2; ctl[count].col = 2;
     ctl[count++].text = "Find &What:";
     ctl[count].type = CT_EDIT; ctl[count].row = 2; ctl[count].col = 15; ctl[count].width = 40;
-    ctl[count].buf = find_text; ctl[count++].max = sizeof( find_text );
+    ctl[count].buf = text; ctl[count++].max = sizeof( text );
     row = 4;
     if ( replace ) {
         ctl[count].type = CT_LABEL; ctl[count].row = 4; ctl[count].col = 2;
         ctl[count++].text = "&Change To:";
         ctl[count].type = CT_EDIT; ctl[count].row = 4; ctl[count].col = 15; ctl[count].width = 40;
-        ctl[count].buf = change_text; ctl[count++].max = sizeof( change_text );
+        ctl[count].buf = change; ctl[count++].max = sizeof( change );
         row = 6;
     }
     ctl[count].type = CT_CHECK; ctl[count].row = row; ctl[count].col = 2;
-    ctl[count].text = "Match &Upper/Lowercase"; ctl[count++].value = &match_case;
+    ctl[count].text = "Match &Upper/Lowercase"; ctl[count++].value = &use_case;
     ctl[count].type = CT_CHECK; ctl[count].row = row; ctl[count].col = 34;
-    ctl[count].text = "Whole Wor&d"; ctl[count++].value = &whole_word;
+    ctl[count].text = "Whole Wor&d"; ctl[count++].value = &use_word;
     if ( replace ) {
         ctl[count].type = CT_BUTTON; ctl[count].row = row + 2; ctl[count].col = 2;
         ctl[count].text = "Find and &Verify"; ctl[count].id = ID_YES; ctl[count++].is_default = 1;
@@ -843,11 +846,16 @@ int dlg_find( int replace )
     dlg.nctl = count;
     dlg.focus = 1;
     dlg.help = replace ? HELP_REPLACE : HELP_FIND;
+    dlg.data = text;                    /* the text typed, for find_press */
     dlg.activate = find_press;
     answer = dlg_run( &dlg );
-    if ( answer == ID_CANCEL || find_text[0] == 0 ) {
+    if ( answer == ID_CANCEL || text[0] == 0 ) {
         return 0;
     }
+    str_cpy( find_text, text );
+    str_cpy( change_text, change );
+    match_case = use_case;
+    whole_word = use_word;
     have_find = 1;
     if ( !replace ) {
         VIEW *view = app_view();

@@ -3,11 +3,19 @@
  * dialog boxes and message boxes are CMD\LIB\UI.C's (UI.H), EDIT's
  * machinery shared with EDIT, PMD and DOSSHELL.  HELP's way, as the
  * original has it: the Help menu at the right-hand end of the bar, the
- * bar's access keys unlit while it is up, a pull-down a column nearer
- * its title, "F1=Help" before each menu hint, dialogs with double-line
- * frames, a button with the focus showing it in its < > alone, a rule
- * above a message box's buttons, and F1 on a menu item or in a dialog
+ * bar's access keys unlit while a menu is pulled down, a pull-down a
+ * column nearer its title, "F1=Help" before each menu hint, dialogs with
+ * double-line frames, the button Enter presses showing it in its < >
+ * alone, a rule above a message box's buttons, and F1 on a menu item or
+ * in a dialog
  * showing that item's or dialog's help topic in a box (help_show).
+ * The keys in a dialog are the original's, which are QBasic 1.1's (MS-DOS
+ * 6's HELP is QBASIC /QHELP), measured on 6.22: the arrows, Home and End
+ * do nothing on a button; Up or Left puts a check box's X in, Down or
+ * Right takes it out; option buttons go round their group; Right goes
+ * past the end of a field's text; a box's letters come on when Alt goes
+ * down in it, or with the Alt+letter that opened it, and stay on until
+ * the box closes.
  */
 #include "help.h"
 
@@ -60,7 +68,8 @@ static void dialog_help( DLG *dlg )
 }
 
 const UISTYLE ui_look = {
-    UI_HELP_RIGHT | UI_PULL_AT_TITLE | UI_BAR_HOT_OFF | UI_FRAME2 | UI_BUTTON_ENDS | UI_MSG_RULE,
+    UI_HELP_RIGHT | UI_PULL_AT_TITLE | UI_BAR_HOT_OFF | UI_FRAME2 | UI_BUTTON_ENDS | UI_MSG_RULE
+    | UI_BUTTON_STILL | UI_ARROWS_MARK | UI_RADIO_ROUND | UI_LIST_SIDEWAYS | UI_FIELD_PAST | UI_HOT_ALT,
     menus, NMENUS, 0,
     "F1=Help   Enter=Execute   Esc=Cancel   Tab=Next Field   Arrow=Next Item",
     { &pal.menu, &pal.menu_hot, &pal.menu_sel, &pal.menu_sel_hot, &pal.menu_off,

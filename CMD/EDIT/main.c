@@ -163,7 +163,9 @@ void app_draw( void )
     int index, len, row = scr_rows - 1;
     VIEW *view = &views[active];
 
-    menu_draw_bar( -1, 1 );
+    /* the bar's letters are lit, but not under a dialog: DOS 7's EDIT
+       and 6.22's both put them out while a box is up */
+    menu_draw_bar( -1, ui_depth() == 0 );
     for ( index = 0; index < nviews; index++ ) {
         view_draw( &views[index], index == active );
     }

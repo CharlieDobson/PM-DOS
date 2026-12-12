@@ -103,7 +103,9 @@ void app_draw( void )
     const char *left;
     int row = scr_rows - 1, shift;
 
-    menu_draw_bar( -1, 0 );
+    /* the bar's letters while Alt is held, as in 6.22 - not while a
+       dialog is up */
+    menu_draw_bar( -1, key_alt_held() && ui_depth() == 0 );
     view_draw();
     scr_fill( row, 0, scr_cols, ' ', pal.status );
     left = status_hint ? status_hint : status_text;
@@ -220,17 +222,23 @@ static void follow_link( void )
     app_show( topic );
 }
 
-/* F1 in a menu or a dialog: the topic in a box over whatever is showing */
+/* F1 in a menu or a dialog: the topic in a box over whatever is showing.
+   F1 in that box does nothing, as in MS-DOS 6.22's HELP: one box at a
+   time, so the box's text and title, kept here, are its own. */
 void help_show( const char *context )
 {
     static char text[2200];
     static char title[90];
     static char line[RL_MAX + 1];
+    static int  showing;
     CTL ctl[3];
     DLG dlg;
     int topic, rows, width = 64, len;
     unsigned int index, count, used = 0;
 
+    if ( showing ) {
+        return;
+    }
     topic = context ? hlp_find( context ) : -1;
     if ( topic < 0 ) {
         topic = hlp_find( CTX_HOWTO );
@@ -282,7 +290,9 @@ void help_show( const char *context )
     dlg.nctl = 3;
     dlg.focus = 2;
     dlg.context = NULL;
+    showing = 1;
     dlg_run( &dlg );
+    showing = 0;
 }
 
 /* ------------------------------------------------------------------ */
