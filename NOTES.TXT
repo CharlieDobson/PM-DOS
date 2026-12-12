@@ -41694,3 +41694,65 @@ only (one cluster, QBASIC.EXE's size), then a plain -All: 134 x 7.
 NLSTESTS all rows ok.  The VM: HD16 patched (QBASIC.EXE; a copy booted
 headless: CHKDSK clean), HD32 and PMDOS2 copied, backups
 .bak-20261212-0525.
+
+THE C REVIEW'S REUSE STAGE, STEP 3A: ONE SCREEN LAYER IN CMD\LIB
+(2026-12-12; findings SCRUI-1, SCRUI-3, SCRUI-2; C:\Temp\pmdos-c-apply\
+LIB3.TXT has every drifted point, test and size)
+
+  EDIT, HELP, PMD, DOSSHELL, DEFRAG and SCANDISK each kept their own
+copy of the screen, keyboard and mouse layer (scr.c, six copies), the
+graphics screen (gfx.c, three) and the menu and dialog engine (ui.c,
+four).  Now CMD\LIB holds one of each:
+  - scr.c/scr.h, compiled twice by BUILD.CMD: scr.obj for EDIT, HELP
+and PMD, scrg.obj (-dSCR_GFX) for DOSSHELL, DEFRAG and SCANDISK.  Each
+program describes its differences in an SCRSTYLE.
+  - gfx.c/gfx.h and gfxblink.c for DOSSHELL, DEFRAG and SCANDISK; each
+keeps only its own cell painting (gfx_cell) and gfx_enter.
+  - ui.c/ui.h for EDIT, HELP, PMD and DOSSHELL, from EDIT's engine;
+each program has one const UISTYLE ui_look with its flags, menus,
+colors (by pointer, as the PALETTEs are laid out differently) and
+hooks.
+  30 program files went from 22,856 lines to 12,014; LIB gains 3,710:
+7,132 lines fewer in all.  QBASIC's ide_scr.c and ide_ui.c, SETUP,
+PMWRITE/MPLAY (step 3b) and XARC/TREEVIEW (step 3c) are not part of it.
+  The copies had drifted in 14 places.  Where one copy had a fix the
+others lacked, all now have it (Charlie's rule: a bug fix goes ahead):
+  - mouse_init empties the mouse's queue, forgets the last press and
+reads the pointer's cell, as DEFRAG's did.  Before, a button held as
+EDIT, HELP or PMD started gave a drag with no press, and in DOSSHELL a
+press each side of a mode change was taken as a double click.
+  - A dialog's status hint is said again on every pass, as PMD's was.
+Before, in EDIT, HELP and DOSSHELL a box opened from a dialog (F1)
+left the program's own status line under the dialog when it closed.
+  - DOSSHELL cuts a message line at the box's edge, as the other three
+did; a long path ran over the frame and shadow.
+  - gfx_open refuses a mode, font or row count that does not fit the
+picture (no caller asks for one today).
+  - Found in all four ui.c copies: the dialog stack keeps eight, and
+ui_push dropped a ninth without counting it while ui_pop always took
+one off - with nine open, the ninth was never drawn, and closing them
+took dialogs still open off the screen (HELP: Find, then F1 ten times,
+then Esc back out showed no Find dialog while the keys still went to
+it).  Every push is counted now, and a dialog past the eighth draws
+itself in front.
+  The other points stay as each program had them (its own hint text,
+menus, box styles, scr_done, test-picture names), through flags and
+hooks.
+  Sizes (whole-object linking; the unused part waits for the dead-code
+step, RT-6, as Charlie ruled): EDIT 61,355 -> 64,184, HELP 34,901 ->
+37,065, PMD 72,973 -> 75,833, DOSSHELL 100,039 -> 105,623, DEFRAG
+66,561 -> 69,653, SCANDISK 85,449 -> 88,545.
+  Tested in the mirror: each program's rig against the old EXE, text
+and /G - every log and picture the same (DOSSHELL's 72 pictures in ten
+display modes differ in the clock alone); new sessions for the hint
+and the ninth dialog show the fixes.
+  DELIVERED: BUILD.CMD and MKHD.CMD in the tree; BIN byte for byte the
+mirror's.  RUNTESTS -All -Update moved RMTEST's free space only (20
+clusters, the six EXEs), then a plain -All: 134 x 7.  NLSTESTS all
+rows ok.  The VM: HD16 patched (the six programs; a copy booted
+headless: CHKDSK clean), HD32, PMDOS and PMDOS2 copied, backups
+.bak-20261212-0748.
+  Follow-ups decided from LIB3's questions: in MS-DOS 6.22, EDIT and
+HELP are QBASIC.EXE in other modes, so their dialog keys are to follow
+the QBasic 1.1 rules measured for QBASIC (after a check on 6.22); F1 in
+HELP's help box is to be measured on 6.22 and matched.

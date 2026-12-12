@@ -1822,7 +1822,7 @@ void shell_main( void )
     if ( parse_args( sys_cmdline() ) ) {
         sys_exit( 1 );
     }
-    key_init();
+    key_init( "DSTEST", "DSHOLD" );
     opt.display = scr_init( opt.display );
     ui_ready = 1;
     scr_palette( opt.scheme );

@@ -1,78 +1,25 @@
 /*
- * UI.H - DEFRAG's screen: SCR.C (the screen in memory, the keyboard,
- * the mouse - EDIT's, by way of PMD and SCANDISK), GFX.C (the same
- * screen drawn in a graphics mode - DOSSHELL's), UI.C (the menu, a
- * box, buttons, a list, a window of text) and SCREEN.C (DEFRAG's own
- * screen and the questions it asks).  None of it is in the host build.
+ * UI.H - DEFRAG's screen: SCR.C (DEFRAG's colors and its own keys; the
+ * screen in memory, the keyboard and the mouse are CMD\LIB\SCR.C's,
+ * SCR.H), GFX.C (the same screen drawn in a graphics mode - DOSSHELL's),
+ * UI.C (the menu, a box, buttons, a list, a window of text) and
+ * SCREEN.C (DEFRAG's own screen and the questions it asks).  None of it
+ * is in the host build.
  */
 #ifndef UI_H
 #define UI_H
 
 #include "defrag.h"
+#define SCR_GFX                 /* 32-bit cells, which GFX.C may paint */
+#include "scr.h"
+#include "gfx.h"
 
 /* ------------------------------------------------------------------ */
-/* keys: ASCII as itself, extended keys as 100h + scan code            */
+/* DEFRAG's own keys                                                   */
 /* ------------------------------------------------------------------ */
-#define K_EXT( scan )   (0x100 | (scan))
-#define K_SHIFT         0x1000  /* added to a movement key with Shift down */
-
-#define K_CTRLC         0x03
-#define K_BS            0x08
-#define K_TAB           0x09
-#define K_ENTER         0x0D
-#define K_ESC           0x1B
-#define K_SHTAB         K_EXT( 0x0F )
-#define K_F1            K_EXT( 0x3B )
-#define K_F10           K_EXT( 0x44 )
-#define K_HOME          K_EXT( 0x47 )
-#define K_UP            K_EXT( 0x48 )
-#define K_PGUP          K_EXT( 0x49 )
-#define K_LEFT          K_EXT( 0x4B )
-#define K_RIGHT         K_EXT( 0x4D )
-#define K_END           K_EXT( 0x4F )
-#define K_DOWN          K_EXT( 0x50 )
-#define K_PGDN          K_EXT( 0x51 )
-#define K_INS           K_EXT( 0x52 )
-#define K_DEL           K_EXT( 0x53 )
-#define K_CLEFT         K_EXT( 0x73 )
-#define K_CRIGHT        K_EXT( 0x74 )
-#define K_CEND          K_EXT( 0x75 )
-#define K_CPGDN         K_EXT( 0x76 )
-#define K_CHOME         K_EXT( 0x77 )
-#define K_CPGUP         K_EXT( 0x84 )
-
-#define K_ALTTAP        0x2000  /* Alt pressed and let go on its own */
-#define K_DUMP          0x2001  /* test mode: write the screen to the log */
-#define K_EOF           0x2002  /* test mode: the key file ran out */
-#define K_MOUSE         0x2003  /* the mouse: "mouse" says what it did */
-#define K_TICK          0x2004  /* nothing, in the time */
-#define K_SHOT          0x2005  /* test mode: a graphics screen as a .BMP */
-
-int   key_get( void );
 int   key_poll( void );             /* K_TICK when there is nothing */
-int   key_wait_for( int hundredths );   /* ...or after that long */
-int   key_shift( void );
-int   key_alt_letter( int key );    /* 'A'..'Z', '0'..'9', or 0 */
-void  key_init( void );
-int   key_testing( void );
+void  key_poll_init( void );        /* after key_init: DFPOLL */
 int   key_log_drive( void );        /* test mode: the drive the log is on */
-
-/* ------------------------------------------------------------------ */
-/* the mouse: the left button, as events on screen cells               */
-/* ------------------------------------------------------------------ */
-enum { ME_DOWN, ME_UP, ME_DRAG, ME_DOUBLE };
-
-typedef struct {
-    int kind;                   /* ME_* */
-    int row, col;               /* the cell it happened on */
-    int shift;                  /* the shift keys at the time */
-} MEVENT;
-
-extern MEVENT mouse;            /* what the last K_MOUSE was */
-
-void  mouse_init( void );       /* after scr_init: the screen's size */
-void  mouse_done( void );
-int   mouse_present( void );
 
 /* ------------------------------------------------------------------ */
 /* the screen                                                          */
@@ -82,9 +29,7 @@ int   mouse_present( void );
 /* character, a line along one of its edges - and those bits a text    */
 /* screen never sees.                                                  */
 /* ------------------------------------------------------------------ */
-typedef uint32_t CELL;
-
-#define CF_PIC_SHIFT    16              /* bits 16-21: a PIC_*, and the
+#define CF_PIC_SHIFT    SCR_PIC_SHIFT   /* bits 16-21: a PIC_*, and the
                                            character is what it needs told */
 #define CF_PIC_MASK     0x003F0000UL
 #define CF_TOP          0x00400000UL    /* a line along the cell's top... */
@@ -136,45 +81,16 @@ typedef struct {
 } PALETTE;
 
 extern PALETTE pal;
-extern int scr_rows, scr_cols;
-extern int gfx_on;              /* the screen is a graphics one */
 
 void  scr_init( int graphics );
 void  scr_done( void );
-void  scr_ch( int row, int col, int ch, uint8_t attr );
-void  scr_putn( int row, int col, const char *text, int len, uint8_t attr );
-void  scr_put( int row, int col, const char *text, uint8_t attr );
 void  scr_center( int row, int left, int width, const char *text, uint8_t attr );
-void  scr_hot( int row, int col, const char *text, uint8_t attr, uint8_t hot_attr );
-int   scr_hotlen( const char *text );
-int   scr_hotkey( const char *text );
-void  scr_fill( int row, int col, int len, int ch, uint8_t attr );
-void  scr_recolor( int row, int col, int len, uint8_t attr );
-void  scr_box( int top, int left, int bottom, int right, uint8_t attr, int twice );
-void  scr_shadow( int top, int left, int bottom, int right );
-void  scr_cursor( int row, int col, int kind );
-void  scr_flush( void );
-void  scr_dump( void );             /* test mode */
-void  scr_shot( void );             /* test mode */
-/* graphics only; a text screen is left as it is */
-void  scr_flag( int row, int col, int len, uint32_t flags );
-void  scr_pic( int row, int col, int pic, int data, uint8_t attr );
 
 /* ------------------------------------------------------------------ */
-/* GFX.C - the screen in a graphics mode                               */
+/* GFX.C - what DEFRAG's cells are on a graphics screen; the screen    */
+/* itself is CMD\LIB\GFX.C's (GFX.H)                                   */
 /* ------------------------------------------------------------------ */
-enum { GA_NONE, GA_EGA, GA_VGA };
-
-extern int gfx_rows;            /* lines of text on the graphics screen */
-extern int gfx_cell_h;          /* scan lines in one */
-
-int   gfx_probe( void );                /* GA_* */
 int   gfx_enter( void );                /* 1 = the mode is on */
-void  gfx_leave( void );
-void  gfx_cell( int row, int col, CELL cell );
-void  gfx_flush( void );
-void  gfx_pointer( int px, int py, int show );
-int   gfx_snapshot( const char *path ); /* the picture as a .BMP file */
 
 /* ------------------------------------------------------------------ */
 /* UI.C - what the screen's boxes are made of                          */
@@ -250,7 +166,5 @@ int   ui_menu_hit( void );          /* the mouse event is on the menu's name */
    "esc" for Esc.  "error": in red. */
 int   ui_ask( const char *title, const char *text, const BTN *btn, int count, int width,
               int chosen, int esc, int error );
-
-void  app_abandon( void );          /* test mode: the key file ran out */
 
 #endif

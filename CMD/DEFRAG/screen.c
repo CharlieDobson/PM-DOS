@@ -117,7 +117,7 @@ static void desk_box( int top, int left, int right, const char *title )
 {
     int len = (int)str_len( title ), wide = right - left + 1;
 
-    scr_box( top, left, top + 5, right, pal.desk, 0 );
+    scr_box( top, left, top + 5, right, pal.desk );
     scr_ch( top, left + (wide - len - 2) / 2, ' ', pal.desk );
     scr_put( top, left + (wide - len - 2) / 2 + 1, title, pal.desk_title );
     scr_ch( top, left + (wide - len - 2) / 2 + 1 + len, ' ', pal.desk );
@@ -236,7 +236,8 @@ static void show( void )
 
 void fe_start( void )
 {
-    key_init();
+    key_init( "DFTEST", "DFHOLD" );
+    key_poll_init();
     scr_init( opt.graphics );
     mouse_init();
     map_rows = scr_rows - 9;
@@ -460,7 +461,7 @@ int fe_pick_drive( int now )
         ui_paint_under();
         ui_frame( top, left, top + high - 1, left + wide - 1, NULL, 0 );
         scr_put( top + 1, left + 2, tx_drive_title, pal.dlg );
-        scr_box( top + 3, left + 4, top + 9, left + 17, pal.dlg, 0 );
+        scr_box( top + 3, left + 4, top + 9, left + 17, pal.dlg );
         for ( row = 0; row < LIST_ROWS; row++ ) {
             index = first + row;
             if ( index >= count ) {
@@ -623,7 +624,7 @@ int fe_pick_method( void )
 /* the line round a group of round buttons, and the group's name */
 static void group_box( int top, int left, int bottom, int right, const char *title )
 {
-    scr_box( top, left, bottom, right, pal.dlg, 0 );
+    scr_box( top, left, bottom, right, pal.dlg );
     scr_ch( top, left + 1, ' ', pal.dlg );
     scr_put( top, left + 2, title, pal.dlg_title );
     scr_ch( top, left + 2 + (int)str_len( title ), ' ', pal.dlg );
@@ -733,9 +734,9 @@ void fe_legend( void )
             scr_flag( top, left, wide, CF_TOP );
             scr_flag( top + high - 1, left, wide, CF_BOTTOM );
         } else {
-            scr_box( top, left, top + high - 1, left + wide - 1, pal.desk, 1 );
+            scr_box2( top, left, top + high - 1, left + wide - 1, pal.desk );
         }
-        scr_shadow( top, left, top + high - 1, left + wide - 1 );
+        scr_shadow( top, left, top + high - 1, left + wide - 1, pal.shadow );
         scr_center( top + 1, left + 1, wide - 2, tx_legend_title, pal.desk_title );
         scr_fill( top + 2, left + 1, wide - 3, 0xC4, pal.desk );
         for ( index = 0; index < 7; index++ ) {

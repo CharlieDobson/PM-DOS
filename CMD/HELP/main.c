@@ -281,7 +281,7 @@ void help_show( const char *context )
     dlg.ctl = ctl;
     dlg.nctl = 3;
     dlg.focus = 2;
-    dlg.help = NULL;
+    dlg.context = NULL;
     dlg_run( &dlg );
 }
 
@@ -605,7 +605,7 @@ void help_main( void )
     if ( asked[0] ) {
         topic = hlp_find( asked );
     }
-    key_init();
+    key_init( "HLPTEST", "HLPHOLD" );
     scr_init( 0, 0 );
     mouse_init();                           /* after the screen has its size */
     ui_ready = 1;

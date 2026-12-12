@@ -195,7 +195,7 @@ int dlg_find( void )
     dlg.ctl = ctl;
     dlg.nctl = count;
     dlg.focus = 1;
-    dlg.help = CTX_FIND_DLG;
+    dlg.context = CTX_FIND_DLG;
     dlg.activate = find_press;
     if ( dlg_run( &dlg ) != ID_OK || find_text[0] == 0 ) {
         return 0;
@@ -275,7 +275,7 @@ static void dlg_printer_setup( void )
     dlg.ctl = ctl;
     dlg.nctl = count;
     dlg.focus = 1 + port_choice;
-    dlg.help = CTX_SETUP_DLG;
+    dlg.context = CTX_SETUP_DLG;
     if ( dlg_run( &dlg ) == ID_OK ) {
         str_cpy( print_port, ports[port_choice] );
     }
@@ -370,7 +370,7 @@ int dlg_print( void )
     dlg.ctl = ctl;
     dlg.nctl = count;
     dlg.focus = print_where == 2 ? 2 : 1;
-    dlg.help = CTX_PRINT_DLG;
+    dlg.context = CTX_PRINT_DLG;
     dlg.changed = print_changed;
     dlg.activate = print_press;
     if ( dlg_run( &dlg ) != ID_OK ) {

@@ -1002,7 +1002,7 @@ void edit_main( void )
     sys_init();
     sys_break_install();
     parse_line( sys_cmdline() );
-    key_init();
+    key_init( "EDTEST", "EDHOLD" );
     scr_init( opt_mono, opt_lines );
     mouse_init();                           /* after the screen has its size */
     ui_ready = 1;

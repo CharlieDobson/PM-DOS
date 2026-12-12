@@ -169,7 +169,7 @@ static void notice( const char *text )
 
     app_draw();
     scr_box( top, left, top + 4, left + len + 5, pal.dlg );
-    scr_shadow( top, left, top + 4, left + len + 5 );
+    scr_shadow( top, left, top + 4, left + len + 5, pal.shadow );
     scr_put( top + 2, left + 3, text, pal.dlg );
     scr_cursor( 0, 0, CUR_HIDE );
     scr_flush();
@@ -250,7 +250,7 @@ static void run_screen( void )
 
     scr_init();
     screen_up = 1;
-    key_init();
+    key_init( "PMDTEST", "PMDHOLD" );
     mouse_init();
     views_find();
     if ( !no_detect ) {
