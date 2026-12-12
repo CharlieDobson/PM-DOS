@@ -302,11 +302,11 @@ says what happens when the machine starts.
 
 The File menu has Print and Exit.
 
-Print writes the topic on the screen to a printer or a file.  Exit
-leaves PM-DOS Help.
+Print writes the topic on the screen to a printer or a file.
+Exit leaves PM-DOS Help.
 
-To open the menu, click File, or press ALT and then F.  To choose a
-command, click it, or press its white letter.
+To open the menu, click File, or press ALT and then F.  To
+choose a command, click it, or press its white letter.
 #plain Search Menu|m.s
 .topic Search Menu
 
@@ -314,11 +314,11 @@ command, click it, or press its white letter.
 
 The Search menu has Find and Repeat Last Find.
 
-Find looks for text in every topic.  Repeat Last Find, or F3, looks
-for the same text again from where the cursor is.
+Find looks for text in every topic.  Repeat Last Find, or F3,
+looks for the same text again from where the cursor is.
 
-To open the menu, click Search, or press ALT and then S.  To choose a
-command, click it, or press its white letter.
+To open the menu, click Search, or press ALT and then S.  To
+choose a command, click it, or press its white letter.
 #plain Help Menu|m.h
 .topic Help Menu
 
@@ -326,18 +326,18 @@ command, click it, or press its white letter.
 
 The Help menu has How to Use PM-DOS Help and About.
 
-How to Use PM-DOS Help explains the window, the links and the keys.
-About shows the version of PM-DOS Help.
+How to Use PM-DOS Help explains the window, the links and the
+keys.  About shows the version of PM-DOS Help.
 
-To open the menu, click Help, or press ALT and then H.  To choose a
-command, click it, or press its white letter.
+To open the menu, click Help, or press ALT and then H.  To
+choose a command, click it, or press its white letter.
 #plain Print Command
 .topic Print Command
 
 {b}Print Command{p}
 
-Writes the topic on the screen, as plain text, to a printer or to a
-file.  A dialog box asks which.
+Writes the topic on the screen, as plain text, to a printer
+or to a file.  A dialog box asks which.
 #plain Exit Command
 .topic Exit Command
 
@@ -349,29 +349,29 @@ Leaves PM-DOS Help and goes back to the command prompt.
 
 {b}Find Command{p}
 
-Looks for text in every topic of the help file, starting after the
-cursor.  The topic the text is found in is shown with the cursor on
-it.  A dialog box asks for the text, and whether capitals and whole
-words matter.
+Looks for text in every topic of the help file, starting
+after the cursor.  The topic the text is found in is shown
+with the cursor on it.  A dialog box asks for the text, and
+whether capitals and whole words matter.
 #plain Repeat Last Find Command
 .topic Repeat Last Find Command
 
 {b}Repeat Last Find Command{p}
 
-Looks again for the text Find last looked for, from the cursor on.
-F3 does the same.
+Looks again for the text Find last looked for, from the
+cursor on.  F3 does the same.
 
-Before Find has been used, Repeat Last Find looks for the word the
-cursor is on, or the word to its left.  With no word there it asks for
-the text, as Find does.
+Before Find has been used, Repeat Last Find looks for the
+word the cursor is on, or the word to its left.  With no word
+there it asks for the text, as Find does.
 #plain Help on Help Command
 .topic How to Use PM-DOS Help Command
 
 {b}How to Use PM-DOS Help Command{p}
 
-Shows the topics that explain PM-DOS Help itself: moving between
-topics, finding text, the menus, the dialog boxes and the keys.  F1
-shows the same topics.
+Shows the topics that explain PM-DOS Help itself: moving
+between topics, finding text, the menus, the dialog boxes and
+the keys.  F1 shows the same topics.
 #plain About Command
 .topic About Command
 
@@ -393,16 +393,17 @@ Looks for text in every topic.
 {bl}       < OK >          < Cancel >        < Help >         {bl}
 {ll}{-x58}{lr}
 
-Find What holds the text to look for; the word the cursor was on is
-offered.  Up to 127 characters.
+Find What holds the text to look for; the word the cursor was
+on is offered.  Up to 127 characters.
 
-Match Upper/Lowercase finds only text written with the same capitals
-and small letters.  Whole Word skips the text when it is part of a
-longer word: "cat" is not found in "catalogue".
+Match Upper/Lowercase finds only text written with the same
+capitals and small letters.  Whole Word skips the text when
+it is part of a longer word: "cat" is not found in
+"catalogue".
 
-The search starts after the cursor and goes through every topic, round
-to the start of the file and back to where it began.  F3 finds the
-next one.
+The search starts after the cursor and goes through every
+topic, round to the start of the file and back to where it
+began.  F3 finds the next one.
 #plain Print Dialog
 .topic Print Dialog
 
@@ -410,16 +411,30 @@ next one.
 
 Writes the topic on the screen to a printer or a file.
 
-Choose Printer to print on the port named, LPT1 unless Printer Setup
-has chosen another.  Choose File and type a name to write the topic to
-a file; a name without a path goes in the current directory.  A file
-of that name is replaced.
+Choose Printer to print on the port named, LPT1 unless
+Printer Setup has chosen another.  Choose File and type a
+name to write the topic to a file; a name without a path goes
+in the current directory.  A file of that name is replaced.
 
-The text is written as it is shown, with a form feed at the end.
+The text is written as it is shown, with a form feed at the
+end.
 #plain Printer Setup Dialog
 .topic Printer Setup Dialog
 
 {b}Printer Setup Dialog{p}
 
-Chooses the port the printer is on: LPT1, LPT2, LPT3, COM1 or COM2.
-The choice lasts until PM-DOS Help is left.
+Chooses the port the printer is on: LPT1, LPT2, LPT3, COM1 or
+COM2.  The choice lasts until PM-DOS Help is left.
+#plain Match Not Found
+.topic Match Not Found
+
+{b}Match Not Found{p}
+
+The text was not found in any topic.  Check the spelling and
+look again.  If Match Upper/Lowercase or Whole Word is
+checked in the Find dialog box, clear those check boxes to
+find more.
+
+A name typed after HELP on the command line that is not a
+command or a CONFIG.SYS statement is not found either.  The
+contents are shown instead; choose the command from the list.

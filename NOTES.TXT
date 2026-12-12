@@ -41912,3 +41912,20 @@ NLSTESTS all rows ok.  The VM: HD16 patched (the three kernel files and
 the two QBasic programs; a copy booted headless: CHKDSK clean, TREE,
 XCOPY, DELTREE, MODE, MEM as before), HD32, PMDOS and PMDOS2 copied,
 backups .bak-20261212-1152.
+
+HELP'S BOX TOPICS AT THE BOX'S WIDTH; A TOPIC FOR MATCH NOT FOUND
+(2026-12-12; Charlie's answers to the HELP 6.22 viewer entry above)
+  - The twelve topics HELP shows in its F1 box (the three menus, the
+six commands, the three dialogs) are rewrapped in DISK\HELP\00HELP.TXT
+to the box's 61 columns, the same words.  The flow in help_show stays
+for any line that is still too wide.
+  - A new topic, Match Not Found, is what F1 shows in the "Match not
+found" box, from Find and from a name on the command line that HELP
+does not know (CTX_NOTFOUND; it was the Find dialog's topic and How to
+Use).
+  DELIVERED: HELP.EXE 40,465 and HELP.HLP 328,475 (389 topics),
+regenerated from the parts (before the change, the parts reproduced
+the old file byte for byte).  RUNTESTS -All 134 x 7 with no baseline
+moved; NLSTESTS all rows ok.  The VM: HD16 patched (HELP.EXE,
+HELP.HLP; a copy booted headless: CHKDSK clean, TREE, XCOPY, DELTREE,
+MODE, MEM), HD32 and PMDOS2 copied, backups .bak-20261212-1206.
