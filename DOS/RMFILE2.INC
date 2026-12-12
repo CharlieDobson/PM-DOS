@@ -1246,7 +1246,7 @@ f3F_dev:
 f3F_deverr:
         jmp     i21_fail
 f3F_ioerr:
-        mov     ax,ERR_BADBLOCK
+        mov     ax,ERR_ACCESS           ; as MS-DOS (DOS4SRC disk2.asm, SET_ACC_ERR)
         jmp     i21_fail
 
 ;--- 40h write.  A count of zero TRUNCATES, which is the one thing
@@ -1324,7 +1324,7 @@ f40_devok:
 f40_deverr:
         jmp     i21_fail
 f40_ioerr:
-        mov     ax,ERR_BADBLOCK
+        mov     ax,ERR_ACCESS           ; 6.22 measured (KERN4.TXT, K4 S); was 9
         jmp     i21_fail
 
 ;--- file_trunc - SI = SFT.  The file ends at the current position -----
@@ -2869,6 +2869,9 @@ sub_create:
         mov     dword ptr [si+SFT_POS],0
         call    file_trunc
         call    sft_touch               ; truncated is written
+        call    file_commit             ; ...now, as MS-DOS writes it: a disk
+                                        ; that refuses it refuses the create
+                                        ; (i21_cfail; KERN4.TXT, K4 W)
         jmp     sc2_ok
 
 sc2_new:

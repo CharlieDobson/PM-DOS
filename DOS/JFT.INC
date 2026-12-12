@@ -146,7 +146,9 @@ jf_full:
 ;---------------------------------------------------------------------
 ; jft_release - EBX = a slot one table entry has stopped naming.  The
 ;               last reference closes it, unless it is a standard one.
-;               Everything preserved.
+;               CF if that close was refused (a write answered Fail:
+;               sft_close), the slot freed all the same.  Everything
+;               else preserved.
 ;---------------------------------------------------------------------
 jft_release:
         pushad
@@ -165,8 +167,14 @@ jr_last:
         jz      jr_out
         mov     eax,3E00h               ; the kernel's own close, on the
         call    k21                     ; slot - k21 frames nest
+        jc      jr_refused
 jr_out:
         popad
+        clc
+        ret
+jr_refused:
+        popad
+        stc
         ret
 
 ;=====================================================================
@@ -296,7 +304,17 @@ jp_close:
         jc      jp_badh
         mov     byte ptr [esi+edx],0FFh
         call    jft_release
-        jmp     jp_ok
+        jnc     jp_ok
+        ; REFUSED: 6, the handle gone all the same, and 59h 83 - MS-DOS
+        ; 6.22's close on a disk that will not take the entry (KERN4.TXT,
+        ; K4 W and S).  The close inside said so; this one said "done".
+        mov     word ptr [ebp+F_EAX],ERR_BADHANDLE
+        or      dword ptr [ebp+F_FLAGS],FL_CF
+        mov     ax,ERR_FAIL24
+        call    err_note
+        popad
+        stc
+        ret
 
 ;--- 45h: a second entry naming the same slot -------------------------
 jp_dup:

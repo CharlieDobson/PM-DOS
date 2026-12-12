@@ -932,6 +932,21 @@ rqr_bios:
 ; the controller for protected mode instead of being lost.  Before
 ; that, and for a park, which hands the machine to code that expects
 ; the BIOS's bases, they move as they always did.
+;
+; THE KEYBOARD'S LINE IS SHUT FOR THE CALL, and its byte waits in the
+; keyboard controller for irq_keyboard, as a mouse byte already did.
+; Open, it went to the BIOS's own INT 09h, which put the key in the ring
+; by the BIOS's own US table and changed its own shift flags - and the
+; kernel's KEYBD.INC never heard of it.  Alt let go during a diskette
+; call (QBasic's Alt+R on an empty drive) stayed down for every program
+; after: Esc came as Alt+Esc (KERN4.TXT, KBT; MS-DOS 6.22 gives Esc).
+; Nothing the kernel calls after CONFIG.SYS waits on the keyboard.  The
+; keyboard holds what is typed meanwhile in its own buffer, 16 bytes,
+; which fills only when one call lasts most of a second with keys typed
+; or held all through it (a diskette's motor starting is half of one;
+; past 16 the keyboard drops bytes, a key let go among them).  Before
+; CONFIG.SYS is finished the line stays the BIOS's: a DEVICE= driver may
+; wait on INT 16h (pic_to_rm).
 ;---------------------------------------------------------------------
 pic_down:
         cmp     byte ptr cs:[GVO_PICKEEP],0
@@ -941,6 +956,7 @@ pd_keep:
         mov     byte ptr cs:[GVO_PICKEPT],1
         mov     al,0B8h                 ; the lines pic_to_rm opens
         and     al,byte ptr cs:[GVO_BIOSIMR]
+        or      al,02h                  ; but the keyboard's (see above)
         out     PIC1_DATA,al
         mov     al,3Eh
         and     al,byte ptr cs:[GVO_BIOSIMR+1]
