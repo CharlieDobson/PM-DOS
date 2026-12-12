@@ -243,6 +243,7 @@ void  clip_set( char *text, unsigned int len );
 const char *clip_get( unsigned int *len );
 void  app_abandon( void );          /* test mode's end */
 void  app_edited( void );           /* the program changed while stopped */
+int   app_unload( void );           /* the program put away as New does: -> 0 cancelled */
 const char *app_title( int text, char *buf, unsigned int max );
 int   app_running( void );          /* a program is stopped part way */
 void  app_set_bar_hot( int hot );   /* the menu bar's letters, Alt held */
@@ -304,11 +305,13 @@ typedef struct DLG {
 } DLG;
 
 int   dlg_run( DLG *dlg );
+void  dlg_edit_fresh( CTL *ctl );       /* a field's text all chosen, the caret at its end */
 int   dlg_top( int top25, int rows );   /* a box's top row on this screen */
 void  dlg_draw( DLG *dlg );
 void  ui_push( DLG *dlg );
 void  ui_pop( void );
 void  ui_redraw( void );
+int   ui_depth( void );                 /* the boxes up */
 
 /* IDE_DLGS.C */
 int   dlg_open( char *path );

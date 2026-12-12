@@ -112,6 +112,7 @@ typedef struct {
     char    name[PATH_MAX];
     char    pattern[PATH_MAX];
     char    dirtext[PATH_MAX + 3];
+    char    start[PATH_MAX + 3];        /* "X:\DIR" the box opened in, for Cancel */
     char    result[PATH_MAX];
     int     name_ctl, files_ctl, dirs_ctl;
 } FDATA;
@@ -214,6 +215,8 @@ static const char *dirs_item( DLG *dlg, int index )
     return index < fd->dirs.count ? fd->dirs.item[index] : "";
 }
 
+/* the lists filled afresh, nothing chosen in either (QBasic 1.1's: the
+   first arrow chooses the first entry) */
 static void refresh( DLG *dlg, int with_files )
 {
     FDATA *fd = (FDATA *)dlg->data;
@@ -221,12 +224,25 @@ static void refresh( DLG *dlg, int with_files )
     fill_lists( fd, with_files );
     if ( fd->files_ctl >= 0 ) {
         dlg->ctl[fd->files_ctl].count = fd->files.count;
-        dlg->ctl[fd->files_ctl].sel = 0;
+        dlg->ctl[fd->files_ctl].sel = -1;
         dlg->ctl[fd->files_ctl].top = 0;
     }
     dlg->ctl[fd->dirs_ctl].count = fd->dirs.count;
-    dlg->ctl[fd->dirs_ctl].sel = 0;
+    dlg->ctl[fd->dirs_ctl].sel = -1;
     dlg->ctl[fd->dirs_ctl].top = 0;
+}
+
+/* After another directory or pattern: the lists afresh, the pattern in
+   the name field and the focus there - QBasic 1.1's Open and Save As
+   (Save As shows "*.BAS" too). */
+static void file_moved( DLG *dlg )
+{
+    FDATA *fd = (FDATA *)dlg->data;
+
+    str_cpy( fd->name, fd->pattern );
+    refresh( dlg, fd->files_ctl >= 0 );
+    dlg->focus = fd->name_ctl;
+    dlg_edit_fresh( &dlg->ctl[fd->name_ctl] );
 }
 
 static int change_to( const char *where )
@@ -253,16 +269,35 @@ static int change_to( const char *where )
     return sys_chdir( path ) == 0;
 }
 
+/* The entry chosen in a list, into the name field as QBasic 1.1 puts it:
+   a file by its name; a directory as "SUB1\" and a drive as "C:", each
+   with the pattern after it in Open ("SUB1\*.BAS", "C:*.BAS"). */
 static void file_changed( DLG *dlg, int ctl )
 {
     FDATA *fd = (FDATA *)dlg->data;
     CTL *name = &dlg->ctl[fd->name_ctl];
+    int sel = dlg->ctl[ctl].sel;
+    const char *item;
 
-    if ( ctl == fd->files_ctl && fd->files.count ) {
-        str_cpyn( fd->name, fd->files.item[dlg->ctl[ctl].sel], sizeof( fd->name ) );
-        name->caret = (int)str_len( fd->name );
-        name->fresh = 1;
+    if ( ctl == fd->files_ctl && sel >= 0 && sel < fd->files.count ) {
+        str_cpyn( fd->name, fd->files.item[sel], sizeof( fd->name ) );
+    } else if ( ctl == fd->dirs_ctl && sel >= 0 && sel < fd->dirs.count ) {
+        item = fd->dirs.item[sel];
+        if ( item[0] == '[' && item[1] == '-' ) {
+            fd->name[0] = item[2];
+            fd->name[1] = ':';
+            fd->name[2] = 0;
+        } else {
+            str_cpyn( fd->name, item, sizeof( fd->name ) );
+            str_catn( fd->name, "\\", sizeof( fd->name ) );
+        }
+        if ( fd->files_ctl >= 0 ) {
+            str_catn( fd->name, fd->pattern, sizeof( fd->name ) );
+        }
+    } else {
+        return;
     }
+    dlg_edit_fresh( name );
 }
 
 static int has_wild( const char *name )
@@ -275,20 +310,21 @@ static int file_activate( DLG *dlg, int ctl )
     FDATA *fd = (FDATA *)dlg->data;
     uint16_t attr;
     char *last;
-    int with_files = fd->files_ctl >= 0;
+    unsigned int len;
+    int dir_named;
 
     if ( dlg->ctl[ctl].type == CT_BUTTON && dlg->ctl[ctl].id == ID_CANCEL ) {
         return ID_CANCEL;
     }
-    if ( ctl == fd->dirs_ctl ) {
-        if ( fd->dirs.count && change_to( fd->dirs.item[dlg->ctl[ctl].sel] ) ) {
-            refresh( dlg, with_files );
+    if ( ctl == fd->dirs_ctl && dlg->ctl[ctl].sel >= 0 && dlg->ctl[ctl].sel < fd->dirs.count ) {
+        if ( change_to( fd->dirs.item[dlg->ctl[ctl].sel] ) ) {
+            file_moved( dlg );
         }
         dlg->stay = 1;                          /* another directory: not OK yet */
         return 0;
     }
-    if ( ctl == fd->files_ctl ) {
-        file_changed( dlg, ctl );
+    if ( ctl == fd->files_ctl || ctl == fd->dirs_ctl ) {
+        file_changed( dlg, ctl );               /* nothing chosen: the name as it is */
     }
     if ( fd->name[0] == 0 ) {
         dlg->stay = 1;
@@ -314,16 +350,21 @@ static int file_activate( DLG *dlg, int ctl )
         } else {
             str_cpyn( fd->pattern, fd->name, sizeof( fd->pattern ) );
         }
-        str_cpy( fd->name, fd->pattern );
-        refresh( dlg, with_files );
+        file_moved( dlg );
         dlg->stay = 1;
         return 0;
     }
-    if ( (str_len( fd->name ) == 2 && fd->name[1] == ':')
+    /* a directory: "SUB1", "C:", or one ending in "\" as the list puts
+       it there ("SUB1\", "..\"), the "\" dropped but for the root's */
+    len = str_len( fd->name );
+    dir_named = fd->name[len - 1] == '\\' || fd->name[len - 1] == '/';
+    if ( dir_named && len > 1 && fd->name[len - 2] != ':' ) {
+        fd->name[len - 1] = 0;
+    }
+    if ( dir_named || (len == 2 && fd->name[1] == ':')
          || (sys_get_attr( fd->name, &attr ) == 0 && (attr & ATTR_DIR)) ) {
         if ( change_to( fd->name ) ) {
-            str_cpy( fd->name, with_files ? fd->pattern : "" );
-            refresh( dlg, with_files );
+            file_moved( dlg );
         }
         dlg->stay = 1;
         return 0;
@@ -358,12 +399,35 @@ static int file_activate( DLG *dlg, int ctl )
     return ID_OK;
 }
 
+/* Open's and Save As's run: the lists filled, the box run, the full name
+   chosen into "path" on OK; on Cancel the drive and directory the box
+   started in are made current again (QBasic 1.1's: Esc keeps no change
+   of directory).  -> 1 for OK */
+static int file_dlg_run( DLG *dlg, FDATA *fd, char *path )
+{
+    int answer;
+
+    cur_dir( fd->start, sizeof( fd->start ) );
+    dlg->data = fd;
+    dlg->changed = file_changed;
+    dlg->activate = file_activate;
+    refresh( dlg, fd->files_ctl >= 0 );
+    answer = dlg_run( dlg );
+    if ( answer == ID_OK ) {
+        str_cpy( path, fd->result );
+    } else {
+        change_to( fd->start );
+    }
+    sl_free( &fd->files );
+    sl_free( &fd->dirs );
+    return answer == ID_OK;
+}
+
 int dlg_open( char *path )
 {
     static FDATA fd;
     CTL ctl[9];
     DLG dlg;
-    int answer;
 
     mem_set( &fd, 0, sizeof( fd ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
@@ -397,17 +461,7 @@ int dlg_open( char *path )
     dlg.nctl = 8;
     dlg.focus = 1;
     dlg.help = "d.open";
-    dlg.data = &fd;
-    dlg.changed = file_changed;
-    dlg.activate = file_activate;
-    refresh( &dlg, 1 );
-    answer = dlg_run( &dlg );
-    if ( answer == ID_OK ) {
-        str_cpy( path, fd.result );
-    }
-    sl_free( &fd.files );
-    sl_free( &fd.dirs );
-    return answer == ID_OK;
+    return file_dlg_run( &dlg, &fd, path );
 }
 
 int dlg_saveas( char *path )
@@ -415,7 +469,6 @@ int dlg_saveas( char *path )
     static FDATA fd;
     CTL ctl[7];
     DLG dlg;
-    int answer;
     const char *last;
 
     mem_set( &fd, 0, sizeof( fd ) );
@@ -424,6 +477,7 @@ int dlg_saveas( char *path )
         last = str_rchr( path, '\\' );
         str_cpyn( fd.name, last ? last + 1 : path, sizeof( fd.name ) );
     }
+    str_cpy( fd.pattern, "*.BAS" );                 /* the name field after another directory */
     fd.name_ctl = 1;
     fd.files_ctl = -1;
     fd.dirs_ctl = 3;
@@ -448,17 +502,7 @@ int dlg_saveas( char *path )
     dlg.nctl = 7;
     dlg.focus = 1;
     dlg.help = "d.saveas";
-    dlg.data = &fd;
-    dlg.changed = file_changed;
-    dlg.activate = file_activate;
-    refresh( &dlg, 0 );
-    answer = dlg_run( &dlg );
-    if ( answer == ID_OK ) {
-        str_cpy( path, fd.result );
-    }
-    sl_free( &fd.files );
-    sl_free( &fd.dirs );
-    return answer == ID_OK;
+    return file_dlg_run( &dlg, &fd, path );
 }
 
 /* ------------------------------------------------------------------ */
@@ -631,7 +675,11 @@ int dlg_newproc( int kind, char *name )
     dlg.nctl = 5;
     dlg.focus = 1;
     dlg.help = kind == PK_SUB ? "d.newsub" : "d.newfunc";
-    if ( dlg_run( &dlg ) != ID_OK || buf[0] == 0 ) {
+    if ( dlg_run( &dlg ) != ID_OK ) {
+        return 0;
+    }
+    if ( buf[0] == 0 ) {
+        msg_box( "A name is needed.", MB_OK, 1 );  /* QBasic 1.1 says so, the box gone */
         return 0;
     }
     str_cpy( name, buf );
@@ -677,34 +725,39 @@ static int subs_activate( DLG *dlg, int ctl )
     int sel = dlg->ctl[1].sel;
     char text[120];
 
-    if ( dlg->ctl[ctl].type == CT_LIST ) {
-        return ID_OK;
+    if ( dlg->ctl[ctl].type == CT_LIST || dlg->ctl[ctl].id == ID_OK ) {
+        return ID_OK;                               /* the list's Enter, Edit in Active */
     }
-    if ( dlg->ctl[ctl].id == ID_NO ) {              /* Delete */
+    /* Delete, as QBasic 1.1's: the main module is the whole program,
+       put away as New does (the question about changes first); a SUB or
+       FUNCTION goes after a question with OK, Cancel and Help.  Either
+       way the box then starts again: the first entry chosen, the focus
+       on the list. */
+    if ( dlg->ctl[ctl].id == ID_NO ) {
         if ( sel == 0 ) {
-            msg_box( "The main module cannot be deleted.", MB_OK, 0 );
-            return 0;
-        }
-        str_cpy( text, "Delete " );
-        str_catn( text, ptext.texts[sel]->pname, sizeof( text ) );
-        str_catn( text, " and all of its lines?", sizeof( text ) );
-        if ( msg_box( text, MB_OKCANCEL, 0 ) == ID_OK ) {
-            int index;
-            for ( index = 0; index < 3; index++ ) {
-                if ( views[index].text == sel ) {
-                    view_show_text( &views[index], 0 );
-                } else if ( views[index].text > sel ) {
-                    views[index].text--;
+            app_unload();
+        } else if ( sel > 0 && sel < ptext.ntexts ) {
+            str_cpy( text, "Delete " );
+            str_catn( text, ptext.texts[sel]->pname, sizeof( text ) );
+            str_catn( text, " and all of its lines?", sizeof( text ) );
+            if ( msg_box( text, MB_OKCANCEL, 1 ) == ID_OK ) {
+                int index;
+                for ( index = 0; index < 3; index++ ) {
+                    if ( views[index].text == sel ) {
+                        view_show_text( &views[index], 0 );
+                    } else if ( views[index].text > sel ) {
+                        views[index].text--;
+                    }
                 }
+                prog_delete_proc( sel );
+                app_edited();
             }
-            prog_delete_proc( sel );
-            app_edited();
-            dlg->ctl[1].count = ptext.ntexts;
-            if ( dlg->ctl[1].sel >= ptext.ntexts ) {
-                dlg->ctl[1].sel = ptext.ntexts - 1;
-            }
-            subs_changed( dlg, 1 );
         }
+        dlg->ctl[1].count = ptext.ntexts;
+        dlg->ctl[1].sel = 0;
+        dlg->ctl[1].top = 0;
+        dlg->focus = 1;
+        subs_changed( dlg, 1 );
         return 0;
     }
     return 0;
@@ -717,14 +770,15 @@ int dlg_subs( void )
     int answer;
 
     mem_set( &dlg, 0, sizeof( dlg ) );
-    put( &ctl[0], CT_TEXT, 2, 2, 0, "Choose the part of the program to edit" );
+    /* QBasic 1.1's letters: C for the list, A for Edit in Active */
+    put( &ctl[0], CT_LABEL, 2, 2, 0, "&Choose the part of the program to edit" );
     put( &ctl[1], CT_LIST, 3, 2, 70, NULL );
     ctl[1].height = 11;
     ctl[1].columns = 3;
     ctl[1].count = ptext.ntexts;
     ctl[1].item = subs_item;
     put( &ctl[2], CT_TEXT, 14, 2, 0, subs_info );
-    button( &ctl[3], 16, 6, " Edit in Active ", ID_OK, 1 );
+    button( &ctl[3], 16, 6, " Edit in &Active ", ID_OK, 1 );
     button( &ctl[4], 16, 29, " &Delete ", ID_NO, 0 );
     button( &ctl[5], 16, 45, " Cancel ", ID_CANCEL, 0 );
     button( &ctl[6], 16, 60, " &Help ", ID_HELP, 0 );
@@ -1090,7 +1144,7 @@ static int find_press( DLG *dlg, int ctl )
     if ( id == ID_CANCEL ) {
         return ID_CANCEL;
     }
-    if ( find_text[0] == 0 ) {
+    if ( dlg->ctl[1].buf[0] == 0 ) {            /* nothing to look for: the box stays */
         return 0;
     }
     return id;
@@ -1119,33 +1173,37 @@ static void offer_word( char *out, unsigned int max )
     view_word_at( view, out, max );
 }
 
+/* The box works on copies, put back only by an answer other than Cancel:
+   Esc keeps none of what was typed or ticked (QBasic 1.1's). */
 int dlg_find( int change )
 {
     CTL ctl[11];
     DLG dlg;
-    int answer, count = 0;
-    char offer[128];
+    int answer, count = 0, case_box = match_case, whole_box = whole_word;
+    char what[sizeof( find_text )], to[sizeof( change_text )];
 
     mem_set( &dlg, 0, sizeof( dlg ) );
-    offer_word( offer, sizeof( offer ) );
-    if ( offer[0] ) {
-        str_cpy( find_text, offer );
+    offer_word( what, sizeof( what ) );
+    if ( what[0] == 0 ) {
+        str_cpy( what, find_text );
     }
-    put( &ctl[count++], CT_LABEL, 2, 2, 0, "Find &What:" );
+    str_cpy( to, change_text );
+    /* the letters QBasic 1.1's Find and Change have (W is Whole Word) */
+    put( &ctl[count++], CT_LABEL, 2, 2, 0, "&Find What:" );
     put( &ctl[count], CT_EDIT, 2, 14, change ? 41 : 42, NULL );
-    ctl[count].buf = find_text;
-    ctl[count++].max = sizeof( find_text );
+    ctl[count].buf = what;
+    ctl[count++].max = sizeof( what );
     if ( change ) {
-        put( &ctl[count++], CT_LABEL, 5, 2, 0, "&Change To:" );
+        put( &ctl[count++], CT_LABEL, 5, 2, 0, "Change &To:" );
         put( &ctl[count], CT_EDIT, 5, 14, 41, NULL );
-        ctl[count].buf = change_text;
-        ctl[count++].max = sizeof( change_text );
+        ctl[count].buf = to;
+        ctl[count++].max = sizeof( to );
         put( &ctl[count], CT_CHECK, 9, 5, 0, "&Match Upper/Lowercase" );
-        ctl[count++].value = &match_case;
+        ctl[count++].value = &case_box;
         put( &ctl[count], CT_CHECK, 9, 37, 0, "&Whole Word" );
-        ctl[count++].value = &whole_word;
+        ctl[count++].value = &whole_box;
         button( &ctl[count++], 12, 2, " Find and &Verify ", ID_YES, 1 );
-        button( &ctl[count++], 12, 22, " Change &All ", ID_NO, 0 );
+        button( &ctl[count++], 12, 22, " &Change All ", ID_NO, 0 );
         button( &ctl[count++], 12, 37, " Cancel ", ID_CANCEL, 0 );
         button( &ctl[count++], 12, 48, " &Help ", ID_HELP, 0 );
         dlg.title = "Change";
@@ -1157,9 +1215,9 @@ int dlg_find( int change )
         dlg.help = "d.change";
     } else {
         put( &ctl[count], CT_CHECK, 6, 5, 0, "&Match Upper/Lowercase" );
-        ctl[count++].value = &match_case;
+        ctl[count++].value = &case_box;
         put( &ctl[count], CT_CHECK, 6, 38, 0, "&Whole Word" );
-        ctl[count++].value = &whole_word;
+        ctl[count++].value = &whole_box;
         button( &ctl[count++], 9, 9, " OK ", ID_OK, 1 );
         button( &ctl[count++], 9, 24, " Cancel ", ID_CANCEL, 0 );
         button( &ctl[count++], 9, 42, " &Help ", ID_HELP, 0 );
@@ -1176,9 +1234,13 @@ int dlg_find( int change )
     dlg.focus = 1;
     dlg.activate = find_press;
     answer = dlg_run( &dlg );
-    if ( answer == ID_CANCEL || find_text[0] == 0 ) {
+    if ( answer == ID_CANCEL || what[0] == 0 ) {
         return 0;
     }
+    str_cpy( find_text, what );
+    str_cpy( change_text, to );
+    match_case = case_box;
+    whole_word = whole_box;
     have_find = 1;
     if ( !change ) {
         find_from_cursor();
@@ -1249,11 +1311,13 @@ void dlg_display( void )
     put( &ctl[5], CT_SAMPLE, 4, 11, 0, " Normal Text       " );
     put( &ctl[6], CT_SAMPLE, 6, 11, 0, " Current Statement " );
     put( &ctl[7], CT_SAMPLE, 8, 11, 0, " Breakpoint Lines  " );
-    put( &ctl[8], CT_LIST, 3, 31, 11, "&Foreground" );
+    /* the names over the lists a column right of the middle, as QBasic
+       1.1 has them (the space before each) */
+    put( &ctl[8], CT_LIST, 3, 31, 11, " &Foreground" );
     ctl[8].height = 10;
     ctl[8].count = 16;
     ctl[8].item = colour_item;
-    put( &ctl[9], CT_LIST, 3, 44, 11, "&Background" );
+    put( &ctl[9], CT_LIST, 3, 44, 11, " &Background" );
     ctl[9].height = 10;
     ctl[9].count = 8;
     ctl[9].item = colour_item;

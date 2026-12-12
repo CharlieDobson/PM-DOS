@@ -287,7 +287,8 @@ void app_draw( void )
 {
     int index;
 
-    menu_draw_bar( -1, key_alt_held(), 0 );
+    /* Alt shows the bar's letters, but not under a box (QBasic 1.1's) */
+    menu_draw_bar( -1, key_alt_held() && ui_depth() == 0, 0 );
     if ( help_shown() && !(maximized && active < 3) ) {
         help_draw( active == 3 );
     }
@@ -417,6 +418,17 @@ static void new_program( void )
     prog_clear();
     names_reset();
     program_changed_whole();
+}
+
+/* the program put away as File New does, the question about its changes
+   first (SUBs' Delete on the main module): -> 0 if that was cancelled */
+int app_unload( void )
+{
+    if ( !ask_save() ) {
+        return 0;
+    }
+    new_program();
+    return 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1403,9 +1415,7 @@ void app_command( int cmd )
     }
     switch ( cmd ) {
     case CMD_NEW:
-        if ( ask_save() ) {
-            new_program();
-        }
+        app_unload();
         break;
     case CMD_OPEN:
         /* QBasic 1.1's order: the file chosen first; one that is not

@@ -41658,3 +41658,39 @@ the tested mirror's; RUNTESTS -All 134 x 7 with no baseline moved;
 NLSTESTS all rows ok.  The VM: HD16 patched (QBASIC.EXE; a copy booted
 headless: CHKDSK clean), HD32 and PMDOS2 copied, backups
 .bak-20261212-0358.
+
+  QBASIC'S DIALOG KEYS, measured on QBasic 1.1 the same way (LIB2.TXT
+"QBASIC'S DIALOG KEYS"), every key in every box and dialog:
+  - On a button the arrows, Home and End do nothing (Tab goes on).  A
+check box takes the X with Up or Left, loses it with Down or Right, and
+Space turns it over.  Option buttons go round their group (Down on the
+last is the first).
+  - Lists: in one column Left and Right are Up and Down; Open's and
+Save As's lists start with nothing chosen, and the first arrow chooses
+the first entry; a letter whose entry is out of sight brings it to the
+top; a one-column list always shows its scroll bar; an empty list is no
+Tab stop.
+  - Fields: Right goes on past the end of the text, a letter typed out
+there comes after spaces, and Backspace and Del there do nothing.
+  - Hot letters as QBasic's in every box (Find What F, Change To T,
+Change All C, SUBs C and A); plain letters act as hot keys outside
+fields and lists; Alt no longer lights the menu bar's letters under a
+box.
+  - Esc keeps nothing: Find and Change work on copies, and Open and
+Save As go back to the directory they started in.  A directory chosen
+in the list goes into the name field as "SUB1\" or "SUB1\*.BAS"; after
+another directory the field shows "*.BAS" and has the focus.
+  - SUBs: Edit in Active works (it did nothing); Delete on the module
+puts the whole program away as File New does, the question about
+changes first; the focus goes back to the list.  New SUB with no name
+closes and says "A name is needed."
+  734 of 751 readings match (284 before).  The 17 left are no key: the
+help box and the save-changes question use the clone's own words, so
+their size differs, and End in a directory list finds PM-DOS's extra
+drive D:.
+  DELIVERED: QBASIC.EXE 307,012 (QBRUN unchanged); BIN byte for byte
+the tested mirror's.  RUNTESTS -All -Update moved RMTEST's free space
+only (one cluster, QBASIC.EXE's size), then a plain -All: 134 x 7.
+NLSTESTS all rows ok.  The VM: HD16 patched (QBASIC.EXE; a copy booted
+headless: CHKDSK clean), HD32 and PMDOS2 copied, backups
+.bak-20261212-0525.

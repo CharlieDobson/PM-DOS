@@ -473,6 +473,12 @@ void ui_pop( void )
     }
 }
 
+/* the boxes up: the menu bar shows its letters for Alt only with none */
+int ui_depth( void )
+{
+    return depth;
+}
+
 void ui_redraw( void )
 {
     int index;
@@ -504,8 +510,12 @@ static void draw_edit( DLG *dlg, CTL *ctl, int focus )
     int row = dlg->top + ctl->row, col = dlg->left + ctl->col;
     int len = (int)str_len( ctl->buf );
 
-    if ( ctl->caret > len ) {
-        ctl->caret = len;
+    /* the caret may stand past the end of the text (edit_key) */
+    if ( ctl->caret > ctl->max - 1 ) {
+        ctl->caret = ctl->max > 0 ? ctl->max - 1 : 0;
+    }
+    if ( ctl->caret < 0 ) {
+        ctl->caret = 0;
     }
     if ( ctl->caret < ctl->scroll ) {
         ctl->scroll = ctl->caret;
@@ -538,29 +548,46 @@ static int list_colw( CTL *ctl )
     return ctl->columns > 1 ? (ctl->width - 2) / ctl->columns : ctl->width - 2;
 }
 
+/* The thumb's place on a one-column list's bar of "track" cells: by the
+   first entry shown, as QBasic 1.1's (at the top while all of the list
+   fits). */
+static int list_thumb( CTL *ctl, int track )
+{
+    int rows = list_rows( ctl );
+
+    if ( track < 1 || ctl->count <= rows ) {
+        return 0;
+    }
+    return ctl->top * (track - 1) / (ctl->count - rows);
+}
+
 static void draw_list( DLG *dlg, CTL *ctl, int focus )
 {
     int top = dlg->top + ctl->row, left = dlg->left + ctl->col;
     int rows = list_rows( ctl ), cols = ctl->columns > 1 ? ctl->columns : 1;
-    int colw = list_colw( ctl ), index, item, c, len, thumb, track;
+    int colw = list_colw( ctl ), index, item, c, len, track;
     const char *text;
 
     scr_box( top, left, top + ctl->height - 1, left + ctl->width - 1, pal.menu );
+    /* sel -1: nothing chosen yet (the Open and Save As lists) */
     if ( ctl->sel >= ctl->count ) {
-        ctl->sel = ctl->count ? ctl->count - 1 : 0;
+        ctl->sel = ctl->count - 1;
     }
-    if ( ctl->sel < 0 ) {
-        ctl->sel = 0;
+    if ( ctl->sel < -1 ) {
+        ctl->sel = -1;
+    }
+    if ( ctl->top < 0 ) {
+        ctl->top = 0;
     }
     /* the first entry shown keeps the chosen one in sight */
-    if ( cols == 1 ) {
+    if ( ctl->sel >= 0 && cols == 1 ) {
         if ( ctl->sel < ctl->top ) {
             ctl->top = ctl->sel;
         }
         if ( ctl->sel >= ctl->top + rows ) {
             ctl->top = ctl->sel - rows + 1;
         }
-    } else {
+    } else if ( ctl->sel >= 0 ) {
         if ( ctl->sel < ctl->top ) {
             ctl->top = ctl->sel / rows * rows;
         }
@@ -589,28 +616,29 @@ static void draw_list( DLG *dlg, CTL *ctl, int focus )
             }
         }
     }
-    if ( cols == 1 && ctl->count > rows ) {
-        /* the scroll bar stands in the right-hand border */
+    if ( focus && ctl->sel < 0 ) {
+        scr_cursor( top + 1, left + 2, CUR_LINE );  /* on the first entry shown */
+    }
+    if ( cols == 1 ) {
+        /* the scroll bar stands in the right-hand border, the list long
+           or short (QBasic 1.1's) */
         track = rows - 2;
         scr_ch( top + 1, left + ctl->width - 1, 0x18, pal.scroll );
-        scr_fill( top + 1, left + ctl->width - 1, 0, 0, pal.scroll );
         for ( index = 0; index < track; index++ ) {
             scr_ch( top + 2 + index, left + ctl->width - 1, 0xB0, pal.scroll );
         }
         scr_ch( top + rows, left + ctl->width - 1, 0x19, pal.scroll );
         if ( track > 0 ) {
-            thumb = ctl->count > 1 ? ctl->sel * (track - 1) / (ctl->count - 1) : 0;
-            scr_ch( top + 2 + thumb, left + ctl->width - 1, ' ', pal.thumb );
+            scr_ch( top + 2 + list_thumb( ctl, track ), left + ctl->width - 1, ' ', pal.thumb );
         }
-    } else if ( cols > 1 ) {
+    } else {
         /* ...and a list in columns has it in the bottom border */
         int bottom = top + ctl->height - 1, width = ctl->width - 4, pages;
         scr_ch( bottom, left + 1, 0x1B, pal.scroll );
         scr_fill( bottom, left + 2, width, 0xB0, pal.scroll );
         scr_ch( bottom, left + ctl->width - 2, 0x1A, pal.scroll );
         pages = ctl->count > 0 ? (ctl->count - 1) / rows : 0;
-        thumb = pages > 0 ? (ctl->top / rows) * (width - 1) / pages : 0;
-        scr_ch( bottom, left + 2 + thumb, ' ', pal.thumb );
+        scr_ch( bottom, left + 2 + (pages > 0 ? (ctl->top / rows) * (width - 1) / pages : 0), ' ', pal.thumb );
     }
     if ( ctl->text ) {
         len = scr_hotlen( ctl->text );
@@ -736,6 +764,15 @@ static int default_button( DLG *dlg )
     return -1;
 }
 
+/* a field as the focus comes to it, or as new text is put in it: the
+   text all chosen (a key typed replaces it), the caret at its end */
+void dlg_edit_fresh( CTL *ctl )
+{
+    ctl->fresh = 1;
+    ctl->caret = (int)str_len( ctl->buf );
+    ctl->scroll = 0;
+}
+
 static void move_focus( DLG *dlg, int step )
 {
     int index = dlg->focus, tries;
@@ -750,10 +787,12 @@ static void move_focus( DLG *dlg, int step )
         if ( ctl->type == CT_RADIO && *ctl->value != ctl->id ) {
             continue;
         }
+        if ( ctl->type == CT_LIST && ctl->count == 0 ) {
+            continue;                           /* an empty list is passed by (Open's Files) */
+        }
         dlg->focus = index;
         if ( ctl->type == CT_EDIT ) {
-            ctl->fresh = 1;
-            ctl->caret = (int)str_len( ctl->buf );
+            dlg_edit_fresh( ctl );
         }
         return;
     }
@@ -782,8 +821,7 @@ static int hot_jump( DLG *dlg, int letter )
         dlg->focus = target;
         ctl = &dlg->ctl[target];
         if ( ctl->type == CT_EDIT ) {
-            ctl->fresh = 1;
-            ctl->caret = (int)str_len( ctl->buf );
+            dlg_edit_fresh( ctl );
         } else if ( ctl->type == CT_CHECK ) {
             *ctl->value = !*ctl->value;
             if ( dlg->changed ) {
@@ -802,9 +840,12 @@ static int hot_jump( DLG *dlg, int letter )
     return 0;
 }
 
+/* QBasic 1.1's fields: Right goes on past the end of the text (as far as
+   the field holds), a letter typed out there is put after spaces, and
+   Backspace and Del out there do nothing. */
 static int edit_key( DLG *dlg, CTL *ctl, int key )
 {
-    int len = (int)str_len( ctl->buf );
+    int len = (int)str_len( ctl->buf ), before;
 
     switch ( key ) {
     case K_LEFT:
@@ -815,7 +856,7 @@ static int edit_key( DLG *dlg, CTL *ctl, int key )
         return 1;
     case K_RIGHT:
         ctl->fresh = 0;
-        if ( ctl->caret < len ) {
+        if ( ctl->caret < ctl->max - 1 ) {
             ctl->caret++;
         }
         return 1;
@@ -831,7 +872,7 @@ static int edit_key( DLG *dlg, CTL *ctl, int key )
         if ( ctl->fresh ) {
             ctl->buf[0] = 0;
             ctl->caret = 0;
-        } else if ( ctl->caret > 0 ) {
+        } else if ( ctl->caret > 0 && ctl->caret <= len ) {
             mem_cpy( ctl->buf + ctl->caret - 1, ctl->buf + ctl->caret, (unsigned int)(len - ctl->caret + 1) );
             ctl->caret--;
         }
@@ -860,7 +901,13 @@ static int edit_key( DLG *dlg, CTL *ctl, int key )
             len = 0;
         }
         ctl->fresh = 0;
-        if ( len < ctl->max - 1 ) {
+        before = len > ctl->caret ? len : ctl->caret;   /* the text's length, spaces put up to the caret */
+        if ( before < ctl->max - 1 ) {
+            if ( ctl->caret > len ) {
+                mem_set( ctl->buf + len, ' ', (unsigned int)(ctl->caret - len) );
+                ctl->buf[ctl->caret] = 0;
+                len = ctl->caret;
+            }
             mem_cpy( ctl->buf + ctl->caret + 1, ctl->buf + ctl->caret, (unsigned int)(len - ctl->caret + 1) );
             ctl->buf[ctl->caret++] = (char)key;
         }
@@ -872,35 +919,44 @@ static int edit_key( DLG *dlg, CTL *ctl, int key )
     return 0;
 }
 
+/* QBasic 1.1's lists: Left and Right are Up and Down in one column and
+   go a column at a time in more; with nothing chosen yet (sel -1) the
+   first arrow chooses the first entry shown and goes no further. */
 static int list_key( DLG *dlg, CTL *ctl, int key )
 {
     int rows = list_rows( ctl ), old = ctl->sel, index, letter;
+    int step = ctl->columns > 1 ? rows : 1;
 
+    if ( ctl->count == 0 ) {
+        return key == K_UP || key == K_DOWN || key == K_LEFT || key == K_RIGHT
+               || key == K_PGUP || key == K_PGDN || key == K_HOME || key == K_END;
+    }
+    if ( ctl->sel < 0 && (key == K_UP || key == K_DOWN || key == K_LEFT || key == K_RIGHT) ) {
+        ctl->sel = ctl->top < ctl->count ? ctl->top : 0;
+        if ( dlg->changed ) {
+            dlg->changed( dlg, (int)(ctl - dlg->ctl) );
+        }
+        return 1;
+    }
+    if ( ctl->sel < 0 && (key == K_PGUP || key == K_PGDN) ) {
+        ctl->sel = 0;
+    }
     switch ( key ) {
-    case K_UP:   ctl->sel--;         break;
-    case K_DOWN: ctl->sel++;         break;
-    case K_LEFT:
-        if ( ctl->columns <= 1 ) {
-            return 0;
-        }
-        ctl->sel -= rows;
-        break;
-    case K_RIGHT:
-        if ( ctl->columns <= 1 ) {
-            return 0;
-        }
-        ctl->sel += rows;
-        break;
-    case K_PGUP: ctl->sel -= rows - 1; break;
-    case K_PGDN: ctl->sel += rows - 1; break;
-    case K_HOME: ctl->sel = 0;       break;
-    case K_END:  ctl->sel = ctl->count - 1; break;
+    case K_UP:    ctl->sel--;              break;
+    case K_DOWN:  ctl->sel++;              break;
+    case K_LEFT:  ctl->sel -= step;        break;
+    case K_RIGHT: ctl->sel += step;        break;
+    case K_PGUP:  ctl->sel -= rows - 1;    break;
+    case K_PGDN:  ctl->sel += rows - 1;    break;
+    case K_HOME:  ctl->sel = 0;            break;
+    case K_END:   ctl->sel = ctl->count - 1; break;
     default:
-        if ( key < ' ' || key >= 0x100 || ctl->count == 0 ) {
+        if ( key < ' ' || key >= 0x100 ) {
             return 0;
         }
         letter = ch_upper( key );
         for ( index = 1; index <= ctl->count; index++ ) {
+            /* from the one after the chosen entry, or from the first */
             int at = (ctl->sel + index) % ctl->count;
             const char *text = ctl->item( dlg, at );
             while ( *text == ' ' ) {
@@ -909,6 +965,15 @@ static int list_key( DLG *dlg, CTL *ctl, int key )
             if ( ch_upper( text[0] ) == letter
                  || (text[0] == '[' && ch_upper( text[1] ) == letter) ) {
                 ctl->sel = at;
+                /* one out of sight comes to the top of a one-column
+                   list, as far as the list goes (QBasic 1.1's Display:
+                   B from White shows Gray to BrWhite, BrBlue second) */
+                if ( ctl->columns <= 1 && (at < ctl->top || at >= ctl->top + rows) ) {
+                    ctl->top = at < ctl->count - rows ? at : ctl->count - rows;
+                    if ( ctl->top < 0 ) {
+                        ctl->top = 0;
+                    }
+                }
                 break;
             }
         }
@@ -917,8 +982,8 @@ static int list_key( DLG *dlg, CTL *ctl, int key )
     if ( ctl->sel >= ctl->count ) {
         ctl->sel = ctl->count - 1;
     }
-    if ( ctl->sel < 0 ) {
-        ctl->sel = 0;
+    if ( ctl->sel < 0 && old >= 0 ) {
+        ctl->sel = 0;                           /* a letter that is on no entry leaves none chosen */
     }
     if ( (ctl->sel != old || key == K_DOWN || key == K_UP) && dlg->changed ) {
         dlg->changed( dlg, (int)(ctl - dlg->ctl) );
@@ -926,17 +991,29 @@ static int list_key( DLG *dlg, CTL *ctl, int key )
     return 1;
 }
 
+static int same_group( DLG *dlg, int index, CTL *ctl )
+{
+    return index >= 0 && index < dlg->nctl && dlg->ctl[index].type == CT_RADIO
+           && dlg->ctl[index].value == ctl->value;
+}
+
+/* the next or the one before in a group of option buttons, chosen as the
+   focus goes to it; past either end of the group is the other end
+   (QBasic 1.1's Print: Down on the last is the first) */
 static int radio_step( DLG *dlg, CTL *ctl, int step )
 {
     int index = (int)(ctl - dlg->ctl) + step;
 
-    if ( index >= 0 && index < dlg->nctl && dlg->ctl[index].type == CT_RADIO
-         && dlg->ctl[index].value == ctl->value ) {
-        *ctl->value = dlg->ctl[index].id;
-        dlg->focus = index;
-        if ( dlg->changed ) {
-            dlg->changed( dlg, index );
+    if ( !same_group( dlg, index, ctl ) ) {
+        index = (int)(ctl - dlg->ctl);
+        while ( same_group( dlg, index - step, ctl ) ) {
+            index -= step;
         }
+    }
+    *ctl->value = dlg->ctl[index].id;
+    dlg->focus = index;
+    if ( dlg->changed ) {
+        dlg->changed( dlg, index );
     }
     return 1;
 }
@@ -1019,14 +1096,13 @@ static int list_mouse( DLG *dlg, CTL *ctl, int dbl )
     int top = dlg->top + ctl->row, left = dlg->left + ctl->col;
     int rows = list_rows( ctl ), item, colw = list_colw( ctl );
 
-    if ( ctl->columns <= 1 && mouse.col == left + ctl->width - 1 && ctl->count > rows ) {
+    if ( ctl->columns <= 1 && mouse.col == left + ctl->width - 1 ) {
         if ( mouse.row == top + 1 ) {
             list_key( dlg, ctl, K_UP );
         } else if ( mouse.row == top + rows ) {
             list_key( dlg, ctl, K_DOWN );
         } else if ( mouse.row > top + 1 && mouse.row < top + rows ) {
-            list_key( dlg, ctl, mouse.row - top - 2 < (ctl->sel * (rows - 3)) / (ctl->count - 1)
-                      ? K_PGUP : K_PGDN );
+            list_key( dlg, ctl, mouse.row - top - 2 < list_thumb( ctl, rows - 2 ) ? K_PGUP : K_PGDN );
         }
         return 0;
     }
@@ -1077,8 +1153,7 @@ static int dlg_mouse( DLG *dlg, int *armed )
         }
         dlg->focus = target;
         if ( dlg->ctl[target].type == CT_EDIT ) {
-            dlg->ctl[target].fresh = 1;
-            dlg->ctl[target].caret = (int)str_len( dlg->ctl[target].buf );
+            dlg_edit_fresh( &dlg->ctl[target] );
         }
         return 0;
     }
@@ -1144,8 +1219,7 @@ int dlg_run( DLG *dlg )
         move_focus( dlg, 1 );
     }
     if ( dlg->ctl[dlg->focus].type == CT_EDIT ) {
-        dlg->ctl[dlg->focus].fresh = 1;
-        dlg->ctl[dlg->focus].caret = (int)str_len( dlg->ctl[dlg->focus].buf );
+        dlg_edit_fresh( &dlg->ctl[dlg->focus] );
     }
     ui_push( dlg );
     while ( answer == 0 ) {
@@ -1211,23 +1285,24 @@ int dlg_run( DLG *dlg )
                 continue;
             }
         }
+        /* QBasic 1.1's check box: Space turns it over, Up or Left puts
+           the X in, Down or Right takes it out */
+        if ( ctl->type == CT_CHECK
+             && (key == ' ' || key == K_UP || key == K_LEFT || key == K_DOWN || key == K_RIGHT) ) {
+            *ctl->value = key == ' ' ? !*ctl->value : (key == K_UP || key == K_LEFT);
+            if ( dlg->changed ) {
+                dlg->changed( dlg, dlg->focus );
+            }
+            continue;
+        }
         if ( key == ' ' ) {
-            if ( ctl->type == CT_CHECK ) {
-                *ctl->value = !*ctl->value;
-                if ( dlg->changed ) {
-                    dlg->changed( dlg, dlg->focus );
-                }
-            } else if ( ctl->type == CT_BUTTON ) {
+            if ( ctl->type == CT_BUTTON ) {
                 answer = press( dlg, dlg->focus );
             }
             continue;
         }
-        if ( ctl->type == CT_BUTTON && (key == K_LEFT || key == K_UP) ) {
-            move_focus( dlg, -1 );
-            continue;
-        }
-        if ( ctl->type == CT_BUTTON && (key == K_RIGHT || key == K_DOWN) ) {
-            move_focus( dlg, 1 );
+        /* the arrows, Home and End do nothing on a button (Tab goes on) */
+        if ( key == K_LEFT || key == K_RIGHT || key == K_UP || key == K_DOWN || key == K_HOME || key == K_END ) {
             continue;
         }
         letter = key_alt_letter( key );
