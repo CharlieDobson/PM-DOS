@@ -805,18 +805,27 @@ static int status_word( const char *word, int col )
     return 0;
 }
 
+/* the menus, and the command chosen there - its menu's title lit on the
+   bar until the command is done, as in 6.22 (UI_BAR_HOLD) */
+static void menu_command( int key )
+{
+    int cmd = menu_run( key );
+
+    if ( cmd ) {
+        app_command( cmd );
+        menu_release();
+    }
+}
+
 static void app_mouse( void )
 {
-    int part, cmd;
+    int part;
 
     if ( mouse.kind != ME_DOWN && mouse.kind != ME_DOUBLE ) {
         return;                             /* nothing was pressed here */
     }
     if ( mouse.row == 0 ) {
-        cmd = menu_run( K_MOUSE );
-        if ( cmd ) {
-            app_command( cmd );
-        }
+        menu_command( K_MOUSE );
         return;
     }
     if ( mouse.row == scr_rows - 1 ) {
@@ -845,7 +854,7 @@ static void app_mouse( void )
 
 static void global_key( int key )
 {
-    int cmd, letter;
+    int letter;
 
     if ( key == K_MOUSE ) {
         app_mouse();
@@ -865,10 +874,7 @@ static void global_key( int key )
         return;
     }
     if ( key == K_F10 || key == K_ALTTAP || letter ) {
-        cmd = menu_run( key );
-        if ( cmd ) {
-            app_command( cmd );
-        }
+        menu_command( key );
         return;
     }
     switch ( key ) {

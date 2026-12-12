@@ -2,13 +2,15 @@
  * UI.C - HELP's menus and its ui_look.  The menu bar, the menus,
  * dialog boxes and message boxes are CMD\LIB\UI.C's (UI.H), EDIT's
  * machinery shared with EDIT, PMD and DOSSHELL.  HELP's way, as the
- * original has it: the Help menu at the right-hand end of the bar, the
- * bar's access keys unlit while a menu is pulled down, a pull-down a
- * column nearer its title, "F1=Help" before each menu hint, dialogs with
- * double-line frames, the button Enter presses showing it in its < >
- * alone, a rule above a message box's buttons, and F1 on a menu item or
- * in a dialog
- * showing that item's or dialog's help topic in a box (help_show).
+ * original has it: the bar's first title in column 3 and the Help menu
+ * at the right-hand end, the bar's access keys unlit while a menu is
+ * pulled down, the cursor hidden in the corner while the bar is active,
+ * a command's menu title lit while its boxes are up, "F1=Help" before
+ * each menu hint, dialogs with double-line frames, a frame round each
+ * entry field, the button Enter presses showing it in its < > alone, a
+ * rule above a message box's buttons and the buttons 8 wide, and F1 on
+ * a menu item or in a dialog showing that item's or dialog's help topic
+ * in a box (help_show).
  * The keys in a dialog are the original's, which are QBasic 1.1's (MS-DOS
  * 6's HELP is QBASIC /QHELP), measured on 6.22: the arrows, Home and End
  * do nothing on a button; Up or Left puts a check box's X in, Down or
@@ -25,6 +27,7 @@
 
 static const MITEM file_items[] = {
     { "&Print...",   "",   CMD_PRINT,  "Prints the topic shown",            CTX_PRINT_CMD },
+    { NULL,          NULL, 0,          NULL,                                NULL },
     { "E&xit",       "",   CMD_EXIT,   "Leaves PM-DOS Help",                CTX_EXIT_CMD }
 };
 
@@ -35,13 +38,15 @@ static const MITEM search_items[] = {
 
 static const MITEM help_items[] = {
     { "&How to Use PM-DOS Help", "", CMD_HOWTO, "How to find your way round PM-DOS Help", CTX_HOWTO_CMD },
+    { NULL,                      NULL, 0,       NULL,                                     NULL },
     { "&About...",               "", CMD_ABOUT, "The version of PM-DOS Help",             CTX_ABOUT_CMD }
 };
 
+/* the Search and Help pull-downs 28 columns wide, as 6.22's are */
 static const MENU menus[] = {
-    { "&File",   file_items,   sizeof( file_items ) / sizeof( MITEM ),   CTX_MENU_FILE },
-    { "&Search", search_items, sizeof( search_items ) / sizeof( MITEM ), CTX_MENU_SEARCH },
-    { "&Help",   help_items,   sizeof( help_items ) / sizeof( MITEM ),   CTX_MENU_HELP }
+    { "&File",   file_items,   sizeof( file_items ) / sizeof( MITEM ),   CTX_MENU_FILE,   0 },
+    { "&Search", search_items, sizeof( search_items ) / sizeof( MITEM ), CTX_MENU_SEARCH, 28 },
+    { "&Help",   help_items,   sizeof( help_items ) / sizeof( MITEM ),   CTX_MENU_HELP,   28 }
 };
 #define NMENUS  (int)(sizeof( menus ) / sizeof( MENU ))
 
@@ -68,8 +73,9 @@ static void dialog_help( DLG *dlg )
 }
 
 const UISTYLE ui_look = {
-    UI_HELP_RIGHT | UI_PULL_AT_TITLE | UI_BAR_HOT_OFF | UI_FRAME2 | UI_BUTTON_ENDS | UI_MSG_RULE
-    | UI_BUTTON_STILL | UI_ARROWS_MARK | UI_RADIO_ROUND | UI_LIST_SIDEWAYS | UI_FIELD_PAST | UI_HOT_ALT,
+    UI_HELP_RIGHT | UI_BAR_HOT_OFF | UI_FRAME2 | UI_BUTTON_ENDS | UI_MSG_RULE
+    | UI_BUTTON_STILL | UI_ARROWS_MARK | UI_RADIO_ROUND | UI_LIST_SIDEWAYS | UI_FIELD_PAST | UI_HOT_ALT
+    | UI_BAR_INSET | UI_BAR_HOLD | UI_BAR_HOME | UI_FIELD_BOX | UI_MSG_WIDE,
     menus, NMENUS, 0,
     "F1=Help   Enter=Execute   Esc=Cancel   Tab=Next Field   Arrow=Next Item",
     { &pal.menu, &pal.menu_hot, &pal.menu_sel, &pal.menu_sel_hot, &pal.menu_off,

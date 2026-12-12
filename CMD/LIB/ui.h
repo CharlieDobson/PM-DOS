@@ -32,10 +32,14 @@ typedef struct {
     const MITEM *items;
     int          count;
     const char  *help;          /* what F1 shows (UISTYLE's menu_help) */
+    int          width;         /* the pull-down's columns, frame and all,
+                                   when more than its items need; 0: as
+                                   many as they need */
 } MENU;
 
 void  menu_draw_bar( int selected, int show_hot );
 int   menu_run( int key );          /* F10, Alt, Alt+letter -> a command or 0 */
+void  menu_release( void );         /* UI_BAR_HOLD: the command is done */
 
 /* ------------------------------------------------------------------ */
 /* dialogs                                                             */
@@ -48,7 +52,10 @@ enum { CT_LABEL, CT_EDIT, CT_CHECK, CT_RADIO, CT_LIST, CT_BUTTON, CT_TEXT,
 struct DLG;
 typedef struct CTL {
     int   type;
-    int   row, col, width, height;
+    int   row, col, width, height;  /* a button's width: 0 for its label and a
+                                       blank each side between the < >, or
+                                       the < > that far apart, the label in
+                                       the middle */
     const char *text;       /* with '&' before the access key */
     int   id;               /* a button's answer, or a control's name */
     char *buf;              /* CT_EDIT */
@@ -56,10 +63,11 @@ typedef struct CTL {
     int  *value;            /* CT_CHECK and CT_RADIO: *value, CT_RADIO: == id;
                                CT_EDIT, when set: the field is the own field
                                of the option of this group with its id - the
-                               group's stop while that option is chosen */
+                               group's stop while that option is chosen, its
+                               label greyed while the option is not */
     int   count;            /* CT_LIST */
     const char *(*item)( struct DLG *dlg, int index );
-    int   sel, top;
+    int   sel, top;         /* sel -1: no entry chosen yet */
     int   is_default;       /* CT_BUTTON: Enter presses it */
     /* CT_LIST: what a typed letter looks at, when not what "item" shows */
     const char *(*match)( struct DLG *dlg, int index );
@@ -86,6 +94,7 @@ typedef struct DLG {
     void (*changed)( struct DLG *dlg, int ctl );
     int  (*activate)( struct DLG *dlg, int ctl );
     int   lit;              /* UI_HOT_ALT: the letters are lit (dlg_run's) */
+    int   entered;          /* Enter's press is being answered (dlg_run's) */
 } DLG;
 
 int   dlg_run( DLG *dlg );
@@ -127,7 +136,8 @@ int   ui_msg( const char *line1, const char *line2, int buttons, int help,
 #define UI_FRAME2        0x008  /* a dialog's frame is a double line */
 #define UI_BUTTON_ENDS   0x010  /* the button Enter presses (the one with the
                                    focus, or the default) shows it in its
-                                   < > alone */
+                                   < > alone - and under a box that Enter
+                                   opened, the default does, as in 6.22 */
 #define UI_MSG_RULE      0x020  /* a line across a message box, over its buttons */
 #define UI_ARROWS_CHECKS 0x040  /* the arrows walk check boxes, as Tab does */
 #define UI_SPACE_PICKS   0x080  /* Space on a list is the list's activate */
@@ -151,6 +161,25 @@ int   ui_msg( const char *line1, const char *line2, int buttons, int help,
                                    Alt+letter that opened it, until it
                                    closes; the bar's not at all while a
                                    dialog is up */
+/* DOS 7's EDIT's dialog keys: */
+#define UI_ARROWS_PLACE  0x8000 /* the arrows go by where the controls are:
+                                   Up and Down to the nearest control above
+                                   or below that shares a column, Left and
+                                   Right along a row of buttons or option
+                                   buttons and between lists side by side;
+                                   a list keeps Up and Down, a field Left
+                                   and Right, and Home and End do nothing
+                                   elsewhere */
+/* MS-DOS 6.22's HELP's look, and DOS 7's EDIT's: */
+#define UI_BAR_INSET     0x10000    /* the first title a column further in */
+#define UI_BAR_HOLD      0x20000    /* a command's title stays lit until
+                                       menu_release, while its boxes are up */
+#define UI_BAR_HOME      0x40000    /* the hidden cursor at 0,0 while the bar
+                                       is active */
+#define UI_BAR_CARET     0x80000    /* ...or on the title lit, or the item */
+#define UI_FIELD_BOX     0x100000   /* a frame round each entry field */
+#define UI_MSG_WIDE      0x200000   /* a message box's buttons 8 wide or more,
+                                       3 apart, 2 in from the sides */
 
 /* a scroll bar's parts (UISTYLE's sbar_hit) */
 enum { SB_NONE, SB_UP, SB_DOWN, SB_PGUP, SB_PGDN, SB_THUMB };
