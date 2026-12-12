@@ -1112,13 +1112,29 @@ static int dlg_mouse( DLG *dlg, int *armed )
     return 0;
 }
 
+/* The row a box's top goes on.  QBasic 1.1 lays its boxes out for 25
+   lines - a dialog on a row of its own, or in the middle ("top25" 0) -
+   and on a taller screen moves every one of them down by half the rows
+   there are more (measured: each 12 rows lower on 50 lines than on 25,
+   the boxes tied to the foot of the screen apart). */
+int dlg_top( int top25, int rows )
+{
+    int extra = scr_rows > 25 ? (scr_rows - 25) / 2 : 0;
+
+    if ( top25 == 0 ) {
+        top25 = rows < 25 ? (25 - rows) / 2 : 1;
+    }
+    return top25 + extra;
+}
+
 int dlg_run( DLG *dlg )
 {
     int key, answer = 0, index, letter, armed = -1;
     CTL *ctl;
 
-    if ( dlg->top == 0 ) {
-        dlg->top = (scr_rows - dlg->rows) / 2;
+    if ( !dlg->placed ) {
+        dlg->top = dlg_top( dlg->top, dlg->rows );
+        dlg->placed = 1;
     }
     if ( dlg->left == 0 ) {
         dlg->left = (scr_cols - dlg->cols) / 2;
@@ -1234,6 +1250,9 @@ int dlg_run( DLG *dlg )
 /* message boxes                                                       */
 /* ------------------------------------------------------------------ */
 
+/* the screen row of the line the next message box is about, or -1 */
+int msg_about_row = -1;
+
 /* QBasic's: seven rows with the words in the middle one (a row more for
    each line more), a line, and the buttons centred under it */
 int msg_box_lines( const char *const *lines, int count, int buttons, int help )
@@ -1303,18 +1322,17 @@ int msg_box_lines( const char *const *lines, int count, int buttons, int help )
         col += scr_hotlen( labels[index] ) + 5;
     }
     dlg.rows = 6 + count;
-    /* off the line the cursor is on, which the message is about */
-    {
-        int crow, ccol, kind;
-        scr_cursor_get( &crow, &ccol, &kind );
-        dlg.top = (scr_rows - dlg.rows) / 2;
-        if ( kind != CUR_HIDE && crow >= dlg.top && crow <= dlg.top + dlg.rows ) {
-            dlg.top = crow + 2 + dlg.rows < scr_rows - 1 ? crow + 2 : crow - dlg.rows - 1;
-            if ( dlg.top < 1 ) {
-                dlg.top = 1;
-            }
-        }
+    /* In the middle, as QBasic 1.1 puts every message (dlg_top); an
+       error about a line (msg_about_row: a syntax error, a run-time
+       error) that the box would cover goes to the foot of the screen
+       instead, its bottom just above the status line - measured, the
+       line on any of the box's own rows and no other. */
+    dlg.top = dlg_top( 0, dlg.rows );
+    if ( msg_about_row >= dlg.top && msg_about_row < dlg.top + dlg.rows ) {
+        dlg.top = scr_rows - 1 - dlg.rows;
     }
+    msg_about_row = -1;
+    dlg.placed = 1;
     dlg.cols = width;
     dlg.sep = 3 + count;
     dlg.ctl = ctl;

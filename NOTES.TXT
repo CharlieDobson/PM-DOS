@@ -41629,4 +41629,32 @@ RMTEST and CACHETST moved; a full -All -Update, then a plain -All: 134
 x 7.  NLSTESTS all rows ok.  The VM: HD16 patched in place by name (11
 programs; Charlie's CONFIG.SYS and AUTOEXEC.BAT untouched; a copy booted
 headless: CHKDSK clean, TREE, XCOPY, DELTREE, MODE), HD32 and the PMDOS
-floppies copied, backups .bak-20261212-0300.
+floppies copied, backups .bak-20261212-0300.  Committed as a939028 and
+pushed.
+
+  QBASIC'S BOXES, measured on QBasic 1.1 (LIB2.TXT "QBASIC'S BOXES";
+Charlie: "clone QBASIC 1.1"), every row of a 25- and a 50-line screen:
+  - Every box is laid out for 25 lines and moved down by half the extra
+rows on a taller screen (12 on 50 lines); the clone's dialogs sat 12
+rows too high there.  (QBasic on a VGA puts a 43-line start on 50
+lines, as the clone does; a 43-line editor needs an EGA and was not
+measured.)
+  - "Match not found", "Change complete", "File not found", "Path not
+found", "Path/File access error" and "Loaded file is not saved" sit in
+the middle wherever the cursor is; the clone moved every box off the
+cursor's row.  An error about a line (syntax or run-time) drops to
+just above the status line only when the middle box would cover that
+line.  Change's verify box sits at the foot unless the match is there,
+then near the top.
+  - Open with unsaved changes shows its dialog first and asks only for
+a file that is there; "Path not found" leaves the dialog open; saving
+over a read-only file says "Path/File access error"; Enter that splits
+a bad line reports nothing until the program runs (an arrow or Enter
+at the end of the line reports it).
+  200 of 212 readings match (141 before); the 12 left come from the
+arrow keys on a box's buttons, which are being measured next.
+  DELIVERED: QBASIC.EXE 305,692 (QBRUN unchanged); BIN byte for byte
+the tested mirror's; RUNTESTS -All 134 x 7 with no baseline moved;
+NLSTESTS all rows ok.  The VM: HD16 patched (QBASIC.EXE; a copy booted
+headless: CHKDSK clean), HD32 and PMDOS2 copied, backups
+.bak-20261212-0358.
