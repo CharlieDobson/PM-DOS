@@ -1108,12 +1108,18 @@ static void report_unchanged( const UNCHANGED *list, int named, int total, int c
     msg_box_lines( lines, changes > 0 ? 3 : 2, MB_OK, 0 );
 }
 
+/* The changes, from the cursor round to it again, each one asked about
+   first when "verify" is set.  QBasic 1.1's (measured): Cancel in that
+   box ends it with nothing said; otherwise the end is said in a box, over
+   the last match asked about.  Either way the window is then put back as
+   it was when the Change began - the text, the cursor and the scroll -
+   the cursor moved along with any change made before it on its line. */
 static void change_all( int verify )
 {
     VIEW *view = app_view();
-    int text = view->text, start_text = view->text, wrapped = 0, changes = 0, answer;
-    int named = 0, total = 0, why = 0, last_text = -1;
-    unsigned int last_line = 0;
+    int text = view->text, start_text = view->text, wrapped = 0, changes = 0, answer = 0;
+    int named = 0, total = 0, why = 0, last_text = -1, moved = 0;
+    unsigned int last_line = 0, back_top = view->top, back_left = view->left, back_col = view->col;
     POS at = view_pos( view ), found, start = at;
     unsigned int find_len = str_len( find_text ), change_len = str_len( change_text );
     DOC *doc;
@@ -1179,6 +1185,7 @@ static void change_all( int verify )
             /* where the search began moves with the text before it */
             start.col = found.col + find_len <= start.col ? start.col - find_len + change_len
                                                           : found.col + change_len;
+            moved = 1;
         }
         doc->modified = 1;
         ptext.modified = 1;
@@ -1187,11 +1194,23 @@ static void change_all( int verify )
     }
     view->sel = 0;
     view_fixup( view->doc );
-    if ( total > 0 ) {
-        report_unchanged( list, named, total, changes, why );
-    } else {
-        msg_box( changes ? "Change complete" : "Match not found", MB_OK, 1 );
+    if ( answer != ID_CANCEL ) {
+        if ( total > 0 ) {
+            report_unchanged( list, named, total, changes, why );
+        } else {
+            msg_box( changes ? "Change complete" : "Match not found", MB_OK, 1 );
+        }
     }
+    if ( view->text != start_text ) {
+        view_show_text( view, start_text );
+    }
+    view->sel = 0;
+    view->line = start.line < view->doc->count ? start.line : view->doc->count - 1;
+    view->col = moved ? doc_col_of( view->doc, doc_line( view->doc, view->line ), start.col ) : back_col;
+    view->want = view->col;
+    view->top = back_top;
+    view->left = back_left;
+    view_keep_visible( view );
 }
 
 static int find_press( DLG *dlg, int ctl )

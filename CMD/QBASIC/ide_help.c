@@ -923,7 +923,9 @@ static int hb_in_window( int line, int first, int inner )
    go to the first line and the last, and PgUp and PgDn move the text a
    window, the cursor kept in it; F1, Space and letters do nothing.  Tab
    and Shift+Tab go between the text and OK, which the arrows leave
-   alone.  Enter or Esc closes the box, and so does Space on OK. */
+   alone.  Enter or Esc closes the box, and so does Space on OK.  The box
+   is drawn over the screen as it was - a menu pulled down stays under
+   it - and only the status line changes there. */
 void help_box( const char *name )
 {
     int topic = topic_or_missing( name ), rows, top, count, key, row, col, inner;
@@ -941,8 +943,9 @@ void help_box( const char *name )
     str_cpy( title, " HELP: " );
     str_catn( title, topics[topic].title ? topics[topic].title : "", sizeof( title ) - 2 );
     str_catn( title, " ", sizeof( title ) );
+    app_status_wide( " F1=Help   Enter=Execute   Esc=Cancel   Tab=Next Field   Arrow=Next Item" );
     for ( ;; ) {
-        ui_redraw();
+        app_status_draw();
         scr_box( top, 6, top + rows - 1, 73, pal.menu );
         scr_shadow( top, 6, top + rows - 1, 73 );
         scr_putn( top, (80 - (int)str_len( title )) / 2, title, (int)str_len( title ), pal.menu );
@@ -976,7 +979,6 @@ void help_box( const char *name )
         } else {
             scr_cursor( top + 2 + line - first, HB_TEXT, CUR_LINE );
         }
-        app_status_wide( " F1=Help   Enter=Execute   Esc=Cancel   Tab=Next Field   Arrow=Next Item" );
         scr_flush();
         key = key_get();
         if ( key == K_EOF ) {

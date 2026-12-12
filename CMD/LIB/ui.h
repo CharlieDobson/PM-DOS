@@ -142,8 +142,10 @@ int   ui_msg( const char *line1, const char *line2, int buttons, int help,
 #define UI_RADIO_ROUND   0x800  /* option buttons go round their group */
 #define UI_LIST_SIDEWAYS 0x1000 /* Left and Right are Up and Down in a list */
 #define UI_FIELD_PAST    0x2000 /* Right goes past the end of a field's text,
-                                   and a letter typed there comes after
-                                   blanks */
+                                   a letter typed there comes after blanks,
+                                   and Backspace there moves back (to the
+                                   start in an empty field); Home goes to
+                                   the first character not a blank */
 #define UI_HOT_ALT       0x4000 /* a dialog's letters show from when Alt goes
                                    down in it (SCR_ALT_TICK), or from an
                                    Alt+letter that opened it, until it

@@ -231,7 +231,9 @@ void app_layout( void )
     }
 }
 
-static void draw_status( void )
+/* the status line: drawn with the rest by app_draw, and alone under a
+   help box, which leaves the screen under it as it was */
+void app_status_draw( void )
 {
     char right[16], num[12];
     const char *left;
@@ -297,7 +299,7 @@ void app_draw( void )
             view_draw( &views[index], index == active );
         }
     }
-    draw_status();
+    app_status_draw();
 }
 
 static void place_cursor( void )
