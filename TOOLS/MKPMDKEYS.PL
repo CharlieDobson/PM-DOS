@@ -86,9 +86,11 @@ my %scripts = (
     # 4: File.  Find File for *.SYS from C:\ down: the list, the first
     #    file's details, and the file itself.  Then Print Report: only
     #    the summary and the Computer page, to the file C:\PMDT\RPT.TXT.
+    #    Tab goes from one check box to the next; the arrows do nothing
+    #    on a check box, as in MSD.
     #    -> RPT.TXT, which PMDTEST.BAT types
     PMD4 => '{ALT+F}F{DUMP}CONFIG.SYS{TAB}C:\\{ENTER}{DUMP}{ALT+I}{DUMP}{ENTER}{ALT+D}{DUMP}{ENTER}{ESC}'
-          . '{ALT+F}P{DUMP}A{DUMP}A{DOWN*2} {DOWN} {DUMP}F{TAB}C:\\PMDT\\RPT.TXT{ENTER}{F3}',
+          . '{ALT+F}P{DUMP}A{DUMP}A{TAB*2} {TAB} {DUMP}F{TAB}C:\\PMDT\\RPT.TXT{ENTER}{F3}',
 
     # 5: Insert Command.  PMDT\INS.TXT is "BUFFERS=10" and "FILES=30".
     #    FILES=40 replaces the line that sets FILES (Yes); then

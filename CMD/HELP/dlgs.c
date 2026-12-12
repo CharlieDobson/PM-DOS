@@ -163,10 +163,10 @@ static int find_press( DLG *dlg, int ctl )
 }
 
 /* The box works on copies, put back by OK: Esc keeps nothing that was
-   typed or ticked, as in MS-DOS 6.22's HELP. */
+   typed or ticked, as in MS-DOS 6.22's HELP, whose layout this is. */
 int dlg_find( void )
 {
-    CTL ctl[7];
+    CTL ctl[8];
     DLG dlg;
     char text[sizeof( find_text )];
     int count = 0, use_case = match_case, use_word = whole_word;
@@ -179,20 +179,21 @@ int dlg_find( void )
     }
     ctl[count].type = CT_LABEL; ctl[count].row = 2; ctl[count].col = 2;
     ctl[count++].text = "&Find What:";
-    ctl[count].type = CT_EDIT; ctl[count].row = 2; ctl[count].col = 14; ctl[count].width = 43;
+    ctl[count].type = CT_EDIT; ctl[count].row = 2; ctl[count].col = 14; ctl[count].width = 42;
     ctl[count].buf = text; ctl[count++].max = sizeof( text );
-    ctl[count].type = CT_CHECK; ctl[count].row = 5; ctl[count].col = 4;
+    ctl[count].type = CT_CHECK; ctl[count].row = 6; ctl[count].col = 5;
     ctl[count].text = "&Match Upper/Lowercase"; ctl[count++].value = &use_case;
-    ctl[count].type = CT_CHECK; ctl[count].row = 5; ctl[count].col = 38;
+    ctl[count].type = CT_CHECK; ctl[count].row = 6; ctl[count].col = 38;
     ctl[count].text = "&Whole Word"; ctl[count++].value = &use_word;
-    ctl[count].type = CT_BUTTON; ctl[count].row = 7; ctl[count].col = 8;
+    ctl[count].type = CT_RULE; ctl[count++].row = 8;
+    ctl[count].type = CT_BUTTON; ctl[count].row = 9; ctl[count].col = 9;
     ctl[count].text = "OK"; ctl[count].id = ID_OK; ctl[count++].is_default = 1;
-    ctl[count].type = CT_BUTTON; ctl[count].row = 7; ctl[count].col = 24;
+    ctl[count].type = CT_BUTTON; ctl[count].row = 9; ctl[count].col = 24;
     ctl[count].text = "Cancel"; ctl[count++].id = ID_CANCEL;
-    ctl[count].type = CT_BUTTON; ctl[count].row = 7; ctl[count].col = 42;
+    ctl[count].type = CT_BUTTON; ctl[count].row = 9; ctl[count].col = 42;
     ctl[count].text = "&Help"; ctl[count++].id = ID_HELP;
     dlg.title = "Find";
-    dlg.rows = 9;
+    dlg.rows = 11;
     dlg.cols = 59;
     dlg.ctl = ctl;
     dlg.nctl = count;
@@ -245,10 +246,12 @@ static char print_file[PATH_MAX];
 static const char *const ports[] = { "LPT1", "LPT2", "LPT3", "COM1", "COM2" };
 static const char *const port_labels[] = { "LPT&1", "LPT&2", "LPT&3", "&COM1", "C&OM2" };
 
-/* Printer Setup: the port, by its own letter; Esc keeps nothing */
-static void dlg_printer_setup( void )
+/* Printer Setup: the port, by its own letter; Esc keeps nothing.  The
+   box is not centered: it sits two rows down and six columns in from
+   the Print box's corner, as in 6.22. */
+static void dlg_printer_setup( const DLG *print )
 {
-    CTL ctl[9];                         /* a label, five ports, three buttons */
+    CTL ctl[10];                        /* a label, five ports, a rule, three buttons */
     DLG dlg;
     int count = 0, index, choice = 0;
 
@@ -259,25 +262,28 @@ static void dlg_printer_setup( void )
             choice = index;
         }
     }
-    ctl[count].type = CT_LABEL; ctl[count].row = 2; ctl[count].col = 3;
+    ctl[count].type = CT_LABEL; ctl[count].row = 2; ctl[count].col = 4;
     ctl[count++].text = "Use the printer connected to:";
     for ( index = 0; index < 5; index++ ) {
         ctl[count].type = CT_RADIO;
         ctl[count].row = 4 + (index < 3 ? index : index - 3);
-        ctl[count].col = index < 3 ? 5 : 21;
+        ctl[count].col = index < 3 ? 6 : 22;
         ctl[count].text = port_labels[index];
         ctl[count].value = &choice;
         ctl[count++].id = index;
     }
-    ctl[count].type = CT_BUTTON; ctl[count].row = 8; ctl[count].col = 2;
+    ctl[count].type = CT_RULE; ctl[count++].row = 8;
+    ctl[count].type = CT_BUTTON; ctl[count].row = 9; ctl[count].col = 2;
     ctl[count].text = "OK"; ctl[count].id = ID_OK; ctl[count++].is_default = 1;
-    ctl[count].type = CT_BUTTON; ctl[count].row = 8; ctl[count].col = 14;
+    ctl[count].type = CT_BUTTON; ctl[count].row = 9; ctl[count].col = 14; ctl[count].width = 8;
     ctl[count].text = "Cancel"; ctl[count++].id = ID_CANCEL;
-    ctl[count].type = CT_BUTTON; ctl[count].row = 8; ctl[count].col = 28;
+    ctl[count].type = CT_BUTTON; ctl[count].row = 9; ctl[count].col = 29;
     ctl[count].text = "&Help"; ctl[count++].id = ID_HELP;
     dlg.title = "Printer Setup";
-    dlg.rows = 10;
+    dlg.rows = 11;
     dlg.cols = 40;
+    dlg.top = print->top + 2;
+    dlg.left = print->left + 6;
     dlg.ctl = ctl;
     dlg.nctl = count;
     dlg.focus = 1 + choice;
@@ -306,7 +312,7 @@ static int print_press( DLG *dlg, int ctl )
     int id = dlg->ctl[ctl].id;
 
     if ( id == ID_YES ) {                       /* Printer Setup... */
-        dlg_printer_setup();
+        dlg_printer_setup( dlg );
         print_label( box );                     /* the port it chose */
         return 0;
     }
@@ -346,7 +352,7 @@ static int print_topic( const char *where, int is_file )
    chosen, as in MS-DOS 6.22's HELP */
 int dlg_print( void )
 {
-    CTL ctl[9];
+    CTL ctl[10];
     DLG dlg;
     static PRINTBOX box;
     int count = 0, rc, field;
@@ -359,29 +365,30 @@ int dlg_print( void )
     box.where = print_where;
     str_cpy( box.file, print_file );
     print_label( &box );
-    ctl[count].type = CT_LABEL; ctl[count].row = 2; ctl[count].col = 4;
+    ctl[count].type = CT_LABEL; ctl[count].row = 2; ctl[count].col = 5;
     ctl[count++].text = "Print the current topic to:";
     ctl[count].type = CT_RADIO; ctl[count].row = 4; ctl[count].col = 6;
     ctl[count].text = box.label; ctl[count].value = &box.where; ctl[count++].id = 1;
     ctl[count].type = CT_RADIO; ctl[count].row = 5; ctl[count].col = 6;
     ctl[count].text = "&File"; ctl[count].value = &box.where; ctl[count++].id = 2;
-    ctl[count].type = CT_LABEL; ctl[count].row = 7; ctl[count].col = 4;
+    ctl[count].type = CT_LABEL; ctl[count].row = 7; ctl[count].col = 5;
     ctl[count++].text = "Filename:";
     field = count;
-    ctl[count].type = CT_EDIT; ctl[count].row = 7; ctl[count].col = 15; ctl[count].width = 32;
+    ctl[count].type = CT_EDIT; ctl[count].row = 7; ctl[count].col = 16; ctl[count].width = 31;
     ctl[count].buf = box.file; ctl[count].max = sizeof( box.file );
     ctl[count].value = &box.where; ctl[count++].id = 2;
-    ctl[count].type = CT_BUTTON; ctl[count].row = 9; ctl[count].col = 2;
+    ctl[count].type = CT_RULE; ctl[count++].row = 9;
+    ctl[count].type = CT_BUTTON; ctl[count].row = 10; ctl[count].col = 2;
     ctl[count].text = "OK"; ctl[count].id = ID_OK; ctl[count++].is_default = 1;
-    ctl[count].type = CT_BUTTON; ctl[count].row = 9; ctl[count].col = 11;
+    ctl[count].type = CT_BUTTON; ctl[count].row = 10; ctl[count].col = 11; ctl[count].width = 8;
     ctl[count].text = "Cancel"; ctl[count++].id = ID_CANCEL;
-    ctl[count].type = CT_BUTTON; ctl[count].row = 9; ctl[count].col = 22;
+    ctl[count].type = CT_BUTTON; ctl[count].row = 10; ctl[count].col = 22; ctl[count].width = 18;
     ctl[count].text = "Printer &Setup..."; ctl[count++].id = ID_YES;
-    ctl[count].type = CT_BUTTON; ctl[count].row = 9; ctl[count].col = 43;
+    ctl[count].type = CT_BUTTON; ctl[count].row = 10; ctl[count].col = 43;
     ctl[count].text = "&Help"; ctl[count++].id = ID_HELP;
     dlg.title = "Print";
-    dlg.rows = 11;
-    dlg.cols = 54;
+    dlg.rows = 12;
+    dlg.cols = 53;
     dlg.ctl = ctl;
     dlg.nctl = count;
     dlg.focus = box.where == 2 ? field : 1;

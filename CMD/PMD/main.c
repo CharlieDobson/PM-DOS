@@ -296,8 +296,11 @@ static void run_screen( void )
                 }
             }
         }
-        if ( cmd != CMD_NONE && app_command( cmd ) ) {
-            break;
+        if ( cmd != CMD_NONE ) {
+            if ( app_command( cmd ) ) {
+                break;
+            }
+            menu_release();             /* a menu's title, held lit while its command ran */
         }
     }
     scr_done();

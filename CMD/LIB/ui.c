@@ -34,6 +34,7 @@
 
 static const MENU *menus;       /* the bar as it is now */
 static int         nmenus;
+static int         held = -1;   /* UI_BAR_HOLD: the menu of the command running */
 
 /* the bar: ui_look's, or what its "bar" hook says it is now */
 static void bar_pick( void )
@@ -48,7 +49,7 @@ static void bar_pick( void )
 
 static int menu_col( int menu )
 {
-    int col = 2, index;
+    int col = (ui_look.options & UI_BAR_INSET) ? 3 : 2, index;
 
     if ( (ui_look.options & UI_HELP_RIGHT) && menu == nmenus - 1 ) {
         return scr_cols - 6;
@@ -59,18 +60,21 @@ static int menu_col( int menu )
     return col;
 }
 
+/* The bar, "selected" lit.  A command's title held (UI_BAR_HOLD) is lit
+   while nothing else is, its letter not. */
 void menu_draw_bar( int selected, int show_hot )
 {
-    int index, col, row = ui_look.menu_row;
+    int index, col, row = ui_look.menu_row, letter;
 
     bar_pick();
     scr_fill( row, 0, scr_cols, ' ', COLOR( menu ) );
     for ( index = 0; index < nmenus; index++ ) {
         col = menu_col( index );
-        if ( index == selected ) {
+        if ( index == selected || (selected < 0 && index == held) ) {
+            letter = show_hot && index == selected;
             scr_fill( row, col - 1, scr_hotlen( menus[index].title ) + 2, ' ', COLOR( menu_sel ) );
             scr_hot( row, col, menus[index].title, COLOR( menu_sel ),
-                     show_hot ? COLOR( menu_sel_hot ) : COLOR( menu_sel ) );
+                     letter ? COLOR( menu_sel_hot ) : COLOR( menu_sel ) );
         } else {
             scr_hot( row, col, menus[index].title, COLOR( menu ),
                      show_hot ? COLOR( menu_hot ) : COLOR( menu ) );
@@ -88,7 +92,9 @@ static int menu_items( int menu, const MITEM **items )
     return menus[menu].count;
 }
 
-static int menu_width( const MITEM *items, int count )
+/* a menu's pull-down, frame and all: as wide as its items need, or the
+   menu's own width when that is more */
+static int menu_width( int menu, const MITEM *items, int count )
 {
     int index, width = 0, text, keys;
 
@@ -101,7 +107,8 @@ static int menu_width( const MITEM *items, int count )
             }
         }
     }
-    return width + (ui_look.checked ? 6 : 4);   /* room for a mark */
+    width += ui_look.checked ? 6 : 4;           /* room for a mark */
+    return menus[menu].width > width ? menus[menu].width : width;
 }
 
 /* where a menu's pull-down goes: kept on the screen, shadow and all */
@@ -109,9 +116,6 @@ static int menu_left( int menu, int width )
 {
     int left = menu_col( menu ) - ((ui_look.options & UI_PULL_AT_TITLE) ? 1 : 2);
 
-    if ( (ui_look.options & UI_HELP_RIGHT) && menu == nmenus - 1 ) {
-        return scr_cols - width - 1;
-    }
     if ( left + width + 2 > scr_cols ) {
         left = scr_cols - width - 2;
     }
@@ -137,7 +141,7 @@ static int menu_item_at( int menu, int row, int col )
 {
     const MITEM *items;
     int count = menu_items( menu, &items );
-    int width = menu_width( items, count );
+    int width = menu_width( menu, items, count );
     int left = menu_left( menu, width ), first = ui_look.menu_row + 2;
 
     if ( row < first || row >= first + count || col <= left || col >= left + width - 1 ) {
@@ -150,7 +154,7 @@ static void menu_draw_pull( int menu, int sel )
 {
     const MITEM *items;
     int count = menu_items( menu, &items );
-    int width = menu_width( items, count );
+    int width = menu_width( menu, items, count );
     int left = menu_left( menu, width ), index, row, top = ui_look.menu_row + 1, text;
     uint8_t attr, hot;
 
@@ -202,6 +206,43 @@ static int menu_by_letter( int letter )
     return -1;
 }
 
+/* the cursor, hidden, while the bar is active: at 0,0 (UI_BAR_HOME), on
+   the title lit or the item lit (UI_BAR_CARET), or left where it was */
+static void bar_cursor( int menu, int open, int sel )
+{
+    const MITEM *items;
+    int count, col;
+
+    if ( ui_look.options & UI_BAR_CARET ) {
+        if ( open && sel >= 0 ) {
+            count = menu_items( menu, &items );
+            col = menu_left( menu, menu_width( menu, items, count ) ) + (ui_look.checked ? 4 : 2);
+            scr_cursor_park( ui_look.menu_row + 2 + sel, col );
+        } else {
+            scr_cursor_park( ui_look.menu_row, menu_col( menu ) );
+        }
+    } else if ( ui_look.options & UI_BAR_HOME ) {
+        scr_cursor_park( 0, 0 );
+    } else {
+        scr_cursor( 0, 0, CUR_HIDE );
+    }
+}
+
+/* a command chosen: its title held lit, where the program says so */
+static int chosen( int menu, int cmd )
+{
+    app_status( NULL );
+    if ( ui_look.options & UI_BAR_HOLD ) {
+        held = menu;
+    }
+    return cmd;
+}
+
+void menu_release( void )
+{
+    held = -1;
+}
+
 static int first_item( const MITEM *items, int count, int from, int step )
 {
     int index = from, tries;
@@ -232,6 +273,7 @@ int menu_run( int key )
     const char *hint;
 
     bar_pick();
+    held = -1;
     letter = key_alt_letter( key );
     if ( letter ) {
         menu = menu_by_letter( letter );
@@ -261,7 +303,7 @@ int menu_run( int key )
         if ( open ) {
             menu_draw_pull( menu, sel );
         }
-        scr_cursor( 0, 0, CUR_HIDE );
+        bar_cursor( menu, open, sel );
         scr_flush();
         key = key_get();
         if ( key_service( key ) ) {
@@ -299,8 +341,7 @@ int menu_run( int key )
                 if ( mouse.kind == ME_UP ) {
                     tracking = 0;
                     if ( app_can( items[sel].cmd ) ) {
-                        app_status( NULL );
-                        return items[sel].cmd;
+                        return chosen( menu, items[sel].cmd );
                     }
                 } else if ( mouse.kind != ME_DRAG ) {
                     tracking = 1;
@@ -357,8 +398,7 @@ int menu_run( int key )
                 continue;
             }
             if ( app_can( items[sel].cmd ) ) {
-                app_status( NULL );
-                return items[sel].cmd;
+                return chosen( menu, items[sel].cmd );
             }
             continue;
         }
@@ -382,8 +422,7 @@ int menu_run( int key )
         for ( index = 0; index < count; index++ ) {
             if ( items[index].text && scr_hotkey( items[index].text ) == letter ) {
                 if ( app_can( items[index].cmd ) ) {
-                    app_status( NULL );
-                    return items[index].cmd;
+                    return chosen( menu, items[index].cmd );
                 }
                 sel = index;
                 break;
@@ -492,6 +531,9 @@ static void draw_edit( DLG *dlg, CTL *ctl, int focus )
     if ( ctl->caret >= ctl->scroll + ctl->width ) {
         ctl->scroll = ctl->caret - ctl->width + 1;
     }
+    if ( ui_look.options & UI_FIELD_BOX ) {
+        scr_box( row - 1, col - 1, row + 1, col + ctl->width, COLOR( dlg ) );
+    }
     scr_fill( row, col, ctl->width, ' ', ctl->off ? COLOR( menu_off ) : COLOR( field ) );
     if ( ctl->off ) {
         return;
@@ -525,14 +567,17 @@ static void draw_list( DLG *dlg, CTL *ctl, int focus )
     if ( ctl->sel >= ctl->count ) {
         ctl->sel = ctl->count ? ctl->count - 1 : 0;
     }
-    if ( ctl->sel < ctl->top ) {
+    if ( ctl->sel >= 0 && ctl->sel < ctl->top ) {
         ctl->top = ctl->sel;
     }
     if ( ctl->sel >= ctl->top + rows ) {
         ctl->top = ctl->sel - rows + 1;
     }
     /* a list sits on the dialog's own color, its chosen entry in the
-       list_sel color */
+       list_sel color; with none chosen yet the cursor is on its top line */
+    if ( focus && ctl->sel < 0 ) {
+        scr_cursor( top + 1, left + 2, CUR_LINE );
+    }
     for ( index = 0; index < rows; index++ ) {
         item = ctl->top + index;
         scr_fill( top + 1 + index, left + 1, ctl->width - 2, ' ', COLOR( dlg ) );
@@ -580,39 +625,70 @@ static void draw_check( const DLG *dlg, int row, int col, CTL *ctl, int focus )
     }
 }
 
+/* a button's columns, < to > */
+static int button_width( const CTL *ctl )
+{
+    return ctl->width ? ctl->width : scr_hotlen( ctl->text ) + 4;
+}
+
 /* a button: its label between < and >.  With UI_BUTTON_ENDS the < >
    are lit on the button Enter presses: the one with the focus, or the
-   default one while the focus is on no button. */
+   default one while the focus is on no button - and while a box that
+   Enter opened is up, the default one, as 6.22's HELP has it. */
 static void draw_button( const DLG *dlg, int row, int col, const CTL *ctl, int focus )
 {
     int ends = focus || ((ui_look.options & UI_BUTTON_ENDS) && ctl->is_default
                          && dlg->ctl[dlg->focus].type != CT_BUTTON);
-    uint8_t attr = ends ? COLOR( button_focus ) : COLOR( button ), inside = attr, hot;
+    uint8_t attr, inside, hot;
     const char *text = ctl->text;
-    int len = scr_hotlen( text );
+    int width = button_width( ctl ), at;
 
     if ( ui_look.button ) {
         ui_look.button( row, col, text, focus );
         return;
     }
+    if ( dlg->entered && (ui_look.options & UI_BUTTON_ENDS) ) {
+        ends = ctl->is_default;
+    }
+    attr = ends ? COLOR( button_focus ) : COLOR( button );
+    inside = attr;
     hot = focus ? attr : hot_color( dlg, attr );
     if ( ui_look.options & UI_BUTTON_ENDS ) {
         inside = COLOR( button );
         hot = hot_color( dlg, inside );
     }
+    at = col + 1 + (width - 2 - scr_hotlen( text )) / 2;
     scr_ch( row, col, '<', attr );
-    scr_ch( row, col + 1, ' ', inside );
-    scr_hot( row, col + 2, text, inside, hot );
-    scr_ch( row, col + 2 + len, ' ', inside );
-    scr_ch( row, col + 3 + len, '>', attr );
+    scr_fill( row, col + 1, width - 2, ' ', inside );
+    scr_hot( row, at, text, inside, hot );
+    scr_ch( row, col + width - 1, '>', attr );
     if ( focus ) {
-        scr_cursor( row, col + 2, CUR_LINE );
+        scr_cursor( row, at, CUR_LINE );
     }
+}
+
+/* a label greyed: one greyed itself, or the label of an option's own
+   field while that option is not chosen, as 6.22's HELP has Print's
+   "Filename:" */
+static int label_off( DLG *dlg, int index )
+{
+    const CTL *field;
+    int target;
+
+    if ( dlg->ctl[index].off ) {
+        return 1;
+    }
+    target = label_target( dlg, index );
+    if ( target < 0 ) {
+        return 0;
+    }
+    field = &dlg->ctl[target];
+    return field->type == CT_EDIT && field->value != NULL && *field->value != field->id;
 }
 
 void dlg_draw( DLG *dlg )
 {
-    int index, row, col, len, shown, focus;
+    int index, row, col, len, shown, focus, off;
     int bottom = dlg->top + dlg->rows - 1, right = dlg->left + dlg->cols - 1;
     CTL *ctl;
     const char *text, *end;
@@ -641,8 +717,9 @@ void dlg_draw( DLG *dlg )
         focus = index == dlg->focus;
         switch ( ctl->type ) {
         case CT_LABEL:
-            scr_hot( row, col, ctl->text, ctl->off ? COLOR( menu_off ) : COLOR( dlg ),
-                     ctl->off ? COLOR( menu_off ) : hot_color( dlg, COLOR( dlg ) ) );
+            off = label_off( dlg, index );
+            scr_hot( row, col, ctl->text, off ? COLOR( menu_off ) : COLOR( dlg ),
+                     off ? COLOR( menu_off ) : hot_color( dlg, COLOR( dlg ) ) );
             break;
         case CT_RULE:
             scr_ch( row, dlg->left, 0xC7, COLOR( dlg ) );
@@ -796,6 +873,29 @@ static void move_focus( DLG *dlg, int step )
         focus_to( dlg, index );
         return;
     }
+}
+
+/* Where the focus stops for control "index": for an option button its
+   group's chosen option, or that option's own field; for anything else
+   the control itself.  A dialog opened with its focus on an option that
+   is not chosen starts at the chosen one. */
+static int group_stop( DLG *dlg, int index )
+{
+    CTL *ctl = &dlg->ctl[index], *other;
+    int at, field;
+
+    if ( ctl->type != CT_RADIO ) {
+        return index;
+    }
+    for ( at = 0; at < dlg->nctl; at++ ) {
+        other = &dlg->ctl[at];
+        if ( other->type == CT_RADIO && other->value == ctl->value && other->id == *ctl->value
+             && !other->off ) {
+            field = option_pair( dlg, at );
+            return field >= 0 ? field : at;
+        }
+    }
+    return index;
 }
 
 /* Alt+letter, or the letter: the control whose label has it */
@@ -1018,6 +1118,162 @@ static void radio_step( DLG *dlg, int from, int step )
     radio_set( dlg, index );
 }
 
+/* ------------------------------------------------------------------ */
+/* the arrows by where the controls are (UI_ARROWS_PLACE)              */
+/* ------------------------------------------------------------------ */
+
+/* a control the arrows weigh: one the focus goes to, or a picture
+   (CT_CUSTOM), which stops them; a greyed one is passed over */
+static int placed( const CTL *ctl )
+{
+    return !ctl->off && (takes_focus( ctl ) || ctl->type == CT_CUSTOM);
+}
+
+/* the rows a control covers: a list or a picture its height, the rest
+   their row */
+static int place_rows( const CTL *ctl )
+{
+    return (ctl->type == CT_LIST || ctl->type == CT_CUSTOM) && ctl->height > 1 ? ctl->height : 1;
+}
+
+/* The columns of the box a control covers for the arrows, as DOS 7's
+   EDIT has them: a field, a list or a picture its width, a button its
+   < >, a check box or an option button from its mark to the next
+   control on its row (a list beside it, too) or the frame; and a label
+   before the control on its row is the control's too. */
+static void place_cols( DLG *dlg, int index, int *left, int *right )
+{
+    CTL *ctl = &dlg->ctl[index], *other;
+    int at;
+
+    *left = ctl->col;
+    switch ( ctl->type ) {
+    case CT_BUTTON:
+        *right = ctl->col + button_width( ctl ) - 1;
+        break;
+    case CT_CHECK:
+    case CT_RADIO:
+        *right = dlg->cols - 2;
+        for ( at = 0; at < dlg->nctl; at++ ) {
+            other = &dlg->ctl[at];
+            if ( at != index && placed( other ) && ctl->row >= other->row
+                 && ctl->row < other->row + place_rows( other ) && other->col > ctl->col
+                 && other->col <= *right ) {
+                *right = other->col - 1;
+            }
+        }
+        break;
+    default:
+        *right = ctl->col + ctl->width - 1;
+        break;
+    }
+    for ( at = 0; at < index; at++ ) {
+        other = &dlg->ctl[at];
+        if ( other->type == CT_LABEL && other->row == ctl->row && other->col < *left
+             && label_target( dlg, at ) == index ) {
+            *left = other->col;
+        }
+    }
+}
+
+/* Up or Down: the nearest control above or below, by its top row, of
+   those that share a column with this one - the first in the box's
+   order on a tie.  An option group is not gone into from outside, nor a
+   picture: there the focus stays. */
+static void place_upright( DLG *dlg, int down )
+{
+    CTL *ctl;
+    int index, left, right, from_left, from_right, dist, best = -1, best_dist = 0;
+    int row = dlg->ctl[dlg->focus].row;
+
+    place_cols( dlg, dlg->focus, &from_left, &from_right );
+    for ( index = 0; index < dlg->nctl; index++ ) {
+        ctl = &dlg->ctl[index];
+        if ( index == dlg->focus || !placed( ctl ) ) {
+            continue;
+        }
+        dist = down ? ctl->row - row : row - ctl->row;
+        if ( dist <= 0 || (best >= 0 && dist >= best_dist) ) {
+            continue;
+        }
+        place_cols( dlg, index, &left, &right );
+        if ( right >= from_left && left <= from_right ) {
+            best = index;
+            best_dist = dist;
+        }
+    }
+    if ( best >= 0 && dlg->ctl[best].type != CT_RADIO && dlg->ctl[best].type != CT_CUSTOM ) {
+        focus_to( dlg, best );
+    }
+}
+
+/* Left or Right: a button to the nearest button on its row, a list to
+   the nearest list beside it.  An option button: to the nearest one of
+   its group on its row, or - Up and Down - in its column, chosen. */
+static void place_across( DLG *dlg, int key )
+{
+    CTL *from = &dlg->ctl[dlg->focus], *ctl;
+    int index, dist, best = -1, best_dist = 0;
+    int sign = key == K_RIGHT || key == K_DOWN ? 1 : -1, upright = key == K_UP || key == K_DOWN;
+
+    for ( index = 0; index < dlg->nctl; index++ ) {
+        ctl = &dlg->ctl[index];
+        if ( index == dlg->focus || ctl->off || ctl->type != from->type ) {
+            continue;
+        }
+        if ( from->type == CT_RADIO ) {
+            if ( ctl->value != from->value || (upright ? ctl->col != from->col : ctl->row != from->row) ) {
+                continue;
+            }
+        } else if ( from->type == CT_LIST ) {
+            if ( ctl->row >= from->row + place_rows( from ) || from->row >= ctl->row + place_rows( ctl ) ) {
+                continue;
+            }
+        } else if ( from->type != CT_BUTTON || ctl->row != from->row ) {
+            continue;
+        }
+        dist = sign * (upright ? ctl->row - from->row : ctl->col - from->col);
+        if ( dist > 0 && (best < 0 || dist < best_dist) ) {
+            best = index;
+            best_dist = dist;
+        }
+    }
+    if ( best < 0 ) {
+        return;
+    }
+    if ( from->type == CT_RADIO ) {
+        radio_set( dlg, best );
+    } else {
+        focus_to( dlg, best );
+    }
+}
+
+/* An arrow, Home or End that the focus's control has not taken: 1 when
+   the rule answers it, moving the focus or not.  A field has taken Left,
+   Right, Home and End, and a list all but Left and Right.  An option's
+   own field keeps its group's keys. */
+static int place_key( DLG *dlg, CTL *ctl, int key )
+{
+    int upright = key == K_UP || key == K_DOWN, across = key == K_LEFT || key == K_RIGHT;
+
+    if ( !upright && !across && key != K_HOME && key != K_END ) {
+        return 0;
+    }
+    if ( ctl->type == CT_EDIT && option_pair( dlg, dlg->focus ) >= 0 ) {
+        return 0;
+    }
+    if ( ctl->type == CT_RADIO ) {
+        if ( upright || across ) {
+            place_across( dlg, key );
+        }
+    } else if ( upright ) {
+        place_upright( dlg, key == K_DOWN );
+    } else if ( across && (ctl->type == CT_BUTTON || ctl->type == CT_LIST) ) {
+        place_across( dlg, key );
+    }
+    return 1;
+}
+
 /* a button pressed: what the dialog answers, or 0 to stay open */
 static int press( DLG *dlg, int index )
 {
@@ -1078,8 +1334,10 @@ static int ctl_at( DLG *dlg, int row, int col )
             break;
         case CT_CHECK:
         case CT_RADIO:
-        case CT_BUTTON:
             width = scr_hotlen( ctl->text ) + 4;
+            break;
+        case CT_BUTTON:
+            width = button_width( ctl );
             break;
         default:
             continue;
@@ -1211,8 +1469,9 @@ int dlg_run( DLG *dlg )
         dlg->focus = dlg->nctl - 1;
         move_focus( dlg, 1 );
     }
-    focus_to( dlg, dlg->focus );
+    focus_to( dlg, group_stop( dlg, dlg->focus ) );
     dlg->lit = alt_opens;
+    dlg->entered = 0;
     alt_opens = 0;
     ui_push( dlg );
     while ( answer == 0 ) {
@@ -1268,7 +1527,9 @@ int dlg_run( DLG *dlg )
             move_focus( dlg, -1 );
             continue;
         case K_ENTER:
+            dlg->entered = 1;                   /* for a box it opens */
             answer = enter_key( dlg );
+            dlg->entered = 0;
             continue;
         case K_TICK:                            /* Alt down or up (SCR_ALT_TICK): */
         case K_ALTTAP:                          /* the letters drawn again */
@@ -1278,6 +1539,9 @@ int dlg_run( DLG *dlg )
             continue;
         }
         if ( ctl->type == CT_LIST && key != ' ' && list_key( dlg, ctl, key ) ) {
+            continue;
+        }
+        if ( (ui_look.options & UI_ARROWS_PLACE) && place_key( dlg, ctl, key ) ) {
             continue;
         }
         /* an option's own field has taken Left and Right already */
@@ -1340,6 +1604,15 @@ int dlg_run( DLG *dlg )
 /* message boxes                                                       */
 /* ------------------------------------------------------------------ */
 
+/* a message box's button, UI_MSG_WIDE: its < > 8 apart, or further for
+   a longer label */
+static int msg_button( const char *label )
+{
+    int width = scr_hotlen( label ) + 4;
+
+    return width < 8 ? 8 : width;
+}
+
 int ui_msg( const char *line1, const char *line2, int buttons, int help, const char *context )
 {
     static char text[200];
@@ -1347,6 +1620,7 @@ int ui_msg( const char *line1, const char *line2, int buttons, int help, const c
     CTL ctl[5];
     DLG dlg;
     int width, len, nbtn = 0, index, col, total = 0, two, rule;
+    int wide = (ui_look.options & UI_MSG_WIDE) != 0;
     unsigned int room = sizeof( text ), show;
     static const char *labels[4];
     static int ids[4];
@@ -1407,8 +1681,10 @@ int ui_msg( const char *line1, const char *line2, int buttons, int help, const c
     if ( len > width ) {
         width = len;
     }
+    /* each button and two blanks beside it - or, UI_MSG_WIDE, the
+       buttons 8 wide at least and 3 apart, 2 in from the sides */
     for ( index = 0; index < nbtn; index++ ) {
-        total += scr_hotlen( labels[index] ) + 6;
+        total += wide ? msg_button( labels[index] ) + (index ? 3 : 0) : scr_hotlen( labels[index] ) + 6;
     }
     if ( total > width ) {
         width = total;
@@ -1430,7 +1706,7 @@ int ui_msg( const char *line1, const char *line2, int buttons, int help, const c
         ctl[1 + nbtn].type = CT_RULE;
         ctl[1 + nbtn].row = two ? 5 : 4;
     }
-    col = (width - total) / 2 + 1;
+    col = wide ? (width - total) / 2 : (width - total) / 2 + 1;
     for ( index = 0; index < nbtn; index++ ) {
         ctl[1 + index].type = CT_BUTTON;
         ctl[1 + index].row = (two ? 5 : 4) + rule;
@@ -1438,7 +1714,12 @@ int ui_msg( const char *line1, const char *line2, int buttons, int help, const c
         ctl[1 + index].text = labels[index];
         ctl[1 + index].id = ids[index];
         ctl[1 + index].is_default = index == 0;
-        col += scr_hotlen( labels[index] ) + 6;
+        if ( wide ) {
+            ctl[1 + index].width = msg_button( labels[index] );
+            col += ctl[1 + index].width + 3;
+        } else {
+            col += scr_hotlen( labels[index] ) + 6;
+        }
     }
     dlg.rows = (two ? 7 : 6) + rule;
     dlg.cols = width;

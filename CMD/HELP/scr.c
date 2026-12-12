@@ -47,7 +47,7 @@ void scr_palette( int mono )
     pal.status_hot = 0x7F;
     pal.dlg = 0x70;
     pal.dlg_hot = 0x7F;
-    pal.field = 0x07;
+    pal.field = 0x70;           /* the box's own color, as in 6.22 */
     pal.field_sel = 0x07;
     pal.button = 0x70;
     pal.button_focus = 0x7F;

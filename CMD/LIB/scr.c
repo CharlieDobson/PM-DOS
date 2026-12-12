@@ -43,6 +43,7 @@ static CELL *want;              /* the screen as it should be */
 static CELL *shown;             /* the screen as it was last given */
 static int   cell_rows, stride; /* what the cells were made for */
 static int   cur_row, cur_col, cur_kind = CUR_LINE;
+static int   cur_park;          /* hidden, and moved all the same */
 static int   shown_row = -1, shown_col = -1, shown_kind = -1;
 
 /* test mode */
@@ -307,6 +308,13 @@ void scr_cursor( int row, int col, int kind )
     cur_row = row;
     cur_col = col;
     cur_kind = kind;
+    cur_park = 0;
+}
+
+void scr_cursor_park( int row, int col )
+{
+    scr_cursor( row, col, CUR_HIDE );
+    cur_park = 1;
 }
 
 #ifdef SCR_GFX
@@ -382,7 +390,7 @@ static void flush_text( void )
         sys_cursor_shape( cur_kind );
         shown_kind = cur_kind;
     }
-    if ( cur_kind != CUR_HIDE && (cur_row != shown_row || cur_col != shown_col) ) {
+    if ( (cur_kind != CUR_HIDE || cur_park) && (cur_row != shown_row || cur_col != shown_col) ) {
         sys_cursor( cur_row, cur_col );
         shown_row = cur_row;
         shown_col = cur_col;

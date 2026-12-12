@@ -206,6 +206,9 @@ void  scr_box2( int top, int left, int bottom, int right, uint8_t attr );  /* do
 /* the shadow a box casts: two columns to its right, one row below */
 void  scr_shadow( int top, int left, int bottom, int right, uint8_t attr );
 void  scr_cursor( int row, int col, int kind );     /* CUR_* */
+/* the cursor hidden, and moved to "row" and "col" all the same, as a
+   program that parks it there while it is hidden does */
+void  scr_cursor_park( int row, int col );
 void  scr_flush( void );
 void  scr_dump( void );             /* test mode: the screen into the log */
 
