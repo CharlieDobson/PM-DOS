@@ -272,7 +272,9 @@ void scr_flush( void )
         sys_cursor_qb( cur_kind );
         shown_kind = cur_kind;
     }
-    if ( cur_kind != CUR_HIDE && (cur_row != shown_row || cur_col != shown_col) ) {
+    /* a hidden cursor goes where it is put as well: QBasic 1.1 parks it
+       at the corner while the bar or a menu has the keys (measured) */
+    if ( cur_row != shown_row || cur_col != shown_col ) {
         sys_cursor( cur_row, cur_col );
         shown_row = cur_row;
         shown_col = cur_col;
