@@ -50,8 +50,8 @@ BREAK, CALL, CD, CHCP, CLS, COPY, CTTY, DATE, DEL, DIR, DOSKEY, ECHO,
 ERASE, EXIT, FOR, GOTO, IF, LH, LOADHIGH, MD, PATH, PAUSE, PROMPT, RD,
 REM, REN, SET, SHIFT, TIME, TYPE, VER, VERIFY and VOL are part of
 CMD.EXE, and so is a drive letter followed by a colon.  Anything else
-typed at the prompt is looked for as a .COM, .EXE or .BAT file, in the
-current directory and then along the PATH.
+typed at the prompt is looked for as a .COM, .EXE, .BAT or .CMD file,
+in the current directory and then along the PATH.
 
 {b}Redirection and pipes{p}
 
@@ -478,6 +478,7 @@ Shows the date, or sets it.
 {b}Syntax{p}
 
     DATE [mm-dd-yyyy]
+    DATE /T
 
 Type DATE on its own to see the date and be asked for a new one.
 Press ENTER to keep it.
@@ -488,6 +489,11 @@ mm-dd-yyyy
     The date to set.  The parts can be separated with hyphens, slashes
     or full stops.  With COUNTRY= in CONFIG.SYS, the parts come in that
     country's order: dd-mm-yyyy or yyyy-mm-dd.
+
+{b}Switches{p}
+
+/T
+    Shows the date without asking for a new one.  CMD.EXE only.
 
 {b}Related Commands{p}
 

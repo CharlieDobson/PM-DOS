@@ -596,8 +596,8 @@ BREAK, CALL, CD, CHCP, CLS, COPY, CTTY, DATE, DEL, DIR, DOSKEY, ECHO,
 ERASE, EXIT, FOR, GOTO, IF, LH, LOADHIGH, MD, PATH, PAUSE, PROMPT, RD,
 REM, REN, SET, SHIFT, TIME, TYPE, VER, VERIFY and VOL are part of
 CMD.EXE, and so is a drive letter followed by a colon.  Anything else
-typed at the prompt is looked for as a .COM, .EXE or .BAT file, in the
-current directory and then along the PATH.
+typed at the prompt is looked for as a .COM, .EXE, .BAT or .CMD file,
+in the current directory and then along the PATH.
 
 \bRedirection and pipes\p
 
@@ -1251,6 +1251,7 @@ Shows the date, or sets it.
 \bSyntax\p
 
     DATE [mm-dd-yyyy]
+    DATE /T
 
 Type DATE on its own to see the date and be asked for a new one.
 Press ENTER to keep it.
@@ -1261,6 +1262,11 @@ mm-dd-yyyy
     The date to set.  The parts can be separated with hyphens, slashes
     or full stops.  With COUNTRY= in CONFIG.SYS, the parts come in that
     country's order: dd-mm-yyyy or yyyy-mm-dd.
+
+\bSwitches\p
+
+/T
+    Shows the date without asking for a new one.  CMD.EXE only.
 
 \bRelated Commands\p
 
@@ -2342,7 +2348,7 @@ text
 
     $P    the current drive and directory
     $N    the current drive
-    $D    the date
+    $D    the day and date
     $T    the time
     $V    the PM-DOS version
     $G    >
@@ -2759,17 +2765,23 @@ Shows the time, or sets it.
 
 \bSyntax\p
 
-    TIME [time]
+    TIME [hh:mm[:ss[.hh]]]
+    TIME /T
 
 Type TIME on its own to see the time and be asked for a new one.
 Press ENTER to keep it.
 
 \bParameters\p
 
-time
-    The time to set: hours and minutes, and seconds if wanted, on the
-    24-hour clock, separated by colons.  12-hour times take a or p
-    after them.
+hh:mm[:ss[.hh]]
+    The time to set: hours and minutes, and seconds and hundredths if
+    wanted, on the 24-hour clock.  In COMMAND.COM, 12-hour times take a
+    or p after them.
+
+\bSwitches\p
+
+/T
+    Shows the time without asking for a new one.  CMD.EXE only.
 
 \bRelated Commands\p
 

@@ -42449,3 +42449,54 @@ seven rows ("OS Version: PM-DOS 0.73").  NLSTESTS: 9 rows matched.  VM:
 HD16.IMG (the four put in place, boot check clean, VER says "PM-DOS
 version 0.73"), HD32.IMG and PMDOS.IMG; the old ones kept as
 .bak-20261213-1142.
+
+CMD.EXE: DATE AND TIME ASK, /T, THE DAY AND HUNDREDTHS; A.TXT IS NOT A
+PROGRAM (2026-12-13; C:\Temp\pmdos-c-apply\CMD.TXT)
+  - CMD.EXE's DATE said "Current date is 12-13-2026" and PROMPT's $D
+"12-13-2026": the day of the week, 2Ah's AL, was never read.  Both now
+show "Sun 12-13-2026", as COMMAND.COM, MS-DOS 6.22 and NT 3.51's
+CMD.EXE do (measured).  The day names are English in every country, as
+COMMAND.COM's are (Charlie).
+  - A name typed with an extension other than .COM, .EXE, .BAT or .CMD
+("A.TXT") was loaded as a .COM image and its bytes run as code; here a
+text file faulted the DOS box.  One table, ext_tbl, now says what runs,
+with or without a typed extension (ext_kind replaces is_batname), and
+"A.TXT" is "Bad command or file name" on handle 2, as on 6.22 (SHW's
+Q12; Charlie: keep the message).
+  - DATE and TIME on their own only showed the value.  They ask for a
+new one now, as NT's CMD.EXE and 6.22 do (Charlie): "Enter new date
+(mm-dd-yy): " with the hint in the country's order, "Enter new time: ";
+Enter keeps the value, a bad one is answered and asked again, input at
+its end or NUL answers as Enter does, Ctrl+C ends the command.  DATE /T
+and TIME /T show and do not ask (NT 4.0's switch; NT 3.51 has none).
+A bare DATE or TIME in a batch file now stops for an answer when input
+is the keyboard; none of PM-DOS's own batch files has one.
+  - TIME shows NT's form, 24 hours with hundredths and the country's
+separator and decimal point: "Current time is 13:05:00.50"; PROMPT's
+$T the same.  TIME /T is NT 4.0's " 4:39p", or 24 hours where the
+country keeps a 24-hour clock.  COMMAND.COM is unchanged.
+  - time_set read the hour and the minute only: "TIME 23:58:59.99" set
+23:58:00.  It takes hh:mm[:ss[.hh]] now (one digit after the point is
+tenths) and gives all four to 2Dh.  It also put each number's low byte
+in CH and CL, so "TIME 12:300" set 12:44; a number over 255 is refused.
+date_set gave 2Bh the low 16 bits of the year, so "DATE 01-01-67562"
+set 01-01-2026; a year over 65535 is refused.
+  - Help: DATE and TIME have /T (CMD.EXE only); TIME's syntax is
+hh:mm[:ss[.hh]], and 12-hour times with a or p are COMMAND.COM's;
+PROMPT's $D is "the day and date"; CMD.EXE's program search names .CMD.
+DATE /? and TIME /? have the /T lines.
+  DELIVERED: CMD.EXE 47,474 -> 48,383, byte for byte the tested
+mirror's but for the version (0.73).  DISK\HELP.HLP 329,830 -> 330,076;
+a scratch build from the sources before the change matched the old
+HELP.HLP byte for byte.  RUNTESTS -All -Update then -All: 134 x 7
+matched both times; re-recorded: RMTEST on all seven rows (line 9, 36h
+free space 687A -> 6879: CMD.EXE takes one more cluster).  NLSTESTS: 9
+rows matched.  VM: HD16.IMG (CMD.EXE and HELP.HLP put in place, boot
+check clean), HD32.IMG, PMDOS.IMG and PMDOS2.IMG; the old ones kept as
+.bak-20261213-1234.
+  Open: in QEMU a new date set from a day the new month lacks can land
+a month on (April 30, then "DATE 02-29-2028" gives 03-29-2028), through
+COMMAND.COM too: QEMU's BIOS writes the clock chip one field at a time
+(CMD.TXT Q5).  The clock keeps whole seconds, so set hundredths read
+back as .50 (Q6).  CMD.EXE takes words after a date or time; COMMAND.COM
+refuses them (Q7).

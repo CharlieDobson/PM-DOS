@@ -427,7 +427,7 @@ text
 
     $P    the current drive and directory
     $N    the current drive
-    $D    the date
+    $D    the day and date
     $T    the time
     $V    the PM-DOS version
     $G    >
@@ -673,17 +673,23 @@ Shows the time, or sets it.
 
 {b}Syntax{p}
 
-    TIME [time]
+    TIME [hh:mm[:ss[.hh]]]
+    TIME /T
 
 Type TIME on its own to see the time and be asked for a new one.
 Press ENTER to keep it.
 
 {b}Parameters{p}
 
-time
-    The time to set: hours and minutes, and seconds if wanted, on the
-    24-hour clock, separated by colons.  12-hour times take a or p
-    after them.
+hh:mm[:ss[.hh]]
+    The time to set: hours and minutes, and seconds and hundredths if
+    wanted, on the 24-hour clock.  In COMMAND.COM, 12-hour times take a
+    or p after them.
+
+{b}Switches{p}
+
+/T
+    Shows the time without asking for a new one.  CMD.EXE only.
 
 {b}Related Commands{p}
 

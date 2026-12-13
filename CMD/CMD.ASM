@@ -32,6 +32,7 @@
         INCLUDE PMDOS.INC
 
 CMDLINE_MAX     EQU     120
+ASK_MAX         EQU     40              ; DATE's and TIME's answer, CR in
 ENV_SIZE        EQU     1024
 QVERB_MAX       EQU     128             ; a quoted verb (a long path)
 PATHDIR_MAX     EQU     128             ; one PATH= directory
@@ -186,6 +187,9 @@ ce_nodate:
         jz      ce_notime
         mov     [time_sep],al
 ce_notime:
+        mov     al,[ctry_buf+11h]       ; TIME /T: twelve hours or 24
+        and     al,1
+        mov     [clock24],al
         mov     al,[ctry_buf]           ; 0 month first, 1 day first, 2
         cmp     al,2                    ; year first
         ja      ce_nosep
@@ -1510,7 +1514,7 @@ bad_command:
 ;=====================================================================
 ; External command: try VERB.COM then VERB.EXE via EXEC, with the rest
 ; of the line as the tail.  A verb with a dot is tried literally, in the
-; same places.
+; same places, when the dot is one of ext_tbl's (try_exts).
 ;=====================================================================
 external:
         ; build the DOS-style tail once: len, ' ' + args, 0Dh
@@ -1712,13 +1716,20 @@ tx_bat:
 tx_step:
         add     ebx,8
         jmp     short tx_next
-;--- the name as it stands, with its own extension: .BAT or .CMD is a
-;--- batch file to interpret, anything else an image to load
+;--- the name as it stands, with its own extension: .COM or .EXE is an
+;--- image to load, .BAT or .CMD a batch file to interpret, and any
+;--- other is no program.  "A.TXT" WAS LOADED AS AN IMAGE: 4Bh takes a
+;--- file with no "MZ" for a .COM, as MS-DOS's does, so the text ran as
+;--- code and the box faulted at its second byte (measured 2026-12-13,
+;--- 0BE0:0101, "lpha").  MS-DOS 6.22's COMMAND.COM says "Bad command
+;--- or file name" to "A.TXT" (measured, SHW case 004); so does this.
 tx_literal:
         mov     byte ptr [edi],0
         mov     esi,OFFSET path_buf
-        call    is_batname
-        jnc     tx_litbat
+        call    ext_kind
+        jc      tx_none
+        or      eax,eax
+        jnz     tx_litbat
         mov     edx,OFFSET path_buf
         call    try_exec
         jnc     tx_ran
@@ -1789,23 +1800,34 @@ te_broken:
         jmp     cmd_gohome
 
 ;---------------------------------------------------------------------
-; is_batname - CF clear if the ASCIIZ at ESI ends in ".BAT" or ".CMD"
-;              (both are batch classes; bat_launch tells them apart)
+; ext_kind - the ASCIIZ at ESI against ext_tbl: CF clear and EAX = the
+;            row's kind (0 an image to load, 1 a batch file - .BAT and
+;            .CMD, which bat_launch tells apart) when the name ends in
+;            one of the table's extensions; CF set when it ends in none
+;            of them and is no program.  Keeps every other register.
 ;---------------------------------------------------------------------
-is_batname:
+ext_kind:
+        push    ebx
         push    edx
-        mov     edx,OFFSET lit_bat
+        mov     ebx,OFFSET ext_tbl
+ek_next:
+        mov     edx,[ebx]
+        or      edx,edx
+        jz      ek_none
         call    ends_with
-        jnc     ib_yes
-        mov     edx,OFFSET lit_cmd
-        call    ends_with
-        jnc     ib_yes
+        jnc     ek_found
+        add     ebx,8
+        jmp     short ek_next
+ek_found:
+        mov     eax,[ebx+4]
         pop     edx
-        stc
-        ret
-ib_yes:
-        pop     edx
+        pop     ebx
         clc
+        ret
+ek_none:
+        pop     edx
+        pop     ebx
+        stc
         ret
 
 ;---------------------------------------------------------------------
@@ -7236,20 +7258,57 @@ vl_none:
         ret
 
 ;=====================================================================
-; DATE [date] - in the country's order: mm-dd-yyyy, dd-mm-yyyy or
-;               yyyy-mm-dd (date_ord, from 38h at start-up)
+; DATE [/T | date] - in the country's order: mm-dd-yyyy, dd-mm-yyyy or
+;                    yyyy-mm-dd (date_ord, from 38h at start-up)
+;
+; ASKED AS NT'S CMD.EXE ASKS (NT 3.51's and NT 4.0's, measured
+; 2026-12-13): DATE alone shows the date and asks for a new one, and
+; Enter alone keeps the date.  A date that will not do - typed in
+; answer, or given on the line - is answered and asked for again,
+; without the date shown again.  /T (NT 4.0's) shows the date and asks
+; nothing.  Until 2026-12-13 DATE alone only showed the date.  The
+; words are this shell's and COMMAND.COM's, as "Current date is" and
+; "Invalid date" were already: "Enter new date (mm-dd-yy): " in the
+; country's order and separator, where NT says "Enter the new date:
+; (mm-dd-yy) " in its order with hyphens.  An answer that cannot come
+; - standard input at its end, or NUL - is Enter (ask_line).
 ;=====================================================================
 cmd_date:
         mov     esi,[arg_ptr]
         cmp     byte ptr [esi],0
-        jne     date_set
-
+        je      date_show
+        call    is_slash_t
+        jnc     date_t
+        call    date_set
+        jnc     date_out
+date_again:
+        mov     edx,OFFSET msg_baddate
+        call    print
+        jmp     short date_ask
+date_t:
+        call    pdate_now               ; NT 4.0's "Sun 12/13/2026 ",
+        jmp     put_crlf                ; without the blank at its end
+date_show:
         mov     edx,OFFSET msg_curdate
         call    print
         call    pdate_now
         call    put_crlf
+date_ask:
+        mov     edx,OFFSET msg_newdate
+        call    print
+        call    pdate_fmt
+        mov     edx,OFFSET msg_askend
+        call    print
+        call    ask_line
+        jc      date_out                ; Enter: the date stays
+        call    date_set
+        jc      date_again
+date_out:
         ret
 
+;---------------------------------------------------------------------
+; date_set - the date at ESI, set with 2Bh.  CF if it is not a date.
+;---------------------------------------------------------------------
 date_set:
         ; three numbers, with -, /, . or : between them
         call    parse_num               ; -> EAX, ESI past digits
@@ -7290,8 +7349,10 @@ date_20xx:
         add     eax,2000
 date_year:
         cmp     ebx,255                 ; a number that does not fit its
-        ja      date_bad                ; byte is not a month or a day
-        cmp     edx,255
+        ja      date_bad                ; byte is not a month or a day,
+        cmp     edx,255                 ; nor one past CX a year: 67562
+        ja      date_bad                ; was 2026 once cut to 16 bits
+        cmp     eax,0FFFFh
         ja      date_bad
         mov     ecx,eax                 ; CX = year
         mov     dh,bl                   ; month
@@ -7300,10 +7361,10 @@ date_year:
         int     21h
         or      al,al
         jnz     date_bad
+        clc
         ret
 date_bad:
-        mov     edx,OFFSET msg_baddate
-        call    print
+        stc
         ret
 
 ;=====================================================================
@@ -7345,55 +7406,285 @@ chcp_bad:
         ret
 
 ;=====================================================================
-; TIME [hh:mm]
+; TIME [/T | hh:mm[:ss[.hh]]] - shown, asked and answered as DATE is
+; (NT 3.51's and NT 4.0's CMD.EXE, measured 2026-12-13).  The time is
+; shown NT's way, with hundredths and on a 24-hour clock, by ptime_now:
+; "Current time is 16:39:05.77".  It was "16:39:05".  TIME /T is NT
+; 4.0's short form, ptime_short: " 4:39p".
 ;=====================================================================
 cmd_time:
         mov     esi,[arg_ptr]
         cmp     byte ptr [esi],0
-        jne     time_set
-
+        je      time_show
+        call    is_slash_t
+        jnc     time_t
+        call    time_set
+        jnc     time_out
+time_again:
+        mov     edx,OFFSET msg_badtime
+        call    print
+        jmp     short time_ask
+time_t:
+        call    ptime_short
+        jmp     put_crlf
+time_show:
         mov     edx,OFFSET msg_curtime
         call    print
-        mov     ah,2Ch
-        int     21h
-        push    ecx
-        push    edx
-        movzx   eax,ch
-        call    pdec2
-        mov     dl,[time_sep]
-        call    out_dl
-        pop     edx
-        pop     ecx
-        push    edx
-        movzx   eax,cl
-        call    pdec2
-        mov     dl,[time_sep]
-        call    out_dl
-        pop     edx
-        movzx   eax,dh
-        call    pdec2
+        call    ptime_now
         call    put_crlf
+time_ask:
+        mov     edx,OFFSET msg_newtime
+        call    print
+        call    ask_line
+        jc      time_out                ; Enter: the time stays
+        call    time_set
+        jc      time_again
+time_out:
         ret
 
+;---------------------------------------------------------------------
+; time_set - hh:mm[:ss[.hh]] at ESI, set with 2Dh.  CF if it is not a
+;            time.  The seconds and hundredths were dropped ("TIME
+;            23:59:59.99" set 23:59:00.00), and a number was cut to its
+;            low byte ("TIME 12:300" set 12:44); both are taken whole
+;            now, and 2Dh says whether they make a time.  Seconds follow
+;            ':' or the country's separator, hundredths '.', ',' or the
+;            country's decimal point - one digit is tenths.
+;---------------------------------------------------------------------
 time_set:
         call    parse_num
-        jc      time_bad
-        mov     [tmp_a],eax             ; hour
+        jc      tms_bad
+        mov     ecx,eax                 ; ECX = the hour
         call    skip_sep
         call    parse_num
-        jc      time_bad
-        mov     cl,al                   ; CL = minute
-        mov     eax,[tmp_a]
-        mov     ch,al                   ; CH = hour
-        xor     dx,dx                   ; seconds = 0
+        jc      tms_bad
+        mov     ebx,eax                 ; EBX = the minute
+        xor     edx,edx                 ; no seconds, no hundredths
+        mov     al,[esi]
+        cmp     al,':'
+        je      tms_sec
+        cmp     al,[time_sep]
+        jne     tms_go
+tms_sec:
+        inc     esi
+        call    parse_num               ; (keeps EBX and ECX)
+        jc      tms_bad
+        cmp     eax,255
+        ja      tms_bad
+        mov     dh,al                   ; DH = the seconds
+        mov     al,[esi]
+        cmp     al,'.'
+        je      tms_hun
+        cmp     al,','
+        je      tms_hun
+        cmp     al,[dec_pt]
+        jne     tms_go
+tms_hun:
+        movzx   eax,byte ptr [esi+1]    ; tenths
+        sub     eax,'0'
+        cmp     eax,9
+        ja      tms_bad
+        imul    eax,10
+        add     esi,2
+        mov     dl,al
+        movzx   eax,byte ptr [esi]      ; and hundredths, if they are there
+        sub     eax,'0'
+        cmp     eax,9
+        ja      tms_go
+        add     dl,al
+        inc     esi
+        movzx   eax,byte ptr [esi]      ; a third digit is not a time
+        sub     eax,'0'
+        cmp     eax,9
+        jbe     tms_bad
+tms_go:
+        cmp     ecx,255
+        ja      tms_bad
+        cmp     ebx,255
+        ja      tms_bad
+        mov     ch,cl                   ; CH = hour
+        mov     cl,bl                   ; CL = minute
         mov     ah,2Dh
         int     21h
         or      al,al
-        jnz     time_bad
+        jnz     tms_bad
+        clc
         ret
-time_bad:
-        mov     edx,OFFSET msg_badtime
-        call    print
+tms_bad:
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; is_slash_t - CF clear when the argument at ESI is /T or /t and
+;              nothing but blanks after it.  Keeps every register.
+;---------------------------------------------------------------------
+is_slash_t:
+        push    eax
+        push    esi
+        cmp     byte ptr [esi],'/'
+        jne     ist_no
+        mov     al,[esi+1]
+        call    upcase
+        cmp     al,'T'
+        jne     ist_no
+        add     esi,2
+        call    skip_blanks
+        cmp     byte ptr [esi],0
+        jne     ist_no
+        pop     esi
+        pop     eax
+        clc
+        ret
+ist_no:
+        pop     esi
+        pop     eax
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; ask_line - the answer to DATE's or TIME's question: a line read with
+;            0Ah into ask_buf, then the cursor to the next line, which
+;            0Ah does not move it to.  ESI -> the line, ASCIIZ, past
+;            blanks and a line feed left from the line before (0Ah
+;            stops at a file's CR).  CF set when the line is empty.
+;            STANDARD INPUT AT ITS END, OR NUL, IS ENTER: 0Ah would
+;            wait there for a key that cannot come and the machine
+;            would hang.  NT's CMD.EXE ends the question there too,
+;            keeping the value (measured 2026-12-13).
+;---------------------------------------------------------------------
+ask_line:
+        call    in_eof
+        jc      akl_none
+        mov     edx,OFFSET ask_buf
+        mov     byte ptr [edx],ASK_MAX
+        mov     byte ptr [edx+1],0
+        mov     ah,0Ah
+        int     21h
+        call    put_crlf
+        movzx   ecx,byte ptr [ask_buf+1]
+        mov     byte ptr [ask_buf+2+ecx],0      ; CR -> NUL
+        mov     esi,OFFSET ask_buf+2
+akl_skip:
+        mov     al,[esi]
+        cmp     al,' '
+        je      akl_step
+        cmp     al,9
+        je      akl_step
+        cmp     al,10
+        jne     akl_have
+akl_step:
+        inc     esi
+        jmp     short akl_skip
+akl_have:
+        or      al,al
+        jz      akl_empty
+        clc
+        ret
+akl_none:
+        call    put_crlf                ; where Enter's echo would be
+akl_empty:
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; in_eof - CF set when standard input can give nothing more: NUL, or a
+;          file at its end (4406h answers 0 there).  Another device -
+;          the console, a serial line - may still give a key: CF clear.
+;          COMMAND.COM's in_eof, the same test.  Keeps every register.
+;---------------------------------------------------------------------
+in_eof:
+        pushad
+        xor     ebx,ebx
+        mov     ax,4400h
+        int     21h
+        jc      ine_no
+        test    dl,80h
+        jz      ine_file
+        test    dl,04h                  ; NUL
+        jz      ine_no
+        jmp     short ine_yes
+ine_file:
+        mov     ax,4406h
+        int     21h
+        jc      ine_no
+        or      al,al
+        jnz     ine_no
+ine_yes:
+        popad
+        stc
+        ret
+ine_no:
+        popad
+        clc
+        ret
+
+;---------------------------------------------------------------------
+; ptime_now   - the time as TIME and PROMPT's $T show it, NT's way
+;               ("%2d:%02d:%02d.%02d" in NT 4.0's CMD.EXE; "11:34:46.58"
+;               measured for both in NT 3.51 and NT 4.0, 2026-12-13):
+;               24-hour, the hour in two columns - " 9:05:00.00" - with
+;               the country's time separator and decimal point.
+; ptime_short - TIME /T, NT 4.0's "%2d:%02d%c" ("11:34a" measured):
+;               twelve-hour with a or p, unless the country keeps a
+;               24-hour clock (38h, clock24), then " 9:05" or "23:59".
+; Both keep every register.
+;---------------------------------------------------------------------
+ptime_now:
+        pushad
+        mov     ah,2Ch
+        int     21h                     ; CH hour, CL minute, DH second,
+        movzx   eax,ch                  ; DL hundredths
+        call    pdec2b
+        call    pt_tsep
+        movzx   eax,cl
+        call    pdec2
+        call    pt_tsep
+        movzx   eax,dh
+        call    pdec2
+        push    edx
+        mov     dl,[dec_pt]
+        call    out_dl
+        pop     edx
+        movzx   eax,dl
+        call    pdec2
+        popad
+        ret
+
+ptime_short:
+        pushad
+        mov     ah,2Ch
+        int     21h
+        xor     ebx,ebx                 ; BL: 'a', 'p', or 0 for neither
+        cmp     byte ptr [clock24],0
+        jne     pts_any
+        mov     bl,'a'
+        cmp     ch,12
+        jb      pts_am
+        mov     bl,'p'
+        sub     ch,12
+pts_am:
+        or      ch,ch                   ; midnight and noon are 12
+        jnz     pts_any
+        mov     ch,12
+pts_any:
+        movzx   eax,ch
+        call    pdec2b
+        call    pt_tsep
+        movzx   eax,cl
+        call    pdec2
+        or      bl,bl
+        jz      pts_out
+        mov     dl,bl
+        call    out_dl
+pts_out:
+        popad
+        ret
+
+pt_tsep:
+        push    edx
+        mov     dl,[time_sep]
+        call    out_dl
+        pop     edx
         ret
 
 ;=====================================================================
@@ -8394,16 +8685,9 @@ pp_date:
         pop     esi
         jmp     pp_lp
 pp_time:
-        push    esi
-        mov     ah,2Ch
-        int     21h
-        movzx   eax,ch
-        call    pdec2
-        mov     dl,[time_sep]
-        call    out_dl
-        movzx   eax,cl
-        call    pdec2
-        pop     esi
+        ; NT's $T is TIME's time, hundredths and all (NT 3.51 and NT
+        ; 4.0, measured 2026-12-13: "11:34:46.58"); it was "11:34"
+        call    ptime_now
         jmp     pp_lp
 pp_ver:
         ; the same question VER asks, and the same answer: the KERNEL's
@@ -9188,7 +9472,15 @@ ss_eat:
 ;         country writes one - its order, its separator - and with all
 ;         four digits of the year in any of them.  mm-dd-yyyy where
 ;         CONFIG.SYS names no country.  Everything preserved.
-; pdate_now - today's.
+; pdate_now - today's, after the day of the week: "Sun 12-13-2026",
+;             for DATE and PROMPT's $D.  Both left the day out, which
+;             NT 3.51's CMD.EXE and MS-DOS 6.22's COMMAND.COM put in
+;             front of the date, three letters and a blank, in DATE
+;             and in $D alike (measured 2026-12-13: NT "The current
+;             date is: Sun 12/13/2026", $D "Sun 12/13/2026"; 6.22
+;             "Current date is Wed 12-16-2026", $D "Wed 12-16-2026").
+;             The words stay this shell's own; the day names are
+;             COMMAND.COM's.
 ;---------------------------------------------------------------------
 pdate_now:
         push    eax
@@ -9196,7 +9488,17 @@ pdate_now:
         push    ecx
         push    edx
         mov     ah,2Ah
-        int     21h                     ; CX = year, DH = month, DL = day
+        int     21h                     ; CX = year, DH = month, DL = day,
+                                        ; AL = the day of the week, 0 Sunday
+        cmp     al,6                    ; past Saturday is no day to name
+        ja      pdn_date
+        pushad
+        movzx   eax,al
+        lea     edx,[eax+eax*4]         ; five bytes a day
+        add     edx,OFFSET day_names
+        call    print
+        popad
+pdn_date:
         movzx   eax,cx
         movzx   ebx,dh
         movzx   ecx,dl
@@ -9205,6 +9507,30 @@ pdate_now:
         pop     ecx
         pop     ebx
         pop     eax
+        ret
+
+; pdate_fmt - DATE's hint, "mm-dd-yy", in the country's order (date_ord,
+;             0 to 2 from start-up) and with its separator, as
+;             COMMAND.COM shows it.  Keeps every register.
+pdate_fmt:
+        pushad
+        movzx   esi,byte ptr [date_ord]
+        imul    esi,6
+        add     esi,OFFSET date_fmts
+        mov     ecx,3
+pdf_lp:
+        mov     dl,[esi]
+        call    out_dl
+        mov     dl,[esi+1]
+        call    out_dl
+        add     esi,2
+        dec     ecx
+        jz      pdf_out
+        mov     dl,[date_sep]
+        call    out_dl
+        jmp     short pdf_lp
+pdf_out:
+        popad
         ret
 
 pdate:
@@ -9271,6 +9597,10 @@ pdec9:                                  ; COPY's count, as wide as MS-DOS's
 pdec4:
         push    ecx
         mov     ecx,-4
+        jmp     short pdecN
+pdec2b:                                 ; " 9": NT's hour, in two columns
+        push    ecx
+        mov     ecx,2
         jmp     short pdecN
 pdec2:
         push    ecx
@@ -9646,7 +9976,8 @@ hlp_vol     db  'Displays the disk volume label and serial number, if they exist
             db  'VOL [drive:]',13,10,13,10,0
 
 hlp_date    db  'Displays or sets the date.',13,10,13,10
-            db  'DATE [mm-dd-yyyy]',13,10,13,10
+            db  'DATE [/T | mm-dd-yyyy]',13,10,13,10
+            db  '  /T            Shows the date without asking for a new one.',13,10
             db  '  mm-dd-yyyy    Sets the date you specify.  With COUNTRY= in CONFIG.SYS,',13,10
             db  '                the numbers are in that country''s order: dd-mm-yyyy',13,10
             db  '                or yyyy-mm-dd.',13,10,13,10
@@ -9654,7 +9985,9 @@ hlp_date    db  'Displays or sets the date.',13,10,13,10
             db  'a prompt for a new one.  Press ENTER to keep the same date.',13,10,13,10,0
 
 hlp_time    db  'Displays or sets the time.',13,10,13,10
-            db  'TIME [time]',13,10,13,10
+            db  'TIME [/T | hh:mm[:ss[.hh]]]',13,10,13,10
+            db  '  /T               Shows the time without asking for a new one.',13,10
+            db  '  hh:mm[:ss[.hh]]  Sets the time, on a 24-hour clock.',13,10,13,10
             db  'Type TIME without parameters to display the current time setting and',13,10
             db  'a prompt for a new one.  Press ENTER to keep the same time.',13,10,13,10,0
 
@@ -9878,10 +10211,16 @@ msg_genfail db  'General failure',13,10,'$'
 msg_sure    db  'All files in the directory will be deleted!',13,10
             db  'Are you sure (Y/N)? ','$'
 msg_curdate db  'Current date is ','$'
+day_names   db  'Sun $Mon $Tue $Wed $Thu $Fri $Sat $' ; pdate_now's, 2Ah's
+                                        ; AL (0 = Sunday) times five
 msg_codepage db 'Active code page: ','$'
 msg_badcp   db  'Invalid code page',13,10,'$'
 msg_baddate db  'Invalid date',13,10,'$'
+msg_newdate db  'Enter new date (','$'     ; COMMAND.COM's words, as the
+msg_askend  db  '): ','$'                  ; lines around them are
 msg_curtime db  'Current time is ','$'
+msg_newtime db  'Enter new time: ','$'
+date_fmts   db  'mmddyyddmmyyyymmdd'      ; pdate_fmt's, by date_ord
 msg_badtime db  'Invalid time',13,10,'$'
 msg_pause   db  'Press any key to continue . . . ','$'
 msg_delq    db  ', Delete (Y/N)? ','$'
@@ -10145,6 +10484,9 @@ date_ord    db  0                       ; 0 mm-dd-yyyy, 1 dd-mm-yyyy, 2
                                         ; yyyy-mm-dd
 dec_sep     db  ','                     ; the thousands separator
 dec_pt      db  '.'                     ; the decimal point
+clock24     db  0                       ; 1: the country keeps a 24-hour
+                                        ; clock (38h, bit 0 at 11h)
+ask_buf     db  ASK_MAX + 2 dup(0)      ; DATE's and TIME's answer (0Ah)
 ctry_buf    db  34 dup(0)               ; 38h's answer
 dta         db  43 dup(0)
 SCRATCH_MAX     EQU     176             ; wider than a CONFIG.SYS line, so
