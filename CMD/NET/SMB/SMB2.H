@@ -138,6 +138,12 @@ int  smb2_close_file( smb2_client *cl, const smb2_fh *fh );
    DOS's 5701h set reaches the server this way. */
 int  smb2_close_dated( smb2_client *cl, const smb2_fh *fh, uint32_t ft_lo, uint32_t ft_hi );
 
+/* Close 'old' and open 'path' with 'disposition', as smb2_close_file and
+   smb2_open_disp would, in one compound request (one turn of the wire).
+   0 and fills 'fh', or <0 with last_status the open's. */
+int  smb2_reopen( smb2_client *cl, const smb2_fh *old, const char *path, int write,
+                  uint32_t disposition, smb2_fh *fh );
+
 /* Delete a file, make a directory, remove an (empty) directory.  Each is
    a CREATE with the right options (delete-on-close, or FILE_CREATE of a
    directory) and a close.  0, or <0 on failure. */

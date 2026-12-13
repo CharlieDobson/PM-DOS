@@ -1343,7 +1343,7 @@ vb_noeq:
         cmp     al,bl
         je      drv_ok
         mov     edx,OFFSET msg_baddrv
-        call    print
+        call    eprint
 drv_ok:
         ret
 not_drive:
@@ -1504,7 +1504,7 @@ hlpw_no:
 
 bad_command:
         mov     edx,OFFSET msg_bad
-        call    print
+        call    eprint
         ret
 
 ;=====================================================================
@@ -2063,7 +2063,7 @@ dir_notall:
         cmp     byte ptr [dir_abad],0
         je      dir_attrok
         mov     edx,OFFSET msg_badattr
-        call    print
+        call    eprint
         ret
 dir_attrok:
 
@@ -2117,11 +2117,11 @@ dir_hdrnet:
         cmp     byte ptr [dir_netgone],0
         je      dir_hdr2
         mov     edx,OFFSET msg_netdir
-        call    print
+        call    eprint
         ret
 dir_baddrv:
         mov     edx,OFFSET msg_baddrv
-        call    print
+        call    eprint
         ret
 dir_hdr2:
 
@@ -2751,7 +2751,7 @@ dir_none:
 dn_say:
         mov     edx,OFFSET msg_nofiles
         call    dir_ferrmsg             ; ...or the find's own error
-        call    print
+        call    eprint
 dn_out:
         ret
 
@@ -3354,7 +3354,7 @@ do1_none:                               ; nothing here; or a find that
         call    dir_ferrmsg             ; failed, said under this
         jc      do1_out                 ; directory's heading - under /S
         call    dir_heading             ; it would be stepped over as if
-        call    print                   ; empty
+        call    eprint                  ; empty
         inc     dword ptr [dir_errs]
         jmp     short do1_out
 
@@ -3808,6 +3808,7 @@ ps_full:
 ;               is skipped because its path would not fit
 ; say_named   - the '$' message at EDX, the name at ESI and a line end:
 ;               "File not found - NAME" (msg_nfdash).  Every register kept.
+; Both on standard error (eprint).
 say_toolong:
         push    edx
         mov     edx,OFFSET msg_toolong
@@ -3815,10 +3816,11 @@ say_toolong:
         pop     edx
         ret
 say_named:
+        call    err_on
         call    print
         call    print_asciiz
         call    put_crlf
-        ret
+        jmp     err_off
 
 ;---------------------------------------------------------------------
 ; say_nf - "File not found - " and the name at ESI as MS-DOS 6.22's COPY
@@ -3826,11 +3828,12 @@ say_named:
 ;          '*' in the last part written out as the places it stands for -
 ;          "sub\no*.txt" is SUB\NO??????.TXT, "OUT\*.*" is
 ;          OUT\????????.???.  A name with any part that is no 8.3 name (a
-;          long name; 6.22 has none) is shown as typed.  Every register
-;          kept.
+;          long name; 6.22 has none) is shown as typed.  On standard
+;          error (eprint).  Every register kept.
 ;---------------------------------------------------------------------
 say_nf:
         pushad
+        call    err_on
         mov     edx,OFFSET msg_nfdash
         call    print
         mov     edi,esi                 ; EDI = the whole name
@@ -3863,6 +3866,7 @@ snf_typed:
         call    print_asciiz
 snf_end:
         call    put_crlf
+        call    err_off
         popad
         ret
 
@@ -4347,7 +4351,7 @@ ct_cant:
         call    drv_bad                 ; "TYPE Q:X.TXT" on no drive Q:
         jnc     ct_nf
         mov     edx,OFFSET msg_baddrv
-        call    print
+        call    eprint
         ret
 ct_nf:
         call    say_nf                  ; "File not found - NAME", as
@@ -4570,7 +4574,7 @@ cp_unjdone:
         cmp     ecx,1
         jbe     cp_destq
         mov     edx,OFFSET msg_manyparm
-        call    print
+        call    eprint
         ret
 cp_destq:
 
@@ -4645,7 +4649,7 @@ cp_dslast:
         cmp     byte ptr [edi],'/'
         je      cp_havedest
         mov     edx,OFFSET msg_cdfail   ; "Invalid directory"
-        call    print
+        call    eprint
         ret
 cp_nodest:
         ; No destination is written, so no /A or /B stands after one: the
@@ -4671,7 +4675,7 @@ cp_havedest:
         call    drv_bad                 ; "COPY A.TXT Q:" on no drive Q:,
         jnc     cp_dstdrv               ; before anything is read (6.22)
         mov     edx,OFFSET msg_baddrv
-        call    print
+        call    eprint
         ret
 cp_dstdrv:
         call    has_wild                ; a template names no place, and a
@@ -4811,7 +4815,7 @@ cp_vfyback:
 
 cp_usage:
         mov     edx,OFFSET msg_needarg
-        call    print
+        call    eprint
         ret
 
 ;---------------------------------------------------------------------
@@ -5253,7 +5257,7 @@ cps_nopath:
 cps_baddrv:
         mov     edx,OFFSET msg_baddrv
 cps_noplace:
-        call    print
+        call    eprint
         mov     byte ptr [cp_nocount],1
         stc
         ret
@@ -5874,11 +5878,11 @@ cpx_notdev:
         ; file(s) copied" and DELETE E (measured 2026-12-08); the owner's
         ; word was to match them, and cp_shutdst does.)
 cpx_selfend:
-        call    print
+        call    eprint
         stc
         ret
 cpx_selfsay:
-        call    print
+        call    eprint
         clc
         ret
 
@@ -5986,7 +5990,7 @@ cpx_binread:
         pop     edx
         call    cp_shutsrc              ; the COPY ends there, with its
         mov     edx,OFFSET msg_binread  ; count, as 6.22's does
-        call    print
+        call    eprint
         stc
         ret
 cpx_declined:
@@ -6019,8 +6023,9 @@ cp_mayover:
         jc      cmo_yes                 ; nothing there to overwrite
         test    cl,ATTR_DIR
         jnz     cmo_yes                 ; a directory: the create says so
-        mov     edx,OFFSET msg_ovw1
-        call    print
+        call    err_on                  ; the question, the answer and its
+        mov     edx,OFFSET msg_ovw1     ; line end on standard error, as
+        call    print                   ; 6.22's COPY asks it (eprint)
         mov     esi,OFFSET cp_dest
         call    print_asciiz
         mov     edx,OFFSET msg_ovw2
@@ -6046,6 +6051,7 @@ cmo_ans:
         mov     dl,al
         call    out_dl
         call    put_crlf
+        call    err_off
         cmp     dl,'N'
         je      cmo_no
 cmo_yes:
@@ -6057,6 +6063,7 @@ cmo_no:
 cmo_break:
         ; ^C ends the COPY here as it would anywhere else: what is open
         ; is closed, VERIFY goes back, and the prompt comes round.
+        call    err_off
         call    cp_shut
         call    cp_vfyback
         mov     edx,OFFSET msg_kybrk
@@ -6082,7 +6089,7 @@ cpx_noplace:
 cpx_full:
         call    cp_shutsrc
         mov     edx,OFFSET msg_full
-        call    print
+        call    eprint
         stc
         ret
 cpx_werr:
@@ -6114,7 +6121,7 @@ cpx_say:
         pop     edx
         popfd
         jc      cpx_said
-        call    print
+        call    eprint
 cpx_said:
         cmp     byte ptr [fn_net],0     ; a server that is gone: no count
         je      cpx_saidout             ; after it (cps_noted)
@@ -6470,7 +6477,7 @@ cdp_done:
         jmp     cd_none                 ; is "path not found", as DOS says
 cd_found:
         mov     [del_hdl],ax
-        xor     ebp,ebp                 ; deleted count
+        xor     ebp,ebp                 ; deleted, or kept at /P's word
 cd_each:
         ; del_path = prefix + the hit's 8.3 alias (unambiguous, and
         ; 41h tombstones the chain along with the file)
@@ -6484,7 +6491,7 @@ cd_each:
         test    dword ptr [del_sw],SW_P ; /P asks about each one
         jz      cd_kill
         call    del_askp
-        jne     cd_skip
+        jne     cd_kept
 
 cd_kill:
         mov     edx,OFFSET del_path
@@ -6498,6 +6505,11 @@ cd_namelong:
         call    say_toolong                     ; after the directory
         jmp     short cd_skip
 cd_killed:
+cd_kept:
+        ; A FILE /P'S QUESTION WAS ANSWERED N FOR was found, and kept on
+        ; the user's word: no "File not found" for it at the end (cd_none).
+        ; Until 2026-12-12 "DEL /P A.TXT" answered N said "File not found"
+        ; of a file it had just named; MS-DOS 6.22 says nothing (KBIG).
         inc     ebp
 cd_skip:
         mov     bx,word ptr [del_hdl]
@@ -6535,21 +6547,21 @@ cd_nonote:
         cmp     word ptr [del_err],ERR_ACCESS
         jne     cd_nopath
         mov     edx,OFFSET msg_denied
-        call    print
+        call    eprint
         ret
 cd_nopath:
         cmp     word ptr [del_err],ERR_NOPATH
         jne     cd_nofile
         mov     edx,OFFSET msg_pathnf
-        call    print
+        call    eprint
         ret
 cd_nofile:
         mov     edx,OFFSET msg_notfound
-        call    print
+        call    eprint
         ret
 cd_usage:
         mov     edx,OFFSET msg_needarg
-        call    print
+        call    eprint
         ret
 cd_long:
         call    say_toolong             ; ESI is still the argument
@@ -6591,7 +6603,7 @@ d1_each:
         test    dword ptr [del_sw],SW_P ; /P asks about each one
         jz      d1_kill
         call    del_askp
-        jne     d1_next
+        jne     d1_kept                 ; N: kept, and counted (cd_kept)
 
 d1_kill:
         mov     edx,OFFSET del_path
@@ -6604,6 +6616,9 @@ d1_kill:
         mov     esi,OFFSET del_path
         call    print_asciiz
         call    put_crlf
+        jmp     short d1_next
+d1_kept:
+        inc     dword ptr [del_count]
 d1_next:
         mov     bx,word ptr [del_hdl]
         call    xfind_next
@@ -6711,7 +6726,7 @@ rw_chk:
         jmp     short rw_chk
 rw_badparm:
         mov     edx,OFFSET msg_badparam
-        call    print
+        call    eprint
         ret
 rw_chkok:
         mov     eax,[arg2_ptr]          ; the template rw_newname applies
@@ -6841,11 +6856,11 @@ rw_none:
         jne     rwn_say
         mov     edx,OFFSET msg_pathnf
 rwn_say:
-        call    print
+        call    eprint
         ret
 rw_nomem:
         mov     edx,OFFSET msg_rwmem
-        call    print
+        call    eprint
         ret
 
 rn_fail:
@@ -6890,7 +6905,7 @@ rn_say:
         jnc     rs_out
         mov     edx,OFFSET msg_denied
 rs_out:
-        call    print
+        call    eprint
         pop     edx
         pop     ecx
         pop     eax
@@ -6898,7 +6913,7 @@ rs_ret:
         ret
 rn_usage:
         mov     edx,OFFSET msg_needarg
-        call    print
+        call    eprint
         ret
 
 ;---------------------------------------------------------------------
@@ -7160,7 +7175,7 @@ cmd_vol:
         jmp     short vol_say
 vol_baddrv:
         mov     edx,OFFSET msg_baddrv
-        call    print
+        call    eprint
         ret
 vol_have:
         mov     al,1
@@ -7313,7 +7328,7 @@ chcp_set:
         ret
 chcp_bad:
         mov     edx,OFFSET msg_badcp
-        call    print
+        call    eprint
         ret
 
 ;=====================================================================
@@ -7487,6 +7502,8 @@ odd_yes:
         ret
 
 od_write:
+        cmp     byte ptr [err_out],0
+        jne     odw_err
         cmp     byte ptr [od_stop],0
         jne     odw_out
         jecxz   odw_out
@@ -7518,13 +7535,51 @@ odw_done:
         popad
 odw_out:
         ret
+odw_err:                                ; standard error (eprint): as it
+        jecxz   odw_out                 ; goes, a Fail stopping nothing -
+        pushad                          ; it is where a Fail is said
+        mov     ebx,2
+        mov     ah,40h
+        int     21h
+        popad
+        ret
 
 ; od_reset - standard output may point somewhere else now (od_dev), and
-;            its output is on again.  Every register kept.
+;            its output is on again; and what is written goes there, not
+;            to standard error (err_on).  Every register kept.
 od_reset:
         mov     byte ptr [od_state],0
         mov     byte ptr [od_fail],0
         mov     byte ptr [od_stop],0
+        mov     byte ptr [err_out],0
+        ret
+
+;---------------------------------------------------------------------
+; eprint  - the '$' message at EDX on standard error.
+; err_on  - what print, print_asciiz, out_dl and put_crlf write from
+;           now goes to standard error, until err_off.
+;
+; THE COMMANDS' ERRORS GO TO STANDARD ERROR, message by message where
+; MS-DOS 6.22's COMMAND.COM does (measured 2026-12-12, KBIG's ERR2 runs
+; with handle 1 and handle 2 in two files): "Bad command or file name",
+; "File not found", "Access denied", "Invalid drive specification",
+; "Syntax error", COPY's "Overwrite X (Yes/No/All)?" and the answer to
+; it, and the rest of the command errors.  "Invalid date", "Invalid
+; time" and CTTY's "Invalid device" stay on standard output, where 6.22
+; writes them, and so do the questions DEL and PAUSE ask, and DOSKEY's
+; messages (6.22's DOSKEY.COM writes them there).  An error 6.22 does
+; not have goes to standard error.  Until then every message went to
+; standard output, and "DIR X > LIST.TXT" left "File not found" in the
+; file instead of on the screen.  Every register kept.
+;---------------------------------------------------------------------
+eprint:
+        call    err_on
+        call    print
+err_off:
+        mov     byte ptr [err_out],0
+        ret
+err_on:
+        mov     byte ptr [err_out],1
         ret
 
 ;---------------------------------------------------------------------
@@ -7564,7 +7619,7 @@ ask59:
 ;             under Windows for Workgroups (KERN3\A10-INTERFACE.TXT).  The
 ;             command's own message would say "Access denied" or "File
 ;             not found" of a file that may well be there; 59h's 54 is
-;             said instead (msg_netgone, no name), on standard output
+;             said instead (msg_netgone, no name), on standard error
 ;             where that message would have gone, and [fn_net] is set.
 ;---------------------------------------------------------------------
 fail_note:
@@ -7592,14 +7647,16 @@ fno_end:
         ret
 fno_net:
         ; where the command's own message would have gone: standard
-        ; output, as this shell's messages go - and with no name and no
-        ; more from the command: MS-DOS 6.22's COMMAND.COM says its
-        ; "Extended Error 54" alone after DIR's volume line, TYPE, COPY
-        ; (no count), DEL, REN, MD, RD and CD (measured under Windows for
-        ; Workgroups, 2026-12-08)
+        ; error, as this shell's errors go (eprint) - and with no name
+        ; and no more from the command: MS-DOS 6.22's COMMAND.COM says
+        ; its "Extended Error 54" alone after DIR's volume line, TYPE,
+        ; COPY (no count), DEL, REN, MD, RD and CD (measured under
+        ; Windows for Workgroups, 2026-12-08)
+        call    err_on
         mov     esi,OFFSET msg_netgone
         call    print_asciiz
         call    put_crlf
+        call    err_off
         mov     byte ptr [fn_net],1     ; (COPY: no count after it)
         popad
         stc
@@ -7669,7 +7726,7 @@ onoff_common:
         call    word_is_off
         jnc     onoff_off
         mov     edx,OFFSET msg_badparm
-        call    print
+        call    eprint
         ret
 onoff_on:
         mov     byte ptr [ecx],1
@@ -7807,7 +7864,7 @@ sb_end:
         ret
 sb_full:
         mov     edx,OFFSET msg_envfull
-        call    print
+        call    eprint
         ret
 
 ;=====================================================================
@@ -7826,7 +7883,7 @@ md_fail:
         call    fail_note               ; answered Fail: "Stopped by Fail -
         jc      md_out                  ; A:\X", as 6.22 names it
         mov     edx,OFFSET msg_mdfail
-        call    print
+        call    eprint
         ret
 
 ;=====================================================================
@@ -7868,7 +7925,7 @@ cd_tail:
         ret
 cd_nodrive:
         mov     edx,OFFSET msg_baddrv
-        call    print
+        call    eprint
         ret
 cd_set:
         mov     edx,esi
@@ -7880,7 +7937,7 @@ cd_fail:
         call    fail_note               ; a network server that is gone
         jc      cd_failed
         mov     edx,OFFSET msg_cdfail
-        call    print
+        call    eprint
 cd_failed:
         ret
 cd_show:
@@ -7904,7 +7961,7 @@ rd_fail:
         call    fail_note               ; a network server that is gone
         jc      rd_out
         mov     edx,OFFSET msg_rdfail
-        call    print
+        call    eprint
         ret
 
 ;---------------------------------------------------------------------
@@ -8227,6 +8284,8 @@ pls_out:
 put_prompt:
         call    ob_end                  ; (nothing is ever left collecting
                                         ; by the time a prompt is due)
+        call    err_off                 ; (nor left on standard error by a
+                                        ; ^C in the middle of a message)
         call    pr_linestart
         mov     esi,OFFSET name_prompt
         call    env_find
@@ -8369,8 +8428,11 @@ pp_put_drive:
 ; Helpers
 ;=====================================================================
 
-; print - 21h/09h on the '$' string at EDX
+; print - 21h/09h on the '$' string at EDX; with [err_out] set, 40h to
+;         standard error (eprint)
 print:
+        cmp     byte ptr [err_out],0
+        jne     pr_dev                  ; standard error: od_write sends it
         cmp     byte ptr [ob_on],0
         jne     pr_buf
         call    od_dev
@@ -8430,6 +8492,8 @@ pr_done:
 OB_SIZE         EQU     512
 
 out_dl:
+        cmp     byte ptr [err_out],0
+        jne     odl_dev                 ; standard error: od_write sends it
         cmp     byte ptr [ob_on],0
         jne     odl_buf
         call    od_dev
@@ -8637,7 +8701,7 @@ na_have:
         ret
 na_none:
         mov     edx,OFFSET msg_needarg
-        call    print
+        call    eprint
         stc
         ret
 
@@ -9377,7 +9441,7 @@ cmd_loadhigh:
 
 lh_bare:
         mov     edx,OFFSET msg_lhbare
-        call    print
+        call    eprint
         ret
 
 ; Verb, handler, the help /? prints, and the flags that say how /? is
@@ -9778,6 +9842,7 @@ od_state    db  0                       ; od_dev: 0 not asked, 1 the console
 od_fail     db  0                       ; od_write: a write was answered Fail
 od_stop     db  0                       ; ...and the command's output ended
 od_byte     db  0                       ; out_dl's one byte for od_write
+err_out     db  0                       ; output goes to standard error (err_on)
 msg_cdfail  db  'Invalid directory',13,10,'$'
 msg_rdfail  db  'Invalid path, not directory,',13,10
             db  'or directory not empty.',13,10,'$'
@@ -9990,7 +10055,8 @@ sw_args     db  (26 * SW_ARGMAX) dup(?) ; and what was stuck to each letter
 _CMDB   ENDS
 _CMD    SEGMENT
 del_sw      dd  0
-del_count   dd  0                       ; what DEL /S has deleted so far
+del_count   dd  0                       ; what DEL /S has deleted so far,
+                                        ; or kept at /P's word
 dir_count   dd  0
 dir_bytes   dd  0
 dir_byteshi dd  0                       ; the bytes past 32 bits

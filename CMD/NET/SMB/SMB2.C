@@ -68,23 +68,29 @@ static void preauth_update( smb2_client *cl, const uint8_t *msg, int len )
     sha512_final( &ctx, cl->preauth );
 }
 
-/* send the SMB2 message of 'len' bytes built at cl->sendbuf+4, signing it
-   once a session key exists */
-static int send_msg( smb2_client *cl, int len )
+/* sign the message of 'len' bytes at 'msg' once a session key exists:
+   each message of a compound request is signed on its own */
+static void sign_msg( smb2_client *cl, uint8_t *msg, int len )
 {
-    if ( cl->signing_active ) {
-        uint8_t       *msg = cl->sendbuf + 4;
-        uint8_t        mac[32];
-        uint32_t       flags = get32( msg + 16 );
-        put32( msg + 16, flags | 0x00000008UL );        /* SMB2_FLAGS_SIGNED */
-        memset( msg + 48, 0, 16 );                      /* zero the signature */
-        if ( cl->signing_mode == 3 ) {
-            aes_cmac( cl->signing_key, msg, len, mac );
-        } else {
-            hmac_sha256( cl->signing_key, 16, msg, len, mac );
-        }
-        memcpy( msg + 48, mac, 16 );
+    uint8_t  mac[32];
+    uint32_t flags;
+
+    if ( !cl->signing_active ) return;
+    flags = get32( msg + 16 );
+    put32( msg + 16, flags | 0x00000008UL );            /* SMB2_FLAGS_SIGNED */
+    memset( msg + 48, 0, 16 );                          /* zero the signature */
+    if ( cl->signing_mode == 3 ) {
+        aes_cmac( cl->signing_key, msg, len, mac );
+    } else {
+        hmac_sha256( cl->signing_key, 16, msg, len, mac );
     }
+    memcpy( msg + 48, mac, 16 );
+}
+
+/* the 'len' bytes at cl->sendbuf+4, signed already, as one Direct TCP
+   frame */
+static int send_frame( smb2_client *cl, int len )
+{
     cl->sendbuf[0] = 0;                                 /* Direct TCP: 0 then 24-bit length */
     cl->sendbuf[1] = (uint8_t)( ( len >> 16 ) & 0xFF );
     cl->sendbuf[2] = (uint8_t)( ( len >> 8 ) & 0xFF );
@@ -92,13 +98,20 @@ static int send_msg( smb2_client *cl, int len )
     return send_all( cl, cl->sendbuf, len + 4 );
 }
 
-/* 1 when the message in cl->recvbuf is signed and the signature is right
-   (the signature field is zeroed for the MAC and put back).  An answer
-   changed on the way is refused this way: until 2026-11-26 any answer
-   was taken (S:\CPP\SMBAUTH found it, and this is its check). */
-static int reply_signed_ok( smb2_client *cl )
+/* send the SMB2 message of 'len' bytes built at cl->sendbuf+4, signing it
+   once a session key exists */
+static int send_msg( smb2_client *cl, int len )
 {
-    uint8_t *msg = cl->recvbuf;
+    sign_msg( cl, cl->sendbuf + 4, len );
+    return send_frame( cl, len );
+}
+
+/* 1 when the message of 'len' bytes at 'msg' is signed and the signature
+   is right (the signature field is zeroed for the MAC and put back).  An
+   answer changed on the way is refused this way: until 2026-11-26 any
+   answer was taken (S:\CPP\SMBAUTH found it, and this is its check). */
+static int msg_signed_ok( smb2_client *cl, uint8_t *msg, int len )
+{
     uint8_t  want[16], mac[32];
     uint8_t  differ = 0;
     int      index;
@@ -107,13 +120,19 @@ static int reply_signed_ok( smb2_client *cl )
     memcpy( want, msg + 48, 16 );
     memset( msg + 48, 0, 16 );
     if ( cl->signing_mode == 3 ) {
-        aes_cmac( cl->signing_key, msg, cl->recvlen, mac );
+        aes_cmac( cl->signing_key, msg, len, mac );
     } else {
-        hmac_sha256( cl->signing_key, 16, msg, cl->recvlen, mac );
+        hmac_sha256( cl->signing_key, 16, msg, len, mac );
     }
     memcpy( msg + 48, want, 16 );
     for ( index = 0; index < 16; index++ ) differ |= (uint8_t)( mac[index] ^ want[index] );
     return differ == 0;
+}
+
+/* ...the answer in cl->recvbuf */
+static int reply_signed_ok( smb2_client *cl )
+{
+    return msg_signed_ok( cl, cl->recvbuf, cl->recvlen );
 }
 
 /* read the answer to the request just sent into cl->recvbuf; cl->recvlen
@@ -180,9 +199,10 @@ static int recv_msg( smb2_client *cl )
 #define ST_NO_MORE_FILES     0x80000006UL
 #define ST_NO_SUCH_FILE      0xC000000FUL
 
-static uint8_t *build_header( smb2_client *cl, int cmd )
+/* the header of the next request, at 'msg' (a compound request's later
+   messages are not at the start of sendbuf) */
+static uint8_t *build_header_at( smb2_client *cl, uint8_t *msg, int cmd )
 {
-    uint8_t *msg = cl->sendbuf + 4;
     memset( msg, 0, 64 );
     msg[0] = 0xFE; msg[1] = 'S'; msg[2] = 'M'; msg[3] = 'B';
     put16( msg + 4, 64 );                   /* StructureSize */
@@ -196,6 +216,11 @@ static uint8_t *build_header( smb2_client *cl, int cmd )
     cl->msgid_lo++;
     if ( cl->msgid_lo == 0 ) cl->msgid_hi++;
     return msg;
+}
+
+static uint8_t *build_header( smb2_client *cl, int cmd )
+{
+    return build_header_at( cl, cl->sendbuf + 4, cmd );
 }
 
 /* ==========================================================================
@@ -666,22 +691,16 @@ static int do_tree_connect( smb2_client *cl, const char *server, const char *sha
 /* ==========================================================================
  * CREATE the share root as a directory, then QUERY_DIRECTORY
  * ========================================================================== */
-/* CREATE: open 'path' (share-relative, backslash, no leading slash; "" is the
-   share root) with the given access/options/disposition.  Fills file_id and,
-   when asked, the EndOfFile size and attributes from the response. */
-static int do_create( smb2_client *cl, const char *path,
-                      uint32_t access, uint32_t options, uint32_t disposition,
-                      uint8_t file_id[16],
-                      uint32_t *size_lo, uint32_t *size_hi, uint32_t *attr )
+/* a CREATE request's body for 'path' after the header built at 'msg':
+   the message's length */
+static int create_body( uint8_t *msg, const char *path,
+                        uint32_t access, uint32_t options, uint32_t disposition )
 {
-    uint8_t *msg, *b;
-    uint8_t wide[600];
-    int namelen, msglen;
+    uint8_t *b = msg + 64;
+    uint8_t  wide[600];
+    int      namelen;
 
     namelen = utf16le( path, wide, sizeof( wide ) );
-
-    msg = build_header( cl, CMD_CREATE );
-    b = msg + 64;
     memset( b, 0, 57 );
     put16( b + 0, 57 );                     /* StructureSize (56 fixed + 1 buffer) */
     put32( b + 8, 0x00000002UL );           /* ImpersonationLevel = Impersonation */
@@ -693,10 +712,24 @@ static int do_create( smb2_client *cl, const char *path,
     put16( b + 46, (unsigned int)namelen );     /* NameLength */
     if ( namelen > 0 ) {
         memcpy( msg + 64 + 56, wide, namelen );
-        msglen = 64 + 56 + namelen;
-    } else {
-        msglen = 64 + 57;                   /* the 1-byte Buffer placeholder */
+        return 64 + 56 + namelen;
     }
+    return 64 + 57;                         /* the 1-byte Buffer placeholder */
+}
+
+/* CREATE: open 'path' (share-relative, backslash, no leading slash; "" is the
+   share root) with the given access/options/disposition.  Fills file_id and,
+   when asked, the EndOfFile size and attributes from the response. */
+static int do_create( smb2_client *cl, const char *path,
+                      uint32_t access, uint32_t options, uint32_t disposition,
+                      uint8_t file_id[16],
+                      uint32_t *size_lo, uint32_t *size_hi, uint32_t *attr )
+{
+    uint8_t *msg, *b;
+    int msglen;
+
+    msg = build_header( cl, CMD_CREATE );
+    msglen = create_body( msg, path, access, options, disposition );
     if ( send_msg( cl, msglen ) != 0 ) return -1;
     if ( recv_msg( cl ) != 0 ) return -1;
     if ( cl->last_status != ST_SUCCESS ) return -1;
@@ -710,29 +743,139 @@ static int do_create( smb2_client *cl, const char *path,
     return 0;
 }
 
-int smb2_open_disp( smb2_client *cl, const char *path, int write,
-                    uint32_t disposition, smb2_fh *fh )
+/* the access a file is opened with */
+static uint32_t file_access( int write )
 {
     uint32_t access = 0x00100081UL;         /* FILE_READ_DATA|READ_ATTRIBUTES|SYNCHRONIZE */
 
-    cl->stage = "open";
     /* FILE_WRITE_DATA|FILE_APPEND_DATA, and FILE_WRITE_ATTRIBUTES, which
        smb2_close_dated's SET_INFO needs to give the file the date 5701h
        set (NTFS's Write permission carries all three) */
     if ( write )  access |= 0x00000002UL | 0x00000004UL | 0x00000100UL;
+    return access;
+}
+
+/* the rest of what a file's CREATE answer in recvbuf says (do_create has
+   checked it holds the FileId, past LastWriteTime) */
+static void file_answer( smb2_client *cl, smb2_fh *fh )
+{
+    uint8_t *b = cl->recvbuf + 64;
+    uint32_t act;
+
+    /* the file's date for 5700h */
+    fh->wtime_lo = get32( b + 24 );
+    fh->wtime_hi = get32( b + 28 );
+    /* CreateAction: 0 superseded, 1 opened, 2 created, 3 overwritten */
+    act = get32( b + 4 );
+    fh->action = ( act == 1 || act == 2 ) ? act : 3;
+}
+
+int smb2_open_disp( smb2_client *cl, const char *path, int write,
+                    uint32_t disposition, smb2_fh *fh )
+{
+    cl->stage = "open";
     memset( fh, 0, sizeof( *fh ) );
-    if ( do_create( cl, path, access, 0x00000040UL /* FILE_NON_DIRECTORY_FILE */,
+    if ( do_create( cl, path, file_access( write ), 0x00000040UL /* FILE_NON_DIRECTORY_FILE */,
                     disposition, fh->file_id, &fh->size_lo, &fh->size_hi, &fh->attr ) != 0 )
         return -1;
-    /* the CREATE response is still in recvbuf (do_create checked it holds
-       the FileId, past LastWriteTime): the file's date for 5700h */
-    fh->wtime_lo = get32( cl->recvbuf + 64 + 24 );
-    fh->wtime_hi = get32( cl->recvbuf + 64 + 28 );
-    /* CreateAction: 0 superseded, 1 opened, 2 created, 3 overwritten */
-    {
-        uint32_t act = get32( cl->recvbuf + 64 + 4 );
-        fh->action = ( act == 1 || act == 2 ) ? act : 3;
+    file_answer( cl, fh );
+    return 0;
+}
+
+/* The answers to a compound request of 'n' messages, the first sent with
+   MessageId first_lo:first_hi.  A server sends them in one frame, each
+   after the last at its NextCommand, or in frames of their own; an
+   interim answer (STATUS_PENDING, asynchronous) is passed over as
+   recv_msg passes it over.  Each answer's MessageId must be the next one,
+   and its signature right once the session is signed - over its own
+   bytes, up to the next answer.  The last answer is left at the start of
+   recvbuf, recvlen and last_status its own.  0, or -1 with the
+   connection out of step and given up. */
+static int recv_compound( smb2_client *cl, uint32_t first_lo, uint32_t first_hi, int n )
+{
+    uint8_t  hdr[4];
+    uint8_t *m;
+    uint32_t want_lo = first_lo, want_hi = first_hi;
+    int      got = 0, interim = 0, len, off, next, mlen;
+
+    cl->last_status = 0;
+    while ( got < n ) {
+        if ( read_n( cl, hdr, 4 ) != 0 ) return -1;
+        len = ( (int)hdr[1] << 16 ) | ( (int)hdr[2] << 8 ) | (int)hdr[3];
+        if ( len < 64 || len > SMB2_RECVBUF ) { cl->broken = 1; return -1; }
+        if ( read_n( cl, cl->recvbuf, len ) != 0 ) return -1;
+        for ( off = 0; ; off += next ) {
+            m = cl->recvbuf + off;
+            if ( len - off < 64 || m[0] != 0xFE || m[1] != 'S' || m[2] != 'M' || m[3] != 'B' ) {
+                cl->broken = 1;
+                return -1;
+            }
+            next = (int)get32( m + 20 );                /* NextCommand */
+            if ( next != 0 && ( next < 64 || next > len - off || ( next & 7 ) != 0 ) ) {
+                cl->broken = 1;
+                return -1;
+            }
+            mlen = ( next != 0 ) ? next : len - off;
+            if ( get32( m + 8 ) == 0x00000103UL && ( get32( m + 16 ) & 0x00000002UL ) != 0 ) {
+                if ( ++interim > INTERIM_MOST ) { cl->broken = 1; return -1; }
+            } else {
+                if ( got >= n || get32( m + 24 ) != want_lo || get32( m + 28 ) != want_hi ||
+                     ( cl->verify_replies && !msg_signed_ok( cl, m, mlen ) ) ) {
+                    cl->broken = 1;
+                    return -1;
+                }
+                if ( ++got == n ) {
+                    if ( off != 0 ) memmove( cl->recvbuf, m, (unsigned)mlen );
+                    cl->recvlen = mlen;
+                    cl->last_status = get32( cl->recvbuf + 8 );
+                }
+                want_lo++;
+                if ( want_lo == 0 ) want_hi++;
+            }
+            if ( next == 0 ) break;
+        }
     }
+    return 0;
+}
+
+/* CLOSE 'old' and CREATE 'path' with 'disposition' in one compound
+   request: one turn of the wire where a close and an open took two.  The
+   two are unrelated requests, each with its own MessageId and signature.
+   A CLOSE the server refuses changes nothing here.  What the CREATE
+   answers, as smb2_open_disp: 0 and 'fh' filled, or <0 with last_status
+   the CREATE's. */
+int smb2_reopen( smb2_client *cl, const smb2_fh *old, const char *path, int write,
+                 uint32_t disposition, smb2_fh *fh )
+{
+    uint8_t *close_msg = cl->sendbuf + 4;
+    uint8_t *open_msg = close_msg + 88;        /* 64 + 24, a multiple of 8 */
+    uint32_t first_lo = cl->msgid_lo, first_hi = cl->msgid_hi;
+    int      open_len;
+    uint8_t *b;
+
+    cl->stage = "reopen";
+    memset( fh, 0, sizeof( *fh ) );
+    build_header_at( cl, close_msg, CMD_CLOSE );
+    b = close_msg + 64;
+    memset( b, 0, 24 );
+    put16( b + 0, 24 );                     /* StructureSize */
+    memcpy( b + 8, old->file_id, 16 );
+    put32( close_msg + 20, 88 );            /* NextCommand: the CREATE */
+    build_header_at( cl, open_msg, CMD_CREATE );
+    open_len = create_body( open_msg, path, file_access( write ),
+                            0x00000040UL /* FILE_NON_DIRECTORY_FILE */, disposition );
+    sign_msg( cl, close_msg, 88 );
+    sign_msg( cl, open_msg, open_len );
+    if ( send_frame( cl, 88 + open_len ) != 0 ) return -1;
+    if ( recv_compound( cl, first_lo, first_hi, 2 ) != 0 ) return -1;
+    if ( cl->last_status != ST_SUCCESS ) return -1;
+    if ( cl->recvlen < 64 + 64 + 16 ) return -1;        /* FileId must be present */
+    b = cl->recvbuf + 64;
+    fh->attr    = get32( b + 56 );
+    fh->size_lo = get32( b + 48 );
+    fh->size_hi = get32( b + 52 );
+    memcpy( fh->file_id, b + 64, 16 );
+    file_answer( cl, fh );
     return 0;
 }
 

@@ -355,8 +355,9 @@ ctty_close:
         mov     ah,3Eh
         int     21h
 ctty_bad:
-        mov     si,OFFSET msg_baddev
-        jmp     puts_err
+        mov     si,OFFSET msg_baddev    ; standard output: MS-DOS 6.22's
+        jmp     puts                    ; CTTY writes it there (measured
+                                        ; 2026-12-12, KBIG)
 
 ;---------------------------------------------------------------------
 ; SET [name=[value]]
@@ -673,12 +674,24 @@ type_nf:
         ; "File not found - NAME", in capitals, as MS-DOS 6.22's TYPE
         ; says it (measured 2026-12-08: "TYPE sub\nosuch.txt" is "File not
         ; found - SUB\NOSUCH.TXT").  The name was left out.  A network
-        ; server that is gone (59h 54) is said as that (fail_note).
+        ; server that is gone (59h 54) is said as that (fail_note).  A
+        ; directory that is not there is "Path not found - NAME", as 6.22
+        ; says "TYPE C:\NODIR\X.TXT" (KBIG, measured 2026-12-12); a drive
+        ; that is not there stays "File not found" (not measured).
         mov     si,OFFSET arg1
         call    fail_note
         jc      type_nfout
+        mov     bx,OFFSET msg_fnf2
+        cmp     ax,3                    ; AX = the open's error (kept)
+        jne     type_nfsay
+        call    drive_gone
+        jc      type_nfsay
+        mov     bx,OFFSET msg_pnf2
+        jmp     short type_nfsay
 type_nfname:                            ; (a pattern: no call was made)
-        mov     si,OFFSET msg_fnf2
+        mov     bx,OFFSET msg_fnf2
+type_nfsay:
+        mov     si,bx
         call    puts_err
         mov     si,OFFSET arg1
 type_nfch:
@@ -889,9 +902,9 @@ date_ask:
 date_try:
         call    parse_date
         jnc     date_out
-        mov     si,OFFSET msg_baddate
-        call    puts_err
-        jmp     date_ask
+        mov     si,OFFSET msg_baddate   ; standard output, with the question
+        call    puts                    ; after it, as MS-DOS 6.22 writes it
+        jmp     date_ask                ; (measured 2026-12-12, KBIG)
 date_out:
         ret
 
@@ -913,8 +926,8 @@ time_ask:
 time_try:
         call    parse_time
         jnc     time_out
-        mov     si,OFFSET msg_badtime
-        call    puts_err
+        mov     si,OFFSET msg_badtime   ; standard output, as DATE's
+        call    puts
         jmp     time_ask
 time_out:
         ret

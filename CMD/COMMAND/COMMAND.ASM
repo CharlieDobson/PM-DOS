@@ -2288,6 +2288,28 @@ ask59:
         pop     bx
         ret
 
+; drive_gone - SI -> a path.  CF when it starts with a drive ("X:") that
+;              is not there: 47h fails for it, which asks no server (as
+;              DIR finds out, LISTDIR.INC).  Every register kept.
+drive_gone:
+        push    ax
+        push    dx
+        push    si
+        cmp     byte ptr [si+1],':'
+        clc
+        jne     dg_out                  ; no drive named: the current one
+        mov     dl,[si]
+        call    upcase_dl
+        sub     dl,'A' - 1
+        mov     si,OFFSET pm_cwd
+        mov     ah,47h
+        int     21h                     ; CF: no such drive
+dg_out:
+        pop     si
+        pop     dx
+        pop     ax
+        ret
+
 crlf_err:
         push    si
         mov     si,OFFSET str_crlf
@@ -3465,6 +3487,7 @@ str_crlf    db  13,10,0
 msg_badcmd  db  'Bad command or file name',13,10,0
 msg_notfound db 'File not found',13,10,0
 msg_pathnf  db  'Path not found',13,10,0
+msg_pnf2    db  'Path not found - ',0   ; TYPE, as msg_fnf2
 msg_baddrv  db  'Invalid drive specification',13,10,0
 msg_denied  db  'Access denied',13,10,0
 msg_toobig  db  'Program too big to fit in memory',13,10,0

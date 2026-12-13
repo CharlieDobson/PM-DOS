@@ -288,7 +288,7 @@ bl_deep:
         mov     ebx,[bl_handle]
         call    own_shut
         mov     edx,OFFSET msg_batdeep
-        call    print
+        call    eprint
         mov     dword ptr [bl_name0],0
         popad
         clc                             ; reported; not "no such command"
@@ -557,7 +557,7 @@ brl_gone:
         ; THE FILE HAS GONE since the last line, which reopening every
         ; line makes possible and DOS answers the way it always has.
         mov     edx,OFFSET msg_batmiss
-        call    print
+        call    eprint
 brl_eof:
         mov     byte ptr [line_buf],0
         popad
@@ -913,18 +913,18 @@ gt_shut:
 gt_gone:
         ; THE FILE HAS GONE since the line that said GOTO
         mov     edx,OFFSET msg_batmiss
-        call    print
+        call    eprint
         jmp     short goto_nolabel
 gt_nolabel:
         call    gt_shut
 goto_nolabel:
         mov     edx,OFFSET msg_nolabel2
-        call    print
+        call    eprint
         call    bat_pop                 ; MS-DOS ends the file here
         ret
 goto_syntax:
         mov     edx,OFFSET msg_syntax
-        call    print
+        call    eprint
         ret
 
 ;---------------------------------------------------------------------
@@ -1138,7 +1138,7 @@ if_none:
         ret
 if_syntax:
         mov     edx,OFFSET msg_syntax
-        call    print
+        call    eprint
         ret
 
 ; if_hascmd - CF when nothing follows the condition: "IF A==A" alone is
@@ -1562,11 +1562,11 @@ ft_bodend:
 
 for_syntax:
         mov     edx,OFFSET msg_syntax
-        call    print
+        call    eprint
         ret
 for_nested:
         mov     edx,OFFSET msg_fornest
-        call    print
+        call    eprint
         ret
 
 ;---------------------------------------------------------------------
@@ -2278,16 +2278,18 @@ ffl_out:
         ret
 ffl_none:
         push    edx
+        call    err_on                  ; on standard error (eprint)
         mov     edx,OFFSET msg_ffnone
         call    print
         pop     esi
         call    print_asciiz
         call    put_crlf
+        call    err_off
         popad
         ret
 ffl_nomem:
         mov     edx,OFFSET msg_ffmem
-        call    print
+        call    eprint
         jmp     short ffl_close
 
 ;---------------------------------------------------------------------
