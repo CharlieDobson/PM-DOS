@@ -7308,6 +7308,10 @@ date_out:
 
 ;---------------------------------------------------------------------
 ; date_set - the date at ESI, set with 2Bh.  CF if it is not a date.
+;            NOTHING BUT BLANKS MAY FOLLOW IT: "DATE 12-14-2026 more
+;            words" set 12-14-2026 until 2026-12-13.  COMMAND.COM refuses
+;            it, as MS-DOS 6.22's does "DATE 1 2" (measured, SHW), and so
+;            does this now, with "Invalid date" and the question again.
 ;---------------------------------------------------------------------
 date_set:
         ; three numbers, with -, /, . or : between them
@@ -7321,6 +7325,9 @@ date_set:
         call    skip_sep
         call    parse_num
         jc      date_bad
+        call    skip_blanks             ; and the end of the line
+        cmp     byte ptr [esi],0
+        jne     date_bad
 
         ; which of them is which: EAX = the year, EBX = the month,
         ; EDX = the day
@@ -7449,7 +7456,9 @@ time_out:
 ;            low byte ("TIME 12:300" set 12:44); both are taken whole
 ;            now, and 2Dh says whether they make a time.  Seconds follow
 ;            ':' or the country's separator, hundredths '.', ',' or the
-;            country's decimal point - one digit is tenths.
+;            country's decimal point - one digit is tenths.  Nothing but
+;            blanks may follow, as after a date (date_set): "TIME 4:39p"
+;            set 04:39 until 2026-12-13, and is "Invalid time" now.
 ;---------------------------------------------------------------------
 time_set:
         call    parse_num
@@ -7498,6 +7507,9 @@ tms_hun:
         cmp     eax,9
         jbe     tms_bad
 tms_go:
+        call    skip_blanks             ; and the end of the line
+        cmp     byte ptr [esi],0
+        jne     tms_bad
         cmp     ecx,255
         ja      tms_bad
         cmp     ebx,255

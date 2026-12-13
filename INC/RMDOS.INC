@@ -259,8 +259,9 @@ RMWC_LOG        EQU     0001h           ; write RMCACHE.LOG when Windows exits
 ; conventional memory while there is a cache; with WINCACHE=OFF, or no
 ; RMCACHE.SYS, or one of another version, no block is taken and there is
 ; no cache - without a word: WINCACHE= is then simply ignored (Charlie's
-; call).  There are no UMBs to put the block in: the park turns paging
-; off.  One block is one segment, code and tables, which is the ceiling.
+; call).  But one that needs a newer PM-DOS says so (RCC_NEEDS).  There
+; are no UMBs to put the block in: the park turns paging off.  One block
+; is one segment, code and tables, which is the ceiling.
 ; Until 1.07 the tables were in RMDOS's own segment, after the file
 ; table, and only a WINCACHE= over 1920K had a block for them.
 ;
@@ -288,10 +289,13 @@ RMC_MAXKB       EQU     RMC_MAXEL * 4   ; 22,116K (5,529 elements of 4K)
 ;--- RMCACHE.SYS's header: the park fills in RCC_PARAS; RMDOS checks the
 ;--- signature and the version, and calls through the entries ---------
 RCC_SIGV        EQU     'CCMR'          ; "RMCC", as a dword reads it
-RCC_VERV        EQU     1               ; this header and the RCX_ block
+RCC_VERV        EQU     2               ; this header and the RCX_ block
                                         ; below.  Neither the park nor RMDOS
                                         ; uses a file of another version, and
-                                        ; says nothing about one
+                                        ; says nothing about one - unless it
+                                        ; needs a newer PM-DOS (RCC_NEEDS).
+                                        ; 1 had no RCC_NEEDS (2026-12-13)
+RCC_NEEDSV      EQU     2               ; the first version with RCC_NEEDS
 RCC_SIG         EQU     00h             ; dd  RCC_SIGV
 RCC_VER         EQU     04h             ; dw  RCC_VERV
 RCC_INIT        EQU     06h             ; dw  FAR, ES:DI = RMDOS's RCX_ block
@@ -304,7 +308,13 @@ RCC_IMAGE       EQU     12h             ; dw  the image's bytes: the tables go
                                         ;     from the paragraph after it
 RCC_PARAS       EQU     14h             ; dw  the block's paragraphs (the park)
 RCC_LAST        EQU     16h             ; db  the last transfer: H, M, W or .
-RCC_LEN         EQU     18h
+RCC_NEEDS       EQU     18h             ; dw  the oldest PM-DOS it runs on,
+                                        ;     major * 256 + minor (0.73 is
+                                        ;     0049h): RMCACHE_NEEDS.  HERE IN
+                                        ;     EVERY VERSION FROM RCC_NEEDSV ON,
+                                        ;     so that a park of any release
+                                        ;     can read it (park_ccprobe)
+RCC_LEN         EQU     1Ah
 RCC_ENTRIES     EQU     5               ; RCC_XFER to RCC_API, as RMDOS's table
 ;--- what RMDOS hands RMCACHE.SYS at RCC_INIT, in its own segment (ES):
 ;--- where the cache reads what it needs of RMDOS, and the far ways into

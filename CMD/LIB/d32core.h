@@ -25,6 +25,7 @@
  *   d32disk.obj   the disk tools': the drive's kind, its DPB, the lock,
  *                 sectors, the date for a directory entry, the country
  *   d32boot.obj   the drive the system started from
+ *   d32ver.obj    the PM-DOS a program needs (D32VER.H, sys_pmneeds)
  *
  * Inside the layer, D32SYS.H: the register block and the helpers every
  * call is made with, for these objects and each program's SYS_D32.C.

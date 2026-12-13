@@ -1123,7 +1123,9 @@ disabled.
 
 The cache is RMCACHE.SYS, kept with RMDOS.SYS.  Without RMCACHE.SYS
 there is no cache under Windows, and this line has no effect.  No
-message is shown.
+message is shown.  An RMCACHE.SYS that needs a newer PM-DOS is not
+used either, and "RMCACHE: Incorrect PM-DOS version" is shown each time
+Windows starts.
 
 While Windows runs, the cache uses conventional memory, so each MS-DOS
 Prompt has less: about 9K, plus 2.5K for each megabyte of cache (14K

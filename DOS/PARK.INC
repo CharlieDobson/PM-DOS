@@ -875,8 +875,9 @@ pwf_out:
 ;               cache under Windows - for WINCACHE=OFF, and for no
 ;               RMCACHE.SYS or one that is not
 ;               this RMDOS's (park_ccprobe), without a word: WINCACHE= is
-;               then ignored (Charlie's call).  See RMDOS.INC, RMC_* and
-;               RCC_*.  Everything else kept.
+;               then ignored (Charlie's call) - unless the file needs a
+;               newer PM-DOS, which park_ccprobe says.  See RMDOS.INC,
+;               RMC_* and RCC_*.  Everything else kept.
 ;
 ; THE CACHE WAS RMDOS'S OWN UNTIL 2026-12-09, its tables in RMDOS's
 ; segment, and this block was only for a WINCACHE= over 1920K.  Now the
@@ -887,6 +888,7 @@ park_cmparas:
         push    eax
         push    ecx
         xor     ebx,ebx
+        mov     byte ptr [park_ccnewer],0
         call    park_wckb
         or      eax,eax
         jz      pcm_out                 ; no cache
@@ -916,6 +918,15 @@ pcm_out:
 ;               closed here, on its own handle: park_loadrm calls this
 ;               (park_rmalloc) while RMDOS.SYS is open.  Everything else
 ;               kept.
+;
+; ONE THAT NEEDS A NEWER PM-DOS (2026-12-13) has no block set aside for
+; it, and park_ccnewer says why: park_loadcc then says "RMCACHE:
+; Incorrect PM-DOS version.".  RMCACHE.SYS runs no code until RMDOS
+; calls it under Windows, too late to refuse, so the oldest release it
+; runs on is in its header (RCC_NEEDS, RMCACHE.ASM) and this asks.  A
+; file of another version says nothing, as before, but one that needs
+; more is told so whatever its version: RCC_NEEDS is in the same place
+; in every version from RCC_NEEDSV on.
 ;---------------------------------------------------------------------
 park_ccprobe:
         push    eax
@@ -954,6 +965,10 @@ park_ccprobe:
         jne     pcp_close
         cmp     dword ptr [park_cchdr+RCC_SIG],RCC_SIGV
         jne     pcp_close
+        cmp     word ptr [park_cchdr+RCC_VER],RCC_NEEDSV
+        jb      pcp_close               ; too old to say what it needs
+        cmp     word ptr [park_cchdr+RCC_NEEDS],(PMDOS_MAJOR SHL 8) OR PMDOS_MINOR
+        ja      pcp_newer               ; it needs a newer PM-DOS
         cmp     word ptr [park_cchdr+RCC_VER],RCC_VERV
         jne     pcp_close               ; another release's: not loaded
         movzx   ebx,word ptr [park_cchnd]
@@ -966,6 +981,8 @@ park_ccprobe:
         pop     eax
         clc
         ret
+pcp_newer:
+        mov     byte ptr [park_ccnewer],1
 pcp_close:
         movzx   ebx,word ptr [park_cchnd]
         mov     eax,3E00h
@@ -985,11 +1002,23 @@ pcp_none:
 ;               -> park_ccseg, or 0 for no cache under Windows this time:
 ;               no file, another version, a file that has grown past the
 ;               block set aside for it (park_ccparas, from park_loadrm).
-;               Not an error, and nothing is said.
+;               Not an error, and nothing is said - but for a file that
+;               needs a newer PM-DOS (park_ccprobe), once for each park.
 ;               All registers kept.
+;
+; THE LINE GOES THROUGH THE BIOS (park_ttystr), once for each park and
+; not when WIN386.EXE is loaded (vl_winres), which asks first.  WIN.COM's
+; logo is on the screen by then, in graphics, and a line written to the
+; text screen, as IOS_CONSTR writes one, is never seen.  One line in the
+; logo's black band is the whole of what is drawn.
 ;---------------------------------------------------------------------
 park_loadcc:
         pushad
+        cmp     byte ptr [park_ccnewer],0       ; park_loadrm's look at it
+        je      plcc_go
+        mov     esi,OFFSET park_ccmsg
+        call    park_ttystr
+plcc_go:
         mov     word ptr [park_ccseg],0
         cmp     byte ptr [park_cmroom],0
         je      plcc_out
@@ -1032,6 +1061,34 @@ plcc_close:
         mov     eax,3E00h
         call    k21
 plcc_out:
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; park_ttystr - ESI -> ASCIIZ, written by the BIOS's teletype, INT 10h
+;               0Eh through the vector table, and not straight to the
+;               text screen as IOS_CONSTR writes.  For a line said while
+;               Windows starts: the BIOS draws it on WIN.COM's logo, in
+;               the black band above the picture, and it stays there
+;               until Windows' own screen comes up - four seconds in QEMU
+;               with WfW 3.11 (measured, 2026-12-13).  The text screen
+;               under the logo is never seen.  All registers kept.
+;---------------------------------------------------------------------
+park_ttystr:
+        pushad
+ptt_next:
+        mov     bl,byte ptr [esi]
+        or      bl,bl
+        jz      ptt_out
+        mov     ah,0Eh
+        call    rtc_prep                ; the frame cleared, AH in it
+        mov     byte ptr ds:[RMR_EAX],bl
+        mov     byte ptr ds:[RMR_EBX],07h
+        mov     al,10h
+        call    dword ptr ds:[IOS_REALINT]
+        inc     esi
+        jmp     short ptt_next
+ptt_out:
         popad
         ret
 
@@ -2709,6 +2766,9 @@ park_ccsize dd  0                       ; ...its size
 park_ccparas dd 0                       ; ...and its block's paragraphs: as
                                         ; set aside (park_loadrm), then as used
 park_cchdr  db  RCC_LEN dup(0)          ; its header, as park_ccprobe read it
+park_ccnewer db 0                       ; park_ccprobe: the file needs a newer
+                                        ; PM-DOS (park_cmparas clears it)
+park_ccmsg  db  'RMCACHE: Incorrect PM-DOS version.',13,10,0
 park_cdseg  dw  0                       ; RMCD.SYS is loaded there, or 0
 park_cdsize dd  0
 park_nisos  db  0                       ; park_isoimgs: the .ISO images,

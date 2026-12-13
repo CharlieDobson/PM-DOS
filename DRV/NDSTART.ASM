@@ -249,12 +249,13 @@ nck_nobios:
 ;--- int nds_needs( u32 version ) - 1 if the kernel's services are at
 ;--- least that NDS_VERSION.  If not: 0, and the console is told
 ;--- "<name>.SYS needs a newer PM-DOS kernel", the name the table's.
-;--- For a driver that cannot do without what a version brought (TCPIP,
-;--- NETBEUI and SMBFS time every wait by NDS_VERSION 8's count, which
-;--- does not go back at midnight): the first thing its nd_init asks,
-;--- and it refuses on a 0 - before it takes a block or hooks anything,
-;--- because a kernel that old gives back a refused driver's image and
-;--- nothing else.  INIT time only (NDS_PRINT).
+;--- For a driver that cannot do without what a version brought: the
+;--- first thing its nd_init asks, and it refuses on a 0 - before it
+;--- takes a block or hooks anything, because a kernel that old gives
+;--- back a refused driver's image and nothing else.  INIT time only
+;--- (NDS_PRINT).  NO DRIVER HERE CALLS IT since 2026-12-13: TCPIP,
+;--- NETBEUI and SMBFS ask PM-DOS's own version instead (nds_pmneeds,
+;--- NDPMVER.ASM), and say "<name>: Incorrect PM-DOS version.".
 _nds_needs:
         mov     edx,[nds_services]
         movzx   eax,word ptr [edx+NDS_VER]

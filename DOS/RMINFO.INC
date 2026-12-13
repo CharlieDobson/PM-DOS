@@ -394,7 +394,9 @@ f5a_pack:
 ;--- clock through it.  The ranges are the kernel's: a day the month has,
 ;--- February 29 every fourth year (2000 among them, and no other
 ;--- hundredth comes before 2099), as MS-DOS 6.22 refuses the rest
-;--- (measured, 2026-12-13).
+;--- (measured, 2026-12-13).  As the kernel's again: the chip is read
+;--- before it is written, and a date is written twice (INT21.INC, fn2B
+;--- and rtc_fresh, say why: QEMU's chip).
 fn2B:
         mov     ax,[bp+F_CX]
         sub     ax,1980
@@ -452,8 +454,25 @@ fn2D:
         mov     ah,03h                  ; CH hour CL minute DH second
 f2T_set:
         or      byte ptr [h_flags],RMHF_CLKSET  ; for the kernel's tick count
-        int     1Ah                             ; (PARK.INC, VTIMER.INC)
+        push    ax                              ; (PARK.INC, VTIMER.INC)
+        mov     ah,02h                  ; the chip read first
+        call    f2T_int
+        pop     ax
+        call    f2T_int
+        cmp     ah,05h
+        jne     f2T_out
+        call    f2T_int                 ; a date twice
+f2T_out:
         jmp     i21_ok0
+f2T_int:                                ; INT 1Ah, AX CX DX kept
+        push    ax
+        push    cx
+        push    dx
+        int     1Ah
+        pop     dx
+        pop     cx
+        pop     ax
+        ret
 f2T_bad:
         jmp     i21_okff
 

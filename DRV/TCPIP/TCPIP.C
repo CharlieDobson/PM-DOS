@@ -40,9 +40,15 @@
 /* TCPSVC.ASM: the two kernel services NDSTART.ASM does not bridge */
 int __cdecl nds_readfile( const char *path, void *buf, uint32_t room, uint32_t *got, uint32_t *size );
 uint32_t __cdecl nds_stamp( void );
-/* NDSTART.ASM: 1 if the kernel's services are at least that NDS_VERSION;
-   if not, 0, with "TCPIP.SYS needs a newer PM-DOS kernel" said */
-int __cdecl nds_needs( uint32_t version );
+/* THE OLDEST PM-DOS THIS DRIVER RUNS ON, raised when a revision of it
+   comes to need what a later release brought.  0.73: the kernel's count
+   that goes on past midnight, its fine clock and its word when a program
+   ends (NDS_VERSION 8; THE TIME, below).  On an older one TCPIP.SYS says
+   "TCPIP: Incorrect PM-DOS version." and does not load (nds_pmneeds,
+   DRV\NDPMVER.ASM).  Until 2026-12-13 it asked nds_needs( 8 ) and said
+   "TCPIP.SYS needs a newer PM-DOS kernel". */
+#define TCPIP_NEEDS_PMDOS PM_VERSION( 0, 73 )
+int __cdecl nds_pmneeds( uint32_t minimum, const char *name );     /* NDRV.H */
 #include "rng.h"
 
 #define NULL ((void *)0)
@@ -56,8 +62,8 @@ int __cdecl nds_needs( uint32_t version );
    8 nds_ticks() is that count for every driver (the kernel's), so it is
    asked directly.  On an older kernel it is 40:6C again, and a deadline
    across midnight would wait a day as it once did: nd_init refuses to
-   load on one (nds_needs).  A day of ticks is still the measure of a day
-   below. */
+   load on one (TCPIP_NEEDS_PMDOS).  A day of ticks is still the measure
+   of a day below. */
 #define TICKS_PER_DAY 1573040UL
 
 /* ---------------------------------------------------------------- */
@@ -4109,9 +4115,9 @@ int __cdecl nd_init( const char *line )
     int i;
 
     /* the kernel's count (THE TIME, above), its fine clock and its word
-       when a program ends: none of them before NDS_VERSION 8.  Asked
-       before anything is taken or hooked */
-    if ( !nds_needs( 8 ) ) return 1;
+       when a program ends (TCPIP_NEEDS_PMDOS).  Asked before anything is
+       taken or hooked */
+    if ( !nds_pmneeds( TCPIP_NEEDS_PMDOS, "TCPIP" ) ) return (int)NDI_QUIET;
 
     if ( nds_niccount() == 0 ) {
         nds_print( "TCP/IP: no network card is loaded - load the card driver first\r\n" );
