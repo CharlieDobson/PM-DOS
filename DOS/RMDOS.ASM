@@ -1654,6 +1654,7 @@ crit_abandon:
         dec     byte ptr [rd_stkdep]
         call    crit_out
         call    rd_bufdrop
+        call    fb_abandon              ; and the FCB calls' loans (RMFCB.INC)
         pop     bx
         ret
 
@@ -1663,7 +1664,9 @@ crit_abandon:
 ;             own error if it already has one and, if it thought it had
 ;             worked, what MS-DOS 6.22 says then (icf_setcode, in
 ;             RMDEV3.INC: "access denied" but for five calls), an FCB
-;             call with AL = FFh, and 59h saying 83, "fail on INT 24h",
+;             call with AL = FFh - one that moves records AL = 1, as
+;             FCBIO's FCBDeath answers (fb_isio, RMFCB.INC) - and 59h
+;             saying 83, "fail on INT 24h",
 ;             either way.  Abort then ends the program, as 4Ch would
 ;             with the critical-error exit type (4Dh's AH = 2), and
 ;             does not come back.
@@ -1680,7 +1683,10 @@ i21_cfail:
         call    i21_isfcb
         jne     icf_handle
         mov     byte ptr [bp+F_AX],0FFh
-        jmp     short icf_abort
+        call    fb_isio
+        jne     icf_abort
+        mov     byte ptr [bp+F_AX],1    ; FBE_EOF, which wasm will not
+        jmp     short icf_abort         ; take before RMFCB.INC has it
 icf_handle:
         test    word ptr [bp+F_FL],FL_CF
         jnz     icf_abort               ; it failed already, in its own words
@@ -1870,14 +1876,14 @@ i21_tab:
         dw  fn00,      fn01,      fn02,      i21_unsup   ; 00-03
         dw  fn04,      fn05,      fn06,      fn07        ; 04-07
         dw  fn08,      fn09,      fn0A,      fn0B        ; 08-0B
-        dw  fn0C,      fn0D,      fn0E,      i21_unsup   ; 0C-0F
-        dw  i21_unsup, i21_unsup, i21_unsup, fn13        ; 10-13
-        dw  i21_unsup, i21_unsup, i21_unsup, i21_unsup   ; 14-17
-        dw  i21_unsup, fn19,      fn1A,      fn1B        ; 18-1B
-        dw  fn1C,      i21_unsup, i21_unsup, fn1F        ; 1C-1F
-        dw  i21_unsup, i21_unsup, i21_unsup, i21_unsup   ; 20-23
-        dw  i21_unsup, fn25,      fn26,      i21_unsup   ; 24-27
-        dw  i21_unsup, fn29,      fn2A,      fn2B        ; 28-2B
+        dw  fn0C,      fn0D,      fn0E,      fn0F        ; 0C-0F (0Fh-12h,
+        dw  fn10,      fn11,      fn12,      fn13        ; 10-13  14h-17h,
+        dw  fn14,      fn15,      fn16,      fn17        ; 14-17  21h-24h,
+        dw  i21_unsup, fn19,      fn1A,      fn1B        ; 18-1B  27h, 28h:
+        dw  fn1C,      i21_unsup, i21_unsup, fn1F        ; 1C-1F  RMFCB.INC)
+        dw  i21_unsup, fn21,      fn22,      fn23        ; 20-23
+        dw  fn24,      fn25,      fn26,      fn27        ; 24-27
+        dw  fn28,      fn29,      fn2A,      fn2B        ; 28-2B
         dw  fn2C,      fn2D,      fn2E,      fn2F        ; 2C-2F
         dw  fn30,      fn31,      fn32,      fn33        ; 30-33
         dw  fn34,      fn35,      fn36,      fn37        ; 34-37
@@ -1981,6 +1987,8 @@ rs_done:
                                         ; the room is (2026-12-10)
         INCLUDE RMIMG.INC               ; MOUNTed images' sectors, the rows
                                         ; to Z:, and the volume table
+        INCLUDE RMFCB.INC               ; the FCB calls (2026-12-13), on the
+                                        ; handle paths - behind the slots
 IFDEF RMDOS_E9
         INCLUDE RME9.INC                ; the port E9h trace - build "rme9"
 ENDIF

@@ -4792,6 +4792,13 @@ f3D_file:
         je      f3D_rwok
         cmp     byte ptr [oc_fcb],0
         je      f3D_ro
+        ; ...AND IS AN OPEN FOR READING: DOS gives an FCB's open of a
+        ; read-only file read access (DOS4SRC dos\open.asm), so that
+        ; its writes fail, AL = 1 (fio_write; measured, FCB.TXT).  It
+        ; was read and write until 2026-12-13, and 15h, 22h and 28h
+        ; wrote a read-only file - 28h CX = 0 emptied one.
+        mov     dword ptr [open_mode],0
+        and     dword ptr [open_share],NOT 3
 f3D_rwok:
 
         ; SHARE, before anything is committed: the entry is known and
@@ -8279,13 +8286,17 @@ ec_loc:
         ; set the flag, i21_fail and fcb_fail clear it; both callers ask
         ; about last_err.  BUT A SHARING VIOLATION ON A SHARE IS AT 3, the
         ; network's, refused or asked about: that redirector, measured
-        ; (SHR.TXT, 2026-12-13).
+        ; (SHR.TXT, 2026-12-13).  And err_onnet 2 is at 3 whatever the
+        ; code: an FCB's 11h, 12h, 13h, 16h or 17h on a share, measured
+        ; under that redirector (FCB.INC fcb_fail, FCB.TXT).
         cmp     byte ptr [err_onnet],0
         je      ec_f24
-        mov     ch,2
-        cmp     ax,ERR_SHARING
-        jne     ec_f24
         mov     ch,3
+        cmp     byte ptr [err_onnet],2
+        je      ec_f24
+        cmp     ax,ERR_SHARING
+        je      ec_f24
+        mov     ch,2
 ec_f24:
         ; 83, "FAIL ON INT 24h", HAS THE CLASS, ACTION AND LOCUS OF THE
         ; CRITICAL ERROR THAT WAS FAILED: unknown, abort and unknown for a
@@ -15617,6 +15628,7 @@ sft_nextstamp dd 1                      ; the next SFT claim id.  Never 0.
 p29_adv     dd  0
 last_err    dw  0                       ; what 59h reports; set by i21_fail
 err_onnet   db  0                       ; 1: last_err came from a share
+                                        ; (2: an FCB call's there, locus 3)
             db  0                       ; (59h's locus, err_classify)
 con_pending db  0                      ; second byte of an extended key,
                                         ; waiting for the next raw-mode read

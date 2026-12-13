@@ -1668,46 +1668,17 @@ f41_net:
 ; label never are, and a read-only file is passed over, as DOS_Delete
 ; passes it over.  AL = 0 if anything went, FFh if nothing did - with
 ; 59h's error "access denied" if something matched and was read-only,
-; "file not found" if nothing matched at all.  A redirector's drive gets
-; the name with its question marks in it, 1113h, as DOS sends it.
+; "file not found" if nothing matched at all.  A redirector's drive has
+; each match deleted by its name (fb13_net, RMFCB.INC): its server takes
+; no question marks and no search attribute.
 ;
 ; There is no carry: FCB calls answer in AL.
 ;=====================================================================
 fn13:
-        call    rd_esdx                 ; ES:SI = the caller's DS:DX
-        mov     byte ptr [f13_attr],0
-        cmp     byte ptr es:[si],0FFh
-        jne     f13_std
-        mov     al,es:[si+6]
-        mov     [f13_attr],al
-        add     si,7
-f13_std:
-        ; THE NAME, as TransFCB makes it: the drive, then the eight and
-        ; the three with their trailing spaces dropped
-        mov     di,OFFSET f13_path
-        mov     al,es:[si]
-        or      al,al
-        jnz     f13_drv
-        mov     al,[rd_drive]
-        inc     al
-f13_drv:
-        add     al,'A' - 1
-        mov     [di],al
-        mov     byte ptr [di+1],':'
-        add     di,2
-        lea     bx,[si+1]
-        mov     cx,8
-        call    f13_part
-        cmp     byte ptr es:[si+9],' '
-        je      f13_noext
-        mov     byte ptr [di],'.'
-        inc     di
-        lea     bx,[si+9]
-        mov     cx,3
-        call    f13_part
-f13_noext:
-        mov     byte ptr [di],0
-
+        call    fb_get                  ; ES:SI = the FCB, fb_attr - and
+        mov     di,OFFSET f13_path      ; THE NAME, as TransFCB makes it
+        call    fb_mkname               ; (both RMFCB.INC, the other FCB
+                                        ; calls', since 2026-12-13)
         push    cs
         pop     es
         mov     si,OFFSET f13_path
@@ -1746,7 +1717,7 @@ f13_entry:
         mov     al,byte ptr [rd_dirbuf + bx + DE_ATTR]
         test    al,ATTR_DIR OR ATTR_VOLUME
         jnz     f13_next                ; and a long-name piece is both
-        mov     ah,[f13_attr]
+        mov     ah,[fb_attr]
         not     ah
         and     ah,al
         test    ah,ATTR_HIDDEN OR ATTR_SYSTEM
@@ -1805,33 +1776,8 @@ f13_err:
         mov     [rd_lasterr],ax
         jmp     i21_okff
 f13_net:
-        mov     al,[f13_attr]
-        call    net_sattr
-        mov     ax,1113h
-        call    net_pcall
-        jc      f13_err
-        jmp     i21_ok0
+        jmp     fb13_net                ; each match by name (RMFCB.INC)
 
-;--- f13_part - CX bytes at ES:BX, less their trailing spaces, to DS:DI
-f13_part:
-        push    si
-f13_trim:
-        mov     si,cx
-        cmp     byte ptr es:[bx + si - 1],' '
-        jne     f13_copy
-        loop    f13_trim
-        pop     si
-        ret
-f13_copy:
-        mov     al,es:[bx]
-        mov     [di],al
-        inc     bx
-        inc     di
-        loop    f13_copy
-        pop     si
-        ret
-
-f13_attr    db  0                       ; an extended FCB's attribute
 f13_hit     db  0                       ; something was deleted
 f13_found   db  0                       ; something matched
 f13_vol     dw  0
