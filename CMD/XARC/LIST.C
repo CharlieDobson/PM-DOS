@@ -360,7 +360,7 @@ void list_draw( LIST *lst )
     int bot1 = lst->at.end_row + 1, right1 = lst->at.end_col + 1;
     int icols, hdr, vis, at, idx, icon_at, mk, hi, fg, bg, nw, icon;
     int use_icons, trees;
-    char line[132], raw[260], tail[132], cell[2];
+    char line[132], raw[260], tail[132];
 
     if ( lst->at.end_row <= lst->at.row || lst->at.end_col <= lst->at.col ) {
         return;
@@ -423,30 +423,7 @@ void list_draw( LIST *lst )
     }
 
     /* the scroll bar, one column in from the right-hand border */
-    if ( lst->count > vis && vis > 0 ) {
-        int track = vis >= 3 ? vis - 2 : vis, max_top = lst->count - vis;
-        int thumb = track * vis / lst->count, pos, local;
-
-        if ( thumb < 1 ) {
-            thumb = 1;
-        }
-        if ( thumb > track ) {
-            thumb = track;
-        }
-        pos = max_top > 0 ? (int)((long)lst->top * (track - thumb) / max_top) : 0;
-        cell[1] = 0;
-        for ( at = 0; at < vis; at++ ) {
-            if ( vis >= 3 && at == 0 ) {
-                cell[0] = 0x18;
-            } else if ( vis >= 3 && at == vis - 1 ) {
-                cell[0] = 0x19;
-            } else {
-                local = vis >= 3 ? at - 1 : at;
-                cell[0] = (char)(local >= pos && local < pos + thumb ? 0xDB : 0xB1);
-            }
-            df_text( top1 + 1 + hdr + at, right1 - 1, cell, FG_BRIGHT_WHITE, lst->bg );
-        }
-    }
+    sbar_draw( top1 + 1 + hdr, right1 - 1, vis, lst->count, lst->top, FG_BRIGHT_WHITE, lst->bg );
 }
 
 void list_toggle_node( LIST *lst, int row )
@@ -465,7 +442,7 @@ void list_toggle_node( LIST *lst, int row )
 
 int list_event( LIST *lst, const EVENT *ev )
 {
-    int vis = interior_rows( lst ), first, row, idx, track, local, top_in, nw, m0, dbl;
+    int vis = interior_rows( lst ), first, row, idx, nw, m0, dbl;
     uint32_t now;
 
     if ( ev->kind == EV_MOUSE ) {
@@ -478,26 +455,7 @@ int list_event( LIST *lst, const EVENT *ev )
              && ev->x == lst->at.end_col - 1 ) {
             row = ev->y - first;
             if ( row >= 0 && row < vis ) {
-                if ( vis >= 3 && row == 0 ) {
-                    if ( lst->sel > 0 ) {
-                        lst->sel--;
-                    }
-                } else if ( vis >= 3 && row == vis - 1 ) {
-                    if ( lst->sel < lst->count - 1 ) {
-                        lst->sel++;
-                    }
-                } else {
-                    top_in = vis >= 3 ? 1 : 0;
-                    track = vis >= 3 ? vis - 2 : vis;
-                    local = row - top_in;
-                    if ( local < 0 ) {
-                        local = 0;
-                    }
-                    if ( local > track - 1 ) {
-                        local = track - 1;
-                    }
-                    lst->sel = track > 1 ? local * (lst->count - 1) / (track - 1) : 0;
-                }
+                lst->sel = sbar_pick( row, vis, lst->count, lst->sel, NULL );
                 clamp_view( lst );
                 list_draw( lst );
                 return 1;

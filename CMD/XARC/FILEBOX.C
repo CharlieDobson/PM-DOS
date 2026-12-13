@@ -51,11 +51,6 @@ typedef struct {
 
 static FILEBOX fb;
 
-static int is_sep( char ch )
-{
-    return ch == '\\' || ch == '/';
-}
-
 static int has_files( void )
 {
     return fb.mode != FB_DIR;
@@ -77,7 +72,7 @@ static void tidy_path( char *dst, int size, const char *src )
         src++;
     }
     for ( ; *src && used < size - 1; src++ ) {
-        if ( is_sep( *src ) && used > 1 && is_sep( dst[used - 1] ) ) {
+        if ( IS_SEP( *src ) && used > 1 && IS_SEP( dst[used - 1] ) ) {
             continue;
         }
         dst[used++] = *src;
@@ -98,7 +93,7 @@ static void join_path( char *dst, int size, const char *dir, const char *leaf )
     for ( ; dir[used] && used < size - 2; used++ ) {
         dst[used] = dir[used];
     }
-    if ( used > 0 && !is_sep( dst[used - 1] ) ) {
+    if ( used > 0 && !IS_SEP( dst[used - 1] ) ) {
         dst[used++] = '\\';
     }
     while ( *leaf && used < size - 1 ) {
@@ -355,7 +350,7 @@ static int look( const char *path, int *is_folder )
     strncpy( bare, path, sizeof( bare ) - 1 );
     bare[sizeof( bare ) - 1] = 0;
     len = (int)strlen( bare );
-    while ( len > 0 && is_sep( bare[len - 1] ) ) {
+    while ( len > 0 && IS_SEP( bare[len - 1] ) ) {
         bare[--len] = 0;
     }
     if ( len == 0 || (len == 2 && bare[1] == ':') ) {
@@ -510,7 +505,7 @@ static void keep_typed_name( void )
         return;
     }
     for ( at = text; *at; at++ ) {
-        if ( is_sep( *at ) || *at == ':' ) {
+        if ( IS_SEP( *at ) || *at == ':' ) {
             leaf = at + 1;
         }
     }
@@ -592,7 +587,7 @@ static void accept( void )
         fb.done = 1;
         return;
     }
-    if ( text[1] == ':' || is_sep( text[0] ) ) {
+    if ( text[1] == ':' || IS_SEP( text[0] ) ) {
         strcpy( full, text );
     } else {
         join_path( full, sizeof( full ), fb.tree_path, text );
@@ -603,7 +598,7 @@ static void accept( void )
         return;
     }
     len = (int)strlen( full );
-    if ( len < 1 || is_sep( full[len - 1] ) || (fb.mode == FB_OPEN && !there) ) {
+    if ( len < 1 || IS_SEP( full[len - 1] ) || (fb.mode == FB_OPEN && !there) ) {
         return;
     }
     strcpy( fb.result, full );

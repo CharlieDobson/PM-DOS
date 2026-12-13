@@ -33,9 +33,10 @@
  *
  * A SEARCH THAT MET A CRITICAL ERROR HAS FAILED, whatever came back: the
  * handler (DOSINT.ASM) fails the call and counts it, find_first and
- * find_next look at the count before and after, as DiskStat's ScanFirst
- * and ScanNext did, and the *_ask functions put the question once the
- * work is back - Retry does it again, Cancel keeps what was read.
+ * find_next (XARC's FIND.C) look at the count before and after, as
+ * DiskStat's ScanFirst and ScanNext did, and the *_ask functions put the
+ * question once the work is back - Retry does it again, Cancel keeps
+ * what was read.
  */
 #include "treeview.h"
 
@@ -65,33 +66,15 @@ static char thou_sep[3] = ",";
 static char dec_sep[3] = ".";
 static int  country_read;
 
-/* 21h/38h: the thousands separator at offset 7 and the decimal one at
-   9, each a two-byte ASCIIZ field believed only when it is a string
-   that is not empty - the comma and the point when not */
+/* the country's separators (21h/38h, LIBIO.C), each left the comma or
+   the point when the kernel's is not one to believe */
 static void country_init( void )
 {
-    REGS regs;
-    uint8_t block[64];
-    int at, len;
-
     if ( country_read ) {
         return;
     }
     country_read = 1;
-    memset( block, 0, sizeof( block ) );
-    xa_clear( &regs );
-    regs.edx = (uint32_t)block;
-    if ( xa_dos( &regs, 0x3800 ) != 0 ) {
-        return;
-    }
-    for ( at = 7; at <= 9; at += 2 ) {
-        for ( len = 0; len < 2 && block[at + len]; len++ ) {
-        }
-        if ( len > 0 && block[at + len] == 0 ) {
-            memcpy( at == 7 ? thou_sep : dec_sep, block + at, (size_t)len );
-            (at == 7 ? thou_sep : dec_sep)[len] = 0;
-        }
-    }
+    xa_country_seps( thou_sep, dec_sep );
 }
 
 /* "1,234,567"; "out" holds 17 (ten digits, three separators of two) */
@@ -213,122 +196,8 @@ void shorten_name( char *dst, int room, const char *name )
 }
 
 /* ------------------------------------------------------------------ */
-/* the search (XARC's DIRS.C)                                          */
+/* the search: XARC's FIND.C (XSYS.H)                                  */
 /* ------------------------------------------------------------------ */
-
-typedef struct {
-    int      lfn;
-    uint32_t handle;
-    uint8_t  rec[320];
-    char     name[260];
-    uint8_t  attr;
-    uint64_t size;
-} FIND;
-
-static void find_fill( FIND *fd )
-{
-    if ( fd->lfn ) {
-        strncpy( fd->name, (const char *)fd->rec + 0x2C, sizeof( fd->name ) - 1 );
-        fd->attr = (uint8_t)RD32( fd->rec );
-        fd->size = xa_make64( RD32( fd->rec + 0x1C ), RD32( fd->rec + 0x20 ) );
-    } else {
-        strncpy( fd->name, (const char *)fd->rec + 0x1E, 13 );
-        fd->attr = fd->rec[0x15];
-        fd->size = xa_make64( 0, RD32( fd->rec + 0x1A ) );
-    }
-    fd->name[sizeof( fd->name ) - 1] = 0;
-}
-
-/* 4Eh and 4Fh with the record as the DTA, so a search's place is its
-   own record's and not the program's one DTA */
-static int classic_find( FIND *fd, const char *pattern, int attrs )
-{
-    REGS regs;
-
-    xa_clear( &regs );
-    regs.edx = (uint32_t)fd->rec;
-    xa_dos( &regs, 0x1A00 );
-    xa_clear( &regs );
-    if ( pattern ) {
-        regs.edx = (uint32_t)pattern;
-        regs.ecx = (uint32_t)attrs;
-        return xa_dos( &regs, 0x4E00 );
-    }
-    return xa_dos( &regs, 0x4F00 );
-}
-
-static void find_close( FIND *fd )
-{
-    REGS regs;
-
-    if ( fd->lfn && fd->handle != 0xFFFFFFFFUL ) {
-        xa_clear( &regs );
-        regs.ebx = fd->handle;
-        xa_dos( &regs, 0x71A1 );
-    }
-    fd->handle = 0xFFFFFFFFUL;
-}
-
-/* 0 = found */
-static int find_first( const char *pattern, FIND *fd )
-{
-    REGS regs;
-    uint32_t before = crit_hits;
-    int rc = -1;
-
-    fd->lfn = 0;
-    fd->handle = 0xFFFFFFFFUL;
-    if ( xa_lfn ) {
-        xa_clear( &regs );
-        regs.edx = (uint32_t)pattern;
-        regs.edi = (uint32_t)fd->rec;
-        regs.ecx = FIND_ATTR;
-        regs.esi = 1;
-        regs.flags = 1;
-        rc = xa_dos( &regs, 0x714E );
-        if ( rc == 0x7100 ) {
-            xa_lfn = 0;
-            rc = -1;
-        } else if ( rc == 0 ) {
-            fd->lfn = 1;
-            fd->handle = AX( regs );
-        }
-    }
-    if ( rc < 0 ) {
-        rc = classic_find( fd, pattern, FIND_ATTR );
-    }
-    if ( crit_hits != before ) {
-        find_close( fd );
-        return 1;
-    }
-    if ( rc ) {
-        return 1;
-    }
-    find_fill( fd );
-    return 0;
-}
-
-static int find_next( FIND *fd )
-{
-    REGS regs;
-    uint32_t before = crit_hits;
-    int rc;
-
-    if ( fd->lfn ) {
-        xa_clear( &regs );
-        regs.ebx = fd->handle;
-        regs.edi = (uint32_t)fd->rec;
-        regs.esi = 1;
-        rc = xa_dos( &regs, 0x714F );
-    } else {
-        rc = classic_find( fd, NULL, 0 );
-    }
-    if ( rc || crit_hits != before ) {
-        return 1;
-    }
-    find_fill( fd );
-    return 0;
-}
 
 static int is_dot( const char *name )
 {
@@ -389,7 +258,7 @@ static int read_dir( const char *path, LEVEL *lv, uint64_t *total )
     }
     memcpy( pattern, path, (size_t)len );
     strcpy( pattern + len, "\\*.*" );
-    if ( find_first( pattern, &finder ) != 0 ) {
+    if ( find_first( pattern, FIND_ATTR, &finder ) != 0 ) {
         return 0;
     }
     do {
@@ -492,17 +361,6 @@ static void get_disk_space( int drive )
         free_disk_space = total_disk_space;
     }
     used_disk_space = total_disk_space - free_disk_space;
-}
-
-/* 4408h asks the drive table, not the disk, so it spins nothing up:
-   0Fh is "no such drive", anything else says it is there */
-static int drive_exists( int drive )
-{
-    REGS regs;
-
-    xa_clear( &regs );
-    regs.ebx = (uint32_t)drive;
-    return xa_dos( &regs, 0x4408 ) != 0x0F;
 }
 
 /* C: and up, as DiskStat listed them: the floppies are left out, as

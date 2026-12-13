@@ -29,36 +29,6 @@ static int  drive_ids[MAX_DRIVES];
 static int  partial;            /* the figures on the screen are short */
 static int  running;
 
-/* the tail into words; quotes keep a word with spaces in it whole */
-static int split_args( const char *tail )
-{
-    char *out = arg_text;
-    int count = 1, quoted;
-
-    args[0] = "TREEVIEW";
-    while ( *tail && count < MAX_ARGS ) {
-        while ( *tail == ' ' || *tail == '\t' ) {
-            tail++;
-        }
-        if ( !*tail || out >= arg_text + sizeof( arg_text ) - 1 ) {
-            break;
-        }
-        args[count++] = out;
-        quoted = 0;
-        while ( *tail && (quoted || (*tail != ' ' && *tail != '\t')) ) {
-            if ( *tail == '"' ) {
-                quoted = !quoted;
-            } else if ( out < arg_text + sizeof( arg_text ) - 1 ) {
-                *out++ = *tail;
-            }
-            tail++;
-        }
-        *out++ = 0;
-    }
-    args[count] = NULL;
-    return count;
-}
-
 /* "/G" or "-G", either case: the VGA graphics screen */
 static int is_graphics_switch( const char *arg )
 {
@@ -225,7 +195,7 @@ void __cdecl dos_entry( void )
     EVENT ev;
 
     xa_crt_init();
-    argc = split_args( xa_cmdtail() );
+    argc = xa_split_args( xa_cmdtail(), "TREEVIEW", args, MAX_ARGS, arg_text, sizeof( arg_text ) );
 
     /* /G out of the arguments before anything reads them, so it can go
        anywhere on the line and the drive is still args[1] */
@@ -253,8 +223,10 @@ void __cdecl dos_entry( void )
         puts( "Not enough memory." );
         exit( 1 );
     }
-    ev_init();
+    ev_init( "TV" );
     ev_break_off();
+    title_colors( FG_WHITE, BG_BLUE );
+    status_colors( FG_LIGHT_CYAN, BG_CYAN );
 
     /* an empty drive or a bad disk is a box of ours from here on, not
        the kernel's "Abort, Retry, Fail?" across the screen */

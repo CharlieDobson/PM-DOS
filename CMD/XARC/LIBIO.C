@@ -125,6 +125,72 @@ const char *xa_cmdtail( void )
     return tail;
 }
 
+/* The tail into words, "argv0" first; quotes keep a name with spaces in
+   it whole.  "args" holds max + 1 pointers (the last is NULL) into
+   "text", which holds "size" bytes; the count of words, argv0's among
+   them. */
+int xa_split_args( const char *line, const char *argv0, char **args, int max,
+                   char *text, unsigned size )
+{
+    char *out = text;
+    int count = 1, quoted;
+
+    args[0] = (char *)argv0;
+    while ( *line && count < max ) {
+        while ( *line == ' ' || *line == '\t' ) {
+            line++;
+        }
+        /* a word starts only where there is room for its terminator */
+        if ( !*line || out >= text + size - 1 ) {
+            break;
+        }
+        args[count++] = out;
+        quoted = 0;
+        while ( *line && (quoted || (*line != ' ' && *line != '\t')) ) {
+            if ( *line == '"' ) {
+                quoted = !quoted;
+            } else if ( out < text + size - 1 ) {
+                *out++ = *line;
+            }
+            line++;
+        }
+        *out++ = 0;
+    }
+    args[count] = NULL;
+    return count;
+}
+
+/* 21h/38h: the thousands separator at offset 7 and the decimal one at
+   9, each a two-byte ASCIIZ field believed only when it is a string
+   that is not empty.  Each believed one goes into its buffer (three
+   bytes; NULL for one not wanted) and sets its bit in the answer: 1 for
+   the thousands separator, 2 for the decimal one.  0 when 38h failed. */
+int xa_country_seps( char *thou, char *dec )
+{
+    REGS regs;
+    uint8_t block[64];
+    int at, len, found = 0;
+    char *dst;
+
+    memset( block, 0, sizeof( block ) );
+    xa_clear( &regs );
+    regs.edx = (uint32_t)block;
+    if ( xa_dos( &regs, 0x3800 ) != 0 ) {
+        return 0;
+    }
+    for ( at = 7; at <= 9; at += 2 ) {
+        dst = at == 7 ? thou : dec;
+        for ( len = 0; len < 2 && block[at + len]; len++ ) {
+        }
+        if ( dst != NULL && len > 0 && block[at + len] == 0 ) {
+            memcpy( dst, block + at, (size_t)len );
+            dst[len] = 0;
+            found |= at == 7 ? 1 : 2;
+        }
+    }
+    return found;
+}
+
 char *getenv( const char *name )
 {
     const char *env = env_block;
@@ -849,11 +915,6 @@ char *getcwd( char *buf, size_t size )
     return buf;
 }
 
-static int is_sep( char ch )
-{
-    return ch == '\\' || ch == '/';
-}
-
 /* See STDLIB.H.  A path that starts "\\" is a network name and is left
    as it is but for its separators. */
 char *_fullpath( char *buf, const char *path, size_t size )
@@ -867,7 +928,7 @@ char *_fullpath( char *buf, const char *path, size_t size )
     if ( path == NULL || path[0] == 0 ) {
         path = ".";
     }
-    if ( is_sep( path[0] ) && is_sep( path[1] ) ) {
+    if ( IS_SEP( path[0] ) && IS_SEP( path[1] ) ) {
         if ( strlen( path ) >= size ) {
             return NULL;
         }
@@ -887,7 +948,7 @@ char *_fullpath( char *buf, const char *path, size_t size )
     work[0] = (char)('A' + drive - 1);
     work[1] = ':';
     work[2] = 0;
-    if ( !is_sep( rest[0] ) ) {
+    if ( !IS_SEP( rest[0] ) ) {
         if ( drive_cwd( drive, dir, sizeof( dir ) ) != 0 ) {
             return NULL;
         }
@@ -913,13 +974,13 @@ char *_fullpath( char *buf, const char *path, size_t size )
     used = 2;
     rest = work + 2;
     for ( ;; ) {
-        while ( is_sep( *rest ) ) {
+        while ( IS_SEP( *rest ) ) {
             rest++;
         }
         if ( *rest == 0 ) {
             break;
         }
-        for ( len = 0; rest[len] && !is_sep( rest[len] ); len++ ) {
+        for ( len = 0; rest[len] && !IS_SEP( rest[len] ); len++ ) {
         }
         if ( len == 1 && rest[0] == '.' ) {
             /* here */
@@ -1070,7 +1131,7 @@ int stat( const char *path, struct stat *info )
 
     memset( info, 0, sizeof( *info ) );
     /* a drive's root has no directory entry to find */
-    if ( (len == 3 && path[1] == ':' && is_sep( path[2] )) || (len == 1 && is_sep( path[0] ))
+    if ( (len == 3 && path[1] == ':' && IS_SEP( path[2] )) || (len == 1 && IS_SEP( path[0] ))
          || (len == 2 && path[1] == ':') ) {
         info->st_mode = S_IFDIR;
         info->st_attr = 0x10;

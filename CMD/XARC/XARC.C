@@ -652,8 +652,9 @@ static void act_browse_disk( void )
     refresh_list();
 }
 
-static void act_exit( void )
+static void act_exit( int arg )
 {
+    (void)arg;
     running = 0;
 }
 
@@ -927,11 +928,12 @@ static void extract_from_disk( void )
 }
 
 /* F5: the marked entries, or all of them */
-static void act_extract( void )
+static void act_extract( int arg )
 {
     char prompt[80];
     int n = 0, *idx;
 
+    (void)arg;
     if ( disk_mode() ) {
         extract_from_disk();
         return;
@@ -951,8 +953,9 @@ static void act_extract( void )
     free( idx );
 }
 
-static void act_extract_all( void )
+static void act_extract_all( int arg )
 {
+    (void)arg;
     if ( disk_mode() ) {
         extract_from_disk();
         return;
@@ -1090,7 +1093,7 @@ static void compress_report( ArcCompJob *job, const char *archive, int rc )
     msg( "Compress", text );
 }
 
-static void act_compress( void )
+static void act_compress( int arg )
 {
     char what[96], shown[48], full[SZ_MAX_NAME], question[160], tmp[CD_PATH_MAX];
     const char *leaf;
@@ -1099,6 +1102,7 @@ static void act_compress( void )
     ArcCompJob *job;
     FILE *there;
 
+    (void)arg;
     if ( !disk_mode() ) {
         msg( "Compress", "Compress works on files on the disk, and this is an archive.\n\n"
                          "Press Backspace to leave it, mark the files and directories to "
@@ -1299,11 +1303,12 @@ static void delete_report( int rc )
    backend returns, whatever it returned: on success the ArcFile was
    reopened in place and every row of the view points into its old entry
    table, so nothing may paint the list before that. */
-static void act_delete( void )
+static void act_delete( int arg )
 {
     char text[160], shown[48], arc_name[48], num[NUM_FMT_MAX], leaf[SZ_MAX_NAME];
     int *rows, *idx, nrows, count, at, kept, has_dir = 0, sel, rc, max;
 
+    (void)arg;
     if ( g_arc == NULL ) {
         msg( "Delete", "Open an archive first." );
         return;
@@ -1607,11 +1612,12 @@ static void browse_into( int index )
 
 /* F2: the archive's comment, in the viewer - only zip, RAR4 and KWAJ
    have anywhere to keep one */
-static void act_comment( void )
+static void act_comment( int arg )
 {
     char title[34 + 10 + 1];
     const char *text;
 
+    (void)arg;
     if ( g_arc == NULL ) {
         msg( "Comment", "Open an archive first." );
         return;
@@ -1687,11 +1693,12 @@ static void view_entry( int index )
 
 /* F3: on the disk too - the readme beside an archive is the same
    question as the one inside it */
-static void act_view( void )
+static void act_view( int arg )
 {
     char full[SZ_MAX_NAME];
     int row, idx;
 
+    (void)arg;
     if ( list.count <= 0 ) {
         return;
     }
@@ -1715,10 +1722,11 @@ static void act_view( void )
     view_entry( idx );
 }
 
-static void act_browse_into( void )
+static void act_browse_into( int arg )
 {
     int row, idx;
 
+    (void)arg;
     if ( g_arc == NULL ) {
         msg( "Browse", "Open an archive first." );
         return;
@@ -1740,8 +1748,9 @@ static void act_browse_into( void )
 
 /* Backspace: out of a folder, out of a nested archive, out of the
    outermost archive to the disk it came from, or up on the disk */
-static void act_back( void )
+static void act_back( int arg )
 {
+    (void)arg;
     if ( disk_mode() ) {
         if ( up_disk() ) {
             refresh_list();
@@ -1765,8 +1774,9 @@ static void act_back( void )
 /* Options                                                             */
 /* ------------------------------------------------------------------ */
 
-static void act_folder_view( void )
+static void act_folder_view( int arg )
 {
+    (void)arg;
     view_folder_mode( !view_is_folder_mode() );
     ArcPrefSetFolderView( view_is_folder_mode() );
     ArcPrefSave();
@@ -1799,8 +1809,9 @@ static void set_graphics_screen( int on )
     repaint();
 }
 
-static void act_graphics( void )
+static void act_graphics( int arg )
 {
+    (void)arg;
     set_graphics_screen( !ArcPrefGraphics() );
 }
 
@@ -1810,40 +1821,45 @@ static void marks_refresh( void )
     update_status();
 }
 
-static void act_mark_all( void )
+static void act_mark_all( int arg )
 {
+    (void)arg;
     if ( list.count > 0 ) {
         list_mark_all( &list );
         marks_refresh();
     }
 }
 
-static void act_unmark_all( void )
+static void act_unmark_all( int arg )
 {
+    (void)arg;
     if ( list.count > 0 ) {
         list_unmark_all( &list );
         marks_refresh();
     }
 }
 
-static void act_invert_marks( void )
+static void act_invert_marks( int arg )
 {
+    (void)arg;
     if ( list.count > 0 ) {
         list_invert( &list );
         marks_refresh();
     }
 }
 
-static void act_toggle_mark( void )
+static void act_toggle_mark( int arg )
 {
+    (void)arg;
     if ( list.count > 0 ) {
         list_mark( &list, list.sel, !list_marked( &list, list.sel ) );
         marks_refresh();
     }
 }
 
-static void act_keep_folders( void )
+static void act_keep_folders( int arg )
 {
+    (void)arg;
     ArcSetFlattenPaths( !ArcFlattenPaths() );
     ArcPrefSave();
     update_menu_marks();
@@ -1892,8 +1908,9 @@ static void apply_short_name_pref( void )
     ArcSetShortNamePrompt( ArcPrefAskShortNames() ? tui_short_name : NULL, NULL );
 }
 
-static void act_toggle_ask_names( void )
+static void act_toggle_ask_names( int arg )
 {
+    (void)arg;
     ArcPrefSetAskShortNames( !ArcPrefAskShortNames() );
     ArcPrefSave();
     apply_short_name_pref();
@@ -1905,11 +1922,12 @@ static void act_toggle_ask_names( void )
 /* Test, Info, About, Full Name, Help                                  */
 /* ------------------------------------------------------------------ */
 
-static void act_test( void )
+static void act_test( int arg )
 {
     char text[192];
     int rc;
 
+    (void)arg;
     if ( g_arc == NULL ) {
         msg( "Test", "Open an archive first." );
         return;
@@ -1936,7 +1954,7 @@ static void act_test( void )
 
 /* the totals are 64-bit integers: an archive can hold more than four
    gigabytes even when no one entry does */
-static void act_info( void )
+static void act_info( int arg )
 {
     char info[640], vol_line[48], mem_line[96], tot[NUM_FMT_MAX], pk[NUM_FMT_MAX];
     char nb[NUM_FMT_MAX], hb[NUM_FMT_MAX];
@@ -1944,6 +1962,7 @@ static void act_info( void )
     uint32_t need_kb = 0, have_kb = 0, size;
     int at, count, dirs = 0, vols;
 
+    (void)arg;
     if ( g_arc == NULL ) {
         msg( "Info", "Open an archive first." );
         return;
@@ -1981,10 +2000,11 @@ static void act_info( void )
     msg( "Archive Info", info );
 }
 
-static void act_about( void )
+static void act_about( int arg )
 {
     char text[400];
 
+    (void)arg;
     sprintf( text, "XArchive v2.1\n\nCreates Zip and 7-Zip archives.\n\n"
                    "Compression and extraction utility.\n\n"
                    "Memory available to this archive: %lu MB\n\n"
@@ -1995,11 +2015,12 @@ static void act_about( void )
 
 /* the whole stored path of the row: a name is cut at 39 columns in the
    list, and this is where the rest of it can be read */
-static void act_full_name( void )
+static void act_full_name( int arg )
 {
     char text[SZ_MAX_NAME * 3 + 160], leaf[SZ_MAX_NAME];
     int row, idx;
 
+    (void)arg;
     if ( g_arc == NULL ) {
         msg( "Full Name", "Open an archive first." );
         return;
@@ -2025,8 +2046,9 @@ static void act_full_name( void )
     msg( "Full Name", text );
 }
 
-static void act_help( void )
+static void act_help( int arg )
 {
+    (void)arg;
     msg_block( "Keyboard Help",
                "F1  this help          F2  archive comment\n"
                "F3  view as text       F4  archive information\n"
@@ -2117,7 +2139,7 @@ static void on_activate( void *user, int row )
         return;
     }
     if ( list.mark_count > 0 ) {
-        act_extract();
+        act_extract( 0 );
         return;
     }
     idx = view_index( row );
@@ -2162,7 +2184,7 @@ static void handle( const EVENT *ev )
 {
     /* the close box in the corner, as File > Exit */
     if ( ev->kind == EV_MOUSE && (ev->press & LEFT_BUTTON) && ev->y == 0 && ev->x <= 2 ) {
-        act_exit();
+        act_exit( 0 );
         return;
     }
     if ( menu_event( ev ) || list_event( &list, ev ) ) {
@@ -2172,18 +2194,18 @@ static void handle( const EVENT *ev )
         return;
     }
     switch ( ev->key ) {
-    case KEY_BS:    act_back();         break;
-    case KEY_F1:    act_help();         break;
-    case KEY_F2:    act_comment();      break;
-    case KEY_F3:    act_view();         break;
-    case KEY_F4:    act_info();         break;
-    case KEY_F5:    act_extract();      break;
-    case KEY_F6:    act_full_name();    break;
-    case KEY_F7:    act_test();         break;
-    case KEY_F8:    act_compress();     break;
+    case KEY_BS:    act_back( 0 );      break;
+    case KEY_F1:    act_help( 0 );      break;
+    case KEY_F2:    act_comment( 0 );   break;
+    case KEY_F3:    act_view( 0 );      break;
+    case KEY_F4:    act_info( 0 );      break;
+    case KEY_F5:    act_extract( 0 );   break;
+    case KEY_F6:    act_full_name( 0 ); break;
+    case KEY_F7:    act_test( 0 );      break;
+    case KEY_F8:    act_compress( 0 );  break;
     case KEY_DEL:                       /* in an archive; on the disk, not a key */
         if ( !disk_mode() ) {
-            act_delete();
+            act_delete( 0 );
         }
         break;
     case KEY_ESC:   running = 0;        break;
@@ -2204,39 +2226,39 @@ int tui_run( const char *open_first, int graphics )
     }
     screen_open = 1;
     xa_on_exit( screen_back );
-    ev_init();
+    ev_init( "XA" );
     icons_register();
     dirscan_init( &g_dir );
 
     list_init( &list, FG_LIGHT_CYAN, BG_BLUE );
     menu_row( 1 );
     menu = menu_add( "File", 'F' );
-    menu_item( menu, "Browse Into   Ent", 'B', act_browse_into );
-    menu_item( menu, "Back Up      Bksp", 'K', act_back );
-    menu_item( menu, "Comment        F2", 'C', act_comment );
-    menu_item( menu, "View Text      F3", 'V', act_view );
-    menu_item( menu, "Info           F4", 'I', act_info );
-    menu_item( menu, "Extract...     F5", 'E', act_extract );
-    menu_item( menu, "Extract All...",    'A', act_extract_all );
-    menu_item( menu, "Delete...     Del", 'D', act_delete );
-    menu_item( menu, "Compress...    F8", 'P', act_compress );
-    menu_item( menu, "Full Name      F6", 'N', act_full_name );
-    menu_item( menu, "Test           F7", 'T', act_test );
-    menu_item( menu, "Exit",              'X', act_exit );
+    menu_item( menu, "Browse Into   Ent", 'B', act_browse_into, 0 );
+    menu_item( menu, "Back Up      Bksp", 'K', act_back, 0 );
+    menu_item( menu, "Comment        F2", 'C', act_comment, 0 );
+    menu_item( menu, "View Text      F3", 'V', act_view, 0 );
+    menu_item( menu, "Info           F4", 'I', act_info, 0 );
+    menu_item( menu, "Extract...     F5", 'E', act_extract, 0 );
+    menu_item( menu, "Extract All...",    'A', act_extract_all, 0 );
+    menu_item( menu, "Delete...     Del", 'D', act_delete, 0 );
+    menu_item( menu, "Compress...    F8", 'P', act_compress, 0 );
+    menu_item( menu, "Full Name      F6", 'N', act_full_name, 0 );
+    menu_item( menu, "Test           F7", 'T', act_test, 0 );
+    menu_item( menu, "Exit",              'X', act_exit, 0 );
     menu = menu_add( "Select", 'S' );
-    menu_item( menu, "Mark/Unmark  Spc", 'M', act_toggle_mark );
-    menu_item( menu, "Mark All       +", 'A', act_mark_all );
-    menu_item( menu, "Unmark All     -", 'U', act_unmark_all );
-    menu_item( menu, "Invert Marks   *", 'I', act_invert_marks );
+    menu_item( menu, "Mark/Unmark  Spc", 'M', act_toggle_mark, 0 );
+    menu_item( menu, "Mark All       +", 'A', act_mark_all, 0 );
+    menu_item( menu, "Unmark All     -", 'U', act_unmark_all, 0 );
+    menu_item( menu, "Invert Marks   *", 'I', act_invert_marks, 0 );
     /* in the order OP_* lists them: update_menu_marks writes the labels */
     op_menu = menu_add( "Options", 'O' );
-    menu_item( op_menu, "Folder View",        'F', act_folder_view );
-    menu_item( op_menu, "Extract Pathnames",  'E', act_keep_folders );
-    menu_item( op_menu, "Auto-rename to 8.3", 'A', act_toggle_ask_names );
-    menu_item( op_menu, "Graphics mode",      'G', act_graphics );
+    menu_item( op_menu, "Folder View",        'F', act_folder_view, 0 );
+    menu_item( op_menu, "Extract Pathnames",  'E', act_keep_folders, 0 );
+    menu_item( op_menu, "Auto-rename to 8.3", 'A', act_toggle_ask_names, 0 );
+    menu_item( op_menu, "Graphics mode",      'G', act_graphics, 0 );
     menu = menu_add( "Help", 'H' );
-    menu_item( menu, "Keys       F1", 'K', act_help );
-    menu_item( menu, "About",         'A', act_about );
+    menu_item( menu, "Keys       F1", 'K', act_help, 0 );
+    menu_item( menu, "About",         'A', act_about, 0 );
     update_menu_marks();
 
     apply_screen_layout();

@@ -31,23 +31,10 @@ static int      folder_mode = 1;
 static char     cwd[SZ_MAX_NAME];   /* "" at the root, else ends with '\' */
 static int      cwd_len;
 
-static int fold( int ch )
-{
-    if ( ch == '/' ) {
-        return '\\';
-    }
-    return toupper( ch );
-}
-
-static int is_sep( int ch )
-{
-    return ch == '/' || ch == '\\';
-}
-
 /* a stored name as the folders see it: "/DOCS/X" is in DOCS, like "DOCS/X" */
 static const char *past_seps( const char *name )
 {
-    while ( is_sep( (unsigned char)*name ) ) {
+    while ( IS_SEP( (unsigned char)*name ) ) {
         name++;
     }
     return name;
@@ -58,7 +45,7 @@ static int has_prefix( const char *name, const char *prefix, int len )
     int at;
 
     for ( at = 0; at < len; at++ ) {
-        if ( !name[at] || fold( (unsigned char)name[at] ) != fold( (unsigned char)prefix[at] ) ) {
+        if ( !name[at] || FOLD( (unsigned char)name[at] ) != FOLD( (unsigned char)prefix[at] ) ) {
             return 0;
         }
     }
@@ -70,8 +57,8 @@ static int leaf_cmp( const char *one, int one_len, const char *two, int two_len 
     int at, len = one_len < two_len ? one_len : two_len, lhs, rhs;
 
     for ( at = 0; at < len; at++ ) {
-        lhs = fold( (unsigned char)one[at] );
-        rhs = fold( (unsigned char)two[at] );
+        lhs = FOLD( (unsigned char)one[at] );
+        rhs = FOLD( (unsigned char)two[at] );
         if ( lhs != rhs ) {
             return lhs - rhs;
         }
@@ -172,7 +159,7 @@ int view_rebuild( void )
         if ( !*rest ) {
             continue;                   /* the current folder's own entry */
         }
-        for ( k = 0; rest[k] && !is_sep( (unsigned char)rest[k] ); k++ ) {
+        for ( k = 0; rest[k] && !IS_SEP( (unsigned char)rest[k] ); k++ ) {
         }
         rest_len = (int)strlen( rest );
         if ( rest[k] == 0 ) {
@@ -301,7 +288,7 @@ void view_set_cwd( const char *path )
         return;
     }
     memcpy( cwd, path, (size_t)len );
-    if ( !is_sep( (unsigned char)cwd[len - 1] ) ) {
+    if ( !IS_SEP( (unsigned char)cwd[len - 1] ) ) {
         cwd[len++] = '\\';
     }
     cwd[len] = 0;

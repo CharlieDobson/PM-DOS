@@ -257,33 +257,7 @@ void tree_draw( void )
     }
 
     /* the scroll bar on the right, inside the frame, when rows are hidden */
-    if ( tree_count > vis && vis > 0 ) {
-        int track = vis >= 3 ? vis - 2 : vis;
-        int max_top = tree_count - vis;
-        int thumb = (int)((long)track * vis / tree_count);
-        int thumb_at, local;
-        char cell[2];
-
-        if ( thumb < 1 ) {
-            thumb = 1;
-        }
-        if ( thumb > track ) {
-            thumb = track;
-        }
-        thumb_at = max_top > 0 ? (int)((long)top * (track - thumb) / max_top) : 0;
-        cell[1] = 0;
-        for ( at = 0; at < vis; at++ ) {
-            if ( vis >= 3 && at == 0 ) {
-                cell[0] = '\x18';
-            } else if ( vis >= 3 && at == vis - 1 ) {
-                cell[0] = '\x19';
-            } else {
-                local = vis >= 3 ? at - 1 : at;
-                cell[0] = (local >= thumb_at && local < thumb_at + thumb) ? '\xDB' : '\xB1';
-            }
-            df_text( top1 + 2 + at, scroll_col, cell, FG_BLUE, BG_WHITE );
-        }
-    }
+    sbar_draw( top1 + 2, scroll_col, vis, tree_count, top, FG_BLUE, BG_WHITE );
 }
 
 /* ------------------------------------------------------------------ */
@@ -295,33 +269,9 @@ void tree_draw( void )
    track; 1 if it was an arrow */
 static int scroll_click( int r, int vis )
 {
-    int base = selected_node < 0 ? 0 : selected_node;
-    int arrow = 0;
+    int arrow;
 
-    if ( vis >= 3 && r == 0 ) {
-        if ( base > 0 ) {
-            base--;
-        }
-        arrow = 1;
-    } else if ( vis >= 3 && r == vis - 1 ) {
-        if ( base < tree_count - 1 ) {
-            base++;
-        }
-        arrow = 1;
-    } else {
-        int in_top = vis >= 3 ? 1 : 0;
-        int track = vis >= 3 ? vis - 2 : vis;
-        int local = r - in_top;
-
-        if ( local < 0 ) {
-            local = 0;
-        }
-        if ( local > track - 1 ) {
-            local = track - 1;
-        }
-        base = track > 1 ? (int)((long)local * (tree_count - 1) / (track - 1)) : 0;
-    }
-    selected_node = base;
+    selected_node = sbar_pick( r, vis, tree_count, selected_node < 0 ? 0 : selected_node, &arrow );
     clamp_view();
     refresh();
     return arrow;

@@ -23,37 +23,6 @@ static char *args[MAX_ARGS + 1];
 static char  arg_text[300];
 static char  self[260];
 
-/* the tail into words; quotes keep a name with spaces in it whole */
-static int split_args( const char *tail )
-{
-    char *out = arg_text;
-    int count = 1, quoted;
-
-    args[0] = self;
-    while ( *tail && count < MAX_ARGS ) {
-        while ( *tail == ' ' || *tail == '\t' ) {
-            tail++;
-        }
-        /* a word starts only where there is room for its terminator */
-        if ( !*tail || out >= arg_text + sizeof( arg_text ) - 1 ) {
-            break;
-        }
-        args[count++] = out;
-        quoted = 0;
-        while ( *tail && (quoted || (*tail != ' ' && *tail != '\t')) ) {
-            if ( *tail == '"' ) {
-                quoted = !quoted;
-            } else if ( out < arg_text + sizeof( arg_text ) - 1 ) {
-                *out++ = *tail;
-            }
-            tail++;
-        }
-        *out++ = 0;
-    }
-    args[count] = NULL;
-    return count;
-}
-
 static int is_file( const char *path )
 {
     struct stat info;
@@ -121,7 +90,7 @@ void __cdecl dos_entry( void )
 
     xa_crt_init();
     find_self();
-    argc = split_args( xa_cmdtail() );
+    argc = xa_split_args( xa_cmdtail(), self, args, MAX_ARGS, arg_text, sizeof( arg_text ) );
 
     /* the preferences first, so the command line honours them too */
     ArcPrefSetFileFromExe( self );

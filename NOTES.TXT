@@ -42103,3 +42103,46 @@ RUNTESTS -All -Update then -All: 134 x 7 matched both times, BASELINE
 unchanged; NLSTESTS 9 rows matched.  VM: HD16.IMG (MPLAY.EXE and
 PMWRITE.EXE put in place, boot check clean), HD32.IMG, PMDOS2.IMG and
 PMDOS3.IMG; the old ones kept as .bak-20261212-1725.
+
+XARC AND TREEVIEW SHARE ONE C LIBRARY AND ONE SCREEN LAYER (CMD\XARC)
+(2026-12-12; the C review's reuse step 3c: RT-9, XAFRONT-1, -8 and -11;
+C:\Temp\pmdos-c-apply\XAF.TXT)
+  - TREEVIEW kept XARC's C library (LIBC.C, LIBIO.C, XSYS.H, INC\) byte
+for byte, and XARC's screen, menu and dialog files (SCR.C, GFX.C,
+MENU.C, UI.C) with what it did not use taken out and its own extras
+put in: 2,758 lines twice, already drifting.  One copy now, in
+CMD\XARC.  TREEVIEW compiles its own four files (MAIN, SCAN, FOLDTREE,
+USAGEBAR) against CMD\XARC's headers and links XARC's UI, MENU, SCR,
+GFX, LIBC, LIBIO and FIND objects.  DFORMS.H is the screen half of
+XARC.H, and TREEVIEW.H includes it too; the widgets only XARC uses
+went from UI.C to UIWID.C.  Each program keeps its own DOSINT.ASM
+(TREEVIEW's stack is 64K).  The test settings keep their names:
+ev_init takes the tag, XA or TV.
+  - XARC on a 40-column screen now switches to 80 columns and back, as
+TREEVIEW did.  On 40 columns its progress bar, the overwrite box's
+buttons and the compress box's check boxes ran over their frames.
+  - One directory search, FIND.C, for XARC's lists, the archive writer
+(PMDOSPLT.C) and TREEVIEW's scan, with a 64-bit size.  The writer
+decided "too big" from the low half alone, so a file of 4 GB or more
+whose size less 4 GB was under 2 GB would have gone into an archive
+as that smaller size; now the file is left out and named.  Latent:
+the kernel reports no such size yet.
+  - The scroll bar (XARC's lists, TREEVIEW's folder pane), the command
+line splitter, the country separator read (21h/38h) and is_sep/fold
+are each written once.
+  - Test mode: at the end of a key file a poll now gets nothing and
+only a wait gets Esc, so a job running under XAPOLL comes to its end.
+  DELIVERED: XARC.EXE 286,248 -> 287,520, TREEVIEW.EXE 43,058 -> 44,582
+(the linker takes whole objects, so until RT-6 TREEVIEW carries code
+of XARC's that it never calls); 4,899 source lines fewer.  BIN byte for
+byte the tested mirror's.  XAF's DOSBox-X key-file runs of both
+programs on the text screen and with /G, with LFN=OFF and with
+COUNTRY=049: every log, screen and .BMP the old programs' but the
+40-column run's.  The Setup disks split differently: TREEVIEW.EX_ is
+bigger, so UNDELETE.38_ goes to disk 2 and SNTP.EX_ to disk 3.
+RUNTESTS -All -Update then -All: 134 x 7 matched both times; RMTEST
+re-recorded on all seven rows, its 36h free count 687F -> 687D (each of
+the two programs takes one more cluster).  NLSTESTS 9 rows matched.
+VM: HD16.IMG (XARC.EXE and TREEVIEW.EXE put in place, boot check
+clean), HD32.IMG and PMDOS3.IMG; the old ones kept as
+.bak-20261212-1919.

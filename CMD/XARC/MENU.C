@@ -1,5 +1,9 @@
 /*
- * MENU.C - the menu bar and its lists: DOSForms' MENU.CPP in C.
+ * MENU.C - the menu bar and its lists: DOSForms' MENU.CPP in C, for XARC
+ * and TREEVIEW (which links this object from CMD\XARC).  Each item's
+ * action is given a number: TREEVIEW's Drive menu is one action and a
+ * drive an item, where the toolkit's items carried a pointer; XARC's
+ * actions take none and are given 0.
  *
  * A bare Alt puts the keyboard on the bar without opening anything; the
  * arrows walk it, Enter or Down drops the list, a letter opens the menu
@@ -10,16 +14,17 @@
  * its name and runs an item with a click on it; a click anywhere else,
  * or the right button, closes the list.
  */
-#include "xarc.h"
+#include "dforms.h"
 
 #define MAX_COLUMNS 8
-#define MAX_ITEMS   16
+#define MAX_ITEMS   24                  /* TREEVIEW's Drive menu: C: to Z: */
 #define LABEL_LEN   24
 
 typedef struct {
     char    label[LABEL_LEN];
     char    hotkey;
     MENUACT action;
+    int     arg;
 } ITEM;
 
 typedef struct {
@@ -57,7 +62,7 @@ int menu_add( const char *label, char hotkey )
     return ncolumns++;
 }
 
-int menu_item( int menu, const char *label, char hotkey, MENUACT action )
+int menu_item( int menu, const char *label, char hotkey, MENUACT action, int arg )
 {
     COLUMN *col;
     ITEM *item;
@@ -70,6 +75,7 @@ int menu_item( int menu, const char *label, char hotkey, MENUACT action )
     strncpy( item->label, label, LABEL_LEN - 1 );
     item->hotkey = hotkey;
     item->action = action;
+    item->arg = arg;
     return col->count++;
 }
 
@@ -197,10 +203,11 @@ static void leave_bar( void )
 static void run_item( int which )
 {
     MENUACT action = columns[active].items[which].action;
+    int arg = columns[active].items[which].arg;
 
     menu_close();
     if ( action ) {
-        action();
+        action( arg );
     }
 }
 

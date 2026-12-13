@@ -1,8 +1,7 @@
 /*
- * DIRS.C - the disk as XARC browses it: a directory search a disk error
- * cannot lie to, whether a drive is there, a directory as a list of
- * rows (DOSForms' DIRSCAN.CPP) and the drives and folders as a tree
- * (DIRTREE.CPP).
+ * DIRS.C - the disk as XARC browses it: a directory as a list of rows
+ * (DOSForms' DIRSCAN.CPP) and the drives and folders as a tree
+ * (DIRTREE.CPP), read with FIND.C's search.
  *
  * LONG NAMES.  The DOS program lived in eight-and-three; PM-DOS has long
  * names, and the 71h search gives them, so a row's name is whatever the
@@ -11,11 +10,10 @@
  * the DOS program stopped at 1,024.  When CONFIG.SYS has LFN=OFF the
  * classic search is used, and the names are the 8.3 ones.
  *
- * A SEARCH THAT MET A CRITICAL ERROR HAS FAILED, whatever came back.  The
- * handler (DOSINT.ASM) fails the call and counts it, and a search is
- * more than one read: find_first and find_next look at the count before
- * and after, as the toolkit's DfFindFirst did, and the caller asks the
- * question (crit_ask, in UI.C) and tries again.
+ * A SEARCH THAT MET A CRITICAL ERROR HAS FAILED, whatever came back
+ * (FIND.C, which TREEVIEW and the archive code's PlatFindFirst share),
+ * and the caller here asks the question (crit_ask, in UI.C) and tries
+ * again.
  *
  * HIDDEN FILES ARE NOT LISTED: the attribute mask leaves the hidden bit
  * out, and the kernel returns a file only when every bit it carries is
@@ -30,131 +28,6 @@
 
 #define DS_MAX_ENTRIES  16384
 #define DS_FIND_ATTR    0x15            /* folders, system, read-only */
-
-/* ------------------------------------------------------------------ */
-/* the search                                                          */
-/* ------------------------------------------------------------------ */
-
-static void find_fill( FIND *fd )
-{
-    uint32_t stamp;
-
-    if ( fd->lfn ) {
-        strncpy( fd->name, (const char *)fd->rec + 0x2C, sizeof( fd->name ) - 1 );
-        fd->attr = (uint8_t)RD32( fd->rec );
-        stamp = RD32( fd->rec + 0x14 );
-        fd->size = RD32( fd->rec + 0x20 );
-    } else {
-        strncpy( fd->name, (const char *)fd->rec + 0x1E, 13 );
-        fd->attr = fd->rec[0x15];
-        stamp = ((uint32_t)RD16( fd->rec + 0x18 ) << 16) | RD16( fd->rec + 0x16 );
-        fd->size = RD32( fd->rec + 0x1A );
-    }
-    fd->name[sizeof( fd->name ) - 1] = 0;
-    fd->date = (uint16_t)(stamp >> 16);
-    fd->time = (uint16_t)(stamp & 0xFFFF);
-}
-
-static int classic_find( FIND *fd, const char *pattern, int attrs )
-{
-    REGS regs;
-
-    xa_clear( &regs );
-    regs.edx = (uint32_t)fd->rec;
-    xa_dos( &regs, 0x1A00 );
-    xa_clear( &regs );
-    if ( pattern ) {
-        regs.edx = (uint32_t)pattern;
-        regs.ecx = (uint32_t)attrs;
-        return xa_dos( &regs, 0x4E00 );
-    }
-    return xa_dos( &regs, 0x4F00 );
-}
-
-void find_close( FIND *fd )
-{
-    REGS regs;
-
-    if ( fd->lfn && fd->handle != 0xFFFFFFFFUL ) {
-        xa_clear( &regs );
-        regs.ebx = fd->handle;
-        xa_dos( &regs, 0x71A1 );
-    }
-    fd->handle = 0xFFFFFFFFUL;
-}
-
-int find_first( const char *pattern, int attrs, FIND *fd )
-{
-    REGS regs;
-    uint32_t before = crit_hits;
-    int rc = -1;
-
-    fd->lfn = 0;
-    fd->handle = 0xFFFFFFFFUL;
-    if ( xa_lfn ) {
-        xa_clear( &regs );
-        regs.edx = (uint32_t)pattern;
-        regs.edi = (uint32_t)fd->rec;
-        regs.ecx = (uint32_t)attrs;
-        regs.esi = 1;
-        regs.flags = 1;
-        rc = xa_dos( &regs, 0x714E );
-        if ( rc == 0x7100 ) {
-            xa_lfn = 0;
-            rc = -1;
-        } else if ( rc == 0 ) {
-            fd->lfn = 1;
-            fd->handle = AX( regs );
-        }
-    }
-    if ( rc < 0 ) {
-        rc = classic_find( fd, pattern, attrs );
-    }
-    if ( crit_hits != before ) {
-        find_close( fd );
-        return 1;
-    }
-    if ( rc ) {
-        return 1;
-    }
-    find_fill( fd );
-    return 0;
-}
-
-int find_next( FIND *fd )
-{
-    REGS regs;
-    uint32_t before = crit_hits;
-    int rc;
-
-    if ( fd->lfn ) {
-        xa_clear( &regs );
-        regs.ebx = fd->handle;
-        regs.edi = (uint32_t)fd->rec;
-        regs.esi = 1;
-        rc = xa_dos( &regs, 0x714F );
-    } else {
-        rc = classic_find( fd, NULL, 0 );
-    }
-    if ( rc || crit_hits != before ) {
-        return 1;
-    }
-    find_fill( fd );
-    return 0;
-}
-
-/* 4408h asks the drive table, not the disk, so it spins nothing up:
-   0Fh is "no such drive", anything else says it is there */
-int drive_exists( int drive )
-{
-    REGS regs;
-    int rc;
-
-    xa_clear( &regs );
-    regs.ebx = (uint32_t)drive;
-    rc = xa_dos( &regs, 0x4408 );
-    return rc != 0x0F;
-}
 
 /* ------------------------------------------------------------------ */
 /* a directory as rows (DIRSCAN.CPP)                                   */
@@ -322,7 +195,7 @@ static void read_entries( DIRSCAN *ds, const char *pattern )
             ds->cut = 1;                /* said on the status line */
             break;
         }
-        ent->size = fd.size;
+        ent->size = xa_lo32( fd.size );     /* the list's sizes are 32 bits */
         ent->date = fd.date;
         ent->time = fd.time;
         ent->attr = fd.attr;
@@ -609,11 +482,6 @@ int dirscan_up( DIRSCAN *ds )
 /* the drives and folders as a tree (DIRTREE.CPP)                      */
 /* ------------------------------------------------------------------ */
 
-static int is_sep( char ch )
-{
-    return ch == '\\' || ch == '/';
-}
-
 static int node_cmp( const void *one, const void *two )
 {
     return stricmp( ((const DTNODE *)one)->name, ((const DTNODE *)two)->name );
@@ -627,7 +495,7 @@ static int make_pattern( char *dst, int size, const char *dir )
         return 0;
     }
     strcpy( dst, dir );
-    if ( len > 0 && !is_sep( dst[len - 1] ) ) {
+    if ( len > 0 && !IS_SEP( dst[len - 1] ) ) {
         dst[len++] = '\\';
     }
     strcpy( dst + len, "*.*" );
@@ -784,7 +652,7 @@ static int dirtree_scan( DIRTREE *dt, int row )
     /* after the search has finished: two at once is not something to
        ask of a DOS */
     base = (int)strlen( path );
-    if ( base > 0 && !is_sep( path[base - 1] ) ) {
+    if ( base > 0 && !IS_SEP( path[base - 1] ) ) {
         path[base++] = '\\';
     }
     for ( at = 0; at < kids; at++ ) {
@@ -887,13 +755,13 @@ int dirtree_reveal( DIRTREE *dt, const char *path )
     }
     at = full + 2;
     for ( ;; ) {
-        while ( is_sep( *at ) ) {
+        while ( IS_SEP( *at ) ) {
             at++;
         }
         if ( !*at ) {
             break;
         }
-        for ( len = 0; at[len] && !is_sep( at[len] ); len++ ) {
+        for ( len = 0; at[len] && !IS_SEP( at[len] ); len++ ) {
         }
         if ( len >= (int)sizeof( part ) ) {
             break;

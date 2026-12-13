@@ -1293,15 +1293,18 @@ rem copied as it is from S:\CPP\DU32\XARCHIVE (__PMDOS__ picks the few
 rem lines that are PM-DOS's); keep the two the same.  It is compiled
 rem with the flags the DOS build gives it and goes into objects here,
 rem where the clean list at the top finds them.  INC\ is the C library
-rem headers for XARC's own library (LIBC.C, LIBIO.C): nothing comes from
-rem Watcom's.  Its test mode is XATEST naming a log and keys from a
-rem redirected file (SCR.C says how they are written).
+rem headers for XARC's own library (LIBC.C, LIBIO.C, FIND.C): nothing
+rem comes from Watcom's.  SCR, GFX, UI, UIWID and MENU are the DOSForms
+rem toolkit as C (DFORMS.H); TREEVIEW links the objects of all but UIWID
+rem from here, as it does LIBC, LIBIO and FIND.  Its test mode is XATEST
+rem naming a log and keys from a redirected file (SCR.C says how they
+rem are written).
 cd CMD\XARC
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
-for %%M in (MAIN XARC CLI UI MENU LIST DIRS FILEBOX ARCVIEW ARCICON COMPDLG SCR GFX LIBC LIBIO PMDOSPLT) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -d__PMDOS__ -i=INC -i=ARC %%M.C || goto :fail
+for %%M in (MAIN XARC CLI UI UIWID MENU LIST DIRS FILEBOX ARCVIEW ARCICON COMPDLG SCR GFX LIBC LIBIO FIND PMDOSPLT) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -d__PMDOS__ -i=INC -i=ARC %%M.C || goto :fail
 for %%M in (ARCFILE ARCPREF SZARC ZIPARC RARARC RAR3DEC RAR5ARC DISKARC LZMADEC CRC32 ARCCRYP AES SHA VOLIO NUMFMT CABARC MSLZARC MSZIPDEC LZXDEC QTMDEC ARCCOMP ZIPWRITE SZWRITE DEFLENC LZMAENC) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -otexan -d__PMDOS__ -dAC_OEM_PASSWORDS -i=INC -i=ARC -fo=%%M.obj ARC\%%M.C || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\XARC.EXE ^
-    file dosint.obj,MAIN.obj,XARC.obj,CLI.obj,UI.obj,MENU.obj,LIST.obj,DIRS.obj,FILEBOX.obj,ARCVIEW.obj,ARCICON.obj,COMPDLG.obj,SCR.obj,GFX.obj,LIBC.obj,LIBIO.obj,PMDOSPLT.obj ^
+    file dosint.obj,MAIN.obj,XARC.obj,CLI.obj,UI.obj,UIWID.obj,MENU.obj,LIST.obj,DIRS.obj,FILEBOX.obj,ARCVIEW.obj,ARCICON.obj,COMPDLG.obj,SCR.obj,GFX.obj,LIBC.obj,LIBIO.obj,FIND.obj,PMDOSPLT.obj ^
     file ARCFILE.obj,ARCPREF.obj,SZARC.obj,ZIPARC.obj,RARARC.obj,RAR3DEC.obj,RAR5ARC.obj,DISKARC.obj,LZMADEC.obj,CRC32.obj,ARCCRYP.obj,AES.obj,SHA.obj,VOLIO.obj,NUMFMT.obj ^
     file CABARC.obj,MSLZARC.obj,MSZIPDEC.obj,LZXDEC.obj,QTMDEC.obj,ARCCOMP.obj,ZIPWRITE.obj,SZWRITE.obj,DEFLENC.obj,LZMAENC.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
@@ -1310,16 +1313,16 @@ cd ..\..
 rem TREEVIEW is C: DiskStat, the Dobson Utilities' drive space and
 rem folder-size viewer (S:\CPP\DUSOURCE\DISKSTAT), made native - the
 rem used and free space as a bar (a pie with /G) and the folders with
-rem their sizes.  Its screen, menu and C library come from XARC: SCR,
-rem GFX, MENU and UI are XARC's with what TreeView does not use taken
-rem out, and LIBC.C, LIBIO.C, XSYS.H and INC\ are XARC's files as they
-rem are - keep them the same.  Its test mode is TVTEST naming a log and
-rem keys from a redirected file (SCR.C says how they are written).
+rem their sizes.  Its screen, menu and C library are XARC's: DFORMS.H,
+rem XSYS.H and INC\ from CMD\XARC, and the UI, MENU, SCR, GFX, LIBC,
+rem LIBIO and FIND objects compiled there above.  Its test mode is TVTEST
+rem naming a log and keys from a redirected file (XARC's SCR.C says how
+rem they are written).
 cd CMD\TREEVIEW
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
-for %%M in (MAIN SCAN FOLDTREE USAGEBAR UI MENU SCR GFX LIBC LIBIO) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -i=INC %%M.C || goto :fail
+for %%M in (MAIN SCAN FOLDTREE USAGEBAR) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -i=..\XARC\INC -i=..\XARC %%M.C || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\TREEVIEW.EXE ^
-    file dosint.obj,MAIN.obj,SCAN.obj,FOLDTREE.obj,USAGEBAR.obj,UI.obj,MENU.obj,SCR.obj,GFX.obj,LIBC.obj,LIBIO.obj ^
+    file dosint.obj,MAIN.obj,SCAN.obj,FOLDTREE.obj,USAGEBAR.obj,..\XARC\UI.obj,..\XARC\MENU.obj,..\XARC\SCR.obj,..\XARC\GFX.obj,..\XARC\LIBC.obj,..\XARC\LIBIO.obj,..\XARC\FIND.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 
