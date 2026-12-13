@@ -609,6 +609,9 @@ one command's output to the next one's input:
     DIR >> LIST.TXT
     SORT < NAMES.TXT
     DIR | MORE
+
+Error messages still come to the screen: DIR X > LIST.TXT puts the
+listing in LIST.TXT and "File not found" on the screen.
  
                                      
 .context CMD--Examples

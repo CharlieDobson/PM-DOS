@@ -42293,3 +42293,13 @@ COMMAND.COM and TESTS\SMBTEST.EXE put in place, boot check clean),
 HD32.IMG and PMDOS.IMG; the old ones kept as .bak-20261213-0038.  Not
 tested: SMB 2.0.2, 2.1 and 3.0 (the rig reaches 3.1.1 and SMB1), so a
 compound request signed with HMAC-SHA256.
+
+HELP: ERROR MESSAGES STILL COME TO THE SCREEN (2026-12-13)
+  - "Redirection and pipes" (10INTERN.TXT) says now that error messages
+are not redirected: DIR X > LIST.TXT puts the listing in LIST.TXT and
+"File not found" on the screen, as both shells do since the entry above
+(Charlie).  HELP.HLP 328,756 -> 328,883, only that topic different.
+  DELIVERED: BUILD.CMD and MKHD.CMD rerun (the floppies and Setup disks
+are BUILD.CMD's); BIN unchanged, 245 files.  VM: HD16.IMG (HELP.HLP
+put in place, boot check clean), HD32.IMG and PMDOS2.IMG; the old ones
+kept as .bak-20261213-0049.
