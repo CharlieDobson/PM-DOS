@@ -1928,8 +1928,23 @@ directories made, removed and changed to.  Long names work as on any
 drive.  With LFN=OFF, a long name is shown as the server's short name
 for it, such as PROGRA~1; with a server that keeps no short names, long
 names are cut to eight characters and a three-character extension.
-Attributes can be shown but not changed.  Up to 16 files can be open on
-each drive, and a directory shows at most 1,024 entries.
+Attributes can be shown and changed, as with [[ATTRIB]].  Up to 16
+files can be open on each drive, and a directory shows at most 65,535
+entries.
+
+{b}File times{p}
+
+Times on a network drive are shown in this computer's time zone,
+worked out at NET USE from this computer's clock and the server's.  Set
+the clock first: run [[SNTP]] before NET USE in AUTOEXEC.BAT.  A change
+to or from summer time is taken at the next NET USE.  Over SMB1, times
+are in the server's time zone, as Windows for Workgroups shows them.
+
+{b}Sharing{p}
+
+A file opened with a sharing mode is shared as on any drive: the server
+refuses another open, from this computer or another, that the mode does
+not allow.
 #examples
 To use network drives over TCP/IP:
 
