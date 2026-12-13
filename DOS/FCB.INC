@@ -66,6 +66,12 @@ FSC_IDX         EQU     0Dh             ; dw - the next entry to look at
 FSC_ATTR        EQU     0Fh             ; db - the search attribute
 FSC_ROOT        EQU     10h             ; db - directory context: is it the root
 FSC_START       EQU     11h             ; dd - directory context: where it starts
+; ON A SHARE (f11_net) the driver keeps the listing: FSC_ROOT says so,
+; FSC_START holds the listing's id and FSC_IDX the next entry in it.
+FSCR_NET        EQU     2
+
+; The room for a name the driver lists (REDIR.INC NR_NAME: 16 bytes).
+FQ_ONELEN       EQU     16
 
 ;=====================================================================
 ; 0Fh - open a file (or a device) through an FCB
@@ -76,6 +82,9 @@ FSC_START       EQU     11h             ; dd - directory context: where it start
 fn0F:
         mov     edx,[ebp+F_EDX]
         call    fcb_get
+        mov     ax,ERR_NOFILE
+        call    fcb_hidden              ; hidden or system, not asked for:
+        jc      f0F_bad                 ; not there for this FCB
         call    fcb_mkpath
         jc      f0F_bad
         mov     eax,2                   ; read and write
@@ -97,12 +106,23 @@ f0F_bad:
 ; and the timestamp are written back.  fcb_bind will re-open it if
 ; that has happened, which costs a directory search and gets the
 ; right answer instead of a fast wrong one.
+;
+; BUT NOT ON A SHARE: the server has the size and the time already, so
+; an FCB there that is no longer open - closed, or recycled - has
+; nothing to close and is answered AL = 0 at once, as DOS answers it
+; (DOS4SRC dos\fcbio.asm, $FCB_Close: no SFT is regenerated for a
+; network FCB's close, and the close says it went well).
 ;=====================================================================
 fn10:
         mov     edx,[ebp+F_EDX]
         call    fcb_get
+        call    fcb_bound               ; still open on its entry?
+        jnc     f10_have
+        call    fcb_netdrv              ; a share's that is not: nothing
+        jnc     fcb_ok                  ; to close
         call    fcb_bind
         jc      f10_bad
+f10_have:
         mov     esi,edi
         call    sft_close
         call    fcb_unbind
@@ -119,10 +139,15 @@ f10_bad:
 ; extended FCB in, an extended FCB out - seven bytes of hat first, and
 ; the search attribute is what makes a volume label or a directory
 ; findable at all.
+;
+; ON A SHARE THE DRIVER LISTS THE DIRECTORY (f11_net, 2026-12-13): it
+; failed there with 59h 18 until then, as every FCB call did on a share.
 ;=====================================================================
 fn11:
         mov     edx,[ebp+F_EDX]
         call    fcb_get
+        call    fcb_netdrv              ; AL = a share's drive
+        jnc     f11_net
         call    fcb_setdir              ; the drive's current directory
         jc      f11_none
         call    fcb_pat                 ; fq_name = the pattern
@@ -139,6 +164,8 @@ fn12:
         movzx   eax,byte ptr [esi+FSC_DRV]
         mov     [fq_drv],al
         dec     eax                     ; the record keeps it 1-based
+        call    net_drive_present       ; a share's listing (f11_net)
+        jnc     f12_net
         call    vol_select
         jc      f11_none
 
@@ -192,6 +219,7 @@ f11_go:
 
         ; and the answer, into the DTA - 33 bytes, or 40 behind an
         ; extended FCB, and measured like any other caller's buffer
+f11_dta:
         mov     eax,[dta_ptr]
         mov     ecx,33
         cmp     byte ptr [fq_isx],0
@@ -206,7 +234,12 @@ f11_dtalen:
         mov     byte ptr [edi],FCBX_SIG
         mov     dword ptr [edi+1],0     ; five unused bytes...
         mov     byte ptr [edi+5],0
-        mov     al,[fq_ent+DE_ATTR]     ; ...then what was actually found
+        ; ...THEN THE ATTRIBUTE THE SEARCH WAS GIVEN, not the one found:
+        ; MS-DOS 6.22 on a disk and under Microsoft's redirector both
+        ; answer a search for 02h with 02h for a plain file too (FCB.TXT,
+        ; measured).  It said the entry's attribute, 20h, until 2026-12-13;
+        ; the entry's own is in the directory entry that follows.
+        mov     al,[fq_attr]
         mov     [edi+FCBX_ATTR],al
         add     edi,FCBX_LEN
 f11_plain:
@@ -228,6 +261,65 @@ f11_none:
         mov     ax,ERR_NOFILE
         jmp     fcb_fail
 
+;---------------------------------------------------------------------
+; 11h and 12h on a share.  AL = the drive (fcb_netdrv) for 11h; for 12h
+; ESI -> the FCB, whose FSC_DRV names a share.
+;
+; THE DRIVER LISTS THE DIRECTORY (REDIR_FINDFIRST, as 4Eh's net_find
+; asks it) and keeps the listing; 12h needs its id and the index of the
+; next entry, and they go in the caller's FCB where a disk's search
+; keeps its directory and its entry (FSC_START and FSC_IDX), FSC_ROOT
+; saying which kind of search it is.  A drive keeps 32 listings at once
+; (SMBFS NET_FIND_LISTS), so a search inside another does not end it.
+; The entry goes to the DTA as a disk's does, with cluster 0 - what
+; Microsoft's redirector gives (Windows for Workgroups 3.11, measured,
+; FCB.TXT) - and the drive in the drive byte, where that redirector
+; leaves a stray byte.  Nothing (more) found is 18, at the network's
+; locus, as it says.
+;---------------------------------------------------------------------
+f11_net:
+        mov     byte ptr [fq_onnet],2   ; the network's locus (fcb_fail)
+        call    fcb_netpat              ; fq_name, fq_path "D:PATTERN"
+        mov     al,[fq_attr]
+        or      al,SRCH_FILTER          ; hidden and system only if asked
+        mov     [srch_attr],al
+        call    fcb_netfirst            ; -> fq_ent, fq_lid, fq_lidx
+        jc      f11_nfail
+        mov     esi,[fq_ptr]            ; the pattern, for the record
+        mov     edi,esi
+        add     edi,FSC_PAT
+        mov     esi,OFFSET fq_name
+        mov     ecx,11
+        rep     movsb
+        jmp     short f11_nfound
+f12_net:
+        mov     [fq_ndrv],al
+        mov     byte ptr [fq_onnet],2
+        mov     al,[esi+FSC_ATTR]
+        mov     [srch_attr],al
+        movzx   eax,word ptr [esi+FSC_IDX]
+        mov     [fq_lidx],eax
+        mov     eax,[esi+FSC_START]
+        mov     [fq_lid],eax
+        call    fcb_netnext
+        jc      f11_nfail
+f11_nfound:
+        mov     esi,[fq_ptr]            ; the continuation, into the FCB
+        mov     al,[fq_drv]
+        mov     [esi+FSC_DRV],al
+        mov     eax,[fq_lidx]
+        mov     [esi+FSC_IDX],ax
+        mov     al,[srch_attr]
+        mov     [esi+FSC_ATTR],al
+        mov     byte ptr [esi+FSC_ROOT],FSCR_NET
+        mov     eax,[fq_lid]
+        mov     [esi+FSC_START],eax
+        jmp     f11_dta
+f11_nfail:
+        cmp     ax,ERR_NOFILE           ; the driver's "nothing (more) there"
+        jne     fcb_fail
+        jmp     f11_nomore
+
 ;=====================================================================
 ; 13h - delete every file matching the FCB
 ;
@@ -236,10 +328,15 @@ f11_none:
 ; call and DOS moved the expansion out into the shell.  Here it has to
 ; happen in the kernel, because the program passing "*.BAK" has no
 ; find-first to expand it with.
+;
+; ON A SHARE TOO (f13_net, 2026-12-13): the driver lists what matches
+; and each file is deleted by name.  It failed there until then.
 ;=====================================================================
 fn13:
         mov     edx,[ebp+F_EDX]
         call    fcb_get
+        call    fcb_netdrv              ; AL = a share's drive
+        jnc     f13_net
         call    fcb_setdir
         jc      f13_none
         call    fcb_pat
@@ -311,6 +408,59 @@ f13_end:
         jmp     fcb_ok
 f13_none:
         mov     ax,ERR_NOFILE
+        jmp     fcb_fail
+
+;---------------------------------------------------------------------
+; 13h on a share.  AL = the drive (fcb_netdrv).
+;
+; THE KERNEL EXPANDS THE PATTERN and the driver deletes one file at a
+; time: SMB2 has no delete by wildcard.  The answer is DOS's (DOS4SRC
+; dos\delete.asm, DOS_DELETE): done when a file went, even if another
+; would not; "access denied" - or the server's own reason - when files
+; matched and none went; 2 when none matched.  A read-only file is the
+; server's to refuse.
+;
+; THE PROGRAM'S OWN FCB FILES ON THE DRIVE ARE CLOSED FIRST
+; (fcb_netdrop), as Microsoft's redirector closes an FCB's file before
+; the delete of it (Windows for Workgroups 3.11, measured, FCB.TXT); an
+; FCB of the program's that is used again opens its file again.
+;---------------------------------------------------------------------
+f13_net:
+        mov     byte ptr [fq_onnet],2   ; the network's locus (fcb_fail)
+        call    fcb_netpat
+        call    fcb_netdrop
+        mov     byte ptr [fq_hit],0     ; a file matched
+        mov     byte ptr [fq_did],0     ; and one went
+        mov     word ptr [fq_why],ERR_ACCESS
+        mov     al,[fq_attr]
+        or      al,SRCH_FILTER
+        mov     [srch_attr],al
+        call    fcb_netfirst
+f13_nlp:
+        jc      f13_nend
+        test    byte ptr [fq_ent+DE_ATTR],ATTR_DIR OR ATTR_VOLUME
+        jnz     f13_nnext
+        mov     byte ptr [fq_hit],1
+        mov     al,[fq_ndrv]
+        mov     ebx,REDIR_DELETE
+        call    net_req_begin
+        mov     esi,OFFSET fq_one       ; the name the listing gave
+        call    net_setpath
+        call    net_send
+        jc      f13_nrefused
+        mov     byte ptr [fq_did],1
+        jmp     short f13_nnext
+f13_nrefused:
+        mov     [fq_why],ax
+f13_nnext:
+        call    fcb_netnext             ; the listing is the driver's, so
+        jmp     f13_nlp                 ; a delete does not disturb it
+f13_nend:
+        cmp     byte ptr [fq_did],0
+        jne     fcb_ok
+        cmp     byte ptr [fq_hit],0
+        je      fcb_fail                ; AX = the find's: 2, or why not
+        mov     ax,[fq_why]
         jmp     fcb_fail
 
 ;=====================================================================
@@ -430,6 +580,8 @@ fio_bind:
 
         test    dword ptr [edi+SFT_FLAGS],SFTF_DEVICE
         jnz     fio_dev
+        test    dword ptr [edi+SFT_FLAGS],SFTF_NET
+        jnz     fio_net
 
         mov     esi,edi
         mov     ecx,[fq_bytes]
@@ -441,6 +593,8 @@ fio_bind:
         mov     [fq_done],edx
         jmp     short fio_after
 fio_write:
+        cmp     dword ptr [esi+SFT_MODE],0
+        je      fio_dead                ; a read-only file's (open_core)
         or      ecx,ecx
         jz      fio_wtrunc
         call    file_write
@@ -575,6 +729,32 @@ fio_dead:
         xor     ecx,ecx
         jmp     short fio_out
 
+;--- a file on a share: the driver moves the bytes (net_rw), and a write
+;--- of none - 28h with CX = 0 - cuts or stretches the file at the
+;--- position, as 40h's does there (net_wrote).  Every FCB record call
+;--- failed on a share until 2026-12-13.
+fio_net:
+        mov     esi,edi
+        mov     ecx,[fq_bytes]
+        mov     edi,[dta_ptr]
+        mov     ebx,REDIR_READ
+        test    byte ptr [fq_op],FIOP_READ
+        jnz     fio_nrw
+        test    byte ptr [esi+SFT_MODE],3       ; open for reading only (a
+        jz      fio_dead                        ; read-only file, fcb_netopen):
+        mov     ebx,REDIR_WRITE                 ; no write, not even the cut
+fio_nrw:                                        ; of 28h CX = 0, as on MS-DOS
+        call    net_rw                  ; -> EAX = bytes moved
+        jc      fio_dead
+        mov     [fq_done],eax
+        test    byte ptr [fq_op],FIOP_READ
+        jz      fio_nwrote
+        add     [esi+SFT_POS],eax
+        jmp     fio_after
+fio_nwrote:
+        call    net_wrote               ; the position, and the size
+        jmp     fio_after
+
 ;=====================================================================
 ; 16h - create a file through an FCB
 ;
@@ -586,6 +766,9 @@ fio_dead:
 fn16:
         mov     edx,[ebp+F_EDX]
         call    fcb_get
+        mov     ax,ERR_ACCESS
+        call    fcb_hidden              ; hidden or system, not asked for:
+        jc      f16_bad                 ; never emptied
         call    fcb_mkpath
         jc      f16_bad
         xor     ecx,ecx
@@ -619,19 +802,18 @@ f16_bad:
 ; stays where it is keeps the forward scan below honest - a renamed
 ; entry that moved could be found again further down and renamed
 ; twice.
+;
+; ON A SHARE TOO (f17_net, 2026-12-13), one file at a time by name.
 ;=====================================================================
 fn17:
         mov     edx,[ebp+F_EDX]
         call    fcb_get
+        call    fcb_newpat              ; fq_new = the pattern to become
+        call    fcb_netdrv              ; AL = a share's drive
+        jnc     f17_net
         call    fcb_setdir
         jc      f17_none
         call    fcb_pat                 ; fq_name = the pattern to find
-
-        mov     esi,[fq_ptr]            ; fq_new = the pattern to become
-        add     esi,FCB_NEWNAME
-        mov     edi,OFFSET fq_new
-        mov     ecx,11
-        rep     movsb
 
         mov     byte ptr [fq_hit],0
         mov     byte ptr [fq_bad],0
@@ -662,20 +844,7 @@ f17_lp:
         ; build this file's target name: the new pattern, with '?'
         ; taking whatever the old name has in that position
         push    ebx
-        mov     edi,OFFSET fq_targ
-        xor     ecx,ecx
-f17_bld:
-        cmp     ecx,11
-        jae     f17_built
-        mov     al,[fq_new+ecx]
-        cmp     al,'?'
-        jne     f17_keep
-        mov     al,[esi+ecx]
-f17_keep:
-        mov     [edi+ecx],al
-        inc     ecx
-        jmp     short f17_bld
-f17_built:
+        call    fcb_target              ; -> fq_targ
 
         ; is the target name already taken?  The search runs over the
         ; same directory from the top, so a rename to the file's own
@@ -727,17 +896,93 @@ f17_none:
         mov     ax,ERR_NOFILE
         jmp     fcb_fail
 
+;---------------------------------------------------------------------
+; 17h on a share.  AL = the drive (fcb_netdrv), fq_new the new pattern.
+;
+; AS MICROSOFT'S REDIRECTOR ANSWERS IT (Windows for Workgroups 3.11 on
+; MS-DOS 6.22, measured, FCB.TXT): every match is renamed that can be;
+; a file whose new name is its own is left as it is and counts as done
+; (on a disk that is 5); a new name that is taken is 80 (5 on a disk);
+; nothing matched is 2.  The driver says a taken name as 5, so a 5 is
+; asked about: if the new name is there, it is 80.  The program's own
+; FCB files on the drive are closed first, as for 13h.
+;---------------------------------------------------------------------
+f17_net:
+        mov     byte ptr [fq_onnet],2   ; the network's locus (fcb_fail)
+        call    fcb_netpat
+        call    fcb_netdrop
+        mov     byte ptr [fq_hit],0
+        mov     byte ptr [fq_bad],0
+        mov     al,[fq_attr]
+        or      al,SRCH_FILTER
+        mov     [srch_attr],al
+        call    fcb_netfirst
+f17_nlp:
+        jc      f17_nend
+        test    byte ptr [fq_ent+DE_ATTR],ATTR_DIR OR ATTR_VOLUME
+        jnz     f17_nnext
+        mov     byte ptr [fq_hit],1
+        mov     esi,OFFSET fq_ent
+        call    fcb_target              ; -> fq_targ
+        mov     edi,OFFSET fq_targ
+        mov     ecx,11
+        repe    cmpsb
+        je      f17_nnext               ; its own name: nothing to ask
+        mov     esi,OFFSET fq_targ
+        mov     edi,OFFSET fq_two
+        call    name83_str              ; "NAME.EXT"
+        mov     al,[fq_ndrv]
+        mov     ebx,REDIR_RENAME
+        call    net_req_begin
+        mov     esi,OFFSET fq_one       ; the old name -> NR_PATH
+        call    net_setpath
+        mov     esi,OFFSET fq_two       ; the new one -> NR_SHARE (net_rename)
+        mov     edi,OFFSET net_req + NR_SHARE
+        mov     ecx,NR_USER - NR_SHARE
+        call    net_putpath
+        call    net_send
+        jnc     f17_nnext
+        cmp     ax,ERR_ACCESS
+        jne     f17_nbad
+        push    eax
+        mov     esi,OFFSET fq_two
+        call    fcb_netattr             ; is the new name there?
+        pop     eax
+        jc      f17_nbad
+        mov     ax,ERR_EXISTS
+f17_nbad:
+        mov     [fq_why],ax
+        mov     byte ptr [fq_bad],1
+f17_nnext:
+        call    fcb_netnext
+        jmp     f17_nlp
+f17_nend:
+        cmp     byte ptr [fq_hit],0
+        je      fcb_fail                ; AX = the find's: 2, or why not
+        cmp     byte ptr [fq_bad],0
+        je      fcb_ok
+        mov     ax,[fq_why]
+        jmp     fcb_fail
+
 ;=====================================================================
 ; 23h - file size, in records
 ;
 ; The FCB is UNOPENED and the record size field is the question: the
 ; answer is how many records of that size the file takes, rounded up,
 ; left in the random record field.  A record size of zero means 128,
-; the same default an open would have written.
+; the same default an open would have written - BUT IS NOT WRITTEN: the
+; field stays 0, as MS-DOS 6.22 leaves it on a disk and under Microsoft's
+; redirector (measured, FCB.TXT; DOS4SRC dos\fcbio.asm,
+; $Get_FCB_File_Length).  It said 128 until 2026-12-13.
+;
+; ON A SHARE (f23_net, 2026-12-13) the driver gives the size.  A name
+; with a wildcard is 2 there, as Microsoft's redirector answers it.
 ;=====================================================================
 fn23:
         mov     edx,[ebp+F_EDX]
         call    fcb_get
+        call    fcb_netdrv              ; AL = a share's drive
+        jnc     f23_net
         call    fcb_setdir
         jc      f23_none
         call    fcb_pat
@@ -751,9 +996,15 @@ fn23:
         call    fat_search
         jc      f23_none
         mov     eax,[esi+DE_SIZE]
+f23_size:                               ; EAX = the file's size in bytes
         mov     [fq_bytes],eax          ; out of the cache before anything
                                         ; else can recycle it
-        call    fcb_recsz               ; EBX = the record size
+        mov     esi,[fq_ptr]
+        movzx   ebx,word ptr [esi+FCB_RECSIZ]
+        or      ebx,ebx
+        jnz     f23_recsz
+        mov     ebx,128                 ; (not written back: see above)
+f23_recsz:
         mov     eax,[fq_bytes]
         add     eax,ebx                 ; round up...
         jc      f23_huge
@@ -769,6 +1020,19 @@ f23_huge:
 f23_none:
         mov     ax,ERR_NOFILE
         jmp     fcb_fail
+
+; 23h on a share.  AL = the drive (fcb_netdrv).  Hidden and system files
+; are found as the redirector's own "get attributes" finds them.
+f23_net:
+        mov     byte ptr [fq_onnet],1   ; the block device's locus, as that
+        call    fcb_netpat              ; redirector says it (fcb_fail)
+        call    net_wild                ; ESI = fq_path
+        jc      f23_none
+        mov     byte ptr [srch_attr],ATTR_HIDDEN OR ATTR_SYSTEM OR SRCH_FILTER
+        call    fcb_netfirst
+        jc      fcb_fail                ; AX = the find's: 2, or why not
+        mov     eax,dword ptr [fq_ent+DE_SIZE]
+        jmp     f23_size
 
 ;=====================================================================
 ; 24h - set the random record field from the current position
@@ -1035,6 +1299,7 @@ f29_nsep    EQU $ - f29_seps
 ; AL = FFh, which is how every FCB call says no.
 ;---------------------------------------------------------------------
 fcb_get:
+        mov     byte ptr [fq_onnet],0   ; a disk's error until a share's
         push    eax
         push    ecx
         mov     eax,edx
@@ -1179,11 +1444,301 @@ fcb_pat:
         mov     esi,[fq_ptr]
         add     esi,FCB_NAME
         mov     edi,OFFSET fq_name
+fcb_pcopy:
         mov     ecx,11
         rep     movsb
         pop     ecx
         pop     edi
         pop     esi
+        ret
+
+;--- fcb_newpat - 17h's new name, eleven bytes into fq_new
+fcb_newpat:
+        push    esi
+        push    edi
+        push    ecx
+        mov     esi,[fq_ptr]
+        add     esi,FCB_NEWNAME
+        mov     edi,OFFSET fq_new
+        jmp     short fcb_pcopy
+
+;---------------------------------------------------------------------
+; fcb_target - ESI -> the eleven bytes of a name 17h found: fq_targ is
+;              its new name, fq_new with each '?' taking the found
+;              name's byte in that place.  Registers kept.
+;---------------------------------------------------------------------
+fcb_target:
+        push    eax
+        push    ecx
+        xor     ecx,ecx
+ftg_lp:
+        mov     al,[fq_new+ecx]
+        cmp     al,'?'
+        jne     ftg_keep
+        mov     al,[esi+ecx]
+ftg_keep:
+        mov     [fq_targ+ecx],al
+        inc     ecx
+        cmp     ecx,11
+        jb      ftg_lp
+        pop     ecx
+        pop     eax
+        ret
+
+;=====================================================================
+; The FCB calls on a share (NETFS.INC has the driver's side).  The
+; driver keeps the drive's current directory and the FCB names a file
+; in it, so a path is "D:NAME.EXT" (fcb_mkpath), the "D:" stripped on
+; the way out (net_setpath).
+;=====================================================================
+
+;---------------------------------------------------------------------
+; fcb_netdrv - is the FCB's drive (0, the default, resolved) a share?
+;              CF clear with AL = it (0 = A), and fq_ndrv and fq_drv
+;              (1-based) set; CF set if not.  Others kept.
+;---------------------------------------------------------------------
+fcb_netdrv:
+        push    esi
+        mov     esi,[fq_ptr]
+        mov     al,[esi+FCB_DRIVE]
+        dec     al                      ; an FCB counts from 1, and 0 is
+        cmp     al,0FFh                 ; the default drive
+        jne     fnd_have
+        mov     al,[cur_drive]
+fnd_have:
+        call    net_drive_present       ; CF, AL kept
+        jc      fnd_out
+        mov     [fq_ndrv],al
+        inc     al
+        mov     [fq_drv],al
+        dec     al                      ; (INC and DEC keep CF clear)
+fnd_out:
+        pop     esi
+        ret
+
+;---------------------------------------------------------------------
+; fcb_hidden - AX = an error.  CF with AX kept if the FCB names a file
+;              on a disk of this DOS that is hidden or system and the
+;              FCB did not ask for that (an extended FCB's attribute);
+;              CF clear with AX kept otherwise, a share's file and a
+;              file not there among them.  Others kept.
+;
+; AN FCB SEES ONLY WHAT ITS ATTRIBUTE LETS IT SEE, as DOS searches for
+; an FCB's file with the FCB's attribute (DOS4SRC dos\open.asm, dos\
+; mknode.asm): MS-DOS 6.22 answers a plain FCB's 0Fh of a hidden file 2
+; and its 16h 5, the file kept (measured, FCB.TXT).  Here 0Fh opened
+; it, and 16h emptied it and took its hidden bit away, until
+; 2026-12-13.  A share's server judges its own (fcb_netopen).
+;---------------------------------------------------------------------
+fcb_hidden:
+        pushad
+        call    fcb_netdrv
+        jnc     fhd_no
+        call    fcb_setdir
+        jc      fhd_lost
+        call    fcb_pat
+        mov     byte ptr [srch_attr],0  ; a lookup by name: hidden too
+        mov     dword ptr [srch_long],0
+        mov     byte ptr [srch_lonly],0
+        xor     ebx,ebx
+        mov     edi,OFFSET fq_name
+        call    fat_search
+        jc      fhd_lost
+        mov     al,[esi+DE_ATTR]
+        mov     ah,[fq_attr]
+        not     ah
+        and     al,ah
+        test    al,ATTR_HIDDEN OR ATTR_SYSTEM
+        jz      fhd_no
+        popad
+        stc
+        ret
+fhd_lost:
+        ; NOT FOUND, or the drive not read.  A disk whose INT 24h was
+        ; answered Fail ends the call here, so that it is asked once, as
+        ; before; anything else is the open's or the create's to say.
+        cmp     byte ptr [crit_failed],0
+        je      fhd_no
+        mov     [esp+28],ax             ; PUSHAD's AX: the drive's reason
+        popad
+        stc
+        ret
+fhd_no:
+        popad
+        clc
+        ret
+
+;--- fcb_netpat - fq_name the pattern and fq_path "D:NAME.EXT" (fcb_pat,
+;--- fcb_mkpath), for a drive fcb_netdrv found: ESI = fq_path
+fcb_netpat:
+        call    fcb_pat
+        jmp     fcb_mkpath              ; (its drive is there: no CF)
+
+;---------------------------------------------------------------------
+; fcb_netfirst - list fq_path's matches on the share fq_ndrv, with the
+;                search attribute in srch_attr: the first one into
+;                fq_ent as a directory entry (fcb_netent) and its name
+;                into fq_one, the listing's id and the next index into
+;                fq_lid and fq_lidx.  fcb_netnext - the next one, from
+;                fq_lid and fq_lidx.  CF and AX = the driver's error when
+;                there is none: 2 at the end.  EBX, ECX, ESI, EDI lost.
+;
+; THE LISTING IS THE DRIVER'S, made whole at the first call and let go
+; after its last entry (SMBFS find_from), so a delete or a rename
+; between two calls does not move the next one.
+;---------------------------------------------------------------------
+fcb_netfirst:
+        mov     al,[fq_ndrv]
+        mov     ebx,REDIR_FINDFIRST
+        call    net_req_begin
+        mov     esi,OFFSET fq_path
+        call    net_setpath
+        movzx   eax,byte ptr [srch_attr]
+        mov     [net_req+NR_ATTR],eax
+        jmp     short fnf_send
+fcb_netnext:
+        mov     al,[fq_ndrv]
+        mov     ebx,REDIR_FINDNEXT
+        call    net_req_begin
+        mov     eax,[fq_lidx]
+        mov     [net_req+NR_COUNT],eax
+        mov     eax,[fq_lid]
+        mov     [net_req+NR_GEN],eax
+fnf_send:
+        call    net_send
+        jc      fnf_out
+        mov     eax,[net_req+NR_GEN]
+        mov     [fq_lid],eax
+        mov     eax,[net_req+NR_COUNT]
+        mov     [fq_lidx],eax
+        mov     esi,OFFSET net_req + NR_NAME
+        mov     edi,OFFSET fq_one
+        mov     ecx,FQ_ONELEN
+        call    net_copyz
+        call    fcb_netent
+        clc
+fnf_out:
+        ret
+
+;---------------------------------------------------------------------
+; fcb_netent - the entry the driver gave in net_req, as the directory
+;              entry 11h hands a program: the 8.3 name in its eleven
+;              bytes, attributes, time, date and size, and cluster 0, as
+;              Microsoft's redirector gives it.  Into fq_ent.  Registers
+;              kept.
+;---------------------------------------------------------------------
+fcb_netent:
+        pushad
+        mov     edi,OFFSET fq_ent
+        xor     eax,eax
+        mov     ecx,32 / 4
+        rep     stosd
+        mov     esi,OFFSET net_req + NR_NAME
+        mov     edi,OFFSET fq_ent
+        call    fcb_to11
+        mov     eax,[net_req+NR_ATTR]
+        mov     [fq_ent+DE_ATTR],al
+        mov     eax,[net_req+NR_TIMEDATE]       ; time, then date, as an
+        mov     dword ptr [fq_ent+DE_TIME],eax  ; entry keeps them
+IF DE_DATE NE DE_TIME + 2
+        .ERR    <fcb_netent: an entry's date does not follow its time>
+ENDIF
+        mov     eax,[net_req+NR_SIZELO]
+        mov     dword ptr [fq_ent+DE_SIZE],eax
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; fcb_to11 - ESI -> "NAME.EXT" (ASCIIZ, at most 12 characters read):
+;            the eleven bytes at EDI, blank-padded; "." and ".." as they
+;            are, and a first byte of E5h kept as 05h, as a directory
+;            keeps it.  Registers kept.
+;---------------------------------------------------------------------
+fcb_to11:
+        pushad
+        mov     ebx,edi
+        mov     ecx,11
+        mov     al,' '
+        rep     stosb
+        mov     edi,ebx
+        cmp     byte ptr [esi],'.'
+        jne     ft11_name
+        movsb                           ; "." or ".."
+        cmp     byte ptr [esi],'.'
+        jne     ft11_done
+        movsb
+        jmp     short ft11_done
+ft11_name:
+        mov     ecx,8                   ; the room left in this part
+        mov     edx,12                  ; and the characters left to read
+ft11_lp:
+        lodsb
+        or      al,al
+        jz      ft11_e5
+        cmp     al,'.'
+        je      ft11_ext
+        jecxz   ft11_next               ; past the room: dropped
+        stosb
+        dec     ecx
+ft11_next:
+        dec     edx
+        jnz     ft11_lp
+        jmp     short ft11_e5
+ft11_ext:
+        lea     edi,[ebx+8]
+        mov     ecx,3
+        jmp     short ft11_next
+ft11_e5:
+        cmp     byte ptr [ebx],0E5h
+        jne     ft11_done
+        mov     byte ptr [ebx],05h
+ft11_done:
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; fcb_netattr - ESI -> a name on the share fq_ndrv.  CF clear and AL =
+;               its attributes (REDIR_GETATTR), or CF and AX = why not.
+;               EBX lost.
+;---------------------------------------------------------------------
+fcb_netattr:
+        mov     al,[fq_ndrv]
+        mov     ebx,REDIR_GETATTR
+        call    net_req_begin
+        call    net_setpath
+        call    net_send
+        jc      fnat_out
+        mov     al,byte ptr [net_req+NR_ATTR]
+fnat_out:
+        ret
+
+;---------------------------------------------------------------------
+; fcb_netdrop - close the running program's FCB files on the share
+;               fq_ndrv, before a 13h or a 17h there.  Their FCBs open
+;               them again when used (fcb_bind).  Registers kept.
+;---------------------------------------------------------------------
+fcb_netdrop:
+        pushad
+        mov     esi,OFFSET sft_tbl
+        mov     ecx,MAX_HANDLES
+fdp_lp:
+        mov     eax,[esi+SFT_FLAGS]
+        and     eax,SFTF_INUSE OR SFTF_NET
+        cmp     eax,SFTF_INUSE OR SFTF_NET
+        jne     fdp_next
+        cmp     dword ptr [esi+SFT_FCBLRU],0
+        je      fdp_next                ; a handle's
+        mov     eax,[esi+SFT_OWNER]
+        cmp     eax,[cur_own]
+        jne     fdp_next
+        movzx   eax,byte ptr [fq_ndrv]
+        cmp     eax,[esi+SFT_DRIVE]
+        jne     fdp_next
+        call    sft_close               ; (keeps the registers)
+fdp_next:
+        add     esi,SFT_LEN
+        loop    fdp_lp
+        popad
         ret
 
 ;---------------------------------------------------------------------
@@ -1340,9 +1895,23 @@ fcb_rmdone:                             ; the file untouched and says so
 ; the FCB is still carrying.
 ;---------------------------------------------------------------------
 fcb_bind:
+        call    fcb_bound               ; still open where it was?
+        jnc     fbd_ret
         push    eax
         push    ebx
         push    ecx
+        push    esi
+        jmp     fcb_reopen
+
+;---------------------------------------------------------------------
+; fcb_bound - fcb_bind's comparison alone: CF clear and EDI = the entry
+;             when the FCB is still open on it (and it is now the most
+;             recently used); CF set when it is not.  10h asks this
+;             first, because a share's FCB that is no longer open has
+;             nothing to close (fn10).  Others kept.
+;---------------------------------------------------------------------
+fcb_bound:
+        push    eax
         push    esi
         mov     esi,[fq_ptr]
         movzx   eax,byte ptr [esi+FCBR_SFN]
@@ -1359,47 +1928,56 @@ fcb_bind:
         ; cheaper than one: the standard handles are never an FCB's,
         ; and a claim id of zero was never handed out.
         cmp     eax,3
-        jb      fcb_reopen
+        jb      fbd_no
         cmp     eax,MAX_HANDLES
-        jae     fcb_reopen
+        jae     fbd_no
         mov     edi,eax
         imul    edi,SFT_LEN
         add     edi,OFFSET sft_tbl
         test    dword ptr [edi+SFT_FLAGS],SFTF_INUSE
-        jz      fcb_reopen
+        jz      fbd_no
         movzx   eax,word ptr [esi+FCBR_STAMP]
         or      eax,eax
-        jz      fcb_reopen
+        jz      fbd_no
         cmp     eax,[edi+SFT_STAMP]
-        jne     fcb_reopen
+        jne     fbd_no
         mov     eax,[esi+FCBR_OWN]
         cmp     eax,[edi+SFT_OWNER]
-        jne     fcb_reopen
+        jne     fbd_no
         call    fcb_touch               ; still ours, and now the most
-        jmp     short fcb_bgood         ; recently used of the FCBs
+        pop     esi                     ; recently used of the FCBs
+        pop     eax
+        clc
+fbd_ret:
+        ret
+fbd_no:
+        pop     esi
+        pop     eax
+        stc
+        ret
 
-fcb_reopen:
+fcb_reopen:                             ; (fcb_bind's four pushes)
         call    fcb_mkpath
         jc      fcb_bbad
         mov     eax,2
         call    fcb_openx
         jc      fcb_bbad
-fcb_bopened:
         movzx   ebx,ax
         mov     edi,esi                 ; open_core hands back the entry
         call    fcb_adopt
-fcb_bgood:
         pop     esi
         pop     ecx
         pop     ebx
         pop     eax
         clc
         ret
+        ; AX = WHY, kept: it was popped over until 2026-12-13, and 10h's
+        ; 59h said whatever EAX had held before the call
 fcb_bbad:
         pop     esi
         pop     ecx
         pop     ebx
-        pop     eax
+        add     esp,4
         stc
         ret
 
@@ -1430,6 +2008,10 @@ fcb_bbad:
 fcb_openx:
         mov     [fq_opath],esi
         mov     [fq_omode],eax
+        call    net_drive_file          ; a share's file: the driver opens
+        jnc     fcb_netopen             ; it (AL = the drive)
+        mov     esi,[fq_opath]
+        mov     eax,[fq_omode]
         mov     dword ptr [open_share],OM_COMPAT OR OM_RDWR   ; as SHARE judged
         mov     byte ptr [oc_fcb],1                            ; see open_core
         call    open_core                                      ; every FCB open
@@ -1456,9 +2038,19 @@ fcb_oxfull:
         stc
         ret
 
+; AND THE CREATE IS JUDGED AS A CREATE IN COMPATIBILITY MODE: 3Ch's own
+; open_share, which create_core gives SHARE.  fcb_createx did not set it
+; until 2026-12-13, and a 16h was judged in the mode of whatever open
+; came before it - after a 3Dh in deny none, a file another program held
+; in deny write was emptied without a question (FCB.TXT, F2).
 fcb_createx:
         mov     [fq_opath],esi
         mov     [fq_omode],ecx
+        call    net_drive_file          ; a share's file: the driver makes
+        jnc     fcb_netcreate           ; it (AL = the drive)
+        mov     esi,[fq_opath]
+        mov     ecx,[fq_omode]
+        mov     dword ptr [open_share],OM_COMPAT OR OM_RDWR
         call    create_core
         jnc     fcb_cxout
         cmp     ax,ERR_NOHANDLES
@@ -1468,9 +2060,178 @@ fcb_createx:
         mov     esi,[fq_opath]
         mov     ecx,[fq_omode]
         mov     byte ptr [create_new],0
+        mov     dword ptr [open_share],OM_COMPAT OR OM_RDWR
         call    create_core
 fcb_cxout:
         ret
+
+;---------------------------------------------------------------------
+; fcb_netopen / fcb_netcreate - fcb_openx's and fcb_createx's on a
+;             share.  AL = the drive, [fq_opath] the path, [fq_omode] a
+;             create's attributes.  -> AX = index, ESI = the entry, or
+;             CF and AX = why not.
+;
+; THE OPEN IS AN FCB'S AT THE SERVER: sharing 7 (OM_NETFCB), which the
+; driver sends as compatibility mode (SMBFS judged) - Microsoft's
+; redirector sends an FCB's open as "FCB mode" (access 00FFh, measured
+; under Windows for Workgroups 3.11, FCB.TXT), and a server takes that as
+; compatibility mode.  A file another program holds in a way that
+; refuses it asks INT 24h, as an open in compatibility mode does on a
+; share (net_share): Retry opens again, and Fail is AL = FFh with 59h 83
+; - at class 0Dh, action 4, locus 1, which is what that redirector
+; leaves after an FCB's (fcb_netf24).  A read-only file opens for reading
+; (DOS4SRC dos\open.asm: a network FCB's open of a read-only file is
+; read access), and a directory is "file not found", as there.
+;
+; THE DRIVER KEEPS SIXTEEN FILES OPEN A SHARE (SMBFS NET_OPEN_MAX).  When
+; it says "too many open files", the FCB file on the share that has
+; waited longest is closed and the open asked again, as the table's own
+; recycling does (fcb_evict): a program's twentieth FCB on a share opens.
+; The table is made room in first (fcb_mkroom), so that a 4 from the
+; open is the driver's.
+;---------------------------------------------------------------------
+fcb_netopen:
+        mov     [fq_ndrv],al
+        mov     byte ptr [fq_onnet],1   ; the block device's locus (fcb_fail)
+        mov     byte ptr [fq_nacc],OM_NETFCB OR OM_RDWR
+fno_again:
+        call    fcb_mkroom
+        jc      fno_ret
+        mov     al,[fq_ndrv]
+        mov     ebx,REDIR_OPEN
+        call    net_req_begin
+        mov     esi,[fq_opath]
+        call    net_setpath
+        movzx   eax,byte ptr [fq_nacc]  ; NR_SPARE 0: open, never create
+        mov     [net_req+NR_COUNT],eax
+        call    net_newsft              ; -> ESI = the entry
+        jc      fno_why
+        movzx   eax,byte ptr [fq_nacc]
+        mov     [esi+SFT_SHARE],eax
+        and     eax,3
+        mov     [esi+SFT_MODE],eax
+fno_have:
+        movzx   eax,word ptr [net_tmph]
+        clc
+fno_ret:
+        ret
+fno_why:
+        cmp     ax,ERR_NOHANDLES
+        jne     fno_access
+        call    fcb_netroom
+        jnc     fno_again
+        jmp     short fno_full
+fno_access:
+        cmp     ax,ERR_ACCESS
+        jne     fno_share
+        test    byte ptr [fq_nacc],3
+        jz      fno_share               ; refused for reading as well
+        mov     esi,[fq_opath]
+        call    fcb_netattr             ; -> AL
+        jc      fno_deny
+        test    al,ATTR_DIR
+        jnz     fno_dir
+        test    al,ATTR_READONLY
+        jz      fno_deny
+        mov     byte ptr [fq_nacc],OM_NETFCB    ; for reading
+        jmp     fno_again
+fno_dir:
+        mov     ax,ERR_NOFILE
+        stc
+        ret
+fno_deny:
+        mov     ax,ERR_ACCESS
+        stc
+        ret
+fno_full:
+        mov     ax,ERR_NOHANDLES
+        stc
+        ret
+fno_share:
+        call    net_share               ; ZF: Retry
+        je      fno_again
+        jmp     fcb_netf24
+
+fcb_netcreate:
+        mov     [fq_ndrv],al
+        mov     byte ptr [fq_onnet],2   ; the network's locus (fcb_fail)
+fnc_again:
+        call    fcb_mkroom
+        jc      fno_ret
+        mov     al,[fq_ndrv]
+        mov     ebx,REDIR_OPEN
+        call    net_req_begin
+        mov     esi,[fq_opath]
+        call    net_setpath
+        mov     dword ptr [net_req+NR_COUNT],OM_NETFCB OR OM_RDWR
+        mov     eax,[fq_omode]          ; the attributes a file is made with,
+        and     eax,ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM
+        or      eax,ATTR_ARCHIVE        ; and archive, as Microsoft's
+        mov     [net_req+NR_ATTR],eax   ; redirector sends an FCB's (FCB.TXT)
+        mov     dword ptr [net_req+NR_SPARE],NR_OVERWRITEIF
+        call    net_newsft              ; -> ESI = the entry
+        jc      fnc_why
+        mov     dword ptr [esi+SFT_MODE],OM_RDWR
+        mov     dword ptr [esi+SFT_SHARE],OM_NETFCB OR OM_RDWR
+        jmp     short fno_have
+fnc_why:
+        cmp     ax,ERR_NOHANDLES
+        jne     fnc_share
+        call    fcb_netroom
+        jnc     fnc_again
+        jmp     short fno_full
+fnc_share:
+        call    net_share               ; ZF: Retry
+        je      fnc_again
+;--- fcb_netf24 - CF and AX = why an FCB's open or create on a share
+;--- failed.  After a Fail to INT 24h, 59h's 83 is at class 0Dh, action 4
+;--- and locus 1: what MS-DOS 6.22 says after an FCB's open there under
+;--- Microsoft's redirector (FCB.TXT); a handle's open says 0Ah, 2, 3.
+fcb_netf24:
+        cmp     ax,ERR_FAIL24
+        jne     fnf24_out
+        mov     word ptr [crit_f59],010Dh       ; class, locus
+        mov     byte ptr [crit_f59+2],04h       ; action
+fnf24_out:
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; fcb_mkroom - a free entry in the table, the FCB entry that has waited
+;              longest closed for it if need be (fcb_evict).  CF and AX =
+;              ERR_NOHANDLES if every entry is a handle's.  Others kept.
+; fcb_netroom - close the FCB entry on the share fq_ndrv that has waited
+;              longest (fcb_evictd).  CF if there is none.  Others kept.
+;---------------------------------------------------------------------
+fcb_mkroom:
+        push    ebx
+        push    esi
+        mov     ebx,3                   ; as sft_new looks
+fmr_lp:
+        cmp     ebx,[files_max]
+        jae     fmr_full
+        mov     esi,ebx
+        imul    esi,SFT_LEN
+        add     esi,OFFSET sft_tbl
+        test    dword ptr [esi+SFT_FLAGS],SFTF_INUSE
+        jz      fmr_out                 ; (TEST: CF clear)
+        inc     ebx
+        jmp     short fmr_lp
+fmr_full:
+        call    fcb_evict
+        jnc     fmr_out
+        mov     ax,ERR_NOHANDLES
+fmr_out:
+        pop     esi
+        pop     ebx
+        ret
+
+fcb_netroom:
+        push    eax
+        mov     al,[fq_ndrv]
+        mov     [fq_evdrv],al
+        pop     eax
+        jmp     fcb_evictd
 
 ;---------------------------------------------------------------------
 ; fcb_adopt - EDI = a table entry, EBX = its index.  Stamp the FCB
@@ -1528,8 +2289,12 @@ fcb_tok:
 ;             table slot.  CF if there is not one - which means every
 ;             entry in the table is a real handle and the caller is
 ;             simply out of files.
+; fcb_evictd - the same among one drive's FCB entries only, the drive
+;              (0 = A) in [fq_evdrv]: a share whose driver has no room.
 ;---------------------------------------------------------------------
 fcb_evict:
+        mov     byte ptr [fq_evdrv],0FFh        ; any drive's
+fcb_evictd:
         push    eax
         push    ebx
         push    ecx
@@ -1545,6 +2310,14 @@ fcb_evlp:
         mov     ebx,[esi+SFT_FCBLRU]
         or      ebx,ebx
         jz      fcb_evnext              ; a handle, not an FCB
+        cmp     byte ptr [fq_evdrv],0FFh
+        je      fcb_evany
+        push    eax
+        mov     eax,[esi+SFT_DRIVE]
+        cmp     al,[fq_evdrv]
+        pop     eax
+        jne     fcb_evnext              ; another drive's
+fcb_evany:
         cmp     ebx,eax
         jae     fcb_evnext
         mov     eax,ebx
@@ -1622,6 +2395,15 @@ fcb_deny:                               ; a caller's FCB or DTA that is not
         mov     ax,ERR_ACCESS           ; all its own - see fcb_get
 fcb_fail:                               ; AX = the reason, for 59h
         call    err_notecr              ; 83 after a Fail (INT21.INC)
+        ; AND WHERE: a share's error is at the locus Microsoft's
+        ; redirector gives it under MS-DOS 6.22 (FCB.TXT, measured) - 2,
+        ; the block device's, for 0Fh and 23h; 3, the network's, for 11h,
+        ; 12h, 13h, 16h and 17h.  Each net path sets fq_onnet; it said 1
+        ; for every one, as for a disk's, until 2026-12-13.
+        push    eax
+        mov     al,[fq_onnet]
+        mov     [err_onnet],al
+        pop     eax
         mov     byte ptr [ebp+F_EAX],0FFh
         jmp     i21_ok
 _DOS    ENDS
@@ -1662,5 +2444,17 @@ fq_new      db  11 dup(0)               ; 17h's replacement pattern
 fq_targ     db  11 dup(0)               ; and what it comes to for one file
             db  0
 fq_ent      db  32 dup(0)               ; a directory entry, copied out
+; on a share
+fq_lid      dd  0                       ; the driver's listing: its id
+fq_lidx     dd  0                       ; and the next entry in it
+fq_why      dw  0                       ; 13h, 17h: why a file was refused
+fq_ndrv     db  0                       ; the share's drive, 0 = A
+fq_nacc     db  0                       ; the open mode an open is asking
+fq_onnet    db  0                       ; err_onnet for fcb_fail: 0 a disk's
+fq_evdrv    db  0                       ; fcb_evictd's drive, FFh any
+fq_did      db  0                       ; 13h: a file went
+            db  0
+fq_one      db  FQ_ONELEN dup(0)        ; the name the listing gave
+fq_two      db  16 dup(0)               ; 17h: the name it is to have
 _DDATA  ENDS
 _DOS    SEGMENT

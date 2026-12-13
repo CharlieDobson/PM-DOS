@@ -42654,3 +42654,47 @@ re-recorded on all seven rows: SFTSCAN (the "CON" names after RMFILE2's
 code in RMDOS.SYS moved 46 bytes, 26909h -> 26937h).  NLSTESTS: 9 rows
 matched.  VM: HD16.IMG (both put in place, boot check clean),
 HD32.IMG and PMDOS.IMG; the old ones kept as .bak-20261213-1709.
+
+
+FCB FILES ON NETWORK DRIVES AND IN WfW DOS BOXES; AN FCB NO LONGER
+WRITES A READ-ONLY FILE OR OPENS A HIDDEN ONE (2026-12-13;
+C:\Temp\pmdos-c-apply\FCB.TXT)
+  - No FCB file call had a share path: on a network drive an FCB
+program could not open, create, read, write, find, rename, delete or
+size a file.  The kernel's FCB calls now reach the redirector (the
+open as compatibility mode, as Microsoft's redirector sends an FCB's)
+and answer as Windows for Workgroups 3.11's redirector does on the
+same share, measured call by call on SMB1 and SMB2, 59h's locus too.
+SMB1's delete sends search attributes 06h, as that redirector does, so
+41h and an extended FCB's 13h delete a hidden or system file on SMB1
+as on SMB2 and a disk.
+  - On a disk, an FCB's open of a read-only file got read and write
+access: 22h wrote the file and 28h CX=0 emptied it.  It is opened for
+reading now, as DOS opens one (DOS4SRC open.asm), and a write answers
+AL=1 with the size kept, as 6.22.  0Fh opened, and 16h emptied, a
+hidden or system file a plain FCB did not ask for; now 2 and 5, the
+attribute kept, as 6.22.  Also: 16h took the sharing of the open
+before it, 11h/12h gave the found entry's attribute where the search's
+belongs, 23h wrote 128 into a record size of 0, and a failed reopen
+lost its error code.
+  - Under WfW on PM-DOS, RMDOS had no FCB file calls at all (AL=1, on
+C: too); old DOS programs that use FCBs failed in a DOS box.  The new
+DOS\RMFCB.INC gives RMDOS 0Fh-12h, 14h-17h, 21h-24h, 27h and 28h on
+its handle paths (FCBS=4's four at once, an older one opened again by
+name when used, as the kernel does); 13h on a share deletes each match
+by name.  Every result matches WfW on 6.22 on C: and the kernel's own
+on a share, but for the differences listed in AFTER-REVIEW.TXT.  A DOS
+box loses no memory: RMDOS has a 64K segment of its own.
+  - Not fixed here: natively 13h and 41h delete a file another program
+holds open, and 17h and 56h can rename one; the sharing round's
+open-file check takes all four.
+  DELIVERED: PMDOS.SYS 207,764 -> 207,812, RMDOS.SYS 51,782 -> 54,420
+(10,860 left under 65,280), SMBFS.SYS 106,604 -> 106,608.  The FCB
+probes rerun on this build match the round's own.  RUNTESTS -All
+-Update then -All: 134 x 7 matched both times; re-recorded: SFTSCAN on
+all seven rows (the SFTs' addresses move as the two kernels grow),
+RMTEST "36h free" 6878 -> 6875 on all seven (RMDOS.SYS takes 54
+clusters, was 51), CACHETST "a write is owed" 5 -> 4 on all but 386-4
+(where the test file's clusters land).  NLSTESTS: 9 rows matched.
+VM: HD16.IMG (the three files put in place, boot check clean),
+HD32.IMG and PMDOS.IMG; the old ones kept as .bak-20261213-1738.

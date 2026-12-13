@@ -534,7 +534,8 @@ term_common:
         ; (net_call), which is still the current one here.
         mov     ax,1122h
         call    net_call
-        call    proc_close
+        call    fb_endproc              ; its FCBs (RMFCB.INC), then
+        call    proc_close              ; its handles
         mov     ax,111Dh
         call    net_call
         call    proc_free

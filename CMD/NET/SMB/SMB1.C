@@ -1262,12 +1262,18 @@ int smb1_close_dated( smb1_client *cl, const smb2_fh *fh, unsigned int date, uns
 /* delete / mkdir / rmdir (the classic, widely-served commands)            */
 /* ====================================================================== */
 
+/* DELETE'S SearchAttributes ARE HIDDEN AND SYSTEM (06h), as Microsoft's
+   redirector sends a 41h's (Windows for Workgroups 3.11, measured,
+   FCB.TXT): with 0 the server matched no hidden or system file, and 41h
+   of one, and an FCB's 13h of one, failed "access denied" on SMB1 where
+   they delete on SMB2 and on a disk (until 2026-12-13).  A read-only
+   file is still the server's to refuse. */
 static int path_cmd( smb1_client *cl, int command, int is_delete, const char *path )
 {
     uint8_t *p = smb1_begin( cl, command );
     uint8_t *w = p + 1, *bc, *q;
 
-    if ( is_delete ) { p[0] = 1; put16( w, 0 ); bc = w + 2; }   /* SearchAttributes=0 */
+    if ( is_delete ) { p[0] = 1; put16( w, 0x06 ); bc = w + 2; }   /* SearchAttributes */
     else             { p[0] = 0; bc = w; }
     q = bc + 2;
     *q++ = 0x04;                                      /* buffer format: ASCII */
