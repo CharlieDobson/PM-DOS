@@ -2014,8 +2014,9 @@ rd_drive    db  0
 rd_ncds     db  LASTDRIVE               ; letters there are, LASTDRIVE= as
                                         ; MS-DOS counts it (rd_sysinit)
 rd_lasterr  dw  0
-rd_f59      db  0Dh, 01h                ; 59h's class and locus for 83: the
-                                        ; failed critical error's (rd_crit)
+rd_f59      db  0Dh, 01h, 04h           ; 59h's class, locus and action for
+                                        ; 83: the failed critical error's
+                                        ; (rd_crit)
 rd_netcf    db  0                       ; a redirector refused in this call
                                         ; (net_call; rd_netout at i21_out)
 rd_verify   db  0

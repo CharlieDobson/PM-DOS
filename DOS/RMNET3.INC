@@ -104,6 +104,8 @@ n2ow_ask:
         mov     al,[n2_letter]
         mov     ah,CEA_FAIL OR CEA_RETRY
         call    rd_ncode
+        mov     word ptr [rd_f59],030Ah         ; 83's after a Fail: the
+        mov     byte ptr [rd_f59+2],02h         ; sharing's own, 0Ah/2/3
         cmp     al,CRA_RETRY
         mov     ax,ERR_FAIL24                   ; (MOV keeps the flags)
         jne     n2ow_out
@@ -222,7 +224,8 @@ rd_ncrit:
 rd_ncode:
         mov     word ptr [rcr_hdp],OFFSET rd_blkdev
         call    rcr_given
-        mov     word ptr [rd_f59],0205h         ; hardware, block device
+        mov     word ptr [rd_f59],0205h         ; hardware, block device,
+        mov     byte ptr [rd_f59+2],04h         ; abort
         ret
 ;--- rcr_given - AX = INT 24h's AX, [rd_xcode] its DI, [rcr_hdp] its
 ;--- BP:SI: rd_crit's question asked with them as given (rcr_netask).

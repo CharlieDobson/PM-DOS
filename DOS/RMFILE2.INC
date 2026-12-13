@@ -1229,6 +1229,8 @@ f3C_bad:
 fn3D:
         call    rd_esdx                 ; ES:SI = the caller's DS:DX
         mov     ax,[bp+F_AX]
+        call    rd_okmode               ; access 3, sharing 5-7: 12
+        jc      f3D_bad
         call    sub_open
         jc      f3D_bad
         mov     [bp+F_AX],bx

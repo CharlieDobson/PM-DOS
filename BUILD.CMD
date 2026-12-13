@@ -2215,8 +2215,11 @@ rem after it is NDSTART.ASM + NETCORE.C (the queue, the counts, the
 rem DEVICE= line, the PCI bus, the four NIC_ functions) + the chip's
 rem own source.  The two shared objects are built once here and linked
 rem into each driver below, and DP8390.C (the 8390 chip) for WD80X3.SYS.
+rem NDPMVER.ASM is nds_pmneeds, the "Incorrect PM-DOS version" check,
+rem for the C drivers that call it (SMBFS.SYS) to link behind NDSTART.
 cd DRV
 wasm -q -i=..\INC -fo=ndstart.obj NDSTART.ASM    || goto :fail
+wasm -q -i=..\INC -fo=ndpmver.obj NDPMVER.ASM    || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\INC netcore.c || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\INC dp8390.c || goto :fail
 cd ..
@@ -2431,10 +2434,10 @@ rem PWL.C: the password list behind NET LOGON (SHA-256, AES-256 in GCM).
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\..\INC -i=..\..\CMD\NET\TLS -i=. pwl.c || goto :fail
 cd ..\..
 wlink form raw bin option offset=0x0 name DRV\SMBFS\smbfs_0.bin ^
-    file DRV\ndstart.obj,DRV\SMBFS\drvfib.obj,DRV\SMBFS\smbfs.obj,DRV\SMBFS\drvsock.obj,DRV\SMBFS\drvrt.obj,DRV\SMBFS\pwl.obj,CMD\NET\SMB\smb2.obj,CMD\NET\SMB\smb1.obj,CMD\NET\SMB\smbcrypt.obj,CMD\NET\SMB\smbsign.obj,CMD\NET\TLS\sha.obj,CMD\NET\TLS\sha512.obj,CMD\NET\TLS\aes.obj,CMD\NET\TLS\gcm.obj ^
+    file DRV\ndstart.obj,DRV\ndpmver.obj,DRV\SMBFS\drvfib.obj,DRV\SMBFS\smbfs.obj,DRV\SMBFS\drvsock.obj,DRV\SMBFS\drvrt.obj,DRV\SMBFS\pwl.obj,CMD\NET\SMB\smb2.obj,CMD\NET\SMB\smb1.obj,CMD\NET\SMB\smbcrypt.obj,CMD\NET\SMB\smbsign.obj,CMD\NET\TLS\sha.obj,CMD\NET\TLS\sha512.obj,CMD\NET\TLS\aes.obj,CMD\NET\TLS\gcm.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 wlink form raw bin option offset=0x10000000 name DRV\SMBFS\smbfs_1.bin ^
-    file DRV\ndstart.obj,DRV\SMBFS\drvfib.obj,DRV\SMBFS\smbfs.obj,DRV\SMBFS\drvsock.obj,DRV\SMBFS\drvrt.obj,DRV\SMBFS\pwl.obj,CMD\NET\SMB\smb2.obj,CMD\NET\SMB\smb1.obj,CMD\NET\SMB\smbcrypt.obj,CMD\NET\SMB\smbsign.obj,CMD\NET\TLS\sha.obj,CMD\NET\TLS\sha512.obj,CMD\NET\TLS\aes.obj,CMD\NET\TLS\gcm.obj ^
+    file DRV\ndstart.obj,DRV\ndpmver.obj,DRV\SMBFS\drvfib.obj,DRV\SMBFS\smbfs.obj,DRV\SMBFS\drvsock.obj,DRV\SMBFS\drvrt.obj,DRV\SMBFS\pwl.obj,CMD\NET\SMB\smb2.obj,CMD\NET\SMB\smb1.obj,CMD\NET\SMB\smbcrypt.obj,CMD\NET\SMB\smbsign.obj,CMD\NET\TLS\sha.obj,CMD\NET\TLS\sha512.obj,CMD\NET\TLS\aes.obj,CMD\NET\TLS\gcm.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 TOOLS\D32DRV.EXE BIN\SMBFS.SYS TOOLS\DRVSTUB.BIN DRV\SMBFS\smbfs_0.bin DRV\SMBFS\smbfs_1.bin || goto :fail
 

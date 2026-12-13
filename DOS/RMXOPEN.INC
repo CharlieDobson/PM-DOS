@@ -26,6 +26,9 @@
 ; "File Manager cannot create or replace ...: Invalid MS-DOS function".
 ;=====================================================================
 fn6C:
+        mov     al,byte ptr [bp+F_BX]
+        call    rd_okmode               ; access 3, sharing 5-7: 12
+        jc      f6C_fail
         mov     es,[bp+F_DS]
         mov     si,[bp+F_SI]
         mov     ax,[bp+F_CX]
@@ -103,3 +106,30 @@ f6C_fail:
         jmp     i21_fail
 
 f6c_act     db  0                       ; DL, the action, while it is used
+
+;---------------------------------------------------------------------
+; rd_okmode - 3Dh's and 6Ch's: AL = the mode a program gave -> CF and
+; AX = 12, "invalid access code", when its access is 3 or its sharing
+; 5, 6 or 7, as MS-DOS 6.22 refuses them on a disk and under Windows for
+; Workgroups on a share (the kernel's f3D_deny and om_badshare,
+; INT21.INC, say what was measured).  Until 2026-12-13 a disk here
+; opened all of them - 3D03h, and 3D50h to 3D72h as if they were 3D00h
+; to 3D02h - and 6Ch never looked at BL's sharing.  AX kept otherwise.
+;---------------------------------------------------------------------
+rd_okmode:
+        push    ax
+        and     al,3
+        cmp     al,3                    ; the access: 0-2
+        pop     ax
+        je      rom_bad
+        push    ax
+        and     al,70h
+        cmp     al,50h                  ; CF: the sharing is 0-4
+        pop     ax                      ; (POP and CMC keep the rest)
+        cmc
+        jnc     rom_ok
+rom_bad:
+        mov     ax,ERR_BADACCESS
+        stc
+rom_ok:
+        ret

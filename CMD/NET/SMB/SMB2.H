@@ -133,8 +133,10 @@ int  smb2_open_disp( smb2_client *cl, const char *path, int write,
    Compatibility mode and an FCB's are both too, and not as that note
    takes them (deny read for a data file): SMB2 has no compatibility
    mode, and one program's two compatibility opens of a file both work
-   on MS-DOS 6.22 (measured 2026-12-13).  smb2_open_disp shares with
-   DELETE as well. */
+   on MS-DOS 6.22 (measured 2026-12-13).  What compatibility mode means
+   among one machine's own opens, SMBFS judges before it sends one
+   (DRV\SMBFS\SMBFS.C, clash_here).  smb2_open_disp shares with DELETE as
+   well. */
 int  smb2_open_dos( smb2_client *cl, const char *path, unsigned int mode,
                     unsigned int attrs, uint32_t disposition, smb2_fh *fh );
 

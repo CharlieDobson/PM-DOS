@@ -856,6 +856,7 @@ nds_table:
         dd      OFFSET ndsv_fpuemu               ; NDS_FPUEMU
         dd      OFFSET ndsv_readfile             ; NDS_READFILE
         dd      OFFSET ndsv_clock                ; NDS_CLOCK
+        dd      OFFSET ndsv_pmver                ; NDS_PMVER
 IF ($ - nds_table) NE NDS_LEN
         .ERR    <nds_table does not match NDS_LEN in NDRV.INC>
 ENDIF
@@ -975,6 +976,13 @@ ndsv_print:
 ndsv_ticks:
         mov     al,CKF_COUNT
         jmp     dword ptr ds:[IOS_CLOCK]
+
+;--- ndsv_pmver - -> EAX = this PM-DOS's own version, major * 256 plus
+;--- minor (NDS_VERSION 9): what 21h/F100h answers a program, and what a
+;--- driver that needs a release compares (nds_pmneeds, ND_PMNEEDS).
+ndsv_pmver:
+        mov     eax,PMDOS_MAJOR * 256 + PMDOS_MINOR
+        ret
 
 ;--- ndsv_clock - -> EAX = that count, ECX = counts of the timer's input
 ;--- into the tick, EDX = 40:6C, read together (IOS_CLOCK CKF_FINE).

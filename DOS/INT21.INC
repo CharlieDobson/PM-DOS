@@ -1176,6 +1176,10 @@ i21_failx:
         mov     byte ptr [err_onnet],1
         jmp     short i21_fnote
 i21_fail:                               ; AX = error code
+        cmp     ax,ERR_SHARING
+        je      i21_fshare
+        cmp     ax,ERR_LOCKVIOL
+        je      i21_fshare
         mov     word ptr [ebp+F_EAX],ax
         mov     byte ptr [err_onnet],0
 i21_fnote:
@@ -1191,6 +1195,25 @@ i21_fnote:
 i21_failed:
         or      dword ptr [ebp+F_FLAGS],FL_CF
         ret
+
+;--- i21_fshare - i21_fail's for a sharing or a lock violation on this
+;--- machine's own disks (SHARE.INC): the call answers in its own words
+;--- and 59h keeps 32 or 33 (err_narrow) - 5 from an open, a create, a
+;--- read and a write, 33 still from 5Ch - as MS-DOS 6.22 answers
+;--- (SHR.TXT, measured 2026-12-13).  Each went to the caller as it
+;--- came until then.  A long-name call answers as its classic twin.
+i21_fshare:
+        mov     edx,eax                         ; 59h's
+        mov     bl,byte ptr [ebp+F_EAX+1]       ; the call
+        cmp     bl,71h
+        jne     ifs_call
+        mov     bl,byte ptr [ebp+F_EAX]         ; a long-name call: its twin
+ifs_call:
+        call    err_narrow
+        mov     word ptr [ebp+F_EAX],ax
+        mov     eax,edx
+        mov     byte ptr [err_onnet],0
+        jmp     short i21_fnote
 
 ;---------------------------------------------------------------------
 ; err_note - AX = an error a call answers that does not end through
@@ -4601,7 +4624,7 @@ fn3D:
         cmp     al,3
         je      f3D_deny                ; 3 is not a valid access mode
         mov     al,[ebp+F_EAX]
-        call    om_badshare             ; nor 5 or 6 a sharing mode
+        call    om_badshare             ; nor 5, 6 or 7 a sharing mode
         jc      f3D_deny
         mov     esi,[ebp+F_EDX]         ; a file on a network drive is opened
         cmp     byte ptr [esi],0        ; by the redirector, not fat_search
@@ -4813,31 +4836,28 @@ f3D_deny:                               ; access 3: "invalid access code",
         jmp     i21_fail                ; (KERN3.TXT, measured; it was 5)
 
 ;---------------------------------------------------------------------
-; om_badshare - AL = an open mode byte -> CF when its sharing is 5 or 6,
-;               which DOS has no meaning for.  0-4 are compatibility and
-;               the deny modes, and 7 is an FCB's, which SHARE.INC takes
-;               as compatibility (share_gom).  Every register kept.
+; om_badshare - AL = an open mode byte -> CF when its sharing is 5, 6 or
+;               7, which a program may not ask for.  0-4 are
+;               compatibility and the deny modes.  Every register kept.
 ;
 ; REFUSED WITH 12, "invalid access code", as DOS4SRC dos\open.asm
-; (Check_Access_AX) refuses a sharing past deny none.  Until 2026-12-13
-; 3Dh and 6Ch/716Ch let 5 and 6 through, and SHARE.INC's share_csi then
-; read share_cuca, a table of 15 words, at 15 to 20 - past its end, into
-; share_on and the bytes after it - so whether such an open was taken
-; beside another depended on what those bytes held (KDT.TXT Q3).
+; (Check_Access_AX) refuses a sharing past deny none - 7, an FCB's
+; (OM_NETFCB), only a server's own call may give.  MS-DOS 6.22 refuses
+; 3D50h, 3D60h, 3D70h to 3D72h, and 6Ch with BL = 50h, 60h and 70h to
+; 72h, with 12 and no INT 24h, on a disk and under Windows for
+; Workgroups' redirector on a share (SHR.TXT, measured 2026-12-13).
+; Until 2026-12-13 3Dh and 6Ch/716Ch let 5 and 6 through, and SHARE.INC's
+; share_csi then read share_cuca, a table of 15 words, at 15 to 20 - past
+; its end, into share_on and the bytes after it - so whether such an open
+; was taken beside another depended on what those bytes held (KDT.TXT
+; Q3); 7 went through until SHR, as compatibility mode.
 ;---------------------------------------------------------------------
 om_badshare:
         push    eax
         and     al,OM_SHARE
-        cmp     al,OM_DENYNONE
-        jbe     obs_ok                  ; 0-4
-        cmp     al,OM_NETFCB
-        je      obs_ok                  ; 7
-        pop     eax
-        stc
-        ret
-obs_ok:
-        pop     eax
-        clc
+        cmp     al,OM_DENYNONE + 1      ; CF: 0-4
+        pop     eax                     ; POP leaves the flags alone
+        cmc                             ; 0-4: CF clear, 5-7: CF set
         ret
 
 oc_long     dd  0                       ; srch_long and srch_llen, as
@@ -5853,8 +5873,9 @@ fn3F:
 
 ;--- plain file -------------------------------------------------------
         mov     ecx,[ebp+F_ECX]         ; bytes wanted
-        call    share_iochk             ; a lock in the way is INT 24h and
-        jc      f3F_lock                ; then error 21h
+        mov     al,CE_AREA_DATA         ; reading
+        call    share_iochk             ; a lock in the way: 21h, which the
+        jc      f3F_lock                ; call answers as 5 (i21_fshare)
         mov     edi,[ebp+F_EDX]         ; destination
         call    file_read
         jc      f3F_ioerr
@@ -6415,6 +6436,7 @@ f40_file:
         mov     ecx,[ebp+F_ECX]
         or      ecx,ecx
         jz      f40_trunc0
+        mov     al,CE_AREA_DATA OR CE_WRITE
         call    share_iochk             ; a lock in the way: see 3Fh
         jc      f40_lock
 
@@ -8163,22 +8185,29 @@ ec_loc:
         ; redirector for 1, 2, 3, 5, 18, 54 and 80 (measured, KERN3.TXT),
         ; where the same codes on a disk say 1.  i21_failn and i21_failx
         ; set the flag, i21_fail and fcb_fail clear it; both callers ask
-        ; about last_err.
+        ; about last_err.  BUT A SHARING VIOLATION ON A SHARE IS AT 3, the
+        ; network's, refused or asked about: that redirector, measured
+        ; (SHR.TXT, 2026-12-13).
         cmp     byte ptr [err_onnet],0
         je      ec_f24
         mov     ch,2
+        cmp     ax,ERR_SHARING
+        jne     ec_f24
+        mov     ch,3
 ec_f24:
-        ; 83, "FAIL ON INT 24h", HAS THE CLASS AND LOCUS OF THE CRITICAL
-        ; ERROR THAT WAS FAILED: unknown and unknown for a disk's or a
-        ; printer's, hardware and block device for the network's "not
-        ; ready" (MS-DOS 6.22, measured: 13/4/1 after a write-protected
-        ; diskette and a dead printer, 5/4/2 after a listing that broke
-        ; off under Microsoft's redirector).  crit_raise and net_crit say
-        ; which.
+        ; 83, "FAIL ON INT 24h", HAS THE CLASS, ACTION AND LOCUS OF THE
+        ; CRITICAL ERROR THAT WAS FAILED: unknown, abort and unknown for a
+        ; disk's or a printer's, hardware, abort and block device for the
+        ; network's "not ready" (MS-DOS 6.22, measured: 13/4/1 after a
+        ; write-protected diskette and a dead printer, 5/4/2 after a
+        ; listing that broke off under Microsoft's redirector), and the
+        ; sharing violation's own, 0Ah/2/3, for a share's sharing question
+        ; (SHR.TXT).  crit_raise, net_crit and net_share say which.
         cmp     ax,ERR_FAIL24
         jne     ec_out
         mov     bh,byte ptr [crit_f59]
         mov     ch,byte ptr [crit_f59+1]
+        mov     bl,byte ptr [crit_f59+2]
 ec_out:
         pop     esi
         ret
@@ -8239,8 +8268,8 @@ err_xlat:
         db  ERR_WRFAULT,   05h, 04h, 0FFh  ; m
         db  30,            05h, 04h, 0FFh
         db  ERR_GENERAL,   0Dh, 04h, 0FFh  ; m
-        db  ERR_SHARING,   0Ah, 02h, 0FFh
-        db  ERR_LOCKVIOL,  0Ah, 02h, 0FFh
+        db  ERR_SHARING,   0Ah, 02h, 02h   ; m (SHR.TXT: a disk's, and
+        db  ERR_LOCKVIOL,  0Ah, 02h, 02h   ; m  refused with no question)
         db  34,            0Bh, 07h, 0FFh
         db  35,            07h, 04h, 01h
         db  ERR_SHAREBUF,  01h, 04h, 05h
@@ -11676,7 +11705,7 @@ fn716C:
         cmp     al,3
         je      f6c_deny                ; 3 is no access mode
         mov     al,[ebp+F_EBX]
-        call    om_badshare             ; 5 or 6 no sharing mode: 12,
+        call    om_badshare             ; 5, 6 or 7 no sharing mode: 12,
         jc      f3D_deny                ; as 3Dh answers them
         mov     eax,[ebp+F_EDX]
         mov     [f6c_dx],eax
