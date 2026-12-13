@@ -42431,3 +42431,21 @@ is marked CMD.EXE only: COMMAND.COM's DEL never took it (Charlie).
 these two places.  BIN unchanged (245 files).  VM: HD16.IMG (HELP.HLP
 put in place, boot check clean), HD32.IMG and PMDOS2.IMG; the old ones
 kept as .bak-20261213-1118.
+
+0.73: THE VERSION (2026-12-13)
+
+INC\PMVER.INC: PMDOS_MINOR 72 -> 73, at Charlie's word: "The code we
+are working on is going to be tagged 0.73 once we're done with this
+review stuff.  If needed, we can bump the version now so the code can
+query for that version."  Raised before the tag so that SMBFS.SYS, and
+later every file that needs a given PM-DOS, can require 0.73 and say
+"NAME: Incorrect PM-DOS version." to an older one.  The kernel's
+ver_tag, VER, SETUP.INF and the Setup screens take the number from
+there; the Setup disks and the CD say version=0.73.
+  DELIVERED: CMD.EXE, COMMAND.COM, PMDOS.SYS and RMDOS.SYS rebuilt (the
+same sizes; the version is all that changed in BIN).  RUNTESTS -All
+-Update then -All: 134 x 7 matched both times; re-recorded: PMD on all
+seven rows ("OS Version: PM-DOS 0.73").  NLSTESTS: 9 rows matched.  VM:
+HD16.IMG (the four put in place, boot check clean, VER says "PM-DOS
+version 0.73"), HD32.IMG and PMDOS.IMG; the old ones kept as
+.bak-20261213-1142.
