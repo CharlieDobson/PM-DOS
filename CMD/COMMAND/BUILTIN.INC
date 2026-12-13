@@ -128,6 +128,13 @@ cmd_rem:
 
 ;---------------------------------------------------------------------
 ; PAUSE
+;
+; The words end their line before the key is waited for, and one more
+; line end follows the key, as MS-DOS 6.22's PAUSE does (measured
+; 2026-12-13: "Press any key to continue . . ." CR LF, the cursor in
+; column 0 of the next line while it waits, CR LF after).  DIR /P's
+; question is the same (del2_rows).  The words had a blank after them,
+; the cursor waited there, and one line end followed.
 ;---------------------------------------------------------------------
 cmd_pause:
         mov     si,OFFSET msg_pause
@@ -145,14 +152,13 @@ cmd_exit:
 ; CD [path]  /  CHDIR [path]  /  CD X:
 ;---------------------------------------------------------------------
 cmd_cd:
-        call    skip_dl
-        cmp     byte ptr [si],0
-        jne     cd_arg
+        call    one_arg                 ; one name and no switch, or said
+        jc      cd_out
+        or      cx,cx
+        jnz     cd_arg
         xor     dl,dl                   ; the current drive's
         jmp     short cd_show
 cd_arg:
-        mov     di,OFFSET arg1
-        call    get_arg
         ; "X:" and nothing else asks, rather than tells
         cmp     byte ptr [arg1+1],':'
         jne     cd_set
@@ -170,7 +176,11 @@ cd_set:
         mov     si,OFFSET arg1
         call    fail_note               ; a network server that is gone
         jc      cd_out
+        call    drive_gone              ; "CD Q:\X": the drive, as 6.22 says
+        mov     si,OFFSET msg_baddrv    ; (measured 2026-12-13); it was
+        jc      cd_say                  ; "Invalid directory"
         mov     si,OFFSET msg_baddir
+cd_say:
         call    puts_err
 cd_out:
         ret
@@ -212,11 +222,19 @@ upcase_dl:
 
 ;---------------------------------------------------------------------
 ; MD path / MKDIR path    and    RD path / RMDIR path
+;
+; As MS-DOS 6.22 answers them (measured 2026-12-13): a drive that is not
+; there is "Invalid drive specification", MD of a directory that is
+; there "Directory already exists" (of a file, or of a root, still
+; "Unable to create directory"), and RD of the current directory
+; "Attempt to remove current directory - " and the name as it was typed.
+; All three were the command's one message before.
 ;---------------------------------------------------------------------
 cmd_md:
-        mov     di,OFFSET arg1
-        call    get_arg
-        jcxz    need_arg
+        call    one_arg                 ; one name and no switch, or said
+        jc      md_out
+        or      cx,cx
+        jz      need_arg
         mov     dx,OFFSET arg1
         mov     al,[ga_quoted]          ; MD "M,N": 7139h (lfn_mkdir)
         call    lfn_mkdir
@@ -224,15 +242,24 @@ cmd_md:
         mov     si,OFFSET arg1          ; answered Fail: "Stopped by Fail -
         call    fail_note               ; A:\X", as 6.22 names it
         jc      md_out
+        call    drive_gone
+        jc      md_drive
+        call    is_dirname              ; (SI -> arg1)
+        mov     si,OFFSET msg_mdexists
+        jnc     md_say
         mov     si,OFFSET msg_mdfail
-        call    puts_err
+md_say:
+        jmp     puts_err
+md_drive:
+        jmp     say_baddrv
 md_out:
         ret
 
 cmd_rd:
-        mov     di,OFFSET arg1
-        call    get_arg
-        jcxz    need_arg
+        call    one_arg
+        jc      rd_out
+        or      cx,cx
+        jz      need_arg
         mov     dx,OFFSET arg1
         mov     al,[ga_quoted]          ; RD "M,N": 713Ah (lfn_rmdir)
         call    lfn_rmdir
@@ -240,9 +267,115 @@ cmd_rd:
         mov     si,OFFSET arg1
         call    fail_note               ; a network server that is gone
         jc      rd_out
+        call    drive_gone
+        jc      md_drive
+        cmp     ax,16                   ; (AX kept)
+        jne     rd_other
+        ; 16 IS THE ROOT'S AND A PATTERN'S ANSWER TOO, which 6.22 answers
+        ; with its usual words ("RD C:\", measured 2026-12-13): the
+        ; current directory is said only when the name is that directory
+        ; (60h of both the same, and not a root)
+        mov     di,OFFSET arg2
+        mov     ah,60h
+        int     21h
+        jc      rd_other
+        cmp     byte ptr [arg2+3],0
+        je      rd_other
+        mov     al,[arg2]
+        mov     [arg3],al
+        mov     word ptr [arg3+1],'.:'  ; "X:."
+        mov     byte ptr [arg3+3],0
+        mov     si,OFFSET arg3
+        mov     di,OFFSET arg4
+        mov     ah,60h
+        int     21h
+        jc      rd_other
+        mov     si,OFFSET arg2
+        mov     di,OFFSET arg4
+        call    stricmp
+        jne     rd_other
+        mov     si,OFFSET msg_rdcur
+        mov     di,OFFSET arg1
+        jmp     err_named
+rd_other:
         mov     si,OFFSET msg_rdfail
         call    puts_err
 rd_out:
+        ret
+
+; say_baddrv - "Invalid drive specification" on standard error
+say_baddrv:
+        mov     si,OFFSET msg_baddrv
+        jmp     puts_err
+
+; is_dirname - CF clear when the name at SI (no pattern in it) is an
+;              entry that is a directory.  A root is no entry, and 4Eh
+;              does not find one.  The DTA is ours (set_dta).  AX, CX, DX
+;              are lost.
+is_dirname:
+        call    has_wild
+        jc      idn_out
+        call    set_dta
+        mov     dx,si
+        mov     cx,10h
+        mov     ah,4Eh
+        int     21h
+        jc      idn_out
+        test    byte ptr [dta + 15h],10h
+        jnz     idn_out                 ; (CF clear from TEST)
+        stc
+idn_out:
+        ret
+
+;---------------------------------------------------------------------
+; one_arg - the arguments at SI as MS-DOS 6.22 takes those of CD, MD,
+;           RD, TYPE, TRUENAME and CTTY: one name at most, and no switch.
+;           The name goes to arg1, CX = its length (0: none) and
+;           [ga_quoted] is its own.  CF, with the message said, for a
+;           switch ("Invalid switch -  /X") or a second name ("Too many
+;           parameters - Y") wherever either stands (measured 2026-12-13).
+;           Until then CD, MD and RD took the first word and left the
+;           rest unread, and TYPE A.TXT B.TXT typed A.TXT.
+;---------------------------------------------------------------------
+one_arg:
+        mov     di,OFFSET arg1
+        call    get_arg
+        jcxz    oa_none
+        mov     di,OFFSET arg1
+        call    arg_is_sw
+        je      oa_bad
+        push    cx
+        mov     al,[ga_quoted]
+        push    ax
+        mov     di,OFFSET arg3          ; a second one?
+        call    get_arg
+        pop     ax                      ; AL = the first one's [ga_quoted]
+        jcxz    oa_one
+        pop     cx
+        mov     di,OFFSET arg3
+oa_bad:
+        mov     si,OFFSET msg_badsw
+        call    arg_is_sw
+        je      oa_say
+        mov     si,OFFSET msg_toomany
+oa_say:
+        call    parse_err
+        stc
+        ret
+oa_one:
+        mov     [ga_quoted],al
+        pop     cx
+oa_none:
+        clc
+        ret
+
+; arg_is_sw - ZF when the word get_arg just put at DI is a switch: it
+;             starts with '/' and was not quoted.  Registers kept.
+arg_is_sw:
+        cmp     byte ptr [ga_quoted],0
+        jne     ais_out                 ; (NZ)
+        cmp     byte ptr [di],'/'
+ais_out:
         ret
 
 need_arg:
@@ -263,6 +396,12 @@ need_arg:
 ; them expects.
 ;---------------------------------------------------------------------
 cmd_cls:
+        call    skip_dl                 ; "CLS /X" is "Invalid switch", with
+        cmp     byte ptr [si],'/'       ; nothing after it, and no clearing;
+        jne     cls_go                  ; "CLS X" clears - MS-DOS 6.22's
+        mov     si,OFFSET msg_badsw     ; answers (measured 2026-12-13)
+        jmp     err_line
+cls_go:
         mov     ax,1A00h
         int     2Fh
         cmp     al,0FFh
@@ -317,9 +456,13 @@ cls_esc:
 ; the keyboard, edited and echoed.
 ;---------------------------------------------------------------------
 cmd_ctty:
-        mov     di,OFFSET arg1
-        call    get_arg
-        jcxz    need_arg
+        ; NO DEVICE is "Invalid device" on standard output, as MS-DOS
+        ; 6.22's CTTY answers a bare CTTY (measured 2026-12-13); it was
+        ; "Required parameter missing".  A second name is "Too many
+        ; parameters" here; 6.22 says "Parse Error 1051" to it.
+        call    one_arg
+        jc      ctty_out
+        jcxz    ctty_bad
         mov     dx,OFFSET arg1
         mov     ax,3D02h
         int     21h
@@ -358,6 +501,8 @@ ctty_bad:
         mov     si,OFFSET msg_baddev    ; standard output: MS-DOS 6.22's
         jmp     puts                    ; CTTY writes it there (measured
                                         ; 2026-12-12, KBIG)
+ctty_out:
+        ret
 
 ;---------------------------------------------------------------------
 ; SET [name=[value]]
@@ -528,8 +673,33 @@ prm_set:
 ; this was copied to - it says what it is and what it is running on.
 ; F1h is only asked when 30h's OEM byte says PM-DOS, because on
 ; another DOS an unknown function is not an error and leaves BX alone.
+;
+; NOTHING AFTER IT BUT /R, as MS-DOS 6.22's VER takes it (measured
+; 2026-12-13): "VER X" is "Too many parameters -  X" and "VER /X"
+; "Invalid switch -  /X".  6.22's /R adds its revision letter and
+; whether DOS is in low memory or the HMA; PM-DOS has neither, and /R
+; gives the version alone.  Anything after VER was ignored before.
 ;---------------------------------------------------------------------
 cmd_ver:
+        mov     di,OFFSET arg3
+        call    get_arg
+        jcxz    cv_show
+        mov     di,OFFSET arg3
+        call    arg_is_sw
+        jne     cv_many
+        mov     al,[arg3+1]
+        call    upcase
+        cmp     al,'R'
+        jne     cv_badsw
+        cmp     byte ptr [arg3+2],0
+        je      cmd_ver
+cv_badsw:
+        mov     si,OFFSET msg_badsw
+        jmp     parse_err
+cv_many:
+        mov     si,OFFSET msg_toomany
+        jmp     parse_err
+cv_show:
         call    crlf
         call    put_version
         call    crlf
@@ -577,23 +747,50 @@ pv_other:
 
 ;---------------------------------------------------------------------
 ; VOL [X:]
+;
+; As MS-DOS 6.22 answers (measured 2026-12-13): "VOL X" is "Parameter
+; format not correct -  X", "VOL Q:" with no Q: "Invalid drive
+; specification" (this showed a volume with no label), "VOL C: C:" "Too
+; many parameters - C:", "VOL /X" "Invalid switch -  /X".
 ;---------------------------------------------------------------------
 cmd_vol:
-        call    skip_dl
         xor     dl,dl
-        cmp     byte ptr [si],0
-        je      vol_go
-        cmp     byte ptr [si+1],':'
-        jne     vol_bad
-        mov     dl,[si]
+        mov     di,OFFSET arg1
+        call    get_arg
+        jcxz    vol_go
+        mov     di,OFFSET arg1
+        call    arg_is_sw
+        je      vol_badsw
+        cmp     cx,2
+        jne     vol_fmt
+        cmp     byte ptr [arg1+1],':'
+        jne     vol_fmt
+        mov     di,OFFSET arg3
+        call    get_arg
+        jcxz    vol_drive
+        mov     di,OFFSET arg3
+        call    arg_is_sw
+        je      vol_badsw
+        mov     si,OFFSET msg_toomany
+        jmp     parse_err
+vol_drive:
+        mov     si,OFFSET arg1
+        call    drive_gone
+        jnc     vol_there
+        jmp     say_baddrv
+vol_there:
+        mov     dl,[arg1]
         call    upcase_dl
         sub     dl,'A' - 1
 vol_go:
         call    call_crlf_vol
         ret
-vol_bad:
-        mov     si,OFFSET msg_baddrv
-        jmp     puts_err
+vol_fmt:
+        mov     si,OFFSET msg_badfmt
+        jmp     parse_err
+vol_badsw:
+        mov     si,OFFSET msg_badsw
+        jmp     parse_err
 
 call_crlf_vol:
         call    crlf
@@ -606,8 +803,8 @@ call_crlf_vol:
 ; command, and the ^Z is the end of an ASCII file.
 ;---------------------------------------------------------------------
 cmd_type:
-        mov     di,OFFSET arg1
-        call    get_arg
+        call    one_arg                 ; one name and no switch, or said
+        jc      type_nfout
         or      cx,cx
         jz      type_need
         mov     si,OFFSET arg1
@@ -676,22 +873,38 @@ type_nf:
         ; found - SUB\NOSUCH.TXT").  The name was left out.  A network
         ; server that is gone (59h 54) is said as that (fail_note).  A
         ; directory that is not there is "Path not found - NAME", as 6.22
-        ; says "TYPE C:\NODIR\X.TXT" (KBIG, measured 2026-12-12); a drive
-        ; that is not there stays "File not found" (not measured).
+        ; says "TYPE C:\NODIR\X.TXT" (KBIG, measured 2026-12-12).
+        ;
+        ; AS 6.22 GOES ON (measured 2026-12-13): a drive that is not there
+        ; is "Invalid drive specification", a directory "Access denied  -
+        ; T" (6.22's message has a blank of its own), and a pattern
+        ; "Invalid filename or file not found", with no name.  Until then
+        ; all three were "File not found - NAME".
         mov     si,OFFSET arg1
         call    fail_note
         jc      type_nfout
-        mov     bx,OFFSET msg_fnf2
-        cmp     ax,3                    ; AX = the open's error (kept)
-        jne     type_nfsay
         call    drive_gone
-        jc      type_nfsay
+        jnc     type_drvok
+        jmp     say_baddrv
+type_drvok:
         mov     bx,OFFSET msg_pnf2
-        jmp     short type_nfsay
-type_nfname:                            ; (a pattern: no call was made)
+        cmp     ax,3                    ; AX = the open's error (kept)
+        je      type_nfsay
+        mov     bx,OFFSET msg_denied
+        cmp     ax,5
+        je      type_nfsay
+        mov     dx,si                   ; whatever the error, a directory
+        mov     ax,4300h                ; is "Access denied"
+        int     21h
+        jc      type_nffile
+        test    cl,10h
+        jnz     type_nfsay
+type_nffile:
         mov     bx,OFFSET msg_fnf2
 type_nfsay:
         mov     si,bx
+        call    puts_err
+        mov     si,OFFSET msg_faildash
         call    puts_err
         mov     si,OFFSET arg1
 type_nfch:
@@ -703,6 +916,9 @@ type_nfch:
         jmp     type_nfch
 type_nfend:
         jmp     crlf_err
+type_nfname:                            ; (a pattern: no call was made)
+        mov     si,OFFSET msg_badfname
+        jmp     puts_err
 type_nfout:
         ret
 
@@ -747,33 +963,99 @@ wb_fail:
 
 ;---------------------------------------------------------------------
 ; TRUENAME [path]
+;
+; As MS-DOS 6.22's (measured 2026-12-13): the name follows a blank line,
+; a drive that is not there is "Invalid drive specification", and one
+; name at most, with no switch (one_arg).  The name had no blank line
+; before it, "TRUENAME A.TXT B.TXT" named A.TXT and "TRUENAME /X" C:\X.
 ;---------------------------------------------------------------------
 cmd_truename:
-        mov     di,OFFSET arg1
-        call    get_arg
+        call    one_arg
+        jc      tn_out
         or      cx,cx
         jnz     tn_go
         mov     word ptr [arg1],'.'     ; no argument: where we are
 tn_go:
         mov     si,OFFSET arg1
+        call    drive_gone
+        jc      tn_baddrv
         mov     di,OFFSET arg2
         mov     ah,60h
         int     21h
         jc      tn_bad
+        call    crlf
         mov     si,OFFSET arg2
         call    puts
         jmp     crlf
 tn_bad:
         mov     si,OFFSET msg_badpath
         jmp     puts_err
+tn_baddrv:
+        jmp     say_baddrv
+tn_out:
+        ret
 
 ;---------------------------------------------------------------------
 ; CHCP [nnn]
+;
+; As MS-DOS 6.22's CHCP with NLSFUNC loaded (measured 2026-12-13), the
+; code pages being PM-DOS's own: one number from 100 to 999, said
+; wrong with the text it stands in - "Invalid switch -  /X", "Parameter
+; format not correct -  ABC", "Parameter value not in allowed range -
+; 1000", "Too many parameters - 850" - and a number in range that the
+; DOS will not take "Invalid code page".  Each word is judged before
+; the next is read: "CHCP 1 2" is the range of "1".  Without NLSFUNC
+; 6.22 says "NLSFUNC not installed" for every number in range; PM-DOS
+; has the code pages built in and NLSFUNC is not there to be loaded,
+; so that is never said.  Until then every one of these was "Invalid
+; code page", and CHCP 0, CHCP 65536 and CHCP 437 850 said nothing.
 ;---------------------------------------------------------------------
 cmd_chcp:
-        call    skip_dl
-        cmp     byte ptr [si],0
-        jne     chcp_set
+        mov     di,OFFSET arg1
+        call    get_arg
+        jcxz    chcp_show
+        call    arg_is_sw
+        je      chcp_badsw
+        push    si
+        mov     si,OFFSET arg1
+        xor     bx,bx                   ; the number, stopped at 1000
+chn_loop:
+        lodsb
+        or      al,al
+        jz      chn_end
+        sub     al,'0'
+        cmp     al,9
+        ja      chn_fmt
+        cmp     bx,1000
+        jae     chn_loop                ; too big already: only digits matter
+        imul    bx,bx,10
+        movzx   ax,al
+        add     bx,ax
+        jmp     chn_loop
+chn_fmt:
+        pop     si
+        mov     si,OFFSET msg_badfmt
+        jmp     parse_err
+chn_end:
+        pop     si
+        cmp     bx,100
+        jb      chn_range
+        cmp     bx,999
+        ja      chn_range
+        mov     di,OFFSET arg3          ; a second word?
+        call    get_arg
+        jcxz    chcp_set
+        mov     si,OFFSET msg_toomany
+        call    arg_is_sw
+        jne     chn_say
+chcp_badsw:
+        mov     si,OFFSET msg_badsw
+chn_say:
+        jmp     parse_err
+chn_range:
+        mov     si,OFFSET msg_badrange
+        jmp     parse_err
+chcp_show:
         mov     ax,6601h
         int     21h
         jc      chcp_bad
@@ -785,9 +1067,6 @@ cmd_chcp:
         call    put_dec
         jmp     crlf
 chcp_set:
-        call    get_num
-        jc      chcp_bad
-        mov     bx,ax
         mov     ax,6602h
         int     21h
         jnc     chcp_out
@@ -831,30 +1110,98 @@ gn_ok:
 ; ask for "first fit, high then low", run the program, and put both
 ; settings back.  /L and /S place a program in a chosen region; PM-DOS
 ; has one UMB pool, so they are accepted and do nothing more.
+;
+; AS MS-DOS 6.22'S LOADHIGH (measured 2026-12-13): /L's regions are
+; numbers, each with a size after a ',' if it likes, and ';' between
+; them - "/L:Z" and "/L:" are "A bad UMB number has been specified",
+; "/L" and "/L:1,Z" "LoadHigh: Invalid argument", any other switch
+; "Unrecognized switch".  The program is a file, found as any program
+; is: a batch file is "Cannot Loadhigh batch file", and a name that
+; is not a program - DIR among them - "File not found", after "Invalid
+; drive specification" on standard output for a drive that is not
+; there.  Until then the switches were not read, the rest of the line
+; was run as a command - DIR listed, a batch file ran - and a program
+; not found was "Bad command or file name".
 ;---------------------------------------------------------------------
 cmd_lh:
         call    skip_dl
         cmp     byte ptr [si],'/'
         jne     lh_prog
-lh_sw:
         inc     si
-lh_swskip:
         mov     al,[si]
-        or      al,al
-        jz      lh_prog
-        call    is_dl
-        je      cmd_lh
+        call    upcase
+        inc     si
+        cmp     al,'S'
+        je      lh_swend
+        cmp     al,'L'
+        jne     lh_unrec
+        cmp     byte ptr [si],':'
+        jne     lh_inval
+        inc     si
+lh_region:
+        call    lh_digits
+        jc      lh_badumb
+        cmp     byte ptr [si],','
+        jne     lh_regend
+        inc     si
+        call    lh_digits
+        jc      lh_inval
+lh_regend:
+        cmp     byte ptr [si],';'
+        jne     lh_swend
+        inc     si
+        jmp     lh_region
+lh_swend:
+        mov     al,[si]                 ; the switch ends here, or it is
+        or      al,al                   ; not one LOADHIGH has
+        jz      cmd_lh
         cmp     al,'/'
         je      cmd_lh
-        inc     si
-        jmp     lh_swskip
+        call    is_dl
+        je      cmd_lh
+lh_unrec:
+        mov     si,OFFSET msg_lhsw
+        jmp     puts_err
+lh_inval:
+        mov     si,OFFSET msg_lhinval
+        jmp     puts_err
+lh_badumb:
+        mov     si,OFFSET msg_lhumb
+        jmp     puts_err
 lh_prog:
-        call    skip_dl
         cmp     byte ptr [si],0
-        jne     lh_run
+        jne     lh_name
         jmp     need_arg
+lh_name:
+        mov     [verb_start],si
+        call    get_verb
+        mov     [args_ptr],si
+        cmp     byte ptr [verb_quoted],0
+        je      lh_drive
+        cmp     byte ptr [verb_quoted],1
+        jne     lh_nf
+        mov     si,OFFSET verb_buf
+        mov     cx,VERB_MAX
+        xor     al,al
+        call    q_short
+lh_drive:
+        mov     si,OFFSET verb_buf
+        call    drive_gone
+        jnc     lh_find
+        mov     si,OFFSET msg_baddrv
+        call    puts
+        jmp     short lh_nf
+lh_find:
+        call    find_program
+        jc      lh_nf
+        cmp     byte ptr [prog_isbat],0
+        je      lh_run
+        mov     si,OFFSET msg_lhbat
+        jmp     puts_err
+lh_nf:
+        mov     si,OFFSET msg_notfound
+        jmp     puts_err
 lh_run:
-        push    si
         mov     ax,5800h
         int     21h
         mov     [lh_strat],ax
@@ -867,14 +1214,31 @@ lh_run:
         mov     ax,5801h
         mov     bx,80h
         int     21h
-        pop     si
-        call    dispatch
+        call    exec_program
         mov     ax,5801h
         mov     bx,[lh_strat]
         int     21h
         mov     ax,5803h
         movzx   bx,byte ptr [lh_link]
         int     21h
+        ret
+
+; lh_digits - SI past one or more digits; CF if there were none
+lh_digits:
+        mov     al,[si]
+        sub     al,'0'
+        cmp     al,9
+        ja      lhd_none
+lhd_more:
+        inc     si
+        mov     al,[si]
+        sub     al,'0'
+        cmp     al,9
+        jbe     lhd_more
+        clc
+        ret
+lhd_none:
+        stc
         ret
 
 ;---------------------------------------------------------------------
@@ -904,7 +1268,11 @@ date_try:
         jnc     date_out
         mov     si,OFFSET msg_baddate   ; standard output, with the question
         call    puts                    ; after it, as MS-DOS 6.22 writes it
-        jmp     date_ask                ; (measured 2026-12-12, KBIG)
+        jmp     date_ask                ; (measured 2026-12-12, KBIG), and
+                                        ; a line end before it (measured
+                                        ; 2026-12-13: "DATE 13-45-1999"
+                                        ; is CR LF "Invalid date" CR LF;
+                                        ; TIME's is the same)
 date_out:
         ret
 
@@ -932,14 +1300,18 @@ time_try:
 time_out:
         ret
 
-; read_short - a line of up to 30 characters from the keyboard; SI -> it
+; read_short - a line of up to 29 characters from the keyboard, and a
+;              line end after it; SI -> the line, ASCIIZ
+; read_raw   - the same with no line end after it (DEL's question)
 read_short:
+        call    read_raw
+        jmp     crlf                    ; (SI kept)
+read_raw:
         mov     byte ptr [short_buf],30
         mov     byte ptr [short_buf+1],0
         mov     dx,OFFSET short_buf
         mov     ah,0Ah
         int     21h
-        call    crlf
         movzx   bx,byte ptr [short_buf+1]
         mov     byte ptr [short_buf+2+bx],0
         mov     si,OFFSET short_buf+2
@@ -1265,10 +1637,16 @@ cmd_del:
         mov     byte ptr [del_quoted],0
         mov     byte ptr [arg1],0
 del_args:
+        ; Each word in turn, and the first that is wrong is said, with
+        ; the text it stands in, as MS-DOS 6.22's DEL says it (measured
+        ; 2026-12-13): "DEL /X" is "Invalid switch -  /X", "DEL A.TXT
+        ; B.TXT,C.TXT" "Too many parameters - B.TXT,".  Until then the
+        ; switch was said without the blank, and the too many with no
+        ; name at all.
         mov     di,OFFSET arg2
         call    get_arg
         jcxz    del_argsdone
-        cmp     byte ptr [arg2],'/'
+        call    arg_is_sw
         jne     del_spec
         mov     al,[arg2+1]
         call    upcase
@@ -1291,13 +1669,10 @@ del_spec:
         jmp     del_args
 del_badsw:
         mov     si,OFFSET msg_badsw
-        call    puts_err
-        mov     si,OFFSET arg2
-        call    puts_err
-        jmp     crlf_err
+        jmp     parse_err
 del_toomany:
         mov     si,OFFSET msg_toomany
-        jmp     puts_err
+        jmp     parse_err
 del_argsdone:
         cmp     byte ptr [arg1],0
         jne     del_have
@@ -1305,6 +1680,17 @@ del_argsdone:
 del_have:
         mov     si,OFFSET arg1
         call    colon_cut               ; "DEL FOO:" is FOO, "D3:X" D3, as 6.22
+        ; BEFORE ANY QUESTION, as MS-DOS 6.22 (measured 2026-12-13): a
+        ; drive that is not there is "Invalid drive specification" ("DEL
+        ; Q:X.TXT"; it was "Path not found"), and a name that ends in a
+        ; '\' not a root's own is "Path not found" ("DEL C:\KB\T\"; it
+        ; was everything in T, asked about first).
+        call    drive_gone
+        jnc     del_drvok
+        jmp     say_baddrv
+del_drvok:
+        call    cp_tailbs
+        jc      del_pathnf
         cmp     byte ptr [del_quoted],0 ; DEL "Joined File.TXT": its 8.3
         je      del_plain               ; form, for 4Eh (q_short)
         mov     cx,NAME_MAX - 4         ; room for dir_to_spec's "\*.*"
@@ -1321,10 +1707,22 @@ del_plain:
         jne     del_go
         cmp     byte ptr [del_ask],0
         jne     del_go                  ; /P asks about each anyway
-        mov     si,OFFSET msg_delall
-        call    ask_yn
-        cmp     al,'Y'
-        jne     del_out
+        ; a directory on the way that is not there is said before the
+        ; question, as 6.22 says "DEL C:\NODIR\*.*" (measured 2026-12-13)
+        call    set_dta
+        mov     dx,OFFSET arg1
+        xor     cx,cx
+        mov     ah,4Eh
+        int     21h
+        jnc     del_sure
+        xor     si,si
+        call    fail_note
+        jc      del_out
+        cmp     ax,3
+        je      del_pathnf
+del_sure:
+        call    del_allq
+        jc      del_out
 del_go:
         mov     si,OFFSET arg1
         call    name_part
@@ -1341,10 +1739,10 @@ del_go:
         jc      del_out                 ; (59h 54): said, and that is all
         cmp     ax,3                    ; a directory on the way that is
         jne     del_none                ; not there: "path not found", as
-        mov     si,OFFSET msg_pathnf    ; DOS says
+del_pathnf:                             ; DOS says
+        mov     si,OFFSET msg_pathnf
         jmp     puts_err
 del_each:
-        mov     byte ptr [del_found],1
         ; the full name: the directory part, then what was found
         mov     si,OFFSET arg1
         mov     di,OFFSET arg2
@@ -1356,14 +1754,17 @@ del_dir:
 del_dirdone:
         mov     si,OFFSET dta + 1Eh
         call    strcpy
+        mov     al,[del_found]
+        mov     byte ptr [del_found],1
         cmp     byte ptr [del_ask],0
         je      del_now
+        or      al,al                   ; a line end before the first
+        jnz     del_asknext             ; question, and only then (6.22,
+        call    crlf                    ; measured 2026-12-13)
+del_asknext:
         mov     si,OFFSET arg2
-        call    puts
-        mov     si,OFFSET msg_delq
-        call    ask_yn
-        cmp     al,'Y'
-        jne     del_next
+        call    del_oneq
+        jc      del_next
 del_now:
         mov     dx,OFFSET arg2
         mov     ah,41h
@@ -1372,8 +1773,8 @@ del_now:
         xor     si,si
         call    fail_note               ; a network server that is gone
         jc      del_next
-        mov     si,OFFSET msg_denied
-        call    puts_err
+        mov     si,OFFSET msg_denied    ; "Access denied ", 6.22's blank
+        call    err_line                ; and all (measured 2026-12-13)
 del_next:
         call    set_dta
         mov     ah,4Fh
@@ -1385,6 +1786,72 @@ del_none:
         mov     si,OFFSET msg_notfound
         call    puts_err
 del_out:
+        ret
+
+;---------------------------------------------------------------------
+; DEL's questions, asked as MS-DOS 6.22 asks them (measured 2026-12-13).
+;
+; del_allq - "All files in directory will be deleted!" and "Are you
+;            sure (Y/N)?", answered with a line (0Ah): Y first is yes,
+;            and a line end follows it; N first is no, and nothing
+;            follows; an empty line asks again, with no line end;
+;            anything else is a line end and the question again.  CF:
+;            no.  The answer was one key, echoed, and the question had a
+;            blank after it.
+; del_oneq - SI -> a name: the name and ",    Delete (Y/N)?", answered
+;            with one key, echoed as it was typed, and a line end; a key
+;            that is not Y or N asks again.  CF: no.  The question had a
+;            blank after it, and other keys were not echoed.
+;
+; Standard input that has run out (in_eof) answers No: 6.22 asked again
+; for ever.
+;---------------------------------------------------------------------
+del_allq:
+        mov     si,OFFSET msg_delall
+        call    puts
+        call    in_eof
+        jc      dal_no
+        call    read_raw
+        mov     al,[si]
+        or      al,al
+        jz      del_allq
+        call    upcase
+        cmp     al,'N'
+        je      dal_no
+        call    crlf
+        cmp     al,'Y'
+        jne     del_allq
+        clc
+        ret
+dal_no:
+        stc
+        ret
+
+del_oneq:
+        call    puts
+        push    si
+        mov     si,OFFSET msg_delq
+        call    puts
+        pop     si
+        call    in_eof
+        jc      doq_eof
+        call    get_key
+        or      al,al                   ; an extended key: nothing to show
+        jz      doq_shown
+        call    putc
+doq_shown:
+        call    crlf
+        call    upcase
+        cmp     al,'N'
+        je      doq_no
+        cmp     al,'Y'
+        jne     del_oneq
+        clc
+        ret
+doq_eof:
+        call    crlf
+doq_no:
+        stc
         ret
 
 ;---------------------------------------------------------------------
@@ -1460,30 +1927,39 @@ dts_out:
 ; not reached yet, and REN *.TXT *.TX would then see its own work.
 ;---------------------------------------------------------------------
 cmd_ren:
+        ; The words in turn, and the first that is wrong is said with the
+        ; text it stands in, as MS-DOS 6.22's REN says it (measured
+        ; 2026-12-13): "REN /X A.TXT C.TXT" is "Invalid switch -  /X ",
+        ; a third name "Too many parameters - " and that name.  Until
+        ; then a switch was taken for a name, and the too many had none.
         mov     di,OFFSET arg1
-        call    get_arg
+        call    ren_word
+        jc      ren_ret
         jcxz    ren_need
         mov     al,[ga_quoted]
         mov     [del_quoted],al
         mov     di,OFFSET arg2
-        call    get_arg
+        call    ren_word
+        jc      ren_ret
         jcxz    ren_need
         mov     al,[ga_quoted]
         mov     [ren_quoted],al
-        push    si
         mov     di,OFFSET arg3
-        call    get_arg
-        pop     si
-        or      cx,cx
-        jz      ren_2args
+        call    ren_word
+        jc      ren_ret
+        jcxz    ren_2args
         mov     si,OFFSET msg_toomany
-        jmp     puts_err
+        jmp     parse_err
 ren_need:
         jmp     need_arg
 ren_2args:
         mov     si,OFFSET arg1          ; "REN R1: R2:" is R1 to R2, and
         call    colon_cut               ; "REN R3:X R4" R3 to R4, as MS-DOS
-        mov     si,OFFSET arg2          ; 6.22's REN reads them
+        call    drive_gone              ; 6.22's REN reads them; a drive
+        jnc     ren_drvok               ; that is not there is "Invalid
+        jmp     say_baddrv              ; drive specification" (6.22,
+ren_drvok:                              ; measured 2026-12-13)
+        mov     si,OFFSET arg2
         call    colon_cut
 ren_chk:
         lodsb
@@ -1620,6 +2096,22 @@ ren_dup:
 ren_out:
         ret
 
+; ren_word - get_arg onto DI; CF, with "Invalid switch" said, for a
+;            switch.  ([ga_quoted] and CX as get_arg leaves them.)
+ren_word:
+        call    get_arg
+        jcxz    rnw_ok
+        call    arg_is_sw
+        jne     rnw_ok
+        mov     si,OFFSET msg_badsw
+        call    parse_err
+        stc
+        ret
+rnw_ok:
+        clc
+ren_ret:
+        ret
+
 ; ren_dirpart - copy SI up to [del_namep] onto DI (DI left after it)
 ren_dirpart:
         cmp     si,[del_namep]
@@ -1754,9 +2246,11 @@ msg_breakis db  'BREAK is ',0
 msg_verifyis db 'VERIFY is ',0
 msg_echois  db  'ECHO is ',0
 msg_onoff   db  'Must specify ON or OFF',13,10,0
-msg_pause   db  'Press any key to continue . . . ',0
+msg_pause   db  'Press any key to continue . . .',13,10,0
 msg_baddir  db  'Invalid directory',13,10,0
 msg_mdfail  db  'Unable to create directory',13,10,0
+msg_mdexists db 'Directory already exists',13,10,0
+msg_rdcur   db  'Attempt to remove current directory',0     ; err_named
 msg_rdfail  db  'Invalid path, not directory,',13,10
             db  'or directory not empty',13,10,0
 msg_baddev  db  'Invalid device',13,10,0
@@ -1769,14 +2263,19 @@ msg_codepage db 'Active code page: ',0
 msg_badcp   db  'Invalid code page',13,10,0
 msg_curdate db  'Current date is ',0
 msg_newdate db  'Enter new date (',0
-msg_baddate db  'Invalid date',13,10,0
+msg_baddate db  13,10,'Invalid date',13,10,0
 msg_curtime db  'Current time is ',0
 msg_newtime db  'Enter new time: ',0
-msg_badtime db  'Invalid time',13,10,0
+msg_badtime db  13,10,'Invalid time',13,10,0
 msg_delall  db  'All files in directory will be deleted!',13,10
-            db  'Are you sure (Y/N)? ',0
-msg_delq    db  ',    Delete (Y/N)? ',0
+            db  'Are you sure (Y/N)?',0
+msg_delq    db  ',    Delete (Y/N)?',0
 msg_dupfile db  'Duplicate file name or file not found',13,10,0
+msg_badfname db 'Invalid filename or file not found',13,10,0
+msg_lhsw    db  'Unrecognized switch',13,10,0
+msg_lhinval db 'LoadHigh: Invalid argument',13,10,0
+msg_lhumb   db  'A bad UMB number has been specified',13,10,0
+msg_lhbat   db  'Cannot Loadhigh batch file',13,10,0
 str_colsp   db  '): ',0
 str_cls     db  27,'[2J',0
 lit_pathe   db  'PATH=',0

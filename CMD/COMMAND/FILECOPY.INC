@@ -127,8 +127,8 @@ cpy_unjnext:
 cpy_unjdone:
         cmp     dx,1
         jbe     cpy_touchq
-        mov     si,OFFSET msg_toomany
-        call    puts_err
+        mov     si,OFFSET msg_toomany   ; no name after it (6.22, measured
+        call    err_line                ; 2026-12-13)
         jmp     cp_quit
 cpy_touchq:
         ; "COPY A+,," - the commas standing for the sources and the
@@ -304,10 +304,8 @@ ct_mode:
         call    cpj_open
         jnc     ct_open
         mov     si,OFFSET msg_fnf2      ; "File not found - A.TXT"
-        call    puts_err
-        mov     si,OFFSET cp_to
-        call    puts_err
-        call    crlf_err
+        mov     di,OFFSET cp_to
+        call    err_named
         jmp     short ct_count
 ct_open:
         mov     si,OFFSET cp_to
@@ -380,8 +378,20 @@ cp_item:
 ;---------------------------------------------------------------------
 ; cp_parse - the arguments at SI into cp_items.  CF (with the message
 ;            printed) if a switch is not one or there are too many.
+;
+; AS MS-DOS 6.22'S COPY SAYS THEM (measured 2026-12-13): a switch that
+; is not one is "Invalid switch - " and the text from the end of the
+; item before it (or of the word COPY) to the character after its '/'
+; - "COPY A.TXT  /X C.TXT" is "...-   /X", "COPY /ZQ A X" "... -  /Z",
+; "COPY A X /-Q" "... -  /-" - and a name on a drive that is not there
+; is "Invalid drive specification" before anything is read or made,
+; with no count ("COPY Q:X.TXT C.TXT", "COPY A.TXT+B.TXT Q:\X.TXT").
+; Until then the switch was "/" and its letter, and a source on such a
+; drive "File not found - " and the name, with a count.
 ;---------------------------------------------------------------------
 cp_parse:
+        mov     [cp_swfrom],si
+cpa_loop:
         mov     al,[si]                 ; past the delimiters - noting a ','
         or      al,al                   ; after a '+': "COPY A+,," (cmd_copy)
         jz      cpa_done
@@ -389,10 +399,10 @@ cp_parse:
         jne     cpa_atitem
         inc     si
         cmp     al,','
-        jne     cp_parse
+        jne     cpa_loop
         mov     al,[cp_pendplus]
         or      [cp_comma],al
-        jmp     cp_parse
+        jmp     cpa_loop
 cpa_atitem:
         cmp     al,'+'
         jne     cpa_notplus
@@ -476,6 +486,16 @@ cpa_nend:
         call    q_short
         pop     si
 cpa_named:
+        push    si
+        mov     si,bx
+        call    drive_gone
+        pop     si
+        jnc     cpa_drvok
+        mov     si,OFFSET msg_baddrv
+        call    puts_err
+        stc
+        ret
+cpa_drvok:
         mov     al,[cp_curmode]
         mov     [bx+CPI_MODE],al
         mov     al,[cp_pendplus]
@@ -485,6 +505,7 @@ cpa_named:
         inc     word ptr [cp_n]
         jmp     cp_parse
 cpa_switch:
+        mov     [cp_swat],si
         inc     si
         xor     dl,dl                   ; DL = 1: the /- form
         cmp     byte ptr [si],'-'
@@ -532,7 +553,9 @@ cpa_notV:
 cpa_mode:
         mov     [cp_curmode],dl
         cmp     byte ptr [cp_lastfile],0 ; right after a name: that name
-        je      cp_parse
+        jne     cpa_modename
+        jmp     cp_parse
+cpa_modename:
         mov     ax,[cp_n]
         dec     ax
         call    cp_item
@@ -542,19 +565,22 @@ cpa_done:
         clc
         ret
 cpa_badsw:
-        push    ax                      ; AL is still the letter
+        mov     di,[cp_swfrom]
+        mov     bx,[cp_swat]
+        inc     bx                      ; past the '/'
+        cmp     byte ptr [bx],0
+        je      cbs_span
+        inc     bx                      ; and the character after it
+cbs_span:
+        mov     cx,bx
+        sub     cx,di
         mov     si,OFFSET msg_badsw
-        call    puts_err
-        mov     al,'/'
-        call    putc_err
-        pop     ax
-        call    putc_err
-        call    crlf_err
+        call    err_span
         stc
         ret
 cpa_toomany:
         mov     si,OFFSET msg_toomany
-        call    puts_err
+        call    err_line
         stc
         ret
 
@@ -704,13 +730,11 @@ cpp_go:
         mov     si,OFFSET cp_src
         call    fail_note               ; a network server that is gone
         jc      cpp_stop
-        mov     si,OFFSET msg_fnf2
-        call    puts_err
+        cmp     ax,3                    ; a directory on the way that is
+        je      cp_pathnf               ; not there (cp_pathnf)
         xor     ax,ax
         call    cp_item
-        mov     si,bx
-        call    puts_err
-        jmp     crlf_err
+        jmp     cp_fnfname
 cpp_each:
         ; from: the source's directory part and the name found
         mov     si,OFFSET cp_src
@@ -761,6 +785,96 @@ cpp_next:
         int     21h
         jnc     cpp_each
 cpp_stop:
+        ret
+
+;---------------------------------------------------------------------
+; cp_pathnf  - "Path not found", and no count after it: a source in a
+;              directory that is not there, as MS-DOS 6.22 says "COPY
+;              C:\NODIR\X.TXT C.TXT" and "COPY C:\NODIR\*.* X.TXT"
+;              (measured 2026-12-13).  They were "File not found" and
+;              the name, with "0 file(s) copied".
+; cp_fnfname - BX -> the item that found nothing: "File not found - "
+;              and the item, a pattern as 6.22 names it (cp_fcbname).
+;---------------------------------------------------------------------
+cp_pathnf:
+        mov     si,OFFSET msg_pathnf
+        call    puts_err
+        mov     byte ptr [cp_nocount],1
+        ret
+
+cp_fnfname:
+        mov     si,bx
+        mov     di,bx
+        call    has_wild
+        jnc     cfn_say
+        mov     di,OFFSET cp_from
+        call    cp_fcbname
+cfn_say:
+        mov     si,OFFSET msg_fnf2
+        jmp     err_named
+
+;---------------------------------------------------------------------
+; cp_fcbname - the path at SI onto DI (NAME_MAX bytes) as MS-DOS 6.22's
+;              COPY names a pattern that found nothing: the directory
+;              part as it was typed, and the name as 29h puts it in an
+;              FCB, a '*' spread into '?'s (measured 2026-12-13: "COPY
+;              NO*.QQQ T" is "File not found - NO??????.QQQ", "COPY
+;              C:\KB\*.QQQ X.TXT" "... - C:\KB\????????.QQQ").  An item
+;              is under PATH_MAX, and the name grows to 12 at most.
+;              Every register kept.
+;---------------------------------------------------------------------
+cp_fcbname:
+        pusha
+        mov     bx,di
+        call    name_part               ; DI -> the name within SI
+        mov     dx,di
+cfb_dir:
+        cmp     si,dx
+        je      cfb_name
+        lodsb
+        mov     [bx],al
+        inc     bx
+        jmp     cfb_dir
+cfb_name:
+        mov     di,OFFSET fcb1
+        mov     ax,2900h
+        int     21h
+        mov     si,OFFSET fcb1 + 1
+        mov     cx,8
+        call    cfb_part
+        cmp     word ptr [fcb1 + 9],'  '
+        jne     cfb_ext
+        cmp     byte ptr [fcb1 + 11],' '
+        je      cfb_end
+cfb_ext:
+        mov     byte ptr [bx],'.'
+        inc     bx
+        mov     si,OFFSET fcb1 + 9
+        mov     cx,3
+        call    cfb_part
+cfb_end:
+        mov     byte ptr [bx],0
+        popa
+        ret
+
+; cfb_part - CX bytes at SI onto BX, without the blanks at their end
+cfb_part:
+        mov     di,si
+        add     di,cx
+cfp_trim:
+        cmp     di,si
+        je      cfp_out
+        cmp     byte ptr [di-1],' '
+        jne     cfp_copy
+        dec     di
+        jmp     cfp_trim
+cfp_copy:
+        lodsb
+        mov     [bx],al
+        inc     bx
+        cmp     si,di
+        jb      cfp_copy
+cfp_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -864,27 +978,53 @@ cmo_ask:
         ; the question, the answer and its line end go to standard
         ; error, as MS-DOS 6.22's COPY asks it (measured 2026-12-12,
         ; KBIG); they went to standard output
+        ;
+        ; AND THE ANSWER IS TAKEN AS 6.22 TAKES IT (measured 2026-12-13):
+        ; Y, N or A is shown as it was typed with a backspace after it,
+        ; so the next one shows in its place; other keys are not taken;
+        ; Enter ends it - the last of them counts - and Enter before any
+        ; of them is not taken either.  The first Y, N or A was the
+        ; answer, with no Enter.  Standard input that has run out
+        ; (in_eof) ends it as Enter would, and with nothing typed No.
         mov     si,OFFSET msg_ovw1
         call    puts_err
         mov     si,OFFSET cp_to
         call    puts_err
         mov     si,OFFSET msg_ovw2
         call    puts_err
+        mov     byte ptr [cp_answer],0
 cmo_key:
+        call    in_eof
+        jc      cmo_done
         call    get_key
+        cmp     al,13
+        je      cmo_enter
+        mov     ah,al
         call    upcase
         cmp     al,'Y'
-        je      cmo_ans
+        je      cmo_take
         cmp     al,'N'
-        je      cmo_ans
+        je      cmo_take
         cmp     al,'A'
         jne     cmo_key
-        mov     byte ptr [cp_prompt],0
-cmo_ans:
+cmo_take:
+        mov     [cp_answer],al
+        mov     al,ah
         call    putc_err
+        mov     al,8
+        call    putc_err
+        jmp     cmo_key
+cmo_enter:
+        cmp     byte ptr [cp_answer],0
+        je      cmo_key
+cmo_done:
         call    crlf_err
-        cmp     al,'N'
-        je      cmo_no
+        mov     al,[cp_answer]
+        cmp     al,'Y'
+        je      cmo_go
+        cmp     al,'A'
+        jne     cmo_no
+        mov     byte ptr [cp_prompt],0
 cmo_go:
         clc
         ret
@@ -952,8 +1092,11 @@ cpf_notpath:
         mov     si,OFFSET msg_baddrv
         cmp     ax,15                   ; invalid drive
         je      cpf_noplace
-        mov     si,OFFSET msg_denied
-        jmp     short cpf_dsay
+        mov     si,OFFSET msg_denied    ; "Access denied  - RO.TXT", as
+        mov     di,OFFSET cp_to         ; 6.22 says it (measured
+        call    err_named               ; 2026-12-13); the name was not
+        stc                             ; said
+        ret
 cpf_noplace:
         mov     byte ptr [cp_nocount],1
 cpf_dsay:
@@ -1312,7 +1455,13 @@ cpj_srcok:
         jnc     cpj_file
         xor     si,si                   ; a source not there is passed over
         call    fail_note               ; in silence, but a network server
-        jnc     cpj_inext               ; that is gone ends the join
+        jc      cpj_netend              ; that is gone ends the join
+        cmp     ax,3                    ; a pattern joined onto one file,
+        jne     cpj_inext               ; from a directory not there, is
+        cmp     byte ptr [cp_anyplus],0 ; "Path not found" (cp_pathnf);
+        jne     cpj_inext               ; a '+' join goes on as before
+        jmp     cp_pathnf
+cpj_netend:
         jmp     cpj_end
 cpj_file:
         mov     si,OFFSET cp_src
@@ -1416,20 +1565,63 @@ cpj_binread:
         call    cp_closesrc             ; the COPY ends there, with its count
         jmp     cpj_end
 cpj_none:
+        ; NOTHING FOUND: a '+' join says nothing more than its count, and
+        ; a pattern joined onto one file "File not found - " and the
+        ; pattern as 6.22 names it (cp_fcbname), as MS-DOS 6.22 says
+        ; "COPY X.QQQ+Y.QQQ Z.TXT" and "COPY *.QQQ X.TXT" (measured
+        ; 2026-12-13); both were "File not found" alone.
         cmp     byte ptr [fn_net],0     ; said already (fail_note)
         jne     cpj_failed
-        mov     si,OFFSET msg_notfound
-        jmp     puts_err
+        cmp     byte ptr [cp_anyplus],0
+        jne     cpj_failed
+        xor     ax,ax
+        call    cp_item
+        jmp     cp_fnfname
 cpj_full:
         call    cp_closedst
         mov     si,OFFSET msg_diskfull
         jmp     puts_err
 cpj_fail:
+        ; THE DESTINATION WILL NOT OPEN: "Access denied  - " and its name,
+        ; as 6.22 says it (measured 2026-12-13) - as typed ("COPY
+        ; A.TXT+B.TXT RO.TXT" is "... - RO.TXT"), and when it is a source
+        ; added to, its drive and name alone ("COPY C:\KB\RO.TXT+A.TXT"
+        ; is "... - C:RO.TXT") - and a directory not there "Path not
+        ; found" with no count ("COPY A.TXT+B.TXT C:\NODIR\X.TXT").  They
+        ; were "Access denied" alone, and the count.
         mov     si,OFFSET cp_to
         call    fail_note               ; a network server that is gone
         jc      cpj_failed
+        cmp     ax,3
+        jne     cpj_denied
+        jmp     cp_pathnf
+cpj_denied:
+        mov     di,OFFSET cp_to
+        cmp     byte ptr [cp_append],0
+        je      cpj_dsay
+        mov     di,OFFSET cp_from       ; free here: "X:" and the name
+        mov     al,[cp_to]
+        cmp     byte ptr [cp_to+1],':'
+        je      cpj_drv
+        mov     ah,19h                  ; no drive typed: the current one
+        int     21h
+        add     al,'A'
+cpj_drv:
+        call    upcase
+        mov     [di],al
+        mov     byte ptr [di+1],':'
+        push    di
+        mov     si,OFFSET cp_to
+        call    name_part
+        mov     si,di
+        pop     di
+        push    di
+        add     di,2
+        call    strcpy
+        pop     di
+cpj_dsay:
         mov     si,OFFSET msg_denied
-        jmp     puts_err
+        jmp     err_named
 cpj_failed:
         ret
 
@@ -1510,8 +1702,8 @@ msg_ovw2    db  ' (Yes/No/All)?',0
 msg_self    db  'File cannot be copied onto itself',13,10,0
 msg_lost    db  'Content of destination lost before copy',13,10,0
 msg_diskfull db 'Insufficient disk space',13,10,0
-msg_fnf2    db  'File not found - ',0
-msg_binread db  'Cannot read a device in binary mode',13,10,0
+msg_fnf2    db  'File not found',0      ; with " - " and the name
+msg_binread db  'Cannot do binary reads from a device',13,10,0     ; 6.22's
 
 cp_argp     dw  0
 cp_n        dw  0
@@ -1547,6 +1739,9 @@ cp_nocount  db  0                       ; no "file(s) copied" line after it
 cp_wrote    dd  0                       ; bytes in the destination so far
 cp_wfail    db  0                       ; a write to the destination failed
 cpf_failed  db  0                       ; ...and fail_note said why
+cp_answer   db  0                       ; cp_mayover's Y, N or A so far
+cp_swfrom   dw  0                       ; cp_parse: where the last item ended
+cp_swat     dw  0                       ; ...and where a switch's '/' is
 cp_items    db  CP_MAXITEMS * CPI_LEN dup(0)
 cp_src      db  NAME_MAX dup(0)
 cp_dst      db  NAME_MAX dup(0)

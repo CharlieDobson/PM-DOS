@@ -42303,3 +42303,52 @@ are not redirected: DIR X > LIST.TXT puts the listing in LIST.TXT and
 are BUILD.CMD's); BIN unchanged, 245 files.  VM: HD16.IMG (HELP.HLP
 put in place, boot check clean), HD32.IMG and PMDOS2.IMG; the old ones
 kept as .bak-20261213-0049.
+
+COMMAND.COM'S MESSAGES AS MS-DOS 6.22 SAYS THEM; CMD.EXE'S COPY A+B B
+(2026-12-13; C:\Temp\pmdos-c-apply\SHW.TXT)
+  - COMMAND.COM's errors were put beside MS-DOS 6.22's in 335 cases:
+139 matched before, 297 now, none lost.  The same words, the same name
+or switch after them, the same line ends and the same handle.  An item
+is named as 6.22's parser names it, with the text it stands in: "MD X1
+X2" is "Too many parameters - X2", "VER /X" "Invalid switch -  /X".
+CD, MD, RD, TYPE, TRUENAME and CTTY take one name and no switch and
+say so; CD, MD and RD read the first word and left the rest, and TYPE
+A.TXT B.TXT typed A.TXT.
+  - New answers, each 6.22's: MD of a directory that is there,
+"Directory already exists"; RD of the current directory, "Attempt to
+remove current directory - " and the name; a drive that is not there,
+"Invalid drive specification" in CD, MD, RD, DEL, REN, TYPE, TRUENAME,
+VOL and COPY; a PATH entry on such a drive, "Invalid drive in search
+path" each time a search reaches it; "ECHO X |" and "ECHO X >" with
+nothing after the sign are refused and nothing runs; IF ERRORLEVEL
+with a word that is not a number is false, not "Syntax error"; a wrong
+DIRCMD is said and DIR goes on without it.
+  - LOADHIGH reads /L and /S as 6.22 does and runs only a program: LH
+DIR and LH NOSUCH are "File not found", a batch file "Cannot Loadhigh
+batch file".  It ran the rest of the line as a command.
+  - DEL's and COPY's questions are asked and answered as 6.22's: "Are
+you sure (Y/N)?" takes a line, COPY's Yes/No/All takes Y, N or A and
+then Enter.  A question asked of standard input that has run out, or
+of NUL, is answered No; 6.22 asks again for ever.  PAUSE and DIR /P
+end the line of their words before the key, as 6.22 does.
+  - CHCP takes one number from 100 to 999 and says what is wrong with
+any other, as 6.22 with NLSFUNC.
+  - CMD.EXE: "COPY A+B B" answered N leaves B as it was and says "0
+file(s) copied"; it appended A to B and counted one.  Any join answered
+N ends the COPY there.
+  Not changed (SHW.TXT Q1-Q12): REN still renames directories, which
+6.22 refuses; VER /R gives the version alone; "Content of destination
+lost" is said once, not three times; "CTTY A B" is "Too many
+parameters", not 6.22's "Parse Error 1051".  Not done: the kernel's 0Ah
+does not echo a line read from a file, as 6.22's does (19 cases); FOR
+with a redirection in its command (case 348); a VDM fault seen once
+under CMD.EXE among the RD cases.
+  DELIVERED: COMMAND.COM 37,268 -> 38,973, all of it resident (the
+VM's MEM still shows 612K of 617K free), CMD.EXE 47,463 -> 47,474.  BIN
+byte for byte the tested mirror's.  RUNTESTS -All -Update then -All:
+134 x 7 matched both times; re-recorded: RMTEST on all seven rows (36h
+free 687C -> 687A) and CACHETST on the six with a cache ("a write is
+owed" 0005 -> 0004), both because COMMAND.COM takes two more clusters
+of the test disk.  NLSTESTS: 9 rows matched.  VM: HD16.IMG (CMD.EXE and
+COMMAND.COM put in place, boot check clean), HD32.IMG and PMDOS.IMG;
+the old ones kept as .bak-20261213-0228.

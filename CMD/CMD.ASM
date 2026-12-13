@@ -5994,8 +5994,21 @@ cpx_binread:
         stc
         ret
 cpx_declined:
-        call    cp_shutsrc              ; No: this one is skipped, and not
-        clc                             ; copied, and the rest go on
+        ; NO.  File by file, this one is skipped and the rest go on.  A
+        ; JOIN has one output, and No is about that output: the COPY ends
+        ; here, before anything is written, and the count is the one any
+        ; other declined overwrite gives ("0 file(s) copied").  Until
+        ; 2026-12-13 a join went on to its next source: "COPY A+B B"
+        ; answered N then met B as the first file of the join, appended
+        ; to it, put a Ctrl-Z on its end and counted one file copied, and
+        ; "COPY *.TXT ALL.TXT" asked again for each file.
+        call    cp_shutsrc
+        cmp     byte ptr [cp_concat],0
+        jne     cpx_decljoin
+        clc
+        ret
+cpx_decljoin:
+        stc
         ret
 
 ;---------------------------------------------------------------------
