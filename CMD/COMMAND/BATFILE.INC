@@ -656,9 +656,27 @@ if_sne:
         jmp     short if_decide
 
 if_errlev:
+        ; A WORD THAT IS NOT A NUMBER is a condition that is false, and
+        ; the command after it is read as ever: MS-DOS 6.22 runs "IF NOT
+        ; ERRORLEVEL X ECHO Y" and not "IF ERRORLEVEL X ECHO Y" (measured
+        ; 2026-12-13).  Both were "Syntax error".
         call    skip_dl
+        cmp     byte ptr [si],0
+        je      if_syntax
         call    get_num
-        jc      if_syntax
+        jnc     if_elnum
+if_elword:
+        mov     al,[si]
+        or      al,al
+        jz      if_elfalse
+        call    is_dl
+        je      if_elfalse
+        inc     si
+        jmp     if_elword
+if_elfalse:
+        xor     al,al
+        jmp     short if_decide
+if_elnum:
         mov     cl,al
         xor     al,al
         cmp     [errlevel],cl

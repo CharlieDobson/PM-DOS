@@ -476,8 +476,41 @@ exec_line:
         call    find_pipe
         pop     si
         or      di,di
-        jnz     pipeline
+        jnz     el_pipe
         jmp     exec_simple
+el_pipe:
+        call    pipe_empty
+        jnc     pipeline
+        mov     si,OFFSET msg_syntax
+        jmp     puts_err
+
+; pipe_empty - CF when a stage of the pipeline at SI has no command in
+;              it - "ECHO X |", "| ECHO X": MS-DOS 6.22 says "Syntax error"
+;              to such a line and runs none of it (measured 2026-12-13).
+;              Until then the stages that were there ran.  SI kept.
+pipe_empty:
+        push    si
+pem_stage:
+        push    si
+        call    find_pipe               ; DI -> this stage's '|', or 0
+        pop     si
+        call    skip_dl                 ; AL = the first that is not one
+        or      al,al
+        jz      pem_bad                 ; nothing up to the end
+        cmp     si,di
+        je      pem_bad                 ; nothing before the '|'
+        or      di,di
+        jz      pem_good
+        lea     si,[di+1]
+        jmp     pem_stage
+pem_bad:
+        pop     si
+        stc
+        ret
+pem_good:
+        pop     si
+        clc
+        ret
 
 ; find_pipe - DI -> the first '|' in the ASCIIZ at SI, or 0.  A '|'
 ;             between two quotes is text (q_pair): ECHO "a | b" prints
@@ -744,6 +777,7 @@ es_redir:
         mov     byte ptr [rd_outname],0
         mov     byte ptr [rd_append],0
         mov     byte ptr [rd_long],0
+        mov     byte ptr [rd_want],0
 es_copy:
         lodsb
         or      al,al
@@ -778,10 +812,12 @@ es_qnext:
         jbe     es_qcp
         jmp     es_copy
 es_lt:
+        or      byte ptr [rd_want],1
         mov     bx,OFFSET rd_inname
         call    rd_name
         jmp     es_copy
 es_gt:
+        or      byte ptr [rd_want],2
         mov     byte ptr [rd_append],0
         cmp     byte ptr [si],'>'
         jne     es_gt1
@@ -802,9 +838,18 @@ es_copied:
         cmp     byte ptr [rd_long],0    ; a name cut to fit would be some
         jne     es_toolong              ; other file: the command stops
 
+        ; A SIGN WITH NO NAME AFTER IT is refused as MS-DOS 6.22 refuses it
+        ; (measured 2026-12-13): "ECHO X <" is "File not found", "ECHO X >"
+        ; and "ECHO X >>" "File creation error", and nothing runs.  Until
+        ; then the sign was dropped and ECHO wrote "X " to the screen.
         xor     cx,cx
+        mov     ax,2                    ; (es_innf: "File not found")
         cmp     byte ptr [rd_inname],0
-        je      es_noin
+        jne     es_in
+        test    byte ptr [rd_want],1
+        jnz     es_innf
+        jmp     short es_noin
+es_in:
         mov     dx,OFFSET rd_inname
         mov     ax,3D00h
         int     21h
@@ -815,7 +860,11 @@ es_copied:
         inc     cx
 es_noin:
         cmp     byte ptr [rd_outname],0
-        je      es_run
+        jne     es_outnamed
+        test    byte ptr [rd_want],2
+        jnz     es_nocreate
+        jmp     short es_run
+es_outnamed:
         mov     dx,OFFSET rd_outname
         call    open_output
         jc      es_nocreate
@@ -836,7 +885,16 @@ es_pop:
 es_out:
         ret
 es_innf:
+        ; AX = the open's error.  A directory or a drive that is not there
+        ; is "Path not found", as 6.22 says "ECHO X < C:\NODIR\X.TXT" and
+        ; "< Q:\X.TXT" (measured 2026-12-13); it was "File not found".
+        mov     si,OFFSET msg_pathnf
+        cmp     ax,3
+        je      es_insay
+        cmp     ax,15
+        je      es_insay
         mov     si,OFFSET msg_notfound
+es_insay:
         call    puts_err
         jmp     es_unwind
 es_nocreate:
@@ -1121,6 +1179,7 @@ dp_notdrv:
         mov     si,[args_ptr]
         call    want_help
         jc      dp_help
+        mov     word ptr [ga_to],0      ; the first item starts at SI
         mov     si,[args_ptr]
         call    word ptr [bx+IT_FUNC]
 dp_none:
@@ -1432,6 +1491,18 @@ fpg_search:
 fpg_pathnext:
         call    fp_nextpath             ; fp_dir <- the next PATH entry
         jc      fpg_no
+        ; AN ENTRY ON A DRIVE THAT IS NOT THERE is said, on standard
+        ; output, each time a search comes to it, as MS-DOS 6.22 says it
+        ; (measured 2026-12-13: PATH Q:\;R:\;C:\ says it twice before "Bad
+        ; command or file name", PATH Q:\;C:\ once before running ZY.BAT
+        ; from C:\, and not at all for DIR).  It was passed over in silence.
+        mov     si,OFFSET fp_dir
+        call    drive_gone
+        jnc     fpg_trypath
+        mov     si,OFFSET msg_pathdrv
+        call    puts
+        jmp     fpg_pathnext
+fpg_trypath:
         call    fp_trydir
         jc      fpg_pathnext
 fpg_found:
@@ -1640,7 +1711,9 @@ ep_fail:
         je      ep_say
         mov     si,OFFSET msg_denied
         cmp     ax,5
-        je      ep_say
+        jne     ep_notden
+        jmp     err_line                ; (msg_denied has no line end)
+ep_notden:
         mov     si,OFFSET msg_toobig
         cmp     ax,8
         je      ep_say
@@ -2694,8 +2767,22 @@ hw_out:
 ; Name\A.BAS", TYPE "A".TXT, MD Q"D (QD), TYPE "" ("Required parameter
 ; missing").  [ga_quoted] says whether there was a quote (see q_short).
 ; Until 2026-12-08 a quote at the prompt was an ordinary character.
+;
+; WHERE THE ITEM'S TEXT BEGINS AND ENDS is kept for parse_err: [ga_from]
+; and [ga_to].  Straight on from the item before (SI where the last call
+; left it), the delimiters there went with that item and the text starts
+; after them; anywhere else it starts at SI, blanks and all - the blank
+; after the command's name is the first item's.  That is the text MS-DOS
+; 6.22's parser quotes (measured 2026-12-13: "MD X1 X2" is "Too many
+; parameters - X2", "VER  X" "... -   X").  dispatch starts each command
+; with [ga_to] = 0, which no text is at.
 ;---------------------------------------------------------------------
 get_arg:
+        cmp     si,[ga_to]
+        jne     ga_start
+        call    skip_dl
+ga_start:
+        mov     [ga_from],si
         call    skip_dl
         push    di
         push    dx
@@ -2774,9 +2861,68 @@ ga_swcut:
 ga_end:
         mov     byte ptr [di],0
         mov     [ga_quoted],dh
+        mov     [ga_to],si
         pop     dx
         pop     di
         ret
+
+;---------------------------------------------------------------------
+; Messages about an item, as MS-DOS 6.22 says them: the message, " - "
+; and the item, then CR LF, all on standard error.  Every register kept.
+;
+; parse_err - SI -> the message (no line end).  The item is the one
+;             get_arg read last, as it stands in the line: from [ga_from]
+;             to past the delimiters after it ("REN /X A.TXT C.TXT" is
+;             "Invalid switch -  /X ", measured 2026-12-13).
+; err_named - SI -> the message, DI -> the item, ASCIIZ.
+; err_span  - SI -> the message, DI -> the item, CX bytes of it.
+; err_line  - SI -> a message with no line end: it and CR LF.
+;---------------------------------------------------------------------
+parse_err:
+        push    ax
+        push    cx
+        push    di
+        push    si
+        mov     si,[ga_to]
+        call    skip_dl
+        mov     cx,si
+        mov     di,[ga_from]
+        sub     cx,di
+        pop     si
+        call    err_span
+        pop     di
+        pop     cx
+        pop     ax
+        ret
+
+err_named:
+        push    cx
+        push    si
+        mov     si,di
+        call    strlen
+        pop     si
+        call    err_span
+        pop     cx
+        ret
+
+err_span:
+        pusha
+        call    puts_err
+        mov     si,OFFSET msg_faildash
+        call    puts_err
+        jcxz    esn_end
+        mov     dx,di
+        mov     bx,2
+        mov     ah,40h
+        int     21h
+esn_end:
+        call    crlf_err
+        popa
+        ret
+
+err_line:
+        call    puts_err
+        jmp     crlf_err
 
 ;---------------------------------------------------------------------
 ; q_short - SI -> a name that came out of quotes, in a
@@ -3064,7 +3210,14 @@ ldc_out:
 ; Keyboard.
 ;
 ; get_key - one key, no echo, through 08h so that ^C still works.
-; ask_yn  - SI -> a question; Y or N, echoed, in AL (upper case).
+; ask_yn_err - SI -> a question, asked on standard error; Y or N,
+;              echoed, in AL (upper case).  (The batch question.)
+; in_eof  - CF when standard input is a file with nothing left in it, or
+;           NUL.  Every register kept.  A question asked there is
+;           answered No: the DOS gives an empty line (0Ah) or a ^Z (08h)
+;           for ever, and MS-DOS 6.22's DEL asks again and again
+;           (measured 2026-12-13, DEL *.* with its answers in a file
+;           that ran out).
 ;---------------------------------------------------------------------
 get_key:
         mov     ah,08h
@@ -3077,13 +3230,6 @@ get_key:
 gk_out:
         ret
 
-ask_yn:
-        call    puts
-        call    ayn_key
-        call    putc
-        jmp     crlf
-
-; ask_yn_err - the same, asked on standard error (the batch question)
 ask_yn_err:
         call    puts_err
         call    ayn_key
@@ -3098,6 +3244,38 @@ ayn_key:
         cmp     al,'N'
         jne     ayn_key
 ayn_got:
+        ret
+
+in_eof:
+        push    ax
+        push    bx
+        push    dx
+        xor     bx,bx
+        mov     ax,4400h
+        int     21h
+        jc      ie_no
+        test    dl,80h
+        jz      ie_file
+        test    dl,04h                  ; NUL
+        jz      ie_no                   ; another device: it waits
+        jmp     short ie_yes
+ie_file:
+        mov     ax,4406h
+        int     21h
+        jc      ie_no
+        or      al,al
+        jnz     ie_no
+ie_yes:
+        pop     dx
+        pop     bx
+        pop     ax
+        stc
+        ret
+ie_no:
+        pop     dx
+        pop     bx
+        pop     ax
+        clc
         ret
 
 ;---------------------------------------------------------------------
@@ -3487,9 +3665,9 @@ str_crlf    db  13,10,0
 msg_badcmd  db  'Bad command or file name',13,10,0
 msg_notfound db 'File not found',13,10,0
 msg_pathnf  db  'Path not found',13,10,0
-msg_pnf2    db  'Path not found - ',0   ; TYPE, as msg_fnf2
+msg_pnf2    db  'Path not found',0      ; TYPE, with " - " and the name
 msg_baddrv  db  'Invalid drive specification',13,10,0
-msg_denied  db  'Access denied',13,10,0
+msg_denied  db  'Access denied ',0      ; 6.22's blank (err_line, err_named)
 msg_toobig  db  'Program too big to fit in memory',13,10,0
 msg_execfail db 'EXEC failure',13,10,0
 msg_nocreate db 'File creation error',13,10,0
@@ -3506,8 +3684,11 @@ msg_nohelp  db  'Help is not available',13,10,0
 msg_syntax  db  'Syntax error',13,10,0
 msg_reqparm db  'Required parameter missing',13,10,0
 msg_badparm db  'Invalid parameter',13,10,0
-msg_toomany db  'Too many parameters',13,10,0
-msg_badsw   db  'Invalid switch - ',0
+msg_toomany db  'Too many parameters',0 ; these four: parse_err (or err_line)
+msg_badsw   db  'Invalid switch',0
+msg_badfmt  db  'Parameter format not correct',0
+msg_badrange db 'Parameter value not in allowed range',0
+msg_pathdrv db  'Invalid drive in search path',13,10,0
 
 ce_msgs     dw  OFFSET ce_m00, OFFSET ce_m01, OFFSET ce_m02, OFFSET ce_m03
             dw  OFFSET ce_m04, OFFSET ce_m05, OFFSET ce_m06, OFFSET ce_m07
@@ -3572,6 +3753,8 @@ crit_fail   db  0
 crit_abort  db  0
 call_flag   db  0
 ga_quoted   db  0                      ; get_arg's argument had a quote
+ga_from     dw  0                       ; ...and its text, for parse_err
+ga_to       dw  0
 out_fail    db  0                       ; a write to standard output failed,
 out_stop    db  0                       ; ...and the command's output ends
                                         ; (out_w)
@@ -3587,6 +3770,7 @@ pl_first    db  0
 fp_hasext   db  0
 rd_append   db  0
 rd_long     db  0                       ; a redirection's name did not fit
+rd_want     db  0                       ; 1: a '<' was there, 2: a '>'
 rd_lastq    db  0                       ; rd_name's name had a quote in it
 rd_outq     db  0                       ; ...and so did the output's
 pn_triedroot db 0

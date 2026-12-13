@@ -248,6 +248,11 @@ dir_nfnote:
 dir_nfplain:
         test    word ptr [dir_flags],DRF_B
         jnz     dir_end                 ; /B says nothing, as MS-DOS's does
+        test    word ptr [dir_flags],DRF_S
+        jz      dir_nfsay
+        mov     byte ptr [dir_lhdr],0   ; /S: the heading of the directory
+        call    dir_heading             ; it started in, as MS-DOS 6.22
+dir_nfsay:                              ; says it (measured 2026-12-13)
         mov     si,OFFSET msg_notfound
         call    puts_err
 dir_end:
@@ -367,6 +372,18 @@ dco_ok:
 ;---------------------------------------------------------------------
 ; dir_args - SI -> switches and (unless [dir_fromenv]) a filespec.  CF
 ;            if one of them was wrong, with the message printed.
+;
+; THE MESSAGES ARE MS-DOS 6.22'S (measured 2026-12-13): a switch DIR
+; does not have is "Invalid switch" and a second name "Too many
+; parameters", each with the text it stands in ("DIR /Z" is "Invalid
+; switch -  /Z"); a letter /A or /O does not take is "Parameter format
+; not correct" with what follows the letter ("DIR /A:QZ" is "... -
+; QZ"), and an empty "/A:" or "/O:" the same with the text it stands
+; in.  A WRONG DIRCMD is said so, its error and then "(Error occurred in
+; environment variable)" and a blank line on standard output, and DIR
+; goes on with the switches before the wrong one and with its own line.
+; Until then each was "Invalid switch - " and the whole word, and a
+; wrong DIRCMD stopped DIR.
 ;---------------------------------------------------------------------
 dir_args:
         mov     di,OFFSET dir_word
@@ -398,14 +415,26 @@ da_switch:
         pop     si
         jnc     dir_args
         mov     si,OFFSET msg_badsw
-        jmp     short da_say
+        or      al,al
+        jz      da_span
+        mov     si,OFFSET msg_badfmt
+        mov     di,[dsw_val]
+        or      di,di
+        jz      da_span
+        call    err_named
+        jmp     short da_fail
 da_toomany:
-        mov     si,OFFSET msg_toomany2
-da_say:
-        call    puts_err
-        mov     si,OFFSET dir_word
-        call    puts_err
-        call    crlf_err
+        mov     si,OFFSET msg_toomany
+da_span:
+        call    parse_err
+da_fail:
+        cmp     byte ptr [dir_fromenv],0
+        je      da_stop
+        mov     si,OFFSET msg_direnv
+        call    puts
+        clc
+        ret
+da_stop:
         stc
         ret
 da_done:
@@ -413,7 +442,10 @@ da_done:
         ret
 
 ;---------------------------------------------------------------------
-; dir_switch - SI -> one switch, after its '/'.  CF if it is not one.
+; dir_switch - SI -> one switch, after its '/'.  CF if it is not one:
+;              AL = 0 for a switch DIR does not have, 1 for a value /A
+;              or /O does not take, with [dsw_val] -> that value (0: the
+;              value was empty, and the switch is to be named).
 ;---------------------------------------------------------------------
 dir_switch:
         xor     bl,bl                   ; BL = 1: the /- form
@@ -466,6 +498,13 @@ dsw_end:
         clc
         ret
 dsw_bad:
+        xor     al,al
+        stc
+        ret
+dsw_empty:
+        mov     word ptr [dsw_val],0
+dsw_fmt:
+        mov     al,1
         stc
         ret
 
@@ -477,8 +516,12 @@ dsw_attr:
         jnz     dsw_end                 ; /-A: back to the default
         mov     byte ptr [dir_aset],1
         cmp     byte ptr [si],':'
-        jne     dsa_loop
+        jne     dsa_val
         inc     si
+        cmp     byte ptr [si],0
+        je      dsw_empty
+dsa_val:
+        mov     [dsw_val],si
 dsa_loop:
         mov     al,[si]
         or      al,al
@@ -506,7 +549,7 @@ dsa_one:
         je      dsa_bit
         mov     dl,01h
         cmp     al,'R'
-        jne     dsw_bad
+        jne     dsw_fmt
 dsa_bit:
         or      bh,bh
         jnz     dsa_exc
@@ -528,7 +571,10 @@ dsw_order:
         cmp     byte ptr [si],':'
         jne     dso_first
         inc     si
+        cmp     byte ptr [si],0
+        je      dsw_empty
 dso_first:
+        mov     [dsw_val],si
         cmp     byte ptr [si],0
         jne     dso_loop
         mov     word ptr [dir_keys],'NG' ; /O alone is /OGN
@@ -559,7 +605,7 @@ dso_one:
         cmp     al,'D'
         je      dso_key
         cmp     al,'G'
-        jne     dsw_bad
+        jne     dsw_fmt
 dso_key:
         movzx   bx,byte ptr [dir_nkeys]
         cmp     bx,DIR_MAXKEYS
@@ -968,10 +1014,12 @@ dir_endline:
 del2_rows:
         cmp     [dir_lines],ax          ; a page is the screen less one
         jb      del2_out
+        ; PAUSE's words, which end their line, the key, one line end and
+        ; "(continuing C:\KB\P)", as MS-DOS 6.22's DIR /P stops
+        ; (measured 2026-12-13)
         mov     si,OFFSET msg_pause
         call    puts
         call    get_key
-        call    crlf
         call    crlf
         mov     si,OFFSET msg_contin
         call    puts
@@ -1594,12 +1642,13 @@ msg_mb      db  ' MB',0
 msg_free    db  ' bytes free',0
 msg_totlist db  'Total files listed:',0
 msg_contin  db  '(continuing ',0
-msg_toomany2 db 'Too many parameters - ',0
+msg_direnv  db  '(Error occurred in environment variable)',13,10,13,10,0
 vh_spec     db  'A:\*.*',0
 vh_letter   db  'A',0
 
 dir_flags   dw  0
 dir_argp    dw  0
+dsw_val     dw  0                       ; dir_switch's wrong value
 dir_lines   dw  0
 dir_hdrs    dw  0
 dir_n       dw  0
