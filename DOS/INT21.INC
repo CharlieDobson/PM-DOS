@@ -3577,7 +3577,34 @@ f3C_stamp:
         mov     [esi+SFT_DIRENT],edi
         mov     dword ptr [esi+SFT_HANDLE],0
         call    sft_setdir              ; remember which directory
+        call    sft_setname             ; ...and the name the entry has
         clc
+        ret
+
+;---------------------------------------------------------------------
+; sft_setname - ESI = an SFT entry just opened on a file, the file's
+;               directory still the context: the 8.3 name in its entry,
+;               as dir_seek answers it, into SFT_NAME - what sc_body
+;               compares before it writes the entry back.  Asked of
+;               dir_seek and not copied out of the entry the open had,
+;               so that the name is the one the close will be shown: an
+;               exFAT file's is made up afresh from its set at each look
+;               (xv_synth), and a new one's is not made until the set is
+;               written.  Not known (0) if the entry will not read.
+;               Preserves all.
+;---------------------------------------------------------------------
+sft_setname:
+        pushad
+        mov     edi,esi
+        mov     ebx,[edi+SFT_DIRENT]
+        call    dir_seek                ; -> ESI, the entry
+        jc      ssn_out
+        add     edi,SFT_NAME
+        mov     ecx,11
+        cld
+        rep     movsb
+ssn_out:
+        popad
         ret
 
 ;---------------------------------------------------------------------
@@ -4828,8 +4855,9 @@ f3D_notimg:
         call    sft_setdir
         call    xv_sftbind              ; an exFAT file's run and valid
         jc      f3D_big                 ; length; 4G and up is read-only
-        clc
-        ret
+        call    sft_setname             ; the name the entry has (after
+        clc                             ; xv_sftbind: it reads what the
+        ret                             ; open's search left)
 f3D_big:
         mov     dword ptr [esi+SFT_FLAGS],0     ; the slot back, unused
         mov     ax,ERR_ACCESS
@@ -5830,6 +5858,28 @@ sc_ctx:
         mov     ebx,[edi+SFT_DIRENT]
         call    dir_seek                ; ESI -> directory entry
         jc      sc_clear
+
+        ; ONLY IF THE ENTRY IS STILL THE FILE'S: deleted or renamed while
+        ; this stayed open, it is free now, or another file's, or this
+        ; one's under a new name, and MS-DOS writes nothing then (DOS4SRC
+        ; dos\close.asm, CloseEntry).  This wrote the size, the first
+        ; cluster and the stamp into whatever was there, and a file made
+        ; in the freed entry was given the deleted one's size and clusters
+        ; and lost its own (VSH.TXT, V1).  The FAT still goes out.  MS-DOS
+        ; 6.22 answers such a close or commit with 6, and 59h with 2
+        ; (measured, 2026-12-13); here both succeed, as they always did.
+        cmp     byte ptr [edi+SFT_NAME],0
+        je      sc_named                ; not known (SFT_NAME)
+        push    esi
+        push    edi
+        add     edi,SFT_NAME
+        mov     ecx,11
+        cld
+        repe    cmpsb
+        pop     edi
+        pop     esi
+        jne     sc_flush                ; not the file's any more
+sc_named:
         mov     eax,[edi+SFT_SIZE]
         mov     [esi+DE_SIZE],eax
         mov     eax,[edi+SFT_CLUSTER]
@@ -5855,6 +5905,7 @@ sc_stamped:
         call    xv_sftclose
         pop     esi
         call    fat_dirupdate
+sc_flush:
         call    fat_flush
         mov     esi,edi
 sc_clear:
@@ -12106,6 +12157,8 @@ sn_stamped:
                                                 ; says otherwise
         mov     dword ptr [esi+SFT_XRUN],0      ; a FAT chain and all of it
         mov     dword ptr [esi+SFT_XVDL],0      ; valid, until exFAT says not
+        mov     byte ptr [esi+SFT_NAME],0       ; no name, until the open
+                                                ; says one (sft_setname)
         mov     ax,bx
         pop     ebx
         clc

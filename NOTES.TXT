@@ -42628,3 +42628,29 @@ tested mirror's.  RUNTESTS -All -Update then -All: 134 x 7 matched
 both times, no baseline moved.  NLSTESTS: 9 rows matched.  VM:
 HD16.IMG (the nine files put in place, boot check clean), HD32.IMG,
 PMDOS.IMG and PMDOS2.IMG; the old ones kept as .bak-20261213-1629.
+
+A CLOSE NO LONGER WRITES INTO ANOTHER FILE'S DIRECTORY ENTRY
+(2026-12-13; C:\Temp\pmdos-c-apply\VSH.TXT, sections 5 and 10)
+  - A file's SFT knows where its directory entry was, and a close or a
+commit wrote the size, the first cluster and the date back there
+without looking at what was there now.  When the file had been deleted
+or renamed while it stayed open - by another DOS box, by a child, or by
+the program itself - the entry was free or another file's: a file made
+in the freed entry was given the deleted one's size and clusters and
+lost its own (NEWF.DAT, 8,192 bytes, became 100 bytes of the old
+data; CHKDSK: truncated files, lost clusters, and natively cross-links
+with \RECYCLED copies).  Under WfW (RMDOS) and natively, with SHARE on
+and off.  MS-DOS compares the entry's name with the SFT's and writes
+nothing if they differ (DOS4SRC dos\close.asm, CloseEntry); so do both
+PM-DOS kernels now.  The SFT carries the name the entry had at the
+open (kernel: SFT_NAME at 72, SFT_LEN 72 -> 84, sft_setname; RMDOS:
+SFT_NAME filled in sub_fromdir).  The FAT still goes out, and the
+close still succeeds (6.22 answers 6 there: AFTER-REVIEW.TXT).
+  DELIVERED: PMDOS.SYS 206,984 -> 207,764 (the SFT table, 12 bytes an
+entry, and the code), RMDOS.SYS 51,782 (same size; 864 bytes in front
+of the stack slots, was 910); both byte for byte the tested mirror's.
+RUNTESTS -All -Update then -All: 134 x 7 matched both times;
+re-recorded on all seven rows: SFTSCAN (the "CON" names after RMFILE2's
+code in RMDOS.SYS moved 46 bytes, 26909h -> 26937h).  NLSTESTS: 9 rows
+matched.  VM: HD16.IMG (both put in place, boot check clean),
+HD32.IMG and PMDOS.IMG; the old ones kept as .bak-20261213-1709.

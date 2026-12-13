@@ -678,6 +678,18 @@ ja_full:
 ; file_commit - SI = an SFT that is being closed or committed.  Write
 ;               its directory entry back if anything about it changed,
 ;               and the FAT and directory windows with it.
+;
+; ONLY IF THE ENTRY IS STILL THE FILE'S.  The SFT knows where the entry
+; was, and a file open in one program can be deleted or renamed by
+; another, or by the same one, while it stays open: the entry is then
+; free, or another file's, or this one's under a new name.  MS-DOS
+; compares the entry's name with the SFT's and writes nothing if they
+; differ (DOS4SRC dos\close.asm, CloseEntry); this wrote the size, the
+; first cluster and the date into whatever was there, and a file made
+; in the freed entry was given the deleted one's size and clusters, and
+; lost its own (VSH.TXT, V1).  The FAT still goes out.  MS-DOS 6.22
+; answers such a close or commit with 6, and 59h with 2 (measured,
+; 2026-12-13); here both succeed, as they always did.
 ;=====================================================================
 file_commit:
         pusha
@@ -701,6 +713,19 @@ file_commit:
         jc      fcm_done
 
         mov     bx,[si+SFT_DIROFF]
+        push    si
+        push    es
+        push    ds
+        pop     es
+        lea     di,[rd_dirbuf + bx + DE_NAME]
+        add     si,SFT_NAME
+        mov     cx,11
+        cld
+        repe    cmpsb
+        pop     es
+        pop     si
+        jne     fcm_flush               ; not the file's any more
+
         mov     eax,dword ptr [si+SFT_SIZE]
         mov     dword ptr [rd_dirbuf + bx + DE_SIZE],eax
         mov     eax,dword ptr [si+SFT_START]
@@ -713,6 +738,7 @@ file_commit:
         mov     word ptr [rd_dirbuf + bx + DE_DATE],ax
         or      byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_ARCHIVE
         call    dir_commit
+fcm_flush:
         call    rd_flush
 fcm_done:
         popa
@@ -2834,6 +2860,25 @@ sub_fromdir:
         mov     dword ptr [si+SFT_DIRLBA],eax
         mov     ax,[rd_deoff]
         mov     [si+SFT_DIROFF],ax
+        ; ...AND THE NAME THE ENTRY HAS, as MS-DOS's SFT carries it: the
+        ; place above is where the file WAS, and file_commit writes there
+        ; only while this name is still there (see there)
+        push    cx
+        push    si
+        push    di
+        push    es
+        push    ds
+        pop     es
+        lea     ax,[si+SFT_NAME]
+        lea     si,[rd_dirbuf + di + DE_NAME]
+        mov     di,ax
+        mov     cx,11
+        cld
+        rep     movsb
+        pop     es
+        pop     di
+        pop     si
+        pop     cx
 
         push    es
         push    cx
