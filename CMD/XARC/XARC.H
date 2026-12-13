@@ -97,7 +97,7 @@ enum { DS_PARENT, DS_DRIVE, DS_DIR, DS_FILE };
 typedef struct {
     unsigned name;              /* where its name is in the pool */
     int      kind;
-    uint32_t size;
+    uint64_t size;              /* all 64 bits the search gave */
     uint16_t date, time;
     uint8_t  attr;
 } DSENT;
@@ -124,7 +124,7 @@ int      dirscan_items( const DIRSCAN *ds );
 int      dirscan_kind( const DIRSCAN *ds, int row );
 const char *dirscan_name( const DIRSCAN *ds, int row );
 void     dirscan_disp( const DIRSCAN *ds, int row, char *buf, int buflen );
-uint32_t dirscan_size( const DIRSCAN *ds, int row );
+uint64_t dirscan_size( const DIRSCAN *ds, int row );
 int      dirscan_is_dir( const DIRSCAN *ds, int row );
 int      dirscan_is_up( const DIRSCAN *ds, int row );
 void     dirscan_date( const DIRSCAN *ds, int row, char *buf, int buflen );

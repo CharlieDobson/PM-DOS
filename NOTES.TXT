@@ -42146,3 +42146,28 @@ the two programs takes one more cluster).  NLSTESTS 9 rows matched.
 VM: HD16.IMG (XARC.EXE and TREEVIEW.EXE put in place, boot check
 clean), HD32.IMG and PMDOS3.IMG; the old ones kept as
 .bak-20261212-1919.
+
+THREE BUGS FOUND IN STEP 3c (2026-12-12; XAF.TXT "FOLLOW-UP: THREE
+BUGS")
+  - TREEVIEW took a folder the kernel would not read for an empty one,
+and never said "Scan incomplete": the kernel walks no more than 32
+path parts (the search's "*.*" among them), so a deeper folder failed
+with 3 and its files were left out of the figures without a word.
+FIND.C keeps the code a search ended with; only 2 (714Eh) and 12h
+(4Eh, 4Fh, 714Fh) mean nothing to find, and anything else is a folder
+not read (find_unread).  TREEVIEW's status line says "Scan incomplete"
+for one.  A chain 31 folders deep is read whole; 32 deep is marked.
+  - XARC's file list kept 32-bit sizes, so a file of 4 GB or more would
+show its size less 4 GB.  The list keeps 64 bits and groups them as
+the Info box does; a size wider than its 13 columns takes columns from
+the name, so the row stays 77.  The file box shows plain digits the
+same way.  Latent until a find reports such a size.
+  - CMD.EXE: DIR "D:\path" with quotes gave the current drive's volume
+line and bytes free, with D:'s listing between them.  The quotes come
+off before the drive is read.  COMMAND.COM was already right.
+  DELIVERED: CMD.EXE 47,110 -> 47,107, XARC.EXE 287,520 -> 287,688,
+TREEVIEW.EXE 44,582 -> 44,650; BIN byte for byte the tested mirror's.
+RUNTESTS -All -Update then -All: 134 x 7 matched both times, no
+baseline moved; NLSTESTS 9 rows matched.  VM: HD16.IMG (CMD.EXE,
+XARC.EXE and TREEVIEW.EXE put in place, boot check clean), HD32.IMG,
+PMDOS.IMG and PMDOS3.IMG; the old ones kept as .bak-20261212-1956.

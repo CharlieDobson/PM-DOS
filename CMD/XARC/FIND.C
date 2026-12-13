@@ -22,11 +22,24 @@
  * and after, as the toolkit's DfFindFirst did, and the caller asks the
  * question (crit_ask, UI.C) and tries again.  The count moves only while
  * the screen's handler is installed (crit_install).
+ *
+ * WHY A SEARCH ENDED is kept in "error": 0 after a call that found, else
+ * the kernel's code, or FIND_CRIT after a critical error.  Nothing (more)
+ * to find is 2 from 714Eh and 12h from 4Eh, 4Fh and 714Fh (INT21.INC,
+ * f71_nomore and f4E_none) - a root with no entries, or the end of a
+ * folder; a share's redirector answers with one of the two as well.
+ * Anything else means the folder was not read: 3 for a path the kernel
+ * cannot walk (PATH.INC: a folder missing, or more than 32 parts with
+ * the "*.*" counted), 0Fh from 714Eh (3 from 4Eh) for a drive that is
+ * not there, 4 for no free 714Eh handle.  find_unread says which kind
+ * ended the search.
  */
 #include "xsys.h"
 #include <string.h>
 
 #define ATTR_LABEL  0x08
+#define ERR_NOFILE  0x02            /* 714Eh: nothing matched */
+#define ERR_NOMORE  0x12            /* 4Eh, 4Fh, 714Fh: nothing (more) matched */
 
 static void find_fill( FIND *fd )
 {
@@ -86,6 +99,30 @@ void find_close( FIND *fd )
     fd->handle = 0xFFFFFFFFUL;
 }
 
+/* What a call came to, "rc" its code and "before" the critical-error
+   count before it: 0 when it found, with the record filled in; 1 when
+   it did not, with the reason in "error". */
+static int find_result( FIND *fd, int rc, uint32_t before )
+{
+    if ( crit_hits != before ) {
+        fd->error = FIND_CRIT;
+        return 1;
+    }
+    fd->error = rc;
+    if ( rc ) {
+        return 1;
+    }
+    find_fill( fd );
+    return 0;
+}
+
+/* 1 when the search's last call failed for a reason other than having
+   nothing (more) to find: the folder, or the rest of it, was not read */
+int find_unread( const FIND *fd )
+{
+    return fd->error != 0 && fd->error != ERR_NOFILE && fd->error != ERR_NOMORE;
+}
+
 int find_first( const char *pattern, int attrs, FIND *fd )
 {
     REGS regs;
@@ -116,13 +153,8 @@ int find_first( const char *pattern, int attrs, FIND *fd )
     }
     if ( crit_hits != before ) {
         find_close( fd );
-        return 1;
     }
-    if ( rc ) {
-        return 1;
-    }
-    find_fill( fd );
-    return 0;
+    return find_result( fd, rc, before );
 }
 
 int find_next( FIND *fd )
@@ -140,11 +172,7 @@ int find_next( FIND *fd )
     } else {
         rc = classic_next( fd, classic_find( fd, NULL ) );
     }
-    if ( rc || crit_hits != before ) {
-        return 1;
-    }
-    find_fill( fd );
-    return 0;
+    return find_result( fd, rc, before );
 }
 
 /* 4408h asks the drive table, not the disk, so it spins nothing up:

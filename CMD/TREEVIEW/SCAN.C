@@ -14,8 +14,11 @@
  *
  *   - LONG NAMES.  The 71h search gives a folder its long name (LFN=OFF
  *     in CONFIG.SYS: the classic search, and 8.3 names).  A path is
- *     held to the kernel's 259 characters; a folder whose path would be
- *     longer is not reached, and the scan says it is incomplete.
+ *     held to the kernel's 259 characters, and the kernel walks no more
+ *     than 32 folders, the "*.*" a search adds among them (DOS\FAT.INC,
+ *     MAX_DEPTH).  A folder past either is not read, and the scan says
+ *     it is incomplete: a search that fails for any reason but finding
+ *     nothing (FIND.C's find_unread) leaves the figures short.
  *
  *   - SIZES ARE 64 BITS.  A FAT32 or exFAT drive, and a folder on one,
  *     can hold more than 4 GB; the free space comes from 7303h, whose
@@ -55,7 +58,7 @@ int      selected_node = -1;
 int      data_valid;
 
 static int  node_cap;
-static int  scan_cut;           /* a folder too deep, or no memory for a name */
+static int  scan_cut;           /* a folder not read, or no memory for a name */
 static int  in_scan;
 
 /* ------------------------------------------------------------------ */
@@ -259,6 +262,9 @@ static int read_dir( const char *path, LEVEL *lv, uint64_t *total )
     memcpy( pattern, path, (size_t)len );
     strcpy( pattern + len, "\\*.*" );
     if ( find_first( pattern, FIND_ATTR, &finder ) != 0 ) {
+        if ( find_unread( &finder ) ) {
+            scan_cut = 1;                       /* not empty: not read */
+        }
         return 0;
     }
     do {
@@ -275,6 +281,9 @@ static int read_dir( const char *path, LEVEL *lv, uint64_t *total )
             *total += finder.size;
         }
     } while ( find_next( &finder ) == 0 );
+    if ( find_unread( &finder ) ) {
+        scan_cut = 1;                           /* stopped part way */
+    }
     find_close( &finder );
     return kids;
 }
