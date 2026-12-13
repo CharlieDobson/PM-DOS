@@ -223,6 +223,19 @@ static uint8_t *build_header( smb2_client *cl, int cmd )
     return build_header_at( cl, cl->sendbuf + 4, cmd );
 }
 
+/* the server's clock from the NEGOTIATE answer in recvbuf: SystemTime, a
+   UTC FILETIME, at 40 in the body (SMBFS shows a share's times in the
+   machine's own zone by it).  0 when the answer is too short to hold it. */
+static void note_systime( smb2_client *cl )
+{
+    cl->systime_lo = 0;
+    cl->systime_hi = 0;
+    if ( cl->recvlen >= 64 + 48 ) {
+        cl->systime_lo = get32( cl->recvbuf + 64 + 40 );
+        cl->systime_hi = get32( cl->recvbuf + 64 + 44 );
+    }
+}
+
 /* ==========================================================================
  * The opening: an SMB1 NEGOTIATE offering only the SMB2 dialects, as
  * Windows sends.  An SMB2 server answers it in SMB2: dialect 02FF asks for
@@ -265,6 +278,7 @@ static int do_opening( smb2_client *cl )
     if ( cl->last_status != ST_SUCCESS ) return -1;
 
     cl->msgid_lo = 1;                           /* the opening was MessageId 0 */
+    note_systime( cl );
     dialect = (int)get16( cl->recvbuf + 64 + 4 );
     if ( dialect == 0x02FF ) return 0;
     if ( dialect != 0x0202 ) return -1;
@@ -336,6 +350,7 @@ static int do_negotiate( smb2_client *cl )
 
     cl->dialect = (int)get16( cl->recvbuf + 64 + 4 );
     cl->signing_required = ( get16( cl->recvbuf + 64 + 2 ) & 0x0002 ) ? 1 : 0;
+    note_systime( cl );
     return 0;
 }
 
@@ -691,10 +706,15 @@ static int do_tree_connect( smb2_client *cl, const char *server, const char *sha
 /* ==========================================================================
  * CREATE the share root as a directory, then QUERY_DIRECTORY
  * ========================================================================== */
+#define SHARE_ALL 0x00000007UL              /* FILE_SHARE_READ|WRITE|DELETE */
+
 /* a CREATE request's body for 'path' after the header built at 'msg':
-   the message's length */
-static int create_body( uint8_t *msg, const char *path,
-                        uint32_t access, uint32_t options, uint32_t disposition )
+   the message's length.  'share' is the ShareAccess, 'attrs' the
+   FileAttributes a file the CREATE makes is given (0: the server's
+   own). */
+static int create_body( uint8_t *msg, const char *path, uint32_t access,
+                        uint32_t share, uint32_t attrs,
+                        uint32_t options, uint32_t disposition )
 {
     uint8_t *b = msg + 64;
     uint8_t  wide[600];
@@ -705,7 +725,8 @@ static int create_body( uint8_t *msg, const char *path,
     put16( b + 0, 57 );                     /* StructureSize (56 fixed + 1 buffer) */
     put32( b + 8, 0x00000002UL );           /* ImpersonationLevel = Impersonation */
     put32( b + 24, access );
-    put32( b + 32, 0x00000007UL );          /* ShareAccess READ|WRITE|DELETE */
+    put32( b + 28, attrs );                 /* FileAttributes */
+    put32( b + 32, share );                 /* ShareAccess */
     put32( b + 36, disposition );
     put32( b + 40, options );
     put16( b + 44, (unsigned int)( 64 + 56 ) ); /* NameOffset */
@@ -718,10 +739,11 @@ static int create_body( uint8_t *msg, const char *path,
 }
 
 /* CREATE: open 'path' (share-relative, backslash, no leading slash; "" is the
-   share root) with the given access/options/disposition.  Fills file_id and,
-   when asked, the EndOfFile size and attributes from the response. */
-static int do_create( smb2_client *cl, const char *path,
-                      uint32_t access, uint32_t options, uint32_t disposition,
+   share root) with the given access/sharing/attributes/options/disposition.
+   Fills file_id and, when asked, the EndOfFile size and attributes from the
+   response. */
+static int create_as( smb2_client *cl, const char *path, uint32_t access,
+                      uint32_t share, uint32_t attrs, uint32_t options, uint32_t disposition,
                       uint8_t file_id[16],
                       uint32_t *size_lo, uint32_t *size_hi, uint32_t *attr )
 {
@@ -729,7 +751,7 @@ static int do_create( smb2_client *cl, const char *path,
     int msglen;
 
     msg = build_header( cl, CMD_CREATE );
-    msglen = create_body( msg, path, access, options, disposition );
+    msglen = create_body( msg, path, access, share, attrs, options, disposition );
     if ( send_msg( cl, msglen ) != 0 ) return -1;
     if ( recv_msg( cl ) != 0 ) return -1;
     if ( cl->last_status != ST_SUCCESS ) return -1;
@@ -741,6 +763,17 @@ static int do_create( smb2_client *cl, const char *path,
     if ( size_hi ) *size_hi = get32( b + 52 );          /* EndOfFile high */
     memcpy( file_id, cl->recvbuf + 64 + 64, 16 );
     return 0;
+}
+
+/* ...shared with everyone, the server's own attributes: every CREATE but
+   a DOS program's file */
+static int do_create( smb2_client *cl, const char *path,
+                      uint32_t access, uint32_t options, uint32_t disposition,
+                      uint8_t file_id[16],
+                      uint32_t *size_lo, uint32_t *size_hi, uint32_t *attr )
+{
+    return create_as( cl, path, access, SHARE_ALL, 0, options, disposition,
+                      file_id, size_lo, size_hi, attr );
 }
 
 /* the access a file is opened with */
@@ -770,16 +803,56 @@ static void file_answer( smb2_client *cl, smb2_fh *fh )
     fh->action = ( act == 1 || act == 2 ) ? act : 3;
 }
 
-int smb2_open_disp( smb2_client *cl, const char *path, int write,
-                    uint32_t disposition, smb2_fh *fh )
+/* DOS's open mode (smb2_open_dos) as a CREATE's DesiredAccess: reading,
+   writing, or both.  Writing alone asks no FILE_READ_DATA, so an open
+   elsewhere that denies reading does not refuse it - as a Windows server
+   takes a DOS client's write-only open (GENERIC_WRITE and
+   FILE_READ_ATTRIBUTES, MS-CIFS note 297). */
+static uint32_t dos_access( unsigned int mode )
+{
+    if ( ( mode & 3 ) == 1 ) {
+        return 0x00100080UL | 0x00000002UL | 0x00000004UL | 0x00000100UL;
+    }
+    return file_access( ( mode & 3 ) != 0 );
+}
+
+/* ...and its sharing as ShareAccess (SMB2.H says how) */
+static uint32_t dos_share( unsigned int mode )
+{
+    switch ( ( mode >> 4 ) & 7 ) {
+    case 1:  return 0;                      /* deny all */
+    case 2:  return 0x00000001UL;           /* deny write: FILE_SHARE_READ */
+    case 3:  return 0x00000002UL;           /* deny read: FILE_SHARE_WRITE */
+    default: return 0x00000003UL;           /* deny none, compatibility, FCB */
+    }
+}
+
+#define DOS_ATTRS 0x27                      /* read-only, hidden, system, archive */
+
+/* a file opened (not the share root) */
+static int open_as( smb2_client *cl, const char *path, uint32_t access, uint32_t share,
+                    uint32_t attrs, uint32_t disposition, smb2_fh *fh )
 {
     cl->stage = "open";
     memset( fh, 0, sizeof( *fh ) );
-    if ( do_create( cl, path, file_access( write ), 0x00000040UL /* FILE_NON_DIRECTORY_FILE */,
+    if ( create_as( cl, path, access, share, attrs, 0x00000040UL /* FILE_NON_DIRECTORY_FILE */,
                     disposition, fh->file_id, &fh->size_lo, &fh->size_hi, &fh->attr ) != 0 )
         return -1;
     file_answer( cl, fh );
     return 0;
+}
+
+int smb2_open_disp( smb2_client *cl, const char *path, int write,
+                    uint32_t disposition, smb2_fh *fh )
+{
+    return open_as( cl, path, file_access( write ), SHARE_ALL, 0, disposition, fh );
+}
+
+int smb2_open_dos( smb2_client *cl, const char *path, unsigned int mode,
+                   unsigned int attrs, uint32_t disposition, smb2_fh *fh )
+{
+    return open_as( cl, path, dos_access( mode ), dos_share( mode ),
+                    (uint32_t)( attrs & DOS_ATTRS ), disposition, fh );
 }
 
 /* The answers to a compound request of 'n' messages, the first sent with
@@ -844,8 +917,9 @@ static int recv_compound( smb2_client *cl, uint32_t first_lo, uint32_t first_hi,
    A CLOSE the server refuses changes nothing here.  What the CREATE
    answers, as smb2_open_disp: 0 and 'fh' filled, or <0 with last_status
    the CREATE's. */
-int smb2_reopen( smb2_client *cl, const smb2_fh *old, const char *path, int write,
-                 uint32_t disposition, smb2_fh *fh )
+static int reopen_as( smb2_client *cl, const smb2_fh *old, const char *path,
+                      uint32_t access, uint32_t share, uint32_t attrs,
+                      uint32_t disposition, smb2_fh *fh )
 {
     uint8_t *close_msg = cl->sendbuf + 4;
     uint8_t *open_msg = close_msg + 88;        /* 64 + 24, a multiple of 8 */
@@ -862,7 +936,7 @@ int smb2_reopen( smb2_client *cl, const smb2_fh *old, const char *path, int writ
     memcpy( b + 8, old->file_id, 16 );
     put32( close_msg + 20, 88 );            /* NextCommand: the CREATE */
     build_header_at( cl, open_msg, CMD_CREATE );
-    open_len = create_body( open_msg, path, file_access( write ),
+    open_len = create_body( open_msg, path, access, share, attrs,
                             0x00000040UL /* FILE_NON_DIRECTORY_FILE */, disposition );
     sign_msg( cl, close_msg, 88 );
     sign_msg( cl, open_msg, open_len );
@@ -877,6 +951,20 @@ int smb2_reopen( smb2_client *cl, const smb2_fh *old, const char *path, int writ
     memcpy( fh->file_id, b + 64, 16 );
     file_answer( cl, fh );
     return 0;
+}
+
+int smb2_reopen( smb2_client *cl, const smb2_fh *old, const char *path, int write,
+                 uint32_t disposition, smb2_fh *fh )
+{
+    return reopen_as( cl, old, path, file_access( write ), SHARE_ALL, 0, disposition, fh );
+}
+
+int smb2_reopen_dos( smb2_client *cl, const smb2_fh *old, const char *path,
+                     unsigned int mode, unsigned int attrs, uint32_t disposition,
+                     smb2_fh *fh )
+{
+    return reopen_as( cl, old, path, dos_access( mode ), dos_share( mode ),
+                      (uint32_t)( attrs & DOS_ATTRS ), disposition, fh );
 }
 
 int smb2_open_file( smb2_client *cl, const char *path, int write, int create, smb2_fh *fh )

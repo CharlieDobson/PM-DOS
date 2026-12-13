@@ -282,12 +282,56 @@ nfl_call:
 net_crit:
         push    edi
         mov     edi,CERR_NOTREADY
+        call    net_critdi
+        pop     edi
+        ret
+;--- net_critdi - net_crit with EDI = the code INT 24h is given (net_share)
+net_critdi:
         call    crit_raise
         cmp     al,CERR_FAIL
         jne     nct_out
         mov     word ptr [crit_f59],0205h       ; 59h's class and locus for
 nct_out:                                        ; the 83 (err_classify)
+        ret
+
+;---------------------------------------------------------------------
+; net_share - AX = why the open or create in net_req failed (net_newsft).
+;             -> ZF and AL = the net drive for a Retry, the request to be
+;             made again from the start; else NZ and AX = the code to
+;             fail with (net_fail).  EDX lost.
+;
+; A FILE OPEN ELSEWHERE, AS MS-DOS 6.22 ANSWERS IT UNDER MICROSOFT'S
+; REDIRECTOR (Windows for Workgroups 3.11, a DOS box, measured
+; 2026-12-13, KDT): an open in a deny mode that the server refuses is 5
+; with 59h 32, and no question; one in compatibility mode, and 3Ch and
+; 5Bh, ask INT 24h with DI = 20h - the code as it is, not less 13h - and
+; AH = 18h, Retry and Fail.  Retry opens again, and Fail is 5 with 59h
+; 83.  Until 2026-12-13 the sharing never reached the server, and every
+; open of a file somebody else had was taken.  An FCB's sharing (7) is
+; asked about as compatibility mode is, which is what SHARE takes it as.
+;---------------------------------------------------------------------
+net_share:
+        cmp     ax,ERR_SHARING
+        jne     nsh_out                         ; NZ: as it came
+        mov     dl,byte ptr [net_req+NR_COUNT]
+        and     dl,OM_SHARE                     ; the sharing
+        jz      nsh_ask                         ; OM_COMPAT
+        cmp     dl,OM_NETFCB                    ; an FCB's
+        jne     nsh_out                         ; a deny mode: NZ, 32
+nsh_ask:
+        push    edi
+        mov     al,byte ptr [net_req+NR_DRIVE]
+        push    eax
+        mov     ah,CE_FAIL_OK OR CE_RETRY_OK
+        mov     edi,ERR_SHARING                 ; DI as Microsoft's gives it
+        call    net_critdi                      ; -> AL = the answer
+        mov     dl,al
+        pop     eax                             ; AL = the drive again
         pop     edi
+        cmp     dl,CERR_RETRY
+        je      nsh_out                         ; ZF: open again
+        mov     ax,ERR_FAIL24                   ; (MOV keeps the NZ)
+nsh_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -335,13 +379,13 @@ nsd_status:
 ; offsets, and keeps their whole size.
 ;---------------------------------------------------------------------
 net_newsft:
-        push    dword ptr [net_req+NR_COUNT]    ; the access asked for
+        push    dword ptr [net_req+NR_COUNT]    ; the open mode asked for
         call    net_send
         pop     ebx                             ; (POP keeps CF)
         jc      nns_out
         cmp     dword ptr [net_req+NR_SIZEHI],0
         je      nns_sized
-        or      ebx,ebx                         ; 0: reading only
+        test    bl,3                            ; the access: 0 reading only
         jnz     nns_big
         mov     dword ptr [net_req+NR_SIZELO],0FFFFFFFFh
 nns_sized:
@@ -457,9 +501,8 @@ nwd_out:
         ret
 
 ;=====================================================================
-; net_open - 3Dh/3Ch on a net drive.  AL = the net drive; the path is
-;            at F_EDX and the access mode is in F_EAX's low byte.  CL
-;            bit 0 (from the caller) says create-if-absent.  Fills a
+; net_open - 3Dh on a net drive.  AL = the net drive; the path is at
+;            F_EDX and the open mode is in F_EAX's low byte.  Fills a
 ;            new SFT and answers the handle, or fails.
 ;=====================================================================
 net_open:
@@ -467,12 +510,13 @@ net_open:
         call    net_req_begin                   ; AL = drive
         mov     esi,[ebp+F_EDX]
         call    net_setpath
-        movzx   eax,byte ptr [ebp+F_EAX]        ; access: 0 read 1 write 2 both
-        and     eax,3
-        mov     [net_req+NR_COUNT],eax         ; NR_SPARE stays 0: 3Dh opens
+        movzx   eax,byte ptr [ebp+F_EAX]        ; the access (0 read 1 write
+        and     eax,OM_SHARE OR 3               ; 2 both) and the sharing:
+        mov     [net_req+NR_COUNT],eax         ; the server keeps it (net_share).
+                                                ; NR_SPARE stays 0: 3Dh opens
                                                 ; an existing file, never creates
         call    net_newsft                      ; -> ESI = the entry
-        jc      net_fail
+        jc      nop_why
         movzx   eax,byte ptr [ebp+F_EAX]
         and     eax,3
         mov     [esi+SFT_MODE],eax
@@ -482,28 +526,49 @@ net_tellh:                                      ; the new handle is the answer
         movzx   eax,word ptr [net_tmph]
         mov     [ebp+F_EAX],eax
         jmp     i21_ok
+nop_why:                                        ; refused: Retry opens again
+        call    net_share
+        je      net_open
+        jmp     net_fail
 
 ;=====================================================================
-; net_create - 3Ch/5Bh/716Ch create on a net drive.  AL = the net
-;              drive; the path is at F_EDX.  Creates (or truncates) the
-;              file on the server and hands back a read/write handle.
+; net_create - 3Ch/5Bh create on a net drive.  AL = the net drive; the
+;              path is at F_EDX and the attributes in F_ECX.  Creates
+;              (or truncates) the file on the server and hands back a
+;              read/write handle.
 ;=====================================================================
 net_create:
         mov     ebx,REDIR_OPEN
         call    net_req_begin                   ; AL = drive
         mov     esi,[ebp+F_EDX]
         call    net_setpath
-        mov     dword ptr [net_req+NR_COUNT],2   ; access = read/write
+        mov     dword ptr [net_req+NR_COUNT],OM_COMPAT OR OM_RDWR
+        call    net_crattr
         mov     dword ptr [net_req+NR_SPARE],NR_OVERWRITEIF
         cmp     byte ptr [create_new],0          ; 5Bh: a new file or nothing -
         je      ncr_fire                         ; until 2026-11-26 it emptied
         mov     dword ptr [net_req+NR_SPARE],NR_CREATENEW ; the old one
 ncr_fire:
         call    net_newsft                      ; -> ESI = the entry
-        jc      net_fail
+        jc      ncr_why
         mov     dword ptr [esi+SFT_MODE],2
         mov     dword ptr [esi+SFT_SHARE],0
         jmp     net_tellh
+ncr_why:                                        ; refused: Retry makes it again
+        call    net_share
+        je      net_create
+        jmp     net_fail
+
+;--- net_crattr - a create's attributes (F_ECX) into NR_ATTR: read-only,
+;--- hidden, system and archive, which the server gives a file it makes,
+;--- as Microsoft's redirector sends them (WfW 3.11, measured
+;--- 2026-12-13: 01h, 02h and 21h came back as given).  Until then a file
+;--- made read-only on a share was a plain one.  EAX lost.
+net_crattr:
+        mov     eax,[ebp+F_ECX]
+        and     eax,27h
+        mov     [net_req+NR_ATTR],eax
+        ret
 
 ;=====================================================================
 ; net_lopen - 716Ch (LFN open/create) on a net drive.  AL = the net
@@ -520,8 +585,9 @@ net_lopen:
         mov     esi,[ebp+F_ESI]
         call    net_setpath
         movzx   eax,byte ptr [ebp+F_EBX]
-        and     eax,3
-        mov     [net_req+NR_COUNT],eax           ; access
+        and     eax,OM_SHARE OR 3
+        mov     [net_req+NR_COUNT],eax           ; access and sharing (net_open)
+        call    net_crattr                       ; CX, for a file it makes
         mov     dword ptr [net_req+NR_SPARE],NR_OPEN    ; 01h
         movzx   edx,byte ptr [ebp+F_EDX]
         test    dl,2
@@ -540,7 +606,7 @@ nlo_t1:
         mov     dword ptr [net_req+NR_SPARE],NR_OPENIF  ; 11h: open or make it
 nlo_fire:
         call    net_newsft                      ; -> ESI = the entry
-        jc      net_fail
+        jc      nlo_why
         movzx   eax,byte ptr [ebp+F_EBX]
         and     eax,3
         mov     [esi+SFT_MODE],eax
@@ -559,6 +625,10 @@ nlo_guess:                                      ; it did not say: a guess
         mov     word ptr [ebp+F_ECX],2          ; created
 nlo_done:
         jmp     net_tellh
+nlo_why:                                        ; refused: Retry opens again
+        call    net_share
+        je      net_lopen
+        jmp     net_fail
 
 ;=====================================================================
 ; net_read - 3Fh on a net handle.  ESI -> the SFT entry (SFTF_NET).
@@ -1544,6 +1614,9 @@ fnu_build:
         mov     al,[net_nudrive]
         mov     ebx,REDIR_MOUNT
         call    net_req_begin
+        call    ndsv_stamp                      ; the DOS clock, by which the
+        mov     [net_req+NR_TIMEDATE],eax       ; driver shows an SMB2 server's
+                                                ; UTC times in this machine's zone
         mov     edi,[ebp+F_EDI]
         lea     esi,[edi+NU_SERVER]
         mov     edi,OFFSET net_req + NR_SERVER

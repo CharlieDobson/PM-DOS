@@ -60,12 +60,22 @@
    is matched against long names as well, and each entry's long name comes
    back in path. */
 
-/* REDIR_OPEN: count = the access (0 read, 1 write, 2 both), spare = what
-   to do: 0 open a file that is there, 1 create or empty it, 2 open or
-   create it, 3 create it only if it is not there (5Bh; status 80 when it
-   is), 4 empty it only if it is there.  result = what was done, as 6Ch
-   says it: 1 opened, 2 created, 3 emptied (0 when the server did not
-   say).  Spare 3 and 4 and the result since 2026-11-26. */
+/* REDIR_OPEN: count = DOS's open mode, the access in bits 0-2 (0 read, 1
+   write, 2 both) and the sharing in bits 4-6 (0 compatibility, 1 deny
+   all, 2 deny write, 3 deny read, 4 deny none, 7 an FCB's; 3Ch and 5Bh
+   are 02h, compatibility for both), spare = what to do: 0 open a file
+   that is there, 1 create or empty it, 2 open or create it, 3 create it
+   only if it is not there (5Bh; status 80 when it is), 4 empty it only
+   if it is there.  attr, in: the attributes a file the open makes is
+   given (read-only, hidden, system, archive).  result = what was done,
+   as 6Ch says it: 1 opened, 2 created, 3 emptied (0 when the server did
+   not say).  status 32 when the file is open elsewhere in a way the
+   sharing will not have, or that will not have it.  Spare 3 and 4 and
+   the result since 2026-11-26; the sharing and attr since 2026-12-13,
+   when count was the access alone. */
+
+/* REDIR_MOUNT: time_date, in = the DOS clock (0: none), by which the
+   driver shows an SMB2 server's UTC times in this machine's zone. */
 
 /* REDIR_INFO answers in the server's own allocation units, which the
    kernel fits to whichever call asked: size_lo/size_hi = the units in all
@@ -113,10 +123,12 @@ typedef struct {
     uint32_t count;          /* in: bytes for read/write; FINDNEXT: the index */
     uint32_t result;         /* out: bytes moved / new handle / listing id */
     uint32_t size_lo, size_hi; /* out: file size (OPEN) or entry size (FIND) */
-    uint32_t attr;           /* out: the entry's DOS attribute byte */
+    uint32_t attr;           /* out: the entry's DOS attribute byte; in, for
+                                OPEN: a create's attributes */
     uint32_t time_date;      /* out: (date << 16) | time, DOS format; in, for
                                 CLOSE: the date 5701h set, which the server
-                                is given (0 = none, the server's own) */
+                                is given (0 = none, the server's own); in,
+                                for MOUNT: the DOS clock */
     uint32_t bufptr;         /* in: flat data buffer for READ/WRITE */
     uint32_t gen;            /* in: the listing id for FINDNEXT */
     uint32_t freeclus;       /* out: free "clusters" for INFO */

@@ -32,6 +32,9 @@ typedef struct {
     uint32_t       tree_id;
     int            dialect;             /* negotiated DialectRevision */
     int            signing_required;
+    uint32_t       systime_lo, systime_hi; /* the server's clock as its
+                                           NEGOTIATE answer gave it: UTC, a
+                                           FILETIME; 0 when it said none */
 
     /* signing: the pre-auth hash (3.1.1), the keys, and the mode */
     uint8_t        preauth[64];
@@ -119,6 +122,22 @@ int  smb2_open_file( smb2_client *cl, const char *path, int write, int create, s
 int  smb2_open_disp( smb2_client *cl, const char *path, int write,
                      uint32_t disposition, smb2_fh *fh );
 
+/* The same, as a DOS open asks it.  'mode' is DOS's open mode byte: the
+   access in bits 0-2 (0 read, 1 write, 2 both) and the sharing in bits
+   4-6 (0 compatibility, 1 deny all, 2 deny write, 3 deny read, 4 deny
+   none, 7 an FCB's).  'attrs' are the DOS attributes (read-only, hidden,
+   system, archive) a file the open makes is given; 0 a plain file.  The
+   sharing is given as ShareAccess the way a Windows server takes a DOS
+   client's SMB1 OPEN_ANDX (MS-CIFS, behavior note 297): deny all none, deny
+   write FILE_SHARE_READ, deny read FILE_SHARE_WRITE, deny none both.
+   Compatibility mode and an FCB's are both too, and not as that note
+   takes them (deny read for a data file): SMB2 has no compatibility
+   mode, and one program's two compatibility opens of a file both work
+   on MS-DOS 6.22 (measured 2026-12-13).  smb2_open_disp shares with
+   DELETE as well. */
+int  smb2_open_dos( smb2_client *cl, const char *path, unsigned int mode,
+                    unsigned int attrs, uint32_t disposition, smb2_fh *fh );
+
 /* Read/write at an absolute 64-bit offset.  Return bytes moved; a read of 0
    is end of file; <0 is an error. */
 int  smb2_read( smb2_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t off_hi,
@@ -143,6 +162,11 @@ int  smb2_close_dated( smb2_client *cl, const smb2_fh *fh, uint32_t ft_lo, uint3
    0 and fills 'fh', or <0 with last_status the open's. */
 int  smb2_reopen( smb2_client *cl, const smb2_fh *old, const char *path, int write,
                   uint32_t disposition, smb2_fh *fh );
+
+/* ...and as smb2_open_dos opens: 'mode' and 'attrs' as there. */
+int  smb2_reopen_dos( smb2_client *cl, const smb2_fh *old, const char *path,
+                      unsigned int mode, unsigned int attrs, uint32_t disposition,
+                      smb2_fh *fh );
 
 /* Delete a file, make a directory, remove an (empty) directory.  Each is
    a CREATE with the right options (delete-on-close, or FILE_CREATE of a

@@ -2549,6 +2549,14 @@ sv_r3:
 
 ;=====================================================================
 ; 2Ah - get date -> CX = year, DH = month, DL = day, AL = weekday
+;
+; THE WEEKDAY IS COUNTED FROM THE DATE, 0 Sunday, as DOS4SRC dos\time.asm
+; counts it: the days since 1980-01-01, a Tuesday, plus 2, mod 7.  Until
+; 2026-12-13 AL was always 0, and COMMAND.COM's DATE said every day was a
+; Sunday.  MS-DOS 6.22 measured (KDT's WDY probe): every day of 1980 to
+; 2099 set with 2Bh comes back from 2Ah with the calendar's weekday;
+; 2099-12-31 is a 4, Thursday.  A date the chip holds that is no date at
+; all gets 0, as everything did before.
 ;=====================================================================
 fn2A:
         mov     ah,04h                  ; RTC read date, BCD answers
@@ -2571,7 +2579,18 @@ fn2A:
         movzx   eax,byte ptr ds:[RMR_EDX]       ; day
         call    bcd2bin
         mov     [ebp+F_EDX],al
-        mov     byte ptr [ebp+F_EAX],0          ; weekday: not computed
+
+        mov     cx,[ebp+F_ECX]
+        mov     dx,[ebp+F_EDX]
+        call    date_days               ; EAX = days since 1980-01-01
+        mov     dl,0
+        jc      f2A_wday                ; not a date
+        add     eax,2                   ; 1980-01-01 was a Tuesday
+        xor     edx,edx
+        mov     ecx,7
+        div     ecx                     ; DL = the weekday
+f2A_wday:
+        mov     [ebp+F_EAX],dl
         jmp     i21_ok
 f2A_dflt:
         mov     word ptr [ebp+F_ECX],1980
@@ -2796,21 +2815,22 @@ clk_hunds   dd  0                       ; the hundredths the count started at
 ; The chip is given the date, and 40:6C the time of day 2Ch has: MS-DOS
 ; writes its clock driver the date and the time together, and the
 ; driver sets the BIOS's count, midnight flag and all (clk_setbios).
+;
+; ONLY A DAY THE MONTH HAS IS TAKEN, as DOS4SRC dos\time.asm's DODATE
+; takes it: February 29 in a leap year, no April 31.  Until 2026-12-13
+; any day 1-31 went to the chip, and February 30 was a date the clock
+; then held.  MS-DOS 6.22 measured
+; (WDY): the 810 days 1980-2099 that do not exist are refused, AL = FFh,
+; and the date stays as it was.
 ;=====================================================================
 fn2B:
         movzx   eax,word ptr [ebp+F_ECX]
-        cmp     eax,1980
-        jb      f2B_bad
         cmp     eax,2099
         ja      f2B_bad
-        mov     al,[ebp+F_EDX+1]        ; month
-        dec     al
-        cmp     al,12-1
-        ja      f2B_bad
-        mov     al,[ebp+F_EDX]          ; day
-        dec     al
-        cmp     al,31-1
-        ja      f2B_bad
+        mov     cx,ax
+        mov     dx,[ebp+F_EDX]
+        call    date_days               ; 1980 on, a day of the month
+        jc      f2B_bad
 
         ; RMFRAME: INT 1Ah/05h, CH=century CL=year DH=month DL=day, BCD
         movzx   eax,word ptr [ebp+F_ECX]
@@ -2970,6 +2990,90 @@ bin2bcd:                                ; EAX binary (0..99) -> AL BCD
         pop     edx
         pop     ecx
         ret
+
+;---------------------------------------------------------------------
+; date_days - CX = year, DH = month, DL = day -> EAX = the days from
+;             1980-01-01 to that date, CF clear.  CF set if the year is
+;             before 1980 or the month has no such day: February has 29
+;             in a leap year - every fourth, but a hundredth only when it
+;             is a four-hundredth too - and 28 in any other.  Every other
+;             register is kept.
+;---------------------------------------------------------------------
+date_days:
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        movzx   esi,dl                  ; ESI = the day
+        movzx   ebx,dh                  ; EBX = the month
+        movzx   ecx,cx                  ; ECX = the year
+        cmp     ecx,1980
+        jb      dd_bad
+        dec     ebx                     ; 0-11
+        cmp     ebx,12-1
+        ja      dd_bad
+
+        mov     eax,ecx
+        xor     edx,edx
+        div     dword ptr [dd_hundred]  ; EAX = the century, EDX = the rest
+        xor     edi,edi                 ; EDI = 1 in a leap year
+        test    cl,3
+        jnz     dd_common               ; not a fourth year
+        or      edx,edx
+        jnz     dd_leap                 ; a fourth year, not a hundredth
+        test    al,3
+        jnz     dd_common               ; a hundredth, not a four-hundredth
+dd_leap:
+        inc     edi
+dd_common:
+        movzx   eax,byte ptr [dd_mlen+ebx]
+        cmp     ebx,1
+        jne     dd_len
+        add     eax,edi                 ; February
+dd_len:
+        dec     esi                     ; day 1 is 0; day 0 is past the end
+        cmp     esi,eax
+        jae     dd_bad
+
+        ; the years before this one, from year 1: 365 days each and a
+        ; leap day every fourth, less the hundredths that are not
+        ; four-hundredths; less the same for 1979
+        dec     ecx                     ; ECX = the years before
+        mov     eax,ecx
+        xor     edx,edx
+        div     dword ptr [dd_hundred]  ; EAX = their hundredths
+        mov     edx,eax
+        shr     edx,2                   ; their four-hundredths
+        sub     edx,eax
+        mov     eax,ecx
+        shr     eax,2                   ; their fourths
+        add     edx,eax                 ; EDX = their leap days
+        imul    eax,ecx,365
+        add     eax,edx
+        sub     eax,1979*365 + 1979/4 - 1979/100 + 1979/400
+        movzx   edx,word ptr [dd_mbefore+ebx*2]
+        add     eax,edx                 ; + the months before
+        cmp     ebx,2
+        jb      dd_days
+        add     eax,edi                 ; + February 29, past February
+dd_days:
+        add     eax,esi                 ; + the days before in the month
+        clc
+        jmp     short dd_out
+dd_bad:
+        stc
+dd_out:
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+
+dd_hundred  dd  100
+dd_mlen     db  31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
+dd_mbefore  dw  0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334
 
 ;---------------------------------------------------------------------
 ; get_dosdate / get_dostime - current RTC reading, DOS-packed.
@@ -4496,6 +4600,9 @@ fn3D:
         and     al,3
         cmp     al,3
         je      f3D_deny                ; 3 is not a valid access mode
+        mov     al,[ebp+F_EAX]
+        call    om_badshare             ; nor 5 or 6 a sharing mode
+        jc      f3D_deny
         mov     esi,[ebp+F_EDX]         ; a file on a network drive is opened
         cmp     byte ptr [esi],0        ; by the redirector, not fat_search
         je      f3D_noname              ; (AL = the net drive); "" is 2 on
@@ -4704,6 +4811,34 @@ f3D_share:                              ; AX = ERR_SHARING already, and
 f3D_deny:                               ; access 3: "invalid access code",
         mov     ax,ERR_BADACCESS        ; 12, as MS-DOS 6.22 answers 3D7Fh
         jmp     i21_fail                ; (KERN3.TXT, measured; it was 5)
+
+;---------------------------------------------------------------------
+; om_badshare - AL = an open mode byte -> CF when its sharing is 5 or 6,
+;               which DOS has no meaning for.  0-4 are compatibility and
+;               the deny modes, and 7 is an FCB's, which SHARE.INC takes
+;               as compatibility (share_gom).  Every register kept.
+;
+; REFUSED WITH 12, "invalid access code", as DOS4SRC dos\open.asm
+; (Check_Access_AX) refuses a sharing past deny none.  Until 2026-12-13
+; 3Dh and 6Ch/716Ch let 5 and 6 through, and SHARE.INC's share_csi then
+; read share_cuca, a table of 15 words, at 15 to 20 - past its end, into
+; share_on and the bytes after it - so whether such an open was taken
+; beside another depended on what those bytes held (KDT.TXT Q3).
+;---------------------------------------------------------------------
+om_badshare:
+        push    eax
+        and     al,OM_SHARE
+        cmp     al,OM_DENYNONE
+        jbe     obs_ok                  ; 0-4
+        cmp     al,OM_NETFCB
+        je      obs_ok                  ; 7
+        pop     eax
+        stc
+        ret
+obs_ok:
+        pop     eax
+        clc
+        ret
 
 oc_long     dd  0                       ; srch_long and srch_llen, as
 oc_llen     dd  0                       ; open_core's search found them
@@ -11540,6 +11675,9 @@ fn716C:
         and     al,3
         cmp     al,3
         je      f6c_deny                ; 3 is no access mode
+        mov     al,[ebp+F_EBX]
+        call    om_badshare             ; 5 or 6 no sharing mode: 12,
+        jc      f3D_deny                ; as 3Dh answers them
         mov     eax,[ebp+F_EDX]
         mov     [f6c_dx],eax
 

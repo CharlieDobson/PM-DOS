@@ -42352,3 +42352,59 @@ owed" 0005 -> 0004), both because COMMAND.COM takes two more clusters
 of the test disk.  NLSTESTS: 9 rows matched.  VM: HD16.IMG (CMD.EXE and
 COMMAND.COM put in place, boot check clean), HD32.IMG and PMDOS.IMG;
 the old ones kept as .bak-20261213-0228.
+
+A SHARE'S TIMES IN THIS MACHINE'S ZONE; 2AH'S WEEKDAY; DENY MODES ON A
+SHARE; SHARING 5 AND 6 REFUSED (2026-12-13; C:\Temp\pmdos-c-apply\
+KDT.TXT)
+  - An SMB2 server gives every time in UTC, and SMBFS showed them so: a
+file saved at noon in Chicago was listed at 6 in the evening, and a
+date 5701h set was stored six hours off.  The zone is worked out once,
+at NET USE: the kernel sends the DOS clock with REDIR_MOUNT, SMBFS
+takes the server's clock from its NEGOTIATE answer and rounds the
+difference to the nearest offset a zone has.  Every time shown is moved
+by it, and every time given back moved again, so the two agree.  It
+stays the same until the next NET USE, across a change of summer time;
+set the clock first (SNTP before NET USE).  Over SMB1 the NT dialect's
+FIND gave UTC while every other SMB1 time is the server's local time;
+FIND's are moved to the server's local time now (ServerTimeZone), as
+Windows for Workgroups 3.11 shows them.  Listings, 5700h/5701h and a
+COPY's date checked both ways, native and in a WfW DOS box.
+  - Kernel: 2Ah's weekday was always 0, so COMMAND.COM's DATE said
+every day was a Sunday.  It is counted from the date (date_days).  2Bh
+in the kernel and in RMDOS takes only a day the month has: February 29
+in a leap year, no April 31.  Every day of 1980-2099 and the 810 that
+do not exist answer as on MS-DOS 6.22, native and in a WfW DOS box.
+  - A share is told the open's sharing mode now, and a create's
+attributes; until then every file on a share was open to everybody and
+3Ch's read-only file was a plain one.  The kernel and RMDOS pass the
+open mode, SMBFS gives it to SMB2 as ShareAccess and to SMB1 as
+OPEN_ANDX's AccessMode.  A refusal is answered as WfW 3.11 answers it:
+a deny-mode open fails with 5 (59h says 32); a compatibility open, 3Ch
+and 5Bh ask INT 24h with DI 20h, Retry or Fail.  All 144 cells where
+both opens have a deny mode match WfW and 6.22; SMB1 matches WfW in
+every cell; SMB2 gives "ok" in 33 of the 96 compatibility cells where
+WfW refuses, and is never stricter (KDT.TXT Q1).  PMDOS.SYS, RMDOS.SYS
+and SMBFS.SYS go together: an older SMBFS.SYS takes a deny-mode open
+for writing as one for reading.
+  - Kernel: 3Dh and 6Ch/716Ch took a sharing mode of 5 or 6, which DOS
+has no meaning for, and SHARE.INC then read its 15-word share_cuca
+table at 15 to 20, past its end, so such an open was allowed or
+refused by what the bytes after the table held.  Both are refused with
+12, "invalid access code", as DOS4SRC dos\open.asm refuses them
+(om_badshare); 7, an FCB's, is taken as compatibility, as before.
+SHARETST's new 17th check opens with sharing 4 and expects 12 for 5
+and 6 from 3Dh and 6Ch, with no INT 24h.
+  DELIVERED: PMDOS.SYS 206,940 (the same size), RMDOS.SYS 51,636 ->
+51,720 (13,560 bytes left under 65,280), SMBFS.SYS 104,700 -> 105,892,
+TESTS\SMBTEST.EXE 95,436 -> 95,824, TESTS\SHARETST.COM 1,844 -> 1,970.
+RMDOS.SYS, SMBFS.SYS and SMBTEST.EXE byte for byte the tested mirror's;
+PMDOS.SYS differs from it by om_badshare.  RUNTESTS -All -Update then
+-All: 134 x 7 matched both times; re-recorded: SHARETST on all seven
+rows (the 17th check, OK) and SFTSCAN on all seven (RMDOS's file table
+50h higher).  NLSTESTS: 9 rows matched.  The new SHARETST run on the
+old PMDOS.SYS fails its 17th check (3D52h opened).  VM: HD16.IMG
+(PMDOS.SYS, RMDOS.SYS, SMBFS.SYS, TESTS\SHARETST.COM and
+TESTS\SMBTEST.EXE put in place, boot check clean, SHARETST 0 failed),
+HD32.IMG, PMDOS.IMG and TESTS.IMG; the old ones kept as
+.bak-20261213-0314.  Not measured: a Windows 98 DOS box (its VM has no
+network card set up).

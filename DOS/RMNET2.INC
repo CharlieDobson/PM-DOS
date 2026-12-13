@@ -464,8 +464,9 @@ nsp_term:
 ; the server and fill the SFT: our signature in SFT_DEVPTR (so read and
 ; close know it is ours), the driver's handle in SFT_START, and the size,
 ; time and attribute the driver returned.  3Dh opens an existing file
-; (NR_SPARE 0); 3Ch/5Bh create or truncate it (NR_SPARE 1), which is the
-; only difference between the two on the wire.
+; (NR_SPARE 0); 3Ch/5Bh create or truncate it (NR_SPARE 1).  The SFT's
+; mode goes as it is - access and sharing, which the server keeps - and a
+; create's attributes with it (RMNET3.INC, n2_opath and n2o_why).
 ;
 ; A FILE OF 4GB OR MORE opens for reading only, with a size of FFFFFFFFh
 ; and the read-only bit the driver lists it with - for writing it is 5,
@@ -482,18 +483,18 @@ n2o_nocreate:                                   ; create only (RMNET3.INC)
         mov     word ptr [n2_sftptr],di
         mov     word ptr [n2_sftptr+2],es
         movzx   eax,word ptr es:[di+SFT_MODE]
-        and     eax,3
+        and     eax,73h                         ; access and sharing (REDIR.H)
         call    n2_reqzero
         mov     dword ptr [n2_req+NR_OP],REDIR_OPEN
-        mov     dword ptr [n2_req+NR_COUNT],eax         ; access
+        mov     dword ptr [n2_req+NR_COUNT],eax         ; the open mode
         movzx   eax,byte ptr [n2_crdisp]
         mov     dword ptr [n2_req+NR_SPARE],eax         ; disposition
-        call    n2_setpath                              ; the name, past "N:"
+        call    n2_opath                        ; the name, a create's attributes
         call    n2_pdapi
         jc      n2o_fail
         mov     ax,word ptr [n2_req+NR_STATUS]  ; the driver's DOS error: 80
         or      ax,ax                           ; for 5Bh's file that is
-        jnz     n2_fail                         ; there, 5 for a refusal
+        jnz     n2o_why                         ; there, 5 or 32 for a refusal
         les     di,dword ptr [n2_sftptr]
         cmp     dword ptr [n2_req+NR_SIZEHI],0
         jne     n2o_big                         ; 4GB or more (RMNET3.INC)

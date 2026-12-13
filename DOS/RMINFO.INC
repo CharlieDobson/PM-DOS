@@ -313,6 +313,7 @@ rwd_mon:
         pop     bx
         ret
 rwd_tab     db  0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4
+rd_mlen     db  31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
 
 fn2C:
         mov     ah,02h
@@ -390,7 +391,10 @@ f5a_pack:
 ;--- the chip again when it comes back.  Until 0.72 both were refused:
 ;--- they were written for a stay here of minutes, but Windows runs on
 ;--- this DOS for hours, and Control Panel and time programs set the
-;--- clock through it.  The ranges are the kernel's.
+;--- clock through it.  The ranges are the kernel's: a day the month has,
+;--- February 29 every fourth year (2000 among them, and no other
+;--- hundredth comes before 2099), as MS-DOS 6.22 refuses the rest
+;--- (measured, 2026-12-13).
 fn2B:
         mov     ax,[bp+F_CX]
         sub     ax,1980
@@ -400,9 +404,17 @@ fn2B:
         dec     ah                      ; month 1-12
         cmp     ah,12-1
         ja      f2T_bad
-        dec     al                      ; day 1-31
-        cmp     al,31-1
-        ja      f2T_bad
+        movzx   bx,ah
+        mov     ah,[rd_mlen + bx]       ; AH = the month's days
+        cmp     bl,1
+        jne     f2B_len
+        test    byte ptr [bp+F_CX],3
+        jnz     f2B_len
+        inc     ah                      ; February 29
+f2B_len:
+        dec     al                      ; day 1 to AH
+        cmp     al,ah
+        jae     f2T_bad
         mov     ax,[bp+F_CX]
         mov     bl,100
         div     bl                      ; AL = century, AH = year in it
