@@ -34,9 +34,14 @@
 ;   against any deny mode always does, both ways.  A compatibility
 ;   read of a READ-ONLY file counts as deny-write read, so that two
 ;   programs reading a read-only file in compat mode do not fight
-;   (GOM).  A conflict is a critical error, 0Dh, "Sharing violation",
-;   with Retry and Fail on offer: Retry judges again, anything else
-;   fails the open with error 20h.
+;   (GOM).  A conflict is refused with 32, "sharing violation", which
+;   the call answers as 5 and 59h keeps (INT21.INC, i21_fshare).  It is
+;   ASKED ABOUT FIRST ONLY WHEN THE NEW OPEN IS IN COMPATIBILITY MODE as
+;   the program gave it - an FCB's, 3Ch's, and a compatibility read of a
+;   read-only file among them: INT 24h with DI = 0Ch, general failure,
+;   and AH = 1Ch, Retry and Fail on offer, with 59h saying 32 meanwhile.
+;   Retry judges again; Fail is 5 with 59h 83.  An open in a deny mode
+;   is refused with no question.
 ;
 ;   LOCK.  5Ch locks a byte range on the file behind a handle.  It is
 ;   refused, error 21h, if it overlaps ANY lock on the same file,
@@ -47,8 +52,15 @@
 ;   READ AND WRITE.  A transfer that overlaps a lock is refused
 ;   unless the lock was taken through THIS handle BY THIS program -
 ;   which is SLE's rule, and is what lets a child lock a range on a
-;   handle it inherited and then use it.  The refusal is a critical
-;   error, 0Eh, "Lock violation", Retry or Fail; Fail is error 21h.
+;   handle it inherited and then use it.  The refusal is 33, "lock
+;   violation", which 3Fh and 40h answer as 5; asked about first only
+;   through a handle in compatibility mode, as an open is - DI = 0Ch,
+;   AH = 1Eh reading and 1Fh writing, 59h saying 33 meanwhile.
+;
+; THE CODES AND THE QUESTIONS ARE MS-DOS 6.22's with SHARE.EXE /L:20,
+; measured (SHR.TXT, 2026-12-13, probe SQ.C).  Until then every conflict
+; was asked about - 0Dh for an open, 0Eh for a transfer, AH = 18h - and
+; failed with 32 or 33 as they came.
 ;
 ; WHAT IS DELIBERATELY NOT HERE: the retry count and delay of 44h/0Bh
 ; (a wait for another process on a machine that runs one at a time),
@@ -78,16 +90,17 @@ LK_LEN          EQU     16
 ;               right after them.  CF set and AX = ERR_SHARING if not.
 ;               Everything but AX preserved.
 ;
-; A refusal goes to INT 24h first, as 0Dh with Retry and Fail on
-; offer.  Retry asks the table again, which on this machine changes
-; nothing unless a TSR closed something meanwhile - but it is what
-; DOS did and a handler that says Retry is not lying to.
+; A refusal of an open in compatibility mode goes to INT 24h first
+; (share_ask).  Retry asks the table again, which on this machine
+; changes nothing unless a TSR closed something meanwhile - but it is
+; what DOS did and a handler that says Retry is not lying to.
 ;=====================================================================
 share_check:
         cmp     byte ptr [share_on],0
         je      shc_ok
         pushad
         mov     [shc_attr],dl
+        mov     [shc_given],al          ; the question is the given mode's
         mov     byte ptr [shc_have],0
         call    share_gom               ; AL -> the mode as judged, and
         call    share_csi               ; kept in shc_new; EAX = its index
@@ -129,11 +142,16 @@ shc_ok:
         ret
 
 shc_conflict:
+        mov     al,[shc_given]
+        call    share_asks              ; a deny mode: no question
+        jnc     shc_refused
         mov     al,[cur_vol]
-        mov     edi,CERR_SHARING
+        mov     ah,CE_AREA_DIR
+        mov     dx,ERR_SHARING
         call    share_raise
         cmp     al,CERR_RETRY
         je      shc_again
+shc_refused:
         popad
         mov     ax,ERR_SHARING
         stc
@@ -216,8 +234,33 @@ scs_acc:
         ret
 
 ;---------------------------------------------------------------------
-; share_raise - a critical error.  AL = the volume, EDI = the code,
-;               -> AL = the handler's answer.  Preserves the rest.
+; share_asks - AL = an open mode byte -> CF when a refusal of an open in
+;              it, or of a transfer through a handle opened in it, is
+;              asked about first: compatibility mode, and an FCB's (7),
+;              which is compatibility mode too.  Every register kept.
+;---------------------------------------------------------------------
+share_asks:
+        push    eax
+        and     al,OM_SHARE
+        jz      sha_yes
+        cmp     al,OM_NETFCB
+        je      sha_yes
+        pop     eax
+        clc
+        ret
+sha_yes:
+        pop     eax
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; share_raise - the question for a refusal share_asks has one for.  AL =
+;               the volume, AH = what was being done (CE_AREA_DIR for an
+;               open, CE_AREA_DATA for a transfer and CE_WRITE with it for
+;               a write), DX = the code 59h says meanwhile, 32 or 33.  INT
+;               24h with DI = 0Ch, general failure, and Retry and Fail on
+;               offer, as MS-DOS 6.22 asks it (AH = 1Ch, 1Eh, 1Fh) -> AL =
+;               the handler's answer.  Preserves the rest.
 ;---------------------------------------------------------------------
 share_raise:
         push    ebx
@@ -226,7 +269,9 @@ share_raise:
         push    esi
         push    edi
         push    ebp
-        mov     ah,CE_FAIL_OK OR CE_RETRY_OK
+        mov     word ptr [crit_say],dx
+        or      ah,CE_FAIL_OK OR CE_RETRY_OK
+        mov     edi,CERR_GENERAL
         call    crit_raise
         pop     ebp
         pop     edi
@@ -377,9 +422,11 @@ sov_no:
 
 ;=====================================================================
 ; share_iochk - a read or a write is about to happen: ESI = the SFT
-;               entry, ECX = bytes, from SFT_POS.  CF and AX =
-;               ERR_LOCKVIOL if a lock somebody else holds is in the
-;               way.  Preserves the rest.
+;               entry, ECX = bytes, from SFT_POS, AL = CE_AREA_DATA, and
+;               CE_WRITE with it for a write.  CF and AX = ERR_LOCKVIOL
+;               if a lock somebody else holds is in the way - asked about
+;               first through a handle in compatibility mode (share_asks,
+;               share_raise).  Preserves the rest.
 ;
 ; "Somebody else" is SLE's rule: a lock is the caller's own when it
 ; was taken on this very handle by the program now running, and only
@@ -392,6 +439,7 @@ share_iochk:
         jecxz   sio_ok
         cmp     dword ptr [share_held],0
         je      sio_ok                  ; no lock anywhere: the usual case
+        mov     [sio_what],al
         pushad
         mov     eax,[esi+SFT_POS]
         mov     [shl_start],eax
@@ -424,13 +472,16 @@ sio_ok:
         clc
         ret
 sio_viol:
-        push    edi
+        mov     al,[esi+SFT_SHARE]
+        call    share_asks              ; a deny mode: no question
+        jnc     sio_refused
         mov     eax,[esi+SFT_DRIVE]      ; the file's volume, which is not
-        mov     edi,CERR_LOCK            ; necessarily the current one
+        mov     ah,[sio_what]            ; necessarily the current one
+        mov     dx,ERR_LOCKVIOL
         call    share_raise
-        pop     edi
         cmp     al,CERR_RETRY
         je      sio_again
+sio_refused:
         popad
         mov     ax,ERR_LOCKVIOL
         stc
@@ -582,7 +633,8 @@ shc_have    db  0                       ; ...has shc_new been set
 shc_new     db  0                       ; ...the new open's judged mode
 shl_op      db  0                       ; share_lock's function
 s2f_ours    db  0
-            db  0,0
+shc_given   db  0                       ; share_check's mode as given
+sio_what    db  0                       ; share_iochk's AL: read or write
 shc_word    dw  0                       ; the CUCA row for the new open
             dw  0
 shl_start   dd  0                       ; the range being locked, tested

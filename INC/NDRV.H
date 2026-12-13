@@ -33,6 +33,12 @@ typedef struct {
 
 #define CF( regs )   ((regs).flags & 1)
 
+/* a PM-DOS version as the kernel gives it a driver (NDS_PMVER) and a
+   program (21h/F100h's BX): major * 256 plus minor, so that a later
+   release is a larger number.  PM_VERSION( 0, 73 ) is 0x0049. */
+#define PM_VERSION( major, minor ) \
+    ( ( (uint32_t)(major) << 8 ) | (uint32_t)(minor) )
+
 /* THE DRIVER TABLE - what the D32 header's entry field names */
 #define NDT_SIGVAL   0x5652444EL         /* 'N','D','R','V' */
 #define NDT_VERSION  1
@@ -55,6 +61,9 @@ typedef struct {
    DOS program that goes resident has not ended. */
 #define ND_KFN       0xFFFF0000UL
 #define ND_ENDED     0xFFFF0001UL
+#define NDI_QUIET    0x54495551UL        /* nd_init's refusal with no word
+                                            from the kernel after it: the
+                                            driver has said why itself */
 #define NDT_DISKVER  2                   /* the version a disk driver's
                                             table carries */
 #define NDUF_MEMORY  0x01                /* a unit that is memory */
@@ -188,6 +197,14 @@ int   __cdecl      nds_needs( uint32_t version );
                                                 PM-DOS kernel" is said: ask
                                                 first in nd_init and refuse
                                                 on a 0.  INIT time only */
+/* int nds_pmneeds( uint32_t minimum, const char *name ): 1 if this
+   PM-DOS is at least 'minimum' (PM_VERSION); if not, or too old to say,
+   0 and "<name>: Incorrect PM-DOS version." is said - ask first in
+   nd_init and on a 0 return NDI_QUIET.  INIT time only.  It is
+   DRV\NDPMVER.ASM's, which a driver that calls it links behind
+   NDSTART.ASM, and THE DRIVER DECLARES IT ITSELF: a prototype added
+   here re-lays the data of every driver that includes this header, as
+   a typedef does (above), though none of them calls it. */
 int   __cdecl      nds_bus( REGS *regs );         /* AH = BUS_*; 1 if CF clear */
 int   __cdecl      nds_irqhook( uint32_t line );  /* nd_irq on it; 1 if hooked */
 int   __cdecl      nds_irqunhook( uint32_t line );

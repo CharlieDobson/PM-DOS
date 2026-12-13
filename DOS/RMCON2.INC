@@ -179,7 +179,7 @@ rd_inst     dw  OFFSET con_pend, 0, 4   ; con_pend to rd_carpos
             dw  OFFSET rd_charco, 0, 2
             dw  RL_BRKFLAG, 0, 1        ; (the low block's segment)
             dw  OFFSET rd_cerr, 0, 13   ; rd_cerr to rd_frss
-            dw  OFFSET rd_f59, 0, 2
+            dw  OFFSET rd_f59, 0, 3
             dw  OFFSET rd_c24loc, 0, 1
             dd  0                       ; the list's end
 IF (OFFSET rd_carpos - OFFSET con_pend) NE 3

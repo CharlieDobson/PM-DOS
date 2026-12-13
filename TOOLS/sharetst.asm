@@ -7,28 +7,41 @@
 ; box's chain.  Everything after it is INT 21h and would work from a
 ; native program too.
 ;
-; The expected answers are SHARE.EXE's, from its CUCA table:
+; The expected answers are SHARE.EXE's rules, from its CUCA table, with
+; the codes and the questions MS-DOS 6.22 gives with SHARE /L:20 (SQ.C
+; and this program run there, SHR.TXT 2026-12-13).  A refusal is 5 with
+; 59h saying 32 (20h) or 33 (21h), and INT 24h is asked first only for
+; an open in compatibility mode, or a transfer through a handle opened
+; in it - DI = 0Ch, and after the handler's Fail 59h says 83 (53h):
 ;
 ;   1  2Fh/1000h says installed
 ;   2  compat read, then compat read again: no conflict on one machine
-;   3  deny-write read while a compat read is open: SHARING VIOLATION,
-;      through INT 24h with DI = 0Dh, error 20h once the handler fails
+;   3  deny-write read while a compat read is open: refused, 5, 59h 20h,
+;      and no INT 24h - the new open is in a deny mode
 ;   4  deny-write read alone, then deny-none read beside it: allowed
-;   5  ...then deny-none WRITE beside them: refused (20h)
-;   6  3Ch on a file open deny-all: refused BEFORE it is truncated
+;   5  ...then deny-none WRITE beside them: refused, 5, 59h 20h, no
+;      INT 24h
+;   6  3Ch on a file open deny-all: refused BEFORE it is truncated, 5,
+;      through INT 24h with DI = 0Ch (3Ch is compatibility mode), 59h 53h
 ;   7  two deny-none read/write handles: lock 0-9 on the first
 ;   8  lock 5-14 on the second: LOCK VIOLATION, 21h, no INT 24h
 ;   9  lock 0-9 on the first again: 21h - own locks count too
-;  10  read 0-3 through the second: 21h, via INT 24h with DI = 0Eh
+;  10  read 0-3 through the second: refused, 5, 59h 21h, and no INT 24h
+;      - the handle is deny none
 ;  11  read 0-3 through the first: fine, it is its own lock
 ;  12  read 10-13 through the second: fine, past the lock
 ;  13  unlock 0-9 on the first, then read 0-3 through the second: fine
 ;  14  unlock it again: 21h - nothing to unlock
 ;  15  SHARE=20: twenty locks, and the twenty-first is 24h
 ;  16  close the handle: every lock goes, and a lock fits again
-;  17  deny none (sharing 4) opens; sharing 5 and 6 are no sharing mode:
-;      3Dh and 6Ch refuse them with 0Ch, "invalid access code", and no
-;      INT 24h (DOS4SRC dos\open.asm, Check_Access_AX)
+;  17  deny none (sharing 4) opens; sharing 5, 6 and 7 are no sharing
+;      mode a program may ask for: 3Dh and 6Ch refuse them with 0Ch,
+;      "invalid access code", and no INT 24h (DOS4SRC dos\open.asm,
+;      Check_Access_AX; 7 is an FCB's)
+;
+; Until 2026-12-13 3, 5, 6 and 10 expected 20h or 21h through INT 24h
+; (0Dh, 0Eh), which this kernel gave and 6.22 does not; 17 did not ask
+; about 7, which this kernel opened as compatibility mode.
 ;
 ; With SHARE=OFF in CONFIG.SYS the first check says "not installed"
 ; and the rest are skipped: there is nothing left to test.
@@ -105,10 +118,13 @@ t3:
         mov     byte ptr [crit_code],0FFh
         mov     al,20h                  ; deny-write read
         call    openf
+        call    why
         jnc     t3_bad                  ; it opened: wrong
-        cmp     ax,20h
+        cmp     ax,5
         jne     t3_bad
-        cmp     byte ptr [crit_code],0Dh
+        cmp     word ptr [got_59],20h
+        jne     t3_bad
+        cmp     byte ptr [crit_code],0FFh       ; a deny mode: no INT 24h
         jne     t3_bad
         call    ok
         jmp     short t3_done
@@ -143,10 +159,13 @@ t5:
         mov     byte ptr [crit_code],0FFh
         mov     al,41h                  ; deny-none write
         call    openf
+        call    why
         jnc     t5_bad
-        cmp     ax,20h
+        cmp     ax,5
         jne     t5_bad
-        cmp     byte ptr [crit_code],0Dh
+        cmp     word ptr [got_59],20h
+        jne     t5_bad
+        cmp     byte ptr [crit_code],0FFh
         jne     t5_bad
         call    ok
         jmp     short t5_done
@@ -171,8 +190,13 @@ t5_done:
         xor     cx,cx
         mov     ah,3Ch
         int     21h
+        call    why
         jnc     t6_bad
-        cmp     ax,20h
+        cmp     ax,5
+        jne     t6_bad
+        cmp     byte ptr [crit_code],0Ch        ; asked: 3Ch is compat mode
+        jne     t6_bad
+        cmp     word ptr [got_59],53h           ; and the handler said Fail
         jne     t6_bad
         ; and the file is still 64 bytes long
         mov     bx,[h1]
@@ -258,10 +282,13 @@ t10:
         mov     bx,[h2]
         xor     dx,dx
         call    readat
+        call    why
         jnc     t10_bad
-        cmp     ax,21h
+        cmp     ax,5
         jne     t10_bad
-        cmp     byte ptr [crit_code],0Eh
+        cmp     word ptr [got_59],21h
+        jne     t10_bad
+        cmp     byte ptr [crit_code],0FFh       ; deny none: no INT 24h
         jne     t10_bad
         call    ok
         jmp     short t11
@@ -404,12 +431,18 @@ t16_done:
         jnc     t17_open
         cmp     ax,0Ch
         jne     t17_bad
-        mov     ax,6C00h                ; 6Ch, sharing 5, open if there
-        mov     bx,0052h
-        xor     cx,cx
-        mov     dx,0001h
-        mov     si,OFFSET fname
-        int     21h
+        mov     al,72h                  ; sharing 7, an FCB's
+        call    openf
+        jnc     t17_open
+        cmp     ax,0Ch
+        jne     t17_bad
+        mov     bx,0052h                ; 6Ch, sharing 5, open if there
+        call    xopenf
+        jnc     t17_open
+        cmp     ax,0Ch
+        jne     t17_bad
+        mov     bx,0072h                ; ...and sharing 7
+        call    xopenf
         jnc     t17_open
         cmp     ax,0Ch
         jne     t17_bad
@@ -460,6 +493,36 @@ closef:
         int     21h
         ret
 
+; xopenf - BX = the mode: 6Ch, open the file if it is there -> AX =
+;          handle, CF and AX = error
+xopenf:
+        mov     ax,6C00h
+        xor     cx,cx
+        mov     dx,0001h
+        mov     si,OFFSET fname
+        int     21h
+        ret
+
+; why - right after a call that should have failed: [got_59] = what 59h
+;       says of it, 0FFFFh if it worked.  AX and CF as the call left
+;       them; every other register kept (59h takes most of them).
+why:
+        mov     word ptr [got_59],0FFFFh
+        jnc     why_out
+        pusha
+        push    ds
+        push    es
+        mov     ah,59h
+        xor     bx,bx
+        int     21h
+        pop     es
+        pop     ds
+        mov     [got_59],ax
+        popa
+        stc
+why_out:
+        ret
+
 ; lockr/unlockr - BX = handle, DX = the first byte (below 64K), DI = how
 ;               many.  CF and AX on a refusal.
 lockr:
@@ -503,6 +566,14 @@ say_ax:
         call    puts
         mov     al,[crit_code]
         call    put2
+        cmp     word ptr [got_59],0FFFFh        ; 59h was asked (why)
+        je      sa_end
+        mov     dx,OFFSET msg_59
+        call    puts
+        mov     ax,[got_59]
+        call    put4
+        mov     word ptr [got_59],0FFFFh
+sa_end:
         call    crlf
         pop     dx
         ret
@@ -531,6 +602,7 @@ bad:
 
 failures    db  0
 crit_code   db  0FFh
+got_59      dw  0FFFFh                  ; 59h's code after a refusal (why)
 h1          dw  0
 h2          dw  0
 fname       db  'C:\SHARETMP.$$$',0
@@ -541,25 +613,26 @@ msg_hi      db  13,10,'SHARETST - file sharing and record locking',13,10
             db  '-------------------------------------------',13,10,'$'
 msg_t1      db  '2Fh/1000h installed?          $'
 msg_t2      db  'compat read, twice            $'
-msg_t3      db  'deny-write beside compat: 20h $'
+msg_t3      db  'deny-write beside compat: 5   $'
 msg_t4      db  'deny-write + deny-none read   $'
-msg_t5      db  '...+ deny-none write: 20h     $'
-msg_t6      db  '3Ch on a deny-all file: 20h   $'
+msg_t5      db  '...+ deny-none write: 5       $'
+msg_t6      db  '3Ch on a deny-all file: 5     $'
 msg_t7      db  'two r/w handles, lock 0-9     $'
 msg_t8      db  'lock 5-14 on the other: 21h   $'
 msg_t9      db  'lock 0-9 again, same one: 21h $'
-msg_t10     db  'read 0-3 on the other: 21h    $'
+msg_t10     db  'read 0-3 on the other: 5      $'
 msg_t11     db  'read 0-3 on the locker        $'
 msg_t12     db  'read 10-13 on the other       $'
 msg_t13     db  'unlock, then read on the other$'
 msg_t14     db  'unlock again: 21h             $'
 msg_t15     db  'twenty locks, then 24h        $'
 msg_t16     db  'close frees them all          $'
-msg_t17     db  'sharing 5 and 6: 0Ch          $'
+msg_t17     db  'sharing 5, 6 and 7: 0Ch       $'
 msg_ok      db  'OK',13,10,'$'
 msg_bad     db  'FAILED',13,10,'$'
 msg_ax      db  '    AX=$'
 msg_crit    db  ' INT 24h code=$'
+msg_59      db  ' 59h=$'
 msg_noshare db  'not installed (SHARE=OFF?) - nothing to test',13,10,'$'
 msg_nofile  db  'cannot create C:\SHARETMP.$$$',13,10,'$'
 msg_done    db  13,10,'SHARETST done, $'

@@ -357,6 +357,13 @@ NDUF_MEMORY     EQU     01h             ; one block of memory, for life
 ;                   random seed's noise (TLS).  While Windows runs (the
 ;                   bridge) the part within the tick is only as good as
 ;                   Windows leaves the timer.  Since NDS_VERSION 8
+;   NDS_PMVER       -> EAX = this PM-DOS's own version, the major in AH
+;                   and the minor in AL, as 21h/F100h gives it a program
+;                   in BX; the rest of EAX 0.  Not the version 30h says,
+;                   which SETVER and COMPAT change.  Any time.  For a
+;                   driver that needs what a release brought (ND_PMNEEDS
+;                   below, nds_pmneeds in C).  Since NDS_VERSION 9: a
+;                   kernel without it is 0.72 or older
 ;---------------------------------------------------------------------
 NDS_VER         EQU     0
 NDS_ALLOC       EQU     4
@@ -376,10 +383,41 @@ NDS_FLAGCALL    EQU     56
 NDS_FPUEMU      EQU     60
 NDS_READFILE    EQU     64
 NDS_CLOCK       EQU     68
-NDS_LEN         EQU     72
+NDS_PMVER       EQU     72
+NDS_LEN         EQU     76
 
-NDS_VERSION     EQU     8               ; 8: NDS_TICKS goes on past midnight,
-                                        ; NDS_CLOCK, EDX at CALL, ND_ENDED
+NDS_VERSION     EQU     9               ; 8: NDS_TICKS goes on past midnight,
+                                        ; NDS_CLOCK, EDX at CALL, ND_ENDED;
+                                        ; 9: NDS_PMVER
+
+;---------------------------------------------------------------------
+; ND_PMNEEDS major, minor, said - an assembly driver's INIT, ESI the
+; services, refusing a PM-DOS older than it needs: CF clear on one at
+; least major.minor (NDS_PMVER's major * 256 plus minor: 0.73 is 0049h);
+; CF set on an older one - or one too old to say, before NDS_VERSION 9 -
+; with the line at 'said' printed, which is the driver's "NAME:
+; Incorrect PM-DOS version.",13,10,0.  INIT then refuses with EAX =
+; NDI_QUIET, so that the line is all that is said.
+; The first thing INIT does, before it takes a block or hooks anything.
+; Every register but EAX kept.  A C driver links DRV\NDPMVER.ASM and
+; calls nds_pmneeds instead (NDRV.H).
+;---------------------------------------------------------------------
+ND_PMNEEDS      MACRO   major, minor, said
+        LOCAL   ndp_old, ndp_out
+        cmp     word ptr [esi+NDS_VER],9        ; NDS_VERSION 9 brought it
+        jb      ndp_old
+        call    dword ptr [esi+NDS_PMVER]       ; -> EAX
+        cmp     eax,((major) SHL 8) OR (minor)
+        jae     ndp_out                         ; (CF clear)
+ndp_old:
+        push    esi
+        mov     eax,esi
+        mov     esi,OFFSET said
+        call    dword ptr [eax+NDS_PRINT]
+        pop     esi
+        stc
+ndp_out:
+                ENDM
 
 ;---------------------------------------------------------------------
 ; THE KERNEL'S ROW for a loaded driver - EDI at INIT and CALL, and what

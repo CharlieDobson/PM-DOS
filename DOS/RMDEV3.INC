@@ -241,7 +241,8 @@ rcc_attr:
         mov     ah,97h                  ; on: Abort and Retry
 rcc_ask:
         call    rcr_given
-        mov     word ptr [rd_f59],010Dh         ; unknown, unknown
+        mov     word ptr [rd_f59],010Dh         ; unknown, unknown, and
+        mov     byte ptr [rd_f59+2],04h         ; abort
         ret
 
 rcc_dev     dd  -1                      ; the header rd_ccrit shows: a
@@ -273,7 +274,10 @@ f36_bdrv:
 rcr_note:
         push    ax
         movzx   ax,byte ptr [rd_xcode]
+        cmp     al,20h                  ; a redirector's own code, given as
+        jae     rcn_own                 ; it is (n2o_why): 59h says it so
         add     ax,ERR_WRPROT
+rcn_own:
         mov     [rd_lasterr],ax
         mov     al,2                    ; a block device
         test    byte ptr [cr24_ah],80h
@@ -424,6 +428,7 @@ f59_f24:
         jne     f59_out
         mov     cx,word ptr [rd_f59]    ; CL the class, CH the locus
         mov     bh,cl
+        mov     bl,byte ptr [rd_f59+2]  ; and the action
 f59_out:
         mov     [bp+F_BX],bx
         mov     byte ptr [bp+F_CX+1],ch
@@ -462,7 +467,7 @@ rd_errtab:
         db  29,            05h, 04h, 0FFh
         db  30,            05h, 04h, 0FFh
         db  31,            0Dh, 04h, 0FFh
-        db  32,            0Ah, 02h, 0FFh
+        db  32,            0Ah, 02h, 03h   ; a redirector's: no SHARE here
         db  33,            0Ah, 02h, 0FFh
         db  34,            0Bh, 07h, 0FFh
         db  35,            07h, 04h, 01h

@@ -1412,6 +1412,13 @@ fcb_bbad:
 ;   fcb_createx  ESI -> path, ECX = attributes, [create_new] set
 ;   both -> AX = index, ESI = the entry, or CF with AX = error
 ;
+; THE ERROR KEEPS ITS CF.  Until 2026-12-13 the CMP that asks whether it
+; was "too many open files" was the last thing before the return, and
+; it clears CF for every code above 4: an FCB open or create refused
+; with 5 (a directory, an image in use) or 32 (a file another program
+; holds in a deny mode) came back AL = 0, the FCB stamped with the code
+; as its table index (SHR.TXT).
+;
 ; EVERY DOOR INTO THE TABLE NEEDS THIS, not just the re-open.  The
 ; first version had the eviction inside fcb_bind alone, on the
 ; reasoning that recycling is what a stale FCB needs - and the
@@ -1428,7 +1435,12 @@ fcb_openx:
         call    open_core                                      ; every FCB open
         jnc     fcb_oxout
         cmp     ax,ERR_NOHANDLES
-        jne     fcb_oxout
+        je      fcb_oxevict
+fcb_oxfail:
+        mov     byte ptr [oc_fcb],0
+        stc                             ; the CMP took it away
+        ret
+fcb_oxevict:
         call    fcb_evict
         jc      fcb_oxfull
         mov     esi,[fq_opath]
@@ -1450,7 +1462,7 @@ fcb_createx:
         call    create_core
         jnc     fcb_cxout
         cmp     ax,ERR_NOHANDLES
-        jne     fcb_cxout
+        jne     fcb_oxfail              ; (oc_fcb is 0 already)
         call    fcb_evict
         jc      fcb_oxfull
         mov     esi,[fq_opath]

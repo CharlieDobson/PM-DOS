@@ -42500,3 +42500,71 @@ COMMAND.COM too: QEMU's BIOS writes the clock chip one field at a time
 (CMD.TXT Q5).  The clock keeps whole seconds, so set hundredths read
 back as .50 (Q6).  CMD.EXE takes words after a date or time; COMMAND.COM
 refuses them (Q7).
+
+SHARING ANSWERED AS MS-DOS 6.22 AND WfW ANSWER IT; SHARING 7 REFUSED;
+COMPATIBILITY MODE ON SMB2; SMBFS.SYS NEEDS 0.73 (2026-12-13;
+C:\Temp\pmdos-c-apply\SHR.TXT)
+  - On a local disk every sharing or lock conflict went to INT 24h
+(DI 0Dh for an open, 0Eh for a read or write) and the call then failed
+with 32 or 33.  MS-DOS 6.22 with SHARE, measured, asks only when the
+new open is in compatibility mode (an FCB's, 3Ch's, a compatibility
+read of a read-only file) or a transfer goes through a handle opened in
+it: DI 0Ch, AH 1Ch, 1Eh or 1Fh, 59h saying 32 or 33 meanwhile.  A
+deny-mode refusal is not asked about.  The call answers 5 and 59h keeps
+32 or 33 at 0Ah/2/2; after a Fail, 83 at 0Dh/4/1.  5Ch still answers
+33.  PM-DOS does the same now (share_asks, i21_fshare), line for line
+with 6.22's answers (Charlie: match 6.22's codes and prompts).
+  - On a share, 59h said 51 inside the handler, 83 at 5/4/2 after a
+Fail and locus 2 for a refusal.  Windows for Workgroups' redirector
+says 32 at 0Ah/2/3 for all three, 83 at 0Ah/2/3 after a Fail; the
+kernel and RMDOS say it so now (crit_say, crit_f59's action byte).
+  - FCB.INC: a refused FCB open or create came back AL = 0, "opened":
+the CMP that asks about "too many open files" cleared CF for every
+code above 4.  It fails with AL = FFh now.
+  - Sharing 7 (an FCB's) from a program, 3D70h-3D72h and 6Ch with BL
+70h-72h, was opened as compatibility mode; 6.22 and WfW refuse it with
+12, and so does om_badshare now.  RMDOS's 3Dh and 6Ch never looked at
+the mode: under WfW on PM-DOS 3D03h and 3D50h-3D72h opened.  Access 3
+and sharing 5-7 are 12 there too (rd_okmode).
+  - SMB2 has no compatibility mode and SMBFS sends one as deny none, so
+the server let this machine's programs have a file in compatibility
+mode beside a deny mode.  SMBFS now judges an SMB2 open against this
+machine's own opens of the same file on the same share first, by
+SHARE's rules (clash_here; the rules as logic agree with SHARE's table
+in all 225 cells).  The server still judges every open, and other
+machines' alone.  SMB2's 96 compatibility cells now equal 6.22's (63
+before) and 74 equal WfW's against the test peer; SMB1 still equals
+WfW's in all 240.
+  - SMBFS.SYS says "SMBFS: Incorrect PM-DOS version." and does not load
+on a PM-DOS older than 0.73 (Charlie).  The minimum is one constant in
+SMBFS.C, SMBFS_NEEDS_PMDOS.  The version is the kernel's own, from a
+new driver service, NDS_PMVER (NDS_VERSION 8 -> 9), never 30h's.  For
+other drivers: nds_pmneeds( PM_VERSION( 0, 73 ), "NAME" ) in C
+(DRV\NDPMVER.ASM, linked behind NDSTART.ASM) and ND_PMNEEDS in
+assembly (NDRV.INC); a refusal returns NDI_QUIET, so the one line is
+all that is said.  Measured: loads on 0.73; refused on 0.72 and when
+0.74 is asked of 0.73; MEM and MEM /D the same with four refused loads
+as without.
+  - SHARETST now expects 6.22's measured answers: checks 3, 5 and 10
+are 5 with no INT 24h, 6 is 5 through INT 24h DI 0Ch, 17 asks sharing
+7 too.  The old SHARETST failed 3, 5, 6 and 10 on real 6.22; the new
+one passes all 17 there.
+  DELIVERED: PMDOS.SYS 206,940 -> 206,944, RMDOS.SYS 51,720 -> 51,782
+(13,498 bytes left under 65,280), SMBFS.SYS 105,892 -> 106,604,
+TESTS\SHARETST.COM 1,970 -> 2,104; all four byte for byte the tested
+mirror's.  RUNTESTS -All -Update then -All: 134 x 7 matched both
+times; re-recorded on all seven rows: SHARETST (the new labels, every
+check OK), RMTEST (36h free space 6879 -> 6878: SHARETST.COM takes one
+more cluster), SFTSCAN (names in RMDOS moved with its code); CACHETST
+on the six rows with a cache (a write is owed 4 -> 5: its one-cluster
+scratch file now lands across two 4K cache elements, the disk's layout
+and not the cache).  NLSTESTS: 9 rows matched.  VM: HD16.IMG
+(PMDOS.SYS, RMDOS.SYS, SMBFS.SYS and TESTS\SHARETST.COM put in place,
+boot check clean), HD32.IMG, PMDOS.IMG and TESTS.IMG; the old ones
+kept as .bak-20261213-1255.
+  Open (SHR.TXT section 9): an FCB open on a share fails, and RMDOS has
+no FCB file calls; locks on a share are not enforced against this
+machine's other handles; RMDOS has no sharing on a local disk; 22 SMB2
+cells give 6.22's answer where the test peer's WfW differs; a 0.72
+SMBFS.SYS on 0.73 opens sharing-mode opens read-only (SETUP copies all
+three files together).

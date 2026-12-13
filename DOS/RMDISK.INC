@@ -839,7 +839,8 @@ ENDIF
 ;=====================================================================
 rd_crit:
         mov     word ptr [rd_f59],010Dh         ; 59h after a Fail: 83, class
-        mov     byte ptr [rcr_isnet],0          ; and locus unknown (fn59)
+        mov     byte ptr [rd_f59+2],04h         ; and locus unknown, action
+        mov     byte ptr [rcr_isnet],0          ; abort (fn59)
 rcr_may:
         cmp     byte ptr [rd_noi24],0
         jne     rcr_quiet

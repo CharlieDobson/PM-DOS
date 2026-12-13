@@ -1208,6 +1208,8 @@ cal_out:
 crit_raise:
         cmp     byte ptr [crit_busy],0
         je      cr_go
+        mov     word ptr [crit_say],0       ; asked of nobody, said nowhere
+        mov     byte ptr [crit_sayn],0
         inc     dword ptr [crit_nfail]
         mov     byte ptr [crit_failed],1        ; 59h: 83 (i21_fail)
         mov     al,CERR_FAIL
@@ -1231,11 +1233,25 @@ cr_go:
         ; 05h/04h/4 for a printer or a serial port that refuses - and
         ; after the Ignore, still.  A Fail makes it 83 as before
         ; (i21_fail).  59h kept what came before until 2026-12-09.
+        ;
+        ; UNLESS THE ASKER SAYS WHICH (crit_say, crit_sayn - one question's
+        ; worth, cleared here): a sharing or lock violation is asked as
+        ; 0Ch, general failure, with 59h saying 32 or 33 at a disk's locus
+        ; (SHARE.INC), and on a share as 20h, with 59h saying 32 at the
+        ; network's (NETFS.INC, net_share) - MS-DOS 6.22 and Windows for
+        ; Workgroups 3.11 measured (SHR.TXT, 2026-12-13).
         push    eax
         movzx   eax,di
         add     eax,ERR_WRPROT
+        cmp     word ptr [crit_say],0
+        je      cr_code
+        mov     ax,word ptr [crit_say]
+        mov     word ptr [crit_say],0
+cr_code:
         mov     word ptr [last_err],ax
-        mov     byte ptr [err_onnet],0
+        mov     al,[crit_sayn]
+        mov     byte ptr [err_onnet],al
+        mov     byte ptr [crit_sayn],0
         pop     eax
         mov     byte ptr [crit_loc],2
         test    ah,CE_CHARDEV
@@ -1246,6 +1262,7 @@ cr_loc:
                                         ; unknown, locus unknown - a disk's
                                         ; and a device's (err_classify); the
                                         ; network's says its own (net_crit)
+        mov     byte ptr [crit_f59+2],04h       ; and action 4, abort
         ; The DOS-visible half of the same fact.  It sits one byte
         ; below the InDOS flag because that is where a great deal of
         ; TSR code looks for it - having asked 34h for InDOS and then
@@ -1375,8 +1392,13 @@ crit_resp   db  CERR_FAIL
 crit_allow  db  0                       ; AH, the answers it may have (in
                                         ; what was a byte of padding)
 crit_failed db  0                       ; Fail answered in this INT 21h
-crit_f59    db  0Dh, 01h                ; 59h's class and locus for 83, "fail
-                                        ; on INT 24h": the failed error's
+crit_f59    db  0Dh, 01h, 04h           ; 59h's class, locus and action for
+                                        ; 83, "fail on INT 24h": the failed
+                                        ; error's (the action since SHR)
+crit_sayn   db  0                       ; the next question is a share's: 59h
+                                        ; at the network's locus (crit_raise)
+crit_say    dw  0                       ; the code 59h says during the next
+                                        ; question, 0 for INT 24h's plus 19
 crit_dropwr db  0                       ; a medium that took no write, Fail
                                         ; answered: its BIOS unit + 1, for
                                         ; crit_letgo (crit_wrfail)

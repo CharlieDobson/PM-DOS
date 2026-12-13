@@ -291,7 +291,8 @@ net_critdi:
         cmp     al,CERR_FAIL
         jne     nct_out
         mov     word ptr [crit_f59],0205h       ; 59h's class and locus for
-nct_out:                                        ; the 83 (err_classify)
+        mov     byte ptr [crit_f59+2],04h       ; the 83 (err_classify), and
+nct_out:                                        ; its action
         ret
 
 ;---------------------------------------------------------------------
@@ -309,6 +310,12 @@ nct_out:                                        ; the 83 (err_classify)
 ; 83.  Until 2026-12-13 the sharing never reached the server, and every
 ; open of a file somebody else had was taken.  An FCB's sharing (7) is
 ; asked about as compatibility mode is, which is what SHARE takes it as.
+;
+; AND 59h SAYS IT AS THAT REDIRECTOR DOES (SHR.TXT, measured 2026-12-13):
+; 32, class 0Ah, action 2, locus 3 - the network's - for the refusal and
+; inside the handler; after a Fail 83, with the same class, action and
+; locus.  It said 51 (20h plus 19), class 0Dh, inside the handler, 83 at
+; class 5, locus 2 after the Fail, and locus 2 for the refusal (KDT).
 ;---------------------------------------------------------------------
 net_share:
         cmp     ax,ERR_SHARING
@@ -324,7 +331,11 @@ nsh_ask:
         push    eax
         mov     ah,CE_FAIL_OK OR CE_RETRY_OK
         mov     edi,ERR_SHARING                 ; DI as Microsoft's gives it
+        mov     word ptr [crit_say],ERR_SHARING ; and 59h meanwhile: 32, a
+        mov     byte ptr [crit_sayn],1          ; share's (crit_raise)
         call    net_critdi                      ; -> AL = the answer
+        mov     word ptr [crit_f59],030Ah       ; 83's: the sharing's own
+        mov     byte ptr [crit_f59+2],02h       ; (used after a Fail only)
         mov     dl,al
         pop     eax                             ; AL = the drive again
         pop     edi

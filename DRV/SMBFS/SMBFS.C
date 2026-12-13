@@ -35,9 +35,15 @@ void __cdecl fib_init( uint32_t stacktop, void ( *entry )( void ) );
 void __cdecl fib_enter( void );
 void __cdecl fib_yield( void );
 
-/* NDSTART.ASM: 1 if the kernel's services are at least that NDS_VERSION;
-   if not, 0, with "SMBFS.SYS needs a newer PM-DOS kernel" said */
-int __cdecl nds_needs( uint32_t version );
+/* THE OLDEST PM-DOS THIS DRIVER RUNS ON, raised when a revision of it
+   comes to need what a later release brought.  0.73: the kernel and
+   RMDOS send an open's sharing with its access (REDIR.H), and answer a
+   sharing refusal - the server's and clash_here's - as MS-DOS does
+   (SHR.TXT).  On an older one SMBFS.SYS says "SMBFS: Incorrect PM-DOS
+   version." and does not load (nds_pmneeds, DRV\NDPMVER.ASM).  0.73
+   has NDS_VERSION 8's count, which DRVSOCK.C times every wait by. */
+#define SMBFS_NEEDS_PMDOS PM_VERSION( 0, 73 )
+int __cdecl nds_pmneeds( uint32_t minimum, const char *name );     /* NDRV.H */
 
 /* ---- limits ---- */
 #define NET_DRIVES     26          /* = LASTDRIVE, A: to Z: */
@@ -175,6 +181,7 @@ typedef struct {
         int       used;
         int       bridged;         /* opened through the bridge, while parked */
         unsigned  mode;            /* DOS's open mode: access and sharing */
+        unsigned  attr;            /* the file's attributes (clash_here) */
         unsigned  gen;             /* fh is from when nc->gen was this */
         smb2_fh   fh;
         char      path[260];       /* to open it again after a reconnect */
@@ -1624,6 +1631,100 @@ static uint32_t open_why( session *s, const char *path, int creates )
     return name_why( s, path, creates ? E_ACCESS : E_NOFILE, E_ACCESS, E_ACCESS );
 }
 
+/* -------------------------------------------------------------------
+   SHARING AMONG THIS MACHINE'S OWN OPENS, ON SMB2 (2026-12-13).  SMB2
+   has no compatibility mode, and SMB2.C sends one as deny none
+   (dos_share), so the server let this machine's programs have a file in
+   compatibility mode beside a deny mode, both ways - which MS-DOS 6.22
+   refuses on a disk and Windows for Workgroups on a share (KDT.TXT Q1).
+   So an open on SMB2 is first judged here against this machine's other
+   opens of the same file - by any drive letter given the same share - by
+   SHARE's rules (DOS4SRC cmd\share; the kernel's share_check, SHARE.INC):
+   two in compatibility mode never clash on one machine, one in
+   compatibility mode and one in a deny mode always do, two in deny modes
+   do when one denies what the other does, and an FCB's open and a
+   compatibility open of a read-only file are judged as the kernel judges
+   them (share_gom).  A clash is 32, as the server says one, and the
+   kernel and RMDOS answer it as for the server's (INT 24h for an open in
+   compatibility mode).  The server still judges every open as it did,
+   and other machines' opens are the server's alone.  SMB1 sends
+   compatibility mode as it is, and the server judges it as Microsoft's
+   redirector has it judged, so SMB1 is left as it is.  A file named once
+   by its long name and once by its 8.3 alias is two names here: those
+   two opens are the server's to judge.
+   ------------------------------------------------------------------- */
+
+/* the sharing (bits 4-6) of an open mode */
+#define OM_SHARE(m)  ( ( (m) >> 4 ) & 7U )
+
+/* an open mode as SHARE judges it (share_gom): an FCB's (7) is
+   compatibility mode, and a compatibility open of a read-only file is
+   deny write, reading */
+static unsigned int judged( unsigned int mode, unsigned int attr )
+{
+    unsigned int sharing = OM_SHARE( mode );
+
+    if ( sharing == 7 ) sharing = 0;
+    if ( sharing == 0 && ( attr & ATTR_READONLY ) != 0 ) return 0x20U;
+    return ( sharing << 4 ) | ( mode & 3U );
+}
+
+/* what an open does (its access), and what it keeps others from doing
+   (deny all and deny read keep readers out, deny all and deny write
+   keep writers out) */
+static int om_reads( unsigned int mode )  { return ( mode & 3U ) != 1; }
+static int om_writes( unsigned int mode ) { return ( mode & 3U ) != 0; }
+static int om_nreaders( unsigned int mode )
+{
+    return OM_SHARE( mode ) == 1 || OM_SHARE( mode ) == 3;
+}
+static int om_nwriters( unsigned int mode )
+{
+    return OM_SHARE( mode ) == 1 || OM_SHARE( mode ) == 2;
+}
+
+/* 1 if two judged modes may not both have the file: SHARE's table
+   (share_cuca) as a rule, the same answer in all 225 cells */
+static int modes_clash( unsigned int one, unsigned int other )
+{
+    unsigned int share_one = OM_SHARE( one ), share_other = OM_SHARE( other );
+
+    if ( share_one == 0 || share_other == 0 ) return share_one != share_other;
+    if ( om_nreaders( one ) && om_reads( other ) )  return 1;
+    if ( om_nwriters( one ) && om_writes( other ) ) return 1;
+    if ( om_nreaders( other ) && om_reads( one ) )  return 1;
+    return om_nwriters( other ) && om_writes( one );
+}
+
+/* do two drives name the same share of the same server?  As do_mount_as
+   matches a server: by its address, or by its name for NetBEUI */
+static int same_place( const session *one, const session *other )
+{
+    if ( !same_text( one->share, other->share ) ) return 0;
+    if ( one->nc == other->nc ) return 1;
+    if ( one->nc->ip != other->nc->ip ) return 0;
+    return one->nc->ip != 0 || same_text( one->nc->server, other->nc->server );
+}
+
+/* 1 if an open of 'path' on asking's share in 'mode' clashes with one of
+   this machine's own opens of it */
+static int clash_here( const session *asking, const char *path, unsigned int mode )
+{
+    int d, k;
+
+    for ( d = 0; d < NET_DRIVES; d++ ) {
+        const session *held = g_sess[d];
+        if ( held == (session *)0 || !same_place( held, asking ) ) continue;
+        for ( k = 0; k < NET_OPEN_MAX; k++ ) {
+            unsigned int attr = held->open[k].attr;  /* the file's, as that
+                                                        open found it */
+            if ( !held->open[k].used || !same_text( held->open[k].path, path ) ) continue;
+            if ( modes_clash( judged( mode, attr ), judged( held->open[k].mode, attr ) ) ) return 1;
+        }
+    }
+    return 0;
+}
+
 static int do_open( redir_req *r )
 {
     int drive = (int)r->drive;
@@ -1653,7 +1754,8 @@ static int do_open( redir_req *r )
        with everybody, and a deny mode stopped nobody.  An access of 3 and
        a sharing of 5 or 6 mean nothing to DOS: 12, as DOS4SRC's
        dos\open.asm (Check_Access_AX) answers them.  An FCB's sharing (7)
-       goes as compatibility mode (SMB1.C, smb1_open_dos).  'attrs' (a
+       goes as compatibility mode (SMB1.C, smb1_open_dos); the kernel and
+       RMDOS refuse a program's 7 with 12 before it comes here.  'attrs' (a
        create's) go too: until then a file 3Ch made read-only on a share
        was a plain one. */
     mode = (unsigned int)( r->count & 0x73 );
@@ -1667,6 +1769,12 @@ static int do_open( redir_req *r )
     for ( slot = 0; slot < NET_OPEN_MAX; slot++ )
         if ( !s->open[slot].used ) break;
     if ( slot == NET_OPEN_MAX ) { r->status = E_TOOMANY; return 0; }
+
+    /* this machine's own opens first, on SMB2 (clash_here): before the
+       server is asked, so a create that clashes empties nothing */
+    if ( s->nc->proto == 2 && clash_here( s, path, mode ) ) {
+        r->status = E_SHARING; return 0;
+    }
 
     /* r->spare picks the disposition (REDIR.H): 0 open an existing file
        (3Dh), 1 create or truncate (3Ch), 2 open or create, 3 create only
@@ -1725,6 +1833,7 @@ static int do_open( redir_req *r )
     s->open[slot].bridged = g_on_fiber;
     s->open[slot].fh = fh;
     s->open[slot].mode = mode;
+    s->open[slot].attr = (unsigned)( fh.attr & 0xFFUL );
     s->open[slot].gen = s->nc->gen;
     scopy( s->open[slot].path, path, (int)sizeof( s->open[slot].path ) );
     r->handle = (uint32_t)( slot + 1 );
@@ -2276,9 +2385,7 @@ int __cdecl nd_init( const char *line )
 {
     int i;
     (void)line;
-    /* DRVSOCK.C times every wait by the kernel's count, which goes on
-       past midnight only since NDS_VERSION 8 */
-    if ( !nds_needs( 8 ) ) return 1;
+    if ( !nds_pmneeds( SMBFS_NEEDS_PMDOS, "SMBFS" ) ) return (int)NDI_QUIET;
     for ( i = 0; i < NET_DRIVES; i++ ) g_sess[i] = (session *)0;
     nds_print( "SMBFS: SMB2/3 + SMB1 network redirector ready.\r\n" );
     return 0;
