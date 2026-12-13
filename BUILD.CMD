@@ -592,7 +592,7 @@ rem each compiles them from its own folder, against its own SYS.H;
 rem nothing here does.
 cd CMD\LIB
 for %%M in (rtmem rtstr rtdec rtheap rtalloc rtfmt rt64 rttext rtpool) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 %%M.c || goto :fail
-for %%M in (d32core d32brk d32dir d32path d32file d32find d32con d32mouse d32vid d32prog d32exec d32self d32disk d32boot) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 %%M.c || goto :fail
+for %%M in (d32core d32brk d32dir d32path d32file d32find d32con d32mouse d32vid d32prog d32exec d32self d32disk d32boot d32ver) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 %%M.c || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 scr.c || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -dSCR_GFX -fo=scrg.obj scr.c || goto :fail
 for %%M in (gfx gfxblink ui) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 %%M.c || goto :fail
@@ -662,7 +662,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || go
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB -i=..\PMWRITE -fo=flate.obj ..\PMWRITE\flate.c || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\LIB -i=..\PMWRITE -fo=crc.obj ..\PMWRITE\crc.c     || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\MOUNT.EXE ^
-    file dosint.obj,main.obj,imz.obj,..\LIB\rtmem.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32dir.obj,flate.obj,crc.obj ^
+    file dosint.obj,main.obj,imz.obj,..\LIB\rtmem.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32ver.obj,flate.obj,crc.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem CACHE is SMARTDRV /S for the cache that lives in the kernel: the
@@ -2216,7 +2216,7 @@ rem DEVICE= line, the PCI bus, the four NIC_ functions) + the chip's
 rem own source.  The two shared objects are built once here and linked
 rem into each driver below, and DP8390.C (the 8390 chip) for WD80X3.SYS.
 rem NDPMVER.ASM is nds_pmneeds, the "Incorrect PM-DOS version" check,
-rem for the C drivers that call it (SMBFS.SYS) to link behind NDSTART.
+rem linked behind NDSTART into SMBFS.SYS, TCPIP.SYS and NETBEUI.SYS.
 cd DRV
 wasm -q -i=..\INC -fo=ndstart.obj NDSTART.ASM    || goto :fail
 wasm -q -i=..\INC -fo=ndpmver.obj NDPMVER.ASM    || goto :fail
@@ -2393,10 +2393,10 @@ wasm -q -i=..\..\INC tcpsvc.asm || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\..\INC tlsrt.c || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\..\INC -i=.. -i=..\..\CMD\NET\TLS tcpip.c || goto :fail
 wlink form raw bin option offset=0x0 name tcpip_0.bin ^
-    file ..\ndstart.obj,tcpip.obj,tlsrt.obj,tlsstk.obj,tcpsvc.obj,..\..\CMD\NET\TLS\aes.obj,..\..\CMD\NET\TLS\gcm.obj,..\..\CMD\NET\TLS\sha.obj,..\..\CMD\NET\TLS\sha512.obj,..\..\CMD\NET\TLS\prf.obj,..\..\CMD\NET\TLS\bignum.obj,..\..\CMD\NET\TLS\rsa.obj,..\..\CMD\NET\TLS\ecp256.obj,..\..\CMD\NET\TLS\ecp384.obj,..\..\CMD\NET\TLS\rng.obj,..\..\CMD\NET\TLS\x509.obj,..\..\CMD\NET\TLS\tlsrec.obj,..\..\CMD\NET\TLS\tlshs.obj ^
+    file ..\ndstart.obj,..\ndpmver.obj,tcpip.obj,tlsrt.obj,tlsstk.obj,tcpsvc.obj,..\..\CMD\NET\TLS\aes.obj,..\..\CMD\NET\TLS\gcm.obj,..\..\CMD\NET\TLS\sha.obj,..\..\CMD\NET\TLS\sha512.obj,..\..\CMD\NET\TLS\prf.obj,..\..\CMD\NET\TLS\bignum.obj,..\..\CMD\NET\TLS\rsa.obj,..\..\CMD\NET\TLS\ecp256.obj,..\..\CMD\NET\TLS\ecp384.obj,..\..\CMD\NET\TLS\rng.obj,..\..\CMD\NET\TLS\x509.obj,..\..\CMD\NET\TLS\tlsrec.obj,..\..\CMD\NET\TLS\tlshs.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 wlink form raw bin option offset=0x10000000 name tcpip_1.bin ^
-    file ..\ndstart.obj,tcpip.obj,tlsrt.obj,tlsstk.obj,tcpsvc.obj,..\..\CMD\NET\TLS\aes.obj,..\..\CMD\NET\TLS\gcm.obj,..\..\CMD\NET\TLS\sha.obj,..\..\CMD\NET\TLS\sha512.obj,..\..\CMD\NET\TLS\prf.obj,..\..\CMD\NET\TLS\bignum.obj,..\..\CMD\NET\TLS\rsa.obj,..\..\CMD\NET\TLS\ecp256.obj,..\..\CMD\NET\TLS\ecp384.obj,..\..\CMD\NET\TLS\rng.obj,..\..\CMD\NET\TLS\x509.obj,..\..\CMD\NET\TLS\tlsrec.obj,..\..\CMD\NET\TLS\tlshs.obj ^
+    file ..\ndstart.obj,..\ndpmver.obj,tcpip.obj,tlsrt.obj,tlsstk.obj,tcpsvc.obj,..\..\CMD\NET\TLS\aes.obj,..\..\CMD\NET\TLS\gcm.obj,..\..\CMD\NET\TLS\sha.obj,..\..\CMD\NET\TLS\sha512.obj,..\..\CMD\NET\TLS\prf.obj,..\..\CMD\NET\TLS\bignum.obj,..\..\CMD\NET\TLS\rsa.obj,..\..\CMD\NET\TLS\ecp256.obj,..\..\CMD\NET\TLS\ecp384.obj,..\..\CMD\NET\TLS\rng.obj,..\..\CMD\NET\TLS\x509.obj,..\..\CMD\NET\TLS\tlsrec.obj,..\..\CMD\NET\TLS\tlshs.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 TOOLS\D32DRV.EXE BIN\TCPIP.SYS TOOLS\DRVSTUB.BIN DRV\TCPIP\tcpip_0.bin DRV\TCPIP\tcpip_1.bin || goto :fail
@@ -2408,9 +2408,9 @@ rem rest.  Programs reach it on its row (21h/F1h AL=25h), SMBFS through
 rem NDS_FLAGCALL (NDTF_NETBIOS); INC\NETBIOS.H.  NDSTART alone, no NETCORE.
 cd DRV\NETBEUI
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=..\..\INC -i=.. netbeui.c || goto :fail
-wlink form raw bin option offset=0x0 name netbeui_0.bin file ..\ndstart.obj,netbeui.obj ^
+wlink form raw bin option offset=0x0 name netbeui_0.bin file ..\ndstart.obj,..\ndpmver.obj,netbeui.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
-wlink form raw bin option offset=0x10000000 name netbeui_1.bin file ..\ndstart.obj,netbeui.obj ^
+wlink form raw bin option offset=0x10000000 name netbeui_1.bin file ..\ndstart.obj,..\ndpmver.obj,netbeui.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 TOOLS\D32DRV.EXE BIN\NETBEUI.SYS TOOLS\DRVSTUB.BIN DRV\NETBEUI\netbeui_0.bin DRV\NETBEUI\netbeui_1.bin || goto :fail

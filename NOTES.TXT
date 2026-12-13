@@ -42568,3 +42568,63 @@ machine's other handles; RMDOS has no sharing on a local disk; 22 SMB2
 cells give 6.22's answer where the test peer's WfW differs; a 0.72
 SMBFS.SYS on 0.73 opens sharing-mode opens read-only (SETUP copies all
 three files together).
+
+EVERY 0.73 FILE ASKS THE PM-DOS VERSION; THE DATE WRITTEN TWICE AND
+THE CLOCK READ FIRST; CMD.EXE REFUSES WORDS AFTER A DATE OR TIME
+(2026-12-13; C:\Temp\pmdos-c-apply\VCK.TXT)
+  - TCPIP.SYS and NETBEUI.SYS now say "TCPIP: Incorrect PM-DOS
+version." or "NETBEUI: ..." and do not load on a PM-DOS older than
+0.73, as SMBFS.SYS does (nds_pmneeds; TCPIP_NEEDS_PMDOS and
+NETBEUI_NEEDS_PMDOS).  NETBEUI.SYS's old nds_needs( 8 ) and its
+"needs a newer PM-DOS kernel" are gone; nds_needs has no caller now
+and stays in NDSTART.ASM until the drivers are rebuilt for another
+reason.
+  - MOUNT.EXE says "MOUNT: Incorrect PM-DOS version." and does nothing
+(ERRORLEVEL 1) on an older one.  For any native program:
+sys_pmneeds( PM_VERSION( 0, 73 ), "NAME" ) in CMD\LIB\D32VER.C asks
+21h/3306h, the true version (BL major, BH minor), which SETVER and
+COMPAT leave alone; its own object, so no other program changes.
+  - RMCACHE.SYS runs no code until RMDOS calls it under Windows, so the
+oldest PM-DOS it runs on is in its header (RCC_NEEDS at 18h; RCC_VERV
+1 -> 2, RCC_LEN 18h -> 1Ah), and the park reads it.  One that needs a
+newer PM-DOS gets no block and no cache, and "RMCACHE: Incorrect
+PM-DOS version." is drawn by the BIOS over WIN.COM's logo at each WIN
+(the kernel's own console is not seen then).  A version-1 RMCACHE.SYS
+is not used, silently.
+  - PMDOS.386 belongs to one release: it reads the parked kernel's
+globals at fixed places and RMDOS calls its API as one release built
+them.  Its new real-mode start-up asks 3306h: on its own release it
+loads; on another PM-DOS release it says "PMDOS.386: Incorrect PM-DOS
+version." and Windows adds its own "cannot load a device file" and
+waits for a key (0001h); on MS-DOS, where it used to load and stay
+idle, it is not loaded and nothing is said (8001h).  Measured on WfW
+3.11 under PM-DOS and under real MS-DOS 6.22; PMNET.DRV and
+WINSOCK.DLL on MS-DOS behave as before.
+  - DATE in QEMU could land a month on (April 30, then "DATE
+02-29-2028" gave March 29; through COMMAND.COM and on real 6.22 in
+QEMU too): QEMU's BIOS writes the year, the month and the day one at a
+time, and its chip makes a date of each step.  The kernel's and
+RMDOS's 2Bh write the date twice; at the second write the month and
+day make a real date at every step.  And QEMU's chip rebuilds its clock
+from the fields as last read, so a DATE set the time back by however
+long it was since the chip was last read (70 seconds measured): 2Bh
+and 2Dh read the chip first (rtc_fresh).  2Dh needs one write.
+DOSBox-X and 86Box give the same as before.
+  - CMD.EXE took "DATE 12-14-2026 more words" as 12-14-2026, and the
+same after a time.  It now answers "Invalid date" or "Invalid time"
+and asks again, as COMMAND.COM and 6.22 do (Charlie: both refuse).
+"TIME 4:39p" is now "Invalid time" in CMD.EXE (a and p are
+COMMAND.COM's; see AFTER-REVIEW.TXT).
+  - Help: a "PM-DOS version" section for MOUNT, NETBEUI.SYS, SMBFS.SYS
+and TCPIP.SYS; PMDOS.386 must come from the running release (NET,
+Under Windows); WINCACHE='s RMCACHE.SYS note; SMBFS.SYS's sharing among
+this computer's own programs.
+  DELIVERED: PMDOS.SYS 206,944 -> 206,984, RMDOS.SYS 51,782 (same
+size; 910 bytes in front of the stack slots, was 939), CMD.EXE 48,383
+-> 48,403, MOUNT.EXE 22,580 -> 22,768, TCPIP.SYS 128,568 -> 128,696,
+NETBEUI.SYS 21,612 -> 21,736, RMCACHE.SYS 3,269 -> 3,271, PMDOS.386
+12,863 -> 15,091, HELP.HLP 330,076 -> 331,302; all byte for byte the
+tested mirror's.  RUNTESTS -All -Update then -All: 134 x 7 matched
+both times, no baseline moved.  NLSTESTS: 9 rows matched.  VM:
+HD16.IMG (the nine files put in place, boot check clean), HD32.IMG,
+PMDOS.IMG and PMDOS2.IMG; the old ones kept as .bak-20261213-1629.

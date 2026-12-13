@@ -10,6 +10,7 @@
 
 #include "d32core.h"
 #include "d32dir.h"
+#include "d32ver.h"
 
 #define H_IN    0
 #define H_OUT   1

@@ -15,12 +15,27 @@
 ; it in step with RMDOS: SYS does not carry it, so a copy from another
 ; release may be the one found.
 ;
+; THE OLDEST PM-DOS IT RUNS ON is RMCACHE_NEEDS, below, in the header
+; (RCC_NEEDS): raised when a later revision of this file comes to need
+; what a later release brought.  It runs no code of its own until RMDOS
+; calls cc_init under Windows, when its block is already taken and the
+; screen is Windows' - so it cannot ask PM-DOS's version itself, as a
+; driver does (NDS_PMVER).  The park asks for it, before it sets a block
+; aside (park_ccprobe): on an older PM-DOS there is no block and no
+; cache, and the console is told "RMCACHE: Incorrect PM-DOS version."
+; once each time Windows starts.  Only a park of 0.73 or later reads
+; this file at all; 0.72's RMDOS had the cache in its own segment.
+;
 ;   wasm -q -i=..\INC rmcache.asm
 ;   wlink form raw bin option offset=0x0 name RMCACHE.SYS file rmcache.obj
 ;=====================================================================
         .386p
         INCLUDE RMDOS.INC
         INCLUDE RMVOL.INC
+
+RMCACHE_NEEDS   EQU     0 * 256 + 73    ; PM-DOS 0.73: RMDOS 1.08, the
+                                        ; first with RMCACHE.SYS's entries
+                                        ; (RMCLINK.INC)
 
 _RC     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_RC, DS:_RC, ES:NOTHING, SS:NOTHING
@@ -41,12 +56,16 @@ rc_paras    dw  0                       ; RCC_PARAS: the park writes it
 cmv_last    db  '.'                     ; RCC_LAST: H hit, M miss, W write,
                                         ; . bypassed - RMDOS's E9h trace
             db  0
+rc_needs    dw  RMCACHE_NEEDS           ; RCC_NEEDS
 rc_headend:
 IF (rc_paras - rc_head) NE RCC_PARAS
         .ERR    <RMCACHE.ASM: the header and RCC_* disagree>
 ENDIF
 IF (cmv_last - rc_head) NE RCC_LAST
         .ERR    <RMCACHE.ASM: the header and RCC_LAST disagree>
+ENDIF
+IF (rc_needs - rc_head) NE RCC_NEEDS
+        .ERR    <RMCACHE.ASM: the header and RCC_NEEDS disagree>
 ENDIF
 IF (rc_headend - rc_head) NE RCC_LEN
         .ERR    <RMCACHE.ASM: the header is not RCC_LEN long>

@@ -2845,6 +2845,18 @@ clk_hunds   dd  0                       ; the hundredths the count started at
 ; then held.  MS-DOS 6.22 measured
 ; (WDY): the 810 days 1980-2099 that do not exist are refused, AL = FFh,
 ; and the date stays as it was.
+;
+; THE DATE GOES TO THE CHIP TWICE.  QEMU's BIOS writes the year, the
+; month and the day one at a time (INT 1Ah/05h; traced 2026-12-13: CMOS
+; 09h, 08h, 07h, then 0Bh, and never the century), and QEMU's chip makes
+; a date of each step: from April 30, February 29 2028 came out as March
+; 29 - "February 30" became March 1 when the month was written - and
+; from January 31, April 15 as May 15.  MS-DOS 6.22's DATE in the same
+; QEMU does the same (measured, 2026-12-13).  At the second write the year
+; and the day are already the new ones, so the month and the day make a
+; real date at every step.  A chip that holds what it is given (86Box's,
+; a real one) holds the same date after either write.  And it is read
+; first (rtc_fresh).
 ;=====================================================================
 fn2B:
         movzx   eax,word ptr [ebp+F_ECX]
@@ -2872,18 +2884,11 @@ fn2B:
         call    bin2bcd
         mov     cl,al                   ; day BCD
 
-        push    ecx
-        push    ebx
+        call    rtc_fresh
         mov     ah,05h
-        call    rtc_prep                ; zero the frame, AH into RMR_EAX
-        pop     ebx
-        pop     ecx
-        mov     byte ptr ds:[RMR_ECX+1],bh
-        mov     byte ptr ds:[RMR_ECX],bl
-        mov     byte ptr ds:[RMR_EDX+1],ch
-        mov     byte ptr ds:[RMR_EDX],cl
-        mov     al,1Ah
-        call    dword ptr ds:[IOS_REALINT]
+        call    rtc_put
+        mov     ah,05h                  ; twice (above)
+        call    rtc_put
         call    clk_now                 ; and the time of day, as 2Ch has it,
         call    clk_setbios             ; written to 40:6C with the date
         mov     byte ptr [ebp+F_EAX],0
@@ -2902,6 +2907,12 @@ f2B_bad:
 ; until the machine restarted.  The count the drivers time by (NDS_TICKS)
 ; does not move: a wait running across a TIME is not cut short or made
 ; longer.  A DL over 99 is taken as 0, as it always was here.
+;
+; Once is enough here: QEMU's BIOS writes the second, the minute and the
+; hour (CMOS 00h, 02h, 04h), each one a time of day, and every write
+; starts QEMU's second over, so no minute or hour goes by between them
+; (measured: 10:59:58 and 11:59:59 set, and 11:00:00 and 12:00:00 three
+; and two seconds on).  The chip is read first (rtc_fresh).
 ;=====================================================================
 fn2D:
         mov     al,[ebp+F_ECX+1]
@@ -2923,19 +2934,11 @@ fn2D:
         movzx   eax,byte ptr [ebp+F_EDX+1]
         call    bin2bcd
         mov     ch,al                   ; seconds BCD
+        xor     cl,cl                   ; no DST
 
-        push    ecx
-        push    ebx
+        call    rtc_fresh
         mov     ah,03h                  ; INT 1Ah/03h - set RTC time
-        call    rtc_prep
-        pop     ebx
-        pop     ecx
-        mov     byte ptr ds:[RMR_ECX+1],bh
-        mov     byte ptr ds:[RMR_ECX],bl
-        mov     byte ptr ds:[RMR_EDX+1],ch
-        mov     byte ptr ds:[RMR_EDX],0 ; no DST
-        mov     al,1Ah
-        call    dword ptr ds:[IOS_REALINT]
+        call    rtc_put
 
         ; AND THE BIOS'S COUNT, which is what a DOS program, INT 1Ah/00h
         ; and every driver's timeouts read: the time given, DL's
@@ -2974,6 +2977,44 @@ rtc_call:
         ret
 rtc_ok:
         clc
+        ret
+
+;---------------------------------------------------------------------
+; rtc_put - INT 1Ah function AH with CX = BX and DX = CX at the BIOS:
+;           05h's century, year, month and day, 03h's hour, minute,
+;           second and daylight flag.  EBX and ECX are kept.
+;---------------------------------------------------------------------
+rtc_put:
+        push    ecx
+        push    ebx
+        call    rtc_prep
+        mov     word ptr ds:[RMR_ECX],bx
+        mov     word ptr ds:[RMR_EDX],cx
+        mov     al,1Ah
+        call    dword ptr ds:[IOS_REALINT]
+        pop     ebx
+        pop     ecx
+        ret
+
+;---------------------------------------------------------------------
+; rtc_fresh - the chip read (INT 1Ah/02h) just before 2Bh or 2Dh writes
+;             it.  QEMU's chip (11.1) holds each of its fields as it was
+;             last READ, and builds its clock again from all of them
+;             whenever one is written: a DATE seventy seconds after the
+;             chip was last read put the time back seventy seconds
+;             (measured 2026-12-13), and a TIME after a midnight the chip
+;             was not read across would put the date back a day.  A
+;             reading makes every field the present one.  A real chip
+;             counts on in every field, and reading it changes nothing.
+;             EBX and ECX are kept.
+;---------------------------------------------------------------------
+rtc_fresh:
+        push    ecx
+        push    ebx
+        mov     ah,02h
+        call    rtc_call
+        pop     ebx
+        pop     ecx
         ret
 
 rtc_prep:                               ; zero RMFRAME, stage caller's AH

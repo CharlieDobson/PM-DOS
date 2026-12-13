@@ -40,6 +40,15 @@
 #define TAIL_READ       70000UL         /* the end of a .IMZ: its directory */
 #define PATH_KEEP       79              /* IM_PATH's 80 bytes, NUL included */
 
+/* THE OLDEST PM-DOS THIS PROGRAM RUNS ON, raised when a revision of it
+   comes to need what a later release brought.  0.73: a mount given no
+   letter takes the lowest free one (0.72 took the one after the highest
+   ever used, and every MOUNT and MOUNT /U used one up), and an image on a
+   network drive is read through the redirector's 64-bit offsets.  On an
+   older one MOUNT says "MOUNT: Incorrect PM-DOS version." and does
+   nothing (sys_pmneeds, CMD\LIB\D32VER.C). */
+#define MOUNT_NEEDS_PMDOS PM_VERSION( 0, 73 )
+
 #define KIND_OTHER      0
 #define KIND_DISK       1               /* .IMG .IMA .DSK */
 #define KIND_IMZ        2
@@ -752,6 +761,9 @@ void mount_main( void )
 {
     ARGS args;
 
+    if ( !sys_pmneeds( MOUNT_NEEDS_PMDOS, "MOUNT" ) ) {
+        sys_exit( 1 );
+    }
     heap_setup( 32u * 1024u, 64u );         /* the heap grows 32K at a time */
     if ( sys_init() ) {
         sys_exit( 1 );

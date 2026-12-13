@@ -50,9 +50,15 @@
    This file kept a count of its own for that until the kernel had one
    (2026-12-07); on a kernel before it nd_init refuses to load. */
 
-/* NDSTART.ASM: 1 if the kernel's services are at least that NDS_VERSION;
-   if not, 0, with "NETBEUI.SYS needs a newer PM-DOS kernel" said */
-int __cdecl nds_needs( uint32_t version );
+/* THE OLDEST PM-DOS THIS DRIVER RUNS ON, raised when a revision of it
+   comes to need what a later release brought.  0.73: the kernel's count
+   (THE TIME, above) and its word when a program ends (NDS_VERSION 8).
+   On an older one NETBEUI.SYS says "NETBEUI: Incorrect PM-DOS version."
+   and does not load (nds_pmneeds, DRV\NDPMVER.ASM).  Until 2026-12-13 it
+   asked nds_needs( 8 ) and said "NETBEUI.SYS needs a newer PM-DOS
+   kernel". */
+#define NETBEUI_NEEDS_PMDOS PM_VERSION( 0, 73 )
+int __cdecl nds_pmneeds( uint32_t minimum, const char *name );     /* NDRV.H */
 
 /* ---------------------------------------------------------------- */
 /* the wire                                                          */
@@ -1376,9 +1382,9 @@ int __cdecl nd_init( const char *line )
     char text[64];
 
     /* the kernel's count (THE TIME, above) and its word when a program
-       ends: neither before NDS_VERSION 8.  Asked before anything is taken
-       or hooked */
-    if ( !nds_needs( 8 ) ) return 1;
+       ends (NETBEUI_NEEDS_PMDOS).  Asked before anything is taken or
+       hooked */
+    if ( !nds_pmneeds( NETBEUI_NEEDS_PMDOS, "NETBEUI" ) ) return (int)NDI_QUIET;
 
     if ( nds_niccount() == 0 ) {
         nds_print( "NetBEUI: no network card is loaded - load the card driver first\r\n" );

@@ -621,6 +621,11 @@ the CD-ROM drive does (see [[CDROM=|CDROM]]).  Up to four .ISO images can
 be used at a time.  An image on a network drive needs PMDOS.386 in
 386 enhanced mode, as the network drive does (see [[NET]]).  exFAT
 images cannot be used while Windows runs.
+
+{b}PM-DOS version{p}
+
+MOUNT needs PM-DOS 0.73 or later.  On an older version, MOUNT says
+"MOUNT: Incorrect PM-DOS version" and does nothing.
 #examples
 To read a CD-ROM image as drive E:
 
@@ -936,6 +941,11 @@ SYSTEM.INI, with the directory PMDOS.386 is in:
 
 Standard mode needs nothing added.
 
+PMDOS.386 has to come from the same PM-DOS release as PMDOS.SYS.  Any
+other copy says "PMDOS.386: Incorrect PM-DOS version", Windows says the
+file cannot be loaded, and after a key Windows starts without network
+drives.  This goes for a copy in the WINDOWS directory too.
+
 {b}With the Windows for Workgroups network{p}
 
 When the Windows for Workgroups network is installed, PMDOS.386 is its
@@ -1090,6 +1100,11 @@ name.  If one is, it says so and does not load.
 {b}Network cards{p}
 
 Every card driver listed under [[TCPIP.SYS]] can carry NetBEUI.
+
+{b}PM-DOS version{p}
+
+NETBEUI.SYS needs PM-DOS 0.73 or later.  On an older version,
+NETBEUI.SYS says "NETBEUI: Incorrect PM-DOS version" and does not load.
 #examples
 To use NetBEUI alone:
 
@@ -1945,6 +1960,15 @@ are in the server's time zone, as Windows for Workgroups shows them.
 A file opened with a sharing mode is shared as on any drive: the server
 refuses another open, from this computer or another, that the mode does
 not allow.
+
+A file opened without a sharing mode, as most programs open one, is
+shared among this computer's programs as on a local disk.  Whether
+another computer can open the file is up to the server.
+
+{b}PM-DOS version{p}
+
+SMBFS.SYS needs PM-DOS 0.73 or later.  On an older version, SMBFS.SYS
+says "SMBFS: Incorrect PM-DOS version" and does not load.
 #examples
 To use network drives over TCP/IP:
 
@@ -2304,6 +2328,11 @@ otherwise.  Servers with RSA and with ECDSA certificates both work.
 An address or mask that is not valid stops TCPIP.SYS from loading, and
 the reason is shown.  A switch TCPIP.SYS does not know is shown and
 skipped.  The same goes for TCPIP.INI, with its line number.
+
+{b}PM-DOS version{p}
+
+TCPIP.SYS needs PM-DOS 0.73 or later.  On an older version, TCPIP.SYS
+says "TCPIP: Incorrect PM-DOS version" and does not load.
 #examples
 To get the address from a DHCP server:
 
