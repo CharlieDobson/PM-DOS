@@ -1,18 +1,27 @@
 /*
- * SCR.C - XARC's screen in memory, the keyboard and the mouse.
+ * SCR.C - the screen in memory, the keyboard and the mouse, for XARC and
+ * TREEVIEW (which links this object from CMD\XARC).
  *
  * THE SCREEN IS CELLS, the toolkit's grid (DOSForms' SCREEN.HPP): every
  * df_* call writes into "want", and df_flush sends what differs from
  * "shown" - to the kernel as characters and colours on a text screen
  * (21h/F0h AL=4), or to GFX.C cell by cell on the graphics one.  A box
  * that covers part of the screen saves the cells under it and puts them
- * back (UI.C's POPUP), as the toolkit's did, so an icon or a slice of a
- * progress bar comes back with them.  ev_wait flushes before it waits,
- * so whatever was drawn is on the glass before anyone can answer it.
+ * back (UI.C's POPUP), as the toolkit's did, so an icon, a slice of a
+ * progress bar or a piece of TreeView's pie comes back with them.
+ * ev_wait flushes before it waits, so whatever was drawn is on the glass
+ * before anyone can answer it.
+ *
+ * THE PICTURE'S CELLS CARRY A NUMBER that goes up each time it is
+ * opened, so a pie drawn again is cells that differ, and is sent.
  *
  * THE TEXT SCREEN IS THE ONE THE PROGRAM WAS STARTED ON - 25 lines, or
- * 43 or 50 - and is put back as it was found.  The graphics one is VGA
- * mode 12h: eighty columns of thirty lines.
+ * 43 or 50 - and is put back as it was found.  The screens are laid out
+ * for eighty columns, so a 40-column screen is made an 80-column one
+ * (21h/F0h AL=0Ch, MODE's call) and the mode it was is set again on the
+ * way out, as DiskStat's _setvideomode did; the same happens when the
+ * graphics screen gives way to a 40-column one.  The graphics one is
+ * VGA mode 12h: eighty columns of thirty lines.
  *
  * THE KEYBOARD is 21h/F0h AL=7 to 9: a key is its ASCII code, or 100h
  * and the scan code for an extended one, as the toolkit's getch pairs
@@ -26,19 +35,24 @@
  * mouse too, so nothing here spins.  The graphics screen's pointer is
  * drawn by GFX.C; the driver's own stays hidden there.
  *
- * TEST MODE: with XATEST naming a log file and standard input taken from
- * a file, the keys come from the file (TOOLS\MKKEYS.PL writes them):
- * a byte is a key, 00h and a scan code an extended one, FFh FFh writes
- * the screen into the log as text, FFh FDh its colours as well, FFh FEh
- * a graphics screen as a .BMP beside the log, FFh and another byte sets
- * the shift state (FFh 08h then FFh 00h is a tap of Alt), and FEh with
- * three bytes is the mouse: the buttons, then a row and a column, which
- * INT 33h is told as if the mouse had done it.  A job that is running
- * (an extraction) takes no keys from the file unless XAPOLL is set;
- * when the file runs out every question is answered with Esc, which
- * ends the program, unless XAHOLD is set and the keyboard takes over.
+ * TEST MODE: the program's tag (ev_init: XA for XARC, TV for TreeView)
+ * names three variables, XATEST, XAPOLL and XAHOLD or TVTEST, TVPOLL and
+ * TVHOLD; below they are called by XARC's names.  With XATEST naming a
+ * log file and standard input taken from a file, the keys come from the
+ * file: a byte is a key, 00h and a scan code an extended one, FFh FFh
+ * writes the screen into the log as text, FFh FDh its colours as well,
+ * FFh FEh a graphics screen as a .BMP beside the log, FFh and another
+ * byte sets the shift state (FFh 08h then FFh 00h is a tap of Alt), and
+ * FEh with three bytes is the mouse: the buttons, then a row and a
+ * column, which INT 33h is told as if the mouse had done it.  A job
+ * that is running (XARC's extraction, TREEVIEW's held scroll arrow)
+ * looks for keys without waiting and takes none from the file unless
+ * XAPOLL is set; when the file runs out every question is answered with
+ * Esc, which ends the program, unless XAHOLD is set and the keyboard
+ * takes over, and a running job finds no key at all, so it runs to its
+ * end.
  */
-#include "xarc.h"
+#include "dforms.h"
 
 #define GRID_ROWS   60                  /* the text screen is held to these */
 #define GRID_COLS   132
@@ -50,6 +64,8 @@ static int       gfx;
 static CELL     *want, *shown;
 static uint16_t *dos_screen;
 static int       dos_rows, dos_cols, dos_row, dos_col, char_height = 16;
+static int       narrow_mode = -1;      /* the 40-column mode to go back to */
+static uint8_t   picture_no;
 
 /* ------------------------------------------------------------------ */
 /* the kernel's console                                                */
@@ -116,6 +132,75 @@ static void cursor_to( int row, int col )
     xa_dos( &regs, 0xF002 );
 }
 
+/* 21h/F0h AL=0Ch: a BIOS text mode, the scan lines left as they are */
+static void text_mode( int mode )
+{
+    REGS regs;
+
+    xa_clear( &regs );
+    regs.ebx = (uint32_t)mode;
+    xa_dos( &regs, 0xF00C );
+}
+
+/* the BIOS's video mode byte (0040:0049), by 21h/F1h AL=20h; -1 if the
+   kernel will not say */
+static int bios_mode( void )
+{
+    REGS regs;
+    uint8_t mode = 0;
+
+    xa_clear( &regs );
+    regs.ebx = 0x449;
+    regs.ecx = 1;
+    regs.edi = (uint32_t)&mode;
+    if ( xa_dos( &regs, 0xF120 ) ) {
+        return -1;
+    }
+    return mode;
+}
+
+/* the text screen's size into the grid's, held to what the grid has */
+static void grid_text_size( void )
+{
+    text_size( &rows, &cols );
+    if ( rows > GRID_ROWS ) {
+        rows = GRID_ROWS;
+    }
+    if ( cols > GRID_COLS ) {
+        cols = GRID_COLS;
+    }
+}
+
+/* A 40-column text screen (BIOS mode 0 or 1) is made mode 3, eighty
+   columns, and the grid takes its size; the first mode found that way
+   is the one narrow_back sets again.  Any other narrow screen is left
+   as it is. */
+static void widen_if_narrow( void )
+{
+    int mode;
+
+    if ( cols >= 80 ) {
+        return;
+    }
+    mode = bios_mode();
+    if ( mode != 0 && mode != 1 ) {
+        return;
+    }
+    if ( narrow_mode < 0 ) {
+        narrow_mode = mode;
+    }
+    text_mode( 3 );
+    grid_text_size();
+}
+
+static void narrow_back( void )
+{
+    if ( narrow_mode >= 0 ) {
+        text_mode( narrow_mode );
+        narrow_mode = -1;
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* the grid                                                            */
 /* ------------------------------------------------------------------ */
@@ -177,15 +262,18 @@ int scr_open( int graphics )
         gfx = 1;
         rows = GFX_ROWS;
         cols = 80;
+    } else {
+        widen_if_narrow();
     }
     if ( !grid_alloc() ) {
         if ( gfx ) {
             gfx_stop();                     /* the message goes on a text screen */
             gfx = 0;
         }
+        narrow_back();                      /* the one it was started on */
         return -1;
     }
-    cursor_shape( 0x2000 );                 /* hidden, as XArc always had it */
+    cursor_shape( 0x2000 );                 /* hidden, as XArc and DiskStat had it */
     return gfx;
 }
 
@@ -202,6 +290,7 @@ void scr_close( void )
         gfx_stop();
         gfx = 0;
     }
+    narrow_back();
     if ( dos_screen ) {
         put_cells( 0, dos_screen, (uint32_t)dos_rows * dos_cols );
     }
@@ -211,7 +300,9 @@ void scr_close( void )
 }
 
 /* The other screen, under a running program: the grid takes the new
-   size and starts blank, and the mouse is told about it (see XARC.C). */
+   size and starts blank, and the mouse is told about it (see XARC.C).
+   The text screen the graphics one gives way to is the one it was
+   started from, so a 40-column one is made eighty columns again. */
 int scr_graphics( int on )
 {
     if ( on == gfx ) {
@@ -230,13 +321,8 @@ int scr_graphics( int on )
     } else {
         gfx_stop();
         gfx = 0;
-        text_size( &rows, &cols );
-        if ( rows > GRID_ROWS ) {
-            rows = GRID_ROWS;
-        }
-        if ( cols > GRID_COLS ) {
-            cols = GRID_COLS;
-        }
+        grid_text_size();
+        widen_if_narrow();
         cursor_shape( 0x2000 );
     }
     grid_reset();
@@ -248,6 +334,9 @@ int df_rows( void )         { return rows; }
 int df_cols( void )         { return cols; }
 int df_is_graphics( void )  { return gfx; }
 int df_has_icons( void )    { return gfx; }
+int df_has_pictures( void ) { return gfx; }
+int df_cell_w( void )       { return 8; }
+int df_cell_h( void )       { return gfx ? GFX_CELL_H : 8; }
 
 static uint8_t attr_of( int fg, int bg )
 {
@@ -399,6 +488,37 @@ void df_bar( int row, int col, int cells, uint32_t done, uint32_t total, int fg,
     }
 }
 
+/* The picture's cells are handed to GFX.C's pixels; their character is
+   the picture's number, so that one drawn again is cells that differ */
+int df_picture_open( int top, int left, int bottom, int right, int bg )
+{
+    int row, col;
+    CELL *at;
+
+    if ( !gfx || top < 1 || left < 1 || bottom > rows || right > cols
+         || bottom < top || right < left ) {
+        return 0;
+    }
+    if ( !gfx_picture_open( top - 1, left - 1, bottom - top + 1, right - left + 1, bg ) ) {
+        return 0;
+    }
+    picture_no = (uint8_t)(picture_no == 0xFF ? 1 : picture_no + 1);
+    for ( row = top; row <= bottom; row++ ) {
+        for ( col = left; col <= right; col++ ) {
+            at = cell_ptr( row, col );
+            if ( at ) {
+                *at = CELL_WITH( CELL_MAKE( picture_no, (bg & 0x0F) << 4 ), EXTRA_PICTURE );
+            }
+        }
+    }
+    return 1;
+}
+
+void df_picture_span( int y, int x0, int x1, int color )
+{
+    gfx_picture_span( y, x0, x1, color );
+}
+
 void df_icon( int row, int col, int icon, int bg )
 {
     CELL *at = cell_ptr( row, col );
@@ -485,7 +605,8 @@ void df_flush( void )
 }
 
 /* ------------------------------------------------------------------ */
-/* icons: the art is the program's (ARCICON.C); GFX.C draws it         */
+/* icons: the art is the program's (ARCICON.C, FOLDTREE.C); GFX.C      */
+/* draws it                                                            */
 /* ------------------------------------------------------------------ */
 
 static const char *const *icon_art[ICON_MAX];
@@ -712,6 +833,26 @@ void ev_mouse_reset( void )
     }
 }
 
+/* where the pointer is now, as a cell: for a button held down, which
+   sends no events while it stays down */
+void ev_mouse_cell( int *x, int *y )
+{
+    REGS regs;
+
+    *x = *y = -1;
+    if ( !mouse_on ) {
+        return;
+    }
+    xa_clear( &regs );
+    call33( &regs, 0x0003 );
+    mouse_x = (int)(regs.ecx & 0xFFFF);
+    mouse_y = (int)(regs.edx & 0xFFFF);
+    if ( gfx ) {
+        gfx_pointer( mouse_x, mouse_y, 1 );
+    }
+    to_cell( mouse_x, mouse_y, x, y );
+}
+
 int ev_mouse_on( void )
 {
     return mouse_on;
@@ -736,6 +877,7 @@ static uint32_t log_handle;
 static int log_open;
 static char log_path[260];
 static int shots;
+static char test_tag[8];                /* "XA" or "TV": ev_init */
 
 static int stdin_byte( void )
 {
@@ -766,18 +908,32 @@ static void log_write( const char *text, uint32_t len )
     xa_dos( &regs, 0x4000 );
 }
 
-void ev_init( void )
+/* a test variable: the program's tag and "what" - XATEST, TVPOLL */
+static const char *test_env( const char *what )
+{
+    char name[16];
+
+    strcpy( name, test_tag );
+    strcat( name, what );
+    return getenv( name );
+}
+
+/* "tag" is the program's two letters for its test variables */
+void ev_init( const char *tag )
 {
     REGS regs;
-    const char *log = getenv( "XATEST" );
+    const char *log;
 
+    strncpy( test_tag, tag, sizeof( test_tag ) - 1 );
+    test_tag[sizeof( test_tag ) - 1] = 0;
+    log = test_env( "TEST" );
     if ( log && *log ) {
         /* 4400h: standard input is a file, not the console */
         xa_clear( &regs );
         regs.ebx = 0;
         if ( xa_dos( &regs, 0x4400 ) == 0 && (regs.edx & 0x81) != 0x81 ) {
             testing = 1;
-            poll_keys = getenv( "XAPOLL" ) != NULL;
+            poll_keys = test_env( "POLL" ) != NULL;
             xa_clear( &regs );
             regs.edx = (uint32_t)log;
             if ( xa_dos( &regs, 0x3C00 ) == 0 ) {
@@ -823,7 +979,9 @@ uint32_t ev_clock( void )
 
 /* The screen as text into the log - with the box lines as + - | and the
    blocks as #, the way XArc's DOS test harness wrote its snapshots, so
-   the two can be compared line for line. */
+   the two can be compared line for line; a graphics screen's bar slices
+   are # as well, and its icons and picture *.  FFh FDh puts the colours
+   under it, which is how TreeView's bar's three parts are told apart. */
 void scr_dump( const char *why )
 {
     char line[140];
@@ -942,31 +1100,36 @@ static int key_from( int ascii, int scan )
     return ascii;
 }
 
-/* the next thing from the key file: a key, or 0 when it was the mouse
-   (the queue has it) */
-static int test_next( void )
+/* the next thing from the key file: a key, 0 when it was the mouse (the
+   queue has it), -1 when the keyboard has taken over (XAHOLD), or
+   TEST_NONE for a look without waiting once the file has ended - so a
+   running job that looks for Esc (XAPOLL) finishes, and only a question
+   is answered with Esc */
+#define TEST_NONE   (-2)
+
+static int test_next( int wait )
 {
     int byte, next, before;
 
     for ( ;; ) {
         if ( test_eof ) {
-            return KEY_ESC;
+            return wait ? KEY_ESC : TEST_NONE;
         }
         byte = stdin_byte();
         if ( byte < 0 ) {
-            if ( getenv( "XAHOLD" ) ) {
+            if ( test_env( "HOLD" ) ) {
                 testing = 0;            /* the keyboard from here on */
                 return -1;
             }
             test_eof = 1;
-            return KEY_ESC;
+            continue;
         }
         if ( byte == 0xFE ) {
             int buttons = stdin_byte(), row = stdin_byte(), col = stdin_byte();
 
             if ( col < 0 ) {
                 test_eof = 1;
-                return KEY_ESC;
+                continue;
             }
             test_clock += 1;
             test_mouse( buttons, row, col );
@@ -978,7 +1141,11 @@ static int test_next( void )
         test_clock += 100;
         if ( byte == 0 ) {
             next = stdin_byte();
-            return next < 0 ? KEY_ESC : KEY_EXT( next );
+            if ( next < 0 ) {
+                test_eof = 1;
+                continue;
+            }
+            return KEY_EXT( next );
         }
         if ( byte != 0xFF ) {
             return byte;
@@ -1001,7 +1168,7 @@ static int test_next( void )
         }
         if ( next < 0 ) {
             test_eof = 1;
-            return KEY_ESC;
+            continue;
         }
         before = test_shift;
         test_shift = next & SH_KEYS;
@@ -1047,9 +1214,13 @@ static int ev_get( EVENT *ev, int wait )
                 ev->kind = EV_NONE;
                 return 0;
             }
-            key = test_next();
+            key = test_next( wait );
+            if ( key == TEST_NONE ) {
+                ev->kind = EV_NONE;
+                return 0;
+            }
             if ( key < 0 ) {
-                continue;               /* XAHOLD: the keyboard now */
+                continue;               /* XAHOLD, TVHOLD: the keyboard now */
             }
             if ( key == 0 ) {
                 continue;               /* the mouse: in the queue */

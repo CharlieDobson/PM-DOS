@@ -11,14 +11,16 @@
  *                    the largest block it could have given
  *   PmNamesNeed83    71A0h on the destination's root: does it hold long
  *                    names?  It does whenever the 71h calls are there
- *   PmThousandsSep   21h/38h with the buffer in the program's memory -
- *                    no extender, so no detour through real memory
+ *   PmThousandsSep   21h/38h by LIBIO.C's xa_country_seps, with the
+ *                    buffer in the program's memory - no extender, so
+ *                    no detour through real memory
  *
- * A FOLDER IS READ WITH 714Eh, so the archive writer gets long names,
- * and with the classic 4Eh/4Fh when CONFIG.SYS has LFN=OFF.  The DOS
- * date and time come out of the search itself; the FILETIME made from
- * them is that stamp read as UTC, which is what the extractor assumes
- * on the way back out - DOS keeps no time zone (see DOSPLAT.C).
+ * A FOLDER IS READ WITH FIND.C's search: 714Eh, so the archive writer
+ * gets long names, and the classic 4Eh/4Fh when CONFIG.SYS has LFN=OFF;
+ * a size of 2 GB or more, either half, is "tooBig".  The DOS date and
+ * time come out of the search itself; the FILETIME made from them is
+ * that stamp read as UTC, which is what the extractor assumes on the
+ * way back out - DOS keeps no time zone (see DOSPLAT.C).
  *
  * The FILETIME arithmetic is 64-bit, done in 32-bit pieces (XSYS.H):
  * XARC links none of Watcom's run-time helpers.
@@ -472,37 +474,24 @@ DWORD PlatPhysFree( void ) { return 0; }
 
 #define FIND_ALL    0x37        /* all but the volume label */
 
-typedef struct {
-    int      lfn;               /* 714Eh's handle in "handle", or the DTA's */
-    uint32_t handle;
-    uint8_t  rec[320];          /* 714Eh's record, or the DTA */
-} PLATSEARCH;
-
-static void plat_fill( const PLATSEARCH *search, PlatFind *find )
+/* FIND.C's search, kept between the calls in a block of its own; its
+   size is 64 bits, so "tooBig" is the high half as well as the low */
+static void plat_fill( const FIND *fd, PlatFind *find )
 {
     SYSTEMTIME st;
-    const char *name;
-    uint32_t stamp;
 
-    if ( search->lfn ) {
-        name = (const char *)search->rec + 0x2C;
-        find->attr = RD32( search->rec ) & 0x3F;
-        stamp = RD32( search->rec + 0x14 );         /* date high, time low */
-        find->size = RD32( search->rec + 0x20 );
-    } else {
-        name = (const char *)search->rec + 0x1E;
-        find->attr = search->rec[0x15] & 0x3F;
-        stamp = ((uint32_t)RD16( search->rec + 0x18 ) << 16) | RD16( search->rec + 0x16 );
-        find->size = RD32( search->rec + 0x1A );
-    }
-    strncpy( find->name, name, PLAT_NAME_MAX - 1 );
+    strncpy( find->name, fd->name, PLAT_NAME_MAX - 1 );
     find->name[PLAT_NAME_MAX - 1] = 0;
+    find->attr = fd->attr & 0x3F;
     if ( find->attr & 0x10 ) {
         find->size = 0;
+        find->tooBig = 0;
+    } else {
+        find->size = xa_lo32( fd->size );
+        find->tooBig = xa_hi32( fd->size ) != 0 || find->size >= 0x80000000UL;
     }
-    find->tooBig = find->size >= 0x80000000UL;
-    find->dosDate = (WORD)(stamp >> 16);
-    find->dosTime = (WORD)(stamp & 0xFFFF);
+    find->dosDate = fd->date;
+    find->dosTime = fd->time;
 
     st.wYear = (WORD)(((find->dosDate >> 9) & 0x7F) + 1980);
     st.wMonth = (WORD)((find->dosDate >> 5) & 0x0F);
@@ -521,58 +510,14 @@ static void plat_fill( const PLATSEARCH *search, PlatFind *find )
     SystemTimeToFileTime( &st, &find->mtime );
 }
 
-/* the classic search keeps its place in the DTA, so the DTA is pointed
-   at this search's own before every call */
-static int classic_find( PLATSEARCH *search, const char *pattern )
-{
-    REGS regs;
-
-    xa_clear( &regs );
-    regs.edx = (uint32_t)search->rec;
-    xa_dos( &regs, 0x1A00 );
-    xa_clear( &regs );
-    if ( pattern ) {
-        regs.edx = (uint32_t)pattern;
-        regs.ecx = FIND_ALL;
-        return xa_dos( &regs, 0x4E00 );
-    }
-    return xa_dos( &regs, 0x4F00 );
-}
-
 void *PlatFindFirst( const char *pattern, PlatFind *f )
 {
-    PLATSEARCH *search = (PLATSEARCH *)malloc( sizeof( PLATSEARCH ) );
-    REGS regs;
-    int rc = -1;
+    FIND *search = (FIND *)malloc( sizeof( FIND ) );
 
     if ( search == NULL ) {
         return NULL;
     }
-    search->lfn = 0;
-    if ( xa_lfn ) {
-        xa_clear( &regs );
-        regs.edx = (uint32_t)pattern;
-        regs.edi = (uint32_t)search->rec;
-        regs.ecx = FIND_ALL;
-        regs.esi = 1;                       /* DOS date and time */
-        regs.flags = 1;
-        rc = xa_dos( &regs, 0x714E );
-        if ( rc == 0x7100 ) {
-            xa_lfn = 0;
-            rc = -1;
-        } else if ( rc == 0 ) {
-            search->lfn = 1;
-            search->handle = AX( regs );
-        }
-    }
-    if ( rc < 0 ) {
-        rc = classic_find( search, pattern );
-        /* the classic search can still hand back the volume label */
-        while ( rc == 0 && (search->rec[0x15] & 0x08) ) {
-            rc = classic_find( search, NULL );
-        }
-    }
-    if ( rc != 0 ) {
+    if ( find_first( pattern, FIND_ALL, search ) != 0 ) {
         free( search );
         return NULL;
     }
@@ -582,22 +527,9 @@ void *PlatFindFirst( const char *pattern, PlatFind *f )
 
 int PlatFindNext( void *h, PlatFind *f )
 {
-    PLATSEARCH *search = (PLATSEARCH *)h;
-    REGS regs;
-    int rc;
+    FIND *search = (FIND *)h;
 
-    if ( search->lfn ) {
-        xa_clear( &regs );
-        regs.ebx = search->handle;
-        regs.edi = (uint32_t)search->rec;
-        regs.esi = 1;
-        rc = xa_dos( &regs, 0x714F );
-    } else {
-        do {
-            rc = classic_find( search, NULL );
-        } while ( rc == 0 && (search->rec[0x15] & 0x08) );
-    }
-    if ( rc != 0 ) {
+    if ( find_next( search ) != 0 ) {
         return 0;
     }
     plat_fill( search, f );
@@ -606,17 +538,12 @@ int PlatFindNext( void *h, PlatFind *f )
 
 void PlatFindClose( void *h )
 {
-    PLATSEARCH *search = (PLATSEARCH *)h;
-    REGS regs;
+    FIND *search = (FIND *)h;
 
     if ( search == NULL ) {
         return;
     }
-    if ( search->lfn ) {
-        xa_clear( &regs );
-        regs.ebx = search->handle;
-        xa_dos( &regs, 0x71A1 );
-    }
+    find_close( search );
     free( search );
 }
 
@@ -673,26 +600,14 @@ int PmNamesNeed83( const char *path )
     return (regs.ecx & 0xFFFF) <= 12;
 }
 
+/* LIBIO.C reads 21h/38h for TREEVIEW as well */
 int PmThousandsSep( char *buf, int size )
 {
-    REGS regs;
-    uint8_t block[64];
-    int len;
+    char thou[3];
 
-    memset( block, 0, sizeof( block ) );
-    xa_clear( &regs );
-    regs.edx = (uint32_t)block;
-    if ( xa_dos( &regs, 0x3800 ) != 0 ) {
+    if ( !(xa_country_seps( thou, NULL ) & 1) || (int)strlen( thou ) >= size ) {
         return 0;
     }
-    /* offset 7: a two-byte ASCIIZ field, believed only when it is a
-       terminated string that is not empty */
-    for ( len = 0; len < 2 && block[7 + len]; len++ ) {
-    }
-    if ( len == 0 || block[7 + len] != 0 || len >= size ) {
-        return 0;
-    }
-    memcpy( buf, block + 7, (size_t)len );
-    buf[len] = 0;
+    strcpy( buf, thou );
     return 1;
 }

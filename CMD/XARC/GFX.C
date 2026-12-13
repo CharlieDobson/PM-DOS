@@ -1,7 +1,8 @@
 /*
- * GFX.C - XARC's graphics screen: VGA mode 12h, 640x480 in sixteen
- * colours, eighty columns of thirty lines of the 8x16 font.  What the DOS
- * build's VGAGFX.CPP draws, in the way SCANDISK's GFX.C draws it.
+ * GFX.C - the graphics screen of XARC and TREEVIEW (which links this
+ * object from CMD\XARC): VGA mode 12h, 640x480 in sixteen colours,
+ * eighty columns of thirty lines of the 8x16 font.  What the DOS
+ * toolkit's VGAGFX.CPP draws, in the way SCANDISK's GFX.C draws it.
  *
  * THE SCREEN IS STILL CELLS.  SCR.C hands over each cell that changed and
  * gfx_cell() paints it into "pic", 640 pixels across and a byte a pixel;
@@ -11,11 +12,16 @@
  * times a flush and not once a byte.  A cell is a character in its two
  * colours, or what the grid's extra byte says instead:
  *
- *   an icon      eight pixels by sixteen, ARCICON.C's art: '.' is the
- *                cell's background and a hex digit an EGA colour
+ *   an icon      eight pixels by sixteen, the program's art (ARCICON.C,
+ *                FOLDTREE.C): '.' is the cell's background and a hex
+ *                digit an EGA colour
  *   a bar slice  part of a progress bar: a box two pixels in from the
  *                cell's top and bottom in the foreground colour, filled
  *                as far as the work has got, eight steps to a cell
+ *   the picture  its eight by sixteen pixels of "pc_px", where TREEVIEW's
+ *                USAGEBAR.C drew the pie a row of pixels at a time (the
+ *                toolkit's DfPicture* calls); one picture, which is all
+ *                DiskStat ever had
  *
  * A drop shadow is a cell recoloured dark grey on black (SCR.C), so a
  * box casts a shadow over the list instead of a hole in it.
@@ -28,13 +34,13 @@
  * the 8x16 where it should be, and a BIOS that does the opposite gets its
  * 8x14 font stretched by a line top and bottom.
  *
- * THE POINTER IS NOT IN THE PICTURE.  It is laid over each scan line as
- * the line is copied out, so moving it redraws nothing.  The kernel's
- * mouse driver stays hidden and is only asked where the mouse is.
+ * THE POINTER IS NOT IN "pic".  It is laid over each scan line as the
+ * line is copied out, so moving it redraws nothing.  The kernel's mouse
+ * driver stays hidden and is only asked where the mouse is.
  *
  * Only a VGA: an EGA has no 640x480, and the DOS build said so too.
  */
-#include "xarc.h"
+#include "dforms.h"
 
 void __cdecl vid_put( uint32_t selector, uint32_t offset, const void *src, uint32_t len );
 void __cdecl port_out( uint16_t port, uint8_t value );
@@ -64,6 +70,12 @@ static int ptr_x, ptr_y, ptr_on;
 /* the icons, compiled from their art the first time each is drawn */
 static uint8_t icon_px[ICON_MAX][CELL_H][8];
 static uint8_t icon_done[ICON_MAX];
+
+/* the picture: "pc_px" is pc_w x pc_h pixels, a byte each, over the
+   cells pc_row.. and pc_col.. (from 0) */
+static uint8_t *pc_px;
+static unsigned pc_bytes;
+static int pc_row, pc_col, pc_rows, pc_cols, pc_w, pc_h;
 
 #define CLEAR   0xFF
 
@@ -438,6 +450,23 @@ static void paint_bar( uint8_t extra, int fg, int bg )
     }
 }
 
+/* the picture's pixels under this cell */
+static void paint_picture( int row, int col, int bg )
+{
+    int line, px, x0 = (col - pc_col) * 8, y0 = (row - pc_row) * CELL_H;
+
+    if ( pc_px == NULL || row < pc_row || row >= pc_row + pc_rows
+         || col < pc_col || col >= pc_col + pc_cols ) {
+        paint_char( ' ', 0, bg );
+        return;
+    }
+    for ( line = 0; line < CELL_H; line++ ) {
+        for ( px = 0; px < 8; px++ ) {
+            blk[line][px] = pc_px[(unsigned)(y0 + line) * pc_w + x0 + px];
+        }
+    }
+}
+
 void gfx_cell( int row, int col, CELL cell )
 {
     int left = col * 8, top = row * CELL_H, line;
@@ -451,6 +480,8 @@ void gfx_cell( int row, int col, CELL cell )
         paint_char( CELL_CHAR( cell ), fg, bg );
     } else if ( EXTRA_IS_BAR( extra ) ) {
         paint_bar( extra, fg, bg );
+    } else if ( extra == EXTRA_PICTURE ) {
+        paint_picture( row, col, bg );
     } else if ( EXTRA_IS_ICON( extra ) ) {
         paint_icon( extra - 1, bg );
     } else {
@@ -460,6 +491,56 @@ void gfx_cell( int row, int col, CELL cell )
         memcpy( pic + (unsigned)(top + line) * GW + left, blk[line], 8 );
     }
     mark( left, top, left + 7, top + CELL_H - 1 );
+}
+
+/* ------------------------------------------------------------------ */
+/* the picture                                                         */
+/* ------------------------------------------------------------------ */
+
+int gfx_picture_open( int row, int col, int rows, int cols, int bg )
+{
+    unsigned need;
+
+    if ( rows < 1 || cols < 1 || row < 0 || col < 0 || row + rows > GFX_ROWS
+         || col + cols > GW / 8 ) {
+        return 0;
+    }
+    need = (unsigned)rows * CELL_H * (unsigned)cols * 8;
+    if ( need > pc_bytes ) {
+        uint8_t *grown = (uint8_t *)malloc( need );
+
+        if ( grown == NULL ) {
+            return 0;
+        }
+        free( pc_px );
+        pc_px = grown;
+        pc_bytes = need;
+    }
+    pc_row = row;
+    pc_col = col;
+    pc_rows = rows;
+    pc_cols = cols;
+    pc_w = cols * 8;
+    pc_h = rows * CELL_H;
+    memset( pc_px, bg & 0x0F, need );
+    return 1;
+}
+
+void gfx_picture_span( int y, int x0, int x1, int color )
+{
+    if ( pc_px == NULL || y < 0 || y >= pc_h ) {
+        return;
+    }
+    if ( x0 < 0 ) {
+        x0 = 0;
+    }
+    if ( x1 > pc_w - 1 ) {
+        x1 = pc_w - 1;
+    }
+    if ( x0 > x1 ) {
+        return;
+    }
+    memset( pc_px + (unsigned)y * pc_w + x0, color & 0x0F, (unsigned)(x1 - x0 + 1) );
 }
 
 /* ------------------------------------------------------------------ */

@@ -452,18 +452,10 @@ static int cli_open( const char *path, const char *pw, ArcFile **out )
    and ? that stop at a folder separator - "*.TXT" is the root's text
    files and "DOCS\*.TXT" the ones in DOCS.  One that names a folder
    takes everything under it, whether or not the archive stored an
-   entry for the folder itself; "*.*" is "*", as DOS has it. */
-static int is_sep( int ch )
-{
-    return ch == '\\' || ch == '/';
-}
+   entry for the folder itself; "*.*" is "*", as DOS has it.  IS_SEP and
+   FOLD are XARC.H's.
 
-static int fold( int ch )
-{
-    return ch == '/' ? '\\' : toupper( (unsigned char)ch );
-}
-
-/* does "pat" match the "len" characters at "name"? */
+   Does "pat" match the "len" characters at "name"? */
 static int wild( const char *pat, const char *name, int len )
 {
     int at = 0;
@@ -477,7 +469,7 @@ static int wild( const char *pat, const char *name, int len )
                 if ( wild( pat + 1, name + at, len - at ) ) {
                     return 1;
                 }
-                if ( at >= len || is_sep( (unsigned char)name[at] ) ) {
+                if ( at >= len || IS_SEP( (unsigned char)name[at] ) ) {
                     return 0;
                 }
                 at++;
@@ -487,10 +479,10 @@ static int wild( const char *pat, const char *name, int len )
             return 0;
         }
         if ( *pat == '?' ) {
-            if ( is_sep( (unsigned char)name[at] ) ) {
+            if ( IS_SEP( (unsigned char)name[at] ) ) {
                 return 0;
             }
-        } else if ( fold( *pat ) != fold( name[at] ) ) {
+        } else if ( FOLD( *pat ) != FOLD( name[at] ) ) {
             return 0;
         }
         at++;
@@ -504,20 +496,20 @@ static void spec_prep( const char *spec, char *dst )
 {
     int len = 0;
 
-    while ( is_sep( (unsigned char)*spec ) ) {
+    while ( IS_SEP( (unsigned char)*spec ) ) {
         spec++;
     }
     while ( *spec && len < SZ_MAX_NAME - 1 ) {
         if ( spec[0] == '*' && spec[1] == '.' && spec[2] == '*'
-             && (len == 0 || is_sep( (unsigned char)dst[len - 1] ))
-             && (spec[3] == 0 || is_sep( (unsigned char)spec[3] )) ) {
+             && (len == 0 || IS_SEP( (unsigned char)dst[len - 1] ))
+             && (spec[3] == 0 || IS_SEP( (unsigned char)spec[3] )) ) {
             dst[len++] = '*';
             spec += 3;
             continue;
         }
         dst[len++] = *spec++;
     }
-    while ( len > 0 && is_sep( (unsigned char)dst[len - 1] ) ) {
+    while ( len > 0 && IS_SEP( (unsigned char)dst[len - 1] ) ) {
         len--;
     }
     dst[len] = 0;
@@ -531,11 +523,11 @@ static int spec_matches( const char *spec, const char *name )
     if ( name == NULL ) {
         return 0;
     }
-    while ( is_sep( (unsigned char)*name ) ) {
+    while ( IS_SEP( (unsigned char)*name ) ) {
         name++;
     }
     len = (int)strlen( name );
-    while ( len > 0 && is_sep( (unsigned char)name[len - 1] ) ) {
+    while ( len > 0 && IS_SEP( (unsigned char)name[len - 1] ) ) {
         len--;
     }
     if ( len == 0 || !spec[0] ) {
@@ -545,7 +537,7 @@ static int spec_matches( const char *spec, const char *name )
         return 1;
     }
     for ( at = 1; at < len; at++ ) {
-        if ( is_sep( (unsigned char)name[at] ) && wild( spec, name, at ) ) {
+        if ( IS_SEP( (unsigned char)name[at] ) && wild( spec, name, at ) ) {
             return 1;
         }
     }
