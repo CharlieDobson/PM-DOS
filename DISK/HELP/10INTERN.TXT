@@ -503,7 +503,8 @@ with it.
 {b}Years{p}
 
 A year can be written in full, 1980 to 2099, or as two digits: 80 to
-99 are the 1900s, 00 to 79 the 2000s.
+99 are the 1900s, 00 to 79 the 2000s.  A day the month does not have,
+such as February 30, or February 29 outside a leap year, is refused.
 #examples
 To set the date to the 21st of March 2026, with the United States
 setting:

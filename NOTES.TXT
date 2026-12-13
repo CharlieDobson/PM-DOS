@@ -42408,3 +42408,17 @@ TESTS\SMBTEST.EXE put in place, boot check clean, SHARETST 0 failed),
 HD32.IMG, PMDOS.IMG and TESTS.IMG; the old ones kept as
 .bak-20261213-0314.  Not measured: a Windows 98 DOS box (its VM has no
 network card set up).
+
+HELP: SMBFS.SYS'S FILE TIMES AND SHARING; DATE'S DAYS (2026-12-13)
+  - The SMBFS.SYS topic said attributes on a network drive could not
+be changed and a directory showed at most 1,024 entries; attributes
+can be changed (4301h, ATTRIB) and a listing holds 65,535 entries since
+0.71.  Two notes were added, from KDT.TXT: File times (this computer's
+zone, worked out at NET USE, so SNTP first; SMB1 in the server's zone)
+and Sharing.  DATE's topic says a day the month does not have is
+refused (Charlie).
+  DELIVERED: DISK\HELP.HLP 328,883 -> 329,570; a scratch build from the
+sources before the change matched the old HELP.HLP byte for byte, and
+the text diff shows only these two places.  BIN unchanged (245 files).
+VM: HD16.IMG (HELP.HLP put in place, boot check clean), HD32.IMG and
+PMDOS2.IMG; the old ones kept as .bak-20261213-1108.
