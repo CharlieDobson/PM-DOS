@@ -5320,7 +5320,16 @@ SFT_XRUN        EQU     64                      ; dd - the run, in clusters as
                                                 ; the kernel counts them; 0 =
                                                 ; the FAT says
 SFT_XVDL        EQU     68                      ; dd - ValidDataLength
-SFT_LEN         EQU     72
+
+; THE NAME THE FILE'S DIRECTORY ENTRY HAD AT THE OPEN, the 8.3 form as
+; dir_seek answers it (sft_setname).  SFT_DIRENT says where the entry
+; WAS, and the file may since have been deleted or renamed while it
+; stayed open; sft_close writes the entry back only while this name is
+; still in it, as MS-DOS's close does (DOS4SRC dos\close.asm,
+; CloseEntry).  A zero first byte is "not known", for an entry the
+; kernel fills in by itself (RECYCLE.INC): written as before.
+SFT_NAME        EQU     72                      ; 11 bytes, and one spare
+SFT_LEN         EQU     84
 
 SFTF_INUSE      EQU     0001h
 SFTF_DEVICE     EQU     0002h                   ; a character device, not a file
