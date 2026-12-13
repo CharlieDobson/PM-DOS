@@ -42171,3 +42171,30 @@ RUNTESTS -All -Update then -All: 134 x 7 matched both times, no
 baseline moved; NLSTESTS 9 rows matched.  VM: HD16.IMG (CMD.EXE,
 XARC.EXE and TREEVIEW.EXE put in place, boot check clean), HD32.IMG,
 PMDOS.IMG and PMDOS3.IMG; the old ones kept as .bak-20261212-1956.
+
+VOL "D:", AND A SHARE'S FILE OF 4 GB OR MORE (2026-12-12; XAF.TXT
+"FOLLOW-UP 2")
+  - CMD.EXE: VOL "D:" with quotes named the current drive, as DIR
+"D:\path" did until the entry above.  The quotes now come off in
+arg_drive, which DIR and VOL share.  Every other CMD.EXE command that
+reads a drive letter already took them off.  COMMAND.COM answers VOL
+"D:" with "Invalid drive specification", a refusal and not a wrong
+drive, so it is left.
+  - SMBFS.SYS listed a share's file of 4 GB or more as its size less
+4 GB: a 4 GB file as empty, a 5 GB one as 1 GB.  A find and 4300h now
+give FFFFFFFFh and show the file read-only, as the kernel does on
+exFAT, UDF and ISO 9660, for exFAT's reason: a DOS handle keeps the
+size and the position in 32 bits, and a program that saves in place
+would cut the file.  4301h keeps the server's own read-only bit, so
+ATTRIB cannot set one on the server by accident.  An open still gets
+the whole size: MOUNT serves disk images on a share through it at
+64-bit offsets.  What a DOS handle on such a file does is the
+kernel's, next.
+  DELIVERED: CMD.EXE 47,107 -> 47,101, SMBFS.SYS 102,908 -> 102,948
+(SMBFS.SY_ is larger, so the Setup packer moves PMNET.DR_ to disk 1).
+BIN byte for byte the tested mirror's.  RUNTESTS -All -Update then
+-All: 134 x 7 matched both times; RMTEST re-recorded on all seven
+rows, its 36h free count 687D -> 687E (CMD.EXE is a cluster smaller).
+NLSTESTS 9 rows matched.  VM: HD16.IMG (CMD.EXE and SMBFS.SYS put in
+place, boot check clean), HD32.IMG and PMDOS.IMG; the old ones kept as
+.bak-20261212-2044.
