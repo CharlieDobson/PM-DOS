@@ -42422,3 +42422,12 @@ sources before the change matched the old HELP.HLP byte for byte, and
 the text diff shows only these two places.  BIN unchanged (245 files).
 VM: HD16.IMG (HELP.HLP put in place, boot check clean), HD32.IMG and
 PMDOS2.IMG; the old ones kept as .bak-20261213-1108.
+
+HELP: LOADHIGH'S /L AND /S; DEL /S IS CMD.EXE'S (2026-12-13)
+  - LOADHIGH's topic says /L and /S are accepted and change nothing,
+and that LOADHIGH runs only a program file (SHW.TXT, A10).  DEL's /S
+is marked CMD.EXE only: COMMAND.COM's DEL never took it (Charlie).
+  DELIVERED: DISK\HELP.HLP 329,570 -> 329,830; the text diff shows only
+these two places.  BIN unchanged (245 files).  VM: HD16.IMG (HELP.HLP
+put in place, boot check clean), HD32.IMG and PMDOS2.IMG; the old ones
+kept as .bak-20261213-1118.
