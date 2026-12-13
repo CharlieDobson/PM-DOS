@@ -90,7 +90,7 @@ typedef struct {
     char          disp[13];        /* 8.3 ASCIIZ */
     uint8_t       fcb[11];         /* FCB form, for the wildcard match */
     uint8_t       attr;            /* DOS attribute byte */
-    uint32_t      size;
+    uint32_t      size;            /* as DOS sees it (dos_size) */
     uint32_t      td;              /* (date << 16) | time, DOS format */
     unsigned int  lname;           /* the long name's offset in lpool, or
                                       NO_LNAME when the pool was full */
@@ -1152,6 +1152,39 @@ static int do_umount( redir_req *r )
 }
 
 /* =================================================================== */
+/* a file of 4GB or more                                                */
+/* =================================================================== */
+
+/* A FILE OF 4GB OR MORE IS LISTED AS THE KERNEL LISTS ONE ON exFAT, UDF
+   and ISO 9660: FFFFFFFFh bytes, the most a DOS size holds, and not its
+   size less 4GB, which is how a find showed one until 2026-12-12 (a 4GB
+   file as empty, a 5GB one as 1GB).  AND READ-ONLY, AS exFAT SHOWS ONE,
+   for exFAT's reason: a DOS handle keeps the size and the position in 32
+   bits, which cannot describe such a file back - a program that saves in
+   place (reads it all, writes it from the start, and cuts it with a
+   write of nothing) would cut it to 4GB less a byte.  4301h keeps the
+   server's own read-only bit (do_setattr), as exFAT keeps the entry's.
+   Only finds and 4300h are given these: an open is given the whole size
+   (do_open says why). */
+#define DOS_SIZE_MAX 0xFFFFFFFFUL
+
+/* a size from the server, as a DOS listing gives it */
+static uint32_t dos_size( uint32_t size_lo, uint32_t size_hi )
+{
+    return ( size_hi != 0 ) ? DOS_SIZE_MAX : size_lo;
+}
+
+/* the DOS attribute byte of an entry the server gave as 'attr' (its
+   FILE_ATTRIBUTE_* word) with a size whose high half is 'size_hi' */
+static uint8_t dos_attr( uint32_t attr, uint32_t size_hi )
+{
+    uint8_t bits = (uint8_t)( attr & 0x37 );               /* RO|HID|SYS|DIR|ARC */
+    if ( bits == 0 ) bits = ATTR_ARCHIVE;                  /* a plain file */
+    if ( size_hi != 0 && !( bits & ATTR_DIR ) ) bits |= ATTR_READONLY;
+    return bits;
+}
+
+/* =================================================================== */
 /* find                                                                 */
 /* =================================================================== */
 
@@ -1169,8 +1202,7 @@ static void collect( void *user, const smb2_dirent *e )
     /* DOS sees the server's own 8.3 name for a long one: that name is
        a path the server knows, which a cut-down long name is not */
     to83( e->short_name[0] ? e->short_name : e->name, ne.disp, ne.fcb );
-    ne.attr = (uint8_t)( e->attr & 0x37 );                 /* RO|HID|SYS|DIR|ARC */
-    if ( ne.attr == 0 ) ne.attr = ATTR_ARCHIVE;            /* a plain file */
+    ne.attr = dos_attr( e->attr, e->size_hi );
     if ( s->flong ) {
         /* a long-name find matches either name, as Windows does */
         if ( !wild_match( s->lpat, e->name ) && !fcb_match( s->fpat, ne.fcb ) ) return;
@@ -1178,7 +1210,7 @@ static void collect( void *user, const smb2_dirent *e )
     if ( !attr_match( ne.attr, s->fsrch ) ) return;
     if ( s->count >= s->entmax && !ent_grow( s ) ) { s->fshort = 1; return; }
 
-    ne.size = e->size_lo;
+    ne.size = dos_size( e->size_lo, e->size_hi );
     ne.td = filetime_to_dos( e->wtime_lo, e->wtime_hi );
     /* and the long name, for a 714Eh find; a pool that cannot grow
        leaves the entry its 8.3 name */
@@ -1410,6 +1442,11 @@ static int do_open( redir_req *r )
     s->open[slot].gen = s->nc->gen;
     scopy( s->open[slot].path, path, (int)sizeof( s->open[slot].path ) );
     r->handle = (uint32_t)( slot + 1 );
+    /* THE WHOLE SIZE, and the server's own attributes, not dos_size's and
+       dos_attr's: MOUNT serves a disk image on a share through this open
+       and its reads and writes, at 64-bit offsets (IMAGE.INC), and an
+       image of 4GB or more is one it can use.  What a DOS handle holds of
+       such a file is the kernel's to work out (NETFS.INC, net_newsft). */
     r->size_lo = fh.size_lo;
     r->size_hi = fh.size_hi;
     r->attr = (uint8_t)( fh.attr & 0x37 );
@@ -1761,8 +1798,7 @@ static int do_getattr( redir_req *r )
     rc = lookup( s, path, s->wcomp );
     if ( rc < 0 ) { r->status = E_NOPATH; return 0; }
     if ( rc == 0 ) { r->status = E_NOFILE; return 0; }
-    r->attr = (uint8_t)( s->fent.attr & 0x37 );
-    if ( r->attr == 0 ) r->attr = ATTR_ARCHIVE;
+    r->attr = dos_attr( s->fent.attr, s->fent.size_hi );
     r->status = 0;
     return 0;
 }
@@ -1797,6 +1833,7 @@ static int do_unc( redir_req *r )
 static int do_setattr( redir_req *r )
 {
     int drive = (int)r->drive, i, cut = -1, rc, trail;
+    unsigned int attr;
     session *s;
     char path[260];
     char dir[260];
@@ -1818,7 +1855,14 @@ static int do_setattr( redir_req *r )
     rc = lookup( s, dir, s->wcomp );
     if ( rc < 0 ) { r->status = E_NOPATH; return 0; }
     if ( rc == 0 ) { r->status = E_NOFILE; return 0; }
-    rc = sess_setattr( s, path, ( r->attr & 0x27 ) | ( s->fent.attr & ATTR_DIR ) );
+    attr = r->attr & 0x27;
+    /* the read-only a file of 4GB or more is shown with is not its own
+       (dos_attr): the server keeps its own bit, or "ATTRIB +A" on one
+       would make it read-only there */
+    if ( s->fent.size_hi != 0 && !( s->fent.attr & ATTR_DIR ) ) {
+        attr = ( attr & ~(unsigned int)ATTR_READONLY ) | ( s->fent.attr & ATTR_READONLY );
+    }
+    rc = sess_setattr( s, path, attr | ( s->fent.attr & ATTR_DIR ) );
     r->status = ( rc == 0 ) ? 0 : E_ACCESS;
     return 0;
 }

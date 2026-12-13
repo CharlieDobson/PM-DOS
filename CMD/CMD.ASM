@@ -2069,13 +2069,8 @@ dir_attrok:
 ; names and nothing else, and it is still the question that tells a
 ; dead drive from an empty one.
 ;
-; THE QUOTES COME OFF FIRST.  arg_drive reads "X:" from the first two
-; characters, and DIR "D:\Long Name" starts with a quote: the label and
-; the free space were the current drive's while the listing was D:'s.
-; [arg_ptr] keeps the bare text for everything below.
-        mov     esi,[arg_ptr]
-        call    unquote_arg
-        mov     [arg_ptr],esi
+; arg_drive takes the quotes off first, and [arg_ptr] keeps the bare
+; text for everything below.
         call    arg_drive               ; EDX -> "\*.*" on the listed drive
         mov     ecx,ATTR_VOLUME
         mov     ah,4Eh
@@ -7821,7 +7816,13 @@ rd_fail:
 ; arg_drive - look for a leading "X:" on the first argument.
 ;             [dir_drv] = 1-based drive for INT 21h/36h (0 = default),
 ;             EDX -> the "\*.*" root pattern on that drive, for the
-;             volume-label search.
+;             volume-label search.  The argument's quotes come off
+;             first (unquote_arg) and [arg_ptr] is left on the bare
+;             text, for DIR's listing after it.
+;
+; THE QUOTES COME OFF HERE.  "X:" is read from the first two characters,
+; and DIR "D:\Long Name" and VOL "D:" start with a quote: the label, and
+; DIR's free space, were the current drive's until 2026-12-12.
 ;---------------------------------------------------------------------
 arg_drive:
         push    eax
@@ -7829,6 +7830,8 @@ arg_drive:
         mov     byte ptr [dir_drv],0
         mov     edx,OFFSET pat_root
         mov     esi,[arg_ptr]
+        call    unquote_arg
+        mov     [arg_ptr],esi
         cmp     byte ptr [esi+1],':'
         jne     ad_out
         mov     al,[esi]
