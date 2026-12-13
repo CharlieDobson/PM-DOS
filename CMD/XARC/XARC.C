@@ -84,7 +84,33 @@ static void msg( const char *title, const char *text )
 /* 77 columns: a blank for the mark, 39 of name, a 13-column size, the
    date and the attributes - the list's inside is 78, and the scroll bar
    paints over the last of them.  The disk's rows have the same widths,
-   so the window does not change shape when an archive opens. */
+   so the window does not change shape when an archive opens.
+
+   A disk file's size is 64 bits, grouped by fmt_total as the Info box
+   groups its totals.  Thirteen columns hold 9,999,999,999; a size wider
+   than that takes its extra columns from the name, so the row stays 77
+   and the date does not move.  The widest, 18,446,744,073,709,551,615
+   with a two-byte separator, is 32 and leaves the name 20. */
+#define ROW_NAME_COLS   39
+#define ROW_SIZE_COLS   13
+
+static void row_text( char *buf, int buflen, const char *name, const char *size,
+                      const char *date, const char *attr )
+{
+    int size_w = (int)strlen( size ), name_w = ROW_NAME_COLS;
+
+    if ( size_w > ROW_SIZE_COLS ) {
+        name_w -= size_w - ROW_SIZE_COLS;
+        if ( name_w < 0 ) {
+            name_w = 0;
+        }
+    } else {
+        size_w = ROW_SIZE_COLS;
+    }
+    _snprintf( buf, (size_t)buflen, " %-*.*s %*s  %-16.16s %-4.4s", name_w, name_w, name, size_w, size,
+               date, attr );
+}
+
 static void fill_row( void *user, int row, char *buf, int buflen )
 {
     char name[64], date[24], attr[16], size[NUM_FMT_MAX];
@@ -98,12 +124,12 @@ static void fill_row( void *user, int row, char *buf, int buflen )
         ArcEntryAttr( g_arc, idx, attr, sizeof( attr ) );
     }
     if ( view_is_up( row ) ) {
-        _snprintf( buf, (size_t)buflen, " %-39.39s %13s  %-16.16s %-4.4s", name, "<UP>", "", "" );
+        row_text( buf, buflen, name, "<UP>", "", "" );
     } else if ( view_is_dir( row ) ) {
-        _snprintf( buf, (size_t)buflen, " %-39.39s %13s  %-16.16s %-4.4s", name, "<DIR>", date, attr );
+        row_text( buf, buflen, name, "<DIR>", date, attr );
     } else {
         NumFmt( idx >= 0 ? ArcEntrySize( g_arc, idx ) : 0, size );
-        _snprintf( buf, (size_t)buflen, " %-39.39s %13s  %-16.16s %-4.4s", name, size, date, attr );
+        row_text( buf, buflen, name, size, date, attr );
     }
 }
 
@@ -116,14 +142,14 @@ static void fill_disk_row( void *user, int row, char *buf, int buflen )
     dirscan_date( &g_dir, row, date, sizeof( date ) );
     dirscan_attr( &g_dir, row, attr, sizeof( attr ) );
     if ( dirscan_is_up( &g_dir, row ) ) {
-        _snprintf( buf, (size_t)buflen, " %-39.39s %13s  %-16.16s %-4.4s", disp, "<UP>", "", "" );
+        row_text( buf, buflen, disp, "<UP>", "", "" );
     } else if ( dirscan_kind( &g_dir, row ) == DS_DRIVE ) {
-        _snprintf( buf, (size_t)buflen, " %-39.39s %13s  %-16.16s %-4.4s", disp, "<DRIVE>", "", "" );
+        row_text( buf, buflen, disp, "<DRIVE>", "", "" );
     } else if ( dirscan_is_dir( &g_dir, row ) ) {
-        _snprintf( buf, (size_t)buflen, " %-39.39s %13s  %-16.16s %-4.4s", disp, "<DIR>", date, attr );
+        row_text( buf, buflen, disp, "<DIR>", date, attr );
     } else {
-        NumFmt( dirscan_size( &g_dir, row ), size );
-        _snprintf( buf, (size_t)buflen, " %-39.39s %13s  %-16.16s %-4.4s", disp, size, date, attr );
+        fmt_total( dirscan_size( &g_dir, row ), size );
+        row_text( buf, buflen, disp, size, date, attr );
     }
 }
 

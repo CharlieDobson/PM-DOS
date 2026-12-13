@@ -2068,6 +2068,14 @@ dir_attrok:
 ; /B asks for the same find and prints none of it: a bare listing is
 ; names and nothing else, and it is still the question that tells a
 ; dead drive from an empty one.
+;
+; THE QUOTES COME OFF FIRST.  arg_drive reads "X:" from the first two
+; characters, and DIR "D:\Long Name" starts with a quote: the label and
+; the free space were the current drive's while the listing was D:'s.
+; [arg_ptr] keeps the bare text for everything below.
+        mov     esi,[arg_ptr]
+        call    unquote_arg
+        mov     [arg_ptr],esi
         call    arg_drive               ; EDX -> "\*.*" on the listed drive
         mov     ecx,ATTR_VOLUME
         mov     ah,4Eh
@@ -2122,23 +2130,17 @@ dir_hdr2:
         mov     dword ptr [dir_count],0
         mov     dword ptr [dir_bytes],0
 
-        mov     esi,[arg_ptr]
-        cmp     byte ptr [esi],0
-        jne     dir_havearg
-        mov     esi,OFFSET pat_all
-        jmp     dir_pat
+        mov     esi,[arg_ptr]           ; unquoted above, so DIR "" is
+        cmp     byte ptr [esi],0        ; DIR: dir_tail below reads the
+        jne     dir_havearg             ; character after the last, and
+        mov     esi,OFFSET pat_all      ; an empty argument has none - it
+        jmp     dir_pat                 ; read past the end
 
 dir_havearg:
         ; "DIR SOMEDIR" means the contents, not the entry: when the
         ; argument has no wildcards and names a directory, list
         ; SOMEDIR\*.* instead.  The probe goes through the long find
         ; so a quoted "DIR "Long Directory"" resolves too.
-        call    unquote_arg
-        cmp     byte ptr [esi],0        ; DIR "" is DIR: dir_tail below
-        jne     dir_named               ; reads the character after the
-        mov     esi,OFFSET pat_all      ; last, and an empty argument has
-        jmp     dir_pat                 ; none - it read past the end
-dir_named:
 
         ; "DIR D:" and "DIR PATH\" already SAY directory - glue *.*
         ; straight on, no probing.  No backslash after the colon, so

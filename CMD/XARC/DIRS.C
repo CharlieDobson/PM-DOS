@@ -195,7 +195,7 @@ static void read_entries( DIRSCAN *ds, const char *pattern )
             ds->cut = 1;                /* said on the status line */
             break;
         }
-        ent->size = xa_lo32( fd.size );     /* the list's sizes are 32 bits */
+        ent->size = fd.size;
         ent->date = fd.date;
         ent->time = fd.time;
         ent->attr = fd.attr;
@@ -323,7 +323,7 @@ void dirscan_disp( const DIRSCAN *ds, int row, char *buf, int buflen )
     }
 }
 
-uint32_t dirscan_size( const DIRSCAN *ds, int row )
+uint64_t dirscan_size( const DIRSCAN *ds, int row )
 {
     return row >= 0 && row < ds->count ? ds->ents[row].size : 0;
 }

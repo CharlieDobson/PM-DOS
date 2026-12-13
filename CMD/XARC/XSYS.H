@@ -86,6 +86,7 @@ typedef struct {
     int      lfn;               /* 714Eh's handle in "handle", or the DTA's */
     uint32_t handle;
     int      attrs;             /* the mask the search was given */
+    int      error;             /* 0, the failed call's code, or FIND_CRIT */
     uint8_t  rec[320];          /* 714Eh's record, or the DTA */
     char     name[260];
     uint8_t  attr;
@@ -93,8 +94,11 @@ typedef struct {
     uint64_t size;
 } FIND;
 
+#define FIND_CRIT       (-1)    /* a critical error was met: "error" */
+
 int   find_first( const char *pattern, int attrs, FIND *fd );   /* 0 = found */
 int   find_next( FIND *fd );                                     /* 0 = found */
+int   find_unread( const FIND *fd );    /* 1: failed with the folder unread */
 void  find_close( FIND *fd );
 int   drive_exists( int drive );                                 /* 1 = A: */
 

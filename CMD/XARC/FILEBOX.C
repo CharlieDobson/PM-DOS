@@ -253,19 +253,36 @@ static void tree_twice( void *user, int row )
     fb.pending_node = row;              /* done once the event is over */
 }
 
-/* name, size and day; column 0 left for the list's mark or icon */
+/* name, size and day; column 0 left for the list's mark or icon.  The
+   row is 36 of the list's 39 (40 inside, less the scroll bar).  The size
+   is 64 bits in plain digits: ten columns hold 9,999,999,999 bytes, the
+   three spare ones take it to 13 digits, and past that the name gives
+   up a column for each digit more, so 20 digits (2^64 - 1) leave the
+   name 5 and the row is 39. */
+#define FT_NAME_COLS    12
+#define FT_SIZE_COLS    10
+#define FT_SPARE_COLS   3
+
 static void file_text( void *user, int row, char *buf, int buflen )
 {
-    char size[16], date[20];
+    char size[24], date[20];
+    int size_w, name_w = FT_NAME_COLS;
 
     (void)user;
     buf[0] = 0;
     if ( buflen < 40 ) {
         return;
     }
-    sprintf( size, "%lu", dirscan_size( &fb.files, row ) );
+    sprintf( size, "%llu", dirscan_size( &fb.files, row ) );
+    size_w = (int)strlen( size );
+    if ( size_w < FT_SIZE_COLS ) {
+        size_w = FT_SIZE_COLS;
+    } else if ( size_w > FT_SIZE_COLS + FT_SPARE_COLS ) {
+        name_w -= size_w - (FT_SIZE_COLS + FT_SPARE_COLS);
+    }
     dirscan_date( &fb.files, row, date, sizeof( date ) );
-    sprintf( buf, " %-12.12s %10.10s  %-10.10s", dirscan_name( &fb.files, row ), size, date );
+    _snprintf( buf, (size_t)buflen, " %-*.*s %*s  %-10.10s", name_w, name_w, dirscan_name( &fb.files, row ),
+               size_w, size, date );
 }
 
 static int file_icon( void *user, int row )
