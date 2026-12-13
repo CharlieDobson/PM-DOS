@@ -47,6 +47,11 @@ n2_setattr:
 n2_crwhich:
         push    bp
         mov     bp,sp
+        push    ax
+        mov     al,[bp+14]                      ; the word's AL: the attribute,
+        and     al,27h                          ; read-only, hidden, system,
+        mov     [n2_crattr],al                  ; archive (n2_opath)
+        pop     ax
         mov     byte ptr [n2_crdisp],1          ; create or empty
         cmp     byte ptr [bp+15],0              ; BP ret ES DS IP CS FL, word's AH
         je      n2cw_out
@@ -54,6 +59,60 @@ n2_crwhich:
 n2cw_out:
         pop     bp
         ret
+
+;---------------------------------------------------------------------
+; n2_opath - n2_open's n2_setpath, and NR_ATTR = the attribute a create
+; gives the file (n2_crwhich), as Microsoft's redirector sends it (WfW
+; 3.11, measured 2026-12-13); an open sends none.  Until then a file 3Ch
+; made read-only on a share was a plain one.  Registers kept.
+;---------------------------------------------------------------------
+n2_opath:
+        call    n2_setpath
+        cmp     byte ptr [n2_crdisp],0
+        je      n2op_out                        ; 1116h: an open
+        push    ax
+        mov     al,[n2_crattr]
+        mov     byte ptr [n2_req+NR_ATTR],al
+        pop     ax
+n2op_out:
+        ret
+
+;---------------------------------------------------------------------
+; n2o_why - n2_open's refusal, AX = the driver's DOS error.  A file open
+; elsewhere (32) is answered as MS-DOS 6.22 answers it under Microsoft's
+; redirector (the kernel's net_share, NETFS.INC, says what was
+; measured): an open in compatibility mode or an FCB's, and a create,
+; asks INT 24h with DI = 20h and AH = 18h - Retry opens again, Fail is
+; 83, which the client makes 5 - and an open in a deny mode is 32, which
+; the client makes 5.  Any other refusal fails as it came.
+;---------------------------------------------------------------------
+IFNDEF ERR_SHARING
+ERR_SHARING     EQU     20h
+ENDIF
+n2o_why:
+        cmp     ax,ERR_SHARING
+        jne     n2ow_out
+        les     di,dword ptr [n2_sftptr]
+        mov     al,byte ptr es:[di+SFT_MODE]
+        and     al,70h                          ; the sharing
+        jz      n2ow_ask                        ; 0: compatibility
+        cmp     al,70h                          ; 7: an FCB's
+        mov     ax,ERR_SHARING                  ; (MOV keeps the flags)
+        jne     n2ow_out                        ; a deny mode
+n2ow_ask:
+        mov     byte ptr [rd_xcode],20h         ; the code as it is
+        mov     al,[n2_letter]
+        mov     ah,CEA_FAIL OR CEA_RETRY
+        call    rd_ncode
+        cmp     al,CRA_RETRY
+        mov     ax,ERR_FAIL24                   ; (MOV keeps the flags)
+        jne     n2ow_out
+        les     di,dword ptr [n2_sftptr]
+        jmp     n2o_nocreate
+n2ow_out:
+        jmp     n2_fail
+
+n2_crattr   db  0                       ; a create's attribute (n2_crwhich)
 
 ;---------------------------------------------------------------------
 ; n2o_big - n2_open's file of 4GB or more (NR_SIZEHI not 0), ES:DI = its
@@ -158,8 +217,10 @@ nua_ret:
 ;            Microsoft's (the kernel's net_crit, NETFS.INC).
 ;---------------------------------------------------------------------
 rd_ncrit:
-        mov     word ptr [rcr_hdp],OFFSET rd_blkdev
         mov     byte ptr [rd_xcode],2           ; not ready
+;--- rd_ncode - rd_ncrit with DI given in [rd_xcode] (n2o_why)
+rd_ncode:
+        mov     word ptr [rcr_hdp],OFFSET rd_blkdev
         call    rcr_given
         mov     word ptr [rd_f59],0205h         ; hardware, block device
         ret

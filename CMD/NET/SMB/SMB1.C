@@ -339,6 +339,14 @@ static int do_negotiate( smb1_client *cl )
         maxbuf = get32( w + 7 );
         cl->sesskey = get32( w + 15 );
         cl->capabilities = get32( w + 19 );
+        /* ServerTimeZone, signed: minutes from the server's local time
+           to UTC.  A FIND gives UTC, every other time SMB1 carries is the
+           server's local time (SEARCH's, OPEN_ANDX's and CLOSE's), so
+           find_walk moves a FIND's back by it.  More than a day is no
+           zone. */
+        cl->zone = (long)get16( w + 31 );
+        if ( cl->zone >= 32768L ) cl->zone -= 65536L;
+        if ( cl->zone > 1440L || cl->zone < -1440L ) cl->zone = 0;
         keylen = w[33];
     } else {
         if ( wc < 13 ) return -1;
@@ -593,6 +601,31 @@ void smb1_dos_filetime( unsigned int date, unsigned int time, uint32_t *lo, uint
     dos_filetime( date, time, lo, hi );
 }
 
+/* minutes are 600,000,000 of a FILETIME's 100ns.  A time moved back past
+   1601 is 1601 and a moment, which every reader takes as 1980 */
+void smb1_ft_shift( uint32_t *lo, uint32_t *hi, long minutes )
+{
+    uint32_t dhi, dlo, old;
+    unsigned long count;
+
+    if ( minutes == 0 || ( *lo == 0 && *hi == 0 ) ) return;
+    count = ( minutes < 0 ) ? (unsigned long)-minutes : (unsigned long)minutes;
+    umul32( (uint32_t)count, 600000000UL, &dhi, &dlo );
+    old = *lo;
+    if ( minutes > 0 ) {
+        *lo = old + dlo;
+        *hi = *hi + dhi + ( ( *lo < old ) ? 1UL : 0UL );
+        return;
+    }
+    if ( *hi < dhi || ( *hi == dhi && old <= dlo ) ) {
+        *lo = 1;
+        *hi = 0;
+        return;
+    }
+    *lo = old - dlo;
+    *hi = *hi - dhi - ( ( old < dlo ) ? 1UL : 0UL );
+}
+
 /* a DOS date and time as SMB1's UTIME, seconds since 1970, for CLOSE's
    LastWriteTime - or 0xFFFFFFFF, "leave it", for no date or one past
    2106-02-07, where 32 bits of seconds run out.  No time zone, as
@@ -772,8 +805,9 @@ static int write_core( smb1_client *cl, const smb2_fh *fh, uint32_t off,
    'fixed' is the entry's size before its name: 94 at level 0x104,
    which has the short name's length at 68 and its 24 bytes at 70
    (Unicode whatever the session's strings are, on Windows and Samba
-   alike), 64 at level 0x101, which has none. */
-static int find_walk( const uint8_t *data, int dcount, int fixed,
+   alike), 64 at level 0x101, which has none.  'zone' is the server's
+   ServerTimeZone: each time is given as its local time. */
+static int find_walk( const uint8_t *data, int dcount, int fixed, long zone,
                       char *last_name,
                       void ( *emit )( void *user, const smb2_dirent *entry ),
                       void *user )
@@ -791,6 +825,7 @@ static int find_walk( const uint8_t *data, int dcount, int fixed,
         de.size_hi  = get32( e + 44 );
         de.wtime_lo = get32( e + 24 );
         de.wtime_hi = get32( e + 28 );
+        smb1_ft_shift( &de.wtime_lo, &de.wtime_hi, -zone );   /* UTC -> the server's */
 
         cap = (int)namelen;
         if ( cap > (int)sizeof( de.name ) - 1 ) cap = (int)sizeof( de.name ) - 1;
@@ -939,7 +974,8 @@ int smb1_list_dir( smb1_client *cl, const char *dir, const char *pattern,
         }
         if ( eos ) open = 0;                         /* close@EOS: the server ended it */
 
-        got = find_walk( cl->trdata, dcount, ( level == FIND_BOTH_LEVEL ) ? 94 : 64, last_name, emit, user );
+        got = find_walk( cl->trdata, dcount, ( level == FIND_BOTH_LEVEL ) ? 94 : 64, cl->zone,
+                         last_name, emit, user );
         if ( got == 0 ) break;                       /* nothing more came */
     }
 
@@ -1010,6 +1046,12 @@ static int file_size_trans2( smb1_client *cl, unsigned int fid,
 int smb1_open_disp( smb1_client *cl, const char *path, int write,
                     uint32_t disposition, smb2_fh *fh )
 {
+    return smb1_open_dos( cl, path, write ? 2U : 0U, 0, disposition, fh );
+}
+
+int smb1_open_dos( smb1_client *cl, const char *path, unsigned int mode,
+                   unsigned int attrs, uint32_t disposition, smb2_fh *fh )
+{
     uint8_t *p = smb1_begin( cl, 0x2D );              /* OPEN_ANDX */
     uint8_t *w = p + 1, *bc, *q;
     unsigned int openfn, access;
@@ -1021,7 +1063,9 @@ int smb1_open_disp( smb1_client *cl, const char *path, int write,
     else if ( disposition == 2 )  openfn = 0x0010;    /* CREATE: create, fail if there */
     else if ( disposition == 4 )  openfn = 0x0002;    /* OVERWRITE: trunc, fail if not */
     else                          openfn = 0x0001;    /* OPEN: open existing */
-    access = write ? 2 : 0;                           /* 0 read, 2 read/write */
+    /* the access in bits 0-2, the sharing in 4-6 (SMB1.H) */
+    access = mode & 0x73;
+    if ( ( access & 0x70 ) == 0x70 ) access &= 0x07;  /* an FCB's: compatibility */
 
     p[0] = 15;                                        /* WordCount */
     w[0] = 0xFF; w[1] = 0; put16( w + 2, 0 );         /* AndX none */
@@ -1029,7 +1073,7 @@ int smb1_open_disp( smb1_client *cl, const char *path, int write,
                                                          (Windows answers 0 without) */
     put16( w + 6, access );                           /* AccessMode */
     put16( w + 8, 0 );                                /* SearchAttributes */
-    put16( w + 10, 0 );                               /* FileAttributes */
+    put16( w + 10, attrs & 0x27 );                    /* FileAttributes: R, H, S, A */
     put32( w + 12, 0 );                               /* CreationTime */
     put16( w + 16, openfn );                          /* OpenFunction */
     put32( w + 18, 0 );                               /* AllocationSize */

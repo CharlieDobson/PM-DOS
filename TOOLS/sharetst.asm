@@ -26,6 +26,9 @@
 ;  14  unlock it again: 21h - nothing to unlock
 ;  15  SHARE=20: twenty locks, and the twenty-first is 24h
 ;  16  close the handle: every lock goes, and a lock fits again
+;  17  deny none (sharing 4) opens; sharing 5 and 6 are no sharing mode:
+;      3Dh and 6Ch refuse them with 0Ch, "invalid access code", and no
+;      INT 24h (DOS4SRC dos\open.asm, Check_Access_AX)
 ;
 ; With SHARE=OFF in CONFIG.SYS the first check says "not installed"
 ; and the rest are skipped: there is nothing left to test.
@@ -382,6 +385,46 @@ t16_done:
         mov     bx,[h2]
         call    closef
 
+;--- 17 ----------------------------------------------------------------
+        mov     dx,OFFSET msg_t17
+        call    puts
+        mov     byte ptr [crit_code],0FFh
+        mov     al,42h                  ; deny none, the last sharing mode
+        call    openf
+        jc      t17_bad
+        mov     bx,ax
+        call    closef
+        mov     al,52h                  ; sharing 5
+        call    openf
+        jnc     t17_open
+        cmp     ax,0Ch
+        jne     t17_bad
+        mov     al,62h                  ; sharing 6
+        call    openf
+        jnc     t17_open
+        cmp     ax,0Ch
+        jne     t17_bad
+        mov     ax,6C00h                ; 6Ch, sharing 5, open if there
+        mov     bx,0052h
+        xor     cx,cx
+        mov     dx,0001h
+        mov     si,OFFSET fname
+        int     21h
+        jnc     t17_open
+        cmp     ax,0Ch
+        jne     t17_bad
+        cmp     byte ptr [crit_code],0FFh       ; and no INT 24h
+        jne     t17_bad
+        call    ok
+        jmp     short bye
+t17_open:                               ; it opened: wrong, AX=0000 says so
+        mov     bx,ax
+        call    closef
+        xor     ax,ax
+t17_bad:
+        call    bad
+        call    say_ax
+
 bye:
         mov     dx,OFFSET fname
         mov     ah,41h
@@ -512,6 +555,7 @@ msg_t13     db  'unlock, then read on the other$'
 msg_t14     db  'unlock again: 21h             $'
 msg_t15     db  'twenty locks, then 24h        $'
 msg_t16     db  'close frees them all          $'
+msg_t17     db  'sharing 5 and 6: 0Ch          $'
 msg_ok      db  'OK',13,10,'$'
 msg_bad     db  'FAILED',13,10,'$'
 msg_ax      db  '    AX=$'

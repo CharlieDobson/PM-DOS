@@ -48,6 +48,9 @@ typedef struct {
     unsigned int   flags2;            /* Flags2 for every request */
     unsigned int   pid;               /* the PID every request carries */
     uint32_t       sesskey;           /* the server's NEGOTIATE SessionKey */
+    long           zone;              /* NT dialect: the server's
+                                         ServerTimeZone, minutes, UTC = its
+                                         local time + zone; 0 otherwise */
 
     uint32_t       last_status;       /* NTSTATUS of the last response, or
                                          (code << 16) | class from LAN Manager */
@@ -99,6 +102,16 @@ int  smb1_list_dir( smb1_client *cl, const char *dir, const char *pattern,
 int  smb1_open_disp( smb1_client *cl, const char *path, int write,
                      uint32_t disposition, smb2_fh *fh );
 
+/* The same, as a DOS open asks it: 'mode' is DOS's open mode byte, which
+   goes to the server as OPEN_ANDX's AccessMode just as it came, as
+   Microsoft's DOS redirector sends it (Windows for Workgroups 3.11,
+   measured 2026-12-13) - but an FCB's sharing (7), which AccessMode has
+   no room for, goes as compatibility mode.  'attrs' are the DOS
+   attributes a file the open makes is given (FileAttributes); 0 a plain
+   file.  smb1_open_disp asks compatibility mode. */
+int  smb1_open_dos( smb1_client *cl, const char *path, unsigned int mode,
+                    unsigned int attrs, uint32_t disposition, smb2_fh *fh );
+
 int  smb1_read( smb1_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t off_hi,
                 uint8_t *buf, int len );
 int  smb1_write( smb1_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t off_hi,
@@ -111,9 +124,13 @@ int  smb1_close_file( smb1_client *cl, const smb2_fh *fh );
    a plain close), which is how DOS's 5701h reaches the server */
 int  smb1_close_dated( smb1_client *cl, const smb2_fh *fh, unsigned int date, unsigned int time );
 
-/* a DOS date and time as a FILETIME, with no time zone - how SMBFS reads
-   a server's times, so a date written this way reads back unchanged */
+/* a DOS date and time as a FILETIME, with no time zone: every time this
+   engine gives is the server's local time already, and SMBFS moves an
+   SMB2 server's UTC ones itself (smb1_ft_shift) */
 void smb1_dos_filetime( unsigned int date, unsigned int time, uint32_t *lo, uint32_t *hi );
+
+/* a FILETIME moved by 'minutes' (either way); 0, "no time", stays 0 */
+void smb1_ft_shift( uint32_t *lo, uint32_t *hi, long minutes );
 
 int  smb1_delete( smb1_client *cl, const char *path );
 int  smb1_mkdir( smb1_client *cl, const char *path );

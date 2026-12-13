@@ -87,11 +87,16 @@ int __cdecl nds_needs( uint32_t version );
 #define E_NOHANDLE 6               /* a handle that is not open */
 #define E_EXISTS   80
 #define E_NOMEM    8
+#define E_BADACCESS 12             /* an open mode DOS has no meaning for */
 #define E_BADDRIVE 15
 #define E_CURDIR   16              /* a drive's current directory */
 #define E_NOTREADY 21              /* a listing that broke off part way */
 #define E_GENERAL  0x1F
 #define E_NETBUSY  54              /* the server is gone and cannot be reached */
+#define E_SHARING  32              /* the file is open elsewhere in a way the
+                                      open's sharing will not have, or that
+                                      will not have it (the kernel and RMDOS
+                                      ask INT 24h for a compatibility one) */
 /* E_NOTREADY and E_NETBUSY are what Microsoft's redirector answers a DOS
    program in those two cases, measured 2026-12-08 (MS-DOS 6.22, Windows
    for Workgroups 3.11's VREDIR, a DOS box): a find-next whose listing
@@ -127,6 +132,7 @@ typedef struct {
     uint8_t       fpat[11];        /* the find pattern, FCB form */
     uint8_t       fsrch;           /* the search attributes */
     int           flong;           /* a long-name (714Eh) find: lpat too */
+    long          fbias;           /* the times' move, conn_bias */
     char          lpat[260];       /* the find pattern as typed */
     ncent        *ent;             /* entmax entries (nds_alloc) */
     int           entmax;
@@ -152,6 +158,8 @@ typedef struct {
     char          user[64];        /* an idle connection, and restarts */
     char          pass[64];
     char          domain[64];
+    long          bias;            /* minutes from an SMB2 server's UTC to the
+                                      time this machine keeps (zone_bias) */
     union {                        /* one protocol engine, per the logon */
         smb2_client c2;
         smb1_client c1;
@@ -166,7 +174,7 @@ typedef struct {
     struct {
         int       used;
         int       bridged;         /* opened through the bridge, while parked */
-        int       write;           /* opened for writing */
+        unsigned  mode;            /* DOS's open mode: access and sharing */
         unsigned  gen;             /* fh is from when nc->gen was this */
         smb2_fh   fh;
         char      path[260];       /* to open it again after a reconnect */
@@ -284,6 +292,74 @@ static uint32_t filetime_to_dos( uint32_t lo, uint32_t hi )
     dosdate = ( (uint32_t)( year - 1980 ) << 9 ) | ( (uint32_t)month << 5 ) | (uint32_t)day;
     dostime = ( (uint32_t)hour << 11 ) | ( (uint32_t)minute << 5 ) | ( (uint32_t)( second / 2 ) );
     return ( dosdate << 16 ) | dostime;
+}
+
+/* =================================================================== */
+/* the zone a share's times are shown in                                */
+/* =================================================================== */
+
+/* AN SMB2 SERVER GIVES EVERY TIME IN UTC, and until 2026-12-13 they were
+   shown as they came: a file saved at noon in Chicago was listed at 6
+   in the evening, and a date 5701h set came back moved.  The machine's
+   clock is its local time and DOS keeps no zone, so the zone is worked
+   out once, at the mount: the DOS clock the kernel sends with
+   REDIR_MOUNT less the server's clock in its NEGOTIATE answer, to the
+   nearest offset a zone has.  Every time is then shown moved by it and
+   every time given back moved by it again, so the two agree.  As
+   Windows's FileTimeToLocalFileTime moves one: by this machine's offset
+   of now - a summer file seen in winter is an hour off, as there.  The
+   offset stays the mount's until the next NET USE, across a change of
+   daylight saving time.  A clock wrong by more than half the way to the
+   next zone's offset (half an hour in most places) takes that zone; one
+   past -12:30 or +14:30 from the server's, or a server that gives no
+   clock, gives no move.  SMB1 is left as Microsoft's DOS redirector
+   shows it: in the server's own local time, which is what that protocol
+   carries (SMB1.C, find_walk; Windows for Workgroups 3.11 on MS-DOS
+   6.22, measured). */
+static const int16_t g_zones[] = {
+    -720, -660, -600, -570, -540, -480, -420, -360, -300, -240, -210, -180, -120,
+    -60, 0, 60, 120, 180, 210, 240, 270, 300, 330, 345, 360, 390, 420, 480,
+    525, 540, 570, 600, 630, 660, 720, 765, 780, 825, 840
+};
+
+static long dist( long a, long b )
+{
+    return ( a > b ) ? a - b : b - a;
+}
+
+/* the move from the server's clock (sys_lo:sys_hi, a UTC FILETIME) to
+   this machine's ('stamp', DOS-packed: date << 16 | time), in minutes */
+static long zone_bias( uint32_t stamp, uint32_t sys_lo, uint32_t sys_hi )
+{
+    uint32_t lo, hi, qhi, rem, here, there;
+    long diff, best;
+    int i;
+
+    if ( stamp == 0 || ( sys_lo == 0 && sys_hi == 0 ) ) return 0;
+    smb1_dos_filetime( (unsigned int)( stamp >> 16 ), (unsigned int)( stamp & 0xFFFFUL ), &lo, &hi );
+    div64( hi, lo, 600000000UL, &qhi, &here, &rem );        /* minutes since 1601 */
+    div64( sys_hi, sys_lo, 600000000UL, &qhi, &there, &rem );
+    diff = ( here >= there ) ? (long)( here - there ) : -(long)( there - here );
+    if ( diff < -750L || diff > 870L ) return 0;           /* past -12:30 or +14:30 */
+    best = g_zones[0];
+    for ( i = 1; i < (int)( sizeof( g_zones ) / sizeof( g_zones[0] ) ); i++ ) {
+        if ( dist( diff, g_zones[i] ) < dist( diff, best ) ) best = g_zones[i];
+    }
+    return best;
+}
+
+/* the move for c's times: an SMB2 connection's; the SMB1 engine gives the
+   server's local times already */
+static long conn_bias( const netconn *c )
+{
+    return ( c->proto == 2 ) ? c->bias : 0;
+}
+
+/* a server's FILETIME as the DOS stamp shown, moved by 'bias' */
+static uint32_t shown_time( long bias, uint32_t lo, uint32_t hi )
+{
+    smb1_ft_shift( &lo, &hi, bias );
+    return filetime_to_dos( lo, hi );
 }
 
 /* =================================================================== */
@@ -805,11 +881,14 @@ static int sess_list_dir( session *s, const char *dir, const char *pat,
     if ( s->nc->proto == 1 ) return smb1_list_dir( &s->nc->u.c1, dir, pat, emit, user );
     return smb2_list_dir( &s->nc->u.c2, dir, pat, emit, user );
 }
-static int sess_open_disp( session *s, const char *path, int write, uint32_t disp, smb2_fh *fh )
+/* open as DOS asks: 'mode' DOS's open mode (access and sharing), 'attrs'
+   the attributes a file the open makes is given */
+static int sess_open( session *s, const char *path, unsigned int mode, unsigned int attrs,
+                      uint32_t disp, smb2_fh *fh )
 {
     sess_tree( s );
-    if ( s->nc->proto == 1 ) return smb1_open_disp( &s->nc->u.c1, path, write, disp, fh );
-    return smb2_open_disp( &s->nc->u.c2, path, write, disp, fh );
+    if ( s->nc->proto == 1 ) return smb1_open_dos( &s->nc->u.c1, path, mode, attrs, disp, fh );
+    return smb2_open_dos( &s->nc->u.c2, path, mode, attrs, disp, fh );
 }
 static int sess_read( session *s, const smb2_fh *fh, uint32_t lo, uint32_t hi, uint8_t *buf, int len )
 {
@@ -837,20 +916,24 @@ static void sess_close( session *s, const smb2_fh *fh, uint32_t td )
         smb1_close_dated( &s->nc->u.c1, fh, date, dostime );
         return;
     }
-    if ( date != 0 ) smb1_dos_filetime( date, dostime, &lo, &hi );
+    if ( date != 0 ) {
+        smb1_dos_filetime( date, dostime, &lo, &hi );
+        smb1_ft_shift( &lo, &hi, -conn_bias( s->nc ) );    /* to the server's UTC */
+    }
     smb2_close_dated( &s->nc->u.c2, fh, lo, hi );
 }
-/* close 'old' and open 'path' again with 'disp': SMB2 in one compound
-   request, SMB1 (whose CLOSE cannot be chained) as the two */
-static int sess_reopen( session *s, const smb2_fh *old, const char *path, int write,
-                        uint32_t disp, smb2_fh *fh )
+/* close 'old' and open 'path' again with 'disp', 'mode' and 'attrs' as
+   sess_open: SMB2 in one compound request, SMB1 (whose CLOSE cannot be
+   chained) as the two */
+static int sess_reopen( session *s, const smb2_fh *old, const char *path, unsigned int mode,
+                        unsigned int attrs, uint32_t disp, smb2_fh *fh )
 {
     sess_tree( s );
     if ( s->nc->proto == 1 ) {
         smb1_close_dated( &s->nc->u.c1, old, 0, 0 );
-        return smb1_open_disp( &s->nc->u.c1, path, write, disp, fh );
+        return smb1_open_dos( &s->nc->u.c1, path, mode, attrs, disp, fh );
     }
-    return smb2_reopen( &s->nc->u.c2, old, path, write, disp, fh );
+    return smb2_reopen_dos( &s->nc->u.c2, old, path, mode, attrs, disp, fh );
 }
 static int sess_delete( session *s, const char *path )
 {
@@ -877,8 +960,16 @@ static int sess_rename( session *s, const char *oldp, const char *newp )
    SMB1 engine keeps as (code << 16) | class */
 static int sess_taken( session *s )
 {
-    uint32_t st = ( s->nc->proto == 1 ) ? s->nc->u.c1.last_status : s->nc->u.c2.last_status;
+    uint32_t st = conn_status( s->nc );
     return st == 0xC0000035UL || st == ( ( 80UL << 16 ) | 1UL );
+}
+/* ...or because the file is open elsewhere in a way this open's sharing
+   will not have, or that will not have this one: NT's
+   STATUS_SHARING_VIOLATION, or LAN Manager's ERRDOS 32 */
+static int sess_sharing( session *s )
+{
+    uint32_t st = conn_status( s->nc );
+    return st == 0xC0000043UL || st == ( ( 32UL << 16 ) | 1UL );
 }
 /* (A file there that may not be had - somebody else has it open in a way
    that excludes this, or this user may not - is "access denied" to DOS,
@@ -890,14 +981,14 @@ static int sess_taken( session *s )
    STATUS_NO_SUCH_FILE, or ERRDOS 2 */
 static int sess_nofile( session *s )
 {
-    uint32_t st = ( s->nc->proto == 1 ) ? s->nc->u.c1.last_status : s->nc->u.c2.last_status;
+    uint32_t st = conn_status( s->nc );
     return st == 0xC0000034UL || st == 0xC000000FUL || st == ( ( 2UL << 16 ) | 1UL );
 }
 /* ...or because a directory on the way to it is not:
    STATUS_OBJECT_PATH_NOT_FOUND, or ERRDOS 3 */
 static int sess_nopath( session *s )
 {
-    uint32_t st = ( s->nc->proto == 1 ) ? s->nc->u.c1.last_status : s->nc->u.c2.last_status;
+    uint32_t st = conn_status( s->nc );
     return st == 0xC000003AUL || st == ( ( 3UL << 16 ) | 1UL );
 }
 /* a failed call by name, as DOS answers it: no path 3, no file 2, and
@@ -1250,6 +1341,10 @@ static int do_mount_as( redir_req *r )
                                step, srvstatus );
         }
         c->gen = 1;
+        /* the zone, from the DOS clock the kernel sent (r->time_date) and
+           the server's; once, here, and not at a reconnect, which can
+           come under Windows, where the BIOS clock is not the kernel's */
+        if ( c->proto == 2 ) c->bias = zone_bias( r->time_date, c->u.c2.systime_lo, c->u.c2.systime_hi );
         for ( i = 0; i < NET_DRIVES; i++ ) if ( g_conn[i] == (netconn *)0 ) { g_conn[i] = c; break; }
         s->nc = c;
         s->tid = ( c->proto == 1 ) ? c->u.c1.tree_id : c->u.c2.tree_id;
@@ -1329,7 +1424,7 @@ static void collect( void *user, const smb2_dirent *e )
     if ( l->count >= l->entmax && !ent_grow( l ) ) { l->fshort = 1; return; }
 
     ne.size = dos_size( e->size_lo, e->size_hi );
-    ne.td = filetime_to_dos( e->wtime_lo, e->wtime_hi );
+    ne.td = shown_time( l->fbias, e->wtime_lo, e->wtime_hi );
     /* and the long name, for a 714Eh find; a pool that cannot grow
        leaves the entry its 8.3 name */
     ne.lname = NO_LNAME;
@@ -1411,6 +1506,7 @@ static int do_findfirst( redir_req *r )
     scopy( l->lpat, pat, (int)sizeof( l->lpat ) );
     l->flong = ( r->spare == 1 );              /* NR_SPARE 1: 714Eh's find */
     l->fsrch = (uint8_t)r->attr;
+    l->fbias = conn_bias( s->nc );
     if ( sess_list_dir( s, dir, "*", collect, l ) != 0 ) {
         /* A LISTING THAT BROKE OFF IS NO LISTING.  The directory is read
            whole here, and when that stopped part way - the connection lost
@@ -1521,6 +1617,7 @@ static int is_a_cwd( session *s, const char *path )
    file. */
 static uint32_t open_why( session *s, const char *path, int creates )
 {
+    if ( sess_sharing( s ) )                 return E_SHARING;
     if ( sess_taken( s ) )                   return E_EXISTS;
     if ( sess_nopath( s ) )                  return E_NOPATH;
     if ( sess_nofile( s ) && !creates )      return E_NOFILE;
@@ -1533,7 +1630,8 @@ static int do_open( redir_req *r )
     session *s;
     char path[260];
     smb2_fh fh;
-    int write, slot, trail;
+    unsigned int mode, attrs;
+    int slot, trail;
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) {
         r->status = E_GENERAL; return 0;
@@ -1550,7 +1648,19 @@ static int do_open( redir_req *r )
     if ( path[0] == 0 ) { r->status = E_ACCESS; return 0; }
     if ( trail )        { r->status = E_NOPATH; return 0; }
     if ( has_wild( path ) ) { r->status = E_NOFILE; return 0; }
-    write = ( r->count == 1 || r->count == 2 );            /* access 1 write, 2 both */
+    /* THE OPEN MODE, ACCESS AND SHARING (REDIR.H), goes to the server:
+       until 2026-12-13 only reading or writing did, every file was shared
+       with everybody, and a deny mode stopped nobody.  An access of 3 and
+       a sharing of 5 or 6 mean nothing to DOS: 12, as DOS4SRC's
+       dos\open.asm (Check_Access_AX) answers them.  An FCB's sharing (7)
+       goes as compatibility mode (SMB1.C, smb1_open_dos).  'attrs' (a
+       create's) go too: until then a file 3Ch made read-only on a share
+       was a plain one. */
+    mode = (unsigned int)( r->count & 0x73 );
+    if ( ( mode & 3 ) == 3 || ( mode & 0x70 ) == 0x50 || ( mode & 0x70 ) == 0x60 ) {
+        r->status = E_BADACCESS; return 0;
+    }
+    attrs = (unsigned int)( r->attr & 0x27 );
 
     /* all sixteen in use: "too many open files", as DOS says it of its
        own table (until 2026-11-30 this said 6, "invalid handle") */
@@ -1582,7 +1692,10 @@ static int do_open( redir_req *r )
        server empties it exactly as before - attributes, dates, the
        answer, a read-only or hidden file refused by the server's own
        rule.  The open that looks has the same access and sharing, so it
-       is refused where that one would be, and said the same way. */
+       is refused where that one would be, and said the same way.  Only an
+       open that can make the file is given the create's attributes: the
+       one that empties a file that was there leaves its attributes to the
+       server, as before. */
     {
         static const uint32_t disp_of[5] = { 0x1UL, 0x5UL, 0x3UL, 0x2UL, 0x4UL };
         uint32_t disp = ( r->spare < 5 ) ? disp_of[r->spare] : 0x1UL;
@@ -1591,7 +1704,7 @@ static int do_open( redir_req *r )
         uint32_t first = disp;
 
         if ( empties ) first = ( r->spare == 1 ) ? 0x3UL /* FILE_OPEN_IF */ : 0x1UL /* FILE_OPEN */;
-        if ( sess_open_disp( s, path, write, first, &fh ) != 0 ) {
+        if ( sess_open( s, path, mode, creates ? attrs : 0U, first, &fh ) != 0 ) {
             r->status = open_why( s, path, creates );
             return 0;
         }
@@ -1602,7 +1715,7 @@ static int do_open( redir_req *r )
                 r->status = E_ACCESS;
                 return 0;
             }
-            if ( sess_reopen( s, &had, path, write, disp, &fh ) != 0 ) {
+            if ( sess_reopen( s, &had, path, mode, 0U, disp, &fh ) != 0 ) {
                 r->status = open_why( s, path, creates );
                 return 0;
             }
@@ -1611,7 +1724,7 @@ static int do_open( redir_req *r )
     s->open[slot].used = 1;
     s->open[slot].bridged = g_on_fiber;
     s->open[slot].fh = fh;
-    s->open[slot].write = write;
+    s->open[slot].mode = mode;
     s->open[slot].gen = s->nc->gen;
     scopy( s->open[slot].path, path, (int)sizeof( s->open[slot].path ) );
     r->handle = (uint32_t)( slot + 1 );
@@ -1624,21 +1737,22 @@ static int do_open( redir_req *r )
     r->size_hi = fh.size_hi;
     r->attr = (uint8_t)( fh.attr & 0x37 );
     /* the date 5700h answers.  It was left 0 until 2026-11-26, so a copy
-       made from a net drive (COPY, File Manager) was dated 00-00-80. */
-    r->time_date = filetime_to_dos( fh.wtime_lo, fh.wtime_hi );
+       made from a net drive (COPY, File Manager) was dated 00-00-80; and
+       it was the server's UTC until 2026-12-13 (zone_bias). */
+    r->time_date = shown_time( conn_bias( s->nc ), fh.wtime_lo, fh.wtime_hi );
     r->result = fh.action;                                 /* 6Ch's CX */
     r->status = 0;
     return 0;
 }
 
 /* an open file's handle on the connection as it is now: one from before
-   a reconnect is opened again by its name, for reading or writing as it
-   was.  0, or -1. */
+   a reconnect is opened again by its name, in the mode it was (access
+   and sharing).  0, or -1. */
 static int file_ready( session *s, int slot )
 {
     smb2_fh fh;
     if ( s->open[slot].gen == s->nc->gen ) return 0;
-    if ( sess_open_disp( s, s->open[slot].path, s->open[slot].write, 0x1UL, &fh ) != 0 ) return -1;
+    if ( sess_open( s, s->open[slot].path, s->open[slot].mode, 0U, 0x1UL, &fh ) != 0 ) return -1;
     s->open[slot].fh = fh;
     s->open[slot].gen = s->nc->gen;
     return 0;
