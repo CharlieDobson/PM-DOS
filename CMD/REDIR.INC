@@ -428,7 +428,8 @@ rda_nofile:
 rda_nocreate:
         mov     edx,OFFSET msg_nocreate
 rda_err:
-        call    print
+        call    eprint                  ; standard error, which no
+                                        ; redirection has moved
         call    redir_restore           ; the -1s make this safe here
         pop     edi
         pop     esi

@@ -844,6 +844,14 @@ net_fill_dta:
 ;                find is handle-based, so a find handle (the same table
 ;                4Eh's LFN find uses) carries the listing id and the
 ;                resume index.  Answers the handle in AX.
+;
+; CL AND CH AS ON A DISK (fn714E's attribute gate): the driver is given
+; CL, and keeps out what has bits CL does not allow - a directory among
+; them - and an entry without every bit of CH is passed over here
+; (net_lfn_want).  Until 2026-12-12 a directory was allowed whatever CL
+; said and CH was not looked at, so on a share a search for files gave
+; directories too: DELTREE took each one for a file ("Error 2 deleting
+; K:\X", "Access denied - K:\" for "..") and left the tree in place.
 ;=====================================================================
 net_lfn_find:
         mov     [net_lfndrv],al
@@ -867,6 +875,8 @@ nlf_have:
         mov     [ebx+FH_OWNER],eax
         mov     al,[net_lfndrv]
         mov     [ebx+FH_DRIVE],al
+        mov     al,[ebp+F_ECX+1]                ; CH = required attributes
+        mov     [ebx+FH_REQ],al
         test    byte ptr [ebp+F_ECX+1],NOT 40h ; a device's name, as 4Eh
         jnz     nlf_again                       ; finds it (net_find, and
         mov     esi,[ebp+F_EDX]                 ; fn714E's f7e_dev)
@@ -880,8 +890,8 @@ nlf_again:
         mov     esi,[ebp+F_EDX]
         call    net_setpath
         movzx   eax,byte ptr [ebp+F_ECX]        ; CL = allowable attributes
-        or      al,ATTR_DIR OR SRCH_FILTER      ; a dir search; dirs allowed -
-        mov     [net_req+NR_ATTR],eax           ; DIR's own /A filter narrows it
+        or      al,SRCH_FILTER                  ; a directory search
+        mov     [net_req+NR_ATTR],eax
         mov     dword ptr [net_req+NR_SPARE],1  ; long names, matched and back
         call    net_fire
         jc      nlf_general
@@ -893,6 +903,8 @@ nlf_again:
         mov     eax,[net_req+NR_COUNT]
         mov     [ebx+FH_NEXT],eax               ; the resume index
         mov     byte ptr [ebx+FH_INUSE],1
+        call    net_lfn_want                    ; CH's bits, or the next
+        jc      nlf_noreq                       ; one that has them
         call    net_lfn_fill
         mov     eax,[net_fhidx]
         mov     word ptr [ebp+F_EAX],ax
@@ -917,6 +929,12 @@ nlf_code:
 nlf_general:
         mov     ax,ERR_GENERAL
         jmp     net_fail
+nlf_noreq:
+        ; none with CH's bits: the handle goes back, and the end of the
+        ; listing is "nothing matched", 2, as on a disk (f71_nomore)
+        mov     ebx,[net_fh]
+        mov     byte ptr [ebx+FH_INUSE],0
+        jmp     net_fail
 nlf_dev:
         mov     ebx,[net_fh]
         mov     dword ptr [ebx+FH_DIR],0FFFFFFFFh       ; no find's listing id:
@@ -934,6 +952,29 @@ nlf_dev:
 ;=====================================================================
 net_lfn_next:
         mov     [net_fh],ebx
+        call    net_lfn_step                    ; the next entry...
+        jc      nln_fail
+        call    net_lfn_want                    ; ...that has CH's bits
+        jc      nln_fail
+        call    net_lfn_fill
+        jmp     i21_ok
+        ; 18 to the caller whatever stopped it, as 4Fh (net_findnext_none):
+        ; the end of the listing, or the driver's own reason, which 59h
+        ; keeps (net_fail)
+nln_fail:
+        cmp     ax,ERR_NOFILE
+        jne     net_fail
+        mov     ax,ERR_NOMORE
+        jmp     i21_failn
+
+;---------------------------------------------------------------------
+; net_lfn_step - the next entry of the find whose handle entry is at
+;                [net_fh], into net_req, and the handle's resume index
+;                moved past it.  CF with AX = the error when there is
+;                none: the driver's (2 at the end) or 31.  EBX is used.
+;---------------------------------------------------------------------
+net_lfn_step:
+        mov     ebx,[net_fh]
         mov     al,[ebx+FH_DRIVE]
         mov     ebx,REDIR_FINDNEXT
         call    net_req_begin                   ; AL = drive
@@ -943,26 +984,39 @@ net_lfn_next:
         mov     eax,[ebx+FH_DIR]                ; the listing id
         mov     [net_req+NR_GEN],eax
         call    net_fire
-        jc      nln_general
+        jc      nls_general
         cmp     dword ptr [net_req+NR_STATUS],0
-        jne     nln_status
-        mov     ebx,[net_fh]
+        jne     nls_status
         mov     eax,[net_req+NR_COUNT]
         mov     [ebx+FH_NEXT],eax
-        call    net_lfn_fill
-        jmp     i21_ok
-        ; 18 to the caller whatever stopped it, as 4Fh (net_findnext_none):
-        ; the end of the listing, or the driver's own reason, which 59h
-        ; keeps (net_fail)
-nln_general:
+        clc
+        ret
+nls_general:
         mov     ax,ERR_GENERAL
-        jmp     net_fail
-nln_status:
+        stc
+        ret
+nls_status:
         mov     ax,word ptr [net_req+NR_STATUS]
-        cmp     ax,ERR_NOFILE
-        jne     net_fail
-        mov     ax,ERR_NOMORE
-        jmp     i21_failn
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; net_lfn_want - the entry in net_req, if it has every attribute bit
+;                the find's CH asked for (FH_REQ of the handle entry at
+;                [net_fh]); otherwise the next one that has them.  CF
+;                and AX as net_lfn_step when none is left.  EBX is used.
+;---------------------------------------------------------------------
+net_lfn_want:
+        mov     ebx,[net_fh]
+        mov     al,byte ptr [net_req+NR_ATTR]
+        mov     ah,[ebx+FH_REQ]
+        and     al,ah
+        cmp     al,ah
+        je      nlw_out                         ; (CF clear)
+        call    net_lfn_step
+        jnc     net_lfn_want
+nlw_out:
+        ret
 
 ;---------------------------------------------------------------------
 ; net_lfn_fill - fill the 318-byte LFN find record at F_EDI from the

@@ -52,6 +52,23 @@ int __cdecl nds_needs( uint32_t version );
 #define NET_FIND_MAX   65535
 #define NET_POOL_START 8192UL      /* bytes of long names, NUL-terminated */
 #define NET_POOL_MAX   4194304UL
+/* SEARCHES OPEN AT ONCE ON ONE DRIVE (2026-12-12).  A find lives in the
+   caller's DTA - its listing id and next index - and the kernel's own FAT
+   find keeps nothing between calls, so a program may hold any number:
+   DIR /S, XCOPY /S, TREE, DELTREE and ATTRIB /S hold one for each
+   directory they are inside of.  This driver held one listing per drive,
+   and a find inside a directory being walked threw out the walk's: DIR
+   /S stopped after the first subdirectory.  Now a drive keeps up to 32:
+   as many as the kernel's 714Eh finds (FIND_MAX), and about as deep as a
+   walk of 8.3 names can go in DOS's 64-character path.  The first one is
+   made at the mount at the start sizes above; the others are made when a
+   find needs one, start small, and go back to the driver's memory when
+   their last entry has been handed out.  A listing a program walked away
+   from is taken back when all 32 are in use: the one used longest ago
+   goes, and its next 4Fh says "no more files". */
+#define NET_FIND_LISTS 32
+#define NET_FIND_SMALL 32          /* entries, a listing made on demand */
+#define NET_POOL_SMALL 1024UL      /* ...and bytes of its long names */
 #define NET_CWD_MAX    256         /* a current directory, with its NUL */
 
 /* the DOS attribute bits (PMDOS.INC's ATTR_*) */
@@ -97,6 +114,26 @@ typedef struct {
 } ncent;
 #define NO_LNAME 0xFFFFFFFFUL
 
+/* a directory listing for a find: the entries that match its pattern and
+   attributes, in the order they came */
+typedef struct {
+    unsigned int  gen;             /* the listing id 4Fh brings back; 0 =
+                                      this one is free */
+    unsigned int  used;            /* the drive's luse when last used */
+    int           count;
+    int           fshort;          /* the listing did not all fit: no more
+                                      memory, or NET_FIND_MAX matches */
+    int           fseen;           /* entries the server sent, kept or not */
+    uint8_t       fpat[11];        /* the find pattern, FCB form */
+    uint8_t       fsrch;           /* the search attributes */
+    int           flong;           /* a long-name (714Eh) find: lpat too */
+    char          lpat[260];       /* the find pattern as typed */
+    ncent        *ent;             /* entmax entries (nds_alloc) */
+    int           entmax;
+    char         *lpool;           /* poolmax bytes (nds_alloc) */
+    unsigned int  lpool_used, poolmax;
+} nlist;
+
 /* a connection and logon to a server: shared by every drive mapped to it
    with the same credentials (see "connections" below) */
 typedef struct {
@@ -134,21 +171,10 @@ typedef struct {
         smb2_fh   fh;
         char      path[260];       /* to open it again after a reconnect */
     } open[NET_OPEN_MAX];
-    /* the last directory listing, for FINDFIRST/FINDNEXT: the entries
-       that match its pattern and attributes, in the order they came */
-    unsigned int  gen;
-    int           count;
-    int           fshort;          /* the listing did not all fit: no more
-                                      memory, or NET_FIND_MAX matches */
-    int           fseen;           /* entries the server sent, kept or not */
-    uint8_t       fpat[11];        /* the find pattern, FCB form */
-    uint8_t       fsrch;           /* the search attributes */
-    int           flong;           /* a long-name (714Eh) find: lpat too */
-    char          lpat[260];       /* the find pattern as typed */
-    ncent        *ent;             /* entmax entries (nds_alloc) */
-    int           entmax;
-    char         *lpool;           /* poolmax bytes (nds_alloc) */
-    unsigned int  lpool_used, poolmax;
+    /* the listings of the finds open on the drive (NET_FIND_LISTS): the
+       first made at the mount, the others when a find needs one */
+    nlist        *list[NET_FIND_LISTS];
+    unsigned int  luse;            /* uses of them so far, for nlist.used */
     /* the drive's current directory, share-relative with no leading
        backslash ("" = the root): the server's own spelling, and the
        same path in 8.3 names, as 47h gives it */
@@ -814,6 +840,18 @@ static void sess_close( session *s, const smb2_fh *fh, uint32_t td )
     if ( date != 0 ) smb1_dos_filetime( date, dostime, &lo, &hi );
     smb2_close_dated( &s->nc->u.c2, fh, lo, hi );
 }
+/* close 'old' and open 'path' again with 'disp': SMB2 in one compound
+   request, SMB1 (whose CLOSE cannot be chained) as the two */
+static int sess_reopen( session *s, const smb2_fh *old, const char *path, int write,
+                        uint32_t disp, smb2_fh *fh )
+{
+    sess_tree( s );
+    if ( s->nc->proto == 1 ) {
+        smb1_close_dated( &s->nc->u.c1, old, 0, 0 );
+        return smb1_open_disp( &s->nc->u.c1, path, write, disp, fh );
+    }
+    return smb2_reopen( &s->nc->u.c2, old, path, write, disp, fh );
+}
 static int sess_delete( session *s, const char *path )
 {
     sess_tree( s );
@@ -907,96 +945,176 @@ static int conn_slot( const netconn *c )
 /* a listing's table and long-name pool                                 */
 /* =================================================================== */
 
-static void list_free( session *s )
+/* a listing's table and pool given back, the listing emptied */
+static void list_free( nlist *l )
 {
-    if ( s->ent ) nds_free( s->ent );
-    if ( s->lpool ) nds_free( s->lpool );
-    s->ent = (ncent *)0;
-    s->lpool = (char *)0;
-    s->entmax = 0;
-    s->poolmax = 0;
-    s->count = 0;
-    s->lpool_used = 0;
+    if ( l->ent ) nds_free( l->ent );
+    if ( l->lpool ) nds_free( l->lpool );
+    l->ent = (ncent *)0;
+    l->lpool = (char *)0;
+    l->entmax = 0;
+    l->poolmax = 0;
+    l->count = 0;
+    l->lpool_used = 0;
 }
 
-/* the table and the pool at their start sizes, made at the mount: a
-   find in a directory they hold asks for no memory.  0 when there is
-   none to be had. */
+/* the drive's first listing, with its table and pool at their start
+   sizes, made at the mount: a find in a directory they hold asks for no
+   memory.  0 when there is none to be had. */
 static int list_alloc( session *s )
 {
-    s->ent = (ncent *)nds_alloc( (uint32_t)NET_FIND_START * sizeof( ncent ) );
-    s->lpool = (char *)nds_alloc( NET_POOL_START );
-    if ( s->ent == (ncent *)0 || s->lpool == (char *)0 ) { list_free( s ); return 0; }
-    s->entmax = NET_FIND_START;
-    s->poolmax = NET_POOL_START;
+    nlist *l = (nlist *)nds_alloc( sizeof( nlist ) );
+
+    if ( l == (nlist *)0 ) return 0;
+    memset( l, 0, sizeof( *l ) );
+    l->ent = (ncent *)nds_alloc( (uint32_t)NET_FIND_START * sizeof( ncent ) );
+    l->lpool = (char *)nds_alloc( NET_POOL_START );
+    if ( l->ent == (ncent *)0 || l->lpool == (char *)0 ) {
+        list_free( l );
+        nds_free( l );
+        return 0;
+    }
+    l->entmax = NET_FIND_START;
+    l->poolmax = NET_POOL_START;
+    s->list[0] = l;
     return 1;
 }
 
-/* a session's memory, its listing's with it */
+/* a session's memory, its listings' with it */
 static void sess_free( session *s )
 {
-    list_free( s );
+    int i;
+
+    for ( i = 0; i < NET_FIND_LISTS; i++ ) {
+        if ( s->list[i] == (nlist *)0 ) continue;
+        list_free( s->list[i] );
+        nds_free( s->list[i] );
+        s->list[i] = (nlist *)0;
+    }
     nds_free( s );
 }
 
 /* the listing emptied, and a table or pool that grew back at its start
    size.  The big block goes first, so the small one has its room; if
    even that is not had, there is none until a find needs one. */
-static void list_reset( session *s )
+static void list_reset( nlist *l )
 {
-    s->count = 0;
-    s->lpool_used = 0;
-    s->fshort = 0;
-    s->fseen = 0;
-    if ( s->entmax > NET_FIND_START ) {
-        nds_free( s->ent );
-        s->ent = (ncent *)nds_alloc( (uint32_t)NET_FIND_START * sizeof( ncent ) );
-        s->entmax = s->ent ? NET_FIND_START : 0;
+    l->count = 0;
+    l->lpool_used = 0;
+    l->fshort = 0;
+    l->fseen = 0;
+    if ( l->entmax > NET_FIND_START ) {
+        nds_free( l->ent );
+        l->ent = (ncent *)nds_alloc( (uint32_t)NET_FIND_START * sizeof( ncent ) );
+        l->entmax = l->ent ? NET_FIND_START : 0;
     }
-    if ( s->poolmax > NET_POOL_START ) {
-        nds_free( s->lpool );
-        s->lpool = (char *)nds_alloc( NET_POOL_START );
-        s->poolmax = s->lpool ? NET_POOL_START : 0;
+    if ( l->poolmax > NET_POOL_START ) {
+        nds_free( l->lpool );
+        l->lpool = (char *)nds_alloc( NET_POOL_START );
+        l->poolmax = l->lpool ? NET_POOL_START : 0;
     }
+}
+
+/* the find of listing i is over - its last entry handed out, or nothing
+   to hand out, or taken back for a new find: the drive's first listing
+   is emptied and kept at its start sizes, any other goes back to the
+   driver's memory */
+static void list_end( session *s, int i )
+{
+    nlist *l = s->list[i];
+
+    if ( l == (nlist *)0 ) return;
+    l->gen = 0;
+    if ( i == 0 ) {
+        list_reset( l );
+        return;
+    }
+    list_free( l );
+    nds_free( l );
+    s->list[i] = (nlist *)0;
+}
+
+/* a listing for a new find: a free one (the first, made at the mount,
+   when it is free), else one made now; with all NET_FIND_LISTS in use,
+   the one used longest ago is taken back.  Its index in *at, emptied;
+   0 when no memory is to be had. */
+static nlist *list_new( session *s, int *at )
+{
+    int i, pick = -1;
+    nlist *l;
+
+    for ( i = 0; i < NET_FIND_LISTS; i++ ) {
+        if ( s->list[i] == (nlist *)0 || s->list[i]->gen == 0 ) { pick = i; break; }
+    }
+    if ( pick < 0 ) {                          /* all in use: the oldest */
+        pick = 0;
+        for ( i = 1; i < NET_FIND_LISTS; i++ ) {
+            if ( s->list[i]->used - s->list[pick]->used > 0x80000000UL ) pick = i;
+        }
+        list_end( s, pick );
+    }
+    l = s->list[pick];
+    if ( l == (nlist *)0 ) {
+        l = (nlist *)nds_alloc( sizeof( nlist ) );
+        if ( l == (nlist *)0 ) return (nlist *)0;
+        memset( l, 0, sizeof( *l ) );
+        s->list[pick] = l;
+    }
+    list_reset( l );
+    *at = pick;
+    return l;
+}
+
+/* the listing a 4Fh's id names, and its index in *at; 0 when none has
+   it (its find is over, or was taken back, or never was) */
+static nlist *list_find( session *s, unsigned int gen, int *at )
+{
+    int i;
+
+    if ( gen == 0 ) return (nlist *)0;
+    for ( i = 0; i < NET_FIND_LISTS; i++ ) {
+        if ( s->list[i] != (nlist *)0 && s->list[i]->gen == gen ) { *at = i; return s->list[i]; }
+    }
+    return (nlist *)0;
 }
 
 /* room for one more entry: the table twice as long, the entries copied
    over, up to NET_FIND_MAX.  0 when it is that long already or the
    memory is not there. */
-static int ent_grow( session *s )
+static int ent_grow( nlist *l )
 {
     int want;
     ncent *n;
 
-    if ( s->entmax >= NET_FIND_MAX ) return 0;
-    want = ( s->entmax > 0 ) ? s->entmax * 2 : NET_FIND_START;
+    if ( l->entmax >= NET_FIND_MAX ) return 0;
+    want = ( l->entmax > 0 ) ? l->entmax * 2 : NET_FIND_SMALL;
     if ( want > NET_FIND_MAX ) want = NET_FIND_MAX;
     n = (ncent *)nds_alloc( (uint32_t)want * sizeof( ncent ) );
     if ( n == (ncent *)0 ) return 0;
-    if ( s->count > 0 ) memcpy( n, s->ent, (unsigned)s->count * sizeof( ncent ) );
-    if ( s->ent ) nds_free( s->ent );
-    s->ent = n;
-    s->entmax = want;
+    if ( l->count > 0 ) memcpy( n, l->ent, (unsigned)l->count * sizeof( ncent ) );
+    if ( l->ent ) nds_free( l->ent );
+    l->ent = n;
+    l->entmax = want;
     return 1;
 }
 
 /* room for 'need' more bytes of long names: the pool doubled until they
    fit, what it holds copied over, up to NET_POOL_MAX.  0 when they
    cannot fit. */
-static int pool_grow( session *s, unsigned int need )
+static int pool_grow( nlist *l, unsigned int need )
 {
-    unsigned int want = ( s->poolmax > 0 ) ? s->poolmax : NET_POOL_START;
+    unsigned int want = ( l->poolmax > 0 ) ? l->poolmax : NET_POOL_SMALL;
     char *n;
 
-    while ( want < s->lpool_used + need && want < NET_POOL_MAX ) want *= 2;
+    while ( want < l->lpool_used + need && want < NET_POOL_MAX ) want *= 2;
     if ( want > NET_POOL_MAX ) want = NET_POOL_MAX;
-    if ( want < s->lpool_used + need || want <= s->poolmax ) return 0;
+    if ( want < l->lpool_used + need || want <= l->poolmax ) return 0;
     n = (char *)nds_alloc( want );
     if ( n == (char *)0 ) return 0;
-    if ( s->lpool_used > 0 ) memcpy( n, s->lpool, (unsigned)s->lpool_used );
-    if ( s->lpool ) nds_free( s->lpool );
-    s->lpool = n;
-    s->poolmax = want;
+    if ( l->lpool_used > 0 ) memcpy( n, l->lpool, (unsigned)l->lpool_used );
+    if ( l->lpool ) nds_free( l->lpool );
+    l->lpool = n;
+    l->poolmax = want;
     return 1;
 }
 
@@ -1193,22 +1311,22 @@ static uint8_t dos_attr( uint32_t attr, uint32_t size_hi )
    pattern that matches a few names in a big directory keeps a few */
 static void collect( void *user, const smb2_dirent *e )
 {
-    session *s = (session *)user;
+    nlist *l = (nlist *)user;
     ncent ne;
     unsigned int len;
 
-    s->fseen++;
-    if ( s->fshort ) return;                   /* full: the find fails */
+    l->fseen++;
+    if ( l->fshort ) return;                   /* full: the find fails */
     /* DOS sees the server's own 8.3 name for a long one: that name is
        a path the server knows, which a cut-down long name is not */
     to83( e->short_name[0] ? e->short_name : e->name, ne.disp, ne.fcb );
     ne.attr = dos_attr( e->attr, e->size_hi );
-    if ( s->flong ) {
+    if ( l->flong ) {
         /* a long-name find matches either name, as Windows does */
-        if ( !wild_match( s->lpat, e->name ) && !fcb_match( s->fpat, ne.fcb ) ) return;
-    } else if ( !fcb_match( s->fpat, ne.fcb ) ) return;
-    if ( !attr_match( ne.attr, s->fsrch ) ) return;
-    if ( s->count >= s->entmax && !ent_grow( s ) ) { s->fshort = 1; return; }
+        if ( !wild_match( l->lpat, e->name ) && !fcb_match( l->fpat, ne.fcb ) ) return;
+    } else if ( !fcb_match( l->fpat, ne.fcb ) ) return;
+    if ( !attr_match( ne.attr, l->fsrch ) ) return;
+    if ( l->count >= l->entmax && !ent_grow( l ) ) { l->fshort = 1; return; }
 
     ne.size = dos_size( e->size_lo, e->size_hi );
     ne.td = filetime_to_dos( e->wtime_lo, e->wtime_hi );
@@ -1216,36 +1334,46 @@ static void collect( void *user, const smb2_dirent *e )
        leaves the entry its 8.3 name */
     ne.lname = NO_LNAME;
     len = (unsigned int)slen( e->name ) + 1;
-    if ( len <= s->poolmax - s->lpool_used || pool_grow( s, len ) ) {
-        memcpy( s->lpool + s->lpool_used, e->name, len );
-        ne.lname = s->lpool_used;
-        s->lpool_used += len;
+    if ( len <= l->poolmax - l->lpool_used || pool_grow( l, len ) ) {
+        memcpy( l->lpool + l->lpool_used, e->name, len );
+        ne.lname = l->lpool_used;
+        l->lpool_used += len;
     }
-    s->ent[s->count++] = ne;
+    l->ent[l->count++] = ne;
 }
 
 /* an entry's long name: its own, or its 8.3 one when the pool was full */
-static const char *ent_long( const session *s, const ncent *c )
+static const char *ent_long( const nlist *l, const ncent *c )
 {
-    return ( c->lname == NO_LNAME ) ? c->disp : s->lpool + c->lname;
+    return ( c->lname == NO_LNAME ) ? c->disp : l->lpool + c->lname;
 }
 
-/* the entry at 'start' (every one kept matches the find) */
-static int find_from( redir_req *r, session *s, int start )
+/* the entry at 'start' of listing i (every one kept matches the find).
+   The listing ends (list_end) once its last entry has been handed out,
+   or when it has none: the 4Fh after that finds no listing with its id
+   and says "no more files", which is what the listing would have said. */
+static int find_from( redir_req *r, session *s, int i, int start )
 {
+    nlist *l = s->list[i];
     const ncent *c;
 
-    if ( start < 0 || start >= s->count ) { r->status = E_NOFILE; return 0; }
-    c = &s->ent[start];
+    if ( start < 0 || start >= l->count ) {
+        r->status = E_NOFILE;
+        list_end( s, i );
+        return 0;
+    }
+    c = &l->ent[start];
     scopy( r->name, c->disp, 16 );
-    if ( s->flong ) scopy( r->path, ent_long( s, c ), (int)sizeof( r->path ) );
+    if ( l->flong ) scopy( r->path, ent_long( l, c ), (int)sizeof( r->path ) );
     r->attr = c->attr;
     r->size_lo = c->size;
     r->size_hi = 0;
     r->time_date = c->td;
-    r->gen = s->gen;
+    r->gen = l->gen;
     r->count = (uint32_t)( start + 1 );        /* where FINDNEXT resumes */
     r->status = 0;
+    l->used = ++s->luse;
+    if ( start + 1 >= l->count ) list_end( s, i );
     return 0;
 }
 
@@ -1253,8 +1381,9 @@ static int do_findfirst( redir_req *r )
 {
     int drive = (int)r->drive;
     session *s;
+    nlist *l;
     char full[260], dir[260], pat[260];
-    int trail;
+    int trail, i;
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) {
         r->status = E_BADDRIVE; return 0;
@@ -1274,12 +1403,15 @@ static int do_findfirst( redir_req *r )
     }
     split_find( full, dir, pat );
 
-    list_reset( s );                           /* the last listing goes */
-    pat83( pat, s->fpat );
-    scopy( s->lpat, pat, (int)sizeof( s->lpat ) );
-    s->flong = ( r->spare == 1 );              /* NR_SPARE 1: 714Eh's find */
-    s->fsrch = (uint8_t)r->attr;
-    if ( sess_list_dir( s, dir, "*", collect, s ) != 0 ) {
+    /* a listing of its own, beside those of the finds still open
+       (NET_FIND_LISTS); until 2026-12-12 the drive's one listing went */
+    l = list_new( s, &i );
+    if ( l == (nlist *)0 ) { r->status = E_NOMEM; return 0; }
+    pat83( pat, l->fpat );
+    scopy( l->lpat, pat, (int)sizeof( l->lpat ) );
+    l->flong = ( r->spare == 1 );              /* NR_SPARE 1: 714Eh's find */
+    l->fsrch = (uint8_t)r->attr;
+    if ( sess_list_dir( s, dir, "*", collect, l ) != 0 ) {
         /* A LISTING THAT BROKE OFF IS NO LISTING.  The directory is read
            whole here, and when that stopped part way - the connection lost
            between two pieces, a server's error in the middle of a big
@@ -1292,40 +1424,39 @@ static int do_findfirst( redir_req *r )
            E_NETBUSY, as any request then.  A server that refuses the
            directory outright, on a connection still up, says it is not
            there */
-        if ( s->fseen != 0 )             r->status = E_NOTREADY;
+        if ( l->fseen != 0 )             r->status = E_NOTREADY;
         else if ( conn_broken( s->nc ) ) r->status = E_NETBUSY;
         else                             r->status = E_NOPATH;
-        list_reset( s );
+        list_end( s, i );
         return 0;
     }
     /* what matched did not all fit: no listing, rather than part of one
        that reads as the whole directory */
-    if ( s->fshort ) {
-        list_reset( s );
+    if ( l->fshort ) {
+        list_end( s, i );
         r->status = E_NOMEM;
         return 0;
     }
-    s->gen = ++g_gen;
-    return find_from( r, s, 0 );
+    l->gen = ++g_gen;
+    if ( l->gen == 0 ) l->gen = ++g_gen;      /* 0 is "free" */
+    return find_from( r, s, i, 0 );
 }
 
 static int do_findnext( redir_req *r )
 {
     int drive = (int)r->drive;
     session *s;
+    nlist *l;
+    int i;
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) {
         r->status = E_NOFILE; return 0;
     }
     s = g_sess[drive];
-    if ( r->gen != s->gen ) { r->status = E_NOFILE; return 0; }   /* a new find ran */
-    if ( r->count > (uint32_t)s->count ) { r->status = E_NOFILE; return 0; } /* past the end */
-    find_from( r, s, (int)r->count );
-    /* read to the end: a listing that grew gives its memory back now,
-       not at the next find (one that did not grow stays, as before) */
-    if ( r->status == E_NOFILE && ( s->entmax > NET_FIND_START || s->poolmax > NET_POOL_START ) )
-        list_reset( s );
-    return 0;
+    l = list_find( s, (unsigned int)r->gen, &i );
+    if ( l == (nlist *)0 ) { r->status = E_NOFILE; return 0; }       /* over, or taken back */
+    if ( r->count > (uint32_t)l->count ) { r->status = E_NOFILE; return 0; } /* past the end */
+    return find_from( r, s, i, (int)r->count );
 }
 
 /* =================================================================== */
@@ -1383,19 +1514,17 @@ static int is_a_cwd( session *s, const char *path )
 /* open / read / write / close                                          */
 /* =================================================================== */
 
-/* is 'path' (canonical) a file of 4GB or more that is there?  Opened for
-   reading and closed again: a name that is not there, a directory, or a
-   file this user may not read is not one, and its create goes on as it
-   did.  1 if it is. */
-static int too_big_to_empty( session *s, const char *path )
+/* an open that failed, in DOS's terms: the server's word when it is DOS's
+   own; otherwise looked at: a directory opened as a file is 5 as on a
+   disk, and a file in a directory that is not there 3 (an SMB1 server may
+   say "no access" for both).  'creates': the open could have made the
+   file. */
+static uint32_t open_why( session *s, const char *path, int creates )
 {
-    smb2_fh fh;
-    int big;
-
-    if ( sess_open_disp( s, path, 0, 0x1UL /* FILE_OPEN */, &fh ) != 0 ) return 0;
-    big = ( fh.size_hi != 0 && !( fh.attr & ATTR_DIR ) );
-    sess_close( s, &fh, 0 );
-    return big;
+    if ( sess_taken( s ) )                   return E_EXISTS;
+    if ( sess_nopath( s ) )                  return E_NOPATH;
+    if ( sess_nofile( s ) && !creates )      return E_NOFILE;
+    return name_why( s, path, creates ? E_ACCESS : E_NOFILE, E_ACCESS, E_ACCESS );
 }
 
 static int do_open( redir_req *r )
@@ -1429,37 +1558,54 @@ static int do_open( redir_req *r )
         if ( !s->open[slot].used ) break;
     if ( slot == NET_OPEN_MAX ) { r->status = E_TOOMANY; return 0; }
 
-    /* A CREATE DOES NOT EMPTY A FILE OF 4GB OR MORE: 5, as the kernel's 3Ch
-       refuses to empty a read-only file (INT21.INC, f3C_file), and such a
-       file is listed read-only (dos_attr), as exFAT lists one.  The kernel
-       and RMDOS open one for reading only (NETFS.INC net_newsft, RMNET3.INC
-       n2o_big), and a program - CMD.EXE's and COMMAND.COM's ">>" among
-       them - that creates the file when the open for writing fails would
-       otherwise have emptied it (2026-12-12).  Only the two dispositions
-       that empty a file ask: 1 (3Ch) and 4 (6Ch's "empty it if there"). */
-    if ( ( r->spare == 1 || r->spare == 4 ) && too_big_to_empty( s, path ) ) {
-        r->status = E_ACCESS; return 0;
-    }
-
     /* r->spare picks the disposition (REDIR.H): 0 open an existing file
        (3Dh), 1 create or truncate (3Ch), 2 open or create, 3 create only
        if it is not there (5Bh), 4 truncate only if it is.  Until
        2026-11-26 there was no 3, and 5Bh on a share emptied the file it
-       should have left alone. */
+       should have left alone.
+
+       A CREATE DOES NOT EMPTY A FILE OF 4GB OR MORE: 5, as the kernel's
+       3Ch refuses to empty a read-only file (INT21.INC, f3C_file), and
+       such a file is listed read-only (dos_attr), as exFAT lists one.  The
+       kernel and RMDOS open one for reading only (NETFS.INC net_newsft,
+       RMNET3.INC n2o_big), and a program - CMD.EXE's and COMMAND.COM's
+       ">>" among them - that creates the file when the open for writing
+       fails would otherwise have emptied it (2026-12-12).  So the two
+       dispositions that empty a file, 1 (3Ch) and 4 (6Ch's "empty it if
+       there"), first open it without emptying it - 1 as "open or create"
+       - and look at its size.  A file that was not there is made by that
+       open, and that is the create: what it costs a new file is nothing
+       (the first guard, an open and a close before every such create, cost
+       a new file one turn of the wire and an old one two).  A file that
+       was there and is under 4GB is closed and opened with the emptying
+       disposition after all, in one compound request on SMB2, so the
+       server empties it exactly as before - attributes, dates, the
+       answer, a read-only or hidden file refused by the server's own
+       rule.  The open that looks has the same access and sharing, so it
+       is refused where that one would be, and said the same way. */
     {
         static const uint32_t disp_of[5] = { 0x1UL, 0x5UL, 0x3UL, 0x2UL, 0x4UL };
         uint32_t disp = ( r->spare < 5 ) ? disp_of[r->spare] : 0x1UL;
         int creates = ( r->spare >= 1 && r->spare <= 3 );
-        if ( sess_open_disp( s, path, write, disp, &fh ) != 0 ) {
-            /* the server's word when it is DOS's own; otherwise looked
-               at: a directory opened as a file is 5 as on a disk, and a
-               file in a directory that is not there 3 (an SMB1 server may
-               say "no access" for both) */
-            if ( sess_taken( s ) )                   r->status = E_EXISTS;
-            else if ( sess_nopath( s ) )             r->status = E_NOPATH;
-            else if ( sess_nofile( s ) && !creates ) r->status = E_NOFILE;
-            else r->status = name_why( s, path, creates ? E_ACCESS : E_NOFILE, E_ACCESS, E_ACCESS );
+        int empties = ( r->spare == 1 || r->spare == 4 );
+        uint32_t first = disp;
+
+        if ( empties ) first = ( r->spare == 1 ) ? 0x3UL /* FILE_OPEN_IF */ : 0x1UL /* FILE_OPEN */;
+        if ( sess_open_disp( s, path, write, first, &fh ) != 0 ) {
+            r->status = open_why( s, path, creates );
             return 0;
+        }
+        if ( empties && fh.action != 2 ) {         /* there already */
+            smb2_fh had = fh;
+            if ( had.size_hi != 0 ) {
+                sess_close( s, &had, 0 );
+                r->status = E_ACCESS;
+                return 0;
+            }
+            if ( sess_reopen( s, &had, path, write, disp, &fh ) != 0 ) {
+                r->status = open_why( s, path, creates );
+                return 0;
+            }
         }
     }
     s->open[slot].used = 1;

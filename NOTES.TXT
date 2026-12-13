@@ -42242,3 +42242,54 @@ past RMDOS move by 3Dh and 40h).  NLSTESTS 9 rows matched.  VM: HD16.IMG
 (PMDOS.SYS, RMDOS.SYS, SMBFS.SYS, CMD.EXE, COMMAND.COM and HELP.HLP put
 in place, boot check clean), HD32.IMG, PMDOS.IMG and PMDOS2.IMG; the old
 ones kept as .bak-20261212-2249.
+
+A WALK OF A SHARE; A CHEAPER CREATE GUARD; THE SHELLS' ERRORS ON
+STANDARD ERROR (2026-12-13; C:\Temp\pmdos-c-apply\KBIG.TXT, FOLLOW-UP)
+  - SMBFS kept one listing per drive, so a find inside a directory being
+walked threw out the walk's: DIR /S, XCOPY /S, TREE, ATTRIB /S and
+DELTREE on a share stopped after the first subdirectory (COMMAND.COM's
+DIR /S listed 25 of 199 entries).  A drive keeps up to 32 listings now,
+as many as the kernel's 714Eh finds (FIND_MAX).  Each goes back to
+memory when its last entry has been handed out; when all 32 are in use,
+the one used longest ago is taken back and its next 4Fh says "no more
+files".  NET USE /DELETE frees them all.
+  - Kernel: 714Eh on a share let directories through whatever CL said
+and did not look at CH, so DELTREE on a share failed in both shells
+("Error 2 deleting", the tree left).  CL and CH gate a share's entries
+as they gate a disk's now (NETFS.INC).  In a WfW 3.11 DOS box, 6.22's
+own TREE, ATTRIB, XCOPY and DELTREE walk the whole share too.
+  - SMBFS's guard against emptying a share's file of 4 GB or more is the
+create's own first step now: an "open or create" with the create's
+access.  A new file is made by that open and costs nothing more.  A file
+that was there is closed and opened again with the emptying
+disposition, on SMB2 in one compound request (SMB2.C smb2_reopen, each
+message signed), so the server empties it as before.  2,000 new files:
++1.0% over no guard (was +6.6%); 2,000 overwritten: +6.7% (was +10.4%).
+The same answers as the old guard in 38 cases on SMB 3.1.1 and 33 on
+SMB1.  SMB1 no longer asks TRANS2 the size of a file its open just made
+or emptied.
+  - CMD.EXE's error messages go to standard error where MS-DOS 6.22's
+COMMAND.COM writes them (measured in 59 + 5 cases), so DIR X > LIST.TXT
+puts "File not found" on the screen and not in the file (Charlie).  DEL
+/P answered N no longer says "File not found" of the file it just named.
+  - COMMAND.COM, where it differed from 6.22: COPY's overwrite question
+on standard error; "Invalid date", "Invalid time" and CTTY's "Invalid
+device" on standard output; COMMAND /C COPY overwrites without asking;
+/Y and /-Y were swapped by an XOR; COPY to a directory or drive that is
+not there says "Path not found" or "Invalid drive specification" with
+no count instead of "Access denied"; TYPE of a file in a directory that
+is not there says "Path not found - NAME".
+  DELIVERED: PMDOS.SYS 206,940 (the same size), SMBFS.SYS 103,060 ->
+104,700, CMD.EXE 47,321 -> 47,463, COMMAND.COM 37,159 -> 37,268,
+TESTS\SMBTEST.EXE 94,528 -> 95,436 (it links SMB2.C).  BIN byte for
+byte the tested mirror's.  RUNTESTS -All -Update then -All: 134 x 7
+matched both times; re-recorded: RMTEST on all seven rows (36h free
+687D -> 687C) and CACHETST on the six with a cache ("a write is owed"
+0004 -> 0005), both because SMBTEST.EXE takes one more cluster of the
+test disk.  NLSTESTS: nls-us's CHCP3 re-recorded ("CHCP 999" says
+"Invalid code page" on standard error now, where 6.22 says its error),
+then 9 rows matched.  VM: HD16.IMG (PMDOS.SYS, SMBFS.SYS, CMD.EXE,
+COMMAND.COM and TESTS\SMBTEST.EXE put in place, boot check clean),
+HD32.IMG and PMDOS.IMG; the old ones kept as .bak-20261213-0038.  Not
+tested: SMB 2.0.2, 2.1 and 3.0 (the rig reaches 3.1.1 and SMB1), so a
+compound request signed with HMAC-SHA256.

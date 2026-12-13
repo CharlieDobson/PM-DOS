@@ -20,8 +20,9 @@
 ; switch before any name, to all of them.
 ;
 ; Overwriting an existing file is asked about - "Overwrite X
-; (Yes/No/All)?" - at the prompt and not in a batch file, which is
-; where DOS 6.2 drew the line.  COPYCMD and /Y /-Y move it.
+; (Yes/No/All)?" - at the prompt and not in a batch file or for /C's
+; command, which is where DOS 6.2 drew the line.  COPYCMD and /Y /-Y
+; move it.
 ;=====================================================================
 
 CPI_NAME        EQU     0
@@ -53,10 +54,17 @@ cmd_copy:
         mov     byte ptr [cp_nocount],0
         mov     byte ptr [cp_verify],0
         mov     byte ptr [cp_lastfile],0
-        ; asked about overwriting: at the prompt yes, in a batch file no
+        ; asked about overwriting: at the prompt yes, in a batch file no,
+        ; and for /C's command no - MS-DOS 6.22's COMMAND /C COPY A B
+        ; overwrites B without a question (KBIG, measured 2026-12-12).
+        ; Until then it asked, and a batch file's COMMAND /C COPY waited
+        ; for a key.
         mov     al,1
         cmp     word ptr [bat_depth],0
-        je      cpy_pdef
+        jne     cpy_pnot
+        cmp     byte ptr [single_mode],SM_DONE
+        jne     cpy_pdef
+cpy_pnot:
         xor     al,al
 cpy_pdef:
         mov     [cp_prompt],al
@@ -502,8 +510,10 @@ cpa_sw1:
 cpa_swok:
         cmp     al,'Y'
         jne     cpa_notY
-        xor     dl,1                    ; /Y: do not ask, /-Y: ask
-        mov     [cp_prompt],dl
+        mov     [cp_prompt],dl          ; /Y: do not ask (0), /-Y: ask (1).
+                                        ; Until 2026-12-12 an XOR turned
+                                        ; them round: /Y asked, /-Y did not
+                                        ; (KBIG, against 6.22's COPY /-Y)
         jmp     cp_parse
 cpa_notY:
         or      dl,dl
@@ -851,12 +861,15 @@ cp_mayover:
         test    dl,80h
         jnz     cmo_go
 cmo_ask:
+        ; the question, the answer and its line end go to standard
+        ; error, as MS-DOS 6.22's COPY asks it (measured 2026-12-12,
+        ; KBIG); they went to standard output
         mov     si,OFFSET msg_ovw1
-        call    puts
+        call    puts_err
         mov     si,OFFSET cp_to
-        call    puts
+        call    puts_err
         mov     si,OFFSET msg_ovw2
-        call    puts
+        call    puts_err
 cmo_key:
         call    get_key
         call    upcase
@@ -868,8 +881,8 @@ cmo_key:
         jne     cmo_key
         mov     byte ptr [cp_prompt],0
 cmo_ans:
-        call    putc
-        call    crlf
+        call    putc_err
+        call    crlf_err
         cmp     al,'N'
         je      cmo_no
 cmo_go:
@@ -918,10 +931,32 @@ cpf_srcmode:
         mov     si,OFFSET cp_to         ; answered Fail: "Stopped by Fail -
         call    fail_note               ; A:\CONFIG.SYS", as 6.22 names it
         pushf                           ; (asked first, while 59h has it)
+        push    ax                      ; the create's error
         call    cp_closesrc
+        pop     ax
         popf
         jc      cpf_said
+        ; A DIRECTORY OR A DRIVE THAT IS NOT THERE is said as that, and
+        ; the COPY ends with no count, as MS-DOS 6.22 says "COPY A
+        ; C:\NODIR\B" and "COPY A Q:\B" (KBIG, measured 2026-12-12).
+        ; Until then both were "Access denied" and "0 file(s) copied".
+        cmp     ax,3                    ; path not found - or no drive
+        jne     cpf_notpath             ; of that letter at all
+        mov     si,OFFSET cp_to
+        call    drive_gone
+        mov     si,OFFSET msg_pathnf
+        jnc     cpf_noplace
+        mov     si,OFFSET msg_baddrv
+        jmp     short cpf_noplace
+cpf_notpath:
+        mov     si,OFFSET msg_baddrv
+        cmp     ax,15                   ; invalid drive
+        je      cpf_noplace
         mov     si,OFFSET msg_denied
+        jmp     short cpf_dsay
+cpf_noplace:
+        mov     byte ptr [cp_nocount],1
+cpf_dsay:
         call    puts_err
 cpf_said:
         stc

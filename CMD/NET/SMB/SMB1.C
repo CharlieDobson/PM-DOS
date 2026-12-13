@@ -1069,8 +1069,10 @@ int smb1_open_disp( smb1_client *cl, const char *path, int write,
 
     /* ...which is all OPEN_ANDX has room for.  The dialect with TRANS2
        (not LANMAN's) is asked for the 64-bit size; a server that will
-       not say keeps the 32-bit one, and the open stands either way. */
-    if ( !cl->lm && !( fh->attr & 0x10 ) ) {
+       not say keeps the 32-bit one, and the open stands either way.  A
+       file the open made or emptied is 0 bytes, and is not asked about
+       (2026-12-12: one turn of the wire less for every create). */
+    if ( !cl->lm && !( fh->attr & 0x10 ) && fh->action != 2 && fh->action != 3 ) {
         uint32_t lo, hi;
         const char *stage = cl->stage;
         if ( file_size_trans2( cl, get16( fh->file_id ), &lo, &hi ) == 0 ) {
