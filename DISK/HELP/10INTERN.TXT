@@ -537,7 +537,7 @@ Deletes one or more files.
 
 /S
     Deletes the files named in the current directory and in every
-    directory below it.
+    directory below it.  CMD.EXE only: COMMAND.COM's DEL has no /S.
 
 {b}Related Commands{p}
 

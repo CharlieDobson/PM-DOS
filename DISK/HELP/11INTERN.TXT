@@ -276,6 +276,12 @@ Upper memory is there only with DOS=UMB in CONFIG.SYS.  Without it, or
 when no block is big enough, the program loads in conventional memory
 and runs just the same.
 
+{b}/L and /S{p}
+
+MS-DOS's /L and /S switches are accepted and change nothing: PM-DOS
+has one pool of upper memory.  LOADHIGH runs a program file only; a
+batch file or an internal command such as DIR is refused.
+
 {b}32-bit programs{p}
 
 PM-DOS's own commands are 32-bit and run above the first megabyte
