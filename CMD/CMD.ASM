@@ -169,6 +169,13 @@ cmd_entry:
         je      ce_nodec                ; (as MEM refuses it)
         mov     [dec_sep],al
 ce_nodec:
+        mov     al,[ctry_buf+09h]       ; the decimal point (dir_putbytes)
+        or      al,al
+        jz      ce_nopt
+        cmp     al,'$'
+        je      ce_nopt
+        mov     [dec_pt],al
+ce_nopt:
         mov     al,[ctry_buf+0Bh]
         or      al,al
         jz      ce_nodate
@@ -2046,6 +2053,7 @@ dir_notall:
         mov     dword ptr [dir_col],0
         mov     dword ptr [dir_total],0
         mov     dword ptr [dir_tbytes],0
+        mov     dword ptr [dir_tbyteshi],0
         mov     dword ptr [dir_depth],0
         mov     dword ptr [dir_errs],0
         mov     dword ptr [dir_hdrdone],0
@@ -2124,6 +2132,7 @@ dir_hdr2:
 ; comes out of the pattern rather than out of the cwd.
         mov     dword ptr [dir_count],0
         mov     dword ptr [dir_bytes],0
+        mov     dword ptr [dir_byteshi],0
 
         mov     esi,[arg_ptr]           ; unquoted above, so DIR "" is
         cmp     byte ptr [esi],0        ; DIR: dir_tail below reads the
@@ -2235,9 +2244,8 @@ dir_go:
         mov     edx,OFFSET msg_files
         call    print
         mov     eax,[dir_tbytes]
-        call    pgrp14
-        mov     edx,OFFSET msg_bytes
-        call    print
+        mov     edx,[dir_tbyteshi]
+        call    dir_putbytes
         jmp     dir_free
 
 ; 7160h would not truename it - a drive with nothing mounted, most
@@ -2448,6 +2456,7 @@ dir_cased:
         jnz     dir_fmt                         ; files in either format
         mov     eax,dword ptr [find_data+20h]
         add     [dir_bytes],eax
+        adc     dword ptr [dir_byteshi],0       ; four 4GB files are 16GB
 dir_fmt:
         test    dword ptr [dir_sw],SW_B ; /B beats /W, as in DOS: a bare
         jz      dir_notbare             ; name is one to a line
@@ -2597,9 +2606,61 @@ dir_totals:
         mov     edx,OFFSET msg_files
         call    print
         mov     eax,[dir_bytes]
+        mov     edx,[dir_byteshi]
+        call    dir_putbytes
+        ret
+
+;---------------------------------------------------------------------
+; dir_putbytes - EDX:EAX, a byte total: in 14 columns and " bytes", or,
+;                when it is more than 32 bits, in megabytes to two
+;                places and " MB", as Windows 98's DIR gives such a
+;                total (measured 2026-12-12: 4,294,967,295 bytes, but
+;                4,296,011,677 is "4,097.00 MB" - rounded - and
+;                4,294,967,300 "4,096.00 MB").  The figure ends where
+;                the bytes would.  Until 2026-12-12 the total was 32
+;                bits: three files of 4,294,967,295 bytes came to
+;                4,294,967,293.  Every register kept.
+;---------------------------------------------------------------------
+dir_putbytes:
+        or      edx,edx
+        jnz     dpb_mb
         call    pgrp14
+        push    edx
         mov     edx,OFFSET msg_bytes
         call    print
+        pop     edx
+        ret
+dpb_mb:
+        pushad
+        ; hundredths of a megabyte, rounded: (bytes x 100 + 2^19) / 2^20
+        mov     ecx,edx
+        mov     ebx,100
+        mul     ebx                     ; the low half x 100
+        mov     esi,eax
+        mov     edi,edx
+        mov     eax,ecx
+        mul     ebx                     ; the high half x 100
+        add     edi,eax                 ; EDI:ESI = the bytes x 100
+        add     esi,80000h
+        adc     edi,0
+        shrd    esi,edi,20
+        shr     edi,20                  ; EDI:ESI = the hundredths
+        mov     eax,edi
+        xor     edx,edx
+        div     ebx
+        mov     edi,eax
+        mov     eax,esi
+        div     ebx                     ; EDI:EAX = whole megabytes,
+        push    edx                     ; EDX the two places
+        mov     edx,edi
+        call    pgrp11w
+        mov     dl,[dec_pt]
+        call    out_dl
+        pop     eax
+        call    pdec2                   ; two digits, 0-filled
+        mov     edx,OFFSET msg_mb
+        call    print
+        popad
         ret
 
 dir_free:
@@ -3262,6 +3323,7 @@ dw_done:
 dir_one:
         mov     dword ptr [dir_count],0
         mov     dword ptr [dir_bytes],0
+        mov     dword ptr [dir_byteshi],0
         mov     dword ptr [dir_hdrdone],0
         call    dir_showpath
 
@@ -3284,6 +3346,8 @@ do1_defer:                              ; it looked.  WITH /S it waits for
         add     [dir_total],eax
         mov     eax,[dir_bytes]
         add     [dir_tbytes],eax
+        mov     eax,[dir_byteshi]
+        adc     [dir_tbyteshi],eax
 do1_out:
         ret
 do1_none:                               ; nothing here; or a find that
@@ -7773,6 +7837,40 @@ cmd_cd:
         cmp     byte ptr [esi],0
         je      cd_show
         call    unquote_arg
+
+        ; "X:" AND NOTHING ELSE ASKS FOR X:'S DIRECTORY.  MS-DOS 6.22's
+        ; CD D: answers "D:\KBTEST\SUB", and CD of a drive that is not
+        ; there "Invalid drive specification" (measured 2026-12-12), as
+        ; Windows NT's shell and COMMAND.COM do.  Until 2026-12-12 this
+        ; gave "D:" to 3Bh, which changed nothing and printed nothing.
+        ; Quoted, "D:" is the same here (unquote_arg), as it is to NT's.
+        mov     al,[esi]
+        call    upcase
+        sub     al,'A'
+        cmp     al,LASTDRIVE
+        jae     cd_set
+        cmp     byte ptr [esi+1],':'
+        jne     cd_set
+        lea     edx,[esi+2]
+cd_tail:
+        mov     ah,[edx]                ; blanks may follow, nothing else
+        inc     edx
+        cmp     ah,' '
+        je      cd_tail
+        cmp     ah,9
+        je      cd_tail
+        or      ah,ah
+        jnz     cd_set
+        inc     al                      ; 1 = A:
+        call    put_drvcwd
+        jc      cd_nodrive
+        call    put_crlf
+        ret
+cd_nodrive:
+        mov     edx,OFFSET msg_baddrv
+        call    print
+        ret
+cd_set:
         mov     edx,esi
         mov     ah,3Bh
         int     21h
@@ -7857,57 +7955,56 @@ ad_out:
 ;---------------------------------------------------------------------
 put_dcwd:
         push    eax
-        push    edx
-        push    esi
         mov     al,[dir_drv]
-        or      al,al
-        jz      pd_default
-        add     al,'A'-1
-        jmp     short pd_letter
-pd_default:
-        mov     ah,19h
-        int     21h
-        add     al,'A'
-pd_letter:
-        mov     dl,al
-        call    out_dl
-        mov     dl,':'
-        call    out_dl
-        mov     dl,'\'
-        call    out_dl
-        mov     esi,OFFSET cwd_buf
-        mov     dl,[dir_drv]            ; that drive's cwd (0 = default)
-        mov     ah,47h
-        int     21h
-        mov     esi,OFFSET cwd_buf
-        call    print_asciiz
-        pop     esi
-        pop     edx
+        call    put_drvcwd
         pop     eax
         ret
 
 put_cwd:
         push    eax
+        xor     al,al                   ; the current drive
+        call    put_drvcwd
+        pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; put_drvcwd - print "X:\PATH" for the drive in AL (1 = A:, 0 = the
+;              current drive).  CF: 47h knows no such drive, and
+;              nothing is printed.  AL is lost.
+;
+; 47h IS ASKED FIRST.  put_cwd and put_dcwd printed "X:\" and then
+; whatever 47h left in cwd_buf - on a drive 47h refused, the path of
+; the last drive that had one.  CD X: (cmd_cd) needs to know before a
+; character goes out.
+;---------------------------------------------------------------------
+put_drvcwd:
         push    edx
         push    esi
+        or      al,al
+        jnz     pdc_have
         mov     ah,19h
         int     21h
-        add     al,'A'
+        inc     al                      ; 1 = A:
+pdc_have:
         mov     dl,al
+        mov     dh,al                   ; DH = the drive, for the letter
+        mov     esi,OFFSET cwd_buf
+        mov     ah,47h
+        int     21h
+        jc      pdc_out
+        mov     dl,dh
+        add     dl,'A'-1
         call    out_dl
         mov     dl,':'
         call    out_dl
         mov     dl,'\'
         call    out_dl
         mov     esi,OFFSET cwd_buf
-        mov     dl,0                    ; the default drive's cwd
-        mov     ah,47h
-        int     21h
-        mov     esi,OFFSET cwd_buf
         call    print_asciiz
+        clc
+pdc_out:
         pop     esi
         pop     edx
-        pop     eax
         ret
 
 ;=====================================================================
@@ -9153,6 +9250,11 @@ pgrp14w:
         mov     ecx,14
         mov     [pg_hi],edx
         jmp     short pgrpW
+pgrp11w:                                ; DIR's megabytes, before ".NN"
+        push    ecx
+        mov     ecx,11
+        mov     [pg_hi],edx
+        jmp     short pgrpW
 pgrp14:
         push    ecx
         mov     ecx,14
@@ -9649,6 +9751,7 @@ msg_denied  db  'Access denied',13,10,'$'
 msg_nofiles db  'No files found',13,10,'$'
 msg_files   db  ' file(s)  ','$'
 msg_bytes   db  ' bytes',13,10,'$'
+msg_mb      db  ' MB',13,10,'$'
 msg_free    db  ' bytes free',13,10,'$'
 ; Ten columns for the file count and ten for " file(s)  ": what the
 ; byte total on the line above is indented by.
@@ -9840,6 +9943,7 @@ dir_aexc    db  0                       ; ...and the ones it refuses
 dir_abad    db  0                       ; ...or a letter it did not know
 dir_total   dd  0                       ; /S: every directory's files
 dir_tbytes  dd  0                       ; ...and every directory's bytes
+dir_tbyteshi dd 0                       ; ...past 32 bits (dir_putbytes)
 dir_depth   dd  0                       ; how far down the walk is
 dir_found   dd  0                       ; directories that had a match
 dir_hdrdone dd  0                       ; this one's heading is printed
@@ -9889,6 +9993,7 @@ del_sw      dd  0
 del_count   dd  0                       ; what DEL /S has deleted so far
 dir_count   dd  0
 dir_bytes   dd  0
+dir_byteshi dd  0                       ; the bytes past 32 bits
 tmp_a       dd  0
 tmp_b       dd  0
 
@@ -9960,6 +10065,7 @@ time_sep    db  ':'                     ; and between hours and minutes
 date_ord    db  0                       ; 0 mm-dd-yyyy, 1 dd-mm-yyyy, 2
                                         ; yyyy-mm-dd
 dec_sep     db  ','                     ; the thousands separator
+dec_pt      db  '.'                     ; the decimal point
 ctry_buf    db  34 dup(0)               ; 38h's answer
 dta         db  43 dup(0)
 SCRATCH_MAX     EQU     176             ; wider than a CONFIG.SYS line, so

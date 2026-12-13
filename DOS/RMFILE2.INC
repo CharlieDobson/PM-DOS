@@ -918,12 +918,13 @@ file_io:
         push    edx
         push    bp
         mov     dword ptr [rd_iodone],0
+        mov     byte ptr [rd_iogrew],0
 fio_loop:
         or      ecx,ecx
         jz      fio_done
 
         cmp     byte ptr [rd_iowr],0
-        jne     fio_wr
+        jne     fio_wcap
         ; Reading stops at the end of the file, and that is not an
         ; error - it is how a program knows where the end was.
         mov     eax,dword ptr [si+SFT_SIZE]
@@ -932,6 +933,19 @@ fio_loop:
         cmp     ecx,eax
         jbe     fio_wr
         mov     ecx,eax
+        jmp     short fio_wr
+        ; Writing stops at FFFFFFFFh, a file's most, as the kernel's does
+        ; (INT21.INC, file_wchunk): 42h takes a position up there, and a
+        ; write that reached 4GB went on at 0, over the file's first bytes
+        ; (until 2026-12-12).  What is cut off is short, a full disk.
+fio_wcap:
+        mov     eax,dword ptr [si+SFT_POS]
+        not     eax                     ; the bytes below FFFFFFFFh
+        cmp     ecx,eax
+        jbe     fio_wr
+        mov     ecx,eax
+        or      ecx,ecx
+        jz      fio_done
 fio_wr:
         mov     eax,dword ptr [si+SFT_POS]
         call    sft_clus                ; -> EBX
@@ -947,6 +961,7 @@ fio_wr:
         ; first moment, one cluster of chain (file_trunc, below).
         call    sft_grow
         jc      fio_full
+        mov     byte ptr [rd_iogrew],1
         jmp     fio_wr
 fio_have:
         ; Which sector of that cluster, and how far into it?
@@ -1162,6 +1177,21 @@ fio_err:
         stc
         ret
 fio_full:
+        ; THE CLUSTERS THIS WRITE TOOK GO BACK when it could not reach its
+        ; position: the chain is cut to fit the file's length again, as
+        ; file_trunc gives back what it could not finish, and as MS-DOS
+        ; 6.22 has it - 4 bytes at 7FFFFFF0h on a small disk are 0
+        ; written, and the free space is the same (measured 2026-12-12).
+        ; Until then they stayed on the file behind its length, and the
+        ; disk stayed full until the file was deleted.
+        cmp     byte ptr [rd_iogrew],0
+        je      fio_short
+        push    dword ptr [si+SFT_POS]
+        mov     eax,dword ptr [si+SFT_SIZE]
+        mov     dword ptr [si+SFT_POS],eax
+        call    file_trunc
+        pop     dword ptr [si+SFT_POS]
+fio_short:
         mov     ecx,dword ptr [rd_iodone]
         pop     bp
         pop     edx
@@ -3233,6 +3263,7 @@ dw_sink:
 ; Data
 ;=====================================================================
 rd_iowr     db  0
+rd_iogrew   db  0                       ; file_io added a cluster (fio_full)
 rd_iolba    dd  0
 rd_iooff    dd  0
 rd_iolen    dd  0

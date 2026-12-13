@@ -1383,6 +1383,21 @@ static int is_a_cwd( session *s, const char *path )
 /* open / read / write / close                                          */
 /* =================================================================== */
 
+/* is 'path' (canonical) a file of 4GB or more that is there?  Opened for
+   reading and closed again: a name that is not there, a directory, or a
+   file this user may not read is not one, and its create goes on as it
+   did.  1 if it is. */
+static int too_big_to_empty( session *s, const char *path )
+{
+    smb2_fh fh;
+    int big;
+
+    if ( sess_open_disp( s, path, 0, 0x1UL /* FILE_OPEN */, &fh ) != 0 ) return 0;
+    big = ( fh.size_hi != 0 && !( fh.attr & ATTR_DIR ) );
+    sess_close( s, &fh, 0 );
+    return big;
+}
+
 static int do_open( redir_req *r )
 {
     int drive = (int)r->drive;
@@ -1413,6 +1428,18 @@ static int do_open( redir_req *r )
     for ( slot = 0; slot < NET_OPEN_MAX; slot++ )
         if ( !s->open[slot].used ) break;
     if ( slot == NET_OPEN_MAX ) { r->status = E_TOOMANY; return 0; }
+
+    /* A CREATE DOES NOT EMPTY A FILE OF 4GB OR MORE: 5, as the kernel's 3Ch
+       refuses to empty a read-only file (INT21.INC, f3C_file), and such a
+       file is listed read-only (dos_attr), as exFAT lists one.  The kernel
+       and RMDOS open one for reading only (NETFS.INC net_newsft, RMNET3.INC
+       n2o_big), and a program - CMD.EXE's and COMMAND.COM's ">>" among
+       them - that creates the file when the open for writing fails would
+       otherwise have emptied it (2026-12-12).  Only the two dispositions
+       that empty a file ask: 1 (3Ch) and 4 (6Ch's "empty it if there"). */
+    if ( ( r->spare == 1 || r->spare == 4 ) && too_big_to_empty( s, path ) ) {
+        r->status = E_ACCESS; return 0;
+    }
 
     /* r->spare picks the disposition (REDIR.H): 0 open an existing file
        (3Dh), 1 create or truncate (3Ch), 2 open or create, 3 create only

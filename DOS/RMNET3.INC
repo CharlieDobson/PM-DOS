@@ -56,6 +56,28 @@ n2cw_out:
         ret
 
 ;---------------------------------------------------------------------
+; n2o_big - n2_open's file of 4GB or more (NR_SIZEHI not 0), ES:DI = its
+; SFT.  For reading it goes on as a file of FFFFFFFFh bytes, read-only, as
+; the driver lists it; asked for writing, the server's handle goes back
+; and the open is 5 - as the kernel's net_newsft (NETFS.INC) holds one,
+; and says why.
+;---------------------------------------------------------------------
+n2o_big:
+        test    byte ptr es:[di+SFT_MODE],3     ; the access: 0 reading only
+        jnz     n2ob_deny
+        mov     dword ptr [n2_req+NR_SIZELO],0FFFFFFFFh
+        or      byte ptr [n2_req+NR_ATTR],ATTR_READONLY
+        jmp     n2o_sized
+n2ob_deny:
+        mov     eax,dword ptr [n2_req+NR_HANDLE]
+        call    n2_reqzero                      ; keeps EAX
+        mov     dword ptr [n2_req+NR_OP],REDIR_CLOSE
+        mov     dword ptr [n2_req+NR_HANDLE],eax
+        call    n2_pdapi                        ; best effort
+        mov     ax,ERR_ACCESS
+        jmp     n2_fail
+
+;---------------------------------------------------------------------
 ; n2_uncapi - INT 2Fh AX=PMN_API, BX=PMN_SIG (RMINFO.INC): which share a
 ; NET USE letter is, for PMNET.DRV, the Windows network driver that shows
 ; the kernel's letters as network connections (0.72).  DL = the drive,

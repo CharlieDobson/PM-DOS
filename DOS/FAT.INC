@@ -2782,6 +2782,29 @@ fa_have:
         ret
 
 ;---------------------------------------------------------------------
+; fat_room - CF when the loaded volume has fewer than EAX free clusters
+;            (fat_freecount, which is kept, so this costs little).
+;            Everything kept.
+;
+; A FILE GROWN TO A FAR POSITION GETS ALL THE CLUSTERS IT NEEDS OR NONE,
+; as MS-DOS 6.22 grows one (measured 2026-12-12: on a disk with 42MB
+; free, 4 bytes written at 7FFFFFF0h, or a write of 0 bytes there that
+; would make the file that long, are 0 bytes written, the size and the
+; free space as they were).  Until then file_wchunk and
+; f40_extend (INT21.INC) took clusters one at a time until the volume
+; was full, zeroed each, and left them on the file behind its old size:
+; 0 bytes written, and no free space until the file was deleted.
+;---------------------------------------------------------------------
+fat_room:
+        push    ebx
+        mov     ebx,eax
+        call    fat_freecount           ; -> EAX
+        cmp     eax,ebx                 ; CF: fewer than wanted
+        mov     eax,ebx
+        pop     ebx
+        ret
+
+;---------------------------------------------------------------------
 ; fat_freechain - free the chain starting at cluster EAX (0 = no-op).
 ;---------------------------------------------------------------------
 fat_freechain:

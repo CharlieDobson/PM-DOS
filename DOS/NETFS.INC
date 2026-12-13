@@ -321,10 +321,30 @@ nsd_status:
 ;              ESI = the entry and [net_tmph] = its handle; or CF and
 ;              AX = the error.  The caller fills SFT_MODE and SFT_SHARE.
 ;              EBX lost.
+;
+; A FILE OF 4GB OR MORE IS HELD AS THE KERNEL HOLDS AN exFAT ONE (EXFAT.INC,
+; the entry fill and xv_sftbind): its size here is FFFFFFFFh, and it opens
+; for reading only - for writing, or reading and writing, it is 5, "access
+; denied", as the read-only file the driver lists it as (SMBFS dos_attr).
+; A handle keeps the size and the position in 32 bits.  Until 2026-12-12
+; such a file opened with its size less 4GB, and for writing: a program
+; that went to the end to add to it wrote into the middle of it.  An open
+; that empties a file comes back with a size of 0, and the driver will not
+; empty one this big (SMBFS do_open).  MOUNT's images on a share do not
+; come here: IMAGE.INC opens them through the driver itself, at 64-bit
+; offsets, and keeps their whole size.
 ;---------------------------------------------------------------------
 net_newsft:
+        push    dword ptr [net_req+NR_COUNT]    ; the access asked for
         call    net_send
+        pop     ebx                             ; (POP keeps CF)
         jc      nns_out
+        cmp     dword ptr [net_req+NR_SIZEHI],0
+        je      nns_sized
+        or      ebx,ebx                         ; 0: reading only
+        jnz     nns_big
+        mov     dword ptr [net_req+NR_SIZELO],0FFFFFFFFh
+nns_sized:
         call    sft_new                         ; -> AX = handle, ESI = entry
         jc      nns_full
         mov     [net_tmph],ax
@@ -347,41 +367,93 @@ nns_out:
         ; nothing would ever close it: the driver keeps sixteen open files
         ; a share, so a program that opened until "too many open files"
         ; lost one of the sixteen each time, until nothing on the share
-        ; would open at all (until 2026-11-30).  It goes back at once.
+        ; would open at all (until 2026-11-30).  It goes back at once -
+        ; and so does a file of 4GB or more asked for writing.
+nns_big:
+        mov     ebx,ERR_ACCESS
+        jmp     short nns_back
 nns_full:
-        mov     eax,[net_req+NR_HANDLE]
-        push    eax
+        mov     ebx,ERR_NOHANDLES
+nns_back:
+        push    ebx                             ; the answer
+        push    dword ptr [net_req+NR_HANDLE]
         mov     eax,[net_req+NR_DRIVE]
         mov     ebx,REDIR_CLOSE
         call    net_req_begin                   ; AL = drive
         pop     dword ptr [net_req+NR_HANDLE]
         call    net_fire                        ; best effort
-        mov     ax,ERR_NOHANDLES
+        pop     eax                             ; AX = the answer
         stc
         ret
 
 ;---------------------------------------------------------------------
-; net_rw - EBX = REDIR_READ or REDIR_WRITE, ESI -> the SFT entry: F_ECX
-;          bytes at F_EDX, from or to the entry's position.  -> EAX =
-;          the count the driver gives; or CF and AX = the error.  The
-;          position is the caller's to move.  ESI kept.
+; net_rw - EBX = REDIR_READ or REDIR_WRITE, ESI -> the SFT entry: ECX
+;          bytes at EDI (a flat address), from or to the entry's
+;          position.  -> EAX = the count the driver gives, never more
+;          than was sent; or CF and AX = the error.  The position is
+;          the caller's to move (net_wrote for a write).  ESI, ECX and
+;          EDI kept, EDX lost.  3Fh and 40h come here (net_read,
+;          net_write), and the console calls' standard input and output
+;          (INT21.INC, std_in and std_write).
+;
+; NO FURTHER THAN FFFFFFFFh, the size a file of 4GB or more is given
+; (net_newsft), as an exFAT file's reads stop at that size.  The position
+; is 32 bits, and until 2026-12-12 a read that ended at 4GB left it at 0:
+; the next read of a 4GB or 5GB file began again at its first byte, so a
+; COPY of one read on until the destination was full.  The count is cut
+; to what lies below FFFFFFFFh: there a read answers 0, the end of the
+; file, and a write 0, a full disk - and nothing is sent, because a write
+; of nothing would cut the file there (net_write).
 ;---------------------------------------------------------------------
 net_rw:
         mov     eax,[esi+SFT_DRIVE]
-        call    net_req_begin                   ; AL = drive
+        call    net_req_begin                   ; AL = drive (NR_POSHI 0)
         mov     eax,[esi+SFT_CLUSTER]
         mov     [net_req+NR_HANDLE],eax
-        mov     eax,[esi+SFT_POS]
-        mov     [net_req+NR_POSLO],eax
-        mov     dword ptr [net_req+NR_POSHI],0
-        mov     eax,[ebp+F_ECX]
+        mov     edx,[esi+SFT_POS]
+        mov     [net_req+NR_POSLO],edx
+        mov     eax,ecx
+        not     edx                             ; EDX = the bytes below FFFFFFFFh
+        cmp     eax,edx
+        jbe     nrw_fits
+        mov     eax,edx
+        or      eax,eax
+        jz      nrw_out                         ; none: 0 moved (OR clears CF)
+nrw_fits:
         mov     [net_req+NR_COUNT],eax
-        mov     eax,[ebp+F_EDX]
-        mov     [net_req+NR_BUFPTR],eax
+        mov     [net_req+NR_BUFPTR],edi
         call    net_send
         jc      nrw_out
         mov     eax,[net_req+NR_RESULT]
+        cmp     eax,[net_req+NR_COUNT]          ; never more than was asked
+        jbe     nrw_sent
+        mov     eax,[net_req+NR_COUNT]
+nrw_sent:
+        clc                                     ; (a short answer left CF set)
 nrw_out:
+        ret
+
+;---------------------------------------------------------------------
+; net_wrote - ESI -> a net handle's SFT entry that net_rw wrote EAX of
+;             ECX bytes to.  The position moves on by EAX.  A write
+;             past the old size grows the file, and a write of nothing
+;             (ECX 0) leaves it ending at the position, cut or stretched:
+;             the driver told the server so (until 2026-11-30 the size
+;             here stayed).  A write that moved no byte of the ones
+;             asked - the server's disk full, or FFFFFFFFh (net_rw) -
+;             grows nothing, wherever the position stands.  EDX lost.
+;---------------------------------------------------------------------
+net_wrote:
+        add     [esi+SFT_POS],eax
+        mov     edx,[esi+SFT_POS]
+        jecxz   nwd_size
+        or      eax,eax
+        jz      nwd_out
+        cmp     edx,[esi+SFT_SIZE]
+        jbe     nwd_out
+nwd_size:
+        mov     [esi+SFT_SIZE],edx
+nwd_out:
         ret
 
 ;=====================================================================
@@ -495,6 +567,8 @@ nlo_done:
 ;=====================================================================
 net_read:
         mov     ebx,REDIR_READ
+        mov     ecx,[ebp+F_ECX]
+        mov     edi,[ebp+F_EDX]
         call    net_rw                          ; -> EAX = bytes read
         jc      nrd_fail
         add     [esi+SFT_POS],eax
@@ -545,24 +619,11 @@ nrc_out:
 ;=====================================================================
 net_write:
         mov     ebx,REDIR_WRITE
+        mov     ecx,[ebp+F_ECX]
+        mov     edi,[ebp+F_EDX]
         call    net_rw                          ; -> EAX = bytes written
         jc      nwr_fail
-        cmp     eax,[net_req+NR_COUNT]         ; never more than was asked
-        jbe     nw_counted
-        mov     eax,[net_req+NR_COUNT]
-nw_counted:
-        add     [esi+SFT_POS],eax
-        ; a write past the old size grows the file, and a write of nothing
-        ; leaves it ending at the position, cut or stretched (the driver
-        ; told the server so; until 2026-11-30 the size here stayed)
-        mov     edx,[esi+SFT_POS]
-        cmp     dword ptr [net_req+NR_COUNT],0
-        je      nw_size
-        cmp     edx,[esi+SFT_SIZE]
-        jbe     nw_sized
-nw_size:
-        mov     [esi+SFT_SIZE],edx
-nw_sized:
+        call    net_wrote                       ; the position and the size
         mov     [ebp+F_EAX],eax
         jmp     i21_ok
         ; a handle whose server is gone: the question, as for a read
@@ -582,6 +643,8 @@ nwr_fail:
 ;=====================================================================
 net_close:
         pushad
+        call    net_twin                        ; -> EDI, another copy
+        jnc     ncl_shared
         mov     ebx,REDIR_CLOSE
         mov     eax,[esi+SFT_DRIVE]
         mov     [net_cl_esi],esi
@@ -600,8 +663,59 @@ net_close:
 ncl_send:
         call    net_fire
         mov     esi,[net_cl_esi]
+ncl_free:
         mov     dword ptr [esi+SFT_FLAGS],0
         popad
+        ret
+        ; ANOTHER COPY OF THE ENTRY KEEPS THE FILE OPEN ON THE SERVER.  45h
+        ; and 46h copy an entry, the server's handle with it (INT21.INC,
+        ; fn45), and CMD.EXE's "> K:\X.TXT" closes the handle it opened as
+        ; soon as 46h has made a copy of it handle 1 (CMD\REDIR.INC).
+        ; Until 2026-12-12 that close closed the file on the server under
+        ; handle 1: ECHO's bytes went nowhere, and the driver was free to
+        ; give the same handle to the next file opened.  The last copy to
+        ; close closes the file, with a date 5701h gave this one.
+ncl_shared:
+        test    dword ptr [esi+SFT_FLAGS],SFTF_SETDT
+        jz      ncl_free
+        or      dword ptr [edi+SFT_FLAGS],SFTF_SETDT
+        mov     ax,word ptr [esi+SFT_DATE]
+        mov     word ptr [edi+SFT_DATE],ax
+        mov     ax,word ptr [esi+SFT_TIME]
+        mov     word ptr [edi+SFT_TIME],ax
+        jmp     short ncl_free
+
+;---------------------------------------------------------------------
+; net_twin - ESI -> a net handle's SFT entry.  CF clear and EDI -> another
+;            entry in use for the same file on the server (the same drive
+;            and the driver's same handle: a 45h's or a 46h's copy); CF
+;            set when there is none.  EAX and ECX kept.
+;---------------------------------------------------------------------
+net_twin:
+        push    eax
+        push    ecx
+        mov     edi,OFFSET sft_tbl
+        mov     ecx,MAX_HANDLES
+ntw_each:
+        cmp     edi,esi
+        je      ntw_next
+        mov     eax,[edi+SFT_FLAGS]
+        and     eax,SFTF_INUSE OR SFTF_NET
+        cmp     eax,SFTF_INUSE OR SFTF_NET
+        jne     ntw_next
+        mov     eax,[edi+SFT_DRIVE]
+        cmp     eax,[esi+SFT_DRIVE]
+        jne     ntw_next
+        mov     eax,[edi+SFT_CLUSTER]
+        cmp     eax,[esi+SFT_CLUSTER]
+        je      ntw_found                       ; (JE: CF clear)
+ntw_next:
+        add     edi,SFT_LEN
+        loop    ntw_each
+        stc
+ntw_found:
+        pop     ecx
+        pop     eax
         ret
 
 ;=====================================================================
