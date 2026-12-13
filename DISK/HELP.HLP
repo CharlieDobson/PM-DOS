@@ -1493,7 +1493,8 @@ use quotes: DIR "My Letters".
 \bSizes\p
 
 Sizes and totals are written with the country's thousands separator:
-a comma unless COUNTRY= says otherwise.
+a comma unless COUNTRY= says otherwise.  A total of 4 GB or more is
+shown in MB.
 
 \bThe order of the list\p
 

@@ -6427,6 +6427,9 @@ f40_extend:
         push    eax
         cmp     dword ptr [esi+SFT_CLUSTER],0
         jne     fe_have
+        inc     eax                     ; all the clusters, or none
+        call    fw_room                 ; (FAT.INC, fat_room)
+        jc      fe_full
         call    fat_alloc               ; a file with no clusters yet
         jc      fe_full
         call    fat_zeroclus
@@ -6443,6 +6446,10 @@ fe_walk:
         call    fat_next
         cmp     eax,[fat_eoc]
         jb      fe_link
+        mov     eax,[esp]
+        sub     eax,[esi+SFT_HANDLE]    ; EAX = the clusters short
+        call    fw_room
+        jc      fe_full
         call    fat_alloc
         jc      fe_full
         push    edx
@@ -6466,6 +6473,17 @@ fe_full:
         stc
         ret
 
+;--- fw_room - EAX = the clusters a file is short of a position: CF when
+;--- that is more than one and the volume has fewer free (fat_room).
+;--- One is fat_alloc's to answer, and an append asks no more.
+fw_room:
+        cmp     eax,1
+        jbe     fwr_ok
+        jmp     fat_room
+fwr_ok:
+        clc
+        ret
+
 f40_ioerr:
         jmp     i21_eaccess
 f40_lock:
@@ -6487,20 +6505,24 @@ file_wchunk:
         push    ecx
         push    edx
         push    edi
+        ; NO BYTE AT FFFFFFFFh OR PAST IT.  A file here is at most that
+        ; long and its position 32 bits, and 42h takes a position up
+        ; there (fn42): a write that reached 4GB would go on at 0, over
+        ; the file's first bytes.  The count is cut to what lies below
+        ; FFFFFFFFh; at FFFFFFFFh nothing does, and the answer is 0, a
+        ; full disk - as a share's file stops (NETFS.INC, net_rw).
+        mov     eax,[esi+SFT_POS]
+        not     eax                     ; EAX = the bytes below FFFFFFFFh
+        cmp     ecx,eax
+        jbe     fw_below
+        mov     ecx,eax
+        or      ecx,ecx
+        jz      fw_edge
+fw_below:
         call    xv_sftrun               ; exFAT: the run the walk may grow,
         call    xv_wprep                ; and past ValidDataLength zeroes -
         jc      fw_ioerr                ; here and not in file_write, because
                                         ; std_write comes straight here
-
-        ; first cluster of a brand-new file?
-        cmp     dword ptr [esi+SFT_CLUSTER],0
-        jne     fw_havechain
-        call    fat_alloc
-        jc      fw_full
-        mov     [esi+SFT_CLUSTER],eax
-        mov     [esi+SFT_CURCLUS],eax
-        mov     dword ptr [esi+SFT_HANDLE],0
-fw_havechain:
 
         ; which cluster index does POS live in?
         mov     eax,[esi+SFT_POS]
@@ -6509,6 +6531,26 @@ fw_havechain:
         shl     ebx,9
         div     ebx                     ; EAX = target index, EDX = offset
 
+        ; first cluster of a brand-new file?  All it needs must be free
+        ; (FAT.INC, fat_room), and one written past is a hole, zeroed as
+        ; fw_walk's are - it was left as the disk had it until 2026-12-12.
+        cmp     dword ptr [esi+SFT_CLUSTER],0
+        jne     fw_havechain
+        push    eax
+        inc     eax                     ; EAX = the clusters it needs
+        call    fw_room
+        jc      fw_full_pop
+        call    fat_alloc
+        jc      fw_full_pop
+        cmp     dword ptr [esp],0
+        je      fw_first                ; the bytes go in this one
+        call    fat_zeroclus
+fw_first:
+        mov     [esi+SFT_CLUSTER],eax
+        mov     [esi+SFT_CURCLUS],eax
+        mov     dword ptr [esi+SFT_HANDLE],0
+        pop     eax
+fw_havechain:
         cmp     eax,[esi+SFT_HANDLE]
         jae     fw_forward
         push    ecx
@@ -6526,7 +6568,12 @@ fw_walk:
         call    fat_next
         cmp     eax,[fat_eoc]
         jb      fw_link
-        ; chain ends before the target: extend it
+        ; chain ends before the target: extend it - when it is more than
+        ; one cluster short, only if all of them are free (fat_room)
+        mov     eax,[esp]
+        sub     eax,[esi+SFT_HANDLE]    ; EAX = the clusters short
+        call    fw_room
+        jc      fw_full_pop
         call    fat_alloc
         jc      fw_full_pop
         push    edx
@@ -6637,6 +6684,13 @@ fw_full_pop:
 fw_full:
         xor     eax,eax                 ; 0 bytes = disk full
         jmp     short fw_out
+fw_edge:                                ; at FFFFFFFFh: 0 bytes, and the
+        xor     eax,eax                 ; exFAT run was never taken
+        pop     edi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret                             ; (XOR: CF clear)
 fw_ioerr_pop:
         pop     eax
 fw_ioerr:
@@ -6673,13 +6727,17 @@ f42_cur:
 f42_end:
         add     eax,[esi+SFT_SIZE]
 f42_set:
-        test    eax,80000000h           ; refuse negative positions
-        jnz     f42_range
+        ; EVERY 32-BIT POSITION IS TAKEN, as MS-DOS 6.22 and Windows 98
+        ; take one (measured 2026-12-12): 0 to 80000000h or FFFFFFFFh, 1
+        ; and 2 by any amount, the sum wrapping at 4GB - 2 by -200 on a
+        ; file of 100 bytes is FFFFFF9Ch - and a read there answers 0.
+        ; RMDOS's 42h always took them.  Until 2026-12-12 a position of
+        ; 2GB or more was 1 here: an append to a file of 2GB to 4GB found
+        ; its end refused, and a program that wrote anyway wrote at 0.  A
+        ; write stops at FFFFFFFFh (file_wchunk, net_rw).
         mov     [esi+SFT_POS],eax
         mov     [ebp+F_EAX],eax
         jmp     i21_ok
-f42_range:
-        jmp     i21_unsup
 f42_bad:
         jmp     i21_ebadh
 
@@ -11963,20 +12021,34 @@ sin_file:
         push    esi
         push    edi
         mov     esi,[std_inp]
+        mov     edi,OFFSET std_ch
+        mov     ecx,1
+        test    dword ptr [esi+SFT_FLAGS],SFTF_NET
+        jnz     sin_net
         call    sft_seldrv
         jc      sin_eof
         mov     eax,[esi+SFT_POS]
         cmp     eax,[esi+SFT_SIZE]
         jae     sin_eof
-        mov     edi,OFFSET std_ch
-        mov     ecx,1
         call    file_chunk
         jc      sin_eof
         or      eax,eax
         jz      sin_eof
+sin_got1:
         movzx   eax,byte ptr [std_ch]
         clc
         jmp     short sin_out
+        ; A FILE ON A SHARE: the byte through the driver, as 3Fh reads one
+        ; (NETFS.INC, net_rw).  Until 2026-12-12 the FAT code read it, with
+        ; the server's handle for a first cluster (std_write says more).
+sin_net:
+        mov     ebx,REDIR_READ
+        call    net_rw                  ; -> EAX = 0 or 1
+        jc      sin_eof
+        or      eax,eax
+        jz      sin_eof
+        add     [esi+SFT_POS],eax
+        jmp     short sin_got1
 sin_eof:
         stc
 sin_out:
@@ -12033,6 +12105,8 @@ std_write:
         jz      sw_done
         mov     edi,esi                 ; EDI = the caller's bytes
         mov     esi,[std_outp]
+        test    dword ptr [esi+SFT_FLAGS],SFTF_NET
+        jnz     sw_net
         call    sft_seldrv
         jc      sw_done
 sw_more:
@@ -12050,6 +12124,18 @@ sw_more:
 sw_mark:
         mov     eax,[std_outp]
         or      dword ptr [eax+SFT_FLAGS],SFTF_DIRTY
+        jmp     short sw_done
+        ; A FILE ON A SHARE IS THE DRIVER'S TO WRITE, as 40h's is (NETFS.INC,
+        ; net_rw).  Until 2026-12-12 it went on into file_wchunk, the FAT
+        ; code, with the server's handle for its first cluster: ECHO X >
+        ; K:\X.TXT in CMD.EXE, which writes to a file with 09h, ended in a
+        ; divide error and the shell's end.  A refusal is absorbed, as a
+        ; disk's I/O error is above.
+sw_net:
+        mov     ebx,REDIR_WRITE
+        call    net_rw                  ; ECX bytes at EDI -> EAX written
+        jc      sw_done
+        call    net_wrote               ; the position and the size
 sw_done:
         pop     edi
         pop     esi

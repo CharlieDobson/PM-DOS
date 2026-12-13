@@ -466,6 +466,12 @@ nsp_term:
 ; time and attribute the driver returned.  3Dh opens an existing file
 ; (NR_SPARE 0); 3Ch/5Bh create or truncate it (NR_SPARE 1), which is the
 ; only difference between the two on the wire.
+;
+; A FILE OF 4GB OR MORE opens for reading only, with a size of FFFFFFFFh
+; and the read-only bit the driver lists it with - for writing it is 5,
+; and the server's handle goes back - as the kernel's own open holds one
+; (NETFS.INC, net_newsft, says why).  Until 2026-12-12 it was its size
+; less 4GB, and writable.
 ;---------------------------------------------------------------------
 n2_open:
         mov     byte ptr [n2_crdisp],0
@@ -489,6 +495,9 @@ n2o_nocreate:                                   ; create only (RMNET3.INC)
         or      ax,ax                           ; for 5Bh's file that is
         jnz     n2_fail                         ; there, 5 for a refusal
         les     di,dword ptr [n2_sftptr]
+        cmp     dword ptr [n2_req+NR_SIZEHI],0
+        jne     n2o_big                         ; 4GB or more (RMNET3.INC)
+n2o_sized:
         movzx   ax,byte ptr [n2_letter]                 ; the net letter in bits 0-5, so
         or      ax,8040h                                ; read and close recover the drive;
         mov     word ptr es:[di+SFT_DEVINFO],ax         ; bit 15 set, bit 7 clear = sft_isnet
@@ -555,10 +564,22 @@ n2_rwbegin:
 
 ;--- n2_rwnext - the next trip: EAX = n2_chunk = what is left, no more
 ;--- than a trip carries; ZF when nothing is left.  ECX lost.
+;--- NO FURTHER THAN FFFFFFFFh, a file of 4GB or more's size (n2_open):
+;--- there a read is at its end and a write is short, as the kernel's
+;--- net_rw stops (NETFS.INC says why).  The position is 32 bits, and
+;--- until 2026-12-12 a trip that ended at 4GB went on from the file's
+;--- first byte.
 n2_rwnext:
         mov     eax,[n2_total]
         sub     eax,[n2_done]
         jz      nrw_out
+        mov     ecx,[n2_pos]
+        add     ecx,[n2_done]
+        not     ecx                                     ; ECX = what lies below
+        cmp     eax,ecx                                 ; FFFFFFFFh
+        jbe     nrw_below
+        mov     eax,ecx
+nrw_below:
         mov     ecx,[n2_dmax]                           ; straight to or from the
         or      ecx,ecx                                 ; caller, or n2_data's
         jnz     nrw_cap
@@ -726,6 +747,8 @@ nwr_end:
         les     di,dword ptr [n2_sftptr]
         mov     eax,[n2_done]
         add     dword ptr es:[di+SFT_POS],eax
+        or      eax,eax                                 ; no byte moved (a full disk,
+        jz      nwr_sized                               ; FFFFFFFFh): nothing grew
         mov     eax,dword ptr es:[di+SFT_POS]           ; grow the file past the old end
         cmp     eax,dword ptr es:[di+SFT_SIZE]
         jbe     nwr_sized

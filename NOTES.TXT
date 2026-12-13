@@ -42198,3 +42198,47 @@ rows, its 36h free count 687D -> 687E (CMD.EXE is a cluster smaller).
 NLSTESTS 9 rows matched.  VM: HD16.IMG (CMD.EXE and SMBFS.SYS put in
 place, boot check clean), HD32.IMG and PMDOS.IMG; the old ones kept as
 .bak-20261212-2044.
+
+A SHARE'S FILE OF 4 GB OR MORE UNDER A DOS HANDLE; CD D:; 42h PAST 2 GB;
+DIR'S TOTAL; A FAR WRITE (2026-12-12; C:\Temp\pmdos-c-apply\KBIG.TXT)
+  - A share's file of 4 GB or more is handled as the kernel handles an
+exFAT one: the size FFFFFFFFh, read-only, an open for writing 5, and
+reads and writes stop at FFFFFFFFh (NETFS.INC net_newsft and net_rw,
+RMDOS RMNET2.INC and RMNET3.INC).  Until now an open took the size less
+4 GB and allowed writing, so an append landed inside the file, and the
+32-bit position wrapped to 0 at 4 GB, so COPY of a 5 GB file read its
+first bytes again until the target was full.  SMBFS refuses a create
+that would empty such a file, which is what ">>" and COPY fall back to
+when the open for writing fails.  The check costs one more round trip
+on a create that empties a file (Charlie: keep it, look for a cheaper
+one).  MOUNT of a 5 GB image on a share works as before.
+  - Found on the way, on a share: the console calls had no net branch,
+so ECHO X > K:\X.TXT in CMD.EXE ended in a divide error; a 45h/46h copy
+of a net handle closed the file on the server, so redirected output to
+a share was lost; a write that crossed 4 GB went on at 0 (kernel and
+RMDOS).
+  - CMD.EXE: CD D: showed nothing, quoted or not.  It shows D:'s
+directory now, as 6.22 does, and "Invalid drive specification" for a
+drive that is not there.  The parsing stays NT's (Charlie).
+  - 42h: a position of 2 GB or more was refused.  MS-DOS 6.22 and
+Windows 98 take any 32-bit position (measured), and so do PMDOS.SYS and
+RMDOS now: a read there gives 0, and a write stops at FFFFFFFFh.
+  - DIR's byte total was 32 bits in CMD.EXE and COMMAND.COM.  Both keep
+64 bits now and print a total of 4 GB or more in MB to two places, as
+Windows 98's DIR does ("4,097.00 MB"); the free line stays exact bytes
+(Charlie).  HELP: DIR's Sizes says so.
+  - A write far past a file's end on a disk (4 bytes at 28 MB with 26 MB
+free) took clusters until the disk was full, wrote 0 bytes, and kept
+the clusters until the file was deleted.  It takes all the clusters it
+needs or none now (fat_room), as 6.22 does, and RMDOS gives them back.
+  DELIVERED: PMDOS.SYS 206,940 (the same size: the code fits in its
+padding), RMDOS.SYS 51,583 -> 51,636 (64 bytes less conventional memory
+under Windows), SMBFS.SYS 102,948 -> 103,060, CMD.EXE 47,101 -> 47,321,
+COMMAND.COM 36,993 -> 37,159, HELP.HLP 328,714 -> 328,756.  BIN byte
+for byte the tested mirror's.  RUNTESTS -All -Update then -All: 134 x
+7 matched both times; re-recorded on all seven rows: RMTEST (36h free
+687E -> 687D, CMD.EXE a cluster larger) and SFTSCAN (the CON addresses
+past RMDOS move by 3Dh and 40h).  NLSTESTS 9 rows matched.  VM: HD16.IMG
+(PMDOS.SYS, RMDOS.SYS, SMBFS.SYS, CMD.EXE, COMMAND.COM and HELP.HLP put
+in place, boot check clean), HD32.IMG, PMDOS.IMG and PMDOS2.IMG; the old
+ones kept as .bak-20261212-2249.

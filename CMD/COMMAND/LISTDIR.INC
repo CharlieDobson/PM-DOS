@@ -196,6 +196,7 @@ dir_ready2:
         mov     word ptr [dir_e59],0
         mov     dword ptr [dir_tcount],0
         mov     dword ptr [dir_tbytes],0
+        mov     dword ptr [dir_tbyteshi],0
         mov     byte ptr [dir_depth],0
         mov     byte ptr [pd_year4],0
 
@@ -228,6 +229,7 @@ dir_go:
         call    dir_endline
         mov     eax,[dir_tcount]
         mov     ecx,[dir_tbytes]
+        mov     edx,[dir_tbyteshi]
         call    dir_sumline
 dir_free:
         call    dir_freeline
@@ -647,6 +649,7 @@ dlv_out:
 dir_files:
         mov     dword ptr [dir_lcount],0
         mov     dword ptr [dir_lbytes],0
+        mov     dword ptr [dir_lbyteshi],0
         mov     byte ptr [dir_lhdr],0
         test    word ptr [dir_flags],DRF_S
         jnz     dfl_search
@@ -739,6 +742,8 @@ dfl_end:
         add     [dir_tcount],eax
         mov     eax,[dir_lbytes]
         add     [dir_tbytes],eax
+        mov     eax,[dir_lbyteshi]
+        adc     [dir_tbyteshi],eax
         test    word ptr [dir_flags],DRF_B
         jnz     dfl_out
         cmp     byte ptr [dir_col],0    ; /W left part of a row
@@ -748,6 +753,7 @@ dfl_end:
 dfl_sum:
         mov     eax,[dir_lcount]
         mov     ecx,[dir_lbytes]
+        mov     edx,[dir_lbyteshi]
         call    dir_sumline
 dfl_out:
         ret
@@ -759,6 +765,7 @@ dir_count:
         jnz     dct_out
         mov     eax,[si+DR_SIZE]
         add     [dir_lbytes],eax
+        adc     dword ptr [dir_lbyteshi],0      ; four 4GB files are 16GB
 dct_out:
         ret
 
@@ -822,20 +829,66 @@ dpc_out:
         ret
 
 ;---------------------------------------------------------------------
-; dir_sumline - EAX files, ECX bytes: "       N file(s)       B bytes"
+; dir_sumline - EAX files, EDX:ECX bytes: "       N file(s)       B bytes"
 ; dir_freeline - "                 F bytes free", under the bytes
+;
+; PAST 32 BITS OF BYTES THE TOTAL IS IN MEGABYTES, to two places, as
+; Windows 98's DIR gives it (measured 2026-12-12: 4,294,967,295 bytes,
+; but 4,296,011,677 is "4,097.00 MB" - rounded - and 4,294,967,300
+; "4,096.00 MB"), and it ends where the bytes would.  Until 2026-12-12
+; the total was 32 bits: three files of 4,294,967,295 bytes came to
+; 4,294,967,293.
 ;---------------------------------------------------------------------
 dir_sumline:
+        push    edx
         push    ecx
         mov     bx,9
         call    put_num
         mov     si,OFFSET msg_files
         call    puts
         pop     eax
+        pop     edx
+        or      edx,edx
+        jnz     dsl_mb
         mov     bx,15
         call    put_num
         mov     si,OFFSET msg_bytes
         call    puts
+        jmp     dir_endline
+dsl_mb:
+        push    esi
+        push    edi
+        ; hundredths of a megabyte, rounded: (bytes x 100 + 2^19) / 2^20
+        mov     ecx,edx
+        mov     ebx,100
+        mul     ebx                     ; the low half x 100
+        mov     esi,eax
+        mov     edi,edx
+        mov     eax,ecx
+        mul     ebx                     ; the high half x 100
+        add     edi,eax                 ; EDI:ESI = the bytes x 100
+        add     esi,80000h
+        adc     edi,0
+        shrd    esi,edi,20
+        shr     edi,20                  ; EDI:ESI = the hundredths
+        mov     eax,edi
+        xor     edx,edx
+        div     ebx
+        mov     edi,eax
+        mov     eax,esi
+        div     ebx                     ; EDI:EAX = whole megabytes,
+        push    dx                      ; DX the two places
+        mov     edx,edi
+        mov     bx,15 - 3
+        call    put_numw
+        mov     al,[ctry_dec]
+        call    putc
+        pop     ax
+        call    put_2d
+        mov     si,OFFSET msg_mb
+        call    puts
+        pop     edi
+        pop     esi
         jmp     dir_endline
 
 dir_freeline:
@@ -1537,6 +1590,7 @@ msg_dirof   db  ' Directory of ',0
 msg_isdir   db  ' <DIR>         ',0
 msg_files   db  ' file(s)',0
 msg_bytes   db  ' bytes',0
+msg_mb      db  ' MB',0
 msg_free    db  ' bytes free',0
 msg_totlist db  'Total files listed:',0
 msg_contin  db  '(continuing ',0
@@ -1553,8 +1607,10 @@ dir_gap     dw  0
 dir_e59     dw  0                       ; 59h after a find that failed (dfl_ferr)
 dir_tcount  dd  0
 dir_tbytes  dd  0
+dir_tbyteshi dd 0                       ; the bytes past 32 bits
 dir_lcount  dd  0
 dir_lbytes  dd  0
+dir_lbyteshi dd 0
 dir_aset    db  0
 dir_areq    db  0
 dir_aexc    db  0
