@@ -42750,3 +42750,17 @@ clusters) and SFTSCAN (the names after the two kernels moved).
 NLSTESTS: 9 rows matched.  VM: HD16.IMG (the three files put in
 place, boot check clean), HD32.IMG and PMDOS.IMG; the old ones kept as
 .bak-20261213-1922.
+
+HELP: SHARE= COVERS DOS PROGRAMS UNDER WINDOWS; HOW MANY LOCKS FIT
+(2026-12-13; VSH.TXT section 11.6)
+  - The SHARE= topic says that with sharing on a file one program has
+open cannot be deleted or renamed by another, and that the setting
+covers DOS programs under Windows too.  Under "locks": under Windows a
+DOS program may get fewer locks than asked for, when they do not fit
+in the 64K RMDOS keeps for its code, its file table and its locks -
+about 350 at FILES=64 (Charlie's wording, with "fit" spelled out).
+  DELIVERED: DISK\HELP.HLP 331,302 -> 331,621; a scratch build from
+the sources before the change matched the old HELP.HLP byte for byte.
+BIN unchanged.  RUNTESTS -All: 134 x 7 matched, no baseline
+moved.  VM: HD16.IMG (HELP.HLP put in place, boot check clean),
+HD32.IMG and PMDOS2.IMG; the old ones kept as .bak-20261213-1932.
