@@ -42764,3 +42764,57 @@ the sources before the change matched the old HELP.HLP byte for byte.
 BIN unchanged.  RUNTESTS -All: 134 x 7 matched, no baseline
 moved.  VM: HD16.IMG (HELP.HLP put in place, boot check clean),
 HD32.IMG and PMDOS2.IMG; the old ones kept as .bak-20261213-1932.
+
+THE PROGRAMS AND DRIVERS CARRY ONLY WHAT THEY CALL; THE DRIVERS'
+ZEROS LEAVE THE FILES (2026-12-14; C:\Temp\pmdos-c-apply\LINK.TXT
+and ZEROS.TXT; the C review's RT-6, QBRT-12, STACK-6, SMB-7,
+CRYPTO-15 and NIC-14)
+  - wlink takes whole objects, so a program that called one function
+of an object carried all of it - the shared runtime in CMD\LIB made
+several programs grow for that reason.  Every native C program, the
+TLS core and the SMB objects are now compiled with -zm (each function
+in a piece of its own) and linked with "option eliminate", which
+leaves out every piece nothing reaches.  The D32 header, the start
+code and the D32END mark stay where they were (checked in every map).
+LINK.TXT appendix A lists what each program lost; appendix B the 139
+functions (5,768 bytes) no shipped program links, for a later round
+that takes them out of the sources.
+  - SETUP.EXE's start file ended with a bare END, so its link had no
+start address (W1023 in every build), and with eliminate the linker
+had no root and left out everything.  DOSINT.ASM names start.
+  - QBASIC.EXE is bound with /T like the other programs: only QBRUN
+looks behind its own image (Make EXE File appends the program there),
+and QBRUN keeps its zeros.  QBASIC.EXE loses 59,510 bytes.
+  - The C drivers carried their zeroed data in the file - 35K of
+TCPIP.SYS, 28K of SMBFS.SYS, nearly half of NETBEUI.SYS.  The kernel's
+driver loader has cleared the header's BSS count behind the image
+since the first driver loaded, and no driver used it.  D32DRV now cuts
+the zeros in front of NDSTART's end mark and writes their count into
+that field, so that what stays resident is to the byte what it was.
+A new driver loads on every kernel that loads drivers; an old driver
+(count 0) loads as before; no version moves.  The drivers are linked
+with eliminate too, which takes the PCI calls out of the ISA card
+drivers and the line probe out of all but WD80X3.SYS.
+  - MKMP.CMD and MKPW.CMD build the way BUILD.CMD does again (-zm,
+eliminate, /T).  RMTEST's 48h/49h check said FAILED on every row
+since it was written: DOS gives a .COM the whole of the largest block,
+so 48h had nothing to give.  It shrinks its own block to 64K first.
+  DELIVERED: 34 programs 2,727,646 -> 2,596,680 bytes (QBASIC.EXE
+310,016 -> 250,506, TREEVIEW.EXE 44,650 -> 38,658, PING.EXE 5,669 ->
+3,377); 21 drivers 488,532 -> 386,276 (TCPIP.SYS 128,696 -> 88,140,
+SMBFS.SYS 106,608 -> 73,680, NETBEUI.SYS 21,736 -> 11,564); PMDOS.SYS
+and every assembly file unchanged; byte for byte the tested mirrors'
+builds.  Tested before delivery: the programs run old against new
+(XARC, TREEVIEW, MPLAY, PMWRITE, QBASIC's Make EXE File, SETUP /F and
+/G), the network programs and every card QEMU has (DHCP, PING, SNTP,
+WGET http and https, FTP, TELNET, NET USE over SMB1, SMB2 and NetBEUI,
+the WfW bridge), MEM /D (each driver's Image as computed, Allocated
+unchanged).  RUNTESTS -All -Update then -All: 134 x 7 matched both
+times; re-recorded: RMTEST on all seven rows (48h/49h ok, all checks
+passed; "36h free" 6873 -> 68F4, the files being smaller), SFTSCAN on
+all seven (a console name 13 bytes on, behind RMTEST.COM) and CACHETST
+"a write is owed" 4 -> 5 on six (NE2000.SYS takes one cluster less on
+the test disk).  NLSTESTS: 9 rows matched.  VM: HD16.IMG (the
+55 files put in place, boot check clean), HD32.IMG, PMDOS.IMG,
+PMDOS2.IMG, PMDOS3.IMG and TESTS.IMG; the old ones kept as
+.bak-20261214-0743.

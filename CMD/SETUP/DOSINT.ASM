@@ -56,4 +56,6 @@ D32END  ends
 
 DGROUP  group   _TEXT, D32END
 
-        end
+; start (D32C_START) is the entry point, as in the other programs: the
+; link's "option eliminate" keeps what is reached from it and no more.
+        end     start

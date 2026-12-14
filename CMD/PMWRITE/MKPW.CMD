@@ -28,7 +28,7 @@ if "%PWHAVE%"=="" if exist f_pdf.c set PWHAVE=PDF
 if "%PWFSRC%"=="" if exist f_pdf.c set PWFSRC=f_pdf
 set DEFS=
 for %%H in (%PWHAVE%) do set DEFS=!DEFS! -dHAVE_%%H
-set CC=wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=PDF -i=..\LIB %DEFS%
+set CC=wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=. -i=PDF -i=..\LIB %DEFS%
 set APP=main view bars cmds dlgs files icons
 set UI=..\LIB\dscr ..\LIB\dgfx ..\LIB\dui ..\LIB\fbox sys_d32
 set CORE=wdoc out cp cptab fmttab wedit lay edit pdfw img flate crc f_txt f_stubs
@@ -43,8 +43,8 @@ for %%F in (%APP% %UI% %CORE% %RTOBJ% %PDFS% %PWFSRC%) do (
     %CC% -fo="%OUT%\%%~nF.obj" %%F.c || goto :fail
     echo file '%OUT%\%%~nF.obj'>> "%OUT%\pmwrite.lnk"
 )
-wlink option quiet form raw bin option offset=0x2000 option map='%OUT%\PMWRITE.MAP' @%OUT%\pmwrite.lnk order clname CODE clname DATA clname BSS clname D32END || goto :fail
-..\..\TOOLS\D32BIND.EXE "%OUT%\PMWRITE.EXE" ..\..\TOOLS\D32STUB.EXE || goto :fail
+wlink option quiet form raw bin option offset=0x2000 option eliminate option map='%OUT%\PMWRITE.MAP' @%OUT%\pmwrite.lnk order clname CODE clname DATA clname BSS clname D32END || goto :fail
+..\..\TOOLS\D32BIND.EXE "%OUT%\PMWRITE.EXE" ..\..\TOOLS\D32STUB.EXE /T || goto :fail
 echo PMWRITE.EXE built in %OUT%
 popd
 exit /b 0
