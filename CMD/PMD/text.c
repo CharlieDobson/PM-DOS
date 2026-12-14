@@ -131,9 +131,6 @@ static int name_in( const uint8_t *rom, unsigned int len, unsigned int from, uns
     unsigned int nlen = str_len( name ), pos = from;
     int at;
 
-    while ( nlen && name[nlen - 1] == ' ' ) {
-        nlen--;
-    }
     while ( pos < to ) {
         at = mem_ifind( rom + pos, to - pos, name );
         if ( at < 0 ) {

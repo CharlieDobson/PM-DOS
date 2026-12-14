@@ -512,7 +512,7 @@ int smb1_connect( smb1_client *cl, smb_send_fn send, smb_recv_fn recv, void *ioc
 {
     memset( cl, 0, sizeof( *cl ) );
     cl->send = send; cl->recv = recv; cl->ioctx = ioctx;
-    cl->seed = seed; cl->mid = 1;
+    cl->mid = 1;
     cl->flags2 = SMB_FLAGS2;
     /* an ordinary PID: WfW 3.11's server refuses every file command from
        PID 0xFEFF (what this engine sent before) as "invalid function" */

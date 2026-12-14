@@ -181,8 +181,6 @@ static uint8_t pnp_line;          /* ...and the line it was given */
 /* the rest of a frame that does not end on a doubleword */
 static uint8_t tail[64];
 
-static const PCI_ID el_ids[] = { { 0, 0 } };    /* ISA */
-
 void insd( uint16_t port, void *buf, unsigned int dwords );
 #pragma aux insd = "rep insd" parm [dx] [edi] [ecx] modify exact [edi ecx];
 void outsd( uint16_t port, const void *buf, unsigned int dwords );
@@ -566,7 +564,6 @@ int card_find( void )
     if ( first && net_irq == NIC_NOIRQ ) net_irq = el_card_irq;
     net_bus = NICB_ISA;
     net_flags = (uint8_t)( NICF_WORD | ( net_flags & NICF_POLLED ) );
-    (void)el_ids;
     return 0;
 }
 

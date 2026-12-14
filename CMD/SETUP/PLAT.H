@@ -96,9 +96,11 @@ int   plat_stdin_byte( void );          /* the test mode's keys; -1 = end */
 
 /* the DOS underneath */
 void  plat_dosver( int *major, int *minor );
+#if !HALF32
 int   plat_pmdos( void );               /* PM-DOS's version * 100, or 0  */
 int   plat_windows( void );             /* nonzero under Windows         */
 int   plat_cpu386( void );
+#endif
 int   plat_boot_drive( void );
 int   plat_country_code( void );
 int   plat_packed( int drive );         /* what the running DOS says of the
@@ -114,7 +116,9 @@ int   plat_set_time( int hour, int minute );
 /* the screen: cells are character | attribute << 8 */
 void  plat_screen_open( void );
 void  plat_screen_put( int pos, const uint16_t *cells, int count );
-void  plat_screen_get( int pos, uint16_t *cells, int count );
+#if HALF32
+void  plat_screen_get( int pos, uint16_t *cells, int count );  /* PLAT32.C's own */
+#endif
 void  plat_cursor( int row, int col, int shown );
 void  plat_screen_close( void );
 
@@ -143,7 +147,9 @@ int   plat_find_first( const char *spec, uint16_t attr, FINDDATA *fd );
 int   plat_find_next( FINDDATA *fd );
 int   plat_disk_free( int drive, uint32_t *free_kb, uint32_t *cluster_bytes ); /* KB: no 4GB ceiling */
 int   plat_current_dir( char *buf, int max );   /* "C:\SUB\", 0 = ok   */
-int   plat_rmdir( const char *path );
+#if !HALF32
+int   plat_rmdir( const char *path );   /* Uninstall's */
+#endif
 void  plat_flush( void );               /* everything onto the disks     */
 
 /* drives and disks */
@@ -154,8 +160,6 @@ int   plat_disk_write( int bios, uint32_t lba, uint16_t count, const void *buf )
 int   plat_vol_read( int drive, uint32_t sector, uint16_t count, void *buf );
 int   plat_vol_write( int drive, uint32_t sector, uint16_t count, const void *buf );
 int   plat_vol_remount( int drive );    /* what is on it was rewritten   */
-int   plat_lock( int drive );           /* DOS 7's lock; 0 = held or none */
-void  plat_unlock( int drive );
 
 /* diskettes: a track at a time (FLOPPY.C) */
 int   plat_fd_type( int drive );        /* FDT_ as CMOS calls it, 0 none */

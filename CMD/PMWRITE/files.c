@@ -155,8 +155,7 @@ static int open_pdf( const char *path )
     while ( rc == PV_PASSWORD ) {
         password[0] = 0;
         if ( !input_box( "Password", "This PDF's &password:", password, sizeof( password ), 24 ) ) {
-            pdfview_close();
-            xfree( pdf );
+            view_free_pdf( pdf );
             return 0;
         }
         rc = pdfview_password( password, str_len( password ) );
@@ -167,8 +166,7 @@ static int open_pdf( const char *path )
         }
     }
     if ( rc != PV_OK ) {
-        pdfview_close();
-        xfree( pdf );
+        view_free_pdf( pdf );
         msg_box2( path, rc == PV_NOMEM ? "There is not enough memory to open it." :
                   rc == PV_CRYPT ? "It is protected in a way PMWRITE does not read." :
                   rc == PV_IO ? "The file could not be read." : "The file is damaged, or is not a PDF.", MB_OK );
@@ -205,6 +203,9 @@ static WDOC *load_doc( const char *path, const uint8_t *data, uint32_t len, cons
     fmt_pdf_password( password );
     rc = formats[id]->load( data, len, doc );
     fmt_pdf_password( NULL );
+    if ( id == FMT_PDF ) {
+        view_pdf_close( NULL );         /* its words are read: the PDF code is done with the file */
+    }
     mouse_shape( MP_ARROW );
     if ( rc == WE_OK && wd_failed( doc ) ) {
         rc = WE_NOMEM;

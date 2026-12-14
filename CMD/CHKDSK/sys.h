@@ -2,11 +2,7 @@
  * SYS.H - host interface for CHKDSK/32.
  *
  * Every call CHKDSK makes to the operating system goes through the
- * functions below.  Three implementations exist:
- *
- *   SYS_D32.C   PM-DOS, native (the production build, CHKDSK.EXE)
- *   SYS_DPMI.C  DOS/32A extender on real-mode DOS (test build, CHKD32A.EXE)
- *   SYS_NT.C    Win32 console, operating on a disk image (host test build)
+ * functions below, which SYS_D32.C implements for CHKDSK.EXE.
  *
  * SYS_D32.C has the calls the native programs share in CMD\LIB
  * (D32CORE.H, D32DIR.H, D32DISK.H): the command line, the end, memory,

@@ -22,7 +22,6 @@ typedef struct {
     uint32_t root_secs;         /* FAT12/16 root directory sectors         */
     uint32_t root_clus;         /* FAT32 first root directory cluster      */
     uint32_t data_sec;          /* first sector of cluster 2               */
-    uint32_t tot_sec;
     uint32_t nclus;             /* number of data clusters                 */
     uint32_t maxclus;           /* highest valid cluster number (nclus+1)  */
     uint32_t eoc_min;           /* entries >= this end a chain             */
@@ -33,7 +32,6 @@ typedef struct {
     uint32_t fsinfo_sec;        /* FAT32: FSInfo sector, 0 = none          */
     int      has_serial;
     uint32_t serial;
-    uint8_t  media;
     int      writes;            /* nonzero: fixes are written (/F)         */
     uint8_t *fat;               /* the FAT, whole (FAT12/16; NULL on FAT32) */
     uint32_t fatbytes;

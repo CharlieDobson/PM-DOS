@@ -529,7 +529,6 @@ const char TXFAR tx_copying[] = "Setup is copying the PM-DOS files.";
 const char TXFAR tx_copying_fl[] = "Please wait while Setup copies the files.";
 const char TXFAR tx_reading[] = "Reading  ";
 const char TXFAR tx_writing[] = "Writing  ";
-const char TXFAR tx_creating[] = "Creating ";
 const char TXFAR tx_insert_1[] = "Please put the following disk in drive %c:";
 const char TXFAR tx_insert_3[] = "When you are ready to continue, press ENTER.";
 const char TXFAR tx_cperr_title[] = "SETUP ERROR DETECTED";
@@ -547,11 +546,6 @@ const char TXFAR tx_copy_again[] =
 const char TXFAR tx_wp_title[] = "DISK WRITE ERROR";
 const char TXFAR tx_remove[] = "Remove any disks from your floppy disk drives, and then press ENTER.";
 const char TXFAR tx_formatting_fl[] = "Formatting the disk. Please wait.";
-const char TXFAR tx_cap_1[] = "Please choose the capacity of the disk in drive %c:";
-const char TXFAR tx_cap_720[] = "720 KB";
-const char TXFAR tx_cap_1440[] = "1.44 MB";
-const char TXFAR tx_cap_1200[] = "1.2 MB";
-const char TXFAR tx_cap_2880[] = "2.88 MB";
 
 /* ------------------------------------------------------------------ */
 /* the end                                                             */
@@ -619,7 +613,6 @@ const char TXFAR tx_h_flset[] = "Settings for a Floppy Disk";
 const char TXFAR tx_h_flset_text[] =
     "* Date/Time sets the computer's clock.\n\n"
     "* Install To is the drive the startup disk is made in.";
-const char TXFAR tx_h_list[] = "Using the List";
 
 /* ------------------------------------------------------------------ */
 /* UNINSTAL: the 16-bit half's alone                                   */

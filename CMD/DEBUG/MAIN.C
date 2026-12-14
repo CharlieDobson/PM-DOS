@@ -118,11 +118,6 @@ void need_end( void )
     }
 }
 
-int peek_upper( void )
-{
-    return ch_upper( *lp );
-}
-
 static int hex_value( int ch )
 {
     ch = ch_upper( ch );

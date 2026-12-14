@@ -343,21 +343,6 @@ uint32_t utf16_get( const uint16_t *text, unsigned int len, unsigned int *pos )
     return code;
 }
 
-void out_utf8( OUT *out, const uint16_t *text, unsigned int len )
-{
-    uint8_t buf[256];
-    unsigned int pos = 0, used = 0;
-
-    while ( pos < len ) {
-        if ( used > sizeof( buf ) - 4 ) {
-            out_put( out, buf, used );
-            used = 0;
-        }
-        used += (unsigned int)utf8_put( buf + used, utf16_get( text, len, &pos ) );
-    }
-    out_put( out, buf, used );
-}
-
 void utf8_copy( char *dst, unsigned int max, const uint16_t *text, unsigned int len )
 {
     uint8_t one[4];

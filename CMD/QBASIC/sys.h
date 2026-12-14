@@ -79,7 +79,6 @@ int      sys_set_time( int hour, int minute, int second );
 int   sys_open( const char *path, int mode, uint32_t *handle );
 int   sys_tell( uint32_t handle, uint32_t *pos );
 int   sys_size_keep( uint32_t handle, uint32_t *size );  /* the position kept */
-int   sys_truncate( uint32_t handle );                   /* the file ends here */
 int   sys_input_ready( uint32_t handle );                /* 1: a byte is waiting */
 #define TN_SAME     1           /* sys_truename's form for "is it the same file?": 7160h
                                    CL=1, the short path, one for every spelling of a

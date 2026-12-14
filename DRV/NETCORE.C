@@ -62,9 +62,7 @@ static struct {
 } binds[NIC_BINDS];
 
 static unsigned char running;
-static unsigned char parked;
 static unsigned char polled;
-static unsigned char tick_seen;   /* the card was asking last tick too */
 static unsigned char bridge_woke; /* the WfW bridge woke the card (polled) */
 static uint8_t nat_irq;           /* the native line, kept across a bridge wake */
 static uint8_t nat_flags;         /* the native NICF_*, the same */
@@ -92,19 +90,6 @@ void *net_alloc( unsigned int bytes )
 
     if ( block != 0 && in_init && init_blocks < INIT_BLOCKS ) init_block[init_blocks++] = block;
     return block;
-}
-
-void net_free( void *block )
-{
-    unsigned int i;
-
-    for ( i = 0; i < init_blocks; i++ ) {
-        if ( init_block[i] == block ) {
-            init_block[i] = init_block[--init_blocks];
-            break;
-        }
-    }
-    nds_free( block );
 }
 
 void     net_print( const char *text ) { nds_print( text ); }
@@ -599,11 +584,9 @@ void __cdecl nd_park( int back )
     uint8_t  keep_irq, keep_flags;
 
     if ( !back ) {
-        parked = 1;
         if ( running ) card_stop();
         running = 0;
     } else {
-        parked = 0;
         if ( bridge_woke ) {
             /* undo a bridge wake: the native line and flags come back, so
                the kernel runs the card on its interrupt again, not polled */
@@ -659,7 +642,6 @@ void __cdecl nd_tick( void )
 {
     if ( !running || net_probing ) return;
     card_service();
-    (void)tick_seen;
 }
 
 /* ONE SEND AND ONE TAKING OF A FRAME AT A TIME.  A CALL runs with

@@ -730,33 +730,6 @@ static void plan_unfrag( void )
 /* a run                                                               */
 /* ------------------------------------------------------------------ */
 
-/* 1 = the method that is set would change something on this drive */
-int optimize_needed( void )
-{
-    unsigned int dirno, index;
-
-    for ( dirno = 0; dirno < ndirs; dirno++ ) {
-        if ( !left_alone( dirno ) && dir_check( dirno, sort_of( dirno ) ) ) {
-            return 1;
-        }
-    }
-    if ( opt.method != METHOD_FULL ) {
-        return dst.frag_items != 0;
-    }
-    plan_full();
-    for ( index = 0; index < plan.count; index++ ) {
-        if ( !in_place( plan.items[index], nodes[plan.items[index]].target ) ) {
-            return 1;
-        }
-    }
-    for ( index = 0; index < rest.count; index++ ) {
-        if ( in_pieces( rest.items[index] ) ) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
 static int run_full( void )
 {
     unsigned int index, node;

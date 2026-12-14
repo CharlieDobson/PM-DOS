@@ -87,7 +87,6 @@ static const uint8_t ac_ega[16] = { 0, 1, 2, 3, 4, 5, 0x14, 7, 0x38, 0x39, 0x3A,
 static const uint8_t ac_cga[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17 };
 
 int  con_set_pages( int active, int visual );
-int  con_page_count( void );
 int  con_copy_page( int from, int to );
 void con_set_geometry( int rows, int cols, int pages );
 
@@ -815,16 +814,6 @@ int gfx_width( int new_cols, int new_rows )
     text_rows = new_rows;
     con_set_geometry( text_rows, gm->cols, 1 );
     return 1;
-}
-
-int gfx_text_rows( void )
-{
-    return text_rows;
-}
-
-int gfx_text_cols( void )
-{
-    return gm ? gm->cols : 80;
 }
 
 void gfx_pcopy( int from, int to )

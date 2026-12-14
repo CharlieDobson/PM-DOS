@@ -62,6 +62,7 @@ int   pdfview_open_mem( const uint8_t *data, uint32_t len );
    open.  PV_PASSWORD: it was neither; the file still waits. */
 int   pdfview_password( const char *text, unsigned int len );
 void  pdfview_close( void );            /* harmless when nothing is open */
+void  pdfview_done( void );             /* ...and the work space kept between files */
 int   pdfview_is_open( void );
 int   pdfview_pages( void );            /* 0 when nothing is open */
 

@@ -441,16 +441,6 @@ void mouse_hide( int hide )
     sys_mouse_show( 1 );
 }
 
-int mouse_present( void )
-{
-    return mouse_on;
-}
-
-int mouse_held( void )
-{
-    return m_down;
-}
-
 void mouse_where( int *row, int *col )
 {
     int x, y, buttons;
@@ -493,11 +483,6 @@ void key_init( void )
         }
     }
     shift_seen = sys_shift() & SH_KEYS;
-}
-
-int key_testing( void )
-{
-    return testing;
 }
 
 int key_shift( void )
@@ -792,11 +777,4 @@ void scr_dump_output( void )
         sys_write( dump_handle, line, (unsigned int)col, &done );
     }
     sys_write( dump_handle, "[output screen]\r\n", 17, &done );
-}
-
-void scr_cursor_get( int *row, int *col, int *kind )
-{
-    *row = cur_row;
-    *col = cur_col;
-    *kind = cur_kind;
 }

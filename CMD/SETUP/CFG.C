@@ -656,7 +656,7 @@ void cfg_read_current( void )
 /* a new system                                                        */
 /* ------------------------------------------------------------------ */
 
-static int write_template( char **tmpl, int count, const char *name, int is_cfg )
+static int write_template( char **tmpl, int count, const char *name )
 {
     LINES lines;
     char path[PATHLEN], old[PATHLEN], line[LINELEN];
@@ -679,7 +679,6 @@ static int write_template( char **tmpl, int count, const char *name, int is_cfg 
             lines_add( &lines, line );
         }
     }
-    (void)is_cfg;
     out_path( path, name );
     if ( !save_dir[0] && plat_get_attr( path, &attr ) == 0 ) {
         str_cpyn( old, path, sizeof( old ) );
@@ -699,9 +698,9 @@ static int write_template( char **tmpl, int count, const char *name, int is_cfg 
 int cfg_write_new( int which )
 {
     if ( which == CF_CONFIG ) {
-        return write_template( inf.config, inf.nconfig, "CONFIG.SYS", 1 );
+        return write_template( inf.config, inf.nconfig, "CONFIG.SYS" );
     }
-    return write_template( inf.autoexec, inf.nautoexec, "AUTOEXEC.BAT", 0 );
+    return write_template( inf.autoexec, inf.nautoexec, "AUTOEXEC.BAT" );
 }
 
 /* ------------------------------------------------------------------ */

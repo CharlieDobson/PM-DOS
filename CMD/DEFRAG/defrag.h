@@ -17,7 +17,7 @@
  *   GFX.C      that screen in a graphics mode             }
  *   HOSTFE.C   the front end as lines of text: the host build only
  *   SYS_D32.C  every call to the kernel
- *   DOSINT.ASM startup and the interrupt thunks;  JMP.ASM  setjmp
+ *   DOSINT.ASM startup and the interrupt thunks
  *   ..\LIB     the runtime instead of a C library (RT.H, RT64.H, RTTEXT.H)
  */
 #ifndef DEFRAG_H
@@ -160,7 +160,6 @@ typedef struct {
     uint32_t     target;        /* where it is to start, 0 = nowhere new */
     unsigned int dir;           /* NF_DIR: which of dirs[] */
     uint8_t      flags;
-    uint8_t      attr;
 } NODE;
 
 typedef struct {
@@ -190,11 +189,9 @@ extern uint32_t     *prev;      /* ...and the cluster before it in that
 typedef struct {
     int          errors;        /* FSE_* */
     uint32_t     lost;          /* lost clusters */
-    unsigned int cross;         /* cross-linked files */
     unsigned int files, folders; /* what there is */
     uint32_t     used, free, bad, fixed; /* clusters */
     unsigned int frag_items;    /* files and directories in pieces */
-    uint32_t     movable;       /* clusters of what may be moved */
     uint32_t     gaps;          /* free clusters below the last one in use */
     uint32_t     top;           /* the last cluster in use */
 } DRIVESTAT;
@@ -251,7 +248,6 @@ enum {
 
 /* DIRS.C: a directory put in order, in memory only */
 int   dir_arrange( unsigned int dirno, int sort );  /* 1 = it has to be written now */
-int   dir_check( unsigned int dirno, int sort );    /* 1 = arranging would change it */
 void  dir_children( unsigned int dirno, int sort, U32LIST *out ); /* in that order */
 int   dir_unsort( unsigned int dirno ); /* the sort given up: squeezed only;
                                            1 = that still has to be written */
@@ -280,7 +276,6 @@ extern unsigned int unsorted_dirs;                      /* sorts given up in thi
                                                            too full to sort in place */
 
 int   optimize( void );         /* DFE_* */
-int   optimize_needed( void );  /* 1 = the chosen method has work to do */
 
 /* ------------------------------------------------------------------ */
 /* the front end: DEFRAG's screen (SCREEN.C).  The host build has none */

@@ -15,7 +15,6 @@ int   sys_read( uint32_t handle, void *buf, unsigned int len, unsigned int *done
 int   sys_write( uint32_t handle, const void *buf, unsigned int len, unsigned int *done );
 int   sys_close( uint32_t handle );
 int   sys_seek( uint32_t handle, uint32_t pos );        /* from the start */
-int   sys_seek_end( uint32_t handle );
 int   sys_file_size( uint32_t handle, uint32_t *size ); /* and back to the start */
 int   sys_rewind( uint32_t handle );
 int   sys_get_ftime( uint32_t handle, uint16_t *time, uint16_t *date );

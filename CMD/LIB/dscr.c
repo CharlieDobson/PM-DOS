@@ -42,8 +42,7 @@
  *
  * A WAIT WITH A TIME LIMIT IS A LOOP.  The kernel's wait has none, so
  * key_get_timed looks, and looks again; and so does key_get while a
- * caret is blinking.  caret_blink( 0 ) is how a program on a battery
- * gets its sleep back.
+ * caret is blinking.
  *
  * TEST MODE: with PWTEST (MPTEST for MPLAY - the first letters are the
  * tag disp_init is given) naming a log file and standard input taken
@@ -91,7 +90,6 @@ static int       desk_color = 7;
 
 static PANE     panes[MAX_PANES];
 static int      car_x, car_y, car_h;    /* the pane caret the application wants; car_h 0 for none */
-static int      car_blinks = 1;
 static int      car_phase = 1;          /* it is in the half of its blink that shows */
 static int      car_showing;            /* it was wanted and uncovered at the last flush */
 static uint32_t car_time;
@@ -441,29 +439,6 @@ void disp_done( void )
     }
 }
 
-void scr_suspend( void )
-{
-    dos_screen();
-    sys_cls();
-    sys_cursor( 0, 0 );
-}
-
-void scr_resume( void )
-{
-    disp_set_mode( mode_now );
-}
-
-void scr_repaint( void )
-{
-    int index;
-
-    mem_set( shown, 0xFF, (unsigned int)MAX_ROWS * MAX_COLS * sizeof( CELL ) );
-    shown_row = shown_col = shown_kind = -1;
-    for ( index = 0; index < MAX_PANES; index++ ) {
-        panes[index].ndamage = 0;       /* every cell of it will be uncovered */
-    }
-}
-
 void scr_desk( int color )
 {
     desk_color = color & 15;
@@ -636,17 +611,6 @@ void scr_cursor( int row, int col, int kind )
     cur_row = row;
     cur_col = col;
     cur_kind = kind;
-}
-
-uint32_t scr_cell( int row, int col )
-{
-    CELL cell;
-
-    if ( row < 0 || row >= scr_rows || col < 0 || col >= scr_cols ) {
-        return 0;
-    }
-    cell = want[row * MAX_COLS + col];
-    return (cell & CELLF_PANE) ? ' ' : (cell & 0xFFFF);
 }
 
 /* ------------------------------------------------------------------ */
@@ -928,12 +892,6 @@ void caret_at( int x, int y, int height )
 void caret_off( void )
 {
     car_h = 0;
-}
-
-void caret_blink( int on )
-{
-    car_blinks = on;
-    car_phase = 1;
 }
 
 /* every cell the caret touches is a pane's */
@@ -1697,7 +1655,7 @@ static int key_wait( int hundredths )
             }
             continue;
         }
-        blinking = gfx_on && car_showing && car_blinks;
+        blinking = gfx_on && car_showing;
         flags = mouse_on ? KW_MOUSE : 0;
         if ( hundredths >= 0 || blinking || key_idle != NULL ) {
             flags |= KW_NOWAIT;

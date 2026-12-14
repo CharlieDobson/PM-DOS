@@ -172,7 +172,6 @@ int report_write( const char *path, const uint8_t *items, const CUSTOMER *who )
     static REPORT rpt;
     TEXT text;
     int rc, index;
-    char name[PATH_MAX + 8];
 
     mem_set( &rpt, 0, sizeof( rpt ) );
     sys_now( &rpt.when );
@@ -186,8 +185,12 @@ int report_write( const char *path, const uint8_t *items, const CUSTOMER *who )
     if ( rc ) {
         rc = sys_create( path, &rpt.handle );
     }
-    if ( rc || crit_take() ) {
-        return rc ? rc : 21;
+    if ( rc ) {
+        return rc;
+    }
+    if ( crit_take() ) {
+        sys_close( rpt.handle );        /* opened, but with a disk or device error */
+        return 21;
     }
     rpt_header( &rpt );
 
@@ -226,8 +229,7 @@ int report_write( const char *path, const uint8_t *items, const CUSTOMER *who )
         }
         tx_init( &text );
         if ( file_to_text( view_paths[index], &text ) == 0 ) {
-            str_cpyn( name, view_paths[index], sizeof( name ) );
-            rpt_section( &rpt, name, &text, 1 );
+            rpt_section( &rpt, view_paths[index], &text, 1 );
         }
         tx_free( &text );
     }
@@ -246,7 +248,7 @@ int report_write( const char *path, const uint8_t *items, const CUSTOMER *who )
 static int  rpt_checks[RPT_ITEMS + 1];      /* [0]: Report All */
 static int  rpt_port = 1;
 static char rpt_file[80] = "REPORT.PMD";
-static const char *const port_names[7] = { "LPT1", "LPT2", "LPT3", "COM1", "COM2", "COM3", "COM4" };
+const char *const port_names[7] = { "LPT1", "LPT2", "LPT3", "COM1", "COM2", "COM3", "COM4" };
 
 static void report_changed( DLG *dlg, int ctl )
 {

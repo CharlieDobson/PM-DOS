@@ -1086,11 +1086,6 @@ int RarOpenPw( const char *path, const char *pw, RarArchive **out )
     return SZ_OK;
 }
 
-int RarOpen( const char *path, RarArchive **out )
-{
-    return RarOpenPw( path, NULL, out );
-}
-
 int RarNumEntries( RarArchive *r )
 {
     return r ? r->numEntries : 0;
@@ -1180,12 +1175,6 @@ void RarSetPassword( RarArchive *r, const char *pw )
     }
     lstrcpyn( r->password, pw, sizeof( r->password ) );
     r->havePw = 1;
-}
-
-int RarEntryEncrypted( RarArchive *r, int index )
-{
-    if ( !r || index < 0 || index >= r->numEntries ) return 0;
-    return ( r->headFlags[index] & LHD_PASSWORD ) ? 1 : 0;
 }
 
 int RarNeedsPassword( RarArchive *r )

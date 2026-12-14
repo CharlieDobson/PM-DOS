@@ -31,22 +31,15 @@ POOL *pool_new( void )
     return pool;
 }
 
-static void *chunk_new( POOL *pool, unsigned int size, int must )
+static void *chunk_new( POOL *pool, unsigned int size )
 {
     PCHUNK *chunk;
 
     if ( size > 0xFFFFFF00UL - HDR - sizeof( PCHUNK ) ) {
-        if ( must ) {
-            out_of_memory();            /* there is never room for it */
-            sys_exit( 8 );
-        }
-        return NULL;
+        out_of_memory();                /* there is never room for it */
+        sys_exit( 8 );
     }
-    chunk = (PCHUNK *)(must ? xalloc( size + sizeof( PCHUNK ) )
-                            : try_alloc( size + sizeof( PCHUNK ) ));
-    if ( chunk == NULL ) {
-        return NULL;
-    }
+    chunk = (PCHUNK *)xalloc( size + sizeof( PCHUNK ) );
     chunk->pool = pool;
     chunk->size = size;
     chunk->prev = NULL;
@@ -72,10 +65,10 @@ void *pool_alloc( POOL *pool, unsigned int size )
 
     size = round4( size );
     if ( size > POOL_SMALL ) {
-        return chunk_new( pool, size, 1 );
+        return chunk_new( pool, size );
     }
     if ( size > pool->left ) {
-        pool->cur = (uint8_t *)chunk_new( pool, POOL_CHUNK, 1 );
+        pool->cur = (uint8_t *)chunk_new( pool, POOL_CHUNK );
         pool->left = POOL_CHUNK;
     }
     ptr = pool->cur;
@@ -86,12 +79,7 @@ void *pool_alloc( POOL *pool, unsigned int size )
 
 void *pool_big( POOL *pool, unsigned int size )
 {
-    return chunk_new( pool, round4( size ), 1 );
-}
-
-void *pool_try_big( POOL *pool, unsigned int size )
-{
-    return chunk_new( pool, round4( size ), 0 );
+    return chunk_new( pool, round4( size ) );
 }
 
 void pool_unbig( void *ptr )

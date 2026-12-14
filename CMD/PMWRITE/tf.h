@@ -56,7 +56,6 @@ TFACE *tf_face( const WFONT *font, int flags );
 
 int   tf_base( const TFACE *face );     /* TFB_*: for a file's face, what it is nearest to */
 int   tf_is_builtin( const TFACE *face );       /* 0 for a face that is a file's */
-int   tf_flags( const TFACE *face );    /* the CF_BOLD | CF_ITALIC it was asked with */
 
 /* how far a character moves the pen: thousandths of an em.  A
    character the face has no shape for is as wide as its stand-in. */

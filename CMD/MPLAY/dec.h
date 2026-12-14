@@ -98,8 +98,6 @@ typedef struct {
     uint16_t serial;            /* changes every time anything above does */
 } EQSET;
 
-extern const uint16_t eq_band_hz[EQ_BANDS];
-
 /* The curve as gains in Q16 (65536 is 0 dB) at "count" frequencies,
    evenly spaced: gain[i] is for (i + 0.5) * (rate / 2) / count Hz -
    the centers of an MDCT's lines, or of the subbands of a filter bank.

@@ -283,8 +283,6 @@ typedef struct WDOC {
     int          variant;       /* ...and which kind of that */
     uint32_t     lost;          /* LOST_* */
     int          failed;        /* memory ran out while it was being made */
-    void        *aux;           /* the format's own, kept for saving it back */
-    void  (*aux_free)( void *aux );
     void        *undo;          /* WEDIT.C's */
     unsigned int serial;        /* counts the changes WEDIT.C makes */
 } WDOC;
@@ -343,8 +341,6 @@ void  wd_para_remove( WDOC *doc, STORY *story, unsigned int index );
 
 /* text put into a paragraph at "off", all of it with one CHP */
 int   wd_text_insert( WDOC *doc, WPARA *para, unsigned int off, const uint16_t *text, unsigned int len, uint16_t chp );
-/* ...or each unit with its own */
-int   wd_text_insert2( WDOC *doc, WPARA *para, unsigned int off, const uint16_t *text, const uint16_t *attr, unsigned int len );
 void  wd_text_delete( WDOC *doc, WPARA *para, unsigned int off, unsigned int len );
 #define wd_text_add( doc, para, text, count, chp ) \
     wd_text_insert( (doc), (para), (para)->len, (text), (count), (chp) )
@@ -359,8 +355,6 @@ int   wd_obj_at( const WPARA *para, unsigned int off );
 
 /* the story a note's text is in */
 STORY *wd_note_story( WDOC *doc, int obj );
-
-void  wd_set_aux( WDOC *doc, void *aux, void (*aux_free)( void *aux ) );
 
 /* LAY.C's: how a paragraph's lines are given back when the paragraph
    goes or its text changes.  NULL until LAY.C sets it. */

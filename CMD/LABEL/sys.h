@@ -2,11 +2,7 @@
  * SYS.H - host interface for LABEL/32.
  *
  * Every call LABEL makes to the operating system goes through the
- * functions below.  Three implementations exist:
- *
- *   SYS_D32.C   PM-DOS, native (the production build, LABEL.EXE)
- *   SYS_DPMI.C  DOS/32A extender on real-mode DOS (test build, LABEL32A.EXE)
- *   SYS_NT.C    Win32 console, operating on a disk image (host test build)
+ * functions below, which SYS_D32.C implements for LABEL.EXE.
  *
  * SYS_D32.C has the calls the native programs share in CMD\LIB
  * (D32CORE.H, D32DISK.H): the command line, the end, memory, a write to

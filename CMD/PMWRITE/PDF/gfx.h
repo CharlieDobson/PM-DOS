@@ -354,7 +354,6 @@ typedef struct {
 } TTFACTS;
 
 void    *ttf_open_heap( uint8_t *data, uint32_t len );
-int      ttf_glyph_count( void *prog );
 uint32_t ttf_glyph_of( void *prog, uint32_t code );
 int      ttf_advance( void *prog, uint32_t gid );
 int      ttf_name( const uint8_t *table, uint32_t len, int id, char *out, unsigned int max );

@@ -1071,8 +1071,7 @@ void cmd_insert( void )
 /* Test Printer                                                        */
 /* ------------------------------------------------------------------ */
 
-static int printer_kind, printer_bits, printer_port;
-static const char *const printer_ports[7] = { "LPT1", "LPT2", "LPT3", "COM1", "COM2", "COM3", "COM4" };
+static int printer_kind, printer_bits, printer_port;     /* port: a port_names index */
 
 static int print_bytes( uint32_t handle, const char *text, unsigned int len )
 {
@@ -1103,10 +1102,10 @@ static int print_page( uint32_t handle )
         rc = print_text( handle, "%!\r\n/Courier findfont 11 scalefont setfont\r\n"
                                  "72 720 moveto (PM-DOS Diagnostics - printer test) show\r\n" );
         sfmt( line, sizeof( line ), "72 704 moveto (%s   %u/%02u/%u   %u:%02u) show\r\n",
-              printer_ports[printer_port], now.month, now.day, now.year, now.hour, now.minute );
+              port_names[printer_port], now.month, now.day, now.year, now.hour, now.minute );
     } else {
         rc = print_text( handle, "PM-DOS Diagnostics - printer test\r\n" );
-        sfmt( line, sizeof( line ), "%s   %u/%02u/%u   %u:%02u\r\n\r\n", printer_ports[printer_port],
+        sfmt( line, sizeof( line ), "%s   %u/%02u/%u   %u:%02u\r\n\r\n", port_names[printer_port],
               now.month, now.day, now.year, now.hour, now.minute );
     }
     if ( rc == 0 ) {
@@ -1186,7 +1185,7 @@ void cmd_printer( void )
         ctl[7 + index].type = CT_RADIO;
         ctl[7 + index].row = 3 + index;
         ctl[7 + index].col = 36;
-        ctl[7 + index].text = printer_ports[index];
+        ctl[7 + index].text = port_names[index];
         ctl[7 + index].id = index;
         ctl[7 + index].value = &printer_port;
     }
@@ -1211,7 +1210,7 @@ void cmd_printer( void )
         return;
     }
     crit_take();
-    rc = sys_open_write( printer_ports[printer_port], &handle );
+    rc = sys_open_write( port_names[printer_port], &handle );
     if ( rc == 0 ) {
         app_status( "Printing ..." );
         ui_redraw();
@@ -1221,9 +1220,9 @@ void cmd_printer( void )
         app_status( NULL );
     }
     if ( rc ) {
-        msg_box2( err_text( rc ), printer_ports[printer_port], MB_OK );
+        msg_box2( err_text( rc ), port_names[printer_port], MB_OK );
     } else {
-        msg_box2( "The test page was sent to", printer_ports[printer_port], MB_OK );
+        msg_box2( "The test page was sent to", port_names[printer_port], MB_OK );
     }
 }
 

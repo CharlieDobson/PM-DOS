@@ -351,11 +351,6 @@ int con_col( void )
     return ccol;
 }
 
-int con_row( void )
-{
-    return crow;
-}
-
 /* ------------------------------------------------------------------ */
 /* writing                                                             */
 /* ------------------------------------------------------------------ */
@@ -1773,11 +1768,6 @@ int con_set_pages( int active, int visual )
         mark_all();
     }
     return 1;
-}
-
-int con_page_count( void )
-{
-    return npages;
 }
 
 /* PCOPY in text */

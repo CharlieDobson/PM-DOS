@@ -202,26 +202,6 @@ void out_le32( OUT *out, uint32_t value )
     out_put( out, raw, 4 );
 }
 
-void out_be16( OUT *out, uint32_t value )
-{
-    uint8_t raw[2];
-
-    raw[0] = (uint8_t)(value >> 8);
-    raw[1] = (uint8_t)value;
-    out_put( out, raw, 2 );
-}
-
-void out_be32( OUT *out, uint32_t value )
-{
-    uint8_t raw[4];
-
-    raw[0] = (uint8_t)(value >> 24);
-    raw[1] = (uint8_t)(value >> 16);
-    raw[2] = (uint8_t)(value >> 8);
-    raw[3] = (uint8_t)value;
-    out_put( out, raw, 4 );
-}
-
 void out_fill( OUT *out, int value, unsigned int count )
 {
     uint8_t block[64];
@@ -318,15 +298,4 @@ uint8_t *out_data( OUT *out, uint32_t *len )
     }
     *len = out->size;
     return out->data;
-}
-
-uint8_t *out_take( OUT *out, uint32_t *len )
-{
-    uint8_t *data = out_data( out, len );
-
-    if ( data != NULL ) {
-        out->data = NULL;
-        out->cap = out->pos = out->size = 0;
-    }
-    return data;
 }

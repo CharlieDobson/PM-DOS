@@ -583,11 +583,6 @@ void *ttf_open_heap( uint8_t *data, uint32_t len )
     return ttf;
 }
 
-int ttf_glyph_count( void *prog )
-{
-    return ((TTF *)prog)->glyphs;
-}
-
 /* The glyph of a Unicode character, or 0.  A symbol font keeps its
    characters at F020h to F0FFh, and is asked for a plain byte there;
    a font that is not one is asked for such a code as the plain byte. */

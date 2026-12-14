@@ -1,10 +1,10 @@
 /* ==========================================================================
- * SMBCRYPT.C - MD4, MD5, HMAC-MD5, RC4 and the NTLMv2 helpers.  C89.
+ * SMBCRYPT.C - MD4, MD5, HMAC-MD5 and the NTLMv2 helpers.  C89.
  * ==========================================================================
- * See SMBCRYPT.H.  All four are the textbook algorithms (RFC 1320, 1321,
- * 2104, and Rivest's RC4); the word type is uint32_t, on every target this
- * builds for (Open Watcom, 16- and 32-bit DOS and Win32).  Known-answer
- * tests live in SMBCTEST.C.
+ * See SMBCRYPT.H.  All three are the textbook algorithms (RFC 1320, 1321
+ * and 2104); the word type is uint32_t, on every target this builds for
+ * (Open Watcom, 16- and 32-bit DOS and Win32).  Known-answer tests live
+ * in SMBCTEST.C.
  * ========================================================================== */
 #include "smbcrypt.h"
 #include <string.h>
@@ -270,36 +270,6 @@ void hmac_md5( const uint8_t *key, int keylen,
     md5_update( &ctx, kpad, 64 );
     md5_update( &ctx, inner, 16 );
     md5_final( &ctx, out );
-}
-
-/* ==========================================================================
- * RC4
- * ========================================================================== */
-void rc4_init( RC4_CTX *ctx, const uint8_t *key, int keylen )
-{
-    int i, j;
-    uint8_t tmp;
-
-    for ( i = 0; i < 256; i++ ) ctx->s[i] = (uint8_t)i;
-    j = 0;
-    for ( i = 0; i < 256; i++ ) {
-        j = ( j + ctx->s[i] + key[i % keylen] ) & 0xFF;
-        tmp = ctx->s[i]; ctx->s[i] = ctx->s[j]; ctx->s[j] = tmp;
-    }
-    ctx->i = ctx->j = 0;
-}
-
-void rc4_crypt( RC4_CTX *ctx, const uint8_t *in, uint8_t *out, int len )
-{
-    int k;
-    uint8_t tmp;
-
-    for ( k = 0; k < len; k++ ) {
-        ctx->i = ( ctx->i + 1 ) & 0xFF;
-        ctx->j = ( ctx->j + ctx->s[ctx->i] ) & 0xFF;
-        tmp = ctx->s[ctx->i]; ctx->s[ctx->i] = ctx->s[ctx->j]; ctx->s[ctx->j] = tmp;
-        out[k] = (uint8_t)( in[k] ^ ctx->s[( ctx->s[ctx->i] + ctx->s[ctx->j] ) & 0xFF] );
-    }
 }
 
 /* ==========================================================================

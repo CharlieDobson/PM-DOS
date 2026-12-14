@@ -34,7 +34,6 @@ typedef struct {
     smb_recv_fn    recv;
     void          *ioctx;
 
-    uint32_t       seed;              /* PRNG for the NetBIOS CALLING scope */
     unsigned int   tree_id;           /* TID of the connected share */
     unsigned int   uid;               /* UID from session setup */
     unsigned int   mid;               /* next multiplex id */

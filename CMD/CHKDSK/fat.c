@@ -84,10 +84,8 @@ static int parse_bpb( const uint8_t *boot )
     vol.root_sec = rsvd + nfats * fatsz;
     vol.root_secs = rootsecs;
     vol.data_sec = data;
-    vol.tot_sec = tot;
     vol.nclus = nclus;
     vol.maxclus = nclus + 1;
-    vol.media = boot[21];
     vol.mirror = 1;
     vol.active_fat = 0;
     vol.fsinfo_sec = 0;

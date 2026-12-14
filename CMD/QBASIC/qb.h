@@ -407,11 +407,9 @@ void         vm_common_take( void );    /* CHAIN: the COMMON out, the files kept
 void         vm_common_give( void );    /* ...into the next program's COMMON */
 void         vm_common_drop( void );    /* ...or let go, when it never runs */
 void         vm_end( void );            /* files closed, memory back */
-void         vm_set_next( unsigned int stmt ); /* Set Next Statement */
 void         vm_error( int code );      /* a runtime error: never returns */
 void         vm_poll_now( void );       /* look at the keys and events now */
 int          event_key_armed( int n );  /* KEY(n) traps its key now */
-unsigned int vm_current_stmt( void );
 
 /* pushing and popping, for the runtime's routines */
 #define POP_L()     ((--vm.sp)->l)
@@ -477,8 +475,6 @@ int   lex_suffix_type( int ch );                    /* '%' -> TY_INT ... */
 /* ------------------------------------------------------------------ */
 /* the program's text                                                  */
 /* ------------------------------------------------------------------ */
-/* cap == 0 with text: the line lives in one of the document's pools,
-   packed as it was loaded, until an edit needs it to grow */
 typedef struct {
     char    *text;
     uint16_t len, cap;
@@ -490,11 +486,8 @@ typedef struct {
 typedef struct {
     LINE        *lines;
     unsigned int count, cap;
-    char       **pools;
-    unsigned int npools, pool_cap;
     char         pname[NAME_MAX + 2];  /* a procedure's name, "" for the module */
     uint8_t      pkind;                /* PK_SUB or PK_FUNC */
-    int          modified;
     unsigned int at_line, at_col;      /* where its cursor was, when no window shows it */
     unsigned int at_top, at_left;
 } DOC;
@@ -615,7 +608,6 @@ double num_parse( const char *text, unsigned int len, unsigned int *used );
 /* a number as INPUT and READ take it: 0 = not one */
 int   num_scan( const char *text, unsigned int len, double *val, int *type );
 
-int   fpu_present( void );
 double __cdecl fp_floor( double v );
 double __cdecl fp_trunc( double v );
 double __cdecl fp_round( double v );               /* to the nearest, ties to even */
@@ -645,7 +637,6 @@ void  con_putc( int ch );
 void  con_write( const char *text, unsigned int len );
 void  con_newline( void );
 int   con_col( void );              /* 1-based, as POS(0) */
-int   con_row( void );
 int   con_width( void );
 int   con_rows( void );             /* the output screen's lines */
 uint16_t *con_page_cells( int page );   /* a text page's cells, NULL if it has none */
@@ -662,7 +653,6 @@ int   con_last_scan( void );
 void  con_beep( void );
 int   con_read_line( char *buf, int max, int is_input );    /* INPUT's editing */
 void  con_cursor_visible( int on );
-void  con_save_ide( void );         /* the text screen the IDE drew */
 void  con_capture_dos( void );      /* the screen QBASIC started on */
 void  con_text_then_error( STR *text, int code );
 void  con_end_prompt( const char *text );      /* the run over: a word at the bottom */
@@ -682,8 +672,6 @@ int   gfx_draw_on_visible( void );     /* -> the active page, for gfx_draw_on */
 void  gfx_draw_on( int page );
 void  draw_reset( void );           /* ...and DRAW's angle, turn and scale */
 void  gfx_show( void );             /* the program's graphics again */
-int   gfx_text_rows( void );
-int   gfx_text_cols( void );
 void  gfx_cls( int how );
 int   gfx_view_on( void );          /* a graphics VIEW is set */
 

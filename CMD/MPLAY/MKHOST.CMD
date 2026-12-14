@@ -37,7 +37,6 @@ if not exist %OBJ% mkdir %OBJ%
 if exist %OBJ%\*.obj del /q %OBJ%\*.obj
 set DEFS=
 for %%H in (%MPHAVE%) do set DEFS=!DEFS! -dHAVE_%%H
-wasm -q -fo=%OBJ%\jmp.obj jmp.asm || goto :fail
 for %%F in (rtmem rtstr rtheap rtalloc rtfmt) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 -fo=%OBJ%\%%F.obj ..\LIB\%%F.c || goto :fail
 for %%F in (src eq tag dectab wav %MPSRC% sys_nt) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 %DEFS% -i=. -i=..\LIB -fo=%OBJ%\%%~nF.obj %%F.c || goto :fail
 wcc386 -q -bt=nt -mf -3r -ox -w4 -zp4 %DEFS% -i=. -i=..\LIB -fo=%OBJ%\mphost.obj mphost.c || goto :fail

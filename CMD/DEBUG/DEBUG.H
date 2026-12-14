@@ -77,7 +77,6 @@ void     coded_error( const char *code );   /* "bf Error" and the like */
 void     skip_blanks( void );
 int      at_end( void );
 void     need_end( void );
-int      peek_upper( void );
 uint32_t get_hex( int max_digits );
 int      try_hex( uint32_t *val, int max_digits );
 int      off_digits( void );    /* 4 in MODE_16, 8 in MODE_NAT */
@@ -138,7 +137,6 @@ typedef struct {
     uint32_t mem_off;       /* ...its effective offset */
     int      mem_size;      /* ...and its size in bytes */
     int      kind;          /* DK_* for T and P */
-    uint32_t target;        /* DK_CALL, DK_JUMP: where it goes, if known */
 } DISASM;
 
 #define DK_OTHER        0
@@ -147,7 +145,6 @@ typedef struct {
 #define DK_INT3         3
 #define DK_LOOP         4   /* LOOPxx: P steps over it */
 #define DK_REP          5   /* a REP prefix on a string instruction */
-#define DK_EMUL         6   /* CLI, STI, IN, OUT: the kernel does these */
 #define DK_JUMP         7
 #define DK_PREFIX       8   /* 16-bit: a prefix on a line of its own */
 

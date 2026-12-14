@@ -114,11 +114,6 @@ static int und_put( const void *buf, unsigned int len )
     return sys_write( und_handle, buf, len, &done ) != 0 || done != len ? -1 : 0;
 }
 
-int undo_active( void )
-{
-    return und_open;
-}
-
 int undo_create( int drive )
 {
     char path[20];

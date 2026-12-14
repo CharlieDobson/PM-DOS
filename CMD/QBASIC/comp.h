@@ -244,7 +244,6 @@ int          type_default( SCOPE *scope, const char *upper );  /* TY_* by DEFtyp
 SYM         *type_find( const char *upper );
 int          rec_field( int rec, const char *upper, QTYPE *type, unsigned int *offset );
 QTYPE        parse_as_type( int allow_any, int allow_fixed );  /* after AS */
-const char  *type_name( QTYPE type );
 unsigned int c_temp( QTYPE type, uint8_t *scope );  /* a hidden variable */
 
 /* the variable named by the tokens at tp: found or made */
@@ -277,7 +276,6 @@ int    const_expr( CELL *val, QTYPE *type, STR **sval );
 void   c_call_args( PROC *proc, int parens );
 int    c_whole_array( int at_end );     /* the line check: "name()" passed over */
 void   c_call_back( int base );                 /* after the call: element copies back */
-int    c_is_proc_name( TOKEN *tok, int kind );
 SYM   *c_label_ref( int module_level );         /* a line number or label; fixup */
 void   c_emit_label( SYM *label );
 SYM   *var_lookup( const char *upper, int tkey, int kind, int create, QTYPE *type_out,

@@ -109,7 +109,6 @@ extern NIC_STATBLOCK net_stats;         /* the card bumps the error and
 
 void    *net_alloc( unsigned int bytes );   /* the kernel's; what a load takes
                                                is given back if the load fails */
-void     net_free( void *block );
 void     net_print( const char *text );
 uint32_t net_ticks( void );
 void     net_delay_us( unsigned int usec ); /* at least that long, by the PIT */

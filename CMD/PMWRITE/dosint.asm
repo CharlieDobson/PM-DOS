@@ -19,10 +19,9 @@
 ; the length of one string instruction and put ES back, because the
 ; compiler's code takes ES to be DS.
 ;
-; THE PORTS ARE READ AND WRITTEN HERE TOO.  IN and OUT fault at ring 3
-; and the kernel carries them out, a byte at a time; the planar modes
-; need the sequencer's map mask once for each plane of a picture, and
-; the timer chip's counter is read for a clock finer than a tick.
+; THE PORTS ARE WRITTEN HERE TOO.  OUT faults at ring 3 and the kernel
+; carries it out, a byte at a time; the planar modes need the
+; sequencer's map mask once for each plane of a picture.
 ;
 ; THE STACK IS 64K.  A document is laid out and a page drawn by routines
 ; that call themselves (a table in a table, a PDF's forms), and the
@@ -79,10 +78,6 @@ D32STACK        equ     10000h
 ; void port_out( unsigned port, unsigned value ) - one byte
         public  _port_out
         D32C_PORTOUT
-
-; unsigned port_in( unsigned port ) - one byte
-        public  _port_in
-        D32C_PORTIN
 
         .data
 saved_esp       dd      0

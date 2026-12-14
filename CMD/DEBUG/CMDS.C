@@ -17,7 +17,7 @@
 static void dump_line( ADDR addr, const uint8_t *buf, const uint8_t *ok, int first, int count )
 {
     int i;
-    int ascii_col = out_col();          /* set below from the address width */
+    int ascii_col;
 
     out_addr( addr );
     out_str( "  " );

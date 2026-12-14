@@ -4,10 +4,9 @@
  * ==========================================================================
  * The vendored NSTLS core (CMD\NET\TLS) brings SHA-256 and HMAC-SHA256,
  * which is SMB2 2.0.2's packet signing.  NTLMv2 authentication needs the
- * older primitives it does not: MD4 (the NT hash), MD5 and HMAC-MD5 (the
- * NTLMv2 response), and RC4 (sealing the exported session key).  They are
- * here so both a client program and, later, the kernel redirector can link
- * them without pulling in TLS.
+ * older primitives it does not: MD4 (the NT hash), and MD5 and HMAC-MD5
+ * (the NTLMv2 response).  They are here so both a client program and,
+ * later, the kernel redirector can link them without pulling in TLS.
  * ========================================================================== */
 #ifndef PMDOS_SMBCRYPT_H
 #define PMDOS_SMBCRYPT_H
@@ -42,15 +41,6 @@ void md5( const uint8_t *data, unsigned int len, uint8_t digest[16] );
 void hmac_md5( const uint8_t *key, int keylen,
                const uint8_t *data, int datalen,
                uint8_t out[16] );
-
-/* ---- RC4 (for the NTLMSSP exported-session-key exchange) ---- */
-typedef struct {
-    uint8_t        s[256];
-    int            i, j;
-} RC4_CTX;
-
-void rc4_init( RC4_CTX *ctx, const uint8_t *key, int keylen );
-void rc4_crypt( RC4_CTX *ctx, const uint8_t *in, uint8_t *out, int len );
 
 /* ---- NTLMv2 helpers ----
  * nt_hash      : the NT one-way function, MD4 of the password in UTF-16LE.

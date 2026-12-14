@@ -122,7 +122,6 @@ static void chain_claim( unsigned int node, uint32_t first, U32LIST *list )
         if ( own[clus] != N_NONE ) {
             /* somebody has it already - or this chain has, and is a ring */
             dst.errors |= FSE_CROSS;
-            dst.cross++;
             break;
         }
         val = fat_get( clus );
@@ -240,7 +239,6 @@ static int dir_scan( unsigned int dirno )
         nodes[node].parent = me;
         nodes[node].ent = idx;
         nodes[node].first = first;
-        nodes[node].attr = attr;
         dirs[dirno].who[idx] = node;
         if ( (attr & A_SYSTEM) || ((attr & A_HIDDEN) && !opt.hidden) ) {
             nodes[node].flags |= NF_FIXED;
@@ -304,7 +302,6 @@ int tree_read( void )
     node_new();                             /* N_NONE: nobody */
     node_new();                             /* N_ROOT */
     nodes[N_ROOT].flags = NF_DIR | NF_FIXED;
-    nodes[N_ROOT].attr = A_DIR;
     dir_new( N_ROOT );
     fe_reading( NULL );
     if ( vol.fattype == 32 ) {
@@ -361,7 +358,7 @@ void tree_stats( void )
     uint32_t     clus, val, before;
     unsigned int node, runs;
 
-    dst.used = dst.free = dst.bad = dst.fixed = dst.movable = 0;
+    dst.used = dst.free = dst.bad = dst.fixed = 0;
     dst.frag_items = dst.gaps = 0;
     dst.top = 1;
     for ( clus = 2; clus <= vol.maxclus; clus++ ) {
@@ -375,8 +372,6 @@ void tree_stats( void )
             dst.top = clus;
             if ( nodes[own[clus]].flags & NF_FIXED ) {
                 dst.fixed++;
-            } else if ( own[clus] != N_NONE ) {
-                dst.movable++;
             }
         }
     }

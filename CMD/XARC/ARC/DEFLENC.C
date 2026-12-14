@@ -746,12 +746,6 @@ static void Slide( DeflEnc *d )
 /*===========================================================================
  * Public
  *===========================================================================*/
-uint32_t DeflMemNeeded( void )
-{
-    return (uint32_t)sizeof( DeflEnc ) + 2 * WSIZE + MAX_MATCH + 8
-         + HASH_SIZE * 2 + WSIZE * 2 + LIT_BUFSIZE * 3 + OUT_BUFSIZE;
-}
-
 int DeflCreate( DeflEnc **out )
 {
     DeflEnc *d;

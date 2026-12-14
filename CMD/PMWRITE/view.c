@@ -128,7 +128,6 @@ static uint8_t look_attr( const CHP *chp )
 {
     uint8_t back = (uint8_t)(pal.text & 0xF0);
     uint8_t fore = (uint8_t)(pal.text & 0x0F);
-    static const uint8_t near16[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
     uint32_t color = chp->color;
     int bits;
 
@@ -137,7 +136,7 @@ static uint8_t look_attr( const CHP *chp )
     }
     if ( color != COLOR_AUTO ) {
         bits = ((color & 0x800000UL) ? 4 : 0) | ((color & 0x008000UL) ? 2 : 0) | ((color & 0x000080UL) ? 1 : 0);
-        fore = near16[bits];
+        fore = (uint8_t)bits;           /* red 4, green 2, blue 1: the text screen's own */
         if ( (color & 0x404040UL) && bits ) {
             fore |= 8;
         }
@@ -757,15 +756,31 @@ static void page_damage( EDITOR *ed )
 /* a PDF                                                               */
 /* ------------------------------------------------------------------ */
 
+/* PDFVIEW's file closed.  When no document is a PDF but "going", the one
+   being closed, the PDF code's work space goes too: it is kept only for
+   the next PDF, which makes it again. */
+void view_pdf_close( const PDFDOCVIEW *going )
+{
+    int index;
+
+    pdf_open_doc = -1;
+    for ( index = 0; index < ndocs; index++ ) {
+        if ( docs[index].pdf != NULL && docs[index].pdf != going ) {
+            pdfview_close();
+            return;
+        }
+    }
+    pdfview_done();
+}
+
 void view_free_pdf( PDFDOCVIEW *pdf )
 {
+    view_pdf_close( pdf );
     if ( pdf != NULL ) {
         xfree( pdf->pix );
         xfree( pdf->lines );
         xfree( pdf );
     }
-    pdf_open_doc = -1;
-    pdfview_close();
 }
 
 /* PDFVIEW has one file open: this document's */

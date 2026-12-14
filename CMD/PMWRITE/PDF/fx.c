@@ -410,12 +410,6 @@ void rmat_point( const RMAT *mat, REAL px, REAL py, fx *ox, fx *oy )
     *oy = real_to_fx( real_add( real_add( RM( mm[1], px ), RM( mm[3], py ) ), mm[5] ) );
 }
 
-void fmat_point( const FMAT *mat, fx px, fx py, fx *ox, fx *oy )
-{
-    *ox = fx_mul( mat->a, px ) + fx_mul( mat->c, py ) + mat->e;
-    *oy = fx_mul( mat->b, px ) + fx_mul( mat->d, py ) + mat->f;
-}
-
 /* ------------------------------------------------------------------ */
 /* for the calculator functions: logarithms and an arctangent          */
 /* ------------------------------------------------------------------ */

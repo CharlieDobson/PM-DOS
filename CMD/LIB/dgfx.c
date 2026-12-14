@@ -291,11 +291,6 @@ int gfx_rgb( uint32_t rgb )
     return best;
 }
 
-uint32_t gfx_color_rgb( int color )
-{
-    return tab != NULL ? tab->rgb[color & 0xFF] : 0;
-}
-
 /* ------------------------------------------------------------------ */
 /* what the machine has                                                */
 /* ------------------------------------------------------------------ */
@@ -842,14 +837,6 @@ void gfx_clip_all( void )
     clip_x0 = clip_y0 = 0;
     clip_x1 = gw - 1;
     clip_y1 = gh - 1;
-}
-
-void gfx_clip_get( int *x0, int *y0, int *x1, int *y1 )
-{
-    *x0 = clip_x0;
-    *y0 = clip_y0;
-    *x1 = clip_x1;
-    *y1 = clip_y1;
 }
 
 /* a rectangle cut to the clip rectangle: 0 when nothing of it is left */

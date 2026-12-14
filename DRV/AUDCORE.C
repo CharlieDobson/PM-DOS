@@ -127,16 +127,6 @@ static void mem_fill( void *dst, uint8_t value, unsigned int len )
     while ( len-- ) *out++ = value;
 }
 
-int mem_same( const void *lhs, const void *rhs, unsigned int len )
-{
-    const uint8_t *one = (const uint8_t *)lhs, *two = (const uint8_t *)rhs;
-
-    while ( len-- ) {
-        if ( *one++ != *two++ ) return 0;
-    }
-    return 1;
-}
-
 unsigned int str_len( const char *str )
 {
     unsigned int len = 0;
@@ -233,13 +223,6 @@ void aud_print( const char *text )
 uint32_t aud_ticks( void )
 {
     return nds_ticks();
-}
-
-void aud_delay_ticks( unsigned int ticks )
-{
-    uint32_t start = nds_ticks();
-
-    while ( nds_ticks() - start < ticks ) ;
 }
 
 /* "NAME.SYS: Sound Blaster 16 at 220h, IRQ 5, DMA 1 and 5, FM at

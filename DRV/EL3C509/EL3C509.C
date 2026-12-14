@@ -129,8 +129,6 @@ static uint16_t rep_id_port;        /* the ID port a card answered at, or 0 */
 static uint16_t rep_id_base;        /* ...the base it was put at */
 static uint16_t rep_id_read;        /* ...and what that base read back */
 
-static const PCI_ID el3_ids[] = { { 0, 0 } };   /* ISA: found by the ID port */
-
 /* ---------------------------------------------------------------- */
 /* time                                                              */
 /* ---------------------------------------------------------------- */
@@ -752,7 +750,6 @@ int card_find( void )
     if ( first && net_irq == NIC_NOIRQ ) net_irq = el_card_irq;
     net_bus = NICB_ISA;
     net_flags = (uint8_t)( NICF_WORD | ( net_flags & NICF_POLLED ) );
-    (void)el3_ids;
     return 0;
 }
 

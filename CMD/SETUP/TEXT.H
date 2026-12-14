@@ -220,7 +220,6 @@ extern const char TXFAR tx_copying[];
 extern const char TXFAR tx_copying_fl[];
 extern const char TXFAR tx_reading[];
 extern const char TXFAR tx_writing[];
-extern const char TXFAR tx_creating[];
 extern const char TXFAR tx_insert_1[];
 extern const char TXFAR tx_insert_3[];
 extern const char TXFAR tx_cperr_title[];
@@ -237,11 +236,6 @@ extern const char TXFAR tx_copy_again[];
 extern const char TXFAR tx_wp_title[];
 extern const char TXFAR tx_remove[];
 extern const char TXFAR tx_formatting_fl[];
-extern const char TXFAR tx_cap_1[];
-extern const char TXFAR tx_cap_720[];
-extern const char TXFAR tx_cap_1440[];
-extern const char TXFAR tx_cap_1200[];
-extern const char TXFAR tx_cap_2880[];
 extern const char TXFAR tx_done_title[];
 extern const char TXFAR tx_done_1[];
 extern const char TXFAR tx_done_part[];
@@ -269,7 +263,6 @@ extern const char TXFAR tx_fl_label_1[];
 extern const char TXFAR tx_fl_label_name[];
 extern const char TXFAR tx_h_flset[];
 extern const char TXFAR tx_h_flset_text[];
-extern const char TXFAR tx_h_list[];
 
 extern char fmt_thousands;
 

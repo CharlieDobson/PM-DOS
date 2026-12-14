@@ -641,22 +641,6 @@ SYM *var_lookup( const char *upper, int sfxtype, int kind, int create, QTYPE *ty
     return sym;
 }
 
-int c_is_proc_name( TOKEN *tok, int kind )
-{
-    char upper[NAME_MAX + 1];
-    SYM *sym;
-
-    if ( tok->kind != TK_ID ) {
-        return 0;
-    }
-    c_name_of( tok, upper );
-    sym = sym_find( &cc->module, upper, 0, SK_PROC );
-    if ( sym == NULL ) {
-        return 0;
-    }
-    return kind < 0 || cc->procs[sym->proc].kind == kind;
-}
-
 static SYM *proc_sym( TOKEN *tok )
 {
     char upper[NAME_MAX + 1];

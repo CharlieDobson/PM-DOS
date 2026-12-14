@@ -143,8 +143,6 @@ typedef struct {
     uint32_t seg;               /* the block's header */
     uint32_t size;              /* bytes */
     char     params[34];
-    int      sub;               /* a part of the block above it */
-    int      free;
 } MEMITEM;
 
 void  pg_memory( TEXT *text, int report );
@@ -227,6 +225,7 @@ typedef struct {
 } CUSTOMER;
 
 extern const char *const customer_labels[8];
+extern const char *const port_names[7];     /* LPT1-LPT3, COM1-COM4; Test Printer's too */
 
 int   report_write( const char *path, const uint8_t *items, const CUSTOMER *who ); /* DOS error */
 void  report_summary_text( TEXT *text );

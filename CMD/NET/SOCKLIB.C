@@ -308,14 +308,6 @@ static uint32_t sk( uint32_t fn, void *buf, uint32_t len, int *err )
 /* the interface                                                     */
 /* ---------------------------------------------------------------- */
 
-int sl_ifstat( SOCK_IF *info )
-{
-    int err;
-    sl_memzero( info, SOCKIF_LEN );
-    sk( SOCK_IFSTAT, info, SOCKIF_LEN, &err );
-    return err == 0;
-}
-
 int sl_up( unsigned int ms )
 {
     SOCK_IF info;
@@ -441,9 +433,6 @@ int sl_connect( int handle, uint32_t ip, uint16_t port, unsigned int ms )
     }
 }
 
-static unsigned int io_buf_room;
-static uint8_t *io_buf;                 /* lazily grown send/recv staging */
-
 int sl_send( int handle, const void *data, unsigned int len, unsigned int ms )
 {
     const uint8_t *p = (const uint8_t *)data;
@@ -477,7 +466,6 @@ int sl_send( int handle, const void *data, unsigned int len, unsigned int ms )
             start = sl_now();
         }
     }
-    (void)io_buf; (void)io_buf_room;
     return (int)done;
 }
 

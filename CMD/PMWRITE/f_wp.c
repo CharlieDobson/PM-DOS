@@ -2346,7 +2346,7 @@ static void wps_char( WPS *ws, uint32_t code )
     for ( index = 0; index < WP_NSETS - 1 && code <= 0xFFFF; index++ ) {
         set = order[index];
         for ( num = 0; num < wp5_sets[set].count; num++ ) {
-            if ( wp5_sets[set].tab[num] == code && code != 0x20 ) {
+            if ( wp5_sets[set].tab[num] == code ) {
                 out_byte( ws->out, 0xC0 );
                 out_byte( ws->out, (int)num );
                 out_byte( ws->out, (int)set );

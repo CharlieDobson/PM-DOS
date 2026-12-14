@@ -471,20 +471,6 @@ unsigned int type_size( QTYPE type )
     return 4;
 }
 
-const char *type_name( QTYPE type )
-{
-    switch ( TKIND( type ) ) {
-    case TY_INT:    return "INTEGER";
-    case TY_LONG:   return "LONG";
-    case TY_SINGLE: return "SINGLE";
-    case TY_DOUBLE: return "DOUBLE";
-    case TY_STR:
-    case TY_FSTR:   return "STRING";
-    case TY_REC:    return cc->recs[TARG( type )].name;
-    }
-    return "ANY";
-}
-
 SYM *type_find( const char *upper )
 {
     SYM *sym;

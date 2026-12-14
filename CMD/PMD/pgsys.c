@@ -140,12 +140,6 @@ static COMPUTER *get_computer( void )
         if ( index >= 0 ) {
             str_cpy( comp->maker, bios_names[index] );
         }
-        for ( index = (int)str_len( comp->name ); index > 0 && comp->name[index - 1] == ' '; index-- ) {
-            comp->name[index - 1] = 0;
-        }
-        for ( index = (int)str_len( comp->maker ); index > 0 && comp->maker[index - 1] == ' '; index-- ) {
-            comp->maker[index - 1] = 0;
-        }
         comp->nversions = rom_versions( rom, 0x10000UL, comp->versions );
         /* the date a BIOS keeps at F000:FFF5 is THE date; failing that,
            the latest one anywhere in it */
@@ -399,10 +393,6 @@ static VIDEO *get_video( void )
             index = rom_find_name( rom, len, video_names );
             if ( index >= 0 ) {
                 str_cpy( vid->maker, video_names[index] );
-                for ( index = (int)str_len( vid->maker ); index > 0 && vid->maker[index - 1] == ' ';
-                      index-- ) {
-                    vid->maker[index - 1] = 0;
-                }
             }
             vid->nversions = rom_versions( rom, len, vid->versions );
             rom_date( rom, len, vid->date );

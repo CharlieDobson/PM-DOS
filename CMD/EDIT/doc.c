@@ -442,20 +442,6 @@ int doc_save( DOC *doc, const char *path )
     return rc;
 }
 
-uint32_t doc_size( DOC *doc )
-{
-    unsigned int index;
-    uint32_t size = 0;
-
-    for ( index = 0; index < doc->count; index++ ) {
-        size += doc->lines[index].len;
-    }
-    if ( !doc->binary && doc->count ) {
-        size += (doc->count - 1) * 2;
-    }
-    return size;
-}
-
 /* ------------------------------------------------------------------ */
 /* columns: a tab reaches the next tab stop                            */
 /* ------------------------------------------------------------------ */

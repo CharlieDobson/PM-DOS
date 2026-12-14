@@ -831,7 +831,7 @@ void fe_finished( void )
         show();
         return;                         /* nobody is asked: MAIN.C leaves */
     }
-    ui_hint( tx_act_done );
+    ui_hint( tx_finished );             /* the status line says it too */
     ui_ask( NULL, tx_finished, btn_ok, 1, 10, 0, 1, 0 );
     ui_hint( NULL );
 }

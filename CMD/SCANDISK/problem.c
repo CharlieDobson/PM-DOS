@@ -52,11 +52,6 @@ int pb_choices( int kind )
     return kinds[kind].choices;
 }
 
-int pb_category( int kind )
-{
-    return kinds[kind].cat;
-}
-
 /* ------------------------------------------------------------------ */
 /* the log                                                             */
 /* ------------------------------------------------------------------ */

@@ -18,17 +18,6 @@
 #include "arcdefs.h"
 
 /*
- * Rar3Decode - decompress one RAR3 (unpack v3) stream, non-solid.
- * Rar2Decode - decompress one RAR2 (unpack v20) stream, non-solid.
- *   src/srcLen - the packed data
- *   dst/dstLen - output buffer, exactly dstLen bytes (the known unpacked size)
- * Returns SZ_OK, or SZ_ERR_UNSUPPORTED (v3 PPMd/filter, or v2 audio block),
- * SZ_ERR_DATA, SZ_ERR_MEMORY.
- */
-int Rar3Decode( const uint8_t *src, uint32_t srcLen, uint8_t *dst, uint32_t dstLen );
-int Rar2Decode( const uint8_t *src, uint32_t srcLen, uint8_t *dst, uint32_t dstLen );
-
-/*
  * Stateful RAR2 decoder with a bounded ring window, for SOLID archives (and
  * used by the non-solid wrapper too).  Output is delivered one byte at a time
  * to an emit callback so the caller can stream to disk; the internal ring
@@ -41,11 +30,9 @@ int Rar2Decode( const uint8_t *src, uint32_t srcLen, uint8_t *dst, uint32_t dstL
 typedef int (*Rar2Emit)( void *user, uint8_t b );
 
 typedef struct Rar2Ctx Rar2Ctx;
-Rar2Ctx *Rar2Create( void );
 Rar2Ctx *Rar2CreateSized( uint32_t winSize );
 void     Rar2Free( Rar2Ctx *c );
 void     Rar2SetInput( Rar2Ctx *c, const uint8_t *src, uint32_t srcLen );
-void     Rar2Align( Rar2Ctx *c );
 int      Rar2ReadTables( Rar2Ctx *c );
 
 /* Decode until the absolute output position reaches endPos, emitting each
@@ -56,13 +43,13 @@ int      Rar2Feed( Rar2Ctx *c, Rar2Emit emit, void *user, const uint8_t *data, u
 
 /*
  * Stateful RAR3 (unpack v3) decoder - same streaming/ring-window contract as
- * the RAR2 context above, and used both by the non-solid Rar3Decode wrapper
- * and by SOLID extraction.  Tables / LZ offset history / window position
- * persist across files; each file provides a fresh bit stream (Rar3SetInput).
- * PPMd blocks and the filter VM return SZ_ERR_UNSUPPORTED.  Reuses Rar2Emit.
+ * the RAR2 context above, and used both by the non-solid Rar3DecodeSized
+ * wrapper and by SOLID extraction.  Tables / LZ offset history / window
+ * position persist across files; each file provides a fresh bit stream
+ * (Rar3SetInput).  PPMd blocks and the filter VM return SZ_ERR_UNSUPPORTED.
+ * Reuses Rar2Emit.
  */
 typedef struct Rar3Ctx Rar3Ctx;
-Rar3Ctx *Rar3Create( void );
 Rar3Ctx *Rar3CreateSized( uint32_t winSize );
 void     Rar3Free( Rar3Ctx *c );
 void     Rar3SetInput( Rar3Ctx *c, const uint8_t *src, uint32_t srcLen );
@@ -79,12 +66,11 @@ void     Rar3EndOfFile( Rar3Ctx *c );
 int      Rar3NeedTables( Rar3Ctx *c );
 
 /*---- THE WINDOW IS THE ARCHIVE'S, NOT THE FORMAT'S ------------------------ *
- * Rar2Create / Rar3Create / Rar2Decode / Rar3Decode allocate RAR's LARGEST
- * possible window - 4 MB - because that is all a caller with no header in
- * hand can safely assume.  Every one of them costs four megabytes to unpack a
- * file that was compressed with -md64, and that single allocation was the
- * only reason a RAR of any size failed to open on a small machine while a 7z
- * with a 64 KB dictionary opened fine.
+ * RAR's LARGEST possible window is 4 MB, and that is all a caller with no
+ * header in hand can safely assume.  Allocating it every time cost four
+ * megabytes to unpack a file that was compressed with -md64, and that single
+ * allocation was the only reason a RAR of any size failed to open on a small
+ * machine while a 7z with a 64 KB dictionary opened fine.
  *
  * A caller that HAS the file header knows better: RAR stores the dictionary
  * in bits 5-7 of the header flags as 64 KB << n (see RarWinSize in RARARC.C).
@@ -101,6 +87,10 @@ int      Rar3NeedTables( Rar3Ctx *c );
  * allocation rather than a second guess at it. */
 uint32_t RarWindowFor( uint32_t want );
 
+/* Decompress one whole RAR2 (unpack v20) or RAR3 (unpack v3) stream,
+ * non-solid, into dst - exactly dstLen bytes, the known unpacked size - with
+ * the window winSize asks for.  Returns SZ_OK, or SZ_ERR_UNSUPPORTED (v3
+ * PPMd/filter, or v2 audio block), SZ_ERR_DATA, SZ_ERR_MEMORY. */
 int      Rar2DecodeSized( const uint8_t *src, uint32_t srcLen, uint8_t *dst,
                           uint32_t dstLen, uint32_t winSize );
 int      Rar3DecodeSized( const uint8_t *src, uint32_t srcLen, uint8_t *dst,

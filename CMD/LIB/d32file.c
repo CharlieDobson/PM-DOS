@@ -122,17 +122,6 @@ int sys_seek( uint32_t handle, uint32_t pos )
     return result( &regs );
 }
 
-int sys_seek_end( uint32_t handle )
-{
-    REGS regs;
-
-    clear( &regs );
-    regs.ebx = handle;
-    regs.ecx = 0;
-    call21( &regs, 0x4202 );
-    return result( &regs );
-}
-
 /* 42h, the native form: the offset in ECX and the new position in EAX,
    32 bits each - NOT DOS's CX:DX and DX:AX.  Read as DOS's, every file
    past 64K came back its size modulo 64K, and the loader sized its

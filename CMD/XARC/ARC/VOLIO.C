@@ -515,8 +515,3 @@ long VolVolumeLen( VolFile *v, int i )
 {
     return ( v && i >= 0 && i < v->n ) ? v->len[i] : 0L;
 }
-
-const char *VolPath( VolFile *v )
-{
-    return ( v && v->name && v->name[0] ) ? v->name[0] : "";
-}

@@ -12,12 +12,7 @@
  * whose table of offsets is read out of it with DBF_READ.
  */
 
-#include <stdint.h>
-
-typedef struct {
-    uint32_t eax, ebx, ecx, edx, esi, edi;
-    uint32_t flags;
-} REGS;
+#include "ndrv.h"
 
 void __cdecl int21( REGS *regs );
 

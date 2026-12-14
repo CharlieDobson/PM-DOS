@@ -240,7 +240,6 @@ static void changed( VIEW *view )
     view->dirty = 1;
     view->err_line = -1;
     if ( view->text >= 0 ) {
-        view->doc->modified = 1;
         ptext.modified = 1;
         app_edited();
     }
@@ -551,7 +550,6 @@ static void respell( DOC *doc, unsigned int line )
             spell = names_spelling( name + start, part );
             if ( spell != NULL && mem_cmp( name + start, spell, part ) != 0 ) {
                 mem_cpy( name + start, spell, part );
-                doc->modified = 1;
             }
         }
     }
@@ -976,7 +974,6 @@ static void new_line( VIEW *view )
     }
     view->want = view->col;
     if ( view->text >= 0 ) {
-        view->doc->modified = 1;
         ptext.modified = 1;
         app_edited();
     }
@@ -1122,7 +1119,6 @@ static void cut_line( VIEW *view, int rest_only )
         view->col = 0;
         view->dirty = 0;                        /* a whole line is not checked */
         if ( view->text >= 0 ) {
-            view->doc->modified = 1;
             ptext.modified = 1;
             app_edited();
         }
@@ -1179,7 +1175,6 @@ static int shift_block( VIEW *view, int out )
     view->line = last + 1 < view->doc->count ? last + 1 : last;
     view->col = last + 1 < view->doc->count ? 0 : line_end( view, last );
     if ( view->text >= 0 ) {
-        view->doc->modified = 1;
         ptext.modified = 1;
         app_edited();
     }

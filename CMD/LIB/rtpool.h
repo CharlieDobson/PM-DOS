@@ -17,7 +17,6 @@ typedef struct POOL POOL;
 POOL *pool_new( void );
 void *pool_alloc( POOL *pool, unsigned int size );    /* zeroed */
 void *pool_big( POOL *pool, unsigned int size );      /* zeroed */
-void *pool_try_big( POOL *pool, unsigned int size );  /* NULL if there is none */
 void  pool_unbig( void *ptr );
 void  pool_free( POOL *pool );
 void  pool_reset( POOL *pool );                       /* empty, and ready to be filled again */

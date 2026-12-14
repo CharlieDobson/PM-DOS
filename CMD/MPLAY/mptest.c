@@ -12,6 +12,30 @@
  *
  * Esc stops it.  At the end it prints the card, the format, the load
  * and the underruns.
+ *
+ * No script builds it.  It is MPLAY.EXE with this file in place of the
+ * screen and the menus, so after BUILD.CMD has left MPLAY's objects here
+ * and the runtime's in ..\LIB, from this folder:
+ *
+ *   wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=. -i=..\LIB
+ *       -i=..\..\INC -dHAVE_VOC -dHAVE_MIDI -dHAVE_MP3 -dHAVE_OGG -dHAVE_FLAC
+ *       mptest.c
+ *   wlink form raw bin option offset=0x2000 option eliminate name MPTEST.EXE
+ *       file dosint.obj,mptest.obj,player.obj,eqtd.obj,fft.obj,trig.obj,sys_d32.obj
+ *       file ..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,
+ *            ..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,
+ *            ..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,
+ *            ..\LIB\d32self.obj
+ *       file ..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtheap.obj,
+ *            ..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,src.obj,eq.obj,tag.obj,
+ *            dectab.obj,wav.obj,voc.obj,midi.obj,mdopl.obj,mdsyn.obj,mdbank.obj
+ *       file mp3.obj,mp3l12.obj,mp3l3.obj,mp3syn.obj,mp3tab.obj,ogg.obj,
+ *            vbdec.obj,vbmdct.obj,vbtab.obj,flac.obj
+ *       order clname CODE clname DATA clname BSS clname D32END
+ *   ..\..\TOOLS\D32BIND.EXE MPTEST.EXE ..\..\TOOLS\D32STUB.EXE /T
+ *
+ * each command on one line.  It is a PM-DOS program, not a Windows host:
+ * MKHOST.CMD does not build it.
  */
 #include "rt.h"
 #include "sys.h"

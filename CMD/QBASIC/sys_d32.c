@@ -318,20 +318,6 @@ int sys_size_keep( uint32_t handle, uint32_t *size )
     return rc;
 }
 
-/* a write of nothing ends the file where the position is */
-int sys_truncate( uint32_t handle )
-{
-    static uint8_t nothing;             /* where the write of no bytes points */
-    REGS regs;
-
-    clear( &regs );
-    regs.ebx = handle;
-    regs.ecx = 0;
-    regs.edx = (uint32_t)&nothing;
-    call21( &regs, 0x4000 );
-    return result( &regs );
-}
-
 /* 4406h: is a byte waiting to be read?  (a device: without waiting) */
 int sys_input_ready( uint32_t handle )
 {

@@ -336,7 +336,6 @@ int   __cdecl pb_found( int kind, const char *fmt, ... );
 void  pb_fixed( void );                             /* it was done */
 void  __cdecl pb_failed( const char *fmt, ... );    /* it could not be, and why */
 int   pb_choices( int kind );
-int   pb_category( int kind );
 const char *pb_info( int kind );                    /* "More Info" */
 const char *phase_name( int phase );
 const char *phase_info( int phase );
@@ -381,7 +380,6 @@ int   log_save( int append, char *where );      /* 0 = saved; where it went */
 /* the Undo file                                                       */
 /* ------------------------------------------------------------------ */
 int   undo_create( int drive );         /* SCANDISK.UND in its root; 0 = made */
-int   undo_active( void );
 /* "count" sectors at "lba" are about to become "after" */
 int   undo_note( uint32_t lba, uint32_t count, const void *after );
 void  undo_close( void );

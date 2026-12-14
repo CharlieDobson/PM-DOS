@@ -42,10 +42,8 @@ set UI=..\LIB\dscr ..\LIB\dgfx ..\LIB\dui ..\LIB\fbox sys_d32
 set CORE=src eq tag dectab wav
 set RTOBJ=rtmem rtstr rtheap rtalloc rtfmt d32core d32dir d32path d32file d32find d32con d32mouse d32vid d32prog d32self
 wasm -q -i=..\..\INC -fo="%OUT%\dosint.obj" dosint.asm || goto :fail
-wasm -q -fo="%OUT%\jmp.obj" jmp.asm || goto :fail
 echo name '%OUT%\MPLAY.EXE'> "%OUT%\mplay.lnk"
 echo file '%OUT%\dosint.obj'>> "%OUT%\mplay.lnk"
-echo file '%OUT%\jmp.obj'>> "%OUT%\mplay.lnk"
 for %%F in (%APP% %UI% %CORE% %MPSRC%) do (
     %CC% -fo="%OUT%\%%~nF.obj" %%F.c || goto :fail
     echo file '%OUT%\%%~nF.obj'>> "%OUT%\mplay.lnk"
