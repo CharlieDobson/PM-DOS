@@ -113,7 +113,6 @@
 static uint16_t id_port = ID_PORT;
 static unsigned char el_how;      /* HOW_* */
 static unsigned char el_called;   /* card_find has run once: the DEVICE= load */
-static unsigned char el_started;  /* card_setup has run once */
 static uint8_t  el_card_irq;      /* the line the card says it has */
 static uint8_t  pnp_csn;          /* HOW_PNP: the card's number */
 static uint8_t  pnp_line;         /* ...and the line it was given */
@@ -277,46 +276,6 @@ static uint8_t el_line( uint16_t rescfg )
         return line;
     }
     return NIC_NOIRQ;
-}
-
-/* Diagnostic: the six bytes el_read_mac got, and the base.  A card that
-   does not answer there reads back FF-FF-FF-FF-FF-FF (an open bus) or
-   00-00-..., which tells that apart from an address that came out wrong.
-   Remove once the card is proven. */
-static void el_say_read( void )
-{
-    int i;
-
-    say_begin( "read " );
-    for ( i = 0; i < 6; i++ ) {
-        if ( i ) say_text( "-" );
-        say_hex( net_mac[i], 2 );
-    }
-    say_text( " at " );
-    say_hex( net_port, 3 );
-    say_text( "h" );
-    say_end();
-}
-
-/* Diagnostic: the status register (command port, window-independent) at a
-   labelled point in setup.  FFFF means the card has stopped decoding its
-   base - gone dark.  Remove once the card is proven. */
-static void el_say_reg( const char *label )
-{
-    say_begin( label );
-    say_text( "=" );
-    say_hex( inw( net_port + EL_STATUS ), 4 );
-    say_end();
-}
-
-/* Diagnostic: a 32-bit value (the window-3 InternalConfig, to see which
-   transceiver the card is wired for).  Remove once the card is proven. */
-static void el_say_hex32( const char *label, uint32_t val )
-{
-    say_begin( label );
-    say_text( "=" );
-    say_hex( val, 8 );
-    say_end();
 }
 
 /* ---------------------------------------------------------------- */
@@ -518,7 +477,7 @@ static int pnp_activate( unsigned int csn, uint16_t base, uint8_t line )
     return nds_bus( &r );
 }
 
-static int find_pnp( int first )
+static int find_pnp( void )
 {
     REGS     r;
     uint8_t *res, *regs, tag;
@@ -636,26 +595,9 @@ static int find_pnp( int first )
         }
         if ( net_opt_irq != NIC_NOIRQ ) line = net_opt_irq;
 
-        if ( first ) {                          /* diagnostic, see el_say_read */
-            say_begin( "Plug and Play card " );
-            say_dec( csn );
-            say_text( " " );
-            say_eisa( res );
-            if ( was_on ) {
-                say_text( ": on at " );
-                say_hex( choice, 3 );
-                say_text( "h IRQ " );
-                say_dec( line );
-            } else {
-                say_text( ": off" );
-            }
-            say_end();
-        }
-
         if ( !pnp_activate( csn, choice, line ) ) continue;
         net_port = choice;
         el_read_mac();
-        if ( first ) el_say_read();
         if ( !net_mac_ok( net_mac ) ) continue;
         pnp_csn = (uint8_t)csn;
         pnp_line = line;
@@ -722,11 +664,10 @@ int card_find( void )
         /* a card already at a known base (/P:) - read its address */
         net_port = (uint16_t)net_opt_port;
         el_read_mac();
-        if ( first ) el_say_read();             /* diagnostic, see above */
         if ( !net_mac_ok( net_mac ) ) return 1;
         el_card_irq = el_line( inw( net_port + W0_RESCFG ) );
         el_how = HOW_PORT;
-    } else if ( find_pnp( first ) ) {
+    } else if ( find_pnp() ) {
         /* an ISA Plug and Play 3C509B: given a base and a line and
            switched on by find_pnp; its address is already read */
         ;
@@ -740,10 +681,7 @@ int card_find( void )
         if ( first ) el_report();
         return 1;
     }
-    if ( !net_mac_ok( net_mac ) ) {
-        if ( first ) el_say_read();
-        return 1;
-    }
+    if ( !net_mac_ok( net_mac ) ) return 1;
 
     /* the line the card has, at the DEVICE= load; after a park the line
        is the one nd_init settled on and hooked, and stays */
@@ -794,14 +732,8 @@ static void tx_status_pop( void )
 
 int card_setup( void )
 {
-    int i, said;
+    int i;
     uint32_t media_cfg, xcvr;
-
-    said = !el_started;                     /* the diagnostics: the first
-                                               start only, not each wake
-                                               under Windows */
-    el_started = 1;
-    if ( said ) el_say_reg( "entry" );
 
     /* GlobalReset loads the card's internal configuration - the transceiver
        and the receive datapath - from the EEPROM.  WITHOUT it the receiver
@@ -812,9 +744,7 @@ int card_setup( void )
        also clears the status mask, which is set again below. */
     outw( net_port + EL_CMD, CMD_RESET );
     el_wait_us( 5000 );
-    if ( said ) el_say_reg( "post-reset" );
     el_wake();
-    if ( said ) el_say_reg( "post-react" );
 
     /* the adapter enabled and told its line, as Linux's el3_up does for
        every 3C509 ("required and does no harm otherwise") */
@@ -831,10 +761,9 @@ int card_setup( void )
 
     /* the transceiver the card is wired for, now its config is loaded: twisted
        pair needs its link beat enabled (window 4 MediaType |= 0x00C0), coax
-       needs the DC converter started.  The config is printed to confirm it. */
+       needs the DC converter started. */
     el_window( 3 );
     media_cfg = (uint32_t)inw( net_port + 0x00 ) | ( (uint32_t)inw( net_port + 0x02 ) << 16 );
-    if ( said ) el_say_hex32( "cfg", media_cfg );
     xcvr = ( media_cfg >> 20 ) & 7;
     el_window( 4 );
     if ( xcvr == 3 ) {
@@ -858,7 +787,6 @@ int card_setup( void )
        frames going out, and its status 0000 after the reset.  Linux sets
        all eight. */
     el_cmd( (uint16_t)( CMD_SETZERO | 0xFF ) );
-    if ( said ) el_say_reg( "post-enable" );    /* still answering after setup? */
     /* acknowledge everything, then let RX-complete and TX-complete
        interrupt unless polled.  NOT TX-available: the TxAvailable status
        is a level that is set whenever the transmit FIFO has room, which at

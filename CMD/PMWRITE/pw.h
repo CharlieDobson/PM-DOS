@@ -63,6 +63,8 @@ typedef struct {
     int      pix_w, pix_h;
     int      pix_page, pix_zoom;  /* ...which page, and how big */
     int      pix_failed;          /* that page at that size could not be drawn */
+    int      pix_stopped;         /* 1: ESC stopped the drawing; 2: and stop_x, stop_y are set */
+    int      stop_x, stop_y;      /* ...where the view stood; the page is drawn again when the view moves */
     char   **lines;               /* a text screen: the page's words */
     int      nlines, lines_page;
     int      top;                 /* ...and the first line showing */

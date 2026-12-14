@@ -816,14 +816,15 @@ static int pdf_zoom_now( PDFDOCVIEW *pdf )
 }
 
 /* the page as pixel numbers, drawn if it has not been: in strips when
-   there is no memory for the whole page in three bytes a pixel */
+   there is no memory for the whole page in three bytes a pixel.  ESC
+   stops it; what was drawn by then shows. */
 static int pdf_render( PDFDOCVIEW *pdf )
 {
     PVBLOCK block;
     uint8_t *strip;
     int zoom = pdf_zoom_now( pdf ), width, height, rows, top, line, rc = PV_OK;
 
-    if ( pdf->pix != NULL && pdf->pix_page == pdf->page && pdf->pix_zoom == zoom ) {
+    if ( pdf->pix != NULL && pdf->pix_page == pdf->page && pdf->pix_zoom == zoom && !pdf->pix_stopped ) {
         return 1;
     }
     xfree( pdf->pix );
@@ -833,6 +834,7 @@ static int pdf_render( PDFDOCVIEW *pdf )
     pdf->pix_page = pdf->page;
     pdf->pix_zoom = zoom;
     pdf->pix_failed = 1;
+    pdf->pix_stopped = 0;
     if ( pdfview_page_pixels( pdf->page, PV_ZOOM( 96, zoom ), 0, &width, &height ) != PV_OK || width <= 0 ||
          height <= 0 || width > 4096 || height > 8192 ) {
         return 0;
@@ -853,6 +855,7 @@ static int pdf_render( PDFDOCVIEW *pdf )
         mouse_shape( MP_ARROW );
         return 0;
     }
+    pdfview_poll( key_escape );
     for ( top = 0; top < height && (rc == PV_OK || top == 0); top += rows ) {
         block.pix = strip;
         block.width = width;
@@ -867,12 +870,23 @@ static int pdf_render( PDFDOCVIEW *pdf )
                            top + line );
         }
     }
+    pdfview_poll( NULL );
+    /* the strips not drawn, after one that stopped short: paper */
+    if ( top < height ) {
+        mem_set( strip, 0xFF, (unsigned int)width * 3 );
+        for ( line = top; line < height; line++ ) {
+            bgr_to_pixels( strip, pdf->pix + (unsigned int)line * (unsigned int)width, width, 0, line );
+        }
+    }
     xfree( strip );
     pdf->pix_w = width;
     pdf->pix_h = height;
     pdf->pix_failed = 0;
     mouse_shape( MP_ARROW );
-    if ( rc == PV_NOMEM ) {
+    if ( rc == PV_ABORT ) {
+        pdf->pix_stopped = 1;
+        app_message( "Drawing stopped.  Scroll to draw the whole page." );
+    } else if ( rc == PV_NOMEM ) {
         app_message( "There is not enough memory to draw all of this page." );
     } else if ( rc != PV_OK ) {
         app_message( "Part of this page could not be read." );
@@ -926,13 +940,6 @@ static void pdf_draw( void )
            screen is out (view_after_draw): drawing it takes seconds, and
            this is inside the screen's own drawing, where nothing may
            put up a box or wait. */
-        most = pdf_zoom_now( pdf );
-        if ( pdf->pix_page != pdf->page || pdf->pix_zoom != most || (pdf->pix == NULL && !pdf->pix_failed) ) {
-            pdf_wanted = 1;
-            app_message( "Drawing the page..." );
-        } else if ( pdf->pix == NULL ) {
-            app_message( "There is not enough memory to draw this page." );
-        }
         if ( pdf->pix != NULL ) {
             most = pdf->pix_h + 16 - page_h;
             if ( pdf->scroll_y > most ) {
@@ -948,6 +955,21 @@ static void pdf_draw( void )
             if ( pdf->scroll_x < 0 ) {
                 pdf->scroll_x = 0;
             }
+        }
+        /* a page ESC stopped: where the view stands, now that it is
+           inside that page; the page is drawn again when the view moves */
+        if ( pdf->pix_stopped == 1 ) {
+            pdf->pix_stopped = 2;
+            pdf->stop_x = pdf->scroll_x;
+            pdf->stop_y = pdf->scroll_y;
+        }
+        most = pdf_zoom_now( pdf );
+        if ( pdf->pix_page != pdf->page || pdf->pix_zoom != most || (pdf->pix == NULL && !pdf->pix_failed) ||
+             (pdf->pix_stopped && (pdf->scroll_x != pdf->stop_x || pdf->scroll_y != pdf->stop_y)) ) {
+            pdf_wanted = 1;
+            app_message( "Drawing the page...  Press ESC to stop." );
+        } else if ( pdf->pix == NULL ) {
+            app_message( "There is not enough memory to draw this page." );
         }
         if ( seen.doc != cur_doc || seen.scroll_x != pdf->scroll_x || seen.scroll_y != pdf->scroll_y ||
              seen.zoom != pdf->pix_zoom || seen.serial != (unsigned int)pdf->pix_page || seen.w != page_w ||

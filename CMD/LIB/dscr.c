@@ -1311,6 +1311,9 @@ static void test_mouse( int buttons, int x, int y )
 
 static int      shift_seen;
 static int      alt_armed;
+#define KEPT_MAX        16              /* as many as the BIOS holds, and one */
+static int      kept[KEPT_MAX];         /* keys key_escape read past, for key_wait */
+static int      kept_count;
 static uint32_t dump_handle;
 static int      dump_open;
 static char     shot_stem[PATH_LEN];    /* the log's path, less its extension */
@@ -1626,14 +1629,33 @@ static void blink( void )
     }
 }
 
+/* the key the BIOS has waiting, read */
+static int key_take( void )
+{
+    int shift, raw = sys_key_read( &shift );
+
+    shift_seen = shift & SH_KEYS;
+    alt_armed = 0;
+    return translate( raw, shift );
+}
+
 /* A key, the mouse, or - with a time limit, "hundredths" not negative -
    K_TICK when neither came.  A time limit, and a caret that blinks,
-   wait by looking and looking again. */
+   wait by looking and looking again.  Keys key_escape read past come
+   first, in the order they were typed. */
 static int key_wait( int hundredths )
 {
-    int shift, raw, got, flags, key, blinking;
+    int shift, got, flags, key, blinking, index;
     uint32_t start = hundredths >= 0 ? sys_hundredths() : 0;
 
+    if ( kept_count > 0 ) {
+        key = kept[0];
+        kept_count--;
+        for ( index = 0; index < kept_count; index++ ) {
+            kept[index] = kept[index + 1];
+        }
+        return key;
+    }
     for ( ;; ) {
         if ( mouse_next() ) {
             alt_armed = 0;
@@ -1662,10 +1684,7 @@ static int key_wait( int hundredths )
         }
         got = sys_key_wait( shift_seen, &shift, flags );
         if ( got == 1 ) {
-            raw = sys_key_read( &shift );
-            shift_seen = shift & SH_KEYS;
-            alt_armed = 0;
-            return translate( raw, shift );
+            return key_take();
         }
         if ( got == 2 ) {
             mouse_poll();
@@ -1705,14 +1724,25 @@ int key_get_timed( int hundredths )
     return key_wait( testing ? -1 : hundredths );
 }
 
-int key_pending( void )
+/* Asked now and then by a long job: 1 when ESC has been pressed, and
+   the ESC is taken.  Other keys typed meanwhile are kept for key_get. */
+int key_escape( void )
 {
-    int shift;
+    int shift, key;
 
     if ( testing ) {
         return 0;
     }
-    return sys_key_wait( shift_seen, &shift, KW_NOWAIT ) == 1;
+    while ( sys_key_wait( shift_seen, &shift, KW_NOWAIT ) == 1 ) {
+        key = key_take();
+        if ( key == K_ESC ) {
+            return 1;
+        }
+        if ( key != 0 && kept_count < KEPT_MAX ) {
+            kept[kept_count++] = key;
+        }
+    }
+    return 0;
 }
 
 int key_alt_letter( int key )

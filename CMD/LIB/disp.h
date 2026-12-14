@@ -443,7 +443,7 @@ int   key_get( void );
    there is no time: it returns the key file's next key. */
 int   key_get_timed( int hundredths );
 
-int   key_pending( void );          /* 1 = a key is waiting (a long job asks, to be stopped by Esc) */
+int   key_escape( void );           /* 1 = ESC was pressed (a long job asks); other keys wait for key_get */
 int   key_shift( void );            /* the shift keys now: SH_SHIFT, SH_CTRL, SH_ALT */
 int   key_alt_letter( int key );    /* 'A'..'Z' or '0'..'9' for Alt and that key alone, else 0 */
 int   key_testing( void );          /* test mode is on */
