@@ -416,6 +416,10 @@ ENDIF
 RMX_IMGTAB      EQU     00h             ; dd  the kernel's image slots, flat
                                         ;     (IMAGE.INC img_tbl; RMIM_* below)
 RMX_NDRV        EQU     04h             ; db  how many rows the kernel wrote
+RMX_SHARE       EQU     06h             ; dw  SHARE='s locks, 0 for SHARE=OFF
+                                        ;     (2026-12-13, in padding: an older
+                                        ;     kernel's 0 is off, and an older
+                                        ;     RMDOS does not look; RMSHARE.INC)
 RMX_ROWS        EQU     08h             ; the rows, RMD_LEN each, A: first
 RMX_NROWS       EQU     26              ; A: to Z:
 RMX_LEN         EQU     RMX_ROWS + RMX_NROWS * RMD_LEN
@@ -611,6 +615,7 @@ ENDIF
 ; and the CDS array covered 90h and 303h, so VSHARE read FFh at offset 4
 ; and refused to load.  RMDOS calls none of the jump table and reads
 ; neither flag; they are here to be found where they are looked for.
+; Its sharing and locks are its own, by VSHARE's rules (DOS\RMSHARE.INC).
 ;
 ; The list of lists starts at 24h so that 52h's ES:BX-2 is the MCB head
 ; word, as in DOS.  RL_DEVRET is a RETF: the NUL device header's

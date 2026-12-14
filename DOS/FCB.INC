@@ -363,6 +363,28 @@ f13_lp:
         test    byte ptr [esi+DE_ATTR],ATTR_READONLY
         jnz     f13_next
 
+        ; NOR ONE A PROGRAM HAS OPEN, with SHARE on (share_busy, as for
+        ; 41h): asked about, and after a Fail passed over as a read-only
+        ; one is (DOS4SRC dos\delete.asm, DOS_DELETE) - FFh and 59h 83
+        ; if nothing went.  The caller's own compatibility-mode opens are
+        ; closed, and the entry is found again where the scan was.
+        call    ctx_save                ; (a close may move the context)
+        push    eax
+        push    edx
+        call    share_busy
+        pop     edx
+        pop     ecx                     ; CL = isroot, as ctx_save gave it
+        jc      f13_next
+        or      al,al
+        jz      f13_free
+        mov     al,cl
+        call    ctx_restore
+        mov     al,[fq_attr]
+        or      al,SRCH_FILTER
+        mov     [srch_attr],al
+        jmp     f13_lp
+f13_free:
+
         ; NOR A FILE THAT IS A DRIVE LETTER - 41h's refusal, which this
         ; never had: "DEL *.IMG" through an FCB freed the chain of a
         ; mounted image while the volume went on writing to it.
@@ -830,6 +852,25 @@ f17_lp:
 
         test    byte ptr [esi+DE_ATTR],ATTR_DIR
         jnz     f17_next
+
+        ; NOR ONE A PROGRAM HAS OPEN, with SHARE on (share_busy, as for
+        ; 56h): asked about, and after a Fail the call ends there, FFh
+        ; and 59h 83, as DOS_RENAME ends at the first REN_DEL_Check that
+        ; refuses (DOS4SRC dos\rename.asm).  The caller's own
+        ; compatibility-mode opens are closed and the entry found again.
+        call    ctx_save                ; (a close may move the context)
+        push    eax
+        push    edx
+        call    share_busy
+        pop     edx
+        pop     ecx                     ; CL = isroot, as ctx_save gave it
+        jc      f17_none
+        or      al,al
+        jz      f17_free
+        mov     al,cl
+        call    ctx_restore
+        jmp     f17_lp                  ; (which sets srch_attr again)
+f17_free:
 
         ; ITS LONG NAME, IF IT HAS ONE, IS NOTED NOW.  The search for
         ; the target name below leaves lfn_ok and lfn_first describing

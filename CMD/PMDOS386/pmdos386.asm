@@ -363,6 +363,12 @@ PDAPI_XBUF              EQU     4               ; 0.72: AX = the most PDAPI_REDI
                                                 ; read or write (the transfer buffer), CF clear;
                                                 ; CF when there is none - and an older VxD
                                                 ; fails the call - so RMDOS stays at 512
+PDAPI_GONE              EQU     5               ; 0.73: BX = a machine's User_ID (DOSMGR's,
+                                                ; its CB_VMID) -> AX = 1 if it crashed or was
+                                                ; terminated, 0 if not; CF clear.  RMDOS asks
+                                                ; before an open of a machine's refuses one
+                                                ; of another's (DOS\RMSHARE.INC)
+PD_NGONE                EQU     64              ; how many such machines are remembered
 PDS_MAXLEN              EQU     0300h           ; the bounce buffer's room (PGO_RES-PGO_BUF)
 PDS_IOHDR               EQU     16              ; SOCK_IO header before the data (SOCKET.H)
 PD_V86TOP               EQU     110000h         ; the end of a VM's 1:1 window (1MB + HMA);
@@ -448,6 +454,9 @@ pd_busy         db      0                       ; a bridge call is in progress
                 db      0, 0, 0
 pd_pumps        dd      0                       ; SOCK_PUMP calls made (a trace count)
 pd_hbctr        dd      0                       ; ticks since the last heartbeat
+pd_gone         dw      PD_NGONE dup(0)         ; machines that crashed or were nuked
+pd_gonex        db      0                       ; ...where the next one goes
+                db      0, 0, 0
 pd_ba1          db      0                       ; the self-test lookup: 0 idle,
                                                 ; 1 outstanding, 2 finished
 pd_nicirq       db      0                       ; the card's line, from NIC_INFO
@@ -739,11 +748,36 @@ pd_control:
         je      pc_devinit
         cmp     eax,SYS_CRITICAL_INIT
         je      pd_syscrit
+        cmp     eax,VM_NOT_EXEC
+        je      pd_vmgone
 pc_other:
         clc
         ret
 pc_devinit:
         jmp     pd_devinit
+
+;---------------------------------------------------------------------
+; pd_vmgone - VM_Not_Executeable: EBX = the machine, EDX why.  One that
+; crashed or was terminated leaves the files it had open in RMDOS's file
+; table, where nothing will close them; RMDOS asks here (PDAPI_GONE)
+; before such an open refuses anybody, and forgets it.  One that ended
+; in the ordinary way closed its own.  The last PD_NGONE are kept.
+;---------------------------------------------------------------------
+pd_vmgone:
+        test    edx,VNE_CRASHED OR VNE_NUKED
+        jz      pc_other
+        push    eax
+        push    ecx
+        mov     eax,[ebx+CB_VMID]
+        movzx   ecx,byte ptr [pd_gonex]
+        mov     word ptr [pd_gone+ecx*2],ax
+        inc     ecx
+        and     ecx,PD_NGONE - 1
+        mov     byte ptr [pd_gonex],cl
+        pop     ecx
+        pop     eax
+        clc
+        ret
 
 ;---------------------------------------------------------------------
 ; pd_syscrit - Sys_Critical_Init, the earliest VxD message.  Hook V86
@@ -1264,6 +1298,8 @@ pd_v86api:
         je      pv_sock
         cmp     ax,PDAPI_XBUF
         je      pv_xbuf
+        cmp     ax,PDAPI_GONE
+        je      pv_gone
         jmp     pv_fail
 
 ;---------------------------------------------------------------------
@@ -1274,6 +1310,27 @@ pv_xbuf:
         cmp     dword ptr [pd_xlin],0
         je      pv_fail
         mov     word ptr [ebp+C_EAX],PD_XBUFLEN
+        and     word ptr [ebp+C_EFLAGS],0FFFEh
+        jmp     pv_done
+
+;---------------------------------------------------------------------
+; pv_gone (PDAPI_GONE) - did the machine whose User_ID is the caller's BX
+; crash, or was it terminated?  AX = 1 if so (pd_vmgone saw it), 0 if
+; not; 0 is never a machine.
+;---------------------------------------------------------------------
+pv_gone:
+        movzx   eax,word ptr [ebp+C_EBX]
+        xor     edx,edx
+        or      eax,eax
+        jz      pvg_put
+        mov     edi,OFFSET FLAT:pd_gone
+        mov     ecx,PD_NGONE
+        cld
+        repne   scasw
+        jne     pvg_put
+        inc     edx
+pvg_put:
+        mov     word ptr [ebp+C_EAX],dx
         and     word ptr [ebp+C_EFLAGS],0FFFEh
         jmp     pv_done
 

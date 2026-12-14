@@ -394,15 +394,23 @@ f26_fits:
         mov     word ptr es:[2],ax
         mov     ax,[rd_psp]
         mov     word ptr es:[16h],ax
-        xor     bx,bx
-f55_ref:
-        cmp     bx,JFT_COUNT
-        jae     f55_reffed
-        mov     al,es:[bx+18h]
-        cmp     al,0FFh
-        je      f55_refnext
+        call    jft_inherit             ; what DOS hands on, held
+        mov     ax,[rd_pspnew]
+        mov     [rd_psp],ax
+f26_done:
+        pop     di
+        pop     si
+        pop     ds
+        pop     es
+        jmp     i21_ok
 
-;--- AND DOS ASKS ABOUT EVERY ONE OF THEM BEFORE IT KEEPS IT.
+;---------------------------------------------------------------------
+; jft_inherit - ES = a new process's PSP, whose table at ES:18h holds a
+;               copy of its parent's first twenty: each entry DOS would
+;               not hand on becomes FFh, and each other one takes a
+;               reference.  55h's and EXEC's.  All kept.
+;
+; AND DOS ASKS ABOUT EVERY ONE OF THEM BEFORE IT KEEPS IT.
 ;
 ; CreateCopy's dup loop calls SFFromHandle for each entry it has just
 ; copied and stores -1 - not the handle - for anything that is closed,
@@ -416,40 +424,38 @@ f55_ref:
 ; task ends DOS closes nothing of the shell's.  Measured here at
 ; TASKMAN's exit: eighteen handles closed, every one of them Windows'.
 ; See misc.asm, $CREATE_PROCESS_DATA_BLOCK, and NOTES.TXT v0.57.
+;---------------------------------------------------------------------
+jft_inherit:
+        pusha
+        xor     bx,bx
+jin_lp:
+        mov     al,es:[bx+18h]
+        cmp     al,0FFh
+        je      jin_next
         cmp     al,byte ptr [rd_nsft]
-        jae     f55_drop
+        jae     jin_drop
         movzx   si,al
         imul    si,si,SFT_LEN
         add     si,[rd_sftp]
         cmp     word ptr [si+SFT_REF],0
-        je      f55_drop                ; not open any more
+        je      jin_drop                ; not open any more
         test    byte ptr [si+SFT_MODE],80h
-        jnz     f55_drop                ; opened no-inherit
+        jnz     jin_drop                ; opened no-inherit
         call    sft_isnet
-        jne     f55_keep                ; ...or a redirector's file opened
+        jne     jin_keep                ; ...or a redirector's file opened
         test    byte ptr [si+SFT_DEVINFO+1],NF_NOINH    ; so, which DOS marks
-        jnz     f55_drop                ; in its flags word (RMNET.INC)
-f55_keep:
-        push    bx
-        push    es
-        call    sft_addref
-        pop     es
-        pop     bx
-        jmp     short f55_refnext
-f55_drop:
+        jnz     jin_drop                ; in its flags word (RMNET.INC)
+jin_keep:
+        call    sft_addref              ; AL = the index
+        jmp     short jin_next
+jin_drop:
         mov     byte ptr es:[bx+18h],0FFh
-f55_refnext:
+jin_next:
         inc     bx
-        jmp     short f55_ref
-f55_reffed:
-        mov     ax,[rd_pspnew]
-        mov     [rd_psp],ax
-f26_done:
-        pop     di
-        pop     si
-        pop     ds
-        pop     es
-        jmp     i21_ok
+        cmp     bx,JFT_COUNT
+        jb      jin_lp
+        popa
+        ret
 
 rd_pspnew   dw  0                       ; 26h/55h: the PSP being built
 rd_pspdie   dw  0                       ; ...and the one that is ending
@@ -1736,10 +1742,10 @@ ENDIF
         mov     ax,[rd_psp]                     ; the parent
         mov     es:[16h],ax
 
-        ; Every handle is closed to start with, then the parent's first
-        ; five are inherited - which is what makes redirection work
-        ; across an EXEC and is the whole reason a JFT is a table of
-        ; indexes rather than of open files.
+        ; Every handle is closed to start with, then the parent's are
+        ; inherited - which is what makes redirection work across an
+        ; EXEC and is the whole reason a JFT is a table of indexes
+        ; rather than of open files.
         mov     cx,JFT_COUNT
         mov     di,18h
         mov     al,0FFh
@@ -1802,24 +1808,27 @@ ENDIF
         pop     di
         pop     es
         mov     fs,ax
+        ; ALL TWENTY, NOT THE FIRST FIVE (2026-12-13).  Only the
+        ; standard handles used to travel, so a child handed a file its
+        ; parent had opened - handle 5 and up - was told 6, invalid
+        ; handle, where DOS's EXEC gives it the file: CreateCopy, in
+        ; $CREATE_PROCESS_DATA_BLOCK, dups every one of the twenty that
+        ; is open and not marked no-inherit (DOS4SRC dos\misc.asm).
+        ; jft_inherit is that check, the one 55h makes.
+        cmp     cx,JFT_COUNT
+        jbe     ep_few
+        mov     cx,JFT_COUNT            ; only the first twenty travel
+ep_few:
         mov     di,18h
-        mov     cx,5
+        jcxz    ep_copied
 ep_inherit:
         mov     al,fs:[si]
         mov     es:[di],al
-        cmp     al,0FFh
-        je      ep_nextj
-        push    cx
-        push    si
-        push    di
-        call    sft_addref
-        pop     di
-        pop     si
-        pop     cx
-ep_nextj:
         inc     si
         inc     di
         loop    ep_inherit
+ep_copied:
+        call    jft_inherit
 
         ; The environment and the command tail, out of the parameter
         ; block the caller passed.

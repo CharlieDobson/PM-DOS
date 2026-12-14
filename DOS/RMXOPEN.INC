@@ -17,7 +17,10 @@
 ; (0 fail, 1 create it).  AX = the handle and CX what was done: 1
 ; opened, 2 created, 3 replaced.  It is 3Dh's and 3Ch's own halves
 ; (sub_open, sub_create), so a redirector's drive goes their way.  A
-; new or replaced file is open for reading and writing, as 3Ch's is.
+; new or replaced file is open in BL's mode, as MS-DOS opens it: its
+; sharing is what another open of it is judged by (RMSHARE.INC), and
+; until 2026-12-13 it was read and write, compatibility, whatever BL
+; said (rd_crmode).  A redirector's create is still that (sc2_net).
 ;
 ; UNTIL 2026-11-26 THIS ANSWERED "INVALID FUNCTION", and Windows' File
 ; Manager makes every copy's destination with 6C00h (DX = 0012h, replace
@@ -29,6 +32,8 @@ fn6C:
         mov     al,byte ptr [bp+F_BX]
         call    rd_okmode               ; access 3, sharing 5-7: 12
         jc      f6C_fail
+        movzx   ax,al
+        mov     [rd_crmode],ax          ; sub_create's mode, for this call
         mov     es,[bp+F_DS]
         mov     si,[bp+F_SI]
         mov     ax,[bp+F_CX]
@@ -71,9 +76,12 @@ f6C_opened:
 f6C_replace:
         test    byte ptr [f6c_act],10h
         jnz     f6C_rnew
-        ; Replace it only if it is there.  Opening it for reading says
-        ; whether it is, and that handle goes again.
-        xor     ax,ax
+        ; Replace it only if it is there.  Opening it in BL's mode says
+        ; whether it is, and whether its other opens let it be (it was
+        ; opened for reading, compatibility mode: a deny-write read,
+        ; which another's deny-none write would refuse) - and that
+        ; handle goes again.
+        mov     ax,[rd_crmode]
         call    sub_open
         jc      f6C_fail
         call    sft_get                 ; BX -> SI, the entry to let go
@@ -99,10 +107,12 @@ f6C_new2:
 f6C_done:
         mov     [bp+F_AX],bx
         mov     [bp+F_CX],cx
+        mov     word ptr [rd_crmode],2  ; 3Ch's again (and rs_abandon's)
         jmp     i21_ok
 f6C_func:
         mov     ax,ERR_FUNC
 f6C_fail:
+        mov     word ptr [rd_crmode],2
         jmp     i21_fail
 
 f6c_act     db  0                       ; DL, the action, while it is used

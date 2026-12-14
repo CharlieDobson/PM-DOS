@@ -4291,6 +4291,15 @@ f41_go:
         test    byte ptr [esi+DE_ATTR],ATTR_READONLY
         jnz     f41_deny
 
+        ; ...NOR ONE A PROGRAM HAS OPEN, with SHARE on: its holder would
+        ; go on writing into clusters given to the next file made.  The
+        ; caller's own compatibility-mode opens are closed instead, and
+        ; the name is looked for again (share_busy).
+        call    share_busy
+        jc      f41_share
+        or      al,al
+        jnz     f41_go
+
         ; ...AND NOT A FILE THAT IS CURRENTLY A DRIVE LETTER.  A
         ; mounted image is served from a map of where its clusters
         ; ARE, built once; freeing that chain hands those clusters to
@@ -4319,6 +4328,9 @@ f41_go:
         call    rcy_delete              ; the long name, the chain, the
         jc      f41_failed              ; entry - or all of it kept
         jmp     i21_ok
+f41_share:                              ; open elsewhere, and INT 24h said
+        mov     dx,ERR_NOFILE           ; Fail: 2 and 59h 83, as 6.22 with
+        jmp     i21_failcr              ; SHARE answers (AX = 32)
 f41_failed:
         mov     dx,ERR_NOFILE           ; a refused write: 2, as MS-DOS
         jmp     i21_failcr              ; 6.22 answers it (DOS4SRC DOS_DELETE)
@@ -8605,6 +8617,14 @@ fn56:
         je      f56_curdir
         call    f56_above               ; or one on the way to it?
 f56_notcwd:
+        ; NOT A FILE A PROGRAM HAS OPEN, with SHARE on - before the new
+        ; name is looked at, as REN_DEL_Check comes in $RENAME (DOS4SRC
+        ; dos\rename.asm).  The caller's own compatibility-mode opens
+        ; are closed instead, and the whole call starts again.
+        call    share_busy
+        jc      f56_share
+        or      al,al
+        jnz     fn56
         call    xv_hold                 ; exFAT: what the 32 bytes cannot carry
 
         ; THE SLOTS THE OLD NAME HOLDS: its long-name chain when it has
@@ -8940,6 +8960,9 @@ f56_nopath:
         jmp     i21_enopath
 f56_exists:
         jmp     i21_eaccess
+f56_share:                              ; open elsewhere, and INT 24h said
+        mov     dx,ERR_ACCESS           ; Fail: 5 and 59h 83, as 6.22 with
+        jmp     i21_failcr              ; SHARE answers (AX = 32)
 f56_net:                                ; AL = the old name's net drive
         call    net_wild
         jc      f56_nopath

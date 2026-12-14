@@ -722,8 +722,12 @@ fn54:
 ; them - 1 to 18, and 80 for a file that is there - go to the caller as
 ; they come, and any other is the call's stand-in, rd_stand: 54, a
 ; server that is gone, is 5 to an open, 3 to 3Bh, 18 to a find.
+;
+; THIS DOS'S OWN SHARING REFUSES THE SAME WAY (rd_netcf 2, RMSHARE.INC):
+; an open's 20h is 5, and 59h says 20h - rs_end puts it there first.
 ;---------------------------------------------------------------------
 rd_netout:
+        call    rs_end
         push    ax
         xor     al,al
         xchg    al,[rd_netcf]           ; taken, and cleared for the next
