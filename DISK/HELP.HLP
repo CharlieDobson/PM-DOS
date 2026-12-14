@@ -11041,6 +11041,10 @@ drives are used through it.  The card's IRQ must then be 3, 4, 5, 7,
  
 Turns file sharing and record locking on or off.
 
+With sharing on, a file one program has open cannot be deleted or
+renamed by another.  The setting covers DOS programs under Windows
+too.
+
 \bSyntax\p
 
     SHARE=locks[,space] | ON | OFF
@@ -11049,7 +11053,10 @@ Turns file sharing and record locking on or off.
 
 locks
     How many byte ranges can be locked at once, up to 1024, as SHARE
-    /L set it.  20 without the line.
+    /L set it.  20 without the line.  Under Windows, DOS programs
+    may get fewer locks if the specified value doesn't fit in the
+    64K DOS keeps for its files and locks.  With FILES=64, about
+    350 fit.
 
 space
     SHARE /F's number: accepted and ignored.
