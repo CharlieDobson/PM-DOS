@@ -36,7 +36,7 @@ if exist midi.c set MPHAVE=!MPHAVE! MIDI& set MPSRC=!MPSRC! midi mdopl mdsyn mdb
 :have
 set DEFS=
 for %%H in (%MPHAVE%) do set DEFS=!DEFS! -dHAVE_%%H
-set CC=wcc386 -q -bt=dos -mf -3r -s -zl -zld -ox -w4 -we -zp4 -i=. -i=..\LIB -i=..\..\INC %DEFS%
+set CC=wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=. -i=..\LIB -i=..\..\INC %DEFS%
 set APP=main view plist dlgs player eqtd fft trig
 set UI=..\LIB\dscr ..\LIB\dgfx ..\LIB\dui ..\LIB\fbox sys_d32
 set CORE=src eq tag dectab wav
@@ -54,8 +54,8 @@ for %%F in (%RTOBJ%) do (
     %CC% -fo="%OUT%\%%F.obj" ..\LIB\%%F.c || goto :fail
     echo file '%OUT%\%%F.obj'>> "%OUT%\mplay.lnk"
 )
-wlink option quiet form raw bin option offset=0x2000 option map='%OUT%\MPLAY.MAP' @%OUT%\mplay.lnk order clname CODE clname DATA clname BSS clname D32END || goto :fail
-..\..\TOOLS\D32BIND.EXE "%OUT%\MPLAY.EXE" ..\..\TOOLS\D32STUB.EXE || goto :fail
+wlink option quiet form raw bin option offset=0x2000 option eliminate option map='%OUT%\MPLAY.MAP' @%OUT%\mplay.lnk order clname CODE clname DATA clname BSS clname D32END || goto :fail
+..\..\TOOLS\D32BIND.EXE "%OUT%\MPLAY.EXE" ..\..\TOOLS\D32STUB.EXE /T || goto :fail
 echo MPLAY.EXE built in %OUT% with:%MPHAVE%
 popd
 exit /b 0

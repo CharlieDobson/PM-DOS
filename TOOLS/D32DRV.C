@@ -25,6 +25,23 @@
  * the image.  The kernel adds (where it landed - D32H_BASE) to each
  * (DOS\NDLOAD.INC).
  *
+ * THE ZEROS AT THE END are not written.  A C driver's start file,
+ * DRV\NDSTART.ASM, ends the image with the eight bytes 'D32END',0,0 in
+ * a class linked after the BSS, so that the linker writes the BSS out
+ * as zeros to reach them - 37K of TCPIP.SYS.  An image that ends in
+ * that mark is cut at the first paragraph boundary after its last byte
+ * that is not zero in both links, as D32BIND /T cuts a program, and the
+ * header's BSS field takes what the file no longer holds.  The kernel's
+ * loader clears D32H_BSS bytes from the paragraph after the image,
+ * where the relocation table was, before the driver's INIT - every
+ * kernel that has loaded a driver at all, since the first one - so the
+ * driver finds in memory what it found before, but for the mark, which
+ * is zeros too.  The field is made to end where the whole image's
+ * paragraph ended, plus any BSS the header already had: what stays
+ * resident (ND_SIZE, MEM /D's Image) is to the byte what it was.  An
+ * image with no mark, or with less than a paragraph to gain, is written
+ * whole, as it always was.
+ *
  * Says nothing when it works.  Exits 1 when a file is not what it has
  * to be and 2 when one cannot be opened or written.
  *
@@ -40,6 +57,7 @@
 #define D32H_TYPE   5
 #define D32H_BASE   8
 #define D32H_ENTRY  12
+#define D32H_BSS    16
 #define D32H_RELOC  24
 #define D32H_NRELOC 28
 #define D32T_DRV    1
@@ -48,6 +66,8 @@
 #define STUB_LEN    128             /* D32_DRVSTUB in PMDOS.INC */
 #define STUB_NAME   10              /* DEVH_NAME: where the mark is */
 #define DELTA       0x10000000UL    /* the second link's offset */
+#define END_MARKLEN 8               /* 'D32END',0,0 - NDSTART.ASM */
+#define PARAGRAPH   16              /* where the loader starts the BSS */
 
 static uint32_t get32( const uint8_t *at )
 {
@@ -103,10 +123,36 @@ static int is_driver( const uint8_t *data, long size, const char *path )
     return 1;
 }
 
+/* Where the zeros at the end of an image of size bytes begin: the
+   first of the bytes in front of the end mark that are zero in both
+   links, or size when the image does not end in the mark. */
+static long zeros_from( const uint8_t *image0, const uint8_t *image1, long size )
+{
+    static const uint8_t end_mark[END_MARKLEN] = { 'D', '3', '2', 'E', 'N', 'D', 0, 0 };
+    long                 end;
+
+    if ( size < D32_HDRLEN + END_MARKLEN ||
+         memcmp( image0 + size - END_MARKLEN, end_mark, END_MARKLEN ) != 0 ||
+         memcmp( image1 + size - END_MARKLEN, end_mark, END_MARKLEN ) != 0 ) {
+        return size;
+    }
+    end = size - END_MARKLEN;
+    while ( end > D32_HDRLEN && image0[end - 1] == 0 && image1[end - 1] == 0 ) {
+        end--;
+    }
+    return end;
+}
+
+static long paragraph_up( long bytes )
+{
+    return ( bytes + PARAGRAPH - 1 ) & ~(long)( PARAGRAPH - 1 );
+}
+
 int main( int argc, char **argv )
 {
     uint8_t       *stub, *image0, *image1, *table;
-    long           stub_size, size0, size1, at, count;
+    long           stub_size, size0, size1, at, count, zeros, keep;
+    uint32_t       bss, whole;
     FILE          *out;
 
     if ( argc != 5 ) {
@@ -165,8 +211,25 @@ int main( int argc, char **argv )
         return 1;
     }
 
+    /* THE ZEROS AT THE END (see the top).  No relocation is among them:
+     * an address's high byte is never the same in the two links. */
+    keep = size0;
+    zeros = zeros_from( image0, image1, size0 );
+    if ( paragraph_up( zeros ) < size0 ) {
+        keep = paragraph_up( zeros );
+        whole = (uint32_t)paragraph_up( size0 );
+        bss = get32( image0 + D32H_BSS );
+        if ( bss > 0xFFFFFFFFUL - whole ) {
+            printf( "D32DRV: %s has a BSS field too large\n", argv[3] );
+            return 1;
+        }
+        put32( image0 + D32H_BSS, whole + bss - (uint32_t)keep );
+        memset( image0 + zeros, 0, (size_t)( keep - zeros ) );  /* the mark,
+                                                    if the paragraph reaches it */
+    }
+
     /* the header says where the table is: right after the image */
-    put32( image0 + D32H_RELOC, (uint32_t)size0 );
+    put32( image0 + D32H_RELOC, (uint32_t)keep );
     put32( image0 + D32H_NRELOC, (uint32_t)count );
 
     out = fopen( argv[1], "wb" );
@@ -175,7 +238,7 @@ int main( int argc, char **argv )
         return 2;
     }
     if ( fwrite( stub, 1, STUB_LEN, out ) != STUB_LEN ||
-         fwrite( image0, 1, (size_t)size0, out ) != (size_t)size0 ||
+         fwrite( image0, 1, (size_t)keep, out ) != (size_t)keep ||
          fwrite( table, 1, (size_t)( count * 4 ), out ) != (size_t)( count * 4 ) ||
          fclose( out ) != 0 ) {
         printf( "D32DRV: %s could not be written\n", argv[1] );

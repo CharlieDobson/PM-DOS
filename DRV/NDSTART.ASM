@@ -36,9 +36,11 @@
 ; register convention is the C side's own business, since everything
 ; that crosses this file is cdecl.  Linked twice, at 0 and at
 ; 10000000h, and put together by D32DRV with DRVSTUB.BIN in front -
-; see BUILD.CMD under NE2000.SYS.  No BSS of its own: the link orders
-; class D32END after BSS so that the file holds the zeros, and the
-; header's BSS field is 0.
+; see BUILD.CMD under NE2000.SYS.  The header's BSS field is 0 here:
+; the link orders class D32END after BSS, so that wlink writes the BSS
+; out as zeros to reach the mark, and D32DRV cuts the mark and the zeros
+; off the file again and writes their count into the field, which the
+; kernel's loader clears behind the image before INIT (DOS\NDLOAD.INC).
 ;=====================================================================
         .386p
         .model  flat
@@ -467,7 +469,9 @@ ndn_who         db      9 dup (0)       ; nds_needs' line: the table's
 ndn_tail        db      '.SYS needs a newer PM-DOS kernel',13,10,0
 
 ; THE LAST BYTES OF THE IMAGE, so that wlink writes the BSS out as
-; zeroes to reach them (the link orders class D32END after BSS).
+; zeroes to reach them (the link orders class D32END after BSS), and
+; so that D32DRV knows where they end: it takes the mark and the zeros
+; in front of it out of the file and into the header's BSS field.
 D32END  segment dword public 'D32END'
         db      'D32END',0,0
 D32END  ends

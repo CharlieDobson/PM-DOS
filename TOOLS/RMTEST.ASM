@@ -191,10 +191,19 @@ w_end:
         call    ok
 
 ;--- 48h/49h: memory really is allocatable ---------------------------
+; DOS hands a .COM program the whole of the largest free block, so 48h
+; has nothing to give until this program shrinks its own block (4Ah).
+; 64K stays: the stack is at the top of the segment.
 chk_mem:
         mov     word ptr [resume],OFFSET chk_free
         mov     dx,OFFSET t_mem
         call    puts
+        push    cs
+        pop     es                      ; the PSP: a .COM's own block
+        mov     bx,1000h                ; 64K in paragraphs
+        mov     ah,4Ah
+        int     21h
+        jc      bad
         mov     bx,64                   ; a kilobyte
         mov     ah,48h
         int     21h

@@ -205,7 +205,12 @@ ndl_relocated:
         cmp     [esi+D32H_BASE],esi     ; the header's own address was in
         jne     ndl_badimage            ; the table, or this is not an image
 
-        ; the BSS, where the table was and beyond it
+        ; the BSS, where the table was and beyond it.  A CONTRACT WITH
+        ; EVERY DRIVER FILE: D32DRV puts a C driver's zeroed data here
+        ; and not in the file (since 2026-12-14), and drivers built so
+        ; run on every kernel back to the first that loaded a driver
+        ; only because each of them has cleared D32H_BSS bytes from the
+        ; paragraph after the table's offset before INIT, as this does.
         mov     edi,esi
         add     edi,[nd_keep]
         mov     ecx,[nd_total]
