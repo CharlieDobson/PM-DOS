@@ -6966,9 +6966,10 @@ or a text box, a box says so after the file is opened.
 
 A PDF is shown a page at a time, as a picture on a graphics screen
 and as its text on the text screen.  PAGE DOWN and PAGE UP turn the
-pages, and + and - make the page larger and smaller.  Edit PDF as
-Text on the File menu makes a document of the PDF's words.  Save As
-saves any document as a PDF, of version 1.0 to 2.0.
+pages, and + and - make the page larger and smaller.  ESC stops a
+page that is slow to draw; scrolling then draws the whole page.  Edit
+PDF as Text on the File menu makes a document of the PDF's words.
+Save As saves any document as a PDF, of version 1.0 to 2.0.
 
 \bTables\p
 

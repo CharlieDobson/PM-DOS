@@ -42876,3 +42876,46 @@ HD16.IMG (the 42 files put in place, boot check clean), HD32.IMG,
 PMDOS.IMG, PMDOS2.IMG and PMDOS3.IMG; the old ones kept as
 .bak-20261214-1026.
 
+
+ESC STOPS A SLOW PDF PAGE IN PMWRITE; EL3C509.SYS LOADS QUIETLY
+(2026-12-14; DEADB.TXT questions 1 and 3, answered by Charlie)
+  - PMWRITE draws a PDF page once the screen is out, and a heavy page
+took as long as it took.  ESC now stops it.  The PDF code asks every 32
+operators (it was every 128: up to a second between asks in QEMU on a
+page of full-page fills, longer on a 486), and PMWRITE shows what was
+drawn, with "Drawing stopped.  Scroll to draw the whole page."  The
+page is drawn again when the view moves; another page or another zoom
+is drawn as before.  "Drawing the page..." adds "Press ESC to stop."
+Other keys typed while a page draws are kept and acted on afterwards,
+in the order typed: CMD\LIB's key_escape, in place of key_pending,
+which nothing called.  MPLAY.EXE carries the 64-byte list of kept keys
+too, since it shares key_wait.
+  - A page drawn in strips (not enough memory for the whole page at
+once) that stopped short - out of memory, a part that could not be
+read, now ESC - showed whatever the heap held below the last strip
+drawn.  Those rows are paper now.
+  - EL3C509.SYS no longer prints its five to seven diagnostic lines at
+every load (the address read, the status register at four points of
+the setup, the transceiver word, the Plug and Play card line).  The
+lines it prints when it finds no card stay.
+  - Help: PMWRITE's PDF paragraph says that ESC stops a slow page.
+  DELIVERED: PMWRITE.EXE 606,095 -> 606,507, MPLAY.EXE 263,219 ->
+263,283, EL3C509.SYS 11,444 -> 10,800, HELP.HLP 331,621 -> 331,698.
+Tested: PDFSTOP, a host build of the PDF code on a heap that fills
+freed memory with A5h, stopped every page of three PDFs at every one of
+its polls, 1,552 stops: each answered PV_ABORT, each page drawn whole
+after a stop was the same bytes as before the stop, the heap the same,
+and 0 after pdfview_done; HEAVY.PDF (3,000 full-page fills), at
+the 128-operator interval, 340 stops, likewise.
+PMWRITE /G in QEMU, the keys sent through QEMU's keyboard: ESC stopped
+the page within 0.6 s; Down drew it again and a second ESC stopped
+that; Ctrl+End then ESC during a page showed page 3; PgDn alone during
+a page let the page finish (65 s, as the old build took) and then
+scrolled.  EL3C509.SYS: no emulator has the card; without one, the
+load lines are the old driver's.
+RUNTESTS -All -Update then -All: 134 x 7 matched both times;
+re-recorded RMTEST on all seven rows ("36h free" 68EE -> 68ED, one
+cluster less with PMWRITE.EXE larger).  NLSTESTS: 9 rows matched.  VM:
+HD16.IMG (the 4 files put in place, boot check clean), HD32.IMG,
+PMDOS2.IMG and PMDOS3.IMG; the old ones kept as .bak-20261214-1141.
+

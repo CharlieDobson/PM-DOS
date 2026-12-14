@@ -1088,7 +1088,7 @@ static void run( IN *in, DICT *res )
             pool_reset( pool );
             used = 0;
         }
-        if ( (++op_tick & 127) == 0 && render_poll && render_poll() ) {
+        if ( (++op_tick & 31) == 0 && render_poll && render_poll() ) {
             pdf_fail( PE_ABORT );
         }
     }

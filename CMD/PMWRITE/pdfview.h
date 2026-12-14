@@ -94,8 +94,8 @@ typedef struct {
    up, which is worth showing. */
 int   pdfview_render( int page, int32_t zoom, int turn, const PVBLOCK *block );
 
-/* "poll" is called every hundred or so of a page's operators while it
-   is drawn; a 1 from it gives the page up (PV_ABORT).  NULL for none.
+/* "poll" is called every 32 of a page's operators while it is
+   drawn; a 1 from it gives the page up (PV_ABORT).  NULL for none.
    A single large image is not interrupted. */
 void  pdfview_poll( int (*poll)( void ) );
 
