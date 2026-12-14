@@ -69,6 +69,7 @@ unsigned int unsorted_dirs;
 
 static uint8_t *xbuf;
 static uint32_t xbuf_clus;      /* how many clusters it holds */
+static uint32_t freed_low = 0xFFFFFFFFUL;  /* the lowest cluster a move freed */
 
 /* how many clusters one move may be of */
 uint32_t move_limit( void )
@@ -88,6 +89,16 @@ void move_done( void )
     xfree( xbuf );
     xbuf = NULL;
     xbuf_clus = 0;
+}
+
+/* the lowest cluster a move has freed since the last call, 0FFFFFFFFh if
+   none: own[] gives a cluster up only in relink() */
+uint32_t move_freed_low( void )
+{
+    uint32_t low = freed_low;
+
+    freed_low = 0xFFFFFFFFUL;
+    return low;
 }
 
 /* a node is leaving its final place after all: the map is told */
@@ -186,6 +197,9 @@ static int relink( unsigned int node, uint32_t before, const uint32_t *src, uint
 
     for ( index = 0; index < count; index++ ) {
         own[src[index]] = N_NONE;
+        if ( src[index] < freed_low ) {
+            freed_low = src[index];
+        }
         prev[src[index]] = 0;
         map_count( src[index], -1, 0, 0 );
     }

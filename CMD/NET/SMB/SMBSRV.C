@@ -36,9 +36,40 @@ static int slen( const char *s ) { int n = 0; while ( s[n] ) n++; return n; }
 #define SRV_OUT    ( 65536 + 1024 )
 #define SRV_TRANS  33280
 #define SRV_FIDS   64
+#define SEARCH_SLOTS SRV_SEARCHES
+#define SEARCH_ENTRY 43            /* key 21, attr 1, time 2, date 2, size 4, name 13 */
+#define SEARCH_KEEP  64            /* entries in one SEARCH answer, all kept */
 #define SRV_MAXBUF 16644            /* the MaxBufferSize we announce */
 #define CAP_LARGE_READX  0x4000UL
 #define CAP_LARGE_WRITEX 0x8000UL
+
+/* A SEARCH (0x81) slot.  THE SEARCH KEPT OPEN (below) keeps the back
+   end's iterator between requests.  A DOS redirector also resumes from
+   inside its last answer (WfW's does, coming back from a directory that
+   answer named), so the answer is kept too, and a resume inside it sends
+   the rest of it again: opening the directory again and stepping over
+   the matches given passed names over when some had been deleted in the
+   meantime (WfW's DELTREE of a tree left files and directories), as it
+   did at the end of an answer before.  A new search takes a free slot,
+   else the one asked least recently: DIR /S and DELTREE hold one for each
+   level.  Each key carries its search's number, so a key of a search
+   whose slot has been taken since gets "no more files", not the names of
+   another directory (2026-12-14) */
+typedef struct {
+    void          *it;          /* the iterator, while the directory may give more */
+    int            at;          /* matches it has given */
+    int            live;        /* the client may resume the search */
+    int            ended;       /* the directory ran out */
+    unsigned int   gen;         /* the search's number, 1..65535: key bytes 15-16 */
+    unsigned long  used;        /* when last asked */
+    char           dir[300];
+    uint8_t        pat[11];     /* FCB form */
+    int            all;
+    unsigned int   sattr;
+    int            base;        /* matches given before last[]'s first */
+    int            kept;        /* entries in last[], from the last answer on */
+    uint8_t        last[SEARCH_KEEP * SEARCH_ENTRY];
+} srv_slot;
 
 typedef struct {
     smb_send_fn    send;
@@ -58,6 +89,22 @@ typedef struct {
     int            sall;
     unsigned int   sattr;
     int            ssent;
+    /* THE SEARCH KEPT OPEN (2026-12-14).  Each continued listing opened
+       the directory again and stepped over the matches already given -
+       N*N/(2k) entries read for N in pieces of k, and the wrong ones when
+       the client had deleted or added names in between (a DOS client
+       deleting as it lists skipped some).  Now the back end's iterator
+       stays open: sit, with sat matches given through it and the entry
+       read that did not fit the last answer held in sheld.  A resume at
+       any other place opens and skips as before.  The SEARCH slots are
+       q[] (srv_slot, above) */
+    void          *sit;
+    int            sat;
+    int            shold;
+    srv_dirent     sheld;
+    srv_slot       q[SEARCH_SLOTS];
+    unsigned int   qgen;                /* the last SEARCH's number */
+    unsigned long  qclock;              /* SEARCH requests so far */
     uint8_t        in[SRV_IN];
     uint8_t        out[SRV_OUT];
     int            inlen;
@@ -135,15 +182,14 @@ static uint32_t nt_of( int rc, uint32_t other )
     }
 }
 
-/* build and send a reply: echoes tid/uid/pid/mid; words+bytes already laid out */
-static int reply( srv_conn *c, int cmd, uint32_t status,
-                  unsigned int tid, unsigned int uid, unsigned int pid, unsigned int mid,
-                  const uint8_t *words, int wlen,
-                  const uint8_t *bytes, int blen )
+/* an answer's SMB header at c->out + 4, through its WordCount: echoes
+   tid/uid/pid/mid, the status in the dialect's form.  Returns the
+   header's start */
+static uint8_t *reply_head( srv_conn *c, int cmd, uint32_t status,
+                            unsigned int tid, unsigned int uid, unsigned int pid, unsigned int mid,
+                            int wc )
 {
     uint8_t *p = c->out + 4;            /* SMB header start */
-    int n;
-    if ( wlen < 0 || blen < 0 || wlen > 510 || blen > 0xFFFF || 4 + 33 + wlen + 2 + blen > SRV_OUT ) return -1;
     memset( c->out, 0, 37 );
     p[0] = 0xFF; p[1] = 'S'; p[2] = 'M'; p[3] = 'B';
     p[4] = (uint8_t)cmd;
@@ -154,10 +200,24 @@ static int reply( srv_conn *c, int cmd, uint32_t status,
     put16( p + 26, pid );
     put16( p + 28, uid );
     put16( p + 30, mid );
-    p[32] = (uint8_t)( wlen / 2 );                   /* WordCount */
+    p[32] = (uint8_t)wc;                             /* WordCount */
+    return p;
+}
+
+/* build and send a reply: echoes tid/uid/pid/mid; words+bytes already laid out */
+static int reply( srv_conn *c, int cmd, uint32_t status,
+                  unsigned int tid, unsigned int uid, unsigned int pid, unsigned int mid,
+                  const uint8_t *words, int wlen,
+                  const uint8_t *bytes, int blen )
+{
+    uint8_t *p;
+    int n;
+    if ( wlen < 0 || blen < 0 || wlen > 510 || blen > 0xFFFF || 4 + 33 + wlen + 2 + blen > SRV_OUT ) return -1;
+    p = reply_head( c, cmd, status, tid, uid, pid, mid, wlen / 2 );
     if ( wlen ) memcpy( p + 33, words, (unsigned)wlen );
     put16( p + 33 + wlen, (unsigned int)blen );      /* ByteCount */
-    if ( blen ) memcpy( p + 33 + wlen + 2, bytes, (unsigned)blen );
+    /* a listing is built where its bytes go: no copy onto itself */
+    if ( blen && bytes != p + 33 + wlen + 2 ) memcpy( p + 33 + wlen + 2, bytes, (unsigned)blen );
     n = 4 + 32 + 1 + wlen + 2 + blen;
     c->out[0] = 0; c->out[1] = 0;
     put16( c->out + 2, 0 );
@@ -369,11 +429,60 @@ static int fid_index( srv_conn *c, unsigned int fid )
     return (int)fid - 1;
 }
 
+/* end the TRANS2 search kept open, and what it held */
+static void search_close( srv_conn *c )
+{
+    if ( c->sit != (void *)0 ) c->fs->vfindclose( c->fsctx, c->sit );
+    c->sit = (void *)0;
+    c->shold = 0;
+}
+
+/* close a SEARCH slot's iterator; the search may go on from what it kept */
+static void slot_stop( srv_conn *c, int slot )
+{
+    if ( c->q[slot].it != (void *)0 ) c->fs->vfindclose( c->fsctx, c->q[slot].it );
+    c->q[slot].it = (void *)0;
+}
+
+/* end a SEARCH slot's search: no key of it is taken any more */
+static void slot_close( srv_conn *c, int slot )
+{
+    slot_stop( c, slot );
+    c->q[slot].live = 0;
+    c->q[slot].kept = 0;
+}
+
+/* the kept answer's first 'from' entries dropped: the rest moved down to
+   the start of last[] */
+static void slot_drop( srv_slot *s, int from )
+{
+    int i, len = ( s->kept - from ) * SEARCH_ENTRY;
+    uint8_t *dst = s->last;
+    const uint8_t *src = s->last + from * SEARCH_ENTRY;
+
+    for ( i = 0; i < len; i++ ) dst[i] = src[i];
+    s->kept -= from;
+    s->base += from;
+}
+
+/* the slot for a new search: a free one, else the one asked least recently */
+static int slot_pick( srv_conn *c )
+{
+    int i, pick = 0;
+    for ( i = 0; i < SEARCH_SLOTS; i++ ) {
+        if ( !c->q[i].live ) return i;
+        if ( c->q[i].used < c->q[pick].used ) pick = i;
+    }
+    return pick;
+}
+
 /* close what the client left open */
 static void close_all( srv_conn *c )
 {
     int i;
     for ( i = 0; i < SRV_FIDS; i++ ) if ( c->fid[i].used ) { c->fs->vclose( c->fsctx, c->fid[i].vh ); c->fid[i].used = 0; }
+    search_close( c );
+    for ( i = 0; i < SEARCH_SLOTS; i++ ) slot_close( c, i );
 }
 
 static void do_open( srv_conn *c, const uint8_t *words, const uint8_t *bytes, int bc,
@@ -428,7 +537,7 @@ static void do_read( srv_conn *c, const uint8_t *words,
     int fx = fid_index( c, get16( words + 4 ) );
     uint32_t off = get32( words + 6 );           /* low 32 (files here fit) */
     int maxc = (int)get16( words + 10 );
-    uint8_t *p = c->out + 4;
+    uint8_t *p;
     int n, total;
 
     if ( fx < 0 ) { reply0( c, 0x2E, 0xC0000008UL, tid, uid, pid, mid ); return; }
@@ -436,11 +545,8 @@ static void do_read( srv_conn *c, const uint8_t *words,
 
     /* lay out the reply and read straight into the data offset (60), so
        the payload needs no copy: hdr 32 + wc 1 + words 24 + bc 2 + pad 1 */
-    memset( p, 0, 60 );
-    p[0] = 0xFF; p[1] = 'S'; p[2] = 'M'; p[3] = 'B';
-    p[4] = 0x2E; p[9] = 0x88; put16( p + 10, c->lm ? 0 : 0x4001 );
-    put16( p + 24, tid ); put16( p + 26, pid ); put16( p + 28, uid ); put16( p + 30, mid );
-    p[32] = 12;                                  /* WordCount */
+    p = reply_head( c, 0x2E, 0, tid, uid, pid, mid, 12 );
+    memset( p + 33, 0, 27 );                     /* the words, ByteCount and pad */
     p[33] = 0xFF;                                /* AndXCommand none */
 
     n = c->fs->vread( c->fsctx, c->fid[fx].vh, off, p + 60, maxc );
@@ -507,6 +613,14 @@ static void do_close( srv_conn *c, const uint8_t *words, int wc,
     reply0( c, 0x04, 0, tid, uid, pid, mid );
 }
 
+/* where send_trans2 puts an answer's data after 'plen' bytes of
+   parameters: a listing is built there, so it is not copied */
+static uint8_t *trans2_data( srv_conn *c, int plen )
+{
+    int base = 32 + 1 + 20 + 2, afterp = base + ( ( -base ) & 3 ) + plen;
+    return c->out + 4 + afterp + ( ( -afterp ) & 3 );
+}
+
 static void send_trans2( srv_conn *c, unsigned int tid, unsigned int uid, unsigned int pid, unsigned int mid,
                          const uint8_t *parm, int plen, const uint8_t *data, int dlen )
 {
@@ -531,7 +645,7 @@ static void send_trans2( srv_conn *c, unsigned int tid, unsigned int uid, unsign
     memset( bp, 0, ppad );
     memcpy( bp + ppad, parm, (unsigned)plen );
     memset( bp + ppad + plen, 0, dpad );
-    memcpy( bp + ppad + plen + dpad, data, (unsigned)dlen );
+    if ( data != bp + ppad + plen + dpad ) memcpy( bp + ppad + plen + dpad, data, (unsigned)dlen );
     reply( c, 0x32, 0, tid, uid, pid, mid, w, 20, bp, blen );
 }
 
@@ -550,74 +664,101 @@ static int level_fixed( int level )
     return 0;
 }
 
+/* the search's next entry into *de: the one held back, or the iterator's.
+   0 when the directory has run out */
+static int next_entry( srv_conn *c, srv_dirent **de, srv_dirent *buf )
+{
+    if ( c->shold ) {
+        c->shold = 0;
+        *de = &c->sheld;
+        return 1;
+    }
+    *de = buf;
+    return c->fs->vfindnext( c->fsctx, c->sit, buf );
+}
+
+/* keep an entry read but not sent for the search's next answer */
+static void hold_entry( srv_conn *c, const srv_dirent *de )
+{
+    if ( de != &c->sheld ) memcpy( &c->sheld, de, sizeof( c->sheld ) );
+    c->shold = 1;
+}
+
 /* list the search's directory into 'data' from its c->ssent'th match on:
    at most 'maxcount' entries and 'cap' bytes, at info level 1 (with the
    resume key when 'keys'), 0x101, 0x102 or 0x104.  Returns the byte
    length; *cnt is the count (-1 when the directory is not there), *eos 1
-   when the directory ran out, *lastname the last entry's name offset. */
+   when the directory ran out, *lastname the last entry's name offset.
+   The search kept open goes on when it stands at c->ssent; otherwise the
+   directory is opened again and that many matches are stepped over. */
 static int build_listing( srv_conn *c, int level, int keys, uint8_t *data, int cap,
                           int maxcount, int *cnt, int *eos, int *lastname )
 {
-    void *it = c->fs->vfindopen( c->fsctx, c->sdir );
-    int off = 0, count = 0, last = -1, skip = c->ssent, fixed = level_fixed( level );
-    srv_dirent de;
+    int off = 0, count = 0, last = -1, skip = 0, fixed = level_fixed( level );
+    srv_dirent buf, *de;
 
     *eos = 1; *lastname = 0;
-    if ( it == (void *)0 ) { *cnt = -1; return 0; }
-    while ( c->fs->vfindnext( c->fsctx, it, &de ) ) {
+    if ( c->sit == (void *)0 || c->sat != c->ssent ) {
+        search_close( c );
+        c->sit = c->fs->vfindopen( c->fsctx, c->sdir );
+        if ( c->sit == (void *)0 ) { *cnt = -1; return 0; }
+        skip = c->ssent;
+    }
+    while ( next_entry( c, &de, &buf ) ) {
         int namelen, entry, pad = 0, at;
-        namelen = slen( de.name );
-        if ( !srch_match( c, &de ) ) continue;
+        namelen = slen( de->name );
+        if ( !srch_match( c, de ) ) continue;
         if ( level == 1 && namelen > 255 ) continue;     /* level 1 counts it in a byte;
                                                             before the skip, so a resume
                                                             counts the same entries */
         if ( skip > 0 ) { skip--; continue; }
-        if ( count >= maxcount ) { *eos = 0; break; }
+        if ( count >= maxcount ) { hold_entry( c, de ); *eos = 0; break; }
         if ( level == 1 ) {
             entry = ( keys ? 27 : 23 ) + namelen + 1;
         } else {
             entry = fixed + namelen + 1;
             pad = ( -entry ) & 3;
         }
-        if ( off + entry + pad > cap ) { *eos = 0; break; }
+        if ( off + entry + pad > cap ) { hold_entry( c, de ); *eos = 0; break; }
         at = off;
         if ( level == 1 ) {
             uint8_t *e = data + off;
             if ( keys ) { put32( e, (uint32_t)( c->ssent + count + 1 ) ); e += 4; }        /* ResumeKey */
-            put16( e + 0, de.dosdate );  put16( e + 2, de.dostime );     /* Creation */
-            put16( e + 4, de.dosdate );  put16( e + 6, de.dostime );     /* LastAccess */
-            put16( e + 8, de.dosdate );  put16( e + 10, de.dostime );    /* LastWrite */
-            put32( e + 12, de.size );                                    /* DataSize */
-            put32( e + 16, ( de.size + 511 ) & ~511UL );                 /* AllocationSize */
-            put16( e + 20, (unsigned int)( de.attr & 0x37 ) );           /* Attributes */
+            put16( e + 0, de->dosdate );  put16( e + 2, de->dostime );   /* Creation */
+            put16( e + 4, de->dosdate );  put16( e + 6, de->dostime );   /* LastAccess */
+            put16( e + 8, de->dosdate );  put16( e + 10, de->dostime );  /* LastWrite */
+            put32( e + 12, de->size );                                   /* DataSize */
+            put32( e + 16, ( de->size + 511 ) & ~511UL );                /* AllocationSize */
+            put16( e + 20, (unsigned int)( de->attr & 0x37 ) );          /* Attributes */
             e[22] = (uint8_t)namelen;                                    /* FileNameLength */
-            memcpy( e + 23, de.name, (unsigned)( namelen + 1 ) );        /* the name and its NUL */
+            memcpy( e + 23, de->name, (unsigned)( namelen + 1 ) );       /* the name and its NUL */
             *lastname = (int)( ( e + 23 ) - data );
         } else {
             /* EaSize 0; at 0x104 a short name length of 0 - the back end's
                names are the on-disk ones, which are short already, as NTFS
                leaves it for a name that is 8.3 */
             memset( data + off, 0, (unsigned)fixed );
-            put32( data + off + 8,  de.ft_lo ); put32( data + off + 12, de.ft_hi );  /* Creation */
-            put32( data + off + 16, de.ft_lo ); put32( data + off + 20, de.ft_hi );  /* Access */
-            put32( data + off + 24, de.ft_lo ); put32( data + off + 28, de.ft_hi );  /* Write */
-            put32( data + off + 32, de.ft_lo ); put32( data + off + 36, de.ft_hi );  /* Change */
-            put32( data + off + 40, de.size ); put32( data + off + 44, 0 );          /* EndOfFile */
-            put32( data + off + 48, ( de.size + 511 ) & ~511UL ); put32( data + off + 52, 0 );
-            put32( data + off + 56, de.attr );                                       /* ExtFileAttributes */
-            put32( data + off + 60, (uint32_t)namelen );                             /* FileNameLength */
-            memcpy( data + off + fixed, de.name, (unsigned)( namelen + 1 ) );
+            put32( data + off + 8,  de->ft_lo ); put32( data + off + 12, de->ft_hi ); /* Creation */
+            put32( data + off + 16, de->ft_lo ); put32( data + off + 20, de->ft_hi ); /* Access */
+            put32( data + off + 24, de->ft_lo ); put32( data + off + 28, de->ft_hi ); /* Write */
+            put32( data + off + 32, de->ft_lo ); put32( data + off + 36, de->ft_hi ); /* Change */
+            put32( data + off + 40, de->size ); put32( data + off + 44, 0 );          /* EndOfFile */
+            put32( data + off + 48, ( de->size + 511 ) & ~511UL ); put32( data + off + 52, 0 );
+            put32( data + off + 56, de->attr );                                       /* ExtFileAttributes */
+            put32( data + off + 60, (uint32_t)namelen );                              /* FileNameLength */
+            memcpy( data + off + fixed, de->name, (unsigned)( namelen + 1 ) );
             memset( data + off + fixed + namelen + 1, 0, (unsigned)pad );
-            put32( data + off, (uint32_t)( entry + pad ) );                          /* NextEntryOffset */
+            put32( data + off, (uint32_t)( entry + pad ) );                           /* NextEntryOffset */
             *lastname = off + fixed;
         }
         last = at;
         off += entry + pad;
         count++;
     }
-    c->fs->vfindclose( c->fsctx, it );
+    if ( *eos ) search_close( c );
     if ( level != 1 && last >= 0 ) put32( data + last, 0 );   /* the last entry: NextEntryOffset 0 */
     c->ssent += count;
+    c->sat = c->ssent;
     *cnt = count;
     return off;
 }
@@ -627,7 +768,7 @@ static void do_trans2( srv_conn *c, const uint8_t *words, int wc, const uint8_t 
 {
     int poff, pcnt, setup, maxdata, cap;
     const uint8_t *parm;
-    static uint8_t data[SRV_TRANS];
+    uint8_t *data;
 
     /* the client's offsets are untrusted: keep the parameter block inside
        the received message */
@@ -642,7 +783,7 @@ static void do_trans2( srv_conn *c, const uint8_t *words, int wc, const uint8_t 
         return;
     }
     /* the reply's data fits what the client takes and what it can hold */
-    cap = (int)sizeof( data );
+    cap = SRV_TRANS;
     if ( cap > maxdata ) cap = maxdata;
     if ( cap > c->cli_max - 80 ) cap = c->cli_max - 80;
     if ( cap < 0 ) cap = 0;
@@ -653,6 +794,7 @@ static void do_trans2( srv_conn *c, const uint8_t *words, int wc, const uint8_t 
         int flags = (int)get16( parm + 4 ), want = (int)get16( parm + 2 );
         uint8_t rparm[10];
         if ( getz( parm + 12, pcnt - 12, spec, sizeof( spec ) ) < 0 ) { reply0( c, 0x32, 0xC0000033UL, tid, uid, pid, mid ); return; }
+        search_close( c );                        /* a new search: the old one ends */
         for ( i = 0; spec[i]; i++ ) if ( spec[i] == '\\' || spec[i] == '/' ) cut = i;
         if ( cut <= 0 ) { c->sdir[0] = '\\'; c->sdir[1] = 0; }
         else { for ( i = 0; i < cut; i++ ) c->sdir[i] = spec[i]; c->sdir[i] = 0; }
@@ -664,7 +806,9 @@ static void do_trans2( srv_conn *c, const uint8_t *words, int wc, const uint8_t 
         c->sattr = get16( parm + 0 );
         c->ssent = 0;
         if ( want <= 0 ) want = 1;
+        data = trans2_data( c, 10 );              /* built where the answer carries it */
         dlen = build_listing( c, level, flags & 0x04, data, cap, want, &cnt, &eos, &lastname );
+        if ( flags & 0x01 ) search_close( c );    /* "close after this request" */
         if ( cnt < 0 ) { reply0( c, 0x32, 0xC000003AUL, tid, uid, pid, mid ); return; }
         if ( cnt == 0 && c->lm ) { reply0( c, 0x32, 0x80000006UL, tid, uid, pid, mid ); return; }   /* DOS: no more files */
         /* NOTHING MATCHED, in a directory that is there: STATUS_NO_SUCH_FILE,
@@ -692,7 +836,9 @@ static void do_trans2( srv_conn *c, const uint8_t *words, int wc, const uint8_t 
         }
         if ( !( flags & 0x08 ) && key != 0 && key < 0x8000UL ) c->ssent = (int)key;   /* resume after it */
         if ( want <= 0 ) want = 1;
+        data = trans2_data( c, 8 );
         dlen = build_listing( c, level, flags & 0x04, data, cap, want, &cnt, &eos, &lastname );
+        if ( flags & 0x01 ) search_close( c );
         if ( cnt < 0 ) { reply0( c, 0x32, 0xC000003AUL, tid, uid, pid, mid ); return; }
         put16( rparm + 0, (unsigned int)cnt );    /* SearchCount */
         put16( rparm + 2, (unsigned int)eos );    /* EndOfSearch */
@@ -892,7 +1038,7 @@ static void do_core_read( srv_conn *c, const uint8_t *words, int wc,
     int fx = ( wc >= 5 ) ? fid_index( c, get16( words ) ) : -1;
     int maxc, n, total;
     uint32_t off;
-    uint8_t *p = c->out + 4;
+    uint8_t *p;
 
     if ( fx < 0 ) { reply0( c, 0x0A, 0xC0000008UL, tid, uid, pid, mid ); return; }
     maxc = (int)get16( words + 2 );
@@ -900,11 +1046,8 @@ static void do_core_read( srv_conn *c, const uint8_t *words, int wc,
     if ( maxc > 0xFFFF - 48 ) maxc = 0xFFFF - 48;    /* the answer's lengths are
                                                         words, its own too */
 
-    memset( p, 0, 48 );
-    p[0] = 0xFF; p[1] = 'S'; p[2] = 'M'; p[3] = 'B';
-    p[4] = 0x0A; p[9] = 0x88; put16( p + 10, c->lm ? 0 : 0x4001 );
-    put16( p + 24, tid ); put16( p + 26, pid ); put16( p + 28, uid ); put16( p + 30, mid );
-    p[32] = 5;                                   /* WordCount */
+    p = reply_head( c, 0x0A, 0, tid, uid, pid, mid, 5 );
+    memset( p + 33, 0, 15 );                     /* the words, ByteCount, format, length */
 
     n = c->fs->vread( c->fsctx, c->fid[fx].vh, off, p + 48, maxc );
     if ( n < 0 ) n = 0;
@@ -948,24 +1091,18 @@ static void do_core_write( srv_conn *c, const uint8_t *words, int wc,
 }
 
 /* SEARCH (0x81) and FCLOSE (0x84).  A search is resumed by the 21-byte key
-   of the last entry it gave: byte 1 the directory's slot, 2..12 the
-   pattern, 13..14 the matches given, 15 the attributes, 16 "all", 17..20
-   the client's own state, given back as it came. */
-#define SEARCH_ENTRY  43
-#define SEARCH_SLOTS  4
-
-static char g_sdirs[SEARCH_SLOTS][300];
-static int  g_snext;
-
+   of an entry it gave: byte 1 its slot, 2..12 the pattern, 13..14 the
+   matches given up to that entry, 15..16 the search's number, 17..20 the
+   client's own state, given back as it came. */
 static void do_search( srv_conn *c, int cmd, const uint8_t *words, int wc,
                        const uint8_t *bytes, int bc,
                        unsigned int tid, unsigned int uid, unsigned int pid, unsigned int mid )
 {
     char spec[300];
-    uint8_t key[21], pat[11], *out, *e;
-    int maxcount, slot, all, skip, given, count = 0, n, i, cap, keylen = 0;
+    uint8_t key[21], *out, *e;
+    int maxcount, slot, count, n, i, cap, given, keylen = 0;
     unsigned int sattr;
-    void *it;
+    srv_slot *s;
     srv_dirent de;
 
     if ( wc < 2 || getpath( bytes, bc, spec, sizeof( spec ) ) < 0 ) { reply0( c, cmd, 0xC0000033UL, tid, uid, pid, mid ); return; }
@@ -978,8 +1115,9 @@ static void do_search( srv_conn *c, int cmd, const uint8_t *words, int wc,
         if ( keylen >= 21 && n + 3 + 21 <= bc ) memcpy( key, bytes + n + 3, 21 );
         else keylen = 0;
     }
-    if ( cmd == 0x84 ) {                             /* FCLOSE: nothing is held */
+    if ( cmd == 0x84 ) {                             /* FCLOSE: the key's search ends */
         uint8_t w[2], b[3];
+        if ( keylen && key[1] < SEARCH_SLOTS && c->q[key[1]].live && get16( key + 15 ) == c->q[key[1]].gen ) slot_close( c, key[1] );
         put16( w, 0 ); b[0] = 0x05; b[1] = 0; b[2] = 0;
         reply( c, cmd, 0, tid, uid, pid, mid, w, 2, b, 3 );
         return;
@@ -988,56 +1126,96 @@ static void do_search( srv_conn *c, int cmd, const uint8_t *words, int wc,
         int cut = -1;
         if ( ( sattr & 0x08 ) != 0 ) { reply0( c, cmd, 0x80000006UL, tid, uid, pid, mid ); return; }  /* no label */
         for ( i = 0; spec[i]; i++ ) if ( spec[i] == '\\' || spec[i] == '/' ) cut = i;
-        slot = g_snext;
-        g_snext = ( g_snext + 1 ) % SEARCH_SLOTS;
-        if ( cut <= 0 ) { g_sdirs[slot][0] = '\\'; g_sdirs[slot][1] = 0; }
-        else { for ( i = 0; i < cut; i++ ) g_sdirs[slot][i] = spec[i]; g_sdirs[slot][i] = 0; }
-        all = pat_fcb( spec + cut + 1, pat );
-        skip = 0;
+        slot = slot_pick( c );
+        slot_close( c, slot );                       /* the slot's old search */
+        s = &c->q[slot];
+        if ( cut <= 0 ) { s->dir[0] = '\\'; s->dir[1] = 0; }
+        else { for ( i = 0; i < cut; i++ ) s->dir[i] = spec[i]; s->dir[i] = 0; }
+        memset( s->pat, '?', sizeof( s->pat ) );     /* what the keys show of "*" */
+        s->all = pat_fcb( spec + cut + 1, s->pat );
+        s->sattr = sattr;
+        c->qgen = c->qgen % 0xFFFFu + 1;
+        s->gen = c->qgen;
+        s->live = 1;
+        s->ended = 0;
+        s->at = 0;
+        s->base = 0;
+        given = 0;
     } else if ( keylen ) {                           /* resume from the key */
         slot = key[1];
-        if ( slot >= SEARCH_SLOTS || g_sdirs[slot][0] == 0 ) { reply0( c, cmd, 0x80000006UL, tid, uid, pid, mid ); return; }
-        memcpy( pat, key + 2, 11 );
-        skip = (int)get16( key + 13 );
-        sattr = key[15];
-        all = key[16];
+        if ( slot >= SEARCH_SLOTS || !c->q[slot].live || get16( key + 15 ) != c->q[slot].gen ) {
+            reply0( c, cmd, 0x80000006UL, tid, uid, pid, mid );
+            return;
+        }
+        s = &c->q[slot];
+        given = (int)get16( key + 13 );
     } else {
         reply0( c, cmd, 0xC0000033UL, tid, uid, pid, mid );
         return;
     }
+    s->used = ++c->qclock;
 
-    /* as many as asked, as fit the client's buffer and ours; the entries
-       go straight where reply() puts the bytes (after wc 1, one word, bc) */
-    out = c->out + 4 + 33 + 2 + 2;
+    /* as many as asked, as fit the client's buffer and ours, and as are kept */
     cap = ( c->cli_max - 48 ) / SEARCH_ENTRY;
     if ( cap > ( 0xFFFF - 3 ) / SEARCH_ENTRY ) cap = ( 0xFFFF - 3 ) / SEARCH_ENTRY;
     if ( maxcount > cap ) maxcount = cap;
-    it = c->fs->vfindopen( c->fsctx, g_sdirs[slot] );
-    if ( it == (void *)0 ) { reply0( c, cmd, 0xC000003AUL, tid, uid, pid, mid ); return; }
-    given = skip;
-    while ( count < maxcount && c->fs->vfindnext( c->fsctx, it, &de ) ) {
-        int len = slen( de.name );
-        if ( !match_entry( pat, all, sattr, &de ) || len > 12 ) continue;
-        if ( skip > 0 ) { skip--; continue; }
-        given++;
-        e = out + 3 + count * SEARCH_ENTRY;
+    if ( maxcount > SEARCH_KEEP ) maxcount = SEARCH_KEEP;
+    if ( maxcount < 1 ) { reply0( c, cmd, 0x80000006UL, tid, uid, pid, mid ); return; }
+
+    if ( given >= s->base && given <= s->base + s->kept ) {
+        /* inside the last answer, or at its end: what came after the key's
+           entry goes first, then the iterator on from where it stands */
+        slot_drop( s, given - s->base );
+    } else {
+        /* a key from further back: open again and step over its matches */
+        slot_stop( c, slot );
+        s->ended = 0;
+        s->base = given;
+        s->kept = 0;
+    }
+    if ( s->kept < maxcount && !s->ended && s->it == (void *)0 ) {
+        s->it = c->fs->vfindopen( c->fsctx, s->dir );
+        s->at = 0;
+        if ( s->it == (void *)0 ) { slot_close( c, slot ); reply0( c, cmd, 0xC000003AUL, tid, uid, pid, mid ); return; }
+    }
+    while ( s->kept < maxcount && !s->ended ) {
+        int len;
+        if ( !c->fs->vfindnext( c->fsctx, s->it, &de ) ) {
+            s->ended = 1;                            /* the directory ran out */
+            slot_stop( c, slot );
+            break;
+        }
+        len = slen( de.name );
+        if ( !match_entry( s->pat, s->all, s->sattr, &de ) || len > 12 ) continue;
+        if ( ++s->at <= s->base + s->kept ) continue;    /* given before */
+        e = s->last + s->kept * SEARCH_ENTRY;
         memset( e, 0, SEARCH_ENTRY );
         e[1] = (uint8_t)slot;
-        memcpy( e + 2, pat, 11 );
-        put16( e + 13, (unsigned int)given );
-        e[15] = (uint8_t)sattr;
-        e[16] = (uint8_t)all;
-        memcpy( e + 17, key + 17, 4 );               /* ClientState */
+        memcpy( e + 2, s->pat, 11 );
+        put16( e + 13, (unsigned int)s->at );
+        put16( e + 15, s->gen );
         e[21] = (uint8_t)( de.attr & 0x37 );
         put16( e + 22, de.dostime );
         put16( e + 24, de.dosdate );
         put32( e + 26, de.size );
-        memcpy( e + 30, de.name, (unsigned)len );     /* NUL-filled to 13 */
-        count++;
+        memcpy( e + 30, de.name, (unsigned)len );    /* NUL-filled to 13 */
+        s->kept++;
     }
-    c->fs->vfindclose( c->fsctx, it );
-    if ( count == 0 ) { reply0( c, cmd, 0x80000006UL, tid, uid, pid, mid ); return; }   /* no more files */
+    count = ( s->kept < maxcount ) ? s->kept : maxcount;
+    if ( count == 0 ) {                              /* no more files: the search ends */
+        slot_close( c, slot );
+        reply0( c, cmd, 0x80000006UL, tid, uid, pid, mid );
+        return;
+    }
 
+    /* the entries go where reply() puts the bytes (after wc 1, one word,
+       bc), each with this request's ClientState */
+    out = c->out + 4 + 33 + 2 + 2;
+    for ( i = 0; i < count; i++ ) {
+        e = out + 3 + i * SEARCH_ENTRY;
+        memcpy( e, s->last + i * SEARCH_ENTRY, SEARCH_ENTRY );
+        memcpy( e + 17, key + 17, 4 );
+    }
     out[0] = 0x05;                                   /* buffer format: variable block */
     put16( out + 1, (unsigned int)( count * SEARCH_ENTRY ) );
     {
@@ -1124,7 +1302,10 @@ void smbsrv_serve( smb_send_fn send, smb_recv_fn recv, void *ioctx,
         case 0x22: do_setinfo2( c, words, wc, tid, uid, pid, mid ); break;
         case 0x23: do_qinfo2( c, words, wc, tid, uid, pid, mid ); break;
         case 0x05:     /* FLUSH: the back end writes through */
-        case 0x34:     /* FIND_CLOSE2: the search keeps no handle */
+            reply0( c, cmd, 0, tid, uid, pid, mid );
+            break;
+        case 0x34:     /* FIND_CLOSE2: the search kept open ends */
+            search_close( c );
             reply0( c, cmd, 0, tid, uid, pid, mid );
             break;
         case 0x02: case 0x03: case 0x0F: do_core_open( c, cmd, words, wc, bytes, bc, tid, uid, pid, mid ); break;

@@ -707,11 +707,15 @@ static void handshake_hash384(tls_conn *c, uint8_t out[48])
     SHA384_CTX tmp = c->hh384;
     sha384_final(&tmp, out);
 }
-/* Fold a handshake message into both running transcript hashes. */
+/* Fold a handshake message into the running transcript hash.  Until the
+   ServerHello names the suite (c->si) that is both hashes: only the first
+   ClientHello.  After it, only the hash the suite reads (th_hash and the
+   1.2 Finished pick by c->si->sha384), so a SHA-256 suite's certificate
+   flight no longer goes through SHA-384 for nothing. */
 static void transcript_update(tls_conn *c, const uint8_t *p, int n)
 {
-    sha256_update(&c->hh, p, n);
-    sha384_update(&c->hh384, p, n);
+    if ( c->si == NULL || !c->si->sha384 ) sha256_update( &c->hh, p, n );
+    if ( c->si == NULL || c->si->sha384 ) sha384_update( &c->hh384, p, n );
 }
 
 /* --- TLS 1.3 key schedule (RFC 8446 7.1) ---------------------------------- */

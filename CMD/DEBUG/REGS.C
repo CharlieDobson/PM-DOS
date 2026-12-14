@@ -160,7 +160,7 @@ void show_regs( void )
     }
     at.seg = cpu.cs;
     at.off = cpu.eip;
-    show_insn( at, 1 );
+    show_insn( at, 1, NULL );
     next_unasm = at;                    /* a bare U goes on from here */
 }
 

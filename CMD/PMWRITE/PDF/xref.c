@@ -69,6 +69,15 @@ static void ostm_drop( OSTM *slot )
     slot->num = 0;
 }
 
+static void ostm_forget( void )
+{
+    int index;
+
+    for ( index = 0; index < OSTM_SLOTS; index++ ) {
+        ostm_drop( &ostm[index] );
+    }
+}
+
 void pdf_page_end( void )
 {
     int index;
@@ -764,13 +773,36 @@ static uint32_t find_startxref( void )
     return val;
 }
 
+/* what crypt_open said of the trailer in force */
+static int crypt_why;
+
+/* the catalog while the password is awaited, when it is inside an
+   object stream: pdf_open_finish reads it */
+static DICT no_root;
+
+/* the object "ref" names is inside an object stream */
+static int in_objstm( const OBJ *ref )
+{
+    return ref->type == T_REF && ref->u.ival > 0 && (uint32_t)ref->u.ival < doc.xref_count &&
+           doc.xref[(uint32_t)ref->u.ival].type == 2;
+}
+
+/* The catalog, and the root of its page tree.  An object inside an
+   object stream cannot be read before the key is known: while the
+   password is awaited such a catalog or tree is taken on trust, and
+   pdf_open_finish reads them. */
 static int root_good( void )
 {
-    OBJ *ref = dict_raw( doc.trailer, "Root" );
+    OBJ *ref = dict_raw( doc.trailer, "Root" ), *pages;
     OBJ *root;
+    int locked = crypt_why == PE_PASSWORD;
 
     if ( ref == NULL ) {
         return 0;
+    }
+    if ( locked && in_objstm( ref ) ) {
+        doc.root = &no_root;
+        return 1;
     }
     if ( ref->type == T_REF ) {
         root = load_into( (uint32_t)ref->u.ival, doc.pool );
@@ -778,7 +810,78 @@ static int root_good( void )
         root = ref;
     }
     doc.root = obj_dict( root );
-    return doc.root != NULL && dict_dict( doc.root, "Pages" ) != NULL;
+    if ( doc.root == NULL ) {
+        return 0;
+    }
+    pages = dict_raw( doc.root, "Pages" );
+    if ( locked && pages != NULL && in_objstm( pages ) ) {
+        return 1;
+    }
+    return dict_dict( doc.root, "Pages" ) != NULL;
+}
+
+/*
+ * The file's identifier and its encryption, from the trailer in force.
+ * This comes before the catalog is read, because the catalog and the
+ * page tree may be inside an object stream, and an encrypted object
+ * stream can be read only with the key.  PE_NONE when the file is not
+ * encrypted or the empty password opens it.
+ */
+static int crypt_open( void )
+{
+    OBJ *enc, *ident;
+    int why;
+
+    doc.encrypted = 0;                  /* the encryption dictionary never is */
+    doc.crypt_dict = NULL;
+    doc.file_id_len = 0;
+    ident = dict_get( doc.trailer, "ID" );
+    if ( ident->type == T_ARR ) {
+        ident = arr_get( ident->u.arr, 0 );
+        if ( ident->type == T_STR ) {
+            doc.file_id_len = ident->u.str.len < sizeof( doc.file_id ) ? ident->u.str.len
+                                                                       : sizeof( doc.file_id );
+            mem_cpy( doc.file_id, ident->u.str.ptr, doc.file_id_len );
+        }
+    }
+    enc = dict_raw( doc.trailer, "Encrypt" );
+    if ( enc == NULL || enc->type == T_NULL ) {
+        return PE_NONE;
+    }
+    if ( enc->type == T_REF ) {
+        enc = load_into( (uint32_t)enc->u.ival, doc.pool );
+    }
+    if ( obj_dict( enc ) == NULL ) {
+        return PE_CRYPT;
+    }
+    doc.crypt_dict = obj_dict( enc );
+    why = crypt_setup( doc.crypt_dict );
+    /* what was read without the key is read again with it */
+    ostm_forget();
+    pdf_page_begin();
+    return why;
+}
+
+/* a later save may say a later version than the first line does */
+static void root_version( void )
+{
+    const char *version = dict_name( doc.root, "Version" );
+
+    if ( version[0] >= '1' && version[0] <= '9' && version[1] == '.' &&
+         version[2] >= '0' && version[2] <= '9' ) {
+        if ( version[0] - '0' > doc.ver_major ||
+             (version[0] - '0' == doc.ver_major && version[2] - '0' > doc.ver_minor) ) {
+            doc.ver_major = version[0] - '0';
+            doc.ver_minor = version[2] - '0';
+        }
+    }
+}
+
+/* the trailer just found: its encryption, then its catalog */
+static int trailer_good( void )
+{
+    crypt_why = crypt_open();
+    return root_good();
 }
 
 static int open_inner( void )
@@ -786,9 +889,7 @@ static int open_inner( void )
     uint8_t head[1024];
     IN *in = in_file( 0, sizeof( head ) );
     uint32_t len = in_read( in, head, sizeof( head ) ), start;
-    OBJ *enc, *ident;
-    const char *version;
-    int at, why;
+    int at;
 
     in_close( in );
     at = mem_find( head, len, "%PDF-" );
@@ -805,44 +906,14 @@ static int open_inner( void )
     }
 
     start = find_startxref();
-    if ( start == 0 || !xref_chain( start ) || !root_good() ) {
-        if ( !xref_rebuild() || !root_good() ) {
+    if ( start == 0 || !xref_chain( start ) || !trailer_good() ) {
+        if ( !xref_rebuild() || !trailer_good() ) {
             return PE_DAMAGED;
         }
     }
-    /* a later save may say a later version than the first line does */
-    version = dict_name( doc.root, "Version" );
-    if ( version[0] >= '1' && version[0] <= '9' && version[1] == '.' &&
-         version[2] >= '0' && version[2] <= '9' ) {
-        if ( version[0] - '0' > doc.ver_major ||
-             (version[0] - '0' == doc.ver_major && version[2] - '0' > doc.ver_minor) ) {
-            doc.ver_major = version[0] - '0';
-            doc.ver_minor = version[2] - '0';
-        }
-    }
-
-    ident = dict_get( doc.trailer, "ID" );
-    if ( ident->type == T_ARR ) {
-        ident = arr_get( ident->u.arr, 0 );
-        if ( ident->type == T_STR ) {
-            doc.file_id_len = ident->u.str.len < sizeof( doc.file_id ) ? ident->u.str.len
-                                                                       : sizeof( doc.file_id );
-            mem_cpy( doc.file_id, ident->u.str.ptr, doc.file_id_len );
-        }
-    }
-    enc = dict_raw( doc.trailer, "Encrypt" );
-    if ( enc && enc->type != T_NULL ) {
-        if ( enc->type == T_REF ) {
-            enc = load_into( (uint32_t)enc->u.ival, doc.pool );
-        }
-        if ( obj_dict( enc ) == NULL ) {
-            return PE_CRYPT;
-        }
-        doc.crypt_dict = obj_dict( enc );
-        why = crypt_setup( doc.crypt_dict );
-        if ( why != PE_NONE ) {
-            return why;
-        }
+    root_version();
+    if ( crypt_why != PE_NONE ) {
+        return crypt_why;
     }
     doc.page_count = pdf_count_pages();
     return PE_NONE;
@@ -912,7 +983,14 @@ int pdf_open_finish( void )
     pdf_trap = &trap;
     why = rt_setjmp( &trap );
     if ( why == 0 ) {
+        /* the catalog again, and what was read before the key, with it */
+        ostm_forget();
         pdf_page_begin();
+        crypt_why = PE_NONE;
+        if ( !root_good() ) {
+            pdf_fail( PE_DAMAGED );
+        }
+        root_version();
         doc.page_count = pdf_count_pages();
     }
     pdf_page_end();
@@ -928,16 +1006,15 @@ int pdf_open_finish( void )
    the next file's objects have the same numbers. */
 void pdf_close( void )
 {
-    int index;
-
     pdf_page_end();
     glyph_page_begin();                 /* a glyph a page given up left in hand */
     font_reclaim( 1 );
-    for ( index = 0; index < OSTM_SLOTS; index++ ) {
-        ostm_drop( &ostm[index] );
-    }
+    ostm_forget();
     if ( doc.xref ) {
         xfree( doc.xref );
+    }
+    if ( doc.kid_num ) {
+        xfree( doc.kid_num );           /* kid_pages is in the same block */
     }
     if ( doc.pool ) {
         pool_free( doc.pool );

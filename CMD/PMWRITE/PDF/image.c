@@ -66,8 +66,8 @@ static void decode_row( SCALER *sc )
     const uint8_t *raw = sc->raw;
     uint8_t *pix = sc->pix;
     fx comps[MAX_COMPS];
-    uint32_t rgb, val, peak = sc->bpc == 16 ? 65535UL : (1UL << sc->bpc) - 1;
-    int col, comp, keep, hit, width = sc->width;
+    uint32_t rgb, val, step, peak = sc->bpc == 16 ? 65535UL : (1UL << sc->bpc) - 1;
+    int col, comp, keep, ink, hit, width = sc->width;
 
     if ( sc->kind == K_STENCIL ) {
         hit = sc->invert ? 1 : 0;
@@ -77,9 +77,12 @@ static void decode_row( SCALER *sc )
         return;
     }
     if ( sc->kind == K_ALPHA ) {
+        /* the peak of 1, 2, 4 or 8 bits (1, 3, 15, 255) divides 255, so
+           val * 255 / peak is val times a whole number */
+        step = 255 / peak;
         for ( col = 0; col < width; col++ ) {
             val = sample( raw, (uint32_t)col * (uint32_t)sc->ncomp, sc->bpc );
-            val = sc->bpc == 16 ? val >> 8 : (val * 255) / peak;
+            val = sc->bpc == 16 ? val >> 8 : val * step;
             pix[col] = (uint8_t)(sc->invert ? 255 - val : val);
         }
         return;
@@ -114,9 +117,12 @@ static void decode_row( SCALER *sc )
     if ( sc->bpc == 8 && !sc->has_key && sc->ncomp == 4 && sc->cs->kind == CS_CMYK ) {
         for ( col = 0; col < width; col++, pix += 3, raw += 4 ) {
             keep = sc->invert ? raw[3] : 255 - raw[3];
-            pix[2] = (uint8_t)((sc->invert ? raw[0] : 255 - raw[0]) * keep / 255);
-            pix[1] = (uint8_t)((sc->invert ? raw[1] : 255 - raw[1]) * keep / 255);
-            pix[0] = (uint8_t)((sc->invert ? raw[2] : 255 - raw[2]) * keep / 255);
+            ink = (sc->invert ? raw[0] : 255 - raw[0]) * keep;
+            pix[2] = (uint8_t)DIV255( ink );
+            ink = (sc->invert ? raw[1] : 255 - raw[1]) * keep;
+            pix[1] = (uint8_t)DIV255( ink );
+            ink = (sc->invert ? raw[2] : 255 - raw[2]) * keep;
+            pix[0] = (uint8_t)DIV255( ink );
         }
         return;
     }
@@ -576,10 +582,10 @@ void image_draw( IMGREQ *req )
                     alpha[index] = color.has_key ? row[3] : 255;
                 }
                 if ( have_mask ) {
-                    alpha[index] = (uint8_t)((alpha[index] * mask.done[first + index] + 127) / 255);
+                    alpha[index] = (uint8_t)DIV255R( alpha[index] * mask.done[first + index] );
                 }
                 if ( global != 255 && !stencil ) {
-                    alpha[index] = (uint8_t)((alpha[index] * global + 127) / 255);
+                    alpha[index] = (uint8_t)DIV255R( alpha[index] * global );
                 }
             }
             if ( side == 0 ? flip_x : flip_y ) {
@@ -609,15 +615,14 @@ void image_draw( IMGREQ *req )
                 }
             } else {
                 /* on its side: this row of the image is a column of the
-                   screen, a pixel at a time */
+                   screen, a stencil a pixel at a time */
                 xpos = flip_x ? left + dh - 1 - dest : left + dest;
-                for ( ypos = 0; ypos < count; ypos++ ) {
-                    if ( stencil ) {
+                if ( stencil ) {
+                    for ( ypos = 0; ypos < count; ypos++ ) {
                         paint_row( req->cv, req->clip, &plain, index + ypos, xpos, xpos + 1, alpha + ypos );
-                    } else {
-                        paint_pixels( req->cv, req->clip, index + ypos, xpos, 1, bgr + ypos * 3,
-                                      alpha + ypos, req->fill->blend );
                     }
+                } else {
+                    paint_column( req->cv, req->clip, xpos, index, count, bgr, alpha, req->fill->blend );
                 }
             }
         }

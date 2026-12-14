@@ -25,6 +25,15 @@
  * is the whole screen as it stands, and a box is drawn over it by its
  * own loop.  So the work is never told about boxes, and a box never
  * has to put back what it covered.
+ *
+ * THE MAP IS KEPT AS CELLS (map_cells), each block's as it was last
+ * worked out, and paint() copies them in.  A run paints for every
+ * stretch it reads and writes, and between two paints only a few
+ * blocks can change: those whose counts changed (TREE.C says which,
+ * map_changed) and those under the stretch shown before and the one
+ * shown now.  Only those are worked out again - every block when the
+ * drive, the map's size or the colors are not what the cells were
+ * made for.
  */
 #include "ui.h"
 #include "text.h"
@@ -55,21 +64,39 @@ static const char  *run_hint;
 static const BTN btn_ok[] = { { tx_btn_ok, 1 } };
 static const BTN btn_ok_cancel[] = { { tx_btn_ok, 1 }, { tx_btn_cancel, 2 } };
 
+/* the map's cells (THE MAP IS KEPT AS CELLS, above) and what they were
+   made for */
+static CELL        *map_cells;
+static unsigned int map_cap;            /* cells there is room for */
+static unsigned int map_made;           /* blocks they are good for, 0 = none */
+static uint32_t     made_per, made_max; /* per_block and vol.maxclus then */
+static int          made_gfx;
+static uint8_t      made_desk, made_done;
+static uint32_t     made_clus, made_count;  /* the stretch being read or written then */
+
 /* ------------------------------------------------------------------ */
 /* the screen as it stands                                             */
 /* ------------------------------------------------------------------ */
 
-static void draw_block( int row, int col, int kind )
+/* what a block of that kind is drawn as */
+static CELL block_cell( int kind )
 {
     static const uint8_t as_text[] = { 0xB1, 0x08, 0x08, 'X', 'B', 'r', 'W' };
     uint8_t attr = kind == BK_DONE ? pal.done : pal.desk;
 
     if ( gfx_on && kind <= BK_DONE ) {
         /* free space is a quiet pattern, not a white one */
-        scr_pic( row, col, PIC_BLOCK, kind, kind == BK_UNUSED ? (uint8_t)((pal.desk & 0xF0) | 0x07) : attr );
-    } else {
-        scr_ch( row, col, as_text[kind], attr );
+        if ( kind == BK_UNUSED ) {
+            attr = (uint8_t)((pal.desk & 0xF0) | 0x07);
+        }
+        return ((CELL)PIC_BLOCK << SCR_PIC_SHIFT) | ((CELL)attr << 8) | (CELL)kind;
     }
+    return ((CELL)attr << 8) | (CELL)as_text[kind];
+}
+
+static void draw_block( int row, int col, int kind )
+{
+    scr_cell( row, col, block_cell( kind ) );
 }
 
 static int block_kind( unsigned int blk )
@@ -100,15 +127,84 @@ static int block_kind( unsigned int blk )
     return BK_UNUSED;
 }
 
+/* blocks "lo" to "hi" of the map worked out again */
+static void map_redo( unsigned int lo, unsigned int hi )
+{
+    for ( ; lo <= hi && lo < map_made; lo++ ) {
+        map_cells[lo] = block_cell( block_kind( lo ) );
+    }
+}
+
+/* ...the blocks "count" clusters from "clus" are in */
+static void map_redo_clusters( uint32_t clus, uint32_t count )
+{
+    uint32_t last = clus + count - 1;
+
+    if ( count != 0 ) {
+        map_redo( clus < 2 ? 0 : (clus - 2) / per_block, last < 2 ? 0 : (last - 2) / per_block );
+    }
+}
+
+/* room for the cells of "count" blocks: 0 when there is none */
+static int map_room( unsigned int count )
+{
+    CELL *grown;
+
+    if ( count <= map_cap ) {
+        return 1;
+    }
+    map_made = 0;
+    grown = (CELL *)try_alloc( count * sizeof( CELL ) );
+    if ( grown == NULL ) {
+        return 0;
+    }
+    xfree( map_cells );
+    map_cells = grown;
+    map_cap = count;
+    return 1;
+}
+
 static void paint_map( void )
 {
-    unsigned int blk, cells = (unsigned int)MAP_COLS * (unsigned int)map_rows;
+    unsigned int blk, cells = (unsigned int)MAP_COLS * (unsigned int)map_rows, count, lo, hi;
+    int row, changed;
 
     if ( !have_drive || blocks == NULL ) {
         return;
     }
-    for ( blk = 0; blk < nblocks && blk < cells; blk++ ) {
-        draw_block( MAP_TOP + (int)(blk / MAP_COLS), MAP_LEFT + (int)(blk % MAP_COLS), block_kind( blk ) );
+    count = nblocks < cells ? nblocks : cells;
+    changed = map_changed( &lo, &hi );
+    if ( count == 0 ) {
+        return;
+    }
+    if ( !map_room( count ) ) {
+        /* nowhere to keep them: every block worked out and drawn */
+        for ( blk = 0; blk < count; blk++ ) {
+            draw_block( MAP_TOP + (int)(blk / MAP_COLS), MAP_LEFT + (int)(blk % MAP_COLS), block_kind( blk ) );
+        }
+        return;
+    }
+    if ( changed == MAP_ALL || map_made != count || made_per != per_block || made_max != vol.maxclus
+         || made_gfx != gfx_on || made_desk != pal.desk || made_done != pal.done ) {
+        map_made = count;
+        made_per = per_block;
+        made_max = vol.maxclus;
+        made_gfx = gfx_on;
+        made_desk = pal.desk;
+        made_done = pal.done;
+        map_redo( 0, count - 1 );
+    } else {
+        if ( changed == MAP_SOME ) {
+            map_redo( lo, hi );
+        }
+        map_redo_clusters( made_clus, made_count );
+        map_redo_clusters( act_clus, act_count );
+    }
+    made_clus = act_clus;
+    made_count = act_count;
+    for ( row = 0, blk = 0; blk < count; row++, blk += MAP_COLS ) {
+        scr_cell_run( MAP_TOP + row, MAP_LEFT, map_cells + blk,
+                      count - blk < MAP_COLS ? (int)(count - blk) : MAP_COLS );
     }
 }
 
@@ -251,6 +347,9 @@ void fe_start( void )
 void fe_finish( void )
 {
     scr_done();
+    xfree( map_cells );
+    map_cells = NULL;
+    map_cap = map_made = 0;
 }
 
 void fe_suspend( void )

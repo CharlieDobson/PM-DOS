@@ -45,6 +45,13 @@
 
 #include "pdf.h"
 
+/* A product of two bytes, 0 to 65025, divided by 255 with no division:
+   DIV255 as x / 255, DIV255R as (x + 127) / 255.  Both were checked
+   against the division for every x in that range; past 65025 they are
+   wrong.  "x" is read twice: pass a plain expression. */
+#define DIV255( x )     (((x) + 1 + ((x) >> 8)) >> 8)
+#define DIV255R( x )    ((((x) + 128) + (((x) + 128) >> 8)) >> 8)
+
 /* ------------------------------------------------------------------ */
 /* the canvas                                                          */
 /* ------------------------------------------------------------------ */
@@ -110,6 +117,8 @@ void  paint_row( CANVAS *cv, const CLIP *clip, const PAINT *paint, int ypos, int
                  const uint8_t *cov );
 void  paint_rect( CANVAS *cv, const CLIP *clip, const PAINT *paint, int x0, int y0, int x1, int y1 );
 void  paint_pixels( CANVAS *cv, const CLIP *clip, int ypos, int x0, int count, const uint8_t *bgr,
+                    const uint8_t *alpha, int blend );
+void  paint_column( CANVAS *cv, const CLIP *clip, int xpos, int ypos, int count, const uint8_t *bgr,
                     const uint8_t *alpha, int blend );
 MASK    *mask_make( const CLIP *clip, int evenodd );    /* from the edges given to ras_line */
 MASK    *mask_keep( MASK *mask );                       /* one more owner */

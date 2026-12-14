@@ -171,29 +171,69 @@ static void jp_add( jpoint *R, const jpoint *P, const jpoint *Q )
     fp_copy( R->X, x3 ); fp_copy( R->Y, y3 ); fp_copy( R->Z, z3 );
 }
 
-/* R = k*P, k plain (not Montgomery), NW words: four doublings, then one
-   add from the table, per 4 bits of k, most significant first. */
-static void jp_mul( jpoint *R, const uint32_t *k, const jpoint *P )
+/* tab[d] = d*P for d from 0 to 15 */
+static void jp_table( jpoint tab[16], const jpoint *P )
 {
-    jpoint tab[16], acc, tmp;
-    int i, digit, started = 0;
-
+    int i;
     jp_infinity( &tab[0] );
     tab[1] = *P;
     jp_double( &tab[2], P );
     for ( i = 3; i < 16; i++ ) jp_add( &tab[i], &tab[i - 1], P );
+}
+
+/* 4-bit digit i of the plain NW-word scalar k, digit 0 the lowest */
+#define K_DIGIT( k, i )  ( (int)( ( (k)[(i) >> 3] >> ( 4 * ( (i) & 7 ) ) ) & 0xf ) )
+
+/* acc += tab[digit], and the doublings start from here on */
+static void jp_add_digit( jpoint *acc, const jpoint tab[16], int digit, int *started )
+{
+    jpoint tmp;
+    if ( digit ) {
+        jp_add( &tmp, acc, &tab[digit] );
+        *acc = tmp;
+        *started = 1;
+    }
+}
+
+static void jp_double4( jpoint *acc )
+{
+    jp_double( acc, acc ); jp_double( acc, acc );
+    jp_double( acc, acc ); jp_double( acc, acc );
+}
+
+/* R = k*P, k plain (not Montgomery), NW words: four doublings, then one
+   add from the table, per 4 bits of k, most significant first. */
+static void jp_mul( jpoint *R, const uint32_t *k, const jpoint *P )
+{
+    jpoint tab[16], acc;
+    int i, started = 0;
+
+    jp_table( tab, P );
     jp_infinity( &acc );
     for ( i = NW * 8 - 1; i >= 0; i-- ) {
-        if ( started ) {
-            jp_double( &acc, &acc ); jp_double( &acc, &acc );
-            jp_double( &acc, &acc ); jp_double( &acc, &acc );
-        }
-        digit = (int)( ( k[i >> 3] >> ( 4 * ( i & 7 ) ) ) & 0xf );
-        if ( digit ) {
-            jp_add( &tmp, &acc, &tab[digit] );
-            acc = tmp;
-            started = 1;
-        }
+        if ( started ) jp_double4( &acc );
+        jp_add_digit( &acc, tab, K_DIGIT( k, i ), &started );
+    }
+    *R = acc;
+}
+
+/* R = k1*P1 + k2*P2 in one pass (Shamir's trick): the two digits of each
+   position share the four doublings, which two jp_mul calls ran twice
+   (2,016 field multiplies of a P-256 signature check, 3,040 of a P-384
+   one).  For checking a signature only, where every input is public. */
+static void jp_mul2( jpoint *R, const uint32_t *k1, const jpoint *P1,
+                     const uint32_t *k2, const jpoint *P2 )
+{
+    jpoint tab1[16], tab2[16], acc;
+    int i, started = 0;
+
+    jp_table( tab1, P1 );
+    jp_table( tab2, P2 );
+    jp_infinity( &acc );
+    for ( i = NW * 8 - 1; i >= 0; i-- ) {
+        if ( started ) jp_double4( &acc );
+        jp_add_digit( &acc, tab1, K_DIGIT( k1, i ), &started );
+        jp_add_digit( &acc, tab2, K_DIGIT( k2, i ), &started );
     }
     *R = acc;
 }
@@ -256,7 +296,7 @@ int ecdsa_verify_p384( const uint8_t pub[97],
                        const uint8_t *s, int slen )
 {
     bignum R, S, E, w, u1, u2, rx, v;
-    jpoint G, Q, P1, P2, Rp;
+    jpoint G, Q, Rp;
     uint32_t x[NW], y[NW];
     int zlen = hashlen;
     ec_init();
@@ -279,9 +319,7 @@ int ecdsa_verify_p384( const uint8_t pub[97],
     if ( load_point( &Q, pub ) != 0 ) return -1;
     base_point( &G );
 
-    jp_mul( &P1, u1.w, &G );                /* u1*G */
-    jp_mul( &P2, u2.w, &Q );                /* u2*Q */
-    jp_add( &Rp, &P1, &P2 );                /* R = u1*G + u2*Q */
+    jp_mul2( &Rp, u1.w, &G, u2.w, &Q );     /* R = u1*G + u2*Q */
     if ( jp_affine( &Rp, x, y ) != 0 ) return -1;
 
     bn_zero( &rx );

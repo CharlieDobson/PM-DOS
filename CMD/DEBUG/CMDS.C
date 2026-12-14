@@ -211,19 +211,25 @@ void cmd_fill( void )
 {
     ADDR     addr;
     uint32_t len;
-    uint8_t  list[256];
-    uint32_t count, i;
+    uint8_t  list[256], fill[256];
+    uint32_t count, i, n, block;
 
     addr.seg = cpu.ds;
     get_range( &addr, &len, cpu.ds, 0, 1 );
     count = get_list( list, sizeof( list ) );
     need_end();
-    for ( i = 0; i < len; i++ ) {
-        uint8_t b = list[i % count];
-        if ( mem_write( addr, &b, 1 ) ) {
+    /* the list over and over, in pieces that hold it a whole number of
+       times */
+    block = sizeof( fill ) / count * count;
+    for ( i = 0; i < block; i++ ) {
+        fill[i] = list[i % count];
+    }
+    for ( i = 0; i < len; i += n ) {
+        n = len - i < block ? len - i : block;
+        if ( mem_put_bytes( addr, fill, n ) ) {
             coded_error( "df" );
         }
-        addr_add( &addr, 1 );
+        addr_add( &addr, n );
     }
 }
 
@@ -234,8 +240,8 @@ void cmd_fill( void )
 void cmd_compare( void )
 {
     ADDR     a, b;
-    uint32_t len, i;
-    uint8_t  ba[1], bb[1], oka[1], okb[1];
+    uint32_t len, i, j, n;
+    uint8_t  ba[256], bb[256];
 
     a.seg = cpu.ds;
     get_range( &a, &len, cpu.ds, 0, 1 );
@@ -246,21 +252,24 @@ void cmd_compare( void )
     if ( !mem_is_low( b ) && ( b.off > mem_seg_end( b ) || len > mem_seg_end( b ) - b.off ) ) {
         syntax_error();
     }
-    for ( i = 0; i < len; i++ ) {
-        mem_get( a, ba, 1, oka );
-        mem_get( b, bb, 1, okb );
-        if ( ba[0] != bb[0] ) {
-            out_addr( a );
-            out_str( "  " );
-            out_hex( ba[0], 2 );
-            out_str( "  " );
-            out_hex( bb[0], 2 );
-            out_str( "  " );
-            out_addr( b );
-            out_nl();
+    for ( i = 0; i < len; i += n ) {
+        n = len - i < sizeof( ba ) ? len - i : sizeof( ba );
+        mem_get_bytes( a, ba, n );
+        mem_get_bytes( b, bb, n );
+        for ( j = 0; j < n; j++ ) {
+            if ( ba[j] != bb[j] ) {
+                out_addr( a );
+                out_str( "  " );
+                out_hex( ba[j], 2 );
+                out_str( "  " );
+                out_hex( bb[j], 2 );
+                out_str( "  " );
+                out_addr( b );
+                out_nl();
+            }
+            addr_add( &a, 1 );
+            addr_add( &b, 1 );
         }
-        addr_add( &a, 1 );
-        addr_add( &b, 1 );
     }
 }
 
@@ -303,10 +312,10 @@ void cmd_move( void )
 void cmd_search( void )
 {
     ADDR     addr, at;
-    uint32_t len, i, j;
+    uint32_t len, i, j, k, span, starts;
     uint8_t  pat[256];
     uint32_t plen;
-    uint8_t  win[256], ok[256];
+    static uint8_t win[512], ok[512];
 
     addr.seg = cpu.ds;
     get_range( &addr, &len, cpu.ds, 0, 1 );
@@ -315,19 +324,43 @@ void cmd_search( void )
     if ( plen > len ) {
         return;
     }
-    for ( i = 0; i + plen <= len; i++ ) {
+    for ( i = 0; i + plen <= len; i += starts ) {
         at = addr;
         addr_add( &at, i );
-        mem_get( at, win, plen, ok );
-        for ( j = 0; j < plen; j++ ) {
-            if ( !ok[j] || win[j] != pat[j] ) {
-                break;
-            }
+        /* a window of memory read once and looked through for every
+           start in it.  It stops where a first-megabyte offset goes
+           round; a pattern across that, and a window with a byte that
+           cannot be read, are looked for a start at a time, reading
+           each start's own bytes as before. */
+        span = len - i < sizeof( win ) ? len - i : sizeof( win );
+        if ( mem_is_low( at ) && span > 0x10000UL - at.off ) {
+            span = 0x10000UL - at.off;
         }
-        if ( j == plen ) {
-            out_addr( at );
-            out_ch( ' ' );          /* 6.22 leaves a space after the hit */
-            out_nl();
+        starts = span >= plen ? span - plen + 1 : 1;
+        if ( span < plen || mem_get( at, win, span, ok ) != 0 ) {
+            for ( k = 0; k < starts; k++ ) {
+                mem_get( at, win, plen, ok );
+                for ( j = 0; j < plen; j++ ) {
+                    if ( !ok[j] || win[j] != pat[j] ) {
+                        break;
+                    }
+                }
+                if ( j == plen ) {
+                    out_addr( at );
+                    out_ch( ' ' );  /* 6.22 leaves a space after the hit */
+                    out_nl();
+                }
+                addr_add( &at, 1 );
+            }
+            continue;
+        }
+        for ( k = 0; k < starts; k++ ) {
+            if ( mem_cmp( win + k, pat, plen ) == 0 ) {
+                out_addr( at );
+                out_ch( ' ' );
+                out_nl();
+            }
+            addr_add( &at, 1 );
         }
     }
 }

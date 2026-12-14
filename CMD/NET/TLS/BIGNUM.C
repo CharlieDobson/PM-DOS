@@ -120,18 +120,88 @@ static uint32_t mac32(uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t *
 }
 #endif
 
+/* --- a row of a schoolbook or Montgomery multiply ------------------------ */
+/* mul_add_row:  t[j] = low word of a[j] * b + t[j] + carry, for j from 0 to
+   count - 1, the high word carried on; answers the last carry.
+   mul_add_row_down: the same with t[j + 1] in and t[j] out, which is a
+   Montgomery reduction row (the word cleared drops off the bottom).
+   These rows are nearly all the time of every ECDH, ECDSA and RSA
+   operation.  Built from mac32 the carry went through memory and the
+   counter stayed in memory: 19 instructions and 9 memory references a
+   word.  Open Watcom gets the loop itself, 12 instructions and 3
+   memory references; the C loop serves the other compiler.  The
+   arithmetic is mac32's, in the same order. */
+#ifdef __WATCOMC__
+uint32_t mul_add_row( uint32_t *t, const uint32_t *a, uint32_t b, int count, uint32_t carry );
+#pragma aux mul_add_row =     \
+    "push ebp"                \
+    "mov ebp,edx"             \
+    "or ecx,ecx"              \
+    "jz done"                 \
+    "again: mov eax,[esi]"    \
+    "mul ebx"                 \
+    "add eax,ebp"             \
+    "adc edx,0"               \
+    "add eax,[edi]"           \
+    "adc edx,0"               \
+    "mov [edi],eax"           \
+    "mov ebp,edx"             \
+    "add esi,4"               \
+    "add edi,4"               \
+    "dec ecx"                 \
+    "jnz again"               \
+    "done: mov eax,ebp"       \
+    "pop ebp"                 \
+    parm [edi] [esi] [ebx] [ecx] [edx] \
+    value [eax]                 \
+    modify exact [eax ecx edx esi edi];
+uint32_t mul_add_row_down( uint32_t *t, const uint32_t *a, uint32_t b, int count, uint32_t carry );
+#pragma aux mul_add_row_down = \
+    "push ebp"                \
+    "mov ebp,edx"             \
+    "or ecx,ecx"              \
+    "jz done"                 \
+    "again: mov eax,[esi]"    \
+    "mul ebx"                 \
+    "add eax,ebp"             \
+    "adc edx,0"               \
+    "add eax,[edi+4]"         \
+    "adc edx,0"               \
+    "mov [edi],eax"           \
+    "mov ebp,edx"             \
+    "add esi,4"               \
+    "add edi,4"               \
+    "dec ecx"                 \
+    "jnz again"               \
+    "done: mov eax,ebp"       \
+    "pop ebp"                 \
+    parm [edi] [esi] [ebx] [ecx] [edx] \
+    value [eax]                 \
+    modify exact [eax ecx edx esi edi];
+#else
+static uint32_t mul_add_row( uint32_t *t, const uint32_t *a, uint32_t b, int count, uint32_t carry )
+{
+    int j;
+    for ( j = 0; j < count; j++ ) t[j] = mac32( a[j], b, t[j], carry, &carry );
+    return carry;
+}
+
+static uint32_t mul_add_row_down( uint32_t *t, const uint32_t *a, uint32_t b, int count, uint32_t carry )
+{
+    int j;
+    for ( j = 0; j < count; j++ ) t[j] = mac32( a[j], b, t[j + 1], carry, &carry );
+    return carry;
+}
+#endif
+
 /* p[0..an+bn-1] = a[0..an-1] * b[0..bn-1]  (schoolbook). */
 static void umul(uint32_t *p, const uint32_t *a, int an, const uint32_t *b, int bn)
 {
-    int i, j;
+    int i;
     for (i = 0; i < an + bn; i++)
         p[i] = 0;
-    for (i = 0; i < an; i++) {
-        uint32_t carry = 0;
-        for (j = 0; j < bn; j++)
-            p[i + j] = mac32(a[i], b[j], p[i + j], carry, &carry);
-        p[i + bn] = carry;                          /* column untouched so far */
-    }
+    for (i = 0; i < an; i++)                        /* p[i + bn]: untouched so far */
+        p[i + bn] = mul_add_row( p + i, b, a[i], bn, 0 );
 }
 
 /* Compare magnitude of a[0..len-1] and b[0..len-1]. */
@@ -171,16 +241,27 @@ static void shl1(uint32_t *r, int len)
     }
 }
 
-/* dst = x[0..xwords-1] mod m[0..mlen-1]   (bit-by-bit long division). */
+/* dst = x[0..xwords-1] mod m[0..mlen-1]   (bit-by-bit long division).
+   m's top word is not 0 (every caller takes mlen from bn_words), so x's
+   top mlen - 1 words are below m: they are the remainder of that much
+   of x as they stand, and only the words under them go through the bit
+   loop.  An RSA-2048 "R mod m" is 64 steps of the loop, not 2,080.  An
+   x shorter than m is its own remainder.  dst may be x. */
 static void reduce(bignum *dst, const uint32_t *x, int xwords,
                    const uint32_t *m, int mlen)
 {
     uint32_t r[BN_WORDS + 1];
-    int i;
+    int i, low;
 
-    for (i = 0; i <= mlen; i++)
-        r[i] = 0;
-    for (i = xwords * 32 - 1; i >= 0; i--) {
+    if ( xwords < mlen ) {
+        for ( i = 0; i <= mlen; i++ ) r[i] = ( i < xwords ) ? x[i] : 0;
+        low = 0;
+    } else {
+        low = xwords - ( mlen - 1 );        /* the words the loop takes */
+        for ( i = 0; i < mlen - 1; i++ ) r[i] = x[low + i];
+        r[mlen - 1] = r[mlen] = 0;
+    }
+    for (i = low * 32 - 1; i >= 0; i--) {
         shl1(r, mlen + 1);
         r[0] |= (x[i >> 5] >> (i & 31)) & 1;
         if (r[mlen] != 0 || ucmp(r, m, mlen) >= 0)
@@ -453,18 +534,13 @@ void bn_w_mont( uint32_t *r, const uint32_t *a, const uint32_t *b, const uint32_
 
     for ( j = 0; j < nw + 2; j++ ) t[j] = 0;
     for ( i = 0; i < nw; i++ ) {
-        carry = 0;
-        for ( j = 0; j < nw; j++ ) {
-            t[j] = mac32( a[j], b[i], t[j], carry, &carry );
-        }
+        carry = mul_add_row( t, a, b[i], nw, 0 );           /* t += a b[i] */
         top = t[nw] + carry;
         t[nw + 1] = top < carry;
         t[nw] = top;
         q = t[0] * minv;
         mac32( q, m[0], t[0], 0, &carry );      /* the low word becomes 0 */
-        for ( j = 1; j < nw; j++ ) {
-            t[j - 1] = mac32( q, m[j], t[j], carry, &carry );
-        }
+        carry = mul_add_row_down( t, m + 1, q, nw - 1, carry );   /* (t + q m) / 2^32 */
         top = t[nw] + carry;
         t[nw - 1] = top;
         t[nw] = t[nw + 1] + ( top < carry );

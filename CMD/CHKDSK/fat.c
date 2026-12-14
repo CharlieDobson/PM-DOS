@@ -388,9 +388,13 @@ void fat_set( uint32_t clus, uint32_t val )
 {
     uint8_t *dst;
     uint32_t old;
+    int      counted = vol.free_known && clus >= 2, was_free = 0, now_free;
 
     if ( clus > vol.maxclus ) {
         return;
+    }
+    if ( counted ) {
+        was_free = fat_get( clus ) == 0;
     }
     switch ( vol.fattype ) {
     case 12:
@@ -413,6 +417,14 @@ void fat_set( uint32_t clus, uint32_t val )
         break;
     }
     vol.fat_dirty = 1;
+    if ( counted ) {
+        now_free = fat_get( clus ) == 0;
+        if ( was_free && !now_free ) {
+            vol.nfree--;
+        } else if ( now_free && !was_free ) {
+            vol.nfree++;
+        }
+    }
 }
 
 /* read the first usable copy of the FAT; messages as DOS CHKDSK.  A
@@ -577,6 +589,24 @@ void dir_free( DIRBUF *dir )
     dir->nent = 0;
 }
 
+/* the clusters items[0] to items[nclus - 1] into data, one read for
+   each run of them that lie one after another on the disk */
+static int read_clusters( const uint32_t *items, unsigned int nclus, uint8_t *data )
+{
+    unsigned int index, run;
+
+    for ( index = 0; index < nclus; index += run ) {
+        for ( run = 1; index + run < nclus &&
+                       items[index + run] == items[index] + run; run++ ) {
+        }
+        if ( read_secs( clus_lba( items[index] ), run * vol.spc,
+                        data + index * vol.bpc ) != 0 ) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int dir_load_list( DIRBUF *dir, const U32LIST *clus )
 {
     unsigned int i, nclus = clus->count;
@@ -590,13 +620,7 @@ int dir_load_list( DIRBUF *dir, const U32LIST *clus )
     }
     dir->nent = nclus * (vol.bpc / 32);
     dir->data = (uint8_t *)xalloc( nclus ? nclus * vol.bpc : 32 );
-    for ( i = 0; i < nclus; i++ ) {
-        if ( read_secs( clus_lba( clus->items[i] ), vol.spc,
-                        dir->data + i * vol.bpc ) != 0 ) {
-            return -1;
-        }
-    }
-    return 0;
+    return read_clusters( clus->items, nclus, dir->data );
 }
 
 /* follow a chain through the in-memory FAT (only clusters already

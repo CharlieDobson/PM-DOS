@@ -51,6 +51,12 @@ int  aes128_cbc_encrypt(const uint8_t rk[176], const uint8_t iv[16],
 int  aes128_cbc_decrypt(const uint8_t rk[176], const uint8_t iv[16],
                         const uint8_t *in, uint8_t *out, int len);
 
+/* CBC-MAC over 'blocks' whole 16-byte blocks of msg: x = E( x ^ block )
+ * for each, x the chaining value in and the MAC out.  Nothing is done
+ * when blocks is 0. */
+void aes_cbcmac(const uint8_t *rk, int nr, uint8_t x[16],
+                const uint8_t *msg, int blocks);
+
 /* Counter mode from the counter block icb, adding 1 to its last 32 bits for
  * each block (GCM's inc32).  len need not be a multiple of 16.  'in' and
  * 'out' may be the same buffer. */

@@ -576,13 +576,16 @@ static uint8_t *dib_decode( const uint8_t *dib, uint32_t len, const uint8_t *bit
     for ( line = 0; line < high; line++ ) {
         row = bits + (top_down ? line : high - 1 - line) * stride;
         dst = out + line * wide * 3;
+        if ( depth == 24 ) {
+            mem_cpy( dst, row, wide * 3 );          /* already in the order wanted */
+            continue;
+        }
         for ( col = 0; col < wide; col++, dst += 3 ) {
             switch ( depth ) {
-            case 24:
-                mem_cpy( dst, row + col * 3, 3 );
-                continue;
             case 32:
-                mem_cpy( dst, row + col * 4, 3 );
+                dst[0] = row[col * 4];
+                dst[1] = row[col * 4 + 1];
+                dst[2] = row[col * 4 + 2];
                 continue;
             case 16:
                 value = LE16( row + col * 2 );

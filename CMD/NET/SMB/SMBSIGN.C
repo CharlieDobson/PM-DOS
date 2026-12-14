@@ -62,12 +62,11 @@ void aes_cmac( const uint8_t key[16], const uint8_t *msg, int len,
         xor16( block, k2, last );
     }
 
-    /* CBC-MAC with a zero IV; the last block is 'last' */
+    /* CBC-MAC with a zero IV, all blocks but the last in one call (the
+       schedule becomes words once a message, not once a block); the
+       last block is 'last' */
     memset( x, 0, 16 );
-    for ( i = 0; i < blocks - 1; i++ ) {
-        xor16( x, msg + i * 16, y );
-        aes128_encrypt( rk, y, x );
-    }
+    aes_cbcmac( rk, 10, x, msg, blocks - 1 );
     xor16( x, last, y );
     aes128_encrypt( rk, y, mac );
 }

@@ -151,6 +151,7 @@ void     entry_set_first( uint8_t *ent, uint32_t clus );
 
 #define N_NONE      0           /* nobody: a cluster nothing owns */
 #define N_ROOT      1           /* the root directory */
+#define N_BAD       2           /* every cluster marked bad, never moved */
 
 typedef struct {
     unsigned int parent;        /* the directory it is in: a node */
@@ -223,6 +224,10 @@ extern uint32_t     per_block;
 void  map_build( unsigned int cells ); /* a map of at most that many blocks */
 void  map_count( uint32_t clus, int used, int fixed, int done ); /* +1 or -1 each */
 #define BLOCK_OF( clus ) (((clus) - 2) / per_block)
+/* the blocks whose counts have changed since it was last asked:
+   MAP_NONE, MAP_SOME (*lo to *hi) or MAP_ALL */
+enum { MAP_NONE, MAP_SOME, MAP_ALL };
+int   map_changed( unsigned int *lo, unsigned int *hi );
 
 /* ------------------------------------------------------------------ */
 /* the work                                                            */
@@ -269,6 +274,7 @@ int      move_run( unsigned int node, uint32_t before, const uint32_t *src, uint
 int      move_dir( unsigned int dirno, uint32_t dst );  /* a whole directory, from memory */
 int      dir_rewrite( unsigned int dirno );             /* where it is */
 uint32_t move_limit( void );                            /* the most clusters in one move */
+uint32_t move_freed_low( void );                        /* the lowest cluster freed since */
 void     move_done( void );
 extern uint32_t move_error_clus;                        /* the cluster a failure was at,
                                                            0 = the FAT or a directory */

@@ -18,8 +18,14 @@
 typedef int ( *smb_send_fn )( void *ctx, const uint8_t *buf, int len );
 typedef int ( *smb_recv_fn )( void *ctx, uint8_t *buf, int len );
 
-#define SMB2_SENDBUF   4096
-#define SMB2_RECVBUF   32768
+/* ONE WRITE OF 16K AND ONE READ OF 32K A TURN OF THE WIRE (2026-12-14).
+   The buffers were 4096 and 32768: a write moved 3,968 bytes, so a 32K
+   DOS write took 9 signed requests and answers and 1 MB took 265, and a
+   32K read took two, the second for 512 bytes.  The 128 and 512 over
+   are the headers'.  smb1_client is still the larger of the two in
+   SMBFS's union, so a connection takes no more memory */
+#define SMB2_SENDBUF   ( 16384 + 128 )
+#define SMB2_RECVBUF   ( 32768 + 512 )
 
 typedef struct {
     smb_send_fn    send;
@@ -35,6 +41,9 @@ typedef struct {
     uint32_t       systime_lo, systime_hi; /* the server's clock as its
                                            NEGOTIATE answer gave it: UTC, a
                                            FILETIME; 0 when it said none */
+    uint32_t       max_read, max_write; /* the most one READ, one WRITE */
+    uint32_t       max_trans;           /* ...and one QUERY_DIRECTORY may
+                                           move: the NEGOTIATE answer's */
 
     /* signing: the pre-auth hash (3.1.1), the keys, and the mode */
     uint8_t        preauth[64];

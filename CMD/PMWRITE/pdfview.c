@@ -33,6 +33,11 @@ static JMPBUF   jpeg_trap;
 static uint8_t *jpeg_out;
 static POOL    *jpeg_pool;
 
+/* the size of the page last asked for: the screen asks again each time it
+   is drawn, and a page's size does not change while its file is open */
+static int      known_page = -1;
+static int32_t  known_wide, known_high;
+
 /* ------------------------------------------------------------------ */
 /* the program's part                                                  */
 /* ------------------------------------------------------------------ */
@@ -68,6 +73,7 @@ int pdfview_open( const char *path )
 {
     int why = pdf_open( path );
 
+    known_page = -1;
     waiting = why == PE_PASSWORD;
     return why;
 }
@@ -76,6 +82,7 @@ int pdfview_open_mem( const uint8_t *data, uint32_t len )
 {
     int why = pdf_open_mem( data, len );
 
+    known_page = -1;
     waiting = why == PE_PASSWORD;
     return why;
 }
@@ -103,12 +110,14 @@ int pdfview_password( const char *text, unsigned int len )
         return PV_PASSWORD;
     }
     waiting = 0;
+    known_page = -1;
     return settle( pdf_open_finish() );
 }
 
 void pdfview_close( void )
 {
     waiting = 0;
+    known_page = -1;
     pdf_close();
 }
 
@@ -117,6 +126,7 @@ void pdfview_close( void )
 void pdfview_done( void )
 {
     waiting = 0;
+    known_page = -1;
     pdf_done();
 }
 
@@ -159,6 +169,11 @@ int pdfview_page_size( int page, int32_t *width, int32_t *height )
     if ( !pdfview_is_open() ) {
         return PV_NOPAGE;
     }
+    if ( page == known_page ) {
+        *width = known_wide;
+        *height = known_high;
+        return PV_OK;
+    }
     pdf_trap = &trap;
     why = rt_setjmp( &trap );
     if ( why == 0 ) {
@@ -175,6 +190,9 @@ int pdfview_page_size( int page, int32_t *width, int32_t *height )
                 *width = wide;
                 *height = high;
             }
+            known_page = page;
+            known_wide = *width;
+            known_high = *height;
         }
     }
     pdf_page_end();
@@ -375,7 +393,7 @@ uint8_t *pdfview_jpeg( const uint8_t *data, uint32_t len, uint32_t *width, uint3
     uint32_t wide, high;
     unsigned int row, col;
     uint8_t *line, *pix;
-    int comps, adobe, keep;
+    int comps, adobe, keep, ink;
 
     *width = *height = 0;
     if ( data == NULL || !jpeg_look( data, len, &wide, &high, &comps, &adobe ) ||
@@ -414,9 +432,12 @@ uint8_t *pdfview_jpeg( const uint8_t *data, uint32_t len, uint32_t *width, uint3
                     } else {
                         /* four inks, as IMAGE.C turns them into light */
                         keep = adobe ? line[col * 4 + 3] : 255 - line[col * 4 + 3];
-                        pix[2] = (uint8_t)((adobe ? line[col * 4] : 255 - line[col * 4]) * keep / 255);
-                        pix[1] = (uint8_t)((adobe ? line[col * 4 + 1] : 255 - line[col * 4 + 1]) * keep / 255);
-                        pix[0] = (uint8_t)((adobe ? line[col * 4 + 2] : 255 - line[col * 4 + 2]) * keep / 255);
+                        ink = (adobe ? line[col * 4] : 255 - line[col * 4]) * keep;
+                        pix[2] = (uint8_t)DIV255( ink );
+                        ink = (adobe ? line[col * 4 + 1] : 255 - line[col * 4 + 1]) * keep;
+                        pix[1] = (uint8_t)DIV255( ink );
+                        ink = (adobe ? line[col * 4 + 2] : 255 - line[col * 4 + 2]) * keep;
+                        pix[0] = (uint8_t)DIV255( ink );
                     }
                 }
             }

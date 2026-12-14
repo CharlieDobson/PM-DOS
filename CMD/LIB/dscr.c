@@ -458,12 +458,35 @@ void scr_ch( int row, int col, int ch, uint8_t attr )
     }
 }
 
+/* a run of cells on one row cut to the screen once: the first of them
+   in "want", or NULL when none is on the screen; *skip is how many of
+   the run lie left of column 0 and *count how many are on the screen */
+static CELL *row_run( int row, int col, int len, int *skip, int *count )
+{
+    *skip = col < 0 ? -col : 0;
+    if ( row < 0 || row >= scr_rows || len <= *skip || col >= scr_cols ) {
+        return NULL;
+    }
+    col += *skip;
+    *count = len - *skip;
+    if ( *count > scr_cols - col ) {
+        *count = scr_cols - col;
+    }
+    return want + row * MAX_COLS + col;
+}
+
 void scr_putn( int row, int col, const char *text, int len, uint8_t attr )
 {
-    int pos;
+    CELL *cell, high = (CELL)attr << 8;
+    int skip, count, pos;
 
-    for ( pos = 0; pos < len; pos++ ) {
-        scr_ch( row, col + pos, (uint8_t)text[pos], attr );
+    cell = row_run( row, col, len, &skip, &count );
+    if ( cell == NULL ) {
+        return;
+    }
+    text += skip;
+    for ( pos = 0; pos < count; pos++ ) {
+        cell[pos] = high | (uint8_t)text[pos];
     }
 }
 
@@ -530,10 +553,15 @@ int scr_hotkey( const char *text )
 
 void scr_fill( int row, int col, int len, int ch, uint8_t attr )
 {
-    int pos;
+    CELL *cell, fill = ((CELL)attr << 8) | (CELL)(ch & 0xFF);
+    int skip, count, pos;
 
-    for ( pos = 0; pos < len; pos++ ) {
-        scr_ch( row, col + pos, ch, attr );
+    cell = row_run( row, col, len, &skip, &count );
+    if ( cell == NULL ) {
+        return;
+    }
+    for ( pos = 0; pos < count; pos++ ) {
+        cell[pos] = fill;
     }
 }
 

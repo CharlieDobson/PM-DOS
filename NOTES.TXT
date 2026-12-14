@@ -42919,3 +42919,147 @@ cluster less with PMWRITE.EXE larger).  NLSTESTS: 9 rows matched.  VM:
 HD16.IMG (the 4 files put in place, boot check clean), HD32.IMG,
 PMDOS2.IMG and PMDOS3.IMG; the old ones kept as .bak-20261214-1141.
 
+
+PMWRITE: FASTER PDF PAGES, PICTURES AND SCREENS; ENCRYPTED PDFS WITH
+OBJECT STREAMS OPEN (2026-12-14; C:\Temp\pmdos-c-apply\EFFPW.TXT; the
+C review's efficiency round E1)
+  - A PDF encrypted with AES or RC4 whose catalog or page tree is in an
+object stream (qpdf, Acrobat and other PDF 1.5 writers put them there)
+said "The file is damaged, or is not a PDF."  The encryption is now
+set up before the catalog is read, and such files open, with a
+password or without one.
+  - AES decryption is about nine times as fast (MixColumns by doubling,
+not a loop multiply).  Divisions by 255 in the drawing are now shifts.
+An opaque fill skips the tests that cannot change along a row: a page
+of 3,000 fills draws in about 70% of the time it took.
+  - A page is found without reading every page object before it: the
+counts of the page tree's nodes are kept, and the page size is kept
+for the page on the screen.  The lexer reads a byte with no call and
+looks it up in a table.  A TrueType font without /ToUnicode maps each
+glyph back to its character once, not once for each character shown.
+An image on its side is painted a column at a time.
+  - Pictures: a 24-bit BMP row is one copy; scaling adds where it
+divided.  PDF pages and pictures on 16 and 256 colors remember the
+colors already matched; the nearest-color search adds three numbers
+from a table for each of the 16 colors.
+  - CMD\LIB (PMWRITE and MPLAY): text on a 256-color screen looks its
+shade up in a table; a character cell is painted four pixels at a
+time; gfx_flush looks only at the lines that changed; scr_putn and
+scr_fill clip a run once.
+  Apart from the files that now open, nothing drawn or written is
+different.  DELIVERED: PMWRITE.EXE 606,507 -> 609,011, MPLAY.EXE
+263,283 -> 263,931.
+Tested: a host build of the PDF code, reference against new, over 32
+files: every page drawn the same in color, gray, strips, a 175% window
+and in 16 and 256 colors, and the same text; every encrypted file the
+same as its plain original.  Every one of the 16,777,216 colors gets
+the same screen color; AES decrypts 64 MB the same; 3,200 BMPs decode
+the same.  Screens of PMWRITE and MPLAY in DOSBox-X, reference against
+new: the same.  The PDF-STOP check of HEAVY.PDF, run again at the
+32-operator interval the PDF code now uses: 1,360 stops, and no
+difference.
+
+THE DISK TOOLS DO LESS WORK FOR THE SAME RESULT
+(2026-12-14; C:\Temp\pmdos-c-apply\EFFDK.TXT; the C review's SCRUI-5,
+-6, -7, FATCHK-2, -5, -10, DEFRAG-3, -5, -6, -8, CMDS-4, -8, -11, -13,
+-14 and RT-12)
+  - DEFRAG keeps the cells of its map and works out again only the
+blocks whose clusters changed and the ones under the read and write
+marks, where it used to work out every block for every read and every
+write.  A test build that checked each paint against the map worked
+out afresh found no difference on FAT12, FAT16 or FAT32, text or /G.
+  - DEFRAG asks its own table of cluster owners whether a cluster is
+free (bad clusters belong to a fixed owner of their own) instead of
+reading the FAT, writes only the span of FAT sectors a move changed,
+and Unfragment Files Only starts each search for a file's new place at
+the lowest cluster it could be at instead of at cluster 2.  The layout
+is the same: every volume image after a run is the same byte for byte.
+  - SCANDISK reads the FAT once on a clean drive where it read it four
+times: the free count and the "in use" marks come from the first
+pass and hold while nothing in the FAT changes.  CHKDSK counts the
+free clusters on its way through and keeps the count, so /F reads the
+FAT once.  Both read a chain's entries once.  CHKDSK, SCANDISK, DEFRAG
+and LABEL read a directory's clusters that lie one after another in
+one read.
+  - Text on the graphics screen (SCANDISK /G, DEFRAG /G, PMD, EDIT,
+HELP) is drawn a glyph line as two 32-bit stores, and the screen
+layer writes a run of cells in one pass.  The pictures are the same
+pixel for pixel.
+  - DEBUG's F, C, S and sector L and W work a block at a time, and L
+reads a file of up to 128K once.  FC /B compares four bytes at a time
+where they are equal, and FC's text compare keeps its lines in a ring
+instead of moving them all for every difference.  MOUNT /U packs a
+.IMZ without a third copy of the image in memory.  mul32 and div64
+(CMD\LIB\rt64.c) are one and two instructions, and div64 is right for
+any divisor, not only up to 65,536 (no caller used a larger one).
+  - DEBUG read the bytes past offset FFFFh of a segment from the next
+64K instead of from offset 0: U and R showed the wrong instruction for
+one that started near FFFFh, and an .EXE relocation at FFFFh got a
+wrong value.  It wraps now, as the CPU and DEBUG's own writes do.
+  DELIVERED: CHKDSK.EXE 24,252 -> 24,352, DEBUG.EXE 41,363 -> 41,931,
+DEFRAG.EXE 66,669 -> 68,057, DOSSHELL.EXE 105,995 -> 106,211,
+EDIT.EXE 66,696 -> 66,844, FC.EXE 7,899 -> 7,983, HELP.EXE 41,381 ->
+41,525, LABEL.EXE 11,581 -> 11,565, MOUNT.EXE 21,688 -> 21,804,
+PMD.EXE 76,869 -> 77,017, SCANDISK.EXE 86,961 -> 87,357.
+Tested in DOSBox-X at a fixed 60,000 cycles, reference against new,
+on volumes filled by PM-DOS's own COPY, TYPE >> and DEL: a 500 MB
+FAT32 drive of 1,007,285 clusters, a 120 MB FAT16 drive and a
+diskette.  On the FAT32 drive: CHKDSK /F 8.3 s -> 5.0 s, SCANDISK
+16.5 s -> 10.4 s, SCANDISK /G 15.2 s -> 9.0 s, DEFRAG /F 121.1 s ->
+87.0 s; on FAT16 DEFRAG /F 53.3 s -> 41.1 s.  Reports, logs, screen
+dumps, /G pictures and the volumes afterwards the same, but for
+DEFRAG's elapsed time on the screen.  DEBUG F/C/S script 3.7 s ->
+0.7 s, FC's 41 compares 16.6 s -> 10.4 s, output the same.
+
+FASTER NETWORK, SMB, TLS AND X87EMU; SMBSRV LISTS RIGHT WHILE DELETING
+(2026-12-14; C:\Temp\pmdos-c-apply\EFFNT.TXT; the C review's
+efficiency round E1: the NIC, STACK, SMB and CRYPTO findings)
+  - The card drivers, TCPIP.SYS, NETBEUI.SYS, SMBFS.SYS and the network
+programs each had their own memcpy and memset, a loop over bytes.  All
+of them are REP MOVSD and REP STOSD now, from one new header,
+INC\BLKMOVE.H.  TCPIP.SYS moves data into and out of its rings in at
+most two block moves.  At a 486's pace a 5.5 MB copy to an SMB1 share
+takes 4.4 s (22.5 before) and back 8.6 s (30.8); WGET of a 6.8 MB file
+over http 11.3 s (31.8).  NE2000 cards gain the most.
+  - SMB2 writes go 16K a round trip (3,968 bytes before) and a 32K read
+takes one; the sizes the server gives are kept.  A name lookup is
+three round trips, not four.  RD and REN walk the path at the server
+only when some drive stands in a directory that deep.
+  - TLS: the Montgomery multiply, SHA-384/512, SHA-256 and AES are
+built on the processor's own instructions; an ECDSA check does both
+multiplies in one pass; each handshake message is hashed once.  At a
+486's pace a handshake with example.com takes 8.2 s (15.6, and no
+page came back); SMB 3.1.1 signing is 4.5 times faster, and a
+5.5 MB copy to a Windows share takes 39 s (134).
+  - The first connection to a machine on the same network no longer
+waits a second for the ARP answer.
+  - On a LAN Manager server one name is asked for by name, not by
+listing the whole directory.
+  - X87EMU.SYS reads instructions straight from memory, shifts and
+subtracts with the processor's own instructions, and works out only
+the sine or cosine series an instruction needs.  Results are bit for
+bit the same.
+  - SMBSRV.EXE keeps a listing open between a client's requests, so a
+client that deletes as it lists no longer has names skipped: WfW's
+DELTREE of a 1,000-file directory left 498 files.  It keeps eight
+SEARCH listings and each one's last answer, so DELTREE of a tree
+through WfW removes all of it.  Listings are built where they are sent.
+  DELIVERED: 29 files in BIN, mostly a few hundred bytes larger with
+the block moves in line: TCPIP.SYS 88,140 -> 87,876, SMBFS.SYS
+73,680 -> 74,272, SMBSRV.EXE 23,261 -> 24,389, WGET.EXE 61,350 ->
+60,854, X87EMU.SYS 20,667 -> 20,934, TESTS\SMBTEST.EXE 82,660 ->
+95,808; the card drivers 112 to 224 bytes each.
+Tested: QEMU with nine cards and at a 486's pace (-icount 6): copies
+over SMB1 and SMB2 both ways byte for byte, WGET downloads with the
+host's MD5s, handshakes to three sites; the crypto against known
+answers on the host (10,472 lines the same); X87TEST the same; WfW
+3.11 in DOSBox-X against SMBSRV, on the host and in PM-DOS on QEMU.
+The three rounds above, built together: every BIN file the same as
+the test build of the round that changed it, and the rest unchanged.
+RUNTESTS -All -Update then -All: 134 x 7 matched both times;
+re-recorded RMTEST on all seven rows ("36h free" 68ED -> 68DA, the 19
+clusters the BIN files grew).  NLSTESTS: 9 rows matched.  Screens of
+EDIT, HELP, PMD and DOSSHELL in QEMU, before the round and after: all
+14 the same.  VM: HD16.IMG (the 42 files put in place, boot check
+clean), HD32.IMG, PMDOS.IMG, PMDOS2.IMG and PMDOS3.IMG; the old ones
+kept as .bak-20261214-1604.

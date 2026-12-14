@@ -394,55 +394,25 @@ static int blend_chan( int mode, int dst, int src )
 {
     switch ( mode ) {
     case BM_MULTIPLY:
-        return (dst * src + 127) / 255;
+        return DIV255R( dst * src );
     case BM_DARKEN:
         return dst < src ? dst : src;
     case BM_SCREEN:
-        return dst + src - (dst * src + 127) / 255;
+        return dst + src - DIV255R( dst * src );
     case BM_LIGHTEN:
         return dst > src ? dst : src;
     }
     return src;
 }
 
-/* "count" pixels of color at (x0, ypos): bgr is 3 bytes each; alpha a
-   byte each, or NULL for all opaque.  For images and shadings. */
-void paint_pixels( CANVAS *cv, const CLIP *clip, int ypos, int x0, int count, const uint8_t *bgr,
-                   const uint8_t *alpha, int blend )
+/* The pixels of paint_pixels and paint_column, clipped already: "count"
+   of them from dst, "step" bytes apart (along a row or down a column). */
+static void put_pixels( const CANVAS *cv, uint8_t *dst, unsigned int step, int count, const uint8_t *bgr,
+                        const uint8_t *alpha, int blend )
 {
-    uint8_t *dst;
-    int skip, index, level, red, green, blue, grey;
+    int index, level, red, green, blue, grey;
 
-    if ( ypos < clip->y0 || ypos >= clip->y1 ) {
-        return;
-    }
-    if ( x0 < clip->x0 ) {
-        skip = clip->x0 - x0;
-        bgr += skip * 3;
-        if ( alpha ) {
-            alpha += skip;
-        }
-        count -= skip;
-        x0 = clip->x0;
-    }
-    if ( x0 + count > clip->x1 ) {
-        count = clip->x1 - x0;
-    }
-    if ( count <= 0 ) {
-        return;
-    }
-    if ( clip->mask ) {
-        work_need( (unsigned int)count );
-        if ( alpha ) {
-            mem_cpy( work_cov, alpha, (uint32_t)count );
-        } else {
-            mem_set( work_cov, 255, (uint32_t)count );
-        }
-        mask_row( clip->mask, ypos, x0, x0 + count, work_cov );
-        alpha = work_cov;
-    }
-    dst = cv->pix + (uint32_t)ypos * cv->stride + (uint32_t)x0 * (uint32_t)cv->bpp;
-    for ( index = 0; index < count; index++, bgr += 3, dst += cv->bpp ) {
+    for ( index = 0; index < count; index++, bgr += 3, dst += step ) {
         level = alpha ? alpha[index] : 255;
         if ( level == 0 ) {
             continue;
@@ -473,6 +443,87 @@ void paint_pixels( CANVAS *cv, const CLIP *clip, int ypos, int x0, int count, co
             }
         }
     }
+}
+
+/* "count" pixels of color at (x0, ypos): bgr is 3 bytes each; alpha a
+   byte each, or NULL for all opaque.  For images and shadings. */
+void paint_pixels( CANVAS *cv, const CLIP *clip, int ypos, int x0, int count, const uint8_t *bgr,
+                   const uint8_t *alpha, int blend )
+{
+    int skip;
+
+    if ( ypos < clip->y0 || ypos >= clip->y1 ) {
+        return;
+    }
+    if ( x0 < clip->x0 ) {
+        skip = clip->x0 - x0;
+        bgr += skip * 3;
+        if ( alpha ) {
+            alpha += skip;
+        }
+        count -= skip;
+        x0 = clip->x0;
+    }
+    if ( x0 + count > clip->x1 ) {
+        count = clip->x1 - x0;
+    }
+    if ( count <= 0 ) {
+        return;
+    }
+    if ( clip->mask ) {
+        work_need( (unsigned int)count );
+        if ( alpha ) {
+            mem_cpy( work_cov, alpha, (uint32_t)count );
+        } else {
+            mem_set( work_cov, 255, (uint32_t)count );
+        }
+        mask_row( clip->mask, ypos, x0, x0 + count, work_cov );
+        alpha = work_cov;
+    }
+    put_pixels( cv, cv->pix + (uint32_t)ypos * cv->stride + (uint32_t)x0 * (uint32_t)cv->bpp, (unsigned int)cv->bpp,
+                count, bgr, alpha, blend );
+}
+
+/* "count" pixels of color down from (xpos, ypos): an image on its side.
+   The pixels are the ones paint_pixels would paint given them one at a
+   time, without a call, the clip tests and an address for each. */
+void paint_column( CANVAS *cv, const CLIP *clip, int xpos, int ypos, int count, const uint8_t *bgr,
+                   const uint8_t *alpha, int blend )
+{
+    int skip, index;
+
+    if ( xpos < clip->x0 || xpos >= clip->x1 ) {
+        return;
+    }
+    if ( ypos < clip->y0 ) {
+        skip = clip->y0 - ypos;
+        bgr += skip * 3;
+        if ( alpha ) {
+            alpha += skip;
+        }
+        count -= skip;
+        ypos = clip->y0;
+    }
+    if ( ypos + count > clip->y1 ) {
+        count = clip->y1 - ypos;
+    }
+    if ( count <= 0 ) {
+        return;
+    }
+    if ( clip->mask ) {
+        work_need( (unsigned int)count );
+        if ( alpha ) {
+            mem_cpy( work_cov, alpha, (uint32_t)count );
+        } else {
+            mem_set( work_cov, 255, (uint32_t)count );
+        }
+        for ( index = 0; index < count; index++ ) {
+            mask_row( clip->mask, ypos + index, xpos, xpos + 1, work_cov + index );
+        }
+        alpha = work_cov;
+    }
+    put_pixels( cv, cv->pix + (uint32_t)ypos * cv->stride + (uint32_t)xpos * (uint32_t)cv->bpp, cv->stride,
+                count, bgr, alpha, blend );
 }
 
 /* A row of a shape: "cov" is its coverage from x0 to x1, or NULL for
@@ -525,7 +576,7 @@ void paint_row( CANVAS *cv, const CLIP *clip, const PAINT *paint, int ypos, int 
                 cov = work_cov;
             }
             for ( index = 0; index < count; index++ ) {
-                work_cov[index] = (uint8_t)((work_cov[index] * alpha + 127) / 255);
+                work_cov[index] = (uint8_t)DIV255R( work_cov[index] * alpha );
             }
         }
         /* the mask has been applied: paint_pixels gets a clip without one */
@@ -551,7 +602,7 @@ void paint_row( CANVAS *cv, const CLIP *clip, const PAINT *paint, int ypos, int 
                 continue;
             }
             if ( alpha != 255 ) {
-                level = (level * alpha + 127) / 255;
+                level = DIV255R( level * alpha );
             }
             if ( paint->blend ) {
                 red = blend_chan( paint->blend, dst[0], grey );
@@ -564,13 +615,38 @@ void paint_row( CANVAS *cv, const CLIP *clip, const PAINT *paint, int ypos, int 
         }
         return;
     }
+    if ( alpha == 255 && paint->blend == BM_NORMAL ) {
+        /* opaque and normal, as nearly every fill and stroke is: the loop
+           below without the tests that cannot change along the row */
+        if ( cov == NULL ) {
+            for ( index = 0; index < count; index++, dst += 3 ) {
+                dst[0] = (uint8_t)blue;
+                dst[1] = (uint8_t)green;
+                dst[2] = (uint8_t)red;
+            }
+            return;
+        }
+        for ( index = 0; index < count; index++, dst += 3 ) {
+            level = cov[index];
+            if ( level == 255 ) {
+                dst[0] = (uint8_t)blue;
+                dst[1] = (uint8_t)green;
+                dst[2] = (uint8_t)red;
+            } else if ( level != 0 ) {
+                dst[0] = (uint8_t)(dst[0] + (((blue - dst[0]) * level + 128) >> 8));
+                dst[1] = (uint8_t)(dst[1] + (((green - dst[1]) * level + 128) >> 8));
+                dst[2] = (uint8_t)(dst[2] + (((red - dst[2]) * level + 128) >> 8));
+            }
+        }
+        return;
+    }
     for ( index = 0; index < count; index++, dst += 3 ) {
         level = cov ? cov[index] : 255;
         if ( level == 0 ) {
             continue;
         }
         if ( alpha != 255 ) {
-            level = (level * alpha + 127) / 255;
+            level = DIV255R( level * alpha );
         }
         if ( paint->blend ) {
             dst[0] = (uint8_t)(dst[0] + (((blend_chan( paint->blend, dst[0], blue ) - dst[0]) * level + 128) >> 8));
@@ -785,7 +861,7 @@ void mask_row( const MASK *mask, int ypos, int x0, int x1, uint8_t *cov )
                 mem_set( cov + (from - x0), 0, (uint32_t)(upto - from) );
             } else {
                 for ( ; from < upto; from++ ) {
-                    cov[from - x0] = (uint8_t)((cov[from - x0] * level + 127) / 255);
+                    cov[from - x0] = (uint8_t)DIV255R( cov[from - x0] * level );
                 }
             }
         }

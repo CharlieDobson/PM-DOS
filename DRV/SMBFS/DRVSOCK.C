@@ -18,6 +18,7 @@
 #include "socket.h"
 #include "netbios.h"
 #include "drvsock.h"
+#include "blkmove.h"
 
 /* ---- the clock: the 18.2 Hz tick, and milliseconds turned into ticks -- */
 
@@ -52,17 +53,16 @@ static uint32_t sk( uint32_t fn, void *buf, uint32_t len, int *err )
     return answer;
 }
 
+/* a doubleword at a time (INC\BLKMOVE.H): every byte an SMB message
+   carries passes through copy() once */
 static void zero( void *to, unsigned int len )
 {
-    uint8_t *dst = (uint8_t *)to;
-    while ( len-- ) *dst++ = 0;
+    blk_zero( to, len );
 }
 
 static void copy( void *to, const void *from, unsigned int len )
 {
-    uint8_t *dst = (uint8_t *)to;
-    const uint8_t *src = (const uint8_t *)from;
-    while ( len-- ) *dst++ = *src++;
+    blk_copy( to, from, len );
 }
 
 /* ---- the interface ---- */

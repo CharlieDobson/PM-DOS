@@ -530,15 +530,25 @@ int gfx_box_arms( int ch )
     return 0;
 }
 
+/* four pixels of a character from four bits of its font: FFh in the
+   byte of each pixel whose bit is set, the high bit's pixel first */
+static const uint32_t nib_mask[16] = {
+    0x00000000ul, 0xFF000000ul, 0x00FF0000ul, 0xFFFF0000ul,
+    0x0000FF00ul, 0xFF00FF00ul, 0x00FFFF00ul, 0xFFFFFF00ul,
+    0x000000FFul, 0xFF0000FFul, 0x00FF00FFul, 0xFFFF00FFul,
+    0x0000FFFFul, 0xFF00FFFFul, 0x00FFFFFFul, 0xFFFFFFFFul
+};
+
 void gfx_paint_char( GFXCELL blk, int ch, int fg, int bg, int under )
 {
     int line, px, bits, arms = gfx_box_arms( ch ), mid = gfx_cell_h / 2;
+    uint32_t fgw = (uint8_t)fg * 0x01010101ul, bgw = (uint8_t)bg * 0x01010101ul, mask;
+    const uint8_t *glyph = gfx_font + ch * gfx_cell_h;
 
     for ( line = 0; line < gfx_cell_h; line++ ) {
         if ( arms ) {
-            for ( px = 0; px < 8; px++ ) {
-                blk[line][px] = (uint8_t)bg;
-            }
+            WR32( blk[line], bgw );
+            WR32( blk[line] + 4, bgw );
             if ( (line <= mid && (arms & 1)) || (line >= mid && (arms & 2)) ) {
                 blk[line][3] = (uint8_t)fg;
             }
@@ -551,13 +561,14 @@ void gfx_paint_char( GFXCELL blk, int ch, int fg, int bg, int under )
             }
             continue;
         }
-        bits = gfx_font[ch * gfx_cell_h + line];
+        bits = glyph[line];
         if ( under && line == gfx_cell_h - 2 ) {
             bits = 0xFF;
         }
-        for ( px = 0; px < 8; px++ ) {
-            blk[line][px] = (uint8_t)((bits & (0x80 >> px)) ? fg : bg);
-        }
+        mask = nib_mask[bits >> 4];
+        WR32( blk[line], (fgw & mask) | (bgw & ~mask) );
+        mask = nib_mask[bits & 0x0F];
+        WR32( blk[line] + 4, (fgw & mask) | (bgw & ~mask) );
     }
 }
 
@@ -583,9 +594,11 @@ void gfx_paint_bar( GFXCELL blk, int data, int fg, int bg, int left, int right )
 void gfx_put_cell( int row, int col, GFXCELL blk )
 {
     int left = col * 8, top = row * gfx_cell_h, line;
+    uint8_t *dst = gfx_pic + (unsigned int)top * GFX_W + left;
 
-    for ( line = 0; line < gfx_cell_h; line++ ) {
-        mem_cpy( gfx_pic + (unsigned int)(top + line) * GFX_W + left, blk[line], 8 );
+    for ( line = 0; line < gfx_cell_h; line++, dst += GFX_W ) {
+        WR32( dst, RD32( blk[line] ) );
+        WR32( dst + 4, RD32( blk[line] + 4 ) );
     }
     gfx_mark( left, top, left + 7, top + gfx_cell_h - 1 );
 }

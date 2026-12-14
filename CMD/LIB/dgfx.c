@@ -79,6 +79,7 @@ typedef struct {
     uint8_t  dac[256][4];       /* blue, green, red, 0: six bits each */
     uint16_t vmodes[112];
     uint8_t  info[256];
+    uint8_t  cube_step[256];    /* a part's nearest step of the 6x6x6 cube */
 } TABLES;
 
 int gfx_width, gfx_height;
@@ -99,6 +100,7 @@ static uint8_t  *planes;        /* changed lines as four planes */
 static uint8_t  *linebuf;       /* a line with the pointer on it */
 static uint8_t  *hibuf;         /* a line as the screen's pixels */
 static uint16_t *dirty_lo, *dirty_hi;   /* a line's changed pixels: lo > hi for none */
+static int       dirty_top, dirty_bottom = -1;    /* the lines with a change: top > bottom for none */
 static int have_font, tried_font;
 
 static int clip_x0, clip_y0, clip_x1, clip_y1;
@@ -109,6 +111,9 @@ static int cur_row, cur_col, cur_kind = CUR_HIDE, cur_color;
 static int car_x, car_y, car_h, car_on;
 
 static uint32_t c2p_tab[16];
+static uint32_t nib_mask[16];   /* four bits of a glyph row as four bytes of FFh or 0 */
+static int      vga_level[4];   /* the four values the sixteen's parts take */
+static uint8_t  vga_step[16][3];        /* ...which of them each one has */
 
 static const uint8_t vga16[16][3] = {   /* red, green, blue: six bits */
     {  0,  0,  0 }, {  0,  0, 42 }, {  0, 42,  0 }, {  0, 42, 42 },
@@ -193,7 +198,7 @@ static const POINTER pointers[3] = {
 
 static int tables_ready( void )
 {
-    int color, level, red, green, blue;
+    int color, level, part, red, green, blue;
 
     if ( tab != NULL ) {
         return 1;
@@ -233,7 +238,22 @@ static int tables_ready( void )
             if ( color & (1 << level) ) {
                 c2p_tab[color] |= 0x80UL << (8 * level);
             }
+            if ( color & (8 >> level) ) {
+                nib_mask[color] |= 0xFFUL << (8 * level);  /* the first pixel is the low byte */
+            }
         }
+    }
+    /* each part of the sixteen is 0, 21, 42 or 63 in six bits */
+    for ( level = 0; level < 4; level++ ) {
+        vga_level[level] = (level * 21) << 2 | (level * 21) >> 4;
+    }
+    for ( color = 0; color < 16; color++ ) {
+        for ( part = 0; part < 3; part++ ) {
+            vga_step[color][part] = (uint8_t)(vga16[color][part] / 21);
+        }
+    }
+    for ( level = 0; level < 256; level++ ) {
+        tab->cube_step[level] = (uint8_t)((level + 25) / 51);
     }
     return 1;
 }
@@ -251,18 +271,25 @@ static unsigned int distance( uint32_t rgb, int red, int green, int blue )
 
 /* The nearest of the sixteen, and on a 256-color screen the nearer
    still of the cube's and the grey ramp's.  One of the sixteen wins a
-   tie, so that black, white and the VGA's own colors are themselves. */
+   tie, so that black, white and the VGA's own colors are themselves.
+   The sixteen's parts take four values, so the twelve squares are
+   made once and each color's distance is three of them added. */
 int gfx_rgb( uint32_t rgb )
 {
     int red = (int)((rgb >> 16) & 0xFF), green = (int)((rgb >> 8) & 0xFF), blue = (int)(rgb & 0xFF);
     int color, best = 0, index, level;
-    unsigned int err, least = 0xFFFFFFFFUL;
+    unsigned int err, least = 0xFFFFFFFFUL, red_sq[4], green_sq[4], blue_sq[4];
 
     if ( tab == NULL ) {
         return 0;
     }
+    for ( level = 0; level < 4; level++ ) {
+        red_sq[level] = sq( red - vga_level[level] );
+        green_sq[level] = sq( green - vga_level[level] );
+        blue_sq[level] = sq( blue - vga_level[level] );
+    }
     for ( color = 0; color < 16; color++ ) {
-        err = distance( tab->rgb[color], red, green, blue );
+        err = red_sq[vga_step[color][0]] + green_sq[vga_step[color][1]] + blue_sq[vga_step[color][2]];
         if ( err < least ) {
             least = err;
             best = color;
@@ -271,7 +298,7 @@ int gfx_rgb( uint32_t rgb )
     if ( gfx_colors != 256 || least == 0 ) {
         return best;
     }
-    index = 16 + ((red + 25) / 51) * 36 + ((green + 25) / 51) * 6 + (blue + 25) / 51;
+    index = 16 + tab->cube_step[red] * 36 + tab->cube_step[green] * 6 + tab->cube_step[blue];
     err = distance( tab->rgb[index], red, green, blue );
     if ( err < least ) {
         least = err;
@@ -544,8 +571,14 @@ static void mark( int x0, int y0, int x1, int y1 )
     if ( y1 > gh - 1 ) {
         y1 = gh - 1;
     }
-    if ( x0 > x1 ) {
+    if ( x0 > x1 || y0 > y1 ) {
         return;
+    }
+    if ( y0 < dirty_top ) {
+        dirty_top = y0;
+    }
+    if ( y1 > dirty_bottom ) {
+        dirty_bottom = y1;
     }
     for ( line = y0; line <= y1; line++ ) {
         if ( dirty_lo[line] > dirty_hi[line] ) {
@@ -575,6 +608,8 @@ static void clean_all( void )
         dirty_lo[line] = 1;
         dirty_hi[line] = 0;
     }
+    dirty_top = gh;
+    dirty_bottom = -1;
 }
 
 /* the strip below the last line of cells, which no cell covers */
@@ -603,6 +638,8 @@ static void free_picture( void )
     xfree( dirty_hi );
     pic = planes = linebuf = hibuf = NULL;
     dirty_lo = dirty_hi = NULL;
+    dirty_top = 0;
+    dirty_bottom = -1;
     gfx_width = gfx_height = 0;
     gw = gh = grows = gcols = 0;
     ptr_on = 0;
@@ -756,6 +793,8 @@ void gfx_cell( int row, int col, CELL cell )
     int x = col * CELL_W, y = row * CELL_H, line, px, bits, arms, mid = CELL_H / 2;
     int ch = (int)(cell & 0xFF), fg = (int)((cell >> 8) & 0x0F), bg = (int)((cell >> 12) & 0x0F);
     int near_edge, far_edge;
+    uint32_t fg4, bg4, mask;
+    const uint8_t *glyph;
     uint8_t *dst;
 
     if ( pic == NULL || row < 0 || row >= grows || col < 0 || col >= gcols ) {
@@ -773,6 +812,28 @@ void gfx_cell( int row, int col, CELL cell )
         near_edge = 8;
         far_edge = 15;
     }
+    if ( !arms ) {
+        /* a row of the glyph is two stores of four pixels, each half of
+           its bits choosing the text color or the paper for each byte */
+        fg4 = (uint32_t)fg * 0x01010101UL;
+        bg4 = (uint32_t)bg * 0x01010101UL;
+        glyph = tab->font + ch * 16;
+        dst = pic + (unsigned int)y * gw + x;
+        for ( line = 0; line < CELL_H; line++, dst += gw ) {
+            bits = glyph[line];
+            if ( (cell & CELLF_UNDER) && line == CELL_H - 2 ) {
+                bits = 0xFF;
+            }
+            mask = nib_mask[bits >> 4];
+            ((uint32_t *)dst)[0] = (fg4 & mask) | (bg4 & ~mask);
+            mask = nib_mask[bits & 15];
+            ((uint32_t *)dst)[1] = (fg4 & mask) | (bg4 & ~mask);
+        }
+    }
+    if ( !arms && !(cell & (CELLF_TOP | CELLF_BOTTOM | CELLF_LEFT | CELLF_RIGHT)) ) {
+        mark( x, y, x + 7, y + CELL_H - 1 );
+        return;
+    }
     for ( line = 0; line < CELL_H; line++ ) {
         dst = pic + (unsigned int)(y + line) * gw + x;
         if ( arms ) {
@@ -788,14 +849,6 @@ void gfx_cell( int row, int col, CELL cell )
                         dst[px] = (uint8_t)fg;
                     }
                 }
-            }
-        } else {
-            bits = tab->font[ch * 16 + line];
-            if ( (cell & CELLF_UNDER) && line == CELL_H - 2 ) {
-                bits = 0xFF;
-            }
-            for ( px = 0; px < 8; px++ ) {
-                dst[px] = (bits & (0x80 >> px)) ? (uint8_t)fg : (uint8_t)bg;
             }
         }
         /* the bottom and the right over the top and the left, where
@@ -1066,10 +1119,10 @@ void gfx_cover_cut( int level )
 void gfx_cover( int x, int y, int w, int h, const uint8_t *cov, int stride, int fg, int bg )
 {
     static int ramp_fg = -1, ramp_bg = -1, ramp_colors;
-    static uint8_t ramp[17];
-    int x0 = x, y0 = y, x1 = x + w - 1, y1 = y + h - 1, line, at, level;
+    static uint8_t ramp[17], shade[256];
+    int x0 = x, y0 = y, x1 = x + w - 1, y1 = y + h - 1, line, at, level, count;
     const uint8_t *src;
-    uint8_t *dst;
+    uint8_t *dst, ink, paper;
 
     if ( w <= 0 || h <= 0 || cov == NULL || !cut( &x0, &y0, &x1, &y1 ) ) {
         return;
@@ -1078,34 +1131,49 @@ void gfx_cover( int x, int y, int w, int h, const uint8_t *cov, int stride, int 
     if ( gfx_colors == 256 && bg >= 0
          && (fg != ramp_fg || bg != ramp_bg || ramp_colors != gfx_colors) ) {
         /* the sixteen steps from the background to the foreground,
-           kept for the next run of the same text */
+           kept for the next run of the same text - and the step of
+           each of the 256 coverages, so that a pixel is one look */
         for ( level = 0; level <= 16; level++ ) {
             ramp[level] = (uint8_t)mix( tab->rgb[bg & 0xFF], tab->rgb[fg], level );
         }
         ramp[0] = (uint8_t)bg;
         ramp[16] = (uint8_t)fg;
+        for ( level = 0; level < 256; level++ ) {
+            shade[level] = ramp[(level * 16 + 127) / 255];
+        }
         ramp_fg = fg;
         ramp_bg = bg;
         ramp_colors = gfx_colors;
     }
+    ink = (uint8_t)fg;
+    paper = (uint8_t)bg;
+    count = x1 - x0 + 1;
     for ( line = y0; line <= y1; line++ ) {
         src = cov + (long)(line - y) * stride + (x0 - x);
         dst = pic + (unsigned int)line * gw + x0;
-        for ( at = x0; at <= x1; at++, src++, dst++ ) {
-            if ( gfx_colors != 256 ) {
-                if ( *src >= cover_cut ) {
-                    *dst = (uint8_t)fg;
-                } else if ( bg >= 0 ) {
-                    *dst = (uint8_t)bg;
+        if ( gfx_colors != 256 ) {
+            if ( bg >= 0 ) {
+                for ( at = 0; at < count; at++ ) {
+                    dst[at] = src[at] >= cover_cut ? ink : paper;
                 }
-            } else if ( bg >= 0 ) {
-                *dst = ramp[(*src * 16 + 127) / 255];
             } else {
-                level = (*src * 16 + 127) / 255;
+                for ( at = 0; at < count; at++ ) {
+                    if ( src[at] >= cover_cut ) {
+                        dst[at] = ink;
+                    }
+                }
+            }
+        } else if ( bg >= 0 ) {
+            for ( at = 0; at < count; at++ ) {
+                dst[at] = shade[src[at]];
+            }
+        } else {
+            for ( at = 0; at < count; at++ ) {
+                level = (src[at] * 16 + 127) / 255;
                 if ( level == 16 ) {
-                    *dst = (uint8_t)fg;
+                    dst[at] = ink;
                 } else if ( level > 0 ) {
-                    *dst = (uint8_t)mix( tab->rgb[*dst], tab->rgb[fg], level );
+                    dst[at] = (uint8_t)mix( tab->rgb[dst[at]], tab->rgb[fg], level );
                 }
             }
         }
@@ -1123,8 +1191,14 @@ void gfx_invert( int x, int y, int w, int h )
     }
     for ( line = y0; line <= y1; line++ ) {
         dst = pic + (unsigned int)line * gw + x0;
-        for ( at = x0; at <= x1; at++, dst++ ) {
-            *dst = gfx_colors == 256 ? tab->opposite[*dst] : (uint8_t)((*dst & 15) ^ 15);
+        if ( gfx_colors == 256 ) {
+            for ( at = x0; at <= x1; at++, dst++ ) {
+                *dst = tab->opposite[*dst];
+            }
+        } else {
+            for ( at = x0; at <= x1; at++, dst++ ) {
+                *dst = (uint8_t)((*dst & 15) ^ 15);
+            }
         }
     }
     mark( x0, y0, x1, y1 );
@@ -1348,13 +1422,18 @@ static void flush_high( int line, int lo, int hi )
 
 void gfx_flush( void )
 {
-    int line, first, lo, hi;
+    int line, first, last, lo, hi;
 
     if ( pic == NULL || mode_set == NO_MODE ) {
         return;
     }
+    /* only the lines mark has seen changed are looked at */
+    first = dirty_top;
+    last = dirty_bottom;
+    dirty_top = gh;
+    dirty_bottom = -1;
     if ( !planar ) {
-        for ( line = 0; line < gh; line++ ) {
+        for ( line = first; line <= last; line++ ) {
             lo = dirty_lo[line];
             hi = dirty_hi[line];
             if ( lo > hi ) {
@@ -1371,8 +1450,8 @@ void gfx_flush( void )
         }
         return;
     }
-    line = 0;
-    while ( line < gh ) {
+    line = first;
+    while ( line <= last ) {
         if ( dirty_lo[line] > dirty_hi[line] ) {
             line++;
             continue;

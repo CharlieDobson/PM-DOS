@@ -39,6 +39,12 @@ uint32_t      per_block = 1;
 
 static unsigned int node_cap, dir_cap;
 
+/* the blocks of the map whose counts changed since map_changed() was
+   last asked: every one, or changed_lo to changed_hi (none when lo is
+   past hi) */
+static int          changed_all = 1;
+static unsigned int changed_lo = ~0u, changed_hi;
+
 /* ------------------------------------------------------------------ */
 /* the tables                                                          */
 /* ------------------------------------------------------------------ */
@@ -97,6 +103,7 @@ void tree_free( void )
     nodes = NULL;
     own = prev = NULL;
     blocks = NULL;
+    changed_all = 1;
     ndirs = dir_cap = nnodes = node_cap = nblocks = 0;
     per_block = 1;
     mem_set( &dst, 0, sizeof( dst ) );
@@ -302,6 +309,8 @@ int tree_read( void )
     node_new();                             /* N_NONE: nobody */
     node_new();                             /* N_ROOT */
     nodes[N_ROOT].flags = NF_DIR | NF_FIXED;
+    node_new();                             /* N_BAD */
+    nodes[N_BAD].flags = NF_FIXED;
     dir_new( N_ROOT );
     fe_reading( NULL );
     if ( vol.fattype == 32 ) {
@@ -335,9 +344,14 @@ int tree_read( void )
         }
     }
 
+    /* the clusters marked bad are N_BAD's - only now, so that a chain
+       that runs into one has found nobody's cluster - and so a cluster
+       nobody has is free once there are no lost ones (OPTIM.C) */
     for ( clus = 2; clus <= vol.maxclus; clus++ ) {
         val = fat_get( clus );
-        if ( val != 0 && val != vol.bad_val && own[clus] == N_NONE ) {
+        if ( val == vol.bad_val ) {
+            own[clus] = N_BAD;
+        } else if ( val != 0 && own[clus] == N_NONE ) {
             dst.lost++;
         }
     }
@@ -380,7 +394,7 @@ void tree_stats( void )
             dst.gaps++;
         }
     }
-    for ( node = N_ROOT + 1; node < nnodes; node++ ) {
+    for ( node = N_BAD + 1; node < nnodes; node++ ) {
         nodes[node].flags &= ~NF_FRAG;
         if ( nodes[node].nclus < 2 || !CLUS_OK( nodes[node].first ) ) {
             continue;
@@ -411,7 +425,7 @@ int tree_percent( void )
 {
     unsigned int node, items = 0;
 
-    for ( node = N_ROOT + 1; node < nnodes; node++ ) {
+    for ( node = N_BAD + 1; node < nnodes; node++ ) {
         if ( nodes[node].nclus && !(nodes[node].flags & NF_FIXED) ) {
             items++;
         }
@@ -457,6 +471,7 @@ void map_build( unsigned int cells )
     }
     nblocks = vol.nclus / per_block + (vol.nclus % per_block ? 1 : 0);
     blocks = (BLOCK *)xzalloc( (nblocks ? nblocks : 1) * sizeof( BLOCK ) );
+    changed_all = 1;
     for ( clus = 2; clus <= vol.maxclus; clus++ ) {
         val = fat_get( clus );
         blk = BLOCK_OF( clus );
@@ -477,11 +492,19 @@ void map_build( unsigned int cells )
 void map_count( uint32_t clus, int used, int fixed, int done )
 {
     BLOCK *blk;
+    unsigned int index;
 
     if ( blocks == NULL || !CLUS_OK( clus ) ) {
         return;
     }
-    blk = &blocks[BLOCK_OF( clus )];
+    index = BLOCK_OF( clus );
+    if ( index < changed_lo ) {
+        changed_lo = index;
+    }
+    if ( index > changed_hi ) {
+        changed_hi = index;
+    }
+    blk = &blocks[index];
     blk->used += (uint32_t)used;
     blk->fixed += (uint32_t)fixed;
     blk->done += (uint32_t)done;
@@ -499,4 +522,17 @@ void tree_unplace( void )
     for ( index = 0; index < nblocks; index++ ) {
         blocks[index].done = 0;
     }
+    changed_all = 1;
+}
+
+int map_changed( unsigned int *lo, unsigned int *hi )
+{
+    int what = changed_all ? MAP_ALL : changed_lo <= changed_hi ? MAP_SOME : MAP_NONE;
+
+    *lo = changed_lo;
+    *hi = changed_hi;
+    changed_all = 0;
+    changed_lo = ~0u;
+    changed_hi = 0;
+    return what;
 }

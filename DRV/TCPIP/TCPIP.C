@@ -36,6 +36,7 @@
 #include "socket.h"
 #include "tlshs.h"            /* kernel-side TLS: the vendored NSTLS core */
 #include "x509.h"             /* ...and its reasons a certificate is refused */
+#include "blkmove.h"         /* blk_copy, blk_zero: a doubleword at a time */
 
 /* TCPSVC.ASM: the two kernel services NDSTART.ASM does not bridge */
 int __cdecl nds_readfile( const char *path, void *buf, uint32_t room, uint32_t *got, uint32_t *size );
@@ -165,6 +166,7 @@ typedef struct {
     unsigned int rto;           /* the retransmit timeout, in ticks */
     uint32_t rto_at;            /* when to retransmit next (0: no timer) */
     uint8_t  retries;
+    uint8_t  arp_wait;          /* the SYN waited on ARP: rto_at is that retry */
     uint32_t wait_at;           /* TIME_WAIT / handshake give-up deadline */
 
     /* a listening socket keeps the port; children carry the connection */
@@ -341,15 +343,12 @@ static struct {
 
 static void mem_copy( void *to, const void *from, unsigned int len )
 {
-    uint8_t *dst = (uint8_t *)to;
-    const uint8_t *src = (const uint8_t *)from;
-    while ( len-- ) *dst++ = *src++;
+    blk_copy( to, from, len );
 }
 
 static void mem_zero( void *to, unsigned int len )
 {
-    uint8_t *dst = (uint8_t *)to;
-    while ( len-- ) *dst++ = 0;
+    blk_zero( to, len );
 }
 
 /* the foreign-frame ring (declared up by rx_frame): hold a frame the stack
@@ -2113,12 +2112,40 @@ static void res_timeout( uint32_t now )
 static unsigned int rx_free( SOCKET *s )  { return RXCAP - s->rxlen; }
 static unsigned int tx_free( SOCKET *s )  { return TXCAP - s->txlen; }
 
+/* A RING of CAP bytes, COUNT of them put in from SRC at AT bytes past
+   the ring's start, or taken out to DST: at most two block moves, to
+   the ring's end and on from its start.  AT may be a start plus a
+   length (under two rings); COUNT is never more than one ring */
+static void ring_put( uint8_t *ring, unsigned int cap, unsigned int at,
+                      const uint8_t *src, unsigned int count )
+{
+    unsigned int first;
+
+    at %= cap;
+    first = cap - at;
+    if ( first > count ) first = count;
+    blk_copy( ring + at, src, first );
+    blk_copy( ring, src + first, count - first );
+}
+
+static void ring_get( const uint8_t *ring, unsigned int cap, unsigned int at,
+                      uint8_t *dst, unsigned int count )
+{
+    unsigned int first;
+
+    at %= cap;
+    first = cap - at;
+    if ( first > count ) first = count;
+    blk_copy( dst, ring + at, first );
+    blk_copy( dst + first, ring, count - first );
+}
+
 /* put one TCP segment on the wire: control flags, and dlen bytes of
    send buffer starting seq bytes from snd_una */
-static void tcp_xmit( SOCKET *s, uint32_t seq, uint8_t flags, unsigned int off, unsigned int dlen )
+/* answers ip_send's answer: 0 when the segment waited on ARP and did not go */
+static int tcp_xmit( SOCKET *s, uint32_t seq, uint8_t flags, unsigned int off, unsigned int dlen )
 {
     uint8_t *th = tx_frame + 34;
-    unsigned int i;
 
     put16( th, s->lport );
     put16( th + 2, s->rport );
@@ -2139,11 +2166,9 @@ static void tcp_xmit( SOCKET *s, uint32_t seq, uint8_t flags, unsigned int off, 
         th[13] = (uint8_t)( flags | TCP_URG );
         put16( th + 18, (uint16_t)( ahead > 0xFFFFUL ? 0xFFFFUL : ahead ) );
     }
-    for ( i = 0; i < dlen; i++ ) {
-        th[20 + i] = s->txbuf[( s->txstart + off + i ) % TXCAP];
-    }
+    ring_get( s->txbuf, TXCAP, s->txstart + off, th + 20, dlen );
     put16( th + 16, l4_cksum( if_ip, s->rip, IP_TCP, 20 + dlen ) );
-    ip_send( s->rip, IP_TCP, 20 + dlen );
+    return ip_send( s->rip, IP_TCP, 20 + dlen );
 }
 
 static void tcp_rst( uint32_t dst, uint16_t lport, uint16_t rport, uint32_t seq, uint32_t ack, uint8_t have_ack )
@@ -2167,6 +2192,25 @@ static void tcp_arm( SOCKET *s )
 {
     if ( s->rto == 0 ) s->rto = TCP_RTO_FIRST;
     s->rto_at = nds_ticks() + s->rto;
+}
+
+/* THE SYN THAT WAITED ON ARP (2026-12-14).  The first SYN to an address
+   not in the ARP cache does not leave (ip_send asks ARP and answers 0).
+   It went again only on the retransmit timer, 18 ticks on and with the
+   timeout doubled, so every first connection to a LAN machine took a
+   second.  Now it goes again in ARP_RETRY ticks, as ping and the name
+   lookups already did, and that try is not counted: when the SYN still
+   cannot go, the first timeout falls when it did before. */
+static void tcp_syn( SOCKET *s )
+{
+    s->arp_wait = 0;
+    if ( tcp_xmit( s, s->iss, TCP_SYN, 0, 0 ) ) {
+        tcp_arm( s );
+    } else {
+        if ( s->rto == 0 ) s->rto = TCP_RTO_FIRST;
+        s->arp_wait = 1;
+        s->rto_at = nds_ticks() + ARP_RETRY;
+    }
 }
 
 /* send whatever data the window now allows, and a FIN if it is time */
@@ -2368,11 +2412,8 @@ static void tcp_input( uint32_t src, uint32_t dst, const uint8_t *th, uint32_t l
         uint32_t skip = s->rcv_nxt - seq;
         unsigned int take = dlen - skip;
         unsigned int room = rx_free( s );
-        unsigned int i;
         if ( take > room ) take = room;
-        for ( i = 0; i < take; i++ ) {
-            s->rxbuf[( s->rxstart + s->rxlen + i ) % RXCAP] = data[skip + i];
-        }
+        ring_put( s->rxbuf, RXCAP, s->rxstart + s->rxlen, data + skip, take );
         s->rxlen += take;
         s->rcv_nxt += take;
         tcp_xmit( s, s->snd_nxt, TCP_ACK, s->snd_nxt - s->snd_una, 0 );
@@ -2422,6 +2463,17 @@ static void tcp_timers( void )
         }
         if ( s->rto_at == 0 || (int32_t)( now - s->rto_at ) < 0 ) continue;
 
+        if ( s->arp_wait ) {            /* the SYN that waited on ARP (tcp_syn) */
+            s->arp_wait = 0;
+            if ( s->tstate == T_SYNSENT ) {
+                if ( tcp_xmit( s, s->iss, TCP_SYN, 0, 0 ) ) {
+                    tcp_arm( s );
+                } else {
+                    s->rto_at = now + s->rto - ARP_RETRY;
+                }
+                continue;
+            }
+        }
         if ( ++s->retries > 6 ) {
             /* nothing came back.  A SYN that never left, because the
                server or the gateway never answered ARP, is no route */
@@ -2795,8 +2847,8 @@ static void tls_release( SOCKET *s )
 static unsigned int tcp_rx_pop( SOCKET *s, uint8_t *dst, unsigned int want )
 {
     unsigned int got = s->rxlen < want ? s->rxlen : want;
-    unsigned int i, step = TCP_MSS < RXCAP / 2 ? TCP_MSS : RXCAP / 2;
-    for ( i = 0; i < got; i++ ) dst[i] = s->rxbuf[( s->rxstart + i ) % RXCAP];
+    unsigned int step = TCP_MSS < RXCAP / 2 ? TCP_MSS : RXCAP / 2;
+    ring_get( s->rxbuf, RXCAP, s->rxstart, dst, got );
     s->rxstart = ( s->rxstart + got ) % RXCAP;
     s->rxlen -= got;
     if ( got && ( s->tstate == T_ESTAB || s->tstate == T_FINWAIT1 || s->tstate == T_FINWAIT2 ) &&
@@ -2916,10 +2968,8 @@ static void tls_drive( SOCKET *s )
         while ( ( m = tls_hs_out_ptr( s->tc, &out ) ) > 0 ) {
             unsigned int room = tx_free( s );
             unsigned int n = (unsigned int)m < room ? (unsigned int)m : room;
-            unsigned int i;
             if ( n == 0 ) break;                    /* no room; next pass */
-            for ( i = 0; i < n; i++ )
-                s->txbuf[( s->txstart + s->txlen + i ) % TXCAP] = out[i];
+            ring_put( s->txbuf, TXCAP, s->txstart + s->txlen, out, n );
             s->txlen += n;
             tls_hs_out_consume( s->tc, (int)n );
         }
@@ -3186,9 +3236,8 @@ static int do_connect( void *buf, uint32_t len )
         if ( running ) clock_take();    /* parked: counted on from the last stamp */
         clock_now14( s->now14 );
     }
-    tcp_xmit( s, s->iss, TCP_SYN, 0, 0 );
     s->snd_nxt = s->iss + 1;
-    tcp_arm( s );
+    tcp_syn( s );
     return 0;
 }
 
@@ -3295,7 +3344,7 @@ static int do_send( void *buf, uint32_t len, uint32_t *answer, int urgent )
     }
 
     if ( s->tls ) {
-        unsigned int room, maxp, i;
+        unsigned int room, maxp;
         int reclen;
 
         if ( s->tls_state != TLSX_UP || s->tc == NULL ) return ERR_GENERAL;
@@ -3306,8 +3355,7 @@ static int do_send( void *buf, uint32_t len, uint32_t *answer, int urgent )
         if ( dlen > maxp ) dlen = maxp;
         reclen = run_encrypt( s->tc, data, (int)dlen, tls_scratch, (int)sizeof( tls_scratch ) );
         if ( reclen <= 0 ) return ERR_GENERAL;
-        for ( i = 0; i < (unsigned int)reclen; i++ )
-            s->txbuf[( s->txstart + s->txlen + i ) % TXCAP] = tls_scratch[i];
+        ring_put( s->txbuf, TXCAP, s->txstart + s->txlen, tls_scratch, (unsigned int)reclen );
         s->txlen += (unsigned int)reclen;
         tcp_send_data( s );
         *answer = dlen;
@@ -3316,13 +3364,8 @@ static int do_send( void *buf, uint32_t len, uint32_t *answer, int urgent )
 
     if ( s->tstate != T_ESTAB && s->tstate != T_CLOSEWAIT ) return ERR_GENERAL;
     if ( dlen > tx_free( s ) ) dlen = tx_free( s );
-    {
-        unsigned int i;
-        for ( i = 0; i < dlen; i++ ) {
-            s->txbuf[( s->txstart + s->txlen + i ) % TXCAP] = data[i];
-        }
-        s->txlen += dlen;
-    }
+    ring_put( s->txbuf, TXCAP, s->txstart + s->txlen, data, dlen );
+    s->txlen += dlen;
     if ( urgent && dlen != 0 ) {
         s->snd_up = s->snd_una + s->txlen;
         s->urgent = 1;

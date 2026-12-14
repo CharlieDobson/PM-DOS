@@ -3,38 +3,35 @@
  */
 #include "rt64.h"
 
+/* EDX:EAX = EAX * EDX */
+static uint64_t mul_asm( uint32_t lhs, uint32_t rhs );
+#pragma aux mul_asm = \
+    "mul edx" \
+    parm [eax] [edx] value [edx eax] modify exact [eax edx];
+
+/* EDX:EAX / ECX with EDX below ECX: the quotient into *quot, the
+   remainder back */
+static uint32_t div_asm( uint32_t hi, uint32_t lo, uint32_t divisor, uint32_t *quot );
+#pragma aux div_asm = \
+    "div ecx" \
+    "mov [ebx],eax" \
+    parm [edx] [eax] [ecx] [ebx] value [edx] modify exact [eax edx];
+
 uint64_t mul32( uint32_t lhs, uint32_t rhs )
 {
-    U64 prod;
-    uint32_t al = lhs & 0xFFFFu, ah = lhs >> 16;
-    uint32_t bl = rhs & 0xFFFFu, bh = rhs >> 16;
-    uint32_t p0 = al * bl, p1 = al * bh, p2 = ah * bl, p3 = ah * bh;
-    uint32_t mid = p1 + p2;
-    uint32_t cmid = (mid < p1) ? 0x10000u : 0;
-    uint32_t lo = p0 + (mid << 16);
-    uint32_t clo = (lo < p0) ? 1u : 0;
-
-    prod.parts.lo = lo;
-    prod.parts.hi = p3 + (mid >> 16) + cmid + clo;
-    return prod.whole;
+    return mul_asm( lhs, rhs );
 }
 
 uint32_t div64( uint64_t *num, uint32_t divisor )
 {
     U64 split;
-    uint32_t rem, part, qh, ql;
+    uint32_t qhi, qlo, rem;
 
     split.whole = *num;
-    qh = split.parts.hi / divisor;
-    rem = split.parts.hi % divisor;
-    part = (rem << 16) | (split.parts.lo >> 16);
-    ql = (part / divisor) << 16;
-    rem = part % divisor;
-    part = (rem << 16) | (split.parts.lo & 0xFFFFu);
-    ql |= part / divisor;
-    rem = part % divisor;
-    split.parts.hi = qh;
-    split.parts.lo = ql;
+    qhi = split.parts.hi / divisor;
+    rem = div_asm( split.parts.hi % divisor, split.parts.lo, divisor, &qlo );
+    split.parts.hi = qhi;
+    split.parts.lo = qlo;
     *num = split.whole;
     return rem;
 }

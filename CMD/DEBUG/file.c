@@ -25,39 +25,45 @@ static uint16_t load_seg( void )
 }
 
 /* read a whole file into BUF (at most MAX); the count, or -1 on an
-   error already reported */
-static long read_whole( const char *name, uint8_t *buf, uint32_t max )
+   error already reported.  *WHOLE (when WHOLE is not NULL) is 1 if
+   every byte of the file was read. */
+static long read_whole( const char *name, uint8_t *buf, uint32_t max, int *whole )
 {
     int handle, err;
-    uint32_t size, done = 0;
+    uint32_t size, want, done = 0;
     unsigned int got;
 
+    if ( whole != NULL ) {
+        *whole = 0;
+    }
     handle = sys_open( name, &err );
     if ( handle < 0 ) {
         out_err( msg_nofile );
         return -1;
     }
     sys_size( handle, &size );
-    if ( size > max ) {
-        size = max;
-    }
-    while ( done < size ) {
-        if ( sys_read( handle, buf + done, size - done, &got ) || got == 0 ) {
+    want = size > max ? max : size;
+    while ( done < want ) {
+        if ( sys_read( handle, buf + done, want - done, &got ) || got == 0 ) {
             break;
         }
         done += got;
     }
     sys_close( handle );
+    if ( whole != NULL ) {
+        *whole = done == size;
+    }
     return (long)done;
 }
 
 /* An .EXE, loaded and relocated as DOS's EXEC would: the load module -
    the pages the header counts, less the header - at the load segment
    plus 10h, and the registers EXEC sets from the header.  HEAD is the
-   file's start (LEN bytes, at least the header's fields); the module is
-   read from the file itself, so a program bigger than filebuf loads
-   whole.  0, or 1 after an error already said. */
-static int load_exe( const uint8_t *head, uint32_t len )
+   file's start (LEN bytes, at least the header's fields).  WHOLE says
+   HEAD is all of the file, and the module is taken from it; if not,
+   the module is read from the file itself, so a program bigger than
+   filebuf loads whole.  0, or 1 after an error already said. */
+static int load_exe( const uint8_t *head, uint32_t len, int whole )
 {
     uint32_t hdr = (uint32_t)*(const uint16_t *)( head + 8 ) * 16;
     uint32_t pages = *(const uint16_t *)( head + 4 );
@@ -71,34 +77,46 @@ static int load_exe( const uint8_t *head, uint32_t len )
     uint16_t base = (uint16_t)( load_seg() + 0x10 ); /* past the PSP */
     uint32_t size, end, image, done;
     unsigned int got, i;
-    int handle, err;
+    int handle = -1, err;
 
-    handle = sys_open( file_name, &err );
-    if ( handle < 0 ) {
-        out_err( msg_nofile );
-        return 1;
+    if ( whole ) {
+        size = len;
+    } else {
+        handle = sys_open( file_name, &err );
+        if ( handle < 0 ) {
+            out_err( msg_nofile );
+            return 1;
+        }
+        sys_size( handle, &size );
     }
-    sys_size( handle, &size );
     end = pages ? ( pages - 1 ) * 512 + ( last ? last : 512 ) : 0;
     if ( end == 0 || end > size ) {
         end = size;
     }
     image = end > hdr ? end - hdr : 0;
     if ( image > work_len - 0x100 ) {   /* base:0 is the work area's 100h */
-        sys_close( handle );
+        if ( !whole ) {
+            sys_close( handle );
+        }
         out_err( msg_toobig );
         return 1;
     }
-    done = 0;
-    if ( sys_seek( handle, hdr ) == 0 ) {
-        while ( done < image ) {
-            if ( sys_read( handle, work_buf + 0x100 + done, image - done, &got ) || got == 0 ) {
-                break;
-            }
-            done += got;
+    if ( whole ) {
+        if ( image ) {
+            mem_cpy( work_buf + 0x100, head + hdr, image );     /* hdr + image <= len */
         }
+    } else {
+        done = 0;
+        if ( sys_seek( handle, hdr ) == 0 ) {
+            while ( done < image ) {
+                if ( sys_read( handle, work_buf + 0x100 + done, image - done, &got ) || got == 0 ) {
+                    break;
+                }
+                done += got;
+            }
+        }
+        sys_close( handle );
     }
-    sys_close( handle );
 
     /* only the entries inside what was read: a table past it is cut off */
     for ( i = 0; i < relocs && (uint32_t)reltab + i * 4 + 4 <= len; i++ ) {
@@ -160,6 +178,7 @@ static uint8_t *filebuf;
 void load_file( const ADDR *where )
 {
     long got = 0;
+    int  whole = 0;                     /* the file is all in filebuf */
     DRX  regs;
 
     if ( filebuf == NULL ) {
@@ -177,7 +196,7 @@ void load_file( const ADDR *where )
     /* A D32 program: let the kernel hold it, and read its start-up
        registers back.  DEBUG becomes a native debugger. */
     if ( file_kind == KIND_EXE || file_kind == KIND_DATA || file_kind == KIND_COM ) {
-        got = read_whole( file_name, filebuf, FILEBUF_MAX );
+        got = read_whole( file_name, filebuf, FILEBUF_MAX, &whole );
         if ( got < 0 ) {
             return;
         }
@@ -224,7 +243,7 @@ void load_file( const ADDR *where )
     }
     /* filebuf holds the file's start, from the look for a D32 program */
     if ( file_kind == KIND_EXE && is_mz( filebuf, (uint32_t)got ) ) {
-        if ( load_exe( filebuf, (uint32_t)got ) == 0 ) {
+        if ( load_exe( filebuf, (uint32_t)got, whole ) == 0 ) {
             positions_at_ip();
         }
         return;
@@ -244,9 +263,17 @@ void load_file( const ADDR *where )
             coded_error( "df" );        /* outside the work area: read only */
         }
         at = start - (uint32_t)work_seg * 16;
-        got = read_whole( file_name, work_buf + at, work_len - at );
-        if ( got < 0 ) {
-            return;
+        if ( whole ) {
+            /* read once already, for the look for a D32 program */
+            if ( (uint32_t)got > work_len - at ) {
+                got = (long)( work_len - at );
+            }
+            mem_cpy( work_buf + at, filebuf, (uint32_t)got );
+        } else {
+            got = read_whole( file_name, work_buf + at, work_len - at, NULL );
+            if ( got < 0 ) {
+                return;
+            }
         }
         if ( is_com ) {
             cpu.cs = cpu.ds = cpu.es = cpu.ss = load_seg();
@@ -298,7 +325,8 @@ void cmd_load( void )
     count = get_hex( 4 );
     need_end();
     for ( i = 0; i < count; i++ ) {
-        uint32_t j;
+        ADDR     at = addr;
+        uint32_t n;
 
         if ( sys_abs_read( (int)drive, sector + i, 1, buf ) ) {
             out_str( msg_rderr );
@@ -306,15 +334,19 @@ void cmd_load( void )
             out_nl();
             return;
         }
-        for ( j = 0; j < 512; j++ ) {
-            ADDR at = addr;
-            at.off = addr.off + i * 512 + j;
-            if ( at.off >= mem_seg_end( at ) ) {
-                return;                 /* the rest is past the segment */
-            }
-            if ( mem_write( at, buf + j, 1 ) ) {
-                coded_error( "df" );
-            }
+        at.off = addr.off + i * 512;
+        if ( at.off >= mem_seg_end( at ) ) {
+            return;                     /* the rest is past the segment */
+        }
+        n = mem_seg_end( at ) - at.off;
+        if ( n > 512 ) {
+            n = 512;
+        }
+        if ( mem_put_bytes( at, buf, n ) ) {
+            coded_error( "df" );
+        }
+        if ( n < 512 ) {
+            return;
         }
     }
 }
@@ -337,7 +369,6 @@ void cmd_write( void )
             count = get_hex( 4 );
             need_end();
             for ( ; count; count--, sector++ ) {
-                uint32_t j;
                 /* the sector's own bytes past the first 512 stay */
                 if ( sys_abs_read( (int)drive, sector, 1, sector_buf ) ) {
                     out_str( msg_wrerr );
@@ -345,13 +376,7 @@ void cmd_write( void )
                     out_nl();
                     return;
                 }
-                for ( j = 0; j < 512; j++ ) {
-                    ADDR at = addr;
-                    uint8_t one[1], ok[1];
-                    at.off = addr.off + j;
-                    mem_get( at, one, 1, ok );
-                    sector_buf[j] = one[0];
-                }
+                mem_get_bytes( addr, sector_buf, 512 );
                 if ( sys_abs_write( (int)drive, sector, 1, sector_buf ) ) {
                     out_str( msg_wrerr );
                     out_ch( (char)( 'A' + drive ) );

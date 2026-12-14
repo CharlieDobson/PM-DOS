@@ -68,6 +68,7 @@
 #include "ndrv.h"
 #include "nic.h"
 #include "dp8390.h"
+#include "blkmove.h"
 
 /* ---------------------------------------------------------------- */
 /* the processor: ports and the interrupt flag, in ring 0           */
@@ -1109,19 +1110,15 @@ static void str_dec( char *to, unsigned int value )
     *to = 0;
 }
 
+/* a doubleword at a time (INC\BLKMOVE.H): every frame passes here */
 static void mem_copy( void *to, const void *from, unsigned int len )
 {
-    uint8_t *t = (uint8_t *)to;
-    const uint8_t *f = (const uint8_t *)from;
-
-    while ( len-- ) *t++ = *f++;
+    blk_copy( to, from, len );
 }
 
 static void mem_zero( void *to, unsigned int len )
 {
-    uint8_t *t = (uint8_t *)to;
-
-    while ( len-- ) *t++ = 0;
+    blk_zero( to, len );
 }
 
 static int mem_same( const void *a, const void *b, unsigned int len )

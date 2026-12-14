@@ -4,10 +4,35 @@
  * wrap mod 2^32 naturally and no masking is needed.
  * ========================================================================== */
 #include "sha.h"
+#include "rotate.h"
 #include <string.h>
 
-#define ROTL(x,n)  (((x) << (n)) | ((x) >> (32 - (n))))
-#define ROTR(x,n)  (((x) >> (n)) | ((x) << (32 - (n))))
+/* the instruction itself under Open Watcom (ROTATE.H): a SHA-256 block
+   is about a third fewer instructions than with the shift-and-or idiom */
+#define ROTL(x,n)  ROTL32(x,n)
+#define ROTR(x,n)  ROTR32(x,n)
+
+/* THE PADDING, IN THE BLOCK ITSELF: 0x80 after the nbuf bytes, zeros
+   up to the 8 bytes of the length, and the length in bits, big-endian,
+   from count.  When the 0x80 leaves no room for the length, the block
+   is zeros to its end and 1 is answered: the caller compresses it and
+   calls again with nbuf 0 for a block of zeros and the length.  The
+   finals padded a byte at a time through the update until 2026-12-14:
+   up to 63 calls, a tenth of the password list's key derivation. */
+static int pad_block( uint8_t buf[64], unsigned int nbuf, const uint32_t count[2], int first )
+{
+    if ( first ) buf[nbuf++] = 0x80;
+    if ( nbuf > 56 ) {
+        memset( buf + nbuf, 0, 64 - nbuf );
+        return 1;
+    }
+    memset( buf + nbuf, 0, 56 - nbuf );
+    buf[56] = (uint8_t)( count[1] >> 24 ); buf[57] = (uint8_t)( count[1] >> 16 );
+    buf[58] = (uint8_t)( count[1] >> 8 );  buf[59] = (uint8_t)count[1];
+    buf[60] = (uint8_t)( count[0] >> 24 ); buf[61] = (uint8_t)( count[0] >> 16 );
+    buf[62] = (uint8_t)( count[0] >> 8 );  buf[63] = (uint8_t)count[0];
+    return 0;
+}
 
 /* Common: fold 'len' bytes into the running 64-bit bit-count. */
 static void add_bits(uint32_t count[2], unsigned int len)
@@ -68,19 +93,14 @@ void sha1_update(SHA1_CTX *c, const void *data, unsigned int len)
 
 void sha1_final(SHA1_CTX *c, uint8_t out[20])
 {
-    uint8_t lenb[8], pad = 0x80, zero = 0x00;
-    uint32_t hi = c->count[1], lo = c->count[0];
     int i;
 
-    lenb[0] = (uint8_t)(hi >> 24); lenb[1] = (uint8_t)(hi >> 16);
-    lenb[2] = (uint8_t)(hi >> 8);  lenb[3] = (uint8_t)hi;
-    lenb[4] = (uint8_t)(lo >> 24); lenb[5] = (uint8_t)(lo >> 16);
-    lenb[6] = (uint8_t)(lo >> 8);  lenb[7] = (uint8_t)lo;
-
-    sha1_update(c, &pad, 1);
-    while (c->nbuf != 56)
-        sha1_update(c, &zero, 1);
-    sha1_update(c, lenb, 8);
+    if ( pad_block( c->buf, c->nbuf, c->count, 1 ) ) {
+        sha1_transform( c, c->buf );
+        pad_block( c->buf, 0, c->count, 0 );
+    }
+    sha1_transform( c, c->buf );
+    c->nbuf = 0;
 
     for (i = 0; i < 5; i++) {
         out[4*i]   = (uint8_t)(c->h[i] >> 24);
@@ -166,19 +186,14 @@ void sha256_update(SHA256_CTX *c, const void *data, unsigned int len)
 
 void sha256_final(SHA256_CTX *c, uint8_t out[32])
 {
-    uint8_t lenb[8], pad = 0x80, zero = 0x00;
-    uint32_t hi = c->count[1], lo = c->count[0];
     int i;
 
-    lenb[0] = (uint8_t)(hi >> 24); lenb[1] = (uint8_t)(hi >> 16);
-    lenb[2] = (uint8_t)(hi >> 8);  lenb[3] = (uint8_t)hi;
-    lenb[4] = (uint8_t)(lo >> 24); lenb[5] = (uint8_t)(lo >> 16);
-    lenb[6] = (uint8_t)(lo >> 8);  lenb[7] = (uint8_t)lo;
-
-    sha256_update(c, &pad, 1);
-    while (c->nbuf != 56)
-        sha256_update(c, &zero, 1);
-    sha256_update(c, lenb, 8);
+    if ( pad_block( c->buf, c->nbuf, c->count, 1 ) ) {
+        sha256_transform( c, c->buf );
+        pad_block( c->buf, 0, c->count, 0 );
+    }
+    sha256_transform( c, c->buf );
+    c->nbuf = 0;
 
     for (i = 0; i < 8; i++) {
         out[4*i]   = (uint8_t)(c->h[i] >> 24);

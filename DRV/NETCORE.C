@@ -13,6 +13,7 @@
  * See DRV\NETDRV.H for the whole interface.
  */
 #include "netdrv.h"
+#include "blkmove.h"
 
 /* the globals a card fills */
 uint16_t net_port;
@@ -158,17 +159,16 @@ void net_delay_us( unsigned int usec )
 /* what a library would have supplied                                */
 /* ---------------------------------------------------------------- */
 
+/* a doubleword at a time (INC\BLKMOVE.H): every frame the cards take in
+   or send passes through here once or twice */
 void net_memcpy( void *to, const void *from, unsigned int len )
 {
-    uint8_t *t = (uint8_t *)to;
-    const uint8_t *f = (const uint8_t *)from;
-    while ( len-- ) *t++ = *f++;
+    blk_copy( to, from, len );
 }
 
 void net_memzero( void *to, unsigned int len )
 {
-    uint8_t *t = (uint8_t *)to;
-    while ( len-- ) *t++ = 0;
+    blk_zero( to, len );
 }
 
 void net_strcpy( char *to, const char *from )

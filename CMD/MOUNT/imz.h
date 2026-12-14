@@ -32,11 +32,27 @@ uint8_t *imz_unpack( const uint8_t *zip, uint32_t len, uint32_t max, uint32_t *i
                      char *name, unsigned int *others, int *why );
 
 /*
- * A .IMZ holding the "len" bytes at "img" as the member "name": a heap
- * block for the caller to xfree, *zip_len long.  Deflated, or stored
- * when deflating does not make it smaller.  NULL if there is no memory.
+ * A .IMZ holding the "len" bytes at "img" as the member "name", as
+ * three pieces that are written one after another: "head" (the local
+ * header), "data" (deflated, or "img" itself when deflating does not
+ * make it smaller) and "tail" (the central directory and the record
+ * after it).  imz_done lets go of what imz_pack took; "img" has to stay
+ * until then.
  */
-uint8_t *imz_pack( const uint8_t *img, uint32_t len, const char *name, uint32_t *zip_len );
+#define IMZ_HEAD_MAX    (30 + IMZ_NAME_MAX)
+#define IMZ_TAIL_MAX    (46 + IMZ_NAME_MAX + 22)
+
+typedef struct {
+    uint8_t        head[IMZ_HEAD_MAX];
+    uint8_t        tail[IMZ_TAIL_MAX];
+    uint32_t       head_len, tail_len;
+    const uint8_t *data;
+    uint32_t       data_len;
+    uint8_t       *packed;      /* the heap block behind "data", or NULL */
+} IMZ_OUT;
+
+void imz_pack( const uint8_t *img, uint32_t len, const char *name, IMZ_OUT *zip );
+void imz_done( IMZ_OUT *zip );
 
 /*
  * The first file's name from the end of an archive: "len" bytes at

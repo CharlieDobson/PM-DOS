@@ -9,6 +9,7 @@
  */
 #include "ndrv.h"
 #include <stddef.h>
+#include "blkmove.h"
 
 void __cdecl int21( REGS *regs );
 
@@ -19,25 +20,24 @@ int      rng_counts( uint32_t *out, int max );
 
 /* ---- memory and string primitives ---- */
 
+/* a doubleword at a time (INC\BLKMOVE.H) */
 void *memcpy( void *to, const void *from, size_t len )
 {
-    uint8_t *d = (uint8_t *)to; const uint8_t *s = (const uint8_t *)from;
-    while ( len-- ) *d++ = *s++;
+    blk_copy( to, from, len );
     return to;
 }
 
 void *memmove( void *to, const void *from, size_t len )
 {
     uint8_t *d = (uint8_t *)to; const uint8_t *s = (const uint8_t *)from;
-    if ( d < s ) { while ( len-- ) *d++ = *s++; }
+    if ( d < s ) blk_copy( d, s, len );      /* forward, as blk_copy goes */
     else { d += len; s += len; while ( len-- ) *--d = *--s; }
     return to;
 }
 
 void *memset( void *to, int value, size_t len )
 {
-    uint8_t *d = (uint8_t *)to;
-    while ( len-- ) *d++ = (uint8_t)value;
+    blk_fill( to, (unsigned int)value, len );
     return to;
 }
 

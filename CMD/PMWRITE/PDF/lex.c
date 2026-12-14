@@ -28,8 +28,30 @@ int is_delim( int ch )
            ch == '{' || ch == '}' || ch == '/' || ch == '%';
 }
 
+/* IS_WS and is_delim as a table, made from them, for the loops that ask
+   of every byte; ch_ready says it has been made */
+#define CH_WS       1
+#define CH_DELIM    2
+#define ENDS_WORD( ch ) ((ch) < 0 || ch_class[ch] != 0)
+
+static uint8_t ch_class[256];
+static int     ch_ready;
+
+static void ch_classes( void )
+{
+    int ch;
+
+    for ( ch = 0; ch < 256; ch++ ) {
+        ch_class[ch] = (uint8_t)((IS_WS( ch ) ? CH_WS : 0) | (is_delim( ch ) ? CH_DELIM : 0));
+    }
+    ch_ready = 1;
+}
+
 void lex_init( LEX *lex, IN *in, POOL *pool, int content )
 {
+    if ( !ch_ready ) {
+        ch_classes();
+    }
     mem_set( lex, 0, sizeof( *lex ) );
     lex->in = in;
     lex->pool = pool;
@@ -40,17 +62,20 @@ int lex_skip_ws( IN *in )
 {
     int ch;
 
+    if ( !ch_ready ) {
+        ch_classes();                   /* XREF.C asks before any lex_init */
+    }
     for ( ;; ) {
-        ch = in_peek( in );
+        ch = IN_PEEK( in );
         if ( ch < 0 ) {
             return -1;
         }
-        if ( IS_WS( ch ) ) {
+        if ( ch_class[ch] & CH_WS ) {
             in->cur++;
         } else if ( ch == '%' ) {
             do {
                 in->cur++;
-                ch = in_peek( in );
+                ch = IN_PEEK( in );
             } while ( ch >= 0 && ch != '\n' && ch != '\r' );
         } else {
             return ch;
@@ -148,8 +173,8 @@ static void lex_name( LEX *lex, OBJ *out )
 
     text_len = 0;
     for ( ;; ) {
-        ch = in_peek( in );
-        if ( ch < 0 || IS_WS( ch ) || is_delim( ch ) ) {
+        ch = IN_PEEK( in );
+        if ( ENDS_WORD( ch ) ) {
             break;
         }
         in->cur++;
@@ -358,7 +383,8 @@ static int lex_number( const char *word, OBJ *out )
             dig = *word - '0';
             any = 1;
             if ( !dot ) {
-                if ( whole > (0x7FFFFFFFUL - (uint32_t)dig) / 10 ) {
+                /* whole * 10 + dig past 2^31 - 1, without a division */
+                if ( whole > 214748364UL || (whole == 214748364UL && dig > 7) ) {
                     fits = 0;
                 } else {
                     whole = whole * 10 + (uint32_t)dig;
@@ -411,8 +437,8 @@ static void lex_word( LEX *lex, int first )
         if ( len < sizeof( lex->word ) - 1 ) {
             lex->word[len++] = (char)ch;
         }
-        ch = in_peek( in );
-        if ( ch < 0 || IS_WS( ch ) || is_delim( ch ) ) {
+        ch = IN_PEEK( in );
+        if ( ENDS_WORD( ch ) ) {
             break;
         }
         in->cur++;

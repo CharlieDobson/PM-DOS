@@ -350,6 +350,9 @@ static uint32_t count_free( void )
 {
     uint32_t clus, nfree = 0;
 
+    if ( vol.free_known ) {
+        return vol.nfree;
+    }
     for ( clus = 2; clus <= vol.maxclus; clus++ ) {
         if ( fat_get( clus ) == 0 ) {
             nfree++;

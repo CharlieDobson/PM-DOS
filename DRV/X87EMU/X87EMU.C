@@ -63,13 +63,25 @@ uint8_t *xs_mem( x87ctx *c, unsigned int len )
     return ptr;
 }
 
-/* The next byte of the instruction */
+/* The next byte of the instruction.  x87_trap asks once whether the
+   longest instruction there can be lies inside the code segment on
+   pages the program can reach (c->code).  It nearly always does, and
+   then a byte is just read: each was a limit check and a walk of the
+   page tables, about 75 instructions, until 2026-12-14.  Where it
+   does not - the last bytes of the segment, or the end of a page with
+   nothing behind it - each byte is still asked about as it is
+   reached, so what faults and what does not is as it was. */
 static int fetch( x87ctx *c, uint8_t *byte )
 {
     uint8_t *ptr;
 
     if ( c->next - c->start >= MAXLEN ) {
         return 0;
+    }
+    if ( c->code ) {
+        *byte = c->code[c->next - c->start];
+        c->next++;
+        return 1;
     }
     ptr = reach( c, SEG_CS, c->next, 1 );
     if ( !ptr ) {
@@ -951,6 +963,7 @@ uint32_t x87_trap( x87frame *frame, x87seg *segs, x87state *st )
     c->st = st;
     c->start = frame->eip;
     c->next = frame->eip;
+    c->code = reach( c, SEG_CS, c->start, MAXLEN );
     c->ea = 0;
     c->easeg = SEG_DS;
     c->sreg = -1;

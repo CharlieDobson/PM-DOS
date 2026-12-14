@@ -401,6 +401,12 @@ static unsigned int fw_n, fw_cap, fw_tick, fw_last;
 static unsigned int fw_copy;    /* the FAT copy the working FAT was read from */
 static uint8_t     *sec_dirty;  /* FAT12/16: a flag for each FAT sector     */
 static int          any_dirty;
+/* Bumped whenever what the working FAT says may have changed: a store,
+   a load, changes dropped, a block that stopped reading.  What a pass
+   over it found holds while the count is the same (fat_mark). */
+static uint32_t     fat_changes;
+static uint32_t     marked_at = 0xFFFFFFFFul;
+static uint32_t     free_count, free_at = 0xFFFFFFFFul;
 
 static void fat_drop( void )
 {
@@ -417,6 +423,7 @@ static void fat_drop( void )
     xfree( sec_dirty );
     sec_dirty = NULL;
     any_dirty = 0;
+    fat_changes++;
 }
 
 /* sectors in the block at byte offset off: the last one may be short */
@@ -474,6 +481,7 @@ static FWBLK *fw_block( uint32_t off )
                     fw_secs( base ), blk->data ) != 0 ) {
         mem_set( blk->data, 0, FW_BLOCK );
         blk->off = FW_NONE;                     /* not one to find again */
+        fat_changes++;
         log_line( "A file allocation table of drive %c: stopped answering.", 'A' + vol.drive );
         scan_quit( Q_DRIVE );
     }
@@ -551,6 +559,7 @@ void fat_set( uint32_t clus, uint32_t val )
         break;
     }
     any_dirty = 1;
+    fat_changes++;
 }
 
 /* how much of a FAT describes clusters, in whole sectors */
@@ -648,6 +657,7 @@ void fat_forget( void )
     if ( !any_dirty ) {
         return;
     }
+    fat_changes++;
     /* what was changed and not written is read again when it is wanted */
     if ( vol.fat != NULL ) {
         read_secs( vol.rsvd + fw_copy * vol.fatsz, vol.fatbytes / vol.bps, vol.fat );
@@ -840,15 +850,35 @@ uint32_t fat_free_after( uint32_t clus )
     return 0;
 }
 
+void fat_mark( void )
+{
+    marked_at = fat_changes;
+}
+
+int fat_unchanged( void )
+{
+    return marked_at == fat_changes;
+}
+
+void fat_free_is( uint32_t nfree )
+{
+    free_count = nfree;
+    free_at = fat_changes;
+}
+
 uint32_t fat_count_free( void )
 {
     uint32_t clus, nfree = 0;
 
+    if ( free_at == fat_changes ) {
+        return free_count;
+    }
     for ( clus = 2; clus <= vol.maxclus; clus++ ) {
         if ( fat_get( clus ) == 0 ) {
             nfree++;
         }
     }
+    fat_free_is( nfree );
     return nfree;
 }
 
@@ -885,23 +915,35 @@ void dir_free( DIRBUF *dir )
     dir->nent = 0;
 }
 
+/* the clusters items[0] to items[nclus - 1] into data, one read for
+   each run of them that lie one after another on the disk */
+static int read_clusters( const uint32_t *items, unsigned int nclus, uint8_t *data )
+{
+    unsigned int index, run;
+
+    for ( index = 0; index < nclus; index += run ) {
+        for ( run = 1; index + run < nclus &&
+                       items[index + run] == items[index] + run; run++ ) {
+        }
+        if ( read_secs( clus_lba( items[index] ), run * vol.spc,
+                        data + index * vol.bpc ) != 0 ) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 /* the clusters in dir->clus read into memory */
 static int dir_read( DIRBUF *dir )
 {
-    unsigned int index, nclus = dir->clus.count;
+    unsigned int nclus = dir->clus.count;
 
     dir->nent = nclus * (vol.bpc / 32);
     dir->data = (uint8_t *)try_alloc( nclus ? nclus * vol.bpc : 32 );
     if ( dir->data == NULL ) {
         out_of_memory();
     }
-    for ( index = 0; index < nclus; index++ ) {
-        if ( read_secs( clus_lba( dir->clus.items[index] ), vol.spc,
-                        dir->data + index * vol.bpc ) != 0 ) {
-            return -1;
-        }
-    }
-    return 0;
+    return read_clusters( dir->clus.items, nclus, dir->data );
 }
 
 int dir_load_list( DIRBUF *dir, const U32LIST *clus )

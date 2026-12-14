@@ -113,7 +113,15 @@ static int fCase   = TRUE;      /* not /C */
 static int fIgnore = FALSE;     /* /W */
 static int fTabs   = FALSE;     /* /T */
 
-static LINE        *buffer1, *buffer2;
+/* /LBn lines of a file, each left where it was read: "first" is the
+   place of the window's first line, and the window runs on round the
+   end, so that dropping lines from the front moves nothing */
+typedef struct {
+    LINE *line;
+    int   first;
+} WINDOW;
+
+static WINDOW       buffer1, buffer2;
 static INFILE       in1, in2;
 static char         tail[160];
 static char        *argv[64];
@@ -208,20 +216,6 @@ static int str_icmp( const char *lhs, const char *rhs )
         c2 = up( (uint8_t)*rhs++ );
     } while ( c1 == c2 && c1 );
     return c1 - c2;
-}
-
-static void mem_move( void *dst, const void *src, unsigned int len )
-{
-    uint8_t *d = dst;
-    const uint8_t *s = src;
-
-    if ( d < s ) {
-        while ( len-- ) *d++ = *s++;
-    } else {
-        d += len;
-        s += len;
-        while ( len-- ) *--d = *--s;
-    }
 }
 
 static int is_space( int ch )
@@ -368,26 +362,32 @@ static void f_close( INFILE *f )
     int21( &regs );
 }
 
-/* the next byte, or -1 at the end */
-static int f_getc( INFILE *f )
+/* the buffer read again once it is used up: FALSE at the end */
+static int f_fill( INFILE *f )
 {
     REGS regs;
 
-    if ( f->pos == f->len ) {
-        if ( f->eof ) return -1;
-        clear( &regs );
-        regs.eax = 0x3F00;
-        regs.ebx = (uint32_t)f->handle;
-        regs.ecx = RD_BUF;
-        regs.edx = (uint32_t)f->buf;
-        int21( &regs );
-        if ( CF( regs ) || regs.eax == 0 ) {
-            f->eof = TRUE;
-            return -1;
-        }
-        f->len = regs.eax;
-        f->pos = 0;
+    if ( f->pos < f->len ) return TRUE;
+    if ( f->eof ) return FALSE;
+    clear( &regs );
+    regs.eax = 0x3F00;
+    regs.ebx = (uint32_t)f->handle;
+    regs.ecx = RD_BUF;
+    regs.edx = (uint32_t)f->buf;
+    int21( &regs );
+    if ( CF( regs ) || regs.eax == 0 ) {
+        f->eof = TRUE;
+        return FALSE;
     }
+    f->len = regs.eax;
+    f->pos = 0;
+    return TRUE;
+}
+
+/* the next byte, or -1 at the end */
+static int f_getc( INFILE *f )
+{
+    if ( !f_fill( f ) ) return -1;
     return f->buf[f->pos++];
 }
 
@@ -457,8 +457,23 @@ static void binary_compare( const char *f1, const char *f2 )
 {
     int c1, c2, same = TRUE;
     uint32_t pos = 0;
+    unsigned int left, run;
+    const uint8_t *p1, *p2;
 
     for ( ;; ) {
+        /* while both buffers hold bytes, the equal ones are passed over
+           four at a time; a difference, and the ends of the buffers,
+           are left to the byte at a time code below */
+        left = in1.len - in1.pos;
+        if ( left > in2.len - in2.pos ) left = in2.len - in2.pos;
+        p1 = in1.buf + in1.pos;
+        p2 = in2.buf + in2.pos;
+        for ( run = 0; run + 4 <= left &&
+              *(const uint32_t *)(p1 + run) == *(const uint32_t *)(p2 + run); run += 4 ) {
+        }
+        in1.pos += run;
+        in2.pos += run;
+        pos += run;
         c1 = f_getc( &in1 );
         c2 = f_getc( &in2 );
         if ( c1 < 0 || c2 < 0 ) break;
@@ -574,10 +589,20 @@ static int lines_differ( const uint8_t *a, const uint8_t *b )
     }
 }
 
-/* Read up to ct lines in at pl.  Returns how many were stored. */
-static int fill( LINE *pl, INFILE *f, int ct, int *plnum )
+/* line "index" of the window (below cLine) */
+static LINE *line_at( const WINDOW *pw, int index )
+{
+    index += pw->first;
+    if ( index >= cLine ) index -= cLine;
+    return &pw->line[index];
+}
+
+/* Read up to ct lines in at line "at" of the window.  Returns how many
+   were stored. */
+static int fill( WINDOW *pw, int at, INFILE *f, int ct, int *plnum )
 {
     int i = 0;
+    LINE *pl = line_at( pw, at );
 
     while ( ct-- > 0 && read_line( f, pl->text ) ) {
         if ( fIgnore && cmp_white( pl->text, (const uint8_t *)"", 0 ) == 0 ) {
@@ -586,18 +611,19 @@ static int fill( LINE *pl, INFILE *f, int ct, int *plnum )
         }
         if ( pl->text[0] != 0 || !fIgnore ) {
             pl->line = ++*plnum;
-            pl++;
             i++;
+            pl = line_at( pw, at + i );
         }
     }
     return i;
 }
 
 /* Drop the first lt of the ml lines; how many are left */
-static int adjust( LINE *pl, int ml, int lt )
+static int adjust( WINDOW *pw, int ml, int lt )
 {
     if ( ml <= lt ) return 0;
-    mem_move( &pl[0], &pl[lt], sizeof( LINE ) * (unsigned int)(ml - lt) );
+    pw->first += lt;
+    if ( pw->first >= cLine ) pw->first -= cLine;
     return ml - lt;
 }
 
@@ -606,7 +632,8 @@ static int compare( int l1, int s1, int l2, int s2, int ct )
 {
     if ( ct <= 0 || s1 + ct > l1 || s2 + ct > l2 ) return FALSE;
     while ( ct-- ) {
-        if ( lines_differ( buffer1[s1++].text, buffer2[s2++].text ) ) {
+        if ( lines_differ( line_at( &buffer1, s1++ )->text,
+                           line_at( &buffer2, s2++ )->text ) ) {
             return FALSE;
         }
     }
@@ -622,14 +649,14 @@ static void pline( const LINE *pl )
     out_line( (const char *)pl->text );
 }
 
-static void dump( const LINE *pl, int start, int end )
+static void dump( const WINDOW *pw, int start, int end )
 {
     if ( fAbbrev && end - start > 2 ) {
-        pline( pl + start );
+        pline( line_at( pw, start ) );
         out_line( "..." );
-        pline( pl + end );
+        pline( line_at( pw, end ) );
     } else {
-        while ( start <= end ) pline( pl + start++ );
+        while ( start <= end ) pline( line_at( pw, start++ ) );
     }
 }
 
@@ -637,10 +664,10 @@ static void show( const char *f1, int end1, const char *f2, int end2 )
 {
     out_str( "***** " );
     out_line( f1 );
-    dump( buffer1, 0, end1 );
+    dump( &buffer1, 0, end1 );
     out_str( "***** " );
     out_line( f2 );
-    dump( buffer2, 0, end2 );
+    dump( &buffer2, 0, end2 );
     out_line( "*****" );
     out_nl();
 }
@@ -656,19 +683,20 @@ static void line_compare( const char *f1, const char *f2 )
     int l1, l2, i, xp, yp, xc, yc, xd, yd, same = TRUE;
     int line1, line2;
 
-    buffer1 = mem_alloc( (unsigned int)cLine * sizeof( LINE ) + 1 );
-    buffer2 = buffer1 ? mem_alloc( (unsigned int)cLine * sizeof( LINE ) + 1 ) : NULL;
-    if ( buffer2 == NULL ) {
-        if ( buffer1 ) mem_free( buffer1 );
+    buffer1.line = mem_alloc( (unsigned int)cLine * sizeof( LINE ) + 1 );
+    buffer2.line = buffer1.line ? mem_alloc( (unsigned int)cLine * sizeof( LINE ) + 1 ) : NULL;
+    if ( buffer2.line == NULL ) {
+        if ( buffer1.line ) mem_free( buffer1.line );
         fc_say( "out of memory", NULL, NULL );
         return;
     }
+    buffer1.first = buffer2.first = 0;
 
     l1 = l2 = 0;
     line1 = line2 = 0;
     for ( ;; ) {
-        l1 += fill( buffer1 + l1, &in1, cLine - l1, &line1 );
-        l2 += fill( buffer2 + l2, &in2, cLine - l2, &line2 );
+        l1 += fill( &buffer1, l1, &in1, cLine - l1, &line1 );
+        l2 += fill( &buffer2, l2, &in2, cLine - l2, &line2 );
         if ( l1 == 0 && l2 == 0 ) {
             if ( same ) fc_say( "no differences encountered", NULL, NULL );
             break;
@@ -680,11 +708,11 @@ static void line_compare( const char *f1, const char *f2 )
             if ( !compare( l1, i, l2, i, 1 ) ) break;
         }
         if ( i != xc ) i = i - 1 > 0 ? i - 1 : 0;
-        l1 = adjust( buffer1, l1, i );
-        l2 = adjust( buffer2, l2, i );
+        l1 = adjust( &buffer1, l1, i );
+        l2 = adjust( &buffer2, l2, i );
         if ( l1 == 0 && l2 == 0 ) continue;
-        l1 += fill( buffer1 + l1, &in1, cLine - l1, &line1 );
-        l2 += fill( buffer2 + l2, &in2, cLine - l2, &line2 );
+        l1 += fill( &buffer1, l1, &in1, cLine - l1, &line1 );
+        l2 += fill( &buffer2, l2, &in2, cLine - l2, &line2 );
 
         /* where do they agree again?  xc lines into the first file
            against yp into the second, then xp against yc, widening */
@@ -696,16 +724,16 @@ static void line_compare( const char *f1, const char *f2 )
             if ( compare( l1, xc, l2, yp, i ) ) {
                 same = FALSE;
                 show( f1, xc, f2, yp );
-                l1 = adjust( buffer1, l1, xc );
-                l2 = adjust( buffer2, l2, yp );
+                l1 = adjust( &buffer1, l1, xc );
+                l2 = adjust( &buffer2, l2, yp );
                 break;
             }
             i = min_i( min_i( l1 - xp, l2 - yc ), ctSync );
             if ( compare( l1, xp, l2, yc, i ) ) {
                 same = FALSE;
                 show( f1, xp, f2, yc );
-                l1 = adjust( buffer1, l1, xp );
-                l2 = adjust( buffer2, l2, yc );
+                l1 = adjust( &buffer1, l1, xp );
+                l2 = adjust( &buffer2, l2, yc );
                 break;
             }
             if ( ++xp > xc ) {
@@ -734,8 +762,8 @@ static void line_compare( const char *f1, const char *f2 )
         show( f1, l1 - 1, f2, l2 - 1 );
         break;
     }
-    mem_free( buffer2 );
-    mem_free( buffer1 );
+    mem_free( buffer2.line );
+    mem_free( buffer1.line );
 }
 
 /* ---------------------------------------------------------------- */
