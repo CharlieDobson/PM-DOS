@@ -14776,8 +14776,9 @@ fixed it.
 THE SHARE for testing is made by the scratchpad rig scripts
 smbshare-up.ps1 / smbshare-down.ps1 (RUN ELEVATED; creating a local
 account needs admin, and a UAC prompt is not driven from a headless
-session): a throwaway user pmdostest / ***REMOVED***, the share
-\\10.0.2.2\PMSHARE over C:\PMDOSSMB, a narrow 445 firewall rule.
+session): a throwaway user pmdostest (its password is in
+smbshare-up.ps1, not here), the share \\10.0.2.2\PMSHARE over
+C:\PMDOSSMB, a narrow 445 firewall rule.
 
 Files: CMD\NET\SMB\SMBCRYPT.C/.H, SMBSIGN.C/.H, SMB2.C/.H, SMBTEST.C
 (the DOS tool), SMB2HOST.C and SMBCTEST.C (host test/KAT, built with
