@@ -663,6 +663,7 @@ ren_ours:
         jc      ren_nofile
         mov     bx,[rd_deoff]
 ren_there:
+        call    rs_ren                  ; nor one that is open (RMSHARE)
 
         mov     eax,dword ptr [rn_parent]
         cmp     eax,dword ptr [rn_parent2]
@@ -745,6 +746,8 @@ ren_taken:
         mov     bx,[rd_deoff]
         test    byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_VOLUME
         jnz     ren_nofile
+        call    rs_ren                  ; and an open one before that, as
+                                        ; $RENAME has REN_DEL_Check first
 ren_access:
         jmp     i21_eaccess
 ren_nofile:

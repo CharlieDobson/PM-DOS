@@ -1848,6 +1848,19 @@ ENDIF
         mov     ecx,RMX_NROWS
 pfh_xcount:
         mov     [ebx + RMX_NDRV],cl
+        ; AND SHARE=: how many locks, 0 for off (2026-12-13).  RMDOS
+        ; shares files under Windows by VSHARE's rules when it is on, and
+        ; is MS-DOS with neither SHARE nor VSHARE when it is off
+        ; (DOS\RMSHARE.INC); it takes as many locks as it has room for.
+        xor     eax,eax
+        cmp     byte ptr [share_on],0
+        je      pfh_noshare
+        mov     eax,[share_nlk]
+        cmp     eax,0FFFFh
+        jbe     pfh_noshare
+        mov     eax,0FFFFh
+pfh_noshare:
+        mov     word ptr [ebx + RMX_SHARE],ax
         add     ebx,RMX_ROWS
         mov     esi,OFFSET drv_tbl
         mov     byte ptr [pfh_ximg],1

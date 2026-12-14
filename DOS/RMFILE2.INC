@@ -596,6 +596,7 @@ sft_release:
         call    file_commit             ; every close, not the last alone
         cmp     word ptr [si+SFT_REF],0
         jne     srl_done
+        call    rs_close                ; the last: its locks go (RMSHARE)
         test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
         jz      srl_done
         cmp     byte ptr [si+SFT_DRIVE],DEV_DRV
@@ -738,6 +739,7 @@ file_commit:
         mov     word ptr [rd_dirbuf + bx + DE_DATE],ax
         or      byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_ARCHIVE
         call    dir_commit
+        call    rs_stamp                ; its other opens take the time
 fcm_flush:
         call    rd_flush
 fcm_done:
@@ -937,8 +939,13 @@ rd_growidx  dd  0                       ; ...and which cluster of the file it is
 ; buffer straddles a segment and no case where a partial sector needs
 ; a different path from a whole one.  On a machine doing one BIOS call
 ; per sector anyway, the copy is not what costs.
+;
+; A LOCK IN THE WAY STOPS IT FIRST, and a write's new length goes to
+; the file's other opens after: rs_io (RMSHARE.INC) runs this body.
 ;=====================================================================
 file_io:
+        jmp     rs_io
+fio_body:
         push    eax
         push    ebx
         push    edx
@@ -1464,7 +1471,8 @@ ft_set:
         or      byte ptr [si+SFT_FLAGS],SFF_WRITTEN
         mov     dword ptr [si+SFT_CURCLUS],0    ; walks start again from
         mov     dword ptr [si+SFT_CURIDX],0     ; the front: the one it was
-ft_done:                                        ; at may be gone
+        call    rs_cut                          ; at may be gone - and the
+ft_done:                                        ; file's other opens' too
         popad
         ret
 
@@ -1615,6 +1623,7 @@ fn41:
         jnz     f41_nofile
         test    byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_READONLY
         jnz     f41_ro
+        call    rs_del                  ; nor one that is open (RMSHARE)
 
         call    rd_declus               ; -> EBX
         ; The entry at rd_deoff and no other.  Until v0.60 a line above
@@ -1738,6 +1747,7 @@ f13_cmpnext:
         mov     byte ptr [f13_found],1
         test    al,ATTR_READONLY
         jnz     f13_next
+        call    rs_f13                  ; nor one that is open (RMSHARE)
 
         ; one of them: its long name, the entry, then the chain
         mov     [rd_deoff],bx
@@ -2460,11 +2470,11 @@ ffl_noext:
         ret
 
 ;--- 56h rename ------------------------------------------------------
-;--- 5Ch lock a region.  There is no sharing here, so every lock
-;--- succeeds and every unlock succeeds, which is what a DOS without
-;--- SHARE loaded has always done.
+;--- 5Ch lock a region: RMSHARE.INC.  Every lock and unlock "succeeded"
+;--- here until 2026-12-13, and locked nothing; MS-DOS 6.22 without
+;--- SHARE answers 1, and with VSHARE under Windows it locks.
 fn5C:
-        jmp     i21_ok
+        jmp     rs_lock
 
 ;--- 67h how many handles --------------------------------------------
 ;
@@ -2671,6 +2681,8 @@ so_notdev:
         test    byte ptr [rd_opmode],3  ; AL's access bits
         jnz     so_ro
 so_rwok:
+        call    rs_open                 ; the file's other opens: may it?
+        jc      so_out                  ; (RMSHARE.INC)
         call    sub_fromdir
         jc      so_nohandles
 so_good:
@@ -2825,7 +2837,8 @@ sub_fromdir:
         pop     di
         pop     si
         pop     cx
-
+        call    rs_own                  ; whose, and what its other opens
+                                        ; know of it (RMSHARE.INC)
         push    es
         push    cx
         push    di
@@ -2886,7 +2899,10 @@ sub_create:
         jne     sc2_exists
         test    byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_READONLY
         jnz     sc2_ro                  ; nor is one truncated (mknode.asm)
-        mov     word ptr [rd_opmode],2
+        mov     ax,[rd_crmode]          ; 2, or 6Ch's BL (RMSHARE.INC);
+        mov     [rd_opmode],ax          ; and the file's other opens may
+        call    rs_open                 ; refuse it
+        jc      sc2_out
         call    sub_fromdir
         jc      sc2_nohandles
         mov     dword ptr [si+SFT_POS],0
@@ -2919,7 +2935,8 @@ sc2_new:
         call    dir_commit
         call    rd_flush
 
-        mov     word ptr [rd_opmode],2
+        mov     ax,[rd_crmode]
+        mov     [rd_opmode],ax
         mov     si,[rd_opvol]
         call    sub_fromdir
         jc      sc2_nohandles

@@ -1654,7 +1654,8 @@ crit_abandon:
         dec     byte ptr [rd_stkdep]
         call    crit_out
         call    rd_bufdrop
-        call    fb_abandon              ; and the FCB calls' loans (RMFCB.INC)
+        call    rs_abandon              ; 6Ch's mode, a lock's question, and
+                                        ; the FCB calls' loans (RMSHARE.INC)
         pop     bx
         ret
 
@@ -1989,6 +1990,8 @@ rs_done:
                                         ; to Z:, and the volume table
         INCLUDE RMFCB.INC               ; the FCB calls (2026-12-13), on the
                                         ; handle paths - behind the slots
+        INCLUDE RMSHARE.INC             ; sharing and locks under Windows, as
+                                        ; VSHARE has them (2026-12-13)
 IFDEF RMDOS_E9
         INCLUDE RME9.INC                ; the port E9h trace - build "rme9"
 ENDIF
@@ -2076,8 +2079,11 @@ IF (rd_imgend - h_sig) + RMH_BASE + 15 + 12 + (SFT_MIN + 1) * SFT_LEN GT RD_TAIL
         .ERR    <RMDOS.ASM: no room after a trace build's image for a file table of SFT_MIN entries>
 ENDIF
 ELSE
-IF (rd_imgend - h_sig) + RMH_BASE + 15 + 12 + (SFT_MAX + 1) * SFT_LEN GT RD_TAILEND
-        .ERR    <RMDOS.ASM: the room after the image is too small for FILES=>
+;--- ...AND BEHIND IT RMSHARE.INC'S TABLES (rs_layout): whose each entry
+;--- is, and at least SHARE.EXE's twenty locks.  A trace build has them
+;--- if there is room, and sharing is off if there is not.
+IF (rd_imgend - h_sig) + RMH_BASE + 15 + 12 + (SFT_MAX + 1) * SFT_LEN + SFT_MAX * RSO_LEN + RS_MINLK * RSL_LEN GT RD_TAILEND
+        .ERR    <RMDOS.ASM: the room after the image is too small for FILES= and SHARE=>
 ENDIF
 ENDIF
 

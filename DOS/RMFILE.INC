@@ -1588,6 +1588,7 @@ ENDIF
         mov     di,[rd_sftep]
         mov     dword ptr [di],0FFFFFFFFh       ; the last block: no next
         mov     word ptr [di+4],1       ; and one entry, unused
+        call    rs_layout               ; and SHARE='s tables (RMSHARE.INC)
         pop     es
         popa
         ret

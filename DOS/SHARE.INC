@@ -57,6 +57,12 @@
 ;   through a handle in compatibility mode, as an open is - DI = 0Ch,
 ;   AH = 1Eh reading and 1Fh writing, 59h saying 33 meanwhile.
 ;
+;   DELETE AND RENAME.  41h, 56h and the FCB's 13h and 17h may not
+;   take away a file that is open (share_busy) - unless every open of
+;   it is the caller's own and in compatibility mode, and then those
+;   opens are closed first and the call goes on.  Anything else is
+;   asked about, as an open is: DI = 0Ch, AH = 1Ch, 59h saying 32.
+;
 ; THE CODES AND THE QUESTIONS ARE MS-DOS 6.22's with SHARE.EXE /L:20,
 ; measured (SHR.TXT, 2026-12-13, probe SQ.C).  Until then every conflict
 ; was asked about - 0Dh for an open, 0Eh for a transfer, AH = 18h - and
@@ -279,6 +285,209 @@ share_raise:
         pop     edx
         pop     ecx
         pop     ebx
+        ret
+
+;=====================================================================
+; share_busy - may the file the resolver has just found be deleted or
+;              renamed?  For 41h, 56h, 13h and 17h.  EBX = its
+;              directory index, and the directory is the resolver's
+;              context, as for share_check.
+;
+;   CF clear, AL = 0    nothing has it open: go on.
+;   CF clear, AL = 1    it WAS open, and is not now: the opens were all
+;                       the caller's and in compatibility mode, and
+;                       are closed, the caller's handles with them.
+;                       A close writes the directory, so the caller
+;                       finds the file again before it goes on.
+;   CF set              refused, AX = ERR_SHARING: another program
+;                       has it open, or the caller in a deny mode.
+;                       INT 24h was asked first, and answered Fail.
+;
+; Everything else is preserved.
+;
+; WITHOUT THIS A FILE THAT WAS OPEN COULD BE DELETED, and its holder
+; then wrote into clusters the FAT said were free - the next file
+; made was given them, and the two shared them (VSH.TXT, R9; FCB.TXT,
+; A10).  MS-DOS 6.22 with SHARE refuses (REN_DEL_Check in DOS4SRC
+; dos\delete.asm), after closing what the caller itself has open in
+; compatibility mode, because programs written for DOS 2 delete files
+; they still hold (ShCloseFile, cmd\share\gshare2.asm).  Measured on
+; 6.22 with SHARE /L:20 (VSH.TXT, section 11): Fail is 2 from 41h, 5
+; from 56h, FFh from 13h and 17h, and 59h 83 after each.
+;
+; SHARE=OFF lets it all through, as DOS without SHARE.EXE did.
+;=====================================================================
+share_busy:
+        cmp     byte ptr [share_on],0
+        je      sbz_none
+        call    share_who
+        cmp     al,SHW_MINE
+        jb      sbz_none                ; nobody has it open
+        ja      sbz_ask
+        call    share_shut              ; only the caller, compat: close
+        mov     al,1
+        clc
+        ret
+sbz_ask:
+        pushad
+sbz_again:
+        mov     al,[cur_vol]
+        mov     ah,CE_AREA_DIR
+        mov     dx,ERR_SHARING
+        call    share_raise
+        cmp     al,CERR_RETRY
+        jne     sbz_refused
+        call    share_who               ; Retry: is it still open?  Only
+        cmp     al,SHW_MINE             ; a pop-up could have closed it,
+        ja      sbz_again               ; and SHARE asked again the same
+        jb      sbz_gone
+        call    share_shut              ; the caller's alone now: as above
+sbz_gone:
+        popad
+        mov     al,1                    ; the handler ran: find it again
+        clc
+        ret
+sbz_refused:
+        popad
+        mov     ax,ERR_SHARING
+        stc
+        ret
+sbz_none:
+        xor     al,al                   ; CF clear too
+        ret
+
+;---------------------------------------------------------------------
+; share_who - who has the file share_busy is asking about open?  ->
+;             AL = SHW_NONE, SHW_MINE (only the caller, every open in
+;             compatibility mode or an FCB's, and no other program's
+;             handle table naming one) or SHW_OTHER.  Preserves the
+;             rest.
+;
+; A handle table other than the caller's naming the entry is a child
+; that went resident, or a PSP made with 26h or 55h: DOS closed those
+; handles too (CPS), but here only the current table is known, and an
+; open that cannot be closed everywhere is not closed at all - the
+; call is refused instead.  The standard slots are never closed.
+;---------------------------------------------------------------------
+SHW_NONE        EQU     0
+SHW_MINE        EQU     1
+SHW_OTHER       EQU     2
+
+share_who:
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        xor     dl,dl                   ; SHW_NONE until one is seen
+        xor     edi,edi                 ; share_named: count, do not empty
+        mov     esi,OFFSET sft_tbl
+        xor     ebp,ebp                 ; EBP = the slot
+shw_lp:
+        test    dword ptr [esi+SFT_FLAGS],SFTF_INUSE
+        jz      shw_next
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
+        jnz     shw_next
+        call    share_samefile
+        jne     shw_next
+        mov     dl,SHW_MINE
+        cmp     ebp,JFT_STD
+        jb      shw_theirs
+        mov     eax,[cur_own]
+        cmp     [esi+SFT_OWNER],eax
+        jne     shw_theirs
+        mov     al,[esi+SFT_SHARE]
+        call    share_asks              ; CF: compatibility mode or an
+        jnc     shw_theirs              ; FCB's, which is what may close
+        call    share_named             ; ECX = the current table's names
+        movzx   eax,byte ptr [jft_ref+ebp]
+        cmp     eax,ecx
+        jne     shw_theirs              ; another table names it too
+shw_next:
+        add     esi,SFT_LEN
+        inc     ebp
+        cmp     ebp,MAX_HANDLES
+        jb      shw_lp
+        mov     al,dl
+        jmp     short shw_out
+shw_theirs:
+        mov     al,SHW_OTHER
+shw_out:
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        ret
+
+;---------------------------------------------------------------------
+; share_named - EBP = a slot -> ECX = how many entries of the current
+;               handle table name it; 0 when there is no table (a
+;               native program, whose handle IS the slot).  With EDI
+;               set, they are also emptied and jft_ref counts them off.
+;               Preserves the rest.
+;---------------------------------------------------------------------
+share_named:
+        push    eax
+        push    edx
+        push    esi
+        xor     edx,edx
+        push    ecx
+        call    jft_where               ; ESI, ECX = the table
+        jc      snm_none
+        mov     eax,ebp
+snm_lp:
+        cmp     [esi],al
+        jne     snm_next
+        inc     edx
+        or      edi,edi
+        jz      snm_next
+        mov     byte ptr [esi],0FFh
+        cmp     byte ptr [jft_ref+ebp],0
+        je      snm_next
+        dec     byte ptr [jft_ref+ebp]
+snm_next:
+        inc     esi
+        loop    snm_lp
+snm_none:
+        pop     ecx
+        mov     ecx,edx
+        pop     esi
+        pop     edx
+        pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; share_shut - close every open of the file share_busy is asking about:
+;              share_who has said each is the caller's to close.  The
+;              caller's table entries naming each go first, so that
+;              the handle is gone (6, as on MS-DOS 6.22) rather than
+;              left naming a slot the next open is given.
+;
+; sft_close writes the entry of a file that was written, which moves
+; the context - onto this same directory, since each of these is open
+; on it, so share_samefile goes on answering for the same file.
+;---------------------------------------------------------------------
+share_shut:
+        pushad
+        mov     esi,OFFSET sft_tbl
+        xor     ebp,ebp
+ssh_lp:
+        test    dword ptr [esi+SFT_FLAGS],SFTF_INUSE
+        jz      ssh_next
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
+        jnz     ssh_next
+        call    share_samefile
+        jne     ssh_next
+        mov     edi,1                   ; empty them
+        call    share_named
+        call    sft_close               ; CF (a write refused) frees the
+ssh_next:                               ; slot all the same
+        add     esi,SFT_LEN
+        inc     ebp
+        cmp     ebp,MAX_HANDLES
+        jb      ssh_lp
+        popad
         ret
 
 ;=====================================================================
@@ -578,51 +787,12 @@ _DDATA  SEGMENT
 
 ;=====================================================================
 ; The use-conflict table, SHARE's CUCA: row = the NEW open's index,
-; bit (old index + 1) set = refuse.  Bit 0 is unused.
-;
-; THE FIFTEEN WORDS ARE MICROSOFT'S: SHARE.EXE's CUCA table as the
-; MS-DOS 4.0 source has it (DOS4SRC cmd\share\gshare.asm).  Microsoft
-; released that source under the MIT License, and its notice goes with
-; it:
-;
-;   MIT License
-;
-;   Copyright (c) IBM and Microsoft Corporation.
-;
-;   Permission is hereby granted, free of charge, to any person obtaining a
-;   copy of this software and associated documentation files (the
-;   "Software"), to deal in the Software without restriction, including
-;   without limitation the rights to use, copy, modify, merge, publish,
-;   distribute, sublicense, and/or sell copies of the Software, and to
-;   permit persons to whom the Software is furnished to do so, subject to
-;   the following conditions:
-;
-;   The above copyright notice and this permission notice shall be included
-;   in all copies or substantial portions of the Software.
-;
-;   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-;   OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-;   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-;   IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-;   CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-;   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-;   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE
+; bit (old index + 1) set = refuse.  Bit 0 is unused.  Microsoft's
+; fifteen words and their notice are in INC\CUCA.INC, which RMDOS's
+; own sharing reads as well (RMSHARE.INC).
 ;=====================================================================
-share_cuca  dw  0FFFFh                  ; compat     read
-            dw  0FFFFh                  ; compat     write
-            dw  0FFFFh                  ; compat     read/write
-            dw  0FFFFh                  ; deny r/w   read
-            dw  0FFFFh                  ; deny r/w   write
-            dw  0FFFFh                  ; deny r/w   read/write
-            dw  0DF7Fh                  ; deny write read
-            dw  0DBFFh                  ; deny write write
-            dw  0DFFFh                  ; deny write read/write
-            dw  0BEFFh                  ; deny read  read
-            dw  0B7FFh                  ; deny read  write
-            dw  0BFFFh                  ; deny read  read/write
-            dw  01C7Fh                  ; deny none  read
-            dw  003FFh                  ; deny none  write
-            dw  01FFFh                  ; deny none  read/write
+share_cuca  LABEL   WORD
+        INCLUDE CUCA.INC
 
 ;=====================================================================
 ; Data

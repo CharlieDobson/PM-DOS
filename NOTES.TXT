@@ -42698,3 +42698,54 @@ clusters, was 51), CACHETST "a write is owed" 5 -> 4 on all but 386-4
 (where the test file's clusters land).  NLSTESTS: 9 rows matched.
 VM: HD16.IMG (the three files put in place, boot check clean),
 HD32.IMG and PMDOS.IMG; the old ones kept as .bak-20261213-1738.
+
+FILE SHARING AND LOCKS IN WfW DOS BOXES; AN OPEN FILE IS NOT DELETED
+OR RENAMED; EXEC HANDS A CHILD ALL TWENTY HANDLES (2026-12-13;
+C:\Temp\pmdos-c-apply\VSH.TXT, sections 10 and 11)
+  - Under Windows, RMDOS had no file sharing.  WfW 3.11's VSHARE.386
+is SHARE.EXE in a VxD, reached only through DOS's SHARE jump table,
+which RMDOS never calls.  So one box opened a file another box had
+opened deny-all (251 of the 289 opens WfW on 6.22 refuses went
+through), 5Ch said done and locked nothing, a read or a write went
+through anyone's lock, and a box could delete a file another box was
+writing - the holder then wrote into clusters the FAT had freed.
+  - DOS\RMSHARE.INC is RMDOS's own sharing, by VSHARE's rules as
+measured on WfW on 6.22: SHARE's use-conflict table (now INC\CUCA.INC,
+one copy for both kernels) read as VSHARE reads it; locks with 5Ch,
+and reads and writes checked against them; 41h, 56h and the FCB's 13h
+and 17h refused on an open file, after closing the caller's own
+compatibility-mode opens; and every open of a file keeps the same
+length, first cluster and time.  The answers, 59h's included, are
+WfW on 6.22's in every case measured (two boxes: 314 cells, none
+differ).  SHARE=OFF turns it off, as at the prompt; a box gets
+SHARE='s locks, or as many as fit (357 at FILES=64).
+  - A box that is terminated or crashes leaves its files open.
+PMDOS.386 now notes such machines (PDAPI_GONE, the last 64), and
+RMDOS forgets their opens and locks when one is in the way, as VSHARE
+does.  A box that ends normally with a program resident keeps its
+files, as under VSHARE.
+  - Natively, with SHARE on (the default), 41h, 56h, 13h and 17h went
+through on a file another program had open, with the same result.
+share_busy (SHARE.INC) refuses them as 6.22 with SHARE does: INT 24h,
+then 2, 5 or FFh and 59h 83 after a Fail.  The caller's own
+compatibility-mode opens are closed first.
+  - EXEC in a box handed a child only its parent's first five handles,
+so handle 5 and up was 6 in the child.  It hands on all twenty, as
+DOS does (DOS4SRC misc.asm, CreateCopy), through the check 55h makes
+(jft_inherit).  And every box read the User_ID of the last box
+started; Windows now keeps one for each.
+  - Not fixed here, listed in AFTER-REVIEW.TXT: a parent can unlock a
+child's lock natively, native 5Ch with SHARE=OFF grants instead of
+answering 1, a lock on a network drive in a box is not taken on the
+server, and 59h's locus for 2.  One stall was seen in a box during
+the round's runs, on its first build; the same steps then finished 28
+times out of 28 on the final build.
+  DELIVERED: PMDOS.SYS 207,812 (same length, R9 fits the padding),
+RMDOS.SYS 54,420 -> 56,414 (8,866 left under 65,280), PMDOS.386
+15,091 -> 15,119; all byte for byte the tested mirror's.  RUNTESTS
+-All -Update then -All: 134 x 7 matched both times; re-recorded on all
+seven rows: RMTEST "36h free" 6875 -> 6873 (RMDOS.SYS takes two more
+clusters) and SFTSCAN (the names after the two kernels moved).
+NLSTESTS: 9 rows matched.  VM: HD16.IMG (the three files put in
+place, boot check clean), HD32.IMG and PMDOS.IMG; the old ones kept as
+.bak-20261213-1922.

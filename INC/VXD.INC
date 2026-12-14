@@ -105,6 +105,8 @@ DEVICE_INIT             EQU     1
 INIT_COMPLETE           EQU     2
 SYS_VM_TERM             EQU     4
 VM_NOT_EXEC             EQU     0Bh
+VNE_CRASHED             EQU     01h             ; VM_Not_Executeable: crashed
+VNE_NUKED               EQU     02h             ; ...or terminated (nuked)
 UNDEFINED_INIT_ORDER    EQU     80000000h
 UNDEF_ORDER             EQU     UNDEFINED_INIT_ORDER
 
@@ -150,5 +152,6 @@ V86_MASK                EQU     00020000h       ; Client_EFlags: in V86 mode
 CB_VMSTATUS             EQU     00h             ; CB_VM_Status
 CB_HIGHLIN              EQU     04h             ; CB_High_Linear
 CB_CLIENTPTR            EQU     08h             ; CB_Client_Pointer
+CB_VMID                 EQU     0Ch             ; CB_VMID: 1 is the system VM
 VMSTAT_PM               EQU     20h             ; VMStat_PM_Exec
 VMSTAT_USE32            EQU     80h             ; VMStat_PM_Use32
