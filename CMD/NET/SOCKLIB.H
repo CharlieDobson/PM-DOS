@@ -55,7 +55,6 @@ void         sl_memcpy( void *to, const void *from, unsigned int len );
 void         sl_memzero( void *to, unsigned int len );
 
 /* ---- the interface ---- */
-int  sl_ifstat( SOCK_IF *info );   /* 1 ok */
 int  sl_up( unsigned int ms );     /* wait until the interface has an address; 1 ok */
 
 /* ---- names and echoes ---- */

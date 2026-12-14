@@ -9,7 +9,6 @@
 
 struct TFACE {
     int base;
-    int flags;
 };
 
 static struct TFACE faces[4][4];
@@ -29,24 +28,12 @@ TFACE *tf_face( const WFONT *font, int flags )
     int style = ((flags & CF_BOLD) ? 1 : 0) | ((flags & CF_ITALIC) ? 2 : 0);
 
     faces[base][style].base = base;
-    faces[base][style].flags = flags & (CF_BOLD | CF_ITALIC);
     return &faces[base][style];
 }
 
 int tf_base( const TFACE *face )
 {
     return face->base;
-}
-
-int tf_is_builtin( const TFACE *face )
-{
-    (void)face;
-    return 1;
-}
-
-int tf_flags( const TFACE *face )
-{
-    return face->flags;
 }
 
 unsigned int tf_advance( TFACE *face, uint32_t code )

@@ -41,8 +41,7 @@ extern const char tx_elapsed[];         /* "Elapsed Time: %02u:%02u:%02u" */
 extern const char tx_used[], tx_unused[], tx_reading[], tx_writing[], tx_bad[], tx_fixed[];
 extern const char tx_scale[];           /* "Drive %c:   1 block = %,u cluster%s" */
 
-extern const char tx_act_read[], tx_act_write[], tx_act_sort[], tx_act_fat[];
-extern const char tx_act_done[];
+extern const char tx_act_read[], tx_act_write[], tx_act_sort[];
 
 extern const char tx_reading_drive[];   /* the box while a drive is read */
 extern const char tx_analyzing[];

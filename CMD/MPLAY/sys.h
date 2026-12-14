@@ -45,7 +45,6 @@
 int          sys_init( void );
 const char  *sys_program_dir( void );       /* where MPLAY.EXE is: "C:\DIR\" */
 void         sys_break_install( void );     /* Ctrl+C is a key, not an end */
-int          sys_stdout_is_console( void );
 int          sys_crit_seen( void );         /* a critical error was failed since last asked */
 uint32_t     sys_clock_ms( void );          /* milliseconds, counted while it is asked often */
 
@@ -78,7 +77,6 @@ int   sys_bus( uint32_t fn, uint32_t *regs );
 
 /* DOSINT.ASM: bytes to the frame buffer, and a port */
 void     __cdecl vid_put( uint32_t selector, uint32_t offset, const void *src, uint32_t len );
-void     __cdecl vid_fill( uint32_t selector, uint32_t offset, uint32_t value, uint32_t len );
 void     __cdecl port_out( unsigned port, unsigned value );
 unsigned __cdecl port_in( unsigned port );
 

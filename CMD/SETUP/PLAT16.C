@@ -349,15 +349,6 @@ void plat_screen_put( int pos, const uint16_t *cells, int count )
     }
 }
 
-void plat_screen_get( int pos, uint16_t *cells, int count )
-{
-    uint16_t far *in = video + pos;
-
-    while ( count-- > 0 ) {
-        *cells++ = *in++;
-    }
-}
-
 void plat_cursor( int row, int col, int shown )
 {
     union REGS r;
@@ -830,18 +821,6 @@ int plat_vol_remount( int drive )
     plat_flush();
     dpb_forget( drive );
     return 0;
-}
-
-/* no other program is running under DOS 5 or 6: nothing to lock */
-int plat_lock( int drive )
-{
-    (void)drive;
-    return 0;
-}
-
-void plat_unlock( int drive )
-{
-    (void)drive;
 }
 
 /* ------------------------------------------------------------------ */

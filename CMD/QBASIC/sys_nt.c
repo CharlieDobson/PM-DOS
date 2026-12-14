@@ -631,13 +631,6 @@ int sys_size_keep( uint32_t handle, uint32_t *size )
     return 0;
 }
 
-int sys_truncate( uint32_t handle )
-{
-    long at = lseek( (int)handle, 0, SEEK_CUR );
-
-    return chsize( (int)handle, at ) < 0 ? ERR_ACCESS : 0;
-}
-
 int sys_rewind( uint32_t handle )
 {
     return sys_seek( handle, 0 );

@@ -108,7 +108,6 @@ int          doc_replace( DOC *doc, POS at, unsigned int old_len, const char *te
 char        *doc_extract( DOC *doc, POS from, POS to, unsigned int *len );         /* xfree it */
 unsigned int doc_col_of( DOC *doc, LINE *line, unsigned int index );  /* byte -> screen column */
 unsigned int doc_index_of( DOC *doc, LINE *line, unsigned int col );  /* screen column -> byte */
-uint32_t     doc_size( DOC *doc );
 
 /* ------------------------------------------------------------------ */
 /* a window                                                            */
@@ -131,7 +130,6 @@ int   view_key( VIEW *view, int key );             /* 1 = it was an editing key 
 void  view_goto( VIEW *view, unsigned int line, unsigned int col, int select );
 void  view_sel_range( VIEW *view, POS *from, POS *to );   /* 0 if none */
 int   view_has_sel( VIEW *view );
-void  view_sel_clear( VIEW *view );
 void  view_keep_visible( VIEW *view );
 int   view_text_rows( VIEW *view );
 int   view_text_cols( void );
@@ -164,7 +162,6 @@ extern int   ndocs;
 extern VIEW  views[2];
 extern int   nviews;
 extern int   active;
-extern char  clip_text_empty;
 extern int   short_names;       /* /S */
 extern int   split_at;          /* the top window's height when split */
 extern char  print_port[8];
@@ -176,10 +173,8 @@ void  app_draw( void );             /* everything under the dialogs */
 void  app_status( const char *text );   /* a hint in the status bar */
 void  app_command( int cmd );
 int   app_can( int cmd );           /* can it be chosen right now? */
-DOC  *app_doc( void );
 VIEW *app_view( void );
 int   app_save( DOC *doc, int ask_name );    /* 1 = saved */
-int   app_open_file( const char *path );     /* 1 = opened */
 int   clip_has( void );
 void  clip_set( char *text, unsigned int len );  /* takes the block over */
 void  edit_main( void );

@@ -159,7 +159,6 @@ static int scb_cmd( uint8_t cmd, uint32_t ptr )
    comes back */
 static uint16_t ee_word( int addr, int abits )
 {
-    unsigned int n;
     uint16_t val = 0;
     int i;
 
@@ -183,7 +182,6 @@ static uint16_t ee_word( int addr, int abits )
         outw( net_port + SCB_EEPROM, EE_CS ); eedelay();
     }
     outw( net_port + SCB_EEPROM, 0 );
-    n = 0; (void)n;
     return val;
 }
 

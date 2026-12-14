@@ -1,36 +1,31 @@
 ;
-; DOSINT.ASM - entry point and software interrupt thunks for the DOS
-; builds of LABEL/32 (LABEL.EXE and LABEL32A.EXE).  Open Watcom WASM.
+; DOSINT.ASM - entry point and software interrupt thunk of LABEL.EXE,
+; the PM-DOS native program.  Open Watcom WASM.
 ;
 ; The program links no C runtime, so this is its whole startup: make
 ; ES equal DS (flat model code assumes it), clear the BSS and call
-; dos_entry().  The thunks load a REGS block into the registers, issue
-; the interrupt and store the registers and flags back:
+; dos_entry().  The thunk loads a REGS block into the registers, issues
+; the interrupt and stores the registers and flags back:
 ;
 ;       REGS  +0 EAX  +4 EBX  +8 ECX  +12 EDX  +16 ESI  +20 EDI
 ;             +24 FLAGS (bit 0 on input: carry flag set before the INT)
 ;
-; ESP is saved in memory around the INT, which copes both with handlers
-; that leave the flags on the stack (INT 25h/26h) and with ones that
-; do not.
+; ESP is saved in memory around the INT, so a handler that leaves the
+; flags on the stack does no harm.
 ;
-; Assembled with -dD32 it is the start of LABEL.EXE for PM-DOS, which
-; is a D32 image and not an LE one: the kernel loads the file whole at
-; slot offset 2000h and enters at the offset the header names, so this
-; module has to be FIRST on the link line and the header has to be the
-; first thing in it.  There is no STACK segment in that build - PM-DOS
-; puts the stack at the top of the slot and sizes it from the header -
-; and the header's BSS field is zero because the BSS is IN the file, as
-; zeroes (see D32END at the bottom): the kernel starts the 48h heap at
-; the end of the file, which is then past the end of the BSS too.
+; It is the start of LABEL.EXE, a D32 image: the kernel loads the file
+; whole at slot offset 2000h and enters at the offset the header names,
+; so this module has to be FIRST on the link line and the header has to
+; be the first thing in it.  There is no STACK segment - PM-DOS puts the
+; stack at the top of the slot and sizes it from the header.  The BSS is
+; written out as zeros to reach D32END at the bottom, and D32BIND /T cuts
+; them off the file again into the header's BSS field.
 ;
         .386p
         .model  flat
 
-ifdef D32
         include pmdos.inc
 D32STACK        equ     8000h           ; no recursion, 130-byte buffers
-endif
 
         extrn   _dos_entry:near
         extrn   _edata:byte
@@ -38,9 +33,7 @@ endif
 
         .code
 
-ifdef D32
         D32_HEAD SLOT_IMAGE,<OFFSET start>,0,D32STACK
-endif
 
 start:
         push    ds
@@ -95,21 +88,10 @@ procname endp
         endm
 
         INTCALL _int21, 21h
-; the PM-DOS build calls none of these three (SYS_D32.C)
-ifndef D32
-        INTCALL _int25, 25h
-        INTCALL _int26, 26h
-        INTCALL _int31, 31h
-endif
 
         .data
 saved_esp       dd      0
 
-ifndef D32
-STACK   segment dword stack 'STACK'
-        db      10000h dup(?)
-STACK   ends
-else
 ; THE LAST BYTES OF THE IMAGE, and they are here to be last: wlink's raw
 ; output ends at the last byte anything INITIALISED, so without them the
 ; BSS would not be in the file at all and the kernel would build its
@@ -126,6 +108,5 @@ D32END  ends
 ; the data was simply left out, and every string and table in the file
 ; sat a few bytes short of the address the code used for it.
 DGROUP  group   _TEXT, D32END
-endif
 
         end     start

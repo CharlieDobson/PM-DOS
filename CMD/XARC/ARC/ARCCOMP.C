@@ -42,7 +42,6 @@
 #include "crc32.h"
 
 #define WALK_MAX_DEPTH   100
-#define SNIFF_BYTES      16384U
 
 /* The most file data one archive may be given: 2000 MB (times 1,048,576).
  * Every offset the writers use is a signed 'long', so the archive FILE has
@@ -215,11 +214,6 @@ int ArcCompFormatFromName( const char *archivePath )
     const char *leaf = LeafOf( archivePath ? archivePath : "" );
     const char *dot = strrchr( leaf, '.' );
     return ( dot && PathCmp( dot, ".7z" ) == 0 ) ? ARC_CF_7Z : ARC_CF_ZIP;
-}
-
-const char *ArcCompFormatName( int fmt )
-{
-    return ( fmt == ARC_CF_7Z ) ? "7z" : "Zip";
 }
 
 void ArcCompSetFormat( ArcCompJob *j, int fmt )   { j->fmt = fmt; }
@@ -734,13 +728,6 @@ int ArcCompScan( ArcCompJob *j, const char *archivePath,
 
     j->scanned = 1;
     return SZ_OK;
-}
-
-int      ArcCompCount( ArcCompJob *j )   { return (int)j->nOrder; }
-uint32_t ArcCompTotalKB( ArcCompJob *j )
-{
-    /* Rounded up without adding first: a pinned total plus 1023 would wrap. */
-    return j->totalBytes / 1024 + ( ( j->totalBytes & 1023 ) ? 1 : 0 );
 }
 
 /*===========================================================================

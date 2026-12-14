@@ -35,8 +35,6 @@ void     out_put( OUT *out, const void *data, unsigned int len );
 void     out_byte( OUT *out, int value );
 void     out_le16( OUT *out, uint32_t value );
 void     out_le32( OUT *out, uint32_t value );
-void     out_be16( OUT *out, uint32_t value );
-void     out_be32( OUT *out, uint32_t value );
 void     out_fill( OUT *out, int value, unsigned int count );
 void     out_str( OUT *out, const char *text );
 void  __cdecl out_fmt( OUT *out, const char *fmt, ... );    /* sfmt's: 512 bytes at most */
@@ -45,8 +43,6 @@ void     out_seek( OUT *out, uint32_t pos );  /* anywhere up to the end */
 uint32_t out_size( const OUT *out );          /* the end */
 /* an OUT in memory: its bytes, which are the OUT's until it is closed */
 uint8_t *out_data( OUT *out, uint32_t *len );
-/* ...or taken away from it: the caller's to xfree, and the OUT is empty */
-uint8_t *out_take( OUT *out, uint32_t *len );
 
 /* ------------------------------------------------------------------ */
 /* reading bytes that may not be there                                 */
@@ -106,8 +102,6 @@ uint32_t utf8_get( const uint8_t **cur, const uint8_t *end );
 int      utf8_put( uint8_t *out, uint32_t code ); /* -> 1 to 4 bytes */
 /* UTF-16 at text[*pos], which moves past it: a whole character */
 uint32_t utf16_get( const uint16_t *text, unsigned int len, unsigned int *pos );
-/* a document's own text as UTF-8, to an OUT */
-void     out_utf8( OUT *out, const uint16_t *text, unsigned int len );
 /* UTF-8 into a fixed buffer, cut at a character if it does not fit */
 void     utf8_copy( char *dst, unsigned int max, const uint16_t *text, unsigned int len );
 
@@ -162,7 +156,8 @@ const FORMAT *fmt_get( int id );
    Plain text is the answer for anything that looks like text. */
 int   fmt_detect( const uint8_t *data, uint32_t len, const char *name );
 /* a format by its name on a command line ("DOCX", "WORDSTAR"), and a
-   variant by the start of its name; -1 for neither */
+   variant by the start of its name; -1 for neither.  DUMP.C's: the
+   test programs' alone */
 int   fmt_by_tag( const char *tag );
 const char *fmt_tag( int id );
 int   fmt_variant( const FORMAT *fmt, const char *text );

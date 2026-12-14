@@ -39,13 +39,6 @@ int32_t fx_mulhi( int32_t a, int32_t b );
     "imul edx" \
     parm [eax] [edx] value [edx] modify exact [eax edx] nomemory;
 
-/* (a * b) >> 31: a Q31 times a Q31 is a Q31 */
-int32_t fx_mul31( int32_t a, int32_t b );
-#pragma aux fx_mul31 = \
-    "imul edx" \
-    "shld edx,eax,1" \
-    parm [eax] [edx] value [edx] modify exact [eax edx] nomemory;
-
 /* (a * b) >> 30 */
 int32_t fx_mul30( int32_t a, int32_t b );
 #pragma aux fx_mul30 = \
@@ -58,13 +51,6 @@ int32_t fx_mul28( int32_t a, int32_t b );
 #pragma aux fx_mul28 = \
     "imul edx" \
     "shrd eax,edx,28" \
-    parm [eax] [edx] value [eax] modify exact [eax edx] nomemory;
-
-/* (a * b) >> 24 */
-int32_t fx_mul24( int32_t a, int32_t b );
-#pragma aux fx_mul24 = \
-    "imul edx" \
-    "shrd eax,edx,24" \
     parm [eax] [edx] value [eax] modify exact [eax edx] nomemory;
 
 /* (a * b) >> 16 */

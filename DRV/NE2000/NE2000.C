@@ -125,7 +125,6 @@ static uint8_t  bus;                    /* NICB_* */
 static uint32_t pciaddr;
 static uint8_t  mac[6];
 static unsigned char running;           /* set up and started */
-static unsigned char parked;            /* Windows has the machine */
 static unsigned char probing;           /* the line is being looked for */
 static volatile uint8_t probe_line = NIC_NOIRQ; /* ...and this one answered,
                                                 written by the handler */
@@ -895,11 +894,9 @@ void __cdecl nd_park( int back )
 
     flags = int_off();
     if ( !back ) {
-        parked = 1;
         if ( running ) dp_stop();
         running = 0;
     } else {
-        parked = 0;
         card_reset();
         card_prom( dp_word );
         card_setup();

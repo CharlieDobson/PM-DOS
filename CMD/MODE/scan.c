@@ -59,11 +59,6 @@ void line_init( const char *tail )
     line[out] = 0;
 }
 
-const char *line_text( void )
-{
-    return line;
-}
-
 void scan_start( SCAN *sc )
 {
     sc->pos = line;

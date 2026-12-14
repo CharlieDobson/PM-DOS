@@ -40,7 +40,6 @@ static int          grow[3];    /* Alt+Plus and Alt+Minus: rows taken from the d
 static PROGRAM    *prog;
 static int         stopped;     /* a run is part way: Continue goes on */
 static int         need_restart;    /* changed since it was compiled */
-static int         stop_text = -1;  /* where the current statement is */
 static int         idle;        /* prog is only the Immediate window's: not started */
 
 int opt_mbf;                    /* /MBF: MKS$ and friends in Microsoft's old format */
@@ -111,11 +110,6 @@ const char *clip_get( unsigned int *len )
 {
     *len = clip_len;
     return clip;
-}
-
-int app_running( void )
-{
-    return stopped && !need_restart;
 }
 
 /* the title of a text's window: the program's name, and a procedure's */
@@ -545,7 +539,6 @@ static void end_run( void )
     stopped = 0;
     idle = 0;
     need_restart = 0;
-    stop_text = -1;
 }
 
 /* the program has ended (END, SYSTEM): its variables stay for the
@@ -559,7 +552,6 @@ static void finish_run( void )
     vm_finish();
     stopped = 0;
     idle = 1;
-    stop_text = -1;
 }
 
 void app_edited( void )
@@ -694,10 +686,8 @@ static void show_stop( void )
     STMTLOC *loc = stop_loc();
 
     if ( loc == NULL ) {
-        stop_text = -1;
         return;
     }
-    stop_text = loc->text;
     show_place( loc->text, loc->line, loc->col, 0, 0 );
 }
 

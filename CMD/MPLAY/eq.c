@@ -22,10 +22,6 @@
 #include "fix.h"
 #include "dec.h"
 
-const uint16_t eq_band_hz[EQ_BANDS] = {
-    31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000
-};
-
 /* 10^(dB / 20) in Q16, dB from -12 to +12 */
 static const uint32_t db_gain[25] = {
      16462,  18471,  20724,  23253,  26090,  29274,  32846,  36854,

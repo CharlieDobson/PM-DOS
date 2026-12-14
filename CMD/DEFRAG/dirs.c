@@ -225,10 +225,9 @@ void dir_children( unsigned int dirno, int sort, U32LIST *out )
     xfree( order );
 }
 
-/* Arrange the copy in memory - or, with "apply" 0, only say whether
-   arranging it would change anything.  1 = it is, or would be, not what
-   is on the disk any more. */
-static int arrange( unsigned int dirno, int sort, int apply )
+/* Arrange the copy in memory.  1 = it is not what is on the disk any
+   more. */
+static int arrange( unsigned int dirno, int sort )
 {
     DIRINFO *di = &dirs[dirno];
     /* the root goes out in whole sectors, and its entries need not fill
@@ -256,11 +255,11 @@ static int arrange( unsigned int dirno, int sort, int apply )
     xfree( order );
     /* what lies past the end mark was nobody's and is not compared */
     changed = at != end || mem_cmp( image, di->buf.data, end * 32 ) != 0;
-    if ( !changed || !apply ) {
+    if ( !changed ) {
         xfree( image );
         xfree( who );
         xfree( from );
-        return changed;
+        return 0;
     }
     /* the directory as it was is kept until the next one is arranged:
        whoever writes this one where it lies needs both (MOVE.C), and
@@ -287,12 +286,7 @@ static int arrange( unsigned int dirno, int sort, int apply )
 
 int dir_arrange( unsigned int dirno, int sort )
 {
-    return arrange( dirno, sort, 1 );
-}
-
-int dir_check( unsigned int dirno, int sort )
-{
-    return arrange( dirno, sort, 0 );
+    return arrange( dirno, sort );
 }
 
 /* The sort of the directory just arranged is given up, before anything
@@ -323,7 +317,7 @@ int dir_unsort( unsigned int dirno )
             nodes[who[index]].ent = index;
         }
     }
-    return arrange( dirno, SORT_NONE, 1 );
+    return arrange( dirno, SORT_NONE );
 }
 
 /* the drive is being let go: nothing is remembered of its directories */

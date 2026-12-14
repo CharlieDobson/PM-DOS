@@ -192,7 +192,7 @@ const char *undo_dir( void )
 /* Before "dest" is written: an old file that it replaces, or that
    would run in its place (the same name as a .COM, .EXE or .BAT),
    goes into OLD_DOS.n. */
-int undo_save( const char *dest )
+void undo_save( const char *dest )
 {
     static const char *exts[] = { "", ".COM", ".EXE", ".BAT" };
     char base[PATHLEN], path[PATHLEN], name[16], into[PATHLEN];
@@ -201,7 +201,7 @@ int undo_save( const char *dest )
     int i;
 
     if ( !olddos[0] ) {
-        return 0;
+        return;
     }
     str_cpyn( base, dest, sizeof( base ) );
     slash = str_rchr( base, '\\' );
@@ -236,7 +236,6 @@ int undo_save( const char *dest )
         }
         plat_rename( path, into );
     }
-    return 0;
 }
 
 /* A file Setup is about to change in place (Windows' SYSTEM.INI): a copy
@@ -437,10 +436,9 @@ int undo_disk( void )
     return 0;
 }
 
-int undo_finish( void )
+void undo_finish( void )
 {
     plat_flush();
-    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -620,7 +618,6 @@ static const char *put_back( UNDAT *un )
 
 int uninstall_main( void )
 {
-    static const int go[] = { K_ENTER, 0 };
     UNDAT un;
     char path[PATHLEN], text[300], title[40];
     const char *self = plat_self(), *failed;
@@ -677,7 +674,6 @@ int uninstall_main( void )
     scr_desk( title );
     sfmt( text, sizeof( text ), tx_un_done, un.olddos[0] );
     ui_notice( "", text, A_NOTE, tx_keys_e );
-    (void)go;
     scr_close();
     plat_restart();
     return 0;

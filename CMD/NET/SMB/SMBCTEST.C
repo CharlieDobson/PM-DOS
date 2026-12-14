@@ -6,6 +6,8 @@
  * strings, the NT hash of "password", the MS-NLMP NTOWFv2 example, the
  * FIPS DES worked example, the LM hash, MS-NLMP's NTLMv1 response, and
  * RFC 4493 (AES-CMAC).
+ * RC4 is here, not in SMBCRYPT.C, because nothing that ships uses it.
+ * NTLMSSP's exported-session-key exchange seals the key with RC4.
  * ========================================================================== */
 #include "smbcrypt.h"
 #include "smbsign.h"
@@ -34,6 +36,41 @@ static void check( const char *name, const uint8_t *got, int len, const char *wa
     } else {
         printf( "  FAIL  %-14s got %s want %s\n", name, hex, want );
         fails++;
+    }
+}
+
+/* ==========================================================================
+ * RC4
+ * ========================================================================== */
+typedef struct {
+    uint8_t        s[256];
+    int            i, j;
+} RC4_CTX;
+
+static void rc4_init( RC4_CTX *ctx, const uint8_t *key, int keylen )
+{
+    int i, j;
+    uint8_t tmp;
+
+    for ( i = 0; i < 256; i++ ) ctx->s[i] = (uint8_t)i;
+    j = 0;
+    for ( i = 0; i < 256; i++ ) {
+        j = ( j + ctx->s[i] + key[i % keylen] ) & 0xFF;
+        tmp = ctx->s[i]; ctx->s[i] = ctx->s[j]; ctx->s[j] = tmp;
+    }
+    ctx->i = ctx->j = 0;
+}
+
+static void rc4_crypt( RC4_CTX *ctx, const uint8_t *in, uint8_t *out, int len )
+{
+    int k;
+    uint8_t tmp;
+
+    for ( k = 0; k < len; k++ ) {
+        ctx->i = ( ctx->i + 1 ) & 0xFF;
+        ctx->j = ( ctx->j + ctx->s[ctx->i] ) & 0xFF;
+        tmp = ctx->s[ctx->i]; ctx->s[ctx->i] = ctx->s[ctx->j]; ctx->s[ctx->j] = tmp;
+        out[k] = (uint8_t)( in[k] ^ ctx->s[( ctx->s[ctx->i] + ctx->s[ctx->j] ) & 0xFF] );
     }
 }
 

@@ -117,11 +117,6 @@ int view_has_sel( VIEW *view )
     return view->sel && (view->sel_line != view->line || view->sel_col != view->col);
 }
 
-void view_sel_clear( VIEW *view )
-{
-    view->sel = 0;
-}
-
 static POS clamp_pos( VIEW *view, unsigned int line, unsigned int col )
 {
     LINE *text = doc_line( view->doc, line );

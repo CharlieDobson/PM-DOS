@@ -918,11 +918,6 @@ int Rar5OpenPw( const char *path, const char *pw, Rar5Archive **out )
     return SZ_OK;
 }
 
-int Rar5Open( const char *path, Rar5Archive **out )
-{
-    return Rar5OpenPw( path, NULL, out );
-}
-
 /* RAR5 is STORED-ONLY here (compressed RAR5 returns SZ_ERR_UNSUPPORTED before
  * any buffer is reached), so extraction is a copy through a small fixed
  * buffer and costs nothing worth reporting.  This exists so that the format
@@ -1202,12 +1197,6 @@ void Rar5SetPassword( Rar5Archive *r, const char *pw )
     strncpy( r->password, pw, AC_MAX_PW );
     r->password[ AC_MAX_PW ] = '\0';
     r->havePw = 1;
-}
-
-int Rar5EntryEncrypted( Rar5Archive *r, int index )
-{
-    if ( !r || index < 0 || index >= r->numEntries ) return 0;
-    return r->crypt[index].encrypted;
 }
 
 int Rar5NeedsPassword( Rar5Archive *r )

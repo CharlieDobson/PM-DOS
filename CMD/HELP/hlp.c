@@ -276,16 +276,6 @@ int hlp_find( const char *context )
     return hlp_find_n( context, (int)str_len( context ) );
 }
 
-const HLINE *hlp_line( int topic, unsigned int line )
-{
-    static const HLINE none = { "", 0 };
-
-    if ( topic < 0 || topic >= ntopics || line >= topics[topic].count ) {
-        return &none;
-    }
-    return &hlines[topics[topic].first + line];
-}
-
 /* ------------------------------------------------------------------ */
 /* rendering                                                           */
 /* ------------------------------------------------------------------ */

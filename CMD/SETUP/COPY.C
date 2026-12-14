@@ -354,15 +354,6 @@ ended:
 #undef EMIT
 }
 
-int expand_file( uint16_t in, uint16_t out, uint32_t *written )
-{
-    SINK sink;
-
-    sink.handle = out;
-    sink.held = NULL;
-    return expand_into( in, &sink, written );
-}
-
 static int raw_copy( uint16_t in, SINK *out, uint32_t *written )
 {
     uint16_t got;

@@ -71,9 +71,8 @@ int sys_truename_drive( int drv )
  * 21h/7302h, as DOS 7.1 has it: the drive in DL (1 = A:), the buffer at
  * EDI and its size in ECX, and back comes DOS 7.1's extended DPB behind
  * a length word, which the program's bpb_from_dpb() turns into a boot
- * sector's BPB (CHKDSK's and LABEL's DOS/32A builds read the same
- * block).  Until PM-DOS v0.60 this call took a path and returned a
- * layout of PM-DOS's own.
+ * sector's BPB.  Until PM-DOS v0.60 this call took a path and returned
+ * a layout of PM-DOS's own.
  */
 int sys_get_bpb( int drv, uint8_t *sector )
 {

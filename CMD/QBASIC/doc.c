@@ -134,7 +134,6 @@ int doc_set_line( DOC *doc, unsigned int line, const char *text, unsigned int le
     }
     mem_cpy( ln->text, text, len );
     ln->len = (uint16_t)len;
-    doc->modified = 1;
     return 1;
 }
 
@@ -156,7 +155,6 @@ int doc_insert_line( DOC *doc, unsigned int at, const char *text, unsigned int l
     mem_cpy( doc->lines + at + 1, doc->lines + at, (doc->count - at) * sizeof( LINE ) );
     doc->lines[at] = fresh;
     doc->count++;
-    doc->modified = 1;
     return 1;
 }
 
@@ -182,7 +180,6 @@ int doc_delete_lines( DOC *doc, unsigned int at, unsigned int count )
     if ( doc->count == 0 ) {
         doc->count = 1;                         /* never no lines at all */
     }
-    doc->modified = 1;
     return 1;
 }
 
@@ -249,7 +246,6 @@ int doc_insert( DOC *doc, POS *at, const char *text, unsigned int len )
         mem_cpy( line->text + at->col, text, len );
         line->len = (uint16_t)(line->len + len);
         at->col += len;
-        doc->modified = 1;
         return 1;
     }
     if ( !lines_reserve( doc, doc->count + breaks ) ) {
@@ -308,7 +304,6 @@ int doc_insert( DOC *doc, POS *at, const char *text, unsigned int len )
     xfree( fresh );
     at->line += breaks;
     at->col = doc->lines[at->line].len - tail_len;
-    doc->modified = 1;
     return 1;
 }
 
@@ -349,7 +344,6 @@ int doc_delete( DOC *doc, POS from, POS to )
             mem_cpy( first->text + from.col, first->text + to.col, first->len - to.col );
             first->len = (uint16_t)(first->len - (to.col - from.col));
         }
-        doc->modified = 1;
         return 1;
     }
     keep = last->len - to.col;
@@ -366,7 +360,6 @@ int doc_delete( DOC *doc, POS from, POS to )
              (doc->count - to.line - 1) * sizeof( LINE ) );
     doc->count -= to.line - from.line;
     mem_set( doc->lines + doc->count, 0, (to.line - from.line) * sizeof( LINE ) );
-    doc->modified = 1;
     return 1;
 }
 
@@ -389,7 +382,6 @@ int doc_replace( DOC *doc, POS *at, unsigned int len, const char *text, unsigned
     mem_cpy( line->text + at->col, text, text_len );
     line->len = (uint16_t)new_len;
     at->col += text_len;
-    doc->modified = 1;
     return 1;
 }
 

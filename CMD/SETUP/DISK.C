@@ -66,11 +66,6 @@ static int is_fat( uint8_t type )
     return type == 0x01 || type == 0x04 || type == 0x06 || type == 0x0B ||
            type == 0x0C || type == 0x0E;
 }
-
-static int is_ext( uint8_t type )
-{
-    return type == 0x05 || type == 0x0F || type == 0x85;
-}
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -600,7 +595,6 @@ void disk_examine( void )
         }
         return;
     }
-    (void)is_ext;
     /* a partition that runs off the disk or over another is left alone */
     if ( tgt.part_lba == 0 || tgt.part_lba >= tgt.disk_secs || tgt.part_secs == 0 ||
          tgt.part_secs > tgt.disk_secs - tgt.part_lba ) {

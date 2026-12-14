@@ -45,7 +45,6 @@ typedef struct {
     char         path[PATH_LEN];      /* "" for one never saved */
     int          format, variant;     /* how it is saved: FMT_* */
     int          untitled;            /* its number as "Document n" */
-    int          read_only;
 } EDITOR;
 
 EDITOR *ed_new( WDOC *doc, int grid );           /* NULL: no memory */
@@ -64,7 +63,6 @@ void  ed_move( EDITOR *ed, int how, int select );
 void  ed_click( EDITOR *ed, int x, int y, int select );         /* a point of the story */
 void  ed_goto( EDITOR *ed, WPOS pos, int select );
 void  ed_select_word( EDITOR *ed );
-void  ed_select_para( EDITOR *ed );
 void  ed_select_all( EDITOR *ed );
 int   ed_has_sel( const EDITOR *ed );
 void  ed_sel( const EDITOR *ed, WPOS *from, WPOS *to );     /* in order */

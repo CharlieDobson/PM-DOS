@@ -123,6 +123,9 @@ void   CompSetProblem( ArcCompJob *j, const char *name );
 int    CompSniff( const uint8_t *buf, uint32_t len, uint32_t fileSize,
                   int *isText, unsigned *delta );
 
+/* How much of the start of each file the 7z writer reads for CompSniff. */
+#define SNIFF_BYTES 16384U
+
 /* Writers.  Each writes the whole archive to 'f', which is open for binary
  * writing and positioned at 0, and fills j->outBytes.  SZ_OK or SZ_ERR_*. */
 int    ZipWriteArchive( ArcCompJob *j, FILE *f );

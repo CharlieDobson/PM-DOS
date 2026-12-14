@@ -3,8 +3,8 @@
  * the kind of a drive, its DPB as a boot sector, the lock, sectors read
  * and written, the buffers flushed, the clean-shutdown bit, the date and
  * time for a directory entry, the country's formats.  CHKDSK, LABEL,
- * DEFRAG and SCANDISK; their test builds (SYS_NT.C, SYS_DPMI.C) answer
- * the same calls their own way.
+ * DEFRAG and SCANDISK; the test builds of DEFRAG and SCANDISK (SYS_NT.C)
+ * answer the same calls their own way.
  */
 #ifndef D32DISK_H
 #define D32DISK_H

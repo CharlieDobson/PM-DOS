@@ -112,6 +112,14 @@ void pdfview_close( void )
     pdf_close();
 }
 
+/* pdfview_close, and the work space the PDF code keeps from one file to
+   the next given back too.  The next file makes it again. */
+void pdfview_done( void )
+{
+    waiting = 0;
+    pdf_done();
+}
+
 int pdfview_is_open( void )
 {
     return doc.root != NULL && !waiting;

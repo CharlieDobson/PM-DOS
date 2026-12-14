@@ -379,8 +379,8 @@ static uint32_t rel_target( DEC *d, int32_t disp )
 }
 
 /* A jump's, call's or loop's target, printed: IP or EIP by the operand
-   size, with its four or eight digits.  The target, cut the same way. */
-static uint32_t op_target( DEC *d, int32_t disp )
+   size, with its four or eight digits. */
+static void op_target( DEC *d, int32_t disp )
 {
     uint32_t to = rel_target( d, disp );
 
@@ -390,7 +390,6 @@ static uint32_t op_target( DEC *d, int32_t disp )
         to &= 0xFFFF;
         op_hex( to, 4 );
     }
-    return to;
 }
 
 static void two_rm( DEC *d, const char *name, int dir, int size );
@@ -495,7 +494,7 @@ static void decode_one( DEC *d )
         int8_t disp = (int8_t)fetch( d );
         set_mnem( jcc[op - 0x70] );
         d->out->kind = DK_JUMP;
-        d->out->target = op_target( d, disp );
+        op_target( d, disp );
         goto done;
     }
     if ( op >= 0x91 && op <= 0x97 ) { set_mnem( "XCHG" ); op_str( reg_name( op - 0x90, sz ) ); op_str( sz == 32 ? ",EAX" : ",AX" ); goto done; }
@@ -640,7 +639,7 @@ static void decode_one( DEC *d )
         int32_t disp = sz == 32 ? (int32_t)fetch32( d ) : (int32_t)(int16_t)fetch16( d );
         set_mnem( "CALL" );
         d->out->kind = DK_CALL;
-        d->out->target = op_target( d, disp );
+        op_target( d, disp );
         break;
     }
     case 0xE9: {

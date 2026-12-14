@@ -106,11 +106,6 @@ void app_status( const char *text )
     status_hint = text;
 }
 
-DOC *app_doc( void )
-{
-    return views[active].doc;
-}
-
 VIEW *app_view( void )
 {
     return &views[active];
@@ -348,11 +343,6 @@ static int open_file( const char *path, int from_cmdline )
         }
     }
     return 1;
-}
-
-int app_open_file( const char *path )
-{
-    return open_file( path, 0 );
 }
 
 /* 1 = saved (or there was nothing to save) */

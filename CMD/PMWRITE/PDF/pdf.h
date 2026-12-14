@@ -102,7 +102,6 @@ int  rmat_invert( RMAT *out, const RMAT *mat );                     /* 0 = singu
 void rmat_to_fmat( FMAT *out, const RMAT *mat );
 void rmat_point( const RMAT *mat, REAL px, REAL py, fx *ox, fx *oy );
 void rmat_set( RMAT *mat, REAL ma, REAL mb, REAL mc, REAL md, REAL me, REAL mf );
-void fmat_point( const FMAT *mat, fx px, fx py, fx *ox, fx *oy );
 
 /* ------------------------------------------------------------------ */
 /* objects                                                             */
@@ -337,7 +336,6 @@ uint8_t *pdf_stream_all( OBJ *stm, uint32_t *len, uint32_t max );  /* all of it,
 uint8_t *pdf_stream_pool( OBJ *stm, POOL *pool, uint32_t *len, uint32_t max );
 uint32_t pdf_stream_length( DICT *dict );
 IN      *pdf_filter_chain( IN *in, OBJ *holder, int stop_at_image, int *last_filter );
-const char *pdf_last_filter( OBJ *stm );                     /* the name of its last filter, or "" */
 DICT    *pdf_filter_parms( OBJ *stm, int index );
 int      pdf_filter_count( OBJ *stm );
 const char *pdf_filter_name( OBJ *stm, int index );

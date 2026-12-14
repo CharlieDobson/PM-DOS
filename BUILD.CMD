@@ -796,7 +796,7 @@ cd ..\..\..
 
 echo === SMBTEST.EXE (the SMB2/3 client: NTLMv2 + signing) ===
 rem CMD\NET\SMB: the crypto NTLMv2 needs that the TLS port lacked
-rem (SMBCRYPT: MD4/MD5/HMAC-MD5/RC4), the SMB3 signing MAC (SMBSIGN:
+rem (SMBCRYPT: MD4/MD5/HMAC-MD5), the SMB3 signing MAC (SMBSIGN:
 rem AES-CMAC + the SP800-108 KDF, over the TLS port's AES/SHA-256), the
 rem SMB2/3 engine (SMB2: NEGOTIATE 2.0.2..3.1.1, NTLMv2 SESSION_SETUP,
 rem signing, TREE_CONNECT, QUERY_DIRECTORY), and SMBTEST over SOCKLIB.
@@ -971,8 +971,8 @@ wlink form raw bin option offset=0x2000 name ..\..\BIN\ATTRIB.EXE file attrib.ob
 cd ..\..
 rem CHKDSK AND LABEL ARE C - Open Watcom, no C library (-zl), and every
 rem system call in one file, SYS_D32.C, which is the only part of either
-rem that knows it is on PM-DOS.  DOSINT.ASM is their startup: -dD32 puts
-rem the D32 header at its front, so it has to be FIRST on the link line.
+rem that knows it is on PM-DOS.  DOSINT.ASM is their startup, with the
+rem D32 header at its front, so it has to be FIRST on the link line.
 rem
 rem THE LINK IS NOT THE ONE THE ASSEMBLY PROGRAMS USE, and the difference
 rem is two things wlink's raw output does that a single-segment program
@@ -983,10 +983,8 @@ rem DGROUP.  And it stops at the last INITIALISED byte, which leaves the
 rem BSS out of the file for the kernel to build its heap on - so
 rem DOSINT.ASM ends the image with a D32END segment, and "order" puts
 rem that class after BSS, which makes wlink write the BSS out as zeroes.
-rem SYS_DPMI.C and SYS_NT.C are the same programs for DOS/32A and for a
-rem disk image on Windows; neither is built here.
 cd CMD\CHKDSK
-wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
+wasm -q -i=..\..\INC dosint.asm                 || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB scan.c    || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB lost.c    || goto :fail
@@ -1000,7 +998,7 @@ wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\CHKDSK.E
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 cd CMD\LABEL
-wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
+wasm -q -i=..\..\INC dosint.asm                 || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB fat.c     || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB msg.c     || goto :fail
@@ -1241,8 +1239,9 @@ rem them while it runs.  Every format is one F_*.C file with one FORMAT
 rem in it (FMT.H): text, RTF, Word (.docx), OpenDocument, Word 97-2003
 rem and 6.0/95 (.doc), Word for Windows 1 and 2 (read only), Word for
 rem DOS, Windows Write, WordStar, WordPerfect, Ami Pro, Lotus Word Pro
-rem (read only) and PDF.  F_STUBS.C stands in for a format whose file
-rem is left out, and PWDEFS says which ones are in: all of them.
+rem (read only) and PDF.  PWDEFS says which ones are in: all of them, so
+rem F_STUBS.C, which stands in for a format whose file is left out (in
+rem MKPW.CMD's builds and the test programs), is not built here.
 rem There is no floating point in it and no C library.  It is the first
 rem program bigger than the 512K slot EXEC starts a program with, which
 rem is what slot_fit in DOS\RING3.INC is for.  Its screen, menus and
@@ -1259,12 +1258,12 @@ set PWDEFS=-dHAVE_PDF -dHAVE_DOCX -dHAVE_ODT -dHAVE_DOC -dHAVE_RTF -dHAVE_WINWOR
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
 wasm -q jmp.asm                                 || goto :fail
 for %%M in (main view bars cmds dlgs files icons sys_d32 wdoc out cp cptab fmttab wedit lay edit pdfw img flate crc zip xml cfb tf pdfview ^
-  f_txt f_rtf f_docx f_odt f_doc f_ww2 f_wdos f_ws f_wp f_sam f_lwp f_pdf f_stubs) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=PDF -i=..\LIB %PWDEFS% %%M.c || goto :fail
+  f_txt f_rtf f_docx f_odt f_doc f_ww2 f_wdos f_ws f_wp f_sam f_lwp f_pdf) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=PDF -i=..\LIB %PWDEFS% %%M.c || goto :fail
 for %%M in (dscr dgfx dui fbox) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=PDF -i=..\LIB %PWDEFS% -fo=%%M.obj ..\LIB\%%M.c || goto :fail
 for %%M in (fx stream lex doc xref filter inflate crypt ccitt dct color raster path names font ttf cff type1 sfont glyph image shade interp text) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=. -i=PDF -i=..\LIB -fo=%%M.obj PDF\%%M.c || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\PMWRITE.EXE ^
     file dosint.obj,jmp.obj,main.obj,view.obj,bars.obj,cmds.obj,dlgs.obj,files.obj,icons.obj,dscr.obj,dgfx.obj,dui.obj,fbox.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32self.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rtpool.obj,wdoc.obj,out.obj,cp.obj,cptab.obj,fmttab.obj,wedit.obj,lay.obj,edit.obj,pdfw.obj,img.obj,flate.obj,crc.obj,zip.obj,xml.obj,cfb.obj,tf.obj,pdfview.obj ^
-    file f_txt.obj,f_rtf.obj,f_docx.obj,f_odt.obj,f_doc.obj,f_ww2.obj,f_wdos.obj,f_ws.obj,f_wp.obj,f_sam.obj,f_lwp.obj,f_pdf.obj,f_stubs.obj ^
+    file f_txt.obj,f_rtf.obj,f_docx.obj,f_odt.obj,f_doc.obj,f_ww2.obj,f_wdos.obj,f_ws.obj,f_wp.obj,f_sam.obj,f_lwp.obj,f_pdf.obj ^
     file fx.obj,stream.obj,lex.obj,doc.obj,xref.obj,filter.obj,inflate.obj,crypt.obj,ccitt.obj,dct.obj,color.obj,raster.obj,path.obj,names.obj,font.obj,ttf.obj,cff.obj,type1.obj,sfont.obj,glyph.obj,image.obj,shade.obj,interp.obj,text.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
@@ -1291,12 +1290,11 @@ rem DECTAB.C turns a Windows Media file down by name.
 cd CMD\MPLAY
 set MPDEFS=-dHAVE_VOC -dHAVE_MIDI -dHAVE_MP3 -dHAVE_OGG -dHAVE_FLAC
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
-wasm -q jmp.asm                                 || goto :fail
 for %%M in (main view plist dlgs player eqtd fft trig sys_d32 src eq tag dectab wav voc ^
   midi mdopl mdsyn mdbank mp3 mp3l12 mp3l3 mp3syn mp3tab ogg vbdec vbmdct vbtab flac) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=. -i=..\LIB -i=..\..\INC %MPDEFS% %%M.c || goto :fail
 for %%M in (dscr dgfx dui fbox) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=. -i=..\LIB -i=..\..\INC %MPDEFS% -fo=%%M.obj ..\LIB\%%M.c || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\MPLAY.EXE ^
-    file dosint.obj,jmp.obj,main.obj,view.obj,plist.obj,dlgs.obj,player.obj,eqtd.obj,fft.obj,trig.obj,dscr.obj,dgfx.obj,dui.obj,fbox.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,view.obj,plist.obj,dlgs.obj,player.obj,eqtd.obj,fft.obj,trig.obj,dscr.obj,dgfx.obj,dui.obj,fbox.obj,sys_d32.obj ^
     file ..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32self.obj ^
     file ..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,src.obj,eq.obj,tag.obj,dectab.obj,wav.obj,voc.obj,midi.obj,mdopl.obj,mdsyn.obj,mdbank.obj ^
     file mp3.obj,mp3l12.obj,mp3l3.obj,mp3syn.obj,mp3tab.obj,ogg.obj,vbdec.obj,vbmdct.obj,vbtab.obj,flac.obj ^
@@ -1398,7 +1396,6 @@ rem as a Windows console program that works on a disk image and can cut
 rem the power at any write (SYS_NT.C: DFCRASH); nothing here needs it.
 cd CMD\DEFRAG
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
-wasm -q jmp.asm                                 || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB vol.c     || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB tree.c    || goto :fail
@@ -1412,7 +1409,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB scr.c     |
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB gfx.c     || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\DEFRAG.EXE ^
-    file dosint.obj,jmp.obj,main.obj,vol.obj,tree.obj,dirs.obj,move.obj,optim.obj,text.obj,screen.obj,ui.obj,scr.obj,gfx.obj,..\LIB\scrg.obj,..\LIB\gfx.obj,..\LIB\gfxblink.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rt64.obj,..\LIB\rttext.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,vol.obj,tree.obj,dirs.obj,move.obj,optim.obj,text.obj,screen.obj,ui.obj,scr.obj,gfx.obj,..\LIB\scrg.obj,..\LIB\gfx.obj,..\LIB\gfxblink.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rt64.obj,..\LIB\rttext.obj,sys_d32.obj ^
     file ..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32exec.obj,..\LIB\d32disk.obj,..\LIB\d32boot.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
@@ -2556,6 +2553,30 @@ rem forwards 10.0.9.9:80 to a host listener that answers PMDOS-OK.
 cd TOOLS
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\INC socktest.c || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\BIN\TESTS\SOCKTEST.EXE file cstart.obj,socktest.obj ^
+    order clname CODE clname DATA clname BSS clname D32END || goto :fail
+cd ..
+
+echo === TLSTEST.EXE (the stack's TLS socket, end to end) ===
+rem What SOCKTEST needs, and an https server: example.com through the
+rem emulator's NAT, or TLSTEST host[:port].  A handshake that fails
+rem says why.  RUNTESTS has no server, so it does not run TLSTEST.
+cd TOOLS
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\INC tlstest.c || goto :fail
+wlink form raw bin option offset=0x2000 option eliminate name ..\BIN\TESTS\TLSTEST.EXE file cstart.obj,tlstest.obj ^
+    order clname CODE clname DATA clname BSS clname D32END || goto :fail
+cd ..
+
+echo === DBGTEST.EXE, DBGTGT.EXE (21h/F1h AL=29h, the door for a debugger) ===
+rem DBGTEST loads DBGTGT.EXE from the current directory, then steps,
+rem stops and faults it: 33 checks.  Start it from the boot diskette:
+rem its last two checks load A:\COMMAND.COM and A:\NOSUCH.EXE, and with
+rem no diskette in A: it stops at a critical error.  RUNTESTS does not
+rem run it.
+cd TOOLS
+wasm -q -i=..\INC dbgtgt.asm                     || goto :fail
+wlink form raw bin option offset=0x2000 name ..\BIN\TESTS\DBGTGT.EXE file dbgtgt.obj || goto :fail
+wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\INC dbgtest.c || goto :fail
+wlink form raw bin option offset=0x2000 option eliminate name ..\BIN\TESTS\DBGTEST.EXE file cstart.obj,dbgtest.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..
 

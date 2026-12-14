@@ -139,6 +139,7 @@ void  view_mouse( void );                       /* a K_MOUSE in the document */
 void  view_wheel( int notches );
 int   view_px( int twips );                     /* a length as pixels at the zoom now */
 void  view_free_pdf( PDFDOCVIEW *pdf );
+void  view_pdf_close( const PDFDOCVIEW *going );    /* NULL: no PDF document is closing */
 void  view_pdf_key( int key );                  /* a key, when a PDF is showing */
 int   view_reclaim( void );                     /* caches given back: 1 if any */
 

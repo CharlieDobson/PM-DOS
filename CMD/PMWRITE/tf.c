@@ -1038,11 +1038,6 @@ int tf_is_builtin( const TFACE *face )
     return face->file == NULL || face->file->dead;
 }
 
-int tf_flags( const TFACE *face )
-{
-    return face->style;
-}
-
 void tf_metrics( TFACE *face, int *ascent, int *descent, int *gap )
 {
     if ( face->file != NULL && !face->file->dead && face->high[0] != 0 ) {

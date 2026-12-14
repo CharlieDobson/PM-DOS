@@ -42818,3 +42818,61 @@ the test disk).  NLSTESTS: 9 rows matched.  VM: HD16.IMG (the
 55 files put in place, boot check clean), HD32.IMG, PMDOS.IMG,
 PMDOS2.IMG, PMDOS3.IMG and TESTS.IMG; the old ones kept as
 .bak-20261214-0743.
+
+DEAD CODE LEAVES THE SOURCES; PMWRITE GIVES BACK ITS PDF WORK SPACE
+(2026-12-14; C:\Temp\pmdos-c-apply\DEADA.TXT and DEADB.TXT; LINK.TXT
+appendix B and the C review's PWUI-8, PWEDIT-12, PDF-10, MPDEC-9,
+NIC-12, SMB-15, TOOLS-7, FATCHK-12 and PMDFILES-9)
+  - What LINK.TXT's appendix B found that no shipped program links,
+and what a search of every source, script and test found besides, is
+out of the sources: functions, tables, texts, struct fields, stores
+and prototypes nothing uses.  A name went only when its definition and
+its prototype were its only hits in every .C .H .ASM .INC .CMD .PL and
+.PS1 of the tree (the Windows host builds and TOOLS included), and
+every build that compiles the file built again with -w4 -we.  The
+functions -ox copies into their callers stay; so do the standard
+library functions in CMD\LIB and XARC's LIBC, and key_pending, which a
+render poll for slow PDF pages would use (an open question).
+  - CHKDSK and LABEL lose their DOS/32A builds (SYS_DPMI.C, nothing
+built them), their SYS_NT.C (no script built them), STUB.ASM, and the
+"ifndef D32" half of DOSINT.ASM.  DEFRAG's and MPLAY's JMP.ASM are
+gone: neither program calls rt_setjmp or rt_longjmp.  PMWRITE's stays
+for the PDF reader.
+  - XARC's back end (CMD\XARC\ARC): 20 functions and a macro nothing
+uses in any of the three builds of the same files.  The copies in
+S:\CPP\DU32\XARCHIVE and S:\CPP\DU-OS2\XARCHIVE have the same edit, so
+the three still match byte for byte.
+  - PMD lost a DOS handle each time Print Report met a critical error
+(a printer that is off): report_write returned without closing the
+report.  It closes it now.
+  - PMWRITE kept about 75K of PDF work space after the last PDF closed.
+It is given back when the last PDF document closes, when a PDF fails
+to open, and after a PDF is read as text; the next PDF makes it again.
+Checked with a heap that fills freed blocks: nothing reads freed
+memory, and a PDF opened after the space was given back draws the
+same bytes as before.
+  - The card drivers lose net_free and stores nothing read; most take
+16 bytes less memory.  RC4 moved from SMBCRYPT.C into SMBCTEST.C, the
+only program that uses it.  MPTEST.C says in its header how to build
+it.  BUILD.CMD now builds TLSTEST.EXE, DBGTGT.EXE and DBGTEST.EXE into
+BIN\TESTS, so they are rebuilt from today's sources.
+  DELIVERED: 44 files of BIN change, 2,752,781 -> 2,750,729 bytes
+(XARC.EXE -564, SETUP.EXE -424, QBASIC.EXE -340, PMD.EXE -324, the
+card drivers -24 each but RTL8139.SYS -8; PMWRITE.EXE +232 for the
+code that gives the PDF work space back); DBGTEST.EXE and DBGTGT.EXE
+new in BIN\TESTS.  PMDOS.SYS and the assembly drivers unchanged.
+Every file is byte for byte the tested mirrors' builds but MPLAY.EXE
+(the tested size, its data in another order) and PMWRITE.EXE (4 bytes
+of alignment between the two halves).
+Tested before delivery, in the two mirrors: every changed program run
+old against new on the same disks (CHKDSK, DEBUG, DEFRAG, DOSSHELL,
+EDIT, HELP, PMD, SCANDISK, XCOPY, QBASIC, MPLAY, PMWRITE, XARC,
+TREEVIEW, SETUP /F and /G), TLSTEST on nine QEMU cards, DBGTEST 33 of
+33.  In the tree: RUNTESTS -All -Update then -All, 134 x 7 matched
+both times; re-recorded: RMFIND (\TESTS has two more entries, 8F ->
+91), RMTEST ("36h free" 68F4 -> 68EE) on all seven rows, and CACHETST
+"a write is owed" 5 -> 4 on six.  NLSTESTS: 9 rows matched.  VM:
+HD16.IMG (the 42 files put in place, boot check clean), HD32.IMG,
+PMDOS.IMG, PMDOS2.IMG and PMDOS3.IMG; the old ones kept as
+.bak-20261214-1026.
+

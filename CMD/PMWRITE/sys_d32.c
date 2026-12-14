@@ -8,7 +8,6 @@
  *   38h, 6601h    how the country writes a number, a date and a time,
  *                 and which code page the screen's characters are in
  *   F1h/2Ch       that code page's table: what its 80h-FFh are
- *   the timer     a clock finer than 2Ch's
  *
  * The ROM's font is read out of the first megabyte with 21h/F1h AL=20h -
  * see CMD\LIB\DGFX.C for where it is found.
@@ -111,22 +110,6 @@ void sys_break_install( void )
     call21( &regs, 0x2524 );
 }
 
-/* 4400h: a device, and the console's input or output */
-static int is_console( uint32_t handle )
-{
-    REGS regs;
-
-    clear( &regs );
-    regs.ebx = handle;
-    call21( &regs, 0x4400 );
-    return !CF( regs ) && (regs.edx & 0x80) && (regs.edx & 0x03);
-}
-
-int sys_stdout_is_console( void )
-{
-    return is_console( 1 );
-}
-
 int sys_crit_seen( void )
 {
     return crit_take();
@@ -137,44 +120,4 @@ int sys_crit_seen( void )
 const char *sys_program_dir( void )
 {
     return sys_self( "PMWRITE.EXE", 1 );
-}
-
-/* ------------------------------------------------------------------ */
-/* the clock                                                           */
-/* ------------------------------------------------------------------ */
-
-/*
- * A CLOCK FINER THAN 2Ch's, which is good to a tick - 55 milliseconds.
- * ACROREAD's (ACROREAD\SYS_D32.C says how it came about).
- *
- * The timer chip's counter 0 can be read from here, a port at a time,
- * with no BIOS in it.  The counter runs from 65536 down to nothing 18.2
- * times a second - or twice that often, counting by twos, in mode 3,
- * which is how most BIOSes leave it; the chip says which.  This adds up
- * how far the counter ran since the last asking, so it keeps time for
- * as long as it is asked more often than the counter goes round, and
- * runs slow - never fast - when it is not.
- */
-uint32_t sys_clock_ms( void )
-{
-    static int started, by_twos;
-    static uint32_t last, halves, millis;
-    uint32_t now;
-
-    if ( !started ) {
-        port_out( 0x43, 0xE2 );             /* read back counter 0's status: */
-        by_twos = ((port_in( 0x40 ) >> 1) & 3) == 3;        /* bits 3-1, its mode */
-    }
-    port_out( 0x43, 0x00 );                 /* hold counter 0 still to be read */
-    now = port_in( 0x40 ) & 0xFF;
-    now |= (port_in( 0x40 ) & 0xFF) << 8;
-    if ( started ) {
-        /* in half ticks of the chip's 1,193,182 a second */
-        halves += by_twos ? ((last - now) & 0xFFFF) : ((last - now) & 0xFFFF) * 2;
-        millis += halves / 2386;
-        halves %= 2386;
-    }
-    started = 1;
-    last = now;
-    return millis;
 }

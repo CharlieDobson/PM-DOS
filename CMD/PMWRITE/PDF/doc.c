@@ -205,13 +205,6 @@ DICT *pdf_filter_parms( OBJ *stm, int index )
     return obj_dict( parms );
 }
 
-const char *pdf_last_filter( OBJ *stm )
-{
-    int count = pdf_filter_count( stm );
-
-    return count ? pdf_filter_name( stm, count - 1 ) : "";
-}
-
 /* The data as the file holds it: from where "stream" left off for
    /Length bytes.  A length that is missing or cannot be right is made
    good by looking for "endstream". */

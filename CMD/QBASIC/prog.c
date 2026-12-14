@@ -534,9 +534,6 @@ int prog_load( const char *path )
         prog_clear();
         return ok ? rc : -1;
     }
-    for ( kind = 0; kind < ptext.ntexts; kind++ ) {
-        ptext.texts[kind]->modified = 0;
-    }
     str_cpyn( ptext.path, path, sizeof( ptext.path ) );
     slash = str_rchr( path, '\\' );
     if ( slash == NULL ) {
@@ -609,9 +606,6 @@ int prog_add_proc( const char *name, int kind )
       || !doc_append( doc, kind == PK_SUB ? "END SUB" : "END FUNCTION", kind == PK_SUB ? 7 : 12 ) ) {
         prog_delete_proc( ptext.ntexts - 1 );
         return -1;
-    }
-    if ( added > 0 && doc->count > (unsigned int)added + 2 ) {
-        doc_delete_lines( doc, (unsigned int)added + 1, 1 );
     }
     ptext.modified = 1;
     return ptext.ntexts - 1;
@@ -1067,9 +1061,6 @@ int prog_save( const char *path )
         }
         str_cpyn( ptext.name, slash ? slash + 1 : path, sizeof( ptext.name ) );
         ptext.modified = 0;
-        for ( j = 0; j < ptext.ntexts; j++ ) {
-            ptext.texts[j]->modified = 0;
-        }
     }
     return t;
 }

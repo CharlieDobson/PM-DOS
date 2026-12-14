@@ -863,11 +863,6 @@ int dlg_subs( void )
 static char find_text[128], change_text[128];
 static int  match_case, whole_word, have_find;
 
-int find_can_repeat( void )
-{
-    return 1;
-}
-
 static int word_ch( int ch )
 {
     return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
@@ -1208,7 +1203,6 @@ static void change_all( int verify )
                                                           : found.col + change_len;
             moved = 1;
         }
-        doc->modified = 1;
         ptext.modified = 1;
         app_edited();
         changes++;

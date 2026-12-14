@@ -2,10 +2,11 @@
  * F_STUBS.C - a place held for each format whose code is not built
  * in, so that FMTTAB.C's table is whole and the program links.
  *
- * Only PWHOST.EXE is built with this file, and only when it is built
- * for the work on one format (MKHOST.CMD: HAVE_x is defined for each
- * format whose own code is in the build).  PMWRITE.EXE has them all
- * and does not link it.
+ * HAVE_x is defined for each format whose own code is in the build.
+ * The test programs (MKHOST.CMD, MKLTEST.CMD, MKPTEST.CMD, MKZIPH.CMD)
+ * and MKPW.CMD's PMWRITE.EXE, which has only PDF unless PWHAVE says
+ * more, are built with this file.  BUILD.CMD's PMWRITE.EXE has them
+ * all and does not link it.
  */
 #include "fmt.h"
 

@@ -53,13 +53,11 @@ extern unsigned int frame_bytes;        /* the core sets from the format */
 void     aud_print( const char *text );                       /* nds_print */
 void     aud_say_card( const char *driver );                  /* "NAME.SYS: Sound Blaster 16 at 220h..." */
 uint32_t aud_ticks( void );
-void     aud_delay_ticks( unsigned int ticks );               /* at INIT and CALL only */
 int      aud_alloc_dma( unsigned int bytes, uint32_t limit ); /* the buffer: in one piece and below "limit"
                                                                  (physical), not across a 64K line when
                                                                  limit is 16MB; 1 if it was had */
 void     mem_zero( void *dst, unsigned int len );
 void     mem_copy( void *dst, const void *src, unsigned int len );
-int      mem_same( const void *lhs, const void *rhs, unsigned int len );
 unsigned int str_len( const char *str );
 void     str_cpy( char *dst, const char *src );
 void     str_cat( char *dst, const char *src );

@@ -60,8 +60,8 @@
  *
  * RAR records the dictionary in the file header, in the same three flag bits
  * it uses to mark a directory (all three set), as 64 KB << n.  RARARC.C reads
- * those bits and passes the answer here; Rar3Create keeps the old behaviour
- * for callers that have no header to ask.
+ * those bits and passes the answer here; a request of 0 keeps the old
+ * behaviour for callers that have no header to ask.
  *
  * UnRAR's modern Unpack::Init raises anything smaller than 1 MB to 1 MB.
  * That is a convenience on a machine where a megabyte is nothing, and it is
@@ -286,19 +286,12 @@ Rar2Ctx *Rar2CreateSized( uint32_t winSize )
     return c;
 }
 
-Rar2Ctx *Rar2Create( void ) { return Rar2CreateSized( RAR_WIN_SIZE ); }
-
 void Rar2Free( Rar2Ctx *c ) { if ( c ) { free( c->win ); free( c ); } }
 
 void Rar2SetInput( Rar2Ctx *c, const uint8_t *src, uint32_t srcLen )
 {
     c->b.buf = src; c->b.size = srcLen;
     c->b.bytePos = 0; c->b.bitPos = 0; c->b.overrun = 0;
-}
-
-void Rar2Align( Rar2Ctx *c )
-{
-    if ( c->b.bitPos ) { c->b.bitPos = 0; c->b.bytePos++; }
 }
 
 /* UnRAR ReadTables20 (LZ path only; audio blocks are refused). */
@@ -477,11 +470,6 @@ int Rar2Feed( Rar2Ctx *c, Rar2Emit emit, void *user, const uint8_t *data, uint32
 }
 
 /* Non-solid wrapper: decode a whole v2 stream into a caller-provided buffer. */
-int Rar2Decode( const uint8_t *src, uint32_t srcLen, uint8_t *dst, uint32_t dstLen )
-{
-    return Rar2DecodeSized( src, srcLen, dst, dstLen, RAR_WIN_SIZE );
-}
-
 int Rar2DecodeSized( const uint8_t *src, uint32_t srcLen, uint8_t *dst, uint32_t dstLen,
                      uint32_t winSize )
 {
@@ -541,8 +529,6 @@ Rar3Ctx *Rar3CreateSized( uint32_t winSize )
     c->b.bytePos = 0; c->b.bitPos = 0; c->b.overrun = 0;
     return c;
 }
-
-Rar3Ctx *Rar3Create( void ) { return Rar3CreateSized( RAR_WIN_SIZE ); }
 
 void Rar3Free( Rar3Ctx *c ) { if ( c ) { free( c->win ); free( c ); } }
 
@@ -844,11 +830,6 @@ int Rar3Feed( Rar3Ctx *c, Rar2Emit emit, void *user, const uint8_t *data, uint32
 }
 
 /* Non-solid wrapper: decode a whole v3 stream into a caller-provided buffer. */
-int Rar3Decode( const uint8_t *src, uint32_t srcLen, uint8_t *dst, uint32_t dstLen )
-{
-    return Rar3DecodeSized( src, srcLen, dst, dstLen, RAR_WIN_SIZE );
-}
-
 int Rar3DecodeSized( const uint8_t *src, uint32_t srcLen, uint8_t *dst, uint32_t dstLen,
                      uint32_t winSize )
 {

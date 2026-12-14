@@ -277,9 +277,6 @@ void wd_free( WDOC *doc )
     if ( doc == NULL ) {
         return;
     }
-    if ( doc->aux != NULL && doc->aux_free != NULL ) {
-        doc->aux_free( doc->aux );
-    }
     if ( doc->undo != NULL && wd_undo_drop != NULL ) {
         wd_undo_drop( doc );
     }
@@ -299,15 +296,6 @@ void wd_free( WDOC *doc )
     xfree( doc->font );
     xfree( doc->style );
     xfree( doc );
-}
-
-void wd_set_aux( WDOC *doc, void *aux, void (*aux_free)( void *aux ) )
-{
-    if ( doc->aux != NULL && doc->aux_free != NULL && doc->aux != aux ) {
-        doc->aux_free( doc->aux );
-    }
-    doc->aux = aux;
-    doc->aux_free = aux_free;
 }
 
 /* the largest paper there is: 22 inches, which is Word's limit too */
@@ -760,23 +748,6 @@ int wd_text_insert( WDOC *doc, WPARA *para, unsigned int off, const uint16_t *te
     for ( index = 0; index < len; index++ ) {
         para->text[off + index] = plain_unit( text[index] );
         para->attr[off + index] = chp;
-    }
-    return 1;
-}
-
-int wd_text_insert2( WDOC *doc, WPARA *para, unsigned int off, const uint16_t *text, const uint16_t *attr, unsigned int len )
-{
-    unsigned int index;
-
-    if ( len == 0 ) {
-        return !doc->failed;
-    }
-    if ( !text_open( doc, para, &off, len ) ) {
-        return 0;
-    }
-    for ( index = 0; index < len; index++ ) {
-        para->text[off + index] = plain_unit( text[index] );
-        para->attr[off + index] = (uint16_t)(attr[index] < doc->nchp ? attr[index] : 0);
     }
     return 1;
 }

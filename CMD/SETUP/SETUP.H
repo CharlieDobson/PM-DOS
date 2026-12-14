@@ -267,18 +267,15 @@ void scr_restore( const uint16_t *cells );
 void scr_desk( const char *title );     /* blue, the title, the rule     */
 void scr_status( const char *keys, const char *right );
 int  scr_text( int row, int col, int width, int attr, const char *para );
-int  scr_text_rows( int width, const char *para );
 int  scr_para( int row, const char *para );     /* body text at col 10   */
 int  scr_bullet( int row, const char *para );
 int  scr_note( int row, const char *label, const char *para );
-void scr_center( int row, int left, int right, int attr, const char *text );
 void scr_box( int top, int left, int bottom, int right, int attr,
               const char *title );
 void scr_gauge( uint32_t done, uint32_t total );
 
 /* keys */
 int  key_get( void );                   /* waits                         */
-int  key_hit( void );                   /* a key now, or 0               */
 void test_dump( void );                 /* the screen into the test log  */
 
 const char *status_now( void );         /* the status line's keys        */
@@ -362,7 +359,6 @@ void gauge_finish( void );
 /* COPY.C */
 int      copy_all( void );              /* -> the files not copied, 0 = all */
 int      copy_one( const INFFILE *file, const char *dest, int quiet );
-int      expand_file( uint16_t in, uint16_t out, uint32_t *written );
 int      source_find( void );           /* 0 = SETUP.INF was found       */
 void     source_better( void );         /* a source with every disk      */
 int      disk_wanted( int disk );       /* 0 = the disk is in the drive  */
@@ -459,10 +455,10 @@ void win_undo_lines( char *dat, uint16_t size ); /* for UNINSTAL.DAT     */
 
 /* UNDO.C */
 int  undo_prepare( void );              /* OLD_DOS.n and what is in it   */
-int  undo_save( const char *path );     /* move an old file out of the way */
+void undo_save( const char *path );     /* move an old file out of the way */
 int  undo_keep( const char *path );     /* a copy of a file Setup changes,
                                            for Uninstall to put back     */
-int  undo_finish( void );
+void undo_finish( void );
 const char *undo_dir( void );          /* OLD_DOS.n as PM-DOS sees it   */
 int  undo_disk( void );                 /* the Uninstall disk            */
 void label_page( const char *intro, const char *name, const char *note,

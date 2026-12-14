@@ -212,11 +212,6 @@ int dlg_find( void )
     return 1;
 }
 
-int find_can_repeat( void )
-{
-    return 1;
-}
-
 /* F3: the last text again; with none yet, the word under the cursor */
 void find_again( void )
 {

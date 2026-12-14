@@ -84,7 +84,6 @@ unsigned int key_count( void );     /* the keys asked for so far */
 int   key_shift( void );
 int   key_alt_letter( int key );    /* 'A'..'Z', '0'..'9', or 0 */
 void  key_init( void );
-int   key_testing( void );
 int   key_alt_held( void );         /* Alt is down by itself now */
 
 /* ------------------------------------------------------------------ */
@@ -103,8 +102,6 @@ extern MEVENT mouse;
 void  mouse_init( void );
 void  mouse_done( void );
 void  mouse_hide( int hide );   /* while the program's screen shows */
-int   mouse_present( void );
-int   mouse_held( void );
 void  mouse_where( int *row, int *col );
 
 /* ------------------------------------------------------------------ */
@@ -151,7 +148,6 @@ void     scr_recolor( int row, int col, int len, uint8_t attr );
 void     scr_box( int top, int left, int bottom, int right, uint8_t attr );
 void     scr_shadow( int top, int left, int bottom, int right );
 void     scr_cursor( int row, int col, int kind );
-void     scr_cursor_get( int *row, int *col, int *kind );
 void     scr_flush( void );
 void     scr_invalidate( void );    /* the program's screen was showing */
 void     scr_dump( void );          /* test mode */
@@ -234,7 +230,6 @@ enum {
 extern VIEW  views[3];          /* [0], [1] the editor's, [2] Immediate */
 extern int   nviews;            /* editor windows: 1 or 2 */
 extern int   active;            /* 0, 1 or 2 */
-extern char  clip_text_empty;
 
 const char *err_text( int rc );     /* a DOS error, as a sentence */
 void  app_layout( void );
@@ -253,8 +248,6 @@ void  app_abandon( void );          /* test mode's end */
 void  app_edited( void );           /* the program changed while stopped */
 int   app_unload( void );           /* the program put away as New does: -> 0 cancelled */
 const char *app_title( int text, char *buf, unsigned int max );
-int   app_running( void );          /* a program is stopped part way */
-void  app_set_bar_hot( int hot );   /* the menu bar's letters, Alt held */
 
 /* ------------------------------------------------------------------ */
 /* menus, dialogs, message boxes                                       */
@@ -330,7 +323,6 @@ int   dlg_open( char *path );
 int   dlg_saveas( char *path );
 int   dlg_find( int change );
 void  find_again( void );
-int   find_can_repeat( void );
 void  dlg_print( void );
 int   dlg_makeexe( char *path, int *debug );   /* -> ID_OK, ID_MAKEEXIT or 0 */
 void  dlg_display( void );

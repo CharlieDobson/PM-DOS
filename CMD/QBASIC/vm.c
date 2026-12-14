@@ -101,11 +101,6 @@ void vm_error_data( int code, const DATAITEM *item )
     rt_longjmp( &vm_jmp, 1 );
 }
 
-unsigned int vm_current_stmt( void )
-{
-    return vm.stmt;
-}
-
 /* ------------------------------------------------------------------ */
 /* frames                                                              */
 /* ------------------------------------------------------------------ */
@@ -503,13 +498,6 @@ void rtf_CLEAR( void )
     vm.sdata = vm.gdata;
     vm.fdata = NULL;
     file_raise( file_close_all() );             /* last: the rest is done whatever it says */
-}
-
-/* Set Next Statement: only within the procedure that is running */
-void vm_set_next( unsigned int stmt )
-{
-    vm.pc = vm.code + vm.prog->locs[stmt].pc;
-    vm.stmt = stmt;
 }
 
 static void gosub_push( uint8_t *ret, int event, int which )

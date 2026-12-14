@@ -79,12 +79,6 @@ void  disp_init( const char *tag );
    lines it had, what was on it, the cursor where it was. */
 void  disp_done( void );
 
-/* Round sys_exec: the DOS screen (empty) for another program, and this
-   program's mode again afterwards.  After scr_resume everything is
-   sent again, panes included. */
-void  scr_suspend( void );
-void  scr_resume( void );
-
 /* ------------------------------------------------------------------ */
 /* display modes                                                       */
 /*                                                                     */
@@ -213,10 +207,7 @@ void  scr_shadow( int top, int left, int bottom, int right, uint8_t attr );
    Set it on every turn before scr_flush, as everything else is. */
 void  scr_cursor( int row, int col, int kind );
 
-uint32_t scr_cell( int row, int col );  /* what was drawn there: character in bits 0-7,
-                                           attribute in bits 8-15; 0 off the screen */
 void     scr_flush( void );             /* what changed, to the screen */
-void     scr_repaint( void );           /* the next scr_flush sends everything again */
 
 /* the color (a pixel number, 0 to 15) of the spare lines under the
    last row of cells - 800x600 has eight */
@@ -279,14 +270,10 @@ void  pane_pointer( int pane, int shape );
    scr_flush sets its own and ends with gfx_clip_all. */
 void  gfx_clip( int x0, int y0, int x1, int y1 );
 void  gfx_clip_all( void );
-void  gfx_clip_get( int *x0, int *y0, int *x1, int *y1 );
 
 /* the nearest pixel number for a color written 0x00RRGGBB - of all
    256 on a 256-color screen, of the first sixteen on a 16-color one */
 int   gfx_rgb( uint32_t rgb );
-
-/* the color of a pixel number, as 0x00RRGGBB */
-uint32_t gfx_color_rgb( int color );
 
 void  gfx_rect( int x, int y, int w, int h, int color );      /* filled */
 void  gfx_hline( int x, int y, int len, int color );
@@ -377,8 +364,6 @@ void     gfx_dirty( int x0, int y0, int x1, int y1 );
 /* ------------------------------------------------------------------ */
 void  caret_at( int x, int y, int height );
 void  caret_off( void );
-void  caret_blink( int on );    /* 0: a steady caret, and key_get sleeps in the kernel
-                                   instead of looking at the clock.  It starts on. */
 
 /* ------------------------------------------------------------------ */
 /* keys                                                                */

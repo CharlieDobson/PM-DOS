@@ -200,30 +200,6 @@ void plat_dosver( int *major, int *minor )
     *minor = (int)((regs.eax >> 8) & 0xFF);
 }
 
-/* F100h with BX = FFFFh: BH.BL = PM-DOS's version (0.65 = 0, 65) */
-int plat_pmdos( void )
-{
-    REGS regs;
-
-    clear( &regs );
-    regs.ebx = 0xFFFF;
-    call21( &regs, 0xF100 );
-    if ( (regs.ebx & 0xFFFF) == 0xFFFF ) {
-        return 1;
-    }
-    return (int)(((regs.ebx >> 8) & 0xFF) * 100 + (regs.ebx & 0xFF));
-}
-
-int plat_windows( void )
-{
-    return 0;
-}
-
-int plat_cpu386( void )
-{
-    return 1;
-}
-
 int plat_boot_drive( void )
 {
     REGS regs;
@@ -581,11 +557,6 @@ int plat_mkdir( const char *path )
     return path_call( 0x3900, path );
 }
 
-int plat_rmdir( const char *path )
-{
-    return path_call( 0x3A00, path );
-}
-
 int plat_rename( const char *from, const char *to )
 {
     REGS regs;
@@ -881,17 +852,6 @@ int plat_vol_remount( int drive )
     regs.edx = (uint32_t)drive + 1;
     call21( &regs, 0xF102 );
     return result( &regs );
-}
-
-int plat_lock( int drive )
-{
-    (void)drive;
-    return 0;                           /* one program at a time: no locks */
-}
-
-void plat_unlock( int drive )
-{
-    (void)drive;
 }
 
 /* ------------------------------------------------------------------ */

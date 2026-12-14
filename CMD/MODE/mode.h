@@ -47,7 +47,6 @@ typedef struct {
 } SCAN;
 
 void  line_init( const char *tail );
-const char *line_text( void );
 void  scan_start( SCAN *sc );
 int   scan_next( SCAN *sc, ITEM *it, int colon );   /* 0 at the end */
 int   scan_more( const SCAN *sc );                  /* 1 if an item is left */

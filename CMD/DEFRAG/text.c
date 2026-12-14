@@ -86,8 +86,6 @@ const char tx_scale[] = "Drive %c:   1 block = %,u cluster%s";
 const char tx_act_read[] = "Reading...";
 const char tx_act_write[] = "Writing...";
 const char tx_act_sort[] = "Sorting...";
-const char tx_act_fat[] = "Updating the file allocation table...";
-const char tx_act_done[] = "Finished condensing";
 
 const char tx_reading_drive[] = "Reading disk information...";
 const char tx_analyzing[] = "Analyzing disk information...";

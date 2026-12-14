@@ -1004,7 +1004,7 @@ int SzWriteArchive( ArcCompJob *j, FILE *f )
 
     files = (uint32_t *)malloc( ( j->nOrder ? j->nOrder : 1 ) * sizeof( uint32_t ) );
     dirs  = (uint32_t *)malloc( ( j->nOrder ? j->nOrder : 1 ) * sizeof( uint32_t ) );
-    sniff = (uint8_t *)malloc( 16384 );
+    sniff = (uint8_t *)malloc( SNIFF_BYTES );
     if ( !files || !dirs || !sniff ) { rc = SZ_ERR_MEMORY; goto done; }
 
     /*---- Look at each file, and sort them into folders ----------------- */
@@ -1026,7 +1026,7 @@ int SzWriteArchive( ArcCompJob *j, FILE *f )
             s = fopen( path, "rb" );
             if ( s )
             {
-                size_t   got = fread( sniff, 1, 16384, s );
+                size_t   got = fread( sniff, 1, SNIFF_BYTES, s );
                 unsigned frame = 0;
                 e->kind  = (uint8_t)CompSniff( sniff, (uint32_t)got, e->size, &isText, &frame );
                 e->delta = (uint8_t)frame;

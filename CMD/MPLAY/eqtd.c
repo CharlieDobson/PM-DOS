@@ -110,11 +110,6 @@ void eqtd_set( const EQSET *eq, uint32_t rate, int channels )
     }
 }
 
-int eqtd_cost( void )
-{
-    return nactive * 5 + (pre_gain != 65536UL ? 1 : 0);
-}
-
 void eqtd_apply( int16_t *pcm, unsigned int frames )
 {
     unsigned int i, total, ch;

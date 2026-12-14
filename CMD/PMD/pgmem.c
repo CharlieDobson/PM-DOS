@@ -120,7 +120,6 @@ static void item_name( MEMITEM *item, const MEMBLK *blk )
 
     item->params[0] = 0;
     if ( blk->sig == 'Z' ) {
-        item->free = 1;
         str_cpy( item->name, "Free Memory" );
         return;
     }

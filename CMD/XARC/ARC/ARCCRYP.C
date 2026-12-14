@@ -260,9 +260,9 @@ void AesCtrXor( AesCtrState *s, uint8_t *buf, uint32_t len )
 /*===========================================================================
  * AES-CBC decryption
  *
- * AES.C has an aes_cbc_decrypt, but it takes the IV by value and cannot carry
- * it from one call to the next, so it can only do a whole buffer at once.  A
- * 7z folder can be larger than memory, so we need the streaming form.
+ * AES.C deciphers one block at a time (aes_decrypt); the CBC chaining is done
+ * here, with the IV carried from one call to the next, because a 7z folder can
+ * be larger than memory and has to be deciphered a piece at a time.
  *===========================================================================*/
 
 int AesCbcInit( AesCbcState *s, const uint8_t *key, int keyBytes,

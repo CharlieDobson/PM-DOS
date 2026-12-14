@@ -216,18 +216,11 @@ int scr_text( int row, int col, int width, int attr, const char *para )
 
     while ( *para ) {
         step = wrap_next( para, width, &len );
-        if ( attr >= 0 ) {
-            scr_putn( row + rows, col, attr, para, len );
-        }
+        scr_putn( row + rows, col, attr, para, len );
         rows++;
         para += step;
     }
     return rows;
-}
-
-int scr_text_rows( int width, const char *para )
-{
-    return scr_text( 0, 0, width, -1, para );
 }
 
 /* body text: column 10, sixty wide - where 6.22 broke its lines */
@@ -248,13 +241,6 @@ int scr_note( int row, const char *label, const char *para )
 {
     scr_put( row, 10, A_DESK, label );
     return scr_text( row, 16, 54, A_DESK, para );
-}
-
-void scr_center( int row, int left, int right, int attr, const char *text )
-{
-    int len = str_len( text );
-
-    scr_put( row, left + (right - left + 1 - len) / 2, attr, text );
 }
 
 void scr_box( int top, int left, int bottom, int right, int attr,
@@ -351,17 +337,6 @@ int key_get( void )
         }
         plat_idle();
     }
-}
-
-int key_hit( void )
-{
-    if ( test_mode ) {
-        return 0;                       /* the file is for the questions */
-    }
-    if ( plat_key_ready() ) {
-        return plat_key_read();
-    }
-    return 0;
 }
 
 /* ------------------------------------------------------------------ */

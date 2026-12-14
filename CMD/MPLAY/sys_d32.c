@@ -112,22 +112,6 @@ void sys_break_install( void )
     call21( &regs, 0x2524 );
 }
 
-/* 4400h: a device, and the console's input or output */
-static int is_console( uint32_t handle )
-{
-    REGS regs;
-
-    clear( &regs );
-    regs.ebx = handle;
-    call21( &regs, 0x4400 );
-    return !CF( regs ) && (regs.edx & 0x80) && (regs.edx & 0x03);
-}
-
-int sys_stdout_is_console( void )
-{
-    return is_console( 1 );
-}
-
 int sys_crit_seen( void )
 {
     return crit_take();

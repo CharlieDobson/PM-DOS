@@ -110,7 +110,6 @@ int   hlp_find( const char *context );              /* a topic, or -1 */
 int   hlp_find_n( const char *context, int len );
 void  hlp_render( unsigned int line, RLINE *out );  /* a line of hlines, as it is shown */
 void  hlp_plain( unsigned int line, char *out, int max ); /* ...as text alone, for printing and finding */
-const HLINE *hlp_line( int topic, unsigned int line ); /* a topic's line */
 
 /* ------------------------------------------------------------------ */
 /* the help window                                                     */
@@ -176,7 +175,6 @@ void  app_command( int cmd );
 int   app_can( int cmd );           /* can it be chosen right now? */
 void  app_show( int topic );        /* a topic, remembering where we were */
 void  app_show_ctx( const char *context );  /* ...by name; nothing when there is none */
-void  app_find_next( void );
 void  help_main( void );
 void  out_of_memory( void );        /* says so, and goes on */
 void  app_abandon( void );          /* test mode's end: out */
@@ -195,7 +193,6 @@ int   msg_box2( const char *line1, const char *line2, int buttons, const char *h
 
 /* DLGS.C */
 int   dlg_find( void );             /* 1 = a search was asked for and done */
-int   find_can_repeat( void );
 void  find_again( void );
 int   dlg_print( void );
 void  dlg_about( void );

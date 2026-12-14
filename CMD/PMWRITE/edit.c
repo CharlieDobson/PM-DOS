@@ -580,19 +580,6 @@ void ed_select_word( EDITOR *ed )
     moved( ed, 0 );
 }
 
-void ed_select_para( EDITOR *ed )
-{
-    ed->anchor.para = ed->caret.para;
-    ed->anchor.off = 0;
-    if ( ed->caret.para + 1 < ed->story->count ) {
-        ed->caret.para++;
-        ed->caret.off = 0;
-    } else {
-        ed->caret.off = para_of( ed, ed->caret.para )->len;
-    }
-    moved( ed, 0 );
-}
-
 void ed_select_all( EDITOR *ed )
 {
     ed->anchor.para = ed->anchor.off = 0;
