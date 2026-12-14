@@ -195,6 +195,19 @@ int dir_fix( DIRBUF *dir, unsigned int idx )
 /* cluster chains                                                      */
 /* ------------------------------------------------------------------ */
 
+/* is "clus" one of the first "count" clusters of the chain from
+   "first"?  The links between them are as they were claimed. */
+static int chain_within( uint32_t first, uint32_t count, uint32_t clus )
+{
+    for ( ; count; count-- ) {
+        if ( first == clus ) {
+            return 1;
+        }
+        first = fat_get( first );
+    }
+    return 0;
+}
+
 /*
  * Claim the chain starting at first (a valid cluster).  An invalid link,
  * or a link back into this same chain, is cut off with an end-of-chain
@@ -204,14 +217,13 @@ int dir_fix( DIRBUF *dir, unsigned int idx )
 static void claim_chain( uint32_t first, U32LIST *list, CHAIN *ch )
 {
     uint32_t clus = first, prev = 0, next;
-    unsigned int i;
 
     ch->count = 0;
     ch->cross = 0;
     ch->badlink = 0;
     for ( ;; ) {
         if ( vol.map[clus] & MF_USED ) {
-            if ( vol.map[clus] & MF_CUR ) {
+            if ( chain_within( first, ch->count, clus ) ) {
                 fat_set( prev, vol.eoc_val );
                 ch->badlink = 1;
             } else {
@@ -221,7 +233,7 @@ static void claim_chain( uint32_t first, U32LIST *list, CHAIN *ch )
             }
             break;
         }
-        vol.map[clus] |= MF_USED | MF_CUR;
+        vol.map[clus] |= MF_USED;
         ch->count++;
         if ( list ) {
             list_add( list, clus );
@@ -237,13 +249,6 @@ static void claim_chain( uint32_t first, U32LIST *list, CHAIN *ch )
         }
         prev = clus;
         clus = next;
-    }
-    for ( clus = first, i = 0; i < ch->count; i++ ) {
-        vol.map[clus] &= ~MF_CUR;
-        clus = fat_get( clus );
-        if ( !CLUS_OK( clus ) ) {
-            break;
-        }
     }
 }
 

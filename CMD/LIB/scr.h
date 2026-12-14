@@ -225,6 +225,7 @@ void  scr_pic( int row, int col, int pic, int data, uint8_t attr );
 void  scr_shot( void );             /* test mode: the picture beside the log */
 /* a whole cell, its bits as they are given: for what asks gfx_on itself */
 void  scr_cell( int row, int col, CELL cell );
+void  scr_cell_run( int row, int col, const CELL *cells, int len );   /* "len" of them */
 
 /* the program's GFX.C */
 extern int gfx_cell_h;          /* scan lines in a cell */

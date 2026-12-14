@@ -43,7 +43,6 @@
 #define MF_BAD     0x04          /* marked bad in the FAT                   */
 #define MF_LOST    0x08          /* allocated but claimed by nothing        */
 #define MF_CROSS   0x10          /* claimed more than once                  */
-#define MF_CUR     0x40          /* claimed by the chain being walked now   */
 #define MF_HEAD    0x80          /* lost chain scan: first cluster of chain */
 
 typedef struct {

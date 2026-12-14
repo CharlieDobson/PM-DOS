@@ -7,22 +7,21 @@
  * handle 1 and 0Bh/08h from handle 0.
  */
 #include "socklib.h"
+#include "blkmove.h"
 
 /* ---------------------------------------------------------------- */
 /* small helpers                                                     */
 /* ---------------------------------------------------------------- */
 
+/* a doubleword at a time (INC\BLKMOVE.H) */
 void sl_memcpy( void *to, const void *from, unsigned int len )
 {
-    uint8_t *dst = (uint8_t *)to;
-    const uint8_t *src = (const uint8_t *)from;
-    while ( len-- ) *dst++ = *src++;
+    blk_copy( to, from, len );
 }
 
 void sl_memzero( void *to, unsigned int len )
 {
-    uint8_t *dst = (uint8_t *)to;
-    while ( len-- ) *dst++ = 0;
+    blk_zero( to, len );
 }
 
 unsigned int sl_strlen( const char *s )

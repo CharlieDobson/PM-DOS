@@ -405,16 +405,20 @@ static int tree_count( DICT *node, int depth )
     return total;
 }
 
-/* what a node says of its pages: /Count if it is believable */
-static int node_count( DICT *node )
+/* what a node says of its pages: /Count if it is believable.  *fixed
+   is 1 when the answer is the node's own - a page, or a /Count that is
+   believed - and 0 when its pages had to be counted. */
+static int node_count( DICT *node, int *fixed )
 {
     int32_t count;
 
+    *fixed = 1;
     if ( dict_arr( node, "Kids" ) == NULL ) {
         return 1;
     }
     count = dict_int( node, "Count", -1 );
     if ( count < 0 || doc.repaired ) {
+        *fixed = 0;
         count = tree_count( node, 0 );
     }
     return (int)count;
@@ -423,9 +427,83 @@ static int node_count( DICT *node )
 int pdf_count_pages( void )
 {
     DICT *pages = dict_dict( doc.root, "Pages" );
+    int fixed;
 
     tree_visits = 0;
-    return pages ? node_count( pages ) : 0;
+    return pages ? node_count( pages, &fixed ) : 0;
+}
+
+/*
+ * The page counts node_count found for good, kept by the node's object
+ * number for as long as the file is open.  Finding page k walks the
+ * kids before it, and each would have to be read to be counted; with
+ * these, only the kids it goes down through are read - in a tree of
+ * one level, one page in place of k.  A node not kept is read and
+ * counted as before, so the walk finds what it always found.
+ */
+#define KID_PROBES      8
+#define KID_MOST        4096
+
+static uint32_t kid_slot( uint32_t num )
+{
+    return ((num * 0x9E3779B1UL) >> 16) & (doc.kid_slots - 1);
+}
+
+/* the page count kept for the node "ref" names, or -1 */
+static int32_t kid_known( const OBJ *ref )
+{
+    uint32_t num, slot;
+    int probe;
+
+    if ( ref->type != T_REF || doc.kid_num == NULL || ref->u.ival <= 0 ) {
+        return -1;
+    }
+    num = (uint32_t)ref->u.ival;
+    slot = kid_slot( num );
+    for ( probe = 0; probe < KID_PROBES; probe++ ) {
+        if ( doc.kid_num[slot] == num ) {
+            return doc.kid_pages[slot];
+        }
+        if ( doc.kid_num[slot] == 0 ) {
+            break;
+        }
+        slot = (slot + 1) & (doc.kid_slots - 1);
+    }
+    return -1;
+}
+
+static void kid_keep( const OBJ *ref, int32_t count )
+{
+    uint32_t num, slot;
+    unsigned int slots;
+    int probe;
+
+    if ( ref->type != T_REF || ref->u.ival <= 0 ) {
+        return;
+    }
+    if ( doc.kid_num == NULL ) {
+        /* room for every page and a node of the tree for each, or as
+           much as KID_MOST; without the memory nothing is kept */
+        for ( slots = 64; slots < KID_MOST && slots < 2 * (unsigned int)doc.page_count + 64; slots *= 2 ) {
+        }
+        doc.kid_num = (uint32_t *)try_alloc( slots * (sizeof( uint32_t ) + sizeof( int32_t )) );
+        if ( doc.kid_num == NULL ) {
+            return;
+        }
+        mem_set( doc.kid_num, 0, slots * (sizeof( uint32_t ) + sizeof( int32_t )) );
+        doc.kid_pages = (int32_t *)(doc.kid_num + slots);
+        doc.kid_slots = slots;
+    }
+    num = (uint32_t)ref->u.ival;
+    slot = kid_slot( num );
+    for ( probe = 0; probe < KID_PROBES; probe++ ) {
+        if ( doc.kid_num[slot] == 0 || doc.kid_num[slot] == num ) {
+            doc.kid_num[slot] = num;
+            doc.kid_pages[slot] = count;
+            return;
+        }
+        slot = (slot + 1) & (doc.kid_slots - 1);
+    }
 }
 
 static void box_from( OBJ *obj, REAL *box, int *have )
@@ -458,7 +536,7 @@ int pdf_page( int index, PAGE *page )
     ARR *kids;
     OBJ *val;
     unsigned int at;
-    int depth, count, have_crop = 0, have_media = 0, found;
+    int depth, count, have_crop = 0, have_media = 0, found, fixed;
     REAL media[4];
 
     mem_set( page, 0, sizeof( *page ) );
@@ -484,12 +562,25 @@ int pdf_page( int index, PAGE *page )
         }
         found = 0;
         for ( at = 0; at < kids->count; at++ ) {
-            kid = obj_dict( arr_get( kids, at ) );
-            if ( kid == NULL ) {
-                continue;
+            count = (int)kid_known( &kids->items[at] );
+            kid = NULL;
+            if ( count < 0 ) {
+                kid = obj_dict( arr_get( kids, at ) );
+                if ( kid == NULL ) {
+                    continue;
+                }
+                count = node_count( kid, &fixed );
+                if ( fixed ) {
+                    kid_keep( &kids->items[at], count );
+                }
             }
-            count = node_count( kid );
             if ( index < count ) {
+                if ( kid == NULL ) {
+                    kid = obj_dict( arr_get( kids, at ) );
+                    if ( kid == NULL ) {
+                        continue;
+                    }
+                }
                 node = kid;
                 found = 1;
                 break;

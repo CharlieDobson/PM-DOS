@@ -821,12 +821,9 @@ void cmd_unassemble( void )
            prefixes is the most one instruction can have, and a segment
            full of them must not go round for ever. */
         while ( done < len || ( prefix && run < 15 ) ) {
-            uint8_t code[DIS_MAX];
             DISASM dis;
 
-            show_insn( addr, 0 );
-            mem_read( addr, code, DIS_MAX );
-            disasm( addr, code, mode == MODE_NAT, &dis );
+            show_insn( addr, 0, &dis );
             addr_add( &addr, dis.len );
             done += dis.len;
             prefix = ( dis.kind == DK_PREFIX );
@@ -840,8 +837,8 @@ void cmd_unassemble( void )
 }
 
 /* one line: address, the bytes, the text; WITH_MEM adds R's operand
-   value */
-void show_insn( ADDR addr, int with_mem )
+   value.  MADE, when not NULL, gets the instruction as decoded. */
+void show_insn( ADDR addr, int with_mem, DISASM *made )
 {
     uint8_t      code[DIS_MAX];
     DISASM       dis;
@@ -890,4 +887,7 @@ void show_insn( ADDR addr, int with_mem )
         else out_hex( v[0] | ( (uint32_t)v[1] << 8 ) | ( (uint32_t)v[2] << 16 ) | ( (uint32_t)v[3] << 24 ), 8 );
     }
     out_nl();
+    if ( made != NULL ) {
+        *made = dis;
+    }
 }

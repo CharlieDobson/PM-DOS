@@ -16,8 +16,10 @@
  * are not this program's business: it prints nothing and copies
  * nothing.
  *
- * The ciphers and hashes are the plain textbook forms.  They run once
- * a file or once a stream; none of them is where the time goes.
+ * The ciphers and hashes are the plain textbook forms.  The hashes and
+ * the key schedules run once a file or once a stream.  AES decryption
+ * runs over every byte of every stream of an AES file, so it does its
+ * InvMixColumns with shifts and xors, never a multiplication.
  */
 #include "pdf.h"
 
@@ -286,18 +288,29 @@ static void add_round_key( const AES *aes, uint8_t *block, int round )
     }
 }
 
-static uint8_t gmul( uint8_t val, int by )
+/* MixColumns on one column of four bytes */
+static void mix_column( uint8_t *col )
 {
-    uint8_t out = 0;
+    uint8_t all = (uint8_t)(col[0] ^ col[1] ^ col[2] ^ col[3]), first = col[0];
 
-    while ( by ) {
-        if ( by & 1 ) {
-            out ^= val;
-        }
-        val = XTIME( val );
-        by >>= 1;
-    }
-    return out;
+    col[0] ^= (uint8_t)(XTIME( (uint8_t)(col[0] ^ col[1]) ) ^ all);
+    col[1] ^= (uint8_t)(XTIME( (uint8_t)(col[1] ^ col[2]) ) ^ all);
+    col[2] ^= (uint8_t)(XTIME( (uint8_t)(col[2] ^ col[3]) ) ^ all);
+    col[3] ^= (uint8_t)(XTIME( (uint8_t)(col[3] ^ first) ) ^ all);
+}
+
+/* InvMixColumns is MixColumns after multiplying the column by
+   { 05 00 04 00 } - four XTIMEs and four xors - so the decryption
+   needs no multiplication of its own */
+static void inv_mix_column( uint8_t *col )
+{
+    uint8_t even = XTIME( XTIME( (uint8_t)(col[0] ^ col[2]) ) ), odd = XTIME( XTIME( (uint8_t)(col[1] ^ col[3]) ) );
+
+    col[0] ^= even;
+    col[1] ^= odd;
+    col[2] ^= even;
+    col[3] ^= odd;
+    mix_column( col );
 }
 
 static void aes_decrypt( const AES *aes, uint8_t *block )
@@ -317,21 +330,14 @@ static void aes_decrypt( const AES *aes, uint8_t *block )
             break;
         }
         for ( col = 0; col < 16; col += 4 ) {
-            tmp[0] = block[col];
-            tmp[1] = block[col + 1];
-            tmp[2] = block[col + 2];
-            tmp[3] = block[col + 3];
-            block[col]     = (uint8_t)(gmul( tmp[0], 14 ) ^ gmul( tmp[1], 11 ) ^ gmul( tmp[2], 13 ) ^ gmul( tmp[3], 9 ));
-            block[col + 1] = (uint8_t)(gmul( tmp[0], 9 ) ^ gmul( tmp[1], 14 ) ^ gmul( tmp[2], 11 ) ^ gmul( tmp[3], 13 ));
-            block[col + 2] = (uint8_t)(gmul( tmp[0], 13 ) ^ gmul( tmp[1], 9 ) ^ gmul( tmp[2], 14 ) ^ gmul( tmp[3], 11 ));
-            block[col + 3] = (uint8_t)(gmul( tmp[0], 11 ) ^ gmul( tmp[1], 13 ) ^ gmul( tmp[2], 9 ) ^ gmul( tmp[3], 14 ));
+            inv_mix_column( block + col );
         }
     }
 }
 
 static void aes_encrypt( const AES *aes, uint8_t *block )
 {
-    uint8_t tmp[16], all, first;
+    uint8_t tmp[16];
     int round, col, index;
 
     add_round_key( aes, block, 0 );
@@ -342,12 +348,7 @@ static void aes_encrypt( const AES *aes, uint8_t *block )
         mem_cpy( block, tmp, 16 );
         if ( round < aes->rounds ) {
             for ( col = 0; col < 16; col += 4 ) {
-                first = block[col];
-                all = (uint8_t)(block[col] ^ block[col + 1] ^ block[col + 2] ^ block[col + 3]);
-                block[col]     ^= (uint8_t)(XTIME( (uint8_t)(block[col] ^ block[col + 1]) ) ^ all);
-                block[col + 1] ^= (uint8_t)(XTIME( (uint8_t)(block[col + 1] ^ block[col + 2]) ) ^ all);
-                block[col + 2] ^= (uint8_t)(XTIME( (uint8_t)(block[col + 2] ^ block[col + 3]) ) ^ all);
-                block[col + 3] ^= (uint8_t)(XTIME( (uint8_t)(block[col + 3] ^ first) ) ^ all);
+                mix_column( block + col );
             }
         }
         add_round_key( aes, block, round );

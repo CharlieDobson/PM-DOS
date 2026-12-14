@@ -223,12 +223,19 @@ static void lost_clusters( void )
     unsigned int chains, made;
     const char *why;
     char bytes[40];
-    int act;
+    int act, as_read = fat_unchanged(), in_use;
 
     for ( clus = 2; clus <= vol.maxclus; clus++ ) {
         if ( !(vol.map[clus] & (MF_USED | MF_BAD)) ) {
-            val = fat_get( clus );
-            if ( val != 0 && val != vol.bad_val ) {
+            /* while the FAT is as check_fats() read it, the map has what
+               it said, and an entry marked bad has MF_BAD */
+            if ( as_read ) {
+                in_use = (vol.map[clus] & MF_INFAT) != 0;
+            } else {
+                val = fat_get( clus );
+                in_use = val != 0 && val != vol.bad_val;
+            }
+            if ( in_use ) {
                 vol.map[clus] |= MF_LOST;
                 lost++;
             }

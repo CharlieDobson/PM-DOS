@@ -36,6 +36,8 @@ typedef struct {
     uint8_t *fat;               /* the FAT, whole (FAT12/16; NULL on FAT32) */
     uint32_t fatbytes;
     int      fat_dirty;
+    int      free_known;        /* nonzero: nfree is the FAT's free count  */
+    uint32_t nfree;             /* kept by fat_set once lost_chains counts */
     uint8_t *map;               /* one flag byte per cluster (chkdsk.h)    */
 } VOLUME;
 

@@ -203,6 +203,7 @@ struct IN {
 };
 
 #define IN_GETC( in )   ((in)->cur < (in)->end ? (int)*(in)->cur++ : in_more( in ))
+#define IN_PEEK( in )   ((in)->cur < (in)->end ? (int)*(in)->cur : in_peek( in ))
 
 int      in_more( IN *in );             /* the next byte, or -1 */
 int      in_peek( IN *in );             /* ...without taking it */
@@ -288,6 +289,9 @@ typedef struct {
     DICT        *root;
     int          page_count;
     int          repaired;             /* the table was rebuilt by reading the file */
+    uint32_t    *kid_num;              /* page tree nodes whose page count is */
+    int32_t     *kid_pages;            /* known for good, by object number (DOC.C) */
+    unsigned int kid_slots;
     /* encryption */
     int          encrypted;
     int          stm_crypt, str_crypt; /* CRYPT_* */

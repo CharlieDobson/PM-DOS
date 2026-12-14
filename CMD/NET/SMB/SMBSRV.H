@@ -21,6 +21,14 @@
 
 #include "smb2.h"       /* smb_send_fn, smb_recv_fn */
 
+/* SEARCH (0x81) searches a client may have going at once: a DOS client
+   keeps one open for each level of a tree it walks (DIR /S, DELTREE) */
+#define SRV_SEARCHES 8
+
+/* the most listings the core keeps open at once: one TRANS2 search and
+   one for each SEARCH slot */
+#define SRV_ITERS ( 1 + SRV_SEARCHES )
+
 /* one directory entry a back end hands back during a listing */
 typedef struct {
     char          name[260];        /* OEM ASCIIZ, the on-disk name */
@@ -45,7 +53,10 @@ typedef struct {
     int   ( *vread )( void *ctx, int h, uint32_t off, void *buf, int len );
     int   ( *vwrite )( void *ctx, int h, uint32_t off, const void *buf, int len );
     void  ( *vclose )( void *ctx, int h );
-    void *( *vfindopen )( void *ctx, const char *dir );     /* NULL if the dir is missing */
+    /* a listing's iterator: NULL if the dir is missing.  Up to SRV_ITERS
+       are open at once, each with a place of its own (a search is kept
+       open between a client's requests); vfindclose ends one */
+    void *( *vfindopen )( void *ctx, const char *dir );
     int   ( *vfindnext )( void *ctx, void *it, srv_dirent *de ); /* 1 got one, 0 done */
     void  ( *vfindclose )( void *ctx, void *it );
     int   ( *vmkdir )( void *ctx, const char *path );       /* 0 ok, or negative (above) */

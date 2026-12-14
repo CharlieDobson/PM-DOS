@@ -110,22 +110,26 @@ static void dos_stamp( const FILETIME *ft, srv_dirent *de )
     de->dostime = time;
 }
 
-typedef struct { HANDLE h; WIN32_FIND_DATAA fd; int first, done; } hiter;
-static hiter g_iter;
+/* up to SRV_ITERS listings open at once (SMBSRV.H), each its own search */
+typedef struct { int used; HANDLE h; WIN32_FIND_DATAA fd; int first, done; } hiter;
+static hiter g_iters[SRV_ITERS];
 
 static void *h_findopen( void *ctx, const char *dir )
 {
     hostfs *fs = (hostfs *)ctx;
     char full[HOST_PATH];
-    int n;
+    hiter *it = (hiter *)0;
+    int n, i;
+    for ( i = 0; i < SRV_ITERS; i++ ) if ( !g_iters[i].used ) { it = &g_iters[i]; break; }
+    if ( it == (hiter *)0 ) return (void *)0;
     if ( !joinpath( fs, dir, full, sizeof( full ) - 2 ) ) return (void *)0;    /* room for "\*" */
     n = (int)strlen( full );
     if ( n == 0 || full[n - 1] != '\\' ) full[n++] = '\\';
     full[n++] = '*'; full[n] = 0;
-    g_iter.h = FindFirstFileA( full, &g_iter.fd );
-    if ( g_iter.h == INVALID_HANDLE_VALUE ) return (void *)0;
-    g_iter.first = 1; g_iter.done = 0;
-    return &g_iter;
+    it->h = FindFirstFileA( full, &it->fd );
+    if ( it->h == INVALID_HANDLE_VALUE ) return (void *)0;
+    it->used = 1; it->first = 1; it->done = 0;
+    return it;
 }
 static int h_findnext( void *ctx, void *it, srv_dirent *de )
 {
@@ -142,7 +146,14 @@ static int h_findnext( void *ctx, void *it, srv_dirent *de )
     dos_stamp( &i->fd.ftLastWriteTime, de );
     return 1;
 }
-static void h_findclose( void *ctx, void *it ) { hiter *i = (hiter *)it; (void)ctx; if ( i->h != INVALID_HANDLE_VALUE ) FindClose( i->h ); }
+static void h_findclose( void *ctx, void *it )
+{
+    hiter *i = (hiter *)it;
+    (void)ctx;
+    if ( i->h != INVALID_HANDLE_VALUE ) FindClose( i->h );
+    i->h = INVALID_HANDLE_VALUE;
+    i->used = 0;
+}
 
 /* the last Win32 failure as SMBSRV.H wants it: Win32's 2, 3, 5 and 80 are
    DOS's; "already exists" (183) is what DOS calls refused */

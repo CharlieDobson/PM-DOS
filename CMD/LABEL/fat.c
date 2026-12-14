@@ -414,7 +414,7 @@ static void root_alloc( ROOTDIR *root, uint32_t nsec )
 void root_load( ROOTDIR *root )
 {
     uint32_t clus, next;
-    unsigned int i;
+    unsigned int i, run;
 
     mem_set( root, 0, sizeof( *root ) );
     fwin_sec = 0xFFFFFFFFul;            /* read the FAT afresh as well */
@@ -447,8 +447,12 @@ void root_load( ROOTDIR *root )
     }
     root_alloc( root, root->clus.count * vol.spc );
     root->nent = root->clus.count * (vol.bpc / DE_LEN);
-    for ( i = 0; i < root->clus.count; i++ ) {
-        read_secs( clus_lba( root->clus.items[i] ), vol.spc,
+    /* one read for each run of clusters that lie one after another */
+    for ( i = 0; i < root->clus.count; i += run ) {
+        for ( run = 1; i + run < root->clus.count &&
+                       root->clus.items[i + run] == root->clus.items[i] + run; run++ ) {
+        }
+        read_secs( clus_lba( root->clus.items[i] ), run * vol.spc,
                    root->data + i * vol.bpc );
     }
 }

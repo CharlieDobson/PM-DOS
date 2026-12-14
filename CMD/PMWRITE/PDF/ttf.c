@@ -31,6 +31,8 @@ typedef struct {
     uint32_t hmtx, hmtx_len, nhm;
     uint32_t uni;                           /* the map that takes Unicode, or 0... */
     int      uni_symbol;                    /* ...which is a symbol font's: F020h to F0FFh */
+    POOL    *pool;                          /* ttf_open's, for rev */
+    uint16_t *rev;                          /* ttf_unicode_of's answers, plus 1, by glyph */
 } TTF;
 
 typedef struct {
@@ -115,6 +117,7 @@ void *ttf_open( POOL *pool, uint8_t *data, uint32_t len )
 {
     TTF *ttf = (TTF *)pool_alloc( pool, sizeof( TTF ) );
 
+    ttf->pool = pool;
     return ttf_fill( ttf, data, len ) ? ttf : NULL;
 }
 
@@ -228,21 +231,13 @@ int ttf_cmap( void *prog, int platform, int encoding, uint32_t code )
     return sub ? (int)cmap_lookup( ttf, sub, code ) : 0;
 }
 
-/* The character a glyph is, by the font's own Unicode map read
-   backwards: for the text of a font that came with no ToUnicode.  Slow -
-   every code in the map is tried - so only the text view asks. */
-uint16_t ttf_unicode_of( void *prog, uint32_t gid )
+/* The codes of a format 4 map, in order, and the glyph each gives: the
+   first code of glyph "gid", or 0; or with "keep", the first code of
+   every glyph into rev.  A whole map's worth of codes at most. */
+static uint32_t rev_walk( TTF *ttf, uint32_t sub, uint32_t gid, int keep )
 {
-    TTF *ttf = (TTF *)prog;
-    uint32_t sub = cmap_sub( ttf, 3, 1 ), segs, seg, start, end, code, tried = 0;
+    uint32_t segs = rd16( ttf, sub + 6 ) / 2, seg, start, end, code, found, tried = 0;
 
-    if ( sub == 0 ) {
-        sub = cmap_sub( ttf, 0, 3 );
-    }
-    if ( sub == 0 || rd16( ttf, sub ) != 4 ) {
-        return 0;
-    }
-    segs = rd16( ttf, sub + 6 ) / 2;
     for ( seg = 0; seg < segs; seg++ ) {
         end = rd16( ttf, sub + 14 + seg * 2 );
         start = rd16( ttf, sub + 16 + segs * 2 + seg * 2 );
@@ -253,12 +248,45 @@ uint16_t ttf_unicode_of( void *prog, uint32_t gid )
             if ( ++tried > 65536UL ) {
                 return 0;                           /* more than a whole map's worth */
             }
-            if ( cmap_lookup( ttf, sub, code ) == gid ) {
-                return (uint16_t)code;
+            found = cmap_lookup( ttf, sub, code );
+            if ( keep ) {
+                /* the first code of each glyph, plus 1 */
+                if ( found < (uint32_t)ttf->glyphs && ttf->rev[found] == 0 ) {
+                    ttf->rev[found] = (uint16_t)(code + 1);
+                }
+            } else if ( found == gid ) {
+                return code;
             }
         }
     }
     return 0;
+}
+
+#define REV_MOST    4096        /* glyphs a font may have for rev to be made */
+
+/* The character a glyph is, by the font's own Unicode map read
+   backwards: for the text of a font that came with no ToUnicode.  Every
+   code in the map is tried; for a font of ttf_open's with up to REV_MOST
+   glyphs that is done once, the first time, and the answers kept. */
+uint16_t ttf_unicode_of( void *prog, uint32_t gid )
+{
+    TTF *ttf = (TTF *)prog;
+    uint32_t sub = cmap_sub( ttf, 3, 1 );
+
+    if ( sub == 0 ) {
+        sub = cmap_sub( ttf, 0, 3 );
+    }
+    if ( sub == 0 || rd16( ttf, sub ) != 4 ) {
+        return 0;
+    }
+    if ( ttf->pool == NULL || ttf->glyphs <= 0 || ttf->glyphs > REV_MOST || gid >= (uint32_t)ttf->glyphs ) {
+        return (uint16_t)rev_walk( ttf, sub, gid, 0 );
+    }
+    if ( ttf->rev == NULL ) {
+        ttf->rev = (uint16_t *)pool_alloc( ttf->pool, (unsigned int)ttf->glyphs * sizeof( uint16_t ) );
+        rev_walk( ttf, sub, 0, 1 );
+    }
+    return ttf->rev[gid] ? (uint16_t)(ttf->rev[gid] - 1) : 0;
 }
 
 /* ------------------------------------------------------------------ */

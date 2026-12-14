@@ -1600,11 +1600,36 @@ static uint32_t name_why( session *s, const char *path, uint32_t none, uint32_t 
    $RENAME), before any redirector is asked.  The name is walked to the
    server's own spelling first, which is how the current directories are
    kept.  1 if it is one. */
+/* the components of a share-relative path, counted as walk() takes them */
+static int path_depth( const char *path )
+{
+    int depth = 0, in = 0;
+    for ( ; *path; path++ ) {
+        if ( *path == '\\' ) {
+            in = 0;
+        } else if ( !in ) {
+            in = 1;
+            depth++;
+        }
+    }
+    return depth;
+}
+
+/* A DRIVE CAN STAND ONLY IN A DIRECTORY OF AS MANY COMPONENTS.  When no
+   drive on this share has a current directory that deep, the answer is
+   no without the walk, which costs a lookup a component: four round
+   trips each on SMB2, a whole directory listing each on a LAN Manager
+   server.  Every RD and every REN paid that until 2026-12-14. */
 static int is_a_cwd( session *s, const char *path )
 {
-    int d;
+    int d, depth = path_depth( path ), may = 0;
 
-    if ( path[0] == 0 || walk( s, path, 1 ) != 0 ) return 0;
+    for ( d = 0; d < NET_DRIVES; d++ ) {
+        session *o = g_sess[d];
+        if ( o == (session *)0 || o->nc != s->nc || !same_text( o->share, s->share ) ) continue;
+        if ( path_depth( o->cwd ) == depth ) may = 1;
+    }
+    if ( !may || path[0] == 0 || walk( s, path, 1 ) != 0 ) return 0;
     for ( d = 0; d < NET_DRIVES; d++ ) {
         session *o = g_sess[d];
         if ( o == (session *)0 || o->nc != s->nc || !same_text( o->share, s->share ) ) continue;
@@ -2079,7 +2104,8 @@ static void name_emit( void *user, const smb2_dirent *e )
 /* the entry called 'name' (its long or its short name) in 'dir', into
    s->fent.  The directory is listed with the name as the server's
    pattern; the match is made here as well, because a LAN Manager server
-   answers with the whole directory.  1 found, 0 not, -1 no such dir. */
+   is asked for the name only when it is a plain 8.3 one, and for the
+   whole directory otherwise.  1 found, 0 not, -1 no such dir. */
 static int lookup( session *s, const char *dir, const char *name )
 {
     int rc;

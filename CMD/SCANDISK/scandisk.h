@@ -66,6 +66,7 @@
 #define MF_BAD     0x04         /* marked bad in the FAT                   */
 #define MF_LOST    0x08         /* allocated but claimed by nothing        */
 #define MF_CROSS   0x10         /* claimed more than once                  */
+#define MF_INFAT   0x20         /* in use in the FAT when check_fats read it */
 #define MF_CUR     0x40         /* claimed by the chain being walked now   */
 #define MF_HEAD    0x80         /* lost chain scan: first cluster of chain */
 
@@ -181,6 +182,13 @@ int      fat_rewrite( void );              /* the whole FAT, to every copy kept 
 void     fat_forget( void );               /* changes not yet written are dropped */
 uint32_t fat_free_after( uint32_t clus );  /* a cluster nothing uses, 0 = none */
 uint32_t fat_count_free( void );
+/* What a pass over the whole FAT found, kept while nothing in the
+   working FAT can have changed: fat_mark() remembers the FAT as it is
+   now and fat_unchanged() says whether it still is; fat_free_is() is
+   the free clusters counted, for fat_count_free(). */
+void     fat_mark( void );
+int      fat_unchanged( void );
+void     fat_free_is( uint32_t nfree );
 void     fsinfo_update( uint32_t free_clusters );
 
 /* a FAT copy looked at on its own, a piece at a time */

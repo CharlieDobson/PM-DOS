@@ -20,7 +20,7 @@ typedef union {
 
 uint64_t mul32( uint32_t lhs, uint32_t rhs );       /* full 32x32 -> 64 product */
 uint32_t div64( uint64_t *num, uint32_t divisor );  /* *num /= divisor, returns the
-                                                       remainder; divisor < 65536 */
+                                                       remainder; any divisor but 0 */
 uint32_t lo32( uint64_t val );
 uint32_t hi32( uint64_t val );
 

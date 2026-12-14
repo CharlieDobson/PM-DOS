@@ -10,12 +10,12 @@
  */
 #include <stddef.h>
 #include <stdint.h>
+#include "blkmove.h"
 
+/* a doubleword at a time (INC\BLKMOVE.H) */
 void *memcpy( void *to, const void *from, size_t len )
 {
-    uint8_t *dst = (uint8_t *)to;
-    const uint8_t *src = (const uint8_t *)from;
-    while ( len-- ) *dst++ = *src++;
+    blk_copy( to, from, len );
     return to;
 }
 
@@ -24,7 +24,7 @@ void *memmove( void *to, const void *from, size_t len )
     uint8_t *dst = (uint8_t *)to;
     const uint8_t *src = (const uint8_t *)from;
     if ( dst < src ) {
-        while ( len-- ) *dst++ = *src++;
+        blk_copy( dst, src, len );      /* forward, as blk_copy goes */
     } else {
         dst += len; src += len;
         while ( len-- ) *--dst = *--src;
@@ -34,8 +34,7 @@ void *memmove( void *to, const void *from, size_t len )
 
 void *memset( void *to, int value, size_t len )
 {
-    uint8_t *dst = (uint8_t *)to;
-    while ( len-- ) *dst++ = (uint8_t)value;
+    blk_fill( to, (unsigned int)value, len );
     return to;
 }
 

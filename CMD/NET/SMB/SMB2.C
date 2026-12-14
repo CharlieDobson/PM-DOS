@@ -225,14 +225,30 @@ static uint8_t *build_header( smb2_client *cl, int cmd )
 
 /* the server's clock from the NEGOTIATE answer in recvbuf: SystemTime, a
    UTC FILETIME, at 40 in the body (SMBFS shows a share's times in the
-   machine's own zone by it).  0 when the answer is too short to hold it. */
+   machine's own zone by it).  0 when the answer is too short to hold it.
+   And the most the server takes in one request: MaxTransactSize,
+   MaxReadSize and MaxWriteSize at 28, 32 and 36.  A request asks no
+   more than those, nor than 64K, which is one credit's worth; one that
+   says none, or less than a DOS sector, is taken as 64K, the least an
+   SMB2 server gives. */
+static uint32_t size_said( const uint8_t *at )
+{
+    uint32_t size = get32( at );
+
+    return ( size < 512 || size > 0x10000UL ) ? 0x10000UL : size;
+}
+
 static void note_systime( smb2_client *cl )
 {
     cl->systime_lo = 0;
     cl->systime_hi = 0;
+    cl->max_trans = cl->max_read = cl->max_write = 0x10000UL;
     if ( cl->recvlen >= 64 + 48 ) {
         cl->systime_lo = get32( cl->recvbuf + 64 + 40 );
         cl->systime_hi = get32( cl->recvbuf + 64 + 44 );
+        cl->max_trans = size_said( cl->recvbuf + 64 + 28 );
+        cl->max_read  = size_said( cl->recvbuf + 64 + 32 );
+        cl->max_write = size_said( cl->recvbuf + 64 + 36 );
     }
 }
 
@@ -979,6 +995,7 @@ int smb2_read( smb2_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t off
     int msglen, dataoff, datalen, maxlen;
 
     maxlen = SMB2_RECVBUF - 512;
+    if ( (uint32_t)maxlen > cl->max_read ) maxlen = (int)cl->max_read;
     if ( len > maxlen ) len = maxlen;
     if ( len <= 0 ) return 0;
 
@@ -1015,6 +1032,7 @@ int smb2_write( smb2_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t of
     int msglen, dataoff, maxlen;
 
     maxlen = SMB2_SENDBUF - 128;
+    if ( (uint32_t)maxlen > cl->max_write ) maxlen = (int)cl->max_write;
     if ( len > maxlen ) len = maxlen;
     if ( len <= 0 ) return 0;
 
@@ -1331,7 +1349,18 @@ int smb2_list_dir( smb2_client *cl, const char *dir, const char *pattern,
     uint8_t *msg, *b;
     uint8_t wide[520];                      /* a whole name as the pattern */
     smb2_fh dirfh;
-    int widelen, patoff, msglen, restart = 1, rc = 0;
+    int widelen, patoff, msglen, restart = 1, rc = 0, plain = 1;
+    const char *at;
+
+    /* ONE NAME, ONE QUERY.  A pattern without wildcards (DOS's, or the
+       server's own < > ") matches one entry, which comes in the first
+       answer, so no second QUERY_DIRECTORY is sent only to hear
+       STATUS_NO_MORE_FILES: a lookup is 3 round trips, not 4
+       (2026-12-14). */
+    for ( at = pattern; *at; at++ ) {
+        if ( *at == '*' || *at == '?' || *at == '<' || *at == '>' || *at == '"' ) plain = 0;
+    }
+    if ( pattern[0] == 0 ) plain = 0;      /* no pattern: everything */
 
     /* open the directory: FILE_LIST_DIRECTORY|READ_ATTRIBUTES|SYNCHRONIZE,
        FILE_DIRECTORY_FILE, FILE_OPEN */
@@ -1356,7 +1385,8 @@ int smb2_list_dir( smb2_client *cl, const char *dir, const char *pattern,
         patoff = 64 + 32;
         put16( b + 24, (unsigned int)patoff );
         put16( b + 26, (unsigned int)widelen );
-        put32( b + 28, SMB2_RECVBUF - 512 );/* OutputBufferLength */
+        put32( b + 28, cl->max_trans < SMB2_RECVBUF - 512 ? cl->max_trans : SMB2_RECVBUF - 512 );
+                                            /* OutputBufferLength */
         memcpy( msg + patoff, wide, widelen );
         msglen = patoff + widelen;
         restart = 0;
@@ -1412,6 +1442,7 @@ int smb2_list_dir( smb2_client *cl, const char *dir, const char *pattern,
             if ( nextoff == 0 || nextoff > (uint32_t)outlen ) break;        /* last, or out of range */
             pos += (int)nextoff;                         /* forward (nextoff <= outlen); while re-bounds */
         }
+        if ( plain ) break;                 /* all of one name came in this answer */
     }
 
     /* close the directory handle however the loop ended */

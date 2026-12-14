@@ -49,17 +49,34 @@ static uint32_t  boundary = 2;  /* the first cluster past the layout */
 static uint32_t  hint;          /* where the last look for free space ended */
 static uint32_t  work_total, work_done;
 static uint32_t *tmp_src;
+static uint32_t  low_free;       /* no cluster below this one is free */
 
+/* A cluster nobody has is free: a run is only made on a drive with no
+   lost clusters, and the ones marked bad are N_BAD's (TREE.C). */
 static int is_free( uint32_t clus )
 {
-    return fat_get( clus ) == 0;
+    return CLUS_OK( clus ) && own[clus] == N_NONE;
 }
 
 /* a cluster the layout may use: not bad, and not under something that
-   is never moved */
+   is never moved - N_BAD is never moved */
 static int usable( uint32_t clus )
 {
-    return fat_get( clus ) != vol.bad_val && !(nodes[own[clus]].flags & NF_FIXED);
+    return !(nodes[own[clus]].flags & NF_FIXED);
+}
+
+/* the lowest free cluster, vol.maxclus + 1 if there is none */
+static uint32_t lowest_free( void )
+{
+    uint32_t freed = move_freed_low();
+
+    if ( freed < low_free ) {
+        low_free = freed;
+    }
+    while ( low_free <= vol.maxclus && !is_free( low_free ) ) {
+        low_free++;
+    }
+    return low_free;
 }
 
 static int in_place( unsigned int node, uint32_t target )
@@ -656,8 +673,22 @@ static void plan_full( void )
    0 = there are none */
 static uint32_t region_for( unsigned int node, uint32_t count )
 {
-    uint32_t start = 2, clus;
+    uint32_t start = 2, clus, low, at;
 
+    /* None starts lower than this: a stretch with a free cluster in it
+       starts at most count - 1 below the lowest free cluster, and one
+       with none is the node's own clusters. */
+    if ( count > 0 ) {
+        low = lowest_free();
+        start = low > count + 1 ? low - count + 1 : 2;
+        clus = nodes[node].first;
+        for ( at = 0; at < nodes[node].nclus && CLUS_OK( clus ); at++ ) {
+            if ( clus < start ) {
+                start = clus;
+            }
+            clus = fat_get( clus );
+        }
+    }
     while ( start + count <= vol.maxclus + 1 ) {
         for ( clus = start + count; clus > start; clus-- ) {
             if ( !is_free( clus - 1 ) && own[clus - 1] != node ) {
@@ -711,7 +742,7 @@ static void plan_unfrag( void )
 
     plan.count = rest.count = 0;
     boundary = 2;
-    for ( node = N_ROOT + 1; node < nnodes; node++ ) {
+    for ( node = N_BAD + 1; node < nnodes; node++ ) {
         nodes[node].target = 0;
         if ( !(nodes[node].flags & (NF_DIR | NF_FIXED)) && in_pieces( node ) ) {
             list_add( &plan, node );
@@ -841,6 +872,8 @@ int optimize( void )
     }
     hint = 0;
     unsorted_dirs = 0;
+    low_free = 2;
+    move_freed_low();
     tree_unplace();
     tmp_src = (uint32_t *)xalloc( move_limit() * sizeof( uint32_t ) );
     rc = opt.method == METHOD_FULL ? run_full() : run_unfrag();

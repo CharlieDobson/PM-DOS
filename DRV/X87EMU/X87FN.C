@@ -295,25 +295,33 @@ void fn_atan2( wide *res, const wide *y, const wide *x )
     res->sign = y->sign;
 }
 
-/* sin r and cos r for |r| up to about pi/4 */
-static void sincos_small( wide *sinv, wide *cosv, const wide *r )
+/* sin r and cos r for |r| up to about pi/4: 'series' 1 the sine's,
+   2 the cosine's, 3 both; one not asked for is 0 */
+static void sincos_small( wide *sinv, wide *cosv, const wide *r, int series )
 {
     wide sq, term, sum;
     unsigned int n;
 
+    w_zero( sinv );
+    w_zero( cosv );
     w_mul( &sq, r, r );
     sq.sign = 1;
-    sum = *r;
-    term = *r;
-    for ( n = 2; n < 80; n += 2 ) {
-        w_mul( &term, &term, &sq );
-        w_divs( &term, n * ( n + 1 ) );
-        if ( small( &term, &sum ) ) {
-            break;
+    if ( series & 1 ) {
+        sum = *r;
+        term = *r;
+        for ( n = 2; n < 80; n += 2 ) {
+            w_mul( &term, &term, &sq );
+            w_divs( &term, n * ( n + 1 ) );
+            if ( small( &term, &sum ) ) {
+                break;
+            }
+            w_add( &sum, &sum, &term );
         }
-        w_add( &sum, &sum, &term );
+        *sinv = sum;
     }
-    *sinv = sum;
+    if ( !( series & 2 ) ) {
+        return;
+    }
     w_one( &sum );
     w_one( &term );
     for ( n = 1; n < 80; n += 2 ) {
@@ -327,11 +335,17 @@ static void sincos_small( wide *sinv, wide *cosv, const wide *r )
     *cosv = sum;
 }
 
-/* sin x and cos x, x finite and under 2^63.  -> the quadrant. */
-int fn_sincos( wide *sinv, wide *cosv, const wide *x )
+/* sin x and cos x, x finite and under 2^63.  -> the quadrant.  'which'
+   is 1 for sin x, 2 for cos x, 3 for both; the other answer is then
+   left 0.  In quadrants 0 and 2 sin x is the sine series of what is
+   left of x and cos x the cosine series; in 1 and 3 the other way
+   round.  So FSIN and FCOS sum one series, where both were summed
+   and one thrown away until 2026-12-14. */
+int fn_sincos( wide *sinv, wide *cosv, const wide *x, int which )
 {
     wide mag, quot, red, part, prod, s, c;
     unsigned int quad = 0;
+    int series;
 
     mag = *x;
     mag.sign = 0;
@@ -359,7 +373,10 @@ int fn_sincos( wide *sinv, wide *cosv, const wide *x )
         w_mul( &prod, &quot, &part );
         w_sub( &red, &red, &prod );
     }
-    sincos_small( &s, &c, &red );
+    series = 0;
+    if ( which & 1 ) series |= ( quad & 1 ) ? 2 : 1;
+    if ( which & 2 ) series |= ( quad & 1 ) ? 1 : 2;
+    sincos_small( &s, &c, &red, series );
     switch ( quad ) {
     case 0:
         *sinv = s;

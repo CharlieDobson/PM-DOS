@@ -101,18 +101,6 @@ static void m_shl( uint32_t *m, int count )
     }
 }
 
-/* m <<= 1, and the bit that falls off the top */
-static uint32_t m_shl1( uint32_t *m )
-{
-    uint32_t out = m[3] >> 31;
-
-    m[3] = ( m[3] << 1 ) | ( m[2] >> 31 );
-    m[2] = ( m[2] << 1 ) | ( m[1] >> 31 );
-    m[1] = ( m[1] << 1 ) | ( m[0] >> 31 );
-    m[0] <<= 1;
-    return out;
-}
-
 static int m_cmp( const uint32_t *a, const uint32_t *b )
 {
     int i;
@@ -141,23 +129,6 @@ static uint32_t m_add( uint32_t *a, const uint32_t *b )
         carry = next;
     }
     return carry;
-}
-
-/* a -= b, and the borrow out */
-static uint32_t m_sub( uint32_t *a, const uint32_t *b )
-{
-    uint32_t borrow = 0;
-    uint32_t diff, next;
-    int i;
-
-    for ( i = 0; i < 4; i++ ) {
-        next = a[i] < b[i];
-        diff = a[i] - b[i];
-        next |= diff < borrow;
-        a[i] = diff - borrow;
-        borrow = next;
-    }
-    return borrow;
 }
 
 static uint32_t m_bit( const uint32_t *m, int n )
@@ -397,12 +368,12 @@ void w_div( wide *res, const wide *a, const wide *b, int bits )
         quot[i] = 0;
     }
     res->e = a->e - b->e;
-    if ( m_cmp( numer, b->m ) < 0 ) {
+    if ( m_less( numer, b->m ) ) {
         extra = m_shl1( numer );
         res->e--;
     }
     for ( i = 0; i < bits; i++ ) {
-        if ( extra || m_cmp( numer, b->m ) >= 0 ) {
+        if ( extra || !m_less( numer, b->m ) ) {
             m_sub( numer, b->m );
             quot[( 127 - i ) >> 5] |= 1u << ( ( 127 - i ) & 31 );
         }
@@ -527,7 +498,7 @@ uint32_t w_prem( wide *r, const wide *x, const wide *y, int n )
             extra = m_shl1( numer );
         }
         quot <<= 1;
-        if ( extra || m_cmp( numer, y->m ) >= 0 ) {
+        if ( extra || !m_less( numer, y->m ) ) {
             m_sub( numer, y->m );
             quot |= 1;
         }

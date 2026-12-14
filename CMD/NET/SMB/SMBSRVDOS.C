@@ -13,12 +13,14 @@
 #include "socklib.h"
 #include "smbsrv.h"
 #include "netbios.h"
+#include "blkmove.h"
 
-/* the little C runtime SMBSRV.C needs (like the driver's DRVRT) */
+/* the little C runtime SMBSRV.C needs (like the driver's DRVRT), a
+   doubleword at a time (INC\BLKMOVE.H) */
 void *memcpy( void *to, const void *from, unsigned len )
-{ uint8_t *d = (uint8_t *)to; const uint8_t *s = (const uint8_t *)from; while ( len-- ) *d++ = *s++; return to; }
+{ blk_copy( to, from, len ); return to; }
 void *memset( void *to, int v, unsigned len )
-{ uint8_t *d = (uint8_t *)to; while ( len-- ) *d++ = (uint8_t)v; return to; }
+{ blk_fill( to, (unsigned int)v, len ); return to; }
 
 static unsigned int  get16( const uint8_t *p ) { return (unsigned int)p[0] | ( (unsigned int)p[1] << 8 ); }
 static uint32_t      get32( const uint8_t *p ) { return (uint32_t)p[0] | ( (uint32_t)p[1] << 8 ) | ( (uint32_t)p[2] << 16 ) | ( (uint32_t)p[3] << 24 ); }
@@ -132,9 +134,16 @@ static void d_close( void *ctx, int h )
     sl_memzero( &r, sizeof( r ) ); r.eax = 0x3E00; r.ebx = (uint32_t)h; int21( &r );
 }
 
-/* ---- directory enumeration via the DTA find ---- */
-static uint8_t       g_dta[64];
-static int           g_pending;
+/* ---- directory enumeration via the DTA find ----
+   SEVERAL AT ONCE (2026-12-14): the server keeps a listing open between
+   a client's requests, up to SRV_ITERS of them, so each has a DTA of its
+   own - 4Fh takes its place from the DTA - set before each call */
+typedef struct {
+    int     used;
+    int     pending;                /* the DTA holds an entry not yet handed out */
+    uint8_t dta[64];
+} d_iter;
+static d_iter g_iters[SRV_ITERS];
 
 /* DOS date/time -> a Windows FILETIME (lo/hi), via a 32x32->64 multiply */
 static void umul32( uint32_t a, uint32_t b, uint32_t *hi, uint32_t *lo )
@@ -180,43 +189,54 @@ static void *d_findopen( void *ctx, const char *dir )
     dosfs *fs = (dosfs *)ctx;
     char full[DPATH_MAX];
     REGS r;
-    int n;
+    d_iter *it = (d_iter *)0;
+    int n, i;
 
+    for ( i = 0; i < SRV_ITERS; i++ ) if ( !g_iters[i].used ) { it = &g_iters[i]; break; }
+    if ( it == (d_iter *)0 ) return (void *)0;      /* SMBSRV.C keeps to SRV_ITERS */
     if ( !dpath( fs, dir, full, DPATH_MAX - 5 ) ) return (void *)0;   /* room for \*.* */
     n = (int)sl_strlen( full );
     if ( n == 0 || full[n - 1] != '\\' ) full[n++] = '\\';
     full[n++] = '*'; full[n++] = '.'; full[n++] = '*'; full[n] = 0;
 
-    sl_memzero( &r, sizeof( r ) ); r.eax = 0x1A00; r.edx = (uint32_t)g_dta; int21( &r ); /* set DTA */
+    sl_memzero( &r, sizeof( r ) ); r.eax = 0x1A00; r.edx = (uint32_t)it->dta; int21( &r ); /* set DTA */
     sl_memzero( &r, sizeof( r ) ); r.eax = 0x4E00; r.ecx = 0x16; r.edx = (uint32_t)full; int21( &r );
-    if ( CF( r ) ) { g_pending = 0; return (void *)0; }
-    g_pending = 1;
-    return (void *)1;
+    if ( CF( r ) ) return (void *)0;
+    it->used = 1;
+    it->pending = 1;
+    return (void *)it;
 }
 
-static int d_findnext( void *ctx, void *it, srv_dirent *de )
+static int d_findnext( void *ctx, void *handle, srv_dirent *de )
 {
+    d_iter *it = (d_iter *)handle;
     REGS r; int i; unsigned date, time;
-    (void)ctx; (void)it;
-    if ( !g_pending ) return 0;
+    (void)ctx;
+    if ( !it->pending ) return 0;
 
-    de->attr = g_dta[0x15];
-    time = get16( g_dta + 0x16 );
-    date = get16( g_dta + 0x18 );
-    de->size = get32( g_dta + 0x1A );
-    for ( i = 0; i < 13 && g_dta[0x1E + i]; i++ ) de->name[i] = (char)g_dta[0x1E + i];
+    de->attr = it->dta[0x15];
+    time = get16( it->dta + 0x16 );
+    date = get16( it->dta + 0x18 );
+    de->size = get32( it->dta + 0x1A );
+    for ( i = 0; i < 13 && it->dta[0x1E + i]; i++ ) de->name[i] = (char)it->dta[0x1E + i];
     de->name[i] = 0;
     dos_filetime( date, time, &de->ft_lo, &de->ft_hi );
     de->dosdate = date;
     de->dostime = time;
 
-    sl_memzero( &r, sizeof( r ) ); r.eax = 0x1A00; r.edx = (uint32_t)g_dta; int21( &r );
+    sl_memzero( &r, sizeof( r ) ); r.eax = 0x1A00; r.edx = (uint32_t)it->dta; int21( &r );
     sl_memzero( &r, sizeof( r ) ); r.eax = 0x4F00; int21( &r );
-    if ( CF( r ) ) g_pending = 0;
+    if ( CF( r ) ) it->pending = 0;
     return 1;
 }
 
-static void d_findclose( void *ctx, void *it ) { (void)ctx; (void)it; g_pending = 0; }
+static void d_findclose( void *ctx, void *handle )
+{
+    d_iter *it = (d_iter *)handle;
+    (void)ctx;
+    it->used = 0;
+    it->pending = 0;
+}
 
 /* MD, RD and DEL by path: 0, or minus DOS's code */
 static int d_pathcall( void *ctx, const char *path, uint32_t fn )

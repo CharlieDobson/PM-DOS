@@ -93,6 +93,11 @@ void     set_file_name( const char *text );
 int      mem_get( ADDR addr, uint8_t *buf, uint32_t len, uint8_t *ok );
 int      mem_read( ADDR addr, uint8_t *buf, uint32_t len );
 int      mem_write( ADDR addr, const uint8_t *buf, uint32_t len );
+/* LEN bytes, the way LEN one-byte calls at ADDR, ADDR+1 and on would
+   move them, in as few calls as that allows: an unreadable byte is 0;
+   a write gives the first refusal, with the bytes in front written */
+void     mem_get_bytes( ADDR addr, uint8_t *buf, uint32_t len );
+int      mem_put_bytes( ADDR addr, const uint8_t *buf, uint32_t len );
 int      mem_is_low( ADDR addr );
 uint32_t mem_seg_end( ADDR addr );  /* the first offset past the segment */
 void     addr_add( ADDR *addr, uint32_t n ); /* wraps at 64K in the first megabyte */
@@ -150,7 +155,7 @@ typedef struct {
 
 void  disasm( ADDR addr, const uint8_t *code, int use32, DISASM *dis );
 void  cmd_unassemble( void );
-void  show_insn( ADDR addr, int with_mem );
+void  show_insn( ADDR addr, int with_mem, DISASM *made );  /* MADE may be NULL */
 
 /* ASM.C - the assembler */
 void  cmd_assemble( void );

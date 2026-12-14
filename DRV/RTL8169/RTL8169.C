@@ -189,9 +189,6 @@
  */
 #include "netdrv.h"
 
-void copy_dwords( void *to, const void *from, unsigned int dwords );
-#pragma aux copy_dwords = "cld" "rep movsd" parm [edi] [esi] [ecx] modify exact [edi esi ecx];
-
 /* ---------------------------------------------------------------- */
 /* the registers                                                     */
 /* ---------------------------------------------------------------- */
@@ -1635,7 +1632,7 @@ int card_send( const uint8_t *frame, uint32_t len )
     int      entry;
     uint8_t *buf;
     uint32_t eor, flags;
-    unsigned int n, use, whole;
+    unsigned int n, use;
 
     if ( len > NIC_MAXFRAME ) { net_stats.txerrors++; return 0; }
 
@@ -1674,11 +1671,9 @@ int card_send( const uint8_t *frame, uint32_t len )
     tx_stuck = 0;
     if ( desc->opts1 & TXD_ERRSUM ) net_stats.txerrors++;      /* the last frame from here */
 
-    /* the whole doublewords straight from the frame, the rest by bytes:
-       nothing past the caller's frame is read; short frames padded */
-    whole = len / 4;
-    if ( whole ) copy_dwords( buf, frame, whole );
-    net_memcpy( buf + whole * 4, frame + whole * 4, len - whole * 4 );
+    /* by doublewords (net_memcpy), nothing past the caller's frame
+       read; short frames padded */
+    net_memcpy( buf, frame, len );
     use = ( len < 60 ) ? 60 : len;
     if ( use > len ) net_memzero( buf + len, use - len );
 

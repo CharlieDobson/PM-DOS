@@ -134,6 +134,32 @@ static CELL *cell_at( int row, int col )
     return want + (unsigned int)row * (unsigned int)stride + (unsigned int)col;
 }
 
+/* "len" cells of "row" from "col", cut to the ones that are on the
+   screen - the cells cell_at() would give one at a time: the first of
+   them, *len cut to how many, and *skip how many were cut from the
+   front; NULL when none are */
+static CELL *run_at( int row, int col, int *len, int *skip )
+{
+    int cols = cols_now();
+
+    *skip = 0;
+    if ( row < 0 || row >= rows_now() || *len <= 0 || col >= cols ) {
+        return NULL;
+    }
+    if ( col < 0 ) {
+        if ( *len <= -col ) {
+            return NULL;
+        }
+        *skip = -col;
+        *len += col;
+        col = 0;
+    }
+    if ( *len > cols - col ) {
+        *len = cols - col;
+    }
+    return want + (unsigned int)row * (unsigned int)stride + (unsigned int)col;
+}
+
 /* ------------------------------------------------------------------ */
 /* drawing                                                             */
 /* ------------------------------------------------------------------ */
@@ -149,10 +175,15 @@ void scr_ch( int row, int col, int ch, uint8_t attr )
 
 void scr_putn( int row, int col, const char *text, int len, uint8_t attr )
 {
-    int pos;
+    CELL high = (CELL)attr << 8, *cell;
+    int skip;
 
-    for ( pos = 0; pos < len; pos++ ) {
-        scr_ch( row, col + pos, (uint8_t)text[pos], attr );
+    cell = run_at( row, col, &len, &skip );
+    if ( cell == NULL ) {
+        return;
+    }
+    for ( text += skip; len > 0; len-- ) {
+        *cell++ = (CELL)(high | (uint8_t)*text++);
     }
 }
 
@@ -217,10 +248,15 @@ int scr_hotkey( const char *text )
 
 void scr_fill( int row, int col, int len, int ch, uint8_t attr )
 {
-    int pos;
+    CELL value = (CELL)(((CELL)attr << 8) | (CELL)(ch & 0xFF)), *cell;
+    int skip;
 
-    for ( pos = 0; pos < len; pos++ ) {
-        scr_ch( row, col + pos, ch, attr );
+    cell = run_at( row, col, &len, &skip );
+    if ( cell == NULL ) {
+        return;
+    }
+    for ( ; len > 0; len-- ) {
+        *cell++ = value;
     }
 }
 
@@ -228,13 +264,14 @@ void scr_fill( int row, int col, int len, int ch, uint8_t attr )
 void scr_recolor( int row, int col, int len, uint8_t attr )
 {
     CELL *cell;
-    int pos;
+    int skip;
 
-    for ( pos = col; pos < col + len; pos++ ) {
-        cell = cell_at( row, pos );
-        if ( cell != NULL ) {
-            *cell = (CELL)((*cell & ~(CELL)0xFF00) | ((CELL)attr << 8));
-        }
+    cell = run_at( row, col, &len, &skip );
+    if ( cell == NULL ) {
+        return;
+    }
+    for ( ; len > 0; len--, cell++ ) {
+        *cell = (CELL)((*cell & ~(CELL)0xFF00) | ((CELL)attr << 8));
     }
 }
 
@@ -244,19 +281,20 @@ void scr_recolor( int row, int col, int len, uint8_t attr )
 void scr_plain( int row, int col, int len, uint8_t attr )
 {
     CELL *cell, ch;
-    int pos;
+    int skip;
 
-    for ( pos = col; pos < col + len; pos++ ) {
-        cell = cell_at( row, pos );
-        if ( cell != NULL ) {
-            ch = *cell & 0xFF;
+    cell = run_at( row, col, &len, &skip );
+    if ( cell == NULL ) {
+        return;
+    }
+    for ( ; len > 0; len--, cell++ ) {
+        ch = *cell & 0xFF;
 #ifdef SCR_GFX
-            if ( *cell & style->pictures ) {
-                ch = ' ';
-            }
-#endif
-            *cell = (CELL)(ch | ((CELL)attr << 8));
+        if ( *cell & style->pictures ) {
+            ch = ' ';
         }
+#endif
+        *cell = (CELL)(ch | ((CELL)attr << 8));
     }
 }
 
@@ -338,16 +376,17 @@ static int kind_shown( void )
 void scr_flag( int row, int col, int len, uint32_t flags )
 {
     CELL *cell;
-    int pos;
+    int skip;
 
     if ( !gfx_on ) {
         return;
     }
-    for ( pos = col; pos < col + len; pos++ ) {
-        cell = cell_at( row, pos );
-        if ( cell != NULL ) {
-            *cell |= flags;
-        }
+    cell = run_at( row, col, &len, &skip );
+    if ( cell == NULL ) {
+        return;
+    }
+    for ( ; len > 0; len-- ) {
+        *cell++ |= flags;
     }
 }
 
@@ -357,6 +396,18 @@ void scr_cell( int row, int col, CELL value )
 
     if ( cell != NULL ) {
         *cell = value;
+    }
+}
+
+/* "len" whole cells in a row, as scr_cell() would put each of them */
+void scr_cell_run( int row, int col, const CELL *cells, int len )
+{
+    CELL *cell;
+    int skip;
+
+    cell = run_at( row, col, &len, &skip );
+    if ( cell != NULL ) {
+        mem_cpy( cell, cells + skip, (unsigned int)len * sizeof( CELL ) );
     }
 }
 

@@ -166,6 +166,8 @@ typedef struct {
     x87state *st;
     uint32_t  start;      /* the instruction's first byte, prefixes and all */
     uint32_t  next;       /* the byte after the last one read */
+    uint8_t  *code;       /* the instruction's MAXLEN bytes, when the
+                             program could read them all; else 0 */
     uint32_t  ea;         /* the memory operand's offset... */
     int       easeg;      /* ...and its segment */
     int       sreg;       /* a segment override, or -1 */
@@ -248,6 +250,47 @@ uint32_t mul32( uint32_t a, uint32_t b, uint32_t *hi );
         "mov [ebx],edx" \
         parm [eax] [edx] [ebx] value [eax] modify exact [eax edx];
 
+/* Four-word numbers, the low word first.  m_shl1: m <<= 1, and the bit
+   that falls off the top.  m_sub: a -= b, and the borrow out.  m_less:
+   1 if a < b.  The divide and the remainder run them once a quotient
+   bit: as C functions they were three calls and about 90 instructions
+   a bit, in line they are about 20 (2026-12-14). */
+uint32_t m_shl1( uint32_t *m );
+#pragma aux m_shl1 = \
+        "shl dword ptr [esi],1" \
+        "rcl dword ptr [esi+4],1" \
+        "rcl dword ptr [esi+8],1" \
+        "rcl dword ptr [esi+12],1" \
+        "mov eax,0" \
+        "adc eax,0" \
+        parm [esi] value [eax] modify exact [eax];
+uint32_t m_sub( uint32_t *a, const uint32_t *b );
+#pragma aux m_sub = \
+        "mov eax,[edi]" \
+        "sub [esi],eax" \
+        "mov eax,[edi+4]" \
+        "sbb [esi+4],eax" \
+        "mov eax,[edi+8]" \
+        "sbb [esi+8],eax" \
+        "mov eax,[edi+12]" \
+        "sbb [esi+12],eax" \
+        "mov eax,0" \
+        "adc eax,0" \
+        parm [esi] [edi] value [eax] modify exact [eax];
+uint32_t m_less( const uint32_t *a, const uint32_t *b );
+#pragma aux m_less = \
+        "mov eax,[esi]" \
+        "sub eax,[edi]" \
+        "mov eax,[esi+4]" \
+        "sbb eax,[edi+4]" \
+        "mov eax,[esi+8]" \
+        "sbb eax,[edi+8]" \
+        "mov eax,[esi+12]" \
+        "sbb eax,[edi+12]" \
+        "mov eax,0" \
+        "adc eax,0" \
+        parm [esi] [edi] value [eax] modify exact [eax];
+
 /* (hi:lo) / d with hi < d, so that the quotient fits */
 uint32_t div32( uint32_t lo, uint32_t hi, uint32_t d, uint32_t *rem );
 #pragma aux div32 = \
@@ -299,7 +342,7 @@ void fn_log2( wide *res, const wide *x );
 void fn_log2p1( wide *res, const wide *x );
 void fn_exp2m1( wide *res, const wide *x );
 void fn_atan2( wide *res, const wide *y, const wide *x );
-int  fn_sincos( wide *sinv, wide *cosv, const wide *x );
+int  fn_sincos( wide *sinv, wide *cosv, const wide *x, int which );
 void fn_const( wide *w, int which );
 
 #define KC_LOG2_10      0       /* FLDL2T */

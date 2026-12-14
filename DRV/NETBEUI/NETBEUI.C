@@ -38,6 +38,7 @@
 #include "nic.h"
 #include "socket.h"
 #include "netbios.h"
+#include "blkmove.h"
 
 #define NULL ((void *)0)
 
@@ -220,17 +221,15 @@ static struct {
 /* what a library would have supplied                                */
 /* ---------------------------------------------------------------- */
 
+/* a doubleword at a time (INC\BLKMOVE.H): the SMB data passes here */
 static void mem_copy( void *to, const void *from, unsigned int len )
 {
-    uint8_t *dst = (uint8_t *)to;
-    const uint8_t *src = (const uint8_t *)from;
-    while ( len-- ) *dst++ = *src++;
+    blk_copy( to, from, len );
 }
 
 static void mem_zero( void *to, unsigned int len )
 {
-    uint8_t *dst = (uint8_t *)to;
-    while ( len-- ) *dst++ = 0;
+    blk_zero( to, len );
 }
 
 static int mem_same( const void *one, const void *two, unsigned int len )

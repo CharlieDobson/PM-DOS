@@ -1,46 +1,42 @@
 /* ==========================================================================
- * SHA512.C - SHA-384 via the SHA-512 compression function (FIPS 180-4).
+ * SHA512.C - SHA-384 and SHA-512 (FIPS 180-4), one compression function.
  * 64-bit words are emulated as {hi,lo} 32-bit pairs (no __int64), so this is
- * MSVC 2.2 / Win32s clean.  One-shot only (inputs are small: a cert's tbs).
+ * MSVC 2.2 / Win32s clean.
  * ========================================================================== */
 #include "sha512.h"
 #include <string.h>
 
 #include <stdint.h>
 
-typedef struct { uint32_t hi, lo; } pair64;
+/* A 64-bit word is two uint32_t, the high half first, and the arithmetic
+   is done in place by the macros below.  Until 2026-12-14 each 64-bit
+   operation was a function taking and answering a struct: about 143,000
+   instructions a block, where SHA-256 takes 9,430 for half the bytes.
 
-static pair64 mk(uint32_t hi, uint32_t lo) { pair64 r; r.hi = hi; r.lo = lo; return r; }
-static pair64 add64(pair64 a, pair64 b)    { pair64 r; uint32_t lo = a.lo + b.lo;
-                                             r.lo = lo; r.hi = a.hi + b.hi + (lo < a.lo ? 1u : 0u);
-                                             return r; }
-static pair64 xor64(pair64 a, pair64 b)    { return mk(a.hi ^ b.hi, a.lo ^ b.lo); }
-static pair64 and64(pair64 a, pair64 b)    { return mk(a.hi & b.hi, a.lo & b.lo); }
-static pair64 not64(pair64 a)              { return mk(~a.hi, ~a.lo); }
-static pair64 or64(pair64 a, pair64 b)     { return mk(a.hi | b.hi, a.lo | b.lo); }
+   RH and RL are the high and the low half of (hi, lo) rotated right by
+   count, 0 < count < 32.  A rotate by 32 + count is the same with the two
+   halves swapped; the low half of a shift right by count is RL. */
+#define RH( hi, lo, count )  ( ( (hi) >> (count) ) | ( (lo) << ( 32 - (count) ) ) )
+#define RL( hi, lo, count )  ( ( (lo) >> (count) ) | ( (hi) << ( 32 - (count) ) ) )
 
-static pair64 shr64(pair64 x, int n)
-{
-    if (n == 0)      return x;
-    if (n < 32)      return mk(x.hi >> n, (x.lo >> n) | (x.hi << (32 - n)));
-    if (n < 64)      return mk(0u, x.hi >> (n - 32));
-    return mk(0u, 0u);
-}
-static pair64 shl64(pair64 x, int n)
-{
-    if (n == 0)      return x;
-    if (n < 32)      return mk((x.hi << n) | (x.lo >> (32 - n)), x.lo << n);
-    if (n < 64)      return mk(x.lo << (n - 32), 0u);
-    return mk(0u, 0u);
-}
-static pair64 rotr64(pair64 x, int n)      { return or64(shr64(x, n), shl64(x, 64 - n)); }
+/* (rh, rl) += (ah, al).  al is read twice and must not be rl itself. */
+#define ADD64( rh, rl, ah, al )  { uint32_t sum_ = (rl) + (al); \
+                                   (rh) += (ah) + ( sum_ < (al) ? 1u : 0u ); \
+                                   (rl) = sum_; }
 
-#define Ch(x,y,z)   xor64(and64(x,y), and64(not64(x),z))
-#define Maj(x,y,z)  xor64(xor64(and64(x,y), and64(x,z)), and64(y,z))
-#define BSIG0(x)    xor64(xor64(rotr64(x,28), rotr64(x,34)), rotr64(x,39))
-#define BSIG1(x)    xor64(xor64(rotr64(x,14), rotr64(x,18)), rotr64(x,41))
-#define SSIG0(x)    xor64(xor64(rotr64(x,1),  rotr64(x,8)),  shr64(x,7))
-#define SSIG1(x)    xor64(xor64(rotr64(x,19), rotr64(x,61)), shr64(x,6))
+/* FIPS 180-4 4.1.3: rotates by 28, 34, 39; 14, 18, 41; 1, 8 and a shift
+   by 7; 19, 61 and a shift by 6.  _H is the high half, _L the low. */
+#define BSIG0_H( hi, lo )  ( RH( hi, lo, 28 ) ^ RH( lo, hi, 2 ) ^ RH( lo, hi, 7 ) )
+#define BSIG0_L( hi, lo )  ( RL( hi, lo, 28 ) ^ RL( lo, hi, 2 ) ^ RL( lo, hi, 7 ) )
+#define BSIG1_H( hi, lo )  ( RH( hi, lo, 14 ) ^ RH( hi, lo, 18 ) ^ RH( lo, hi, 9 ) )
+#define BSIG1_L( hi, lo )  ( RL( hi, lo, 14 ) ^ RL( hi, lo, 18 ) ^ RL( lo, hi, 9 ) )
+#define SSIG0_H( hi, lo )  ( RH( hi, lo, 1 ) ^ RH( hi, lo, 8 ) ^ ( (hi) >> 7 ) )
+#define SSIG0_L( hi, lo )  ( RL( hi, lo, 1 ) ^ RL( hi, lo, 8 ) ^ RL( hi, lo, 7 ) )
+#define SSIG1_H( hi, lo )  ( RH( hi, lo, 19 ) ^ RH( lo, hi, 29 ) ^ ( (hi) >> 6 ) )
+#define SSIG1_L( hi, lo )  ( RL( hi, lo, 19 ) ^ RL( lo, hi, 29 ) ^ RL( hi, lo, 6 ) )
+/* one half at a time: these work bit by bit */
+#define CH( x, y, z )      ( ( (x) & (y) ) ^ ( ~(x) & (z) ) )
+#define MAJ( x, y, z )     ( ( (x) & (y) ) ^ ( (x) & (z) ) ^ ( (y) & (z) ) )
 
 static const uint32_t K[80][2] = {
  {0x428a2f98,0xd728ae22},{0x71374491,0x23ef65cd},{0xb5c0fbcf,0xec4d3b2f},{0xe9b5dba5,0x8189dbbc},
@@ -71,89 +67,109 @@ static const uint32_t H0[8][2] = {
  {0x67332667,0xffc00b31},{0x8eb44a87,0x68581511},{0xdb0c2e0d,0x64f98fa7},{0x47b5481d,0xbefa4fa4}
 };
 
-static void compress(pair64 H[8], const uint8_t *p)
+static uint32_t get_be32( const uint8_t *p )
 {
-    pair64 w[80], a, b, c, d, e, f, g, h, t1, t2;
+    return ( (uint32_t)p[0] << 24 ) | ( (uint32_t)p[1] << 16 ) | ( (uint32_t)p[2] << 8 ) | (uint32_t)p[3];
+}
+
+static void put_be32( uint8_t *p, uint32_t value )
+{
+    p[0] = (uint8_t)( value >> 24 );
+    p[1] = (uint8_t)( value >> 16 );
+    p[2] = (uint8_t)( value >> 8 );
+    p[3] = (uint8_t)value;
+}
+
+/* One 128-byte block into the state: state[2 * i] is word i's high half,
+   state[2 * i + 1] its low half (the context's h[16] as it is). */
+static void compress( uint32_t state[16], const uint8_t *p )
+{
+    uint32_t w[160];                    /* 80 words, high half first */
+    uint32_t ah, al, bh, bl, ch, cl, dh, dl, eh, el, fh, fl, gh, gl, hh, hl;
+    uint32_t t1h, t1l, t2h, t2l, xh, xl;
+    uint32_t *wp;
     int i;
-    for (i = 0; i < 16; i++) {
-        w[i].hi = ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|(uint32_t)p[3];
-        w[i].lo = ((uint32_t)p[4]<<24)|((uint32_t)p[5]<<16)|((uint32_t)p[6]<<8)|(uint32_t)p[7];
-        p += 8;
-    }
-    for (i = 16; i < 80; i++)
-        w[i] = add64(add64(SSIG1(w[i-2]), w[i-7]), add64(SSIG0(w[i-15]), w[i-16]));
 
-    a = H[0]; b = H[1]; c = H[2]; d = H[3];
-    e = H[4]; f = H[5]; g = H[6]; h = H[7];
-
-    for (i = 0; i < 80; i++) {
-        t1 = add64(add64(h, BSIG1(e)), add64(Ch(e,f,g), add64(mk(K[i][0],K[i][1]), w[i])));
-        t2 = add64(BSIG0(a), Maj(a,b,c));
-        h = g; g = f; f = e; e = add64(d, t1);
-        d = c; c = b; b = a; a = add64(t1, t2);
+    for ( i = 0; i < 32; i++, p += 4 ) w[i] = get_be32( p );
+    /* w[i] = SSIG1( w[i-2] ) + w[i-7] + SSIG0( w[i-15] ) + w[i-16] */
+    for ( wp = w + 32; wp < w + 160; wp += 2 ) {
+        t1h = SSIG1_H( wp[-4], wp[-3] );
+        t1l = SSIG1_L( wp[-4], wp[-3] );
+        ADD64( t1h, t1l, wp[-14], wp[-13] );
+        xh = SSIG0_H( wp[-30], wp[-29] );
+        xl = SSIG0_L( wp[-30], wp[-29] );
+        ADD64( t1h, t1l, xh, xl );
+        ADD64( t1h, t1l, wp[-32], wp[-31] );
+        wp[0] = t1h; wp[1] = t1l;
     }
-    H[0]=add64(H[0],a); H[1]=add64(H[1],b); H[2]=add64(H[2],c); H[3]=add64(H[3],d);
-    H[4]=add64(H[4],e); H[5]=add64(H[5],f); H[6]=add64(H[6],g); H[7]=add64(H[7],h);
+
+    ah = state[0];  al = state[1];  bh = state[2];  bl = state[3];
+    ch = state[4];  cl = state[5];  dh = state[6];  dl = state[7];
+    eh = state[8];  el = state[9];  fh = state[10]; fl = state[11];
+    gh = state[12]; gl = state[13]; hh = state[14]; hl = state[15];
+
+    for ( i = 0; i < 80; i++ ) {
+        /* t1 = h + BSIG1( e ) + CH( e, f, g ) + K[i] + w[i] */
+        t1h = hh; t1l = hl;
+        xh = BSIG1_H( eh, el ); xl = BSIG1_L( eh, el );
+        ADD64( t1h, t1l, xh, xl );
+        xh = CH( eh, fh, gh ); xl = CH( el, fl, gl );
+        ADD64( t1h, t1l, xh, xl );
+        ADD64( t1h, t1l, K[i][0], K[i][1] );
+        ADD64( t1h, t1l, w[2 * i], w[2 * i + 1] );
+        /* t2 = BSIG0( a ) + MAJ( a, b, c ) */
+        t2h = BSIG0_H( ah, al ); t2l = BSIG0_L( ah, al );
+        xh = MAJ( ah, bh, ch ); xl = MAJ( al, bl, cl );
+        ADD64( t2h, t2l, xh, xl );
+
+        hh = gh; hl = gl; gh = fh; gl = fl; fh = eh; fl = el;
+        eh = dh; el = dl;
+        ADD64( eh, el, t1h, t1l );
+        dh = ch; dl = cl; ch = bh; cl = bl; bh = ah; bl = al;
+        ah = t1h; al = t1l;
+        ADD64( ah, al, t2h, t2l );
+    }
+
+    ADD64( state[0], state[1], ah, al );    ADD64( state[2], state[3], bh, bl );
+    ADD64( state[4], state[5], ch, cl );    ADD64( state[6], state[7], dh, dl );
+    ADD64( state[8], state[9], eh, el );    ADD64( state[10], state[11], fh, fl );
+    ADD64( state[12], state[13], gh, gl );  ADD64( state[14], state[15], hh, hl );
+}
+
+/* the padding and the length, then the first 'words' 64-bit words of the
+   state, big-endian: 6 for SHA-384, 8 for SHA-512 */
+static void final_words( SHA384_CTX *c, uint8_t *out, int words )
+{
+    unsigned int rem = c->nbuf;
+    int i;
+
+    c->buf[rem++] = 0x80;
+    if ( rem > 112 ) {              /* the 16 bytes of length won't fit: one block more */
+        memset( c->buf + rem, 0, 128 - rem );
+        compress( c->h, c->buf );
+        rem = 0;
+    }
+    memset( c->buf + rem, 0, 120 - rem );
+    /* the bit length is 128 bits; bytes 112-119, the top half, stay 0 */
+    put_be32( c->buf + 120, ( c->lenhi << 3 ) | ( c->lenlo >> 29 ) );
+    put_be32( c->buf + 124, c->lenlo << 3 );
+    compress( c->h, c->buf );
+    c->nbuf = 0;
+
+    for ( i = 0; i < 2 * words; i++ ) put_be32( out + 4 * i, c->h[i] );
 }
 
 void sha384(const void *data, unsigned int len, uint8_t out[48])
 {
-    pair64 H[8];
-    uint8_t block[128];
-    const uint8_t *p = (const uint8_t *)data;
-    unsigned int i, rem = len;
-
-    for (i = 0; i < 8; i++) H[i] = mk(H0[i][0], H0[i][1]);
-
-    while (rem >= 128) { compress(H, p); p += 128; rem -= 128; }
-
-    memset(block, 0, sizeof(block));
-    memcpy(block, p, rem);
-    block[rem] = 0x80;
-    if (rem >= 112) {                       /* length won't fit; emit an extra block */
-        compress(H, block);
-        memset(block, 0, sizeof(block));
-    }
-    /* 128-bit big-endian bit length; our inputs are small so only the low
-       ~35 bits are ever nonzero (len < 2^29 bytes). */
-    {
-        uint32_t bits_lo = len << 3;
-        uint32_t bits_hi = len >> 29;            /* carry of the <<3 into bits 32.. */
-        block[120] = (uint8_t)(bits_hi >> 24);
-        block[121] = (uint8_t)(bits_hi >> 16);
-        block[122] = (uint8_t)(bits_hi >> 8);
-        block[123] = (uint8_t)(bits_hi);
-        block[124] = (uint8_t)(bits_lo >> 24);
-        block[125] = (uint8_t)(bits_lo >> 16);
-        block[126] = (uint8_t)(bits_lo >> 8);
-        block[127] = (uint8_t)(bits_lo);
-    }
-    compress(H, block);
-
-    for (i = 0; i < 6; i++) {               /* SHA-384 = first 6 of 8 words */
-        out[i*8+0] = (uint8_t)(H[i].hi >> 24);
-        out[i*8+1] = (uint8_t)(H[i].hi >> 16);
-        out[i*8+2] = (uint8_t)(H[i].hi >> 8);
-        out[i*8+3] = (uint8_t)(H[i].hi);
-        out[i*8+4] = (uint8_t)(H[i].lo >> 24);
-        out[i*8+5] = (uint8_t)(H[i].lo >> 16);
-        out[i*8+6] = (uint8_t)(H[i].lo >> 8);
-        out[i*8+7] = (uint8_t)(H[i].lo);
-    }
+    SHA384_CTX c;
+    sha384_init(&c);
+    sha384_update(&c, data, len);
+    sha384_final(&c, out);
 }
 
 /* ==========================================================================
- * Streaming SHA-384 (same compression function; state kept as hi/lo pairs).
+ * Streaming SHA-384 and SHA-512 (the state is the context's h[16]).
  * ========================================================================== */
-static void ctx_compress(SHA384_CTX *c, const uint8_t *p)
-{
-    pair64 H[8];
-    int i;
-    for (i = 0; i < 8; i++) H[i] = mk(c->h[2*i], c->h[2*i+1]);
-    compress(H, p);
-    for (i = 0; i < 8; i++) { c->h[2*i] = H[i].hi; c->h[2*i+1] = H[i].lo; }
-}
-
 void sha384_init(SHA384_CTX *c)
 {
     int i;
@@ -169,51 +185,20 @@ void sha384_update(SHA384_CTX *c, const void *data, unsigned int len)
     if (c->lenlo < old) c->lenhi++;             /* 64-bit byte counter */
     while (len > 0) {
         if (c->nbuf == 0 && len >= 128) {
-            ctx_compress(c, p); p += 128; len -= 128;
+            compress(c->h, p); p += 128; len -= 128;
         } else {
             unsigned int take = 128 - c->nbuf;
             if (take > len) take = len;
             memcpy(c->buf + c->nbuf, p, take);
             c->nbuf += take; p += take; len -= take;
-            if (c->nbuf == 128) { ctx_compress(c, c->buf); c->nbuf = 0; }
+            if (c->nbuf == 128) { compress(c->h, c->buf); c->nbuf = 0; }
         }
     }
 }
 
 void sha384_final(SHA384_CTX *c, uint8_t out[48])
 {
-    uint8_t block[128];
-    unsigned int rem = c->nbuf, i;
-    uint32_t bitlo = c->lenlo << 3;
-    uint32_t bitmid = (c->lenhi << 3) | (c->lenlo >> 29);   /* low 64 bits of bitlen */
-
-    memset(block, 0, sizeof(block));
-    memcpy(block, c->buf, rem);
-    block[rem] = 0x80;
-    if (rem >= 112) {                           /* length won't fit: extra block */
-        ctx_compress(c, block);
-        memset(block, 0, sizeof(block));
-    }
-    block[120] = (uint8_t)(bitmid >> 24);
-    block[121] = (uint8_t)(bitmid >> 16);
-    block[122] = (uint8_t)(bitmid >> 8);
-    block[123] = (uint8_t)(bitmid);
-    block[124] = (uint8_t)(bitlo >> 24);
-    block[125] = (uint8_t)(bitlo >> 16);
-    block[126] = (uint8_t)(bitlo >> 8);
-    block[127] = (uint8_t)(bitlo);
-    ctx_compress(c, block);
-
-    for (i = 0; i < 6; i++) {                   /* first 6 of 8 words */
-        out[i*8+0] = (uint8_t)(c->h[2*i]   >> 24);
-        out[i*8+1] = (uint8_t)(c->h[2*i]   >> 16);
-        out[i*8+2] = (uint8_t)(c->h[2*i]   >> 8);
-        out[i*8+3] = (uint8_t)(c->h[2*i]);
-        out[i*8+4] = (uint8_t)(c->h[2*i+1] >> 24);
-        out[i*8+5] = (uint8_t)(c->h[2*i+1] >> 16);
-        out[i*8+6] = (uint8_t)(c->h[2*i+1] >> 8);
-        out[i*8+7] = (uint8_t)(c->h[2*i+1]);
-    }
+    final_words( c, out, 6 );
 }
 
 void hmac_sha384(const uint8_t *key, int keylen,
@@ -260,38 +245,7 @@ void sha512_init(SHA384_CTX *c)
 
 void sha512_final(SHA384_CTX *c, uint8_t out[64])
 {
-    uint8_t block[128];
-    unsigned int rem = c->nbuf, i;
-    uint32_t bitlo = c->lenlo << 3;
-    uint32_t bitmid = (c->lenhi << 3) | (c->lenlo >> 29);
-
-    memset(block, 0, sizeof(block));
-    memcpy(block, c->buf, rem);
-    block[rem] = 0x80;
-    if (rem >= 112) {
-        ctx_compress(c, block);
-        memset(block, 0, sizeof(block));
-    }
-    block[120] = (uint8_t)(bitmid >> 24);
-    block[121] = (uint8_t)(bitmid >> 16);
-    block[122] = (uint8_t)(bitmid >> 8);
-    block[123] = (uint8_t)(bitmid);
-    block[124] = (uint8_t)(bitlo >> 24);
-    block[125] = (uint8_t)(bitlo >> 16);
-    block[126] = (uint8_t)(bitlo >> 8);
-    block[127] = (uint8_t)(bitlo);
-    ctx_compress(c, block);
-
-    for (i = 0; i < 8; i++) {
-        out[i*8+0] = (uint8_t)(c->h[2*i]   >> 24);
-        out[i*8+1] = (uint8_t)(c->h[2*i]   >> 16);
-        out[i*8+2] = (uint8_t)(c->h[2*i]   >> 8);
-        out[i*8+3] = (uint8_t)(c->h[2*i]);
-        out[i*8+4] = (uint8_t)(c->h[2*i+1] >> 24);
-        out[i*8+5] = (uint8_t)(c->h[2*i+1] >> 16);
-        out[i*8+6] = (uint8_t)(c->h[2*i+1] >> 8);
-        out[i*8+7] = (uint8_t)(c->h[2*i+1]);
-    }
+    final_words( c, out, 8 );
 }
 
 void sha512(const void *data, unsigned int len, uint8_t out[64])

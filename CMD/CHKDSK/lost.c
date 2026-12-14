@@ -178,7 +178,7 @@ static void recover( unsigned int chains, uint32_t lost )
 
 void lost_chains( void )
 {
-    uint32_t clus, val, lost = 0;
+    uint32_t clus, val, lost = 0, nfree = 0;
     unsigned int chains;
     int simulate = !opt.dofix || st.ftrunc;
     char num[40], num2[40], pad[48];
@@ -189,6 +189,7 @@ void lost_chains( void )
         }
         val = fat_get( clus );
         if ( val == 0 ) {
+            nfree++;
             continue;
         }
         if ( val == vol.bad_val ) {
@@ -199,6 +200,11 @@ void lost_chains( void )
             lost++;
         }
     }
+    /* a claimed cluster's entry is never zero (claim_chain ends a chain
+       that links to 0), so these are all the free clusters; fat_set
+       keeps the count from here on */
+    vol.nfree = nfree;
+    vol.free_known = 1;
     if ( lost == 0 ) {
         return;
     }

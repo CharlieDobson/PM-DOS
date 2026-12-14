@@ -660,14 +660,51 @@ static int no_match( uint32_t status )
            status == 0x00020001UL || status == 0x00120001UL;
 }
 
-/* SEARCH (0x81) the whole directory: the first call names "\dir\????????.???",
+/* 'pattern' as a plain 8.3 name, upper-cased into 'out': one to eight
+   characters, and a dot and one to three more or nothing; no wildcard, no
+   second dot, none of the characters DOS refuses in a name and no byte
+   over 7Fh (so the server can only answer "there" or "not there", and no
+   code page decides the match).  1 if it is one, 0 if not (or no
+   pattern) */
+static int plain_83( const char *pattern, char out[13] )
+{
+    static const char refused[] = "*?\\/ \"+,:;<=>[]|";
+    int base = 0, ext = -1, i, k;
+
+    if ( pattern == 0 ) return 0;
+    for ( i = 0; pattern[i]; i++ ) {
+        char ch = pattern[i];
+        if ( (unsigned char)ch < 0x20 || (unsigned char)ch > 0x7F ) return 0;
+        for ( k = 0; refused[k]; k++ ) if ( ch == refused[k] ) return 0;
+        if ( ch == '.' ) {
+            if ( ext >= 0 || base == 0 ) return 0;
+            ext = 0;
+        } else if ( ext >= 0 ) {
+            if ( ++ext > 3 ) return 0;
+        } else if ( ++base > 8 ) {
+            return 0;
+        }
+        out[i] = supper( ch );
+    }
+    if ( base == 0 || ext == 0 ) return 0;
+    out[i] = 0;
+    return 1;
+}
+
+/* SEARCH (0x81) the directory: the first call names "\dir\????????.???",
    each next one carries the last entry's resume key.  The server ends the
-   search itself when it runs out ("no more files", or a count of 0). */
-static int list_dir_search( smb1_client *cl, const char *dir,
+   search itself when it runs out ("no more files", or a count of 0).
+   ONE NAME, ONE ROUND TRIP (2026-12-14): a plain 8.3 'pattern' is asked
+   for by name, "\dir\NAME.EXT", in place of the whole directory - which a
+   lookup (GETATTR, SETATTR, each component of CD) had brought over 66
+   entries a trip to keep one.  An 8.3 name is all a LAN Manager server
+   has, so the answer is the same entry, or none. */
+static int list_dir_search( smb1_client *cl, const char *dir, const char *pattern,
                             void ( *emit )( void *user, const smb2_dirent *entry ),
                             void *user )
 {
     uint8_t key[21];
+    char one[13];
     int first = 1, maxcount, rounds = 0;
 
     maxcount = ( cl->max_buffer - 64 ) / SEARCH_ENTRY;
@@ -687,7 +724,7 @@ static int list_dir_search( smb1_client *cl, const char *dir,
         q = bc + 2;
         *q++ = 0x04;                                  /* buffer format: ASCII */
         if ( first ) {
-            q += build_path( q, dir, "????????.???" ) + 1;
+            q += build_path( q, dir, plain_83( pattern, one ) ? one : "????????.???" ) + 1;
             *q++ = 0x05; *q++ = 0; *q++ = 0;          /* no resume key */
         } else {
             *q++ = 0;                                 /* no name: resume */
@@ -879,7 +916,7 @@ int smb1_list_dir( smb1_client *cl, const char *dir, const char *pattern,
 
     (void)pattern;
     last_name[0] = 0;
-    if ( cl->lm ) return list_dir_search( cl, dir, emit, user );
+    if ( cl->lm ) return list_dir_search( cl, dir, pattern, emit, user );
 
     while ( !eos ) {
         uint8_t *p = smb1_begin( cl, 0x32 );         /* TRANSACTION2 */

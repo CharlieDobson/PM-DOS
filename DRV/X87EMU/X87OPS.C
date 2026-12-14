@@ -1081,7 +1081,7 @@ static void op_trig( x87ctx *c, int want )
         if ( x.denorm && xs_stop( c, SW_DE ) ) {
             return;
         }
-        fn_sincos( &s, &co, &x );
+        fn_sincos( &s, &co, &x, ( want == 1 || want == 2 ) ? want : 3 );
     }
     if ( halted( c ) ) {
         return;

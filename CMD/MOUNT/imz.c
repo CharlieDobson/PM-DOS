@@ -269,16 +269,16 @@ static uint8_t *put32( uint8_t *out, uint32_t val )
 /*
  * Local header, data, one central directory entry, the end record.
  * Sizes and CRC are in the local header itself - no data descriptor -
- * and "version made by" is 2.0 on MS-DOS, as PKZIP 2's own were.
+ * and "version made by" is 2.0 on MS-DOS, as PKZIP 2's own were.  The
+ * headers are made in IMZ_OUT's own buffers and the data is not copied
+ * next to them: the three pieces are written one after another.
  */
-uint8_t *imz_pack( const uint8_t *img, uint32_t len, const char *name, uint32_t *zip_len )
+void imz_pack( const uint8_t *img, uint32_t len, const char *name, IMZ_OUT *zip )
 {
-    uint8_t *packed, *zip, *out;
-    const uint8_t *data;
-    uint32_t plen, nlen, crc, total, method;
+    uint8_t *out;
+    uint32_t plen, nlen, crc, method;
     uint16_t date, time;
 
-    *zip_len = 0;
     nlen = str_len( name );
     if ( nlen > IMZ_NAME_MAX - 1 ) {
         nlen = IMZ_NAME_MAX - 1;
@@ -286,24 +286,18 @@ uint8_t *imz_pack( const uint8_t *img, uint32_t len, const char *name, uint32_t 
     crc = crc32_update( 0, img, len );
 
     method = 8;
-    packed = deflate_alloc( img, len, &plen, 0 );
-    if ( packed == NULL || plen >= len ) {
-        xfree( packed );                    /* no smaller, or no memory: */
-        packed = NULL;                      /* stored is still a .IMZ */
+    zip->packed = deflate_alloc( img, len, &plen, 0 );
+    if ( zip->packed == NULL || plen >= len ) {
+        xfree( zip->packed );               /* no smaller, or no memory: */
+        zip->packed = NULL;                 /* stored is still a .IMZ */
         method = 0;
         plen = len;
     }
-    data = packed != NULL ? packed : img;
-
-    total = LOCAL_LEN + nlen + plen + CENTRAL_LEN + nlen + END_LEN;
-    zip = (uint8_t *)try_alloc( total );
-    if ( zip == NULL ) {
-        xfree( packed );
-        return NULL;
-    }
+    zip->data = zip->packed != NULL ? zip->packed : img;
+    zip->data_len = plen;
     sys_now( &date, &time );
 
-    out = put32( zip, SIG_LOCAL );
+    out = put32( zip->head, SIG_LOCAL );
     out = put16( out, 20 );                 /* version needed: 2.0 */
     out = put16( out, 0 );                  /* flags */
     out = put16( out, method );
@@ -315,11 +309,9 @@ uint8_t *imz_pack( const uint8_t *img, uint32_t len, const char *name, uint32_t 
     out = put16( out, nlen );
     out = put16( out, 0 );                  /* no extra field */
     mem_cpy( out, name, nlen );
-    out += nlen;
-    mem_cpy( out, data, plen );
-    out += plen;
+    zip->head_len = LOCAL_LEN + nlen;
 
-    out = put32( out, SIG_CENTRAL );
+    out = put32( zip->tail, SIG_CENTRAL );
     out = put16( out, 20 );                 /* made by: 2.0, MS-DOS */
     out = put16( out, 20 );
     out = put16( out, 0 );
@@ -347,8 +339,12 @@ uint8_t *imz_pack( const uint8_t *img, uint32_t len, const char *name, uint32_t 
     out = put32( out, CENTRAL_LEN + nlen );
     out = put32( out, LOCAL_LEN + nlen + plen );
     put16( out, 0 );                        /* no comment */
+    zip->tail_len = CENTRAL_LEN + nlen + END_LEN;
+}
 
-    xfree( packed );
-    *zip_len = total;
-    return zip;
+void imz_done( IMZ_OUT *zip )
+{
+    xfree( zip->packed );
+    zip->packed = NULL;
+    zip->data = NULL;
 }

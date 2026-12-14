@@ -178,7 +178,7 @@ void check_fats( void )
 {
     HOLD *hold = hold_new();
     FATSTAT *stat = (FATSTAT *)hold_alloc( hold, 0, vol.nfats * sizeof( FATSTAT ) );
-    uint32_t     differing = 0;
+    uint32_t     differing = 0, nfree = 0;
     unsigned int copy, best = NONE, primary = NONE, kept = 0, readable = 0;
     uint32_t     clus, val;
     unsigned int unread = NONE;
@@ -253,7 +253,8 @@ void check_fats( void )
     }
     hold_end( hold );
 
-    /* the map, and what the FAT itself says is in use */
+    /* the map, and what the FAT itself says is in use - kept for
+       lost_clusters() and the free count (fat_mark) */
     vol.map = (uint8_t *)try_alloc( vol.maxclus + 1 );
     if ( vol.map == NULL ) {
         out_of_memory();
@@ -265,12 +266,17 @@ void check_fats( void )
             vol.map[clus] |= MF_BAD;
             st.bad_clus++;
         } else if ( val != 0 ) {
+            vol.map[clus] |= MF_INFAT;
             st.used_clus++;
+        } else {
+            nfree++;
         }
         if ( (clus & 0x3FFF) == 0 ) {
             scan_tick();
         }
     }
+    fat_free_is( nfree );
+    fat_mark();
 }
 
 /* ------------------------------------------------------------------ */
@@ -289,20 +295,34 @@ static int clus_live( uint32_t clus )
     return val != 0 && val != vol.bad_val;
 }
 
+/* is "clus" one of the first "count" clusters of the chain from
+   "first"?  The links between them are as they were claimed. */
+static int chain_within( uint32_t first, uint32_t count, uint32_t clus )
+{
+    for ( ; count; count-- ) {
+        if ( first == clus ) {
+            return 1;
+        }
+        first = fat_get( first );
+    }
+    return 0;
+}
+
 /*
  * Claim the chain starting at first (a live cluster).  It ends at an
  * end-of-chain mark, at a link that goes nowhere - out of range, to a
  * free or a bad cluster, or back into this same chain - or at a cluster
- * some earlier chain owns, which is marked crossed.
+ * some earlier chain owns, which is marked crossed.  Each entry is read
+ * once: the one that says a link is live is the next cluster's link.
  */
 static void claim_chain( uint32_t first, U32LIST *list, CHAIN *ch )
 {
-    uint32_t clus = first, next, index;
+    uint32_t clus = first, next, val = fat_get( first );
 
     mem_set( ch, 0, sizeof( *ch ) );
     for ( ;; ) {
         if ( vol.map[clus] & MF_USED ) {
-            if ( vol.map[clus] & MF_CUR ) {
+            if ( chain_within( first, ch->count, clus ) ) {
                 ch->badlink = 1;
                 ch->badval = clus;
             } else {
@@ -312,26 +332,24 @@ static void claim_chain( uint32_t first, U32LIST *list, CHAIN *ch )
             }
             break;
         }
-        vol.map[clus] |= MF_USED | MF_CUR;
+        vol.map[clus] |= MF_USED;
         ch->count++;
         ch->last = clus;
         if ( list ) {
             list_add( list, clus );
         }
-        next = fat_get( clus );
+        next = val;
         if ( IS_EOC( next ) ) {
             break;
         }
-        if ( !clus_live( next ) ) {
+        /* clus_live( next ), with its entry kept */
+        val = CLUS_OK( next ) ? fat_get( next ) : 0;
+        if ( val == 0 || val == vol.bad_val ) {
             ch->badlink = 1;
             ch->badval = next;
             break;
         }
         clus = next;
-    }
-    for ( clus = first, index = 0; index < ch->count; index++ ) {
-        vol.map[clus] &= ~MF_CUR;
-        clus = fat_get( clus );
     }
     claimed += ch->count;
 }

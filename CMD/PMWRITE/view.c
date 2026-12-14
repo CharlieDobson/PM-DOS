@@ -323,18 +323,54 @@ static int dither( int value, int xpos, int ypos, int spread )
     return value < 0 ? 0 : value > 255 ? 255 : value;
 }
 
-/* rows of blue, green, red made pixel numbers for this screen */
+/* gfx_rgb's answers kept: a color it was asked for, with HUE_USED, and
+   the pixel number it gave, for the screen's number of colors */
+#define HUE_SLOTS       1024
+#define HUE_USED        0x01000000UL
+static uint32_t hue_key[HUE_SLOTS];
+static uint8_t  hue_pix[HUE_SLOTS];
+static int      hue_colors;
+
+static int pixel_of( uint32_t rgb )
+{
+    unsigned int slot = (unsigned int)((rgb ^ (rgb >> 10) ^ (rgb >> 20)) & (HUE_SLOTS - 1));
+
+    if ( hue_key[slot] != (rgb | HUE_USED) ) {
+        hue_key[slot] = rgb | HUE_USED;
+        hue_pix[slot] = (uint8_t)gfx_rgb( rgb );
+    }
+    return hue_pix[slot];
+}
+
+/* paper or ink in every part: a color dither leaves as it is */
+#define UNDITHERED( part )      ((part) >= 250 || (part) <= 5)
+
+/* rows of blue, green, red made pixel numbers for this screen.  A page
+   is mostly runs of one color, so a pixel the same as the one before
+   it, in parts dither leaves alone, takes that one's number. */
 static void bgr_to_pixels( const uint8_t *bgr, uint8_t *pix, int count, int xpos, int ypos )
 {
-    int index, spread;
+    int index, spread, pixel = 0, same = 0;
+    uint32_t rgb;
 
+    if ( hue_colors != gfx_colors ) {
+        mem_set( hue_key, 0, sizeof( hue_key ) );
+        hue_colors = gfx_colors;
+    }
     for ( index = 0; index < count; index++, bgr += 3 ) {
+        if ( same && bgr[0] == bgr[-3] && bgr[1] == bgr[-2] && bgr[2] == bgr[-1] ) {
+            pix[index] = (uint8_t)pixel;
+            continue;
+        }
         /* 256 colors have greys ten apart and colors fifty-one apart;
            sixteen have four greys and little else */
         spread = gfx_colors != 256 ? 96 : bgr[0] == bgr[1] && bgr[1] == bgr[2] ? 10 : 51;
-        pix[index] = (uint8_t)gfx_rgb( ((uint32_t)dither( bgr[2], xpos + index, ypos, spread ) << 16) |
-                                       ((uint32_t)dither( bgr[1], xpos + index, ypos, spread ) << 8) |
-                                       (uint32_t)dither( bgr[0], xpos + index, ypos, spread ) );
+        rgb = ((uint32_t)dither( bgr[2], xpos + index, ypos, spread ) << 16) |
+              ((uint32_t)dither( bgr[1], xpos + index, ypos, spread ) << 8) |
+              (uint32_t)dither( bgr[0], xpos + index, ypos, spread );
+        pixel = pixel_of( rgb );
+        pix[index] = (uint8_t)pixel;
+        same = UNDITHERED( bgr[0] ) && UNDITHERED( bgr[1] ) && UNDITHERED( bgr[2] );
     }
 }
 
@@ -342,7 +378,7 @@ static uint8_t *image_pixels( WDOC *doc, int obj, int w, int h )
 {
     const WOBJ *from = &doc->obj[obj];
     uint8_t *bgr, *pix, *line;
-    uint32_t pic_w, pic_h;
+    uint32_t pic_w, pic_h, from_x, spare, step, rest;
     unsigned int total = 0;
     int index, slot = 0, xpos, ypos;
 
@@ -379,12 +415,24 @@ static uint8_t *image_pixels( WDOC *doc, int obj, int w, int h )
     }
     pix = (uint8_t *)try_alloc( (unsigned int)w * (unsigned int)h );
     line = (uint8_t *)try_alloc( (unsigned int)w * 3 );
+    step = pic_w / (uint32_t)w;
+    rest = pic_w % (uint32_t)w;
     if ( pix != NULL && line != NULL ) {
         for ( ypos = 0; ypos < h; ypos++ ) {
             const uint8_t *src = bgr + (unsigned int)ypos * pic_h / (unsigned int)h * pic_w * 3;
 
+            /* from_x is xpos * pic_w / w, kept by adding: no division a pixel */
+            from_x = spare = 0;
             for ( xpos = 0; xpos < w; xpos++ ) {
-                mem_cpy( line + xpos * 3, src + (unsigned int)xpos * pic_w / (unsigned int)w * 3, 3 );
+                line[xpos * 3] = src[from_x * 3];
+                line[xpos * 3 + 1] = src[from_x * 3 + 1];
+                line[xpos * 3 + 2] = src[from_x * 3 + 2];
+                from_x += step;
+                spare += rest;
+                if ( spare >= (uint32_t)w ) {
+                    spare -= (uint32_t)w;
+                    from_x++;
+                }
             }
             bgr_to_pixels( line, pix + (unsigned int)ypos * (unsigned int)w, w, 0, ypos );
         }

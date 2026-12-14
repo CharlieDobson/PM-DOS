@@ -13,6 +13,7 @@
  * round keys go through InvMixColumns first, also once per call.
  * ========================================================================== */
 #include "aes.h"
+#include "rotate.h"
 #include <string.h>
 #include <stdint.h>
 
@@ -60,9 +61,10 @@ static const uint8_t rcon[11] = {
 
 #define AES_MAX_WORDS   60          /* 15 round keys of 4 words (AES-256) */
 
-#define ROT8( x )   ( ( (x) << 8 ) | ( (x) >> 24 ) )
-#define ROT16( x )  ( ( (x) << 16 ) | ( (x) >> 16 ) )
-#define ROT24( x )  ( ( (x) << 24 ) | ( (x) >> 8 ) )
+/* rotates left: the instruction itself under Open Watcom (ROTATE.H) */
+#define ROT8( x )   ROTL32( x, 8 )
+#define ROT16( x )  ROTL32( x, 16 )
+#define ROT24( x )  ROTL32( x, 24 )
 #define ROW0( x )   ( (x) & 0xff )
 #define ROW1( x )   ( ( (x) >> 8 ) & 0xff )
 #define ROW2( x )   ( ( (x) >> 16 ) & 0xff )
@@ -256,6 +258,20 @@ void aes256_expand_key(const uint8_t key[32], uint8_t rk[240])
     }
 }
 
+/* The bytes a word schedule takes: 4 * (nr + 1) words.  Only these are
+   wiped after use. */
+#define KW_BYTES( nr )  ( 16 * ( (nr) + 1 ) )
+
+/* A column is four bytes in memory order, row 0 the low byte.  The x86
+   is little-endian and loads a word from any address, so under Open
+   Watcom (which assumes no aliasing by type) a column is one move, and
+   the word schedule is the byte schedule copied.  Elsewhere bytes are
+   put together one at a time. */
+#if defined( __WATCOMC__ ) && defined( __386__ )
+#define load_col( p )        ( *(const uint32_t *)(p) )
+#define store_col( p, col )  ( *(uint32_t *)(p) = (col) )
+#define enc_words( rk, nr, kw )  memcpy( (kw), (rk), KW_BYTES( nr ) )
+#else
 static uint32_t load_col( const uint8_t *p )
 {
     return (uint32_t)p[0] | ( (uint32_t)p[1] << 8 ) | ( (uint32_t)p[2] << 16 ) | ( (uint32_t)p[3] << 24 );
@@ -277,6 +293,7 @@ static void enc_words( const uint8_t *rk, int nr, uint32_t *kw )
         kw[i] = load_col( rk + 4 * i );
     }
 }
+#endif
 
 /* The decryption schedule, in the order dec_block uses it: round nr, then
    rounds nr-1 down to 1 through InvMixColumns, then round 0.  td[sbox[b]]
@@ -364,7 +381,7 @@ void aes_encrypt( const uint8_t *rk, int nr,
     uint32_t kw[AES_MAX_WORDS];
     enc_words( rk, nr, kw );
     enc_block( kw, nr, in, out );
-    memset( kw, 0, sizeof( kw ) );
+    memset( kw, 0, KW_BYTES( nr ) );
 }
 
 void aes_decrypt( const uint8_t *rk, int nr,
@@ -373,7 +390,7 @@ void aes_decrypt( const uint8_t *rk, int nr,
     uint32_t kw[AES_MAX_WORDS];
     dec_words( rk, nr, kw );
     dec_block( kw, nr, in, out );
-    memset( kw, 0, sizeof( kw ) );
+    memset( kw, 0, KW_BYTES( nr ) );
 }
 
 void aes128_encrypt( const uint8_t rk[176],
@@ -403,7 +420,7 @@ int aes_cbc_encrypt( const uint8_t *rk, int nr, const uint8_t iv[16],
         enc_block( kw, nr, blk, out + i );
         memcpy( prev, out + i, 16 );
     }
-    memset( kw, 0, sizeof( kw ) );
+    memset( kw, 0, KW_BYTES( nr ) );
     return 0;
 }
 
@@ -422,8 +439,26 @@ int aes_cbc_decrypt( const uint8_t *rk, int nr, const uint8_t iv[16],
         for ( j = 0; j < 16; j++ ) out[i + j] ^= prev[j];
         memcpy( prev, ct, 16 );
     }
-    memset( kw, 0, sizeof( kw ) );
+    memset( kw, 0, KW_BYTES( nr ) );
     return 0;
+}
+
+/* CBC-MAC: x = E( x ^ block ) for each of 'blocks' 16-byte blocks of
+   msg, the schedule turned into words once for all of them.  AES-CMAC
+   (SMBSIGN.C) signs every SMB 3 message this way: one call a message,
+   where a call a block paid the schedule and its wipe every 16 bytes. */
+void aes_cbcmac( const uint8_t *rk, int nr, uint8_t x[16],
+                 const uint8_t *msg, int blocks )
+{
+    uint32_t kw[AES_MAX_WORDS];
+    int i, j;
+    if ( blocks <= 0 ) return;
+    enc_words( rk, nr, kw );
+    for ( i = 0; i < blocks; i++, msg += 16 ) {
+        for ( j = 0; j < 16; j += 4 ) store_col( x + j, load_col( x + j ) ^ load_col( msg + j ) );
+        enc_block( kw, nr, x, x );
+    }
+    memset( kw, 0, KW_BYTES( nr ) );
 }
 
 int aes128_cbc_encrypt( const uint8_t rk[176], const uint8_t iv[16],
@@ -449,6 +484,6 @@ void aes_ctr32( const uint8_t *rk, int nr, const uint8_t icb[16],
             if ( ++cb[j] != 0 ) break;
         }
     }
-    memset( kw, 0, sizeof( kw ) );
+    memset( kw, 0, KW_BYTES( nr ) );
     memset( ks, 0, sizeof( ks ) );
 }

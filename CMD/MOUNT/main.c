@@ -530,10 +530,17 @@ static void imz_member( const char *path, char *name )
    bytes - DOS's way to end a file - does nothing on a share (SMBFS
    does not truncate), so a smaller archive would keep the old one's
    tail, and its old end record with it: a .IMZ is CREATED over, which
-   empties the file on a share as on a disk.  "recreate" says which. */
-static int write_whole( const char *path, const uint8_t *data, uint32_t len, int recreate )
+   empties the file on a share as on a disk.  "recreate" says which.
+   The file is "count" pieces, written one after another. */
+typedef struct {
+    const uint8_t *data;
+    uint32_t       len;
+} PIECE;
+
+static int write_whole( const char *path, const PIECE *piece, unsigned int count, int recreate )
 {
     uint32_t handle, where, put;
+    unsigned int index;
     int err, cerr;
 
     if ( recreate ) {
@@ -548,11 +555,11 @@ static int write_whole( const char *path, const uint8_t *data, uint32_t len, int
         return err;
     }
     err = sys_seek( handle, 0, 0, &where );
-    if ( !err ) {
-        err = sys_write_file( handle, data, len, &put );
+    for ( index = 0; !err && index < count; index++ ) {
+        err = sys_write_file( handle, piece[index].data, piece[index].len, &put );
     }
     if ( !err ) {
-        err = sys_write_file( handle, data, 0, &put );
+        err = sys_write_file( handle, piece[0].data, 0, &put );
     }
     cerr = sys_close( handle );
     return err ? err : cerr;
@@ -563,9 +570,11 @@ static int write_whole( const char *path, const uint8_t *data, uint32_t len, int
    is busy" from "the file would not take it". */
 static int save_image( int letter, const REPORT *rep, uint32_t *gen, int *copied )
 {
+    static IMZ_OUT zip;                     /* over 600 bytes: not on the stack */
     char name[IMZ_NAME_MAX];
-    uint8_t *img, *zip;
-    uint32_t len, zip_len;
+    PIECE piece[3];
+    uint8_t *img;
+    uint32_t len;
     int err;
 
     *copied = 0;
@@ -581,17 +590,21 @@ static int save_image( int letter, const REPORT *rep, uint32_t *gen, int *copied
     *copied = 1;
     if ( file_kind( rep->path ) == KIND_IMZ ) {
         imz_member( rep->path, name );
-        zip = imz_pack( img, len, name, &zip_len );
-        xfree( img );
-        if ( zip == NULL ) {
-            return ERR_NOMEM;
-        }
-        err = write_whole( rep->path, zip, zip_len, 1 );
-        xfree( zip );
+        imz_pack( img, len, name, &zip );
+        piece[0].data = zip.head;
+        piece[0].len = zip.head_len;
+        piece[1].data = zip.data;
+        piece[1].len = zip.data_len;
+        piece[2].data = zip.tail;
+        piece[2].len = zip.tail_len;
+        err = write_whole( rep->path, piece, 3, 1 );
+        imz_done( &zip );
     } else {
-        err = write_whole( rep->path, img, len, 0 );
-        xfree( img );
+        piece[0].data = img;
+        piece[0].len = len;
+        err = write_whole( rep->path, piece, 1, 0 );
     }
+    xfree( img );
     return err;
 }
 

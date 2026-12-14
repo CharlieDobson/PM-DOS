@@ -228,6 +228,7 @@ void bpb_from_dpb( const uint8_t *dpb, uint8_t *sector )
 
 static uint8_t *sec_dirty;      /* a flag for each sector of the FAT */
 static int      any_dirty;
+static uint32_t dirty_lo, dirty_hi; /* the first and the last flagged */
 
 int vol_open( int drive )
 {
@@ -335,6 +336,20 @@ int write_secs( uint32_t lba, uint32_t count, const void *buf, int kind )
 /* the file allocation table                                           */
 /* ------------------------------------------------------------------ */
 
+/* sector "sec" of the FAT has been changed */
+static void sec_changed( uint32_t sec )
+{
+    sec_dirty[sec] = 1;
+    if ( !any_dirty ) {
+        dirty_lo = dirty_hi = sec;
+        any_dirty = 1;
+    } else if ( sec < dirty_lo ) {
+        dirty_lo = sec;
+    } else if ( sec > dirty_hi ) {
+        dirty_hi = sec;
+    }
+}
+
 uint32_t fat_get( uint32_t clus )
 {
     const uint8_t *src;
@@ -374,23 +389,22 @@ void fat_set( uint32_t clus, uint32_t val )
             dst[0] = (uint8_t)val;
             dst[1] = (uint8_t)((dst[1] & 0xF0) | ((val >> 8) & 0x0F));
         }
-        sec_dirty[off / vol.bps] = 1;           /* an entry can lie across two */
-        sec_dirty[(off + 1) / vol.bps] = 1;
+        sec_changed( off / vol.bps );           /* an entry can lie across two */
+        sec_changed( (off + 1) / vol.bps );
         break;
     case 16:
         off = clus * 2;
         WR16( vol.fat + off, val );
-        sec_dirty[off / vol.bps] = 1;
+        sec_changed( off / vol.bps );
         break;
     default:
         off = clus * 4;
         dst = vol.fat + off;
         old = RD32( dst );
         WR32( dst, (old & 0xF0000000ul) | (val & 0x0FFFFFFFul) );
-        sec_dirty[off / vol.bps] = 1;
+        sec_changed( off / vol.bps );
         break;
     }
-    any_dirty = 1;
 }
 
 /* how much of a FAT describes clusters, in whole sectors */
@@ -475,7 +489,7 @@ int fat_commit( void )
             continue;
         }
         first = vol.rsvd + copy * vol.fatsz;
-        for ( index = 0; index < nsec; index += run ) {
+        for ( index = dirty_lo; index <= dirty_hi && index < nsec; index += run ) {
             run = 1;
             if ( !sec_dirty[index] ) {
                 continue;
@@ -488,7 +502,7 @@ int fat_commit( void )
             }
         }
     }
-    mem_set( sec_dirty, 0, nsec );
+    mem_set( sec_dirty + dirty_lo, 0, dirty_hi - dirty_lo + 1 );
     any_dirty = 0;
     return bad ? -1 : 0;
 }
@@ -568,6 +582,24 @@ void dir_free( DIRBUF *dir )
     dir->nent = 0;
 }
 
+/* the clusters items[0] to items[nclus - 1] into data, one read for
+   each run of them that lie one after another on the disk */
+static int read_clusters( const uint32_t *items, unsigned int nclus, uint8_t *data )
+{
+    unsigned int index, run;
+
+    for ( index = 0; index < nclus; index += run ) {
+        for ( run = 1; index + run < nclus &&
+                       items[index + run] == items[index] + run; run++ ) {
+        }
+        if ( read_secs( clus_lba( items[index] ), run * vol.spc,
+                        data + index * vol.bpc ) != 0 ) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int dir_load_list( DIRBUF *dir, const U32LIST *clus )
 {
     unsigned int index, nclus = clus->count;
@@ -584,13 +616,7 @@ int dir_load_list( DIRBUF *dir, const U32LIST *clus )
     if ( dir->data == NULL ) {
         out_of_memory();
     }
-    for ( index = 0; index < nclus; index++ ) {
-        if ( read_secs( clus_lba( clus->items[index] ), vol.spc,
-                        dir->data + index * vol.bpc ) != 0 ) {
-            return -1;
-        }
-    }
-    return 0;
+    return read_clusters( clus->items, nclus, dir->data );
 }
 
 /* the FAT12/16 root: the sectors between the FATs and the clusters */

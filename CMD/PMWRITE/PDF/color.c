@@ -590,10 +590,10 @@ static uint32_t pack_rgb( int red, int green, int blue )
 
 static uint32_t cmyk_rgb( fx cyan, fx magenta, fx yellow, fx black )
 {
-    int keep = 255 - unit255( black );
+    int keep = 255 - unit255( black ), red = (255 - unit255( cyan )) * keep;
+    int green = (255 - unit255( magenta )) * keep, blue = (255 - unit255( yellow )) * keep;
 
-    return pack_rgb( (255 - unit255( cyan )) * keep / 255, (255 - unit255( magenta )) * keep / 255,
-                     (255 - unit255( yellow )) * keep / 255 );
+    return pack_rgb( DIV255( red ), DIV255( green ), DIV255( blue ) );
 }
 
 /* the cube of f, or the straight piece of the Lab curve below it */

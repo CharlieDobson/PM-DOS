@@ -74,7 +74,7 @@ void out_addr( ADDR addr )
    (OK may be NULL).  0 if every byte could. */
 int mem_get( ADDR addr, uint8_t *buf, uint32_t len, uint8_t *ok )
 {
-    uint32_t i, lin, n, from, to;
+    uint32_t i, lin, n, from, to, room;
     int bad = 0;
 
     if ( is_slot( addr ) ) {
@@ -97,18 +97,21 @@ int mem_get( ADDR addr, uint8_t *buf, uint32_t len, uint8_t *ok )
     }
 
     /* the megabyte: the work area out of the buffer, the rest from the
-       machine, in as few pieces as the two allow */
+       machine, in as few pieces as the two allow.  What runs past the
+       segment's end goes on at its offset 0, as mem_write puts it. */
     i = 0;
     while ( i < len ) {
         lin = (uint32_t)addr.seg * 16 + ( ( addr.off + i ) & 0xFFFF );
+        room = 0x10000UL - ( ( addr.off + i ) & 0xFFFF );
+        if ( room > len - i ) room = len - i;
         if ( mode == MODE_16 && lin >= (uint32_t)work_seg * 16 && lin < (uint32_t)work_seg * 16 + work_len ) {
             n = (uint32_t)work_seg * 16 + work_len - lin;
-            if ( n > len - i ) n = len - i;
+            if ( n > room ) n = room;
             mem_cpy( buf + i, work_buf + ( lin - (uint32_t)work_seg * 16 ), n );
             if ( ok ) mem_set( ok + i, 1, n );
         } else if ( lin < LOW_TOP ) {
             n = LOW_TOP - lin;
-            if ( n > len - i ) n = len - i;
+            if ( n > room ) n = room;
             if ( mode == MODE_16 && lin < (uint32_t)work_seg * 16 && lin + n > (uint32_t)work_seg * 16 ) {
                 n = (uint32_t)work_seg * 16 - lin;
             }
@@ -168,6 +171,42 @@ int mem_write( ADDR addr, const uint8_t *buf, uint32_t len )
     mem_cpy( work_buf + at1, buf, first );
     if ( first < len ) {
         mem_cpy( work_buf + at2, buf + first, len - first );
+    }
+    return 0;
+}
+
+/* LEN bytes from ADDR on, as one-byte mem_gets at ADDR, ADDR+1 and on
+   would read them: if a byte cannot be read, all of them are read again
+   a byte at a time, so that the ones that can be are. */
+void mem_get_bytes( ADDR addr, uint8_t *buf, uint32_t len )
+{
+    uint32_t i;
+
+    if ( mem_get( addr, buf, len, NULL ) != 0 ) {
+        for ( i = 0; i < len; i++ ) {
+            mem_get( addr, buf + i, 1, NULL );
+            addr_add( &addr, 1 );
+        }
+    }
+}
+
+/* LEN bytes from BUF to ADDR on, as one-byte mem_writes at ADDR, ADDR+1
+   and on would put them.  mem_write writes all of a piece or none of
+   it, so a piece it refuses is written again a byte at a time. */
+int mem_put_bytes( ADDR addr, const uint8_t *buf, uint32_t len )
+{
+    uint32_t i;
+    int      err;
+
+    if ( mem_write( addr, buf, len ) == 0 ) {
+        return 0;
+    }
+    for ( i = 0; i < len; i++ ) {
+        err = mem_write( addr, buf + i, 1 );
+        if ( err ) {
+            return err;
+        }
+        addr_add( &addr, 1 );
     }
     return 0;
 }
