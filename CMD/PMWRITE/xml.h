@@ -79,10 +79,15 @@ void  xml_close( XML *xml );
 int   xml_ns( XML *xml, const char *uri, int id );
 int   xml_next( XML *xml );
 
-/* the element just given: is it this one? */
-int   xml_is( const XML *xml, int ns, const char *name );
-/* an attribute of the start just given: its value, or NULL */
-const char *xml_attr( const XML *xml, int ns, const char *name );
+/* the element just given: is it this one?  "name" is a string written
+   in quotes, whose length the compiler counts ("" name will not
+   compile with anything else); xml_is_n takes a length. */
+int   xml_is_n( const XML *xml, int ns, const char *name, unsigned int len );
+#define xml_is( xml, ns, name )     xml_is_n( (xml), (ns), "" name, sizeof( "" name ) - 1 )
+/* an attribute of the start just given: its value, or NULL; the name
+   as for xml_is */
+const char *xml_attr_n( const XML *xml, int ns, const char *name, unsigned int len );
+#define xml_attr( xml, ns, name )   xml_attr_n( (xml), (ns), "" name, sizeof( "" name ) - 1 )
 /* after a start: everything up to and including its end is passed
    over.  0 if the document ends or goes wrong first. */
 int   xml_skip( XML *xml );

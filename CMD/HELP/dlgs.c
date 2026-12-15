@@ -24,12 +24,22 @@ static int word_ch( int ch )
            || ch == '_' || ch >= 128;
 }
 
-/* "find_text" in "line" at "at" or after: the column, or -1 */
+/* what search() works out once: the text's length, and its first
+   character as it may be written (twice the same with Match
+   Upper/Lowercase) */
+static int find_len, find_one, find_two;
+
+/* "find_text" in "line" at "at" or after: the column, or -1.  The first
+   character is compared in the loop before anything is called. */
 static int match_in( const char *line, int at )
 {
-    int len = (int)str_len( line ), need = (int)str_len( find_text ), col;
+    int len = (int)str_len( line ), need = find_len, col, ch;
 
     for ( col = at; col + need <= len; col++ ) {
+        ch = (uint8_t)line[col];
+        if ( ch != find_one && ch != find_two ) {
+            continue;
+        }
         if ( match_case ? mem_cmp( line + col, find_text, (unsigned int)need ) != 0
                         : str_nicmp( line + col, find_text, (unsigned int)need ) != 0 ) {
             continue;
@@ -56,8 +66,14 @@ static int search( int *topic, unsigned int *line, int *col )
     int start_col = view.topic < 0 ? -1 : (int)view.col, begin;
     unsigned int visited = 0;
 
-    if ( ntopics == 0 || find_text[0] == 0 ) {
-        return 0;
+    if ( ntopics == 0 || nhlines == 0 || find_text[0] == 0 ) {
+        return 0;                       /* no text: the loop below would not end */
+    }
+    find_len = (int)str_len( find_text );
+    find_one = find_two = (uint8_t)find_text[0];
+    if ( !match_case ) {
+        find_one = ch_upper( find_one );
+        find_two = ch_lower( find_one );
     }
     start_topic = (unsigned int)at_topic;
     start_line = at_line;

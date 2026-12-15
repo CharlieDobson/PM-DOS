@@ -26,9 +26,12 @@ int   img_size( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *he
 
 /* its pixels: a heap block of width * height * 3 bytes that the caller
    xfrees, or NULL - a kind that is not decoded, a damaged file, a
-   picture of more than IMG_MAX_SIDE pixels a side, or no memory */
+   picture of more than IMG_MAX_SIDE pixels a side, or no memory.  With
+   NULL, *refused (when "refused" is not NULL) is 1 when the file itself
+   was refused, so that it would be again, and 0 when memory may have
+   been short */
 #define IMG_MAX_SIDE    4096
-uint8_t *img_decode( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height );
+uint8_t *img_decode( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height, int *refused );
 
 /* the size a picture is shown at when its file is all there is to go
    by: its pixels at the resolution it names, or at 96 to the inch,

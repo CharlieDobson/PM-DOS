@@ -393,6 +393,7 @@ void image_draw( IMGREQ *req )
     int bpc = (int)obj_int( dict_get2( dict, "BitsPerComponent", "BPC" ) );
     int stencil = (int)obj_int( dict_get2( dict, "ImageMask", "IM" ) );
     int mbpc, mwidth, mheight, side, dw, dh, left, top, flip_x, flip_y, first, last, count, index, ypos, xpos, dest;
+    int show_lo, show_hi, ahead;
     int have_mask = 0, global = req->fill->alpha, filtered;
 
     /* a page that was given up may have left these as they were */
@@ -545,26 +546,35 @@ void image_draw( IMGREQ *req )
         bgr = (uint8_t *)pool_big( doc.page_pool, (uint32_t)dw * 3 + 8 );
         alpha = (uint8_t *)pool_big( doc.page_pool, (uint32_t)dw + 8 );
         plain = *req->fill;
-        for ( dest = 0; dest < dh; dest++ ) {
+        /* the rows of the image that show, from show_lo up to show_hi
+           (a row is a column of the screen when the image is on its side) */
+        if ( side == 0 ) {
+            show_lo = flip_y ? top + dh - req->clip->y1 : req->clip->y0 - top;
+            show_hi = flip_y ? top + dh - req->clip->y0 : req->clip->y1 - top;
+        } else {
+            show_lo = flip_x ? left + dh - req->clip->x1 : req->clip->x0 - left;
+            show_hi = flip_x ? left + dh - req->clip->x0 : req->clip->x1 - left;
+        }
+        /* One source row may make several rows of the image, and the
+           scaler makes their pixels only when it is asked for the first
+           of them.  So the rows just before the first that shows are
+           asked for too, one fewer than the most one source row makes:
+           the first row that shows is then never one of a source row
+           whose pixels were not made (as it was when a page is drawn in
+           strips and a strip begins inside such a source row). */
+        ahead = (dh + color.height - 1) / color.height;
+        if ( have_mask && (dh + mask.height - 1) / mask.height > ahead ) {
+            ahead = (dh + mask.height - 1) / mask.height;
+        }
+        ahead--;
+        for ( dest = 0; dest < dh && dest < show_hi; dest++ ) {
             /* where this row of the image lands, and whether it shows */
-            if ( side == 0 ) {
-                ypos = flip_y ? top + dh - 1 - dest : top + dest;
-                index = ypos >= req->clip->y0 && ypos < req->clip->y1;
-                if ( !index && (flip_y ? ypos < req->clip->y0 : ypos >= req->clip->y1) ) {
-                    break;                          /* and none after it will */
-                }
-            } else {
-                xpos = flip_x ? left + dh - 1 - dest : left + dest;
-                index = xpos >= req->clip->x0 && xpos < req->clip->x1;
-                if ( !index && (flip_x ? xpos < req->clip->x0 : xpos >= req->clip->x1) ) {
-                    break;
-                }
-                ypos = 0;
-            }
-            if ( !scaler_next( &color, index ) ) {
+            index = dest >= show_lo;
+            ypos = side == 0 ? (flip_y ? top + dh - 1 - dest : top + dest) : 0;
+            if ( !scaler_next( &color, dest + ahead >= show_lo ) ) {
                 break;
             }
-            if ( have_mask && !scaler_next( &mask, index ) ) {
+            if ( have_mask && !scaler_next( &mask, dest + ahead >= show_lo ) ) {
                 have_mask = 0;
             }
             if ( !index ) {

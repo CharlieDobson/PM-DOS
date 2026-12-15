@@ -467,7 +467,7 @@ static int cmd_jpeg( const char *in_path, const char *out_path, const char *pdf_
         printf( "%s: cannot be read\n", in_path );
         return 2;
     }
-    pix = pdfview_jpeg( data, len, &wide, &high );
+    pix = pdfview_jpeg( data, len, &wide, &high, NULL );
     free( data );
     if ( pix == NULL ) {
         printf( "%s: NULL (heap %lu before, %lu after)\n", in_path, (unsigned long)before,

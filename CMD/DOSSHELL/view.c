@@ -66,16 +66,11 @@ static int line_note( uint32_t pos )
     uint32_t *bigger;
 
     if ( nlines == line_cap ) {
-        bigger = (uint32_t *)try_alloc( (line_cap + 4096) * sizeof( uint32_t ) );
+        bigger = (uint32_t *)vec_grow( line_at, nlines, &line_cap, sizeof( uint32_t ), 4096 );
         if ( bigger == NULL ) {
             return 0;
         }
-        if ( nlines ) {
-            mem_cpy( bigger, line_at, nlines * sizeof( uint32_t ) );
-        }
-        xfree( line_at );
         line_at = bigger;
-        line_cap += 4096;
     }
     line_at[nlines++] = pos;
     return 1;
@@ -88,7 +83,7 @@ static int line_note( uint32_t pos )
    opening a large file. */
 static int index_lines( int width )
 {
-    uint32_t pos = 0, end, shown = 0;
+    uint32_t pos = 0, end;
     const uint8_t *at;
     int col = 0, ch, rc;
 
@@ -125,8 +120,7 @@ static int index_lines( int width )
                 col = ch == '\t' ? 8 : 1;
             }
         }
-        if ( pos - shown >= 0x10000UL ) {
-            shown = pos;
+        if ( busy_due() ) {
             busy_show( "Reading the file...", shown_path );
         }
     }

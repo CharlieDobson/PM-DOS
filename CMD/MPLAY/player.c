@@ -89,6 +89,7 @@ static int32_t  rs_prev[2];
 static int      volume = 100, balance;
 static int32_t  gain_left = 256, gain_right = 256; /* software volume, 256 = full */
 static int      soft_volume;            /* the card has no mixer */
+static char     quality_text[48];       /* pl_quality: made by open_output */
 
 /* buffers */
 static int16_t *pcm;
@@ -124,6 +125,9 @@ static uint32_t load_work_ms, load_sound_ms;
 static int load_now;
 static uint32_t load_high_since;
 static int auto_step;                   /* steps taken down by the governor */
+static int auto_base;                   /* Auto's mode for the file, or a guess at it */
+static char auto_ext[DEC_EXT_LEN];      /* the last file opened on Auto: its extension */
+static int auto_ext_base;               /* and its mode */
 
 static int open_again( uint32_t at_ms );
 static void synth_quiet( int drop );
@@ -395,91 +399,189 @@ void pl_set_eq( const EQSET *eq )
 
 /* ------------------------------------------------------------------ */
 /* converting: the codec's samples to the card's bytes                 */
+/*                                                                     */
+/* THE FORMAT IS CHOSEN ONCE A PIECE, NOT ONCE A FRAME.  Samples go    */
+/* through up to three steps - the rate, the software volume, the      */
+/* card's channels and bits - each a loop of its own over a run of     */
+/* frames.  Every value stays inside 16 bits on the way (the volume is */
+/* at most 256, and a step between two samples lies between them), so */
+/* nothing needs clipping.  With no card nothing reads outbuf, and    */
+/* only the counts are kept.                                           */
 /* ------------------------------------------------------------------ */
-/* one output frame from a left/right pair, onto "out" -> past it */
-static uint8_t *put_frame( uint8_t *out, int32_t left, int32_t right )
-{
-    int32_t mono;
+#define RUN_FRAMES      256             /* frames a run takes through the work buffer */
 
-    if ( soft_volume ) {
-        left = (left * gain_left) >> 8;
-        right = (right * gain_right) >> 8;
-    }
-    if ( out_ch == 1 ) {
-        mono = (left + right) >> 1;
-        if ( out_bits == 8 ) {
-            *out++ = (uint8_t)((FX_SAT16( mono ) >> 8) + 128);
-        } else {
-            *(int16_t *)out = (int16_t)FX_SAT16( mono );
-            out += 2;
+/* the software volume: "n" frames of "in" ("ch" channels) into "to",
+   which may be "in" itself -> the channels "to" has.  One channel
+   stays one only when both sides have the same gain. */
+static int apply_gain( int16_t *to, const int16_t *in, unsigned int n, int ch )
+{
+    unsigned int i;
+    int32_t val;
+
+    if ( ch == 2 ) {
+        for ( i = 0; i < n; i++ ) {
+            to[i * 2] = (int16_t)((in[i * 2] * gain_left) >> 8);
+            to[i * 2 + 1] = (int16_t)((in[i * 2 + 1] * gain_right) >> 8);
         }
-    } else if ( out_bits == 8 ) {
-        out[0] = (uint8_t)((FX_SAT16( left ) >> 8) + 128);
-        out[1] = (uint8_t)((FX_SAT16( right ) >> 8) + 128);
-        out += 2;
-    } else {
-        ((int16_t *)out)[0] = (int16_t)FX_SAT16( left );
-        ((int16_t *)out)[1] = (int16_t)FX_SAT16( right );
-        out += 4;
+        return 2;
     }
-    return out;
+    if ( gain_left == gain_right ) {
+        for ( i = 0; i < n; i++ ) {
+            to[i] = (int16_t)((in[i] * gain_left) >> 8);
+        }
+        return 1;
+    }
+    /* backward, so that "to" may be "in" */
+    for ( i = n; i-- > 0; ) {
+        val = in[i];
+        to[i * 2 + 1] = (int16_t)((val * gain_right) >> 8);
+        to[i * 2] = (int16_t)((val * gain_left) >> 8);
+    }
+    return 2;
+}
+
+/* "n" frames of "in" ("ch" channels) in the card's format at "out" ->
+   past them.  Two channels into one are averaged; 8 bits are the top
+   byte, offset by 128. */
+static uint8_t *store( uint8_t *out, const int16_t *in, unsigned int n, int ch )
+{
+    int16_t *out16 = (int16_t *)out;
+    unsigned int i;
+
+    if ( ch == 2 && out_ch == 1 ) {
+        if ( out_bits == 8 ) {
+            for ( i = 0; i < n; i++ ) {
+                out[i] = (uint8_t)(((((int32_t)in[i * 2] + in[i * 2 + 1]) >> 1) >> 8) + 128);
+            }
+            return out + n;
+        }
+        for ( i = 0; i < n; i++ ) {
+            out16[i] = (int16_t)(((int32_t)in[i * 2] + in[i * 2 + 1]) >> 1);
+        }
+        return out + n * 2;
+    }
+    if ( ch == 1 && out_ch != 1 ) {
+        if ( out_bits == 8 ) {
+            for ( i = 0; i < n; i++ ) {
+                out[i * 2] = out[i * 2 + 1] = (uint8_t)((in[i] >> 8) + 128);
+            }
+            return out + n * 2;
+        }
+        for ( i = 0; i < n; i++ ) {
+            out16[i * 2] = out16[i * 2 + 1] = in[i];
+        }
+        return out + n * 4;
+    }
+    /* the same channels */
+    n *= (unsigned int)ch;
+    if ( out_bits == 8 ) {
+        for ( i = 0; i < n; i++ ) {
+            out[i] = (uint8_t)((in[i] >> 8) + 128);
+        }
+        return out + n;
+    }
+    mem_cpy( out, in, n * 2 );
+    return out + n * 2;
+}
+
+/* how many output frames the interpolation makes from a piece of
+   "frames": every step that lands before its last frame, as long as
+   four more bytes fit in outbuf */
+static unsigned int steps_fit( unsigned int frames )
+{
+    int32_t end = (int32_t)((frames - 1) << 16);
+    unsigned int steps, room, size;
+
+    if ( rs_pos >= end ) {
+        return 0;
+    }
+    steps = (unsigned int)((uint32_t)(end - rs_pos - 1) / rs_step) + 1;
+    size = (out_ch == 1 ? 1 : 2) * (out_bits == 8 ? 1 : 2);
+    room = out_room >= 4 ? (out_room - 4) / size + 1 : 0;
+    return steps < room ? steps : room;
+}
+
+/* "n" frames between the samples of "in" into "to", from rs_pos on,
+   and rs_pos moved past them */
+static void interpolate( int16_t *to, const int16_t *in, unsigned int n )
+{
+    unsigned int i, idx;
+    int32_t frac, left, right;
+
+    if ( in_ch == 2 ) {
+        for ( i = 0; i < n; i++ ) {
+            if ( rs_pos < 0 ) {
+                left = rs_prev[0];
+                right = rs_prev[1];
+                idx = 0;
+                frac = (int32_t)((uint32_t)(rs_pos + 0x10000L) >> 1);
+            } else {
+                idx = (unsigned int)rs_pos >> 16;
+                frac = (int32_t)(((uint32_t)rs_pos & 0xFFFF) >> 1);
+                left = in[idx * 2];
+                right = in[idx * 2 + 1];
+                idx++;
+            }
+            rs_pos += (int32_t)rs_step;
+            to[i * 2] = (int16_t)(left + (((in[idx * 2] - left) * frac) >> 15));
+            to[i * 2 + 1] = (int16_t)(right + (((in[idx * 2 + 1] - right) * frac) >> 15));
+        }
+        return;
+    }
+    for ( i = 0; i < n; i++ ) {
+        if ( rs_pos < 0 ) {
+            left = rs_prev[0];
+            idx = 0;
+            frac = (int32_t)((uint32_t)(rs_pos + 0x10000L) >> 1);
+        } else {
+            idx = (unsigned int)rs_pos >> 16;
+            frac = (int32_t)(((uint32_t)rs_pos & 0xFFFF) >> 1);
+            left = in[idx];
+            idx++;
+        }
+        rs_pos += (int32_t)rs_step;
+        to[i] = (int16_t)(left + (((in[idx] - left) * frac) >> 15));
+    }
 }
 
 /* "frames" of pcm into outbuf -> output frames made */
 static unsigned int convert( const int16_t *in, unsigned int frames )
 {
+    int16_t run_buf[RUN_FRAMES * 2];    /* a run between the steps, held only while converting */
     uint8_t *out = outbuf;
-    unsigned int made = 0, i, idx;
-    uint32_t frac;
-    int32_t left, right, l0, r0, l1, r1;
+    unsigned int made, run, steps;
+    int gained = soft_volume && (gain_left != 256 || gain_right != 256), ch;
 
     if ( frames == 0 ) {
         return 0;
     }
     if ( rs_step == 0x10000UL ) {
-        /* the same rate: straight through, the common case */
-        if ( in_ch == out_ch && out_bits == 16 && !soft_volume ) {
-            mem_cpy( out, in, frames * in_ch * 2 );
+        /* the same rate, the common case */
+        if ( !card_open ) {
             return frames;
         }
-        for ( i = 0; i < frames; i++ ) {
-            if ( in_ch == 2 ) {
-                out = put_frame( out, in[i * 2], in[i * 2 + 1] );
-            } else {
-                out = put_frame( out, in[i], in[i] );
-            }
+        if ( !gained ) {
+            store( out, in, frames, in_ch );
+            return frames;
+        }
+        for ( made = 0; made < frames; made += run ) {
+            run = frames - made < RUN_FRAMES ? frames - made : RUN_FRAMES;
+            ch = apply_gain( run_buf, in + made * (unsigned int)in_ch, run, in_ch );
+            out = store( out, run_buf, run, ch );
         }
         return frames;
     }
     /* interpolating: rs_pos -1.0 is the last frame of the piece before */
-    while ( rs_pos < (int32_t)((frames - 1) << 16) && (unsigned int)(out - outbuf) + 4 <= out_room ) {
-        if ( rs_pos < 0 ) {
-            l0 = rs_prev[0];
-            r0 = rs_prev[1];
-            idx = 0;
-            frac = (uint32_t)(rs_pos + 0x10000L);
-        } else {
-            idx = (unsigned int)rs_pos >> 16;
-            frac = (uint32_t)rs_pos & 0xFFFF;
-            if ( in_ch == 2 ) {
-                l0 = in[idx * 2];
-                r0 = in[idx * 2 + 1];
-            } else {
-                l0 = r0 = in[idx];
-            }
-            idx++;
+    steps = steps_fit( frames );
+    if ( !card_open ) {
+        rs_pos += (int32_t)(steps * rs_step);
+    } else {
+        for ( made = 0; made < steps; made += run ) {
+            run = steps - made < RUN_FRAMES ? steps - made : RUN_FRAMES;
+            interpolate( run_buf, in, run );
+            ch = gained ? apply_gain( run_buf, run_buf, run, in_ch ) : in_ch;
+            out = store( out, run_buf, run, ch );
         }
-        if ( in_ch == 2 ) {
-            l1 = in[idx * 2];
-            r1 = in[idx * 2 + 1];
-        } else {
-            l1 = r1 = in[idx];
-        }
-        left = l0 + (((l1 - l0) * (int32_t)(frac >> 1)) >> 15);
-        right = r0 + (((r1 - r0) * (int32_t)(frac >> 1)) >> 15);
-        out = put_frame( out, left, right );
-        made++;
-        rs_pos += (int32_t)rs_step;
     }
     rs_pos -= (int32_t)(frames << 16);
     if ( in_ch == 2 ) {
@@ -488,7 +590,7 @@ static unsigned int convert( const int16_t *in, unsigned int frames )
     } else {
         rs_prev[0] = rs_prev[1] = in[frames - 1];
     }
-    return made;
+    return steps;
 }
 
 /* what was decoded, mono, into the analyzer's history */
@@ -722,6 +824,12 @@ static int open_output( void )
         return DE_NOMEM;
     }
     apply_volume();
+    if ( events_mode ) {
+        str_cpy( quality_text, dopt.synth == SYN_MPU ? "MIDI port" : dopt.synth == SYN_OPL3 ? "OPL3 FM" : "OPL2 FM" );
+    } else {
+        sfmt( quality_text, sizeof( quality_text ), "%u Hz, %u-bit, %s", out_rate, out_bits,
+              out_ch == 2 ? "stereo" : "mono" );
+    }
     return DE_OK;
 }
 
@@ -751,29 +859,44 @@ static void reset_counts( uint32_t at_ms )
     }
 }
 
+/* the file opened with the options of a mode */
+static int open_mode( int mode )
+{
+    choose_opts( &dopt, mode );
+    return dec_open( &src, path_now, &dopt, &codec, &dstate, &dinfo );
+}
+
 /* the file opened in the mode its codec and this machine call for, one
-   step cheaper for every step the governor has taken */
+   step cheaper for every step the governor has taken.  On Auto the
+   mode is known only once the file is open, so the file is opened in
+   auto_base's mode first and again only when that was not the one */
 static int open_at( uint32_t at_ms, int step )
 {
-    int rc, mode;
+    int rc, mode, opened = step;
     uint32_t landed;
 
-    choose_opts( &dopt, step );
-    rc = dec_open( &src, path_now, &dopt, &codec, &dstate, &dinfo );
+    if ( set.quality == PQ_AUTO ) {
+        opened = auto_base + step < MODES ? auto_base + step : MODES - 1;
+    }
+    rc = open_mode( opened );
+    if ( rc != DE_OK && opened != step ) {
+        opened = step;                  /* as with no guess */
+        rc = open_mode( opened );
+    }
     if ( rc != DE_OK ) {
         codec = NULL;
         return rc;
     }
     if ( set.quality == PQ_AUTO ) {
-        mode = auto_mode( codec, &dinfo ) + step;
+        auto_base = auto_mode( codec, &dinfo );
+        mode = auto_base + step;
         if ( mode >= MODES ) {
             mode = MODES - 1;
         }
-        if ( mode != step ) {
+        if ( mode != opened ) {
             codec->close( dstate );
             src_close( &src );
-            choose_opts( &dopt, mode );
-            rc = dec_open( &src, path_now, &dopt, &codec, &dstate, &dinfo );
+            rc = open_mode( mode );
             if ( rc != DE_OK ) {
                 codec = NULL;
                 return rc;
@@ -800,11 +923,15 @@ static int open_at( uint32_t at_ms, int step )
 
 int pl_open( const char *path, DECINFO *info )
 {
+    char ext[DEC_EXT_LEN];
     int rc;
 
     pl_close();
     str_cpyn( path_now, path, sizeof( path_now ) );
     auto_step = 0;
+    /* a file like the last one is likely to want its mode */
+    dec_path_ext( path_now, ext );
+    auto_base = str_cmp( ext, auto_ext ) == 0 ? auto_ext_base : 0;
     rc = open_at( 0, 0 );
     if ( info != NULL ) {
         *info = dinfo;
@@ -812,6 +939,10 @@ int pl_open( const char *path, DECINFO *info )
     if ( rc != DE_OK ) {
         state = PS_EMPTY;
         return rc;
+    }
+    if ( set.quality == PQ_AUTO ) {
+        str_cpy( auto_ext, ext );
+        auto_ext_base = auto_base;
     }
     state = PS_STOPPED;
     return DE_OK;
@@ -1241,14 +1372,16 @@ void pl_status( PLSTAT *st )
     } else if ( out_rate ) {
         st->pos_ms = base_ms + fx_umuldiv( played, 1000, out_rate );
     }
-    if ( codec == NULL ) {
-        str_cpy( st->quality, "" );
-    } else if ( events_mode ) {
-        str_cpy( st->quality, dopt.synth == SYN_MPU ? "MIDI port" : dopt.synth == SYN_OPL3 ? "OPL3 FM" : "OPL2 FM" );
-    } else {
-        sfmt( st->quality, sizeof( st->quality ), "%u Hz, %u-bit, %s", out_rate, out_bits,
-              out_ch == 2 ? "stereo" : "mono" );
-    }
+}
+
+int pl_state( void )
+{
+    return state;
+}
+
+const char *pl_quality( void )
+{
+    return codec != NULL ? quality_text : "";
 }
 
 /* ------------------------------------------------------------------ */

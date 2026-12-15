@@ -739,7 +739,19 @@ int wd_text_insert( WDOC *doc, WPARA *para, unsigned int off, const uint16_t *te
     if ( len == 0 ) {
         return !doc->failed;
     }
-    if ( !text_open( doc, para, &off, len ) ) {
+    if ( para != NULL && !doc->failed && off >= para->len && len <= para->cap - para->len ) {
+        /* text added at the end, where there is room - what every
+           reader does, a character or a run at a time: of text_open's
+           work only the anchors and the lines are left to do */
+        off = para->len;
+        para->len += len;
+        for ( index = 0; index < para->nanch; index++ ) {
+            if ( para->anch[index].off >= off ) {
+                para->anch[index].off += len;
+            }
+        }
+        lay_stale( para );
+    } else if ( !text_open( doc, para, &off, len ) ) {
         return 0;
     }
     if ( chp >= doc->nchp ) {
@@ -860,7 +872,6 @@ static int obj_new( WDOC *doc )
 int wd_image_new( WDOC *doc, const uint8_t *data, uint32_t len, int fmt, int width, int height )
 {
     uint8_t *copy;
-    int obj;
 
     if ( doc->failed || data == NULL || len == 0 ) {
         return -1;
@@ -872,18 +883,73 @@ int wd_image_new( WDOC *doc, const uint8_t *data, uint32_t len, int fmt, int wid
         return -1;
     }
     mem_cpy( copy, data, len );
+    return wd_image_take( doc, copy, len, fmt, width, height );
+}
+
+int wd_image_take( WDOC *doc, uint8_t *data, uint32_t len, int fmt, int width, int height )
+{
+    int obj;
+
+    if ( doc->failed || data == NULL || len == 0 ) {
+        xfree( data );
+        return -1;
+    }
     obj = obj_new( doc );
     if ( obj < 0 ) {
-        xfree( copy );
+        xfree( data );
         return -1;
     }
     doc->obj[obj].kind = OBJ_IMAGE;
     doc->obj[obj].fmt = (uint8_t)fmt;
-    doc->obj[obj].data = copy;
+    doc->obj[obj].data = data;
     doc->obj[obj].len = len;
     doc->obj[obj].width = width > 0 ? width : 1440;
     doc->obj[obj].height = height > 0 ? height : 1440;
     return obj;
+}
+
+static void le32_at( uint8_t *at, uint32_t value )
+{
+    at[0] = (uint8_t)value;
+    at[1] = (uint8_t)(value >> 8);
+    at[2] = (uint8_t)(value >> 16);
+    at[3] = (uint8_t)(value >> 24);
+}
+
+/* the header is made in the block the picture goes to, so that the
+   picture is copied once, to a block of just the size it needs */
+uint8_t *wd_dib_file( const WOBJ *image, uint32_t *len )
+{
+    uint32_t head, colors;
+    uint8_t *file;
+
+    if ( image->len > 0xFFFFFFFFUL - 14 ) {
+        return NULL;
+    }
+    file = (uint8_t *)try_alloc( image->len + 14 );
+    if ( file == NULL ) {
+        return NULL;
+    }
+    head = LE32( image->data );
+    colors = LE32( image->data + 32 );
+    if ( colors == 0 && LE16( image->data + 14 ) <= 8 ) {
+        colors = 1UL << LE16( image->data + 14 );
+    }
+    if ( head > image->len || colors > 256 ) {
+        head = 40;
+        colors = 0;
+    }
+    /* "BM", the file's size, two words of nothing, and where the pixels
+       start (after the masks a BI_BITFIELDS picture of the old header
+       has) */
+    file[0] = 'B';
+    file[1] = 'M';
+    le32_at( file + 2, image->len + 14 );
+    le32_at( file + 6, 0 );
+    le32_at( file + 10, 14 + head + colors * 4 + (head == 40 && LE32( image->data + 16 ) == 3 ? 12 : 0) );
+    mem_cpy( file + 14, image->data, image->len );
+    *len = image->len + 14;
+    return file;
 }
 
 int wd_note_new( WDOC *doc, int kind )
@@ -977,10 +1043,15 @@ static int wb_open( WBUILD *wb )
     return wb->para != NULL;
 }
 
+/* a CHP is three 32-bit words, so that two can be compared that way */
+typedef char chp_is_three_words[sizeof( CHP ) == 12 ? 1 : -1];
+
 static uint16_t wb_chp( WBUILD *wb )
 {
+    const uint32_t *now = (const uint32_t *)&wb->chp, *was = (const uint32_t *)&wb->chp_was;
+
     wb->chp.spare = 0;
-    if ( !wb->chp_known || mem_cmp( &wb->chp, &wb->chp_was, sizeof( CHP ) ) != 0 ) {
+    if ( !wb->chp_known || now[0] != was[0] || now[1] != was[1] || now[2] != was[2] ) {
         wb->chp_id = wd_chp( wb->doc, &wb->chp );
         wb->chp_was = wb->chp;
         wb->chp_known = 1;

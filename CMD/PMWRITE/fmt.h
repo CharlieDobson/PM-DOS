@@ -44,6 +44,18 @@ uint32_t out_size( const OUT *out );          /* the end */
 /* an OUT in memory: its bytes, which are the OUT's until it is closed */
 uint8_t *out_data( OUT *out, uint32_t *len );
 
+/*
+ * Plain text, which is most of any document: the units at text[0..len)
+ * up to the first that is below 20h, above 7Eh, or one of the ASCII
+ * characters in "special" (those a writer must spell some other way).
+ * plain_run copies them as bytes to "dst", "room" at most; out_plain
+ * puts them to "out" with one out_put for each 256.  Both answer how
+ * many units they took: 0 when text[0] is not plain.
+ */
+unsigned int plain_run( const uint16_t *text, unsigned int len, uint8_t *dst, unsigned int room,
+                        const char *special );
+unsigned int out_plain( OUT *out, const uint16_t *text, unsigned int len, const char *special );
+
 /* ------------------------------------------------------------------ */
 /* reading bytes that may not be there                                 */
 /* ------------------------------------------------------------------ */

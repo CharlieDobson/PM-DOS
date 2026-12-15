@@ -244,12 +244,13 @@ static const char *uart_chip( unsigned base )
     return name;
 }
 
-static void com_read( int index, COMINFO *info )
+/* mouse_port is mouse_com_port()'s answer, asked once by the caller */
+static void com_read( int index, int mouse_port, COMINFO *info )
 {
     static const char *const parity[] = { "None", "Odd", "None", "Even", "None", "Mark",
                                           "None", "Space" };
     unsigned base = (unsigned)com_port( index ), lcr, msr, divisor;
-    int is_mouse = mouse_com_port() == index + 1;
+    int is_mouse = mouse_port == index + 1;
 
     mem_set( info, 0, sizeof( *info ) );
     if ( base == 0 ) {
@@ -282,10 +283,10 @@ static void com_read( int index, COMINFO *info )
 void pg_com( TEXT *text )
 {
     COMINFO info[4];
-    int index;
+    int index, mouse_port = mouse_com_port();
 
     for ( index = 0; index < 4; index++ ) {
-        com_read( index, &info[index] );
+        com_read( index, mouse_port, &info[index] );
     }
     tx_add( text, "                           COM1:      COM2:      COM3:      COM4:" );
     tx_add( text, "                           -----      -----      -----      -----" );
@@ -343,10 +344,10 @@ static uint32_t pci_lines( void )
     return lines;
 }
 
-static void irq_detected( int irq, uint32_t pci, char *out )
+/* port is mouse_com_port()'s answer, asked once by the caller */
+static void irq_detected( int irq, uint32_t pci, int port, char *out )
 {
     MOUSEINFO mouse_info;
-    int port = mouse_com_port();
     const char *found = "";
 
     out[0] = 0;
@@ -422,7 +423,7 @@ static void irq_handler( uint32_t vector, uint32_t flags, char *out, unsigned in
 void pg_irq( TEXT *text )
 {
     uint32_t pci = pci_lines(), vector, flags, taken;
-    int irq;
+    int irq, mouse_port = mouse_com_port();
     char detected[24], handler[24];
 
     tx_add( text, "IRQ  Address    Description       Detected            Handled By" );
@@ -431,7 +432,7 @@ void pg_irq( TEXT *text )
         vector = peek_d( (uint32_t)(irq < 8 ? 0x08 + irq : 0x70 + irq - 8) * 4 );
         flags = taken = 0;
         sys_irq_stat( irq, &flags, &taken );
-        irq_detected( irq, pci, detected );
+        irq_detected( irq, pci, mouse_port, detected );
         irq_handler( vector, flags, handler, sizeof( handler ) );
         tx_addf( text, "%3u  %04X:%04X  %-16s  %-18s  %s", irq, vector >> 16, vector & 0xFFFF,
                  irq_names[irq], detected, handler );

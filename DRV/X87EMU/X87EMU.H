@@ -252,9 +252,11 @@ uint32_t mul32( uint32_t a, uint32_t b, uint32_t *hi );
 
 /* Four-word numbers, the low word first.  m_shl1: m <<= 1, and the bit
    that falls off the top.  m_sub: a -= b, and the borrow out.  m_less:
-   1 if a < b.  The divide and the remainder run them once a quotient
+   1 if a < b.  The root runs m_shl1 once a bit, and a divide by a
+   number that is not normalized (none is) all three once a quotient
    bit: as C functions they were three calls and about 90 instructions
-   a bit, in line they are about 20 (2026-12-14). */
+   a bit, in line they are about 20 (2026-12-14).  The divide and the
+   remainder go 32 bits a step (X87NUM.C, m_digit). */
 uint32_t m_shl1( uint32_t *m );
 #pragma aux m_shl1 = \
         "shl dword ptr [esi],1" \
@@ -290,6 +292,41 @@ uint32_t m_less( const uint32_t *a, const uint32_t *b );
         "mov eax,0" \
         "adc eax,0" \
         parm [esi] [edi] value [eax] modify exact [eax];
+
+/* u[0..4] -= q * v[0..3], and 1 if that went below zero.  Each word's
+   product plus the carry in is at most 2^64 - 2^32, so its high word
+   plus the borrow out fits in a register (X87NUM.C, m_digit). */
+uint32_t m_mulsub( uint32_t *u, const uint32_t *v, uint32_t q );
+#pragma aux m_mulsub = \
+        "mov eax,[edi]" \
+        "mul ecx" \
+        "sub [esi],eax" \
+        "adc edx,0" \
+        "mov ebx,edx" \
+        "mov eax,[edi+4]" \
+        "mul ecx" \
+        "add eax,ebx" \
+        "adc edx,0" \
+        "sub [esi+4],eax" \
+        "adc edx,0" \
+        "mov ebx,edx" \
+        "mov eax,[edi+8]" \
+        "mul ecx" \
+        "add eax,ebx" \
+        "adc edx,0" \
+        "sub [esi+8],eax" \
+        "adc edx,0" \
+        "mov ebx,edx" \
+        "mov eax,[edi+12]" \
+        "mul ecx" \
+        "add eax,ebx" \
+        "adc edx,0" \
+        "sub [esi+12],eax" \
+        "adc edx,0" \
+        "sub [esi+16],edx" \
+        "mov eax,0" \
+        "adc eax,0" \
+        parm [esi] [edi] [ecx] value [eax] modify exact [eax ebx edx];
 
 /* (hi:lo) / d with hi < d, so that the quotient fits */
 uint32_t div32( uint32_t lo, uint32_t hi, uint32_t d, uint32_t *rem );

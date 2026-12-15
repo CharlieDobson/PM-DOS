@@ -45,7 +45,18 @@ typedef struct {
 typedef struct {
     const uint8_t *name;        /* as it is written, prefix and all */
     unsigned int len;
+    int          ns;            /* its namespace, found at its start: the
+                                   same declarations hold at its end */
 } XOPEN;
+
+/* the answer xml_resolve gave last for a prefix, while no declaration
+   has come or gone since ("gen") */
+typedef struct {
+    const uint8_t *prefix;
+    unsigned int len;
+    int          ns;
+    unsigned int gen;
+} XMEMO;
 
 typedef struct {
     XML          pub;
@@ -64,6 +75,8 @@ typedef struct {
     uint8_t     *scratch;
     unsigned int used, cap;
     int          xml_id;        /* the number XML_NS_URI was given */
+    unsigned int gen;           /* bumped whenever the declarations change */
+    XMEMO        memo[2];       /* [0] elements' prefixes, [1] attributes' */
     XOPEN        open[XML_MAX_DEPTH];
 } XMLP;
 
@@ -232,6 +245,7 @@ XML *xml_open( const uint8_t *data, uint32_t len )
         return NULL;
     }
     mem_set( xp, 0, sizeof( XMLP ) );
+    xp->gen = 1;                    /* no memo is of this generation */
     if ( len >= 2 && data[0] == 0xFF && data[1] == 0xFE ) {
         wide = 1;
         data += 2;
@@ -335,24 +349,38 @@ static int xml_declare( XMLP *xp, const uint8_t *prefix, unsigned int len, const
     xp->bind[xp->nbind].ns = xml_known( xp, uri );
     xp->bind[xp->nbind].level = xp->level;
     xp->nbind++;
+    xp->gen++;
     return 1;
 }
 
-/* the namespace a prefix stands for now; "len" 0 asks for the default */
-static int xml_resolve( const XMLP *xp, const uint8_t *prefix, unsigned int len )
+/* the namespace a prefix stands for now; "len" 0 asks for the default.
+   "memo" keeps the last answer: a body names one or two prefixes over
+   and over, and the walk below goes back through every declaration
+   made after the one it wants. */
+static int xml_resolve( const XMLP *xp, XMEMO *memo, const uint8_t *prefix, unsigned int len )
 {
     unsigned int index;
+    int ns = 0;
 
     if ( len == 3 && mem_cmp( prefix, "xml", 3 ) == 0 ) {
         return xp->xml_id;
     }
+    if ( memo->gen == xp->gen && memo->len == len &&
+         (len == 0 || mem_cmp( memo->prefix, prefix, len ) == 0) ) {
+        return memo->ns;
+    }
     for ( index = xp->nbind; index > 0; index-- ) {
         if ( xp->bind[index - 1].len == len &&
              (len == 0 || mem_cmp( xp->bind[index - 1].prefix, prefix, len ) == 0) ) {
-            return xp->bind[index - 1].ns;
+            ns = xp->bind[index - 1].ns;
+            break;
         }
     }
-    return 0;
+    memo->prefix = prefix;
+    memo->len = len;
+    memo->ns = ns;
+    memo->gen = xp->gen;
+    return ns;
 }
 
 /* how long the prefix of a name is, with its colon: 0 for none */
@@ -384,7 +412,7 @@ static int xml_give_end( XMLP *xp )
     const XOPEN *top = &xp->open[xp->level - 1];
     unsigned int cut = xml_prefix( top->name, top->len );
 
-    xp->pub.ns = xml_resolve( xp, top->name, cut ? cut - 1 : 0 );
+    xp->pub.ns = top->ns;
     xp->pub.name = (const char *)top->name + cut;
     xp->pub.name_len = top->len - cut;
     xp->pub.depth = (int)xp->level;
@@ -392,6 +420,7 @@ static int xml_give_end( XMLP *xp )
     /* what it declared goes with it */
     while ( xp->nbind && xp->bind[xp->nbind - 1].level == xp->level ) {
         xp->nbind--;
+        xp->gen++;
     }
     xp->level--;
     return XML_END;
@@ -531,14 +560,15 @@ static int xml_start_tag( XMLP *xp )
         if ( attr->ns == 0 ) {
             cut = xml_prefix( (const uint8_t *)attr->name, attr->name_len );
             if ( cut ) {
-                attr->ns = xml_resolve( xp, (const uint8_t *)attr->name, cut - 1 );
+                attr->ns = xml_resolve( xp, &xp->memo[1], (const uint8_t *)attr->name, cut - 1 );
                 attr->name += cut;
                 attr->name_len -= cut;
             }
         }
     }
     cut = xml_prefix( data + name_at, name_len );
-    xp->pub.ns = xml_resolve( xp, data + name_at, cut ? cut - 1 : 0 );
+    xp->pub.ns = xml_resolve( xp, &xp->memo[0], data + name_at, cut ? cut - 1 : 0 );
+    xp->open[xp->level - 1].ns = xp->pub.ns;
     xp->pub.name = (const char *)data + name_at + cut;
     xp->pub.name_len = name_len - cut;
     xp->pub.depth = (int)xp->level;
@@ -720,20 +750,14 @@ int xml_next( XML *xml )
 /* what a reader asks                                                  */
 /* ------------------------------------------------------------------ */
 
-int xml_is( const XML *xml, int ns, const char *name )
+int xml_is_n( const XML *xml, int ns, const char *name, unsigned int len )
 {
-    unsigned int len;
-
-    if ( xml->ns != ns ) {
-        return 0;
-    }
-    len = str_len( name );
-    return xml->name_len == len && mem_cmp( xml->name, name, len ) == 0;
+    return xml->ns == ns && xml->name_len == len && mem_cmp( xml->name, name, len ) == 0;
 }
 
-const char *xml_attr( const XML *xml, int ns, const char *name )
+const char *xml_attr_n( const XML *xml, int ns, const char *name, unsigned int len )
 {
-    unsigned int index, len = str_len( name );
+    unsigned int index;
 
     for ( index = 0; index < xml->nattr; index++ ) {
         if ( xml->attr[index].ns == ns && xml->attr[index].name_len == len &&
@@ -833,6 +857,7 @@ void xml_rewind( XML *xml, const XMARK *mark )
         xp->nbind = mark->nbind;
         xp->pending = mark->pending;
         xp->ended = 0;
+        xp->gen++;
     }
 }
 
@@ -904,15 +929,26 @@ void xml_esc( OUT *out, const char *text, int quote )
     xml_esc_n( out, (const uint8_t *)text, str_len( text ), quote );
 }
 
+/* the document's text: what needs nothing done to it (nearly all of
+   it) is copied as it stands, the rest goes through esc_code */
 void xml_esc16( OUT *out, const uint16_t *text, unsigned int len, int quote )
 {
     XESC esc;
-    unsigned int pos = 0;
+    const char *special = quote ? "&<>\"'" : "&<>";
+    unsigned int pos = 0, took;
 
     esc.out = out;
     esc.used = 0;
     while ( pos < len ) {
-        esc_code( &esc, utf16_get( text, len, &pos ), quote );
+        took = plain_run( text + pos, len - pos, esc.buf + esc.used, sizeof( esc.buf ) - esc.used, special );
+        esc.used += took;
+        pos += took;
+        if ( esc.used == sizeof( esc.buf ) ) {
+            out_put( out, esc.buf, esc.used );
+            esc.used = 0;
+        } else if ( pos < len ) {
+            esc_code( &esc, utf16_get( text, len, &pos ), quote );
+        }
     }
     out_put( out, esc.buf, esc.used );
 }

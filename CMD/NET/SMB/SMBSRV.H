@@ -25,9 +25,14 @@
    keeps one open for each level of a tree it walks (DIR /S, DELTREE) */
 #define SRV_SEARCHES 8
 
-/* the most listings the core keeps open at once: one TRANS2 search and
-   one for each SEARCH slot */
-#define SRV_ITERS ( 1 + SRV_SEARCHES )
+/* TRANS2 searches (FIND_FIRST2, each with its SID) a client may have
+   going at once: a client walking a tree keeps one open for each level
+   whose directory needs more than one answer */
+#define SRV_FINDS 8
+
+/* the most listings the core keeps open at once: one for each TRANS2
+   search and each SEARCH slot */
+#define SRV_ITERS ( SRV_FINDS + SRV_SEARCHES )
 
 /* one directory entry a back end hands back during a listing */
 typedef struct {

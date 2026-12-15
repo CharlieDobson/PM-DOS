@@ -1097,6 +1097,29 @@ void gfx_blit( int x, int y, int w, int h, const uint8_t *src, int stride )
     mark( x0, y0, x1, y1 );
 }
 
+void gfx_scroll( int x, int y, int w, int h, int dy )
+{
+    int x0 = x, y0 = y, x1 = x + w - 1, y1 = y + h - 1, line;
+    unsigned int len;
+
+    if ( w <= 0 || h <= 0 || dy == 0 || !cut( &x0, &y0, &x1, &y1 ) || dy > y1 - y0 || -dy > y1 - y0 ) {
+        return;
+    }
+    len = (unsigned int)(x1 - x0 + 1);
+    /* a row is never copied onto one still to be read: down from the
+       bottom, up from the top */
+    if ( dy > 0 ) {
+        for ( line = y1; line >= y0 + dy; line-- ) {
+            mem_cpy( pic + (unsigned int)line * gw + x0, pic + (unsigned int)(line - dy) * gw + x0, len );
+        }
+    } else {
+        for ( line = y0; line <= y1 + dy; line++ ) {
+            mem_cpy( pic + (unsigned int)line * gw + x0, pic + (unsigned int)(line - dy) * gw + x0, len );
+        }
+    }
+    mark( x0, y0, x1, y1 );
+}
+
 /* a color "level" sixteenths of the way from one to another */
 static int mix( uint32_t from, uint32_t to, int level )
 {

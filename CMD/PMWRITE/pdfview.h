@@ -125,8 +125,10 @@ void  fmt_pdf_password( const char *text );
  * than 16 megabytes decoded, or if there is no memory.  A gray picture
  * comes back with its three bytes equal; one in four inks is turned
  * into light as a PDF's is.  No PDF need be open, and one that is open
- * is not disturbed.
+ * is not disturbed.  With NULL, *refused (when "refused" is not NULL)
+ * is 1 when the file itself was refused and 0 when memory may have
+ * been short or a key stopped the decoding.
  */
-uint8_t *pdfview_jpeg( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height );
+uint8_t *pdfview_jpeg( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height, int *refused );
 
 #endif

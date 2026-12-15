@@ -163,7 +163,7 @@ typedef struct {
     TNODE   *node;              /* in the order they are listed */
     int      count, cap;
     int     *vis;               /* the nodes that are showing */
-    int      nvis;
+    int      nvis, vis_cap;
     char     label[12];
     uint32_t free_kb, total_kb;
     int      failed;            /* why the last read failed: -1 memory, a DOS error */
@@ -186,11 +186,12 @@ void   tree_space( DTREE *tree );               /* free and total, asked again *
 /* files                                                               */
 /* ------------------------------------------------------------------ */
 typedef struct {
-    char        *name;
+    char        *name;          /* in the list's name blocks */
     uint32_t     size;
     uint16_t     date, time;
     uint8_t      attr;
     uint8_t      sel;
+    uint16_t     ext;           /* where path_ext( name ) starts in it */
     int          dir;           /* the tree node the file is in */
     unsigned int order;         /* where the disk had it */
 } FENT;
@@ -203,9 +204,13 @@ typedef struct {
 void  big_add( BIGSIZE *sum, uint32_t bytes );
 char *big_fmt( const BIGSIZE *sum, char *buf );     /* 20 bytes */
 
+typedef struct NBLOCK NBLOCK;   /* FILES.C's: a block of names */
+
 typedef struct {
     FENT *ent;
     int   count, cap;
+    NBLOCK *names;              /* where the entries' names are */
+    unsigned int serial;        /* which read of the disk it is: 0 none */
     BIGSIZE total;              /* all of them together */
     int   nsel;
     BIGSIZE selected;           /* the selected ones: flist_count() */
@@ -217,6 +222,10 @@ void  flist_free( FLIST *list );
 int   flist_read_dir( FLIST *list, DTREE *tree, int node, const char *filter );
 int   flist_read_all( FLIST *list, DTREE *tree, const char *filter, int from_node );
 void  flist_sort( FLIST *list );
+/* Shell sort's gaps, for flist_sort and the tree's names: the place in
+   sort_gaps[] to start from for "count" items */
+extern const int sort_gaps[];
+int   sort_gap_top( int count );
 void  flist_count( FLIST *list );               /* nsel and sel_bytes */
 void  flist_path( DTREE *tree, const FENT *ent, char *buf );
 void  fmt_date( uint16_t date, char *buf );     /* eight characters */
@@ -299,6 +308,7 @@ void  wins_reread( int drive );     /* ...and the drive's directories too */
 void  wins_mark( int drive );       /* round a tree_add or tree_remove: the */
 void  wins_restore( int drive );    /* windows' directories, found again */
 void  app_chdir( void );            /* DOS's current directory = the window's */
+void  drives_kinds( void );         /* what kind each listed drive is, asked again */
 int   win_ok( const FWIN *win );    /* it has a drive that was read */
 
 /* Select Across Directories: files that stay selected while another
@@ -322,8 +332,16 @@ void  msg_error( const char *what, int rc );    /* "what" and err_text( rc ) */
 void  dlg_frame( int top, int left, int rows, int cols, const char *title );
 
 /* a box that says what is going on while it goes on: no buttons, drawn
-   when asked.  busy_show( NULL, NULL ) takes it away. */
+   when asked.  busy_show( NULL, NULL ) takes it away.  The others keep
+   to the clock: busy_tick shows its lines when busy_due says so and
+   keeps them otherwise, busy_poll shows the kept ones when they are
+   due, busy_flush shows them now if the box is still up. */
 void  busy_show( const char *line1, const char *line2 );
+void  busy_gone( void );                /* app_draw drew over the box */
+int   busy_due( void );                 /* 1: a fifth of a second since the box */
+void  busy_tick( const char *line1, const char *line2 );
+void  busy_poll( void );
+void  busy_flush( void );
 
 /* controls, filled in a line at a time */
 void  ctl_label( CTL *ctl, int row, int col, const char *text );
@@ -347,6 +365,7 @@ typedef struct {
 typedef struct {
     PICK    *item;
     int      count;
+    unsigned int cap;
     uint32_t bytes;
 } PICKS;
 
@@ -403,6 +422,8 @@ extern int    prog_cur, prog_top;
 
 int   prog_count( void );                   /* lines the list has now */
 int   prog_at( int line );                  /* -> an items[] index; -1 is "back" */
+int   prog_lines( int *out );               /* every line's prog_at, at once:
+                                               MAX_ITEMS + 1 of them at most */
 void  prog_open( void );
 int   prog_help( void );                    /* 1 = the entry's own help was shown */
 void  prog_new( void );

@@ -112,6 +112,17 @@ int prog_at( int line )
     return line >= 0 && line < count ? list[line] : -1;
 }
 
+/* Every line's item at once, for the loops that go down the list: the
+   group is sorted once, not once a line.  -> the lines (prog_count). */
+int prog_lines( int *out )
+{
+    if ( prog_group == 0 ) {
+        return kids( 0, out );
+    }
+    out[0] = -1;
+    return kids( prog_group, out + 1 ) + 1;
+}
+
 void prog_back( void )
 {
     int was = prog_group, list[MAX_ITEMS], count, index;
@@ -175,6 +186,7 @@ static void wait_key( void )
 static void after_run( void )
 {
     scr_resume();
+    drives_kinds();
     wins_reread( wins[0].drive );
     if ( nwins > 1 && wins[1].drive != wins[0].drive ) {
         wins_reread( wins[1].drive );

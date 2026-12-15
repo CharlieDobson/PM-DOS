@@ -22,6 +22,15 @@
  * THE BARS ARE SPACED BY OCTAVES, as an ear hears pitch, so a low bar
  * may cover less than one bin: it then takes the nearest bin's value,
  * which is why the left end of an analyzer always moves in steps.
+ * Which bins each bar takes depends only on the rate and the number of
+ * bars, so it is worked out when either changes and kept.
+ *
+ * THE SAMPLES ARE REAL, so the first pass, whose inputs all have no
+ * imaginary part, has nothing to multiply.  Nor has the first column
+ * of any pass, whose twiddle is 1, or the middle one, whose twiddle is
+ * -i: CORDIC makes those 1.000000005 and the like, and taking them as
+ * they should be moves a bar, if at all, to the next level of
+ * level_of's up or down.
  */
 #include "rt.h"
 #include "fix.h"
@@ -30,11 +39,30 @@
 
 #define FFT_BITS        9
 
+/* the pair i, j of a pass, re[j] and im[j] already turned by the
+   twiddle into tr and ti */
+#define BUTTERFLY( i, j, tr, ti ) \
+    ( re[j] = re[i] - (tr), im[j] = im[i] - (ti), re[i] += (tr), im[i] += (ti) )
+
 static int32_t  *tw_cos, *tw_sin;       /* FFT_SIZE / 2 each, Q30 */
 static int16_t  *hann;                  /* FFT_SIZE, Q15 */
 static int32_t  *re, *im;
 static uint16_t *rev;                   /* bit-reversed indexes */
 static int ready;
+
+/* the bins of each bar, for the rate and the count they were made for:
+   a bar wider than a bin takes its loudest of lo..hi; a narrower one
+   lies between bin lo and lo + 1, "frac" 256ths of the way */
+#define EDGE_BARS       64              /* bars kept; more are worked out each time */
+
+typedef struct {
+    uint16_t lo, hi;
+    uint8_t  wide, frac;
+} BAREDGE;
+
+static BAREDGE  edges[EDGE_BARS];
+static uint32_t edges_rate;
+static int      edges_count;            /* 0: none made */
 
 /* 20 log10( 1 + i / 16 ) in sixteenths of a decibel, for the four bits
    under the top one; made with [Math] in PowerShell */
@@ -79,12 +107,46 @@ static uint32_t exp2_q16( uint32_t e )
     return whole < 10 ? val << whole : val << 10;
 }
 
-/* the edge "n" of "count" bars from 40 Hz to top: 40 * (top / 40)^(n / count) */
-static uint32_t edge_hz( unsigned int n, unsigned int count, uint32_t top )
+/* the edge "n" of "count" bars from 40 Hz to the top, "octaves" (Q16)
+   above it: 40 * (top / 40)^(n / count) */
+static uint32_t edge_hz( unsigned int n, unsigned int count, uint32_t octaves )
 {
-    uint32_t octaves = log2_q16( top ) - log2_q16( 40 );
-
     return (40 * exp2_q16( fx_umuldiv( octaves, n, count ) )) >> 16;
+}
+
+/* the bins of the bar between two edges */
+static void bar_bins( BAREDGE *edge, uint32_t lo_hz, uint32_t hi_hz, uint32_t rate )
+{
+    unsigned int lo_bin, hi_bin, bin, half = FFT_SIZE / 2;
+    uint32_t mid;
+
+    lo_bin = fx_umuldiv( lo_hz, FFT_SIZE, rate );
+    hi_bin = fx_umuldiv( hi_hz, FFT_SIZE, rate );
+    if ( hi_bin >= half ) {
+        hi_bin = half - 1;
+    }
+    if ( hi_bin > lo_bin && lo_bin >= 1 ) {
+        edge->wide = 1;
+        edge->lo = (uint16_t)lo_bin;
+        edge->hi = (uint16_t)hi_bin;
+        edge->frac = 0;
+        return;
+    }
+    /* narrower than a bin, as the low bars are: the length at the
+       bar's middle, between the two bins either side of it, so
+       neighboring bars rise and fall in a slope and not in a block */
+    mid = fx_umuldiv( (lo_hz + hi_hz) / 2, FFT_SIZE * 256UL, rate );
+    bin = mid >> 8;
+    if ( bin < 1 ) {
+        bin = 1;
+    }
+    if ( bin >= half - 1 ) {
+        bin = half - 2;
+    }
+    edge->wide = 0;
+    edge->lo = (uint16_t)bin;
+    edge->hi = (uint16_t)bin;
+    edge->frac = (uint8_t)(mid & 255);
 }
 
 /* the tables given back: at the end, and when not all of them could be
@@ -164,12 +226,14 @@ static uint8_t level_of( uint32_t len )
 int fft_bars( const int16_t *samples, uint32_t rate, uint8_t *bars, int count )
 {
     unsigned int i, j, k, half, span, step;
-    uint32_t top_hz;
-    unsigned int lo_bin, hi_bin, bin;
+    uint32_t top_hz, octaves;
+    unsigned int bin;
     int32_t tr, ti, wr, wi, ar, ai;
     uint32_t mag, best, big, small;
     uint32_t lo_hz, hi_hz;
     int bar;
+    BAREDGE more;
+    const BAREDGE *edge;
 
     if ( !ready && !make_tables() ) {
         mem_set( bars, 0, (unsigned int)count );
@@ -177,11 +241,33 @@ int fft_bars( const int16_t *samples, uint32_t rate, uint8_t *bars, int count )
     }
     for ( i = 0; i < FFT_SIZE; i++ ) {
         re[rev[i]] = ((int32_t)samples[i] * hann[i]) >> 15;
-        im[rev[i]] = 0;
     }
-    for ( span = 1; span < FFT_SIZE; span <<= 1 ) {
+    /* the first pass: every imaginary part going in is 0, and the
+       twiddle is 1 */
+    for ( i = 0; i < FFT_SIZE; i += 2 ) {
+        tr = re[i + 1];
+        re[i + 1] = re[i] - tr;
+        im[i + 1] = 0;
+        re[i] += tr;
+        im[i] = 0;
+    }
+    for ( span = 2; span < FFT_SIZE; span <<= 1 ) {
         step = FFT_SIZE / 2 / span;
-        for ( k = 0; k < span; k++ ) {
+        /* the twiddle of the first column is 1, and of the middle one
+           -i: no multiplies */
+        for ( i = 0; i < FFT_SIZE; i += span * 2 ) {
+            j = i + span;
+            tr = re[j];
+            ti = im[j];
+            BUTTERFLY( i, j, tr, ti );
+            tr = im[j + span / 2];
+            ti = -re[j + span / 2];
+            BUTTERFLY( i + span / 2, j + span / 2, tr, ti );
+        }
+        for ( k = 1; k < span; k++ ) {
+            if ( k == span / 2 ) {
+                continue;
+            }
             wr = tw_cos[k * step];
             wi = -tw_sin[k * step];
             for ( i = k; i < FFT_SIZE; i += span * 2 ) {
@@ -190,10 +276,7 @@ int fft_bars( const int16_t *samples, uint32_t rate, uint8_t *bars, int count )
                 ai = im[j];
                 tr = fx_mul30( ar, wr ) - fx_mul30( ai, wi );
                 ti = fx_mul30( ar, wi ) + fx_mul30( ai, wr );
-                re[j] = re[i] - tr;
-                im[j] = im[i] - ti;
-                re[i] += tr;
-                im[i] += ti;
+                BUTTERFLY( i, j, tr, ti );
             }
         }
     }
@@ -216,37 +299,38 @@ int fft_bars( const int16_t *samples, uint32_t rate, uint8_t *bars, int count )
         }
         re[bin] = (int32_t)(big + (small >> 2) + (small >> 3));
     }
-    for ( bar = 0; bar < count; bar++ ) {
-        /* the bar's edges, a fixed ratio apart */
-        lo_hz = edge_hz( (unsigned int)bar, (unsigned int)count, top_hz );
-        hi_hz = edge_hz( (unsigned int)bar + 1, (unsigned int)count, top_hz );
-        lo_bin = fx_umuldiv( lo_hz, FFT_SIZE, rate );
-        hi_bin = fx_umuldiv( hi_hz, FFT_SIZE, rate );
-        if ( hi_bin >= half ) {
-            hi_bin = half - 1;
+    /* the bars' bins, a fixed ratio apart: made again only for a new
+       rate or count, each bar's upper edge the next one's lower */
+    octaves = log2_q16( top_hz ) - log2_q16( 40 );
+    if ( rate != edges_rate || count != edges_count ) {
+        hi_hz = edge_hz( 0, (unsigned int)count, octaves );
+        for ( bar = 0; bar < count && bar < EDGE_BARS; bar++ ) {
+            lo_hz = hi_hz;
+            hi_hz = edge_hz( (unsigned int)bar + 1, (unsigned int)count, octaves );
+            bar_bins( &edges[bar], lo_hz, hi_hz, rate );
         }
-        if ( hi_bin > lo_bin && lo_bin >= 1 ) {
+        edges_rate = rate;
+        edges_count = count;
+    }
+    for ( bar = 0; bar < count; bar++ ) {
+        if ( bar < EDGE_BARS ) {
+            edge = &edges[bar];
+        } else {
+            bar_bins( &more, edge_hz( (unsigned int)bar, (unsigned int)count, octaves ),
+                      edge_hz( (unsigned int)bar + 1, (unsigned int)count, octaves ), rate );
+            edge = &more;
+        }
+        if ( edge->wide ) {
             /* a bar wider than a bin: its loudest bin */
             best = 0;
-            for ( bin = lo_bin; bin <= hi_bin; bin++ ) {
+            for ( bin = edge->lo; bin <= edge->hi; bin++ ) {
                 if ( (uint32_t)re[bin] > best ) {
                     best = (uint32_t)re[bin];
                 }
             }
         } else {
-            /* narrower than a bin, as the low bars are: the length at the
-               bar's middle, between the two bins either side of it, so
-               neighboring bars rise and fall in a slope and not in a
-               block */
-            mag = fx_umuldiv( (lo_hz + hi_hz) / 2, FFT_SIZE * 256UL, rate );
-            bin = mag >> 8;
-            if ( bin < 1 ) {
-                bin = 1;
-            }
-            if ( bin >= half - 1 ) {
-                bin = half - 2;
-            }
-            mag &= 255;
+            mag = edge->frac;
+            bin = edge->lo;
             best = (uint32_t)(((uint32_t)re[bin] >> 8) * (256 - mag) + ((uint32_t)re[bin + 1] >> 8) * mag);
         }
         bars[bar] = level_of( best );

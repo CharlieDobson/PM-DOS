@@ -348,6 +348,13 @@ void  wd_text_delete( WDOC *doc, WPARA *para, unsigned int off, unsigned int len
 /* an object: wd_obj_new makes one and returns its number (-1 if it
    could not); wd_obj_put sets it in a paragraph as a WCH_OBJ character */
 int   wd_image_new( WDOC *doc, const uint8_t *data, uint32_t len, int fmt, int width, int height );
+/* as wd_image_new, but "data" (from try_alloc, never a pointer into
+   another block) becomes the object's own: freed if no object is made */
+int   wd_image_take( WDOC *doc, uint8_t *data, uint32_t len, int fmt, int width, int height );
+/* a picture kept as a bare DIB (IMG_DIB, 40 bytes or more) made a .BMP
+   file: the 14-byte file header, then the DIB.  A block from try_alloc
+   of *len bytes, which the caller xfrees; NULL if there is no memory */
+uint8_t *wd_dib_file( const WOBJ *image, uint32_t *len );
 int   wd_note_new( WDOC *doc, int kind );           /* doc->obj[n].story is empty */
 int   wd_obj_put( WDOC *doc, WPARA *para, unsigned int off, int obj, uint16_t chp );
 /* the object at a WCH_OBJ character, or -1 */

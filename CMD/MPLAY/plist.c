@@ -91,33 +91,12 @@ void plist_clear( void )
     order_pos = 0;
 }
 
-/* the part after the last dot, in capitals, without the dot */
-static void ext_of( const char *name, char *ext )
-{
-    const char *dot = NULL, *at;
-    int len = 0;
-
-    for ( at = name; *at; at++ ) {
-        if ( *at == '.' ) {
-            dot = at;
-        } else if ( *at == '\\' || *at == '/' || *at == ':' ) {
-            dot = NULL;
-        }
-    }
-    if ( dot != NULL ) {
-        for ( at = dot + 1; *at && len < 7; at++ ) {
-            ext[len++] = (char)ch_upper( *at );
-        }
-    }
-    ext[len] = 0;
-}
-
 int plist_is_media( const char *name )
 {
-    char ext[8];
+    char ext[DEC_EXT_LEN];
     int index;
 
-    ext_of( name, ext );
+    dec_path_ext( name, ext );
     for ( index = 0; media_exts[index] != NULL; index++ ) {
         if ( str_cmp( ext, media_exts[index] ) == 0 ) {
             return 1;
@@ -312,7 +291,7 @@ static int is_drive_dir( const char *path )
 
 int plist_add( const char *path )
 {
-    char ext[8], pattern[PATH_LEN];
+    char ext[DEC_EXT_LEN], pattern[PATH_LEN];
     uint16_t attr;
     unsigned int len;
 
@@ -337,7 +316,7 @@ int plist_add( const char *path )
               ? "%s*.*" : "%s\\*.*", path );
         return add_pattern( pattern, 1 );
     }
-    ext_of( path, ext );
+    dec_path_ext( path, ext );
     if ( str_cmp( ext, "M3U" ) == 0 || str_cmp( ext, "M3U8" ) == 0 ) {
         return add_listfile( path, 0 );
     }

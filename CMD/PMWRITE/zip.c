@@ -516,6 +516,9 @@ int zipw_begin( ZIPW *zipw, const char *name )
 
 static int zipw_piece( ZIPW *zipw, const uint8_t *data, uint32_t len, int last )
 {
+    /* what deflate_piece makes of no bytes at the end: a final block of
+       fixed codes with only its end code in it */
+    static const uint8_t empty_last[2] = { 0x03, 0x00 };
     ZWENT *ent;
     uint8_t *packed;
     uint32_t packed_len;
@@ -527,6 +530,15 @@ static int zipw_piece( ZIPW *zipw, const uint8_t *data, uint32_t len, int last )
     if ( len > 0xFFFFFFFFUL - ent->size ) {
         zipw_fail( zipw );
         return 0;
+    }
+    if ( len == 0 && last ) {
+        if ( ent->packed > 0xFFFFFFFFUL - sizeof( empty_last ) ) {
+            zipw_fail( zipw );
+            return 0;
+        }
+        out_put( zipw->out, empty_last, sizeof( empty_last ) );
+        ent->packed += sizeof( empty_last );
+        return out_error( zipw->out ) == 0;
     }
     packed = deflate_piece( data, len, &packed_len, last );
     if ( packed == NULL || packed_len > 0xFFFFFFFFUL - ent->packed ) {

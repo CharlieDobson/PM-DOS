@@ -175,6 +175,46 @@ void out_put( OUT *out, const void *data, unsigned int len )
     }
 }
 
+unsigned int plain_run( const uint16_t *text, unsigned int len, uint8_t *dst, unsigned int room,
+                        const char *special )
+{
+    uint32_t stop[4];               /* a bit for each of 00h-7Fh: 1 ends the run */
+    unsigned int count, unit;
+
+    stop[0] = 0xFFFFFFFFUL;         /* 00h-1Fh */
+    stop[1] = 0;
+    stop[2] = 0;
+    stop[3] = 0x80000000UL;         /* 7Fh */
+    while ( *special ) {
+        unit = (uint8_t)*special++ & 0x7F;
+        stop[unit >> 5] |= 1UL << (unit & 31);
+    }
+    if ( len > room ) {
+        len = room;
+    }
+    for ( count = 0; count < len; count++ ) {
+        unit = text[count];
+        if ( unit >= 0x80 || ((stop[unit >> 5] >> (unit & 31)) & 1) ) {
+            break;
+        }
+        dst[count] = (uint8_t)unit;
+    }
+    return count;
+}
+
+unsigned int out_plain( OUT *out, const uint16_t *text, unsigned int len, const char *special )
+{
+    uint8_t buf[256];
+    unsigned int took = 0, part;
+
+    do {
+        part = plain_run( text + took, len - took, buf, sizeof( buf ), special );
+        out_put( out, buf, part );
+        took += part;
+    } while ( part == sizeof( buf ) );
+    return took;
+}
+
 void out_byte( OUT *out, int value )
 {
     uint8_t one = (uint8_t)value;

@@ -546,7 +546,6 @@ static void idle( void )
     static int inside;
     static uint32_t frame_ms;
     uint32_t now, cost, least;
-    PLSTAT st;
 
     if ( inside ) {
         return;
@@ -558,8 +557,7 @@ static void idle( void )
     if ( frame_ms < least ) {
         frame_ms = least;
     }
-    pl_status( &st );
-    if ( screen_on && now - last_frame >= frame_ms && (st.state != PS_PLAYING || pl_ahead_ms() >= 250) ) {
+    if ( screen_on && now - last_frame >= frame_ms && (pl_state() != PS_PLAYING || pl_ahead_ms() >= 250) ) {
         last_frame = now;
         view_animate();
         ui_refresh();

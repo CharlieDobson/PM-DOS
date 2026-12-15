@@ -188,6 +188,14 @@ typedef struct {
     char     host[128];         /* server name: SNI and the cert to match */
     char     now14[15];         /* the time the certificate is checked
                                    against, YYYYMMDDHHMMSS; "" unchecked */
+
+    /* a UDP socket's datagram that waits on ARP (udp_sock_send): its
+       bytes are in txbuf, which a UDP socket has no other use for */
+    uint8_t  held;              /* one is waiting */
+    uint16_t held_len, held_dport, held_sport;
+    uint32_t held_dst;          /* where it goes */
+    uint32_t held_hop;          /* ...and the address ARP is asked for */
+    uint32_t held_until;        /* dropped then if ARP has not answered */
 } SOCKET;
 
 /* tls_state */
@@ -572,6 +580,8 @@ static void arp_request( uint32_t ip )
     arp_send( ARP_REQUEST, ip, NULL );
 }
 
+static void udp_held_go( uint32_t hop );
+
 static void arp_input( const uint8_t *frame, unsigned int len )
 {
     uint16_t op;
@@ -597,6 +607,9 @@ static void arp_input( const uint8_t *frame, unsigned int len )
     if ( op == ARP_REQUEST && if_ip && target_ip == if_ip ) {
         arp_send( ARP_REPLY, sender_ip, frame + 22 );
     }
+
+    /* the datagrams that waited for this answer go now */
+    if ( sender_ip != 0 && arp_slot( sender_ip ) >= 0 ) udp_held_go( sender_ip );
 }
 
 /* ---------------------------------------------------------------- */
@@ -614,18 +627,23 @@ static uint32_t next_hop( uint32_t dst )
     return same_subnet( dst ) ? dst : if_gw;
 }
 
+/* the address the last ip_send asked ARP for, having sent nothing; 0
+   when that frame went, or the card would not take it */
+static uint32_t ip_arp_hop;
+
 static int ip_send( uint32_t dst, uint8_t proto, unsigned int plen )
 {
     uint8_t *mac, *ih = tx_frame + ETH_HDR;
     uint32_t nexthop;
     static const uint8_t bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
+    ip_arp_hop = 0;
     if ( dst == IP_BCAST || ( if_mask && same_subnet( dst ) && ( dst | if_mask ) == IP_BCAST ) ) {
         mac = (uint8_t *)bcast;         /* everyone, or everyone on our network */
     } else {
         nexthop = next_hop( dst );
         mac = arp_find( nexthop );
-        if ( mac == NULL ) { arp_request( nexthop ); return 0; }
+        if ( mac == NULL ) { arp_request( nexthop ); ip_arp_hop = nexthop; return 0; }
     }
     mem_copy( tx_frame, mac, 6 );
     mem_copy( tx_frame + 6, if_mac, 6 );
@@ -697,6 +715,74 @@ static int udp_send( uint32_t dst, uint16_t dport, uint16_t sport, const uint8_t
     if ( ck == 0 ) ck = 0xFFFF;
     put16( uh + 6, ck );
     return ip_send( dst, IP_UDP, 8 + dlen );
+}
+
+/* A PROGRAM'S FIRST DATAGRAM TO A MACHINE ON THE SAME WIRE WAS LOST.
+   ip_send asks ARP for an address it does not know and sends nothing,
+   so the first SNTP or DNS question to a LAN server went nowhere and
+   the program said "no answer" (2026-12-14).  Now the datagram waits in
+   the socket's txbuf - a UDP socket has no other use for it, so the
+   bytes cost nothing and nothing is allocated - and goes when ARP
+   answers (arp_input), or when the address is learned another way (the
+   timers, on each tick and before each call: NBNS learns one while its
+   answer is half built in tx_frame, so arp_put must not send).  ARP is
+   asked once, as before; with no answer in HELD_TICKS the datagram is
+   dropped, which is all that happened to it before.  One waits per
+   socket: a second that also has to wait takes its place, as BSD's and
+   Linux's one-packet ARP queues keep the newest - a program that sends
+   again has given up on the first or has news.  SOCK_SEND says the
+   bytes were taken, as it always did.  A socket closed drops what waits
+   on it */
+#define HELD_TICKS   18                 /* a second */
+
+static void udp_sock_send( SOCKET *s, uint32_t dst, uint16_t dport, const uint8_t *data, unsigned int dlen )
+{
+    if ( udp_send( dst, dport, s->lport, data, dlen ) || ip_arp_hop == 0 ) return;
+    if ( dlen ) mem_copy( s->txbuf, data, dlen );   /* at most 1472 bytes: TXCAP is 4096 */
+    s->held = 1;
+    s->held_len = (uint16_t)dlen;
+    s->held_dport = dport;
+    s->held_sport = s->lport;
+    s->held_dst = dst;
+    s->held_hop = ip_arp_hop;
+    s->held_until = nds_ticks() + HELD_TICKS;
+}
+
+/* every datagram that waited on ARP for this address, now known, goes
+   (or is dropped, if the interface has let its address go meanwhile) */
+static void udp_held_go( uint32_t hop )
+{
+    int i;
+
+    for ( i = 0; i < SOCK_MAX; i++ ) {
+        SOCKET *s = &sock[i];
+
+        if ( s->used && s->held && s->held_hop == hop ) {
+            s->held = 0;
+            if ( if_up ) udp_send( s->held_dst, s->held_dport, s->held_sport, s->txbuf, s->held_len );
+        }
+    }
+}
+
+/* on every tick: a datagram whose address was learned from an IP frame
+   goes; one whose ARP answer has not come in time is dropped, and so is
+   every one when the interface has let its address go */
+static void udp_held_tick( uint32_t now )
+{
+    int i;
+
+    for ( i = 0; i < SOCK_MAX; i++ ) {
+        SOCKET *s = &sock[i];
+
+        if ( !s->used || !s->held ) continue;
+        if ( !if_up ) {
+            s->held = 0;
+        } else if ( arp_slot( s->held_hop ) >= 0 ) {
+            udp_held_go( s->held_hop );
+        } else if ( (int32_t)( now - s->held_until ) >= 0 ) {
+            s->held = 0;
+        }
+    }
 }
 
 /* forward */
@@ -3036,6 +3122,7 @@ static void timers( void )
 
     dhcp_tick();
     tcp_timers();
+    udp_held_tick( now );
 
     if ( ping.active && (int32_t)( now - ping.give_up ) >= 0 ) {
         if ( ++ping.tries > 3 ) { ping.state = NET_FAIL; ping.active = 0; }
@@ -3144,6 +3231,7 @@ static void sock_close( SOCKET *s )
     }
 
     if ( s->type == SOCK_DGRAM || s->tstate == T_CLOSED || s->listening ) {
+        s->held = 0;                    /* a datagram waiting on ARP goes with it */
         s->used = 0;
         return;
     }
@@ -3338,7 +3426,7 @@ static int do_send( void *buf, uint32_t len, uint32_t *answer, int urgent )
         if ( !if_up || dst == 0 ) return ERR_GENERAL;
         if ( dlen > 1472 ) dlen = 1472;
         if ( s->lport == 0 ) s->lport = udp_port_pick();
-        udp_send( dst, dport, s->lport, data, dlen );
+        udp_sock_send( s, dst, dport, data, dlen );
         *answer = dlen;
         return 0;
     }

@@ -158,6 +158,8 @@ typedef struct {
 #define DIF_EVENTS      0x08    /* decode gives DECEV records */
 #define DIF_LEVELS      0x10    /* decode fills DECBUF.levels (MIDI to hardware: the samples are
                                    silence, so the analyzer shows these instead) */
+#define DIF_FINAL       0x20    /* with DE_UNSUPPORTED from open: no other codec is tried, as
+                                   nothing else can play the sound in the file */
 
 /* ------------------------------------------------------------------ */
 /* a piece of the decoded stream                                       */
@@ -241,12 +243,38 @@ extern const int codec_count;
 int  dec_open( SRC *src, const char *path, const DECOPT *opt,
                const CODEC **codec, void **state, DECINFO *info );
 
+/* The extension of "path" in capitals without the dot, as dec_open
+   gives it to the codecs: at most DEC_EXT_LEN - 1 characters */
+#define DEC_EXT_LEN     8
+void dec_path_ext( const char *path, char *ext );
+
 /* One frame of 3 to MIX_MAX_CH channels mixed to left and right, for
    the channel order wave files and FLAC share: left, right, center,
    bass, then the surrounds (dectab.c has the weights).  Vorbis has an
    order of its own and its own table. */
 #define MIX_MAX_CH      8
 void dec_mix( const int32_t *val, unsigned int nch, int32_t *left, int32_t *right );
+
+/* Half and quarter rate for wave, VOC and FLAC: every 2^down frames
+   given out as their average.  A codec gathers a run of frames (one or
+   two channels of int32_t) and hands the run over; the sums of frames
+   not yet given out wait in a DECAVG for the next run. */
+#define DEC_RUN         256     /* frames in a run, at most */
+
+typedef struct {
+    int32_t  acc[2];
+    uint32_t count;             /* frames in acc, less than 2^down */
+} DECAVG;
+
+/* The frames of the file that fill what is left of buf, at most
+   DEC_RUN: a codec reads no more than this, so nothing is read past
+   the last frame the piece has room for. */
+unsigned int dec_avg_want( const DECAVG *avg, const DECBUF *buf, unsigned int down );
+
+/* "frames" frames of "ch" channels at "in" added in; each 2^down of
+   them go to buf->pcm at buf->frames, held to 16 bits. */
+void dec_average( DECAVG *avg, const int32_t *in, unsigned int frames, unsigned int ch,
+                  unsigned int down, DECBUF *buf );
 
 /* ------------------------------------------------------------------ */
 /* tags                                                                */

@@ -811,6 +811,47 @@ void pane_damage_all( int pane )
     }
 }
 
+void pane_scroll( int pane, int dy )
+{
+    PANE *pn;
+    CELL mine;
+    int row, col, left, top, right, bottom, moved = 1;
+
+    if ( !gfx_on || pane < 0 || pane >= MAX_PANES || dy == 0 || !panes[pane].on ) {
+        return;
+    }
+    pn = &panes[pane];
+    left = pn->col * CELL_W;
+    top = pn->row * CELL_H;
+    right = left + pn->cols * CELL_W - 1;
+    bottom = top + pn->rows * CELL_H - 1;
+    /* the picture holds the pane's pixels only where it was painted
+       last, every cell of it its own since, and nothing waiting */
+    if ( pn->ndamage > 0 || pn->shown_rows == 0 || pn->row != pn->shown_row || pn->col != pn->shown_col ||
+         pn->rows != pn->shown_rows || pn->cols != pn->shown_cols || dy > bottom - top || -dy > bottom - top ) {
+        moved = 0;
+    }
+    mine = CELLF_PANE | (uint32_t)pane;
+    for ( row = pn->row; moved && row < pn->row + pn->rows; row++ ) {
+        for ( col = pn->col; col < pn->col + pn->cols; col++ ) {
+            if ( shown[row * MAX_COLS + col] != mine ) {
+                moved = 0;
+                break;
+            }
+        }
+    }
+    if ( !moved ) {
+        pane_damage_all( pane );
+        return;
+    }
+    gfx_scroll( left, top, right - left + 1, bottom - top + 1, dy );
+    if ( dy > 0 ) {
+        damage_add( pn, left, top, right, top + dy - 1 );
+    } else {
+        damage_add( pn, left, bottom + dy + 1, right, bottom );
+    }
+}
+
 /* the panes' part of a flush: which cells were uncovered, and then
    every pane paints what it has to */
 static void flush_panes( void )

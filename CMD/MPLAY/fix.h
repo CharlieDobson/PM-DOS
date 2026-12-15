@@ -53,6 +53,15 @@ int32_t fx_mul28( int32_t a, int32_t b );
     "shrd eax,edx,28" \
     parm [eax] [edx] value [eax] modify exact [eax edx] nomemory;
 
+/* (a * b) >> 28 rounded to the nearest, a half up */
+int32_t fx_mul28r( int32_t a, int32_t b );
+#pragma aux fx_mul28r = \
+    "imul edx" \
+    "add eax,8000000h" \
+    "adc edx,0" \
+    "shrd eax,edx,28" \
+    parm [eax] [edx] value [eax] modify exact [eax edx] nomemory;
+
 /* (a * b) >> 16 */
 int32_t fx_mul16( int32_t a, int32_t b );
 #pragma aux fx_mul16 = \

@@ -143,3 +143,41 @@ void *try_realloc( void *ptr, unsigned int size )
     xfree( ptr );
     return fresh;
 }
+
+/* room for "count" items of "item_size" bytes, or NULL */
+static void *vec_alloc( unsigned int count, unsigned int item_size )
+{
+    if ( item_size == 0 || count > (0xFFFFFF00UL - HDR) / item_size ) {
+        return NULL;
+    }
+    return try_alloc( count * item_size );
+}
+
+/*
+ * A full array made bigger: half as many items again, and "step" more
+ * at the least, with the "used" items copied over and the old block
+ * freed.  When there is no memory for that, "step" more alone is asked
+ * for.  NULL, with the array and *cap as they were, when there is no
+ * memory even for that.  Growing by a fixed step copied the whole array
+ * at every step: 20,000 file entries 128 at a time were 37MB of copies.
+ */
+void *vec_grow( void *vec, unsigned int used, unsigned int *cap, unsigned int item_size,
+                unsigned int step )
+{
+    unsigned int more = *cap / 2 > step ? *cap / 2 : step, grown = *cap + more;
+    void *fresh = grown > *cap ? vec_alloc( grown, item_size ) : NULL;
+
+    if ( fresh == NULL && more > step ) {
+        grown = *cap + step;
+        fresh = grown > *cap ? vec_alloc( grown, item_size ) : NULL;
+    }
+    if ( fresh == NULL ) {
+        return NULL;
+    }
+    if ( used ) {
+        mem_cpy( fresh, vec, used * item_size );
+    }
+    xfree( vec );
+    *cap = grown;
+    return fresh;
+}

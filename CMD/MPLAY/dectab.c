@@ -1,6 +1,7 @@
 /*
  * DECTAB.C - every codec MPLAY has, the choice of one for a file, and
- * the mix of more than two channels to two that wave and FLAC share
+ * the steps the simple codecs share: the mix of more than two channels
+ * to two (wave and FLAC) and half and quarter rate (those two and VOC)
  * (DEC.H).
  *
  * A CODEC IS IN THE TABLE WHEN ITS HAVE_ IS DEFINED, so a test program
@@ -10,8 +11,9 @@
  *
  * THE FILE'S BYTES DECIDE, NOT ITS NAME.  Every codec is asked how
  * sure it is; the surest is opened first, and if it turns the file
- * down after all the next surest is tried.  The extension is only a
- * tie-breaker each codec may use: an MP3 renamed .WAV still plays.
+ * down after all the next surest is tried, unless the refusal is final
+ * (DIF_FINAL).  The extension is only a tie-breaker each codec may
+ * use: an MP3 renamed .WAV still plays.
  *
  * WITHOUT HAVE_WMA a Windows Media file is still known, by the GUID its
  * header object starts with, and is turned down by name ("Windows
@@ -21,6 +23,7 @@
  */
 #include "rt.h"
 #include "sys.h"
+#include "fix.h"
 #include "dec.h"
 
 extern const CODEC codec_wav;
@@ -164,8 +167,56 @@ void dec_mix( const int32_t *val, unsigned int nch, int32_t *left, int32_t *righ
     *right = sum_r / (int32_t)nch;
 }
 
-/* the extension of a path, in capitals, without the dot */
-static void path_ext( const char *path, char *ext )
+/* the file frames that fill the rest of buf (DEC.H) */
+unsigned int dec_avg_want( const DECAVG *avg, const DECBUF *buf, unsigned int down )
+{
+    uint32_t want = ((uint32_t)(buf->max - buf->frames) << down) - avg->count;
+
+    return want < DEC_RUN ? (unsigned int)want : DEC_RUN;
+}
+
+/* a run of frames into the averages (DEC.H) */
+void dec_average( DECAVG *avg, const int32_t *in, unsigned int frames, unsigned int ch,
+                  unsigned int down, DECBUF *buf )
+{
+    int16_t *pcm = buf->pcm + buf->frames * ch;
+    int32_t left = avg->acc[0], right = avg->acc[1];
+    uint32_t per = 1UL << down, count = avg->count;
+    unsigned int i, made = 0;
+
+    if ( ch == 1 ) {
+        for ( i = 0; i < frames; i++ ) {
+            left += in[i];
+            if ( ++count >= per ) {
+                left >>= down;
+                pcm[made++] = (int16_t)FX_SAT16( left );
+                left = 0;
+                count = 0;
+            }
+        }
+    } else {
+        for ( i = 0; i < frames; i++, in += 2 ) {
+            left += in[0];
+            right += in[1];
+            if ( ++count >= per ) {
+                left >>= down;
+                right >>= down;
+                pcm[made * 2] = (int16_t)FX_SAT16( left );
+                pcm[made * 2 + 1] = (int16_t)FX_SAT16( right );
+                made++;
+                left = right = 0;
+                count = 0;
+            }
+        }
+    }
+    avg->acc[0] = left;
+    avg->acc[1] = right;
+    avg->count = count;
+    buf->frames += made;
+}
+
+/* the extension of a path, in capitals, without the dot (DEC.H) */
+void dec_path_ext( const char *path, char *ext )
 {
     const char *dot = NULL, *at;
     int len = 0;
@@ -178,7 +229,7 @@ static void path_ext( const char *path, char *ext )
         }
     }
     if ( dot != NULL ) {
-        for ( at = dot + 1; *at && len < 7; at++ ) {
+        for ( at = dot + 1; *at && len < DEC_EXT_LEN - 1; at++ ) {
             ext[len++] = (char)ch_upper( *at );
         }
     }
@@ -189,7 +240,7 @@ int dec_open( SRC *src, const char *path, const DECOPT *opt,
               const CODEC **codec, void **state, DECINFO *info )
 {
     int score[16], tried[16];
-    char ext[8], unsup[sizeof( info->format )];
+    char ext[DEC_EXT_LEN], unsup[sizeof( info->format )];
     uint8_t *head;
     const uint8_t *peek;
     unsigned int len;
@@ -217,7 +268,7 @@ int dec_open( SRC *src, const char *path, const DECOPT *opt,
         return src->error ? DE_READ : DE_FORMAT;
     }
     mem_cpy( head, peek, len );
-    path_ext( path, ext );
+    dec_path_ext( path, ext );
     for ( i = 0; i < count; i++ ) {
         score[i] = codecs[i]->detect( src, head, len, ext );
         tried[i] = 0;
@@ -251,7 +302,10 @@ int dec_open( SRC *src, const char *path, const DECOPT *opt,
         if ( rc == DE_UNSUPPORTED ) {
             str_cpyn( unsup, info->format, sizeof( unsup ) );
         }
-        if ( rc == DE_NOMEM || rc == DE_READ ) {
+        /* a final refusal stands: a codec that found a stray MP3 sync
+           in the sound would play noise */
+        if ( rc == DE_NOMEM || rc == DE_READ
+             || (rc == DE_UNSUPPORTED && (info->flags & DIF_FINAL)) ) {
             break;
         }
     }

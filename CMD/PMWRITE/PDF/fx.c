@@ -325,8 +325,19 @@ int32_t real_to_int( REAL val )
 
 REAL real_dec( uint32_t digits, int scale )
 {
-    REAL val = real_int( (int32_t)digits ), ten = real_int( 10 );
+    /* 10^-1 .. 10^-9, each the nearest REAL: made by E2PWR's mkpow10.pl
+       from the definition (2^-exp / 10^k rounded, 2^29 <= man < 2^30) */
+    static const REAL tenth[9] = {
+        { 858993459L, -33 }, { 687194767L, -36 }, { 549755814L, -39 },
+        { 879609302L, -43 }, { 703687442L, -46 }, { 562949953L, -49 },
+        { 900719925L, -53 }, { 720575940L, -56 }, { 576460752L, -59 }
+    };
+    REAL val = real_int( (int32_t)digits ), ten;
 
+    if ( scale >= 1 && scale <= 9 ) {
+        return real_mul( val, tenth[scale - 1] );       /* one multiply, not a division a digit */
+    }
+    ten = real_int( 10 );
     for ( ; scale > 0; scale-- ) {
         val = real_div( val, ten );
     }

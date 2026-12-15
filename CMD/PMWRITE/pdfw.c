@@ -859,7 +859,7 @@ static uint32_t image_object( PDFW *pw, int which )
         pw->image[which] = num;
         return num;
     }
-    pixels = img_decode( obj->data, obj->len, &pix_w, &pix_h );
+    pixels = img_decode( obj->data, obj->len, &pix_w, &pix_h, NULL );
     if ( pixels == NULL ) {
         return 0;
     }

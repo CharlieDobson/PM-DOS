@@ -27,7 +27,6 @@ static DTREE        trees[26];
 static FINDREC      rec;
 static char         scan_path[PATH_MAX + 16];
 static unsigned int scan_count;
-static unsigned int scan_shown;         /* when the screen last said how far */
 static int          scan_failed;
 
 int tree_reading;                       /* a drive is being read now */
@@ -47,7 +46,7 @@ static void tree_free( DTREE *tree )
     xfree( tree->vis );
     tree->node = NULL;
     tree->vis = NULL;
-    tree->count = tree->cap = tree->nvis = 0;
+    tree->count = tree->cap = tree->nvis = tree->vis_cap = 0;
     tree->valid = 0;
 }
 
@@ -67,34 +66,34 @@ static char *name_copy( const char *name )
     return copy;
 }
 
-/* room for one more node at "at", the ones from there on moved up: its
-   index, or -1 with the tree as it was when there is no memory */
-static int node_insert( DTREE *tree, int at, const char *name, int parent, int depth )
+/* Room for one more node at "at", the ones from there on moved up: its
+   index, or -1 with the tree as it was when there is no memory.  "name"
+   is a name_copy() that the tree keeps - the caller frees it only when
+   the answer is -1.  The list of lines showing needs no copy when it
+   grows: vis_build makes it again after every change. */
+static int node_insert( DTREE *tree, int at, char *name, int parent, int depth )
 {
     TNODE *bigger;
     int *vis, index;
-    char *copy = name_copy( name );
+    unsigned int cap;
 
-    if ( copy == NULL ) {
-        return -1;
-    }
     if ( tree->count == tree->cap ) {
-        bigger = (TNODE *)try_alloc( (unsigned int)(tree->cap + 64) * sizeof( TNODE ) );
-        vis = (int *)try_alloc( (unsigned int)(tree->cap + 64) * sizeof( int ) );
-        if ( bigger == NULL || vis == NULL ) {
-            xfree( bigger );
-            xfree( vis );
-            xfree( copy );
+        cap = (unsigned int)tree->cap;
+        bigger = (TNODE *)vec_grow( tree->node, (unsigned int)tree->count, &cap, sizeof( TNODE ), 64 );
+        if ( bigger == NULL ) {
             return -1;
         }
-        if ( tree->count ) {
-            mem_cpy( bigger, tree->node, (unsigned int)tree->count * sizeof( TNODE ) );
-        }
-        xfree( tree->node );
         tree->node = bigger;
-        tree->cap += 64;
-        xfree( tree->vis );
+        tree->cap = (int)cap;
+    }
+    if ( tree->count == tree->vis_cap ) {
+        cap = (unsigned int)tree->vis_cap;
+        vis = (int *)vec_grow( tree->vis, 0, &cap, sizeof( int ), 64 );
+        if ( vis == NULL ) {
+            return -1;
+        }
         tree->vis = vis;
+        tree->vis_cap = (int)cap;
     }
     if ( at < tree->count ) {
         mem_cpy( tree->node + at + 1, tree->node + at, (unsigned int)(tree->count - at) * sizeof( TNODE ) );
@@ -105,7 +104,7 @@ static int node_insert( DTREE *tree, int at, const char *name, int parent, int d
         }
     }
     tree->count++;
-    tree->node[at].name = copy;
+    tree->node[at].name = name;
     tree->node[at].parent = parent;
     tree->node[at].depth = (uint8_t)depth;
     tree->node[at].flags = 0;
@@ -163,10 +162,11 @@ static void vis_build( DTREE *tree )
 
 static void sort_names( char **names, int count )
 {
-    int gap, index, at;
+    int gap, step, index, at;
     char *held;
 
-    for ( gap = count / 2; gap > 0; gap /= 2 ) {
+    for ( step = sort_gap_top( count ); step >= 0; step-- ) {
+        gap = sort_gaps[step];
         for ( index = gap; index < count; index++ ) {
             held = names[index];
             for ( at = index; at >= gap && str_icmp( names[at - gap], held ) > 0; at -= gap ) {
@@ -177,44 +177,34 @@ static void sort_names( char **names, int count )
     }
 }
 
-/* THE COUNT ON THE SCREEN FOLLOWS THE CLOCK, not the count: five times
-   a second, however many directories that was.  It was every thirty-two
-   of them, and a drive that takes its time over one directory - a
-   CD-ROM with thousands of files in it - left a number standing still
-   that looked like a machine that had stopped. */
-#define SCAN_EVERY  20u                 /* hundredths of a second */
-
+/* THE COUNT ON THE SCREEN FOLLOWS THE CLOCK (busy_due, UI.C), not the
+   count: five times a second, however many directories that was.  It
+   was every thirty-two of them, and a drive that takes its time over
+   one directory - a CD-ROM with thousands of files in it - left a
+   number standing still that looked like a machine that had stopped. */
 static void scan_note( void )
 {
     char line[48], num[16];
-    uint32_t now = sys_hundredths();
 
-    if ( now - scan_shown < SCAN_EVERY ) {
-        return;                         /* past midnight the difference is
-                                           huge, and the box is drawn */
+    if ( !busy_due() ) {
+        return;
     }
-    scan_shown = now;
     str_cpy( line, "Directories read: " );
     str_catn( line, fmt_num( scan_count, 0, num ), sizeof( line ) );
     busy_show( "Reading disk information...", line );
 }
 
 /* one more name in scan_dir's list: 0 when there is no memory for it */
-static int name_add( char ***names, int *count, int *cap, const char *name )
+static int name_add( char ***names, int *count, unsigned int *cap, const char *name )
 {
     char **bigger;
 
-    if ( *count == *cap ) {
-        bigger = (char **)try_alloc( (unsigned int)(*cap + 32) * sizeof( char * ) );
+    if ( (unsigned int)*count == *cap ) {
+        bigger = (char **)vec_grow( *names, (unsigned int)*count, cap, sizeof( char * ), 32 );
         if ( bigger == NULL ) {
             return 0;
         }
-        if ( *count ) {
-            mem_cpy( bigger, *names, (unsigned int)*count * sizeof( char * ) );
-        }
-        xfree( *names );
         *names = bigger;
-        *cap += 32;
     }
     (*names)[*count] = name_copy( name );
     if ( (*names)[*count] == NULL ) {
@@ -225,11 +215,14 @@ static int name_add( char ***names, int *count, int *cap, const char *name )
 }
 
 /* The directories inside "node", whose path with a backslash after it
-   is in scan_path, and theirs. */
+   is in scan_path, and theirs.  Each name's copy is handed to the tree,
+   not copied a second time; what is left in names[] at the end is what
+   a failure kept out of it. */
 static void scan_dir( DTREE *tree, int node )
 {
     char **names = NULL;
-    int count = 0, cap = 0, index, child, rc;
+    int count = 0, index, child, rc;
+    unsigned int cap = 0;
     uint32_t handle;
     unsigned int len = str_len( scan_path );
     uint16_t attrs = (uint16_t)(0x1010 | (opt.show_hidden ? ATTR_HIDDEN | ATTR_SYSTEM : 0));
@@ -265,13 +258,14 @@ static void scan_dir( DTREE *tree, int node )
             scan_failed = -1;
             break;
         }
+        names[index] = NULL;            /* the tree's now */
         scan_count++;
         scan_note();
         /* Only a directory whose whole path tree_path can write is gone
            into: one that fitted scan_path but not PATH_MAX was given a
            path with a name missing from the middle of it. */
-        if ( len + str_len( names[index] ) + 2 < PATH_MAX ) {
-            str_cpy( scan_path + len, names[index] );
+        if ( len + str_len( tree->node[child].name ) + 2 < PATH_MAX ) {
+            str_cpy( scan_path + len, tree->node[child].name );
             str_catn( scan_path, "\\", sizeof( scan_path ) );
             scan_dir( tree, child );
             scan_path[len] = 0;
@@ -301,6 +295,7 @@ void tree_space( DTREE *tree )
 DTREE *tree_get( int drive, int reread )
 {
     DTREE *tree;
+    char *root;
 
     if ( drive < 0 || drive >= 26 ) {
         return NULL;
@@ -316,12 +311,13 @@ DTREE *tree_get( int drive, int reread )
     scan_count = 0;
     scan_failed = 0;
     sys_crit_seen();
-    if ( node_insert( tree, 0, "", -1, 0 ) < 0 ) {
+    root = name_copy( "" );
+    if ( root == NULL || node_insert( tree, 0, root, -1, 0 ) < 0 ) {
+        xfree( root );
         scan_failed = -1;
     } else {
         tree_reading = 1;
         busy_show( "Reading disk information...", NULL );
-        scan_shown = sys_hundredths();
         scan_dir( tree, 0 );
         tree_reading = 0;
     }
@@ -470,15 +466,20 @@ void tree_close( DTREE *tree, int node )
 int tree_add( DTREE *tree, int parent, const char *name )
 {
     int index, end = subtree_end( tree, parent ), at = end;
+    char *copy = name_copy( name );
 
+    if ( copy == NULL ) {
+        return -1;
+    }
     for ( index = parent + 1; index < end; index++ ) {
         if ( tree->node[index].parent == parent && str_icmp( tree->node[index].name, name ) > 0 ) {
             at = index;
             break;
         }
     }
-    at = node_insert( tree, at, name, parent, tree->node[parent].depth + 1 );
+    at = node_insert( tree, at, copy, parent, tree->node[parent].depth + 1 );
     if ( at < 0 ) {
+        xfree( copy );
         return -1;
     }
     fix_last( tree, parent );
