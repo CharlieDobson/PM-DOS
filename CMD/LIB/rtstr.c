@@ -78,14 +78,17 @@ unsigned int dec_parse( const char *str, int *ok )
 int mem_ifind( const uint8_t *hay, unsigned int len, const char *needle )
 {
     unsigned int nlen = str_len( needle ), pos, at;
-    int first;
+    int one, two;
 
     if ( nlen == 0 || nlen > len ) {
         return -1;
     }
-    first = ch_upper( needle[0] );
+    /* the first letter in both cases, so most bytes are passed over
+       with two compares and no call */
+    one = ch_upper( needle[0] );
+    two = ch_lower( one );
     for ( pos = 0; pos + nlen <= len; pos++ ) {
-        if ( ch_upper( hay[pos] ) != first ) {
+        if ( hay[pos] != one && hay[pos] != two ) {
             continue;
         }
         for ( at = 1; at < nlen && ch_upper( hay[pos + at] ) == ch_upper( needle[at] ); at++ ) {

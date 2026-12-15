@@ -48,14 +48,17 @@ static struct {
     const uint8_t *pix;                    /* a PDF: the page's pixels */
 } seen;
 
-/* pictures made ready for the screen: pixel numbers at the size shown */
+/* pictures made ready for the screen: pixel numbers at the size shown,
+   or a mark that a picture's file was refused (at any size) */
 static struct {
     WDOC        *doc;
     int          obj, w, h;
     uint8_t     *pix;
-    unsigned int used;
+    unsigned int used;          /* image_clock when it was last shown */
+    int          refused;       /* pix is NULL: the file cannot be decoded */
 } images[IMG_SLOTS];
 static unsigned int image_clock;
+static unsigned int paint_began;    /* image_clock when the paint in hand began */
 
 static int pdf_open_doc = -1;   /* the document whose file PDFVIEW has open */
 static int pdf_wanted;          /* the page showing is still to be drawn */
@@ -66,9 +69,23 @@ void view_init( void )
     seen.doc = -1;
 }
 
+/* a slot of the picture cache emptied */
+static void image_drop( int index )
+{
+    xfree( images[index].pix );
+    images[index].pix = NULL;
+    images[index].refused = 0;
+}
+
 void view_reset( void )
 {
+    int index;
+
     seen.doc = -1;
+    /* the files refused are tried again: a document may have changed */
+    for ( index = 0; index < IMG_SLOTS; index++ ) {
+        images[index].refused = 0;
+    }
 }
 
 int view_px( int twips )
@@ -82,6 +99,36 @@ int view_px( int twips )
         twips = -120000L;
     }
     return (int)((twips * scale) >> 16);
+}
+
+/* A place down the story (twips) as a pixel row of the whole story at
+   the zoom now.  view_px is for a length, and stops at 120,000 twips;
+   this has no limit (the high and low halves are multiplied apart, so
+   nothing passes 32 bits).  A place shows story_px( y ) -
+   story_px( scroll_y ) below the pane's top, so a scroll moves every
+   line by the same number of pixels and the rows already drawn can be
+   moved. */
+static int32_t story_px( int32_t twips )
+{
+    return (twips >> 16) * scale + (((twips & 0xFFFFL) * scale) >> 16);
+}
+
+/* the pixel row at which a place down the story shows */
+static int row_px( const EDITOR *ed, int32_t twips )
+{
+    return page_y + (int)(story_px( twips ) - story_px( ed->scroll_y ));
+}
+
+/* story_px the other way: the first place down the story that is on
+   pixel row "pixels" (0 or more) of the story.  The rows are taken
+   apart as story_px takes the twips, so nothing passes 32 bits: the
+   part left over is less than scale (17,476 at 400%). */
+static int32_t story_twips( int32_t pixels )
+{
+    if ( scale <= 0 || pixels <= 0 ) {
+        return 0;
+    }
+    return pixels / scale * 65536L + ((pixels % scale) * 65536L + scale - 1) / scale;
 }
 
 static int px_twips( int pixels )
@@ -103,10 +150,9 @@ int view_reclaim( void )
 
     for ( index = 0; index < IMG_SLOTS; index++ ) {
         if ( images[index].pix != NULL ) {
-            xfree( images[index].pix );
-            images[index].pix = NULL;
             any = 1;
         }
+        image_drop( index );
     }
     for ( index = 0; index < ndocs; index++ ) {
         if ( docs[index].pdf != NULL && docs[index].pdf->pix != NULL && index != cur_doc ) {
@@ -374,43 +420,88 @@ static void bgr_to_pixels( const uint8_t *bgr, uint8_t *pix, int count, int xpos
     }
 }
 
+/* the pictures the paint in hand has not shown, given back: 1 if any */
+static int image_drop_unshown( void )
+{
+    int index, any = 0;
+
+    for ( index = 0; index < IMG_SLOTS; index++ ) {
+        if ( images[index].pix != NULL && images[index].used <= paint_began ) {
+            image_drop( index );
+            any = 1;
+        }
+    }
+    return any;
+}
+
 static uint8_t *image_pixels( WDOC *doc, int obj, int w, int h )
 {
     const WOBJ *from = &doc->obj[obj];
     uint8_t *bgr, *pix, *line;
     uint32_t pic_w, pic_h, from_x, spare, step, rest;
-    unsigned int total = 0;
-    int index, slot = 0, xpos, ypos;
+    unsigned int total, need = (unsigned int)w * (unsigned int)h;
+    int index, slot, oldest, xpos, ypos, refused;
 
     for ( index = 0; index < IMG_SLOTS; index++ ) {
-        if ( images[index].pix != NULL && images[index].doc == doc && images[index].obj == obj &&
-             images[index].w == w && images[index].h == h ) {
+        if ( images[index].doc == doc && images[index].obj == obj &&
+             (images[index].refused || (images[index].pix != NULL && images[index].w == w && images[index].h == h)) ) {
             images[index].used = ++image_clock;
-            return images[index].pix;
+            return images[index].pix;           /* NULL for a file refused */
         }
     }
     if ( w <= 0 || h <= 0 || w > 2048 || h > 2048 ) {
         return NULL;
     }
-    /* the one longest unused makes room; so do others while there is too much */
-    for ( index = 0; index < IMG_SLOTS; index++ ) {
-        if ( images[index].pix == NULL ) {
-            slot = index;
+    /* room: the pictures longest unused give way, one at a time, until
+       this one fits and a slot is free.  Those the paint in hand has
+       shown stay (the total may run over for this paint) unless all six
+       are its: then the longest unused of them gives its slot, its
+       pixels being on the screen already.  Drawn PDF pages stay. */
+    for ( ;; ) {
+        total = 0;
+        slot = oldest = -1;
+        for ( index = 0; index < IMG_SLOTS; index++ ) {
+            if ( images[index].pix == NULL && !images[index].refused ) {
+                if ( slot < 0 ) {
+                    slot = index;
+                }
+                continue;
+            }
+            if ( images[index].pix != NULL ) {
+                total += (unsigned int)images[index].w * (unsigned int)images[index].h;
+            }
+            if ( images[index].used <= paint_began && (oldest < 0 || images[index].used < images[oldest].used) ) {
+                oldest = index;
+            }
+        }
+        if ( (slot >= 0 && total + need <= IMG_BYTES) || oldest < 0 ) {
             break;
         }
-        total += (unsigned int)images[index].w * (unsigned int)images[index].h;
-        if ( images[index].used < images[slot].used ) {
-            slot = index;
-        }
+        image_drop( oldest );
     }
-    if ( total + (unsigned int)w * (unsigned int)h > IMG_BYTES ) {
-        view_reclaim();
+    if ( slot < 0 ) {
         slot = 0;
+        for ( index = 1; index < IMG_SLOTS; index++ ) {
+            if ( images[index].used < images[slot].used ) {
+                slot = index;
+            }
+        }
+        image_drop( slot );
     }
-    xfree( images[slot].pix );
-    images[slot].pix = NULL;
-    bgr = img_decode( from->data, from->len, &pic_w, &pic_h );
+    bgr = img_decode( from->data, from->len, &pic_w, &pic_h, &refused );
+    if ( bgr == NULL && !refused && image_drop_unshown() ) {
+        bgr = img_decode( from->data, from->len, &pic_w, &pic_h, &refused );  /* room was made */
+    }
     if ( bgr == NULL ) {
+        if ( refused ) {
+            /* the file will be no better next time: marked, so that the
+               paints after this one do not decode it again */
+            images[slot].doc = doc;
+            images[slot].obj = obj;
+            images[slot].w = images[slot].h = 0;
+            images[slot].refused = 1;
+            images[slot].used = ++image_clock;
+        }
         return NULL;
     }
     pix = (uint8_t *)try_alloc( (unsigned int)w * (unsigned int)h );
@@ -447,6 +538,7 @@ static uint8_t *image_pixels( WDOC *doc, int obj, int w, int h )
     images[slot].w = w;
     images[slot].h = h;
     images[slot].pix = pix;
+    images[slot].refused = 0;
     images[slot].used = ++image_clock;
     return pix;
 }
@@ -631,8 +723,8 @@ static void para_borders( EDITOR *ed, unsigned int pi )
     lay_para_col( ed->lay, pi, &col_x, &col_w );
     left = page_x + PAD_X + view_px( col_x + (pap->left > 0 ? pap->left : 0) - BORDER_GAP - ed->scroll_x ) - 2;
     right = page_x + PAD_X + view_px( col_x + col_w - (pap->right > 0 ? pap->right : 0) + BORDER_GAP - ed->scroll_x ) + 2;
-    top = page_y + view_px( first.y - ed->scroll_y ) - 1;
-    bottom = page_y + view_px( last.y + last.height - ed->scroll_y ) + 1;
+    top = row_px( ed, first.y ) - 1;
+    bottom = row_px( ed, last.y + last.height ) + 1;
     if ( right <= left || bottom <= top ) {
         return;
     }
@@ -660,6 +752,7 @@ static void page_paint( int pane, int x0, int y0, int x1, int y1 )
     int count, index, xpix, ypix, selected;
 
     (void)pane;
+    paint_began = image_clock;
     gfx_rect( x0, y0, x1 - x0 + 1, y1 - y0 + 1, pal.px_page );
     if ( cur_doc < 0 || cur_doc >= ndocs || ED == NULL ) {
         return;
@@ -668,8 +761,10 @@ static void page_paint( int pane, int x0, int y0, int x1, int y1 )
     pc.ed = ed;
     selected = ed_has_sel( ed );
     pages = lay_pages( ed->lay );
-    clip_top = ed->scroll_y + px_twips( y0 - page_y ) - 30;
-    clip_bottom = ed->scroll_y + px_twips( y1 - page_y + 1 ) + 30;
+    /* the lines near the rectangle: a pixel more each way than row_px
+       can differ from these, and a border's or rule's pixel more */
+    clip_top = ed->scroll_y + px_twips( y0 - page_y - 2 ) - 30;
+    clip_bottom = ed->scroll_y + px_twips( y1 - page_y + 3 ) + 30;
     for ( pi = lay_para_at( ed->lay, clip_top ); pi < ed->story->count; pi++ ) {
         lay_para_box( ed->lay, pi, &top, &height, &block_top, &block_h );
         if ( block_top > clip_bottom ) {
@@ -680,8 +775,8 @@ static void page_paint( int pane, int x0, int y0, int x1, int y1 )
             if ( !lay_line( ed->lay, pi, li, &info ) || info.y + info.height < clip_top || info.y > clip_bottom ) {
                 continue;
             }
-            pc.top = page_y + view_px( info.y - ed->scroll_y );
-            pc.height = view_px( info.y + info.height - ed->scroll_y ) - view_px( info.y - ed->scroll_y );
+            pc.top = row_px( ed, info.y );
+            pc.height = row_px( ed, info.y + info.height ) - pc.top;
             pc.base = pc.top + view_px( info.base );
             /* a dotted line across where a page starts */
             while ( page + 1 < pages && (lay_page( ed->lay, page + 1 )->para < pi ||
@@ -709,7 +804,7 @@ static void page_paint( int pane, int x0, int y0, int x1, int y1 )
         para_borders( ed, pi );
         if ( lay_row_rules( ed->lay, pi, &top, &height, edges, &count ) && top != rule_top ) {
             rule_top = top;
-            ypix = page_y + view_px( top - ed->scroll_y );
+            ypix = row_px( ed, top );
             for ( index = 0; index <= count; index++ ) {
                 gfx_vline( page_x + PAD_X + view_px( edges[index] - ed->scroll_x ), ypix, view_px( height ) + 1,
                            pal.px_ink );
@@ -732,10 +827,16 @@ static void page_damage( EDITOR *ed )
        nothing is left over for a later one */
     laid = lay_changed( ed->lay, &laid_top, &laid_bottom );
     if ( seen.doc != cur_doc || seen.ed != ed || seen.story != ed->story || seen.scroll_x != ed->scroll_x ||
-         seen.scroll_y != ed->scroll_y || seen.zoom != set.zoom || seen.marks != set.show_marks ||
-         seen.x != page_x || seen.y != page_y || seen.w != page_w || seen.h != page_h ) {
+         seen.zoom != set.zoom || seen.marks != set.show_marks || seen.x != page_x || seen.y != page_y ||
+         seen.w != page_w || seen.h != page_h ) {
         whole = 1;
-    } else if ( seen.serial != ed->doc->serial || laid ) {
+    } else if ( seen.scroll_y != ed->scroll_y ) {
+        /* scrolled: the rows drawn move with the story, and what came
+           into view is painted (pane_scroll paints all of the pane when
+           the rows cannot be moved) */
+        pane_scroll( PANE_PAGE, (int)(story_px( seen.scroll_y ) - story_px( ed->scroll_y )) );
+    }
+    if ( !whole && (seen.serial != ed->doc->serial || laid) ) {
         y0 = seen.block_top < block_top ? seen.block_top : block_top;
         y1 = seen.block_bottom > block_top + block_h ? seen.block_bottom : block_top + block_h;
         if ( laid && laid_top < y0 ) {
@@ -747,8 +848,7 @@ static void page_damage( EDITOR *ed )
         if ( seen.height != lay_height( ed->lay ) ) {
             y1 = ed->scroll_y + ed->view_h;     /* everything below it moved */
         }
-        pane_damage( PANE_PAGE, page_x, page_y + view_px( y0 - ed->scroll_y ) - 2, page_x + page_w - 1,
-                     page_y + view_px( y1 - ed->scroll_y ) + 2 );
+        pane_damage( PANE_PAGE, page_x, row_px( ed, y0 ) - 2, page_x + page_w - 1, row_px( ed, y1 ) + 2 );
     }
     /* in the same turn as a change, too: a key that types and one that
        selects can be read before one paint */
@@ -774,8 +874,7 @@ static void page_damage( EDITOR *ed )
                     y1 = y + high;
                 }
             }
-            pane_damage( PANE_PAGE, page_x, page_y + view_px( y0 - ed->scroll_y ) - 1, page_x + page_w - 1,
-                         page_y + view_px( y1 - ed->scroll_y ) + 1 );
+            pane_damage( PANE_PAGE, page_x, row_px( ed, y0 ) - 1, page_x + page_w - 1, row_px( ed, y1 ) + 1 );
         }
     }
     if ( whole ) {
@@ -1182,7 +1281,7 @@ void view_draw( void )
         scr_cursor( 0, 0, CUR_HIDE );
         lay_caret( ed->lay, ed->caret, &x, &y, &height );
         cx = page_x + PAD_X + view_px( x - ed->scroll_x );
-        cy = page_y + view_px( y - ed->scroll_y );
+        cy = row_px( ed, y );
         if ( !ed_has_sel( ed ) && cy >= page_y && cy + view_px( height ) <= page_y + page_h && cx >= page_x &&
              cx < page_x + page_w ) {
             caret_at( cx, cy, view_px( height ) );
@@ -1232,7 +1331,10 @@ static void mouse_point( EDITOR *ed, int *x, int *y )
 {
     if ( gfx_on ) {
         *x = ed->scroll_x + px_twips( mouse.x - page_x - PAD_X );
-        *y = ed->scroll_y + px_twips( mouse.y - page_y );
+        /* the line drawn under the mouse: row_px backwards.  A line is
+           drawn from the row its top is on, so the row's last place
+           (the place before the next row's first) is in that line */
+        *y = story_twips( mouse.y - page_y + story_px( ed->scroll_y ) + 1 ) - 1;
     } else {
         *x = ed->scroll_x + (int)(mouse.col - SEL_BAR) * GRID_W + GRID_W / 2;
         *y = ed->scroll_y + (int)(mouse.row - plan.doc_top) * GRID_H + GRID_H / 2;

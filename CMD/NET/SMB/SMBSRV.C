@@ -43,6 +43,22 @@ static int slen( const char *s ) { int n = 0; while ( s[n] ) n++; return n; }
 #define CAP_LARGE_READX  0x4000UL
 #define CAP_LARGE_WRITEX 0x8000UL
 
+/* What every search kept open has, a SEARCH slot and a TRANS2 search
+   alike.  srch_stop, srch_pick, srch_number and srch_set serve both
+   tables */
+typedef struct {
+    void          *it;          /* the iterator, while the directory may give more */
+    int            at;          /* matches it has given */
+    int            live;        /* the client may go on with the search */
+    unsigned int   gen;         /* the search's number, 1..65535: a SEARCH
+                                   key's bytes 15-16, a TRANS2 search's SID */
+    unsigned long  used;        /* when last asked */
+    char           dir[300];
+    uint8_t        pat[11];     /* FCB form */
+    int            all;
+    unsigned int   sattr;
+} srv_srch;
+
 /* A SEARCH (0x81) slot.  THE SEARCH KEPT OPEN (below) keeps the back
    end's iterator between requests.  A DOS redirector also resumes from
    inside its last answer (WfW's does, coming back from a directory that
@@ -56,20 +72,29 @@ static int slen( const char *s ) { int n = 0; while ( s[n] ) n++; return n; }
    whose slot has been taken since gets "no more files", not the names of
    another directory (2026-12-14) */
 typedef struct {
-    void          *it;          /* the iterator, while the directory may give more */
-    int            at;          /* matches it has given */
-    int            live;        /* the client may resume the search */
+    srv_srch       h;
     int            ended;       /* the directory ran out */
-    unsigned int   gen;         /* the search's number, 1..65535: key bytes 15-16 */
-    unsigned long  used;        /* when last asked */
-    char           dir[300];
-    uint8_t        pat[11];     /* FCB form */
-    int            all;
-    unsigned int   sattr;
     int            base;        /* matches given before last[]'s first */
     int            kept;        /* entries in last[], from the last answer on */
     uint8_t        last[SEARCH_KEEP * SEARCH_ENTRY];
 } srv_slot;
+
+/* A TRANS2 search (FIND_FIRST2), found again by its SID.  A client may
+   open one inside another that has not ended - a tree walk lists a
+   directory an answer named before it asks for the next answer - so
+   there is a table of them, as of SEARCH slots.  Until 2026-12-14 there
+   was one: FIND_FIRST2 always answered SID 1 and ended the search before
+   it, and FIND_NEXT2 went on with whatever search was open, so the outer
+   listing went on with the inner directory's names.  A search ends at its
+   end, at FIND_CLOSE2, on "close after this request", or when a new one
+   needs its place and it is the one asked least recently; a SID that
+   names no search any more is answered "invalid handle" */
+typedef struct {
+    srv_srch       h;
+    int            sent;        /* matches the client has been given */
+    int            hold;        /* held is an entry read but not yet sent */
+    srv_dirent     held;
+} srv_find;
 
 typedef struct {
     smb_send_fn    send;
@@ -81,30 +106,20 @@ typedef struct {
     struct { int used; int vh; uint32_t pos; } fid[SRV_FIDS];
     int            lm;                  /* a LAN Manager dialect was chosen */
     int            cli_max;             /* the client's MaxBufferSize */
-    /* the one search FIND_NEXT2 continues: its directory, pattern
-       (11-byte FCB form, or all), search attributes and how many
-       matching entries have gone */
-    char           sdir[300];
-    uint8_t        spat[11];
-    int            sall;
-    unsigned int   sattr;
-    int            ssent;
     /* THE SEARCH KEPT OPEN (2026-12-14).  Each continued listing opened
        the directory again and stepped over the matches already given -
        N*N/(2k) entries read for N in pieces of k, and the wrong ones when
        the client had deleted or added names in between (a DOS client
        deleting as it lists skipped some).  Now the back end's iterator
-       stays open: sit, with sat matches given through it and the entry
-       read that did not fit the last answer held in sheld.  A resume at
-       any other place opens and skips as before.  The SEARCH slots are
-       q[] (srv_slot, above) */
-    void          *sit;
-    int            sat;
-    int            shold;
-    srv_dirent     sheld;
+       stays open between requests, with the entry read that did not fit
+       the last answer held: in each TRANS2 search (f[], srv_find) and
+       each SEARCH slot (q[], srv_slot).  A resume at any other place
+       opens and skips as before */
+    srv_find       f[SRV_FINDS];
+    unsigned int   fgen;                /* the last TRANS2 search's SID */
     srv_slot       q[SEARCH_SLOTS];
     unsigned int   qgen;                /* the last SEARCH's number */
-    unsigned long  qclock;              /* SEARCH requests so far */
+    unsigned long  qclock;              /* TRANS2 and SEARCH requests so far */
     uint8_t        in[SRV_IN];
     uint8_t        out[SRV_OUT];
     int            inlen;
@@ -344,10 +359,6 @@ static int match_entry( const uint8_t *pat, int all, unsigned int sattr, const s
     for ( i = 0; i < 11; i++ ) if ( pat[i] != '?' && pat[i] != fcb[i] ) return 0;
     return 1;
 }
-static int srch_match( srv_conn *c, const srv_dirent *de )
-{
-    return match_entry( c->spat, c->sall, c->sattr, de );
-}
 
 /* ---- the per-command handlers ---- */
 
@@ -429,26 +440,83 @@ static int fid_index( srv_conn *c, unsigned int fid )
     return (int)fid - 1;
 }
 
-/* end the TRANS2 search kept open, and what it held */
-static void search_close( srv_conn *c )
+/* close a search's iterator; the search may go on (the directory is
+   opened again when it does) */
+static void srch_stop( srv_conn *c, srv_srch *h )
 {
-    if ( c->sit != (void *)0 ) c->fs->vfindclose( c->fsctx, c->sit );
-    c->sit = (void *)0;
-    c->shold = 0;
+    if ( h->it != (void *)0 ) c->fs->vfindclose( c->fsctx, h->it );
+    h->it = (void *)0;
 }
 
-/* close a SEARCH slot's iterator; the search may go on from what it kept */
-static void slot_stop( srv_conn *c, int slot )
+/* the search 'i' of a table of 'n' that are 'size' bytes apart, each
+   beginning with its srv_srch (srv_slot, srv_find) */
+static srv_srch *srch_at( srv_srch *first, int i, unsigned int size )
 {
-    if ( c->q[slot].it != (void *)0 ) c->fs->vfindclose( c->fsctx, c->q[slot].it );
-    c->q[slot].it = (void *)0;
+    return (srv_srch *)( (uint8_t *)first + (unsigned int)i * size );
+}
+
+/* the place for a new search in such a table: a free one, else the one
+   asked least recently */
+static int srch_pick( srv_srch *first, int n, unsigned int size )
+{
+    int i, pick = 0;
+    for ( i = 0; i < n; i++ ) {
+        if ( !srch_at( first, i, size )->live ) return i;
+        if ( srch_at( first, i, size )->used < srch_at( first, pick, size )->used ) pick = i;
+    }
+    return pick;
+}
+
+/* the number for a new search in such a table: the one after '*last',
+   1..65535, that no live search of the table has.  The new search's
+   place is free already, so at most n - 1 numbers are taken */
+static unsigned int srch_number( unsigned int *last, srv_srch *first, int n, unsigned int size )
+{
+    int i, taken;
+    do {
+        *last = *last % 0xFFFFu + 1;
+        taken = 0;
+        for ( i = 0; i < n; i++ ) {
+            if ( srch_at( first, i, size )->live && srch_at( first, i, size )->gen == *last ) taken = 1;
+        }
+    } while ( taken );
+    return *last;
+}
+
+/* a new search's directory, pattern and attributes from the client's
+   "dir\pattern" (299 characters at most: getz's cap) */
+static void srch_set( srv_srch *h, const char *spec, unsigned int sattr )
+{
+    int i, cut = -1;
+    for ( i = 0; spec[i]; i++ ) if ( spec[i] == '\\' || spec[i] == '/' ) cut = i;
+    if ( cut <= 0 ) { h->dir[0] = '\\'; h->dir[1] = 0; }
+    else { for ( i = 0; i < cut; i++ ) h->dir[i] = spec[i]; h->dir[i] = 0; }
+    memset( h->pat, '?', sizeof( h->pat ) );     /* what a SEARCH key shows of "*" */
+    h->all = pat_fcb( spec + cut + 1, h->pat );
+    h->sattr = sattr;
+}
+
+/* end a TRANS2 search: its iterator, the entry it held, its SID */
+static void find_close( srv_conn *c, srv_find *f )
+{
+    srch_stop( c, &f->h );
+    f->hold = 0;
+    f->h.live = 0;
+}
+
+/* the TRANS2 search a SID names, or NULL when none does */
+static srv_find *find_by_sid( srv_conn *c, unsigned int sid )
+{
+    int i;
+    for ( i = 0; i < SRV_FINDS; i++ ) if ( c->f[i].h.live && c->f[i].h.gen == sid ) return &c->f[i];
+    return (srv_find *)0;
 }
 
 /* end a SEARCH slot's search: no key of it is taken any more */
 static void slot_close( srv_conn *c, int slot )
 {
-    slot_stop( c, slot );
-    c->q[slot].live = 0;
+    srch_stop( c, &c->q[slot].h );
+    c->q[slot].h.live = 0;
     c->q[slot].kept = 0;
 }
 
@@ -465,23 +533,12 @@ static void slot_drop( srv_slot *s, int from )
     s->base += from;
 }
 
-/* the slot for a new search: a free one, else the one asked least recently */
-static int slot_pick( srv_conn *c )
-{
-    int i, pick = 0;
-    for ( i = 0; i < SEARCH_SLOTS; i++ ) {
-        if ( !c->q[i].live ) return i;
-        if ( c->q[i].used < c->q[pick].used ) pick = i;
-    }
-    return pick;
-}
-
 /* close what the client left open */
 static void close_all( srv_conn *c )
 {
     int i;
     for ( i = 0; i < SRV_FIDS; i++ ) if ( c->fid[i].used ) { c->fs->vclose( c->fsctx, c->fid[i].vh ); c->fid[i].used = 0; }
-    search_close( c );
+    for ( i = 0; i < SRV_FINDS; i++ ) find_close( c, &c->f[i] );
     for ( i = 0; i < SEARCH_SLOTS; i++ ) slot_close( c, i );
 }
 
@@ -666,64 +723,66 @@ static int level_fixed( int level )
 
 /* the search's next entry into *de: the one held back, or the iterator's.
    0 when the directory has run out */
-static int next_entry( srv_conn *c, srv_dirent **de, srv_dirent *buf )
+static int next_entry( srv_conn *c, srv_find *f, srv_dirent **de, srv_dirent *buf )
 {
-    if ( c->shold ) {
-        c->shold = 0;
-        *de = &c->sheld;
+    if ( f->hold ) {
+        f->hold = 0;
+        *de = &f->held;
         return 1;
     }
     *de = buf;
-    return c->fs->vfindnext( c->fsctx, c->sit, buf );
+    return c->fs->vfindnext( c->fsctx, f->h.it, buf );
 }
 
 /* keep an entry read but not sent for the search's next answer */
-static void hold_entry( srv_conn *c, const srv_dirent *de )
+static void hold_entry( srv_find *f, const srv_dirent *de )
 {
-    if ( de != &c->sheld ) memcpy( &c->sheld, de, sizeof( c->sheld ) );
-    c->shold = 1;
+    if ( de != &f->held ) memcpy( &f->held, de, sizeof( f->held ) );
+    f->hold = 1;
 }
 
-/* list the search's directory into 'data' from its c->ssent'th match on:
+/* list the search's directory into 'data' from its f->sent'th match on:
    at most 'maxcount' entries and 'cap' bytes, at info level 1 (with the
    resume key when 'keys'), 0x101, 0x102 or 0x104.  Returns the byte
    length; *cnt is the count (-1 when the directory is not there), *eos 1
    when the directory ran out, *lastname the last entry's name offset.
-   The search kept open goes on when it stands at c->ssent; otherwise the
-   directory is opened again and that many matches are stepped over. */
-static int build_listing( srv_conn *c, int level, int keys, uint8_t *data, int cap,
+   The search's iterator goes on when it stands at f->sent; otherwise the
+   directory is opened again and that many matches are stepped over.  The
+   caller ends the search at *eos. */
+static int build_listing( srv_conn *c, srv_find *f, int level, int keys, uint8_t *data, int cap,
                           int maxcount, int *cnt, int *eos, int *lastname )
 {
     int off = 0, count = 0, last = -1, skip = 0, fixed = level_fixed( level );
     srv_dirent buf, *de;
 
     *eos = 1; *lastname = 0;
-    if ( c->sit == (void *)0 || c->sat != c->ssent ) {
-        search_close( c );
-        c->sit = c->fs->vfindopen( c->fsctx, c->sdir );
-        if ( c->sit == (void *)0 ) { *cnt = -1; return 0; }
-        skip = c->ssent;
+    if ( f->h.it == (void *)0 || f->h.at != f->sent ) {
+        srch_stop( c, &f->h );
+        f->hold = 0;
+        f->h.it = c->fs->vfindopen( c->fsctx, f->h.dir );
+        if ( f->h.it == (void *)0 ) { *cnt = -1; return 0; }
+        skip = f->sent;
     }
-    while ( next_entry( c, &de, &buf ) ) {
+    while ( next_entry( c, f, &de, &buf ) ) {
         int namelen, entry, pad = 0, at;
         namelen = slen( de->name );
-        if ( !srch_match( c, de ) ) continue;
+        if ( !match_entry( f->h.pat, f->h.all, f->h.sattr, de ) ) continue;
         if ( level == 1 && namelen > 255 ) continue;     /* level 1 counts it in a byte;
                                                             before the skip, so a resume
                                                             counts the same entries */
         if ( skip > 0 ) { skip--; continue; }
-        if ( count >= maxcount ) { hold_entry( c, de ); *eos = 0; break; }
+        if ( count >= maxcount ) { hold_entry( f, de ); *eos = 0; break; }
         if ( level == 1 ) {
             entry = ( keys ? 27 : 23 ) + namelen + 1;
         } else {
             entry = fixed + namelen + 1;
             pad = ( -entry ) & 3;
         }
-        if ( off + entry + pad > cap ) { hold_entry( c, de ); *eos = 0; break; }
+        if ( off + entry + pad > cap ) { hold_entry( f, de ); *eos = 0; break; }
         at = off;
         if ( level == 1 ) {
             uint8_t *e = data + off;
-            if ( keys ) { put32( e, (uint32_t)( c->ssent + count + 1 ) ); e += 4; }        /* ResumeKey */
+            if ( keys ) { put32( e, (uint32_t)( f->sent + count + 1 ) ); e += 4; }         /* ResumeKey */
             put16( e + 0, de->dosdate );  put16( e + 2, de->dostime );   /* Creation */
             put16( e + 4, de->dosdate );  put16( e + 6, de->dostime );   /* LastAccess */
             put16( e + 8, de->dosdate );  put16( e + 10, de->dostime );  /* LastWrite */
@@ -755,10 +814,9 @@ static int build_listing( srv_conn *c, int level, int keys, uint8_t *data, int c
         off += entry + pad;
         count++;
     }
-    if ( *eos ) search_close( c );
     if ( level != 1 && last >= 0 ) put32( data + last, 0 );   /* the last entry: NextEntryOffset 0 */
-    c->ssent += count;
-    c->sat = c->ssent;
+    f->sent += count;
+    f->h.at = f->sent;
     *cnt = count;
     return off;
 }
@@ -790,25 +848,31 @@ static void do_trans2( srv_conn *c, const uint8_t *words, int wc, const uint8_t 
 
     if ( setup == 1 && pcnt >= 12 ) {             /* FIND_FIRST2 */
         char spec[300];
-        int i, cut = -1, cnt, eos, lastname, dlen, level = (int)get16( parm + 6 );
+        int cnt, eos, lastname, dlen, level = (int)get16( parm + 6 );
         int flags = (int)get16( parm + 4 ), want = (int)get16( parm + 2 );
         uint8_t rparm[10];
+        srv_find *f;
         if ( getz( parm + 12, pcnt - 12, spec, sizeof( spec ) ) < 0 ) { reply0( c, 0x32, 0xC0000033UL, tid, uid, pid, mid ); return; }
-        search_close( c );                        /* a new search: the old one ends */
-        for ( i = 0; spec[i]; i++ ) if ( spec[i] == '\\' || spec[i] == '/' ) cut = i;
-        if ( cut <= 0 ) { c->sdir[0] = '\\'; c->sdir[1] = 0; }
-        else { for ( i = 0; i < cut; i++ ) c->sdir[i] = spec[i]; c->sdir[i] = 0; }
         if ( level != 1 && level_fixed( level ) == 0 ) {   /* STATUS_INVALID_LEVEL */
             reply0( c, 0x32, 0xC0000148UL, tid, uid, pid, mid );
             return;
         }
-        c->sall = pat_fcb( spec + cut + 1, c->spat );
-        c->sattr = get16( parm + 0 );
-        c->ssent = 0;
+        /* a new search, with a SID no live search has: a free place, else
+           the one asked least recently, whose search ends */
+        f = &c->f[srch_pick( &c->f[0].h, SRV_FINDS, sizeof( srv_find ) )];
+        find_close( c, f );
+        srch_set( &f->h, spec, get16( parm + 0 ) );
+        f->h.gen = srch_number( &c->fgen, &c->f[0].h, SRV_FINDS, sizeof( srv_find ) );
+        f->h.live = 1;
+        f->h.used = ++c->qclock;
+        f->h.at = 0;
+        f->sent = 0;
         if ( want <= 0 ) want = 1;
         data = trans2_data( c, 10 );              /* built where the answer carries it */
-        dlen = build_listing( c, level, flags & 0x04, data, cap, want, &cnt, &eos, &lastname );
-        if ( flags & 0x01 ) search_close( c );    /* "close after this request" */
+        dlen = build_listing( c, f, level, flags & 0x04, data, cap, want, &cnt, &eos, &lastname );
+        /* it ends at its end, on "close after this request", and when the
+           answer gives the client no SID */
+        if ( eos || ( flags & 0x01 ) || cnt <= 0 ) find_close( c, f );
         if ( cnt < 0 ) { reply0( c, 0x32, 0xC000003AUL, tid, uid, pid, mid ); return; }
         if ( cnt == 0 && c->lm ) { reply0( c, 0x32, 0x80000006UL, tid, uid, pid, mid ); return; }   /* DOS: no more files */
         /* NOTHING MATCHED, in a directory that is there: STATUS_NO_SUCH_FILE,
@@ -818,7 +882,7 @@ static void do_trans2( srv_conn *c, const uint8_t *words, int wc, const uint8_t 
            "path not found" (3) for a missing name on Windows, and now says
            2 on both */
         if ( cnt == 0 ) { reply0( c, 0x32, 0xC000000FUL, tid, uid, pid, mid ); return; }
-        put16( rparm + 0, 1 );                    /* SID */
+        put16( rparm + 0, f->h.gen );             /* SID */
         put16( rparm + 2, (unsigned int)cnt );    /* SearchCount */
         put16( rparm + 4, (unsigned int)eos );    /* EndOfSearch */
         put16( rparm + 6, 0 );                    /* EaErrorOffset */
@@ -829,16 +893,21 @@ static void do_trans2( srv_conn *c, const uint8_t *words, int wc, const uint8_t 
         int flags = (int)get16( parm + 10 ), want = (int)get16( parm + 2 );
         uint32_t key = get32( parm + 6 );
         uint8_t rparm[8];
-        if ( c->sdir[0] == 0 ) { reply0( c, 0x32, 0x80000006UL, tid, uid, pid, mid ); return; }
+        srv_find *f = find_by_sid( c, get16( parm + 0 ) );
+        /* a SID that names no search - it ended, was closed, or its place
+           went to a newer one: "invalid handle" (to a LAN Manager client
+           ERRDOS/ERRbadfid), as Windows and Samba answer */
+        if ( f == (srv_find *)0 ) { reply0( c, 0x32, 0xC0000008UL, tid, uid, pid, mid ); return; }
         if ( level != 1 && level_fixed( level ) == 0 ) {
             reply0( c, 0x32, 0xC0000148UL, tid, uid, pid, mid );
             return;
         }
-        if ( !( flags & 0x08 ) && key != 0 && key < 0x8000UL ) c->ssent = (int)key;   /* resume after it */
+        if ( !( flags & 0x08 ) && key != 0 && key < 0x8000UL ) f->sent = (int)key;    /* resume after it */
         if ( want <= 0 ) want = 1;
+        f->h.used = ++c->qclock;
         data = trans2_data( c, 8 );
-        dlen = build_listing( c, level, flags & 0x04, data, cap, want, &cnt, &eos, &lastname );
-        if ( flags & 0x01 ) search_close( c );
+        dlen = build_listing( c, f, level, flags & 0x04, data, cap, want, &cnt, &eos, &lastname );
+        if ( eos || ( flags & 0x01 ) ) find_close( c, f );
         if ( cnt < 0 ) { reply0( c, 0x32, 0xC000003AUL, tid, uid, pid, mid ); return; }
         put16( rparm + 0, (unsigned int)cnt );    /* SearchCount */
         put16( rparm + 2, (unsigned int)eos );    /* EndOfSearch */
@@ -1117,33 +1186,26 @@ static void do_search( srv_conn *c, int cmd, const uint8_t *words, int wc,
     }
     if ( cmd == 0x84 ) {                             /* FCLOSE: the key's search ends */
         uint8_t w[2], b[3];
-        if ( keylen && key[1] < SEARCH_SLOTS && c->q[key[1]].live && get16( key + 15 ) == c->q[key[1]].gen ) slot_close( c, key[1] );
+        if ( keylen && key[1] < SEARCH_SLOTS && c->q[key[1]].h.live && get16( key + 15 ) == c->q[key[1]].h.gen ) slot_close( c, key[1] );
         put16( w, 0 ); b[0] = 0x05; b[1] = 0; b[2] = 0;
         reply( c, cmd, 0, tid, uid, pid, mid, w, 2, b, 3 );
         return;
     }
     if ( spec[0] ) {                                 /* a new search */
-        int cut = -1;
         if ( ( sattr & 0x08 ) != 0 ) { reply0( c, cmd, 0x80000006UL, tid, uid, pid, mid ); return; }  /* no label */
-        for ( i = 0; spec[i]; i++ ) if ( spec[i] == '\\' || spec[i] == '/' ) cut = i;
-        slot = slot_pick( c );
+        slot = srch_pick( &c->q[0].h, SEARCH_SLOTS, sizeof( srv_slot ) );
         slot_close( c, slot );                       /* the slot's old search */
         s = &c->q[slot];
-        if ( cut <= 0 ) { s->dir[0] = '\\'; s->dir[1] = 0; }
-        else { for ( i = 0; i < cut; i++ ) s->dir[i] = spec[i]; s->dir[i] = 0; }
-        memset( s->pat, '?', sizeof( s->pat ) );     /* what the keys show of "*" */
-        s->all = pat_fcb( spec + cut + 1, s->pat );
-        s->sattr = sattr;
-        c->qgen = c->qgen % 0xFFFFu + 1;
-        s->gen = c->qgen;
-        s->live = 1;
+        srch_set( &s->h, spec, sattr );
+        s->h.gen = srch_number( &c->qgen, &c->q[0].h, SEARCH_SLOTS, sizeof( srv_slot ) );
+        s->h.live = 1;
         s->ended = 0;
-        s->at = 0;
+        s->h.at = 0;
         s->base = 0;
         given = 0;
     } else if ( keylen ) {                           /* resume from the key */
         slot = key[1];
-        if ( slot >= SEARCH_SLOTS || !c->q[slot].live || get16( key + 15 ) != c->q[slot].gen ) {
+        if ( slot >= SEARCH_SLOTS || !c->q[slot].h.live || get16( key + 15 ) != c->q[slot].h.gen ) {
             reply0( c, cmd, 0x80000006UL, tid, uid, pid, mid );
             return;
         }
@@ -1153,7 +1215,7 @@ static void do_search( srv_conn *c, int cmd, const uint8_t *words, int wc,
         reply0( c, cmd, 0xC0000033UL, tid, uid, pid, mid );
         return;
     }
-    s->used = ++c->qclock;
+    s->h.used = ++c->qclock;
 
     /* as many as asked, as fit the client's buffer and ours, and as are kept */
     cap = ( c->cli_max - 48 ) / SEARCH_ENTRY;
@@ -1168,32 +1230,32 @@ static void do_search( srv_conn *c, int cmd, const uint8_t *words, int wc,
         slot_drop( s, given - s->base );
     } else {
         /* a key from further back: open again and step over its matches */
-        slot_stop( c, slot );
+        srch_stop( c, &s->h );
         s->ended = 0;
         s->base = given;
         s->kept = 0;
     }
-    if ( s->kept < maxcount && !s->ended && s->it == (void *)0 ) {
-        s->it = c->fs->vfindopen( c->fsctx, s->dir );
-        s->at = 0;
-        if ( s->it == (void *)0 ) { slot_close( c, slot ); reply0( c, cmd, 0xC000003AUL, tid, uid, pid, mid ); return; }
+    if ( s->kept < maxcount && !s->ended && s->h.it == (void *)0 ) {
+        s->h.it = c->fs->vfindopen( c->fsctx, s->h.dir );
+        s->h.at = 0;
+        if ( s->h.it == (void *)0 ) { slot_close( c, slot ); reply0( c, cmd, 0xC000003AUL, tid, uid, pid, mid ); return; }
     }
     while ( s->kept < maxcount && !s->ended ) {
         int len;
-        if ( !c->fs->vfindnext( c->fsctx, s->it, &de ) ) {
+        if ( !c->fs->vfindnext( c->fsctx, s->h.it, &de ) ) {
             s->ended = 1;                            /* the directory ran out */
-            slot_stop( c, slot );
+            srch_stop( c, &s->h );
             break;
         }
         len = slen( de.name );
-        if ( !match_entry( s->pat, s->all, s->sattr, &de ) || len > 12 ) continue;
-        if ( ++s->at <= s->base + s->kept ) continue;    /* given before */
+        if ( !match_entry( s->h.pat, s->h.all, s->h.sattr, &de ) || len > 12 ) continue;
+        if ( ++s->h.at <= s->base + s->kept ) continue;  /* given before */
         e = s->last + s->kept * SEARCH_ENTRY;
         memset( e, 0, SEARCH_ENTRY );
         e[1] = (uint8_t)slot;
-        memcpy( e + 2, s->pat, 11 );
-        put16( e + 13, (unsigned int)s->at );
-        put16( e + 15, s->gen );
+        memcpy( e + 2, s->h.pat, 11 );
+        put16( e + 13, (unsigned int)s->h.at );
+        put16( e + 15, s->h.gen );
         e[21] = (uint8_t)( de.attr & 0x37 );
         put16( e + 22, de.dostime );
         put16( e + 24, de.dosdate );
@@ -1304,10 +1366,14 @@ void smbsrv_serve( smb_send_fn send, smb_recv_fn recv, void *ioctx,
         case 0x05:     /* FLUSH: the back end writes through */
             reply0( c, cmd, 0, tid, uid, pid, mid );
             break;
-        case 0x34:     /* FIND_CLOSE2: the search kept open ends */
-            search_close( c );
+        case 0x34: {   /* FIND_CLOSE2: the search its SID names ends.  A SID
+                          that names none is answered "done" too, as
+                          before: a client that asked for the close at the
+                          end may close it again */
+            srv_find *f = ( wc >= 1 ) ? find_by_sid( c, get16( words ) ) : (srv_find *)0;
+            if ( f != (srv_find *)0 ) find_close( c, f );
             reply0( c, cmd, 0, tid, uid, pid, mid );
-            break;
+            break; }
         case 0x02: case 0x03: case 0x0F: do_core_open( c, cmd, words, wc, bytes, bc, tid, uid, pid, mid ); break;
         case 0x0A: do_core_read( c, words, wc, tid, uid, pid, mid ); break;
         case 0x0B: do_core_write( c, words, wc, bytes, bc, tid, uid, pid, mid ); break;

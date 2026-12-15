@@ -1,51 +1,42 @@
 /*
  * RTMEM.C - the memory and string calls every native program makes
  * (RT.H).  The copies and the fills are the processor's own string
- * instructions, four bytes a turn; ES = DS in a D32 program
- * (INC\D32CRT.INC) and in a Windows test host, and the direction flag
- * is clear.
+ * instructions, four bytes a turn: INC\BLKMOVE.H's, which the drivers
+ * use too.  ES = DS in a D32 program (INC\D32CRT.INC) and in a Windows
+ * test host; BLKMOVE.H clears the direction flag itself.
  */
 #include "rt.h"
-
-static void rep_stos( void *dst, uint32_t val, uint32_t len );
-#pragma aux rep_stos =  \
-    "mov  edx,ecx"      \
-    "shr  ecx,2"        \
-    "rep  stosd"        \
-    "mov  ecx,edx"      \
-    "and  ecx,3"        \
-    "rep  stosb"        \
-    parm [edi] [eax] [ecx] modify [ecx edx edi];
-
-static void rep_movs( void *dst, const void *src, uint32_t len );
-#pragma aux rep_movs =  \
-    "mov  edx,ecx"      \
-    "shr  ecx,2"        \
-    "rep  movsd"        \
-    "mov  ecx,edx"      \
-    "and  ecx,3"        \
-    "rep  movsb"        \
-    parm [edi] [esi] [ecx] modify [ecx edx esi edi];
+#include "..\..\INC\BLKMOVE.H"
 
 void mem_set( void *dst, int val, unsigned int len )
 {
-    rep_stos( dst, ((uint32_t)val & 0xFF) * 0x01010101UL, len );
+    blk_fill( dst, (unsigned int)val, len );
 }
 
-/* forward when the destination is below the source or the two do not
-   overlap; a destination inside the source is copied from the end */
+/* Forward when the destination is below the source or the two do not
+   overlap; a destination inside the source is copied from the end, the
+   odd bytes first and then a doubleword at a time - each doubleword is
+   read before the copy can write over it, the destination being above.
+   A byte at a time, opening a gap in EDIT's line table for one Enter
+   near the top of a long file was 120,000 turns of an eight-instruction
+   loop. */
 void mem_cpy( void *dst, const void *src, unsigned int len )
 {
     uint8_t *dcur = (uint8_t *)dst;
     const uint8_t *scur = (const uint8_t *)src;
 
     if ( dcur <= scur || dcur >= scur + len ) {
-        rep_movs( dst, src, len );
+        blk_copy( dst, src, len );
     } else {
         dcur += len;
         scur += len;
-        while ( len-- ) {
+        for ( ; len & 3; len-- ) {
             *--dcur = *--scur;
+        }
+        for ( ; len; len -= 4 ) {
+            dcur -= 4;
+            scur -= 4;
+            *(uint32_t *)dcur = *(const uint32_t *)scur;
         }
     }
 }

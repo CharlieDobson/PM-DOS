@@ -121,20 +121,24 @@ static void draw_vscroll( void )
     }
 }
 
+/* The line is written in one call and only what is left of the row is
+   filled: a fill of the whole row and then a call for every character
+   wrote each cell twice. */
 static void draw_line( int row, unsigned int line )
 {
-    int cols = view_cols(), len;
+    int cols = view_cols(), len = 0;
 
     scr_ch( row, 0, 0xB3, pal.frame );
-    scr_fill( row, 1, cols, ' ', pal.text );
-    if ( view.topic < 0 || line >= topics[view.topic].count ) {
-        return;
+    if ( view.topic >= 0 && line < topics[view.topic].count ) {
+        render( line );
+        len = rl.len < cols ? rl.len : cols;
+        if ( len > 0 ) {
+            scr_putattr( row, 1, (const char *)rl.ch, rl.attr, len );
+        } else {
+            len = 0;
+        }
     }
-    render( line );
-    len = rl.len < cols ? rl.len : cols;
-    for ( cols = 0; cols < len; cols++ ) {
-        scr_ch( row, 1 + cols, rl.ch[cols], rl.attr[cols] );
-    }
+    scr_fill( row, 1 + len, cols - len, ' ', pal.text );
 }
 
 void view_draw( void )

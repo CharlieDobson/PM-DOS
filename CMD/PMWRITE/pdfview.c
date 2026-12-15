@@ -384,7 +384,7 @@ static int jpeg_look( const uint8_t *data, uint32_t len, uint32_t *width, uint32
     return 0;
 }
 
-uint8_t *pdfview_jpeg( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height )
+uint8_t *pdfview_jpeg( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height, int *refused )
 {
     static IN *in;
     static int good;
@@ -393,11 +393,17 @@ uint8_t *pdfview_jpeg( const uint8_t *data, uint32_t len, uint32_t *width, uint3
     uint32_t wide, high;
     unsigned int row, col;
     uint8_t *line, *pix;
-    int comps, adobe, keep, ink;
+    int comps, adobe, keep, ink, why;
 
     *width = *height = 0;
+    if ( refused != NULL ) {
+        *refused = 0;
+    }
     if ( data == NULL || !jpeg_look( data, len, &wide, &high, &comps, &adobe ) ||
          wide > JPEG_SIDE || high > JPEG_SIDE || wide * high * 3 > JPEG_BYTES ) {
+        if ( refused != NULL ) {
+            *refused = 1;
+        }
         return NULL;
     }
     jpeg_out = (uint8_t *)try_alloc( wide * high * 3 );
@@ -408,11 +414,13 @@ uint8_t *pdfview_jpeg( const uint8_t *data, uint32_t len, uint32_t *width, uint3
     in = NULL;
     good = 0;
     pdf_trap = &jpeg_trap;
-    if ( rt_setjmp( &jpeg_trap ) == 0 ) {
+    why = rt_setjmp( &jpeg_trap );
+    if ( why == 0 ) {
         /* the decoder's memory is the page's pool: it is lent one */
         jpeg_pool = pool_new();
         doc.page_pool = jpeg_pool;
         in = flt_dct( in_mem( data, len ), NULL );
+        why = PE_DAMAGED;                       /* what a failure from here on is, but for a jump */
         if ( in != NULL && (uint32_t)dct_width == wide && (uint32_t)dct_height == high && dct_comps == comps ) {
             line = (uint8_t *)pool_big( jpeg_pool, wide * 4 );
             good = 1;
@@ -454,6 +462,9 @@ uint8_t *pdfview_jpeg( const uint8_t *data, uint32_t len, uint32_t *width, uint3
         jpeg_pool = NULL;
     }
     if ( !good ) {
+        if ( refused != NULL ) {
+            *refused = why == PE_DAMAGED;
+        }
         xfree( jpeg_out );
         jpeg_out = NULL;
         return NULL;

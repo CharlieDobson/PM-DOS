@@ -143,6 +143,7 @@ enum { FAMILY_PARA = 1, FAMILY_TEXT, FAMILY_TABLE, FAMILY_COLUMN, FAMILY_CELL, F
 
 #define MAX_OSTYLES     16384
 #define PARENT_DEPTH    32
+#define STYLE_HEADS     256     /* odt_style_find's chains, by a hash of the name */
 
 typedef struct {
     unsigned int name, parent, display, list, master; /* strings */
@@ -153,6 +154,7 @@ typedef struct {
     uint8_t      ruled;             /* a cell's: it has borders */
     uint8_t      has_width;
     uint16_t     page_number;       /* the page number it starts with, 0 for none */
+    uint16_t     next;              /* the next of its name's chain, as index + 1; 0 ends it */
     int          width, tbl_left;   /* a column's or table's width; a table's left margin */
     int          wd;                /* the document's style it became, -1 not yet */
     XCHP         chp;
@@ -233,6 +235,8 @@ typedef struct {
     unsigned int str_len, str_cap;
     OSTYLE      *style;
     unsigned int nstyle, style_cap;
+    uint16_t     style_head[STYLE_HEADS];   /* each chain's first and last, as */
+    uint16_t     style_tail[STYLE_HEADS];   /* index + 1; 0 for an empty chain */
     OLIST       *list;
     unsigned int nlist, list_cap;
     OFONT       *font;
@@ -879,7 +883,7 @@ static void odt_para_props( ODT *ctx, const XML *xml, XPAP *pap )
         }
     }
     for ( index = 0; index < 4; index++ ) {
-        val = xml_attr( xml, NS_FO, sides[index] );
+        val = xml_attr_n( xml, NS_FO, sides[index], str_len( sides[index] ) );
         if ( val != NULL ) {
             pap->flag_set |= bits[index];
             pap->flags = (uint16_t)(odt_line( val ) ? pap->flags | bits[index] : pap->flags & ~bits[index]);
@@ -956,6 +960,38 @@ static void odt_style_tabs( ODT *ctx, OSTYLE *style, const WTAB *tabs, int count
     style->pap.ntabs = (uint8_t)count;
 }
 
+/* STYLES BY NAME.  Every span and paragraph of the text names its
+ * style, and a file has hundreds, so they are found through chains by
+ * a hash of the name.  A chain is kept in the order the styles were
+ * read, which is the order odt_style_find took them in when it walked
+ * them all: of two of one name the first read is still the one found. */
+static unsigned int odt_name_hash( const char *name )
+{
+    unsigned int hash = 0;
+
+    while ( *name ) {
+        hash = hash * 31 + (uint8_t)*name++;
+    }
+    return hash & (STYLE_HEADS - 1);
+}
+
+static void odt_style_link( ODT *ctx, unsigned int index )
+{
+    unsigned int hash;
+
+    if ( ctx->style[index].name == 0 ) {
+        return;                         /* "": no lookup finds it */
+    }
+    hash = odt_name_hash( STR( ctx, ctx->style[index].name ) );
+    ctx->style[index].next = 0;
+    if ( ctx->style_tail[hash] ) {
+        ctx->style[ctx->style_tail[hash] - 1].next = (uint16_t)(index + 1);
+    } else {
+        ctx->style_head[hash] = (uint16_t)(index + 1);
+    }
+    ctx->style_tail[hash] = (uint16_t)(index + 1);
+}
+
 /* a <style:style> or <style:default-style>, kept */
 static void odt_style_read( ODT *ctx, XML *xml, int scope, int is_default )
 {
@@ -982,6 +1018,7 @@ static void odt_style_read( ODT *ctx, XML *xml, int scope, int is_default )
     ctx->nstyle++;
     /* the strings may move as they are added; the style does not */
     style->name = odt_str( ctx, xml_attr( xml, NS_STYLE, "name" ) );
+    odt_style_link( ctx, ctx->nstyle - 1 );
     style->parent = odt_str( ctx, xml_attr( xml, NS_STYLE, "parent-style-name" ) );
     style->display = odt_str( ctx, xml_attr( xml, NS_STYLE, "display-name" ) );
     style->list = odt_str( ctx, xml_attr( xml, NS_STYLE, "list-style-name" ) );
@@ -1049,19 +1086,22 @@ static void odt_styles_free( ODT *ctx )
     xfree( ctx->style );
     ctx->style = NULL;
     ctx->nstyle = 0;
+    mem_set( ctx->style_head, 0, sizeof( ctx->style_head ) );
+    mem_set( ctx->style_tail, 0, sizeof( ctx->style_tail ) );
 }
 
 /* a style by family and name: one of the part's own first, then a
    common one.  -1 for none. */
 static int odt_style_find( const ODT *ctx, int family, const char *name, int scope )
 {
-    unsigned int index;
+    unsigned int index, at;
     int common = -1;
 
     if ( name == NULL || name[0] == 0 ) {
         return -1;
     }
-    for ( index = 0; index < ctx->nstyle; index++ ) {
+    for ( at = ctx->style_head[odt_name_hash( name )]; at != 0; at = ctx->style[index].next ) {
+        index = at - 1;
         if ( ctx->style[index].family != family || ctx->style[index].is_default ||
              str_cmp( STR( ctx, ctx->style[index].name ), name ) != 0 ) {
             continue;
@@ -1779,12 +1819,14 @@ static uint8_t *odt_base64( const uint8_t *text, unsigned int len, uint32_t *out
     return out;
 }
 
-/* a picture's bytes become an object in the line */
-static void odt_image_put( ODT *ctx, const uint8_t *data, uint32_t len )
+/* a picture's bytes become an object in the line: "data" becomes the
+   document's, or is freed */
+static void odt_image_put( ODT *ctx, uint8_t *data, uint32_t len )
 {
     int kind, obj;
 
     if ( data == NULL || len == 0 ) {
+        xfree( data );
         ctx->doc->lost |= LOST_IMAGES;
         return;
     }
@@ -1792,8 +1834,8 @@ static void odt_image_put( ODT *ctx, const uint8_t *data, uint32_t len )
     if ( kind == IMG_UNKNOWN ) {
         ctx->doc->lost |= LOST_IMAGES;
     }
-    obj = wd_image_new( ctx->doc, data, len, kind, odt_clamp( ctx->frame_cx, 0, 0x7FFFFFL ),
-                        odt_clamp( ctx->frame_cy, 0, 0x7FFFFFL ) );
+    obj = wd_image_take( ctx->doc, data, len, kind, odt_clamp( ctx->frame_cx, 0, 0x7FFFFFL ),
+                         odt_clamp( ctx->frame_cy, 0, 0x7FFFFFL ) );
     if ( obj >= 0 ) {
         odt_chp_now( ctx );
         wb_object( &ctx->wb, obj );
@@ -1821,7 +1863,6 @@ static void odt_image( ODT *ctx, XML *xml )
         }
         data = ctx->zip != NULL ? odt_part( ctx, href, &len ) : NULL;
         odt_image_put( ctx, data, data != NULL ? len : 0 );
-        xfree( data );
         return;
     }
     /* in a one-file document the picture is inside the element */
@@ -1832,7 +1873,6 @@ static void odt_image( ODT *ctx, XML *xml )
                 ctx->nomem = 1;
             }
             odt_image_put( ctx, data, data != NULL ? len : 0 );
-            xfree( data );
         }
     }
 }
@@ -2692,7 +2732,10 @@ static int odt_load( const uint8_t *data, uint32_t len, WDOC *doc )
 typedef struct {
     const WPARA *para;          /* a paragraph that looks so */
     uint8_t key;                /* PK_* */
+    unsigned int next;          /* the next of its hash's chain, as index + 1; 0 ends it */
 } WPSTYLE;
+
+#define PSTYLE_HEADS    64      /* odtw_pstyle's chains, by odtw_hash */
 
 typedef struct {
     uint8_t kind[LIST_LEVELS];  /* LIST_*, 0xFF for a level nothing has used */
@@ -2708,6 +2751,8 @@ typedef struct {
     const char  *prefix;        /* "" in content.xml, "M" in styles.xml: its styles' names */
     WPSTYLE     *pstyle;
     unsigned int npstyle, pstyle_cap;
+    unsigned int pstyle_head[PSTYLE_HEADS];     /* each chain's first and last, */
+    unsigned int pstyle_tail[PSTYLE_HEADS];     /* as index + 1; 0 for none */
     WLIST       *list;
     unsigned int nlist, list_cap; /* lists met so far in this pass; made in the first */
     unsigned int cur_list;      /* the list open, or the one before: its number, 0 for none */
@@ -3041,10 +3086,26 @@ static int odtw_same( const PAP *one, const PAP *two )
            (one->ntabs == 0 || mem_cmp( one->tabs, two->tabs, one->ntabs * sizeof( WTAB ) ) == 0);
 }
 
+/* a number from what odtw_same compares (not all of it), and the key:
+   two paragraphs one style serves have the same number */
+static unsigned int odtw_hash( const PAP *pap, int key )
+{
+    uint32_t hash;
+
+    hash = pap->align + pap->style * 3u + (pap->flags & PF_GIVEN) * 7u + (uint32_t)pap->left * 5u +
+           (uint32_t)pap->right * 11u + (uint32_t)pap->first * 13u + pap->before * 17u + pap->after * 19u +
+           pap->line * 23u + pap->line_rule * 29u + (pap->list != LIST_NONE) * 31u + pap->ntabs * 37u +
+           (uint32_t)key * 41u;
+    return (unsigned int)(hash ^ (hash >> 6) ^ (hash >> 12)) & (PSTYLE_HEADS - 1);
+}
+
 /*
  * The automatic style a paragraph is written with: its number, or -1
  * when its own style says all there is to say.  The first time through
- * the text the styles are made; the second they are found again.
+ * the text the styles are made; the second they are found again.  The
+ * styles that could serve are found by odtw_hash, each chain in the
+ * order the styles were made, so the one found is the first that
+ * serves, as a walk of them all would find.
  */
 static int odtw_pstyle( ODTW *w, const WPARA *para, int key )
 {
@@ -3052,7 +3113,7 @@ static int odtw_pstyle( ODTW *w, const WPARA *para, int key )
     const WSTYLE *style = &doc->style[para->pap.style < doc->nstyle ? para->pap.style : 0];
     WPSTYLE *fresh;
     PAP look;
-    unsigned int index, want;
+    unsigned int index, want, at, hash;
 
     look = style->pap;
     look.style = para->pap.style;
@@ -3061,7 +3122,9 @@ static int odtw_pstyle( ODTW *w, const WPARA *para, int key )
     if ( key == 0 && para->pap.list == LIST_NONE && odtw_same( &para->pap, &look ) ) {
         return -1;
     }
-    for ( index = 0; index < w->npstyle; index++ ) {
+    hash = odtw_hash( &para->pap, key );
+    for ( at = w->pstyle_head[hash]; at != 0; at = w->pstyle[index].next ) {
+        index = at - 1;
         if ( w->pstyle[index].key == key && odtw_same( &w->pstyle[index].para->pap, &para->pap ) ) {
             return (int)index;
         }
@@ -3078,6 +3141,13 @@ static int odtw_pstyle( ODTW *w, const WPARA *para, int key )
     }
     w->pstyle[w->npstyle].para = para;
     w->pstyle[w->npstyle].key = (uint8_t)key;
+    w->pstyle[w->npstyle].next = 0;
+    if ( w->pstyle_tail[hash] ) {
+        w->pstyle[w->pstyle_tail[hash] - 1].next = w->npstyle + 1;
+    } else {
+        w->pstyle_head[hash] = w->npstyle + 1;
+    }
+    w->pstyle_tail[hash] = w->npstyle + 1;
     return (int)w->npstyle++;
 }
 
@@ -3193,6 +3263,9 @@ static void odtw_run_text( ODTW *w, const uint16_t *text, unsigned int len )
     };
     unsigned int pos = 0, from, count;
 
+    if ( w->to == w->scrap ) {
+        return;                         /* the first time through: nothing here is kept */
+    }
     while ( pos < len ) {
         from = pos;
         while ( pos < len && text[pos] != ' ' && text[pos] != WCH_TAB && text[pos] != WCH_LINE &&
@@ -3624,6 +3697,8 @@ static void odtw_twice_begin( ODTW *w, const char *prefix, int content )
     w->prefix = prefix;
     w->content = content;
     w->npstyle = w->nlist = w->cur_list = w->ntable = w->nnote = 0;
+    mem_set( w->pstyle_head, 0, sizeof( w->pstyle_head ) );
+    mem_set( w->pstyle_tail, 0, sizeof( w->pstyle_tail ) );
     w->ldepth = 0;
     w->first_left = content;
     w->to = w->scrap;
@@ -3804,9 +3879,8 @@ static void odtw_media( ODTW *w, unsigned int obj )
 {
     char name[48];
     const WOBJ *image = &w->doc->obj[obj];
-    OUT *bmp;
     uint8_t *data;
-    uint32_t len, head, colors, bits;
+    uint32_t len;
     int packed = image->fmt == IMG_PNG || image->fmt == IMG_JPEG || image->fmt == IMG_GIF;
 
     sfmt( name, sizeof( name ), "Pictures/img%u.%s", obj + 1, odtw_ext( image->fmt ) );
@@ -3816,28 +3890,11 @@ static void odtw_media( ODTW *w, unsigned int obj )
         }
         return;
     }
-    head = LE32( image->data );
-    bits = LE16( image->data + 14 );
-    colors = LE32( image->data + 32 );
-    if ( colors == 0 && bits <= 8 ) {
-        colors = 1UL << bits;
-    }
-    if ( head > image->len || colors > 256 ) {
-        head = 40;
-        colors = 0;
-    }
-    bits = 14 + head + colors * 4 + (head == 40 && LE32( image->data + 16 ) == 3 ? 12 : 0);
-    bmp = out_mem();
-    out_put( bmp, "BM", 2 );
-    out_le32( bmp, image->len + 14 );
-    out_le32( bmp, 0 );
-    out_le32( bmp, bits );
-    out_put( bmp, image->data, image->len );
-    data = out_data( bmp, &len );
-    if ( out_error( bmp ) || !zipw_add( w->zipw, name, data, len, 0 ) ) {
+    data = wd_dib_file( image, &len );
+    if ( data == NULL || !zipw_add( w->zipw, name, data, len, 0 ) ) {
         w->failed = 1;
     }
-    out_close( bmp );
+    xfree( data );
 }
 
 static int odt_save( WDOC *doc, OUT *out, int variant )

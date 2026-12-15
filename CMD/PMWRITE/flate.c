@@ -1143,7 +1143,9 @@ static uint8_t *defl_all( const uint8_t *src, uint32_t len, uint32_t *out_len, i
     if ( defl == NULL ) {
         return NULL;
     }
-    mem_set( defl, 0, work );
+    /* prev[] and the symbols are always written before they are read:
+       only the counts and the hash heads need to start at 0 */
+    mem_set( defl, 0, sizeof( DEFL ) + HASH_SIZE * sizeof( uint32_t ) );
     defl->head = (uint32_t *)(defl + 1);
     defl->prev = (uint16_t *)(defl->head + HASH_SIZE);
     defl->sym_dist = defl->prev + WSIZE;

@@ -20,6 +20,21 @@ void *xalloc( unsigned int size )
     return ptr;
 }
 
+/* vec_grow that does not come back empty, the way xalloc does not */
+void *vec_xgrow( void *vec, unsigned int used, unsigned int *cap, unsigned int item_size,
+                 unsigned int step )
+{
+    void *fresh;
+
+    while ( (fresh = vec_grow( vec, used, cap, item_size, step )) == NULL ) {
+        if ( !mem_reclaim() ) {
+            out_of_memory();
+            sys_exit( 8 );
+        }
+    }
+    return fresh;
+}
+
 void *xzalloc( unsigned int size )
 {
     void *ptr = xalloc( size );

@@ -60,6 +60,11 @@ void        *try_alloc( unsigned int size );  /* NULL when out of memory */
 void         xfree( void *ptr );
 void        *try_realloc( void *ptr, unsigned int size ); /* NULL, and ptr kept, if there is no room */
 unsigned int mem_size( void *ptr );           /* what a block can hold */
+/* A full array of "*cap" items made bigger, by half again and by
+   "step" at the least, the first "used" items kept: the new block, or
+   NULL with the old one as it was.  *cap is the new capacity. */
+void        *vec_grow( void *vec, unsigned int used, unsigned int *cap,
+                       unsigned int item_size, unsigned int step );
 unsigned int heap_in_use( void );             /* bytes handed out and not given back */
 /* What the heap asks DOS for when it has run out (a request larger
    than that is asked for as it is), and the least a free block must
@@ -70,6 +75,8 @@ void         heap_setup( unsigned int chunk, unsigned int min_split );
 /* rtalloc.obj */
 void        *xalloc( unsigned int size );     /* never returns NULL (exits instead) */
 void        *xzalloc( unsigned int size );    /* xalloc + zero fill */
+void        *vec_xgrow( void *vec, unsigned int used, unsigned int *cap,
+                        unsigned int item_size, unsigned int step );   /* never NULL */
 char        *str_dup( const char *str );      /* xalloc'd */
 /* "C:\" + "X" -> "C:\X",  "C:\A" + "X" -> "C:\A\X", xalloc'd */
 char        *path_dup( const char *dir, const char *name );

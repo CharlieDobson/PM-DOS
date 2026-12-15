@@ -48,6 +48,7 @@ static uint32_t shown_sec = 0xFFFFFFFFUL;
 static int      shown_seek = -1;
 static int      shown_state = -1;
 static uint32_t sig_eq, sig_tr, sig_lcd;
+static PLSTAT   frame_st;               /* the engine, read once by view_draw and view_animate */
 
 /* colors, chosen for the screen in view_layout */
 static struct {
@@ -88,9 +89,19 @@ void view_init( void )
     pane_define( PN_EQ, paint_eq );
 }
 
+/* the colors depend only on whether the screen has the 256-color
+   palette (DGFX.C's is fixed), so they are chosen again only when that
+   changes */
 static void pick_colors( void )
 {
-    if ( gfx_on && gfx_colors == 256 ) {
+    static int made_for = -1;
+    int full = gfx_on && gfx_colors == 256;
+
+    if ( full == made_for ) {
+        return;
+    }
+    made_for = full;
+    if ( full ) {
         col.an_bg = (uint8_t)gfx_rgb( 0x000000UL );
         col.an_grid = (uint8_t)gfx_rgb( 0x0A1A0AUL );
         col.lit[0] = (uint8_t)gfx_rgb( 0x33FF33UL );
@@ -337,8 +348,9 @@ static void paint_lcd( int pane, int x0, int y0, int x1, int y1 )
 /* ------------------------------------------------------------------ */
 static void paint_an( int pane, int x0, int y0, int x1, int y1 )
 {
-    int x, y, w, h, bar, bw, gap, bx, row, seg, segs, lit, peak, band, i, py, prev;
-    int margin;
+    int x, y, w, h, bar, bw, gap, bx, row, seg, segs, band, i, py, prev;
+    int margin, from, to;
+    int lit[BARS_MAX], peak[BARS_MAX];  /* each bar's lit segments and its peak's */
     uint8_t *line, color;
     int left, right;
 
@@ -372,6 +384,10 @@ static void paint_an( int pane, int x0, int y0, int x1, int y1 )
     if ( margin < 4 ) {
         margin = 4;
     }
+    for ( bar = 0; bar < bar_count; bar++ ) {
+        lit[bar] = bar_now[bar] * segs / 256;
+        peak[bar] = bar_peak[bar] * segs / 256;
+    }
     for ( row = y0; row <= y1; row++ ) {
         line = gfx_row( row );
         if ( line == NULL ) {
@@ -397,20 +413,17 @@ static void paint_an( int pane, int x0, int y0, int x1, int y1 )
             if ( bx > right || bx + bw - 1 < left ) {
                 continue;
             }
-            lit = bar_now[bar] * segs / 256;
-            peak = bar_peak[bar] * segs / 256;
-            if ( seg < lit ) {
+            if ( seg < lit[bar] ) {
                 color = col.lit[band];
-            } else if ( set.analyzer == AN_PEAKS && seg == peak && peak > 0 ) {
+            } else if ( set.analyzer == AN_PEAKS && seg == peak[bar] && peak[bar] > 0 ) {
                 color = col.peak;
             } else {
                 color = col.dim[band];
             }
-            for ( i = bx; i < bx + bw; i++ ) {
-                if ( i >= left && i <= right ) {
-                    line[i] = color;
-                }
-            }
+            /* the bar's pixels on this row, cut to the clip once */
+            from = bx > left ? bx : left;
+            to = bx + bw - 1 < right ? bx + bw - 1 : right;
+            mem_set( line + from, color, (unsigned int)(to - from + 1) );
         }
     }
     gfx_dirty( x0, y0, x1, y1 );
@@ -465,23 +478,21 @@ static void draw_an_text( void )
 /* the seek bar                                                        */
 /* ------------------------------------------------------------------ */
 /* where in the bar's width the position is, 0..width */
-static int seek_at( int width )
+static int seek_at( const PLSTAT *st, int width )
 {
-    PLSTAT st;
-
-    pl_status( &st );
-    if ( st.len_ms == 0 || width <= 0 ) {
+    if ( st->len_ms == 0 || width <= 0 ) {
         return 0;
     }
-    if ( st.pos_ms >= st.len_ms ) {
+    if ( st->pos_ms >= st->len_ms ) {
         return width;
     }
-    return (int)fx_umuldiv( st.pos_ms, (uint32_t)width, st.len_ms );
+    return (int)fx_umuldiv( st->pos_ms, (uint32_t)width, st->len_ms );
 }
 
 static void paint_seek( int pane, int x0, int y0, int x1, int y1 )
 {
     int x, y, w, h, at, knob;
+    PLSTAT st;
 
     (void)x0; (void)y0; (void)x1; (void)y1;
     if ( !pane_rect( pane, &x, &y, &w, &h ) ) {
@@ -490,7 +501,8 @@ static void paint_seek( int pane, int x0, int y0, int x1, int y1 )
     gfx_rect( x, y, w, h, pal.px_face );
     gfx_frame( x + 4, y + 5, w - 8, h - 10, FR_SUNKEN );
     gfx_rect( x + 5, y + 6, w - 10, h - 12, col.groove );
-    at = seek_at( w - 10 );
+    pl_status( &st );
+    at = seek_at( &st, w - 10 );
     if ( at > 0 ) {
         gfx_rect( x + 5, y + 6, at, h - 12, col.fill );
     }
@@ -504,7 +516,7 @@ static void paint_seek( int pane, int x0, int y0, int x1, int y1 )
 
 static void draw_seek_text( void )
 {
-    int width = scr_cols - 2, at = seek_at( width - 1 );
+    int width = scr_cols - 2, at = seek_at( &frame_st, width - 1 );
 
     scr_fill( plan.seek_row, 0, scr_cols, ' ', pal.desk );
     scr_fill( plan.seek_row, 1, width, 0xB0, ATTR( 8, 0 ) );
@@ -625,7 +637,7 @@ static void paint_trans( int pane, int x0, int y0, int x1, int y1 )
 static void draw_trans_text( void )
 {
     static const char *const labels[TR_COUNT] = { "|<", "<<", ">", "#", ">>", ">|", "Rpt", "Shf" };
-    int index, playing = is_playing(), at, width;
+    int index, playing = frame_st.state == PS_PLAYING, at, width;
     char text[16];
 
     scr_fill( plan.tr_top, 0, scr_cols, ' ', pal.desk );
@@ -857,13 +869,12 @@ static void draw_list( void )
 /* ------------------------------------------------------------------ */
 static void draw_info( void )
 {
-    PLSTAT st;
+    const PLSTAT *st = &frame_st;
     char text[200], pos[16], len[16];
     int left = gfx_on ? LCD_COLS + 1 : 1, row, width;
     uint8_t attr = gfx_on ? pal.dlg : pal.desk;
     const char *name = plist_now >= 0 ? plist_name( plist_now ) : "";
 
-    pl_status( &st );
     for ( row = 0; row < plan.info_rows; row++ ) {
         scr_fill( plan.info_top + row, 0, scr_cols, ' ', attr );
     }
@@ -892,10 +903,10 @@ static void draw_info( void )
             text[0] = 0;
         }
         if ( !gfx_on ) {
-            time_text( pos, sizeof( pos ), st.pos_ms );
-            time_text( len, sizeof( len ), st.len_ms );
-            sfmt( text, sizeof( text ), "%s %s / %s   %s", st.state == PS_PLAYING ? "\x10" :
-                  st.state == PS_PAUSED ? "\xBA" : "\xFE", pos, st.len_ms ? len : "-:--",
+            time_text( pos, sizeof( pos ), st->pos_ms );
+            time_text( len, sizeof( len ), st->len_ms );
+            sfmt( text, sizeof( text ), "%s %s / %s   %s", st->state == PS_PLAYING ? "\x10" :
+                  st->state == PS_PAUSED ? "\xBA" : "\xFE", pos, st->len_ms ? len : "-:--",
                   now_info.album );
         }
         scr_putw( plan.info_top + 2, left, text, width, gfx_on ? attr : ATTR( 10, 0 ) );
@@ -907,21 +918,20 @@ static void draw_info( void )
 
 static void draw_status( void )
 {
-    PLSTAT st;
+    const PLSTAT *st = &frame_st;
     const PLCARD *card = pl_card();
     char text[200];
 
-    pl_status( &st );
     if ( status_text != NULL ) {
         scr_putw( plan.status_row, 0, status_text, scr_cols, pal.status );
         return;
     }
     if ( !card->present ) {
         sfmt( text, sizeof( text ), " No sound card driver is loaded" );
-    } else if ( st.state == PS_PLAYING || st.state == PS_PAUSED ) {
-        sfmt( text, sizeof( text ), " %s | %s | processor %d%%", card->name, st.quality, st.load );
-        if ( st.underruns ) {
-            sfmt( text + str_len( text ), sizeof( text ) - str_len( text ), " | dropouts: %u", st.underruns );
+    } else if ( st->state == PS_PLAYING || st->state == PS_PAUSED ) {
+        sfmt( text, sizeof( text ), " %s | %s | processor %d%%", card->name, pl_quality(), st->load );
+        if ( st->underruns ) {
+            sfmt( text + str_len( text ), sizeof( text ) - str_len( text ), " | dropouts: %u", st->underruns );
         }
     } else {
         sfmt( text, sizeof( text ), " %s", card->name );
@@ -936,7 +946,7 @@ static void draw_status( void )
             regs[0] = regs[1] = 0xFFFFFFFFUL;
         }
         sfmt( text, sizeof( text ), " T %u ms, card irqs %u, driver state %u, dropouts %u, line flags %X taken %u",
-              st.pos_ms, st.irqs, (unsigned int)st.drv_state, st.underruns, regs[0], regs[1] );
+              st->pos_ms, st->irqs, (unsigned int)st->drv_state, st->underruns, regs[0], regs[1] );
     }
     scr_putw( plan.status_row, 0, text, scr_cols, pal.status );
     if ( set.eq.on && scr_cols > 40 ) {
@@ -951,7 +961,7 @@ static void draw_status( void )
    state, folded into a number */
 static void repaint_changed( void )
 {
-    PLSTAT st;
+    const PLSTAT *st = &frame_st;
     uint32_t sig;
     int index;
 
@@ -963,13 +973,12 @@ static void repaint_changed( void )
         sig_eq = sig;
         pane_damage_all( PN_EQ );
     }
-    pl_status( &st );
-    sig = (uint32_t)set.volume | ((uint32_t)set.repeat << 8) | ((uint32_t)set.shuffle << 10) | ((uint32_t)st.state << 12);
+    sig = (uint32_t)set.volume | ((uint32_t)set.repeat << 8) | ((uint32_t)set.shuffle << 10) | ((uint32_t)st->state << 12);
     if ( sig != sig_tr ) {
         sig_tr = sig;
         pane_damage_all( PN_TRANS );
     }
-    sig = (st.pos_ms / 1000) | ((uint32_t)st.state << 28);
+    sig = (st->pos_ms / 1000) | ((uint32_t)st->state << 28);
     if ( sig != sig_lcd ) {
         sig_lcd = sig;
         pane_damage_all( PN_LCD );
@@ -981,7 +990,7 @@ void view_draw( void )
 {
     int row;
 
-    view_layout();
+    pl_status( &frame_st );
     if ( plan.title_row >= 0 ) {
         char title[120];
         sfmt( title, sizeof( title ), "MPLAY%s%s", plist_now >= 0 ? " - " : "",
@@ -1033,7 +1042,6 @@ void view_animate( void )
 {
     uint8_t fresh[BARS_MAX];
     int bar, changed = 0, sec_now, seek_now, state_now;
-    PLSTAT st;
 
     if ( set.analyzer == AN_SCOPE ) {
         scope_count = gfx_on ? (scr_cols * CELL_W < 640 ? scr_cols * CELL_W : 640) : scr_cols;
@@ -1066,16 +1074,16 @@ void view_animate( void )
         if ( changed ) {
             pane_damage_all( PN_AN );
         }
-        pl_status( &st );
-        sec_now = (int)(st.pos_ms / 1000);
-        state_now = st.state;
+        pl_status( &frame_st );
+        sec_now = (int)(frame_st.pos_ms / 1000);
+        state_now = frame_st.state;
         if ( (uint32_t)sec_now != shown_sec || state_now != shown_state ) {
             shown_sec = (uint32_t)sec_now;
             shown_state = state_now;
             pane_damage_all( PN_LCD );
             pane_damage_all( PN_TRANS );
         }
-        seek_now = seek_at( scr_cols * CELL_W - 10 );
+        seek_now = seek_at( &frame_st, scr_cols * CELL_W - 10 );
         if ( seek_now != shown_seek ) {
             shown_seek = seek_now;
             pane_damage_all( PN_SEEK );

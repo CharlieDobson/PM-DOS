@@ -160,7 +160,8 @@ static void list_show( int *top, int cur, int rows )
 /* ------------------------------------------------------------------ */
 
 static char **kept;
-static int    nkept, kept_cap;
+static int    nkept;
+static unsigned int kept_cap;
 
 int kept_count( void )
 {
@@ -181,7 +182,6 @@ void kept_clear( void )
 
 static void kept_add( const char *path )
 {
-    char **bigger;
     int index;
 
     for ( index = 0; index < nkept; index++ ) {
@@ -189,14 +189,8 @@ static void kept_add( const char *path )
             return;
         }
     }
-    if ( nkept == kept_cap ) {
-        bigger = (char **)xalloc( (unsigned int)(kept_cap + 64) * sizeof( char * ) );
-        if ( nkept ) {
-            mem_cpy( bigger, kept, (unsigned int)nkept * sizeof( char * ) );
-        }
-        xfree( kept );
-        kept = bigger;
-        kept_cap += 64;
+    if ( (unsigned int)nkept == kept_cap ) {
+        kept = (char **)vec_xgrow( kept, (unsigned int)nkept, &kept_cap, sizeof( char * ), 64 );
     }
     kept[nkept++] = str_dup( path );
 }
@@ -237,15 +231,30 @@ static void keep_selection( FWIN *win )
 /* the drives                                                          */
 /* ------------------------------------------------------------------ */
 
+/* EACH DRIVE'S KIND IS ASKED ONCE, when the drive line is made and
+   after a program has run, and kept: a graphics screen's drive line
+   asked the kernel again for every drive at every redraw. */
+static uint8_t drive_kind[26];
+
 static void drives_find( void )
 {
     int drive;
 
     ndrives = 0;
     for ( drive = 0; drive < 26; drive++ ) {
-        if ( sys_drive_kind( drive ) != DK_NONE ) {
+        drive_kind[drive] = (uint8_t)sys_drive_kind( drive );
+        if ( drive_kind[drive] != DK_NONE ) {
             drives[ndrives++] = drive;
         }
+    }
+}
+
+void drives_kinds( void )
+{
+    int index;
+
+    for ( index = 0; index < ndrives; index++ ) {
+        drive_kind[drives[index]] = (uint8_t)sys_drive_kind( drives[index] );
     }
 }
 
@@ -269,7 +278,7 @@ static int drive_at( int col )
 
 static int drive_icon( int drive )
 {
-    switch ( sys_drive_kind( drive ) ) {
+    switch ( drive_kind[drive] ) {
     case DK_FLOPPY: return IC_FLOPPY;
     case DK_CDROM:  return IC_CDROM;
     case DK_OTHER:  return IC_OTHER;
@@ -281,6 +290,10 @@ static int drive_icon( int drive )
 /* a file window                                                       */
 /* ------------------------------------------------------------------ */
 
+/* A CURSOR KEY SELECTS, so these run once a key: each is one pass over
+   the list that sets the marks and counts them as it goes.  It was
+   three passes - clear, count, count again - and All Files is a whole
+   drive's list. */
 static void sel_clear( FWIN *win )
 {
     int index;
@@ -288,7 +301,8 @@ static void sel_clear( FWIN *win )
     for ( index = 0; index < win->files.count; index++ ) {
         win->files.ent[index].sel = 0;
     }
-    flist_count( &win->files );
+    win->files.nsel = 0;
+    win->files.selected.kb = win->files.selected.rest = 0;
 }
 
 static void sel_only( FWIN *win, int index )
@@ -297,23 +311,30 @@ static void sel_only( FWIN *win, int index )
     if ( index >= 0 && index < win->files.count ) {
         win->files.ent[index].sel = 1;
         win->anchor = index;
+        win->files.nsel = 1;
+        big_add( &win->files.selected, win->files.ent[index].size );
     }
-    flist_count( &win->files );
 }
 
 static void sel_range( FWIN *win, int from, int to )
 {
     int index, low = from < to ? from : to, high = from < to ? to : from;
+    FENT *ent;
 
-    if ( !win->add_mode ) {
-        sel_clear( win );
-    }
-    for ( index = low; index <= high; index++ ) {
-        if ( index >= 0 && index < win->files.count ) {
-            win->files.ent[index].sel = 1;
+    win->files.nsel = 0;
+    win->files.selected.kb = win->files.selected.rest = 0;
+    for ( index = 0; index < win->files.count; index++ ) {
+        ent = &win->files.ent[index];
+        if ( index >= low && index <= high ) {
+            ent->sel = 1;
+        } else if ( !win->add_mode ) {
+            ent->sel = 0;
+        }
+        if ( ent->sel ) {
+            win->files.nsel++;
+            big_add( &win->files.selected, ent->size );
         }
     }
-    flist_count( &win->files );
 }
 
 /* The window's files, read now.  A search's answer is asked for again;
@@ -899,7 +920,8 @@ static void draw_win( FWIN *win, int windex )
 
 static void draw_progs( void )
 {
-    int rows = prog_last - prog_first + 1, line, row, item, total = prog_count();
+    int lines[MAX_ITEMS + 1];
+    int rows = prog_last - prog_first + 1, line, row, item, total = prog_lines( lines );
     int focused = focus_area == AREA_PROGS, right = scr_cols - 1, col;
     char text[TITLE_MAX + 4];
     uint8_t attr;
@@ -912,7 +934,7 @@ static void draw_progs( void )
         if ( prog_top + line >= total ) {
             continue;
         }
-        item = prog_at( prog_top + line );
+        item = lines[prog_top + line];
         attr = prog_top + line == prog_cur ? (focused ? pal.select : pal.select_off) : pal.pane;
         /* a group in brackets on a text screen; an icon says which on a
            graphics one.  The first line inside a group leads back out. */
@@ -971,6 +993,7 @@ void app_draw( void )
     static const char name[] = "PM-DOS Shell";
     int index;
 
+    busy_gone();
     scr_fill( 0, 0, scr_cols, ' ', pal.title );
     scr_put( 0, (scr_cols - (int)sizeof( name ) + 1) / 2, name, pal.title );
     scr_flag( 0, 0, scr_cols, CF_GRAD );
@@ -1319,7 +1342,8 @@ static void keys_files( FWIN *win, int key )
 
 static void keys_progs( int key )
 {
-    int total = prog_count(), rows = prog_last - prog_first + 1, index, at, item, letter;
+    int lines[MAX_ITEMS + 1];
+    int total = prog_lines( lines ), rows = prog_last - prog_first + 1, index, at, item, letter;
 
     switch ( key & ~K_SHIFT ) {
     case K_UP:    prog_cur--;             break;
@@ -1341,7 +1365,7 @@ static void keys_progs( int key )
         letter = ch_upper( key );
         for ( index = 1; index <= total; index++ ) {
             at = (prog_cur + index) % total;
-            item = prog_at( at );
+            item = lines[at];
             if ( item >= 0 && ch_upper( items[item].title[0] ) == letter ) {
                 prog_cur = at;
                 break;

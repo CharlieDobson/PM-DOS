@@ -709,7 +709,6 @@ static int wdos_dib( WDOS *wd, const uint8_t *dib, uint32_t size, int width, int
 {
     uint32_t head, bits, colors, table;
     uint8_t *file;
-    int obj;
 
     if ( size < 12 ) {
         return -1;
@@ -747,9 +746,7 @@ static int wdos_dib( WDOS *wd, const uint8_t *dib, uint32_t size, int width, int
     put32( file + 6, 0 );
     put32( file + 10, head + table + 14 );
     mem_cpy( file + 14, dib, size );
-    obj = wd_image_new( wd->doc, file, size + 14, IMG_BMP, width, height );
-    xfree( file );
-    return obj;
+    return wd_image_take( wd->doc, file, size + 14, IMG_BMP, width, height );
 }
 
 /* a bitmap as Windows 3.0 held one for the screen: rows from the top,
@@ -760,7 +757,6 @@ static int wdos_ddb( WDOS *wd, const uint8_t *bits, uint32_t size, uint32_t acro
 {
     uint32_t stride, total, row, used;
     uint8_t *file;
-    int obj;
 
     if ( planes != 1 || depth != 1 || across == 0 || down == 0 || row_bytes == 0 ) {
         return -1;
@@ -790,9 +786,7 @@ static int wdos_ddb( WDOS *wd, const uint8_t *bits, uint32_t size, uint32_t acro
     for ( row = 0; row < down; row++ ) {
         mem_cpy( file + 62 + (down - 1 - row) * stride, bits + row * row_bytes, used );
     }
-    obj = wd_image_new( wd->doc, file, total, IMG_BMP, width, height );
-    xfree( file );
-    return obj;
+    return wd_image_take( wd->doc, file, total, IMG_BMP, width, height );
 }
 
 /* the picture OLE keeps to show an object by: its kind by name, eight
@@ -1738,7 +1732,7 @@ static void ws_para( WSAVE *ws, const WPARA *para, uint32_t rhc, int body )
     const CHP *chp;
     const WOBJ *obj;
     uint32_t len, run_len;
-    unsigned int off = 0, end, pos;
+    unsigned int off = 0, end, pos, plain;
     uint32_t code, index;
     int which, pictures = 0;
 
@@ -1755,6 +1749,12 @@ static void ws_para( WSAVE *ws, const WPARA *para, uint32_t rhc, int body )
         run_len = ws_chp_raw( ws, chp, 0, run );
         ws_run( ws, run, run_len );
         while ( off < end ) {
+            plain = out_plain( ws->text, para->text + off, end - off, "" );
+            off += plain;
+            ws->fc += plain;
+            if ( off >= end ) {
+                break;
+            }
             pos = off;
             code = utf16_get( para->text, end, &off );
             if ( code != WCH_OBJ ) {

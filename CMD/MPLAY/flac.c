@@ -88,9 +88,7 @@ typedef struct {
     int32_t *store;
     int32_t *samp[MAX_CH];
     uint32_t blk_len, blk_used;
-    /* half and quarter rate: frames being averaged */
-    int32_t  acc[2];
-    uint32_t acc_count;
+    DECAVG   avg;                       /* half and quarter rate: frames being averaged */
     /* the bytes read, and the bits taken from them */
     uint8_t *in;
     uint32_t in_len, pos;               /* bytes in "in"; the next one to use */
@@ -877,21 +875,45 @@ static int next_frame( FLAC *fl )
 /* ------------------------------------------------------------------ */
 /* giving the samples out                                              */
 /* ------------------------------------------------------------------ */
-/* frame "at" of the block as 16-bit left and right */
-static void frame_lr( const FLAC *fl, unsigned int at, int32_t *left, int32_t *right )
+/* "count" frames of the block from "at", as 16-bit samples in the
+   channels given out, into "to" */
+static void run_lr( const FLAC *fl, unsigned int at, unsigned int count, int32_t *to )
 {
-    int32_t val[MAX_CH];
-    int ch, nch = fl->channels;
+    const int32_t *one = fl->samp[0] + at, *two;
+    int32_t val[MAX_CH], left, right;
+    int ch, nch = fl->channels, cut = fl->cut, raise = fl->raise;
+    unsigned int i;
 
-    if ( nch <= 2 ) {
-        *left = (fl->samp[0][at] >> fl->cut) << fl->raise;
-        *right = nch == 1 ? *left : (fl->samp[1][at] >> fl->cut) << fl->raise;
-        return;
+    if ( nch == 1 ) {
+        for ( i = 0; i < count; i++ ) {
+            to[i] = (one[i] >> cut) << raise;
+        }
+    } else if ( nch == 2 && fl->out_ch == 2 ) {
+        two = fl->samp[1] + at;
+        for ( i = 0; i < count; i++, to += 2 ) {
+            to[0] = (one[i] >> cut) << raise;
+            to[1] = (two[i] >> cut) << raise;
+        }
+    } else if ( nch == 2 ) {
+        two = fl->samp[1] + at;
+        for ( i = 0; i < count; i++ ) {
+            to[i] = (((one[i] >> cut) << raise) + ((two[i] >> cut) << raise)) >> 1;
+        }
+    } else {
+        for ( i = 0; i < count; i++, at++ ) {
+            for ( ch = 0; ch < nch; ch++ ) {
+                val[ch] = (fl->samp[ch][at] >> cut) << raise;
+            }
+            dec_mix( val, (unsigned int)nch, &left, &right );
+            if ( fl->out_ch == 1 ) {
+                *to++ = (left + right) >> 1;
+            } else {
+                to[0] = left;
+                to[1] = right;
+                to += 2;
+            }
+        }
     }
-    for ( ch = 0; ch < nch; ch++ ) {
-        val[ch] = (fl->samp[ch][at] >> fl->cut) << fl->raise;
-    }
-    dec_mix( val, (unsigned int)nch, left, right );
 }
 
 /* as much of the block as there is room for */
@@ -900,8 +922,7 @@ static void give( FLAC *fl, DECBUF *buf )
     int16_t *pcm = buf->pcm + buf->frames * fl->out_ch;
     const int32_t *one, *two;
     unsigned int count, i, used = fl->blk_used;
-    int32_t left, right;
-    int ch;
+    int32_t run[DEC_RUN * 2];
 
     if ( fl->bps == 16 && fl->down == 0 && fl->out_ch == fl->channels ) {
         count = fl->blk_len - used;
@@ -926,24 +947,13 @@ static void give( FLAC *fl, DECBUF *buf )
         return;
     }
     while ( used < fl->blk_len && buf->frames < buf->max ) {
-        frame_lr( fl, used, &left, &right );
-        used++;
-        if ( fl->out_ch == 1 ) {
-            fl->acc[0] += fl->channels == 1 ? left : (left + right) >> 1;
-        } else {
-            fl->acc[0] += left;
-            fl->acc[1] += right;
+        count = dec_avg_want( &fl->avg, buf, (unsigned int)fl->down );
+        if ( count > fl->blk_len - used ) {
+            count = (unsigned int)(fl->blk_len - used);
         }
-        if ( ++fl->acc_count < (1UL << fl->down) ) {
-            continue;
-        }
-        for ( ch = 0; ch < fl->out_ch; ch++ ) {
-            left = fl->acc[ch] >> fl->down;
-            *pcm++ = (int16_t)FX_SAT16( left );
-            fl->acc[ch] = 0;
-        }
-        fl->acc_count = 0;
-        buf->frames++;
+        run_lr( fl, used, count, run );
+        used += count;
+        dec_average( &fl->avg, run, count, (unsigned int)fl->out_ch, (unsigned int)fl->down, buf );
     }
     fl->blk_used = used;
 }
@@ -1019,8 +1029,8 @@ static int flac_seek( void *state, uint32_t ms, uint32_t *at_ms )
     fl->work = 0;
     go_to( fl, best_pos );
     fl->blk_len = fl->blk_used = 0;
-    fl->acc[0] = fl->acc[1] = 0;
-    fl->acc_count = 0;
+    fl->avg.acc[0] = fl->avg.acc[1] = 0;
+    fl->avg.count = 0;
     *at_ms = fx_umuldiv( best_sample, 1000, fl->rate );
     return DE_OK;
 }

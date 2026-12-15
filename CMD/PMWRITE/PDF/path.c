@@ -113,9 +113,26 @@ static fx fx_abs( fx val )
     return val < 0 ? -val : val;
 }
 
+#define CURVE_ROOM      0x40000000L     /* 2^30 */
+#define CURVE_REACH     0x04000000L     /* 2^26, 1,024 pixels */
+
+/* 1 when a curve's points are all within CURVE_REACH of its first, and
+   all within CURVE_ROOM of 0: then the sums of path_curve's polynomial
+   stay within 32 bits (at most 16 times CURVE_REACH) */
+static int curve_fits( fx from, fx p1, fx p2, fx p3 )
+{
+    if ( from <= -CURVE_ROOM || from >= CURVE_ROOM || p1 <= -CURVE_ROOM || p1 >= CURVE_ROOM ||
+         p2 <= -CURVE_ROOM || p2 >= CURVE_ROOM || p3 <= -CURVE_ROOM || p3 >= CURVE_ROOM ) {
+        return 0;
+    }
+    return fx_abs( p1 - from ) < CURVE_REACH && fx_abs( p2 - from ) < CURVE_REACH &&
+           fx_abs( p3 - from ) < CURVE_REACH;
+}
+
 void path_curve( PATH *path, fx x1, fx y1, fx x2, fx y2, fx x3, fx y3 )
 {
-    fx x0, y0, bend, other, tee, inv, w0, w1, w2, w3;
+    fx x0, y0, bend, other, tee, inv, w0, w1, w2, w3, ax, bx, cx, ay, by, cy;
+    int32_t whole, rest, spare;
     int steps, index;
 
     if ( !path->has_cur ) {
@@ -134,15 +151,45 @@ void path_curve( PATH *path, fx x1, fx y1, fx x2, fx y2, fx x3, fx y3 )
     if ( steps > 96 ) {
         steps = 96;
     }
-    for ( index = 1; index < steps; index++ ) {
-        tee = (fx)((65536L * index) / steps);
-        inv = FX_ONE - tee;
-        w0 = fx_mul( fx_mul( inv, inv ), inv );
-        w1 = 3 * fx_mul( fx_mul( inv, inv ), tee );
-        w2 = 3 * fx_mul( fx_mul( inv, tee ), tee );
-        w3 = fx_mul( fx_mul( tee, tee ), tee );
-        path_add( path, fx_mul( w0, x0 ) + fx_mul( w1, x1 ) + fx_mul( w2, x2 ) + fx_mul( w3, x3 ),
-                  fx_mul( w0, y0 ) + fx_mul( w1, y1 ) + fx_mul( w2, y2 ) + fx_mul( w3, y3 ), 0 );
+    if ( steps > 1 && curve_fits( x0, x1, x2, x3 ) && curve_fits( y0, y1, y2, y3 ) ) {
+        /* the curve as P0 + t (c + t (b + t a)): the coefficients once,
+           then six multiplies a point.  t is 65536 * index / steps, kept
+           by adding (a carry when the remainder reaches steps), so it is
+           the t of the loop below without its division. */
+        cx = 3 * (x1 - x0);
+        bx = 3 * ((x2 - x0) - 2 * (x1 - x0));
+        ax = (x3 - x0) + 3 * ((x1 - x0) - (x2 - x0));
+        cy = 3 * (y1 - y0);
+        by = 3 * ((y2 - y0) - 2 * (y1 - y0));
+        ay = (y3 - y0) + 3 * ((y1 - y0) - (y2 - y0));
+        whole = 65536L / steps;
+        rest = 65536L - whole * steps;          /* 65536 % steps, without a second division */
+        tee = spare = 0;
+        for ( index = 1; index < steps; index++ ) {
+            tee += whole;
+            spare += rest;
+            if ( spare >= steps ) {
+                spare -= steps;
+                tee++;
+            }
+            /* t is IMUL's operand (the second): a 486 multiplies sooner
+               by a number of 16 bits than by a coefficient of 30 */
+            path_add( path, x0 + fx_mul( cx + fx_mul( bx + fx_mul( ax, tee ), tee ), tee ),
+                      y0 + fx_mul( cy + fx_mul( by + fx_mul( ay, tee ), tee ), tee ), 0 );
+        }
+    } else {
+        /* no point between (one step), or far from the origin or from its
+           first point: by the four weights */
+        for ( index = 1; index < steps; index++ ) {
+            tee = (fx)((65536L * index) / steps);
+            inv = FX_ONE - tee;
+            w0 = fx_mul( fx_mul( inv, inv ), inv );
+            w1 = 3 * fx_mul( fx_mul( inv, inv ), tee );
+            w2 = 3 * fx_mul( fx_mul( inv, tee ), tee );
+            w3 = fx_mul( fx_mul( tee, tee ), tee );
+            path_add( path, fx_mul( w0, x0 ) + fx_mul( w1, x1 ) + fx_mul( w2, x2 ) + fx_mul( w3, x3 ),
+                      fx_mul( w0, y0 ) + fx_mul( w1, y1 ) + fx_mul( w2, y2 ) + fx_mul( w3, y3 ), 0 );
+        }
     }
     path_add( path, x3, y3, 0 );
     path->cur_x = x3;

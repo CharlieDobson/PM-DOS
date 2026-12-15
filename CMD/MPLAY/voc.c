@@ -20,18 +20,24 @@
  * THE 2.6-BIT CODING IS NOT PLAYED.  The two descriptions of it
  * disagree, and neither decodes the one real file to hand into
  * the same speech its 4- and 2-bit versions hold - a wrong decoding
- * of ADPCM is loud noise, not a quieter version of the sound.  Such a
- * file is refused by name until it can be checked against a card.
+ * of ADPCM is loud noise, not a quieter version of the sound.  A file
+ * whose first sound block (type 1 or 9) is in it is refused by name
+ * until it can be checked against a card.
  *
  * ONE FORMAT AT A TIME.  A file whose later blocks change the rate or
  * the channels is played at the first block's: the samples keep
  * coming, a little fast or slow, which is better than stopping.  A
  * repeat that says "for ever" is played eight times, so a file always
- * ends.
+ * ends.  A block in a coding this does not know is passed over; a
+ * file with nothing else is refused, the coding named by its number.
  *
- * SEEKING IS BY BLOCKS: the blocks are walked from the start, counting
- * their samples, and the one the time falls in is played from its
- * start - or from inside it, for plain 8- and 16-bit sound.
+ * THE LENGTH AND SEEKING ARE BY BLOCKS: the blocks are walked from the
+ * start in the order they play, repeats and all, and the frames of
+ * silence and of plain sound (8- and 16-bit, A-law, mu-law) are
+ * counted from their lengths, not read.  For the length ADPCM is
+ * counted from its bytes too; a seek decodes it up to the time, since
+ * every step depends on the ones before it.  So the length is what
+ * plays, and the place a seek reaches is the frame the time falls on.
  */
 #include "rt.h"
 #include "fix.h"
@@ -46,6 +52,7 @@
 #define CODE_MULAW      0x0007
 
 #define IN_SIZE         8192UL
+#define ALL_FRAMES      0xFFFFFFFFUL
 #define MAX_REPEAT      8
 #define BLOCK_LIMIT     100000UL        /* blocks walked, at most: a bound on a damaged chain */
 
@@ -79,9 +86,7 @@ typedef struct {
     /* samples made and not yet given, mono or stereo frames of int16_t */
     int16_t  pend[8];
     uint32_t pend_have, pend_used;
-    /* half/quarter rate */
-    int32_t  acc[2];
-    uint32_t acc_count;
+    DECAVG   avg;                       /* half/quarter rate */
     uint32_t frames_total;              /* from the walk at open, for the length */
     uint16_t first_code;                /* the first sound block's coding */
 } VOCSTATE;
@@ -171,6 +176,73 @@ static int next_byte( VOCSTATE *voc )
     return voc->in[voc->in_used++];
 }
 
+/* "count" bytes of the block passed over, as next_byte would take them */
+static void pass_bytes( VOCSTATE *voc, uint32_t count )
+{
+    uint32_t held = voc->in_len - voc->in_used;
+
+    if ( count <= held ) {
+        voc->in_used += count;
+    } else {
+        src_skip( voc->src, count - held );
+        voc->in_len = voc->in_used = 0;
+    }
+    voc->left -= count;
+}
+
+/* The bytes of a frame of the block being played when it is plain
+   sound, 0 for ADPCM and codings this does not know */
+static unsigned int frame_bytes( const VOCSTATE *voc )
+{
+    switch ( voc->code ) {
+    case CODE_PCM8:
+    case CODE_ALAW:
+    case CODE_MULAW:
+        return voc->blk_channels;
+    case CODE_PCM16:
+        return 2U * voc->blk_channels;
+    }
+    return 0;
+}
+
+/* The samples a byte of ADPCM gives after the reference byte, 0 for
+   any other coding */
+static unsigned int adpcm_samples( uint16_t code )
+{
+    switch ( code ) {
+    case CODE_ADPCM4:
+        return 2;
+    case CODE_ADPCM3:
+        return 3;
+    case CODE_ADPCM2:
+        return 4;
+    }
+    return 0;
+}
+
+/* 1 for a coding next_frame plays */
+static int coding_known( uint16_t code )
+{
+    return code <= CODE_PCM16 || code == CODE_ALAW || code == CODE_MULAW;
+}
+
+/* back to the first block with nothing of any block taken, as at open */
+static void start_over( VOCSTATE *voc )
+{
+    src_seek( voc->src, voc->first_block );
+    voc->left = voc->silence = 0;
+    voc->in_len = voc->in_used = 0;
+    voc->pend_have = voc->pend_used = 0;
+    voc->rep_count = 0;
+    voc->blocks = 0;
+    voc->ext_pending = 0;
+    voc->code = CODE_PCM8;
+    voc->blk_channels = 1;
+    voc->need_ref = 0;
+    voc->avg.acc[0] = voc->avg.acc[1] = 0;
+    voc->avg.count = 0;
+}
+
 /* the header of the next block that holds sound or silence: its state
    set up, everything before it stepped over.  0 at the end */
 static int next_block( VOCSTATE *voc )
@@ -218,6 +290,9 @@ static int next_block( VOCSTATE *voc )
             return 1;
         case 2:                         /* more of the same */
             voc->left = len;
+            if ( !coding_known( voc->code ) ) {
+                break;                  /* after a block this does not play: stepped over */
+            }
             return 1;
         case 3:                         /* silence: a length and a time constant */
             if ( len < 3 || src_read( voc->src, hdr, 3 ) != 3 ) {
@@ -263,6 +338,9 @@ static int next_block( VOCSTATE *voc )
             voc->blk_channels = (uint8_t)(hdr[5] == 2 ? 2 : 1);
             if ( voc->code == CODE_PCM8 && hdr[4] == 16 ) {
                 voc->code = CODE_PCM16;
+            }
+            if ( !coding_known( voc->code ) ) {
+                break;                  /* a coding this does not play: stepped over */
             }
             voc->need_ref = voc->code >= CODE_ADPCM4 && voc->code <= CODE_ADPCM2;
             voc->level = 0;
@@ -344,7 +422,7 @@ static int next_frame( VOCSTATE *voc, int32_t *out )
                     val[ch] = byte < 0 ? 0 : ((int32_t)byte - 128) << 8;
                     break;
                 default:
-                    voc->left = 0;          /* a coding this does not know: the block is passed */
+                    voc->left = 0;          /* none: next_block passes other codings over */
                     val[ch] = 0;
                     break;
                 }
@@ -368,31 +446,90 @@ static int next_frame( VOCSTATE *voc, int32_t *out )
     return 1;
 }
 
+/* Frames passed over from where the file is, in next_frame's order,
+   "want" at most -> the number passed, fewer at the end of the file.
+   Silence and plain sound are counted from their lengths.  ADPCM, the
+   only other kind next_block hands out, is decoded, since every step
+   depends on the ones before it, unless
+   "count_adpcm" says to count it from its bytes (the reference byte
+   one frame, then 2, 3 or 4 a byte): right for the number, but the
+   steps are not followed, so only for the length */
+static uint32_t pass_frames( VOCSTATE *voc, uint32_t want, int count_adpcm )
+{
+    uint32_t done = 0, room, count;
+    unsigned int step;
+    int32_t frame[2];
+
+    while ( done < want ) {
+        room = want - done;
+        if ( voc->pend_used < voc->pend_have ) {
+            count = voc->pend_have - voc->pend_used;    /* ADPCM samples made, not yet given */
+            if ( count > room ) {
+                count = room;
+            }
+            voc->pend_used += count;
+            done += count;
+            continue;
+        }
+        if ( voc->silence ) {
+            count = voc->silence < room ? voc->silence : room;
+            voc->silence -= count;
+            done += count;
+            continue;
+        }
+        if ( voc->left == 0 ) {
+            if ( !next_block( voc ) ) {
+                break;
+            }
+            continue;
+        }
+        step = frame_bytes( voc );
+        if ( step != 0 ) {
+            /* the whole frames left, and a part frame only when the
+               first byte of its last 16-bit sample is there, as
+               next_frame gives them */
+            count = voc->left / step;
+            if ( voc->code == CODE_PCM16 && voc->left % step == step - 1 ) {
+                count++;
+            }
+            if ( count >= room ) {
+                pass_bytes( voc, room * step < voc->left ? room * step : voc->left );
+                done = want;
+            } else {
+                pass_bytes( voc, voc->left );
+                done += count;
+            }
+        } else if ( count_adpcm ) {
+            count = (voc->left - voc->need_ref) * adpcm_samples( voc->code ) + voc->need_ref;
+            pass_bytes( voc, voc->left );
+            voc->need_ref = 0;
+            done += count < room ? count : room;
+        } else {
+            if ( !next_frame( voc, frame ) ) {
+                break;
+            }
+            done++;
+        }
+    }
+    return done;
+}
+
 static int voc_decode( void *state, DECBUF *buf )
 {
     VOCSTATE *voc = (VOCSTATE *)state;
-    int16_t *pcm = buf->pcm;
-    int32_t frame[2];
-    unsigned int per = 1UL << voc->down, ch;
+    int32_t run[DEC_RUN * 2];
+    unsigned int want, got;
 
     buf->frames = 0;
     buf->ev_count = 0;
     while ( buf->frames < buf->max ) {
-        if ( !next_frame( voc, frame ) ) {
+        want = dec_avg_want( &voc->avg, buf, voc->down );
+        for ( got = 0; got < want && next_frame( voc, run + got * voc->out_ch ); got++ ) {
+        }
+        dec_average( &voc->avg, run, got, voc->out_ch, voc->down, buf );
+        if ( got < want ) {
             break;
         }
-        for ( ch = 0; ch < voc->out_ch; ch++ ) {
-            voc->acc[ch] += frame[ch];
-        }
-        if ( ++voc->acc_count < per ) {
-            continue;
-        }
-        for ( ch = 0; ch < voc->out_ch; ch++ ) {
-            *pcm++ = (int16_t)FX_SAT16( voc->acc[ch] >> voc->down );
-            voc->acc[ch] = 0;
-        }
-        voc->acc_count = 0;
-        buf->frames++;
     }
     return buf->frames == 0 && voc->src->error ? DE_READ : DE_OK;
 }
@@ -424,19 +561,20 @@ static void voc_close( void *state )
     }
 }
 
-/* the blocks from the start: the first one's format, and the frames in
-   all of them for the length.  The file is left at the first block */
+/* the blocks from the start: the first sound block's format, then the
+   frames of the whole file for the length, counted as they play.  The
+   file is left at the first block */
 static int walk( VOCSTATE *voc, DECINFO *info )
 {
     uint8_t hdr[16];
-    uint32_t len, pos, frames = 0;
+    uint32_t len, pos;
     unsigned int count;
     uint32_t rate_got = 0, chans = 1, ext_chans = 1, ext_rate = 0;
     uint16_t code;
     int type, bits = 8, ext = 0;
 
     src_seek( voc->src, voc->first_block );
-    for ( count = 0; count < BLOCK_LIMIT; count++ ) {
+    for ( count = 0; count < BLOCK_LIMIT && rate_got == 0; count++ ) {
         type = src_byte( voc->src );
         if ( type <= 0 || src_read( voc->src, hdr, 3 ) != 3 ) {
             break;
@@ -458,13 +596,6 @@ static int walk( VOCSTATE *voc, DECINFO *info )
                 info->bits = (uint8_t)(code == 1 ? 4 : code == 2 ? 3 : code == 3 ? 2 : 8);
             }
             ext = 0;
-            /* frames: the reference byte, then 2, 3 or 4 samples a byte */
-            frames += code == 1 ? (len - 2) * 2 : code == 2 ? (len - 2) * 3 : code == 3 ? (len - 2) * 4
-                      : (len - 2) / chans;
-        } else if ( type == 2 ) {
-            frames += len / chans;
-        } else if ( type == 3 && len >= 3 && src_read( voc->src, hdr, 3 ) == 3 ) {
-            frames += (uint32_t)LE16( hdr ) + 1;
         } else if ( type == 8 && len >= 4 && src_read( voc->src, hdr, 4 ) == 4 ) {
             ext = 1;
             ext_chans = hdr[3] ? 2 : 1;
@@ -472,6 +603,7 @@ static int walk( VOCSTATE *voc, DECINFO *info )
         } else if ( type == 9 && len >= 12 && src_read( voc->src, hdr, 12 ) == 12 ) {
             code = LE16( hdr + 6 );
             if ( !rate_got ) {
+                voc->first_code = code;
                 rate_got = LE32( hdr );
                 chans = hdr[5] == 2 ? 2 : 1;
                 bits = hdr[4];
@@ -480,14 +612,14 @@ static int walk( VOCSTATE *voc, DECINFO *info )
                       : code == CODE_PCM16 || bits == 16 ? "16-bit PCM" : code == 0 ? "8-bit PCM" : "ADPCM" );
                 info->bits = (uint8_t)(code == CODE_PCM16 || bits == 16 ? 16 : 8);
             }
-            frames += (code == CODE_PCM16 || bits == 16 ? (len - 12) / 2 : len - 12) / chans;
         }
         src_seek( voc->src, pos + len );
     }
     voc->rate = rate_got;
     voc->channels = (uint8_t)chans;
-    voc->frames_total = frames;
-    src_seek( voc->src, voc->first_block );
+    start_over( voc );
+    voc->frames_total = pass_frames( voc, ALL_FRAMES, 1 );
+    start_over( voc );
     return rate_got >= 2000 && rate_got <= 96000UL;
 }
 
@@ -521,9 +653,21 @@ static int voc_open( SRC *src, const DECOPT *opt, DECINFO *info, void **state )
         voc_close( voc );
         return DE_FORMAT;
     }
-    if ( voc->first_code == CODE_ADPCM3 ) {
+    /* refused by name: the 2.6-bit coding, and a file with nothing to
+       play because its sound is all in codings this does not know.
+       Nothing else plays the sound in a Creative Voice file, so the
+       refusal is final (DIF_FINAL) */
+    if ( voc->first_code == CODE_ADPCM3
+         || (voc->frames_total == 0 && !coding_known( voc->first_code )) ) {
+        if ( voc->first_code == CODE_ADPCM3 ) {
+            str_cpyn( info->format, "Creative Voice, 2.6-bit ADPCM", sizeof( info->format ) );
+        } else {
+            sfmt( info->format, sizeof( info->format ), "Creative Voice, coding %04Xh",
+                  (unsigned int)voc->first_code );
+        }
+        info->flags = DIF_FINAL;
         voc_close( voc );
-        return DE_UNSUPPORTED;          /* info->format says which */
+        return DE_UNSUPPORTED;
     }
     voc->down = opt->down > 2 ? 2 : opt->down;
     while ( voc->down > 0 && (voc->rate >> voc->down) < 8000 ) {
@@ -548,32 +692,21 @@ static int voc_open( SRC *src, const DECOPT *opt, DECINFO *info, void **state )
     return DE_OK;
 }
 
+/* ------------------------------------------------------------------ */
+/* seeking                                                             */
+/* ------------------------------------------------------------------ */
 static int voc_seek( void *state, uint32_t ms, uint32_t *at_ms )
 {
     VOCSTATE *voc = (VOCSTATE *)state;
-    uint32_t want, done = 0;
-    int32_t frame[2];
+    uint32_t want, done;
 
     /* a time past what 32 bits of frames can say is the end anyway */
     if ( ms > 0xFFFFFFFFUL / voc->rate * 1000UL ) {
         ms = 0xFFFFFFFFUL / voc->rate * 1000UL;
     }
     want = fx_umuldiv( ms, voc->rate, 1000 );
-
-    /* from the start, frame by frame: a VOC file is small, and its
-       ADPCM has to be followed from a block's start anyway */
-    src_seek( voc->src, voc->first_block );
-    voc->left = voc->silence = 0;
-    voc->in_len = voc->in_used = 0;
-    voc->pend_have = voc->pend_used = 0;
-    voc->rep_count = 0;
-    voc->blocks = 0;
-    voc->ext_pending = 0;
-    voc->acc[0] = voc->acc[1] = 0;
-    voc->acc_count = 0;
-    while ( done < want && next_frame( voc, frame ) ) {
-        done++;
-    }
+    start_over( voc );
+    done = pass_frames( voc, want, 0 );
     *at_ms = fx_umuldiv( done, 1000, voc->rate );
     return DE_OK;
 }

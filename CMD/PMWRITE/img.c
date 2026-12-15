@@ -338,7 +338,9 @@ static void png_pixel( const PNG *png, const uint8_t *row, unsigned int col, uin
     bgr[2] = (uint8_t)red;
 }
 
-static uint8_t *png_decode( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height )
+/* *nomem is set when memory may have been short; anything else that
+   gives NULL is the file's own doing */
+static uint8_t *png_decode( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height, int *nomem )
 {
     static const uint8_t pass_x0[7] = { 0, 4, 0, 2, 0, 1, 0 }, pass_dx[7] = { 8, 8, 4, 4, 2, 2, 1 };
     static const uint8_t pass_y0[7] = { 0, 0, 4, 0, 2, 0, 1 }, pass_dy[7] = { 8, 8, 8, 4, 4, 2, 2 };
@@ -351,6 +353,7 @@ static uint8_t *png_decode( const uint8_t *data, uint32_t len, uint32_t *width, 
 
     png = (PNG *)try_alloc( sizeof( PNG ) );
     if ( png == NULL ) {
+        *nomem = 1;
         return NULL;
     }
     mem_set( png, 0, sizeof( PNG ) );
@@ -438,6 +441,7 @@ static uint8_t *png_decode( const uint8_t *data, uint32_t len, uint32_t *width, 
             }
             idat = (uint8_t *)try_alloc( idat_len );
             if ( idat == NULL ) {
+                *nomem = 1;
                 goto done;
             }
         }
@@ -454,11 +458,16 @@ static uint8_t *png_decode( const uint8_t *data, uint32_t len, uint32_t *width, 
     raw = zlib_inflate_alloc( idat, used, &raw_len, need );
     xfree( idat );
     idat = NULL;
-    if ( raw == NULL || raw_len != need ) {
+    if ( raw == NULL ) {
+        *nomem = 1;                     /* no memory, or a damaged stream: which is not known */
+        goto done;
+    }
+    if ( raw_len != need ) {
         goto done;
     }
     out = (uint8_t *)try_alloc( png->width * png->height * 3 );
     if ( out == NULL ) {
+        *nomem = 1;
         goto done;
     }
     mem_set( out, 255, png->width * png->height * 3 );
@@ -505,7 +514,8 @@ done:
 /* BMP and DIB                                                         */
 /* ------------------------------------------------------------------ */
 
-static uint8_t *dib_decode( const uint8_t *dib, uint32_t len, const uint8_t *bits, uint32_t bits_len, uint32_t *width, uint32_t *height )
+static uint8_t *dib_decode( const uint8_t *dib, uint32_t len, const uint8_t *bits, uint32_t bits_len, uint32_t *width, uint32_t *height,
+                            int *nomem )
 {
     uint8_t *out, *dst;
     const uint8_t *row, *pal;
@@ -571,6 +581,7 @@ static uint8_t *dib_decode( const uint8_t *dib, uint32_t len, const uint8_t *bit
     }
     out = (uint8_t *)try_alloc( wide * high * 3 );
     if ( out == NULL ) {
+        *nomem = 1;
         return NULL;
     }
     for ( line = 0; line < high; line++ ) {
@@ -620,25 +631,36 @@ static uint8_t *dib_decode( const uint8_t *dib, uint32_t len, const uint8_t *bit
     return out;
 }
 
-uint8_t *img_decode( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height )
+uint8_t *img_decode( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height, int *refused )
 {
+    uint8_t *pix = NULL;
     uint32_t start;
+    int nomem = 0, jpeg_refused = 0;
 
     *width = *height = 0;
     switch ( img_kind( data, len ) ) {
     case IMG_PNG:
-        return png_decode( data, len, width, height );
+        pix = png_decode( data, len, width, height, &nomem );
+        break;
     case IMG_JPEG:
-        return pdfview_jpeg( data, len, width, height );
+        pix = pdfview_jpeg( data, len, width, height, &jpeg_refused );
+        nomem = !jpeg_refused;
+        break;
     case IMG_BMP:
         /* the file header says where the rows are, when it can be believed */
         start = LE32( data + 10 );
         if ( start >= 14 + 12 && start < len ) {
-            return dib_decode( data + 14, len - 14, data + start, len - start, width, height );
+            pix = dib_decode( data + 14, len - 14, data + start, len - start, width, height, &nomem );
+        } else {
+            pix = dib_decode( data + 14, len - 14, NULL, 0, width, height, &nomem );
         }
-        return dib_decode( data + 14, len - 14, NULL, 0, width, height );
+        break;
     case IMG_DIB:
-        return dib_decode( data, len, NULL, 0, width, height );
+        pix = dib_decode( data, len, NULL, 0, width, height, &nomem );
+        break;
     }
-    return NULL;
+    if ( refused != NULL ) {
+        *refused = pix == NULL && !nomem;
+    }
+    return pix;
 }

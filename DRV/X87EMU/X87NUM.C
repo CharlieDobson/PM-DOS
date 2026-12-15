@@ -11,10 +11,10 @@
  * significant bits, so a product of two fits in 128 exactly.  A sum is
  * exact when the exponents are within 64 of each other, and otherwise
  * the smaller one shifts out into a sticky bit, which is all rounding
- * needs of it.  A quotient and a root are developed bit by bit to as
- * many bits as the caller asks for, and what is left over becomes the
- * sticky bit.  Rounding a result once, at the end, therefore gives the
- * IEEE answer.  See IO\X87EMU.H.
+ * needs of it.  A quotient is developed 32 bits a step and a root bit
+ * by bit, to as many bits as the caller asks for, and what is left over
+ * becomes the sticky bit.  Rounding a result once, at the end,
+ * therefore gives the IEEE answer.  See IO\X87EMU.H.
  */
 #include "x87emu.h"
 
@@ -349,13 +349,59 @@ void w_mul( wide *res, const wide *a, const wide *b )
     }
 }
 
+/* One 32-bit digit of a long division by a four-word divisor v whose
+   top bit is set (Knuth's algorithm D, steps D3 to D6).  u[0..4], u[4]
+   the top word, is below v 2^32 on entry, so u[4] is at most v[3].
+   -> floor( u / v ), and u becomes the remainder, which is below v.
+   The estimate from the top two words is at most two too big; the
+   test against v[2] takes off all but one, and a negative remainder
+   says that one is left.  DIV is given only u[4] < v[3], so its
+   quotient fits. */
+static uint32_t m_digit( uint32_t *u, const uint32_t *v )
+{
+    uint32_t qhat, rhat, hi, lo;
+    int big;
+
+    if ( u[4] >= v[3] ) {
+        /* equal: the estimate would be 2^32 or more */
+        qhat = 0xFFFFFFFF;
+        rhat = u[3] + v[3];
+        big = rhat < v[3];
+    } else {
+        qhat = div32( u[3], u[4], v[3], &rhat );
+        big = 0;
+    }
+    /* rhat at 2^32 or more: qhat v[2] cannot pass it */
+    while ( !big ) {
+        lo = mul32( qhat, v[2], &hi );
+        if ( hi < rhat || ( hi == rhat && lo <= u[2] ) ) {
+            break;
+        }
+        qhat--;
+        rhat += v[3];
+        big = rhat < v[3];
+    }
+    if ( m_mulsub( u, v, qhat ) ) {
+        /* one v too many */
+        qhat--;
+        u[4] += m_add( u, v );
+    }
+    return qhat;
+}
+
 /* a / b, b not zero, to `bits` significant bits (at most 127) and the
-   sticky bit below them */
+   sticky bit below them.  The quotient is q = floor( a 2^s / b ), s =
+   bits - 1 (bits when a < b), from a long division of a 2^128 by b in
+   32-bit digits, down to the digit that holds q's last bit: what is
+   left below that bit is the sticky bit.  A b whose top bit is clear
+   (none is: every finite wide is normalized) and a `bits` out of range
+   take the old way, a bit at a time, which gives the same q. */
 void w_div( wide *res, const wide *a, const wide *b, int bits )
 {
-    uint32_t numer[4], quot[4];
-    uint32_t extra = 0;
-    int i;
+    uint32_t numer[9], quot[5];
+    uint32_t extra = 0, rest;
+    int32_t e;
+    int i, s, low, shift;
     unsigned char sign = (unsigned char)( a->sign ^ b->sign );
 
     if ( a->kind == K_ZERO ) {
@@ -363,28 +409,66 @@ void w_div( wide *res, const wide *a, const wide *b, int bits )
         res->sign = sign;
         return;
     }
-    for ( i = 0; i < 4; i++ ) {
-        numer[i] = a->m[i];
+    e = a->e - b->e;
+    s = bits - 1;
+    if ( m_less( a->m, b->m ) ) {
+        e--;
+        s++;
+    }
+    for ( i = 0; i < 5; i++ ) {
         quot[i] = 0;
     }
-    res->e = a->e - b->e;
-    if ( m_less( numer, b->m ) ) {
-        extra = m_shl1( numer );
-        res->e--;
-    }
-    for ( i = 0; i < bits; i++ ) {
-        if ( extra || !m_less( numer, b->m ) ) {
-            m_sub( numer, b->m );
-            quot[( 127 - i ) >> 5] |= 1u << ( ( 127 - i ) & 31 );
+    if ( ( b->m[3] & 0x80000000 ) && bits > 0 && bits < 128 ) {
+        /* the digits of a 2^128 / b from the top, down to the one that
+           holds bit 128 - s: 0 <= s <= 127, so 0 <= low <= 4 */
+        for ( i = 0; i < 4; i++ ) {
+            numer[i] = 0;
+            numer[i + 4] = a->m[i];
         }
-        extra = m_shl1( numer );
+        numer[8] = 0;
+        low = ( 128 - s ) >> 5;
+        shift = ( 128 - s ) & 31;
+        /* the top digit is a >= b, known already: a - b < b */
+        if ( s == bits - 1 ) {
+            m_sub( numer + 4, b->m );
+            quot[4 - low] = 1;
+        }
+        for ( i = 3; i >= low; i-- ) {
+            quot[i - low] = m_digit( numer + i, b->m );
+        }
+        rest = numer[low] | numer[low + 1] | numer[low + 2] | numer[low + 3];
+        /* q = quot >> shift, which is under 2^bits; what falls off is
+           left over too */
+        if ( shift ) {
+            rest |= quot[0] << ( 32 - shift );
+            for ( i = 0; i < 4; i++ ) {
+                quot[i] = ( quot[i] >> shift ) | ( quot[i + 1] << ( 32 - shift ) );
+            }
+        }
+        m_shl( quot, 128 - bits );
+    } else {
+        for ( i = 0; i < 4; i++ ) {
+            numer[i] = a->m[i];
+        }
+        if ( s != bits - 1 ) {
+            extra = m_shl1( numer );
+        }
+        for ( i = 0; i < bits && i < 128; i++ ) {
+            if ( extra || !m_less( numer, b->m ) ) {
+                m_sub( numer, b->m );
+                quot[( 127 - i ) >> 5] |= 1u << ( ( 127 - i ) & 31 );
+            }
+            extra = m_shl1( numer );
+        }
+        rest = extra | numer[0] | numer[1] | numer[2] | numer[3];
     }
-    if ( extra || numer[0] | numer[1] | numer[2] | numer[3] ) {
+    if ( rest ) {
         quot[0] |= 1;
     }
     for ( i = 0; i < 4; i++ ) {
         res->m[i] = quot[i];
     }
+    res->e = e;
     res->sign = sign;
     res->kind = K_FIN;
     res->denorm = 0;
@@ -481,26 +565,49 @@ void w_sqrt( wide *res, const wide *a, int bits )
    and not zero, n 0 to 63: q = floor( mx 2^n / my ) of the two
    significands, as though y had been scaled to x's exponent less n, and
    r = what is left, which is exact.  -> q's low 32 bits; r has x's
-   sign. */
+   sign.  mx 2^n is at most seven words, the last 0, and is divided by
+   my 32 bits a step; a y whose top bit is clear (none is) or an n out
+   of range takes the old way, a bit at a time. */
 uint32_t w_prem( wide *r, const wide *x, const wide *y, int n )
 {
-    uint32_t numer[4];
+    uint32_t numer[7];
     uint32_t extra = 0, quot = 0;
     int32_t ex = x->e;
     unsigned char sign = x->sign;
-    int i;
+    int i, words, bits;
 
-    for ( i = 0; i < 4; i++ ) {
-        numer[i] = x->m[i];
-    }
-    for ( i = 0; i <= n; i++ ) {
-        if ( i ) {
-            extra = m_shl1( numer );
+    if ( ( y->m[3] & 0x80000000 ) && n >= 0 && n < 64 ) {
+        words = n >> 5;
+        bits = n & 31;
+        for ( i = 0; i < 7; i++ ) {
+            numer[i] = 0;
         }
-        quot <<= 1;
-        if ( extra || !m_less( numer, y->m ) ) {
-            m_sub( numer, y->m );
-            quot |= 1;
+        for ( i = 0; i < 4; i++ ) {
+            numer[i + words] = x->m[i];
+        }
+        if ( bits ) {
+            for ( i = 6; i > 0; i-- ) {
+                numer[i] = ( numer[i] << bits ) | ( numer[i - 1] >> ( 32 - bits ) );
+            }
+            numer[0] <<= bits;
+        }
+        /* q's digits from the top: the last one is its low 32 bits */
+        for ( i = 2; i >= 0; i-- ) {
+            quot = m_digit( numer + i, y->m );
+        }
+    } else {
+        for ( i = 0; i < 4; i++ ) {
+            numer[i] = x->m[i];
+        }
+        for ( i = 0; i <= n; i++ ) {
+            if ( i ) {
+                extra = m_shl1( numer );
+            }
+            quot <<= 1;
+            if ( extra || !m_less( numer, y->m ) ) {
+                m_sub( numer, y->m );
+                quot |= 1;
+            }
         }
     }
     w_zero( r );

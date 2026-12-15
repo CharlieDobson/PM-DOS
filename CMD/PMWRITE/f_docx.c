@@ -933,7 +933,7 @@ static void docx_fonts( DOCX *ctx, const XML *xml, XCHP *chp )
     int index, font = -1;
 
     for ( index = 0; index < 4 && font < 0; index++ ) {
-        val = xml_attr( xml, NS_W, names[index] );
+        val = xml_attr_n( xml, NS_W, names[index], str_len( names[index] ) );
         if ( val == NULL || val[0] == 0 ) {
             continue;
         }
@@ -2032,9 +2032,8 @@ static void docx_image( DOCX *ctx, const char *rid, int width, int height )
     if ( kind == IMG_UNKNOWN ) {
         ctx->doc->lost |= LOST_IMAGES;
     }
-    obj = wd_image_new( ctx->doc, data, len, kind, docx_clamp( width, 0, 0x7FFFFFL ),
-                        docx_clamp( height, 0, 0x7FFFFFL ) );
-    xfree( data );
+    obj = wd_image_take( ctx->doc, data, len, kind, docx_clamp( width, 0, 0x7FFFFFL ),
+                         docx_clamp( height, 0, 0x7FFFFFL ) );
     if ( obj >= 0 ) {
         wb_object( &ctx->wb, obj );
     }
@@ -4143,9 +4142,8 @@ static void docxw_media( DOCXW *w, unsigned int obj )
 {
     char name[48];
     const WOBJ *image = &w->doc->obj[obj];
-    OUT *bmp;
     uint8_t *data;
-    uint32_t len, head, colors, bits;
+    uint32_t len;
     int packed = image->fmt == IMG_PNG || image->fmt == IMG_JPEG || image->fmt == IMG_GIF;
 
     sfmt( name, sizeof( name ), "word/media/image%u.%s", obj + 1, docxw_ext( image->fmt ) );
@@ -4155,28 +4153,11 @@ static void docxw_media( DOCXW *w, unsigned int obj )
         }
         return;
     }
-    head = LE32( image->data );
-    bits = LE16( image->data + 14 );
-    colors = LE32( image->data + 32 );
-    if ( colors == 0 && bits <= 8 ) {
-        colors = 1UL << bits;
-    }
-    if ( head > image->len || colors > 256 ) {
-        head = 40;
-        colors = 0;
-    }
-    bits = 14 + head + colors * 4 + (head == 40 && LE32( image->data + 16 ) == 3 ? 12 : 0);
-    bmp = out_mem();
-    out_put( bmp, "BM", 2 );
-    out_le32( bmp, image->len + 14 );
-    out_le32( bmp, 0 );
-    out_le32( bmp, bits );
-    out_put( bmp, image->data, image->len );
-    data = out_data( bmp, &len );
-    if ( out_error( bmp ) || !zipw_add( w->zipw, name, data, len, 0 ) ) {
+    data = wd_dib_file( image, &len );
+    if ( data == NULL || !zipw_add( w->zipw, name, data, len, 0 ) ) {
         w->failed = 1;
     }
-    out_close( bmp );
+    xfree( data );
 }
 
 /* document.xml: the text, and at its end the page */

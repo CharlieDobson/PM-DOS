@@ -865,6 +865,7 @@ typedef struct {
     OUT         *out;
     SAMOUT      *sty;
     unsigned int nsty;
+    unsigned int last;          /* the style samw_style found last */
     unsigned int made;          /* how many were made for paragraphs */
     unsigned int col;           /* bytes on the line being written */
 } SAMW;
@@ -896,7 +897,10 @@ static int samw_same( const SAMOUT *lhs, const SAMOUT *rhs )
            lhs->line == rhs->line && lhs->left == rhs->left && lhs->first == rhs->first;
 }
 
-/* the style a paragraph is written with, made if there is none yet */
+/* the style a paragraph is written with, made if there is none yet.
+   No two styles in sw->sty are the same (the document's differ in
+   base, and one is made only when none serves), so the last one found
+   is tried first: paragraphs in a row mostly share a style. */
 static unsigned int samw_style( SAMW *sw, const PAP *pap )
 {
     SAMOUT key, *fresh;
@@ -904,9 +908,14 @@ static unsigned int samw_style( SAMW *sw, const PAP *pap )
     unsigned int index, base = pap->style < sw->doc->nstyle ? pap->style : 0;
 
     samw_key( pap, (int)base, &key );
+    if ( sw->last < sw->nsty && samw_same( &sw->sty[sw->last], &key ) ) {
+        sw->sty[sw->last].used = 1;
+        return sw->last;
+    }
     for ( index = 0; index < sw->nsty; index++ ) {
         if ( samw_same( &sw->sty[index], &key ) ) {
             sw->sty[index].used = 1;
+            sw->last = index;
             return index;
         }
     }
@@ -921,6 +930,7 @@ static unsigned int samw_style( SAMW *sw, const PAP *pap )
     str_cpyn( cut, sw->sty[base].name, sw->made < 10 ? SAM_NAME_OUT - 1 : sw->made < 100 ? SAM_NAME_OUT - 2
                                                                                        : SAM_NAME_OUT - 3 );
     sfmt( fresh->name, sizeof( fresh->name ), "%s~%u", cut, sw->made );
+    sw->last = sw->nsty;
     return sw->nsty++;
 }
 
@@ -997,7 +1007,7 @@ static void samw_para( SAMW *sw, WPARA *para, int depth, int lead, int trail )
     const SAMOUT *sty = &sw->sty[samw_style( sw, &para->pap )];
     const CHP *base = &sw->doc->style[sty->base].chp, *chp;
     CHP now;
-    unsigned int pos = 0, run, end;
+    unsigned int pos = 0, run, end, took;
     uint32_t code, index, color;
     uint16_t flags;
     int obj;
@@ -1046,8 +1056,19 @@ static void samw_para( SAMW *sw, WPARA *para, int depth, int lead, int trail )
         now.flags = flags;
         end = pos + run;
         while ( pos < end ) {
-            code = utf16_get( para->text, end, &pos );
-            samw_char( sw, code );
+            /* plain text in one piece, as far as the line has room:
+               samw_char puts the rest, and breaks the line */
+            took = 0;
+            if ( sw->col < SAM_WRAP ) {
+                took = out_plain( sw->out, para->text + pos,
+                                  end - pos < SAM_WRAP - sw->col ? end - pos : SAM_WRAP - sw->col, "<>[" );
+                pos += took;
+                sw->col += took;
+            }
+            if ( took == 0 ) {
+                code = utf16_get( para->text, end, &pos );
+                samw_char( sw, code );
+            }
         }
     }
     /* nothing is left on for the next paragraph */

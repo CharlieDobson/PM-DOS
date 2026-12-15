@@ -81,6 +81,44 @@ static int txt_detect( const uint8_t *data, uint32_t len, const char *ext )
     return by_name ? 40 : 20;
 }
 
+/* characters on their way to the builder: the ordinary ones are kept
+   and handed over a run at a time */
+#define TXT_RUN     128
+
+typedef struct {
+    WBUILD      *wb;
+    int          was_cr;
+    unsigned int used;
+    uint16_t     run[TXT_RUN];
+} TXTIN;
+
+static void txt_unit( WBUILD *wb, uint32_t code, int *was_cr );
+
+static void txt_flush( TXTIN *in )
+{
+    wb_text( in->wb, in->run, in->used );
+    in->used = 0;
+}
+
+/* a character as txt_unit takes it.  One that txt_unit would only hand
+   to wb_char as it is (a tab, or 20h and over but the byte-order mark,
+   in the first 64K and not half a pair) goes into the run. */
+static void txt_code( TXTIN *in, uint32_t code )
+{
+    if ( (code >= 0x20 || code == '\t') && code < 0xD800 && code != 0xFEFF ) {
+        in->run[in->used++] = (uint16_t)code;
+        in->was_cr = 0;
+        if ( in->used == TXT_RUN ) {
+            txt_flush( in );
+        }
+        return;
+    }
+    if ( in->used ) {
+        txt_flush( in );
+    }
+    txt_unit( in->wb, code, &in->was_cr );
+}
+
 static void txt_unit( WBUILD *wb, uint32_t code, int *was_cr )
 {
     if ( code == '\n' && *was_cr ) {
@@ -100,8 +138,9 @@ static void txt_unit( WBUILD *wb, uint32_t code, int *was_cr )
 static int txt_load( const uint8_t *data, uint32_t len, WDOC *doc )
 {
     WBUILD wb;
+    TXTIN in;
     const uint8_t *cur = data, *end = data + len;
-    int was_cr = 0, wide = 0, big = 0, utf8 = 0;
+    int wide = 0, big = 0, utf8 = 0;
     uint32_t code;
 
     if ( len >= 2 && data[0] == 0xFF && data[1] == 0xFE ) {
@@ -122,6 +161,9 @@ static int txt_load( const uint8_t *data, uint32_t len, WDOC *doc )
     wb.chp.font = (uint16_t)wd_font( doc, "Courier New", FAM_MODERN, 1 );
     wb.chp.size = 20;
     doc->style[0].chp = wb.chp;
+    in.wb = &wb;
+    in.was_cr = 0;
+    in.used = 0;
 
     if ( wide ) {
         while ( end - cur >= 2 ) {
@@ -138,7 +180,7 @@ static int txt_load( const uint8_t *data, uint32_t len, WDOC *doc )
             if ( code == 0x1A ) {
                 break;
             }
-            txt_unit( &wb, code, &was_cr );
+            txt_code( &in, code );
         }
     } else {
         while ( cur < end ) {
@@ -150,8 +192,11 @@ static int txt_load( const uint8_t *data, uint32_t len, WDOC *doc )
             } else {
                 code = cp_to_uni( txt_codepage, *cur++ );
             }
-            txt_unit( &wb, code, &was_cr );
+            txt_code( &in, code );
         }
+    }
+    if ( in.used ) {
+        txt_flush( &in );
     }
     wb_done( &wb );
     return wd_failed( doc ) ? WE_NOMEM : WE_OK;
@@ -168,6 +213,10 @@ static void txt_para( WDOC *doc, OUT *out, WPARA *para, int codepage, int depth 
     int obj;
 
     while ( pos < para->len ) {
+        pos += out_plain( out, para->text + pos, para->len - pos, "" );
+        if ( pos >= para->len ) {
+            break;
+        }
         at = pos;
         code = utf16_get( para->text, para->len, &pos );
         if ( code == WCH_LINE ) {

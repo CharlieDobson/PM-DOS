@@ -2116,7 +2116,14 @@ typedef struct {
     unsigned int nfonts;
     uint16_t     fonts[WPS_MAX_FONTS];  /* the document's font for each in the list */
     uint16_t     sizes[WPS_MAX_FONTS];
+    /* wps_char's answers, by the character's low six bits: the set
+       and number (set << 8 | number), WPS_NONE for "in no set", or 0
+       for a place not yet used */
+    uint16_t     memo_code[64];
+    uint16_t     memo_val[64];
 } WPS;
+
+#define WPS_NONE        0xFFFF
 
 static void wps_story( WPS *ws, STORY *story );
 
@@ -2335,25 +2342,40 @@ static void wps_char( WPS *ws, uint32_t code )
        are the ones every reader knows */
     static const uint8_t order[WP_NSETS - 1] = { 4, 1, 6, 8, 10, 3, 5, 7, 9, 11, 2 };
     char plain[8];
-    uint32_t set, num;
-    unsigned int index;
+    uint8_t four[4];
+    uint32_t set, num, val = WPS_NONE;
+    unsigned int index, slot = code & 63;
     int count;
 
     if ( code >= 0x20 && code < 0x7F ) {
         out_byte( ws->out, (int)code );
         return;
     }
-    for ( index = 0; index < WP_NSETS - 1 && code <= 0xFFFF; index++ ) {
-        set = order[index];
-        for ( num = 0; num < wp5_sets[set].count; num++ ) {
-            if ( wp5_sets[set].tab[num] == code ) {
-                out_byte( ws->out, 0xC0 );
-                out_byte( ws->out, (int)num );
-                out_byte( ws->out, (int)set );
-                out_byte( ws->out, 0xC0 );
-                return;
+    /* the sets are searched once for each character a document has:
+       a set may have hundreds of entries, and a document few
+       characters outside ASCII, each many times */
+    if ( code <= 0xFFFF && ws->memo_code[slot] == code && ws->memo_val[slot] != 0 ) {
+        val = ws->memo_val[slot];
+    } else if ( code <= 0xFFFF ) {
+        for ( index = 0; index < WP_NSETS - 1 && val == WPS_NONE; index++ ) {
+            set = order[index];
+            for ( num = 0; num < wp5_sets[set].count; num++ ) {
+                if ( wp5_sets[set].tab[num] == code ) {
+                    val = set << 8 | num;
+                    break;
+                }
             }
         }
+        ws->memo_code[slot] = (uint16_t)code;
+        ws->memo_val[slot] = (uint16_t)val;
+    }
+    if ( val != WPS_NONE ) {
+        four[0] = 0xC0;
+        four[1] = (uint8_t)val;
+        four[2] = (uint8_t)(val >> 8);
+        four[3] = 0xC0;
+        out_put( ws->out, four, 4 );
+        return;
     }
     count = uni_fallback( code, plain );
     if ( count <= 0 ) {
@@ -2490,6 +2512,11 @@ static void wps_para( WPS *ws, WPARA *para, int last )
         wps_color( ws, chp->color );
         wps_attrs( ws, wps_attrs_of( chp->flags ) );
         while ( pos < stop ) {
+            /* '-' is not plain here: it is written as A9h below */
+            pos += out_plain( ws->out, para->text + pos, stop - pos, "-" );
+            if ( pos >= stop ) {
+                break;
+            }
             code = utf16_get( para->text, stop, &pos );
             switch ( code ) {
             case WCH_TAB:

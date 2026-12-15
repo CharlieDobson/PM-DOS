@@ -245,6 +245,17 @@ int   pane_place( int pane, int row, int col, int rows, int cols );
 void  pane_damage( int pane, int x0, int y0, int x1, int y1 );
 void  pane_damage_all( int pane );
 
+/* The pane's contents moved "dy" pixels down (up when dy is less than
+   0), as a page does when it scrolls.  The rows still in the pane are
+   moved in the picture now, and the rows that came into view are
+   damage, as pane_damage says.  When the picture does not hold the
+   pane's pixels as they were painted - a cell lay over it, it was
+   placed elsewhere, damage is still waiting - or "dy" is the pane's
+   height or more, all of the pane is damage instead.  Call it before
+   any pane_damage of the same turn: those are where things are after
+   the move. */
+void  pane_scroll( int pane, int dy );
+
 /* where the pane was last placed, in screen pixels; 0 if it is not on
    the screen */
 int   pane_rect( int pane, int *x, int *y, int *w, int *h );
@@ -318,6 +329,11 @@ void  gfx_icon( int x, int y, const char *const *rows, int ink, int disabled );
 /* a block of pixel numbers, "stride" bytes from one row of "src" to
    the next */
 void  gfx_blit( int x, int y, int w, int h, const uint8_t *src, int stride );
+
+/* the rectangle's rows moved "dy" rows down (up when dy is less than
+   0) inside it; the rows that have nothing to come from are left as
+   they were, for the caller to draw */
+void  gfx_scroll( int x, int y, int w, int h, int dy );
 
 /* A block of COVERAGE - 0 is all background, 255 all foreground, as an
    antialiasing rasterizer makes for text - in color "fg" over color

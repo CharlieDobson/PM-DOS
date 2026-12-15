@@ -370,13 +370,29 @@ void msg_error( const char *what, int rc )
 /* a box that says what is going on                                    */
 /* ------------------------------------------------------------------ */
 
+/* THE BOX FOLLOWS THE CLOCK, not the count: five times a second at
+   most, however many files or directories that was.  Each box is the
+   whole screen drawn again: once a file, that slowed a copy of many
+   small files by a seventh in text and a quarter in graphics, and every
+   sixteenth directory left a number standing still on a slow drive. */
+#define BUSY_EVERY  20u                 /* hundredths of a second */
+
+static uint32_t    busy_when;           /* when the box was drawn */
+static int         busy_up;             /* 1: it is on the screen still */
+static int         busy_held;           /* 1: busy_tick kept these back */
+static const char *busy_line1;
+static char        busy_line2[PATH_MAX + 32];
+
 void busy_show( const char *line1, const char *line2 )
 {
     int width, len, top, left;
 
+    busy_held = 0;
+    busy_up = 0;
     if ( line1 == NULL ) {
         return;                         /* the next redraw leaves it out */
     }
+    busy_when = sys_hundredths();
     width = (int)str_len( line1 );
     len = line2 ? (int)str_len( line2 ) : 0;
     if ( len > width ) {
@@ -399,4 +415,47 @@ void busy_show( const char *line1, const char *line2 )
     }
     scr_cursor( 0, 0, CUR_HIDE );
     scr_flush();
+    busy_up = 1;
+}
+
+/* the screen drawn again without the box (app_draw) */
+void busy_gone( void )
+{
+    busy_up = 0;
+}
+
+/* 1 when the box may be drawn again: a fifth of a second after the last
+   one, or at once when the box is not on the screen.  Past midnight the
+   difference is huge, and the box is drawn. */
+int busy_due( void )
+{
+    return !busy_up || sys_hundredths() - busy_when >= BUSY_EVERY;
+}
+
+/* busy_show when it is due; otherwise the lines are kept for busy_poll
+   or busy_flush.  "line1" is kept by its address: a constant. */
+void busy_tick( const char *line1, const char *line2 )
+{
+    busy_line1 = line1;
+    str_cpyn( busy_line2, line2, sizeof( busy_line2 ) );
+    busy_held = 1;
+    busy_poll();
+}
+
+/* the lines kept back, shown when they are due */
+void busy_poll( void )
+{
+    if ( busy_held && busy_due() ) {
+        busy_show( busy_line1, busy_line2 );
+    }
+}
+
+/* the lines kept back, shown now if the box is still on the screen:
+   the last count is the one left standing */
+void busy_flush( void )
+{
+    if ( busy_held && busy_up ) {
+        busy_show( busy_line1, busy_line2 );
+    }
+    busy_held = 0;
 }

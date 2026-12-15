@@ -123,51 +123,77 @@ static int is_letter( int ch )
     return ch >= 'A' && ch <= 'Z';
 }
 
-/* "name" in rom[from..to), standing as a word of its own - "ATI" is
-   not in "compatible" - and not the first word of "IBM compatible",
-   which every clone's BIOS says of itself */
-static int name_in( const uint8_t *rom, unsigned int len, unsigned int from, unsigned int to, const char *name )
+/* "name" at rom[pos], in either case and whole before "end", standing
+   as a word of its own - "ATI" is not in "compatible" - and not the
+   first word of "IBM compatible", which every clone's BIOS says of
+   itself */
+static int name_at( const uint8_t *rom, unsigned int len, unsigned int pos, unsigned int end,
+                    const char *name, unsigned int nlen )
 {
-    unsigned int nlen = str_len( name ), pos = from;
-    int at;
+    unsigned int at;
 
-    while ( pos < to ) {
-        at = mem_ifind( rom + pos, to - pos, name );
-        if ( at < 0 ) {
-            return 0;
-        }
-        pos += (unsigned int)at;
-        if ( (pos == 0 || !is_letter( rom[pos - 1] ))
-             && (pos + nlen >= len || !is_letter( rom[pos + nlen] ))
-             && (pos + nlen + 11 > len || mem_ifind( rom + pos + nlen, 11, " compatible" ) != 0) ) {
-            return 1;
-        }
-        pos++;
+    if ( pos + nlen > end ) {
+        return 0;
     }
-    return 0;
+    for ( at = 1; at < nlen && ch_upper( rom[pos + at] ) == ch_upper( name[at] ); at++ ) {
+    }
+    return at == nlen
+           && (pos == 0 || !is_letter( rom[pos - 1] ))
+           && (pos + nlen >= len || !is_letter( rom[pos + nlen] ))
+           && (pos + nlen + 11 > len || mem_ifind( rom + pos + nlen, 11, " compatible" ) != 0);
 }
 
-/* A short name - three letters or fewer, "AMI" - turns up by chance in
-   64K of code, so it is believed only near the start of a 4K block,
-   where a BIOS keeps its copyright lines.  A long one is believed
-   anywhere. */
-int rom_find_name( const uint8_t *rom, unsigned int len, const char *const *names )
-{
-    int index;
-    unsigned int block, span;
+#define ROM_GROUP   64          /* names tried in one pass: the longest
+                                   list, the computers, has 52 */
 
-    for ( index = 0; names[index]; index++ ) {
-        if ( str_len( names[index] ) > 3 ) {
-            if ( name_in( rom, len, 0, len, names[index] ) ) {
-                return index;
-            }
+/* One pass over the ROM for up to ROM_GROUP names: the lowest index
+   found, or -1; *count is how many of the names it took. */
+static int find_group( const uint8_t *rom, unsigned int len, const char *const *names, int *count )
+{
+    uint8_t starts[256];        /* a name begins with this byte */
+    unsigned int nlen[ROM_GROUP], pos, block, end;
+    int index, best = -1, ch;
+
+    mem_set( starts, 0, sizeof( starts ) );
+    for ( *count = 0; *count < ROM_GROUP && names[*count]; (*count)++ ) {
+        nlen[*count] = str_len( names[*count] );
+        starts[ch_upper( names[*count][0] )] = 1;
+        starts[ch_lower( names[*count][0] )] = 1;
+    }
+    for ( pos = 0; pos < len && best != 0; pos++ ) {
+        if ( !starts[rom[pos]] ) {
             continue;
         }
-        for ( block = 0; block < len; block += 0x1000 ) {
-            span = len - block > 0x200 ? 0x200 : len - block;
-            if ( name_in( rom, len, block, block + span, names[index] ) ) {
-                return index;
+        ch = ch_upper( rom[pos] );
+        block = pos & ~0xFFFu;
+        end = len - block > 0x200 ? block + 0x200 : len;
+        for ( index = 0; index < (best < 0 ? *count : best); index++ ) {
+            if ( ch_upper( names[index][0] ) == ch
+                 && name_at( rom, len, pos, nlen[index] > 3 ? len : end, names[index], nlen[index] ) ) {
+                best = index;
+                break;
             }
+        }
+    }
+    return best;
+}
+
+/* The first name of the list that the ROM has.  A short name - three
+   letters or fewer, "AMI" - turns up by chance in 64K of code, so it is
+   believed only in the first 512 bytes of a 4K block, where a BIOS
+   keeps its copyright lines.  A long one is believed anywhere.  THE ROM
+   IS GONE THROUGH ONCE FOR THE WHOLE LIST, a table of first letters
+   passing over every byte no name starts with; a search of the whole
+   ROM for each name in turn, a call a byte, was nearly all of PMD's
+   start. */
+int rom_find_name( const uint8_t *rom, unsigned int len, const char *const *names )
+{
+    int base, count, best;
+
+    for ( base = 0; names[base]; base += count ) {
+        best = find_group( rom, len, names + base, &count );
+        if ( best >= 0 ) {
+            return base + best;
         }
     }
     return -1;

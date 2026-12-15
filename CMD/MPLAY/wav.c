@@ -25,7 +25,9 @@
  *
  * HALF AND QUARTER RATE are the average of two or four frames, which
  * costs almost nothing here and saves the player a resampler.  One
- * channel is the average of all of them.
+ * channel is the average of all of them.  The frames go to dec_average
+ * (DECTAB.C) a run at a time; 8- and 16-bit PCM in one or two channels
+ * is read straight into the run, everything else a frame at a time.
  *
  * A DATA LENGTH OF 0 OR ONE PAST THE END OF THE FILE is what a program
  * writes when it records without knowing how long it will be.  Both
@@ -69,9 +71,7 @@ typedef struct {
     /* ADPCM: one block decoded, frames waiting to go out */
     int16_t *blk;                       /* block_frames * channels */
     uint32_t blk_have, blk_used;
-    /* half/quarter rate: frames waiting to be averaged */
-    int32_t  acc[2];
-    uint32_t acc_count;
+    DECAVG   avg;                       /* half/quarter rate: frames waiting to be averaged */
 } WAVSTATE;
 
 static const uint16_t ima_step[89] = {
@@ -464,38 +464,88 @@ static int fast_pcm( WAVSTATE *wav, DECBUF *buf )
     return wav->src->error && buf->frames == 0 ? DE_READ : DE_OK;
 }
 
+/* The same files at half or quarter rate, or mixed to one channel: up
+   to "want" frames into "to" as next_frame makes them, without its
+   calls.  -> frames made, fewer than "want" only at the end */
+#define PCM8( at )      (((int32_t)(at)[0] - 128) << 8)
+#define PCM16( at )     ((int32_t)(int16_t)LE16( at ))
+
+static unsigned int pcm_run( WAVSTATE *wav, int32_t *to, unsigned int want )
+{
+    const uint8_t *at;
+    unsigned int got = 0, count, i, step = wav->block;
+    int wide = wav->bits == 16;
+
+    while ( got < want ) {
+        count = fill_in( wav, step ) / step;
+        if ( count == 0 ) {
+            break;
+        }
+        if ( count > want - got ) {
+            count = want - got;
+        }
+        at = wav->in + wav->in_used;
+        if ( wav->channels == 1 && wide ) {
+            for ( i = 0; i < count; i++, at += step ) {
+                *to++ = PCM16( at );
+            }
+        } else if ( wav->channels == 1 ) {
+            for ( i = 0; i < count; i++, at += step ) {
+                *to++ = PCM8( at );
+            }
+        } else if ( wav->out_ch == 2 && wide ) {
+            for ( i = 0; i < count; i++, at += step, to += 2 ) {
+                to[0] = PCM16( at );
+                to[1] = PCM16( at + 2 );
+            }
+        } else if ( wav->out_ch == 2 ) {
+            for ( i = 0; i < count; i++, at += step, to += 2 ) {
+                to[0] = PCM8( at );
+                to[1] = PCM8( at + 1 );
+            }
+        } else if ( wide ) {
+            for ( i = 0; i < count; i++, at += step ) {
+                *to++ = (PCM16( at ) + PCM16( at + 2 )) >> 1;
+            }
+        } else {
+            for ( i = 0; i < count; i++, at += step ) {
+                *to++ = (PCM8( at ) + PCM8( at + 1 )) >> 1;
+            }
+        }
+        wav->in_used += count * step;
+        wav->done += count;
+        got += count;
+    }
+    return got;
+}
+
 static int wav_decode( void *state, DECBUF *buf )
 {
     WAVSTATE *wav = (WAVSTATE *)state;
-    int16_t *pcm = buf->pcm;
-    int32_t frame[2];
-    unsigned int per = 1UL << wav->down, ch;
+    int32_t run[DEC_RUN * 2];
+    unsigned int want, got;
+    int plain = wav->tag == WF_PCM && (wav->bits == 16 || wav->bits == 8) && wav->channels <= 2;
 
     buf->frames = 0;
     buf->ev_count = 0;
-    if ( wav->tag == WF_PCM && (wav->bits == 16 || wav->bits == 8) && wav->down == 0
-         && wav->out_ch == wav->channels ) {
+    if ( plain && wav->down == 0 && wav->out_ch == wav->channels ) {
         return fast_pcm( wav, buf );
     }
     while ( buf->frames < buf->max ) {
-        if ( !next_frame( wav, frame ) ) {
+        want = dec_avg_want( &wav->avg, buf, wav->down );
+        if ( plain ) {
+            got = pcm_run( wav, run, want );
+        } else {
+            for ( got = 0; got < want && next_frame( wav, run + got * wav->out_ch ); got++ ) {
+            }
+        }
+        dec_average( &wav->avg, run, got, wav->out_ch, wav->down, buf );
+        if ( got < want ) {
             if ( wav->src->error ) {
                 return DE_READ;
             }
             break;
         }
-        for ( ch = 0; ch < wav->out_ch; ch++ ) {
-            wav->acc[ch] += frame[ch];
-        }
-        if ( ++wav->acc_count < per ) {
-            continue;
-        }
-        for ( ch = 0; ch < wav->out_ch; ch++ ) {
-            *pcm++ = (int16_t)clamp16( wav->acc[ch] >> wav->down );
-            wav->acc[ch] = 0;
-        }
-        wav->acc_count = 0;
-        buf->frames++;
     }
     return DE_OK;
 }
@@ -815,8 +865,8 @@ static int wav_seek( void *state, uint32_t ms, uint32_t *at_ms )
     src_seek( wav->src, pos );
     wav->in_len = wav->in_used = 0;
     wav->blk_have = wav->blk_used = 0;
-    wav->acc[0] = wav->acc[1] = 0;
-    wav->acc_count = 0;
+    wav->avg.acc[0] = wav->avg.acc[1] = 0;
+    wav->avg.count = 0;
     wav->done = frame;
     *at_ms = fx_umuldiv( frame, 1000, wav->rate );
     return DE_OK;

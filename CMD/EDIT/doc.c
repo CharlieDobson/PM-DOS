@@ -279,33 +279,57 @@ static int ld_end( LOADER *ld )
     return 1;
 }
 
-static int ld_byte( LOADER *ld, int ch )
+/* "count" bytes of the line being read - a run with no line end in it -
+   into the pool, as many at a time as the line and the pool have room
+   for.  A line at its longest is ended first, and a full pool gives way
+   to a new one, at the same bytes as a byte at a time: a call for every
+   byte, and two inside it, was most of the time a load took. */
+static int ld_run( LOADER *ld, const uint8_t *text, unsigned int count )
 {
-    if ( ld->len >= MAX_LINE || (ld->doc->binary && ld->len >= (unsigned int)ld->doc->binary) ) {
-        if ( !ld->doc->binary ) {
-            ld->doc->split = 1;                 /* saving will add a line end */
+    unsigned int most = MAX_LINE, take, room;
+
+    if ( ld->doc->binary && (unsigned int)ld->doc->binary < most ) {
+        most = (unsigned int)ld->doc->binary;
+    }
+    while ( count ) {
+        if ( ld->len >= most ) {
+            if ( !ld->doc->binary ) {
+                ld->doc->split = 1;             /* saving will add a line end */
+            }
+            if ( !ld_end( ld ) ) {
+                return 0;
+            }
         }
-        if ( !ld_end( ld ) ) {
+        if ( !ld_room( ld ) ) {
             return 0;
         }
+        take = most - ld->len;
+        room = ld->size - (ld->used + ld->len);
+        if ( take > room ) {
+            take = room;
+        }
+        if ( take > count ) {
+            take = count;
+        }
+        mem_cpy( ld->pool + ld->used + ld->len, text, take );
+        ld->len += take;
+        text += take;
+        count -= take;
     }
-    if ( !ld_room( ld ) ) {
-        return 0;
-    }
-    ld->pool[ld->used + ld->len++] = (char)ch;
     return 1;
 }
 
 /* Two passes: the first counts the lines, so the array of them is the
    right size before any is made; the second makes them.  The second
    reads every byte into a pool, so an array grown as it went would
-   have been the one thing still allocated twice over. */
+   have been the one thing still allocated twice over.  A /nnn file's
+   lines come from its size, so it is read once, not counted. */
 int doc_load( DOC *doc, const char *path )
 {
     LOADER ld;
     uint8_t *buf;
     uint32_t handle, size = 0;
-    unsigned int got, pos, lines = 1;
+    unsigned int got, pos, start, lines = 1;
     int rc, ok = 1, last_cr = 0, pass;
 
     rc = sys_open_read( path, &handle );
@@ -322,7 +346,7 @@ int doc_load( DOC *doc, const char *path )
     mem_set( &ld, 0, sizeof( ld ) );
     ld.doc = doc;
     ld.left = size;
-    for ( pass = 0; pass < 2 && ok && rc == 0; pass++ ) {
+    for ( pass = doc->binary ? 1 : 0; pass < 2 && ok && rc == 0; pass++ ) {
         if ( pass == 1 ) {
             if ( doc->binary ) {
                 lines = size / (unsigned int)doc->binary + 1;
@@ -341,13 +365,11 @@ int doc_load( DOC *doc, const char *path )
                 break;
             }
             ld.left = ld.left > got ? ld.left - got : 0;
-            for ( pos = 0; pos < got && ok; pos++ ) {
-                if ( doc->binary ) {
-                    if ( pass == 1 ) {
-                        ok = ld_byte( &ld, buf[pos] );
-                    }
-                    continue;
-                }
+            if ( doc->binary ) {
+                ok = ld_run( &ld, buf, got );   /* every byte is text */
+                continue;
+            }
+            for ( pos = 0; pos < got && ok; ) {
                 if ( buf[pos] == '\n' ) {
                     if ( !last_cr ) {
                         if ( pass == 0 ) {
@@ -357,6 +379,7 @@ int doc_load( DOC *doc, const char *path )
                         }
                     }
                     last_cr = 0;
+                    pos++;
                 } else if ( buf[pos] == '\r' ) {
                     if ( pass == 0 ) {
                         lines++;
@@ -364,9 +387,12 @@ int doc_load( DOC *doc, const char *path )
                         ok = ld_end( &ld );
                     }
                     last_cr = 1;
+                    pos++;
                 } else {
+                    for ( start = pos; pos < got && buf[pos] != '\n' && buf[pos] != '\r'; pos++ ) {
+                    }
                     if ( pass == 1 ) {
-                        ok = ld_byte( &ld, buf[pos] );
+                        ok = ld_run( &ld, buf + start, pos - start );
                     }
                     last_cr = 0;
                 }
@@ -393,7 +419,7 @@ int doc_save( DOC *doc, const char *path )
 {
     uint8_t *buf;
     uint32_t handle;
-    unsigned int used = 0, done, index, pos;
+    unsigned int used = 0, done, index, pos, take;
     LINE *line;
     int rc;
 
@@ -408,8 +434,14 @@ int doc_save( DOC *doc, const char *path )
     }
     for ( index = 0; index < doc->count && rc == 0; index++ ) {
         line = &doc->lines[index];
-        for ( pos = 0; pos < line->len && rc == 0; pos++ ) {
-            buf[used++] = (uint8_t)line->text[pos];
+        /* as much of the line as the buffer has room for at a time */
+        for ( pos = 0; pos < line->len && rc == 0; pos += take ) {
+            take = line->len - pos;
+            if ( take > 16384 - used ) {
+                take = 16384 - used;
+            }
+            mem_cpy( buf + used, line->text + pos, take );
+            used += take;
             if ( used == 16384 ) {
                 rc = sys_write( handle, buf, used, &done );
                 used = 0;

@@ -556,14 +556,22 @@ static int match_at( LINE *line, unsigned int at, unsigned int len )
     return 1;
 }
 
-/* the next match at or after "from", before "limit"; 1 = found */
+/* The next match at or after "from", before "limit"; 1 = found.  The
+   first character is compared in the loop, against the two ways it can
+   be written, before match_at is called: a call and two more inside it
+   for every position was the cost of a search that found nothing. */
 static int search_range( DOC *doc, POS from, POS limit, POS *found )
 {
     unsigned int len = str_len( find_text ), line, at, end;
+    int one = (uint8_t)find_text[0], two = one, ch;
     LINE *text;
 
     if ( len == 0 ) {
         return 0;
+    }
+    if ( !match_case ) {
+        one = ch_upper( one );
+        two = ch_lower( one );
     }
     for ( line = from.line; line < doc->count && line <= limit.line; line++ ) {
         text = doc_line( doc, line );
@@ -572,6 +580,10 @@ static int search_range( DOC *doc, POS from, POS limit, POS *found )
         for ( ; at + len <= text->len && at <= end; at++ ) {
             if ( line == limit.line && at + len > end && end < text->len ) {
                 break;
+            }
+            ch = (uint8_t)text->text[at];
+            if ( ch != one && ch != two ) {
+                continue;
             }
             if ( match_at( text, at, len ) ) {
                 found->line = line;

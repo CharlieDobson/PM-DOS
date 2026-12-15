@@ -73,15 +73,6 @@ typedef struct {
 } COMPUTER;
 
 static COMPUTER computer;
-static uint8_t *bios_rom;
-
-static const uint8_t *system_rom( void )
-{
-    if ( bios_rom == NULL ) {
-        bios_rom = rom_load( 0xF0000UL, 0x10000UL );
-    }
-    return bios_rom;
-}
 
 static const char *bios_category( const COMPUTER *comp )
 {
@@ -117,7 +108,7 @@ static const char *bios_category( const COMPUTER *comp )
 static COMPUTER *get_computer( void )
 {
     COMPUTER *comp = &computer;
-    const uint8_t *rom;
+    uint8_t *rom;
     BREGS regs;
     uint8_t table[10];
     int index, last, count;
@@ -130,7 +121,9 @@ static COMPUTER *get_computer( void )
     comp->have = 1;
     str_cpy( comp->name, "Unknown" );
     str_cpy( comp->maker, "Unknown" );
-    rom = system_rom();
+    /* the system ROM, read once: what is wanted of it is copied into
+       "computer", and the 64K go back to the heap */
+    rom = rom_load( 0xF0000UL, 0x10000UL );
     if ( rom ) {
         index = rom_find_name( rom, 0x10000UL, computer_names );
         if ( index >= 0 ) {
@@ -150,6 +143,7 @@ static COMPUTER *get_computer( void )
             rom_date( rom, 0x10000UL, comp->date );
         }
         comp->eisa = mem_cmp( rom + 0xFFD9, "EISA", 4 ) == 0;
+        xfree( rom );
     }
 
     /* INT 15h/C0h: ES:BX -> the configuration table */
@@ -618,15 +612,20 @@ static const char *mouse_ratio( int sensitivity )
 }
 
 /* the kernel looks for a serial mouse on COM1 and COM2: line 4 or 3 */
+static int mouse_port_of( const MOUSEINFO *info )
+{
+    if ( !info->present || info->type != 2 ) {
+        return 0;
+    }
+    return info->irq == 3 ? 2 : 1;
+}
+
 int mouse_com_port( void )
 {
     MOUSEINFO info;
 
     sys_mouse_info( &info );
-    if ( !info.present || info.type != 2 ) {
-        return 0;
-    }
-    return info.irq == 3 ? 2 : 1;
+    return mouse_port_of( &info );
 }
 
 void pg_mouse( TEXT *text )
@@ -647,7 +646,7 @@ void pg_mouse( TEXT *text )
     if ( info.irq || info.type == 4 ) {
         tx_fieldf( text, width, "Mouse IRQ: ", "%u", info.irq ? info.irq : 12 );
     }
-    port = mouse_com_port();
+    port = mouse_port_of( &info );
     if ( port ) {
         tx_fieldf( text, width, "Mouse COM Port: ", "COM%u:", port );
         if ( com_port( port - 1 ) ) {

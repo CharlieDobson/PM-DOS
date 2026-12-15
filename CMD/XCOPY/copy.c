@@ -282,7 +282,7 @@ static int ensure_dir( void )
    directory entry are written. */
 static int copy_data( const char *src, const char *dst, const ENTRY *ent )
 {
-    uint32_t in, out;
+    uint32_t in, out, total;
     unsigned int got, put;
     uint16_t attr;
     int rc, closed;
@@ -296,7 +296,13 @@ static int copy_data( const char *src, const char *dst, const ENTRY *ent )
         sys_close( in );
         return rc;
     }
-    for ( ;; ) {
+    /* A read shorter than the buffer has met the end of the file; when
+       the size the directory gave has been read as well, no last read is
+       made only to have 0 back.  A file listed as empty is still read
+       once, and a file that has grown since it was listed is read to its
+       new end: data written after the listing is not left out. */
+    got = copylen;
+    for ( total = 0; got == copylen || total < ent->size; total += got ) {
         if ( check_break() ) {
             rc = -1;
             break;
@@ -392,6 +398,11 @@ static int do_file( const ENTRY *ent )
         return 0;
     }
 
+    /* /T makes only the directory: what is there already matters only
+       to /U and /D */
+    if ( opt.tree && !opt.update && opt.date_mode != DATE_NEWER ) {
+        return ensure_dir() < 0 ? -1 : 0;
+    }
     exists = probe( dst, &there ) == 0;
     if ( opt.update && !exists ) {
         return 0;

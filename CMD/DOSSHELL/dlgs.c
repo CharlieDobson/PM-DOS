@@ -393,6 +393,36 @@ static void info_pair( char *buf, unsigned int max, const char *label, const cha
     str_catn( buf, value, max );
 }
 
+/* THE FILES OF ONE DIRECTORY ADDED UP once for each read of the list
+   and each directory, and kept: All Files draws the Information pane at
+   every key, and its two lines each went through the whole drive's list
+   again.  A list read again has a serial number it never had before. */
+static struct {
+    unsigned int serial;
+    int          dir;
+    BIGSIZE      sum;
+    int          count;
+} dir_sums;
+
+static void dir_sum( FLIST *list, int dir )
+{
+    int index;
+
+    if ( list->serial != 0 && list->serial == dir_sums.serial && dir == dir_sums.dir ) {
+        return;
+    }
+    dir_sums.serial = list->serial;
+    dir_sums.dir = dir;
+    dir_sums.sum.kb = dir_sums.sum.rest = 0;
+    dir_sums.count = 0;
+    for ( index = 0; index < list->count; index++ ) {
+        if ( list->ent[index].dir == dir ) {
+            big_add( &dir_sums.sum, list->ent[index].size );
+            dir_sums.count++;
+        }
+    }
+}
+
 /* Line "line" of what there is to say about the file the keys are on,
    the selection, its directory and the disk.  0 past the last line. */
 int info_line( FWIN *win, int line, char *buf, unsigned int max )
@@ -400,7 +430,7 @@ int info_line( FWIN *win, int line, char *buf, unsigned int max )
     char num[24], attrs[8];
     FENT *ent = win->files.count ? &win->files.ent[win->cur] : NULL;
     BIGSIZE sum;
-    int index, count = 0, dir;
+    int dir;
 
     buf[0] = 0;
     if ( !win_ok( win ) ) {
@@ -442,18 +472,11 @@ int info_line( FWIN *win, int line, char *buf, unsigned int max )
     case 9:
         /* the directory of the file the keys are on: in All Files and in
            a search's answer that is only some of the list */
-        dir = ent ? ent->dir : win->node;
-        sum.kb = sum.rest = 0;
-        for ( index = 0; index < win->files.count; index++ ) {
-            if ( win->files.ent[index].dir == dir ) {
-                big_add( &sum, win->files.ent[index].size );
-                count++;
-            }
-        }
+        dir_sum( &win->files, ent ? ent->dir : win->node );
         if ( line == 8 ) {
-            info_pair( buf, max, "  Size   : ", big_fmt( &sum, num ) );
+            info_pair( buf, max, "  Size   : ", big_fmt( &dir_sums.sum, num ) );
         } else {
-            info_pair( buf, max, "  Files  : ", fmt_num( (unsigned int)count, 0, num ) );
+            info_pair( buf, max, "  Files  : ", fmt_num( (unsigned int)dir_sums.count, 0, num ) );
         }
         return 1;
     case 10:

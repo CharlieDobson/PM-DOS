@@ -79,6 +79,59 @@ int cp_known( int codepage )
            high_of( codepage ) != NULL;
 }
 
+/* THE WAY BACK, from Unicode to a byte, is asked for every character a
+ * writer saves and every cell the text screen paints that is not
+ * ASCII.  A page's table is in byte order, so two pages at a time (the
+ * screen's, and a file's while it is saved) are given a hash from
+ * character to byte, made the first time each is asked for.  A table
+ * that has a character twice keeps its first byte, as a walk of the
+ * table from 80h would. */
+#define REV_SLOTS       256     /* twice the 128 a page can hold */
+
+typedef struct {
+    int             page;       /* 0 (CP_ASCII, which has no table) until made */
+    const uint16_t *high;       /* high_of( page ): NULL for a page with no table */
+    uint16_t        code[REV_SLOTS];    /* a character, 0 for an empty place... */
+    uint8_t         byte[REV_SLOTS];    /* ...and its byte less 80h */
+} CPREV;
+
+static CPREV rev[2];
+static unsigned int rev_next;           /* the one made over next */
+
+#define REV_HASH( code )    ((((code) * 40503u) >> 8) & (REV_SLOTS - 1))
+
+static const CPREV *rev_of( int codepage )
+{
+    CPREV *slot;
+    unsigned int index, at;
+    uint16_t code;
+
+    if ( rev[0].page == codepage ) {
+        return &rev[0];
+    }
+    if ( rev[1].page == codepage ) {
+        return &rev[1];
+    }
+    slot = &rev[rev_next];
+    rev_next ^= 1;
+    mem_set( slot->code, 0, sizeof( slot->code ) );
+    slot->page = codepage;
+    slot->high = high_of( codepage );
+    for ( index = 0; slot->high != NULL && index < 128; index++ ) {
+        code = slot->high[index];
+        if ( code == 0 ) {
+            continue;                   /* below 80h: never asked for here */
+        }
+        for ( at = REV_HASH( code ); slot->code[at] != 0 && slot->code[at] != code; at = (at + 1) & (REV_SLOTS - 1) ) {
+        }
+        if ( slot->code[at] == 0 ) {
+            slot->code[at] = code;
+            slot->byte[at] = (uint8_t)index;
+        }
+    }
+    return slot;
+}
+
 uint16_t cp_to_uni( int codepage, int byte )
 {
     const uint16_t *high;
@@ -90,14 +143,14 @@ uint16_t cp_to_uni( int codepage, int byte )
     if ( codepage == CP_LATIN1 ) {
         return (uint16_t)byte;
     }
-    high = high_of( codepage );
+    high = rev_of( codepage )->high;
     return high == NULL ? 0xFFFD : high[byte - 0x80];
 }
 
 int cp_from_uni( int codepage, uint32_t code )
 {
-    const uint16_t *high;
-    int index;
+    const CPREV *slot;
+    unsigned int at;
 
     if ( code < 0x80 ) {
         return (int)code;
@@ -105,13 +158,13 @@ int cp_from_uni( int codepage, uint32_t code )
     if ( codepage == CP_LATIN1 ) {
         return code < 0x100 ? (int)code : -1;
     }
-    high = high_of( codepage );
-    if ( high == NULL || code > 0xFFFF || code == 0xFFFD ) {
+    slot = rev_of( codepage );
+    if ( slot->high == NULL || code > 0xFFFF || code == 0xFFFD ) {
         return -1;
     }
-    for ( index = 0; index < 128; index++ ) {
-        if ( high[index] == code ) {
-            return index + 0x80;
+    for ( at = REV_HASH( code ); slot->code[at] != 0; at = (at + 1) & (REV_SLOTS - 1) ) {
+        if ( slot->code[at] == code ) {
+            return slot->byte[at] + 0x80;
         }
     }
     return -1;
@@ -160,15 +213,26 @@ static const struct {
 
 int uni_fallback( uint32_t code, char *out )
 {
-    unsigned int index;
+    unsigned int low = 0, high = sizeof( nearest ) / sizeof( nearest[0] ), mid;
+    int len;
     char base;
 
+    /* "nearest" is in the order of its codes */
     out[0] = 0;
-    for ( index = 0; index < sizeof( nearest ) / sizeof( nearest[0] ); index++ ) {
-        if ( nearest[index].code == code ) {
-            str_cpy( out, nearest[index].text );
-            return (int)str_len( out );
+    while ( low < high ) {
+        mid = (low + high) / 2;
+        if ( nearest[mid].code < code ) {
+            low = mid + 1;
+        } else {
+            high = mid;
         }
+    }
+    if ( low < sizeof( nearest ) / sizeof( nearest[0] ) && nearest[low].code == code ) {
+        for ( len = 0; nearest[low].text[len]; len++ ) {
+            out[len] = nearest[low].text[len];
+        }
+        out[len] = 0;
+        return len;
     }
     base = ' ';
     if ( code >= 0xC0 && code <= 0xFF ) {

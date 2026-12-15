@@ -61,6 +61,7 @@
 #define ENV_MAX         ((int32_t)ATT_MAX << 16)
 #define ENV_DONE        (8L << 16)      /* an attack this close to the top has arrived */
 #define AUDIBLE         3300            /* quieter than this (about -78 dB) is not heard */
+#define SILENT          3586            /* a released voice this far down is ended (syn_silent) */
 #define MIX_SHIFT       2               /* a voice at full level is a quarter of full scale... */
 #define GAIN_NOMINAL    5793            /* ...times 1.41 (+3 dB, Q12) */
 #define OUT_LIMIT       (30934UL << (12 + MIX_SHIFT))   /* 0.5 dB under full scale */
@@ -79,6 +80,7 @@ typedef struct {
     int32_t  env;               /* the envelope's attenuation, 16 bits of fraction */
     int32_t  tot[3], step[3];   /* the attenuations now, and their change a sample */
     uint32_t base;              /* total level, key scaling, velocity, volume */
+    uint32_t least;             /* base and pan as low as the controllers can take them */
     uint32_t ksl, alias;        /* parts of base */
     uint8_t  ar, dr, rr;        /* rates as the chip has them, 0..63 */
     uint8_t  stage, egt, am, vib;
@@ -354,22 +356,26 @@ static void syn_freqs( MDSTATE *md, int voice )
     sv->vib_depth = depth;
 }
 
-/* the levels: total level, key scaling, velocity, volume, expression */
+/* the levels: total level, key scaling, velocity, volume, expression.
+   "least" leaves out what a controller can take away: volume and
+   expression at full, and with two outputs the pan to one side. */
 static void syn_bases( MDSTATE *md, int voice )
 {
     SYN *syn = (SYN *)md->syn;
     SVOICE *sv = &syn->v[voice];
     const MDVOICE *vc = &md->voice[voice];
     const MDPATCH *patch = vc->patch;
-    uint32_t att = md_voice_att( md, vc ), bright = md_vel_att[vc->vel & 0x7F] >> 2, base;
+    uint32_t att = md_voice_att( md, vc ), vel = md_vel_att[vc->vel & 0x7F], base, fixed;
     int k;
 
+    fixed = vel + (md->out_ch == 1 ? md_pan_att[64] : 0);
     for ( k = 0; k < 2; k++ ) {
         base = (uint32_t)(patch->op[k].level & 0x3F) * 32 + sv->op[k].ksl;
+        sv->op[k].least = base + fixed;
         if ( k == 1 || sv->con ) {
             base += att;
         } else {
-            base += bright + sv->op[k].alias;
+            base += (vel >> 2) + sv->op[k].alias;
         }
         sv->op[k].base = base > ATT_MAX ? ATT_MAX : base;
     }
@@ -474,6 +480,26 @@ static uint32_t syn_aim( SYN *syn, SVOICE *sv, int k, int first, int last, unsig
 
 static void syn_begin( MDSTATE *md, int voice );
 
+/* 1 if a voice can no longer be heard and nothing can bring it back:
+   every operator heard has been let go, and its envelope plus "least"
+   is SILENT or more.  From here its envelope only falls, and a ramp
+   starts at most a unit louder than the last aim, so no sample of it is
+   more than 1 (syn_exp[1] >> 14): a third of a step after the master
+   gain.
+   The modulator of a voice that is not added is not heard. */
+static int syn_silent( const SVOICE *sv )
+{
+    int k;
+
+    for ( k = sv->con ? 0 : 1; k < 2; k++ ) {
+        if ( sv->op[k].stage < ST_RELEASE
+             || (uint32_t)(sv->op[k].env >> 16) + sv->op[k].least < SILENT ) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* One voice's step: its envelopes, vibrato and the ramps for the next
    "count" samples.  "first" is the step a note starts with. */
 static void syn_tick( MDSTATE *md, int voice, unsigned int count, int first )
@@ -494,6 +520,12 @@ static void syn_tick( MDSTATE *md, int voice, unsigned int count, int first )
             }
         }
         sv->young = 0;
+    }
+    /* a silent tail ends now; a fade with a note waiting runs to the end,
+       so the note starts when it would have */
+    if ( sv->op[1].stage >= ST_RELEASE && !sv->pending && syn_silent( sv ) ) {
+        sv->op[0].stage = ST_OFF;
+        sv->op[1].stage = ST_OFF;
     }
     syn_env( syn, &sv->op[0], count );
     syn_env( syn, &sv->op[1], count );

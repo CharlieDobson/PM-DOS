@@ -301,6 +301,7 @@ typedef struct {
     unsigned int nfield, fld_over, fld_hide;
     unsigned int cells;         /* cell marks so far in the row */
     unsigned int next_ref[2];
+    uint32_t     ref_cp;        /* no note is called before this place */
     unsigned int sect;
     int          was_list;
 } WALK;
@@ -2203,7 +2204,7 @@ static void walk_char( WALK *wk, uint32_t cp, uint32_t unit, int wide )
     if ( xc->dead ) {
         return;                         /* text a tracked change took out */
     }
-    if ( wk->body ) {
+    if ( wk->body && cp >= wk->ref_cp ) {
         for ( kind = 0; kind < 2; kind++ ) {
             while ( wk->next_ref[kind] < ctx->nref[kind] &&
                     LE32( ctx->ref[kind] + wk->next_ref[kind] * 4 ) < cp ) {
@@ -2213,6 +2214,15 @@ static void walk_char( WALK *wk, uint32_t cp, uint32_t unit, int wide )
                  LE32( ctx->ref[kind] + wk->next_ref[kind] * 4 ) == cp ) {
                 walk_note( wk, kind, wk->next_ref[kind] );
                 wk->next_ref[kind]++;
+            }
+        }
+        /* the next place either kind calls a note: until it, the two
+           walks above would find nothing to do */
+        wk->ref_cp = 0xFFFFFFFFUL;
+        for ( kind = 0; kind < 2; kind++ ) {
+            if ( wk->next_ref[kind] < ctx->nref[kind] &&
+                 LE32( ctx->ref[kind] + wk->next_ref[kind] * 4 ) < wk->ref_cp ) {
+                wk->ref_cp = LE32( ctx->ref[kind] + wk->next_ref[kind] * 4 );
             }
         }
     }

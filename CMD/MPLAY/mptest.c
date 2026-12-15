@@ -224,6 +224,7 @@ void mp_main( void )
         codec->close( state );
         src_close( &src );
         xfree( pcm );
+        pl_done();
         sfmt( line, sizeof( line ), "heap held at exit: %u\r\n", heap_in_use() );
         say( line );
         sys_exit( 0 );
@@ -248,7 +249,7 @@ void mp_main( void )
         if ( st.pos_ms / 1000 != last ) {
             last = st.pos_ms / 1000;
             sfmt( line, sizeof( line ), "%u:%02u  %s  load %d%%  underruns %u\r\n", last / 60, last % 60,
-                  st.quality, st.load, st.underruns );
+                  pl_quality(), st.load, st.underruns );
             say( line );
         }
         if ( rc == PS_ENDED || rc == PS_EMPTY ) {
@@ -263,7 +264,7 @@ void mp_main( void )
     }
     pl_status( &st );
     sfmt( line, sizeof( line ), "end at %u ms: %s, load %d%%, underruns %u, interrupts %u\r\n", st.pos_ms,
-          st.quality, st.load, st.underruns, st.irqs );
+          pl_quality(), st.load, st.underruns, st.irqs );
     say( line );
     pl_done();
     sfmt( line, sizeof( line ), "heap held at exit: %u\r\n", heap_in_use() );

@@ -181,11 +181,13 @@ static const uint32_t rtf_ico[17] = {
     0x808000UL, 0x808080UL, 0xC0C0C0UL
 };
 
+/* a letter of a control word's name */
+#define RTF_LETTER( ch ) (((ch) >= 'a' && (ch) <= 'z') || ((ch) >= 'A' && (ch) <= 'Z'))
+
 /* everything a group saves and puts back */
 typedef struct {
     CHP      chp;
-    PAP      pap;               /* tabs and row stay NULL: the tabs are below */
-    WTAB     tabs[MAX_TABS];
+    PAP      pap;               /* tabs and row stay NULL: the tabs are at the end */
     int32_t  sl;                /* \sl as it was written */
     int32_t  ls;                /* the list it is in, 0 for none */
     int32_t  style;
@@ -208,6 +210,7 @@ typedef struct {
     uint8_t  info;
     uint8_t  not_para;          /* a style that is not a paragraph's */
     uint8_t  loch;              /* \loch: the next \af is the font of plain letters */
+    WTAB     tabs[MAX_TABS];    /* last: rtf_push copies no further than pap.ntabs */
 } RSTATE;
 
 typedef struct {
@@ -220,6 +223,7 @@ typedef struct {
     char     name[FONT_NAME_LEN];
 } RFONT;
 
+/* RSTYLE, RLIST and ROVER begin with the number they are found by: rtf_first */
 typedef struct {
     int32_t      num;
     unsigned int doc;
@@ -278,6 +282,7 @@ typedef struct {
     int          rgb_have;
     RSTYLE      *style;
     unsigned int nstyle, style_cap;
+    unsigned int last_style, last_list, last_over;      /* what rtf_first found last */
     uint16_t     info[INFO_LEN];
     unsigned int info_len;
     uint8_t     *pict;
@@ -369,7 +374,9 @@ static const RWORD *rtf_lookup( const RTF *ctx, const char *name, unsigned int l
 
     while ( ctx->hash[slot] ) {
         word = &rtf_words[ctx->hash[slot] - 1];
-        if ( str_len( word->name ) == len && mem_cmp( word->name, name, len ) == 0 ) {
+        /* "name" is letters only, so the first difference stops mem_cmp at
+           the end of a shorter word->name */
+        if ( mem_cmp( word->name, name, len ) == 0 && word->name[len] == 0 ) {
             return word;
         }
         slot = (slot + 1) & (HASH_SIZE - 1);
@@ -491,13 +498,35 @@ static void rtf_pap_of( const RSTATE *st, PAP *pap )
     }
 }
 
+/* the first entry of a table that begins with the number "want", or
+   NULL.  Entries are only ever added at the end, so the one found last
+   ("*last") is still the first with its number: it is tried first,
+   since paragraph after paragraph has the same style and list. */
+static void *rtf_first( void *table, unsigned int count, unsigned int size, int32_t want, unsigned int *last )
+{
+    uint8_t *entry = (uint8_t *)table;
+    unsigned int index;
+
+    if ( *last < count && *(const int32_t *)(entry + *last * size) == want ) {
+        return entry + *last * size;
+    }
+    for ( index = 0; index < count; index++, entry += size ) {
+        if ( *(const int32_t *)entry == want ) {
+            *last = index;
+            return entry;
+        }
+    }
+    return NULL;
+}
+
 /* the paragraph's properties handed to the builder, for wb_par */
 static void rtf_set_pap( RTF *ctx, RSTATE *st, uint16_t extra )
 {
     PAP *pap = &ctx->wb->pap;
+    const RSTYLE *style;
     RLIST *list = NULL;
     ROVER *over = NULL;
-    unsigned int index, level, deeper, start;
+    unsigned int level, deeper, start;
     int kind;
 
     pap_free( pap );
@@ -506,13 +535,8 @@ static void rtf_set_pap( RTF *ctx, RSTATE *st, uint16_t extra )
         ctx->doc->failed = 1;
     }
     pap->flags = (uint16_t)(st->pap.flags | extra | (st->intbl ? PF_INTABLE : 0));
-    pap->style = 0;
-    for ( index = 0; index < ctx->nstyle; index++ ) {
-        if ( ctx->style[index].num == st->style ) {
-            pap->style = (uint8_t)ctx->style[index].doc;
-            break;
-        }
-    }
+    style = (const RSTYLE *)rtf_first( ctx->style, ctx->nstyle, sizeof( RSTYLE ), st->style, &ctx->last_style );
+    pap->style = (uint8_t)(style != NULL ? style->doc : 0);
     pap->list = LIST_NONE;
     pap->level = 0;
     pap->list_start = 0;
@@ -520,17 +544,9 @@ static void rtf_set_pap( RTF *ctx, RSTATE *st, uint16_t extra )
     /* a list by the list table, or failing that by the paragraph's own
        numbering of the kind Word 6 wrote */
     if ( st->ls > 0 ) {
-        for ( index = 0; index < ctx->nover; index++ ) {
-            if ( ctx->over[index].ls == st->ls ) {
-                over = &ctx->over[index];
-                break;
-            }
-        }
-        for ( index = 0; over != NULL && index < ctx->nlist; index++ ) {
-            if ( ctx->list[index].id == over->id ) {
-                list = &ctx->list[index];
-                break;
-            }
+        over = (ROVER *)rtf_first( ctx->over, ctx->nover, sizeof( ROVER ), st->ls, &ctx->last_over );
+        if ( over != NULL ) {
+            list = (RLIST *)rtf_first( ctx->list, ctx->nlist, sizeof( RLIST ), over->id, &ctx->last_list );
         }
     }
     if ( list != NULL && list->nlevels != 0 ) {
@@ -626,10 +642,67 @@ static void rtf_pict_byte( RTF *ctx, uint32_t value )
     ctx->pict[ctx->pict_len++] = (uint8_t)value;
 }
 
+/* a hex digit's value, or -1 */
+static int rtf_hex( uint32_t ch )
+{
+    return ch >= '0' && ch <= '9' ? (int)ch - '0' : ch >= 'a' && ch <= 'f' ? (int)ch - 'a' + 10 :
+           ch >= 'A' && ch <= 'F' ? (int)ch - 'A' + 10 : -1;
+}
+
+/* at most how many bytes the picture's hex holds: the hex digits up to
+   the brace that closes its group, halved.  0 when there is \bin data,
+   whose bytes are not hex. */
+static uint32_t rtf_pict_size( const RTF *ctx )
+{
+    const uint8_t *data = ctx->data;
+    uint32_t pos = ctx->pos, digits = 0;
+    unsigned int depth = 0;
+    uint8_t ch;
+
+    while ( pos < ctx->len ) {
+        ch = data[pos++];
+        if ( ch == '\\' ) {
+            if ( pos < ctx->len && RTF_LETTER( data[pos] ) ) {
+                if ( ctx->len - pos >= 3 && data[pos] == 'b' && data[pos + 1] == 'i' && data[pos + 2] == 'n' ) {
+                    return 0;
+                }
+                while ( pos < ctx->len && RTF_LETTER( data[pos] ) ) {
+                    pos++;
+                }
+            } else if ( pos < ctx->len ) {
+                pos++;                  /* \{, \} and \\ are not braces */
+            }
+        } else if ( ch == '{' ) {
+            depth++;
+        } else if ( ch == '}' ) {
+            if ( depth == 0 ) {
+                break;
+            }
+            depth--;
+        } else if ( rtf_hex( ch ) >= 0 ) {
+            digits++;
+        }
+    }
+    return (digits + 1) / 2;
+}
+
+/* a picture begins: its buffer is made at its size, once, so that the
+   document can keep the buffer itself (rtf_pict_end) */
+static void rtf_pict_room( RTF *ctx )
+{
+    uint32_t want = rtf_pict_size( ctx );
+
+    if ( want == 0 || want <= ctx->pict_cap || want > 0x40000000UL ) {
+        return;                         /* \bin data, or the buffer in hand will do */
+    }
+    xfree( ctx->pict );
+    ctx->pict = (uint8_t *)try_alloc( want );
+    ctx->pict_cap = ctx->pict != NULL ? want : 0;
+}
+
 static void rtf_pict_hex( RTF *ctx, uint32_t ch )
 {
-    int digit = ch >= '0' && ch <= '9' ? (int)ch - '0' : ch >= 'a' && ch <= 'f' ? (int)ch - 'a' + 10 :
-                ch >= 'A' && ch <= 'F' ? (int)ch - 'A' + 10 : -1;
+    int digit = rtf_hex( ch );
 
     if ( digit < 0 ) {
         return;
@@ -667,7 +740,14 @@ static void rtf_pict_end( RTF *ctx, const RSTATE *outer )
     }
     width = width * rtf_clamp( ctx->pic_num[2], 1, 4000 ) / 100;
     height = height * rtf_clamp( ctx->pic_num[3], 1, 4000 ) / 100;
-    obj = wd_image_new( ctx->doc, ctx->pict, ctx->pict_len, ctx->pict_fmt, width, height );
+    if ( ctx->pict_cap - ctx->pict_len <= 64 + ctx->pict_len / 16 ) {
+        /* the buffer is the picture's size, near enough: the document keeps it */
+        obj = wd_image_take( ctx->doc, ctx->pict, ctx->pict_len, ctx->pict_fmt, width, height );
+        ctx->pict = NULL;
+        ctx->pict_cap = 0;
+    } else {
+        obj = wd_image_new( ctx->doc, ctx->pict, ctx->pict_len, ctx->pict_fmt, width, height );
+    }
     if ( obj < 0 ) {
         ctx->doc->lost |= LOST_IMAGES;
         return;
@@ -1001,7 +1081,7 @@ static void rtf_char( RTF *ctx, uint32_t unit, int byte )
 
 static void rtf_push( RTF *ctx )
 {
-    RSTATE *stack, *st;
+    RSTATE *stack, *st, *outer;
     unsigned int want;
 
     ctx->skip = 0;
@@ -1020,7 +1100,9 @@ static void rtf_push( RTF *ctx )
         ctx->stack = stack;
         ctx->cap = want;
     }
-    ctx->stack[ctx->depth + 1] = ctx->stack[ctx->depth];
+    /* the state up to its last tab stop: the rest of tabs[] is never read */
+    outer = &ctx->stack[ctx->depth];
+    mem_cpy( outer + 1, outer, (unsigned int)((const uint8_t *)&outer->tabs[outer->pap.ntabs] - (const uint8_t *)outer) );
     ctx->depth++;
     st = ctx->st = &ctx->stack[ctx->depth];
     st->owner = 0;
@@ -1307,6 +1389,7 @@ static void rtf_word( RTF *ctx, const RWORD *word, int has, int32_t num )
             ctx->pict_bad = 0;
             mem_set( ctx->pic_num, 0, sizeof( ctx->pic_num ) );
             ctx->pic_num[2] = ctx->pic_num[3] = 100;
+            rtf_pict_room( ctx );
         } else {
             st->dest = D_SKIP;
         }
@@ -1788,17 +1871,13 @@ static void rtf_control( RTF *ctx )
         return;
     }
     ch = ctx->data[ctx->pos];
-    if ( !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) ) {
+    if ( !RTF_LETTER( ch ) ) {
         ctx->pos++;
         switch ( ch ) {
         case '\'':
             if ( ctx->len - ctx->pos >= 2 ) {
-                high = ctx->data[ctx->pos];
-                low = ctx->data[ctx->pos + 1];
-                high = high >= '0' && high <= '9' ? high - '0' : (high | 0x20) >= 'a' && (high | 0x20) <= 'f' ?
-                       (high | 0x20) - 'a' + 10 : -1;
-                low = low >= '0' && low <= '9' ? low - '0' : (low | 0x20) >= 'a' && (low | 0x20) <= 'f' ?
-                      (low | 0x20) - 'a' + 10 : -1;
+                high = rtf_hex( ctx->data[ctx->pos] );
+                low = rtf_hex( ctx->data[ctx->pos + 1] );
                 if ( high >= 0 && low >= 0 ) {
                     ctx->pos += 2;
                     if ( ctx->skip ) {
@@ -1845,7 +1924,7 @@ static void rtf_control( RTF *ctx )
        space that is not text */
     while ( ctx->pos < ctx->len ) {
         ch = ctx->data[ctx->pos];
-        if ( !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) ) {
+        if ( !RTF_LETTER( ch ) ) {
             break;
         }
         if ( len < WORD_LEN - 1 ) {
@@ -2131,7 +2210,11 @@ static unsigned int rtfw_color( RTFW *w, uint32_t color )
 /* one unit of the document's text */
 static void rtfw_unit( RTFW *w, uint32_t unit )
 {
+    static const char hex[16] = { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f' };
     OUT *out = w->out;
+    char esc[12];
+    unsigned int len, digits;
+    int32_t value;
     int byte;
 
     if ( unit == '\\' || unit == '{' || unit == '}' ) {
@@ -2155,11 +2238,29 @@ static void rtfw_unit( RTFW *w, uint32_t unit )
         /* as code page 1252 has it, or by its number with a stand-in
            for a reader that does not know numbers */
         byte = cp_from_uni( CP_1252, unit );
+        esc[0] = '\\';
         if ( byte >= 0x80 ) {
-            out_fmt( out, "\\'%02x", (uint32_t)byte );
+            esc[1] = '\'';
+            esc[2] = hex[byte >> 4];
+            esc[3] = hex[byte & 15];
+            len = 4;
         } else {
-            out_fmt( out, "\\u%d?", unit > 32767 ? (int32_t)unit - 65536 : (int32_t)unit );
+            /* \u and the number, signed sixteen bits, then "?" */
+            value = unit > 32767 ? (int32_t)unit - 65536 : (int32_t)unit;
+            esc[1] = 'u';
+            len = 2;
+            if ( value < 0 ) {
+                esc[len++] = '-';
+                value = -value;
+            }
+            for ( digits = 1; value / (int32_t)digits >= 10; digits *= 10 ) {
+            }
+            for ( ; digits; digits /= 10 ) {
+                esc[len++] = (char)('0' + value / (int32_t)digits % 10);
+            }
+            esc[len++] = '?';
         }
+        out_put( out, esc, len );
     }
 }
 
@@ -2435,6 +2536,10 @@ static void rtfw_para_text( RTFW *w, WPARA *para, int depth )
             }
         } else {
             for ( index = 0; index < run; index++ ) {
+                index += out_plain( out, para->text + off + index, run - index, "\\{}" );
+                if ( index >= run ) {
+                    break;
+                }
                 unit = para->text[off + index];
                 if ( WCH_IS_FIELD( unit ) ) {
                     out_fmt( out, "{\\field{\\*\\fldinst  %s }{\\fldrslt %s}}",

@@ -247,16 +247,29 @@ static void draw_title( VIEW *view, int is_active )
     scr_putn( view->row, at, title, len, is_active ? pal.title : pal.frame );
 }
 
+/* THE ROW IS MADE IN MEMORY FIRST and written a run of one color at a
+   time: a fill of the whole row and then a call for every character
+   wrote each cell twice, a function call apiece, at every key. */
 static void draw_line( VIEW *view, int row, unsigned int line, POS *from, POS *to, int has_sel )
 {
     int cols = view_text_cols(), screen;
     unsigned int col = 0, index = 0, sel_end;
+    char chars[SCR_MAX_COLS];
+    uint8_t attrs[SCR_MAX_COLS];
     LINE *text;
     uint8_t attr;
     int ch, width, tab;
 
-    scr_fill( row, 1, cols, ' ', pal.text );
+    if ( cols > SCR_MAX_COLS ) {
+        cols = SCR_MAX_COLS;            /* never: the cells stop there */
+    }
+    if ( cols <= 0 ) {
+        return;
+    }
+    mem_set( chars, ' ', (unsigned int)cols );
+    mem_set( attrs, pal.text, (unsigned int)cols );
     if ( line >= view->doc->count ) {
+        scr_putattr( row, 1, chars, attrs, cols );
         return;
     }
     text = doc_line( view->doc, line );
@@ -274,13 +287,15 @@ static void draw_line( VIEW *view, int row, unsigned int line, POS *from, POS *t
             if ( col >= view->left ) {
                 screen = (int)(col - view->left);
                 if ( screen < cols ) {
-                    scr_ch( row, 1 + screen, tab ? ' ' : ch, attr );
+                    chars[screen] = (char)(tab ? ' ' : ch);
+                    attrs[screen] = attr;
                 }
             }
             col++;
         }
         index++;
     }
+    scr_putattr( row, 1, chars, attrs, cols );
     /* a selection that runs on to the next line takes the line's end too */
     if ( has_sel && line >= from->line && line < to->line && (line > from->line || from->col <= text->len) ) {
         sel_end = doc_col_of( view->doc, text, text->len );

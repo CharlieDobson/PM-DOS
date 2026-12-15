@@ -17,7 +17,16 @@
  * 16-bit ones through the filters.  A 31 Hz filter at 44.1 kHz has its
  * poles a whisker inside the unit circle - 1 - 0.0016 - and with fewer
  * bits than that it hums or drifts; with these it does neither.  Each
- * multiply is one IMUL and a SHRD (fx_mul28): five a band a sample.
+ * multiply is an IMUL and a SHRD, rounded to the nearest (fx_mul28r):
+ * near 0 Hz a low band's poles add up every sample's error - fifty
+ * thousand times over for the 31 Hz band at 44.1 kHz - so a product cut
+ * down every time would leave the output hundreds of steps off zero.
+ * Rounded, the errors cancel.
+ *
+ * THREE MULTIPLIES A BAND A SAMPLE, not the textbook's five: for this
+ * kind of filter b1 = a1 and b2 - a2 = 1 - b0, so y = x + w with
+ * w = c (x - x2) - a1 w1 - a2 w2 and c = b0 - 1 is the same filter, with
+ * the same poles and the same four values kept from sample to sample.
  *
  * The formulas are the familiar ones from Robert Bristow-Johnson's
  * audio-EQ notes: A = 10^(dB/40), alpha = sin(w0) / 2Q with Q = 1.414
@@ -33,14 +42,14 @@
 #define INV_2Q_Q30      379625062L      /* 1 / (2 * 1.41421) in Q30 */
 
 typedef struct {
-    int32_t b0, b1, b2, a1, a2;         /* Q28, divided by a0 */
+    int32_t c, a1, a2;                  /* Q28, divided by a0; c is b0 - 1 */
 } BIQUAD;
 
 static BIQUAD filt[EQ_BANDS];
 static int active[EQ_BANDS];
 static int nactive;
 static int32_t hist_x1[EQ_BANDS][2], hist_x2[EQ_BANDS][2];
-static int32_t hist_y1[EQ_BANDS][2], hist_y2[EQ_BANDS][2];
+static int32_t hist_w1[EQ_BANDS][2], hist_w2[EQ_BANDS][2];   /* w = y - x */
 static uint32_t pre_gain = 65536UL;     /* Q16 */
 static int nch = 2;
 static uint32_t rate_now;
@@ -63,15 +72,15 @@ void eqtd_done( void )
 
 void eqtd_set( const EQSET *eq, uint32_t rate, int channels )
 {
-    int32_t sinv, cosv, alpha, alpha_a, alpha_div, a0, b0, b2, a2;
+    int32_t sinv, cosv, alpha, alpha_a, alpha_div, a0, a2;
     uint32_t turn, gain;
     int band;
 
     if ( rate != rate_now || channels != nch ) {
         mem_set( hist_x1, 0, sizeof( hist_x1 ) );
         mem_set( hist_x2, 0, sizeof( hist_x2 ) );
-        mem_set( hist_y1, 0, sizeof( hist_y1 ) );
-        mem_set( hist_y2, 0, sizeof( hist_y2 ) );
+        mem_set( hist_w1, 0, sizeof( hist_w1 ) );
+        mem_set( hist_w2, 0, sizeof( hist_w2 ) );
     }
     rate_now = rate;
     nch = channels == 1 ? 1 : 2;
@@ -97,13 +106,10 @@ void eqtd_set( const EQSET *eq, uint32_t rate, int channels )
         alpha_a = fx_mul16( alpha, (int32_t)gain );
         alpha_div = fx_muldiv( alpha, 65536L, (int32_t)gain );
         a0 = 0x40000000L + alpha_div;
-        b0 = 0x40000000L + alpha_a;
-        b2 = 0x40000000L - alpha_a;
         a2 = 0x40000000L - alpha_div;
-        filt[nactive].b0 = fx_muldiv( b0, 1L << 28, a0 );
-        filt[nactive].b1 = fx_muldiv( -cosv, 1L << 29, a0 );    /* -2 cos / a0 */
-        filt[nactive].b2 = fx_muldiv( b2, 1L << 28, a0 );
-        filt[nactive].a1 = filt[nactive].b1;
+        /* b0 - 1 = (alpha A - alpha / A) / a0 */
+        filt[nactive].c = fx_muldiv( alpha_a - alpha_div, 1L << 28, a0 );
+        filt[nactive].a1 = fx_muldiv( -cosv, 1L << 29, a0 );    /* -2 cos / a0, b1 too */
         filt[nactive].a2 = fx_muldiv( a2, 1L << 28, a0 );
         active[nactive] = band;
         nactive++;
@@ -115,7 +121,7 @@ void eqtd_apply( int16_t *pcm, unsigned int frames )
     unsigned int i, total, ch;
     int k, band;
     const BIQUAD *bq;
-    int32_t x, y, x1, x2, y1, y2, val;
+    int32_t x, w, x1, x2, w1, w2, val;
 
     if ( work == NULL || (nactive == 0 && pre_gain == 65536UL) ) {
         return;
@@ -133,27 +139,33 @@ void eqtd_apply( int16_t *pcm, unsigned int frames )
             for ( ch = 0; ch < (unsigned int)nch; ch++ ) {
                 x1 = hist_x1[band][ch];
                 x2 = hist_x2[band][ch];
-                y1 = hist_y1[band][ch];
-                y2 = hist_y2[band][ch];
+                w1 = hist_w1[band][ch];
+                w2 = hist_w2[band][ch];
                 for ( i = ch; i < total; i += (unsigned int)nch ) {
                     x = work[i];
-                    y = fx_mul28( bq->b0, x ) + fx_mul28( bq->b1, x1 ) + fx_mul28( bq->b2, x2 )
-                        - fx_mul28( bq->a1, y1 ) - fx_mul28( bq->a2, y2 );
+                    w = fx_mul28r( bq->c, x - x2 ) - fx_mul28r( bq->a1, w1 ) - fx_mul28r( bq->a2, w2 );
                     x2 = x1;
                     x1 = x;
-                    y2 = y1;
-                    y1 = y;
-                    work[i] = y;
+                    w2 = w1;
+                    w1 = w;
+                    work[i] = x + w;
                 }
                 hist_x1[band][ch] = x1;
                 hist_x2[band][ch] = x2;
-                hist_y1[band][ch] = y1;
-                hist_y2[band][ch] = y2;
+                hist_w1[band][ch] = w1;
+                hist_w2[band][ch] = w2;
             }
         }
-        for ( i = 0; i < total; i++ ) {
-            val = pre_gain == 65536UL ? work[i] >> 8 : fx_mulsh( work[i], (int32_t)pre_gain, 24 );
-            pcm[i] = (int16_t)FX_SAT16( val );
+        if ( pre_gain == 65536UL ) {
+            for ( i = 0; i < total; i++ ) {
+                val = work[i] >> 8;
+                pcm[i] = (int16_t)FX_SAT16( val );
+            }
+        } else {
+            for ( i = 0; i < total; i++ ) {
+                val = fx_mulsh( work[i], (int32_t)pre_gain, 24 );
+                pcm[i] = (int16_t)FX_SAT16( val );
+            }
         }
         pcm += total;
         frames -= now;

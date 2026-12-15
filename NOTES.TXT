@@ -43063,3 +43063,171 @@ EDIT, HELP, PMD and DOSSHELL in QEMU, before the round and after: all
 14 the same.  VM: HD16.IMG (the 42 files put in place, boot check
 clean), HD32.IMG, PMDOS.IMG, PMDOS2.IMG and PMDOS3.IMG; the old ones
 kept as .bak-20261214-1604.
+
+
+FASTER PMWRITE LOADS, SAVES AND SCROLLING; PDF PICTURES AND CLICKS
+RIGHT
+(2026-12-14; C:\Temp\pmdos-c-apply\E2PWR.TXT; the C review's
+efficiency round E2: PMWRITE's file formats and Charlie's answers to
+E1's PMWRITE questions)
+  - Documents load in a little over half the time and save in three
+quarters (.TXT, .DOC, .ODT and .RTF gain the most).  The readers hand
+their text over a run at a time, ODT and RTF find a style without
+going through all of them, code page lookups are a table, and the
+writers send plain text in stretches.  Every file saved is byte for
+byte what it was.
+  - A picture read from RTF, DOCX, ODT or Word for DOS is kept as it
+was read, not copied: a 640 x 480 picture loads in half the memory.
+  - Scrolling moves the lines already on the screen and paints only
+the rows that come into view: a quarter of the work on 256 colors,
+under half on 16.  A line may sit a pixel from where it was.
+  - A click on the top row of a line puts the caret in that line, not
+in the one above.
+  - Pictures: a file PMWRITE cannot show is not decoded again at every
+paint, and when the picture cache is full the pictures unused longest
+make room; none on the screen is freed.
+  - PDF: curves are worked out by Horner's rule and decimal numbers
+with one multiply, both nearer the exact values; a few pixels on
+curved edges move.  A PDF picture made larger on the page no longer
+gets a black or missing row at the top of a strip when the page is
+drawn in strips (short of memory, or at a large zoom).
+  - MOUNT clears less memory to pack an .IMZ; the bytes are the same.
+  DELIVERED: PMWRITE.EXE 609,011 -> 616,659, MPLAY.EXE 263,931 ->
+263,939, MOUNT.EXE 21,804 -> 21,804 (2 bytes).
+Tested: 41 documents loaded, saved in every format and read back on
+the host with the old code and the new: 1,846 files the same, no
+leaks; every code point in every code page; MOUNT's packing of the
+four diskette images the same bytes; the PDF engine on 217 pages of
+29 files, every page drawn in strips the same as drawn whole.  In
+DOSBox-X: LONG.RTF, FEAT.RTF and PICS.RTF scrolled at four zooms on
+both screens, each place shot after the scrolls and painted whole:
+the same bytes; a click on every row of a page at 100% and 150%.
+Scrolling timed in QEMU -icount.
+
+DOSSHELL, EDIT, HELP, PMD AND XCOPY DO LESS WORK; DOSSHELL KEEPS THE
+SELECTION AFTER A CANCELLED COMMAND
+(2026-12-14; C:\Temp\pmdos-c-apply\E2DSH.TXT; the C review's
+efficiency round E2: DOSSHELL-1 to -5, -7, -9, EDITHELP-5, -6, -7,
+-11, PMDFILES-2 and -6)
+  - CMD\LIB: RTMEM.C's copies and fills are INC\BLKMOVE.H's, which
+clear the direction flag themselves; a copy into an overlapping place
+above its source goes a doubleword at a time, not a byte (one Enter
+near the top of a 120,000-line file in EDIT).  vec_grow and vec_xgrow
+grow an array by half again, at least a step, for every array that
+grew by a fixed step.  scr_putattr writes a run of cells with an
+attribute each.  mem_ifind tests the first letter with two compares.
+  - DOSSHELL keeps a list's names in 4K blocks, not one heap block a
+name; a cursor key goes over the list once, not three to five times;
+All Files' Information lines keep their directory's total; the
+program list is put in order once a redraw, and each drive's kind is
+asked when the drive line is made and after a program runs.  The sort
+uses Ciura's gaps and keeps where each extension starts.  A Copy,
+Move, Delete, Rename or Change Attributes that is cancelled, or
+refused before it touches a disk, keeps the selection and reads no
+list again; one that tried the disk reads both lists again as before.
+The "Reading disk information" and copy boxes are drawn at most five
+times a second (busy_tick, busy_poll, busy_flush in UI.C), not once a
+file; the last count is always drawn before the command ends or asks
+a question.  300 small files copied: 1,017 -> 876 ms in text, 1,176
+-> 882 ms in /G (QEMU).
+  - EDIT reads a line's bytes in runs to the next CR or LF and saves
+them in runs; Find tries a full compare only where the first letter
+matches, as HELP's does now; both draw a text line with one call.
+  - PMD looks for every name of a list in one pass over the ROM, and
+asks which COM port the mouse is on once a page; its 64K copy of the
+system ROM goes back to the heap once the computer's details are read
+from it (room for PMD's later blocks; the Memory page cannot show it,
+as a native program's heap is inside its own slot).
+  - XCOPY makes no read only to have 0 back once a file's listed size
+has been read (a file listed as empty is still read once, so data
+written after the listing is copied), and /T makes the directory
+without looking for the file first.
+  - Bugs: HELP's Find never ended on a help file whose topics have no
+text; HELP's reader joined a topic with no text to the topic after
+it (QBASIC's copy has the same test, left for its own round).
+  DELIVERED: 18 files in BIN, every program that links RTMEM: DOSSHELL
+106,211 -> 107,275, EDIT 66,844 -> 67,452, HELP 41,525 -> 41,705, PMD
+77,017 -> 77,385, XCOPY 16,111 -> 16,215, PMWRITE 609,011 ->
+609,031; the other twelve 8 or 12 bytes larger.
+Tested: on the host, the changed C beside the old on the same files:
+EDIT's load and save of 1,333 text files and 103 binaries, the same
+bytes, 2.8 times faster on a 2.4MB file; DOSSHELL's tree, All Files
+and every list the same, the heap the same after each of four rounds;
+PMD's ROM search on 1,170 BIOS and video ROMs, the same answers, 8.5
+times faster, and the same with the ROM copy freed (and filled with
+A5h before the free); DOSSHELL's OPS.C with 14 kinds of cancelled
+command, 200 times each: lists, selection and heap as before each,
+and a command carried out still reads both lists again; the busy box
+13 checks by a test clock.  QEMU, the same keys before and after:
+DOSSHELL (text and /G), EDIT, HELP and PMD screens the same, apart
+from the disk's free space and the root's total that the new BIN
+sizes move, and DOSSHELL's selection, which a cancelled command now
+keeps; EDIT's saved files and PMD /P's report the same; a PMD that
+fills the freed ROM copy with A5h shows the same pages and report.
+
+MPLAY DECODES AND DRAWS WITH LESS WORK; THE FIRST DATAGRAM ARRIVES;
+X87EMU DIVIDES 32 BITS A STEP; SMBSRV KEEPS EIGHT TRANS2 SEARCHES
+(2026-12-14; C:\Temp\pmdos-c-apply\E2MPN.TXT; the C review's
+efficiency round E2: the MPAPP and MPDEC findings, and Charlie's
+answers to E1's STACK-4, CRYPTO-11 and SMBSRV questions)
+  - MPLAY: wave files at Half or Quarter quality or in one channel
+decode 2.4 to 4.9 times as fast, FLAC and VOC files 12 to 17 per cent
+faster.  A VOC file seeks by counting its frames, not by decoding up
+to the time: 290 s into a 16-bit stereo file, 172 ms -> 4 ms on the
+host; 55 s in, 14 s -> 0.3 s in DOSBox-X.  Sound goes to an 8-bit or
+mixerless card through a few flat loops instead of a call a frame,
+and with no card is not converted at all.  The analyzer's transform
+makes fewer products (28 per cent less time a picture) and keeps each
+bar's bins; a frame of the screen asks the engine once and chooses
+its colors only when the screen changes.  The equalizer makes three
+multiplies a band a sample instead of five (a fifth less time).  On
+Auto quality a file is opened once when its mode is known.
+  - MPLAY's software synthesizer ends a released voice once it can no
+longer be heard, so fewer voices are stolen from a busy piece.
+  - A VOC file's length is now the time it plays: a repeated part
+counts as often as it plays (8 times for "for ever"), ADPCM and
+stereo or 16-bit sound going on in later blocks at their real size.
+A block in a coding MPLAY does not play is passed over; before, the
+rest of the file was read wrongly and often lost.  A file with
+nothing else is refused by name ("Creative Voice, coding 0200h"), as
+2.6-bit files are, and a 2.6-bit file is now refused whichever kind
+of block it starts with.  Such a refusal is shown; before, the MP3
+decoder could take the file and play a moment of noise.
+  - MPLAY's equalizer no longer shifts the sound off zero when a low
+band is moved: each product is rounded, not cut down (up to 621 of
+32,768 at 48 kHz before).
+  - MPTEST /X said memory was held at the end when none was: the
+engine was not closed before the count.
+  - A program's first datagram to a machine on the same network is no
+longer lost while ARP looks for the machine's card address: TCPIP.SYS
+holds one a socket and sends it with the answer.  SNTP and DNS to a
+LAN server answer the first time.
+  - X87EMU.SYS divides 32 bits a step (FDIV, FPREM, and FPATAN, FYL2X
+and FPTAN where they divide): 10,000 FDIV take 2.6 s instead of 3.6 s
+at a 486's pace.  Results are bit for bit the same.
+  - SMBSRV.EXE keeps up to eight TRANS2 searches open at once, each
+with its own SID, so a client that walks a tree no longer gets one
+directory's names in another's listing, or a listing cut short.  A
+FIND_NEXT2 with a SID that names no search is answered "invalid
+handle".
+  DELIVERED: MPLAY.EXE 263,931 -> 267,063, TCPIP.SYS 87,876 -> 88,340,
+X87EMU.SYS 20,934 -> 21,669, SMBSRV.EXE 24,389 -> 24,813.
+Tested: every decode of 38 ordinary wave, FLAC and VOC files at every
+setting, piece size and 12 seek times the same PCM as before (2,280
+decodes), but one VOC file the old code misread; every VOC file's
+length equal to the frames it plays, and a file of nothing playable
+refused by name in MPLAY; the analyzer's bars at most one level of
+161 apart; the equalizer within 63 of the exact filter; MPLAY's
+screens in DOSBox-X, text and graphics, and with a Sound Blaster 16
+in DOSBox-X and QEMU, the same; the network items in QEMU and on host
+harnesses (sections 14 to 16 of E2MPN.TXT).
+The three rounds above, built together: every BIN file the same as
+the test build of the round that changed it, and the rest unchanged,
+but for the three that two or three rounds changed, each the sum of
+their growth or 4 bytes over for alignment: PMWRITE.EXE 609,011 ->
+616,683, MPLAY.EXE 263,931 -> 267,083, MOUNT.EXE 21,804 -> 21,812.
+RUNTESTS -All -Update then -All: 134 x 7 matched both times;
+re-recorded RMTEST on all seven rows ("36h free" 68DA -> 68CD, the 13
+clusters the BIN files grew).  NLSTESTS: 9 rows matched.  VM: HD16.IMG
+(the 21 files put in place, boot check clean), HD32.IMG, PMDOS.IMG,
+PMDOS2.IMG and PMDOS3.IMG; the old ones kept as .bak-20261215-0530.

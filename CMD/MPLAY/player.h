@@ -62,7 +62,6 @@ typedef struct {
     uint32_t underruns;
     uint32_t irqs;              /* the card's interrupts so far (for testing) */
     uint8_t  drv_state;         /* the driver's AUDST_* (for testing) */
-    char     quality[48];       /* "Half rate, stereo" */
 } PLSTAT;
 
 int      pl_init( void );               /* once: the driver, the processor's speed */
@@ -92,6 +91,11 @@ int   pl_seek( uint32_t ms );           /* -> 1 if it moved */
 int   pl_pump( uint32_t budget_ms );
 
 void  pl_status( PLSTAT *st );
+int   pl_state( void );                 /* PS_* alone, with no question to the driver */
+
+/* what the card is playing: "44100 Hz, 16-bit, stereo", "OPL3 FM"; ""
+   with no file open */
+const char *pl_quality( void );
 
 /* how much decoded sound is waiting for the card, in milliseconds */
 uint32_t pl_ahead_ms( void );
