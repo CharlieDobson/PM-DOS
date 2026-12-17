@@ -414,6 +414,12 @@ int  ArcFlattenPaths( void );
  * The backends give each file they write the attributes the archive
  * recorded (SetFileDosAttr) after its time stamp, so a file that comes out
  * read-only is still one that can be stamped.
+ *
+ * And they take fclose's answer on a file they write: its last bytes are
+ * still in the stream's buffer, so a disk that fills there says so only in
+ * fclose.  A failed fclose is SZ_ERR_WRITE and the file is removed, as for
+ * a failed fwrite; ignored, a small file came out empty and the extraction
+ * said it was done.
  *-------------------------------------------------------------------------- */
 #define ARC_OW_YES     0   /* overwrite this file            */
 #define ARC_OW_NO      1   /* keep this file                 */

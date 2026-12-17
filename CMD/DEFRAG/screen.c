@@ -447,13 +447,15 @@ void fe_progress( uint32_t done, uint32_t total )
     prog_total = total;
 }
 
-/* Between two moves: has anyone asked for the work to stop?  Esc and
-   ^C do, and so does the mouse on the words that say Esc does. */
+/* Between two moves, or two transfers of a move's copy: has anyone
+   asked for the work to stop?  Esc and ^C do, and so does the mouse on
+   the words that say Esc does. */
 int fe_stop_asked( void )
 {
     static const BTN choice[] = { { tx_btn_cancel, 1 }, { tx_btn_resume, 2 } };
     char text[120];
     int key = sys_break_take() ? K_ESC : key_poll(), stop;
+    uint32_t held;
 
     if ( key == K_TICK || ui_common_key( key ) ) {
         return 0;
@@ -468,11 +470,15 @@ int fe_stop_asked( void )
     if ( key != K_ESC && key != K_CTRLC ) {
         return 0;
     }
+    held = act_count;
     act_count = 0;
     sfmt( text, sizeof( text ), "%s\n\n%s", tx_stop_1, tx_stop_2 );
     ui_hint( tx_hint_button );
     stop = ui_ask( NULL, text, choice, 2, 10, 0, 2, 0 ) == 1;
     ui_hint( NULL );
+    if ( !stop ) {
+        act_count = held;               /* a copy goes on: its mark too */
+    }
     show();
     return stop;
 }

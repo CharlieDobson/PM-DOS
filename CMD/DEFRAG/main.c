@@ -132,11 +132,11 @@ void out_of_memory( void )
     leave( DFE_NOMEM );
 }
 
-/* xalloc asks this before it gives up: DEFRAG keeps nothing it could
-   give back */
+/* xalloc asks this before it gives up: a move buffer larger than it
+   has to be is all DEFRAG can give back */
 int mem_reclaim( void )
 {
-    return 0;
+    return move_reclaim();
 }
 
 static void usage_error( const char *text, const char *what )

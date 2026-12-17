@@ -20,8 +20,9 @@
  * Only the LZ path is implemented.  PPMd (model H) blocks and the RAR3 filter
  * virtual machine (symbol 257) are intentionally not supported and return
  * SZ_ERR_UNSUPPORTED, as do RAR2 multimedia/audio blocks.  The bounded
- * ring-window streaming (per-byte emit callback) and the Rar2Ctx/Rar3Ctx
- * context API wrapped around the decoder are original to XArchive.
+ * ring-window streaming (output handed to a sink in spans) and the
+ * Rar2Ctx/Rar3Ctx context API wrapped around the decoder are original to
+ * XArchive.
  *===========================================================================*/
 
 #include <stdlib.h>
@@ -239,14 +240,133 @@ static int DecodeNumber( RBit *b, DecTbl *dec )
     return (int)dec->decodeNum[pos];
 }
 
+/*---- the ring window both decoders write to ------------------------------- *
+ * Output goes into the window only, and the sink is handed the window in
+ * spans: when a decode stops, and whenever the bytes not yet handed on come
+ * within RAR_DRAIN_ROOM of the window's size.  That room is kept for one more
+ * symbol (the longest match is 260 bytes), so no byte is overwritten before
+ * the sink has had it.
+ *-------------------------------------------------------------------------- */
+#define RAR_DRAIN_ROOM 0x200
+
+typedef struct {
+    uint8_t  *win;
+    uint32_t  wmask;
+    uint32_t  pos;              /* bytes out since the context was made     */
+    uint32_t  flushed;          /* how many of those the sink has had       */
+    uint32_t  drainAt;          /* pos - flushed at which they are handed on */
+} RarWin;
+
+static int RarWinOpen( RarWin *w, uint32_t winSize )
+{
+    uint32_t size = RarWindowFor( winSize );
+
+    w->win = (uint8_t *)malloc( size );
+    if ( !w->win ) return 0;
+    w->wmask   = size - 1;
+    w->pos     = 0;
+    w->flushed = 0;
+    w->drainAt = size - RAR_DRAIN_ROOM;
+    return 1;
+}
+
+/* The bytes the sink has not had yet, as one piece, or two where they wrap
+ * the end of the window. */
+static int RarDrain( RarWin *w, RarSink sink, void *user )
+{
+    uint32_t len   = w->pos - w->flushed;
+    uint32_t from  = w->flushed & w->wmask;
+    uint32_t first = w->wmask + 1 - from;
+    int      rc;
+
+    if ( len == 0 ) return SZ_OK;
+    w->flushed = w->pos;
+    if ( first > len ) first = len;
+    rc = sink( user, w->win + from, first );
+    if ( rc == SZ_OK && first < len ) rc = sink( user, w->win, len - first );
+    return rc;
+}
+
+/* A match: length bytes from distance back, cut at endPos.  Forward a byte at
+ * a time, since a distance under the length repeats what the copy has just
+ * written. */
+static int RarCopyMatch( RarWin *w, int length, int distance, uint32_t endPos )
+{
+    uint32_t n, from, to;
+
+    if ( distance <= 0 || (uint32_t)distance > w->pos ||
+         (uint32_t)distance > w->wmask + 1 ) return SZ_ERR_DATA;
+    if ( length <= 0 || w->pos >= endPos ) return SZ_OK;
+    n = endPos - w->pos;
+    if ( (uint32_t)length < n ) n = (uint32_t)length;
+
+    from    = ( w->pos - (uint32_t)distance ) & w->wmask;
+    to      = w->pos & w->wmask;
+    w->pos += n;
+    if ( from + n <= w->wmask + 1 && to + n <= w->wmask + 1 )
+    {
+        const uint8_t *src = w->win + from;
+        uint8_t       *dst = w->win + to;
+
+        while ( n-- > 0 ) *dst++ = *src++;
+    }
+    else
+    {
+        while ( n-- > 0 )
+        {
+            w->win[to] = w->win[from];
+            from = ( from + 1 ) & w->wmask;
+            to   = ( to + 1 ) & w->wmask;
+        }
+    }
+    return SZ_OK;
+}
+
+/* Stored bytes into the window up to its end, handed on, and again. */
+static int RarWinFeed( RarWin *w, RarSink sink, void *user,
+                       const uint8_t *data, uint32_t len )
+{
+    int rc = RarDrain( w, sink, user );
+
+    while ( rc == SZ_OK && len > 0 )
+    {
+        uint32_t at   = w->pos & w->wmask;
+        uint32_t take = w->wmask + 1 - at;
+
+        if ( take > len ) take = len;
+        memcpy( w->win + at, data, take );
+        w->pos += take;
+        data   += take;
+        len    -= take;
+        rc = RarDrain( w, sink, user );
+    }
+    return rc;
+}
+
+/* What a decode leaves: the bytes made before it stopped go to the sink as
+ * well, and the sink refusing one of them is the answer, as it was when each
+ * byte went out on its own.  A decode also hands on its first bytes as soon as
+ * they are made, and the rest at drainAt: a solid sink opens the member's file
+ * (and shows its name) at its first byte, which must not wait for a window's
+ * worth of decoding. */
+static int RarDecodeDone( RarWin *w, RarSink sink, void *user, int rc )
+{
+    int drc = RarDrain( w, sink, user );
+
+    return ( drc != SZ_OK ) ? drc : rc;
+}
+
 /*---- shared buffer sink (non-solid wrappers write to one output buffer) --- */
 typedef struct { uint8_t *buf; uint32_t pos; uint32_t cap; } RarBufSink;
 
-static int RarBufEmit( void *user, uint8_t b )
+static int RarBufWrite( void *user, const uint8_t *data, uint32_t len )
 {
-    RarBufSink *s = (RarBufSink *)user;
-    if ( s->pos < s->cap ) s->buf[s->pos] = b;
-    s->pos++;
+    RarBufSink *s    = (RarBufSink *)user;
+    uint32_t    take = ( s->pos < s->cap ) ? s->cap - s->pos : 0;
+
+    if ( take > len ) take = len;
+    if ( take > 0 ) memcpy( s->buf + s->pos, data, take );
+    s->pos += len;
     return SZ_OK;
 }
 
@@ -260,22 +380,16 @@ struct Rar2Ctx {
     int           oldoffset[4];
     unsigned      oldoffsetindex;
     int           lastoffset, lastlength;
-    uint8_t      *win;
-    uint32_t      wmask;
-    uint32_t      pos;
+    RarWin        w;
 };
 
 Rar2Ctx *Rar2CreateSized( uint32_t winSize )
 {
     Rar2Ctx *c;
-    uint32_t w = RarWindowFor( winSize );
 
     c = (Rar2Ctx *)malloc( sizeof( Rar2Ctx ) );
     if ( !c ) return NULL;
-    c->win = (uint8_t *)malloc( w );
-    if ( !c->win ) { free( c ); return NULL; }
-    c->wmask = w - 1;
-    c->pos   = 0;
+    if ( !RarWinOpen( &c->w, winSize ) ) { free( c ); return NULL; }
     memset( c->lengthtable, 0, sizeof( c->lengthtable ) );
     c->oldoffset[0] = c->oldoffset[1] = c->oldoffset[2] = c->oldoffset[3] = 0;
     c->oldoffsetindex = 0;
@@ -286,7 +400,7 @@ Rar2Ctx *Rar2CreateSized( uint32_t winSize )
     return c;
 }
 
-void Rar2Free( Rar2Ctx *c ) { if ( c ) { free( c->win ); free( c ); } }
+void Rar2Free( Rar2Ctx *c ) { if ( c ) { free( c->w.win ); free( c ); } }
 
 void Rar2SetInput( Rar2Ctx *c, const uint8_t *src, uint32_t srcLen )
 {
@@ -345,50 +459,46 @@ int Rar2ReadTables( Rar2Ctx *c )
     return SZ_OK;
 }
 
-/* Push a distance onto the recent-distance ring and emit a copied match
- * (UnRAR CopyString20 semantics: every match updates LastDist/LastLength). */
-static int Rar2Match( Rar2Ctx *c, Rar2Emit emit, void *user,
-                      int length, int distance, uint32_t endPos )
+/* Push a distance onto the recent-distance ring and copy the match (UnRAR
+ * CopyString20 semantics: every match updates LastDist/LastLength). */
+static int Rar2Match( Rar2Ctx *c, int length, int distance, uint32_t endPos )
 {
-    RBit  *b = &c->b;
-    int    rc = SZ_OK;
+    int rc;
 
     c->lastoffset = distance;
     c->oldoffset[c->oldoffsetindex & 3] = distance;
     c->oldoffsetindex++;
     c->lastlength = length;
 
-    if ( distance <= 0 || (uint32_t)distance > c->pos ||
-         (uint32_t)distance > c->wmask + 1 ) return SZ_ERR_DATA;
-    while ( length-- > 0 && c->pos < endPos )
-    {
-        uint8_t mb = c->win[( c->pos - (uint32_t)distance ) & c->wmask];
-        c->win[c->pos & c->wmask] = mb;
-        c->pos++;
-        if ( ( rc = emit( user, mb ) ) != SZ_OK ) return rc;
-    }
-    if ( b->overrun ) return SZ_ERR_DATA;
-    return SZ_OK;
+    rc = RarCopyMatch( &c->w, length, distance, endPos );
+    if ( rc == SZ_OK && c->b.overrun ) rc = SZ_ERR_DATA;
+    return rc;
 }
 
-int Rar2Decode2( Rar2Ctx *c, Rar2Emit emit, void *user, uint32_t endPos )
+int Rar2Decode2( Rar2Ctx *c, RarSink sink, void *user, uint32_t endPos )
 {
-    RBit *b  = &c->b;
-    int   rc = SZ_OK;
+    RBit    *b       = &c->b;
+    RarWin  *w       = &c->w;
+    uint32_t drainAt = 1;              /* see RarDecodeDone */
+    int      rc      = SZ_OK;
 
-    while ( c->pos < endPos )
+    while ( w->pos < endPos )
     {
-        int number = DecodeNumber( b, &c->LD );
-        int length, distance, bits, dn, ln;
+        int number, length, distance, bits, dn, ln;
 
+        if ( w->pos - w->flushed >= drainAt )
+        {
+            rc = RarDrain( w, sink, user );
+            if ( rc != SZ_OK ) return rc;
+            drainAt = w->drainAt;
+        }
+        number = DecodeNumber( b, &c->LD );
         if ( b->overrun ) { rc = SZ_ERR_DATA; break; }
 
         if ( number < 256 )                              /* literal */
         {
-            uint8_t lb = (uint8_t)number;
-            c->win[c->pos & c->wmask] = lb;
-            c->pos++;
-            if ( ( rc = emit( user, lb ) ) != SZ_OK ) break;
+            w->win[w->pos & w->wmask] = (uint8_t)number;
+            w->pos++;
             continue;
         }
         if ( number > 269 )                              /* normal match */
@@ -407,8 +517,7 @@ int Rar2Decode2( Rar2Ctx *c, Rar2Emit emit, void *user, uint32_t endPos )
                 length++;
                 if ( distance >= 0x40000L ) length++;
             }
-            if ( ( rc = Rar2Match( c, emit, user, length, distance, endPos ) )
-                 != SZ_OK ) break;
+            if ( ( rc = Rar2Match( c, length, distance, endPos ) ) != SZ_OK ) break;
             continue;
         }
         if ( number == 269 )                             /* new tables */
@@ -419,8 +528,7 @@ int Rar2Decode2( Rar2Ctx *c, Rar2Emit emit, void *user, uint32_t endPos )
         }
         if ( number == 256 )                             /* repeat last match */
         {
-            if ( ( rc = Rar2Match( c, emit, user,
-                                   c->lastlength, c->lastoffset, endPos ) )
+            if ( ( rc = Rar2Match( c, c->lastlength, c->lastoffset, endPos ) )
                  != SZ_OK ) break;
             continue;
         }
@@ -441,31 +549,37 @@ int Rar2Decode2( Rar2Ctx *c, Rar2Emit emit, void *user, uint32_t endPos )
                     if ( distance >= 0x40000L ) length++;
                 }
             }
-            if ( ( rc = Rar2Match( c, emit, user, length, distance, endPos ) )
-                 != SZ_OK ) break;
+            if ( ( rc = Rar2Match( c, length, distance, endPos ) ) != SZ_OK ) break;
             continue;
         }
         /* 261..268 short distance */
         distance = SDDecode[ number - 261 ] + 1;
         bits = SDBits[ number - 261 ];
         if ( bits ) distance += (int)BitGet( b, bits );
-        if ( ( rc = Rar2Match( c, emit, user, 2, distance, endPos ) )
-             != SZ_OK ) break;
+        if ( ( rc = Rar2Match( c, 2, distance, endPos ) ) != SZ_OK ) break;
     }
-    return rc;
+    return RarDecodeDone( w, sink, user, rc );
 }
 
-/* Push raw (stored) bytes through the window + emit (solid stored entries). */
-int Rar2Feed( Rar2Ctx *c, Rar2Emit emit, void *user, const uint8_t *data, uint32_t len )
+/* Push raw (stored) bytes through the window to the sink (solid stored
+ * entries). */
+int Rar2Feed( Rar2Ctx *c, RarSink sink, void *user, const uint8_t *data, uint32_t len )
 {
-    int rc = SZ_OK;
-    while ( len-- > 0 )
-    {
-        uint8_t bb = *data++;
-        c->win[c->pos & c->wmask] = bb;
-        c->pos++;
-        if ( ( rc = emit( user, bb ) ) != SZ_OK ) break;
-    }
+    return RarWinFeed( &c->w, sink, user, data, len );
+}
+
+/* Non-solid: decode a whole v2 stream, handing the output to the sink. */
+int Rar2DecodeTo( const uint8_t *src, uint32_t srcLen, uint32_t outLen,
+                  uint32_t winSize, RarSink sink, void *user )
+{
+    Rar2Ctx *ctx = Rar2CreateSized( winSize );
+    int      rc;
+
+    if ( !ctx ) return SZ_ERR_MEMORY;
+    Rar2SetInput( ctx, src, srcLen );
+    rc = Rar2ReadTables( ctx );
+    if ( rc == SZ_OK ) rc = Rar2Decode2( ctx, sink, user, outLen );
+    Rar2Free( ctx );
     return rc;
 }
 
@@ -473,18 +587,10 @@ int Rar2Feed( Rar2Ctx *c, Rar2Emit emit, void *user, const uint8_t *data, uint32
 int Rar2DecodeSized( const uint8_t *src, uint32_t srcLen, uint8_t *dst, uint32_t dstLen,
                      uint32_t winSize )
 {
-    Rar2Ctx   *c = Rar2CreateSized( winSize );
-    RarBufSink s;
-    int        rc;
+    RarBufSink buf;
 
-    if ( !c ) return SZ_ERR_MEMORY;
-    s.buf = dst; s.pos = 0; s.cap = dstLen;
-    Rar2SetInput( c, src, srcLen );
-    rc = Rar2ReadTables( c );
-    if ( rc == SZ_OK )
-        rc = Rar2Decode2( c, RarBufEmit, &s, dstLen );
-    Rar2Free( c );
-    return rc;
+    buf.buf = dst; buf.pos = 0; buf.cap = dstLen;
+    return Rar2DecodeTo( src, srcLen, dstLen, winSize, RarBufWrite, &buf );
 }
 
 /*===========================================================================
@@ -499,9 +605,7 @@ struct Rar3Ctx {
     int           oldoffset[4];
     int           lastlength;
     int           prevLowDist, lowDistRepCount;
-    uint8_t      *win;
-    uint32_t      wmask;
-    uint32_t      pos;
+    RarWin        w;
     int           tablesRead;            /* see Rar3EndOfFile below         */
     int           sawFileEnd;           /* trailer already consumed        */
 };
@@ -509,15 +613,11 @@ struct Rar3Ctx {
 Rar3Ctx *Rar3CreateSized( uint32_t winSize )
 {
     Rar3Ctx *c;
-    uint32_t w = RarWindowFor( winSize );
 
     InitV3DistTables();
     c = (Rar3Ctx *)malloc( sizeof( Rar3Ctx ) );
     if ( !c ) return NULL;
-    c->win = (uint8_t *)malloc( w );
-    if ( !c->win ) { free( c ); return NULL; }
-    c->wmask = w - 1;
-    c->pos   = 0;
+    if ( !RarWinOpen( &c->w, winSize ) ) { free( c ); return NULL; }
     memset( c->lengthtable, 0, sizeof( c->lengthtable ) );
     c->oldoffset[0] = c->oldoffset[1] = c->oldoffset[2] = c->oldoffset[3] = 0;
     c->lastlength = 0;
@@ -530,7 +630,7 @@ Rar3Ctx *Rar3CreateSized( uint32_t winSize )
     return c;
 }
 
-void Rar3Free( Rar3Ctx *c ) { if ( c ) { free( c->win ); free( c ); } }
+void Rar3Free( Rar3Ctx *c ) { if ( c ) { free( c->w.win ); free( c ); } }
 
 void Rar3SetInput( Rar3Ctx *c, const uint8_t *src, uint32_t srcLen )
 {
@@ -615,12 +715,11 @@ int Rar3ReadTables( Rar3Ctx *c )
 }
 
 /* UnRAR InsertOldDist + CopyString for the v3 context: shift the recent
- * distance ring, record LastLength, then emit the copied match. */
-static int Rar3Match( Rar3Ctx *c, Rar2Emit emit, void *user,
-                      int length, int distance, uint32_t endPos, int insert )
+ * distance ring, record LastLength, then copy the match. */
+static int Rar3Match( Rar3Ctx *c, int length, int distance, uint32_t endPos,
+                      int insert )
 {
-    RBit *b  = &c->b;
-    int   rc = SZ_OK;
+    int rc;
 
     if ( insert )
     {
@@ -631,17 +730,9 @@ static int Rar3Match( Rar3Ctx *c, Rar2Emit emit, void *user,
     }
     c->lastlength = length;
 
-    if ( distance <= 0 || (uint32_t)distance > c->pos ||
-         (uint32_t)distance > c->wmask + 1 ) return SZ_ERR_DATA;
-    while ( length-- > 0 && c->pos < endPos )
-    {
-        uint8_t mb = c->win[( c->pos - (uint32_t)distance ) & c->wmask];
-        c->win[c->pos & c->wmask] = mb;
-        c->pos++;
-        if ( ( rc = emit( user, mb ) ) != SZ_OK ) return rc;
-    }
-    if ( b->overrun ) return SZ_ERR_DATA;
-    return SZ_OK;
+    rc = RarCopyMatch( &c->w, length, distance, endPos );
+    if ( rc == SZ_OK && c->b.overrun ) rc = SZ_ERR_DATA;
+    return rc;
 }
 
 /* UnRAR ReadEndOfBlock (symbol 256): returns SZ_OK to continue decoding, a
@@ -668,24 +759,30 @@ static int Rar3ReadEndOfBlock( Rar3Ctx *c )
     return Rar3ReadTables( c );
 }
 
-int Rar3Decode2( Rar3Ctx *c, Rar2Emit emit, void *user, uint32_t endPos )
+int Rar3Decode2( Rar3Ctx *c, RarSink sink, void *user, uint32_t endPos )
 {
-    RBit *b  = &c->b;
-    int   rc = SZ_OK;
+    RBit    *b       = &c->b;
+    RarWin  *w       = &c->w;
+    uint32_t drainAt = 1;              /* see RarDecodeDone */
+    int      rc      = SZ_OK;
 
-    while ( c->pos < endPos )
+    while ( w->pos < endPos )
     {
-        int number = DecodeNumber( b, &c->LD );
-        int length, distance, bits, dn, ln, i;
+        int number, length, distance, bits, dn, ln, i;
 
+        if ( w->pos - w->flushed >= drainAt )
+        {
+            rc = RarDrain( w, sink, user );
+            if ( rc != SZ_OK ) return rc;
+            drainAt = w->drainAt;
+        }
+        number = DecodeNumber( b, &c->LD );
         if ( b->overrun ) { rc = SZ_ERR_DATA; break; }
 
         if ( number < 256 )                              /* literal */
         {
-            uint8_t lb = (uint8_t)number;
-            c->win[c->pos & c->wmask] = lb;
-            c->pos++;
-            if ( ( rc = emit( user, lb ) ) != SZ_OK ) break;
+            w->win[w->pos & w->wmask] = (uint8_t)number;
+            w->pos++;
             continue;
         }
         if ( number >= 271 )                             /* normal match */
@@ -732,8 +829,8 @@ int Rar3Decode2( Rar3Ctx *c, Rar2Emit emit, void *user, uint32_t endPos )
                 length++;
                 if ( distance >= 0x40000L ) length++;
             }
-            if ( ( rc = Rar3Match( c, emit, user, length, distance, endPos, 1 ) )
-                 != SZ_OK ) break;
+            if ( ( rc = Rar3Match( c, length, distance, endPos, 1 ) ) != SZ_OK )
+                break;
             continue;
         }
         if ( number == 256 )                             /* end of block */
@@ -748,8 +845,8 @@ int Rar3Decode2( Rar3Ctx *c, Rar2Emit emit, void *user, uint32_t endPos )
         if ( number == 258 )                             /* repeat last match */
         {
             if ( c->lastlength != 0 &&
-                 ( rc = Rar3Match( c, emit, user, c->lastlength,
-                                   c->oldoffset[0], endPos, 0 ) ) != SZ_OK )
+                 ( rc = Rar3Match( c, c->lastlength, c->oldoffset[0],
+                                   endPos, 0 ) ) != SZ_OK )
                 break;
             continue;
         }
@@ -766,18 +863,17 @@ int Rar3Decode2( Rar3Ctx *c, Rar2Emit emit, void *user, uint32_t endPos )
             length = LDecode[ln] + 2;
             bits = LBits[ln];
             if ( bits ) length += (int)BitGet( b, bits );
-            if ( ( rc = Rar3Match( c, emit, user, length, distance, endPos, 0 ) )
-                 != SZ_OK ) break;
+            if ( ( rc = Rar3Match( c, length, distance, endPos, 0 ) ) != SZ_OK )
+                break;
             continue;
         }
         /* 263..270 short distance */
         distance = SDDecode[ number - 263 ] + 1;
         bits = SDBits[ number - 263 ];
         if ( bits ) distance += (int)BitGet( b, bits );
-        if ( ( rc = Rar3Match( c, emit, user, 2, distance, endPos, 1 ) )
-             != SZ_OK ) break;
+        if ( ( rc = Rar3Match( c, 2, distance, endPos, 1 ) ) != SZ_OK ) break;
     }
-    return rc;
+    return RarDecodeDone( w, sink, user, rc );
 }
 
 /* Consume the end-of-block trailer that closes a solid member's packed data,
@@ -816,16 +912,23 @@ void Rar3EndOfFile( Rar3Ctx *c )
  * first member of a chain, because nothing has been read yet. */
 int Rar3NeedTables( Rar3Ctx *c ) { return !c->tablesRead; }
 
-int Rar3Feed( Rar3Ctx *c, Rar2Emit emit, void *user, const uint8_t *data, uint32_t len )
+int Rar3Feed( Rar3Ctx *c, RarSink sink, void *user, const uint8_t *data, uint32_t len )
 {
-    int rc = SZ_OK;
-    while ( len-- > 0 )
-    {
-        uint8_t bb = *data++;
-        c->win[c->pos & c->wmask] = bb;
-        c->pos++;
-        if ( ( rc = emit( user, bb ) ) != SZ_OK ) break;
-    }
+    return RarWinFeed( &c->w, sink, user, data, len );
+}
+
+/* Non-solid: decode a whole v3 stream, handing the output to the sink. */
+int Rar3DecodeTo( const uint8_t *src, uint32_t srcLen, uint32_t outLen,
+                  uint32_t winSize, RarSink sink, void *user )
+{
+    Rar3Ctx *ctx = Rar3CreateSized( winSize );
+    int      rc;
+
+    if ( !ctx ) return SZ_ERR_MEMORY;
+    Rar3SetInput( ctx, src, srcLen );
+    rc = Rar3ReadTables( ctx );
+    if ( rc == SZ_OK ) rc = Rar3Decode2( ctx, sink, user, outLen );
+    Rar3Free( ctx );
     return rc;
 }
 
@@ -833,16 +936,8 @@ int Rar3Feed( Rar3Ctx *c, Rar2Emit emit, void *user, const uint8_t *data, uint32
 int Rar3DecodeSized( const uint8_t *src, uint32_t srcLen, uint8_t *dst, uint32_t dstLen,
                      uint32_t winSize )
 {
-    Rar3Ctx   *c = Rar3CreateSized( winSize );
-    RarBufSink s;
-    int        rc;
+    RarBufSink buf;
 
-    if ( !c ) return SZ_ERR_MEMORY;
-    s.buf = dst; s.pos = 0; s.cap = dstLen;
-    Rar3SetInput( c, src, srcLen );
-    rc = Rar3ReadTables( c );
-    if ( rc == SZ_OK )
-        rc = Rar3Decode2( c, RarBufEmit, &s, dstLen );
-    Rar3Free( c );
-    return rc;
+    buf.buf = dst; buf.pos = 0; buf.cap = dstLen;
+    return Rar3DecodeTo( src, srcLen, dstLen, winSize, RarBufWrite, &buf );
 }

@@ -11,14 +11,21 @@
  *
  *   DFSTOP=n    "stop" is asked for once n moves have been made: a run
  *               left in the middle, to be looked at
- *   DFTRACE=1   a line for every move
+ *   DFLOOK=n    "stop" is asked for at the n-th look for it, between
+ *               moves or between two transfers of a move's copy
+ *   DFTRACE=1   a line for every move, and for every look
+ *               (and "fat" where a move's changes to the FAT begin)
+ *   DFAGAIN=n   the menu after a stop is answered with Begin, n times:
+ *               a run started without /F or /U goes on from what is
+ *               held in memory, as it does when Begin is chosen
  */
 #include "defrag.h"
 #include "text.h"
 
-static unsigned int moves, stop_after;
+static unsigned int moves, stop_after, look_at, looks, begin_again;
 static uint32_t     moved;
 static int          tracing;
+static int          copying;    /* between a move's first read and its FAT work */
 
 static void __cdecl put( const char *fmt, ... )
 {
@@ -43,6 +50,8 @@ static unsigned int env_number( const char *name )
 void fe_start( void )
 {
     stop_after = env_number( "DFSTOP" );
+    look_at = env_number( "DFLOOK" );
+    begin_again = env_number( "DFAGAIN" );
     tracing = env_number( "DFTRACE" ) != 0;
 }
 
@@ -85,12 +94,16 @@ void fe_run( int running )
 
 void fe_activity( int what, uint32_t clus, uint32_t count )
 {
+    copying = what == ACT_READ || what == ACT_WRITE;
     if ( what == ACT_WRITE ) {
         moves++;
         moved += count;
     }
     if ( tracing && (what == ACT_READ || what == ACT_WRITE || what == ACT_SORT) ) {
         put( "  %s %u+%u", what == ACT_READ ? "read " : what == ACT_WRITE ? "write" : "sort ", clus, count );
+    }
+    if ( tracing && what == ACT_FAT ) {
+        put( "  fat" );
     }
 }
 
@@ -102,7 +115,11 @@ void fe_progress( uint32_t done, uint32_t total )
 
 int fe_stop_asked( void )
 {
-    return stop_after != 0 && moves >= stop_after;
+    looks++;
+    if ( tracing ) {
+        put( "  look %u%s", looks, copying ? " in a copy" : "" );
+    }
+    return (stop_after != 0 && moves >= stop_after) || looks == look_at;
 }
 
 int fe_log_drive( void )
@@ -112,6 +129,10 @@ int fe_log_drive( void )
 
 int fe_menu( void )
 {
+    if ( begin_again != 0 ) {
+        begin_again--;
+        return GO_BEGIN;
+    }
     return GO_EXIT;
 }
 

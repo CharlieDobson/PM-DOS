@@ -39,7 +39,8 @@
  *
  * NOTHING HERE WRITES TO THE DISK.  MOVE.C does, a move at a time, and
  * between any two moves the drive is one a user could be handed.  That
- * is where a request to stop is taken.
+ * is where a request to stop is taken - and in the copy that begins a
+ * move, which a stop gives up (MOVE.C).
  */
 #include "defrag.h"
 
@@ -368,7 +369,7 @@ static int last_resort( unsigned int node, uint32_t *pos, uint32_t count, uint32
 
 static int place_file( unsigned int node, uint32_t target )
 {
-    uint32_t count = nodes[node].nclus, limit = move_limit(), slide = (limit + 1) / 2;
+    uint32_t count = nodes[node].nclus, slide = move_slide(), limit;
     uint32_t *pos, at, clus, want, most, room, cur, index;
     int rc = 0;
 
@@ -394,6 +395,9 @@ static int place_file( unsigned int node, uint32_t target )
             rc = DFE_USER;
             break;
         }
+        /* asked each time: memory that runs short makes it less
+           (MOVE.C: move_reclaim) */
+        limit = move_limit();
         most = count - at < limit ? count - at : limit;
         room = free_lead( want, most );
         if ( room < most ) {

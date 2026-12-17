@@ -228,6 +228,22 @@ typedef union {
 static BIG work, other;
 static char text[800];          /* 5^1074's digits are about 750 */
 
+/* the zero bits at the bottom of x, not 0: a byte at a time, then bits */
+static int low_zeros( uint32_t x )
+{
+    int count = 0;
+
+    while ( (x & 0xFF) == 0 ) {
+        x >>= 8;
+        count += 8;
+    }
+    while ( (x & 1) == 0 ) {
+        x >>= 1;
+        count++;
+    }
+    return count;
+}
+
 /* the digits of |v| (not zero), rounded to "prec" significant ones -
    a half to the even - with trailing zeros off; *exp10 is the power of
    ten of the first.  -> how many digits */
@@ -247,6 +263,23 @@ int dec_digits( double v, int prec, char *digits, int *exp10 )
         hi |= 0x00100000UL;
     }
     e2 = (field ? field : 1) - 1075;
+    if ( e2 < 0 && (lo | hi) != 0 ) {
+        /* m * 2^e2 is (m >> t) * 2^(e2 + t) when m's low t bits are 0:
+           the same value, with t fewer powers of five to write out (a
+           whole number has none left) - the digits come out the same */
+        int shift = lo != 0 ? low_zeros( lo ) : 32 + low_zeros( hi );
+        if ( shift > -e2 ) {
+            shift = -e2;
+        }
+        if ( shift >= 32 ) {
+            lo = hi >> (shift - 32);
+            hi = 0;
+        } else if ( shift > 0 ) {
+            lo = (lo >> shift) | (hi << (32 - shift));
+            hi >>= shift;
+        }
+        e2 += shift;
+    }
     big_set( &work, lo, hi );
     if ( e2 >= 0 ) {
         big_shl( &work, e2 );

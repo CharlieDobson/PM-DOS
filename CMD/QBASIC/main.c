@@ -564,13 +564,15 @@ void app_edited( void )
 }
 
 /* every breakpoint on its statements: a line's mark is the first of
-   the statements that start on it */
+   the statements that start on it (prog->marks counts the statements
+   marked, so that the VM skips the table when there are none) */
 static void sync_breakpoints( void )
 {
     unsigned int index;
     STMTLOC *loc;
     LINE *line;
 
+    prog->marks = 0;
     for ( index = 0; index < prog->nlocs; index++ ) {
         loc = &prog->locs[index];
         loc->flags &= (uint16_t)~SL_BREAK;
@@ -579,6 +581,9 @@ static void sync_breakpoints( void )
             if ( line->flags & LF_BREAK ) {
                 loc->flags |= SL_BREAK;
             }
+        }
+        if ( loc->flags != 0 ) {
+            prog->marks++;
         }
     }
 }
@@ -837,6 +842,7 @@ static void run_to_cursor( void )
 {
     VIEW *view = &views[active < 2 ? active : 0];
     unsigned int index;
+    STMTLOC *loc;
 
     if ( !settle() ) {
         return;
@@ -851,14 +857,24 @@ static void run_to_cursor( void )
         }
     }
     for ( index = 0; index < prog->nlocs; index++ ) {
-        if ( prog->locs[index].text == view->text && prog->locs[index].line == view->line ) {
-            prog->locs[index].flags |= SL_HERE;
+        loc = &prog->locs[index];
+        if ( loc->text == view->text && loc->line == view->line ) {
+            if ( loc->flags == 0 ) {
+                prog->marks++;
+            }
+            loc->flags |= SL_HERE;
         }
     }
     run_program( GO_RUN, 0 );
     if ( prog != NULL ) {
         for ( index = 0; index < prog->nlocs; index++ ) {
-            prog->locs[index].flags &= (uint16_t)~SL_HERE;
+            loc = &prog->locs[index];
+            if ( loc->flags & SL_HERE ) {
+                loc->flags &= (uint16_t)~SL_HERE;
+                if ( loc->flags == 0 ) {
+                    prog->marks--;
+                }
+            }
         }
     }
 }

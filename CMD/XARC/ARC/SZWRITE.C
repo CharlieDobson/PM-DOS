@@ -719,7 +719,11 @@ static int StreamCmp( const void *a, const void *b )
     if ( c ) return c;
     c = StrICmp( CompStoredName( g_sj, x ), CompStoredName( g_sj, y ) );
     if ( c ) return c;
-    return ( *(const uint32_t *)a < *(const uint32_t *)b ) ? -1 : 1;
+    /* Last the entry numbers, which are different for different entries:
+     * 0 only for an entry against itself, which a qsort may ask about and
+     * must be told is equal (Open Watcom's can loop forever if not). */
+    return ( *(const uint32_t *)a < *(const uint32_t *)b ) ? -1 :
+           ( *(const uint32_t *)a > *(const uint32_t *)b ) ? 1 : 0;
 }
 
 /*===========================================================================

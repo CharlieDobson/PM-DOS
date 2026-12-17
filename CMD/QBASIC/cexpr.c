@@ -47,6 +47,33 @@ static void need_str( QTYPE type )
     }
 }
 
+/* An INTEGER or LONG widened (L2S or L2D, which the VM does alike: the
+   whole number as a double, not rounded).  A constant just pushed becomes
+   the widened constant instead: CS when a float holds it exactly (the
+   same 5 bytes), else CD - 3 bytes more than CI and L2D, so not on an
+   Immediate line, whose code may not grow past its room. */
+static void widen( int op )
+{
+    int32_t val;
+    volatile float fv;                  /* through memory: a cast alone may not round */
+
+    if ( c_last_const() == OP_CI ) {
+        val = c_const_l();
+        fv = (float)val;
+        if ( (double)fv == (double)val ) {
+            c_unpush();
+            c_push_s( fv );
+            return;
+        }
+        if ( !cc->immediate ) {
+            c_unpush();
+            c_push_d( (double)val );
+            return;
+        }
+    }
+    c_op( op );
+}
+
 void c_convert( QTYPE from, QTYPE to )
 {
     int f = TKIND( from ), t = TKIND( to );
@@ -66,22 +93,25 @@ void c_convert( QTYPE from, QTYPE to )
     switch ( f ) {
     case TY_INT:
         if ( t == TY_SINGLE ) {
-            c_op( OP_L2S );
+            widen( OP_L2S );
         } else if ( t == TY_DOUBLE ) {
-            c_op( OP_L2D );
+            widen( OP_L2D );
         }
         break;
     case TY_LONG:
         if ( t == TY_INT ) {
             c_op( OP_L2I );
         } else if ( t == TY_SINGLE ) {
-            c_op( OP_L2S );
+            widen( OP_L2S );
         } else if ( t == TY_DOUBLE ) {
-            c_op( OP_L2D );
+            widen( OP_L2D );
         }
         break;
     case TY_SINGLE:
-        c_op( t == TY_INT ? OP_S2I : t == TY_LONG ? OP_S2L : OP_S2D );
+        /* to DOUBLE nothing: a SINGLE is a double on the VM's stack */
+        if ( t == TY_INT || t == TY_LONG ) {
+            c_op( t == TY_INT ? OP_S2I : OP_S2L );
+        }
         break;
     case TY_DOUBLE:
         c_op( t == TY_INT ? OP_D2I : t == TY_LONG ? OP_D2L : OP_D2S );
@@ -100,7 +130,9 @@ static void convert_under( QTYPE from, QTYPE to )
     if ( t == TY_SINGLE ) {
         c_op( OP_UNDER_L2S );
     } else if ( t == TY_DOUBLE ) {
-        c_op( f == TY_SINGLE ? OP_UNDER_S2D : OP_UNDER_L2D );
+        if ( f != TY_SINGLE ) {                 /* (a SINGLE needs nothing) */
+            c_op( OP_UNDER_L2D );
+        }
     } else if ( t == TY_LONG || t == TY_INT ) {
         if ( f == TY_SINGLE ) {
             c_op( OP_UNDER_S2L );
@@ -353,9 +385,35 @@ QTYPE parse_add( void )
     }
 }
 
+/* A sign.  On a constant just pushed it goes into the constant, by the
+   VM's rules: INTEGER -32768 and LONG -2147483648 are left to NEGI and
+   NEGL (Overflow when the statement runs), and 0 stays 0 (no -0). */
 static void negate( QTYPE type )
 {
-    switch ( TKIND( type ) ) {
+    int kind = TKIND( type ), lit = c_last_const();
+    int32_t val;
+    double dval;
+
+    if ( (kind == TY_INT || kind == TY_LONG) && lit == OP_CI ) {
+        val = c_const_l();
+        if ( val != (kind == TY_INT ? (int32_t)-32768L : (int32_t)0x80000000UL) ) {
+            c_unpush();
+            c_push_l( -val );
+            return;
+        }
+    }
+    if ( (kind == TY_SINGLE && lit == OP_CS) || (kind == TY_DOUBLE && lit == OP_CD) ) {
+        dval = c_const_d();
+        dval = dval == 0 ? 0 : -dval;
+        c_unpush();
+        if ( kind == TY_SINGLE ) {
+            c_push_s( (float)dval );            /* exact: it was a float */
+        } else {
+            c_push_d( dval );
+        }
+        return;
+    }
+    switch ( kind ) {
     case TY_INT:    c_op( OP_NEGI ); break;
     case TY_LONG:   c_op( OP_NEGL ); break;
     case TY_SINGLE: c_op( OP_NEGS ); break;
@@ -1875,12 +1933,10 @@ static QTYPE push_const( SYM *sym )
         c_push_l( sym->cval.l );
         break;
     case TY_SINGLE:
-        c_op( OP_CS );
-        c_emitf( sym->cval.s );
+        c_push_s( sym->cval.s );
         break;
     case TY_DOUBLE:
-        c_op( OP_CD );
-        c_emitd( sym->cval.d );
+        c_push_d( sym->cval.d );
         break;
     default:
         c_op32( OP_CSTR, sym->cstr );
@@ -1905,12 +1961,10 @@ static QTYPE parse_atom( void )
             c_push_l( (int32_t)tok->num );
             return tok->ntype;
         case TY_SINGLE:
-            c_op( OP_CS );
-            c_emitf( (float)tok->num );
+            c_push_s( (float)tok->num );
             return TY_SINGLE;
         default:
-            c_op( OP_CD );
-            c_emitd( tok->num );
+            c_push_d( tok->num );
             return TY_DOUBLE;
         }
     case TK_STR: {

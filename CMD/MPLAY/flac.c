@@ -1152,13 +1152,16 @@ static int read_streaminfo( FLAC *fl, const uint8_t *data, DECINFO *info )
     }
     if ( fl->bps > 31 ) {
         sfmt( info->format, sizeof( info->format ), "FLAC, %u-bit", fl->bps );
-        return DE_UNSUPPORTED;
-    }
-    if ( fl->rate < 1000 || fl->rate > 384000UL ) {
+    } else if ( fl->rate < 1000 || fl->rate > 384000UL ) {
         sfmt( info->format, sizeof( info->format ), "FLAC, %u Hz", fl->rate );
-        return DE_UNSUPPORTED;
+    } else {
+        return DE_OK;
     }
-    return DE_OK;
+    /* "fLaC" and its STREAMINFO: nothing else plays the frames after
+       them, and a codec that found a stray MPEG sync in the sound would
+       play noise, so the refusal is final (DIF_FINAL) */
+    info->flags = DIF_FINAL;
+    return DE_UNSUPPORTED;
 }
 
 /* The metadata blocks, from the file's position.  It is left on the

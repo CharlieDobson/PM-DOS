@@ -23,6 +23,13 @@
  * A SECOND PRESS on the same row inside half a second is a double click
  * and goes to on_double, not on_activate: Enter on a file extracts it,
  * and a stray double click should not put a box on the screen.
+ *
+ * WHEN ONLY THE BAR MOVES, inside the page, the list draws just the row
+ * it left and the row it reached (and the scroll bar, which the rows
+ * paint over) - if the screen still holds what the last whole draw left
+ * there and nothing the rows are drawn from has changed since.  Anything
+ * else draws it all.  The rows' own data may change only through
+ * list_data, list_count or a list_draw.
  */
 #include "xarc.h"
 
@@ -60,11 +67,23 @@ void list_init( LIST *lst, int fg, int bg )
     lst->last_click_row = -1;
 }
 
-void list_free( LIST *lst )
+static void drop_marks( LIST *lst )
 {
     free( lst->marks );
     lst->marks = NULL;
     lst->mark_count = 0;
+}
+
+/* the screen no longer shows what the list holds: draw it all next */
+static void forget_drawn( LIST *lst )
+{
+    lst->drawn.kept = 0;
+}
+
+void list_free( LIST *lst )
+{
+    drop_marks( lst );
+    df_drawn_free( &lst->drawn );
 }
 
 void list_region( LIST *lst, int row, int col, int end_row, int end_col )
@@ -73,12 +92,14 @@ void list_region( LIST *lst, int row, int col, int end_row, int end_col )
     lst->at.col = col;
     lst->at.end_row = end_row;
     lst->at.end_col = end_col;
+    forget_drawn( lst );
 }
 
 void list_header( LIST *lst, const char *text )
 {
     strncpy( lst->header, text ? text : "", sizeof( lst->header ) - 1 );
     lst->header[sizeof( lst->header ) - 1] = 0;
+    forget_drawn( lst );
 }
 
 static int interior_cols( const LIST *lst )
@@ -136,7 +157,8 @@ void list_data( LIST *lst, int count, ROWFILL fill, void *user )
     lst->count = count;
     lst->fill = fill;
     lst->user = user;
-    list_free( lst );
+    drop_marks( lst );
+    forget_drawn( lst );
     lst->last_click_row = -1;
     if ( count > 0 ) {
         lst->marks = (uint8_t *)calloc( (size_t)count, 1 );
@@ -176,6 +198,7 @@ void list_count( LIST *lst, int count )
         }
     }
     free( old );
+    forget_drawn( lst );
     lst->last_click_row = -1;
     clamp_view( lst );
 }
@@ -189,6 +212,7 @@ void list_tree( LIST *lst, ROWINT depth, ROWINT has_kids, ROWINT expanded,
     lst->toggle = toggle;
     lst->label = label;
     lst->name_width = name_width > 6 ? name_width : 6;
+    forget_drawn( lst );
 }
 
 void list_select( LIST *lst, int row )
@@ -292,6 +316,7 @@ void list_mark( LIST *lst, int row, int on )
         lst->marks[row] = 0;
         lst->mark_count--;
     }
+    forget_drawn( lst );
 }
 
 void list_mark_all( LIST *lst )
@@ -306,6 +331,7 @@ void list_mark_all( LIST *lst )
         lst->marks[at] = (uint8_t)can_mark( lst, at );
         lst->mark_count += lst->marks[at];
     }
+    forget_drawn( lst );
 }
 
 void list_unmark_all( LIST *lst )
@@ -315,6 +341,7 @@ void list_unmark_all( LIST *lst )
     }
     memset( lst->marks, 0, (size_t)lst->count );
     lst->mark_count = 0;
+    forget_drawn( lst );
 }
 
 void list_invert( LIST *lst )
@@ -329,6 +356,7 @@ void list_invert( LIST *lst )
         lst->marks[at] = (uint8_t)(!lst->marks[at] && can_mark( lst, at ));
         lst->mark_count += lst->marks[at];
     }
+    forget_drawn( lst );
 }
 
 int list_get_marked( const LIST *lst, int *out, int max )
@@ -354,76 +382,155 @@ static void notify_marks( LIST *lst )
     }
 }
 
+/* the screen row of row "at" of those in view */
+static int screen_row( const LIST *lst, int at )
+{
+    return lst->at.row + 2 + (lst->header[0] ? 1 : 0) + at;
+}
+
+/* row "at" of those in view, the scroll bar's cell of it included */
+static void draw_row( LIST *lst, int at )
+{
+    int left1 = lst->at.col + 1, scr = screen_row( lst, at );
+    int icols = interior_cols( lst ), idx, icon_at, mk, hi, fg, bg, nw, icon;
+    int use_icons = df_has_icons() && (lst->row_icon || lst->mark_icon >= 0);
+    int trees = tree_icons( lst );
+    char line[132], raw[260], tail[132];
+
+    idx = lst->top + at;
+    hi = idx == lst->sel && lst->count > 0;
+    mk = list_marked( lst, idx );
+    fg = hi ? lst->sel_fg : mk ? lst->mark_fg : lst->fg;
+    bg = hi ? lst->sel_bg : lst->bg;
+    icon_at = -1;
+    if ( idx < lst->count && lst->depth ) {
+        nw = lst->name_width > icols ? icols : lst->name_width;
+        tree_name( lst, idx, raw, nw, &icon_at );
+        tail[0] = 0;
+        if ( lst->fill ) {
+            lst->fill( lst->user, idx, tail, sizeof( tail ) );
+        }
+        strncat( raw, tail, sizeof( raw ) - 1 - strlen( raw ) );
+        format_pad( line, sizeof( line ), raw, icols );
+    } else if ( idx < lst->count && lst->fill ) {
+        raw[0] = 0;
+        lst->fill( lst->user, idx, raw, sizeof( line ) );
+        format_pad( line, sizeof( line ), raw, icols );
+    } else {
+        format_pad( line, sizeof( line ), "", icols );
+    }
+    if ( mk && icols > 0 && !use_icons ) {
+        line[0] = MARK_GLYPH;
+    }
+    df_text( scr, left1 + 1, line, fg, bg );
+    if ( use_icons && trees && icols > 0 && idx < lst->count ) {
+        if ( mk && lst->mark_icon >= 0 ) {
+            df_icon( scr, left1 + 1, lst->mark_icon, bg );
+        }
+        if ( icon_at >= 0 && icon_at < icols ) {
+            icon = lst->row_icon( lst->user, idx );
+            if ( icon >= 0 ) {
+                df_icon( scr, left1 + 1 + icon_at, icon, bg );
+            }
+        }
+    } else if ( use_icons && icols > 0 && idx < lst->count ) {
+        icon = mk ? lst->mark_icon : lst->row_icon ? lst->row_icon( lst->user, idx ) : ICON_NONE;
+        if ( icon >= 0 ) {
+            df_icon( scr, left1 + 1, icon, bg );
+        }
+    }
+}
+
+/* the scroll bar, one column in from the right-hand border */
+static void draw_sbar( LIST *lst )
+{
+    sbar_draw( screen_row( lst, 0 ), lst->at.end_col, interior_rows( lst ), lst->count, lst->top,
+               FG_BRIGHT_WHITE, lst->bg );
+}
+
+static void list_look( const LIST *lst, LISTLOOK *look )
+{
+    memset( look, 0, sizeof( *look ) );
+    look->fg = lst->fg;
+    look->bg = lst->bg;
+    look->mark_fg = lst->mark_fg;
+    look->mark_icon = lst->mark_icon;
+    look->name_width = lst->name_width;
+    look->icons = df_has_icons();
+    look->count = lst->count;
+    look->top = lst->top;
+    look->fill = lst->fill;
+    look->user = lst->user;
+    look->row_icon = lst->row_icon;
+    look->depth = lst->depth;
+    look->has_kids = lst->has_kids;
+    look->expanded = lst->expanded;
+    look->label = lst->label;
+}
+
 void list_draw( LIST *lst )
 {
     int top1 = lst->at.row + 1, left1 = lst->at.col + 1;
     int bot1 = lst->at.end_row + 1, right1 = lst->at.end_col + 1;
-    int icols, hdr, vis, at, idx, icon_at, mk, hi, fg, bg, nw, icon;
-    int use_icons, trees;
-    char line[132], raw[260], tail[132];
+    int vis, at;
+    char line[132];
 
+    forget_drawn( lst );
     if ( lst->at.end_row <= lst->at.row || lst->at.end_col <= lst->at.col ) {
         return;
     }
     clamp_view( lst );
     draw_box( top1, left1, bot1, right1, BORDER_SINGLE, lst->fg, lst->bg );
     df_fill( top1 + 1, left1 + 1, bot1 - 1, right1 - 1, lst->bg );
-    icols = interior_cols( lst );
-    hdr = lst->header[0] ? 1 : 0;
-    use_icons = df_has_icons() && (lst->row_icon || lst->mark_icon >= 0);
-    trees = tree_icons( lst );
-    if ( hdr ) {
-        format_pad( line, sizeof( line ), lst->header, icols );
+    if ( lst->header[0] ) {
+        format_pad( line, sizeof( line ), lst->header, interior_cols( lst ) );
         df_text( top1 + 1, left1 + 1, line, FG_BRIGHT_WHITE, lst->bg );
     }
     vis = interior_rows( lst );
     for ( at = 0; at < vis; at++ ) {
-        idx = lst->top + at;
-        hi = idx == lst->sel && lst->count > 0;
-        mk = list_marked( lst, idx );
-        fg = hi ? lst->sel_fg : mk ? lst->mark_fg : lst->fg;
-        bg = hi ? lst->sel_bg : lst->bg;
-        icon_at = -1;
-        if ( idx < lst->count && lst->depth ) {
-            nw = lst->name_width > icols ? icols : lst->name_width;
-            tree_name( lst, idx, raw, nw, &icon_at );
-            tail[0] = 0;
-            if ( lst->fill ) {
-                lst->fill( lst->user, idx, tail, sizeof( tail ) );
-            }
-            strncat( raw, tail, sizeof( raw ) - 1 - strlen( raw ) );
-            format_pad( line, sizeof( line ), raw, icols );
-        } else if ( idx < lst->count && lst->fill ) {
-            raw[0] = 0;
-            lst->fill( lst->user, idx, raw, sizeof( line ) );
-            format_pad( line, sizeof( line ), raw, icols );
-        } else {
-            format_pad( line, sizeof( line ), "", icols );
-        }
-        if ( mk && icols > 0 && !use_icons ) {
-            line[0] = MARK_GLYPH;
-        }
-        df_text( top1 + 1 + hdr + at, left1 + 1, line, fg, bg );
-        if ( use_icons && trees && icols > 0 && idx < lst->count ) {
-            if ( mk && lst->mark_icon >= 0 ) {
-                df_icon( top1 + 1 + hdr + at, left1 + 1, lst->mark_icon, bg );
-            }
-            if ( icon_at >= 0 && icon_at < icols ) {
-                icon = lst->row_icon( lst->user, idx );
-                if ( icon >= 0 ) {
-                    df_icon( top1 + 1 + hdr + at, left1 + 1 + icon_at, icon, bg );
-                }
-            }
-        } else if ( use_icons && icols > 0 && idx < lst->count ) {
-            icon = mk ? lst->mark_icon : lst->row_icon ? lst->row_icon( lst->user, idx ) : ICON_NONE;
-            if ( icon >= 0 ) {
-                df_icon( top1 + 1 + hdr + at, left1 + 1, icon, bg );
-            }
-        }
+        draw_row( lst, at );
     }
+    draw_sbar( lst );
 
-    /* the scroll bar, one column in from the right-hand border */
-    sbar_draw( top1 + 1 + hdr, right1 - 1, vis, lst->count, lst->top, FG_BRIGHT_WHITE, lst->bg );
+    df_drawn_keep( &lst->drawn, top1, left1, bot1, right1 );
+    list_look( lst, &lst->drawn_look );
+    lst->drawn_sel = lst->sel;
+}
+
+/* The bar moved, or may have: when the page is the same and the screen
+   still holds the last whole draw, only the row the bar left and the row
+   it is on now are drawn again, and the scroll bar over them. */
+static void list_moved( LIST *lst )
+{
+    int vis, from, to;
+    LISTLOOK now;
+
+    clamp_view( lst );
+    list_look( lst, &now );
+    if ( lst->at.end_row <= lst->at.row || lst->at.end_col <= lst->at.col
+         || memcmp( &now, &lst->drawn_look, sizeof( now ) ) != 0
+         || !df_drawn_same( &lst->drawn, lst->at.row + 1, lst->at.col + 1, lst->at.end_row + 1,
+                            lst->at.end_col + 1 ) ) {
+        list_draw( lst );
+        return;
+    }
+    vis = interior_rows( lst );
+    from = lst->drawn_sel - lst->top;
+    to = lst->sel - lst->top;
+    if ( from >= 0 && from < vis ) {
+        draw_row( lst, from );
+    }
+    if ( to != from && to >= 0 && to < vis ) {
+        draw_row( lst, to );
+    }
+    draw_sbar( lst );
+    if ( from >= 0 && from < vis ) {
+        df_drawn_rows( &lst->drawn, screen_row( lst, from ), screen_row( lst, from ) );
+    }
+    if ( to >= 0 && to < vis ) {
+        df_drawn_rows( &lst->drawn, screen_row( lst, to ), screen_row( lst, to ) );
+    }
+    lst->drawn_sel = lst->sel;
 }
 
 void list_toggle_node( LIST *lst, int row )
@@ -456,8 +563,7 @@ int list_event( LIST *lst, const EVENT *ev )
             row = ev->y - first;
             if ( row >= 0 && row < vis ) {
                 lst->sel = sbar_pick( row, vis, lst->count, lst->sel, NULL );
-                clamp_view( lst );
-                list_draw( lst );
+                list_moved( lst );
                 return 1;
             }
         }
@@ -503,8 +609,7 @@ int list_event( LIST *lst, const EVENT *ev )
                     dbl = idx == lst->sel && idx == lst->last_click_row
                           && now - lst->last_click_at < 50;
                     lst->sel = idx;
-                    clamp_view( lst );
-                    list_draw( lst );
+                    list_moved( lst );
                     lst->last_click_row = idx;
                     lst->last_click_at = now;
                     if ( dbl && lst->on_double ) {
@@ -607,7 +712,6 @@ int list_event( LIST *lst, const EVENT *ev )
     default:
         return 0;
     }
-    clamp_view( lst );
-    list_draw( lst );
+    list_moved( lst );
     return 1;
 }

@@ -53,8 +53,15 @@ static int      text_rows, text_font;
 static uint32_t vid_sel;
 static int      hw_set;         /* the hardware mode is on the screen */
 
-/* what changed on the page shown: a box */
-static int  dx0 = 32767, dy0 = 32767, dx1 = -1, dy1 = -1;
+/* what changed on the page shown: a span of each line (lo > hi for
+   none), and the first and last lines with one.  The spans and the DAC
+   shadow below are taken from the heap at the first graphics mode and
+   kept (as BSS they would be zeros on the disk in QBRUN.EXE and in every
+   program made from it). */
+#define MAX_H       480
+static uint16_t *span_lo, *span_hi;
+static int      mark_top = MAX_H, mark_bottom = -1;
+static uint8_t  (*dac_sent)[4];
 
 /* colours */
 static int     draw_fg, draw_bg;
@@ -199,11 +206,33 @@ static void default256( void )
     }
 }
 
-/* the mode's colours as the hardware should show them */
+/* dac_sent: what each DAC entry was last sent (blue, green, red, 0)
+   while the mode is on the screen, so that a PALETTE statement sends
+   only the entries it changes.  A mode set puts the DAC back: nothing is
+   known then, and an entry not known has FFh for its 0. */
+
+/* does the DAC hold this entry already? */
+static int dac_holds( int entry, const uint8_t *bgr )
+{
+    return hw_set && mem_cmp( dac_sent[entry], bgr, 4 ) == 0;
+}
+
+/* entries to the DAC, noted when the mode is on the screen and the
+   call took them */
+static void dac_send( int first, int count, const uint8_t *bgr )
+{
+    if ( sys_video_palette( first, count, bgr ) && hw_set ) {
+        mem_cpy( dac_sent[first], bgr, (unsigned int)count * 4 );
+    }
+}
+
+/* the mode's colors as the hardware should show them: the entries that
+   differ from what the DAC was last sent (in a 256-color mode as one
+   run from the first of them to the last) */
 static void apply_palette( void )
 {
     uint8_t entries[256 * 4];
-    int i, count;
+    int i, count, first = -1, last = -1;
     const uint8_t *map = NULL;
 
     if ( gm == NULL ) {
@@ -221,8 +250,16 @@ static void apply_palette( void )
             entries[i * 4 + 1] = rgb[i][1];
             entries[i * 4 + 2] = rgb[i][0];
             entries[i * 4 + 3] = 0;
+            if ( !dac_holds( i, entries + i * 4 ) ) {
+                if ( first < 0 ) {
+                    first = i;
+                }
+                last = i;
+            }
         }
-        sys_video_palette( 0, count, entries );
+        if ( first >= 0 ) {
+            dac_send( first, last - first + 1, entries + first * 4 );
+        }
         return;
     }
     for ( i = 0; i < 16; i++ ) {
@@ -231,7 +268,9 @@ static void apply_palette( void )
         entries[1] = rgb[c][1];
         entries[2] = rgb[c][0];
         entries[3] = 0;
-        sys_video_palette( map[i], 1, entries );
+        if ( !dac_holds( map[i], entries ) ) {
+            dac_send( map[i], 1, entries );
+        }
     }
 }
 
@@ -469,19 +508,56 @@ static int colour_of( int32_t c )
 /* the screen                                                          */
 /* ------------------------------------------------------------------ */
 
+/* x0..x1 of lines y0..y1 changed on the page shown, held to the screen */
 static void mark( int x0, int y0, int x1, int y1 )
 {
-    if ( x0 < dx0 ) {
-        dx0 = x0;
+    int y;
+
+    if ( x0 < 0 ) {
+        x0 = 0;
     }
-    if ( y0 < dy0 ) {
-        dy0 = y0;
+    if ( y0 < 0 ) {
+        y0 = 0;
     }
-    if ( x1 > dx1 ) {
-        dx1 = x1;
+    if ( x1 >= gm->w ) {
+        x1 = gm->w - 1;
     }
-    if ( y1 > dy1 ) {
-        dy1 = y1;
+    if ( y1 >= gm->h ) {
+        y1 = gm->h - 1;
+    }
+    if ( x0 > x1 || y0 > y1 ) {
+        return;
+    }
+    for ( y = y0; y <= y1; y++ ) {
+        if ( x0 < span_lo[y] ) {
+            span_lo[y] = (uint16_t)x0;
+        }
+        if ( x1 > span_hi[y] ) {
+            span_hi[y] = (uint16_t)x1;
+        }
+    }
+    if ( y0 < mark_top ) {
+        mark_top = y0;
+    }
+    if ( y1 > mark_bottom ) {
+        mark_bottom = y1;
+    }
+}
+
+/* ...one pixel, which the caller has held to the screen */
+static void mark_px( int x, int y )
+{
+    if ( x < span_lo[y] ) {
+        span_lo[y] = (uint16_t)x;
+    }
+    if ( x > span_hi[y] ) {
+        span_hi[y] = (uint16_t)x;
+    }
+    if ( y < mark_top ) {
+        mark_top = y;
+    }
+    if ( y > mark_bottom ) {
+        mark_bottom = y;
     }
 }
 
@@ -492,105 +568,135 @@ static void mark_all( void )
     }
 }
 
+/* a part of a page changed by code outside this file (PAINT, PUT, BLOAD) */
+void gfx_changed( int page, int x0, int y0, int x1, int y1 )
+{
+    if ( gm != NULL && page == gvpage ) {
+        mark( x0, y0, x1, y1 );
+    }
+}
+
+/* every line's span back to none */
+static void unmark( void )
+{
+    int y;
+
+    for ( y = mark_top; y <= mark_bottom; y++ ) {
+        span_lo[y] = 0xFFFF;
+        span_hi[y] = 0;
+    }
+    mark_top = MAX_H;
+    mark_bottom = -1;
+}
+
 /* the planar modes' picture goes out in bands of rows, a plane at a
    time: the band's bytes for each plane are made here first */
 #define BAND        60
 static uint8_t *band_buf;       /* 4 planes x BAND rows x 80 bytes */
 
+/* a color's four bits as bit 7 of four bytes, plane 0 the lowest */
+static uint32_t c2p_tab[16];
+
 /* anything drawn since the last flush? */
 int gfx_dirty( void )
 {
-    return dx1 >= dx0 && dy1 >= dy0;
+    return mark_bottom >= mark_top;
 }
 
-/* the changed box of the page shown, onto the screen */
+/* The changed lines of the page shown, onto the screen.  A four-plane
+   mode goes in bands: from a changed line, the changed lines of the next
+   BAND, each band's bytes the widest of its lines' spans. */
 void gfx_flush( void )
 {
     uint8_t *pic, *planes[4];
-    int y, x, p, bx0, bx1, nb, top, bottom;
-    uint32_t off;
+    int y, x, p, bx0, bx1, nb, top, bottom, last;
+    uint32_t off, acc;
+    const uint8_t *px;
 
-    if ( gm == NULL || !hw_set || dx1 < dx0 || dy1 < dy0 ) {
-        dx0 = dy0 = 32767;
-        dx1 = dy1 = -1;
+    if ( gm == NULL || !hw_set || mark_bottom < mark_top ) {
+        unmark();
         return;
-    }
-    if ( dx0 < 0 ) {
-        dx0 = 0;
-    }
-    if ( dy0 < 0 ) {
-        dy0 = 0;
-    }
-    if ( dx1 >= gm->w ) {
-        dx1 = gm->w - 1;
-    }
-    if ( dy1 >= gm->h ) {
-        dy1 = gm->h - 1;
     }
     pic = gpages[gvpage];
     if ( gm->hw == 0x13 ) {
-        for ( y = dy0; y <= dy1; y++ ) {
-            off = (uint32_t)y * 320 + (uint32_t)dx0;
-            vid_put( vid_sel, off, pic + off, (unsigned int)(dx1 - dx0 + 1) );
+        for ( y = mark_top; y <= mark_bottom; y++ ) {
+            if ( span_lo[y] <= span_hi[y] ) {
+                off = (uint32_t)y * 320 + span_lo[y];
+                vid_put( vid_sel, off, pic + off, (unsigned int)(span_hi[y] - span_lo[y] + 1) );
+            }
         }
-    } else {
+        unmark();
+        return;
+    }
+    if ( band_buf == NULL ) {
+        band_buf = (uint8_t *)try_alloc( 4UL * BAND * 80 );
         if ( band_buf == NULL ) {
-            band_buf = (uint8_t *)try_alloc( 4UL * BAND * 80 );
-            if ( band_buf == NULL ) {
-                return;                         /* shown at the next flush */
+            return;                             /* shown at the next flush */
+        }
+        for ( p = 0; p < 16; p++ ) {
+            c2p_tab[p] = ((p & 1) ? 0x80UL : 0) | ((p & 2) ? 0x8000UL : 0) |
+                         ((p & 4) ? 0x800000UL : 0) | ((p & 8) ? 0x80000000UL : 0);
+        }
+    }
+    for ( p = 0; p < 4; p++ ) {
+        planes[p] = band_buf + (unsigned int)p * BAND * 80;
+    }
+    for ( top = mark_top; top <= mark_bottom; top = bottom + 1 ) {
+        if ( span_lo[top] > span_hi[top] ) {
+            bottom = top;                       /* not changed: no band starts here */
+            continue;
+        }
+        bx0 = span_lo[top];
+        bx1 = span_hi[top];
+        last = top + BAND - 1 < mark_bottom ? top + BAND - 1 : mark_bottom;
+        bottom = top;
+        for ( y = top + 1; y <= last; y++ ) {
+            if ( span_lo[y] <= span_hi[y] ) {
+                bottom = y;
+                if ( span_lo[y] < bx0 ) {
+                    bx0 = span_lo[y];
+                }
+                if ( span_hi[y] > bx1 ) {
+                    bx1 = span_hi[y];
+                }
+            }
+        }
+        bx0 >>= 3;
+        bx1 >>= 3;
+        nb = bx1 - bx0 + 1;
+        for ( y = top; y <= bottom; y++ ) {
+            uint8_t *dst0 = planes[0] + (y - top) * nb;
+            uint8_t *dst1 = planes[1] + (y - top) * nb;
+            uint8_t *dst2 = planes[2] + (y - top) * nb;
+            uint8_t *dst3 = planes[3] + (y - top) * nb;
+            px = pic + (unsigned int)y * (unsigned int)gm->w + (unsigned int)bx0 * 8;
+            for ( x = 0; x < nb; x++, px += 8 ) {
+                acc = c2p_tab[px[0] & 15] | (c2p_tab[px[1] & 15] >> 1) |
+                      (c2p_tab[px[2] & 15] >> 2) | (c2p_tab[px[3] & 15] >> 3) |
+                      (c2p_tab[px[4] & 15] >> 4) | (c2p_tab[px[5] & 15] >> 5) |
+                      (c2p_tab[px[6] & 15] >> 6) | (c2p_tab[px[7] & 15] >> 7);
+                dst0[x] = (uint8_t)acc;
+                dst1[x] = (uint8_t)(acc >> 8);
+                dst2[x] = (uint8_t)(acc >> 16);
+                dst3[x] = (uint8_t)(acc >> 24);
             }
         }
         for ( p = 0; p < 4; p++ ) {
-            planes[p] = band_buf + (unsigned int)p * BAND * 80;
-        }
-        bx0 = dx0 >> 3;
-        bx1 = dx1 >> 3;
-        nb = bx1 - bx0 + 1;
-        for ( top = dy0; top <= dy1; top += BAND ) {
-            bottom = top + BAND - 1 < dy1 ? top + BAND - 1 : dy1;
-            for ( y = top; y <= bottom; y++ ) {
-                const uint8_t *row = pic + (unsigned int)y * (unsigned int)gm->w + (unsigned int)bx0 * 8;
-                uint8_t *dst0 = planes[0] + (y - top) * nb;
-                uint8_t *dst1 = planes[1] + (y - top) * nb;
-                uint8_t *dst2 = planes[2] + (y - top) * nb;
-                uint8_t *dst3 = planes[3] + (y - top) * nb;
-                for ( x = 0; x < nb; x++ ) {
-                    uint8_t b0 = 0, b1 = 0, b2 = 0, b3 = 0, bit;
-                    int i;
-                    for ( i = 0, bit = 0x80; i < 8; i++, bit >>= 1 ) {
-                        uint8_t c = row[x * 8 + i];
-                        if ( c & 1 ) {
-                            b0 |= bit;
-                        }
-                        if ( c & 2 ) {
-                            b1 |= bit;
-                        }
-                        if ( c & 4 ) {
-                            b2 |= bit;
-                        }
-                        if ( c & 8 ) {
-                            b3 |= bit;
-                        }
-                    }
-                    dst0[x] = b0;
-                    dst1[x] = b1;
-                    dst2[x] = b2;
-                    dst3[x] = b3;
-                }
-            }
-            for ( p = 0; p < 4; p++ ) {
-                port_out( 0x3C4, 2 );
-                port_out( 0x3C5, 1u << p );
+            port_out( 0x3C4, 2 );
+            port_out( 0x3C5, 1u << p );
+            if ( nb == 80 ) {
+                /* whole rows: one run in the band and on the screen */
+                vid_put( vid_sel, (uint32_t)top * 80, planes[p], (unsigned int)(bottom - top + 1) * 80 );
+            } else {
                 for ( y = top; y <= bottom; y++ ) {
                     vid_put( vid_sel, (uint32_t)y * 80 + (uint32_t)bx0, planes[p] + (y - top) * nb, (unsigned int)nb );
                 }
             }
         }
-        port_out( 0x3C4, 2 );
-        port_out( 0x3C5, 0x0F );
     }
-    dx0 = dy0 = 32767;
-    dx1 = dy1 = -1;
+    port_out( 0x3C4, 2 );
+    port_out( 0x3C5, 0x0F );
+    unmark();
 }
 
 static void read_fonts( void );
@@ -603,6 +709,7 @@ static int hw_on( void )
     int rc;
 
     rc = sys_video_set( (uint32_t)gm->hw, &vid_sel, &bytes, &pitch );
+    mem_set( dac_sent, 0xFF, 256 * 4 );         /* a mode set loads the DAC */
     if ( rc != 0 ) {                    /* the DOS error: the mode was not set */
         hw_set = 0;
         return 0;
@@ -685,8 +792,20 @@ static int set_mode( int mode )
     if ( i == (int)(sizeof( modes ) / sizeof( modes[0] )) ) {
         return 0;
     }
+    if ( span_lo == NULL ) {
+        /* (the first graphics mode: still in SCREEN 0 if there is no room) */
+        span_lo = (uint16_t *)try_alloc( MAX_H * 2 * sizeof( uint16_t ) + 256 * 4 );
+        if ( span_lo == NULL ) {
+            vm_error( E_OUT_OF_MEMORY );
+        }
+        span_hi = span_lo + MAX_H;
+        dac_sent = (uint8_t (*)[4])(span_hi + MAX_H);
+    }
     free_pages();
     gm = &modes[i];
+    mark_top = 0;                               /* every line's span to none */
+    mark_bottom = MAX_H - 1;
+    unmark();
     size = (unsigned int)gm->w * (unsigned int)gm->h;
     for ( i = 0; i < gm->pages; i++ ) {
         gpages[i] = (uint8_t *)try_alloc( size );
@@ -1103,7 +1222,7 @@ void gfx_plot( int x, int y, int c )
     }
     gpages[gapage][(unsigned int)y * (unsigned int)gm->w + (unsigned int)x] = (uint8_t)c;
     if ( gapage == gvpage ) {
-        mark( x, y, x, y );
+        mark_px( x, y );
     }
 }
 
@@ -1124,7 +1243,7 @@ void gfx_poke_px( int page, int x, int y, int c )
     }
     gpages[page][(unsigned int)y * (unsigned int)gm->w + (unsigned int)x] = (uint8_t)c;
     if ( page == gvpage ) {
-        mark( x, y, x, y );
+        mark_px( x, y );
     }
 }
 
@@ -1199,10 +1318,13 @@ static void style_plot( int x, int y, int c )
 
 /* The pixels QBasic picks: the line goes from its left end, and along
    the longer axis the other one is (short * i + long * 3/4) / long,
-   rounded down - found by asking the real one about every slope. */
+   rounded down - found by asking the real one about every slope.  That
+   quotient is kept as it goes: step and rest start at 0 and long * 3/4
+   (less than long), and each pixel adds short to rest, which then holds
+   long at most once more, since short <= long. */
 void gfx_line( int x0, int y0, int x1, int y1, int c )
 {
-    uint32_t dx, dy, major, minor, start, i, step; /* 65535 * 65535 fits */
+    uint32_t dx, dy, i, step, rest;
     int sy, t;
 
     if ( x1 < x0 ) {
@@ -1212,20 +1334,26 @@ void gfx_line( int x0, int y0, int x1, int y1, int c )
     dx = (uint32_t)(x1 - x0);
     sy = y1 < y0 ? -1 : 1;
     dy = (uint32_t)(y1 < y0 ? y0 - y1 : y1 - y0);
+    step = 0;
     if ( dx >= dy ) {
-        major = dx;
-        minor = dy;
-    } else {
-        major = dy;
-        minor = dx;
-    }
-    start = major * 3 / 4;
-    for ( i = 0; i <= major; i++ ) {
-        step = major ? (minor * i + start) / major : 0;
-        if ( dx >= dy ) {
+        rest = dx * 3 / 4;
+        for ( i = 0; i <= dx; i++ ) {
             style_plot( x0 + (int)i, y0 + sy * (int)step, c );
-        } else {
+            rest += dy;
+            if ( rest >= dx ) {
+                rest -= dx;
+                step++;
+            }
+        }
+    } else {
+        rest = dy * 3 / 4;
+        for ( i = 0; i <= dy; i++ ) {
             style_plot( x0 + (int)step, y0 + sy * (int)i, c );
+            rest += dx;
+            if ( rest >= dy ) {
+                rest -= dy;
+                step++;
+            }
         }
     }
 }
@@ -1479,7 +1607,7 @@ void gfx_dac_write( int index, const uint8_t *c )
     entry[1] = c[1];
     entry[2] = c[0];
     entry[3] = 0;
-    sys_video_palette( index, 1, entry );
+    dac_send( index, 1, entry );
     if ( gm == NULL ) {
         return;
     }

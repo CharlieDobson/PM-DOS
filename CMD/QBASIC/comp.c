@@ -993,12 +993,10 @@ static void cond( void )
     if ( TKIND( type ) == TY_SINGLE || TKIND( type ) == TY_DOUBLE ) {
         /* any value other than 0 is true: compare it with 0 */
         if ( TKIND( type ) == TY_SINGLE ) {
-            c_op( OP_CS );
-            c_emitf( 0.0f );
+            c_push_s( 0.0f );
             c_op( OP_CMPS );
         } else {
-            c_op( OP_CD );
-            c_emitd( 0.0 );
+            c_push_d( 0.0 );
             c_op( OP_CMPD );
         }
         c_emit( CC_NE );
@@ -1442,8 +1440,8 @@ static void case_compare( BLOCK *blk, int cc_code )
             /* widen the selector, which is under the value */
             if ( want == TY_SINGLE ) {
                 c_op( OP_UNDER_L2S );
-            } else if ( want == TY_DOUBLE ) {
-                c_op( TKIND( blk->seltype ) == TY_SINGLE ? OP_UNDER_S2D : OP_UNDER_L2D );
+            } else if ( want == TY_DOUBLE && TKIND( blk->seltype ) != TY_SINGLE ) {
+                c_op( OP_UNDER_L2D );               /* (a SINGLE needs nothing) */
             }
         }
         c_convert( type, want );
@@ -2848,10 +2846,10 @@ static void st_view( void )
         return;
     }
     if ( c_at_end() ) {
-        c_op( OP_CD ); c_emitd( 0 );
-        c_op( OP_CD ); c_emitd( 0 );
-        c_op( OP_CD ); c_emitd( 0 );
-        c_op( OP_CD ); c_emitd( 0 );
+        c_push_d( 0 );
+        c_push_d( 0 );
+        c_push_d( 0 );
+        c_push_d( 0 );
         c_push_l( 0 );
         c_push_l( 0 );
         c_push_l( 0 );
@@ -2896,10 +2894,10 @@ static void st_window( void )
     int flags = 0;
 
     if ( c_at_end() ) {
-        c_op( OP_CD ); c_emitd( 0 );
-        c_op( OP_CD ); c_emitd( 0 );
-        c_op( OP_CD ); c_emitd( 0 );
-        c_op( OP_CD ); c_emitd( 0 );
+        c_push_d( 0 );
+        c_push_d( 0 );
+        c_push_d( 0 );
+        c_push_d( 0 );
         c_push_l( 0 );
         c_rt( RT_WINDOW );
         return;
@@ -2945,8 +2943,8 @@ static void st_line( void )
         flags |= coord();
         flags |= 4;
     } else {
-        c_op( OP_CD ); c_emitd( 0 );
-        c_op( OP_CD ); c_emitd( 0 );
+        c_push_d( 0 );
+        c_push_d( 0 );
     }
     c_need( TK_MINUS, "-" );
     cc->toks[cc->tp - 1].flags |= TF_TIGHT;
@@ -2992,8 +2990,7 @@ static void st_line( void )
 static void opt_dbl( int *flags, int bit )
 {
     if ( c_is( TK_COMMA ) || c_at_end() ) {
-        c_op( OP_CD );
-        c_emitd( 0 );
+        c_push_d( 0 );
     } else {
         expr_dbl();
         *flags |= bit;
@@ -3022,22 +3019,22 @@ static void st_circle( void )
                     arg_after_comma();
                     opt_dbl( &flags, 16 );
                 } else {
-                    c_op( OP_CD ); c_emitd( 0 );
+                    c_push_d( 0 );
                 }
             } else {
-                c_op( OP_CD ); c_emitd( 0 );
-                c_op( OP_CD ); c_emitd( 0 );
+                c_push_d( 0 );
+                c_push_d( 0 );
             }
         } else {
-            c_op( OP_CD ); c_emitd( 0 );
-            c_op( OP_CD ); c_emitd( 0 );
-            c_op( OP_CD ); c_emitd( 0 );
+            c_push_d( 0 );
+            c_push_d( 0 );
+            c_push_d( 0 );
         }
     } else {
         c_push_l( 0 );
-        c_op( OP_CD ); c_emitd( 0 );
-        c_op( OP_CD ); c_emitd( 0 );
-        c_op( OP_CD ); c_emitd( 0 );
+        c_push_d( 0 );
+        c_push_d( 0 );
+        c_push_d( 0 );
     }
     c_push_l( flags );
     c_rt( RT_CIRCLE );
@@ -3760,6 +3757,46 @@ static void open_line( int text, unsigned int line )
     lex_src( src, len );
 }
 
+/* The readings of the lines around the one compiled or checked: each
+   acts only on a line whose first statement starts with one of a few
+   keywords */
+enum {
+    READ_DECLS,                 /* pass0: TYPE, DEFtype, CONST, DEF FN, DECLARE */
+    READ_SETTING,               /* line_setting: TYPE, END TYPE, DEFtype */
+    READ_NAMES                  /* declared_names: DEFtype, SUB, FUNCTION, DIM ... */
+};
+
+/* Can the reading pass the line by without lexing it?  "stops": a line
+   lex_line refuses stops this reading with its error, so a line that
+   may be refused is lexed all the same (without "stops" the reading
+   passes such a line by itself). */
+static int pass_by( int text, unsigned int line, int reading, int stops )
+{
+    const char *src;
+    unsigned int len;
+    int kw, sure;
+
+    get_line( text, line, &src, &len );
+    kw = lex_first_kw( src, len, &sure );
+    if ( stops && !sure ) {
+        return 0;
+    }
+    if ( kw < 0 ) {
+        return 1;
+    }
+    if ( deftype_kw( kw ) ) {
+        return 0;
+    }
+    switch ( reading ) {
+    case READ_DECLS:
+        return kw != KW_TYPE && kw != KW_CONST && kw != KW_DEF && kw != KW_DECLARE;
+    case READ_SETTING:
+        return kw != KW_TYPE && kw != KW_END;
+    }
+    return kw != KW_SUB && kw != KW_FUNCTION && kw != KW_DIM && kw != KW_REDIM
+        && kw != KW_COMMON && kw != KW_SHARED && kw != KW_STATIC;
+}
+
 /* skip a line number or label at the front */
 static void skip_label( void )
 {
@@ -3784,6 +3821,9 @@ static void pass0( void )
     cc->pass = 0;
     cc->scope = &cc->module;
     for ( line = 0; line < doc->count; line++ ) {
+        if ( !in_type && pass_by( 0, line, READ_DECLS, 1 ) ) {
+            continue;
+        }
         open_line( 0, line );
         skip_label();
         if ( in_type ) {
@@ -4444,7 +4484,7 @@ static void declared_names( int text, unsigned int skip )
         cc->scope = scope;
         mem_cpy( deftype, scope->deftype, sizeof( deftype ) );
         for ( line = 0; line < cc->pt->texts[t]->count; line++ ) {
-            if ( t == text && line == skip ) {
+            if ( (t == text && line == skip) || pass_by( t, line, READ_NAMES, 0 ) ) {
                 continue;
             }
             if ( rt_setjmp( &cc->fail ) != 0 ) {
@@ -4574,8 +4614,10 @@ int comp_check_line( PROGTEXT *pt, int text, unsigned int line, const char *src,
     check_setting( text, line );
     if ( rt_setjmp( &state->fail ) == 0 ) {
         for ( above = 0; above < line; above++ ) {
-            open_line( text, above );
-            line_setting( &in_type );
+            if ( !pass_by( text, above, READ_SETTING, 1 ) ) {
+                open_line( text, above );
+                line_setting( &in_type );
+            }
         }
     }
     cc->nblocks = 0;
@@ -4665,9 +4707,11 @@ int comp_lines_next( void *handle, unsigned int line, int check )
         }
         lines_reset();
     }
-    if ( rt_setjmp( &cc->fail ) == 0 ) {
-        open_line( lines_text, line );
-        line_setting( &lines_in_type );
+    if ( !pass_by( lines_text, line, READ_SETTING, 0 ) ) {
+        if ( rt_setjmp( &cc->fail ) == 0 ) {
+            open_line( lines_text, line );
+            line_setting( &lines_in_type );
+        }
     }
     cc = NULL;
     return refused;

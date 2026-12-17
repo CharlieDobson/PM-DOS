@@ -165,7 +165,7 @@ static int walk( int fill )
         }
         kind = directive( line, len, &arg, &arg_len );
         if ( kind == D_CONTEXT ) {
-            if ( !in_head ) {
+            if ( in_head != 1 ) {           /* not one of a run of .context lines */
                 in_head = 1;
                 if ( fill ) {
                     topic = &topics[topic_count];
@@ -191,7 +191,7 @@ static int walk( int fill )
                 topic->title = arg;
                 ((char *)arg)[arg_len] = 0;
             }
-            in_head = 2;
+            in_head = 2;                    /* a .context after this starts a new topic */
             continue;
         }
         if ( kind == D_IGNORE ) {

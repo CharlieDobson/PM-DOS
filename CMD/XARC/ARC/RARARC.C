@@ -325,11 +325,10 @@ static uint32_t RarMaxWinSize( RarArchive *z )
  *
  *   SOLID    one window for the whole chain, and one member's PACKED bytes in
  *            a buffer at a time.  Nothing grows with the archive.
- *   NON-SOLID a window for the entry, plus its packed bytes AND its unpacked
- *            bytes, all three live at once - RarExtractOne decodes to a
- *            buffer rather than streaming.  So here a single large member is
- *            what decides it, and a 40 MB file inside a RAR costs more than
- *            any dictionary ever could.
+ *   NON-SOLID a window for the entry, plus its packed bytes.  The output goes
+ *            through the window to the file (see RarFileSink), so the
+ *            unpacked size costs nothing; a stored entry streams through a
+ *            small buffer.
  *
  * Members are extracted one at a time either way, so the answer is the worst
  * single member and not a sum.
@@ -339,8 +338,8 @@ static uint32_t RarMaxWinSize( RarArchive *z )
  * largest block, where before the change every RAR of every size peaked at
  * 4.2 MB.  Callers add the slack.
  *-------------------------------------------------------------------------- */
-/* Saturating add.  The three figures below are each a uint32_t read straight
- * out of a header, so a damaged or hostile archive can make them sum past
+/* Saturating add.  The figures below are each a uint32_t read straight out
+ * of a header, so a damaged or hostile archive can make them sum past
  * 4 GB - and a silent wrap here would produce a SMALL number, which is the
  * one direction this estimate must never fail in: it would wave the archive
  * past the check and back into the bare malloc failure the check exists to
@@ -383,8 +382,7 @@ uint32_t RarMemNeeded( RarArchive *z )
         if ( e->methodCode == RAR_METHOD_STORE )
             need = 512;                      /* streams through a small buffer */
         else
-            need = RarMemAdd( RarMemAdd( RarWindowFor( RarWinSize( z->headFlags[i] ) ),
-                                         e->packed ), e->size );
+            need = RarMemAdd( RarWindowFor( RarWinSize( z->headFlags[i] ) ), e->packed );
         if ( need > best ) best = need;
     }
     return best;
@@ -1186,6 +1184,35 @@ int RarNeedsPassword( RarArchive *r )
     return 0;
 }
 
+/*---- non-solid output ------------------------------------------------------ *
+ * A compressed non-solid member is decoded straight into its file through the
+ * decoder's window, so only its PACKED bytes are held whole and the unpacked
+ * size no longer has to fit in memory.  The sink keeps the CRC and a count of
+ * the bytes, and goes on taking bytes after a write fails: the decode and the
+ * CRC still run to the end, so the verdicts keep the order they had when the
+ * member was decoded into a buffer first - bad data, then a wrong password or
+ * a CRC error, and a write error only after those.
+ *-------------------------------------------------------------------------- */
+typedef struct {
+    FILE     *out;               /* NULL: testing, or the file did not open */
+    uint32_t  crc;
+    uint32_t  got;               /* bytes handed over so far                */
+    int       writeFailed;
+} RarFileSink;
+
+static int RarFileWrite( void *user, const uint8_t *data, uint32_t len )
+{
+    RarFileSink *sink = (RarFileSink *)user;
+
+    sink->crc  = Crc32Update( sink->crc, data, len );
+    sink->got += len;
+    if ( sink->out && !sink->writeFailed && fwrite( data, 1, len, sink->out ) != len )
+    {
+        sink->writeFailed = 1;
+    }
+    return SZ_OK;
+}
+
 /*---- extract one entry by index ------------------------------------------ */
 static int RarExtractIndex( RarArchive *z, int idx, const char *destDir )
 {
@@ -1259,24 +1286,26 @@ static int RarExtractIndex( RarArchive *z, int idx, const char *destDir )
             left   -= use;
             remain -= toRead;
         }
-        if ( out ) fclose( out );
+        if ( out && fclose( out ) != 0 && rc == SZ_OK ) rc = SZ_ERR_WRITE;
         if ( rc == SZ_OK && Crc32Done( crc ) != e->crc )
             rc = encrypted ? SZ_ERR_BADPASS : SZ_ERR_CRC;
     }
     else                                           /* compressed */
     {
-        uint8_t *packBuf, *outBuf;
+        uint8_t     *packBuf;
+        RarFileSink  sink;
+        int          openFailed;
 
         if ( z->headFlags[idx] & LHD_SOLID )
             return SZ_ERR_UNSUPPORTED;             /* needs cross-file window */
         if ( e->unpVer < 20 )
             return SZ_ERR_UNSUPPORTED;             /* RAR 1.x (v1)            */
-        /* Non-solid RAR decodes to a buffer, so this entry has to fit in RAM
-         * whole (unlike the 7z folder path, which streams).  NORAM rather
-         * than TOOBIG: the cap is a measured memory budget, so this is a
-         * shortage of RAM and not a configured limit (see SzDecodeFolder). */
-        if ( e->packed > SZ_MAX_BUFFER_SIZE || e->size > SZ_MAX_BUFFER_SIZE )
-            return SZ_ERR_NORAM;
+        /* The packed bytes are held whole; the output streams to the file
+         * (see RarFileSink), so only the packed size has to fit in RAM.
+         * NORAM rather than TOOBIG: the cap is a measured memory budget, so
+         * this is a shortage of RAM and not a configured limit (see
+         * SzDecodeFolder). */
+        if ( e->packed > SZ_MAX_BUFFER_SIZE ) return SZ_ERR_NORAM;
 
         packBuf = (uint8_t *)malloc( e->packed ? e->packed : 1 );
         if ( !packBuf ) return SZ_ERR_MEMORY;
@@ -1288,34 +1317,39 @@ static int RarExtractIndex( RarArchive *z, int idx, const char *destDir )
          * exactly like an ordinary one. */
         if ( encrypted ) AesCbcDecrypt( &cbc, packBuf, e->packed & ~15UL );
 
-        outBuf = (uint8_t *)malloc( e->size ? e->size : 1 );
-        if ( !outBuf ) { free( packBuf ); return SZ_ERR_MEMORY; }
+        /* The file is opened before the decode now.  A file that will not
+         * open is still reported only once the decode and the CRC have
+         * passed, with nothing removed; a member that fails with its file
+         * open is removed below.  Both as before. */
+        sink.out         = destDir ? fopen( outPath, "wb" ) : NULL;
+        sink.crc         = Crc32Init();
+        sink.got         = 0;
+        sink.writeFailed = 0;
+        openFailed       = ( destDir && !sink.out );
 
         rc = ( e->unpVer >= 29 )
-             ? Rar3DecodeSized( packBuf, e->packed, outBuf, e->size,
-                                RarWinSize( z->headFlags[idx] ) )  /* RAR3 v3 */
-             : Rar2DecodeSized( packBuf, e->packed, outBuf, e->size,
-                                RarWinSize( z->headFlags[idx] ) ); /* RAR2 v2 */
+             ? Rar3DecodeTo( packBuf, e->packed, e->size, RarWinSize( z->headFlags[idx] ),
+                             RarFileWrite, &sink )                 /* RAR3 v3 */
+             : Rar2DecodeTo( packBuf, e->packed, e->size, RarWinSize( z->headFlags[idx] ),
+                             RarFileWrite, &sink );                /* RAR2 v2 */
         free( packBuf );
+        /* The last bytes can still be in the stream's buffer, so a full disk
+         * may show only in fclose's answer. */
+        if ( sink.out && fclose( sink.out ) != 0 ) sink.writeFailed = 1;
 
         /* A wrong password makes the packed stream noise, so the decoder is
          * as likely to bail out as to produce wrong bytes - either way the
          * honest report is BADPASS and not a corrupt archive.  Only for the
          * failures a wrong key can actually cause, though: see
-         * RarCouldBeBadPassword. */
-        if ( encrypted && RarCouldBeBadPassword( rc ) )
-            rc = SZ_ERR_BADPASS;
-        if ( rc == SZ_OK && Crc32Calc( outBuf, e->size ) != e->crc )
-            rc = encrypted ? SZ_ERR_BADPASS : SZ_ERR_CRC;
-        if ( rc == SZ_OK && destDir )
+         * RarCouldBeBadPassword.  Fewer bytes than the header gives fail
+         * the CRC as well, as the buffer this replaced was checked whole. */
+        if ( encrypted && RarCouldBeBadPassword( rc ) ) rc = SZ_ERR_BADPASS;
+        if ( rc == SZ_OK && ( sink.got != e->size || Crc32Done( sink.crc ) != e->crc ) )
         {
-            out = fopen( outPath, "wb" );
-            if ( !out ) { free( outBuf ); return SZ_ERR_WRITE; }
-            if ( e->size && fwrite( outBuf, 1, e->size, out ) != e->size )
-                rc = SZ_ERR_WRITE;
-            fclose( out );
+            rc = encrypted ? SZ_ERR_BADPASS : SZ_ERR_CRC;
         }
-        free( outBuf );
+        if ( rc == SZ_OK && openFailed ) return SZ_ERR_WRITE;
+        if ( rc == SZ_OK && sink.writeFailed ) rc = SZ_ERR_WRITE;
     }
 
     if ( rc == SZ_OK )
@@ -1335,8 +1369,8 @@ static int RarExtractIndex( RarArchive *z, int idx, const char *destDir )
  * In a solid archive every file shares one continuous LZ window, so a file
  * can't be decoded without the ones before it.  We decode the data-bearing
  * files in archive order through one persistent RAR2 context whose bounded
- * ring window supplies match look-back, streaming each output byte through a
- * sink that writes to the current file and rolls over at file boundaries.
+ * ring window supplies match look-back, streaming the output through a sink
+ * that writes to the current file and rolls over at file boundaries.
  * Memory stays flat (window + small buffers) regardless of archive size.
  *-------------------------------------------------------------------------- */
 typedef struct {
@@ -1352,31 +1386,20 @@ typedef struct {
     uint32_t    fileCrc;
     FILE       *out;
     char        outPath[SZ_MAX_NAME * 4];
-    uint8_t     buf[8192];
-    uint32_t    bufLen;
     int         rc;
 } SolidSink;
-
-static void SolidFlush( SolidSink *s )
-{
-    if ( s->bufLen )
-    {
-        if ( s->curReq )
-            s->fileCrc = Crc32Update( s->fileCrc, s->buf, s->bufLen );
-        if ( s->out && fwrite( s->buf, 1, s->bufLen, s->out ) != s->bufLen )
-            s->rc = SZ_ERR_WRITE;
-        s->bufLen = 0;
-    }
-}
 
 static void SolidFinishFile( SolidSink *s )
 {
     int wrote;
 
     if ( s->curIdx < 0 ) return;
-    SolidFlush( s );
     wrote = ( s->out != NULL );
-    if ( s->out ) { fclose( s->out ); s->out = NULL; }
+    if ( s->out )
+    {
+        if ( fclose( s->out ) != 0 && s->rc == SZ_OK ) s->rc = SZ_ERR_WRITE;
+        s->out = NULL;
+    }
     if ( s->rc == SZ_OK && s->curReq )
     {
         RarEntry *e = &s->z->entries[s->curIdx];
@@ -1413,7 +1436,6 @@ static void SolidOpenNext( SolidSink *s )
             s->curReq        = s->req[i];
             s->fileRemaining = e->size;
             s->fileCrc       = Crc32Init();
-            s->bufLen        = 0;
             s->out           = NULL;
             if ( s->curReq && s->destDir )    /* NULL destDir = test only */
             {
@@ -1449,21 +1471,31 @@ static void SolidOpenNext( SolidSink *s )
     s->rc = SZ_ERR_DATA;             /* data left but no chain file to hold it */
 }
 
-static int SolidEmit( void *user, uint8_t b )
+/* The decoder's output, a span at a time, cut where one chain file ends and
+ * the next begins. */
+static int SolidWrite( void *user, const uint8_t *data, uint32_t len )
 {
     SolidSink *s = (SolidSink *)user;
-    if ( s->rc != SZ_OK ) return s->rc;
-    if ( s->fileRemaining == 0 )
+
+    while ( len > 0 && s->rc == SZ_OK )
     {
-        SolidFinishFile( s );
-        if ( s->rc != SZ_OK ) return s->rc;
-        SolidOpenNext( s );
-        if ( s->rc != SZ_OK ) return s->rc;
+        uint32_t take;
+
+        if ( s->fileRemaining == 0 )
+        {
+            SolidFinishFile( s );
+            if ( s->rc != SZ_OK ) break;
+            SolidOpenNext( s );
+            if ( s->rc != SZ_OK ) break;
+        }
+        take = ( len < s->fileRemaining ) ? len : s->fileRemaining;
+        if ( s->curReq ) s->fileCrc = Crc32Update( s->fileCrc, data, take );
+        if ( s->out && fwrite( data, 1, take, s->out ) != take )
+            s->rc = SZ_ERR_WRITE;
+        s->fileRemaining -= take;
+        data             += take;
+        len              -= take;
     }
-    s->buf[s->bufLen++] = b;
-    s->fileRemaining--;
-    if ( s->bufLen == sizeof( s->buf ) )
-        SolidFlush( s );
     return s->rc;
 }
 
@@ -1535,7 +1567,7 @@ static int SolidExtract( RarArchive *z, const int *indices, int count,
         sink.prog = prog; sink.user = user;
         sink.scanNext = 0; sink.curIdx = -1; sink.curReq = 0;
         sink.fileRemaining = 0; sink.fileCrc = 0;
-        sink.out = NULL; sink.bufLen = 0; sink.rc = SZ_OK;
+        sink.out = NULL; sink.rc = SZ_OK;
 
         for ( i = 0; i <= lastReqChain && rc == SZ_OK; i++ )
         {
@@ -1580,14 +1612,14 @@ static int SolidExtract( RarArchive *z, const int *indices, int count,
             cum += e->size;
             if ( e->methodCode == RAR_METHOD_STORE )
                 rc = useV3
-                     ? Rar3Feed( ctx3, SolidEmit, &sink, packBuf, e->packed )
-                     : Rar2Feed( ctx2, SolidEmit, &sink, packBuf, e->packed );
+                     ? Rar3Feed( ctx3, SolidWrite, &sink, packBuf, e->packed )
+                     : Rar2Feed( ctx2, SolidWrite, &sink, packBuf, e->packed );
             else if ( useV3 )
             {
                 Rar3SetInput( ctx3, packBuf, e->packed );
                 if ( Rar3NeedTables( ctx3 ) )
                 { rc = Rar3ReadTables( ctx3 ); if ( rc ) break; }
-                rc = Rar3Decode2( ctx3, SolidEmit, &sink, cum );
+                rc = Rar3Decode2( ctx3, SolidWrite, &sink, cum );
                 /* Read the trailer that closes this member BEFORE its
                  * buffer goes away: it carries the only statement in the
                  * archive about whether the next member brings its own
@@ -1605,7 +1637,7 @@ static int SolidExtract( RarArchive *z, const int *indices, int count,
                 Rar2SetInput( ctx2, packBuf, e->packed );
                 if ( needTables )
                 { rc = Rar2ReadTables( ctx2 ); needTables = 0; if ( rc ) break; }
-                rc = Rar2Decode2( ctx2, SolidEmit, &sink, cum );
+                rc = Rar2Decode2( ctx2, SolidWrite, &sink, cum );
             }
 
             /* A wrong password leaves the decoder reading noise, so it gives

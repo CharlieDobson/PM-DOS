@@ -708,10 +708,23 @@ done:
  * tree is present (3 trees); with 2 trees literals are raw 8-bit bytes.
  *===========================================================================*/
 typedef struct {
-    unsigned short codeval[256];      /* code (clen bits, MSB-first) per symbol */
+    /* SfDecode reads a tree one of two ways: by a range test a bit, which
+     * needs the runs, or by the scan, which needs each symbol's code.  A tree
+     * never needs both, so the two share their space (and ZipMemNeeded's
+     * figure stays what it was). */
+    union {
+        unsigned short codeval[256];  /* code (clen bits, MSB-first) per symbol */
+        struct {
+            unsigned char  order[256];  /* the symbols by (length, value)       */
+            unsigned short first[17];   /* the lowest code of each length       */
+            unsigned short count[17];   /* how many codes of each length        */
+            unsigned short last[17];    /* where in order[] each length's run ends */
+        } run;
+    } u;
     unsigned char  clen[256];         /* bit length per symbol                  */
-    int            n;
     int            maxlen;
+    short          n;
+    short          ranged;            /* every code fits its length: u.run      */
 } SfTree;
 
 /* Read a run-length-encoded Shannon-Fano tree and derive each symbol's code.
@@ -719,11 +732,15 @@ typedef struct {
    codes handed out longest-first with a 1<<(16-len) increment. */
 static int SfLoad( SfTree *t, BitReader *br, int n )
 {
-    int           numbytes, i, sym, run, blen, j, k, lastlen;
-    unsigned char order[256];
-    unsigned long code, incr;
+    int            numbytes, i, sym, run, blen, j, k, lastlen;
+    unsigned char  order[256];
+    unsigned short first[17], count[17], last[17];
+    unsigned long  code, incr;
 
-    t->n = n; t->maxlen = 0;
+    t->n = (short)n; t->maxlen = 0;
+    memset( first, 0, sizeof( first ) );
+    memset( count, 0, sizeof( count ) );
+    memset( last, 0, sizeof( last ) );
     numbytes = (int)BrRead( br, 8 ) + 1;
     sym = 0;
     for ( i = 0; i < numbytes; i++ )
@@ -754,8 +771,28 @@ static int SfLoad( SfTree *t, BitReader *br, int n )
         int s = order[i];
         code += incr;
         if ( t->clen[s] != lastlen )
-        { lastlen = t->clen[s]; incr = 1UL << ( 16 - lastlen ); }
-        t->codeval[s] = (unsigned short)( code >> ( 16 - t->clen[s] ) );
+        {
+            lastlen = t->clen[s];
+            incr = 1UL << ( 16 - lastlen );
+            first[lastlen] = (unsigned short)( code >> ( 16 - lastlen ) );
+            last[lastlen]  = (unsigned short)i;
+        }
+        count[lastlen]++;
+        t->u.codeval[s] = (unsigned short)( code >> ( 16 - t->clen[s] ) );
+    }
+    /* The last code handed out is the highest.  Under 1 << 16 (always, for a
+     * tree PKZIP wrote) no code was cut to fit its unsigned short and none
+     * runs past its length, so the codes of each length are exactly the run
+     * first .. first + count - 1, and the runs take the codes' place.  Past
+     * it the scan stays, with its own way of settling a code two symbols
+     * share. */
+    t->ranged = (short)( code < 0x10000UL );
+    if ( t->ranged )
+    {
+        memcpy( t->u.run.order, order, (size_t)n );
+        memcpy( t->u.run.first, first, sizeof( first ) );
+        memcpy( t->u.run.count, count, sizeof( count ) );
+        memcpy( t->u.run.last, last, sizeof( last ) );
     }
     return 0;
 }
@@ -764,6 +801,23 @@ static int SfDecode( SfTree *t, BitReader *br )
 {
     unsigned long acc = 0;
     int nbits = 0, i;
+
+    if ( t->ranged )
+    {
+        while ( nbits < t->maxlen )
+        {
+            unsigned bit = (unsigned)BrRead( br, 1 );
+            if ( br->eof ) return -1;
+            acc = ( acc << 1 ) | bit;
+            nbits++;
+            if ( acc - t->u.run.first[nbits] < t->u.run.count[nbits] )
+            {
+                return t->u.run.order[ t->u.run.last[nbits] -
+                                       (int)( acc - t->u.run.first[nbits] ) ];
+            }
+        }
+        return -1;
+    }
     while ( nbits < t->maxlen )
     {
         unsigned bit = (unsigned)BrRead( br, 1 );
@@ -771,7 +825,7 @@ static int SfDecode( SfTree *t, BitReader *br )
         acc = ( acc << 1 ) | bit;            /* codes assembled MSB-first */
         nbits++;
         for ( i = 0; i < t->n; i++ )
-            if ( t->clen[i] == nbits && t->codeval[i] == acc )
+            if ( t->clen[i] == nbits && t->u.codeval[i] == acc )
                 return i;
     }
     return -1;
@@ -1500,18 +1554,26 @@ static int ZipExtractIndex( ZipArchive *z, int idx, const char *destDir )
     crc = 0;
     if ( z->method[idx] == METHOD_STORE )
     {
+        /* 32K at a time: a block that big goes straight between the files and
+         * this buffer, past the FILE buffers.  512 from the stack when there
+         * is no memory for it. */
+        uint8_t     *block = (uint8_t *)malloc( WSIZE );
+        uint8_t     *chunk = block ? block : buf;
+        unsigned int most  = block ? WSIZE : (unsigned int)sizeof( buf );
+
         remain = e->size;
         wrote  = 0;
         while ( remain > 0 )
         {
-            toRead = ( remain > 512UL ) ? 512U : (unsigned int)remain;
-            if ( VolRead( buf, 1, toRead, z->fp ) != toRead ) { rc = SZ_ERR_READ;  break; }
-            CiphDecrypt( &ciph, buf, toRead );
-            crc = UpdateCrc( crc, buf, toRead );
-            if ( out && fwrite( buf, 1, toRead, out ) != toRead ) { rc = SZ_ERR_WRITE; break; }
+            toRead = ( remain > most ) ? most : (unsigned int)remain;
+            if ( VolRead( chunk, 1, toRead, z->fp ) != toRead ) { rc = SZ_ERR_READ;  break; }
+            CiphDecrypt( &ciph, chunk, toRead );
+            crc = UpdateCrc( crc, chunk, toRead );
+            if ( out && fwrite( chunk, 1, toRead, out ) != toRead ) { rc = SZ_ERR_WRITE; break; }
             remain -= toRead;
             wrote  += toRead;
         }
+        if ( block ) free( block );
     }
     else if ( z->method[idx] == METHOD_IMPLODE )
     {
@@ -1523,7 +1585,7 @@ static int ZipExtractIndex( ZipArchive *z, int idx, const char *destDir )
         rc = Inflate( z->fp, out, NULL, 0, dataLen, e->size, &crc, &ciph );
     }
 
-    if ( out ) fclose( out );
+    if ( out && fclose( out ) != 0 && rc == SZ_OK ) rc = SZ_ERR_WRITE;
 
     if ( rc == SZ_OK )
         rc = CiphFinish( z, &ciph, dataStart, dataLen );

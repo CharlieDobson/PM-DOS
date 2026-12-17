@@ -275,6 +275,7 @@ typedef struct {
     uint8_t       uses_events;
     int           option_base;
     struct COMPSYMS *syms;      /* the names, for the Immediate window */
+    unsigned int  marks;        /* statements with SL_* flags: 0, and the VM skips them */
 } PROGRAM;
 
 /* why a run stopped */
@@ -468,6 +469,7 @@ enum {
 /* -> the tokens, ending with TK_EOL; -1 and *err_col for a bad line */
 int   lex_line( const char *text, unsigned int len, TOKEN *toks, int max, int *err_col,
                 const char **err_msg );
+int   lex_first_kw( const char *text, unsigned int len, int *sure );  /* the first statement's KW_*, or -1 */
 const char *kw_name( int kw );
 int   kw_lookup( const char *name, unsigned int len );  /* KW_*, or -1 */
 int   lex_suffix_type( int ch );                    /* '%' -> TY_INT ... */
