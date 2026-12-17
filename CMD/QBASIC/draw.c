@@ -33,6 +33,7 @@ int      gfx_get_px( int x, int y );
 void     gfx_hline( int x0, int x1, int y, int c );
 void     gfx_line( int x0, int y0, int x1, int y1, int c );
 void     gfx_view_box( int *x1, int *y1, int *x2, int *y2 );
+void     gfx_changed( int page, int x0, int y0, int x1, int y1 );
 int      gfx_fg( void );
 
 #define PI2     6.283185307179586
@@ -146,27 +147,27 @@ void rtf_CIRCLE( void )
     }
     big = half_up( r );
     /* the midpoint circle in the larger radius, one octant, each point
-       reflected eight ways and squashed by the aspect */
+       reflected eight ways and squashed by the aspect: a point's x is a
+       or b times sx_scale, rounded, its sign put back after; its y a or b
+       times sy_scale - four roundings a step, none for a scale of 1 */
     a = 0;
     b = big;
     d = 1 - big;
     while ( a <= b ) {
-        int pts[8][2], i;
-        pts[0][0] = a;  pts[0][1] = b;
-        pts[1][0] = -a; pts[1][1] = b;
-        pts[2][0] = a;  pts[2][1] = -b;
-        pts[3][0] = -a; pts[3][1] = -b;
-        pts[4][0] = b;  pts[4][1] = a;
-        pts[5][0] = -b; pts[5][1] = a;
-        pts[6][0] = b;  pts[6][1] = -a;
-        pts[7][0] = -b; pts[7][1] = -a;
+        static const signed char sign_x[8] = { 1, -1, 1, -1, 1, -1, 1, -1 };
+        static const signed char sign_y[8] = { 1, 1, -1, -1, 1, 1, -1, -1 };
+        int xa = sx_scale == 1 ? a : half_up( a * sx_scale );
+        int xb = sx_scale == 1 ? b : half_up( b * sx_scale );
+        int ya = sy_scale == 1 ? a : half_up( a * sy_scale );
+        int yb = sy_scale == 1 ? b : half_up( b * sy_scale );
+        int i;
         for ( i = 0; i < 8; i++ ) {
-            int px = pts[i][0], py = pts[i][1];
+            /* (a, b), (-a, b), (a, -b), (-a, -b), then the same with b, a */
+            int px = sign_x[i] * (i < 4 ? a : b), py = sign_y[i] * (i < 4 ? b : a);
             if ( arc && !on_arc( angle_of( (double)px, (double)py ), start, end ) ) {
                 continue;
             }
-            gfx_plot( cx + (px < 0 ? -half_up( -px * sx_scale ) : half_up( px * sx_scale )),
-                      cy - (py < 0 ? -half_up( -py * sy_scale ) : half_up( py * sy_scale )), colour );
+            gfx_plot( cx + sign_x[i] * (i < 4 ? xa : xb), cy - sign_y[i] * (i < 4 ? yb : ya), colour );
         }
         if ( d < 0 ) {
             d += 2 * a + 3;
@@ -194,7 +195,7 @@ void rtf_CIRCLE( void )
 /* ------------------------------------------------------------------ */
 
 typedef struct {
-    int16_t x0, x1, y;
+    int16_t x0, y;
 } SPAN;
 
 static uint8_t *tile;
@@ -232,8 +233,8 @@ void rtf_PAINT( void )
     STR *bgs, *tiles;
     int32_t border, c;
     double y, x;
-    int w, h, sx, sy, fill, stop, vx1, vy1, vx2, vy2, nspans = 0, cap = 1024;
-    uint8_t *seen;
+    int w, h, sx, sy, fill, stop, vx1, vy1, vx2, vy2, nspans = 0, cap = 1024, page;
+    uint8_t *seen, *pic, *row;
     SPAN *spans;
 
     gfx_need();                                 /* first: its error leaves the strings on the stack, released */
@@ -286,30 +287,44 @@ void rtf_PAINT( void )
     }
     mem_set( seen, 0, (unsigned int)w * (unsigned int)h / 8 + 1 );
     spans[nspans].x0 = (int16_t)sx;
-    spans[nspans].x1 = (int16_t)sx;
     spans[nspans].y = (int16_t)sy;
     nspans++;
+    /* Every pixel looked at below is inside the viewport (the seed was
+       held to it, a run stops at its edges, rows outside it are passed
+       over), so the page is read and written directly, and each run is
+       marked changed once. */
+    page = gfx_active_page();
+    pic = gfx_page( page );
 #define SEEN( px, py )  (seen[((unsigned int)(py) * (unsigned int)w + (unsigned int)(px)) >> 3] & (1 << (((unsigned int)(py) * (unsigned int)w + (unsigned int)(px)) & 7)))
 #define SETSEEN( px, py ) (seen[((unsigned int)(py) * (unsigned int)w + (unsigned int)(px)) >> 3] |= (uint8_t)(1 << (((unsigned int)(py) * (unsigned int)w + (unsigned int)(px)) & 7)))
+#define PIXEL( px, py ) (pic[(unsigned int)(py) * (unsigned int)w + (unsigned int)(px)])
     while ( nspans > 0 ) {
         SPAN s = spans[--nspans];
         int left, right, px, ny, dir;
-        if ( SEEN( s.x0, s.y ) || gfx_get_px( s.x0, s.y ) == stop ) {
+        if ( SEEN( s.x0, s.y ) || PIXEL( s.x0, s.y ) == stop ) {
             continue;
         }
         /* the whole run of this row the seed is in */
         left = s.x0;
-        while ( left > vx1 && !SEEN( left - 1, s.y ) && gfx_get_px( left - 1, s.y ) != stop ) {
+        while ( left > vx1 && !SEEN( left - 1, s.y ) && PIXEL( left - 1, s.y ) != stop ) {
             left--;
         }
         right = s.x0;
-        while ( right < vx2 && !SEEN( right + 1, s.y ) && gfx_get_px( right + 1, s.y ) != stop ) {
+        while ( right < vx2 && !SEEN( right + 1, s.y ) && PIXEL( right + 1, s.y ) != stop ) {
             right++;
         }
+        row = pic + (unsigned int)s.y * (unsigned int)w;
         for ( px = left; px <= right; px++ ) {
             SETSEEN( px, s.y );
-            gfx_plot( px, s.y, tile ? tile_colour( px, s.y ) : fill );
         }
+        if ( tile == NULL ) {
+            mem_set( row + left, fill, (unsigned int)(right - left + 1) );
+        } else {
+            for ( px = left; px <= right; px++ ) {
+                row[px] = (uint8_t)tile_colour( px, s.y );
+            }
+        }
+        gfx_changed( page, left, s.y, right, s.y );
         /* seeds in the rows above and below */
         for ( dir = -1; dir <= 1; dir += 2 ) {
             ny = s.y + dir;
@@ -318,7 +333,7 @@ void rtf_PAINT( void )
             }
             px = left;
             while ( px <= right ) {
-                while ( px <= right && (SEEN( px, ny ) || gfx_get_px( px, ny ) == stop) ) {
+                while ( px <= right && (SEEN( px, ny ) || PIXEL( px, ny ) == stop) ) {
                     px++;
                 }
                 if ( px > right ) {
@@ -337,10 +352,9 @@ void rtf_PAINT( void )
                     spans = grown;
                 }
                 spans[nspans].x0 = (int16_t)px;
-                spans[nspans].x1 = (int16_t)px;
                 spans[nspans].y = (int16_t)ny;
                 nspans++;
-                while ( px <= right && !SEEN( px, ny ) && gfx_get_px( px, ny ) != stop ) {
+                while ( px <= right && !SEEN( px, ny ) && PIXEL( px, ny ) != stop ) {
                     px++;
                 }
             }
@@ -348,6 +362,7 @@ void rtf_PAINT( void )
     }
 #undef SEEN
 #undef SETSEEN
+#undef PIXEL
     xfree( seen );
     xfree( spans );
     xfree( tile );
@@ -722,7 +737,9 @@ void rtf_GPUT( void )
     ARR *arr = *(ARR **)POP_A();
     double y = POP_D(), x = POP_D();
     int sx, sy, w, h, bpp, planes, rowbytes, px, py, p, mask, c, old;
+    int vx1, vy1, vx2, vy2, x_from, x_to, y_from, y_to, pw;
     const uint8_t *in;
+    uint8_t *pic, *row;
     unsigned int need;
 
     gfx_need();
@@ -752,9 +769,19 @@ void rtf_GPUT( void )
     if ( sx < 0 || sy < 0 || sx + w > gfx_width_px() || sy + h > gfx_height_px() ) {
         vm_error( E_ILLEGAL_CALL );
     }
-    in = elem + 4;
-    for ( py = 0; py < h; py++ ) {
-        for ( px = 0; px < w; px++ ) {
+    /* the part inside the viewport is put, straight onto the working
+       page; a pixel outside it is left as it is */
+    gfx_view_box( &vx1, &vy1, &vx2, &vy2 );
+    x_from = vx1 > sx ? vx1 - sx : 0;
+    x_to = vx2 < sx + w - 1 ? vx2 - sx : w - 1;
+    y_from = vy1 > sy ? vy1 - sy : 0;
+    y_to = vy2 < sy + h - 1 ? vy2 - sy : h - 1;
+    pic = gfx_page( gfx_active_page() );
+    pw = gfx_width_px();
+    for ( py = y_from; py <= y_to; py++ ) {
+        in = elem + 4 + (unsigned int)py * (unsigned int)rowbytes * (unsigned int)planes;
+        row = pic + (unsigned int)(sy + py) * (unsigned int)pw + (unsigned int)sx;
+        for ( px = x_from; px <= x_to; px++ ) {
             if ( bpp == 8 ) {
                 c = in[px];
             } else if ( planes > 1 ) {
@@ -768,10 +795,7 @@ void rtf_GPUT( void )
                 int bit = px * bpp;
                 c = (in[bit >> 3] >> (8 - bpp - (bit & 7))) & mask;
             }
-            old = gfx_get_px( sx + px, sy + py );
-            if ( old < 0 ) {
-                continue;
-            }
+            old = row[px];
             switch ( action ) {
             case 0:                     break;
             case 1: c = ~c & mask;      break;
@@ -779,8 +803,10 @@ void rtf_GPUT( void )
             case 3: c = old | c;        break;
             default: c = old ^ c;       break;
             }
-            gfx_plot( sx + px, sy + py, c );
+            row[px] = (uint8_t)c;
         }
-        in += rowbytes * planes;
+    }
+    if ( x_from <= x_to && y_from <= y_to ) {
+        gfx_changed( gfx_active_page(), sx + x_from, sy + y_from, sx + x_to, sy + y_to );
     }
 }

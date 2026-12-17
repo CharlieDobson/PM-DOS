@@ -59,29 +59,87 @@
  * After such a failure what is in memory is not put back as the disk
  * is: the run is over, and letting the drive go writes the FAT and
  * nothing else.
+ *
+ * A REQUEST TO STOP is looked for between moves (OPTIM.C), and in step
+ * 1 between one transfer of SYS_MAX_XFER and the next.  A stop there
+ * gives the move up: the clusters written are still free in the FAT,
+ * nothing names them, and the drive is as it was before the move began.
+ *
+ * HOW MUCH ONE MOVE CARRIES is what the buffer holds.  Steps 2 to 4 are
+ * paid once a move, so on FAT32, where files are large, the buffer is
+ * the largest of 1MB, 512K, 256K and 128K that memory gives; FAT12 and
+ * FAT16 drives keep 128K.  When memory runs short later in the run,
+ * a buffer larger than 128K gives way to one of 128K (move_reclaim).
  */
 #include "defrag.h"
 
-#define MOVE_BYTES      (128u * 1024u)  /* the most one move carries */
+#define MOVE_BYTES      (128u * 1024u)  /* what one move carries: on FAT32
+                                           the least, elsewhere the most */
+#define MOVE_BYTES_MAX  (1024u * 1024u) /* FAT32: the most, if memory gives it */
 
 uint32_t move_error_clus;
 unsigned int unsorted_dirs;
 
 static uint8_t *xbuf;
 static uint32_t xbuf_clus;      /* how many clusters it holds */
+static int      xbuf_busy;      /* a move is using it: it stays */
+static int      xbuf_small;     /* memory ran short: MOVE_BYTES from now on */
 static uint32_t freed_low = 0xFFFFFFFFUL;  /* the lowest cluster a move freed */
+static unsigned int step_xfers; /* transfers made so far in a move's step 1 */
+
+/* MOVE_BYTES in clusters, at least one */
+static uint32_t base_clus( void )
+{
+    uint32_t clus = MOVE_BYTES / vol.bpc;
+
+    return clus ? clus : 1;
+}
 
 /* how many clusters one move may be of */
 uint32_t move_limit( void )
 {
-    if ( xbuf == NULL ) {
-        xbuf_clus = MOVE_BYTES / vol.bpc;
-        if ( xbuf_clus == 0 ) {
-            xbuf_clus = 1;
+    uint32_t bytes;
+
+    if ( xbuf == NULL && vol.fattype == 32 && !xbuf_small ) {
+        for ( bytes = MOVE_BYTES_MAX; xbuf == NULL && bytes > MOVE_BYTES; bytes /= 2 ) {
+            xbuf_clus = bytes / vol.bpc;
+            if ( xbuf_clus > base_clus() ) {
+                xbuf = (uint8_t *)try_alloc( xbuf_clus * vol.bpc );
+            }
         }
+    }
+    if ( xbuf == NULL ) {
+        xbuf_clus = base_clus();
         xbuf = (uint8_t *)xalloc( xbuf_clus * vol.bpc );
     }
     return xbuf_clus;
+}
+
+/* A free stretch this long in front of a file's own later clusters is
+   worth sliding the file into (OPTIM.C): half of MOVE_BYTES, whatever
+   the buffer holds. */
+uint32_t move_slide( void )
+{
+    return (base_clus() + 1) / 2;
+}
+
+/* Memory is short (MAIN.C: mem_reclaim).  A buffer larger than
+   MOVE_BYTES gives way to one of MOVE_BYTES, taken first so that it is
+   where the large one was - but never in the middle of a move, which is
+   using it.  1 = memory was given back. */
+int move_reclaim( void )
+{
+    if ( xbuf == NULL || xbuf_busy || xbuf_clus <= base_clus() ) {
+        return 0;
+    }
+    xfree( xbuf );
+    xbuf_small = 1;
+    xbuf_clus = base_clus();
+    xbuf = (uint8_t *)try_alloc( xbuf_clus * vol.bpc );
+    if ( xbuf == NULL ) {
+        xbuf_clus = 0;                  /* move_limit tries again */
+    }
+    return 1;
 }
 
 void move_done( void )
@@ -89,6 +147,7 @@ void move_done( void )
     xfree( xbuf );
     xbuf = NULL;
     xbuf_clus = 0;
+    xbuf_small = 0;
 }
 
 /* the lowest cluster a move has freed since the last call, 0FFFFFFFFh if
@@ -101,18 +160,30 @@ uint32_t move_freed_low( void )
     return low;
 }
 
-/* a node is leaving its final place after all: the map is told */
-static void unplace( unsigned int node )
+/* a node's clusters on the map as where it is going to stay (1), or not */
+static void mark_placed( unsigned int node, int on )
 {
     uint32_t clus;
 
-    if ( !(nodes[node].flags & NF_PLACED) ) {
-        return;
+    if ( on ) {
+        nodes[node].flags |= NF_PLACED;
+    } else {
+        nodes[node].flags &= ~NF_PLACED;
     }
-    nodes[node].flags &= ~NF_PLACED;
     for ( clus = nodes[node].first; CLUS_OK( clus ) && own[clus] == node; clus = fat_get( clus ) ) {
-        map_count( clus, 0, 0, -1 );
+        map_count( clus, 0, 0, on ? 1 : -1 );
     }
+}
+
+/* a node is leaving its final place after all: the map is told.  1 =
+   it was in it. */
+static int unplace( unsigned int node )
+{
+    if ( !(nodes[node].flags & NF_PLACED) ) {
+        return 0;
+    }
+    mark_placed( node, 0 );
+    return 1;
 }
 
 /* the directory entry that names a node's first cluster, and its sector
@@ -214,33 +285,46 @@ static int relink( unsigned int node, uint32_t before, const uint32_t *src, uint
     return rc;
 }
 
-/*
- * Move "count" clusters of "node" - src[], one after another in its
- * chain, the first of them following cluster "before" (0 = they start
- * the chain) - into the free clusters dst to dst+count-1.  No more than
- * move_limit() at a time.
- */
-int move_run( unsigned int node, uint32_t before, const uint32_t *src, uint32_t count, uint32_t dst )
+/* asked before each transfer of step 1: from the second on, is anyone
+   asking to stop? */
+static int step_look( void )
+{
+    return step_xfers++ != 0 && fe_stop_asked();
+}
+
+/* Step 1 ended by "rc" from xfer_secs at cluster "clus": a request to
+   stop gives the move up, and the node goes back on the map as it was;
+   anything else is DFE_READ or DFE_WRITE. */
+static int step_ended( int rc, uint32_t clus, int fail, unsigned int node, int was_placed )
+{
+    if ( rc == XF_STOPPED ) {
+        if ( was_placed ) {
+            mark_placed( node, 1 );
+        }
+        fail = DFE_USER;
+    } else {
+        move_error_clus = clus;
+    }
+    fe_activity( ACT_IDLE, 0, 0 );
+    return fail;
+}
+
+static int move_body( unsigned int node, uint32_t before, const uint32_t *src, uint32_t count, uint32_t dst )
 {
     DIRBUF *dir = NULL;
     uint32_t     index, run;
     unsigned int at = 0;
-
-    move_limit();
-    if ( count == 0 || count > xbuf_clus || node == N_NONE || (nodes[node].flags & NF_FIXED) ) {
-        return DFE_INTERNAL;
-    }
-    unplace( node );
+    int          rc, was_placed = unplace( node );
 
     /* the data out of where it is, a run of neighbors at a time */
+    step_xfers = 0;
     for ( index = 0; index < count; index += run ) {
         for ( run = 1; index + run < count && src[index + run] == src[index] + run; run++ ) {
         }
         fe_activity( ACT_READ, src[index], run );
-        if ( read_secs( clus_lba( src[index] ), run * vol.spc, xbuf + index * vol.bpc ) != 0 ) {
-            move_error_clus = src[index];
-            fe_activity( ACT_IDLE, 0, 0 );
-            return DFE_READ;
+        rc = xfer_secs( clus_lba( src[index] ), run * vol.spc, xbuf + index * vol.bpc, XF_READ, step_look );
+        if ( rc != 0 ) {
+            return step_ended( rc, src[index], DFE_READ, node, was_placed );
         }
     }
     if ( nodes[node].flags & NF_DIR ) {
@@ -256,10 +340,9 @@ int move_run( unsigned int node, uint32_t before, const uint32_t *src, uint32_t 
     }
 
     fe_activity( ACT_WRITE, dst, count );
-    if ( write_secs( clus_lba( dst ), count * vol.spc, xbuf, WR_DATA ) != 0 ) {
-        move_error_clus = dst;
-        fe_activity( ACT_IDLE, 0, 0 );
-        return DFE_WRITE;
+    rc = xfer_secs( clus_lba( dst ), count * vol.spc, xbuf, WR_DATA, step_look );
+    if ( rc != 0 ) {
+        return step_ended( rc, dst, DFE_WRITE, node, was_placed );
     }
     if ( dir ) {
         if ( before == 0 ) {
@@ -270,9 +353,29 @@ int move_run( unsigned int node, uint32_t before, const uint32_t *src, uint32_t 
         }
     }
     fe_activity( ACT_FAT, dst, count );
-    index = (uint32_t)relink( node, before, src, count, dst );
+    rc = relink( node, before, src, count, dst );
     fe_activity( ACT_IDLE, 0, 0 );
-    return (int)index;
+    return rc;
+}
+
+/*
+ * Move "count" clusters of "node" - src[], one after another in its
+ * chain, the first of them following cluster "before" (0 = they start
+ * the chain) - into the free clusters dst to dst+count-1.  No more than
+ * move_limit() at a time.  The buffer is the move's until it is over.
+ */
+int move_run( unsigned int node, uint32_t before, const uint32_t *src, uint32_t count, uint32_t dst )
+{
+    int rc;
+
+    move_limit();
+    if ( count == 0 || count > xbuf_clus || node == N_NONE || (nodes[node].flags & NF_FIXED) ) {
+        return DFE_INTERNAL;
+    }
+    xbuf_busy = 1;
+    rc = move_body( node, before, src, count, dst );
+    xbuf_busy = 0;
+    return rc;
 }
 
 /*

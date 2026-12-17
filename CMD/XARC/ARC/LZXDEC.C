@@ -379,34 +379,44 @@ static int LxBlockHeader( LzxDec *dec, LxBits *br )
  *--------------------------------------------------------------------------- */
 static int LxStored( LzxDec *dec, LxBits *br, uint32_t run )
 {
+    uint32_t first;
+
     if ( br->inPos > br->inLen || br->inLen - br->inPos < run )
         return SZ_ERR_DATA;
-    while ( run-- )
-    {
-        dec->window[dec->wpos] = br->in[br->inPos++];
-        dec->wpos = ( dec->wpos + 1 ) & dec->wmask;
-        dec->total++;
-    }
+    /* Up to the window's end, then on from its start: a run is at most a
+     * frame, and the window at least one, so it wraps once at most. */
+    first = dec->wsize - dec->wpos;
+    if ( first > run ) first = run;
+    memcpy( dec->window + dec->wpos, br->in + br->inPos, first );
+    memcpy( dec->window, br->in + br->inPos + first, run - first );
+    br->inPos  += run;
+    dec->wpos   = ( dec->wpos + run ) & dec->wmask;
+    dec->total += run;
     return SZ_OK;
 }
 
+/* The write position and the count are kept in locals for the run and stored
+ * back on the way out, whichever way that is. */
 static int LxCompressed( LzxDec *dec, LxBits *br, uint32_t run )
 {
-    uint8_t *win  = dec->window;
-    uint32_t mask = dec->wmask;
+    uint8_t *win   = dec->window;
+    uint32_t mask  = dec->wmask;
+    uint32_t wpos  = dec->wpos;
+    uint32_t total = dec->total;
+    int      rc    = SZ_OK;
 
     while ( run > 0 )
     {
         int      sym = LxDecode( br, &dec->mainTree );
         uint32_t len, offset, slot, src, left;
 
-        if ( sym < 0 || br->fake > 8 ) return SZ_ERR_DATA;
+        if ( sym < 0 || br->fake > 8 ) { rc = SZ_ERR_DATA; break; }
 
         if ( sym < LZX_NUM_CHARS )
         {
-            win[dec->wpos] = (uint8_t)sym;
-            dec->wpos = ( dec->wpos + 1 ) & mask;
-            dec->total++;
+            win[wpos] = (uint8_t)sym;
+            wpos = ( wpos + 1 ) & mask;
+            total++;
             run--;
             continue;
         }
@@ -417,7 +427,7 @@ static int LxCompressed( LzxDec *dec, LxBits *br, uint32_t run )
         {
             int more = LxDecode( br, &dec->lengthTree );
 
-            if ( more < 0 ) return SZ_ERR_DATA;
+            if ( more < 0 ) { rc = SZ_ERR_DATA; break; }
             len += (uint32_t)more;
         }
         len += LZX_MIN_MATCH;
@@ -434,7 +444,7 @@ static int LxCompressed( LzxDec *dec, LxBits *br, uint32_t run )
 
                 offset += LxGetBits( br, (int)extra - 3 ) << 3;
                 aligned = LxDecode( br, &dec->alignedTree );
-                if ( aligned < 0 ) return SZ_ERR_DATA;
+                if ( aligned < 0 ) { rc = SZ_ERR_DATA; break; }
                 offset += (uint32_t)aligned;
             }
             else
@@ -459,22 +469,44 @@ static int LxCompressed( LzxDec *dec, LxBits *br, uint32_t run )
             dec->r0 = offset;
         }
 
-        if ( len > run ) return SZ_ERR_DATA;
-        if ( offset == 0 || offset > dec->total || offset > dec->wsize )
-            return SZ_ERR_DATA;
-
-        src  = ( dec->wpos - offset ) & mask;
-        left = len;
-        while ( left-- )
+        if ( len > run ) { rc = SZ_ERR_DATA; break; }
+        if ( offset == 0 || offset > total || offset > dec->wsize )
         {
-            win[dec->wpos] = win[src];
-            src       = ( src + 1 ) & mask;
-            dec->wpos = ( dec->wpos + 1 ) & mask;
+            rc = SZ_ERR_DATA;
+            break;
         }
-        dec->total += len;
-        run        -= len;
+
+        src  = ( wpos - offset ) & mask;
+        left = len;
+        if ( wpos + len <= dec->wsize && src + len <= dec->wsize )
+        {
+            /* Neither end reaches the window's end: no masking.  Forward, a
+             * byte at a time, since an offset under the length means the
+             * match repeats what it has just written. */
+            uint8_t       *to   = win + wpos;
+            const uint8_t *from = win + src;
+
+            while ( left-- )
+            {
+                *to++ = *from++;
+            }
+            wpos = ( wpos + len ) & mask;
+        }
+        else
+        {
+            while ( left-- )
+            {
+                win[wpos] = win[src];
+                src  = ( src + 1 ) & mask;
+                wpos = ( wpos + 1 ) & mask;
+            }
+        }
+        total += len;
+        run   -= len;
     }
-    return SZ_OK;
+    dec->wpos  = wpos;
+    dec->total = total;
+    return rc;
 }
 
 /*---- E8 translation --------------------------------------------------------
@@ -530,7 +562,9 @@ int LzxCreate( int windowBits, LzxDec **out )
     if ( !dec ) return SZ_ERR_MEMORY;
     dec->wsize  = 1UL << windowBits;
     dec->wmask  = dec->wsize - 1;
-    dec->window = (uint8_t *)calloc( 1, dec->wsize );
+    /* Not cleared: a match may reach back no further than what the folder
+     * has produced (LxCompressed), so no byte is read before it is written. */
+    dec->window = (uint8_t *)malloc( dec->wsize );
     if ( !dec->window )
     {
         free( dec );

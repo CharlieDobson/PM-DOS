@@ -102,14 +102,15 @@ int view_is_folder_mode( void )
     return folder_mode;
 }
 
-static void add_row( const char *name, int len, int index, int is_dir, int is_up )
+/* 0 when there was no memory for the row */
+static int add_row( const char *name, int len, int index, int is_dir, int is_up )
 {
     if ( nrows >= cap ) {
         int want = cap ? cap * 2 : 64;
         VROW *grown = (VROW *)realloc( rows, (size_t)want * sizeof( VROW ) );
 
         if ( grown == NULL ) {
-            return;                     /* out of memory: the row is dropped */
+            return 0;                   /* out of memory: the row is dropped */
         }
         rows = grown;
         cap = want;
@@ -120,27 +121,29 @@ static void add_row( const char *name, int len, int index, int is_dir, int is_up
     rows[nrows].is_dir = is_dir;
     rows[nrows].is_up = is_up;
     nrows++;
+    return 1;
 }
 
-int view_rebuild( void )
+/* Is a second row for the folder in "row" no different from the first, in
+   whichever order the sort puts the two?  Only when both spell the name
+   alike and they do not both stand for a stored entry. */
+static int same_folder( const VROW *row, const char *name, int index )
+{
+    return memcmp( row->name, name, (size_t)row->len ) == 0 && ( row->index < 0 || index < 0 );
+}
+
+/* The rows of the current folder, before the sort.  Every entry below a
+   sub-folder names that sub-folder; with "collapse", one that names the
+   same sub-folder as the last folder row hands that row its index (a stored
+   folder) and makes no row of its own.  Archives keep a folder's entries
+   together, so most repeats go here.  0 where the rows could then come out
+   other than a row each would give (see same_folder). */
+static int folder_rows( int collapse )
 {
     const char *name, *rest;
-    int at, count, k, rest_len, out;
+    int at, count = ArcNumEntries( arc ), k, index, is_dir, last = -1;
 
     nrows = 0;
-    if ( arc == NULL ) {
-        return 0;
-    }
-    count = ArcNumEntries( arc );
-    if ( !folder_mode ) {
-        for ( at = 0; at < count; at++ ) {
-            name = ArcEntryName( arc, at );
-            if ( name ) {
-                add_row( name, (int)strlen( name ), at, ArcEntryIsDir( arc, at ), 0 );
-            }
-        }
-        return nrows;
-    }
     if ( cwd_len > 0 ) {
         add_row( "..", 2, -1, 1, 1 );
     }
@@ -161,33 +164,99 @@ int view_rebuild( void )
         }
         for ( k = 0; rest[k] && !IS_SEP( (unsigned char)rest[k] ); k++ ) {
         }
-        rest_len = (int)strlen( rest );
         if ( rest[k] == 0 ) {
-            add_row( rest, k, at, ArcEntryIsDir( arc, at ), 0 );
-        } else if ( k + 1 == rest_len ) {
-            add_row( rest, k, at, 1, 0 );   /* "NAME\": a stored folder */
+            index = at;
+            is_dir = ArcEntryIsDir( arc, at );
         } else {
-            add_row( rest, k, -1, 1, 0 );   /* implied by something under it */
+            index = rest[k + 1] == 0 ? at : -1; /* "NAME\": a stored folder,
+                                                   else one implied by
+                                                   something under it */
+            is_dir = 1;
+        }
+        if ( collapse && is_dir && last >= 0 && rows[last].is_dir == is_dir
+             && leaf_cmp( rows[last].name, rows[last].len, rest, k ) == 0 ) {
+            if ( !same_folder( &rows[last], rest, index ) ) {
+                return 0;
+            }
+            if ( index >= 0 ) {
+                rows[last].index = index;
+            }
+            continue;
+        }
+        if ( add_row( rest, k, index, is_dir, 0 ) && is_dir ) {
+            last = nrows - 1;
         }
     }
-    if ( nrows > 1 ) {
-        qsort( rows, (size_t)nrows, sizeof( VROW ), row_cmp );
-    }
-    /* every entry under a sub-folder made a row for it; the sort put them
-       together, and a stored folder entry wins over the implied ones */
-    out = 0;
+    return 1;
+}
+
+/* Every entry under a sub-folder made a row for it, or handed its index to
+   one; the sort put the rows of one name together, and a stored folder
+   entry wins over the implied ones.  With "check", 0 where the rows that
+   are left could depend on the order the sort gave equal rows. */
+static int merge_rows( int check )
+{
+    int at, out = 0;
+
     for ( at = 0; at < nrows; at++ ) {
         if ( out > 0 && rows[out - 1].is_dir && rows[at].is_dir && !rows[at].is_up
              && !rows[out - 1].is_up
              && leaf_cmp( rows[out - 1].name, rows[out - 1].len, rows[at].name, rows[at].len ) == 0 ) {
+            if ( check && ( rows[out - 1].is_dir != rows[at].is_dir
+                            || !same_folder( &rows[out - 1], rows[at].name, rows[at].index ) ) ) {
+                return 0;
+            }
             if ( rows[out - 1].index < 0 ) {
                 rows[out - 1].index = rows[at].index;
             }
             continue;
         }
+        if ( check && out > 0 && row_cmp( &rows[out - 1], &rows[at] ) == 0 ) {
+            return 0;                   /* two files of one name */
+        }
         rows[out++] = rows[at];
     }
     nrows = out;
+    return 1;
+}
+
+static void sort_rows( void )
+{
+    if ( nrows > 1 ) {
+        qsort( rows, (size_t)nrows, sizeof( VROW ), row_cmp );
+    }
+}
+
+/* The folder's rows come out as a row for each entry below it would give
+   them; that is what is made where the short way could differ. */
+int view_rebuild( void )
+{
+    const char *name;
+    int at, count;
+
+    nrows = 0;
+    if ( arc == NULL ) {
+        return 0;
+    }
+    count = ArcNumEntries( arc );
+    if ( !folder_mode ) {
+        for ( at = 0; at < count; at++ ) {
+            name = ArcEntryName( arc, at );
+            if ( name ) {
+                add_row( name, (int)strlen( name ), at, ArcEntryIsDir( arc, at ), 0 );
+            }
+        }
+        return nrows;
+    }
+    if ( folder_rows( 1 ) ) {
+        sort_rows();
+        if ( merge_rows( 1 ) ) {
+            return nrows;
+        }
+    }
+    folder_rows( 0 );
+    sort_rows();
+    merge_rows( 0 );
     return nrows;
 }
 

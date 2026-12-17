@@ -183,6 +183,35 @@ typedef struct {
     int hw[PIE_MAX_RY + 1];     /* the top face's half-width, by rows off the centre */
 } PIEGEOM;
 
+/* what the pie last drawn was drawn from, and its picture: the same
+   again needs no drawing (draw_pie) */
+typedef struct {
+    uint32_t picture;           /* 0: none kept */
+    int      top, left, bottom, right, w, h;
+    int      cx, cy, rx, ry, depth, m;
+    PIESLICE sl[3];
+} PIEKEPT;
+
+static int same_pie( const PIEKEPT *kept, int top, int left, int bottom, int right, int w, int h,
+                     const PIEGEOM *g, const PIESLICE *sl, int m )
+{
+    int k;
+
+    if ( kept->picture == 0 || kept->top != top || kept->left != left || kept->bottom != bottom
+         || kept->right != right || kept->w != w || kept->h != h || kept->cx != g->cx
+         || kept->cy != g->cy || kept->rx != g->rx || kept->ry != g->ry
+         || kept->depth != g->depth || kept->m != m ) {
+        return 0;
+    }
+    for ( k = 0; k < m; k++ ) {
+        if ( kept->sl[k].top != sl[k].top || kept->sl[k].side != sl[k].side
+             || kept->sl[k].start != sl[k].start ) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* x - cx  <=  the edge, on a row dy_up above the centre; the same test
    on either side of the centre once both sides are multiplied by den */
 static int left_of_edge( const PIEBOUND *bd, int dx, int dy_up )
@@ -403,6 +432,8 @@ static int draw_pie( int top, int left, int bottom, int right,
                      uint64_t other_used, uint64_t sel_size, int have_sel )
 {
     static PIEGEOM g;
+    static PIEKEPT kept;
+    static int hw_rx = -1, hw_ry = -1;  /* what g.hw was worked out for */
     PIESLICE sl[3];
     PIEBOUND bd[2];
     int m = 0, nb, k, y, l, r, tl, tr, w, h, two_d;
@@ -431,17 +462,6 @@ static int draw_pie( int top, int left, int bottom, int right,
     }
     g.cx = w / 2;
     g.cy = (h - (2 * g.ry + g.depth)) / 2 + g.ry;
-    /* Measured half a pixel further out than ry: the row at exactly ry
-       would otherwise be one pixel wide, a spike on the top of the
-       outline.  rx * sqrt( 1 - k^2 / (ry + 1/2)^2 ), to the nearest:
-       with D = 2ry + 1 that is sqrt( rx^2 (D^2 - 4k^2) ) / D. */
-    two_d = 2 * (2 * g.ry + 1);
-    for ( k = 0; k <= g.ry; k++ ) {
-        uint32_t d = (uint32_t)(2 * g.ry + 1);
-        uint32_t under = (uint32_t)g.rx * (uint32_t)g.rx * (d * d - 4UL * (uint32_t)k * (uint32_t)k);
-
-        g.hw[k] = (int)((2 * isqrt( under ) + d) / (uint32_t)two_d);
-    }
 
     /* the angles, as the Windows pie works them out */
     a_free = PIE_TURN - (long)per_whole( used_disk_space, total_disk_space, (uint32_t)PIE_TURN );
@@ -480,6 +500,33 @@ static int draw_pie( int top, int left, int bottom, int right,
         sl[m].top = COL_USED; sl[m].side = PIE_SIDE_USED; sl[m].start = 0; m++;
     }
     sl[0].start = 0;
+
+    /* The same pie on the same cells as last time, its picture the last
+       opened: its pixels are still there, so its cells go back as they
+       were and nothing is drawn.  Most moves of the cursor are between
+       folders under PIE_MIN_SEL, which all draw the same pie. */
+    if ( same_pie( &kept, top, left, bottom, right, w, h, &g, sl, m )
+         && df_picture_keep( kept.picture, top, left, bottom, right, BG_WHITE ) ) {
+        return 1;
+    }
+    kept.picture = 0;
+
+    /* Measured half a pixel further out than ry: the row at exactly ry
+       would otherwise be one pixel wide, a spike on the top of the
+       outline.  rx * sqrt( 1 - k^2 / (ry + 1/2)^2 ), to the nearest:
+       with D = 2ry + 1 that is sqrt( rx^2 (D^2 - 4k^2) ) / D.  It
+       depends on rx and ry alone. */
+    if ( g.rx != hw_rx || g.ry != hw_ry ) {
+        two_d = 2 * (2 * g.ry + 1);
+        for ( k = 0; k <= g.ry; k++ ) {
+            uint32_t d = (uint32_t)(2 * g.ry + 1);
+            uint32_t under = (uint32_t)g.rx * (uint32_t)g.rx * (d * d - 4UL * (uint32_t)k * (uint32_t)k);
+
+            g.hw[k] = (int)((2 * isqrt( under ) + d) / (uint32_t)two_d);
+        }
+        hw_rx = g.rx;
+        hw_ry = g.ry;
+    }
 
     nb = m - 1;
     for ( k = 0; k < nb; k++ ) {
@@ -539,6 +586,23 @@ static int draw_pie( int top, int left, int bottom, int right,
             }
         }
     }
+
+    kept.top = top;
+    kept.left = left;
+    kept.bottom = bottom;
+    kept.right = right;
+    kept.w = w;
+    kept.h = h;
+    kept.cx = g.cx;
+    kept.cy = g.cy;
+    kept.rx = g.rx;
+    kept.ry = g.ry;
+    kept.depth = g.depth;
+    kept.m = m;
+    for ( k = 0; k < m; k++ ) {
+        kept.sl[k] = sl[k];
+    }
+    kept.picture = df_picture_id();
     return 1;
 }
 

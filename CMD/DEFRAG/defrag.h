@@ -114,6 +114,9 @@ void     bpb_from_dpb( const uint8_t *dpb, uint8_t *sector );   /* for SYS_D32.C
 uint32_t clus_lba( uint32_t clus );
 int      read_secs( uint32_t lba, uint32_t count, void *buf );  /* 0 = read */
 int      write_secs( uint32_t lba, uint32_t count, const void *buf, int kind );
+#define  XF_READ        (-1)            /* xfer_secs: a read, not a WR_* write */
+#define  XF_STOPPED     (-1)            /* ...ended by "look" */
+int      xfer_secs( uint32_t lba, uint32_t count, void *buf, int kind, int (*look)( void ) );
 int      fat_load( void );              /* 0 = read; -1 = it would not read */
 uint32_t fat_get( uint32_t clus );
 void     fat_set( uint32_t clus, uint32_t val );
@@ -269,11 +272,14 @@ typedef struct {
 extern ARRANGED arranged;
 
 /* MOVE.C: 0, or DFE_READ / DFE_WRITE with every file still whole: what
-   a write that failed leaves is at the top of MOVE.C */
+   a write that failed leaves is at the top of MOVE.C.  move_run gives
+   DFE_USER too: a stop asked for in its step 1, with nothing changed. */
 int      move_run( unsigned int node, uint32_t before, const uint32_t *src, uint32_t count, uint32_t dst );
 int      move_dir( unsigned int dirno, uint32_t dst );  /* a whole directory, from memory */
 int      dir_rewrite( unsigned int dirno );             /* where it is */
 uint32_t move_limit( void );                            /* the most clusters in one move */
+uint32_t move_slide( void );                            /* a stretch worth sliding into */
+int      move_reclaim( void );                          /* memory is short: 1 = some given back */
 uint32_t move_freed_low( void );                        /* the lowest cluster freed since */
 void     move_done( void );
 extern uint32_t move_error_clus;                        /* the cluster a failure was at,

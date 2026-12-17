@@ -384,7 +384,7 @@ int ArcMemStartupOk( uint32_t *haveKB, uint32_t *needKB )
  * files or twenty thousand.  A .7z needs whatever its largest folder
  * declares as a dictionary - 193 KB to 65,664 KB across the fixtures here,
  * for archives that look identical in a listing.  A RAR needs its window
- * plus, when it is not solid, one whole member in memory twice over.
+ * plus one member's packed bytes.
  *
  * So the check cannot live at startup, where nothing is known, and it cannot
  * live per format, because the spread WITHIN a format is far wider than the
@@ -1825,6 +1825,14 @@ typedef struct SnNode {
 static SnNode *g_snMap[SN_BUCKETS];    /* (parent, stored name) -> short name */
 static SnNode *g_snUsed[SN_BUCKETS];   /* (parent, short name)  -> stored name*/
 
+/* Where the ~N count of each (parent, base, extension) has got to: the last N
+ * handed out, as decimal text, so that the next long name with the same base
+ * starts counting there instead of at 1 - a folder of IMG_2026...JPG names
+ * was n*n/2 tries.  Only used while g_snNumOk says every name handed out so
+ * far is in both tables above; see SnNumber. */
+static SnNode *g_snNext[SN_BUCKETS];   /* (parent, BASE \x02 EXT) -> last N   */
+static int     g_snNumOk = 1;
+
 static int SnUpper( int c )
 {
     return ( c >= 'a' && c <= 'z' ) ? c - 'a' + 'A' : c;
@@ -1863,13 +1871,14 @@ static SnNode *SnFind( SnNode **tab, const char *key )
 }
 
 /* Best effort: a failed allocation costs the memory of the decision, not the
- * extraction - the worst that happens is a name gets decided twice. */
-static void SnAdd( SnNode **tab, const char *key, const char *val )
+ * extraction - the worst that happens is a name gets decided twice.  0 when
+ * the allocation failed. */
+static int SnAdd( SnNode **tab, const char *key, const char *val )
 {
     unsigned h = SnHash( key );
     SnNode  *n = (SnNode *)malloc( sizeof( SnNode ) );
 
-    if ( !n ) return;
+    if ( !n ) return 0;
     n->key = (char *)malloc( strlen( key ) + 1 );
     n->val = val ? (char *)malloc( strlen( val ) + 1 ) : NULL;
     if ( !n->key || ( val && !n->val ) )
@@ -1877,12 +1886,13 @@ static void SnAdd( SnNode **tab, const char *key, const char *val )
         free( n->key );
         free( n->val );
         free( n );
-        return;
+        return 0;
     }
     strcpy( n->key, key );
     if ( val ) strcpy( n->val, val );
     n->next = tab[h];
     tab[h]  = n;
+    return 1;
 }
 
 static void SnClear( SnNode **tab )
@@ -1919,6 +1929,8 @@ void ArcResetNames( void )
 {
     SnClear( g_snMap );
     SnClear( g_snUsed );
+    SnClear( g_snNext );
+    g_snNumOk     = 1;
     g_nameVerdict = ARC_NAME_OK;
     g_snAbort     = 0;
 }
@@ -1938,6 +1950,8 @@ static void SnRelease( void )
 {
     SnClear( g_snMap );
     SnClear( g_snUsed );
+    SnClear( g_snNext );
+    g_snNumOk = 1;
 }
 
 /* The 8.3 name one stored component gets inside one destination folder.
@@ -1997,13 +2011,97 @@ static int SnNameFree( const char *parent, const char *comp, const char *orig )
     return ( !hit || SnSameName( hit->val, orig ) );
 }
 
+/* The ~N tail runs from ~1 to ~999999. */
+#define SN_TAIL_LIMIT 1000000
+
+/* The key g_snNext keeps a (parent, base, extension) under. */
+static void SnNextKey( char *key, int keySize, const char *parent,
+                       const char *base, const char *ext )
+{
+    char name[16];                      /* 8 + the \x02 + 3 + the NUL */
+
+    lstrcpy( name, base );
+    lstrcat( name, "\x02" );
+    lstrcat( name, ext );
+    SnKey( key, keySize, parent, name );
+}
+
+/* Number 'base' and 'ext' with the first ~N that is free in 'parent' or
+ * already belongs to 'orig', into 'comp'.  Returns N, or 0 when all of them
+ * are taken - 'comp' then holds the last one tried, as it always has.
+ *
+ * Counting starts after the last N handed out for the same base and
+ * extension.  Every N up to that one was taken when it was passed or handed
+ * out then, and a name handed out stays in g_snUsed until the extraction
+ * ends, so those are still taken; the first free N is the one counting from
+ * 1 finds.  That holds only while every name handed out is in g_snUsed and
+ * every stored name that got one is in g_snMap (a stored name not in g_snMap
+ * would count again from 1 and find its own name free) - g_snNumOk says so,
+ * and a failed allocation clears it for the rest of the extraction. */
+static int SnNumber( const char *parent, const char *orig, char *comp,
+                     const char *base, const char *ext )
+{
+    char    key[SZ_MAX_NAME * 2 + 8];
+    SnNode *hit;
+    long    start = 1;
+    int     n;
+
+    if ( g_snNumOk )
+    {
+        SnNextKey( key, sizeof( key ), parent, base, ext );
+        hit = SnFind( g_snNext, key );
+        if ( hit ) start = atol( hit->val ) + 1;
+    }
+    if ( start >= SN_TAIL_LIMIT )
+    {
+        Tail83( comp, base, ext, SN_TAIL_LIMIT - 1 );
+        return 0;
+    }
+    for ( n = (int)start; n < SN_TAIL_LIMIT; n++ )
+    {
+        Tail83( comp, base, ext, n );
+        if ( SnNameFree( parent, comp, orig ) ) return n;
+    }
+    return 0;
+}
+
+/* After N of 'base' and 'ext' was handed out: start there next time.  A
+ * failed allocation leaves the old start, which is still a right one. */
+static void SnNextSet( const char *parent, const char *base, const char *ext,
+                       int n )
+{
+    char    key[SZ_MAX_NAME * 2 + 8];
+    char    num[12];
+    SnNode *hit;
+
+    sprintf( num, "%d", n );
+    SnNextKey( key, sizeof( key ), parent, base, ext );
+    hit = SnFind( g_snNext, key );
+    if ( !hit )
+    {
+        SnAdd( g_snNext, key, num );
+    }
+    else
+    {
+        char *text = (char *)malloc( strlen( num ) + 1 );
+
+        if ( text )
+        {
+            strcpy( text, num );
+            free( hit->val );
+            hit->val = text;
+        }
+    }
+}
+
 static void Resolve83( const char *parent, const char *orig, char *comp,
                        int isDir )
 {
     char    base[10], ext[4];
     char    key[SZ_MAX_NAME * 2 + 8];
+    char    numBase[10], numExt[4];     /* what comp was numbered from */
     SnNode *hit;
-    int     n;
+    int     n, numN = 0;
 
     SnKey( key, sizeof( key ), parent, orig );
     hit = SnFind( g_snMap, key );
@@ -2027,10 +2125,12 @@ static void Resolve83( const char *parent, const char *orig, char *comp,
         /* Count up until the name is either free or already ours.  "Already
          * ours" is what makes this safe to re-run for a component we have met
          * before but could not afford to memo. */
-        for ( n = 1; n < 1000000; n++ )
+        n = SnNumber( parent, orig, comp, base, ext );
+        if ( n > 0 )
         {
-            Tail83( comp, base, ext, n );
-            if ( SnNameFree( parent, comp, orig ) ) break;
+            lstrcpy( numBase, base );
+            lstrcpy( numExt, ext );
+            numN = n;
         }
 
         /* The auto-renamed name is now the SUGGESTION.  Ask, and if the user
@@ -2066,21 +2166,42 @@ static void Resolve83( const char *parent, const char *orig, char *comp,
                 GuardDevice( cand );
 
                 if ( SnNameFree( parent, cand, orig ) )
-                    lstrcpy( comp, cand );
-                else
-                    for ( n = 1; n < 1000000; n++ )
+                {
+                    if ( strcmp( cand, comp ) != 0 )
                     {
-                        Tail83( comp, ubase, uext, n );
-                        if ( SnNameFree( parent, comp, orig ) ) break;
+                        numN = 0;       /* not the numbered suggestion */
                     }
+                    lstrcpy( comp, cand );
+                }
+                else
+                {
+                    numN = 0;
+                    n = SnNumber( parent, orig, comp, ubase, uext );
+                    if ( n > 0 )
+                    {
+                        lstrcpy( numBase, ubase );
+                        lstrcpy( numExt, uext );
+                        numN = n;
+                    }
+                }
             }
         }
     }
 
     SnKey( key, sizeof( key ), parent, comp );
-    if ( !SnFind( g_snUsed, key ) ) SnAdd( g_snUsed, key, orig );
+    if ( !SnFind( g_snUsed, key ) && !SnAdd( g_snUsed, key, orig ) )
+    {
+        g_snNumOk = 0;
+    }
     SnKey( key, sizeof( key ), parent, orig );
-    SnAdd( g_snMap, key, comp );
+    if ( !SnAdd( g_snMap, key, comp ) )
+    {
+        g_snNumOk = 0;
+    }
+    if ( numN > 0 && g_snNumOk )
+    {
+        SnNextSet( parent, numBase, numExt, numN );
+    }
 }
 
 void ArcFsName( char *dst, int dstSize, const char *name, int isDir )

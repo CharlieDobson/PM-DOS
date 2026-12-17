@@ -596,15 +596,11 @@ static int look_round( unsigned int stmt )
 #define SNG_BAD( f ) ((*(volatile uint32_t *)&(f) & 0x7F800000UL) == 0x7F800000UL)
 #define INT_RANGE( v ) ((v) >= -32768L && (v) <= 32767L)
 
-static void *ref_ptr( uint8_t scope, unsigned int off )
-{
-    switch ( scope ) {
-    case SC_GLOBAL: return vm.gdata + off;
-    case SC_FRAME:  return vm.fdata + off;
-    case SC_STATIC: return vm.sdata + off;
-    }
-    return *(void **)(vm.fdata + off);
-}
+/* a FOR or NEXT operand's address, from its scope byte and offset, in
+   line (NEXT runs once a loop pass): the module's, the frame's or the
+   statics' data, else (SC_REF, a parameter) the address the frame holds */
+static uint8_t **const scope_base[SC_REF] = { &vm.gdata, &vm.fdata, &vm.sdata };
+#define REF_PTR( s, o ) ((s) < SC_REF ? (void *)(*scope_base[s] + (o)) : *(void **)(vm.fdata + (o)))
 
 static int32_t round_whole( double v, int to_int )
 {
@@ -723,23 +719,37 @@ static int run_loop( void )
             sp[-1].ptr = arr->data + idx * arr->esize;
             break;
         }
-        case OP_AIDX: {
+        case OP_AIDX:
+        case OP_AIDXR: {
+            /* n subscripts, each held to its own dimension; the element's
+               place made from the last dimension down - idx0 + ext0 *
+               (idx1 + ext1 * (idx2 ...)) - in n - 1 multiplies */
             int n = FETCH8(), d;
             ARR *arr = *(ARR **)sp[-n - 1].ptr;
-            unsigned int lin = 0, mult = 1, idx;
+            unsigned int lin, idx;
             if ( arr == NULL || arr->ndims != n ) {
                 FAIL( E_SUBSCRIPT );
             }
-            for ( d = 0; d < n; d++ ) {
+            d = n - 1;
+            lin = (unsigned int)(sp[-n + d].l - arr->lb[d]);
+            if ( lin >= (unsigned int)arr->lb[n + d] ) {
+                FAIL( E_SUBSCRIPT );
+            }
+            while ( --d >= 0 ) {
                 idx = (unsigned int)(sp[-n + d].l - arr->lb[d]);
                 if ( idx >= (unsigned int)arr->lb[n + d] ) {
                     FAIL( E_SUBSCRIPT );
                 }
-                lin += idx * mult;
-                mult *= (unsigned int)arr->lb[n + d];
+                lin = lin * (unsigned int)arr->lb[n + d] + idx;
             }
-            sp -= n;
-            sp[-1].ptr = arr->data + lin * arr->esize;
+            lin *= arr->esize;
+            if ( op == OP_AIDX ) {
+                sp -= n;
+                sp[-1].ptr = arr->data + lin;
+            } else {
+                sp -= n - 1;
+                sp[-1].u = lin;                 /* the slot stays under it */
+            }
             break;
         }
         case OP_AIDXR1: {
@@ -753,25 +763,6 @@ static int run_loop( void )
                 FAIL( E_SUBSCRIPT );
             }
             sp[-1].u = idx * arr->esize;        /* the slot stays under it */
-            break;
-        }
-        case OP_AIDXR: {
-            int n = FETCH8(), d;
-            ARR *arr = *(ARR **)sp[-n - 1].ptr;
-            unsigned int lin = 0, mult = 1, idx;
-            if ( arr == NULL || arr->ndims != n ) {
-                FAIL( E_SUBSCRIPT );
-            }
-            for ( d = 0; d < n; d++ ) {
-                idx = (unsigned int)(sp[-n + d].l - arr->lb[d]);
-                if ( idx >= (unsigned int)arr->lb[n + d] ) {
-                    FAIL( E_SUBSCRIPT );
-                }
-                lin += idx * mult;
-                mult *= (unsigned int)arr->lb[n + d];
-            }
-            sp -= n - 1;
-            sp[-1].u = lin * arr->esize;
             break;
         }
         case OP_EREF: {
@@ -1208,6 +1199,18 @@ static int run_loop( void )
             case CC_LE: res = res <= 0; break;
             default:    res = res >= 0; break;
             }
+            /* the IF, WHILE, UNTIL or CASE jump that nearly always comes
+               next, taken here: the -1 or 0 never goes on the stack */
+            if ( *pc == OP_JZ ) {
+                sp -= 2;
+                pc = res ? pc + 5 : code + *(uint32_t *)(pc + 1);
+                break;
+            }
+            if ( *pc == OP_JNZ ) {
+                sp -= 2;
+                pc = res ? code + *(uint32_t *)(pc + 1) : pc + 5;
+                break;
+            }
             sp--;
             sp[-1].l = res ? -1 : 0;
             TAG( sp - 1, 0 );
@@ -1243,7 +1246,7 @@ static int run_loop( void )
             a32 = FETCH32();
             vm.stmt = a32;
             vm.stmt_sp = sp;
-            if ( --vm.poll <= 0 || prog->locs[a32].flags ) {
+            if ( --vm.poll <= 0 || (prog->marks != 0 && prog->locs[a32].flags) ) {
                 SYNC();
                 why = look_round( a32 );
                 if ( why >= 0 ) {
@@ -1366,9 +1369,9 @@ static int run_loop( void )
         case OP_NEXTS:
         case OP_NEXTD: {
             uint8_t vs = pc[0], ls = pc[5], ss = pc[10];
-            void *var = ref_ptr( vs, *(uint32_t *)(pc + 1) );
-            void *lim = ref_ptr( ls, *(uint32_t *)(pc + 6) );
-            void *stp = ref_ptr( ss, *(uint32_t *)(pc + 11) );
+            void *var = REF_PTR( vs, *(uint32_t *)(pc + 1) );
+            void *lim = REF_PTR( ls, *(uint32_t *)(pc + 6) );
+            void *stp = REF_PTR( ss, *(uint32_t *)(pc + 11) );
             int go_on;
             a32 = *(uint32_t *)(pc + 15);
             pc += 19;

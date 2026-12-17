@@ -100,33 +100,42 @@ typedef struct {
     MlHuff  trees[5];
 } MlWork;
 
+/* The next 4 KB of the data into in->buf once what it holds is used up.  0
+ * when the data has ended (or a read failed). */
+static int MlFill( MlIn *in )
+{
+    uint32_t want;
+
+    if ( in->pos < in->len ) return 1;
+    want = ( in->left < sizeof( in->buf ) ) ? in->left : (uint32_t)sizeof( in->buf );
+    if ( want == 0 ) return 0;
+    in->len = (uint32_t)fread( in->buf, 1, want, in->fp );
+    in->pos = 0;
+    if ( in->len < want ) in->err = 1;
+    in->left = in->err ? 0 : in->left - in->len;
+    return in->len != 0;
+}
+
 static int MlGet( MlIn *in )
 {
-    if ( in->pos == in->len )
-    {
-        uint32_t want = ( in->left < sizeof( in->buf ) )
-                    ? in->left : (uint32_t)sizeof( in->buf );
-
-        if ( want == 0 ) return -1;
-        in->len = (uint32_t)fread( in->buf, 1, want, in->fp );
-        in->pos = 0;
-        if ( in->len < want ) in->err = 1;
-        in->left = in->err ? 0 : in->left - in->len;
-        if ( in->len == 0 ) return -1;
-    }
+    if ( in->pos == in->len && !MlFill( in ) ) return -1;
     return in->buf[in->pos++];
 }
 
+/* Up to n bytes into dst, a buffer at a time; the file is read at the same
+ * points as n calls of MlGet would read it. */
 static uint32_t MlRead( MlIn *in, uint8_t *dst, uint32_t n )
 {
     uint32_t got = 0;
 
-    while ( got < n )
+    while ( got < n && MlFill( in ) )
     {
-        int val = MlGet( in );
+        uint32_t take = in->len - in->pos;
 
-        if ( val < 0 ) break;
-        dst[got++] = (uint8_t)val;
+        if ( take > n - got ) take = n - got;
+        memcpy( dst + got, in->buf + in->pos, take );
+        in->pos += take;
+        got     += take;
     }
     return got;
 }
@@ -149,6 +158,29 @@ static int MlPut( MlOut *out, uint8_t val )
     out->total++;
     if ( out->len == sizeof( out->buf ) && !MlFlush( out ) ) return 0;
     return out->total < out->limit;
+}
+
+/* MlPut for len bytes, a piece at a time: the same bytes kept, cut at the
+ * same limit, the buffer flushed at the same points, and 0 where MlPut would
+ * first have said stop. */
+static int MlPutBlock( MlOut *out, const uint8_t *data, uint32_t len )
+{
+    if ( out->total >= out->limit ) return 0;
+    while ( len > 0 )
+    {
+        uint32_t take = (uint32_t)sizeof( out->buf ) - out->len;
+
+        if ( take > len ) take = len;
+        if ( take > out->limit - out->total ) take = out->limit - out->total;
+        memcpy( out->buf + out->len, data, take );
+        out->len   += take;
+        out->total += take;
+        data       += take;
+        len        -= take;
+        if ( out->len == sizeof( out->buf ) && !MlFlush( out ) ) return 0;
+        if ( out->total >= out->limit ) return 0;
+    }
+    return 1;
 }
 
 /*---- LZSS: SZDD, and KWAJ method 2 -----------------------------------------
@@ -461,7 +493,6 @@ static int MlMszip( MlWork *work )
     while ( rc == SZ_OK )
     {
         uint32_t got, used;
-        unsigned i;
 
         if ( pos > 0 )
         {
@@ -480,9 +511,7 @@ static int MlMszip( MlWork *work )
         if ( rc != SZ_OK ) break;
         pos += used;
 
-        for ( i = 0; i < got; i++ )
-            if ( !MlPut( &work->out, frame[i] ) ) break;
-        if ( i < got || work->out.total >= work->out.limit ) break;
+        if ( !MlPutBlock( &work->out, frame, got ) ) break;
     }
 
     MszipFree( dec );
@@ -519,10 +548,23 @@ static int MlDecodeTo( MslzArchive *arc, FILE *outFp, uint32_t limit,
     case ML_M_XOR:
     {
         uint8_t mask = (uint8_t)( ( arc->method == ML_M_XOR ) ? 0xFF : 0x00 );
-        int     val;
 
-        while ( ( val = MlGet( &work->in ) ) >= 0 )
-            if ( !MlPut( &work->out, (uint8_t)( val ^ mask ) ) ) break;
+        /* A buffer of input at a time, turned over in place for XOR. */
+        while ( MlFill( &work->in ) )
+        {
+            uint8_t *at = work->in.buf + work->in.pos;
+            uint32_t n  = work->in.len - work->in.pos, i;
+
+            if ( mask )
+            {
+                for ( i = 0; i < n; i++ )
+                {
+                    at[i] ^= mask;
+                }
+            }
+            work->in.pos = work->in.len;
+            if ( !MlPutBlock( &work->out, at, n ) ) break;
+        }
         break;
     }
     case ML_M_LZSS:
@@ -937,7 +979,7 @@ static int MslzExtractOne( MslzArchive *arc, const char *destDir )
 
     rc = MlDecodeTo( arc, outFp,
                      arc->sizeKnown ? arc->entry.size : 0xFFFFFFFFUL, &produced );
-    if ( outFp ) fclose( outFp );
+    if ( outFp && fclose( outFp ) != 0 && rc == SZ_OK ) rc = SZ_ERR_WRITE;
 
     /* No checksum in either format: the length is the only test there is,
      * and a file that decodes short of it was cut off. */

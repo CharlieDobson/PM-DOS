@@ -147,6 +147,198 @@ static unsigned int radix_end( const char *text, unsigned int len, unsigned int 
     return pos;
 }
 
+/* the end of a run of name characters from "pos" (a letter there) */
+static unsigned int name_end( const char *text, unsigned int len, unsigned int pos )
+{
+    while ( pos < len && is_namech( text[pos] ) ) {
+        pos++;
+    }
+    return pos;
+}
+
+/* the word at text[start..end) as lex_line takes it: a keyword (one with
+   a $ in its spelling takes the $ after it), or -1 for a name */
+static int word_kw( const char *text, unsigned int len, unsigned int start, unsigned int end )
+{
+    if ( end < len && text[end] == '$' ) {
+        return kw_lookup( text + start, end + 1 - start );     /* LEFT$; LEN$ is a name */
+    }
+    return kw_lookup( text + start, end - start );
+}
+
+/* is text[0..len) the word "upper", in either case? */
+static int is_word( const char *text, unsigned int len, const char *upper )
+{
+    unsigned int i;
+
+    for ( i = 0; i < len; i++ ) {
+        if ( upper[i] == 0 || ch_upper( text[i] ) != upper[i] ) {
+            return 0;
+        }
+    }
+    return upper[len] == 0;
+}
+
+/* The end of the number written at text[pos..), if lex_line surely
+   takes it: no exponent, no % or & (they have ranges), 30 digits or
+   fewer.  0: not sure. */
+static unsigned int sure_number( const char *text, unsigned int len, unsigned int pos )
+{
+    unsigned int digits = 0;
+
+    while ( pos < len && is_digit( text[pos] ) ) {
+        pos++;
+        digits++;
+    }
+    if ( pos < len && text[pos] == '.' ) {
+        pos++;
+        while ( pos < len && is_digit( text[pos] ) ) {
+            pos++;
+            digits++;
+        }
+    }
+    if ( digits > 30 ) {
+        return 0;
+    }
+    if ( pos < len ) {
+        switch ( ch_upper( text[pos] ) ) {
+        case 'E':
+        case 'D':
+        case '%':
+        case '&':
+            return 0;
+        case '!':
+        case '#':
+            pos++;
+            break;
+        }
+    }
+    return pos;
+}
+
+/* The keyword a line's first statement starts with (after a line number
+   and a label), or -1, without the tokens: for the compiler's readings
+   of the lines around the one it compiles or checks, which act only on
+   lines that start with certain keywords.  It is the keyword lex_line
+   gives, whenever lex_line takes the line.  *sure: 1 if lex_line takes
+   the line for certain; 0 if it may refuse it (an Overflow, a name too
+   long, a line number too high - the caller lexes such a line to see).
+   A token takes a byte or more, so 1,020 bytes cannot make too many. */
+int lex_first_kw( const char *text, unsigned int len, int *sure )
+{
+    unsigned int pos = 0, start, end, look;
+    int first = 1, label_ok = 1, found = 0, kw = -1, word, quoted;
+    long number;
+
+    *sure = len <= 1020;
+    for ( ;; ) {
+        while ( pos < len && is_space( text[pos] ) ) {
+            pos++;
+        }
+        if ( pos >= len ) {
+            return kw;
+        }
+        start = pos;
+        if ( first && is_digit( text[pos] ) ) {
+            for ( number = 0; pos < len && is_digit( text[pos] ); pos++ ) {
+                if ( number <= 65529L ) {
+                    number = number * 10 + (text[pos] - '0');
+                }
+            }
+            if ( number > 65529L ) {
+                *sure = 0;                      /* Invalid line number */
+                return -1;
+            }
+            first = 0;
+            continue;                           /* (a label may follow) */
+        }
+        first = 0;
+        if ( is_alpha( text[pos] ) ) {
+            end = name_end( text, len, pos );
+            if ( end - start > NAME_MAX ) {
+                *sure = 0;                      /* Identifier too long */
+                return kw;
+            }
+            pos = end;
+            /* after the first word only REM, DATA and a keyword before
+               an & change how the rest is read */
+            if ( !found ) {
+                word = word_kw( text, len, start, end );
+            } else if ( pos < len && text[pos] == '$' ) {
+                word = -1;                      /* (a keyword takes its $ as a name does) */
+            } else if ( is_word( text + start, end - start, "REM" ) ) {
+                word = KW_REM;
+            } else if ( is_word( text + start, end - start, "DATA" ) ) {
+                word = KW_DATA;
+            } else if ( pos < len && text[pos] == '&' ) {
+                word = kw_lookup( text + start, end - start );
+            } else {
+                word = -1;
+            }
+            if ( word == KW_REM ) {
+                return kw;                      /* the rest is a remark */
+            }
+            if ( word >= 0 && pos < len && text[pos] == '$' ) {
+                pos++;                          /* LEFT$ and the like */
+            }
+            if ( word == KW_DATA ) {
+                /* the data runs to a colon outside quotes */
+                for ( quoted = 0; pos < len && (quoted || text[pos] != ':'); pos++ ) {
+                    if ( text[pos] == '"' ) {
+                        quoted = !quoted;
+                    }
+                }
+            } else if ( word >= 0 ) {
+                if ( pos < len && text[pos] == '&' ) {
+                    *sure = 0;                  /* an & after a keyword starts a number */
+                    return found ? kw : word;
+                }
+            } else if ( pos < len && lex_suffix_type( text[pos] ) != TY_NONE ) {
+                pos++;                          /* a name's suffix */
+            } else if ( label_ok ) {
+                for ( look = pos; look < len && is_space( text[look] ); look++ ) {
+                }
+                if ( look < len && text[look] == ':' ) {
+                    pos = look + 1;             /* a label: the statement follows */
+                    label_ok = 0;
+                    continue;
+                }
+            }
+            label_ok = 0;
+            if ( !found ) {
+                found = 1;
+                kw = word;
+            }
+            continue;
+        }
+        label_ok = 0;
+        if ( !found ) {
+            found = 1;
+            kw = text[pos] == '?' ? KW_PRINT : -1;
+        }
+        if ( is_digit( text[pos] ) || (text[pos] == '.' && pos + 1 < len && is_digit( text[pos + 1] )) ) {
+            pos = sure_number( text, len, pos );
+            if ( pos == 0 ) {
+                *sure = 0;
+                return kw;
+            }
+        } else if ( text[pos] == '&' ) {
+            *sure = 0;                          /* &H and &O: a number that may be refused */
+            return kw;
+        } else if ( text[pos] == '"' ) {
+            for ( pos++; pos < len && text[pos] != '"'; pos++ ) {
+            }
+            if ( pos < len ) {
+                pos++;
+            }
+        } else if ( text[pos] == '\'' ) {
+            return kw;                          /* the rest is a remark */
+        } else {
+            pos++;
+        }
+    }
+}
+
 int lex_line( const char *text, unsigned int len, TOKEN *toks, int max, int *err_col,
               const char **err_msg )
 {
@@ -194,17 +386,15 @@ int lex_line( const char *text, unsigned int len, TOKEN *toks, int max, int *err
         }
 
         if ( is_alpha( ch ) ) {
-            while ( pos < len && is_namech( text[pos] ) ) {
-                pos++;
-            }
-            end = pos;
-            /* a reserved word with a $ in its spelling */
-            if ( pos < len && text[pos] == '$' && (kw = kw_lookup( text + start, pos + 1 - start )) >= 0 ) {
+            pos = end = name_end( text, len, pos );
+            kw = word_kw( text, len, start, end );
+            if ( kw >= 0 && pos < len && text[pos] == '$' ) {
+                /* a reserved word with a $ in its spelling */
                 pos++;
                 tok->kind = TK_KW;
                 tok->kw = (uint16_t)kw;
                 tok->len = (uint16_t)(pos - start);
-            } else if ( !(pos < len && text[pos] == '$') && (kw = kw_lookup( text + start, end - start )) >= 0 ) {
+            } else if ( kw >= 0 ) {
                 /* (a reserved word with a $ that its spelling has not - LEN$,
                    PRINT$ - is a string variable, as QBasic takes it) */
                 tok->kind = TK_KW;

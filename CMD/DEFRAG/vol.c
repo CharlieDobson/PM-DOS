@@ -282,54 +282,50 @@ uint32_t clus_lba( uint32_t clus )
     return vol.data_sec + (clus - 2) * vol.spc;
 }
 
-int read_secs( uint32_t lba, uint32_t count, void *buf )
+/* "count" sectors from "lba" on, read (XF_READ) or written (a WR_*
+   kind), no more than SYS_MAX_XFER in one transfer.  "look", if given,
+   is asked before each transfer, and a nonzero answer ends the work
+   there: XF_STOPPED.  Otherwise 0 or a DOS error code. */
+int xfer_secs( uint32_t lba, uint32_t count, void *buf, int kind, int (*look)( void ) )
 {
     uint32_t per = SYS_MAX_XFER / vol.bps, nsec;
-    uint8_t *dst = (uint8_t *)buf;
+    uint8_t *at = (uint8_t *)buf;
     int rc;
 
     if ( per == 0 ) {
         per = 1;
     }
     while ( count ) {
+        if ( look != NULL && look() ) {
+            return XF_STOPPED;
+        }
         nsec = count < per ? count : per;
         if ( bad_in( lba, nsec ) ) {
             return 23;                          /* a data error */
         }
-        rc = sys_read_sec( vol.drive, lba, nsec, vol.bps, dst );
+        if ( kind == XF_READ ) {
+            rc = sys_read_sec( vol.drive, lba, nsec, vol.bps, at );
+        } else {
+            rc = sys_write_sec( vol.drive, lba, nsec, vol.bps, at, kind );
+        }
         if ( rc != 0 ) {
             return rc;
         }
         lba += nsec;
         count -= nsec;
-        dst += nsec * vol.bps;
+        at += nsec * vol.bps;
     }
     return 0;
 }
 
+int read_secs( uint32_t lba, uint32_t count, void *buf )
+{
+    return xfer_secs( lba, count, buf, XF_READ, NULL );
+}
+
 int write_secs( uint32_t lba, uint32_t count, const void *buf, int kind )
 {
-    uint32_t per = SYS_MAX_XFER / vol.bps, nsec;
-    const uint8_t *src = (const uint8_t *)buf;
-    int rc;
-
-    if ( per == 0 ) {
-        per = 1;
-    }
-    while ( count ) {
-        nsec = count < per ? count : per;
-        if ( bad_in( lba, nsec ) ) {
-            return 23;
-        }
-        rc = sys_write_sec( vol.drive, lba, nsec, vol.bps, src, kind );
-        if ( rc != 0 ) {
-            return rc;
-        }
-        lba += nsec;
-        count -= nsec;
-        src += nsec * vol.bps;
-    }
-    return 0;
+    return xfer_secs( lba, count, (void *)buf, kind, NULL );
 }
 
 /* ------------------------------------------------------------------ */

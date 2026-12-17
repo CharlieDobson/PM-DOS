@@ -141,6 +141,7 @@ typedef struct {
     /* the code */
     uint8_t      *code;
     unsigned int  code_len, code_cap;
+    unsigned int  lit_at, lit_end;  /* the last constant pushed (lit_end 0: code came after it) */
     STR         **consts;
     unsigned int  nconsts, consts_cap;
     STMTLOC      *locs;
@@ -217,6 +218,12 @@ void         c_op( int op );
 void         c_op32( int op, uint32_t val );
 void         c_rt( int routine );
 void         c_push_l( int32_t val );
+void         c_push_s( float val );
+void         c_push_d( double val );
+int          c_last_const( void );              /* OP_CI/CS/CD if a constant is the last code, else -1 */
+int32_t      c_const_l( void );
+double       c_const_d( void );
+void         c_unpush( void );
 unsigned int c_jump( int op );                  /* -> where to patch */
 
 TOKEN *c_tok( void );                           /* the next token */

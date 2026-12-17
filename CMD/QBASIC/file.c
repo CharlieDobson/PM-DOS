@@ -1144,6 +1144,9 @@ void file_field_changed( STR **var )
     int num, i;
     QFILE *f;
 
+    if ( !any_fields ) {
+        return;                                 /* every MID$ =, LSET and RSET comes here */
+    }
     for ( num = 1; num <= MAX_FILES; num++ ) {
         f = files[num];
         if ( f == NULL ) {

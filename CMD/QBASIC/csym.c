@@ -63,6 +63,7 @@ static void code_room( unsigned int more )
     uint8_t *grown;
     unsigned int cap;
 
+    cc->lit_end = 0;                            /* code after a constant: no longer the last */
     if ( cc->code_len + more <= cc->code_cap ) {
         return;
     }
@@ -164,9 +165,67 @@ void c_rt( int routine )
     c_emit16( (uint32_t)routine );
 }
 
+/* Constants: CI, CS and CD.  The one made last is remembered while
+   nothing comes after it, so that a sign or a widening of it can go into
+   the constant itself (cexpr.c's negate and c_convert). */
 void c_push_l( int32_t val )
 {
+    unsigned int at = cc->code_len;
+
     c_op32( OP_CI, (uint32_t)val );
+    cc->lit_at = at;
+    cc->lit_end = cc->code_len;
+}
+
+void c_push_s( float val )
+{
+    unsigned int at = cc->code_len;
+
+    c_op( OP_CS );
+    c_emitf( val );
+    cc->lit_at = at;
+    cc->lit_end = cc->code_len;
+}
+
+void c_push_d( double val )
+{
+    unsigned int at = cc->code_len;
+
+    c_op( OP_CD );
+    c_emitd( val );
+    cc->lit_at = at;
+    cc->lit_end = cc->code_len;
+}
+
+/* the opcode of the constant just made, if it is the last code; else -1
+   (not 0: that is OP_CI) */
+int c_last_const( void )
+{
+    if ( cc->lit_end == 0 || cc->lit_end != cc->code_len ) {
+        return -1;
+    }
+    return cc->code[cc->lit_at];
+}
+
+/* ...its value: CI's (as a whole number), CS's or CD's (as a double) */
+int32_t c_const_l( void )
+{
+    return *(int32_t *)(cc->code + cc->lit_at + 1);
+}
+
+double c_const_d( void )
+{
+    if ( cc->code[cc->lit_at] == OP_CS ) {
+        return *(float *)(cc->code + cc->lit_at + 1);
+    }
+    return *(double *)(cc->code + cc->lit_at + 1);
+}
+
+/* ...and taken back, for another constant in its place */
+void c_unpush( void )
+{
+    cc->code_len = cc->lit_at;
+    cc->lit_end = 0;
 }
 
 unsigned int c_jump( int op )

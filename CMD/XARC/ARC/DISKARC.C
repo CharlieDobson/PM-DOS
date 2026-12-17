@@ -729,7 +729,7 @@ static int DiskExtractIndex( DiskArchive *d, int idx, const char *destDir )
     }
 
     if ( clbuf ) free( clbuf );
-    if ( out )   fclose( out );
+    if ( out && fclose( out ) != 0 && rc == SZ_OK ) rc = SZ_ERR_WRITE;
 
     if ( rc == SZ_OK )
     {

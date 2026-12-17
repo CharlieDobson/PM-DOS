@@ -43231,3 +43231,181 @@ re-recorded RMTEST on all seven rows ("36h free" 68DA -> 68CD, the 13
 clusters the BIN files grew).  NLSTESTS: 9 rows matched.  VM: HD16.IMG
 (the 21 files put in place, boot check clean), HD32.IMG, PMDOS.IMG,
 PMDOS2.IMG and PMDOS3.IMG; the old ones kept as .bak-20261215-0530.
+
+
+DEFRAG MOVES UP TO 1 MB AT A TIME ON FAT32, AND ESC STOPS A MOVE'S
+COPY; MPLAY'S FLAC AND OGG REFUSALS ARE FINAL
+(2026-12-15; C:\Temp\pmdos-c-apply\E3DFM.TXT; the C review's
+efficiency round E3: DEFRAG-9 as Charlie approved it on 2026-12-14,
+E2MPN's question Q22, and E3's own question Q1, answered yes)
+  - DEFRAG moves up to 1 MB of a file at a time on a FAT32 drive: the
+largest of 1 MB, 512K, 256K and 128K that memory allows.  The FAT and
+the directories are written once a move, so on a 1,200 MB drive a
+megabyte moved takes 8.0 FAT commits instead of 28.6 (/F) and 3.2
+instead of 24.2 (/U), and a third of the seeks or fewer.  In DOSBox-X,
+which charges nothing for a seek, a run takes 6 percent less time; a
+disk that seeks gains far more (some 6 minutes of seeks on that drive
+at 15 ms each).  When memory runs short during a run, the large buffer
+is given back and DEFRAG goes on with 128K; when even 128K cannot be
+had, DEFRAG says "Insufficient memory" as before.  FAT12 and FAT16
+drives end byte for byte as before, and the free stretch a file
+slides into is still 64K.
+  - Esc is now seen during the copy that begins a move, every 32K, as
+well as between moves.  Cancel gives the move up before anything but
+free clusters is written: the file stays where it was, and the drive
+is as it was before that move.  Resume goes on with the copy.
+  - MPLAY: a FLAC file it refuses (32 bits a sample, or a rate under
+1,000 or over 384,000 Hz) and an Ogg file it refuses (no Vorbis
+stream, too many channels, too high a rate, a setup too big) stay
+refused: before, the MP3 decoder could find a stray MPEG sync in the
+sound and play noise, for up to 25 s.  A file that begins with an Ogg
+page now goes to the Ogg decoder first, so an Ogg Opus or Ogg FLAC
+file is refused by name ("Ogg, with no Vorbis sound") instead of
+being played as MPEG noise; a file whose pages fail the Ogg checks
+goes on to the other decoders as before.  An Ogg Vorbis file with too
+high a rate now says the rate ("Ogg Vorbis, 1000000 Hz"), not its
+channels.
+  DELIVERED: DEFRAG.EXE 68,069 -> 68,609, MPLAY.EXE 267,083 ->
+267,119.
+Tested: DEFRAG on host harnesses with eight switch sets on two FAT32,
+two FAT16 and one FAT12 volume: FAT12 and FAT16 images byte for byte
+as before; FAT32 clean in SCANDISK and a separate checker, every file
+the same, nothing in pieces, the same layout as before; a stop at 20
+points inside copies, the drive as before each move; memory cut to
+the byte.  In PM-DOS in DOSBox-X: the same images as the host's,
+CHKDSK and SCANDISK clean, Esc and Cancel in a copy.  MPLAY with 22
+well-formed FLAC, Ogg FLAC, Ogg Opus and Ogg Vorbis files made from
+the format definitions, each under two names, on the host; MPLAY.EXE
+itself in PM-DOS in DOSBox-X with the six that hold a stray MPEG sync
+and three others: each of the six refused by name, the three as
+before, and the same heap held at exit as before.
+
+
+QBASIC CHECKS, SAVES, RUNS AND DRAWS WITH LESS WORK; A POKE NO LONGER
+BREAKS A STRING
+(2026-12-15; C:\Temp\pmdos-c-apply\E3QBS.TXT; the C review's
+efficiency round E3: QBIDE-2, -3, QBLANG-1, -5, -6, -7, -11, -13,
+QBRT-1 to -6, -9, -11 and -13)
+  - QBASIC's editor checks a line it leaves by reading only the start
+of the program's other lines; a line is lexed in full only where its
+first statement matters (TYPE, CONST, DEF FN, DECLARE, DEFtype, DIM
+and the like) or where it might not lex.  Leaving each line of
+GORILLA.BAS once lexes 90,769 lines instead of 626,943.  A Save finds
+the DECLAREs and each SUB's first call in one pass each: 4,019 lexes
+for GORILLA.BAS instead of 12,403.
+  - The interpreter does less a statement: NEXT finds its variables
+in line, a subscript costs one multiply a dimension, a compare jumps
+at once for the IF or loop after it, and a statement looks for a
+breakpoint only when one is set.  The compiler no longer makes a
+SINGLE into a DOUBLE (it is one already) and puts signs and whole
+numbers' widening into constants.  GORILLA.BAS runs 6.5 percent
+fewer instructions, a graphics test 12 percent fewer.
+  - Graphics: what changed is kept a line at a time, not as one box;
+planar modes make a byte of each plane at once from a table and send
+whole rows together; PALETTE sends only the colors that changed; LINE
+and CIRCLE no longer divide or round for every pixel; PAINT and PUT
+write the picture directly; BLOAD and BSAVE copy a run in one piece
+when it lies in one place.  An animation in SCREEN 12 sends 1.9 MB to
+the card instead of 32.9 MB.
+  - MID$ =, LSET and RSET no longer look through 255 file numbers
+when no FIELD was made, and a SINGLE or DOUBLE is printed in about
+half the time.
+  - A POKE or BLOAD into a string variable's place is not made.
+Before, it changed the pointer QBASIC keeps there, and the string
+then pointed anywhere: a wrong result, or a crash at its next use.
+  - QBASIC's help reader starts a new topic at a .context line after
+a .topic line, so a topic with no text no longer takes the next
+topic's names.  QBASIC.HLP has no such topic.
+  DELIVERED: QBASIC.EXE 250,178 -> 254,846, QBRUN.EXE 125,004 ->
+127,476.
+Tested: 535 programs through the old and new Windows twins, each
+checked, listed, saved, run and run packed: all the same but the one
+that POKEs a string and one that writes the time; the screen hardware's
+state after every update the same in five graphics programs; 13.6
+million number conversions the same; breakpoints, help and the line
+check in DOSBox-X the same screens.
+
+
+XARC AND TREEVIEW DO LESS WORK; A NON-SOLID RAR NEEDS LESS MEMORY,
+AND A DISK THAT FILLS DURING AN EXTRACTION IS REPORTED
+(2026-12-15, finished 2026-12-16; C:\Temp\pmdos-c-apply\E3XAR.TXT;
+the C review's efficiency round E3: the G4 items for XARC's front end
+and its archive back end, C:\Temp\pmdos-c-review\G4-*.TXT, and
+Charlie's answers of 2026-12-16)
+What XARC lists, tests, extracts and makes is the same, and so are
+its screens and TREEVIEW's, but for two changes: a non-solid RAR
+needs less memory, and a disk that fills during an extraction is now
+reported (both below).
+  - XARC's lists and TREEVIEW's folder pane draw only the row the bar
+left and the row the bar reached when the bar moves inside the page;
+every row in view was formatted again on every arrow key.
+  - TREEVIEW /G does not draw the pie again when the cursor moves
+between two folders that give the same pie: most folders, since a
+folder under 1.5 percent of the disk gets the smallest slice.
+  - XARC's folder view makes one row for a folder, not one for every
+entry under the folder: going back to the root of a zip of 20,000
+files under one folder no longer sorts 20,000 rows.
+  - 7z: the LZMA decoder takes a bit without a call and copies a match
+as a run, and extraction no longer CRCs bytes nobody checks: a test
+of a 64 MB-dictionary archive takes 37 percent less time on the host,
+extracting one entry from a solid folder half.
+  - 8.3 names (LFN=OFF): a long name's ~N starts after the last one
+given to the same base, not at 1.  2,346 crowded names took 2,047,018
+tries; now 2,387.
+  - Passwords: the HMAC pads are hashed once for a key, not in every
+round of PBKDF2: testing an AES zip or a RAR 5 archive takes 28 to 40
+percent less time.
+  - zip: a stored entry is copied 32K at a time, not 512 bytes (40
+percent less time for a test); an imploded (PKZIP 1.x) entry finds
+each code with one test a bit; the deflate encoder clears 131,338
+bytes less for each file and each CAB block the encoder packs.
+  - Split archives: a read from the volume already open no longer
+searches the list and seeks; a 999-volume 7z opens in half the time.
+  - RAR 2 and 3: the decoder hands its output on in spans, not a byte
+at a time through a call (37 percent less time for a solid archive).
+A member of a non-solid RAR now goes through the decoder's window
+straight to its file, as a solid one does, so only its packed data
+has to fit in memory.  Archive Info's "Memory" line is smaller by the
+size of the member that decided the figure (CMTRAR.RAR: 1,777 KB ->
+1,163 KB), and a member too large to unpack in memory now extracts
+when its packed data fits: at 5 MB of memory CMTRAR.RAR said "Not
+enough memory" and now tests and extracts.
+  - CAB: LZX and Quantum copy a match that cannot wrap with a plain
+loop, LZX's stored blocks with memcpy, and a folder's window is no
+longer cleared first (2 MB for LZX:21).  KWAJ: MSZIP, stored and XOR
+data move in blocks.
+  - Bug: extracting to a disk that filled up, every format gave files
+under 16K as 0 bytes and said "Done.  All entries extracted."; a
+larger file could be left short of its last bytes.  The last part of
+a file is written when the file is closed, and that answer was not
+read.  Now the answer is read: XARC says "FAILED: Cannot create or
+write an output file." and removes the file, as for any other failed
+write.
+  - The 7z writer's sort said an entry was greater than itself; Open
+Watcom's qsort can loop forever on that (making a 7z of some folders
+hung).  XARC's own qsort never asks, so XARC was not hit; the fix is
+in the copy here.
+  The same back-end changes went into DU32's and DU-OS2's XArchive.
+  DELIVERED: XARC.EXE 285,828 -> 291,408, TREEVIEW.EXE 38,658 ->
+40,410.
+Tested: host harnesses built from the old and the new back end listed,
+tested and extracted 230 runs over the fixture archives the same
+(names, bytes, times; RAR with right, wrong and no passwords), made
+the same archives and the same 8.3 names, and leaked nothing; XARC
+and TREEVIEW in DOSBox-X, text, 40 columns and /G, every screen the
+same; each format extracted to a full disk.  Not done, by Charlie's
+choice: TREEVIEW keeping the scan's figures when a folder opens, and
+reading a RAR member's packed data in pieces.  Open: a solid RAR with
+an encrypted stored member, until there is such an archive to test.
+The three rounds above, built together: the six BIN files they change
+the same size as in their rounds' test builds, and DEFRAG.EXE,
+MPLAY.EXE, XARC.EXE and TREEVIEW.EXE the same bytes (QBASIC's round
+kept no build to compare); the rest unchanged.  Setup disk 1 is now
+full (2,847 of 2,847 clusters).  RUNTESTS -All -Update: 134 x 7
+matched; re-recorded RMTEST on all seven rows ("36h free" 68CD ->
+68BF, the 14 clusters the BIN files grew).  The first -All after:
+pentium-3072's PCITEST caught IRQ 0 "owed", the timer sampled at the
+moment; the next -All: 134 x 7 matched.  NLSTESTS: 9 rows matched.
+VM: HD16.IMG (the 6 files put in place, boot check clean), HD32.IMG,
+PMDOS.IMG, PMDOS2.IMG and PMDOS3.IMG; the old ones kept as
+.bak-20261216-1816.

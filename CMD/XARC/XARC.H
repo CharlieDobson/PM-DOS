@@ -47,6 +47,17 @@ typedef void (*ROWACT)( void *user, int row );
 typedef int  (*ROWINT)( void *user, int row );
 typedef void (*ROWNAME)( void *user, int row, char *buf, int buflen );
 
+/* what the rows on the screen were drawn from, besides the rows' own
+   data and the marks: the bar can move without drawing the rest only
+   while all of it is the same */
+typedef struct {
+    int      fg, bg, mark_fg, mark_icon, name_width, icons, count, top;
+    ROWFILL  fill;
+    void    *user;
+    ROWINT   row_icon, depth, has_kids, expanded;
+    ROWNAME  label;
+} LISTLOOK;
+
 typedef struct {
     RECT     at;                        /* the frame, from 0 */
     int      fg, bg, sel_fg, sel_bg, mark_fg;
@@ -66,6 +77,10 @@ typedef struct {
     int      name_width;
     int      last_click_row;
     uint32_t last_click_at;
+    /* the list as list_draw last left it on the screen */
+    DRAWN    drawn;
+    LISTLOOK drawn_look;
+    int      drawn_sel;
 } LIST;
 
 void  list_init( LIST *lst, int fg, int bg );

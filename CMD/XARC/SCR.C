@@ -66,6 +66,9 @@ static uint16_t *dos_screen;
 static int       dos_rows, dos_cols, dos_row, dos_col, char_height = 16;
 static int       narrow_mode = -1;      /* the 40-column mode to go back to */
 static uint8_t   picture_no;
+static uint32_t  picture_id;            /* pictures opened so far */
+static RECT      picture_at;            /* the last one's cells, from 1 */
+static int       picture_bg;
 
 /* ------------------------------------------------------------------ */
 /* the kernel's console                                                */
@@ -490,19 +493,11 @@ void df_bar( int row, int col, int cells, uint32_t done, uint32_t total, int fg,
 
 /* The picture's cells are handed to GFX.C's pixels; their character is
    the picture's number, so that one drawn again is cells that differ */
-int df_picture_open( int top, int left, int bottom, int right, int bg )
+static void picture_cells( int top, int left, int bottom, int right, int bg )
 {
     int row, col;
     CELL *at;
 
-    if ( !gfx || top < 1 || left < 1 || bottom > rows || right > cols
-         || bottom < top || right < left ) {
-        return 0;
-    }
-    if ( !gfx_picture_open( top - 1, left - 1, bottom - top + 1, right - left + 1, bg ) ) {
-        return 0;
-    }
-    picture_no = (uint8_t)(picture_no == 0xFF ? 1 : picture_no + 1);
     for ( row = top; row <= bottom; row++ ) {
         for ( col = left; col <= right; col++ ) {
             at = cell_ptr( row, col );
@@ -511,6 +506,40 @@ int df_picture_open( int top, int left, int bottom, int right, int bg )
             }
         }
     }
+}
+
+int df_picture_open( int top, int left, int bottom, int right, int bg )
+{
+    if ( !gfx || top < 1 || left < 1 || bottom > rows || right > cols
+         || bottom < top || right < left ) {
+        return 0;
+    }
+    if ( !gfx_picture_open( top - 1, left - 1, bottom - top + 1, right - left + 1, bg ) ) {
+        return 0;
+    }
+    picture_no = (uint8_t)(picture_no == 0xFF ? 1 : picture_no + 1);
+    picture_id++;
+    picture_at.row = top;
+    picture_at.col = left;
+    picture_at.end_row = bottom;
+    picture_at.end_col = right;
+    picture_bg = bg;
+    picture_cells( top, left, bottom, right, bg );
+    return 1;
+}
+
+uint32_t df_picture_id( void )
+{
+    return picture_id;
+}
+
+int df_picture_keep( uint32_t id, int top, int left, int bottom, int right, int bg )
+{
+    if ( !gfx || id == 0 || id != picture_id || top != picture_at.row || left != picture_at.col
+         || bottom != picture_at.end_row || right != picture_at.end_col || bg != picture_bg ) {
+        return 0;
+    }
+    picture_cells( top, left, bottom, right, bg );
     return 1;
 }
 
@@ -563,6 +592,96 @@ CELL df_cell_at( int row, int col )
     CELL *at = cell_ptr( row, col );
 
     return at ? *at : CELL_MAKE( ' ', 0x07 );
+}
+
+/* rows top..bottom of the rectangle into the copy, a row at a time */
+static void drawn_copy( DRAWN *dr, int top, int bottom )
+{
+    int row, width = dr->right - dr->left + 1;
+
+    for ( row = top; row <= bottom; row++ ) {
+        memcpy( dr->cells + (unsigned)(row - dr->top) * width,
+                &want[(unsigned)(row - 1) * cols + (dr->left - 1)], (size_t)width * sizeof( CELL ) );
+    }
+}
+
+/* After the whole rectangle was drawn: a copy of it.  With no memory for
+   one, nothing is kept, and the next draw is a whole one. */
+void df_drawn_keep( DRAWN *dr, int top, int left, int bottom, int right )
+{
+    unsigned need;
+
+    dr->kept = 0;
+    if ( want == NULL || top < 1 || left < 1 || bottom > rows || right > cols
+         || bottom < top || right < left ) {
+        return;
+    }
+    need = (unsigned)(bottom - top + 1) * (unsigned)(right - left + 1);
+    if ( need > (unsigned)dr->size ) {
+        free( dr->cells );
+        dr->size = 0;
+        dr->cells = (CELL *)malloc( need * sizeof( CELL ) );
+        if ( dr->cells == NULL ) {
+            return;
+        }
+        dr->size = (int)need;
+    }
+    dr->top = top;
+    dr->left = left;
+    dr->bottom = bottom;
+    dr->right = right;
+    drawn_copy( dr, top, bottom );
+    dr->kept = 1;
+}
+
+/* 1 when the same rectangle on the screen still holds what was kept */
+int df_drawn_same( const DRAWN *dr, int top, int left, int bottom, int right )
+{
+    const CELL *was, *now;
+    int row, col, width;
+
+    if ( !dr->kept || want == NULL || top != dr->top || left != dr->left || bottom != dr->bottom
+         || right != dr->right || bottom > rows || right > cols ) {
+        return 0;
+    }
+    width = right - left + 1;
+    was = dr->cells;
+    for ( row = top; row <= bottom; row++ ) {
+        now = &want[(unsigned)(row - 1) * cols + (left - 1)];
+        for ( col = 0; col < width; col++ ) {
+            if ( now[col] != was[col] ) {
+                return 0;
+            }
+        }
+        was += width;
+    }
+    return 1;
+}
+
+/* After rows top..bottom of the rectangle were drawn again: those rows
+   into the copy, which then matches the screen again */
+void df_drawn_rows( DRAWN *dr, int top, int bottom )
+{
+    if ( !dr->kept || want == NULL || dr->bottom > rows || dr->right > cols ) {
+        return;
+    }
+    if ( top < dr->top ) {
+        top = dr->top;
+    }
+    if ( bottom > dr->bottom ) {
+        bottom = dr->bottom;
+    }
+    if ( top <= bottom ) {
+        drawn_copy( dr, top, bottom );
+    }
+}
+
+void df_drawn_free( DRAWN *dr )
+{
+    free( dr->cells );
+    dr->cells = NULL;
+    dr->size = 0;
+    dr->kept = 0;
 }
 
 void df_flush( void )

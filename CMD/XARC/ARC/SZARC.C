@@ -2889,9 +2889,11 @@ typedef struct {
     uint32_t    curEnd;       /* folder offset where it ends              */
     FILE       *out;          /* NULL when testing or when not wanted     */
     uint32_t    crc;          /* running CRC of the current entry         */
+    int         curCrc;       /* SzSinkClose checks that CRC: keep it     */
     char        curPath[SZ_MAX_NAME * 4];
 
     uint32_t    folderCrc;    /* running CRC of the whole folder output   */
+    int         wantFolderCrc; /* the folder has a CRC: keep folderCrc  */
     SzProgress  prog;
     void       *user;
     int         rc;           /* first error, reported by the caller      */
@@ -2922,6 +2924,7 @@ static int SzSinkOpen( SzSink *s )
     s->out     = NULL;
     s->curSkip = 0;
     s->curSpill = 0;
+    s->curCrc  = 0;
     s->next++;
 
     if ( !SzSinkWanted( s, idx ) )
@@ -2961,6 +2964,7 @@ static int SzSinkOpen( SzSink *s )
         s->out = fopen( s->curPath, "wb" );
         if ( !s->out ) { s->rc = SZ_ERR_WRITE; return 0; }
     }
+    s->curCrc = e->hasCrc;     /* what SzSinkClose will check */
     return 1;
 }
 
@@ -2972,8 +2976,16 @@ static int SzSinkClose( SzSink *s )
 
     if ( s->out )
     {
-        fclose( s->out );
+        int closed = ( fclose( s->out ) == 0 );
+
         s->out = NULL;
+        if ( !closed )
+        {
+            remove( s->curPath );
+            s->rc  = SZ_ERR_WRITE;
+            s->cur = -1;
+            return 0;
+        }
     }
 
     if ( check && e->hasCrc && Crc32Done( s->crc ) != e->crc )
@@ -3000,7 +3012,10 @@ static int SzSinkEmit( void *user, const uint8_t *data, uint32_t len )
 {
     SzSink *s = (SzSink *)user;
 
-    s->folderCrc = Crc32Update( s->folderCrc, data, len );
+    if ( s->wantFolderCrc )
+    {
+        s->folderCrc = Crc32Update( s->folderCrc, data, len );
+    }
     if ( s->tick && !s->tick( s->tickUser, len ) )
     {
         s->rc = SZ_ERR_CANCEL;
@@ -3040,7 +3055,10 @@ static int SzSinkEmit( void *user, const uint8_t *data, uint32_t len )
         take = s->curEnd - s->pos;
         if ( take > len ) take = len;
 
-        s->crc = Crc32Update( s->crc, data, take );
+        if ( s->curCrc )
+        {
+            s->crc = Crc32Update( s->crc, data, take );
+        }
         if ( s->out && fwrite( data, 1, take, s->out ) != take )
         {
             s->rc = SZ_ERR_WRITE;
@@ -3138,7 +3156,9 @@ static int SzStreamFolderEx( SzArchive *a, uint32_t fIdx, const char *destDir,
     sink.curEnd    = 0;
     sink.out       = NULL;
     sink.crc       = 0;
+    sink.curCrc    = 0;
     sink.folderCrc = Crc32Init();
+    sink.wantFolderCrc = fo->hasCrc;
     sink.prog      = prog;
     sink.user      = user;
     sink.rc        = SZ_OK;

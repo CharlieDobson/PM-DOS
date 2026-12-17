@@ -49,10 +49,11 @@ extern int      xa_lfn;         /* the 71h long-name calls are there */
 
 /* names, on the disk or in an archive: '/' and '\' are both a folder
    separator, and two names compare with A-Z folded and '/' as '\'.
-   Each takes its argument twice, so give it no side effects; FOLD needs
-   <ctype.h>. */
+   Each takes its argument more than once, so give it no side effects.
+   FOLD is toupper done in line: LIBC.C's folds A-Z only, as this does. */
 #define IS_SEP( ch )    ((ch) == '\\' || (ch) == '/')
-#define FOLD( ch )      ((ch) == '/' ? '\\' : toupper( (unsigned char)(ch) ))
+#define FOLD( ch )      ((ch) == '/' ? '\\' : ASCII_UP( (unsigned char)(ch) ))
+#define ASCII_UP( uc )  ((uc) >= 'a' && (uc) <= 'z' ? (uc) - ('a' - 'A') : (uc))
 
 /* 64-bit arithmetic without Watcom's run-time helpers, which XARC does
    not link: a 32x32 product, and a 64-bit number divided in place by a

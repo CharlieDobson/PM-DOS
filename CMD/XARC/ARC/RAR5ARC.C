@@ -1090,7 +1090,7 @@ static int Rar5ExtractIndex( Rar5Archive *z, int idx, const char *destDir )
             remain -= toRead;
         }
     }
-    if ( out ) fclose( out );
+    if ( out && fclose( out ) != 0 && rc == SZ_OK ) rc = SZ_ERR_WRITE;
 
     if ( rc == SZ_OK && e->hasCrc )
     {

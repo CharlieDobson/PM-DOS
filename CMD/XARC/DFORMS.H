@@ -132,6 +132,22 @@ void  df_cells_write( int top, int left, int bottom, int right, const CELL *buf 
 CELL  df_cell_at( int row, int col );
 void  df_flush( void );
 
+/* What a widget last drew in a rectangle, kept so that it can tell
+   whether the screen still holds just that: then a change to a row or
+   two needs only those rows drawn again (LIST.C, FOLDTREE.C).  Zeroed
+   is empty; df_drawn_free gives the copy back. */
+typedef struct {
+    CELL *cells;
+    int   size;                         /* cells there is room for */
+    int   top, left, bottom, right;
+    int   kept;                         /* 0: draw it all next time */
+} DRAWN;
+
+void  df_drawn_keep( DRAWN *dr, int top, int left, int bottom, int right );
+int   df_drawn_same( const DRAWN *dr, int top, int left, int bottom, int right );
+void  df_drawn_rows( DRAWN *dr, int top, int bottom );
+void  df_drawn_free( DRAWN *dr );
+
 int   df_icon_register( const char *const *art, int rows );
 const char *const *df_icon_art( int icon, int *rows );
 
@@ -142,6 +158,13 @@ const char *const *df_icon_art( int icon, int *rows );
    open on a text screen, or with no memory for it. */
 int   df_picture_open( int top, int left, int bottom, int right, int bg );
 void  df_picture_span( int y, int x0, int x1, int color );
+
+/* Which picture was opened last: a number that is never given twice.
+   df_picture_keep puts that picture's cells back as they were, where it
+   is still the last one and the cells are the same - nothing is painted,
+   since its pixels are still there.  0 if not: open one and draw it. */
+uint32_t df_picture_id( void );
+int   df_picture_keep( uint32_t id, int top, int left, int bottom, int right, int bg );
 int   df_cell_w( void );
 int   df_cell_h( void );
 

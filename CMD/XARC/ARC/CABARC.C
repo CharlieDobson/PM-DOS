@@ -987,7 +987,7 @@ static int CabExtractEntry( CabReader *rd, const CabEntry *ent,
     }
 
     rc = ( ent->size > 0 ) ? CrCopy( rd, ent->size, out ) : SZ_OK;
-    if ( out ) fclose( out );
+    if ( out && fclose( out ) != 0 && rc == SZ_OK ) rc = SZ_ERR_WRITE;
 
     if ( rc == SZ_OK )
     {

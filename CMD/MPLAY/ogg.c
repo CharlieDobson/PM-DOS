@@ -466,6 +466,16 @@ static void queue_times( OGG *og, int final )
 /* ------------------------------------------------------------------ */
 /* links                                                               */
 /* ------------------------------------------------------------------ */
+/* A refusal at the open, its text in "info" already.  The pages passed
+   their CRCs and began a stream, so the file is Ogg and no other
+   codec's: one that found a stray MPEG sync in the pages would play
+   noise.  The refusal is final (DIF_FINAL, DECTAB.C).  -> DE_UNSUPPORTED */
+static int refused( DECINFO *info )
+{
+    info->flags = DIF_FINAL;
+    return DE_UNSUPPORTED;
+}
+
 /* The headers of a link, from the page in hand ("held") or the file
    position on: the streams that start together, the first Vorbis one
    among them and its three headers.  The stream is then ready to play
@@ -507,10 +517,11 @@ static int link_open( OGG *og, int held, DECINFO *info )
                 ln->serial = og->pserial;
             }
         } else if ( !chosen ) {
-            if ( info != NULL ) {
-                sfmt( info->format, sizeof( info->format ), "Ogg, with no Vorbis sound" );
+            if ( info == NULL ) {
+                return ln->ngroup > 0 ? DE_UNSUPPORTED : DE_FORMAT;
             }
-            return ln->ngroup > 0 ? DE_UNSUPPORTED : DE_FORMAT;
+            sfmt( info->format, sizeof( info->format ), "Ogg, with no Vorbis sound" );
+            return ln->ngroup > 0 ? refused( info ) : DE_FORMAT;
         } else {
             plain = 1;                  /* the streams' first pages are all seen */
         }
@@ -527,11 +538,17 @@ static int link_open( OGG *og, int held, DECINFO *info )
                 if ( rc == DE_OK && !first && og->id.rate != og->rate ) {
                     rc = DE_UNSUPPORTED;        /* a new rate: playback ends here */
                 }
-                if ( rc != DE_OK ) {
-                    if ( info != NULL && rc == DE_UNSUPPORTED ) {
+                if ( rc == DE_UNSUPPORTED && info != NULL ) {
+                    /* more than VB_MAX_CH channels, or a rate over 768 kHz (VBDEC.C) */
+                    if ( og->id.channels > VB_MAX_CH ) {
                         sfmt( info->format, sizeof( info->format ), "Ogg Vorbis, %u channels",
                               og->id.channels );
+                    } else {
+                        sfmt( info->format, sizeof( info->format ), "Ogg Vorbis, %u Hz", og->id.rate );
                     }
+                    return refused( info );
+                }
+                if ( rc != DE_OK ) {
                     return rc;
                 }
                 if ( first ) {
@@ -553,10 +570,11 @@ static int link_open( OGG *og, int held, DECINFO *info )
                 }
             } else {
                 rc = vb_open( &vb, &og->id, pkt, len, &og->opt );
+                if ( rc == DE_UNSUPPORTED && info != NULL ) {
+                    sfmt( info->format, sizeof( info->format ), "Ogg Vorbis, setup too big" );
+                    return refused( info );
+                }
                 if ( rc != DE_OK ) {
-                    if ( info != NULL && rc == DE_UNSUPPORTED ) {
-                        sfmt( info->format, sizeof( info->format ), "Ogg Vorbis, setup too big" );
-                    }
                     return rc;
                 }
             }
@@ -808,8 +826,13 @@ static int ogg_detect( SRC *src, const uint8_t *head, unsigned int len, const ch
     int at;
 
     (void)src;
+    /* A file that begins with a page is asked here first, whatever its
+       stream: the open checks the pages' CRCs and refuses a stream that
+       is not Vorbis for good (refused), where a codec that found a stray
+       MPEG sync in the pages would play noise.  A file whose pages fail
+       the checks is DE_FORMAT, and the other codecs are asked. */
     if ( len >= 4 && mem_cmp( head, "OggS", 4 ) == 0 ) {
-        return mem_find( head, len, "vorbis" ) >= 0 ? 100 : 40;
+        return 100;
     }
     at = mem_find( head, len, "OggS" );
     if ( at >= 0 && mem_find( head + at, len - (unsigned int)at, "vorbis" ) >= 0 ) {
