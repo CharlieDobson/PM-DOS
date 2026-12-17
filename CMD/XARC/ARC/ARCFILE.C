@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <direct.h>      /* _mkdir: ArcMakeDirs */
 
 #include "arcfile.h"
 #include "numfmt.h"
@@ -1238,9 +1239,11 @@ uint32_t ArcCommentText( ArcFile *a, char *buf, uint32_t bufLen )
     return need;
 }
 
-void ArcClose( ArcFile *a )
+/* Let go of the archive's files: ArcClose, and a delete before the new
+ * archive takes the old one's place.  'a' is left empty (FMT_NONE) until
+ * DelReopen fills it again. */
+static void DropParts( ArcFile *a )
 {
-    if ( !a ) return;
     if ( a->fmt == FMT_7Z )        SzClose( a->sz );
     else if ( a->fmt == FMT_RAR )  RarClose( a->rar );
     else if ( a->fmt == FMT_RAR5 ) Rar5Close( a->rar5 );
@@ -1248,6 +1251,15 @@ void ArcClose( ArcFile *a )
     else if ( a->fmt == FMT_CAB )  CabClose( a->cab );
     else if ( a->fmt == FMT_MSLZ ) MslzClose( a->mslz );
     else if ( a->fmt == FMT_ZIP )  ZipClose( a->zip );
+    a->sz   = NULL;  a->zip = NULL;  a->rar  = NULL;  a->rar5 = NULL;
+    a->disk = NULL;  a->cab = NULL;  a->mslz = NULL;
+    a->fmt  = FMT_NONE;
+}
+
+void ArcClose( ArcFile *a )
+{
+    if ( !a ) return;
+    DropParts( a );
     free( a );
 }
 
@@ -1920,6 +1932,11 @@ static void SnClear( SnNode **tab )
 static int g_nameVerdict = ARC_NAME_OK;
 static int g_snAbort     = 0;
 
+/* The folder ArcMakeDirs last made sure of: files that land in the folder
+ * the one before landed in cost no _mkdir.  ArcResetNames clears it at the
+ * start of each extraction, the only time a folder could have gone. */
+static char g_dirDone[SZ_MAX_NAME * 4];
+
 int ArcNameVerdict( void )
 {
     return g_snAbort ? ARC_NAME_ABORT : g_nameVerdict;
@@ -1933,6 +1950,7 @@ void ArcResetNames( void )
     g_snNumOk     = 1;
     g_nameVerdict = ARC_NAME_OK;
     g_snAbort     = 0;
+    g_dirDone[0]  = '\0';
 }
 
 /* Give the registry's memory back the moment the extraction that needed it has
@@ -2317,6 +2335,129 @@ void ArcFsName( char *dst, int dstSize, const char *name, int isDir )
     dst[di] = '\0';
 }
 
+/*---- Output paths, for every back end (see ARCDEFS.H) --------------------- */
+/* Little-endian writers (ARCDEFS.H). */
+void ArcPut16( uint8_t *p, uint32_t v )
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)( v >> 8 );
+}
+
+void ArcPut32( uint8_t *p, uint32_t v )
+{
+    ArcPut16( p, v );
+    ArcPut16( p + 2, v >> 16 );
+}
+
+void ArcMakeDirs( const char *path, int includeLast )
+{
+    char  buf[SZ_MAX_NAME * 4];
+    char *scan;
+    char *cut;
+
+    lstrcpyn( buf, path, sizeof( buf ) );
+    if ( !includeLast )
+    {
+        cut = strrchr( buf, '\\' );
+        if ( !cut ) return;
+        *cut = '\0';
+    }
+    if ( buf[0] && strcmp( buf, g_dirDone ) == 0 ) return;
+    scan = buf;
+    if ( scan[0] && scan[1] == ':' ) scan += 2;     /* skip the drive */
+    if ( *scan == '\\' ) scan++;                    /* and the root   */
+    if ( !includeLast && !*scan ) return;           /* a file in the root */
+    for ( ; *scan; scan++ )
+    {
+        if ( *scan == '\\' )
+        {
+            *scan = '\0';
+            _mkdir( buf );
+            *scan = '\\';
+        }
+    }
+    _mkdir( buf );
+    lstrcpyn( g_dirDone, buf, sizeof( g_dirDone ) );
+}
+
+void ArcBuildOut( char *dst, int dstSize,
+                  const char *destDir, const char *name, int isDir )
+{
+    char        fsname[SZ_MAX_NAME];
+    const char *src = fsname;
+    int         len = 0;
+
+    ArcFsName( fsname, sizeof( fsname ), name, isDir );
+    /* Join with EXACTLY one separator.  The root of a drive is spelt "C:\"
+     * (or "C:/"), and pasting another backslash on made "C:\\FILE.TXT",
+     * which INT 21h will not open: extracting to the root of a drive failed
+     * while every subfolder worked. */
+    if ( destDir && destDir[0] )
+    {
+        while ( destDir[len] && len < dstSize - 2 )
+        {
+            dst[len] = destDir[len];
+            len++;
+        }
+        if ( len > 0 && dst[len - 1] != '\\' && dst[len - 1] != '/' )
+        {
+            dst[len++] = '\\';
+        }
+    }
+    while ( *src && len < dstSize - 1 ) dst[len++] = *src++;
+    dst[len] = '\0';
+}
+
+/* A name beside 'target' that no file has yet: the folder part of target,
+ * then the four letters of prefix and a number, ".TMP".  Beside it, so a
+ * rename stays on one drive.  0 when all 10,000 are taken: the last one
+ * tried is somebody's file, and it is not handed back to be written over. */
+int ArcTempBeside( const char *target, const char *prefix, char *dst, int size )
+{
+    const char *leaf = target;
+    const char *scan;
+    int         dirLen, i;
+
+    for ( scan = target; *scan; scan++ )
+    {
+        if ( *scan == '\\' || *scan == '/' || *scan == ':' ) leaf = scan + 1;
+    }
+    dirLen = (int)( leaf - target );
+    if ( dirLen > size - 13 ) dirLen = size - 13;
+    if ( dirLen < 0 ) return 0;
+    for ( i = 0; i < 10000; i++ )
+    {
+        FILE *probe;
+
+        memcpy( dst, target, (size_t)dirLen );
+        sprintf( dst + dirLen, "%.4s%04d.TMP", prefix, i );
+        probe = fopen( dst, "rb" );
+        if ( !probe ) return 1;
+        fclose( probe );
+    }
+    dst[0] = '\0';
+    return 0;
+}
+
+int ArcNameCmp( const char *a, const char *b, int len, int sepsSame )
+{
+    int i;
+
+    for ( i = 0; len < 0 || i < len; i++ )
+    {
+        int ca = (unsigned char)a[i];
+        int cb = (unsigned char)b[i];
+
+        if ( sepsSame && ca == '/' ) ca = '\\';
+        if ( sepsSame && cb == '/' ) cb = '\\';
+        if ( ca >= 'A' && ca <= 'Z' ) ca += 'a' - 'A';
+        if ( cb >= 'A' && cb <= 'Z' ) cb += 'a' - 'A';
+        if ( ca != cb ) return ca - cb;
+        if ( ca == 0 ) return 0;
+    }
+    return 0;
+}
+
 /*---- A UTF-8 name into the local code page (see ARCDEFS.H) --------------- */
 void ArcUtf8Name( const char *src, int srcLen, char *dst, int dstSize )
 {
@@ -2486,31 +2627,6 @@ int ArcDeleteCheck( ArcFile *a, const int *indices, int count )
     return rc;
 }
 
-/* A file name beside 'target' that is not in use, for the new archive and
- * then for the old one while the two change places.  Beside it, so that
- * both renames stay on one drive. */
-static void DelTempName( const char *target, char *dst, int size )
-{
-    const char *leaf = target;
-    const char *p;
-    int         dirLen, i;
-
-    for ( p = target; *p; p++ )
-        if ( *p == '\\' || *p == '/' || *p == ':' ) leaf = p + 1;
-    dirLen = (int)( leaf - target );
-    if ( dirLen > size - 13 ) dirLen = size - 13;
-
-    for ( i = 0; i < 10000; i++ )
-    {
-        FILE *t;
-        memcpy( dst, target, (size_t)dirLen );
-        sprintf( dst + dirLen, "XDEL%04d.TMP", i );
-        t = fopen( dst, "rb" );
-        if ( !t ) return;
-        fclose( t );
-    }
-}
-
 /* Scratch files for the writers (ARCDEFS.H).  g_delPath is the archive being
  * changed, set only while ArcDeleteItems runs. */
 #define DEL_SCRATCH_MAX 4
@@ -2529,7 +2645,11 @@ FILE *ArcDelScratch( void )
     for ( i = 0; i < DEL_SCRATCH_MAX; i++ )
     {
         if ( g_scratch[i].f ) continue;
-        DelTempName( g_delPath, g_scratch[i].name, sizeof( g_scratch[i].name ) );
+        if ( !ArcTempBeside( g_delPath, "XDEL", g_scratch[i].name,
+                             sizeof( g_scratch[i].name ) ) )
+        {
+            return NULL;
+        }
         g_scratch[i].f = fopen( g_scratch[i].name, "w+b" );
         return g_scratch[i].f;
     }
@@ -2560,22 +2680,6 @@ static void DelScratchAll( void )
     g_delPath = NULL;
 }
 
-/* Let go of the archive's files, so the one on disk can be replaced.  'a'
- * is left empty (FMT_NONE) until DelReopen fills it again. */
-static void DelDropParts( ArcFile *a )
-{
-    if ( a->fmt == FMT_7Z )        SzClose( a->sz );
-    else if ( a->fmt == FMT_RAR )  RarClose( a->rar );
-    else if ( a->fmt == FMT_RAR5 ) Rar5Close( a->rar5 );
-    else if ( a->fmt == FMT_DISK ) DiskClose( a->disk );
-    else if ( a->fmt == FMT_CAB )  CabClose( a->cab );
-    else if ( a->fmt == FMT_MSLZ ) MslzClose( a->mslz );
-    else if ( a->fmt == FMT_ZIP )  ZipClose( a->zip );
-    a->sz   = NULL;  a->zip = NULL;  a->rar  = NULL;  a->rar5 = NULL;
-    a->disk = NULL;  a->cab = NULL;  a->mslz = NULL;
-    a->fmt  = FMT_NONE;
-}
-
 /* Open a->path again into 'a' itself, so the front end's handle stays
  * good.  The path and password live in 'a' and come back unchanged. */
 static int DelReopen( ArcFile *a )
@@ -2583,7 +2687,7 @@ static int DelReopen( ArcFile *a )
     ArcFile *n;
     int      rc;
 
-    DelDropParts( a );
+    DropParts( a );
     rc = ArcOpenPw( a->path, a->pw[0] ? a->pw : NULL, &n );
     if ( rc != SZ_OK ) return rc;
     *a = *n;
@@ -2637,8 +2741,8 @@ int ArcDeleteItems( ArcFile *a, const int *indices, int count,
         return ( rc != SZ_OK ) ? rc : rr;
     }
 
-    DelTempName( a->path, temp, sizeof( temp ) );
-    f = fopen( temp, "w+b" );
+    f = ArcTempBeside( a->path, "XDEL", temp, sizeof( temp ) )
+        ? fopen( temp, "w+b" ) : NULL;
     if ( !f ) { free( del ); return SZ_ERR_WRITE; }
 
     g_delPath = a->path;
@@ -2664,9 +2768,9 @@ int ArcDeleteItems( ArcFile *a, const int *indices, int count,
     /* Change places: the old archive moves aside, the new one takes its
      * name, and only then does the old one go.  Whichever rename fails, the
      * archive the user had is still there under its own name. */
-    DelDropParts( a );
-    DelTempName( a->path, old, sizeof( old ) );
-    if ( rename( a->path, old ) != 0 )
+    DropParts( a );
+    if ( !ArcTempBeside( a->path, "XDEL", old, sizeof( old ) ) ||
+         rename( a->path, old ) != 0 )
     {
         remove( temp );
         DelReopen( a );

@@ -43409,3 +43409,127 @@ moment; the next -All: 134 x 7 matched.  NLSTESTS: 9 rows matched.
 VM: HD16.IMG (the 6 files put in place, boot check clean), HD32.IMG,
 PMDOS.IMG, PMDOS2.IMG and PMDOS3.IMG; the old ones kept as
 .bak-20261216-1816.
+
+
+QBASIC: SHARED HELPERS IN PLACE OF COPIES; SMALLER QBASIC AND QBRUN; A
+LEAK WHEN A COMPILE RUNS OUT OF MEMORY
+(2026-12-16; C:\Temp\pmdos-c-apply\R1QBS.TXT; the C review's reuse and
+size round R1: QBIDE-5, -7, -9, QBLANG-2, -8, -9, -12, -14, QBRT-15)
+  - The compiler's growing tables go through one helper.  Before, a
+SUB or FUNCTION's table of arrays used without DIM lost its old block
+when memory ran out while the table grew; QBASIC compiles at every F5
+and every Immediate line.  Now the block is freed with the rest.
+  - A compile error that is also a run-time error takes its text from
+the run-time table, and the other repeated messages are kept once.
+Every message reads as before.
+  - The interpreter lets go of the stack's strings, raises an error
+and clears a frame's variables in one place each; storing a text in
+a STRING or a fixed-length variable (INPUT, LINE INPUT, READ, LSET,
+FIELD, GET) is one routine.
+  - The editor looks for QBASIC.HLP and QBRUN.EXE with one search,
+each in its own order as before; a file's name and its default
+extension are worked out in one place.  "QBASIC A:NEW" for a file
+that does not exist yet now shows NEW.BAS in the title, as QBasic 1.1
+does and as QBASIC did after the first Save; it showed A:NEW.BAS.
+  - QBRUN keeps the texts of a program's DATA items in one block
+instead of one block each: a one-digit item takes 2 bytes instead
+of 16.  The made EXE's format is unchanged: a smaller format would
+make made EXEs 26 to 32 percent smaller, but CHAIN between an EXE in
+the old format and one in the new would lose COMMON, and Charlie
+chose to keep the format.
+  - QBASIC's line table has the guard EDIT's has against a size too
+big to count.
+  DELIVERED: QBASIC.EXE 254,846 -> 251,978, QBRUN.EXE 127,476 ->
+127,160.
+Tested: 535 programs through the old and new Windows twins, each
+checked, listed, saved, run, run packed and made into an EXE: all the
+same but the one that writes the time; each allocation of a compile
+failed in turn: 6 of 22 failed compiles left a block before, none
+now; the editor's key tests in DOSBox-X the same screens but the new
+program's name.
+
+
+XARC: ONE COPY OF THE ARCHIVE BACK END'S SHARED PARTS; ONE ANSWER TO
+CANCEL AT THE PASSWORD QUESTION; THE FILE BOX'S FOLDER TREE HAS NO
+1,024-ROW LIMIT
+(2026-12-16, finished 2026-12-17; C:\Temp\pmdos-c-apply\R1XAR.TXT; the
+C review's reuse and size round R1: the G4 items for XARC and its
+archive back end and CRYPTO-13, C:\Temp\pmdos-c-review\G4-*.TXT and
+G1-CRYPTO.TXT, with Charlie's answers to the round's questions)
+What XARC lists, tests, extracts and makes is the same, and so are
+its screens and TREEVIEW's, but for the messages and the bugs below.
+  - Code that was written more than once is written once: making a
+folder and joining a destination and a name (seven copies), the
+temporary names and the case-blind compares, the CRC-32 table (three),
+the range coder BCJ2 kept beside LZMA's, the 7z writer's header,
+coder, filter and AES output code that the 7z delete path had copied
+(making a 7z and deleting from one now end through one header
+writer), little-endian fields (64 sites), zip's open, decode and check
+of an entry (two paths), inflate (zip and MSZIP had one each;
+INFLATE.C), one Huffman decoder for LZX, RAR 2/3 and KWAJ (HUFFMSB.C),
+what RAR and RAR 5 share (RARCOMN.C), and XARC's own repeated boxes.
+AES and SHA come from CMD\NET\TLS, as for TCPIP.SYS and the SMB
+client.
+  - An open 7z no longer holds a 216 KB table of the most folders an
+archive could have; the tables are as large as the archive's.
+  - Less time on the host: testing an MSZIP cabinet 39 percent, a
+KWAJ LZH file 25 to 56 percent, an LZX cabinet 6 percent, a RAR 2 or
+3 archive 4 to 13 percent, a ZipCrypto zip 37 percent; AES zips, 7z
+and RAR 5 archives test 1.8 to 3.9 times as fast (TLS's AES works
+a word at a time); extracting many folders 23 percent (each folder is
+made once).
+  - Cancel at the password question says "Cancelled without the
+password." wherever the question is asked: Open, Test, Extract, View,
+browsing into an archive inside an archive, and the disk view's
+Extract, which adds how many archives were done.  The box's title
+says which it was.
+  - The disk view's Extract stops at Cancel to the disk question:
+"Extraction cancelled.  1 of 3 archives done."  It used to count that
+archive as failed and ask again for the next one.
+  - Browsing into an archive inside an archive asks Retry or Cancel
+when the disk TEMP is on fails, as Open and Extract do.
+  - Making a 7z, or deleting from a 7z whose header is encrypted, says
+there is not enough memory when the end header cannot be packed for
+want of it; it used to say the archive could not be written.
+  - Bug: when every temporary name beside the target was taken
+(XARC0000.TMP to XARC9999.TMP for a compress, XDEL0000.TMP to
+XDEL9999.TMP for a delete), XARC wrote over the last one, a user's
+file.  Now XARC says "Cannot create or write an output file." and
+leaves every file alone.
+  - Bug: the folder tree in the file box (Extract's question,
+Compress's Browse) held 1,024 rows.  A folder with more folders than
+that showed the first thousand or so with no word, and then nothing
+else would open.  The tree now grows as folders open, from 3K where
+the table took 258K, so a machine short of memory gets its tree too.
+  - Bug: a 7z whose BCJ2 side streams end early said "Cancelled."; it
+now says the data is damaged.
+  - Bug: once a password had been typed, a disk that failed while the
+archive opened gave no Retry question (Open, the disk view's Extract);
+it was taken as a failed archive.  Now the question comes.
+  - Not done, by Charlie's choice: one wording for the compress report
+in the box and on the command line; each keeps its own.
+  The same back-end changes went into DU32's and DU-OS2's XArchive,
+which keep their own AES and SHA.
+  DELIVERED: XARC.EXE 291,408 -> 281,492.  TREEVIEW.EXE the same
+bytes.
+Tested: host harnesses built from the old and the new back end
+listed, tested and extracted every fixture list the same (names,
+bytes, times; right, wrong and no passwords), made and deleted from
+the same archives byte for byte, gave every Memory line of Archive
+Info the same, and leaked nothing, also with the heap held short;
+XARC and TREEVIEW in DOSBox-X, text, 40 columns and /G, every screen
+the same; each changed message in DOSBox-X against the build before
+(a write-protected B: for the disk question); browsing in with the
+floppy taken out, in QEMU; extraction to the root of a drive the same;
+3,000 folders in the file box.
+The two rounds above, built together: the three BIN files they change
+the same size as in their rounds' test builds, and XARC.EXE the same
+bytes (QBASIC's round kept no build to compare); the rest unchanged.
+The setup disks: WGET.EX_ moved from disk 3 to disk 2, and FTP.EX_,
+SMBSRV.EX_ and TELNET.EX_ from disk 2 to disk 3; disks 1 and 2 are
+full (2,847 of 2,847 clusters each).  RUNTESTS -All -Update: 134 x 7
+matched; re-recorded RMTEST on all seven rows ("36h free" 68BF ->
+68CB, the 12 clusters the BIN files shrank); the -All after: 134 x 7
+matched.  NLSTESTS: 9 rows matched.  VM: HD16.IMG (the 3 files put in
+place, boot check clean), HD32.IMG, PMDOS2.IMG and PMDOS3.IMG; the old
+ones kept as .bak-20261217-0811.  PMDOS.IMG did not change.

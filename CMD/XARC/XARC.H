@@ -148,23 +148,29 @@ void     dirscan_full( const DIRSCAN *ds, int row, char *dst, int size );
 int      dirscan_enter( DIRSCAN *ds, int row );
 int      dirscan_up( DIRSCAN *ds );
 
-#define DT_MAX_NODES    1024
 #define DT_MAX_DEPTH    34
 
+/* a row of the tree; its name is in the tree's pool */
 typedef struct {
-    char    name[256];
-    uint8_t depth;
-    uint8_t flags;
+    uint32_t name;              /* where its name is in the pool */
+    uint8_t  depth;
+    uint8_t  flags;
 } DTNODE;
 
 #define DT_OPEN     0x01
 #define DT_KIDS     0x02
 #define DT_DRIVE    0x04
 
+/* the rows grow by doubling, and so does the pool, which drops the
+   names of shut branches when it has to grow */
 typedef struct {
-    DTNODE *nodes;
-    int     count;
+    DTNODE  *nodes;
+    int      count, cap;
+    char    *pool;              /* the names, one after another */
+    uint32_t pool_used, pool_cap;
 } DIRTREE;
+
+#define DT_NAME( dt, row )  ((dt)->pool + (dt)->nodes[row].name)
 
 void  dirtree_init( DIRTREE *dt );
 void  dirtree_free( DIRTREE *dt );
@@ -247,6 +253,9 @@ int   cli_run( int argc, char **argv );
 int   cli_video_switch( const char *arg, int *graphics );
 void  mem_warn_text( char *buf, int size );
 const char *test_passed_text( ArcFile *arc );
+const char *mem_hint( int rc );
+extern const char not_written[];
+uint32_t comp_percent( uint32_t in, uint32_t out );
 void  fmt_total( uint64_t val, char *buf );     /* grouped */
 const char *base_name( const char *path );
 

@@ -306,10 +306,8 @@ void rtf_READSTR( void )
 {
     STR **var = (STR **)POP_A();
     DATAITEM *item = next_item();
-    STR *old = *var;
 
-    *var = qs_make( item->text, item->len );
-    qs_release( old );
+    qs_set( var, item->text, item->len );
     vm.data_next++;
 }
 
@@ -318,10 +316,8 @@ void rtf_READFS( void )
     unsigned int width = (unsigned int)POP_L();
     char *field = (char *)POP_A();
     DATAITEM *item = next_item();
-    unsigned int n = item->len < width ? item->len : width;
 
-    mem_cpy( field, item->text, n );
-    mem_set( field + n, ' ', width - n );
+    qs_pad( field, width, item->text, item->len );
     vm.data_next++;
 }
 

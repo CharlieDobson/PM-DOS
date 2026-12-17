@@ -482,9 +482,16 @@ int dirscan_up( DIRSCAN *ds )
 /* the drives and folders as a tree (DIRTREE.CPP)                      */
 /* ------------------------------------------------------------------ */
 
+#define DT_FIRST_ROWS   128
+#define DT_FIRST_POOL   2048U
+#define DT_NAME_MAX     255             /* a long name's most */
+
+static const DIRTREE *sorting_tree;
+
 static int node_cmp( const void *one, const void *two )
 {
-    return stricmp( ((const DTNODE *)one)->name, ((const DTNODE *)two)->name );
+    return stricmp( sorting_tree->pool + ((const DTNODE *)one)->name,
+                    sorting_tree->pool + ((const DTNODE *)two)->name );
 }
 
 static int make_pattern( char *dst, int size, const char *dir )
@@ -527,33 +534,111 @@ static int has_folders( const char *dir )
 
 void dirtree_init( DIRTREE *dt )
 {
-    dt->count = 0;
-    dt->nodes = (DTNODE *)malloc( (size_t)DT_MAX_NODES * sizeof( DTNODE ) );
+    memset( dt, 0, sizeof( *dt ) );
 }
 
 void dirtree_free( DIRTREE *dt )
 {
     free( dt->nodes );
-    dt->nodes = NULL;
-    dt->count = 0;
+    free( dt->pool );
+    memset( dt, 0, sizeof( *dt ) );
+}
+
+/* room for "rows" rows; 0 when there is no memory for them */
+static int tree_rows( DIRTREE *dt, int rows )
+{
+    DTNODE *grown;
+    int cap;
+
+    if ( rows <= dt->cap ) {
+        return 1;
+    }
+    cap = dt->cap ? dt->cap : DT_FIRST_ROWS;
+    while ( cap < rows ) {
+        cap *= 2;
+    }
+    grown = (DTNODE *)realloc( dt->nodes, (size_t)cap * sizeof( DTNODE ) );
+    if ( grown == NULL ) {
+        return 0;
+    }
+    dt->nodes = grown;
+    dt->cap = cap;
+    return 1;
+}
+
+/* "name" into the pool as row "row"'s, the rows above it being the ones
+   held.  A full pool is made again from their names alone - a shut
+   branch's are left behind - at twice the room they and this one need. */
+static int tree_put_name( DIRTREE *dt, int row, const char *name )
+{
+    uint32_t len = (uint32_t)strlen( name ), need, cap, used = 0, one;
+    char *fresh;
+    int at;
+
+    if ( len > DT_NAME_MAX ) {
+        len = DT_NAME_MAX;
+    }
+    if ( dt->pool_used + len + 1 > dt->pool_cap ) {
+        need = len + 1;
+        for ( at = 0; at < row; at++ ) {
+            need += (uint32_t)strlen( DT_NAME( dt, at ) ) + 1;
+        }
+        cap = dt->pool_cap ? dt->pool_cap : DT_FIRST_POOL;
+        while ( cap < 2 * need ) {
+            cap *= 2;
+        }
+        fresh = (char *)malloc( cap );
+        if ( fresh == NULL ) {
+            return 0;
+        }
+        for ( at = 0; at < row; at++ ) {
+            one = (uint32_t)strlen( DT_NAME( dt, at ) ) + 1;
+            memcpy( fresh + used, DT_NAME( dt, at ), one );
+            dt->nodes[at].name = used;
+            used += one;
+        }
+        free( dt->pool );
+        dt->pool = fresh;
+        dt->pool_cap = cap;
+        dt->pool_used = used;
+    }
+    dt->nodes[row].name = dt->pool_used;
+    memcpy( dt->pool + dt->pool_used, name, len );
+    dt->pool[dt->pool_used + len] = 0;
+    dt->pool_used += len + 1;
+    return 1;
+}
+
+static void rows_reverse( DTNODE *row, int count )
+{
+    DTNODE keep;
+    int at;
+
+    for ( at = 0; at < count / 2; at++ ) {
+        keep = row[at];
+        row[at] = row[count - 1 - at];
+        row[count - 1 - at] = keep;
+    }
 }
 
 /* the drives, every one shut, and none read */
 int dirtree_build( DIRTREE *dt )
 {
+    char name[3];
     int drive;
 
     dt->count = 0;
-    if ( dt->nodes == NULL ) {
-        return 0;
-    }
-    for ( drive = 1; drive <= 26 && dt->count < DT_MAX_NODES; drive++ ) {
+    dt->pool_used = 0;
+    name[1] = ':';
+    name[2] = 0;
+    for ( drive = 1; drive <= 26; drive++ ) {
         if ( !drive_exists( drive ) ) {
             continue;
         }
-        dt->nodes[dt->count].name[0] = (char)('A' + drive - 1);
-        dt->nodes[dt->count].name[1] = ':';
-        dt->nodes[dt->count].name[2] = 0;
+        name[0] = (char)('A' + drive - 1);
+        if ( !tree_rows( dt, dt->count + 1 ) || !tree_put_name( dt, dt->count, name ) ) {
+            break;
+        }
         dt->nodes[dt->count].depth = 0;
         dt->nodes[dt->count].flags = DT_DRIVE | DT_KIDS;   /* a guess: see the header */
         dt->count++;
@@ -589,7 +674,7 @@ void dirtree_path( const DIRTREE *dt, int row, char *dst, int size )
         return;
     }
     for ( level = 0; level <= dt->nodes[row].depth; level++ ) {
-        part = dt->nodes[chain[level]].name;
+        part = DT_NAME( dt, chain[level] );
         if ( level > 1 && used < size - 1 ) {
             dst[used++] = '\\';
         }
@@ -604,49 +689,44 @@ void dirtree_path( const DIRTREE *dt, int row, char *dst, int size )
 }
 
 /* the folders inside "row", put straight after it, sorted, each looked
-   into far enough to say whether it has folders of its own */
+   into far enough to say whether it has folders of its own.  They are
+   gathered after the last row, then turned into place. */
 static int dirtree_scan( DIRTREE *dt, int row )
 {
     char path[DS_PATHLEN], pattern[DS_PATHLEN + 8];
     FIND fd;
     DTNODE *kid;
-    int below, room, base, kids = 0, at;
+    int below, base, kids = 0, at, full = 0;
 
-    if ( dt->nodes == NULL || row < 0 || row >= dt->count
-         || dt->nodes[row].depth + 1 >= DT_MAX_DEPTH ) {
+    if ( row < 0 || row >= dt->count || dt->nodes[row].depth + 1 >= DT_MAX_DEPTH ) {
         return 0;
     }
     dirtree_path( dt, row, path, sizeof( path ) );
     if ( !path[0] || !make_pattern( pattern, sizeof( pattern ), path ) ) {
         return 0;
     }
-    below = dt->count - (row + 1);
-    room = DT_MAX_NODES - dt->count;
-    if ( room < 1 ) {
-        return -1;                      /* the table is full, not the folder empty */
-    }
-    if ( below > 0 ) {
-        memmove( dt->nodes + DT_MAX_NODES - below, dt->nodes + row + 1,
-                 (size_t)below * sizeof( DTNODE ) );
-    }
-    kid = dt->nodes + row + 1;
     if ( find_first( pattern, DS_FIND_ATTR, &fd ) == 0 ) {
         do {
             if ( !(fd.attr & 0x10) || fd.name[0] == '.' ) {
                 continue;
             }
-            if ( kids >= room ) {
+            at = dt->count + kids;
+            if ( !tree_rows( dt, at + 1 ) || !tree_put_name( dt, at, fd.name ) ) {
+                full = 1;               /* no memory: the ones there was room for */
                 break;
             }
-            strncpy( kid[kids].name, fd.name, sizeof( kid[kids].name ) - 1 );
-            kid[kids].name[sizeof( kid[kids].name ) - 1] = 0;
-            kid[kids].depth = (uint8_t)(dt->nodes[row].depth + 1);
-            kid[kids].flags = 0;
+            dt->nodes[at].depth = (uint8_t)(dt->nodes[row].depth + 1);
+            dt->nodes[at].flags = 0;
             kids++;
         } while ( find_next( &fd ) == 0 );
         find_close( &fd );
     }
+    if ( kids == 0 && full ) {
+        return -1;                      /* no room, not the folder empty */
+    }
+    kid = dt->nodes + dt->count;
     if ( kids > 1 ) {
+        sorting_tree = dt;
         qsort( kid, (size_t)kids, sizeof( DTNODE ), node_cmp );
     }
     /* after the search has finished: two at once is not something to
@@ -656,15 +736,19 @@ static int dirtree_scan( DIRTREE *dt, int row )
         path[base++] = '\\';
     }
     for ( at = 0; at < kids; at++ ) {
-        if ( base + (int)strlen( kid[at].name ) < (int)sizeof( path ) ) {
-            strcpy( path + base, kid[at].name );
+        if ( base + (int)strlen( DT_NAME( dt, dt->count + at ) ) < (int)sizeof( path ) ) {
+            strcpy( path + base, DT_NAME( dt, dt->count + at ) );
             if ( has_folders( path ) ) {
                 kid[at].flags |= DT_KIDS;
             }
         }
     }
-    if ( below > 0 ) {
-        memmove( kid + kids, dt->nodes + DT_MAX_NODES - below, (size_t)below * sizeof( DTNODE ) );
+    /* the rows below "row" and the new ones change places */
+    below = dt->count - (row + 1);
+    if ( below > 0 && kids > 0 ) {
+        rows_reverse( dt->nodes + row + 1, below );
+        rows_reverse( kid, kids );
+        rows_reverse( dt->nodes + row + 1, below + kids );
     }
     dt->count += kids;
     return kids;
@@ -681,7 +765,7 @@ int dirtree_open( DIRTREE *dt, int row )
          || !(dt->nodes[row].flags & DT_KIDS) ) {
         return dt->count;
     }
-    /* -1: no room in the table just now - the [+] stays, for when other
+    /* -1: no memory for the rows just now - the [+] stays, for when other
        branches have been shut */
     got = dirtree_scan( dt, row );
     if ( got > 0 ) {
@@ -717,7 +801,7 @@ static int find_child( const DIRTREE *dt, int row, const char *name )
 
     for ( at = row + 1; at < dt->count && dt->nodes[at].depth > dt->nodes[row].depth; at++ ) {
         if ( dt->nodes[at].depth == dt->nodes[row].depth + 1
-             && stricmp( dt->nodes[at].name, name ) == 0 ) {
+             && stricmp( DT_NAME( dt, at ), name ) == 0 ) {
             return at;
         }
     }
@@ -745,7 +829,7 @@ int dirtree_reveal( DIRTREE *dt, const char *path )
     }
     for ( i = 0; i < dt->count; i++ ) {
         if ( (dt->nodes[i].flags & DT_DRIVE)
-             && toupper( (unsigned char)dt->nodes[i].name[0] ) == toupper( (unsigned char)full[0] ) ) {
+             && toupper( (unsigned char)DT_NAME( dt, i )[0] ) == toupper( (unsigned char)full[0] ) ) {
             row = i;
             break;
         }

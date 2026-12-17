@@ -4,8 +4,8 @@
  *
  * The decompression logic here is adapted from the UnRAR source code by
  * Alexander L. Roshal (files unpack20.cpp, unpack30.cpp and unpack.cpp - the
- * functions Unpack20, Unpack29, ReadTables20, ReadTables30, ReadEndOfBlock,
- * MakeDecodeTables and DecodeNumber, together with their decode tables).
+ * functions Unpack20, Unpack29, ReadTables20, ReadTables30, ReadEndOfBlock
+ * and DecodeNumber, together with their decode tables).
  *
  *   The UnRAR sources may be used in any software to handle RAR archives
  *   without limitations free of charge, but cannot be used to re-create the
@@ -22,12 +22,13 @@
  * SZ_ERR_UNSUPPORTED, as do RAR2 multimedia/audio blocks.  The bounded
  * ring-window streaming (output handed to a sink in spans) and the
  * Rar2Ctx/Rar3Ctx context API wrapped around the decoder are original to
- * XArchive.
+ * XArchive, and the Huffman tables are HUFFMSB.C's (LZXDEC.C's), not UnRAR's.
  *===========================================================================*/
 
 #include <stdlib.h>
 #include <string.h>
 #include "rar3dec.h"
+#include "huffmsb.h"
 
 /*---- code-table sizes (UnRAR: NC/DC/LDC/RC/BC for v2 "20" and v3 "30") ---- */
 #define NC20  298
@@ -44,7 +45,6 @@
 #define LT30_SIZE (NC30 + DC30 + LDC30 + RC30)  /* 404 */
 
 #define LOW_DIST_REP_COUNT 16
-#define HUFF_MAX_SYMS 306                        /* >= max single-code symbols */
 
 /* Bounded ring window shared by both decoders.  It must exceed the largest
  * possible match distance: RAR2 offsets reach ~1 MB and RAR3 offsets reach
@@ -173,71 +173,51 @@ static uint32_t BitGet( RBit *b, int n )      /* read n bits, 0 <= n <= 16 */
     return v;
 }
 
-/*---- canonical Huffman (UnRAR MakeDecodeTables / DecodeNumber) ------------ */
-typedef struct {
-    int            maxNum;
-    uint32_t       decodeLen[16];
-    uint32_t       decodePos[16];
-    unsigned short decodeNum[HUFF_MAX_SYMS];
-} DecTbl;
+/*---- canonical Huffman: HUFFMSB.C's tables, read through BitPeek16 ------- *
+ * Each tree's table width (HmTree.fastBits) is the length most of its codes
+ * fit; a longer code goes to HmSlow.
+ *-------------------------------------------------------------------------- */
+#define RAR_FAST_LD   10                 /* main: literals and match codes   */
+#define RAR_FAST_DD    8                 /* distances                        */
+#define RAR_FAST_LDD   7                 /* RAR3's low distance bits         */
+#define RAR_FAST_RD    8                 /* lengths of repeated matches      */
+#define RAR_FAST_BD    6                 /* the code-length tree             */
 
-/* Build the canonical decode table from a per-symbol bit-length array.
- * (Adapted verbatim from UnRAR Unpack::MakeDecodeTables, minus the optional
- * QuickBits lookup cache, which is only a speed optimisation.) */
-static void MakeDecodeTables( const unsigned char *lengthTable,
-                              DecTbl *dec, int size )
+static void RarTree( HmTree *t, uint16_t *sym, uint16_t *fast, int fastBits )
 {
-    uint32_t lengthCount[16];
-    uint32_t copyDecodePos[16];
-    uint32_t upperLimit = 0;
-    int      i;
-
-    dec->maxNum = size;
-    memset( lengthCount, 0, sizeof( lengthCount ) );
-    for ( i = 0; i < size; i++ )
-        lengthCount[ lengthTable[i] & 0x0F ]++;
-    lengthCount[0] = 0;
-
-    for ( i = 0; i < size && i < HUFF_MAX_SYMS; i++ )
-        dec->decodeNum[i] = 0;
-
-    dec->decodePos[0] = 0;
-    dec->decodeLen[0] = 0;
-    for ( i = 1; i < 16; i++ )
-    {
-        upperLimit += lengthCount[i];
-        dec->decodeLen[i] = upperLimit << ( 16 - i );
-        upperLimit *= 2;
-        dec->decodePos[i] = dec->decodePos[i-1] + lengthCount[i-1];
-    }
-
-    memcpy( copyDecodePos, dec->decodePos, sizeof( copyDecodePos ) );
-    for ( i = 0; i < size; i++ )
-    {
-        int curLen = lengthTable[i] & 0x0F;
-        if ( curLen != 0 )
-            dec->decodeNum[ copyDecodePos[curLen]++ ] = (unsigned short)i;
-    }
+    t->symbol   = sym;
+    t->fast     = fast;
+    t->fastBits = fastBits;
 }
 
-/* Decode one symbol.  (Adapted from UnRAR Unpack::DecodeNumber, slow path;
- * the QuickBits fast path is omitted.  Validated against real archives by the
- * RAR2 CRC regression, which exercises this same routine.) */
-static int DecodeNumber( RBit *b, DecTbl *dec )
+/* One symbol.  A pattern no code owns, which only a damaged stream sends, is
+ * answered as UnRAR's DecodeNumber (this file's decoder until 2026-12) did:
+ * 15 bits taken, and the symbol in its table's slot past the codes - 0, or
+ * the first symbol when that slot is past the alphabet - so that a damaged
+ * archive fails just as it always has.  An over-subscribed set, which RAR
+ * reads where LZX refuses it, has no such pattern (see HmBuild). */
+static int DecodeNumber( RBit *b, const HmTree *t )
 {
-    uint32_t bitField = BitPeek16( b ) & 0xFFFE;
-    uint32_t dist, pos;
-    int      bits = 15, i;
+    uint32_t bits = BitPeek16( b ) << 16;
+    unsigned entry = HM_FAST( t, bits );
+    uint32_t field, pos;
+    int      len, sym;
 
-    for ( i = 1; i < 15; i++ )
-        if ( bitField < dec->decodeLen[i] ) { bits = i; break; }
-    BitAdd( b, bits );
-
-    dist = bitField - dec->decodeLen[bits-1];
-    dist >>= ( 16 - bits );
-    pos = dec->decodePos[bits] + dist;
-    if ( pos >= (uint32_t)dec->maxNum ) pos = 0;
-    return (int)dec->decodeNum[pos];
+    if ( entry )
+    {
+        BitAdd( b, HM_LEN( entry ) );
+        return HM_SYM( entry );
+    }
+    sym = HmSlow( t, bits, &len );
+    if ( sym >= 0 )
+    {
+        BitAdd( b, len );
+        return sym;
+    }
+    BitAdd( b, 15 );
+    field = ( bits >> 16 ) & 0xFFFE;
+    pos   = t->start[15] + ( ( field - ( t->first[15] << 1 ) ) >> 1 );
+    return ( pos >= (uint32_t)t->n && t->start[16] ) ? t->symbol[0] : 0;
 }
 
 /*---- the ring window both decoders write to ------------------------------- *
@@ -250,6 +230,7 @@ static int DecodeNumber( RBit *b, DecTbl *dec )
 #define RAR_DRAIN_ROOM 0x200
 
 typedef struct {
+    RBit      b;                /* the member's packed bits                 */
     uint8_t  *win;
     uint32_t  wmask;
     uint32_t  pos;              /* bytes out since the context was made     */
@@ -257,6 +238,7 @@ typedef struct {
     uint32_t  drainAt;          /* pos - flushed at which they are handed on */
 } RarWin;
 
+/* The window of a context calloc made, so the rest is zero already. */
 static int RarWinOpen( RarWin *w, uint32_t winSize )
 {
     uint32_t size = RarWindowFor( winSize );
@@ -264,10 +246,18 @@ static int RarWinOpen( RarWin *w, uint32_t winSize )
     w->win = (uint8_t *)malloc( size );
     if ( !w->win ) return 0;
     w->wmask   = size - 1;
-    w->pos     = 0;
-    w->flushed = 0;
     w->drainAt = size - RAR_DRAIN_ROOM;
     return 1;
+}
+
+/* A member's packed bytes, read from the start. */
+static void RarWinInput( RarWin *w, const uint8_t *src, uint32_t srcLen )
+{
+    w->b.buf     = src;
+    w->b.size    = srcLen;
+    w->b.bytePos = 0;
+    w->b.bitPos  = 0;
+    w->b.overrun = 0;
 }
 
 /* The bytes the sink has not had yet, as one piece, or two where they wrap
@@ -356,6 +346,50 @@ static int RarDecodeDone( RarWin *w, RarSink sink, void *user, int rc )
     return ( drc != SZ_OK ) ? drc : rc;
 }
 
+/* The code lengths after the bit-length tree, in UnRAR's ReadTables20/30
+ * form: below 16 a length, as a change to the one the symbol had last time;
+ * above, a run of the length before or of zeros.  RAR2's 16 repeats (2 bits
+ * of count), 17 and 18 are zeros (3 and 7 bits); RAR3's 16 and 17 repeat, 18
+ * and 19 are zeros, an even symbol with 3 bits of count and an odd one 7. */
+static int RarReadLens( RBit *b, const HmTree *bd, const unsigned char *old,
+                        unsigned char *table, int size, int v3 )
+{
+    int i, number, n, rep;
+
+    for ( i = 0; i < size; )
+    {
+        number = DecodeNumber( b, bd );
+        if ( b->overrun ) return SZ_ERR_DATA;
+        if ( number < 16 )
+        {
+            table[i] = (unsigned char)( ( number + old[i] ) & 0x0F );
+            i++;
+            continue;
+        }
+        if ( v3 )
+        {
+            rep = number < 18;
+            n   = ( number & 1 ) ? (int)BitGet( b, 7 ) + 11
+                                 : (int)BitGet( b, 3 ) + 3;
+        }
+        else
+        {
+            rep = number == 16;
+            n   = rep               ? (int)BitGet( b, 2 ) + 3
+                : ( number == 17 ) ? (int)BitGet( b, 3 ) + 3
+                                   : (int)BitGet( b, 7 ) + 11;
+        }
+        if ( rep )
+        {
+            if ( i == 0 ) return SZ_ERR_DATA;
+            while ( n-- > 0 && i < size ) { table[i] = table[i-1]; i++; }
+        }
+        else
+            while ( n-- > 0 && i < size ) table[i++] = 0;
+    }
+    return b->overrun ? SZ_ERR_DATA : SZ_OK;
+}
+
 /*---- shared buffer sink (non-solid wrappers write to one output buffer) --- */
 typedef struct { uint8_t *buf; uint32_t pos; uint32_t cap; } RarBufSink;
 
@@ -374,8 +408,10 @@ static int RarBufWrite( void *user, const uint8_t *data, uint32_t len )
  * RAR2  (unpack version 20)  -  UnRAR Unpack20 / ReadTables20
  *===========================================================================*/
 struct Rar2Ctx {
-    RBit          b;
-    DecTbl        LD, DD, RD, BD;          /* main / dist / length / bit-len  */
+    HmTree        LD, DD, RD, BD;          /* main / dist / length / bit-len  */
+    uint16_t      ldSym[NC20], ddSym[DC20], rdSym[RC20], bdSym[BC20];
+    uint16_t      ldFast[1 << RAR_FAST_LD], ddFast[1 << RAR_FAST_DD];
+    uint16_t      rdFast[1 << RAR_FAST_RD], bdFast[1 << RAR_FAST_BD];
     unsigned char lengthtable[LT20_SIZE];
     int           oldoffset[4];
     unsigned      oldoffsetindex;
@@ -385,18 +421,14 @@ struct Rar2Ctx {
 
 Rar2Ctx *Rar2CreateSized( uint32_t winSize )
 {
-    Rar2Ctx *c;
+    Rar2Ctx *c = (Rar2Ctx *)calloc( 1, sizeof( Rar2Ctx ) );
 
-    c = (Rar2Ctx *)malloc( sizeof( Rar2Ctx ) );
     if ( !c ) return NULL;
     if ( !RarWinOpen( &c->w, winSize ) ) { free( c ); return NULL; }
-    memset( c->lengthtable, 0, sizeof( c->lengthtable ) );
-    c->oldoffset[0] = c->oldoffset[1] = c->oldoffset[2] = c->oldoffset[3] = 0;
-    c->oldoffsetindex = 0;
-    c->lastoffset = 0;
-    c->lastlength = 0;
-    c->b.buf = NULL; c->b.size = 0;
-    c->b.bytePos = 0; c->b.bitPos = 0; c->b.overrun = 0;
+    RarTree( &c->LD, c->ldSym, c->ldFast, RAR_FAST_LD );
+    RarTree( &c->DD, c->ddSym, c->ddFast, RAR_FAST_DD );
+    RarTree( &c->RD, c->rdSym, c->rdFast, RAR_FAST_RD );
+    RarTree( &c->BD, c->bdSym, c->bdFast, RAR_FAST_BD );
     return c;
 }
 
@@ -404,18 +436,17 @@ void Rar2Free( Rar2Ctx *c ) { if ( c ) { free( c->w.win ); free( c ); } }
 
 void Rar2SetInput( Rar2Ctx *c, const uint8_t *src, uint32_t srcLen )
 {
-    c->b.buf = src; c->b.size = srcLen;
-    c->b.bytePos = 0; c->b.bitPos = 0; c->b.overrun = 0;
+    RarWinInput( &c->w, src, srcLen );
 }
 
 /* UnRAR ReadTables20 (LZ path only; audio blocks are refused). */
 int Rar2ReadTables( Rar2Ctx *c )
 {
-    RBit          *b = &c->b;
+    RBit          *b = &c->w.b;
     unsigned char  bitLength[BC20];
     unsigned char  table[LT20_SIZE];
     uint32_t       bitField;
-    int            i, number, n;
+    int            i, rc;
 
     bitField = BitPeek16( b );
     if ( bitField & 0x8000 ) return SZ_ERR_UNSUPPORTED;   /* audio block */
@@ -426,35 +457,14 @@ int Rar2ReadTables( Rar2Ctx *c )
     for ( i = 0; i < BC20; i++ )
         bitLength[i] = (unsigned char)BitGet( b, 4 );
     if ( b->overrun ) return SZ_ERR_DATA;
-    MakeDecodeTables( bitLength, &c->BD, BC20 );
+    (void)HmBuild( &c->BD, bitLength, BC20 );
 
-    for ( i = 0; i < LT20_SIZE; )
-    {
-        number = DecodeNumber( b, &c->BD );
-        if ( b->overrun ) return SZ_ERR_DATA;
-        if ( number < 16 )
-        {
-            table[i] = (unsigned char)( ( number + c->lengthtable[i] ) & 0x0F );
-            i++;
-        }
-        else if ( number == 16 )
-        {
-            if ( i == 0 ) return SZ_ERR_DATA;
-            n = (int)BitGet( b, 2 ) + 3;
-            while ( n-- > 0 && i < LT20_SIZE ) { table[i] = table[i-1]; i++; }
-        }
-        else
-        {
-            n = ( number == 17 ) ? (int)BitGet( b, 3 ) + 3
-                                 : (int)BitGet( b, 7 ) + 11;
-            while ( n-- > 0 && i < LT20_SIZE ) table[i++] = 0;
-        }
-    }
-    if ( b->overrun ) return SZ_ERR_DATA;
+    rc = RarReadLens( b, &c->BD, c->lengthtable, table, LT20_SIZE, 0 );
+    if ( rc != SZ_OK ) return rc;
 
-    MakeDecodeTables( &table[0],            &c->LD, NC20 );
-    MakeDecodeTables( &table[NC20],         &c->DD, DC20 );
-    MakeDecodeTables( &table[NC20 + DC20],  &c->RD, RC20 );
+    (void)HmBuild( &c->LD, &table[0],           NC20 );
+    (void)HmBuild( &c->DD, &table[NC20],        DC20 );
+    (void)HmBuild( &c->RD, &table[NC20 + DC20], RC20 );
     memcpy( c->lengthtable, table, LT20_SIZE );
     return SZ_OK;
 }
@@ -471,13 +481,13 @@ static int Rar2Match( Rar2Ctx *c, int length, int distance, uint32_t endPos )
     c->lastlength = length;
 
     rc = RarCopyMatch( &c->w, length, distance, endPos );
-    if ( rc == SZ_OK && c->b.overrun ) rc = SZ_ERR_DATA;
+    if ( rc == SZ_OK && c->w.b.overrun ) rc = SZ_ERR_DATA;
     return rc;
 }
 
 int Rar2Decode2( Rar2Ctx *c, RarSink sink, void *user, uint32_t endPos )
 {
-    RBit    *b       = &c->b;
+    RBit    *b       = &c->w.b;
     RarWin  *w       = &c->w;
     uint32_t drainAt = 1;              /* see RarDecodeDone */
     int      rc      = SZ_OK;
@@ -568,30 +578,6 @@ int Rar2Feed( Rar2Ctx *c, RarSink sink, void *user, const uint8_t *data, uint32_
     return RarWinFeed( &c->w, sink, user, data, len );
 }
 
-/* Non-solid: decode a whole v2 stream, handing the output to the sink. */
-int Rar2DecodeTo( const uint8_t *src, uint32_t srcLen, uint32_t outLen,
-                  uint32_t winSize, RarSink sink, void *user )
-{
-    Rar2Ctx *ctx = Rar2CreateSized( winSize );
-    int      rc;
-
-    if ( !ctx ) return SZ_ERR_MEMORY;
-    Rar2SetInput( ctx, src, srcLen );
-    rc = Rar2ReadTables( ctx );
-    if ( rc == SZ_OK ) rc = Rar2Decode2( ctx, sink, user, outLen );
-    Rar2Free( ctx );
-    return rc;
-}
-
-/* Non-solid wrapper: decode a whole v2 stream into a caller-provided buffer. */
-int Rar2DecodeSized( const uint8_t *src, uint32_t srcLen, uint8_t *dst, uint32_t dstLen,
-                     uint32_t winSize )
-{
-    RarBufSink buf;
-
-    buf.buf = dst; buf.pos = 0; buf.cap = dstLen;
-    return Rar2DecodeTo( src, srcLen, dstLen, winSize, RarBufWrite, &buf );
-}
 
 /*===========================================================================
  * RAR3  (unpack version 29/36)  -  UnRAR Unpack29 / ReadTables30 /
@@ -599,8 +585,12 @@ int Rar2DecodeSized( const uint8_t *src, uint32_t srcLen, uint8_t *dst, uint32_t
  * tables / distance history / window position persist across solid files.
  *===========================================================================*/
 struct Rar3Ctx {
-    RBit          b;
-    DecTbl        LD, DD, LDD, RD, BD;     /* main/dist/lowdist/length/bit-len */
+    HmTree        LD, DD, LDD, RD, BD;     /* main/dist/lowdist/length/bit-len */
+    uint16_t      ldSym[NC30], ddSym[DC30], lddSym[LDC30], rdSym[RC30];
+    uint16_t      bdSym[BC30];
+    uint16_t      ldFast[1 << RAR_FAST_LD], ddFast[1 << RAR_FAST_DD];
+    uint16_t      lddFast[1 << RAR_FAST_LDD], rdFast[1 << RAR_FAST_RD];
+    uint16_t      bdFast[1 << RAR_FAST_BD];
     unsigned char lengthtable[LT30_SIZE];
     int           oldoffset[4];
     int           lastlength;
@@ -615,18 +605,14 @@ Rar3Ctx *Rar3CreateSized( uint32_t winSize )
     Rar3Ctx *c;
 
     InitV3DistTables();
-    c = (Rar3Ctx *)malloc( sizeof( Rar3Ctx ) );
+    c = (Rar3Ctx *)calloc( 1, sizeof( Rar3Ctx ) );
     if ( !c ) return NULL;
     if ( !RarWinOpen( &c->w, winSize ) ) { free( c ); return NULL; }
-    memset( c->lengthtable, 0, sizeof( c->lengthtable ) );
-    c->oldoffset[0] = c->oldoffset[1] = c->oldoffset[2] = c->oldoffset[3] = 0;
-    c->lastlength = 0;
-    c->prevLowDist = 0;
-    c->lowDistRepCount = 0;
-    c->tablesRead = 0;
-    c->sawFileEnd = 0;
-    c->b.buf = NULL; c->b.size = 0;
-    c->b.bytePos = 0; c->b.bitPos = 0; c->b.overrun = 0;
+    RarTree( &c->LD,  c->ldSym,  c->ldFast,  RAR_FAST_LD );
+    RarTree( &c->DD,  c->ddSym,  c->ddFast,  RAR_FAST_DD );
+    RarTree( &c->LDD, c->lddSym, c->lddFast, RAR_FAST_LDD );
+    RarTree( &c->RD,  c->rdSym,  c->rdFast,  RAR_FAST_RD );
+    RarTree( &c->BD,  c->bdSym,  c->bdFast,  RAR_FAST_BD );
     return c;
 }
 
@@ -635,18 +621,17 @@ void Rar3Free( Rar3Ctx *c ) { if ( c ) { free( c->w.win ); free( c ); } }
 void Rar3SetInput( Rar3Ctx *c, const uint8_t *src, uint32_t srcLen )
 {
     c->sawFileEnd = 0;                   /* a new member, a new trailer */
-    c->b.buf = src; c->b.size = srcLen;
-    c->b.bytePos = 0; c->b.bitPos = 0; c->b.overrun = 0;
+    RarWinInput( &c->w, src, srcLen );
 }
 
 /* UnRAR ReadTables30 (LZ path only; PPMd blocks are refused). */
 int Rar3ReadTables( Rar3Ctx *c )
 {
-    RBit          *b = &c->b;
+    RBit          *b = &c->w.b;
     unsigned char  bitLength[BC30];
     unsigned char  table[LT30_SIZE];
     uint32_t       bitField;
-    int            i, number, n;
+    int            i, rc;
 
     if ( b->bitPos ) { b->bitPos = 0; b->bytePos++; }     /* byte-align */
 
@@ -678,37 +663,15 @@ int Rar3ReadTables( Rar3Ctx *c )
             bitLength[i] = (unsigned char)length;
     }
     if ( b->overrun ) return SZ_ERR_DATA;
-    MakeDecodeTables( bitLength, &c->BD, BC30 );
+    (void)HmBuild( &c->BD, bitLength, BC30 );
 
-    for ( i = 0; i < LT30_SIZE; )
-    {
-        number = DecodeNumber( b, &c->BD );
-        if ( b->overrun ) return SZ_ERR_DATA;
-        if ( number < 16 )
-        {
-            table[i] = (unsigned char)( ( number + c->lengthtable[i] ) & 0x0F );
-            i++;
-        }
-        else if ( number < 18 )
-        {
-            n = ( number == 16 ) ? (int)BitGet( b, 3 ) + 3
-                                 : (int)BitGet( b, 7 ) + 11;
-            if ( i == 0 ) return SZ_ERR_DATA;
-            while ( n-- > 0 && i < LT30_SIZE ) { table[i] = table[i-1]; i++; }
-        }
-        else
-        {
-            n = ( number == 18 ) ? (int)BitGet( b, 3 ) + 3
-                                 : (int)BitGet( b, 7 ) + 11;
-            while ( n-- > 0 && i < LT30_SIZE ) table[i++] = 0;
-        }
-    }
-    if ( b->overrun ) return SZ_ERR_DATA;
+    rc = RarReadLens( b, &c->BD, c->lengthtable, table, LT30_SIZE, 1 );
+    if ( rc != SZ_OK ) return rc;
 
-    MakeDecodeTables( &table[0],                    &c->LD,  NC30 );
-    MakeDecodeTables( &table[NC30],                 &c->DD,  DC30 );
-    MakeDecodeTables( &table[NC30 + DC30],          &c->LDD, LDC30 );
-    MakeDecodeTables( &table[NC30 + DC30 + LDC30],  &c->RD,  RC30 );
+    (void)HmBuild( &c->LD,  &table[0],                   NC30 );
+    (void)HmBuild( &c->DD,  &table[NC30],                DC30 );
+    (void)HmBuild( &c->LDD, &table[NC30 + DC30],         LDC30 );
+    (void)HmBuild( &c->RD,  &table[NC30 + DC30 + LDC30], RC30 );
     memcpy( c->lengthtable, table, LT30_SIZE );
     c->tablesRead = 1;
     return SZ_OK;
@@ -731,7 +694,7 @@ static int Rar3Match( Rar3Ctx *c, int length, int distance, uint32_t endPos,
     c->lastlength = length;
 
     rc = RarCopyMatch( &c->w, length, distance, endPos );
-    if ( rc == SZ_OK && c->b.overrun ) rc = SZ_ERR_DATA;
+    if ( rc == SZ_OK && c->w.b.overrun ) rc = SZ_ERR_DATA;
     return rc;
 }
 
@@ -741,7 +704,7 @@ static int Rar3Match( Rar3Ctx *c, int length, int distance, uint32_t endPos,
 
 static int Rar3ReadEndOfBlock( Rar3Ctx *c )
 {
-    RBit    *b = &c->b;
+    RBit    *b = &c->w.b;
     uint32_t bitField = BitPeek16( b );
     int      newTable, newFile = 0;
 
@@ -761,7 +724,7 @@ static int Rar3ReadEndOfBlock( Rar3Ctx *c )
 
 int Rar3Decode2( Rar3Ctx *c, RarSink sink, void *user, uint32_t endPos )
 {
-    RBit    *b       = &c->b;
+    RBit    *b       = &c->w.b;
     RarWin  *w       = &c->w;
     uint32_t drainAt = 1;              /* see RarDecodeDone */
     int      rc      = SZ_OK;
@@ -902,9 +865,9 @@ void Rar3EndOfFile( Rar3Ctx *c )
 {
     int number;
     if ( c->sawFileEnd ) return;             /* decode already ran into it */
-    if ( c->b.overrun ) return;              /* nothing left to read it from */
-    number = DecodeNumber( &c->b, &c->LD );
-    if ( c->b.overrun ) return;
+    if ( c->w.b.overrun ) return;              /* nothing left to read it from */
+    number = DecodeNumber( &c->w.b, &c->LD );
+    if ( c->w.b.overrun ) return;
     if ( number == 256 ) (void)Rar3ReadEndOfBlock( c );
 }
 
@@ -917,27 +880,47 @@ int Rar3Feed( Rar3Ctx *c, RarSink sink, void *user, const uint8_t *data, uint32_
     return RarWinFeed( &c->w, sink, user, data, len );
 }
 
-/* Non-solid: decode a whole v3 stream, handing the output to the sink. */
-int Rar3DecodeTo( const uint8_t *src, uint32_t srcLen, uint32_t outLen,
-                  uint32_t winSize, RarSink sink, void *user )
+/*===========================================================================
+ * Non-solid: one whole stream, RAR2 or RAR3, through a context of its own
+ *===========================================================================*/
+int RarDecodeTo( int v3, const uint8_t *src, uint32_t srcLen, uint32_t outLen,
+                 uint32_t winSize, RarSink sink, void *user )
 {
-    Rar3Ctx *ctx = Rar3CreateSized( winSize );
-    int      rc;
+    int rc = SZ_ERR_MEMORY;
 
-    if ( !ctx ) return SZ_ERR_MEMORY;
-    Rar3SetInput( ctx, src, srcLen );
-    rc = Rar3ReadTables( ctx );
-    if ( rc == SZ_OK ) rc = Rar3Decode2( ctx, sink, user, outLen );
-    Rar3Free( ctx );
+    if ( v3 )
+    {
+        Rar3Ctx *c = Rar3CreateSized( winSize );
+
+        if ( c )
+        {
+            Rar3SetInput( c, src, srcLen );
+            rc = Rar3ReadTables( c );
+            if ( rc == SZ_OK ) rc = Rar3Decode2( c, sink, user, outLen );
+            Rar3Free( c );
+        }
+    }
+    else
+    {
+        Rar2Ctx *c = Rar2CreateSized( winSize );
+
+        if ( c )
+        {
+            Rar2SetInput( c, src, srcLen );
+            rc = Rar2ReadTables( c );
+            if ( rc == SZ_OK ) rc = Rar2Decode2( c, sink, user, outLen );
+            Rar2Free( c );
+        }
+    }
     return rc;
 }
 
-/* Non-solid wrapper: decode a whole v3 stream into a caller-provided buffer. */
-int Rar3DecodeSized( const uint8_t *src, uint32_t srcLen, uint8_t *dst, uint32_t dstLen,
-                     uint32_t winSize )
+/* The same into a caller's buffer. */
+int RarDecodeSized( int v3, const uint8_t *src, uint32_t srcLen, uint8_t *dst,
+                    uint32_t dstLen, uint32_t winSize )
 {
     RarBufSink buf;
 
     buf.buf = dst; buf.pos = 0; buf.cap = dstLen;
-    return Rar3DecodeTo( src, srcLen, dstLen, winSize, RarBufWrite, &buf );
+    return RarDecodeTo( v3, src, srcLen, dstLen, winSize, RarBufWrite, &buf );
 }

@@ -674,15 +674,8 @@ static void output_until_key( const char *prompt )
     }
     con_flush_keys();
     do {
-        key = key_get();
-        if ( key == K_EOF ) {
-            app_abandon();
-        }
-        if ( key == K_DUMP ) {
-            scr_dump_output();
-        }
-    } while ( key == K_TICK || key == K_ALTTAP || key == K_DUMP
-              || (key == K_MOUSE && mouse.kind != ME_DOWN) );
+        key = key_next( -1, scr_dump_output );
+    } while ( key == K_TICK || key == K_ALTTAP || (key == K_MOUSE && mouse.kind != ME_DOWN) );
     back_to_editor();
 }
 
@@ -1058,58 +1051,16 @@ static int immediate( void )
 /* behind a copy of QBRUN.EXE                                          */
 /* ------------------------------------------------------------------ */
 
-/* QBRUN.EXE in that directory -> its path in "out", 1 if it is there */
-static int runtime_in( const char *dir, unsigned int dlen, char *out )
+/* a file that opens -> 1 */
+static int file_opens( const char *path )
 {
     uint32_t handle;
 
-    if ( dlen + 12 >= PATH_MAX ) {
-        return 0;
-    }
-    mem_cpy( out, dir, dlen );
-    out[dlen] = 0;
-    if ( dlen && out[dlen - 1] != '\\' && out[dlen - 1] != ':' ) {
-        str_catn( out, "\\", PATH_MAX );
-    }
-    str_catn( out, "QBRUN.EXE", PATH_MAX );
-    if ( sys_open_read( out, &handle ) != 0 ) {
+    if ( sys_open_read( path, &handle ) != 0 ) {
         return 0;
     }
     sys_close( handle );
     return 1;
-}
-
-/* QBRUN.EXE is looked for as QBASIC.HLP is: beside PM-DOS's shell, where
-   SETUP puts QBASIC (a native program is not told its own path), where
-   the help is, in the current directory, and along the PATH */
-static int find_runtime( char *out )
-{
-    const char *shell = sys_shell(), *scan, *last = NULL, *path, *end;
-
-    for ( scan = shell; *scan; scan++ ) {
-        if ( *scan == '\\' || *scan == ':' ) {
-            last = scan;
-        }
-    }
-    if ( last != NULL && runtime_in( shell, (unsigned int)(last - shell + 1), out ) ) {
-        return 1;
-    }
-    if ( help_path[0] && runtime_in( help_path, str_len( help_path ), out ) ) {
-        return 1;
-    }
-    if ( runtime_in( ".", 1, out ) ) {
-        return 1;
-    }
-    path = sys_getenv( "PATH" );
-    while ( path && *path ) {
-        for ( end = path; *end && *end != ';'; end++ ) {
-        }
-        if ( end > path && runtime_in( path, (unsigned int)(end - path), out ) ) {
-            return 1;
-        }
-        path = *end ? end + 1 : end;
-    }
-    return 0;
 }
 
 /* a whole file into memory -> it (xfree it), or NULL and *rc */
@@ -1229,10 +1180,7 @@ static void make_exe( void )
         msg_box( "Bad file name", MB_OK, 1 );
         return;
     }
-    last = str_rchr( exe, '\\' );
-    if ( str_chr( last ? last : exe, '.' ) == NULL ) {
-        str_catn( exe, ".EXE", sizeof( exe ) );
-    }
+    path_default_ext( exe, sizeof( exe ), ".EXE" );
     base_name( ptext.path[0] ? ptext.path : exe, module, sizeof( module ) );
 
     made = comp_program( &ptext, &err );
@@ -1246,7 +1194,9 @@ static void make_exe( void )
         out_of_memory();
         return;
     }
-    if ( !find_runtime( runtime ) ) {
+    /* QBRUN.EXE is looked for as QBASIC.HLP is, but beside PM-DOS's
+       shell first, where SETUP puts QBASIC */
+    if ( !help_find_file( "QBRUN.EXE", 0, file_opens, runtime ) ) {
         xfree( blob );
         msg_box2( "QBRUN.EXE cannot be found.", "It has to be in QBasic's directory or on the PATH.", MB_OK, 0 );
         return;
@@ -1352,7 +1302,9 @@ static void new_procedure( int kind )
 {
     char name[NAME_MAX + 2];
     int text;
+    unsigned int heading;
     VIEW *view = &views[active < 2 ? active : 0];
+    LINE *ln;
 
     if ( !dlg_newproc( kind, name ) ) {
         return;
@@ -1361,7 +1313,7 @@ static void new_procedure( int kind )
         msg_box( "Duplicate definition", MB_OK, 1 );
         return;
     }
-    text = prog_add_proc( name, kind );
+    text = prog_add_proc( name, kind, &heading );
     if ( text < 0 ) {
         out_of_memory();
         return;
@@ -1375,17 +1327,9 @@ static void new_procedure( int kind )
     view = &views[active];
     view_show_text( view, text );
     /* the cursor at the end of the heading, as QBasic leaves it */
-    {
-        unsigned int line;
-        for ( line = 0; line < view->doc->count; line++ ) {
-            LINE *ln = doc_line( view->doc, line );
-            if ( ln->len && (ch_upper( ln->text[0] ) == 'S' || ch_upper( ln->text[0] ) == 'F') ) {
-                view_goto( view, line, doc_col_of( view->doc, ln, ln->len ), 0 );
-                view->want = view->col;
-                break;
-            }
-        }
-    }
+    ln = doc_line( view->doc, heading );
+    view_goto( view, heading, doc_col_of( view->doc, ln, ln->len ), 0 );
+    view->want = view->col;
 }
 
 static void next_procedure( int step )
@@ -1609,19 +1553,8 @@ void app_command( int cmd )
 
 static int held_next( int hundredths )
 {
-    int key;
-
-    for ( ;; ) {
-        frame();
-        key = key_get_timed( hundredths );
-        if ( key == K_EOF ) {
-            app_abandon();
-        }
-        if ( key != K_DUMP ) {
-            return key;
-        }
-        scr_dump();
-    }
+    frame();
+    return key_next( hundredths, scr_dump );
 }
 
 static void text_drag( VIEW *view )
@@ -2092,7 +2025,7 @@ static void start_drive_check( const char *file )
 void qbasic_main( void )
 {
     char file[PATH_MAX];
-    int key, has_file;
+    int has_file;
 
     sys_init();
     sys_break_install();
@@ -2106,8 +2039,8 @@ void qbasic_main( void )
     }
     fp_init();
     has_file = file[0] != 0;
-    if ( has_file && str_chr( str_rchr( file, '\\' ) ? str_rchr( file, '\\' ) : file, '.' ) == NULL ) {
-        str_catn( file, ".BAS", sizeof( file ) );
+    if ( has_file ) {
+        path_default_ext( file, sizeof( file ), ".BAS" );
     }
     con_capture_dos();
     key_init();
@@ -2132,11 +2065,7 @@ void qbasic_main( void )
                 sys_exit( 1 );
             }
             prog_clear();
-            str_cpyn( ptext.path, file, sizeof( ptext.path ) );
-            {
-                const char *slash = str_rchr( file, '\\' );
-                str_cpyn( ptext.name, slash ? slash + 1 : file, sizeof( ptext.name ) );
-            }
+            prog_set_path( file );
         } else {
             ptext.modified = 0;
         }
@@ -2165,14 +2094,6 @@ void qbasic_main( void )
     }
     for ( ;; ) {
         frame();
-        key = key_get();
-        if ( key == K_EOF ) {
-            app_abandon();
-        }
-        if ( key == K_DUMP ) {
-            scr_dump();
-            continue;
-        }
-        global_key( key );
+        global_key( key_next( -1, scr_dump ) );
     }
 }

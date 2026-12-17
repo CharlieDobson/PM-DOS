@@ -33,6 +33,7 @@
 #include <string.h>
 
 #include "lzxdec.h"
+#include "huffmsb.h"
 
 #define LZX_NUM_CHARS       256
 #define LZX_MIN_MATCH       2
@@ -59,18 +60,6 @@
 #define LZX_ALIGNED_FAST    7
 #define LZX_PRE_FAST        6
 
-/* Code length above a 10-bit symbol; 0 means "longer than the table". */
-#define LX_FAST_ENTRY( len, sym )  (uint16_t)( ( (len) << 10 ) | (sym) )
-
-typedef struct {
-    uint16_t  count[LZX_MAXBITS + 1];    /* how many codes of each length     */
-    uint32_t  first[LZX_MAXBITS + 1];    /* the lowest code of each length    */
-    uint16_t  start[LZX_MAXBITS + 2];    /* where that length's symbols begin */
-    uint16_t *symbol;                    /* symbols in canonical order        */
-    uint16_t *fast;                      /* 2^fastBits entries                */
-    int       fastBits;
-} LxHuff;
-
 struct LzxDec {
     uint8_t *window;
     uint32_t wsize, wmask;
@@ -92,7 +81,7 @@ struct LzxDec {
     uint8_t lengthLen[LZX_LENGTH_SYMS + LZX_LEN_SLACK];
     uint8_t alignedLen[LZX_ALIGNED_SYMS];
 
-    LxHuff   mainTree, lengthTree, alignedTree, preTree;
+    HmTree   mainTree, lengthTree, alignedTree, preTree;
     uint16_t mainSym[LZX_MAIN_MAX],      mainFast[1 << LZX_MAIN_FAST];
     uint16_t lengthSym[LZX_LENGTH_SYMS], lengthFast[1 << LZX_LENGTH_FAST];
     uint16_t alignedSym[LZX_ALIGNED_SYMS], alignedFast[1 << LZX_ALIGNED_FAST];
@@ -187,88 +176,25 @@ static uint32_t LxLe32( const uint8_t *ptr )
 }
 
 /*---- Huffman trees ---------------------------------------------------------
- * Canonical codes, sent most significant bit first.  Over-subscribed length
- * sets are refused; incomplete ones are allowed, because LZX's length tree is
- * legitimately EMPTY in a block with no long matches, and an unused bit
- * pattern is caught when something tries to decode it.
+ * HUFFMSB.C builds them (over-subscribed length sets refused, incomplete ones
+ * allowed: LZX's length tree is legitimately EMPTY in a block with no long
+ * matches, and an unused bit pattern is caught when something decodes it).
  *--------------------------------------------------------------------------- */
-static int LxBuild( LxHuff *tree, const uint8_t *lens, int n )
+static int LxDecode( LxBits *br, const HmTree *tree )
 {
-    uint32_t next[LZX_MAXBITS + 1];
-    uint16_t fill[LZX_MAXBITS + 1];
-    uint32_t code;
-    int      len, sym, left;
-    uint32_t tableSize = 1UL << tree->fastBits;
-
-    memset( tree->count, 0, sizeof( tree->count ) );
-    for ( sym = 0; sym < n; sym++ )
-        tree->count[lens[sym]]++;
-    tree->count[0] = 0;
-
-    left = 1;
-    for ( len = 1; len <= LZX_MAXBITS; len++ )
-    {
-        left <<= 1;
-        left -= tree->count[len];
-        if ( left < 0 ) return -1;
-    }
-
-    code = 0;
-    tree->start[1] = 0;
-    for ( len = 1; len <= LZX_MAXBITS; len++ )
-    {
-        code = ( code + tree->count[len - 1] ) << 1;
-        tree->first[len]     = code;
-        next[len]         = code;
-        tree->start[len + 1] = (uint16_t)( tree->start[len] + tree->count[len] );
-        fill[len]         = tree->start[len];
-    }
-    for ( sym = 0; sym < n; sym++ )
-        if ( lens[sym] ) tree->symbol[fill[lens[sym]]++] = (uint16_t)sym;
-
-    memset( tree->fast, 0, tableSize * sizeof( uint16_t ) );
-    for ( sym = 0; sym < n; sym++ )
-    {
-        unsigned base, span, i;
-
-        len = lens[sym];
-        if ( !len || len > tree->fastBits ) continue;
-        span = 1UL << ( tree->fastBits - len );
-        base = next[len]++ << ( tree->fastBits - len );
-        for ( i = 0; i < span; i++ )
-            tree->fast[base + i] = LX_FAST_ENTRY( len, sym );
-    }
-    return 0;
-}
-
-static int LxDecode( LxBits *br, const LxHuff *tree )
-{
-    uint16_t entry;
-    uint32_t code;
-    int      len;
+    unsigned entry;
+    int      len, sym;
 
     LxNeed( br, LZX_MAXBITS );
-    entry = tree->fast[LX_PEEK( br, tree->fastBits )];
+    entry = HM_FAST( tree, br->buf );
     if ( entry )
     {
-        len = entry >> 10;
-        LxDrop( br, len );
-        return entry & 0x3FF;
+        LxDrop( br, HM_LEN( entry ) );
+        return HM_SYM( entry );
     }
-
-    /* A code longer than the table.  Every code of fastBits or fewer would
-     * have hit the table, so the search starts one past it; the unsigned
-     * subtraction rejects a prefix below the length's first code. */
-    for ( len = tree->fastBits + 1; len <= LZX_MAXBITS; len++ )
-    {
-        code = LX_PEEK( br, len );
-        if ( code - tree->first[len] < tree->count[len] )
-        {
-            LxDrop( br, len );
-            return tree->symbol[tree->start[len] + code - tree->first[len]];
-        }
-    }
-    return -1;
+    sym = HmSlow( tree, br->buf, &len );
+    if ( sym >= 0 ) LxDrop( br, len );
+    return sym;
 }
 
 /* One range of tree lengths through a fresh pretree.  Each pretree symbol is
@@ -286,7 +212,7 @@ static int LxReadLens( LzxDec *dec, LxBits *br, uint8_t *lens, int cap,
 
     for ( i = 0; i < LZX_PRETREE_SYMS; i++ )
         pre[i] = (uint8_t)LxGetBits( br, 4 );
-    if ( LxBuild( &dec->preTree, pre, LZX_PRETREE_SYMS ) ) return SZ_ERR_DATA;
+    if ( HmBuild( &dec->preTree, pre, LZX_PRETREE_SYMS ) ) return SZ_ERR_DATA;
 
     pos = first;
     while ( pos < last )
@@ -337,7 +263,7 @@ static int LxBlockHeader( LzxDec *dec, LxBits *br )
     case LZX_BLOCK_ALIGNED:
         for ( i = 0; i < LZX_ALIGNED_SYMS; i++ )
             dec->alignedLen[i] = (uint8_t)LxGetBits( br, 3 );
-        if ( LxBuild( &dec->alignedTree, dec->alignedLen, LZX_ALIGNED_SYMS ) )
+        if ( HmBuild( &dec->alignedTree, dec->alignedLen, LZX_ALIGNED_SYMS ) )
             return SZ_ERR_DATA;
         /* and the rest is a verbatim block's header */
 
@@ -348,14 +274,14 @@ static int LxBlockHeader( LzxDec *dec, LxBits *br )
             rc = LxReadLens( dec, br, dec->mainLen, (int)sizeof( dec->mainLen ),
                              LZX_NUM_CHARS, dec->mainSyms );
         if ( rc == SZ_OK &&
-             LxBuild( &dec->mainTree, dec->mainLen, dec->mainSyms ) )
+             HmBuild( &dec->mainTree, dec->mainLen, dec->mainSyms ) )
             rc = SZ_ERR_DATA;
         if ( rc == SZ_OK )
             rc = LxReadLens( dec, br, dec->lengthLen,
                              (int)sizeof( dec->lengthLen ),
                              0, LZX_LENGTH_SYMS );
         if ( rc == SZ_OK &&
-             LxBuild( &dec->lengthTree, dec->lengthLen, LZX_LENGTH_SYMS ) )
+             HmBuild( &dec->lengthTree, dec->lengthLen, LZX_LENGTH_SYMS ) )
             rc = SZ_ERR_DATA;
         return rc;
 

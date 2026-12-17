@@ -216,19 +216,9 @@ static int walk( int fill )
     return ntopics > 0;
 }
 
-static int load_from( const char *dir, unsigned int dlen )
+/* QBASIC.HLP at "path" read and walked -> 1, or 0 and nothing kept */
+static int load_from( const char *path )
 {
-    char path[PATH_MAX];
-
-    if ( dlen + 12 >= PATH_MAX ) {
-        return 0;
-    }
-    mem_cpy( path, dir, dlen );
-    path[dlen] = 0;
-    if ( dlen && path[dlen - 1] != '\\' && path[dlen - 1] != ':' ) {
-        str_catn( path, "\\", sizeof( path ) );
-    }
-    str_catn( path, "QBASIC.HLP", sizeof( path ) );
     if ( read_whole( path ) != 0 ) {
         return 0;
     }
@@ -255,10 +245,67 @@ static int load_from( const char *dir, unsigned int dlen )
     return 1;
 }
 
+/* the file "name" (an 8.3 name) in the directory dir[0..dlen), offered
+   to "accept" -> 1 if it took the path left in "out" */
+static int file_in( const char *dir, unsigned int dlen, const char *name, int (*accept)( const char *path ),
+                    char *out )
+{
+    if ( dlen + 12 >= PATH_MAX ) {
+        return 0;
+    }
+    mem_cpy( out, dir, dlen );
+    out[dlen] = 0;
+    if ( dlen && out[dlen - 1] != '\\' && out[dlen - 1] != ':' ) {
+        str_catn( out, "\\", PATH_MAX );
+    }
+    str_catn( out, name, PATH_MAX );
+    return accept( out );
+}
+
+/* QBASIC.HLP and QBRUN.EXE are looked for on the help path (Options >
+   Help Path), beside PM-DOS's shell (where SETUP puts QBASIC.EXE: a
+   native program is not told its own path), in the current directory
+   and along the PATH; "help_first" puts the help path ahead of the
+   shell's directory.  The first file "accept" takes is the one: its
+   path is left in "out" (PATH_MAX bytes) -> 1, or 0 for none. */
+int help_find_file( const char *name, int help_first, int (*accept)( const char *path ), char *out )
+{
+    const char *shell = sys_shell(), *scan, *last = NULL, *path, *end;
+    int pass;
+
+    for ( scan = shell; *scan; scan++ ) {
+        if ( *scan == '\\' || *scan == ':' ) {
+            last = scan;
+        }
+    }
+    for ( pass = 0; pass < 2; pass++ ) {
+        if ( pass == (help_first ? 0 : 1) ) {
+            if ( help_path[0] && file_in( help_path, str_len( help_path ), name, accept, out ) ) {
+                return 1;
+            }
+        } else if ( last != NULL && file_in( shell, (unsigned int)(last - shell + 1), name, accept, out ) ) {
+            return 1;
+        }
+    }
+    if ( file_in( ".", 1, name, accept, out ) ) {
+        return 1;
+    }
+    path = sys_getenv( "PATH" );
+    while ( path && *path ) {
+        for ( end = path; *end && *end != ';'; end++ ) {
+        }
+        if ( end > path && file_in( path, (unsigned int)(end - path), name, accept, out ) ) {
+            return 1;
+        }
+        path = *end ? end + 1 : end;
+    }
+    return 0;
+}
+
 /* (again, after Options > Help Path) */
 void help_init( void )
 {
-    const char *path, *end;
+    char path[PATH_MAX];
 
     if ( loaded > 0 ) {
         help_close();                           /* its topic and history are the old file's */
@@ -272,39 +319,7 @@ void help_init( void )
         file = NULL;
         ntopics = ncontexts = 0;
     }
-    loaded = -1;
-    if ( help_path[0] && load_from( help_path, str_len( help_path ) ) ) {
-        loaded = 1;
-        return;
-    }
-    {
-        /* PM-DOS's own directory, where its shell is (and SETUP puts
-           QBASIC.EXE): a native program is not told its own path */
-        const char *shell = sys_shell(), *scan, *last = NULL;
-        for ( scan = shell; scan != NULL && *scan; scan++ ) {
-            if ( *scan == '\\' || *scan == ':' ) {
-                last = scan;
-            }
-        }
-        if ( last != NULL && load_from( shell, (unsigned int)(last - shell + 1) ) ) {
-            loaded = 1;
-            return;
-        }
-    }
-    if ( load_from( ".", 1 ) ) {
-        loaded = 1;
-        return;
-    }
-    path = sys_getenv( "PATH" );
-    while ( path && *path ) {
-        for ( end = path; *end && *end != ';'; end++ ) {
-        }
-        if ( end > path && load_from( path, (unsigned int)(end - path) ) ) {
-            loaded = 1;
-            return;
-        }
-        path = *end ? end + 1 : end;
-    }
+    loaded = help_find_file( "QBASIC.HLP", 1, load_from, path ) ? 1 : -1;
 }
 
 static int find_n( const char *context, int len )
@@ -981,14 +996,7 @@ void help_box( const char *name )
             scr_cursor( top + 2 + line - first, HB_TEXT, CUR_LINE );
         }
         scr_flush();
-        key = key_get();
-        if ( key == K_EOF ) {
-            app_abandon();
-        }
-        if ( key == K_DUMP ) {
-            scr_dump();
-            continue;
-        }
+        key = key_next( -1, scr_dump );
         if ( key == K_MOUSE ) {
             if ( mouse.kind == ME_UP && mouse.row == top + rows - 2 && mouse.col >= 36 && mouse.col <= 43 ) {
                 break;

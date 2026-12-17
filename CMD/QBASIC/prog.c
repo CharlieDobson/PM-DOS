@@ -68,6 +68,32 @@ void prog_clear( void )
     ptext.modified = 0;
 }
 
+/* the program's file: its path, and its name as the title and the SUBs
+   list show it (after the last \ or, with none, after the drive's
+   colon - QBasic 1.1 shows "QBASIC A:NEW" as NEW.BAS) */
+void prog_set_path( const char *path )
+{
+    const char *slash = str_rchr( path, '\\' );
+
+    if ( slash == NULL ) {
+        slash = str_rchr( path, ':' );
+    }
+    str_cpyn( ptext.path, path, sizeof( ptext.path ) );
+    str_cpyn( ptext.name, slash ? slash + 1 : path, sizeof( ptext.name ) );
+}
+
+/* "ext" (".BAS") put after a file name that has no extension -> 0 if
+   the path, "max" bytes with its end, has no room for it */
+int path_default_ext( char *path, unsigned int max, const char *ext )
+{
+    const char *last = str_rchr( path, '\\' );
+
+    if ( str_chr( last ? last : path, '.' ) != NULL ) {
+        return 1;
+    }
+    return str_catn( path, ext, max );
+}
+
 /* ------------------------------------------------------------------ */
 /* reading a line's shape                                              */
 /* ------------------------------------------------------------------ */
@@ -432,7 +458,6 @@ int prog_load( const char *path )
     uint8_t deftype[26];
     DOC *cur = NULL;
     PENDING pend;
-    const char *slash;
 
     rc = sys_open_read( path, &handle );
     if ( rc != 0 ) {
@@ -534,12 +559,7 @@ int prog_load( const char *path )
         prog_clear();
         return ok ? rc : -1;
     }
-    str_cpyn( ptext.path, path, sizeof( ptext.path ) );
-    slash = str_rchr( path, '\\' );
-    if ( slash == NULL ) {
-        slash = str_rchr( path, ':' );
-    }
-    str_cpyn( ptext.name, slash ? slash + 1 : path, sizeof( ptext.name ) );
+    prog_set_path( path );
     ptext.modified = 0;
     return 0;
 }
@@ -583,8 +603,9 @@ static void module_deftypes( uint8_t *deftype )
     }
 }
 
-/* a new procedure, "SUB name" and "END SUB" -> its text, -1 */
-int prog_add_proc( const char *name, int kind )
+/* a new procedure, "SUB name" and "END SUB" -> its text, -1; *heading
+   is the heading's line (after any DEFtype lines) */
+int prog_add_proc( const char *name, int kind, unsigned int *heading )
 {
     DOC *doc;
     char line[NAME_MAX + 16];
@@ -608,6 +629,7 @@ int prog_add_proc( const char *name, int kind )
         return -1;
     }
     ptext.modified = 1;
+    *heading = (unsigned int)added;
     return ptext.ntexts - 1;
 }
 
@@ -976,7 +998,6 @@ int prog_save( const char *path )
     char (*keys)[NAME_MAX + 2];
     uint8_t *called, *declared;
     static char decl[MAX_LINE + 1];
-    const char *slash;
     WSTATE ws;
 
     /* The DECLAREs the module lacks go at its top first, as QBasic's do:
@@ -1076,12 +1097,7 @@ int prog_save( const char *path )
     t = w->rc;
     xfree( w );
     if ( t == 0 ) {
-        str_cpyn( ptext.path, path, sizeof( ptext.path ) );
-        slash = str_rchr( path, '\\' );
-        if ( slash == NULL ) {
-            slash = str_rchr( path, ':' );
-        }
-        str_cpyn( ptext.name, slash ? slash + 1 : path, sizeof( ptext.name ) );
+        prog_set_path( path );
         ptext.modified = 0;
     }
     return t;

@@ -73,6 +73,19 @@ double pop_single( void )
     return v;
 }
 
+/* an error raised: its code, the statement it belongs to (0xFFFFFFFF:
+   the one running) and READ's bad item, if any.  vm_error keeps its own
+   copy of these lines: as a call to vm_raise, vm_error is small enough
+   for the compiler to copy that call into each of its 42 callers here,
+   which costs some 400 bytes. */
+static void vm_raise( int code, unsigned int stmt, const DATAITEM *item )
+{
+    vm_err_code = code;
+    vm_err_stmt_override = stmt;
+    vm_err_data = item;
+    rt_longjmp( &vm_jmp, 1 );
+}
+
 void vm_error( int code )
 {
     vm_err_code = code;
@@ -85,30 +98,29 @@ void vm_error( int code )
    DATA statement's */
 void vm_error_at( int code, unsigned int stmt )
 {
-    vm_err_code = code;
-    vm_err_stmt_override = stmt;
-    vm_err_data = NULL;
-    rt_longjmp( &vm_jmp, 1 );
+    vm_raise( code, stmt, NULL );
 }
 
 /* READ's bad item: the error is the READ statement's (RESUME NEXT goes
    on after the READ), but it is shown where the item is written */
 void vm_error_data( int code, const DATAITEM *item )
 {
-    vm_err_code = code;
-    vm_err_stmt_override = 0xFFFFFFFFUL;
-    vm_err_data = item;
-    rt_longjmp( &vm_jmp, 1 );
+    vm_raise( code, 0xFFFFFFFFUL, item );
 }
 
 /* ------------------------------------------------------------------ */
 /* frames                                                              */
 /* ------------------------------------------------------------------ */
 
-static void release_slots( uint8_t *base, const unsigned int *strs, unsigned int nstrs, const unsigned int *arrs, unsigned int narrs )
+/* an area of variables given up: what files and VARPTR knew of it
+   forgotten, its strings and arrays let go of */
+static void forget_area( uint8_t *base, unsigned int size, const unsigned int *strs, unsigned int nstrs,
+                         const unsigned int *arrs, unsigned int narrs )
 {
     unsigned int i;
 
+    file_forget_vars( base, base + size );
+    mem_forget( base, base + size );
     for ( i = 0; i < nstrs; i++ ) {
         STR **slot = (STR **)(base + strs[i]);
         qs_release( *slot );
@@ -127,9 +139,7 @@ static void frame_pop( void )
     FRAME *frame = &vm.frames[--vm.nframes];
     PROC *proc = frame->proc;
 
-    file_forget_vars( frame->mine, frame->mine + frame->mine_size );
-    mem_forget( frame->mine, frame->mine + frame->mine_size );
-    release_slots( frame->mine, proc->rel_str, proc->nrel_str, proc->rel_arr, proc->nrel_arr );
+    forget_area( frame->mine, frame->mine_size, proc->rel_str, proc->nrel_str, proc->rel_arr, proc->nrel_arr );
     vm.ftop -= frame->mine_size;
     vm.fdata = frame->fdata;
     vm.sdata = frame->sdata;
@@ -254,18 +264,15 @@ static void free_data( void )
     int i;
 
     if ( vm.gdata != NULL ) {
-        file_forget_vars( vm.gdata, vm.gdata + vm.gcap );
-        mem_forget( vm.gdata, vm.gdata + vm.gcap );
-        release_slots( vm.gdata, prog->grel_str, prog->ngrel_str, prog->grel_arr, prog->ngrel_arr );
+        forget_area( vm.gdata, vm.gcap, prog->grel_str, prog->ngrel_str, prog->grel_arr, prog->ngrel_arr );
         xfree( vm.gdata );
         vm.gdata = NULL;
     }
     for ( i = 0; i < prog->nprocs; i++ ) {
         PROC *proc = &prog->procs[i];
         if ( proc->static_data != NULL ) {
-            file_forget_vars( proc->static_data, proc->static_data + proc->static_size );
-            mem_forget( proc->static_data, proc->static_data + proc->static_size );
-            release_slots( proc->static_data, proc->srel_str, proc->nsrel_str, proc->srel_arr, proc->nsrel_arr );
+            forget_area( proc->static_data, proc->static_size, proc->srel_str, proc->nsrel_str,
+                         proc->srel_arr, proc->nsrel_arr );
             xfree( proc->static_data );
             proc->static_data = NULL;
         }
@@ -432,19 +439,28 @@ int vm_begin( PROGRAM *prog )
     return 1;
 }
 
-void vm_end( void )
+/* the strings on the stack from "from" up let go of (their tags
+   cleared), and the stack cut back to "from" */
+static void release_cells( CELL *from )
 {
     CELL *cell;
 
+    for ( cell = from; cell < vm.sp; cell++ ) {
+        if ( vm.stag[cell - vm.stack] ) {
+            qs_release( cell->str );
+            vm.stag[cell - vm.stack] = 0;
+        }
+    }
+    vm.sp = from;
+}
+
+void vm_end( void )
+{
     if ( vm.prog == NULL ) {
         return;
     }
     if ( vm.stack != NULL ) {
-        for ( cell = vm.stack; cell < vm.sp; cell++ ) {
-            if ( vm.stag[cell - vm.stack] ) {
-                qs_release( cell->str );
-            }
-        }
+        release_cells( vm.stack );
     }
     frames_unwind( 0 );
     arr_unpark();
@@ -470,20 +486,12 @@ void vm_end( void )
 /* CLEAR: every variable back to nothing, files closed */
 void rtf_CLEAR( void )
 {
-    CELL *cell;
-
     /* QBasic: Illegal function call in a SUB or FUNCTION (the frames
        below would be left running on freed variables) */
     if ( vm.nframes > 0 ) {
         vm_error( E_ILLEGAL_CALL );
     }
-    for ( cell = vm.stack; cell < vm.sp; cell++ ) {
-        if ( vm.stag[cell - vm.stack] ) {
-            qs_release( cell->str );
-            vm.stag[cell - vm.stack] = 0;
-        }
-    }
-    vm.sp = vm.stack;
+    release_cells( vm.stack );
     vm.stmt_sp = vm.stack;
     vm.ngosub = 0;
     vm.on_error = NULL;
@@ -875,6 +883,8 @@ static int run_loop( void )
             sp -= 2;
             break;
         }
+        /* qs_pad's job, written out: a call to qs_pad here makes the
+           compiler lay out this whole loop some 500 bytes bigger */
         case OP_STFS: {
             unsigned int len = FETCH16(), have;
             STR *s = sp[-1].str;
@@ -1541,13 +1551,8 @@ static int run_loop( void )
             vm.in_handler = 0;
             vm.err = 0;
             /* the strings the statements left pending go too */
-            for ( sp = vm.stack; sp < vm.sp; sp++ ) {
-                if ( vm.stag[sp - vm.stack] ) {
-                    qs_release( sp->str );
-                    vm.stag[sp - vm.stack] = 0;
-                }
-            }
-            sp = vm.sp = vm.stack;
+            release_cells( vm.stack );
+            sp = vm.stack;
             break;
         case OP_NOP:
             break;
@@ -1572,18 +1577,12 @@ static int run_loop( void )
 /* the strings the failed statement had on the stack, let go of */
 static void drop_statement_cells( void )
 {
-    CELL *cell, *from = vm.stmt_sp;
+    CELL *from = vm.stmt_sp;
 
     if ( from < vm.stack || from > vm.sp ) {
         from = vm.stack;
     }
-    for ( cell = from; cell < vm.sp; cell++ ) {
-        if ( vm.stag[cell - vm.stack] ) {
-            qs_release( cell->str );
-            vm.stag[cell - vm.stack] = 0;
-        }
-    }
-    vm.sp = from;
+    release_cells( from );
 }
 
 int vm_go( int how )
@@ -1649,7 +1648,7 @@ int vm_go( int how )
 int vm_immediate( unsigned int entry, unsigned int new_arrays )
 {
     uint8_t *pc = vm.pc, *on_error = vm.on_error, *fdata = vm.fdata, *sdata = vm.sdata, *goes_on;
-    CELL *sp = vm.sp, *stmt_sp = vm.stmt_sp, *cell;
+    CELL *sp = vm.sp, *stmt_sp = vm.stmt_sp;
     unsigned int stmt = vm.stmt, nframes = vm.nframes, ngosub = vm.ngosub;
     int skip_stop = vm.skip_stop, in_handler = vm.in_handler, err = vm.err, in_event = vm.in_event;
     int32_t erl = vm.erl;
@@ -1677,13 +1676,7 @@ int vm_immediate( unsigned int entry, unsigned int new_arrays )
     }
     goes_on = vm.pc;
     frames_unwind( nframes );
-    for ( cell = sp; cell < vm.sp; cell++ ) {
-        if ( vm.stag[cell - vm.stack] ) {
-            qs_release( cell->str );
-            vm.stag[cell - vm.stack] = 0;
-        }
-    }
-    vm.sp = sp;
+    release_cells( sp );
     vm.stmt_sp = stmt_sp;
     vm.fdata = fdata;
     vm.sdata = sdata;
@@ -1714,15 +1707,7 @@ int vm_immediate( unsigned int entry, unsigned int new_arrays )
    Immediate window can still read them */
 void vm_finish( void )
 {
-    CELL *cell;
-
-    for ( cell = vm.stack; cell < vm.sp; cell++ ) {
-        if ( vm.stag[cell - vm.stack] ) {
-            qs_release( cell->str );
-            vm.stag[cell - vm.stack] = 0;
-        }
-    }
-    vm.sp = vm.stack;
+    release_cells( vm.stack );
     vm.stmt_sp = vm.stack;
     frames_unwind( 0 );
     arr_unpark();
@@ -1740,10 +1725,7 @@ void vm_finish( void )
 /* Ctrl+Break, found by whoever reads the keys */
 void vm_break( void )
 {
-    vm_err_code = ERR_BREAK;
-    vm_err_stmt_override = 0xFFFFFFFFUL;
-    vm_err_data = NULL;
-    rt_longjmp( &vm_jmp, 1 );
+    vm_raise( ERR_BREAK, 0xFFFFFFFFUL, NULL );
 }
 
 void vm_poll_now( void )

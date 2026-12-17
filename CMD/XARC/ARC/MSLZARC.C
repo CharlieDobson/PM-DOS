@@ -15,12 +15,12 @@
 #include <string.h>
 #include <ctype.h>
 #include <time.h>
-#include <direct.h>      /* _mkdir */
 #include <sys/types.h>
 #include <sys/stat.h>
 
 #include "mslzarc.h"
 #include "mszipdec.h"
+#include "huffmsb.h"
 #include "platform.h"   /* SetFileDosMTime */
 
 #define ML_SZDD       1         /* "SZDD": COMPRESS -r                    */
@@ -87,17 +87,22 @@ typedef struct {
     int      rc;
 } MlOut;
 
-typedef struct {
-    uint16_t count[17];
-    uint16_t symbol[256];
-} MlHuff;
+/* Method 3's five trees keep their symbols and tables end to end, each
+ * table as wide as its tree wants: the 16- and 32-symbol length trees 6
+ * and 5 bits, the 64 offset codes and the 256 literals 8.  (Together no
+ * bigger than the trees were before tables: the Memory line of Archive
+ * Info stays what it was.) */
+#define ML_SYMS   ( 16 + 16 + 32 + 64 + 256 )
+#define ML_FASTS  ( 64 + 64 + 32 + 256 + 256 )
 
 /* Everything one decode needs, on the heap: the DOS build's stack is small. */
 typedef struct {
-    MlIn    in;
-    MlOut   out;
-    uint8_t window[ML_WINDOW];
-    MlHuff  trees[5];
+    MlIn     in;
+    MlOut    out;
+    uint8_t  window[ML_WINDOW];
+    HmTree   trees[5];          /* method 3's, and their tables       */
+    uint16_t sym[ML_SYMS];
+    uint16_t fast[ML_FASTS];
 } MlWork;
 
 /* The next 4 KB of the data into in->buf once what it holds is used up.  0
@@ -263,10 +268,9 @@ typedef struct {
     int      fake;              /* zero bytes supplied past the end        */
 } MlBits;
 
-static uint32_t MlGetBits( MlBits *br, int n )      /* 1 <= n <= 16 */
+/* At least n bits in the buffer (n <= 24): zeros past the end of the data. */
+static void MlNeed( MlBits *br, int n )
 {
-    uint32_t val;
-
     while ( br->cnt < n )
     {
         int byte = MlGet( br->in );
@@ -279,6 +283,13 @@ static uint32_t MlGetBits( MlBits *br, int n )      /* 1 <= n <= 16 */
         br->buf |= (uint32_t)byte << ( 24 - br->cnt );
         br->cnt += 8;
     }
+}
+
+static uint32_t MlGetBits( MlBits *br, int n )      /* 1 <= n <= 16 */
+{
+    uint32_t val;
+
+    MlNeed( br, n );
     val = br->buf >> ( 32 - n );
     br->buf <<= n;
     br->cnt -= n;
@@ -291,48 +302,26 @@ static int MlBitsEnded( const MlBits *br )
     return br->fake * 8 > br->cnt;
 }
 
-static int MlBuild( MlHuff *tree, const uint8_t *lens, int n )
+/* One symbol through the tree's table (HUFFMSB.C).  A pattern no code owns
+ * takes 16 bits, as the bit-at-a-time search this replaced took them, so one
+ * read past the end of the data still reads as the end. */
+static int MlDecode( MlBits *br, const HmTree *tree )
 {
-    uint16_t offs[17];
-    int      len, sym, left = 1;
+    unsigned entry;
+    int      len = 16, sym;
 
-    memset( tree->count, 0, sizeof( tree->count ) );
-    for ( sym = 0; sym < n; sym++ )
-        tree->count[lens[sym]]++;
-    tree->count[0] = 0;
-
-    for ( len = 1; len <= 16; len++ )
+    MlNeed( br, 16 );
+    entry = HM_FAST( tree, br->buf );
+    if ( entry )
     {
-        left <<= 1;
-        left -= tree->count[len];
-        if ( left < 0 ) return -1;
+        len = HM_LEN( entry );
+        sym = HM_SYM( entry );
     }
-
-    offs[1] = 0;
-    for ( len = 1; len < 16; len++ )
-        offs[len + 1] = (uint16_t)( offs[len] + tree->count[len] );
-    for ( sym = 0; sym < n; sym++ )
-        if ( lens[sym] ) tree->symbol[offs[lens[sym]]++] = (uint16_t)sym;
-    return 0;
-}
-
-/* Canonical codes a bit at a time - KWAJ files are floppy-sized, and this
- * keeps the decoder a page long. */
-static int MlDecode( MlBits *br, const MlHuff *tree )
-{
-    int len, code = 0, first = 0, index = 0, count;
-
-    for ( len = 1; len <= 16; len++ )
-    {
-        code |= (int)MlGetBits( br, 1 );
-        count = tree->count[len];
-        if ( code - first < count )
-            return tree->symbol[index + code - first];
-        index += count;
-        first  = ( first + count ) << 1;
-        code <<= 1;
-    }
-    return -1;
+    else
+        sym = HmSlow( tree, br->buf, &len );
+    br->buf <<= len;
+    br->cnt -= len;
+    return sym;
 }
 
 /* The four ways a tree's lengths are sent:
@@ -393,10 +382,12 @@ static int MlReadLens( MlBits *br, int type, int n, uint8_t *lens )
 static int MlLzh( MlWork *work )
 {
     static const int counts[5] = { 16, 16, 32, 64, 256 };
-    MlBits   br;
-    uint8_t  lens[256];
-    int      types[6], i, afterRun = 0;
-    uint32_t pos = 0;
+    static const int bits[5]   = { 6, 6, 5, 8, 8 };
+    MlBits    br;
+    uint16_t *sym = work->sym, *fast = work->fast;
+    uint8_t   lens[256];
+    int       types[6], i, afterRun = 0;
+    uint32_t  pos = 0;
 
     br.in   = &work->in;
     br.buf  = 0;
@@ -410,9 +401,16 @@ static int MlLzh( MlWork *work )
     for ( i = 0; i < 6; i++ )
         types[i] = (int)MlGetBits( &br, 4 );
     for ( i = 0; i < 5; i++ )
+    {
+        work->trees[i].symbol   = sym;
+        work->trees[i].fast     = fast;
+        work->trees[i].fastBits = bits[i];
+        sym  += counts[i];
+        fast += 1U << bits[i];
         if ( MlReadLens( &br, types[i], counts[i], lens ) != SZ_OK ||
-             MlBuild( &work->trees[i], lens, counts[i] ) )
+             HmBuild( &work->trees[i], lens, counts[i] ) )
             return SZ_ERR_DATA;
+    }
     if ( MlBitsEnded( &br ) ) return SZ_ERR_DATA;
 
     for ( ;; )
@@ -752,68 +750,17 @@ static int MlKwajFields( MslzArchive *arc, uint32_t flags )
 }
 
 /*---- Paths -----------------------------------------------------------------*/
-/* Create the folders leading to 'path' (not 'path' itself). */
-static void MakeDirs( const char *path )
-{
-    char  buf[SZ_MAX_NAME * 4];
-    char *scan;
-
-    lstrcpyn( buf, path, sizeof( buf ) );
-    scan = buf;
-    if ( scan[0] && scan[1] == ':' ) scan += 2;
-    if ( *scan == '\\' ) scan++;
-    for ( ; *scan; scan++ )
-        if ( *scan == '\\' )
-        {
-            *scan = '\0';
-            _mkdir( buf );
-            *scan = '\\';
-        }
-}
-
-/* destDir\name, the name made safe for the target (see ArcFsName). */
-static void BuildOut( char *dst, int dstSize,
-                      const char *destDir, const char *name )
-{
-    char        fsname[SZ_MAX_NAME];
-    const char *src = fsname;
-    int         len = 0;
-
-    ArcFsName( fsname, sizeof( fsname ), name, 0 );
-    if ( destDir && destDir[0] )
-    {
-        while ( destDir[len] && len < dstSize - 2 )
-        {
-            dst[len] = destDir[len];
-            len++;
-        }
-        /* "C:\" and "C:/" already end in one; doubling it makes a path DOS
-         * reads as a network name (see BuildPath in SZARC.C). */
-        if ( len > 0 && dst[len - 1] != '\\' && dst[len - 1] != '/' )
-            dst[len++] = '\\';
-    }
-    while ( *src && len < dstSize - 1 ) dst[len++] = *src++;
-    dst[len] = '\0';
-}
-
 /* Would writing outPath write over the compressed file itself?  It can: a
  * file packed without -r keeps its own name, so extracting it into its own
  * folder names the file being read - and an overwrite prompt answered "yes"
- * would truncate it before a byte had been decoded.  The compare is written
- * out because the three compilers spell stricmp differently (as VOLIO.C
- * found before this). */
+ * would truncate it before a byte had been decoded. */
 static int MlSameFile( const char *outPath, const char *arcPath )
 {
     char fullOut[SZ_MAX_NAME * 4], fullArc[SZ_MAX_NAME * 4];
-    int  i;
 
     if ( !_fullpath( fullOut, outPath, sizeof( fullOut ) ) ) return 0;
     if ( !_fullpath( fullArc, arcPath, sizeof( fullArc ) ) ) return 0;
-    for ( i = 0; fullOut[i] || fullArc[i]; i++ )
-        if ( toupper( (unsigned char)fullOut[i] ) !=
-             toupper( (unsigned char)fullArc[i] ) )
-            return 0;
-    return 1;
+    return ArcNameCmp( fullOut, fullArc, -1, 0 ) == 0;
 }
 
 /*---- Public ----------------------------------------------------------------*/
@@ -967,12 +914,12 @@ static int MslzExtractOne( MslzArchive *arc, const char *destDir )
     /* destDir == NULL means "test only": decode, write nothing. */
     if ( destDir )
     {
-        BuildOut( outPath, sizeof( outPath ), destDir, arc->entry.name );
+        ArcBuildOut( outPath, sizeof( outPath ), destDir, arc->entry.name, 0 );
         if ( ArcNameVerdict() == ARC_NAME_ABORT ) return SZ_ERR_CANCEL;
         if ( ArcNameVerdict() == ARC_NAME_SKIP )  return SZ_OK;
         if ( MlSameFile( outPath, arc->path ) )     return SZ_ERR_WRITE;
         if ( !ArcWantWrite( outPath ) )           return SZ_OK;
-        MakeDirs( outPath );
+        ArcMakeDirs( outPath, 0 );
         outFp = fopen( outPath, "wb" );
         if ( !outFp ) return SZ_ERR_WRITE;
     }

@@ -80,6 +80,7 @@
 
 int   key_get( void );
 int   key_get_timed( int hundredths );  /* K_TICK when nothing came */
+int   key_next( int hundredths, void (*dump)( void ) );    /* test mode: K_EOF, K_DUMP handled */
 unsigned int key_count( void );     /* the keys asked for so far */
 int   key_shift( void );
 int   key_alt_letter( int key );    /* 'A'..'Z', '0'..'9', or 0 */
@@ -334,6 +335,7 @@ int   dlg_welcome( void );          /* 1 = Enter, for the Survival Guide */
 extern char help_path[PATH_MAX];
 
 /* IDE_HELP.C */
+int   help_find_file( const char *name, int help_first, int (*accept)( const char *path ), char *out );
 void  help_init( void );
 void  help_topic( const char *name );       /* the help window, on a topic */
 int   help_has( const char *name );   /* a topic of that name? */

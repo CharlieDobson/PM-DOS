@@ -422,8 +422,8 @@ static int ask_password( int retry )
     return 1;
 }
 
-/* do { rc = ArcSomething(...); } while ( password_retry( rc ) ); */
-static int password_retry( int rc )
+/* do { rc = ArcSomething( arc, ... ); } while ( password_retry( arc, rc ) ); */
+static int password_retry( ArcFile *arc, int rc )
 {
     if ( rc != SZ_ERR_PASSWORD && rc != SZ_ERR_BADPASS ) {
         return 0;
@@ -431,7 +431,7 @@ static int password_retry( int rc )
     if ( !ask_password( rc == SZ_ERR_BADPASS ) ) {
         return 0;
     }
-    ArcSetPassword( g_arc, g_password );
+    ArcSetPassword( arc, g_password );
     return 1;
 }
 
@@ -443,6 +443,45 @@ static int disk_retry( int failed )
     }
     crit_clear();
     return 1;
+}
+
+/* "path" opened under the wait box, again while the disk failed and the
+   answer was Retry, and with the password asked for while one is needed.
+   Cancel to the disk question leaves the error with crit_hit() set, Cancel
+   to the password question SZ_ERR_PASSWORD or SZ_ERR_BADPASS; each caller
+   says what follows (open_cancelled). */
+static int open_asking( const char *path, ArcFile **out )
+{
+    int rc, with_pw = 0;
+
+    for ( ;; ) {
+        do {
+            wait_open( "Opening, please wait..." );
+            rc = with_pw ? ArcOpenPw( path, g_password, out ) : ArcOpen( path, out );
+            wait_close();
+        } while ( disk_retry( rc != SZ_OK ) );
+        if ( (rc != SZ_ERR_PASSWORD && rc != SZ_ERR_BADPASS) || !ask_password( rc == SZ_ERR_BADPASS ) ) {
+            return rc;
+        }
+        with_pw = 1;
+    }
+}
+
+/* Cancel to the password question, wherever it was asked */
+static const char pw_cancelled[] = "Cancelled without the password.";
+
+/* 1 when a failed open_asking ended in Cancel: to the disk question, which
+   was said already, or to the password question, said here */
+static int open_cancelled( const char *title, int rc )
+{
+    if ( crit_hit() ) {
+        return 1;
+    }
+    if ( rc == SZ_ERR_PASSWORD || rc == SZ_ERR_BADPASS ) {
+        msg( title, pw_cancelled );
+        return 1;
+    }
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -600,9 +639,26 @@ static int tui_del_progress( void *user, int idx, int total, const char *name,
     return prog_update( line, done_kb, total_kb );
 }
 
-static const char *mem_hint( int rc )
+/* a result other than SZ_OK in a box: memory, a method this build lacks,
+   Cancel ("cancelled", if the caller has words for it), Cancel to the
+   password question, or "failed" with the reason under it */
+static void report_rc( const char *title, int rc, ArcFile *arc, const char *cancelled,
+                       const char *failed )
 {
-    return rc == SZ_ERR_MEMORY ? ArcMemFailHint() : ArcNoRamHint();
+    char text[192];
+
+    if ( rc == SZ_ERR_NORAM || rc == SZ_ERR_MEMORY ) {
+        msg( title, mem_hint( rc ) );
+    } else if ( rc == SZ_ERR_UNSUPPORTED ) {
+        msg( title, ArcUnsupportedHint( arc ) );
+    } else if ( rc == SZ_ERR_PASSWORD || rc == SZ_ERR_BADPASS ) {
+        msg( title, pw_cancelled );     /* asked, and Cancel was the answer */
+    } else if ( rc == SZ_ERR_CANCEL && cancelled ) {
+        msg( title, cancelled );
+    } else {
+        sprintf( text, "%s:\n%s", failed, ArcErrorText( rc ) );
+        msg( title, text );
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -622,38 +678,19 @@ static void open_path( const char *path )
     }
     g_password[0] = 0;              /* a different archive: forget the last one */
     crit_clear();
-    do {
-        wait_open( "Opening, please wait..." );
-        rc = ArcOpen( path, &g_arc );
-        wait_close();
-    } while ( disk_retry( rc != SZ_OK ) );
     /* an archive whose directory is encrypted cannot be listed without
        the password, so this is asked before there is an archive */
-    while ( rc == SZ_ERR_PASSWORD || rc == SZ_ERR_BADPASS ) {
-        if ( !ask_password( rc == SZ_ERR_BADPASS ) ) {
-            break;
-        }
-        wait_open( "Opening, please wait..." );
-        rc = ArcOpenPw( path, g_password, &g_arc );
-        wait_close();
-    }
+    rc = open_asking( path, &g_arc );
     if ( rc != SZ_OK ) {
         g_arc = NULL;
-        if ( crit_hit() ) {
-            /* the disk, and it has been said: Cancel was the answer */
-        } else if ( rc == SZ_ERR_NORAM || rc == SZ_ERR_MEMORY ) {
-            msg( "Open", mem_hint( rc ) );
-        } else if ( rc == SZ_ERR_UNSUPPORTED ) {
-            msg( "Open", ArcUnsupportedHint( NULL ) );
+        if ( open_cancelled( "Open", rc ) ) {
+            /* said, if there was anything to say */
         } else if ( rc == SZ_ERR_SIG ) {
             shorten_tail( shown, 40, base_name( path ) );
             sprintf( text, "%s is not an archive or image file.", shown );
             msg( "Open", text );
-        } else if ( rc == SZ_ERR_PASSWORD || rc == SZ_ERR_BADPASS ) {
-            msg( "Open", "This archive is encrypted and was not opened." );
         } else {
-            sprintf( text, "Cannot open archive:\n%s", ArcErrorText( rc ) );
-            msg( "Open", text );
+            report_rc( "Open", rc, NULL, NULL, "Cannot open archive" );
         }
         refresh_list();
         return;
@@ -702,6 +739,22 @@ static void default_dest( char *dst, int size )
     }
 }
 
+/* "arc" extracted into g_dest - all of it, or the entries "items" lists -
+   under the progress box, asking again for a password or a disk */
+static int extract_asking( ArcFile *arc, const int *items, int count )
+{
+    int rc;
+
+    prog_open( "Extracting" );
+    crit_clear();
+    do {
+        rc = items ? ArcExtractItems( arc, items, count, g_dest, tui_progress, NULL )
+                   : ArcExtractAll( arc, g_dest, tui_progress, NULL );
+    } while ( password_retry( arc, rc ) || disk_retry( rc != SZ_OK && rc != SZ_ERR_CANCEL ) );
+    prog_close();
+    return rc;
+}
+
 /* the extraction into g_dest, and the word about how it went */
 static int run_extract( const int *items, int count )
 {
@@ -709,13 +762,7 @@ static int run_extract( const int *items, int count )
     int rc;
 
     g_ask_names_off = 0;
-    prog_open( "Extracting" );
-    crit_clear();
-    do {
-        rc = items ? ArcExtractItems( g_arc, items, count, g_dest, tui_progress, NULL )
-                   : ArcExtractAll( g_arc, g_dest, tui_progress, NULL );
-    } while ( password_retry( rc ) || disk_retry( rc != SZ_OK && rc != SZ_ERR_CANCEL ) );
-    prog_close();
+    rc = extract_asking( g_arc, items, count );
     repaint();
     if ( rc != SZ_OK && crit_hit() ) {
         rc = SZ_ERR_CANCEL;         /* the disk was asked about already */
@@ -727,15 +774,8 @@ static int run_extract( const int *items, int count )
             strcpy( text, "Done.  All entries extracted." );
         }
         msg( "Extract", text );
-    } else if ( rc == SZ_ERR_CANCEL ) {
-        msg( "Extract", "Extraction cancelled." );
-    } else if ( rc == SZ_ERR_UNSUPPORTED ) {
-        msg( "Extract", ArcUnsupportedHint( g_arc ) );
-    } else if ( rc == SZ_ERR_NORAM || rc == SZ_ERR_MEMORY ) {
-        msg( "Extract", mem_hint( rc ) );
     } else {
-        sprintf( text, "Extraction failed:\n%s", ArcErrorText( rc ) );
-        msg( "Extract", text );
+        report_rc( "Extract", rc, g_arc, "Extraction cancelled.", "Extraction failed" );
     }
     return rc;
 }
@@ -824,6 +864,21 @@ static int *collect_disk_rows( int *count, int files_only )
     return rows;
 }
 
+/* the disk view's Extract stops at Cancel to the disk question or the
+   password question as at Cancel to the progress box; *pw_cancel says it
+   was the password */
+static int efd_cancel( int rc, int *pw_cancel )
+{
+    if ( rc == SZ_ERR_PASSWORD || rc == SZ_ERR_BADPASS ) {
+        *pw_cancel = 1;
+        return SZ_ERR_CANCEL;
+    }
+    if ( rc != SZ_OK && crit_hit() ) {
+        return SZ_ERR_CANCEL;           /* the disk was asked about already */
+    }
+    return rc;
+}
+
 /* F5 on the disk: the highlighted or marked archive files, whole, into
    one folder asked for once; one that turns out not to be an archive is
    counted and named at the end rather than stopping the rest */
@@ -831,7 +886,7 @@ static void extract_from_disk( void )
 {
     char prompt[96], shown[48], first_bad[SZ_MAX_NAME], start[SZ_MAX_NAME * 2];
     char full[SZ_MAX_NAME], text[1024];
-    int n = 0, at, done = 0, not_arc = 0, failed = 0, rc = SZ_OK, last_err = SZ_OK;
+    int n = 0, at, done = 0, not_arc = 0, failed = 0, rc = SZ_OK, last_err = SZ_OK, pw_cancel = 0;
     int *rows = collect_disk_rows( &n, 1 );
     ArcFile *one;
 
@@ -861,20 +916,7 @@ static void extract_from_disk( void )
         dirscan_full( &g_dir, rows[at], full, sizeof( full ) );
         g_password[0] = 0;
         crit_clear();
-        do {
-            wait_open( "Opening, please wait..." );
-            rc = ArcOpen( full, &one );
-            wait_close();
-        } while ( disk_retry( rc != SZ_OK ) );
-        while ( rc == SZ_ERR_PASSWORD || rc == SZ_ERR_BADPASS ) {
-            if ( !ask_password( rc == SZ_ERR_BADPASS ) ) {
-                rc = SZ_ERR_CANCEL;
-                break;
-            }
-            wait_open( "Opening, please wait..." );
-            rc = ArcOpenPw( full, g_password, &one );
-            wait_close();
-        }
+        rc = efd_cancel( open_asking( full, &one ), &pw_cancel );
         if ( rc != SZ_OK ) {
             if ( rc == SZ_ERR_CANCEL ) {
                 break;
@@ -891,24 +933,7 @@ static void extract_from_disk( void )
             rc = SZ_OK;
             continue;
         }
-        prog_open( "Extracting" );
-        crit_clear();
-        for ( ;; ) {
-            rc = ArcExtractAll( one, g_dest, tui_progress, NULL );
-            if ( rc == SZ_ERR_PASSWORD || rc == SZ_ERR_BADPASS ) {
-                if ( !ask_password( rc == SZ_ERR_BADPASS ) ) {
-                    rc = SZ_ERR_CANCEL;
-                    break;
-                }
-                ArcSetPassword( one, g_password );
-                continue;
-            }
-            if ( disk_retry( rc != SZ_OK && rc != SZ_ERR_CANCEL ) ) {
-                continue;
-            }
-            break;
-        }
-        prog_close();
+        rc = efd_cancel( extract_asking( one, NULL, 0 ), &pw_cancel );
         ArcClose( one );
         if ( rc == SZ_OK ) {
             done++;
@@ -924,18 +949,16 @@ static void extract_from_disk( void )
     g_password[0] = 0;
     refresh_list();                 /* the destination may be the folder on show */
     if ( rc == SZ_ERR_CANCEL ) {
-        sprintf( text, "Extraction cancelled.  %d of %d archive%s done.", done, n, n == 1 ? "" : "s" );
+        sprintf( text, "%s  %d of %d archive%s done.", pw_cancel ? pw_cancelled : "Extraction cancelled.",
+                 done, n, n == 1 ? "" : "s" );
     } else if ( n == 1 && done == 1 ) {
         strcpy( text, "Done.  All entries extracted." );
     } else if ( n == 1 && not_arc ) {
         shorten_tail( shown, 40, first_bad );
         sprintf( text, "%s is not an archive or image file.", shown );
-    } else if ( n == 1 && last_err == SZ_ERR_UNSUPPORTED ) {
-        strcpy( text, ArcUnsupportedHint( NULL ) );
-    } else if ( n == 1 && (last_err == SZ_ERR_NORAM || last_err == SZ_ERR_MEMORY) ) {
-        strcpy( text, mem_hint( last_err ) );
     } else if ( n == 1 ) {
-        sprintf( text, "Extraction failed:\n%s", ArcErrorText( last_err ) );
+        report_rc( "Extract", last_err, NULL, NULL, "Extraction failed" );
+        return;
     } else {
         sprintf( text, "Done.  %d of %d archives extracted.", done, n );
         if ( not_arc ) {
@@ -1050,7 +1073,7 @@ static void compress_report( ArcCompJob *job, const char *archive, int rc )
     if ( rc == SZ_OK ) {
         in = ArcCompInBytes( job );
         out = ArcCompOutBytes( job );
-        pct = in > 0 ? (in > 0x01000000UL ? out / (in / 100) : out * 100 / in) : 100;
+        pct = comp_percent( in, out );
         skipped = ArcCompSkipped( job );
         sprintf( text, "Done.  %s holds %d file%s.\n\n%s bytes uncompressed\n"
                        "%s bytes compressed (%lu%%).",
@@ -1314,8 +1337,7 @@ static void delete_report( int rc )
     } else if ( rc == SZ_ERR_NORAM || rc == SZ_ERR_MEMORY ) {
         msg( "Delete", mem_hint( rc ) );
     } else if ( rc == SZ_ERR_WRITE ) {
-        msg( "Delete", "The archive could not be written.  It may be read-only, open in "
-                       "another program, or on a full disk." );
+        msg( "Delete", not_written );
     } else {
         msg( "Delete", ArcErrorText( rc ) );
     }
@@ -1482,13 +1504,42 @@ static int extract_one_to( int index, const char *dir, char *out_name, int out_s
     g_ask_names_off = 1;
     do {
         rc = ArcExtractItems( g_arc, &one, 1, dir, tui_progress, NULL );
-    } while ( password_retry( rc ) );
+    } while ( password_retry( g_arc, rc ) );
     if ( rc == SZ_OK ) {
         ArcFsName( out_name, out_size, stored ? stored : "", ArcEntryIsDir( g_arc, index ) );
     }
     g_ask_names_off = saved_ask;
     ArcSetFlattenPaths( saved_flat );
     return rc;
+}
+
+/* Entry "index" unpacked for a look into the folder "leaf" in TEMP, under
+   the progress box "box": 1 with the folder in "dir" and the file's name
+   in "name" (SZ_MAX_NAME each).  0 when it was not, the folder gone and
+   why said in a box titled "title", "failed" heading the reason. */
+static int unpack_to_temp( int index, const char *leaf, const char *title, const char *box,
+                           const char *failed, char *dir, char *name )
+{
+    char root[SZ_MAX_NAME];
+    int rc;
+
+    temp_root( root, sizeof( root ) );
+    if ( strlen( root ) + strlen( leaf ) + 2 > SZ_MAX_NAME ) {
+        msg( title, "The TEMP folder's path is too long." );
+        return 0;
+    }
+    sprintf( dir, "%s\\%s", root, leaf );
+    _mkdir( dir );                          /* already there is not an error */
+    prog_open( box );
+    rc = extract_one_to( index, dir, name, SZ_MAX_NAME );
+    prog_close();
+    repaint();
+    if ( rc != SZ_OK ) {
+        _rmdir( dir );
+        report_rc( title, rc, g_arc, "Cancelled.", failed );
+        return 0;
+    }
+    return 1;
 }
 
 static void nest_drop_temp( NEST *level )
@@ -1537,7 +1588,7 @@ static void nest_unwind_all( void )
 
 static void browse_into( int index )
 {
-    char root[SZ_MAX_NAME], dir[SZ_MAX_NAME], name[SZ_MAX_NAME], full[SZ_MAX_NAME * 2];
+    char dir[SZ_MAX_NAME], name[SZ_MAX_NAME], full[SZ_MAX_NAME * 2], leaf[16];
     char outer_pw[AC_MAX_PW + 1], text[40 + 64 + 160], shown[48];
     ArcFile *child = NULL;
     NEST *level;
@@ -1558,29 +1609,9 @@ static void browse_into( int index )
                        "further." );
         return;
     }
-    temp_root( root, sizeof( root ) );
-    if ( strlen( root ) + 12 > sizeof( dir ) ) {
-        msg( "Browse", "The TEMP folder's path is too long." );
-        return;
-    }
-    sprintf( dir, "%s\\XARCN%d.TMP", root, g_nest_depth );
-    _mkdir( dir );                          /* already there is not an error */
-    prog_open( "Opening" );
-    rc = extract_one_to( index, dir, name, sizeof( name ) );
-    prog_close();
-    repaint();
-    if ( rc != SZ_OK ) {
-        _rmdir( dir );
-        if ( rc == SZ_ERR_NORAM || rc == SZ_ERR_MEMORY ) {
-            msg( "Browse", mem_hint( rc ) );
-        } else if ( rc == SZ_ERR_UNSUPPORTED ) {
-            msg( "Browse", ArcUnsupportedHint( g_arc ) );
-        } else if ( rc == SZ_ERR_CANCEL ) {
-            msg( "Browse", "Cancelled." );
-        } else {
-            sprintf( text, "Cannot unpack that entry to look inside it:\n%s", ArcErrorText( rc ) );
-            msg( "Browse", text );
-        }
+    sprintf( leaf, "XARCN%d.TMP", g_nest_depth );
+    if ( !unpack_to_temp( index, leaf, "Browse", "Opening",
+                          "Cannot unpack that entry to look inside it", dir, name ) ) {
         return;
     }
     sprintf( full, "%s\\%s", dir, name );
@@ -1592,29 +1623,19 @@ static void browse_into( int index )
     }
     /* the outer archive's password as it now stands, for the way back */
     strcpy( outer_pw, g_password );
-    wait_open( "Opening, please wait..." );
-    rc = ArcOpen( full, &child );
-    wait_close();
+    /* an archive inside may have a password of its own, and the disk TEMP
+       is on can fail as any other */
+    crit_clear();
+    rc = open_asking( full, &child );
     repaint();
-    /* an archive inside may have a password of its own */
-    while ( rc == SZ_ERR_PASSWORD || rc == SZ_ERR_BADPASS ) {
-        char inner[AC_MAX_PW + 1];
-
-        if ( !ask_password( rc == SZ_ERR_BADPASS ) ) {
-            break;
-        }
-        strcpy( inner, g_password );
-        wait_open( "Opening, please wait..." );
-        rc = ArcOpenPw( full, inner, &child );
-        wait_close();
-        repaint();
-    }
     if ( rc != SZ_OK ) {
         remove( full );
         _rmdir( dir );
-        shorten_tail( shown, 40, ArcEntryName( g_arc, index ) );
-        sprintf( text, "'%s' is not an archive this program can open.\n%s", shown, ArcErrorText( rc ) );
-        msg( "Browse", text );
+        if ( !open_cancelled( "Browse", rc ) ) {
+            shorten_tail( shown, 40, ArcEntryName( g_arc, index ) );
+            sprintf( text, "'%s' is not an archive this program can open.\n%s", shown, ArcErrorText( rc ) );
+            msg( "Browse", text );
+        }
         return;
     }
     level = &g_nest[g_nest_depth++];
@@ -1675,8 +1696,7 @@ static void view_disk_file( const char *path, const char *shown )
 /* unpacked to TEMP, shown, and deleted again */
 static void view_entry( int index )
 {
-    char root[SZ_MAX_NAME], dir[SZ_MAX_NAME], name[SZ_MAX_NAME], full[SZ_MAX_NAME * 2], text[192];
-    int rc;
+    char dir[SZ_MAX_NAME], name[SZ_MAX_NAME], full[SZ_MAX_NAME * 2];
 
     if ( g_arc == NULL || index < 0 || index >= ArcNumEntries( g_arc ) ) {
         return;
@@ -1685,29 +1705,8 @@ static void view_entry( int index )
         msg( "View", "That entry is a folder, not a file." );
         return;
     }
-    temp_root( root, sizeof( root ) );
-    if ( strlen( root ) + 11 > sizeof( dir ) ) {
-        msg( "View", "The TEMP folder's path is too long." );
-        return;
-    }
-    sprintf( dir, "%s\\XARCV.TMP", root );
-    _mkdir( dir );
-    prog_open( "Reading" );
-    rc = extract_one_to( index, dir, name, sizeof( name ) );
-    prog_close();
-    repaint();
-    if ( rc != SZ_OK ) {
-        _rmdir( dir );
-        if ( rc == SZ_ERR_NORAM || rc == SZ_ERR_MEMORY ) {
-            msg( "View", mem_hint( rc ) );
-        } else if ( rc == SZ_ERR_UNSUPPORTED ) {
-            msg( "View", ArcUnsupportedHint( g_arc ) );
-        } else if ( rc == SZ_ERR_CANCEL ) {
-            msg( "View", "Cancelled." );
-        } else {
-            sprintf( text, "Could not read that entry:\n%s", ArcErrorText( rc ) );
-            msg( "View", text );
-        }
+    if ( !unpack_to_temp( index, "XARCV.TMP", "View", "Reading", "Could not read that entry",
+                          dir, name ) ) {
         return;
     }
     sprintf( full, "%s\\%s", dir, name );
@@ -1950,7 +1949,6 @@ static void act_toggle_ask_names( int arg )
 
 static void act_test( int arg )
 {
-    char text[192];
     int rc;
 
     (void)arg;
@@ -1961,20 +1959,13 @@ static void act_test( int arg )
     prog_open( "Testing" );
     do {
         rc = ArcTestAll( g_arc, tui_progress, NULL );
-    } while ( password_retry( rc ) );
+    } while ( password_retry( g_arc, rc ) );
     prog_close();
     repaint();
     if ( rc == SZ_OK ) {
         msg( "Test", test_passed_text( g_arc ) );
-    } else if ( rc == SZ_ERR_CANCEL ) {
-        msg( "Test", "Test cancelled." );
-    } else if ( rc == SZ_ERR_UNSUPPORTED ) {
-        msg( "Test", ArcUnsupportedHint( g_arc ) );
-    } else if ( rc == SZ_ERR_NORAM || rc == SZ_ERR_MEMORY ) {
-        msg( "Test", mem_hint( rc ) );
     } else {
-        sprintf( text, "Integrity test FAILED:\n%s", ArcErrorText( rc ) );
-        msg( "Test", text );
+        report_rc( "Test", rc, g_arc, "Test cancelled.", "Integrity test FAILED" );
     }
 }
 
