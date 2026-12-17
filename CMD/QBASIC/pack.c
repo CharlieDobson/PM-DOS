@@ -365,6 +365,37 @@ static void *get_room( INBUF *in, unsigned int count, unsigned int size, int *no
     return mem;
 }
 
+/* the bytes the texts of "count" DATA items take, each with a 0 after
+   it, found by reading ahead (each item is a count, its text and four
+   words); 0 and in->bad if they are not all there */
+static unsigned int data_text_size( INBUF *in, unsigned int count )
+{
+    INBUF look = *in;
+    unsigned int i, len, total = 0;
+
+    for ( i = 0; i < count && !look.bad; i++ ) {
+        len = get_count( &look, 1 );
+        if ( len > 0xFFFF ) {
+            look.bad = 1;
+            break;
+        }
+        look.at += len;
+        look.left -= len;
+        if ( look.left < 16 ) {                 /* the four words after the text */
+            look.bad = 1;
+            break;
+        }
+        look.at += 16;
+        look.left -= 16;
+        total += len + 1;
+    }
+    if ( look.bad ) {
+        in->bad = 1;
+        return 0;
+    }
+    return total;
+}
+
 /* a counted string into a buffer of "max" bytes, ended */
 static void get_name( INBUF *in, char *buf, unsigned int max )
 {
@@ -472,8 +503,8 @@ void pack_free( PROGRAM *prog )
         xfree( prog->arrinit[i].bounds );
     }
     xfree( prog->arrinit );
-    for ( i = 0; prog->data != NULL && i < prog->ndata; i++ ) {
-        xfree( prog->data[i].text );
+    if ( prog->data != NULL ) {
+        xfree( prog->data[0].text );            /* every item's text: one block */
     }
     xfree( prog->data );
     xfree( prog->code );
@@ -494,6 +525,7 @@ PROGRAM *pack_read( const uint8_t *blob, unsigned int len, uint32_t *flags, char
     uint32_t total;
     unsigned int i, n, area = 0;
     int k, nomem = 0;
+    char *texts;
 
     total = pack_length( blob, len );
     if ( total == 0 || total > len ) {
@@ -614,19 +646,25 @@ PROGRAM *pack_read( const uint8_t *blob, unsigned int len, uint32_t *flags, char
     }
     prog->ndata = get_count( &in, 20 );
     prog->data = (DATAITEM *)get_room( &in, prog->ndata, sizeof( DATAITEM ), &nomem );
-    for ( i = 0; prog->data != NULL && i < prog->ndata && !in.bad; i++ ) {
+    /* the items' texts in one block, item 0's first: pack_free frees the
+       block through data[0].text */
+    texts = NULL;
+    if ( prog->data != NULL ) {
+        texts = (char *)get_room( &in, data_text_size( &in, prog->ndata ), 1, &nomem );
+        prog->data[0].text = texts;
+    }
+    for ( i = 0; texts != NULL && i < prog->ndata && !in.bad; i++ ) {
         DATAITEM *item = &prog->data[i];
         n = get_count( &in, 1 );
         if ( n > 0xFFFF ) {
             in.bad = 1;
             break;
         }
-        item->text = (char *)get_room( &in, n + 1, 1, &nomem );
-        if ( item->text != NULL ) {
-            mem_cpy( item->text, in.at, n );
-            in.at += n;
-            in.left -= n;
-        }
+        item->text = texts;
+        mem_cpy( texts, in.at, n );
+        texts += n + 1;
+        in.at += n;
+        in.left -= n;
         item->len = (uint16_t)n;
         item->quoted = (uint8_t)get( &in );
         item->in_text = (uint16_t)get( &in );

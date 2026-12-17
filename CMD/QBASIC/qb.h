@@ -100,6 +100,9 @@ typedef struct STR {
 
 STR         *qs_new( unsigned int len );    /* ref 1, the text left to be filled */
 STR         *qs_make( const char *text, unsigned int len );
+void         qs_set( STR **slot, const char *text, unsigned int len );
+void         qs_pad( char *field, unsigned int width, const char *text, unsigned int len );
+void         qs_store( void *var, unsigned int width, const char *text, unsigned int len ); /* width 0: a STRING */
 STR         *qs_cstr( const char *text );
 STR         *qs_perm( const char *text, unsigned int len ); /* a constant */
 STR         *qs_try_make( const char *text, unsigned int len, int *ok ); /* no vm_error */
@@ -473,6 +476,8 @@ int   lex_first_kw( const char *text, unsigned int len, int *sure );  /* the fir
 const char *kw_name( int kw );
 int   kw_lookup( const char *name, unsigned int len );  /* KW_*, or -1 */
 int   lex_suffix_type( int ch );                    /* '%' -> TY_INT ... */
+extern const char lex_too_long[];       /* "Line too long" */
+extern const char lex_bad_lineno[];     /* "Invalid line number" */
 
 /* ------------------------------------------------------------------ */
 /* the program's text                                                  */
@@ -532,12 +537,14 @@ typedef struct {
 extern PROGTEXT ptext;
 
 void  prog_clear( void );
+void  prog_set_path( const char *path );    /* ptext.path, and ptext.name from it */
+int   path_default_ext( char *path, unsigned int max, const char *ext );   /* 0: no room */
 int   prog_load( const char *path );        /* DOS error, -1 no memory */
 extern void (*load_percent)( int percent ); /* the editor's load indicator, or NULL */
 int   load_share( uint32_t done, uint32_t total, int span ); /* done/total of span */
 int   prog_save( const char *path );
 int   prog_find( const char *name );        /* the text of a procedure, or -1 */
-int   prog_add_proc( const char *name, int kind );  /* -> its text, -1 */
+int   prog_add_proc( const char *name, int kind, unsigned int *heading );  /* -> its text, -1 */
 void  prog_delete_proc( int text );
 int   prog_line_proc( const char *text, unsigned int len, char *name, int *kind );
 

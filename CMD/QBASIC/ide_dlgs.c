@@ -434,9 +434,7 @@ static int file_activate( DLG *dlg, int ctl )
         return 0;
     }
     /* a name with no extension is a .BAS file */
-    last = str_rchr( fd->result, '\\' );
-    if ( str_chr( last ? last : fd->result, '.' ) == NULL
-      && !str_catn( fd->result, ".BAS", sizeof( fd->result ) ) ) {
+    if ( !path_default_ext( fd->result, sizeof( fd->result ), ".BAS" ) ) {
         msg_box( "Bad file name", MB_OK, 1 );
         return 0;
     }

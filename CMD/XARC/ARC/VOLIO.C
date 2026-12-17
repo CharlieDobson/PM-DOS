@@ -104,30 +104,6 @@ static void VolFreeArrays( VolFile *v )
     v->len   = NULL;
 }
 
-/* Case-insensitive compares.  Written out rather than using stricmp/strcasecmp
- * because the three compilers this builds under spell that differently. */
-static int VolLowerCh( int c )
-{
-    return ( c >= 'A' && c <= 'Z' ) ? c - 'A' + 'a' : c;
-}
-
-static int VolLowerCmpN( const char *a, const char *b, int n )
-{
-    int i;
-
-    for ( i = 0; i < n; i++ )
-    {
-        int d = VolLowerCh( (unsigned char)a[i] ) - VolLowerCh( (unsigned char)b[i] );
-        if ( d ) return d;
-    }
-    return 0;
-}
-
-static int VolLowerCmp( const char *a, const char *b )
-{
-    return VolLowerCmpN( a, b, (int)strlen( b ) );
-}
-
 static int VolIsAlpha( int c )
 {
     return ( c >= 'a' && c <= 'z' ) || ( c >= 'A' && c <= 'Z' );
@@ -394,7 +370,7 @@ static int VolRarPartField( const char *path, int *widthOut )
     int end, i;
 
     if ( len < 10 ) return -1;
-    if ( VolLowerCmp( path + len - 4, ".rar" ) != 0 ) return -1;
+    if ( ArcNameCmp( path + len - 4, ".rar", 4, 0 ) != 0 ) return -1;
 
     end = len - 4;                       /* just past the digits */
     i   = end;
@@ -402,7 +378,7 @@ static int VolRarPartField( const char *path, int *widthOut )
         i--;
     if ( i == end ) return -1;           /* no digits before .rar */
     if ( i < 5 ) return -1;
-    if ( VolLowerCmpN( path + i - 5, ".part", 5 ) != 0 ) return -1;
+    if ( ArcNameCmp( path + i - 5, ".part", 5, 0 ) != 0 ) return -1;
 
     *widthOut = end - i;
     return i;
@@ -505,7 +481,7 @@ int VolRarNextName( const char *cur, char *buf, int buflen )
     }
 
     /* base.rar -> base.r00 */
-    if ( len >= 4 && VolLowerCmp( cur + len - 4, ".rar" ) == 0 )
+    if ( len >= 4 && ArcNameCmp( cur + len - 4, ".rar", 4, 0 ) == 0 )
     {
         memcpy( buf, cur, (size_t)len );
         buf[len-3] = 'r';

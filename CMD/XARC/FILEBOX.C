@@ -226,7 +226,7 @@ static void tree_name( void *user, int row, char *buf, int buflen )
     (void)user;
     buf[0] = 0;
     if ( row >= 0 && row < fb.tree.count ) {
-        strncpy( buf, fb.tree.nodes[row].name, (size_t)buflen - 1 );
+        strncpy( buf, DT_NAME( &fb.tree, row ), (size_t)buflen - 1 );
         buf[buflen - 1] = 0;
     }
 }

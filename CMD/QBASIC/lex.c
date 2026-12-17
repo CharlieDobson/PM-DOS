@@ -12,6 +12,10 @@
  */
 #include "qb.h"
 
+/* two of the lexer's messages, which the compiler and the editor give too */
+const char lex_too_long[] = "Line too long";
+const char lex_bad_lineno[] = "Invalid line number";
+
 static const char *const kw_text[KW_COUNT] = {
 #define KW( id, text ) text,
 #include "kw.h"
@@ -354,7 +358,7 @@ int lex_line( const char *text, unsigned int len, TOKEN *toks, int max, int *err
             pos++;
         }
         if ( count >= max - 1 ) {
-            FAIL( pos, "Line too long" );
+            FAIL( pos, lex_too_long );
         }
         tok = &toks[count];
         mem_set( tok, 0, sizeof( *tok ) );
@@ -377,7 +381,7 @@ int lex_line( const char *text, unsigned int len, TOKEN *toks, int max, int *err
             tok->len = (uint16_t)(pos - start);
             tok->num = num_parse( text + start, pos - start, &used );
             if ( tok->num > 65529.0 ) {
-                FAIL( start, "Invalid line number" );
+                FAIL( start, lex_bad_lineno );
             }
             first = 0;
             label_ok = 1;                       /* "20 lbl:" - a label may follow */
@@ -408,7 +412,7 @@ int lex_line( const char *text, unsigned int len, TOKEN *toks, int max, int *err
                 } else if ( kw == KW_DATA ) {
                     count++;
                     if ( count >= max - 1 ) {
-                        FAIL( pos, "Line too long" );
+                        FAIL( pos, lex_too_long );
                     }
                     while ( pos < len && is_space( text[pos] ) ) {
                         pos++;
@@ -470,12 +474,12 @@ int lex_line( const char *text, unsigned int len, TOKEN *toks, int max, int *err
             tok->kind = TK_NUM;
             tok->len = (uint16_t)(pos - start);
             if ( !num_scan( text + start, pos - start, &val, &type ) || DBL_BAD( val ) ) {
-                FAIL( start, "Overflow" );
+                FAIL( start, err_message( E_OVERFLOW ) );
             }
             if ( (type == TY_INT && (val < -32768.0 || val > 32767.0))
               || (type == TY_LONG && (val < -2147483648.0 || val > 2147483647.0))
               || (type == TY_SINGLE && (val > SNG_MAX || val < -SNG_MAX)) ) {
-                FAIL( start, "Overflow" );
+                FAIL( start, err_message( E_OVERFLOW ) );
             }
             tok->num = val;
             tok->ntype = (uint8_t)type;
@@ -489,7 +493,7 @@ int lex_line( const char *text, unsigned int len, TOKEN *toks, int max, int *err
             tok->kind = TK_NUM;
             tok->len = (uint16_t)(pos - start);
             if ( !num_scan( text + start, pos - start, &val, &type ) ) {
-                FAIL( start, type < 0 ? "Overflow" : "Syntax error" );
+                FAIL( start, err_message( type < 0 ? E_OVERFLOW : E_SYNTAX ) );
             }
             tok->num = val;
             tok->ntype = (uint8_t)type;

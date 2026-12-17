@@ -75,18 +75,7 @@
 #define kNumMoveBits         5
 #define kTopValue            (1 << 24)
 
-/*---- Compressed input ---------------------------------------------------- *
- * Either a buffer the caller already holds (read == NULL) or a callback that
- * refills a staging buffer.  'remaining' is what is left of the declared
- * packed size, so a corrupt stream cannot read past its own data.
- *-------------------------------------------------------------------------- */
-typedef struct {
-    LzmaRead       read;       /* NULL: the whole stream is already in memory */
-    void          *user;
-    const uint8_t *p, *end;    /* bytes available right now                   */
-    uint8_t       *stage;      /* owned when read != NULL                     */
-    uint32_t       remaining;  /* packed bytes not yet pulled from 'read'     */
-} CIn;
+/*---- Compressed input (CIn is in LZMADEC.H) ------------------------------ */
 
 /* Ensure at least one byte is available.  0 = end of the packed stream. */
 static int InFill( CIn *s )
@@ -122,17 +111,7 @@ static int InSkip( CIn *s, uint32_t n )
     return 1;
 }
 
-/*---- Range decoder ------------------------------------------------------- *
- * 'avail' is this range-coded stream's byte budget: the whole packed size for
- * LZMA1, one chunk's packed size for LZMA2.
- *-------------------------------------------------------------------------- */
-typedef struct {
-    CIn        *in;
-    uint32_t    avail;
-    uint32_t    range;
-    uint32_t    code;
-    int         corrupted;
-} CRangeDec;
+/*---- Range decoder (CRangeDec is in LZMADEC.H) --------------------------- */
 
 static uint8_t RcByte( CRangeDec *rc )
 {
@@ -326,6 +305,30 @@ static unsigned RcBit( CRangeDec *rc, uint16_t *prob )
 
     RC_BIT( rc, prob, symbol )
     return symbol;
+}
+
+/* The coder over a buffer held whole, for SZARC's BCJ2 stage (LZMADEC.H).
+ * BCJ2 does not hold its first byte to zero, so RcInit's complaint about
+ * one is dropped. */
+int LzmaBitStart( LzmaBitDec *d, const uint8_t *src, uint32_t len )
+{
+    d->in.read      = NULL;
+    d->in.stage     = NULL;
+    d->in.remaining = 0;
+    d->in.p         = src;
+    d->in.end       = src + len;
+    d->rc.in        = &d->in;
+    d->rc.avail     = len;
+    if ( !RcInit( &d->rc ) ) return 0;
+    d->rc.corrupted = 0;
+    return 1;
+}
+
+int LzmaBitGet( LzmaBitDec *d, uint16_t *prob )
+{
+    unsigned bit = RcBit( &d->rc, prob );
+
+    return d->rc.corrupted ? -1 : (int)bit;
 }
 
 static uint32_t RcDirect( CRangeDec *rc, unsigned numBits )

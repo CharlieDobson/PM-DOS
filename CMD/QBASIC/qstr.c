@@ -52,6 +52,38 @@ STR *qs_make( const char *text, unsigned int len )
     return s;
 }
 
+/* a STRING variable given a new string made from "len" bytes of text;
+   the old string is let go of only after the new one is made */
+void qs_set( STR **slot, const char *text, unsigned int len )
+{
+    STR *old = *slot;
+
+    *slot = qs_make( text, len );
+    qs_release( old );
+}
+
+/* "len" bytes of text into a fixed-length field of "width" bytes: cut
+   to the width, blanks after */
+void qs_pad( char *field, unsigned int width, const char *text, unsigned int len )
+{
+    if ( len > width ) {
+        len = width;
+    }
+    mem_cpy( field, text, len );
+    mem_set( field + len, ' ', width - len );
+}
+
+/* text stored in a variable: "width" 0 is a STRING (qs_set), any other
+   width a fixed-length field of that many bytes (qs_pad) */
+void qs_store( void *var, unsigned int width, const char *text, unsigned int len )
+{
+    if ( width == 0 ) {
+        qs_set( (STR **)var, text, len );
+    } else {
+        qs_pad( (char *)var, width, text, len );
+    }
+}
+
 /* for the compiler, which has no run to raise an error in: *ok = 0 when
    there is no memory; "text" NULL leaves the bytes to the caller */
 STR *qs_try_make( const char *text, unsigned int len, int *ok )
@@ -788,15 +820,11 @@ static void set_justified( char *field, unsigned int width, STR *src, int right 
 {
     unsigned int n = QS_LEN( src );
 
-    if ( n > width ) {
-        n = width;
-    }
-    if ( right ) {
+    if ( right && n < width ) {
         mem_set( field, ' ', width - n );
         mem_cpy( field + width - n, QS_TEXT( src ), n );
     } else {
-        mem_cpy( field, QS_TEXT( src ), n );
-        mem_set( field + n, ' ', width - n );
+        qs_pad( field, width, QS_TEXT( src ), n );
     }
     qs_release( src );
 }
@@ -854,10 +882,5 @@ void rtf_LSETREC( void )
     unsigned int dlen = (unsigned int)POP_L();
     uint8_t *dst = (uint8_t *)POP_A();
 
-    if ( slen >= dlen ) {
-        mem_cpy( dst, src, dlen );
-    } else {
-        mem_cpy( dst, src, slen );
-        mem_set( dst + slen, ' ', dlen - slen );
-    }
+    qs_pad( (char *)dst, dlen, (const char *)src, slen );
 }

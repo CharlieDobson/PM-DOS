@@ -249,7 +249,7 @@ static void changed( VIEW *view )
 static int join_fits( VIEW *view, POS from, POS to )
 {
     if ( to.line > from.line && doc_joined_len( view->doc, from, to ) > MAX_LINE ) {
-        msg_box( "Line too long", MB_OK, 1 );
+        msg_box( lex_too_long, MB_OK, 1 );
         return 0;
     }
     return 1;
@@ -574,6 +574,7 @@ int view_split_proc( int text, unsigned int line )
     LINE *ln;
     char name[NAME_MAX + 2], heading[MAX_LINE + 1];
     int kind, made;
+    unsigned int at;
 
     if ( text != 0 || !syntax_check || line >= module->count ) {
         return SPLIT_NONE;
@@ -591,25 +592,16 @@ int view_split_proc( int text, unsigned int line )
         mem_cpy( heading, ln->text, len );
         heading[len] = 0;
     }
-    made = prog_add_proc( name, kind );
+    made = prog_add_proc( name, kind, &at );
     if ( made < 0 ) {
         out_of_memory();
         return SPLIT_FAILED;
     }
     doc = ptext.texts[made];
     /* the heading as it was typed, parameters and all, and a blank line */
-    {
-        unsigned int at;
-        for ( at = 0; at < doc->count; at++ ) {
-            LINE *hl = doc_line( doc, at );
-            if ( hl->len >= 3 && (ch_upper( hl->text[0] ) == 'S' || ch_upper( hl->text[0] ) == 'F') ) {
-                doc_set_line( doc, at, heading, str_len( heading ) );
-                doc_insert_line( doc, at + 1, "", 0 );
-                doc->at_line = at + 1;
-                break;
-            }
-        }
-    }
+    doc_set_line( doc, at, heading, str_len( heading ) );
+    doc_insert_line( doc, at + 1, "", 0 );
+    doc->at_line = at + 1;
     doc->at_col = 0;
     doc->at_top = 0;
     doc->at_left = 0;

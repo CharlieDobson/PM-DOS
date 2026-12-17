@@ -1305,7 +1305,10 @@ rem SZDD and disk images listed, tested and extracted, zip and 7z made,
 rem on its own screen (or /G graphics) or from the command line.  ARC\
 rem is the archive code XArchive's Windows, OS/2 and DOS builds share,
 rem copied as it is from S:\CPP\DU32\XARCHIVE (__PMDOS__ picks the few
-rem lines that are PM-DOS's); keep the two the same.  It is compiled
+rem lines that are PM-DOS's); keep the two the same, but for AES and
+rem SHA: XARC links CMD\NET\TLS's (built above, as TCPIP.SYS and the
+rem SMB client do), the table-driven AES and SHA on the rotate
+rem instruction, and the DU trees keep their own.  ARC is compiled
 rem with the flags the DOS build gives it and goes into objects here,
 rem where the clean list at the top finds them.  INC\ is the C library
 rem headers for XARC's own library (LIBC.C, LIBIO.C, FIND.C): nothing
@@ -1318,12 +1321,12 @@ rem speed, each function of it would start on 16 bytes, which costs more
 rem than the few functions XARC does not call.
 cd CMD\XARC
 wasm -q -i=..\..\INC dosint.asm                 || goto :fail
-for %%M in (MAIN XARC CLI UI UIWID MENU LIST DIRS FILEBOX ARCVIEW ARCICON COMPDLG SCR GFX LIBC LIBIO FIND PMDOSPLT) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -d__PMDOS__ -i=INC -i=ARC %%M.C || goto :fail
-for %%M in (ARCFILE ARCPREF SZARC ZIPARC RARARC RAR3DEC RAR5ARC DISKARC LZMADEC CRC32 ARCCRYP AES SHA VOLIO NUMFMT CABARC MSLZARC MSZIPDEC LZXDEC QTMDEC ARCCOMP ZIPWRITE SZWRITE DEFLENC LZMAENC) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -otexan -d__PMDOS__ -dAC_OEM_PASSWORDS -i=INC -i=ARC -fo=%%M.obj ARC\%%M.C || goto :fail
+for %%M in (MAIN XARC CLI UI UIWID MENU LIST DIRS FILEBOX ARCVIEW ARCICON COMPDLG SCR GFX LIBC LIBIO FIND PMDOSPLT) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -d__PMDOS__ -i=INC -i=ARC -i=..\NET\TLS %%M.C || goto :fail
+for %%M in (ARCFILE ARCPREF SZARC ZIPARC RARARC RAR3DEC RAR5ARC RARCOMN DISKARC LZMADEC CRC32 ARCCRYP VOLIO NUMFMT CABARC MSLZARC MSZIPDEC INFLATE LZXDEC HUFFMSB QTMDEC ARCCOMP ZIPWRITE SZWRITE DEFLENC LZMAENC) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -otexan -d__PMDOS__ -dAC_OEM_PASSWORDS -i=INC -i=ARC -i=..\NET\TLS -fo=%%M.obj ARC\%%M.C || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\XARC.EXE ^
     file dosint.obj,MAIN.obj,XARC.obj,CLI.obj,UI.obj,UIWID.obj,MENU.obj,LIST.obj,DIRS.obj,FILEBOX.obj,ARCVIEW.obj,ARCICON.obj,COMPDLG.obj,SCR.obj,GFX.obj,LIBC.obj,LIBIO.obj,FIND.obj,PMDOSPLT.obj ^
-    file ARCFILE.obj,ARCPREF.obj,SZARC.obj,ZIPARC.obj,RARARC.obj,RAR3DEC.obj,RAR5ARC.obj,DISKARC.obj,LZMADEC.obj,CRC32.obj,ARCCRYP.obj,AES.obj,SHA.obj,VOLIO.obj,NUMFMT.obj ^
-    file CABARC.obj,MSLZARC.obj,MSZIPDEC.obj,LZXDEC.obj,QTMDEC.obj,ARCCOMP.obj,ZIPWRITE.obj,SZWRITE.obj,DEFLENC.obj,LZMAENC.obj ^
+    file ARCFILE.obj,ARCPREF.obj,SZARC.obj,ZIPARC.obj,RARARC.obj,RAR3DEC.obj,RAR5ARC.obj,RARCOMN.obj,DISKARC.obj,LZMADEC.obj,CRC32.obj,ARCCRYP.obj,..\NET\TLS\aes.obj,..\NET\TLS\sha.obj,VOLIO.obj,NUMFMT.obj ^
+    file CABARC.obj,MSLZARC.obj,MSZIPDEC.obj,INFLATE.obj,LZXDEC.obj,HUFFMSB.obj,QTMDEC.obj,ARCCOMP.obj,ZIPWRITE.obj,SZWRITE.obj,DEFLENC.obj,LZMAENC.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 

@@ -1463,23 +1463,19 @@ void rtf_INITEMSTR( void )
     unsigned int len;
     int quoted;
     const char *text = next_item( &len, &quoted, 1 );
-    STR *old = *var;
 
-    *var = qs_make( text, len );
-    qs_release( old );
+    qs_set( var, text, len );
 }
 
 void rtf_INITEMFS( void )
 {
     unsigned int width = (unsigned int)POP_L();
     char *field = (char *)POP_A();
-    unsigned int len, n;
+    unsigned int len;
     int quoted;
     const char *text = next_item( &len, &quoted, 1 );
 
-    n = len < width ? len : width;
-    mem_cpy( field, text, n );
-    mem_set( field + n, ' ', width - n );
+    qs_pad( field, width, text, len );
 }
 
 /* LINE INPUT: prompt, flags, the variable and its width (0 = a STRING) */
@@ -1497,15 +1493,7 @@ void rtf_LINEIN( void )
     if ( !(flags & 1) ) {
         con_newline();
     }
-    if ( width == 0 ) {
-        STR **slot = (STR **)var, *old = *slot;
-        *slot = qs_make( in_line, (unsigned int)len );
-        qs_release( old );
-    } else {
-        unsigned int n = (unsigned int)len < width ? (unsigned int)len : width;
-        mem_cpy( var, in_line, n );
-        mem_set( (char *)var + n, ' ', width - n );
-    }
+    qs_store( var, width, in_line, (unsigned int)len );
 }
 
 int file_line_input( int num, char *buf, int max );
@@ -1518,15 +1506,7 @@ void rtf_LINEINF( void )
     char *buf = item_buf();
     int len = file_line_input( num, buf, ITEM_MAX );
 
-    if ( width == 0 ) {
-        STR **slot = (STR **)var, *old = *slot;
-        *slot = qs_make( buf, (unsigned int)len );
-        qs_release( old );
-    } else {
-        unsigned int n = (unsigned int)len < width ? (unsigned int)len : width;
-        mem_cpy( var, buf, n );
-        mem_set( (char *)var + n, ' ', width - n );
-    }
+    qs_store( var, width, buf, (unsigned int)len );
 }
 
 /* RANDOMIZE with nothing after it asks for the seed */

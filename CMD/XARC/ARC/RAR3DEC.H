@@ -89,24 +89,21 @@ int      Rar3NeedTables( Rar3Ctx *c );
  * allocation rather than a second guess at it. */
 uint32_t RarWindowFor( uint32_t want );
 
-/* Decompress one whole RAR2 (unpack v20) or RAR3 (unpack v3) stream,
- * non-solid - outLen bytes, the known unpacked size - with the window winSize
- * asks for, handing the output to the sink as RarSink above describes.  Only
- * the window is held, so outLen can be any size.  Returns SZ_OK, the sink's
- * code if the sink stops the decode, or SZ_ERR_UNSUPPORTED (v3 PPMd/filter,
- * or v2 audio block), SZ_ERR_DATA, SZ_ERR_MEMORY.  A v3 stream that marks its
- * own end early returns SZ_OK with fewer than outLen bytes handed on, so a
- * caller counts the bytes. */
-int      Rar2DecodeTo( const uint8_t *src, uint32_t srcLen, uint32_t outLen,
-                       uint32_t winSize, RarSink sink, void *user );
-int      Rar3DecodeTo( const uint8_t *src, uint32_t srcLen, uint32_t outLen,
-                       uint32_t winSize, RarSink sink, void *user );
+/* Decompress one whole RAR2 (v3 = 0: unpack v20) or RAR3 (v3 = 1: unpack v3)
+ * stream, non-solid - outLen bytes, the known unpacked size - with the window
+ * winSize asks for, handing the output to the sink as RarSink above
+ * describes.  Only the window is held, so outLen can be any size.  Returns
+ * SZ_OK, the sink's code if the sink stops the decode, or SZ_ERR_UNSUPPORTED
+ * (v3 PPMd/filter, or v2 audio block), SZ_ERR_DATA, SZ_ERR_MEMORY.  A v3
+ * stream that marks its own end early returns SZ_OK with fewer than outLen
+ * bytes handed on, so a caller counts the bytes. */
+int      RarDecodeTo( int v3, const uint8_t *src, uint32_t srcLen,
+                      uint32_t outLen, uint32_t winSize, RarSink sink,
+                      void *user );
 
 /* The same into dst, which holds dstLen bytes, for a caller that wants the
  * whole output in memory (an archive comment). */
-int      Rar2DecodeSized( const uint8_t *src, uint32_t srcLen, uint8_t *dst,
-                          uint32_t dstLen, uint32_t winSize );
-int      Rar3DecodeSized( const uint8_t *src, uint32_t srcLen, uint8_t *dst,
-                          uint32_t dstLen, uint32_t winSize );
+int      RarDecodeSized( int v3, const uint8_t *src, uint32_t srcLen,
+                         uint8_t *dst, uint32_t dstLen, uint32_t winSize );
 
 #endif /* RAR3DEC_H */

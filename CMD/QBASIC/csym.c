@@ -45,6 +45,27 @@ void c_fail_tok( const char *msg )
     c_fail_at( cc->tp > 0 ? cc->tp - 1 : 0, msg );
 }
 
+/* a compile error that is one of QBasic's run-time errors, in the
+   run-time words (err_message): the text is kept once, in vm.c */
+void c_fail_err( int code )
+{
+    c_fail( err_message( code ) );
+}
+
+void c_fail_tok_err( int code )
+{
+    c_fail_tok( err_message( code ) );
+}
+
+/* the compile's own messages that more than one of its files give */
+const char c_param_mismatch[] = "Parameter type mismatch";
+const char c_wrong_dims[] = "Wrong number of dimensions";
+const char c_too_many_dims[] = "Too many dimensions";
+const char c_bad_const[] = "Invalid constant";
+const char c_type_undef[] = "Type not defined";
+const char c_identifier[] = "identifier";       /* "Expected: identifier" */
+const char c_expression[] = "expression";
+
 void c_expect_msg( const char *what )
 {
     char msg[80];
@@ -55,12 +76,46 @@ void c_expect_msg( const char *what )
 }
 
 /* ------------------------------------------------------------------ */
+/* the compile's growing tables                                        */
+/* ------------------------------------------------------------------ */
+
+/* "base" made room for "count" items of "size" bytes.  With no room the
+   compile fails, and the caller's pointer still holds the old block
+   (try_realloc keeps it), which the compile's end frees. */
+void *c_resize( void *base, unsigned int count, unsigned int size )
+{
+    void *grown = NULL;
+
+    if ( count <= 0xFFFFFFFFUL / size ) {
+        grown = try_realloc( base, count * size );
+    }
+    if ( grown == NULL ) {
+        c_fail_err( E_OUT_OF_MEMORY );
+    }
+    return grown;
+}
+
+/* room in "base" for item number "count": the table holds *cap items,
+   and when full it doubles ("first" items the first time) */
+void *c_grow( void *base, unsigned int count, unsigned int *cap, unsigned int size, unsigned int first )
+{
+    unsigned int ncap;
+
+    if ( count < *cap ) {
+        return base;
+    }
+    ncap = *cap ? *cap * 2 : first;
+    base = c_resize( base, ncap, size );
+    *cap = ncap;
+    return base;
+}
+
+/* ------------------------------------------------------------------ */
 /* the code                                                            */
 /* ------------------------------------------------------------------ */
 
 static void code_room( unsigned int more )
 {
-    uint8_t *grown;
     unsigned int cap;
 
     cc->lit_end = 0;                            /* code after a constant: no longer the last */
@@ -69,17 +124,13 @@ static void code_room( unsigned int more )
     }
     if ( cc->immediate ) {
         /* a running program's code may not move: its frames point into it */
-        c_fail( "Out of memory" );
+        c_fail_err( E_OUT_OF_MEMORY );
     }
     cap = cc->code_cap ? cc->code_cap * 2 : 16384;
     while ( cap < cc->code_len + more ) {
         cap *= 2;
     }
-    grown = (uint8_t *)try_realloc( cc->code, cap );
-    if ( grown == NULL ) {
-        c_fail( "Out of memory" );
-    }
-    cc->code = grown;
+    cc->code = (uint8_t *)c_resize( cc->code, cap, 1 );
     cc->code_cap = cap;
 }
 
@@ -95,7 +146,7 @@ void *c_pool( unsigned int size )
     void *mem = pool_alloc( cc->pool, size );
 
     if ( mem == NULL ) {
-        c_fail( "Out of memory" );
+        c_fail_err( E_OUT_OF_MEMORY );
     }
     return mem;
 }
@@ -105,7 +156,7 @@ char *c_pool_strn( const char *text, unsigned int len )
     char *copy = pool_strn( cc->pool, text, len );
 
     if ( copy == NULL ) {
-        c_fail( "Out of memory" );
+        c_fail_err( E_OUT_OF_MEMORY );
     }
     return copy;
 }
@@ -240,21 +291,10 @@ unsigned int c_jump( int op )
 
 unsigned int c_const_str( const char *text, unsigned int len )
 {
-    STR **grown;
-    unsigned int cap;
-
-    if ( cc->nconsts == cc->consts_cap ) {
-        cap = cc->consts_cap ? cc->consts_cap * 2 : 256;
-        grown = (STR **)try_realloc( cc->consts, cap * sizeof( STR * ) );
-        if ( grown == NULL ) {
-            c_fail( "Out of memory" );
-        }
-        cc->consts = grown;
-        cc->consts_cap = cap;
-    }
+    cc->consts = (STR **)c_grow( cc->consts, cc->nconsts, &cc->consts_cap, sizeof( STR * ), 256 );
     cc->consts[cc->nconsts] = qs_perm( text, len );
     if ( len > 0 && cc->consts[cc->nconsts] == NULL ) {
-        c_fail( "Out of memory" );
+        c_fail_err( E_OUT_OF_MEMORY );
     }
     return cc->nconsts++;
 }
@@ -450,7 +490,7 @@ unsigned int scope_alloc( SCOPE *scope, unsigned int size, int is_static )
     off = *where;
     *where += size;
     if ( *where > 0x7FFFFFFFUL ) {
-        c_fail( "Out of memory" );
+        c_fail_err( E_OUT_OF_MEMORY );
     }
     if ( cc->immediate ) {
         /* a stopped program's frames and statics are made: only the
@@ -459,7 +499,7 @@ unsigned int scope_alloc( SCOPE *scope, unsigned int size, int is_static )
             c_fail( IMM_REFUSED );
         }
         if ( *where > cc->imm_limit ) {
-            c_fail( "Out of memory" );
+            c_fail_err( E_OUT_OF_MEMORY );
         }
     }
     return off;
@@ -467,17 +507,7 @@ unsigned int scope_alloc( SCOPE *scope, unsigned int size, int is_static )
 
 static void list_add( unsigned int **list, unsigned int *count, unsigned int *cap, unsigned int val )
 {
-    unsigned int *grown;
-
-    if ( *count == *cap ) {
-        unsigned int ncap = *cap ? *cap * 2 : 16;
-        grown = (unsigned int *)try_realloc( *list, ncap * sizeof( unsigned int ) );
-        if ( grown == NULL ) {
-            c_fail( "Out of memory" );          /* the list and its size as they were */
-        }
-        *list = grown;
-        *cap = ncap;
-    }
+    *list = (unsigned int *)c_grow( *list, *count, cap, sizeof( unsigned int ), 16 );
     (*list)[(*count)++] = val;
 }
 
@@ -542,6 +572,15 @@ SYM *type_find( const char *upper )
     return NULL;
 }
 
+/* a TYPE's name into the table type_find reads */
+void type_add( SYM *sym )
+{
+    unsigned int hash = name_hash( sym->name );
+
+    sym->next = cc->types[hash];
+    cc->types[hash] = sym;
+}
+
 int rec_field( int rec, const char *upper, QTYPE *type, unsigned int *offset )
 {
     RECDEF *def = &cc->recs[rec];
@@ -593,12 +632,12 @@ QTYPE parse_as_type( int allow_any, int allow_fixed )
                 c_fail_tok( "Fixed-length string not allowed here" );
             }
             if ( !const_expr( &val, &vtype, &sval ) || !IS_NUMT( vtype ) ) {
-                c_fail( "Invalid constant" );
+                c_fail( c_bad_const );
             }
             len = vtype == TY_SINGLE ? (int32_t)fp_round( val.s ) :
                   vtype == TY_DOUBLE ? (int32_t)fp_round( val.d ) : val.l;
             if ( len < 1 || len > STR_MAX ) {
-                c_fail_tok( "Overflow" );
+                c_fail_tok_err( E_OVERFLOW );
             }
             return MKTYPE( TY_FSTR, len );
         }
@@ -610,7 +649,7 @@ QTYPE parse_as_type( int allow_any, int allow_fixed )
             c_next();
             return MKTYPE( TY_REC, sym->rec );
         }
-        c_fail( "Type not defined" );
+        c_fail( c_type_undef );
     }
     c_expect_msg( "INTEGER, LONG, SINGLE, DOUBLE, STRING, or user type" );
     return TY_NONE;

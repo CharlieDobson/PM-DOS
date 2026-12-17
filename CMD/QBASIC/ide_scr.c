@@ -676,6 +676,26 @@ int key_get_timed( int hundredths )
     return key_wait( testing ? -1 : hundredths );
 }
 
+/* the next key for a loop that waits on the keys ("hundredths" as
+   key_get_timed takes it, -1 for no limit).  In test mode the end of the
+   key file ends the run, and a dump asked for is made with "dump" and
+   the wait begins again. */
+int key_next( int hundredths, void (*dump)( void ) )
+{
+    int key;
+
+    for ( ;; ) {
+        key = key_get_timed( hundredths );
+        if ( key == K_EOF ) {
+            app_abandon();
+        }
+        if ( key != K_DUMP ) {
+            return key;
+        }
+        dump();
+    }
+}
+
 /* Alt+letter and Alt+digit arrive as a zero and the key's scan code */
 int key_alt_letter( int key )
 {

@@ -337,14 +337,7 @@ static int menu_run( int key )
         }
         scr_cursor( 0, 0, CUR_HIDE );
         scr_flush();
-        key = key_get();
-        if ( key == K_EOF ) {
-            app_abandon();
-        }
-        if ( key == K_DUMP ) {
-            scr_dump();
-            continue;
-        }
+        key = key_next( -1, scr_dump );
         if ( key == K_TICK ) {
             continue;
         }
@@ -1296,14 +1289,7 @@ int dlg_run( DLG *dlg )
         scr_cursor( 0, 0, CUR_HIDE );
         ui_redraw();
         scr_flush();
-        key = key_get();
-        if ( key == K_EOF ) {
-            app_abandon();
-        }
-        if ( key == K_DUMP ) {
-            scr_dump();
-            continue;
-        }
+        key = key_next( -1, scr_dump );
         if ( key == K_TICK || key == K_ALTTAP ) {
             if ( key == K_ALTTAP || key_alt_held() ) {  /* Alt down: the letters on */
                 dlg->lit = 1;

@@ -1104,13 +1104,10 @@ static void fields_from_record( QFILE *f, int except )
     int i;
 
     for ( i = 0; i < f->nfields; i++ ) {
-        STR *old;
         if ( i == except || f->fields[i].var == NULL ) {
             continue;
         }
-        old = *f->fields[i].var;
-        *f->fields[i].var = qs_make( (const char *)f->record + f->fields[i].off, f->fields[i].width );
-        qs_release( old );
+        qs_set( f->fields[i].var, (const char *)f->record + f->fields[i].off, f->fields[i].width );
     }
 }
 
@@ -1285,13 +1282,11 @@ static void get_put( int is_put )
             if ( var != NULL ) {
                 if ( type == TY_STR ) {
                     uint16_t n;
-                    STR *old = *(STR **)var;
                     mem_cpy( &n, f->record, 2 );
                     if ( n > f->reclen - 2 ) {
                         n = (uint16_t)(f->reclen - 2);
                     }
-                    *(STR **)var = qs_make( (const char *)f->record + 2, n );
-                    qs_release( old );
+                    qs_set( (STR **)var, (const char *)f->record + 2, n );
                 } else {
                     mem_cpy( var, f->record, width );
                 }

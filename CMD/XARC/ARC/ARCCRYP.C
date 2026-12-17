@@ -131,54 +131,57 @@ static int PwToUtf8( const char *pw, uint8_t out[ AC_MAX_PW_UTF8 ] )
 /*===========================================================================
  * ZipCrypto - PKWARE traditional encryption
  *
- * Three 32-bit registers stirred by CRC-32.  Note that the CRC step here is
- * the RAW table step with no pre- or post-inversion, which is exactly what
- * Crc32Update does for a single byte: table[(crc ^ b) & 0xFF] ^ (crc >> 8).
- * Reusing it rather than copying the table in is not just tidiness - it means
- * there is one CRC table in the image, which on a 286-era DOS build is 1K of
- * real estate worth caring about.
+ * Three 32-bit registers stirred by CRC-32.  The CRC step here is the RAW
+ * table step with no pre- or post-inversion, taken from CRC32.C's table so
+ * the image holds one.  Every byte takes two of them, so they are written
+ * out inline rather than called.
  *===========================================================================*/
 
-static void ZcUpdate( ZipCryptState *zc, uint8_t c )
-{
-    uint8_t t;
+#define ZC_CRC( k, b )  ( g_crc32Table[( (k) ^ (b) ) & 0xFF] ^ ( (k) >> 8 ) )
 
-    zc->k[0] = Crc32Update( zc->k[0], &c, 1 );
-    zc->k[1] = ( zc->k[1] + ( zc->k[0] & 0xFF ) ) * 134775813UL + 1;
-    t        = (uint8_t)( zc->k[1] >> 24 );
-    zc->k[2] = Crc32Update( zc->k[2], &t, 1 );
-}
+/* Stir one plaintext byte into the three keys. */
+#define ZC_STIR( k0, k1, k2, c )                              \
+    do {                                                      \
+        k0 = ZC_CRC( k0, c );                                 \
+        k1 = ( k1 + ( k0 & 0xFF ) ) * 134775813UL + 1;        \
+        k2 = ZC_CRC( k2, k1 >> 24 );                          \
+    } while ( 0 )
 
 void ZipCryptInit( ZipCryptState *zc, const char *pw )
 {
     const uint8_t *p = (const uint8_t *)pw;
 
+    (void)Crc32Init();                       /* fills g_crc32Table */
     zc->k[0] = 0x12345678UL;
     zc->k[1] = 0x23456789UL;
     zc->k[2] = 0x34567890UL;
 
     while ( *p )
-        ZcUpdate( zc, *p++ );
-}
-
-/* The key-stream byte, from the low 16 bits of k[2]. */
-static uint8_t ZcByte( ZipCryptState *zc )
-{
-    uint16_t temp = (uint16_t)( ( zc->k[2] | 2 ) & 0xFFFF );
-
-    return (uint8_t)( ( ( uint32_t)temp * ( temp ^ 1 ) ) >> 8 );
+    {
+        ZC_STIR( zc->k[0], zc->k[1], zc->k[2], *p );
+        p++;
+    }
 }
 
 void ZipCryptDecrypt( ZipCryptState *zc, uint8_t *buf, uint32_t len )
 {
+    uint32_t k0 = zc->k[0], k1 = zc->k[1], k2 = zc->k[2];
+    uint32_t temp, c;
+
     while ( len-- )
     {
-        /* Decrypt, THEN stir the plaintext back in - the state advances on
-         * what the file said, not on what was on the disk. */
-        *buf = (uint8_t)( *buf ^ ZcByte( zc ) );
-        ZcUpdate( zc, *buf );
+        /* The key-stream byte comes from the low 16 bits of k2.  Decrypt,
+         * THEN stir the plaintext back in - the state advances on what the
+         * file said, not on what was on the disk. */
+        temp = ( k2 | 2 ) & 0xFFFF;
+        c    = ( *buf ^ ( ( temp * ( temp ^ 1 ) ) >> 8 ) ) & 0xFF;
+        *buf = (uint8_t)c;
+        ZC_STIR( k0, k1, k2, c );
         buf++;
     }
+    zc->k[0] = k0;
+    zc->k[1] = k1;
+    zc->k[2] = k2;
 }
 
 int ZipCryptCheck( const uint8_t hdr12[12], uint32_t crc, uint16_t modTime,

@@ -56,6 +56,10 @@ static void line_release( LINE *line )
     line->flags = 0;
 }
 
+/* the most lines an array of them can hold before its size in bytes
+   no longer fits in 32 bits */
+#define LINES_MAX   (0xFFFFFFFFUL / sizeof( LINE ))
+
 static int lines_reserve( DOC *doc, unsigned int need )
 {
     unsigned int cap;
@@ -64,8 +68,13 @@ static int lines_reserve( DOC *doc, unsigned int need )
     if ( need <= doc->cap ) {
         return 1;
     }
+    /* EDIT's guard: a count that big would make cap * sizeof( LINE )
+       wrap round to a small block */
+    if ( need > LINES_MAX ) {
+        return 0;
+    }
     cap = doc->cap ? doc->cap + doc->cap / 2 + 16 : 64;
-    if ( cap < need ) {
+    if ( cap < need || cap > LINES_MAX ) {
         cap = need;
     }
     grown = (LINE *)try_alloc( cap * sizeof( LINE ) );

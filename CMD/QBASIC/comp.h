@@ -159,10 +159,12 @@ typedef struct {
     SCOPE        *scope;        /* where names are made now */
     SCOPE        *procscope;    /* the procedure being compiled, or NULL */
     PROC         *procs;
-    int           nprocs, procs_cap;
+    int           nprocs;
+    unsigned int  procs_cap;
     SYM         **procsym;      /* each procedure's name */
     RECDEF       *recs;
-    int           nrecs, recs_cap;
+    int           nrecs;
+    unsigned int  recs_cap;
     SYM          *types[NBUCKET];
 
     BLOCK         blocks[MAX_BLOCKS];
@@ -205,7 +207,19 @@ char        *c_pool_strn( const char *text, unsigned int len );
 void         c_fail( const char *msg );         /* at the current token */
 void         c_fail_at( int tp, const char *msg );
 void         c_fail_tok( const char *msg );
+void         c_fail_err( int code );            /* QBasic's run-time text for "code" */
+void         c_fail_tok_err( int code );
+extern const char c_param_mismatch[];   /* messages several compile files give (csym.c) */
+extern const char c_wrong_dims[];
+extern const char c_too_many_dims[];
+extern const char c_bad_const[];
+extern const char c_type_undef[];
+extern const char c_identifier[];
+extern const char c_expression[];
 void         c_expect_msg( const char *what );  /* "Expected: what" */
+void        *c_resize( void *base, unsigned int count, unsigned int size );
+void        *c_grow( void *base, unsigned int count, unsigned int *cap, unsigned int size,
+                     unsigned int first );     /* room for item "count"; doubles */
 void         c_emit( int byte );
 void         c_emit16( uint32_t val );
 void         c_emit32( uint32_t val );
@@ -249,6 +263,7 @@ void         scope_note_static( SCOPE *scope, unsigned int off, int is_array );
 unsigned int type_size( QTYPE type );
 int          type_default( SCOPE *scope, const char *upper );  /* TY_* by DEFtype */
 SYM         *type_find( const char *upper );
+void         type_add( SYM *sym );
 int          rec_field( int rec, const char *upper, QTYPE *type, unsigned int *offset );
 QTYPE        parse_as_type( int allow_any, int allow_fixed );  /* after AS */
 unsigned int c_temp( QTYPE type, uint8_t *scope );  /* a hidden variable */
@@ -270,6 +285,8 @@ void   expr_long( void );
 void   expr_str( void );
 void   expr_dbl( void );
 void   c_convert( QTYPE from, QTYPE to );
+void   c_convert_under( QTYPE from, QTYPE to );     /* the operand under the top */
+int    c_cc_of( int kind );                         /* CC_* of a relational token, or -1 */
 int    c_var( VREF *ref, int for_store, int allow_whole );     /* 0 = not a variable */
 void   c_addr( VREF *ref );                     /* emit its address */
 void   c_sym_addr( SYM *sym );                  /* a scalar's or an array slot's */
@@ -291,5 +308,6 @@ SYM   *var_lookup( const char *upper, int tkey, int kind, int create, QTYPE *typ
 /* COMP.C */
 void   c_statement( void );
 void   c_statements_until_eol( int stop_at_else );
+void   c_arrinit_add( SYM *sym, int ndims, const int32_t *bounds, int flags );
 
 #endif

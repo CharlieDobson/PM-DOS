@@ -44,6 +44,22 @@ const char *test_passed_text( ArcFile *arc )
     return text;
 }
 
+/* what to say when there was not memory enough: SZ_ERR_MEMORY or SZ_ERR_NORAM */
+const char *mem_hint( int rc )
+{
+    return rc == SZ_ERR_MEMORY ? ArcMemFailHint() : ArcNoRamHint();
+}
+
+/* Delete's word for SZ_ERR_WRITE, in the box and on the command line */
+const char not_written[] = "The archive could not be written.  It may be read-only, open in "
+                           "another program, or on a full disk.";
+
+/* how big the archive came out, in percent of what went in */
+uint32_t comp_percent( uint32_t in, uint32_t out )
+{
+    return in > 0 ? (in > 0x01000000UL ? out / (in / 100) : out * 100 / in) : 100;
+}
+
 /* a machine below even a zip, said once at the start */
 void mem_warn_text( char *buf, int size )
 {
@@ -200,8 +216,7 @@ static void cli_report( ArcFile *arc, int rc, const char *ok_text )
     } else if ( rc == SZ_ERR_CANCEL ) {
         printf( "Cancelled.\n" );
     } else if ( rc == SZ_ERR_NORAM || rc == SZ_ERR_MEMORY ) {
-        printf( "FAILED: %s\n\n%s\n", ArcErrorText( rc ),
-                rc == SZ_ERR_MEMORY ? ArcMemFailHint() : ArcNoRamHint() );
+        printf( "FAILED: %s\n\n%s\n", ArcErrorText( rc ), mem_hint( rc ) );
     } else if ( rc == SZ_ERR_PASSWORD ) {
         printf( "FAILED: this archive is encrypted.\nGive the password with /p, e.g.  /pSECRET\n" );
     } else if ( rc == SZ_ERR_BADPASS ) {
@@ -355,7 +370,7 @@ static int cli_add( int argc, char **argv )
     if ( rc == SZ_OK ) {
         in = ArcCompInBytes( job );
         out = ArcCompOutBytes( job );
-        pct = in > 0 ? (in > 0x01000000UL ? out / (in / 100) : out * 100 / in) : 100;
+        pct = comp_percent( in, out );
         printf( "\nDone.  %d file%s, %s bytes in, %s bytes out (%lu%%).\n", ArcCompFiles( job ),
                 ArcCompFiles( job ) == 1 ? "" : "s", NumFmt( in, b1 ), NumFmt( out, b2 ),
                 (unsigned long)pct );
@@ -658,8 +673,7 @@ static int cli_delete( int argc, char **argv )
         } else if ( rc == SZ_ERR_UNSUPPORTED ) {
             printf( "FAILED: %s\n", ArcDeleteHint() );
         } else if ( rc == SZ_ERR_WRITE ) {
-            printf( "FAILED: The archive could not be written.  It may be read-only, open in "
-                    "another program, or on a full disk.\n" );
+            printf( "FAILED: %s\n", not_written );
         } else {
             cli_report( arc, rc, "" );
         }

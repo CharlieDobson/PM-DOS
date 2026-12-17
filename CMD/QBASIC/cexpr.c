@@ -36,14 +36,14 @@ static int num_rank( QTYPE type )
 static void need_num( QTYPE type )
 {
     if ( !IS_NUMT( type ) ) {
-        c_fail_tok( "Type mismatch" );
+        c_fail_tok_err( E_TYPE_MISMATCH );
     }
 }
 
 static void need_str( QTYPE type )
 {
     if ( TKIND( type ) != TY_STR ) {
-        c_fail_tok( "Type mismatch" );
+        c_fail_tok_err( E_TYPE_MISMATCH );
     }
 }
 
@@ -88,7 +88,7 @@ void c_convert( QTYPE from, QTYPE to )
         return;
     }
     if ( f == TY_STR || t == TY_STR || f == TY_REC || t == TY_REC ) {
-        c_fail_tok( "Type mismatch" );
+        c_fail_tok_err( E_TYPE_MISMATCH );
     }
     switch ( f ) {
     case TY_INT:
@@ -120,7 +120,7 @@ void c_convert( QTYPE from, QTYPE to )
 }
 
 /* the operand under the top widened to "to" */
-static void convert_under( QTYPE from, QTYPE to )
+void c_convert_under( QTYPE from, QTYPE to )
 {
     int f = TKIND( from ), t = TKIND( to );
 
@@ -160,7 +160,7 @@ static QTYPE unify( QTYPE left, QTYPE right, int at_least )
     if ( want < at_least ) {
         want = at_least;
     }
-    convert_under( left, want );
+    c_convert_under( left, want );
     c_convert( right, want );
     return want;
 }
@@ -171,7 +171,7 @@ static QTYPE unify_whole( QTYPE left, QTYPE right )
     int want = (TKIND( left ) == TY_INT && TKIND( right ) == TY_INT) ? TY_INT : TY_LONG;
 
     if ( TKIND( left ) == TY_SINGLE || TKIND( left ) == TY_DOUBLE ) {
-        convert_under( left, TY_LONG );
+        c_convert_under( left, TY_LONG );
     }
     if ( TKIND( right ) != TY_INT ) {
         c_convert( right, TY_LONG );
@@ -192,6 +192,19 @@ static QTYPE logic_op( QTYPE left, QTYPE right, int op )
 
 static QTYPE parse_imp( void );
 
+/* the compare code (CC_*) of a relational token, or -1 */
+int c_cc_of( int kind )
+{
+    static const uint8_t codes[TK_NE - TK_EQ + 1] = {
+        CC_EQ, CC_LT, CC_GT, CC_LE, CC_GE, CC_NE    /* TK_EQ .. TK_NE */
+    };
+
+    if ( kind < TK_EQ || kind > TK_NE ) {
+        return -1;
+    }
+    return codes[kind - TK_EQ];
+}
+
 static QTYPE parse_not( void )
 {
     QTYPE type;
@@ -209,20 +222,13 @@ static QTYPE parse_not( void )
     {
         /* the comparisons */
         QTYPE left, right;
-        int cc_code, kind;
+        int cc_code;
 
         extern QTYPE parse_add( void );
         left = parse_add();
         for ( ;; ) {
-            kind = c_tok()->kind;
-            switch ( kind ) {
-            case TK_EQ: cc_code = CC_EQ; break;
-            case TK_NE: cc_code = CC_NE; break;
-            case TK_LT: cc_code = CC_LT; break;
-            case TK_GT: cc_code = CC_GT; break;
-            case TK_LE: cc_code = CC_LE; break;
-            case TK_GE: cc_code = CC_GE; break;
-            default:
+            cc_code = c_cc_of( c_tok()->kind );
+            if ( cc_code < 0 ) {
                 return left;
             }
             c_next();
@@ -418,7 +424,7 @@ static void negate( QTYPE type )
     case TY_LONG:   c_op( OP_NEGL ); break;
     case TY_SINGLE: c_op( OP_NEGS ); break;
     case TY_DOUBLE: c_op( OP_NEGD ); break;
-    default:        c_fail_tok( "Type mismatch" );
+    default:        c_fail_tok_err( E_TYPE_MISMATCH );
     }
 }
 
@@ -497,7 +503,7 @@ QTYPE expr( void )
 
     if ( tok->kind == TK_EOL || tok->kind == TK_COLON || tok->kind == TK_COMMA
       || tok->kind == TK_RPAREN || tok->kind == TK_SEMI || tok->kind == TK_REM ) {
-        c_expect_msg( "expression" );
+        c_expect_msg( c_expression );
     }
     if ( ++c_depth > 64 ) {
         c_fail( "Expression too complex" );
@@ -555,7 +561,7 @@ static SYM *find_in( SCOPE *scope, const char *upper, int sfxtype, int kind, int
         if ( as != NULL ) {
             int have = TKIND( as->type ) == TY_FSTR ? TY_STR : TKIND( as->type );
             if ( have != sfxtype ) {
-                c_fail_tok( "Duplicate definition" );
+                c_fail_tok_err( E_DUPLICATE );
             }
             return as;
         }
@@ -665,15 +671,15 @@ SYM *var_lookup( const char *upper, int sfxtype, int kind, int create, QTYPE *ty
     }
     if ( has_as ) {
         if ( sym != NULL && sym->scope != SC_GLOBAL && home != &cc->module ) {
-            c_fail_tok( "Duplicate definition" );
+            c_fail_tok_err( E_DUPLICATE );
         }
         if ( sym != NULL || any_in( home, upper, kind ) ) {
-            c_fail_tok( "Duplicate definition" );
+            c_fail_tok_err( E_DUPLICATE );
         }
         if ( sfxtype ) {
             int want = TKIND( *type_out ) == TY_FSTR ? TY_STR : TKIND( *type_out );
             if ( want != sfxtype ) {
-                c_fail_tok( "Duplicate definition" );
+                c_fail_tok_err( E_DUPLICATE );
             }
         }
         sym = sym_add( home, upper, 0, kind );
@@ -690,7 +696,7 @@ SYM *var_lookup( const char *upper, int sfxtype, int kind, int create, QTYPE *ty
     }
     tkey = sfxtype ? sfxtype : deftype;
     if ( sym_find( home, upper, 0, kind ) != NULL ) {
-        c_fail_tok( "Duplicate definition" );
+        c_fail_tok_err( E_DUPLICATE );
     }
     sym = sym_add( home, upper, tkey, kind );
     sym->type = (QTYPE)tkey;
@@ -733,12 +739,19 @@ static SYM *const_sym( TOKEN *tok )
     return sym;
 }
 
+/* the address of a simple variable, or of a hidden one, in the module's
+   data or the frame */
+static void simple_addr( uint8_t scope, unsigned int off )
+{
+    c_op32( scope == SC_GLOBAL ? OP_AG : OP_AF, off );
+}
+
 void c_addr( VREF *ref )
 {
     if ( !ref->simple ) {
         return;
     }
-    c_op32( ref->scope == SC_GLOBAL ? OP_AG : OP_AF, ref->offset );
+    simple_addr( ref->scope, ref->offset );
     ref->simple = 0;
 }
 
@@ -850,7 +863,7 @@ static void subscripts( SYM *sym )
         c_convert( type, TY_LONG );
         count++;
         if ( count > MAX_DIMS ) {
-            c_fail_tok( "Too many dimensions" );
+            c_fail_tok( c_too_many_dims );
         }
         if ( !c_accept( TK_COMMA ) ) {
             break;
@@ -860,7 +873,7 @@ static void subscripts( SYM *sym )
     if ( sym->ndims == 0 ) {
         sym->ndims = (uint8_t)count;
     } else if ( sym->ndims != count ) {
-        c_fail_tok( "Wrong number of dimensions" );
+        c_fail_tok( c_wrong_dims );
     }
     cc->last_aidx = c_here();
     if ( count == 1 ) {
@@ -877,7 +890,6 @@ static void subscripts( SYM *sym )
 static void implicit_array( SYM *sym, int ndims )
 {
     SCOPE *scope;
-    int i;
 
     sym->ndims = (uint8_t)ndims;
     sym->flags |= SF_IMPLICIT;
@@ -885,41 +897,17 @@ static void implicit_array( SYM *sym, int ndims )
         return;
     }
     if ( sym->scope == SC_GLOBAL || sym->scope == SC_STATIC ) {
-        ARRINIT *init;
-        if ( cc->narrinit == cc->arrinit_cap ) {
-            unsigned int cap = cc->arrinit_cap ? cc->arrinit_cap * 2 : 32;
-            ARRINIT *grown = (ARRINIT *)try_realloc( cc->arrinit, cap * sizeof( ARRINIT ) );
-            if ( grown == NULL ) {
-                c_fail( "Out of memory" );
-            }
-            cc->arrinit = grown;
-            cc->arrinit_cap = cap;
-        }
-        init = &cc->arrinit[cc->narrinit++];
-        mem_set( init, 0, sizeof( *init ) );
-        init->scope = sym->scope;
-        init->proc = (uint16_t)(cc->procscope ? cc->procscope->proc : 0);
-        init->offset = sym->offset;
-        init->type = sym->type;
-        init->esize = type_size( sym->type );
-        init->ndims = (uint8_t)ndims;
-        init->flags = AF_STATIC | AF_IMPLICIT;
-        init->bounds = (int32_t *)c_pool( ndims * 2 * sizeof( int32_t ) );
-        for ( i = 0; i < ndims; i++ ) {
-            init->bounds[i * 2] = cc->option_base;
-            init->bounds[i * 2 + 1] = 10;
-        }
+        c_arrinit_add( sym, ndims, NULL, AF_STATIC | AF_IMPLICIT );
         return;
     }
     scope = cc->procscope;
     if ( scope->nimp_arr == scope->cap_imp ) {
+        /* three tables side by side: each keeps its old block if the
+           next one cannot grow, and the count stays what it was */
         unsigned int cap = scope->cap_imp ? scope->cap_imp * 2 : 8;
-        scope->imp_arr = (unsigned int *)try_realloc( scope->imp_arr, cap * sizeof( unsigned int ) );
-        scope->imp_type = (QTYPE *)try_realloc( scope->imp_type, cap * sizeof( QTYPE ) );
-        scope->imp_dims = (uint8_t *)try_realloc( scope->imp_dims, cap );
-        if ( scope->imp_arr == NULL || scope->imp_type == NULL || scope->imp_dims == NULL ) {
-            c_fail( "Out of memory" );
-        }
+        scope->imp_arr = (unsigned int *)c_resize( scope->imp_arr, cap, sizeof( unsigned int ) );
+        scope->imp_type = (QTYPE *)c_resize( scope->imp_type, cap, sizeof( QTYPE ) );
+        scope->imp_dims = (uint8_t *)c_resize( scope->imp_dims, cap, 1 );
         scope->cap_imp = cap;
     }
     scope->imp_arr[scope->nimp_arr] = sym->offset;
@@ -983,7 +971,7 @@ int c_var( VREF *ref, int for_store, int allow_whole )
         if ( for_store && (psym->proc == cc->cur_proc || psym->proc == cc->in_deffn)
           && proc->kind != PK_SUB && c_peek( 1 )->kind != TK_LPAREN ) {
             if ( sfx && sfx != TKIND( proc->rettype ) ) {
-                c_fail( "Duplicate definition" );
+                c_fail_err( E_DUPLICATE );
             }
             c_next();
             ref->type = proc->rettype;
@@ -1001,7 +989,7 @@ int c_var( VREF *ref, int for_store, int allow_whole )
     }
     if ( const_sym( tok ) != NULL ) {
         if ( for_store ) {
-            c_fail( "Duplicate definition" );
+            c_fail_err( E_DUPLICATE );
         }
         return 0;
     }
@@ -1034,7 +1022,7 @@ int c_var( VREF *ref, int for_store, int allow_whole )
                 sym = var_lookup( base, sfx, SK_ARRAY, 1, &type, 0, 0 );   /* (as in c_array_slot) */
             }
             if ( sym == NULL ) {
-                c_fail_tok( "Array not defined" );
+                c_fail_tok_err( E_ARRAY_UNDEF );
             }
             c_next();
             c_next();
@@ -1060,7 +1048,7 @@ int c_var( VREF *ref, int for_store, int allow_whole )
             /* a(1).field: the rest of the chain is the next name */
             c_next();
             if ( !c_is( TK_ID ) ) {
-                c_expect_msg( "identifier" );
+                c_expect_msg( c_identifier );
             }
             c_name_of( c_tok(), upper );
             c_next();
@@ -1085,7 +1073,7 @@ int c_var( VREF *ref, int for_store, int allow_whole )
     if ( c_is( TK_DOT ) && TKIND( type ) == TY_REC ) {
         c_next();
         if ( !c_is( TK_ID ) ) {
-            c_expect_msg( "identifier" );
+            c_expect_msg( c_identifier );
         }
         c_name_of( c_tok(), upper );
         c_next();
@@ -1121,7 +1109,7 @@ void c_load( VREF *ref )
         c_emit16( TARG( ref->type ) );
         break;
     default:
-        c_fail_tok( "Type mismatch" );
+        c_fail_tok_err( E_TYPE_MISMATCH );
     }
 }
 
@@ -1132,11 +1120,11 @@ void c_store( VREF *ref, QTYPE from )
     int kind = TKIND( ref->type );
 
     if ( kind == TY_REC ) {
-        c_fail_tok( "Type mismatch" );
+        c_fail_tok_err( E_TYPE_MISMATCH );
     }
     if ( IS_STRT( ref->type ) ) {
         if ( TKIND( from ) != TY_STR ) {
-            c_fail_tok( "Type mismatch" );
+            c_fail_tok_err( E_TYPE_MISMATCH );
         }
     } else {
         need_num( from );
@@ -1151,7 +1139,7 @@ void c_store( VREF *ref, QTYPE from )
         case TY_DOUBLE: c_op32( g ? OP_GSTD : OP_FSTD, ref->offset ); return;
         case TY_STR:    c_op32( g ? OP_GSTSTR : OP_FSTSTR, ref->offset ); return;
         }
-        c_fail_tok( "Internal error" );     /* a simple FSTR is made non-simple first */
+        c_fail_tok_err( E_INTERNAL );     /* a simple FSTR is made non-simple first */
     }
     switch ( kind ) {
     case TY_INT:    c_op( OP_STI ); break;
@@ -1177,7 +1165,7 @@ SYM *c_array_slot( int need_dims )
 
     (void)need_dims;
     if ( tok->kind != TK_ID ) {
-        c_expect_msg( "identifier" );
+        c_expect_msg( c_identifier );
     }
     c_name_of( tok, upper );
     sym = var_lookup( upper, tok->ntype, SK_ARRAY, 0, &type, 0, 0 );
@@ -1187,7 +1175,7 @@ SYM *c_array_slot( int need_dims )
         sym = var_lookup( upper, tok->ntype, SK_ARRAY, 1, &type, 0, 0 );
     }
     if ( sym == NULL ) {
-        c_fail( "Array not defined" );
+        c_fail_err( E_ARRAY_UNDEF );
     }
     c_next();
     if ( c_is( TK_LPAREN ) && c_peek( 1 )->kind == TK_RPAREN ) {
@@ -1286,8 +1274,8 @@ static void element_copy( QTYPE type )
     cc->code[cc->last_aidx] = (uint8_t)(cc->code[cc->last_aidx] == OP_AIDX1 ? OP_AIDXR1 : OP_AIDXR);
     copy = c_temp( type, &scope );
     note = c_temp( TY_DOUBLE, &note_scope );        /* 8 bytes: the slot, the offset */
-    c_op32( scope == SC_GLOBAL ? OP_AG : OP_AF, copy );
-    c_op32( note_scope == SC_GLOBAL ? OP_AG : OP_AF, note );
+    simple_addr( scope, copy );
+    simple_addr( note_scope, note );
     c_op( OP_EREF );
     c_emit32( size );
     c_emit( is_str );
@@ -1305,8 +1293,8 @@ void c_call_back( int base )
 {
     while ( cc->neback > base ) {
         int n = --cc->neback;
-        c_op32( cc->eback[n].scope == SC_GLOBAL ? OP_AG : OP_AF, cc->eback[n].copy );
-        c_op32( cc->eback[n].scope == SC_GLOBAL ? OP_AG : OP_AF, cc->eback[n].note );
+        simple_addr( cc->eback[n].scope, cc->eback[n].copy );
+        simple_addr( cc->eback[n].scope, cc->eback[n].note );
         c_op( OP_EBACK );
         c_emit32( cc->eback[n].size );
         c_emit( cc->eback[n].is_str );
@@ -1327,15 +1315,15 @@ static void one_arg( PARAM *param, int parens, int by_value_only )
         SYM *sym;
         QTYPE atype;
         if ( tok->kind != TK_ID || c_peek( 1 )->kind != TK_LPAREN || c_peek( 2 )->kind != TK_RPAREN ) {
-            c_fail( "Parameter type mismatch" );
+            c_fail( c_param_mismatch );
         }
         c_name_of( tok, upper );
         sym = var_lookup( upper, tok->ntype, SK_ARRAY, 0, &atype, 0, 0 );
         if ( sym == NULL ) {
-            c_fail( "Array not defined" );
+            c_fail_err( E_ARRAY_UNDEF );
         }
         if ( !types_match( param->type, sym->type ) ) {
-            c_fail( "Parameter type mismatch" );
+            c_fail( c_param_mismatch );
         }
         c_next();
         c_next();
@@ -1356,7 +1344,7 @@ static void one_arg( PARAM *param, int parens, int by_value_only )
                 return;
             }
             if ( !(TKIND( param->type ) == TY_STR && TKIND( ref.type ) == TY_FSTR) ) {
-                c_fail_at( save, "Parameter type mismatch" );
+                c_fail_at( save, c_param_mismatch );
             }
         }
         /* a fixed-length string for a STRING parameter is passed as a
@@ -1366,25 +1354,15 @@ static void one_arg( PARAM *param, int parens, int by_value_only )
         cc->code_len = at;
     }
     if ( TKIND( param->type ) == TY_REC || TKIND( param->type ) == TY_ANY ) {
-        c_fail( "Parameter type mismatch" );
+        c_fail( c_param_mismatch );
     }
     off = c_temp( param->type, &scope );
-    c_op32( scope == SC_GLOBAL ? OP_AG : OP_AF, off );
+    simple_addr( scope, off );
     type = expr();
-    if ( IS_STRT( param->type ) ) {
-        need_str( type );
-        c_op( OP_STSTR );
-    } else {
-        need_num( type );
-        c_convert( type, param->type );
-        switch ( TKIND( param->type ) ) {
-        case TY_INT:    c_op( OP_STI ); break;
-        case TY_LONG:   c_op( OP_STL ); break;
-        case TY_SINGLE: c_op( OP_STS ); break;
-        default:        c_op( OP_STD ); break;
-        }
-    }
-    c_op32( scope == SC_GLOBAL ? OP_AG : OP_AF, off );
+    mem_set( &ref, 0, sizeof( ref ) );          /* the address is on the stack */
+    ref.type = param->type;
+    c_store( &ref, type );
+    simple_addr( scope, off );
 }
 
 /* the arguments of a call to "proc": in parentheses, or (a CALL-less
@@ -1396,25 +1374,25 @@ void c_call_args( PROC *proc, int parens )
     if ( parens ) {
         if ( !c_accept( TK_LPAREN ) ) {
             if ( proc->nparams != 0 ) {
-                c_fail( "Argument-count mismatch" );
+                c_fail_err( E_ARG_COUNT );
             }
             return;
         }
         if ( c_accept( TK_RPAREN ) ) {
             if ( proc->nparams != 0 ) {
-                c_fail_tok( "Argument-count mismatch" );
+                c_fail_tok_err( E_ARG_COUNT );
             }
             return;
         }
     } else if ( c_at_end() ) {
         if ( proc->nparams != 0 ) {
-            c_fail( "Argument-count mismatch" );
+            c_fail_err( E_ARG_COUNT );
         }
         return;
     }
     for ( ;; ) {
         if ( count >= proc->nparams ) {
-            c_fail( "Argument-count mismatch" );
+            c_fail_err( E_ARG_COUNT );
         }
         one_arg( &proc->params[count], parens, proc->kind == PK_DEFFN );
         count++;
@@ -1426,7 +1404,7 @@ void c_call_args( PROC *proc, int parens )
         c_need( TK_RPAREN, ")" );
     }
     if ( count != proc->nparams ) {
-        c_fail_tok( "Argument-count mismatch" );
+        c_fail_tok_err( E_ARG_COUNT );
     }
 }
 
@@ -1438,10 +1416,10 @@ static QTYPE call_function( SYM *psym )
     int base;
 
     if ( tok->ntype && tok->ntype != TKIND( proc->rettype ) ) {
-        c_fail( "Duplicate definition" );
+        c_fail_err( E_DUPLICATE );
     }
     if ( !proc->defined && !cc->checking ) {
-        c_fail( proc->kind == PK_DEFFN ? "Function not defined" : "Subprogram not defined" );
+        c_fail_err( proc->kind == PK_DEFFN ? E_FUNC_UNDEF : E_SUB_UNDEF );
     }
     c_next();
     base = cc->neback;
@@ -1550,11 +1528,11 @@ static QTYPE addr_fn( int routine )
 
     open_paren();
     if ( !c_var( &ref, 0, 0 ) ) {
-        c_fail( "Variable required" );
+        c_fail_err( E_VAR_REQUIRED );
     } else {
         c_addr( &ref );
         if ( routine == RT_SADD && TKIND( ref.type ) != TY_STR ) {
-            c_fail_tok( "Type mismatch" );
+            c_fail_tok_err( E_TYPE_MISMATCH );
         }
         if ( routine == RT_VARPTRS ) {
             c_push_l( (int32_t)ref.type );
@@ -1921,7 +1899,7 @@ static QTYPE builtin( int kw )
         c_fail_tok( "Expected: expression" );
     }
 
-    c_expect_msg( "expression" );
+    c_expect_msg( c_expression );
     return TY_NONE;
 }
 
@@ -1997,21 +1975,21 @@ static QTYPE parse_atom( void )
             return call_function( sym );
         }
         if ( sym != NULL ) {
-            c_fail( "Type mismatch" );          /* a SUB used as a value */
+            c_fail_err( E_TYPE_MISMATCH );          /* a SUB used as a value */
         }
         if ( tok->flags & TF_FN ) {
-            c_fail( "Function not defined" );
+            c_fail_err( E_FUNC_UNDEF );
         }
         if ( !c_var( &ref, 0, 0 ) ) {
-            c_expect_msg( "expression" );
+            c_expect_msg( c_expression );
         }
         if ( TKIND( ref.type ) == TY_REC ) {
-            c_fail_tok( "Type mismatch" );
+            c_fail_tok_err( E_TYPE_MISMATCH );
         }
         c_load( &ref );
         return value_type( ref.type );
     }
-    c_expect_msg( "expression" );
+    c_expect_msg( c_expression );
     return TY_NONE;
 }
 
@@ -2030,7 +2008,7 @@ SYM *c_label_ref( int module_level )
 
     if ( tok->kind == TK_NUM ) {
         if ( tok->num < 0 || tok->num > 65529.0 || tok->num != fp_trunc( tok->num ) ) {
-            c_fail( "Invalid line number" );
+            c_fail( lex_bad_lineno );
         }
         fmt_dec( (unsigned int)tok->num, 0, upper );
     } else if ( tok->kind == TK_ID && tok->kw == 0 ) {
@@ -2042,7 +2020,7 @@ SYM *c_label_ref( int module_level )
     scope = (module_level || cc->procscope == NULL) ? &cc->module : cc->procscope;
     sym = sym_find( scope, upper, 0, SK_LABEL );
     if ( cc->immediate && (sym == NULL || sym->addr == NOADDR) ) {
-        c_fail( "Label not defined" );      /* nothing is left to define it */
+        c_fail_err( E_LABEL_UNDEF );      /* nothing is left to define it */
     }
     /* as QBasic: a DEF FN's labels are reached only from inside it, and
        ON ERROR, RESUME, RESTORE, RUN and an event's GOSUB reach only the
@@ -2050,7 +2028,7 @@ SYM *c_label_ref( int module_level )
        before its label) */
     cc->label_in_fn = module_level ? 0 : cc->in_deffn + 1;
     if ( sym != NULL && sym->addr != NOADDR && sym->in_fn != cc->label_in_fn && !cc->checking ) {
-        c_fail( "Label not defined" );
+        c_fail_err( E_LABEL_UNDEF );
     }
     if ( sym == NULL ) {
         sym = sym_add( scope, upper, 0, SK_LABEL );
@@ -2122,7 +2100,7 @@ static void k_atom( KVAL *val )
         val->type = TY_STR;
         val->str = qs_try_make( cc->src + tok->col + 1, len, &ok );
         if ( !ok ) {
-            c_fail( "Out of memory" );
+            c_fail_err( E_OUT_OF_MEMORY );
         }
         c_next();
         return;
@@ -2177,23 +2155,23 @@ static void k_fit( KVAL *val )
     switch ( TKIND( val->type ) ) {
     case TY_INT:
         if ( val->num < -32768.0 || val->num > 32767.0 ) {
-            c_fail_tok( "Overflow" );
+            c_fail_tok_err( E_OVERFLOW );
         }
         break;
     case TY_LONG:
         if ( val->num < -2147483648.0 || val->num > 2147483647.0 ) {
-            c_fail_tok( "Overflow" );
+            c_fail_tok_err( E_OVERFLOW );
         }
         break;
     case TY_SINGLE:
         if ( val->num > SNG_MAX || val->num < -SNG_MAX ) {
-            c_fail_tok( "Overflow" );
+            c_fail_tok_err( E_OVERFLOW );
         }
         val->num = num_sng( val->num );
         break;
     case TY_DOUBLE:
         if ( DBL_BAD( val->num ) ) {
-            c_fail_tok( "Overflow" );
+            c_fail_tok_err( E_OVERFLOW );
         }
         break;
     }
@@ -2209,7 +2187,7 @@ static int k_rank_max( QTYPE a, QTYPE b, int at_least )
 static void k_need_num( KVAL *val )
 {
     if ( val->type == TY_STR ) {
-        c_fail_tok( "Type mismatch" );
+        c_fail_tok_err( E_TYPE_MISMATCH );
     }
 }
 
@@ -2238,10 +2216,10 @@ static void k_pow( KVAL *val )
             continue;
         }
         if ( val->num == 0 && rhs.num < 0 ) {
-            c_fail_tok( "Division by zero" );
+            c_fail_tok_err( E_DIV_ZERO );
         }
         if ( val->num < 0 && rhs.num != fp_trunc( rhs.num ) ) {
-            c_fail_tok( "Illegal function call" );
+            c_fail_tok_err( E_ILLEGAL_CALL );
         }
         if ( val->num == 0 ) {
             val->num = rhs.num == 0 ? 1 : 0;
@@ -2285,7 +2263,7 @@ static int32_t k_whole( KVAL *val )
         return 0;
     }
     if ( rounded < -2147483648.0 || rounded > 2147483647.0 ) {
-        c_fail_tok( "Overflow" );
+        c_fail_tok_err( E_OVERFLOW );
     }
     return (int32_t)rounded;
 }
@@ -2312,7 +2290,7 @@ static void k_mul( KVAL *val )
                     continue;
                 }
                 if ( rhs.num == 0 ) {
-                    c_fail_tok( "Division by zero" );
+                    c_fail_tok_err( E_DIV_ZERO );
                 }
                 val->num /= rhs.num;
             }
@@ -2330,12 +2308,12 @@ static void k_mul( KVAL *val )
                 continue;
             }
             if ( rhs_w == 0 ) {
-                c_fail_tok( "Division by zero" );
+                c_fail_tok_err( E_DIV_ZERO );
             }
             if ( lhs_w == (int32_t)0x80000000UL && rhs_w == -1 ) {
                 /* the one quotient a LONG cannot hold (the CPU faults on it) */
                 if ( kind == TK_BSLASH ) {
-                    c_fail_tok( "Overflow" );
+                    c_fail_tok_err( E_OVERFLOW );
                 }
                 val->num = 0;
                 continue;
@@ -2370,14 +2348,14 @@ static void k_add( KVAL *val )
                 qs_release( val->str );
                 qs_release( rhs.str );
                 val->str = NULL;
-                c_fail_tok( "Out of string space" );
+                c_fail_tok_err( E_OUT_OF_STRSPACE );
             }
             both = qs_try_make( NULL, llen + rlen, &ok );
             if ( !ok ) {
                 qs_release( val->str );
                 qs_release( rhs.str );
                 val->str = NULL;
-                c_fail( "Out of memory" );
+                c_fail_err( E_OUT_OF_MEMORY );
             }
             if ( both != NULL ) {
                 mem_cpy( both->text, QS_TEXT( val->str ), llen );
@@ -2410,7 +2388,7 @@ static void k_rel( KVAL *val )
         c_next();
         k_add( &rhs );
         if ( (val->type == TY_STR) != (rhs.type == TY_STR) ) {
-            c_fail_tok( "Type mismatch" );
+            c_fail_tok_err( E_TYPE_MISMATCH );
         }
         if ( val->type == TY_STR ) {
             int cmp = qs_cmp( val->str, rhs.str );

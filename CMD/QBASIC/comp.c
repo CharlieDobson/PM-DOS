@@ -56,15 +56,7 @@ static void stmt_mark( void )
     STMTLOC *loc;
     TOKEN *tok = c_tok();
 
-    if ( cc->nlocs == cc->locs_cap ) {
-        unsigned int cap = cc->locs_cap ? cc->locs_cap * 2 : 1024;
-        STMTLOC *grown = (STMTLOC *)try_realloc( cc->locs, cap * sizeof( STMTLOC ) );
-        if ( grown == NULL ) {
-            c_fail( "Out of memory" );
-        }
-        cc->locs = grown;
-        cc->locs_cap = cap;
-    }
+    cc->locs = (STMTLOC *)c_grow( cc->locs, cc->nlocs, &cc->locs_cap, sizeof( STMTLOC ), 1024 );
     cc->cur_stmt = cc->nlocs;
     loc = &cc->locs[cc->nlocs++];
     mem_set( loc, 0, sizeof( *loc ) );
@@ -243,7 +235,7 @@ static void label_fail( const FIXUP *fix )
     cc->err->line = fix->line;
     cc->err->col = fix->col;
     cc->err->len = fix->len > 0 ? fix->len : 1;
-    str_cpy( cc->err->msg, "Label not defined" );
+    str_cpy( cc->err->msg, err_message( E_LABEL_UNDEF ) );
     rt_longjmp( &cc->fail, 1 );
 }
 
@@ -271,7 +263,7 @@ static void define_label( int module_level, TOKEN *tok )
     if ( sym == NULL ) {
         sym = sym_add( scope, upper, 0, SK_LABEL );
     } else if ( sym->addr != NOADDR ) {
-        c_fail_at( cc->tp, "Duplicate label" );
+        c_fail_err( E_DUP_LABEL );
     }
     sym->addr = c_here();
     sym->data_at = cc->ndata;
@@ -406,8 +398,8 @@ static void block_unclosed( BLOCK *blk )
     switch ( blk->kind ) {
     case B_IF:      msg = "Block IF without END IF"; break;
     case B_DO:      msg = "DO without LOOP"; break;
-    case B_WHILE:   msg = "WHILE without WEND"; break;
-    case B_FOR:     msg = "FOR without NEXT"; break;
+    case B_WHILE:   msg = err_message( E_WHILE_NO_WEND ); break;
+    case B_FOR:     msg = err_message( E_FOR_NO_NEXT ); break;
     case B_SELECT:  msg = "SELECT without END SELECT"; break;
     case B_DEFFN:   msg = "DEF without END DEF"; break;
     default:        msg = "SUB without END SUB"; break;
@@ -458,7 +450,7 @@ static int sig_char( QTYPE type )
 static QTYPE store_target( VREF *ref )
 {
     if ( !c_var( ref, 1, 0 ) ) {
-        c_fail( "Variable required" );
+        c_fail_err( E_VAR_REQUIRED );
     }
     c_addr( ref );
     return ref->type;
@@ -477,7 +469,7 @@ static void item_store( QTYPE type, int rt_i, int rt_l, int rt_s, int rt_d, int 
         c_rt( rt_fs );
         break;
     default:
-        c_fail_tok( "Type mismatch" );
+        c_fail_tok_err( E_TYPE_MISMATCH );
     }
 }
 
@@ -503,13 +495,13 @@ static void array_and_element( void )
     int save = cc->tp;
 
     if ( tok->kind != TK_ID ) {
-        c_expect_msg( "identifier" );
+        c_expect_msg( c_identifier );
     }
     c_array_slot( 0 );
     if ( c_is( TK_LPAREN ) ) {
         cc->tp = save;
         if ( !c_var( &ref, 0, 0 ) ) {
-            c_fail( "Array not defined" );
+            c_fail_err( E_ARRAY_UNDEF );
         }
         c_addr( &ref );
     } else {
@@ -531,9 +523,9 @@ static void st_assign( void )
     if ( !c_var( &ref, 1, 0 ) ) {
         TOKEN *tok = c_tok();
         if ( tok->kind == TK_ID && (tok->flags & TF_FN) ) {
-            c_fail( "Function not defined" );
+            c_fail_err( E_FUNC_UNDEF );
         }
-        c_fail( "Duplicate definition" );
+        c_fail_err( E_DUPLICATE );
     }
     if ( ref.simple && (TKIND( ref.type ) == TY_FSTR || TKIND( ref.type ) == TY_REC) ) {
         c_addr( &ref );
@@ -541,7 +533,7 @@ static void st_assign( void )
     c_need( TK_EQ, "=" );
     if ( TKIND( ref.type ) == TY_REC ) {
         if ( !c_var( &src, 0, 0 ) || src.type != ref.type ) {
-            c_fail( "Type mismatch" );
+            c_fail_err( E_TYPE_MISMATCH );
         }
         c_addr( &src );
         c_op32( OP_STREC, type_size( ref.type ) );
@@ -561,11 +553,11 @@ static void st_assign( void )
     if ( target != NULL ) {
         if ( IS_STRT( ref.type ) ) {
             if ( TKIND( type ) != TY_STR ) {
-                c_fail_tok( "Type mismatch" );
+                c_fail_tok_err( E_TYPE_MISMATCH );
             }
         } else {
             if ( !IS_NUMT( type ) ) {
-                c_fail_tok( "Type mismatch" );
+                c_fail_tok_err( E_TYPE_MISMATCH );
             }
             c_convert( type, ref.type );
             type = ref.type;
@@ -679,14 +671,14 @@ static void call_sub( int parens )
             }
             return;
         }
-        c_fail( "Subprogram not defined" );
+        c_fail_err( E_SUB_UNDEF );
     }
     if ( tok->ntype ) {
-        c_fail( "Syntax error" );
+        c_fail_err( E_SYNTAX );
     }
     proc = &cc->procs[sym->proc];
     if ( !proc->defined ) {
-        c_fail( "Subprogram not defined" );
+        c_fail_err( E_SUB_UNDEF );
     }
     c_next();
     base = cc->neback;
@@ -709,7 +701,7 @@ static void st_call( void )
     char upper[NAME_MAX + 1];
 
     if ( !c_is( TK_ID ) ) {
-        c_expect_msg( "identifier" );
+        c_expect_msg( c_identifier );
     }
     /* ABSOLUTE is a name, not a reserved word (as in QBasic): CALL of it
        is machine code unless the program has a SUB of that name */
@@ -935,11 +927,11 @@ static void st_input( void )
     save_code = c_here();
     do {
         if ( !c_var( &ref, 1, 0 ) ) {
-            c_fail( "Variable required" );
+            c_fail_err( E_VAR_REQUIRED );
         }
         sig[count++] = (char)sig_char( ref.type );
         if ( sig[count - 1] == '?' ) {
-            c_fail_tok( "Type mismatch" );
+            c_fail_tok_err( E_TYPE_MISMATCH );
         }
     } while ( c_accept( TK_COMMA ) );
     cc->code_len = save_code;
@@ -963,7 +955,7 @@ static void st_line_input( void )
         c_need( TK_COMMA, "," );
         type = store_target( &ref );
         if ( !IS_STRT( type ) ) {
-            c_fail_tok( "Type mismatch" );
+            c_fail_tok_err( E_TYPE_MISMATCH );
         }
         c_push_l( TKIND( type ) == TY_FSTR ? (int32_t)TARG( type ) : 0 );
         c_rt( RT_LINEINF );
@@ -972,7 +964,7 @@ static void st_line_input( void )
     input_prompt( 1 );
     type = store_target( &ref );
     if ( !IS_STRT( type ) ) {
-        c_fail_tok( "Type mismatch" );
+        c_fail_tok_err( E_TYPE_MISMATCH );
     }
     c_push_l( TKIND( type ) == TY_FSTR ? (int32_t)TARG( type ) : 0 );
     c_rt( RT_LINEIN );
@@ -988,7 +980,7 @@ static void cond( void )
     QTYPE type = expr();
 
     if ( !IS_NUMT( type ) ) {
-        c_fail_tok( "Type mismatch" );
+        c_fail_tok_err( E_TYPE_MISMATCH );
     }
     if ( TKIND( type ) == TY_SINGLE || TKIND( type ) == TY_DOUBLE ) {
         /* any value other than 0 is true: compare it with 0 */
@@ -1147,16 +1139,22 @@ static void emit_ref( uint8_t scope, unsigned int off )
     c_emit32( off );
 }
 
-/* a hidden variable of the FOR's type gets the value on the stack */
+/* a hidden variable (or a DEF FN's value) as a simple reference */
+static void temp_ref( VREF *ref, uint8_t scope, unsigned int off, QTYPE type )
+{
+    mem_set( ref, 0, sizeof( *ref ) );
+    ref->simple = 1;
+    ref->scope = scope;
+    ref->offset = off;
+    ref->type = type;
+}
+
+/* a hidden variable of type "type" gets the value on the stack */
 static void store_temp( uint8_t scope, unsigned int off, QTYPE type, QTYPE from )
 {
     VREF tmp;
 
-    mem_set( &tmp, 0, sizeof( tmp ) );
-    tmp.simple = 1;
-    tmp.scope = scope;
-    tmp.offset = off;
-    tmp.type = type;
+    temp_ref( &tmp, scope, off, type );
     c_store( &tmp, from );
 }
 
@@ -1165,7 +1163,7 @@ static QTYPE num_expr( void )
     QTYPE type = expr();
 
     if ( !IS_NUMT( type ) ) {
-        c_fail_tok( "Type mismatch" );
+        c_fail_tok_err( E_TYPE_MISMATCH );
     }
     return type;
 }
@@ -1184,7 +1182,7 @@ static void st_for( void )
     if ( !IS_NUMT( ref.type ) || ref.sym == NULL || ref.sym->kind != SK_VAR
       || (!ref.simple && ref.sym->scope != SC_REF && ref.sym->scope != SC_STATIC)
       || (ref.simple && ref.offset != ref.sym->offset) ) {
-        c_fail_tok( "Variable required" );
+        c_fail_tok_err( E_VAR_REQUIRED );
     }
     blk = block_open( B_FOR );
     blk->vtype = ref.type;
@@ -1234,7 +1232,7 @@ static void st_next( void )
                 }
                 return;
             }
-            c_fail_tok( "NEXT without FOR" );
+            c_fail_tok_err( E_NEXT_NO_FOR );
         }
         if ( c_is( TK_ID ) ) {
             VREF ref;
@@ -1243,11 +1241,11 @@ static void st_next( void )
             c_name_of( c_tok(), upper );
             if ( !c_var( &ref, 1, 0 ) || ref.sym != blk->vsym ) {
                 cc->tp = save;
-                c_fail( "NEXT without FOR" );
+                c_fail_err( E_NEXT_NO_FOR );
             }
             cc->code_len = at;
         } else if ( !first ) {
-            c_expect_msg( "identifier" );
+            c_expect_msg( c_identifier );
         }
         if ( !first ) {
             /* the second variable's NEXT is its own statement */
@@ -1327,7 +1325,7 @@ static void st_wend( void )
         if ( cc->checking ) {
             return;
         }
-        c_fail_tok( "WEND without WHILE" );
+        c_fail_tok_err( E_WEND_NO_WHILE );
     }
     c_op32( OP_JMP, blk->top );
     block_close( blk );
@@ -1381,7 +1379,6 @@ static void st_select( void )
 {
     BLOCK *blk;
     QTYPE type;
-    VREF tmp;
 
     c_need_kw( KW_CASE );
     type = expr();
@@ -1389,12 +1386,7 @@ static void st_select( void )
     blk->loc = cc->cur_stmt;
     blk->seltype = value_type( type );
     blk->seloff = c_temp( blk->seltype, &blk->selscope );
-    mem_set( &tmp, 0, sizeof( tmp ) );
-    tmp.simple = 1;
-    tmp.scope = blk->selscope;
-    tmp.offset = blk->seloff;
-    tmp.type = blk->seltype;
-    c_store( &tmp, type );
+    store_temp( blk->selscope, blk->seloff, blk->seltype, type );
     blk->patch = 0;
 }
 
@@ -1402,11 +1394,7 @@ static void load_selector( BLOCK *blk )
 {
     VREF tmp;
 
-    mem_set( &tmp, 0, sizeof( tmp ) );
-    tmp.simple = 1;
-    tmp.scope = blk->selscope;
-    tmp.offset = blk->seloff;
-    tmp.type = blk->seltype;
+    temp_ref( &tmp, blk->selscope, blk->seloff, blk->seltype );
     c_load( &tmp );
 }
 
@@ -1419,13 +1407,13 @@ static void case_compare( BLOCK *blk, int cc_code )
     type = expr();
     if ( TKIND( blk->seltype ) == TY_STR ) {
         if ( TKIND( type ) != TY_STR ) {
-            c_fail_tok( "Type mismatch" );
+            c_fail_tok_err( E_TYPE_MISMATCH );
         }
         c_op( OP_CMPSTR );
     } else {
         int want;
         if ( !IS_NUMT( type ) ) {
-            c_fail_tok( "Type mismatch" );
+            c_fail_tok_err( E_TYPE_MISMATCH );
         }
         want = TKIND( blk->seltype ) > TKIND( type ) ? TKIND( blk->seltype ) : TKIND( type );
         if ( TKIND( blk->seltype ) == TY_INT || TKIND( blk->seltype ) == TY_LONG ) {
@@ -1436,14 +1424,7 @@ static void case_compare( BLOCK *blk, int cc_code )
         if ( want == TY_INT ) {
             want = TY_LONG;
         }
-        if ( TKIND( blk->seltype ) != want ) {
-            /* widen the selector, which is under the value */
-            if ( want == TY_SINGLE ) {
-                c_op( OP_UNDER_L2S );
-            } else if ( want == TY_DOUBLE && TKIND( blk->seltype ) != TY_SINGLE ) {
-                c_op( OP_UNDER_L2D );               /* (a SINGLE needs nothing) */
-            }
-        }
+        c_convert_under( blk->seltype, want );  /* the selector, under the value */
         c_convert( type, want );
         c_op( want == TY_DOUBLE ? OP_CMPD : want == TY_SINGLE ? OP_CMPS : OP_CMPL );
     }
@@ -1499,16 +1480,9 @@ static void st_case( void )
     stmt_mark();
     for ( ;; ) {
         if ( c_accept_kw( KW_IS ) ) {
-            switch ( c_tok()->kind ) {
-            case TK_EQ: cc_code = CC_EQ; break;
-            case TK_NE: cc_code = CC_NE; break;
-            case TK_LT: cc_code = CC_LT; break;
-            case TK_GT: cc_code = CC_GT; break;
-            case TK_LE: cc_code = CC_LE; break;
-            case TK_GE: cc_code = CC_GE; break;
-            default:
+            cc_code = c_cc_of( c_tok()->kind );
+            if ( cc_code < 0 ) {
                 c_expect_msg( "relational operator" );
-                cc_code = 0;
             }
             c_next();
             case_compare( blk, cc_code );
@@ -1757,7 +1731,7 @@ static void st_deftype( int type, uint8_t *table )
             c_next();
         }
         if ( from < 0 || to > 25 || from > to ) {
-            c_fail_tok( "Syntax error" );
+            c_fail_tok_err( E_SYNTAX );
         }
         for ( i = from; i <= to; i++ ) {
             table[i] = (uint8_t)type;
@@ -1778,7 +1752,7 @@ static int array_bounds( int32_t *bounds, int *ndims )
     for ( ;; ) {
         int32_t lo = cc->option_base, hi;
         if ( count >= MAX_DIMS ) {
-            c_fail( "Too many dimensions" );
+            c_fail( c_too_many_dims );
         }
         if ( !const_expr( &val, &type, &sval ) || !IS_NUMT( type ) ) {
             all_const = 0;
@@ -1826,7 +1800,7 @@ static int array_bounds( int32_t *bounds, int *ndims )
         }
     }
     if ( count > MAX_DIMS ) {
-        c_fail( "Too many dimensions" );
+        c_fail( c_too_many_dims );
     }
     cc->tp = save;
     *ndims = count;
@@ -1868,22 +1842,18 @@ static void emit_bounds( void )
     c_need( TK_RPAREN, ")" );
 }
 
-static void add_arrinit( SYM *sym, int ndims, int32_t *bounds )
+/* an array the run makes before the first statement: "bounds" holds the
+   lower and upper bound of each dimension, or is NULL for an array used
+   without a DIM (0, or the OPTION BASE, to 10) */
+void c_arrinit_add( SYM *sym, int ndims, const int32_t *bounds, int flags )
 {
     ARRINIT *init;
+    int i;
 
     if ( cc->checking ) {
         return;
     }
-    if ( cc->narrinit == cc->arrinit_cap ) {
-        unsigned int cap = cc->arrinit_cap ? cc->arrinit_cap * 2 : 32;
-        ARRINIT *grown = (ARRINIT *)try_realloc( cc->arrinit, cap * sizeof( ARRINIT ) );
-        if ( grown == NULL ) {
-            c_fail( "Out of memory" );
-        }
-        cc->arrinit = grown;
-        cc->arrinit_cap = cap;
-    }
+    cc->arrinit = (ARRINIT *)c_grow( cc->arrinit, cc->narrinit, &cc->arrinit_cap, sizeof( ARRINIT ), 32 );
     init = &cc->arrinit[cc->narrinit++];
     mem_set( init, 0, sizeof( *init ) );
     init->scope = sym->scope;
@@ -1892,9 +1862,16 @@ static void add_arrinit( SYM *sym, int ndims, int32_t *bounds )
     init->type = sym->type;
     init->esize = type_size( sym->type );
     init->ndims = (uint8_t)ndims;
-    init->flags = AF_STATIC;
+    init->flags = (uint8_t)flags;
     init->bounds = (int32_t *)c_pool( ndims * 2 * sizeof( int32_t ) );
-    mem_cpy( init->bounds, bounds, ndims * 2 * sizeof( int32_t ) );
+    if ( bounds != NULL ) {
+        mem_cpy( init->bounds, bounds, ndims * 2 * sizeof( int32_t ) );
+        return;
+    }
+    for ( i = 0; i < ndims; i++ ) {
+        init->bounds[i * 2] = cc->option_base;
+        init->bounds[i * 2 + 1] = 10;
+    }
 }
 
 /* DIM, REDIM, and the declarations of COMMON, SHARED and STATIC */
@@ -1905,15 +1882,7 @@ static void common_add( SYM *sym, int is_array )
 {
     COMMONVAR *cv;
 
-    if ( cc->ncommon == cc->common_cap ) {
-        unsigned int cap = cc->common_cap ? cc->common_cap * 2 : 16;
-        COMMONVAR *grown = (COMMONVAR *)try_realloc( cc->common, cap * sizeof( COMMONVAR ) );
-        if ( grown == NULL ) {
-            c_fail( "Out of memory" );
-        }
-        cc->common = grown;
-        cc->common_cap = cap;
-    }
+    cc->common = (COMMONVAR *)c_grow( cc->common, cc->ncommon, &cc->common_cap, sizeof( COMMONVAR ), 16 );
     cv = &cc->common[cc->ncommon++];
     cv->offset = sym->offset;
     cv->type = sym->type;
@@ -1959,7 +1928,7 @@ static void st_dim( int how )
     for ( ;; ) {
         tok = c_tok();
         if ( tok->kind != TK_ID ) {
-            c_expect_msg( "identifier" );
+            c_expect_msg( c_identifier );
         }
         c_name_of( tok, upper );
         sfx = tok->ntype;
@@ -2015,13 +1984,13 @@ static void st_dim( int how )
             } else if ( has_as && sym->type != type ) {
                 cc->procscope = save;
                 cc->scope = save;
-                c_fail_tok( "Duplicate definition" );
+                c_fail_tok_err( E_DUPLICATE );
             }
             cc->procscope = save;
             cc->scope = save;
             if ( save != NULL && !cc->checking ) {
                 if ( sym_find( save, sym->name, sym->tkey, sym->kind ) != NULL ) {
-                    c_fail_tok( "Duplicate definition" );
+                    c_fail_tok_err( E_DUPLICATE );
                 }
                 link = sym_add( save, sym->name, sym->tkey, sym->kind );
                 link->type = sym->type;
@@ -2055,7 +2024,7 @@ static void st_dim( int how )
                     vtype = type;
                     sym = var_lookup( upper, sfx, kind, 1, &vtype, 0, 1 );
                 } else if ( sym->type != type ) {
-                    c_fail_tok( "Duplicate definition" );
+                    c_fail_tok_err( E_DUPLICATE );
                 }
             } else {
                 sym = var_lookup( upper, sfx, kind, 1, &vtype, 0, 0 );
@@ -2079,7 +2048,7 @@ static void st_dim( int how )
                     c_fail_at( at_bounds - 1, "Array already dimensioned" );
                 }
                 if ( sym->ndims && sym->ndims != ndims && how != D_REDIM && !cc->checking ) {
-                    c_fail_at( at_bounds - 1, "Wrong number of dimensions" );
+                    c_fail_at( at_bounds - 1, c_wrong_dims );
                 }
                 if ( how == D_REDIM && (sym->flags & SF_DIMMED) && !(sym->flags & SF_DYNAMIC) && !cc->checking ) {
                     c_fail_at( at_bounds - 1, "Array already dimensioned" );
@@ -2092,10 +2061,10 @@ static void st_dim( int how )
                 if ( !dynamic && sym->scope == SC_GLOBAL ) {
                     for ( i = 0; i < ndims; i++ ) {
                         if ( bounds[i * 2 + 1] < bounds[i * 2] ) {
-                            c_fail_at( at_bounds, "Subscript out of range" );
+                            c_fail_at( at_bounds, err_message( E_SUBSCRIPT ) );
                         }
                     }
-                    add_arrinit( sym, ndims, bounds );     /* made before the first statement */
+                    c_arrinit_add( sym, ndims, bounds, AF_STATIC ); /* made before the first statement */
                 } else {
                     /* made when the DIM is reached: a static once, a procedure's
                        at each call, a dynamic one each time it is asked for */
@@ -2151,14 +2120,14 @@ static void st_const( int define )
     do {
         tok = c_tok();
         if ( tok->kind != TK_ID ) {
-            c_expect_msg( "identifier" );
+            c_expect_msg( c_identifier );
         }
         c_name_of( tok, upper );
         sfx = tok->ntype;
         c_next();
         c_need( TK_EQ, "=" );
         if ( !const_expr( &val, &type, &sval ) ) {
-            c_fail_tok( "Invalid constant" );
+            c_fail_tok( c_bad_const );
         }
         if ( cc->checking && cc->pass != 0 ) {
             qs_release( sval );
@@ -2169,11 +2138,11 @@ static void st_const( int define )
                 qs_release( sval );             /* pass 0 made it already */
                 continue;
             }
-            c_fail_tok( "Duplicate definition" );
+            c_fail_tok_err( E_DUPLICATE );
         }
         if ( sfx ) {
             if ( (sfx == TY_STR) != (TKIND( type ) == TY_STR) ) {
-                c_fail_tok( "Type mismatch" );
+                c_fail_tok_err( E_TYPE_MISMATCH );
             }
             if ( sfx != TY_STR && sfx != TKIND( type ) ) {
                 double num = TKIND( type ) == TY_SINGLE ? val.s : TKIND( type ) == TY_DOUBLE ? val.d : val.l;
@@ -2183,13 +2152,13 @@ static void st_const( int define )
                     num = fp_round( num );
                     if ( (sfx == TY_INT && (num < -32768.0 || num > 32767.0))
                       || num < -2147483648.0 || num > 2147483647.0 ) {
-                        c_fail_tok( "Overflow" );
+                        c_fail_tok_err( E_OVERFLOW );
                     }
                     val.l = (int32_t)num;
                     break;
                 case TY_SINGLE:
                     if ( num > SNG_MAX || num < -SNG_MAX ) {
-                        c_fail_tok( "Overflow" );
+                        c_fail_tok_err( E_OVERFLOW );
                     }
                     val.s = (float)num;
                     break;
@@ -2228,7 +2197,7 @@ static void param_list( PROC *proc, SCOPE *scope, uint8_t *deftype, int is_decla
             }
             tok = c_tok();
             if ( tok->kind != TK_ID ) {
-                c_expect_msg( "identifier" );
+                c_expect_msg( c_identifier );
             }
             c_name_of( tok, upper );
             sfx = tok->ntype;
@@ -2242,7 +2211,7 @@ static void param_list( PROC *proc, SCOPE *scope, uint8_t *deftype, int is_decla
             if ( c_accept_kw( KW_AS ) ) {
                 type = parse_as_type( is_declare, 0 );
                 if ( sfx && TKIND( type ) != sfx ) {
-                    c_fail_tok( "Duplicate definition" );
+                    c_fail_tok_err( E_DUPLICATE );
                 }
                 has_as = !sfx;
             } else {
@@ -2258,7 +2227,7 @@ static void param_list( PROC *proc, SCOPE *scope, uint8_t *deftype, int is_decla
                 int kind = is_array ? SK_ARRAY : SK_VAR;
                 int tkey = has_as ? 0 : TKIND( type );
                 if ( sym_find( scope, upper, tkey, kind ) != NULL ) {
-                    c_fail_tok( "Duplicate definition" );
+                    c_fail_tok_err( E_DUPLICATE );
                 }
                 sym = sym_add( scope, upper, tkey, kind );
                 sym->type = type;
@@ -2295,21 +2264,11 @@ static int proc_new( const char *upper, int kind )
         /* a procedure's number is 16 bits in the code */
         c_fail( "Program too complex" );
     }
-    if ( cc->nprocs == cc->procs_cap ) {
-        int cap = cc->procs_cap ? cc->procs_cap * 2 : 32;
-        PROC *grown;
-        SYM **gsym;
+    if ( (unsigned int)cc->nprocs == cc->procs_cap ) {
+        unsigned int cap = cc->procs_cap ? cc->procs_cap * 2 : 32;
         /* each block kept as soon as it has moved: state_free frees them */
-        grown = (PROC *)try_realloc( cc->procs, cap * sizeof( PROC ) );
-        if ( grown == NULL ) {
-            c_fail( "Out of memory" );
-        }
-        cc->procs = grown;
-        gsym = (SYM **)try_realloc( cc->procsym, cap * sizeof( SYM * ) );
-        if ( gsym == NULL ) {
-            c_fail( "Out of memory" );
-        }
-        cc->procsym = gsym;
+        cc->procs = (PROC *)c_resize( cc->procs, cap, sizeof( PROC ) );
+        cc->procsym = (SYM **)c_resize( cc->procsym, cap, sizeof( SYM * ) );
         cc->procs_cap = cap;
     }
     proc = &cc->procs[cc->nprocs];
@@ -2332,12 +2291,12 @@ static int proc_heading( int kind, SCOPE *scope, uint8_t *deftype, int is_declar
     unsigned int len;
 
     if ( tok->kind != TK_ID ) {
-        c_expect_msg( "identifier" );
+        c_expect_msg( c_identifier );
     }
     c_name_of( tok, upper );
     sfx = tok->ntype;
     if ( kind == PK_SUB && sfx ) {
-        c_fail( "Syntax error" );
+        c_fail_err( E_SYNTAX );
     }
     c_next();
     mem_set( &tmp, 0, sizeof( tmp ) );
@@ -2346,7 +2305,7 @@ static int proc_heading( int kind, SCOPE *scope, uint8_t *deftype, int is_declar
     param_list( &tmp, scope, deftype, is_declare );
     if ( c_accept_kw( KW_STATIC ) ) {
         if ( is_declare ) {
-            c_fail_tok( "Syntax error" );
+            c_fail_tok_err( E_SYNTAX );
         }
         tmp.is_static = 1;
     }
@@ -2356,29 +2315,29 @@ static int proc_heading( int kind, SCOPE *scope, uint8_t *deftype, int is_declar
     index = proc_new( upper, kind );
     proc = &cc->procs[index];
     if ( proc->kind != kind ) {
-        c_fail_at( 0, "Duplicate definition" );
+        c_fail_at( 0, err_message( E_DUPLICATE ) );
     }
     if ( is_declare ) {
         if ( proc->defined || proc->declared ) {
             /* the DECLARE must agree with the procedure */
             if ( proc->nparams != tmp.nparams ) {
-                c_fail_at( 1, "Argument-count mismatch" );
+                c_fail_at( 1, err_message( E_ARG_COUNT ) );
             }
             for ( i = 0; i < tmp.nparams; i++ ) {
                 if ( TKIND( tmp.params[i].type ) != TY_ANY
                   && (tmp.params[i].type != proc->params[i].type || tmp.params[i].array != proc->params[i].array) ) {
-                    c_fail_at( 1, "Parameter type mismatch" );
+                    c_fail_at( 1, c_param_mismatch );
                 }
             }
             if ( kind == PK_FUNC && proc->rettype != tmp.rettype ) {
-                c_fail_at( 1, "Duplicate definition" );
+                c_fail_at( 1, err_message( E_DUPLICATE ) );
             }
             return index;
         }
         proc->declared = 1;
     } else {
         if ( proc->defined ) {
-            c_fail_at( 1, "Duplicate definition" );
+            c_fail_at( 1, err_message( E_DUPLICATE ) );
         }
         proc->defined = 1;
         proc->is_static = tmp.is_static;
@@ -2401,6 +2360,14 @@ static int proc_heading( int kind, SCOPE *scope, uint8_t *deftype, int is_declar
 /* ------------------------------------------------------------------ */
 
 static unsigned int deffn_over;
+
+/* a DEF FN's frame as its scope ended up */
+static void deffn_frame( PROC *proc, const SCOPE *scope )
+{
+    proc->frame_size = scope->size;
+    proc->rel_str = scope->rel_str;
+    proc->nrel_str = scope->nrel_str;
+}
 
 static void st_def_fn( void )
 {
@@ -2445,7 +2412,7 @@ static void st_def_fn( void )
     }
     sym = sym_find( &cc->module, upper, 0, SK_PROC );
     if ( sym == NULL ) {
-        c_fail( "Internal error" );
+        c_fail_err( E_INTERNAL );
     }
     index = sym->proc;
     proc = &cc->procs[index];
@@ -2474,23 +2441,15 @@ static void st_def_fn( void )
     if ( c_accept( TK_EQ ) ) {
         /* one line: the value is the expression, and the DEF itself is
            the statement a step stops on inside it */
-        VREF ref;
         STMTLOC *loc;
-        mem_set( &ref, 0, sizeof( ref ) );
         stmt_mark();
         loc = &cc->locs[cc->nlocs - 1];
         loc->col = cc->toks[0].col;
         type = expr();
-        ref.simple = 1;
-        ref.scope = SC_FRAME;
-        ref.offset = proc->ret_off;
-        ref.type = proc->rettype;
-        c_store( &ref, type );
+        store_temp( SC_FRAME, proc->ret_off, proc->rettype, type );
         c_op( OP_FRET );
         cc->locs[cc->nlocs - 1].end_pc = c_here();
-        proc->frame_size = scope->size;
-        proc->rel_str = scope->rel_str;
-        proc->nrel_str = scope->nrel_str;
+        deffn_frame( proc, scope );
         cc->in_deffn = -1;
         cc->deffn_scope = NULL;
         c_patch32( deffn_over, c_here() );
@@ -2514,9 +2473,7 @@ static void st_end_def( void )
     }
     proc = &cc->procs[blk->top];
     c_op( OP_FRET );
-    proc->frame_size = cc->deffn_scope->size;
-    proc->rel_str = cc->deffn_scope->rel_str;
-    proc->nrel_str = cc->deffn_scope->nrel_str;
+    deffn_frame( proc, cc->deffn_scope );
     c_patch32( blk->patch, c_here() );
     block_close( blk );
     cc->in_deffn = -1;
@@ -2703,7 +2660,7 @@ static void st_field( void )
         c_need_kw( KW_AS );
         type = store_target( &ref );
         if ( TKIND( type ) != TY_STR ) {
-            c_fail_tok( "Type mismatch" );
+            c_fail_tok_err( E_TYPE_MISMATCH );
         }
         count++;
     }
@@ -2743,7 +2700,7 @@ static void st_lock( int unlock )
 static void arg_after_comma( void )
 {
     if ( c_at_end() ) {
-        c_expect_msg( "expression" );
+        c_expect_msg( c_expression );
     }
 }
 
@@ -2861,12 +2818,12 @@ static void st_view( void )
         flags |= 2;
     }
     if ( coord() ) {
-        c_fail_tok( "Syntax error" );
+        c_fail_tok_err( E_SYNTAX );
     }
     c_need( TK_MINUS, "-" );
     cc->toks[cc->tp - 1].flags |= TF_TIGHT;
     if ( coord() ) {
-        c_fail_tok( "Syntax error" );
+        c_fail_tok_err( E_SYNTAX );
     }
     if ( c_accept( TK_COMMA ) ) {
         if ( !c_is( TK_COMMA ) && !c_at_end() ) {
@@ -2907,12 +2864,12 @@ static void st_window( void )
         flags |= 2;
     }
     if ( coord() ) {
-        c_fail_tok( "Syntax error" );
+        c_fail_tok_err( E_SYNTAX );
     }
     c_need( TK_MINUS, "-" );
     cc->toks[cc->tp - 1].flags |= TF_TIGHT;
     if ( coord() ) {
-        c_fail_tok( "Syntax error" );
+        c_fail_tok_err( E_SYNTAX );
     }
     c_push_l( flags );
     c_rt( RT_WINDOW );
@@ -3141,7 +3098,7 @@ static void st_mid( void )
     c_need( TK_LPAREN, "(" );
     type = store_target( &ref );
     if ( !IS_STRT( type ) ) {
-        c_fail_tok( "Type mismatch" );
+        c_fail_tok_err( E_TYPE_MISMATCH );
     }
     if ( TKIND( type ) == TY_FSTR ) {
         c_push_l( (int32_t)TARG( type ) );
@@ -3168,11 +3125,11 @@ static void st_lset( int rset )
     c_need( TK_EQ, "=" );
     if ( TKIND( type ) == TY_REC ) {
         if ( rset ) {
-            c_fail_tok( "Type mismatch" );
+            c_fail_tok_err( E_TYPE_MISMATCH );
         }
         c_push_l( (int32_t)type_size( type ) );
         if ( !c_var( &src, 0, 0 ) || TKIND( src.type ) != TY_REC ) {
-            c_fail( "Type mismatch" );
+            c_fail_err( E_TYPE_MISMATCH );
         }
         c_addr( &src );
         c_push_l( (int32_t)type_size( src.type ) );
@@ -3187,7 +3144,7 @@ static void st_lset( int rset )
         expr_str();
         c_rt( rset ? RT_RSETV : RT_LSETV );
     } else {
-        c_fail_tok( "Type mismatch" );
+        c_fail_tok_err( E_TYPE_MISMATCH );
     }
 }
 
@@ -3196,16 +3153,16 @@ static void st_swap( void )
     VREF lhs, rhs;
 
     if ( !c_var( &lhs, 1, 0 ) ) {
-        c_fail( "Variable required" );
+        c_fail_err( E_VAR_REQUIRED );
     }
     c_addr( &lhs );
     c_need( TK_COMMA, "," );
     if ( !c_var( &rhs, 1, 0 ) ) {
-        c_fail( "Variable required" );
+        c_fail_err( E_VAR_REQUIRED );
     }
     c_addr( &rhs );
     if ( lhs.type != rhs.type ) {
-        c_fail_tok( "Type mismatch" );
+        c_fail_tok_err( E_TYPE_MISMATCH );
     }
     c_op32( OP_SWAP, type_size( lhs.type ) );
 }
@@ -3277,15 +3234,7 @@ static void st_data( void )
                 end--;
             }
         }
-        if ( cc->ndata == cc->data_cap ) {
-            unsigned int cap = cc->data_cap ? cc->data_cap * 2 : 256;
-            DATAITEM *grown = (DATAITEM *)try_realloc( cc->data, cap * sizeof( DATAITEM ) );
-            if ( grown == NULL ) {
-                c_fail( "Out of memory" );
-            }
-            cc->data = grown;
-            cc->data_cap = cap;
-        }
+        cc->data = (DATAITEM *)c_grow( cc->data, cc->ndata, &cc->data_cap, sizeof( DATAITEM ), 256 );
         item = &cc->data[cc->ndata++];
         item->text = c_pool_strn( text + start, end - start );
         item->len = (uint16_t)(end - start);
@@ -3387,7 +3336,7 @@ void c_statement( void )
             return;
         }
         if ( tok->flags & TF_FN ) {
-            c_fail( "Syntax error" );
+            c_fail_err( E_SYNTAX );
         }
         call_sub( 0 );
         return;
@@ -3410,7 +3359,7 @@ void c_statement( void )
     switch ( kw ) {
     case KW_LET:
         if ( !c_is( TK_ID ) ) {
-            c_expect_msg( "identifier" );
+            c_expect_msg( c_identifier );
         }
         st_assign();
         return;
@@ -3501,7 +3450,7 @@ void c_statement( void )
             c_fail_tok( "Illegal in procedure" );
         }
         if ( !c_is( TK_ID ) ) {
-            c_expect_msg( "identifier" );
+            c_expect_msg( c_identifier );
         }
         c_next();
         return;
@@ -3518,7 +3467,7 @@ void c_statement( void )
             c_expect_msg( "0 or 1" );
         }
         if ( !cc->checking && cc->option_base_set ) {
-            c_fail( "Duplicate definition" );
+            c_fail_err( E_DUPLICATE );
         }
         cc->option_base = (int)c_tok()->num;
         cc->option_base_set = 1;
@@ -3736,7 +3685,7 @@ void c_statement( void )
         c_rt( RT_TRON );
         return;
     case KW_UEVENT:
-        c_fail_tok( "Advanced feature unavailable" );
+        c_fail_tok_err( E_ADVANCED );
         return;
     }
     c_fail_tok( "Expected: statement" );
@@ -3838,7 +3787,7 @@ static void pass0( void )
             }
             tok = c_tok();
             if ( tok->kind != TK_ID || tok->kw ) {
-                c_expect_msg( "identifier" );
+                c_expect_msg( c_identifier );
             }
             if ( rec->nfields >= 256 ) {
                 c_fail( "Too many elements" );
@@ -3850,7 +3799,7 @@ static void pass0( void )
                 c_name_of( tok, upper );
                 for ( i = 0; i < rec->nfields; i++ ) {
                     if ( str_icmp( fields[i].name, upper ) == 0 ) {
-                        c_fail( "Duplicate definition" );
+                        c_fail_err( E_DUPLICATE );
                     }
                 }
                 mem_cpy( fields[rec->nfields].name, cc->src + tok->col, tok->len );
@@ -3864,11 +3813,11 @@ static void pass0( void )
                 if ( TKIND( fields[rec->nfields].type ) == TY_REC
                   && (int)TARG( fields[rec->nfields].type ) == cc->nrecs - 1 ) {
                     /* the TYPE being defined is not finished yet */
-                    c_fail_tok( "Type not defined" );
+                    c_fail_tok( c_type_undef );
                 }
                 fsize = type_size( fields[rec->nfields].type );
                 if ( fsize > 0x7FFFFFFFUL - rec->size ) {
-                    c_fail_tok( "Overflow" );
+                    c_fail_tok_err( E_OVERFLOW );
                 }
                 fields[rec->nfields].offset = rec->size;
                 rec->size += fsize;
@@ -3883,21 +3832,13 @@ static void pass0( void )
                 SYM *sym;
                 c_next();
                 if ( !c_is( TK_ID ) || c_tok()->kw ) {
-                    c_expect_msg( "identifier" );
+                    c_expect_msg( c_identifier );
                 }
                 c_name_of( c_tok(), upper );
                 if ( type_find( upper ) != NULL ) {
-                    c_fail( "Duplicate definition" );
+                    c_fail_err( E_DUPLICATE );
                 }
-                if ( cc->nrecs == cc->recs_cap ) {
-                    int cap = cc->recs_cap ? cc->recs_cap * 2 : 16;
-                    RECDEF *grown = (RECDEF *)try_realloc( cc->recs, cap * sizeof( RECDEF ) );
-                    if ( grown == NULL ) {
-                        c_fail( "Out of memory" );
-                    }
-                    cc->recs = grown;
-                    cc->recs_cap = cap;
-                }
+                cc->recs = (RECDEF *)c_grow( cc->recs, (unsigned int)cc->nrecs, &cc->recs_cap, sizeof( RECDEF ), 16 );
                 rec = &cc->recs[cc->nrecs];
                 mem_set( rec, 0, sizeof( *rec ) );
                 mem_cpy( rec->name, cc->src + c_tok()->col, c_tok()->len );
@@ -3906,15 +3847,7 @@ static void pass0( void )
                 str_cpy( sym->name, upper );
                 sym->kind = SK_TYPE;
                 sym->rec = cc->nrecs;
-                {
-                    uint32_t hash = 0;
-                    const char *cur = upper;
-                    while ( *cur ) {
-                        hash = hash * 31 + (uint8_t)*cur++;
-                    }
-                    sym->next = cc->types[hash % NBUCKET];
-                    cc->types[hash % NBUCKET] = sym;
-                }
+                type_add( sym );
                 cc->nrecs++;
                 c_next();
                 in_type = 1;
@@ -3935,7 +3868,7 @@ static void pass0( void )
                 c_name_of( c_tok(), upper );
                 sfx = c_tok()->ntype;
                 if ( sym_find( &cc->module, upper, 0, SK_PROC ) != NULL ) {
-                    c_fail( "Duplicate definition" );
+                    c_fail_err( E_DUPLICATE );
                 }
                 index = proc_new( upper, PK_DEFFN );
                 /* a DEF FN takes its DEFtype from the letter after FN */
@@ -4245,6 +4178,26 @@ static COMP *state_new( PROGTEXT *pt, CERR *err )
     return state;
 }
 
+/* the program's view of the lists a compile (or an Immediate line) grows:
+   where they are now and how long */
+static void prog_lists( PROGRAM *prog, const COMP *state )
+{
+    prog->code_len = state->code_len;
+    prog->consts = state->consts;
+    prog->nconsts = state->nconsts;
+    prog->locs = state->locs;
+    prog->nlocs = state->nlocs;
+    prog->gsize = state->module.size;
+    prog->grel_str = state->module.rel_str;
+    prog->ngrel_str = state->module.nrel_str;
+    prog->grel_arr = state->module.rel_arr;
+    prog->ngrel_arr = state->module.nrel_arr;
+    prog->arrinit = state->arrinit;
+    prog->narrinit = state->narrinit;
+    prog->common = state->common;
+    prog->ncommon = state->ncommon;
+}
+
 PROGRAM *comp_program( PROGTEXT *pt, CERR *err )
 {
     COMP *state;
@@ -4254,7 +4207,7 @@ PROGRAM *comp_program( PROGTEXT *pt, CERR *err )
     mem_set( err, 0, sizeof( *err ) );
     state = state_new( pt, err );
     if ( state == NULL ) {
-        str_cpy( err->msg, "Out of memory" );
+        str_cpy( err->msg, err_message( E_OUT_OF_MEMORY ) );
         return NULL;
     }
     if ( rt_setjmp( &state->fail ) ) {
@@ -4281,28 +4234,15 @@ PROGRAM *comp_program( PROGTEXT *pt, CERR *err )
 
     prog = (PROGRAM *)try_alloc( sizeof( PROGRAM ) );
     if ( prog == NULL ) {
-        c_fail_at( 0, "Out of memory" );
+        c_fail_at( 0, err_message( E_OUT_OF_MEMORY ) );
     }
     mem_set( prog, 0, sizeof( *prog ) );
     prog->code = state->code;
-    prog->code_len = state->code_len;
-    prog->consts = state->consts;
-    prog->nconsts = state->nconsts;
-    prog->locs = state->locs;
-    prog->nlocs = state->nlocs;
+    prog_lists( prog, state );
     prog->procs = state->procs;
     prog->nprocs = state->nprocs;
     prog->recs = state->recs;
     prog->nrecs = state->nrecs;
-    prog->gsize = state->module.size;
-    prog->grel_str = state->module.rel_str;
-    prog->ngrel_str = state->module.nrel_str;
-    prog->grel_arr = state->module.rel_arr;
-    prog->ngrel_arr = state->module.nrel_arr;
-    prog->arrinit = state->arrinit;
-    prog->common = state->common;
-    prog->ncommon = state->ncommon;
-    prog->narrinit = state->narrinit;
     prog->data = state->data;
     prog->ndata = state->ndata;
     prog->main_entry = 0;
@@ -4343,7 +4283,7 @@ int comp_immediate( PROGRAM *prog, int proc, const char *src, unsigned int len, 
 
     mem_set( err, 0, sizeof( *err ) );
     if ( state == NULL ) {
-        str_cpy( err->msg, "Out of memory" );
+        str_cpy( err->msg, err_message( E_OUT_OF_MEMORY ) );
         return -1;
     }
     cc = state;
@@ -4384,14 +4324,6 @@ int comp_immediate( PROGRAM *prog, int proc, const char *src, unsigned int len, 
                 xfree( s );
             }
         }
-        prog->consts = state->consts;
-        prog->nconsts = state->nconsts;
-        prog->locs = state->locs;
-        prog->arrinit = state->arrinit;
-    prog->common = state->common;
-    prog->ncommon = state->ncommon;
-        prog->grel_str = state->module.rel_str;
-        prog->grel_arr = state->module.rel_arr;
         mem_cpy( state->module.bucket, module, sizeof( module ) );
         mem_cpy( state->immscope->bucket, mine, sizeof( mine ) );
         if ( scope != NULL ) {
@@ -4403,6 +4335,7 @@ int comp_immediate( PROGRAM *prog, int proc, const char *src, unsigned int len, 
         state->narrinit = narrinit;
         state->nlocs = nlocs;
         state->code_len = code_len;
+        prog_lists( prog, state );              /* the counts as they were */
         state->immediate = 0;
         cc = NULL;
         return -1;
@@ -4433,20 +4366,7 @@ int comp_immediate( PROGRAM *prog, int proc, const char *src, unsigned int len, 
     c_op( OP_IMMRET );
     state->immediate = 0;
 
-    prog->code_len = state->code_len;
-    prog->consts = state->consts;
-    prog->nconsts = state->nconsts;
-    prog->locs = state->locs;
-    prog->nlocs = state->nlocs;
-    prog->gsize = state->module.size;
-    prog->grel_str = state->module.rel_str;
-    prog->ngrel_str = state->module.nrel_str;
-    prog->grel_arr = state->module.rel_arr;
-    prog->ngrel_arr = state->module.nrel_arr;
-    prog->arrinit = state->arrinit;
-    prog->common = state->common;
-    prog->ncommon = state->ncommon;
-    prog->narrinit = state->narrinit;
+    prog_lists( prog, state );
     prog->uses_events = (uint8_t)state->uses_events;
     cc = NULL;
     return entry;
@@ -4703,7 +4623,7 @@ int comp_lines_next( void *handle, unsigned int line, int check )
             open_line( lines_text, line );
             check_open_line( lines_in_type );
         } else {
-            refused = str_nicmp( lines_err.msg, "Expected:", 9 ) == 0 || str_icmp( lines_err.msg, "Syntax error" ) == 0;
+            refused = str_nicmp( lines_err.msg, "Expected:", 9 ) == 0 || str_icmp( lines_err.msg, err_message( E_SYNTAX ) ) == 0;
         }
         lines_reset();
     }
