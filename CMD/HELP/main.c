@@ -756,13 +756,9 @@ static int held_next( int hundredths )
     for ( ;; ) {
         app_frame();
         key = key_get_timed( hundredths );
-        if ( key == K_EOF ) {
-            app_abandon();
-        }
-        if ( key != K_DUMP ) {
+        if ( !key_service( key ) ) {
             return key;
         }
-        scr_dump();
     }
 }
 
@@ -949,11 +945,7 @@ void help_main( void )
     for ( ;; ) {
         app_frame();
         key = key_get();
-        if ( key == K_EOF ) {
-            app_abandon();
-        }
-        if ( key == K_DUMP ) {
-            scr_dump();
+        if ( key_service( key ) ) {
             continue;
         }
         global_key( key );

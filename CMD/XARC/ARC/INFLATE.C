@@ -294,8 +294,10 @@ static int InfCodes( InfBits *br, InfOut *o, const InfHuff *hl,
             if ( br->eof || dist > w->total ) { rc = SZ_ERR_DATA; break; }
             w->total += len;
 
-            /* In runs that wrap neither end; a byte at a time inside a run,
-             * so a distance shorter than the length repeats as it should. */
+            /* In runs that wrap neither end.  A run of 16 or more whose two
+             * ends do not overlap goes in one memcpy (as flate.c's does);
+             * any other a byte at a time, so a distance shorter than the
+             * length repeats as it should. */
             src = ( pos - dist ) & INF_WMASK;
             while ( len > 0 )
             {
@@ -303,7 +305,14 @@ static int InfCodes( InfBits *br, InfOut *o, const InfHuff *hl,
 
                 if ( run > INF_WSIZE - pos ) run = INF_WSIZE - pos;
                 if ( run > INF_WSIZE - src ) run = INF_WSIZE - src;
-                for ( i = 0; i < run; i++ ) win[pos + i] = win[src + i];
+                if ( run >= 16 && ( src + run <= pos || pos + run <= src ) )
+                {
+                    memcpy( win + pos, win + src, run );
+                }
+                else
+                {
+                    for ( i = 0; i < run; i++ ) win[pos + i] = win[src + i];
+                }
                 pos += run;
                 src  = ( src + run ) & INF_WMASK;
                 len -= run;

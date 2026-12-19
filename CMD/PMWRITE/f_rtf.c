@@ -273,6 +273,7 @@ typedef struct {
     RFONT       *font;
     unsigned int nfont, font_cap;
     uint16_t    *font_index;    /* by the file's number: which font, + 1 */
+    unsigned int index_cap;     /* numbers 0 to index_cap - 1 have a place */
     RFONT        new_font;
     char         name[NAME_LEN];
     unsigned int name_len;
@@ -317,24 +318,7 @@ typedef struct {
 /* room for one more in an array that doubles: 0 if there is no memory */
 static int rtf_room( RTF *ctx, void **array, unsigned int *cap, unsigned int count, unsigned int size )
 {
-    void *fresh;
-    unsigned int want;
-
-    if ( count < *cap ) {
-        return 1;
-    }
-    want = *cap ? *cap * 2 : 16;
-    if ( want > 0x00100000UL ) {
-        return 0;
-    }
-    fresh = try_realloc( *array, want * size );
-    if ( fresh == NULL ) {
-        ctx->doc->failed = 1;
-        return 0;
-    }
-    *array = fresh;
-    *cap = want;
-    return 1;
+    return wd_room( array, cap, count + 1, size, 16, 0x00100000UL, &ctx->doc->failed );
 }
 
 static unsigned int word_hash( const char *name, unsigned int len )
@@ -409,7 +393,7 @@ static RFONT *rtf_font_find( RTF *ctx, int32_t num )
 {
     unsigned int index;
 
-    if ( ctx->font_index == NULL || num < 0 || num > MAX_FONT_NUM ) {
+    if ( num < 0 || (uint32_t)num >= ctx->index_cap ) {
         return NULL;
     }
     index = ctx->font_index[num];
@@ -715,12 +699,6 @@ static void rtf_pict_hex( RTF *ctx, uint32_t ch )
     }
 }
 
-/* a number from the file kept within what a size can sensibly be */
-static int32_t rtf_clamp( int32_t value, int32_t low, int32_t high )
-{
-    return value < low ? low : value > high ? high : value;
-}
-
 /* the picture's group has closed: "outer" is the state it was in */
 static void rtf_pict_end( RTF *ctx, const RSTATE *outer )
 {
@@ -731,15 +709,15 @@ static void rtf_pict_end( RTF *ctx, const RSTATE *outer )
         ctx->doc->lost |= LOST_IMAGES;
         return;
     }
-    width = rtf_clamp( ctx->pic_num[0], 0, 200000 );
-    height = rtf_clamp( ctx->pic_num[1], 0, 200000 );
+    width = clamp_int( ctx->pic_num[0], 0, 200000 );
+    height = clamp_int( ctx->pic_num[1], 0, 200000 );
     if ( width == 0 || height == 0 ) {
         /* no size it is to be shown at: its own, at 96 dots to the inch */
-        width = rtf_clamp( ctx->pic_num[4], 0, 10000 ) * 15;
-        height = rtf_clamp( ctx->pic_num[5], 0, 10000 ) * 15;
+        width = clamp_int( ctx->pic_num[4], 0, 10000 ) * 15;
+        height = clamp_int( ctx->pic_num[5], 0, 10000 ) * 15;
     }
-    width = width * rtf_clamp( ctx->pic_num[2], 1, 4000 ) / 100;
-    height = height * rtf_clamp( ctx->pic_num[3], 1, 4000 ) / 100;
+    width = width * clamp_int( ctx->pic_num[2], 1, 4000 ) / 100;
+    height = height * clamp_int( ctx->pic_num[3], 1, 4000 ) / 100;
     if ( ctx->pict_cap - ctx->pict_len <= 64 + ctx->pict_len / 16 ) {
         /* the buffer is the picture's size, near enough: the document keeps it */
         obj = wd_image_take( ctx->doc, ctx->pict, ctx->pict_len, ctx->pict_fmt, width, height );
@@ -771,7 +749,7 @@ static void rtf_font_end( RTF *ctx )
         { 177, " (Hebrew)" }, { 178, " (Arabic)" }, { 163, " (Vietnamese)" }
     };
     RFONT *font;
-    unsigned int len, index, tail_len;
+    unsigned int len, index, tail_len, had;
 
     for ( index = 0; index < sizeof( tails ) / sizeof( tails[0] ); index++ ) {
         tail_len = str_len( tails[index].tail );
@@ -787,13 +765,14 @@ static void rtf_font_end( RTF *ctx )
         ctx->name_len = 0;
         return;
     }
-    if ( ctx->font_index == NULL ) {
-        ctx->font_index = (uint16_t *)try_alloc( (MAX_FONT_NUM + 1) * sizeof( uint16_t ) );
-        if ( ctx->font_index == NULL ) {
-            ctx->doc->failed = 1;
-            return;
-        }
-        mem_set( ctx->font_index, 0, (MAX_FONT_NUM + 1) * sizeof( uint16_t ) );
+    /* the index is as long as the largest number so far needs */
+    had = ctx->index_cap;
+    if ( !wd_room( (void **)&ctx->font_index, &ctx->index_cap, (unsigned int)ctx->new_font.num + 1, sizeof( uint16_t ),
+                   64, MAX_FONT_NUM + 1, &ctx->doc->failed ) ) {
+        return;
+    }
+    if ( ctx->index_cap > had ) {
+        mem_set( ctx->font_index + had, 0, (ctx->index_cap - had) * sizeof( uint16_t ) );
     }
     if ( !rtf_room( ctx, (void **)&ctx->font, &ctx->font_cap, ctx->nfont, sizeof( RFONT ) ) ) {
         return;
@@ -1081,24 +1060,17 @@ static void rtf_char( RTF *ctx, uint32_t unit, int byte )
 
 static void rtf_push( RTF *ctx )
 {
-    RSTATE *stack, *st, *outer;
-    unsigned int want;
+    RSTATE *st, *outer;
 
     ctx->skip = 0;
     if ( ctx->over_deep || ctx->depth + 1 >= MAX_DEPTH ) {
         ctx->over_deep++;
         return;
     }
-    if ( ctx->depth + 1 >= ctx->cap ) {
-        want = ctx->cap * 2;
-        stack = (RSTATE *)try_realloc( ctx->stack, want * sizeof( RSTATE ) );
-        if ( stack == NULL ) {
-            ctx->doc->failed = 1;
-            ctx->over_deep++;
-            return;
-        }
-        ctx->stack = stack;
-        ctx->cap = want;
+    if ( !wd_room( (void **)&ctx->stack, &ctx->cap, ctx->depth + 2, sizeof( RSTATE ), 16, 0xFFFFFFFFUL,
+                   &ctx->doc->failed ) ) {
+        ctx->over_deep++;
+        return;
     }
     /* the state up to its last tab stop: the rest of tabs[] is never read */
     outer = &ctx->stack[ctx->depth];
@@ -1334,7 +1306,7 @@ static void rtf_border( RTF *ctx, RSTATE *st, int on )
 /* a number from the file as a length in twips that the document can hold */
 static int rtf_twips( int32_t value )
 {
-    return rtf_clamp( value, -31680, 31680 );
+    return clamp_int( value, -31680, 31680 );
 }
 
 static void rtf_word( RTF *ctx, const RWORD *word, int has, int32_t num )
@@ -1529,7 +1501,7 @@ static void rtf_word( RTF *ctx, const RWORD *word, int has, int32_t num )
         }
         break;
     case A_FS:
-        st->chp.size = (uint16_t)rtf_clamp( num, 2, 1000 );
+        st->chp.size = (uint16_t)clamp_int( num, 2, 1000 );
         break;
     case A_CF:
         st->chp.color = num > 0 && (unsigned int)num < ctx->ncolor ? ctx->color[num] : COLOR_AUTO;
@@ -1586,10 +1558,10 @@ static void rtf_word( RTF *ctx, const RWORD *word, int has, int32_t num )
         st->pap.first = rtf_twips( num );
         break;
     case A_SB:
-        st->pap.before = (uint16_t)rtf_clamp( num, 0, 31680 );
+        st->pap.before = (uint16_t)clamp_int( num, 0, 31680 );
         break;
     case A_SA:
-        st->pap.after = (uint16_t)rtf_clamp( num, 0, 31680 );
+        st->pap.after = (uint16_t)clamp_int( num, 0, 31680 );
         break;
     case A_SL:
         st->sl = rtf_twips( num );
@@ -1611,7 +1583,7 @@ static void rtf_word( RTF *ctx, const RWORD *word, int has, int32_t num )
         st->intbl = 1;
         break;
     case A_ITAP:
-        st->itap = (uint8_t)rtf_clamp( num, 0, 255 );
+        st->itap = (uint8_t)clamp_int( num, 0, 255 );
         break;
     case A_LS:
         if ( st->dest == D_OVERRIDE ) {
@@ -1621,7 +1593,7 @@ static void rtf_word( RTF *ctx, const RWORD *word, int has, int32_t num )
         }
         break;
     case A_ILVL:
-        st->ilvl = (uint8_t)rtf_clamp( num, 0, MAX_LEVELS - 1 );
+        st->ilvl = (uint8_t)clamp_int( num, 0, MAX_LEVELS - 1 );
         break;
     case A_TX:
         rtf_tab_add( st, rtf_twips( num ) );
@@ -1654,10 +1626,10 @@ static void rtf_word( RTF *ctx, const RWORD *word, int has, int32_t num )
         st->pn_level = 0;
         break;
     case A_PNLVL:
-        st->pn_level = (uint8_t)rtf_clamp( num - 1, 0, MAX_LEVELS - 1 );
+        st->pn_level = (uint8_t)clamp_int( num - 1, 0, MAX_LEVELS - 1 );
         break;
     case A_PNSTART:
-        st->pn_start = (uint16_t)rtf_clamp( num, 0, 0xFFFF );
+        st->pn_start = (uint16_t)clamp_int( num, 0, 0xFFFF );
         break;
     case A_LISTID:
         if ( st->dest == D_LIST ) {
@@ -1668,14 +1640,14 @@ static void rtf_word( RTF *ctx, const RWORD *word, int has, int32_t num )
         break;
     case A_LEVELNFC:
         if ( st->dest == D_LISTLEVEL && ctx->new_list.nlevels < MAX_LEVELS ) {
-            ctx->new_list.nfc[ctx->new_list.nlevels] = (uint8_t)rtf_clamp( num, 0, 255 );
+            ctx->new_list.nfc[ctx->new_list.nlevels] = (uint8_t)clamp_int( num, 0, 255 );
         }
         break;
     case A_LEVELSTART:
         if ( st->dest == D_LISTLEVEL && ctx->new_list.nlevels < MAX_LEVELS ) {
-            ctx->new_list.start[ctx->new_list.nlevels] = (uint16_t)rtf_clamp( num, 0, 0xFFFF );
+            ctx->new_list.start[ctx->new_list.nlevels] = (uint16_t)clamp_int( num, 0, 0xFFFF );
         } else if ( st->dest == D_LFOLEVEL ) {
-            ctx->lfo_start = (uint32_t)rtf_clamp( num, 0, 0xFFFF );
+            ctx->lfo_start = (uint32_t)clamp_int( num, 0, 0xFFFF );
         }
         break;
     case A_OVERSTART:
@@ -1761,7 +1733,7 @@ static void rtf_word( RTF *ctx, const RWORD *word, int has, int32_t num )
         ctx->deff = num;
         break;
     case A_UC:
-        st->uc = (uint8_t)rtf_clamp( num, 0, 255 );
+        st->uc = (uint8_t)clamp_int( num, 0, 255 );
         break;
     case A_U:
         rtf_char( ctx, (uint32_t)num & 0xFFFF, 0 );
@@ -1779,7 +1751,7 @@ static void rtf_word( RTF *ctx, const RWORD *word, int has, int32_t num )
         if ( word->action == A_SPAGE && ctx->sect != 0 ) {
             break;                      /* the first section's page is the document's */
         }
-        num = rtf_clamp( num, 0, 31680 );
+        num = clamp_int( num, 0, 31680 );
         switch ( word->arg ) {
         case 0: doc->page.width = num; break;
         case 1: doc->page.height = num; break;
@@ -1801,7 +1773,7 @@ static void rtf_word( RTF *ctx, const RWORD *word, int has, int32_t num )
         break;
     case A_PGNSTARTS:
         if ( ctx->sect == 0 ) {
-            ctx->pgn_starts = (uint32_t)rtf_clamp( num, 0, 0xFFFF );
+            ctx->pgn_starts = (uint32_t)clamp_int( num, 0, 0xFFFF );
         }
         break;
     case A_PGNRESTART:
@@ -1840,7 +1812,7 @@ static void rtf_word( RTF *ctx, const RWORD *word, int has, int32_t num )
         break;
     case A_RGB:
         if ( st->dest == D_COLORTBL ) {
-            ctx->rgb[word->arg] = (uint32_t)rtf_clamp( num, 0, 255 );
+            ctx->rgb[word->arg] = (uint32_t)clamp_int( num, 0, 255 );
             ctx->rgb_have = 1;
         }
         break;
@@ -2111,7 +2083,7 @@ typedef struct {
 static unsigned int rtfw_list( RTFW *w, const PAP *pap )
 {
     WLIST *list;
-    unsigned int want, level = pap->level < MAX_LEVELS ? pap->level : MAX_LEVELS - 1;
+    unsigned int level = pap->level < MAX_LEVELS ? pap->level : MAX_LEVELS - 1;
 
     if ( pap->list_start == 0 && w->cur[level] != 0 && w->list[w->cur[level] - 1].kind[level] == pap->list ) {
         return w->cur[level];
@@ -2123,15 +2095,9 @@ static unsigned int rtfw_list( RTFW *w, const PAP *pap )
         w->cur[level] = w->replay;
         return w->replay;
     }
-    if ( w->nlist == w->list_cap ) {
-        want = w->list_cap ? w->list_cap * 2 : 16;
-        list = want > 0x00010000UL ? NULL : (WLIST *)try_realloc( w->list, want * sizeof( WLIST ) );
-        if ( list == NULL ) {
-            w->failed = 1;
-            return w->nlist ? w->nlist : 1;
-        }
-        w->list = list;
-        w->list_cap = want;
+    if ( !wd_room( (void **)&w->list, &w->list_cap, w->nlist + 1, sizeof( WLIST ), 16, 0x00010000UL, &w->failed ) ) {
+        w->failed = 1;
+        return w->nlist ? w->nlist : 1;
     }
     list = &w->list[w->nlist++];
     mem_set( list->kind, 0xFF, MAX_LEVELS );
@@ -2176,8 +2142,7 @@ static void rtfw_lists_story( RTFW *w, STORY *story, int depth )
 /* a color's place in the color table, added if it is new */
 static unsigned int rtfw_color( RTFW *w, uint32_t color )
 {
-    uint32_t *fresh;
-    unsigned int index, want;
+    unsigned int index;
 
     if ( color == COLOR_AUTO ) {
         return 0;
@@ -2190,15 +2155,10 @@ static unsigned int rtfw_color( RTFW *w, uint32_t color )
     if ( w->second ) {
         return 0;                       /* the table is written: it has them all */
     }
-    if ( w->ncolor == w->color_cap ) {
-        want = w->color_cap ? w->color_cap * 2 : 32;
-        fresh = want > 0x00010000UL ? NULL : (uint32_t *)try_realloc( w->color, want * sizeof( uint32_t ) );
-        if ( fresh == NULL ) {
-            w->failed = 1;
-            return 0;
-        }
-        w->color = fresh;
-        w->color_cap = want;
+    if ( !wd_room( (void **)&w->color, &w->color_cap, w->ncolor + 1, sizeof( uint32_t ), 32, 0x00010000UL,
+                   &w->failed ) ) {
+        w->failed = 1;
+        return 0;
     }
     if ( w->ncolor == 0 ) {
         w->color[w->ncolor++] = COLOR_AUTO;
@@ -2398,28 +2358,15 @@ static void rtfw_pap( RTFW *w, const PAP *pap, int intbl, unsigned int list )
 static void rtfw_pixels( const WOBJ *obj, uint32_t *wide, uint32_t *high )
 {
     const uint8_t *data = obj->data;
-    uint32_t len = obj->len, pos = 2, mark, seg;
+    JPEGINFO jpeg;
 
     *wide = *high = 0;
-    if ( obj->fmt == IMG_PNG && len >= 24 ) {
+    if ( obj->fmt == IMG_PNG && obj->len >= 24 ) {
         *wide = BE32( data + 16 );
         *high = BE32( data + 20 );
-    } else if ( obj->fmt == IMG_JPEG ) {
-        /* the frame header is the first segment numbered C0h to CFh
-           that is not a table */
-        while ( IN_RANGE( pos, 9, len ) && data[pos] == 0xFF ) {
-            mark = data[pos + 1];
-            if ( mark >= 0xC0 && mark <= 0xCF && mark != 0xC4 && mark != 0xC8 && mark != 0xCC ) {
-                *high = BE16( data + pos + 5 );
-                *wide = BE16( data + pos + 7 );
-                break;
-            }
-            seg = BE16( data + pos + 2 );
-            if ( seg < 2 ) {
-                break;
-            }
-            pos += 2 + seg;
-        }
+    } else if ( obj->fmt == IMG_JPEG && jpeg_frame( data, obj->len, &jpeg ) ) {
+        *wide = jpeg.width;             /* any frame */
+        *high = jpeg.height;
     }
     if ( *wide > 32767 || *high > 32767 ) {
         *wide = *high = 0;
@@ -2500,7 +2447,7 @@ static void rtfw_para_start( RTFW *w, WPARA *para, int intbl )
     out_str( w->out, "\\pard\\plain " );
     rtfw_pap( w, &para->pap, intbl, list );
     chp = para->len ? wd_chp_get( doc, para->attr[para->len - 1] )
-                    : &doc->style[para->pap.style < doc->nstyle ? para->pap.style : 0].chp;
+                    : &wd_style_get( doc, para->pap.style )->chp;
     rtfw_chp( w, chp );
 }
 

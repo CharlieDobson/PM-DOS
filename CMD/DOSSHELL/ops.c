@@ -376,7 +376,6 @@ void op_copy( int move )
     app_chdir();
     picks_names( &picks, from, 53 );
     tree_path( app_win()->tree, app_win()->node, to );
-    mem_set( &dlg, 0, sizeof( dlg ) );
     ctl_label( &ctl[0], 2, 3, "From:" );
     ctl_text( &ctl[1], 2, 10, 0, from );
     ctl_label( &ctl[2], 4, 3, "&To:" );
@@ -384,11 +383,7 @@ void op_copy( int move )
     ctl_button( &ctl[4], 6, 14, "OK", ID_OK, 1 );
     ctl_button( &ctl[5], 6, 27, "Cancel", ID_CANCEL, 0 );
     ctl_button( &ctl[6], 6, 44, "&Help", ID_HELP, 0 );
-    dlg.title = move ? "Move File" : "Copy File";
-    dlg.rows = 8;
-    dlg.cols = 66;
-    dlg.ctl = ctl;
-    dlg.nctl = 7;
+    dlg_start( &dlg, ctl, 7, move ? "Move File" : "Copy File", 8, 66 );
     dlg.focus = 3;
     dlg.help = HELP_FILES;
     if ( dlg_run( &dlg ) == ID_OK && to[0] ) {
@@ -432,10 +427,7 @@ static int delete_dir( PICK *pick )
         return 0;
     }
     /* DOS will not remove the directory it is standing in */
-    root[0] = pick->path[0];
-    root[1] = ':';
-    root[2] = '\\';
-    root[3] = 0;
+    drive_root( root, pick->path[0] - 'A' );
     sys_chdir( root );
     rc = sys_rmdir( pick->path );
     if ( rc ) {
@@ -525,10 +517,7 @@ void op_rename( void )
             break;
         }
         if ( pick->is_dir ) {                   /* not from inside the directory */
-            root[0] = pick->path[0];
-            root[1] = ':';
-            root[2] = '\\';
-            root[3] = 0;
+            drive_root( root, pick->path[0] - 'A' );
             sys_chdir( root );
         }
         changed = 1;
@@ -582,7 +571,6 @@ void op_attrib( void )
         str_cpy( what, num );
         str_catn( what, " files: the marks below go on every one.", sizeof( what ) );
     }
-    mem_set( &dlg, 0, sizeof( dlg ) );
     ctl_text( &ctl[0], 2, 3, 0, what );
     ctl_check( &ctl[1], 4, 5, "&Hidden", &hidden );
     ctl_check( &ctl[2], 5, 5, "&System", &system );
@@ -591,11 +579,7 @@ void op_attrib( void )
     ctl_button( &ctl[5], 9, 6, "OK", ID_OK, 1 );
     ctl_button( &ctl[6], 9, 18, "Cancel", ID_CANCEL, 0 );
     ctl_button( &ctl[7], 9, 33, "H&elp", ID_HELP, 0 );
-    dlg.title = "Change Attributes";
-    dlg.rows = 11;
-    dlg.cols = 48;
-    dlg.ctl = ctl;
-    dlg.nctl = 8;
+    dlg_start( &dlg, ctl, 8, "Change Attributes", 11, 48 );
     dlg.focus = 1;
     dlg.help = HELP_FILES;
     if ( dlg_run( &dlg ) == ID_OK ) {

@@ -115,6 +115,15 @@ void scheme_fill( int index, int graphics, PALETTE *out )
 /* one field and a question                                            */
 /* ------------------------------------------------------------------ */
 
+/* OK, Cancel and Help along the bottom of a box */
+static int std_buttons( CTL *ctl, int row, int cols )
+{
+    ctl_button( &ctl[0], row, cols / 2 - 17, "OK", ID_OK, 1 );
+    ctl_button( &ctl[1], row, cols / 2 - 6, "Cancel", ID_CANCEL, 0 );
+    ctl_button( &ctl[2], row, cols / 2 + 9, "&Help", ID_HELP, 0 );
+    return 3;
+}
+
 /* 1 = OK, and "buf" is what was typed */
 int input_box( const char *title, const char *info, const char *label,
                char *buf, int max, int width, int help, int hidden )
@@ -133,31 +142,15 @@ int input_box( const char *title, const char *info, const char *label,
     if ( cols > scr_cols - 2 ) {
         cols = scr_cols - 2;
     }
-    mem_set( &dlg, 0, sizeof( dlg ) );
     ctl_text( &ctl[0], 2, 3, 0, info );
     ctl_label( &ctl[1], 4, 3, label );
     ctl_edit( &ctl[2], 4, at, width, buf, max );
     ctl[2].hidden = hidden;
-    ctl_button( &ctl[3], 6, cols / 2 - 17, "OK", ID_OK, 1 );
-    ctl_button( &ctl[4], 6, cols / 2 - 6, "Cancel", ID_CANCEL, 0 );
-    ctl_button( &ctl[5], 6, cols / 2 + 9, "&Help", ID_HELP, 0 );
-    dlg.title = title;
-    dlg.rows = 8;
-    dlg.cols = cols;
-    dlg.ctl = ctl;
-    dlg.nctl = 6;
+    std_buttons( &ctl[3], 6, cols );
+    dlg_start( &dlg, ctl, 6, title, 8, cols );
     dlg.focus = 2;
     dlg.help = help;
     return dlg_run( &dlg ) == ID_OK;
-}
-
-/* OK, Cancel and Help along the bottom of a box */
-static int std_buttons( CTL *ctl, int row, int cols )
-{
-    ctl_button( &ctl[0], row, cols / 2 - 17, "OK", ID_OK, 1 );
-    ctl_button( &ctl[1], row, cols / 2 - 6, "Cancel", ID_CANCEL, 0 );
-    ctl_button( &ctl[2], row, cols / 2 + 9, "&Help", ID_HELP, 0 );
-    return 3;
 }
 
 /* ------------------------------------------------------------------ */
@@ -171,16 +164,11 @@ void dlg_confirmation( void )
     int on_delete = opt.confirm_delete, on_replace = opt.confirm_replace;
     int on_mouse = opt.confirm_mouse;
 
-    mem_set( &dlg, 0, sizeof( dlg ) );
     ctl_check( &ctl[0], 2, 4, "Confirm on &Delete", &on_delete );
     ctl_check( &ctl[1], 3, 4, "Confirm on &Replace", &on_replace );
     ctl_check( &ctl[2], 4, 4, "Confirm on &Mouse Operation", &on_mouse );
     std_buttons( &ctl[3], 6, 42 );
-    dlg.title = "Confirmation";
-    dlg.rows = 8;
-    dlg.cols = 42;
-    dlg.ctl = ctl;
-    dlg.nctl = 6;
+    dlg_start( &dlg, ctl, 6, "Confirmation", 8, 42 );
     dlg.help = HELP_COMMANDS;
     if ( dlg_run( &dlg ) == ID_OK ) {
         opt.confirm_delete = on_delete;
@@ -197,7 +185,6 @@ void dlg_file_options( void )
     int hidden = opt.show_hidden, desc = opt.sort_desc, key = opt.sort_key;
 
     str_cpyn( filter, opt.filter, sizeof( filter ) );
-    mem_set( &dlg, 0, sizeof( dlg ) );
     ctl_label( &ctl[0], 2, 3, "&Name:" );
     ctl_edit( &ctl[1], 2, 10, 24, filter, sizeof( filter ) );
     ctl_check( &ctl[2], 4, 3, "Display &hidden/system files", &hidden );
@@ -209,11 +196,7 @@ void dlg_file_options( void )
     ctl_radio( &ctl[8], 6, 41, "&Size", &key, SORT_SIZE );
     ctl_radio( &ctl[9], 7, 41, "D&isk order", &key, SORT_DISK );
     std_buttons( &ctl[10], 9, 60 );
-    dlg.title = "File Display Options";
-    dlg.rows = 11;
-    dlg.cols = 60;
-    dlg.ctl = ctl;
-    dlg.nctl = 13;
+    dlg_start( &dlg, ctl, 13, "File Display Options", 11, 60 );
     dlg.focus = 1;
     dlg.help = HELP_COMMANDS;
     if ( dlg_run( &dlg ) != ID_OK ) {
@@ -226,10 +209,7 @@ void dlg_file_options( void )
     if ( hidden != opt.show_hidden ) {
         /* hidden directories come and go with hidden files */
         opt.show_hidden = hidden;
-        wins_reread( wins[0].drive );
-        if ( nwins > 1 && wins[1].drive != wins[0].drive ) {
-            wins_reread( wins[1].drive );
-        }
+        wins_reread_shown();
     }
 }
 
@@ -294,7 +274,6 @@ void dlg_display( void )
     int index, was = scr_mode, answer;
 
     nmode_list = 0;
-    mem_set( &dlg, 0, sizeof( dlg ) );
     mem_set( ctl, 0, sizeof( ctl ) );
     for ( index = 0; index < NDMODES; index++ ) {
         if ( scr_mode_ok( index ) ) {
@@ -317,11 +296,7 @@ void dlg_display( void )
     ctl_button( &ctl[2], index, 13, "&Preview", ID_PREVIEW, 0 );
     ctl_button( &ctl[3], index, 27, "Cancel", ID_CANCEL, 0 );
     ctl_button( &ctl[4], index, 40, "&Help", ID_HELP, 0 );
-    dlg.title = "Screen Display Mode";
-    dlg.rows = index + 2;
-    dlg.cols = 56;
-    dlg.ctl = ctl;
-    dlg.nctl = 5;
+    dlg_start( &dlg, ctl, 5, "Screen Display Mode", index + 2, 56 );
     dlg.help = HELP_DISPLAY;
     dlg.activate = display_activate;
     answer = dlg_run( &dlg );
@@ -355,7 +330,6 @@ void dlg_colors( void )
     CTL ctl[5];
     DLG dlg;
 
-    mem_set( &dlg, 0, sizeof( dlg ) );
     mem_set( ctl, 0, sizeof( ctl ) );
     ctl[0].type = CT_LIST;
     ctl[0].row = 2;
@@ -370,11 +344,7 @@ void dlg_colors( void )
     ctl_button( &ctl[2], 5, 37, "&Preview", ID_PREVIEW, 0 );
     ctl_button( &ctl[3], 7, 37, "Cancel", ID_CANCEL, 0 );
     ctl_button( &ctl[4], 9, 37, "&Help", ID_HELP, 0 );
-    dlg.title = "Color Scheme";
-    dlg.rows = NSCHEMES + 5;
-    dlg.cols = 52;
-    dlg.ctl = ctl;
-    dlg.nctl = 5;
+    dlg_start( &dlg, ctl, 5, "Color Scheme", NSCHEMES + 5, 52 );
     dlg.help = HELP_DISPLAY;
     dlg.activate = colors_activate;
     if ( dlg_run( &dlg ) == ID_OK ) {
@@ -545,17 +515,12 @@ void dlg_search( void )
     if ( str_len( info ) > 60 ) {
         info[60] = 0;
     }
-    mem_set( &dlg, 0, sizeof( dlg ) );
     ctl_text( &ctl[0], 2, 3, 0, info );
     ctl_label( &ctl[1], 4, 3, "&Search for:" );
     ctl_edit( &ctl[2], 4, 16, 30, pattern, sizeof( pattern ) );
     ctl_check( &ctl[3], 6, 3, "Search &entire disk", &whole );
     std_buttons( &ctl[4], 8, 68 );
-    dlg.title = "Search File";
-    dlg.rows = 10;
-    dlg.cols = 68;
-    dlg.ctl = ctl;
-    dlg.nctl = 7;
+    dlg_start( &dlg, ctl, 7, "Search File", 10, 68 );
     dlg.focus = 2;
     dlg.help = HELP_COMMANDS;
     if ( dlg_run( &dlg ) != ID_OK || pattern[0] == 0 ) {
@@ -595,8 +560,7 @@ void dlg_associate( void )
     str_cpyn( ext, path_ext( path ), sizeof( ext ) );
     str_upper( ext );
     field[0] = 0;
-    if ( str_cmp( ext, "EXE" ) != 0 && str_cmp( ext, "COM" ) != 0 && str_cmp( ext, "BAT" ) != 0
-         && str_cmp( ext, "CMD" ) != 0 ) {
+    if ( !is_program( path ) ) {
         if ( ext[0] == 0 ) {
             msg_box( "A file with no extension cannot be tied to a program.", MB_OK );
             return;

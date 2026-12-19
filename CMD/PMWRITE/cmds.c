@@ -372,7 +372,7 @@ void cmd_key( int key )
     }
     if ( !ctrl && key >= 0x20 && key <= 0xFF ) {
         /* a character, in the keyboard's code page */
-        ed_type( ed, cp_to_uni( country.codepage ? country.codepage : CP_437, key ) );
+        ed_type( ed, cp_to_uni( screen_codepage(), key ) );
     }
 }
 
@@ -459,25 +459,12 @@ static void pick_style( void )
 
 static void pick_font( void )
 {
-    static const char *const always[] = { "Times New Roman", "Arial", "Courier New", "Symbol" };
     const char *names[64];
     EDITOR *ed = ED;
     CHP chp;
-    unsigned int index;
     int chosen, count;
 
-    for ( index = 0; index < 4; index++ ) {
-        wd_font( ed->doc, always[index], FAM_ANY, -1 );
-    }
-    /* and the families of the TrueType files that were found (TF.H),
-       while the list has room */
-    for ( index = 0; ed->doc->nfont < 64 && tf_family( index ) != NULL; index++ ) {
-        wd_font( ed->doc, tf_family( index ), FAM_ANY, -1 );
-    }
-    count = ed->doc->nfont > 64 ? 64 : (int)ed->doc->nfont;
-    for ( index = 0; index < (unsigned int)count; index++ ) {
-        names[index] = ed->doc->font[index].name;
-    }
+    count = font_names( ed, names );
     ed_cur_chp( ed, &chp );
     chosen = dlg_pick( "Font", names, count, chp.font < (unsigned int)count ? chp.font : 0 );
     if ( chosen >= 0 ) {

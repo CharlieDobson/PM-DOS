@@ -11,10 +11,11 @@
  *
  *   EGA 640x350 and VGA 640x480, 16 colors (BIOS modes 10h and 12h):
  *   four bit planes behind one 64K window.  The changed lines are
- *   turned into planes in memory first and then written a plane at a
- *   time, so a whole screen costs four writes to the sequencer's map
- *   mask and not one for every byte - which matters here, because a
- *   port write from ring 3 is a fault the kernel has to answer.
+ *   turned into planes in memory first, BAND_LINES of them at a time,
+ *   and then written a plane at a time, so a band costs four writes to
+ *   the sequencer's map mask and not one for every byte - which
+ *   matters here, because a port write from ring 3 is a fault the
+ *   kernel has to answer.
  *
  *   VBE 640x480, 256 colors (mode 101h, or whichever the BIOS lists
  *   for that): a linear frame buffer, a byte a pixel as the picture
@@ -67,6 +68,7 @@
 #include "gfx.h"
 
 #define LINE_BYTES      (GFX_W / 8)
+#define BAND_LINES      32      /* the lines "planes" holds */
 #define OUTLINE         0       /* the color of a progress bar's lines */
 
 #define BDA_POINTS      0x485   /* a character's height, a word */
@@ -91,7 +93,7 @@ static uint32_t vid_sel, vid_bytes, vid_pitch;
 static uint32_t mode_now = 0xFFFF;  /* the mode sys_video_set last set */
 static int      planar = 1;
 
-static uint8_t *planes;             /* changed lines as four planes */
+static uint8_t *planes;             /* up to BAND_LINES changed lines as four planes */
 static uint8_t  font8[8 * 256], font14[14 * 256], font16[16 * 256];
 static int      have8, have14, have16;
 static int      tried14, tried16;   /* the BIOS has been asked for that one */
@@ -443,7 +445,7 @@ int gfx_open( int kind, int font_h, int rows )
     }
     if ( gfx_pic == NULL ) {
         gfx_pic = (uint8_t *)try_alloc( (unsigned int)GFX_W * GFX_MAX_H );
-        planes = (uint8_t *)try_alloc( 4u * LINE_BYTES * GFX_MAX_H );
+        planes = (uint8_t *)try_alloc( 4u * LINE_BYTES * BAND_LINES );
         if ( gfx_pic == NULL || planes == NULL ) {
             xfree( gfx_pic );
             xfree( planes );
@@ -700,38 +702,42 @@ static const uint8_t *compose( int line, int lo, int hi, uint8_t *buf )
 /* ------------------------------------------------------------------ */
 
 /* Lines "first" to "last", every one of them changed, on a planar
-   screen: bytes "blo" to "bhi" of each line are made into four planes
-   in memory, and then each plane is written with the sequencer letting
-   only that plane take the write. */
+   screen, BAND_LINES at a time: bytes "blo" to "bhi" of each line are
+   made into four planes in memory, and then each plane is written with
+   the sequencer letting only that plane take the write. */
 static void flush_band( int first, int last, int blo, int bhi )
 {
     static uint8_t buf[GFX_W];
     const uint8_t *src;
     uint8_t *out;
     uint32_t acc;
-    int line, byte, plane;
+    int top, end, line, byte, plane;
 
-    for ( line = first; line <= last; line++ ) {
-        src = compose( line, blo * 8, bhi * 8 + 7, buf ) + blo * 8;
-        out = planes + (unsigned int)line * LINE_BYTES + blo;
-        for ( byte = blo; byte <= bhi; byte++, src += 8, out++ ) {
-            acc = c2p_tab[src[0] & 15] | (c2p_tab[src[1] & 15] >> 1)
-                  | (c2p_tab[src[2] & 15] >> 2) | (c2p_tab[src[3] & 15] >> 3)
-                  | (c2p_tab[src[4] & 15] >> 4) | (c2p_tab[src[5] & 15] >> 5)
-                  | (c2p_tab[src[6] & 15] >> 6) | (c2p_tab[src[7] & 15] >> 7);
-            out[0] = (uint8_t)acc;
-            out[LINE_BYTES * GFX_MAX_H] = (uint8_t)(acc >> 8);
-            out[2 * LINE_BYTES * GFX_MAX_H] = (uint8_t)(acc >> 16);
-            out[3 * LINE_BYTES * GFX_MAX_H] = (uint8_t)(acc >> 24);
+    for ( top = first; top <= last; top = end + 1 ) {
+        end = last - top < BAND_LINES ? last : top + BAND_LINES - 1;
+        for ( line = top; line <= end; line++ ) {
+            src = compose( line, blo * 8, bhi * 8 + 7, buf ) + blo * 8;
+            out = planes + (unsigned int)(line - top) * LINE_BYTES + blo;
+            for ( byte = blo; byte <= bhi; byte++, src += 8, out++ ) {
+                acc = c2p_tab[src[0] & 15] | (c2p_tab[src[1] & 15] >> 1)
+                      | (c2p_tab[src[2] & 15] >> 2) | (c2p_tab[src[3] & 15] >> 3)
+                      | (c2p_tab[src[4] & 15] >> 4) | (c2p_tab[src[5] & 15] >> 5)
+                      | (c2p_tab[src[6] & 15] >> 6) | (c2p_tab[src[7] & 15] >> 7);
+                out[0] = (uint8_t)acc;
+                out[LINE_BYTES * BAND_LINES] = (uint8_t)(acc >> 8);
+                out[2 * LINE_BYTES * BAND_LINES] = (uint8_t)(acc >> 16);
+                out[3 * LINE_BYTES * BAND_LINES] = (uint8_t)(acc >> 24);
+            }
         }
-    }
-    for ( plane = 0; plane < 4; plane++ ) {
-        port_out( SEQ_INDEX, SEQ_MAPMASK );
-        port_out( SEQ_DATA, 1u << plane );
-        for ( line = first; line <= last; line++ ) {
-            vid_put( vid_sel, (uint32_t)line * LINE_BYTES + blo,
-                     planes + (uint32_t)plane * LINE_BYTES * GFX_MAX_H + (uint32_t)line * LINE_BYTES + blo,
-                     (uint32_t)(bhi - blo + 1) );
+        for ( plane = 0; plane < 4; plane++ ) {
+            port_out( SEQ_INDEX, SEQ_MAPMASK );
+            port_out( SEQ_DATA, 1u << plane );
+            for ( line = top; line <= end; line++ ) {
+                vid_put( vid_sel, (uint32_t)line * LINE_BYTES + blo,
+                         planes + (unsigned int)plane * LINE_BYTES * BAND_LINES
+                         + (unsigned int)(line - top) * LINE_BYTES + blo,
+                         (uint32_t)(bhi - blo + 1) );
+            }
         }
     }
     port_out( SEQ_INDEX, SEQ_MAPMASK );

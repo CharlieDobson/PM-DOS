@@ -71,53 +71,12 @@ int img_kind( const uint8_t *data, uint32_t len )
     return IMG_UNKNOWN;
 }
 
-static int jpeg_size( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height, uint32_t *dpi_x, uint32_t *dpi_y )
-{
-    uint32_t pos = 2, seg;
-
-    while ( IN_RANGE( pos, 4, len ) ) {
-        if ( data[pos] != 0xFF ) {
-            return 0;
-        }
-        if ( data[pos + 1] == 0xFF ) {
-            pos++;
-            continue;
-        }
-        seg = BE16( data + pos + 2 );
-        if ( seg < 2 || !IN_RANGE( pos + 2, seg, len ) ) {
-            return 0;
-        }
-        if ( data[pos + 1] == 0xE0 && seg >= 16 && mem_cmp( data + pos + 4, "JFIF", 5 ) == 0 ) {
-            if ( data[pos + 11] == 1 ) {
-                *dpi_x = BE16( data + pos + 12 );
-                *dpi_y = BE16( data + pos + 14 );
-            } else if ( data[pos + 11] == 2 ) {         /* to the centimeter */
-                *dpi_x = BE16( data + pos + 12 ) * 254 / 100;
-                *dpi_y = BE16( data + pos + 14 ) * 254 / 100;
-            }
-        }
-        if ( data[pos + 1] >= 0xC0 && data[pos + 1] <= 0xCF && data[pos + 1] != 0xC4 &&
-             data[pos + 1] != 0xC8 && data[pos + 1] != 0xCC ) {
-            if ( seg < 7 ) {
-                return 0;
-            }
-            *height = BE16( data + pos + 5 );
-            *width = BE16( data + pos + 7 );
-            return *width != 0 && *height != 0;
-        }
-        if ( data[pos + 1] == 0xD9 || data[pos + 1] == 0xDA ) {
-            return 0;
-        }
-        pos += 2 + seg;
-    }
-    return 0;
-}
-
 int img_size( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height, uint32_t *dpi_x, uint32_t *dpi_y )
 {
     const uint8_t *dib;
     uint32_t pos, clen, left;
     int32_t high;
+    JPEGINFO jpeg;
 
     *width = *height = *dpi_x = *dpi_y = 0;
     switch ( img_kind( data, len ) ) {
@@ -140,7 +99,14 @@ int img_size( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *heig
         }
         return *width != 0 && *height != 0 && *width < 0x10000UL && *height < 0x10000UL;
     case IMG_JPEG:
-        return jpeg_size( data, len, width, height, dpi_x, dpi_y );
+        if ( !jpeg_frame( data, len, &jpeg ) ) {
+            return 0;                           /* any frame: a size is a size, however it is coded */
+        }
+        *width = jpeg.width;
+        *height = jpeg.height;
+        *dpi_x = jpeg.dpi_x;
+        *dpi_y = jpeg.dpi_y;
+        return *width != 0 && *height != 0;
     case IMG_BMP:
     case IMG_DIB:
         dib = data[0] == 'B' && !dib_header( data, len ) ? data + 14 : data;
@@ -221,51 +187,6 @@ typedef struct {
 static uint32_t png_row_bytes( const PNG *png, uint32_t width )
 {
     return (width * (uint32_t)png->channels * (uint32_t)png->depth + 7) / 8;
-}
-
-static int paeth( int left, int up, int corner )
-{
-    int guess = left + up - corner;
-    int dl = guess > left ? guess - left : left - guess;
-    int du = guess > up ? guess - up : up - guess;
-    int dc = guess > corner ? guess - corner : corner - guess;
-
-    if ( dl <= du && dl <= dc ) {
-        return left;
-    }
-    return du <= dc ? up : corner;
-}
-
-/* a line's filter undone in place: 0 if it names a filter there is not */
-static int png_unfilter( int filter, uint8_t *row, const uint8_t *prev, uint32_t bytes, int bpp )
-{
-    unsigned int index;
-    int left, up, corner;
-
-    for ( index = 0; index < bytes; index++ ) {
-        left = index >= (unsigned int)bpp ? row[index - (unsigned int)bpp] : 0;
-        up = prev != NULL ? prev[index] : 0;
-        corner = prev != NULL && index >= (unsigned int)bpp ? prev[index - (unsigned int)bpp] : 0;
-        switch ( filter ) {
-        case 0:
-            return 1;
-        case 1:
-            row[index] = (uint8_t)(row[index] + left);
-            break;
-        case 2:
-            row[index] = (uint8_t)(row[index] + up);
-            break;
-        case 3:
-            row[index] = (uint8_t)(row[index] + ((left + up) >> 1));
-            break;
-        case 4:
-            row[index] = (uint8_t)(row[index] + paeth( left, up, corner ));
-            break;
-        default:
-            return 0;
-        }
-    }
-    return 1;
 }
 
 /* sample "index" of a line, as 0 to 255 whatever the depth */

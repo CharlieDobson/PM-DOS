@@ -75,11 +75,6 @@ static void run_stream( OBJ *stm, DICT *res );
 /* the state                                                           */
 /* ------------------------------------------------------------------ */
 
-static fx fx_abs( fx val )
-{
-    return val < 0 ? -val : val;
-}
-
 static void ctm_changed( void )
 {
     fx across, down, most;

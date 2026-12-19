@@ -207,6 +207,8 @@ typedef struct {
     uint32_t len;
     int      width, height; /* the size it is shown at */
     STORY   *story;         /* a note: its text */
+    uint32_t *users;        /* an image whose bytes other objects have too
+                               (wd_image_share): how many; NULL for one */
 } WOBJ;
 
 /* where in a paragraph an object is */
@@ -310,6 +312,14 @@ void  wd_free( WDOC *doc );
 int   wd_failed( const WDOC *doc );
 void  wd_finish( WDOC *doc );           /* after a reader is done with it */
 
+/* Room for "need" items of "size" bytes in *array, which has room for
+   *cap: the array doubles, from "first" items, to "limit" at most.  1
+   when there is room.  0, with the array and *cap as they were, when
+   "need" is over the limit, or when there is no memory - and then
+   *nomem is set to 1.  What a format's arrays grow by. */
+int   wd_room( void **array, unsigned int *cap, unsigned int need, unsigned int size,
+               unsigned int first, unsigned int limit, int *nomem );
+
 /* a font by name, added if the document has not got it -> its number.
    "family" is FAM_* and may be FAM_ANY; "fixed" 1, 0, or -1 for "to be
    guessed from the name". */
@@ -319,6 +329,9 @@ int   wd_font( WDOC *doc, const char *name, int family, int fixed );
    is no memory (and the document is marked failed). */
 uint16_t wd_chp( WDOC *doc, const CHP *chp );
 const CHP *wd_chp_get( const WDOC *doc, uint16_t id );
+/* a font or a style by its number: the first for a number there is not */
+const WFONT  *wd_font_get( const WDOC *doc, unsigned int id );
+const WSTYLE *wd_style_get( const WDOC *doc, unsigned int id );
 
 /* a style by name, added with "kind" if it is not there -> its number.
    A new one starts as a copy of Normal.  STY_NORMAL..STY_FOOTNOTE are
@@ -351,6 +364,10 @@ int   wd_image_new( WDOC *doc, const uint8_t *data, uint32_t len, int fmt, int w
 /* as wd_image_new, but "data" (from try_alloc, never a pointer into
    another block) becomes the object's own: freed if no object is made */
 int   wd_image_take( WDOC *doc, uint8_t *data, uint32_t len, int fmt, int width, int height );
+/* ...as a picture object of "from" (another document, or this one),
+   whose bytes are not copied but shared: they go with the last object
+   that has them.  What copy and paste make. */
+int   wd_image_share( WDOC *doc, WDOC *from, unsigned int which );
 /* a picture kept as a bare DIB (IMG_DIB, 40 bytes or more) made a .BMP
    file: the 14-byte file header, then the DIB.  A block from try_alloc
    of *len bytes, which the caller xfrees; NULL if there is no memory */

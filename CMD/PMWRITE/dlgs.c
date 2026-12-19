@@ -22,6 +22,18 @@
 /* lengths and text                                                    */
 /* ------------------------------------------------------------------ */
 
+/* twips as hundredths of the unit lengths are typed in */
+static unsigned int to_hundredths( unsigned int twips )
+{
+    return set.inches ? (twips * 100 + 720) / 1440 : (twips * 254 + 720) / 1440;
+}
+
+/* thousandths of that unit as twips */
+static unsigned int from_thousandths( unsigned int value )
+{
+    return set.inches ? value * 144 / 100 : value * 144 / 254;
+}
+
 void len_text( int twips, char *buf )
 {
     unsigned int value, whole, part;
@@ -31,11 +43,7 @@ void len_text( int twips, char *buf )
         buf[used++] = '-';
         twips = -twips;
     }
-    if ( set.inches ) {
-        value = ((unsigned int)twips * 100 + 720) / 1440;   /* hundredths of an inch */
-    } else {
-        value = ((unsigned int)twips * 254 + 720) / 1440;   /* hundredths of a centimeter */
-    }
+    value = to_hundredths( (unsigned int)twips );
     whole = value / 100;
     part = value % 100;
     sfmt( buf + used, 14, set.inches ? "%u.%02u\"" : "%u.%02u cm", whole, part );
@@ -100,7 +108,7 @@ int len_parse( const char *text, int *twips )
     } else if ( str_nicmp( text, "pt", 2 ) == 0 ) {
         value = value / 50;
     } else if ( *text == 0 ) {
-        value = set.inches ? value * 144 / 100 : value * 144 / 254;
+        value = from_thousandths( value );
     } else {
         return 0;
     }
@@ -131,6 +139,11 @@ static void pt_text( int twips, char *buf )
     sfmt( buf, 12, twips % 20 ? "%u.%u pt" : "%u pt", (uint32_t)twips / 20, ((uint32_t)twips % 20) / 2 );
 }
 
+int screen_codepage( void )
+{
+    return country.codepage ? country.codepage : CP_437;
+}
+
 /* what was typed, which is in the screen's code page, as the
    document's kind of text -> how many units */
 static unsigned int to_wide( const char *text, uint16_t *out, unsigned int max )
@@ -138,7 +151,7 @@ static unsigned int to_wide( const char *text, uint16_t *out, unsigned int max )
     unsigned int len = 0;
 
     while ( *text && len < max ) {
-        out[len++] = cp_to_uni( country.codepage ? country.codepage : CP_437, (uint8_t)*text++ );
+        out[len++] = cp_to_uni( screen_codepage(), (uint8_t)*text++ );
     }
     return len;
 }
@@ -152,7 +165,7 @@ static void field_from_utf8( char *field, unsigned int max, const char *utf8 )
     int count;
 
     while ( cur < end ) {
-        count = cp_put( country.codepage ? country.codepage : CP_437, utf8_get( &cur, end ), near_buf );
+        count = cp_put( screen_codepage(), utf8_get( &cur, end ), near_buf );
         if ( used + (unsigned int)count >= max ) {
             break;
         }
@@ -169,7 +182,7 @@ static void field_to_utf8( char *utf8, unsigned int max, const char *field )
     int count;
 
     for ( ; *field; field++ ) {
-        count = utf8_put( one, cp_to_uni( country.codepage ? country.codepage : CP_437, (uint8_t)*field ) );
+        count = utf8_put( one, cp_to_uni( screen_codepage(), (uint8_t)*field ) );
         if ( used + (unsigned int)count >= max ) {
             break;
         }
@@ -177,20 +190,6 @@ static void field_to_utf8( char *utf8, unsigned int max, const char *field )
         used += (unsigned int)count;
     }
     utf8[used] = 0;
-}
-
-/* a button answers with its own id, and Enter in a list is OK */
-static int plain_activate( DLG *dlg, int index )
-{
-    return dlg->ctl[index].type == CT_BUTTON ? dlg->ctl[index].id : ID_OK;
-}
-
-/* OK and Cancel along the bottom of a box */
-static int ok_cancel( CTL *ctl, int row, int cols )
-{
-    ctl_button( &ctl[0], row, cols - 26, "OK", ID_OK, 1 );
-    ctl_button( &ctl[1], row, cols - 14, "Cancel", ID_CANCEL, 0 );
-    return 2;
 }
 
 /* ------------------------------------------------------------------ */
@@ -206,15 +205,10 @@ int dlg_pick( const char *title, const char *const *names, int count, int start 
     if ( count <= 0 ) {
         return -1;
     }
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    dlg.title = title;
-    dlg.rows = height + 5;
-    dlg.cols = 40;
-    dlg.ctl = ctl;
-    dlg.activate = plain_activate;
+    dlg_start( &dlg, ctl, title, height + 5, 40 );
     ctl_list( &ctl[0], 1, 2, 36, height, NULL, names, count );
     ctl[0].sel = start >= 0 && start < count ? start : 0;
-    dlg.nctl = 1 + ok_cancel( &ctl[1], height + 2, dlg.cols );
+    dlg.nctl = 1 + dlg_ok_cancel( &ctl[1], height + 2, dlg.cols );
     if ( dlg_run( &dlg ) != ID_OK ) {
         return -1;
     }
@@ -238,9 +232,30 @@ static const uint32_t color_values[] = {
 
 #define NCOLORS         17
 
-void dlg_font( void )
+int font_names( EDITOR *ed, const char **names )
 {
     static const char *const always[] = { "Times New Roman", "Arial", "Courier New", "Symbol" };
+    const char *family;
+    unsigned int index;
+    int count;
+
+    for ( index = 0; index < 4; index++ ) {
+        wd_font( ed->doc, always[index], FAM_ANY, -1 );
+    }
+    /* and the families of the TrueType files that were found (TF.H),
+       while the list has room */
+    for ( index = 0; ed->doc->nfont < 64 && (family = tf_family( index )) != NULL; index++ ) {
+        wd_font( ed->doc, family, FAM_ANY, -1 );
+    }
+    count = ed->doc->nfont > 64 ? 64 : (int)ed->doc->nfont;
+    for ( index = 0; index < (unsigned int)count; index++ ) {
+        names[index] = ed->doc->font[index].name;
+    }
+    return count;
+}
+
+void dlg_font( void )
+{
     static const uint16_t flag_of[] = { CF_BOLD, CF_ITALIC, CF_UNDER, CF_DUNDER, CF_STRIKE, CF_HIDDEN,
                                    CF_SMALLCAPS, CF_ALLCAPS };
     static const char *const flag_names[] = { "&Bold", "&Italic", "&Underline", "&Double Underline",
@@ -257,18 +272,7 @@ void dlg_font( void )
     uint16_t flag_mask = 0;
     int flags[8], place, place_was, color_was = 0, count, used = 0;
 
-    for ( index = 0; index < 4; index++ ) {
-        wd_font( ed->doc, always[index], FAM_ANY, -1 );
-    }
-    /* and the families of the TrueType files that were found (TF.H),
-       while the list has room */
-    for ( index = 0; ed->doc->nfont < 64 && tf_family( index ) != NULL; index++ ) {
-        wd_font( ed->doc, tf_family( index ), FAM_ANY, -1 );
-    }
-    count = ed->doc->nfont > 64 ? 64 : (int)ed->doc->nfont;
-    for ( index = 0; index < (unsigned int)count; index++ ) {
-        names[index] = ed->doc->font[index].name;
-    }
+    count = font_names( ed, names );
     ed_cur_chp( ed, &was );
     now = was;
     for ( index = 0; index < NCOLORS; index++ ) {
@@ -282,12 +286,7 @@ void dlg_font( void )
     place = place_was = (was.flags & CF_SUPER) ? 1 : (was.flags & CF_SUB) ? 2 : 0;
     sfmt( size, sizeof( size ), (was.size & 1) ? "%u.5" : "%u", (uint32_t)was.size / 2 );
 
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    dlg.title = "Font";
-    dlg.rows = 17;
-    dlg.cols = 62;
-    dlg.ctl = ctl;
-    dlg.activate = plain_activate;
+    dlg_start( &dlg, ctl, "Font", 17, 62 );
     ctl_label( &ctl[used++], 1, 2, "&Font:" );
     ctl_drop( &ctl[used], 2, 2, 28, names, count );
     ctl[used++].sel = was.font < (unsigned int)count ? was.font : 0;
@@ -305,7 +304,7 @@ void dlg_font( void )
     ctl_radio( &ctl[used++], 6, 42, "Su&perscript", &place, 1 );
     ctl_radio( &ctl[used++], 7, 42, "Subsc&ript", &place, 2 );
     dlg.sep = 14;
-    used += ok_cancel( &ctl[used], 15, dlg.cols );
+    used += dlg_ok_cancel( &ctl[used], 15, dlg.cols );
     dlg.nctl = used;
     for ( ;; ) {
         if ( dlg_run( &dlg ) != ID_OK ) {
@@ -392,12 +391,7 @@ void dlg_paragraph( void )
     keep_next = (was->flags & PF_KEEPNEXT) != 0;
     keep = (was->flags & PF_KEEP) != 0;
 
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    dlg.title = "Paragraph";
-    dlg.rows = 18;
-    dlg.cols = 62;
-    dlg.ctl = ctl;
-    dlg.activate = plain_activate;
+    dlg_start( &dlg, ctl, "Paragraph", 18, 62 );
     ctl_label( &ctl[used++], 1, 2, "Ali&gnment:" );
     align_at = used;
     ctl_drop( &ctl[used], 1, 14, 14, aligns, 4 );
@@ -425,7 +419,7 @@ void dlg_paragraph( void )
     ctl_check( &ctl[used++], 12, 4, "&Keep lines together", &keep );
     ctl_text( &ctl[used++], 13, 4, 0, "A first line of less than nothing hangs to the left." );
     dlg.sep = 15;
-    used += ok_cancel( &ctl[used], 16, dlg.cols );
+    used += dlg_ok_cancel( &ctl[used], 16, dlg.cols );
     dlg.nctl = used;
 
     pap_init( &now );
@@ -531,8 +525,7 @@ static void tabs_text( const PAP *pap, char *buf, unsigned int max )
 
     buf[0] = 0;
     for ( index = 0; index < pap->ntabs && pap->tabs != NULL; index++ ) {
-        value = set.inches ? ((unsigned int)pap->tabs[index].pos * 100 + 720) / 1440 :
-                             ((unsigned int)pap->tabs[index].pos * 254 + 720) / 1440;
+        value = to_hundredths( (unsigned int)pap->tabs[index].pos );
         sfmt( one, sizeof( one ), "%s%u.%02u%c%s", index ? " " : "", value / 100, value % 100,
               "LCRD"[pap->tabs[index].kind & 3], pap->tabs[index].lead == LEAD_DOTS ? "." :
               pap->tabs[index].lead == LEAD_DASHES ? "-" : pap->tabs[index].lead == LEAD_LINE ? "_" : "" );
@@ -559,7 +552,7 @@ static int tabs_parse( const char *text, WTAB *tabs, int *count )
         if ( *count >= MAX_TABS || !number_parse( &text, &value ) ) {
             return 0;
         }
-        value = set.inches ? value * 144 / 100 : value * 144 / 254;
+        value = from_thousandths( value );
         if ( value == 0 || value > 31680 ) {
             return 0;
         }
@@ -612,12 +605,7 @@ void dlg_tabs( void )
     str_cpy( was, text );
     len_text( ed->doc->deftab, deftab );
     str_cpy( deftab_was, deftab );
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    dlg.title = "Tabs";
-    dlg.rows = 13;
-    dlg.cols = 66;
-    dlg.ctl = ctl;
-    dlg.activate = plain_activate;
+    dlg_start( &dlg, ctl, "Tabs", 13, 66 );
     ctl_label( &ctl[used++], 1, 2, "&Tab stops, from the left margin:" );
     ctl_edit( &ctl[used++], 2, 2, 60, text, sizeof( text ) );
     ctl_text( &ctl[used++], 4, 2, 0, set.inches ?
@@ -630,7 +618,7 @@ void dlg_tabs( void )
     ctl_label( &ctl[used++], 8, 2, "&Default tab stops every:" );
     ctl_edit( &ctl[used++], 8, 28, 10, deftab, sizeof( deftab ) );
     dlg.sep = 10;
-    used += ok_cancel( &ctl[used], 11, dlg.cols );
+    used += dlg_ok_cancel( &ctl[used], 11, dlg.cols );
     dlg.nctl = used;
     for ( ;; ) {
         if ( dlg_run( &dlg ) != ID_OK ) {
@@ -730,14 +718,9 @@ void dlg_page_setup( void )
     pd.height = height;
     pd.landscape = &landscape;
 
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    dlg.title = "Page Setup";
-    dlg.rows = 17;
-    dlg.cols = 64;
-    dlg.ctl = ctl;
+    dlg_start( &dlg, ctl, "Page Setup", 17, 64 );
     dlg.data = &pd;
     dlg.changed = page_changed;
-    dlg.activate = plain_activate;
     ctl_label( &ctl[used++], 1, 2, "&Paper:" );
     pd.paper_ctl = used;
     ctl_drop( &ctl[used], 1, 12, 28, paper_names, NPAPERS + 1 );
@@ -763,7 +746,7 @@ void dlg_page_setup( void )
     ctl_label( &ctl[used++], 12, 2, "From the edge to the &footer:" );
     ctl_edit( &ctl[used++], 12, 32, 10, footer, sizeof( footer ) );
     dlg.sep = 14;
-    used += ok_cancel( &ctl[used], 15, dlg.cols );
+    used += dlg_ok_cancel( &ctl[used], 15, dlg.cols );
     dlg.nctl = used;
     for ( ;; ) {
         if ( dlg_run( &dlg ) != ID_OK ) {
@@ -843,12 +826,7 @@ void dlg_find( int replace )
     unsigned int len, with_len, count;
     int id, used = 0, col;
 
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    dlg.title = replace ? "Replace" : "Find";
-    dlg.rows = replace ? 11 : 9;
-    dlg.cols = 64;
-    dlg.ctl = ctl;
-    dlg.activate = plain_activate;
+    dlg_start( &dlg, ctl, replace ? "Replace" : "Find", replace ? 11 : 9, 64 );
     /* low on the screen, so that what is found shows above it */
     dlg.placed = 1;
     dlg.top = scr_rows - dlg.rows - 2;
@@ -1014,18 +992,13 @@ void dlg_table( void )
     unsigned int ncols, nrows;
     int used = 0, ok_cols, ok_rows;
 
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    dlg.title = "Insert Table";
-    dlg.rows = 9;
-    dlg.cols = 40;
-    dlg.ctl = ctl;
-    dlg.activate = plain_activate;
+    dlg_start( &dlg, ctl, "Insert Table", 9, 40 );
     ctl_label( &ctl[used++], 1, 2, "Number of &columns:" );
     ctl_edit( &ctl[used++], 1, 24, 6, cols, sizeof( cols ) );
     ctl_label( &ctl[used++], 3, 2, "Number of &rows:" );
     ctl_edit( &ctl[used++], 3, 24, 6, rows, sizeof( rows ) );
     dlg.sep = 6;
-    used += ok_cancel( &ctl[used], 7, dlg.cols );
+    used += dlg_ok_cancel( &ctl[used], 7, dlg.cols );
     dlg.nctl = used;
     for ( ;; ) {
         if ( dlg_run( &dlg ) != ID_OK ) {
@@ -1057,16 +1030,11 @@ void dlg_col_width( void )
         return;
     }
     len_text( twips, wide );
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    dlg.title = "Column Width";
-    dlg.rows = 7;
-    dlg.cols = 40;
-    dlg.ctl = ctl;
-    dlg.activate = plain_activate;
+    dlg_start( &dlg, ctl, "Column Width", 7, 40 );
     ctl_label( &ctl[used++], 1, 2, "&Width of the column:" );
     ctl_edit( &ctl[used++], 1, 24, 12, wide, sizeof( wide ) );
     dlg.sep = 4;
-    used += ok_cancel( &ctl[used], 5, dlg.cols );
+    used += dlg_ok_cancel( &ctl[used], 5, dlg.cols );
     dlg.nctl = used;
     for ( ;; ) {
         if ( dlg_run( &dlg ) != ID_OK ) {
@@ -1101,12 +1069,7 @@ void dlg_info( void )
     str_cpy( author_was, author );
     str_cpy( subject_was, subject );
     str_cpy( keywords_was, keywords );
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    dlg.title = "Summary Info";
-    dlg.rows = 13;
-    dlg.cols = 64;
-    dlg.ctl = ctl;
-    dlg.activate = plain_activate;
+    dlg_start( &dlg, ctl, "Summary Info", 13, 64 );
     ctl_label( &ctl[used++], 1, 2, "&Title:" );
     ctl_edit( &ctl[used++], 1, 14, 46, title, sizeof( title ) );
     ctl_label( &ctl[used++], 3, 2, "&Author:" );
@@ -1116,7 +1079,7 @@ void dlg_info( void )
     ctl_label( &ctl[used++], 7, 2, "&Keywords:" );
     ctl_edit( &ctl[used++], 7, 14, 46, keywords, sizeof( keywords ) );
     dlg.sep = 10;
-    used += ok_cancel( &ctl[used], 11, dlg.cols );
+    used += dlg_ok_cancel( &ctl[used], 11, dlg.cols );
     dlg.nctl = used;
     if ( dlg_run( &dlg ) != ID_OK ) {
         return;
@@ -1236,12 +1199,7 @@ void dlg_keys( void )
     DLG dlg;
     int height = scr_rows - 8 > 20 ? 20 : scr_rows - 8;
 
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    dlg.title = "Keys";
-    dlg.rows = height + 5;
-    dlg.cols = 64;
-    dlg.ctl = ctl;
-    dlg.activate = plain_activate;
+    dlg_start( &dlg, ctl, "Keys", height + 5, 64 );
     ctl_list( &ctl[0], 1, 2, 60, height, NULL, lines, sizeof( lines ) / sizeof( lines[0] ) );
     ctl_button( &ctl[1], height + 2, 27, "Close", ID_CANCEL, 1 );
     dlg.nctl = 2;

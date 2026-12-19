@@ -152,7 +152,7 @@ static void text_keep( LEX *lex, OBJ *out, int type )
     }
 }
 
-static int hex_val( int ch )
+int hex_val( int ch )
 {
     if ( ch >= '0' && ch <= '9' ) {
         return ch - '0';

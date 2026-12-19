@@ -942,7 +942,7 @@ static void wss_seq_close( WSS *ws, uint32_t body_len )
 /* 7.0: the font and size of a run */
 static void wss_font( WSS *ws, const CHP *chp )
 {
-    const WFONT *font = &ws->doc->font[chp->font < ws->doc->nfont ? chp->font : 0];
+    const WFONT *font = wd_font_get( ws->doc, chp->font );
     uint32_t style;
 
     if ( !ws->v7 || (ws->font == (int)chp->font && ws->font_size == chp->size) ) {

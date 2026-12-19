@@ -28,6 +28,7 @@
  */
 #include "rt.h"
 #include "dui.h"
+#include "strlist.h"
 
 #define MAX_TYPES       24
 #define MAX_NAMES       4000    /* entries a list is let grow to */
@@ -36,11 +37,6 @@
 
 enum { C_NAME_LABEL, C_NAME, C_FILES, C_DIRS_LABEL, C_DIRS, C_DIRTEXT, C_TYPE_LABEL, C_TYPE,
        C_DRIVE_LABEL, C_DRIVE, C_OK, C_CANCEL, C_COUNT };
-
-typedef struct {
-    char **item;
-    int    count, cap;
-} STRLIST;
 
 typedef struct {
     STRLIST files, dirs;
@@ -64,46 +60,6 @@ static const FBTYPE all_files = { "All files (*.*)", "*.*" };
 /* lists of names                                                      */
 /* ------------------------------------------------------------------ */
 
-static void sl_free( STRLIST *list )
-{
-    int index;
-
-    for ( index = 0; index < list->count; index++ ) {
-        xfree( list->item[index] );
-    }
-    xfree( list->item );
-    list->item = NULL;
-    list->count = list->cap = 0;
-}
-
-/* 0 when there is no memory for it, or the list is as long as it may
-   be: the name is left out, and the rest of the directory still shows */
-static int sl_add( STRLIST *list, const char *text )
-{
-    char **grown, *copy;
-    int cap;
-
-    if ( list->count >= MAX_NAMES ) {
-        return 0;
-    }
-    if ( list->count == list->cap ) {
-        cap = list->cap ? list->cap * 2 : 64;
-        grown = (char **)try_realloc( list->item, (unsigned int)cap * sizeof( char * ) );
-        if ( grown == NULL ) {
-            return 0;
-        }
-        list->item = grown;
-        list->cap = cap;
-    }
-    copy = (char *)try_alloc( str_len( text ) + 1 );
-    if ( copy == NULL ) {
-        return 0;
-    }
-    str_cpy( copy, text );
-    list->item[list->count++] = copy;
-    return 1;
-}
-
 /* ".." before everything, then by the alphabet */
 static int sl_before( const char *lhs, const char *rhs )
 {
@@ -114,24 +70,6 @@ static int sl_before( const char *lhs, const char *rhs )
         return ldots;
     }
     return str_icmp( lhs, rhs ) < 0;
-}
-
-/* Shell's sort: a directory of a few thousand names is too many for
-   the plain insertion sort the old dialogs used */
-static void sl_sort( STRLIST *list )
-{
-    int gap, index, back;
-    char *hold;
-
-    for ( gap = list->count / 2; gap > 0; gap /= 2 ) {
-        for ( index = gap; index < list->count; index++ ) {
-            hold = list->item[index];
-            for ( back = index; back >= gap && sl_before( hold, list->item[back - gap] ); back -= gap ) {
-                list->item[back] = list->item[back - gap];
-            }
-            list->item[back] = hold;
-        }
-    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -388,8 +326,8 @@ static void fill_lists( FDATA *fd )
     }
     sys_crit_seen();
     xfree( rec );
-    sl_sort( &fd->files );
-    sl_sort( &fd->dirs );
+    sl_sort( &fd->files, sl_before );
+    sl_sort( &fd->dirs, sl_before );
 }
 
 static const char *files_item( DLG *dlg, int index )
@@ -615,6 +553,7 @@ static int fb_run( const char *title, char *path, const FBTYPE *types, int ntype
         return 0;
     }
     mem_set( fd, 0, sizeof( FDATA ) );
+    fd->files.limit = fd->dirs.limit = MAX_NAMES;
     mem_set( &dlg, 0, sizeof( dlg ) );
     if ( types == NULL || ntypes <= 0 ) {
         types = &all_files;

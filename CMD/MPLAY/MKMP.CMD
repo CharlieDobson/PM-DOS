@@ -17,7 +17,8 @@ rem too; WMA needs WMATAB.C, which is not shipped (NOTES.TXT says why).
 rem The wave codec is always there.
 rem
 rem The screen, menus and dialogs are CMD\LIB's DSCR.C, DGFX.C, DUI.C
-rem and FBOX.C, compiled from this folder so that they find its SYS.H.
+rem and FBOX.C, with STRLIST.C for the file box's list of names, compiled
+rem from this folder so that they find its SYS.H.
 rem ===================================================================
 setlocal enabledelayedexpansion
 pushd "%~dp0"
@@ -38,7 +39,7 @@ set DEFS=
 for %%H in (%MPHAVE%) do set DEFS=!DEFS! -dHAVE_%%H
 set CC=wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=. -i=..\LIB -i=..\..\INC %DEFS%
 set APP=main view plist dlgs player eqtd fft trig
-set UI=..\LIB\dscr ..\LIB\dgfx ..\LIB\dui ..\LIB\fbox sys_d32
+set UI=..\LIB\dscr ..\LIB\dgfx ..\LIB\dui ..\LIB\fbox ..\LIB\strlist sys_d32
 set CORE=src eq tag dectab wav
 set RTOBJ=rtmem rtstr rtheap rtalloc rtfmt d32core d32dir d32path d32file d32find d32con d32mouse d32vid d32prog d32self
 wasm -q -i=..\..\INC -fo="%OUT%\dosint.obj" dosint.asm || goto :fail

@@ -131,11 +131,7 @@ void scr_show_dos( void )
     scr_flush();
     for ( ;; ) {
         int key = key_get();
-        if ( key == K_EOF ) {
-            app_abandon();
-        }
-        if ( key == K_DUMP ) {
-            scr_dump();
+        if ( key_service( key ) ) {
             continue;
         }
         if ( key == K_MOUSE && mouse.kind != ME_DOWN && mouse.kind != ME_DOUBLE ) {

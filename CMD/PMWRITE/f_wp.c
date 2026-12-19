@@ -537,11 +537,6 @@ static void wp5_body( WP *wp, uint32_t pos, uint32_t end );
 static void wp6_body( WP *wp, uint32_t pos, uint32_t end );
 static void wp42_body( WP *wp, uint32_t pos, uint32_t end );
 
-static int wp_clamp( int value, int low, int high )
-{
-    return value < low ? low : value > high ? high : value;
-}
-
 static int wp_empty_line( const WP *wp )
 {
     return wp->wb.para == NULL || wp->wb.para->len == 0;
@@ -621,7 +616,7 @@ static void wp_looks( WP *wp )
         size = size * 3 / 5;
     }
     wp->wb.chp.flags = flags;
-    wp->wb.chp.size = (uint16_t)wp_clamp( (int)size, 2, 1638 );
+    wp->wb.chp.size = (uint16_t)clamp_int( (int)size, 2, 1638 );
 }
 
 static void wp_attr( WP *wp, uint32_t attr, int on )
@@ -681,9 +676,9 @@ static void wp_par( WP *wp, uint16_t flags )
 {
     PAP *pap = &wp->wb.pap;
 
-    pap->left = wp_clamp( wp->mar_left - wp->page_left + wp->adj_left + wp->ind_left, -14400, 31680 );
-    pap->right = wp_clamp( wp->mar_right - wp->page_right + wp->adj_right + wp->ind_right, -14400, 31680 );
-    pap->first = wp_clamp( wp->adj_first + wp->ind_first, -31680, 31680 );
+    pap->left = clamp_int( wp->mar_left - wp->page_left + wp->adj_left + wp->ind_left, -14400, 31680 );
+    pap->right = clamp_int( wp->mar_right - wp->page_right + wp->adj_right + wp->ind_right, -14400, 31680 );
+    pap->first = clamp_int( wp->adj_first + wp->ind_first, -31680, 31680 );
     pap->align = wp->line_align ? wp->line_align : wp->justify;
     if ( wp->in_cell ) {
         flags |= PF_INTABLE;
@@ -807,7 +802,7 @@ static void wp_tbl_start( WP *wp, int left )
     wp->in_table = 1;
     wp->ncols = 0;
     wp->next_col = 0;
-    wp->tab_left = wp_clamp( left, 0, 14400 );
+    wp->tab_left = clamp_int( left, 0, 14400 );
     wp->row.ncells = 0;
 }
 
@@ -816,7 +811,7 @@ static void wp_tbl_column( WP *wp, int width )
     int from = wp->ncols ? wp->col_edge[wp->ncols - 1] : wp->tab_left;
 
     if ( wp->ncols < MAX_CELLS ) {
-        wp->col_edge[wp->ncols++] = from + wp_clamp( width, 144, 31680 );
+        wp->col_edge[wp->ncols++] = from + clamp_int( width, 144, 31680 );
     }
 }
 
@@ -1560,8 +1555,7 @@ static void wp6_var( WP *wp, uint32_t code, uint32_t sub, uint32_t pos, uint32_t
             value = (LE32( body ) >> 8) * 240 / 256;
             wp->wb.pap.after = (uint16_t)(value > 240 && value <= 2400 ? value - 240 : 0);
         } else if ( sub >= 0x0B && sub <= 0x0D && len >= 2 ) {
-            value = LE16( body );
-            one = WPU_TWIPS( value >= 0x8000UL ? (int)value - 0x10000L : (int)value );
+            one = WPU_TWIPS( LES16( body ) );
             if ( sub == 0x0B ) {
                 wp->adj_first = one;
             } else if ( sub == 0x0C ) {

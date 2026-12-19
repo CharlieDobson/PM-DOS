@@ -43691,3 +43691,81 @@ after: 134 x 7 matched.  NLSTESTS: 9 rows matched.  VM: HD16.IMG (the
 4 files put in place, boot check clean), HD32.IMG and PMDOS.IMG; the
 old ones kept as .bak-20261219-1310.  PMDOS2.IMG and PMDOS3.IMG did
 not change.
+
+
+PMWRITE, DOSSHELL, EDIT, QBASIC, XARC AND THE GRAPHICS SCREENS:
+SHARED CODE IN PLACE OF COPIES; LESS MEMORY ON A SIXTEEN-COLOR
+SCREEN; TWO PMWRITE FIXES
+(2026-12-18, finished 2026-12-19; C:\Temp\pmdos-c-apply\R2APP.TXT; the
+C review's reuse and size round R2: PWFMT1-4, -8, PWFMT2-6, -8, -9,
+PDF-2, -8, -9, -15, PWEDIT-10, -11, -13, SCRUI-10, -11, PWUI-6,
+DOSSHELL-8, -11, EDITHELP-4, -8, QBIDE-5 step 6, ARCZIP-1, with my
+decisions on the round's questions)
+  - PMWRITE read a .docx font size from 215 to 499.5 points as the
+wrong size (a 300-point heading came back as 85 points), and VML
+picture sizes of 215 and more too.  Fixed.
+  - A JPEG with fill bytes before its markers now goes into an .rtf
+with its size, as the other JPEGs did.
+  - PMWRITE's .docx and .odt code shares one helper layer, XFMT.C,
+and the formats share one way to grow an array and one way to clamp
+a number.  PMWRITE keeps one copy each of the PDF reader's small
+helpers, CMYK to RGB, the PNG row filters and the JPEG header walk,
+where there were two to four.  PMWRITE.EXE is 8,140 bytes smaller,
+and every test document reads and writes the same bytes as before.
+  - The RTF reader's font table and the Ami Pro reader's paragraph
+buffer are sized to what the file uses (64K to 128K less while an
+RTF file loads).
+  - Typing in PMWRITE keeps one undo record per run of typing, not
+one per key (the same undo steps; 300 words typed held 176K, now
+49K), and a pasted picture shares the copied picture's bytes.
+  - On a sixteen-color graphics screen (EGA, VGA mode 12h, 800x600
+mode 6Ah) DOSSHELL, DEFRAG /G, SCANDISK /G, PMWRITE and MPLAY held a
+second whole screen of memory for their drawing: 153,600 bytes at
+640x480, 240,000 at 800x600.  Now 10,240 and 12,800.
+  - DOSSHELL's program list takes memory for the entries it has,
+not 200K for 160 at every start, and a long DOSSHELL.INI is sized
+once.  Several small DOSSHELL helpers kept two and three times are
+now one each.
+  - EDIT's and QBASIC's Open and Save As lists sort with Shell's sort
+(as PMWRITE's and MPLAY's do) and share that code, LIB\STRLIST.C,
+with them; EDIT and QBASIC keep one box's data instead of two (1,336
+bytes each).  EDIT and QBASIC share their line store, LIB\DOCLINE.C.
+  - QBASIC draws a program line and a help line with one call each,
+not two calls a character, and Find tries a match only where the
+first letter fits, as EDIT and HELP already did.
+  - XARC copies a long match in a deflated file in one piece: 14
+percent faster unpacking a .docx of long repeats, 6 percent a packed
+disk image.  MOUNT and PMWRITE keep their own inflate, which measured
+smaller, faster and a tenth of the memory of XARC's.  DU32's and
+DU-OS2's XArchive keep the old INFLATE.C until Charlie says.
+  - The scrolling text windows of PMD, SCANDISK and DEFRAG's help
+share their keys and scroll box with LIB\SCR.C, and MPLAY's dialogs
+open and get their OK and Cancel buttons through LIB\DUI.C as
+PMWRITE's do.
+  DELIVERED: PMWRITE.EXE 616,759 -> 608,619, DOSSHELL.EXE 107,351 ->
+106,627, MPLAY.EXE 261,651 -> 261,571, DEFRAG.EXE 70,405 -> 70,445,
+SCANDISK.EXE 88,493 -> 88,541, PMD.EXE 77,385 -> 77,337, HELP.EXE
+41,781 -> 41,729, EDIT.EXE 67,452 -> 67,448, QBASIC.EXE 251,978 ->
+252,290, XARC.EXE 281,492 -> 281,540.
+Tested: 1,846 PMWRITE test files read and written, the same bytes,
+no leaks; 43 PDFs drawn page by page, the same pixels; the key-file
+suites of EDIT, HELP, PMD, DOSSHELL, DEFRAG and SCANDISK and ten of
+QBASIC's (every color of 137 screens), the same screens; the
+sixteen-color screens of DOSSHELL, PMWRITE, MPLAY, DEFRAG and
+SCANDISK in QEMU, the same pictures; XARC's test and unpacking of
+eleven archives, the same bytes.
+Built on the rounds above.  DEFRAG's help and MPLAY's dialogs, which
+the merge moved onto the shared code, run old and new through the
+same keys in DOSBox-X: DEFRAG's help opened, paged, taken to each end
+and closed; MPLAY's Sound, Quality, Screen and Keys boxes opened,
+tabbed through and closed; 42 screens the same.  MKMP.CMD builds
+MPLAY.EXE.  The other files the same sizes as in the round's build
+less what the merge took out (MPLAY.EXE 216 bytes, DEFRAG.EXE 48);
+the rest unchanged.  The setup disks: UNDELETE.38_ moved from disk 2
+to disk 1, PING.EX_ from disk 1 to disk 2 and FTP.EX_ from disk 3 to
+disk 2 (2,847, 2,844 and 83 of 2,847 clusters).  RUNTESTS -All
+-Update: 134 x 7 matched; re-recorded RMTEST on all seven rows ("36h
+free" 68D6 -> 68DE, the 8 clusters the BIN files shrank); the -All
+after: 134 x 7 matched.  NLSTESTS: 9 rows matched.  VM: HD16.IMG (the
+10 files put in place, boot check clean), HD32.IMG, PMDOS.IMG,
+PMDOS2.IMG and PMDOS3.IMG; the old ones kept as .bak-20261219-1339.

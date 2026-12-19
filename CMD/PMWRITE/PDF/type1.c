@@ -123,20 +123,6 @@ static const char *word_keep( T1 *font, const uint8_t *text, uint32_t start, uin
     return copy;
 }
 
-static int hex_digit( int ch )
-{
-    if ( ch >= '0' && ch <= '9' ) {
-        return ch - '0';
-    }
-    if ( ch >= 'a' && ch <= 'f' ) {
-        return ch - 'a' + 10;
-    }
-    if ( ch >= 'A' && ch <= 'F' ) {
-        return ch - 'A' + 10;
-    }
-    return -1;
-}
-
 /* the part before eexec: the encoding, and how big an em is */
 static void read_clear( T1 *font, const uint8_t *text, uint32_t end )
 {
@@ -318,7 +304,7 @@ void *t1_open( POOL *pool, uint8_t *data, uint32_t len )
     }
     /* binary, or hexadecimal text: text if the first four are digits */
     for ( at = start; at < start + 4 && at < len; at++ ) {
-        if ( hex_digit( data[at] ) < 0 ) {
+        if ( hex_val( data[at] ) < 0 ) {
             hex = 0;
         }
     }
@@ -327,7 +313,7 @@ void *t1_open( POOL *pool, uint8_t *data, uint32_t len )
     for ( at = start; at < len; at++ ) {
         ch = data[at];
         if ( hex ) {
-            val = hex_digit( ch );
+            val = hex_val( ch );
             if ( val < 0 ) {
                 continue;
             }
@@ -424,16 +410,6 @@ static void t1_moved( T1RUN *run )
     } else {
         gl_move( run->xpos, run->ypos );
     }
-}
-
-static void t1_curve( T1RUN *run, fx dx1, fx dy1, fx dx2, fx dy2, fx dx3, fx dy3 )
-{
-    fx x1 = run->xpos + dx1, y1 = run->ypos + dy1;
-    fx x2 = x1 + dx2, y2 = y1 + dy2;
-
-    run->xpos = x2 + dx3;
-    run->ypos = y2 + dy3;
-    gl_curve( x1, y1, x2, y2, run->xpos, run->ypos );
 }
 
 static void t1_exec( T1RUN *run, const T1SPAN *span )
@@ -561,17 +537,17 @@ static void t1_exec( T1RUN *run, const T1SPAN *span )
             break;
         case 8:                                     /* rrcurveto */
             if ( run->sp >= 6 ) {
-                t1_curve( run, st[0], st[1], st[2], st[3], st[4], st[5] );
+                gl_rcurve( &run->xpos, &run->ypos, st[0], st[1], st[2], st[3], st[4], st[5] );
             }
             break;
         case 30:                                    /* vhcurveto */
             if ( run->sp >= 4 ) {
-                t1_curve( run, 0, st[0], st[1], st[2], st[3], 0 );
+                gl_rcurve( &run->xpos, &run->ypos, 0, st[0], st[1], st[2], st[3], 0 );
             }
             break;
         case 31:                                    /* hvcurveto */
             if ( run->sp >= 4 ) {
-                t1_curve( run, st[0], 0, st[1], st[2], 0, st[3] );
+                gl_rcurve( &run->xpos, &run->ypos, st[0], 0, st[1], st[2], 0, st[3] );
             }
             break;
         case 9:                                     /* closepath */

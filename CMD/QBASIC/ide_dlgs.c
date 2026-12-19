@@ -8,80 +8,13 @@
  * searching come from.
  */
 #include "ide.h"
+#include "strlist.h"
 
 char help_path[PATH_MAX];
 
 /* ------------------------------------------------------------------ */
-/* lists of names                                                      */
+/* controls                                                            */
 /* ------------------------------------------------------------------ */
-
-typedef struct {
-    char **item;
-    int    count, cap;
-} STRLIST;
-
-static void sl_free( STRLIST *list )
-{
-    int index;
-
-    for ( index = 0; index < list->count; index++ ) {
-        xfree( list->item[index] );
-    }
-    xfree( list->item );
-    list->item = NULL;
-    list->count = list->cap = 0;
-}
-
-static int sl_add( STRLIST *list, const char *text )
-{
-    char **grown, *copy;
-
-    if ( list->count == list->cap ) {
-        int cap = list->cap ? list->cap * 2 : 32;
-        grown = (char **)try_alloc( (unsigned int)cap * sizeof( char * ) );
-        if ( grown == NULL ) {
-            return 0;
-        }
-        if ( list->count ) {
-            mem_cpy( grown, list->item, (unsigned int)list->count * sizeof( char * ) );
-        }
-        xfree( list->item );
-        list->item = grown;
-        list->cap = cap;
-    }
-    copy = (char *)try_alloc( str_len( text ) + 1 );
-    if ( copy == NULL ) {
-        return 0;
-    }
-    str_cpy( copy, text );
-    list->item[list->count++] = copy;
-    return 1;
-}
-
-static int sl_before( const char *lhs, const char *rhs )
-{
-    int lrank = lhs[0] == '.' ? 0 : lhs[0] == '[' ? 2 : 1;
-    int rrank = rhs[0] == '.' ? 0 : rhs[0] == '[' ? 2 : 1;
-
-    if ( lrank != rrank ) {
-        return lrank < rrank;
-    }
-    return str_icmp( lhs, rhs ) < 0;
-}
-
-static void sl_sort( STRLIST *list )
-{
-    int index, back;
-    char *hold;
-
-    for ( index = 1; index < list->count; index++ ) {
-        hold = list->item[index];
-        for ( back = index; back > 0 && sl_before( hold, list->item[back - 1] ); back-- ) {
-            list->item[back] = list->item[back - 1];
-        }
-        list->item[back] = hold;
-    }
-}
 
 /* a control at a place in its dialog */
 static CTL *put( CTL *ctl, int type, int row, int col, int width, const char *text )
@@ -116,6 +49,8 @@ typedef struct {
     char    result[PATH_MAX];
     int     name_ctl, files_ctl, dirs_ctl;
 } FDATA;
+
+static FDATA box;                       /* Open's or Save As's: one is open at a time */
 
 /* "X:\DIR" into "max" bytes (at least 4) */
 static void cur_dir( char *out, unsigned int max )
@@ -197,8 +132,8 @@ static void fill_lists( FDATA *fd, int with_files )
             sl_add( &fd->dirs, drive );
         }
     }
-    sl_sort( &fd->files );
-    sl_sort( &fd->dirs );
+    sl_sort( &fd->files, sl_edit_order );
+    sl_sort( &fd->dirs, sl_edit_order );
 }
 
 static const char *files_item( DLG *dlg, int index )
@@ -480,22 +415,21 @@ static int file_dlg_run( DLG *dlg, FDATA *fd, char *path )
 
 int dlg_open( char *path )
 {
-    static FDATA fd;
     CTL ctl[9];
     DLG dlg;
 
-    mem_set( &fd, 0, sizeof( fd ) );
+    mem_set( &box, 0, sizeof( box ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
-    str_cpy( fd.pattern, "*.BAS" );
-    str_cpy( fd.name, fd.pattern );
-    fd.name_ctl = 1;
-    fd.files_ctl = 3;
-    fd.dirs_ctl = 4;
+    str_cpy( box.pattern, "*.BAS" );
+    str_cpy( box.name, box.pattern );
+    box.name_ctl = 1;
+    box.files_ctl = 3;
+    box.dirs_ctl = 4;
     put( &ctl[0], CT_LABEL, 2, 2, 0, "File &Name:" );
     put( &ctl[1], CT_EDIT, 2, 14, 50, NULL );
-    ctl[1].buf = fd.name;
+    ctl[1].buf = box.name;
     ctl[1].max = PATH_MAX;
-    put( &ctl[2], CT_TEXT, 4, 2, 0, fd.dirtext );
+    put( &ctl[2], CT_TEXT, 4, 2, 0, box.dirtext );
     put( &ctl[3], CT_LIST, 6, 2, 45, "&Files" );
     ctl[3].height = 10;
     ctl[3].columns = 3;
@@ -516,31 +450,30 @@ int dlg_open( char *path )
     dlg.nctl = 8;
     dlg.focus = 1;
     dlg.help = "d.open";
-    return file_dlg_run( &dlg, &fd, path );
+    return file_dlg_run( &dlg, &box, path );
 }
 
 int dlg_saveas( char *path )
 {
-    static FDATA fd;
     CTL ctl[7];
     DLG dlg;
     const char *last;
 
-    mem_set( &fd, 0, sizeof( fd ) );
+    mem_set( &box, 0, sizeof( box ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
     if ( path[0] ) {
         last = str_rchr( path, '\\' );
-        str_cpyn( fd.name, last ? last + 1 : path, sizeof( fd.name ) );
+        str_cpyn( box.name, last ? last + 1 : path, sizeof( box.name ) );
     }
-    str_cpy( fd.pattern, "*.BAS" );                 /* the name field after another directory */
-    fd.name_ctl = 1;
-    fd.files_ctl = -1;
-    fd.dirs_ctl = 3;
+    str_cpy( box.pattern, "*.BAS" );                /* the name field after another directory */
+    box.name_ctl = 1;
+    box.files_ctl = -1;
+    box.dirs_ctl = 3;
     put( &ctl[0], CT_LABEL, 2, 2, 0, "File &Name:" );
     put( &ctl[1], CT_EDIT, 2, 14, 25, NULL );
-    ctl[1].buf = fd.name;
+    ctl[1].buf = box.name;
     ctl[1].max = PATH_MAX;
-    put( &ctl[2], CT_TEXT, 4, 2, 0, fd.dirtext );
+    put( &ctl[2], CT_TEXT, 4, 2, 0, box.dirtext );
     put( &ctl[3], CT_LIST, 6, 13, 16, "&Dirs/Drives" );
     ctl[3].height = 9;
     ctl[3].item = dirs_item;
@@ -557,7 +490,7 @@ int dlg_saveas( char *path )
     dlg.nctl = 7;
     dlg.focus = 1;
     dlg.help = "d.saveas";
-    return file_dlg_run( &dlg, &fd, path );
+    return file_dlg_run( &dlg, &box, path );
 }
 
 /* ------------------------------------------------------------------ */
@@ -897,18 +830,31 @@ static int match_at( LINE *line, unsigned int at, unsigned int len )
     return 1;
 }
 
-/* the next match in a text at or after "from"; 1 = found */
+/* The next match in a text at or after "from"; 1 = found.  The first
+   character is compared in the loop, against the two ways it can be
+   written, before match_at is called: a call and two more inside it for
+   every position was the cost of a search that found nothing (EDIT's
+   search_range does the same). */
 static int search_text( DOC *doc, POS from, POS *found )
 {
     unsigned int len = str_len( find_text ), line, at;
+    int one = (uint8_t)find_text[0], two = one, ch;
     LINE *text;
 
     if ( len == 0 ) {
         return 0;
     }
+    if ( !match_case ) {
+        one = ch_upper( one );
+        two = ch_lower( one );
+    }
     for ( line = from.line; line < doc->count; line++ ) {
         text = doc_line( doc, line );
         for ( at = line == from.line ? from.col : 0; at + len <= text->len; at++ ) {
+            ch = (uint8_t)text->text[at];
+            if ( ch != one && ch != two ) {
+                continue;
+            }
             if ( match_at( text, at, len ) ) {
                 found->line = line;
                 found->col = at;

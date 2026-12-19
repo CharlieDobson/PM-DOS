@@ -131,4 +131,11 @@ void  fmt_pdf_password( const char *text );
  */
 uint8_t *pdfview_jpeg( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height, int *refused );
 
+/* PNG's row filters, tags 0 to 4 (a PDF's predictors 10 and up are the
+   same), undone in place on "bytes" bytes.  "prev" is the row above,
+   already undone; NULL for the first row, which has none.  "bpp" is
+   the bytes in a pixel, 1 or more.  0 for a tag that is not a filter.
+   (PDF\FILTER.C) */
+int   png_unfilter( int tag, uint8_t *row, const uint8_t *prev, uint32_t bytes, int bpp );
+
 #endif

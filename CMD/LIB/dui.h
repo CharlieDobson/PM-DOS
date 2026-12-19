@@ -288,6 +288,14 @@ typedef struct DLG {
 } DLG;
 
 int   dlg_run( DLG *dlg );
+
+/* a dialog made ready to have its controls filled in: everything 0
+   but these, and "activate" dlg_plain_activate */
+void  dlg_start( DLG *dlg, CTL *ctl, const char *title, int rows, int cols );
+/* a button answers with its own id, and Enter in a list is OK */
+int   dlg_plain_activate( DLG *dlg, int ctl );
+/* OK and Cancel along the bottom of a box "cols" wide: two controls */
+int   dlg_ok_cancel( CTL *ctl, int row, int cols );
 void  dlg_draw( DLG *dlg );     /* into the cells, as it stands */
 
 /* the box alone: border, title, shadow */

@@ -6,6 +6,7 @@
  * CCITT.C and DCT.C are the large ones.
  */
 #include "pdf.h"
+#include "pdfview.h"
 
 /* ------------------------------------------------------------------ */
 /* ASCIIHexDecode                                                      */
@@ -32,13 +33,8 @@ static int ahex_fill( IN *in )
             }
             break;
         }
-        if ( ch >= '0' && ch <= '9' ) {
-            val = ch - '0';
-        } else if ( ch >= 'a' && ch <= 'f' ) {
-            val = ch - 'a' + 10;
-        } else if ( ch >= 'A' && ch <= 'F' ) {
-            val = ch - 'A' + 10;
-        } else {
+        val = hex_val( ch );
+        if ( val < 0 ) {
             continue;
         }
         if ( have < 0 ) {
@@ -295,13 +291,57 @@ static int paeth( int left, int up, int upleft )
     return du <= dul ? up : upleft;
 }
 
+int png_unfilter( int tag, uint8_t *row, const uint8_t *prev, uint32_t bytes, int bpp )
+{
+    uint32_t at, step = (uint32_t)bpp;
+    int left, up, upleft;
+
+    if ( prev == NULL ) {
+        if ( tag == 2 ) {
+            return 1;                       /* Up, from a row of zeros */
+        }
+        if ( tag == 4 ) {
+            tag = 1;                        /* Paeth with no row above picks the left */
+        }
+    }
+    switch ( tag ) {
+    case 0:
+        return 1;
+    case 1:
+        for ( at = step; at < bytes; at++ ) {
+            row[at] = (uint8_t)(row[at] + row[at - step]);
+        }
+        return 1;
+    case 2:
+        for ( at = 0; at < bytes; at++ ) {
+            row[at] = (uint8_t)(row[at] + prev[at]);
+        }
+        return 1;
+    case 3:
+        for ( at = 0; at < bytes; at++ ) {
+            left = at >= step ? row[at - step] : 0;
+            up = prev != NULL ? prev[at] : 0;
+            row[at] = (uint8_t)(row[at] + ((left + up) >> 1));
+        }
+        return 1;
+    case 4:
+        for ( at = 0; at < bytes; at++ ) {
+            left = at >= step ? row[at - step] : 0;
+            upleft = at >= step ? prev[at - step] : 0;
+            row[at] = (uint8_t)(row[at] + paeth( left, prev[at], upleft ));
+        }
+        return 1;
+    }
+    return 0;
+}
+
 static int pred_fill( IN *in )
 {
     PRED *st = IN_STATE( in, PRED );
     IN *src = in->src;
     uint8_t *row = st->row, *prev = st->prev, *swap;
     unsigned int got, at;
-    int tag = 0, bpp = st->bpp, left, upleft, sum;
+    int tag = 0, bpp = st->bpp, sum;
 
     if ( st->predictor >= 10 ) {
         tag = IN_GETC( src );
@@ -317,35 +357,9 @@ static int pred_fill( IN *in )
         mem_set( row + got, 0, st->rowlen - got );
     }
     if ( st->predictor >= 10 ) {
-        switch ( tag ) {
-        case 1:
-            for ( at = (unsigned int)bpp; at < st->rowlen; at++ ) {
-                row[at] = (uint8_t)(row[at] + row[at - bpp]);
-            }
-            break;
-        case 2:
-            for ( at = 0; at < st->rowlen; at++ ) {
-                row[at] = (uint8_t)(row[at] + prev[at]);
-            }
-            break;
-        case 3:
-            for ( at = 0; at < st->rowlen; at++ ) {
-                left = at >= (unsigned int)bpp ? row[at - bpp] : 0;
-                row[at] = (uint8_t)(row[at] + ((left + prev[at]) >> 1));
-            }
-            break;
-        case 4:
-            for ( at = 0; at < st->rowlen; at++ ) {
-                left = at >= (unsigned int)bpp ? row[at - bpp] : 0;
-                upleft = at >= (unsigned int)bpp ? prev[at - bpp] : 0;
-                row[at] = (uint8_t)(row[at] + paeth( left, prev[at], upleft ));
-            }
-            break;
-        }
-    } else if ( st->bpc == 8 ) {            /* TIFF's: each sample from the one before */
-        for ( at = (unsigned int)bpp; at < st->rowlen; at++ ) {
-            row[at] = (uint8_t)(row[at] + row[at - bpp]);
-        }
+        png_unfilter( tag, row, prev, st->rowlen, bpp );
+    } else if ( st->bpc == 8 ) {            /* TIFF's: each sample from the one before, PNG's Sub */
+        png_unfilter( 1, row, prev, st->rowlen, bpp );
     } else if ( st->bpc == 16 ) {
         for ( at = (unsigned int)bpp; at + 1 < st->rowlen; at += 2 ) {
             sum = ((row[at] << 8) | row[at + 1]) + ((row[at - bpp] << 8) | row[at - bpp + 1]);

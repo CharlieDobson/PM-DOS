@@ -68,25 +68,6 @@ static const WDFACE wdos_faces[] = {
     { 63, FAM_SYMBOL, 0, "Symbol" }
 };
 
-static void put16( uint8_t *ptr, uint32_t value )
-{
-    ptr[0] = (uint8_t)value;
-    ptr[1] = (uint8_t)(value >> 8);
-}
-
-static void put32( uint8_t *ptr, uint32_t value )
-{
-    put16( ptr, value );
-    put16( ptr + 2, value >> 16 );
-}
-
-static int get_s16( const uint8_t *ptr )
-{
-    uint32_t value = LE16( ptr );
-
-    return value >= 0x8000UL ? (int)value - 0x10000L : (int)value;
-}
-
 /* 0 neither, 1 a Word document, 2 a Write document */
 static int wdos_kind( const uint8_t *data, uint32_t len )
 {
@@ -319,9 +300,9 @@ static void wdos_pap( WDOS *wd, int body )
     if ( raw[1] & 8 ) {
         pap->flags |= PF_KEEPNEXT;
     }
-    pap->right = get_s16( raw + 4 );
-    pap->left = get_s16( raw + 6 );
-    pap->first = get_s16( raw + 8 );
+    pap->right = LES16( raw + 4 );
+    pap->left = LES16( raw + 6 );
+    pap->first = LES16( raw + 8 );
     line = LE16( raw + 10 );
     if ( line == 0 || line >= 0x8000UL ) {
         line = 240;                      /* Word's "auto" is -80 */
@@ -451,17 +432,17 @@ static uint32_t wdos_sep( const WDOS *wd, unsigned int index, uint8_t *sep )
 
     mem_set( sep, 0, WD_SEP_MAX );
     sep[1] = 2;
-    put16( sep + 2, 15840 );
-    put16( sep + 4, 12240 );
-    put16( sep + 6, 0xFFFF );
-    put16( sep + 8, 1440 );
-    put16( sep + 10, 12960 );
-    put16( sep + 12, 1800 );
-    put16( sep + 14, 8640 );
+    put_le16( sep + 2, 15840 );
+    put_le16( sep + 4, 12240 );
+    put_le16( sep + 6, 0xFFFF );
+    put_le16( sep + 8, 1440 );
+    put_le16( sep + 10, 12960 );
+    put_le16( sep + 12, 1800 );
+    put_le16( sep + 14, 8640 );
     sep[17] = 1;
-    put16( sep + 18, wd->write ? 1080 : 720 );
-    put16( sep + 20, wd->write ? 14760 : 15120 );
-    put16( sep + 22, 720 );
+    put_le16( sep + 18, wd->write ? 1080 : 720 );
+    put_le16( sep + 20, wd->write ? 14760 : 15120 );
+    put_le16( sep + 22, 720 );
     if ( index >= wd->nsed ) {
         return 0;
     }
@@ -742,9 +723,9 @@ static int wdos_dib( WDOS *wd, const uint8_t *dib, uint32_t size, int width, int
     }
     file[0] = 'B';
     file[1] = 'M';
-    put32( file + 2, size + 14 );
-    put32( file + 6, 0 );
-    put32( file + 10, head + table + 14 );
+    put_le32( file + 2, size + 14 );
+    put_le32( file + 6, 0 );
+    put_le32( file + 10, head + table + 14 );
     mem_cpy( file + 14, dib, size );
     return wd_image_take( wd->doc, file, size + 14, IMG_BMP, width, height );
 }
@@ -774,14 +755,14 @@ static int wdos_ddb( WDOS *wd, const uint8_t *bits, uint32_t size, uint32_t acro
     mem_set( file, 0, total );
     file[0] = 'B';
     file[1] = 'M';
-    put32( file + 2, total );
-    put32( file + 10, 62 );
-    put32( file + 14, 40 );
-    put32( file + 18, across );
-    put32( file + 22, down );
-    put16( file + 26, 1 );
-    put16( file + 28, 1 );
-    put32( file + 34, stride * down );
+    put_le32( file + 2, total );
+    put_le32( file + 10, 62 );
+    put_le32( file + 14, 40 );
+    put_le32( file + 18, across );
+    put_le32( file + 22, down );
+    put_le16( file + 26, 1 );
+    put_le16( file + 28, 1 );
+    put_le32( file + 34, stride * down );
     file[58] = file[59] = file[60] = 0xFF;      /* a bit that is set is white */
     for ( row = 0; row < down; row++ ) {
         mem_cpy( file + 62 + (down - 1 - row) * stride, bits + row * row_bytes, used );
@@ -1227,7 +1208,7 @@ static void fkpb_init( FKPB *fkp, OUT *out, uint32_t run_size, int fill )
     fkp->fill = fill;
     fkp->low = WD_PAGE - 1;
     fkp->fc_done = WD_PAGE;
-    put32( fkp->page, WD_PAGE );
+    put_le32( fkp->page, WD_PAGE );
 }
 
 /* the page in hand is full, or is the last */
@@ -1252,7 +1233,7 @@ static void fkpb_flush( FKPB *fkp )
     fkp->page[WD_PAGE - 1] = (uint8_t)fkp->count;
     out_put( fkp->out, fkp->page, WD_PAGE );
     mem_set( fkp->page, 0, WD_PAGE );
-    put32( fkp->page, fkp->fc_done );
+    put_le32( fkp->page, fkp->fc_done );
     fkp->count = 0;
     fkp->low = WD_PAGE - 1;
     fkp->last_len = 0;
@@ -1285,8 +1266,8 @@ static void fkpb_add( FKPB *fkp, uint32_t fc_lim, const uint8_t *prop, uint32_t 
         fkp->last_len = len;
     }
     fod = fkp->page + 4 + 6 * fkp->count;
-    put32( fod, fc_lim );
-    put16( fod + 4, len ? fkp->last_off - 4 : 0xFFFF );
+    put_le32( fod, fc_lim );
+    put_le16( fod + 4, len ? fkp->last_off - 4 : 0xFFFF );
     fkp->count++;
     fkp->fc_done = fc_lim;
 }
@@ -1510,9 +1491,9 @@ static uint32_t ws_pap_raw( const WSAVE *ws, const PAP *pap, uint32_t rhc, uint3
     if ( first > 32000 ) {
         first = 32000;
     }
-    put16( raw + 4, (uint32_t)right );
-    put16( raw + 6, (uint32_t)left );
-    put16( raw + 8, (uint32_t)first & 0xFFFF );
+    put_le16( raw + 4, (uint32_t)right );
+    put_le16( raw + 6, (uint32_t)left );
+    put_le16( raw + 8, (uint32_t)first & 0xFFFF );
     if ( line < 120 ) {
         line = 240;
     }
@@ -1522,9 +1503,9 @@ static uint32_t ws_pap_raw( const WSAVE *ws, const PAP *pap, uint32_t rhc, uint3
     if ( !ws->write && pap->line_rule == LS_MULTIPLE && line == 240 ) {
         line = 0xFFB0;                  /* Word's "auto" */
     }
-    put16( raw + 10, line );
-    put16( raw + 12, pap->before );
-    put16( raw + 14, pap->after );
+    put_le16( raw + 10, line );
+    put_le16( raw + 12, pap->before );
+    put_le16( raw + 14, pap->after );
     raw[16] = (uint8_t)(rhc | extra);
     if ( !ws->write && (pap->flags & (PF_BORDER_TOP | PF_BORDER_BOT | PF_BORDER_LEFT | PF_BORDER_RIGHT)) ) {
         if ( (pap->flags & PF_BORDER_TOP) && (pap->flags & PF_BORDER_BOT) &&
@@ -1541,7 +1522,7 @@ static uint32_t ws_pap_raw( const WSAVE *ws, const PAP *pap, uint32_t rhc, uint3
             continue;
         }
         tbd = raw + 22 + 4 * count;
-        put16( tbd, (uint32_t)pap->tabs[index].pos );
+        put_le16( tbd, (uint32_t)pap->tabs[index].pos );
         kind = pap->tabs[index].kind;
         if ( ws->write ) {
             tbd[2] = (uint8_t)(kind == TAB_DECIMAL ? 3 : 0); /* Write has the two kinds */
@@ -1554,7 +1535,7 @@ static uint32_t ws_pap_raw( const WSAVE *ws, const PAP *pap, uint32_t rhc, uint3
         if ( ws->write ) {
             return 22 + 4 * count + 4;  /* Write stores the empty stop that ends them */
         }
-        put16( raw + 20, 240 );         /* as Word has it wherever it stores this far */
+        put_le16( raw + 20, 240 );         /* as Word has it wherever it stores this far */
         len = 22 + 4 * count;
         while ( len > 22 + 4 * count - 2 && raw[len - 1] == 0 ) {
             len--;                      /* ...and it cuts the last stop short */
@@ -1675,15 +1656,15 @@ static int ws_picture( WSAVE *ws, const WOBJ *obj, const PAP *pap )
         height = 32000;
     }
     mem_set( head, 0, sizeof( head ) );
-    put16( head, 0x88 );                /* a metafile, drawn to any size */
-    put16( head + 2, width * 127 / 72 > 0xFFFF ? 0xFFFF : width * 127 / 72 );
-    put16( head + 4, height * 127 / 72 > 0xFFFF ? 0xFFFF : height * 127 / 72 );
-    put16( head + 10, width );
-    put16( head + 12, height );
-    put16( head + 30, 40 );
-    put32( head + 32, size );
-    put16( head + 36, 1000 );
-    put16( head + 38, 1000 );
+    put_le16( head, 0x88 );                /* a metafile, drawn to any size */
+    put_le16( head + 2, width * 127 / 72 > 0xFFFF ? 0xFFFF : width * 127 / 72 );
+    put_le16( head + 4, height * 127 / 72 > 0xFFFF ? 0xFFFF : height * 127 / 72 );
+    put_le16( head + 10, width );
+    put_le16( head + 12, height );
+    put_le16( head + 30, 40 );
+    put_le32( head + 32, size );
+    put_le16( head + 36, 1000 );
+    put_le16( head + 38, 1000 );
 
     mem_set( &chp, 0, sizeof( chp ) );
     chp.size = 24;
@@ -1706,16 +1687,9 @@ static int ws_picture( WSAVE *ws, const WOBJ *obj, const PAP *pap )
 
 static void ws_note( WSAVE *ws, unsigned int obj )
 {
-    WSNOTE *grown;
-
-    if ( ws->nnote == ws->note_cap ) {
-        grown = (WSNOTE *)try_realloc( ws->note, (ws->note_cap + 32) * sizeof( WSNOTE ) );
-        if ( grown == NULL ) {
-            ws->failed = 1;
-            return;
-        }
-        ws->note = grown;
-        ws->note_cap += 32;
+    if ( !wd_room( (void **)&ws->note, &ws->note_cap, ws->nnote + 1, sizeof( WSNOTE ), 32, 0xFFFFFFFFUL,
+                   &ws->failed ) ) {
+        return;
     }
     ws->note[ws->nnote].ref = ws->fc - WD_PAGE;
     ws->note[ws->nnote].text = 0;
@@ -2024,24 +1998,24 @@ static int wdos_save( WDOC *doc, OUT *out, int write )
     }
 
     mem_set( head, 0, sizeof( head ) );
-    put16( head, 0xBE31 );
-    put16( head + 4, 0xAB00 );
-    put32( head + 14, fc_mac );
-    put16( head + 18, pn_para );
-    put16( head + 20, pn_fntb );
-    put16( head + 22, pn_sep );
-    put16( head + 24, pn_setb );
-    put16( head + 26, pn_last );
-    put16( head + 28, pn_last );
+    put_le16( head, 0xBE31 );
+    put_le16( head + 4, 0xAB00 );
+    put_le32( head + 14, fc_mac );
+    put_le16( head + 18, pn_para );
+    put_le16( head + 20, pn_fntb );
+    put_le16( head + 22, pn_sep );
+    put_le16( head + 24, pn_setb );
+    put_le16( head + 26, pn_last );
+    put_le16( head + 28, pn_last );
     if ( write ) {
-        put16( head + 96, pn_mac );
+        put_le16( head + 96, pn_mac );
     } else {
-        put16( head + 106, pn_mac );
-        put16( head + 108, 0x40 );      /* widows and orphans are kept from page ends */
-        put16( head + 112, doc->deftab > 0 && doc->deftab < 32000 ? (uint32_t)doc->deftab : 720 );
+        put_le16( head + 106, pn_mac );
+        put_le16( head + 108, 0x40 );      /* widows and orphans are kept from page ends */
+        put_le16( head + 112, doc->deftab > 0 && doc->deftab < 32000 ? (uint32_t)doc->deftab : 720 );
         head[116] = 3;                  /* Word 5.0's format, made by another program */
-        put16( head + 120, pn_sep );    /* no bookmarks: they would end where they start */
-        put16( head + 126, 437 );
+        put_le16( head + 120, pn_sep );    /* no bookmarks: they would end where they start */
+        put_le16( head + 126, 437 );
     }
     out_put( out, head, sizeof( head ) );
     ws_emit( out, ws.text, fill );
@@ -2059,20 +2033,20 @@ static int wdos_save( WDOC *doc, OUT *out, int write )
     mem_set( sep, 0, sizeof( sep ) );
     sep[1] = (uint8_t)(write ? 0x00 : 0xD2);
     sep[2] = 0x02;
-    put16( sep + 3, (uint32_t)page->height );
-    put16( sep + 5, (uint32_t)page->width );
-    put16( sep + 7, write || page->first_page > 1 ? page->first_page : 0xFFFF );
-    put16( sep + 9, (uint32_t)page->top );
-    put16( sep + 11, (uint32_t)(page->height - page->top - page->bottom) );
-    put16( sep + 13, (uint32_t)page->left );
-    put16( sep + 15, (uint32_t)(page->width - page->left - page->right) );
+    put_le16( sep + 3, (uint32_t)page->height );
+    put_le16( sep + 5, (uint32_t)page->width );
+    put_le16( sep + 7, write || page->first_page > 1 ? page->first_page : 0xFFFF );
+    put_le16( sep + 9, (uint32_t)page->top );
+    put_le16( sep + 11, (uint32_t)(page->height - page->top - page->bottom) );
+    put_le16( sep + 13, (uint32_t)page->left );
+    put_le16( sep + 15, (uint32_t)(page->width - page->left - page->right) );
     sep[18] = 1;
-    put16( sep + 19, (uint32_t)page->header );
-    put16( sep + 21, (uint32_t)(page->height - page->footer) );
+    put_le16( sep + 19, (uint32_t)page->header );
+    put_le16( sep + 21, (uint32_t)(page->height - page->footer) );
     if ( write ) {
-        put16( sep + 23, 720 );
-        put16( sep + 27, 1080 );
-        put16( sep + 29, 10440 );
+        put_le16( sep + 23, 720 );
+        put_le16( sep + 27, 1080 );
+        put_le16( sep + 29, 10440 );
         sep_len = 102;
     } else {
         sep_len = 22;

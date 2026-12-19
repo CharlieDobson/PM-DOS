@@ -35,6 +35,8 @@ void     out_put( OUT *out, const void *data, unsigned int len );
 void     out_byte( OUT *out, int value );
 void     out_le16( OUT *out, uint32_t value );
 void     out_le32( OUT *out, uint32_t value );
+void     put_le16( uint8_t *at, uint32_t value );   /* the same two bytes, at "at" */
+void     put_le32( uint8_t *at, uint32_t value );
 void     out_fill( OUT *out, int value, unsigned int count );
 void     out_str( OUT *out, const char *text );
 void  __cdecl out_fmt( OUT *out, const char *fmt, ... );    /* sfmt's: 512 bytes at most */
@@ -63,11 +65,32 @@ unsigned int out_plain( OUT *out, const uint16_t *text, unsigned int len, const 
 #define LE32( ptr )     (LE16( ptr ) | (LE16( (const uint8_t *)(ptr) + 2 ) << 16))
 #define BE16( ptr )     (((uint32_t)((const uint8_t *)(ptr))[0] << 8) | (uint32_t)((const uint8_t *)(ptr))[1])
 #define BE32( ptr )     ((BE16( ptr ) << 16) | BE16( (const uint8_t *)(ptr) + 2 ))
+#define LES16( ptr )    le16_signed( (const uint8_t *)(ptr) )
+int      le16_signed( const uint8_t *at );                /* LE16, read as signed */
 
 /* 1 if "count" bytes at "pos" are inside "len" bytes: written so that
    no sum can wrap */
 #define IN_RANGE( pos, count, len ) \
     ((uint32_t)(pos) <= (uint32_t)(len) && (uint32_t)(count) <= (uint32_t)(len) - (uint32_t)(pos))
+
+/* a number from a file kept within what it can sensibly be */
+int      clamp_int( int value, int low, int high );
+
+/* what a JPEG file's markers say, up to its frame header */
+typedef struct {
+    uint32_t width, height;
+    uint32_t dpi_x, dpi_y;      /* JFIF's density, to the inch; 0 when it does not say */
+    int      comps;             /* components: 1 gray, 3 color, 4 inks */
+    int      bits;              /* bits a sample */
+    int      adobe;             /* Adobe's marker came first: four components are inks, upside down */
+} JPEGINFO;
+
+/* The frame header's marker - C0h to CFh, but not C4h, C8h or CCh:
+   baseline C0h, progressive C2h... - with "info" filled in from it and
+   from the markers before it.  0 when the file is not a JPEG, is cut
+   short or damaged before its frame, or comes to its picture first.
+   Which frames are any good is the caller's to say. */
+int      jpeg_frame( const uint8_t *data, uint32_t len, JPEGINFO *info );
 
 /* ------------------------------------------------------------------ */
 /* code pages and UTF-8 (CP.C)                                         */

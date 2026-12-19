@@ -89,7 +89,7 @@ static void look_at( EDITOR *ed, WPOS pos, CHP *chp )
     } else if ( para->len > 0 ) {
         *chp = *wd_chp_get( doc, para->attr[0] );
     } else {
-        *chp = doc->style[para->pap.style < doc->nstyle ? para->pap.style : 0].chp;
+        *chp = wd_style_get( doc, para->pap.style )->chp;
     }
 }
 

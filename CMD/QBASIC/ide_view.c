@@ -335,9 +335,14 @@ static void draw_title( VIEW *view, int is_active )
     }
 }
 
+/* THE ROW IS MADE IN MEMORY FIRST and written in one call: a fill of the
+   whole row and then a call for every character wrote each cell twice,
+   a function call apiece, at every key (EDIT's draw_line does the same) */
 static void draw_line( VIEW *view, int row, unsigned int line, POS *from, POS *to, int has_sel )
 {
     unsigned int col = 0, index = 0, sel_end;
+    char chars[TEXT_COLS];
+    uint8_t attrs[TEXT_COLS];
     LINE *text;
     uint8_t attr, base = pal.text;
     int ch, width, tab, screen, cur_col = -1, cur_len = 0;
@@ -353,8 +358,10 @@ static void draw_line( VIEW *view, int row, unsigned int line, POS *from, POS *t
     } else {
         text = NULL;
     }
-    scr_fill( row, 1, TEXT_COLS, ' ', base );
+    mem_set( chars, ' ', TEXT_COLS );
+    mem_set( attrs, base, TEXT_COLS );
     if ( text == NULL ) {
+        scr_putattr( row, 1, chars, attrs, TEXT_COLS );
         return;
     }
     while ( index < text->len && col < view->left + TEXT_COLS ) {
@@ -371,7 +378,8 @@ static void draw_line( VIEW *view, int row, unsigned int line, POS *from, POS *t
             if ( col >= view->left ) {
                 screen = (int)(col - view->left);
                 if ( screen < TEXT_COLS ) {
-                    scr_ch( row, 1 + screen, tab ? ' ' : ch, attr );
+                    chars[screen] = (char)(tab ? ' ' : ch);
+                    attrs[screen] = attr;
                 }
             }
             col++;
@@ -384,17 +392,17 @@ static void draw_line( VIEW *view, int row, unsigned int line, POS *from, POS *t
         unsigned int to_col = doc_col_of( view->doc, text, (unsigned int)cur_col + (unsigned int)cur_len ) + 1;
         for ( col = from_col; col < to_col; col++ ) {
             if ( col >= view->left && col < view->left + TEXT_COLS ) {
-                scr_recolor( row, 1 + (int)(col - view->left), 1,
-                             base == pal.bkpt ? pal.bkpt_current : pal.current );
+                attrs[col - view->left] = base == pal.bkpt ? pal.bkpt_current : pal.current;
             }
         }
     }
     if ( has_sel && line >= from->line && line < to->line && (line > from->line || from->col <= text->len) ) {
         sel_end = doc_col_of( view->doc, text, text->len );
         if ( sel_end >= view->left && sel_end < view->left + TEXT_COLS ) {
-            scr_recolor( row, 1 + (int)(sel_end - view->left), 1, pal.select );
+            attrs[sel_end - view->left] = pal.select;
         }
     }
+    scr_putattr( row, 1, chars, attrs, TEXT_COLS );
 }
 
 /* the vertical box as a row of its track (0 is the first below the

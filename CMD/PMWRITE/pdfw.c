@@ -297,7 +297,7 @@ static void put_box( PDFW *pw, int x, int y, int width, int height )
 
 static int font_index( PDFW *pw, const CHP *chp, TFACE **face_out )
 {
-    TFACE *face = tf_face( &pw->doc->font[chp->font < pw->doc->nfont ? chp->font : 0], chp->flags );
+    TFACE *face = tf_face( wd_font_get( pw->doc, chp->font ), chp->flags );
     int base = tf_base( face );
 
     *face_out = face;
@@ -796,40 +796,6 @@ static void write_xfonts( PDFW *pw )
 }
 
 /* a JPEG file's size and colors: 0 if it is not one this can use */
-static int jpeg_info( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height, uint32_t *comps )
-{
-    uint32_t pos = 2, seg;
-
-    if ( len < 4 || data[0] != 0xFF || data[1] != 0xD8 ) {
-        return 0;
-    }
-    while ( IN_RANGE( pos, 4, len ) ) {
-        if ( data[pos] != 0xFF ) {
-            return 0;
-        }
-        if ( data[pos + 1] == 0xFF ) {
-            pos++;
-            continue;
-        }
-        seg = BE16( data + pos + 2 );
-        if ( data[pos + 1] >= 0xC0 && data[pos + 1] <= 0xC2 ) {
-            if ( seg < 8 || !IN_RANGE( pos, 10, len ) ) {
-                return 0;
-            }
-            *height = BE16( data + pos + 5 );
-            *width = BE16( data + pos + 7 );
-            *comps = data[pos + 9];
-            return *width && *height && (*comps == 1 || *comps == 3 || *comps == 4);
-        }
-        if ( data[pos + 1] == 0xD9 || data[pos + 1] == 0xDA || seg < 2 || !IN_RANGE( pos + 2, seg, len ) ) {
-            return 0;
-        }
-        pos += 2 + seg;
-    }
-    return 0;
-}
-
-/* a picture: its object written the first time it is met */
 /* a picture's object, written the first time the picture is met: a JPEG
    file goes in as it is, anything else IMG.C can decode as its pixels.
    0 if it is a kind that cannot be had either way. */
@@ -838,22 +804,28 @@ static uint32_t image_object( PDFW *pw, int which )
     const WOBJ *obj = &pw->doc->obj[which];
     char dict[120];
     uint8_t *pixels, hold;
-    uint32_t pix_w, pix_h, comps, num;
+    uint32_t pix_w, pix_h, num;
     unsigned int index;
+    JPEGINFO jpeg;
+    int frame;
 
     if ( pw->image[which] != 0 ) {
         return pw->image[which];
     }
-    if ( obj->fmt == IMG_JPEG && jpeg_info( obj->data, obj->len, &pix_w, &pix_h, &comps ) ) {
+    /* a JPEG whose frame a PDF reader takes - baseline, extended or
+       progressive - goes in as it is */
+    frame = obj->fmt == IMG_JPEG ? jpeg_frame( obj->data, obj->len, &jpeg ) : 0;
+    if ( frame >= 0xC0 && frame <= 0xC2 && jpeg.width != 0 && jpeg.height != 0 &&
+         (jpeg.comps == 1 || jpeg.comps == 3 || jpeg.comps == 4) ) {
         num = obj_new( pw );
         if ( num == 0 ) {
             return 0;
         }
         obj_begin( pw, num );
         out_fmt( pw->out, "<< /Type /XObject /Subtype /Image /Width %u /Height %u /BitsPerComponent 8 "
-                 "/ColorSpace /%s%s /Filter /DCTDecode /Length %u >>\nstream\n", pix_w, pix_h,
-                 comps == 1 ? "DeviceGray" : comps == 3 ? "DeviceRGB" : "DeviceCMYK",
-                 comps == 4 ? " /Decode [1 0 1 0 1 0 1 0]" : "", obj->len );
+                 "/ColorSpace /%s%s /Filter /DCTDecode /Length %u >>\nstream\n", jpeg.width, jpeg.height,
+                 jpeg.comps == 1 ? "DeviceGray" : jpeg.comps == 3 ? "DeviceRGB" : "DeviceCMYK",
+                 jpeg.comps == 4 ? " /Decode [1 0 1 0 1 0 1 0]" : "", obj->len );
         out_put( pw->out, obj->data, obj->len );
         out_str( pw->out, "\nendstream\nendobj\n" );
         pw->image[which] = num;
@@ -1198,7 +1170,7 @@ static void write_body( PDFW *pw )
             if ( first_line >= lines ) {
                 continue;
             }
-            kind = doc->style[para->pap.style < doc->nstyle ? para->pap.style : 0].kind;
+            kind = wd_style_get( doc, para->pap.style )->kind;
             if ( first_line == 0 && kind >= STY_HEADING1 && kind <= STY_HEADING6 && para->len &&
                  lay_line( lay, pi, 0, &info ) ) {
                 mark_add( pw, pi, info.y + shift );

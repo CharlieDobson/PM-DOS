@@ -173,7 +173,7 @@ static void run_metrics( LAY *lay, const CHP *chp, RUNM *rm )
         rm->upper = (uint8_t)((chp->flags & (CF_ALLCAPS | CF_SMALLCAPS)) != 0);
         return;
     }
-    rm->face = tf_face( &lay->doc->font[chp->font < lay->doc->nfont ? chp->font : 0], chp->flags );
+    rm->face = tf_face( wd_font_get( lay->doc, chp->font ), chp->flags );
     rm->size = (int)chp->size * 10;
     if ( chp->flags & (CF_SUPER | CF_SUB) ) {
         rm->rise = (chp->flags & CF_SUPER) ? rm->size / 3 : -(rm->size / 6);
@@ -317,7 +317,7 @@ static uint16_t para_chp( LAY *lay, const WPARA *para )
     if ( para->len ) {
         return para->attr[0];
     }
-    return wd_chp( lay->doc, &lay->doc->style[para->pap.style < lay->doc->nstyle ? para->pap.style : 0].chp );
+    return wd_chp( lay->doc, &wd_style_get( lay->doc, para->pap.style )->chp );
 }
 
 /* ------------------------------------------------------------------ */

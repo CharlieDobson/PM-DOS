@@ -61,13 +61,31 @@ static uint32_t sample( const uint8_t *raw, uint32_t index, int bpc )
     return ((uint32_t)raw[index * 2] << 8) | raw[index * 2 + 1];
 }
 
+/* Each ink takes its share of the light that the black leaves.  For a
+   byte, 255 - x is 255 ^ x: "flip" is 255 for the usual inks and 0 for
+   inverted ones. */
+void cmyk_to_bgr( const uint8_t *cmyk, uint8_t *bgr, uint32_t count, int inverted )
+{
+    int flip = inverted ? 0 : 255, keep, ink;
+
+    for ( ; count > 0; count--, cmyk += 4, bgr += 3 ) {
+        keep = flip ^ cmyk[3];
+        ink = (flip ^ cmyk[0]) * keep;
+        bgr[2] = (uint8_t)DIV255( ink );
+        ink = (flip ^ cmyk[1]) * keep;
+        bgr[1] = (uint8_t)DIV255( ink );
+        ink = (flip ^ cmyk[2]) * keep;
+        bgr[0] = (uint8_t)DIV255( ink );
+    }
+}
+
 static void decode_row( SCALER *sc )
 {
     const uint8_t *raw = sc->raw;
     uint8_t *pix = sc->pix;
     fx comps[MAX_COMPS];
     uint32_t rgb, val, step, peak = sc->bpc == 16 ? 65535UL : (1UL << sc->bpc) - 1;
-    int col, comp, keep, ink, hit, width = sc->width;
+    int col, comp, hit, width = sc->width;
 
     if ( sc->kind == K_STENCIL ) {
         hit = sc->invert ? 1 : 0;
@@ -115,15 +133,7 @@ static void decode_row( SCALER *sc )
         return;
     }
     if ( sc->bpc == 8 && !sc->has_key && sc->ncomp == 4 && sc->cs->kind == CS_CMYK ) {
-        for ( col = 0; col < width; col++, pix += 3, raw += 4 ) {
-            keep = sc->invert ? raw[3] : 255 - raw[3];
-            ink = (sc->invert ? raw[0] : 255 - raw[0]) * keep;
-            pix[2] = (uint8_t)DIV255( ink );
-            ink = (sc->invert ? raw[1] : 255 - raw[1]) * keep;
-            pix[1] = (uint8_t)DIV255( ink );
-            ink = (sc->invert ? raw[2] : 255 - raw[2]) * keep;
-            pix[0] = (uint8_t)DIV255( ink );
-        }
+        cmyk_to_bgr( raw, pix, (uint32_t)width, sc->invert );
         return;
     }
     /* any space, any depth: each sample through its decode, each pixel
@@ -322,11 +332,6 @@ static int scaler_next( SCALER *sc, int wanted )
 /* ------------------------------------------------------------------ */
 /* an image                                                            */
 /* ------------------------------------------------------------------ */
-
-static fx fx_abs( fx val )
-{
-    return val < 0 ? -val : val;
-}
 
 /* a patch of grey where an image is that cannot be drawn */
 static void placeholder( IMGREQ *req )

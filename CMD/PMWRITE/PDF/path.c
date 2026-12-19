@@ -108,11 +108,6 @@ void path_line( PATH *path, fx px, fx py )
     path->cur_y = py;
 }
 
-static fx fx_abs( fx val )
-{
-    return val < 0 ? -val : val;
-}
-
 #define CURVE_ROOM      0x40000000L     /* 2^30 */
 #define CURVE_REACH     0x04000000L     /* 2^26, 1,024 pixels */
 

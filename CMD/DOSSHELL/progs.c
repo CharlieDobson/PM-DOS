@@ -37,13 +37,18 @@ typedef struct {
     char program[80];
 } ASSOC;
 
+#define ITEM_STEP       16      /* items[] starts with room for this many, and grows */
+
 PITEM *items;
 int    nitems;                  /* slots in use or once used */
 int    prog_group;
 int    prog_cur, prog_top;
 
-static uint8_t used[MAX_ITEMS + 1];   /* one past the end: a scratch item, for */
-static int     order[MAX_ITEMS + 1];  /* reading a file with too many */
+static unsigned int items_cap;  /* the slots items[] has room for */
+static PITEM   scratch;         /* what a file with too many entries has past */
+                                /* MAX_ITEMS is read into, and dropped */
+static uint8_t used[MAX_ITEMS + 1];
+static int     order[MAX_ITEMS + 1];
 static ASSOC   assoc[MAX_ASSOC];
 static int     nassoc;
 
@@ -69,14 +74,30 @@ static int kids( int group, int *out )
     return count;
 }
 
+/* an item read from the file: the scratch one past MAX_ITEMS */
+static PITEM *item_read( int index )
+{
+    return index < MAX_ITEMS ? &items[index] : &scratch;
+}
+
+/* a free slot, cleared: -1 when there are MAX_ITEMS, or no memory for
+   more.  items[] can move: no PITEM * is to be held across this. */
 static int item_new( int parent, int is_group )
 {
     int index, list[MAX_ITEMS], count;
+    PITEM *bigger;
 
     for ( index = 1; index < MAX_ITEMS && index < nitems && used[index]; index++ ) {
     }
     if ( index >= MAX_ITEMS ) {
         return -1;
+    }
+    if ( (unsigned int)index >= items_cap ) {
+        bigger = (PITEM *)vec_grow( items, (unsigned int)nitems, &items_cap, sizeof( PITEM ), ITEM_STEP );
+        if ( bigger == NULL ) {
+            return -1;
+        }
+        items = bigger;
     }
     if ( index >= nitems ) {
         nitems = index + 1;
@@ -187,10 +208,7 @@ static void after_run( void )
 {
     scr_resume();
     drives_kinds();
-    wins_reread( wins[0].drive );
-    if ( nwins > 1 && wins[1].drive != wins[0].drive ) {
-        wins_reread( wins[1].drive );
-    }
+    wins_reread_shown();
 }
 
 int run_command( const char *cmds, const char *dir, int pause )
@@ -268,7 +286,7 @@ void run_prompt( void )
     after_run();
 }
 
-static int is_program( const char *name )
+int is_program( const char *name )
 {
     const char *ext = path_ext( name );
 
@@ -455,7 +473,6 @@ static void edit_prompts( PITEM *item )
         }
         str_cpy( info, "The box the shell asks with where the commands say " );
         str_catn( info, mark, sizeof( info ) );
-        mem_set( &dlg, 0, sizeof( dlg ) );
         ctl_text( &ctl[0], 2, 3, 0, info );
         row_of( &ctl[1], &ctl[2], 4, "Window &Title", prompt->title, sizeof( prompt->title ), 30 );
         row_of( &ctl[3], &ctl[4], 5, "Program &Information", prompt->info, sizeof( prompt->info ), 30 );
@@ -464,11 +481,7 @@ static void edit_prompts( PITEM *item )
         ctl_button( &ctl[9], 9, 12, "OK", ID_OK, 1 );
         ctl_button( &ctl[10], 9, 25, "Cancel", ID_CANCEL, 0 );
         ctl_button( &ctl[11], 9, 42, "&Help", ID_HELP, 0 );
-        dlg.title = "Program Item Properties";
-        dlg.rows = 11;
-        dlg.cols = 62;
-        dlg.ctl = ctl;
-        dlg.nctl = 12;
+        dlg_start( &dlg, ctl, 12, "Program Item Properties", 11, 62 );
         dlg.focus = 2;
         dlg.help = HELP_PROGRAMS;
         if ( dlg_run( &dlg ) != ID_OK ) {
@@ -485,7 +498,6 @@ static int edit_item( PITEM *item, int is_new )
     DLG dlg;
     int count = 0, row = 2;
 
-    mem_set( &dlg, 0, sizeof( dlg ) );
     row_of( &ctl[count], &ctl[count + 1], row++,
             work.is_group ? "&Title" : "Program &Title", work.title, sizeof( work.title ), 30 );
     count += 2;
@@ -509,12 +521,9 @@ static int edit_item( PITEM *item, int is_new )
     ctl_button( &ctl[count++], row, 12, "OK", ID_OK, 1 );
     ctl_button( &ctl[count++], row, 25, "Cancel", ID_CANCEL, 0 );
     ctl_button( &ctl[count++], row, 42, "&Help", ID_HELP, 0 );
-    dlg.title = work.is_group ? (is_new ? "Add Group" : "Group Properties")
-                              : (is_new ? "Add Program" : "Program Item Properties");
-    dlg.rows = row + 2;
-    dlg.cols = 62;
-    dlg.ctl = ctl;
-    dlg.nctl = count;
+    dlg_start( &dlg, ctl, count, work.is_group ? (is_new ? "Add Group" : "Group Properties")
+                                               : (is_new ? "Add Program" : "Program Item Properties"),
+               row + 2, 62 );
     dlg.focus = 1;
     dlg.help = HELP_PROGRAMS;
     for ( ;; ) {
@@ -541,17 +550,12 @@ void prog_new( void )
     int kind = 0, item;
     PITEM fresh;
 
-    mem_set( &dlg, 0, sizeof( dlg ) );
     ctl_radio( &ctl[0], 2, 4, "Program &Group", &kind, 1 );
     ctl_radio( &ctl[1], 3, 4, "Program &Item", &kind, 0 );
     ctl_button( &ctl[2], 5, 3, "OK", ID_OK, 1 );
     ctl_button( &ctl[3], 5, 12, "Cancel", ID_CANCEL, 0 );
     ctl_button( &ctl[4], 5, 25, "&Help", ID_HELP, 0 );
-    dlg.title = "New Program Object";
-    dlg.rows = 7;
-    dlg.cols = 36;
-    dlg.ctl = ctl;
-    dlg.nctl = 5;
+    dlg_start( &dlg, ctl, 5, "New Program Object", 7, 36 );
     dlg.focus = 1;
     dlg.help = HELP_PROGRAMS;
     if ( dlg_run( &dlg ) != ID_OK ) {
@@ -635,7 +639,6 @@ void prog_copy( void )
             group_list[ngroups++] = index;
         }
     }
-    mem_set( &dlg, 0, sizeof( dlg ) );
     mem_set( ctl, 0, sizeof( ctl ) );
     ctl[0].type = CT_LIST;
     ctl[0].row = 2;
@@ -648,11 +651,7 @@ void prog_copy( void )
     ctl_button( &ctl[1], 11, 4, "OK", ID_OK, 1 );
     ctl_button( &ctl[2], 11, 13, "Cancel", ID_CANCEL, 0 );
     ctl_button( &ctl[3], 11, 26, "&Help", ID_HELP, 0 );
-    dlg.title = "Copy Program";
-    dlg.rows = 13;
-    dlg.cols = 40;
-    dlg.ctl = ctl;
-    dlg.nctl = 4;
+    dlg_start( &dlg, ctl, 4, "Copy Program", 13, 40 );
     dlg.help = HELP_PROGRAMS;
     dlg.activate = copy_activate;
     if ( dlg_run( &dlg ) != ID_OK ) {
@@ -764,6 +763,43 @@ const char *assoc_prog_at( int index )
 
 static char        *ini_buf;
 static unsigned int ini_len, ini_pos;
+
+/* 1 when the text at "at" is "word" (in capitals here) as a key: blanks
+   and "=" after it, before "end" */
+static int ini_key_is( const char *at, const char *end, const char *word )
+{
+    for ( ; *word; at++, word++ ) {
+        if ( at >= end || ch_upper( *at ) != *word ) {
+            return 0;
+        }
+    }
+    while ( at < end && (*at == ' ' || *at == '\t') ) {
+        at++;
+    }
+    return at < end && *at == '=';
+}
+
+/* The lines of the file that start an entry ("program =", "group ="):
+   items[] is made that big once, rather than grown ITEM_STEP slots at a
+   time while the file is read - each copy left the smaller block behind
+   as a hole, and a list of 170 entries held 330K more than the 200K
+   all MAX_ITEMS slots take.  More than are kept is no matter. */
+static unsigned int ini_count_items( void )
+{
+    const char *line = ini_buf, *end = ini_buf + ini_len, *at;
+    unsigned int count = 0;
+
+    while ( line < end ) {
+        for ( at = line; at < end && (*at == ' ' || *at == '\t'); at++ ) {
+        }
+        if ( ini_key_is( at, end, "PROGRAM" ) || ini_key_is( at, end, "GROUP" ) ) {
+            count++;
+        }
+        while ( line < end && *line++ != '\n' ) {
+        }
+    }
+    return count;
+}
 
 /* The next line that says something: a key and its value, with "[" for
    a section (its name the value), "{" and "}" for themselves.  0 at
@@ -893,7 +929,7 @@ static int group_depth;
 static void parse_program( int item )
 {
     char *key, *value;
-    PITEM *prog = &items[item];
+    PITEM *prog = item_read( item );
 
     while ( ini_next( &key, &value ) && key[0] != '}' ) {
         if ( str_icmp( key, "title" ) == 0 ) {
@@ -922,11 +958,11 @@ static void parse_group( int group )
 
     while ( ini_next( &key, &value ) && key[0] != '}' ) {
         if ( str_icmp( key, "title" ) == 0 ) {
-            str_cpyn( items[group].title, value, sizeof( items[group].title ) );
+            str_cpyn( item_read( group )->title, value, sizeof( scratch.title ) );
         } else if ( str_icmp( key, "help" ) == 0 ) {
-            str_cpyn( items[group].help, value, sizeof( items[group].help ) );
+            str_cpyn( item_read( group )->help, value, sizeof( scratch.help ) );
         } else if ( str_icmp( key, "password" ) == 0 ) {
-            str_cpyn( items[group].password, value, sizeof( items[group].password ) );
+            str_cpyn( item_read( group )->password, value, sizeof( scratch.password ) );
         } else if ( str_icmp( key, "program" ) == 0 || str_icmp( key, "group" ) == 0 ) {
             if ( ch_upper( key[0] ) == 'G' && group_depth >= GROUP_DEPTH_MAX ) {
                 if ( ini_open( value ) ) {
@@ -934,7 +970,8 @@ static void parse_group( int group )
                 }
                 continue;
             }
-            item = item_new( group, ch_upper( key[0] ) == 'G' );
+            /* a group read into the scratch item has its entries read there too */
+            item = group < MAX_ITEMS ? item_new( group, ch_upper( key[0] ) == 'G' ) : -1;
             ini_open( value );
             if ( item < 0 ) {
                 item = MAX_ITEMS;               /* full: read into the scratch item */
@@ -950,10 +987,12 @@ static void parse_group( int group )
     }
 }
 
+/* [savestate]'s words for opt.view and opt.sort_key */
+static const char *const views[] = { "single", "dual", "all", "program/file", "program" };
+static const char *const sorts[] = { "name", "extension", "date", "size", "diskorder" };
+
 static void parse_state( const char *key, const char *value )
 {
-    static const char *const views[] = { "single", "dual", "all", "program/file", "program" };
-    static const char *const sorts[] = { "name", "extension", "date", "size", "diskorder" };
     int index;
 
     if ( str_icmp( key, "display" ) == 0 ) {
@@ -1031,6 +1070,7 @@ static void default_items( void )
     int index, item, utils;
     PITEM *prog;
 
+    /* ten items: the first ITEM_STEP slots hold them all */
     utils = item_new( 0, 1 );
     str_cpy( items[utils].title, "Disk Utilities" );
     str_cpy( items[utils].help, "Programs that work on whole disks." );
@@ -1097,11 +1137,13 @@ void ini_load( void )
 {
     char path[PATH_MAX], tmp[PATH_MAX], *key, *value;
     uint32_t handle, size = 0;
-    unsigned int done = 0;
+    unsigned int done = 0, want;
     int section = 0, have_groups = 0, rc = ERR_NOFILE;
+    PITEM *bigger;
 
-    items = (PITEM *)xalloc( (unsigned int)(MAX_ITEMS + 1) * sizeof( PITEM ) );
-    mem_set( items, 0, (unsigned int)(MAX_ITEMS + 1) * sizeof( PITEM ) );
+    items = (PITEM *)xalloc( ITEM_STEP * sizeof( PITEM ) );
+    items_cap = ITEM_STEP;
+    mem_set( &items[0], 0, sizeof( PITEM ) );
     nitems = 1;
     used[0] = 1;
     items[0].is_group = 1;
@@ -1129,6 +1171,20 @@ void ini_load( void )
     sys_crit_seen();
     ini_len = done;
     ini_pos = 0;
+    if ( ini_buf ) {
+        want = ini_count_items() + 1;               /* and Main */
+        if ( want > MAX_ITEMS ) {
+            want = MAX_ITEMS;
+        }
+        if ( want > items_cap ) {
+            /* vec_grow adds at least want - items_cap slots */
+            bigger = (PITEM *)vec_grow( items, (unsigned int)nitems, &items_cap, sizeof( PITEM ),
+                                        want - items_cap );
+            if ( bigger != NULL ) {
+                items = bigger;
+            }
+        }
+    }
     while ( ini_buf && ini_next( &key, &value ) ) {
         if ( key[0] == '[' ) {
             section = str_icmp( value, "savestate" ) == 0 ? 1
@@ -1263,8 +1319,6 @@ static void write_item( int item, int indent )
 
 void ini_save( void )
 {
-    static const char *const views[] = { "single", "dual", "all", "program/file", "program" };
-    static const char *const sorts[] = { "name", "extension", "date", "size", "diskorder" };
     char path[PATH_MAX], tmp[PATH_MAX];
     int index, rc;
 

@@ -338,11 +338,7 @@ void help_show( int topic_no )
             scr_cursor( 0, 0, CUR_HIDE );
             scr_flush();
             key = key_get();
-            if ( key == K_EOF ) {
-                app_abandon();
-            }
-            if ( key == K_DUMP ) {
-                scr_dump();
+            if ( key_service( key ) ) {
                 continue;
             }
             if ( key == K_ESC ) {

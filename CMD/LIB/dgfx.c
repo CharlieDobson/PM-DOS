@@ -22,11 +22,11 @@
  *   THE VGA'S PLANES, 16 COLORS (BIOS mode 12h, 640x480, and 6Ah,
  *   800x600, on the cards that have it): four bit planes behind one
  *   64K window.  The changed lines are turned into planes in memory
- *   first and then written a plane at a time, so a whole screen costs
- *   four writes to the sequencer's map mask and not one for every
- *   byte - which matters here, because a port write from ring 3 is a
- *   fault the kernel has to answer.  The DAC is left as the BIOS set
- *   it.
+ *   first, BAND_LINES of them at a time, and then written a plane at a
+ *   time, so a band costs four writes to the sequencer's map mask and
+ *   not one for every byte - which matters here, because a port write
+ *   from ring 3 is a fault the kernel has to answer.  The DAC is left
+ *   as the BIOS set it.
  *
  * A VBE mode needs VBE 2.0, because a banked mode would want a trip to
  * the BIOS for every 64K drawn - the kernel will not set one.  MODES
@@ -67,6 +67,7 @@
 #define SEQ_INDEX       0x3C4
 #define SEQ_DATA        0x3C5
 #define SEQ_MAPMASK     2
+#define BAND_LINES      32      /* the lines "planes" holds */
 
 #define NO_MODE         0xFFFFFFFFUL
 
@@ -96,7 +97,7 @@ static int      grows, gcols;        /* ...in cells */
 static int      lbytes;              /* a planar line's bytes */
 
 static uint8_t  *pic;           /* the picture */
-static uint8_t  *planes;        /* changed lines as four planes */
+static uint8_t  *planes;        /* up to BAND_LINES changed lines as four planes */
 static uint8_t  *linebuf;       /* a line with the pointer on it */
 static uint8_t  *hibuf;         /* a line as the screen's pixels */
 static uint16_t *dirty_lo, *dirty_hi;   /* a line's changed pixels: lo > hi for none */
@@ -702,7 +703,7 @@ int gfx_enter( const DISPMODE *mode )
     dirty_lo = (uint16_t *)try_alloc( (unsigned int)mode->height * sizeof( uint16_t ) );
     dirty_hi = (uint16_t *)try_alloc( (unsigned int)mode->height * sizeof( uint16_t ) );
     if ( planar ) {
-        planes = (uint8_t *)try_alloc( size / 2 );
+        planes = (uint8_t *)try_alloc( (unsigned int)mode->width / 8 * 4 * BAND_LINES );
     } else if ( px_bytes > 1 ) {
         hibuf = (uint8_t *)try_alloc( (unsigned int)mode->width * 4 );
     }
@@ -1370,38 +1371,41 @@ static const uint8_t *compose( int line, int lo, int hi )
 /* ------------------------------------------------------------------ */
 
 /* Lines "first" to "last", every one of them changed, on a planar
-   screen: bytes "blo" to "bhi" of each line are made into four planes
-   in memory, and then each plane is written with the sequencer letting
-   only that plane take the write. */
+   screen, BAND_LINES at a time: bytes "blo" to "bhi" of each line are
+   made into four planes in memory, and then each plane is written with
+   the sequencer letting only that plane take the write. */
 static void flush_band( int first, int last, int blo, int bhi )
 {
-    unsigned int psize = (unsigned int)lbytes * gh;
+    unsigned int psize = (unsigned int)lbytes * BAND_LINES;
     const uint8_t *src;
     uint8_t *out;
     uint32_t acc;
-    int line, byte, plane;
+    int top, end, line, byte, plane;
 
-    for ( line = first; line <= last; line++ ) {
-        src = compose( line, blo * 8, bhi * 8 + 7 ) + blo * 8;
-        out = planes + (unsigned int)line * lbytes + blo;
-        for ( byte = blo; byte <= bhi; byte++, src += 8, out++ ) {
-            acc = c2p_tab[src[0] & 15] | (c2p_tab[src[1] & 15] >> 1)
-                  | (c2p_tab[src[2] & 15] >> 2) | (c2p_tab[src[3] & 15] >> 3)
-                  | (c2p_tab[src[4] & 15] >> 4) | (c2p_tab[src[5] & 15] >> 5)
-                  | (c2p_tab[src[6] & 15] >> 6) | (c2p_tab[src[7] & 15] >> 7);
-            out[0] = (uint8_t)acc;
-            out[psize] = (uint8_t)(acc >> 8);
-            out[2 * psize] = (uint8_t)(acc >> 16);
-            out[3 * psize] = (uint8_t)(acc >> 24);
+    for ( top = first; top <= last; top = end + 1 ) {
+        end = last - top < BAND_LINES ? last : top + BAND_LINES - 1;
+        for ( line = top; line <= end; line++ ) {
+            src = compose( line, blo * 8, bhi * 8 + 7 ) + blo * 8;
+            out = planes + (unsigned int)(line - top) * lbytes + blo;
+            for ( byte = blo; byte <= bhi; byte++, src += 8, out++ ) {
+                acc = c2p_tab[src[0] & 15] | (c2p_tab[src[1] & 15] >> 1)
+                      | (c2p_tab[src[2] & 15] >> 2) | (c2p_tab[src[3] & 15] >> 3)
+                      | (c2p_tab[src[4] & 15] >> 4) | (c2p_tab[src[5] & 15] >> 5)
+                      | (c2p_tab[src[6] & 15] >> 6) | (c2p_tab[src[7] & 15] >> 7);
+                out[0] = (uint8_t)acc;
+                out[psize] = (uint8_t)(acc >> 8);
+                out[2 * psize] = (uint8_t)(acc >> 16);
+                out[3 * psize] = (uint8_t)(acc >> 24);
+            }
         }
-    }
-    for ( plane = 0; plane < 4; plane++ ) {
-        port_out( SEQ_INDEX, SEQ_MAPMASK );
-        port_out( SEQ_DATA, 1u << plane );
-        for ( line = first; line <= last; line++ ) {
-            vid_put( vid_sel, (uint32_t)line * lbytes + blo,
-                     planes + (unsigned int)plane * psize + (unsigned int)line * lbytes + blo,
-                     (uint32_t)(bhi - blo + 1) );
+        for ( plane = 0; plane < 4; plane++ ) {
+            port_out( SEQ_INDEX, SEQ_MAPMASK );
+            port_out( SEQ_DATA, 1u << plane );
+            for ( line = top; line <= end; line++ ) {
+                vid_put( vid_sel, (uint32_t)line * lbytes + blo,
+                         planes + (unsigned int)plane * psize + (unsigned int)(line - top) * lbytes + blo,
+                         (uint32_t)(bhi - blo + 1) );
+            }
         }
     }
     port_out( SEQ_INDEX, SEQ_MAPMASK );

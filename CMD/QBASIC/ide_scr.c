@@ -152,6 +152,30 @@ void scr_putn( int row, int col, const char *text, int len, uint8_t attr )
     }
 }
 
+/* a row of text in colors that change along it - a program line with a
+   selection in it, a help line with its links - in one call, where a
+   call a character was the cost of drawing it; clipped as scr_ch clips */
+void scr_putattr( int row, int col, const char *text, const uint8_t *attrs, int len )
+{
+    uint16_t *cell;
+
+    if ( row < 0 || row >= scr_rows ) {
+        return;
+    }
+    if ( col < 0 ) {
+        text -= col;
+        attrs -= col;
+        len += col;
+        col = 0;
+    }
+    if ( len > scr_cols - col ) {
+        len = scr_cols - col;
+    }
+    for ( cell = want + row * scr_cols + col; len > 0; len-- ) {
+        *cell++ = (uint16_t)((*attrs++ << 8) | (uint8_t)*text++);
+    }
+}
+
 void scr_put( int row, int col, const char *text, uint8_t attr )
 {
     scr_putn( row, col, text, (int)str_len( text ), attr );

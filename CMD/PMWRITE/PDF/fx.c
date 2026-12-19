@@ -149,12 +149,11 @@ fx fx_cos( int deg )
 }
 
 /* base^expo for a base of 0 or more: 2^(expo * log2 base).  The
-   logarithm is a bit at a time by squaring; the power of two is a
-   polynomial.  Good to three or four digits, which is a color. */
+   logarithm is fx_log2's; the power of two is a polynomial.  Good to
+   three or four digits, which is a color. */
 fx fx_pow( fx base, fx expo )
 {
-    int32_t whole, frac, mant, prod, result;
-    int bit, top;
+    int32_t whole, frac, prod, result;
 
     if ( expo == FX_ONE ) {
         return base;
@@ -165,19 +164,8 @@ fx fx_pow( fx base, fx expo )
     if ( base <= 0 ) {
         return 0;
     }
-    top = bit_top( (uint32_t)base );
-    whole = top - 16;
-    mant = top > 16 ? base >> (top - 16) : base << (16 - top);     /* 1.0 to 2.0 */
-    frac = 0;
-    for ( bit = 15; bit >= 0; bit-- ) {
-        mant = fx_mul( mant, mant );
-        if ( mant >= 2 * FX_ONE ) {
-            mant >>= 1;
-            frac |= 1L << bit;
-        }
-    }
-    /* log2 = whole + frac/65536; the product in 16.16 */
-    prod = mul_shr( whole * 65536L + frac, expo, 16 );
+    /* the product in 16.16 */
+    prod = mul_shr( fx_log2( base ), expo, 16 );
     whole = prod >> 16;
     frac = prod & 0xFFFF;
     /* 2^frac = 1 + f(0.69315 + f(0.24023 + f(0.05550 + f*0.00962))) */

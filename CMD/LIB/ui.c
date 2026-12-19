@@ -1448,6 +1448,16 @@ static int dlg_mouse( DLG *dlg, int *armed )
     return 0;
 }
 
+void dlg_start( DLG *dlg, CTL *ctl, int nctl, const char *title, int rows, int cols )
+{
+    mem_set( dlg, 0, sizeof( *dlg ) );
+    dlg->title = title;
+    dlg->rows = rows;
+    dlg->cols = cols;
+    dlg->ctl = ctl;
+    dlg->nctl = nctl;
+}
+
 /* an Alt+letter is being answered: a box it opens - Alt still down - has
    its letters lit from the start (UI_HOT_ALT) */
 static int alt_opens;

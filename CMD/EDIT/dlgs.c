@@ -3,79 +3,7 @@
  * Colors, About, and moving the line between two windows.
  */
 #include "edit.h"
-
-/* ------------------------------------------------------------------ */
-/* lists of names                                                      */
-/* ------------------------------------------------------------------ */
-
-typedef struct {
-    char **item;
-    int    count, cap;
-} STRLIST;
-
-static void sl_free( STRLIST *list )
-{
-    int index;
-
-    for ( index = 0; index < list->count; index++ ) {
-        xfree( list->item[index] );
-    }
-    xfree( list->item );
-    list->item = NULL;
-    list->count = list->cap = 0;
-}
-
-static int sl_add( STRLIST *list, const char *text )
-{
-    char **grown, *copy;
-
-    if ( list->count == list->cap ) {
-        int cap = list->cap ? list->cap * 2 : 32;
-        grown = (char **)try_alloc( (unsigned int)cap * sizeof( char * ) );
-        if ( grown == NULL ) {
-            return 0;
-        }
-        if ( list->count ) {
-            mem_cpy( grown, list->item, (unsigned int)list->count * sizeof( char * ) );
-        }
-        xfree( list->item );
-        list->item = grown;
-        list->cap = cap;
-    }
-    copy = (char *)try_alloc( str_len( text ) + 1 );
-    if ( copy == NULL ) {
-        return 0;
-    }
-    str_cpy( copy, text );
-    list->item[list->count++] = copy;
-    return 1;
-}
-
-/* by name, ignoring case; ".." first, drives last */
-static int sl_before( const char *lhs, const char *rhs )
-{
-    int lrank = lhs[0] == '.' ? 0 : lhs[0] == '[' ? 2 : 1;
-    int rrank = rhs[0] == '.' ? 0 : rhs[0] == '[' ? 2 : 1;
-
-    if ( lrank != rrank ) {
-        return lrank < rrank;
-    }
-    return str_icmp( lhs, rhs ) < 0;
-}
-
-static void sl_sort( STRLIST *list )
-{
-    int index, back;
-    char *hold;
-
-    for ( index = 1; index < list->count; index++ ) {
-        hold = list->item[index];
-        for ( back = index; back > 0 && sl_before( hold, list->item[back - 1] ); back-- ) {
-            list->item[back] = list->item[back - 1];
-        }
-        list->item[back] = hold;
-    }
-}
+#include "strlist.h"
 
 /* ------------------------------------------------------------------ */
 /* buttons                                                             */
@@ -109,6 +37,8 @@ typedef struct {
     int     save;                       /* Save As, not Open */
     int     dir_room;                   /* the directory line's width, a blank short of the frame */
 } FDATA;
+
+static FDATA box;                       /* Open's or Save As's: one is open at a time */
 
 /* "X:\DIR" into "max" bytes (at least 4).  0 when the directory does
    not fit */
@@ -193,8 +123,8 @@ static void fill_lists( FDATA *fd )
             sl_add( &fd->dirs, drive );
         }
     }
-    sl_sort( &fd->files );
-    sl_sort( &fd->dirs );
+    sl_sort( &fd->files, sl_edit_order );
+    sl_sort( &fd->dirs, sl_edit_order );
 }
 
 static const char *files_item( DLG *dlg, int index )
@@ -421,21 +351,20 @@ static int file_box_run( DLG *dlg, char *path )
 
 int dlg_open( char *path )
 {
-    static FDATA fd;
     CTL ctl[8];
     DLG dlg;
 
-    mem_set( &fd, 0, sizeof( fd ) );
+    mem_set( &box, 0, sizeof( box ) );
     mem_set( ctl, 0, sizeof( ctl ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
-    str_cpy( fd.pattern, "*.TXT" );
-    str_cpy( fd.name, fd.pattern );
-    fd.files_ctl = 3;
-    fd.dirs_ctl = 4;
+    str_cpy( box.pattern, "*.TXT" );
+    str_cpy( box.name, box.pattern );
+    box.files_ctl = 3;
+    box.dirs_ctl = 4;
     ctl[0].type = CT_LABEL; ctl[0].row = 2; ctl[0].col = 2; ctl[0].text = "File &Name:";
     ctl[1].type = CT_EDIT;  ctl[1].row = 2; ctl[1].col = 14; ctl[1].width = 50;
-    ctl[1].buf = fd.name;   ctl[1].max = PATH_MAX;
-    ctl[2].type = CT_TEXT;  ctl[2].row = 4; ctl[2].col = 2; ctl[2].text = fd.dirtext;
+    ctl[1].buf = box.name;   ctl[1].max = PATH_MAX;
+    ctl[2].type = CT_TEXT;  ctl[2].row = 4; ctl[2].col = 2; ctl[2].text = box.dirtext;
     ctl[3].type = CT_LIST;  ctl[3].row = 5; ctl[3].col = 2; ctl[3].width = 44; ctl[3].height = 11;
     ctl[3].text = "&Files"; ctl[3].item = files_item;
     ctl[4].type = CT_LIST;  ctl[4].row = 5; ctl[4].col = 48; ctl[4].width = 18; ctl[4].height = 11;
@@ -453,7 +382,7 @@ int dlg_open( char *path )
     dlg.nctl = 8;
     dlg.focus = 1;
     dlg.help = HELP_OPEN;
-    dlg.data = &fd;
+    dlg.data = &box;
     dlg.changed = file_changed;
     dlg.activate = file_activate;
     return file_box_run( &dlg, path );
@@ -464,27 +393,26 @@ int dlg_open( char *path )
    typed) beside Directories; OK, Cancel and Help along the bottom */
 int dlg_saveas( DOC *doc, char *path )
 {
-    static FDATA fd;
     CTL ctl[10];
     DLG dlg;
     const char *last;
 
-    mem_set( &fd, 0, sizeof( fd ) );
+    mem_set( &box, 0, sizeof( box ) );
     mem_set( ctl, 0, sizeof( ctl ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
     if ( doc->path[0] ) {
         last = str_rchr( doc->path, '\\' );
-        str_cpyn( fd.name, last ? last + 1 : doc->path, sizeof( fd.name ) );
+        str_cpyn( box.name, last ? last + 1 : doc->path, sizeof( box.name ) );
     }
-    str_cpy( fd.keep, fd.name );
-    str_cpy( fd.pattern, "*.*" );
-    fd.save = 1;
-    fd.files_ctl = 4;
-    fd.dirs_ctl = 6;
+    str_cpy( box.keep, box.name );
+    str_cpy( box.pattern, "*.*" );
+    box.save = 1;
+    box.files_ctl = 4;
+    box.dirs_ctl = 6;
     ctl[0].type = CT_LABEL; ctl[0].row = 2; ctl[0].col = 2; ctl[0].text = "File &Name:";
     ctl[1].type = CT_EDIT;  ctl[1].row = 2; ctl[1].col = 14; ctl[1].width = 32;
-    ctl[1].buf = fd.name;   ctl[1].max = PATH_MAX;
-    ctl[2].type = CT_TEXT;  ctl[2].row = 4; ctl[2].col = 2; ctl[2].text = fd.dirtext;
+    ctl[1].buf = box.name;   ctl[1].max = PATH_MAX;
+    ctl[2].type = CT_TEXT;  ctl[2].row = 4; ctl[2].col = 2; ctl[2].text = box.dirtext;
     ctl[3].type = CT_LABEL; ctl[3].row = 6; ctl[3].col = 3; ctl[3].text = "Existing &Files:";
     ctl[4].type = CT_LIST;  ctl[4].row = 7; ctl[4].col = 2; ctl[4].width = 23; ctl[4].height = 12;
     ctl[4].item = files_item;
@@ -502,7 +430,7 @@ int dlg_saveas( DOC *doc, char *path )
     dlg.nctl = 10;
     dlg.focus = 1;
     dlg.help = HELP_SAVE;
-    dlg.data = &fd;
+    dlg.data = &box;
     dlg.changed = file_changed;
     dlg.activate = file_activate;
     return file_box_run( &dlg, path );
@@ -1265,11 +1193,7 @@ void dlg_size_window( void )
         scr_cursor( 0, 0, CUR_HIDE );
         scr_flush();
         key = key_get();
-        if ( key == K_EOF ) {
-            app_abandon();
-        }
-        if ( key == K_DUMP ) {
-            scr_dump();
+        if ( key_service( key ) ) {
             continue;
         }
         if ( key == K_UP ) {

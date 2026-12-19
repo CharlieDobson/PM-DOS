@@ -69,7 +69,7 @@ static void dump_chp( WDOC *doc, OUT *out, const CHP *chp )
     };
     int bit;
 
-    out_fmt( out, "[%s %u", doc->font[chp->font < doc->nfont ? chp->font : 0].name,
+    out_fmt( out, "[%s %u", wd_font_get( doc, chp->font )->name,
              (uint32_t)chp->size / 2 );
     if ( chp->size & 1 ) {
         out_str( out, ".5" );

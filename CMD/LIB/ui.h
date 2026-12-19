@@ -98,6 +98,8 @@ typedef struct DLG {
 } DLG;
 
 int   dlg_run( DLG *dlg );
+/* a dialog made ready: everything 0 but these */
+void  dlg_start( DLG *dlg, CTL *ctl, int nctl, const char *title, int rows, int cols );
 void  dlg_draw( DLG *dlg );
 void  ui_push( DLG *dlg );          /* dialogs drawn over the program's screen */
 void  ui_pop( void );

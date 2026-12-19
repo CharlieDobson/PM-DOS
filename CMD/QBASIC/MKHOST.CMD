@@ -19,6 +19,7 @@ wasm -q -fo=HOSTOBJ\jmp.obj jmp.asm || goto :fail
 wasm -q -fpi87 -fo=HOSTOBJ\fpu.obj fpu.asm || goto :fail
 for %%F in (rtmem rtstr rtdec) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 -fo=HOSTOBJ\%%F.obj ..\LIB\%%F.c || goto :fail
 for %%F in (%SRCS% sys_nt host) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 -fpi87 -i=..\LIB -fo=HOSTOBJ\%%F.obj %%F.c || goto :fail
+wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 -fpi87 -i=. -i=..\LIB -fo=HOSTOBJ\docline.obj ..\LIB\docline.c || goto :fail
 wlink option quiet system nt name QBHOST.EXE file HOSTOBJ\*.obj || goto :fail
 echo QBHOST.EXE built.
 popd

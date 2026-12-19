@@ -140,6 +140,7 @@ void     scr_done( void );
 void     scr_palette( void );
 void     scr_ch( int row, int col, int ch, uint8_t attr );
 void     scr_putn( int row, int col, const char *text, int len, uint8_t attr );
+void     scr_putattr( int row, int col, const char *text, const uint8_t *attrs, int len );
 void     scr_put( int row, int col, const char *text, uint8_t attr );
 void     scr_hot( int row, int col, const char *text, uint8_t attr, uint8_t hot_attr );
 int      scr_hotlen( const char *text );

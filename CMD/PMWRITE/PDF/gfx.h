@@ -325,6 +325,8 @@ extern GLYPHOUT gout;
 void  gl_move( fx ux, fx uy );
 void  gl_line( fx ux, fx uy );
 void  gl_curve( fx x1, fx y1, fx x2, fx y2, fx x3, fx y3 );
+/* a charstring's curve: three steps from the pen, which ends at the last */
+void  gl_rcurve( fx *xpos, fx *ypos, fx dx1, fx dy1, fx dx2, fx dy2, fx dx3, fx dy3 );
 void  gl_quad( fx cx, fx cy, fx ux, fx uy );
 void  gl_close( void );
 
@@ -411,6 +413,9 @@ typedef struct {
 } IMGREQ;
 
 void  image_draw( IMGREQ *req );
+/* "count" pixels of four 8-bit inks (C, M, Y, K) to blue, green, red:
+   "inverted" for inks stored the other way up (Adobe's JPEGs) */
+void  cmyk_to_bgr( const uint8_t *cmyk, uint8_t *bgr, uint32_t count, int inverted );
 
 /* SHADE.C: a shading, which is a color for every point */
 typedef struct SHADE SHADE;

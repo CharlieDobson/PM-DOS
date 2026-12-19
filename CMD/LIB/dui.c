@@ -1944,6 +1944,28 @@ int ctl_button_width( const char *text )
     return scr_hotlen( text ) + 4;
 }
 
+void dlg_start( DLG *dlg, CTL *ctl, const char *title, int rows, int cols )
+{
+    mem_set( dlg, 0, sizeof( DLG ) );
+    dlg->title = title;
+    dlg->rows = rows;
+    dlg->cols = cols;
+    dlg->ctl = ctl;
+    dlg->activate = dlg_plain_activate;
+}
+
+int dlg_plain_activate( DLG *dlg, int ctl )
+{
+    return dlg->ctl[ctl].type == CT_BUTTON ? dlg->ctl[ctl].id : ID_OK;
+}
+
+int dlg_ok_cancel( CTL *ctl, int row, int cols )
+{
+    ctl_button( &ctl[0], row, cols - 26, "OK", ID_OK, 1 );
+    ctl_button( &ctl[1], row, cols - 14, "Cancel", ID_CANCEL, 0 );
+    return 2;
+}
+
 /* ------------------------------------------------------------------ */
 /* message boxes                                                       */
 /* ------------------------------------------------------------------ */

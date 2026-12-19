@@ -343,11 +343,6 @@ int ui_ask( const char *title, const char *para, const BTN *btn, int count, int 
 /* and "(more)" under the last line says there is more below.          */
 /* ------------------------------------------------------------------ */
 
-static int thumb_at( int first, int max_first, int track )
-{
-    return max_first ? (int)((long)first * (track - 1) / max_first) : 0;
-}
-
 int ui_text( const char *title, const TEXT *text, const BTN *btn, int count, int ctrlc, int esc )
 {
     static const char more[] = "(more)";
@@ -392,7 +387,7 @@ int ui_text( const char *title, const TEXT *text, const BTN *btn, int count, int
         if ( max_first ) {
             scr_ch( top + 2, bar, 0x18, pal.dlg );
             for ( line = 0; line < track; line++ ) {
-                if ( line == thumb_at( first, max_first, track ) ) {
+                if ( line == scroll_thumb( first, max_first, track ) ) {
                     scr_ch( top + 3 + line, bar, 0xDB, pal.dlg_bright );
                 } else {
                     scr_ch( top + 3 + line, bar, 0xB1, pal.dlg );
@@ -422,32 +417,19 @@ int ui_text( const char *title, const TEXT *text, const BTN *btn, int count, int
             } else if ( mouse.row == top + 1 + rows ) {
                 key = K_DOWN;
             } else {
-                key = line < thumb_at( first, max_first, track ) ? K_PGUP : K_PGDN;
+                key = line < scroll_thumb( first, max_first, track ) ? K_PGUP : K_PGDN;
             }
         }
-        switch ( key ) {
-        case K_UP:    first--;              break;
-        case K_DOWN:  first++;              break;
-        case K_PGUP:  first -= rows - 1;    break;
-        case K_PGDN:  first += rows - 1;    break;
-        case K_HOME:
-        case K_CHOME: first = 0; shift = 0; break;
-        case K_END:
-        case K_CEND:  first = max_first;    break;
-        case K_ESC:   answer = esc;         break;
-        default:
-            if ( (key == K_LEFT || key == K_RIGHT) && max_shift ) {
-                shift += key == K_LEFT ? -8 : 8;
-            } else {
-                answer = btn_key( &row, key );
+        if ( scroll_key( key, &first, max_first, rows - 1 ) ) {
+            if ( key == K_HOME || key == K_CHOME ) {
+                shift = 0;
             }
-            break;
-        }
-        if ( first > max_first ) {
-            first = max_first;
-        }
-        if ( first < 0 ) {
-            first = 0;
+        } else if ( key == K_ESC ) {
+            answer = esc;
+        } else if ( (key == K_LEFT || key == K_RIGHT) && max_shift ) {
+            shift += key == K_LEFT ? -8 : 8;
+        } else {
+            answer = btn_key( &row, key );
         }
         if ( shift > max_shift ) {
             shift = max_shift;

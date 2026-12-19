@@ -327,18 +327,13 @@ int msg_text( const char *title, const char *text, int buttons, int help )
     if ( width > scr_cols - 4 ) {
         width = scr_cols - 4;
     }
-    mem_set( &dlg, 0, sizeof( dlg ) );
     ctl_text( &ctl[0], 2, 1, width - 2, text );
     col = (width - total) / 2 + 1;
     for ( index = 0; index < nbtn; index++ ) {
         ctl_button( &ctl[1 + index], lines + 3, col, labels[index], ids[index], index == 0 );
         col += scr_hotlen( labels[index] ) + 6;
     }
-    dlg.title = title;
-    dlg.rows = lines + 5;
-    dlg.cols = width;
-    dlg.ctl = ctl;
-    dlg.nctl = 1 + nbtn;
+    dlg_start( &dlg, ctl, 1 + nbtn, title, lines + 5, width );
     dlg.focus = 1;
     dlg.help = help;
     return dlg_run( &dlg );

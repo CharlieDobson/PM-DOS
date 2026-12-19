@@ -232,9 +232,9 @@ static void ribbon_draw( void )
     ed_cur_chp( ed, &chp );
     scr_put( row, 1, "Style:", pal.ribbon );
     ribbon_field( row, RIBBON_STYLE, RIBBON_STYLE_W,
-                  ed->doc->style[ed_cur_pap( ed )->style < ed->doc->nstyle ? ed_cur_pap( ed )->style : 0].name );
+                  wd_style_get( ed->doc, ed_cur_pap( ed )->style )->name );
     scr_put( row, RIBBON_FONT - 7, "Font:", pal.ribbon );
-    ribbon_field( row, RIBBON_FONT, RIBBON_FONT_W, ed->doc->font[chp.font < ed->doc->nfont ? chp.font : 0].name );
+    ribbon_field( row, RIBBON_FONT, RIBBON_FONT_W, wd_font_get( ed->doc, chp.font )->name );
     scr_put( row, RIBBON_SIZE - 5, "Pts:", pal.ribbon );
     sfmt( size, sizeof( size ), (chp.size & 1) ? "%u.5" : "%u", (uint32_t)chp.size / 2 );
     ribbon_field( row, RIBBON_SIZE, RIBBON_SIZE_W, size );

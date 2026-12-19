@@ -81,6 +81,16 @@ void gl_curve( fx x1, fx y1, fx x2, fx y2, fx x3, fx y3 )
     gout.last_y = y3;
 }
 
+void gl_rcurve( fx *xpos, fx *ypos, fx dx1, fx dy1, fx dx2, fx dy2, fx dx3, fx dy3 )
+{
+    fx x1 = *xpos + dx1, y1 = *ypos + dy1;
+    fx x2 = x1 + dx2, y2 = y1 + dy2;
+
+    *xpos = x2 + dx3;
+    *ypos = y2 + dy3;
+    gl_curve( x1, y1, x2, y2, *xpos, *ypos );
+}
+
 /* TrueType's curve, with one control point: the cubic that is the same */
 void gl_quad( fx cx, fx cy, fx ux, fx uy )
 {
@@ -170,11 +180,6 @@ static int outline_edges( FONT *font, uint32_t code )
     return !ras_empty();
 }
 
-static int32_t mag( int32_t val )
-{
-    return val < 0 ? -val : val;
-}
-
 /*
  * The kept map of a glyph, made now if it has not been.  NULL for a
  * glyph that is not kept - one too large, or one with nothing to draw
@@ -187,7 +192,7 @@ static GLYPH *glyph_find( FONT *font, uint32_t code, fx xpos, fx ypos, const int
     GLYPH *glyph;
     MAPCTX map;
     fx bx0, by0, bx1, by1;
-    int32_t across = mag( mat[0] ) + mag( mat[2] ), down = mag( mat[1] ) + mag( mat[3] );
+    int32_t across = fx_abs( mat[0] ) + fx_abs( mat[2] ), down = fx_abs( mat[1] ) + fx_abs( mat[3] );
     uint32_t hash;
     unsigned int size;
     int em, phase, x0, y0, x1, y1;

@@ -222,12 +222,91 @@ void out_byte( OUT *out, int value )
     out_put( out, &one, 1 );
 }
 
+void put_le16( uint8_t *at, uint32_t value )
+{
+    at[0] = (uint8_t)value;
+    at[1] = (uint8_t)(value >> 8);
+}
+
+void put_le32( uint8_t *at, uint32_t value )
+{
+    at[0] = (uint8_t)value;
+    at[1] = (uint8_t)(value >> 8);
+    at[2] = (uint8_t)(value >> 16);
+    at[3] = (uint8_t)(value >> 24);
+}
+
+int clamp_int( int value, int low, int high )
+{
+    return value < low ? low : value > high ? high : value;
+}
+
+int le16_signed( const uint8_t *at )
+{
+    return (int16_t)LE16( at );
+}
+
+int jpeg_frame( const uint8_t *data, uint32_t len, JPEGINFO *info )
+{
+    uint32_t pos = 2, seg;
+    int marker;
+
+    mem_set( info, 0, sizeof( JPEGINFO ) );
+    if ( data == NULL || len < 4 || data[0] != 0xFF || data[1] != 0xD8 ) {
+        return 0;
+    }
+    while ( IN_RANGE( pos, 4, len ) ) {
+        if ( data[pos] != 0xFF ) {
+            return 0;
+        }
+        marker = data[pos + 1];
+        if ( marker == 0xFF ) {
+            pos++;                              /* fill bytes before a marker */
+            continue;
+        }
+        if ( marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) ) {
+            pos += 2;                           /* these have nothing after them */
+            continue;
+        }
+        if ( marker == 0xD9 || marker == 0xDA ) {
+            return 0;                           /* the end, or the picture: no frame */
+        }
+        seg = BE16( data + pos + 2 );
+        if ( seg < 2 || !IN_RANGE( pos + 2, seg, len ) ) {
+            return 0;
+        }
+        if ( marker == 0xE0 && seg >= 16 && mem_cmp( data + pos + 4, "JFIF", 5 ) == 0 ) {
+            if ( data[pos + 11] == 1 ) {
+                info->dpi_x = BE16( data + pos + 12 );
+                info->dpi_y = BE16( data + pos + 14 );
+            } else if ( data[pos + 11] == 2 ) {     /* to the centimeter */
+                info->dpi_x = BE16( data + pos + 12 ) * 254 / 100;
+                info->dpi_y = BE16( data + pos + 14 ) * 254 / 100;
+            }
+        }
+        if ( marker == 0xEE && seg >= 14 && mem_cmp( data + pos + 4, "Adobe", 5 ) == 0 ) {
+            info->adobe = 1;
+        }
+        if ( marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC ) {
+            if ( seg < 8 ) {
+                return 0;
+            }
+            info->bits = data[pos + 4];
+            info->height = BE16( data + pos + 5 );
+            info->width = BE16( data + pos + 7 );
+            info->comps = data[pos + 9];
+            return marker;
+        }
+        pos += 2 + seg;
+    }
+    return 0;
+}
+
 void out_le16( OUT *out, uint32_t value )
 {
     uint8_t raw[2];
 
-    raw[0] = (uint8_t)value;
-    raw[1] = (uint8_t)(value >> 8);
+    put_le16( raw, value );
     out_put( out, raw, 2 );
 }
 
@@ -235,10 +314,7 @@ void out_le32( OUT *out, uint32_t value )
 {
     uint8_t raw[4];
 
-    raw[0] = (uint8_t)value;
-    raw[1] = (uint8_t)(value >> 8);
-    raw[2] = (uint8_t)(value >> 16);
-    raw[3] = (uint8_t)(value >> 24);
+    put_le32( raw, value );
     out_put( out, raw, 4 );
 }
 

@@ -10,18 +10,6 @@
  */
 #include "mplay.h"
 
-static int plain_activate( DLG *dlg, int index )
-{
-    return dlg->ctl[index].type == CT_BUTTON ? dlg->ctl[index].id : ID_OK;
-}
-
-static int ok_cancel( CTL *ctl, int row, int cols )
-{
-    ctl_button( &ctl[0], row, cols - 26, "OK", ID_OK, 1 );
-    ctl_button( &ctl[1], row, cols - 14, "Cancel", ID_CANCEL, 0 );
-    return 2;
-}
-
 /* the file playing, opened again where it is, so a changed setting
    is heard now and not at the next file */
 static void reopen_here( void )
@@ -102,12 +90,7 @@ void dlg_sound( void )
     synth = set.play.synth < 0 ? -1 : set.play.synth == SYN_OPL2 ? SYN_OPL3 : set.play.synth;
     sfmt( line1, sizeof( line1 ), "Card: %s", card->name );
     sfmt( line2, sizeof( line2 ), "%s", card->present ? card->line : "Put the card's driver in CONFIG.SYS." );
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    dlg.title = "Sound";
-    dlg.rows = 19;
-    dlg.cols = 56;
-    dlg.ctl = ctl;
-    dlg.activate = plain_activate;
+    dlg_start( &dlg, ctl, "Sound", 19, 56 );
     ctl_text( &ctl[used++], 1, 2, 52, line1 );
     ctl_text( &ctl[used++], 2, 2, 52, line2 );
     ctl_frame( &ctl[used++], 3, 2, 52, 7, "MIDI music" );
@@ -122,7 +105,7 @@ void dlg_sound( void )
     ctl_check( &ctl[used++], 12, 2, "&Equalizer for wave, FLAC, VOC and MIDI files", &eq_pcm );
     ctl_text( &ctl[used++], 13, 4, 50, "(costs time on a slow machine)" );
     dlg.sep = 15;
-    used += ok_cancel( &ctl[used], 16, dlg.cols );
+    used += dlg_ok_cancel( &ctl[used], 16, dlg.cols );
     dlg.nctl = used;
     if ( dlg_run( &dlg ) != ID_OK ) {
         return;
@@ -155,12 +138,7 @@ void dlg_quality( void )
     int used = 0, quality = set.play.quality;
 
     sfmt( line, sizeof( line ), "This machine: %s, speed class %d of 3", pl_cpu_name(), pl_cpu_class() );
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    dlg.title = "Quality";
-    dlg.rows = 14;
-    dlg.cols = 60;
-    dlg.ctl = ctl;
-    dlg.activate = plain_activate;
+    dlg_start( &dlg, ctl, "Quality", 14, 60 );
     ctl_text( &ctl[used++], 1, 2, 56, line );
 #ifdef HAVE_WMA
     ctl_frame( &ctl[used++], 2, 2, 56, 7, "MP3, Ogg Vorbis and WMA" );
@@ -173,7 +151,7 @@ void dlg_quality( void )
     ctl_radio( &ctl[used++], 6, 4, "&Quarter rate: for a 386", &quality, PQ_QUARTER );
     ctl_text( &ctl[used++], 9, 2, 56, "Half rate loses the top octave; quarter rate sounds like AM radio." );
     dlg.sep = 10;
-    used += ok_cancel( &ctl[used], 11, dlg.cols );
+    used += dlg_ok_cancel( &ctl[used], 11, dlg.cols );
     dlg.nctl = used;
     if ( dlg_run( &dlg ) != ID_OK || quality == set.play.quality ) {
         return;
@@ -203,15 +181,10 @@ void dlg_screen( void )
         names[index] = disp_mode_info( index )->name;
     }
     height = count < 12 ? count + 2 : 14;
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    dlg.title = "Screen";
-    dlg.rows = height + 5;
-    dlg.cols = 40;
-    dlg.ctl = ctl;
-    dlg.activate = plain_activate;
+    dlg_start( &dlg, ctl, "Screen", height + 5, 40 );
     ctl_list( &ctl[0], 1, 2, 36, height, NULL, names, count );
     ctl[0].sel = disp_mode_now();
-    dlg.nctl = 1 + ok_cancel( &ctl[1], height + 2, dlg.cols );
+    dlg.nctl = 1 + dlg_ok_cancel( &ctl[1], height + 2, dlg.cols );
     if ( dlg_run( &dlg ) == ID_OK && ctl[0].sel != disp_mode_now() ) {
         screen_apply( ctl[0].sel );
     }
@@ -271,12 +244,7 @@ void dlg_keys( void )
     DLG dlg;
     int count = sizeof( lines ) / sizeof( lines[0] ), height = 16;
 
-    mem_set( &dlg, 0, sizeof( dlg ) );
-    dlg.title = "Keys";
-    dlg.rows = height + 5;
-    dlg.cols = 62;
-    dlg.ctl = ctl;
-    dlg.activate = plain_activate;
+    dlg_start( &dlg, ctl, "Keys", height + 5, 62 );
     ctl_list( &ctl[0], 1, 2, 58, height, NULL, lines, count );
     ctl_button( &ctl[1], height + 2, dlg.cols - 14, "OK", ID_OK, 1 );
     dlg.nctl = 2;

@@ -240,8 +240,7 @@ int file_open( const char *path, int as_text )
         doc_show( index );
         return 1;
     }
-    if ( ndocs >= MAX_DOCS ) {
-        msg_box( "No more documents can be open at once. Close one first.", MB_OK );
+    if ( docs_full() ) {
         return 0;
     }
     data = file_read( full, &len, 0 );
@@ -302,8 +301,7 @@ void file_new( void )
     EDITOR *ed;
     int index;
 
-    if ( ndocs >= MAX_DOCS ) {
-        msg_box( "No more documents can be open at once. Close one first.", MB_OK );
+    if ( docs_full() ) {
         return;
     }
     doc = wd_new();
@@ -603,7 +601,7 @@ static void print_seg( void *ctx, const LSEG *seg )
         if ( seg->upper ) {
             code = (int)wch_upper( (uint32_t)code );
         }
-        cp_put( country.codepage ? country.codepage : CP_437, (uint32_t)code, near_buf );
+        cp_put( screen_codepage(), (uint32_t)code, near_buf );
         pc->row[col + (int)index] = near_buf[0];
     }
 }

@@ -751,8 +751,8 @@ static void tabs_change( XPAP *pap, const uint8_t *arg, uint32_t len, int close 
         return;
     }
     for ( index = 0; index < del; index++ ) {
-        where = (int16_t)LE16( arg + pos + index * 2 );
-        slack = close ? (int16_t)LE16( arg + pos + del * 2 + index * 2 ) : 0;
+        where = LES16( arg + pos + index * 2 );
+        slack = close ? LES16( arg + pos + del * 2 + index * 2 ) : 0;
         for ( slot = 0; slot < count; slot++ ) {
             if ( pap->tabs[slot].pos >= where - slack && pap->tabs[slot].pos <= where + slack ) {
                 mem_cpy( &pap->tabs[slot], &pap->tabs[slot + 1], (count - slot - 1) * sizeof( WTAB ) );
@@ -766,7 +766,7 @@ static void tabs_change( XPAP *pap, const uint8_t *arg, uint32_t len, int close 
         add = arg[pos++];
         if ( add * 3 <= len - pos ) {
             for ( index = 0; index < add; index++ ) {
-                where = (int16_t)LE16( arg + pos + index * 2 );
+                where = LES16( arg + pos + index * 2 );
                 kind = arg[pos + add * 2 + index] & 7;
                 lead = (arg[pos + add * 2 + index] >> 3) & 7;
                 if ( kind > 3 ) {
@@ -832,9 +832,9 @@ static void row_define( DCTX *ctx, const uint8_t *arg, uint32_t len )
         return;
     }
     ctx->row_cells = (int)cells;
-    ctx->row.left = (int16_t)LE16( arg + 1 );
+    ctx->row.left = LES16( arg + 1 );
     for ( index = 0; index < cells && index < MAX_CELLS; index++ ) {
-        ctx->row.edge[index] = (int16_t)LE16( arg + 3 + index * 2 );
+        ctx->row.edge[index] = LES16( arg + 3 + index * 2 );
     }
     /* each cell's own four sides, as far as they were written */
     tc = arg + 1 + (cells + 1) * 2;
@@ -954,7 +954,7 @@ static void sprm_one( DCTX *ctx, uint32_t op, const uint8_t *arg, uint32_t len, 
         case SPRM_PDYAAFTER:    pap->pap.after = (uint16_t)val; return;
         case SPRM_PDYALINE:
             if ( len >= 4 ) {
-                sval = (int16_t)LE16( arg );
+                sval = LES16( arg );
                 if ( LE16( arg + 2 ) != 0 ) {
                     pap->pap.line_rule = LS_MULTIPLE;
                     pap->pap.line = (uint16_t)(sval > 0 ? sval : 240);
@@ -2862,35 +2862,13 @@ static const uint8_t word_clsid[16] = {
 
 static void dw_story( DOCW *w, int which, STORY *story );
 
-static void put16( uint8_t *at, uint32_t value )
-{
-    at[0] = (uint8_t)value;
-    at[1] = (uint8_t)(value >> 8);
-}
-
-static void put32( uint8_t *at, uint32_t value )
-{
-    put16( at, value );
-    put16( at + 2, value >> 16 );
-}
-
 /* room for one more in an array that doubles */
 static int dw_room( DOCW *w, void **array, unsigned int *cap, unsigned int count, unsigned int size )
 {
-    void *fresh;
-    unsigned int want;
-
-    if ( count < *cap ) {
-        return 1;
-    }
-    want = *cap ? *cap * 2 : 64;
-    fresh = want > 0x10000000UL / size ? NULL : try_realloc( *array, want * size );
-    if ( fresh == NULL ) {
-        w->failed = 1;
+    if ( !wd_room( array, cap, count + 1, size, 64, 0x10000000UL / size, &w->failed ) ) {
+        w->failed = 1;             /* past the limit too */
         return 0;
     }
-    *array = fresh;
-    *cap = want;
     return 1;
 }
 
@@ -3189,7 +3167,7 @@ static void dw_uid( const uint8_t *data, uint32_t len, uint8_t *uid )
         sums[3] = (sums[3] ^ (data[index] + index)) * 2654435761UL;
     }
     for ( index = 0; index < 4; index++ ) {
-        put32( uid + index * 4, sums[index] );
+        put_le32( uid + index * 4, sums[index] );
     }
 }
 
@@ -3416,7 +3394,7 @@ static void dw_para( DOCW *w, int which, WPARA *para, int intbl, uint32_t mark )
 {
     WDOC *doc = w->doc;
     WPART *part = &w->part[which];
-    const CHP *base = &doc->style[para->pap.style < doc->nstyle ? para->pap.style : 0].chp, *chp;
+    const CHP *base = &wd_style_get( doc, para->pap.style )->chp, *chp;
     const WOBJ *obj;
     unsigned int at, run, index;
     uint32_t unit, off = 0, len = 0, spec_off, spec_len, pic;
@@ -3521,7 +3499,7 @@ static void dw_fkp_flush( DOCW *w, WFKP *fkp, int papx, WBIN *bin )
         return;
     }
     for ( index = 0; index <= fkp->crun; index++ ) {
-        put32( fkp->page + index * 4, fkp->fc[index] );
+        put_le32( fkp->page + index * 4, fkp->fc[index] );
     }
     for ( index = 0; index < fkp->crun; index++ ) {
         fkp->page[(fkp->crun + 1) * 4 + index * bx] = fkp->off[index];
@@ -3999,15 +3977,15 @@ static void dw_dop( DOCW *w )
     }
     mem_set( dop, 0, DOP_LEN );
     dop[0] = 0x22;                      /* widows kept off; footnotes at the page's foot */
-    put16( dop + 2, 1 << 2 );           /* footnotes are numbered from 1 */
-    put16( dop + 10, (uint32_t)w->doc->deftab );
-    put16( dop + 14, 360 );
-    put16( dop + 32, 1 );
-    put16( dop + 52, 1 << 2 );          /* ...and endnotes */
-    put16( dop + 54, 3 );               /* which come at the document's end */
-    put16( dop + 82, 1 | (100 << 3) );
-    put16( dop + 410, 0x1812 );
-    put16( dop + 494, 2 );              /* endnotes in small Roman numbers */
+    put_le16( dop + 2, 1 << 2 );           /* footnotes are numbered from 1 */
+    put_le16( dop + 10, (uint32_t)w->doc->deftab );
+    put_le16( dop + 14, 360 );
+    put_le16( dop + 32, 1 );
+    put_le16( dop + 52, 1 << 2 );          /* ...and endnotes */
+    put_le16( dop + 54, 3 );               /* which come at the document's end */
+    put_le16( dop + 82, 1 | (100 << 3) );
+    put_le16( dop + 410, 0x1812 );
+    put_le16( dop + 494, 2 );              /* endnotes in small Roman numbers */
     out_put( w->tbl, dop, DOP_LEN );
     xfree( dop );
     dw_piece_end( w, FIB_DOP, start );
@@ -4276,28 +4254,28 @@ static int doc_write( DOCW *w, OUT *file )
     fib = (uint8_t *)try_alloc( TEXT_AT );
     if ( fib != NULL ) {
         mem_set( fib, 0, TEXT_AT );
-        put16( fib, 0xA5EC );
-        put16( fib + 2, 0x00C1 );
-        put16( fib + 6, 0x0409 );
-        put16( fib + 0x0A, 0x1200 | (w->data != NULL ? 0x0008 : 0) );
-        put16( fib + 0x0C, 0x00BF );
+        put_le16( fib, 0xA5EC );
+        put_le16( fib + 2, 0x00C1 );
+        put_le16( fib + 6, 0x0409 );
+        put_le16( fib + 0x0A, 0x1200 | (w->data != NULL ? 0x0008 : 0) );
+        put_le16( fib + 0x0C, 0x00BF );
         fib[0x13] = 0x10;
-        put32( fib + 0x18, TEXT_AT );
-        put32( fib + 0x1C, text_end );
-        put16( fib + 0x20, 14 );
-        put16( fib + 0x3C, 0x0409 );
-        put16( fib + 0x3E, 22 );
-        put32( fib + 0x40, wd_len );
-        put32( fib + 0x4C, w->part[PART_MAIN].len );
-        put32( fib + 0x50, w->part[PART_FTN].len );
-        put32( fib + 0x54, w->part[PART_HDD].len );
-        put32( fib + 0x60, w->part[PART_EDN].len );
-        put32( fib + 0x40 + 13 * 4, chp_bin.count );
-        put32( fib + 0x40 + 16 * 4, pap_bin.count );
-        put16( fib + 0x98, FIB_PAIRS );
+        put_le32( fib + 0x18, TEXT_AT );
+        put_le32( fib + 0x1C, text_end );
+        put_le16( fib + 0x20, 14 );
+        put_le16( fib + 0x3C, 0x0409 );
+        put_le16( fib + 0x3E, 22 );
+        put_le32( fib + 0x40, wd_len );
+        put_le32( fib + 0x4C, w->part[PART_MAIN].len );
+        put_le32( fib + 0x50, w->part[PART_FTN].len );
+        put_le32( fib + 0x54, w->part[PART_HDD].len );
+        put_le32( fib + 0x60, w->part[PART_EDN].len );
+        put_le32( fib + 0x40 + 13 * 4, chp_bin.count );
+        put_le32( fib + 0x40 + 16 * 4, pap_bin.count );
+        put_le16( fib + 0x98, FIB_PAIRS );
         for ( index = 0; index < FIB_PAIRS; index++ ) {
-            put32( fib + 0x9A + index * 8, w->pair[index][0] );
-            put32( fib + 0x9A + index * 8 + 4, w->pair[index][1] );
+            put_le32( fib + 0x9A + index * 8, w->pair[index][0] );
+            put_le32( fib + 0x9A + index * 8 + 4, w->pair[index][1] );
         }
         out_seek( w->wd, 0 );
         out_put( w->wd, fib, TEXT_AT );

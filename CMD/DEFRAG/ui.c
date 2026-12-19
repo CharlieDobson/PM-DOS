@@ -499,11 +499,6 @@ int ui_ask( const char *title, const char *text, const BTN *btn, int count, int 
 /* help: a window of text that scrolls                                 */
 /* ------------------------------------------------------------------ */
 
-static int thumb_at( int first, int max_first, int track )
-{
-    return max_first ? (int)((long)first * (track - 1) / max_first) : 0;
-}
-
 void ui_help( void )
 {
     static const BTN ok[] = { { tx_btn_ok, 1 } };
@@ -535,7 +530,7 @@ void ui_help( void )
         if ( max_first ) {
             scr_ch( top + 2, bar, 0x18, pal.track );
             for ( line = 0; line < track; line++ ) {
-                scr_ch( top + 3 + line, bar, line == thumb_at( first, max_first, track ) ? 0xDB : 0xB1,
+                scr_ch( top + 3 + line, bar, line == scroll_thumb( first, max_first, track ) ? 0xDB : 0xB1,
                         pal.track );
             }
             scr_ch( top + 1 + rows, bar, 0x19, pal.track );
@@ -558,31 +553,15 @@ void ui_help( void )
                 } else if ( mouse.row == top + 1 + rows ) {
                     key = K_DOWN;
                 } else {
-                    key = mouse.row - (top + 3) < thumb_at( first, max_first, track ) ? K_PGUP : K_PGDN;
+                    key = mouse.row - (top + 3) < scroll_thumb( first, max_first, track ) ? K_PGUP : K_PGDN;
                 }
             }
         }
-        switch ( key ) {
-        case K_UP:      first--;                break;
-        case K_DOWN:    first++;                break;
-        case K_PGUP:    first -= rows - 1;      break;
-        case K_PGDN:    first += rows - 1;      break;
-        case K_HOME:
-        case K_CHOME:   first = 0;              break;
-        case K_END:
-        case K_CEND:    first = max_first;      break;
-        case K_ESC:     done = 1;               break;
-        default:
-            if ( btn_key( &row, key ) ) {
-                done = 1;
-            }
-            break;
+        if ( scroll_key( key, &first, max_first, rows - 1 ) ) {
+            continue;
         }
-        if ( first > max_first ) {
-            first = max_first;
-        }
-        if ( first < 0 ) {
-            first = 0;
+        if ( key == K_ESC || btn_key( &row, key ) ) {
+            done = 1;
         }
     }
     tx_free( &text );

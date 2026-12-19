@@ -59,6 +59,14 @@ uint32_t udiv64( uint32_t hi, uint32_t lo, uint32_t den );
 int bit_top( uint32_t val );
 #pragma aux bit_top = "bsr eax,eax" parm [eax] value [eax];
 
+/* |val| */
+fx fx_abs( fx val );
+#pragma aux fx_abs =        \
+    "cdq"                   \
+    "xor eax,edx"           \
+    "sub eax,edx"           \
+    parm [eax] value [eax] modify [edx];
+
 int32_t  mul_div( int32_t lhs, int32_t rhs, int32_t den );  /* saturates */
 fx       fx_div( fx num, fx den );                          /* saturates */
 uint32_t isqrt( uint32_t val );
@@ -258,6 +266,7 @@ int   lex_skip_ws( IN *in );            /* the next byte that is not space or
 #define IS_WS( ch )     ((ch) == ' ' || (ch) == '\n' || (ch) == '\r' || (ch) == '\t' || \
                          (ch) == '\f' || (ch) == 0)
 int   is_delim( int ch );
+int   hex_val( int ch );                /* 0 to 15, or -1 for a byte that is not a hex digit */
 
 /* ------------------------------------------------------------------ */
 /* the document                                                        */

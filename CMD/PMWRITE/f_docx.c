@@ -50,6 +50,7 @@
 #include "sys.h"
 #include "zip.h"
 #include "xml.h"
+#include "xfmt.h"
 
 /* PW_PEAK: ZIPHOST.EXE's build, which reports the most heap a file took */
 #ifdef PW_PEAK
@@ -68,10 +69,7 @@ unsigned int pw_peak_heap;
 enum { NS_W = 1, NS_R, NS_WP, NS_A, NS_V, NS_O, NS_MC, NS_M, NS_PR, NS_CT, NS_CP, NS_DC, NS_PKG };
 
 /* each as "transitional" files spell it and as "strict" ones do */
-static const struct {
-    const char *uri;
-    int id;
-} docx_spaces[] = {
+static const XSPACE docx_spaces[] = {
     { "http://schemas.openxmlformats.org/wordprocessingml/2006/main", NS_W },
     { "http://purl.oclc.org/ooxml/wordprocessingml/main", NS_W },
     { "http://schemas.openxmlformats.org/officeDocument/2006/relationships", NS_R },
@@ -146,43 +144,11 @@ static const char *const tag_names[T_COUNT] = { "", W_TAGS };
 /* what a style, or a paragraph or run of the file, gives              */
 /* ------------------------------------------------------------------ */
 
-#define XC_FONT         0x01
-#define XC_SIZE         0x02
-#define XC_COLOR        0x04
-#define XC_HILITE       0x08
-#define XC_UNDER        0x10
-#define XC_VERT         0x20
-
-#define CF_TOGGLES      (CF_BOLD | CF_ITALIC | CF_STRIKE | CF_HIDDEN | CF_SMALLCAPS | \
-                         CF_ALLCAPS | CF_OUTLINE | CF_SHADOW)
-#define CF_UNDERS       (CF_UNDER | CF_DUNDER | CF_WUNDER)
-#define CF_VERTS        (CF_SUPER | CF_SUB)
-
-typedef struct {
-    uint16_t set;               /* XC_*: which of the members below are given */
-    uint16_t tog_set;           /* which of CF_TOGGLES are given... */
-    uint16_t tog;               /* ...and whether each is on */
-    uint16_t font, size;
-    uint16_t under;             /* one of CF_UNDERS, or 0 for none */
-    uint16_t vert;              /* one of CF_VERTS, or 0 for neither */
-    uint8_t  hilite;
-    uint8_t  spare;
-    uint32_t color;
-} XCHP;
-
-#define XP_ALIGN        0x0001
-#define XP_LEFT         0x0002
-#define XP_RIGHT        0x0004
-#define XP_FIRST        0x0008
-#define XP_BEFORE       0x0010
-#define XP_AFTER        0x0020
-#define XP_LINE         0x0040
+/* XCHP and the first XP_ bits are XFMT.H's */
 #define XP_NUM          0x0080
 #define XP_ILVL         0x0100
 #define XP_STYLE        0x0200
 
-#define PF_GIVEN        (PF_KEEP | PF_KEEPNEXT | PF_PAGEBEFORE | PF_BORDER_TOP | PF_BORDER_BOT | \
-                         PF_BORDER_LEFT | PF_BORDER_RIGHT)
 #define TAB_CLEAR       0xFF    /* a WTAB's kind: the tab there is taken away */
 
 typedef struct {
@@ -309,8 +275,7 @@ typedef struct {
     WDOC        *doc;
     ZIP         *zip;
     int          nomem;
-    char        *str;                 /* every string kept, one after another */
-    unsigned int str_len, str_cap;
+    XPOOL        pool;                /* every string kept, one after another */
     DREL        *rel;                 /* the relationships of the part in hand */
     unsigned int nrel, rel_cap;
     DSTYLE      *style;
@@ -368,91 +333,29 @@ typedef struct {
     unsigned int header_part, footer_part; /* strings */
 } DOCX;
 
-#define STR( ctx, at )  ((ctx)->str + (at))
+#define STR( ctx, at )  ((ctx)->pool.text + (at))
 
 /* ------------------------------------------------------------------ */
 /* small things                                                        */
 /* ------------------------------------------------------------------ */
 
-/* a string kept for as long as the reading lasts -> where, 0 for "" */
+/* a string kept for as long as the reading lasts -> where, 0 for ""
+   or NULL */
 static unsigned int docx_str( DOCX *ctx, const char *text )
 {
-    char *fresh;
-    unsigned int len = str_len( text ), want, at;
-
-    if ( len == 0 || len > 0x00FFFFFFUL || ctx->str_len > 0x3FFFFFFFUL ) {
-        return 0;
-    }
-    if ( len + 1 > ctx->str_cap - ctx->str_len ) {
-        want = ctx->str_cap * 2;
-        while ( want - ctx->str_len < len + 1 ) {
-            want *= 2;
-        }
-        fresh = (char *)try_realloc( ctx->str, want );
-        if ( fresh == NULL ) {
-            ctx->nomem = 1;
-            return 0;
-        }
-        ctx->str = fresh;
-        ctx->str_cap = want;
-    }
-    at = ctx->str_len;
-    mem_cpy( ctx->str + at, text, len + 1 );
-    ctx->str_len += len + 1;
-    return at;
+    return xf_pool_add( &ctx->pool, text, &ctx->nomem );
 }
 
 /* room for one more in an array that doubles, up to a limit */
 static int docx_grow( DOCX *ctx, void **array, unsigned int *cap, unsigned int need, unsigned int size, unsigned int limit )
 {
-    void *fresh;
-    unsigned int want;
-
-    if ( need <= *cap ) {
-        return 1;
-    }
-    if ( need > limit ) {
-        return 0;
-    }
-    want = *cap ? *cap * 2 : 16;
-    if ( want > limit ) {
-        want = limit;
-    }
-    fresh = try_realloc( *array, want * size );
-    if ( fresh == NULL ) {
-        ctx->nomem = 1;
-        return 0;
-    }
-    *array = fresh;
-    *cap = want;
-    return 1;
+    return wd_room( array, cap, need, size, 16, limit, &ctx->nomem );
 }
 
 /* value * num / den, for numbers whose product would not fit */
 static unsigned int docx_muldiv( unsigned int value, unsigned int num, unsigned int den )
 {
     return (value / den) * num + (value % den) * num / den;
-}
-
-/* a whole number, with a sign perhaps: 0 if there are no digits */
-static int docx_int( const char *text, int *out )
-{
-    int value = 0;
-    int minus = 0, digits = 0;
-
-    if ( text == NULL ) {
-        return 0;
-    }
-    if ( *text == '-' || *text == '+' ) {
-        minus = *text++ == '-';
-    }
-    for ( ; *text >= '0' && *text <= '9'; text++, digits++ ) {
-        if ( value < 100000000L ) {
-            value = value * 10 + (*text - '0');
-        }
-    }
-    *out = minus ? -value : value;
-    return digits != 0;
 }
 
 /*
@@ -505,15 +408,12 @@ static int docx_twips( const char *text, int *out, unsigned int plain )
     } else if ( text[0] == 'p' && text[1] == 'x' ) {
         twips = docx_muldiv( milli, 3, 200 );
     } else {
-        twips = docx_muldiv( milli, plain, 1000000UL );
+        /* plain / 1000 and 1000, not plain and 1000000: (value % den) *
+           num must fit in 32 bits */
+        twips = docx_muldiv( milli, plain / 1000, 1000 );
     }
     *out = minus ? -(int)twips : (int)twips;
     return 1;
-}
-
-static int docx_clamp( int value, int low, int high )
-{
-    return value < low ? low : value > high ? high : value;
 }
 
 /* hexadecimal, all of the text: 0 if it is not */
@@ -566,34 +466,6 @@ static int docx_tag( const DOCX *ctx, const XML *xml )
     return T_NONE;
 }
 
-/* what kind of picture some bytes are */
-static int docx_sniff( const uint8_t *data, uint32_t len )
-{
-    if ( len >= 8 && mem_cmp( data, "\x89PNG\r\n\x1A\n", 8 ) == 0 ) {
-        return IMG_PNG;
-    }
-    if ( len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF ) {
-        return IMG_JPEG;
-    }
-    if ( len >= 6 && mem_cmp( data, "GIF8", 4 ) == 0 ) {
-        return IMG_GIF;
-    }
-    if ( len >= 14 && data[0] == 'B' && data[1] == 'M' ) {
-        return IMG_BMP;
-    }
-    if ( len >= 8 && (mem_cmp( data, "II*\0", 4 ) == 0 || mem_cmp( data, "MM\0*", 4 ) == 0) ) {
-        return IMG_TIFF;
-    }
-    if ( len >= 44 && LE32( data ) == 1 && mem_cmp( data + 40, " EMF", 4 ) == 0 ) {
-        return IMG_EMF;
-    }
-    if ( len >= 22 && (LE32( data ) == 0x9AC6CDD7UL || (LE16( data ) <= 2 && LE16( data + 2 ) == 9 &&
-                                                          (LE16( data + 4 ) & 0xFEFF) == 0x0200)) ) {
-        return IMG_WMF;
-    }
-    return IMG_UNKNOWN;
-}
-
 /* ------------------------------------------------------------------ */
 /* the package                                                         */
 /* ------------------------------------------------------------------ */
@@ -625,21 +497,7 @@ static uint8_t *docx_part( DOCX *ctx, const char *name, uint32_t *len )
 
 static XML *docx_xml( DOCX *ctx, const uint8_t *data, uint32_t len )
 {
-    XML *xml = xml_open( data, len );
-    unsigned int index;
-
-    if ( xml == NULL ) {
-        ctx->nomem = 1;
-        return NULL;
-    }
-    for ( index = 0; index < sizeof( docx_spaces ) / sizeof( docx_spaces[0] ); index++ ) {
-        if ( !xml_ns( xml, docx_spaces[index].uri, docx_spaces[index].id ) ) {
-            ctx->nomem = 1;
-            xml_close( xml );
-            return NULL;
-        }
-    }
-    return xml;
+    return xf_xml( data, len, docx_spaces, sizeof( docx_spaces ) / sizeof( docx_spaces[0] ), &ctx->nomem );
 }
 
 /*
@@ -798,38 +656,7 @@ static unsigned int docx_rel_first( const DOCX *ctx, int kind )
 /* properties: one set laid over another                               */
 /* ------------------------------------------------------------------ */
 
-/* "toggle": src is a character style over a paragraph's - an on/off
-   property it has on turns over what is there, as Word has it */
-static void xchp_over( XCHP *dst, const XCHP *src, int toggle )
-{
-    if ( src->set & XC_FONT ) {
-        dst->font = src->font;
-    }
-    if ( src->set & XC_SIZE ) {
-        dst->size = src->size;
-    }
-    if ( src->set & XC_COLOR ) {
-        dst->color = src->color;
-    }
-    if ( src->set & XC_HILITE ) {
-        dst->hilite = src->hilite;
-    }
-    if ( src->set & XC_UNDER ) {
-        dst->under = src->under;
-    }
-    if ( src->set & XC_VERT ) {
-        dst->vert = src->vert;
-    }
-    dst->set |= src->set;
-    if ( toggle ) {
-        dst->tog ^= src->tog & src->tog_set;
-    } else {
-        dst->tog = (uint16_t)((dst->tog & ~src->tog_set) | (src->tog & src->tog_set));
-    }
-    dst->tog_set |= src->tog_set;
-}
-
-/* everything but the tabs, which add up (docx_tabs_over) */
+/* (xchp_over is XFMT.C's) everything but the tabs, which add up (docx_tabs_over) */
 static void xpap_over( XPAP *dst, const XPAP *src )
 {
     if ( src->set & XP_ALIGN ) {
@@ -886,16 +713,6 @@ static void docx_tabs_over( WTAB *list, int *count, const WTAB *over, int nover 
             list[(*count)++] = over[index];
         }
     }
-}
-
-static void xchp_chp( const XCHP *from, CHP *chp )
-{
-    chp->font = from->font;
-    chp->size = from->size;
-    chp->flags = (uint16_t)((from->tog & CF_TOGGLES) | from->under | from->vert);
-    chp->hilite = from->hilite;
-    chp->spare = 0;
-    chp->color = from->color;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1037,7 +854,7 @@ static void docx_rpr( DOCX *ctx, XML *xml, XCHP *chp, int *rstyle )
         case T_SZ:
             /* half points; a "strict" file may say 12pt instead */
             if ( docx_twips( WVAL( xml ), &value, 10000UL ) && value > 0 ) {
-                chp->size = (uint16_t)docx_clamp( value / 10, 2, 1000 );
+                chp->size = (uint16_t)clamp_int( value / 10, 2, 1000 );
                 chp->set |= XC_SIZE;
             }
             break;
@@ -1107,7 +924,7 @@ static void docx_ppr( DOCX *ctx, XML *xml, XPAP *pap, WTAB *tabs, int body )
                 val = xml_attr( xml, NS_W, "start" );
             }
             if ( docx_twips( val, &value, 1000 ) ) {
-                pap->left = docx_clamp( value, -31680, 31680 );
+                pap->left = clamp_int( value, -31680, 31680 );
                 pap->set |= XP_LEFT;
             }
             val = xml_attr( xml, NS_W, "right" );
@@ -1115,29 +932,29 @@ static void docx_ppr( DOCX *ctx, XML *xml, XPAP *pap, WTAB *tabs, int body )
                 val = xml_attr( xml, NS_W, "end" );
             }
             if ( docx_twips( val, &value, 1000 ) ) {
-                pap->right = docx_clamp( value, -31680, 31680 );
+                pap->right = clamp_int( value, -31680, 31680 );
                 pap->set |= XP_RIGHT;
             }
             if ( docx_twips( xml_attr( xml, NS_W, "hanging" ), &value, 1000 ) ) {
-                pap->first = -docx_clamp( value, 0, 31680 );
+                pap->first = -clamp_int( value, 0, 31680 );
                 pap->set |= XP_FIRST;
             } else if ( docx_twips( xml_attr( xml, NS_W, "firstLine" ), &value, 1000 ) ) {
-                pap->first = docx_clamp( value, 0, 31680 );
+                pap->first = clamp_int( value, 0, 31680 );
                 pap->set |= XP_FIRST;
             }
             break;
         case T_SPACING:
             if ( docx_twips( xml_attr( xml, NS_W, "before" ), &value, 1000 ) ) {
-                pap->before = (uint16_t)docx_clamp( value, 0, 31680 );
+                pap->before = (uint16_t)clamp_int( value, 0, 31680 );
                 pap->set |= XP_BEFORE;
             }
             if ( docx_twips( xml_attr( xml, NS_W, "after" ), &value, 1000 ) ) {
-                pap->after = (uint16_t)docx_clamp( value, 0, 31680 );
+                pap->after = (uint16_t)clamp_int( value, 0, 31680 );
                 pap->set |= XP_AFTER;
             }
             if ( docx_twips( xml_attr( xml, NS_W, "line" ), &value, 1000 ) && value > 0 ) {
                 rule = xml_attr( xml, NS_W, "lineRule" );
-                pap->line = (uint16_t)docx_clamp( value, 1, 31680 );
+                pap->line = (uint16_t)clamp_int( value, 1, 31680 );
                 pap->line_rule = (uint8_t)(rule == NULL ? LS_MULTIPLE : str_cmp( rule, "exact" ) == 0 ? LS_EXACT :
                                            str_cmp( rule, "atLeast" ) == 0 ? LS_ATLEAST : LS_MULTIPLE);
                 pap->set |= XP_LINE;
@@ -1164,7 +981,7 @@ static void docx_ppr( DOCX *ctx, XML *xml, XPAP *pap, WTAB *tabs, int body )
                 }
                 tab = &tabs[pap->ntabs++];
                 mem_set( tab, 0, sizeof( WTAB ) );
-                tab->pos = docx_clamp( value, -31680, 31680 );
+                tab->pos = clamp_int( value, -31680, 31680 );
                 val = WVAL( xml );
                 if ( val != NULL ) {
                     tab->kind = (uint8_t)(str_cmp( val, "clear" ) == 0 ? TAB_CLEAR :
@@ -1197,11 +1014,11 @@ static void docx_ppr( DOCX *ctx, XML *xml, XPAP *pap, WTAB *tabs, int body )
             inner = xml->depth;
             while ( xml_child( xml, inner ) ) {
                 tag = docx_tag( ctx, xml );
-                if ( tag == T_NUMID && docx_int( WVAL( xml ), &value ) ) {
+                if ( tag == T_NUMID && xf_int( WVAL( xml ), &value ) ) {
                     pap->num_id = value;
                     pap->set |= XP_NUM;
-                } else if ( tag == T_ILVL && docx_int( WVAL( xml ), &value ) ) {
-                    pap->ilvl = (uint8_t)docx_clamp( value, 0, NUM_LEVELS - 1 );
+                } else if ( tag == T_ILVL && xf_int( WVAL( xml ), &value ) ) {
+                    pap->ilvl = (uint8_t)clamp_int( value, 0, NUM_LEVELS - 1 );
                     pap->set |= XP_ILVL;
                 }
             }
@@ -1239,25 +1056,6 @@ static void docx_style_free( DOCX *ctx )
     ctx->nstyle = 0;
 }
 
-/* a style's tabs, read into a block on the stack, kept in one of its own */
-static void docx_style_tabs( DOCX *ctx, DSTYLE *style, const WTAB *tabs, int count )
-{
-    WTAB *fresh = NULL;
-
-    if ( count > 0 ) {
-        fresh = (WTAB *)try_alloc( (unsigned int)count * sizeof( WTAB ) );
-        if ( fresh == NULL ) {
-            ctx->nomem = 1;
-            count = 0;
-        } else {
-            mem_cpy( fresh, tabs, (unsigned int)count * sizeof( WTAB ) );
-        }
-    }
-    xfree( style->pap.tabs );
-    style->pap.tabs = fresh;
-    style->pap.ntabs = (uint8_t)count;
-}
-
 /* one <w:style> */
 static void docx_style_read( DOCX *ctx, XML *xml )
 {
@@ -1283,7 +1081,7 @@ static void docx_style_read( DOCX *ctx, XML *xml )
     style->is_default = (uint8_t)(val != NULL && (str_cmp( val, "1" ) == 0 || str_icmp( val, "true" ) == 0 ||
                                                   str_icmp( val, "on" ) == 0));
     val = xml_attr( xml, NS_W, "styleId" );
-    style->id = docx_str( ctx, val != NULL ? val : "" );
+    style->id = docx_str( ctx, val );
     ctx->nstyle++;
     while ( xml_child( xml, depth ) ) {
         /* docx_str can move the strings, not the styles; all the same */
@@ -1291,11 +1089,11 @@ static void docx_style_read( DOCX *ctx, XML *xml )
         switch ( docx_tag( ctx, xml ) ) {
         case T_NAME:
             val = WVAL( xml );
-            style->name = docx_str( ctx, val != NULL ? val : "" );
+            style->name = docx_str( ctx, val );
             break;
         case T_BASEDON:
             val = WVAL( xml );
-            style->based = docx_str( ctx, val != NULL ? val : "" );
+            style->based = docx_str( ctx, val );
             break;
         case T_PPR:
             docx_ppr( ctx, xml, &pap, tabs, 0 );
@@ -1306,7 +1104,7 @@ static void docx_style_read( DOCX *ctx, XML *xml )
             xfree( style->pap.tabs );
             style->pap = pap;
             style->pap.ntabs = 0;
-            docx_style_tabs( ctx, style, tabs, pap.ntabs );
+            xf_tabs_keep( &style->pap.tabs, &style->pap.ntabs, tabs, pap.ntabs, &ctx->nomem );
             break;
         case T_RPR:
             docx_rpr( ctx, xml, &style->chp, &rstyle );
@@ -1376,7 +1174,7 @@ static void docx_style_fold( DOCX *ctx, int index, int depth )
             own = style->pap.tabs;
             style->pap = pap;
             style->pap.tabs = own;
-            docx_style_tabs( ctx, style, tabs, ntabs );
+            xf_tabs_keep( &style->pap.tabs, &style->pap.ntabs, tabs, ntabs, &ctx->nomem );
             if ( style->ruled == 0 ) {
                 style->ruled = base->ruled;
             }
@@ -1560,7 +1358,7 @@ static void docx_numbering( DOCX *ctx, const char *part )
         while ( xml_child( xml, depth ) ) {
             tag = docx_tag( ctx, xml );
             inner = xml->depth;
-            if ( tag == T_ABSTRACTNUM && docx_int( xml_attr( xml, NS_W, "abstractNumId" ), &value ) &&
+            if ( tag == T_ABSTRACTNUM && xf_int( xml_attr( xml, NS_W, "abstractNumId" ), &value ) &&
                  docx_grow( ctx, (void **)&ctx->abs, &ctx->abs_cap, ctx->nabs + 1, sizeof( DABS ), MAX_ABS ) ) {
                 abs = &ctx->abs[ctx->nabs++];
                 mem_set( abs, 0, sizeof( DABS ) );
@@ -1574,7 +1372,7 @@ static void docx_numbering( DOCX *ctx, const char *part )
                     abs = &ctx->abs[ctx->nabs - 1];
                     if ( tag == T_STYLELINK || tag == T_NUMSTYLELINK ) {
                         val = WVAL( xml );
-                        which = (int)docx_str( ctx, val != NULL ? val : "" );
+                        which = (int)docx_str( ctx, val );
                         if ( tag == T_STYLELINK ) {
                             abs->style_link = (unsigned int)which;
                         } else {
@@ -1582,7 +1380,7 @@ static void docx_numbering( DOCX *ctx, const char *part )
                         }
                         continue;
                     }
-                    if ( tag != T_LVL || !docx_int( xml_attr( xml, NS_W, "ilvl" ), &which ) || which < 0 ||
+                    if ( tag != T_LVL || !xf_int( xml_attr( xml, NS_W, "ilvl" ), &which ) || which < 0 ||
                          which >= NUM_LEVELS ) {
                         continue;
                     }
@@ -1590,8 +1388,8 @@ static void docx_numbering( DOCX *ctx, const char *part )
                     deeper = xml->depth;
                     while ( xml_child( xml, deeper ) ) {
                         tag = docx_tag( ctx, xml );
-                        if ( tag == T_START && docx_int( WVAL( xml ), &value ) ) {
-                            level->start = (uint16_t)docx_clamp( value, 0, 65535L );
+                        if ( tag == T_START && xf_int( WVAL( xml ), &value ) ) {
+                            level->start = (uint16_t)clamp_int( value, 0, 65535L );
                         } else if ( tag == T_NUMFMT ) {
                             level->fmt = (uint8_t)docx_list_kind( WVAL( xml ) );
                         } else if ( tag == T_PPR ) {
@@ -1607,7 +1405,7 @@ static void docx_numbering( DOCX *ctx, const char *part )
                         }
                     }
                 }
-            } else if ( tag == T_NUM && docx_int( xml_attr( xml, NS_W, "numId" ), &value ) &&
+            } else if ( tag == T_NUM && xf_int( xml_attr( xml, NS_W, "numId" ), &value ) &&
                         docx_grow( ctx, (void **)&ctx->num, &ctx->num_cap, ctx->nnum + 1, sizeof( DNUM ), MAX_NUMS ) ) {
                 num = &ctx->num[ctx->nnum++];
                 mem_set( num, 0, sizeof( DNUM ) );
@@ -1615,14 +1413,14 @@ static void docx_numbering( DOCX *ctx, const char *part )
                 num->abs_id = -1;
                 while ( xml_child( xml, inner ) ) {
                     tag = docx_tag( ctx, xml );
-                    if ( tag == T_ABSTRACTNUMID && docx_int( WVAL( xml ), &value ) ) {
+                    if ( tag == T_ABSTRACTNUMID && xf_int( WVAL( xml ), &value ) ) {
                         num->abs_id = value;
-                    } else if ( tag == T_LVLOVERRIDE && docx_int( xml_attr( xml, NS_W, "ilvl" ), &which ) &&
+                    } else if ( tag == T_LVLOVERRIDE && xf_int( xml_attr( xml, NS_W, "ilvl" ), &which ) &&
                                 which >= 0 && which < NUM_LEVELS ) {
                         deeper = xml->depth;
                         while ( xml_child( xml, deeper ) ) {
-                            if ( docx_tag( ctx, xml ) == T_STARTOVERRIDE && docx_int( WVAL( xml ), &value ) ) {
-                                num->start[which] = (uint16_t)docx_clamp( value, 0, 65535L );
+                            if ( docx_tag( ctx, xml ) == T_STARTOVERRIDE && xf_int( WVAL( xml ), &value ) ) {
+                                num->start[which] = (uint16_t)clamp_int( value, 0, 65535L );
                                 num->over_set |= (uint16_t)(1u << which);
                             }
                         }
@@ -1730,7 +1528,7 @@ static void docx_settings( DOCX *ctx, const char *part )
         while ( xml_child( xml, depth ) ) {
             if ( docx_tag( ctx, xml ) == T_DEFAULTTAB && docx_twips( WVAL( xml ), &value, 1000 ) &&
                  value > 0 ) {
-                ctx->doc->deftab = docx_clamp( value, 20, 31680 );
+                ctx->doc->deftab = clamp_int( value, 20, 31680 );
             }
         }
     }
@@ -1980,13 +1778,6 @@ static uint16_t docx_list_start( DOCX *ctx )
     return (uint16_t)(ctx->para.list == LIST_BULLET ? 0 : start);
 }
 
-static WPARA *docx_last_para( DOCX *ctx )
-{
-    STORY *story = ctx->wb.story;
-
-    return story->count ? story->para[story->count - 1] : NULL;
-}
-
 /* the paragraph in hand ends here, with the builder's properties */
 static void docx_par( DOCX *ctx )
 {
@@ -2002,7 +1793,7 @@ static void docx_par( DOCX *ctx )
     pap->list_start = 0;
     if ( ctx->sect_mark ) {
         ctx->sect_mark = 0;
-        ctx->sect_para = docx_last_para( ctx );
+        ctx->sect_para = xf_last_para( ctx->wb.story );
     }
     PEAK();
 }
@@ -2028,12 +1819,12 @@ static void docx_image( DOCX *ctx, const char *rid, int width, int height )
         ctx->doc->lost |= LOST_IMAGES;
         return;
     }
-    kind = docx_sniff( data, len );
+    kind = xf_sniff( data, len );
     if ( kind == IMG_UNKNOWN ) {
         ctx->doc->lost |= LOST_IMAGES;
     }
-    obj = wd_image_take( ctx->doc, data, len, kind, docx_clamp( width, 0, 0x7FFFFFL ),
-                         docx_clamp( height, 0, 0x7FFFFFL ) );
+    obj = wd_image_take( ctx->doc, data, len, kind, clamp_int( width, 0, 0x7FFFFFL ),
+                         clamp_int( height, 0, 0x7FFFFFL ) );
     if ( obj >= 0 ) {
         wb_object( &ctx->wb, obj );
     }
@@ -2109,27 +1900,27 @@ static void docx_sectpr( DOCX *ctx, XML *xml )
             break;
         case T_PGMAR:
             if ( docx_twips( xml_attr( xml, NS_W, "top" ), &value, 1000 ) ) {
-                page.top = docx_clamp( value < 0 ? -value : value, 0, 31680 );
+                page.top = clamp_int( value < 0 ? -value : value, 0, 31680 );
             }
             if ( docx_twips( xml_attr( xml, NS_W, "bottom" ), &value, 1000 ) ) {
-                page.bottom = docx_clamp( value < 0 ? -value : value, 0, 31680 );
+                page.bottom = clamp_int( value < 0 ? -value : value, 0, 31680 );
             }
             if ( docx_twips( xml_attr( xml, NS_W, "left" ), &value, 1000 ) ) {
-                page.left = docx_clamp( value, 0, 31680 );
+                page.left = clamp_int( value, 0, 31680 );
             }
             if ( docx_twips( xml_attr( xml, NS_W, "right" ), &value, 1000 ) ) {
-                page.right = docx_clamp( value, 0, 31680 );
+                page.right = clamp_int( value, 0, 31680 );
             }
             if ( docx_twips( xml_attr( xml, NS_W, "header" ), &value, 1000 ) ) {
-                page.header = docx_clamp( value, 0, 31680 );
+                page.header = clamp_int( value, 0, 31680 );
             }
             if ( docx_twips( xml_attr( xml, NS_W, "footer" ), &value, 1000 ) ) {
-                page.footer = docx_clamp( value, 0, 31680 );
+                page.footer = clamp_int( value, 0, 31680 );
             }
             break;
         case T_PGNUMTYPE:
-            if ( docx_int( xml_attr( xml, NS_W, "start" ), &value ) ) {
-                page.first_page = (uint16_t)docx_clamp( value, 0, 65535L );
+            if ( xf_int( xml_attr( xml, NS_W, "start" ), &value ) ) {
+                page.first_page = (uint16_t)clamp_int( value, 0, 65535L );
             }
             break;
         case T_HEADERREF:
@@ -2147,7 +1938,7 @@ static void docx_sectpr( DOCX *ctx, XML *xml )
             runs_on = val != NULL && str_cmp( val, "continuous" ) == 0;
             break;
         case T_COLS:
-            if ( docx_int( xml_attr( xml, NS_W, "num" ), &value ) && value > 1 ) {
+            if ( xf_int( xml_attr( xml, NS_W, "num" ), &value ) && value > 1 ) {
                 doc->lost |= LOST_LAYOUT;
             }
             break;
@@ -2275,7 +2066,7 @@ static void docx_tblpr( DOCX *ctx, XML *xml )
             val = xml_attr( xml, NS_W, "type" );
             if ( (val == NULL || str_cmp( val, "dxa" ) == 0) &&
                  docx_twips( xml_attr( xml, NS_W, "w" ), &value, 1000 ) ) {
-                ctx->tbl_left = docx_clamp( value, -31680, 31680 );
+                ctx->tbl_left = clamp_int( value, -31680, 31680 );
             }
         } else if ( tag == T_TBLLOOK ) {
             val = xml_attr( xml, NS_W, "firstRow" );
@@ -2314,12 +2105,12 @@ static void docx_tcpr( DOCX *ctx, XML *xml )
             } else if ( str_cmp( val, "pct" ) == 0 ) {
                 /* fiftieths of a percent of the width between the margins */
                 text = ctx->doc->page.width - ctx->doc->page.left - ctx->doc->page.right;
-                ctx->cell_width = (int)docx_muldiv( (unsigned int)docx_clamp( text, 1440, 31680 * 2 ),
-                                                        (unsigned int)docx_clamp( value, 1, 5000 ), 5000 );
+                ctx->cell_width = (int)docx_muldiv( (unsigned int)clamp_int( text, 1440, 31680 * 2 ),
+                                                        (unsigned int)clamp_int( value, 1, 5000 ), 5000 );
             }
         } else if ( tag == T_GRIDSPAN ) {
-            if ( docx_int( WVAL( xml ), &value ) ) {
-                ctx->cell_span = (int)docx_clamp( value, 1, MAX_GRID );
+            if ( xf_int( WVAL( xml ), &value ) ) {
+                ctx->cell_span = (int)clamp_int( value, 1, MAX_GRID );
             }
         } else if ( tag == T_VMERGE ) {
             ctx->doc->lost |= LOST_TABLES;      /* cells joined downward are single cells here */
@@ -2349,7 +2140,7 @@ static void docx_cell_end( DOCX *ctx )
         }
         docx_par( ctx );
     }
-    para = docx_last_para( ctx );
+    para = xf_last_para( ctx->wb.story );
     if ( para == NULL ) {
         return;
     }
@@ -2365,7 +2156,7 @@ static void docx_cell_end( DOCX *ctx )
     }
     ctx->col += ctx->cell_span;
     if ( ctx->edge < EDGE_MAX ) {
-        ctx->edge += docx_clamp( width, 1, 31680 * 2 );
+        ctx->edge += clamp_int( width, 1, 31680 * 2 );
     }
     para->pap.flags |= PF_INTABLE | PF_CELLEND;
     if ( ctx->row.ncells < MAX_CELLS ) {
@@ -2476,7 +2267,7 @@ static void docx_note_ref( DOCX *ctx, const XML *xml, int kind )
     int32_t id;
     int obj;
 
-    if ( ctx->story != STORY_BODY || docx_quiet( ctx ) || !docx_int( xml_attr( xml, NS_W, "id" ), &id ) ) {
+    if ( ctx->story != STORY_BODY || docx_quiet( ctx ) || !xf_int( xml_attr( xml, NS_W, "id" ), &id ) ) {
         return;                         /* a note has no notes of its own */
     }
     obj = wd_note_new( ctx->doc, kind );
@@ -2502,7 +2293,7 @@ static int docx_note_begin( DOCX *ctx, const XML *xml, int kind )
     int32_t id;
 
     if ( ctx->story != STORY_NOTES || (type != NULL && str_cmp( type, "normal" ) != 0) ||
-         !docx_int( xml_attr( xml, NS_W, "id" ), &id ) ) {
+         !xf_int( xml_attr( xml, NS_W, "id" ), &id ) ) {
         return 0;                       /* the rule above the notes, and such */
     }
     /* from where the last one was found: a file has them in order */
@@ -2549,7 +2340,7 @@ static void docx_start( DOCX *ctx, XML *xml )
             }
         } else if ( xml->ns == NS_WP ) {
             if ( xml_is( xml, NS_WP, "extent" ) && ctx->draw_on && ctx->draw_cx == 0 &&
-                 docx_int( xml_attr( xml, 0, "cx" ), &value ) && docx_int( xml_attr( xml, 0, "cy" ), &high ) ) {
+                 xf_int( xml_attr( xml, 0, "cx" ), &value ) && xf_int( xml_attr( xml, 0, "cy" ), &high ) ) {
                 ctx->draw_cx = value / EMU_PER_TWIP;
                 ctx->draw_cy = high / EMU_PER_TWIP;
             }
@@ -2738,7 +2529,7 @@ static void docx_start( DOCX *ctx, XML *xml )
             if ( ctx->tbl_depth == 1 && docx_tag( ctx, xml ) == T_GRIDCOL && ctx->ngrid < MAX_GRID ) {
                 value = 0;
                 docx_twips( xml_attr( xml, NS_W, "w" ), &value, 1000 );
-                ctx->grid[ctx->ngrid++] = docx_clamp( value, 0, 31680 * 2 );
+                ctx->grid[ctx->ngrid++] = clamp_int( value, 0, 31680 * 2 );
             }
         }
         break;
@@ -2762,7 +2553,7 @@ static void docx_start( DOCX *ctx, XML *xml )
             tag = docx_tag( ctx, xml );
             if ( tag == T_TBLHEADER ) {
                 ctx->row.header = (uint8_t)docx_on( xml );
-            } else if ( tag == T_GRIDBEFORE && docx_int( WVAL( xml ), &value ) ) {
+            } else if ( tag == T_GRIDBEFORE && xf_int( WVAL( xml ), &value ) ) {
                 /* the row starts some columns in */
                 for ( ; value > 0 && ctx->col < ctx->ngrid; value--, ctx->col++ ) {
                     ctx->edge += ctx->grid[ctx->col];
@@ -2980,14 +2771,10 @@ static DOCX *docx_new( WDOC *doc )
     }
     mem_set( ctx, 0, sizeof( DOCX ) );
     /* the strings: place 0 is "", so a string that was never given is one */
-    ctx->str = (char *)try_alloc( 2048 );
-    if ( ctx->str == NULL ) {
+    if ( !xf_pool_start( &ctx->pool ) ) {
         xfree( ctx );
         return NULL;
     }
-    ctx->str[0] = 0;
-    ctx->str_len = 1;
-    ctx->str_cap = 2048;
     ctx->doc = doc;
     ctx->def_para = ctx->def_table = -1;
     ctx->theme_major = ctx->theme_minor = -1;
@@ -3019,7 +2806,7 @@ static void docx_free( DOCX *ctx )
     }
     docx_style_free( ctx );
     zip_close( ctx->zip );
-    xfree( ctx->str );
+    xfree( ctx->pool.text );
     xfree( ctx->rel );
     xfree( ctx->abs );
     xfree( ctx->num );
@@ -3178,14 +2965,15 @@ static int docx_load( const uint8_t *data, uint32_t len, WDOC *doc )
 /* writing                                                             */
 /* ------------------------------------------------------------------ */
 
+/* NS_MAIN, NS_RELS, NS_WPDRAW and NS_DRAW are written as strings of their
+   own, never pasted into a longer one: each is then the one copy the
+   reader's table (docx_spaces) holds */
 #define NS_MAIN     "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 #define NS_RELS     "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 #define NS_DRAW     "http://schemas.openxmlformats.org/drawingml/2006/main"
 #define NS_PICT     "http://schemas.openxmlformats.org/drawingml/2006/picture"
 #define NS_WPDRAW   "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 #define XML_HEAD    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
-#define DRAIN_AT    32768UL     /* a part goes to the archive this much at a time */
-#define MAX_GRIDW   63          /* the columns Word lets a table have */
 #define LEN_MAX     31680L      /* the longest length Word takes: 22 inches */
 
 /* a list made for the file: what each of its levels is, 0xFF for a
@@ -3218,22 +3006,9 @@ typedef struct {
 /* what is waiting in memory goes to the archive, when there is enough of it */
 static void docxw_drain( DOCXW *w, int all )
 {
-    uint8_t *data;
-    uint32_t len = out_tell( w->part ), size;
-
-    if ( out_error( w->part ) ) {
-        w->failed = 1;
-        return;
-    }
-    if ( len == 0 || (!all && len < DRAIN_AT) ) {
-        return;
-    }
-    data = out_data( w->part, &size );
-    if ( !zipw_write( w->zipw, data, len ) ) {
+    if ( !xf_drain( w->part, w->zipw, all ) ) {
         w->failed = 1;
     }
-    out_seek( w->part, 0 );
-    PEAK();
 }
 
 static void docxw_begin( DOCXW *w, const char *name )
@@ -3310,16 +3085,6 @@ static void docxw_toggle( DOCXW *w, const char *tag, int on, int was )
     }
 }
 
-static uint16_t docxw_under( uint16_t flags )
-{
-    return (uint16_t)(flags & CF_DUNDER ? CF_DUNDER : flags & CF_WUNDER ? CF_WUNDER : flags & CF_UNDER);
-}
-
-static uint16_t docxw_vert( uint16_t flags )
-{
-    return (uint16_t)(flags & CF_SUPER ? CF_SUPER : flags & CF_SUB);
-}
-
 /*
  * Character properties, as how "chp" differs from "base".  The order
  * is the schema's, which Word holds a file to.
@@ -3339,7 +3104,7 @@ static void docxw_rpr( DOCXW *w, const CHP *chp, const CHP *base )
     };
     const WDOC *doc = w->doc;
     uint32_t start = out_tell( w->part );
-    uint16_t under = docxw_under( chp->flags ), vert = docxw_vert( chp->flags );
+    uint16_t under = xf_under( chp->flags ), vert = xf_vert( chp->flags );
     const char *name;
     int index;
 
@@ -3369,11 +3134,11 @@ static void docxw_rpr( DOCXW *w, const CHP *chp, const CHP *base )
     if ( chp->hilite != base->hilite ) {
         out_fmt( w->part, "<w:highlight w:val=\"%s\"/>", hilites[chp->hilite <= 16 ? chp->hilite : 0] );
     }
-    if ( under != docxw_under( base->flags ) ) {
+    if ( under != xf_under( base->flags ) ) {
         out_fmt( w->part, "<w:u w:val=\"%s\"/>", under == CF_DUNDER ? "double" : under == CF_WUNDER ? "words" :
                  under ? "single" : "none" );
     }
-    if ( vert != docxw_vert( base->flags ) ) {
+    if ( vert != xf_vert( base->flags ) ) {
         out_fmt( w->part, "<w:vertAlign w:val=\"%s\"/>", vert == CF_SUPER ? "superscript" :
                  vert ? "subscript" : "baseline" );
     }
@@ -3390,21 +3155,14 @@ static void docxw_rpr( DOCXW *w, const CHP *chp, const CHP *base )
 static unsigned int docxw_list( DOCXW *w, const PAP *pap )
 {
     WLIST *list;
-    unsigned int want;
     int level = pap->level < NUM_LEVELS ? pap->level : NUM_LEVELS - 1;
 
     if ( pap->list_start == 0 && w->cur[level] != 0 && w->list[w->cur[level] - 1].kind[level] == pap->list ) {
         return w->cur[level];
     }
-    if ( w->nlist == w->list_cap ) {
-        want = w->list_cap ? w->list_cap * 2 : 16;
-        list = w->nlist >= 0x00FFFFFFUL ? NULL : (WLIST *)try_realloc( w->list, want * sizeof( WLIST ) );
-        if ( list == NULL ) {
-            w->failed = 1;
-            return 1;
-        }
-        w->list = list;
-        w->list_cap = want;
+    if ( !wd_room( (void **)&w->list, &w->list_cap, w->nlist + 1, sizeof( WLIST ), 16, 0x00FFFFFFUL, &w->failed ) ) {
+        w->failed = 1;
+        return 1;
     }
     list = &w->list[w->nlist++];
     mem_set( list->kind, 0xFF, NUM_LEVELS );
@@ -3462,23 +3220,23 @@ static void docxw_ppr( DOCXW *w, const PAP *pap, const PAP *base, const char *st
         PUT( "<w:tabs>" );
         for ( index = 0; index < pap->ntabs; index++ ) {
             out_fmt( w->part, "<w:tab w:val=\"%s\" w:leader=\"%s\" w:pos=\"%d\"/>", kinds[pap->tabs[index].kind & 3],
-                     leads[pap->tabs[index].lead & 3], docx_clamp( pap->tabs[index].pos, -LEN_MAX, LEN_MAX ) );
+                     leads[pap->tabs[index].lead & 3], clamp_int( pap->tabs[index].pos, -LEN_MAX, LEN_MAX ) );
         }
         PUT( "</w:tabs>" );
     }
     if ( pap->before != base->before || pap->after != base->after || pap->line != base->line ||
          pap->line_rule != base->line_rule ) {
         out_fmt( w->part, "<w:spacing w:before=\"%d\" w:after=\"%d\" w:line=\"%d\" w:lineRule=\"%s\"/>",
-                 docx_clamp( pap->before, 0, LEN_MAX ), docx_clamp( pap->after, 0, LEN_MAX ),
-                 docx_clamp( pap->line ? pap->line : 240, 1, LEN_MAX ),
+                 clamp_int( pap->before, 0, LEN_MAX ), clamp_int( pap->after, 0, LEN_MAX ),
+                 clamp_int( pap->line ? pap->line : 240, 1, LEN_MAX ),
                  pap->line_rule == LS_EXACT ? "exact" : pap->line_rule == LS_ATLEAST ? "atLeast" : "auto" );
     }
     /* a list's level has indents of its own: a paragraph in one says
        its own always, so that they are what it has */
     if ( listed || pap->left != base->left || pap->right != base->right || pap->first != base->first ) {
-        out_fmt( w->part, "<w:ind w:left=\"%d\" w:right=\"%d\" w:%s=\"%d\"/>", docx_clamp( pap->left, -LEN_MAX, LEN_MAX ),
-                 docx_clamp( pap->right, -LEN_MAX, LEN_MAX ), pap->first < 0 ? "hanging" : "firstLine",
-                 docx_clamp( pap->first < 0 ? -pap->first : pap->first, 0, LEN_MAX ) );
+        out_fmt( w->part, "<w:ind w:left=\"%d\" w:right=\"%d\" w:%s=\"%d\"/>", clamp_int( pap->left, -LEN_MAX, LEN_MAX ),
+                 clamp_int( pap->right, -LEN_MAX, LEN_MAX ), pap->first < 0 ? "hanging" : "firstLine",
+                 clamp_int( pap->first < 0 ? -pap->first : pap->first, 0, LEN_MAX ) );
     }
     if ( pap->align != base->align ) {
         out_fmt( w->part, "<w:jc w:val=\"%s\"/>", aligns[pap->align & 3] );
@@ -3502,8 +3260,8 @@ static void docxw_image( DOCXW *w, unsigned int obj )
 
     w->in_part[obj] = w->in_file[obj] = 1;
     w->draw_id++;
-    wide = (uint32_t)docx_clamp( image->width, 1, 3168000L ) * EMU_PER_TWIP;
-    high = (uint32_t)docx_clamp( image->height, 1, 3168000L ) * EMU_PER_TWIP;
+    wide = (uint32_t)clamp_int( image->width, 1, 3168000L ) * EMU_PER_TWIP;
+    high = (uint32_t)clamp_int( image->height, 1, 3168000L ) * EMU_PER_TWIP;
     out_fmt( w->part, "<w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">"
              "<wp:extent cx=\"%u\" cy=\"%u\"/><wp:docPr id=\"%u\" name=\"Picture %u\"/>", wide, high, w->draw_id,
              w->draw_id );
@@ -3580,7 +3338,7 @@ static void docxw_para( DOCXW *w, const WPARA *para )
 {
     char id[40];
     const WDOC *doc = w->doc;
-    const WSTYLE *style = &doc->style[para->pap.style < doc->nstyle ? para->pap.style : 0];
+    const WSTYLE *style = wd_style_get( doc, para->pap.style );
     const CHP *chp;
     const WOBJ *item;
     unsigned int off, run, pos, from;
@@ -3636,34 +3394,6 @@ static void docxw_para( DOCXW *w, const WPARA *para )
     PUT( "</w:p>" );
 }
 
-/* a table's column edges, kept in order with no two alike */
-static int docxw_grid_add( int *grid, int count, int pos )
-{
-    int at, move;
-
-    for ( at = 0; at < count && grid[at] < pos; at++ ) {
-    }
-    if ( (at < count && grid[at] == pos) || count > MAX_GRIDW ) {
-        return count;
-    }
-    for ( move = count; move > at; move-- ) {
-        grid[move] = grid[move - 1];
-    }
-    grid[at] = pos;
-    return count + 1;
-}
-
-/* which edge a place is: the last one not past it */
-static int docxw_grid_at( const int *grid, int count, int pos )
-{
-    int at = 0;
-
-    while ( at + 1 < count && grid[at + 1] <= pos ) {
-        at++;
-    }
-    return at;
-}
-
 static void docxw_cell_open( DOCXW *w, int width, int span, int ruled )
 {
     out_fmt( w->part, "<w:tc><w:tcPr><w:tcW w:w=\"%d\" w:type=\"dxa\"/>", width );
@@ -3687,7 +3417,7 @@ static void docxw_row( DOCXW *w, const STORY *story, unsigned int from, unsigned
 {
     int prev = row->left, edge;
     unsigned int index = from;
-    int cell, col = docxw_grid_at( grid, ngrid, row->left ), next, ncells = row->ncells;
+    int cell, col = xf_grid_at( grid, ngrid, row->left ), next, ncells = row->ncells;
     int ruled = row->borders && !ruled_all;
 
     if ( ncells > MAX_CELLS ) {
@@ -3706,8 +3436,8 @@ static void docxw_row( DOCXW *w, const STORY *story, unsigned int from, unsigned
     }
     for ( cell = 0; cell < ncells; cell++ ) {
         edge = row->edge[cell] > prev ? row->edge[cell] : prev + 1;
-        next = docxw_grid_at( grid, ngrid, edge );
-        docxw_cell_open( w, docx_clamp( edge - prev, 1, LEN_MAX ), next - col, ruled );
+        next = xf_grid_at( grid, ngrid, edge );
+        docxw_cell_open( w, clamp_int( edge - prev, 1, LEN_MAX ), next - col, ruled );
         col = next > col ? next : col;
         prev = edge;
         if ( index > to ) {
@@ -3743,11 +3473,11 @@ static unsigned int docxw_table( DOCXW *w, const STORY *story, unsigned int from
             continue;
         }
         row = pap->row;
-        ngrid = docxw_grid_add( grid, ngrid, row->left );
+        ngrid = xf_grid_add( grid, ngrid, row->left );
         prev = row->left;
         for ( cell = 0; cell < row->ncells && cell < MAX_CELLS; cell++ ) {
             prev = row->edge[cell] > prev ? row->edge[cell] : prev + 1;
-            ngrid = docxw_grid_add( grid, ngrid, prev );
+            ngrid = xf_grid_add( grid, ngrid, prev );
         }
         if ( !row->borders ) {
             ruled_all = 0;
@@ -3761,7 +3491,7 @@ static unsigned int docxw_table( DOCXW *w, const STORY *story, unsigned int from
         return to;
     }
     out_fmt( w->part, "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblInd w:w=\"%d\" w:type=\"dxa\"/>",
-             docx_clamp( grid[0], -LEN_MAX, LEN_MAX ) );
+             clamp_int( grid[0], -LEN_MAX, LEN_MAX ) );
     if ( ruled_all ) {
         PUT( "<w:tblBorders>" );
         docxw_border( w, "top", 1 );
@@ -3774,7 +3504,7 @@ static unsigned int docxw_table( DOCXW *w, const STORY *story, unsigned int from
     }
     PUT( "<w:tblLayout w:type=\"fixed\"/></w:tblPr><w:tblGrid>" );
     for ( cell = 0; cell + 1 < ngrid; cell++ ) {
-        out_fmt( w->part, "<w:gridCol w:w=\"%d\"/>", docx_clamp( grid[cell + 1] - grid[cell], 1, LEN_MAX ) );
+        out_fmt( w->part, "<w:gridCol w:w=\"%d\"/>", clamp_int( grid[cell + 1] - grid[cell], 1, LEN_MAX ) );
     }
     PUT( "</w:tblGrid>" );
     row_from = from;
@@ -3850,15 +3580,15 @@ static void docxw_rels( DOCXW *w, const char *name, int main_part )
         have[6] = doc->footer.count != 0;
         for ( index = 0; index < 7; index++ ) {
             if ( have[index] ) {
-                out_fmt( w->part, "<Relationship Id=\"rId%u\" Type=\"" NS_RELS "/%s\" Target=\"%s%s.xml\"/>", index + 1,
-                         parts[index], parts[index], index >= 5 ? "1" : "" );
+                out_fmt( w->part, "<Relationship Id=\"rId%u\" Type=\"%s/%s\" Target=\"%s%s.xml\"/>", index + 1,
+                         NS_RELS, parts[index], parts[index], index >= 5 ? "1" : "" );
             }
         }
     }
     for ( index = 0; index < doc->nobj; index++ ) {
         if ( w->in_part[index] ) {
-            out_fmt( w->part, "<Relationship Id=\"rImg%u\" Type=\"" NS_RELS "/image\" Target=\"media/image%u.%s\"/>",
-                     index + 1, index + 1, docxw_ext( doc->obj[index].fmt ) );
+            out_fmt( w->part, "<Relationship Id=\"rImg%u\" Type=\"%s/image\" Target=\"media/image%u.%s\"/>",
+                     index + 1, NS_RELS, index + 1, docxw_ext( doc->obj[index].fmt ) );
             w->in_part[index] = 0;
         }
     }
@@ -3866,8 +3596,12 @@ static void docxw_rels( DOCXW *w, const char *name, int main_part )
     docxw_finish( w );
 }
 
-#define W_ROOT  " xmlns:w=\"" NS_MAIN "\" xmlns:r=\"" NS_RELS "\" xmlns:wp=\"" NS_WPDRAW "\"" \
-                " xmlns:a=\"" NS_DRAW "\" xmlns:pic=\"" NS_PICT "\">"
+/* the namespaces of a part that holds text, after the root's name */
+static void docxw_root( DOCXW *w )
+{
+    out_fmt( w->part, " xmlns:w=\"%s\" xmlns:r=\"%s\" xmlns:wp=\"%s\" xmlns:a=\"%s\" xmlns:pic=\"" NS_PICT "\">",
+             NS_MAIN, NS_RELS, NS_WPDRAW, NS_DRAW );
+}
 
 /* footnotes.xml or endnotes.xml: the two rules Word wants defined, and
    each note the text referred to */
@@ -3879,7 +3613,7 @@ static void docxw_notes( DOCXW *w, int end )
 
     docxw_begin( w, end ? "word/endnotes.xml" : "word/footnotes.xml" );
     out_fmt( w->part, "<w:%ss", tag );
-    PUT( W_ROOT );
+    docxw_root( w );
     out_fmt( w->part, "<w:%s w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:%s>", tag, tag );
     out_fmt( w->part, "<w:%s w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r>"
              "</w:p></w:%s>", tag, tag );
@@ -3903,7 +3637,7 @@ static void docxw_header( DOCXW *w, const STORY *story, int footer )
 {
     docxw_begin( w, footer ? "word/footer1.xml" : "word/header1.xml" );
     PUT( footer ? "<w:ftr" : "<w:hdr" );
-    PUT( W_ROOT );
+    docxw_root( w );
     docxw_story( w, story );
     PUT( footer ? "</w:ftr>" : "</w:hdr>" );
     docxw_finish( w );
@@ -3931,7 +3665,7 @@ static void docxw_styles( DOCXW *w )
     plain.color = COLOR_AUTO;
     pap_init( &none );
     docxw_begin( w, "word/styles.xml" );
-    PUT( "<w:styles xmlns:w=\"" NS_MAIN "\"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts" );
+    out_fmt( w->part, "<w:styles xmlns:w=\"%s\"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts", NS_MAIN );
     docxw_attr_esc( w, "w:ascii", doc->font[0].name );
     docxw_attr_esc( w, "w:hAnsi", doc->font[0].name );
     docxw_attr_esc( w, "w:cs", doc->font[0].name );
@@ -3971,7 +3705,7 @@ static void docxw_numbering( DOCXW *w )
     int level, kind, fill;
 
     docxw_begin( w, "word/numbering.xml" );
-    PUT( "<w:numbering xmlns:w=\"" NS_MAIN "\">" );
+    out_fmt( w->part, "<w:numbering xmlns:w=\"%s\">", NS_MAIN );
     for ( index = 0; index < w->nlist; index++ ) {
         list = &w->list[index];
         /* the levels nothing used are of the kind the first used one is */
@@ -4091,12 +3825,15 @@ static void docxw_package( DOCXW *w )
     docxw_finish( w );
 
     docxw_begin( w, "_rels/.rels" );
-    PUT( "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
-         "<Relationship Id=\"rId1\" Type=\"" NS_RELS "/officeDocument\" Target=\"word/document.xml\"/>"
+    PUT( "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" );
+    PUT( "<Relationship Id=\"rId1\" Type=\"" );
+    PUT( NS_RELS );
+    PUT( "/officeDocument\" Target=\"word/document.xml\"/>"
          "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/"
          "core-properties\" Target=\"docProps/core.xml\"/>"
-         "<Relationship Id=\"rId3\" Type=\"" NS_RELS "/extended-properties\" Target=\"docProps/app.xml\"/>"
-         "</Relationships>" );
+         "<Relationship Id=\"rId3\" Type=\"" );
+    PUT( NS_RELS );
+    PUT( "/extended-properties\" Target=\"docProps/app.xml\"/></Relationships>" );
     docxw_finish( w );
 }
 
@@ -4168,7 +3905,7 @@ static void docxw_document( DOCXW *w )
 
     docxw_begin( w, "word/document.xml" );
     PUT( "<w:document" );
-    PUT( W_ROOT );
+    docxw_root( w );
     PUT( "<w:body>" );
     w->body = 1;
     docxw_story( w, &doc->body );
@@ -4180,13 +3917,13 @@ static void docxw_document( DOCXW *w )
     if ( doc->footer.count ) {
         PUT( "<w:footerReference w:type=\"default\" r:id=\"rId7\"/>" );
     }
-    out_fmt( w->part, "<w:pgSz w:w=\"%d\" w:h=\"%d\"%s/>", docx_clamp( page->width, 720, LEN_MAX ),
-             docx_clamp( page->height, 720, LEN_MAX ), page->landscape ? " w:orient=\"landscape\"" : "" );
+    out_fmt( w->part, "<w:pgSz w:w=\"%d\" w:h=\"%d\"%s/>", clamp_int( page->width, 720, LEN_MAX ),
+             clamp_int( page->height, 720, LEN_MAX ), page->landscape ? " w:orient=\"landscape\"" : "" );
     out_fmt( w->part, "<w:pgMar w:top=\"%d\" w:right=\"%d\" w:bottom=\"%d\" w:left=\"%d\" w:header=\"%d\""
-             " w:footer=\"%d\" w:gutter=\"0\"/>", docx_clamp( page->top, 0, LEN_MAX ),
-             docx_clamp( page->right, 0, LEN_MAX ), docx_clamp( page->bottom, 0, LEN_MAX ),
-             docx_clamp( page->left, 0, LEN_MAX ), docx_clamp( page->header, 0, LEN_MAX ),
-             docx_clamp( page->footer, 0, LEN_MAX ) );
+             " w:footer=\"%d\" w:gutter=\"0\"/>", clamp_int( page->top, 0, LEN_MAX ),
+             clamp_int( page->right, 0, LEN_MAX ), clamp_int( page->bottom, 0, LEN_MAX ),
+             clamp_int( page->left, 0, LEN_MAX ), clamp_int( page->header, 0, LEN_MAX ),
+             clamp_int( page->footer, 0, LEN_MAX ) );
     if ( page->first_page != 1 ) {
         out_fmt( w->part, "<w:pgNumType w:start=\"%u\"/>", (uint32_t)page->first_page );
     }
@@ -4235,8 +3972,8 @@ static int docx_save( WDOC *doc, OUT *out, int variant )
         }
         docxw_styles( w );
         docxw_begin( w, "word/settings.xml" );
-        out_fmt( w->part, "<w:settings xmlns:w=\"" NS_MAIN "\"><w:defaultTabStop w:val=\"%d\"/>",
-                 docx_clamp( doc->deftab, 20, LEN_MAX ) );
+        out_fmt( w->part, "<w:settings xmlns:w=\"%s\"><w:defaultTabStop w:val=\"%d\"/>", NS_MAIN,
+                 clamp_int( doc->deftab, 20, LEN_MAX ) );
         if ( w->has_foot ) {
             PUT( "<w:footnotePr><w:footnote w:id=\"-1\"/><w:footnote w:id=\"0\"/></w:footnotePr>" );
         }

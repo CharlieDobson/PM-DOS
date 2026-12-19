@@ -1149,6 +1149,31 @@ int key_service( int key )
     return 0;
 }
 
+int scroll_key( int key, int *first, int max_first, int page )
+{
+    int at = *first;
+
+    switch ( key ) {
+    case K_UP:    at--;             break;
+    case K_DOWN:  at++;             break;
+    case K_PGUP:  at -= page;       break;
+    case K_PGDN:  at += page;       break;
+    case K_HOME:
+    case K_CHOME: at = 0;           break;
+    case K_END:
+    case K_CEND:  at = max_first;   break;
+    default:
+        return 0;
+    }
+    *first = at > max_first ? max_first : at < 0 ? 0 : at;
+    return 1;
+}
+
+int scroll_thumb( int first, int max_first, int track )
+{
+    return max_first ? (int)((long)first * (track - 1) / max_first) : 0;
+}
+
 /* Alt+letter and Alt+digit arrive as a zero and the key's scan code */
 int key_alt_letter( int key )
 {

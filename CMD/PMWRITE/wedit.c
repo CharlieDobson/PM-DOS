@@ -258,10 +258,23 @@ static int p_insert( WDOC *doc, STORY *story, unsigned int pi, unsigned int off,
                      uint16_t chp, unsigned int len, const WANCH *anch, unsigned int nanch )
 {
     WPARA *para = story->para[pi];
+    UNDO *undo = (UNDO *)doc->undo;
     UREC *rec;
     int done;
 
     if ( len == 0 ) {
+        return 1;
+    }
+    /* typing: text that goes in just after what the action put in last
+       makes that record's stretch longer, not a record of its own */
+    rec = undo != NULL && undo->open != NULL ? undo->open->recs : NULL;
+    if ( attr == NULL && rec != NULL && rec->op == UR_DELETE && rec->para == pi && rec->off + rec->len == off ) {
+        if ( !wd_text_insert( doc, para, off, text, len, chp ) ) {
+            rec_fail( doc, NULL );
+            return 0;
+        }
+        rec->len += len;
+        doc->serial++;
         return 1;
     }
     if ( !rec_new( doc, UR_DELETE, pi, off, len, &rec ) ) {
@@ -1580,7 +1593,7 @@ static void copy_story( WDOC *dst, STORY *dst_story, WDOC *src, STORY *src_story
 static uint16_t map_chp( WDOC *dst, WDOC *src, uint16_t id )
 {
     CHP chp = *wd_chp_get( src, id );
-    const WFONT *font = &src->font[chp.font < src->nfont ? chp.font : 0];
+    const WFONT *font = wd_font_get( src, chp.font );
 
     if ( dst == src ) {
         return id;
@@ -1626,7 +1639,7 @@ static int map_obj( WDOC *dst, WDOC *src, unsigned int which, int depth )
     }
     obj = &src->obj[which];
     if ( obj->kind == OBJ_IMAGE ) {
-        return wd_image_new( dst, obj->data, obj->len, obj->fmt, obj->width, obj->height );
+        return wd_image_share( dst, src, which );
     }
     if ( obj->kind == OBJ_NOTE && depth < 1 && obj->story != NULL ) {
         /* what is wanted of it is read first: a new object can move the

@@ -96,13 +96,8 @@ typedef struct {
     WTAB         frame_tabs[MAX_TABS]; /* the header's or footer's frame's */
     int          nframe_tabs;
     uint8_t     *buf;                  /* a paragraph's lines, joined */
-    unsigned int blen;
+    unsigned int blen, buf_cap;
 } SAM;
-
-static int sam_clamp( int value, int low, int high )
-{
-    return value < low ? low : value > high ? high : value;
-}
 
 static int sam_num( const uint8_t *text, unsigned int len )
 {
@@ -226,20 +221,13 @@ static void sam_copy( char *dst, unsigned int max, const uint8_t *text, unsigned
 static SAMSTYLE *sam_style_new( SAM *sam, const uint8_t *name, unsigned int len )
 {
     SAMSTYLE *fresh;
-    unsigned int cap;
 
     if ( sam->nstyle >= SAM_STYLES ) {
         return NULL;
     }
-    if ( sam->nstyle >= sam->style_cap ) {
-        cap = sam->style_cap + 16;
-        fresh = (SAMSTYLE *)try_realloc( sam->style, cap * sizeof( SAMSTYLE ) );
-        if ( fresh == NULL ) {
-            sam->nomem = 1;
-            return NULL;
-        }
-        sam->style = fresh;
-        sam->style_cap = cap;
+    if ( !wd_room( (void **)&sam->style, &sam->style_cap, sam->nstyle + 1, sizeof( SAMSTYLE ), 16, SAM_STYLES,
+                   &sam->nomem ) ) {
+        return NULL;
     }
     fresh = &sam->style[sam->nstyle++];
     mem_set( fresh, 0, sizeof( SAMSTYLE ) );
@@ -267,7 +255,7 @@ static void sam_fnt( SAM *sam, SAMSTYLE *style, int count )
                                              ((flags >> 14) & 3) == 2 ? 1 : -1 );
     }
     if ( size >= 20 ) {
-        style->chp.size = (uint16_t)(sam_clamp( size, 20, 16380 ) / 10);
+        style->chp.size = (uint16_t)(clamp_int( size, 20, 16380 ) / 10);
     }
     style->chp.color = color == 0 ? COLOR_AUTO : RGB( color & 255, (color >> 8) & 255, (color >> 16) & 255 );
     style->chp.flags = 0;
@@ -293,9 +281,9 @@ static void sam_fnt( SAM *sam, SAMSTYLE *style, int count )
 static void sam_algn( SAM *sam, SAMSTYLE *style, int count )
 {
     int32_t flags = sam_val( sam, count, 0 );
-    int every = sam_clamp( sam_val( sam, count, 2 ), 0, SAM_MAX_TWIPS );
-    int first = sam_clamp( sam_val( sam, count, 3 ), 0, SAM_MAX_TWIPS );
-    int rest = sam_clamp( sam_val( sam, count, 4 ), 0, SAM_MAX_TWIPS );
+    int every = clamp_int( sam_val( sam, count, 2 ), 0, SAM_MAX_TWIPS );
+    int first = clamp_int( sam_val( sam, count, 3 ), 0, SAM_MAX_TWIPS );
+    int rest = clamp_int( sam_val( sam, count, 4 ), 0, SAM_MAX_TWIPS );
 
     style->pap.align = (uint8_t)(flags & 8 ? AL_JUSTIFY : flags & 4 ? AL_CENTER : flags & 2 ? AL_RIGHT : AL_LEFT);
     style->pap.left = every + rest;
@@ -312,14 +300,14 @@ static void sam_spc( SAM *sam, SAMSTYLE *style, int count )
     style->pap.line = 240;
     if ( flags & 8 ) {
         style->pap.line_rule = LS_EXACT;
-        style->pap.line = (uint16_t)sam_clamp( sam_val( sam, count, 1 ), 20, SAM_MAX_TWIPS );
+        style->pap.line = (uint16_t)clamp_int( sam_val( sam, count, 1 ), 20, SAM_MAX_TWIPS );
     } else if ( flags & 4 ) {
         style->pap.line = 480;
     } else if ( flags & 2 ) {
         style->pap.line = 360;
     }
-    style->pap.before = (uint16_t)sam_clamp( sam_val( sam, count, 3 ), 0, SAM_MAX_TWIPS );
-    style->pap.after = (uint16_t)sam_clamp( sam_val( sam, count, 4 ), 0, SAM_MAX_TWIPS );
+    style->pap.before = (uint16_t)clamp_int( sam_val( sam, count, 3 ), 0, SAM_MAX_TWIPS );
+    style->pap.after = (uint16_t)clamp_int( sam_val( sam, count, 4 ), 0, SAM_MAX_TWIPS );
 }
 
 static void sam_brk( SAM *sam, SAMSTYLE *style, int count )
@@ -358,7 +346,7 @@ static int sam_tabs( const SAM *sam, int count, int at, WTAB *tabs )
 
     for ( index = 0; index < want && have < MAX_TABS && at + 2 + index * 2 < count; index++ ) {
         kind = sam_val( sam, count, at + 1 + index * 2 );
-        tabs[have].pos = sam_clamp( sam_val( sam, count, at + 2 + index * 2 ), 0, SAM_MAX_TWIPS );
+        tabs[have].pos = clamp_int( sam_val( sam, count, at + 2 + index * 2 ), 0, SAM_MAX_TWIPS );
         tabs[have].kind = kinds[kind >= 0 && kind <= 4 ? kind : 0];
         tabs[have].lead = LEAD_NONE;
         tabs[have].spare = 0;
@@ -386,7 +374,7 @@ static void sam_rght( SAM *sam, int count )
     page->top = sam_val( sam, count, 6 );
     page->right = sam_val( sam, count, 7 );
     page->landscape = (uint8_t)(page->width > page->height);
-    columns = sam_clamp( sam_val( sam, count, 14 ), 0, 16 );
+    columns = clamp_int( sam_val( sam, count, 14 ), 0, 16 );
     if ( columns > 1 ) {
         sam->doc->lost |= LOST_LAYOUT;
     }
@@ -469,7 +457,10 @@ static int sam_join( SAM *sam )
         }
     }
     for ( ;; ) {
-        /* the buffer is as long as the file: every line fits */
+        /* the buffer grows to the longest paragraph */
+        if ( !wd_room( (void **)&sam->buf, &sam->buf_cap, sam->blen + len, 1, 1024, 0xFFFFFFFFUL, &sam->nomem ) ) {
+            return 0;
+        }
         mem_cpy( sam->buf + sam->blen, text, len );
         sam->blen += len;
         mark = sam->pos;
@@ -517,7 +508,7 @@ static void sam_font( SAM *sam, WBUILD *wb, const uint8_t *text, unsigned int le
         size[field] = len - start[field];
     }
     if ( size[0] > 0 && sam_num( text, size[0] ) >= 20 ) {
-        wb->chp.size = (uint16_t)(sam_clamp( sam_num( text, size[0] ), 20, 16380 ) / 10);
+        wb->chp.size = (uint16_t)(clamp_int( sam_num( text, size[0] ), 20, 16380 ) / 10);
     }
     if ( field >= 1 && size[1] > 0 ) {
         /* what comes before the name is a digit or "!", not part of it */
@@ -737,11 +728,6 @@ static int sam_load( const uint8_t *data, uint32_t len, WDOC *doc )
         return WE_NOMEM;
     }
     mem_set( sam, 0, sizeof( SAM ) );
-    sam->buf = (uint8_t *)try_alloc( len + 1 );
-    if ( sam->buf == NULL ) {
-        xfree( sam );
-        return WE_NOMEM;
-    }
     sam->data = data;
     sam->len = len;
     sam->doc = doc;
@@ -823,7 +809,7 @@ static int sam_load( const uint8_t *data, uint32_t len, WDOC *doc )
                 } else {
                     doc->page.footer = sam_val( sam, count, 4 );
                 }
-                sam->nframe_tabs = sam_tabs( sam, count, 15 + (int)sam_clamp( sam_val( sam, count, 14 ), 0, 16 ) * 2,
+                sam->nframe_tabs = sam_tabs( sam, count, 15 + (int)clamp_int( sam_val( sam, count, 14 ), 0, 16 ) * 2,
                                              sam->frame_tabs );
             }
         } else if ( sam_is( name, nlen, "txt" ) ) {
@@ -877,17 +863,17 @@ static void samw_key( const PAP *pap, int base, SAMOUT *key )
     key->base = (uint8_t)base;
     key->list = (uint8_t)(pap->list == LIST_NONE ? LIST_NONE : pap->list == LIST_BULLET ? LIST_BULLET : LIST_NUMBER);
     key->flags = (uint16_t)(pap->flags & (PF_PAGEBEFORE | PF_KEEPNEXT | PF_KEEP));
-    key->before = (uint16_t)sam_clamp( pap->before, 0, SAM_MAX_TWIPS );
-    key->after = (uint16_t)sam_clamp( pap->after, 0, SAM_MAX_TWIPS );
+    key->before = (uint16_t)clamp_int( pap->before, 0, SAM_MAX_TWIPS );
+    key->after = (uint16_t)clamp_int( pap->after, 0, SAM_MAX_TWIPS );
     if ( pap->line_rule == LS_MULTIPLE ) {
         key->line_rule = LS_MULTIPLE;
         key->line = (uint16_t)(pap->line < 300 ? 240 : pap->line < 420 ? 360 : 480);
     } else {
         key->line_rule = LS_EXACT;
-        key->line = (uint16_t)sam_clamp( pap->line, 20, SAM_MAX_TWIPS );
+        key->line = (uint16_t)clamp_int( pap->line, 20, SAM_MAX_TWIPS );
     }
-    key->left = sam_clamp( pap->left, 0, SAM_MAX_TWIPS );
-    key->first = sam_clamp( pap->first, -key->left, SAM_MAX_TWIPS );
+    key->left = clamp_int( pap->left, 0, SAM_MAX_TWIPS );
+    key->first = clamp_int( pap->first, -key->left, SAM_MAX_TWIPS );
 }
 
 static int samw_same( const SAMOUT *lhs, const SAMOUT *rhs )
@@ -1030,7 +1016,7 @@ static void samw_para( SAMW *sw, WPARA *para, int depth, int lead, int trail )
             if ( chp->font == base->font && chp->size == base->size && color == base->color ) {
                 samw_str( sw, "<:f>" );
             } else {
-                str_cpyn( face, sw->doc->font[chp->font < sw->doc->nfont ? chp->font : 0].name, FONT_NAME_LEN );
+                str_cpyn( face, wd_font_get( sw->doc, chp->font )->name, FONT_NAME_LEN );
                 for ( index = 0; face[index]; index++ ) {
                     if ( face[index] == ',' || face[index] == '<' || face[index] == '>' ) {
                         face[index] = ' ';
@@ -1148,7 +1134,7 @@ static void samw_tag( SAMW *sw, const SAMOUT *sty, unsigned int key )
     OUT *out = sw->out;
     const CHP *chp = &sw->doc->style[sty->base].chp;
     const PAP *pap = &sw->doc->style[sty->base].pap;
-    const WFONT *font = &sw->doc->font[chp->font < sw->doc->nfont ? chp->font : 0];
+    const WFONT *font = wd_font_get( sw->doc, chp->font );
     uint32_t flags, color = chp->color == COLOR_AUTO ? 0 : chp->color;
     int hang = sty->first < 0 ? -sty->first : 0;
 
@@ -1226,7 +1212,7 @@ static void samw_tabs( OUT *out, const WPARA *para )
     out_fmt( out, "\t\t%u\r\n", (uint32_t)para->pap.ntabs );
     for ( index = 0; index < para->pap.ntabs; index++ ) {
         out_fmt( out, "\t\t%u\r\n\t\t%d\r\n", (uint32_t)(para->pap.tabs[index].kind & 3) + 1,
-                 sam_clamp( para->pap.tabs[index].pos, 0, SAM_MAX_TWIPS ) );
+                 clamp_int( para->pap.tabs[index].pos, 0, SAM_MAX_TWIPS ) );
     }
 }
 
@@ -1315,7 +1301,7 @@ static int sam_save( WDOC *doc, OUT *out, int variant )
         samw_tabs( out, samw_tabbed( &doc->body ) );
     } else {
         out_str( out, "\t\t12\r\n" );
-        step = sam_clamp( doc->deftab, 72, 2400 );
+        step = clamp_int( doc->deftab, 72, 2400 );
         for ( index = 1; index <= 12; index++ ) {
             out_fmt( out, "\t\t1\r\n\t\t%d\r\n", step * (int)index );
         }

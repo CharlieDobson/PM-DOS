@@ -217,7 +217,7 @@ static int screen_char( uint32_t code )
     if ( code < 0x80 ) {
         return code < 0x20 ? ' ' : (int)code;
     }
-    cp_screen( country.codepage ? country.codepage : CP_437, code, near_buf );
+    cp_screen( screen_codepage(), code, near_buf );
     return (uint8_t)near_buf[0];
 }
 
@@ -571,7 +571,7 @@ static int cover_room( unsigned int bytes )
 static void pix_text( const PIXCTX *pc, const LSEG *seg, const CHP *chp, int fg, int bg )
 {
     COVER block;
-    TFACE *face = tf_face( &pc->ed->doc->font[chp->font < pc->ed->doc->nfont ? chp->font : 0], chp->flags );
+    TFACE *face = tf_face( wd_font_get( pc->ed->doc, chp->font ), chp->flags );
     uint16_t piece[96];
     int32_t pen, em = seg->size * scale, start;
     unsigned int done = 0, part, index;
@@ -1141,7 +1141,7 @@ static void pdf_draw( void )
         xfree( pdf->lines );
         pdf->lines = NULL;
         pdf->nlines = 0;
-        rc = pdfview_text( pdf->page, country.codepage ? country.codepage : CP_437, &pdf->lines, &pdf->nlines );
+        rc = pdfview_text( pdf->page, screen_codepage(), &pdf->lines, &pdf->nlines );
         pdf->lines_page = pdf->page;
         pdf->top = 0;
         if ( rc != PV_OK ) {

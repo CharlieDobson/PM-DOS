@@ -116,6 +116,12 @@ int   key_alt_letter( int key );    /* 'A'..'Z', '0'..'9', or 0 */
    app_abandon), K_DUMP and K_SHOT are written.  1 = it was one. */
 int   key_service( int key );
 void  app_abandon( void );          /* the program's own */
+/* a window of text "page" lines high whose first line is *first, of
+   0 to max_first: Up, Down, PgUp, PgDn, Home, Ctrl+Home, End and
+   Ctrl+End move it.  1 = the key was one of those. */
+int   scroll_key( int key, int *first, int max_first, int page );
+/* which of a scroll bar's "track" cells the box is in */
+int   scroll_thumb( int first, int max_first, int track );
 
 /* ------------------------------------------------------------------ */
 /* the mouse: the left button, as events on screen cells               */

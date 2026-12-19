@@ -203,12 +203,20 @@ int doc_find( const char *path )
     return -1;
 }
 
+int docs_full( void )
+{
+    if ( ndocs >= MAX_DOCS ) {
+        msg_box( "No more documents can be open at once. Close one first.", MB_OK );
+        return 1;
+    }
+    return 0;
+}
+
 int doc_add( EDITOR *ed, PDFDOCVIEW *pdf, const char *path )
 {
     PWDOC *doc;
 
-    if ( ndocs >= MAX_DOCS ) {
-        msg_box( "No more documents can be open at once. Close one first.", MB_OK );
+    if ( docs_full() ) {
         return -1;
     }
     doc = &docs[ndocs];

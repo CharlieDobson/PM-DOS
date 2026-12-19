@@ -625,10 +625,25 @@ void help_close( void )
     app_layout();
 }
 
+/* The rendered line (rl), at most "most" cells of it, from column 1, and
+   blanks in "frame" to column scr_cols - 2: each cell written once, the
+   line in one call, where a fill of the row and then a call a character
+   wrote each cell twice (HELP's draw_line does the same) */
+static void help_row( int row, int most, uint8_t frame )
+{
+    int len = rl.len < most ? rl.len : most;
+
+    if ( len < 0 ) {
+        len = 0;
+    }
+    scr_putattr( row, 1, (const char *)rl.ch, rl.attr, len );
+    scr_fill( row, 1 + len, scr_cols - 2 - len, ' ', frame );
+}
+
 void help_draw( int active )
 {
     char title[90];
-    int rows = help_rows(), row, len, col, index;
+    int rows = help_rows(), row, len, index;
     uint8_t frame = pal.help;
 
     if ( shown_topic < 0 ) {
@@ -648,11 +663,8 @@ void help_draw( int active )
     scr_putn( 1, (scr_cols - len) / 2, title, len, active ? pal.menu : frame );
     /* the links to Contents, Index and Back, and a line under them */
     scr_ch( 2, 0, 0xB3, frame );
-    scr_fill( 2, 1, scr_cols - 2, ' ', frame );
     render( -1 );
-    for ( col = 0; col < rl.len && col < scr_cols - 3; col++ ) {
-        scr_ch( 2, 1 + col, rl.ch[col], rl.attr[col] );
-    }
+    help_row( 2, scr_cols - 3, frame );
     scr_ch( 2, scr_cols - 1, 0xB3, frame );
     scr_ch( 3, 0, 0xC3, frame );
     scr_fill( 3, 1, scr_cols - 2, 0xC4, frame );
@@ -660,11 +672,8 @@ void help_draw( int active )
     for ( row = 0; row < rows - 3; row++ ) {
         int at = 4 + row;
         scr_ch( at, 0, 0xB3, frame );
-        scr_fill( at, 1, scr_cols - 2, ' ', frame );
         render( (int)(h_top + (unsigned int)row) );
-        for ( col = 0; col < rl.len && col < scr_cols - 2; col++ ) {
-            scr_ch( at, 1 + col, rl.ch[col], rl.attr[col] );
-        }
+        help_row( at, scr_cols - 2, frame );
         scr_ch( at, scr_cols - 1, 0xB3, frame );
     }
     if ( active && rows - 3 >= 3 ) {

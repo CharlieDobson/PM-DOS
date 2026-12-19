@@ -290,6 +290,14 @@ void tree_space( DTREE *tree )
     sys_crit_seen();
 }
 
+void drive_root( char *buf, int drive )
+{
+    buf[0] = (char)('A' + drive);
+    buf[1] = ':';
+    buf[2] = '\\';
+    buf[3] = 0;
+}
+
 /* A drive's tree: read now if it has not been, or if "reread".  NULL
    when the drive cannot be read - no disk in it, usually. */
 DTREE *tree_get( int drive, int reread )
@@ -306,8 +314,7 @@ DTREE *tree_get( int drive, int reread )
     }
     tree_free( tree );
     tree->drive = drive;
-    scan_path[0] = (char)('A' + drive);
-    str_cpy( scan_path + 1, ":\\" );
+    drive_root( scan_path, drive );
     scan_count = 0;
     scan_failed = 0;
     sys_crit_seen();
@@ -352,10 +359,7 @@ void tree_path( DTREE *tree, int node, char *buf )
 {
     int chain[PATH_MAX / 2], count = 0, index;
 
-    buf[0] = (char)('A' + tree->drive);
-    buf[1] = ':';
-    buf[2] = '\\';
-    buf[3] = 0;
+    drive_root( buf, tree->drive );
     for ( index = node; index > 0 && count < PATH_MAX / 2; index = tree->node[index].parent ) {
         chain[count++] = index;
     }

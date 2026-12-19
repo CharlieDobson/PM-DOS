@@ -478,16 +478,6 @@ static void t2_line( T2 *run, fx dx, fx dy )
     gl_line( run->xpos, run->ypos );
 }
 
-static void t2_curve( T2 *run, fx dx1, fx dy1, fx dx2, fx dy2, fx dx3, fx dy3 )
-{
-    fx x1 = run->xpos + dx1, y1 = run->ypos + dy1;
-    fx x2 = x1 + dx2, y2 = y1 + dy2;
-
-    run->xpos = x2 + dx3;
-    run->ypos = y2 + dy3;
-    gl_curve( x1, y1, x2, y2, run->xpos, run->ypos );
-}
-
 /* the width, if this operator's operands start with one: it is there
    when there is one operand more than the operator takes */
 static void t2_width( T2 *run, int extra )
@@ -588,14 +578,14 @@ static void t2_run( T2 *run, uint32_t start, uint32_t size )
             break;
         case 8:                                     /* rrcurveto */
             for ( index = 0; index + 5 < run->sp; index += 6 ) {
-                t2_curve( run, st[index], st[index + 1], st[index + 2], st[index + 3],
-                          st[index + 4], st[index + 5] );
+                gl_rcurve( &run->xpos, &run->ypos, st[index], st[index + 1], st[index + 2], st[index + 3],
+                           st[index + 4], st[index + 5] );
             }
             break;
         case 24:                                    /* rcurveline */
             for ( index = 0; index + 7 < run->sp; index += 6 ) {
-                t2_curve( run, st[index], st[index + 1], st[index + 2], st[index + 3],
-                          st[index + 4], st[index + 5] );
+                gl_rcurve( &run->xpos, &run->ypos, st[index], st[index + 1], st[index + 2], st[index + 3],
+                           st[index + 4], st[index + 5] );
             }
             if ( index + 1 < run->sp ) {
                 t2_line( run, st[index], st[index + 1] );
@@ -606,8 +596,8 @@ static void t2_run( T2 *run, uint32_t start, uint32_t size )
                 t2_line( run, st[index], st[index + 1] );
             }
             if ( index + 5 < run->sp ) {
-                t2_curve( run, st[index], st[index + 1], st[index + 2], st[index + 3],
-                          st[index + 4], st[index + 5] );
+                gl_rcurve( &run->xpos, &run->ypos, st[index], st[index + 1], st[index + 2], st[index + 3],
+                           st[index + 4], st[index + 5] );
             }
             break;
         case 26:                                    /* vvcurveto */
@@ -617,7 +607,7 @@ static void t2_run( T2 *run, uint32_t start, uint32_t size )
                 dx = st[index++];
             }
             for ( ; index + 3 < run->sp; index += 4 ) {
-                t2_curve( run, dx, st[index], st[index + 1], st[index + 2], 0, st[index + 3] );
+                gl_rcurve( &run->xpos, &run->ypos, dx, st[index], st[index + 1], st[index + 2], 0, st[index + 3] );
                 dx = 0;
             }
             break;
@@ -628,7 +618,7 @@ static void t2_run( T2 *run, uint32_t start, uint32_t size )
                 dy = st[index++];
             }
             for ( ; index + 3 < run->sp; index += 4 ) {
-                t2_curve( run, st[index], dy, st[index + 1], st[index + 2], st[index + 3], 0 );
+                gl_rcurve( &run->xpos, &run->ypos, st[index], dy, st[index + 1], st[index + 2], st[index + 3], 0 );
                 dy = 0;
             }
             break;
@@ -640,9 +630,9 @@ static void t2_run( T2 *run, uint32_t start, uint32_t size )
                    number says, not straight along */
                 hold = run->sp - index == 5 ? st[index + 4] : 0;
                 if ( horiz ) {
-                    t2_curve( run, st[index], 0, st[index + 1], st[index + 2], hold, st[index + 3] );
+                    gl_rcurve( &run->xpos, &run->ypos, st[index], 0, st[index + 1], st[index + 2], hold, st[index + 3] );
                 } else {
-                    t2_curve( run, 0, st[index], st[index + 1], st[index + 2], st[index + 3], hold );
+                    gl_rcurve( &run->xpos, &run->ypos, 0, st[index], st[index + 1], st[index + 2], st[index + 3], hold );
                 }
             }
             break;
@@ -677,31 +667,31 @@ static void t2_run( T2 *run, uint32_t start, uint32_t size )
             switch ( b0 ) {
             case 34:                                /* hflex */
                 if ( count >= 7 ) {
-                    t2_curve( run, st[0], 0, st[1], st[2], st[3], 0 );
-                    t2_curve( run, st[4], 0, st[5], -st[2], st[6], 0 );
+                    gl_rcurve( &run->xpos, &run->ypos, st[0], 0, st[1], st[2], st[3], 0 );
+                    gl_rcurve( &run->xpos, &run->ypos, st[4], 0, st[5], -st[2], st[6], 0 );
                 }
                 break;
             case 35:                                /* flex */
                 if ( count >= 12 ) {
-                    t2_curve( run, st[0], st[1], st[2], st[3], st[4], st[5] );
-                    t2_curve( run, st[6], st[7], st[8], st[9], st[10], st[11] );
+                    gl_rcurve( &run->xpos, &run->ypos, st[0], st[1], st[2], st[3], st[4], st[5] );
+                    gl_rcurve( &run->xpos, &run->ypos, st[6], st[7], st[8], st[9], st[10], st[11] );
                 }
                 break;
             case 36:                                /* hflex1 */
                 if ( count >= 9 ) {
-                    t2_curve( run, st[0], st[1], st[2], st[3], st[4], 0 );
-                    t2_curve( run, st[5], 0, st[6], st[7], st[8], -(st[1] + st[3] + st[7]) );
+                    gl_rcurve( &run->xpos, &run->ypos, st[0], st[1], st[2], st[3], st[4], 0 );
+                    gl_rcurve( &run->xpos, &run->ypos, st[5], 0, st[6], st[7], st[8], -(st[1] + st[3] + st[7]) );
                 }
                 break;
             case 37:                                /* flex1 */
                 if ( count >= 11 ) {
                     dx = st[0] + st[2] + st[4] + st[6] + st[8];
                     dy = st[1] + st[3] + st[5] + st[7] + st[9];
-                    t2_curve( run, st[0], st[1], st[2], st[3], st[4], st[5] );
+                    gl_rcurve( &run->xpos, &run->ypos, st[0], st[1], st[2], st[3], st[4], st[5] );
                     if ( (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ) {
-                        t2_curve( run, st[6], st[7], st[8], st[9], st[10], -dy );
+                        gl_rcurve( &run->xpos, &run->ypos, st[6], st[7], st[8], st[9], st[10], -dy );
                     } else {
-                        t2_curve( run, st[6], st[7], st[8], st[9], -dx, st[10] );
+                        gl_rcurve( &run->xpos, &run->ypos, st[6], st[7], st[8], st[9], -dx, st[10] );
                     }
                 }
                 break;

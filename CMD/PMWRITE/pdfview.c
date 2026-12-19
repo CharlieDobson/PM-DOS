@@ -22,6 +22,7 @@
  */
 #include "pdfview.h"
 #include "gfx.h"
+#include "fmt.h"
 
 #define JPEG_SIDE   4096                    /* pixels, either way */
 #define JPEG_BYTES  (16UL * 1024 * 1024)    /* of the picture decoded */
@@ -331,59 +332,6 @@ int pdfview_text( int page, int codepage, char ***lines, int *count )
 /* a JPEG file                                                         */
 /* ------------------------------------------------------------------ */
 
-/*
- * The markers of a JPEG file up to its picture: how large it is, how
- * many components, and whether Adobe's marker is there - which is what
- * says that four components are inks written upside down, 255 for
- * none.  0 if it is not a JPEG of the kind DCT.C reads.
- */
-static int jpeg_look( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height, int *comps, int *adobe )
-{
-    uint32_t pos = 2, size;
-    int marker;
-
-    *adobe = 0;
-    if ( len < 4 || data[0] != 0xFF || data[1] != 0xD8 ) {
-        return 0;
-    }
-    while ( pos + 4 <= len ) {
-        if ( data[pos] != 0xFF ) {
-            return 0;
-        }
-        marker = data[pos + 1];
-        if ( marker == 0xFF ) {
-            pos++;                              /* fill bytes before a marker */
-            continue;
-        }
-        if ( marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) ) {
-            pos += 2;                           /* these have nothing after them */
-            continue;
-        }
-        size = ((uint32_t)data[pos + 2] << 8) | data[pos + 3];
-        if ( size < 2 || size > len - pos - 2 ) {
-            return 0;
-        }
-        if ( marker == 0xC0 || marker == 0xC1 ) {
-            if ( size < 8 || data[pos + 4] != 8 ) {
-                return 0;                       /* twelve bits a sample */
-            }
-            *height = ((uint32_t)data[pos + 5] << 8) | data[pos + 6];
-            *width = ((uint32_t)data[pos + 7] << 8) | data[pos + 8];
-            *comps = data[pos + 9];
-            return *width != 0 && *height != 0 && (*comps == 1 || *comps == 3 || *comps == 4);
-        }
-        if ( (marker >= 0xC2 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) ||
-             marker == 0xDA || marker == 0xD9 ) {
-            return 0;                           /* progressive, lossless, arithmetic; or no frame */
-        }
-        if ( marker == 0xEE && size >= 14 && mem_cmp( data + pos + 4, "Adobe", 5 ) == 0 ) {
-            *adobe = 1;
-        }
-        pos += 2 + size;
-    }
-    return 0;
-}
-
 uint8_t *pdfview_jpeg( const uint8_t *data, uint32_t len, uint32_t *width, uint32_t *height, int *refused )
 {
     static IN *in;
@@ -393,13 +341,21 @@ uint8_t *pdfview_jpeg( const uint8_t *data, uint32_t len, uint32_t *width, uint3
     uint32_t wide, high;
     unsigned int row, col;
     uint8_t *line, *pix;
-    int comps, adobe, keep, ink, why;
+    int comps, adobe, why, frame;
+    JPEGINFO info;
 
     *width = *height = 0;
     if ( refused != NULL ) {
         *refused = 0;
     }
-    if ( data == NULL || !jpeg_look( data, len, &wide, &high, &comps, &adobe ) ||
+    /* the frames DCT.C reads: baseline and extended, eight bits */
+    frame = jpeg_frame( data, len, &info );
+    wide = info.width;
+    high = info.height;
+    comps = info.comps;
+    adobe = info.adobe;
+    if ( (frame != 0xC0 && frame != 0xC1) || info.bits != 8 || wide == 0 || high == 0 ||
+         (comps != 1 && comps != 3 && comps != 4) ||
          wide > JPEG_SIDE || high > JPEG_SIDE || wide * high * 3 > JPEG_BYTES ) {
         if ( refused != NULL ) {
             *refused = 1;
@@ -430,22 +386,17 @@ uint8_t *pdfview_jpeg( const uint8_t *data, uint32_t len, uint32_t *width, uint3
                     break;
                 }
                 pix = jpeg_out + row * wide * 3;
-                for ( col = 0; col < wide; col++, pix += 3 ) {
-                    if ( comps == 1 ) {
-                        pix[0] = pix[1] = pix[2] = line[col];
-                    } else if ( comps == 3 ) {
+                if ( comps == 4 ) {
+                    cmyk_to_bgr( line, pix, wide, adobe );     /* four inks, as IMAGE.C turns them into light */
+                } else if ( comps == 3 ) {
+                    for ( col = 0; col < wide; col++, pix += 3 ) {
                         pix[0] = line[col * 3 + 2];
                         pix[1] = line[col * 3 + 1];
                         pix[2] = line[col * 3];
-                    } else {
-                        /* four inks, as IMAGE.C turns them into light */
-                        keep = adobe ? line[col * 4 + 3] : 255 - line[col * 4 + 3];
-                        ink = (adobe ? line[col * 4] : 255 - line[col * 4]) * keep;
-                        pix[2] = (uint8_t)DIV255( ink );
-                        ink = (adobe ? line[col * 4 + 1] : 255 - line[col * 4 + 1]) * keep;
-                        pix[1] = (uint8_t)DIV255( ink );
-                        ink = (adobe ? line[col * 4 + 2] : 255 - line[col * 4 + 2]) * keep;
-                        pix[0] = (uint8_t)DIV255( ink );
+                    }
+                } else {
+                    for ( col = 0; col < wide; col++, pix += 3 ) {
+                        pix[0] = pix[1] = pix[2] = line[col];
                     }
                 }
             }

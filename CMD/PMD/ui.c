@@ -215,23 +215,14 @@ void text_window( const char *title, const TEXT *text, const TEXTMARK *mark )
             }
             continue;
         }
-        switch ( key ) {
-        case K_UP:    first--;              break;
-        case K_DOWN:  first++;              break;
-        case K_PGUP:  first -= rows - 1;    break;
-        case K_PGDN:  first += rows - 1;    break;
-        case K_HOME:
-        case K_CHOME: first = 0; shift = 0; break;
-        case K_END:
-        case K_CEND:  first = max_first;    break;
-        case K_LEFT:  shift -= 8;           break;
-        case K_RIGHT: shift += 8;           break;
-        }
-        if ( first > max_first ) {
-            first = max_first;
-        }
-        if ( first < 0 ) {
-            first = 0;
+        if ( scroll_key( key, &first, max_first, rows - 1 ) ) {
+            if ( key == K_HOME || key == K_CHOME ) {
+                shift = 0;
+            }
+        } else if ( key == K_LEFT ) {
+            shift -= 8;
+        } else if ( key == K_RIGHT ) {
+            shift += 8;
         }
         if ( shift > max_shift ) {
             shift = max_shift;

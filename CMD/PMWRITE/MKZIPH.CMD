@@ -19,9 +19,9 @@ set OBJ=HOSTOBJ\ZIPH
 set DEFS=
 set MORE=
 if /i "%1"=="FORMATS" set DEFS=-dPW_FORMATS -dPW_PEAK -dHAVE_DOCX -dHAVE_ODT
-if /i "%1"=="FORMATS" set MORE=dump fmttab f_txt f_stubs f_docx f_odt
+if /i "%1"=="FORMATS" set MORE=dump fmttab f_txt f_stubs f_docx f_odt xfmt
 if /i "%1"=="DOCX" set DEFS=-dPW_FORMATS -dPW_PEAK -dHAVE_DOCX
-if /i "%1"=="DOCX" set MORE=dump fmttab f_txt f_stubs f_docx
+if /i "%1"=="DOCX" set MORE=dump fmttab f_txt f_stubs f_docx xfmt
 if not exist HOSTOBJ mkdir HOSTOBJ
 if not exist %OBJ% mkdir %OBJ%
 if exist %OBJ%\*.obj del /q %OBJ%\*.obj

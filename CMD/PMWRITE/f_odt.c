@@ -46,6 +46,7 @@
 #include "sys.h"
 #include "zip.h"
 #include "xml.h"
+#include "xfmt.h"
 
 #ifdef PW_PEAK
 extern unsigned int pw_peak_heap; /* F_DOCX.C's */
@@ -62,10 +63,7 @@ enum { NS_OFFICE = 1, NS_STYLE, NS_TEXT, NS_TABLE, NS_DRAW, NS_FO, NS_XLINK, NS_
        NS_MANIFEST };
 
 /* each as OpenDocument spells it and as OpenOffice 1 did */
-static const struct {
-    const char *uri;
-    int id;
-} odt_spaces[] = {
+static const XSPACE odt_spaces[] = {
     { "urn:oasis:names:tc:opendocument:xmlns:office:1.0", NS_OFFICE },
     { "http://openoffice.org/2000/office", NS_OFFICE },
     { "urn:oasis:names:tc:opendocument:xmlns:style:1.0", NS_STYLE },
@@ -92,40 +90,9 @@ static const struct {
 /* what a style gives                                                  */
 /* ------------------------------------------------------------------ */
 
-#define XC_FONT         0x01
-#define XC_SIZE         0x02
-#define XC_COLOR        0x04
-#define XC_HILITE       0x08
-#define XC_UNDER        0x10
-#define XC_VERT         0x20
-
-#define CF_TOGGLES      (CF_BOLD | CF_ITALIC | CF_STRIKE | CF_HIDDEN | CF_SMALLCAPS | \
-                         CF_ALLCAPS | CF_OUTLINE | CF_SHADOW)
-
-typedef struct {
-    uint16_t set;               /* XC_*: which of the members below are given */
-    uint16_t tog_set;           /* which of CF_TOGGLES are given... */
-    uint16_t tog;               /* ...and whether each is on */
-    uint16_t font, size;
-    uint16_t under;             /* CF_UNDER, CF_DUNDER, CF_WUNDER or 0 */
-    uint16_t vert;              /* CF_SUPER, CF_SUB or 0 */
-    uint8_t  hilite;
-    uint8_t  spare;
-    uint32_t color;
-} XCHP;
-
-#define XP_ALIGN        0x0001
-#define XP_LEFT         0x0002
-#define XP_RIGHT        0x0004
-#define XP_FIRST        0x0008
-#define XP_BEFORE       0x0010
-#define XP_AFTER        0x0020
-#define XP_LINE         0x0040
+/* XCHP and the first XP_ bits are XFMT.H's */
 #define XP_TABS         0x0080
 #define XP_BREAK        0x0100
-
-#define PF_GIVEN        (PF_KEEP | PF_KEEPNEXT | PF_PAGEBEFORE | PF_BORDER_TOP | PF_BORDER_BOT | \
-                         PF_BORDER_LEFT | PF_BORDER_RIGHT)
 
 typedef struct {
     uint16_t set;               /* XP_* */
@@ -231,8 +198,7 @@ typedef struct {
     WDOC        *doc;
     ZIP         *zip;
     int          nomem, flat;
-    char        *str;
-    unsigned int str_len, str_cap;
+    XPOOL        pool;
     OSTYLE      *style;
     unsigned int nstyle, style_cap;
     uint16_t     style_head[STYLE_HEADS];   /* each chain's first and last, as */
@@ -288,7 +254,7 @@ typedef struct {
     int          in_master, head_done, foot_done;
 } ODT;
 
-#define STR( ctx, at )  ((ctx)->str + (at))
+#define STR( ctx, at )  ((ctx)->pool.text + (at))
 
 /* ------------------------------------------------------------------ */
 /* small things                                                        */
@@ -296,89 +262,18 @@ typedef struct {
 
 static unsigned int odt_str( ODT *ctx, const char *text )
 {
-    char *fresh;
-    unsigned int len, want, at;
-
-    if ( text == NULL ) {
-        return 0;
-    }
-    len = str_len( text );
-    if ( len == 0 || len > 0x00FFFFFFUL || ctx->str_len > 0x3FFFFFFFUL ) {
-        return 0;
-    }
-    if ( len + 1 > ctx->str_cap - ctx->str_len ) {
-        want = ctx->str_cap * 2;
-        while ( want - ctx->str_len < len + 1 ) {
-            want *= 2;
-        }
-        fresh = (char *)try_realloc( ctx->str, want );
-        if ( fresh == NULL ) {
-            ctx->nomem = 1;
-            return 0;
-        }
-        ctx->str = fresh;
-        ctx->str_cap = want;
-    }
-    at = ctx->str_len;
-    mem_cpy( ctx->str + at, text, len + 1 );
-    ctx->str_len += len + 1;
-    return at;
+    return xf_pool_add( &ctx->pool, text, &ctx->nomem );
 }
 
 static int odt_grow( ODT *ctx, void **array, unsigned int *cap, unsigned int need, unsigned int size, unsigned int limit )
 {
-    void *fresh;
-    unsigned int want;
-
-    if ( need <= *cap ) {
-        return 1;
-    }
-    if ( need > limit ) {
-        return 0;
-    }
-    want = *cap ? *cap * 2 : 16;
-    if ( want > limit ) {
-        want = limit;
-    }
-    fresh = try_realloc( *array, want * size );
-    if ( fresh == NULL ) {
-        ctx->nomem = 1;
-        return 0;
-    }
-    *array = fresh;
-    *cap = want;
-    return 1;
-}
-
-static int odt_clamp( int value, int low, int high )
-{
-    return value < low ? low : value > high ? high : value;
+    return wd_room( array, cap, need, size, 16, limit, &ctx->nomem );
 }
 
 /* value * num / den to the nearest, for numbers whose product would not fit */
 static unsigned int odt_muldiv( unsigned int value, unsigned int num, unsigned int den )
 {
     return (value / den) * num + ((value % den) * num + den / 2) / den;
-}
-
-static int odt_int( const char *text, int *out )
-{
-    int value = 0;
-    int minus = 0, digits = 0;
-
-    if ( text == NULL ) {
-        return 0;
-    }
-    if ( *text == '-' || *text == '+' ) {
-        minus = *text++ == '-';
-    }
-    for ( ; *text >= '0' && *text <= '9'; text++, digits++ ) {
-        if ( value < 100000000L ) {
-            value = value * 10 + (*text - '0');
-        }
-    }
-    *out = minus ? -value : value;
-    return digits != 0;
 }
 
 /*
@@ -508,33 +403,6 @@ static int odt_hilite( uint32_t rgb )
     return nearest + 1;
 }
 
-static int odt_sniff( const uint8_t *data, uint32_t len )
-{
-    if ( len >= 8 && mem_cmp( data, "\x89PNG\r\n\x1A\n", 8 ) == 0 ) {
-        return IMG_PNG;
-    }
-    if ( len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF ) {
-        return IMG_JPEG;
-    }
-    if ( len >= 6 && mem_cmp( data, "GIF8", 4 ) == 0 ) {
-        return IMG_GIF;
-    }
-    if ( len >= 14 && data[0] == 'B' && data[1] == 'M' ) {
-        return IMG_BMP;
-    }
-    if ( len >= 8 && (mem_cmp( data, "II*\0", 4 ) == 0 || mem_cmp( data, "MM\0*", 4 ) == 0) ) {
-        return IMG_TIFF;
-    }
-    if ( len >= 44 && LE32( data ) == 1 && mem_cmp( data + 40, " EMF", 4 ) == 0 ) {
-        return IMG_EMF;
-    }
-    if ( len >= 22 && (LE32( data ) == 0x9AC6CDD7UL || (LE16( data ) <= 2 && LE16( data + 2 ) == 9 &&
-                                                          (LE16( data + 4 ) & 0xFEFF) == 0x0200)) ) {
-        return IMG_WMF;
-    }
-    return IMG_UNKNOWN;
-}
-
 static uint8_t *odt_part( ODT *ctx, const char *name, uint32_t *len )
 {
     uint8_t *data;
@@ -552,55 +420,11 @@ static uint8_t *odt_part( ODT *ctx, const char *name, uint32_t *len )
     return data;
 }
 
-static XML *odt_xml( ODT *ctx, const uint8_t *data, uint32_t len )
-{
-    XML *xml = xml_open( data, len );
-    unsigned int index;
-
-    if ( xml == NULL ) {
-        ctx->nomem = 1;
-        return NULL;
-    }
-    for ( index = 0; index < sizeof( odt_spaces ) / sizeof( odt_spaces[0] ); index++ ) {
-        if ( !xml_ns( xml, odt_spaces[index].uri, odt_spaces[index].id ) ) {
-            ctx->nomem = 1;
-            xml_close( xml );
-            return NULL;
-        }
-    }
-    return xml;
-}
-
 /* ------------------------------------------------------------------ */
 /* properties: one set laid over another                               */
 /* ------------------------------------------------------------------ */
 
-static void xchp_over( XCHP *dst, const XCHP *src )
-{
-    if ( src->set & XC_FONT ) {
-        dst->font = src->font;
-    }
-    if ( src->set & XC_SIZE ) {
-        dst->size = src->size;
-    }
-    if ( src->set & XC_COLOR ) {
-        dst->color = src->color;
-    }
-    if ( src->set & XC_HILITE ) {
-        dst->hilite = src->hilite;
-    }
-    if ( src->set & XC_UNDER ) {
-        dst->under = src->under;
-    }
-    if ( src->set & XC_VERT ) {
-        dst->vert = src->vert;
-    }
-    dst->set |= src->set;
-    dst->tog = (uint16_t)((dst->tog & ~src->tog_set) | (src->tog & src->tog_set));
-    dst->tog_set |= src->tog_set;
-}
-
-/* everything but the tabs: a style that has tab stops has all of its own */
+/* (xchp_over is XFMT.C's) everything but the tabs: a style that has tab stops has all of its own */
 static void xpap_over( XPAP *dst, const XPAP *src )
 {
     if ( src->set & XP_ALIGN ) {
@@ -631,16 +455,6 @@ static void xpap_over( XPAP *dst, const XPAP *src )
     dst->set |= src->set;
     dst->flags = (uint16_t)((dst->flags & ~src->flag_set) | (src->flags & src->flag_set));
     dst->flag_set |= src->flag_set;
-}
-
-static void xchp_chp( const XCHP *from, CHP *chp )
-{
-    chp->font = from->font;
-    chp->size = from->size;
-    chp->flags = (uint16_t)((from->tog & CF_TOGGLES) | from->under | from->vert);
-    chp->hilite = from->hilite;
-    chp->spare = 0;
-    chp->color = from->color;
 }
 
 /* ------------------------------------------------------------------ */
@@ -703,12 +517,12 @@ static void odt_text_props( ODT *ctx, const XML *xml, XCHP *chp )
         chp->set |= XC_FONT;
     }
     if ( odt_twips( xml_attr( xml, NS_FO, "font-size" ), &value ) && value > 0 ) {
-        chp->size = (uint16_t)odt_clamp( (value + 5) / 10, 2, 1000 );
+        chp->size = (uint16_t)clamp_int( (value + 5) / 10, 2, 1000 );
         chp->set |= XC_SIZE;
     }
     val = xml_attr( xml, NS_FO, "font-weight" );
     if ( val != NULL ) {
-        odt_toggle( chp, CF_BOLD, str_cmp( val, "bold" ) == 0 || (odt_int( val, &value ) && value >= 600) );
+        odt_toggle( chp, CF_BOLD, str_cmp( val, "bold" ) == 0 || (xf_int( val, &value ) && value >= 600) );
     }
     val = xml_attr( xml, NS_FO, "font-style" );
     if ( val != NULL ) {
@@ -807,28 +621,28 @@ static void odt_para_props( ODT *ctx, const XML *xml, XPAP *pap )
         pap->set |= XP_ALIGN;
     }
     if ( odt_twips( xml_attr( xml, NS_FO, "margin" ), &value ) ) {
-        pap->left = pap->right = odt_clamp( value, -31680, 31680 );
-        pap->before = pap->after = (uint16_t)odt_clamp( value, 0, 31680 );
+        pap->left = pap->right = clamp_int( value, -31680, 31680 );
+        pap->before = pap->after = (uint16_t)clamp_int( value, 0, 31680 );
         pap->set |= XP_LEFT | XP_RIGHT | XP_BEFORE | XP_AFTER;
     }
     if ( odt_twips( xml_attr( xml, NS_FO, "margin-left" ), &value ) ) {
-        pap->left = odt_clamp( value, -31680, 31680 );
+        pap->left = clamp_int( value, -31680, 31680 );
         pap->set |= XP_LEFT;
     }
     if ( odt_twips( xml_attr( xml, NS_FO, "margin-right" ), &value ) ) {
-        pap->right = odt_clamp( value, -31680, 31680 );
+        pap->right = clamp_int( value, -31680, 31680 );
         pap->set |= XP_RIGHT;
     }
     if ( odt_twips( xml_attr( xml, NS_FO, "text-indent" ), &value ) ) {
-        pap->first = odt_clamp( value, -31680, 31680 );
+        pap->first = clamp_int( value, -31680, 31680 );
         pap->set |= XP_FIRST;
     }
     if ( odt_twips( xml_attr( xml, NS_FO, "margin-top" ), &value ) ) {
-        pap->before = (uint16_t)odt_clamp( value, 0, 31680 );
+        pap->before = (uint16_t)clamp_int( value, 0, 31680 );
         pap->set |= XP_BEFORE;
     }
     if ( odt_twips( xml_attr( xml, NS_FO, "margin-bottom" ), &value ) ) {
-        pap->after = (uint16_t)odt_clamp( value, 0, 31680 );
+        pap->after = (uint16_t)clamp_int( value, 0, 31680 );
         pap->set |= XP_AFTER;
     }
     /* the three ways a line's height is said */
@@ -839,17 +653,17 @@ static void odt_para_props( ODT *ctx, const XML *xml, XPAP *pap )
         pap->set |= XP_LINE;
     } else if ( val != NULL && odt_number( val, &value, &rest ) && value > 0 ) {
         if ( rest[0] == '%' ) {
-            pap->line = (uint16_t)odt_clamp( (int)odt_muldiv( (unsigned int)value, 12, 50000UL ), 1, 31680 );
+            pap->line = (uint16_t)clamp_int( (int)odt_muldiv( (unsigned int)value, 12, 50000UL ), 1, 31680 );
             pap->line_rule = LS_MULTIPLE;
             pap->set |= XP_LINE;
         } else if ( odt_twips( val, &value ) && value > 0 ) {
-            pap->line = (uint16_t)odt_clamp( value, 1, 31680 );
+            pap->line = (uint16_t)clamp_int( value, 1, 31680 );
             pap->line_rule = LS_EXACT;
             pap->set |= XP_LINE;
         }
     }
     if ( odt_twips( xml_attr( xml, NS_STYLE, "line-height-at-least" ), &value ) && value > 0 ) {
-        pap->line = (uint16_t)odt_clamp( value, 1, 31680 );
+        pap->line = (uint16_t)clamp_int( value, 1, 31680 );
         pap->line_rule = LS_ATLEAST;
         pap->set |= XP_LINE;
     }
@@ -890,7 +704,7 @@ static void odt_para_props( ODT *ctx, const XML *xml, XPAP *pap )
         }
     }
     if ( odt_twips( xml_attr( xml, NS_STYLE, "tab-stop-distance" ), &value ) && value > 0 && ctx->doc != NULL ) {
-        ctx->doc->deftab = odt_clamp( value, 20, 31680 );
+        ctx->doc->deftab = clamp_int( value, 20, 31680 );
     }
 }
 
@@ -916,7 +730,7 @@ static void odt_tab_stops( XML *xml, XPAP *pap, WTAB *tabs )
             }
             tab = &tabs[pap->ntabs++];
             mem_set( tab, 0, sizeof( WTAB ) );
-            tab->pos = odt_clamp( value, -31680, 31680 );
+            tab->pos = clamp_int( value, -31680, 31680 );
             val = xml_attr( xml, NS_STYLE, "type" );
             if ( val != NULL ) {
                 tab->kind = (uint8_t)(str_cmp( val, "center" ) == 0 ? TAB_CENTER : str_cmp( val, "right" ) == 0 ? TAB_RIGHT :
@@ -940,24 +754,6 @@ static void odt_tab_stops( XML *xml, XPAP *pap, WTAB *tabs )
             }
         }
     }
-}
-
-static void odt_style_tabs( ODT *ctx, OSTYLE *style, const WTAB *tabs, int count )
-{
-    WTAB *fresh = NULL;
-
-    if ( count > 0 ) {
-        fresh = (WTAB *)try_alloc( (unsigned int)count * sizeof( WTAB ) );
-        if ( fresh == NULL ) {
-            ctx->nomem = 1;
-            count = 0;
-        } else {
-            mem_cpy( fresh, tabs, (unsigned int)count * sizeof( WTAB ) );
-        }
-    }
-    xfree( style->pap.tabs );
-    style->pap.tabs = fresh;
-    style->pap.ntabs = (uint8_t)count;
 }
 
 /* STYLES BY NAME.  Every span and paragraph of the text names its
@@ -1038,7 +834,7 @@ static void odt_style_read( ODT *ctx, XML *xml, int scope, int is_default )
                     style->has_width = 1;
                 }
                 if ( odt_twips( xml_attr( xml, NS_FO, "margin-left" ), &value ) ) {
-                    style->tbl_left = odt_clamp( value, -31680, 31680 );
+                    style->tbl_left = clamp_int( value, -31680, 31680 );
                 }
             }
         }
@@ -1063,14 +859,14 @@ static void odt_style_read( ODT *ctx, XML *xml, int scope, int is_default )
                 continue;
             }
             odt_para_props( ctx, xml, &style->pap );
-            if ( odt_int( xml_attr( xml, NS_STYLE, "page-number" ), &value ) && value > 0 ) {
-                style->page_number = (uint16_t)odt_clamp( value, 1, 65535L );
+            if ( xf_int( xml_attr( xml, NS_STYLE, "page-number" ), &value ) && value > 0 ) {
+                style->page_number = (uint16_t)clamp_int( value, 1, 65535L );
             }
             mem_set( &stops, 0, sizeof( stops ) );
             odt_tab_stops( xml, &stops, tabs );
             if ( stops.set & XP_TABS ) {
                 style->pap.set |= XP_TABS;
-                odt_style_tabs( ctx, style, tabs, stops.ntabs );
+                xf_tabs_keep( &style->pap.tabs, &style->pap.ntabs, tabs, stops.ntabs, &ctx->nomem );
             }
         }
     }
@@ -1135,7 +931,7 @@ static void odt_style_fold( ODT *ctx, int index, int depth )
         base = &ctx->style[from];
         if ( base->state == 2 ) {       /* not one this chain has come back round to */
             chp = base->chp;
-            xchp_over( &chp, &style->chp );
+            xchp_over( &chp, &style->chp, 0 );
             style->chp = chp;
             own = style->pap.tabs;
             own_count = style->pap.ntabs;
@@ -1147,7 +943,7 @@ static void odt_style_fold( ODT *ctx, int index, int depth )
             style->pap.ntabs = (uint8_t)own_count;
             if ( !had_tabs ) {
                 /* no tab stops of its own: its parent's */
-                odt_style_tabs( ctx, style, base->pap.tabs, base->pap.ntabs );
+                xf_tabs_keep( &style->pap.tabs, &style->pap.ntabs, base->pap.tabs, base->pap.ntabs, &ctx->nomem );
             }
             if ( !style->ruled ) {
                 style->ruled = base->ruled;
@@ -1230,7 +1026,7 @@ static void odt_look( ODT *ctx, int index, XPAP *pap, XCHP *chp )
     if ( index >= 0 ) {
         odt_style_fold( ctx, index, 0 );
         xpap_over( pap, &ctx->style[index].pap );
-        xchp_over( chp, &ctx->style[index].chp );
+        xchp_over( chp, &ctx->style[index].chp, 0 );
         pap->tabs = ctx->style[index].pap.tabs;
         pap->ntabs = ctx->style[index].pap.ntabs;
     }
@@ -1341,7 +1137,7 @@ static void odt_list_read( ODT *ctx, XML *xml, int scope )
     while ( xml_child( xml, depth ) ) {
         bullet = xml_is( xml, NS_TEXT, "list-level-style-bullet" ) || xml_is( xml, NS_TEXT, "list-level-style-image" );
         if ( (!bullet && !xml_is( xml, NS_TEXT, "list-level-style-number" )) ||
-             !odt_int( xml_attr( xml, NS_TEXT, "level" ), &value ) || value < 1 || value > LIST_LEVELS ) {
+             !xf_int( xml_attr( xml, NS_TEXT, "level" ), &value ) || value < 1 || value > LIST_LEVELS ) {
             continue;
         }
         level = &list->lvl[value - 1];
@@ -1351,8 +1147,8 @@ static void odt_list_read( ODT *ctx, XML *xml, int scope )
             level->fmt = (uint8_t)(val == NULL || val[0] == 0 ? LIST_NONE : val[0] == 'a' ? LIST_LOWER :
                                    val[0] == 'A' ? LIST_UPPER : val[0] == 'i' ? LIST_ROMAN_LOWER :
                                    val[0] == 'I' ? LIST_ROMAN_UPPER : LIST_NUMBER);
-            if ( odt_int( xml_attr( xml, NS_TEXT, "start-value" ), &value ) ) {
-                level->start = (uint16_t)odt_clamp( value, 0, 65535L );
+            if ( xf_int( xml_attr( xml, NS_TEXT, "start-value" ), &value ) ) {
+                level->start = (uint16_t)clamp_int( value, 0, 65535L );
             }
         }
         inner = xml->depth;
@@ -1363,20 +1159,20 @@ static void odt_list_read( ODT *ctx, XML *xml, int scope )
             before = width = 0;
             if ( odt_twips( xml_attr( xml, NS_TEXT, "space-before" ), &before ) |
                  odt_twips( xml_attr( xml, NS_TEXT, "min-label-width" ), &width ) ) {
-                level->left = odt_clamp( before + width, -31680, 31680 );
-                level->first = -odt_clamp( width, 0, 31680 );
+                level->left = clamp_int( before + width, -31680, 31680 );
+                level->first = -clamp_int( width, 0, 31680 );
                 level->ind_set = level->legacy = 1;
             }
             deeper = xml->depth;
             while ( xml_child( xml, deeper ) ) {
                 if ( xml_is( xml, NS_STYLE, "list-level-label-alignment" ) ) {
                     if ( odt_twips( xml_attr( xml, NS_FO, "margin-left" ), &value ) ) {
-                        level->left = odt_clamp( value, -31680, 31680 );
+                        level->left = clamp_int( value, -31680, 31680 );
                         level->ind_set = 1;
                         level->legacy = 0;
                     }
                     if ( odt_twips( xml_attr( xml, NS_FO, "text-indent" ), &value ) ) {
-                        level->first = odt_clamp( value, -31680, 31680 );
+                        level->first = clamp_int( value, -31680, 31680 );
                         level->ind_set = 1;
                         level->legacy = 0;
                     }
@@ -1435,19 +1231,19 @@ static void odt_page_read( ODT *ctx, XML *xml )
             val = xml_attr( xml, NS_STYLE, "print-orientation" );
             page->page.landscape = (uint8_t)(val != NULL && str_cmp( val, "landscape" ) == 0);
             if ( odt_twips( xml_attr( xml, NS_FO, "margin" ), &value ) ) {
-                page->page.top = page->page.bottom = page->page.left = page->page.right = odt_clamp( value, 0, 31680 );
+                page->page.top = page->page.bottom = page->page.left = page->page.right = clamp_int( value, 0, 31680 );
             }
             if ( odt_twips( xml_attr( xml, NS_FO, "margin-top" ), &value ) ) {
-                page->page.top = odt_clamp( value, 0, 31680 );
+                page->page.top = clamp_int( value, 0, 31680 );
             }
             if ( odt_twips( xml_attr( xml, NS_FO, "margin-bottom" ), &value ) ) {
-                page->page.bottom = odt_clamp( value, 0, 31680 );
+                page->page.bottom = clamp_int( value, 0, 31680 );
             }
             if ( odt_twips( xml_attr( xml, NS_FO, "margin-left" ), &value ) ) {
-                page->page.left = odt_clamp( value, 0, 31680 );
+                page->page.left = clamp_int( value, 0, 31680 );
             }
             if ( odt_twips( xml_attr( xml, NS_FO, "margin-right" ), &value ) ) {
-                page->page.right = odt_clamp( value, 0, 31680 );
+                page->page.right = clamp_int( value, 0, 31680 );
             }
             continue;
         }
@@ -1465,7 +1261,7 @@ static void odt_page_read( ODT *ctx, XML *xml )
             room = 0;
             if ( odt_twips( xml_attr( xml, NS_FO, "min-height" ), &value ) ||
                  odt_twips( xml_attr( xml, NS_SVG, "height" ), &value ) ) {
-                room += odt_clamp( value, 0, 31680 );
+                room += clamp_int( value, 0, 31680 );
             }
             page = &ctx->page[ctx->npage - 1];
             if ( head ) {
@@ -1505,7 +1301,7 @@ static void odt_defaults( ODT *ctx )
 
     for ( index = 0; index < ctx->nstyle; index++ ) {
         if ( ctx->style[index].is_default && ctx->style[index].family == FAMILY_PARA ) {
-            xchp_over( &ctx->def_chp, &ctx->style[index].chp );
+            xchp_over( &ctx->def_chp, &ctx->style[index].chp, 0 );
             xpap_over( &ctx->def_pap, &ctx->style[index].pap );
         }
     }
@@ -1567,13 +1363,6 @@ static void odt_text( ODT *ctx, const uint8_t *text, unsigned int len )
     wb_text( &ctx->wb, run, used );
 }
 
-static WPARA *odt_last_para( ODT *ctx )
-{
-    STORY *story = ctx->wb.story;
-
-    return story->count ? story->para[story->count - 1] : NULL;
-}
-
 /* a paragraph starts: its properties worked out into the builder */
 static void odt_para_begin( ODT *ctx, const XML *xml, int heading )
 {
@@ -1601,8 +1390,8 @@ static void odt_para_begin( ODT *ctx, const XML *xml, int heading )
         style = &ctx->style[index];
     }
     ctx->para_style = index;
-    if ( heading && odt_int( xml_attr( xml, NS_TEXT, "outline-level" ), &value ) ) {
-        heading = (int)odt_clamp( value, 1, 6 );
+    if ( heading && xf_int( xml_attr( xml, NS_TEXT, "outline-level" ), &value ) ) {
+        heading = (int)clamp_int( value, 1, 6 );
     }
     out->style = (uint8_t)odt_wd_style( ctx, index, heading );
     out->list = LIST_NONE;
@@ -1830,12 +1619,12 @@ static void odt_image_put( ODT *ctx, uint8_t *data, uint32_t len )
         ctx->doc->lost |= LOST_IMAGES;
         return;
     }
-    kind = odt_sniff( data, len );
+    kind = xf_sniff( data, len );
     if ( kind == IMG_UNKNOWN ) {
         ctx->doc->lost |= LOST_IMAGES;
     }
-    obj = wd_image_take( ctx->doc, data, len, kind, odt_clamp( ctx->frame_cx, 0, 0x7FFFFFL ),
-                         odt_clamp( ctx->frame_cy, 0, 0x7FFFFFL ) );
+    obj = wd_image_take( ctx->doc, data, len, kind, clamp_int( ctx->frame_cx, 0, 0x7FFFFFL ),
+                         clamp_int( ctx->frame_cy, 0, 0x7FFFFFL ) );
     if ( obj >= 0 ) {
         odt_chp_now( ctx );
         wb_object( &ctx->wb, obj );
@@ -1906,7 +1695,7 @@ static void odt_grid_fix( ODT *ctx )
     share = (share - known) / blank;
     for ( index = 0; index < ctx->ngrid; index++ ) {
         if ( ctx->grid[index] <= 0 ) {
-            ctx->grid[index] = odt_clamp( share, 144, 31680 );
+            ctx->grid[index] = clamp_int( share, 144, 31680 );
         }
     }
 }
@@ -1929,7 +1718,7 @@ static void odt_cell_end( ODT *ctx, int span )
         blank.flags = PF_INTABLE;
         wd_para_add( ctx->doc, ctx->wb.story, &blank );
     }
-    para = odt_last_para( ctx );
+    para = xf_last_para( ctx->wb.story );
     if ( para == NULL ) {
         return;
     }
@@ -1938,7 +1727,7 @@ static void odt_cell_end( ODT *ctx, int span )
     }
     ctx->col += span;
     if ( ctx->edge < EDGE_MAX ) {
-        ctx->edge += odt_clamp( width, 1, 63360L );
+        ctx->edge += clamp_int( width, 1, 63360L );
     }
     para->pap.flags |= PF_INTABLE | PF_CELLEND;
     if ( ctx->row.ncells < MAX_CELLS ) {
@@ -2011,11 +1800,11 @@ static void odt_table_start( ODT *ctx, XML *xml )
         if ( index >= 0 ) {
             odt_style_fold( ctx, index, 0 );
         }
-        repeat = odt_int( xml_attr( xml, NS_TABLE, "number-columns-repeated" ), &value ) ?
-                 (int)odt_clamp( value, 1, MAX_GRID ) : 1;
+        repeat = xf_int( xml_attr( xml, NS_TABLE, "number-columns-repeated" ), &value ) ?
+                 (int)clamp_int( value, 1, MAX_GRID ) : 1;
         for ( ; repeat > 0 && ctx->ngrid < MAX_GRID; repeat-- ) {
             ctx->grid[ctx->ngrid++] = index >= 0 && ctx->style[index].has_width ?
-                                      odt_clamp( ctx->style[index].width, 1, 63360L ) : 0;
+                                      clamp_int( ctx->style[index].width, 1, 63360L ) : 0;
         }
     } else if ( xml_is( xml, NS_TABLE, "table-header-rows" ) ) {
         ctx->in_head_rows = 1;
@@ -2029,11 +1818,11 @@ static void odt_table_start( ODT *ctx, XML *xml )
         ctx->cell_last = NULL;
     } else if ( xml_is( xml, NS_TABLE, "table-cell" ) ) {
         ctx->cell_from = ctx->wb.story->count;
-        ctx->cell_span = odt_int( xml_attr( xml, NS_TABLE, "number-columns-spanned" ), &value ) ?
-                         (int)odt_clamp( value, 1, MAX_GRID ) : 1;
-        ctx->cell_repeat = odt_int( xml_attr( xml, NS_TABLE, "number-columns-repeated" ), &value ) ?
-                           (int)odt_clamp( value, 1, MAX_REPEAT ) : 1;
-        if ( odt_int( xml_attr( xml, NS_TABLE, "number-rows-spanned" ), &value ) && value > 1 ) {
+        ctx->cell_span = xf_int( xml_attr( xml, NS_TABLE, "number-columns-spanned" ), &value ) ?
+                         (int)clamp_int( value, 1, MAX_GRID ) : 1;
+        ctx->cell_repeat = xf_int( xml_attr( xml, NS_TABLE, "number-columns-repeated" ), &value ) ?
+                           (int)clamp_int( value, 1, MAX_REPEAT ) : 1;
+        if ( xf_int( xml_attr( xml, NS_TABLE, "number-rows-spanned" ), &value ) && value > 1 ) {
             ctx->doc->lost |= LOST_TABLES;      /* cells joined downward are single cells here */
         }
         index = odt_style_find( ctx, FAMILY_CELL, xml_attr( xml, NS_TABLE, "style-name" ), ctx->scope );
@@ -2042,8 +1831,8 @@ static void odt_table_start( ODT *ctx, XML *xml )
             ctx->row_ruled |= ctx->style[index].ruled;
         }
     } else if ( xml_is( xml, NS_TABLE, "covered-table-cell" ) ) {
-        repeat = odt_int( xml_attr( xml, NS_TABLE, "number-columns-repeated" ), &value ) ?
-                 (int)odt_clamp( value, 1, MAX_REPEAT ) : 1;
+        repeat = xf_int( xml_attr( xml, NS_TABLE, "number-columns-repeated" ), &value ) ?
+                 (int)clamp_int( value, 1, MAX_REPEAT ) : 1;
         for ( ; repeat > 0; repeat-- ) {
             if ( ctx->covered > 0 ) {
                 ctx->covered--;         /* under the cell beside it, which has taken its room */
@@ -2114,7 +1903,7 @@ static void odt_content_start( ODT *ctx, XML *xml )
             index = odt_style_find( ctx, FAMILY_TEXT, xml_attr( xml, NS_TEXT, "style-name" ), ctx->scope );
             if ( index >= 0 ) {
                 odt_style_fold( ctx, index, 0 );
-                xchp_over( &chp, &ctx->style[index].chp );
+                xchp_over( &chp, &ctx->style[index].chp, 0 );
             }
             ctx->span[ctx->nspan++] = chp;
             odt_chp_now( ctx );
@@ -2124,8 +1913,8 @@ static void odt_content_start( ODT *ctx, XML *xml )
             odt_para_begin( ctx, xml, 1 );
         } else if ( xml_is( xml, NS_TEXT, "s" ) ) {
             value = 1;
-            odt_int( xml_attr( xml, NS_TEXT, "c" ), &value );
-            for ( value = odt_clamp( value, 1, 4096 ); value > 0 && ctx->p_depth; value-- ) {
+            xf_int( xml_attr( xml, NS_TEXT, "c" ), &value );
+            for ( value = clamp_int( value, 1, 4096 ); value > 0 && ctx->p_depth; value-- ) {
                 odt_put( ctx, ' ' );
             }
         } else if ( xml_is( xml, NS_TEXT, "tab" ) || xml_is( xml, NS_TEXT, "tab-stop" ) ) {
@@ -2161,8 +1950,8 @@ static void odt_content_start( ODT *ctx, XML *xml )
                 at->paras = 0;
                 at->header = (uint8_t)xml_is( xml, NS_TEXT, "list-header" );
                 at->item_start = 0;
-                if ( odt_int( xml_attr( xml, NS_TEXT, "start-value" ), &value ) ) {
-                    at->item_start = (uint16_t)odt_clamp( value, 0, 65535L );
+                if ( xf_int( xml_attr( xml, NS_TEXT, "start-value" ), &value ) ) {
+                    at->item_start = (uint16_t)clamp_int( value, 0, 65535L );
                 }
                 if ( at->items < 2 ) {
                     at->items++;
@@ -2338,7 +2127,7 @@ static void odt_meta( ODT *ctx, XML *xml )
  */
 static int odt_pass( ODT *ctx, const uint8_t *data, uint32_t len, int mode, int scope )
 {
-    XML *xml = odt_xml( ctx, data, len );
+    XML *xml = xf_xml( data, len, odt_spaces, sizeof( odt_spaces ) / sizeof( odt_spaces[0] ), &ctx->nomem );
     const char *name;
     int token, depth;
 
@@ -2471,14 +2260,10 @@ static ODT *odt_new( WDOC *doc )
     }
     mem_set( ctx, 0, sizeof( ODT ) );
     /* the strings: place 0 is "", so a string that was never given is one */
-    ctx->str = (char *)try_alloc( 2048 );
-    if ( ctx->str == NULL ) {
+    if ( !xf_pool_start( &ctx->pool ) ) {
         xfree( ctx );
         return NULL;
     }
-    ctx->str[0] = 0;
-    ctx->str_len = 1;
-    ctx->str_cap = 2048;
     ctx->doc = doc;
     ctx->note_obj = -1;
     /* what a file that says nothing gets: 12 point, single spaced */
@@ -2500,7 +2285,7 @@ static void odt_free( ODT *ctx )
     }
     odt_styles_free( ctx );
     zip_close( ctx->zip );
-    xfree( ctx->str );
+    xfree( ctx->pool.text );
     xfree( ctx->list );
     xfree( ctx->font );
     xfree( ctx->page );
@@ -2610,11 +2395,11 @@ static void odt_page_setup( ODT *ctx )
         /* the margin is to the header; the text starts below it */
         if ( page->has_head ) {
             doc->page.header = page->page.top;
-            doc->page.top = odt_clamp( page->page.top + page->head_room, 0, 31680 );
+            doc->page.top = clamp_int( page->page.top + page->head_room, 0, 31680 );
         }
         if ( page->has_foot ) {
             doc->page.footer = page->page.bottom;
-            doc->page.bottom = odt_clamp( page->page.bottom + page->foot_room, 0, 31680 );
+            doc->page.bottom = clamp_int( page->page.bottom + page->foot_room, 0, 31680 );
         }
     }
     doc->page.first_page = (uint16_t)(ctx->first_number ? ctx->first_number : 1);
@@ -2709,19 +2494,21 @@ static int odt_load( const uint8_t *data, uint32_t len, WDOC *doc )
 /* ------------------------------------------------------------------ */
 
 #define XML_HEAD    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"
-#define ODF_SPACES  " xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\"" \
-                    " xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\"" \
-                    " xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\"" \
-                    " xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\"" \
-                    " xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\"" \
-                    " xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\"" \
-                    " xmlns:xlink=\"http://www.w3.org/1999/xlink\"" \
-                    " xmlns:dc=\"http://purl.org/dc/elements/1.1/\"" \
-                    " xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\"" \
-                    " xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\"" \
-                    " office:version=\"1.2\">"
-#define DRAIN_AT    32768UL
-#define MAX_GRIDW   63
+/* the namespaces every part's root declares: one copy, written after the
+   root's name */
+static const char odf_spaces[] =
+    " xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\""
+    " xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\""
+    " xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\""
+    " xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\""
+    " xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\""
+    " xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\""
+    " xmlns:xlink=\"http://www.w3.org/1999/xlink\""
+    " xmlns:dc=\"http://purl.org/dc/elements/1.1/\""
+    " xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\""
+    " xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\""
+    " office:version=\"1.2\">";
+
 #define LEN_MAX     31680L
 
 /* what makes two paragraphs need two styles, beyond their properties */
@@ -2772,9 +2559,6 @@ typedef struct {
 
 static void odtw_drain( ODTW *w, int all )
 {
-    uint8_t *data;
-    uint32_t len, size;
-
     if ( w->to == w->scrap ) {
         if ( out_error( w->scrap ) ) {
             w->failed = 1;
@@ -2782,20 +2566,9 @@ static void odtw_drain( ODTW *w, int all )
         out_seek( w->scrap, 0 );        /* the first time through nothing is kept */
         return;
     }
-    len = out_tell( w->part );
-    if ( out_error( w->part ) ) {
-        w->failed = 1;
-        return;
-    }
-    if ( len == 0 || (!all && len < DRAIN_AT) ) {
-        return;
-    }
-    data = out_data( w->part, &size );
-    if ( !zipw_write( w->zipw, data, len ) ) {
+    if ( !xf_drain( w->part, w->zipw, all ) ) {
         w->failed = 1;
     }
-    out_seek( w->part, 0 );
-    PEAK();
 }
 
 static void odtw_begin( ODTW *w, const char *name )
@@ -2872,16 +2645,6 @@ static const char *odtw_ext( int kind )
     return NULL;
 }
 
-static uint16_t odtw_under( uint16_t flags )
-{
-    return (uint16_t)(flags & CF_DUNDER ? CF_DUNDER : flags & CF_WUNDER ? CF_WUNDER : flags & CF_UNDER);
-}
-
-static uint16_t odtw_vert( uint16_t flags )
-{
-    return (uint16_t)(flags & CF_SUPER ? CF_SUPER : flags & CF_SUB);
-}
-
 /*
  * Text properties: how "chp" differs from "base", or with "base" NULL
  * all of them (a span's style says everything, so that it is the same
@@ -2890,7 +2653,7 @@ static uint16_t odtw_vert( uint16_t flags )
 static void odtw_text_props( ODTW *w, OUT *out, const CHP *chp, const CHP *base )
 {
     const WDOC *doc = w->doc;
-    uint16_t under = odtw_under( chp->flags ), vert = odtw_vert( chp->flags ), was = (uint16_t)(base != NULL ? base->flags : ~chp->flags);
+    uint16_t under = xf_under( chp->flags ), vert = xf_vert( chp->flags ), was = (uint16_t)(base != NULL ? base->flags : ~chp->flags);
     uint32_t start = out_tell( out );
 
     out_str( out, "<style:text-properties" );
@@ -2912,7 +2675,7 @@ static void odtw_text_props( ODTW *w, OUT *out, const CHP *chp, const CHP *base 
                  chp->flags & CF_ITALIC ? "italic" : "normal", chp->flags & CF_ITALIC ? "italic" : "normal",
                  chp->flags & CF_ITALIC ? "italic" : "normal" );
     }
-    if ( base == NULL || under != odtw_under( base->flags ) ) {
+    if ( base == NULL || under != xf_under( base->flags ) ) {
         if ( under == 0 ) {
             out_str( out, " style:text-underline-style=\"none\"" );
         } else {
@@ -2925,7 +2688,7 @@ static void odtw_text_props( ODTW *w, OUT *out, const CHP *chp, const CHP *base 
     if ( (chp->flags ^ was) & CF_STRIKE ) {
         out_fmt( out, " style:text-line-through-style=\"%s\"", chp->flags & CF_STRIKE ? "solid" : "none" );
     }
-    if ( base == NULL || vert != odtw_vert( base->flags ) ) {
+    if ( base == NULL || vert != xf_vert( base->flags ) ) {
         out_fmt( out, " style:text-position=\"%s\"", vert == CF_SUPER ? "super 58%" : vert ? "sub 58%" : "0% 100%" );
     }
     if ( base == NULL || chp->color != base->color ) {
@@ -2986,20 +2749,20 @@ static void odtw_para_props( ODTW *w, OUT *out, const PAP *pap, const PAP *base,
         out_fmt( out, " fo:text-align=\"%s\"", aligns[pap->align & 3] );
     }
     if ( listed || pap->left != base->left || pap->right != base->right || pap->first != base->first ) {
-        odtw_len( out, "fo:margin-left", odt_clamp( pap->left, -LEN_MAX, LEN_MAX ) );
-        odtw_len( out, "fo:margin-right", odt_clamp( pap->right, -LEN_MAX, LEN_MAX ) );
-        odtw_len( out, "fo:text-indent", odt_clamp( pap->first, -LEN_MAX, LEN_MAX ) );
+        odtw_len( out, "fo:margin-left", clamp_int( pap->left, -LEN_MAX, LEN_MAX ) );
+        odtw_len( out, "fo:margin-right", clamp_int( pap->right, -LEN_MAX, LEN_MAX ) );
+        odtw_len( out, "fo:text-indent", clamp_int( pap->first, -LEN_MAX, LEN_MAX ) );
         out_str( out, " style:auto-text-indent=\"false\"" );
     }
     if ( pap->before != base->before || pap->after != base->after ) {
-        odtw_len( out, "fo:margin-top", odt_clamp( pap->before, 0, LEN_MAX ) );
-        odtw_len( out, "fo:margin-bottom", odt_clamp( pap->after, 0, LEN_MAX ) );
+        odtw_len( out, "fo:margin-top", clamp_int( pap->before, 0, LEN_MAX ) );
+        odtw_len( out, "fo:margin-bottom", clamp_int( pap->after, 0, LEN_MAX ) );
     }
     if ( pap->line != base->line || pap->line_rule != base->line_rule ) {
         if ( pap->line_rule == LS_EXACT ) {
-            odtw_len( out, "fo:line-height", odt_clamp( pap->line, 1, LEN_MAX ) );
+            odtw_len( out, "fo:line-height", clamp_int( pap->line, 1, LEN_MAX ) );
         } else if ( pap->line_rule == LS_ATLEAST ) {
-            odtw_len( out, "style:line-height-at-least", odt_clamp( pap->line, 1, LEN_MAX ) );
+            odtw_len( out, "style:line-height-at-least", clamp_int( pap->line, 1, LEN_MAX ) );
         } else {
             /* a whole percentage where that comes back as the same
                number of 240ths, a tenth of one where it would not */
@@ -3037,7 +2800,7 @@ static void odtw_para_props( ODTW *w, OUT *out, const PAP *pap, const PAP *base,
         for ( index = 0; index < pap->ntabs; index++ ) {
             /* the file counts a tab stop from the paragraph's indent */
             out_str( out, "<style:tab-stop" );
-            odtw_len( out, "style:position", odt_clamp( pap->tabs[index].pos - pap->left, -LEN_MAX, LEN_MAX ) );
+            odtw_len( out, "style:position", clamp_int( pap->tabs[index].pos - pap->left, -LEN_MAX, LEN_MAX ) );
             out_fmt( out, " style:type=\"%s\"", kinds[pap->tabs[index].kind & 3] );
             if ( (pap->tabs[index].kind & 3) == TAB_DECIMAL ) {
                 out_str( out, " style:char=\".\"" );
@@ -3110,10 +2873,9 @@ static unsigned int odtw_hash( const PAP *pap, int key )
 static int odtw_pstyle( ODTW *w, const WPARA *para, int key )
 {
     const WDOC *doc = w->doc;
-    const WSTYLE *style = &doc->style[para->pap.style < doc->nstyle ? para->pap.style : 0];
-    WPSTYLE *fresh;
+    const WSTYLE *style = wd_style_get( doc, para->pap.style );
     PAP look;
-    unsigned int index, want, at, hash;
+    unsigned int index, at, hash;
 
     look = style->pap;
     look.style = para->pap.style;
@@ -3129,15 +2891,10 @@ static int odtw_pstyle( ODTW *w, const WPARA *para, int key )
             return (int)index;
         }
     }
-    if ( w->npstyle == w->pstyle_cap ) {
-        want = w->pstyle_cap ? w->pstyle_cap * 2 : 32;
-        fresh = w->npstyle >= 0x00FFFFFFUL ? NULL : (WPSTYLE *)try_realloc( w->pstyle, want * sizeof( WPSTYLE ) );
-        if ( fresh == NULL ) {
-            w->failed = 1;
-            return -1;
-        }
-        w->pstyle = fresh;
-        w->pstyle_cap = want;
+    if ( !wd_room( (void **)&w->pstyle, &w->pstyle_cap, w->npstyle + 1, sizeof( WPSTYLE ), 32, 0x00FFFFFFUL,
+                   &w->failed ) ) {
+        w->failed = 1;
+        return -1;
     }
     w->pstyle[w->npstyle].para = para;
     w->pstyle[w->npstyle].key = (uint8_t)key;
@@ -3173,8 +2930,6 @@ static void odtw_lists_close( ODTW *w, int down_to )
    one that is has another kind at the paragraph's level. */
 static void odtw_lists_for( ODTW *w, const PAP *pap )
 {
-    WLIST *list;
-    unsigned int want_cap;
     int listed = pap->list != LIST_NONE && pap->list <= LIST_ROMAN_UPPER;
     int level = pap->level < LIST_LEVELS ? pap->level : LIST_LEVELS - 1, want = listed ? level + 1 : 0, runs_on = 0;
 
@@ -3199,17 +2954,12 @@ static void odtw_lists_for( ODTW *w, const PAP *pap )
             if ( !runs_on ) {
                 w->cur_list = ++w->nlist;
                 if ( w->to == w->scrap ) {
-                    if ( w->nlist > w->list_cap ) {
-                        want_cap = w->list_cap ? w->list_cap * 2 : 16;
-                        list = w->nlist >= 0x00FFFFFFUL ? NULL : (WLIST *)try_realloc( w->list, want_cap * sizeof( WLIST ) );
-                        if ( list == NULL ) {
-                            w->failed = 1;
-                            w->nlist--;
-                            w->cur_list = 0;
-                            return;
-                        }
-                        w->list = list;
-                        w->list_cap = want_cap;
+                    if ( !wd_room( (void **)&w->list, &w->list_cap, w->nlist, sizeof( WLIST ), 16, 0x00FFFFFEUL,
+                                   &w->failed ) ) {
+                        w->failed = 1;
+                        w->nlist--;
+                        w->cur_list = 0;
+                        return;
                     }
                     mem_set( w->list[w->nlist - 1].kind, 0xFF, LIST_LEVELS );
                 } else if ( w->nlist > w->list_cap ) {
@@ -3312,7 +3062,7 @@ static void odtw_para( ODTW *w, const WPARA *para )
 {
     char name[160];
     const WDOC *doc = w->doc;
-    const WSTYLE *style = &doc->style[para->pap.style < doc->nstyle ? para->pap.style : 0];
+    const WSTYLE *style = wd_style_get( doc, para->pap.style );
     const CHP *chp;
     const WOBJ *item;
     const char *tag = "text:p";
@@ -3361,8 +3111,8 @@ static void odtw_para( ODTW *w, const WPARA *para )
                 w->img_used[obj] = 1;
                 out_fmt( w->to, "<draw:frame draw:name=\"Picture%u\" text:anchor-type=\"as-char\" draw:z-index=\"0\"",
                          (uint32_t)obj + 1 );
-                odtw_len( w->to, "svg:width", odt_clamp( item->width, 1, 0x7FFFFL ) );
-                odtw_len( w->to, "svg:height", odt_clamp( item->height, 1, 0x7FFFFL ) );
+                odtw_len( w->to, "svg:width", clamp_int( item->width, 1, 0x7FFFFL ) );
+                odtw_len( w->to, "svg:height", clamp_int( item->height, 1, 0x7FFFFL ) );
                 out_fmt( w->to, "><draw:image xlink:href=\"Pictures/img%u.%s\" xlink:type=\"simple\""
                          " xlink:show=\"embed\" xlink:actuate=\"onLoad\"/></draw:frame>", (uint32_t)obj + 1,
                          odtw_ext( item->fmt ) );
@@ -3409,32 +3159,6 @@ static void odtw_para( ODTW *w, const WPARA *para )
     out_fmt( w->to, "</%s>", tag );
 }
 
-static int odtw_grid_add( int *grid, int count, int pos )
-{
-    int at, move;
-
-    for ( at = 0; at < count && grid[at] < pos; at++ ) {
-    }
-    if ( (at < count && grid[at] == pos) || count > MAX_GRIDW ) {
-        return count;
-    }
-    for ( move = count; move > at; move-- ) {
-        grid[move] = grid[move - 1];
-    }
-    grid[at] = pos;
-    return count + 1;
-}
-
-static int odtw_grid_at( const int *grid, int count, int pos )
-{
-    int at = 0;
-
-    while ( at + 1 < count && grid[at + 1] <= pos ) {
-        at++;
-    }
-    return at;
-}
-
 /* a cell "span" columns wide: its start, and the covered cells a file
    has after one that is more than a column wide are owed at its end */
 static void odtw_cell_open( ODTW *w, int span, int ruled )
@@ -3460,7 +3184,7 @@ static void odtw_row( ODTW *w, const STORY *story, unsigned int from, unsigned i
 {
     int prev = row->left, edge;
     unsigned int index = from;
-    int cell, col = odtw_grid_at( grid, ngrid, row->left ), next, ncells = row->ncells, span;
+    int cell, col = xf_grid_at( grid, ngrid, row->left ), next, ncells = row->ncells, span;
 
     if ( ncells > MAX_CELLS ) {
         ncells = MAX_CELLS;
@@ -3474,7 +3198,7 @@ static void odtw_row( ODTW *w, const STORY *story, unsigned int from, unsigned i
     }
     for ( cell = 0; cell < ncells; cell++ ) {
         edge = row->edge[cell] > prev ? row->edge[cell] : prev + 1;
-        next = odtw_grid_at( grid, ngrid, edge );
+        next = xf_grid_at( grid, ngrid, edge );
         span = next > col ? next - col : 1;
         odtw_cell_open( w, span, row->borders );
         col = next > col ? next : col;
@@ -3514,11 +3238,11 @@ static unsigned int odtw_table( ODTW *w, const STORY *story, unsigned int from )
             continue;
         }
         row = pap->row;
-        ngrid = odtw_grid_add( grid, ngrid, row->left );
+        ngrid = xf_grid_add( grid, ngrid, row->left );
         prev = row->left;
         for ( cell = 0; cell < row->ncells && cell < MAX_CELLS; cell++ ) {
             prev = row->edge[cell] > prev ? row->edge[cell] : prev + 1;
-            ngrid = odtw_grid_add( grid, ngrid, prev );
+            ngrid = xf_grid_add( grid, ngrid, prev );
         }
     }
     if ( ngrid < 2 ) {
@@ -3531,13 +3255,13 @@ static unsigned int odtw_table( ODTW *w, const STORY *story, unsigned int from )
     if ( w->to == w->scrap ) {
         out_fmt( w->part, "<style:style style:name=\"%sTbl%u\" style:family=\"table\"><style:table-properties"
                  " table:align=\"left\"", w->prefix, w->ntable );
-        odtw_len( w->part, "style:width", odt_clamp( grid[ngrid - 1] - grid[0], 1, LEN_MAX * 2 ) );
-        odtw_len( w->part, "fo:margin-left", odt_clamp( grid[0], -LEN_MAX, LEN_MAX ) );
+        odtw_len( w->part, "style:width", clamp_int( grid[ngrid - 1] - grid[0], 1, LEN_MAX * 2 ) );
+        odtw_len( w->part, "fo:margin-left", clamp_int( grid[0], -LEN_MAX, LEN_MAX ) );
         out_str( w->part, "/></style:style>" );
         for ( cell = 0; cell + 1 < ngrid; cell++ ) {
             out_fmt( w->part, "<style:style style:name=\"%sTbl%u.C%d\" style:family=\"table-column\">"
                      "<style:table-column-properties", w->prefix, w->ntable, cell + 1 );
-            odtw_len( w->part, "style:column-width", odt_clamp( grid[cell + 1] - grid[cell], 1, LEN_MAX * 2 ) );
+            odtw_len( w->part, "style:column-width", clamp_int( grid[cell + 1] - grid[cell], 1, LEN_MAX * 2 ) );
             out_str( w->part, "/></style:style>" );
         }
     }
@@ -3636,7 +3360,7 @@ static void odtw_auto_styles( ODTW *w )
 
     for ( index = 0; index < w->npstyle; index++ ) {
         para = w->pstyle[index].para;
-        style = &doc->style[para->pap.style < doc->nstyle ? para->pap.style : 0];
+        style = wd_style_get( doc, para->pap.style );
         odtw_name( doc, para->pap.style, name );
         out_fmt( w->part, "<style:style style:name=\"%sP%u\" style:family=\"paragraph\" style:parent-style-name=\"%s\"%s>",
                  w->prefix, index + 1, name,
@@ -3716,7 +3440,8 @@ static void odtw_twice_again( ODTW *w )
 static void odtw_content( ODTW *w )
 {
     odtw_begin( w, "content.xml" );
-    PUT( "<office:document-content" ODF_SPACES );
+    PUT( "<office:document-content" );
+    PUT( odf_spaces );
     odtw_fonts( w );
     PUT( "<office:automatic-styles>" );
     odtw_twice_begin( w, "", 1 );
@@ -3749,11 +3474,12 @@ static void odtw_styles( ODTW *w )
     plain.color = COLOR_AUTO;
     pap_init( &none );
     odtw_begin( w, "styles.xml" );
-    PUT( "<office:document-styles" ODF_SPACES );
+    PUT( "<office:document-styles" );
+    PUT( odf_spaces );
     odtw_fonts( w );
     /* the defaults: what "plain" and "none" above are */
     PUT( "<office:styles><style:default-style style:family=\"paragraph\"><style:paragraph-properties" );
-    odtw_len( w->to, "style:tab-stop-distance", odt_clamp( doc->deftab, 20, LEN_MAX ) );
+    odtw_len( w->to, "style:tab-stop-distance", clamp_int( doc->deftab, 20, LEN_MAX ) );
     PUT( " fo:margin-top=\"0pt\" fo:margin-bottom=\"0pt\" fo:line-height=\"100%\"/><style:text-properties" );
     odtw_attr( w->to, "style:font-name", doc->font[0].name );
     PUT( " fo:font-size=\"10pt\" style:font-size-asian=\"10pt\" style:font-size-complex=\"10pt\"/></style:default-style>" );
@@ -3776,26 +3502,26 @@ static void odtw_styles( ODTW *w )
         PUT( "</style:style>" );
     }
     PUT( "</office:styles><office:automatic-styles><style:page-layout style:name=\"pm1\"><style:page-layout-properties" );
-    odtw_len( w->to, "fo:page-width", odt_clamp( page->width, 720, LEN_MAX ) );
-    odtw_len( w->to, "fo:page-height", odt_clamp( page->height, 720, LEN_MAX ) );
+    odtw_len( w->to, "fo:page-width", clamp_int( page->width, 720, LEN_MAX ) );
+    odtw_len( w->to, "fo:page-height", clamp_int( page->height, 720, LEN_MAX ) );
     out_fmt( w->to, " style:print-orientation=\"%s\"", page->landscape ? "landscape" : "portrait" );
     /* with a header the margin is to the header, and the header's
        height brings the text to where its own margin is */
-    odtw_len( w->to, "fo:margin-top", odt_clamp( doc->header.count && page->header < page->top ? page->header : page->top, 0, LEN_MAX ) );
-    odtw_len( w->to, "fo:margin-bottom", odt_clamp( doc->footer.count && page->footer < page->bottom ? page->footer : page->bottom, 0, LEN_MAX ) );
-    odtw_len( w->to, "fo:margin-left", odt_clamp( page->left, 0, LEN_MAX ) );
-    odtw_len( w->to, "fo:margin-right", odt_clamp( page->right, 0, LEN_MAX ) );
+    odtw_len( w->to, "fo:margin-top", clamp_int( doc->header.count && page->header < page->top ? page->header : page->top, 0, LEN_MAX ) );
+    odtw_len( w->to, "fo:margin-bottom", clamp_int( doc->footer.count && page->footer < page->bottom ? page->footer : page->bottom, 0, LEN_MAX ) );
+    odtw_len( w->to, "fo:margin-left", clamp_int( page->left, 0, LEN_MAX ) );
+    odtw_len( w->to, "fo:margin-right", clamp_int( page->right, 0, LEN_MAX ) );
     PUT( "/>" );
     if ( doc->header.count ) {
         room = page->header < page->top ? page->top - page->header : 0;
         PUT( "<style:header-style><style:header-footer-properties" );
-        odtw_len( w->to, "fo:min-height", odt_clamp( room, 0, LEN_MAX ) );
+        odtw_len( w->to, "fo:min-height", clamp_int( room, 0, LEN_MAX ) );
         PUT( " fo:margin-bottom=\"0pt\"/></style:header-style>" );
     }
     if ( doc->footer.count ) {
         room = page->footer < page->bottom ? page->bottom - page->footer : 0;
         PUT( "<style:footer-style><style:header-footer-properties" );
-        odtw_len( w->to, "fo:min-height", odt_clamp( room, 0, LEN_MAX ) );
+        odtw_len( w->to, "fo:min-height", clamp_int( room, 0, LEN_MAX ) );
         PUT( " fo:margin-top=\"0pt\"/></style:footer-style>" );
     }
     PUT( "</style:page-layout>" );
@@ -3835,7 +3561,9 @@ static void odtw_meta( ODTW *w )
 
     sys_now( &now );
     odtw_begin( w, "meta.xml" );
-    PUT( "<office:document-meta" ODF_SPACES "<office:meta><meta:generator>PMWRITE/1.0</meta:generator>" );
+    PUT( "<office:document-meta" );
+    PUT( odf_spaces );
+    PUT( "<office:meta><meta:generator>PMWRITE/1.0</meta:generator>" );
     odtw_info( w, "dc:title", doc->title );
     odtw_info( w, "dc:subject", doc->subject );
     odtw_info( w, "meta:initial-creator", doc->author );

@@ -253,7 +253,7 @@ static void lc_close( LWPCUR *cur )
 
 /* runs of zeros put back.  The top two bits of a byte say what follows:
    00 zeros; 01 zeros and then bytes; 10 one zero and bytes; 11 bytes. */
-static int lwp_expand( const uint8_t *src, uint32_t len, uint8_t *dst, uint32_t *out_len )
+static int lwp_expand( const uint8_t *src, uint32_t len, uint8_t *dst, uint32_t room, uint32_t *out_len )
 {
     uint32_t pos = 0, out = 0, code, zeros, count;
 
@@ -277,7 +277,7 @@ static int lwp_expand( const uint8_t *src, uint32_t len, uint8_t *dst, uint32_t 
             count = (code & 0x3F) + 1;
             break;
         }
-        if ( !IN_RANGE( pos, count, len ) || !IN_RANGE( out, zeros + count, LWP_EXPAND ) ) {
+        if ( !IN_RANGE( pos, count, len ) || !IN_RANGE( out, zeros + count, room ) ) {
             return 0;
         }
         mem_set( dst + out, 0, zeros );
@@ -293,7 +293,7 @@ static int lwp_expand( const uint8_t *src, uint32_t len, uint8_t *dst, uint32_t 
    its fields, to be closed */
 static int lwp_object( LWP *lwp, uint32_t at, LWPCUR *cur )
 {
-    uint32_t flags, pos, size, need;
+    uint32_t flags, pos, size, need, room;
 
     mem_set( cur, 0, sizeof( LWPCUR ) );
     if ( !IN_RANGE( at, 4, lwp->len ) ) {
@@ -321,12 +321,14 @@ static int lwp_object( LWP *lwp, uint32_t at, LWPCUR *cur )
         cur->len = size;
         return 1;
     }
-    cur->heap = (uint8_t *)try_alloc( LWP_EXPAND );
+    /* a byte of the packed form is at most 64 zeros unpacked */
+    room = size < (LWP_EXPAND - 64) / 64 ? size * 64 + 64 : LWP_EXPAND;
+    cur->heap = (uint8_t *)try_alloc( room );
     if ( cur->heap == NULL ) {
         lwp->nomem = 1;
         return 0;
     }
-    if ( !lwp_expand( lwp->data + pos, size, cur->heap, &cur->len ) ) {
+    if ( !lwp_expand( lwp->data + pos, size, cur->heap, room, &cur->len ) ) {
         lc_close( cur );
         return 0;
     }
@@ -342,10 +344,8 @@ static int lwp_object( LWP *lwp, uint32_t at, LWPCUR *cur )
    one before, and then where each object is */
 static int lwp_keys( LWP *lwp, LWPCUR *cur, uint32_t count )
 {
-    LWPKEY *fresh;
     unsigned int index;
     uint32_t low = 0, high = 0, step;
-    unsigned int cap;
 
     if ( count == 0 ) {
         return 1;
@@ -353,15 +353,9 @@ static int lwp_keys( LWP *lwp, LWPCUR *cur, uint32_t count )
     if ( count > LWP_MAX_OBJS - lwp->nkey ) {
         return 0;
     }
-    if ( lwp->nkey + count > lwp->key_cap ) {
-        cap = lwp->nkey + count + 256;
-        fresh = (LWPKEY *)try_realloc( lwp->key, cap * sizeof( LWPKEY ) );
-        if ( fresh == NULL ) {
-            lwp->nomem = 1;
-            return 0;
-        }
-        lwp->key = fresh;
-        lwp->key_cap = cap;
+    if ( !wd_room( (void **)&lwp->key, &lwp->key_cap, lwp->nkey + count, sizeof( LWPKEY ), 256, LWP_MAX_OBJS,
+                   &lwp->nomem ) ) {
+        return 0;
     }
     for ( index = 0; index < count && !cur->bad; index++ ) {
         step = index == 0 ? 255 : lc_8( cur );
@@ -1375,10 +1369,10 @@ static void lwp_story( LWP *lwp, WBUILD *wb, unsigned int which )
 /* every story there is, and what the layout that holds it says it is */
 static void lwp_stories( LWP *lwp )
 {
-    LWPSTORY *fresh, *story;
+    LWPSTORY *story;
     LWPCUR cur;
     LWPID next, child, only, head, skip;
-    unsigned int index, cap;
+    unsigned int index;
     uint32_t type;
 
     for ( index = 0; index < lwp->nkey; index++ ) {
@@ -1389,16 +1383,10 @@ static void lwp_stories( LWP *lwp )
         if ( !lwp_object( lwp, lwp->key[index].pos + LWP_BASE, &cur ) ) {
             continue;
         }
-        if ( lwp->nstory >= lwp->story_cap ) {
-            cap = lwp->story_cap + 64;
-            fresh = (LWPSTORY *)try_realloc( lwp->story, cap * sizeof( LWPSTORY ) );
-            if ( fresh == NULL ) {
-                lwp->nomem = 1;
-                lc_close( &cur );
-                return;
-            }
-            lwp->story = fresh;
-            lwp->story_cap = cap;
+        if ( !wd_room( (void **)&lwp->story, &lwp->story_cap, lwp->nstory + 1, sizeof( LWPSTORY ), 64, 0xFFFFFFFFUL,
+                       &lwp->nomem ) ) {
+            lc_close( &cur );
+            return;
         }
         lwp_list( lwp, &cur, &next, &child, NULL, 0 );
         lc_id( lwp, &cur, &only );          /* the layouts it is in */

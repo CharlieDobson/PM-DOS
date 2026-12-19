@@ -84,8 +84,8 @@ uint32_t wch_lower( uint32_t code )
     return code;
 }
 
-/* room for "need" items of "size" bytes in an array that doubles */
-static int grow( WDOC *doc, void **array, unsigned int *cap, unsigned int need, unsigned int size )
+int wd_room( void **array, unsigned int *cap, unsigned int need, unsigned int size,
+             unsigned int first, unsigned int limit, int *nomem )
 {
     unsigned int want;
     void *fresh;
@@ -93,22 +93,33 @@ static int grow( WDOC *doc, void **array, unsigned int *cap, unsigned int need, 
     if ( need <= *cap ) {
         return 1;
     }
-    want = *cap ? *cap : 8;
-    while ( want < need ) {
-        if ( want > 0x7FFFFFFFUL / size / 2 ) {
-            fail( doc );
-            return 0;
-        }
-        want *= 2;
+    if ( need > limit ) {
+        return 0;
     }
-    fresh = try_realloc( *array, want * size );
+    want = *cap ? *cap : first;
+    if ( want == 0 ) {
+        want = 1;
+    }
+    while ( want < need ) {
+        want = want > limit / 2 ? limit : want * 2;
+    }
+    if ( want > limit ) {
+        want = limit;
+    }
+    fresh = want <= 0xFFFFFF00UL / size ? try_realloc( *array, want * size ) : NULL;
     if ( fresh == NULL ) {
-        fail( doc );
+        *nomem = 1;
         return 0;
     }
     *array = fresh;
     *cap = want;
     return 1;
+}
+
+/* the document's own arrays: from 8 items, with no limit but memory */
+static int grow( WDOC *doc, void **array, unsigned int *cap, unsigned int need, unsigned int size )
+{
+    return wd_room( array, cap, need, size, 8, 0xFFFFFFFFUL, &doc->failed );
 }
 
 /* ------------------------------------------------------------------ */
@@ -284,7 +295,11 @@ void wd_free( WDOC *doc )
     story_free( &doc->header );
     story_free( &doc->footer );
     for ( index = 0; index < doc->nobj; index++ ) {
-        xfree( doc->obj[index].data );
+        /* a picture's bytes, unless another object still has them */
+        if ( doc->obj[index].users == NULL || --*doc->obj[index].users == 0 ) {
+            xfree( doc->obj[index].data );
+            xfree( doc->obj[index].users );
+        }
         if ( doc->obj[index].story != NULL ) {
             story_free( doc->obj[index].story );
             xfree( doc->obj[index].story );
@@ -545,6 +560,16 @@ uint16_t wd_chp( WDOC *doc, const CHP *chp )
 const CHP *wd_chp_get( const WDOC *doc, uint16_t id )
 {
     return &doc->chp[id < doc->nchp ? id : 0];
+}
+
+const WFONT *wd_font_get( const WDOC *doc, unsigned int id )
+{
+    return &doc->font[id < doc->nfont ? id : 0];
+}
+
+const WSTYLE *wd_style_get( const WDOC *doc, unsigned int id )
+{
+    return &doc->style[id < doc->nstyle ? id : 0];
 }
 
 /* ------------------------------------------------------------------ */
@@ -908,12 +933,38 @@ int wd_image_take( WDOC *doc, uint8_t *data, uint32_t len, int fmt, int width, i
     return obj;
 }
 
-static void le32_at( uint8_t *at, uint32_t value )
+int wd_image_share( WDOC *doc, WDOC *from, unsigned int which )
 {
-    at[0] = (uint8_t)value;
-    at[1] = (uint8_t)(value >> 8);
-    at[2] = (uint8_t)(value >> 16);
-    at[3] = (uint8_t)(value >> 24);
+    WOBJ *src = &from->obj[which];
+    uint32_t *users = src->users;
+    int obj;
+
+    if ( doc->failed || src->data == NULL || src->len == 0 ) {
+        return -1;
+    }
+    if ( users == NULL ) {
+        users = (uint32_t *)try_alloc( sizeof( uint32_t ) );
+        if ( users == NULL ) {
+            doc->lost |= LOST_IMAGES;
+            return -1;
+        }
+        *users = 1;
+        src->users = users;
+    }
+    obj = obj_new( doc );
+    if ( obj < 0 ) {
+        return -1;
+    }
+    src = &from->obj[which];            /* obj_new moves the list when "from" is "doc" */
+    doc->obj[obj].kind = OBJ_IMAGE;
+    doc->obj[obj].fmt = src->fmt;
+    doc->obj[obj].data = src->data;
+    doc->obj[obj].len = src->len;
+    doc->obj[obj].width = src->width > 0 ? src->width : 1440;
+    doc->obj[obj].height = src->height > 0 ? src->height : 1440;
+    doc->obj[obj].users = users;
+    (*users)++;
+    return obj;
 }
 
 /* the header is made in the block the picture goes to, so that the
@@ -944,9 +995,9 @@ uint8_t *wd_dib_file( const WOBJ *image, uint32_t *len )
        has) */
     file[0] = 'B';
     file[1] = 'M';
-    le32_at( file + 2, image->len + 14 );
-    le32_at( file + 6, 0 );
-    le32_at( file + 10, 14 + head + colors * 4 + (head == 40 && LE32( image->data + 16 ) == 3 ? 12 : 0) );
+    put_le32( file + 2, image->len + 14 );
+    put_le32( file + 6, 0 );
+    put_le32( file + 10, 14 + head + colors * 4 + (head == 40 && LE32( image->data + 16 ) == 3 ? 12 : 0) );
     mem_cpy( file + 14, image->data, image->len );
     *len = image->len + 14;
     return file;

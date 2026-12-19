@@ -227,20 +227,16 @@ int flist_read_dir( FLIST *list, DTREE *tree, int node, const char *filter )
     return rc;
 }
 
-/* every directory from "from_node" down - the whole drive when that is
-   the root */
-int flist_read_all( FLIST *list, DTREE *tree, const char *filter, int from_node )
+/* every directory of the drive */
+int flist_read_all( FLIST *list, DTREE *tree, const char *filter )
 {
-    int index, rc = 0, depth = tree->node[from_node].depth;
+    int index, rc = 0;
     char line[48], num[16];
 
     flist_free( list );
     list->serial = ++reads;
     sys_crit_seen();
-    for ( index = from_node; index < tree->count && rc == 0; index++ ) {
-        if ( index > from_node && tree->node[index].depth <= depth ) {
-            break;
-        }
+    for ( index = 0; index < tree->count && rc == 0; index++ ) {
         rc = read_into( list, tree, index, filter );
         str_cpy( line, "Files read: " );
         str_catn( line, fmt_num( (unsigned int)list->count, 0, num ), sizeof( line ) );

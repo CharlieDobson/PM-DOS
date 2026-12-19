@@ -154,13 +154,6 @@ typedef struct {
 static void w2_sprms( W2CTX *ctx, const uint8_t *grpprl, uint32_t len, W2PAP *pap, W2CHP *chp, const W2CHP *base,
                       W2SEP *sep );
 
-static int w2_s16( const uint8_t *ptr )
-{
-    uint32_t value = LE16( ptr );
-
-    return value >= 0x8000UL ? (int)value - 0x10000L : (int)value;
-}
-
 /* one of the header's places -> 1 if there is something there */
 static int w2_pair( const W2CTX *ctx, unsigned int which, uint32_t *fc, uint32_t *lcb )
 {
@@ -502,7 +495,7 @@ static void w2_tabs( W2PAP *pap, const uint8_t *arg, uint32_t len )
         return;
     }
     for ( index = 0; index < gone; index++ ) {
-        where = w2_s16( arg + pos + 2 * index );
+        where = LES16( arg + pos + 2 * index );
         for ( at = 0; at < pap->ntabs; at++ ) {
             if ( pap->tabs[at].pos == where ) {
                 pap->tabs[at] = pap->tabs[--pap->ntabs];
@@ -519,7 +512,7 @@ static void w2_tabs( W2PAP *pap, const uint8_t *arg, uint32_t len )
         return;
     }
     for ( index = 0; index < added; index++ ) {
-        where = w2_s16( arg + pos + 2 * index );
+        where = LES16( arg + pos + 2 * index );
         kind = arg[pos + 2 * added + index];
         if ( (kind & 7) > 3 || where <= 0 ) {
             continue;                   /* a bar down the page is not a stop */
@@ -557,9 +550,9 @@ static void w2_row( W2PAP *pap, const uint8_t *arg, uint32_t len )
     }
     mem_set( &pap->row, 0, sizeof( TROW ) );
     pap->row.ncells = (uint8_t)cells;
-    pap->row.left = w2_s16( arg + 1 );
+    pap->row.left = LES16( arg + 1 );
     for ( index = 0; index < cells; index++ ) {
-        pap->row.edge[index] = w2_s16( arg + 3 + 2 * index );
+        pap->row.edge[index] = LES16( arg + 3 + 2 * index );
     }
     pap->has_row = 1;
 }
@@ -588,20 +581,20 @@ static void w2_sprm( W2CTX *ctx, uint32_t op, const uint8_t *arg, uint32_t len, 
             w2_tabs( pap, arg, len );
             break;
         case 16:
-            pap->pap.right = w2_s16( arg );
+            pap->pap.right = LES16( arg );
             break;
         case 17:
-            pap->pap.left = w2_s16( arg );
+            pap->pap.left = LES16( arg );
             break;
         case 18:
-            pap->pap.left += w2_s16( arg );
+            pap->pap.left += LES16( arg );
             break;
         case 19:
-            pap->pap.first = w2_s16( arg );
+            pap->pap.first = LES16( arg );
             break;
         case 20:
             /* a height: at least so much, or - below zero - exactly */
-            line = w2_s16( arg );
+            line = LES16( arg );
             pap->pap.line_rule = (uint8_t)(line == 0 ? LS_MULTIPLE : line > 0 ? LS_ATLEAST : LS_EXACT);
             pap->pap.line = (uint16_t)(line == 0 ? 240 : line > 0 ? line : -line);
             break;
@@ -1643,9 +1636,9 @@ static int w2_load( const uint8_t *data, uint32_t len, WDOC *doc )
         if ( ctx.ww1 && lcb >= 0x1A ) {
             page->height = (int)LE16( dop + 0x0A );
             page->width = (int)LE16( dop + 0x0C );
-            page->top = w2_s16( dop + 0x0E );
+            page->top = LES16( dop + 0x0E );
             page->left = (int)LE16( dop + 0x10 );
-            page->bottom = w2_s16( dop + 0x12 );
+            page->bottom = LES16( dop + 0x12 );
             page->right = (int)LE16( dop + 0x14 );
             if ( page->top < 0 ) {
                 page->top = -page->top;         /* below zero: "exactly", which is not kept */

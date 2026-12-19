@@ -122,6 +122,7 @@ void  app_layout( void );
 void  app_quit( void );                         /* File > Exit: asks about what is unsaved */
 void  app_message( const char *text );          /* the status bar's, until the next key */
 int   doc_add( EDITOR *ed, PDFDOCVIEW *pdf, const char *path );   /* -> its number, -1: no room */
+int   docs_full( void );                        /* 1, and the user told, when no more can open */
 void  doc_close( int index );
 void  doc_show( int index );
 void  doc_name( int index );                    /* its title, from its path */
@@ -192,6 +193,11 @@ void  dlg_count( void );
 void  dlg_keys( void );
 void  dlg_about( void );
 int   dlg_pick( const char *title, const char *const *names, int count, int start );  /* -> index or -1 */
+/* the fonts a box offers, into names[64]: the four every document can
+   use, then the TrueType families that were found -> how many */
+int   font_names( EDITOR *ed, const char **names );
+/* the code page the screen shows and the keys type in */
+int   screen_codepage( void );
 /* a length as the user reads it ("1.25" or "3.18 cm"), and back: twips */
 void  len_text( int twips, char *buf );
 int   len_parse( const char *text, int *twips );

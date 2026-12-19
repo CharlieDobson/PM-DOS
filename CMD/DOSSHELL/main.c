@@ -353,11 +353,11 @@ void win_reload( FWIN *win )
         win->node = 0;
     }
     if ( win->search == 2 ) {
-        rc = flist_read_all( &win->files, win->tree, win->search_for, 0 );
+        rc = flist_read_all( &win->files, win->tree, win->search_for );
     } else if ( win->search ) {
         rc = flist_read_dir( &win->files, win->tree, win->node, win->search_for );
     } else if ( opt.view == VIEW_ALL ) {
-        rc = flist_read_all( &win->files, win->tree, opt.filter, 0 );
+        rc = flist_read_all( &win->files, win->tree, opt.filter );
     } else {
         rc = flist_read_dir( &win->files, win->tree, win->node, opt.filter );
     }
@@ -400,12 +400,26 @@ static const char *unread_text( int drive, const char *not_ready )
     return tree_failed( drive ) == -1 ? err_text( -1 ) : not_ready;
 }
 
+/* the node of a drive's current directory: -1 when that is the root,
+   or DOS cannot say */
+static int cwd_node( DTREE *tree, int drive )
+{
+    char path[PATH_MAX];
+
+    drive_root( path, drive );
+    if ( sys_get_cwd( drive, path + 3, sizeof( path ) - 3 ) != 0 || path[3] == 0 ) {
+        return -1;
+    }
+    return tree_find( tree, path );
+}
+
 /* Another drive in the window: its directories read if they have not
    been, and the directory DOS has as that drive's current one shown. */
 void win_set_drive( FWIN *win, int drive )
 {
     DTREE *tree;
-    char cwd[PATH_MAX], path[PATH_MAX];
+    char path[PATH_MAX];
+    int node;
 
     keep_selection( win );
     tree = tree_get( drive, 0 );
@@ -424,46 +438,12 @@ void win_set_drive( FWIN *win, int drive )
     win->stale = 1;
     win->cur = win->top = win->anchor = 0;
     flist_free( &win->files );
-    if ( sys_get_cwd( drive, cwd, sizeof( path ) - 3 ) == 0 && cwd[0] ) {
-        path[0] = (char)('A' + drive);
-        str_cpy( path + 1, ":\\" );
-        str_catn( path, cwd, sizeof( path ) );
-        win->node = tree_find( tree, path );
+    node = cwd_node( tree, drive );
+    if ( node >= 0 ) {
+        win->node = node;
         list_show( &win->tree_top, tree_vis_of( tree, win->node ), win_rows( win ) );
     }
     sys_crit_seen();
-}
-
-/* A drive's directories read again, and every window that shows the
-   drive put back on the directory it had, or the nearest that is left. */
-void wins_reread( int drive )
-{
-    char paths[2][PATH_MAX];
-    DTREE *tree;
-    int index;
-
-    for ( index = 0; index < 2; index++ ) {
-        paths[index][0] = 0;
-        if ( wins[index].drive == drive && win_ok( &wins[index] ) ) {
-            tree_path( wins[index].tree, wins[index].node, paths[index] );
-        }
-    }
-    tree = tree_get( drive, 1 );
-    for ( index = 0; index < 2; index++ ) {
-        if ( wins[index].drive != drive ) {
-            continue;
-        }
-        wins[index].tree = tree;
-        wins[index].stale = 1;
-        wins[index].node = tree && paths[index][0] ? tree_find( tree, paths[index] ) : 0;
-        if ( tree ) {
-            list_show( &wins[index].tree_top, tree_vis_of( tree, wins[index].node ),
-                       win_rows( &wins[index] ) );
-        }
-    }
-    if ( tree == NULL ) {
-        msg_box( unread_text( drive, "The drive is not ready." ), MB_OK );
-    }
 }
 
 void wins_stale_all( void )
@@ -486,6 +466,42 @@ void wins_mark( int drive )
         if ( wins[index].drive == drive && win_ok( &wins[index] ) ) {
             tree_path( wins[index].tree, wins[index].node, marked[index] );
         }
+    }
+}
+
+/* A drive's directories read again, and every window that shows the
+   drive put back on the directory it had (marked by name, as round a
+   tree_add), or the nearest that is left. */
+void wins_reread( int drive )
+{
+    DTREE *tree;
+    int index;
+
+    wins_mark( drive );
+    tree = tree_get( drive, 1 );
+    for ( index = 0; index < 2; index++ ) {
+        if ( wins[index].drive != drive ) {
+            continue;
+        }
+        wins[index].tree = tree;
+        wins[index].stale = 1;
+        wins[index].node = tree && marked[index][0] ? tree_find( tree, marked[index] ) : 0;
+        if ( tree ) {
+            list_show( &wins[index].tree_top, tree_vis_of( tree, wins[index].node ),
+                       win_rows( &wins[index] ) );
+        }
+    }
+    if ( tree == NULL ) {
+        msg_box( unread_text( drive, "The drive is not ready." ), MB_OK );
+    }
+}
+
+/* every drive that shows, read again */
+void wins_reread_shown( void )
+{
+    wins_reread( wins[0].drive );
+    if ( nwins > 1 && wins[1].drive != wins[0].drive ) {
+        wins_reread( wins[1].drive );
     }
 }
 
@@ -762,10 +778,7 @@ static void draw_tree_line( FWIN *win, int row, int node, int focused, int winde
     if ( depth ) {
         text = nd->name;
     } else {
-        root[0] = (char)('A' + tree->drive);
-        root[1] = ':';
-        root[2] = '\\';
-        root[3] = 0;
+        drive_root( root, tree->drive );
         text = root;
     }
     attr = node == win->node ? (focused ? pal.select : pal.select_off) : pal.pane;
@@ -816,14 +829,6 @@ static void draw_info( FWIN *win )
                       pal.pane );
         }
     }
-}
-
-static int is_program( const char *name )
-{
-    const char *ext = path_ext( name );
-
-    return str_icmp( ext, "EXE" ) == 0 || str_icmp( ext, "COM" ) == 0
-           || str_icmp( ext, "BAT" ) == 0 || str_icmp( ext, "CMD" ) == 0;
 }
 
 static void draw_file_line( FWIN *win, int row, int index, int focused )
@@ -1138,10 +1143,7 @@ void app_command( int cmd )
         break;
     case CMD_REFRESH:
         drives_find();
-        wins_reread( wins[0].drive );
-        if ( nwins > 1 && wins[1].drive != wins[0].drive ) {
-            wins_reread( wins[1].drive );
-        }
+        wins_reread_shown();
         break;
     case CMD_EXPAND1:
         tree_open( win->tree, win->node, 0 );
@@ -1598,8 +1600,7 @@ static void files_press( FWIN *win, int item )
     } else {
         /* the drive's current directory - and when that is too long for
            a path, nowhere: not the root in its place */
-        dest[0] = (char)('A' + drop_drive);
-        str_cpy( dest + 1, ":\\" );
+        drive_root( dest, drop_drive );
         rc = sys_get_cwd( drop_drive, cwd, sizeof( dest ) - 3 );
         if ( rc == ERR_NOPATH ) {
             dest[2] = 0;                        /* "X:" */
@@ -1833,8 +1834,7 @@ static int parse_args( const char *args )
 
 void shell_main( void )
 {
-    char cwd[PATH_MAX], path[PATH_MAX];
-    int key, drive;
+    int key, drive, node;
 
     heap_setup( 16u * 1024u, 32u );         /* the heap grows 16K at a time */
     sys_init();
@@ -1856,11 +1856,8 @@ void shell_main( void )
     drive = sys_get_drive();
     wins[0].drive = wins[0].drive_cur = drive;
     wins[0].tree = tree_get( drive, 0 );
-    if ( win_ok( &wins[0] ) && sys_get_cwd( drive, cwd, sizeof( path ) - 3 ) == 0 ) {
-        path[0] = (char)('A' + drive);
-        str_cpy( path + 1, ":\\" );
-        str_catn( path, cwd, sizeof( path ) );
-        wins[0].node = tree_find( wins[0].tree, path );
+    if ( win_ok( &wins[0] ) && (node = cwd_node( wins[0].tree, drive )) >= 0 ) {
+        wins[0].node = node;
     }
     wins[0].stale = 1;
     focus_area = AREA_TREE;

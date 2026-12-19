@@ -173,6 +173,7 @@ DTREE *tree_get( int drive, int reread );       /* NULL: the drive cannot be rea
 int    tree_failed( int drive );                /* ...and why: -1 memory, a DOS error */
 extern int tree_reading;                        /* inside tree_get, reading a drive */
 void   tree_path( DTREE *tree, int node, char *buf );   /* "C:\A\B"; the root is "C:\" */
+void   drive_root( char *buf, int drive );              /* "C:\": 4 bytes */
 int    tree_find( DTREE *tree, const char *path );      /* the nearest node there is */
 int    tree_vis_of( DTREE *tree, int node );    /* its line, opening what hides it */
 void   tree_open( DTREE *tree, int node, int whole_branch );
@@ -220,7 +221,7 @@ enum { SORT_NAME, SORT_EXT, SORT_DATE, SORT_SIZE, SORT_DISK };
 
 void  flist_free( FLIST *list );
 int   flist_read_dir( FLIST *list, DTREE *tree, int node, const char *filter );
-int   flist_read_all( FLIST *list, DTREE *tree, const char *filter, int from_node );
+int   flist_read_all( FLIST *list, DTREE *tree, const char *filter );
 void  flist_sort( FLIST *list );
 /* Shell sort's gaps, for flist_sort and the tree's names: the place in
    sort_gaps[] to start from for "count" items */
@@ -305,6 +306,7 @@ void  win_set_node( FWIN *win, int node );
 void  win_reload( FWIN *win );      /* its files, read again now */
 void  wins_stale_all( void );       /* every window's files, to be read again */
 void  wins_reread( int drive );     /* ...and the drive's directories too */
+void  wins_reread_shown( void );    /* wins_reread of each drive showing */
 void  wins_mark( int drive );       /* round a tree_add or tree_remove: the */
 void  wins_restore( int drive );    /* windows' directories, found again */
 void  app_chdir( void );            /* DOS's current directory = the window's */
@@ -438,6 +440,7 @@ void  ini_save( void );
 
 /* a command line handed to the interpreter, the screen given up for it */
 int   run_command( const char *cmds, const char *dir, int pause );
+int   is_program( const char *name );       /* .EXE, .COM, .BAT or .CMD */
 void  run_prompt( void );                   /* Shift+F9 */
 void  run_file( const char *path );         /* a program, or a file an extension is tied to */
 
