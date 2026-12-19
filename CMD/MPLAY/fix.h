@@ -53,6 +53,15 @@ int32_t fx_mul28( int32_t a, int32_t b );
     "shrd eax,edx,28" \
     parm [eax] [edx] value [eax] modify exact [eax edx] nomemory;
 
+/* (a * b) >> 30 rounded to the nearest, a half up */
+int32_t fx_mul30r( int32_t a, int32_t b );
+#pragma aux fx_mul30r = \
+    "imul edx" \
+    "add eax,20000000h" \
+    "adc edx,0" \
+    "shrd eax,edx,30" \
+    parm [eax] [edx] value [eax] modify exact [eax edx] nomemory;
+
 /* (a * b) >> 28 rounded to the nearest, a half up */
 int32_t fx_mul28r( int32_t a, int32_t b );
 #pragma aux fx_mul28r = \
@@ -92,6 +101,12 @@ uint32_t fx_umuldiv( uint32_t a, uint32_t b, uint32_t c );
     "mul edx" \
     "div ecx" \
     parm [eax] [edx] [ecx] value [eax] modify exact [eax edx] nomemory;
+
+/* (a * b) >> 32, unsigned: the high half of the product */
+uint32_t fx_umulhi( uint32_t a, uint32_t b );
+#pragma aux fx_umulhi = \
+    "mul edx" \
+    parm [eax] [edx] value [edx] modify exact [eax edx] nomemory;
 
 /* the number of the highest bit set (0 to 31); x must not be 0 */
 int fx_topbit( uint32_t x );

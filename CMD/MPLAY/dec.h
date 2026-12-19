@@ -113,6 +113,9 @@ uint32_t eq_gain_at( const EQSET *eq, uint32_t hz );
 /* Decibels times 256 (limited to -12..+12 dB) as a gain in Q16. */
 uint32_t eq_db_gain( int32_t db256 );
 
+/* log2( x ) in Q16, x > 0 */
+uint32_t eq_log2_q16( uint32_t x );
+
 /* ------------------------------------------------------------------ */
 /* what the player asks for                                            */
 /* ------------------------------------------------------------------ */
@@ -248,6 +251,19 @@ int  dec_open( SRC *src, const char *path, const DECOPT *opt,
 #define DEC_EXT_LEN     8
 void dec_path_ext( const char *path, char *ext );
 
+/* the halvings of the rate a codec gives for opt->down: at most 2, and
+   the rate kept at 8 kHz or more */
+int  dec_down( unsigned int asked, uint32_t rate );
+
+/* kilobits a second of BYTES lasting MS (0 if MS is); the frame at MS
+   milliseconds at RATE, held at what 32 bits of frames can say */
+uint32_t dec_kbps( uint32_t bytes, uint32_t ms );
+uint32_t dec_ms_frames( uint32_t ms, uint32_t rate );
+
+/* a * b / c, or the largest uint32_t when that does not fit or c is 0:
+   for numbers that come from a file or the player */
+uint32_t dec_muldiv_sat( uint32_t a, uint32_t b, uint32_t c );
+
 /* One frame of 3 to MIX_MAX_CH channels mixed to left and right, for
    the channel order wave files and FLAC share: left, right, center,
    bass, then the surrounds (dectab.c has the weights).  Vorbis has an
@@ -289,5 +305,9 @@ void tag_latin1( char *dst, unsigned int max, const uint8_t *src, unsigned int l
 void tag_utf8( char *dst, unsigned int max, const uint8_t *src, unsigned int len );
 void tag_utf16( char *dst, unsigned int max, const uint8_t *src, unsigned int len, int big_endian );
 int  tag_char( uint32_t uni );          /* one character: its byte in the page, or '?' */
+/* A Vorbis comment field (FLAC's VORBIS_COMMENT block, Ogg Vorbis's     */
+/* comment packet) of LEN bytes: TITLE=, ARTIST= or ALBUM= (in any case) */
+/* fills that tag of INFO when the tag is still empty.                  */
+void tag_vorbis_field( DECINFO *info, const uint8_t *field, unsigned int len );
 
 #endif

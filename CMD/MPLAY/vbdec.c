@@ -1097,22 +1097,11 @@ int vb_ident( VBID *id, const uint8_t *pkt, unsigned int len )
     return DE_OK;
 }
 
-/* "NAME=" at the start of a comment, any case: -> where the value starts, or 0 */
-static unsigned int tag_name( const uint8_t *field, unsigned int len, const char *name )
-{
-    unsigned int nl = str_len( name );
-
-    if ( len > nl && field[nl] == '=' && str_nicmp( (const char *)field, name, nl ) == 0 ) {
-        return nl + 1;
-    }
-    return 0;
-}
-
 void vb_comment( const uint8_t *pkt, unsigned int len, DECINFO *info )
 {
     unsigned int at = 7;
     uint32_t size, count;
-    unsigned int i, val;
+    unsigned int i;
 
     if ( !is_header( pkt, len, 3 ) || len < at + 4 ) {
         return;
@@ -1133,13 +1122,7 @@ void vb_comment( const uint8_t *pkt, unsigned int len, DECINFO *info )
         if ( size > len - at ) {
             return;
         }
-        if ( (val = tag_name( pkt + at, size, "TITLE" )) != 0 && info->title[0] == 0 ) {
-            tag_utf8( info->title, TAG_LEN, pkt + at + val, size - val );
-        } else if ( (val = tag_name( pkt + at, size, "ARTIST" )) != 0 && info->artist[0] == 0 ) {
-            tag_utf8( info->artist, TAG_LEN, pkt + at + val, size - val );
-        } else if ( (val = tag_name( pkt + at, size, "ALBUM" )) != 0 && info->album[0] == 0 ) {
-            tag_utf8( info->album, TAG_LEN, pkt + at + val, size - val );
-        }
+        tag_vorbis_field( info, pkt + at, size );
         at += size;
     }
 }
@@ -1258,7 +1241,7 @@ static int floor_tables( VB *vb )
             mant = vb_floor1_mant[y];
             exp = vb_floor1_exp[y];
             if ( vb->gain[ch] != 0x40000000L ) {
-                mant = (uint32_t)vb_mul30r( (int32_t)mant, vb->gain[ch] );
+                mant = (uint32_t)fx_mul30r( (int32_t)mant, vb->gain[ch] );
                 while ( mant != 0 && mant < 0x40000000UL ) {
                     mant <<= 1;
                     exp++;
@@ -1768,7 +1751,7 @@ static void vbf_mul( VBF *f, const VBF *g )
         f->m = 0;
         return;
     }
-    hi = vb_umulhi( f->m, g->m );
+    hi = fx_umulhi( f->m, g->m );
     lo = f->m * g->m;
     vbf_set( f, hi, lo, f->e + g->e );
 }
@@ -1825,7 +1808,7 @@ static void lsp_product( const int32_t *cosc, unsigned int first, unsigned int o
     for ( k = first; k < order; k += 2 ) {
         diff = (cosc[k] >> 1) - (cosw >> 1);            /* Q29 */
         d = (uint32_t)(diff < 0 ? -diff : diff);
-        hi = vb_umulhi( m, d );                         /* m 2^e d 2^-29 = hi 2^(e + 3) */
+        hi = fx_umulhi( m, d );                         /* m 2^e d 2^-29 = hi 2^(e + 3) */
         if ( hi == 0 ) {
             out->m = 0;
             out->e = 0;
@@ -1881,7 +1864,7 @@ static void floor0_value( const VB *vb, const FLOOR *fl, int ch, int32_t amp, co
     m = exp2_q30( (uint32_t)z & 0xFFFF );
     exp = -(int)(z >> 16);
     if ( vb->gain[ch] != 0x40000000L ) {
-        m = (uint32_t)vb_mul30r( (int32_t)m, vb->gain[ch] );
+        m = (uint32_t)fx_mul30r( (int32_t)m, vb->gain[ch] );
         while ( m != 0 && m < 0x40000000UL ) {
             m <<= 1;
             exp++;
@@ -1935,7 +1918,7 @@ static void floor0_apply( VB *vb, const FLOOR *fl, int ch, int which, unsigned i
         q.e += 2 * (int)((order + 1) / 2);
         if ( order & 1 ) {
             /* p times 1 - cos^2 = sin^2, q times 1/4 */
-            vbf_set( &pre, 0, (uint32_t)(0x40000000L - vb_mul30r( cosw, cosw )), -30 );
+            vbf_set( &pre, 0, (uint32_t)(0x40000000L - fx_mul30r( cosw, cosw )), -30 );
             vbf_mul( &p, &pre );
             q.e -= 2;
         } else {

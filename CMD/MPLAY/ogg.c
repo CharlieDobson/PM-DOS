@@ -223,17 +223,6 @@ static int page_next( OGG *og, uint32_t limit )
     }
 }
 
-/* a * b / c, or the largest uint32_t when that does not fit: the divide
-   would fault on a quotient over 32 bits, and a, b and c can all come
-   from the file or the player */
-static uint32_t safe_muldiv( uint32_t a, uint32_t b, uint32_t c )
-{
-    if ( c == 0 || vb_umulhi( a, b ) >= c ) {
-        return 0xFFFFFFFFUL;
-    }
-    return fx_umuldiv( a, b, c );
-}
-
 static int gran_none( uint32_t lo, uint32_t hi )
 {
     return lo == 0xFFFFFFFFUL && hi == 0xFFFFFFFFUL;
@@ -552,10 +541,7 @@ static int link_open( OGG *og, int held, DECINFO *info )
                     return rc;
                 }
                 if ( first ) {
-                    down = og->ask.down > 2 ? 2 : og->ask.down;
-                    while ( down > 0 && (og->id.rate >> down) < 8000 ) {
-                        down--;
-                    }
+                    down = (unsigned int)dec_down( og->ask.down, og->id.rate );
                     og->opt.down = (int)down;
                     og->opt.out_ch = og->id.channels == 1 || og->ask.mono ? 1 : 2;
                     og->opt.fast = og->ask.fast;
@@ -898,7 +884,7 @@ static int ogg_open( SRC *src, const DECOPT *opt, DECINFO *info, void **state )
     og->work = 0;
 
     frames = total_frames( og );
-    ms = frames ? safe_muldiv( frames, 1000, og->rate ) : 0;
+    ms = frames ? dec_muldiv_sat( frames, 1000, og->rate ) : 0;
     info->file_rate = og->rate;
     info->rate = og->rate >> og->opt.down;
     info->file_channels = (uint8_t)og->id.channels;
@@ -911,7 +897,7 @@ static int ogg_open( SRC *src, const DECOPT *opt, DECINFO *info, void **state )
         info->flags |= DIF_VBR;
     }
     if ( ms > 0 ) {
-        info->kbps = safe_muldiv( og->size, 8, ms );
+        info->kbps = dec_muldiv_sat( og->size, 8, ms );
     } else {
         info->kbps = og->id.br_nom > 0 ? (uint32_t)og->id.br_nom / 1000 : 0;
     }
@@ -1075,7 +1061,7 @@ static int ogg_seek( void *state, uint32_t ms, uint32_t *at_ms )
     if ( total == 0 || og->rate == 0 ) {
         return DE_FORMAT;
     }
-    target = safe_muldiv( ms, og->rate, 1000 );
+    target = dec_muldiv_sat( ms, og->rate, 1000 );
     if ( target > total ) {
         target = total;
     }
@@ -1103,7 +1089,7 @@ static int ogg_seek( void *state, uint32_t ms, uint32_t *at_ms )
     og->keep_from = (int32_t)(target - ln->start);
     og->ended = 0;
     og->work = 0;
-    *at_ms = safe_muldiv( target, 1000, og->rate );
+    *at_ms = dec_muldiv_sat( target, 1000, og->rate );
     return DE_OK;
 }
 

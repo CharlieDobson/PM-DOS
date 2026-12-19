@@ -36,6 +36,7 @@
 #include "fix.h"
 #include "trig.h"
 #include "fft.h"
+#include "dec.h"
 
 #define FFT_BITS        9
 
@@ -70,33 +71,12 @@ static const uint8_t db_frac[17] = {
      0,  8, 16, 24, 31, 38, 44, 50, 56, 62, 67, 73, 78, 83, 87, 92, 96
 };
 
-/* log2( 1 + i / 32 ) and 2^( i / 16 ), both in Q16 */
-static const uint32_t log2_frac[33] = {
-         0,  2909,  5732,  8473, 11136, 13727, 16248, 18704,
-     21098, 23433, 25711, 27936, 30109, 32234, 34312, 36346,
-     38336, 40286, 42196, 44068, 45904, 47705, 49472, 51207,
-     52911, 54584, 56229, 57845, 59434, 60997, 62534, 64047,
-     65536
-};
+/* 2^( i / 16 ) in Q16 (log2 is EQ.C's eq_log2_q16) */
 static const uint32_t exp2_frac[17] = {
      65536,  68438,  71468,  74632,  77936,  81386,  84990,  88752,
      92682,  96785, 101070, 105545, 110218, 115098, 120194, 125515,
     131072
 };
-
-/* log2( x ) in Q16, x > 0 */
-static uint32_t log2_q16( uint32_t x )
-{
-    int top = fx_topbit( x );
-    uint32_t mant, index, part;
-
-    mant = top < 31 ? x << (31 - top) : x;
-    mant <<= 1;
-    index = mant >> 27;
-    part = (mant >> 11) & 0xFFFF;
-    return ((uint32_t)top << 16) + log2_frac[index]
-           + (((log2_frac[index + 1] - log2_frac[index]) * part) >> 16);
-}
 
 /* 2^( e / 65536 ) in Q16, e below 10 octaves */
 static uint32_t exp2_q16( uint32_t e )
@@ -301,7 +281,7 @@ int fft_bars( const int16_t *samples, uint32_t rate, uint8_t *bars, int count )
     }
     /* the bars' bins, a fixed ratio apart: made again only for a new
        rate or count, each bar's upper edge the next one's lower */
-    octaves = log2_q16( top_hz ) - log2_q16( 40 );
+    octaves = eq_log2_q16( top_hz ) - eq_log2_q16( 40 );
     if ( rate != edges_rate || count != edges_count ) {
         hi_hz = edge_hz( 0, (unsigned int)count, octaves );
         for ( bar = 0; bar < count && bar < EDGE_BARS; bar++ ) {

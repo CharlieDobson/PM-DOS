@@ -44,7 +44,7 @@ DP_RIGHT        EQU     78
 ROW_LEGEND      EQU     3
 ROW_BAR         EQU     4               ; the bar is three rows deep...
 BAR_ROWS        EQU     3
-ROW_LABEL       EQU     5               ; ...and the middle one is labelled
+ROW_LABEL       EQU     5               ; ...and the middle one is labeled
 ROW_MARK        EQU     7               ; the bracket under the selection
 ROW_SCALE       EQU     8
 BAR_COL         EQU     3

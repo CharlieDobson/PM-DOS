@@ -2,7 +2,10 @@
 ; FATNEW.INC - what a new FAT volume is given for its size: FDISK's
 ;              Format and FORMAT include this, so that the two make the
 ;              same volume of the same partition.  (Setup's layout() in
-;              CMD\SETUP\DISK.C keeps the same numbers in C.)
+;              CMD\SETUP\DISK.C keeps the FAT32 rows in C; for FAT16 it
+;              takes the smallest cluster that keeps the count inside
+;              FAT16, which is one size smaller than this table from
+;              16MB to 64MB and just past each later row.)
 ;
 ; FAT32 IS NOT MADE BELOW FAT32_MINSECS (PMDOS.INC), 512MB, so the
 ; FAT32 table has no row for a smaller volume.

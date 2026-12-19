@@ -155,6 +155,17 @@ typedef struct {
 
 void  disasm( ADDR addr, const uint8_t *code, int use32, DISASM *dis );
 void  cmd_unassemble( void );
+
+/* the names U prints, which A reads back */
+extern const char * const dis_reg8[8];      /* AL..BH */
+extern const char * const dis_reg16[8];     /* AX..DI */
+extern const char * const dis_reg32[8];     /* EAX..EDI */
+extern const char * const dis_sreg[8];      /* ES CS SS DS FS GS */
+extern const char * const dis_base16[8];    /* a 16-bit address's r/m: BX+SI..BX */
+extern const char * const dis_grp1[8];      /* ADD..CMP: the arithmetic families */
+extern const char * const dis_grp2[8];      /* ROL..SAR, "???" for /6 */
+extern const char * const dis_grp3[8];      /* TEST, "???", NOT..IDIV */
+extern const char * const dis_jcc[16];      /* JO..JG */
 void  show_insn( ADDR addr, int with_mem, DISASM *made );  /* MADE may be NULL */
 
 /* ASM.C - the assembler */

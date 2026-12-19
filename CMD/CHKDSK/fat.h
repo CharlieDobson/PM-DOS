@@ -50,7 +50,6 @@ extern VOLUME vol;
 #define MAX_DIR_BYTES (65536ul * 32ul)
 
 int      vol_open( int drive );
-void     bpb_from_dpb( const uint8_t *dpb, uint8_t *sector ); /* for SYS_*.C */
 int      fat_load( void );
 uint32_t fat_get( uint32_t clus );
 void     fat_set( uint32_t clus, uint32_t val );

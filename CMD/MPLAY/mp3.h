@@ -39,23 +39,8 @@ int32_t mp3_mul31( int32_t a, int32_t b );
     "shld edx,eax,1" \
     parm [eax] [edx] value [edx] modify exact [eax edx] nomemory;
 
-/* (a * b + 2^29) >> 30 */
-int32_t mp3_mul30( int32_t a, int32_t b );
-#pragma aux mp3_mul30 = \
-    "imul edx" \
-    "add eax,20000000h" \
-    "adc edx,0" \
-    "shrd eax,edx,30" \
-    parm [eax] [edx] value [eax] modify exact [eax edx] nomemory;
-
-/* (a * b + 2^27) >> 28 */
-int32_t mp3_mul28( int32_t a, int32_t b );
-#pragma aux mp3_mul28 = \
-    "imul edx" \
-    "add eax,8000000h" \
-    "adc edx,0" \
-    "shrd eax,edx,28" \
-    parm [eax] [edx] value [eax] modify exact [eax edx] nomemory;
+/* (a * b + 2^29) >> 30 and (a * b + 2^27) >> 28 are FIX.H's fx_mul30r
+   and fx_mul28r */
 
 /* (a * b + 2^26) >> 27 */
 int32_t mp3_mul27( int32_t a, int32_t b );
@@ -386,8 +371,6 @@ extern const uint16_t mp3_huff[];
 extern const MP3HTAB  mp3_htab[32];
 extern const uint8_t  mp3_quad_a[64];
 extern const int32_t  mp3_win32[16 + 15 * 24 + 16];
-extern const int32_t  mp3_win16[16 + 7 * 24 + 16];
-extern const int32_t  mp3_win8[16 + 3 * 24 + 16];
 extern const int32_t  mp3_pow_small[4 * 16];
 extern const uint32_t mp3_pow43[8207];
 extern const int32_t  mp3_frac4[4];
@@ -408,8 +391,5 @@ extern const int32_t  mp3_is_ratio[7];
 extern const int32_t  mp3_l12_sf[64];
 extern const int32_t  mp3_l12_inv[17];
 extern const uint8_t  mp3_l12_shift[17];
-extern const int8_t   mp3_group3[32 * 3];
-extern const int8_t   mp3_group5[128 * 3];
-extern const int8_t   mp3_group9[1024 * 3];
 
 #endif

@@ -39,8 +39,8 @@ static const uint32_t log2_frac[33] = {
      65536
 };
 
-/* log2( x ) in Q16, x > 0 */
-static uint32_t log2_q16( uint32_t x )
+/* log2( x ) in Q16, x > 0 (FFT.C's analyzer asks it too) */
+uint32_t eq_log2_q16( uint32_t x )
 {
     int top = fx_topbit( x );
     uint32_t mant, index, part;
@@ -89,9 +89,9 @@ static int32_t db_at( const EQSET *eq, uint32_t hz16 )
         return (int32_t)eq->band[0] * 128 + (int32_t)eq->preamp * 128;
     }
     if ( base == 0 ) {
-        base = log2_q16( 500 );
+        base = eq_log2_q16( 500 );
     }
-    oct = log2_q16( hz16 );
+    oct = eq_log2_q16( hz16 );
     oct = oct > base ? oct - base : 0;
     band = (int)(oct >> 16);
     if ( band >= EQ_BANDS - 1 ) {

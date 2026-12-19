@@ -6,8 +6,7 @@
  * NIC_RECV function reads and a card's interrupt handler fills, the
  * bindings (NIC_BIND, NIC_RECVB) that give NETBEUI.SYS its own queue,
  * the counts, the DEVICE= line, and the PCI bus - everything a card driver
- * shares.  A card's own source (NE2000 is the exception: it was written
- * before this and stands alone) provides card_find, card_setup,
+ * shares.  A card's own source provides card_find, card_setup,
  * card_stop, card_send and card_service, and its own ND_TABLE.
  *
  * See DRV\NETDRV.H for the whole interface.
@@ -47,7 +46,7 @@ static uint8_t *queue;
 static unsigned int q_head, q_tail;
 static volatile unsigned int q_count;
 
-/* the bindings (NIC_BIND), as NE2000.SYS has them: a protocol driver
+/* the bindings (NIC_BIND), as NE2000.SYS first had them: a protocol driver
    beside the default reader - NETBEUI.SYS beside TCPIP.SYS - claims an
    Ethernet type or an 802.2 DSAP, and the frames that match go to a
    queue of their own, read by NIC_RECVB, not to NIC_RECV's */
@@ -114,6 +113,16 @@ static uint16_t pit_count( void )
     return (uint16_t)( ( high << 8 ) | low );
 }
 
+/* the counts gone by since LAST, LAST moved on to now (see below) */
+static unsigned int pit_since( uint16_t *last )
+{
+    uint16_t now = pit_count();
+    unsigned int got = ( now <= *last ) ? (unsigned int)( *last - now ) : (unsigned int)*last;
+
+    *last = now;
+    return got;
+}
+
 /* A WAIT MEASURED BY THE TIMER (EL3C509.SYS's wait, shared).  In the
    square-wave mode the BIOS leaves channel 0 in, the count goes down by
    two a step, so five counts in two are taken as a microsecond - longer
@@ -136,23 +145,23 @@ void net_wait_begin( NET_WAIT *wait, unsigned int usec )
 
 int net_wait_over( NET_WAIT *wait )
 {
-    uint16_t now;
-
     if ( wait->got >= wait->want || wait->guard == 0 ) return 1;
-    now = pit_count();
-    wait->got += ( now <= wait->last ) ? (unsigned int)( wait->last - now ) : (unsigned int)wait->last;
-    wait->last = now;
+    wait->got += pit_since( &wait->last );
     wait->guard--;
     return wait->got >= wait->want || wait->guard == 0;
 }
 
-/* at least USEC microseconds */
+/* at least USEC microseconds: the same wait, in a loop of its own (most
+   drivers ask only for this, and the loop is smaller than NET_WAIT's) */
 void net_delay_us( unsigned int usec )
 {
-    NET_WAIT wait;
+    unsigned int want = usec * 5 / 2, got = 0, guard = usec * 8 + 64;
+    uint16_t last = pit_count();
 
-    net_wait_begin( &wait, usec );
-    while ( !net_wait_over( &wait ) ) ;
+    while ( got < want && guard ) {
+        got += pit_since( &last );
+        guard--;
+    }
 }
 
 /* ---------------------------------------------------------------- */
@@ -184,6 +193,26 @@ int net_mac_ok( const uint8_t *mac )
     for ( i = 0; i < 6 && mac[i] == 0xFF; i++ ) ;
     if ( i == 6 ) return 0;                     /* everybody's */
     return !( mac[0] & 1 );                     /* not a group address */
+}
+
+/* the station address as the Intel chips hold it: RAL's four bytes,
+   then RAH's low two, lowest first */
+void net_mac_le( uint32_t low, uint32_t high )
+{
+    net_mac[0] = (uint8_t)low;          net_mac[1] = (uint8_t)( low >> 8 );
+    net_mac[2] = (uint8_t)( low >> 16 ); net_mac[3] = (uint8_t)( low >> 24 );
+    net_mac[4] = (uint8_t)high;         net_mac[5] = (uint8_t)( high >> 8 );
+}
+
+/* a frame into a transmit buffer, a short one ended with zeros to the
+   60 bytes Ethernet asks at the least (the card adds the CRC): the
+   length to send */
+unsigned int net_tx_fill( uint8_t *to, const uint8_t *frame, unsigned int len )
+{
+    net_memcpy( to, frame, len );
+    if ( len >= 60 ) return len;
+    net_memzero( to + len, 60 - len );
+    return 60;
 }
 
 /* ---------------------------------------------------------------- */
@@ -307,6 +336,32 @@ uint32_t net_pci_find( const PCI_ID *ids, const PCI_ID **which )
     return 0;
 }
 
+uint32_t net_pci_find_one( uint16_t vendor, uint16_t device )
+{
+    PCI_ID one[2];
+
+    one[0].vendor = vendor;
+    one[0].device = device;
+    one[1].vendor = 0;
+    one[1].device = 0;
+    return net_pci_find( one, 0 );
+}
+
+/* (a function at address 0 is the host bridge, never a card) */
+uint32_t net_pci_find_list( uint16_t vendor, const uint16_t *devices, uint16_t *which )
+{
+    uint32_t addr;
+    int i;
+
+    for ( i = 0; devices[i]; i++ ) {
+        addr = net_pci_find_one( vendor, devices[i] );
+        if ( addr == 0 ) continue;
+        if ( which ) *which = devices[i];
+        return addr;
+    }
+    return 0;
+}
+
 /* a base address register: its base, and whether it is in I/O space.
    A 64-bit memory BAR the BIOS put above 4GB is out of reach - the
    kernel's map is 32-bit - and is refused, with the setting to change */
@@ -359,6 +414,60 @@ void net_pci_enable( uint32_t addr )
     uint32_t cmd = net_pci_cfg_read( addr, 0x04, 2 );
 
     if ( ( cmd & 7 ) != 7 ) net_pci_cfg_write( addr, 0x04, 2, cmd | 7 );
+}
+
+/* ---------------------------------------------------------------- */
+/* ISA Plug and Play (the kernel numbered the cards at boot)         */
+/* ---------------------------------------------------------------- */
+
+/* Decoding off, set the port and the line, decoding on - a device is
+   moved with its decoding off, as the specification says.  THIS IS DONE
+   EVEN FOR A CARD WHOSE REGISTERS ALREADY READ ON: the kernel re-isolates
+   the Plug and Play cards at boot, after which a 3C509B reads its old
+   base back but does not decode it again until its activate register is
+   written (Charlie's 486, 2026-10-22: FF-FF-FF-FF-FF-FF at 300h before,
+   the card's address after).  Writing it is what ISAPNP's /A does. */
+int net_pnp_activate( unsigned int csn, uint16_t base, uint8_t line )
+{
+    REGS    r;
+    uint8_t pairs[12];
+
+    pairs[0] = 0x30;  pairs[1] = 0;
+    pairs[2] = 0x60;  pairs[3] = (uint8_t)( base >> 8 );
+    pairs[4] = 0x61;  pairs[5] = (uint8_t)base;
+    pairs[6] = 0x70;  pairs[7] = line;
+    pairs[8] = 0x71;  pairs[9] = 2;             /* edge, high */
+    pairs[10] = 0x30; pairs[11] = 1;
+    net_memzero( &r, sizeof( r ) );
+    r.eax = (uint32_t)BUS_PNPSET << 8;
+    r.edx = csn;                                /* DH = device 0 */
+    r.esi = (uint32_t)pairs;
+    r.ecx = 6;
+    return nds_bus( &r );
+}
+
+/* the first line of MASK (bit N = IRQ N) that nobody holds, in the
+   order a card is best given one - 10, 11, 5, 9, 3, 15, 12, 4, a nibble
+   each from the low end of PNP_PREF (a constant: NETCORE's data is in
+   every driver, its unused functions are not); 0 if none */
+#define PNP_PREF    0x4CF395BAUL
+
+uint8_t net_pnp_free_line( uint32_t mask )
+{
+    uint32_t pref;
+    uint8_t  line;
+    REGS r;
+
+    for ( pref = PNP_PREF; pref; pref >>= 4 ) {
+        line = (uint8_t)( pref & 15 );
+        if ( !( mask & ( 1L << line ) ) ) continue;
+        net_memzero( &r, sizeof( r ) );
+        r.eax = (uint32_t)BUS_IRQSTAT << 8;
+        r.edx = line;
+        if ( nds_bus( &r ) && ( r.eax & ( IRQF_KERNEL | IRQF_HOOKED | IRQF_OPEN | IRQF_DEAD ) ) ) continue;
+        return line;
+    }
+    return 0;
 }
 
 /* ---------------------------------------------------------------- */
@@ -423,12 +532,38 @@ static uint32_t num_after( const char *text, int hex, uint32_t none )
     return digits ? value : none;
 }
 
+/* the DEVICE= line past the driver's own path */
+static const char *line_args( const char *line )
+{
+    while ( *line && *line != ' ' && *line != '\t' && *line != '\r' && *line != '\n' ) line++;
+    return line;
+}
+
+/* /NAME on the line, in any case, and not the start of a longer word
+   (/10 is not found in /100).  Only while net_line is set: the load */
+int net_switch( const char *name )
+{
+    const char *at;
+    char ch;
+    int  i;
+
+    if ( net_line == 0 ) return 0;
+    for ( at = line_args( net_line ); *at && *at != '\r' && *at != '\n'; at++ ) {
+        if ( *at != '/' ) continue;
+        for ( i = 0; name[i] && ( at[1 + i] | 0x20 ) == ( name[i] | 0x20 ); i++ ) ;
+        if ( name[i] ) continue;
+        ch = (char)( at[1 + i] | 0x20 );
+        if ( ( ch >= 'a' && ch <= 'z' ) || ( ch >= '0' && ch <= '9' ) ) continue;
+        return 1;
+    }
+    return 0;
+}
+
 static void parse_line( const char *line )
 {
-    const char *p = line;
+    const char *p;
 
-    while ( *p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' ) p++;
-    for ( ; *p && *p != '\r' && *p != '\n'; p++ ) {
+    for ( p = line_args( line ); *p && *p != '\r' && *p != '\n'; p++ ) {
         if ( *p != '/' ) continue;
         if ( ( p[1] | 0x20 ) == 'p' && p[2] == ':' ) {
             if ( p[3] == '0' && ( p[4] | 0x20 ) == 'x' ) p += 2;
@@ -482,6 +617,17 @@ static void add_dec( char *to, unsigned int value )
     *to = 0;
 }
 
+/* TEXT on the end of net_name, as much as fits */
+void net_name_add( const char *text )
+{
+    char *to = net_name;
+    int  left = (int)sizeof( net_name ) - 1;
+
+    while ( *to && left ) { to++; left--; }
+    while ( *text && left ) { *to++ = *text++; left--; }
+    *to = 0;
+}
+
 /* a load that failed: the blocks it took, given back */
 static void init_undo( void )
 {
@@ -498,7 +644,7 @@ static void say_found( void )
     text[0] = 0;
     add_str( text, net_name );
     add_str( text, " at " );
-    if ( net_port ) { add_hex( text, net_port, 3 ); add_str( text, "h" ); }
+    if ( net_port ) { add_hex( text, net_port, net_port > 0xFFF ? 4 : 3 ); add_str( text, "h" ); }
     else { add_str( text, "mem " ); add_hex( text, net_mem, 8 ); add_str( text, "h" ); }
     if ( net_irq == NIC_NOIRQ ) add_str( text, ", polled" );
     else { add_str( text, ", IRQ " ); add_dec( text, net_irq ); }

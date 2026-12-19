@@ -131,7 +131,6 @@ static const uint8_t config_default[22] = {
     0x2E, 0, 0x60, 0, 0xF2, 0x48, 0, 0x40, 0xF2, 0x80, 0x3F, 0x0D
 };
 
-static uint32_t align16( uint32_t p ) { return ( p + 15 ) & ~15L; }
 static void eedelay( void ) { inw( net_port + SCB_EEPROM ); }
 
 static uint16_t scb_status( void ) { return inw( net_port + SCB_STATUS ); }
@@ -248,7 +247,7 @@ int card_find( void )
         need = RFDN * RFDSZ + TXN * TXCBSZ + 128 + 16;
         pool = net_alloc( need );
         if ( pool == 0 ) return 1;
-        at = align16( (uint32_t)pool );
+        at = NET_ALIGN( (uint32_t)pool, 16 );
         cmdcb = (uint8_t *)at;                   at += 128;
         for ( i = 0; i < RFDN; i++ ) { rfd[i] = (uint8_t *)at; at += RFDSZ; }
         for ( i = 0; i < TXN; i++ ) { txcb[i] = (uint8_t *)at; at += TXCBSZ; }

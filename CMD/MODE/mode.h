@@ -51,12 +51,19 @@ void  scan_start( SCAN *sc );
 int   scan_next( SCAN *sc, ITEM *it, int colon );   /* 0 at the end */
 int   scan_more( const SCAN *sc );                  /* 1 if an item is left */
 
+/* words are compared whole, in either case */
+int   word_is( const char *text, unsigned int len, const char *word );
 int   is_word( const ITEM *it, const char *word );
 int   is_key( const ITEM *it, const char *name );   /* name ends in '=' */
 int   val_is( const ITEM *it, const char *word );
-int   val_num( const ITEM *it, unsigned int *num );     /* 0, or 1 = not a number */
+/* a decimal number: 0, or 1 = not a number (none, a letter, too long) */
+int   text_num( const char *text, unsigned int len, unsigned int *num );
+int   val_num( const ITEM *it, unsigned int *num );     /* text_num of the value */
 int   is_status( const ITEM *it );                  /* /STA /STAT /STATUS */
 int   is_help( const ITEM *it );                    /* /? */
+int   is_cpword( const ITEM *it );                  /* CP CODE CODEPAGE */
+int   is_cpverb( const ITEM *it );                  /* PREP= SEL= REF... CP must come first */
+int   retry_word( const char *text, unsigned int len ); /* E B R P N NONE: RETRY_*, -1 none */
 
 /* each prints its message, marks the run failed and returns EXIT_ERROR */
 int   err_param( const ITEM *it );

@@ -105,11 +105,6 @@ static void emit_imm( int sz, uint32_t v )
 
 /* the parser reads from lp, with syntax_error() on anything wrong */
 
-static const char *reg8n[]  = { "AL","CL","DL","BL","AH","CH","DH","BH" };
-static const char *reg16n[] = { "AX","CX","DX","BX","SP","BP","SI","DI" };
-static const char *reg32n[] = { "EAX","ECX","EDX","EBX","ESP","EBP","ESI","EDI" };
-static const char *sregn[]  = { "ES","CS","SS","DS","FS","GS" };
-
 static int match_word( const char *w )
 {
     unsigned int n = str_len( w );
@@ -126,7 +121,7 @@ static int match_word( const char *w )
     return 0;
 }
 
-static int find_reg( const char **tab, int count )
+static int find_reg( const char * const *tab, int count )
 {
     int i;
 
@@ -138,18 +133,19 @@ static int find_reg( const char **tab, int count )
     return -1;
 }
 
-/* a register inside [] for 16-bit addressing: returns the base16 index
-   by building it from the names, or -1 */
+/* a register inside [] for 16-bit addressing: its dis_base16 index, or
+   -1.  The two-register forms come first, either way round, so that
+   SI+BX is not taken for SI. */
 static int addr16_form( void )
 {
-    if ( match_word( "BX+SI" ) || match_word( "SI+BX" ) ) return 0;
-    if ( match_word( "BX+DI" ) || match_word( "DI+BX" ) ) return 1;
-    if ( match_word( "BP+SI" ) || match_word( "SI+BP" ) ) return 2;
-    if ( match_word( "BP+DI" ) || match_word( "DI+BP" ) ) return 3;
-    if ( match_word( "SI" ) ) return 4;
-    if ( match_word( "DI" ) ) return 5;
-    if ( match_word( "BP" ) ) return 6;
-    if ( match_word( "BX" ) ) return 7;
+    static const char * const swapped[4] = { "SI+BX","DI+BX","SI+BP","DI+BP" };
+    int i;
+
+    for ( i = 0; i < 8; i++ ) {
+        if ( match_word( dis_base16[i] ) || ( i < 4 && match_word( swapped[i] ) ) ) {
+            return i;
+        }
+    }
     return -1;
 }
 
@@ -168,7 +164,7 @@ static void parse_mem32( OPND *o )
     o->kind = O_MEM;
     for ( ;; ) {
         skip_blanks();
-        if ( ( r = find_reg( reg32n, 8 ) ) >= 0 ) {
+        if ( ( r = find_reg( dis_reg32, 8 ) ) >= 0 ) {
             skip_blanks();
             if ( neg ) {
                 syntax_error();         /* a register cannot be taken away */
@@ -298,6 +294,18 @@ static void parse_mem( OPND *o )
     }
 }
 
+static int parse_operand( OPND *o );
+
+/* "a,b": both operands are read whatever the first gave; 0 unless both
+   are there.  The comma is a blank to skip_blanks. */
+static int parse_two( OPND *a, OPND *b )
+{
+    int na = parse_operand( a );
+    int nb = parse_operand( b );
+
+    return na && nb;
+}
+
 static int parse_operand( OPND *o )
 {
     int r;
@@ -325,10 +333,10 @@ static int parse_operand( OPND *o )
     if ( o->size || o->is_far ) {
         syntax_error();         /* a size with no memory operand */
     }
-    if ( ( r = find_reg( reg32n, 8 ) ) >= 0 && use32 ) { o->kind = O_REG32; o->reg = r; return 1; }
-    if ( ( r = find_reg( reg16n, 8 ) ) >= 0 ) { o->kind = O_REG16; o->reg = r; return 1; }
-    if ( ( r = find_reg( reg8n, 8 ) ) >= 0 )  { o->kind = O_REG8; o->reg = r; return 1; }
-    if ( ( r = find_reg( sregn, use32 ? 6 : 4 ) ) >= 0 ) { o->kind = O_SREG; o->reg = r; return 1; }
+    if ( ( r = find_reg( dis_reg32, 8 ) ) >= 0 && use32 ) { o->kind = O_REG32; o->reg = r; return 1; }
+    if ( ( r = find_reg( dis_reg16, 8 ) ) >= 0 ) { o->kind = O_REG16; o->reg = r; return 1; }
+    if ( ( r = find_reg( dis_reg8, 8 ) ) >= 0 )  { o->kind = O_REG8; o->reg = r; return 1; }
+    if ( ( r = find_reg( dis_sreg, use32 ? 6 : 4 ) ) >= 0 ) { o->kind = O_SREG; o->reg = r; return 1; }
 
     /* a number: an immediate, or seg:off if a colon follows.  A minus
        sign makes a negative immediate, CMP AX,-1 being CMP AX,FFFF. */
@@ -404,11 +412,10 @@ static int is_rm( const OPND *o )
 
 /* the arithmetic group, MOV, TEST, XCHG and the like: a reg/mem pair or
    an immediate.  OP0 is the "rm,reg" byte-form opcode base. */
-static int asm_arith( const char *mnem, int family, OPND *a, OPND *b )
+static int asm_arith( int family, OPND *a, OPND *b )
 {
     int sz;
 
-    (void)mnem;
     /* reg,reg or reg,mem or mem,reg */
     if ( is_rm( a ) && is_reg( b ) ) {
         sz = op_size( b );
@@ -458,8 +465,6 @@ static int asm_arith( const char *mnem, int family, OPND *a, OPND *b )
     return 0;
 }
 
-static const char *grp1[] = { "ADD","OR","ADC","SBB","AND","SUB","XOR","CMP" };
-
 /* a short/near relative target */
 static void emit_jcc( int cc, uint32_t target )
 {
@@ -476,9 +481,6 @@ static void emit_jcc( int cc, uint32_t target )
     }
 }
 
-static const char *ccn[] = {
-    "JO","JNO","JB","JNB","JZ","JNZ","JBE","JA","JS","JNS","JPE","JPO","JL","JGE","JLE","JG"
-};
 static const char *ccalt[] = {
     "JO","JNO","JC","JNC","JE","JNE","JNA","JNBE","JS","JNS","JP","JNP","JNGE","JNL","JNG","JNLE"
 };
@@ -487,7 +489,7 @@ static int which_jcc( const char *m )
 {
     int i;
     for ( i = 0; i < 16; i++ ) {
-        if ( str_icmp( m, ccn[i] ) == 0 || str_icmp( m, ccalt[i] ) == 0 ) {
+        if ( str_icmp( m, dis_jcc[i] ) == 0 || str_icmp( m, ccalt[i] ) == 0 ) {
             return i;
         }
     }
@@ -607,21 +609,14 @@ static int asm_fpu( const char *m )
     return 0;
 }
 
-static int assemble_insn( void );
-
-/* assemble one line into code[]/clen; 0 if it cannot */
-static int assemble_line( void )
-{
-    clen = 0;
-    return assemble_insn();
-}
-
+/* one line, or what follows a prefix on it, into code[]/clen (which the
+   caller starts at 0); 0 if it cannot */
 static int assemble_insn( void )
 {
     char m[8];
     int  mlen = 0;
     OPND a, b;
-    int  na, nb, i;
+    int  i;
 
     skip_blanks();
     while ( mlen < 7 && ( ( *lp >= 'A' && *lp <= 'Z' ) || ( *lp >= 'a' && *lp <= 'z' ) || ( *lp >= '0' && *lp <= '9' ) ) ) {
@@ -649,7 +644,7 @@ static int assemble_insn( void )
         }
         if ( mlen == 2 && *lp == ':' ) {
             for ( i = 0; i < ( use32 ? 6 : 4 ); i++ ) {
-                if ( str_icmp( m, sregn[i] ) == 0 ) {
+                if ( str_icmp( m, dis_sreg[i] ) == 0 ) {
                     lp++;
                     emit( segpre[i] );
                     return at_end() ? 1 : assemble_insn();
@@ -687,22 +682,14 @@ static int assemble_insn( void )
 
     /* the arithmetic group */
     for ( i = 0; i < 8; i++ ) {
-        if ( str_icmp( m, grp1[i] ) == 0 ) {
-            na = parse_operand( &a );
-            skip_blanks();
-            if ( *lp == ',' ) lp++;
-            nb = parse_operand( &b );
-            if ( !na || !nb ) return 0;
-            return asm_arith( m, i, &a, &b );
+        if ( str_icmp( m, dis_grp1[i] ) == 0 ) {
+            return parse_two( &a, &b ) ? asm_arith( i, &a, &b ) : 0;
         }
     }
 
     /* MOV, TEST, XCHG, LEA, LES, LDS reuse the two-operand shapes */
     if ( str_icmp( m, "MOV" ) == 0 ) {
-        na = parse_operand( &a );
-        skip_blanks(); if ( *lp == ',' ) lp++;
-        nb = parse_operand( &b );
-        if ( !na || !nb ) return 0;
+        if ( !parse_two( &a, &b ) ) return 0;
         if ( a.kind == O_SREG && ( b.kind == O_MEM || b.kind == O_REG16 ) ) {
             emit( 0x8E ); emit_modrm( &b, a.reg ); return 1;
         }
@@ -891,17 +878,13 @@ static int assemble_insn( void )
 
     /* IN / OUT */
     if ( str_icmp( m, "IN" ) == 0 ) {
-        if ( !parse_operand( &a ) ) return 0;
-        skip_blanks(); if ( *lp == ',' ) lp++;
-        if ( !parse_operand( &b ) ) return 0;
+        if ( !parse_two( &a, &b ) ) return 0;
         emit_opsize( op_size( &a ) );
         if ( b.kind == O_IMM ) { emit( a.kind == O_REG8 ? 0xE4 : 0xE5 ); emit( (uint8_t)b.imm ); return 1; }
         emit( a.kind == O_REG8 ? 0xEC : 0xED ); return 1;
     }
     if ( str_icmp( m, "OUT" ) == 0 ) {
-        if ( !parse_operand( &a ) ) return 0;
-        skip_blanks(); if ( *lp == ',' ) lp++;
-        if ( !parse_operand( &b ) ) return 0;
+        if ( !parse_two( &a, &b ) ) return 0;
         emit_opsize( op_size( &b ) );
         if ( a.kind == O_IMM ) { emit( b.kind == O_REG8 ? 0xE6 : 0xE7 ); emit( (uint8_t)a.imm ); return 1; }
         emit( b.kind == O_REG8 ? 0xEE : 0xEF ); return 1;
@@ -909,8 +892,7 @@ static int assemble_insn( void )
 
     /* INT already; TEST, XCHG */
     if ( str_icmp( m, "TEST" ) == 0 ) {
-        na = parse_operand( &a ); skip_blanks(); if ( *lp == ',' ) lp++; nb = parse_operand( &b );
-        if ( !na || !nb ) return 0;
+        if ( !parse_two( &a, &b ) ) return 0;
         if ( is_rm( &a ) && is_reg( &b ) ) {
             int sz = op_size( &b );
             if ( sz == 8 ) emit( 0x84 ); else { emit_opsize( sz ); emit( 0x85 ); }
@@ -936,8 +918,7 @@ static int assemble_insn( void )
            first one when both are: 6.22 wrote XCHG AX,BX as 87 C3 */
         OPND *r, *rm;
         int sz;
-        na = parse_operand( &a ); skip_blanks(); if ( *lp == ',' ) lp++; nb = parse_operand( &b );
-        if ( !na || !nb ) return 0;
+        if ( !parse_two( &a, &b ) ) return 0;
         if ( is_reg( &a ) && is_rm( &b ) ) {
             r = &a; rm = &b;
         } else if ( a.kind == O_MEM && is_reg( &b ) ) {
@@ -953,51 +934,41 @@ static int assemble_insn( void )
 
     /* LEA, LES, LDS */
     if ( str_icmp( m, "LEA" ) == 0 || str_icmp( m, "LES" ) == 0 || str_icmp( m, "LDS" ) == 0 ) {
-        na = parse_operand( &a ); skip_blanks(); if ( *lp == ',' ) lp++; nb = parse_operand( &b );
-        if ( !na || !nb || !( a.kind == O_REG16 || a.kind == O_REG32 ) || b.kind != O_MEM ) return 0;
+        if ( !parse_two( &a, &b ) || !( a.kind == O_REG16 || a.kind == O_REG32 ) || b.kind != O_MEM ) return 0;
         emit_opsize( op_size( &a ) );
         emit( str_icmp( m, "LEA" ) == 0 ? 0x8D : str_icmp( m, "LES" ) == 0 ? 0xC4 : 0xC5 );
         emit_modrm( &b, a.reg ); return 1;
     }
 
     /* NOT, NEG, MUL, IMUL, DIV, IDIV, and the shifts */
-    {
-        static const struct { const char *n; int reg; } g3[] = {
-            {"NOT",2},{"NEG",3},{"MUL",4},{"IMUL",5},{"DIV",6},{"IDIV",7},{NULL,0}
-        };
-        for ( i = 0; g3[i].n; i++ ) {
-            if ( str_icmp( m, g3[i].n ) == 0 ) {
-                int sz;
-                if ( !parse_operand( &a ) ) return 0;
-                sz = op_size( &a );
-                if ( sz == 0 ) return 0;
-                if ( sz == 8 ) emit( 0xF6 ); else { emit_opsize( sz ); emit( 0xF7 ); }
-                emit_modrm( &a, g3[i].reg );
-                return 1;
-            }
+    /* the reg field is the index in DIS.C's group names: NOT..IDIV are
+       2 to 7 of group 3 (TEST is above), the shifts group 2's */
+    for ( i = 2; i < 8; i++ ) {
+        if ( str_icmp( m, dis_grp3[i] ) == 0 ) {
+            int sz;
+            if ( !parse_operand( &a ) ) return 0;
+            sz = op_size( &a );
+            if ( sz == 0 ) return 0;
+            if ( sz == 8 ) emit( 0xF6 ); else { emit_opsize( sz ); emit( 0xF7 ); }
+            emit_modrm( &a, i );
+            return 1;
         }
     }
-    {
-        static const struct { const char *n; int reg; } g2[] = {
-            {"ROL",0},{"ROR",1},{"RCL",2},{"RCR",3},{"SHL",4},{"SHR",5},{"SAR",7},{NULL,0}
-        };
-        for ( i = 0; g2[i].n; i++ ) {
-            if ( str_icmp( m, g2[i].n ) == 0 ) {
-                int sz;
-                na = parse_operand( &a ); skip_blanks(); if ( *lp == ',' ) lp++; nb = parse_operand( &b );
-                if ( !na || !nb ) return 0;
-                sz = op_size( &a );
-                if ( sz == 0 ) return 0;
-                if ( b.kind == O_IMM && b.imm == 1 ) {
-                    if ( sz == 8 ) emit( 0xD0 ); else { emit_opsize( sz ); emit( 0xD1 ); }
-                    emit_modrm( &a, g2[i].reg ); return 1;
-                }
-                if ( b.kind == O_REG8 && b.reg == 1 ) {     /* CL */
-                    if ( sz == 8 ) emit( 0xD2 ); else { emit_opsize( sz ); emit( 0xD3 ); }
-                    emit_modrm( &a, g2[i].reg ); return 1;
-                }
-                return 0;
+    for ( i = 0; i < 8; i++ ) {
+        if ( str_icmp( m, dis_grp2[i] ) == 0 ) {     /* never /6's "???" */
+            int sz;
+            if ( !parse_two( &a, &b ) ) return 0;
+            sz = op_size( &a );
+            if ( sz == 0 ) return 0;
+            if ( b.kind == O_IMM && b.imm == 1 ) {
+                if ( sz == 8 ) emit( 0xD0 ); else { emit_opsize( sz ); emit( 0xD1 ); }
+                emit_modrm( &a, i ); return 1;
             }
+            if ( b.kind == O_REG8 && b.reg == 1 ) {     /* CL */
+                if ( sz == 8 ) emit( 0xD2 ); else { emit_opsize( sz ); emit( 0xD3 ); }
+                emit_modrm( &a, i ); return 1;
+            }
+            return 0;
         }
     }
 
@@ -1046,7 +1017,8 @@ void cmd_assemble( void )
         asm_at = addr;
         if ( dbg_setjmp( jb ) == 0 ) {
             error_jmp = jb;
-            if ( !assemble_line() || clen == 0 ) {
+            clen = 0;
+            if ( !assemble_insn() || clen == 0 ) {
                 lp = buf;
                 skip_blanks();
                 syntax_error();

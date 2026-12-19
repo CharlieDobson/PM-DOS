@@ -143,77 +143,47 @@ static int      rx_cur, tx_cur;
 static char     base_name[24];
 
 /* 82540/1/4/5/6/7 */
-static const PCI_ID ids_8254x[] = {
-    { 0x8086, 0x1008 }, { 0x8086, 0x1009 }, { 0x8086, 0x100C }, { 0x8086, 0x100D },
-    { 0x8086, 0x100E }, { 0x8086, 0x1015 }, { 0x8086, 0x1016 }, { 0x8086, 0x1017 },
-    { 0x8086, 0x101E }, { 0x8086, 0x100F }, { 0x8086, 0x1011 }, { 0x8086, 0x1026 },
-    { 0x8086, 0x1027 }, { 0x8086, 0x1028 }, { 0x8086, 0x1010 }, { 0x8086, 0x1012 },
-    { 0x8086, 0x101D }, { 0x8086, 0x1079 }, { 0x8086, 0x107A }, { 0x8086, 0x107B },
-    { 0x8086, 0x108A }, { 0x8086, 0x1099 }, { 0x8086, 0x10B5 }, { 0x8086, 0x1013 },
-    { 0x8086, 0x1018 }, { 0x8086, 0x1014 }, { 0x8086, 0x1078 }, { 0x8086, 0x1076 },
-    { 0x8086, 0x1077 }, { 0x8086, 0x107C }, { 0x8086, 0x1019 }, { 0x8086, 0x101A },
-    { 0x8086, 0x1075 },
-    { 0, 0 }
+static const uint16_t ids_8254x[] = {
+    0x1008, 0x1009, 0x100C, 0x100D, 0x100E, 0x1015, 0x1016, 0x1017,
+    0x101E, 0x100F, 0x1011, 0x1026, 0x1027, 0x1028, 0x1010, 0x1012,
+    0x101D, 0x1079, 0x107A, 0x107B, 0x108A, 0x1099, 0x10B5, 0x1013,
+    0x1018, 0x1014, 0x1078, 0x1076, 0x1077, 0x107C, 0x1019, 0x101A,
+    0x1075,
+    0
 };
 
 /* 82571/2/3/4, 82583, 80003ES2 */
-static const PCI_ID ids_8257x[] = {
-    { 0x8086, 0x105E }, { 0x8086, 0x105F }, { 0x8086, 0x1060 }, { 0x8086, 0x10A4 },
-    { 0x8086, 0x10D5 }, { 0x8086, 0x10A5 }, { 0x8086, 0x10BC }, { 0x8086, 0x10D9 },
-    { 0x8086, 0x10DA }, { 0x8086, 0x107D }, { 0x8086, 0x107E }, { 0x8086, 0x107F },
-    { 0x8086, 0x10B9 }, { 0x8086, 0x108B }, { 0x8086, 0x108C }, { 0x8086, 0x109A },
-    { 0x8086, 0x10D3 }, { 0x8086, 0x10F6 }, { 0x8086, 0x150C }, { 0x8086, 0x1096 },
-    { 0x8086, 0x1098 }, { 0x8086, 0x10BA }, { 0x8086, 0x10BB },
-    { 0, 0 }
+static const uint16_t ids_8257x[] = {
+    0x105E, 0x105F, 0x1060, 0x10A4, 0x10D5, 0x10A5, 0x10BC, 0x10D9,
+    0x10DA, 0x107D, 0x107E, 0x107F, 0x10B9, 0x108B, 0x108C, 0x109A,
+    0x10D3, 0x10F6, 0x150C, 0x1096, 0x1098, 0x10BA, 0x10BB,
+    0
 };
 
 /* ICH8, ICH9, ICH10, and the PCH of the 5-, 6- and 7-series */
-static const PCI_ID ids_ich[] = {
-    { 0x8086, 0x1049 }, { 0x8086, 0x104A }, { 0x8086, 0x104B }, { 0x8086, 0x104C },
-    { 0x8086, 0x10C4 }, { 0x8086, 0x10C5 }, { 0x8086, 0x104D }, { 0x8086, 0x1501 },
-    { 0x8086, 0x10BD }, { 0x8086, 0x10E5 }, { 0x8086, 0x10F5 }, { 0x8086, 0x10BF },
-    { 0x8086, 0x10CB }, { 0x8086, 0x294C }, { 0x8086, 0x10C0 }, { 0x8086, 0x10C3 },
-    { 0x8086, 0x10C2 }, { 0x8086, 0x10CC }, { 0x8086, 0x10CD }, { 0x8086, 0x10CE },
-    { 0x8086, 0x10DE }, { 0x8086, 0x10DF }, { 0x8086, 0x1525 }, { 0x8086, 0x10EA },
-    { 0x8086, 0x10EB }, { 0x8086, 0x10EF }, { 0x8086, 0x10F0 }, { 0x8086, 0x1502 },
-    { 0x8086, 0x1503 },
-    { 0, 0 }
+static const uint16_t ids_ich[] = {
+    0x1049, 0x104A, 0x104B, 0x104C, 0x10C4, 0x10C5, 0x104D, 0x1501,
+    0x10BD, 0x10E5, 0x10F5, 0x10BF, 0x10CB, 0x294C, 0x10C0, 0x10C3,
+    0x10C2, 0x10CC, 0x10CD, 0x10CE, 0x10DE, 0x10DF, 0x1525, 0x10EA,
+    0x10EB, 0x10EF, 0x10F0, 0x1502, 0x1503,
+    0
 };
 
 /* I217, I218, I219 */
-static const PCI_ID ids_i21x[] = {
-    { 0x8086, 0x153A }, { 0x8086, 0x153B }, { 0x8086, 0x155A }, { 0x8086, 0x1559 },
-    { 0x8086, 0x15A0 }, { 0x8086, 0x15A1 }, { 0x8086, 0x15A2 }, { 0x8086, 0x15A3 },
-    { 0x8086, 0x156F }, { 0x8086, 0x1570 }, { 0x8086, 0x15B7 }, { 0x8086, 0x15B8 },
-    { 0x8086, 0x15B9 }, { 0x8086, 0x15D7 }, { 0x8086, 0x15D8 }, { 0x8086, 0x15E3 },
-    { 0x8086, 0x15D6 }, { 0x8086, 0x15BD }, { 0x8086, 0x15BE }, { 0x8086, 0x15BB },
-    { 0x8086, 0x15BC }, { 0x8086, 0x15DF }, { 0x8086, 0x15E0 }, { 0x8086, 0x15E1 },
-    { 0x8086, 0x15E2 }, { 0x8086, 0x0D4E }, { 0x8086, 0x0D4F }, { 0x8086, 0x0D4C },
-    { 0x8086, 0x0D4D }, { 0x8086, 0x0D53 }, { 0x8086, 0x0D55 }, { 0x8086, 0x15FB },
-    { 0x8086, 0x15FC }, { 0x8086, 0x15F9 }, { 0x8086, 0x15FA }, { 0x8086, 0x15F4 },
-    { 0x8086, 0x15F5 }, { 0x8086, 0x0DC5 }, { 0x8086, 0x0DC6 }, { 0x8086, 0x1A1E },
-    { 0x8086, 0x1A1F }, { 0x8086, 0x1A1C }, { 0x8086, 0x1A1D }, { 0x8086, 0x0DC7 },
-    { 0x8086, 0x0DC8 }, { 0x8086, 0x550A }, { 0x8086, 0x550B }, { 0x8086, 0x550C },
-    { 0x8086, 0x550D }, { 0x8086, 0x550E }, { 0x8086, 0x550F }, { 0x8086, 0x5510 },
-    { 0x8086, 0x5511 }, { 0x8086, 0x57A0 }, { 0x8086, 0x57A1 }, { 0x8086, 0x57B3 },
-    { 0x8086, 0x57B4 }, { 0x8086, 0x57B7 }, { 0x8086, 0x57B8 }, { 0x8086, 0x57B9 },
-    { 0x8086, 0x57BA },
-    { 0, 0 }
+static const uint16_t ids_i21x[] = {
+    0x153A, 0x153B, 0x155A, 0x1559, 0x15A0, 0x15A1, 0x15A2, 0x15A3,
+    0x156F, 0x1570, 0x15B7, 0x15B8, 0x15B9, 0x15D7, 0x15D8, 0x15E3,
+    0x15D6, 0x15BD, 0x15BE, 0x15BB, 0x15BC, 0x15DF, 0x15E0, 0x15E1,
+    0x15E2, 0x0D4E, 0x0D4F, 0x0D4C, 0x0D4D, 0x0D53, 0x0D55, 0x15FB,
+    0x15FC, 0x15F9, 0x15FA, 0x15F4, 0x15F5, 0x0DC5, 0x0DC6, 0x1A1E,
+    0x1A1F, 0x1A1C, 0x1A1D, 0x0DC7, 0x0DC8, 0x550A, 0x550B, 0x550C,
+    0x550D, 0x550E, 0x550F, 0x5510, 0x5511, 0x57A0, 0x57A1, 0x57B3,
+    0x57B4, 0x57B7, 0x57B8, 0x57B9, 0x57BA,
+    0
 };
 
-static uint32_t align16( uint32_t p ) { return ( p + 15 ) & ~15L; }
 static uint32_t reg_rd( uint32_t off ) { return MMIO32( membase, off ); }
 static void reg_wr( uint32_t off, uint32_t value ) { MMIO32( membase, off ) = value; }
-
-static void name_add( const char *text )
-{
-    char *to = net_name;
-    int  left = (int)sizeof( net_name ) - 1;
-
-    while ( *to && left ) { to++; left--; }
-    while ( *text && left ) { *to++ = *text++; left--; }
-    *to = 0;
-}
 
 /* the PHY out of its ultra-low-power state, through the ME.  The I217
    and the first I218s have no ULP; a machine with no ME firmware is
@@ -234,19 +204,19 @@ static void ulp_off( uint32_t device )
 
 int card_find( void )
 {
-    const PCI_ID *which;
+    uint16_t device;
     int isio, i;
     uint32_t at, bar, ral, rah;
     unsigned int need;
     uint8_t *pool;
 
-    if ( net_pci_find( ids_8254x, &which ) ) {
+    if ( net_pci_find_list( 0x8086, ids_8254x, &device ) ) {
         group = GROUP_8254X; net_strcpy( base_name, "Intel PRO/1000 8254x" );
-    } else if ( net_pci_find( ids_8257x, &which ) ) {
+    } else if ( net_pci_find_list( 0x8086, ids_8257x, &device ) ) {
         group = GROUP_8257X; net_strcpy( base_name, "Intel PRO/1000 8257x" );
-    } else if ( net_pci_find( ids_ich, &which ) ) {
+    } else if ( net_pci_find_list( 0x8086, ids_ich, &device ) ) {
         group = GROUP_ICH;   net_strcpy( base_name, "Intel ICH gigabit" );
-    } else if ( net_pci_find( ids_i21x, &which ) ) {
+    } else if ( net_pci_find_list( 0x8086, ids_i21x, &device ) ) {
         group = GROUP_I21X;  net_strcpy( base_name, "Intel I217/I218/I219" );
     } else {
         net_strcpy( net_name, "Intel PRO/1000" );
@@ -281,7 +251,7 @@ int card_find( void )
         for ( i = 0; i < 10 && !( reg_rd( REG_EECD ) & EECD_AUTO_RD ); i++ ) net_delay_us( 1000 );
         reg_wr( REG_IMC, 0xFFFFFFFFL );
     } else if ( group == GROUP_I21X ) {
-        ulp_off( which->device );
+        ulp_off( device );
     }
     reg_rd( REG_ICR );                              /* whatever was pending */
     if ( group != GROUP_8254X ) reg_wr( REG_CTRL_EXT, reg_rd( REG_CTRL_EXT ) | CTRL_EXT_DRV_LOAD );
@@ -289,16 +259,14 @@ int card_find( void )
     ral = reg_rd( REG_RAL );
     rah = reg_rd( REG_RAH );
     if ( !( rah & RAH_AV ) ) { net_print( "Intel PRO/1000: no station address loaded\r\n" ); return 1; }
-    net_mac[0] = (uint8_t)ral;        net_mac[1] = (uint8_t)( ral >> 8 );
-    net_mac[2] = (uint8_t)( ral >> 16 ); net_mac[3] = (uint8_t)( ral >> 24 );
-    net_mac[4] = (uint8_t)rah;        net_mac[5] = (uint8_t)( rah >> 8 );
+    net_mac_le( ral, rah );
     if ( !net_mac_ok( net_mac ) ) { net_print( "Intel PRO/1000: the station address is not usable\r\n" ); return 1; }
 
     if ( rxd == 0 ) {
         need = RXN * 16 + TXN * 16 + ( RXN + TXN ) * BUFSZ + 16;
         pool = net_alloc( need );
         if ( pool == 0 ) return 1;
-        at = align16( (uint32_t)pool );
+        at = NET_ALIGN( (uint32_t)pool, 16 );
         rxd = (volatile RXD *)at;   at += RXN * 16;
         txd = (volatile TXD *)at;   at += TXN * 16;
         for ( i = 0; i < RXN; i++ ) { rxbuf[i] = (uint8_t *)at; at += BUFSZ; }
@@ -357,10 +325,10 @@ int card_setup( void )
     status = reg_rd( REG_STATUS );
     if ( net_line ) {
         net_strcpy( net_name, base_name );
-        if ( !( status & STATUS_LU ) ) name_add( ", no link" );
+        if ( !( status & STATUS_LU ) ) net_name_add( ", no link" );
         else {
-            name_add( ( status & STATUS_SPEED ) == 0 ? ", 10" : ( status & STATUS_SPEED ) == 0x40 ? ", 100" : ", 1000" );
-            name_add( status & STATUS_FD ? " full" : " half" );
+            net_name_add( ( status & STATUS_SPEED ) == 0 ? ", 10" : ( status & STATUS_SPEED ) == 0x40 ? ", 100" : ", 1000" );
+            net_name_add( status & STATUS_FD ? " full" : " half" );
         }
     }
 

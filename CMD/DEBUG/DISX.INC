@@ -18,29 +18,44 @@ static const char *st_i( int i )
     return buf;
 }
 
+/* the x87's arithmetic by the reg field: D8 and DC (memory, and D8's
+   registers), DA and DE (integer memory); DC's register forms swap the
+   SUB and DIV pairs, and DE's are the popping forms */
+static const char *fpu_arith[]  = { "FADD","FMUL","FCOM","FCOMP","FSUB","FSUBR","FDIV","FDIVR" };
+static const char *fpu_iarith[] = { "FIADD","FIMUL","FICOM","FICOMP","FISUB","FISUBR","FIDIV","FIDIVR" };
+static const char *fpu_rarith[] = { "FADD","FMUL","FCOM","FCOMP","FSUBR","FSUB","FDIVR","FDIV" };
+static const char *fpu_parith[] = { "FADDP","FMULP","FCOMP","FCOMPP","FSUBRP","FSUBP","FDIVRP","FDIVP" };
+
+/* D9 E0 to D9 FF, by the ModRM's low five bits: NULL is none.  FPREM1,
+   FSINCOS, FSIN and FCOS are the 387's (D9_387): the 8087's decoder
+   leaves them to ESC. */
+static const char *d9_names[32] = {
+    "FCHS",   "FABS",   NULL,     NULL,     "FTST",   "FXAM",   NULL,     NULL,
+    "FLD1",   "FLDL2T", "FLDL2E", "FLDPI",  "FLDLG2", "FLDLN2", "FLDZ",   NULL,
+    "F2XM1",  "FYL2X",  "FPTAN",  "FPATAN", "FXTRACT","FPREM1", "FDECSTP","FINCSTP",
+    "FPREM",  "FYL2XP1","FSQRT",  "FSINCOS","FRNDINT","FSCALE", "FSIN",   "FCOS"
+};
+#define D9_387      0xC8200000UL        /* bit n: entry n is not the 8087's */
+
 /* the memory-form mnemonic and operand size for each D8-DF /reg */
 static void fpu_mem( DEC *d, uint8_t op, MODRM *m, char *rmbuf )
 {
-    static const char *d8[] = { "FADD","FMUL","FCOM","FCOMP","FSUB","FSUBR","FDIV","FDIVR" };
     static const char *d9[] = { "FLD","???","FST","FSTP","FLDENV","FLDCW","FSTENV","FSTCW" };
-    static const char *da[] = { "FIADD","FIMUL","FICOM","FICOMP","FISUB","FISUBR","FIDIV","FIDIVR" };
     static const char *db[] = { "FILD","???","FIST","FISTP","???","FLD","???","FSTP" };
-    static const char *dc[] = { "FADD","FMUL","FCOM","FCOMP","FSUB","FSUBR","FDIV","FDIVR" };
     static const char *dd[] = { "FLD","???","FST","FSTP","FRSTOR","???","FSAVE","FSTSW" };
-    static const char *de[] = { "FIADD","FIMUL","FICOM","FICOMP","FISUB","FISUBR","FIDIV","FIDIVR" };
     static const char *df[] = { "FILD","???","FIST","FISTP","FBLD","FILD","FBSTP","FISTP" };
     int reg = m->reg;
     const char *name = "???";
     const char *size = "";
 
     switch ( op ) {
-    case 0xD8: name = d8[reg]; size = "DWORD PTR "; break;
+    case 0xD8: name = fpu_arith[reg]; size = "DWORD PTR "; break;
     case 0xD9: name = d9[reg]; size = ( reg <= 3 ) ? "DWORD PTR " : ""; break;
-    case 0xDA: name = da[reg]; size = "DWORD PTR "; break;
+    case 0xDA: name = fpu_iarith[reg]; size = "DWORD PTR "; break;
     case 0xDB: name = db[reg]; size = ( reg == 5 || reg == 7 ) ? "TBYTE PTR " : "DWORD PTR "; break;
-    case 0xDC: name = dc[reg]; size = "QWORD PTR "; break;
+    case 0xDC: name = fpu_arith[reg]; size = "QWORD PTR "; break;
     case 0xDD: name = dd[reg]; size = ( reg <= 3 ) ? "QWORD PTR " : ""; break;
-    case 0xDE: name = de[reg]; size = "WORD PTR "; break;
+    case 0xDE: name = fpu_iarith[reg]; size = "WORD PTR "; break;
     case 0xDF: name = df[reg]; size = ( reg == 4 || reg == 6 ) ? "TBYTE PTR " : ( reg >= 5 ) ? "QWORD PTR " : "WORD PTR "; break;
     }
     set_mnem( name );
@@ -65,10 +80,7 @@ static void esc_form( uint8_t op, int reg, const char *opnd )
    copied. */
 static void decode_8087( DEC *d, uint8_t op )
 {
-    static const char *d8[] = { "FADD","FMUL","FCOM","FCOMP","FSUB","FSUBR","FDIV","FDIVR" };
-    static const char *dc[] = { "FADD","FMUL","FCOM","FCOMP","FSUBR","FSUB","FDIVR","FDIV" };
     static const char *dd[] = { "FFREE","FXCH","FST","FSTP",NULL,NULL,NULL,NULL };
-    static const char *de[] = { "FADDP","FMULP","FCOMP","FCOMPP","FSUBRP","FSUBP","FDIVRP","FDIVP" };
     MODRM   m;
     char    rmbuf[40];
     int     save = oplen;
@@ -78,10 +90,7 @@ static void decode_8087( DEC *d, uint8_t op )
     const char *name = NULL;
     int     form = 0;               /* 0 none, 1 ST(i), 2 ST,ST(i), 3 ST(i),ST */
 
-    decode_modrm( d, &m, 32 );
-    mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-    oplen = save;
-    ops[oplen] = 0;
+    rm_take( d, &m, rmbuf );
 
     if ( m.is_mem ) {
         fpu_mem( d, op, &m, rmbuf );
@@ -99,38 +108,17 @@ static void decode_8087( DEC *d, uint8_t op )
 
     switch ( op ) {
     case 0xD8:
-        name = d8[reg];
+        name = fpu_arith[reg];
         form = ( reg == 2 || reg == 3 ) ? 1 : 2;
         break;
     case 0xD9:
         if ( reg == 0 ) { name = "FLD"; form = 1; break; }
         if ( reg == 1 ) { name = "FXCH"; form = 1; break; }
         if ( reg == 3 ) { name = "FSTP"; form = 1; break; }
-        switch ( modrm ) {
-        case 0xD0: name = "FNOP"; break;
-        case 0xE0: name = "FCHS"; break;
-        case 0xE1: name = "FABS"; break;
-        case 0xE4: name = "FTST"; break;
-        case 0xE5: name = "FXAM"; break;
-        case 0xE8: name = "FLD1"; break;
-        case 0xE9: name = "FLDL2T"; break;
-        case 0xEA: name = "FLDL2E"; break;
-        case 0xEB: name = "FLDPI"; break;
-        case 0xEC: name = "FLDLG2"; break;
-        case 0xED: name = "FLDLN2"; break;
-        case 0xEE: name = "FLDZ"; break;
-        case 0xF0: name = "F2XM1"; break;
-        case 0xF1: name = "FYL2X"; break;
-        case 0xF2: name = "FPTAN"; break;
-        case 0xF3: name = "FPATAN"; break;
-        case 0xF4: name = "FXTRACT"; break;
-        case 0xF6: name = "FDECSTP"; break;
-        case 0xF7: name = "FINCSTP"; break;
-        case 0xF8: name = "FPREM"; break;
-        case 0xF9: name = "FYL2XP1"; break;
-        case 0xFA: name = "FSQRT"; break;
-        case 0xFC: name = "FRNDINT"; break;
-        case 0xFD: name = "FSCALE"; break;
+        if ( modrm == 0xD0 ) {
+            name = "FNOP";
+        } else if ( modrm >= 0xE0 && !( ( D9_387 >> ( modrm - 0xE0 ) ) & 1 ) ) {
+            name = d9_names[modrm - 0xE0];
         }
         break;
     case 0xDB:
@@ -142,7 +130,7 @@ static void decode_8087( DEC *d, uint8_t op )
         }
         break;
     case 0xDC:
-        name = dc[reg];
+        name = fpu_rarith[reg];
         form = ( reg == 2 || reg == 3 ) ? 1 : 3;
         break;
     case 0xDD:
@@ -151,7 +139,7 @@ static void decode_8087( DEC *d, uint8_t op )
         form = 1;
         break;
     case 0xDE:
-        name = de[reg];
+        name = fpu_parith[reg];
         form = ( reg == 2 || reg == 3 ) ? 1 : 3;
         break;
     }
@@ -176,7 +164,6 @@ static void decode_fpu( DEC *d, uint8_t op )
 {
     MODRM   m;
     char    rmbuf[40];
-    int     save = oplen;
     uint8_t modrm = d->p[d->pos];
     int     reg = ( modrm >> 3 ) & 7;
     int     rm = modrm & 7;
@@ -185,10 +172,7 @@ static void decode_fpu( DEC *d, uint8_t op )
         decode_8087( d, op );
         return;
     }
-    decode_modrm( d, &m, 32 );
-    mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-    oplen = save;
-    ops[oplen] = 0;
+    rm_take( d, &m, rmbuf );
 
     if ( m.is_mem ) {
         fpu_mem( d, op, &m, rmbuf );
@@ -199,37 +183,13 @@ static void decode_fpu( DEC *d, uint8_t op )
 
     /* register forms, by op and the whole modrm */
     switch ( op ) {
-    case 0xD8: {
-        static const char *n[] = { "FADD","FMUL","FCOM","FCOMP","FSUB","FSUBR","FDIV","FDIVR" };
-        set_mnem( n[reg] ); op_str( "ST," ); op_str( st_i( rm ) ); return;
-    }
+    case 0xD8:
+        set_mnem( fpu_arith[reg] ); op_str( "ST," ); op_str( st_i( rm ) ); return;
     case 0xD9:
         if ( reg == 0 ) { set_mnem( "FLD" ); op_str( st_i( rm ) ); return; }
         if ( reg == 1 ) { set_mnem( "FXCH" ); op_str( st_i( rm ) ); return; }
-        switch ( modrm ) {
-        case 0xD0: set_mnem( "FNOP" ); return;
-        case 0xE0: set_mnem( "FCHS" ); return;
-        case 0xE1: set_mnem( "FABS" ); return;
-        case 0xE4: set_mnem( "FTST" ); return;
-        case 0xE5: set_mnem( "FXAM" ); return;
-        case 0xE8: set_mnem( "FLD1" ); return;
-        case 0xE9: set_mnem( "FLDL2T" ); return;
-        case 0xEA: set_mnem( "FLDL2E" ); return;
-        case 0xEB: set_mnem( "FLDPI" ); return;
-        case 0xEC: set_mnem( "FLDLG2" ); return;
-        case 0xED: set_mnem( "FLDLN2" ); return;
-        case 0xEE: set_mnem( "FLDZ" ); return;
-        case 0xF0: set_mnem( "F2XM1" ); return;
-        case 0xF1: set_mnem( "FYL2X" ); return;
-        case 0xF2: set_mnem( "FPTAN" ); return;
-        case 0xF3: set_mnem( "FPATAN" ); return;
-        case 0xF8: set_mnem( "FPREM" ); return;
-        case 0xFA: set_mnem( "FSQRT" ); return;
-        case 0xFC: set_mnem( "FRNDINT" ); return;
-        case 0xFD: set_mnem( "FSCALE" ); return;
-        case 0xFE: set_mnem( "FSIN" ); return;
-        case 0xFF: set_mnem( "FCOS" ); return;
-        }
+        if ( modrm == 0xD0 ) { set_mnem( "FNOP" ); return; }
+        if ( modrm >= 0xE0 && d9_names[modrm - 0xE0] != NULL ) { set_mnem( d9_names[modrm - 0xE0] ); return; }
         set_mnem( "???" ); return;
     case 0xDA:
         if ( modrm == 0xE9 ) { set_mnem( "FUCOMPP" ); return; }
@@ -238,10 +198,8 @@ static void decode_fpu( DEC *d, uint8_t op )
         if ( modrm == 0xE2 ) { set_mnem( "FCLEX" ); return; }
         if ( modrm == 0xE3 ) { set_mnem( "FINIT" ); return; }
         set_mnem( "???" ); return;
-    case 0xDC: {
-        static const char *n[] = { "FADD","FMUL","FCOM","FCOMP","FSUBR","FSUB","FDIVR","FDIV" };
-        set_mnem( n[reg] ); op_str( st_i( rm ) ); op_str( ",ST" ); return;
-    }
+    case 0xDC:
+        set_mnem( fpu_rarith[reg] ); op_str( st_i( rm ) ); op_str( ",ST" ); return;
     case 0xDD:
         if ( reg == 0 ) { set_mnem( "FFREE" ); op_str( st_i( rm ) ); return; }
         if ( reg == 2 ) { set_mnem( "FST" ); op_str( st_i( rm ) ); return; }
@@ -251,10 +209,9 @@ static void decode_fpu( DEC *d, uint8_t op )
         set_mnem( "???" ); return;
     case 0xDE:
         if ( modrm == 0xD9 ) { set_mnem( "FCOMPP" ); return; }
-        {
-            static const char *n[] = { "FADDP","FMULP","???","???","FSUBRP","FSUBP","FDIVRP","FDIVP" };
-            set_mnem( n[reg] ); op_str( st_i( rm ) ); op_str( ",ST" ); return;
-        }
+        /* the 8087's FCOMP and FCOMPP aliases are not named here */
+        set_mnem( reg == 2 || reg == 3 ? "???" : fpu_parith[reg] );
+        op_str( st_i( rm ) ); op_str( ",ST" ); return;
     case 0xDF:
         if ( modrm == 0xE0 ) { set_mnem( "FSTSW" ); op_str( "AX" ); return; }
         set_mnem( "???" ); return;
@@ -273,7 +230,6 @@ static void decode_0f( DEC *d )
     int sz = d->opsize;
     MODRM m;
     char  rmbuf[40];
-    int   save;
 
     if ( op >= 0x80 && op <= 0x8F ) {       /* long conditional jumps */
         int32_t disp = sz == 32 ? (int32_t)fetch32( d ) : (int32_t)(int16_t)fetch16( d );
@@ -289,27 +245,21 @@ static void decode_0f( DEC *d )
         char nm[8];
         nm[0] = 'S'; nm[1] = 'E'; nm[2] = 'T';
         str_cpy( nm + 3, cc_name[op - 0x90] );
-        save = oplen;
-        decode_modrm( d, &m, 8 );
-        mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-        oplen = save; ops[oplen] = 0;
+        rm_take( d, &m, rmbuf );
         set_mnem( nm );
-        if ( m.is_mem ) { op_str( "BYTE PTR " ); op_str( rmbuf ); note_mem( d, &m, 8 ); }
-        else op_str( reg_name( m.rm, 8 ) );
+        op_rm( &m, rmbuf, 8, 1 );
+        note_mem( d, &m, 8 );
         return;
     }
     switch ( op ) {
     case 0xB6: case 0xB7: case 0xBE: case 0xBF: {
         int srcsz = ( op & 1 ) ? 16 : 8;
         set_mnem( op < 0xBE ? "MOVZX" : "MOVSX" );
-        save = oplen;
-        decode_modrm( d, &m, srcsz );
-        mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-        oplen = save; ops[oplen] = 0;
+        rm_take( d, &m, rmbuf );
         op_str( reg_name( m.reg, sz ) );
         op_str( "," );
-        if ( m.is_mem ) { op_str( srcsz == 8 ? "BYTE PTR " : "WORD PTR " ); op_str( rmbuf ); note_mem( d, &m, srcsz ); }
-        else op_str( reg_name( m.rm, srcsz ) );
+        op_rm( &m, rmbuf, srcsz, 1 );
+        note_mem( d, &m, srcsz );
         return;
     }
     case 0xAF: two_rm( d, "IMUL", 1, sz ); return;
@@ -330,30 +280,19 @@ static void decode_0f( DEC *d )
     case 0x08: set_mnem( "INVD" ); return;
     case 0x09: set_mnem( "WBINVD" ); return;
     case 0x06: set_mnem( "CLTS" ); return;
-    case 0xA4: case 0xAC: {                 /* SHLD/SHRD rm,reg,imm8 */
-        save = oplen;
-        set_mnem( op == 0xA4 ? "SHLD" : "SHRD" );
-        decode_modrm( d, &m, sz );
-        mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-        oplen = save; ops[oplen] = 0;
-        if ( m.is_mem ) op_str( rmbuf ); else op_str( reg_name( m.rm, sz ) );
+    case 0xA4: case 0xA5: case 0xAC: case 0xAD:     /* SHLD/SHRD rm,reg,imm8 or CL */
+        set_mnem( op < 0xAC ? "SHLD" : "SHRD" );
+        rm_take( d, &m, rmbuf );
+        op_rm( &m, rmbuf, sz, 0 );
         op_str( "," ); op_str( reg_name( m.reg, sz ) );
-        op_str( "," ); op_hex( fetch( d ), 2 );
-        if ( m.is_mem ) note_mem( d, &m, sz );
+        op_str( "," );
+        if ( op & 1 ) {
+            op_str( "CL" );
+        } else {
+            op_hex( fetch( d ), 2 );
+        }
+        note_mem( d, &m, sz );
         return;
-    }
-    case 0xA5: case 0xAD: {                 /* SHLD/SHRD rm,reg,CL */
-        save = oplen;
-        set_mnem( op == 0xA5 ? "SHLD" : "SHRD" );
-        decode_modrm( d, &m, sz );
-        mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-        oplen = save; ops[oplen] = 0;
-        if ( m.is_mem ) op_str( rmbuf ); else op_str( reg_name( m.rm, sz ) );
-        op_str( "," ); op_str( reg_name( m.reg, sz ) );
-        op_str( ",CL" );
-        if ( m.is_mem ) note_mem( d, &m, sz );
-        return;
-    }
     case 0x40: case 0x41: case 0x42: case 0x43:
     case 0x44: case 0x45: case 0x46: case 0x47:
     case 0x48: case 0x49: case 0x4A: case 0x4B:
@@ -362,20 +301,17 @@ static void decode_0f( DEC *d )
         nm[0] = 'C'; nm[1] = 'M'; nm[2] = 'O'; nm[3] = 'V';
         str_cpy( nm + 4, cc_name[op - 0x40] );
         set_mnem( nm );
-        save = oplen;
-        decode_modrm( d, &m, sz );
-        mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-        oplen = save; ops[oplen] = 0;
+        rm_take( d, &m, rmbuf );
         op_str( reg_name( m.reg, sz ) ); op_str( "," );
-        if ( m.is_mem ) { op_str( rmbuf ); note_mem( d, &m, sz ); } else op_str( reg_name( m.rm, sz ) );
+        op_rm( &m, rmbuf, sz, 0 );
+        note_mem( d, &m, sz );
         return;
     }
     }
-    /* one DEBUG does not name: show the two bytes */
+    /* one DEBUG does not name: show the two bytes (only the 0F and this
+       byte are taken) */
     set_mnem( "DB" );
     op_hex( 0x0F, 2 );
     op_str( " " );
     op_hex( op, 2 );
-    d->pos--;                               /* only the 0F and this byte consumed */
-    d->pos++;
 }

@@ -33,24 +33,6 @@ static int not_supported( int rc )
     return rc == 1 || rc == ERR_BADSTRUCT;
 }
 
-/* a number from 0 to 999, for SEL= and the list in PREP= */
-static int cp_num( const char *text, unsigned int len, unsigned int *num )
-{
-    unsigned int pos, val = 0;
-
-    if ( len == 0 || len > 5 ) {
-        return 1;
-    }
-    for ( pos = 0; pos < len; pos++ ) {
-        if ( text[pos] < '0' || text[pos] > '9' ) {
-            return 1;
-        }
-        val = val * 10 + (unsigned int)(text[pos] - '0');
-    }
-    *num = val;
-    return 0;
-}
-
 static int skip_blanks( const char **pos )
 {
     while ( **pos == ' ' || **pos == '\t' ) {
@@ -90,7 +72,7 @@ static int prep_parse( REQ *rq, const ITEM *it )
             if ( len == 0 ) {
                 return err_count();
             }
-            if ( cp_num( start, len, &val ) || val > 999 ) {
+            if ( len > 5 || text_num( start, len, &val ) || val > 999 ) {
                 if ( len > sizeof( num ) - 1 ) {
                     len = sizeof( num ) - 1;
                 }
@@ -163,7 +145,7 @@ int cp_parse( SCAN *sc, REQ *rq, int kind, int unit )
         if ( it.vlen == 0 ) {
             return err_format( &it );
         }
-        if ( cp_num( it.value, it.vlen, &val ) ) {
+        if ( it.vlen > 5 || val_num( &it, &val ) ) {
             return err_format( &it );
         }
         if ( val > 999 ) {

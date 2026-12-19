@@ -400,6 +400,16 @@ static int str_same( const char *one, const char *two )
     return *one == *two;
 }
 
+static unsigned int str_len( const char *text );
+
+/* PIECE on the end of TEXT, a buffer of MAX bytes, as much as fits */
+static void str_add( char *text, const char *piece, unsigned int max )
+{
+    unsigned int n = str_len( text );
+
+    str_copy( text + n, piece, max - n );
+}
+
 static unsigned int str_len( const char *text )
 {
     unsigned int n = 0;
@@ -554,10 +564,12 @@ static void arp_put( uint32_t ip, const uint8_t *mac )
     arp[slot].at = nds_ticks();
 }
 
+/* the Ethernet broadcast address */
+static const uint8_t bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+
 static void arp_send( uint16_t op, uint32_t target_ip, const uint8_t *target_mac )
 {
     uint8_t *frame = tx_frame;
-    static const uint8_t bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
     mem_copy( frame, op == ARP_REQUEST ? bcast : target_mac, 6 );
     mem_copy( frame + 6, if_mac, 6 );
@@ -635,7 +647,6 @@ static int ip_send( uint32_t dst, uint8_t proto, unsigned int plen )
 {
     uint8_t *mac, *ih = tx_frame + ETH_HDR;
     uint32_t nexthop;
-    static const uint8_t bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
     ip_arp_hop = 0;
     if ( dst == IP_BCAST || ( if_mask && same_subnet( dst ) && ( dst | if_mask ) == IP_BCAST ) ) {
@@ -792,6 +803,7 @@ static void reg_input( uint32_t src, const uint8_t *dns, unsigned int len );
 #define NBNS_PORT 137
 static void nbns_input( uint32_t src, uint16_t sport, const uint8_t *data, unsigned int dlen );
 static SOCKET *udp_socket_for( uint16_t port );
+static uint16_t udp_port_pick( void );
 static void udp_queue( SOCKET *s, uint32_t src, uint16_t sport, const uint8_t *data, unsigned int dlen );
 
 static void udp_input( uint32_t src, uint32_t dst, const uint8_t *uh, unsigned int len )
@@ -1268,6 +1280,7 @@ static uint32_t ticks_secs( uint32_t ticks )
 }
 
 static unsigned int dns_put_name( uint8_t *q, unsigned int n, const char *name );
+static void reg_fqdn( char *out, unsigned int max );
 
 /* Our name, for the DHCP server to put in DNS and in its list of leases:
    option 12, the host name, which home routers take; and option 81 (RFC
@@ -1293,9 +1306,7 @@ static unsigned int dhcp_names( uint8_t *b, unsigned int n )
     b[n++] = 0;
     if ( dom_name[0] ) {
         char full[128];
-        str_copy( full, host_name, sizeof( full ) );
-        str_copy( full + len, ".", sizeof( full ) - len );
-        str_copy( full + len + 1, dom_name, sizeof( full ) - len - 1 );
+        reg_fqdn( full, sizeof( full ) );
         n = dns_put_name( b, n, full );
     } else {
         n = dns_put_name( b, n, host_name ) - 1;        /* partial: no root */
@@ -1586,6 +1597,19 @@ static void dhcp_renew( void )
 /* DNS                                                               */
 /* ---------------------------------------------------------------- */
 
+/* the 12-byte header of a DNS or NetBIOS name service message: the ID,
+   the flags, and how many questions, answers and authority records
+   follow (never additional ones) */
+static void dns_head( uint8_t *q, uint16_t id, uint16_t flags, uint16_t qd, uint16_t an, uint16_t ns )
+{
+    put16( q, id );
+    put16( q + 2, flags );
+    put16( q + 4, qd );
+    put16( q + 6, an );
+    put16( q + 8, ns );
+    put16( q + 10, 0 );
+}
+
 /* a name as DNS carries it: each label after its length, 0 at the end.
    An empty label (a.b. or a..b) is left out rather than ending the name */
 static unsigned int dns_put_name( uint8_t *q, unsigned int n, const char *name )
@@ -1616,12 +1640,7 @@ static unsigned int dns_query( uint16_t id, const char *name, uint16_t type )
     uint8_t *q = tx_frame + 34 + 8;
     unsigned int n;
 
-    put16( q, id );
-    put16( q + 2, 0x0100 );              /* recursion desired */
-    put16( q + 4, 1 );                   /* one question */
-    put16( q + 6, 0 );
-    put16( q + 8, 0 );
-    put16( q + 10, 0 );
+    dns_head( q, id, 0x0100, 1, 0, 0 ); /* recursion desired; one question */
     n = dns_put_name( q, 12, name );
     put16( q + n, type ); n += 2;
     put16( q + n, 1 ); n += 2;           /* class IN */
@@ -1688,14 +1707,13 @@ static uint32_t dns_server( unsigned int n )
    dot) with our domain after it, as Windows adds its DNS suffix */
 static void dns_qname( void )
 {
-    unsigned int i, n;
+    unsigned int i;
 
     str_copy( res.qname, res.name, sizeof( res.qname ) );
     for ( i = 0; res.name[i] && res.name[i] != '.'; i++ ) ;
     if ( res.name[i] == 0 && dom_name[0] ) {
-        n = str_len( res.qname );
-        str_copy( res.qname + n, ".", sizeof( res.qname ) - n );
-        str_copy( res.qname + n + 1, dom_name, sizeof( res.qname ) - n - 1 );
+        str_add( res.qname, ".", sizeof( res.qname ) );
+        str_add( res.qname, dom_name, sizeof( res.qname ) );
     }
 }
 
@@ -1762,12 +1780,9 @@ static void dns_input( const uint8_t *dns, unsigned int len )
 /* host.domain */
 static void reg_fqdn( char *out, unsigned int max )
 {
-    unsigned int n;
-
     str_copy( out, host_name, max );
-    n = str_len( out );
-    str_copy( out + n, ".", max - n );
-    str_copy( out + n + 1, dom_name, max - n - 1 );
+    str_add( out, ".", max );
+    str_add( out, dom_name, max );
 }
 
 static char *put_dec( char *p, unsigned int value )
@@ -1796,12 +1811,9 @@ static void reg_send( void )
     reg.id = (uint16_t)rnd();
     if ( reg.step == RG_UPDATE ) {
         dst = reg.master;
-        put16( q, reg.id );
-        put16( q + 2, 0x2800 );         /* opcode 5: UPDATE */
-        put16( q + 4, 1 );              /* the zone */
-        put16( q + 6, 0 );              /* nothing that must hold first */
-        put16( q + 8, 2 );              /* two changes */
-        put16( q + 10, 0 );
+        /* opcode 5: UPDATE; the zone, nothing that must hold first, two
+           changes */
+        dns_head( q, reg.id, 0x2800, 1, 0, 2 );
         n = dns_put_name( q, 12, reg.zone );
         put16( q + n, 6 );              /* SOA, IN */
         put16( q + n + 2, 1 );
@@ -1863,7 +1875,7 @@ static void reg_begin( uint8_t job )
     reg.master = 0;
     reg.step = RG_SOA;
     reg.tries = 0;
-    reg.lport = (uint16_t)( 0xC000 + ( rnd() & 0x3FFF ) );
+    reg.lport = udp_port_pick();
     reg.active = 1;
     reg_send();
 }
@@ -2045,12 +2057,7 @@ static int nbns_send( void )
     uint8_t *q = tx_frame + 34 + 8;
     uint32_t dst;
 
-    put16( q, res.id );
-    put16( q + 2, res.step == RS_BCAST ? 0x0110 : 0x0100 );    /* query, RD (+ B) */
-    put16( q + 4, 1 );
-    put16( q + 6, 0 );
-    put16( q + 8, 0 );
-    put16( q + 10, 0 );
+    dns_head( q, res.id, res.step == RS_BCAST ? 0x0110 : 0x0100, 1, 0, 0 );   /* query, RD (+ B) */
     nb_encode( q + 12, res.name, 0x00 );
     put16( q + 46, 0x0020 );            /* NB */
     put16( q + 48, 1 );                 /* IN */
@@ -2122,12 +2129,7 @@ static void nbns_input( uint32_t src, uint16_t sport, const uint8_t *d, unsigned
     {
         uint8_t *r = tx_frame + 34 + 8;
 
-        put16( r, get16( d ) );
-        put16( r + 2, 0x8500 );         /* answer, authoritative, RD */
-        put16( r + 4, 0 );
-        put16( r + 6, 1 );
-        put16( r + 8, 0 );
-        put16( r + 10, 0 );
+        dns_head( r, get16( d ), 0x8500, 0, 1, 0 );    /* answer, authoritative, RD */
         mem_copy( r + 12, d + 12, 34 ); /* the name as it was asked */
         put16( r + 46, 0x0020 );
         put16( r + 48, 1 );
@@ -2649,15 +2651,19 @@ static SOCKET *udp_socket_for( uint16_t port )
     return NULL;
 }
 
-/* a port for a UDP socket that has not asked for one: one no other UDP
-   socket has, or that socket's datagrams would go to this one */
+/* a port for a UDP socket that has not asked for one, and for the
+   resolver's and the DNS update's lookups: one no UDP socket and no
+   lookup going on has.  Two with one port and the datagrams for one go
+   to the other - udp_input gives a lookup's port the answers from port
+   53 before it looks at the sockets */
 static uint16_t udp_port_pick( void )
 {
     uint16_t port;
 
     do {
         port = (uint16_t)( 0xC000 + ( rnd() & 0x3FFF ) );
-    } while ( udp_socket_for( port ) != NULL );
+    } while ( udp_socket_for( port ) != NULL || ( res.active && port == res.lport ) ||
+              ( reg.active && port == reg.lport ) );
     return port;
 }
 
@@ -3555,7 +3561,7 @@ static int do_resolve( void *buf, uint32_t len, uint32_t *answer )
     }
     if ( !res.active || !str_same( res.name, req->name ) ) {
         str_copy( res.name, req->name, sizeof( res.name ) );
-        res.lport = (uint16_t)( 0xC000 + ( rnd() & 0x3FFF ) );
+        res.lport = udp_port_pick();
         res.ip = 0;
         res.state = NET_PENDING;
         res.active = 1;
@@ -3683,26 +3689,19 @@ static void drv_dir_from( const char *line )
 /* a file beside TCPIP.SYS */
 static void path_beside( char *path, const char *name )
 {
-    unsigned int n;
-
     str_copy( path, drv_dir, 128 );
-    n = str_len( path );
-    str_copy( path + n, name, 128 - n );
+    str_add( path, name, 128 );
 }
 
 /* "TCP/IP: " and up to three pieces, to the console */
 static void say3( const char *one, const char *two, const char *three )
 {
     char text[200];
-    unsigned int n;
 
     str_copy( text, "TCP/IP: ", sizeof( text ) );
-    n = str_len( text );
-    str_copy( text + n, one, sizeof( text ) - n );
-    n = str_len( text );
-    str_copy( text + n, two, sizeof( text ) - n );
-    n = str_len( text );
-    str_copy( text + n, three, sizeof( text ) - n );
+    str_add( text, one, sizeof( text ) );
+    str_add( text, two, sizeof( text ) );
+    str_add( text, three, sizeof( text ) );
     nds_print( text );
 }
 
@@ -3897,20 +3896,14 @@ static unsigned int ini_line;
 static void ini_say( const char *key, const char *what )
 {
     char text[200], num[12];
-    unsigned int n;
 
     str_copy( text, ini_name, sizeof( text ) );
-    n = str_len( text );
-    str_copy( text + n, " line ", sizeof( text ) - n );
-    n = str_len( text );
+    str_add( text, " line ", sizeof( text ) );
     *put_dec( num, ini_line ) = 0;
-    str_copy( text + n, num, sizeof( text ) - n );
-    n = str_len( text );
-    str_copy( text + n, ": ", sizeof( text ) - n );
-    n = str_len( text );
-    str_copy( text + n, key, sizeof( text ) - n );
-    n = str_len( text );
-    str_copy( text + n, "= ", sizeof( text ) - n );
+    str_add( text, num, sizeof( text ) );
+    str_add( text, ": ", sizeof( text ) );
+    str_add( text, key, sizeof( text ) );
+    str_add( text, "= ", sizeof( text ) );
     say3( text, what, "\r\n" );
 }
 

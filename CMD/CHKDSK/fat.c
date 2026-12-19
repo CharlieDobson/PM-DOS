@@ -131,46 +131,6 @@ static int parse_bpb( const uint8_t *boot )
     return 0;
 }
 
-/*
- * Build a boot sector BPB from an INT 21h/7302h extended DPB (the DPB
- * proper, past the buffer's length word).  Used only when the boot
- * sector itself carries no usable BPB.
- */
-void bpb_from_dpb( const uint8_t *dpb, uint8_t *sector )
-{
-    uint32_t spc = (uint32_t)dpb[0x04] + 1, fat16 = RD16( dpb + 0x0F );
-    uint32_t first_data, maxclus, tot;
-
-    mem_set( sector, 0, 512 );
-    if ( fat16 ) {
-        first_data = RD16( dpb + 0x0B );
-        maxclus = RD16( dpb + 0x0D );
-    } else {
-        first_data = RD32( dpb + 0x29 );
-        maxclus = RD32( dpb + 0x2D );
-    }
-    tot = first_data + (maxclus - 1) * spc;
-    WR16( sector + 11, RD16( dpb + 0x02 ) );
-    sector[13] = (uint8_t)spc;
-    WR16( sector + 14, RD16( dpb + 0x06 ) );
-    sector[16] = dpb[0x08];
-    WR16( sector + 17, RD16( dpb + 0x09 ) );
-    if ( fat16 && tot < 0x10000ul ) {
-        WR16( sector + 19, tot );
-    } else {
-        WR32( sector + 32, tot );
-    }
-    sector[21] = dpb[0x17];
-    if ( fat16 ) {
-        WR16( sector + 22, fat16 );
-    } else {
-        WR32( sector + 36, RD32( dpb + 0x31 ) );
-        WR16( sector + 40, RD16( dpb + 0x23 ) );
-        WR32( sector + 44, RD32( dpb + 0x35 ) );
-        WR16( sector + 48, RD16( dpb + 0x25 ) );
-    }
-}
-
 int vol_open( int drive )
 {
     uint8_t *boot = (uint8_t *)xzalloc( 4096 );

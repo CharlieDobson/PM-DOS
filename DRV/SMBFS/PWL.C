@@ -47,6 +47,7 @@
 #include "sha.h"
 #include "aes.h"
 #include "gcm.h"
+#include "smbwire.h"              /* put16 put32 get16 get32 (CMD\NET\SMB) */
 
 void *memcpy( void *to, const void *from, unsigned len );
 void *memset( void *to, int value, unsigned len );
@@ -140,30 +141,6 @@ static void wipe( void *what, unsigned len )
 {
     volatile uint8_t *p = (volatile uint8_t *)what;
     while ( len-- ) *p++ = 0;
-}
-
-static void put16( uint8_t *at, uint32_t value )
-{
-    at[0] = (uint8_t)value;
-    at[1] = (uint8_t)( value >> 8 );
-}
-
-static void put32( uint8_t *at, uint32_t value )
-{
-    at[0] = (uint8_t)value;
-    at[1] = (uint8_t)( value >> 8 );
-    at[2] = (uint8_t)( value >> 16 );
-    at[3] = (uint8_t)( value >> 24 );
-}
-
-static uint32_t get16( const uint8_t *at )
-{
-    return (uint32_t)at[0] | ( (uint32_t)at[1] << 8 );
-}
-
-static uint32_t get32( const uint8_t *at )
-{
-    return (uint32_t)at[0] | ( (uint32_t)at[1] << 8 ) | ( (uint32_t)at[2] << 16 ) | ( (uint32_t)at[3] << 24 );
 }
 
 /* a field out of the file into a string, NUL-terminated whatever it held */
@@ -556,21 +533,29 @@ void pwl_call( pwl_req *q )
 {
     pwl_list *list;
     unsigned  rc = PWLE_OK;
+    int       unlocked;
 
     req_terminate( q );
     rnd_stir( q->seed, (int)sizeof( q->seed ) );
-    list = list_get();
-    if ( list == (pwl_list *)0 ) {
-        q->status = PWLE_MEMORY;
-        goto out;
+    /* only these three fill a list in.  Until one has, the others answer
+       as an empty, locked list would, so that a status question (four of
+       NET's commands ask one) does not buy the 23,916 bytes */
+    list = g_list;
+    if ( q->op == PWL_CREATE || q->op == PWL_UNLOCK || q->op == PWL_CHANGE ) {
+        list = list_get();
+        if ( list == (pwl_list *)0 ) {
+            q->status = PWLE_MEMORY;
+            goto out;
+        }
     }
+    unlocked = list != (pwl_list *)0 && list->open;
 
     switch ( q->op ) {
     case PWL_STATUS:
-        q->flags = (uint32_t)list->open;
-        q->index = list->open ? (uint32_t)list->ncred : 0;
-        q->drive = list->open ? (uint32_t)list->nmap : 0;
-        text_copy( q->owner, list->open ? list->owner : "", (int)sizeof( q->owner ) );
+        q->flags = (uint32_t)unlocked;
+        q->index = unlocked ? (uint32_t)list->ncred : 0;
+        q->drive = unlocked ? (uint32_t)list->nmap : 0;
+        text_copy( q->owner, unlocked ? list->owner : "", (int)sizeof( q->owner ) );
         break;
 
     case PWL_CREATE:
@@ -587,7 +572,7 @@ void pwl_call( pwl_req *q )
         break;
 
     case PWL_LOCK:
-        list_wipe( list );
+        if ( list ) list_wipe( list );
         break;
 
     case PWL_CHANGE:
@@ -603,7 +588,7 @@ void pwl_call( pwl_req *q )
     case PWL_DELMAP:
     case PWL_GETCRED:
     case PWL_GETMAP:
-        if ( !list->open ) { rc = PWLE_LOCKED; break; }
+        if ( !unlocked ) { rc = PWLE_LOCKED; break; }
         if ( q->op == PWL_ADDCRED ) rc = do_addcred( list, q );
         else if ( q->op == PWL_DELCRED ) rc = do_delcred( list, q );
         else if ( q->op == PWL_ADDMAP ) rc = do_addmap( list, q );

@@ -14,6 +14,7 @@
 #include "smbsrv.h"
 #include "netbios.h"
 #include "blkmove.h"
+#include "smbwire.h"
 
 /* the little C runtime SMBSRV.C needs (like the driver's DRVRT), a
    doubleword at a time (INC\BLKMOVE.H) */
@@ -22,8 +23,6 @@ void *memcpy( void *to, const void *from, unsigned len )
 void *memset( void *to, int v, unsigned len )
 { blk_fill( to, (unsigned int)v, len ); return to; }
 
-static unsigned int  get16( const uint8_t *p ) { return (unsigned int)p[0] | ( (unsigned int)p[1] << 8 ); }
-static uint32_t      get32( const uint8_t *p ) { return (uint32_t)p[0] | ( (uint32_t)p[1] << 8 ) | ( (uint32_t)p[2] << 16 ) | ( (uint32_t)p[3] << 24 ); }
 
 /* ====================================================================== */
 /* the INT 21h filesystem back end                                        */
@@ -515,7 +514,7 @@ static int nb_recv( void *ctx, uint8_t *buf, int len )
     uint8_t in[NBIO_HDR + NB_PIECE];
     NB_IO *io = (NB_IO *)in;
     NB_STAT st;
-    unsigned int n;
+    unsigned int n, want;
     uint32_t start = sl_now();
     int err;
 
@@ -543,12 +542,13 @@ static int nb_recv( void *ctx, uint8_t *buf, int len )
         c->pendoff += (int)n;
         return (int)n;
     }
-    n = c->left < (unsigned int)len ? c->left : (unsigned int)len;
-    if ( n > NB_PIECE ) n = NB_PIECE;
+    want = c->left < (unsigned int)len ? c->left : (unsigned int)len;
+    if ( want > NB_PIECE ) want = NB_PIECE;
     io->handle = c->h;
     io->len = 0;
-    n = nbc( NB_RECV, in, NBIO_HDR + n, &err );
+    n = nbc( NB_RECV, in, NBIO_HDR + want, &err );
     if ( err ) return -1;
+    if ( n > want ) n = want;           /* never more than was asked, as DRVSOCK.C's dnb_recv */
     sl_memcpy( buf, in + NBIO_HDR, n );
     c->left -= n;
     return (int)n;

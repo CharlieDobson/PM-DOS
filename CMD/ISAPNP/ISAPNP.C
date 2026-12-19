@@ -1064,38 +1064,38 @@ static const char *keyword( const char *word, const char *name )
     return word;
 }
 
+/* the four lists a setting gives: the word, the base its numbers are
+   read in, the largest, and how many the list holds */
+static const struct {
+    const char *name;
+    int         base;
+    uint32_t    most;
+    int         room;
+} lists[4] = {
+    { "IO=",  16, 0xFFFF,   MAX_IO },
+    { "IRQ=", 10, 15,       MAX_IRQ },
+    { "DMA=", 10, 7,        MAX_DMA },
+    { "MEM=", 16, 0xFFFFFF, MAX_MEM }
+};
+
 /* IO=a,b... and the rest into set; FALSE and a message if it is not
    one of them, or is not numbers */
 static int parse_setting( const char *word, SETTING *set )
 {
     const char *at;
     uint32_t val;
+    int kind, *count;
 
-    if ( (at = keyword( word, "IO=" )) != NULL ) {
+    for ( kind = 0; kind < 4; kind++ ) {
+        if ( (at = keyword( word, lists[kind].name )) == NULL ) continue;
+        count = kind == 0 ? &set->nio : kind == 1 ? &set->nirq : kind == 2 ? &set->ndma : &set->nmem;
         do {
-            if ( set->nio == MAX_IO || !get_num( &at, 16, &val ) || val > 0xFFFF ) return FALSE;
-            set->io[set->nio++] = (uint16_t)val;
-        } while ( *at++ == ',' );
-        return at[-1] == 0;
-    }
-    if ( (at = keyword( word, "IRQ=" )) != NULL ) {
-        do {
-            if ( set->nirq == MAX_IRQ || !get_num( &at, 10, &val ) || val > 15 ) return FALSE;
-            set->irq[set->nirq++] = (uint8_t)val;
-        } while ( *at++ == ',' );
-        return at[-1] == 0;
-    }
-    if ( (at = keyword( word, "DMA=" )) != NULL ) {
-        do {
-            if ( set->ndma == MAX_DMA || !get_num( &at, 10, &val ) || val > 7 ) return FALSE;
-            set->dma[set->ndma++] = (uint8_t)val;
-        } while ( *at++ == ',' );
-        return at[-1] == 0;
-    }
-    if ( (at = keyword( word, "MEM=" )) != NULL ) {
-        do {
-            if ( set->nmem == MAX_MEM || !get_num( &at, 16, &val ) || val > 0xFFFFFF ) return FALSE;
-            set->mem[set->nmem++] = val & 0xFFFF00;
+            if ( *count == lists[kind].room || !get_num( &at, lists[kind].base, &val ) || val > lists[kind].most ) return FALSE;
+            if ( kind == 0 ) set->io[*count] = (uint16_t)val;
+            else if ( kind == 1 ) set->irq[*count] = (uint8_t)val;
+            else if ( kind == 2 ) set->dma[*count] = (uint8_t)val;
+            else set->mem[*count] = val & 0xFFFF00;
+            (*count)++;
         } while ( *at++ == ',' );
         return at[-1] == 0;
     }

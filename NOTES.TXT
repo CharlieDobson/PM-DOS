@@ -43533,3 +43533,121 @@ matched; re-recorded RMTEST on all seven rows ("36h free" 68BF ->
 matched.  NLSTESTS: 9 rows matched.  VM: HD16.IMG (the 3 files put in
 place, boot check clean), HD32.IMG, PMDOS2.IMG and PMDOS3.IMG; the old
 ones kept as .bak-20261217-0811.  PMDOS.IMG did not change.
+
+
+NETWORK, CARD DRIVERS AND MPLAY: SHARED CODE IN PLACE OF COPIES;
+NE2000.SYS ON THE CARD DRIVERS' BASE; FOUR BUGS
+(2026-12-18, finished 2026-12-19; C:\Temp\pmdos-c-apply\R2NET.TXT; the
+C review's reuse and size round R2: NIC-4, -6, -7, -8, -9, -13, -15,
+SMB-11, -14, -16, STACK-16, CRYPTO-5, CMDS-16, MPDEC-2, -3, -5, -6,
+MPAPP-7, with Charlie's answers to the round's questions)
+  - NE2000.SYS is on NETCORE.C like every other card driver, by
+Charlie's choice.  Its load line reads as theirs do: "NE2000 (ISA) at
+300h, IRQ 9, 52-54-00-12-34-56", without "NE2000.SYS: " and
+"address".  It takes /POLL, it answers NIC_SERVICE and NIC_WAKE, and a
+card with a line is served on every tick, so a copy over SMB1 is
+faster: 5.5 MB out in 2.0 seconds where it took 6.5, in 2.7 where it
+took 3.1.  NE2000.C is half as long; NE2000.SYS is 1,716 bytes larger
+(1,440 in memory), the price of the shared base.
+  - Bug: a PCI card's load line said "at 000h" for a port of C000h;
+the port was written with three hex digits.  Ports above FFFh now
+show four.
+  - The card drivers share more of NETCORE.C: the PCI search, the MAC
+from a register pair, the frame fill, the bus-master alignment, the
+ISA PnP activation and the switch table.  NETSAY.C builds the load
+lines of the five drivers that have their own; DRVIO.H holds the port
+pragmas.
+  - SMBWIRE.H gives the SMB files one set of byte-order helpers; the
+DES tables are bytes; a status question no longer takes the
+23,916-byte password list (MEM shows 23K less used after NET USE).
+  - ECP.C is the P-256 and P-384 code in one file: 4.2K less in
+TCPIP.SYS and in WGET.EXE.
+  - TCPIP.SYS: one DNS header writer.  Bug: the resolver and the DNS
+update drew their UDP port without looking at the sockets, so a
+program's UDP socket on the same port could lose its answers to the
+resolver, or the other way round.  All three now take their port from
+one routine that keeps them apart.
+  - Bug: SMBSRV.EXE's NetBEUI receive took the count NETBEUI.SYS gave
+without clipping it to what was asked; a larger count would run past
+the buffer.  It clips as the driver does.
+  - ISAPNP reads IO=, IRQ=, DMA= and MEM= with one loop.
+  - MPLAY: the Layer 3 half- and quarter-rate windows are rows of the
+full one; the Layer 2 grouping tables are made at start; the decoders
+share their set-up, seek and Vorbis comment steps and one set of
+rounded multiplies.  Bug: an MP3's length, seek offset or play
+position just short of 4G came out as 4G; one routine with Ogg's
+exact test serves both.
+  - Not done, by Charlie's choice: one TLS for WGET and the stack, or
+a setting to leave TLS out.  Not done, with the reasons in the
+report: one runtime for the drivers, TLS and programs; one console
+for the network commands; the test programs on SOCKLIB; one runtime
+for FC and ISAPNP; SMB request frames; the rest of MPLAY's shared
+math, which would change the equalizer's last bits.
+  DELIVERED: SMBFS.SYS 74,272 -> 67,668, TCPIP.SYS 88,340 -> 82,772,
+MPLAY.EXE 267,119 -> 261,575 (this round alone), WGET.EXE 60,854 ->
+56,606, SMBSRV.EXE 24,813 -> 23,177, TESTS\SMBTEST.EXE 95,808 ->
+92,216, NE2000.SYS 10,660 -> 12,376; 25 files, 25,107 bytes less.
+Tested: RUNTESTS -All and NLSTESTS the same but RMTEST's free space;
+ten emulated cards in QEMU, each copying 5,495,118 bytes there and
+back over SMB1, "FC: no differences encountered" on all ten; NE2000
+ISA (line found by the probe), PCI and /POLL: IPCONFIG /ALL, PING, NET
+USE and the SMB1 file tests the same lines as before; MPLAY's 30 test
+files with seven option sets, 210 wave files and 210 listings the
+same; the new multiply against 64-bit arithmetic in 234,027 cases at
+the edge, none wrong (the old one 1,759).  Not run: the NetBEUI
+receive and NE2000's park and wake under Windows for Workgroups (the
+86Box rig), and a real NE1000, NE2000 or RTL8019AS PnP card.
+
+
+DEBUG, MODE, DEFRAG, SCANDISK, CHKDSK, LABEL AND SETUP: SHARED CODE IN
+PLACE OF COPIES; DEBUG NAMES SIX MORE x87 INSTRUCTIONS; DEFRAG FINISHES
+DRIVES WITH MANY DIRECTORIES
+(2026-12-18, finished 2026-12-19; C:\Temp\pmdos-c-apply\R2DSK.TXT; the
+C review's reuse and size round R2: CMDS-3, -5, -7, -15, DEFRAG-2, -7,
+-11, FATCHK-1, -3, SETUP-4, -11, -13, with Charlie's answer to the
+round's question)
+  - DEBUG's U showed "???" for FXTRACT, FDECSTP, FINCSTP, FYL2XP1,
+FPREM1 and FSINCOS in a native program, and A refused them there.
+Both decoders now read one table.  The assembler uses the
+disassembler's register and mnemonic tables, and one ModRM routine
+serves the 15 places that each spelled it out.
+  - DEFRAG held every directory whole in memory and ended in
+"Insufficient memory" on drives with many directories and big
+clusters.  By Charlie's choice it now holds each directory as far as
+its end mark and reads the rest only to write the directory whole;
+what it writes is unchanged.  Checked with power cuts at 1,508
+writes.
+  - MODE's word, number, retry and code-page tests are one set of
+routines in SCAN.C; its output is the same for every command line.
+  - One PATH walk (path_next in CMD\LIB) for DEFRAG, SCANDISK, PMD and
+a program finding itself.  A PATH directory of 244 or more characters
+is now searched too.
+  - CHKDSK, SCANDISK, DEFRAG and LABEL share the directory entry
+layout and the long-name code (CMD\LIB\FATENT.C) and the routine
+that makes a BPB from DOS's drive table when a boot sector has none
+(CMD\LIB\D32DISK.C).  DEFRAG has one sort routine where it had three.
+  - Setup's startup floppy takes memory for the files it holds, not
+for 160; each half formats a diskette from one table.  Setup's
+screens say "labeled".  FAT16 cluster sizes: Setup's and FORMAT's
+rules differ, as the comments now say (AFTER-REVIEW.TXT, 14).
+  DELIVERED: DEBUG.EXE 41,943 -> 39,347, MODE.EXE 18,852 -> 18,216,
+DEFRAG.EXE 68,609 -> 69,481; SCANDISK +72, SETUP +24, HELP, DOSSHELL,
+MPLAY and PMWRITE +76 each.
+Tested: RUNTESTS -All and NLSTESTS the same but RMTEST's free space;
+DEBUG's whole instruction set through U and A; 112 MODE command lines;
+DEFRAG old and new on FAT12, FAT16 and FAT32 volumes and cut off at
+1,508 writes; a 300 MB FAT16 drive with 32K clusters and 480
+directories, which the old DEFRAG could not finish; Setup's startup
+floppy made on PM-DOS and on MS-DOS 5, 1.44MB and 1.2MB.
+The two rounds above, built together: the 43 BIN files they change
+the same bytes as in their rounds' test builds but MPLAY.EXE, which
+both rounds change: 261,651, the network round's 261,575 and the disk
+round's 76; the rest unchanged.  The setup disks: UNDELETE.38_ moved
+from disk 2 to disk 1, PING.EX_ from disk 1 to disk 2 and FTP.EX_
+from disk 3 to disk 2 (2,843, 2,846 and 89 of 2,847 clusters).
+RUNTESTS -All -Update: 134 x 7 matched; re-recorded RMTEST on all
+seven rows ("36h free" 68CB -> 68DA, the 15 clusters the BIN files
+shrank); the -All after: 134 x 7 matched.  NLSTESTS: 9 rows matched.
+VM: HD16.IMG (the 42 files put in place, boot check clean), HD32.IMG,
+PMDOS.IMG, PMDOS2.IMG and PMDOS3.IMG; the old ones kept as
+.bak-20261219-1251.

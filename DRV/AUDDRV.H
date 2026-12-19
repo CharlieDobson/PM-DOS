@@ -21,22 +21,7 @@
 #define AUDDRV_H
 
 /* ---- the processor, in ring 0 ---------------------------------- */
-uint8_t  inb( uint16_t port );
-#pragma aux inb = "in al,dx" parm [dx] value [al] modify exact [al];
-uint16_t inw( uint16_t port );
-#pragma aux inw = "in ax,dx" parm [dx] value [ax] modify exact [ax];
-uint32_t inl( uint16_t port );
-#pragma aux inl = "in eax,dx" parm [dx] value [eax] modify exact [eax];
-void     outb( uint16_t port, uint8_t value );
-#pragma aux outb = "out dx,al" parm [dx] [al] modify exact [];
-void     outw( uint16_t port, uint16_t value );
-#pragma aux outw = "out dx,ax" parm [dx] [ax] modify exact [];
-void     outl( uint16_t port, uint32_t value );
-#pragma aux outl = "out dx,eax" parm [dx] [eax] modify exact [];
-uint32_t int_off( void );
-#pragma aux int_off = "pushfd" "pop eax" "cli" value [eax] modify exact [eax];
-void     int_back( uint32_t flags );
-#pragma aux int_back = "push eax" "popfd" parm [eax] modify exact [];
+#include "drvio.h"
 
 /* ---- what the core keeps, for the card file to read and set ---- */
 extern AUD_INFOBLOCK aud_info;          /* the card file fills it in card_find */

@@ -187,83 +187,15 @@ void outsd( uint16_t port, const void *buf, unsigned int dwords );
 #pragma aux outsd = "rep outsd" parm [dx] [esi] [ecx] modify exact [esi ecx];
 
 /* ---------------------------------------------------------------- */
-/* time                                                              */
-/* ---------------------------------------------------------------- */
-
-/* the timer's channel 0, latched: it counts down at 1,193,182 a second
-   whatever the processor and the bus are */
-static uint16_t pit_count( void )
-{
-    uint32_t flags = int_off();
-    uint16_t low, high;
-
-    outb( 0x43, 0x00 );                 /* latch channel 0 */
-    low = inb( 0x40 );
-    high = inb( 0x40 );
-    int_back( flags );
-    return (uint16_t)( ( high << 8 ) | low );
-}
-
-/* At least USEC microseconds, by the timer and not by a loop count:
-   the same as EL3C509.C, which says why. */
-static void el_wait_us( unsigned int usec )
-{
-    unsigned int want = usec * 5 / 2, got = 0, guard = usec * 8 + 64;
-    uint16_t last, now;
-
-    last = pit_count();
-    while ( got < want && guard ) {
-        now = pit_count();
-        got += ( now <= last ) ? (unsigned int)( last - now ) : (unsigned int)last;
-        last = now;
-        guard--;
-    }
-}
-
-/* ---------------------------------------------------------------- */
 /* the lines this driver says                                        */
 /* ---------------------------------------------------------------- */
 
-static char say_buf[96];
-static int  say_len;
-
-static void say_text( const char *text )
-{
-    while ( *text && say_len < (int)sizeof( say_buf ) - 3 ) say_buf[say_len++] = *text++;
-}
+#define SAY_SIZE 96            /* a line: 93 characters at the most */
 
 static void say_begin( const char *text )
 {
-    say_len = 0;
-    say_text( "3C515 " );
-    say_text( text );
-}
-
-static void say_hex( uint32_t val, int digits )
-{
-    static const char hexdig[] = "0123456789ABCDEF";
-    int shift;
-
-    for ( shift = ( digits - 1 ) * 4; shift >= 0; shift -= 4 ) {
-        if ( say_len < (int)sizeof( say_buf ) - 3 ) say_buf[say_len++] = hexdig[( val >> shift ) & 15];
-    }
-}
-
-static void say_dec( unsigned int val )
-{
-    char digits[12];
-    int  n = 0;
-
-    do { digits[n++] = (char)( '0' + val % 10 ); val /= 10; } while ( val && n < 11 );
-    while ( n && say_len < (int)sizeof( say_buf ) - 3 ) say_buf[say_len++] = digits[--n];
-}
-
-static void say_end( void )
-{
-    say_buf[say_len++] = '\r';
-    say_buf[say_len++] = '\n';
-    say_buf[say_len] = 0;
-    net_print( say_buf );
+    net_say_begin( SAY_SIZE, "3C515 " );
+    net_say_text( text );
 }
 
 /* ---------------------------------------------------------------- */
@@ -295,8 +227,8 @@ static uint16_t el_eeprom( uint16_t base, int addr )
     int i;
 
     outw( base + CS_EECMD, (uint16_t)( 0x80 | ( addr & 0x3F ) ) );
-    el_wait_us( 200 );
-    for ( i = 0; i < 20 && ( inw( base + CS_EECMD ) & 0x0200 ); i++ ) el_wait_us( 50 );
+    net_delay_us( 200 );
+    for ( i = 0; i < 20 && ( inw( base + CS_EECMD ) & 0x0200 ); i++ ) net_delay_us( 50 );
     return inw( base + CS_EEDATA );
 }
 
@@ -353,35 +285,11 @@ static uint8_t el_line( void )
 
 /* TCM5051, the one id Linux's 3c515.c takes */
 static const uint8_t pnp_3c515[4] = { 0x50, 0x6D, 0x50, 0x51 };
-static const uint8_t pnp_irq_pref[] = { 10, 11, 5, 9, 3, 15, 12, 4, 0 };
 
 static int pnp_id_ours( const uint8_t *id )
 {
     return id[0] == pnp_3c515[0] && id[1] == pnp_3c515[1] &&
            id[2] == pnp_3c515[2] && id[3] == pnp_3c515[3];
-}
-
-/* Decoding off, set the port and the line, decoding on - done even for
-   a card whose registers already read on, because the kernel's
-   isolation at boot leaves a card not decoding until its activate
-   register is written (EL3C509.C, Charlie's 486). */
-static int pnp_activate( unsigned int csn, uint16_t base, uint8_t line )
-{
-    REGS    r;
-    uint8_t pairs[12];
-
-    pairs[0] = 0x30;  pairs[1] = 0;
-    pairs[2] = 0x60;  pairs[3] = (uint8_t)( base >> 8 );
-    pairs[4] = 0x61;  pairs[5] = (uint8_t)base;
-    pairs[6] = 0x70;  pairs[7] = line;
-    pairs[8] = 0x71;  pairs[9] = 2;             /* edge, high */
-    pairs[10] = 0x30; pairs[11] = 1;
-    net_memzero( &r, sizeof( r ) );
-    r.eax = (uint32_t)BUS_PNPSET << 8;
-    r.edx = csn;                                /* DH = device 0 */
-    r.esi = (uint32_t)pairs;
-    r.ecx = 6;
-    return nds_bus( &r );
 }
 
 static int find_pnp( void )
@@ -390,7 +298,7 @@ static int find_pnp( void )
     uint8_t *res, *regs, tag;
     unsigned int cards, csn, len, pos, size, kind;
     uint32_t io_min, io_max, io_align, irq_mask;
-    int      ours, devices, i, was_on;
+    int      ours, devices, was_on;
     uint8_t  line;
     uint16_t choice;
 
@@ -475,20 +383,11 @@ static int find_pnp( void )
             if ( io_align == 0 ) continue;
             choice = (uint16_t)io_min;
             if ( io_min <= 0x300 && 0x300 <= io_max && ( ( 0x300 - io_min ) % io_align ) == 0 ) choice = 0x300;
-            line = 0;
-            for ( i = 0; pnp_irq_pref[i]; i++ ) {
-                if ( !( irq_mask & ( 1L << pnp_irq_pref[i] ) ) ) continue;
-                net_memzero( &r, sizeof( r ) );
-                r.eax = (uint32_t)BUS_IRQSTAT << 8;
-                r.edx = pnp_irq_pref[i];
-                if ( nds_bus( &r ) && ( r.eax & ( IRQF_KERNEL | IRQF_HOOKED | IRQF_OPEN | IRQF_DEAD ) ) ) continue;
-                line = pnp_irq_pref[i];
-                break;
-            }
+            line = net_pnp_free_line( irq_mask );
         }
         if ( net_opt_irq != NIC_NOIRQ ) line = net_opt_irq;
 
-        if ( !pnp_activate( csn, choice, line ) ) continue;
+        if ( !net_pnp_activate( csn, choice, line ) ) continue;
         net_port = choice;
         /* THE FIRST EEPROM READ AFTER THE CARD IS SWITCHED ON CAME BACK
            STALE on the 5x86 - 6D50, the maker's word, where the address
@@ -568,32 +467,6 @@ int card_find( void )
 }
 
 /* ---------------------------------------------------------------- */
-/* this driver's own switches                                        */
-/* ---------------------------------------------------------------- */
-
-/* Is /NAME on the DEVICE= line?  Only at the load, while NETCORE has the
-   line.  A letter or digit straight after NAME makes it another switch:
-   /10 is not /100. */
-static int el_switch( const char *name )
-{
-    const char *p = net_line;
-    char ch;
-    int  i;
-
-    if ( p == 0 ) return 0;
-    while ( *p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' ) p++;
-    for ( ; *p && *p != '\r' && *p != '\n'; p++ ) {
-        if ( *p != '/' ) continue;
-        for ( i = 0; name[i] && ( p[1 + i] | 0x20 ) == ( name[i] | 0x20 ); i++ ) ;
-        if ( name[i] ) continue;
-        ch = (char)( p[1 + i] | 0x20 );
-        if ( ( ch >= 'a' && ch <= 'z' ) || ( ch >= '0' && ch <= '9' ) ) continue;
-        return 1;
-    }
-    return 0;
-}
-
-/* ---------------------------------------------------------------- */
 /* the transceiver                                                   */
 /* ---------------------------------------------------------------- */
 
@@ -632,7 +505,7 @@ static int el_link( int tenths )
     el_window( 4 );
     for ( i = 0; i < tenths * 10; i++ ) {
         if ( inw( net_port + W4_MEDIA ) & MED_LNKBEAT ) return 1;
-        el_wait_us( 10000 );
+        net_delay_us( 10000 );
     }
     return 0;
 }
@@ -698,7 +571,7 @@ static int el_mii( void )
         status = mii_read( found, MII_BMSR );   /* the link bit latches  */
         status = mii_read( found, MII_BMSR );   /* low: the second read  */
         if ( ( status & 0x0024 ) == 0x0024 ) break;   /* is the line now */
-        el_wait_us( 10000 );
+        net_delay_us( 10000 );
     }
     mine = mii_read( found, MII_ANAR );
     theirs = mii_read( found, MII_ANLPAR );
@@ -741,8 +614,8 @@ static uint8_t el_choose( int *link )
     *link = 1;
     /* /10 or /100: that transceiver, whatever the EEPROM says, if the
        card has it.  A card with MII only agrees its speed in the PHY. */
-    if ( el_switch( "100" ) && ( fitted & OPT_100TX ) ) xcvr = XCVR_100TX;
-    else if ( el_switch( "10" ) && ( fitted & OPT_10T ) ) xcvr = XCVR_10T;
+    if ( net_switch( "100" ) && ( fitted & OPT_100TX ) ) xcvr = XCVR_100TX;
+    else if ( net_switch( "10" ) && ( fitted & OPT_10T ) ) xcvr = XCVR_10T;
     else if ( config & CFG_AUTO ) {
         if ( fitted & OPT_100TX ) {
             el_media( XCVR_100TX );
@@ -791,12 +664,7 @@ static void el_say_xcvr( uint8_t xcvr, int link )
         net_strcpy( net_name + 12, ( link && el_speed ) ? el_speed : "MII" );
         break;
     }
-    if ( !link ) {
-        char *end = net_name;
-
-        while ( *end ) end++;
-        net_strcpy( end, ", no link" );
-    }
+    if ( !link ) net_name_add( ", no link" );
 }
 
 /* ---------------------------------------------------------------- */
@@ -853,20 +721,20 @@ static void el_test( void )
 
     el_window( 3 );
     say_begin( "test before: configuration " );
-    say_hex( inl( net_port + W3_CONFIG ), 8 );
-    say_text( ", MAC control " );
-    say_hex( inw( net_port + W3_MACCTRL ), 4 );
-    say_end();
+    net_say_hex( inl( net_port + W3_CONFIG ), 8 );
+    net_say_text( ", MAC control " );
+    net_say_hex( inw( net_port + W3_MACCTRL ), 4 );
+    net_say_end();
     el_window( 4 );
     say_begin( "test before: status " );
-    say_hex( inw( net_port + EL_STATUS ), 4 );
-    say_text( ", diagnostic " );
-    say_hex( inw( net_port + W4_NETDIAG ), 4 );
-    say_text( ", FIFO " );
-    say_hex( inw( net_port + W4_FIFODIAG ), 4 );
-    say_text( ", media " );
-    say_hex( inw( net_port + W4_MEDIA ), 4 );
-    say_end();
+    net_say_hex( inw( net_port + EL_STATUS ), 4 );
+    net_say_text( ", diagnostic " );
+    net_say_hex( inw( net_port + W4_NETDIAG ), 4 );
+    net_say_text( ", FIFO " );
+    net_say_hex( inw( net_port + W4_FIFODIAG ), 4 );
+    net_say_text( ", media " );
+    net_say_hex( inw( net_port + W4_MEDIA ), 4 );
+    net_say_end();
     el_window( 7 );
 
     net_memzero( frame, sizeof( frame ) );
@@ -892,7 +760,7 @@ static void el_test( void )
             continue;                           /* the next one at once */
         }
         empty = rxst;
-        el_wait_us( 10000 );
+        net_delay_us( 10000 );
     }
 
     txst = inb( net_port + OP_TXSTATUS );
@@ -902,50 +770,50 @@ static void el_test( void )
     rxbytes = inw( net_port + 10 );
     txbytes = inw( net_port + 12 );
 
-    /* say_buf holds 93 characters a line: the counts on four lines */
+    /* a line holds 93 characters: the counts on four lines */
     say_begin( "test sent 1: status " );
-    say_hex( txst, 2 );
-    say_text( ", card sent " );
-    say_dec( counts[6] );
-    say_text( " (" );
-    say_dec( txbytes );
-    say_text( " bytes), carrier lost " );
-    say_dec( counts[0] );
-    say_end();
+    net_say_hex( txst, 2 );
+    net_say_text( ", card sent " );
+    net_say_dec( counts[6] );
+    net_say_text( " (" );
+    net_say_dec( txbytes );
+    net_say_text( " bytes), carrier lost " );
+    net_say_dec( counts[0] );
+    net_say_end();
     say_begin( "test collisions: " );
-    say_dec( counts[3] );
-    say_text( " single, " );
-    say_dec( counts[2] );
-    say_text( " multiple, " );
-    say_dec( counts[4] );
-    say_text( " late, deferred " );
-    say_dec( counts[8] );
-    say_end();
+    net_say_dec( counts[3] );
+    net_say_text( " single, " );
+    net_say_dec( counts[2] );
+    net_say_text( " multiple, " );
+    net_say_dec( counts[4] );
+    net_say_text( " late, deferred " );
+    net_say_dec( counts[8] );
+    net_say_end();
     say_begin( "test heard " );
-    say_dec( heard );
-    say_text( ", first " );
-    say_hex( first, 4 );
-    say_text( ", errors " );
-    say_hex( rxerr, 2 );
-    say_text( ", card heard " );
-    say_dec( counts[7] );
-    say_text( " (" );
-    say_dec( rxbytes );
-    say_text( " bytes), overruns " );
-    say_dec( counts[5] );
-    say_end();
+    net_say_dec( heard );
+    net_say_text( ", first " );
+    net_say_hex( first, 4 );
+    net_say_text( ", errors " );
+    net_say_hex( rxerr, 2 );
+    net_say_text( ", card heard " );
+    net_say_dec( counts[7] );
+    net_say_text( " (" );
+    net_say_dec( rxbytes );
+    net_say_text( " bytes), overruns " );
+    net_say_dec( counts[5] );
+    net_say_end();
     el_window( 4 );
     say_begin( "test after: status " );
-    say_hex( seen, 4 );
-    say_text( ", empty " );
-    say_hex( empty, 4 );
-    say_text( ", diagnostic " );
-    say_hex( inw( net_port + W4_NETDIAG ), 4 );
-    say_text( ", FIFO " );
-    say_hex( inw( net_port + W4_FIFODIAG ), 4 );
-    say_text( ", media " );
-    say_hex( inw( net_port + W4_MEDIA ), 4 );
-    say_end();
+    net_say_hex( seen, 4 );
+    net_say_text( ", empty " );
+    net_say_hex( empty, 4 );
+    net_say_text( ", diagnostic " );
+    net_say_hex( inw( net_port + W4_NETDIAG ), 4 );
+    net_say_text( ", FIFO " );
+    net_say_hex( inw( net_port + W4_FIFODIAG ), 4 );
+    net_say_text( ", media " );
+    net_say_hex( inw( net_port + W4_MEDIA ), 4 );
+    net_say_end();
 
     el_cmd( CMD_STATSDIS );
     el_window( 7 );
@@ -989,7 +857,7 @@ int card_setup( void )
     el_cmd( CMD_RXENABLE );
     el_cmd( CMD_TXENABLE );
     el_window( 7 );                         /* where Linux leaves it */
-    if ( el_switch( "T" ) ) el_test();      /* only at the load: net_line */
+    if ( net_switch( "T" ) ) el_test();      /* only at the load: net_line */
 
     /* the status bits that may be seen, and those that interrupt.  NOT
        TX-available as an interrupt: it is set whenever the FIFO has room,

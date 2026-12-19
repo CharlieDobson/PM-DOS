@@ -495,8 +495,8 @@ const char TXFAR tx_ud_label[] = "Label a floppy disk as follows:";
 const char TXFAR tx_ud_name[] = "UNINSTALL";
 const char TXFAR tx_ud_2[] =
     "The disk can be formatted or not. Everything on the disk will be erased.";
-const char TXFAR tx_ud_3[] = "When the disk is labelled, press ENTER.";
-const char TXFAR tx_ud_insert[] = "Put the disk labelled %s in drive %c:.";
+const char TXFAR tx_ud_3[] = "When the disk is labeled, press ENTER.";
+const char TXFAR tx_ud_insert[] = "Put the disk labeled %s in drive %c:.";
 const char TXFAR tx_ud_erase[] = "Everything on the disk will be erased.";
 const char TXFAR tx_ud_ready[] = "When you are ready, press ENTER.";
 const char TXFAR tx_ud_write[] = "Setup is making the Uninstall disk.";

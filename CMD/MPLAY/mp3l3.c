@@ -922,7 +922,7 @@ static unsigned int do_stereo( MP3DEC *dec, MP3L3 *l3, int gran, const unsigned 
             part = mp3_is_ratio[l3->ispos[bnd] < 7 ? l3->ispos[bnd] : 6];
             for ( i = start; i < end; i++ ) {
                 val = xr0[i];
-                xr0[i] = mp3_mul30( part, val );
+                xr0[i] = fx_mul30r( part, val );
                 xr1[i] = val - xr0[i];
             }
         } else {
@@ -977,9 +977,9 @@ static void alias( int32_t *xr, int bounds )
             low = lo[-i];
             high = hi[i];
             if ( (low | high) != 0 ) {
-                sum = mp3_mul30( coef[0], low + high );
-                lo[-i] = sum - mp3_mul30( coef[1], high );
-                hi[i] = sum + mp3_mul30( coef[2], low );
+                sum = fx_mul30r( coef[0], low + high );
+                lo[-i] = sum - fx_mul30r( coef[1], high );
+                hi[i] = sum + fx_mul30r( coef[2], low );
             }
         }
     }
@@ -1045,7 +1045,7 @@ static void imdct36( const int32_t *in, int32_t *ov, int32_t *out, const int32_t
     dct9( even, ev, fast );
     dct9( odd, od, fast );
     for ( i = 0; i < 9; i++ ) {
-        part = mp3_mul28( mp3_q9[i], od[i] );
+        part = fx_mul28r( mp3_q9[i], od[i] );
         cv[i] = ev[i] + part;
         cv[17 - i] = ev[i] - part;
     }
@@ -1094,11 +1094,11 @@ static void imdct12_win( const int32_t *in, const int32_t *win, int32_t *out )
     cv[2] = e2 + o2;
     cv[3] = e2 - o2;
     for ( slot = 0; slot < 3; slot++ ) {
-        out[slot] = mp3_mul28( win[slot], cv[slot + 3] );
-        out[9 + slot] = mp3_mul28( win[9 + slot], cv[slot] );
+        out[slot] = fx_mul28r( win[slot], cv[slot + 3] );
+        out[9 + slot] = fx_mul28r( win[9 + slot], cv[slot] );
     }
     for ( slot = 3; slot < 9; slot++ ) {
-        out[slot] = mp3_mul28( win[slot], cv[8 - slot] );
+        out[slot] = fx_mul28r( win[slot], cv[8 - slot] );
     }
 }
 

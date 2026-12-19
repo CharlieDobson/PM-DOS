@@ -249,28 +249,13 @@ int ini_load( void )
 {
     const char *path = sys_getenv( "PATH" );
     char trial[PATH_MAX];
-    unsigned int len, end;
 
     if ( ini_read( "SCANDISK.INI" ) ) {
         return 1;
     }
-    while ( path && *path ) {
-        for ( len = 0; path[len] && path[len] != ';'; len++ ) {
-        }
-        if ( len && len < PATH_MAX - 14 ) {
-            mem_cpy( trial, path, len );
-            end = len;
-            if ( trial[end - 1] != '\\' && trial[end - 1] != ':' ) {
-                trial[end++] = '\\';
-            }
-            str_cpy( trial + end, "SCANDISK.INI" );
-            if ( ini_read( trial ) ) {
-                return 1;
-            }
-        }
-        path += len;
-        if ( *path == ';' ) {
-            path++;
+    while ( path_next( &path, "SCANDISK.INI", trial, sizeof( trial ) ) ) {
+        if ( ini_read( trial ) ) {
+            return 1;
         }
     }
     sfmt( trial, sizeof( trial ), "%c:\\SCANDISK.INI", 'A' + sys_boot_drive() );

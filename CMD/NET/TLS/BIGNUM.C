@@ -272,7 +272,7 @@ static void reduce(bignum *dst, const uint32_t *x, int xwords,
         dst->w[i] = r[i];
 }
 
-/* --- convenience + modular arithmetic (for ECP256.C) --------------------- */
+/* --- convenience + modular arithmetic (for ECP.C) ------------------------ */
 int bn_is_zero(const bignum *a)
 {
     int i;

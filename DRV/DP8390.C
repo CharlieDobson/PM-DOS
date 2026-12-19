@@ -12,10 +12,7 @@
 #include "nic.h"
 #include "dp8390.h"
 
-uint8_t  dp_inb( uint16_t port );
-#pragma aux dp_inb = "in al,dx" parm [dx] value [al] modify exact [al];
-void     dp_outb( uint16_t port, uint8_t value );
-#pragma aux dp_outb = "out dx,al" parm [dx] [al] modify exact [];
+#include "drvio.h"
 
 uint16_t       dp_base;
 unsigned char  dp_word;
@@ -30,12 +27,12 @@ NIC_STATBLOCK *dp_stats;
 
 uint8_t dp_rd( unsigned int reg )
 {
-    return dp_inb( (uint16_t)( dp_base + reg ) );
+    return inb( (uint16_t)( dp_base + reg ) );
 }
 
 void dp_wr( unsigned int reg, uint8_t value )
 {
-    dp_outb( (uint16_t)( dp_base + reg ), value );
+    outb( (uint16_t)( dp_base + reg ), value );
 }
 
 /* from a stopped chip to a running one, as the datasheet orders it: the

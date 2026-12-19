@@ -53,25 +53,10 @@ static void view_on_path( const char *name )
 {
     const char *path = sys_getenv( "PATH" );
     char trial[PATH_MAX];
-    unsigned int len, end;
     int before = view_count;
 
-    while ( path && *path && view_count == before ) {
-        for ( len = 0; path[len] && path[len] != ';'; len++ ) {
-        }
-        if ( len && len < PATH_MAX - 16 ) {
-            mem_cpy( trial, path, len );
-            end = len;
-            if ( trial[end - 1] != '\\' && trial[end - 1] != ':' ) {
-                trial[end++] = '\\';
-            }
-            str_cpy( trial + end, name );
-            view_add( name, trial );
-        }
-        path += len;
-        if ( *path == ';' ) {
-            path++;
-        }
+    while ( view_count == before && path_next( &path, name, trial, sizeof( trial ) ) ) {
+        view_add( name, trial );
     }
 }
 

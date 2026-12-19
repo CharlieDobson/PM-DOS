@@ -210,6 +210,27 @@ static const RANGE *l2_table( const MP3HDR *hdr )
     return tab_b;
 }
 
+/* THE GROUPED SAMPLES of the 3-, 5- and 9-level quantizations: one code
+   c holds three, c = v0 + L v1 + L^2 v2, each given as 2v + 1 - L.
+   Made the first time a layer 2 frame is decoded, rather than kept as
+   3,552 bytes of constants in the program; a code past L^3 - 1 (none a
+   coder writes) stays 0, 0, 0 as in the table that was */
+static int8_t group3[32 * 3], group5[128 * 3], group9[1024 * 3];
+static int    groups_made;
+
+static void group_fill( int8_t *group, unsigned int levels )
+{
+    unsigned int code, rest, k;
+
+    for ( code = 0; code < levels * levels * levels; code++ ) {
+        rest = code;
+        for ( k = 0; k < 3; k++ ) {
+            group[code * 3 + k] = (int8_t)( 2 * ( rest % levels ) + 1 - levels );
+            rest /= levels;
+        }
+    }
+}
+
 /* three samples of one quantization into vals[0..2] as 2c + 1 - levels */
 static void l2_samples( MP3BITS *bits, int quant, int32_t *vals )
 {
@@ -220,11 +241,11 @@ static void l2_samples( MP3BITS *bits, int quant, int32_t *vals )
     if ( quant == 0 || quant == 1 || quant == 3 ) {
         code = mp3_bits_get( bits, q_bits[quant] );
         if ( quant == 0 ) {
-            group = mp3_group3 + code * 3;
+            group = group3 + code * 3;
         } else if ( quant == 1 ) {
-            group = mp3_group5 + code * 3;
+            group = group5 + code * 3;
         } else {
-            group = mp3_group9 + code * 3;
+            group = group9 + code * 3;
         }
         vals[0] = group[0];
         vals[1] = group[1];
@@ -252,6 +273,12 @@ int mp3_layer2( MP3DEC *dec, const uint8_t *frame, unsigned int len )
     clear_sb( dec, 36 );
     if ( len < head ) {
         return -1;
+    }
+    if ( !groups_made ) {
+        group_fill( group3, 3 );
+        group_fill( group5, 5 );
+        group_fill( group9, 9 );
+        groups_made = 1;
     }
     mp3_bits_init( &bits, frame + head, len - head, 0 );
     table = l2_table( hdr );

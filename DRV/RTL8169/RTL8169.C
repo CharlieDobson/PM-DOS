@@ -491,52 +491,18 @@ static int      rx_cur, tx_cur;
 /* the lines this driver says                                        */
 /* ---------------------------------------------------------------- */
 
-static char say_buf[100];
-static int  say_len;
-
-static void say_text( const char *text )
-{
-    while ( *text && say_len < (int)sizeof( say_buf ) - 3 ) say_buf[say_len++] = *text++;
-}
+#define SAY_SIZE 100           /* a line: 97 characters at the most */
 
 static void say_begin( const char *text )
 {
-    say_len = 0;
-    say_text( "RTL8169: " );
-    say_text( text );
-}
-
-static void say_hex( uint32_t value, int digits )
-{
-    static const char hexdig[] = "0123456789ABCDEF";
-    int shift;
-
-    for ( shift = ( digits - 1 ) * 4; shift >= 0; shift -= 4 ) {
-        if ( say_len < (int)sizeof( say_buf ) - 3 ) say_buf[say_len++] = hexdig[( value >> shift ) & 15];
-    }
-}
-
-static void say_dec( unsigned int value )
-{
-    char digits[12];
-    int  count = 0;
-
-    do { digits[count++] = (char)( '0' + value % 10 ); value /= 10; } while ( value && count < 11 );
-    while ( count && say_len < (int)sizeof( say_buf ) - 3 ) say_buf[say_len++] = digits[--count];
-}
-
-static void say_end( void )
-{
-    say_buf[say_len++] = '\r';
-    say_buf[say_len++] = '\n';
-    say_buf[say_len] = 0;
-    net_print( say_buf );
+    net_say_begin( SAY_SIZE, "RTL8169: " );
+    net_say_text( text );
 }
 
 static void say_line( const char *text )
 {
     say_begin( text );
-    say_end();
+    net_say_end();
 }
 
 /* ---------------------------------------------------------------- */
@@ -844,8 +810,8 @@ static void pci_prepare( int first )
             net_delay_us( 10000 );              /* D3hot to D0 */
             if ( first ) {
                 say_begin( "woken from power state D" );
-                say_dec( value & 3 );
-                say_end();
+                net_say_dec( value & 3 );
+                net_say_end();
             }
         }
     }
@@ -867,27 +833,6 @@ static void pci_prepare( int first )
         value = cfg_read( at + 0x10, 2 );       /* link control */
         if ( value != 0xFFFFFFFFL && ( value & 0x0103 ) ) cfg_write( at + 0x10, 2, value & ~0x0103L );
     }
-}
-
-/* Is /NAME on the DEVICE= line?  A letter or digit straight after the
-   name makes it another switch */
-static int has_switch( const char *name )
-{
-    const char *at = net_line;
-    char ch;
-    int  i;
-
-    if ( at == 0 ) return 0;
-    while ( *at && *at != ' ' && *at != '\t' && *at != '\r' && *at != '\n' ) at++;
-    for ( ; *at && *at != '\r' && *at != '\n'; at++ ) {
-        if ( *at != '/' ) continue;
-        for ( i = 0; name[i] && ( at[1 + i] | 0x20 ) == ( name[i] | 0x20 ); i++ ) ;
-        if ( name[i] ) continue;
-        ch = (char)( at[1 + i] | 0x20 );
-        if ( ( ch >= 'a' && ch <= 'z' ) || ( ch >= '0' && ch <= '9' ) ) continue;
-        return 1;
-    }
-    return 0;
 }
 
 /* ---------------------------------------------------------------- */
@@ -1156,11 +1101,11 @@ static void phy_start( int first )
     phy_write( MII_BMCR, BMCR_ANENABLE | BMCR_ANRESTART );
     if ( first ) {
         say_begin( "PHY BMCR " );
-        say_hex( (uint32_t)bmcr, 4 );
-        say_text( "h ANAR " );
-        say_hex( anar < 0 ? 0 : (uint32_t)anar, 4 );
-        say_text( "h, negotiating again" );
-        say_end();
+        net_say_hex( (uint32_t)bmcr, 4 );
+        net_say_text( "h ANAR " );
+        net_say_hex( anar < 0 ? 0 : (uint32_t)anar, 4 );
+        net_say_text( "h, negotiating again" );
+        net_say_end();
     }
 }
 
@@ -1173,18 +1118,14 @@ static uint32_t link_bits( void )
 /* "Realtek RTL8168h, 1000 Mbps": 31 characters at the most */
 static void set_name( uint32_t phys )
 {
-    char *end;
-
     net_strcpy( net_name, "Realtek " );
     net_strcpy( net_name + 8, chip_name );
     if ( !( phys & PHYS_LINK ) ) return;
-    end = net_name;
-    while ( *end ) end++;
-    if ( is_8125() && ( phys & PHYS_5000 ) ) net_strcpy( end, ", 5000 Mbps" );
-    else if ( is_8125() && ( phys & PHYS_2500 ) ) net_strcpy( end, ", 2500 Mbps" );
-    else if ( phys & PHYS_1000 ) net_strcpy( end, ", 1000 Mbps" );
-    else if ( phys & PHYS_100 ) net_strcpy( end, ", 100 Mbps" );
-    else if ( phys & PHYS_10 ) net_strcpy( end, ", 10 Mbps" );
+    if ( is_8125() && ( phys & PHYS_5000 ) ) net_name_add( ", 5000 Mbps" );
+    else if ( is_8125() && ( phys & PHYS_2500 ) ) net_name_add( ", 2500 Mbps" );
+    else if ( phys & PHYS_1000 ) net_name_add( ", 1000 Mbps" );
+    else if ( phys & PHYS_100 ) net_name_add( ", 100 Mbps" );
+    else if ( phys & PHYS_10 ) net_name_add( ", 10 Mbps" );
 }
 
 /* ---------------------------------------------------------------- */
@@ -1421,7 +1362,7 @@ int card_find( void )
     if ( which->vendor == 0x1737 && cfg_read( 0x2E, 2 ) != 0x0024 ) return 1;
     if ( which->vendor == 0x0001 && cfg_read( 0x2E, 2 ) != 0x2410 ) return 1;
     gigabyte = (unsigned char)( cfg_read( 0x2C, 2 ) == 0x1458 && cfg_read( 0x2E, 2 ) == 0xE000 );
-    if ( first ) use_io = (unsigned char)has_switch( "IO" );
+    if ( first ) use_io = (unsigned char)net_switch( "IO" );
     pci_prepare( first );
 
     /* the registers: the first memory BAR of 0-2, else the ports */
@@ -1463,32 +1404,32 @@ int card_find( void )
     macsleep = (unsigned char)( ( xid & 0x7CF ) == 0x3C2 || ( xid & 0x7CC ) == 0x3C4 || ( xid & 0x7CC ) == 0x34C );
     if ( first ) {
         say_begin( "" );
-        say_hex( which->vendor, 4 );
-        say_text( ":" );
-        say_hex( which->device, 4 );
-        say_text( ", version bits " );
-        say_hex( xid, 3 );
-        say_text( "h" );
+        net_say_hex( which->vendor, 4 );
+        net_say_text( ":" );
+        net_say_hex( which->device, 4 );
+        net_say_text( ", version bits " );
+        net_say_hex( xid, 3 );
+        net_say_text( "h" );
         if ( ver != 0 && ver != VER_EXT ) {
-            say_text( ", " );
-            say_text( chip_name );
+            net_say_text( ", " );
+            net_say_text( chip_name );
         }
         if ( membase ) {
-            say_text( ", memory BAR " );
-            say_dec( (unsigned int)mem_bar );
+            net_say_text( ", memory BAR " );
+            net_say_dec( (unsigned int)mem_bar );
         } else {
-            say_text( ", ports " );
-            say_hex( ioport, 4 );
-            say_text( "h" );
+            net_say_text( ", ports " );
+            net_say_hex( ioport, 4 );
+            net_say_text( "h" );
         }
-        say_end();
+        net_say_end();
     }
     if ( ver == 0 || ver == VER_EXT ) {
         if ( first ) {
             say_begin( "unknown chip, version bits " );
-            say_hex( xid, 3 );
-            say_text( "h" );
-            say_end();
+            net_say_hex( xid, 3 );
+            net_say_text( "h" );
+            net_say_end();
         }
         return 1;
     }
@@ -1602,10 +1543,9 @@ int card_setup( void )
     phys = link_bits();
     set_name( phys );
     if ( first && !( phys & PHYS_LINK ) ) {
-        say_len = 0;
-        say_text( net_name );
-        say_text( ": no link" );
-        say_end();
+        net_say_begin( SAY_SIZE, net_name );
+        net_say_text( ": no link" );
+        net_say_end();
     }
     irq_on();
     return 0;
@@ -1673,9 +1613,7 @@ int card_send( const uint8_t *frame, uint32_t len )
 
     /* by doublewords (net_memcpy), nothing past the caller's frame
        read; short frames padded */
-    net_memcpy( buf, frame, len );
-    use = ( len < 60 ) ? 60 : len;
-    if ( use > len ) net_memzero( buf + len, use - len );
+    use = net_tx_fill( buf, frame, len );
 
     eor = ( entry == TXN - 1 ) ? DESC_EOR : 0;
     desc->addr_lo = (uint32_t)buf;

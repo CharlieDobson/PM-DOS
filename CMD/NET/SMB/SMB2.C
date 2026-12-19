@@ -12,13 +12,10 @@
 #include "smbsign.h"
 #include "sha.h"
 #include "sha512.h"
+#include "smbwire.h"
 #include <string.h>
 
 /* ---- little-endian scalars ---- */
-static void put16( uint8_t *p, unsigned int v ) { p[0] = (uint8_t)v; p[1] = (uint8_t)( v >> 8 ); }
-static void put32( uint8_t *p, uint32_t v ) { p[0] = (uint8_t)v; p[1] = (uint8_t)( v >> 8 ); p[2] = (uint8_t)( v >> 16 ); p[3] = (uint8_t)( v >> 24 ); }
-static unsigned int  get16( const uint8_t *p ) { return (unsigned int)p[0] | ( (unsigned int)p[1] << 8 ); }
-static uint32_t      get32( const uint8_t *p ) { return (uint32_t)p[0] | ( (uint32_t)p[1] << 8 ) | ( (uint32_t)p[2] << 16 ) | ( (uint32_t)p[3] << 24 ); }
 
 /* ---- a small PRNG for challenges / GUID / salt (not for keys) ---- */
 static uint32_t prng( smb2_client *cl )

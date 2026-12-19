@@ -155,7 +155,7 @@ static int parse_prn( SCAN *sc, REQ *rq )
         if ( !scan_next( sc, &it, 0 ) ) {
             return EXIT_OK;
         }
-        if ( !(is_word( &it, "CP" ) || is_word( &it, "CODE" ) || is_word( &it, "CODEPAGE" )) ) {
+        if ( !is_cpword( &it ) ) {
             return err_count();
         }
         if ( scan_more( sc ) ) {
@@ -166,7 +166,7 @@ static int parse_prn( SCAN *sc, REQ *rq )
     if ( it.kind == IT_SWITCH ) {
         return bad_switch( &it );
     }
-    if ( is_word( &it, "CP" ) || is_word( &it, "CODE" ) || is_word( &it, "CODEPAGE" ) ) {
+    if ( is_cpword( &it ) ) {
         return cp_parse( sc, rq, DK_LPT, 1 );
     }
     return err_param( &it );

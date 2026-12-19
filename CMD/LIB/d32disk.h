@@ -41,8 +41,4 @@ void  sys_mark_checked( int drv );              /* the volume is sound: PM-DOS m
 void  sys_get_datetime( uint16_t *dos_date, uint16_t *dos_time );
 void  sys_get_country( COUNTRY *ctry );
 
-/* the program's own (its FAT code), which sys_get_bpb calls: DOS 7.1's
-   extended DPB as the BPB of a boot sector */
-void  bpb_from_dpb( const uint8_t *dpb, uint8_t *sector );
-
 #endif

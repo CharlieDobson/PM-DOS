@@ -19,14 +19,6 @@
 #include "setup.h"
 #include "text.h"
 
-typedef struct {
-    uint8_t  type;                      /* FDT_*                         */
-    uint16_t total;
-    uint8_t  spt, heads, cyls, spc;
-    uint16_t rootents;
-    uint8_t  spf, media;
-} FLGEO;
-
 static const FLGEO geos[] = {
     { FDT_1440, 2880, 18, 2, 80, 1, 224, 9, 0xF0 },
     { FDT_2880, 2880, 18, 2, 80, 1, 224, 9, 0xF0 },     /* as a 1.44MB */
@@ -94,16 +86,16 @@ int floppy_format( int drive, const char *label,
          RD16( sec + 0x16 ) == geo->spf && RD16( sec + 0x11 ) == geo->rootents ) {
         done = tracks;
     } else {
-        rc = plat_fd_begin( drive, geo->spt, geo->cyls, geo->heads, geo->total );
+        rc = plat_fd_begin( drive, geo );
         if ( rc ) {
             xfree( sec );
             xfree( zeros );
             return rc == 3 ? 2 : 1;
         }
         for ( track = 0; track < tracks; track++ ) {
-            rc = plat_fd_track( drive, track / geo->heads, track % geo->heads, geo->spt );
+            rc = plat_fd_track( drive, geo, track / geo->heads, track % geo->heads );
             if ( rc ) {
-                plat_fd_end( drive, geo->spt, geo->heads, geo->total );
+                plat_fd_end( drive, geo );
                 xfree( sec );
                 xfree( zeros );
                 return rc == 3 ? 2 : 1;
@@ -112,7 +104,7 @@ int floppy_format( int drive, const char *label,
                 progress( ++done, total );
             }
         }
-        plat_fd_end( drive, geo->spt, geo->heads, geo->total );
+        plat_fd_end( drive, geo );
     }
 
     /* the boot sector: PM-DOS's (the Uninstall disk puts another over it) */
@@ -306,7 +298,7 @@ static void floppy_failed( int missed, int bad )
 int floppy_install( void )
 {
     HELD *held;
-    int *which, nheld, next = 0, i, rc, formatted = 0, same, again, part;
+    int *which, nheld, nflop = 0, next = 0, i, rc, formatted = 0, same, again, part;
     int missed = 0, bad = 0;
     char path[20];
     INFFILE *file;
@@ -315,8 +307,15 @@ int floppy_install( void )
     label_page( tx_fl_label_1, tx_fl_label_name, NULL, tx_h_flconfirm,
                 tx_h_flconfirm_text );
     same = src_removable && src_drive == target;
-    held = (HELD *)xalloc( sizeof( HELD ) * MAX_FILES );
-    which = (int *)xalloc( sizeof( int ) * MAX_FILES );
+    /* one HELD (294 bytes) for each file the startup disk takes, the
+       most a round can read */
+    for ( i = 0; i < inf.nfiles; i++ ) {
+        if ( (inf.file[i].flags & FF_FLOPPY) && inf.file[i].where != WH_SETUP ) {
+            nflop++;
+        }
+    }
+    held = (HELD *)xalloc( sizeof( HELD ) * (uint32_t)(nflop ? nflop : 1) );
+    which = (int *)xalloc( sizeof( int ) * (uint32_t)(nflop ? nflop : 1) );
     gauge_start( copy_total( 1 ) * 2 );
     copy_page();
     if ( !same ) {

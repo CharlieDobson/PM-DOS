@@ -165,20 +165,18 @@ void mp3_synth( MP3SYN *syn, const int32_t *sb, int nsb, int16_t *out, int strid
     const int32_t *hv, *win;
     int16_t *lo, *hi;
     int32_t val;
-    int half, pos, j;
+    int half, pos, j, step;
 
     if ( nsb == 32 ) {
         dct32( sb, mat );
-        win = mp3_win32;
     } else if ( nsb == 16 ) {
         dct16( sb, mat );
-        win = mp3_win16;
     } else {
         nsb = 8;
         dct8( sb, mat );
-        win = mp3_win8;
     }
     half = nsb >> 1;
+    step = 24 * ( 32 / nsb );           /* every pair row, every second, every fourth */
 
     /* the new vector into both histories, twice */
     pos = (syn->pos - 1) & 15;
@@ -198,6 +196,7 @@ void mp3_synth( MP3SYN *syn, const int32_t *sb, int nsb, int16_t *out, int strid
     /* the window: output 0, the pairs j and N - j, then output N/2, whose
        F values are 0 at every even age */
     hv = syn->hist + syn->phase * HIST_SIZE + pos;
+    win = mp3_win32;
     if ( taps > 14 ) {
         val = mp3_dot16( hv, win );
     } else if ( taps > 12 ) {
@@ -206,7 +205,7 @@ void mp3_synth( MP3SYN *syn, const int32_t *sb, int nsb, int16_t *out, int strid
         val = mp3_dot12( hv, win );
     }
     out[0] = CLIP16( val );
-    win += 16;
+    win += 16 + step - 24;              /* pair row 32 / nsb */
     lo = out + stride;
     hi = out + (nsb - 1) * stride;
     for ( j = 1; j < half; j++ ) {
@@ -222,11 +221,12 @@ void mp3_synth( MP3SYN *syn, const int32_t *sb, int nsb, int16_t *out, int strid
         *lo = CLIP16( val );
         val = (pair[1] + 2048) >> 12;
         *hi = CLIP16( val );
-        win += 24;
+        win += step;
         lo += stride;
         hi -= stride;
     }
     hv += HIST_ROW;
+    win = mp3_win32 + 16 + 15 * 24;     /* the middle output's taps */
     if ( taps > 14 ) {
         val = mp3_odd8( hv, win );
     } else if ( taps > 12 ) {

@@ -1,7 +1,8 @@
 /*
  * RTSTR.C - the string calls the bigger programs add to RTMEM.C's
  * (RT.H): lower case, a compare with a length, a path cut to its end,
- * digits read, and a word looked for in a block of memory.
+ * digits read, a word looked for in a block of memory, and the
+ * directories of PATH one by one.
  */
 #include "rt.h"
 
@@ -113,4 +114,27 @@ int mem_find( const uint8_t *hay, unsigned int len, const char *needle )
         }
     }
     return -1;
+}
+
+int path_next( const char **list, const char *name, char *out, unsigned int max )
+{
+    const char *dir = *list;
+    unsigned int len, end;
+
+    while ( dir && *dir ) {
+        for ( len = 0; dir[len] && dir[len] != ';'; len++ ) {
+        }
+        *list = dir[len] ? dir + len + 1 : dir + len;
+        if ( len && len + str_len( name ) + 2 <= max ) {   /* a "\", the name, the NUL */
+            mem_cpy( out, dir, len );
+            end = len;
+            if ( out[end - 1] != '\\' && out[end - 1] != ':' ) {
+                out[end++] = '\\';
+            }
+            str_cpy( out + end, name );
+            return 1;
+        }
+        dir = *list;
+    }
+    return 0;
 }

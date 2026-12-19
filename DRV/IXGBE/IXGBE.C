@@ -589,43 +589,23 @@ static void wait_ms( unsigned int ms )
 /* for a park or the WfW bridge                                       */
 /* ---------------------------------------------------------------- */
 
-static char say_buf[112];
-static int  say_len;
-
-static void say_text( const char *text )
-{
-    while ( *text && say_len < (int)sizeof( say_buf ) - 3 ) say_buf[say_len++] = *text++;
-}
+#define SAY_SIZE 112           /* a line: 109 characters at the most */
 
 static void say_begin( void )
 {
-    say_len = 0;
-    say_text( net_name );
-    say_text( ": " );
-}
-
-static void say_hex( uint32_t value, int digits )
-{
-    static const char hexdig[] = "0123456789ABCDEF";
-    int shift;
-
-    for ( shift = ( digits - 1 ) * 4; shift >= 0; shift -= 4 ) {
-        if ( say_len < (int)sizeof( say_buf ) - 3 ) say_buf[say_len++] = hexdig[( value >> shift ) & 15];
-    }
+    net_say_begin( SAY_SIZE, net_name );
+    net_say_text( ": " );
 }
 
 static void say_end( void )
 {
-    say_buf[say_len++] = '\r';
-    say_buf[say_len++] = '\n';
-    say_buf[say_len] = 0;
-    if ( net_line ) net_print( say_buf );
+    if ( net_line ) net_say_end();
 }
 
 static void say( const char *text )
 {
     say_begin();
-    say_text( text );
+    net_say_text( text );
     say_end();
 }
 
@@ -1484,15 +1464,15 @@ static void link_report( void )
     }
     say_begin();
     if ( cage ) {
-        say_text( sfp_text );
-        say_text( ", " );
+        net_say_text( sfp_text );
+        net_say_text( ", " );
     }
     if ( links & IXGBE_LINKS_UP ) {
-        say_text( speed_text( links ) );
+        net_say_text( speed_text( links ) );
     } else {
-        say_text( "no link (LINKS " );
-        say_hex( links, 8 );
-        say_text( ")" );
+        net_say_text( "no link (LINKS " );
+        net_say_hex( links, 8 );
+        net_say_text( ")" );
     }
     say_end();
 }
@@ -1732,8 +1712,6 @@ static const IX_KIND *kind_of( uint16_t device )
     return 0;
 }
 
-static uint32_t align128( uint32_t p ) { return ( p + 127 ) & ~127L; }
-
 /* ---------------------------------------------------------------- */
 /* the five a card provides                                          */
 /* ---------------------------------------------------------------- */
@@ -1791,9 +1769,7 @@ int card_find( void )
     ral = rd( IXGBE_RAL( 0 ) );
     rah = rd( IXGBE_RAH( 0 ) );
     if ( !( rah & IXGBE_RAH_AV ) ) { say( "no station address was loaded (RAH0)" ); return 1; }
-    net_mac[0] = (uint8_t)ral;           net_mac[1] = (uint8_t)( ral >> 8 );
-    net_mac[2] = (uint8_t)( ral >> 16 ); net_mac[3] = (uint8_t)( ral >> 24 );
-    net_mac[4] = (uint8_t)rah;           net_mac[5] = (uint8_t)( rah >> 8 );
+    net_mac_le( ral, rah );
     if ( !net_mac_ok( net_mac ) ) { say( "the station address is not usable" ); return 1; }
 
     if ( rxd == 0 ) {
@@ -1802,7 +1778,7 @@ int card_find( void )
            the rings on 128 too */
         pool = net_alloc( RXN * 16 + TXN * 16 + ( RXN + TXN ) * BUFSZ + 128 );
         if ( pool == 0 ) { say( "no memory for the rings" ); return 1; }
-        at = align128( (uint32_t)pool );
+        at = NET_ALIGN( (uint32_t)pool, 128 );
         rxd = (volatile uint32_t *)at;   at += RXN * 16;
         txd = (volatile uint32_t *)at;   at += TXN * 16;
         for ( i = 0; i < RXN; i++ ) { rxbuf[i] = (uint8_t *)at; at += BUFSZ; }
@@ -1987,13 +1963,12 @@ int card_send( const uint8_t *frame, unsigned int len )
 {
     int entry = tx_cur, i;
     volatile uint32_t *desc = txd + entry * 4;
-    unsigned int size = len < 60 ? 60 : len;
+    unsigned int size;
 
     if ( len > NIC_MAXFRAME ) return 0;
     for ( i = 0; i < 200 && !( desc[3] & IXGBE_TXD_STAT_DD ); i++ ) net_delay_us( 50 );
     if ( !( desc[3] & IXGBE_TXD_STAT_DD ) ) { net_stats.txerrors++; return 0; }
-    net_memcpy( txbuf[entry], frame, len );
-    if ( len < 60 ) net_memzero( txbuf[entry] + len, 60 - len );
+    size = net_tx_fill( txbuf[entry], frame, len );
     desc[0] = (uint32_t)txbuf[entry];
     desc[1] = 0;
     desc[2] = size | IXGBE_ADVTXD_DTYP_DATA | IXGBE_ADVTXD_DCMD_DEXT | IXGBE_ADVTXD_DCMD_IFCS |

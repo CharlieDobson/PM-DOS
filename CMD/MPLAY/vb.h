@@ -114,14 +114,7 @@ extern const uint8_t  vb_rev8[256];
 /* ------------------------------------------------------------------ */
 /* products the decoder needs besides FIX.H's                          */
 /* ------------------------------------------------------------------ */
-/* (a * b) >> 30, rounded */
-int32_t vb_mul30r( int32_t a, int32_t b );
-#pragma aux vb_mul30r = \
-    "imul edx" \
-    "add eax,20000000h" \
-    "adc edx,0" \
-    "shrd eax,edx,30" \
-    parm [eax] [edx] value [eax] modify exact [eax edx] nomemory;
+/* (a * b) >> 30 and >> 28, rounded, are FIX.H's fx_mul30r and fx_mul28r */
 
 /* (a * b) >> 14, rounded: the fast path's twiddle (b) times a sample */
 int32_t vb_mul14r( int32_t a, int32_t b );
@@ -132,20 +125,6 @@ int32_t vb_mul14r( int32_t a, int32_t b );
     "shrd eax,edx,14" \
     parm [eax] [edx] value [eax] modify exact [eax edx] nomemory;
 
-/* (a * b) >> 28, rounded */
-int32_t vb_mul28r( int32_t a, int32_t b );
-#pragma aux vb_mul28r = \
-    "imul edx" \
-    "add eax,8000000h" \
-    "adc edx,0" \
-    "shrd eax,edx,28" \
-    parm [eax] [edx] value [eax] modify exact [eax edx] nomemory;
-
-/* (a * b) >> 32, unsigned */
-uint32_t vb_umulhi( uint32_t a, uint32_t b );
-#pragma aux vb_umulhi = \
-    "mul edx" \
-    parm [eax] [edx] value [edx] modify exact [eax edx] nomemory;
 
 /* a * b as 64 bits: the low half returned, the high half in *hi */
 uint32_t vb_mul64( int32_t a, int32_t b, int32_t *hi );

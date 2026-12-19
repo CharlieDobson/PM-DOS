@@ -548,36 +548,27 @@ static unsigned int pick_fit( const U32LIST *seq, uint32_t room )
     return N_NONE;
 }
 
+static const U32LIST *size_seq;         /* what sort_by_size is sorting */
+
+/* seq's indexes "one" and "two": the smaller file first */
+static int size_cmp( unsigned int one, unsigned int two )
+{
+    uint32_t lhs = nodes[size_seq->items[one]].nclus, rhs = nodes[size_seq->items[two]].nclus;
+
+    return lhs < rhs ? -1 : lhs > rhs ? 1 : 0;
+}
+
 static void sort_by_size( const U32LIST *seq )
 {
-    unsigned int *spare, *swap, width, lo, mid, hi, left, right, out, index;
+    unsigned int index;
 
     by_count = seq->count;
     by_size = (unsigned int *)xalloc( (by_count ? by_count : 1) * sizeof( unsigned int ) );
-    spare = (unsigned int *)xalloc( (by_count ? by_count : 1) * sizeof( unsigned int ) );
     for ( index = 0; index < by_count; index++ ) {
         by_size[index] = index;
     }
-    for ( width = 1; width < by_count; width *= 2 ) {
-        for ( lo = 0; lo < by_count; lo += 2 * width ) {
-            mid = lo + width < by_count ? lo + width : by_count;
-            hi = lo + 2 * width < by_count ? lo + 2 * width : by_count;
-            left = lo;
-            right = mid;
-            for ( out = lo; out < hi; out++ ) {
-                if ( left < mid && (right >= hi || nodes[seq->items[by_size[left]]].nclus
-                                                   <= nodes[seq->items[by_size[right]]].nclus) ) {
-                    spare[out] = by_size[left++];
-                } else {
-                    spare[out] = by_size[right++];
-                }
-            }
-        }
-        swap = by_size;
-        by_size = spare;
-        spare = swap;
-    }
-    xfree( spare );
+    size_seq = seq;
+    sort_index( by_size, by_count, size_cmp );
 }
 
 static void plan_full( void )
@@ -739,10 +730,16 @@ static int unfragment_dir( unsigned int dirno )
     return rc != 0 ? rc : placed( node );
 }
 
-/* the fragmented files, largest first */
+/* nodes "one" and "two": the larger file first */
+static int larger_first( unsigned int one, unsigned int two )
+{
+    return nodes[one].nclus > nodes[two].nclus ? -1 : nodes[one].nclus < nodes[two].nclus ? 1 : 0;
+}
+
+/* the fragmented files, largest first; files of one size in node order */
 static void plan_unfrag( void )
 {
-    unsigned int node, index, hole, held;
+    unsigned int node;
 
     plan.count = rest.count = 0;
     boundary = 2;
@@ -752,13 +749,7 @@ static void plan_unfrag( void )
             list_add( &plan, node );
         }
     }
-    for ( index = 1; index < plan.count; index++ ) {
-        held = plan.items[index];
-        for ( hole = index; hole > 0 && nodes[plan.items[hole - 1]].nclus < nodes[held].nclus; hole-- ) {
-            plan.items[hole] = plan.items[hole - 1];
-        }
-        plan.items[hole] = held;
-    }
+    sort_index( plan.items, plan.count, larger_first );
 }
 
 /* ------------------------------------------------------------------ */

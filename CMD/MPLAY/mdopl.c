@@ -189,10 +189,7 @@ void opl_start( MDSTATE *md, int voice )
     const MDPATCH *patch = vc->patch;
     int chan, bank = opl_where( voice, &chan ), op, slot;
 
-    if ( vc->opl_b0 & 0x20 ) {
-        vc->opl_b0 &= (uint8_t)~0x20;
-        opl_reg( md, bank, 0xB0 + chan, vc->opl_b0 );
-    }
+    opl_stop( md, voice );              /* a note still keyed on is keyed off first */
     if ( vc->loaded != patch ) {
         for ( op = 0; op < 2; op++ ) {
             slot = opl_slot[chan] + op * 3;

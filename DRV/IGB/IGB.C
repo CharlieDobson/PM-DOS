@@ -206,19 +206,8 @@ static uint8_t *rxbuf[RXN];
 static uint8_t *txbuf[TXN];
 static int      rx_cur, tx_cur;
 
-static uint32_t align128( uint32_t p ) { return ( p + 127 ) & ~127L; }
 static uint32_t reg_rd( uint32_t off ) { return MMIO32( membase, off ); }
 static void reg_wr( uint32_t off, uint32_t value ) { MMIO32( membase, off ) = value; }
-
-static void name_add( const char *text )
-{
-    char *to = net_name;
-    int  left = (int)sizeof( net_name ) - 1;
-
-    while ( *to && left ) { to++; left--; }
-    while ( *text && left ) { *to++ = *text++; left--; }
-    *to = 0;
-}
 
 /* a queue switched on or off, and read back: the chip takes a moment
    to start fetching, and a queue used before then loses frames */
@@ -333,18 +322,13 @@ static void phy_renegotiate( void )
 
 int card_find( void )
 {
-    PCI_ID one[2];
     int isio, i;
     uint32_t at, bar, ral, rah;
     unsigned int need;
     uint8_t *pool;
 
-    one[1].vendor = 0;
-    one[1].device = 0;
     for ( chip = chips; chip->device; chip++ ) {
-        one[0].vendor = 0x8086;
-        one[0].device = chip->device;
-        if ( net_pci_find( one, 0 ) ) break;
+        if ( net_pci_find_one( 0x8086, chip->device ) ) break;
     }
     if ( chip->device == 0 ) { net_strcpy( net_name, "Intel I210/I350/I225" ); return 1; }
     grp = &groups[chip->group];
@@ -377,16 +361,14 @@ int card_find( void )
     ral = reg_rd( REG_RAL );
     rah = reg_rd( REG_RAH );
     if ( !( rah & RAH_AV ) ) { net_print( "Intel: no station address loaded\r\n" ); return 1; }
-    net_mac[0] = (uint8_t)ral;        net_mac[1] = (uint8_t)( ral >> 8 );
-    net_mac[2] = (uint8_t)( ral >> 16 ); net_mac[3] = (uint8_t)( ral >> 24 );
-    net_mac[4] = (uint8_t)rah;        net_mac[5] = (uint8_t)( rah >> 8 );
+    net_mac_le( ral, rah );
     if ( !net_mac_ok( net_mac ) ) { net_print( "Intel: the station address is not usable\r\n" ); return 1; }
 
     if ( rxd == 0 ) {
         need = ( RXN + TXN ) * sizeof( DESC ) + 128 + ( RXN + TXN ) * BUFSZ;
         pool = net_alloc( need );
         if ( pool == 0 ) return 1;
-        at = align128( (uint32_t)pool );
+        at = NET_ALIGN( (uint32_t)pool, 128 );
         rxd = (volatile DESC *)at;  at += RXN * sizeof( DESC );
         txd = (volatile DESC *)at;  at += TXN * sizeof( DESC );
         for ( i = 0; i < RXN; i++ ) { rxbuf[i] = (uint8_t *)at; at += BUFSZ; }
@@ -464,13 +446,13 @@ int card_setup( void )
     status = reg_rd( REG_STATUS );
     if ( net_line ) {                           /* after a park the name stands */
         net_strcpy( net_name, chip->name );
-        if ( !( status & STATUS_LU ) ) name_add( ", no link" );
+        if ( !( status & STATUS_LU ) ) net_name_add( ", no link" );
         else {
-            if ( chip->group == GROUP_IGC && ( status & STATUS_SPEED_2500 ) ) name_add( ", 2500" );
-            else if ( status & STATUS_SPEED_1000 ) name_add( ", 1000" );
-            else if ( status & STATUS_SPEED_100 ) name_add( ", 100" );
-            else name_add( ", 10" );
-            name_add( status & STATUS_FD ? " full" : " half" );
+            if ( chip->group == GROUP_IGC && ( status & STATUS_SPEED_2500 ) ) net_name_add( ", 2500" );
+            else if ( status & STATUS_SPEED_1000 ) net_name_add( ", 1000" );
+            else if ( status & STATUS_SPEED_100 ) net_name_add( ", 100" );
+            else net_name_add( ", 10" );
+            net_name_add( status & STATUS_FD ? " full" : " half" );
         }
     }
 

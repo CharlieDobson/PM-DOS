@@ -67,8 +67,6 @@ static const PCI_ID pcnet_ids[] = {
     { 0, 0 }
 };
 
-static uint32_t align16( uint32_t p ) { return ( p + 15 ) & ~15L; }
-
 static void     csr_write( int reg, uint16_t value ) { outw( net_port + R_RAP, (uint16_t)reg ); outw( net_port + R_RDP, value ); }
 static uint16_t csr_read( int reg )             { outw( net_port + R_RAP, (uint16_t)reg ); return inw( net_port + R_RDP ); }
 static void     bcr_write( int reg, uint16_t value ) { outw( net_port + R_RAP, (uint16_t)reg ); outw( net_port + R_BDP, value ); }
@@ -101,7 +99,7 @@ int card_find( void )
         uint8_t *pool = net_alloc( need );
         uint32_t at;
         if ( pool == 0 ) return 1;
-        at = align16( (uint32_t)pool );
+        at = NET_ALIGN( (uint32_t)pool, 16 );
         iblock = (uint8_t *)at;                  at += 32;
         rxr = (volatile uint32_t *)at;           at += RXN * 16;
         txr = (volatile uint32_t *)at;           at += TXN * 16;
@@ -172,7 +170,6 @@ void card_stop( void )
 
 int card_send( const uint8_t *frame, unsigned int len )
 {
-    static uint8_t pad[64];
     int entry = tx_cur;
     volatile uint32_t *d = txr + entry * 4;
     NET_WAIT wait;
@@ -182,14 +179,7 @@ int card_send( const uint8_t *frame, unsigned int len )
         while ( ( d[1] & OWN ) && !net_wait_over( &wait ) ) ;
         if ( d[1] & OWN ) { net_stats.txerrors++; return 0; }
     }
-    if ( len < 60 ) {
-        net_memzero( pad, sizeof( pad ) );
-        net_memcpy( pad, frame, len );
-        net_memcpy( txbuf[entry], pad, 60 );
-        len = 60;
-    } else {
-        net_memcpy( txbuf[entry], frame, len );
-    }
+    len = net_tx_fill( txbuf[entry], frame, len );
     d[0] = (uint32_t)txbuf[entry];
     d[2] = 0;
     d[1] = OWN | TD_STP | TD_ENP | ( (uint32_t)(uint16_t)( -(long)len ) );

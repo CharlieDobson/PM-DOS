@@ -163,11 +163,19 @@ int   plat_vol_remount( int drive );    /* what is on it was rewritten   */
 
 /* diskettes: a track at a time (FLOPPY.C) */
 int   plat_fd_type( int drive );        /* FDT_ as CMOS calls it, 0 none */
+/* a diskette format: FLOPPY.C's table has one for each kind of drive */
+typedef struct {
+    uint8_t  type;                      /* FDT_*                         */
+    uint16_t total;
+    uint8_t  spt, heads, cyls, spc;
+    uint16_t rootents;
+    uint8_t  spf, media;
+} FLGEO;
 /* begin, a track, end: 0 = done, 3 = write-protected, else failed.  The
    end tells the system what the disk now is (and must follow a begin) */
-int   plat_fd_begin( int drive, int spt, int cyls, int heads, uint16_t total );
-int   plat_fd_track( int drive, int cyl, int head, int spt );
-void  plat_fd_end( int drive, int spt, int heads, uint16_t total );
+int   plat_fd_begin( int drive, const FLGEO *geo );
+int   plat_fd_track( int drive, const FLGEO *geo, int cyl, int head );
+void  plat_fd_end( int drive, const FLGEO *geo );
 #define FDT_NONE        0
 #define FDT_360         1
 #define FDT_1200        2

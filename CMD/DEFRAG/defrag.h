@@ -28,29 +28,7 @@
 #include "rt64.h"
 #include "rttext.h"
 #include "sys.h"
-
-/* ------------------------------------------------------------------ */
-/* directory entries                                                   */
-/* ------------------------------------------------------------------ */
-#define DE_NAME      0
-#define DE_ATTR     11
-#define DE_CLUSHI   20
-#define DE_TIME     22
-#define DE_DATE     24
-#define DE_CLUSLO   26
-#define DE_SIZE     28
-#define DE_LEN      32
-
-#define A_RDONLY  0x01
-#define A_HIDDEN  0x02
-#define A_SYSTEM  0x04
-#define A_VOLID   0x08
-#define A_DIR     0x10
-#define A_ARCH    0x20
-#define A_LFN     0x0F          /* RDONLY|HIDDEN|SYSTEM|VOLID */
-#define IS_LFN( ent ) (((ent)[DE_ATTR] & 0x3F) == A_LFN)
-
-#define DEL_MARK  0xE5
+#include "fatent.h"
 
 /* ------------------------------------------------------------------ */
 /* what was asked for                                                  */
@@ -110,7 +88,6 @@ extern VOLUME vol;
 
 int      vol_open( int drive );         /* 0 = a FAT volume is there */
 void     vol_close( void );
-void     bpb_from_dpb( const uint8_t *dpb, uint8_t *sector );   /* for SYS_D32.C */
 uint32_t clus_lba( uint32_t clus );
 int      read_secs( uint32_t lba, uint32_t count, void *buf );  /* 0 = read */
 int      write_secs( uint32_t lba, uint32_t count, const void *buf, int kind );
@@ -125,17 +102,26 @@ uint32_t fat_differing( void );         /* sectors in which a copy disagrees
                                            with the one in memory */
 void     fsinfo_update( uint32_t free_clusters, uint32_t next_free );
 
-/* A directory read whole into memory.  A FAT12/16 root has fixed_root
-   set; everything else is a list of clusters. */
+/* A directory in memory.  A FAT12/16 root has fixed_root set and is
+   held whole; everything else is a list of clusters, and is held as far
+   as its end mark - whole sectors, the one with the end mark the last -
+   except while it is being written whole (dir_load_rest). */
 typedef struct {
     int          fixed_root;
     U32LIST      clus;
     unsigned int nent;          /* 32-byte entries in data */
+    unsigned int cap;           /* ...in all of its sectors */
     uint8_t     *data;
 } DIRBUF;
 
 int      dir_load_root( DIRBUF *dir );
 int      dir_load_list( DIRBUF *dir, const U32LIST *clus );
+uint32_t dir_load_rest( DIRBUF *dir );  /* the sectors past the end mark too:
+                                           0, or the cluster that would not read */
+void     dir_drop_rest( DIRBUF *dir );  /* ...and let go again */
+/* sectors "from" to the last, as the disk has them, into the same places
+   of "image": 0, or the cluster that would not read */
+uint32_t dir_read_rest( const DIRBUF *dir, unsigned int from, uint8_t *image );
 void     dir_free( DIRBUF *dir );
 int      dir_write_entry( DIRBUF *dir, unsigned int idx );  /* the sector it is in */
 int      dir_write_all( DIRBUF *dir );                      /* every sector, first to last */
@@ -255,11 +241,19 @@ enum {
 };
 
 /* DIRS.C: a directory put in order, in memory only */
+/* "items" sorted, equal ones kept in their order: "cmp( a, b ) <= 0"
+   lets "a" go first */
+void  sort_index( unsigned int *items, unsigned int count, int (*cmp)( unsigned int, unsigned int ) );
 int   dir_arrange( unsigned int dirno, int sort );  /* 1 = it has to be written now */
 void  dir_children( unsigned int dirno, int sort, U32LIST *out ); /* in that order */
 int   dir_unsort( unsigned int dirno ); /* the sort given up: squeezed only;
                                            1 = that still has to be written */
 void  dir_forget( void );
+uint32_t dir_whole( unsigned int dirno );   /* all its sectors in memory, for a
+                                               write of all of them: 0, or the
+                                               cluster that would not read */
+void  dir_live( unsigned int dirno );       /* written: as far as its end mark again */
+uint32_t dir_old_whole( void );             /* the same for what arranged.old holds */
 
 /* what dir_arrange last changed, for whoever has to write it */
 typedef struct {
@@ -267,6 +261,7 @@ typedef struct {
     int          sorted;        /* not only squeezed: entries went both ways */
     unsigned int old_end, new_end; /* entries in use, before and after */
     uint8_t     *old;           /* the directory as it was */
+    unsigned int old_nent;      /* ...its 32-byte entries */
     unsigned int *from;         /* each entry of the new order: where it was */
 } ARRANGED;
 extern ARRANGED arranged;

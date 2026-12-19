@@ -45,18 +45,18 @@ void vb_sincos( uint32_t phase, int32_t *cosv, int32_t *sinv )
     int32_t cos_b = vb_cos_fine[fine], sin_b = vb_sin_fine[fine];
     int32_t cos_x, sin_x, delta, half;
 
-    cos_x = vb_mul30r( cos_a, cos_b ) - vb_mul30r( sin_a, sin_b );
-    sin_x = vb_mul30r( sin_a, cos_b ) + vb_mul30r( cos_a, sin_b );
+    cos_x = fx_mul30r( cos_a, cos_b ) - fx_mul30r( sin_a, sin_b );
+    sin_x = fx_mul30r( sin_a, cos_b ) + fx_mul30r( cos_a, sin_b );
     if ( rest == 0 ) {
         *cosv = cos_x;
         *sinv = sin_x;
         return;
     }
     /* the remainder is under 1/65536 turn: two terms of its series do */
-    delta = vb_mul30r( (int32_t)rest, 1686629713L );    /* rest * 2 pi / 2^32, Q30 */
-    half = vb_mul30r( delta, delta ) >> 1;
-    *cosv = cos_x - vb_mul30r( sin_x, delta ) - vb_mul30r( cos_x, half );
-    *sinv = sin_x + vb_mul30r( cos_x, delta ) - vb_mul30r( sin_x, half );
+    delta = fx_mul30r( (int32_t)rest, 1686629713L );    /* rest * 2 pi / 2^32, Q30 */
+    half = fx_mul30r( delta, delta ) >> 1;
+    *cosv = cos_x - fx_mul30r( sin_x, delta ) - fx_mul30r( cos_x, half );
+    *sinv = sin_x + fx_mul30r( cos_x, delta ) - fx_mul30r( sin_x, half );
 }
 
 static int16_t to_q14( int32_t q30 )
@@ -111,7 +111,7 @@ int vb_mdct_init( VBMDCT *md, int log2n )
     /* sin( pi/2 * sin^2( (j + 1/2) / half * pi/2 ) ) */
     for ( m = 0; m < half; m++ ) {
         vb_sincos( (2 * m + 1) << (30 - log2n), &cos_v, &sin_v );
-        sq = vb_mul30r( sin_v, sin_v );
+        sq = fx_mul30r( sin_v, sin_v );
         vb_sincos( (uint32_t)sq, &cos_v, &sin_v );
         win = sin_v >= 0x40000000L ? 0x7FFFFFFFL : sin_v * 2;
         md->win[m] = win;
@@ -188,8 +188,8 @@ static void pre_eq( const VBMDCT *md, const int32_t *spec, int32_t *work )
     for ( m = 0; m < count; m++ ) {
         a = spec[0];
         b = top[0];
-        work[0] = vb_mul28r( eq[0], a ) + vb_mul28r( eq[1], b );
-        work[1] = vb_mul28r( eq[2], a ) - vb_mul28r( eq[3], b );
+        work[0] = fx_mul28r( eq[0], a ) + fx_mul28r( eq[1], b );
+        work[1] = fx_mul28r( eq[2], a ) - fx_mul28r( eq[3], b );
         spec += 2;
         top -= 2;
         eq += 4;
@@ -201,7 +201,7 @@ static void pre_eq( const VBMDCT *md, const int32_t *spec, int32_t *work )
    usually has fewer significant bits than the twiddle) */
 #define TW_TYPE         int32_t
 #define TW_FIELD        tw
-#define TW_MUL( tw, x ) vb_mul30r( (tw), (x) )
+#define TW_MUL( tw, x ) fx_mul30r( (tw), (x) )
 #define PRE_NAME        pre_full
 #define FFT_NAME        fft_full
 #define POST_NAME       post_full

@@ -987,10 +987,7 @@ static int flac_seek( void *state, uint32_t ms, uint32_t *at_ms )
     if ( !fl->seekable ) {
         return DE_FORMAT;
     }
-    if ( ms > 0xFFFFFFFFUL / fl->rate * 1000UL ) {
-        ms = 0xFFFFFFFFUL / fl->rate * 1000UL;
-    }
-    target = fx_umuldiv( ms, fl->rate, 1000 );
+    target = dec_ms_frames( ms, fl->rate );
     if ( fl->total && target >= fl->total ) {
         target = fl->total - 1;
     }
@@ -1070,18 +1067,6 @@ static int flac_detect( SRC *src, const uint8_t *head, unsigned int len, const c
     return mem_cmp( mark, "fLaC", 4 ) == 0 ? 100 : 0;
 }
 
-/* "NAME=" at the start of a comment, in either case: -> where the value
-   starts, or 0 */
-static unsigned int tag_value( const uint8_t *field, unsigned int len, const char *name )
-{
-    unsigned int size = str_len( name );
-
-    if ( len > size && field[size] == '=' && str_nicmp( (const char *)field, name, size ) == 0 ) {
-        return size + 1;
-    }
-    return 0;
-}
-
 /* The VORBIS_COMMENT block of "len" bytes at the file's position.  Its
    numbers are little-endian, unlike everything else in the file.  A long
    value (cover art has been put in one) is read only as far as can show. */
@@ -1091,7 +1076,7 @@ static void read_comments( SRC *src, uint32_t len, DECINFO *info )
     uint32_t end = src_tell( src ) + len, size;
     unsigned int take;
     uint32_t count;
-    unsigned int i, val;
+    unsigned int i;
 
     if ( len < 8 || src_read( src, word, 4 ) != 4 ) {
         return;
@@ -1114,13 +1099,7 @@ static void read_comments( SRC *src, uint32_t len, DECINFO *info )
         if ( src_read( src, field, take ) != take ) {
             return;
         }
-        if ( (val = tag_value( field, take, "TITLE" )) != 0 && info->title[0] == 0 ) {
-            tag_utf8( info->title, TAG_LEN, field + val, take - val );
-        } else if ( (val = tag_value( field, take, "ARTIST" )) != 0 && info->artist[0] == 0 ) {
-            tag_utf8( info->artist, TAG_LEN, field + val, take - val );
-        } else if ( (val = tag_value( field, take, "ALBUM" )) != 0 && info->album[0] == 0 ) {
-            tag_utf8( info->album, TAG_LEN, field + val, take - val );
-        }
+        tag_vorbis_field( info, field, take );
         if ( info->title[0] && info->artist[0] && info->album[0] ) {
             return;
         }
@@ -1341,10 +1320,7 @@ static int flac_open( SRC *src, const DECOPT *opt, DECINFO *info, void **state )
     fl->work = 0;
     go_to( fl, fl->first );
 
-    fl->down = opt->down > 2 ? 2 : opt->down;
-    while ( fl->down > 0 && (fl->rate >> fl->down) < 8000 ) {
-        fl->down--;                     /* not below 8 kHz */
-    }
+    fl->down = dec_down( opt->down, fl->rate );
     fl->out_ch = fl->channels == 1 || opt->mono ? 1 : 2;
     fl->cut = fl->bps > 16 ? fl->bps - 16 : 0;
     fl->raise = fl->bps < 16 ? 16 - fl->bps : 0;
@@ -1357,13 +1333,7 @@ static int flac_open( SRC *src, const DECOPT *opt, DECINFO *info, void **state )
     info->flags = DIF_VBR | (fl->seekable ? DIF_SEEK : 0);
     info->length_ms = fl->total ? fx_umuldiv( fl->total, 1000, fl->rate ) : 0;
     audio = src->size - fl->first;
-    if ( info->length_ms == 0 ) {
-        info->kbps = 0;
-    } else if ( audio < 0x20000000UL ) {
-        info->kbps = fx_umuldiv( audio, 8, info->length_ms );
-    } else {
-        info->kbps = audio / info->length_ms * 8;
-    }
+    info->kbps = dec_kbps( audio, info->length_ms );
     if ( fl->channels <= 2 ) {
         sfmt( info->format, sizeof( info->format ), "FLAC, %u-bit %s", fl->bps,
               fl->channels == 1 ? "mono" : "stereo" );

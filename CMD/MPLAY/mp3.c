@@ -1019,17 +1019,6 @@ static void mp3_close( void *state )
     xfree( st );
 }
 
-/* a * b / c for numbers that come from the file: the processor's divide
-   faults when the answer does not fit, so a result that would not is
-   held at the largest there is, and so is a divide by 0 */
-static uint32_t muldiv_sat( uint32_t a, uint32_t b, uint32_t c )
-{
-    if ( c == 0 || (b != 0 && a / c >= 0xFFFFFFFFUL / b) ) {
-        return 0xFFFFFFFFUL;
-    }
-    return fx_umuldiv( a, b, c );
-}
-
 /* base + off, or "limit" when that is past it (or would wrap) */
 static uint32_t pos_add( uint32_t base, uint32_t off, uint32_t limit )
 {
@@ -1113,10 +1102,7 @@ static int mp3_open( SRC *src, const DECOPT *opt, DECINFO *info, void **state )
     /* what to make */
     spf = hdr.samples;
     rate = hdr.rate;
-    down = opt->down > 2 ? 2 : opt->down;
-    while ( down > 0 && (rate >> down) < 8000 ) {
-        down--;
-    }
+    down = dec_down( opt->down, rate );
     st->dec.nsb = (uint8_t)(MP3_SB >> down);
     st->dec.out_ch = (uint8_t)(hdr.channels == 1 || opt->mono ? 1 : 2);
     st->dec.fast = opt->fast;
@@ -1162,7 +1148,7 @@ static int mp3_open( SRC *src, const DECOPT *opt, DECINFO *info, void **state )
             }
         }
     } else {
-        st->length_ms = muldiv_sat( bytes, 8, st->kbps );
+        st->length_ms = dec_muldiv_sat( bytes, 8, st->kbps );
     }
 
     info->file_rate = rate;
@@ -1239,7 +1225,7 @@ static int mp3_seek( void *state, uint32_t ms, uint32_t *at_ms )
                            st->audio_end );
         }
     } else {
-        pos = pos_add( st->first, muldiv_sat( ms, st->kbps, 8 ), st->audio_end );
+        pos = pos_add( st->first, dec_muldiv_sat( ms, st->kbps, 8 ), st->audio_end );
     }
     if ( pos < st->first || pos > st->audio_end ) {
         pos = st->audio_end;
@@ -1263,7 +1249,7 @@ static int mp3_seek( void *state, uint32_t ms, uint32_t *at_ms )
     if ( st->has_toc || st->vbri != NULL ) {
         *at_ms = ms;
     } else {
-        *at_ms = muldiv_sat( pos - st->first, 8, st->kbps );
+        *at_ms = dec_muldiv_sat( pos - st->first, 8, st->kbps );
         if ( *at_ms > st->length_ms ) {
             *at_ms = st->length_ms;
         }

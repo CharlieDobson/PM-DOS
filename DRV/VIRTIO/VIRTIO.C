@@ -146,8 +146,6 @@ static const PCI_ID vio_ids[] = {
     { 0, 0 }
 };
 
-static uint32_t align4k( uint32_t p ) { return ( p + 4095 ) & ~4095L; }
-
 /* ---------------------------------------------------------------- */
 /* the registers, either way                                         */
 /* ---------------------------------------------------------------- */
@@ -286,7 +284,7 @@ static int caps_find( void )
    ring, then the used ring from the next page */
 static unsigned int vq_bytes( unsigned int size )
 {
-    return align4k( size * 16 + 6 + size * 2 ) + align4k( 6 + size * 8 );
+    return NET_ALIGN( size * 16 + 6 + size * 2, 4096 ) + NET_ALIGN( 6 + size * 8, 4096 );
 }
 
 static void vq_avail_put( VQUEUE *q, uint16_t head )
@@ -313,7 +311,7 @@ static int vq_setup( int index, uint8_t *block )
     net_memzero( block, vq_bytes( size ) );
     q->desc = (volatile VDESC *)block;
     q->avail = (volatile uint16_t *)( block + size * 16 );
-    q->used = (volatile uint16_t *)( block + align4k( size * 16 + 6 + size * 2 ) );
+    q->used = (volatile uint16_t *)( block + NET_ALIGN( size * 16 + 6 + size * 2, 4096 ) );
     q->used_seen = 0;
     q->avail_next = 0;
     q->avail[0] = AVAIL_NO_INTERRUPT;
@@ -391,7 +389,7 @@ int card_find( void )
             if ( need == 0 || need > QMAX ) { net_print( "virtio-net: a queue the driver cannot use\r\n" ); return 1; }
             pool = net_alloc( vq_bytes( need ) + 4096 );
             if ( pool == 0 ) return 1;
-            qmem[i] = (uint8_t *)align4k( (uint32_t)pool );
+            qmem[i] = (uint8_t *)NET_ALIGN( (uint32_t)pool, 4096 );
             qcap[i] = need;
         }
         pool = net_alloc( ( RXN + TXN ) * HDRSLOT + ( RXN + TXN ) * BUFSZ + 16 );
@@ -496,13 +494,7 @@ int card_send( const uint8_t *frame, unsigned int len )
     if ( tx_free == 0 ) { net_stats.txerrors++; return 0; }
     for ( entry = 0; entry < TXN && tx_busy[entry]; entry++ ) ;
     if ( entry == TXN ) { net_stats.txerrors++; return 0; }
-    if ( len < 60 ) {
-        net_memzero( txbuf[entry], 60 );        /* the host does not pad */
-        net_memcpy( txbuf[entry], frame, len );
-        len = 60;
-    } else {
-        net_memcpy( txbuf[entry], frame, len );
-    }
+    len = net_tx_fill( txbuf[entry], frame, len );   /* the host does not pad */
     hdr = hdrs + ( RXN + entry ) * HDRSLOT;
     net_memzero( hdr, hdrlen );
     head = entry * 2;

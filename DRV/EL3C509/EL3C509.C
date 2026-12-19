@@ -42,7 +42,7 @@
  * the card some milliseconds after a reset.  A loop count is a time
  * only on the machine it was tried on, and a read of port 80h is an ISA
  * cycle only where the chipset passes it to the ISA bus, so the timer's
- * channel 0 is read instead (el_wait_us).
+ * channel 0 is read instead (net_delay_us, NETCORE.C).
  *
  * On the shared base (DRV\NETDRV.H, NETCORE.C).
  */
@@ -129,88 +129,15 @@ static uint16_t rep_id_base;        /* ...the base it was put at */
 static uint16_t rep_id_read;        /* ...and what that base read back */
 
 /* ---------------------------------------------------------------- */
-/* time                                                              */
-/* ---------------------------------------------------------------- */
-
-/* the timer's channel 0, latched: it counts down at 1,193,182 a second
-   whatever the processor and the bus are */
-static uint16_t pit_count( void )
-{
-    uint32_t flags = int_off();
-    uint16_t low, high;
-
-    outb( 0x43, 0x00 );                 /* latch channel 0 */
-    low = inb( 0x40 );
-    high = inb( 0x40 );
-    int_back( flags );
-    return (uint16_t)( ( high << 8 ) | low );
-}
-
-/* At least USEC microseconds.  In the square-wave mode the BIOS leaves
-   channel 0 in, the count goes down by two a step, so five counts in two
-   are taken as a microsecond - longer than that in the other mode, never
-   shorter.  A count that goes up has been reloaded, and only what was
-   left before the reload is counted.  The guard is for a timer that does
-   not move: reading it is four bus cycles, so the guard is never what
-   ends the wait on a machine whose timer runs. */
-static void el_wait_us( unsigned int usec )
-{
-    unsigned int want = usec * 5 / 2, got = 0, guard = usec * 8 + 64;
-    uint16_t last, now;
-
-    last = pit_count();
-    while ( got < want && guard ) {
-        now = pit_count();
-        got += ( now <= last ) ? (unsigned int)( last - now ) : (unsigned int)last;
-        last = now;
-        guard--;
-    }
-}
-
-/* ---------------------------------------------------------------- */
 /* the lines this driver says                                        */
 /* ---------------------------------------------------------------- */
 
-static char say_buf[96];
-static int  say_len;
-
-static void say_text( const char *text )
-{
-    while ( *text && say_len < (int)sizeof( say_buf ) - 3 ) say_buf[say_len++] = *text++;
-}
+#define SAY_SIZE 96            /* a line: 93 characters at the most */
 
 static void say_begin( const char *text )
 {
-    say_len = 0;
-    say_text( "3C509 " );
-    say_text( text );
-}
-
-static void say_hex( uint32_t val, int digits )
-{
-    static const char hexdig[] = "0123456789ABCDEF";
-    int shift;
-
-    for ( shift = ( digits - 1 ) * 4; shift >= 0; shift -= 4 ) {
-        if ( say_len < (int)sizeof( say_buf ) - 3 ) say_buf[say_len++] = hexdig[( val >> shift ) & 15];
-    }
-}
-
-static void say_dec( unsigned int val )
-{
-    char digits[12];
-    int  n = 0;
-
-    do { digits[n++] = (char)( '0' + val % 10 ); val /= 10; } while ( val && n < 11 );
-    while ( n && say_len < (int)sizeof( say_buf ) - 3 ) say_buf[say_len++] = digits[--n];
-}
-
-static void say_end( void )
-{
-    say_buf[say_len++] = '\r';
-    say_buf[say_len++] = '\n';
-    say_buf[say_len] = 0;
-    net_print( say_buf );
+    net_say_begin( SAY_SIZE, "3C509 " );
+    net_say_text( text );
 }
 
 /* ---------------------------------------------------------------- */
@@ -246,8 +173,8 @@ static uint16_t el_eeprom( int addr )
     int i;
 
     outw( net_port + W0_EECMD, (uint16_t)( 0x80 | ( addr & 0x3F ) ) );
-    el_wait_us( 200 );
-    for ( i = 0; i < 40 && ( inw( net_port + W0_EECMD ) & 0x8000 ); i++ ) el_wait_us( 50 );
+    net_delay_us( 200 );
+    for ( i = 0; i < 40 && ( inw( net_port + W0_EECMD ) & 0x8000 ); i++ ) net_delay_us( 50 );
     return inw( net_port + W0_EEDATA );
 }
 
@@ -316,7 +243,7 @@ static uint16_t id_eeprom( int addr )
     int i;
 
     outb( id_port, (uint8_t)( 0x80 | ( addr & 0x3F ) ) );
-    el_wait_us( 4000 );
+    net_delay_us( 4000 );
     for ( i = 0; i < 16; i++ ) {
         val = (uint16_t)( ( val << 1 ) | ( inb( id_port ) & 1 ) );
     }
@@ -421,7 +348,6 @@ static const uint8_t pnp_3com[][4] = {
     { 0x41, 0xD0, 0x80, 0xF8 }      /* PNP80F8  compatible     */
 };
 #define PNP_3COM_N ( (int)( sizeof( pnp_3com ) / sizeof( pnp_3com[0] ) ) )
-static const uint8_t pnp_irq_pref[] = { 10, 11, 5, 9, 3, 15, 12, 4, 0 };
 
 static int same4( const uint8_t *a, const uint8_t *b )
 {
@@ -446,35 +372,9 @@ static void say_eisa( const uint8_t *id )
     text[1] = (char)( '@' + ( ( ( id[0] & 3 ) << 3 ) | ( id[1] >> 5 ) ) );
     text[2] = (char)( '@' + ( id[1] & 31 ) );
     text[3] = 0;
-    say_text( text );
-    say_hex( id[2], 2 );
-    say_hex( id[3], 2 );
-}
-
-/* Decoding off, set the port and the line, decoding on - a device is
-   moved with its decoding off, as the specification says.  THIS IS DONE
-   EVEN FOR A CARD WHOSE REGISTERS ALREADY READ ON: the kernel re-isolates
-   the Plug and Play cards at boot, after which a 3C509B reads its old
-   base back but does not decode it again until its activate register is
-   written (Charlie's 486, 2026-10-22: FF-FF-FF-FF-FF-FF at 300h before,
-   the card's address after).  Writing it is what ISAPNP's /A does. */
-static int pnp_activate( unsigned int csn, uint16_t base, uint8_t line )
-{
-    REGS    r;
-    uint8_t pairs[12];
-
-    pairs[0] = 0x30;  pairs[1] = 0;
-    pairs[2] = 0x60;  pairs[3] = (uint8_t)( base >> 8 );
-    pairs[4] = 0x61;  pairs[5] = (uint8_t)base;
-    pairs[6] = 0x70;  pairs[7] = line;
-    pairs[8] = 0x71;  pairs[9] = 2;             /* edge, high */
-    pairs[10] = 0x30; pairs[11] = 1;
-    net_memzero( &r, sizeof( r ) );
-    r.eax = (uint32_t)BUS_PNPSET << 8;
-    r.edx = csn;                                /* DH = device 0 */
-    r.esi = (uint32_t)pairs;
-    r.ecx = 6;
-    return nds_bus( &r );
+    net_say_text( text );
+    net_say_hex( id[2], 2 );
+    net_say_hex( id[3], 2 );
 }
 
 static int find_pnp( void )
@@ -483,7 +383,7 @@ static int find_pnp( void )
     uint8_t *res, *regs, tag;
     unsigned int cards, csn, len, pos, size, kind;
     uint32_t io_min, io_max, io_align, irq_mask;
-    int      ours, devices, i, was_on;
+    int      ours, devices, was_on;
     uint8_t  line;
     uint16_t choice;
 
@@ -582,20 +482,11 @@ static int find_pnp( void )
             if ( io_align == 0 ) continue;
             choice = (uint16_t)io_min;
             if ( io_min <= 0x300 && 0x300 <= io_max && ( ( 0x300 - io_min ) % io_align ) == 0 ) choice = 0x300;
-            line = 0;
-            for ( i = 0; pnp_irq_pref[i]; i++ ) {
-                if ( !( irq_mask & ( 1L << pnp_irq_pref[i] ) ) ) continue;
-                net_memzero( &r, sizeof( r ) );
-                r.eax = (uint32_t)BUS_IRQSTAT << 8;
-                r.edx = pnp_irq_pref[i];
-                if ( nds_bus( &r ) && ( r.eax & ( IRQF_KERNEL | IRQF_HOOKED | IRQF_OPEN | IRQF_DEAD ) ) ) continue;
-                line = pnp_irq_pref[i];
-                break;
-            }
+            line = net_pnp_free_line( irq_mask );
         }
         if ( net_opt_irq != NIC_NOIRQ ) line = net_opt_irq;
 
-        if ( !pnp_activate( csn, choice, line ) ) continue;
+        if ( !net_pnp_activate( csn, choice, line ) ) continue;
         net_port = choice;
         el_read_mac();
         if ( !net_mac_ok( net_mac ) ) continue;
@@ -619,38 +510,38 @@ static void el_report( void )
 {
     say_begin( "Plug and Play: " );
     if ( rep_pnp_cards == 0 ) {
-        say_text( "no cards" );
+        net_say_text( "no cards" );
     } else if ( rep_pnp_3com == 0 ) {
-        say_dec( rep_pnp_cards );
-        say_text( rep_pnp_cards == 1 ? " card, " : " cards, " );
+        net_say_dec( rep_pnp_cards );
+        net_say_text( rep_pnp_cards == 1 ? " card, " : " cards, " );
         say_eisa( rep_pnp_id );
-        say_text( rep_pnp_cards == 1 ? ", not a 3C509B" : " and others, no 3C509B" );
+        net_say_text( rep_pnp_cards == 1 ? ", not a 3C509B" : " and others, no 3C509B" );
         /* the 3C515 answers to 3Com's name and is nothing like a 3C509
            to drive: Charlie's 5x86, 2026-11-01 */
         if ( rep_pnp_id[0] == 0x50 && rep_pnp_id[1] == 0x6D && rep_pnp_id[2] == 0x50 && rep_pnp_id[3] == 0x51 ) {
-            say_end();
+            net_say_end();
             say_begin( "TCM5051 is a 3C515: use EL3C515.SYS" );
         }
     } else {
-        say_text( "no station address read from the 3C509B" );
+        net_say_text( "no station address read from the 3C509B" );
     }
-    say_end();
+    net_say_end();
 
     say_begin( "ports 200h-3E0h: no card in window 0" );
-    say_end();
+    net_say_end();
 
     if ( rep_id_port ) {
         say_begin( "ID port " );
-        say_hex( rep_id_port, 3 );
-        say_text( "h: card put at " );
-        say_hex( rep_id_base, 3 );
-        say_text( "h, which read " );
-        say_hex( rep_id_read, 4 );
+        net_say_hex( rep_id_port, 3 );
+        net_say_text( "h: card put at " );
+        net_say_hex( rep_id_base, 3 );
+        net_say_text( "h, which read " );
+        net_say_hex( rep_id_read, 4 );
     } else {
         say_begin( "ID ports 110h-1E0h: no answer, 110h read " );
-        say_hex( rep_id_word, 4 );
+        net_say_hex( rep_id_word, 4 );
     }
-    say_end();
+    net_say_end();
 }
 
 int card_find( void )
@@ -699,7 +590,7 @@ int card_find( void )
 static void el_wake( void )
 {
     if ( el_how == HOW_PNP ) {
-        (void)pnp_activate( pnp_csn, net_port, pnp_line );
+        (void)net_pnp_activate( pnp_csn, net_port, pnp_line );
         return;
     }
     if ( inw( net_port + EL_STATUS ) != 0xFFFF ) return;
@@ -743,7 +634,7 @@ int card_setup( void )
        for that moment, from pinning the processor in between.  The reset
        also clears the status mask, which is set again below. */
     outw( net_port + EL_CMD, CMD_RESET );
-    el_wait_us( 5000 );
+    net_delay_us( 5000 );
     el_wake();
 
     /* the adapter enabled and told its line, as Linux's el3_up does for

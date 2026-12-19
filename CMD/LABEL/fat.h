@@ -40,7 +40,6 @@ extern VOLUME vol;
 #define CLUS_OK( clus ) ((clus) >= 2 && (clus) <= vol.maxclus)
 
 int      vol_open( int drive );                               /* 0, or a DE_* code */
-void     bpb_from_dpb( const uint8_t *dpb, uint8_t *sector ); /* for SYS_*.C */
 uint32_t clus_lba( uint32_t clus );
 
 /* sector transfers; an error is reported and ends the program */

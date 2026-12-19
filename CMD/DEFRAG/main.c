@@ -350,30 +350,14 @@ static int find_scandisk( char *path, unsigned int max )
 {
     static const char name[] = "SCANDISK.EXE";
     const char *list = sys_getenv( "PATH" );
-    char dir[PATH_MAX];
-    unsigned int len;
 
     if ( sys_exists( name ) ) {
         str_cpyn( path, name, max );
         return 1;
     }
-    while ( list && *list ) {
-        for ( len = 0; list[len] && list[len] != ';'; len++ ) {
-        }
-        if ( len && len < sizeof( dir ) - 16 ) {
-            mem_cpy( dir, list, len );
-            if ( dir[len - 1] != '\\' && dir[len - 1] != ':' ) {
-                dir[len++] = '\\';
-            }
-            str_cpy( dir + len, name );
-            if ( sys_exists( dir ) ) {
-                str_cpyn( path, dir, max );
-                return 1;
-            }
-        }
-        list += len;
-        if ( *list == ';' ) {
-            list++;
+    while ( path_next( &list, name, path, max ) ) {
+        if ( sys_exists( path ) ) {
+            return 1;
         }
     }
     sfmt( path, max, "%c:\\%s", 'A' + sys_boot_drive(), name );

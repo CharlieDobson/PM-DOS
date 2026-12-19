@@ -388,12 +388,18 @@ int move_dir( unsigned int dirno, uint32_t dst )
 {
     DIRINFO *di = &dirs[dirno];
     unsigned int node = di->node;
-    uint32_t     count = di->buf.clus.count, old_first = nodes[node].first, index;
+    uint32_t     count = di->buf.clus.count, old_first = nodes[node].first, index, bad;
     uint32_t *src;
     int rc;
 
     if ( count == 0 || node == N_ROOT || (nodes[node].flags & NF_FIXED) ) {
         return DFE_INTERNAL;
+    }
+    /* all of it goes, what lies past its end mark as it is */
+    bad = dir_whole( dirno );
+    if ( bad != 0 ) {
+        move_error_clus = bad;
+        return DFE_READ;
     }
     unplace( node );
     entry_set_first( di->buf.data, dst );
@@ -413,6 +419,9 @@ int move_dir( unsigned int dirno, uint32_t dst )
     rc = relink( node, 0, src, count, dst );
     xfree( src );
     fe_activity( ACT_IDLE, 0, 0 );
+    if ( rc == 0 ) {
+        dir_live( dirno );
+    }
     return rc;
 }
 
@@ -1193,13 +1202,20 @@ static int rewrite_steps( DIRBUF *dir )
 int dir_rewrite( unsigned int dirno )
 {
     DIRBUF *dir = &dirs[dirno].buf;
-    uint32_t first = dir->fixed_root ? 0 : dir->clus.count ? dir->clus.items[0] : 0;
+    uint32_t first = dir->fixed_root ? 0 : dir->clus.count ? dir->clus.items[0] : 0, bad;
     int rc = 0;
 
     fe_activity( ACT_SORT, first, dir->fixed_root ? 0 : dir->clus.count );
     if ( arranged.old != NULL && arranged.dirno == dirno && arranged.sorted ) {
         rc = rewrite_twice( dir, arranged.old, arranged.old_end, arranged.new_end );
         if ( rc == 0 ) {
+            /* the steps go over every sector of it as it was */
+            bad = dir_old_whole();
+            if ( bad != 0 ) {
+                fe_activity( ACT_IDLE, 0, 0 );
+                move_error_clus = bad;
+                return DFE_READ;
+            }
             rc = rewrite_steps( dir );
         }
         if ( rc == 0 ) {
@@ -1215,5 +1231,6 @@ int dir_rewrite( unsigned int dirno )
         move_error_clus = first;
         return DFE_WRITE;
     }
+    dir_live( dirno );
     return 0;
 }

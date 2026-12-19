@@ -1,12 +1,14 @@
 /*
- * LFN.C - VFAT long filename entries and name matching.
+ * FATENT.C - VFAT long filename entries and name matching (FATENT.H),
+ * for CHKDSK and SCANDISK.
  *
  * A long name is stored as a run of attribute-0Fh entries directly in
  * front of its short (8.3) entry, last part first.  The first entry of a
  * run carries 40h plus the entry count, the others count down to 1, and
  * every entry holds the checksum of the 8.3 name it belongs to.
  */
-#include "chkdsk.h"
+#include "rt.h"
+#include "fatent.h"
 
 /* byte offsets of the 13 UCS-2 characters inside an LFN entry */
 static const uint8_t lfn_off[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };

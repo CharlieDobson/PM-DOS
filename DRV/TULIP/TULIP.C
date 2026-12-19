@@ -97,7 +97,6 @@ static const PCI_ID tulip_ids[] = {
     { 0, 0 }
 };
 
-static uint32_t align16( uint32_t p ) { return ( p + 15 ) & ~15L; }
 static void eedelay( void ) { inl( net_port + CSR9 ); inl( net_port + CSR9 ); }
 
 /* a word of the 93C46 at a word address (six address bits) */
@@ -174,7 +173,7 @@ int card_find( void )
         need = RXN * 16 + TXN * 16 + ( RXN + TXN ) * BUFSZ + 192 + 16;
         pool = net_alloc( need );
         if ( pool == 0 ) return 1;
-        at = align16( (uint32_t)pool );
+        at = NET_ALIGN( (uint32_t)pool, 16 );
         rxr = (volatile uint32_t *)at;   at += RXN * 16;
         txr = (volatile uint32_t *)at;   at += TXN * 16;
         setupbuf = (uint8_t *)at;        at += 192;
@@ -265,7 +264,6 @@ void card_stop( void )
 
 int card_send( const uint8_t *frame, unsigned int len )
 {
-    static uint8_t pad[64];
     int entry = tx_cur;
     volatile uint32_t *d = txr + entry * 4;
     NET_WAIT wait;
@@ -275,14 +273,7 @@ int card_send( const uint8_t *frame, unsigned int len )
         while ( ( d[0] & D_OWN ) && !net_wait_over( &wait ) ) ;
         if ( d[0] & D_OWN ) { net_stats.txerrors++; return 0; }
     }
-    if ( len < 60 ) {
-        net_memzero( pad, sizeof( pad ) );
-        net_memcpy( pad, frame, len );
-        net_memcpy( txbuf[entry], pad, 60 );
-        len = 60;
-    } else {
-        net_memcpy( txbuf[entry], frame, len );
-    }
+    len = net_tx_fill( txbuf[entry], frame, len );
     d[2] = (uint32_t)txbuf[entry];
     d[1] = ( d[1] & D_TER ) | TD_FS | TD_LS | len;   /* one descriptor, whole frame */
     d[0] = D_OWN;

@@ -178,6 +178,31 @@ void tag_utf8( char *dst, unsigned int max, const uint8_t *src, unsigned int len
     finish( dst, out );
 }
 
+/* The value's offset in a Vorbis comment field ("NAME=value", the name
+   in any case) of LEN bytes when NAME is its name, else 0. */
+static unsigned int field_value( const uint8_t *field, unsigned int len, const char *name )
+{
+    unsigned int size = str_len( name );
+
+    if ( len > size && field[size] == '=' && str_nicmp( (const char *)field, name, size ) == 0 ) {
+        return size + 1;
+    }
+    return 0;
+}
+
+void tag_vorbis_field( DECINFO *info, const uint8_t *field, unsigned int len )
+{
+    unsigned int val;
+
+    if ( (val = field_value( field, len, "TITLE" )) != 0 && info->title[0] == 0 ) {
+        tag_utf8( info->title, TAG_LEN, field + val, len - val );
+    } else if ( (val = field_value( field, len, "ARTIST" )) != 0 && info->artist[0] == 0 ) {
+        tag_utf8( info->artist, TAG_LEN, field + val, len - val );
+    } else if ( (val = field_value( field, len, "ALBUM" )) != 0 && info->album[0] == 0 ) {
+        tag_utf8( info->album, TAG_LEN, field + val, len - val );
+    }
+}
+
 void tag_utf16( char *dst, unsigned int max, const uint8_t *src, unsigned int len, int big_endian )
 {
     unsigned int i, out = 0;

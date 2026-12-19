@@ -56,9 +56,13 @@ typedef struct {
 /* reading the line                                                    */
 /* ------------------------------------------------------------------ */
 
-static int is_cpword( const ITEM *it )
+/* the screen's lines: 25, 43 or 50, or 0 for any other word */
+static int rows_of( const char *text, unsigned int len )
 {
-    return is_word( it, "CP" ) || is_word( it, "CODE" ) || is_word( it, "CODEPAGE" );
+    if ( word_is( text, len, "25" ) ) return 25;
+    if ( word_is( text, len, "43" ) ) return 43;
+    if ( word_is( text, len, "50" ) ) return 50;
+    return 0;
 }
 
 /* a number keyword: 6.22 called a value that was not a number a format
@@ -80,7 +84,7 @@ static int key_num( const ITEM *it, unsigned int lo, unsigned int hi, int *out )
 int con_parse( SCAN *sc, REQ *rq )
 {
     ITEM it;
-    int seen = 0, bit, ratedelay = 0;
+    int seen = 0, bit, ratedelay = 0, rows;
 
     rq->form = F_CON;
     if ( !scan_next( sc, &it, 0 ) ) {
@@ -108,8 +112,7 @@ int con_parse( SCAN *sc, REQ *rq )
         if ( it.kind == IT_SWITCH ) {
             return err_switch( &it );
         }
-        if ( is_key( &it, "SEL=" ) || is_key( &it, "SELECT=" ) || is_key( &it, "PREP=" ) ||
-             is_key( &it, "PREPARE=" ) || is_word( &it, "REF" ) || is_word( &it, "REFRESH" ) ) {
+        if ( is_cpverb( &it ) ) {
             return err_count();
         }
         if ( it.kind != IT_KEY ) {
@@ -129,15 +132,10 @@ int con_parse( SCAN *sc, REQ *rq )
             }
         } else if ( is_key( &it, "LINES=" ) ) {
             bit = 4;
-            if ( val_is( &it, "25" ) ) {
-                rq->crows = 25;
-            } else if ( val_is( &it, "43" ) ) {
-                rq->crows = 43;
-            } else if ( val_is( &it, "50" ) ) {
-                rq->crows = 50;
-            } else {
+            if ( (rows = rows_of( it.value, it.vlen )) == 0 ) {
                 return err_param( &it );
             }
+            rq->crows = rows;
         } else if ( is_key( &it, "RATE=" ) ) {
             bit = 8;
             ratedelay++;
@@ -175,6 +173,7 @@ int con_parse( SCAN *sc, REQ *rq )
 int display_parse( SCAN *sc, REQ *rq, int mode )
 {
     ITEM it;
+    int  rows;
 
     rq->form = F_DISPLAY;
     rq->dmode = mode;
@@ -206,15 +205,11 @@ int display_parse( SCAN *sc, REQ *rq, int mode )
         }
         return EXIT_OK;
     }
-    if ( is_word( &it, "25" ) ) {
-        rq->crows = 25;
-    } else if ( is_word( &it, "43" ) ) {
-        rq->crows = 43;
-    } else if ( is_word( &it, "50" ) ) {
-        rq->crows = 50;
-    } else {
+    rows = it.kind == IT_POS ? rows_of( it.text, it.len ) : 0;
+    if ( rows == 0 ) {
         return err_param( &it );
     }
+    rq->crows = rows;
     if ( scan_more( sc ) ) {
         return err_count();
     }
@@ -279,23 +274,49 @@ static int bios_mode( void )
     return sys_low_byte( BDA_VMODE ) & 0x7F;
 }
 
-static int adapter_class( void )
+/* INT 10h AX=1A00h, the display combination: 1, with the active and the
+   other display's codes, if the BIOS answers it */
+static int video_combo( int *active, int *other )
 {
     BQ bq;
 
     mem_set( &bq, 0, sizeof( bq ) );
     bq.eax = 0x1A00;
     if ( sys_bios( 0x10, &bq ) == 0 && (bq.eax & 0xFF) == 0x1A ) {
-        switch ( bq.ebx & 0xFF ) {
-        case 0x07: case 0x08: return VC_VGA;
-        case 0x0B: case 0x0C: return VC_MCGA;
-        }
+        *active = (int)(bq.ebx & 0xFF);
+        *other = (int)((bq.ebx >> 8) & 0xFF);
+        return 1;
     }
+    return 0;
+}
+
+/* INT 10h AH=12h BL=10h, the EGA's information: 0 with no EGA BIOS, else
+   VC_EGAC for a colour display or VC_EGAM for a monochrome one */
+static int ega_class( void )
+{
+    BQ bq;
+
     mem_set( &bq, 0, sizeof( bq ) );
     bq.eax = 0x1200;
     bq.ebx = 0x10;
     if ( sys_bios( 0x10, &bq ) == 0 && (bq.ebx & 0xFF) != 0x10 ) {
         return (bq.ebx & 0xFF00) ? VC_EGAM : VC_EGAC;
+    }
+    return 0;
+}
+
+static int adapter_class( void )
+{
+    int active, other, ega;
+
+    if ( video_combo( &active, &other ) ) {
+        switch ( active ) {
+        case 0x07: case 0x08: return VC_VGA;
+        case 0x0B: case 0x0C: return VC_MCGA;
+        }
+    }
+    if ( (ega = ega_class()) != 0 ) {
+        return ega;
     }
     return (sys_low_word( BDA_EQUIP ) & 0x30) == 0x30 ? VC_MDA : VC_CGA;
 }
@@ -305,26 +326,18 @@ static int adapter_class( void )
    a monochrome one.  A VGA BIOS sets every text mode on any screen. */
 static int display_allowed( int mode )
 {
-    BQ bq;
     int active = 0, other = 0, colour, ega;
 
-    mem_set( &bq, 0, sizeof( bq ) );
-    bq.eax = 0x1A00;
-    if ( sys_bios( 0x10, &bq ) == 0 && (bq.eax & 0xFF) == 0x1A ) {
-        active = (int)(bq.ebx & 0xFF);
-        other = (int)((bq.ebx >> 8) & 0xFF);
+    if ( video_combo( &active, &other ) ) {
         if ( active == 0x07 || active == 0x08 ) {
             return 1;
         }
     } else {
-        mem_set( &bq, 0, sizeof( bq ) );
-        bq.eax = 0x1200;
-        bq.ebx = 0x10;
-        ega = sys_bios( 0x10, &bq ) == 0 && (bq.ebx & 0xFF) != 0x10;
-        if ( ega && (bq.ebx & 0xFF00) == 0 ) {
+        ega = ega_class();
+        if ( ega == VC_EGAC ) {
             active = 0x04;
             other = sys_low_ram( 0xB0000UL ) ? 0x01 : 0;
-        } else if ( ega ) {
+        } else if ( ega == VC_EGAM ) {
             active = 0x05;
             other = sys_low_ram( 0xB8000UL ) ? 0x02 : 0;
         } else {

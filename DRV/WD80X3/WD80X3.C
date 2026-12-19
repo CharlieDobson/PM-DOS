@@ -287,8 +287,7 @@ int card_send( const uint8_t *frame, unsigned int len )
     uint8_t *dst = page_at( dp_tx_page );
 
     if ( !dp_tx_wait() ) return 0;
-    net_memcpy( dst, frame, len );
-    if ( len < 60 ) { net_memzero( dst + len, 60 - len ); len = 60; }
+    len = net_tx_fill( dst, frame, len );
     dp_tx_go( len );
     return 1;
 }

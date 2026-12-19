@@ -4,7 +4,7 @@
  * ==========================================================================
  * Only the verify path is needed: real-world ECDSA certificate chains use
  * P-384 roots/intermediates (ecdsa-with-SHA384).  Field/point arithmetic is
- * delegated to BIGNUM.C, mirroring ECP256.C.
+ * delegated to BIGNUM.C; ECP.C is the code of both curves.
  * ========================================================================== */
 #ifndef NETSPLOR_ECP384_H
 #define NETSPLOR_ECP384_H

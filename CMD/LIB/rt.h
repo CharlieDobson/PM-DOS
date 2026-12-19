@@ -5,7 +5,7 @@
  *
  *   rtmem.obj    the memory and string calls every program makes
  *   rtstr.obj    lower case, compares with a length, searching memory,
- *                digits read, a path cut to its end
+ *                digits read, a path cut to its end, PATH walked
  *   rtdec.obj    fmt_dec
  *   rtheap.obj   the heap: try_alloc, xfree, try_realloc
  *   rtalloc.obj  xalloc and what is built on it: for a program that
@@ -51,6 +51,12 @@ unsigned int dec_parse( const char *str, int *ok ); /* digits only; ok = 0 if no
    case for mem_ifind. */
 int          mem_ifind( const uint8_t *hay, unsigned int len, const char *needle );
 int          mem_find( const uint8_t *hay, unsigned int len, const char *needle );
+/* PATH a directory at a time: "*list" starts at PATH's value ("C:\DOS;
+   D:\BIN\", or NULL); each call makes "dir\name" in "out" ("max" bytes)
+   from the next directory and steps "*list" past it -> 1, or -> 0 when
+   there are no more.  A directory too long to take the name is passed
+   over. */
+int          path_next( const char **list, const char *name, char *out, unsigned int max );
 
 /* rtdec.obj: decimal, right-aligned in at least "width" characters */
 char        *fmt_dec( unsigned int val, int width, char *buf );

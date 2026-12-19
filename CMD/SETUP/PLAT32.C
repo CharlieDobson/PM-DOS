@@ -882,16 +882,14 @@ static uint8_t medium( int spt, int cyls )
     return spt >= 36 ? 5 : spt >= 18 ? 4 : spt >= 15 ? 2 : 3;
 }
 
-int plat_fd_begin( int drive, int spt, int cyls, int heads, uint16_t total )
+int plat_fd_begin( int drive, const FLGEO *geo )
 {
     REGS regs;
 
-    (void)heads;
-    (void)total;
     clear( &regs );
     regs.edx = (uint32_t)drive;
-    regs.ecx = ((uint32_t)cyls << 8) | (uint32_t)spt;
-    regs.ebx = medium( spt, cyls );
+    regs.ecx = ((uint32_t)geo->cyls << 8) | (uint32_t)geo->spt;
+    regs.ebx = medium( geo->spt, geo->cyls );
     call21( &regs, F1( 0x14, FDF_BEGIN ) );
     if ( CF( regs ) ) {
         return (regs.eax & 0xFF) == 3 ? 3 : 1;
@@ -899,13 +897,13 @@ int plat_fd_begin( int drive, int spt, int cyls, int heads, uint16_t total )
     return 0;
 }
 
-int plat_fd_track( int drive, int cyl, int head, int spt )
+int plat_fd_track( int drive, const FLGEO *geo, int cyl, int head )
 {
     REGS regs;
 
     clear( &regs );
     regs.edx = ((uint32_t)head << 8) | (uint32_t)drive;
-    regs.ecx = ((uint32_t)cyl << 8) | (uint32_t)spt;
+    regs.ecx = ((uint32_t)cyl << 8) | (uint32_t)geo->spt;
     call21( &regs, F1( 0x14, FDF_TRACK ) );
     if ( CF( regs ) ) {
         return (regs.eax & 0xFF) == 3 ? 3 : 1;
@@ -913,7 +911,7 @@ int plat_fd_track( int drive, int cyl, int head, int spt )
     return 0;
 }
 
-void plat_fd_end( int drive, int spt, int heads, uint16_t total )
+void plat_fd_end( int drive, const FLGEO *geo )
 {
     REGS regs;
 
@@ -922,9 +920,9 @@ void plat_fd_end( int drive, int spt, int heads, uint16_t total )
     call21( &regs, F1( 0x14, FDF_END ) );
     /* what the disk now is, for the sectors that follow */
     clear( &regs );
-    regs.edx = ((uint32_t)heads << 8) | (uint32_t)drive;
-    regs.ecx = (uint32_t)spt;
-    regs.ebx = total;
+    regs.edx = ((uint32_t)geo->heads << 8) | (uint32_t)drive;
+    regs.ecx = (uint32_t)geo->spt;
+    regs.ebx = geo->total;
     call21( &regs, F1( 0x14, FDF_SETGEO ) );
 }
 

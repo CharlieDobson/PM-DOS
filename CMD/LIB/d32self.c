@@ -22,7 +22,7 @@ const char *sys_self( const char *exe, int dir )
     const char *env = (const char *)*(uint32_t *)(psp + 0x2C);
     const char *path;
     uint16_t attr;
-    unsigned int len, end, cut, pos;
+    unsigned int cut, pos;
 
     if ( found[0] == 0 ) {
         if ( env != NULL ) {
@@ -40,24 +40,9 @@ const char *sys_self( const char *exe, int dir )
             sys_truename( exe, found, 0 );
         }
         path = sys_getenv( "PATH" );
-        while ( found[0] == 0 && path && *path ) {
-            for ( len = 0; path[len] && path[len] != ';'; len++ ) {
-            }
-            if ( len && len < PATH_MAX - 16 ) {
-                mem_cpy( trial, path, len );
-                end = len;                      /* "len" stays the entry's, to step past it */
-                if ( trial[end - 1] != '\\' && trial[end - 1] != ':' ) {
-                    trial[end++] = '\\';
-                }
-                trial[end] = 0;
-                str_catn( trial, exe, sizeof( trial ) );
-                if ( sys_get_attr( trial, &attr ) == 0 ) {
-                    sys_truename( trial, found, 0 );
-                }
-            }
-            path += len;
-            if ( *path == ';' ) {
-                path++;
+        while ( found[0] == 0 && path_next( &path, exe, trial, sizeof( trial ) ) ) {
+            if ( sys_get_attr( trial, &attr ) == 0 ) {
+                sys_truename( trial, found, 0 );
             }
         }
         if ( found[0] == 0 ) {                  /* nowhere: beside the work, then */

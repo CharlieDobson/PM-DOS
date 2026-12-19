@@ -2,8 +2,9 @@
  * NETDRV.H - the shared base for a PM-DOS network card driver
  *
  * NE2000.SYS was written out whole, by hand, as the first card driver
- * and the proof of the contract (INC\NIC.INC).  Every card after it is
- * written on this base instead: the parts that are the same for every
+ * and the proof of the contract (INC\NIC.INC).  Every card after it, and
+ * NE2000.SYS itself since the C review, is written on this base: the
+ * parts that are the same for every
  * card - the receive queue, the counts, the NIC_ functions (with the
  * bindings NETBEUI.SYS rides on: NIC_BIND, NIC_RECVB), the DEVICE= line, finding a card on the PCI bus, the port and memory
  * instructions - are here and in NETCORE.C, and a card's own source
@@ -41,30 +42,7 @@
 /* the processor: ports (8, 16 and 32 bits) and the interrupt flag   */
 /* ---------------------------------------------------------------- */
 
-uint8_t  inb( uint16_t port );
-#pragma aux inb = "in al,dx" parm [dx] value [al] modify exact [al];
-uint16_t inw( uint16_t port );
-#pragma aux inw = "in ax,dx" parm [dx] value [ax] modify exact [ax];
-uint32_t inl( uint16_t port );
-#pragma aux inl = "in eax,dx" parm [dx] value [eax] modify exact [eax];
-void     outb( uint16_t port, uint8_t value );
-#pragma aux outb = "out dx,al" parm [dx] [al] modify exact [];
-void     outw( uint16_t port, uint16_t value );
-#pragma aux outw = "out dx,ax" parm [dx] [ax] modify exact [];
-void     outl( uint16_t port, uint32_t value );
-#pragma aux outl = "out dx,eax" parm [dx] [eax] modify exact [];
-void     insb( uint16_t port, void *buf, unsigned int bytes );
-#pragma aux insb = "rep insb" parm [dx] [edi] [ecx] modify exact [edi ecx];
-void     insw( uint16_t port, void *buf, unsigned int words );
-#pragma aux insw = "rep insw" parm [dx] [edi] [ecx] modify exact [edi ecx];
-void     outsb( uint16_t port, const void *buf, unsigned int bytes );
-#pragma aux outsb = "rep outsb" parm [dx] [esi] [ecx] modify exact [esi ecx];
-void     outsw( uint16_t port, const void *buf, unsigned int words );
-#pragma aux outsw = "rep outsw" parm [dx] [esi] [ecx] modify exact [esi ecx];
-uint32_t int_off( void );
-#pragma aux int_off = "pushfd" "pop eax" "cli" value [eax] modify exact [eax];
-void     int_back( uint32_t flags );
-#pragma aux int_back = "push eax" "popfd" parm [eax] modify exact [];
+#include "drvio.h"
 
 /* the memory of a card whose registers or buffers are memory-mapped:
    the identity map means a physical address is reachable as it is */
@@ -137,6 +115,16 @@ int      net_pci_irqline( uint32_t addr );                   /* a line, or NIC_N
 void     net_pci_enable( uint32_t addr );                    /* I/O, memory, bus master on */
 uint32_t net_pci_cfg_read( uint32_t addr, int reg, int bytes );
 void     net_pci_cfg_write( uint32_t addr, int reg, int bytes, uint32_t value );
+/* one id; or one vendor's devices, a list ended by 0, the device found
+   put in *which: as net_pci_find */
+uint32_t net_pci_find_one( uint16_t vendor, uint16_t device );
+uint32_t net_pci_find_list( uint16_t vendor, const uint16_t *devices, uint16_t *which );
+
+/* ISA Plug and Play: card CSN's device 0 put at BASE on LINE and
+   switched on (nonzero if the kernel did it); the first line of MASK
+   nobody holds, 0 if none */
+int      net_pnp_activate( unsigned int csn, uint16_t base, uint8_t line );
+uint8_t  net_pnp_free_line( uint32_t mask );
 
 /* for an ISA card that finds its line by making the card interrupt, in
    card_find while net_line is set (interrupts are on then, and only
@@ -170,5 +158,30 @@ void net_memcpy( void *to, const void *from, unsigned int len );
 void net_memzero( void *to, unsigned int len );
 void net_strcpy( char *to, const char *from );
 int  net_mac_ok( const uint8_t *mac );          /* a usable station address */
+void net_mac_le( uint32_t low, uint32_t high ); /* net_mac from RAL, RAH */
+
+/* an address rounded up to a multiple of N (a power of two): where a
+   bus-master card's rings and buffers begin in a block */
+#define  NET_ALIGN( addr, n )   ( ( (uint32_t)(addr) + ( (n) - 1 ) ) & ~(uint32_t)( (n) - 1 ) )
+
+/* a frame into a transmit buffer, zeros after a short one up to 60
+   bytes: the length to send */
+unsigned int net_tx_fill( uint8_t *to, const uint8_t *frame, unsigned int len );
+
+void net_name_add( const char *text );          /* on the end of net_name, as fits */
+
+/* a line to say (DRV\NETSAY.C, linked by the drivers that use it):
+   begun with LEAD, then text, hex digits and decimals put on the end -
+   what does not fit in SIZE - 3 characters (SIZE at most 112) is left
+   off - then CR LF, and printed */
+void net_say_begin( unsigned int size, const char *lead );
+void net_say_text( const char *text );
+void net_say_hex( uint32_t value, int digits );
+void net_say_dec( unsigned int value );
+void net_say_end( void );
+
+/* 1 if /NAME is on the DEVICE= line, in any case, and not as the start
+   of a longer switch; 0 once net_line is 0 (after the load) */
+int  net_switch( const char *name );
 
 #endif /* NETDRV_H */

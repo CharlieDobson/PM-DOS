@@ -338,13 +338,7 @@ int card_send( const uint8_t *frame, unsigned int len )
     }
     if ( tx_prod - tx_cons >= TXBUF ) { net_stats.txerrors++; return 0; }
     buf = txbuf[tx_prod % TXBUF];
-    if ( len < 60 ) {
-        net_memzero( buf, 60 );                 /* the host does not pad */
-        net_memcpy( buf, frame, len );
-        len = 60;
-    } else {
-        net_memcpy( buf, frame, len );
-    }
+    len = net_tx_fill( buf, frame, len );   /* the host does not pad */
     index = tx_prod % NDESC;
     desc = &tx_ring[index];
     desc->addr_lo = (uint32_t)buf;

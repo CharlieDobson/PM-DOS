@@ -186,46 +186,6 @@ static int parse_bpb( const uint8_t *boot )
     return 0;
 }
 
-/*
- * Build a boot sector BPB from an INT 21h/7302h extended DPB (the DPB
- * proper, past the buffer's length word).  Used only when the boot
- * sector itself carries no usable BPB.
- */
-void bpb_from_dpb( const uint8_t *dpb, uint8_t *sector )
-{
-    uint32_t spc = (uint32_t)dpb[0x04] + 1, fat16 = RD16( dpb + 0x0F );
-    uint32_t first_data, maxclus, tot;
-
-    mem_set( sector, 0, 512 );
-    if ( fat16 ) {
-        first_data = RD16( dpb + 0x0B );
-        maxclus = RD16( dpb + 0x0D );
-    } else {
-        first_data = RD32( dpb + 0x29 );
-        maxclus = RD32( dpb + 0x2D );
-    }
-    tot = first_data + (maxclus - 1) * spc;
-    WR16( sector + 11, RD16( dpb + 0x02 ) );
-    sector[13] = (uint8_t)spc;
-    WR16( sector + 14, RD16( dpb + 0x06 ) );
-    sector[16] = dpb[0x08];
-    WR16( sector + 17, RD16( dpb + 0x09 ) );
-    if ( fat16 && tot < 0x10000ul ) {
-        WR16( sector + 19, tot );
-    } else {
-        WR32( sector + 32, tot );
-    }
-    sector[21] = dpb[0x17];
-    if ( fat16 ) {
-        WR16( sector + 22, fat16 );
-    } else {
-        WR32( sector + 36, RD32( dpb + 0x31 ) );
-        WR16( sector + 40, RD16( dpb + 0x23 ) );
-        WR32( sector + 44, RD32( dpb + 0x35 ) );
-        WR16( sector + 48, RD16( dpb + 0x25 ) );
-    }
-}
-
 static uint8_t *sec_dirty;      /* a flag for each sector of the FAT */
 static int      any_dirty;
 static uint32_t dirty_lo, dirty_hi; /* the first and the last flagged */
@@ -575,30 +535,110 @@ void dir_free( DIRBUF *dir )
     xfree( dir->data );
     dir->data = NULL;
     list_free( &dir->clus );
-    dir->nent = 0;
+    dir->nent = dir->cap = 0;
 }
 
-/* the clusters items[0] to items[nclus - 1] into data, one read for
-   each run of them that lie one after another on the disk */
-static int read_clusters( const uint32_t *items, unsigned int nclus, uint8_t *data )
-{
-    unsigned int index, run;
+/* DIRECTORIES ARE HELD AS FAR AS THEIR END MARK.  Nothing past it is
+   ever looked at, and a directory is a whole number of clusters however
+   few entries it has: kept whole, a thousand directories of 32K
+   clusters would take 32MB of memory for what is mostly empty.  The
+   rest of a directory's sectors is read only when the directory is
+   written whole, moved or put in order where it lies (DIRS.C:
+   dir_whole), and let go again afterwards - so what is written is what
+   it always was, the sectors past the end mark as the disk has them. */
 
-    for ( index = 0; index < nclus; index += run ) {
-        for ( run = 1; index + run < nclus &&
-                       items[index + run] == items[index] + run; run++ ) {
+uint32_t dir_read_rest( const DIRBUF *dir, unsigned int from, uint8_t *image )
+{
+    unsigned int index, run, part = from % vol.spc;
+
+    index = from / vol.spc;
+    if ( part != 0 && index < dir->clus.count ) {
+        /* the rest of the cluster "from" is in */
+        if ( read_secs( clus_lba( dir->clus.items[index] ) + part, vol.spc - part,
+                        image + from * vol.bps ) != 0 ) {
+            return dir->clus.items[index];
         }
-        if ( read_secs( clus_lba( items[index] ), run * vol.spc,
-                        data + index * vol.bpc ) != 0 ) {
-            return -1;
+        index++;
+    }
+    /* whole clusters, one read for each run of them that lie one after
+       another on the disk */
+    for ( ; index < dir->clus.count; index += run ) {
+        for ( run = 1; index + run < dir->clus.count &&
+                       dir->clus.items[index + run] == dir->clus.items[index] + run; run++ ) {
+        }
+        if ( read_secs( clus_lba( dir->clus.items[index] ), run * vol.spc,
+                        image + index * vol.bpc ) != 0 ) {
+            return dir->clus.items[index];
         }
     }
     return 0;
 }
 
+/* the entries held up to the end of the sector with the end mark: all
+   of them when there is none */
+static unsigned int live_ents( const DIRBUF *dir )
+{
+    unsigned int per = vol.bps / 32, idx;
+
+    for ( idx = 0; idx < dir->nent && dir->data[idx * 32] != 0; idx++ ) {
+    }
+    return idx < dir->nent ? (idx / per + 1) * per : dir->nent;
+}
+
+/* only the first "keep" entries held, in a block of their size - or in
+   the larger one still, when memory has no other */
+static void hold_only( DIRBUF *dir, unsigned int keep )
+{
+    uint8_t *data = (uint8_t *)try_alloc( keep * 32 );
+
+    if ( data != NULL ) {
+        mem_cpy( data, dir->data, keep * 32 );
+        xfree( dir->data );
+        dir->data = data;
+    }
+    dir->nent = keep;
+}
+
+void dir_drop_rest( DIRBUF *dir )
+{
+    unsigned int keep;
+
+    if ( dir->fixed_root ) {
+        return;
+    }
+    keep = live_ents( dir );
+    if ( keep < dir->nent ) {
+        hold_only( dir, keep );
+    }
+}
+
+uint32_t dir_load_rest( DIRBUF *dir )
+{
+    uint8_t *data;
+    uint32_t bad;
+
+    if ( dir->nent >= dir->cap ) {
+        return 0;
+    }
+    data = (uint8_t *)xalloc( dir->cap * 32 );
+    mem_cpy( data, dir->data, dir->nent * 32 );
+    bad = dir_read_rest( dir, dir->nent / (vol.bps / 32), data );
+    if ( bad != 0 ) {
+        xfree( data );
+        return bad;
+    }
+    xfree( dir->data );
+    dir->data = data;
+    dir->nent = dir->cap;
+    return 0;
+}
+
+/* A directory read cluster after cluster up to the one with its end
+   mark, then held as far as the end mark */
 int dir_load_list( DIRBUF *dir, const U32LIST *clus )
 {
-    unsigned int index, nclus = clus->count;
+    unsigned int index, nclus = clus->count, per_clus = vol.bpc / 32, room = 0, idx, keep;
+    uint8_t *grown;
 
     mem_set( dir, 0, sizeof( *dir ) );
     if ( nclus > MAX_DIR_BYTES / vol.bpc ) {
@@ -607,12 +647,47 @@ int dir_load_list( DIRBUF *dir, const U32LIST *clus )
     for ( index = 0; index < nclus; index++ ) {
         list_add( &dir->clus, clus->items[index] );
     }
-    dir->nent = nclus * (vol.bpc / 32);
-    dir->data = (uint8_t *)try_alloc( nclus ? nclus * vol.bpc : 32 );
-    if ( dir->data == NULL ) {
-        out_of_memory();
+    dir->cap = nclus * per_clus;
+    if ( nclus == 0 ) {
+        dir->data = (uint8_t *)try_alloc( 32 );
+        if ( dir->data == NULL ) {
+            out_of_memory();
+        }
+        return 0;
     }
-    return read_clusters( clus->items, nclus, dir->data );
+    for ( index = 0; index < nclus; index++ ) {
+        if ( index == room ) {
+            /* room for twice as many clusters, or all of them */
+            room = room ? room * 2 : 1;
+            if ( room > nclus ) {
+                room = nclus;
+            }
+            grown = (uint8_t *)try_alloc( room * vol.bpc );
+            if ( grown == NULL ) {
+                out_of_memory();
+            }
+            if ( dir->data != NULL ) {
+                mem_cpy( grown, dir->data, index * vol.bpc );
+                xfree( dir->data );
+            }
+            dir->data = grown;
+        }
+        if ( read_secs( clus_lba( clus->items[index] ), vol.spc,
+                        dir->data + index * vol.bpc ) != 0 ) {
+            return -1;
+        }
+        dir->nent = (index + 1) * per_clus;
+        for ( idx = index * per_clus; idx < dir->nent && dir->data[idx * 32] != 0; idx++ ) {
+        }
+        if ( idx < dir->nent ) {
+            break;                      /* the end mark */
+        }
+    }
+    keep = live_ents( dir );
+    if ( keep < room * per_clus ) {
+        hold_only( dir, keep );
+    }
+    return 0;
 }
 
 /* the FAT12/16 root: the sectors between the FATs and the clusters */
@@ -620,7 +695,7 @@ int dir_load_root( DIRBUF *dir )
 {
     mem_set( dir, 0, sizeof( *dir ) );
     dir->fixed_root = 1;
-    dir->nent = vol.root_ents;
+    dir->nent = dir->cap = vol.root_ents;
     dir->data = (uint8_t *)try_alloc( vol.root_secs ? vol.root_secs * vol.bps : 32 );
     if ( dir->data == NULL ) {
         out_of_memory();
@@ -657,13 +732,17 @@ int dir_write_sec( DIRBUF *dir, const uint8_t *image, unsigned int sec )
 }
 
 /* The whole directory, where it is, from its first sector to its last.
-   That order matters: see DIRS.C. */
+   That order matters: see DIRS.C.  Only a directory held whole is
+   written whole (DIRS.C: dir_arrange). */
 int dir_write_all( DIRBUF *dir )
 {
     unsigned int index;
 
     if ( dir->fixed_root ) {
         return write_secs( vol.root_sec, vol.root_secs, dir->data, WR_DIR ) != 0 ? -1 : 0;
+    }
+    if ( dir->nent < dir->cap ) {
+        return -1;
     }
     for ( index = 0; index < dir->clus.count; index++ ) {
         if ( write_secs( clus_lba( dir->clus.items[index] ), vol.spc,

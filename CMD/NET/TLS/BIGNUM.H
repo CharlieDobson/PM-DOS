@@ -5,7 +5,7 @@
  * Just enough to do the RSA *public* operation (c = m^e mod n) needed by
  * TLS: encrypt the 48-byte premaster with the server's key, and verify a
  * certificate signature - plus the word-array Montgomery arithmetic that
- * the elliptic curves (ECP256.C, ECP384.C) and odd-modulus bn_modexp run on.
+ * the elliptic curves (ECP.C) and odd-modulus bn_modexp run on.
  *
  * Numbers are stored little-endian in 32-bit limbs, fixed BN_WORDS long,
  * supporting a modulus up to BN_WORDS*32 bits (4096 by default).
@@ -34,8 +34,8 @@ void bn_to_bytes(const bignum *a, uint8_t *bytes, int len);
 void bn_modexp(bignum *out, const bignum *base,
                const bignum *exp, const bignum *mod);
 
-/* Convenience + modular arithmetic (used by the curves, ECP256.C / ECP384.C,
-   for their scalars mod the group order). */
+/* Convenience + modular arithmetic (used by the curves, ECP.C, for their
+   scalars mod the group order). */
 int  bn_is_zero(const bignum *a);
 int  bn_bit(const bignum *a, int i);             /* bit i (0 = lsb)         */
 void bn_copy(bignum *dst, const bignum *src);

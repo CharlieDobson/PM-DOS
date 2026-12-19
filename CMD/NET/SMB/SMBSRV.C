@@ -14,14 +14,11 @@
  * level 1 (8.3 names, DOS dates), cut to its buffer and resumed by key.
  * ========================================================================== */
 #include "smbsrv.h"
+#include "smbwire.h"
 
 void *memcpy( void *to, const void *from, unsigned len );
 void *memset( void *to, int value, unsigned len );
 
-static void put16( uint8_t *p, unsigned int v ) { p[0] = (uint8_t)v; p[1] = (uint8_t)( v >> 8 ); }
-static void put32( uint8_t *p, uint32_t v ) { p[0] = (uint8_t)v; p[1] = (uint8_t)( v >> 8 ); p[2] = (uint8_t)( v >> 16 ); p[3] = (uint8_t)( v >> 24 ); }
-static unsigned int  get16( const uint8_t *p ) { return (unsigned int)p[0] | ( (unsigned int)p[1] << 8 ); }
-static uint32_t      get32( const uint8_t *p ) { return (uint32_t)p[0] | ( (uint32_t)p[1] << 8 ) | ( (uint32_t)p[2] << 16 ) | ( (uint32_t)p[3] << 24 ); }
 static int slen( const char *s ) { int n = 0; while ( s[n] ) n++; return n; }
 
 /* THE SIZES SERVED.  MaxBufferSize is what a request or an answer may

@@ -863,9 +863,9 @@ static int ioctl( int drive, unsigned cx, void far *block )
     return r.x.cflag ? (int)r.x.ax : 0;
 }
 
-int plat_fd_begin( int drive, int spt, int cyls, int heads, uint16_t total )
+int plat_fd_begin( int drive, const FLGEO *geo )
 {
-    int i, rootents = spt >= 15 ? 224 : 112;
+    int i;
     uint8_t *bpb = params + 7;
 
     mem_set( saved, 0, sizeof( saved ) );
@@ -878,31 +878,31 @@ int plat_fd_begin( int drive, int spt, int cyls, int heads, uint16_t total )
         params[2] = saved[2];
         params[3] = saved[3];
     }
-    WR16( params + 4, cyls );
+    WR16( params + 4, geo->cyls );
     WR16( bpb + 0, 512 );
-    bpb[2] = (uint8_t)(spt >= 15 ? 1 : 2);
+    bpb[2] = geo->spc;
     WR16( bpb + 3, 1 );
     bpb[5] = 2;
-    WR16( bpb + 6, rootents );
-    WR16( bpb + 8, total );
-    bpb[10] = (uint8_t)(spt == 9 ? 0xF9 : spt == 15 ? 0xF9 : 0xF0);
-    WR16( bpb + 11, spt == 9 ? 3 : spt == 15 ? 7 : 9 );
-    WR16( bpb + 13, spt );
-    WR16( bpb + 15, heads );
-    WR16( params + 0x26, spt );
-    for ( i = 0; i < spt; i++ ) {
+    WR16( bpb + 6, geo->rootents );
+    WR16( bpb + 8, geo->total );
+    bpb[10] = geo->media;
+    WR16( bpb + 11, geo->spf );
+    WR16( bpb + 13, geo->spt );
+    WR16( bpb + 15, geo->heads );
+    WR16( params + 0x26, geo->spt );
+    for ( i = 0; i < geo->spt; i++ ) {
         WR16( params + 0x28 + i * 4, i + 1 );
         WR16( params + 0x2A + i * 4, 512 );
     }
     return ioctl( drive, 0x0840, (void far *)params ) ? 1 : 0;
 }
 
-int plat_fd_track( int drive, int cyl, int head, int spt )
+int plat_fd_track( int drive, const FLGEO *geo, int cyl, int head )
 {
     static uint8_t block[7];
     int rc;
 
-    (void)spt;
+    (void)geo;
     block[0] = 0;
     WR16( block + 1, head );
     WR16( block + 3, cyl );
@@ -914,11 +914,9 @@ int plat_fd_track( int drive, int cyl, int head, int spt )
     return rc == 0x13 ? 3 : 1;          /* 13h: write-protected */
 }
 
-void plat_fd_end( int drive, int spt, int heads, uint16_t total )
+void plat_fd_end( int drive, const FLGEO *geo )
 {
-    (void)spt;
-    (void)heads;
-    (void)total;
+    (void)geo;
     if ( have_saved ) {
         saved[0] = 4;                   /* the default back as it was */
         ioctl( drive, 0x0840, (void far *)saved );

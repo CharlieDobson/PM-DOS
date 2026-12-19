@@ -25,35 +25,6 @@
 
 #define LPT_ERRBITS 0x29            /* INT 17h: out of paper, I/O error, time-out */
 
-static int retry_word( const char *text, unsigned int len )
-{
-    if ( len == 1 ) {
-        switch ( ch_upper( text[0] ) ) {
-        case 'E': return RETRY_E;
-        case 'B': return RETRY_B;
-        case 'R': return RETRY_R;
-        case 'P': return RETRY_P;
-        case 'N': return RETRY_NONE;
-        }
-    }
-    if ( len == 4 && str_nicmp( text, "NONE", 4 ) == 0 ) {
-        return RETRY_NONE;
-    }
-    return -1;
-}
-
-static int is_cpword( const ITEM *it )
-{
-    return is_word( it, "CP" ) || is_word( it, "CODE" ) || is_word( it, "CODEPAGE" );
-}
-
-/* the code page words that need CP in front of them */
-static int is_cpverb( const ITEM *it )
-{
-    return is_key( it, "PREP=" ) || is_key( it, "PREPARE=" ) || is_key( it, "SEL=" ) ||
-           is_key( it, "SELECT=" ) || is_word( it, "REF" ) || is_word( it, "REFRESH" );
-}
-
 /* one keyword: COLS=, COLUMNS=, LINES= or RETRY=.  -1 if it is none of
    them; "seen" stops a spelling being given twice */
 static int lpt_key( REQ *rq, const ITEM *it, int *seen )

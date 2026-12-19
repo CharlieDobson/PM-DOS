@@ -216,6 +216,51 @@ void dec_average( DECAVG *avg, const int32_t *in, unsigned int frames, unsigned 
 }
 
 /* the extension of a path, in capitals, without the dot (DEC.H) */
+/* the halvings of the rate a codec gives: as many as were asked, two
+   at the most, and none that takes the rate below 8 kHz */
+int dec_down( unsigned int asked, uint32_t rate )
+{
+    int down = asked > 2 ? 2 : (int)asked;
+
+    while ( down > 0 && (rate >> down) < 8000 ) {
+        down--;
+    }
+    return down;
+}
+
+/* kilobits a second (bits a millisecond) of BYTES over MS; a large file
+   divided first, so the quotient fits 32 bits whatever the length */
+uint32_t dec_kbps( uint32_t bytes, uint32_t ms )
+{
+    if ( ms == 0 ) {
+        return 0;
+    }
+    if ( bytes < 0x20000000UL ) {
+        return fx_umuldiv( bytes, 8, ms );
+    }
+    return bytes / ms * 8;
+}
+
+/* the frame at MS milliseconds; a time past what 32 bits of frames can
+   say is the end anyway */
+uint32_t dec_ms_frames( uint32_t ms, uint32_t rate )
+{
+    if ( ms > 0xFFFFFFFFUL / rate * 1000UL ) {
+        ms = 0xFFFFFFFFUL / rate * 1000UL;
+    }
+    return fx_umuldiv( ms, rate, 1000 );
+}
+
+/* The quotient fits in 32 bits exactly when the high half of a * b is
+   below c (the divide faults otherwise) */
+uint32_t dec_muldiv_sat( uint32_t a, uint32_t b, uint32_t c )
+{
+    if ( c == 0 || fx_umulhi( a, b ) >= c ) {
+        return 0xFFFFFFFFUL;
+    }
+    return fx_umuldiv( a, b, c );
+}
+
 void dec_path_ext( const char *path, char *ext )
 {
     const char *dot = NULL, *at;

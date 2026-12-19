@@ -29,11 +29,12 @@ typedef struct {
     DISASM        *out;
 } DEC;
 
-static const char *r8[]  = { "AL","CL","DL","BL","AH","CH","DH","BH" };
-static const char *r16[] = { "AX","CX","DX","BX","SP","BP","SI","DI" };
-static const char *r32[] = { "EAX","ECX","EDX","EBX","ESP","EBP","ESI","EDI" };
-static const char *sreg[]= { "ES","CS","SS","DS","FS","GS","??","??" };
-static const char *base16[] = { "BX+SI","BX+DI","BP+SI","BP+DI","SI","DI","BP","BX" };
+/* DEBUG.H: ASM.C reads the same names */
+const char * const dis_reg8[8]   = { "AL","CL","DL","BL","AH","CH","DH","BH" };
+const char * const dis_reg16[8]  = { "AX","CX","DX","BX","SP","BP","SI","DI" };
+const char * const dis_reg32[8]  = { "EAX","ECX","EDX","EBX","ESP","EBP","ESI","EDI" };
+const char * const dis_sreg[8]   = { "ES","CS","SS","DS","FS","GS","??","??" };
+const char * const dis_base16[8] = { "BX+SI","BX+DI","BP+SI","BP+DI","SI","DI","BP","BX" };
 
 static void decode_fpu( DEC *d, uint8_t op );
 static void decode_0f( DEC *d );
@@ -138,13 +139,13 @@ static int default_seg( int rm16, int mod )
 static void open_mem( DEC *d )
 {
     if ( d->use32 && d->seg >= 0 ) {
-        op_str( sreg[d->seg] );
+        op_str( dis_sreg[d->seg] );
         op_str( ":" );
     }
     op_str( "[" );
 }
 
-static void decode_modrm( DEC *d, MODRM *m, int size )
+static void decode_modrm( DEC *d, MODRM *m )
 {
     uint8_t modrm = fetch( d );
     int     mod = modrm >> 6;
@@ -195,10 +196,10 @@ static void decode_modrm( DEC *d, MODRM *m, int size )
         open_mem( d );
         {
             int first = 1;
-            if ( base >= 0 ) { op_str( r32[base] ); first = 0; }
+            if ( base >= 0 ) { op_str( dis_reg32[base] ); first = 0; }
             if ( index >= 0 ) {
                 if ( !first ) op_str( "+" );
-                op_str( r32[index] );
+                op_str( dis_reg32[index] );
                 if ( scale ) { op_str( "*" ); op_hex( 1 << scale, 1 ); }
                 first = 0;
             }
@@ -234,7 +235,7 @@ disp_done:
     }
     m->seg = d->seg >= 0 ? d->seg : default_seg( rm, mod );
     open_mem( d );
-    op_str( base16[rm] );
+    op_str( dis_base16[rm] );
     {
         /* the effective offset, from the registers as they are now, so
            R and U can show "seg:off=value" as 6.22 does */
@@ -271,26 +272,52 @@ disp_done:
     }
     op_str( "]" );
     m->rm = -2;
-    (void)size;
 }
 
 /* a register operand of SIZE bits */
 static const char *reg_name( int which, int size )
 {
-    if ( size == 8 ) return r8[which];
-    if ( size == 32 ) return r32[which];
-    return r16[which];
+    if ( size == 8 ) return dis_reg8[which];
+    if ( size == 32 ) return dis_reg32[which];
+    return dis_reg16[which];
+}
+
+/* A ModRM decoded, and the r/m text it left in ops[] taken out into
+   RMBUF (40 bytes) for the caller to place: the register operand often
+   comes first. */
+static void rm_take( DEC *d, MODRM *m, char *rmbuf )
+{
+    int save = oplen;
+
+    decode_modrm( d, m );
+    mem_cpy( rmbuf, ops + save, oplen - save + 1 );
+    oplen = save;
+    ops[oplen] = 0;
+}
+
+/* The r/m operand of SIZE bits: the register, or the memory text with
+   its BYTE/WORD/DWORD PTR in front when PTR is set. */
+static void op_rm( const MODRM *m, const char *rmbuf, int size, int ptr )
+{
+    if ( !m->is_mem ) {
+        op_str( reg_name( m->rm, size ) );
+        return;
+    }
+    if ( ptr ) {
+        op_str( size == 8 ? "BYTE PTR " : ( size == 32 ? "DWORD PTR " : "WORD PTR " ) );
+    }
+    op_str( rmbuf );
 }
 
 /* ------------------------------------------------------------------ */
 /* the decode                                                          */
 /* ------------------------------------------------------------------ */
 
-static const char *grp1[] = { "ADD","OR","ADC","SBB","AND","SUB","XOR","CMP" };
-static const char *grp2[] = { "ROL","ROR","RCL","RCR","SHL","SHR","???","SAR" };
-static const char *grp3[] = { "TEST","???","NOT","NEG","MUL","IMUL","DIV","IDIV" };
-static const char *jcc[]  = { "JO","JNO","JB","JNB","JZ","JNZ","JBE","JA",
-                              "JS","JNS","JPE","JPO","JL","JGE","JLE","JG" };
+const char * const dis_grp1[8] = { "ADD","OR","ADC","SBB","AND","SUB","XOR","CMP" };
+const char * const dis_grp2[8] = { "ROL","ROR","RCL","RCR","SHL","SHR","???","SAR" };
+const char * const dis_grp3[8] = { "TEST","???","NOT","NEG","MUL","IMUL","DIV","IDIV" };
+const char * const dis_jcc[16] = { "JO","JNO","JB","JNB","JZ","JNZ","JBE","JA",
+                                   "JS","JNS","JPE","JPO","JL","JGE","JLE","JG" };
 
 /* record a memory operand for R's "seg:off=val" line */
 static void note_mem( DEC *d, MODRM *m, int size )
@@ -307,47 +334,30 @@ static void two_rm( DEC *d, const char *name, int dir, int size )
 {
     MODRM m;
     char  rmbuf[40];
-    int   save;
 
     set_mnem( name );
-    save = oplen;
-    decode_modrm( d, &m, size );
-    /* the r/m text is in ops[save..]; register goes before or after */
-    mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-    oplen = save;
-    ops[oplen] = 0;
+    rm_take( d, &m, rmbuf );
     if ( dir ) {
         op_str( reg_name( m.reg, size ) );
         op_str( "," );
-        if ( m.is_mem ) op_str( rmbuf );
-        else op_str( reg_name( m.rm, size ) );
+        op_rm( &m, rmbuf, size, 0 );
     } else {
-        if ( m.is_mem ) op_str( rmbuf );
-        else op_str( reg_name( m.rm, size ) );
+        op_rm( &m, rmbuf, size, 0 );
         op_str( "," );
         op_str( reg_name( m.reg, size ) );
     }
-    if ( m.is_mem ) note_mem( d, &m, size );
+    note_mem( d, &m, size );
 }
 
 static void imm_rm( DEC *d, const char *name, int size, int immsize, int sign )
 {
     MODRM    m;
     char     rmbuf[40];
-    int      save = oplen;
     uint32_t imm;
 
     set_mnem( name );
-    decode_modrm( d, &m, size );
-    mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-    oplen = save;
-    ops[oplen] = 0;
-    if ( m.is_mem ) {
-        op_str( size == 8 ? "BYTE PTR " : ( size == 32 ? "DWORD PTR " : "WORD PTR " ) );
-        op_str( rmbuf );
-    } else {
-        op_str( reg_name( m.rm, size ) );
-    }
+    rm_take( d, &m, rmbuf );
+    op_rm( &m, rmbuf, size, 1 );
     op_str( "," );
     if ( immsize == 8 ) {
         imm = fetch( d );
@@ -370,7 +380,7 @@ static void imm_rm( DEC *d, const char *name, int size, int immsize, int sign )
         imm = fetch16( d );
         op_hex( imm, 4 );
     }
-    if ( m.is_mem ) note_mem( d, &m, size );
+    note_mem( d, &m, size );
 }
 
 static uint32_t rel_target( DEC *d, int32_t disp )
@@ -392,16 +402,13 @@ static void op_target( DEC *d, int32_t disp )
     }
 }
 
-static void two_rm( DEC *d, const char *name, int dir, int size );
-static void note_mem( DEC *d, MODRM *m, int size );
-static const char *reg_name( int which, int size );
-
 #include "disx.inc"
 
 static void decode_one( DEC *d )
 {
     uint8_t op;
     MODRM   m;
+    char    rmbuf[40];
     int     sz;
 
     mnem[0] = 0;
@@ -460,7 +467,7 @@ static void decode_one( DEC *d )
          op != 0x0F && ( op & 0xC0 ) == 0 ) {
         int family = op >> 3;
         int form = op & 7;
-        const char *name = grp1[family];
+        const char *name = dis_grp1[family];
         if ( form == 0 ) { two_rm( d, name, 0, 8 ); goto done; }
         if ( form == 1 ) { two_rm( d, name, 0, sz ); goto done; }
         if ( form == 2 ) { two_rm( d, name, 1, 8 ); goto done; }
@@ -492,13 +499,13 @@ static void decode_one( DEC *d )
     if ( op >= 0x58 && op <= 0x5F ) { set_mnem( "POP" ); op_str( reg_name( op - 0x58, sz ) ); goto done; }
     if ( op >= 0x70 && op <= 0x7F ) {
         int8_t disp = (int8_t)fetch( d );
-        set_mnem( jcc[op - 0x70] );
+        set_mnem( dis_jcc[op - 0x70] );
         d->out->kind = DK_JUMP;
         op_target( d, disp );
         goto done;
     }
     if ( op >= 0x91 && op <= 0x97 ) { set_mnem( "XCHG" ); op_str( reg_name( op - 0x90, sz ) ); op_str( sz == 32 ? ",EAX" : ",AX" ); goto done; }
-    if ( op >= 0xB0 && op <= 0xB7 ) { set_mnem( "MOV" ); op_str( r8[op - 0xB0] ); op_str( "," ); op_hex( fetch( d ), 2 ); goto done; }
+    if ( op >= 0xB0 && op <= 0xB7 ) { set_mnem( "MOV" ); op_str( dis_reg8[op - 0xB0] ); op_str( "," ); op_hex( fetch( d ), 2 ); goto done; }
     if ( op >= 0xB8 && op <= 0xBF ) {
         set_mnem( "MOV" ); op_str( reg_name( op - 0xB8, sz ) ); op_str( "," );
         if ( sz == 32 ) op_hex( fetch32( d ), 8 ); else op_hex( fetch16( d ), 4 );
@@ -507,17 +514,11 @@ static void decode_one( DEC *d )
 
     /* the rest, by opcode */
     switch ( op ) {
-    case 0x80: case 0x81: case 0x82: case 0x83: {
+    case 0x80: case 0x81: case 0x82: case 0x83:
         /* group 1: the family is the reg field */
-        int     save = oplen, immsz;
-        uint8_t modrm = d->p[d->pos];
-        const char *name = grp1[( modrm >> 3 ) & 7];
-        oplen = save;
-        if ( op == 0x81 ) immsz = sz;
-        else immsz = 8;
-        imm_rm( d, name, op == 0x80 || op == 0x82 ? 8 : sz, immsz, op == 0x83 );
+        imm_rm( d, dis_grp1[( d->p[d->pos] >> 3 ) & 7], op == 0x80 || op == 0x82 ? 8 : sz,
+                op == 0x81 ? sz : 8, op == 0x83 );
         break;
-    }
     case 0x84: two_rm( d, "TEST", 1, 8 ); break;
     case 0x85: two_rm( d, "TEST", 1, sz ); break;
     case 0x86: two_rm( d, "XCHG", 1, 8 ); break;
@@ -526,39 +527,27 @@ static void decode_one( DEC *d )
     case 0x89: two_rm( d, "MOV", 0, sz ); break;
     case 0x8A: two_rm( d, "MOV", 1, 8 ); break;
     case 0x8B: two_rm( d, "MOV", 1, sz ); break;
-    case 0x8C: {
-        int save = oplen; char rmbuf[40];
+    case 0x8C:
         set_mnem( "MOV" );
-        decode_modrm( d, &m, 16 );
-        mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-        oplen = save; ops[oplen] = 0;
-        if ( m.is_mem ) op_str( rmbuf ); else op_str( reg_name( m.rm, 16 ) );
-        op_str( "," ); op_str( sreg[m.reg] );
+        rm_take( d, &m, rmbuf );
+        op_rm( &m, rmbuf, 16, 0 );
+        op_str( "," ); op_str( dis_sreg[m.reg] );
         note_mem( d, &m, 16 );
         break;
-    }
     case 0x8D: two_rm( d, "LEA", 1, sz ); break;
-    case 0x8E: {
-        int save = oplen; char rmbuf[40];
+    case 0x8E:
         set_mnem( "MOV" );
-        decode_modrm( d, &m, 16 );
-        mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-        oplen = save; ops[oplen] = 0;
-        op_str( sreg[m.reg] ); op_str( "," );
-        if ( m.is_mem ) op_str( rmbuf ); else op_str( reg_name( m.rm, 16 ) );
+        rm_take( d, &m, rmbuf );
+        op_str( dis_sreg[m.reg] ); op_str( "," );
+        op_rm( &m, rmbuf, 16, 0 );
         note_mem( d, &m, 16 );
         break;
-    }
-    case 0x8F: {
-        int save = oplen; char rmbuf[40];
+    case 0x8F:
         set_mnem( "POP" );
-        decode_modrm( d, &m, sz );
-        mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-        oplen = save; ops[oplen] = 0;
-        if ( m.is_mem ) op_str( rmbuf ); else op_str( reg_name( m.rm, sz ) );
+        rm_take( d, &m, rmbuf );
+        op_rm( &m, rmbuf, sz, 0 );
         note_mem( d, &m, sz );
         break;
-    }
     case 0x90: set_mnem( "NOP" ); break;
     case 0x98: set_mnem( sz == 32 ? "CWDE" : "CBW" ); break;
     case 0x99: set_mnem( sz == 32 ? "CDQ" : "CWD" ); break;
@@ -604,16 +593,10 @@ static void decode_one( DEC *d )
     case 0xCE: set_mnem( "INTO" ); d->out->kind = DK_INT; break;
     case 0xCF: set_mnem( sz == 32 ? "IRETD" : "IRET" ); break;
     case 0xD0: case 0xD1: case 0xD2: case 0xD3: {
-        int     save = oplen; char rmbuf[40];
-        uint8_t modrm = d->p[d->pos];
-        const char *name = grp2[( modrm >> 3 ) & 7];
         int     osz = ( op & 1 ) ? sz : 8;
-        set_mnem( name );
-        decode_modrm( d, &m, osz );
-        mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-        oplen = save; ops[oplen] = 0;
-        if ( m.is_mem ) { op_str( osz == 8 ? "BYTE PTR " : ( osz == 32 ? "DWORD PTR " : "WORD PTR " ) ); op_str( rmbuf ); }
-        else op_str( reg_name( m.rm, osz ) );
+        set_mnem( dis_grp2[( d->p[d->pos] >> 3 ) & 7] );
+        rm_take( d, &m, rmbuf );
+        op_rm( &m, rmbuf, osz, 1 );
         op_str( "," );
         op_str( ( op & 2 ) ? "CL" : "1" );
         note_mem( d, &m, osz );
@@ -666,16 +649,11 @@ static void decode_one( DEC *d )
     case 0xF4: set_mnem( "HLT" ); break;
     case 0xF5: set_mnem( "CMC" ); break;
     case 0xF6: case 0xF7: {
-        int     save = oplen; char rmbuf[40];
-        uint8_t modrm = d->p[d->pos];
-        int     reg = ( modrm >> 3 ) & 7;
+        int     reg = ( d->p[d->pos] >> 3 ) & 7;
         int     osz = ( op & 1 ) ? sz : 8;
-        set_mnem( grp3[reg] );
-        decode_modrm( d, &m, osz );
-        mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-        oplen = save; ops[oplen] = 0;
-        if ( m.is_mem ) { op_str( osz == 8 ? "BYTE PTR " : ( osz == 32 ? "DWORD PTR " : "WORD PTR " ) ); op_str( rmbuf ); }
-        else op_str( reg_name( m.rm, osz ) );
+        set_mnem( dis_grp3[reg] );
+        rm_take( d, &m, rmbuf );
+        op_rm( &m, rmbuf, osz, 1 );
         if ( reg == 0 ) {               /* TEST takes an immediate */
             op_str( "," );
             if ( osz == 8 ) op_hex( fetch( d ), 2 );
@@ -692,22 +670,13 @@ static void decode_one( DEC *d )
     case 0xFC: set_mnem( "CLD" ); break;
     case 0xFD: set_mnem( "STD" ); break;
     case 0xFE: case 0xFF: {
-        int     save = oplen; char rmbuf[40];
-        uint8_t modrm = d->p[d->pos];
-        int     reg = ( modrm >> 3 ) & 7;
+        int     reg = ( d->p[d->pos] >> 3 ) & 7;
         int     osz = ( op & 1 ) ? sz : 8;
         static const char *g5[] = { "INC","DEC","CALL","CALL","JMP","JMP","PUSH","???" };
         set_mnem( g5[reg] );
-        decode_modrm( d, &m, osz );
-        mem_cpy( rmbuf, ops + save, oplen - save + 1 );
-        oplen = save; ops[oplen] = 0;
+        rm_take( d, &m, rmbuf );
         if ( reg == 3 || reg == 5 ) op_str( "FAR " );
-        if ( m.is_mem ) {
-            if ( reg <= 1 ) op_str( osz == 8 ? "BYTE PTR " : ( osz == 32 ? "DWORD PTR " : "WORD PTR " ) );
-            op_str( rmbuf );
-        } else {
-            op_str( reg_name( m.rm, osz ) );
-        }
+        op_rm( &m, rmbuf, osz, reg <= 1 );      /* INC, DEC: the size word */
         if ( reg == 2 || reg == 3 ) d->out->kind = DK_CALL;
         else if ( reg == 4 || reg == 5 ) d->out->kind = DK_JUMP;
         note_mem( d, &m, osz );
@@ -874,7 +843,7 @@ void show_insn( ADDR addr, int with_mem, DISASM *made )
                 dis.mem_seg == 2 ? cpu.ss : dis.mem_seg == 3 ? cpu.ds :
                 dis.mem_seg == 4 ? cpu.fs : cpu.gs;
         m.off = dis.mem_off;
-        out_str( sreg[dis.mem_seg] );
+        out_str( dis_sreg[dis.mem_seg] );
         out_ch( ':' );
         out_hex( dis.mem_off, mode == MODE_NAT ? 8 : 4 );
         out_ch( '=' );

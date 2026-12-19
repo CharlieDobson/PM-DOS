@@ -46,17 +46,12 @@ static const BAUD bauds[] = {
     { NULL, 0 }
 };
 
-static int text_is( const char *text, unsigned int len, const char *word )
-{
-    return str_len( word ) == len && str_nicmp( text, word, len ) == 0;
-}
-
 static unsigned int baud_of( const char *text, unsigned int len )
 {
     const BAUD *row;
 
     for ( row = bauds; row->word; row++ ) {
-        if ( text_is( text, len, row->word ) ) {
+        if ( word_is( text, len, row->word ) ) {
             return row->baud;
         }
     }
@@ -65,11 +60,11 @@ static unsigned int baud_of( const char *text, unsigned int len )
 
 static int parity_of( const char *text, unsigned int len )
 {
-    if ( text_is( text, len, "N" ) || text_is( text, len, "NONE" ) )  return 'n';
-    if ( text_is( text, len, "E" ) || text_is( text, len, "EVEN" ) )  return 'e';
-    if ( text_is( text, len, "O" ) || text_is( text, len, "ODD" ) )   return 'o';
-    if ( text_is( text, len, "M" ) || text_is( text, len, "MARK" ) )  return 'm';
-    if ( text_is( text, len, "S" ) || text_is( text, len, "SPACE" ) ) return 's';
+    if ( word_is( text, len, "N" ) || word_is( text, len, "NONE" ) )  return 'n';
+    if ( word_is( text, len, "E" ) || word_is( text, len, "EVEN" ) )  return 'e';
+    if ( word_is( text, len, "O" ) || word_is( text, len, "ODD" ) )   return 'o';
+    if ( word_is( text, len, "M" ) || word_is( text, len, "MARK" ) )  return 'm';
+    if ( word_is( text, len, "S" ) || word_is( text, len, "SPACE" ) ) return 's';
     return 0;
 }
 
@@ -83,21 +78,10 @@ static int data_of( const char *text, unsigned int len )
 
 static int stop_of( const char *text, unsigned int len )
 {
-    if ( text_is( text, len, "1" ) )   return 1;
-    if ( text_is( text, len, "1.5" ) ) return 15;
-    if ( text_is( text, len, "2" ) )   return 2;
+    if ( word_is( text, len, "1" ) )   return 1;
+    if ( word_is( text, len, "1.5" ) ) return 15;
+    if ( word_is( text, len, "2" ) )   return 2;
     return 0;
-}
-
-/* RETRY_*, or -1 for a word that is none of them */
-static int retry_of( const char *text, unsigned int len )
-{
-    if ( text_is( text, len, "E" ) )    return RETRY_E;
-    if ( text_is( text, len, "B" ) )    return RETRY_B;
-    if ( text_is( text, len, "R" ) )    return RETRY_R;
-    if ( text_is( text, len, "P" ) )    return RETRY_P;
-    if ( text_is( text, len, "N" ) || text_is( text, len, "NONE" ) ) return RETRY_NONE;
-    return -1;
 }
 
 /* the keyword form, from the first keyword on */
@@ -137,7 +121,7 @@ static int parse_keys( SCAN *sc, REQ *rq, ITEM *it )
             }
         } else if ( is_key( it, "RETRY=" ) ) {
             bit = 16;
-            if ( (val = retry_of( it->value, it->vlen )) < 0 ) {
+            if ( (val = retry_word( it->value, it->vlen )) < 0 ) {
                 return err_param( it );
             }
             rq->retry = val;
@@ -210,7 +194,7 @@ static int parse_places( SCAN *sc, REQ *rq, ITEM *it )
                     }
                     break;
                 case 4:
-                    if ( (val = retry_of( it->text, it->len )) < 0 ) {
+                    if ( (val = retry_word( it->text, it->len )) < 0 ) {
                         return err_param( it );
                     }
                     rq->retry = val;

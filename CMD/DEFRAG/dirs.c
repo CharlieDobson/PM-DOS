@@ -170,41 +170,56 @@ static int group_cmp( unsigned int one, unsigned int two )
     return diff ? diff : key_cmp( one, two );
 }
 
+/* A merge sort, so that what compares equal keeps its order: "cmp( a,
+   b ) <= 0" lets "a" go first. */
+void sort_index( unsigned int *items, unsigned int count, int (*cmp)( unsigned int, unsigned int ) )
+{
+    unsigned int *from = items, *into, *swap, width, lo, mid, hi, left, right, out;
+
+    if ( count < 2 ) {
+        return;
+    }
+    into = (unsigned int *)xalloc( count * sizeof( unsigned int ) );
+    for ( width = 1; width < count; width *= 2 ) {
+        for ( lo = 0; lo < count; lo += 2 * width ) {
+            mid = lo + width < count ? lo + width : count;
+            hi = lo + 2 * width < count ? lo + 2 * width : count;
+            left = lo;
+            right = mid;
+            for ( out = lo; out < hi; out++ ) {
+                if ( left < mid && (right >= hi || cmp( from[left], from[right] ) <= 0) ) {
+                    into[out] = from[left++];
+                } else {
+                    into[out] = from[right++];
+                }
+            }
+        }
+        swap = from;
+        from = into;
+        into = swap;
+    }
+    if ( from != items ) {                      /* an odd number of passes */
+        mem_cpy( items, from, count * sizeof( unsigned int ) );
+        into = from;
+    }
+    xfree( into );
+}
+
 /* the groups' numbers in the order they are to be in: as they lie, or
-   sorted - a merge sort, so that what compares equal keeps its order */
+   sorted */
 static unsigned int *order_of( unsigned int dirno, int sort )
 {
-    unsigned int *order, *spare, *swap, width, lo, mid, hi, left, right, out, index;
+    unsigned int *order, index;
 
     order = (unsigned int *)xalloc( (ngroups ? ngroups : 1) * sizeof( unsigned int ) );
     for ( index = 0; index < ngroups; index++ ) {
         order[index] = index;
     }
-    if ( sort == SORT_NONE || ngroups < 2 ) {
-        return order;
+    if ( sort != SORT_NONE ) {
+        sort_data = dirs[dirno].buf.data;
+        sort_by = sort;
+        sort_index( order, ngroups, group_cmp );
     }
-    sort_data = dirs[dirno].buf.data;
-    sort_by = sort;
-    spare = (unsigned int *)xalloc( ngroups * sizeof( unsigned int ) );
-    for ( width = 1; width < ngroups; width *= 2 ) {
-        for ( lo = 0; lo < ngroups; lo += 2 * width ) {
-            mid = lo + width < ngroups ? lo + width : ngroups;
-            hi = lo + 2 * width < ngroups ? lo + 2 * width : ngroups;
-            left = lo;
-            right = mid;
-            for ( out = lo; out < hi; out++ ) {
-                if ( left < mid && (right >= hi || group_cmp( order[left], order[right] ) <= 0) ) {
-                    spare[out] = order[left++];
-                } else {
-                    spare[out] = order[right++];
-                }
-            }
-        }
-        swap = order;
-        order = spare;
-        spare = swap;
-    }
-    xfree( spare );
     return order;
 }
 
@@ -226,13 +241,14 @@ void dir_children( unsigned int dirno, int sort, U32LIST *out )
 }
 
 /* Arrange the copy in memory.  1 = it is not what is on the disk any
-   more. */
+   more, and is held whole: every sector of it, those past the new end
+   mark cleared, to be written. */
 static int arrange( unsigned int dirno, int sort )
 {
     DIRINFO *di = &dirs[dirno];
     /* the root goes out in whole sectors, and its entries need not fill
        the last one */
-    unsigned int bytes = di->buf.fixed_root ? vol.root_secs * vol.bps : di->buf.nent * 32;
+    unsigned int bytes = di->buf.fixed_root ? vol.root_secs * vol.bps : di->buf.cap * 32;
     unsigned int end, at = 0, index, part, *order, *who, *from;
     const GROUP *grp;
     uint8_t *image;
@@ -241,7 +257,7 @@ static int arrange( unsigned int dirno, int sort )
     end = groups_of( dirno );
     order = order_of( dirno, sort );
     image = (uint8_t *)xzalloc( bytes ? bytes : 32 );
-    who = (unsigned int *)xzalloc( (di->buf.nent ? di->buf.nent : 1) * sizeof( unsigned int ) );
+    who = (unsigned int *)xzalloc( (di->buf.cap ? di->buf.cap : 1) * sizeof( unsigned int ) );
     from = (unsigned int *)xalloc( (end ? end : 1) * sizeof( unsigned int ) );
     for ( index = 0; index < ngroups; index++ ) {
         grp = &groups[order[index]];
@@ -267,12 +283,14 @@ static int arrange( unsigned int dirno, int sort )
     xfree( arranged.old );
     xfree( arranged.from );
     arranged.old = di->buf.data;
+    arranged.old_nent = di->buf.nent;
     arranged.from = from;
     arranged.dirno = dirno;
     arranged.sorted = sort != SORT_NONE;
     arranged.old_end = end;
     arranged.new_end = at;
     di->buf.data = image;
+    di->buf.nent = di->buf.cap;
     xfree( di->who );
     di->who = who;
     for ( index = 0; index < di->buf.nent; index++ ) {
@@ -301,12 +319,13 @@ int dir_unsort( unsigned int dirno )
     if ( arranged.old == NULL || arranged.dirno != dirno ) {
         return 0;
     }
-    who = (unsigned int *)xzalloc( (di->buf.nent ? di->buf.nent : 1) * sizeof( unsigned int ) );
+    who = (unsigned int *)xzalloc( (arranged.old_nent ? arranged.old_nent : 1) * sizeof( unsigned int ) );
     for ( index = 0; index < arranged.new_end; index++ ) {
         who[arranged.from[index]] = di->who[index];
     }
     xfree( di->buf.data );
     di->buf.data = arranged.old;
+    di->buf.nent = arranged.old_nent;
     arranged.old = NULL;
     xfree( arranged.from );
     arranged.from = NULL;
@@ -318,6 +337,75 @@ int dir_unsort( unsigned int dirno )
         }
     }
     return arrange( dirno, SORT_NONE );
+}
+
+/* who[] the length of what a directory holds now, which was "had"
+   entries: grown with nobody in the new ones, or cut */
+static void who_fit( DIRINFO *di, unsigned int had )
+{
+    unsigned int *who, keep = had < di->buf.nent ? had : di->buf.nent;
+
+    if ( had == di->buf.nent ) {
+        return;
+    }
+    if ( had < di->buf.nent ) {
+        who = (unsigned int *)xzalloc( di->buf.nent * sizeof( unsigned int ) );
+    } else {
+        who = (unsigned int *)try_alloc( (keep ? keep : 1) * sizeof( unsigned int ) );
+        if ( who == NULL ) {
+            return;                     /* the longer one does as well */
+        }
+    }
+    mem_cpy( who, di->who, keep * sizeof( unsigned int ) );
+    xfree( di->who );
+    di->who = who;
+}
+
+uint32_t dir_whole( unsigned int dirno )
+{
+    DIRINFO *di = &dirs[dirno];
+    unsigned int had = di->buf.nent;
+    uint32_t bad = dir_load_rest( &di->buf );
+
+    who_fit( di, had );
+    return bad;
+}
+
+void dir_live( unsigned int dirno )
+{
+    DIRINFO *di = &dirs[dirno];
+    unsigned int had = di->buf.nent;
+
+    dir_drop_rest( &di->buf );
+    who_fit( di, had );
+}
+
+/* What arranged.old lacks is read from the disk, which has the
+   directory as it was until a sector of the new one is written. */
+uint32_t dir_old_whole( void )
+{
+    DIRBUF *dir;
+    uint8_t *old;
+    uint32_t bad;
+
+    if ( arranged.old == NULL ) {
+        return 0;
+    }
+    dir = &dirs[arranged.dirno].buf;
+    if ( arranged.old_nent >= dir->cap ) {
+        return 0;
+    }
+    old = (uint8_t *)xalloc( dir->cap * 32 );
+    mem_cpy( old, arranged.old, arranged.old_nent * 32 );
+    bad = dir_read_rest( dir, arranged.old_nent / (vol.bps / 32), old );
+    if ( bad != 0 ) {
+        xfree( old );
+        return bad;
+    }
+    xfree( arranged.old );
+    arranged.old = old;
+    arranged.old_nent = dir->cap;
+    return 0;
 }
 
 /* the drive is being let go: nothing is remembered of its directories */

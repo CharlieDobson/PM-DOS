@@ -202,8 +202,6 @@ static unsigned char fdx;       /* the PHY agreed full duplex */
 static int      phy_addr = -1;
 static const char *speed;       /* what the PHY agreed, for the name */
 
-static uint32_t align16( uint32_t p ) { return ( p + 15 ) & ~15L; }
-
 static void el_cmd( uint16_t cmd )
 {
     unsigned int n;
@@ -214,16 +212,6 @@ static void el_cmd( uint16_t cmd )
 }
 
 static void el_window( int win ) { outw( net_port + EL_CMD, (uint16_t)( CMD_SELWIN | win ) ); }
-
-static void name_add( const char *text )
-{
-    char *to = net_name;
-    int  left = (int)sizeof( net_name ) - 1;
-
-    while ( *to && left ) { to++; left--; }
-    while ( *text && left ) { *to++ = *text++; left--; }
-    *to = 0;
-}
 
 /* one EEPROM word: the command, then the busy bit waited on, 162us at
    a time (the read takes that long), at most eleven times */
@@ -242,18 +230,13 @@ static uint16_t ee_word( int addr )
 
 int card_find( void )
 {
-    PCI_ID one[2];
     int isio, i, from;
     uint32_t at;
     unsigned int need;
     uint8_t *pool;
 
-    one[1].vendor = 0;
-    one[1].device = 0;
     for ( chip = chips; chip->device; chip++ ) {
-        one[0].vendor = 0x10B7;
-        one[0].device = chip->device;
-        if ( net_pci_find( one, 0 ) ) break;
+        if ( net_pci_find_one( 0x10B7, chip->device ) ) break;
     }
     if ( chip->device == 0 ) { net_strcpy( net_name, "3Com 3C90x" ); return 1; }
     if ( net_line ) net_strcpy( net_name, chip->name );     /* after a park the name
@@ -290,7 +273,7 @@ int card_find( void )
         need = RXN * sizeof( DESC ) + TXN * sizeof( DESC ) + ( RXN + TXN ) * BUFSZ + 16;
         pool = net_alloc( need );
         if ( pool == 0 ) return 1;
-        at = align16( (uint32_t)pool );
+        at = NET_ALIGN( (uint32_t)pool, 16 );
         rxd = (volatile DESC *)at;  at += RXN * sizeof( DESC );
         txd = (volatile DESC *)at;  at += TXN * sizeof( DESC );
         for ( i = 0; i < RXN; i++ ) { rxbuf[i] = (uint8_t *)at; at += BUFSZ; }
@@ -396,14 +379,14 @@ static void choose_xcvr( void )
 
     net_strcpy( net_name, chip->name );
     switch ( xcvr ) {
-    case XCVR_10T:   name_add( ", 10BASE-T" );   break;
-    case XCVR_AUI:   name_add( ", AUI" );        break;
-    case XCVR_10B2:  name_add( ", 10BASE2" );    break;
-    case XCVR_100TX: name_add( ", 100BASE-TX" ); break;
-    case XCVR_100FX: name_add( ", 100BASE-FX" ); break;
-    default:         name_add( ", " ); name_add( ( link > 0 && speed ) ? speed : "MII" ); break;
+    case XCVR_10T:   net_name_add( ", 10BASE-T" );   break;
+    case XCVR_AUI:   net_name_add( ", AUI" );        break;
+    case XCVR_10B2:  net_name_add( ", 10BASE2" );    break;
+    case XCVR_100TX: net_name_add( ", 100BASE-TX" ); break;
+    case XCVR_100FX: net_name_add( ", 100BASE-FX" ); break;
+    default:         net_name_add( ", " ); net_name_add( ( link > 0 && speed ) ? speed : "MII" ); break;
     }
-    if ( link == 0 ) name_add( ", no link" );
+    if ( link == 0 ) net_name_add( ", no link" );
 }
 
 /* the chosen transceiver into InternalConfig, the duplex into MacCtrl,
@@ -543,13 +526,7 @@ int card_send( const uint8_t *frame, unsigned int len )
        with the list, on every chip of the family */
     for ( n = 0; n < SPIN_TX && inl( net_port + OP_DNLISTPTR ) != 0; n++ ) ;
     if ( inl( net_port + OP_DNLISTPTR ) != 0 ) { net_stats.txerrors++; return 0; }
-    if ( len < 60 ) {
-        net_memzero( txbuf[entry], 60 );
-        net_memcpy( txbuf[entry], frame, len );
-        len = 60;
-    } else {
-        net_memcpy( txbuf[entry], frame, len );
-    }
+    len = net_tx_fill( txbuf[entry], frame, len );
     d->next = 0;
     d->status = len;                            /* the header: no indication asked */
     d->addr = (uint32_t)txbuf[entry];

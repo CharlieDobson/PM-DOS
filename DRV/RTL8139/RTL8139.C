@@ -164,7 +164,6 @@ void card_stop( void )
 
 int card_send( const uint8_t *frame, unsigned int len )
 {
-    static uint8_t pad[64];
     int entry = tx_cur;
     unsigned int n;
 
@@ -174,13 +173,7 @@ int card_send( const uint8_t *frame, unsigned int len )
         }
         if ( n == SPIN_TX ) { net_stats.txerrors++; return 0; }
     }
-    net_memcpy( txbuf[entry], frame, len );
-    if ( len < 60 ) {
-        net_memzero( pad, sizeof( pad ) );
-        net_memcpy( pad, frame, len );
-        net_memcpy( txbuf[entry], pad, 60 );
-        len = 60;
-    }
+    len = net_tx_fill( txbuf[entry], frame, len );
     outl( net_port + R_TSAD0 + entry * 4, (uint32_t)txbuf[entry] );
     outl( net_port + R_TSD0 + entry * 4, TX_THRESH | len );
     tx_used[entry] = 1;

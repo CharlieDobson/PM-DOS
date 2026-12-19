@@ -669,10 +669,7 @@ static int voc_open( SRC *src, const DECOPT *opt, DECINFO *info, void **state )
         voc_close( voc );
         return DE_UNSUPPORTED;
     }
-    voc->down = opt->down > 2 ? 2 : opt->down;
-    while ( voc->down > 0 && (voc->rate >> voc->down) < 8000 ) {
-        voc->down--;
-    }
+    voc->down = (uint8_t)dec_down( opt->down, voc->rate );
     voc->out_ch = (uint8_t)(voc->channels == 1 || opt->mono ? 1 : 2);
     info->file_rate = voc->rate;
     info->rate = voc->rate >> voc->down;
@@ -680,14 +677,7 @@ static int voc_open( SRC *src, const DECOPT *opt, DECINFO *info, void **state )
     info->channels = voc->out_ch;
     info->flags = DIF_SEEK;
     info->length_ms = fx_umuldiv( voc->frames_total, 1000, voc->rate );
-    /* a large file divided first, so the quotient fits 32 bits */
-    if ( info->length_ms == 0 ) {
-        info->kbps = 0;
-    } else if ( src->size < 0x20000000UL ) {
-        info->kbps = fx_umuldiv( src->size, 8, info->length_ms );
-    } else {
-        info->kbps = src->size / info->length_ms * 8;
-    }
+    info->kbps = dec_kbps( src->size, info->length_ms );
     *state = voc;
     return DE_OK;
 }
@@ -700,11 +690,7 @@ static int voc_seek( void *state, uint32_t ms, uint32_t *at_ms )
     VOCSTATE *voc = (VOCSTATE *)state;
     uint32_t want, done;
 
-    /* a time past what 32 bits of frames can say is the end anyway */
-    if ( ms > 0xFFFFFFFFUL / voc->rate * 1000UL ) {
-        ms = 0xFFFFFFFFUL / voc->rate * 1000UL;
-    }
-    want = fx_umuldiv( ms, voc->rate, 1000 );
+    want = dec_ms_frames( ms, voc->rate );
     start_over( voc );
     done = pass_frames( voc, want, 0 );
     *at_ms = fx_umuldiv( done, 1000, voc->rate );

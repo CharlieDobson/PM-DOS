@@ -625,15 +625,19 @@ static void close_card( void )
     }
 }
 
+/* the codec and the file closed, nothing left pointing at either */
+static void close_file( void )
+{
+    codec->close( dstate );
+    codec = NULL;
+    dstate = NULL;
+    src_close( &src );
+}
+
 void pl_close( void )
 {
     close_card();
-    if ( codec != NULL ) {
-        codec->close( dstate );
-        codec = NULL;
-        dstate = NULL;
-        src_close( &src );
-    }
+    if ( codec != NULL ) close_file();
     state = PS_EMPTY;
 }
 
@@ -905,9 +909,7 @@ static int open_at( uint32_t at_ms, int step )
     }
     rc = info_fits() ? open_output() : DE_FORMAT;
     if ( rc != DE_OK ) {
-        codec->close( dstate );
-        codec = NULL;
-        src_close( &src );
+        close_file();
         return rc;
     }
     eqtd_set( &eq_live, in_rate, in_ch );
@@ -1006,14 +1008,7 @@ void pl_play( void )
         pl_stop();
     }
     if ( state == PS_PAUSED ) {
-        if ( card_running ) {
-            if ( card_open ) {
-                drv_call( AUD_START, NULL, 0, NULL );
-            } else {
-                clock_start = sys_clock_ms();
-                clock_running = 1;
-            }
-        }
+        if ( card_running ) start_output();
         state = PS_PLAYING;
     } else if ( state == PS_STOPPED ) {
         state = PS_PLAYING;
@@ -1147,11 +1142,7 @@ static int open_again( uint32_t at_ms )
     int was = state, rc;
 
     close_card();
-    if ( codec != NULL ) {
-        codec->close( dstate );
-        codec = NULL;
-        src_close( &src );
-    }
+    if ( codec != NULL ) close_file();
     rc = open_at( at_ms, auto_step );
     if ( rc != DE_OK ) {
         state = PS_EMPTY;

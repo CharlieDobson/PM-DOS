@@ -317,46 +317,12 @@ static const char *const xc_name[3] = { "AUI", "BNC", "TP" };
 /* the lines this driver says                                        */
 /* ---------------------------------------------------------------- */
 
-static char say_buf[96];
-static int  say_len;
-
-static void say_text( const char *text )
-{
-    while ( *text && say_len < (int)sizeof( say_buf ) - 3 ) say_buf[say_len++] = *text++;
-}
+#define SAY_SIZE 96            /* a line: 93 characters at the most */
 
 static void say_begin( const char *text )
 {
-    say_len = 0;
-    say_text( "EtherExpress 16" );
-    say_text( text );
-}
-
-static void say_hex( uint32_t value, int digits )
-{
-    static const char hexdig[] = "0123456789ABCDEF";
-    int shift;
-
-    for ( shift = ( digits - 1 ) * 4; shift >= 0; shift -= 4 ) {
-        if ( say_len < (int)sizeof( say_buf ) - 3 ) say_buf[say_len++] = hexdig[( value >> shift ) & 15];
-    }
-}
-
-static void say_dec( unsigned int value )
-{
-    char digits[12];
-    int  count = 0;
-
-    do { digits[count++] = (char)( '0' + value % 10 ); value /= 10; } while ( value && count < 11 );
-    while ( count && say_len < (int)sizeof( say_buf ) - 3 ) say_buf[say_len++] = digits[--count];
-}
-
-static void say_end( void )
-{
-    say_buf[say_len++] = '\r';
-    say_buf[say_len++] = '\n';
-    say_buf[say_len] = 0;
-    net_print( say_buf );
+    net_say_begin( SAY_SIZE, "EtherExpress 16" );
+    net_say_text( text );
 }
 
 /* ---------------------------------------------------------------- */
@@ -602,28 +568,6 @@ static uint16_t ee_size( void )
     return kb;
 }
 
-/* Is /NAME on the DEVICE= line?  Only at the load, while NETCORE has the
-   line.  A letter or digit straight after NAME makes it another switch.
-   None of these begins as NETCORE's do (/P: /M: /I: /PO). */
-static int ee_switch( const char *name )
-{
-    const char *at = net_line;
-    char ch;
-    int  i;
-
-    if ( at == 0 ) return 0;
-    while ( *at && *at != ' ' && *at != '\t' && *at != '\r' && *at != '\n' ) at++;
-    for ( ; *at && *at != '\r' && *at != '\n'; at++ ) {
-        if ( *at != '/' ) continue;
-        for ( i = 0; name[i] && ( at[1 + i] | 0x20 ) == ( name[i] | 0x20 ); i++ ) ;
-        if ( name[i] ) continue;
-        ch = (char)( at[1 + i] | 0x20 );
-        if ( ( ch >= 'a' && ch <= 'z' ) || ( ch >= '0' && ch <= '9' ) ) continue;
-        return 1;
-    }
-    return 0;
-}
-
 /* the code the IRQ select register takes for LINE, 0 for none */
 static uint8_t line_code( uint8_t line )
 {
@@ -663,11 +607,11 @@ static int ee_find_first( void )
         sum = ee_id( base, &which );
         if ( sum != EE_SIG || which != 0x0F ) {
             say_begin( ": no card at " );
-            say_hex( base, 3 );
-            say_text( "h (ID reads " );
-            say_hex( sum, 4 );
-            say_text( ", BABA wanted)" );
-            say_end();
+            net_say_hex( base, 3 );
+            net_say_text( "h (ID reads " );
+            net_say_hex( sum, 4 );
+            net_say_text( ", BABA wanted)" );
+            net_say_end();
             return 1;
         }
     } else {
@@ -676,7 +620,7 @@ static int ee_find_first( void )
         }
         if ( base == 0 ) {
             say_begin( ": no card answers at 200h-270h or 300h-370h" );
-            say_end();
+            net_say_end();
             return 1;
         }
     }
@@ -702,50 +646,51 @@ static int ee_find_first( void )
     }
     if ( !net_mac_ok( net_mac ) ) {
         say_begin( " at " );
-        say_hex( base, 3 );
-        say_text( "h: station address " );
+        net_say_hex( base, 3 );
+        net_say_text( "h: station address " );
         for ( i = 0; i < 6; i++ ) {
-            if ( i ) say_text( "-" );
-            say_hex( net_mac[i], 2 );
+            if ( i ) net_say_text( "-" );
+            net_say_hex( net_mac[i], 2 );
         }
-        say_text( ", EEPROM sum " );
-        say_hex( sum, 4 );
-        say_end();
+        net_say_text( ", EEPROM sum " );
+        net_say_hex( sum, 4 );
+        net_say_end();
         return 1;
     }
     if ( sum != EE_SIG ) {
         /* Linux goes on with a bad sum, the BSD drivers refuse the card;
            the address is good, so it goes on, saying so */
         say_begin( " at " );
-        say_hex( base, 3 );
-        say_text( "h: EEPROM sum " );
-        say_hex( sum, 4 );
-        say_text( ", BABA wanted; word 0 is " );
-        say_hex( w0, 4 );
-        say_end();
+        net_say_hex( base, 3 );
+        net_say_text( "h: EEPROM sum " );
+        net_say_hex( sum, 4 );
+        net_say_text( ", BABA wanted; word 0 is " );
+        net_say_hex( w0, 4 );
+        net_say_end();
     }
 
     ee_code = (uint8_t)( ( w0 >> W0_LINE ) & 7 );
     if ( code_line[ee_code] == NIC_NOIRQ ) ee_code = 0;
     ee_xc_rom = (unsigned char)( !( w0 & W0_OWN ) ? XC_AUI : ( w5 & W5_TP ) ? XC_TP : XC_BNC );
     ee_xc = ee_xc_rom;
-    if ( ee_switch( "TP" ) ) ee_xc = XC_TP;
-    else if ( ee_switch( "BNC" ) ) ee_xc = XC_BNC;
-    else if ( ee_switch( "AUI" ) ) ee_xc = XC_AUI;
-    ee_wide = (unsigned char)( ( w0 & W0_WIDE ) && !ee_switch( "8" ) );
+    /* none of these begins as NETCORE's own do (/P: /M: /I: /PO) */
+    if ( net_switch( "TP" ) ) ee_xc = XC_TP;
+    else if ( net_switch( "BNC" ) ) ee_xc = XC_BNC;
+    else if ( net_switch( "AUI" ) ) ee_xc = XC_AUI;
+    ee_wide = (unsigned char)( ( w0 & W0_WIDE ) && !net_switch( "8" ) );
     if ( !ee_wide ) outb( net_port + EE_CONFIG, (uint8_t)( inb( net_port + EE_CONFIG ) & ~CFG_16BIT ) );
 
     ee_kb = ee_size();
     if ( ee_kb != 16 && ee_kb != 32 && ee_kb != 48 && ee_kb != 64 ) {
         say_begin( " at " );
-        say_hex( base, 3 );
-        say_text( "h: card memory test gave " );
-        say_dec( ee_kb );
-        say_text( "K; configuration " );
-        say_hex( inb( net_port + EE_CONFIG ), 2 );
-        say_text( "h, EEPROM word 0 " );
-        say_hex( w0, 4 );
-        say_end();
+        net_say_hex( base, 3 );
+        net_say_text( "h: card memory test gave " );
+        net_say_dec( ee_kb );
+        net_say_text( "K; configuration " );
+        net_say_hex( inb( net_port + EE_CONFIG ), 2 );
+        net_say_text( "h, EEPROM word 0 " );
+        net_say_hex( w0, 4 );
+        net_say_end();
         return 1;
     }
     ee_bytes = (unsigned int)ee_kb << 10;
@@ -754,10 +699,10 @@ static int ee_find_first( void )
 
     if ( ee_xc != ee_xc_rom ) {
         say_begin( ": " );
-        say_text( xc_name[ee_xc] );
-        say_text( " as the DEVICE= line says; the EEPROM says " );
-        say_text( xc_name[ee_xc_rom] );
-        say_end();
+        net_say_text( xc_name[ee_xc] );
+        net_say_text( " as the DEVICE= line says; the EEPROM says " );
+        net_say_text( xc_name[ee_xc_rom] );
+        net_say_end();
     }
 
     /* The line.  /I:2 is the line an AT calls 9; one the card does not
@@ -767,16 +712,16 @@ static int ee_find_first( void )
     if ( net_opt_irq == 2 ) net_opt_irq = 9;
     if ( net_opt_irq != NIC_NOIRQ && line_code( net_opt_irq ) == 0 ) {
         say_begin( ": the card cannot use IRQ " );
-        say_dec( net_opt_irq );
-        say_text( " (3, 4, 5, 9, 10, 11); polled" );
-        say_end();
+        net_say_dec( net_opt_irq );
+        net_say_text( " (3, 4, 5, 9, 10, 11); polled" );
+        net_say_end();
         net_opt_irq = NIC_NOIRQ;
         net_irq = NIC_NOIRQ;
     } else if ( net_opt_irq == NIC_NOIRQ ) {
         net_irq = code_line[ee_code];
         if ( net_irq == NIC_NOIRQ ) {
             say_begin( ": the EEPROM names no IRQ; polled (/I: gives one)" );
-            say_end();
+            net_say_end();
         }
     }
     ee_name();
@@ -1003,19 +948,19 @@ static void ee_cable_test( void )
     if ( status & CB_C ) {
         if ( result & TDR_OK ) return;
         say_begin( " cable test: " );
-        if ( result & TDR_XCVR ) say_text( "transceiver problem (no link?)" );
+        if ( result & TDR_XCVR ) net_say_text( "transceiver problem (no link?)" );
         else if ( result & ( TDR_OPEN | TDR_SHORT ) ) {
-            say_text( result & TDR_OPEN ? "open circuit " : "short circuit " );
-            say_dec( result & TDR_TIME );
-            say_text( " clocks away" );
+            net_say_text( result & TDR_OPEN ? "open circuit " : "short circuit " );
+            net_say_dec( result & TDR_TIME );
+            net_say_text( " clocks away" );
         } else {
-            say_text( "result " );
-            say_hex( result, 4 );
+            net_say_text( "result " );
+            net_say_hex( result, 4 );
         }
     } else {
         say_begin( " cable test did not finish" );
     }
-    say_end();
+    net_say_end();
 }
 
 /* a step of card_setup that failed, said at the load */
@@ -1023,11 +968,11 @@ static int ee_failed( int said, const char *what, uint16_t value )
 {
     if ( said ) {
         say_begin( ": " );
-        say_text( what );
-        say_hex( value, 4 );
-        say_text( ", SCB status " );
-        say_hex( scb_status(), 4 );
-        say_end();
+        net_say_text( what );
+        net_say_hex( value, 4 );
+        net_say_text( ", SCB status " );
+        net_say_hex( scb_status(), 4 );
+        net_say_end();
     }
     return 1;
 }

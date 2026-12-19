@@ -791,10 +791,7 @@ static int wav_open( SRC *src, const DECOPT *opt, DECINFO *info, void **state )
         wav_close( wav );
         return DE_NOMEM;
     }
-    wav->down = opt->down > 2 ? 2 : opt->down;
-    while ( wav->down > 0 && (wav->rate >> wav->down) < 8000 ) {
-        wav->down--;                    /* not below 8 kHz */
-    }
+    wav->down = (uint8_t)dec_down( opt->down, wav->rate );
     wav->mono = opt->mono;
     wav->out_ch = (uint8_t)(wav->channels == 1 || opt->mono ? 1 : 2);
 
@@ -805,15 +802,7 @@ static int wav_open( SRC *src, const DECOPT *opt, DECINFO *info, void **state )
     info->bits = (uint8_t)(wav->tag == WF_IMAADPCM || wav->tag == WF_MSADPCM ? 4 : wav->bits);
     info->flags = DIF_SEEK;
     info->length_ms = fx_umuldiv( wav->frames, 1000, wav->rate );
-    /* bits a millisecond; a large file divided first, so the quotient
-       fits 32 bits whatever the length */
-    if ( info->length_ms == 0 ) {
-        info->kbps = 0;
-    } else if ( data_len < 0x20000000UL ) {
-        info->kbps = fx_umuldiv( data_len, 8, info->length_ms );
-    } else {
-        info->kbps = data_len / info->length_ms * 8;
-    }
+    info->kbps = dec_kbps( data_len, info->length_ms );
     switch ( wav->tag ) {
     case WF_PCM:
         sfmt( info->format, sizeof( info->format ), "Wave, %u-bit PCM", wav->bits );
@@ -844,11 +833,7 @@ static int wav_seek( void *state, uint32_t ms, uint32_t *at_ms )
     WAVSTATE *wav = (WAVSTATE *)state;
     uint32_t frame, unit, pos;
 
-    /* a time past what 32 bits of frames can say is the end anyway */
-    if ( ms > 0xFFFFFFFFUL / wav->rate * 1000UL ) {
-        ms = 0xFFFFFFFFUL / wav->rate * 1000UL;
-    }
-    frame = fx_umuldiv( ms, wav->rate, 1000 );
+    frame = dec_ms_frames( ms, wav->rate );
     if ( wav->frames && frame > wav->frames ) {
         frame = wav->frames;
     }

@@ -22,7 +22,10 @@
  * sector where the PM-DOS boot needs nine.  FAT16 up to the 2GB FAT16
  * can hold, with the smallest cluster that keeps the count inside
  * FAT16, so that every DOS can read the drive; FAT32 past that, or
- * when the partition's type byte (0Bh, 0Ch) asks for it.
+ * when the partition's type byte (0Bh, 0Ch) asks for it.  FORMAT and
+ * FDISK's Format take FAT16's cluster from Microsoft's table instead
+ * (INC\FATNEW.INC): a 16MB to 64MB drive gets 2K clusters there and
+ * 1K here.  FAT32's sizes are the table's.
  *
  * THE BOOT CODE.  The volume boot record is stage 1 (BOOT\BOOTHD.ASM);
  * all it does is read the 8 sectors of stage 2, which walks the FAT to

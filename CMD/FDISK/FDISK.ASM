@@ -5132,7 +5132,7 @@ gpk_out:
 ; make FAT16 of it anyway, and the type would be a promise the volume
 ; does not keep.
 ;
-; A volume that exists says its own width, and is labelled by it: 01h
+; A volume that exists says its own width, and is labeled by it: 01h
 ; for FAT12, 04h or 06h for FAT16, by the same rule.  Empty space has
 ; no width, so the label is the prediction above - and FORMAT is free
 ; to disagree, which is why the type may be given explicitly.
