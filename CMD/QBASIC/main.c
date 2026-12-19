@@ -1551,18 +1551,12 @@ void app_command( int cmd )
 /* the mouse                                                           */
 /* ------------------------------------------------------------------ */
 
-static int held_next( int hundredths )
-{
-    frame();
-    return key_next( hundredths, scr_dump );
-}
-
 static void text_drag( VIEW *view )
 {
     int key, row, col, rows = view_text_rows( view ), first = view->row + 1;
 
     for ( ;; ) {
-        key = held_next( 8 );
+        key = key_held( 8, frame );
         if ( key == K_MOUSE ) {
             if ( mouse.kind == ME_UP ) {
                 return;
@@ -1589,7 +1583,7 @@ static void scroll_held( VIEW *view, int part )
 
     view_scroll_part( view, part, mouse.row, mouse.col );
     for ( ;; ) {
-        key = held_next( delay );
+        key = key_held( delay, frame );
         if ( key == K_MOUSE ) {
             if ( mouse.kind == ME_UP ) {
                 return;
@@ -1620,23 +1614,15 @@ static int status_click( int col )
         { "<Esc=Cancel>", K_ESC }, { "<Ctrl+F1=Next>", K_CTRLF1 }, { "<Alt+F1=Back>", K_ALTF1 }
     };
     char line[100];
-    int index, at, filled;
-    unsigned int len;
+    int index, at;
 
     for ( at = 0; at < scr_cols && at < (int)sizeof( line ) - 1; at++ ) {
-        line[at] = (char)(scr_cell( scr_rows - 1, at ) & 0xFF);
+        line[at] = (char)(scr_at( scr_rows - 1, at ) & 0xFF);
     }
     line[at] = 0;
-    filled = at;
     for ( index = 0; index < (int)(sizeof( words ) / sizeof( words[0] )); index++ ) {
-        len = str_len( words[index].word );
-        for ( at = 0; at + (int)len <= filled; at++ ) {
-            if ( str_nicmp( line + at, words[index].word, len ) == 0 ) {
-                if ( col >= at && col < at + (int)len ) {
-                    return words[index].key;
-                }
-                break;
-            }
+        if ( scr_word_at( line, 0, words[index].word, col ) ) {
+            return words[index].key;
         }
     }
     return 0;
@@ -2043,7 +2029,7 @@ void qbasic_main( void )
         path_default_ext( file, sizeof( file ), ".BAS" );
     }
     con_capture_dos();
-    key_init();
+    key_init( "QBTEST", "QBHOLD" );
     if ( has_file ) {
         start_drive_check( file );
     }

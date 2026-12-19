@@ -245,7 +245,7 @@ static void menu_draw_pull( int menu, int sel )
             scr_put( row, left + width - 2 - keys, items[index].keys, attr );
         }
     }
-    scr_shadow( 1, left, count + 2, left + width - 1 );
+    scr_shadow( 1, left, count + 2, left + width - 1, pal.shadow );
 }
 
 static int menu_by_letter( int letter )
@@ -592,14 +592,14 @@ static int list_thumb( CTL *ctl, int track )
     if ( track < 1 || ctl->count <= rows ) {
         return 0;
     }
-    return ctl->top * (track - 1) / (ctl->count - rows);
+    return scroll_thumb( ctl->top, ctl->count - rows, track );
 }
 
 static void draw_list( DLG *dlg, CTL *ctl, int focus )
 {
     int top = dlg->top + ctl->row, left = dlg->left + ctl->col;
     int rows = list_rows( ctl ), cols = ctl->columns > 1 ? ctl->columns : 1;
-    int colw = list_colw( ctl ), index, item, c, len, track;
+    int colw = list_colw( ctl ), index, item, c, len;
     const char *text;
 
     scr_box( top, left, top + ctl->height - 1, left + ctl->width - 1, pal.menu );
@@ -656,15 +656,8 @@ static void draw_list( DLG *dlg, CTL *ctl, int focus )
     if ( cols == 1 ) {
         /* the scroll bar stands in the right-hand border, the list long
            or short (QBasic 1.1's) */
-        track = rows - 2;
-        scr_ch( top + 1, left + ctl->width - 1, 0x18, pal.scroll );
-        for ( index = 0; index < track; index++ ) {
-            scr_ch( top + 2 + index, left + ctl->width - 1, 0xB0, pal.scroll );
-        }
-        scr_ch( top + rows, left + ctl->width - 1, 0x19, pal.scroll );
-        if ( track > 0 ) {
-            scr_ch( top + 2 + list_thumb( ctl, track ), left + ctl->width - 1, ' ', pal.thumb );
-        }
+        scr_vbar( top + 1, left + ctl->width - 1, rows, 0xB0, list_thumb( ctl, rows - 2 ),
+                  pal.scroll, pal.thumb );
     } else {
         /* ...and a list in columns has it in the bottom border */
         int bottom = top + ctl->height - 1, width = ctl->width - 4, pages;
@@ -672,7 +665,7 @@ static void draw_list( DLG *dlg, CTL *ctl, int focus )
         scr_fill( bottom, left + 2, width, 0xB0, pal.scroll );
         scr_ch( bottom, left + ctl->width - 2, 0x1A, pal.scroll );
         pages = ctl->count > 0 ? (ctl->count - 1) / rows : 0;
-        scr_ch( bottom, left + 2 + (pages > 0 ? (ctl->top / rows) * (width - 1) / pages : 0), ' ', pal.thumb );
+        scr_ch( bottom, left + 2 + scroll_thumb( ctl->top / rows, pages, width ), ' ', pal.thumb );
     }
     if ( ctl->text ) {
         len = scr_hotlen( ctl->text );
@@ -706,7 +699,7 @@ void dlg_draw( DLG *dlg )
     const char *text, *end;
 
     scr_box( dlg->top, dlg->left, dlg->top + dlg->rows - 1, dlg->left + dlg->cols - 1, pal.menu );
-    scr_shadow( dlg->top, dlg->left, dlg->top + dlg->rows - 1, dlg->left + dlg->cols - 1 );
+    scr_shadow( dlg->top, dlg->left, dlg->top + dlg->rows - 1, dlg->left + dlg->cols - 1, pal.shadow );
     if ( dlg->title ) {
         len = (int)str_len( dlg->title ) + 2;
         col = dlg->left + 1 + (dlg->cols - 2 - len) / 2;

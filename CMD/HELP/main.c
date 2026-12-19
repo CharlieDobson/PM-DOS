@@ -691,7 +691,7 @@ static int find_help_file( void )
 {
     const char *own = sys_program_path(), *path = sys_getenv( "PATH" ), *slash;
     uint16_t attr;
-    unsigned int len, end;
+    unsigned int len;
 
     if ( sys_get_attr( "HELP.HLP", &attr ) == 0 ) {
         str_cpy( hlp_path, "HELP.HLP" );
@@ -708,23 +708,9 @@ static int find_help_file( void )
             }
         }
     }
-    while ( path && *path ) {
-        for ( len = 0; path[len] && path[len] != ';'; len++ ) {
-        }
-        if ( len && len < PATH_MAX - 10 ) {
-            mem_cpy( hlp_path, path, len );
-            end = len;
-            if ( hlp_path[end - 1] != '\\' && hlp_path[end - 1] != ':' ) {
-                hlp_path[end++] = '\\';
-            }
-            str_cpy( hlp_path + end, "HELP.HLP" );
-            if ( sys_get_attr( hlp_path, &attr ) == 0 ) {
-                return 1;
-            }
-        }
-        path += len;
-        if ( *path == ';' ) {
-            path++;
+    while ( path_next( &path, "HELP.HLP", hlp_path, sizeof( hlp_path ) ) ) {
+        if ( sys_get_attr( hlp_path, &attr ) == 0 ) {
+            return 1;
         }
     }
     hlp_path[0] = 0;
@@ -747,21 +733,6 @@ static void app_frame( void )
     scr_flush();
 }
 
-/* the next thing to happen while the button is held: K_MOUSE, a key, or
-   K_TICK when "hundredths" pass - and the test file's two escapes seen to */
-static int held_next( int hundredths )
-{
-    int key;
-
-    for ( ;; ) {
-        app_frame();
-        key = key_get_timed( hundredths );
-        if ( !key_service( key ) ) {
-            return key;
-        }
-    }
-}
-
 /* a scroll bar: its arrows and its track again and again while the button
    stays on them, and its box wherever it is dragged */
 static void scroll_held( int part )
@@ -770,7 +741,7 @@ static void scroll_held( int part )
 
     view_scroll_part( part, mouse.row, mouse.col );
     for ( ;; ) {
-        key = held_next( delay );
+        key = key_held( delay, app_frame );
         if ( key == K_MOUSE ) {
             if ( mouse.kind == ME_UP ) {
                 return;
@@ -789,16 +760,9 @@ static void scroll_held( int part )
 }
 
 /* the status bar's buttons, clicked, are the keys they name */
-static int status_word( const char *word, int col )
+static int status_word( const char *word )
 {
-    unsigned int len = str_len( word ), start;
-
-    for ( start = 0; status_text[start]; start++ ) {
-        if ( str_nicmp( status_text + start, word, len ) == 0 ) {
-            return col >= 1 + (int)start && col < 1 + (int)(start + len);
-        }
-    }
-    return 0;
+    return scr_word_at( status_text, 1, word, mouse.col );
 }
 
 /* the menus, and the command chosen there - its menu's title lit on the
@@ -828,11 +792,11 @@ static void app_mouse( void )
         if ( status_hint ) {
             return;
         }
-        if ( status_word( "<Alt+C=Contents>", mouse.col ) ) {
+        if ( status_word( "<Alt+C=Contents>" ) ) {
             app_command( CMD_CONTENTS );
-        } else if ( status_word( "<Alt+N=Next>", mouse.col ) ) {
+        } else if ( status_word( "<Alt+N=Next>" ) ) {
             app_command( CMD_NEXT );
-        } else if ( status_word( "<Alt+B=Back>", mouse.col ) ) {
+        } else if ( status_word( "<Alt+B=Back>" ) ) {
             app_command( CMD_BACK );
         }
         return;

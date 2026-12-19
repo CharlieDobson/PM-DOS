@@ -786,21 +786,6 @@ static void app_frame( void )
     scr_flush();
 }
 
-/* the next thing to happen while the button is held: K_MOUSE, a key, or
-   K_TICK when "hundredths" pass - and the test file's two escapes seen to */
-static int held_next( int hundredths )
-{
-    int key;
-
-    for ( ;; ) {
-        app_frame();
-        key = key_get_timed( hundredths );
-        if ( !key_service( key ) ) {
-            return key;
-        }
-    }
-}
-
 /* pressed in the text: the cursor goes there, and dragging selects from
    there - past the top or the bottom of the window, which scrolls it */
 static void text_drag( VIEW *view )
@@ -808,7 +793,7 @@ static void text_drag( VIEW *view )
     int key, row, col, rows = view_text_rows( view ), first = view->row + 1;
 
     for ( ;; ) {
-        key = held_next( 8 );
+        key = key_held( 8, app_frame );
         if ( key == K_MOUSE ) {
             if ( mouse.kind == ME_UP ) {
                 return;
@@ -837,7 +822,7 @@ static void scroll_held( VIEW *view, int part )
 
     view_scroll_part( view, part, mouse.row, mouse.col );
     for ( ;; ) {
-        key = held_next( delay );
+        key = key_held( delay, app_frame );
         if ( key == K_MOUSE ) {
             if ( mouse.kind == ME_UP ) {
                 return;
@@ -861,7 +846,7 @@ static void split_drag( void )
     int key;
 
     for ( ;; ) {
-        key = held_next( -1 );
+        key = key_held( -1, app_frame );
         if ( key == K_MOUSE ) {
             if ( mouse.kind == ME_UP ) {
                 return;
@@ -875,16 +860,9 @@ static void split_drag( void )
 }
 
 /* the status bar's own words, clicked, are the keys they name */
-static int status_word( const char *word, int col )
+static int status_word( const char *word )
 {
-    unsigned int len = str_len( word ), start;
-
-    for ( start = 0; status_text[start]; start++ ) {
-        if ( str_nicmp( status_text + start, word, len ) == 0 ) {
-            return col >= 1 + (int)start && col < 1 + (int)(start + len);
-        }
-    }
-    return 0;
+    return scr_word_at( status_text, 1, word, mouse.col );
 }
 
 static void app_mouse( void )
@@ -906,14 +884,14 @@ static void app_mouse( void )
         if ( status_hint ) {
             return;
         }
-        if ( status_word( "F1=Help", mouse.col ) ) {
+        if ( status_word( "F1=Help" ) ) {
             app_command( CMD_HELPKEYS );
-        } else if ( status_word( "F10 or Alt=Menus", mouse.col ) ) {
+        } else if ( status_word( "F10 or Alt=Menus" ) ) {
             cmd = menu_run( K_F10 );
             if ( cmd ) {
                 app_command( cmd );
             }
-        } else if ( status_word( "F6=Next Window", mouse.col ) && nviews == 2 ) {
+        } else if ( status_word( "F6=Next Window" ) && nviews == 2 ) {
             active = active == 0 ? 1 : 0;
         }
         return;

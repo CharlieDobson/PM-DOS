@@ -43769,3 +43769,53 @@ free" 68D6 -> 68DE, the 8 clusters the BIN files shrank); the -All
 after: 134 x 7 matched.  NLSTESTS: 9 rows matched.  VM: HD16.IMG (the
 10 files put in place, boot check clean), HD32.IMG, PMDOS.IMG,
 PMDOS2.IMG and PMDOS3.IMG; the old ones kept as .bak-20261219-1339.
+
+
+QBASIC ON THE SHARED SCREEN CODE; ONE SCROLL BAR FOR EDIT, HELP AND
+QBASIC; ONE PATH SEARCH FOR HELP AND QBASIC
+(2026-12-19; C:\Temp\pmdos-c-apply\R2QBUI.TXT; the C review's reuse
+and size round R2, part 2: QBIDE-5 step 3, EDITHELP-9 (b) and (d),
+and DEFRAG-11's PATH search for HELP and QBASIC)
+  - QBASIC's editor draws its screen, reads the keys and the mouse
+and runs its test mode through LIB\SCR.C, as EDIT, HELP, PMD,
+DOSSHELL, DEFRAG and SCANDISK do; its own copy of that code is gone
+(about 740 lines).  Two QBasic ways are now SCR.C options: Alt with
+the keypad's + and - as Alt+= and Alt+-, and a hidden cursor that
+still moves.  QBASIC keeps its own colors, menus and dialogs, which
+are QBasic 1.1's, not EDIT's.
+  - EDIT, HELP and QBASIC draw their scroll bars, place the scroll
+box and follow a dragged box with the same LIB functions, and EDIT
+and HELP share the wait while a mouse button is held, the click on
+a status-line key and the Find box's buttons.
+  - HELP looking for HELP.HLP and QBASIC looking for QBASIC.HLP and
+QBRUN.EXE go along the PATH with path_next, as DEFRAG, SCANDISK and
+PMD do.  A PATH folder one character longer than before is searched.
+  - Not done: QBASIC's menus and dialogs on LIB\UI.C.  The two differ
+in about thirty things a user sees (menus, lists in columns, field
+frames, the Alt letters), and the shared code would be larger with a
+switch for each.
+  - Every screen, color, key and click of QBASIC, EDIT, HELP, PMD,
+DOSSHELL, DEFRAG and SCANDISK is as before.
+  DELIVERED: QBASIC.EXE 252,290 -> 253,318, EDIT.EXE 67,448 ->
+67,564, HELP.EXE 41,729 -> 41,773, PMD.EXE 77,337 -> 77,433,
+DOSSHELL.EXE 106,627 -> 106,727, DEFRAG.EXE 70,445 -> 70,541,
+SCANDISK.EXE 88,541 -> 88,637.  LIB's screen code carries the other
+programs' options, which QBASIC's own copy did not; path_next is 116
+bytes less in HELP and 112 more in QBASIC, which did not have it.
+Tested: QBASIC's key-file suites (every color of 137 screens, and at
+43 lines), QBASIC in QEMU at 25 and 50 lines, QBasic 1.1's reading
+rounds (117 screens); the key-file suites of EDIT, HELP, PMD,
+DOSSHELL, DEFRAG and SCANDISK; the sixteen-color screens of DOSSHELL,
+DEFRAG and SCANDISK in QEMU; HELP and QBASIC old and new in DOSBox-X
+started from a folder with no help file beside them, PATH
+";C:\NOPE\;C:\QH;C:\": both found their help files, the same screens.
+Built on the rounds above: the five files the round alone changed
+the same sizes as in its build, and HELP.EXE and QBASIC.EXE that
+plus the PATH search; the rest unchanged.  The setup disks: nothing
+moved; disks 1 and 2 are full (2,847, 2,847 and 83 of 2,847
+clusters).  RUNTESTS -All -Update: 134 x 7 matched; re-recorded
+RMTEST on all seven rows ("36h free" 68DE -> 68DD, the cluster
+QBASIC.EXE grew); the -All after: 134 x 7 matched.  NLSTESTS: 9 rows
+matched.  VM: HD16.IMG (the 7 files put in place, boot check clean),
+HD32.IMG, PMDOS.IMG and PMDOS2.IMG; the old ones kept as
+.bak-20261219-1401.  PMDOS3.IMG did not change.

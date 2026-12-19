@@ -817,19 +817,6 @@ static void replace_all( int verify )
     }
 }
 
-static int find_press( DLG *dlg, int ctl )
-{
-    int id = dlg->ctl[ctl].id;
-
-    if ( id == ID_CANCEL ) {
-        return ID_CANCEL;
-    }
-    if ( ((const char *)dlg->data)[0] == 0 ) {
-        return 0;                               /* nothing to look for: stays open */
-    }
-    return id;
-}
-
 /* DOS 7's boxes, measured: Find 10 rows of 50 columns, Replace 12 of
    58; the field 31 or 36 wide; the check boxes one over the other; the
    buttons as wide as DOS 7's, so that each label sits where DOS 7's
@@ -886,8 +873,8 @@ int dlg_find( int replace )
     dlg.nctl = count;
     dlg.focus = 1;
     dlg.help = replace ? HELP_REPLACE : HELP_FIND;
-    dlg.data = text;                    /* the text typed, for find_press */
-    dlg.activate = find_press;
+    dlg.data = text;                    /* the text typed, for dlg_need_text */
+    dlg.activate = dlg_need_text;
     answer = dlg_run( &dlg );
     if ( answer == ID_CANCEL || text[0] == 0 ) {
         return 0;

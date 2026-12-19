@@ -305,39 +305,22 @@ static void draw_line( VIEW *view, int row, unsigned int line, POS *from, POS *t
     }
 }
 
-/* where the scroll boxes are: the vertical one as a row of its bar (1 is
-   the first below the arrow), the horizontal one as a screen column */
+/* where the scroll boxes are: the vertical one as the cells below its
+   bar's top arrow, the horizontal one as a screen column */
 static int vthumb( VIEW *view )
 {
-    int rows = view_text_rows( view );
-    unsigned int count = view->doc->count;
-
-    return 1 + (count > 1 ? (int)((unsigned int)view->line * (unsigned int)(rows - 3) / (count - 1)) : 0);
+    return scroll_thumb( (int)view->line, (int)view->doc->count - 1, view_text_rows( view ) - 2 );
 }
 
 static int hthumb( VIEW *view )
 {
-    int width = scr_cols - 2;
-
-    return 2 + (int)((view->col > 255 ? 255 : view->col) * (unsigned int)(width - 3) / 255);
+    return 2 + scroll_thumb( view->col > 255 ? 255 : (int)view->col, 255, scr_cols - 4 );
 }
 
 static void draw_vscroll( VIEW *view )
 {
-    int rows = view_text_rows( view ), row, thumb;
-    int col = scr_cols - 1, first = view->row + 1;
-
-    for ( row = 0; row < rows; row++ ) {
-        scr_ch( first + row, col, 0xB0, pal.scroll );
-    }
-    if ( rows >= 2 ) {
-        scr_ch( first, col, 0x18, pal.scroll );
-        scr_ch( first + rows - 1, col, 0x19, pal.scroll );
-    }
-    if ( rows >= 3 ) {
-        thumb = vthumb( view );
-        scr_ch( first + thumb, col, ' ', pal.thumb );
-    }
+    scr_vbar( view->row + 1, scr_cols - 1, view_text_rows( view ), 0xB0, vthumb( view ),
+              pal.scroll, pal.thumb );
 }
 
 static void draw_hscroll( VIEW *view )
@@ -1034,7 +1017,7 @@ int view_hit( VIEW *view, int row, int col )
         if ( rows < 3 ) {
             return VH_NONE;
         }
-        thumb = first + vthumb( view );
+        thumb = first + 1 + vthumb( view );
         return row < thumb ? VH_PGUP : row > thumb ? VH_PGDN : VH_VTHUMB;
     }
     if ( col >= 1 && col <= width ) {
@@ -1112,18 +1095,11 @@ void view_scroll_part( VIEW *view, int part, int row, int col )
         move_key( view, K_PGDN );
         break;
     case VH_VTHUMB:
-        at = row - first - 1;
-        if ( rows < 4 || count < 2 ) {
-            break;
+        at = scroll_from_thumb( row - first - 1, (int)count - 1, rows - 2 );
+        if ( at >= 0 ) {
+            line = (unsigned int)at;
+            view_goto( view, line, snap( view, line, view->want ), 0 );
         }
-        if ( at < 0 ) {
-            at = 0;
-        }
-        if ( at > rows - 3 ) {
-            at = rows - 3;
-        }
-        line = (unsigned int)at * (count - 1) / (unsigned int)(rows - 3);
-        view_goto( view, line, snap( view, line, view->want ), 0 );
         break;
     case VH_LEFT:
         if ( view->left > 0 ) {
@@ -1148,18 +1124,11 @@ void view_scroll_part( VIEW *view, int part, int row, int col )
         move_key( view, K_CPGDN );
         break;
     case VH_HTHUMB:
-        at = col - 2;
-        if ( width < 4 ) {
-            break;
+        at = scroll_from_thumb( col - 2, 255, width - 2 );
+        if ( at >= 0 ) {
+            view_goto( view, view->line, (unsigned int)at, 0 );
+            view->want = view->col;
         }
-        if ( at < 0 ) {
-            at = 0;
-        }
-        if ( at > width - 3 ) {
-            at = width - 3;
-        }
-        view_goto( view, view->line, (unsigned int)at * 255 / (unsigned int)(width - 3), 0 );
-        view->want = view->col;
         break;
     }
 }

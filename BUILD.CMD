@@ -1155,7 +1155,7 @@ wasm -q -fpi87 fpu.asm                          || goto :fail
 for %%M in (main mem num bigdec lex list csym cexpr comp vm qstr rtlib cons using file gfx draw snd mach doc prog sys_d32 ide_dlgs ide_help ide_scr ide_ui ide_view pack rtmain) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -fpi87 -i=..\LIB %%M.c || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -fpi87 -i=. -i=..\LIB -fo=docline.obj ..\LIB\docline.c || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\QBASIC.EXE ^
-    file dosint.obj,main.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,mem.obj,num.obj,bigdec.obj,lex.obj,list.obj,csym.obj,cexpr.obj,comp.obj,vm.obj,qstr.obj,rtlib.obj,cons.obj,using.obj,file.obj,gfx.obj,draw.obj,snd.obj,mach.obj,doc.obj,docline.obj,prog.obj,sys_d32.obj,ide_dlgs.obj,..\LIB\strlist.obj,ide_help.obj,ide_scr.obj,ide_ui.obj,ide_view.obj,pack.obj,jmp.obj,fpu.obj ^
+    file dosint.obj,main.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,mem.obj,num.obj,bigdec.obj,lex.obj,list.obj,csym.obj,cexpr.obj,comp.obj,vm.obj,qstr.obj,rtlib.obj,cons.obj,using.obj,file.obj,gfx.obj,draw.obj,snd.obj,mach.obj,doc.obj,docline.obj,prog.obj,sys_d32.obj,ide_dlgs.obj,..\LIB\strlist.obj,ide_help.obj,ide_scr.obj,..\LIB\scr.obj,ide_ui.obj,ide_view.obj,pack.obj,jmp.obj,fpu.obj ^
     file ..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\QBRUN.EXE ^

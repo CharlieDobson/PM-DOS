@@ -409,33 +409,22 @@ static void draw_line( VIEW *view, int row, unsigned int line, POS *from, POS *t
    arrow), the horizontal one as a screen column */
 static int vthumb( VIEW *view )
 {
-    int rows = view_text_rows( view );
-    unsigned int count = view->doc->count;
-
-    return count > 1 ? (int)(view->line * (unsigned int)(rows - 3) / (count - 1)) : 0;
+    return scroll_thumb( (int)view->line, (int)view->doc->count - 1, view_text_rows( view ) - 2 );
 }
 
 static int hthumb( VIEW *view )
 {
-    unsigned int left = view->left > 178 ? 178 : view->left;
-
-    return 2 + (int)(left * 75 / 178);
+    return 2 + scroll_thumb( view->left > 178 ? 178 : (int)view->left, 178, 76 );
 }
 
+/* none at all in a window of fewer than three rows (QBasic 1.1's) */
 static void draw_vscroll( VIEW *view )
 {
-    int rows = view_text_rows( view ), row;
-    int col = scr_cols - 1, first = view->row + 1;
+    int rows = view_text_rows( view );
 
-    if ( rows < 3 ) {
-        return;
+    if ( rows >= 3 ) {
+        scr_vbar( view->row + 1, scr_cols - 1, rows, 0xB0, vthumb( view ), pal.scroll, pal.thumb );
     }
-    scr_ch( first, col, 0x18, pal.scroll );
-    for ( row = 1; row < rows - 1; row++ ) {
-        scr_ch( first + row, col, 0xB0, pal.scroll );
-    }
-    scr_ch( first + rows - 1, col, 0x19, pal.scroll );
-    scr_ch( first + 1 + vthumb( view ), col, ' ', pal.thumb );
 }
 
 static void draw_hscroll( VIEW *view )
@@ -1466,18 +1455,11 @@ void view_scroll_part( VIEW *view, int part, int row, int col )
         move_key( view, K_PGDN );
         break;
     case VH_VTHUMB:
-        at = row - first - 1;
-        if ( rows < 4 || count < 2 ) {
-            break;
+        at = scroll_from_thumb( row - first - 1, (int)count - 1, rows - 2 );
+        if ( at >= 0 ) {
+            line = (unsigned int)at;
+            view_goto( view, line, snap( view, line, view->want ), 0 );
         }
-        if ( at < 0 ) {
-            at = 0;
-        }
-        if ( at > rows - 3 ) {
-            at = rows - 3;
-        }
-        line = (unsigned int)at * (count - 1) / (unsigned int)(rows - 3);
-        view_goto( view, line, snap( view, line, view->want ), 0 );
         break;
     case VH_LEFT:
         if ( view->left > 0 ) {
@@ -1504,14 +1486,7 @@ void view_scroll_part( VIEW *view, int part, int row, int col )
         move_key( view, K_CPGDN );
         break;
     case VH_HTHUMB:
-        at = col - 2;
-        if ( at < 0 ) {
-            at = 0;
-        }
-        if ( at > 75 ) {
-            at = 75;
-        }
-        view->left = (unsigned int)at * 178 / 75;
+        view->left = (unsigned int)scroll_from_thumb( col - 2, 178, 76 );
         view_goto( view, view->line, view->left, 0 );
         view->want = view->col;
         break;

@@ -1448,6 +1448,19 @@ static int dlg_mouse( DLG *dlg, int *armed )
     return 0;
 }
 
+int dlg_need_text( DLG *dlg, int ctl )
+{
+    int id = dlg->ctl[ctl].id;
+
+    if ( id == ID_CANCEL ) {
+        return ID_CANCEL;
+    }
+    if ( ((const char *)dlg->data)[0] == 0 ) {
+        return 0;                               /* nothing to look for: stays open */
+    }
+    return id;
+}
+
 void dlg_start( DLG *dlg, CTL *ctl, int nctl, const char *title, int rows, int cols )
 {
     mem_set( dlg, 0, sizeof( *dlg ) );

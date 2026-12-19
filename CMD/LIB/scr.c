@@ -1,9 +1,10 @@
 /*
  * SCR.C - the screen in memory, the keyboard and the mouse of a full-
- * screen program (SCR.H): EDIT's, as HELP, PMD, DOSSHELL, DEFRAG and
- * SCANDISK each had a copy of it.  Compiled twice: scr.obj, whose cells
- * are 16 bits, and scrg.obj (-dSCR_GFX), whose cells are 32 bits and
- * may be painted on a graphics screen by the program's GFX.C.
+ * screen program (SCR.H): EDIT's, as HELP, PMD, DOSSHELL, DEFRAG,
+ * SCANDISK and QBASIC's editor each had a copy of it.  Compiled
+ * twice: scr.obj, whose cells are 16 bits, and scrg.obj (-dSCR_GFX),
+ * whose cells are 32 bits and may be painted on a graphics screen by
+ * the program's GFX.C.
  *
  * EVERYTHING IS DRAWN INTO MEMORY FIRST.  The whole screen is painted
  * into "want" on every turn of a program's loop, and scr_flush() sends
@@ -100,6 +101,39 @@ void scr_cells_free( void )
     shown_row = shown_col = shown_kind = -1;
 }
 
+int scr_cells_resize( int rows, int cols )
+{
+    unsigned int size;
+    CELL *new_want, *new_shown;
+
+    if ( rows < 1 ) {
+        rows = 1;
+    }
+    if ( cols < 1 ) {
+        cols = 1;
+    }
+    if ( cols > SCR_MAX_COLS ) {
+        cols = SCR_MAX_COLS;
+    }
+    size = (unsigned int)rows * (unsigned int)cols * sizeof( CELL );
+    new_want = (CELL *)try_alloc( size );
+    new_shown = (CELL *)try_alloc( size );
+    if ( new_want == NULL || new_shown == NULL ) {
+        xfree( new_want );
+        xfree( new_shown );
+        return 0;
+    }
+    xfree( want );
+    xfree( shown );
+    want = new_want;
+    shown = new_shown;
+    cell_rows = rows;
+    stride = cols;
+    scr_clear();
+    scr_repaint();
+    return 1;
+}
+
 void scr_clear( void )
 {
     if ( want != NULL ) {
@@ -171,6 +205,13 @@ void scr_ch( int row, int col, int ch, uint8_t attr )
     if ( cell != NULL ) {
         *cell = (CELL)(((CELL)attr << 8) | (CELL)(ch & 0xFF));
     }
+}
+
+CELL scr_at( int row, int col )
+{
+    CELL *cell = cell_at( row, col );
+
+    return cell != NULL ? *cell : 0;
 }
 
 void scr_putn( int row, int col, const char *text, int len, uint8_t attr )
@@ -475,7 +516,8 @@ static void flush_text( void )
         shown_kind = kind_shown();
         sys_cursor_shape( shown_kind );
     }
-    if ( (cur_kind != CUR_HIDE || cur_park) && (cur_row != shown_row || cur_col != shown_col) ) {
+    if ( (cur_kind != CUR_HIDE || cur_park || (style->options & SCR_HIDE_MOVES))
+         && (cur_row != shown_row || cur_col != shown_col) ) {
         sys_cursor( cur_row, cur_col );
         shown_row = cur_row;
         shown_col = cur_col;
@@ -521,6 +563,13 @@ static void log_write( const char *text, unsigned int len )
     unsigned int done;
 
     sys_write( dump_handle, text, len, &done );
+}
+
+void key_log( const char *text, unsigned int len )
+{
+    if ( dump_open ) {
+        log_write( text, len );
+    }
 }
 
 /* "val" in decimal at the end of "line" */
@@ -687,7 +736,7 @@ void scr_shot( void )
 
 MEVENT mouse;
 
-static int      mouse_on;
+static int      mouse_on, mouse_hidden;
 static int      mouse_xmax = 639, mouse_ymax = 199;
 static MEVENT   mqueue[MQ_SIZE];
 static int      mq_head, mq_tail;
@@ -863,6 +912,37 @@ void mouse_where( int *row, int *col )
     *col = m_col;
 }
 
+/* the driver's pointer off while another program draws on the screen,
+   and on again after: the driver is told the screen's size again, which
+   the program may have changed, and what the buttons did meanwhile is
+   dropped; and no waking for the mouse while it is off */
+void mouse_hide( int hide )
+{
+    int x, y;
+
+    if ( !mouse_on || hide == mouse_hidden ) {
+        return;
+    }
+    mouse_hidden = hide;
+#ifdef SCR_GFX
+    if ( gfx_on ) {
+        return;
+    }
+#endif
+    if ( hide ) {
+        sys_mouse_show( 0 );
+        return;
+    }
+    sys_mouse_extent( &mouse_xmax, &mouse_ymax );
+    if ( mouse_xmax < 1 || mouse_ymax < 1 ) {
+        mouse_xmax = 639;
+        mouse_ymax = 199;
+    }
+    sys_mouse_count( 0, 0, &x, &y );
+    sys_mouse_count( 1, 0, &x, &y );
+    sys_mouse_show( 1 );
+}
+
 /* test mode: FEh, the buttons, a row and a column - the pointer is put
    on that cell (04h) and the buttons set there (21h/F0h AL=0Bh), and
    what that amounts to is read back through INT 33h like anything the
@@ -979,6 +1059,11 @@ static int translate( int raw, int shift )
     int ascii = raw & 0xFF;
     int scan = (raw >> 8) & 0xFF;
 
+    /* SCR_ALT_PAD: Alt with the keypad's + and - is Alt+= and Alt+-, which
+       the main keyboard gives as 83h and 82h */
+    if ( (style->options & SCR_ALT_PAD) && (shift & SH_ALT) && (scan == 0x4E || scan == 0x4A) ) {
+        return scan == 0x4E ? K_ALTPLUS : K_ALTMINUS;
+    }
     if ( ascii == 0 || ascii == 0xE0 ) {
         return with_shift( K_EXT( scan ), shift );
     }
@@ -1074,7 +1159,7 @@ static int key_wait( int hundredths )
         if ( testing ) {
             return test_key();
         }
-        flags = mouse_on ? KW_MOUSE : 0;
+        flags = mouse_on && !mouse_hidden ? KW_MOUSE : 0;
         if ( hundredths >= 0 ) {
             flags |= KW_NOWAIT;
         }
@@ -1115,14 +1200,23 @@ static int key_wait( int hundredths )
     }
 }
 
+static unsigned int keys_asked;
+
+unsigned int key_count( void )
+{
+    return keys_asked;
+}
+
 int key_get( void )
 {
+    keys_asked++;
     return key_wait( -1 );
 }
 
 /* in test mode there is no time: the key file says what happens next */
 int key_get_timed( int hundredths )
 {
+    keys_asked++;
     return key_wait( testing ? -1 : hundredths );
 }
 
@@ -1149,6 +1243,19 @@ int key_service( int key )
     return 0;
 }
 
+int key_held( int hundredths, void (*frame)( void ) )
+{
+    int key;
+
+    for ( ;; ) {
+        frame();
+        key = key_get_timed( hundredths );
+        if ( !key_service( key ) ) {
+            return key;
+        }
+    }
+}
+
 int scroll_key( int key, int *first, int max_first, int page )
 {
     int at = *first;
@@ -1172,6 +1279,48 @@ int scroll_key( int key, int *first, int max_first, int page )
 int scroll_thumb( int first, int max_first, int track )
 {
     return max_first ? (int)((long)first * (track - 1) / max_first) : 0;
+}
+
+int scroll_from_thumb( int at, int max_first, int track )
+{
+    if ( track < 2 || max_first < 1 ) {
+        return -1;
+    }
+    if ( at < 0 ) {
+        at = 0;
+    }
+    if ( at > track - 1 ) {
+        at = track - 1;
+    }
+    return (int)((long)at * max_first / (track - 1));
+}
+
+void scr_vbar( int top, int col, int rows, int track_ch, int thumb, uint8_t attr, uint8_t box )
+{
+    int row;
+
+    for ( row = 0; row < rows; row++ ) {
+        scr_ch( top + row, col, track_ch, attr );
+    }
+    if ( rows >= 2 ) {
+        scr_ch( top, col, 0x18, attr );
+        scr_ch( top + rows - 1, col, 0x19, attr );
+    }
+    if ( rows >= 3 ) {
+        scr_ch( top + 1 + thumb, col, ' ', box );
+    }
+}
+
+int scr_word_at( const char *text, int origin, const char *word, int col )
+{
+    unsigned int len = str_len( word ), start;
+
+    for ( start = 0; text[start]; start++ ) {
+        if ( str_nicmp( text + start, word, len ) == 0 ) {
+            return col >= origin + (int)start && col < origin + (int)(start + len);
+        }
+    }
+    return 0;
 }
 
 /* Alt+letter and Alt+digit arrive as a zero and the key's scan code */

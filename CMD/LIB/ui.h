@@ -98,6 +98,10 @@ typedef struct DLG {
 } DLG;
 
 int   dlg_run( DLG *dlg );
+/* an "activate" for a box that looks for a text (DLG.data, a string):
+   Cancel closes the box, and another button only once the text is not
+   empty */
+int   dlg_need_text( DLG *dlg, int ctl );
 /* a dialog made ready: everything 0 but these */
 void  dlg_start( DLG *dlg, CTL *ctl, int nctl, const char *title, int rows, int cols );
 void  dlg_draw( DLG *dlg );

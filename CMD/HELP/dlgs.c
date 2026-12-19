@@ -165,19 +165,6 @@ static void word_at_cursor( char *out, unsigned int max )
     out[end - start] = 0;
 }
 
-static int find_press( DLG *dlg, int ctl )
-{
-    int id = dlg->ctl[ctl].id;
-
-    if ( id == ID_CANCEL ) {
-        return ID_CANCEL;
-    }
-    if ( ((const char *)dlg->data)[0] == 0 ) {
-        return 0;                               /* nothing to look for: stays open */
-    }
-    return id;
-}
-
 /* The box works on copies, put back by OK: Esc keeps nothing that was
    typed or ticked, as in MS-DOS 6.22's HELP, whose layout this is. */
 int dlg_find( void )
@@ -215,8 +202,8 @@ int dlg_find( void )
     dlg.nctl = count;
     dlg.focus = 1;
     dlg.context = CTX_FIND_DLG;
-    dlg.data = text;                    /* the text typed, for find_press */
-    dlg.activate = find_press;
+    dlg.data = text;                    /* the text typed, for dlg_need_text */
+    dlg.activate = dlg_need_text;
     if ( dlg_run( &dlg ) != ID_OK || text[0] == 0 ) {
         return 0;
     }

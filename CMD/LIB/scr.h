@@ -1,7 +1,7 @@
 /*
  * SCR.H - the screen in memory, the keyboard and the mouse of a full-
- * screen program (CMD\LIB\SCR.C): EDIT, HELP, PMD, DOSSHELL, DEFRAG and
- * SCANDISK.
+ * screen program (CMD\LIB\SCR.C): EDIT, HELP, PMD, DOSSHELL, DEFRAG,
+ * SCANDISK and QBASIC's editor.
  *
  * EVERYTHING IS DRAWN INTO MEMORY FIRST.  A program paints its whole
  * screen into cells on every turn of its loop, and scr_flush() sends
@@ -71,19 +71,26 @@
 #define K_INS           K_EXT( 0x52 )
 #define K_DEL           K_EXT( 0x53 )
 #define K_SHF1          K_EXT( 0x54 )
+#define K_SHF2          K_EXT( 0x55 )
 #define K_SHF5          K_EXT( 0x58 )
+#define K_SHF6          K_EXT( 0x59 )
 #define K_SHF8          K_EXT( 0x5B )
 #define K_SHF9          K_EXT( 0x5C )
 #define K_CTRLF1        K_EXT( 0x5E )
+#define K_CTRLF2        K_EXT( 0x5F )
 #define K_CTRLF4        K_EXT( 0x61 )
 #define K_CTRLF6        K_EXT( 0x63 )
 #define K_CTRLF8        K_EXT( 0x65 )
+#define K_CTRLF10       K_EXT( 0x67 )
+#define K_ALTF1         K_EXT( 0x68 )
 #define K_ALTF4         K_EXT( 0x6B )
 #define K_CLEFT         K_EXT( 0x73 )
 #define K_CRIGHT        K_EXT( 0x74 )
 #define K_CEND          K_EXT( 0x75 )
 #define K_CPGDN         K_EXT( 0x76 )
 #define K_CHOME         K_EXT( 0x77 )
+#define K_ALTMINUS      K_EXT( 0x82 )   /* and the keypad's, SCR_ALT_PAD */
+#define K_ALTPLUS       K_EXT( 0x83 )   /* Alt+=, ...the keypad's + likewise */
 #define K_CPGUP         K_EXT( 0x84 )
 #define K_CUP           K_EXT( 0x8D )
 #define K_CDOWN         K_EXT( 0x91 )
@@ -109,6 +116,13 @@ int   key_get_timed( int hundredths );  /* K_TICK when nothing came; no
                                            time passes in test mode */
 int   key_wait_for( int hundredths );   /* K_TICK after that long; 0 is
                                            one look */
+unsigned int key_count( void );     /* how often key_get and key_get_timed
+                                       have been asked */
+/* the next thing while a mouse button is held - K_MOUSE, a key, or
+   K_TICK after "hundredths" - with "frame" drawing the screen before
+   each wait and the test file's own keys seen to (key_service) */
+int   key_held( int hundredths, void (*frame)( void ) );
+void  key_log( const char *text, unsigned int len );   /* test mode: into the log */
 int   key_shift( void );
 int   key_alt_held( void );         /* Alt is down by itself, no key since */
 int   key_alt_letter( int key );    /* 'A'..'Z', '0'..'9', or 0 */
@@ -122,6 +136,19 @@ void  app_abandon( void );          /* the program's own */
 int   scroll_key( int key, int *first, int max_first, int page );
 /* which of a scroll bar's "track" cells the box is in */
 int   scroll_thumb( int first, int max_first, int track );
+/* scroll_thumb turned round: the first line, of 0 to max_first, for the
+   box dragged to cell "at" of the track (kept on the track); -1 when
+   the track or the range is too short to drag the box along */
+int   scroll_from_thumb( int at, int max_first, int track );
+/* a vertical scroll bar "rows" cells high in column "col": an arrow at
+   each end in "attr", "track_ch" between them, and the box "thumb"
+   cells below the top arrow in "box"; of two rows only the arrows, of
+   one only the track */
+void  scr_vbar( int top, int col, int rows, int track_ch, int thumb, uint8_t attr, uint8_t box );
+/* 1 when "col" is on "word" (letter case aside) where it first stands
+   in "text", a line shown from screen column "origin": a status line's
+   words, clicked */
+int   scr_word_at( const char *text, int origin, const char *word, int col );
 
 /* ------------------------------------------------------------------ */
 /* the mouse: the left button, as events on screen cells               */
@@ -139,6 +166,9 @@ extern MEVENT mouse;            /* what the last K_MOUSE was */
 void  mouse_init( void );       /* after the screen has its size (and mode) */
 void  mouse_done( void );
 void  mouse_where( int *row, int *col );    /* the pointer, now */
+/* a text screen's pointer off while another program has the screen,
+   and on again after it, the screen's size asked afresh */
+void  mouse_hide( int hide );
 
 /* ------------------------------------------------------------------ */
 /* the screen                                                          */
@@ -146,10 +176,13 @@ void  mouse_where( int *row, int *col );    /* the pointer, now */
 #define SCR_MAX_COLS    132     /* the most columns a screen may have */
 
 #ifdef SCR_GFX
-typedef uint32_t CELL;
+typedef uint32_t SCR_CELL;
 extern int gfx_on;              /* the screen is a graphics one */
 #else
-typedef uint16_t CELL;
+typedef uint16_t SCR_CELL;
+#endif
+#ifndef SCR_OWN_CELL            /* defined by a program whose CELL is */
+typedef SCR_CELL CELL;          /* something else (QBASIC's stack) */
 #endif
 
 /* how this program's screen layer differs from the others' */
@@ -166,6 +199,12 @@ typedef uint16_t CELL;
                                    shift key joining it, come as K_TICK, so
                                    that letters shown while Alt is held
                                    (key_alt_held) can come and go */
+#define SCR_ALT_PAD      0x20   /* Alt with the keypad's + and - comes as
+                                   K_ALTPLUS and K_ALTMINUS (QBasic 1.1) */
+#define SCR_HIDE_MOVES   0x40   /* a hidden cursor is moved where it is put
+                                   all the same, as scr_cursor_park does
+                                   (QBasic 1.1 parks it at the corner while
+                                   the bar has the keys) */
 
 typedef struct {
     int options;                /* SCR_* */
@@ -173,11 +212,11 @@ typedef struct {
     void (*dump_lead)( char *line, unsigned int size );
     void (*dump_tail)( char *line, unsigned int size );
 #ifdef SCR_GFX
-    CELL under;                 /* the bit that underlines a character */
-    CELL pictures;              /* the bits that make the character a
+    SCR_CELL under;             /* the bit that underlines a character */
+    SCR_CELL pictures;          /* the bits that make the character a
                                    picture's data: shown as '*' in the log,
                                    a blank in a shadow */
-    char (*dump_char)( CELL cell );     /* a cell in the log, or NULL */
+    char (*dump_char)( SCR_CELL cell );     /* a cell in the log, or NULL */
     /* the cursor on a graphics screen, drawn by the program, or NULL */
     void (*caret)( int row, int col, int kind, int color );
 #endif
@@ -192,10 +231,14 @@ extern int scr_rows, scr_cols;  /* the screen's size, which the program sets */
    nothing wanted yet, and nothing taken as shown */
 void  scr_cells( int rows, int cols );
 void  scr_cells_free( void );
+/* scr_cells for a screen whose size changed while the program runs:
+   0, and the cells there were kept, when there is no memory for these */
+int   scr_cells_resize( int rows, int cols );
 void  scr_clear( void );            /* every cell wanted 0 */
 void  scr_repaint( void );          /* every cell sent again at the next flush */
 
 void  scr_ch( int row, int col, int ch, uint8_t attr );
+SCR_CELL scr_at( int row, int col );   /* a cell as it is wanted; 0 off the screen */
 void  scr_putn( int row, int col, const char *text, int len, uint8_t attr );
 /* "len" characters, each in the colors of its own byte of "attrs" */
 void  scr_putattr( int row, int col, const char *text, const uint8_t *attrs, int len );
@@ -232,13 +275,13 @@ void  scr_flag( int row, int col, int len, uint32_t flags );
 void  scr_pic( int row, int col, int pic, int data, uint8_t attr );
 void  scr_shot( void );             /* test mode: the picture beside the log */
 /* a whole cell, its bits as they are given: for what asks gfx_on itself */
-void  scr_cell( int row, int col, CELL cell );
-void  scr_cell_run( int row, int col, const CELL *cells, int len );   /* "len" of them */
+void  scr_cell( int row, int col, SCR_CELL cell );
+void  scr_cell_run( int row, int col, const SCR_CELL *cells, int len );   /* "len" of them */
 
 /* the program's GFX.C */
 extern int gfx_cell_h;          /* scan lines in a cell */
 extern int gfx_height;          /* scan lines on the screen */
-void  gfx_cell( int row, int col, CELL cell );
+void  gfx_cell( int row, int col, SCR_CELL cell );
 void  gfx_flush( void );
 void  gfx_pointer( int px, int py, int show );
 int   gfx_snapshot( const char *path );     /* the picture as a .BMP file */

@@ -270,7 +270,7 @@ static int file_in( const char *dir, unsigned int dlen, const char *name, int (*
    path is left in "out" (PATH_MAX bytes) -> 1, or 0 for none. */
 int help_find_file( const char *name, int help_first, int (*accept)( const char *path ), char *out )
 {
-    const char *shell = sys_shell(), *scan, *last = NULL, *path, *end;
+    const char *shell = sys_shell(), *scan, *last = NULL, *path;
     int pass;
 
     for ( scan = shell; *scan; scan++ ) {
@@ -291,13 +291,10 @@ int help_find_file( const char *name, int help_first, int (*accept)( const char 
         return 1;
     }
     path = sys_getenv( "PATH" );
-    while ( path && *path ) {
-        for ( end = path; *end && *end != ';'; end++ ) {
-        }
-        if ( end > path && file_in( path, (unsigned int)(end - path), name, accept, out ) ) {
+    while ( path_next( &path, name, out, PATH_MAX ) ) {
+        if ( accept( out ) ) {
             return 1;
         }
-        path = *end ? end + 1 : end;
     }
     return 0;
 }
@@ -643,7 +640,7 @@ static void help_row( int row, int most, uint8_t frame )
 void help_draw( int active )
 {
     char title[90];
-    int rows = help_rows(), row, len, index;
+    int rows = help_rows(), row, len;
     uint8_t frame = pal.help;
 
     if ( shown_topic < 0 ) {
@@ -677,16 +674,9 @@ void help_draw( int active )
         scr_ch( at, scr_cols - 1, 0xB3, frame );
     }
     if ( active && rows - 3 >= 3 ) {
-        /* the scroll bar, from the links' row down */
-        int first = 2, last = rows, track = last - first - 1, thumb;
-        unsigned int count = (unsigned int)topic_lines();
-        scr_ch( first, scr_cols - 1, 0x18, pal.scroll );
-        for ( index = first + 1; index < last; index++ ) {
-            scr_ch( index, scr_cols - 1, 0xB0, pal.scroll );
-        }
-        scr_ch( last, scr_cols - 1, 0x19, pal.scroll );
-        thumb = count > 1 ? (int)(h_line * (unsigned int)(track - 1) / (count - 1)) : 0;
-        scr_ch( first + 1 + thumb, scr_cols - 1, ' ', pal.thumb );
+        /* the scroll bar, from the links' row (2) down */
+        scr_vbar( 2, scr_cols - 1, rows - 1, 0xB0, scroll_thumb( (int)h_line, topic_lines() - 1, rows - 3 ),
+                  pal.scroll, pal.thumb );
     }
     if ( active ) {
         scr_cursor( 4 + (int)(h_line - h_top), 1 + (int)h_col, CUR_LINE );
@@ -971,7 +961,7 @@ void help_box( const char *name )
     for ( ;; ) {
         app_status_draw();
         scr_box( top, 6, top + rows - 1, 73, pal.menu );
-        scr_shadow( top, 6, top + rows - 1, 73 );
+        scr_shadow( top, 6, top + rows - 1, 73, pal.shadow );
         scr_putn( top, (80 - (int)str_len( title )) / 2, title, (int)str_len( title ), pal.menu );
         scr_box( top + 1, 8, top + 2 + inner, 71, pal.menu );
         for ( row = 0; row < inner; row++ ) {
@@ -985,13 +975,8 @@ void help_box( const char *name )
             }
         }
         if ( count > inner ) {
-            int thumb = first * (inner - 3) / last_first;
-            scr_ch( top + 2, 71, 0x18, pal.scroll );
-            for ( row = 1; row < inner - 1; row++ ) {
-                scr_ch( top + 2 + row, 71, 0xB0, pal.scroll );
-            }
-            scr_ch( top + 1 + inner, 71, 0x19, pal.scroll );
-            scr_ch( top + 3 + thumb, 71, ' ', pal.thumb );
+            scr_vbar( top + 2, 71, inner, 0xB0, scroll_thumb( first, last_first, inner - 2 ),
+                      pal.scroll, pal.thumb );
         }
         scr_ch( top + rows - 3, 6, 0xC3, pal.menu );
         scr_fill( top + rows - 3, 7, 66, 0xC4, pal.menu );

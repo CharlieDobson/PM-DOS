@@ -96,29 +96,15 @@ static void draw_title( void )
     scr_putn( TITLE_ROW, at, title, len, pal.title );
 }
 
-/* where the scroll box is: a row of its bar, 1 being the first below the arrow */
+/* where the scroll box is: the cells below the bar's top arrow */
 static int vthumb( void )
 {
-    int rows = view_rows();
-    unsigned int count = (unsigned int)view_lines();
-
-    return 1 + (count > 1 ? (int)(view.line * (unsigned int)(rows - 3) / (count - 1)) : 0);
+    return scroll_thumb( (int)view.line, view_lines() - 1, view_rows() - 2 );
 }
 
 static void draw_vscroll( void )
 {
-    int rows = view_rows(), row, col = scr_cols - 1;
-
-    for ( row = 0; row < rows; row++ ) {
-        scr_ch( FIRST_ROW + row, col, 0xB1, pal.scroll );
-    }
-    if ( rows >= 2 ) {
-        scr_ch( FIRST_ROW, col, 0x18, pal.scroll );
-        scr_ch( FIRST_ROW + rows - 1, col, 0x19, pal.scroll );
-    }
-    if ( rows >= 3 ) {
-        scr_ch( FIRST_ROW + vthumb(), col, ' ', pal.thumb );
-    }
+    scr_vbar( FIRST_ROW, scr_cols - 1, view_rows(), 0xB1, vthumb(), pal.scroll, pal.thumb );
 }
 
 /* The line is written in one call and only what is left of the row is
@@ -559,7 +545,7 @@ int view_hit( int row, int col )
         if ( rows < 3 ) {
             return VH_NONE;
         }
-        thumb = FIRST_ROW + vthumb();
+        thumb = FIRST_ROW + 1 + vthumb();
         return row < thumb ? VH_PGUP : row > thumb ? VH_PGDN : VH_VTHUMB;
     }
     if ( col >= 1 && col <= view_cols() ) {
@@ -589,18 +575,11 @@ void view_scroll_part( int part, int row, int col )
         view_key( K_PGDN );
         break;
     case VH_VTHUMB:
-        if ( rows < 4 || count < 2 ) {
-            break;
+        row = scroll_from_thumb( row - FIRST_ROW - 1, (int)count - 1, rows - 2 );
+        if ( row >= 0 ) {
+            line = (unsigned int)row;
+            view_goto( line, view.want );
         }
-        row -= FIRST_ROW + 1;
-        if ( row < 0 ) {
-            row = 0;
-        }
-        if ( row > rows - 3 ) {
-            row = rows - 3;
-        }
-        line = (unsigned int)row * (count - 1) / (unsigned int)(rows - 3);
-        view_goto( line, view.want );
         break;
     }
 }

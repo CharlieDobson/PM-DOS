@@ -4,7 +4,8 @@
  * QBasic's; the windows know about BASIC.
  *
  *   MAIN.C      the command line, the windows, the commands, running
- *   IDE_SCR.C   the screen in memory, the colours, the keyboard, the mouse
+ *   IDE_SCR.C   the colors and the screen's size (CMD\LIB\SCR.C has the
+ *               screen in memory, the keyboard and the mouse)
  *   IDE_UI.C    the menu bar, its menus, dialogs and message boxes
  *   IDE_VIEW.C  a window onto a text: drawing, the cursor, editing, and
  *               the check a line gets when the cursor leaves it
@@ -16,97 +17,19 @@
 #define IDE_H
 
 #include "qb.h"
+#define SCR_OWN_CELL            /* QB.H's CELL is the interpreter's stack */
+#include "scr.h"                /* the keys, the mouse, the screen: CMD\LIB's */
 
-/* ------------------------------------------------------------------ */
-/* keys: ASCII as itself, extended keys as 100h + scan code            */
-/* ------------------------------------------------------------------ */
-#define K_EXT( scan )   (0x100 | (scan))
-#define K_SHIFT         0x1000  /* added to a movement key with Shift down */
-
-#define K_BS            0x08
-#define K_TAB           0x09
-#define K_ENTER         0x0D
-#define K_ESC           0x1B
-#define K_SHTAB         K_EXT( 0x0F )
-#define K_F1            K_EXT( 0x3B )
-#define K_F2            K_EXT( 0x3C )
-#define K_F3            K_EXT( 0x3D )
-#define K_F4            K_EXT( 0x3E )
-#define K_F5            K_EXT( 0x3F )
-#define K_F6            K_EXT( 0x40 )
-#define K_F7            K_EXT( 0x41 )
-#define K_F8            K_EXT( 0x42 )
-#define K_F9            K_EXT( 0x43 )
-#define K_F10           K_EXT( 0x44 )
-#define K_HOME          K_EXT( 0x47 )
-#define K_UP            K_EXT( 0x48 )
-#define K_PGUP          K_EXT( 0x49 )
-#define K_LEFT          K_EXT( 0x4B )
-#define K_RIGHT         K_EXT( 0x4D )
-#define K_END           K_EXT( 0x4F )
-#define K_DOWN          K_EXT( 0x50 )
-#define K_PGDN          K_EXT( 0x51 )
-#define K_INS           K_EXT( 0x52 )
-#define K_DEL           K_EXT( 0x53 )
-#define K_SHF1          K_EXT( 0x54 )
-#define K_SHF2          K_EXT( 0x55 )
-#define K_SHF5          K_EXT( 0x58 )
-#define K_SHF6          K_EXT( 0x59 )
-#define K_CTRLF1        K_EXT( 0x5E )
-#define K_CTRLF2        K_EXT( 0x5F )
-#define K_CTRLF10       K_EXT( 0x67 )
-#define K_ALTF1         K_EXT( 0x68 )
-#define K_CLEFT         K_EXT( 0x73 )
-#define K_CRIGHT        K_EXT( 0x74 )
-#define K_CEND          K_EXT( 0x75 )
-#define K_CPGDN         K_EXT( 0x76 )
-#define K_CHOME         K_EXT( 0x77 )
-#define K_ALTMINUS      K_EXT( 0x82 )
-#define K_ALTPLUS       K_EXT( 0x83 )
-#define K_CPGUP         K_EXT( 0x84 )
-#define K_CUP           K_EXT( 0x8D )
-#define K_CDOWN         K_EXT( 0x91 )
-#define K_CINS          K_EXT( 0x92 )
-#define K_CDEL          K_EXT( 0x93 )
 #define K_BREAK         0x0003  /* Ctrl+Break, as the kernel hands it over */
-
-#define K_ALTTAP        0x2000  /* Alt pressed and let go on its own */
-#define K_DUMP          0x2001  /* test mode: write the screen to the log */
-#define K_EOF           0x2002  /* test mode: the key file ran out */
-#define K_MOUSE         0x2003  /* the mouse: "mouse" says what it did */
-#define K_TICK          0x2004  /* key_get_timed: nothing, in the time */
-
 #define CTRL( ch )      ((ch) & 0x1F)
 
-int   key_get( void );
-int   key_get_timed( int hundredths );  /* K_TICK when nothing came */
-int   key_next( int hundredths, void (*dump)( void ) );    /* test mode: K_EOF, K_DUMP handled */
-unsigned int key_count( void );     /* the keys asked for so far */
-int   key_shift( void );
-int   key_alt_letter( int key );    /* 'A'..'Z', '0'..'9', or 0 */
-void  key_init( void );
-int   key_alt_held( void );         /* Alt is down by itself now */
+/* the next key for a loop that waits on the keys ("hundredths" as
+   key_get_timed takes it): in test mode the end of the key file ends the
+   run, and a dump asked for is made with "dump" */
+int   key_next( int hundredths, void (*dump)( void ) );
 
 /* ------------------------------------------------------------------ */
-/* the mouse: the left button, as events on screen cells               */
-/* ------------------------------------------------------------------ */
-enum { ME_DOWN, ME_UP, ME_DRAG, ME_DOUBLE };
-
-typedef struct {
-    int kind;                   /* ME_* */
-    int row, col;               /* the cell it happened on */
-    int shift;                  /* the shift keys at the time */
-} MEVENT;
-
-extern MEVENT mouse;
-
-void  mouse_init( void );
-void  mouse_done( void );
-void  mouse_hide( int hide );   /* while the program's screen shows */
-void  mouse_where( int *row, int *col );
-
-/* ------------------------------------------------------------------ */
-/* the screen                                                          */
+/* the screen: QBasic's colors, its size, the program's screen         */
 /* ------------------------------------------------------------------ */
 typedef struct {
     uint8_t text;          /* a window's text */
@@ -133,28 +56,12 @@ typedef struct {
 } PALETTE;
 
 extern PALETTE pal;
-extern int scr_rows, scr_cols;
 
 void     scr_init( int lines );
 void     scr_done( void );
 void     scr_palette( void );
-void     scr_ch( int row, int col, int ch, uint8_t attr );
-void     scr_putn( int row, int col, const char *text, int len, uint8_t attr );
-void     scr_putattr( int row, int col, const char *text, const uint8_t *attrs, int len );
-void     scr_put( int row, int col, const char *text, uint8_t attr );
-void     scr_hot( int row, int col, const char *text, uint8_t attr, uint8_t hot_attr );
-int      scr_hotlen( const char *text );
-int      scr_hotkey( const char *text );
-void     scr_fill( int row, int col, int len, int ch, uint8_t attr );
-void     scr_recolor( int row, int col, int len, uint8_t attr );
-void     scr_box( int top, int left, int bottom, int right, uint8_t attr );
-void     scr_shadow( int top, int left, int bottom, int right );
-void     scr_cursor( int row, int col, int kind );
-void     scr_flush( void );
 void     scr_invalidate( void );    /* the program's screen was showing */
-void     scr_dump( void );          /* test mode */
 void     scr_dump_output( void );   /* test mode: the program's text screen */
-uint16_t scr_cell( int row, int col );
 
 /* ------------------------------------------------------------------ */
 /* windows                                                             */
