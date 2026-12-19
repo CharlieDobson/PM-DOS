@@ -98,7 +98,7 @@ static void release_drive( void )
     }
     sys_unlock( loaded, vol.fattype == 32 );
     tree_free();
-    vol_close();
+    fat_drop();
     loaded = -1;
     if ( screen_up ) {
         fe_drive( 0 );
@@ -297,7 +297,7 @@ static int load_drive( int drive )
         return DFE_GENERAL;
     }
     sys_reset_drive( drive );
-    if ( vol_open( drive ) != 0 ) {
+    if ( drive_open( drive ) != 0 ) {
         tell( tx_cannot_read, 'A' + drive );
         return DFE_GENERAL;
     }

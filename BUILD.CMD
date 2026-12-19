@@ -604,7 +604,7 @@ rem are built the same way: TCPIP.SYS and SMBFS.SYS link those objects
 rem too, and the C drivers also link with "option eliminate" (see
 rem NE2000.SYS).  Not XARC's back end (see XARC).
 cd CMD\LIB
-for %%M in (rtmem rtstr rtdec rtheap rtalloc rtfmt rt64 rttext rtpool fatent) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 %%M.c || goto :fail
+for %%M in (rtmem rtstr rtdec rtheap rtalloc rtfmt rt64 rttext rtpool fatent fatvol fatdir fatwalk) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 %%M.c || goto :fail
 for %%M in (d32core d32brk d32dir d32path d32file d32find d32con d32mouse d32vid d32prog d32exec d32self d32disk d32boot d32ver) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 %%M.c || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 scr.c || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -dSCR_GFX -fo=scrg.obj scr.c || goto :fail
@@ -993,7 +993,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB fat.c     |
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB msg.c     || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\CHKDSK.EXE ^
-    file dosint.obj,main.obj,scan.obj,lost.obj,frag.obj,..\LIB\fatent.obj,fat.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rt64.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32disk.obj ^
+    file dosint.obj,main.obj,scan.obj,lost.obj,frag.obj,..\LIB\fatent.obj,..\LIB\fatvol.obj,..\LIB\fatdir.obj,..\LIB\fatwalk.obj,fat.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rt64.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32disk.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 cd CMD\LABEL
@@ -1003,7 +1003,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB fat.c     |
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB msg.c     || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\LABEL.EXE ^
-    file dosint.obj,main.obj,fat.obj,msg.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rt64.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32disk.obj ^
+    file dosint.obj,main.obj,fat.obj,msg.obj,..\LIB\fatvol.obj,..\LIB\rtmem.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rt64.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32disk.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem XCOPY is C the same way, with its own startup: DOSINT.ASM there also
@@ -1376,7 +1376,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB scr.c     |
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB gfx.c     || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\SCANDISK.EXE ^
-    file dosint.obj,jmp.obj,main.obj,ini.obj,vol.obj,..\LIB\fatent.obj,check.obj,filesys.obj,surface.obj,undo.obj,frag.obj,problem.obj,text.obj,screen.obj,ui.obj,scr.obj,gfx.obj,..\LIB\scrg.obj,..\LIB\gfx.obj,..\LIB\gfxblink.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rt64.obj,..\LIB\rttext.obj,sys_d32.obj ^
+    file dosint.obj,jmp.obj,main.obj,ini.obj,vol.obj,..\LIB\fatent.obj,..\LIB\fatvol.obj,..\LIB\fatdir.obj,..\LIB\fatwalk.obj,check.obj,filesys.obj,surface.obj,undo.obj,frag.obj,problem.obj,text.obj,screen.obj,ui.obj,scr.obj,gfx.obj,..\LIB\scrg.obj,..\LIB\gfx.obj,..\LIB\gfxblink.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rt64.obj,..\LIB\rttext.obj,sys_d32.obj ^
     file ..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32disk.obj,..\LIB\d32boot.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
@@ -1410,7 +1410,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB scr.c     |
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB gfx.c     || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\DEFRAG.EXE ^
-    file dosint.obj,main.obj,vol.obj,tree.obj,dirs.obj,move.obj,optim.obj,text.obj,screen.obj,ui.obj,scr.obj,gfx.obj,..\LIB\scrg.obj,..\LIB\gfx.obj,..\LIB\gfxblink.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rt64.obj,..\LIB\rttext.obj,sys_d32.obj ^
+    file dosint.obj,main.obj,vol.obj,..\LIB\fatvol.obj,tree.obj,dirs.obj,move.obj,optim.obj,text.obj,screen.obj,ui.obj,scr.obj,gfx.obj,..\LIB\scrg.obj,..\LIB\gfx.obj,..\LIB\gfxblink.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rt64.obj,..\LIB\rttext.obj,sys_d32.obj ^
     file ..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32exec.obj,..\LIB\d32disk.obj,..\LIB\d32boot.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..

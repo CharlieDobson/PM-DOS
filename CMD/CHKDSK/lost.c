@@ -6,133 +6,19 @@
  * turn every chain into a FILEnnnn.CHK file in the root directory, or
  * free them.  Without /F (or when part of the tree could not be read,
  * so "lost" may not really be lost) nothing is changed and CHKDSK only
- * reports how much space would be freed.
+ * reports how much space would be freed.  Following the chains, the
+ * FILEnnnn.CHK names and the root's free entries are CMD\LIB\FATDIR.C's.
  */
 #include "chkdsk.h"
-
-/*
- * Make every lost chain well formed: follow each chain from its head,
- * end it where it leaves the lost set, loops, or merges into a chain
- * already seen.  A chain that runs into another chain's head absorbs
- * it; one that runs back into its own head is a loop and is cut.
- * Returns the number of chains.
- */
-static unsigned int find_chains( int simulate )
-{
-    uint32_t clus, cur, next;
-    unsigned int chains = 0;
-
-    for ( clus = 2; clus <= vol.maxclus; clus++ ) {
-        if ( !(vol.map[clus] & MF_LOST) || (vol.map[clus] & MF_SEEN) ) {
-            continue;
-        }
-        vol.map[clus] |= MF_HEAD | MF_SEEN;
-        chains++;
-        for ( cur = clus;; ) {
-            next = fat_get( cur );
-            if ( IS_EOC( next ) ) {
-                break;
-            }
-            if ( !CLUS_OK( next ) || next == cur || next == clus ||
-                 !(vol.map[next] & MF_LOST) ||
-                 ((vol.map[next] & MF_SEEN) && !(vol.map[next] & MF_HEAD)) ) {
-                if ( !simulate ) {
-                    fat_set( cur, vol.eoc_val );
-                }
-                break;
-            }
-            if ( vol.map[next] & MF_HEAD ) {
-                vol.map[next] &= ~MF_HEAD;
-                chains--;
-                break;
-            }
-            vol.map[next] |= MF_SEEN;
-            cur = next;
-        }
-    }
-    return chains;
-}
-
-static uint32_t chain_length( uint32_t clus )
-{
-    uint32_t len = 0;
-
-    while ( CLUS_OK( clus ) && len <= vol.nclus ) {
-        len++;
-        clus = fat_get( clus );
-    }
-    return len;
-}
-
-/* next FILEnnnn.CHK name not already present in the root; -1 if none */
-static int next_name( DIRBUF *root, uint8_t *name, unsigned int *seq )
-{
-    unsigned int i, num;
-    int used;
-
-    for ( ; *seq < 10000; (*seq)++ ) {
-        mem_cpy( name, "FILE0000CHK", 11 );
-        num = *seq;
-        name[7] = (uint8_t)('0' + num % 10);  num /= 10;
-        name[6] = (uint8_t)('0' + num % 10);  num /= 10;
-        name[5] = (uint8_t)('0' + num % 10);  num /= 10;
-        name[4] = (uint8_t)('0' + num % 10);
-        used = 0;
-        for ( i = 0; i < root->nent; i++ ) {
-            const uint8_t *ent = root->data + i * DE_LEN;
-            if ( ent[0] == 0 ) {
-                break;
-            }
-            if ( ent[0] != DEL_MARK && !IS_LFN( ent ) &&
-                 mem_cmp( ent, name, 11 ) == 0 ) {
-                used = 1;
-                break;
-            }
-        }
-        if ( !used ) {
-            (*seq)++;
-            return 0;
-        }
-    }
-    return -1;
-}
-
-/* free slot in the root: deleted, or the end marker (DOS CHAINREC) */
-static unsigned int free_slot( DIRBUF *root, unsigned int *pos )
-{
-    unsigned int i;
-
-    for ( ;; ) {
-        for ( i = *pos; i < root->nent; i++ ) {
-            uint8_t ch = root->data[i * DE_LEN];
-            if ( ch == 0 && i + 1 == root->nent && !root->fixed_root &&
-                 root->clus.count != 0 &&
-                 CLUS_OK( fat_get( root->clus.items[root->clus.count - 1] ) ) ) {
-                /* an end mark in the last entry loaded, with the chain
-                   going on past the 2 MB limit: the entry after it is
-                   on disk, not here, and cannot be made the end mark */
-                break;
-            }
-            if ( ch == DEL_MARK || ch == 0 ) {
-                *pos = i + 1;
-                return i;
-            }
-        }
-        *pos = root->nent;
-        if ( dir_extend( root ) != 0 ) {          /* FAT32 only */
-            return 0xFFFFFFFFul;
-        }
-        st.root_clus++;
-    }
-}
 
 static void recover( unsigned int chains, uint32_t lost )
 {
     DIRBUF root;
     uint32_t clus;
-    unsigned int slot, pos = 0, seq = 0, made = 0;
+    unsigned int slot, pos = 0, seq = 0, made = 0, grown;
     uint64_t sz;
     uint8_t *ent, name[11];
+    int rc;
 
     st.orph_clus = lost;
     if ( dir_load_root( &root ) != 0 ) {
@@ -145,13 +31,15 @@ static void recover( unsigned int chains, uint32_t lost )
         if ( (vol.map[clus] & (MF_HEAD | MF_LOST)) != (MF_HEAD | MF_LOST) ) {
             continue;
         }
-        if ( next_name( &root, name, &seq ) != 0 ) {
+        if ( !next_name( &root, name, &seq ) ) {
             out_blank();
             out_line( H_OUT, M_CREAT );
             break;
         }
-        slot = free_slot( &root, &pos );
-        if ( slot == 0xFFFFFFFFul ) {
+        grown = 0;
+        rc = free_slot( &root, &pos, &slot, &grown, 0, fat_write_entry );
+        st.root_clus += grown;
+        if ( rc != 0 ) {
             out_blank();
             out_line( H_OUT, M_CREAT );
             break;
@@ -211,7 +99,7 @@ void lost_chains( void )
 
     nofix_notice();
     out_blank();
-    chains = find_chains( simulate );
+    chains = find_chains( !simulate, 0 );
     out_msg( H_OUT, M_ORPH, fmt_num( lost, num ), fmt_num( chains, num2 ),
              NULL );
 

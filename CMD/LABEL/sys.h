@@ -21,11 +21,6 @@
 #define H_OUT   1               /* standard output */
 #define H_ERR   2               /* standard error  */
 
-/* sys_write_sec() kinds (INT 21h/7305h write flags) */
-#define WR_UNKNOWN   0
-#define WR_FAT       1
-#define WR_DIR       2
-
 /*
  * Disk errors.  sys_read_sec() and sys_write_sec() return 0 or a DOS
  * error code; on PM-DOS that is one of these extended error codes, the
@@ -40,9 +35,6 @@
 #define DE_WRFAULT  29          /* Write fault error   */
 #define DE_GENERAL  31          /* General failure     */
 #define DE_LAST     31
-
-/* largest single sector transfer LABEL ever requests */
-#define SYS_MAX_XFER 32768u
 
 int   sys_init( void );                     /* 0 = ok */
 int   sys_read_line( char *buf, int max );  /* echoes; -1 = end of input */

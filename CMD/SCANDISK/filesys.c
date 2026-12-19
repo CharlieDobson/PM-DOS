@@ -6,7 +6,9 @@
  * claimed is lost; the lost clusters are grouped into chains, and each
  * chain can be made a FILEnnnn.CHK in the root directory, or freed.
  * When part of the tree could not be read, "lost" may only mean "in a
- * directory nobody could look in", and nothing is offered.
+ * directory nobody could look in", and nothing is offered.  Following
+ * the chains, the names and the root's free entries are CMD\LIB\FATDIR.C's,
+ * which CHKDSK uses too.
  *
  * CROSS-LINKED FILES are two entries whose chains run into the same
  * clusters.  CHKDSK names them and leaves them; ScanDisk gives the
@@ -26,133 +28,18 @@
 /* lost clusters                                                       */
 /* ------------------------------------------------------------------ */
 
-/*
- * Follow each lost chain from its head: it ends where it leaves the
- * lost set, loops, or merges into a chain already seen.  A chain that
- * runs into another chain's head absorbs it.  With "cut" the FAT is
- * made to say so; without, the chains are only counted.
- */
-static unsigned int find_chains( int cut )
+/* The root's FAT32 chain grows here: the zeros written without the Undo
+   file's copy (nothing used the cluster), every FAT change committed at
+   once, from the root's last cluster on, -2 for a write refused, the
+   root taking the new memory before the FAT is touched (CMD\LIB\FATDIR.C:
+   dir_extend) */
+#define ROOT_GROWS  (DX_FROM_LAST | DX_MEMORY_ENDS | DX_TAKE_FIRST | DX_NOUNDO | \
+                     DX_REFUSED_2 | DX_WRITE)
+
+static int commit_entry( uint32_t clus )
 {
-    uint32_t     clus, cur, next;
-    unsigned int chains = 0;
-
-    for ( clus = 2; clus <= vol.maxclus; clus++ ) {
-        vol.map[clus] &= ~(MF_SEEN | MF_HEAD);
-    }
-    for ( clus = 2; clus <= vol.maxclus; clus++ ) {
-        if ( !(vol.map[clus] & MF_LOST) || (vol.map[clus] & MF_SEEN) ) {
-            continue;
-        }
-        vol.map[clus] |= MF_HEAD | MF_SEEN;
-        chains++;
-        for ( cur = clus;; ) {
-            next = fat_get( cur );
-            if ( IS_EOC( next ) ) {
-                break;
-            }
-            if ( !CLUS_OK( next ) || next == cur || next == clus ||
-                 !(vol.map[next] & MF_LOST) ||
-                 ((vol.map[next] & MF_SEEN) && !(vol.map[next] & MF_HEAD)) ) {
-                if ( cut ) {
-                    fat_set( cur, vol.eoc_val );
-                }
-                break;
-            }
-            if ( vol.map[next] & MF_HEAD ) {
-                vol.map[next] &= ~MF_HEAD;
-                chains--;
-                break;
-            }
-            vol.map[next] |= MF_SEEN;
-            cur = next;
-        }
-    }
-    return chains;
-}
-
-static uint32_t chain_length( uint32_t clus )
-{
-    uint32_t len = 0;
-
-    while ( CLUS_OK( clus ) && len <= vol.nclus ) {
-        len++;
-        clus = fat_get( clus );
-    }
-    return len;
-}
-
-/* next FILEnnnn.CHK name not already present in the root */
-static int next_name( DIRBUF *root, uint8_t *name, unsigned int *seq )
-{
-    unsigned int idx, num;
-    const uint8_t *ent;
-    int used;
-
-    for ( ; *seq < 10000; (*seq)++ ) {
-        mem_cpy( name, "FILE0000CHK", 11 );
-        num = *seq;
-        name[7] = (uint8_t)('0' + num % 10);  num /= 10;
-        name[6] = (uint8_t)('0' + num % 10);  num /= 10;
-        name[5] = (uint8_t)('0' + num % 10);  num /= 10;
-        name[4] = (uint8_t)('0' + num % 10);
-        used = 0;
-        for ( idx = 0; idx < root->nent; idx++ ) {
-            ent = root->data + idx * DE_LEN;
-            if ( ent[0] == 0 ) {
-                break;
-            }
-            if ( ent[0] != DEL_MARK && !IS_LFN( ent ) && mem_cmp( ent, name, 11 ) == 0 ) {
-                used = 1;
-                break;
-            }
-        }
-        if ( !used ) {
-            (*seq)++;
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* A free slot in the root, a deleted entry or the end marker, into
-   *slot: 0.  -1 when the root has no room for one, -2 when the cluster
-   it was to grow by would not take a write. */
-static int free_slot( DIRBUF *root, unsigned int *pos, unsigned int *slot )
-{
-    unsigned int idx;
-    uint8_t first;
-    int rc;
-
-    for ( ;; ) {
-        for ( idx = *pos; idx < root->nent; idx++ ) {
-            first = root->data[idx * DE_LEN];
-            if ( first == 0 && idx + 1 == root->nent && !root->fixed_root &&
-                 root->clus.count != 0 &&
-                 CLUS_OK( fat_get( root->clus.items[root->clus.count - 1] ) ) ) {
-                /* an end mark in the last entry loaded, with the chain
-                   going on past the 2 MB limit: the entry after it is
-                   on disk, not here, and cannot be made the end mark
-                   (as CHKDSK's LOST.C and LABEL's FAT.C have it) */
-                break;
-            }
-            if ( first == DEL_MARK || first == 0 ) {
-                *pos = idx + 1;
-                /* the entry after a used end marker is the end now */
-                if ( first == 0 && idx + 1 < root->nent ) {
-                    root->data[(idx + 1) * DE_LEN] = 0;
-                }
-                *slot = idx;
-                return 0;
-            }
-        }
-        *pos = root->nent;
-        rc = dir_extend( root );                /* FAT32 only */
-        if ( rc != 0 ) {
-            return rc;
-        }
-        st.root_clus++;
-    }
+    (void)clus;
+    return fat_commit();
 }
 
 /* each chain a file in the root; -> how many were made.  *why is NULL
@@ -162,7 +49,7 @@ static unsigned int recover( unsigned int chains, const char **why )
     HOLD *hold = hold_new();    /* the root */
     DIRBUF *root = &hold->dir;
     uint32_t     clus;
-    unsigned int slot, pos = 0, seq = 0, made = 0;
+    unsigned int slot, pos = 0, seq = 0, made = 0, grown;
     uint32_t     len, walk;
     uint64_t size;
     uint8_t *ent, name[11];
@@ -178,7 +65,13 @@ static unsigned int recover( unsigned int chains, const char **why )
         if ( (vol.map[clus] & (MF_HEAD | MF_LOST)) != (MF_HEAD | MF_LOST) ) {
             continue;
         }
-        rc = free_slot( root, &pos, &slot );
+        grown = 0;
+        rc = free_slot( root, &pos, &slot, &grown, ROOT_GROWS, commit_entry );
+        st.root_clus += grown;
+        if ( rc == 0 && root->data[slot * DE_LEN] == 0 && slot + 1 < root->nent ) {
+            /* the entry after a used end mark is the end now */
+            root->data[(slot + 1) * DE_LEN] = 0;
+        }
         if ( rc == -2 ) {
             *why = "A sector could not be written.";
             break;
@@ -258,7 +151,7 @@ static void lost_clusters( void )
         return;
     }
 
-    chains = find_chains( 0 );
+    chains = find_chains( 0, 1 );
     fmt_bytes( mul32( lost, vol.bpc ), bytes );
     act = pb_found( PB_LOST,
                     "Drive %c: has %,u lost cluster%s in %,u chain%s: %s bytes that the file "
@@ -266,7 +159,7 @@ static void lost_clusters( void )
                     'A' + vol.drive, lost, lost == 1 ? "" : "s", chains, chains == 1 ? "" : "s",
                     bytes );
     if ( act == ACT_SAVE ) {
-        chains = find_chains( 1 );
+        chains = find_chains( 1, 1 );
         if ( fat_commit() != 0 ) {
             pb_failed( "A sector of the file allocation table could not be written." );
             st.lost_kept = lost;
@@ -274,7 +167,7 @@ static void lost_clusters( void )
         }
         made = recover( chains, &why );
         /* what is left to write: the cluster a FAT32 root was to grow by,
-           free again after its end mark was refused (VOL.C: dir_extend) */
+           free again after its end mark was refused (FATDIR.C: dir_extend) */
         if ( fat_commit() != 0 && why == NULL ) {
             why = "A sector of the file allocation table could not be written.";
         }

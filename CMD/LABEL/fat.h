@@ -1,50 +1,18 @@
 /*
- * FAT.H - volume geometry, sector I/O, the root directory and the boot
- * sector label field.
+ * FAT.H - LABEL's part of a volume: the drive opened, sector transfers
+ * that end the program when they fail, the root directory and the boot
+ * sector label field.  The volume "vol" and its BPB are CMD\LIB\FATVOL.H's.
  */
 #ifndef FAT_H
 #define FAT_H
 
-#include "types.h"
-#include "rt.h"
-#include "rt64.h"
+#include "fatvol.h"
 
-typedef struct {
-    int      drive;             /* 0 = A:                                  */
-    int      fattype;           /* 12, 16 or 32                            */
-    uint32_t bps;               /* bytes per sector                        */
-    uint32_t spc;               /* sectors per cluster                     */
-    uint32_t bpc;               /* bytes per cluster                       */
-    uint32_t rsvd;              /* reserved sectors                        */
-    uint32_t nfats;
-    uint32_t fatsz;             /* sectors per FAT                         */
-    uint32_t root_ents;         /* FAT12/16 root directory entries         */
-    uint32_t root_sec;          /* FAT12/16 first root directory sector    */
-    uint32_t root_secs;         /* FAT12/16 root directory sectors         */
-    uint32_t root_clus;         /* FAT32 first root directory cluster      */
-    uint32_t data_sec;          /* first sector of cluster 2               */
-    uint32_t nclus;             /* number of data clusters                 */
-    uint32_t maxclus;           /* highest valid cluster number (nclus+1)  */
-    int      mirror;            /* FAT32: all FATs kept in sync            */
-    uint32_t active_fat;        /* FAT32: FAT used when mirroring is off   */
-    uint32_t fsinfo_sec;        /* FAT32: FSInfo sector, 0 = none          */
-    int      has_serial;
-    uint32_t serial;
-    int      boot_ok;           /* sector 0 holds the BPB in use           */
-    int      exfat;             /* exFAT: fattype is 0, rsvd is the FAT's  */
-                                /* offset and root_clus the root's cluster */
-} VOLUME;
-
-extern VOLUME vol;
-
-#define CLUS_OK( clus ) ((clus) >= 2 && (clus) <= vol.maxclus)
-
-int      vol_open( int drive );                               /* 0, or a DE_* code */
-uint32_t clus_lba( uint32_t clus );
+int      drive_open( int drive );                             /* 0, or a DE_* code */
 
 /* sector transfers; an error is reported and ends the program */
-void read_secs( uint32_t lba, uint32_t count, void *buf );
-void write_secs( uint32_t lba, uint32_t count, const void *buf, int kind );
+void read_or_end( uint32_t lba, uint32_t count, void *buf );
+void write_or_end( uint32_t lba, uint32_t count, const void *buf, int kind );
 
 /*
  * The root directory, read completely into memory.  On FAT32 it is the

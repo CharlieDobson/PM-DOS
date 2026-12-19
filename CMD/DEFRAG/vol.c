@@ -1,7 +1,9 @@
 /*
- * VOL.C - a volume: its geometry, its sectors, its file allocation
- * table, and directories read into memory.  SCANDISK's VOL.C, with two
- * differences that follow from what DEFRAG does with a drive:
+ * VOL.C - DEFRAG's own part of a volume; the BPB, the sectors and the
+ * FAT's entries are CMD\LIB\FATVOL.C's, which CHKDSK, SCANDISK and LABEL
+ * use too.  Here: the drive opened, the FAT loaded and compared with
+ * its other copies, the FSInfo sector, and directories read into memory
+ * DEFRAG's way.  What follows from what DEFRAG does with a drive:
  *
  * THE WHOLE FAT IS IN MEMORY, whatever its size.  ScanDisk reads a
  * FAT32 FAT through a window, because it looks at most of it once;
@@ -20,371 +22,21 @@
  */
 #include "defrag.h"
 
-VOLUME vol;
-
-/* no directory is read past 65536 entries, as in the DOS kernel */
-#define MAX_DIR_BYTES (65536ul * 32ul)
-
-/* ------------------------------------------------------------------ */
-/* sectors that are to fail, for the tests                             */
-/* ------------------------------------------------------------------ */
-
-#define BAD_MAX 64
-
-static uint32_t bad_secs[BAD_MAX];
-static int bad_count;
-
-static void bad_load( int drive )
+int drive_open( int drive )
 {
-    const char *list = sys_getenv( "DFBAD" );
-    uint32_t val;
-
-    bad_count = 0;
-    if ( list == NULL || ch_upper( list[0] ) != 'A' + drive || list[1] != ':' ) {
-        return;
-    }
-    list += 2;
-    while ( *list >= '0' && *list <= '9' && bad_count < BAD_MAX ) {
-        for ( val = 0; *list >= '0' && *list <= '9'; list++ ) {
-            val = val * 10 + (uint32_t)(*list - '0');
-        }
-        bad_secs[bad_count++] = val;
-        if ( *list == ',' ) {
-            list++;
-        }
-    }
-}
-
-static int bad_in( uint32_t lba, uint32_t count )
-{
-    int index;
-
-    for ( index = 0; index < bad_count; index++ ) {
-        if ( bad_secs[index] >= lba && bad_secs[index] - lba < count ) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* ------------------------------------------------------------------ */
-/* boot sector                                                         */
-/* ------------------------------------------------------------------ */
-
-static int parse_bpb( const uint8_t *boot )
-{
-    uint32_t bps = RD16( boot + 11 ), spc = boot[13], rsvd = RD16( boot + 14 );
-    uint32_t nfats = boot[16], rootents = RD16( boot + 17 );
-    uint32_t tot16 = RD16( boot + 19 ), fatsz16 = RD16( boot + 22 ),
-        tot32 = RD32( boot + 32 );
-    uint32_t fatsz, fats, tot, rootsecs, data, nclus, cap, maxv, ext;
-    uint64_t fatbytes;
-
-    if ( bps < 128 || bps > 4096 || (bps & (bps - 1)) ) {
-        return -1;
-    }
-    if ( spc == 0 || (spc & (spc - 1)) ) {
-        return -1;
-    }
-    if ( rsvd == 0 || nfats == 0 ) {
-        return -1;
-    }
-    fatsz = fatsz16 ? fatsz16 : RD32( boot + 36 );
-    tot = tot16 ? tot16 : tot32;
-    if ( fatsz == 0 || tot == 0 || fatsz > 0xFFFFFFFFul / nfats ) {
-        return -1;
-    }
-    rootsecs = (rootents * 32 + bps - 1) / bps;
-    /* each region must fit in what is left of the volume, so that no
-       sum can wrap and put the root or the data over the FATs */
-    fats = nfats * fatsz;
-    if ( rsvd >= tot || fats >= tot - rsvd || rootsecs >= tot - rsvd - fats ) {
-        return -1;
-    }
-    data = rsvd + fats + rootsecs;
-    nclus = (tot - data) / spc;
-    if ( nclus == 0 ) {
-        return -1;
-    }
-
-    /* a zero 16-bit FAT size marks the FAT32 BPB layout (as the DOS 7.1
-       kernel decides); otherwise the cluster count picks FAT12/16 */
-    if ( fatsz16 == 0 ) {
-        vol.fattype = 32;
-        maxv = 0x0FFFFFF6ul;
-    } else if ( nclus < 4085 ) {
-        vol.fattype = 12;
-        maxv = 0xFF6;
-    } else {
-        vol.fattype = 16;
-        maxv = 0xFFF6;
-    }
-
-    /* never trust more clusters than the FAT can describe */
-    fatbytes = mul32( fatsz, bps );
-    if ( hi32( fatbytes ) ) {
-        cap = 0xFFFFFFFFul;
-    } else if ( vol.fattype == 12 ) {
-        cap = lo32( fatbytes ) / 3 * 2;
-    } else {
-        cap = lo32( fatbytes ) / (uint32_t)(vol.fattype / 8);
-    }
-    if ( nclus + 1 > maxv ) {
-        nclus = maxv - 1;
-    }
-    if ( nclus + 2 > cap ) {
-        nclus = cap - 2;
-    }
-
-    vol.bps = bps;
-    vol.spc = spc;
-    vol.bpc = bps * spc;
-    vol.rsvd = rsvd;
-    vol.nfats = nfats;
-    vol.fatsz = fatsz;
-    vol.root_ents = rootents;
-    vol.root_sec = rsvd + nfats * fatsz;
-    vol.root_secs = rootsecs;
-    vol.data_sec = data;
-    vol.tot_sec = tot;
-    vol.nclus = nclus;
-    vol.maxclus = nclus + 1;
-    vol.mirror = 1;
-    vol.active_fat = 0;
-    vol.fsinfo_sec = 0;
-    vol.root_clus = 0;
-
-    switch ( vol.fattype ) {
-    case 12:
-        vol.eoc_min = 0xFF8;    vol.bad_val = 0xFF7;    vol.eoc_val = 0xFFF;
-        break;
-    case 16:
-        vol.eoc_min = 0xFFF8;   vol.bad_val = 0xFFF7;   vol.eoc_val = 0xFFFF;
-        break;
-    default:
-        vol.eoc_min = 0x0FFFFFF8ul;
-        vol.bad_val = 0x0FFFFFF7ul;
-        vol.eoc_val = 0x0FFFFFFFul;
-        break;
-    }
-
-    if ( vol.fattype == 32 ) {
-        ext = RD16( boot + 40 );
-        if ( ext & 0x80 ) {
-            vol.mirror = 0;
-            vol.active_fat = ext & 0x0F;
-            if ( vol.active_fat >= nfats ) {
-                vol.active_fat = 0;
-            }
-        }
-        vol.root_clus = RD32( boot + 44 );
-        vol.fsinfo_sec = RD16( boot + 48 );
-        if ( vol.fsinfo_sec == 0xFFFF || vol.fsinfo_sec >= rsvd ) {
-            vol.fsinfo_sec = 0;
-        }
-    }
-    return 0;
-}
-
-static uint8_t *sec_dirty;      /* a flag for each sector of the FAT */
-static int      any_dirty;
-static uint32_t dirty_lo, dirty_hi; /* the first and the last flagged */
-
-int vol_open( int drive )
-{
-    uint8_t *boot = (uint8_t *)xzalloc( 4096 );
-    uint8_t *dpb_bpb = (uint8_t *)xzalloc( 512 );
-    int rc = 0, have_dpb;
-
-    mem_set( &vol, 0, sizeof( vol ) );
-    vol.drive = drive;
-    bad_load( drive );
-    have_dpb = sys_get_bpb( drive, dpb_bpb ) == 0;
-    if ( sys_read_sec( drive, 0, 1, 512, boot ) != 0 || bad_in( 0, 1 ) ||
-         parse_bpb( boot ) != 0 ) {
-        if ( !have_dpb || parse_bpb( dpb_bpb ) != 0 ) {
-            rc = -1;
-        }
-    } else if ( have_dpb && RD16( dpb_bpb + 11 ) != vol.bps ) {
-        /* the system transfers sectors in its own (DPB) size; a boot
-           sector that disagrees must not size the transfer buffers */
-        if ( parse_bpb( dpb_bpb ) != 0 ) {
-            rc = -1;
-        }
-    }
-#ifndef HOSTBUILD
+    bad_load( "DFBAD", drive );
+#ifdef HOSTBUILD
+    return vol_open( drive, FV_CLEAR );
+#else
     /* every FAT volume the kernel has mounted answers 7302h; without
        it there is no sector size to hold the boot sector's to */
-    if ( !have_dpb ) {
-        rc = -1;
-    }
+    return vol_open( drive, FV_CLEAR | FV_NEED_DPB );
 #endif
-    xfree( dpb_bpb );
-    xfree( boot );
-    return rc;
-}
-
-void vol_close( void )
-{
-    xfree( vol.fat );
-    vol.fat = NULL;
-    xfree( sec_dirty );
-    sec_dirty = NULL;
-    any_dirty = 0;
-}
-
-/* ------------------------------------------------------------------ */
-/* sector and cluster I/O                                              */
-/* ------------------------------------------------------------------ */
-
-uint32_t clus_lba( uint32_t clus )
-{
-    return vol.data_sec + (clus - 2) * vol.spc;
-}
-
-/* "count" sectors from "lba" on, read (XF_READ) or written (a WR_*
-   kind), no more than SYS_MAX_XFER in one transfer.  "look", if given,
-   is asked before each transfer, and a nonzero answer ends the work
-   there: XF_STOPPED.  Otherwise 0 or a DOS error code. */
-int xfer_secs( uint32_t lba, uint32_t count, void *buf, int kind, int (*look)( void ) )
-{
-    uint32_t per = SYS_MAX_XFER / vol.bps, nsec;
-    uint8_t *at = (uint8_t *)buf;
-    int rc;
-
-    if ( per == 0 ) {
-        per = 1;
-    }
-    while ( count ) {
-        if ( look != NULL && look() ) {
-            return XF_STOPPED;
-        }
-        nsec = count < per ? count : per;
-        if ( bad_in( lba, nsec ) ) {
-            return 23;                          /* a data error */
-        }
-        if ( kind == XF_READ ) {
-            rc = sys_read_sec( vol.drive, lba, nsec, vol.bps, at );
-        } else {
-            rc = sys_write_sec( vol.drive, lba, nsec, vol.bps, at, kind );
-        }
-        if ( rc != 0 ) {
-            return rc;
-        }
-        lba += nsec;
-        count -= nsec;
-        at += nsec * vol.bps;
-    }
-    return 0;
-}
-
-int read_secs( uint32_t lba, uint32_t count, void *buf )
-{
-    return xfer_secs( lba, count, buf, XF_READ, NULL );
-}
-
-int write_secs( uint32_t lba, uint32_t count, const void *buf, int kind )
-{
-    return xfer_secs( lba, count, (void *)buf, kind, NULL );
 }
 
 /* ------------------------------------------------------------------ */
 /* the file allocation table                                           */
 /* ------------------------------------------------------------------ */
-
-/* sector "sec" of the FAT has been changed */
-static void sec_changed( uint32_t sec )
-{
-    sec_dirty[sec] = 1;
-    if ( !any_dirty ) {
-        dirty_lo = dirty_hi = sec;
-        any_dirty = 1;
-    } else if ( sec < dirty_lo ) {
-        dirty_lo = sec;
-    } else if ( sec > dirty_hi ) {
-        dirty_hi = sec;
-    }
-}
-
-uint32_t fat_get( uint32_t clus )
-{
-    const uint8_t *src;
-    uint32_t val;
-
-    if ( clus > vol.maxclus ) {
-        return vol.eoc_val;
-    }
-    switch ( vol.fattype ) {
-    case 12:
-        src = vol.fat + clus + (clus >> 1);
-        val = src[0] | ((uint32_t)src[1] << 8);
-        return (clus & 1) ? val >> 4 : val & 0xFFF;
-    case 16:
-        return RD16( vol.fat + clus * 2 );
-    default:
-        return RD32( vol.fat + clus * 4 ) & 0x0FFFFFFFul;
-    }
-}
-
-void fat_set( uint32_t clus, uint32_t val )
-{
-    uint8_t *dst;
-    uint32_t old, off;
-
-    if ( clus > vol.maxclus ) {
-        return;
-    }
-    switch ( vol.fattype ) {
-    case 12:
-        off = clus + (clus >> 1);
-        dst = vol.fat + off;
-        if ( clus & 1 ) {
-            dst[0] = (uint8_t)((dst[0] & 0x0F) | ((val & 0x0F) << 4));
-            dst[1] = (uint8_t)(val >> 4);
-        } else {
-            dst[0] = (uint8_t)val;
-            dst[1] = (uint8_t)((dst[1] & 0xF0) | ((val >> 8) & 0x0F));
-        }
-        sec_changed( off / vol.bps );           /* an entry can lie across two */
-        sec_changed( (off + 1) / vol.bps );
-        break;
-    case 16:
-        off = clus * 2;
-        WR16( vol.fat + off, val );
-        sec_changed( off / vol.bps );
-        break;
-    default:
-        off = clus * 4;
-        dst = vol.fat + off;
-        old = RD32( dst );
-        WR32( dst, (old & 0xF0000000ul) | (val & 0x0FFFFFFFul) );
-        sec_changed( off / vol.bps );
-        break;
-    }
-}
-
-/* how much of a FAT describes clusters, in whole sectors */
-static void fat_extent( void )
-{
-    uint32_t need, secs;
-
-    if ( vol.fattype == 12 ) {
-        need = vol.maxclus + (vol.maxclus >> 1) + 2;
-    } else {
-        need = (vol.maxclus + 1) * (uint32_t)(vol.fattype / 8);
-    }
-    secs = (need + vol.bps - 1) / vol.bps;
-    if ( secs > vol.fatsz ) {
-        secs = vol.fatsz;
-    }
-    vol.fatbytes = secs * vol.bps;
-}
-
-/* the copies the volume keeps: all of them, or FAT32's one */
-static int copy_kept( unsigned int copy )
-{
-    return vol.mirror || copy == vol.active_fat;
-}
 
 /*
  * Entry 1 is not a cluster's: its top bits are the "shut down cleanly"
@@ -409,58 +61,20 @@ static void flag_off( void )
     }
 }
 
+/* the FAT held whole, from the copy in use, with a flag for each sector
+   a move changes (fat_commit) */
 int fat_load( void )
 {
-    uint32_t     nsec;
     unsigned int copy = vol.mirror ? 0 : vol.active_fat;
 
-    vol_close();
+    fat_drop();
     fat_extent();
-    nsec = vol.fatbytes / vol.bps;
-    vol.fat = (uint8_t *)try_alloc( vol.fatbytes + 2 );
-    sec_dirty = (uint8_t *)try_alloc( nsec + 2 );
-    if ( vol.fat == NULL || sec_dirty == NULL ) {
-        out_of_memory();
-    }
-    mem_set( sec_dirty, 0, nsec + 2 );
-    vol.fat[vol.fatbytes] = vol.fat[vol.fatbytes + 1] = 0;
-    if ( read_secs( vol.rsvd + copy * vol.fatsz, nsec, vol.fat ) != 0 ) {
+    fat_whole( 1 );
+    if ( read_secs( vol.rsvd + copy * vol.fatsz, vol.fatbytes / vol.bps, vol.fat ) != 0 ) {
         return -1;
     }
     flag_off();
     return 0;
-}
-
-int fat_commit( void )
-{
-    uint32_t index, first, run, nsec = vol.fatbytes / vol.bps;
-    unsigned int copy;
-    int bad = 0;
-
-    if ( !any_dirty ) {
-        return 0;
-    }
-    for ( copy = 0; copy < vol.nfats; copy++ ) {
-        if ( !copy_kept( copy ) ) {
-            continue;
-        }
-        first = vol.rsvd + copy * vol.fatsz;
-        for ( index = dirty_lo; index <= dirty_hi && index < nsec; index += run ) {
-            run = 1;
-            if ( !sec_dirty[index] ) {
-                continue;
-            }
-            while ( index + run < nsec && sec_dirty[index + run] ) {
-                run++;
-            }
-            if ( write_secs( first + index, run, vol.fat + index * vol.bps, WR_FAT ) != 0 ) {
-                bad = 1;
-            }
-        }
-    }
-    mem_set( sec_dirty + dirty_lo, 0, dirty_hi - dirty_lo + 1 );
-    any_dirty = 0;
-    return bad ? -1 : 0;
 }
 
 /* The other copies, a piece at a time, against the one in memory: how
@@ -474,7 +88,7 @@ uint32_t fat_differing( void )
 
     other = (uint8_t *)xalloc( piece );
     for ( copy = 0; copy < vol.nfats; copy++ ) {
-        if ( !copy_kept( copy ) || copy == loaded ) {
+        if ( !fat_copy_kept( copy ) || copy == loaded ) {
             continue;
         }
         for ( off = 0; off < vol.fatbytes; off += piece ) {
@@ -511,32 +125,17 @@ void fsinfo_update( uint32_t free_clusters, uint32_t next_free )
 {
     uint8_t *fsi;
 
-    /* the FSInfo layout assumes at least a 512-byte sector */
-    if ( vol.fattype != 32 || vol.fsinfo_sec == 0 || vol.bps < 512 ) {
+    if ( !fsinfo_kept() ) {
         return;
     }
     fsi = (uint8_t *)xalloc( vol.bps );
-    if ( read_secs( vol.fsinfo_sec, 1, fsi ) == 0 &&
-         RD32( fsi ) == 0x41615252ul && RD32( fsi + 484 ) == 0x61417272ul &&
-         (RD32( fsi + 488 ) != free_clusters || RD32( fsi + 492 ) != next_free) ) {
-        WR32( fsi + 488, free_clusters );
-        WR32( fsi + 492, next_free );
-        write_secs( vol.fsinfo_sec, 1, fsi, WR_UNKNOWN );
-    }
+    fsinfo_set( fsi, free_clusters, &next_free );
     xfree( fsi );
 }
 
 /* ------------------------------------------------------------------ */
 /* directory buffers                                                   */
 /* ------------------------------------------------------------------ */
-
-void dir_free( DIRBUF *dir )
-{
-    xfree( dir->data );
-    dir->data = NULL;
-    list_free( &dir->clus );
-    dir->nent = dir->cap = 0;
-}
 
 /* DIRECTORIES ARE HELD AS FAR AS THEIR END MARK.  Nothing past it is
    ever looked at, and a directory is a whole number of clusters however
@@ -635,7 +234,7 @@ uint32_t dir_load_rest( DIRBUF *dir )
 
 /* A directory read cluster after cluster up to the one with its end
    mark, then held as far as the end mark */
-int dir_load_list( DIRBUF *dir, const U32LIST *clus )
+int dir_hold_list( DIRBUF *dir, const U32LIST *clus )
 {
     unsigned int index, nclus = clus->count, per_clus = vol.bpc / 32, room = 0, idx, keep;
     uint8_t *grown;
@@ -691,7 +290,7 @@ int dir_load_list( DIRBUF *dir, const U32LIST *clus )
 }
 
 /* the FAT12/16 root: the sectors between the FATs and the clusters */
-int dir_load_root( DIRBUF *dir )
+int dir_hold_root( DIRBUF *dir )
 {
     mem_set( dir, 0, sizeof( *dir ) );
     dir->fixed_root = 1;
@@ -701,20 +300,6 @@ int dir_load_root( DIRBUF *dir )
         out_of_memory();
     }
     return read_secs( vol.root_sec, vol.root_secs, dir->data ) != 0 ? -1 : 0;
-}
-
-/* write the sector holding entry idx back to the disk */
-int dir_write_entry( DIRBUF *dir, unsigned int idx )
-{
-    unsigned int off = idx * 32;
-    uint32_t lba;
-
-    if ( dir->fixed_root ) {
-        lba = vol.root_sec + off / vol.bps;
-    } else {
-        lba = clus_lba( dir->clus.items[off / vol.bpc] ) + (off % vol.bpc) / vol.bps;
-    }
-    return write_secs( lba, 1, dir->data + (off / vol.bps) * vol.bps, WR_DIR ) != 0 ? -1 : 0;
 }
 
 /* one sector of a directory out of "image", which is laid out as the
@@ -753,20 +338,3 @@ int dir_write_all( DIRBUF *dir )
     return 0;
 }
 
-uint32_t entry_first( const uint8_t *ent )
-{
-    uint32_t clus = RD16( ent + DE_CLUSLO );
-
-    if ( vol.fattype == 32 ) {
-        clus |= (uint32_t)RD16( ent + DE_CLUSHI ) << 16;
-    }
-    return clus;
-}
-
-void entry_set_first( uint8_t *ent, uint32_t clus )
-{
-    WR16( ent + DE_CLUSLO, clus );
-    if ( vol.fattype == 32 ) {
-        WR16( ent + DE_CLUSHI, clus >> 16 );
-    }
-}

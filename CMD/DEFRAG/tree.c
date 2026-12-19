@@ -262,7 +262,7 @@ static int dir_scan( unsigned int dirno )
                 continue;
             }
             sub = dir_new( node );
-            rc = dir_load_list( &dirs[sub].buf, &chain );
+            rc = dir_hold_list( &dirs[sub].buf, &chain );
             list_free( &chain );
             if ( rc != 0 ) {
                 return DFE_READ;
@@ -323,10 +323,10 @@ int tree_read( void )
             list_free( &chain );
             return 0;
         }
-        rc = dir_load_list( &dirs[0].buf, &chain );
+        rc = dir_hold_list( &dirs[0].buf, &chain );
         list_free( &chain );
     } else {
-        rc = dir_load_root( &dirs[0].buf );
+        rc = dir_hold_root( &dirs[0].buf );
     }
     if ( rc != 0 ) {
         return DFE_READ;

@@ -32,15 +32,6 @@
 
 #define PATH_MAX        260
 
-/* sys_write_sec() kinds (INT 21h/7305h write flags) */
-#define WR_UNKNOWN      0
-#define WR_FAT          1
-#define WR_DIR          2
-#define WR_DATA         3
-
-/* the largest single sector transfer SCANDISK asks for */
-#define SYS_MAX_XFER    32768u
-
 /* the program (^C raises a flag that sys_break_take reads and lowers) */
 int   sys_init( void );                     /* 0 = ok */
 int   sys_break_take( void );

@@ -324,7 +324,7 @@ static int run_drive( int drive )
               fmt_time( dos_time, time ) );
     sys_reset_drive( drive );
     undo_avoid( drive );
-    if ( vol_open( drive ) != 0 ) {
+    if ( drive_open( drive ) != 0 ) {
         vol.drive = drive;
         return no_drive( "Drive %c: cannot be read, or is not formatted for DOS.", drive );
     }

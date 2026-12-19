@@ -9,15 +9,6 @@
 #include "sys.h"
 #include "msg.h"
 #include "fat.h"
-#include "fatent.h"
-
-/* cluster map flags (vol.map, one byte per cluster) */
-#define MF_USED    0x01          /* claimed by a file or directory          */
-#define MF_SEEN    0x02          /* lost chain scan: visited                */
-#define MF_BAD     0x04          /* marked bad in the FAT                   */
-#define MF_LOST    0x08          /* allocated but claimed by nothing        */
-#define MF_CROSS   0x10          /* claimed more than once                  */
-#define MF_HEAD    0x80          /* lost chain scan: first cluster of chain */
 
 typedef struct {
     int   drive;
@@ -56,9 +47,6 @@ void     nofix_notice( void );
 int      errors_seen( void );
 void     report_error( const char *path, const char *text );
 int      prompt_yn( const char *text );
-uint32_t entry_first( const uint8_t *ent );
-void     entry_set_first( uint8_t *ent, uint32_t clus );
-void     entry_stamp( uint8_t *ent );
 int      dir_fix( DIRBUF *dir, unsigned int idx );
 
 /* LOST.C */

@@ -2,8 +2,9 @@
  * DEFRAG.H - what the parts of DEFRAG share.
  *
  *   MAIN.C     the command line, the order of work, the exit code
- *   VOL.C      a volume: its geometry, its sectors, its FAT, directories
- *              read into memory (SCANDISK's)
+ *   VOL.C      the drive opened, the FAT loaded and compared with its
+ *              copies, the FSInfo sector, directories held as far as
+ *              their end marks
  *   TREE.C     every file and directory of a drive, who has each
  *              cluster, and whether the file system is sound
  *   DIRS.C     a directory put in order: sorted, its deleted entries
@@ -18,7 +19,9 @@
  *   HOSTFE.C   the front end as lines of text: the host build only
  *   SYS_D32.C  every call to the kernel
  *   DOSINT.ASM startup and the interrupt thunks
- *   ..\LIB     the runtime instead of a C library (RT.H, RT64.H, RTTEXT.H)
+ *   ..\LIB     the runtime instead of a C library (RT.H, RT64.H, RTTEXT.H);
+ *              FATVOL.H: the volume, its sectors and its FAT, which
+ *              CHKDSK, SCANDISK and LABEL use too
  */
 #ifndef DEFRAG_H
 #define DEFRAG_H
@@ -28,7 +31,7 @@
 #include "rt64.h"
 #include "rttext.h"
 #include "sys.h"
-#include "fatent.h"
+#include "fatvol.h"
 
 /* ------------------------------------------------------------------ */
 /* what was asked for                                                  */
@@ -54,81 +57,29 @@ extern OPTIONS opt;
 /* ------------------------------------------------------------------ */
 /* a volume                                                            */
 /* ------------------------------------------------------------------ */
-typedef struct {
-    int      drive;             /* 0 = A:                                  */
-    int      fattype;           /* 12, 16 or 32                            */
-    uint32_t bps;               /* bytes per sector                        */
-    uint32_t spc;               /* sectors per cluster                     */
-    uint32_t bpc;               /* bytes per cluster                       */
-    uint32_t rsvd;              /* reserved sectors                        */
-    uint32_t nfats;
-    uint32_t fatsz;             /* sectors per FAT                         */
-    uint32_t root_ents;         /* FAT12/16 root directory entries         */
-    uint32_t root_sec;          /* FAT12/16 first root directory sector    */
-    uint32_t root_secs;         /* FAT12/16 root directory sectors         */
-    uint32_t root_clus;         /* FAT32 first root directory cluster      */
-    uint32_t data_sec;          /* first sector of cluster 2               */
-    uint32_t tot_sec;
-    uint32_t nclus;             /* number of data clusters                 */
-    uint32_t maxclus;           /* highest valid cluster number (nclus+1)  */
-    uint32_t eoc_min;           /* entries >= this end a chain             */
-    uint32_t bad_val;           /* bad cluster marker                      */
-    uint32_t eoc_val;           /* value written to end a chain            */
-    int      mirror;            /* FAT32: all FATs kept in step            */
-    uint32_t active_fat;        /* FAT32: the FAT used when they are not   */
-    uint32_t fsinfo_sec;        /* FAT32: FSInfo sector, 0 = none          */
-    uint8_t *fat;               /* the FAT, whole                          */
-    uint32_t fatbytes;          /* the part of a FAT that describes clusters */
-} VOLUME;
-
-extern VOLUME vol;
-
-#define CLUS_OK( clus ) ((clus) >= 2 && (clus) <= vol.maxclus)
-#define IS_EOC( val )   ((val) >= vol.eoc_min)
-
-int      vol_open( int drive );         /* 0 = a FAT volume is there */
-void     vol_close( void );
-uint32_t clus_lba( uint32_t clus );
-int      read_secs( uint32_t lba, uint32_t count, void *buf );  /* 0 = read */
-int      write_secs( uint32_t lba, uint32_t count, const void *buf, int kind );
-#define  XF_READ        (-1)            /* xfer_secs: a read, not a WR_* write */
-#define  XF_STOPPED     (-1)            /* ...ended by "look" */
-int      xfer_secs( uint32_t lba, uint32_t count, void *buf, int kind, int (*look)( void ) );
+/* the rest is CMD\LIB\FATVOL.H's: the volume "vol", its sectors, the FAT
+   held whole, a directory buffer (DIRBUF) */
+int      drive_open( int drive );       /* 0 = a FAT volume is there; DFBAD */
 int      fat_load( void );              /* 0 = read; -1 = it would not read */
-uint32_t fat_get( uint32_t clus );
-void     fat_set( uint32_t clus, uint32_t val );
-int      fat_commit( void );            /* what changed, to every copy kept */
 uint32_t fat_differing( void );         /* sectors in which a copy disagrees
                                            with the one in memory */
 void     fsinfo_update( uint32_t free_clusters, uint32_t next_free );
 
-/* A directory in memory.  A FAT12/16 root has fixed_root set and is
-   held whole; everything else is a list of clusters, and is held as far
-   as its end mark - whole sectors, the one with the end mark the last -
-   except while it is being written whole (dir_load_rest). */
-typedef struct {
-    int          fixed_root;
-    U32LIST      clus;
-    unsigned int nent;          /* 32-byte entries in data */
-    unsigned int cap;           /* ...in all of its sectors */
-    uint8_t     *data;
-} DIRBUF;
-
-int      dir_load_root( DIRBUF *dir );
-int      dir_load_list( DIRBUF *dir, const U32LIST *clus );
+/* A directory in memory.  A FAT12/16 root is held whole; everything
+   else is a list of clusters, and is held as far as its end mark -
+   whole sectors, the one with the end mark the last - except while it
+   is being written whole (dir_load_rest). */
+int      dir_hold_root( DIRBUF *dir );
+int      dir_hold_list( DIRBUF *dir, const U32LIST *clus );
 uint32_t dir_load_rest( DIRBUF *dir );  /* the sectors past the end mark too:
                                            0, or the cluster that would not read */
 void     dir_drop_rest( DIRBUF *dir );  /* ...and let go again */
 /* sectors "from" to the last, as the disk has them, into the same places
    of "image": 0, or the cluster that would not read */
 uint32_t dir_read_rest( const DIRBUF *dir, unsigned int from, uint8_t *image );
-void     dir_free( DIRBUF *dir );
-int      dir_write_entry( DIRBUF *dir, unsigned int idx );  /* the sector it is in */
 int      dir_write_all( DIRBUF *dir );                      /* every sector, first to last */
 /* sector "sec" of the directory, from "image" and not from its own copy */
 int      dir_write_sec( DIRBUF *dir, const uint8_t *image, unsigned int sec );
-uint32_t entry_first( const uint8_t *ent );
-void     entry_set_first( uint8_t *ent, uint32_t clus );
 
 /* ------------------------------------------------------------------ */
 /* the tree: every file and directory, and who has each cluster        */

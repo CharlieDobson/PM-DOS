@@ -9,7 +9,6 @@
 #include "sys.h"
 #include "msg.h"
 #include "fat.h"
-#include "fatent.h"
 
 #define E5_ALIAS  0x05          /* stored for a name that starts with E5h */
 

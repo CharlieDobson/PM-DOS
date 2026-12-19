@@ -471,7 +471,7 @@ int undo_restore( int drive )
                   'A' + drive );
             return und_refuse( text );
         }
-        if ( vol_open( uvol[which].drive ) != 0 || vol.bps != uvol[which].bps ||
+        if ( drive_open( uvol[which].drive ) != 0 || vol.bps != uvol[which].bps ||
              vol.tot_sec != uvol[which].tot_sec ||
              (vol.has_serial ? vol.serial : 0) != uvol[which].serial ) {
             sfmt( text, sizeof( text ),

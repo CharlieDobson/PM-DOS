@@ -45,15 +45,6 @@
 #define MED_USB         2       /* a USB disk, nearly always flash */
 #define MED_RAM         3       /* a RAM disk */
 
-/* sys_write_sec() kinds (INT 21h/7305h write flags) */
-#define WR_UNKNOWN      0
-#define WR_FAT          1
-#define WR_DIR          2
-#define WR_DATA         3
-
-/* the largest single sector transfer DEFRAG asks for */
-#define SYS_MAX_XFER    32768u
-
 /* sys_vol_flags(): 21h/F1h AL=1Dh's bits */
 #define VLS_KEPT        0x01    /* the volume has a clean-shutdown flag */
 #define VLS_DIRTY       0x02    /* ...and it is off */

@@ -43651,3 +43651,43 @@ shrank); the -All after: 134 x 7 matched.  NLSTESTS: 9 rows matched.
 VM: HD16.IMG (the 42 files put in place, boot check clean), HD32.IMG,
 PMDOS.IMG, PMDOS2.IMG and PMDOS3.IMG; the old ones kept as
 .bak-20261219-1251.
+
+
+CHKDSK, SCANDISK, DEFRAG AND LABEL: ONE FAT VOLUME LAYER IN CMD\LIB
+(2026-12-19; C:\Temp\pmdos-c-apply\R2FAT.TXT; the C review's reuse and
+size round R2, follow-up: FATCHK-1, FATCHK-3's FRAG.C walk, FATCHK-9,
+with Charlie's answers)
+  - CHKDSK, SCANDISK, DEFRAG and LABEL each had a copy of the code
+that reads a FAT volume: the BPB, sector transfers, the FAT held whole
+or through a window, directories in memory, lost chains, the FSInfo
+sector, and the walk behind CHKDSK's fragment report and SCANDISK
+/FRAGMENT.  That code is now CMD\LIB\FATVOL.C, FATDIR.C and FATWALK.C,
+by Charlie's choice: about 2,900 lines of copies became 1,683 shared.
+  - Where the four did a thing differently, each still does it its
+own way through a flag it passes: the FAT32 window's size (CHKDSK 16
+blocks, SCANDISK 64), whether a drive with no DPB is taken, the order
+of the root's writes when a lost chain is saved, how a failure is
+reported.  The same messages, exit codes and sectors written.
+  - The four programs are 440 to 1,444 bytes larger: the shared code
+does in general what each copy did in its own case, and the linker
+keeps a whole function even where one program never takes a branch
+of it.  Charlie chose to keep the layer at that price.
+  DELIVERED: CHKDSK.EXE 24,364 -> 25,808, LABEL.EXE 11,573 -> 12,013,
+SCANDISK.EXE 87,437 -> 88,493, DEFRAG.EXE 69,481 -> 70,405; 1,221
+fewer source lines.
+Tested: old and new on eight volumes (FAT12, FAT16, FAT32; full roots,
+lost chains, failing sectors), 304 runs with the same output, exit
+codes and disks; DEFRAG cut off at 2,534 writes and SCANDISK run three
+ways on 354 of the images left; CHKDSK, LABEL and SCANDISK in DOSBox-X
+on five volumes, the same screens.
+Built on the two rounds above: the four files the same bytes as in
+the round's test build; the rest unchanged.  The setup disks: PING.EX_
+moved from disk 2 to disk 1, UNDELETE.38_ from disk 1 to disk 2,
+TELNET.EX_ from disk 3 to disk 2 and FTP.EX_ from disk 2 to disk 3;
+disk 1 is full (2,847, 2,841 and 96 of 2,847 clusters).  RUNTESTS
+-All -Update: 134 x 7 matched; re-recorded RMTEST on all seven rows
+("36h free" 68DA -> 68D6, the 4 clusters the BIN files grew); the -All
+after: 134 x 7 matched.  NLSTESTS: 9 rows matched.  VM: HD16.IMG (the
+4 files put in place, boot check clean), HD32.IMG and PMDOS.IMG; the
+old ones kept as .bak-20261219-1310.  PMDOS2.IMG and PMDOS3.IMG did
+not change.

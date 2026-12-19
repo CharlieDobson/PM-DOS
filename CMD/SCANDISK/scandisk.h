@@ -4,8 +4,8 @@
  *   MAIN.C     the command line, the drives, the order of work, the
  *              exit code
  *   INI.C      SCANDISK.INI
- *   VOL.C      a volume: its geometry, its sectors, its FAT, directories
- *              read into memory
+ *   VOL.C      the drive opened, the working FAT loaded, the FAT copies
+ *              compared and made one, the FSInfo count
  *   CHECK.C    the media descriptor, the FAT copies, the directory tree
  *   FILESYS.C  lost clusters and cross-linked files
  *   SURFACE.C  the surface scan, and moving data out of a bad cluster
@@ -21,7 +21,9 @@
  *   SYS_D32.C  every call to the kernel
  *   DOSINT.ASM startup and the interrupt thunks;  JMP.ASM  setjmp
  *   ..\LIB     the runtime instead of a C library (RT.H, RT64.H, RTTEXT.H);
- *              FATENT.H: directory entries and their long names
+ *              FATENT.H: directory entries and their long names; FATVOL.H:
+ *              the volume, its FAT and directories in memory, lost chains
+ *              (FATVOL.C, FATDIR.C), and FATWALK.H: /FRAGMENT's walk
  */
 #ifndef SCANDISK_H
 #define SCANDISK_H
@@ -29,19 +31,9 @@
 #include "types.h"
 #include "rt.h"
 #include "rt64.h"
-#include "fatent.h"
 #include "rttext.h"
 #include "sys.h"
-
-/* cluster map flags (vol.map, one byte per cluster) */
-#define MF_USED    0x01         /* claimed by a file or directory          */
-#define MF_SEEN    0x02         /* lost chain scan: visited                */
-#define MF_BAD     0x04         /* marked bad in the FAT                   */
-#define MF_LOST    0x08         /* allocated but claimed by nothing        */
-#define MF_CROSS   0x10         /* claimed more than once                  */
-#define MF_INFAT   0x20         /* in use in the FAT when check_fats read it */
-#define MF_CUR     0x40         /* claimed by the chain being walked now   */
-#define MF_HEAD    0x80         /* lost chain scan: first cluster of chain */
+#include "fatvol.h"
 
 /* ------------------------------------------------------------------ */
 /* what was asked for                                                  */
@@ -98,69 +90,12 @@ int   ini_load( void );         /* 1 = a SCANDISK.INI was read */
 /* ------------------------------------------------------------------ */
 /* a volume                                                            */
 /* ------------------------------------------------------------------ */
-typedef struct {
-    int      drive;             /* 0 = A:                                  */
-    int      fattype;           /* 12, 16 or 32                            */
-    uint32_t bps;               /* bytes per sector                        */
-    uint32_t spc;               /* sectors per cluster                     */
-    uint32_t bpc;               /* bytes per cluster                       */
-    uint32_t rsvd;              /* reserved sectors                        */
-    uint32_t nfats;
-    uint32_t fatsz;             /* sectors per FAT                         */
-    uint32_t root_ents;         /* FAT12/16 root directory entries         */
-    uint32_t root_sec;          /* FAT12/16 first root directory sector    */
-    uint32_t root_secs;         /* FAT12/16 root directory sectors         */
-    uint32_t root_clus;         /* FAT32 first root directory cluster      */
-    uint32_t data_sec;          /* first sector of cluster 2               */
-    uint32_t tot_sec;
-    uint32_t nclus;             /* number of data clusters                 */
-    uint32_t maxclus;           /* highest valid cluster number (nclus+1)  */
-    uint32_t eoc_min;           /* entries >= this end a chain             */
-    uint32_t bad_val;           /* bad cluster marker                      */
-    uint32_t eoc_val;           /* value written to end a chain            */
-    int      mirror;            /* FAT32: all FATs kept in step            */
-    uint32_t active_fat;        /* FAT32: the FAT used when they are not   */
-    uint32_t fsinfo_sec;        /* FAT32: FSInfo sector, 0 = none          */
-    uint32_t backup_sec;        /* FAT32: the backup boot sector, 0 = none */
-    int      has_serial;
-    uint32_t serial;
-    uint8_t  media;             /* the BPB's media descriptor              */
-    int      boot_ok;           /* the boot sector itself gave the BPB     */
-    char     label[12];         /* the BPB's label, or ""                  */
-    uint8_t *fat;               /* the FAT, whole (FAT12/16; NULL on FAT32) */
-    uint32_t fatbytes;          /* the part of a FAT that describes clusters */
-    uint8_t *map;               /* one flag byte per cluster               */
-} VOLUME;
-
-extern VOLUME vol;
-
-#define CLUS_OK( clus ) ((clus) >= 2 && (clus) <= vol.maxclus)
-#define IS_EOC( val )   ((val) >= vol.eoc_min)
-
-/* written into a cluster nothing used: the Undo file need not keep
-   what was there */
-#define WR_NOUNDO       0x100
-
-int      vol_open( int drive );            /* 0 = a FAT volume is there */
+/* the rest is CMD\LIB\FATVOL.H's: the volume "vol", its sectors, the FAT
+   and its window, directories in memory, lost chains */
+int      drive_open( int drive );          /* 0 = a FAT volume is there; SDBAD */
 void     vol_close( void );
-uint32_t clus_lba( uint32_t clus );
-int      read_secs( uint32_t lba, uint32_t count, void *buf );  /* 0 = read */
-int      write_secs( uint32_t lba, uint32_t count, const void *buf, int kind );
-int      fat_load( uint32_t copy );        /* the working FAT, from that copy */
-uint32_t fat_get( uint32_t clus );
-void     fat_set( uint32_t clus, uint32_t val );
-int      fat_commit( void );               /* what changed, to every copy kept */
+int      fat_load( unsigned int copy );    /* the working FAT, from that copy */
 int      fat_rewrite( void );              /* the whole FAT, to every copy kept */
-void     fat_forget( void );               /* changes not yet written are dropped */
-uint32_t fat_free_after( uint32_t clus );  /* a cluster nothing uses, 0 = none */
-uint32_t fat_count_free( void );
-/* What a pass over the whole FAT found, kept while nothing in the
-   working FAT can have changed: fat_mark() remembers the FAT as it is
-   now and fat_unchanged() says whether it still is; fat_free_is() is
-   the free clusters counted, for fat_count_free(). */
-void     fat_mark( void );
-int      fat_unchanged( void );
-void     fat_free_is( uint32_t nfree );
 void     fsinfo_update( uint32_t free_clusters );
 
 /* a FAT copy looked at on its own, a piece at a time */
@@ -169,27 +104,6 @@ typedef struct {
     unsigned int invalid;       /* entries that point nowhere */
 } FATSTAT;
 int   fat_compare( FATSTAT stat[], uint32_t *differing ); /* 0 = it was done */
-
-/* A directory read whole into memory.  A FAT12/16 root has fixed_root
-   set; everything else is a list of clusters. */
-typedef struct {
-    int          fixed_root;
-    U32LIST      clus;
-    unsigned int nent;          /* 32-byte entries in data */
-    uint8_t     *data;
-} DIRBUF;
-
-int      dir_load_root( DIRBUF *dir );
-int      dir_load_list( DIRBUF *dir, const U32LIST *clus );
-int      dir_load_chain( DIRBUF *dir, uint32_t first );
-int      dir_extend( DIRBUF *dir );    /* FAT32: one more cluster, the FAT written.
-                                          0; -1 = no room for one; -2 = it or the
-                                          FAT would not take a write */
-void     dir_free( DIRBUF *dir );
-int      dir_write_entry( DIRBUF *dir, unsigned int idx );  /* the sector it is in */
-uint32_t entry_first( const uint8_t *ent );
-void     entry_set_first( uint8_t *ent, uint32_t clus );
-void     entry_stamp( uint8_t *ent );
 
 /* ------------------------------------------------------------------ */
 /* the checks                                                          */
@@ -254,7 +168,6 @@ typedef struct {
 } OWNER;
 
 void  owner_find( uint32_t clus, OWNER *own );
-int   dir_load_first( DIRBUF *dir, uint32_t first ); /* 0 = the root */
 /* the entry's first cluster, the ".." of its children when it is a
    directory: everything that named "from" names "to" */
 int   owner_repoint( const OWNER *own, uint32_t from, uint32_t to );

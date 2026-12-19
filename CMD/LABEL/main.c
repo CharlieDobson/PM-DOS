@@ -282,7 +282,7 @@ static void change_label( const uint8_t *label )
     /* the disk may have been changed at a prompt: like DOS, label the
        disk in the drive now, so read its layout and root afresh */
     sys_reset_drive( drive );
-    err = vol_open( drive );
+    err = drive_open( drive );
     if ( err != 0 ) {
         disk_error( err, 0 );
     }
@@ -344,7 +344,7 @@ void label_main( void )
     check_drive();
 
     sys_reset_drive( drive );
-    err = vol_open( drive );
+    err = drive_open( drive );
     if ( err != 0 ) {
         disk_error( err, 0 );
     }

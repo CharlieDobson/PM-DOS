@@ -22,15 +22,6 @@
 #define H_OUT   1               /* standard output */
 #define H_ERR   2               /* standard error  */
 
-/* sys_write_sec() kinds (INT 21h/7305h write flags) */
-#define WR_UNKNOWN   0
-#define WR_FAT       1
-#define WR_DIR       2
-#define WR_DATA      3
-
-/* largest single sector transfer CHKDSK ever requests */
-#define SYS_MAX_XFER 32768u
-
 int   sys_init( void );                     /* 0 = ok */
 int   sys_read_line( char *buf, int max );  /* echoes; -1 = end of input */
 

@@ -960,12 +960,6 @@ void check_dirs( void )
 /* who has a cluster                                                   */
 /* ------------------------------------------------------------------ */
 
-int dir_load_first( DIRBUF *dir, uint32_t first )
-{
-    mem_set( dir, 0, sizeof( *dir ) );
-    return first == 0 ? dir_load_root( dir ) : dir_load_chain( dir, first );
-}
-
 static uint32_t want_clus;
 
 static int seen_take( uint32_t clus )

@@ -18,6 +18,15 @@
 #define DRV_SUBST       2       /* SUBSTed                                */
 #define DRV_EXFAT       3       /* exFAT, which only PM-DOS's F101h names */
 
+/* sys_write_sec() kinds (INT 21h/7305h write flags) */
+#define WR_UNKNOWN      0
+#define WR_FAT          1
+#define WR_DIR          2
+#define WR_DATA         3
+
+/* the largest single sector transfer the disk tools ask for */
+#define SYS_MAX_XFER    32768u
+
 typedef struct {
     int  date_fmt;              /* 0 = M D Y, 1 = D M Y, 2 = Y M D */
     char date_sep;

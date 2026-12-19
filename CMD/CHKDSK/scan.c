@@ -155,40 +155,20 @@ int prompt_yn( const char *text )
     }
 }
 
-uint32_t entry_first( const uint8_t *ent )
-{
-    uint32_t clus = RD16( ent + DE_CLUSLO );
-
-    if ( vol.fattype == 32 ) {
-        clus |= (uint32_t)RD16( ent + DE_CLUSHI ) << 16;
-    }
-    return clus;
-}
-
-void entry_set_first( uint8_t *ent, uint32_t clus )
-{
-    WR16( ent + DE_CLUSLO, clus );
-    if ( vol.fattype == 32 ) {
-        WR16( ent + DE_CLUSHI, clus >> 16 );
-    }
-}
-
-void entry_stamp( uint8_t *ent )
-{
-    uint16_t date, time;
-
-    sys_get_datetime( &date, &time );
-    WR16( ent + DE_TIME, time );
-    WR16( ent + DE_DATE, date );
-    WR16( ent + DE_CTIME, time );
-    WR16( ent + DE_CDATE, date );
-    WR16( ent + DE_ADATE, date );
-    ent[DE_CTENTH] = 0;
-}
-
 int dir_fix( DIRBUF *dir, unsigned int idx )
 {
-    return dir_write_entry( dir, idx );
+    char drv[4];
+
+    if ( !vol.writes ) {
+        return 0;
+    }
+    if ( dir_write_entry( dir, idx ) != 0 ) {
+        drv[0] = (char)('A' + vol.drive);
+        drv[1] = 0;
+        out_msg( H_ERR, M_WRFAULT, drv, NULL, NULL );
+        return -1;
+    }
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */

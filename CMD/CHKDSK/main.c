@@ -348,17 +348,7 @@ static void report( void )
 
 static uint32_t count_free( void )
 {
-    uint32_t clus, nfree = 0;
-
-    if ( vol.free_known ) {
-        return vol.nfree;
-    }
-    for ( clus = 2; clus <= vol.maxclus; clus++ ) {
-        if ( fat_get( clus ) == 0 ) {
-            nfree++;
-        }
-    }
-    return nfree;
+    return vol.free_known ? vol.nfree : fat_count_free();
 }
 
 /* ------------------------------------------------------------------ */
@@ -379,10 +369,11 @@ void chkdsk_main( void )
     check_drive();
 
     sys_reset_drive( opt.drive );
-    if ( vol_open( opt.drive ) != 0 ) {
+    if ( vol_open( opt.drive, 0 ) != 0 ) {
         out_line( H_ERR, M_BADDRV );
         finish( 255 );
     }
+    vol.chain_need = MF_USED;           /* directories: claimed clusters only */
     if ( opt.dofix ) {
         if ( sys_lock( opt.drive, vol.fattype == 32 ) != 0 ) {
             out_msg( H_ERR, M_NOLOCK, drive_name( dn ), NULL, NULL );
