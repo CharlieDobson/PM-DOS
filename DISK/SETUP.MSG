@@ -18,7 +18,7 @@
 ; space.  Lines that start with a semicolon are comments.
 
 [disk1]
-"Welcome to the new fully 32-bit protected mode disk operating\r\n"
+"Welcome to the new, fully 32-bit protected mode disk operating\r\n"
 "system.  Unlock the full potential of your 386 or newer\r\n"
 "processor!\r\n"
 "\r\n"

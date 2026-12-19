@@ -43819,3 +43819,32 @@ QBASIC.EXE grew); the -All after: 134 x 7 matched.  NLSTESTS: 9 rows
 matched.  VM: HD16.IMG (the 7 files put in place, boot check clean),
 HD32.IMG, PMDOS.IMG and PMDOS2.IMG; the old ones kept as
 .bak-20261219-1401.  PMDOS3.IMG did not change.
+
+
+XARC: A SOLID RAR'S ENCRYPTED STORED FILE KEEPS ITS PADDING TO ITSELF
+(2026-12-19; C:\Temp\pmdos-c-apply\E3XAR.TXT section 5, question 4)
+  - In a solid RAR 2.9/4 archive with a password, a file that was
+stored rather than compressed is padded on the disk to a multiple of
+16 bytes for the cipher.  XARC's solid path gave the decoder the
+padding with the file, so up to 15 bytes went into the next file of
+the chain (a CRC error there) or ended as "data left but no chain
+file".  Now only the file's own bytes go in, as the non-solid path
+already did.  No test archive has such a file, so the fix rests on
+reading the code; whether UnRAR puts a stored file into the solid
+window at all is still to be measured on a real archive.
+  - DU32's and DU-OS2's XArchive have the same RARARC.C, and also
+round R2's INFLATE.C long-match copy (its comment there without
+flate.c, which those trees do not have).
+  DELIVERED: XARC.EXE 281,540 -> 281,556.  Tested: the 97 archives
+of the XARC test set (RAR 2.9, 4 and 5, solid, multi-volume, with -p
+and -hp; ZIP, 7z, CAB) listed, tested and extracted on Windows by
+the back end before and after: the same output, the same bytes.
+That back end is DU32's, which is XARC's file for file but for the
+INFLATE.C comment; DU32 and DU-OS2 also compile it cleanly with
+their own OS/2, DOS and Win32 settings.  The setup disks: XARC.EX_
+192,328 -> 192,336, nothing moved; disk 1 also carries Charlie's own
+new wording of Setup's welcome (DISK\SETUP.MSG).  RUNTESTS -All
+-Update: 134 x 7 matched, no baseline line moved; the -All after:
+134 x 7 matched.  NLSTESTS: 9 rows matched.  VM: HD16.IMG (XARC.EXE
+put in place, boot check clean), HD32.IMG and PMDOS3.IMG; the old
+ones kept as .bak-20261219-1435.

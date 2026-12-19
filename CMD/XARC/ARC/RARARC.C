@@ -1312,9 +1312,16 @@ static int SolidExtract( RarArchive *z, const int *indices, int count,
 
             cum += e->size;
             if ( e->methodCode == RAR_METHOD_STORE )
+            {
+                /* An encrypted STORED member is padded to 16 on disk, as in
+                 * the non-solid path: only e->size bytes are the file, and
+                 * the padding must not reach the next member of the chain. */
+                uint32_t use = ( e->packed < e->size ) ? e->packed : e->size;
+
                 rc = useV3
-                     ? Rar3Feed( ctx3, SolidWrite, &sink, packBuf, e->packed )
-                     : Rar2Feed( ctx2, SolidWrite, &sink, packBuf, e->packed );
+                     ? Rar3Feed( ctx3, SolidWrite, &sink, packBuf, use )
+                     : Rar2Feed( ctx2, SolidWrite, &sink, packBuf, use );
+            }
             else if ( useV3 )
             {
                 Rar3SetInput( ctx3, packBuf, e->packed );
