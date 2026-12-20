@@ -44122,3 +44122,41 @@ Tested in DOSBox-X: 4:39p, 12:30a, 12:15p, 13:00p, "9:05 am",
 "Invalid time" and leave the clock.
 RUNTESTS -All: 137 x 7 and 3 x 2 matched.  NLSTESTS: 9 rows matched.
 VM boot check: the same as the last.
+
+
+PROGRAMS THAT MOVE THEMSELVES INTO UPPER MEMORY GET STUBS TOO
+(2026-12-20; C:\Temp\pmk\dsply\DSPLY.TXT section 16)
+  - A program that takes a block of upper memory with 48h, copies
+itself there, gives the block to itself or to DOS and ends with 4Ch or
+31h now gets the stubs a program loaded high gets: at its end each
+vector it changed into such a block goes through a stub in
+conventional memory (VDM.INC vdm_hiend, DEVLOAD.INC dl_progend).  The
+park, Windows in both modes and, from INSTALL=, MODE CON LINES= no
+longer stop the machine.  112 bytes of conventional memory for two
+vectors.
+  - 49h on the block puts the vectors back and frees the stubs, whoever
+owns the block, 8 included; so does the block going with a program
+that owned it (dl_hisweep, before vdm_ivtback).  dl_hiretire frees
+each run of records' stub block on its own.
+  - No room (32 records, or no conventional memory): the vectors go
+back and the program does nothing, with a message.  "Load this
+program without LOADHIGH or INSTALLHIGH" now shows only at 31h.
+  - Changed: such a program that unloads only when its vectors still
+point at it no longer unloads.
+  - Left: a program loaded high that puts itself first again still
+stops Windows in standard mode: DOSX copies the vector table back
+while parked, with the program's own address in it, and no stub can
+help.  Found: since the previous entry, a program loaded high that
+puts itself first once, then a program that hooks after it, loops at
+the next call (MS-DOS 6.22 runs it); a fix is the next round.
+  - Help: DOS= notes programs that load themselves high; LOADHIGH's
+"Too many interrupts" note gives the second message.
+  DELIVERED: PMDOS.SYS 212,152 -> 212,268; HELP.HLP 394 topics.  BIN,
+IMAGES, the VM.  Tested in QEMU: owner itself and 8, outermost,
+child, INSTALL=, 31h, a low hook over it, a full table, four
+load-unload cycles (MEM /D the same); every round 3 and 4 scenario
+the same as before, file for file; Windows 3.1 in both modes (w13 and
+w13s stopped at the logo before).
+RUNTESTS -All: 137 x 7 and 3 x 2 matched, no baseline moved.
+NLSTESTS: 9 rows matched.  VM boot check: CHKDSK one cluster more
+(HELP.HLP), MEM the same.

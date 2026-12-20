@@ -131,8 +131,10 @@ DLH_NEW         EQU     2               ; dd - what INIT put there
 DLH_OLD         EQU     6               ; dd - what was there before
 DLH_STUB        EQU     10              ; dd - its stub, segment:offset, or
                                         ; 0 for a table's vector (dl_histub)
-DLH_OWN         EQU     14              ; dw - a resident program's PSP, or 0
-                                        ; for a driver's (dl_hiretire)
+DLH_OWN         EQU     14              ; dw - the block whose 49h retires
+                                        ; them (dl_hiretire): a resident
+                                        ; program's PSP, or the block itself
+                                        ; (dl_progend); 0 for a driver's
 DLH_LEN         EQU     16
 
 ; The stub a vector taken from upper memory points at (dl_histub).
@@ -2347,6 +2349,19 @@ dcw_none:
 ; it unloads finds the stub there, as it would another program's hook,
 ; and stays loaded.
 ;
+; A PROGRAM THAT MOVES ITSELF INTO UPPER MEMORY - takes a block there with
+; 48h, copies its resident part into it, gives the block to itself or to
+; DOS and ends with 4Ch - is the same case again, with nothing to know it
+; by but the block.  So at each program's end, 31h's too (VDM.INC,
+; vdm_hiend), dl_progend looks at each vector the program changed since
+; it started: one that points into a block of upper memory that is still
+; allocated, is not one of the system's fillers, and that no record
+; points into yet goes through a stub, the block's own segment the
+; records' owner.  49h freeing that block retires them, whoever owns it
+; (dl_hiretire), and so does the block going with a program that owned
+; it (dl_hisweep).  A block DOS owns that nothing frees keeps its stubs
+; for good.
+;
 ; ONE THAT PUTS ITSELF FIRST AGAIN whenever the vector is not its own
 ; address - and with a stub there the vector never is - keeps the stub
 ; as the handler to pass each call on to, and the stub sent every call
@@ -2357,6 +2372,17 @@ dcw_none:
 ; the old address in a vector that holds the program's own again, for
 ; the trip, as it does in a table's.  The same goes for a driver, which
 ; never does this.
+;
+; BUT WHAT TAKES THE VECTOR AFTER SUCH A PROGRAM FINDS ITS OWN ADDRESS
+; THERE, not a stub, and keeps it: a park or a BIOS call through that
+; finds nothing at the address, and a call that comes back to this stub
+; through the program finds the vector somebody else's and goes to the
+; program again.  Windows' DOSX in standard mode copies the whole table
+; in a box and writes the copy back while parked, with no 35h or 25h for
+; the kernel to answer.  A stub cannot tell a call that has been through
+; the program from one that has not, and the vector cannot hold both the
+; program's address, which it puts back, and a stub; this is left as it
+; is.
 ;
 ; THE HANDLER GETS WHAT THE CALLER LEFT.  Every register comes back off
 ; the stack, and LAHF and SAHF carry SF, ZF, AF, PF and CF across the
@@ -2413,8 +2439,8 @@ dcw_none:
 ; nothing uses until rm_freeze fills it.  dl_hinote notes each vector
 ; INIT pointed into the driver's own block (dl_hivec), and dl_histub
 ; makes the stubs: ONE BLOCK OF THEM PER INIT, or per resident program,
-; DOS's own, DLS_LEN bytes for each vector that is code and a paragraph
-; for the block's header.
+; or per block a program moved itself into, DOS's own, DLS_LEN bytes for
+; each vector that is code and a paragraph for the block's header.
 ;
 ; A DRIVER REFUSED AFTER ITS INIT has its block freed, or cut back to the
 ; headers before it that stayed (dll_undo), and a vector that INIT took
@@ -2474,6 +2500,149 @@ dl_tsrnote:
         call    dl_hiscan
         mov     byte ptr [dl_hiinit],0  ; nothing left for dl_hidrop to
         ret                             ; undo (MOV: the carry stays)
+
+;--- dl_progend - EAX -> the vector table as the program ending, or going
+;--- resident, started with (VDM.INC, vdm_ivtkeep), flat; EDX = its PSP.
+;--- Each vector it changed that points into a block of upper memory that
+;--- stays - not free, not the program's, which goes with it, not one of
+;--- the system's fillers (UMB.INC, umb_filler), and not a block a record
+;--- points into already - goes through a stub: a run of records for each
+;--- block, the block's own segment their owner (dl_hiblk, dl_hiself).
+;--- CF with EAX = DLERR_HIFULL or DLERR_NOMEM if a block's could not, and
+;--- that block's vectors are then as they were when the program started;
+;--- the other blocks' get their stubs.  EAX changed.
+dl_progend:
+        cmp     dword ptr [umb_have],0
+        je      dpe_none                ; no upper memory: nothing to do
+        pushad
+        mov     edi,eax                 ; EDI = the table as it started
+        xor     ebp,ebp                 ; EBP = the last refusal, or 0
+        mov     ebx,4
+dpe_one:
+        mov     eax,[ebx*4]
+        cmp     eax,[edi+ebx*4]
+        je      dpe_next                ; as it started
+        push    ebx
+        mov     ebx,eax
+        shr     ebx,16
+        shl     ebx,4
+        movzx   eax,ax
+        add     ebx,eax                 ; EBX = the address, flat
+        cmp     ebx,0A0000h
+        jb      dpe_pop                 ; conventional memory
+        call    lm_blkat                ; ESI = the block it is in
+        jc      dpe_pop                 ; none: a ROM, the HMA
+        mov     ax,word ptr [esi+RMCB_OWN]
+        or      ax,ax
+        jz      dpe_pop                 ; free
+        cmp     ax,dx
+        je      dpe_pop                 ; the program's own
+        cmp     ax,8
+        jne     dpe_owned
+        cmp     dword ptr [esi+RMCB_NAME],'  CS'
+        je      dpe_pop                 ; a filler: a ROM, the screen
+dpe_owned:
+        call    dl_hiinblk
+        jnc     dpe_pop                 ; records into it already
+        push    edx
+        mov     eax,edi
+        mov     edx,esi
+        shr     edx,4
+        inc     edx                     ; EDX = the block's own segment
+        mov     byte ptr [dl_hiself],1
+        call    dl_tsrnote
+        mov     byte ptr [dl_hiself],0  ; MOV: the carry stays
+        pop     edx
+        jnc     dpe_pop
+        mov     ebp,eax                 ; refused: one message, at the end
+dpe_pop:
+        pop     ebx
+dpe_next:
+        inc     ebx
+        cmp     ebx,256
+        jb      dpe_one
+        mov     [esp+28],ebp            ; pushad's EAX
+        or      ebp,ebp
+        popad
+        jz      dpe_none                ; (POPAD keeps the flags)
+        stc
+        ret
+dpe_none:
+        clc
+        ret
+
+;--- dl_hiinblk - ESI -> a block's header, flat.  CF clear if a record's
+;--- handler (DLH_NEW) is in that block.  Everything preserved.
+dl_hiinblk:
+        pushad
+        movzx   ebx,word ptr [esi+RMCB_LEN]
+        inc     ebx
+        shl     ebx,4
+        add     ebx,esi                 ; EBX = where the block ends
+        mov     edi,OFFSET dl_hivec
+        mov     ecx,[dl_hicount]
+dhi_one:
+        or      ecx,ecx
+        jz      dhi_none
+        mov     edx,[edi+DLH_NEW]
+        call    dl_hiflat
+        cmp     edx,esi
+        jb      dhi_next
+        cmp     edx,ebx
+        jb      dhi_in
+dhi_next:
+        add     edi,DLH_LEN
+        dec     ecx
+        jmp     short dhi_one
+dhi_none:
+        popad
+        stc
+        ret
+dhi_in:
+        popad
+        clc
+        ret
+
+;--- dl_hisweep - EDX = the PSP of the program ending (VDM.INC,
+;--- vdm_cleanup), before its vectors are put back and its memory freed.
+;--- Each owner of records that is a block no longer there - freed by
+;--- something other than 49h, or the program's own, about to go with it -
+;--- has its records retired, as 49h would (dl_hiretire).  A resident
+;--- program's PSP owns itself and goes only with 49h; a driver's records,
+;--- owner 0, never go.  Registers preserved.
+dl_hisweep:
+        pushad
+        xor     ecx,ecx
+dsw_one:
+        cmp     ecx,[dl_hicount]
+        jae     dsw_out
+        imul    esi,ecx,DLH_LEN
+        add     esi,OFFSET dl_hivec
+        movzx   eax,word ptr [esi+DLH_OWN]
+        or      eax,eax
+        jz      dsw_next                ; a driver's
+        mov     ebx,eax
+        shl     ebx,4                   ; EBX = the block's data, flat
+        call    lm_blkat                ; ESI = the block that is there
+        jc      dsw_gone                ; none
+        lea     edi,[ebx-10h]
+        cmp     esi,edi
+        jne     dsw_gone                ; inside another block now
+        mov     di,word ptr [esi+RMCB_OWN]
+        or      di,di
+        jz      dsw_gone                ; free
+        cmp     di,dx
+        je      dsw_gone                ; the program's: going with it
+dsw_next:
+        inc     ecx
+        jmp     short dsw_one
+dsw_gone:
+        call    dl_hiretire             ; that owner's records go, and the
+        xor     ecx,ecx                 ; list has moved: from the top
+        jmp     short dsw_one
+dsw_out:
+        popad
+        ret
 
 ;--- dl_hiscan - for dl_hinote and dl_tsrnote: each vector that differs
 ;--- from the copy at dl_hisnap and points into the block dl_hiblk asks
@@ -2687,16 +2856,18 @@ dhd_done:
 dhd_out:
         ret
 
-;--- dl_hiretire - AX = a block 49h has just freed (VDM.INC, vdm_dealloc).
-;--- If it is the PSP of a resident program with records here, the program
-;--- has gone, and each vector still at one of its stubs goes back to the
-;--- old one.  A stub something has chained to since stays, going on to
-;--- the old one for good, and keeps the stubs' block - and so does one
-;--- in the table BIOS calls use, which rm_freeze copied with INSTALLHIGH=
-;--- programs in it and nothing puts back, and one the program went in
-;--- front of again and left there (the vector gets the stub back).
-;--- Otherwise the block is given back.  Its records go.  Registers
-;--- preserved.
+;--- dl_hiretire - AX = a block 49h has just freed (VDM.INC, vdm_dealloc),
+;--- or one that has gone with a program (dl_hisweep).  If records here
+;--- name it their owner, the program they were made for has gone, and
+;--- each vector still at one of its stubs goes back to the old one.  A
+;--- stub something has chained to since stays, going on to the old one
+;--- for good, and keeps the stubs' block - and so does one in the table
+;--- BIOS calls use, which rm_freeze copied with INSTALLHIGH= programs in
+;--- it and nothing puts back, and one the program went in front of again
+;--- and left there (the vector gets the stub back).  Otherwise the block
+;--- is given back.  The records go, a run at a time: the records one
+;--- dl_hiscan made, which are together and have one block of stubs, the
+;--- only records with stubs in it.  Registers preserved.
 dl_hiretire:
         pushad
         or      ax,ax
@@ -2713,7 +2884,7 @@ dhr_find:
         jmp     short dhr_find
 dhr_found:
         mov     edi,ecx                 ; EDI = the record, ECX = its first
-        xor     ebp,ebp                 ; EBP = the stubs' block, or -1
+        xor     ebp,ebp                 ; BP = the stubs' block; bit 31 kept
 dhr_one:
         cmp     edi,[dl_hicount]
         jae     dhr_drop
@@ -2725,10 +2896,17 @@ dhr_one:
         mov     edx,[esi+DLH_STUB]
         or      edx,edx
         jz      dhr_table
-        cmp     ebp,-1
-        je      dhr_stub
-        mov     ebp,edx
-        shr     ebp,16                  ; the block the stub is in
+        push    edx
+        shr     edx,16                  ; the block the stub is in
+        or      bp,bp
+        jz      dhr_first
+        cmp     dx,bp
+        pop     edx
+        jne     dhr_drop                ; the next run's: that one after
+        jmp     short dhr_stub
+dhr_first:
+        mov     bp,dx
+        pop     edx
 dhr_stub:
         push    eax
         mov     eax,[ebx*4]
@@ -2754,7 +2932,7 @@ dhr_keep:
         call    dl_hiflat               ; the stub goes on to the old one,
         mov     eax,[esi+DLH_OLD]       ; and stays
         mov     [edx+DLS_NEW],eax
-        mov     ebp,-1
+        or      ebp,80000000h
 dhr_snext:
         pop     eax
         jmp     short dhr_next
@@ -2785,22 +2963,23 @@ dhr_drop:
         rep     movsb
         pop     ecx
         pop     eax
-        or      ebp,ebp
+        or      bp,bp
         jz      dhr_find                ; no stubs: only tables
-        cmp     ebp,-1
-        je      dhr_find                ; one is still chained to
+        or      ebp,ebp
+        js      dhr_find                ; one is still chained to
         push    eax
         mov     eax,ebp
         call    lm_free
         pop     eax
-        jmp     dhr_find                ; and any more of that PSP's
+        jmp     dhr_find                ; and any more of that owner's
 dhr_out:
         popad
         ret
 
 ;--- dl_hiblk - EAX = a vector.  CF clear if it points into the block the
 ;--- driver was given, dl_drvseg up to dl_brkseg - or, for a resident
-;--- program (dl_hiown), into a block of upper memory that program owns.
+;--- program (dl_hiown), into a block of upper memory that program owns -
+;--- or, with dl_hiself, into the block of upper memory at dl_hiown.
 ;--- Everything preserved.
 dl_hiblk:
         push    ecx
@@ -2833,6 +3012,8 @@ dhb_own:
         mov     ebx,edx
         call    lm_blkat                ; ESI = the block it is in
         jc      dhb_oout                ; none: CF
+        cmp     byte ptr [dl_hiself],0
+        jne     dhb_self
         cmp     cx,word ptr [esi+RMCB_OWN]
         stc
         jne     dhb_oout                ; somebody else's: CF
@@ -2841,6 +3022,14 @@ dhb_oout:
         pop     esi
         pop     ebx
         jmp     short dhb_out
+dhb_self:
+        shr     esi,4
+        inc     esi                     ; the block's own segment
+        cmp     ecx,esi
+        stc
+        jne     dhb_oout                ; another block: CF
+        clc
+        jmp     short dhb_oout
 
 ;--- dl_hiflat - EDX = a segment:offset.  -> EDX = the same, flat.
 dl_hiflat:
@@ -3241,7 +3430,8 @@ dl_hiinit   db  0                       ; 1: dl_hisave copied the table for
                                         ; that INIT (dl_hidrop)
 dl_hisnap   dd  BIOS_IVT                ; that copy, flat (dl_hibegin)
 dl_hiown    dd  0                       ; a resident program's PSP, or 0 for
-                                        ; a driver (dl_hiblk)
+                                        ; a driver (dl_hiblk) - or a block
+dl_hiself   db  0                       ; 1: of upper memory (dl_progend)
 dl_hivec    db  DL_HIMAX * DLH_LEN dup (0)
 dl_stubcode db  50h, 9Fh, 50h, 0Fh, 01h, 0E0h, 86h, 0C4h, 9Eh, 58h, 73h, 1Fh
             db  1Eh, 53h, 51h, 0B9h, 00h, 00h, 8Eh, 0D9h, 8Bh, 1Eh

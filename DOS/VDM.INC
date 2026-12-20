@@ -5329,9 +5329,12 @@ vs_noblk:
         ; calls and a park run where upper memory is not.  A program
         ; loaded high that hooked INT 10h or 21h stopped the first park,
         ; and from INSTALLHIGH= the first MODE CON LINES= too.  With no
-        ; room for a stub the program ends instead (vs_refused).
+        ; room for a stub the program ends instead (vs_refused).  And
+        ; what it hooked into upper memory it does not own - a block it
+        ; gave to itself or to DOS - the same, as at its end (vdm_hiend).
         call    vdm_tsrstub
         jc      vs_refused
+        call    vdm_hiend
         mov     eax,1                           ; staying
         call    vdm_rmleave                     ; (see vdm_exitprog)
         jnc     vsk_go
@@ -5372,14 +5375,40 @@ vtsr_out:
         pop     edx
         ret
 
+;--- vdm_hiend - the program at this level is ending (vdm_cleanup) or
+;--- staying (vdm_stay): each vector it hooked into a block of upper memory
+;--- that stays, which it moved itself into, goes through a stub
+;--- (DEVLOAD.INC, dl_progend).  One that could not is put back, and the
+;--- console says so.  Everything preserved.
+vdm_hiend:
+        pushad
+        call    vdm_ivtcopy                     ; the vectors as it started
+        jc      vhe_out                         ; no copy to tell them by
+        movzx   edx,word ptr ds:[vdm_pspseg]
+        call    dl_progend
+        jnc     vhe_out
+        mov     esi,OFFSET msgVdmHiFull
+        cmp     eax,DLERR_HIFULL
+        je      vhe_say
+        mov     esi,OFFSET msgVdmUpMem
+vhe_say:
+        call    dword ptr ds:[IOS_CONSTR]
+        mov     esi,OFFSET msgVdmUpBack
+        call    dword ptr ds:[IOS_CONSTR]
+vhe_out:
+        popad
+        ret
+
 ;--- 31h or INT 27h refused (vdm_stay): EAX = DLERR_HIFULL or DLERR_NOMEM.
 ;--- The program ends as if by 4Ch with the same code, and its memory and
 ;--- the vectors it hooked into that memory go back (vdm_cleanup).
 vs_refused:
-        mov     esi,OFFSET msgVdmHiFull
-        cmp     eax,DLERR_HIFULL
-        je      vsr_say
         mov     esi,OFFSET msgVdmHiMem
+        cmp     eax,DLERR_HIFULL
+        jne     vsr_say
+        mov     esi,OFFSET msgVdmHiFull
+        call    dword ptr ds:[IOS_CONSTR]
+        mov     esi,OFFSET msgVdmHiLoad
 vsr_say:
         call    dword ptr ds:[IOS_CONSTR]
         mov     dword ptr ds:[vdm_extype],VDX_NORMAL
@@ -6128,6 +6157,13 @@ vdm_cleanup:
         or      eax,MSTOK_BOX
         call    dword ptr ds:[IOS_MSEXIT]
 
+        ; The stubs of a block of upper memory that goes with it, or has
+        ; gone without 49h, retired first (DEVLOAD.INC, dl_hisweep): each
+        ; vector at one goes back to what it was before, and the test
+        ; below then sees where that points.
+        movzx   edx,word ptr ds:[vdm_pspseg]
+        call    dl_hisweep
+
         ; Its other interrupt vectors, where they point into memory that
         ; goes with it.  Before the files: closing one can raise a disk
         ; error, whose handler runs in the box and takes the box's
@@ -6173,6 +6209,12 @@ vt_next:
         jz      vt_nomem
         call    lm_freeown
 vt_nomem:
+
+        ; What it hooked into upper memory that stays - a block it moved
+        ; itself into and gave to itself or to DOS - through a stub, as
+        ; for a program that stays with 31h (vdm_hiend).  Once its own
+        ; memory has gone, so that what is left is what stays.
+        call    vdm_hiend
 
         ; And the extended memory it took through XMS, which lives in
         ; the 32-bit arena and would otherwise be the one kind of
@@ -6830,10 +6872,13 @@ msgVdmCode  db  '  code',0
 msgVdmRegs  db  '    ',0
 msgVdmExc   db  ' excursion=',0
 msgVdmCR    db  13,10,0
-msgVdmHiFull db 'Too many vectors hooked from upper memory',13,10
-            db  'Load this program without LOADHIGH or INSTALLHIGH',13,10,0
+msgVdmHiFull db 'Too many vectors hooked from upper memory',13,10,0
+msgVdmHiLoad db 'Load this program without LOADHIGH or INSTALLHIGH',13,10,0
 msgVdmHiMem db  'Not enough conventional memory to keep this program '
             db  'resident',13,10,0
+msgVdmUpMem db  'Not enough conventional memory for vectors hooked from '
+            db  'upper memory',13,10,0
+msgVdmUpBack db 'The vectors into upper memory were put back',13,10,0
 IFDEF VDM_DEBUG
 msgVdmEntry db  'VDM: entry ',0
 msgVdmBytes db  ' bytes ',0

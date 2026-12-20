@@ -502,6 +502,12 @@ NOUMB
 
 See [[DEVICEHIGH=|DEVICEHIGH]], [[INSTALLHIGH=|INSTALLHIGH]] and [[LOADHIGH]].  [[MEM]] shows
 the blocks.  [[EMS=|EMS]]'s page frame takes 64K of the same room.
+#notes
+{b}Programs that load themselves high{p}
+
+Some resident programs move into upper memory on their own, without
+LOADHIGH.  PM-DOS treats such a program as one loaded high, and the
+notes for [[LOADHIGH]] apply to that program too.
 #examples
     DOS=HIGH,UMB
 #topic DPMI|Dpmi|DPMI=

@@ -2116,7 +2116,9 @@ without LOADHIGH.  Packet drivers are still found.
 Drivers and programs loaded high can take 32 interrupts between them.
 A program that would take more is not kept, and PM-DOS says "Too many
 vectors hooked from upper memory".  Load that program without
-LOADHIGH.
+LOADHIGH.  A program that moved itself into upper memory stays there
+but does nothing, and PM-DOS also says "The vectors into upper memory
+were put back".
 
 \b/L and /S\p
 
@@ -10247,7 +10249,7 @@ DEVICE= instead.
 .context DOS=
 .topic DOS
 .freeze 3
-\i\aExamples\vDOS--Examples\v\p
+\i\aNotes\vDOS--Notes\v  \aExamples\vDOS--Examples\v\p
 \b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
  
                                      DOS
@@ -10276,10 +10278,25 @@ See <\aDEVICEHIGH=\vDEVICEHIGH\v>, <\aINSTALLHIGH=\vINSTALLHIGH\v> and <\aLOADHI
 the blocks.  <\aEMS=\vEMS\v>'s page frame takes 64K of the same room.
  
                                      
+.context DOS--Notes
+.topic DOS--Notes
+.freeze 3
+\i\aExamples\vDOS--Examples\v  \aSyntax\vDOS\v\p
+\b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
+ 
+                                DOS컴Notes
+ 
+\bPrograms that load themselves high\p
+
+Some resident programs move into upper memory on their own, without
+LOADHIGH.  PM-DOS treats such a program as one loaded high, and the
+notes for <\aLOADHIGH\vLOADHIGH\v> apply to that program too.
+ 
+                                     
 .context DOS--Examples
 .topic DOS--Examples
 .freeze 3
-\i\aSyntax\vDOS\v\p
+\i\aSyntax\vDOS\v  \aNotes\vDOS--Notes\v\p
 \b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
  
                               DOS컴Examples

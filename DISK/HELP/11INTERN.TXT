@@ -294,7 +294,9 @@ without LOADHIGH.  Packet drivers are still found.
 Drivers and programs loaded high can take 32 interrupts between them.
 A program that would take more is not kept, and PM-DOS says "Too many
 vectors hooked from upper memory".  Load that program without
-LOADHIGH.
+LOADHIGH.  A program that moved itself into upper memory stays there
+but does nothing, and PM-DOS also says "The vectors into upper memory
+were put back".
 
 {b}/L and /S{p}
 
