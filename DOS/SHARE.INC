@@ -18,8 +18,10 @@
 ;                               its directory entry is
 ;       SHARE=ON                on, with SHARE_DFLTLK locks (the default)
 ;       SHARE=OFF               as DOS without SHARE: every open
-;                               succeeds, every lock is granted, and
-;                               2Fh/1000h says nobody is home
+;                               succeeds, 5Ch on a file or device of
+;                               this machine's is 1, "invalid
+;                               function" (share_lock), and 2Fh/1000h
+;                               says nobody is home
 ;
 ;---------------------------------------------------------------------
 ; THE RULES ARE SHARE.EXE'S, out of DOS4SRC\cmd\share\gshare.asm,
@@ -45,9 +47,14 @@
 ;
 ;   LOCK.  5Ch locks a byte range on the file behind a handle.  It is
 ;   refused, error 21h, if it overlaps ANY lock on the same file,
-;   including this handle's own; unlocking must name a lock exactly.
-;   A close releases the handle's locks, and a program's end releases
-;   every lock it took, on inherited handles included.
+;   including this handle's own; unlocking must name a lock exactly,
+;   through the handle and by the program that took it - a parent may
+;   not unlock what its child locked on a handle it inherited (21h).
+;   A close releases the locks taken through the handle.  A DOS
+;   program's end closes the handles it opened, and their locks go;
+;   one it took on a handle it inherited stays until that handle is
+;   closed, as MS-DOS 6.22 keeps it (measured, FCB2.TXT, item 9).  A
+;   native program's end releases every lock it took (fn4C).
 ;
 ;   READ AND WRITE.  A transfer that overlaps a lock is refused
 ;   unless the lock was taken through THIS handle BY THIS program -
@@ -495,13 +502,19 @@ ssh_next:                               ; slot all the same
 ;              EBX = the first byte, ECX = how many.  CF and AX on a
 ;              refusal.  Preserves the rest.
 ;
-; SHARE=OFF grants everything, which is the pre-SHARE kernel and what
-; a DOS without SHARE.EXE did: the call must not FAIL, because a
-; program that locks a record and is refused stops.
+; SHARE=OFF IS 1, "INVALID FUNCTION", for a file on this machine and
+; for a device, as MS-DOS 6.22 answers every 5Ch with no SHARE.EXE
+; loaded (measured, FCB2.TXT, item 9: 59h 1 at 07h/04h/01h, CON's
+; included).  DOS hands a local lock to SHARE (DOS4SRC dos\lock.asm,
+; JShare), and with no SHARE there is nobody to take it.  A program
+; that locks asks 5Ch or 2Fh/1000h first, and 1 is how it learns there
+; is no locking.  A file on a share is granted, as it was: DOS hands a
+; share's 5Ch to the redirector, SHARE or not.  It granted everything
+; until 2026-12-20, which no DOS did.
 ;=====================================================================
 share_lock:
         cmp     byte ptr [share_on],0
-        je      shl_ok
+        je      shl_off
         pushad
         mov     [shl_op],al
         mov     [shl_start],ebx
@@ -550,12 +563,26 @@ shl_done:
 shl_ok:
         clc
         ret
+shl_off:
+        test    dword ptr [esi+SFT_FLAGS],SFTF_NET
+        jnz     shl_ok                  ; a share's: granted
+        mov     ax,ERR_FUNC
+        stc
+        ret
 
+        ; UNLOCKING NAMES THE LOCK, THE HANDLE AND THE PROGRAM: a lock
+        ; another program took through this handle - a child's, on a
+        ; handle it inherited - is 21h, as MS-DOS 6.22 answers (measured,
+        ; FCB2.TXT, item 9) and RMDOS's rs_lmine has it.  Any program
+        ; could let go of any lock on the handle until 2026-12-20.
 shl_unlock:
         mov     edi,OFFSET share_lk
         mov     ecx,[share_nlk]
 shl_ulp:
         cmp     [edi+LK_SFT],esi
+        jne     shl_unext
+        mov     eax,[cur_own]
+        cmp     [edi+LK_OWNER],eax
         jne     shl_unext
         mov     eax,[shl_start]
         cmp     [edi+LK_START],eax

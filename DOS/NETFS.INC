@@ -815,6 +815,12 @@ ncl_send:
         call    net_fire
         mov     esi,[net_cl_esi]
 ncl_free:
+        ; ITS LOCKS GO WITH IT, as sft_close lets a disk file's go
+        ; (share_release).  A share's 5Ch locks are kept here too
+        ; (share_lock), and until 2026-12-20 they outlived the entry: a
+        ; child's lock on a file it opened stayed after its end, and the
+        ; range was refused (21h) to everyone until the slot was reused.
+        call    share_release
         mov     dword ptr [esi+SFT_FLAGS],0
         popad
         ret

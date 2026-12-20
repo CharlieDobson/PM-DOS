@@ -15305,12 +15305,17 @@ f38_wrong:
 ; then writes it.  This used to be a stub that succeeded, on the
 ; argument that a single-tasking machine has no second party to
 ; exclude; it does have a second HANDLE, and a program that opens a
-; file twice and locks through one is told about the other now.
-; With SHARE=OFF it is the stub again, because a DOS without
-; SHARE.EXE granted everything and a program written for one stops
-; if it is refused.
+; file twice and locks through one is told about the other now.  A
+; device has no records: done.
 ;
-; The handle is checked either way.  Succeeding on a handle the
+; WITH SHARE=OFF IT IS 1, "invalid function", for a file on this
+; machine and for a device, as MS-DOS 6.22 answers every 5Ch without
+; SHARE.EXE (measured, FCB2.TXT, item 9; share_lock).  It granted
+; everything until 2026-12-20, on the belief that a DOS without SHARE
+; did; none did.  A file on a share is granted, as DOS gives it to the
+; redirector.
+;
+; The handle is checked either way, first.  Succeeding on a handle the
 ; program never opened would hide a real bug in it.
 ;=====================================================================
 fn5C:
@@ -15320,7 +15325,10 @@ fn5C:
         call    sft_getbx                 ; CF set = not an open handle
         jc      f5C_handle
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
-        jnz     f5C_ok                  ; a device has no records
+        jz      f5C_file
+        cmp     byte ptr [share_on],0
+        jne     f5C_ok                  ; a device has no records
+f5C_file:                               ; (SHARE=OFF: share_lock says 1)
         movzx   ebx,word ptr [ebp+F_ECX]
         shl     ebx,16
         mov     bx,word ptr [ebp+F_EDX] ; EBX = the first byte

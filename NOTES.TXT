@@ -44244,3 +44244,36 @@ RUNTESTS -All -Update: 137 x 7 and 3 x 2 matched; RMTEST (four
 clusters, PMDOS.SYS) and SFTSCAN (RMDOS's tables move) moved.  -All
 again: every row matched.  NLSTESTS: 9 rows matched.  VM boot check:
 CHKDSK four clusters more, MEM the same.
+
+
+LOCKS: SHARE=OFF REFUSES 5Ch, AND A CHILD'S LOCK IS ITS OWN
+(2026-12-20; C:\Temp\pmk\fcb2\FCB2.TXT section 13; AFTER-REVIEW
+item 9, R11 and R12)
+  - With SHARE=OFF, 5Ch on a file or device of this machine is now
+1, "invalid function", with 59h 1 at 07h/04h/01h, as MS-DOS 6.22
+answers every 5Ch without SHARE.EXE (share_lock, SHARE.INC; fn5C,
+INT21.INC).  It granted every lock.  A file on a share is still
+granted.  RMDOS already answered 1.
+  - Unlocking now needs the program that took the lock, as RMDOS's
+rs_lmine has it (shl_unlock).  A parent could unlock what its child
+locked on a handle it inherited; now that is 21h, as on 6.22.
+  - Fixed: a lock on a file on a share stayed after the file was
+closed.  net_close (NETFS.INC) never let go of the entry's locks, so
+a child's lock on a file it opened was refused to everyone after the
+child ended, until the slot was used again.  It calls share_release
+now, as sft_close does for a disk file.
+  - Comments: SHARE.INC's SHARE=OFF lines and LOCK rule, share_lock's
+and fn5C's now say what 6.22 does.
+  - Help: nothing untrue.  SHARE=OFF "file sharing services are not
+loaded" stays right.
+  - PM-DOS's own programs do not lock with SHARE=OFF: only LOLTEST
+uses 5Ch, and it runs with SHARE on.
+  - Left: R13 waits with locks on a share; R14 (59h locus) goes with
+item 8 R1 and R2.
+  DELIVERED: PMDOS.SYS, with the previous entry.  BIN, IMAGES, the VM.
+Tested in QEMU, FQ2's 5Ch part: on FAT with SHARE=ON every row as
+6.22's with SHARE /L:20 but a lock of 0 bytes (6.22 21h, here
+granted: left); with SHARE=OFF every row as 6.22's without SHARE; on
+the SMB1 peer and the SMB2 share the child's lock is kept here until
+its handle closes, where WfW's server lets it go at the child's end.
+RUNTESTS: SHARETST and LOCKTEST matched; see the previous entry.
