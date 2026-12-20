@@ -1,7 +1,8 @@
 /*
  * MAIN.C - HELP: the command line, the commands and the loop.
  *
- *   HELP [topic]        the help window, at the contents or at a topic
+ *   HELP [/H] [topic]   the help window, at the contents or at a topic;
+ *                       /H in as many lines as the display can show
  *   HELP /?             a line about itself
  *
  * THE MODEL IS MS-DOS 6's HELP - QBASIC /QHELP and HELP.HLP: a menu
@@ -22,13 +23,15 @@ static const char *status_hint;
 static const char  status_text[] = "<Alt+C=Contents> <Alt+N=Next> <Alt+B=Back>";
 static int         ui_ready;
 static char        asked[128];          /* the topic the command line named */
+static int         opt_lines;           /* /H: the lines to ask for */
 static char        hlp_path[PATH_MAX];
 
 static const char usage[] =
     "Shows help about PM-DOS, its commands and CONFIG.SYS.\r\n"
     "\r\n"
-    "HELP [topic]\r\n"
+    "HELP [/H] [topic]\r\n"
     "\r\n"
+    "  /H      Displays the maximum number of lines possible for your hardware.\r\n"
     "  topic   the command or subject to open at, such as DIR or COPY;\r\n"
     "          with none, the contents.\r\n"
     "\r\n"
@@ -663,16 +666,28 @@ void app_command( int cmd )
 /* the command line                                                    */
 /* ------------------------------------------------------------------ */
 
+/* a switch comes before the topic, as 6.22 has it: after one it is
+   part of the topic, and so is any other switch */
 static void parse_line( const char *line )
 {
     unsigned int used = 0;
 
-    while ( *line == ' ' || *line == '\t' ) {
-        line++;
-    }
-    if ( line[0] == '/' && line[1] == '?' ) {
-        sys_stdout( usage, str_len( usage ) );
-        sys_exit( 0 );
+    for ( ;; ) {
+        while ( *line == ' ' || *line == '\t' ) {
+            line++;
+        }
+        if ( line[0] != '/' ) {
+            break;
+        }
+        if ( line[1] == '?' ) {
+            sys_stdout( usage, str_len( usage ) );
+            sys_exit( 0 );
+        }
+        if ( ch_upper( line[1] ) != 'H' || (unsigned char)line[2] > ' ' ) {
+            break;
+        }
+        opt_lines = 50;
+        line += 2;
     }
     while ( *line && *line != '\r' && *line != '\n' ) {
         if ( *line != '"' && used < sizeof( asked ) - 1 ) {
@@ -893,7 +908,7 @@ void help_main( void )
         topic = hlp_find( asked );
     }
     key_init( "HLPTEST", "HLPHOLD" );
-    scr_init( 0, 0 );
+    scr_init( 0, opt_lines );
     mouse_init();                           /* after the screen has its size */
     ui_ready = 1;
     view.topic = -1;

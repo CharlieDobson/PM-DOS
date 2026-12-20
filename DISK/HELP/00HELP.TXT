@@ -214,6 +214,11 @@ says what happens when the machine starts.
    help country
    help ramdisk.sys
 
+ {o} Type /H before the name to use as many screen lines as the display
+   allows: 43 or 50.  For example:
+
+   help /h copy
+
  A name PM-DOS Help does not know gets "Match not found", and then the
  contents.
 

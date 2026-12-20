@@ -30,6 +30,16 @@ SET HLPTEST=C:\HLPT\HL3.SCR
 HELP NOSUCH < C:\TESTS\HL3.KEY
 TYPE HL3.SCR
 
+ECHO === HELP /H, HL1 again: as many lines as the display has
+SET HLPTEST=C:\HLPT\HL4.SCR
+HELP /H < C:\TESTS\HL1.KEY
+TYPE HL4.SCR
+
+ECHO === HELP COPY /H, HL3 again: a switch after the topic is part of it
+SET HLPTEST=C:\HLPT\HL5.SCR
+HELP COPY /H < C:\TESTS\HL3.KEY
+TYPE HL5.SCR
+
 ECHO === HELP with no help file: the message and errorlevel 1
 SET HLPTEST=
 COPY C:\HELP.EXE \HLPT\NOHELP.EXE > NUL

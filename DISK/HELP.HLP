@@ -278,6 +278,11 @@ says what happens when the machine starts.
    help country
    help ramdisk.sys
 
+ þ Type /H before the name to use as many screen lines as the display
+   allows: 43 or 50.  For example:
+
+   help /h copy
+
  A name PM-DOS Help does not know gets "Match not found", and then the
  contents.
 
@@ -5389,13 +5394,19 @@ Starts PM-DOS Help: this program.
 
 \bSyntax\p
 
-    HELP [topic]
+    HELP [/H] [topic]
 
 \bParameters\p
 
 topic
     The command or CONFIG.SYS statement to open at.  With none, the
     contents.
+
+\bSwitches\p
+
+/H
+    Uses as many screen lines as the display allows: 43 or 50.  The
+    switch goes before the topic.
 
 \bRelated Commands\p
 
@@ -5445,6 +5456,10 @@ to a topic.
 To read about COPY:
 
     help copy
+
+To read about COPY on a 50-line screen:
+
+    help /h copy
 
 To open at the contents:
 

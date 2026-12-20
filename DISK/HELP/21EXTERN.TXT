@@ -4,13 +4,19 @@ Starts PM-DOS Help: this program.
 
 {b}Syntax{p}
 
-    HELP [topic]
+    HELP [/H] [topic]
 
 {b}Parameters{p}
 
 topic
     The command or CONFIG.SYS statement to open at.  With none, the
     contents.
+
+{b}Switches{p}
+
+/H
+    Uses as many screen lines as the display allows: 43 or 50.  The
+    switch goes before the topic.
 
 {b}Related Commands{p}
 
@@ -42,6 +48,10 @@ to a topic.
 To read about COPY:
 
     help copy
+
+To read about COPY on a 50-line screen:
+
+    help /h copy
 
 To open at the contents:
 

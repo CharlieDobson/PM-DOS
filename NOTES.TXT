@@ -44655,3 +44655,26 @@ LOC5's; RUNTESTS -All -Update moved SFTSCAN.OUT on all seven machines
 (as LOC5's), the -All after matched; NLSTESTS 9 rows matched; the
 VM's boot check (XCOPY, DELTREE, MEM, CHKDSK, MODE, TREE) the same as
 before.
+
+
+HELP /H: AS MANY LINES AS THE DISPLAY HAS (2026-12-20;
+AFTER-REVIEW.TXT item 10, /H only on Charlie's word)
+  - MS-DOS 6.22's HELP takes /B, /G, /H and /NOHI; ours took none.
+/H is in now; the others stay out, and are looked up as topics.
+  - Measured on 6.22 (QEMU, VGA): HELP /H and HELP /H COPY give 80x50
+with the 8x8 font, and 25 lines again when HELP ends.  A switch after
+the topic is part of the topic: HELP COPY /H says "Match not found".
+Ours does the same (MAIN.C parse_line, opt_lines); the lines come
+from EDIT's and QBASIC's road, sys_set_lines: 50 on a VGA, 43 on an
+EGA.
+  - HELP /?, HELP's topic and Starting PM-DOS Help from the Command
+Line in HELP.HLP say so.  DISK\HLPTEST.BAT runs HL1's keys again with
+/H, and HL3's with HELP COPY /H.
+  DELIVERED: BIN, IMAGES and the VM, its help disk PMDOS2.IMG too.
+HELP.EXE 41,901 (41,773).  Tested: in QEMU the rows and character
+height in the BIOS data area, with /H, with /H COPY, after each, and
+for HELP COPY /H, the same as 6.22's; HLPTEST under DOSBox-X, the
+menus, dialogs, mouse and links in 50 lines too.
+On S:, with item 11's change: the same 375 warnings, HELP.EXE and
+PMD.EXE the only programs changed; RUNTESTS -All and NLSTESTS all
+matched; the VM's boot check the same as before.
