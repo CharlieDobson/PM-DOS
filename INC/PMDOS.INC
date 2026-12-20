@@ -1184,7 +1184,7 @@ DOSDATA_SIZE    EQU     000019D0h       ; 256 bytes until the system file
 ; "WIN.COM hangs" of v0.44, and the answer was not in WIN.COM.
 ;
 ; So there is one block, with a real terminator and a real count, and
-; MAX_HANDLES entries after it that are all zero - which in this
+; GSFT_ENTRIES entries after it that are all zero - which in this
 ; structure means "not open", and is true.  What is NOT here is a live
 ; mirror of the kernel's own table: PM-DOS's real SFT is 32-bit and
 ; above the megabyte, and copying it down on every call is work for a
@@ -1205,7 +1205,7 @@ GSFT_NEXT       EQU     00h             ; dd - the next block, FFFFh = last
 GSFT_COUNT      EQU     04h             ; dw - entries in this block
 GSFT_ENTRY      EQU     06h             ; and here they start
 GSFT_ENTSIZE    EQU     3Bh             ; as DOS 4 and later lay one out
-GSFT_ENTRIES    EQU     64              ; = MAX_HANDLES, guarded where that
+GSFT_ENTRIES    EQU     64              ; = FILES_TOP, guarded where that
                                         ; is defined
 GSFT_N1         EQU     11              ; of them in block 1
 GSFT_SIZE       EQU     GSFT_ENTRY + GSFT_N1 * GSFT_ENTSIZE
@@ -5282,12 +5282,23 @@ SRCH_FILTER     EQU     80h
 
 ;---------------------------------------------------------------------
 ; File handle table
+;
+; FILES= COUNTS AS MS-DOS 6.22 COUNTS IT (2026-12-20).  6.22's table
+; has FILES= entries, and three of them are AUX, CON and PRN, opened
+; once and shared: handles 0, 1 and 2 all name the one CON entry.
+; Here the standard handles are three slots (a native program's handle
+; IS its slot), so a DOS program, which gets AUX and PRN as well, held
+; five where 6.22 holds three, and opened two files fewer: 58 at
+; FILES=64 where 6.22 opens 60.  So the table is STD_EXTRA slots longer
+; than FILES= says and sft_new hands them out (LOC5.TXT item 7).  What
+; a guest is shown (GSFT) and what RMDOS is given is FILES= itself.
 ;---------------------------------------------------------------------
-MAX_HANDLES     EQU     64              ; the table.  FILES= chooses how much
-IF GSFT_ENTRIES NE MAX_HANDLES
-        .ERR    <GSFT: the published file table is not the size of the real one>
+FILES_TOP       EQU     64              ; the most FILES= says; see cfg_files
+STD_EXTRA       EQU     2               ; standard slots past DOS's one CON
+MAX_HANDLES     EQU     FILES_TOP + STD_EXTRA   ; the table
+IF GSFT_ENTRIES NE FILES_TOP
+        .ERR    <GSFT: the published file table is not as long as FILES= can say>
 ENDIF
-                                        ; of it is handed out; see cfg_files
 SFT_HANDLE      EQU     0                       ; per-entry field offsets
 SFT_MODE        EQU     4
 SFT_DIRSTART    EQU     8                       ; owning directory (LBA or cluster)

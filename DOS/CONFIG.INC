@@ -1127,8 +1127,10 @@ ckp_no:
 ; IT IS THE SYSTEM FILE TABLE AND NOT A PER-PROGRAM LIMIT, here as in
 ; real DOS: one table, shared, and a handle is an index into it.  Real
 ; DOS defaults to eight and everybody writes FILES=30 or FILES=40 to
-; get past it; PM-DOS's table is sixty-four entries and the statement
-; chooses how much of it to hand out.
+; get past it; on PM-DOS the statement can say up to sixty-four
+; (FILES_TOP) and chooses how much of the table to hand out - plus the
+; two standard slots MS-DOS does not have (STD_EXTRA, PMDOS.INC), so a
+; DOS program opens as many files as on 6.22.
 ;
 ; A LINE ASKING FOR MORE THAN THERE IS GETS WHAT THERE IS, silently,
 ; which is what real DOS does with its own ceiling of 255 - and is why
@@ -1147,9 +1149,9 @@ cfg_files:
         jae     cfi_low
         mov     eax,8
 cfi_low:
-        cmp     eax,MAX_HANDLES
+        cmp     eax,FILES_TOP
         jbe     cfi_high
-        mov     eax,MAX_HANDLES
+        mov     eax,FILES_TOP
 cfi_high:
         mov     [files_max],eax
         mov     dword ptr [dos_lol+4],eax       ; and 52h says the same number

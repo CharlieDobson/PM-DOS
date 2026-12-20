@@ -23,21 +23,21 @@ rd_sftinit:
         cld
         rep     stosb
 
-        ; The three devices, opened once and shared.  CON is two
-        ; handles because standard input and standard output are two
-        ; handles, and closing one must not close the other.
+        ; The three devices, opened once and shared, as MS-DOS opens
+        ; them: AUX, CON, PRN, and handles 0, 1 and 2 all name the one
+        ; CON entry, which the reference count keeps open until the
+        ; last of them closes.  Until 2026-12-20 CON had three entries
+        ; of its own, so a box opened two files fewer than 6.22's
+        ; (LOC5.TXT item 7).
         mov     si,[rd_sftp]
-        call    sfti_con                ; 0 - stdin
-        add     si,SFT_LEN
-        call    sfti_con                ; 1 - stdout
-        add     si,SFT_LEN
-        call    sfti_con                ; 2 - stderr
-        add     si,SFT_LEN
         mov     al,DEV_AUX
-        call    sfti_dev                ; 3
+        call    sfti_dev                ; 0 - AUX
+        add     si,SFT_LEN
+        call    sfti_con                ; 1 - CON
+        mov     word ptr [si+SFT_REF],3 ; handles 0, 1 and 2
         add     si,SFT_LEN
         mov     al,DEV_PRN
-        call    sfti_dev                ; 4
+        call    sfti_dev                ; 2 - PRN
 
         ; And the process's own table, which points at them
         mov     es,[h_psp]
@@ -45,14 +45,8 @@ rd_sftinit:
         mov     cx,JFT_COUNT
         mov     al,0FFh
         rep     stosb
-        mov     di,18h
-        xor     al,al
-sfti_jft:
-        mov     es:[di],al
-        inc     di
-        inc     al
-        cmp     al,5
-        jb      sfti_jft
+        mov     dword ptr es:[18h],00010101h    ; 01 01 01 00: CON x3, AUX
+        mov     byte ptr es:[1Ch],2             ; and PRN
         mov     word ptr es:[32h],JFT_COUNT
         mov     word ptr es:[34h],18h
         mov     ax,[h_psp]

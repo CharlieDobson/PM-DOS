@@ -1785,8 +1785,9 @@ pfh_cmset:
         mov     word ptr [edi + RMH_CMSEG],ax
         mov     word ptr [edi + RMH_CMPARAS],bx
 
-        ; FILES=: RMDOS's file table has as many entries as the kernel
-        ; hands out
+        ; FILES=: RMDOS's file table has as many entries as it says.
+        ; Not the kernel's STD_EXTRA: they are standard slots, and
+        ; RMDOS's handles 0-2 share one CON entry, as DOS's do
         mov     eax,dword ptr [files_max]
         mov     word ptr [edi + RMH_FILES],ax
 

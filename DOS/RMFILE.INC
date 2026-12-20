@@ -77,7 +77,7 @@ NC_ISNET        EQU 80h                 ; curdir_isnet, the high byte of
 
 SFT_MIN         EQU 8                   ; the file table is FILES= entries
 SFT_MAX         EQU 64                  ; (rd_layout): DOS's floor, and the
-                                        ; kernel's MAX_HANDLES, which FILES=
+                                        ; kernel's FILES_TOP, which FILES=
                                         ; never says more than.  Windows
                                         ; keeps seventeen files open at once
                                         ; before the shell has even started

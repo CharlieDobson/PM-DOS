@@ -44449,3 +44449,32 @@ before.  Tested in QEMU against 6.22 at the prompt and in WfW 3.11
 boxes, with and without SHARE and VSHARE: DUPP a-d, V1P's dup case, and
 GONE's G5 and U1-U4 as 6.22's; CHKDSK clean.  RUNTESTS -All -Update
 moved no baselines; -All and NLSTESTS all matched.
+
+
+FILES= GIVES A DOS PROGRAM AS MANY FILES AS ON 6.22
+(2026-12-20; AFTER-REVIEW.TXT item 7, C:\Temp\pmk\loc5\LOC5.TXT)
+  - At FILES=64 a DOS program at the prompt opened 58 files; on MS-DOS
+6.22 it opens 60.  6.22 counts AUX, CON and PRN in FILES= as three
+shared entries, and handles 0, 1 and 2 all name the one CON entry.
+The native kernel's standard handles are three slots, so two more were
+taken from FILES=.  The table now has two slots more than FILES= says
+(STD_EXTRA, PMDOS.INC; MAX_HANDLES 66), and sft_new hands them out.
+What 52h and the guest's table show is still FILES=.  60 at FILES=64
+and 16 at FILES=20, as 6.22.
+  - RMDOS opened CON three times for the standard handles.  Now it
+opens AUX, CON and PRN once each, as MS-DOS does, and handles 0-2 name
+the one CON entry.  A WfW box opens two files more: 46 at FILES=64.
+  - Still short in a box: 6.22 also hands out the entries Windows adds
+to the table (PerVMFILES= and more at low FILES=), which RMDOS never
+uses: 56 against 46 at FILES=64, 22 against 2 at FILES=20.  Left for
+Charlie's call (AFTER-REVIEW item 7; LOC5.TXT 7.6 G1).
+  DELIVERED: BIN and IMAGES (the VM with the item 8 and 9 locus entry),
+on top of round 7 (made and measured on 766141f, then rebased onto
+8c5e283); PMDOS.SYS 216,372 -> 216,544 (two slots), RMDOS.SYS 56,736
+(same length).  Tested in QEMU against 6.22 at the prompt and in WfW
+3.11 boxes, with and without SHARE and VSHARE, at FILES=20, 64 and 255:
+SFTW's table walks and V1P F's counts; GONE, DUPP and V1P as before;
+CHKDSK clean.  SFTW and V1P F again on 8c5e283 with the whole stack: the
+same counts.  RUNTESTS -All -Update moved CFGTEST.OUT (58 -> 60 files)
+and SFTSCAN.OUT (one CON entry in RMDOS's table, not three); -All and
+NLSTESTS all matched.

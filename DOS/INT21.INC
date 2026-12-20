@@ -8710,7 +8710,7 @@ f58_bad:
             dd  ARENA_BASE              ; [dos_lol-4] = first arena header
 dos_lol:
             dd  OFFSET sft_tbl          ; +00  the handle table
-            dd  MAX_HANDLES             ; +04  entries in it
+            dd  FILES_TOP               ; +04  FILES= (it has STD_EXTRA more)
             dd  OFFSET arena_top        ; +08  -> top of the arena
             dd  OFFSET cur_psp          ; +0C  -> the current PSP
             dd  PMDOS_MINOR * 256 + PMDOS_MAJOR    ; +10  the TRUE version
@@ -12343,7 +12343,8 @@ sft_new:
         push    ebx
         mov     ebx,3                   ; never hand out the std handles
 sn_lp:
-        cmp     ebx,[files_max]         ; ...and only as many as FILES= said
+        lea     esi,[ebx-STD_EXTRA]     ; ...and only as many as FILES= said,
+        cmp     esi,[files_max]         ; with the STD_EXTRA (PMDOS.INC)
         jae     sn_full
         mov     esi,ebx
         imul    esi,SFT_LEN
@@ -15986,7 +15987,8 @@ f75_buf     dd  0                       ; the caller's memory and a transfer
 f8_rec      db  F8_LEN dup(0)           ; and F1h/08's, likewise
 
 sft_tbl     db  MAX_HANDLES * SFT_LEN dup(0)
-files_max   dd  MAX_HANDLES             ; how many of it FILES= hands out
+files_max   dd  FILES_TOP               ; FILES=: sft_new hands out that
+                                        ; and STD_EXTRA more of it
 lastdrive_n dd  LD_DEFAULT              ; the letters there are: LASTDRIVE=,
                                         ; never fewer than the drives, and
                                         ; P: with no line.  Final once

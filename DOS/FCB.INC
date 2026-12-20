@@ -2442,7 +2442,8 @@ fcb_mkroom:
         push    esi
         mov     ebx,3                   ; as sft_new looks
 fmr_lp:
-        cmp     ebx,[files_max]
+        lea     esi,[ebx-STD_EXTRA]
+        cmp     esi,[files_max]
         jae     fmr_full
         mov     esi,ebx
         imul    esi,SFT_LEN
