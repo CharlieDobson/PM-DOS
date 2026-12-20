@@ -44515,3 +44515,60 @@ and SFTSCAN.OUT on all seven machines (as LOC5's, SFTSCAN's addresses
 aside), the -All after matched; NLSTESTS 9 rows matched; the VM's
 boot check (XCOPY, DELTREE, MEM, CHKDSK, MODE, TREE) the same as
 before.  RMDOS's room in front of its stacks: 554 bytes.
+
+
+RMDOS IN THE HMA READS AND WRITES ITS DISKS; 4B03h LOADS AN OVERLAY
+WHERE IT IS TOLD
+(2026-12-20; C:\Temp\pmk\dsply\DSPLY.TXT section 19)
+  - RMDOS's disk code (RMDISK.INC rd_norm) wrapped a buffer address at
+100000h or above to the first 64K before the BIOS saw it.  Parked in
+the HMA - where the park puts RMDOS when there is not 64K free low -
+every sector RMDOS read for itself went over the interrupt table, and
+RMDOS found no files (RMTEST: 36h and 3Dh failed, error 3).  Parked
+low, a program reading into the HMA that RMDOS lends it did the same.
+The address now stays at segment FFFFh.
+  - And no BIOS is handed a buffer there any more: QEMU's disk BIOS,
+measured under MS-DOS 6.22, answers success and puts the data in the
+first 64K.  A run at 100000h or above goes through a buffer below 1MB
+and is copied: the kernel's XFER_BUF (8K, idle while parked) when
+RMDOS is in the HMA, RMDOS's own sector buffer when it is low.  For
+the BIOS path, read and write, and for a driver's unit.  No
+conventional memory is taken.
+  - RMDOS's EXEC with AL=3 (load overlay) took a program's path: it
+allocated the largest block and never freed it, loaded the overlay
+there with that block's segment in its fixups, and left the caller's
+memory alone.  Now it does as MS-DOS 6.22, measured: the overlay goes
+at the segment the parameter block names, its fixups get the factor
+given, no block and no PSP are made, and a .COM overlay of 65,535
+bytes or more is error 8.
+  - A DOS box's 4B03h (VDM.INC) cut a .COM overlay at 65,520 bytes and
+said success.  One of 65,535 bytes or more is 8 now, and shorter ones
+load whole.  Both answer AX=0 on success, as 6.22 does (was 4B03h).
+  - Changed: a .COM overlay of 65,535 bytes or more is 8 with nothing
+loaded; 6.22 writes the first 65,535 bytes before it says 8.  An
+overlay at a segment below the first memory block is refused with 5
+parked, as it already was in a box.  Both are AFTER-REVIEW.TXT item
+20.  Parked in the HMA, RMDOS copies each of its own sectors once
+more; parked low, a program's transfer to the HMA is one BIOS call a
+sector.
+  - Left: an .EXE overlay's image counts the bytes used in its last
+page, where 6.22 reads whole pages; the box still does not load high
+(AFTER-REVIEW.TXT item 18).
+  DELIVERED: BIN, IMAGES and the VM.  RMDOS.SYS 56,755 -> 56,976 bytes
+(the new code is behind the stack slots); RMDOS's room in front of its
+stacks 554 -> 565 bytes; PMDOS.SYS 216,544, the same size.
+Conventional memory: none.  Tested in QEMU: with RMDOS in the HMA
+(BUILD rmhigh) every RMTEST check passes that 6.22 would pass, where
+36h and 3Dh failed; a parked program wrote and read back 40 sectors at
+two HMA addresses and read 40 by INT 25h; the rmlow build, Windows 3.1
+in both modes and every round 3 to 7 scenario that parks RMDOS low the
+same as before; 15 overlay loads the same as 6.22.  RUNTESTS -All:
+SFTSCAN's baseline moved (RMDOS's layout), nothing else.  NLSTESTS: 9
+rows matched.
+On S:, on 6442d62: the same 375 warnings, and RMDOS.SYS and PMDOS.SYS
+byte for byte DSPLY's; RUNTESTS -All -Update moved SFTSCAN.OUT on all
+seven machines (as DSPLY's), the -All after matched; NLSTESTS 9 rows
+matched; the VM's boot check (XCOPY, DELTREE, MEM, CHKDSK, MODE, TREE)
+the same as before.  Not run: a diskette sector across 64K with RMDOS
+in the HMA, the packet calls (42h, 43h) through the buffer, a driver's
+unit with RMDOS in the HMA, and real hardware.

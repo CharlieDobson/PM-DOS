@@ -32,7 +32,9 @@
 ; more, so the park now writes every letter's row into rd_rows below,
 ; whose offset RMDOS's header carries (RMH_XROWS); the volume records
 ; and the drive parameter blocks are here too, behind the stack slots,
-; because that is where there is room.
+; because that is where there is room.  So, from 2026-12-20, is the
+; buffer below 1MB that rd_raw and rd_drvraw bounce a run through
+; (rd_bncchk).
 ;
 ; Included from RMDOS.ASM after RMNET3.INC.
 ;=====================================================================
@@ -615,6 +617,154 @@ rir_lowcopy:
         pop     es
         pop     ds
         popad
+        ret
+
+;=====================================================================
+; rd_bncchk, rd_bncdone, rd_hiend - a run that the BIOS, or a driver,
+; cannot be handed where it is goes through a buffer below 1MB.  For
+; rd_raw and rd_drvraw (RMDISK.INC, RMDEV.INC), and here, behind the
+; stack slots, because the room is here and not in front of them.
+;
+; TWO KINDS OF RUN.  One sector that straddles a 64K line, which the
+; diskette BIOS's DMA cannot carry (rd_raw's note): rd_raw's only.  And
+; from 2026-12-20 a run at 100000h or above, for both.  RMDOS's own
+; sector buffers are up there when the park put it in the HMA, and a
+; program's may be when RMDOS is low and has lent the HMA (XMS 01h).
+; QEMU's disk BIOS takes FFFFh:C870h, answers success, and puts the
+; sector at C860h, the carry out of the segment dropped, over whatever
+; is there (measured under MS-DOS 6.22, DSPLY.TXT 18.4).  So the BIOS
+; is never asked.
+;
+; WHICH BUFFER.  RMDOS low: rd_bounce, in this image, a sector at a
+; time, as a straddler always went.  RMDOS in the HMA: rd_bounce is up
+; there with it, so XFER_BUF, the kernel's 8K below 1MB for its own
+; BIOS transfers, sixteen sectors at a time.  That costs no memory: the
+; block is the kernel's, under the arena, and idle while the machine is
+; parked in the HMA.  Windows does not run there (PARK.INC,
+; park_loadrm), so no bridge brings the kernel's disk code back to life,
+; and the kernel runs only when RMDOS calls it, never inside a
+; transfer.
+;=====================================================================
+RD_XFERSEG      EQU     0200h           ; XFER_SEG (INC\PMDOS.INC)
+RD_XFERSECS     EQU     16              ; XFER_SIZE / 512
+
+;---------------------------------------------------------------------
+; rd_bncchk - after rd_norm: ES:BX = the run's buffer, EDX = its
+;   sectors, CF set if it is one sector that straddles a 64K line.  A
+;   straddler, or a run that reaches 100000h, is bounced: the caller's
+;   ES:BX kept in rd_ubx and rd_ues, ES:BX made the buffer below 1MB,
+;   EDX held to what that holds, and a write's sectors copied into it.
+;   [rd_bounced] says whether.  -> ES:BX, EDX.  Everything else kept.
+;---------------------------------------------------------------------
+rd_bncchk:
+        mov     byte ptr [rd_bounced],1
+        jc      rbq_go                  ; a straddler: alone, through one
+        call    rd_hiend
+        jc      rbq_go
+        mov     byte ptr [rd_bounced],0
+        ret
+rbq_go:
+        mov     [rd_ubx],bx
+        mov     [rd_ues],es
+        push    eax
+        test    byte ptr [h_flags],RMHF_HIGH
+        jz      rbq_own
+        mov     ax,RD_XFERSEG           ; in the HMA: the kernel's block
+        mov     es,ax
+        xor     bx,bx
+        cmp     edx,RD_XFERSECS
+        jbe     rbq_in
+        mov     edx,RD_XFERSECS
+        jmp     short rbq_in
+rbq_own:
+        ; The half of rd_bounce within one 64K page.  It is two sectors
+        ; long and RMDOS is anywhere, so the first half may straddle a
+        ; page; the second then begins less than a sector past it and
+        ; cannot.  EAX IS rd_raw's SECTOR and is kept: the first build of
+        ; this clobbered it with the flat address, and the BIOS was then
+        ; asked for cylinder 1023 of a diskette - the straddling sector
+        ; still failed, with a different error, and a night went on the
+        ; wrong question.
+        mov     ax,cs
+        mov     es,ax
+        movzx   eax,ax
+        shl     eax,4
+        add     eax,OFFSET rd_bounce    ; the first half, as a flat address
+        mov     bx,OFFSET rd_bounce
+        and     eax,0FFFFh
+        cmp     eax,10000h - SECSIZE
+        jbe     rbq_half
+        add     bx,SECSIZE
+rbq_half:
+        mov     edx,1
+rbq_in:
+        pop     eax
+        cmp     byte ptr [rd_rw],0
+        je      rbq_out
+        push    ds                      ; a write: the caller's sectors
+        push    si                      ; into it first
+        push    di
+        push    cx
+        mov     di,bx
+        imul    cx,dx,SECSIZE / 4
+        lds     si,dword ptr [rd_ubx]
+        cld
+        rep     movsd
+        pop     cx
+        pop     di
+        pop     si
+        pop     ds
+rbq_out:
+        ret
+
+;---------------------------------------------------------------------
+; rd_bncdone - after the run, EDX = the sectors it moved: if rd_bncchk
+;   bounced it, a read's are copied out to the caller's buffer, and
+;   ES:BX is the caller's again.  Everything else kept, flags not.
+;---------------------------------------------------------------------
+rd_bncdone:
+        cmp     byte ptr [rd_bounced],0
+        je      rbd_out
+        cmp     byte ptr [rd_rw],0
+        jne     rbd_back                ; a write has nothing to bring back
+        push    ds
+        push    si
+        push    di
+        push    cx
+        mov     si,bx                   ; from the buffer below 1MB
+        mov     cx,es
+        les     di,dword ptr [rd_ubx]   ; to the caller's
+        mov     ds,cx
+        imul    cx,dx,SECSIZE / 4
+        cld
+        rep     movsd
+        pop     cx
+        pop     di
+        pop     si
+        pop     ds
+rbd_back:
+        les     bx,dword ptr [rd_ubx]
+rbd_out:
+        ret
+
+;---------------------------------------------------------------------
+; rd_hiend - CF set if EDX sectors at ES:BX reach 100000h or past: a
+;   buffer no BIOS can be trusted with (above).  Everything kept.
+;---------------------------------------------------------------------
+rd_hiend:
+        push    eax
+        push    edx
+        imul    edx,edx,SECSIZE
+        xor     eax,eax
+        mov     ax,es
+        shl     eax,4
+        add     edx,eax
+        movzx   eax,bx
+        add     edx,eax                 ; one past the last byte
+        cmp     edx,100001h             ; CF: it ends at 100000h or below
+        cmc
+        pop     edx
+        pop     eax
         ret
 
 ;=====================================================================

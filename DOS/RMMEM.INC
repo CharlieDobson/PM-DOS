@@ -1143,7 +1143,8 @@ ENDIF
 ;
 ;   AL=00h  load and run it
 ;   AL=01h  load it and hand back the frame, without running it
-;   AL=03h  load it as an overlay: no PSP, no relocation of ours
+;   AL=03h  load it as an overlay: at the segment the parameter block
+;           names, the fixups given its factor; no block, no PSP
 ;
 ; WHY WINDOWS NEEDS THIS AT ALL: every DOS box it opens is
 ; COMMAND.COM, started through here, and every DOS application in one
@@ -1254,6 +1255,8 @@ f4B_pages:
         add     eax,15
         shr     eax,4
         mov     dword ptr [rd_execparas],eax
+        cmp     byte ptr [rd_execmode],3
+        je      f4B_ovlexe              ; an overlay takes no block
 
         ; The PSP, the image, and what the header asks for beyond it.
         ;
@@ -1337,17 +1340,17 @@ IFDEF RMDOS_EDBG
         call    ed_nl
         pop     si
 ENDIF
+        mov     ax,[rd_execimg]         ; a program's fixups are given
+        mov     [rd_execfix],ax         ; where it was put
 
+f4B_read:
         ; Read the image in, in chunks that fit under 64K
         mov     eax,dword ptr [rd_exechdrsz]
         mov     bx,[rd_exechnd]
         call    sub_seek
         jc      f4B_bad
-        mov     ax,[rd_execimg]
-        mov     dword ptr [rd_execleft],0
         mov     eax,dword ptr [rd_execsize]
         mov     dword ptr [rd_execleft],eax
-        mov     dx,0
         mov     ax,[rd_execimg]
         mov     [rd_execseg],ax
 f4B_rdloop:
@@ -1395,7 +1398,11 @@ f4B_loaded:
 
         ; Relocations.  Each is a far pointer into the image whose
         ; segment word gets the load address added to it - which is the
-        ; whole of what makes an .EXE different from a .COM.
+        ; whole of what makes an .EXE different from a .COM.  An
+        ; overlay's are found where it was loaded and given the factor
+        ; its caller named, which need not be the same number (measured
+        ; under MS-DOS 6.22: loaded at 0730h with factor 2000h, a word
+        ; of 1111h became 3111h).
         movzx   ecx,word ptr [rd_exehdr+6]      ; how many
         or      ecx,ecx
         jz      f4B_noreloc
@@ -1421,7 +1428,7 @@ f4B_relloop:
         mov     es,ax
         mov     bx,word ptr [rd_relbuf]
         mov     ax,es:[bx]
-        add     ax,[rd_execimg]
+        add     ax,[rd_execfix]
         mov     es:[bx],ax
         pop     ecx
         dec     ecx
@@ -1440,6 +1447,31 @@ f4B_noreloc:
         mov     [rd_execip],ax
         jmp     f4B_start
 
+;--- an overlay: no block, no PSP, no environment - the caller's memory,
+;--- at the segment its parameter block names.  This used to take the
+;--- program's way: the largest block allocated and kept, the image read
+;--- into that, its fixups given that block's segment, and the caller's
+;--- memory never touched (2026-12-20).  An .EXE's is read and fixed up
+;--- as a program's is; a .COM's is the whole file, and MS-DOS 6.22
+;--- answers 8 for one of 65,535 bytes or more (measured: 65,520 and
+;--- 65,534 load; 65,535, 65,536 and 70,000 are 8).  6.22 reads the first
+;--- 65,535 bytes before it answers; this reads nothing.
+f4B_ovlexe:
+        call    ep_ovlblk               ; -> rd_execimg, rd_execfix
+        jc      f4B_deny
+        jmp     f4B_read
+f4B_ovlcom:
+        mov     bx,[rd_exechnd]
+        call    sft_get                 ; -> SI, the file's entry
+        jc      f4B_bad
+        mov     ecx,dword ptr [si+SFT_SIZE]
+        cmp     ecx,0FFFFh
+        jae     f4B_nomem
+        mov     dword ptr [rd_execsize],ecx
+        call    ep_ovlblk
+        jc      f4B_deny
+        jmp     f4B_cread
+
 ;--- a .COM, which is everything that is not an .EXE -----------------
 f4B_com:
 IFDEF RMDOS_MARK
@@ -1448,6 +1480,9 @@ IFDEF RMDOS_MARK
         call    rd_vstage
         pop     ax
 ENDIF
+        cmp     byte ptr [rd_execmode],3
+        je      f4B_ovlcom
+
         ; THE FILE HAS TO FIT THE BLOCK, AND THE STACK HAS TO BE IN IT.
         ; This took the largest block whatever its size, read up to
         ; FF00h bytes into it and started the program at SP = FFFEh: with
@@ -1499,6 +1534,7 @@ IFDEF RMDOS_EDBG
         pop     si
 ENDIF
 
+f4B_cread:
         xor     eax,eax
         mov     bx,[rd_exechnd]
         call    sub_seek
@@ -1516,6 +1552,8 @@ ENDIF
         mov     ecx,dword ptr [rd_execsize]     ; ECX - see the header read
         call    sub_read                        ; above
         jc      f4B_bad
+        cmp     byte ptr [rd_execmode],3
+        je      f4B_start                       ; an overlay has no stack
 
         mov     ax,[rd_execpsp]
         mov     [rd_execcs],ax
@@ -1574,7 +1612,9 @@ ENDIF
 
 f4B_overlay:
         ; No PSP, no new process: the image was read straight into the
-        ; segment the caller named, and that is the whole call.
+        ; segment the caller named, and that is the whole call.  AX
+        ; comes back 0, as MS-DOS 6.22 gives it (measured).
+        mov     word ptr [bp+F_AX],0
         jmp     i21_ok
 
 ;---------------------------------------------------------------------
@@ -1728,6 +1768,10 @@ ENDIF
         call    sub_close
         mov     ax,ERR_EXEFMT
         jmp     i21_fail
+f4B_deny:                               ; an overlay under the arena:
+        mov     bx,[rd_exechnd]         ; nothing allocated, nothing read
+        call    sub_close
+        jmp     i21_eaccess
 
 ;---------------------------------------------------------------------
 ; exec_psp - build the child's PSP from the parameter block at ES:BX
@@ -2052,6 +2096,28 @@ ep_failfree:
         pop     si
         ret
 
+;--- ep_ovlblk - AL=3's parameter block, ES:BX in the frame: the segment
+;--- to load at into rd_execimg, the factor for the fixups into
+;--- rd_execfix.  CF if the segment is under the arena's first header -
+;--- the vectors, DOS's data and what the kernel left there, nobody's to
+;--- load into; VDM.INC's vov_where refuses the same in a DOS box.  AX
+;--- is used.
+EP_OVLSEG       EQU     00h             ; OVL_SEG (INC\PMDOS.INC)
+EP_OVLRELOC     EQU     02h             ; OVL_RELOC
+ep_ovlblk:
+        push    es
+        push    bx
+        mov     es,[bp+F_ES]
+        mov     bx,[bp+F_BX]
+        mov     ax,es:[bx+EP_OVLRELOC]
+        mov     [rd_execfix],ax
+        mov     ax,es:[bx+EP_OVLSEG]
+        mov     [rd_execimg],ax
+        pop     bx
+        pop     es
+        cmp     ax,[h_mcbhead]          ; CF: below it
+        ret
+
 ;--- epf_one - SI -> a word that holds a block's segment, 0 for none:
 ;--- the block freed and the word cleared.
 epf_one:
@@ -2321,6 +2387,8 @@ rd_execmode db  0
 rd_exechnd  dw  0
 rd_execpsp  dw  0
 rd_execimg  dw  0
+rd_execfix  dw  0                   ; what each fixup gets added: execimg,
+                                    ; or an overlay's factor
 rd_exechigh db  0
 rd_execseg  dw  0
 rd_execcs   dw  0

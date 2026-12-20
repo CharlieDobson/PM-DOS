@@ -4811,11 +4811,18 @@ vl1_unpark:
 ; The parameter block is two words: the segment to load at, and the
 ; relocation factor to add to every fixup.
 ;
-; A .COM overlay is a straight read.  A .EXE one is a read and the
-; same fixup walk vl_exe does, with the factor the caller gave instead
-; of a load segment the loader chose - which is the entire difference
-; between an overlay and a program, and is why the two words are the
-; only parameters there are.
+; A .COM overlay is a straight read of the whole file, and one of
+; 65,535 bytes or more is error 8, as MS-DOS 6.22 answers (measured
+; 2026-12-20: 65,520 and 65,534 bytes load; 65,535, 65,536 and 70,000
+; are 8).  This used to read the first FFF0h bytes of any longer file
+; and answer success.  6.22 reads the first 65,535 before it answers 8;
+; this reads nothing.  AX comes back 0 on success, as 6.22's does; it
+; was 4B03h.
+;
+; A .EXE one is a read and the same fixup walk vl_exe does, with the
+; factor the caller gave instead of a load segment the loader chose -
+; which is the entire difference between an overlay and a program, and
+; is why the two words are the only parameters there are.
 ;
 ; A D32 IMAGE CANNOT BE AN OVERLAY and is refused as a bad format.
 ; The roadmap suspected this function might never be implementable and
@@ -4872,10 +4879,8 @@ vov_flat:
         mov     eax,4202h
         call    k21
         jc      vov_ioerr
-        cmp     eax,0FFF0h
-        jbe     vov_flen
-        mov     eax,0FFF0h
-vov_flen:
+        cmp     eax,0FFFFh                      ; 65,535 bytes or more is
+        jae     vov_big                         ; 8 (vc_overlay's note)
         mov     dword ptr ds:[vdm_imgsz],eax
         mov     ebx,dword ptr ds:[vdm_hdl]
         xor     ecx,ecx
@@ -5047,6 +5052,7 @@ vdm_failin:
         or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
         jmp     vdm_loop
 vov_done:
+        mov     word ptr [vdm_ctx+V86C_EAX],0   ; AX 0, as MS-DOS 6.22 says
         mov     ebx,dword ptr ds:[vdm_hdl]
         mov     eax,3E00h
         call    k21
@@ -5064,6 +5070,12 @@ vov_badfmt:
         mov     eax,3E00h
         call    k21
         mov     ax,ERR_EXEFMT
+        jmp     vdm_failax
+vov_big:                                        ; flat, 65,535 bytes or more
+        mov     ebx,dword ptr ds:[vdm_hdl]
+        mov     eax,3E00h
+        call    k21
+        mov     ax,ERR_NOMEM
         jmp     vdm_failax
 vov_nofile:
         mov     ax,ERR_NOFILE

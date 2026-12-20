@@ -2052,6 +2052,8 @@ VDX_RESIDENT    EQU     3                       ; it went TSR
 XFER_BUF        EQU     00002000h               ; below 1M, for BIOS transfers
 XFER_SEG        EQU     0200h                   ; ...as a real-mode segment
 XFER_SIZE       EQU     00002000h               ; 8K = 16 sectors
+; RMDOS parked in the HMA bounces its disk transfers through it too
+; (DOS\RMIMG.INC, RD_XFERSEG and RD_XFERSECS): move it, and move those.
 
 ; SP, not a buffer: the stack runs DOWN from here to 0640h, which is
 ; where the thunk's register frame ends.  It used to be 7C00h, which

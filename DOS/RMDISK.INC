@@ -1052,10 +1052,16 @@ rcr_hdp       dw  0                     ; ...with this header (BP:SI;
 ;           to 127 - and 1, with CF set, when the first sector itself
 ;           straddles the line.  EAX and ECX kept.
 ;
-; IN SIXTEEN BITS, and the same answer as through a flat address for
-; every ES:BX, segment FFFFh included: ES + BX/16 wraps as the flat
-; address's paragraph does, and (ES shl 4) + BX is the flat address's
-; low word because ES shl 4 has its low four bits clear.  rd_raw,
+; BUT NOT PAST SEGMENT FFFFh.  An address at 100000h or above - the
+; HMA, where RMDOS's own buffers are when it is parked there - has no
+; segment that leaves BX below 16, so it stays at FFFFh with the rest
+; in BX.  Until 2026-12-20 ES + BX/16 wrapped in sixteen bits instead:
+; FFFFh:0210h became 0020h:0000h, the same low word but 200h and not
+; 100200h, and the BIOS was handed a buffer on top of the interrupt
+; table.
+;
+; IN SIXTEEN BITS: (ES shl 4) + BX is the flat address's low word for
+; every ES:BX, because ES shl 4 has its low four bits clear.  rd_raw,
 ; rd_drvraw (RMDEV.INC) and rd_usbraw (RMUSB.INC) each had this
 ; written out through EAX.
 ;=====================================================================
@@ -1064,9 +1070,11 @@ rd_norm:
         mov     dx,bx
         shr     dx,4
         mov     ax,es
-        add     ax,dx
-        mov     es,ax
+        add     ax,dx                   ; ES + BX/16
+        jc      rnm_hma                 ; past FFFFh: at 100000h or above
         and     bx,0Fh
+rnm_seg:
+        mov     es,ax
         shl     ax,4                    ; the address's low word,
         add     ax,bx                   ; (ES shl 4) + BX
         movzx   edx,ax
@@ -1090,6 +1098,13 @@ rnm_out:
         pop     eax
         clc
         ret
+rnm_hma:
+        inc     ax                      ; the paragraphs past FFFFh, as
+        shl     ax,4                    ; bytes past FFFF0h: BX for
+        and     bx,0Fh                  ; segment FFFFh
+        add     bx,ax
+        mov     ax,0FFFFh
+        jmp     short rnm_seg
 
 ;=====================================================================
 ; rd_raw - the BIOS transfer itself: EAX = absolute LBA, ECX = sectors,
@@ -1124,6 +1139,12 @@ rnm_out:
 ;--- copied in and written from it.  A hard disk's BIOS reads by port
 ;--- I/O and would not care, but one sector through a buffer costs
 ;--- nothing, and one rule is one rule.
+;
+;--- AND SO DOES A RUN AT 100000h OR ABOVE (2026-12-20), which QEMU's
+;--- disk BIOS writes into the first 64K instead; RMDOS's own buffers
+;--- are up there when it is parked in the HMA.  rd_bncchk and
+;--- rd_bncdone (RMIMG.INC, behind the stack slots) say which run goes
+;--- through which buffer below 1MB.
 ;
 ;--- CHS FIRST, AND THE PACKET ONLY WHERE CHS CANNOT REACH.
 ;
@@ -1160,23 +1181,12 @@ rdr_one:
         or      ecx,ecx
         jz      rdr_ok
         mov     byte ptr [rd_retry],0
-        mov     byte ptr [rd_bounced],0
 
         ; ES:BX with BX below 16, and how many sectors fit before the
         ; next 64K boundary in memory
-        call    rd_norm                 ; -> EDX
-        jnc     rdr_bound
-        mov     byte ptr [rd_bounced],1 ; the first one straddles it: alone,
-rdr_bound:                              ; and through rd_bounce
-        mov     [rd_run],edx
-        cmp     byte ptr [rd_bounced],0
-        je      rdr_try
-        mov     [rd_ubx],bx             ; the straddler: the caller's ES:BX
-        mov     [rd_ues],es             ; kept, the BIOS given rd_bounce
-        call    rd_bncsel               ; -> ES:BX = the half within a page
-        cmp     byte ptr [rd_rw],0
-        je      rdr_try
-        call    rd_bncin                ; a write: the sector into it first
+        call    rd_norm                 ; -> EDX, CF: the first straddles it
+        call    rd_bncchk               ; that one alone, or a run at 1MB or
+        mov     [rd_run],edx            ; past, through a buffer below 1MB
 
 rdr_try:
         push    eax
@@ -1270,20 +1280,12 @@ ENDIF
         jmp     rdr_try
 
 rdr_next:
-        cmp     byte ptr [rd_bounced],0
-        je      rdr_next2
-        cmp     byte ptr [rd_rw],0
-        jne     rdr_unbnc
-        call    rd_bncout               ; a read: the sector out to the caller
-rdr_unbnc:
-        mov     bx,[rd_ubx]             ; and the run goes on from the
-        mov     es,[rd_ues]             ; caller's address
-rdr_next2:
         mov     edx,[rd_run]
-        add     eax,edx
+        call    rd_bncdone              ; a read out of the buffer, and the
+        add     eax,edx                 ; run goes on from the caller's ES:BX
         sub     ecx,edx
         shl     dx,9                    ; at most 127 sectors, and BX < 16
-        add     bx,dx
+        add     bx,dx                   ; (or in the HMA, before the line)
         jmp     rdr_one
 rdr_ok:
         popad
@@ -1342,65 +1344,8 @@ IF ($ - rd_btbl) - RD_BTBL_LEN * 2
 ENDIF
 rd_bstat    db  0                       ; the BIOS's status, last failure
 
-;--- rd_bncsel - ES:BX = the half of rd_bounce that lies within one 64K
-;--- page.  The buffer is two sectors long and RMDOS is anywhere, so
-;--- the first half may straddle a page; the second then begins less
-;--- than a sector past it and cannot.
-;--- EAX IS THE SECTOR and is kept: the first build of this clobbered
-;--- it with the flat address, and the BIOS was then asked for cylinder
-;--- 1023 of a diskette - the straddling sector still failed, with a
-;--- different error, and a night went on the wrong question.
-rd_bncsel:
-        push    eax
-        mov     ax,cs
-        mov     es,ax
-        movzx   eax,ax
-        shl     eax,4
-        add     eax,OFFSET rd_bounce    ; the first half, as a flat address
-        mov     bx,OFFSET rd_bounce
-        and     eax,0FFFFh
-        cmp     eax,10000h - SECSIZE
-        jbe     rdb_sel
-        add     bx,SECSIZE
-rdb_sel:
-        pop     eax
-        ret
-
-;--- rd_bncin - the caller's sector (rd_ues:rd_ubx) into the bounce half
-;--- at ES:BX; rd_bncout - the bounce half at ES:BX (= CS:BX) out to the
-;--- caller's.  Registers kept.
-rd_bncin:
-        push    ds
-        push    si
-        push    di
-        push    cx
-        mov     di,bx
-        mov     si,[rd_ubx]
-        mov     ds,[rd_ues]
-        mov     cx,SECSIZE / 4
-        cld
-        rep     movsd
-        pop     cx
-        pop     di
-        pop     si
-        pop     ds
-        ret
-rd_bncout:
-        push    es
-        push    si
-        push    di
-        push    cx
-        mov     si,bx
-        mov     di,[rd_ubx]
-        mov     es,[rd_ues]
-        mov     cx,SECSIZE / 4
-        cld
-        rep     movsd
-        pop     cx
-        pop     di
-        pop     si
-        pop     es
-        ret
+;--- rd_bncsel, rd_bncin and rd_bncout are in RMIMG.INC since
+;--- 2026-12-20, as rd_bncchk and rd_bncdone: behind the stack slots.
 
 ;=====================================================================
 ; 0Dh - disk reset.  Everything dirty goes out, AND IS THEN FORGOTTEN
@@ -1699,8 +1644,9 @@ i25_bad:
 ;            the first sector (absolute), ECX = how many, ES:BX = the
 ;            buffer.  CF if it cannot be done that way - a diskette, a
 ;            driver's unit, a sector past cylinder 1023, a buffer the
-;            transfer would carry past the end of its segment, or the
-;            BIOS refusing - and the caller then reads the usual way.
+;            transfer would carry past the end of its segment or to
+;            100000h (rd_hiend), or the BIOS refusing - and the caller
+;            then reads the usual way.
 ;            Every register is kept.
 ;
 ; WHY THE SHAPE MATTERS.  Windows for Workgroups' IFSMGR.386 learns which
@@ -1722,6 +1668,9 @@ i25_bios:
         je      ib_no
         cmp     word ptr [si+VOL_HEADS],0
         je      ib_no
+        mov     edx,ecx
+        call    rd_hiend                ; (RMIMG.INC) where the BIOS may not
+        jc      ib_no                   ; reach: the usual way bounces it
         movzx   edx,bx
         mov     edi,ecx
         shl     edi,9
@@ -1928,4 +1877,7 @@ rd_abscnt   dd  0
 rd_bounce   db  (SECSIZE * 2) dup(0)    ; a sector that straddles a 64K
 rd_bounced  db  0                       ; page goes through the half of
 rd_ubx      dw  0                       ; this within one, the caller's
-rd_ues      dw  0                       ; ES:BX kept here meanwhile (rd_raw)
+rd_ues      dw  0                       ; ES:BX kept here meanwhile
+                                        ; (rd_bncchk, RMIMG.INC; LES and
+                                        ; LDS read rd_ubx and rd_ues as
+                                        ; one far pointer)

@@ -580,6 +580,11 @@ drv_putc:
 ; In runs that do not cross 64K in memory, as rd_raw cuts its own and
 ; as DOS hands a driver its transfers, and with the DOS 4 sector number
 ; past 65535 - which only a driver with the bit in its header gets.
+; A run at 100000h or above (RMDOS's own buffers, when it is parked in
+; the HMA) goes through a buffer below 1MB, as rd_raw's does: a driver
+; that hands its address to the BIOS, or to a DMA channel, cannot
+; reach the HMA either.  A run that straddles 64K is the driver's
+; business, as it always was.
 ;=====================================================================
 rd_drvraw:
         push    es
@@ -589,9 +594,11 @@ rdd_one:
         jz      rdd_ok
         ; ES:BX normalised, and the sectors that fit before 64K
         call    rd_norm                 ; EDX = this run (RMDISK.INC)
-
+        clc                             ; (not a straddler's bounce)
+        call    rd_bncchk               ; (RMIMG.INC) 1MB or past: below it
         call    rdd_req                 ; EAX first, DX count, ES:BX
         jc      rdd_fail
+        call    rd_bncdone              ; a read out of it, ES:BX the caller's
         add     eax,edx
         sub     ecx,edx
         shl     dx,9
