@@ -2050,6 +2050,8 @@ rd_f59      db  0Dh, 01h, 04h           ; 59h's class, locus and action for
                                         ; (rd_crit)
 rd_netcf    db  0                       ; a redirector refused in this call
                                         ; (net_call; rd_netout at i21_out)
+rd_n2no     db  0                       ; this DOS's own redirector did
+                                        ; (n2_fail; rs_end, rd_locbegin)
 rd_verify   db  0
 rd_brkchk   db  0                       ; BREAK: 33h, and RMHF_BREAK at entry
 rd_charco   dw  0                       ; characters out, for con_outchk

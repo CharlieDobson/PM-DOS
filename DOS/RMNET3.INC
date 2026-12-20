@@ -375,7 +375,7 @@ nrg_out:
 
 ;--- f36_nbad - RMDISK.INC's 36h on a redirector's drive that would not
 ;--- say: AX = FFFFh, and 59h the redirector's reason (54 for a server
-;--- that is gone, as MS-DOS says it).
+;--- that is gone, as MS-DOS says it), at its locus (rd_note).
 f36_nbad:
-        mov     [rd_lasterr],ax
+        call    rd_note
         jmp     f36_bad

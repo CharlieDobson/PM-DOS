@@ -2634,11 +2634,16 @@ fcb_fail:                               ; AX = the reason, for 59h
         ; redirector gives it under MS-DOS 6.22 (FCB.TXT, measured) - 2,
         ; the block device's, for 0Fh and 23h; 3, the network's, for 11h,
         ; 12h, 13h, 16h and 17h.  Each net path sets fq_onnet; it said 1
-        ; for every one, as for a disk's, until 2026-12-13.
+        ; for every one, as for a disk's, until 2026-12-13.  ON A DISK
+        ; (fq_onnet 0) the code's row says it: 2 for 2, 3, 18 and 80, as
+        ; MS-DOS 6.22 answers 23h, 0Fh, 11h-13h, 16h and 17h (FCB.TXT
+        ; R2); the rows said 1 until 2026-12-20 (err_xlat).  err_live
+        ; writes it once err_onnet is the call's.
         push    eax
         mov     al,[fq_onnet]
         mov     [err_onnet],al
         pop     eax
+        call    err_live
         mov     byte ptr [ebp+F_EAX],0FFh
         jmp     i21_ok
 _DOS    ENDS

@@ -1263,6 +1263,7 @@ cr_loc:
                                         ; and a device's (err_classify); the
                                         ; network's says its own (net_crit)
         mov     byte ptr [crit_f59+2],04h       ; and action 4, abort
+        call    err_live                ; the question's locus, from now on
         ; The DOS-visible half of the same fact.  It sits one byte
         ; below the InDOS flag because that is where a great deal of
         ; TSR code looks for it - having asked 34h for InDOS and then

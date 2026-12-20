@@ -251,10 +251,12 @@ rcc_dev     dd  -1                      ; the header rd_ccrit shows: a
             db  8 dup(' ')
 
 ;--- f36_bdrv - RMDISK.INC's 36h on a drive that is not there: AX =
-;--- FFFFh, and 59h says 15, as MS-DOS 6.22's does (it said the error
-;--- before).
+;--- FFFFh, and 59h says 15, as MS-DOS 6.22's does, at 2, its row's
+;--- (DOS4SRC dos\getset.asm: FCB_RET_ERR).  It said the error before,
+;--- and then 15 at 1.
 f36_bdrv:
-        mov     word ptr [rd_lasterr],ERR_BADDRIVE
+        mov     ax,ERR_BADDRIVE
+        call    rd_note
         jmp     f36_bad
 
 ;---------------------------------------------------------------------
@@ -268,8 +270,9 @@ f36_bdrv:
 ;            measured (KERN3\src\K3E.ASM): 19 0Bh/07h/2 for a write-
 ;            protected diskette, 31 0Dh/04h/2 for an empty drive, 29
 ;            05h/04h/4 for a printer that refuses, and after the Ignore
-;            still.  59h kept what came before until 2026-12-09.  Every
-;            register kept.
+;            still.  59h kept what came before until 2026-12-09.  The
+;            call is at that locus from then on (rd_note), as the kernel's
+;            crit_raise has it (err_live).  Every register kept.
 ;---------------------------------------------------------------------
 rcr_note:
         push    ax
@@ -283,13 +286,12 @@ rcn_own:
         mov     ax,[rd_csay]            ; HardErr notes the code before it
 rcn_put:                                ; makes DI 0Ch (DOS4SRC dos\ctrlc.asm)
         call    rs_unmark
-        mov     [rd_lasterr],ax
-        mov     al,2                    ; a block device
+        mov     byte ptr [rd_c24loc],2  ; a block device
         test    byte ptr [cr24_ah],80h
         jz      rcn_loc
-        mov     al,4                    ; a character device
+        mov     byte ptr [rd_c24loc],4  ; a character device
 rcn_loc:
-        mov     [rd_c24loc],al
+        call    rd_note                 ; 59h's code, at its locus
         pop     ax
         ret
 
@@ -403,39 +405,65 @@ f43_dev:
 ;
 ; Derived from the code rather than stored, exactly as the kernel does
 ; it - which is why there is a table here and not three variables.  In
-; RMINFO.INC, in front of the stack slots, until 2026-12-09.
+; RMINFO.INC, in front of the stack slots, until 2026-12-09.  THE LOCUS
+; IS THE SDA'S (rs_loc): the failure writes its row's there and every
+; later call its own (rs_end), as MS-DOS's EXTERR_LOCUS and the kernel's
+; call_loc.  The row's, as at the failure, where the SDA has none.
 ;=====================================================================
 fn59:
         mov     ax,[rd_lasterr]
         mov     [bp+F_AX],ax
-        call    rd_errrow
-        mov     bh,[si+1]
-        mov     bl,[si+2]
-        mov     ch,[si+3]
-        cmp     ch,0FFh                 ; the device's: the critical error's
-        jne     f59_call                ; (rcr_note)
-        mov     ch,[rd_c24loc]
-f59_call:
-        cmp     ch,LOC_CALL             ; the call's: rs_end keeps it in the
-        jne     f59_f24                 ; SDA, which rs_loc reads, and 1
-        mov     ch,1                    ; where nothing has put one there
-f59_f24:
-        call    rs_loc                  ; this DOS's sharing refused: 2
-        ; 83's class and locus are the failed critical error's: the
-        ; kernel's err_classify says why (INT21.INC)
-        cmp     ax,ERR_FAIL24
-        jne     f59_out
-        mov     cx,word ptr [rd_f59]    ; CL the class, CH the locus
-        mov     bh,cl
-        mov     bl,byte ptr [rd_f59+2]  ; and the action
-f59_out:
+        call    rd_errloc
+        call    rs_loc
         mov     [bp+F_BX],bx
         mov     byte ptr [bp+F_CX+1],ch
         jmp     i21_ok
 
+;--- rd_errloc - AX = an error code -> BH class, BL action and CH locus
+;--- as a failure with it writes them: its row of rd_errtab, FFh there
+;--- the critical error's locus (rcr_note) and LOC_CALL the call's
+;--- (rd_callloc), and 83's three the failed question's (rd_f59), as
+;--- the kernel's err_classify.  fn59's, rs_end's and rd_note's.  All
+;--- else kept.
+rd_errloc:
+        push    si
+        call    rd_errrow
+        mov     bh,[si+1]
+        mov     bl,[si+2]
+        mov     ch,[si+3]
+        cmp     ch,0FFh
+        jne     rel_call
+        mov     ch,[rd_c24loc]
+rel_call:
+        cmp     ch,LOC_CALL
+        jne     rel_f24
+        mov     ch,[rd_callloc]
+rel_f24:
+        cmp     ax,ERR_FAIL24
+        jne     rel_out
+        mov     bh,byte ptr [rd_f59]
+        mov     ch,byte ptr [rd_f59+1]
+        mov     bl,byte ptr [rd_f59+2]
+rel_out:
+        pop     si
+        ret
+
+;--- rd_note - AX = an error noted where no failure ends the call (36h's
+;--- FFFFh, a critical error's question): 59h says it, and the call is
+;--- at its locus (rd_errloc), as i21_fail's are at rs_end.  All but the
+;--- flags kept.
+rd_note:
+        mov     [rd_lasterr],ax
+        push    bx
+        push    cx
+        call    rd_errloc
+        mov     [rd_callloc],ch
+        pop     cx
+        pop     bx
+        ret
+
 ;--- rd_errrow - AX = an error code -> SI = its row of rd_errtab, or
-;--- rd_errunk's for a code not there.  fn59's and rs_end's.  All else
-;--- kept.
+;--- rd_errunk's for a code not there.  rd_errloc's.  All else kept.
 rd_errrow:
         push    cx
         mov     si,OFFSET rd_errtab
@@ -466,6 +494,7 @@ rd_locbegin:
         cmp     bl,59h
         je      rlb_out
         mov     byte ptr [rd_callloc],1
+        mov     byte ptr [rd_n2no],0    ; and no refusal yet (rs_end)
 rlb_out:
         ret
 
@@ -473,11 +502,14 @@ rlb_out:
 ;--- whose "m" rows are MS-DOS 6.22's measured answers (INT21.INC says
 ;--- which).  A locus of FFh is the device's (rcr_note), and LOC_CALL
 ;--- the call's (rd_callloc, rs_end).  12, 16, 17 and 19-36 came on
-;--- 2026-12-09, with the room.  A zero code ends it.
+;--- 2026-12-09, with the room.  2, 3, 15, 16, 18 and 80 said 1 until
+;--- 2026-12-20, when the locus came to be written at the failure
+;--- (rs_end): MS-DOS 6.22 says 2 (FCB.TXT R1, LOC5.TXT 2.11).  A zero
+;--- code ends it.
 rd_errtab:
         db  ERR_FUNC,      07h, 04h, 01h
-        db  ERR_NOFILE,    08h, 03h, 01h
-        db  ERR_NOPATH,    08h, 03h, 01h
+        db  ERR_NOFILE,    08h, 03h, 02h
+        db  ERR_NOPATH,    08h, 03h, 02h
         db  ERR_NOHANDLES, 01h, 04h, 01h
         db  ERR_ACCESS,    03h, 03h, LOC_CALL
         db  ERR_BADHANDLE, 07h, 04h, 01h
@@ -486,10 +518,10 @@ rd_errtab:
         db  ERR_BADBLOCK,  07h, 04h, 01h
         db  ERR_EXEFMT,    09h, 04h, 01h
         db  ERR_BADACCESS, 07h, 04h, 01h
-        db  ERR_BADDRIVE,  08h, 03h, 01h
-        db  ERR_CURDIR,    03h, 03h, 01h
+        db  ERR_BADDRIVE,  08h, 03h, 02h
+        db  ERR_CURDIR,    03h, 03h, 02h
         db  ERR_NOTSAME,   0Dh, 03h, 01h
-        db  ERR_NOMORE,    08h, 03h, 01h
+        db  ERR_NOMORE,    08h, 03h, 02h
         db  ERR_WRPROT,    0Bh, 07h, 0FFh
         db  20,            04h, 05h, 01h
         db  ERR_NOTRDY,    05h, 07h, 0FFh
@@ -509,21 +541,22 @@ rd_errtab:
         db  35,            07h, 04h, 01h
         db  36,            01h, 04h, 05h
         db  ERR_NETBUSY,   02h, 02h, 02h
-        db  ERR_EXISTS,    0Ch, 03h, 01h
+        db  ERR_EXISTS,    0Ch, 03h, 02h
         db  ERR_FAIL24,    0Dh, 04h, 01h
         db  ERR_CANTMAKE,  01h, 04h, 02h   ; measured, R11; RMDOS's alone
         db  0
 rd_errunk:
         db  0, 0Dh, 07h, 01h
 rd_c24loc   db  2                       ; the critical error's locus (rcr_note)
-rd_callloc  db  1                       ; the locus the call is at, for a
-                                        ; LOC_CALL code: each box's, with
-                                        ; rd_c24loc (RMCON2.INC, rd_inst)
-rd_callerr  db  0                       ; 59h's code is at the call's locus
-                                        ; though its row is not LOC_CALL:
-                                        ; 2 noted in this call, 1 before
-                                        ; it (file_commit, rs_end); each
-                                        ; box's, with the two above
+rd_callloc  db  1                       ; the locus the call is at, which
+                                        ; rs_end puts in the SDA: each
+                                        ; box's, with rd_c24loc (RMCON2.INC,
+                                        ; rd_inst)
+rd_callerr  db  0                       ; 2: 59h's code was noted in this
+                                        ; call at the call's locus, though
+                                        ; its row is not LOC_CALL
+                                        ; (file_commit); rs_end clears it.
+                                        ; Each box's, with the two above
 IF (OFFSET rd_callloc - OFFSET rd_c24loc) NE 1
         .ERR    <RMDEV3.INC: rd_c24loc and rd_callloc are no longer two bytes in a row>
 ENDIF

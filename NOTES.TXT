@@ -44478,3 +44478,40 @@ CHKDSK clean.  SFTW and V1P F again on 8c5e283 with the whole stack: the
 same counts.  RUNTESTS -All -Update moved CFGTEST.OUT (58 -> 60 files)
 and SFTSCAN.OUT (one CON entry in RMDOS's table, not three); -All and
 NLSTESTS all matched.
+
+
+59h SAYS 2 AFTER A FILE OR PATH NOT FOUND, AS MS-DOS 6.22 DOES
+(2026-12-20; AFTER-REVIEW.TXT items 8 R1, R2 and 9 R14,
+C:\Temp\pmk\loc5\LOC5.TXT)
+  - 59h's locus for 2, 3, 15, 16, 18 and 80 was 1 in both kernels, by
+a handle call or an FCB call; MS-DOS 6.22 says 2.  MS-DOS writes the
+locus from its error table when the call fails, and each later call
+moves it.  PM-DOS read the table when 59h was asked, so the rows had
+to say 1, or 59h after a 30h would have said 2 where 6.22 says 1.
+Now both kernels write the locus at the failure (err_live; RMDOS
+rs_end and rd_note) and 59h says the live one (call_loc; the SDA's in
+a box).  The rows of 2, 3, 15, 16, 18 and 80 say 2.  After a 3Dh of a
+file not there 59h says 2 at 2; after a 30h between, 2 at 1; after a
+write to NUL, 2 at 4; as on 6.22.
+  - FCB calls on a disk (23h, 0Fh, 11h-13h, 16h, 17h) say 2, as on
+6.22.  On a share of the kernel's, RMDOS's own redirector refusing an
+11h-13h, 16h or 17h says 3, as the native kernel does there.  83
+after a Fail keeps the failed question's class, action and locus
+(0Ah/2/3 for a share's sharing question).
+  - 8 and 9 still say 1 (6.22: 5), and 17 is not measured.
+  DELIVERED: BIN, IMAGES and the VM, on top of round 7 (made and
+measured on 766141f, then rebased onto 8c5e283); PMDOS.SYS 216,544, the
+same size; RMDOS.SYS 56,736 -> 56,755.  Tested in QEMU against 6.22 at
+the prompt and in WfW 3.11 boxes, with and without SHARE, VSHARE and
+32-bit file access: the FCB probe's 59h cells all as 6.22's (24 to 27
+loci were 1 in each setting); the LOC5 grid's code 2 and 3 cells all as
+6.22's; GONE, DUPP and V1P as before or nearer 6.22, but 59h after a 41h
+that works (6.22 1, PM-DOS 2), which now shows for every code.  CHKDSK
+clean.  No share was measured.  RUNTESTS -All -Update moved the seven
+SFTSCAN.OUT baselines (addresses); -All and NLSTESTS all matched.
+On S:, items 2-9 on top of round 7: each stage built with the same
+375 warnings and LOC5's sizes; RUNTESTS -All -Update moved CFGTEST.OUT
+and SFTSCAN.OUT on all seven machines (as LOC5's, SFTSCAN's addresses
+aside), the -All after matched; NLSTESTS 9 rows matched; the VM's
+boot check (XCOPY, DELTREE, MEM, CHKDSK, MODE, TREE) the same as
+before.  RMDOS's room in front of its stacks: 554 bytes.

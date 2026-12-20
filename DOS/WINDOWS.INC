@@ -153,7 +153,12 @@ wss_dta:
         ; them is a table scan and not a load.  Only when the code has
         ; actually changed: otherwise this would be a scan on the way
         ; out of every DOS call, nearly always arriving at the answer it
-        ; arrived at last time.
+        ; arrived at last time.  BUT THE LOCUS EVERY TIME: it is not the
+        ; code's but the one each call leaves (call_loc, err_live), as
+        ; MS-DOS's EXTERR_LOCUS is.  It was written with the code until
+        ; 2026-12-20.
+        mov     al,byte ptr ds:[call_loc]
+        mov     byte ptr ds:[SDA_BASE + SDA_LOCUS],al
         movzx   eax,word ptr ds:[last_err]
         cmp     ax,word ptr ds:[SDA_BASE + SDA_EXTERR]
         je      wss_done
@@ -161,7 +166,6 @@ wss_dta:
         call    err_classify
         mov     byte ptr ds:[SDA_BASE + SDA_CLASS],bh
         mov     byte ptr ds:[SDA_BASE + SDA_ACTION],bl
-        mov     byte ptr ds:[SDA_BASE + SDA_LOCUS],ch
 wss_done:
         ret
 

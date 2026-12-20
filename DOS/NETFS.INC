@@ -1341,6 +1341,7 @@ ni_why:
         mov     word ptr [ebp+F_EAX],0FFFFh
         mov     word ptr [last_err],ERR_NETBUSY
         mov     byte ptr [err_onnet],1
+        call    err_live                ; at 2 (INT21.INC)
         jmp     i21_ok
 ni_guess:
         mov     word ptr [ebp+F_EAX],64

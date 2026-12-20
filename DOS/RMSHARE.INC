@@ -982,18 +982,24 @@ rsdd_live:
         ret
 
 ;=====================================================================
-; 59h's place for this DOS's own refusals.  A refusal here is at the
-; block device, locus 2, where the code alone says 3 for 20h (a
-; redirector's sharing) - and 59h is asked in the box that was refused,
-; perhaps after another box was.  So the locus goes where MS-DOS keeps
-; it, the SDA's SD_LOCUS, which DOSMGR swaps with each machine.  Every
-; call that fails otherwise clears it, as a critical error does - BUT
-; FOR A CODE AT THE CALL'S LOCUS (LOC_CALL, 5): that call's, rd_callloc,
-; goes there, and after each call but 0-0Ch and 59h that call's, until
-; 59h's code is another.  MS-DOS 6.22 measured, with and without
-; Windows for Workgroups 3.11's 32-bit file access (LOC5.TXT): its own
-; locus, which each call starts at 1 (DOS4SRC dos\disp.asm), and which
-; IFSMGR writes for the calls it answers itself.
+; 59h's locus, which MS-DOS keeps in the SDA's SD_LOCUS and DOSMGR swaps
+; with each machine: a failure writes its code's there (DOS4SRC dos\
+; ms_code.asm, CAL_LK; rd_errloc), and each later call but 0-0Ch and 59h
+; the one it leaves (rd_callloc), which starts at 1 (DOS4SRC dos\
+; disp.asm).  MS-DOS 6.22 measured (LOC5.TXT 2.11): 2 after a 3Dh of a
+; file not there, 1 if a 30h came between, 4 if a write to NUL did; and
+; IFSMGR writes it for the calls it answers itself.  A refusal of this
+; DOS's own sharing is at the block device, 2, where 20h's row says 3, a
+; redirector's.  THIS DOS'S REDIRECTOR'S REFUSAL (n2_fail, a share of
+; the kernel's) OF AN FCB'S FIND, DELETE, CREATE OR RENAME (11h-13h,
+; 16h, 17h) IS AT 3, the network's, as Microsoft's redirector answers
+; them on a share under MS-DOS 6.22 and the kernel does (FCB.TXT R1;
+; err_onnet 2).  Another redirector's - IFSMGR's for a disk with 32-bit
+; file access - is the row's, as DOS's CAL_LK writes it after the
+; redirector (6.22: 2).  Until 2026-12-20 only a code at the call's
+; locus (LOC_CALL, 5, and file_commit's 2) moved with the calls after
+; it: every other failure cleared the byte, fn59 read the code's row,
+; and the rows of 2, 3, 15, 16, 18 and 80 said 1.
 ;=====================================================================
 
 ;--- rs_end - rd_netout's first line, at every call's end; BP = the
@@ -1002,56 +1008,61 @@ rs_end:
         push    ax
         push    si
         push    es
-        cmp     byte ptr [rd_netcf],RNC_SHARE
-        jne     rse_other
-        test    byte ptr [bp+F_FL],FL_CF
-        jnz     rse_ours
-        cmp     byte ptr [bp+F_AX],0FFh ; an FCB call that failed: a 13h
-        jne     rse_out                 ; that passed one file over and
-rse_ours:                               ; deleted another did not
-        mov     ax,[rs_code]
-        mov     [rd_lasterr],ax
-        mov     byte ptr [rd_callerr],0
-        mov     es,[rd_lowseg]
-        mov     byte ptr es:[RL_SDA + SD_LOCUS],2
-        jmp     short rse_out
-rse_other:
         les     si,dword ptr [bp+F_OWNOFF]
         mov     al,es:[si+F_AX+1]       ; the function, as it was asked
         test    byte ptr [bp+F_FL],FL_CF
         jnz     rse_failed
         cmp     byte ptr [bp+F_AX],0FFh
         jne     rse_worked
-        call    i21_isfcb
-        je      rse_failed
-rse_worked:
+        call    i21_isfcb               ; an FCB call that failed: a 13h
+        je      rse_failed              ; that passed one file over and
+rse_worked:                             ; deleted another did not
         cmp     al,0Ch                  ; a call that leaves the locus
         jbe     rse_out                 ; as it was (rd_locbegin)
         cmp     al,59h
         je      rse_out
-        ; A CODE NOTED AT THE CALL'S LOCUS - the 2 of a close whose entry
-        ; was gone (file_commit) - goes on at the locus each later call
-        ; leaves, as a LOC_CALL code does: rd_callerr is 2 in the call
-        ; that noted it, 1 after.  46h's close of CX and the sweep at a
-        ; program's end note it in a call that works.
-        cmp     byte ptr [rd_callerr],0
-        je      rse_wrow
-        mov     byte ptr [rd_callerr],1
-        jmp     short rse_call
-rse_wrow:
-        call    rs_iscall
-        jne     rse_out
+        mov     byte ptr [rd_callerr],0
         jmp     short rse_call
 rse_failed:
-        cmp     byte ptr [rd_callerr],2 ; noted in this call: its locus
+        cmp     byte ptr [rd_netcf],RNC_SHARE
+        jne     rse_fother
+        mov     ax,[rs_code]            ; this DOS's own sharing: its
+        mov     [rd_lasterr],ax         ; code, at 2
+        mov     byte ptr [rd_callerr],0
+        mov     al,2
+        jmp     short rse_put
+rse_fother:
+        ; A CODE NOTED AT THE CALL'S LOCUS - the 2 of a close whose entry
+        ; was gone (file_commit) - is at the locus the call leaves, as a
+        ; LOC_CALL code is.  46h's close of CX and the sweep at a
+        ; program's end note it in a call that works (rse_worked).
+        cmp     byte ptr [rd_callerr],2
         mov     byte ptr [rd_callerr],0 ; (MOV keeps the flags)
-        jne     rse_frow
-        mov     byte ptr [rd_callerr],1
-        jmp     short rse_call
-rse_frow:
-        call    rs_iscall
-        mov     al,0                    ; (MOV keeps the flags)
-        jne     rse_put
+        je      rse_call
+        push    bx
+        push    cx
+        push    ax                      ; AL = the function
+        mov     ax,[rd_lasterr]
+        call    rd_errloc               ; -> CH (RMDEV3.INC)
+        pop     bx                      ; BL = the function
+        cmp     ax,ERR_FAIL24
+        je      rse_fput                ; the failed question's own
+        cmp     byte ptr [rd_n2no],0
+        je      rse_fput                ; not this DOS's redirector (n2_fail)
+        sub     bl,11h
+        cmp     bl,17h - 11h
+        ja      rse_fput                ; not 11h-17h
+        cmp     bl,13h - 11h
+        jbe     rse_fnet                ; 11h-13h
+        cmp     bl,16h - 11h
+        jb      rse_fput                ; 14h, 15h
+rse_fnet:
+        mov     ch,3
+rse_fput:
+        mov     al,ch
+        pop     cx
+        pop     bx
+        jmp     short rse_put
 rse_call:
         mov     al,[rd_callloc]
 rse_put:
@@ -1059,18 +1070,6 @@ rse_put:
         mov     es:[RL_SDA + SD_LOCUS],al
 rse_out:
         pop     es
-        pop     si
-        pop     ax
-        ret
-
-;--- rs_iscall - ZF if 59h's code, rd_lasterr, is at the call's locus
-;--- (LOC_CALL in its row of rd_errtab).  All but the flags kept.
-rs_iscall:
-        push    ax
-        push    si
-        mov     ax,[rd_lasterr]
-        call    rd_errrow               ; (RMDEV3.INC)
-        cmp     byte ptr [si+3],LOC_CALL
         pop     si
         pop     ax
         ret
@@ -1093,10 +1092,10 @@ rs_abandon:
         mov     word ptr [rd_csay],0
         jmp     fb_abandon
 
-;--- rs_loc - fn59's, AX = the code: CH = the SDA's locus where there
-;--- is one - 2 if this DOS's own sharing refused the call that left it,
-;--- the call's for a LOC_CALL code (rs_end), IFSMGR's for a call it
-;--- answered itself.  All else kept.
+;--- rs_loc - fn59's: CH = the SDA's locus where there is one - the
+;--- failure's, or the call's since (rs_end), or IFSMGR's for a call it
+;--- answered itself; none while a critical error is being asked
+;--- (rs_unmark).  All else kept.
 rs_loc:
         push    es
         mov     es,[rd_lowseg]

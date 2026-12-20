@@ -1211,6 +1211,7 @@ i21_fnote:
         ; INT 21h clears it as it comes in (i21_dispatch).
         mov     word ptr [last_err],ERR_FAIL24
 i21_failed:
+        call    err_live                ; and the locus it is at
         or      dword ptr [ebp+F_FLAGS],FL_CF
         ret
 
@@ -1243,7 +1244,7 @@ ifs_call:
 ; err_note - AX = an error a call answers that does not end through
 ;            i21_fail: an FCB call's (AL = FFh), and a DOS box's own
 ;            answers (VDM.INC, JFT.INC).  59h is to say it, at its
-;            table's locus.  Registers kept.
+;            table's locus (err_live).  Registers and flags kept.
 ;
 ; 59h SAID THE ERROR BEFORE until 2026-12-08: a DOS program's 3Eh of a
 ; handle it never had, 48h of more than there is, 49h of no block were
@@ -1253,6 +1254,33 @@ ifs_call:
 err_note:
         mov     word ptr [last_err],ax
         mov     byte ptr [err_onnet],0
+        jmp     short err_live
+
+;---------------------------------------------------------------------
+; err_live - last_err and err_onnet are a failure's: call_loc becomes
+;            the locus err_classify gives them, which fn59 says until a
+;            later call moves it.  Every register and flag kept.
+;
+; AS MS-DOS WRITES EXTERR_LOCUS AT THE FAILURE (DOS4SRC dos\ms_code.asm,
+; CAL_LK, from the call's row of ERR_TABLE_21 unless the row leaves it)
+; and each later call moves it: a 59h right after a 3Dh of a file not
+; there says 2, after a 30h between them 1, after a write to NUL 4
+; (MS-DOS 6.22, measured, LOC5.TXT 2.11).  59h read the code's row as it
+; was asked until 2026-12-20, so the row's locus outlived every call
+; after it; the rows said 1 for that reason (AFTER-REVIEW.TXT 8 R1, R2
+; and 9 R14).  A share's locus (err_onnet), the critical error's (FFh,
+; crit_loc), 83's (crit_f59) and a LOC_CALL row's are written the same
+; way.  i21_failed, err_note, err_notecr, fcb_fail, crit_raise and
+; ni_why (NETFS.INC) call it.
+;---------------------------------------------------------------------
+err_live:
+        pushfd
+        pushad
+        movzx   eax,word ptr [last_err]
+        call    err_classify
+        mov     byte ptr [call_loc],ch
+        popad
+        popfd
         ret
 
 ;---------------------------------------------------------------------
@@ -1269,6 +1297,7 @@ err_notecr:
         cmp     byte ptr [crit_failed],0
         je      enc_out
         mov     word ptr [last_err],ERR_FAIL24
+        call    err_live                ; 83's locus (crit_f59)
 enc_out:
         ret
 
@@ -8379,13 +8408,17 @@ f57_badfn:
 ; than a second thing to keep in step, so they can never disagree with
 ; it.  Anything not in the table is class 0Dh (unknown), which is the
 ; honest answer and is also what DOS returns for its own oddities.
+;
+; THE LOCUS IS NOT TRANSLATED HERE: it is the one the failure wrote and
+; the calls since have moved (err_live, call_loc), as MS-DOS's is.
 ;=====================================================================
 fn59:
         movzx   eax,word ptr [last_err]
         mov     [ebp+F_EAX],ax
         call    err_classify
         mov     [ebp+F_EBX],bx
-        mov     byte ptr [ebp+F_ECX+1],ch
+        mov     al,byte ptr [call_loc]
+        mov     byte ptr [ebp+F_ECX+1],al
         jmp     i21_ok
 
 ;=====================================================================
@@ -8397,7 +8430,8 @@ fn59:
 ; nowhere to get them.  PM-DOS DERIVES class, action and locus from the
 ; code rather than storing them alongside it, which is why there is a
 ; table here at all and why win_sdasync has to call into it rather than
-; copy three variables.
+; copy three variables.  CH is the locus as the failure writes it
+; (err_live); 59h and the SDA say call_loc, which later calls move.
 ;=====================================================================
 err_classify:
         push    esi
@@ -8453,7 +8487,7 @@ ec_net:
         ; redirector for 1, 2, 3, 5, 18, 54 and 80 (measured, KERN3.TXT,
         ; whose write in front of 59h may have moved these too: LOC5.TXT
         ; measured no share).  i21_failn and i21_failx
-        ; set the flag, i21_fail and fcb_fail clear it; both callers ask
+        ; set the flag, i21_fail and fcb_fail clear it; every caller asks
         ; about last_err.  BUT A SHARING VIOLATION ON A SHARE IS AT 3, the
         ; network's, refused or asked about: that redirector, measured
         ; (SHR.TXT, 2026-12-13).  And err_onnet 2 is at 3 whatever the
@@ -8509,11 +8543,20 @@ ec_out:
 ; SHARE that write leaves the locus 1.  Asked with nothing between them
 ; (LOC5.TXT, 2026-12-20), 6.22 says the table's: 2 for 2, 3, 15, 16, 18
 ; and 80, 1 for 4, 6 and 12, 5 for 8 and 9, and the call's for 5
-; (LOC_CALL, err_classify).  Only 5's row has been moved.
+; (LOC_CALL, err_classify).  5's row was moved first (LOC5.TXT item 2),
+; then 2, 3, 15, 16, 18 and 80 (item 8).  8 and 9 still say 1, and 17,
+; which DOS4SRC's table puts at 2, was not measured.
+;
+; THE LOCUS A ROW GIVES IS WRITTEN AT THE FAILURE, NOT READ AT 59h:
+; MS-DOS writes it into EXTERR_LOCUS as the call fails (DOS4SRC
+; dos\ms_code.asm, CAL_LK, for a handle call and an FCB call alike) and
+; each later call moves that byte as it goes - 2 at 1 after a 30h, at 4
+; after a write to NUL (LOC5.TXT 2.11).  err_live writes the locus into
+; call_loc, and fn59 reads call_loc.
 err_xlat:
         db  ERR_FUNC,      07h, 04h, 01h   ; m
-        db  ERR_NOFILE,    08h, 03h, 01h   ; m
-        db  ERR_NOPATH,    08h, 03h, 01h   ; m
+        db  ERR_NOFILE,    08h, 03h, 02h   ; m
+        db  ERR_NOPATH,    08h, 03h, 02h   ; m
         db  ERR_NOHANDLES, 01h, 04h, 01h   ; m
         db  ERR_ACCESS,    03h, 03h, LOC_CALL ; m
         db  ERR_BADHANDLE, 07h, 04h, 01h   ; m
@@ -8522,10 +8565,10 @@ err_xlat:
         db  ERR_BADBLOCK,  07h, 04h, 01h   ; m
         db  ERR_EXEFMT,    09h, 04h, 01h
         db  ERR_BADACCESS, 07h, 04h, 01h   ; m
-        db  ERR_BADDRIVE,  08h, 03h, 01h   ; m
-        db  ERR_CURDIR,    03h, 03h, 01h   ; m
+        db  ERR_BADDRIVE,  08h, 03h, 02h   ; m
+        db  ERR_CURDIR,    03h, 03h, 02h   ; m
         db  ERR_NOTSAME,   0Dh, 03h, 01h   ; m
-        db  ERR_NOMORE,    08h, 03h, 01h   ; m
+        db  ERR_NOMORE,    08h, 03h, 02h   ; m
         ; THE CRITICAL ERRORS' CODES, 19 and up (INT 24h's code plus 19,
         ; crit_raise): DOS4SRC dos\mstable.asm's ERR_TABLE_24, which is
         ; what MS-DOS 6.22 answers where measured (KERN3\src\K3E.ASM and
@@ -8553,7 +8596,7 @@ err_xlat:
         db  35,            07h, 04h, 01h
         db  ERR_SHAREBUF,  01h, 04h, 05h
         db  ERR_NETBUSY,   02h, 02h, 02h   ; m (the redirector's)
-        db  ERR_EXISTS,    0Ch, 03h, 01h   ; m
+        db  ERR_EXISTS,    0Ch, 03h, 02h   ; m
         db  ERR_FAIL24,    0Dh, 04h, 01h   ; m (and see ec_have)
         db  ERR_DISKFULL,  01h, 04h, 02h
         db  0
@@ -15875,8 +15918,8 @@ last_err    dw  0                       ; what 59h reports; set by i21_fail
 err_onnet   db  0                       ; 1: last_err came from a share
                                         ; (2: an FCB call's there, locus 3;
                                         ; ERRAT_CALL: at call_loc, PMDOS.INC)
-call_loc    db  1                       ; the locus the call is at, for a
-                                        ; LOC_CALL code (err_classify)
+call_loc    db  1                       ; the locus the call is at: what
+                                        ; 59h says (err_live, err_classify)
 con_pending db  0                      ; second byte of an extended key,
                                         ; waiting for the next raw-mode read
 create_new  db  0                       ; 3Ch may truncate; 5Bh and 5Ah may not

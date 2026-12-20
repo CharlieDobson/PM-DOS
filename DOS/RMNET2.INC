@@ -197,7 +197,10 @@ n2_dispatch:
 
 n2_notours:
         mov     ax,ERR_FUNC
+        jmp     short n2_refuse
 n2_fail:                                ; AX = the error already
+        mov     byte ptr cs:[rd_n2no],1 ; for 59h's locus (rs_end)
+n2_refuse:
         pop     es
         pop     ds
         stc
