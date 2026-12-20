@@ -583,12 +583,20 @@ static int fcb_match( const uint8_t *pat, const uint8_t *name )
     return 1;
 }
 
-/* the classic DOS directory-search attribute rule (fat_search's) */
+/* the DOS directory-search attribute rule (FAT.INC fat_search's): 08h
+   alone, the read-only and archive bits not counted, asks for the volume
+   label and nothing else; a label is found by any search with 08h in it;
+   hidden and system entries only when asked for (SRCH_FILTER), and
+   directories only with 10h.  Any 08h made a label search until
+   2026-12-20, and 4Eh or 11h with 0Ah, 18h or 3Fh found no file on a
+   share (FCB2.TXT). */
 static int attr_match( uint8_t ent, uint8_t srch )
 {
-    if ( srch & ATTR_VOLUME )
-        return ( ent & ( ATTR_VOLUME | ATTR_DIR ) ) == ATTR_VOLUME;
-    if ( ent & ATTR_VOLUME ) return 0;
+    uint8_t asked = (uint8_t)( srch & ~( ATTR_READONLY | ATTR_ARCHIVE | 0x80 ) );
+
+    if ( ( ent & ( ATTR_VOLUME | ATTR_DIR ) ) == ATTR_VOLUME ) return ( srch & ATTR_VOLUME ) != 0;
+    if ( ent & ATTR_VOLUME ) return 0;                     /* 08h with 10h: no kind */
+    if ( asked == ATTR_VOLUME ) return 0;                  /* the label alone */
     if ( srch & 0x80 ) {                                   /* SRCH_FILTER */
         uint8_t hs = ent & ( ATTR_HIDDEN | ATTR_SYSTEM );
         if ( hs & ~srch ) return 0;
@@ -2010,8 +2018,13 @@ static int do_pathop( redir_req *r, int op )
        not there, or is a file, 3 for all three; DEL of a file that is not
        there, or of a directory (DEL looks for files only), 2, of one it
        may not 5; MD of a name that is there 5; RD of a name that is not
-       there 3, of a file 5, of a directory with something in it 5 */
+       there 3, of a file 5, of a directory with something in it 5.
+       DEL OF A FILE OPEN ELSEWHERE IS 32, the server's own word for it,
+       taken before anything else is asked: the kernel and RMDOS ask
+       INT 24h about it, as Microsoft's redirector does under MS-DOS 6.22
+       (measured, FCB2.TXT, Q3).  It was 5, from name_why. */
     if ( rc == 0 )                r->status = 0;
+    else if ( op == REDIR_DELETE && sess_sharing( s ) ) r->status = E_SHARING;
     else if ( op == REDIR_RMDIR ) r->status = name_why( s, path, E_NOPATH, E_ACCESS, E_ACCESS );
     else if ( op == REDIR_MKDIR ) r->status = name_why( s, path, E_ACCESS, E_ACCESS, E_ACCESS );
     else if ( has_wild( path ) )  r->status = sess_missing( s, E_ACCESS );    /* 13h's */
@@ -2044,9 +2057,11 @@ static int do_rename( redir_req *r )
     if ( !has_wild( oldp ) && is_a_cwd( s, oldp ) ) { r->status = E_CURDIR; return 0; }
     rc = sess_rename( s, oldp, newp );
     if ( rc == 0 ) { r->status = 0; return 0; }
-    /* the old name not there 2, a directory on the way to either name not
-       there 3, and otherwise - the new name taken - 5, looked at rather
-       than taken from the server, whose status says it only sometimes */
+    /* the old name open elsewhere 32, as do_pathop's DEL; the old name
+       not there 2, a directory on the way to either name not there 3,
+       and otherwise - the new name taken - 5, looked at rather than
+       taken from the server, whose status says it only sometimes */
+    if ( sess_sharing( s ) ) { r->status = E_SHARING; return 0; }
     if ( has_wild( oldp ) || has_wild( newp ) ) { r->status = sess_missing( s, E_ACCESS ); return 0; }
     r->status = name_why( s, oldp, E_NOFILE, 0, 0 );
     if ( r->status == 0 ) r->status = name_why( s, newp, E_ACCESS, E_ACCESS, E_ACCESS );

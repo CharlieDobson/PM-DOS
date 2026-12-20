@@ -119,6 +119,8 @@ RCE_FAILED  EQU 01h                     ; [rd_cerr]: the user said Fail -
 RCE_ABORT   EQU 02h                     ; or Abort - so this call fails,
 RCE_QUIET   EQU 04h                     ; and nothing more is asked
 ERR_FAIL24  EQU 83                      ; 59h's code after a Fail
+ERR_CANTMAKE EQU 82                     ; 59h's code for a directory with
+                                        ; no room (i21_failmk)
 
 RD_STKSIZE  EQU 1024
 RD_STKLVL   EQU 3                       ; nesting levels rd_stkpsp remembers
@@ -1866,6 +1868,18 @@ i21_fail:                               ; AX = the error code
         mov     [bp+F_AX],ax
         mov     [rd_lasterr],ax
         or      word ptr [bp+F_FL],FL_CF
+        ret
+
+;--- i21_failmk - i21_fail, but 82, a directory with no room for one
+;--- more entry (sub_create), is answered 5 with 59h saying 82, as
+;--- MS-DOS 6.22 answers 3Ch, 5Bh, 6Ch and 39h in a full root (measured,
+;--- FCB2.TXT, R11; an FCB's 16h FFh and 82, fb_fail).  It was 4.
+i21_failmk:
+        cmp     ax,ERR_CANTMAKE
+        jne     i21_fail
+        mov     ax,ERR_ACCESS
+        call    i21_fail
+        mov     word ptr [rd_lasterr],ERR_CANTMAKE
         ret
 
 ;=====================================================================

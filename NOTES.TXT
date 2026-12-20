@@ -44196,3 +44196,51 @@ RUNTESTS -All -Update: 137 x 7 and 3 x 2 matched; UMBTEST.OUT moved
 (two check names).  -All again: the same but HWPROBE on pentium-260,
 an IDE status byte (timing); that row run again matched.  NLSTESTS:
 9 rows matched.  VM boot check: the same as the last.
+
+
+FCB CALLS ANSWER AS MS-DOS 6.22 IN NINE MORE PLACES; A DELETE OF A
+FILE HELD OPEN ON A SHARE ASKS
+(2026-12-20; C:\Temp\pmk\fcb2\FCB2.TXT; AFTER-REVIEW item 8, R3-R11 and
+Q3)
+  - A DOS program's record calls (14h, 15h, 21h, 22h, 27h, 28h) stop
+at the end of the DTA's segment, as DOS stops: whole records only, and
+AL=2.  They wrote past it, into the memory that follows (VDM.INC
+vdm_setdta notes the 1Ah offset; FCB.INC fcb_segleft).  A record past
+4GB is judged after that cut, as DOS does.
+  - 0Fh with "?" opens the first file it matches and keeps the FCB's
+name (fcb_path).  It was 2.  On a share it stays 2, as under WfW.
+  - 0Fh of a directory with a plain FCB is 2, not 5 (fcb_hidden).
+  - Fixed: a search with 08h and other bits, such as 0Ah, 18h or 3Fh,
+found no file at all, on a disk (fat_search) and on a share (SMBFS's
+attr_match).  Now 08h alone, the read-only and archive bits not
+counted, is the label and nothing else, found in the root from any
+directory (11h, 4Eh); any other search with 08h finds the label too.
+RMDOS's 4Eh with 08h gave files as well; now the label alone.
+  - 17h stops at a new name that is taken, its own included, with 5;
+the files after it keep their names.  It went on and said 2.
+  - 13h is 5 when every file it matched stayed (read-only, held open,
+a mounted image).  It said 2.
+  - A file an extended FCB's 16h made read-only is not written through
+an FCB: AL=1 and the size stays 0 (SFTF_FCBRO).  It wrote it.
+  - RMDOS: a create in a full directory is 5 with 59h 82 at 01h/04h/
+02h (3Ch, 5Bh, 6Ch, 16h, 39h, 5Ah).  It was 4, "too many open
+files".  The native kernel's 59h there is still 5: left.
+  - On a share, 41h, 56h, 13h and 17h of a file another program holds
+open ask INT 24h (Retry, Fail) and are 83 at 0Ah/2/3 after a Fail, as
+under WfW's redirector; natively and in RMDOS.  SMBFS gives 32 for
+them; it said 5.  Left: a program's own compatibility-mode open on the
+drive keeps the old 5 with no question, since the server cannot be
+told the open is the same program's.
+  - Left: R1 and R2 (59h locus), a round of their own.  New
+differences found: AFTER-REVIEW items 16 and 17.
+  DELIVERED: PMDOS.SYS 212,268 -> 216,372 (with the next entry),
+RMDOS.SYS 56,414 -> 56,566, SMBFS.SYS 67,668 -> 67,748.  BIN, IMAGES,
+the VM.
+Tested in QEMU against 6.22 with SHARE /L:20 (FQ2 on FAT) and WfW 3.11
+on 6.22 (K: on the SMB1 peer): natively on FAT, the SMB1 peer and the
+SMB2 share, and in a WfW DOS box on PM-DOS (C: and K:).  The DOS box's
+largest free block 493,200 before and after.
+RUNTESTS -All -Update: 137 x 7 and 3 x 2 matched; RMTEST (four
+clusters, PMDOS.SYS) and SFTSCAN (RMDOS's tables move) moved.  -All
+again: every row matched.  NLSTESTS: 9 rows matched.  VM boot check:
+CHKDSK four clusters more, MEM the same.

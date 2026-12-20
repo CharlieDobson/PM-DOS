@@ -1896,7 +1896,7 @@ vdm_devlist:
 ; and have to come back exactly.
 ;=====================================================================
 ;--- vdm_fsave - the running program into the VF_ frame at EDI: the
-;--- context, and the seven that go with it.  EDI is kept; EAX, ECX and
+;--- context, and the nine that go with it.  EDI is kept; EAX, ECX and
 ;--- ESI are used.  vdm_push's frames and 4Bh AL=1's vdm_lframe are both
 ;--- filled here, so a field added to the frame is added once.
 vdm_fsave:
@@ -1919,6 +1919,10 @@ vdm_fsave:
         mov     [edi+VF_CURPSP],ax
         mov     ax,word ptr ds:[vdm_parpsp]
         mov     [edi+VF_PARPSP],ax
+        mov     eax,dword ptr ds:[vdm_dtaoff]
+        mov     [edi+VF_DTAOFF],eax
+        mov     eax,dword ptr ds:[vdm_dtaflat]
+        mov     [edi+VF_DTAFLAT],eax
         ret
 
 ;--- vdm_frest - the VF_ frame at ESI made the running program again.
@@ -1943,6 +1947,10 @@ vdm_frest:
         mov     word ptr ds:[vdm_curpsp],ax
         mov     ax,[esi+VF_PARPSP]
         mov     word ptr ds:[vdm_parpsp],ax
+        mov     eax,[esi+VF_DTAOFF]
+        mov     dword ptr ds:[vdm_dtaoff],eax
+        mov     eax,[esi+VF_DTAFLAT]
+        mov     dword ptr ds:[vdm_dtaflat],eax
         ret
 
 vdm_push:
@@ -1955,7 +1963,7 @@ vdm_push:
         mov     edi,eax
 
         call    vdm_fsave                       ; the context, whole, and
-                                                ; the seven that go with it
+                                                ; the nine that go with it
 
 
         ; And its floating-point state, which is in the registers the
@@ -2021,6 +2029,8 @@ vdm_newid:
         shl     eax,4
         add     eax,RSP_TAIL
         mov     dword ptr [dta_ptr],eax
+        mov     dword ptr ds:[vdm_dtaflat],eax  ; PSP:0080, for the FCB
+        mov     dword ptr ds:[vdm_dtaoff],RSP_TAIL      ; calls (vdm_setdta)
         call    vdm_ivtkeep                     ; and the vectors it starts
                                                 ; with - see vdm_ivtback
         call    vdm_txtkeep                     ; and the text screen it
@@ -3094,8 +3104,27 @@ vdm_dos_v86:                             ; dl_excur comes in here
         je      vdm_getvec
         cmp     al,42h
         je      vdm_seek
+        cmp     al,1Ah
+        je      vdm_setdta
 
 ;--- everything else goes to the kernel's own handler ----------------
+        call    vdm_do21
+        jmp     vdm_loop
+
+; 1Ah - the DTA, through the kernel's own handler, and the offset it was
+; given noted with the address: the FCB record calls hold a DOS program
+; to the end of the DTA's SEGMENT, as DOS holds it (FCB.INC fcb_segleft),
+; and a flat address has lost which segment that was.  A 1Ah the kernel
+; refuses leaves dta_ptr where it was, so the two no longer agree and
+; fcb_segleft does not believe the note.
+vdm_setdta:
+        movzx   eax,word ptr [vdm_ctx+V86C_EDX]
+        mov     dword ptr ds:[vdm_dtaoff],eax
+        mov     edx,dword ptr [vdm_ctx+V86C_DS]
+        shl     edx,4
+        add     eax,edx
+        mov     dword ptr ds:[vdm_dtaflat],eax
+        mov     eax,1Ah
         call    vdm_do21
         jmp     vdm_loop
 
@@ -6783,6 +6812,9 @@ vdm_parpsp  dw  0                       ; what goes at PSP+16h
 vdm_envseg  dw  0
 vdm_paras   dw  0
             dw  0
+vdm_dtaoff  dd  0                       ; the DTA's offset as the program
+vdm_dtaflat dd  0FFFFFFFFh              ; gave it, and the address it gave
+                                        ; with it (vdm_setdta)
 vdm_cpath   db  EXEC_PATH_MAX dup(0)
 vdm_stack   db  (VDM_MAXNEST * VF_LEN) dup(0)
 

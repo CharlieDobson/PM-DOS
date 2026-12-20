@@ -322,10 +322,13 @@ net_share:
         jne     nsh_out                         ; NZ: as it came
         mov     dl,byte ptr [net_req+NR_COUNT]
         and     dl,OM_SHARE                     ; the sharing
-        jz      nsh_ask                         ; OM_COMPAT
+        jz      net_shareask                    ; OM_COMPAT
         cmp     dl,OM_NETFCB                    ; an FCB's
         jne     nsh_out                         ; a deny mode: NZ, 32
-nsh_ask:
+;--- net_shareask - the question itself, for the request in net_req:
+;--- INT 24h with DI = 32 and AH = Retry and Fail.  -> ZF and AL = the
+;--- drive for a Retry; else NZ and AX = 83.  EDX lost.
+net_shareask:
         push    edi
         mov     al,byte ptr [net_req+NR_DRIVE]
         push    eax
@@ -343,6 +346,73 @@ nsh_ask:
         je      nsh_out                         ; ZF: open again
         mov     ax,ERR_FAIL24                   ; (MOV keeps the NZ)
 nsh_out:
+        ret
+
+;---------------------------------------------------------------------
+; net_held - AX = why the delete or rename in net_req failed.  -> ZF
+;            and AL = the net drive for a Retry, the request to be made
+;            again from the start; else NZ and AX = the code to fail
+;            with (net_fail, or an FCB call's own reason).  EDX lost.
+;
+; A FILE OPEN ELSEWHERE, AS MS-DOS 6.22 ANSWERS ITS DELETE AND RENAME
+; UNDER MICROSOFT'S REDIRECTOR (Windows for Workgroups 3.11, a DOS box,
+; measured 2026-12-20, FCB2.TXT, Q3): 41h, 56h, 13h and 17h ask INT 24h
+; as an open in compatibility mode does (net_share), whatever the
+; holder's sharing.  After a Fail, 41h and 56h are 5 and 13h and 17h
+; FFh, and 59h says 83 at 0Ah/2/3.  They were 5, and 59h 5 at 3/3/2,
+; with no question.
+;
+; BUT NOT WHEN THIS PROGRAM HAS A FILE OPEN ON THE DRIVE IN
+; COMPATIBILITY MODE OR BY AN FCB (net_owncompat): the server's refusal
+; may be of the program's own open, and that redirector deleted and
+; renamed a file its own program had open that way (measured, the same
+; run).  The server here cannot be told that the open is the same
+; program's, so that one is still 5 - but it is not made a critical
+; error box in front of a program that never asked for one.
+;---------------------------------------------------------------------
+net_held:
+        cmp     ax,ERR_SHARING
+        jne     nhd_out                         ; NZ: as it came
+        push    eax
+        mov     al,byte ptr [net_req+NR_DRIVE]
+        call    net_owncompat
+        pop     eax                             ; (POP keeps the flags)
+        jne     net_shareask                    ; nobody's we know: ask
+        mov     ax,ERR_ACCESS                   ; ours, maybe: 5 as it was
+        or      ax,ax                           ; NZ
+nhd_out:
+        ret
+
+;--- net_owncompat - AL = a net drive.  ZF if the running program has a
+;--- file open there in compatibility mode or by an FCB: an entry in use
+;--- on the drive whose owner is cur_own and whose sharing is 0 or 7.
+;--- Registers kept.
+net_owncompat:
+        pushad
+        movzx   edx,al
+        mov     esi,OFFSET sft_tbl
+        mov     ecx,MAX_HANDLES
+noc_lp:
+        mov     eax,[esi+SFT_FLAGS]
+        and     eax,SFTF_INUSE OR SFTF_NET
+        cmp     eax,SFTF_INUSE OR SFTF_NET
+        jne     noc_next
+        cmp     [esi+SFT_DRIVE],edx
+        jne     noc_next
+        mov     eax,[esi+SFT_OWNER]
+        cmp     eax,[cur_own]
+        jne     noc_next
+        mov     al,byte ptr [esi+SFT_SHARE]
+        and     al,OM_SHARE
+        jz      noc_out                         ; compatibility mode: ZF
+        cmp     al,OM_NETFCB
+        je      noc_out                         ; an FCB's: ZF
+noc_next:
+        add     esi,SFT_LEN
+        loop    noc_lp
+        or      esp,esp                         ; none: NZ
+noc_out:
+        popad
         ret
 
 ;---------------------------------------------------------------------
@@ -1150,12 +1220,29 @@ net_pathop:
         call    net_req_begin                   ; EBX = op, AL = drive
         mov     esi,[ebp+F_EDX]
         call    net_setpath
+        cmp     ebx,REDIR_DELETE
+        je      net_heldfin
 net_finish:                             ; the request goes, and its answer is the call's
         call    net_fire
         jc      net_err_general
         cmp     dword ptr [net_req+NR_STATUS],0
         jne     net_err_status
         jmp     i21_ok
+
+;--- net_heldfin - net_finish for a delete or a rename: a file open
+;--- elsewhere is asked about (net_held), and a Retry builds the request
+;--- again from the caller's names.
+net_heldfin:
+        call    net_fire
+        jc      net_err_general
+        cmp     dword ptr [net_req+NR_STATUS],0
+        je      i21_ok
+        mov     ax,word ptr [net_req+NR_STATUS]
+        call    net_held                        ; -> ZF, AL = the drive: Retry
+        jne     net_fail
+        cmp     dword ptr [net_req+NR_OP],REDIR_RENAME
+        je      net_rename
+        jmp     net_delete
 
 net_delete:                                     ; AL = drive
         mov     ebx,REDIR_DELETE
@@ -1193,7 +1280,7 @@ net_rename:
         mov     edi,OFFSET net_req + NR_SHARE   ; the new name -> NR_SHARE
         mov     ecx,NR_USER - NR_SHARE
         call    net_putpath
-        jmp     net_finish
+        jmp     net_heldfin
         ; THE NEW NAME ON ANOTHER DRIVE: 17 - unless that drive is not
         ; there at all, which is 3, as 56h answers it on a disk (its
         ; resolve_parent) and MS-DOS 6.22 does (RENDEL; it was 17 here).

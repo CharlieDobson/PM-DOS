@@ -2017,6 +2017,8 @@ VF_ENVSEG       EQU     06Ah                    ; dw
 VF_PARAS        EQU     06Ch                    ; dw
 VF_CURPSP       EQU     06Eh                    ; dw
 VF_PARPSP       EQU     070h                    ; dw
+VF_DTAOFF       EQU     074h                    ; dd - the DTA's offset as given
+VF_DTAFLAT      EQU     078h                    ; dd - and where it was then
 VF_LEN          EQU     080h
 
 ;---------------------------------------------------------------------
@@ -5347,6 +5349,9 @@ SFTF_CONIN      EQU     0080h                   ; 44h/01h bit 0: the console's
                                                 ; reads a line from it as from
                                                 ; the keyboard (f3F_ccon)
 SFTF_CONOUT     EQU     0100h                   ; 44h/01h bit 1: its output
+SFTF_FCBRO      EQU     0200h                   ; 16h made the file read-only:
+                                                ; no FCB call may write it
+                                                ; (FCB.INC fio_write)
 SFTF_NET        EQU     0040h                   ; a file on a network drive: its
                                                 ; bytes are on an SMB server, read
                                                 ; and written through the NDTF_REDIR

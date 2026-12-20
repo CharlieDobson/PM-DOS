@@ -481,6 +481,7 @@ rd_errtab:
         db  ERR_NETBUSY,   02h, 02h, 02h
         db  ERR_EXISTS,    0Ch, 03h, 01h
         db  ERR_FAIL24,    0Dh, 04h, 01h
+        db  ERR_CANTMAKE,  01h, 04h, 02h   ; measured, R11; RMDOS's alone
         db  0
 rd_errunk:
         db  0, 0Dh, 07h, 01h

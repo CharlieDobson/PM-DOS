@@ -295,6 +295,7 @@ fb17_nbad:
 ;--- matched nothing (a find's 18).  A share's sharing refusal answered
 ;--- Fail is 83 at 0Dh/4/1 for an FCB, as WfW's redirector says it
 ;--- (wfw\fq2); the server left the handle call's 0Ah/2/3 (n2o_why).
+;--- 13h's and 17h's on a share stay 0Ah/2/3 (fbf_dr).
 fb_fail:
         cmp     ax,ERR_NOMORE
         jne     fbf_code
@@ -307,6 +308,17 @@ fbf_code:
         mov     [rd_lasterr],ax
         cmp     ax,ERR_FAIL24
         jne     fbf_out
+        cmp     byte ptr [bp+F_AX+1],13h
+        je      fbf_dr
+        cmp     byte ptr [bp+F_AX+1],17h
+        jne     fbf_f59
+fbf_dr:
+        ; BUT 13h AND 17h ON A SHARE KEEP THE SHARING QUESTION'S 0Ah/2/3
+        ; (n2_held, RMNET3.INC), as WfW's redirector says it after a
+        ; delete or a rename of a file open elsewhere (FCB2.TXT, Q3)
+        test    byte ptr [fb_sbuf],80h
+        jnz     fbf_out
+fbf_f59:
         mov     word ptr [rd_f59],010Dh
         mov     byte ptr [rd_f59+2],04h
 fbf_out:

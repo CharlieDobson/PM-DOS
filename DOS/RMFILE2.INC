@@ -1253,7 +1253,7 @@ f3C_common:
         mov     [bp+F_AX],bx
         jmp     i21_ok
 f3C_bad:
-        jmp     i21_fail
+        jmp     i21_failmk              ; 82 is 5 (RMDOS.ASM)
 
 ;--- 5Ah create a uniquely named temporary file: RMXOPEN.INC, behind the
 ;--- stack slots, where the room is.
@@ -2079,6 +2079,10 @@ fn4E:                                   ; (r4_dev, RMDEV3.INC, first)
         mov     dword ptr [rd_ffdir],ebx
         mov     al,byte ptr [bp+F_CX]
         mov     [rd_ffattr],al
+        call    ff_labelonly
+        jne     f4E_dir
+        mov     dword ptr [rd_ffdir],0  ; the label is the root's (ff_match)
+f4E_dir:
 
         push    cs
         pop     es
@@ -2224,6 +2228,20 @@ ff_match:
         push    si
         push    di
         push    cx
+        ; A SEARCH FOR THE LABEL ALONE - 08h, and the read-only and
+        ; archive bits do not count - finds the volume label and nothing
+        ; else, in the root (fn4E), as DOS's FindEntry (DOS4SRC dos\dir.asm)
+        ; and MS-DOS 6.22 (measured, FCB2.TXT, R10) answer it.  It found
+        ; every ordinary file as well, and 11h's 09h and 28h did too.
+        mov     al,[rd_ffattr]
+        call    ff_labelonly
+        jne     ffm_rule
+        mov     al,byte ptr [rd_dirbuf + bx + DE_ATTR]
+        and     al,ATTR_VOLUME OR ATTR_DIR
+        cmp     al,ATTR_VOLUME
+        jne     ffm_no
+        jmp     short ffm_name
+ffm_rule:
         ; the attribute rule: a plain search never returns a directory,
         ; a hidden file or a system file, but a search that asks for
         ; any of those gets ordinary files as well
@@ -2233,7 +2251,7 @@ ff_match:
         and     al,ATTR_DIR OR ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_VOLUME
         and     al,ah
         jnz     ffm_no
-
+ffm_name:
         lea     si,[rd_dirbuf + bx]
         mov     di,OFFSET rd_ffname
         mov     cx,11
@@ -2257,6 +2275,17 @@ ffm_no:
         pop     di
         pop     si
         stc
+        ret
+
+;--- ff_labelonly - AL = a search attribute.  ZF if it asks for the
+;--- volume label alone: 08h, with the read-only and archive bits not
+;--- counted (MS-DOS 6.22 answers 09h and 28h as 08h, measured, R6).
+;--- Registers kept.
+ff_labelonly:
+        push    ax
+        and     al,NOT (ATTR_READONLY OR ATTR_ARCHIVE)
+        cmp     al,ATTR_VOLUME
+        pop     ax
         ret
 
 ;=====================================================================
@@ -2959,8 +2988,8 @@ sc2_exists:
 sc2_ro:
         mov     ax,ERR_ACCESS
         jmp     short sc2_out
-sc2_full:
-        mov     ax,ERR_NOHANDLES
+sc2_full:                               ; no room in the directory: 82,
+        mov     ax,ERR_CANTMAKE         ; which i21_failmk answers 5 (R11)
         jmp     short sc2_out
 sc2_nohandles:
         mov     ax,ERR_NOHANDLES

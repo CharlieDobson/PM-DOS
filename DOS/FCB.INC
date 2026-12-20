@@ -78,14 +78,21 @@ FQ_ONELEN       EQU     16
 ;
 ; There is no access mode in an FCB, so everything is opened for both
 ; reading and writing, which is what DOS has always done here.
+;
+; A NAME WITH A WILDCARD OPENS THE FIRST FILE IT MATCHES (fcb_path), and
+; a directory is not there for an FCB that did not ask for directories
+; (fcb_hidden): MS-DOS 6.22, measured (FCB2.TXT).
 ;=====================================================================
 fn0F:
         mov     edx,[ebp+F_EDX]
         call    fcb_get
+        call    fcb_wild                ; a wildcard: fcb_path's search
+        jz      f0F_path                ; judges what it finds
         mov     ax,ERR_NOFILE
-        call    fcb_hidden              ; hidden or system, not asked for:
-        jc      f0F_bad                 ; not there for this FCB
-        call    fcb_mkpath
+        call    fcb_hidden              ; hidden, system or a directory, not
+        jc      f0F_bad                 ; asked for: not there for this FCB
+f0F_path:
+        call    fcb_path
         jc      f0F_bad
         mov     eax,2                   ; read and write
         call    fcb_openx               ; -> AX = index, ESI = the entry
@@ -154,6 +161,7 @@ fn11:
         mov     al,[fq_attr]
         or      al,SRCH_FILTER          ; a DIRECTORY search: hidden and
         mov     [srch_attr],al          ; system stay out unless asked for
+        call    srch_labelroot          ; the label alone: in the root
         xor     ebx,ebx                 ; from the top
         jmp     short f11_go
 
@@ -343,7 +351,8 @@ fn13:
         mov     al,[fq_attr]
         or      al,SRCH_FILTER
         mov     [srch_attr],al
-        mov     byte ptr [fq_hit],0
+        mov     byte ptr [fq_hit],0     ; a file went
+        mov     byte ptr [fq_bad],0     ; a file matched and stayed
         xor     ebx,ebx
 f13_lp:
         mov     dword ptr [srch_long],0
@@ -361,7 +370,7 @@ f13_lp:
         test    byte ptr [esi+DE_ATTR],ATTR_DIR
         jnz     f13_next
         test    byte ptr [esi+DE_ATTR],ATTR_READONLY
-        jnz     f13_next
+        jnz     f13_kept
 
         ; NOR ONE A PROGRAM HAS OPEN, with SHARE on (share_busy, as for
         ; 41h): asked about, and after a Fail passed over as a read-only
@@ -374,7 +383,7 @@ f13_lp:
         call    share_busy
         pop     edx
         pop     ecx                     ; CL = isroot, as ctx_save gave it
-        jc      f13_next
+        jc      f13_kept
         or      al,al
         jz      f13_free
         mov     al,cl
@@ -394,7 +403,7 @@ f13_free:
         mov     al,[cur_vol]
         call    img_locked
         pop     ebx
-        jc      f13_next
+        jc      f13_kept
         call    dir_seek                ; ESI -> the entry again
         jc      f13_end
 
@@ -421,13 +430,24 @@ f13_free:
         pop     ebx
         jc      f13_end
         mov     byte ptr [fq_hit],1
+        jmp     short f13_next
+
+        ; A FILE THAT MATCHED AND STAYED - read-only, held open, or a
+        ; mounted image: when nothing went, the answer is 5, "access
+        ; denied", not 2 (DOS4SRC dos\delete.asm, DOS_DELETE's fileFound;
+        ; MS-DOS 6.22, measured, FCB2.TXT).  It said 2 until 2026-12-20.
+f13_kept:
+        mov     byte ptr [fq_bad],1
 f13_next:
         inc     ebx                     ; the entry is E5h now, so the scan
         jmp     f13_lp            ; can only move forwards
 f13_end:
         cmp     byte ptr [fq_hit],0
+        jne     fcb_ok
+        cmp     byte ptr [fq_bad],0
         je      f13_none
-        jmp     fcb_ok
+        mov     ax,ERR_ACCESS
+        jmp     fcb_fail
 f13_none:
         mov     ax,ERR_NOFILE
         jmp     fcb_fail
@@ -440,7 +460,9 @@ f13_none:
 ; dos\delete.asm, DOS_DELETE): done when a file went, even if another
 ; would not; "access denied" - or the server's own reason - when files
 ; matched and none went; 2 when none matched.  A read-only file is the
-; server's to refuse.
+; server's to refuse.  A file open elsewhere is asked about with INT 24h
+; and is 83 after a Fail (net_held, NETFS.INC), as Microsoft's
+; redirector answers it (measured, FCB2.TXT, Q3).
 ;
 ; THE PROGRAM'S OWN FCB FILES ON THE DRIVE ARE CLOSED FIRST
 ; (fcb_netdrop), as Microsoft's redirector closes an FCB's file before
@@ -463,6 +485,7 @@ f13_nlp:
         test    byte ptr [fq_ent+DE_ATTR],ATTR_DIR OR ATTR_VOLUME
         jnz     f13_nnext
         mov     byte ptr [fq_hit],1
+f13_nsend:
         mov     al,[fq_ndrv]
         mov     ebx,REDIR_DELETE
         call    net_req_begin
@@ -473,6 +496,8 @@ f13_nlp:
         mov     byte ptr [fq_did],1
         jmp     short f13_nnext
 f13_nrefused:
+        call    net_held                ; open elsewhere: asked (NETFS.INC)
+        je      f13_nsend               ; Retry
         mov     [fq_why],ax
 f13_nnext:
         call    fcb_netnext             ; the listing is the driver's, so
@@ -556,8 +581,8 @@ fio_havepos:
 
         mul     ebx                     ; EDX:EAX = the byte position
         or      edx,edx
-        jnz     fio_dead                ; past 4GB: there is no such byte
-        mov     [fq_bpos],eax
+        setnz   byte ptr [fq_far]       ; past 4GB: there is no such byte,
+        mov     [fq_bpos],eax           ; but the trim is asked about first
 
         mov     eax,[fq_cnt]            ; and how many bytes are wanted
         mul     ebx
@@ -576,22 +601,44 @@ fio_fits:                               ; below is about to cut it down
         ; which is kept because a 16-bit program asking for 100 records
         ; of 1000 bytes has already made an arithmetic mistake and DOS
         ; has always told it so.
+        ;
+        ; A DOS BOX'S PROGRAM HAS THE SEGMENT, and is held to DOS's own
+        ; rule first (fcb_segleft): a transfer that would REACH the end of
+        ; the DTA's segment is cut to the whole records before it, a DTA
+        ; at offset 0 counting FFFFh bytes, and AL = 2 says so even when
+        ; the cut leaves the count as it was; no room for a record is
+        ; AL = 2 and nothing moved (DOS4SRC dos\fcbio2.asm, FCBIO; MS-DOS
+        ; 6.22, measured, FCB2.TXT).  Until 2026-12-20 only the 64K
+        ; ceiling below held it, and 21h with records of FFFFh at offset
+        ; 1040h read one and answered 1 where DOS reads none and says 2.
+        call    fcb_segleft             ; -> EAX: CF when it does not apply
+        jc      fio_flat
+        cmp     [fq_bytes],eax
+        jb      fio_flat
+        cmp     eax,10000h
+        jb      fio_segcut
+        dec     eax                     ; offset 0: FFFFh
+fio_segcut:
+        call    fio_cut
+fio_flat:
         call    fcb_room                ; -> EAX, and EBX survives
         cmp     [fq_bytes],eax
         jbe     fio_go
-        mov     byte ptr [fq_err],FIOR_TRIM
-        xor     edx,edx
-        div     ebx                     ; whole records only
-        mov     [fq_cnt],eax
-        mul     ebx
-        mov     [fq_bytes],eax
+        call    fio_cut
 fio_go:
         mov     dword ptr [fq_done],0
         cmp     dword ptr [fq_bytes],0
-        jne     fio_bind
+        jne     fio_far
         cmp     byte ptr [fq_err],FIOR_TRIM
         je      fio_tail                ; no room for even one record, so
-                                        ; the file is not touched at all
+                                        ; the file is not touched at all -
+                                        ; wherever the record is: DOS trims
+                                        ; before it looks (MS-DOS 6.22: 21h
+                                        ; at RR FFFFFFh, records of FFFFh,
+                                        ; DTA offset 1040h, is 2)
+fio_far:
+        cmp     byte ptr [fq_far],0
+        jne     fio_dead                ; past 4GB (fcb_io's MUL)
 
 fio_bind:
         call    fcb_bind                ; -> EDI = the table entry
@@ -613,10 +660,17 @@ fio_bind:
         call    file_read
         jc      fio_dead
         mov     [fq_done],edx
-        jmp     short fio_after
+        jmp     fio_after
 fio_write:
         cmp     dword ptr [esi+SFT_MODE],0
         je      fio_dead                ; a read-only file's (open_core)
+        ; NOR A FILE ITS OWN 16h MADE READ-ONLY, not even the cut of 28h
+        ; with CX = 0: AL = 1 and the size 0, as MS-DOS 6.22 answers
+        ; (measured, FCB2.TXT; DOS4SRC dos\disk.asm, Check_FCB_RO - a
+        ; handle may write the file it created read-only, an FCB not).
+        ; It was written until 2026-12-20.
+        test    dword ptr [esi+SFT_FLAGS],SFTF_FCBRO
+        jnz     fio_dead
         or      ecx,ecx
         jz      fio_wtrunc
         call    file_write
@@ -801,6 +855,15 @@ f16_plain:
         mov     byte ptr [create_new],0
         call    fcb_createx
         jc      f16_bad
+        ; A FILE THIS CALL MADE READ-ONLY IS NOT WRITTEN THROUGH AN FCB
+        ; (fio_write) - on a disk: a share's server writes it, as under
+        ; Microsoft's redirector (FCB.TXT)
+        test    byte ptr [fq_attr],ATTR_READONLY
+        jz      f16_rw
+        test    dword ptr [esi+SFT_FLAGS],SFTF_NET
+        jnz     f16_rw
+        or      dword ptr [esi+SFT_FLAGS],SFTF_FCBRO
+f16_rw:
         movzx   ebx,ax
         mov     edi,esi
         call    fcb_adopt
@@ -838,7 +901,6 @@ fn17:
         call    fcb_pat                 ; fq_name = the pattern to find
 
         mov     byte ptr [fq_hit],0
-        mov     byte ptr [fq_bad],0
         xor     ebx,ebx
 f17_lp:
         mov     al,[fq_attr]
@@ -921,15 +983,19 @@ f17_free:
         jc      f17_end
         mov     byte ptr [fq_hit],1
         jmp     short f17_next
+
+        ; A NEW NAME THAT IS TAKEN ENDS THE CALL, a file's own name among
+        ; them: 5, "access denied", what went before it staying renamed
+        ; and what comes after it not tried (DOS4SRC dos\rename.asm,
+        ; DOS_RENAME; MS-DOS 6.22, measured, FCB2.TXT).  Until 2026-12-20
+        ; the rest were renamed and the answer was 2.
 f17_taken:
-        mov     byte ptr [fq_bad],1     ; DOS renames what it can and then
-                                        ; says something went wrong
+        mov     ax,ERR_ACCESS
+        jmp     fcb_fail
 f17_next:
         inc     ebx
         jmp     f17_lp
 f17_end:
-        cmp     byte ptr [fq_bad],0
-        jne     f17_none
         cmp     byte ptr [fq_hit],0
         je      f17_none
         jmp     fcb_ok
@@ -946,7 +1012,8 @@ f17_none:
 ; (on a disk that is 5); a new name that is taken is 80 (5 on a disk);
 ; nothing matched is 2.  The driver says a taken name as 5, so a 5 is
 ; asked about: if the new name is there, it is 80.  The program's own
-; FCB files on the drive are closed first, as for 13h.
+; FCB files on the drive are closed first, as for 13h, and a file open
+; elsewhere is asked about with INT 24h, as for 13h (net_held).
 ;---------------------------------------------------------------------
 f17_net:
         mov     byte ptr [fq_onnet],2   ; the network's locus (fcb_fail)
@@ -972,6 +1039,7 @@ f17_nlp:
         mov     esi,OFFSET fq_targ
         mov     edi,OFFSET fq_two
         call    name83_str              ; "NAME.EXT"
+f17_nsend:
         mov     al,[fq_ndrv]
         mov     ebx,REDIR_RENAME
         call    net_req_begin
@@ -983,6 +1051,8 @@ f17_nlp:
         call    net_putpath
         call    net_send
         jnc     f17_nnext
+        call    net_held                ; open elsewhere: asked (NETFS.INC)
+        je      f17_nsend               ; Retry
         cmp     ax,ERR_ACCESS
         jne     f17_nbad
         push    eax
@@ -1424,6 +1494,82 @@ fcb_mbad:
         ret
 
 ;---------------------------------------------------------------------
+; fcb_path - the path 0Fh opens and fcb_reopen opens again: ESI ->
+;            fq_path, or CF with AX = the error.  EBX, ECX, EDX and EDI
+;            kept, and EAX when there is no error.
+;
+; A NAME WITH A WILDCARD OPENS THE FIRST FILE IT MATCHES, in the order
+; of the directory and by the FCB's attribute - hidden and system files
+; only when asked for, a directory or the volume label "access denied"
+; - as MS-DOS 6.22 opens it (measured, FCB2.TXT; DOS4SRC dos\open.asm
+; refuses a volume label).  The FCB keeps its own name.  Until
+; 2026-12-20 the wildcard went to the resolver as a name and the answer
+; was 2.  ON A SHARE the server is given the name, and 2 is what
+; Microsoft's redirector answers there too (Windows for Workgroups 3.11,
+; measured).  A name without a wildcard is fcb_mkpath's.
+;---------------------------------------------------------------------
+fcb_path:
+        call    fcb_wild
+        jnz     fcb_mkpath
+        call    fcb_netdrv
+        jnc     fcb_mkpath
+        push    ebx
+        push    ecx
+        push    edx
+        push    edi
+        push    eax
+        call    fcb_setdir              ; the drive's current directory
+        jc      fph_fail
+        call    fcb_pat
+        mov     al,[fq_attr]
+        or      al,SRCH_FILTER
+        mov     [srch_attr],al
+        mov     dword ptr [srch_long],0
+        mov     byte ptr [srch_lonly],0
+        xor     ebx,ebx
+        mov     edi,OFFSET fq_name
+        call    fat_search
+        mov     ax,ERR_NOFILE
+        jc      fph_fail
+        mov     ax,ERR_ACCESS
+        test    byte ptr [esi+DE_ATTR],ATTR_DIR OR ATTR_VOLUME
+        jnz     fph_fail
+        mov     edi,OFFSET fq_path + 2  ; after fcb_setdir's "D:"
+        call    name83_put              ; the name it found
+        mov     byte ptr [edi],0
+        mov     esi,OFFSET fq_path
+        pop     eax
+        pop     edi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        clc
+        ret
+fph_fail:
+        add     esp,4                   ; AX is the answer
+        pop     edi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        stc
+        ret
+
+;--- fcb_wild - ZF set if the FCB's name has a '?' in it.  Registers kept.
+fcb_wild:
+        push    eax
+        push    ecx
+        push    edi
+        mov     edi,[fq_ptr]
+        add     edi,FCB_NAME
+        mov     ecx,11
+        mov     al,'?'
+        repne   scasb
+        pop     edi
+        pop     ecx
+        pop     eax
+        ret
+
+;---------------------------------------------------------------------
 ; fcb_setdir - select the FCB's drive and put the directory context on
 ;              that drive's current directory, which is the only
 ;              directory an FCB can name: there is no path in one.
@@ -1559,17 +1705,21 @@ fnd_out:
 
 ;---------------------------------------------------------------------
 ; fcb_hidden - AX = an error.  CF with AX kept if the FCB names a file
-;              on a disk of this DOS that is hidden or system and the
-;              FCB did not ask for that (an extended FCB's attribute);
-;              CF clear with AX kept otherwise, a share's file and a
-;              file not there among them.  Others kept.
+;              on a disk of this DOS that is hidden or system, or a
+;              directory, and the FCB did not ask for that (an extended
+;              FCB's attribute); CF clear with AX kept otherwise, a
+;              share's file and a file not there among them.  Others
+;              kept.
 ;
 ; AN FCB SEES ONLY WHAT ITS ATTRIBUTE LETS IT SEE, as DOS searches for
 ; an FCB's file with the FCB's attribute (DOS4SRC dos\open.asm, dos\
 ; mknode.asm): MS-DOS 6.22 answers a plain FCB's 0Fh of a hidden file 2
 ; and its 16h 5, the file kept (measured, FCB.TXT).  Here 0Fh opened
 ; it, and 16h emptied it and took its hidden bit away, until
-; 2026-12-13.  A share's server judges its own (fcb_netopen).
+; 2026-12-13.  A share's server judges its own (fcb_netopen).  A
+; DIRECTORY the same way: 0Fh 2 for a plain FCB, 5 with 10h asked for
+; (the open's), and 16h 5 (MS-DOS 6.22, measured, FCB2.TXT).  0Fh said
+; 5 for both until 2026-12-20.
 ;---------------------------------------------------------------------
 fcb_hidden:
         pushad
@@ -1578,8 +1728,8 @@ fcb_hidden:
         call    fcb_setdir
         jc      fhd_lost
         call    fcb_pat
-        mov     byte ptr [srch_attr],0  ; a lookup by name: hidden too
-        mov     dword ptr [srch_long],0
+        mov     byte ptr [srch_attr],ATTR_DIR   ; a lookup by name: hidden
+        mov     dword ptr [srch_long],0         ; too, and directories
         mov     byte ptr [srch_lonly],0
         xor     ebx,ebx
         mov     edi,OFFSET fq_name
@@ -1589,7 +1739,7 @@ fcb_hidden:
         mov     ah,[fq_attr]
         not     ah
         and     al,ah
-        test    al,ATTR_HIDDEN OR ATTR_SYSTEM
+        test    al,ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_DIR
         jz      fhd_no
         popad
         stc
@@ -1869,6 +2019,41 @@ fcb_srout:
         pop     esi
         ret
 
+;--- fio_cut - fcb_io's transfer cut to the whole records in EAX bytes
+;--- (EBX = the record size): fq_cnt and fq_bytes, and AL = 2 to come.
+;--- EAX and EDX lost.
+fio_cut:
+        mov     byte ptr [fq_err],FIOR_TRIM
+        xor     edx,edx
+        div     ebx                     ; whole records only
+        mov     [fq_cnt],eax
+        mul     ebx
+        mov     [fq_bytes],eax
+        ret
+
+;---------------------------------------------------------------------
+; fcb_segleft - a DOS box's call, with the DTA its program gave (1Ah, or
+;               PSP:0080 at its start): CF clear and EAX = 10000h less
+;               the DTA's offset, the bytes from it to its segment's end.
+;               CF set for any other caller, and for a DTA the box did
+;               not give that way (VDM.INC vdm_setdta).  Others kept.
+;---------------------------------------------------------------------
+fcb_segleft:
+        cmp     word ptr [ebp+F_CS],SEL_CODE32
+        jne     fsl_no
+        cmp     dword ptr [ebp+F_EIP],1
+        jne     fsl_no                  ; the kernel's own call
+        mov     eax,[dta_ptr]
+        cmp     eax,dword ptr ds:[vdm_dtaflat]
+        jne     fsl_no                  ; moved since, by someone else
+        mov     eax,10000h
+        sub     eax,dword ptr ds:[vdm_dtaoff]
+        clc
+        ret
+fsl_no:
+        stc
+        ret
+
 ;---------------------------------------------------------------------
 ; fcb_room - how many bytes may be moved at the DTA.  EAX; everything
 ;            else preserved.  See the long note in fcb_io for what
@@ -1998,7 +2183,7 @@ fbd_no:
         ret
 
 fcb_reopen:                             ; (fcb_bind's four pushes)
-        call    fcb_mkpath
+        call    fcb_path                ; a wildcard's first match, as 0Fh
         jc      fcb_bbad
         mov     eax,2
         call    fcb_openx
@@ -2467,7 +2652,8 @@ fq_amb      db  0                       ; 29h saw a wildcard
             db  0
 fq_op       db  0                       ; which of the six I/O calls
 fq_err      db  0                       ; the answer being assembled
-            db  0,0
+fq_far      db  0                       ; ...the record is past 4GB
+            db  0
 fq_sft      dd  0                       ; the entry it is running on
 fq_cnt      dd  0                       ; records asked for
 fq_recsz    dd  0

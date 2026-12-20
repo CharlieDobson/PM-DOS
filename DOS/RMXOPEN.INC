@@ -113,7 +113,7 @@ f6C_func:
         mov     ax,ERR_FUNC
 f6C_fail:
         mov     word ptr [rd_crmode],2
-        jmp     i21_fail
+        jmp     i21_failmk              ; 82 is 5 (RMDOS.ASM)
 
 f6c_act     db  0                       ; DL, the action, while it is used
 

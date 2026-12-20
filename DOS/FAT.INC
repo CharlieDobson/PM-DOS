@@ -4326,12 +4326,38 @@ dir_newslot:
 dns_out:
         ret
 
+;---------------------------------------------------------------------
+; srch_labelonly - AL = a search attribute.  ZF set when it asks for the
+;                  volume label alone: 08h, read-only, archive and
+;                  SRCH_FILTER not counted (DOS4SRC dos\dir.asm,
+;                  attr_ignore; MS-DOS 6.22 answers 09h and 28h as 08h,
+;                  measured, FCB2.TXT).  Registers kept.
+; srch_labelroot - the same question; when the answer is yes the
+;                  context is put on the volume's root, where the label
+;                  is, whatever directory the search named - as DOS puts
+;                  it (FindEntry's SETROOTSRCH): 11h and 4Eh with 08h
+;                  from a subdirectory found nothing until 2026-12-20.
+;---------------------------------------------------------------------
+srch_labelonly:
+        push    eax
+        and     al,0FFh AND NOT (ATTR_READONLY OR ATTR_ARCHIVE OR SRCH_FILTER)
+        cmp     al,ATTR_VOLUME
+        pop     eax
+        ret
+srch_labelroot:
+        call    srch_labelonly
+        jne     slbr_out
+        call    ctx_root
+slbr_out:
+        ret
+
 ;=====================================================================
 ; fat_search - find a directory entry in the context directory.
 ;
 ;   EBX = index to start at, EDI = 11-character pattern ('?' wild)
-;   [srch_attr] = 08h: volume labels only
-;                 else: files, plus directories when bit 4 is set
+;   [srch_attr] = 08h alone (srch_labelonly): volume labels only
+;                 else: files, plus directories when bit 4 is set,
+;                 plus the volume label when bit 3 is
 ;   [srch_long] = ASCIIZ-fragment pointer ([srch_llen] chars): a long
 ;                 name to ALSO accept, case-insensitively, when the
 ;                 8.3 pattern says no.  CONSUMED - cleared on every
@@ -4374,16 +4400,24 @@ fsr_del:
 fsr_real:
         call    lfnw_seal               ; publish any finished chain
 
+        ; THE VOLUME LABEL IS FOUND BY ANY SEARCH WITH 08h IN IT, and a
+        ; search for 08h alone finds nothing else (srch_labelonly), as
+        ; DOS finds it (DOS4SRC dos\dir.asm, FindEntry; MS-DOS 6.22,
+        ; measured, FCB2.TXT).  Any 08h made a label search until
+        ; 2026-12-20: 4Eh and 11h with 0Ah, 18h or 3Fh found no file.
+        mov     al,[esi+DE_ATTR]        ; the 0Fh LFN case was peeled off
+        and     al,ATTR_VOLUME OR ATTR_DIR      ; above, so a fragment
+        cmp     al,ATTR_VOLUME                  ; cannot pass as the label
+        jne     fsr_notvol
         test    byte ptr [srch_attr],ATTR_VOLUME
-        jz      fsr_notvol
-        mov     al,[esi+DE_ATTR]        ; volume-label search.  The 0Fh
-        and     al,ATTR_VOLUME OR ATTR_DIR      ; LFN case was peeled
-        cmp     al,ATTR_VOLUME          ; off above, so a fragment can
-        jne     fsr_next                ; no longer pass as the label
+        jz      fsr_next                ; not asked for
         jmp     short fsr_match
 fsr_notvol:
         test    byte ptr [esi+DE_ATTR],ATTR_VOLUME
-        jnz     fsr_next                ; labels never match normal searches
+        jnz     fsr_next                ; 08h with 10h: no kind of entry
+        mov     al,[srch_attr]
+        call    srch_labelonly
+        je      fsr_next                ; the label alone was asked for
 
         test    byte ptr [srch_attr],SRCH_FILTER
         jz      fsr_notdir              ; a lookup by name sees everything

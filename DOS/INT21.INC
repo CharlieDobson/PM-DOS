@@ -10507,6 +10507,7 @@ f4E_named:
         or      al,SRCH_FILTER          ; a directory search, so hidden
         mov     [edi+0Ch],al            ; and system files stay hidden
         mov     [srch_attr],al
+        call    srch_labelroot          ; the label alone: in the root
         call    ctx_save                ; the directory being searched
         mov     [edi+13h],al
         mov     [edi+0Fh],edx

@@ -350,7 +350,8 @@ n2_chdir:
 ; SDA's WFP_START names it (the client's net_canon put the canonicalized
 ; name there, THISCDS the drive); the server copies the path, past its
 ; "X:" prefix, and runs the one op the driver does for it.  The driver
-; answers 0 or an access error, which becomes the DOS error in AX.
+; answers 0 or an access error, which becomes the DOS error in AX - but
+; a delete of a file open elsewhere (32) is asked about (n2_pathno).
 ;---------------------------------------------------------------------
 n2_delete:
         mov     al,REDIR_DELETE
@@ -377,7 +378,7 @@ n2_pathop:                              ; AL = the REDIR_* op
         call    n2_reqop
         call    n2_setpath
         call    n2_do                           ; AX = why, on failure
-        jc      n2_fail
+        jc      n2_pathno                       ; (RMNET3.INC)
         cmp     dword ptr [n2_pathfn],REDIR_GETATTR
         jne     n2_ok
         movzx   ax,byte ptr [n2_req+NR_ATTR]
@@ -422,7 +423,7 @@ nrn_term:
         pop     di
         pop     si
         call    n2_do                           ; AX = why, on failure
-        jc      n2_fail
+        jc      n2_renno                        ; (RMNET3.INC)
         jmp     n2_ok
 
 ;---------------------------------------------------------------------

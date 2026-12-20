@@ -404,7 +404,7 @@ md_ours:
         mov     si,[rn_vol]
         mov     eax,dword ptr [rn_parent]
         call    dir_alloc
-        jc      md_undo
+        jc      md_full                 ; no room: 82, answered 5
         mov     bx,[rd_deoff]
         mov     si,OFFSET rd_fcb
         mov     al,ATTR_DIR
@@ -413,11 +413,19 @@ md_ours:
         call    dir_commit
         jmp     i21_okflush
 
+md_full:
+        mov     ax,ERR_CANTMAKE         ; 5, and 59h 82, as MS-DOS 6.22
+        jmp     short md_free           ; answers it (R11)
 md_undo:
+        mov     ax,ERR_ACCESS
+md_free:
+        push    ax
         mov     si,[rn_vol]
         mov     eax,dword ptr [rn_clus]
         call    fat_freechain
         call    rd_flush
+        pop     ax
+        jmp     i21_failmk
 md_access:
         jmp     i21_eaccess
 md_bad:
@@ -980,7 +988,7 @@ f5A_seeded:
 f5A_deny:
         mov     ax,ERR_ACCESS
 f5A_fail:
-        jmp     i21_fail
+        jmp     i21_failmk              ; 82 is 5 (RMDOS.ASM)
 f5A_nopath:
         mov     ax,ERR_NOPATH
         jmp     short f5A_fail

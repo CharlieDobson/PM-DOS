@@ -100,6 +100,17 @@ n2o_why:
         mov     ax,ERR_SHARING                  ; (MOV keeps the flags)
         jne     n2ow_out                        ; a deny mode
 n2ow_ask:
+        call    n2_shareask
+        jne     n2ow_out                        ; AX = 83
+        les     di,dword ptr [n2_sftptr]
+        jmp     n2o_nocreate
+n2ow_out:
+        jmp     n2_fail
+
+;--- n2_shareask - the sharing question for the drive in n2_letter:
+;--- INT 24h with DI = 20h and AH = 18h, Retry and Fail.  -> ZF for a
+;--- Retry; else NZ and AX = 83, whose 59h is 0Ah/2/3.  AL lost.
+n2_shareask:
         mov     byte ptr [rd_xcode],20h         ; the code as it is
         mov     al,[n2_letter]
         mov     ah,CEA_FAIL OR CEA_RETRY
@@ -108,11 +119,84 @@ n2ow_ask:
         mov     byte ptr [rd_f59+2],02h         ; sharing's own, 0Ah/2/3
         cmp     al,CRA_RETRY
         mov     ax,ERR_FAIL24                   ; (MOV keeps the flags)
-        jne     n2ow_out
-        les     di,dword ptr [n2_sftptr]
-        jmp     n2o_nocreate
-n2ow_out:
+        ret
+
+;---------------------------------------------------------------------
+; n2_pathno, n2_renno - n2_pathop's and n2_rename's refusal, AX = the
+; driver's DOS error.  A DELETE OR A RENAME OF A FILE OPEN ELSEWHERE (32)
+; asks INT 24h as an open in compatibility mode does (n2o_why): MS-DOS
+; 6.22 asks it so under Microsoft's redirector for 41h, 56h, 13h and 17h,
+; whatever the holder's sharing (measured 2026-12-20, FCB2.TXT, Q3; the
+; kernel's net_held, NETFS.INC).  Retry sends the call again; Fail is 83,
+; which the client makes 5 (rd_netout) or an FCB call's FFh.  It was 5
+; with no question.
+;
+; NOT WHEN THE PROGRAM HAS A FILE OPEN ON THE DRIVE IN COMPATIBILITY
+; MODE through one of its handles (n2_owncompat): the refusal may be of
+; its own open, which that redirector let it delete and rename; the
+; server cannot be told so, and it stays 5, without a question.  RMDOS
+; keeps no opener in a file table entry, so a handle the program got
+; from its parent counts as its own here - the kernel asks then.
+;---------------------------------------------------------------------
+n2_renno:
+        mov     dword ptr [n2_pathfn],REDIR_RENAME      ; what a Retry makes
+        jmp     short n2_held
+n2_pathno:
+        cmp     dword ptr [n2_pathfn],REDIR_DELETE
+        jne     n2hd_out                        ; MD, RD, CD, 4300h: as it came
+n2_held:
+        cmp     ax,ERR_SHARING
+        jne     n2hd_out
+        call    n2_owncompat
+        mov     ax,ERR_ACCESS                   ; (MOV keeps the flags)
+        je      n2hd_out                        ; the program's own, maybe
+        call    n2_shareask
+        jne     n2hd_out                        ; AX = 83
+        cmp     dword ptr [n2_pathfn],REDIR_RENAME
+        je      n2_rename
+        jmp     n2_delete
+n2hd_out:
         jmp     n2_fail
+
+;--- n2_owncompat - ZF if the program (rd_psp) has a handle on a file of
+;--- the drive in n2_letter open in compatibility mode or as an FCB's:
+;--- sharing 0 or 7.  Registers kept.
+n2_owncompat:
+        pusha
+        push    es
+        mov     es,[rd_psp]
+        call    jft_ptr                         ; -> ES:DI the table, CX
+        jcxz    n2oc_none
+n2oc_lp:
+        movzx   ax,byte ptr es:[di]
+        inc     di
+        cmp     ax,[rd_nsft]                    ; FFh, free, is past it too
+        jae     n2oc_next
+        mov     bx,SFT_LEN
+        mul     bx                              ; (DX lost)
+        mov     si,[rd_sftp]
+        add     si,ax
+        cmp     word ptr [si+SFT_REF],0
+        je      n2oc_next
+        call    sft_isnet
+        jne     n2oc_next
+        mov     al,byte ptr [si+SFT_DEVINFO]
+        and     al,3Fh                          ; the net letter (n2o_sized)
+        cmp     al,[n2_letter]
+        jne     n2oc_next
+        mov     al,byte ptr [si+SFT_MODE]
+        and     al,70h
+        jz      n2oc_out                        ; compatibility: ZF
+        cmp     al,70h
+        je      n2oc_out                        ; an FCB's: ZF
+n2oc_next:
+        loop    n2oc_lp
+n2oc_none:
+        or      sp,sp                           ; NZ
+n2oc_out:
+        pop     es
+        popa
+        ret
 
 n2_crattr   db  0                       ; a create's attribute (n2_crwhich)
 
