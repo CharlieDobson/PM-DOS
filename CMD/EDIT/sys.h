@@ -28,5 +28,6 @@
 #define PATH_MAX        260
 
 int          sys_init( void );
+void         sys_upper_table( uint8_t *table );    /* 256 bytes: the capitals */
 
 #endif

@@ -44824,3 +44824,46 @@ cluster, and started; the four smaller ones were filled to the last
 cluster, read back with no bad sector and emptied, CHKDSK clean after
 each step.  On S:: the same 375 warnings, SETUP.EXE the only program
 changed; RUNTESTS -All and NLSTESTS all matched.
+
+
+EDIT, QBASIC, HELP: WHAT A WORD IS, AND CAPITALS FROM 80H UP
+(2026-12-20; AFTER-REVIEW.TXT item 15, the recommended fix)
+  - Each program had word tests that did not agree with each other:
+EDIT's Ctrl+arrows took bytes 80h and up as letters and its Find did
+not; QBASIC's Find took the period and its Ctrl+arrows did not; HELP
+took 80h and up everywhere.  With Match Upper/Lowercase off all three
+folded A-Z and a-z only, so 82h did not find 90h.
+  - Measured in QEMU, code page 437, over every byte 80h-FFh and every
+ASCII mark: Ctrl+Right, Ctrl+Left, Whole Word before and after a
+match, the word Find offers, and Change All of each small letter and
+each capital.  QBasic 1.1 and 6.22's EDIT agree (the same QBASIC.EXE);
+6.22's HELP is QBASIC.EXE too.
+  - QBASIC and HELP share CMD\LIB\QBWORD.C now, QBasic 1.1's tables: a
+word is A-Z, a-z, 0-9, ! # $ % & . / and 80h-9Ah and A0h-A7h, not the
+underscore; Whole Word also counts as letters the code page 850
+capitals the case table gives (B6h for "a" with a circumflex, and
+others); the capitals are code page 850's pairs, as in QBasic.
+  - EDIT follows DOS 7's EDIT, its model, not 6.22's: a word is A-Z,
+a-z, 0-9, _ # ` and every byte from 80h up, for the Ctrl+arrows, a
+double click, Whole Word and the word Find offers (VIEW.C
+edit_word_ch).  With Match Case off it compares capitals from the
+system's table (6521h), as DOS 7 does, so under COUNTRY= the
+country's capitals count.
+  - Not copied: DOS 7's Whole Word set for 80h and up, which is not the
+same before a match and after one.  A double click was not measured on
+the originals.  New AFTER-REVIEW.TXT items 27 to 31: the word EDIT's
+Find offers, DOS 7's Ctrl+Left, EDIT's Replace All going on from the
+top, the word QBASIC's Change offers, and the kernel's capital for 82h
+(90h; 6.22 says 45h).
+  DELIVERED: BIN\EDIT.EXE 67,640 (67,564), HELP.EXE 42,493 (42,005),
+QBASIC.EXE 254,210 (253,826); IMAGES, and the VM's HD16 and HD32.
+Tested: the measuring scripts run again on ours, in the same rig.
+QBASIC gave QBasic 1.1's files and Find boxes in 14 runs of 17; the
+other three are item 30.  EDIT gave DOS 7's for Ctrl+Right over every
+byte; its other runs differ only as items 27 to 29 and 31 and the
+Whole Word set above say.  HELP offers "ANSI.SYS" whole, as 6.22's
+does.  On S:: the same 375 warnings, those three programs the only ones
+changed; RUNTESTS -All and NLSTESTS matched.  RUNTESTS's baselines were
+refreshed by a full run for two counts that move with the images'
+layout (RMTEST's free space, CACHETST's owed writes).  The VM's boot
+check the same but for the free space.

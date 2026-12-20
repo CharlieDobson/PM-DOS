@@ -603,7 +603,8 @@ rem dialogs on either kind of screen (LIB\UI.H).  DSCR.C, DGFX.C, DUI.C
 rem and FBOX.C (DISP.H, DISPINT.H, DUI.H) are PMWRITE's and MPLAY's:
 rem each compiles them from its own folder, against its own SYS.H;
 rem nothing here does.  STRLIST.C is the list of names behind the file
-rem boxes of EDIT, QBASIC and FBOX.C.
+rem boxes of EDIT, QBASIC and FBOX.C.  QBWORD.C is QBasic 1.1's words and
+rem capitals, for QBASIC and HELP.
 rem
 rem -zm AND "option eliminate" (2026-12-14).  wlink takes an object whole,
 rem so a program that called one function of an object carried all of
@@ -622,7 +623,7 @@ for %%M in (rtmem rtstr rtdec rtheap rtalloc rtfmt rt64 rttext rtpool fatent fat
 for %%M in (d32core d32brk d32dir d32path d32file d32find d32con d32mouse d32vid d32prog d32exec d32self d32disk d32boot d32ver) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 %%M.c || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 scr.c || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -dSCR_GFX -fo=scrg.obj scr.c || goto :fail
-for %%M in (gfx gfxblink ui strlist) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 %%M.c || goto :fail
+for %%M in (gfx gfxblink ui strlist qbword) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 %%M.c || goto :fail
 cd ..\..
 cd CMD\CHOICE
 wasm -q -i=..\..\INC choice.asm                 || goto :fail
@@ -1155,7 +1156,7 @@ wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB ui.c      |
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB dlgs.c    || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB sys_d32.c || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\HELP.EXE ^
-    file dosint.obj,main.obj,hlp.obj,view.obj,scr.obj,ui.obj,dlgs.obj,..\LIB\scr.obj,..\LIB\ui.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32file.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32self.obj ^
+    file dosint.obj,main.obj,hlp.obj,view.obj,scr.obj,ui.obj,dlgs.obj,..\LIB\scr.obj,..\LIB\ui.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\qbword.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,sys_d32.obj,..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32file.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32self.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem QBASIC is C: MS-DOS's QBasic 1.1 - the editor with its menus, help
@@ -1179,7 +1180,7 @@ wasm -q -fpi87 fpu.asm                          || goto :fail
 for %%M in (main mem num bigdec lex list csym cexpr comp vm qstr rtlib cons using file gfx draw snd mach doc prog sys_d32 ide_dlgs ide_help ide_scr ide_ui ide_view pack rtmain) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -fpi87 -i=..\LIB %%M.c || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -fpi87 -i=. -i=..\LIB -fo=docline.obj ..\LIB\docline.c || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\QBASIC.EXE ^
-    file dosint.obj,main.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,mem.obj,num.obj,bigdec.obj,lex.obj,list.obj,csym.obj,cexpr.obj,comp.obj,vm.obj,qstr.obj,rtlib.obj,cons.obj,using.obj,file.obj,gfx.obj,draw.obj,snd.obj,mach.obj,doc.obj,docline.obj,prog.obj,sys_d32.obj,ide_dlgs.obj,..\LIB\strlist.obj,ide_help.obj,ide_scr.obj,..\LIB\scr.obj,ide_ui.obj,ide_view.obj,pack.obj,jmp.obj,fpu.obj ^
+    file dosint.obj,main.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,mem.obj,num.obj,bigdec.obj,lex.obj,list.obj,csym.obj,cexpr.obj,comp.obj,vm.obj,qstr.obj,rtlib.obj,cons.obj,using.obj,file.obj,gfx.obj,draw.obj,snd.obj,mach.obj,doc.obj,docline.obj,prog.obj,sys_d32.obj,ide_dlgs.obj,..\LIB\strlist.obj,..\LIB\qbword.obj,ide_help.obj,ide_scr.obj,..\LIB\scr.obj,ide_ui.obj,ide_view.obj,pack.obj,jmp.obj,fpu.obj ^
     file ..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\QBRUN.EXE ^

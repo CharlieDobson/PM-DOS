@@ -9,6 +9,7 @@
  */
 #include "ide.h"
 #include "strlist.h"
+#include "qbword.h"
 
 char help_path[PATH_MAX];
 
@@ -794,36 +795,22 @@ int dlg_subs( void )
 static char find_text[128], change_text[128];
 static int  match_case, whole_word, have_find;
 
-static int word_ch( int ch )
-{
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
-           || ch == '_' || ch == '.';
-}
-
+/* Match Upper/Lowercase off compares capitals, and Whole Word wants no
+   letter beside a match: QBasic 1.1's capitals and letters (QBWORD.C) */
 static int match_at( LINE *line, unsigned int at, unsigned int len )
 {
-    unsigned int pos;
-    int lhs, rhs;
-
     if ( at + len > line->len ) {
         return 0;
     }
-    for ( pos = 0; pos < len; pos++ ) {
-        lhs = (uint8_t)line->text[at + pos];
-        rhs = (uint8_t)find_text[pos];
-        if ( !match_case ) {
-            lhs = ch_upper( lhs );
-            rhs = ch_upper( rhs );
-        }
-        if ( lhs != rhs ) {
-            return 0;
-        }
+    if ( match_case ? mem_cmp( line->text + at, find_text, len ) != 0
+                    : !qb_same_upper( line->text + at, find_text, len ) ) {
+        return 0;
     }
     if ( whole_word ) {
-        if ( at > 0 && word_ch( (uint8_t)line->text[at - 1] ) ) {
+        if ( at > 0 && QB_WHOLE( line->text[at - 1] ) ) {
             return 0;
         }
-        if ( at + len < line->len && word_ch( (uint8_t)line->text[at + len] ) ) {
+        if ( at + len < line->len && QB_WHOLE( line->text[at + len] ) ) {
             return 0;
         }
     }
@@ -831,28 +818,31 @@ static int match_at( LINE *line, unsigned int at, unsigned int len )
 }
 
 /* The next match in a text at or after "from"; 1 = found.  The first
-   character is compared in the loop, against the two ways it can be
-   written, before match_at is called: a call and two more inside it for
-   every position was the cost of a search that found nothing (EDIT's
-   search_range does the same). */
+   character is compared in the loop, as its capital when case does not
+   matter, before match_at is called: a call for every position was the
+   cost of a search that found nothing (EDIT's search_range does the
+   same).  Several letters can share a capital (i, I and D5h), so the
+   capital is what is compared, not two spellings. */
 static int search_text( DOC *doc, POS from, POS *found )
 {
     unsigned int len = str_len( find_text ), line, at;
-    int one = (uint8_t)find_text[0], two = one, ch;
+    int first = (uint8_t)find_text[0], ch;
     LINE *text;
 
     if ( len == 0 ) {
         return 0;
     }
     if ( !match_case ) {
-        one = ch_upper( one );
-        two = ch_lower( one );
+        first = QB_UPPER( first );
     }
     for ( line = from.line; line < doc->count; line++ ) {
         text = doc_line( doc, line );
         for ( at = line == from.line ? from.col : 0; at + len <= text->len; at++ ) {
             ch = (uint8_t)text->text[at];
-            if ( ch != one && ch != two ) {
+            if ( !match_case ) {
+                ch = QB_UPPER( ch );
+            }
+            if ( ch != first ) {
                 continue;
             }
             if ( match_at( text, at, len ) ) {

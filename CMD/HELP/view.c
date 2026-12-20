@@ -17,6 +17,7 @@
  * no bottom - the status bar is right under it, as in the original.
  */
 #include "help.h"
+#include "qbword.h"
 
 HVIEW view;
 
@@ -383,19 +384,14 @@ int view_next_link( int step, int letter )
 /* keys                                                                */
 /* ------------------------------------------------------------------ */
 
-static int word_ch( int ch )
-{
-    return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
-           || ch == '_' || ch >= 128;
-}
-
+/* a word is QBasic 1.1's (QBWORD.C): 6.22's HELP is QBASIC.EXE */
 static void word_left( void )
 {
     render( view.line );
-    while ( view.col > 0 && (view.col > (unsigned int)rl.len || !word_ch( rl.ch[view.col - 1] )) ) {
+    while ( view.col > 0 && (view.col > (unsigned int)rl.len || !QB_WORD( rl.ch[view.col - 1] )) ) {
         view.col--;
     }
-    while ( view.col > 0 && word_ch( rl.ch[view.col - 1] ) ) {
+    while ( view.col > 0 && QB_WORD( rl.ch[view.col - 1] ) ) {
         view.col--;
     }
 }
@@ -405,10 +401,10 @@ static void word_right( void )
     int cols = view_cols();
 
     render( view.line );
-    while ( (int)view.col < rl.len && word_ch( rl.ch[view.col] ) ) {
+    while ( (int)view.col < rl.len && QB_WORD( rl.ch[view.col] ) ) {
         view.col++;
     }
-    while ( (int)view.col < rl.len && !word_ch( rl.ch[view.col] ) ) {
+    while ( (int)view.col < rl.len && !QB_WORD( rl.ch[view.col] ) ) {
         view.col++;
     }
     if ( (int)view.col >= cols ) {

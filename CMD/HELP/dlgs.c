@@ -10,6 +10,7 @@
  * file; Printer Setup chooses the port.
  */
 #include "help.h"
+#include "qbword.h"
 
 /* ------------------------------------------------------------------ */
 /* Find                                                                */
@@ -18,16 +19,10 @@
 static char find_text[128];
 static int  match_case, whole_word, have_find;
 
-static int word_ch( int ch )
-{
-    return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
-           || ch == '_' || ch >= 128;
-}
-
 /* what search() works out once: the text's length, and its first
-   character as it may be written (twice the same with Match
-   Upper/Lowercase) */
-static int find_len, find_one, find_two;
+   character - its capital, with Match Upper/Lowercase off.  6.22's HELP
+   is QBASIC.EXE, so its words and capitals are QBasic 1.1's (QBWORD.C). */
+static int find_len, find_first;
 
 /* "find_text" in "line" at "at" or after: the column, or -1.  The first
    character is compared in the loop before anything is called. */
@@ -37,18 +32,21 @@ static int match_in( const char *line, int at )
 
     for ( col = at; col + need <= len; col++ ) {
         ch = (uint8_t)line[col];
-        if ( ch != find_one && ch != find_two ) {
+        if ( !match_case ) {
+            ch = QB_UPPER( ch );
+        }
+        if ( ch != find_first ) {
             continue;
         }
         if ( match_case ? mem_cmp( line + col, find_text, (unsigned int)need ) != 0
-                        : str_nicmp( line + col, find_text, (unsigned int)need ) != 0 ) {
+                        : !qb_same_upper( line + col, find_text, (unsigned int)need ) ) {
             continue;
         }
         if ( whole_word ) {
-            if ( col > 0 && word_ch( line[col - 1] ) ) {
+            if ( col > 0 && QB_WHOLE( line[col - 1] ) ) {
                 continue;
             }
-            if ( col + need < len && word_ch( line[col + need] ) ) {
+            if ( col + need < len && QB_WHOLE( line[col + need] ) ) {
                 continue;
             }
         }
@@ -87,10 +85,9 @@ static int search( int *topic, unsigned int *line, int *col )
         return 0;                       /* no text: the loop below would not end */
     }
     find_len = (int)str_len( find_text );
-    find_one = find_two = (uint8_t)find_text[0];
+    find_first = (uint8_t)find_text[0];
     if ( !match_case ) {
-        find_one = ch_upper( find_one );
-        find_two = ch_lower( find_one );
+        find_first = QB_UPPER( find_first );
     }
     start_topic = (unsigned int)at_topic;
     start_line = at_line;
@@ -161,8 +158,8 @@ static void word_at_cursor( char *out, unsigned int max )
     if ( at > (int)str_len( text ) ) {
         at = (int)str_len( text );
     }
-    if ( !(at < (int)str_len( text ) && word_ch( text[at] )) ) {
-        while ( at > 0 && !word_ch( text[at - 1] ) ) {
+    if ( !(at < (int)str_len( text ) && QB_WORD( text[at] )) ) {
+        while ( at > 0 && !QB_WORD( text[at - 1] ) ) {
             at--;
         }
         if ( at == 0 ) {
@@ -171,11 +168,11 @@ static void word_at_cursor( char *out, unsigned int max )
         at--;
     }
     start = at;
-    while ( start > 0 && word_ch( text[start - 1] ) ) {
+    while ( start > 0 && QB_WORD( text[start - 1] ) ) {
         start--;
     }
     end = at;
-    while ( text[end] && word_ch( text[end] ) ) {
+    while ( text[end] && QB_WORD( text[end] ) ) {
         end++;
     }
     if ( (unsigned int)(end - start) >= max ) {

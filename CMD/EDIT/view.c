@@ -368,10 +368,14 @@ void view_place_cursor( VIEW *view )
 /* moving                                                              */
 /* ------------------------------------------------------------------ */
 
-static int is_word( int ch )
+/* A word as DOS 7's EDIT has one, measured: A-Z, a-z, 0-9, the
+   underscore, # and `, and every byte from 80h up.  Ctrl+Left and
+   Ctrl+Right, a double click, Find's Whole Word and the word Find
+   offers all ask this one test. */
+int edit_word_ch( int ch )
 {
     return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
-           || ch == '_' || ch >= 0x80;
+           || ch == '_' || ch == '#' || ch == '`' || ch >= 0x80;
 }
 
 static void word_right( VIEW *view, unsigned int *line, unsigned int *col )
@@ -379,17 +383,17 @@ static void word_right( VIEW *view, unsigned int *line, unsigned int *col )
     LINE *text = doc_line( view->doc, *line );
     unsigned int index = doc_index_of( view->doc, text, *col );
 
-    while ( index < text->len && is_word( (uint8_t)text->text[index] ) ) {
+    while ( index < text->len && edit_word_ch( (uint8_t)text->text[index] ) ) {
         index++;
     }
-    while ( index < text->len && !is_word( (uint8_t)text->text[index] ) ) {
+    while ( index < text->len && !edit_word_ch( (uint8_t)text->text[index] ) ) {
         index++;
     }
     if ( index >= text->len && *line + 1 < view->doc->count ) {
         (*line)++;
         text = doc_line( view->doc, *line );
         index = 0;
-        while ( index < text->len && !is_word( (uint8_t)text->text[index] ) ) {
+        while ( index < text->len && !edit_word_ch( (uint8_t)text->text[index] ) ) {
             index++;
         }
     }
@@ -404,7 +408,7 @@ static void word_left( VIEW *view, unsigned int *line, unsigned int *col )
     if ( index > text->len ) {
         index = text->len;
     }
-    while ( index > 0 && !is_word( (uint8_t)text->text[index - 1] ) ) {
+    while ( index > 0 && !edit_word_ch( (uint8_t)text->text[index - 1] ) ) {
         index--;
     }
     if ( index == 0 ) {
@@ -415,11 +419,11 @@ static void word_left( VIEW *view, unsigned int *line, unsigned int *col )
         (*line)--;
         text = doc_line( view->doc, *line );
         index = text->len;
-        while ( index > 0 && !is_word( (uint8_t)text->text[index - 1] ) ) {
+        while ( index > 0 && !edit_word_ch( (uint8_t)text->text[index - 1] ) ) {
             index--;
         }
     }
-    while ( index > 0 && is_word( (uint8_t)text->text[index - 1] ) ) {
+    while ( index > 0 && edit_word_ch( (uint8_t)text->text[index - 1] ) ) {
         index--;
     }
     *col = doc_col_of( view->doc, text, index );
@@ -1060,12 +1064,12 @@ void view_select_word( VIEW *view )
     LINE *text = cur_line( view );
     unsigned int index = doc_index_of( view->doc, text, view->col ), start, end;
 
-    if ( index >= text->len || !is_word( (uint8_t)text->text[index] ) ) {
+    if ( index >= text->len || !edit_word_ch( (uint8_t)text->text[index] ) ) {
         return;
     }
-    for ( start = index; start > 0 && is_word( (uint8_t)text->text[start - 1] ); start-- ) {
+    for ( start = index; start > 0 && edit_word_ch( (uint8_t)text->text[start - 1] ); start-- ) {
     }
-    for ( end = index; end < text->len && is_word( (uint8_t)text->text[end] ); end++ ) {
+    for ( end = index; end < text->len && edit_word_ch( (uint8_t)text->text[end] ); end++ ) {
     }
     view->sel = 1;
     view->sel_line = view->line;

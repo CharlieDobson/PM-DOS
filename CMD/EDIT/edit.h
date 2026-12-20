@@ -144,6 +144,7 @@ enum { VH_NONE, VH_TITLE, VH_TEXT, VH_UP, VH_DOWN, VH_PGUP, VH_PGDN, VH_VTHUMB,
 int   view_hit( VIEW *view, int row, int col );
 void  view_mouse_to( VIEW *view, int row, int col, int select );
 void  view_select_word( VIEW *view );
+int   edit_word_ch( int ch );                       /* a letter of a word: DOS 7's */
 void  view_scroll_part( VIEW *view, int part, int row, int col );
 
 /* ------------------------------------------------------------------ */

@@ -25,6 +25,7 @@
  * in the module starts a procedure of that name, in a text of its own.
  */
 #include "ide.h"
+#include "qbword.h"
 
 int insert_mode = 1;
 int syntax_check = 1;
@@ -466,13 +467,8 @@ void view_place_cursor( VIEW *view )
                 1 + (int)(view->col - view->left), insert_mode ? CUR_LINE : CUR_BLOCK );
 }
 
-/* the keyword or name the cursor is on */
-static int is_word( int ch )
-{
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
-           || ch == '_' || ch == '.' || ch == '$' || ch == '%' || ch == '&' || ch == '!' || ch == '#';
-}
-
+/* the keyword or name the cursor is on, or the word to its left: a
+   word as Ctrl+Left and Ctrl+Right have one (QBWORD.C) */
 void view_word_at( VIEW *view, char *out, unsigned int max )
 {
     LINE *text = cur_line( view );
@@ -482,15 +478,15 @@ void view_word_at( VIEW *view, char *out, unsigned int max )
     if ( index > text->len ) {
         return;
     }
-    if ( index == text->len || !is_word( (uint8_t)text->text[index] ) ) {
-        if ( index == 0 || !is_word( (uint8_t)text->text[index - 1] ) ) {
+    if ( index == text->len || !QB_WORD( text->text[index] ) ) {
+        if ( index == 0 || !QB_WORD( text->text[index - 1] ) ) {
             return;
         }
         index--;
     }
-    for ( start = index; start > 0 && is_word( (uint8_t)text->text[start - 1] ); start-- ) {
+    for ( start = index; start > 0 && QB_WORD( text->text[start - 1] ); start-- ) {
     }
-    for ( end = index; end < text->len && is_word( (uint8_t)text->text[end] ); end++ ) {
+    for ( end = index; end < text->len && QB_WORD( text->text[end] ); end++ ) {
     }
     if ( end - start >= max ) {
         end = start + max - 1;
@@ -701,28 +697,22 @@ int view_leave_line( VIEW *view )
 /* moving                                                              */
 /* ------------------------------------------------------------------ */
 
-static int is_word_ch( int ch )
-{
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
-           || ch == '_' || ch >= 0x80;
-}
-
 static void word_right( VIEW *view, unsigned int *line, unsigned int *col )
 {
     LINE *text = doc_line( view->doc, *line );
     unsigned int index = doc_index_of( view->doc, text, *col );
 
-    while ( index < text->len && is_word_ch( (uint8_t)text->text[index] ) ) {
+    while ( index < text->len && QB_WORD( text->text[index] ) ) {
         index++;
     }
-    while ( index < text->len && !is_word_ch( (uint8_t)text->text[index] ) ) {
+    while ( index < text->len && !QB_WORD( text->text[index] ) ) {
         index++;
     }
     if ( index >= text->len && *line + 1 < view->doc->count ) {
         (*line)++;
         text = doc_line( view->doc, *line );
         index = 0;
-        while ( index < text->len && !is_word_ch( (uint8_t)text->text[index] ) ) {
+        while ( index < text->len && !QB_WORD( text->text[index] ) ) {
             index++;
         }
     }
@@ -737,7 +727,7 @@ static void word_left( VIEW *view, unsigned int *line, unsigned int *col )
     if ( index > text->len ) {
         index = text->len;
     }
-    while ( index > 0 && !is_word_ch( (uint8_t)text->text[index - 1] ) ) {
+    while ( index > 0 && !QB_WORD( text->text[index - 1] ) ) {
         index--;
     }
     if ( index == 0 ) {
@@ -748,11 +738,11 @@ static void word_left( VIEW *view, unsigned int *line, unsigned int *col )
         (*line)--;
         text = doc_line( view->doc, *line );
         index = text->len;
-        while ( index > 0 && !is_word_ch( (uint8_t)text->text[index - 1] ) ) {
+        while ( index > 0 && !QB_WORD( text->text[index - 1] ) ) {
             index--;
         }
     }
-    while ( index > 0 && is_word_ch( (uint8_t)text->text[index - 1] ) ) {
+    while ( index > 0 && QB_WORD( text->text[index - 1] ) ) {
         index--;
     }
     *col = doc_col_of( view->doc, text, index );
@@ -1421,12 +1411,12 @@ void view_select_word( VIEW *view )
     LINE *text = cur_line( view );
     unsigned int index = doc_index_of( view->doc, text, view->col ), start, end;
 
-    if ( index >= text->len || !is_word_ch( (uint8_t)text->text[index] ) ) {
+    if ( index >= text->len || !QB_WORD( text->text[index] ) ) {
         return;
     }
-    for ( start = index; start > 0 && is_word_ch( (uint8_t)text->text[start - 1] ); start-- ) {
+    for ( start = index; start > 0 && QB_WORD( text->text[start - 1] ); start-- ) {
     }
-    for ( end = index; end < text->len && is_word_ch( (uint8_t)text->text[end] ); end++ ) {
+    for ( end = index; end < text->len && QB_WORD( text->text[end] ); end++ ) {
     }
     view->sel = 1;
     view->sel_line = view->line;

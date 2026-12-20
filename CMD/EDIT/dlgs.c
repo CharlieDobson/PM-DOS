@@ -443,15 +443,15 @@ int dlg_saveas( DOC *doc, char *path )
 static char find_text[128], change_text[128];
 static int  match_case, whole_word, have_find;
 
+/* With Match Case off two bytes are the same letter when they have the
+   same capital, by the system's table as in DOS 7's EDIT (SYS_D32.C's
+   sys_upper_table, read at the first search) */
+static uint8_t upper[256];
+static int     have_upper;
+
 int find_can_repeat( void )
 {
     return have_find && find_text[0];
-}
-
-static int word_ch( int ch )
-{
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
-           || ch == '_';
 }
 
 static int match_at( LINE *line, unsigned int at, unsigned int len )
@@ -466,18 +466,18 @@ static int match_at( LINE *line, unsigned int at, unsigned int len )
         lhs = (uint8_t)line->text[at + pos];
         rhs = (uint8_t)find_text[pos];
         if ( !match_case ) {
-            lhs = ch_upper( lhs );
-            rhs = ch_upper( rhs );
+            lhs = upper[lhs];
+            rhs = upper[rhs];
         }
         if ( lhs != rhs ) {
             return 0;
         }
     }
     if ( whole_word ) {
-        if ( at > 0 && word_ch( (uint8_t)line->text[at - 1] ) ) {
+        if ( at > 0 && edit_word_ch( (uint8_t)line->text[at - 1] ) ) {
             return 0;
         }
-        if ( at + len < line->len && word_ch( (uint8_t)line->text[at + len] ) ) {
+        if ( at + len < line->len && edit_word_ch( (uint8_t)line->text[at + len] ) ) {
             return 0;
         }
     }
@@ -485,21 +485,25 @@ static int match_at( LINE *line, unsigned int at, unsigned int len )
 }
 
 /* The next match at or after "from", before "limit"; 1 = found.  The
-   first character is compared in the loop, against the two ways it can
-   be written, before match_at is called: a call and two more inside it
-   for every position was the cost of a search that found nothing. */
+   first character is compared in the loop, as its capital when case
+   does not matter, before match_at is called: a call for every position
+   was the cost of a search that found nothing.  Several bytes can share
+   a capital, so the capital is what is compared. */
 static int search_range( DOC *doc, POS from, POS limit, POS *found )
 {
     unsigned int len = str_len( find_text ), line, at, end;
-    int one = (uint8_t)find_text[0], two = one, ch;
+    int first = (uint8_t)find_text[0], ch;
     LINE *text;
 
     if ( len == 0 ) {
         return 0;
     }
+    if ( !have_upper ) {
+        sys_upper_table( upper );
+        have_upper = 1;
+    }
     if ( !match_case ) {
-        one = ch_upper( one );
-        two = ch_lower( one );
+        first = upper[first];
     }
     for ( line = from.line; line < doc->count && line <= limit.line; line++ ) {
         text = doc_line( doc, line );
@@ -510,7 +514,10 @@ static int search_range( DOC *doc, POS from, POS limit, POS *found )
                 break;
             }
             ch = (uint8_t)text->text[at];
-            if ( ch != one && ch != two ) {
+            if ( !match_case ) {
+                ch = upper[ch];
+            }
+            if ( ch != first ) {
                 continue;
             }
             if ( match_at( text, at, len ) ) {
@@ -589,14 +596,14 @@ static void word_at_cursor( char *out, unsigned int max )
         return;
     }
     start = doc_index_of( view->doc, line, view->col );
-    if ( start >= line->len || !word_ch( (uint8_t)line->text[start] ) ) {
+    if ( start >= line->len || !edit_word_ch( (uint8_t)line->text[start] ) ) {
         return;
     }
-    while ( start > 0 && word_ch( (uint8_t)line->text[start - 1] ) ) {
+    while ( start > 0 && edit_word_ch( (uint8_t)line->text[start - 1] ) ) {
         start--;
     }
     end = start;
-    while ( end < line->len && word_ch( (uint8_t)line->text[end] ) ) {
+    while ( end < line->len && edit_word_ch( (uint8_t)line->text[end] ) ) {
         end++;
     }
     if ( end - start < max ) {
