@@ -7470,9 +7470,12 @@ time_out:
 ;            low byte ("TIME 12:300" set 12:44); both are taken whole
 ;            now, and 2Dh says whether they make a time.  Seconds follow
 ;            ':' or the country's separator, hundredths '.', ',' or the
-;            country's decimal point - one digit is tenths.  Nothing but
-;            blanks may follow, as after a date (date_set): "TIME 4:39p"
-;            set 04:39 until 2026-12-13, and is "Invalid time" now.
+;            country's decimal point - one digit is tenths.  An a or p
+;            may follow, with an m or not, as in COMMAND.COM (ptm_ap):
+;            p adds 12 to an hour below 12, a makes 12 into 0.  Nothing
+;            but blanks may follow that, as after a date (date_set):
+;            "TIME 4:39p" set 04:39 until 2026-12-13, was "Invalid time"
+;            until 2026-12-20, and is 16:39 now.
 ;---------------------------------------------------------------------
 time_set:
         call    parse_num
@@ -7521,6 +7524,29 @@ tms_hun:
         cmp     eax,9
         jbe     tms_bad
 tms_go:
+        call    skip_blanks             ; an a or p
+        mov     al,[esi]
+        call    upcase
+        cmp     al,'A'
+        je      tms_am
+        cmp     al,'P'
+        jne     tms_end
+        cmp     ecx,12
+        jae     tms_m
+        add     ecx,12                  ; p: 1 to 11 are 13 to 23
+        jmp     short tms_m
+tms_am:
+        cmp     ecx,12
+        jne     tms_m
+        xor     ecx,ecx                 ; a: 12 is 0
+tms_m:
+        inc     esi
+        mov     al,[esi]
+        call    upcase
+        cmp     al,'M'
+        jne     tms_end
+        inc     esi
+tms_end:
         call    skip_blanks             ; and the end of the line
         cmp     byte ptr [esi],0
         jne     tms_bad

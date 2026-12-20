@@ -703,8 +703,8 @@ Press ENTER to keep it.
 
 hh:mm[:ss[.hh]]
     The time to set: hours and minutes, and seconds and hundredths if
-    wanted, on the 24-hour clock.  In COMMAND.COM, 12-hour times take a
-    or p after them.
+    wanted, on the 24-hour clock.  For a 12-hour time, add a or p, as
+    in 2:20p.
 
 {b}Switches{p}
 

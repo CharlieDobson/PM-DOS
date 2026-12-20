@@ -44104,3 +44104,21 @@ previous entry's Windows runs again.  RUNTESTS -All -Update: 137 x 7
 and 3 x 2; moved: display-hi's MEM.OUT, DISPLAY.SYS's stub block 64
 -> 112 bytes; the -All after: all matched.  NLSTESTS: 9 rows matched.
 VM boot check: CHKDSK one cluster more (HELP.HLP), MEM the same.
+
+
+CMD.EXE'S TIME TAKES A AND P
+(2026-12-20; AFTER-REVIEW.TXT item 1, Charlie's call)
+  - "TIME 4:39p" was "Invalid time" in CMD.EXE.  time_set (CMD.ASM)
+now takes an a or p after the time, with an m or not and blanks
+before it, as COMMAND.COM's ptm_ap does: p adds 12 to an hour below
+12, a makes 12 into 0, and anything after is still refused.  NT's
+CMD.EXE was not measured; Charlie chose COMMAND.COM's rule.
+  - Help: TIME's parameter no longer says a or p is COMMAND.COM's
+only.
+  DELIVERED: CMD.EXE 48,490 -> 48,548; HELP.HLP.  BIN, IMAGES, the VM.
+Tested in DOSBox-X: 4:39p, 12:30a, 12:15p, 13:00p, "9:05 am",
+11:45:30.5PM, 0:30a and 7:10 give 4:39p, 12:30a, 12:15p, 1:00p,
+9:05a, 11:45p, 12:30a and 7:10a in TIME /T; 4:39px and "4:39 p m" are
+"Invalid time" and leave the clock.
+RUNTESTS -All: 137 x 7 and 3 x 2 matched.  NLSTESTS: 9 rows matched.
+VM boot check: the same as the last.
