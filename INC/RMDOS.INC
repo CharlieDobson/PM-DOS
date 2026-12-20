@@ -796,6 +796,7 @@ ERR_BADBLOCK    EQU     9
 ERR_EXEFMT      EQU     11
 ERR_BADDRIVE    EQU     15
 ERR_EXISTS      EQU     80
+LOC_CALL        EQU     0FEh            ; 59h: the call's locus (PMDOS.INC)
 ENDIF
 
 ; The real-mode memory control block, which is the shape PM-DOS's own

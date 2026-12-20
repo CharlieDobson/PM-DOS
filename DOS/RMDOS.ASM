@@ -1518,7 +1518,8 @@ ENDIF
         movzx   bx,bl
         cmp     bx,I21_MAX
         jae     i21_past
-        shl     bx,1
+        call    rd_locbegin             ; 59h's locus (RMDEV3.INC), not
+        shl     bx,1                    ; for a call past the table (BADCALL)
         call    word ptr [i21_tab + bx]
         jmp     short i21_out
 i21_past:

@@ -405,6 +405,18 @@ rsio_out:
 ;            Fail it is RCE_FAILED's 83.  Every other register is kept.
 ;---------------------------------------------------------------------
 rs_iochk:
+        ; A WRITE WITH SHARING ON IS AT LOCUS 2, and one with it off at 1:
+        ; MS-DOS 6.22 with and without VSHARE, measured (LOC5.TXT; the
+        ; kernel's share_iochk)
+        cmp     byte ptr [rs_on],0
+        je      rsck_held
+        jecxz   rsck_held
+        cmp     byte ptr [rd_iowr],0
+        je      rsck_held
+        test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
+        jnz     rsck_held
+        mov     byte ptr [rd_callloc],2
+rsck_held:
         cmp     word ptr [rs_held],0
         je      rsck_ok                 ; no lock anywhere: the usual case
         jecxz   rsck_ok
@@ -965,11 +977,16 @@ rsdd_live:
 ;=====================================================================
 ; 59h's place for this DOS's own refusals.  A refusal here is at the
 ; block device, locus 2, where the code alone says 3 for 20h (a
-; redirector's sharing) and 1 for 5 (a read-only file) - and 59h is
-; asked in the box that was refused, perhaps after another box was.
-; So the locus goes where MS-DOS keeps it, the SDA's SD_LOCUS, which
-; DOSMGR swaps with each machine; nothing else here writes it.  Every
-; call that fails otherwise clears it, as a critical error does.
+; redirector's sharing) - and 59h is asked in the box that was refused,
+; perhaps after another box was.  So the locus goes where MS-DOS keeps
+; it, the SDA's SD_LOCUS, which DOSMGR swaps with each machine.  Every
+; call that fails otherwise clears it, as a critical error does - BUT
+; FOR A CODE AT THE CALL'S LOCUS (LOC_CALL, 5): that call's, rd_callloc,
+; goes there, and after each call but 0-0Ch and 59h that call's, until
+; 59h's code is another.  MS-DOS 6.22 measured, with and without
+; Windows for Workgroups 3.11's 32-bit file access (LOC5.TXT): its own
+; locus, which each call starts at 1 (DOS4SRC dos\disp.asm), and which
+; IFSMGR writes for the calls it answers itself.
 ;=====================================================================
 
 ;--- rs_end - rd_netout's first line, at every call's end; BP = the
@@ -991,24 +1008,51 @@ rse_ours:                               ; deleted another did not
         mov     byte ptr es:[RL_SDA + SD_LOCUS],2
         jmp     short rse_out
 rse_other:
-        test    byte ptr [bp+F_FL],FL_CF
-        jnz     rse_clear
-        cmp     byte ptr [bp+F_AX],0FFh
-        jne     rse_out
         les     si,dword ptr [bp+F_OWNOFF]
         mov     al,es:[si+F_AX+1]       ; the function, as it was asked
+        test    byte ptr [bp+F_FL],FL_CF
+        jnz     rse_failed
+        cmp     byte ptr [bp+F_AX],0FFh
+        jne     rse_worked
         call    i21_isfcb
+        je      rse_failed
+rse_worked:
+        cmp     al,0Ch                  ; a call that leaves the locus
+        jbe     rse_out                 ; as it was (rd_locbegin)
+        cmp     al,59h
+        je      rse_out
+        call    rs_iscall
         jne     rse_out
-rse_clear:
-        call    rs_unmark
+        jmp     short rse_call
+rse_failed:
+        call    rs_iscall
+        mov     al,0                    ; (MOV keeps the flags)
+        jne     rse_put
+rse_call:
+        mov     al,[rd_callloc]
+rse_put:
+        mov     es,[rd_lowseg]
+        mov     es:[RL_SDA + SD_LOCUS],al
 rse_out:
         pop     es
         pop     si
         pop     ax
         ret
 
+;--- rs_iscall - ZF if 59h's code, rd_lasterr, is at the call's locus
+;--- (LOC_CALL in its row of rd_errtab).  All but the flags kept.
+rs_iscall:
+        push    ax
+        push    si
+        mov     ax,[rd_lasterr]
+        call    rd_errrow               ; (RMDEV3.INC)
+        cmp     byte ptr [si+3],LOC_CALL
+        pop     si
+        pop     ax
+        ret
+
 ;--- rs_unmark - the locus is no longer this DOS's: rcr_note's, as a
-;--- critical error is noted, and rs_end's.  All kept.
+;--- critical error is noted.  All kept.
 rs_unmark:
         push    es
         mov     es,[rd_lowseg]
@@ -1025,8 +1069,10 @@ rs_abandon:
         mov     word ptr [rd_csay],0
         jmp     fb_abandon
 
-;--- rs_loc - fn59's, AX = the code: CH = 2 if this DOS's own sharing
-;--- refused the call that left it.  All else kept.
+;--- rs_loc - fn59's, AX = the code: CH = the SDA's locus where there
+;--- is one - 2 if this DOS's own sharing refused the call that left it,
+;--- the call's for a LOC_CALL code (rs_end), IFSMGR's for a call it
+;--- answered itself.  All else kept.
 rs_loc:
         push    es
         mov     es,[rd_lowseg]

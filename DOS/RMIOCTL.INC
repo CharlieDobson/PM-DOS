@@ -54,6 +54,13 @@ fn44:
         jmp     i21_unsup
 f44_get:
         call    i21_hsft
+        ; A FILE IS AT LOCUS 2 AND A DEVICE AT 4 for 59h (fn59), as the
+        ; kernel's f44_get has them.
+        mov     byte ptr [rd_callloc],2
+        test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
+        jz      f44_gloc
+        mov     byte ptr [rd_callloc],4
+f44_gloc:
         mov     dx,[si+SFT_DEVINFO]     ; a device's word, or a file's
                                         ; drive - sft_setdev and
                                         ; sub_fromdir wrote it

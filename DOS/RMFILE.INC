@@ -1034,6 +1034,7 @@ rd_path:
         call    rd_getvol
         jc      rp_bad
         mov     [rp_vol],si
+        mov     byte ptr [rd_callloc],2 ; at the disk: 59h's locus (fn59)
 
         xor     ebx,ebx                 ; the root
         mov     bp,OFFSET rd_canbuf + 3 ; past "D:\"

@@ -191,6 +191,10 @@ fn16:
         mov     al,ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_DIR
         call    fb_first
         jc      fb16_new
+        ; THE FILE IS THERE, AND THE CALL AT ITS DISK: 59h's locus 2 for
+        ; the refusals below, as a disk's find leaves it (rd_path) and as
+        ; MS-DOS 6.22 says when IFSMGR refuses the create (LOC5.TXT)
+        mov     byte ptr [rd_callloc],2
         mov     ax,ERR_ACCESS
         mov     cl,[fb_dent + DE_ATTR]
         test    cl,ATTR_DIR OR ATTR_VOLUME OR ATTR_READONLY

@@ -3070,6 +3070,7 @@ vdm_dos:
         cmp     byte ptr ds:[irx_busy],0        ; a handler an excursion ran
         jne     irx_dos                         ; (IRQX.INC) has no program
 vdm_dos_go:
+        call    loc_begin                       ; 59h's locus (INT21.INC)
         cmp     al,4Ch
         je      vdm_term
         cmp     al,00h

@@ -330,8 +330,9 @@ rdv_one:                                ; and nothing after it but the name
         jne     rdv_one
 rdv_walk:
         call    rd_path                 ; the directories in front of it:
-        jmp     short rdv_out           ; CF if not there
+        jc      rdv_out                 ; CF if not there
 rdv_ok:
+        mov     byte ptr [rd_callloc],1 ; a device: 59h's locus 1 (fn59)
         clc
 rdv_out:
         popad                           ; (POPAD keeps the flags)
@@ -958,6 +959,7 @@ fio_loop:
 
         cmp     byte ptr [rd_iowr],0
         jne     fio_wcap
+        mov     byte ptr [rd_callloc],2 ; a disk's read: 59h's locus (fn59)
         ; Reading stops at the end of the file, and that is not an
         ; error - it is how a program knows where the end was.
         mov     eax,dword ptr [si+SFT_SIZE]
@@ -1305,6 +1307,7 @@ f3F_ours:
         jc      f3F_ioerr
         jmp     i21_okcx
 f3F_dev:
+        mov     byte ptr [rd_callloc],4 ; a device: 59h's locus (fn59)
         call    dev_read
         jc      f3F_deverr              ; only a loaded driver can fail
         jmp     i21_okcx
@@ -1328,6 +1331,12 @@ f40_ours:
         mov     di,[bp+F_DX]
         test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
         jnz     f40_dev
+        ; OPENED FOR READING ONLY: 5, with nothing written or cut, as
+        ; MS-DOS's DOS_WRITE (DOS4SRC dos\disk.asm) and the kernel's
+        ; f40_file.  Until 2026-12-20 this wrote through such a handle,
+        ; into a read-only file's data too (LOC5.TXT).
+        test    byte ptr [si+SFT_MODE],3
+        jz      f40_deny
         call    sft_touch               ; a written file is dated now
         or      ecx,ecx
         jz      f40_trunc
@@ -1355,6 +1364,7 @@ sft_touch:
 stt_out:
         ret
 f40_dev:
+        mov     byte ptr [rd_callloc],4 ; a device: 59h's locus (fn59)
         cmp     byte ptr [si+SFT_DRIVE],DEV_CON
         jne     f40_devgo
         test    byte ptr [si+SFT_DEVINFO],DIF_RAW
@@ -1388,6 +1398,7 @@ f40_devok:
         jmp     i21_okcx
 f40_deverr:
         jmp     i21_fail
+f40_deny:                               ; (opened for reading only)
 f40_ioerr:
         mov     ax,ERR_ACCESS           ; 6.22 measured (KERN4.TXT, K4 S); was 9
         jmp     i21_fail

@@ -294,7 +294,7 @@ i21_dpmiexit:
 ; it did when each door made the call itself.  EAX = the function, and
 ; a table handler is entered with the flags of the range test, as
 ; before.  The four families are above I21_MAXFN, so the range test
-; comes first and an ordinary call takes one compare.
+; comes before theirs and an ordinary call is in its handler after it.
 ;---------------------------------------------------------------------
 i21_dispatch:
         cmp     byte ptr ds:[DOS_INDOS],1       ; the outermost call: no
@@ -305,6 +305,7 @@ i21_dispatch:
         call    crit_letgo                      ; it is let go (CACHE.INC)
 i21_dnested:
         movzx   eax,byte ptr [ebp+F_EAX+1]      ; AH = function
+        call    loc_begin
         cmp     eax,I21_MAXFN
         jae     i21_dhigh
         jmp     dword ptr [i21_table+eax*4]
@@ -321,6 +322,23 @@ i21_dhigh:
 IF I21_MAXFN GT 71h
         .ERR    <i21_dispatch tests the range first: 71h must be above I21_MAXFN>
 ENDIF
+
+;---------------------------------------------------------------------
+; loc_begin - AL = the function of an INT 21h that is starting.  The
+;             locus goes back to 1 for every call but 0-0Ch and 59h, as
+;             MS-DOS's dispatcher puts it back (DOS4SRC dos\disp.asm,
+;             DSKROUT; err_classify).  i21_dispatch's, and a DOS box's
+;             for the calls it answers itself (VDM.INC, vdm_dos).  All
+;             registers kept.
+;---------------------------------------------------------------------
+loc_begin:
+        cmp     al,0Ch
+        jbe     lb_out
+        cmp     al,59h
+        je      lb_out
+        mov     byte ptr [call_loc],1
+lb_out:
+        ret
 
 ;=====================================================================
 ; INT 20h - classic terminate.  The PSP starts with this opcode so a
@@ -5252,7 +5270,12 @@ dp_where:
         pop     eax
         jnc     dp_dev
         mov     ax,ERR_NOPATH
+        clc
+        ret
 dp_dev:
+        ; A DEVICE IS AT LOCUS 1, if its directory was walked on a disk
+        ; (dev_where): MS-DOS's GetPath, DOS4SRC dos\dir2.asm (err_classify)
+        mov     byte ptr [call_loc],1
         clc
         ret
 dp_file:
@@ -6027,6 +6050,7 @@ file_read:
 f3F_more:
         or      ecx,ecx
         jz      f3F_eof
+        mov     byte ptr [call_loc],2   ; LOCAL_READ's (err_classify)
         mov     eax,[esi+SFT_SIZE]
         sub     eax,[esi+SFT_POS]
         jbe     f3F_eof                 ; at or past end of file
@@ -6062,6 +6086,7 @@ f3F_bad:
 
 ;--- a device ---------------------------------------------------------
 f3F_dev:
+        mov     byte ptr [call_loc],4   ; READDEV's (err_classify)
         call    sft_dev
         cmp     dl,DEV_CON
         je      f3F_con
@@ -6438,6 +6463,7 @@ fn40:
 ; character, and goes to the printer too while ^P is on, as 02h does -
 ; MS-DOS's WRITECON sends a write to CON through the same OUTT - and in
 ; raw mode it does neither, which is what raw mode is for.
+        mov     byte ptr [call_loc],4   ; WRTDEV's (err_classify)
         call    sft_dev
         xor     ebx,ebx                 ; EBX = 1: stop at a ^Z
         xor     edi,edi                 ; EDI = 1: the screen, cooked
@@ -7117,9 +7143,13 @@ fn44:
 f44_get:
         call    sft_getbx
         jc      f44_bad
+        ; A FILE IS AT LOCUS 2 AND A DEVICE AT 4, as MS-DOS's ioctl_read
+        ; puts them (DOS4SRC dos\ioctl.asm; err_classify).
+        mov     byte ptr [call_loc],2
         mov     dx,0                    ; plain file on drive 0
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
         jz      f44_have
+        mov     byte ptr [call_loc],4
 
         ; A character device, and WHICH one matters: bit 1 is "this is
         ; the console output", bit 2 is NUL, bit 6 is "not at end of
@@ -8324,13 +8354,33 @@ ec_have:
         mov     bl,[esi+2]              ; action
         mov     ch,[esi+3]              ; locus
         cmp     ch,0FFh                 ; the device's: the critical error's
-        jne     ec_loc                  ; (crit_raise)
+        jne     ec_call                 ; (crit_raise)
         mov     ch,byte ptr [crit_loc]
+ec_call:
+        ; 5 IS AT THE CALL'S LOCUS, as MS-DOS 6.22 says it (LOC5.TXT,
+        ; measured 2026-12-20): 2 from a call that walked a path on a
+        ; disk - an open, a create, a delete, a rename, MD, RD, an FCB's
+        ; file, EXEC - and 1 from a device's name, a handle refused a
+        ; read or a write, and 4301h's bits.  It is the locus MS-DOS
+        ; keeps as it goes: each call but 0-0Ch and 59h starts it at 1
+        ; (loc_begin), resolve_core makes it 2, a device's name 1 again
+        ; (dp_dev), a file's read 2 (file_read), a device's read or write
+        ; 4 (fn3F, fn40) and 4400h 2 or 4 (f44_get), each where DOS4SRC
+        ; sets it, and dos\ms_table.asm leaves 5's to the call.  So a 59h
+        ; asked after another call says that call's: 1 after a 30h, 2
+        ; after a 4300h, 4 after a write to NUL, as 6.22 does.  A FILE'S
+        ; WRITE, which DOS4SRC's LOCAL_WRITE makes 2, 6.22 leaves 1
+        ; without SHARE and makes 2 with it (share_iochk).  It said 1
+        ; until then.
+        cmp     ch,LOC_CALL
+        jne     ec_loc
+        mov     ch,byte ptr [call_loc]
 ec_loc:
         ; AN ERROR ON A SHARE IS AT LOCUS 2, "block device", whatever its
         ; code: what MS-DOS 6.22 says under Windows for Workgroups 3.11's
-        ; redirector for 1, 2, 3, 5, 18, 54 and 80 (measured, KERN3.TXT),
-        ; where the same codes on a disk say 1.  i21_failn and i21_failx
+        ; redirector for 1, 2, 3, 5, 18, 54 and 80 (measured, KERN3.TXT,
+        ; whose write in front of 59h may have moved these too: LOC5.TXT
+        ; measured no share).  i21_failn and i21_failx
         ; set the flag, i21_fail and fcb_fail clear it; both callers ask
         ; about last_err.  BUT A SHARING VIOLATION ON A SHARE IS AT 3, the
         ; network's, refused or asked about: that redirector, measured
@@ -8375,19 +8425,25 @@ ec_out:
 ;
 ; THE ROWS MARKED "m" ARE MS-DOS 6.22'S ANSWERS, MEASURED (2026-12-08,
 ; KERN3\src\K3P.C, each code made to happen and 59h asked): its classes
-; and actions are DOS4SRC dos\ms_table.asm's, and its locus is 1 for
-; every one of them - the table's "disk" and "memory" are not what 59h
-; says.  Until then 2, 3, 15 and 80 said locus 2, 8 and 9 locus 5, 5 and
-; 80 action 4, 1 and 9 action 5, 17 class 7, and 12 and 18 were not in
-; the table at all (13/5/1).  54 is what Microsoft's redirector leaves
-; for a server that is gone (Windows for Workgroups 3.11, NET3.TXT).
-; The rows not marked were not measured and are as they were.
+; and actions are DOS4SRC dos\ms_table.asm's.  Until then 5 and 80 said
+; action 4, 1 and 9 action 5, 17 class 7, and 12 and 18 were not in the
+; table at all (13/5/1).  54 is what Microsoft's redirector leaves for a
+; server that is gone (Windows for Workgroups 3.11, NET3.TXT).  The rows
+; not marked were not measured and are as they were.
+;
+; THE LOCI ARE NOT ALL 6.22'S.  KERN3 read 1 for every code and they
+; were all made 1 (2, 3, 15 and 80 had said 2, 8 and 9 said 5), but its
+; program wrote a line between the call and 59h, and on 6.22 with no
+; SHARE that write leaves the locus 1.  Asked with nothing between them
+; (LOC5.TXT, 2026-12-20), 6.22 says the table's: 2 for 2, 3, 15, 16, 18
+; and 80, 1 for 4, 6 and 12, 5 for 8 and 9, and the call's for 5
+; (LOC_CALL, err_classify).  Only 5's row has been moved.
 err_xlat:
         db  ERR_FUNC,      07h, 04h, 01h   ; m
         db  ERR_NOFILE,    08h, 03h, 01h   ; m
         db  ERR_NOPATH,    08h, 03h, 01h   ; m
         db  ERR_NOHANDLES, 01h, 04h, 01h   ; m
-        db  ERR_ACCESS,    03h, 03h, 01h   ; m
+        db  ERR_ACCESS,    03h, 03h, LOC_CALL ; m
         db  ERR_BADHANDLE, 07h, 04h, 01h   ; m
         db  ERR_BADMCB,    04h, 05h, 05h
         db  ERR_NOMEM,     01h, 04h, 01h   ; m
@@ -15749,7 +15805,8 @@ p29_adv     dd  0
 last_err    dw  0                       ; what 59h reports; set by i21_fail
 err_onnet   db  0                       ; 1: last_err came from a share
                                         ; (2: an FCB call's there, locus 3)
-            db  0                       ; (59h's locus, err_classify)
+call_loc    db  1                       ; the locus the call is at, for a
+                                        ; LOC_CALL code (err_classify)
 con_pending db  0                      ; second byte of an extended key,
                                         ; waiting for the next raw-mode read
 create_new  db  0                       ; 3Ch may truncate; 5Bh and 5Ah may not

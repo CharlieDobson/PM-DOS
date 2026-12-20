@@ -408,24 +408,17 @@ f43_dev:
 fn59:
         mov     ax,[rd_lasterr]
         mov     [bp+F_AX],ax
-        mov     si,OFFSET rd_errtab
-f59_scan:
-        movzx   cx,byte ptr [si]
-        or      cx,cx
-        jz      f59_unknown
-        cmp     cx,ax
-        je      f59_have
-        add     si,4
-        jmp     short f59_scan
-f59_unknown:
-        mov     si,OFFSET rd_errunk
-f59_have:
+        call    rd_errrow
         mov     bh,[si+1]
         mov     bl,[si+2]
         mov     ch,[si+3]
         cmp     ch,0FFh                 ; the device's: the critical error's
-        jne     f59_f24                 ; (rcr_note)
+        jne     f59_call                ; (rcr_note)
         mov     ch,[rd_c24loc]
+f59_call:
+        cmp     ch,LOC_CALL             ; the call's: rs_end keeps it in the
+        jne     f59_f24                 ; SDA, which rs_loc reads, and 1
+        mov     ch,1                    ; where nothing has put one there
 f59_f24:
         call    rs_loc                  ; this DOS's sharing refused: 2
         ; 83's class and locus are the failed critical error's: the
@@ -440,16 +433,53 @@ f59_out:
         mov     byte ptr [bp+F_CX+1],ch
         jmp     i21_ok
 
+;--- rd_errrow - AX = an error code -> SI = its row of rd_errtab, or
+;--- rd_errunk's for a code not there.  fn59's and rs_end's.  All else
+;--- kept.
+rd_errrow:
+        push    cx
+        mov     si,OFFSET rd_errtab
+rer_scan:
+        movzx   cx,byte ptr [si]
+        jcxz    rer_none
+        cmp     cx,ax
+        je      rer_out
+        add     si,4
+        jmp     short rer_scan
+rer_none:
+        mov     si,OFFSET rd_errunk
+rer_out:
+        pop     cx
+        ret
+
+;--- rd_locbegin - BL = the function of a call that is starting: the
+;--- locus goes back to 1 for every one but 0-0Ch and 59h, as the
+;--- kernel's loc_begin (INT21.INC) and MS-DOS's dispatcher put it
+;--- (DOS4SRC dos\disp.asm, DSKROUT).  rd_path makes it 2, rd_devdir 1
+;--- again, a file's read 2 and its write 2 with sharing on (rs_iochk),
+;--- a device's read or write 4, 4400h 2 or 4 and a redirector what it
+;--- leaves (net_call), as the kernel's (err_classify); rs_end keeps it
+;--- for 59h.  All kept.
+rd_locbegin:
+        cmp     bl,0Ch
+        jbe     rlb_out
+        cmp     bl,59h
+        je      rlb_out
+        mov     byte ptr [rd_callloc],1
+rlb_out:
+        ret
+
 ;--- code, class, action, locus: the kernel's err_xlat, row for row,
 ;--- whose "m" rows are MS-DOS 6.22's measured answers (INT21.INC says
-;--- which).  A locus of FFh is the device's (rcr_note).  12, 16, 17 and
-;--- 19-36 came on 2026-12-09, with the room.  A zero code ends it.
+;--- which).  A locus of FFh is the device's (rcr_note), and LOC_CALL
+;--- the call's (rd_callloc, rs_end).  12, 16, 17 and 19-36 came on
+;--- 2026-12-09, with the room.  A zero code ends it.
 rd_errtab:
         db  ERR_FUNC,      07h, 04h, 01h
         db  ERR_NOFILE,    08h, 03h, 01h
         db  ERR_NOPATH,    08h, 03h, 01h
         db  ERR_NOHANDLES, 01h, 04h, 01h
-        db  ERR_ACCESS,    03h, 03h, 01h
+        db  ERR_ACCESS,    03h, 03h, LOC_CALL
         db  ERR_BADHANDLE, 07h, 04h, 01h
         db  ERR_BADMCB,    04h, 05h, 05h
         db  ERR_NOMEM,     01h, 04h, 01h
@@ -486,3 +516,9 @@ rd_errtab:
 rd_errunk:
         db  0, 0Dh, 07h, 01h
 rd_c24loc   db  2                       ; the critical error's locus (rcr_note)
+rd_callloc  db  1                       ; the locus the call is at, for a
+                                        ; LOC_CALL code: each box's, with
+                                        ; rd_c24loc (RMCON2.INC, rd_inst)
+IF (OFFSET rd_callloc - OFFSET rd_c24loc) NE 1
+        .ERR    <RMDEV3.INC: rd_c24loc and rd_callloc are no longer two bytes in a row>
+ENDIF

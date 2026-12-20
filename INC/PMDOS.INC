@@ -4048,6 +4048,14 @@ ERR_GENERAL     EQU     1Fh                     ; general failure - what DOS
                                                 ; BIOS status, and a BIOS
                                                 ; status is not a DOS error
 
+; 59h's locus in an error table (err_xlat, INT21.INC; rd_errtab in
+; RMDEV3.INC) for a code that is at the call's locus and not its own:
+; 1, 2 once the call has walked a path on a disk, and so on, as
+; err_classify (INT21.INC) says.
+; DOS4SRC dos\ms_table.asm writes such a row 0FFh, which in these
+; tables is a critical error's device.
+LOC_CALL        EQU     0FEh
+
 ;---------------------------------------------------------------------
 ; INT 24h - the critical-error interface, shared by the kernel that
 ; raises one and the handler that answers it.

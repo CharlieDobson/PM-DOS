@@ -270,10 +270,35 @@ net_call:
         mov     word ptr ds:[RL_SDA + SD_PSP],ax
         mov     word ptr ds:[RL_SDA + SD_PROCID],ax
         pop     ax
+        push    word ptr ds:[RL_SDA + SD_LOCUS] ; its first byte, for after
+        push    ax
+        mov     al,byte ptr cs:[rd_callloc]
+        mov     byte ptr ds:[RL_SDA + SD_LOCUS],al
+        pop     ax
         push    word ptr cs:[net_parm]
         int     2Fh
         pop     ds                      ; the word, thrown away - POP leaves
-        pop     ds                      ; the carry where the INT put it
+                                        ; the carry where the INT put it
+        ; THE CALL'S LOCUS IS IN THE SDA WHILE THE REDIRECTOR HAS IT, as
+        ; MS-DOS keeps its own there, and what the redirector leaves is
+        ; the call's (rd_callloc): IFSMGR's 2 for an EXEC of a directory,
+        ; 5 at locus 2 as on MS-DOS 6.22 with 32-bit file access
+        ; (LOC5.TXT).  The SDA's own comes back for rs_loc (RMSHARE.INC).
+        ; Every register and flag kept.
+        push    bp
+        mov     bp,sp
+        pushf
+        push    ax
+        mov     ds,word ptr cs:[rd_lowseg]
+        mov     al,byte ptr ds:[RL_SDA + SD_LOCUS]
+        mov     byte ptr cs:[rd_callloc],al
+        mov     al,byte ptr ss:[bp+2]   ; the SDA's own
+        mov     byte ptr ds:[RL_SDA + SD_LOCUS],al
+        pop     ax
+        popf
+        pop     bp
+        pop     ds                      ; the SDA's word, done with
+        pop     ds                      ; the caller's
         jnc     ncl_out
         ; A REFUSAL: the call it is part of answers in its own words, and
         ; 59h keeps this code (rd_netout, at i21_out)

@@ -43,6 +43,9 @@ rc_nodrive:
 rc_seldrv:
         call    vol_select
         jc      rc_baddrive
+        ; THE CALL IS AT THE DISK NOW, locus 2, where MS-DOS's GetPath
+        ; puts it before the walk (DOS4SRC dos\dir2.asm; err_classify)
+        mov     byte ptr [call_loc],2
 
         ; forget any long components from the previous resolution -
         ; and DISARM any long match a caller armed but never ran, or

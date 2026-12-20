@@ -673,6 +673,12 @@ share_iochk:
         cmp     byte ptr [share_on],0
         je      sio_ok
         jecxz   sio_ok
+        ; A WRITE WITH SHARE IS AT LOCUS 2, and one without it at 1:
+        ; MS-DOS 6.22, measured (LOC5.TXT; err_classify, INT21.INC)
+        test    al,CE_WRITE
+        jz      sio_held
+        mov     byte ptr [call_loc],2
+sio_held:
         cmp     dword ptr [share_held],0
         je      sio_ok                  ; no lock anywhere: the usual case
         mov     [sio_what],al

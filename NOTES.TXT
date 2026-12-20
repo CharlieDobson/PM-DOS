@@ -44321,3 +44321,35 @@ a box: every .COM the same answer, SP and stack word as 6.22, the
 Windows 3.1 in both modes.  RUNTESTS -All: SFTSCAN's baseline moved
 (the console name in RMDOS is 104 bytes further on), nothing else.
 NLSTESTS: 9 rows matched.
+
+
+59h SAYS WHERE A CALL REFUSED WITH 5 GOT TO, AS MS-DOS 6.22 DOES
+(2026-12-20; AFTER-REVIEW.TXT item 2, C:\Temp\pmk\loc5\LOC5.TXT)
+  - 59h's locus for error 5 was 1 everywhere.  MS-DOS keeps the locus
+as the call goes and leaves it for 5: 2 once a path is walked on a
+disk, 1 for a device's name, a handle refused, or 4301h's bits.  Both
+kernels now keep it the same way (call_loc, rd_callloc), and 5's row
+in the error tables says "the call's" (LOC_CALL).  Each call but
+00h-0Ch and 59h starts it at 1; a read of a file makes it 2, a device
+4, and a write 2 with sharing on (6.22 with SHARE or VSHARE) and 1
+without.  So 59h after a later call says that call's, as on 6.22.
+  - In a WfW box the locus is each box's: rs_end keeps it in the
+swappable area, and what IFSMGR leaves at the redirector interface is
+taken (an EXEC of a directory: 5 at 2).
+  - KERN3's "locus 1 for every code" came from a write between the call
+and 59h.  6.22 says 2 for 2, 3, 15, 16, 18 and 80 and 5 for 8 and 9;
+only 5's row moves here (the others: loc8.diff).
+  - Fixed: RMDOS's 40h wrote through a handle opened for reading only,
+into a read-only file too.  It now refuses with 5, as MS-DOS and the
+native kernel do.
+  DELIVERED: BIN and IMAGES (the VM with the item 8 and 9 locus entry),
+on top of round 7 (made and measured on 766141f, then rebased onto
+8c5e283); PMDOS.SYS 216,372, the same size; RMDOS.SYS 56,566 -> 56,692.
+Tested in QEMU with LOC5.EXE against 6.22 at the prompt (SHARE off and
+on) and in WfW 3.11 boxes (32-bit file access off, with and without
+VSHARE and IFSHLP, and on): every error-5 cell the same as 6.22's but a
+3Fh through a write-only handle, which both kernels let read; no other
+cell moved.  RUNTESTS -All -Update: 137 x 7 and 3 x 2; moved: the seven
+SFTSCAN.OUT, where "CON" in the kernel's and RMDOS's code now sits a few
+bytes higher (the table it finds is the same); the -All after: all
+matched.  NLSTESTS: 9 rows matched.
