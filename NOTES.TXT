@@ -44732,3 +44732,43 @@ QBASIC.EXE and QBRUN.EXE the only programs changed; RUNTESTS -All
 -Update moved only RMTEST's free space and CACHETST's count of writes
 owed, by one (the disk is fuller); the -All after it and NLSTESTS all
 matched; the VM's boot check the same but for that free space.
+
+
+QBASIC: A STRING VARIABLE'S DESCRIPTOR TAKES A POKE (2026-12-20;
+AFTER-REVIEW.TXT item 13, the recommended fix)
+  - Measured on QBasic 1.1 (6.22 in QEMU), 16 small programs: VARPTR of
+a string variable, a string array's element, a SUB's local or its
+parameter is a descriptor, the length word and then the offset SADD
+gives.  A POKE to the length cuts the string, the old length brings the
+rest back, a longer one shows the bytes behind.  BSAVE saves the
+descriptor, BLOAD of one sets the length.
+  - Ours did that for PEEK alone, for 32 variables VARPTR had been asked
+about, and not for arrays, locals and parameters.  Now MACH.C finds the
+slot by the compiler's lists (area_get, touches), so PEEK, POKE, BSAVE
+and BLOAD agree for every string variable (desc_peek, desc_poke;
+QSTR.C qs_set_len).
+  - The offset stays as it is, and the help says so.  In QBasic two
+descriptors exchanged that way end it with "String space corrupt" at
+the next assignment.  A length QBasic's own string space does not
+survive (four of the 16 hung it) is only a length here.
+  - Wrong before, found on the way and fixed:
+    a POKE at SADD(a$) after b$ = a$ changed b$ too;
+    BLOAD over saved variables with an array or a parameter among them
+      wrote the array's pointer: saved in one run and loaded in the
+      next, QBASIC crashed;
+    SADD of a string that had grown where it was reached only its old
+      length (36 of 60 PEEKs wrong in the test);
+    SADD's address was lost at MID$ =, LSET or a GET into a FIELD's
+      variable, and a POKE there did not reach the record;
+    the table of addresses, when full, could drop the module's data.
+  DELIVERED: BIN, IMAGES and the VM, the help disk PMDOS2.IMG too.
+QBASIC.EXE 253,826 (253,322), QBRUN.EXE 127,492 (127,164).  Tested:
+the measured programs against 6.22's output; the 535 programs of the
+corpus, run and packed, old against new: only POKEDESC changed; live
+heap blocks the same after 50 and 100 rounds of five loops, and the
+same as before the change; on PM-DOS itself 21 programs gave what the
+host runner gave, but for the bytes behind a lengthened string.  The
+tests on S: are in the entry before this one.
+  - Left for Charlie (AFTER-REVIEW.TXT items 24 and 25): QBasic keeps
+locals, STATICs and string arrays in the default segment, ours does not;
+and QBasic refuses a SUB and an array of the same name.

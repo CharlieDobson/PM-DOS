@@ -4,9 +4,11 @@
  * A STRING IS COUNTED AND SHARED.  Copying one - into a variable, onto
  * the stack, into an array - takes a reference, not the bytes; a string
  * is only copied when one of its holders changes it in place (MID$ =,
- * LSET, a FIELD), and only if someone else holds it too (qs_unique).
- * NULL is the empty string, so most strings a program makes and drops
- * cost nothing at all.
+ * LSET, a FIELD), and only if someone else holds it too (mem_own,
+ * MACH.C).  NULL is the empty string, so most strings a program makes
+ * and drops cost nothing at all.  (A variable whose length was POKEd to
+ * 0 keeps its string, to have the text back: what it gives out is NULL,
+ * qs_retain.)
  *
  * The routines follow QBasic on the edges: a length below 0 or above
  * 32,767 is "Illegal function call", a string longer than 32,767 bytes
@@ -141,23 +143,45 @@ void qs_release( STR *s )
 
 STR *qs_retain( STR *s )
 {
-    if ( s != NULL ) {
-        s->ref++;
+    if ( s == NULL || s->len == 0 ) {
+        return NULL;
     }
+    s->ref++;
     return s;
 }
 
-/* a string this holder may change: the same one if nobody else has it */
-STR *qs_unique( STR *s )
+/* The string in a variable made the variable's own - the same one if
+   nobody else has it - and "len" bytes long (to STR_MAX).  What a
+   shorter length cuts off stays behind the text, so the old length
+   brings it back; a longer one shows what the block has there, and then
+   zeros.  0 = no memory, and nothing changed. */
+int qs_set_len( STR **slot, unsigned int len )
 {
-    STR *copy;
+    STR *old = *slot, *s;
+    unsigned int room = old ? mem_size( old ) - (sizeof( STR ) - 4) : 0, size = len > room ? len : room;
 
-    if ( s == NULL || s->ref == 1 ) {
-        return s;
+    if ( size == 0 ) {
+        return 1;                               /* "" that stays "" */
     }
-    copy = qs_make( s->text, s->len );
-    qs_release( s );
-    return copy;
+    if ( old != NULL && old->ref == 1 && len <= room ) {
+        live_bytes += len - old->len;
+        old->len = len;
+        return 1;
+    }
+    s = (STR *)try_alloc( sizeof( STR ) - 4 + size );
+    if ( s == NULL ) {
+        return 0;
+    }
+    s->ref = 1;
+    s->len = len;
+    live_bytes += len;
+    if ( room > 0 ) {
+        mem_cpy( s->text, old->text, room );
+    }
+    mem_set( s->text + room, 0, size - room );
+    *slot = s;
+    qs_release( old );
+    return 1;
 }
 
 STR *qs_cat( STR *lhs, STR *rhs )
@@ -796,11 +820,9 @@ void rtf_MIDSETV( void )
     int32_t count = POP_L();
     int32_t start = POP_L();
     STR **var = (STR **)POP_A();
-    STR *s;
 
-    s = qs_unique( *var );
-    *var = s;
-    mid_into( s ? s->text : NULL, QS_LEN( s ), start, count, src );
+    mem_own( var );
+    mid_into( *var ? (*var)->text : NULL, QS_LEN( *var ), start, count, src );
     file_field_changed( var );                  /* a FIELD's variable: its buffer too */
 }
 
@@ -829,20 +851,17 @@ static void set_justified( char *field, unsigned int width, STR *src, int right 
     qs_release( src );
 }
 
-void file_field_changed( STR **var );
-
 static void set_var( int right )
 {
     STR *src = POP_STR();
     STR **var = (STR **)POP_A();
-    STR *s = qs_unique( *var );
 
-    *var = s;
-    if ( s == NULL ) {
+    mem_own( var );
+    if ( *var == NULL ) {
         qs_release( src );
         return;
     }
-    set_justified( s->text, s->len, src, right );
+    set_justified( (*var)->text, (*var)->len, src, right );
     file_field_changed( var );
 }
 

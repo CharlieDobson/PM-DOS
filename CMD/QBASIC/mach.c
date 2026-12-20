@@ -10,7 +10,10 @@
  *                       module's data (one "DGROUP", the default DEF
  *                       SEG), the frames, the statics, each array and
  *                       each string asked about; PEEK and POKE there
- *                       reach the real bytes, and no further
+ *                       reach the real bytes, and no further - but a
+ *                       string variable reads as QBasic's descriptor
+ *                       (the length, then SADD's offset), and a POKE to
+ *                       its length sets the string's
  *   B800 and A000       the output screen: text pages, SCREEN 13's
  *                       picture (a byte a pixel), SCREEN 1 and 2's CGA
  *                       layout
@@ -71,14 +74,15 @@ static struct {
 } vps[MAX_VPS];
 static int nvps;
 
-/* string variables VARPTR has been asked about: PEEK there reads a
-   descriptor as QBasic lays it out, the length then SADD's offset */
-#define MAX_DESCS   32
-static struct {
-    STR    **slot;
-    uint32_t lin;
-} descs[MAX_DESCS];
-static int ndescs;
+/* an area of the program's variables, and the lists that say where its
+   string variables' and its arrays' slots are; a call's area begins with
+   "nargs" addresses, its arguments' */
+typedef struct {
+    uint8_t            *data;
+    uint32_t            size;
+    const unsigned int *strs, *arrs;
+    unsigned int        nstrs, narrs, nargs;
+} AREA;
 
 int       gfx_width_px( void );
 uint8_t  *gfx_page( int page );
@@ -101,7 +105,55 @@ void mem_reset_segs( void )
     next_sadd = 0;
     def_seg = DGROUP;
     nvps = 0;
-    ndescs = 0;
+}
+
+/* area "index": the module's variables, each procedure's STATIC ones,
+   the calls' under way.  0 = no more. */
+static int area_get( unsigned int index, AREA *area )
+{
+    PROGRAM *prog = vm.prog;
+    PROC *proc;
+
+    area->nargs = 0;
+    if ( index == 0 ) {
+        area->data = vm.gdata;
+        area->size = vm.gcap;
+        area->strs = prog->grel_str;
+        area->nstrs = prog->ngrel_str;
+        area->arrs = prog->grel_arr;
+        area->narrs = prog->ngrel_arr;
+        return 1;
+    }
+    index--;
+    if ( index < (unsigned int)prog->nprocs ) {
+        proc = &prog->procs[index];
+        area->data = proc->static_data;
+        area->size = proc->static_data ? proc->static_size : 0;
+        area->strs = proc->srel_str;
+        area->nstrs = proc->nsrel_str;
+        area->arrs = proc->srel_arr;
+        area->narrs = proc->nsrel_arr;
+        return 1;
+    }
+    index -= (unsigned int)prog->nprocs;
+    if ( index < vm.nframes ) {
+        proc = vm.frames[index].proc;
+        area->data = vm.frames[index].mine;
+        area->size = vm.frames[index].mine_size;
+        area->strs = proc->rel_str;
+        area->nstrs = proc->nrel_str;
+        area->arrs = proc->rel_arr;
+        area->narrs = proc->nrel_arr;
+        area->nargs = (unsigned int)proc->nparams;
+        return 1;
+    }
+    return 0;
+}
+
+/* DGROUP's own region: the module's data */
+static int is_module( const REGION *r )
+{
+    return r->slot == NULL && r->lin == (uint32_t)DGROUP * 16;
 }
 
 static void region_drop( int i )
@@ -143,15 +195,22 @@ static REGION *region_for( uint8_t *base, uint32_t size, uint32_t lin, STR **slo
        what they mean now (DGROUP, the module's data, stays) */
     for ( i = 0; i < nregions; ) {
         REGION *old = &regions[i];
-        if ( old->lin < lin + size && lin < old->lin + old->size
-          && !(old->lin == (uint32_t)DGROUP * 16 && old->slot == NULL) ) {
+        if ( old->lin < lin + size && lin < old->lin + old->size && !is_module( old ) ) {
             region_drop( i );
         } else {
             i++;
         }
     }
     if ( nregions == MAX_REGIONS ) {
-        region_drop( 0 );                       /* the oldest goes */
+        /* the oldest of SADD's strings goes - a string array's
+           descriptors read one after another make many - or, with none,
+           the oldest block but the module's data */
+        for ( i = 0; i < nregions && regions[i].slot == NULL; i++ ) {
+        }
+        if ( i == nregions ) {
+            i = is_module( &regions[0] ) ? 1 : 0;
+        }
+        region_drop( i );
     }
     region_strs[nregions] = (uint8_t)strs;
     r = &regions[nregions++];
@@ -188,20 +247,13 @@ void mem_forget( const uint8_t *lo, const uint8_t *hi )
 {
     int i;
 
-    if ( nregions == 0 && ndescs == 0 && nvps == 0 ) {
+    if ( nregions == 0 && nvps == 0 ) {
         return;                                 /* every procedure return comes here */
     }
     for ( i = 0; i < nregions; ) {
         if ( (regions[i].base >= lo && regions[i].base < hi)
           || ((const uint8_t *)regions[i].slot >= lo && (const uint8_t *)regions[i].slot < hi) ) {
             region_drop( i );
-        } else {
-            i++;
-        }
-    }
-    for ( i = 0; i < ndescs; ) {
-        if ( (const uint8_t *)descs[i].slot >= lo && (const uint8_t *)descs[i].slot < hi ) {
-            descs[i] = descs[--ndescs];
         } else {
             i++;
         }
@@ -263,44 +315,23 @@ static void address_of( uint8_t *addr, uint16_t *seg, uint32_t *off )
 
 /* VARPTR, VARSEG and SADD take the variable's address; an array's
    element is registered with its whole array */
-static int register_in( uint8_t *addr, uint8_t *data, const unsigned int *list, unsigned int count )
-{
-    unsigned int i;
-    ARR *arr;
-
-    for ( i = 0; i < count; i++ ) {
-        arr = *(ARR **)(data + list[i]);
-        if ( arr && addr >= arr->data && addr < arr->data + arr->count * arr->esize ) {
-            region_for( arr->data, arr->count * arr->esize, 0, NULL,
-                        TKIND( arr->type ) == TY_STR ? STRS_ALL : 0 );
-            return 1;
-        }
-    }
-    return 0;
-}
-
 static void register_array_of( uint8_t *addr )
 {
-    PROGRAM *prog = vm.prog;
-    unsigned int k;
-    int i;
+    AREA area;
+    ARR *arr;
+    unsigned int index, i;
 
-    /* the module's arrays, the procedures' STATIC ones, and the arrays of
-       the calls under way */
-    if ( register_in( addr, vm.gdata, prog->grel_arr, prog->ngrel_arr ) ) {
-        return;
-    }
-    for ( i = 0; i < prog->nprocs; i++ ) {
-        PROC *proc = &prog->procs[i];
-        if ( proc->static_data && register_in( addr, proc->static_data, proc->srel_arr, proc->nsrel_arr ) ) {
-            return;
+    for ( index = 0; area_get( index, &area ); index++ ) {
+        if ( area.size == 0 ) {
+            continue;
         }
-    }
-    for ( k = 0; k < vm.nframes; k++ ) {
-        PROC *proc = vm.frames[k].proc;
-        if ( register_in( addr, vm.frames[k].mine, proc->rel_arr, proc->nrel_arr )
-          || register_in( addr, vm.frames[k].mine, proc->imp_arr, proc->nimp_arr ) ) {
-            return;
+        for ( i = 0; i < area.narrs; i++ ) {
+            arr = *(ARR **)(area.data + area.arrs[i]);
+            if ( arr && addr >= arr->data && addr < arr->data + arr->count * arr->esize ) {
+                region_for( arr->data, arr->count * arr->esize, 0, NULL,
+                            TKIND( arr->type ) == TY_STR ? STRS_ALL : 0 );
+                return;
+            }
         }
     }
 }
@@ -327,8 +358,36 @@ void rtf_VARSEG( void )
     PUSH_L( (int32_t)(int16_t)seg );
 }
 
-/* SADD: the string's own bytes, made its own first so a POKE into them
-   changes this string and no other */
+/* A string variable's length set, its string made its own (qs_set_len).
+   SADD's address for the variable stays when the text has to move.
+   0 = no memory, and nothing changed. */
+static int text_set_len( STR **slot, unsigned int len )
+{
+    STR *was = *slot;
+    int i;
+
+    if ( !qs_set_len( slot, len ) ) {
+        return 0;
+    }
+    if ( was != NULL && *slot != was ) {
+        for ( i = 0; i < nregions; i++ ) {
+            if ( regions[i].slot == slot && regions[i].base == (uint8_t *)was->text ) {
+                regions[i].base = (uint8_t *)(*slot)->text;
+            }
+        }
+    }
+    return 1;
+}
+
+/* a string variable about to be changed in place (MID$ =, LSET, GET):
+   the string made its own, so that no other variable changes with it */
+void mem_own( STR **slot )
+{
+    if ( !text_set_len( slot, QS_LEN( *slot ) ) ) {
+        vm_error( E_OUT_OF_STRSPACE );
+    }
+}
+
 /* where SADD's strings go in DGROUP: above the module's data and the
    room the Immediate window's variables have */
 static uint32_t sadd_low( void )
@@ -344,86 +403,67 @@ static uint32_t sadd_low( void )
     return low;
 }
 
-static uint32_t sadd_of( STR **slot )
+/* the offset of a string variable's text, the string made its own first
+   so a POKE into it changes this string and no other.  0 = no memory. */
+static int sadd_of( STR **slot, uint32_t *off )
 {
     REGION *r;
     uint32_t low = sadd_low(), len;
     int i;
 
-    *slot = qs_unique( *slot );
+    *off = 0;
     if ( *slot == NULL ) {
+        return 1;
+    }
+    if ( !text_set_len( slot, (*slot)->len ) ) {
         return 0;
     }
-    for ( i = nregions - 1; i >= 0; i-- ) {
-        if ( regions[i].slot == slot && regions[i].base == (uint8_t *)(*slot)->text ) {
-            return regions[i].lin - (uint32_t)DGROUP * 16; /* asked before, the same string */
-        }
-    }
     len = (*slot)->len;
+    if ( len == 0 ) {
+        len = 1;                                /* cut to nothing: it has its place */
+    }
     if ( len > 0x10000UL - low ) {
         len = 0x10000UL - low;                  /* only what fits is reached */
+    }
+    for ( i = nregions - 1; i >= 0; i-- ) {
+        r = &regions[i];
+        if ( r->slot == slot && r->base == (uint8_t *)(*slot)->text ) {
+            if ( len <= ((r->size + 15) & ~15UL) ) {
+                if ( len > r->size ) {
+                    r->size = len;              /* longer, and the room is its own */
+                }
+                *off = r->lin - (uint32_t)DGROUP * 16; /* asked before, the same string */
+                return 1;
+            }
+            region_drop( i );                   /* too long for where it was */
+        }
     }
     if ( next_sadd < low || next_sadd + len > 0x10000UL ) {
         next_sadd = low;
     }
     r = region_for( (uint8_t *)(*slot)->text, len, (uint32_t)DGROUP * 16 + next_sadd, slot, 0 );
     next_sadd += (len + 15) & ~15UL;
-    return r->lin - (uint32_t)DGROUP * 16;
+    *off = r->lin - (uint32_t)DGROUP * 16;
+    return 1;
 }
 
 void rtf_SADD( void )
 {
     STR **slot = (STR **)POP_A();
+    uint32_t off;
 
-    PUSH_L( (int32_t)(int16_t)(uint16_t)sadd_of( slot ) );
+    if ( !sadd_of( slot, &off ) ) {
+        vm_error( E_OUT_OF_STRSPACE );
+    }
+    PUSH_L( QS_LEN( *slot ) ? (int32_t)(int16_t)(uint16_t)off : 0 );
 }
 
-/* the module's variables and the procedures' STATIC ones stay put for
-   the run; a frame or an array can go, and its slot with it */
-static int lasting_slot( uint8_t *addr )
-{
-    PROGRAM *prog = vm.prog;
-    unsigned int i;
-
-    if ( addr >= vm.gdata && addr + sizeof( STR * ) <= vm.gdata + prog->gsize ) {
-        return 1;
-    }
-    for ( i = 0; i < (unsigned int)prog->nprocs; i++ ) {
-        PROC *proc = &prog->procs[i];
-        if ( proc->static_data && addr >= proc->static_data
-          && addr + sizeof( STR * ) <= proc->static_data + proc->static_size ) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* VARPTR of a string variable: the slot's address, kept so that PEEK
-   there finds the length and SADD */
+/* VARPTR of a string variable: as any other's, for PEEK finds the
+   descriptor by the lists (the name stays in the instruction set, so
+   programs already made into .EXE files still CHAIN to new ones) */
 void rtf_VARPTRSTR( void )
 {
-    STR **slot = (STR **)POP_A();
-    uint16_t seg;
-    uint32_t off;
-    int i;
-
-    register_array_of( (uint8_t *)slot );
-    address_of( (uint8_t *)slot, &seg, &off );
-    if ( !lasting_slot( (uint8_t *)slot ) ) {
-        PUSH_L( (int32_t)(int16_t)(uint16_t)off ); /* a frame's or an array's may go */
-        return;
-    }
-    for ( i = 0; i < ndescs && descs[i].slot != slot; i++ ) {
-    }
-    if ( i == ndescs ) {
-        if ( ndescs == MAX_DESCS ) {
-            ndescs = 0;
-        }
-        i = ndescs++;
-    }
-    descs[i].slot = slot;
-    descs[i].lin = (uint32_t)seg * 16 + off;
-    PUSH_L( (int32_t)(int16_t)(uint16_t)off );
+    rtf_VARPTR();
 }
 
 /* VARPTR$: a type byte and a handle, which DRAW and PLAY take back */
@@ -476,73 +516,104 @@ STR **mem_varptr_string( const uint8_t *bytes, QTYPE *type, void **addr )
 /* PEEK and POKE                                                       */
 /* ------------------------------------------------------------------ */
 
-/* does [lo, hi) touch one of the string slots data + list[i]? */
-static int slots_touch( const uint8_t *data, const unsigned int *list, unsigned int count,
-                        const uint8_t *lo, const uint8_t *hi )
+/* the first of the slots data + list[i] that [lo, hi) touches, or NULL */
+static uint8_t *slot_touched( const AREA *area, const unsigned int *list, unsigned int count,
+                              const uint8_t *lo, const uint8_t *hi )
 {
     unsigned int i;
 
     for ( i = 0; i < count; i++ ) {
-        if ( data + list[i] < hi && lo < data + list[i] + sizeof( STR * ) ) {
-            return 1;
+        uint8_t *slot = area->data + list[i];
+        if ( slot < hi && lo < slot + sizeof( void * ) ) {
+            return slot;
         }
     }
-    return 0;
+    return NULL;
 }
 
-/* Does [lo, hi) touch a string variable's slot in the module's data, a
-   procedure's statics or a frame under way?  The slot holds the string's
-   pointer where QBasic has a descriptor: a POKE or BLOAD there would
-   leave the variable pointing anywhere, so it is not written. */
-static int string_slot_in( const uint8_t *lo, const uint8_t *hi )
+/* What [lo, hi) of region r has in it.  A string variable's slot holds
+   the string's pointer where QBasic has a descriptor (TO_STR, *slot: the
+   first one); an array's holds the array's and a parameter's its
+   argument's address (TO_PTR).  A byte written into one of those would
+   leave the program pointing anywhere. */
+#define TO_PLAIN    0
+#define TO_STR      1
+#define TO_PTR      2
+static int touches( const REGION *r, uint8_t *lo, uint8_t *hi, STR ***slot )
 {
-    PROGRAM *prog = vm.prog;
-    unsigned int k;
-    int i;
+    AREA area;
+    unsigned int index;
+    int what = TO_PLAIN;
 
-    if ( slots_touch( vm.gdata, prog->grel_str, prog->ngrel_str, lo, hi ) ) {
-        return 1;
+    switch ( region_strs[r - regions] ) {
+    case 0:
+        return TO_PLAIN;
+    case STRS_ALL:
+        *slot = (STR **)(r->base + ((uint32_t)(lo - r->base) & ~(uint32_t)(sizeof( STR * ) - 1)));
+        return TO_STR;
     }
-    for ( i = 0; i < prog->nprocs; i++ ) {
-        PROC *proc = &prog->procs[i];
-        if ( proc->static_data && slots_touch( proc->static_data, proc->srel_str, proc->nsrel_str, lo, hi ) ) {
-            return 1;
+    for ( index = 0; area_get( index, &area ); index++ ) {
+        if ( area.size == 0 || area.data >= hi || lo >= area.data + area.size ) {
+            continue;
+        }
+        *slot = (STR **)slot_touched( &area, area.strs, area.nstrs, lo, hi );
+        if ( *slot != NULL ) {
+            return TO_STR;
+        }
+        if ( lo < area.data + area.nargs * sizeof( void * )
+          || slot_touched( &area, area.arrs, area.narrs, lo, hi ) != NULL ) {
+            what = TO_PTR;
         }
     }
-    for ( k = 0; k < vm.nframes; k++ ) {
-        PROC *proc = vm.frames[k].proc;
-        if ( slots_touch( vm.frames[k].mine, proc->rel_str, proc->nrel_str, lo, hi ) ) {
-            return 1;
-        }
-    }
-    return 0;
+    return what;
 }
 
-/* may a POKE change the byte at "at" in region r? */
-static int writable( const REGION *r, const uint8_t *at, unsigned int count )
+/* a byte of a string variable's descriptor as QBasic has it: the length,
+   then SADD's offset.  -1 = no memory to make the string its own. */
+static int desc_peek( STR **slot, unsigned int part )
 {
-    uint8_t strs = region_strs[r - regions];
+    uint32_t word = QS_LEN( *slot );
 
-    return strs == 0 || (strs == STRS_SOME && !string_slot_in( at, at + count ));
+    if ( part >= 2 && !sadd_of( slot, &word ) ) {
+        return -1;
+    }
+    return (int)(((part & 1) ? word >> 8 : word) & 0xFF);
 }
 
-/* a byte of the program's first megabyte: -1 if nothing is there */
+/* A POKE to one: the length cuts the string, puts back what was cut, or
+   makes the string longer.  A length no string has is not taken, nor is
+   an offset: two variables would share their text, which ends QBasic
+   itself with "String space corrupt".  -> 0, or the error */
+static int desc_poke( STR **slot, unsigned int part, unsigned int val )
+{
+    unsigned int was = QS_LEN( *slot ), len;
+
+    if ( part >= 2 ) {
+        return 0;
+    }
+    len = part == 0 ? (was & 0xFF00) | val : (was & 0x00FF) | (val << 8);
+    if ( len == was || len > STR_MAX ) {
+        return 0;
+    }
+    return text_set_len( slot, len ) ? 0 : E_OUT_OF_STRSPACE;
+}
+
+/* a byte of the program's first megabyte: 0 where nothing is, -1 for no
+   memory (desc_peek) */
 static int mem_read( uint32_t lin )
 {
-    int i, mode = gfx_mode();
+    int mode = gfx_mode();
     uint8_t byte;
     REGION *r;
 
-    for ( i = 0; i < ndescs; i++ ) {
-        if ( lin >= descs[i].lin && lin < descs[i].lin + 4 ) {
-            uint32_t part = lin - descs[i].lin;
-            uint32_t word = part < 2 ? QS_LEN( *descs[i].slot ) : sadd_of( descs[i].slot );
-            return (part & 1) ? (int)((word >> 8) & 0xFF) : (int)(word & 0xFF);
-        }
-    }
     r = region_at( lin );
     if ( r != NULL ) {
-        return r->base[lin - r->lin];
+        uint8_t *at = r->base + (lin - r->lin);
+        STR **slot;
+        if ( touches( r, at, at + 1, &slot ) == TO_STR ) {
+            return desc_peek( slot, (unsigned int)(at - (uint8_t *)slot) );
+        }
+        return *at;
     }
     if ( lin >= 0xB8000UL && lin < 0xC0000UL && mode == 0 ) {
         uint32_t at = lin - 0xB8000UL, page_size = (uint32_t)con_rows() * (uint32_t)con_cols() * 2;
@@ -588,17 +659,32 @@ static int mem_read( uint32_t lin )
     return 0;
 }
 
-static void mem_write( uint32_t lin, int val )
+/* "val" (0 to 255) into a byte of it.  -> 0, or the error */
+static int mem_write( uint32_t lin, int val )
 {
     int mode = gfx_mode();
     REGION *r;
 
     r = region_at( lin );
     if ( r != NULL ) {
-        if ( writable( r, r->base + (lin - r->lin), 1 ) ) {
-            r->base[lin - r->lin] = (uint8_t)val;
+        uint32_t off = lin - r->lin;
+        STR **slot = r->slot;
+        if ( slot != NULL ) {                   /* the text SADD gave */
+            if ( !text_set_len( slot, (*slot)->len ) ) {
+                return E_OUT_OF_STRSPACE;
+            }
+            (*slot)->text[off] = (char)val;
+            file_field_changed( slot );         /* a FIELD's variable: its buffer too */
+            return 0;
         }
-        return;
+        switch ( touches( r, r->base + off, r->base + off + 1, &slot ) ) {
+        case TO_STR:
+            return desc_poke( slot, (unsigned int)(r->base + off - (uint8_t *)slot), (unsigned int)val );
+        case TO_PLAIN:
+            r->base[off] = (uint8_t)val;
+            break;
+        }
+        return 0;
     }
     if ( lin >= 0xB8000UL && lin < 0xC0000UL && mode == 0 ) {
         uint32_t at = lin - 0xB8000UL, page_size = (uint32_t)con_rows() * (uint32_t)con_cols() * 2;
@@ -611,12 +697,12 @@ static void mem_write( uint32_t lin, int val )
             *cell = (in & 1) ? (uint16_t)((*cell & 0x00FF) | (val << 8)) : (uint16_t)((*cell & 0xFF00) | (uint8_t)val);
             con_page_changed( page, in / 2, 1 );
         }
-        return;
+        return 0;
     }
     if ( lin >= 0xA0000UL && lin < 0xAFA00UL && mode == 13 ) {
         uint32_t off = lin - 0xA0000UL;
         gfx_poke_px( gfx_active_page(), (int)(off % 320), (int)(off / 320), val );
-        return;
+        return 0;
     }
     if ( lin >= 0xB8000UL && lin < 0xBC000UL && (mode == 1 || mode == 2) ) {
         /* the CGA layout mem_read reads, the other way: even rows from
@@ -631,7 +717,7 @@ static void mem_write( uint32_t lin, int val )
                              (val >> ((ppb - 1 - x) * bpp)) & ((1 << bpp) - 1) );
             }
         }
-        return;
+        return 0;
     }
     if ( (lin >= 0x41AUL && lin < 0x43EUL) || (lin >= 0x480UL && lin < 0x484UL) ) {
         kb_area[lin - 0x400UL] = (uint8_t)val;
@@ -639,6 +725,7 @@ static void mem_write( uint32_t lin, int val )
             con_flush_keys();                   /* POKE &H41A, PEEK(&H41C): the keys go */
         }
     }
+    return 0;
 }
 
 /* keys a program typed into the ring, for con_poll_keys: -> a key or -1 */
@@ -670,18 +757,25 @@ void rtf_PEEK( void )
 {
     int v = mem_read( linear( POP_L() ) );
 
-    PUSH_L( v < 0 ? 0 : v );
+    if ( v < 0 ) {
+        vm_error( E_OUT_OF_STRSPACE );
+    }
+    PUSH_L( v );
 }
 
 void rtf_POKE( void )
 {
     int32_t val = POP_L();
     uint32_t lin = linear( POP_L() );
+    int rc;
 
     if ( val < -32768L || val > 65535L ) {
         vm_error( E_OVERFLOW );
     }
-    mem_write( lin, (int)(val & 0xFF) );      /* 256 is no error in QBasic: the low byte */
+    rc = mem_write( lin, (int)(val & 0xFF) ); /* 256 is no error in QBasic: the low byte */
+    if ( rc != 0 ) {
+        vm_error( rc );
+    }
 }
 
 void rtf_DEFSEG( void )
@@ -704,26 +798,22 @@ void rtf_DEFSEG( void )
 /* ------------------------------------------------------------------ */
 
 /* BSAVE and BLOAD move a run of bytes at once when PEEK or POKE would
-   find every byte of it in the same place: no descriptor PEEK makes up
-   (BSAVE), no string slot POKE keeps (BLOAD), and then either one region
-   with no newer one over the run - a SADD string's only within the
-   string it holds now - or, in SCREEN 13 and under no region, A000's
-   picture.  -> the run's first byte, or NULL: a byte at a time. */
+   find every byte of it in the same place and there is no string
+   variable's descriptor in it (nor, for BLOAD, a slot POKE leaves
+   alone): either one region with no newer one over the run - a SADD
+   string's only within the string it holds now, and for BLOAD only when
+   no other variable holds that too - or, in SCREEN 13 and under no
+   region, A000's picture.  -> the run's first byte, or NULL: a byte at a
+   time. */
 static uint8_t *run_at( uint32_t lin, uint32_t count, int for_write )
 {
     REGION *r;
     uint8_t *at;
-    int i;
+    STR **slot;
+    int i, what;
 
     if ( count == 0 ) {
         return NULL;
-    }
-    if ( !for_write ) {
-        for ( i = 0; i < ndescs; i++ ) {
-            if ( descs[i].lin < lin + count && lin < descs[i].lin + 4 ) {
-                return NULL;
-            }
-        }
     }
     r = region_at( lin );
     if ( r == NULL ) {
@@ -737,7 +827,8 @@ static uint8_t *run_at( uint32_t lin, uint32_t count, int for_write )
         }
         return gfx_page( gfx_active_page() ) + (lin - 0xA0000UL);
     }
-    if ( lin + count > r->lin + r->size || (r->slot != NULL && lin + count - r->lin > (*r->slot)->len) ) {
+    if ( lin + count > r->lin + r->size
+      || (r->slot != NULL && (lin + count - r->lin > (*r->slot)->len || (for_write && (*r->slot)->ref != 1))) ) {
         return NULL;
     }
     for ( i = (int)(r - regions) + 1; i < nregions; i++ ) {
@@ -746,10 +837,8 @@ static uint8_t *run_at( uint32_t lin, uint32_t count, int for_write )
         }
     }
     at = r->base + (lin - r->lin);
-    if ( for_write && !writable( r, at, count ) ) {
-        return NULL;
-    }
-    return at;
+    what = touches( r, at, at + count, &slot );
+    return what == TO_STR || (for_write && what == TO_PTR) ? NULL : at;
 }
 
 /* BLOAD's run put into SCREEN 13's picture at A000: its lines marked */
@@ -811,7 +900,11 @@ void rtf_BSAVE( void )
     } else {
         for ( i = 0; i < (unsigned int)len; i++ ) {
             int v = mem_read( lin + i );
-            buf[7 + i] = (uint8_t)(v < 0 ? 0 : v);
+            if ( v < 0 ) {
+                xfree( buf );
+                vm_error( E_OUT_OF_STRSPACE );
+            }
+            buf[7 + i] = (uint8_t)v;
         }
     }
     rc = sys_create( path, &handle );
@@ -833,11 +926,12 @@ void rtf_BLOAD( void )
     int given = (int)POP_L();
     STR *name = POP_STR();
     char path[PATH_MAX];
-    uint8_t head[7], *buf, *run;
+    uint8_t head[7], *run;
+    STR *data;
     uint32_t handle;
     unsigned int done, len, i;
     uint32_t lin;
-    int rc;
+    int rc, ok;
 
     if ( QS_LEN( name ) == 0 || QS_LEN( name ) >= PATH_MAX ) {
         qs_release( name );
@@ -855,12 +949,16 @@ void rtf_BLOAD( void )
         vm_error( E_BAD_FILENAME );
     }
     len = head[5] | (head[6] << 8);
-    buf = (uint8_t *)try_alloc( len + 1 );
-    if ( buf == NULL ) {
+    data = qs_try_make( NULL, len, &ok );
+    if ( !ok ) {
         sys_close( handle );
         vm_error( E_OUT_OF_MEMORY );
     }
-    sys_read( handle, buf, len, &done );
+    PUSH_STR( data );                           /* an error lets go of it */
+    done = 0;
+    if ( len > 0 ) {
+        sys_read( handle, data->text, len, &done );
+    }
     sys_close( handle );
     if ( given ) {
         lin = (uint32_t)def_seg * 16 + ((uint32_t)off & 0xFFFF);
@@ -868,17 +966,24 @@ void rtf_BLOAD( void )
         lin = (uint32_t)(head[1] | (head[2] << 8)) * 16 + (uint32_t)(head[3] | (head[4] << 8));
     }
     run = run_at( lin, done, 1 );
+    rc = 0;
     if ( run != NULL ) {
-        mem_cpy( run, buf, done );
-        if ( region_at( lin ) == NULL ) {
+        REGION *r = region_at( lin );
+        mem_cpy( run, data->text, done );
+        if ( r == NULL ) {
             screen13_changed( lin, done );     /* (run_at's A000) */
+        } else if ( r->slot != NULL ) {
+            file_field_changed( r->slot );
         }
     } else {
-        for ( i = 0; i < done; i++ ) {
-            mem_write( lin + i, buf[i] );
+        for ( i = 0; i < done && rc == 0; i++ ) {
+            rc = mem_write( lin + i, (uint8_t)data->text[i] );
         }
     }
-    xfree( buf );
+    if ( rc != 0 ) {
+        vm_error( rc );
+    }
+    qs_release( POP_STR() );
 }
 
 void rtf_CALLABS( void )

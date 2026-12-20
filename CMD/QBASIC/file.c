@@ -1098,16 +1098,27 @@ void rtf_FILEATTR( void )
 /* the record buffer into the FIELD's variables */
 /* The FIELD variables are copies of the record buffer, kept in step: made
    again from it after a GET, a FIELD, or a change to another of them.
-   "except" is one not to make again (-1 none). */
+   "except" is one not to make again (-1 none).  One that is as long as
+   its field is written where it is: SADD's address for it stays good, as
+   in QBasic, where the buffer is the text. */
 static void fields_from_record( QFILE *f, int except )
 {
     int i;
 
     for ( i = 0; i < f->nfields; i++ ) {
-        if ( i == except || f->fields[i].var == NULL ) {
+        STR **var = f->fields[i].var;
+        const char *text = (const char *)f->record + f->fields[i].off;
+        unsigned int width = f->fields[i].width;
+
+        if ( i == except || var == NULL ) {
             continue;
         }
-        qs_set( f->fields[i].var, (const char *)f->record + f->fields[i].off, f->fields[i].width );
+        if ( width == 0 || QS_LEN( *var ) != width ) {
+            qs_set( var, text, width );
+        } else {
+            mem_own( var );
+            mem_cpy( (*var)->text, text, width );
+        }
     }
 }
 
@@ -1315,11 +1326,10 @@ static void get_put( int is_put )
         if ( is_put ) {
             rc = sys_write( f->handle, QS_TEXT( *slot ), size, &done );
         } else {
-            STR *s = qs_unique( *slot );
-            *slot = s;
-            rc = size ? sys_read( f->handle, s->text, size, &done ) : 0;
+            mem_own( slot );
+            rc = size ? sys_read( f->handle, (*slot)->text, size, &done ) : 0;
             if ( rc == 0 && size && done < size ) {
-                mem_set( s->text + done, 0, size - done );
+                mem_set( (*slot)->text + done, 0, size - done );
                 f->past_end = 1;
             }
         }

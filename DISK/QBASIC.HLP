@@ -3996,6 +3996,7 @@ POKE writes a byte at an address in the segment set by DEF SEG.
 
 A POKE in the wrong place can change the program's variables without
 warning.  An address or value outside -32768 to 65535 is "Overflow".
+For what a POKE does to a string variable, see \aVARPTR\vVARPTR\v.
 
 This QBasic has no real-mode memory: POKE reaches the program's own
 variables and the screen at &HB800 (text) and &HA000 (SCREEN 13).  In the
@@ -5146,6 +5147,10 @@ variable-length string the address is that of its descriptor: two bytes
 of length, then the offset of the characters (see \aSADD\vSADD\v).  Arrays and
 strings can move while the program runs, so take an address just before
 it is used.
+
+A POKE or BLOAD into the length makes the string that long.  A shorter
+length cuts the string, and the old length brings the rest back.  The
+offset cannot be changed: a byte written there is ignored.
 
 These addresses are for the program's own PEEK, POKE, BLOAD and BSAVE;
 there is no real-mode memory behind them.  See \aQBasic on PM-DOS\vpmdos\v.

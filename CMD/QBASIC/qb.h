@@ -113,7 +113,7 @@ unsigned int qs_bytes( void );
 STR         *qs_retain( STR *s );
 STR         *qs_cat( STR *lhs, STR *rhs );  /* takes both references */
 int          qs_cmp( STR *lhs, STR *rhs );  /* <0, 0, >0 */
-STR         *qs_unique( STR *s );           /* a copy only this holder has */
+int          qs_set_len( STR **slot, unsigned int len ); /* the variable's own, and that long; 0 = no memory */
 
 /* ------------------------------------------------------------------ */
 /* the machine the code runs on                                        */
@@ -711,6 +711,7 @@ extern int file_own_errors;           /* 1: a drive that will not answer is the 
    expect it */
 void         mem_reset_segs( void );
 void         mem_forget( const uint8_t *lo, const uint8_t *hi ); /* that memory is gone */
+void         mem_own( STR **slot );         /* a string variable about to be changed in place */
 unsigned int type_bytes( QTYPE type );   /* an element's size, at run time */
 void         vm_error_at( int code, unsigned int stmt );
 void         vm_error_data( int code, const DATAITEM *item );
