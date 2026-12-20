@@ -55,8 +55,9 @@ SFT_LEN         EQU 3Bh
 SFF_DEVICE      EQU 01h                 ; a character device, not a file
 SFF_WRITTEN     EQU 02h                 ; the directory entry needs updating
 SFF_EOF         EQU 04h
-SFF_STAMPED     EQU 08h                 ; 5701h set the time and date: a
-                                        ; write after it does not re-stamp
+                                        ; (08h was SFF_STAMPED, 5701h's
+                                        ; "keep this stamp": a write takes
+                                        ; it back now, sft_touch)
 
 ;--- A REDIRECTOR'S FILE IS DOS'S SHAPE THROUGHOUT.  The redirector fills
 ;--- the entry in (RMNET.INC) and keeps what it likes in the bytes this

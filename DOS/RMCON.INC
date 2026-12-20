@@ -612,9 +612,8 @@ con_write:
         test    byte ptr [si+2Bh],01h    ; SFT_FLAGS and SFF_DEVICE, which
         jnz     cw_dev                  ; RMFILE.INC defines after this file
                                         ; and wasm will not take early
-        call    sft_touch
         mov     byte ptr [rd_iowr],1
-        call    file_io
+        call    file_io                 ; (dated there: rs_io)
         jmp     short cw_out
 cw_dev:
         call    dev_write

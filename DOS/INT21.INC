@@ -5970,7 +5970,8 @@ sc_named:
         ; The stamp is "now" unless 57h said otherwise, and that
         ; exception is the whole point of 57h: an archiver restoring a
         ; file sets the original date on the handle and closing it must
-        ; not throw that away in favour of the wall clock.
+        ; not throw that away in favour of the wall clock.  A write
+        ; after the 57h takes the exception back (sft_wrote).
         test    dword ptr [edi+SFT_FLAGS],SFTF_SETDT
         jnz     sc_keepdt
         call    get_dostime
@@ -6654,6 +6655,7 @@ f40_trunc0:
 file_write:
         call    sft_seldrv              ; the file's volume, not the cwd's
         jc      f40_wioerr
+        call    sft_wrote
         xor     edx,edx                 ; bytes done
 f40_more:
         or      ecx,ecx
@@ -6673,11 +6675,29 @@ f40_more:
         sub     ecx,eax
         jmp     short f40_more
 f40_fin:
-        or      dword ptr [esi+SFT_FLAGS],SFTF_DIRTY
         clc
         ret
 f40_wioerr:
         stc
+        ret
+
+;---------------------------------------------------------------------
+; sft_wrote - ESI -> the entry of a file a write has reached: it is
+;             owed to the disk (SFTF_DIRTY), and its close stamps it
+;             with the clock.  All registers kept.
+;
+; A 5701h BEFORE THE WRITE IS FORGOTTEN (SFTF_SETDT), as MS-DOS 6.22
+; forgets it: DISKWRITE clears sf_close_nodate for every write that
+; gets past the lock check, none too short - a zero-length one that
+; cuts or does nothing included (DOS4SRC dos\disk3.asm, WRITE_OK;
+; measured, LOC5.TXT item 5).  A write refused before it gets here
+; (a read-only handle, a lock) leaves the 5701h's stamp.  Until
+; 2026-12-20 the close kept the 5701h's stamp whatever came after.
+; A file on a share is the redirector's to stamp (NETFS.INC).
+;---------------------------------------------------------------------
+sft_wrote:
+        and     dword ptr [esi+SFT_FLAGS],NOT SFTF_SETDT
+        or      dword ptr [esi+SFT_FLAGS],SFTF_DIRTY
         ret
 
 ;---------------------------------------------------------------------
@@ -6699,6 +6719,7 @@ f40_wioerr:
 ; length stays as it was.
 ;---------------------------------------------------------------------
 file_trunc:
+        call    sft_wrote
         call    xv_wprep                ; exFAT: past ValidDataLength, zeroes
         jc      f40_tret
         call    xv_sftrun               ; ...and the file's run in hand
@@ -6756,7 +6777,6 @@ f40_cut:
 f40_setsz:
         mov     eax,[esi+SFT_POS]
         mov     [esi+SFT_SIZE],eax
-        or      dword ptr [esi+SFT_FLAGS],SFTF_DIRTY
         mov     dword ptr [clusbuf_clus],-1
         ret
 
@@ -12591,21 +12611,17 @@ std_write:
         jnz     sw_net
         call    sft_seldrv
         jc      sw_done
+        call    sft_wrote               ; as 40h's: dirty, 5701h forgotten
 sw_more:
-        or      ecx,ecx
-        jz      sw_mark
         push    ecx
         call    file_wchunk             ; -> EAX = bytes taken
         pop     ecx
         jc      sw_done
         or      eax,eax
-        jz      sw_mark                 ; disk full - keep what landed
+        jz      sw_done                 ; disk full - keep what landed
         add     edi,eax
         sub     ecx,eax
-        jmp     short sw_more
-sw_mark:
-        mov     eax,[std_outp]
-        or      dword ptr [eax+SFT_FLAGS],SFTF_DIRTY
+        jnz     sw_more
         jmp     short sw_done
         ; A FILE ON A SHARE IS THE DRIVER'S TO WRITE, as 40h's is (NETFS.INC,
         ; net_rw).  Until 2026-12-12 it went on into file_wchunk, the FAT

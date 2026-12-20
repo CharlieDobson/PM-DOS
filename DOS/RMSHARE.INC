@@ -382,10 +382,16 @@ rstm_none:
 ;         the length to the file's other opens.  As file_io: SI = the
 ;         entry, ES:DI the buffer, ECX the bytes, [rd_iowr] which way.
 ;         A lock in the way is CF, AX = 21h and ECX = 0 (rs_iochk).
+;         A write past it dates the file (sft_touch), one refused
+;         there does not.
 ;=====================================================================
 rs_io:
         call    rs_iochk
         jc      rsio_out
+        cmp     byte ptr [rd_iowr],0
+        je      rsio_body
+        call    sft_touch
+rsio_body:
         call    fio_body
         pushf
         cmp     byte ptr [rd_iowr],0

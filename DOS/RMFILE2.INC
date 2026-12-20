@@ -1364,23 +1364,28 @@ f40_ours:
         ; into a read-only file's data too (LOC5.TXT).
         test    byte ptr [si+SFT_MODE],3
         jz      f40_deny
-        call    sft_touch               ; a written file is dated now
         or      ecx,ecx
         jz      f40_trunc
         mov     byte ptr [rd_iowr],1
-        call    file_io
+        call    file_io                 ; (dated there: rs_io)
         jc      f40_ioerr
         jmp     i21_okcx
 f40_trunc:
+        call    sft_touch               ; a cut is a write too
         call    file_trunc
         jmp     i21_okw0
 
-;--- sft_touch - SI = an SFT that is about to be written.  As DOS does:
-;--- the file takes the time of its last write, unless 5701h has set
-;--- one, which then stands.  The close puts it in the directory.
+;--- sft_touch - SI = an SFT that is about to be written: it takes the
+;--- time of the write, and the close puts that in the directory.
+;---
+;--- A 5701h BEFORE THE WRITE IS TAKEN BACK, as MS-DOS 6.22's DISKWRITE
+;--- takes it back for every write past the lock check, none too short
+;--- (DOS4SRC dos\disk3.asm, WRITE_OK; measured, LOC5.TXT item 5): the
+;--- file is dated by the clock again.  So file_io's writes come here
+;--- after the lock check (rs_io), and a write refused there, or by a
+;--- read-only handle, leaves the 5701h's stamp.  Until 2026-12-20 a
+;--- 5701h's stamp stood whatever was written after it (SFF_STAMPED).
 sft_touch:
-        test    byte ptr [si+SFT_FLAGS],SFF_STAMPED
-        jnz     stt_out
         push    ax
         push    dx
         call    rd_stamp
@@ -1388,7 +1393,6 @@ sft_touch:
         mov     [si+SFT_DATE],dx
         pop     dx
         pop     ax
-stt_out:
         ret
 f40_dev:
         mov     byte ptr [rd_callloc],4 ; a device: 59h's locus (fn59)
@@ -1980,7 +1984,7 @@ f57_set:
         mov     [si+SFT_DATE],ax
         call    sft_isnet
         je      f57_netset
-        or      byte ptr [si+SFT_FLAGS],SFF_WRITTEN OR SFF_STAMPED
+        or      byte ptr [si+SFT_FLAGS],SFF_WRITTEN
         jmp     i21_ok
 f57_netset:
         ; A redirector's file says it in DOS's flags word, where the

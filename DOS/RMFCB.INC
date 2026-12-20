@@ -638,12 +638,12 @@ fbwr_ours:                              ; written there, as WfW writes it)
         jz      fbwr_file
         jmp     dev_write
 fbwr_file:
-        call    sft_touch
         or      ecx,ecx
         jz      fbwr_cut
         mov     byte ptr [rd_iowr],1
-        jmp     file_io
+        jmp     file_io                 ; (dated there: rs_io)
 fbwr_cut:
+        call    sft_touch               ; a cut is a write too
         call    file_trunc              ; no records: the length is here
         clc
         ret

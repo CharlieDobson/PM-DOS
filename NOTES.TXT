@@ -44403,3 +44403,24 @@ the prompt and in WfW 3.11 boxes, with and without SHARE and VSHARE:
 GONE.C's cases as 6.22's, except a duplicate's close in the native
 kernel (item 6); CHKDSK clean.  RUNTESTS -All -Update moved the seven
 SFTSCAN.OUT baselines (addresses); -All and NLSTESTS all matched.
+
+
+A WRITE AFTER 5701h DATES THE FILE AGAIN, AS ON MS-DOS 6.22
+(2026-12-20; AFTER-REVIEW.TXT item 5, C:\Temp\pmk\loc5\LOC5.TXT)
+  - Both kernels kept the date and time 5701h set even when the file
+was written after it.  MS-DOS 6.22 forgets the 5701h at the next
+write, a zero-length one that cuts or does nothing included, and the
+close stamps the clock's time; a write refused first (a read-only
+handle, another's lock) leaves the 5701h's stamp.  Both kernels now
+do the same: natively sft_wrote, called where file_write, file_trunc
+and std_write start; in RMDOS sft_touch stamps at every write, after
+the lock check (rs_io), and SFF_STAMPED is gone.
+  - A file on a share is not changed: its stamp is the redirector's
+business, as on 6.22.
+  DELIVERED: BIN and IMAGES (the VM with the item 8 and 9 locus entry),
+on top of round 7 (made and measured on 766141f, then rebased onto
+8c5e283); RMDOS.SYS 56,726 -> 56,736.  Tested in QEMU against 6.22 at
+the prompt and in WfW 3.11 boxes, with and without SHARE and VSHARE:
+GONE.C's twelve 5701h cases as 6.22's; CHKDSK clean.  RUNTESTS -All
+-Update moved the seven SFTSCAN.OUT baselines (addresses); -All and
+NLSTESTS all matched.
