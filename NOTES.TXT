@@ -44277,3 +44277,47 @@ granted: left); with SHARE=OFF every row as 6.22's without SHARE; on
 the SMB1 peer and the SMB2 share the child's lock is kept here until
 its handle closes, where WfW's server lets it go at the child's end.
 RUNTESTS: SHARETST and LOCKTEST matched; see the previous entry.
+
+
+A .COM FITS ITS BLOCK AND ITS STACK IS IN IT, PARKED AND IN A BOX
+(2026-12-20; C:\Temp\pmk\dsply\DSPLY.TXT section 18)
+  - RMDOS's EXEC of a .COM (RMMEM.INC f4B_com) took the largest block
+whatever its size, read up to FF00h bytes into it and set SP = FFFEh.
+With less than 64K free in one piece the program's stack was past its
+block, and a file bigger than the block was read over the header
+after it: the arena broke.  Now it does as MS-DOS 6.22, measured: a
+file of FF00h bytes or more, or one that leaves 256 bytes or less of
+a block under 64K, is error 8 and nothing is loaded; SP is the top of
+the block, FFFEh at most, with a zero word there, so a .COM that ends
+with RET reaches the PSP's INT 20h.
+  - An EXEC that fails after RMDOS has allocated the program's block (a
+read error) gives the block back; the block stayed the parent's until
+the parent ended.  One routine, ep_failfree, now frees the block and
+the environment fn4B made; it replaces ep_envfree.
+  - A DOS box's EXEC (VDM.INC vl_com) had the same faults: SP was 256
+bytes past the end of a block under 64K (the PSP counted twice), a
+file of FF00h bytes or more ran with its first FF00h bytes, and a
+block of 1000h to 100Fh paragraphs refused files 6.22 loads.  It uses
+the same rule now.
+  - Changed: a .COM of 65,280 bytes or more, or one that leaves 256
+bytes or less of a block under 64K, is refused with 8, as on 6.22.
+No .COM in BIN comes near (COMMAND.COM is 39,063 bytes).
+  - Next, round 8: RMDOS's 4B03h ignores the segment the caller names
+and leaks a block; and a parked program with less than 64K free finds
+no files, because RMDOS then runs in the HMA and its disk reads for
+the HMA land in conventional memory (RMDISK.INC rd_norm wraps the
+address; QEMU's disk BIOS cannot reach the HMA either).
+  - Left (AFTER-REVIEW item 18): an .EXE's size counts the bytes used
+in its last page, where 6.22 counts whole pages; a box never loads an
+.EXE high.
+  DELIVERED: PMDOS.SYS 216,372 and RMDOS.SYS 56,566, both the same
+size as before; RMDOS's room in front of its stacks 796 -> 692 bytes.
+BIN and IMAGES; the VM with the entries after this one.
+Tested in QEMU against MS-DOS 6.22 on the same files, before the fold
+into ep_failfree (which only failure paths reach): 34 loads (24
+.COM, 10 .EXE) in blocks of 0BFDh to 17FDh paragraphs, parked and in
+a box: every .COM the same answer, SP and stack word as 6.22, the
+.EXEs as before.  Every round 3 to 6 scenario the same as before;
+Windows 3.1 in both modes.  RUNTESTS -All: SFTSCAN's baseline moved
+(the console name in RMDOS is 104 bytes further on), nothing else.
+NLSTESTS: 9 rows matched.

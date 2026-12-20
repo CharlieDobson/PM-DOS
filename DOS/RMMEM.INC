@@ -1162,6 +1162,7 @@ fn4B:
 f4B_go:
         mov     [rd_execmode],al
         mov     word ptr [ep_envnew],0          ; none made yet - see below
+        mov     word ptr [rd_execpsp],0         ; nor a block for the program
 IFDEF RMDOS_EDBG
         call    ed_entry
 ENDIF
@@ -1447,10 +1448,35 @@ IFDEF RMDOS_MARK
         call    rd_vstage
         pop     ax
 ENDIF
+        ; THE FILE HAS TO FIT THE BLOCK, AND THE STACK HAS TO BE IN IT.
+        ; This took the largest block whatever its size, read up to
+        ; FF00h bytes into it and started the program at SP = FFFEh: with
+        ; less than 64K free in one piece the stack was outside the
+        ; block, and a file bigger than the block was read over the
+        ; header after it (2026-12-20).  MS-DOS 6.22, measured the same
+        ; day, gives a .COM the largest block if the file is smaller
+        ; than FF00h and smaller than the block less the PSP and 256
+        ; bytes of stack - a block of 64K or more takes any file under
+        ; FF00h - and otherwise answers 8 and loads nothing.  So the
+        ; paragraphs needed are the file's whole ones and 21h, 1000h at
+        ; most.
         mov     bx,0FFFFh
         call    mem_alloc               ; ask for the impossible to learn
         mov     ax,bx                   ; how much there is
-        cmp     ax,11h
+        mov     bx,[rd_exechnd]
+        call    sft_get                 ; -> SI, the file's entry
+        jc      f4B_bad
+        mov     ecx,dword ptr [si+SFT_SIZE]
+        cmp     ecx,0FF00h
+        jae     f4B_nomem
+        mov     dword ptr [rd_execsize],ecx     ; what is read, below
+        shr     ecx,4
+        add     cx,21h
+        cmp     cx,1000h
+        jbe     f4B_cneed
+        mov     cx,1000h
+f4B_cneed:
+        cmp     ax,cx
         jb      f4B_nomem
         mov     bx,ax
         call    mem_alloc
@@ -1487,15 +1513,30 @@ ENDIF
         ; own would have broken every .COM in the machine.
         mov     es,[rd_execimg]
         xor     dx,dx
-        mov     ecx,0FF00h              ; ECX - see the header read above
-        call    sub_read
+        mov     ecx,dword ptr [rd_execsize]     ; ECX - see the header read
+        call    sub_read                        ; above
         jc      f4B_bad
 
         mov     ax,[rd_execpsp]
         mov     [rd_execcs],ax
         mov     [rd_execss],ax
         mov     word ptr [rd_execip],100h
-        mov     word ptr [rd_execsp],0FFFEh
+        ; SP at the top of the block, or of the segment when the block is
+        ; bigger, and a zero word there, so that a RET at the end lands
+        ; on the PSP's INT 20h - as 6.22 starts a .COM.
+        dec     ax
+        mov     es,ax
+        movzx   eax,word ptr es:[RMCB_LEN]
+        shl     eax,4
+        cmp     eax,10000h
+        jbe     f4B_ctop
+        mov     eax,10000h
+f4B_ctop:
+        sub     eax,2
+        mov     [rd_execsp],ax
+        mov     es,[rd_execpsp]
+        mov     bx,ax
+        mov     word ptr es:[bx],0
 
 f4B_start:
 IFDEF RMDOS_MARK
@@ -1673,7 +1714,7 @@ IFDEF RMDOS_EDBG
         mov     si,OFFSET ed_mnomem
         call    ed_say
 ENDIF
-        call    ep_envfree
+        call    ep_failfree
         mov     bx,[rd_exechnd]
         call    sub_close
         jmp     i21_enomem
@@ -1682,7 +1723,7 @@ IFDEF RMDOS_EDBG
         mov     si,OFFSET ed_mbad
         call    ed_say
 ENDIF
-        call    ep_envfree
+        call    ep_failfree
         mov     bx,[rd_exechnd]
         call    sub_close
         mov     ax,ERR_EXEFMT
@@ -1977,7 +2018,7 @@ ENDIF                                   ; the path after its strings
 ; will not free.
 ;
 ; ep_envmake is fn4B's way in: the segment out of the parameter block,
-; or the caller's own when that is zero.  ep_envfree is for the EXEC
+; or the caller's own when that is zero.  ep_failfree is for the EXEC
 ; that fails after the environment exists.
 ;=====================================================================
 ep_envmake:
@@ -1998,16 +2039,31 @@ epm_have:
         pop     ax
         ret
 
-ep_envfree:
+;--- ep_failfree - for the ways out of fn4B that fail: the program's
+;--- block and the environment made for it, whichever fn4B took, given
+;--- back.  The block used to be left to the parent until the parent
+;--- ended.
+ep_failfree:
+        push    si
+        mov     si,OFFSET rd_execpsp
+        call    epf_one
+        mov     si,OFFSET ep_envnew
+        call    epf_one
+        pop     si
+        ret
+
+;--- epf_one - SI -> a word that holds a block's segment, 0 for none:
+;--- the block freed and the word cleared.
+epf_one:
         push    ax
         push    es
-        mov     ax,[ep_envnew]
+        mov     ax,[si]
         or      ax,ax
         jz      epf_none
         dec     ax
         mov     es,ax
         mov     word ptr es:[RMCB_OWN],0        ; free again
-        mov     word ptr [ep_envnew],0
+        mov     word ptr [si],0
 epf_none:
         pop     es
         pop     ax

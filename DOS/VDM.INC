@@ -810,13 +810,20 @@ vl_com:
         call    k21
         jc      vl_close
 
-        ; HOW SMALL IS TOO SMALL?  The PSP, the image, and enough stack
-        ; for the program to make one call - which is what MS-DOS has
-        ; always insisted on before it will load a .COM at all, and
-        ; which nothing here had to ask while there was only one place
-        ; to put it.  lm_allocbig then hands over the largest block in
-        ; the region the strategy names, so a .COM still gets every
-        ; paragraph of wherever it lands.
+        ; HOW SMALL IS TOO SMALL?  The PSP, the image, and 256 bytes of
+        ; stack - which is what MS-DOS has always insisted on before it
+        ; will load a .COM at all, and which nothing here had to ask
+        ; while there was only one place to put it.  lm_allocbig then
+        ; hands over the largest block in the region the strategy names,
+        ; so a .COM still gets every paragraph of wherever it lands.
+        ;
+        ; 6.22'S NUMBERS, measured 2026-12-20: a file smaller than
+        ; FF00h and smaller than the block less the PSP and the 256
+        ; bytes - its whole paragraphs and 21h - but a block of 64K
+        ; takes any file under FF00h; anything else is 8.  This rounded
+        ; the file up and asked for 20h more, which let a file fill the
+        ; room to the byte, and read the first FF00h bytes of a bigger
+        ; file and ran them.
         mov     ebx,dword ptr ds:[vdm_hdl]
         xor     ecx,ecx
         mov     eax,4202h                       ; seek to the end: the size
@@ -827,10 +834,15 @@ vl_com:
         ; see fn42 - so recombining a DX that nothing wrote is how the
         ; size of every .COM in the machine became a large number and
         ; every one of them stopped loading.
-        add     eax,15
+        cmp     eax,0FF00h
+        jae     vl_nomem
         shr     eax,4
-        add     eax,10h + 10h                   ; the PSP, and 256 bytes of
-        mov     esi,eax                         ; stack behind it
+        add     eax,21h                         ; the PSP, 256 bytes of stack
+        cmp     eax,1000h                       ; and one more: the file is
+        jbe     vl_cneed                        ; SMALLER than the room
+        mov     eax,1000h
+vl_cneed:
+        mov     esi,eax
 
         mov     ebx,dword ptr ds:[vdm_hdl]      ; and back to the start
         xor     ecx,ecx
@@ -886,9 +898,16 @@ vl_got:
         ; The stack goes at the top of the block, or the top of the
         ; segment if the block is bigger than one - and a zero word is
         ; pushed so that a .COM ending in RET lands on the PSP's INT 20h.
+        ;
+        ; THE BLOCK BEGINS AT THE PSP, so its length already counts the
+        ; PSP.  This added 100h for it again, and a block under 64K had
+        ; its stack 256 bytes past its end: the zero word, and every
+        ; push, in the next block - its header after 238 bytes of stack.
+        ; 6.22 starts the program at the top of its block (SP = BFCEh in
+        ; a block of 0BFDh paragraphs, measured 2026-12-20).
         movzx   eax,word ptr ds:[vdm_paras]
         shl     eax,4
-        add     eax,100h - 2                    ; PSP included
+        sub     eax,2
         cmp     eax,0FFFEh
         jbe     vl_sp
         mov     eax,0FFFEh
