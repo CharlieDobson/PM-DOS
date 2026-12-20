@@ -20,12 +20,10 @@
  * THE FORMAT is Setup's own, not FORMAT.COM's: FORMAT asks its
  * questions on the console, and gives a FAT16 drive one reserved
  * sector where the PM-DOS boot needs nine.  FAT16 up to the 2GB FAT16
- * can hold, with the smallest cluster that keeps the count inside
- * FAT16, so that every DOS can read the drive; FAT32 past that, or
- * when the partition's type byte (0Bh, 0Ch) asks for it.  FORMAT and
- * FDISK's Format take FAT16's cluster from Microsoft's table instead
- * (INC\FATNEW.INC): a 16MB to 64MB drive gets 2K clusters there and
- * 1K here.  FAT32's sizes are the table's.
+ * can hold, so that every DOS can read the drive; FAT32 past that, or
+ * when the partition's type byte (0Bh, 0Ch) asks for it.  The cluster
+ * sizes are Microsoft's, the ones FORMAT and FDISK's Format use
+ * (spc_tab16 and spc_tab32).
  *
  * THE BOOT CODE.  The volume boot record is stage 1 (BOOT\BOOTHD.ASM);
  * all it does is read the 8 sectors of stage 2, which walks the FAT to
@@ -39,6 +37,9 @@
  */
 #include "setup.h"
 #include "text.h"
+#if HALF32
+#include "..\..\INC\FATFIT.H"        /* the half that formats drives */
+#endif
 
 TARGET tgt;
 
@@ -828,15 +829,40 @@ static uint32_t serial_now( void )
     return ((uint32_t)(m * 256 + d) << 16) + (uint32_t)y + (uint32_t)(h * 256 + mi) * 31ul;
 }
 
+/* Microsoft's cluster sizes, a row for the volumes up to "secs" sectors.
+   FORMAT and FDISK have the same rows in INC\FATNEW.INC (fnw_tab16 and
+   fnw_tab32): change both files together. */
+typedef struct {
+    uint32_t secs;
+    uint8_t  spc;
+} SPCROW;
+
+static const SPCROW spc_tab16[] = {
+    { 32680ul, 2 }, { 262144ul, 4 }, { 524288ul, 8 }, { 1048576ul, 16 },
+    { 2097152ul, 32 }, { 0xFFFFFFFFul, 64 }
+};
+static const SPCROW spc_tab32[] = {
+    { 16777216ul, 8 }, { 33554432ul, 16 }, { 67108864ul, 32 },
+    { 0xFFFFFFFFul, 64 }
+};
+
+static uint8_t spc_for( const SPCROW *row, uint32_t total )
+{
+    while ( total > row->secs ) {       /* the last row takes every size */
+        row++;
+    }
+    return row->spc;
+}
+
 /* The layout of a new volume of "total" sectors: FAT16 where FAT16 can
    be, FAT32 past that or when the type byte says FAT32 - unless the
    partition is under 512MB (FAT32_MIN, as FDISK and FORMAT have it),
    which then gets FAT16. */
 static int layout( BPB *bpb, uint32_t total )
 {
-    uint32_t rootsecs, nclus, spf = 1;
-    int n, fat32 = total > FAT16_MAX || (total >= FAT32_MIN &&
-                   (tgt.part_type == 0x0B || tgt.part_type == 0x0C));
+    uint32_t nclus;
+    int fat32 = total > FAT16_MAX || (total >= FAT32_MIN &&
+                (tgt.part_type == 0x0B || tgt.part_type == 0x0C));
 
     mem_set( bpb, 0, sizeof( *bpb ) );
     bpb->total = total;
@@ -847,13 +873,8 @@ static int layout( BPB *bpb, uint32_t total )
     if ( fat32 ) {
         bpb->rsvd = 32;
         bpb->rootents = 0;
-        bpb->spc = total <= 16777216ul ? 8 : total <= 33554432ul ? 16
-                 : total <= 67108864ul ? 32 : 64;
-        for ( n = 0; n < 8; n++ ) {
-            nclus = (total - bpb->rsvd - 2 * spf) / bpb->spc;
-            spf = ((nclus + 2) * 4 + SECSIZE - 1) / SECSIZE;
-        }
-        nclus = (total - bpb->rsvd - 2 * spf) / bpb->spc;
+        bpb->spc = spc_for( spc_tab32, total );
+        nclus = fat_fit( total - bpb->rsvd, bpb->spc, FF_FAT32, &bpb->spf );
         if ( nclus >= 65525ul ) {
             bpb->fat = 32;
         } else if ( total > FAT16_MAX ) {
@@ -863,30 +884,18 @@ static int layout( BPB *bpb, uint32_t total )
         }
     }
     if ( !fat32 ) {
-        spf = 1;
         bpb->rsvd = 1 + S2_SECTORS;
         bpb->rootents = 512;
-        rootsecs = 32;
-        for ( bpb->spc = 2; ; bpb->spc *= 2 ) {
-            spf = 1;
-            for ( n = 0; n < 8; n++ ) {
-                nclus = (total - bpb->rsvd - 2 * spf - rootsecs) / bpb->spc;
-                spf = ((nclus + 2) * 2 + SECSIZE - 1) / SECSIZE;
-            }
-            nclus = (total - bpb->rsvd - 2 * spf - rootsecs) / bpb->spc;
-            if ( nclus <= 65524ul || bpb->spc >= 64 ) {
-                break;
-            }
-        }
+        bpb->spc = spc_for( spc_tab16, total );
+        nclus = fat_fit( total - bpb->rsvd - bpb->rootents / 16, bpb->spc, FF_FAT16, &bpb->spf );
         if ( nclus < 4085 || nclus > 65524ul ) {
             return 1;
         }
         bpb->fat = 16;
     }
-    bpb->spf = spf;
     bpb->fatlba = bpb->rsvd;
-    bpb->rootlba = bpb->rsvd + 2 * spf;
-    bpb->datalba = bpb->rootlba + (fat32 ? 0 : 32);
+    bpb->rootlba = bpb->rsvd + 2 * bpb->spf;
+    bpb->datalba = bpb->rootlba + bpb->rootents / 16;
     bpb->clusters = nclus;
     return 0;
 }

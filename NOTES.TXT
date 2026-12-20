@@ -44786,3 +44786,41 @@ HL4.KEY into its HD16's \TESTS (its HLPTEST.BAT was the one from
 before item 12), HD32 copied.  Tested: HLPTEST from the new HD16 under
 DOSBox-X, with nothing added by hand: HL4 as in item 12's test; the
 VM's boot check the same but for the one file more.
+
+
+SETUP: MICROSOFT'S CLUSTER SIZES, AND A FAT THAT HOLDS EVERY CLUSTER
+(2026-12-20; AFTER-REVIEW.TXT item 14, the recommended fix)
+  - Setup gave a new FAT16 drive the smallest cluster that kept the
+count inside FAT16: 1K from 16MB to 64MB, and one size smaller than
+FORMAT's just past each later row of Microsoft's table, which FORMAT
+and FDISK's Format take (INC\FATNEW.INC).  Now Setup takes the table
+too (DISK.C spc_tab16, spc_for): a 16MB to 128MB drive gets 2K
+clusters, as from FORMAT.
+  - Measured on MS-DOS 6.22's FORMAT in QEMU, 18 partitions at the
+table's edges from 4MB to 2GB: past 32,680 sectors every size is the
+table's.  Up to 32,680 sectors 6.22 makes FAT12 with 4K clusters where
+ours makes FAT16 with 1K: AFTER-REVIEW.TXT item 26.
+  - Found by the check of the new table, and fixed: for about one
+volume size in 2,000 Setup's FAT came out one sector short, with no
+room for the last cluster's entry.  The FAT and the cluster count were
+worked out in turns, eight times, and for those sizes the two never
+settle; the last turn could land on the smaller FAT.  Using the last
+cluster would then have written over the start of the second FAT, and
+in the second copy the start of the root directory.  On whole
+cylinders of 16 heads and 63 sectors one size was hit, 72 cylinders.
+MKDISK and MKMULTI had the same loop; none of their images was hit,
+and they are the same bytes now.  The sum is in INC\FATFIT.H
+(fat_fit), which takes the larger FAT when the two do not settle, as
+FDISK, FORMAT and RAMDISK.SYS do already.
+  DELIVERED: BIN\SETUP.EXE and IMAGES\SETUP, from which the VM starts
+Setup.  SETUP.EXE 184,498 (184,450).  Tested: layout() on the host
+against FATNEW.INC's rows for every FAT16 size from 2,000 to 4.3
+million sectors, and FAT32 sizes against the old code (the same but
+where the old FAT was short), the 16-bit build on 6.22 too; MKDISK's
+and MKMULTI's images, old against new.  Setup from PMDOSCD.ISO in QEMU
+on six blank disks (10MB, 73 and 74 cylinders, 100, 300 and 600MB):
+each drive got the table's cluster size and a FAT with room for every
+cluster, and started; the four smaller ones were filled to the last
+cluster, read back with no bad sector and emptied, CHKDSK clean after
+each step.  On S:: the same 375 warnings, SETUP.EXE the only program
+changed; RUNTESTS -All and NLSTESTS all matched.

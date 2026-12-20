@@ -57,6 +57,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <stdint.h>
+#include "..\INC\FATFIT.H"
 
 #define SECSIZE     512
 /* The hard-disk geometry: 63 sectors a track and 16 heads unless -geom
@@ -569,13 +570,7 @@ static int build_hd(int fat32, long mb, int argc, char **argv, int firstfile,
 
     if (fat32) {
         spc = 1; rsvd = 32; rootent = 0; rootsecs = 0;
-        /* iterate spf until stable */
-        spf = 1;
-        for (n = 0; n < 8; n++) {
-            nclus = (psec - rsvd - 2 * spf) / spc;
-            spf   = ((nclus + 2) * 4 + SECSIZE - 1) / SECSIZE;
-        }
-        nclus = (psec - rsvd - 2 * spf) / spc;
+        nclus = fat_fit(psec - rsvd, spc, FF_FAT32, &spf);
         if (nclus < 65525) {
             fprintf(stderr, "image too small for FAT32 (%lu clusters)\n", nclus);
             return 1;
@@ -588,9 +583,11 @@ static int build_hd(int fat32, long mb, int argc, char **argv, int firstfile,
         rsvd = (s2file || active) ? 1 + S2_SECTORS : 1;
         rootent = 512; rootsecs = rootent * 32 / SECSIZE;
 
-        /* CLUSTER SIZE BY VOLUME SIZE, the way FORMAT does it: the
-           smallest power of two that brings the count inside FAT16's
-           65524.  This was a flat spc = 2, which capped the tool at
+        /* CLUSTER SIZE BY VOLUME SIZE: the smallest power of two that
+           brings the count inside FAT16's 65524.  (FORMAT, FDISK and
+           Setup take Microsoft's table, INC\FATNEW.INC, which is one
+           size larger for some volumes.)  This was a flat spc = 2,
+           which capped the tool at
            about 67MB - so every image it has ever built has 1K
            clusters, and the kernel's own ceiling on cluster size (8K
            until v0.32) could not be reached by any test disk here.
@@ -598,12 +595,7 @@ static int build_hd(int fat32, long mb, int argc, char **argv, int firstfile,
            four times what the kernel would mount.  A limit no test can
            reach is not covered by having tests. */
         for (spc = opt_spc ? opt_spc : 2; ; spc *= 2) {
-            spf = 1;
-            for (n = 0; n < 8; n++) {
-                nclus = (psec - rsvd - 2 * spf - rootsecs) / spc;
-                spf   = ((nclus + 2) * 2 + SECSIZE - 1) / SECSIZE;
-            }
-            nclus = (psec - rsvd - 2 * spf - rootsecs) / spc;
+            nclus = fat_fit(psec - rsvd - rootsecs, spc, FF_FAT16, &spf);
             if (opt_spc || nclus <= 65524 || spc >= 64) break;
         }
         if (nclus < 4085 || nclus > 65524) {

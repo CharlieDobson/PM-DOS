@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include "..\INC\FATFIT.H"
 
 #define SECSIZE   512
 #define SPT       63
@@ -130,13 +131,7 @@ static int format_volume(uint32_t start, uint32_t secs,
 
     /* Try each legal cluster size until the count lands in range. */
     for (spc = 1; spc <= 64; spc <<= 1) {
-        spf = 1;
-        for (i = 0; i < 12; i++) {
-            nclus = (secs - rsvd - nfats * spf - rootsecs) / spc;
-            if (fat12) spf = ((nclus + 2) * 3 / 2 + SECSIZE - 1) / SECSIZE;
-            else       spf = ((nclus + 2) * 2 + SECSIZE - 1) / SECSIZE;
-        }
-        nclus = (secs - rsvd - nfats * spf - rootsecs) / spc;
+        nclus = fat_fit(secs - rsvd - rootsecs, spc, fat12 ? FF_FAT12 : FF_FAT16, &spf);
         if (fat12) { if (nclus < 4085) break; }
         else       { if (nclus >= 4085 && nclus < 65525) break; }
     }
