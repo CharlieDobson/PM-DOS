@@ -1314,18 +1314,38 @@ park_loadprog:
         call    k21
         jc      plp_bad
 
-        ; A PSP plus the image plus a stack.  4K of stack is generous
-        ; for a .COM and costs nothing here.
+        ; THE 64K A .COM'S SEGMENT SPANS, PSP:0000 TO PSP:FFFF, because
+        ; that is where RMDOS starts it: SS = CS = the PSP, SP = FFFEh
+        ; (park_fillhdr).  The block was the PSP, the image and 8K, and
+        ; the stack 64K up from the PSP was in whatever lay there - in
+        ; RMDOS's own block when a resident program left a hole under it
+        ; that the block fitted in - and RMTEST's 4Ah to 64K, which DOS
+        ; gives a .COM, failed against the program above the hole
+        ; (2026-12-20).  With no free block that big, the largest there
+        ; is, if the PSP, the image and 8K fit in it; park_fillhdr then
+        ; puts SP at its top.  Conventional memory only, and first fit,
+        ; whatever a box asked 58h for: upper memory is not there parked.
         mov     eax,dword ptr [park_psize]
         add     eax,15
         shr     eax,4
         add     eax,10h + 100h + 100h
-        mov     ebx,eax
+        push    eax                             ; the least it can run in
+        push    dword ptr [alloc_strat]
+        mov     dword ptr [alloc_strat],AF_FIRST
+        mov     ebx,1000h
+        call    lm_alloc                        ; (EBX = the largest if not)
+        jnc     plp_got
+        cmp     ebx,[esp+4]
+        jb      plp_got                         ; too small: CF still set
         call    lm_alloc
+plp_got:
+        pop     dword ptr [alloc_strat]         ; (POP keeps the carry)
+        pop     ecx
         jc      plp_bad
         mov     word ptr [park_pspseg],ax
 
-        ; The PSP: an INT 20h at the front, the block's end at 2, and
+        ; The PSP: an INT 20h at the front, the block's end at 2 - the
+        ; paragraph past it, PSP plus length, which was one more - and
         ; the rest zero.  RMDOS fills the handle table in for itself.
         movzx   edi,ax
         shl     edi,4
@@ -1341,7 +1361,6 @@ park_loadprog:
         mov     ax,word ptr [eax + RMCB_LEN]
         movzx   ecx,word ptr [park_pspseg]
         add     ax,cx
-        inc     ax
         mov     word ptr [edi+2],ax
         mov     byte ptr [edi+80h],0            ; an empty command tail
         mov     byte ptr [edi+81h],13
@@ -1685,7 +1704,17 @@ pfh_flagout:
         mov     word ptr [edi + RMH_RUNSEG],ax
         mov     word ptr [edi + RMH_RUNOFF],100h
         mov     word ptr [edi + RMH_RUNSS],ax
-        mov     word ptr [edi + RMH_RUNSP],0FFFEh
+        movzx   eax,ax                          ; SP: FFFEh, or the top of a
+        dec     eax                             ; block under 64K that
+        shl     eax,4                           ; park_loadprog had to take
+        movzx   eax,word ptr [eax+RMCB_LEN]
+        cmp     eax,1000h
+        jb      pfh_sp
+        mov     eax,1000h
+pfh_sp:
+        shl     eax,4
+        sub     eax,2
+        mov     word ptr [edi + RMH_RUNSP],ax
         jmp     short pfh_drives
 
 ;--- No program to start, so RMDOS takes the other branch and IRETs to

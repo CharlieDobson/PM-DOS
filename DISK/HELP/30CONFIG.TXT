@@ -507,7 +507,8 @@ the blocks.  [[EMS=|EMS]]'s page frame takes 64K of the same room.
 
 Some resident programs move into upper memory on their own, without
 LOADHIGH.  PM-DOS treats such a program as one loaded high, and the
-notes for [[LOADHIGH]] apply to that program too.
+notes for [[LOADHIGH]] apply to that program too.  A program that asks
+XMS for an upper memory block gets none, as on MS-DOS 6.22.
 #examples
     DOS=HIGH,UMB
 #topic DPMI|Dpmi|DPMI=

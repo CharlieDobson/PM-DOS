@@ -44160,3 +44160,39 @@ w13s stopped at the logo before).
 RUNTESTS -All: 137 x 7 and 3 x 2 matched, no baseline moved.
 NLSTESTS: 9 rows matched.  VM boot check: CHKDSK one cluster more
 (HELP.HLP), MEM the same.
+
+
+A PARKED PROGRAM GETS ITS 64K; XMS 10h-12h ANSWER AS MS-DOS 6.22
+(2026-12-20; C:\Temp\pmk\dsply\DSPLY.TXT section 17)
+  - A program PARKTEST runs under RMDOS now gets 64K, or the largest
+block there is, with its stack at the top (PARK.INC park_loadprog,
+park_fillhdr).  Its stack, at FFFEh, was outside its block, and
+RMTEST's 48h check failed in a park when a resident program sat above
+a free hole.  The block is conventional memory whatever strategy a
+box set, and the end of memory at PSP:2 is no longer one paragraph
+high.
+  - XMS 10h-12h refuse, as MS-DOS 6.22 does with DOS=UMB, where DOS
+holds all of the upper memory: 10h AX=0 BX=00B1h DX=0, 11h AX=0
+BX=00B2h, 12h AX=0 BX=0080h, BH 0 each time (XMS.INC).  The same
+without DOS=UMB, where PM-DOS has no upper memory.  A resident
+program that moved itself into an XMS block and ended with 4Ch lost
+its code; now it is refused and stays where it is, as on MS-DOS.
+UMBTEST checks 10 and 11 hold the kernel to 6.22's answers.
+  - Changed: a program that takes upper memory through XMS gets none;
+48h after 5801h and 5803h still gives it.  Without DOS=UMB, 12h
+answers 80h, not B2h.
+  - Left: a program loaded high that puts itself first once, at its
+first tick, still hangs the box when a program hooks after it (t8t).
+A fix for the box is written and held back (DSPLY.TXT 17.1): the
+park and Windows would still stop there.
+  - Help: DOS='s notes say a program that asks XMS for upper memory
+gets none.
+  DELIVERED: PMDOS.SYS 212,268 (same size); TESTS\UMBTEST.COM 1,479
+-> 1,519; HELP.HLP.  BIN, IMAGES, the VM.  Tested in QEMU: every
+round 3, 4 and 5 scenario the same, file for file; a park with less
+than 64K free; Windows 3.1 in both modes; 6.22's XMS answers measured
+with and without DOS=UMB.
+RUNTESTS -All -Update: 137 x 7 and 3 x 2 matched; UMBTEST.OUT moved
+(two check names).  -All again: the same but HWPROBE on pentium-260,
+an IDE status byte (timing); that row run again matched.  NLSTESTS:
+9 rows matched.  VM boot check: the same as the last.

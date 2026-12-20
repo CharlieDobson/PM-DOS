@@ -43,10 +43,9 @@
 ;               code in means honouring A20 for code fetches as well
 ;               as data, and 01h says "no HMA" instead.  DOS=HIGH is
 ;               the only common customer and PM-DOS has no DOS=HIGH.
-;   UMBs      - it does now, when DOS=UMB has built some.  10h-12h
-;               allocate out of the same MCB chain 48h does, because
-;               two doors onto one pool is correct and two pools is a
-;               bug waiting to be found by whoever opens both.
+;   UMBs      - 10h-12h refuse, as MS-DOS 6.22's do with DOS=UMB:
+;               DOS has all of the upper memory there is, and a
+;               program asks 48h for a piece of it.
 ;
 ; Included by DOSMAIN.ASM.
 ;=====================================================================
@@ -738,102 +737,40 @@ xf_0F_locked:
         jmp     xms_err
 
 ;---------------------------------------------------------------------
-; 10h-12h - upper memory blocks.
+; 10h-12h - upper memory blocks: refused, as MS-DOS 6.22 refuses them
+;           with DOS=UMB.
 ;
-; THE SAME MEMORY THE MCB CHAIN DESCRIBES, HANDED OUT THROUGH THE
-; OTHER DOOR.  There is exactly one pool of upper memory here and two
-; ways of asking for a piece of it, and they must not become two
-; pools: a program that takes a UMB through XMS and one that takes it
-; through 48h with a high strategy have to be unable to get the same
-; paragraph.  So this allocates out of the chain, with the strategy
-; bits that mean "upper only", and the block it hands back is an
-; ordinary MCB that MEM will list and that 49h would also free.
+; WITH DOS=UMB, DOS HAS ALL OF THE UPPER MEMORY THERE IS.  MS-DOS 6.22
+; with HIMEM, EMM386 and DOS=UMB answers 10h with AX=0, BX=00B1h and
+; DX=0, whatever the size asked; 11h with AX=0 and BX=00B2h, DX as it
+; was, even for a free block of DOS's own chain; and 12h with AX=0 and
+; BX=0080h, DX as it was.  BH comes back 0 each time (measured
+; 2026-12-20).  So does this.  Without DOS=UMB there is no upper memory
+; here at all, and the answers are the same: B1h is a driver's "none
+; left".  A program asks 48h for upper memory, after 5801h and 5803h,
+; or LOADHIGH puts it there.
 ;
-; The relationship is the reverse of a real DOS's, and worth saying
-; out loud: there, EMM386 owns the memory and DOS asks XMS for it with
-; exactly this call, then lays a chain over what it gets.  Here the
-; kernel is both, so the chain is authoritative and this is the
-; wrapper.
-;
-; When there is no upper memory - no DOS=UMB, or nothing found - this
-; answers B0h with DX = 0 exactly as it always did, which is the
-; spec's "none at all".
+; 10h USED TO HAND OUT A BLOCK of the chain, owned by the program that
+; asked, and the program's end freed it.  A resident program that had
+; copied itself into such a block and ended with 4Ch lost its code, and
+; its vectors went back (vdm_ivtback).  Refused, it does what it does on
+; MS-DOS: stays where it is, or asks again some other way.
 ;---------------------------------------------------------------------
 xf_10:
-        movzx   ebx,word ptr [vdm_ctx+V86C_EDX]
-        or      ebx,ebx
-        jz      xf_10_none                      ; nought paragraphs of it
-        cmp     dword ptr [umb_have],0
-        je      xf_10_none
-
-        ; EDX AND NOT EAX, because AX is the answer by the time the
-        ; strategy is put back - the same trap lm_alloc's own comment
-        ; describes, and it reads as innocently here as it did there:
-        ; the register looks free and the value has already arrived.
-        mov     edx,[alloc_strat]
-        push    edx
-        mov     dword ptr [alloc_strat],80h     ; upper only, first fit
-        call    lm_alloc
-        pop     edx
-        mov     [alloc_strat],edx
-        jc      xf_10_small
-
-        mov     dx,word ptr ds:[vdm_curpsp]     ; and it belongs to whoever
-        call    lm_setown                       ; asked, so that 4Ch takes it
-                                                ; back - see the note on 48h
-        mov     word ptr [vdm_ctx+V86C_EBX],ax
-        movzx   eax,ax
-        dec     eax
-        shl     eax,4
-        movzx   eax,word ptr [eax+RMCB_LEN]     ; what it really got
-        mov     word ptr [vdm_ctx+V86C_EDX],ax
-        jmp     xms_ok
-
-xf_10_small:
-        mov     word ptr [vdm_ctx+V86C_EDX],bx  ; the largest there is
-        mov     bl,XSE_NOUMB
-        jmp     xms_err
-xf_10_none:
         mov     word ptr [vdm_ctx+V86C_EDX],0
         mov     bl,XSE_NOUMBS
-        jmp     xms_err
+        jmp     short xf_umberr
 
-;--- 11h - release one.  DX = the segment it was given -----------------
+;--- 11h - release one.  DX = the segment, kept ----------------------
 xf_11:
-        cmp     dword ptr [umb_have],0
-        je      xf_11_bad
-        movzx   eax,word ptr [vdm_ctx+V86C_EDX]
-        push    eax
-        dec     eax
-        shl     eax,4
-        call    umb_isupper                     ; a conventional block is not
-        pop     eax                             ; a UMB, whatever it says
-        jz      xf_11_bad
-        call    lm_free
-        jc      xf_11_bad
-        jmp     xms_ok
-xf_11_bad:
         mov     bl,XSE_BADUMB
-        jmp     xms_err
+        jmp     short xf_umberr
 
-;--- 12h - resize one, XMS 3.0.  DX = segment, BX = new paragraphs ----
+;--- 12h - resize one, XMS 3.0.  Not offered, as 6.22's EMM386 does not
 xf_12:
-        cmp     dword ptr [umb_have],0
-        je      xf_11_bad
-        movzx   eax,word ptr [vdm_ctx+V86C_EDX]
-        push    eax
-        dec     eax
-        shl     eax,4
-        call    umb_isupper
-        pop     eax
-        jz      xf_11_bad
-        movzx   ebx,word ptr [vdm_ctx+V86C_EBX]
-        call    lm_resize
-        jc      xf_12_small
-        jmp     xms_ok
-xf_12_small:
-        mov     word ptr [vdm_ctx+V86C_EDX],bx
-        mov     bl,XSE_NOUMB
+        mov     bl,XSE_NOTIMPL
+xf_umberr:
+        mov     byte ptr [vdm_ctx+V86C_EBX+1],0 ; all of BX, as 6.22's
         jmp     xms_err
 
 ;---------------------------------------------------------------------

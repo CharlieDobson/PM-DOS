@@ -1,15 +1,18 @@
 ;=====================================================================
 ; UMBTEST.ASM - UMBTEST.COM, upper memory measured from a DOS box.
 ;
-; Upper memory has three ways of being asked about and they are all
-; the same memory: 21h/58h and 48h with the strategy bits, XMS
-; functions 10h-12h, and the MCB chain itself, which a program is
-; entitled to walk and which MEM does walk.  Nothing here trusts a
-; report - every check that says a block was allocated goes on to
-; WRITE TO IT AND READ IT BACK, because a UMB is the one allocation
-; in this kernel whose address is not backed by the memory that lives
-; at that address on a real machine, and "the page tables were never
-; touched" looks exactly like success right up to the first store.
+; Upper memory has two ways of being asked about and they are the
+; same memory: 21h/58h and 48h with the strategy bits, and the MCB
+; chain itself, which a program is entitled to walk and which MEM
+; does walk.  XMS functions 10h-12h refuse, as MS-DOS 6.22's do with
+; DOS=UMB, and checks 10 and 11 hold them to 6.22's answers.
+;
+; Nothing here trusts a report - every check that says a block was
+; allocated goes on to WRITE TO IT AND READ IT BACK, because a UMB is
+; the one allocation in this kernel whose address is not backed by the
+; memory that lives at that address on a real machine, and "the page
+; tables were never touched" looks exactly like success right up to
+; the first store.
 ;
 ; Eleven checks:
 ;
@@ -23,8 +26,9 @@
 ;    8  relinking works, and the block comes back
 ;    9  the MCB chain walks from the first block to a 'Z' in upper
 ;       memory, passing through umb_head
-;   10  XMS 10h hands out a UMB, and it too is writable
-;   11  XMS 11h gives that one back
+;   10  XMS 10h says none are left: AX=0, BX=00B1h, DX=0
+;   11  XMS 11h and 12h refuse a block 48h gave (B2h, 80h) and
+;       leave it allocated
 ;
 ; Check 7 is the one that cannot be faked by a kernel that simply
 ; hands out conventional memory and calls it upper: with the chains
@@ -325,9 +329,9 @@ t9no:
 t10:
 
 ;=====================================================================
-; 10 - the other door.  XMS function 10h asks the same pool for the
-;      same memory, and a kernel with two pools hands out a paragraph
-;      that 48h has already given to somebody.
+; 10 - XMS 10h says no UMBs are left: AX=0, BX=00B1h, DX=0, MS-DOS
+;      6.22's answer with DOS=UMB, where DOS has taken them all.  BX
+;      and DX go in with other values, so that all of each is checked.
 ;=====================================================================
         mov     dx,OFFSET msg_t10
         call    puts
@@ -335,52 +339,80 @@ t10:
         int     2Fh
         cmp     al,80h
         jne     t10bad
+        push    es
         mov     ax,4310h
         int     2Fh
         mov     word ptr [xmsent],bx
         mov     word ptr [xmsent+2],es
+        pop     es
 
         mov     ah,10h
-        mov     dx,40h                  ; 1K again
+        mov     bx,5A5Ah
+        mov     dx,40h                  ; 1K
         call    dword ptr [xmsent]
         or      ax,ax
-        jz      t10bad
-        mov     [xmbseg],bx
-        cmp     bx,[umbhead]
-        jbe     t10bad
-
-        push    es                      ; and writable, as before
-        mov     es,bx
-        mov     word ptr es:[0],1234h
-        mov     word ptr es:[2],5678h
-        cmp     word ptr es:[0],1234h
-        jne     t10popbad
-        cmp     word ptr es:[2],5678h
-        jne     t10popbad
-        pop     es
+        jnz     t10bad
+        cmp     bx,00B1h
+        jne     t10bad
+        or      dx,dx
+        jnz     t10bad
         call    good
         jmp     short t11
-t10popbad:
-        pop     es
 t10bad:
-        mov     word ptr [xmbseg],0
         call    bad
 t11:
 
 ;=====================================================================
-; 11 - and XMS 11h releases it
+; 11 - XMS 11h and 12h leave a block of DOS's chain alone: 11h answers
+;      AX=0, BX=00B2h and 12h AX=0, BX=0080h, DX as it was each time,
+;      and 49h then frees the block, which is still allocated.
 ;=====================================================================
         mov     dx,OFFSET msg_t11
         call    puts
-        cmp     word ptr [xmbseg],0
-        je      t11bad
+        cmp     word ptr [xmsent+2],0
+        je      t11bad                  ; no XMS driver (10)
+        mov     bx,40h                  ; upper only, from 7 on
+        mov     ah,48h
+        int     21h
+        jc      t11bad
+        mov     [xmbseg],ax
+
         mov     ah,11h
+        mov     bx,5A5Ah
         mov     dx,[xmbseg]
         call    dword ptr [xmsent]
         or      ax,ax
-        jz      t11bad
+        jnz     t11free
+        cmp     bx,00B2h
+        jne     t11free
+        cmp     dx,[xmbseg]
+        jne     t11free
+
+        mov     ah,12h
+        mov     bx,80h                  ; 2K
+        mov     dx,[xmbseg]
+        call    dword ptr [xmsent]
+        or      ax,ax
+        jnz     t11free
+        cmp     bx,0080h
+        jne     t11free
+        cmp     dx,[xmbseg]
+        jne     t11free
+
+        push    es
+        mov     es,[xmbseg]
+        mov     ah,49h
+        int     21h
+        pop     es
+        jc      t11bad                  ; 11h freed it after all
         call    good
         jmp     short done
+t11free:
+        push    es                      ; the run ends clean either way
+        mov     es,[xmbseg]
+        mov     ah,49h
+        int     21h
+        pop     es
 t11bad:
         call    bad
 done:
@@ -456,8 +488,8 @@ msg_t6      db  ' 6 58h/03h unlinks them              ','$'
 msg_t7      db  ' 7 unlinked, upper-only must fail    ','$'
 msg_t8      db  ' 8 relinked, and it works again      ','$'
 msg_t9      db  ' 9 the MCB chain runs through it     ','$'
-msg_t10     db  '10 XMS 10h hands out the same pool   ','$'
-msg_t11     db  '11 XMS 11h releases it               ','$'
+msg_t10     db  '10 XMS 10h: none left, as on 6.22    ','$'
+msg_t11     db  '11 XMS 11h, 12h leave a block alone  ','$'
 
 msg_ok      db  'ok',13,10,'$'
 msg_bad     db  'FAILED',13,10,'$'
