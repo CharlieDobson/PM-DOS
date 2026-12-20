@@ -145,10 +145,20 @@ jf_full:
 
 ;---------------------------------------------------------------------
 ; jft_release - EBX = a slot one table entry has stopped naming.  The
-;               last reference closes it, unless it is a standard one.
-;               CF if that close answered 6 (a write answered Fail, or
-;               the entry was not the file's: fn3E), the slot freed all
-;               the same.  Everything else preserved.
+;               last reference closes it, unless it is a standard one;
+;               any other writes the directory entry of a file that was
+;               written, as 68h does.  CF if that close or commit
+;               answered 6 (a write answered Fail, or the entry was not
+;               the file's: fn3E, fn68), the slot freed all the same if
+;               it was the last.  Everything else preserved.
+;
+; NOT THE LAST REFERENCE IS A CLOSE TOO: MS-DOS 6.22 writes a written
+; file's entry at every close of a handle, a 45h copy's or one a child
+; inherited, and at 46h's close of CX (DOS4SRC dos\close.asm, DOS_CLOSE
+; runs CloseEntry whatever the count; measured, LOC5.TXT item 6).
+; Until 2026-12-20 only the last one wrote it, so a program that closed
+; a copy and went on with the original had a size on disk from before
+; its writes.
 ;---------------------------------------------------------------------
 jft_release:
         pushad
@@ -157,7 +167,7 @@ jft_release:
         cmp     byte ptr [jft_ref+ebx],0
         je      jr_last                 ; (a count that was never taken)
         dec     byte ptr [jft_ref+ebx]
-        jnz     jr_out
+        jnz     jr_more
 jr_last:
         cmp     ebx,JFT_STD
         jb      jr_out
@@ -166,7 +176,8 @@ jr_last:
         test    dword ptr [sft_tbl+eax+SFT_FLAGS],SFTF_INUSE
         jz      jr_out
         mov     eax,3E00h               ; the kernel's own close, on the
-        call    k21                     ; slot - k21 frames nest
+jr_call:                                ; slot - k21 frames nest
+        call    k21
         jc      jr_refused
 jr_out:
         popad
@@ -176,6 +187,17 @@ jr_refused:
         popad
         stc
         ret
+jr_more:
+        cmp     ebx,JFT_STD
+        jb      jr_out
+        mov     eax,ebx
+        imul    eax,SFT_LEN
+        mov     eax,dword ptr [sft_tbl+eax+SFT_FLAGS]
+        and     eax,SFTF_INUSE OR SFTF_DIRTY OR SFTF_DEVICE OR SFTF_NET
+        cmp     eax,SFTF_INUSE OR SFTF_DIRTY
+        jne     jr_out                  ; nothing owed on this disk
+        mov     eax,6800h               ; the kernel's own commit
+        jmp     short jr_call
 
 ;=====================================================================
 ; jft_pre - EBP = the frame of a guest's INT 21h, before the handler.
@@ -308,8 +330,9 @@ jp_close:
         ; REFUSED: 6, the handle gone all the same - MS-DOS 6.22's close
         ; on a disk that will not take the entry (KERN4.TXT, K4 W and S),
         ; and its close of a file whose entry is gone (LOC5.TXT item 4).
-        ; 59h's 83 or 2 is the close inside's (fn3E), as it noted it.
-        ; Until 2026-12-20 this said 83 for both.
+        ; 59h's 83 or 2 is the close's or commit's inside (fn3E, fn68:
+        ; jft_release), as it noted it.  Until 2026-12-20 this said 83
+        ; for both.
         mov     word ptr [ebp+F_EAX],ERR_BADHANDLE
         or      dword ptr [ebp+F_FLAGS],FL_CF
         popad

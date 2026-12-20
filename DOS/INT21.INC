@@ -8032,14 +8032,20 @@ ENDIF
 ; 45h - DUP.  BX = handle -> AX = a second handle to the same open
 ;       file.
 ;
-; Handles ARE global-table slots here, so there is nothing to
-; refcount: the new handle is a full COPY of the slot, position and
-; all, and the pair track the file independently from then on.  That
-; is less than DOS promises (its dups share one SFT entry and move
-; together) but exactly enough for what DUP exists for in a
-; single-tasking DOS: COMMAND parking a standard handle while a
-; redirection borrows the slot.  The owner rides along in the copy,
-; so the duplicate belongs to whoever opened the original.
+; A NATIVE PROGRAM'S handles ARE global-table slots, so there is
+; nothing to refcount: its new handle is a full COPY of the slot,
+; position and all, and the pair track the file independently from
+; then on.  That is less than DOS promises (its dups share one SFT
+; entry and move together) but enough for what DUP is for: a shell
+; parking a standard handle while a redirection borrows the slot.
+; The owner rides along in the copy, so the duplicate belongs to
+; whoever opened the original.
+;
+; A DOS PROGRAM'S 45h DOES NOT COME HERE: JFT.INC (jp_dup) gives it a
+; second entry in its own handle table naming the same slot, counted
+; in jft_ref, so its dups share one entry and one position, as DOS's
+; do (VSH.TXT, DUPP d).  Each close of one writes the directory entry
+; of a written file, and the last frees the slot (jft_release).
 ;=====================================================================
 fn45:
         call    sft_getbx

@@ -44424,3 +44424,28 @@ the prompt and in WfW 3.11 boxes, with and without SHARE and VSHARE:
 GONE.C's twelve 5701h cases as 6.22's; CHKDSK clean.  RUNTESTS -All
 -Update moved the seven SFTSCAN.OUT baselines (addresses); -All and
 NLSTESTS all matched.
+
+
+EVERY CLOSE OF A DOS PROGRAM'S HANDLE WRITES THE ENTRY, AS ON 6.22
+(2026-12-20; AFTER-REVIEW.TXT item 6, C:\Temp\pmk\loc5\LOC5.TXT)
+  - The native kernel wrote a DOS program's file entry only at the
+last close of the open file.  With a 45h copy, a handle a child
+inherited, or the handle 46h closes, the first close wrote nothing:
+the size on disk stayed from before the writes until the last close.
+MS-DOS 6.22 writes the entry of a written file at every close.  Now
+jft_release does a 68h when other handles still name the file.
+A copy's close of a file whose entry is gone answers 6, 59h code 2
+at locus 2, as 6.22 does (item 4).  Same for 46h's close and the
+handles a program leaves open when it ends.
+  - fn45's comment said a DOS program's dup is a copy of the slot.  A
+DOS program's dup shares the slot and its position (jp_dup); the
+comment now says so.
+  - RMDOS already wrote the entry at every close.  A file on a share
+is not changed.
+  DELIVERED: BIN and IMAGES (the VM with the item 8 and 9 locus entry),
+on top of round 7 (made and measured on 766141f, then rebased onto
+8c5e283); PMDOS.SYS 216,372 and RMDOS.SYS 56,736, both the same size as
+before.  Tested in QEMU against 6.22 at the prompt and in WfW 3.11
+boxes, with and without SHARE and VSHARE: DUPP a-d, V1P's dup case, and
+GONE's G5 and U1-U4 as 6.22's; CHKDSK clean.  RUNTESTS -All -Update
+moved no baselines; -All and NLSTESTS all matched.
