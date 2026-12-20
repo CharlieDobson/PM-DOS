@@ -2087,7 +2087,8 @@ rd_stkpsp   dw  RD_STKLVL dup (0)
 ;--- included where linear 10000h falls - see the note there.
 
 ;--- THE END OF THE IMAGE, and the start of the room rd_layout lays the
-;--- file table out in.  It has to hold the most FILES= can ask for.
+;--- file table out in.  It has to hold the most FILES= can ask for and
+;--- the ten more a box hands out (SFT_TOP, RMFILE.INC).
 ;--- The sector cache's tables were after the file table until
 ;--- 2026-12-09, and are RMCACHE.SYS's own now, in its own block.
 rd_imgend:
@@ -2104,7 +2105,7 @@ ELSE
 ;--- ...AND BEHIND IT RMSHARE.INC'S TABLES (rs_layout): whose each entry
 ;--- is, and at least SHARE.EXE's twenty locks.  A trace build has them
 ;--- if there is room, and sharing is off if there is not.
-IF (rd_imgend - h_sig) + RMH_BASE + 15 + 12 + (SFT_MAX + 1) * SFT_LEN + SFT_MAX * RSO_LEN + RS_MINLK * RSL_LEN GT RD_TAILEND
+IF (rd_imgend - h_sig) + RMH_BASE + 15 + 12 + (SFT_TOP + 1) * SFT_LEN + SFT_TOP * RSO_LEN + RS_MINLK * RSL_LEN GT RD_TAILEND
         .ERR    <RMDOS.ASM: the room after the image is too small for FILES= and SHARE=>
 ENDIF
 ENDIF

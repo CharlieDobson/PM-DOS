@@ -44615,3 +44615,43 @@ eight, file for file the same.  On S:, the same 375 warnings;
 RUNTESTS -All -Update moved nothing, the -All after matched; NLSTESTS
 9 rows matched; the VM's boot check (XCOPY, DELTREE, MEM, CHKDSK,
 MODE, TREE) the same as before.
+
+
+A WINDOWS DOS BOX OPENS AS MANY FILES AS ON 6.22
+(2026-12-20; AFTER-REVIEW.TXT item 7, the box half, fix (a) on
+Charlie's word; C:\Temp\pmk\loc5\LOC5.TXT 7.6 G1 and item 10)
+  - In a WfW 3.11 box MS-DOS 6.22 hands out every entry in the file
+table's chain, the ones Windows links in too: below FILES=30 enough
+to make 30, then DOSMGR's PerVMFiles= (10).  A box there has FILES= +
+10 entries, 40 at least.  RMDOS hands out its own first block only,
+so at FILES=64 a box opened 46 files (6.22 56) and at FILES=20 2
+(6.22 22).
+  - RMDOS's first block now has FILES= + 10 entries, 40 at least
+(SFT_VMFILES, SFT_BOXMIN, rd_layout).  A box opens 56 at FILES=64, 32
+at 40 and 22 at 30, 25, 21, 20 and 10, one more with 32-bit file
+access: 6.22's numbers.  The prompt is not changed (60 at FILES=64, 16
+at 20).
+  - The table is built in the 64K RMDOS already takes, so no memory
+moves.  What is left there for SHARE='s locks is less: 272 at most at
+FILES=64 (317 before), 425 at FILES=20 (515); the default 20 fit.
+  - Still not as 6.22: RMDOS never hands out DOSMGR's block, which
+6.22 gives each box of its own.  A box that takes every free entry
+leaves none for Windows and the other boxes, and starting another box
+then fails with "Insufficient file handles" (6.22 starts it).  That
+was so before too, at FILES=64; at FILES=20 a box now gets that far.
+AFTER-REVIEW.TXT item 21.  With no Windows the table is also FILES= +
+10, 40 at least, where DOS's is FILES=.
+  DELIVERED: BIN, IMAGES and the VM.  RMDOS.SYS 56,976, the same
+length; PMDOS.SYS the same file; RMDOS's room in front of its stacks
+565 -> 554 bytes.  Tested in QEMU against 6.22 in WfW 3.11 boxes, with
+VSHARE, without, with SHARE=OFF and with 32-bit file access, at
+FILES=10 to 64: SFTW's walks and counts, V1P F, GONE, DUPP and V1P as
+before; Windows 3.1 in standard mode starts and ends (a DOS program
+from standard mode not tested); CHKDSK clean.  RUNTESTS -All -Update
+moved SFTSCAN.OUT (RMDOS's "CON" strings 11 bytes up; the table found
+is the same); -All and NLSTESTS all matched.
+On S:, on 74edd2f: the same 375 warnings, and RMDOS.SYS byte for byte
+LOC5's; RUNTESTS -All -Update moved SFTSCAN.OUT on all seven machines
+(as LOC5's), the -All after matched; NLSTESTS 9 rows matched; the
+VM's boot check (XCOPY, DELTREE, MEM, CHKDSK, MODE, TREE) the same as
+before.

@@ -75,12 +75,27 @@ NF_CLEAN        EQU 40h                 ; devid_file_clean, the LOW byte
 NC_ISNET        EQU 80h                 ; curdir_isnet, the high byte of
                                         ; CDS_FLAGS: the redirector's drive
 
-SFT_MIN         EQU 8                   ; the file table is FILES= entries
-SFT_MAX         EQU 64                  ; (rd_layout): DOS's floor, and the
-                                        ; kernel's FILES_TOP, which FILES=
-                                        ; never says more than.  Windows
-                                        ; keeps seventeen files open at once
-                                        ; before the shell has even started
+SFT_MIN         EQU 8                   ; FILES= (rd_layout): DOS's floor,
+SFT_MAX         EQU 64                  ; and the kernel's FILES_TOP, which
+                                        ; FILES= never says more than.
+                                        ; Windows keeps seventeen files open
+                                        ; at once before the shell has even
+                                        ; started
+;--- AND THE FIRST BLOCK HAS TEN MORE, AND AT LEAST FORTY (2026-12-20).
+;--- Under Windows for Workgroups 3.11 MS-DOS 6.22 hands out every entry
+;--- in the chain, the blocks Windows links in too: below FILES=30 what
+;--- makes thirty, then DOSMGR's PerVMFiles= (ten).  So a box at
+;--- FILES=64 has 74 entries and opens 56 files, at FILES=40 50 and 32,
+;--- at FILES=10 to 30 40 and 22 (measured, LOC5.TXT 7.1 and 10.B).
+;--- RMDOS hands out its first block only, so that block holds them:
+;--- FILES= plus SFT_VMFILES, and SFT_BOXMIN at least.  DOSMGR's block
+;--- is still linked behind the second one, and nothing here hands it
+;--- out.  Parked with no Windows the table is that size too, where a
+;--- DOS's is FILES=.
+SFT_VMFILES     EQU 10                  ; DOSMGR's PerVMFiles= default
+SFT_BOXMIN      EQU 40                  ; a box's chain on 6.22 below FILES=30
+SFT_TOP         EQU SFT_MAX + SFT_VMFILES       ; the most the first block
+                                        ; holds: what the build makes room for
 RD_TAILEND      EQU 0FFF0h              ; the end of the room after the image
 JFT_COUNT       EQU 20                  ; what fits in a PSP, and what a
                                         ; process starts with.  It is NOT the
@@ -1518,21 +1533,24 @@ ENDIF
 ; AND IT IS NOT IN THE IMAGE (2026-11-01).  It was eighty entries here
 ; whatever FILES= said - 4.7K of the segment.  rd_layout builds both
 ; blocks in the room after the image instead, the first with as many
-; entries as FILES= hands out, and these say where.
+; entries as FILES= hands out (and the ten a DOS hands out of Windows'
+; blocks: SFT_VMFILES), and these say where.
 rd_sfthp    dw  0                       ; the first block's header
 rd_sftp     dw  0                       ; ...its entries
-rd_nsft     dw  0                       ; ...how many: FILES=
+rd_nsft     dw  0                       ; ...how many: FILES= + SFT_VMFILES,
+                                        ; SFT_BOXMIN at least (rd_layout)
 rd_sftep    dw  0                       ; the second block, one entry
 
 ;=====================================================================
 ; rd_layout - the room after the image: the file table, as many entries
-;             as FILES= said, laid out as DOS lays out its blocks - a
-;             header (next, count), the entries, and a second block of
-;             one entry that ends the chain (see above for why both).
-;             What is left after it is not used: the sector cache's
-;             tables were there until 2026-12-09, and are RMCACHE.SYS's
-;             own now (RMCLINK.INC).  Runs before anything opens a
-;             file or publishes the list of lists.
+;             as FILES= said and SFT_VMFILES more (SFT_BOXMIN at least),
+;             laid out as DOS lays out its blocks - a header (next,
+;             count), the entries, and a second block of one entry that
+;             ends the chain (see above for why both).  Then SHARE='s
+;             tables (rs_layout).  What is left after them is not used:
+;             the sector cache's tables were there until 2026-12-09, and
+;             are RMCACHE.SYS's own now (RMCLINK.INC).  Runs before
+;             anything opens a file or publishes the list of lists.
 ;=====================================================================
 rd_layout:
         pusha
@@ -1548,6 +1566,11 @@ rdl_notlow:
         jbe     rdl_nothigh
         mov     ax,SFT_MAX
 rdl_nothigh:
+        add     ax,SFT_VMFILES          ; what a DOS hands out of Windows'
+        cmp     ax,SFT_BOXMIN           ; blocks (SFT_VMFILES above)
+        jae     rdl_nottop
+        mov     ax,SFT_BOXMIN
+rdl_nottop:
 IFDEF RD_STKFLOAT
         ; A TRACE BUILD MAY NOT HAVE ROOM FOR THAT MANY (RMDOS.ASM, at
         ; rd_imgend): the entries that fit between the image and

@@ -325,7 +325,7 @@ RCX_BIOS        EQU     02h             ; dw  db: the transfer's BIOS drive
 RCX_VFLAGS      EQU     04h             ; dw  db: ...its volume's VF_*
 RCX_RW          EQU     06h             ; dw  db: ...0 read, 1 write
 RCX_SHARED      EQU     08h             ; dw  db: drives VFAT shares (rd_shared)
-RCX_NSFT        EQU     0Ah             ; dw  dw: FILES= (rd_nsft), for the log
+RCX_NSFT        EQU     0Ah             ; dw  dw: rd_nsft, for the log
 RCX_RAW         EQU     0Ch             ; dw  far rd_raw: EAX ECX ES:BX SI -> CF
 RCX_XMS         EQU     0Eh             ; dw  far: the XMS driver's entry
 RCX_DOMOVE      EQU     10h             ; dw  far rx_domove: ESI EDI ECX -> CF
