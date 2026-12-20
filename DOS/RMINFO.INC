@@ -992,6 +992,13 @@ sda_pull:
         mov     al,byte ptr es:[RL_SDA + SD_DRIVE]
         mov     byte ptr cs:[rd_drive],al
         mov     ax,word ptr es:[RL_SDA + SD_EXTERR]
+        cmp     ax,word ptr cs:[rd_lasterr]
+        je      sdp_err
+        ; ANOTHER HAS PUT AN ERROR THERE - IFSMGR, for a call it answered
+        ; itself - or another box's is in rd_lasterr: what rd_callerr
+        ; says of RMDOS's last one (rs_end) is not said of this one.
+        mov     byte ptr cs:[rd_callerr],0
+sdp_err:
         mov     word ptr cs:[rd_lasterr],ax
         mov     ax,word ptr es:[RL_SDA + SD_EXITCODE]
         mov     word ptr cs:[rd_exitcode],ax

@@ -4056,6 +4056,13 @@ ERR_GENERAL     EQU     1Fh                     ; general failure - what DOS
 ; tables is a critical error's device.
 LOC_CALL        EQU     0FEh
 
+; err_onnet (INT21.INC) says where last_err came from, for the locus
+; err_classify gives it: 0 the code's row, 1 a share (2; a sharing
+; violation 3), 2 an FCB call on a share (3), and ERRAT_CALL the call's
+; locus as it stands, as for a LOC_CALL row - the 2 a close leaves when
+; the file's directory entry is gone (sc_body).
+ERRAT_CALL      EQU     3
+
 ;---------------------------------------------------------------------
 ; INT 24h - the critical-error interface, shared by the kernel that
 ; raises one and the handler that answers it.

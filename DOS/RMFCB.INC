@@ -97,8 +97,14 @@ fn10:
         call    fb_bound                ; -> BX = its slot
         jc      fb10_none
         call    fb_close
+        jc      fb10_gone
 fb10_none:
         jmp     i21_ok0
+        ; THE ENTRY NO LONGER THE FILE'S: FFh, and the 2 the close noted
+        ; for 59h (file_commit), as MS-DOS 6.22's $FCB_Close answers it
+        ; (DOS4SRC dos\fcbio.asm; LOC5.TXT item 4).  It said 0.
+fb10_gone:
+        jmp     i21_okff
 
 ;=====================================================================
 ; 11h - find first, 12h - find next, in the current directory of the
@@ -1050,7 +1056,8 @@ fbl_out:
         ret
 
 ;--- fb_close - BX = a slot (times 2): its entry closed as a handle's
-;--- is, the directory entry written, and the slot free.  The sixteen-bit
+;--- is, the directory entry written, and the slot free.  CF if the
+;--- entry was not the file's any more (sft_release).  The sixteen-bit
 ;--- registers are kept (fb_open holds its name in DX across one).
 fb_close:
         cmp     word ptr [fb_stamp + bx],0

@@ -146,9 +146,9 @@ jf_full:
 ;---------------------------------------------------------------------
 ; jft_release - EBX = a slot one table entry has stopped naming.  The
 ;               last reference closes it, unless it is a standard one.
-;               CF if that close was refused (a write answered Fail:
-;               sft_close), the slot freed all the same.  Everything
-;               else preserved.
+;               CF if that close answered 6 (a write answered Fail, or
+;               the entry was not the file's: fn3E), the slot freed all
+;               the same.  Everything else preserved.
 ;---------------------------------------------------------------------
 jft_release:
         pushad
@@ -305,13 +305,13 @@ jp_close:
         mov     byte ptr [esi+edx],0FFh
         call    jft_release
         jnc     jp_ok
-        ; REFUSED: 6, the handle gone all the same, and 59h 83 - MS-DOS
-        ; 6.22's close on a disk that will not take the entry (KERN4.TXT,
-        ; K4 W and S).  The close inside said so; this one said "done".
+        ; REFUSED: 6, the handle gone all the same - MS-DOS 6.22's close
+        ; on a disk that will not take the entry (KERN4.TXT, K4 W and S),
+        ; and its close of a file whose entry is gone (LOC5.TXT item 4).
+        ; 59h's 83 or 2 is the close inside's (fn3E), as it noted it.
+        ; Until 2026-12-20 this said 83 for both.
         mov     word ptr [ebp+F_EAX],ERR_BADHANDLE
         or      dword ptr [ebp+F_FLAGS],FL_CF
-        mov     ax,ERR_FAIL24
-        call    err_note
         popad
         stc
         ret

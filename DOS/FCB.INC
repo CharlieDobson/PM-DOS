@@ -133,9 +133,17 @@ f10_have:
         mov     esi,edi
         call    sft_close
         call    fcb_unbind
+        cmp     byte ptr [sc_gone],0
+        jne     f10_gone
         jmp     fcb_ok
 f10_bad:
         jmp     fcb_fail
+        ; THE ENTRY NO LONGER THE FILE'S: FFh, and the 2 the close noted
+        ; for 59h (sc_body), as MS-DOS 6.22's $FCB_Close answers it
+        ; (DOS4SRC dos\fcbio.asm; measured, LOC5.TXT item 4).  It said 0.
+f10_gone:
+        mov     byte ptr [ebp+F_EAX],0FFh
+        jmp     i21_ok
 
 ;=====================================================================
 ; 11h - find first, 12h - find next

@@ -1868,8 +1868,13 @@ i21_unsup:
 i21_fail:                               ; AX = the error code
         mov     [bp+F_AX],ax
         mov     [rd_lasterr],ax
+        mov     byte ptr [rd_callerr],0 ; at its row's locus (rs_end)
         or      word ptr [bp+F_FL],FL_CF
         ret
+i21_gone:                               ; 6, with the 2 file_commit noted
+        mov     word ptr [bp+F_AX],ERR_BADHANDLE        ; for 59h: a close
+        or      word ptr [bp+F_FL],FL_CF                ; or a commit of a
+        ret                             ; file whose entry was gone
 
 ;--- i21_failmk - i21_fail, but 82, a directory with no room for one
 ;--- more entry (sub_create), is answered 5 with 59h saying 82, as

@@ -44376,3 +44376,30 @@ T6 as before; UID and SDAQ again on 8c5e283 with the whole stack:
 SDA+1Eh the same.  RUNTESTS -All -Update moved no baseline on 766141f;
 on 8c5e283 it moved the seven SFTSCAN.OUT (RMDOS's table 16 bytes
 lower).  -All and NLSTESTS all matched.
+
+
+A CLOSE OF A FILE WHOSE ENTRY IS GONE ANSWERS 6, AS ON MS-DOS 6.22
+(2026-12-20; AFTER-REVIEW.TXT item 4, C:\Temp\pmk\loc5\LOC5.TXT)
+  - A file written after its name was deleted or renamed (no SHARE)
+was closed and committed with "done" by both kernels.  MS-DOS 6.22
+answers 3Eh and 68h with 6, and 59h then says 2 at locus 2 (class
+08h, action 03h).  The handle is freed all the same, the data and
+the FAT still go out, and the entry stays owed: a second 68h, and a
+3Eh after a 68h, answer 6 again.  An FCB's 10h answers FFh.  Both
+kernels now do the same (sc_body; RMDOS file_commit).  46h's close
+of CX and the sweep at a program's end answer nothing for it but
+leave the 2 for 59h, as 6.22's do; 0Dh closes nothing, as before.
+  - That 2 is at the call's locus, as item 2's codes are: 2 right
+after the close, and where each later call leaves it.  A new
+err_onnet value says so natively (ERRAT_CALL, PMDOS.INC); RMDOS
+keeps a byte per box for it (rd_callerr).
+  - A refused close of a DOS program's handle no longer writes 83
+over the code the close inside noted (JFT.INC).  For Fail that close
+notes 83 itself.
+  DELIVERED: BIN and IMAGES (the VM with the item 8 and 9 locus entry),
+on top of round 7 (made and measured on 766141f, then rebased onto
+8c5e283); RMDOS.SYS 56,682 -> 56,726.  Tested in QEMU against 6.22 at
+the prompt and in WfW 3.11 boxes, with and without SHARE and VSHARE:
+GONE.C's cases as 6.22's, except a duplicate's close in the native
+kernel (item 6); CHKDSK clean.  RUNTESTS -All -Update moved the seven
+SFTSCAN.OUT baselines (addresses); -All and NLSTESTS all matched.

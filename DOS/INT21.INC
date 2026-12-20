@@ -1214,6 +1214,12 @@ i21_failed:
         or      dword ptr [ebp+F_FLAGS],FL_CF
         ret
 
+;--- i21_gone - a close or a commit of a file whose directory entry was
+;--- no longer its own: 6, with the 2 sc_body noted for 59h.
+i21_gone:
+        mov     word ptr [ebp+F_EAX],ERR_BADHANDLE
+        jmp     short i21_failed
+
 ;--- i21_fshare - i21_fail's for a sharing or a lock violation on this
 ;--- machine's own disks (SHARE.INC): the call answers in its own words
 ;--- and 59h keeps 32 or 33 (err_narrow) - 5 from an open, a create, a
@@ -4273,9 +4279,13 @@ fn68:
         jc      f68_bad
         call    sft_flush
         jc      f68_bad                 ; refused: 6, still owed (sc_body)
+        cmp     byte ptr [sc_gone],0    ; the entry not the file's: 6 too
+        jne     f68_gone
         jmp     i21_ok
 f68_bad:
         jmp     i21_ebadh
+f68_gone:
+        jmp     i21_gone
 
 ;=====================================================================
 ; 41h - delete file.  EDX -> path (no wildcards at this level).
@@ -5841,10 +5851,14 @@ fn3E:
         jc      f3E_bad
         call    sft_close               ; flushes size/cluster/FAT if dirty
         jc      f3E_bad                 ; refused: 6, the handle closed
-f3E_ok:                                 ; all the same (sc_body)
+        cmp     byte ptr [sc_gone],0    ; all the same (sc_body); and 6
+        jne     f3E_gone                ; if the entry was not the file's
+f3E_ok:
         jmp     i21_ok
 f3E_bad:
         jmp     i21_ebadh
+f3E_gone:
+        jmp     i21_gone
 
 ;---------------------------------------------------------------------
 ; sft_flush - put the SFT entry at ESI on the disk: the size, the first
@@ -5867,6 +5881,7 @@ sft_flush:
 ; sft_close - close the SFT entry at ESI, writing back the directory
 ;             entry and the FAT if the file was written to.  CF if a
 ;             write was refused (Fail); the slot is freed either way.
+;             sc_gone: the entry was no longer the file's (below).
 ;
 ; AS MS-DOS 6.22 CLOSES ON A DISK THAT REFUSES: 3Eh and 68h answer 6,
 ; the close frees the handle all the same, and a 68h's entry is owed
@@ -5880,6 +5895,7 @@ sft_close:
 sc_body:
         mov     eax,[crit_nfail]
         mov     [sc_nfail],eax
+        mov     byte ptr [sc_gone],0
         test    dword ptr [esi+SFT_FLAGS],SFTF_NET
         jz      sc_notnet
         cmp     byte ptr [sc_keepopen],0
@@ -5902,6 +5918,8 @@ sc_notnet:
         jc      sc_clear                ; volume gone - drop the entry
 
         mov     edi,esi                 ; EDI = the SFT entry
+        mov     byte ptr [call_loc],2   ; at the disk, as DirFromSFT puts
+                                        ; it (DOS4SRC dos\close.asm)
 
         ; restore the directory the entry lives in
         xor     al,al
@@ -5922,9 +5940,16 @@ sc_ctx:
         ; dos\close.asm, CloseEntry).  This wrote the size, the first
         ; cluster and the stamp into whatever was there, and a file made
         ; in the freed entry was given the deleted one's size and clusters
-        ; and lost its own (VSH.TXT, V1).  The FAT still goes out.  MS-DOS
-        ; 6.22 answers such a close or commit with 6, and 59h with 2
-        ; (measured, 2026-12-13); here both succeed, as they always did.
+        ; and lost its own (VSH.TXT, V1).  The FAT still goes out.
+        ;
+        ; AND THE CLOSE SAYS SO, as MS-DOS 6.22's does: 3Eh and 68h answer
+        ; 6, an FCB's 10h FFh, and 59h then says 2 at the close's locus,
+        ; 2 (08h/03h/02h); 3Eh frees the handle all the same, and a 68h's
+        ; entry stays owed, so a second 68h and the close answer 6 again
+        ; (measured, LOC5.TXT item 4, GONE.C).  59h's code is noted here,
+        ; whoever closes: 46h's close of CX and the sweep at a program's
+        ; end answer nothing for it but leave it, as 6.22's do.  Until
+        ; 2026-12-20 every one of them said "done".
         cmp     byte ptr [edi+SFT_NAME],0
         je      sc_named                ; not known (SFT_NAME)
         push    esi
@@ -5935,7 +5960,7 @@ sc_ctx:
         repe    cmpsb
         pop     edi
         pop     esi
-        jne     sc_flush                ; not the file's any more
+        jne     sc_notfile              ; not the file's any more
 sc_named:
         mov     eax,[edi+SFT_SIZE]
         mov     [esi+DE_SIZE],eax
@@ -5970,9 +5995,12 @@ sc_clear:
         je      sc_free
         ; A commit, not a close.  The entry keeps everything it had
         ; except the claim that it has unwritten data in it - unless a
-        ; write was refused, and then that claim is still true.
+        ; write was refused, and then that claim is still true, or the
+        ; entry was not the file's, and then it is owed for good.
         call    sc_refused
         jc      sc_owed
+        cmp     byte ptr [sc_gone],0
+        jne     sc_owed                 ; (CF clear)
         and     dword ptr [esi+SFT_FLAGS],NOT SFTF_DIRTY
 sc_owed:
         popad
@@ -5984,6 +6012,14 @@ sc_free:
         call    sc_refused
         popad
         ret                             ; CF: sc_refused's
+
+;--- sc_notfile - sc_body's: the entry is not the file's.  Noted for
+;--- the call (sc_gone) and for 59h, then on to the FAT.
+sc_notfile:
+        mov     byte ptr [sc_gone],1
+        mov     word ptr [last_err],ERR_NOFILE
+        mov     byte ptr [err_onnet],ERRAT_CALL
+        jmp     sc_flush
 
 ; sc_refused - CF if INT 24h was answered Fail since sc_body began
 sc_refused:
@@ -5999,7 +6035,8 @@ scr_none:
         ret
 
 sc_keepopen db  0                       ; sft_flush, rather than sft_close
-            db  0,0,0
+sc_gone     db  0                       ; the entry was not the file's
+            db  0,0
 sc_nfail    dd  0                       ; crit_nfail as sc_body began
 
 ;=====================================================================
@@ -8376,6 +8413,15 @@ ec_call:
         jne     ec_loc
         mov     ch,byte ptr [call_loc]
 ec_loc:
+        ; THE 2 OF A CLOSE WHOSE ENTRY WAS GONE IS AT THE CALL'S LOCUS
+        ; TOO (err_onnet ERRAT_CALL, sc_body): 2 right after it, as the
+        ; close leaves it, and a later call's after that, as 6.22 (LOC5.TXT
+        ; item 4).
+        cmp     byte ptr [err_onnet],ERRAT_CALL
+        jne     ec_net
+        mov     ch,byte ptr [call_loc]
+        jmp     short ec_f24
+ec_net:
         ; AN ERROR ON A SHARE IS AT LOCUS 2, "block device", whatever its
         ; code: what MS-DOS 6.22 says under Windows for Workgroups 3.11's
         ; redirector for 1, 2, 3, 5, 18, 54 and 80 (measured, KERN3.TXT,
@@ -15804,7 +15850,8 @@ sft_nextstamp dd 1                      ; the next SFT claim id.  Never 0.
 p29_adv     dd  0
 last_err    dw  0                       ; what 59h reports; set by i21_fail
 err_onnet   db  0                       ; 1: last_err came from a share
-                                        ; (2: an FCB call's there, locus 3)
+                                        ; (2: an FCB call's there, locus 3;
+                                        ; ERRAT_CALL: at call_loc, PMDOS.INC)
 call_loc    db  1                       ; the locus the call is at, for a
                                         ; LOC_CALL code (err_classify)
 con_pending db  0                      ; second byte of an extended key,

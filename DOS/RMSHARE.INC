@@ -1005,6 +1005,7 @@ rs_end:
 rse_ours:                               ; deleted another did not
         mov     ax,[rs_code]
         mov     [rd_lasterr],ax
+        mov     byte ptr [rd_callerr],0
         mov     es,[rd_lowseg]
         mov     byte ptr es:[RL_SDA + SD_LOCUS],2
         jmp     short rse_out
@@ -1022,10 +1023,26 @@ rse_worked:
         jbe     rse_out                 ; as it was (rd_locbegin)
         cmp     al,59h
         je      rse_out
+        ; A CODE NOTED AT THE CALL'S LOCUS - the 2 of a close whose entry
+        ; was gone (file_commit) - goes on at the locus each later call
+        ; leaves, as a LOC_CALL code does: rd_callerr is 2 in the call
+        ; that noted it, 1 after.  46h's close of CX and the sweep at a
+        ; program's end note it in a call that works.
+        cmp     byte ptr [rd_callerr],0
+        je      rse_wrow
+        mov     byte ptr [rd_callerr],1
+        jmp     short rse_call
+rse_wrow:
         call    rs_iscall
         jne     rse_out
         jmp     short rse_call
 rse_failed:
+        cmp     byte ptr [rd_callerr],2 ; noted in this call: its locus
+        mov     byte ptr [rd_callerr],0 ; (MOV keeps the flags)
+        jne     rse_frow
+        mov     byte ptr [rd_callerr],1
+        jmp     short rse_call
+rse_frow:
         call    rs_iscall
         mov     al,0                    ; (MOV keeps the flags)
         jne     rse_put

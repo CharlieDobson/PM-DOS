@@ -132,7 +132,9 @@ cnt_out:
 ;   rd_f59 and rd_c24loc - what 59h tells of a critical error answered
 ;     Fail, as the error itself is each box's (the swappable area);
 ;   rd_callloc, after rd_c24loc - the locus a call is at (rs_end), which
-;     a call waiting for a key must find as it left it (LOC5, 2026-12-20).
+;     a call waiting for a key must find as it left it (LOC5, 2026-12-20),
+;     and rd_callerr after it - that 59h's code is at that locus, as the
+;     2 of a close whose entry was gone is (file_commit).
 ; The machine DOSMGR says a box is (callout 0's User_ID, which it writes
 ; as each one starts) was here too, at a word of its own, from VSH plan
 ; B until LOC5 (2026-12-20): before plan B one word for all, the last box
@@ -189,12 +191,12 @@ rd_inst     dw  OFFSET con_pend, 0, 4   ; con_pend to rd_carpos
             dw  RL_BRKFLAG, 0, 1        ; (the low block's segment)
             dw  OFFSET rd_cerr, 0, 13   ; rd_cerr to rd_frss
             dw  OFFSET rd_f59, 0, 3
-            dw  OFFSET rd_c24loc, 0, 2  ; rd_c24loc and rd_callloc
+            dw  OFFSET rd_c24loc, 0, 3  ; rd_c24loc to rd_callerr
             dd  0                       ; the list's end
 IF (OFFSET rd_carpos - OFFSET con_pend) NE 3
         .ERR    <RMCON2.INC: con_pend, rd_conch, rd_pflag, rd_carpos are no longer four bytes in a row>
 ENDIF
-; (rd_c24loc and rd_callloc: RMDEV3.INC checks they are two in a row)
+; (rd_c24loc to rd_callerr: RMDEV3.INC checks they are three in a row)
 ; (rd_cerr to rd_frss: RMDOS.ASM checks they are thirteen bytes in a row)
 
 ;=====================================================================

@@ -519,6 +519,14 @@ rd_c24loc   db  2                       ; the critical error's locus (rcr_note)
 rd_callloc  db  1                       ; the locus the call is at, for a
                                         ; LOC_CALL code: each box's, with
                                         ; rd_c24loc (RMCON2.INC, rd_inst)
+rd_callerr  db  0                       ; 59h's code is at the call's locus
+                                        ; though its row is not LOC_CALL:
+                                        ; 2 noted in this call, 1 before
+                                        ; it (file_commit, rs_end); each
+                                        ; box's, with the two above
 IF (OFFSET rd_callloc - OFFSET rd_c24loc) NE 1
         .ERR    <RMDEV3.INC: rd_c24loc and rd_callloc are no longer two bytes in a row>
+ENDIF
+IF (OFFSET rd_callerr - OFFSET rd_callloc) NE 1
+        .ERR    <RMDEV3.INC: rd_callloc and rd_callerr are no longer two bytes in a row>
 ENDIF

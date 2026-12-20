@@ -573,7 +573,8 @@ sar_done:
         ret
 
 ; BX = a handle.  Drops one reference, and frees the entry if it was the
-; last.
+; last.  CF if the file's directory entry was not its own any more
+; (file_commit): the reference is dropped all the same.
 ;
 ; EVERY CLOSE COMMITS THE FILE (2026-11-21), as MS-DOS's DOS_CLOSE does
 ; whatever the count ("All closes decrement the ref count", DOS4SRC
@@ -595,17 +596,24 @@ sft_release:
         je      srl_done
         dec     word ptr [si+SFT_REF]
         call    file_commit             ; every close, not the last alone
+        pushf                           ; (CF: the entry was not the file's)
         cmp     word ptr [si+SFT_REF],0
-        jne     srl_done
+        jne     srl_kept
         call    rs_close                ; the last: its locks go (RMSHARE)
         test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
-        jz      srl_done
+        jz      srl_kept
         cmp     byte ptr [si+SFT_DRIVE],DEV_DRV
-        jne     srl_done
+        jne     srl_kept
         call    drv_close               ; the last handle on a loaded driver
+srl_kept:
+        popf
+        pop     ax
+        pop     si
+        ret
 srl_done:
         pop     ax
         pop     si
+        clc
         ret
 srl_net:
         ; A REDIRECTOR'S FILE: THE REDIRECTOR DROPS THE COUNT, not this DOS.
@@ -689,9 +697,14 @@ ja_full:
 ; differ (DOS4SRC dos\close.asm, CloseEntry); this wrote the size, the
 ; first cluster and the date into whatever was there, and a file made
 ; in the freed entry was given the deleted one's size and clusters, and
-; lost its own (VSH.TXT, V1).  The FAT still goes out.  MS-DOS 6.22
-; answers such a close or commit with 6, and 59h with 2 (measured,
-; 2026-12-13); here both succeed, as they always did.
+; lost its own (VSH.TXT, V1).  The FAT still goes out.
+;
+; AND CF SAYS SO, for the call to answer as MS-DOS 6.22 does: 3Eh and
+; 68h 6, an FCB's 10h FFh, with 59h's 2 at the close's locus, 2 - noted
+; here, whoever closes, as the kernel's sc_body notes it (LOC5.TXT item
+; 4).  The entry stays owed: SFF_WRITTEN is left, so a second 68h and
+; the close after it say 6 again, as 6.22's do.  Until 2026-12-20 all
+; of them said "done".
 ;=====================================================================
 file_commit:
         pusha
@@ -699,6 +712,8 @@ file_commit:
         jnz     fcm_done
         test    byte ptr [si+SFT_FLAGS],SFF_WRITTEN
         jz      fcm_done
+        mov     byte ptr [rd_callloc],2 ; at the disk, as DirFromSFT puts it
+                                        ; (DOS4SRC dos\close.asm)
 
         mov     al,[si+SFT_DRIVE]
         push    si
@@ -726,7 +741,7 @@ file_commit:
         repe    cmpsb
         pop     es
         pop     si
-        jne     fcm_flush               ; not the file's any more
+        jne     fcm_gone                ; not the file's any more
 
         mov     eax,dword ptr [si+SFT_SIZE]
         mov     dword ptr [rd_dirbuf + bx + DE_SIZE],eax
@@ -741,10 +756,17 @@ file_commit:
         or      byte ptr [rd_dirbuf + bx + DE_ATTR],ATTR_ARCHIVE
         call    dir_commit
         call    rs_stamp                ; its other opens take the time
-fcm_flush:
         call    rd_flush
 fcm_done:
         popa
+        clc
+        ret
+fcm_gone:
+        mov     word ptr [rd_lasterr],ERR_NOFILE
+        mov     byte ptr [rd_callerr],2 ; at the call's locus (rs_end)
+        call    rd_flush
+        popa
+        stc
         ret
 
 ;=====================================================================
@@ -1277,6 +1299,7 @@ f3D_bad:
 fn3E:
         call    i21_hsft
         call    sft_release
+        pushf                           ; CF: the entry was gone (6)
         push    es
         push    cx
         push    di
@@ -1287,7 +1310,11 @@ fn3E:
         pop     di
         pop     cx
         pop     es
+        popf
+        jc      f3E_gone                ; the handle closed all the same
         jmp     i21_ok
+f3E_gone:
+        jmp     i21_gone
 
 ;--- 3Fh read --------------------------------------------------------
 fn3F:
@@ -2646,8 +2673,11 @@ fn68:
         call    sft_isnet
         je      f68_done                ; a redirector's file is its own
         call    file_commit
+        jc      f68_gone                ; the entry not the file's: 6
 f68_done:
         jmp     i21_okflush
+f68_gone:
+        jmp     i21_gone
 
 ;--- 6Ch the extended open is in RMXOPEN.INC, behind the stack slots.
 
@@ -3180,12 +3210,14 @@ sub_close:
         push    cx
         push    di
         call    sft_release
+        pushf                           ; its CF (fb_close)
         mov     es,[rd_psp]
         call    jft_ptr
         cmp     bx,cx
         jae     sc3_done
         mov     byte ptr es:[bx+di],0FFh
 sc3_done:
+        popf
         pop     di
         pop     cx
         pop     es
