@@ -100,7 +100,7 @@ param(
 # names others.  -All's last two rows are such runs: DEVICE= with a
 # hardware page and two places, and DEVICEHIGH= with six and none,
 # where the kernel's own mode sets cannot reach DISPLAY.SYS's INT 10h
-# (DEVLOAD.INC dl_hifix) and the font goes back by a refresh.
+# (DEVLOAD.INC dl_histub) and the font goes back by a refresh.
 #
 # -Update writes what this run said as the new baseline, after masking.
 # Run it twice on an unchanged build before trusting a row: anything
@@ -177,6 +177,10 @@ $default = @(
     # ...and the code page, with no DISPLAY.SYS to have one: what MODE
     # CON CP and CHCP say then.  The display rows run it with one.
     'DSPTEST',
+    # a DOS program's standard handles, two of them on one file, and a
+    # 32-bit program it starts working on them; /D runs a DOS program
+    # as the child instead, and answers the same
+    'STDSHR', 'STDSHR /D',
     # the box's interrupt flag as the box sees it: CLI, STI, PUSHF, POPF,
     # IRET and INT, and a timer tick held off and handed over at the
     # instruction that turns the flag back on

@@ -466,12 +466,16 @@ is, and [[LOADHIGH]] for programs.
 Without DOS=UMB, or when no upper memory block is big enough, the
 driver loads in conventional memory and works just the same.
 
-{b}Drivers and programs loaded after it{p}
+{b}Windows{p}
 
-A driver or resident program loaded into conventional memory after a
-driver loaded high can stop the computer when Windows starts or ends,
-or when the screen mode changes.  If that happens, load the high
-driver with DEVICE= instead.
+While Windows runs, a driver loaded high is not there.  Load a driver
+that MS-DOS Prompt needs with DEVICE= instead.
+
+{b}Programs that look for a driver{p}
+
+A program that finds a driver by looking at the code an interrupt
+points to does not find a driver loaded high.  Load that driver with
+DEVICE= instead.
 #examples
     DOS=UMB
     DEVICEHIGH=C:\DRIVERS\ANSI.SYS

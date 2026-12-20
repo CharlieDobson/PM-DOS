@@ -903,8 +903,11 @@ that prepare and select the country's code page.
 
 The selected code page stays on the screen when a program changes the
 screen mode or the number of lines.  [[ANSI.SYS]] and DISPLAY.SYS can
-be loaded in either order, as long as both are loaded with DEVICE= or
-both with DEVICEHIGH=.
+be loaded in either order, each with DEVICE= or DEVICEHIGH=.
+
+While Windows runs, a DISPLAY.SYS loaded with DEVICEHIGH= is not
+there.  To keep the code page in MS-DOS Prompt under Windows, load
+DISPLAY.SYS with DEVICE=.
 #examples
 To let the screen show one code page besides 437:
 

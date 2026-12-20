@@ -43981,3 +43981,83 @@ re-recorded with -Update; the run after: 9 rows matched.  VM: HD16.IMG
 TESTS\DSPTEST.COM added, boot check clean; MEM run first gives the same
 lines on the old and the new image), HD32.IMG, PMDOS.IMG, PMDOS2.IMG,
 PMDOS3.IMG and TESTS.IMG; the old ones kept as .bak-20261219-1913.
+
+
+A 32-BIT PROGRAM STARTED FROM A DOS PROGRAM SHARES ITS HANDLES 0-2
+(2026-12-19; C:\Temp\pmk\dsply\DSPLY.TXT Q11; C:\Temp\pmk\q11\Q11.TXT)
+  - A 32-bit program started from a DOS program was given copies of
+the DOS program's handles 0-2, written back when it ended.  Two of
+those handles on one file (a dup2 of 1 onto 2) became two copies with
+their own positions: output through 1 and 2 overwrote each other,
+and the copy of 2, written back last, lost what went through 1.  A
+46h the 32-bit program left on 0-2 was written over the DOS
+program's own handle.  Now the 32-bit program's 0-2 are the DOS
+program's own slots, with a reference each (VDM.INC d32_swapin and
+d32_swapout, INT21.INC sft_getbx): one position, one size, as on
+DOS.  A DOS program the 32-bit one starts gets the same slots.  46h
+onto 0-2 never closes the DOS program's file: the put-back after
+CMD.EXE's "> FILE" finds the DOS program's own slot again, and a new
+file put on 0-2 gets a copy owned by the DOS program, closed by its
+last reference (d32_dup2).  With FILES= used up that one call fails
+with 4; MS-DOS needs no entry for it.
+  - Also fixed: a 32-bit program's 45h of a handle on a driver that
+refuses the open answered with the error number as the new handle
+(sft_dupent); and after DOS -> 32-bit -> DOS, the 32-bit program's
+character functions 01h-0Ch went to the outer program's handles.
+  - Left as the 32-bit rule: a 32-bit program's own 45h and 46h still
+copy.  CMD.EXE has no 2> or 2>&1 (as 6.22's COMMAND.COM), and no
+32-bit program here dups 1 onto 2, so nothing reaches it.
+  - New test STDSHR (TOOLS\STDSHR.C, STDSHR32.ASM): nine cases of 0-2
+shared, through a 32-bit child, or a DOS one with /D.  DSPTEST's four
+CMD.EXE runs now merge standard error too.
+
+
+VECTORS TAKEN FROM UPPER MEMORY GO THROUGH A STUB
+(2026-12-19; C:\Temp\pmk\dsply\DSPLY.TXT section 14)
+  - A driver loaded with DEVICEHIGH= that hooks a vector gets a
+26-byte stub in conventional memory for it, and the vector points at
+the stub.  The stub goes to the driver in protected mode (a box, a
+DPMI client, a driver's INIT) and to the vector as it was before the
+driver in real mode (the kernel's BIOS calls, RMDOS); while parked
+every stub goes to the old one, so Windows' DOS sessions pass the
+driver by too.  Whatever hooks the vector later chains to the stub,
+so a driver or program loaded low after a high one no longer stops
+the park or MODE CON LINES= (ANSI.SYS low after DISPLAY.SYS high, a
+TSR hooking INT 10h, DISPLAY.SYS low after ANSI.SYS high).  dl_hifix
+is gone.  Cost: 80 bytes of conventional memory (a 64-byte block)
+for each of ANSI.SYS and DISPLAY.SYS loaded high.  This settles the
+previous entry's "Left as it is, for Charlie" bullet.
+  - While parked, the device chain goes round the headers in upper
+memory (dl_hicut, dl_hijoin).  Windows 3.1 in 386 enhanced mode
+stopped at its logo with DISPLAY.SYS loaded high: DOSMGR walked
+links read from where upper memory had been.
+  - A later header of a driver file refused after its INIT now has
+its hooks put back too.
+  - Left for the next round: a resident program loaded high (LH,
+INSTALLHIGH=) with a vector hooked still stops the park, and from
+INSTALLHIGH= the kernel's BIOS calls (also before this change).
+  - Help: DEVICEHIGH's note on drivers loaded after it is replaced by
+two: a driver loaded high is not there while Windows runs, and a
+program that finds a driver by the code its interrupt points to does
+not find one loaded high.  DISPLAY.SYS: either order, each with
+DEVICE= or DEVICEHIGH=, and DEVICE= to keep the code page under
+Windows.
+  DELIVERED (both entries): PMDOS.SYS 211,980 -> 211,992;
+TESTS\DSPTEST.COM 24,052 -> 24,068; TESTS\STDSHR.COM 16,890 and
+STDSHR32.EXE 1,686 (new); HELP.HLP 392 topics.  BIN, IMAGES, the VM.
+Tested: STDSHR and STDSHR /D give real MS-DOS 6.22's (QEMU, a copy of
+the 86Box 6.22 disk) and 5.00's STDSHR /D output but the first line;
+9aa952a's kernel fails eight of the nine cases; free slots the same
+after 100 bridges and after a full table.  Stubs, in QEMU and
+DOSBox-X: every order of ANSI.SYS, DISPLAY.SYS and a TSR hooking INT
+10h, low and high, with LINES=50 and the park; 16, 18 vectors and a
+full driver table; Windows 3.1 in both modes with DISPLAY.SYS high,
+ANSI.SYS low and high, and the TSR.  RUNTESTS -All -Update: 137 x 7
+and 3 x 2; moved: RMFIND's \TESTS 0092 -> 0094 entries and RMTEST's
+"36h free" 68BC -> 68A9 (7 rows), CACHETST's "a write is owed" 5 ->
+4 (6 rows; the test disk's layout), display-hi's MEM.OUT by the stub
+block, display-hi's DSPTEST.OUT by CMD.EXE's CHCP 437 message on
+standard error, now caught; the -All after: all matched.  NLSTESTS:
+9 rows matched.  VM boot check: XCOPY one file more, CHKDSK 2 files
+and 19 clusters, MEM the same.  Not run: Windows with the 32-bit
+change, a real EGA.

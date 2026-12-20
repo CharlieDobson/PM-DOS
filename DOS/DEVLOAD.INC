@@ -122,11 +122,31 @@ DLERR_HIFULL    EQU     8               ; dl_hivec has no room for a vector
 
 DL_HIMAX        EQU     16              ; vectors upper-memory drivers took
 DLH_VEC         EQU     0               ; db - the vector     (dl_hivec)
-DLH_GONE        EQU     1               ; db - 1: out of the table at 0
-                                        ; for a park (dl_hipark)
+DLH_GONE        EQU     1               ; db - a table's vector: 1 while it
+                                        ; is out of the table at 0 for a
+                                        ; park (dl_hipark)
 DLH_NEW         EQU     2               ; dd - what INIT put there
 DLH_OLD         EQU     6               ; dd - what was there before
-DLH_LEN         EQU     10
+DLH_STUB        EQU     10              ; dd - its stub, segment:offset, or
+                                        ; 0 for a table's vector (dl_histub)
+DLH_LEN         EQU     14
+
+; The stub a vector taken from upper memory points at (dl_histub).
+DLS_NEW         EQU     0Fh             ; dd - where it goes in a box: the
+                                        ; driver, or while parked the old
+DLS_OLD         EQU     16h             ; dd - where it goes in real mode
+DLS_LEN         EQU     1Ah
+DL_HIDTABS      EQU     6               ; the vectors that are tables, not
+                                        ; code, and get no stub (dl_hidtab)
+
+; A link in the device chain that a park leads around the headers in
+; upper memory (dl_hicut, dl_hctab).
+DL_HCMAX        EQU     DL_MAX          ; links it may change
+DL_HCWALK       EQU     256             ; headers it follows at most
+DHC_LINK        EQU     0               ; dd - the link, flat
+DHC_OLD         EQU     4               ; dd - what it held
+DHC_NEW         EQU     8               ; dd - what dl_hicut put there
+DHC_LEN         EQU     12
 
 ;=====================================================================
 ; dl_init - the scratch block, taken from conventional memory the
@@ -661,6 +681,7 @@ dl_load:
         jb      dll_initbad             ; too short to hold a header
         mov     dword ptr [dl_hdroff],0
 dll_hdr:
+        mov     byte ptr [dl_hiinit],0  ; a header before this one stays
         mov     eax,[dl_hdroff]         ; the whole header inside the block
         add     eax,DEVH_LEN
         mov     ecx,[dl_brkseg]
@@ -707,8 +728,8 @@ dll_ischar:
         call    dl_doinit
         mov     word ptr ds:[sv_initver],0      ; a MOV: CF survives it
         jc      dll_initbad
-        call    dl_hinote               ; ...and the ones it took
-        jc      dll_hifull
+        call    dl_hinote               ; ...and the ones it took, each
+        jc      dll_undo                ; through a stub; EAX = why not
 
         ; WHAT INIT ASKED TO KEEP, CHECKED BEFORE THE HEADER IS LINKED.
         ; It has to end past this header and inside the block it was
@@ -805,16 +826,13 @@ dll_none:
         jmp     short dll_undo
 dll_full:
         mov     eax,DLERR_FULL
-        jmp     short dll_undo
-dll_hifull:
-        mov     eax,DLERR_HIFULL
 dll_undo:
         push    eax
+        call    dl_hidrop               ; upper memory: what its INIT hooked
         mov     eax,[dl_drvseg]
         mov     ebx,[dl_keep]
         or      ebx,ebx
         jnz     dll_part
-        call    dl_hidrop               ; upper memory: what its INIT hooked
         call    lm_free
         jmp     short dll_undone
 dll_part:
@@ -1401,8 +1419,9 @@ dl_conadopt:
         test    word ptr [esi+DEVH_ATTR],DEV_ATTR_GENIOCTL
         jz      dca_out
         mov     [dl_cprow],edx
-        mov     byte ptr [dl_cpreal],1
-        jmp     short dca_out
+        cmp     esi,0A0000h             ; loaded high, its INT 10h is behind
+        setb    byte ptr [dl_cpreal]    ; a stub, which a BIOS call passes
+        jmp     short dca_out           ; (dl_histub): 0, dl_cpshow's
 dca_con:
         mov     [dl_conrow],edx
         mov     esi,[dl_hdrflat]
@@ -2212,10 +2231,11 @@ dcs_out:
 ;---------------------------------------------------------------------
 ; dl_cpshow - after a text mode the kernel set through the BIOS, and
 ;             after a park: the code page driver's font put back, when
-;             the driver's own INT 10h was not in the way (dl_hifix and
-;             dl_hipark take it out).  A refresh, 440Ch 034Ch with no
-;             pages and then 034Dh, as MODE CON CP REFRESH.  Whatever
-;             dl_cpowed said is paid.  Everything preserved.
+;             the driver's own INT 10h was not in the way (loaded high,
+;             its stub sends both past it: dl_histub).  A refresh,
+;             440Ch 034Ch with no pages and then 034Dh, as MODE CON CP
+;             REFRESH.  Whatever dl_cpowed said is paid.  Everything
+;             preserved.
 ;
 ; dl_cpmode - the same after a mode VBF_SET or vbe_exit set: none for a
 ;             VBE mode (100h and up), which draws no characters.  The
@@ -2277,45 +2297,94 @@ dcw_none:
         ret
 
 ;---------------------------------------------------------------------
-; dl_hisave, dl_hinote, dl_hifix - the vectors a driver in upper memory
-;             takes, kept out of the table BIOS calls run with.
+; dl_hisave, dl_hinote, dl_histub - the vectors a driver in upper
+;             memory takes, each through a stub in conventional memory.
 ;
-; UPPER MEMORY IS PAGED (UMB.INC), and a BIOS call from the kernel runs
-; in real mode with paging off, through the copy of the vector table
-; rm_freeze takes when CONFIG.SYS is done (RMCALL.INC).  A vector there
-; that points into upper memory points at whatever the bus has at that
-; address - nothing, or a ROM - and the kernel's own INT 10h, or the
-; BIOS's INT 1Ch from the clock, runs off into it.  DISPLAY.SYS loaded
-; with DEVICEHIGH= hooks INT 10h, and the first MODE CON LINES= after
-; it stopped the machine.
+; UPPER MEMORY IS PAGED (UMB.INC), AND THREE THINGS RUN WITHOUT IT: a
+; BIOS call from the kernel, in real mode with paging off, through the
+; table at 0 until CONFIG.SYS is done and then through the copy of it
+; rm_freeze takes (RMCALL.INC); a park, where RMDOS and Windows have
+; the machine (PARK.INC); and Windows' own DOS boxes, in that park.  A
+; vector into upper memory points there at whatever the bus has -
+; nothing, or a ROM - and DISPLAY.SYS loaded with DEVICEHIGH= hooks
+; INT 10h: the first MODE CON LINES= after it stopped the machine, and
+; so did the first park.
 ;
-; So for a driver given upper memory dl_hisave keeps the table as it
-; is before INIT, and dl_hinote notes each vector INIT pointed into the
-; driver's own block and what it was before.  dl_hifix, after the copy
-; is taken, puts the old value back in the copy - and in RMT_IRQORIG
-; for an interrupt line - wherever the driver's is still there.  The
-; driver is still reached from a DOS box and from its own requests,
-; which run in V86 mode where upper memory is mapped.  Vectors 0 to 3
-; are left out: the null guard watches them, and no driver takes them.
+; TAKING THE DRIVER'S ADDRESS OUT OF THE TABLES for those trips, as
+; dl_hifix and dl_hipark did until 2026-12-19, mended the vector and not
+; what had chained to it.  A driver or a program loaded after it, low,
+; that hooks the same vector keeps the driver's address to pass calls
+; on to - ANSI.SYS after DISPLAY.SYS takes INT 2Fh, a TSR from INSTALL=
+; or AUTOEXEC.BAT takes INT 10h - and that chain still ran into upper
+; memory: the park stopped, and with the TSR from INSTALL= so did MODE
+; CON LINES=.
 ;
-; THE COPY BEFORE INIT IS KEPT IN BIOS_IVT, which nothing uses until
-; rm_freeze fills it.
+; SO THE VECTOR POINTS AT A STUB, and whatever hooks it later chains to
+; the stub, which is in conventional memory and so is there in every one
+; of those places.  The stub asks the processor where it is.  PE clear
+; is real mode - a BIOS call, RMDOS, a DOS call from Windows in standard
+; mode (RMBRG.INC) - and the stub goes on to the vector as it was before
+; the driver's INIT.  PE set is a DOS box, a driver call or a DPMI
+; client's interrupt under this kernel, nested or not, and upper memory
+; is mapped for every one of them: the stub goes on to the driver.  PE
+; is set under Windows in 386 enhanced mode too, where upper memory is
+; not mapped; that is a park, and the park puts the old address in the
+; driver's place in every stub for the trip (dl_hipark, dl_hiunpark).
 ;
-; A DRIVER REFUSED AFTER ITS INIT, with nothing from its file linked,
-; has its block freed (dll_undo), and a vector its INIT pointed into
-; the block would send every box, BIOS call and park into memory that
-; is no longer the driver's.  dl_hidrop puts each such vector back as
-; the copy has it, in the table at 0, and drops the records dl_hinote
-; made for that INIT, which would otherwise hold slots of dl_hivec.
-; dl_hinote finding no slot for a vector is CF, and dl_load refuses the
-; driver (DLERR_HIFULL) rather than leave the vector out of the record.
+; THE HANDLER GETS WHAT THE CALLER LEFT.  Every register comes back off
+; the stack, and LAHF and SAHF carry SF, ZF, AF, PF and CF across the
+; test; nothing in the stub touches OF, DF, IF or TF.  No PUSHF or POPF,
+; which would each be a trap in a box.
+;
+;   00  50                push    ax
+;   01  9F                lahf                    ; the caller's flags
+;   02  50                push    ax
+;   03  0F 01 E0          smsw    ax
+;   06  86 C4             xchg    ah,al
+;   08  9E                sahf                    ; CF = PE
+;   09  58                pop     ax
+;   0A  73 07             jnc     old             ; real mode
+;   0C  9E                sahf                    ; the caller's flags back
+;   0D  58                pop     ax
+;   0E  EA nn nn ss ss    jmp     far DLS_NEW     ; the driver
+;   13  9E          old:  sahf
+;   14  58                pop     ax
+;   15  EA oo oo ss ss    jmp     far DLS_OLD     ; the vector before INIT
+;
+; A DRIVER NO LONGER FINDS ITS OWN ADDRESS in a vector it took, nor
+; does a program that reads the vector to find the driver.  ANSI.SYS
+; and DISPLAY.SYS read their vectors at INIT only and never unhook.
+;
+; THE VECTORS THE BIOS READS AS DATA get no stub: 1Dh, 1Eh, 1Fh, 41h,
+; 43h and 46h hold tables (dl_hidata).  The BIOS reads those at 0:0
+; whatever table an INT goes through, and a park puts their old values
+; back in it for the trip.  Vectors 0 to 3 are left out: the null guard
+; watches them, and no driver takes them.
+;
+; dl_hisave keeps the table as it is before INIT in BIOS_IVT, which
+; nothing uses until rm_freeze fills it.  dl_hinote notes each vector
+; INIT pointed into the driver's own block (dl_hivec), and dl_histub
+; makes the stubs: ONE BLOCK OF THEM PER INIT, DOS's own, DLS_LEN bytes
+; for each vector that is code and a paragraph for the block's header.
+;
+; A DRIVER REFUSED AFTER ITS INIT has its block freed, or cut back to the
+; headers before it that stayed (dll_undo), and a vector that INIT took
+; would send every box, BIOS call and park into memory that is no
+; longer the driver's.  dl_hidrop puts each one back
+; as it was before the INIT, in the table at 0, frees the stubs and
+; drops the records dl_hinote made, which would otherwise hold slots of
+; dl_hivec.  dl_hinote finding no slot for a vector, or no conventional
+; memory for the stubs, does the same itself and is CF with EAX =
+; DLERR_HIFULL or DLERR_NOMEM: dl_load refuses the driver rather than
+; leave a vector into upper memory without a stub.
 ;---------------------------------------------------------------------
 dl_hisave:
         cmp     dword ptr [dl_drvseg],0A000h
         jb      dhs_out
         pushad
         mov     eax,[dl_hicount]
-        mov     [dl_hibase],eax         ; this INIT's records start here
+        mov     [dl_hibase],eax         ; this INIT's records start here,
+        mov     dword ptr [dl_hiseg],0  ; it has no stubs yet,
         mov     byte ptr [dl_hiinit],1  ; and dl_hidrop has a copy to use
         mov     esi,4 * 4
         mov     edi,BIOS_IVT + 4 * 4
@@ -2330,6 +2399,7 @@ dl_hinote:
         cmp     dword ptr [dl_drvseg],0A000h
         jb      dhn_low
         pushad
+        xor     edx,edx                 ; EDX = the stubs to make
         mov     ebx,4
 dhn_one:
         mov     eax,[ebx*4]
@@ -2343,21 +2413,115 @@ dhn_one:
         imul    ecx,DLH_LEN
         add     ecx,OFFSET dl_hivec
         mov     byte ptr [ecx+DLH_VEC],bl
+        mov     byte ptr [ecx+DLH_GONE],0
         mov     dword ptr [ecx+DLH_NEW],eax
         mov     eax,dword ptr ds:[BIOS_IVT + ebx*4]
         mov     dword ptr [ecx+DLH_OLD],eax
+        mov     dword ptr [ecx+DLH_STUB],0
         inc     dword ptr [dl_hicount]
+        call    dl_hidata
+        jnc     dhn_next                ; a table: no stub
+        inc     edx
 dhn_next:
         inc     ebx
         cmp     ebx,256
         jb      dhn_one
+        or      edx,edx
+        jz      dhn_done                ; none of them is code
+        call    dl_histub
+        jc      dhn_nomem
+dhn_done:
         popad
 dhn_low:
         clc
         ret
 dhn_full:
+        mov     dword ptr [esp+28],DLERR_HIFULL ; pushad's EAX
+        jmp     short dhn_undo
+dhn_nomem:
+        mov     dword ptr [esp+28],DLERR_NOMEM
+dhn_undo:
+        call    dl_hidrop               ; every vector it took, as it was
         popad
         stc
+        ret
+
+;--- dl_histub - EDX = how many of this INIT's records, dl_hibase up, are
+;--- code.  A block of conventional memory for that many stubs, a stub
+;--- planted in it for each, and each vector pointed at its stub.  CF if
+;--- there is no room.  Registers preserved.
+dl_histub:
+        pushad
+        mov     ebx,edx
+        imul    ebx,DLS_LEN
+        add     ebx,15
+        shr     ebx,4                   ; EBX = paragraphs
+        push    dword ptr [alloc_strat]
+        mov     dword ptr [alloc_strat],AF_FIRST        ; low, whatever
+        call    lm_alloc                                ; DEVICEHIGH= asked
+        pop     dword ptr [alloc_strat]
+        jc      dhx_none
+        movzx   eax,ax
+        mov     [dl_hiseg],eax
+        mov     dx,8                    ; DOS owns it, as it owns the driver
+        call    lm_setown
+        mov     edi,eax
+        shl     edi,4                   ; EDI = the next stub, flat
+        mov     ebp,eax
+        shl     ebp,16                  ; EBP = the same, segment:offset
+        mov     ecx,[dl_hibase]
+dhx_one:
+        cmp     ecx,[dl_hicount]
+        jae     dhx_done
+        mov     esi,ecx
+        imul    esi,DLH_LEN
+        add     esi,OFFSET dl_hivec
+        movzx   ebx,byte ptr [esi+DLH_VEC]
+        call    dl_hidata
+        jnc     dhx_next                ; a table
+        push    ecx
+        push    esi
+        mov     esi,OFFSET dl_stubcode
+        mov     ecx,DLS_LEN
+        cld
+        rep     movsb
+        pop     esi
+        pop     ecx
+        mov     eax,[esi+DLH_NEW]
+        mov     [edi-DLS_LEN+DLS_NEW],eax
+        mov     eax,[esi+DLH_OLD]
+        mov     [edi-DLS_LEN+DLS_OLD],eax
+        mov     [esi+DLH_STUB],ebp
+        mov     [ebx*4],ebp             ; the vector: the stub from here on
+        add     ebp,DLS_LEN
+dhx_next:
+        inc     ecx
+        jmp     short dhx_one
+dhx_done:
+        popad
+        clc
+        ret
+dhx_none:
+        popad
+        stc
+        ret
+
+;--- dl_hidata - BL = a vector.  CF clear if the BIOS reads it as a table
+;--- rather than calling it (dl_hidtab).  Everything else preserved.
+dl_hidata:
+        push    ecx
+        push    edi
+        mov     edi,OFFSET dl_hidtab
+        mov     ecx,DL_HIDTABS
+dht_one:
+        cmp     bl,byte ptr [edi]
+        je      dht_out                 ; equal: CF clear
+        inc     edi
+        loop    dht_one
+        stc
+dht_out:
+        pop     edi
+        pop     ecx
         ret
 
 dl_hidrop:
@@ -2365,9 +2529,28 @@ dl_hidrop:
         je      dhd_out
         pushad
         mov     byte ptr [dl_hiinit],0
-        mov     eax,[dl_hibase]
+        mov     ecx,[dl_hibase]         ; a vector at one of its stubs
+dhd_rec:
+        cmp     ecx,[dl_hicount]
+        jae     dhd_recs
+        mov     esi,ecx
+        imul    esi,DLH_LEN
+        add     esi,OFFSET dl_hivec
+        mov     eax,[esi+DLH_STUB]
+        or      eax,eax
+        jz      dhd_rnext
+        movzx   ebx,byte ptr [esi+DLH_VEC]
+        cmp     dword ptr [ebx*4],eax
+        jne     dhd_rnext
+        mov     eax,[esi+DLH_OLD]
+        mov     [ebx*4],eax             ; as it was before the INIT
+dhd_rnext:
+        inc     ecx
+        jmp     short dhd_rec
+dhd_recs:
+        mov     eax,[dl_hibase]         ; ...and the records dropped
         mov     [dl_hicount],eax
-        mov     ebx,4
+        mov     ebx,4                   ; and one still into the block
 dhd_one:
         mov     eax,[ebx*4]
         cmp     eax,dword ptr ds:[BIOS_IVT + ebx*4]
@@ -2380,6 +2563,12 @@ dhd_next:
         inc     ebx
         cmp     ebx,256
         jb      dhd_one
+        mov     eax,[dl_hiseg]          ; and the stubs given back
+        or      eax,eax
+        jz      dhd_done
+        mov     dword ptr [dl_hiseg],0
+        call    lm_free
+dhd_done:
         popad
 dhd_out:
         ret
@@ -2407,78 +2596,44 @@ dhb_out:
         pop     ecx
         ret
 
-        ; NEWEST FIRST, in dl_hifix and dl_hipark: two drivers loaded high
-        ; can take one vector - ANSI.SYS and DISPLAY.SYS both take INT
-        ; 2Fh - and then the later one's old value is the earlier one's
-        ; new.  Walked oldest first, the earlier one's record found the
-        ; later one's address in the table and left it, and the later
-        ; one's then put the earlier one's back: a vector into upper
-        ; memory all the same.
-dl_hifix:
-        pushad
-        mov     ecx,[dl_hicount]
-        jmp     short dhf_test
-dhf_one:
-        mov     esi,ecx
-        imul    esi,DLH_LEN
-        add     esi,OFFSET dl_hivec
-        movzx   ebx,byte ptr [esi+DLH_VEC]
-        mov     eax,dword ptr [esi+DLH_NEW]
-        mov     edx,dword ptr [esi+DLH_OLD]
-        cmp     dword ptr ds:[BIOS_IVT + ebx*4],eax
-        jne     dhf_lines
-        mov     dword ptr ds:[BIOS_IVT + ebx*4],edx
-        cmp     ebx,10h                 ; the code page driver's INT 10h:
-        jne     dhf_lines               ; dl_cpshow puts its font back
-        cmp     dword ptr [dl_cprow],-1
-        je      dhf_lines
+;--- dl_hiflat - EDX = a segment:offset.  -> EDX = the same, flat.
+dl_hiflat:
         push    eax
-        mov     eax,[dl_cprow]
-        imul    eax,DLE_LEN
-        movzx   edi,word ptr [dl_tab + eax + DLE_SEG]
+        movzx   eax,dx
+        shr     edx,16
+        shl     edx,4
+        add     edx,eax
         pop     eax
-        push    eax
-        shr     eax,16
-        cmp     eax,edi
-        pop     eax
-        jne     dhf_lines
-        mov     byte ptr [dl_cpreal],0
-dhf_lines:
-        xor     edi,edi                 ; and where an interrupt line goes
-dhf_line:
-        cmp     dword ptr ds:[IO_BASE + RMT_IRQORIG + edi*4],eax
-        jne     dhf_lnext
-        mov     dword ptr ds:[IO_BASE + RMT_IRQORIG + edi*4],edx
-dhf_lnext:
-        inc     edi
-        cmp     edi,16
-        jb      dhf_line
-dhf_test:
-        dec     ecx
-        jns     dhf_one
-        popad
         ret
 
 ;---------------------------------------------------------------------
-; dl_hipark, dl_hiunpark - the same vectors, out of the table at 0 for
-;             a park (PARK.INC), and back in it after.
+; dl_hipark, dl_hiunpark - the stubs, the tables' vectors and the device
+;             chain, for a park (PARK.INC) and after it.
 ;
-; PARKED, UPPER MEMORY IS NOT THERE EITHER.  RMDOS and the program it
-; runs have the machine in real mode with paging off, and they run
-; through the table at 0 - the one the boxes use, where a driver given
-; upper memory is still hooked.  DISPLAY.SYS loaded with DEVICEHIGH=
-; stopped the machine at RMDOS's first INT 10h, and ANSI.SYS loaded
-; high stopped it on the way back, on the kernel as released too.
+; PARKED, UPPER MEMORY IS NOT THERE EITHER, and not everything under
+; RMDOS runs in real mode: Windows in 386 enhanced mode runs its DOS
+; boxes in V86 mode, with PE set, and a stub left as it is would send
+; them into the driver.  So dl_hipark puts the vector's old address in
+; the driver's place in every stub, and dl_hiunpark the driver's back:
+; while parked every stub goes on to the old one, whoever reaches it.
 ;
-; So dl_hipark puts the old value back in every vector of the list
-; that still holds the driver's, newest first, and marks the record;
-; dl_hiunpark puts the driver's back in every marked one that still
-; holds the old value, oldest first.  One the parked program changed
-; is left as it left it.  A vector hooked on top of the driver's - by
-; a program in a box that chains to the driver - is not the driver's
-; and is not touched: that chain still leads into upper memory.
+; A TABLE'S VECTOR has no stub.  dl_hipark puts the old value back in
+; every one of the list that still holds the driver's, newest first,
+; and marks the record; dl_hiunpark puts the driver's back in every
+; marked one that still holds the old value, oldest first.  One the
+; parked program changed is left as it left it.  Newest first, because
+; two drivers loaded high can take one vector, and then the later one's
+; old value is the earlier one's new.
+;
+; AND THE DEVICE CHAIN GOES ROUND THEM (dl_hicut).  RMDOS takes the
+; chain over from NUL (RMINFO.INC, rd_chain) and Windows' DOSMGR walks
+; it, and a header in upper memory is a link read from where nothing
+; is: what the bus gives there, zeros on QEMU, sent RMDOS's walk into
+; the interrupt table and Windows' round a loop for good (DISPLAY.SYS
+; loaded with DEVICEHIGH= and ANSI.SYS after it with DEVICE=, 2026-12-19).
 ;---------------------------------------------------------------------
 dl_hipark:
+        call    dl_hicut
         pushad
         mov     ecx,[dl_hicount]
         jmp     short dhp_test
@@ -2486,6 +2641,14 @@ dhp_one:
         mov     esi,ecx
         imul    esi,DLH_LEN
         add     esi,OFFSET dl_hivec
+        mov     edx,[esi+DLH_STUB]
+        or      edx,edx
+        jz      dhp_table
+        call    dl_hiflat
+        mov     eax,[esi+DLH_OLD]       ; the stub goes on to the old one
+        mov     [edx+DLS_NEW],eax
+        jmp     short dhp_test
+dhp_table:
         mov     byte ptr [esi+DLH_GONE],0
         movzx   ebx,byte ptr [esi+DLH_VEC]
         mov     eax,dword ptr [esi+DLH_NEW]
@@ -2508,6 +2671,14 @@ dhu_one:
         mov     esi,ecx
         imul    esi,DLH_LEN
         add     esi,OFFSET dl_hivec
+        mov     edx,[esi+DLH_STUB]
+        or      edx,edx
+        jz      dhu_table
+        call    dl_hiflat
+        mov     eax,[esi+DLH_NEW]       ; and to the driver again
+        mov     [edx+DLS_NEW],eax
+        jmp     short dhu_next
+dhu_table:
         cmp     byte ptr [esi+DLH_GONE],0
         je      dhu_next
         mov     byte ptr [esi+DLH_GONE],0
@@ -2522,6 +2693,82 @@ dhu_next:
 dhu_test:
         cmp     ecx,[dl_hicount]
         jb      dhu_one
+        popad
+        jmp     dl_hijoin
+
+;--- dl_hicut - each link in the device chain that goes into upper memory
+;--- made to go past every header there, to the next one below it or the
+;--- chain's end, and noted in dl_hctab.  From NUL, DL_HCWALK headers at
+;--- most; past DL_HCMAX links a run is left in.  Registers preserved.
+dl_hicut:
+        pushad
+        mov     dword ptr [dl_hcn],0
+        movzx   edi,word ptr ds:[vdm_lolseg]
+        shl     edi,4
+        add     edi,GLOL_HNUL           ; EDI = a header that stays, flat
+        mov     ecx,DL_HCWALK
+dhk_one:
+        mov     eax,[edi+DEVH_NEXT]     ; EAX = where its link goes
+        mov     ebx,eax                 ; EBX = what the link holds now
+dhk_look:
+        cmp     ax,0FFFFh
+        je      dhk_end                 ; the end of the chain
+        mov     edx,eax
+        call    dl_hiflat
+        cmp     edx,0A0000h
+        jb      dhk_end                 ; below upper memory: it stays
+        cmp     edx,100000h
+        jae     dhk_end
+        dec     ecx
+        jz      dhk_done                ; a chain that does not end
+        mov     eax,[edx+DEVH_NEXT]     ; in upper memory: past it
+        jmp     short dhk_look
+dhk_end:
+        cmp     eax,ebx
+        je      dhk_next                ; nothing in upper memory here
+        mov     esi,[dl_hcn]
+        cmp     esi,DL_HCMAX
+        jae     dhk_done                ; no room to note it: left in
+        imul    esi,DHC_LEN
+        add     esi,OFFSET dl_hctab
+        lea     ebp,[edi+DEVH_NEXT]
+        mov     [esi+DHC_LINK],ebp
+        mov     [esi+DHC_OLD],ebx
+        mov     [esi+DHC_NEW],eax
+        inc     dword ptr [dl_hcn]
+        mov     [ebp],eax
+dhk_next:
+        cmp     ax,0FFFFh
+        je      dhk_done
+        mov     edi,edx                 ; the header it now goes to
+        dec     ecx
+        jnz     dhk_one
+dhk_done:
+        popad
+        ret
+
+;--- dl_hijoin - the links dl_hicut changed, put back, each only if it
+;--- still holds what dl_hicut put there: the kernel puts NUL's back with
+;--- the rest of the DOS data (park_recover), and RMDOS a driver's.
+;--- Registers preserved.
+dl_hijoin:
+        pushad
+        mov     ecx,[dl_hcn]
+        jmp     short dhj_test
+dhj_one:
+        mov     esi,ecx
+        imul    esi,DHC_LEN
+        add     esi,OFFSET dl_hctab
+        mov     edi,[esi+DHC_LINK]
+        mov     eax,[esi+DHC_NEW]
+        cmp     [edi],eax
+        jne     dhj_test                ; already back, or changed
+        mov     eax,[esi+DHC_OLD]
+        mov     [edi],eax
+dhj_test:
+        dec     ecx
+        jns     dhj_one
+        mov     dword ptr [dl_hcn],0
         popad
         ret
 
@@ -2733,8 +2980,9 @@ dl_outax    dd  0                       ; ...and as the last one left it
 dl_conrow   dd  -1                      ; the console's dl_tab row, or -1
 dl_conin    db  0                       ; 1: and it reads the keyboard
 dl_conansi  db  0                       ; 1: and answers INT 2Fh AX=1A00h
-dl_cpreal   db  1                       ; 0: dl_hifix took the code page
-                                        ; driver's INT 10h out (dl_cpshow)
+dl_cpreal   db  1                       ; 0: a BIOS call cannot reach the
+                                        ; code page driver's INT 10h, which
+                                        ; is behind a stub (dl_cpshow)
 dl_cpowed   db  0                       ; 1: the kernel set a mode where
                                         ; no driver can be called (dl_cppay)
 dl_cprow    dd  -1                      ; the code page driver's row, or -1
@@ -2742,9 +2990,22 @@ dl_cpblk    dw  4 dup (0)               ; the kernel's own 440Ch blocks
 dgi_len     dd  0                       ; a block dl_genioctl copies
 dl_hicount  dd  0                       ; dl_hivec's entries
 dl_hibase   dd  0                       ; ...before the INIT being loaded
+dl_hiseg    dd  0                       ; that INIT's stubs' block, or 0
 dl_hiinit   db  0                       ; 1: dl_hisave copied the table for
                                         ; that INIT (dl_hidrop)
 dl_hivec    db  DL_HIMAX * DLH_LEN dup (0)
+dl_stubcode db  50h, 9Fh, 50h, 0Fh, 01h, 0E0h, 86h, 0C4h, 9Eh, 58h, 73h, 07h
+            db  9Eh, 58h, 0EAh
+dls_tnew    dd  0
+            db  9Eh, 58h, 0EAh
+dls_told    dd  0
+.ERRNZ  (dls_tnew - dl_stubcode) - DLS_NEW, <DLS_NEW is not the first far jump's address>
+.ERRNZ  (dls_told - dl_stubcode) - DLS_OLD, <DLS_OLD is not the second far jump's address>
+.ERRNZ  ($ - dl_stubcode) - DLS_LEN, <dl_stubcode is not DLS_LEN bytes>
+dl_hidtab   db  1Dh, 1Eh, 1Fh, 41h, 43h, 46h    ; tables, not code
+.ERRNZ  ($ - dl_hidtab) - DL_HIDTABS, <DL_HIDTABS is not the length of dl_hidtab>
+dl_hcn      dd  0                       ; links dl_hicut changed, in dl_hctab
+dl_hctab    db  DL_HCMAX * DHC_LEN dup (0)
 dl_sft      dd  0
 dl_fsize    dd  0
 dl_got      dd  0

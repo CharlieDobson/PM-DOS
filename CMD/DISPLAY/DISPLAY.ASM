@@ -36,7 +36,8 @@
 ; with paging off (rm_int, IO\RMCALL.INC), so that code calls nothing
 ; but the BIOS it chained from: an INT 21h or 2Fh there would stop the
 ; machine.  The fonts it loads are in this segment, so a DEVICEHIGH
-; copy is taken out of that table again (dl_hivec, DEVLOAD.INC).
+; copy is reached through a stub that real mode passes by (dl_histub,
+; DEVLOAD.INC).
 ;
 ; INT 2Fh AH=ADh: 00h installed, 01h select BX, 02h which one, 03h the
 ; lists, 10h whether there is an 8x8 font for 43 or 50 lines, as 6.22.

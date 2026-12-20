@@ -7963,10 +7963,7 @@ fn45:
         jc      f45_full
         mov     edi,esi
         mov     esi,edx
-        mov     ecx,SFT_LEN / 4
-        rep     movsd
-        lea     esi,[edi-SFT_LEN]       ; the copy: a second slot, so a
-        call    dl_devopen              ; second open for its own close
+        call    sft_dupent              ; a second slot, a second open
         mov     [ebp+F_EAX],ax
         jmp     i21_ok
 f45_bad:
@@ -7987,6 +7984,13 @@ fn46:
         movzx   ecx,word ptr [ebp+F_ECX]
         cmp     ecx,MAX_HANDLES
         jae     f46_bad
+        cmp     ecx,3
+        jae     f46_slot
+        cmp     byte ptr [d32_live],0   ; a 32-bit program's 0-2 under a
+        je      f46_slot                ; DOS program are that program's
+        cmp     word ptr [ebp+F_CS],SEL_PROG_CS
+        je      d32_dup2                ; (VDM.INC)
+f46_slot:
         cmp     ecx,ebx
         je      f46_same
         mov     edx,esi                 ; EDX = the source slot
@@ -7999,10 +8003,7 @@ fn46:
 f46_copy:
         mov     edi,esi
         mov     esi,edx
-        mov     ecx,SFT_LEN / 4
-        rep     movsd
-        lea     esi,[edi-SFT_LEN]       ; as 45h: a slot, an open
-        call    dl_devopen
+        call    sft_dupent              ; as 45h: a slot, an open
 f46_same:
         jmp     i21_ok
 f46_bad:
@@ -12175,10 +12176,22 @@ si_std:
 
 ;---------------------------------------------------------------------
 ; sft_get - EBX = handle -> ESI = table entry.  CF if bad or unused.
-; sft_getbx - the same for the handle in the caller's BX.
+; sft_getbx - the same for the handle in the caller's BX.  EBX = the
+;             slot.
+;
+; A 32-bit program's 0-2 are the slots d32_map names: themselves,
+; except while a DOS program has started it, when they are the DOS
+; program's own (VDM.INC, vdm_d32).  Only the 32-bit program's own
+; call is turned: a DOS program's BX is a slot already by now
+; (jft_pre), and so is the kernel's.
 ;---------------------------------------------------------------------
 sft_getbx:
         movzx   ebx,word ptr [ebp+F_EBX]
+        cmp     ebx,3
+        jae     sft_get
+        cmp     word ptr [ebp+F_CS],SEL_PROG_CS
+        jne     sft_get
+        movzx   ebx,byte ptr [d32_map+ebx]
 sft_get:
         cmp     ebx,MAX_HANDLES
         jae     sg_bad
@@ -12244,6 +12257,33 @@ sn_stamped:
 sn_full:
         pop     ebx
         stc
+        ret
+
+;---------------------------------------------------------------------
+; sft_dupent - ESI -> an entry, EDI -> a free one (sft_new's).  The
+;              entry is copied over the free one, position, owner and
+;              claim id and all, and a driver that asks to hear about
+;              opens is told of the copy, so that each of the two
+;              closes it will get has an open.  ESI -> the copy; the
+;              rest kept but the flags.  45h and 46h for a 32-bit
+;              program, and d32_dup2.
+;
+; THE DRIVER'S ANSWER IS NOT LOOKED AT, as DOS4SRC dos\dup.asm's
+; DOS_DUP does not look at DEV_OPEN_SFT's: the handle is made either
+; way.  fn45 used to take the error dl_devopen hands back in EAX for
+; the new handle, and answer with it and CF clear.
+;---------------------------------------------------------------------
+sft_dupent:
+        push    eax
+        push    ecx
+        push    edi
+        mov     ecx,SFT_LEN / 4
+        rep     movsd
+        pop     edi
+        mov     esi,edi
+        call    dl_devopen
+        pop     ecx
+        pop     eax
         ret
 
 ;---------------------------------------------------------------------

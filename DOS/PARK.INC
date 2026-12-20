@@ -2550,9 +2550,10 @@ park_savevecs:
         mov     dword ptr [edi+DEVH_NAME],'    '
         mov     dword ptr [edi+DEVH_NAME+4],'    '
 psv_out:
-        call    dl_hipark               ; and no vector into upper memory,
-        popad                           ; which is not there while parked
-        ret                             ; (DEVLOAD.INC)
+        call    dl_hipark               ; and every stub of a driver in
+        popad                           ; upper memory past the driver,
+        ret                             ; which is not there while parked
+                                        ; (DEVLOAD.INC)
 
 park_restvecs:
         pushad

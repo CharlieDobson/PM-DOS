@@ -21,16 +21,16 @@
  * the kernel and runs itself on the DOS that Windows runs on (RMDOS):
  * CON there has to be the console and not DISPLAY.SYS, which is named
  * CON too, and DISPLAY.SYS loaded high has to be out of the vectors
- * that DOS starts with (DEVLOAD.INC dl_hifix).  What it finds goes
+ * that DOS starts with (DEVLOAD.INC dl_hipark).  What it finds goes
  * into C:\DSPTEST.RM and is copied into the output, as BLKTEST's.
  *
  * MODE and CHCP are run as programs, and what they print is in the
  * output with their errorlevels - CHCP's messages on standard error
- * too when COMMAND.COM runs it.  NOT CMD.EXE'S: a 32-bit program
- * started from a DOS program is given COPIES of its handles 0-2
- * (VDM.INC d32_swapin), and a standard error made the same file as
- * standard output would come back over that file's position.  So a
- * 32-bit program's standard error stays the screen here.
+ * too, whichever shell runs it.  CMD.EXE's went to the screen until
+ * 2026-12-19: a 32-bit program started from a DOS program was given
+ * copies of its handles 0-2, and a standard error made the same file
+ * as standard output came back over that file's position (VDM.INC
+ * d32_swapin; TOOLS\STDSHR.C checks it).
  *
  *   DSPTEST [font file]          C:\EGA.CPI if none is named
  *
@@ -568,7 +568,7 @@ static void without_driver( void )
     say_pages();
     run_line( "MODE.EXE CON CP /STATUS", 0 );
     run_line( "MODE.EXE CON CP SEL=850", 0 );
-    run_line( "CMD.EXE /C CHCP 850", 0 );
+    run_line( "CMD.EXE /C CHCP 850", 1 );
     say_dos_page();
     run_line( "COMMAND.COM /C CHCP 437", 1 );
     say_dos_page();
@@ -609,7 +609,7 @@ static void with_driver( const char *self )
     run_line( "COMMAND.COM /C CHCP 850", 1 );
     say_dos_page();
     say_pages();
-    run_line( "CMD.EXE /C CHCP 437", 0 );
+    run_line( "CMD.EXE /C CHCP 437", 1 );
     say_dos_page();
 
     /* as many of the file's pages as there are places: 850 and 865,
@@ -652,7 +652,7 @@ static void with_driver( const char *self )
     say_screen( "After mode 3" );
 
     /* CHCP tells the screen, from either shell */
-    run_line( "CMD.EXE /C CHCP 437", 0 );
+    run_line( "CMD.EXE /C CHCP 437", 1 );
     say_dos_page();
     say_screen( "After CHCP 437" );
     run_line( "COMMAND.COM /C CHCP 850", 1 );
@@ -666,7 +666,7 @@ static void with_driver( const char *self )
     run_line( "MODE.EXE CON CP /STATUS", 0 );
 
     /* back as the next test expects it */
-    run_line( "CMD.EXE /C CHCP 437", 0 );
+    run_line( "CMD.EXE /C CHCP 437", 1 );
     say_dos_page();
     set_mode( 0x03 );
     say_screen( "At the end" );

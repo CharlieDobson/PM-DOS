@@ -4259,18 +4259,35 @@ vc_deep:
 ; that is running, and that is the 32-bit one.  If IT starts a DOS
 ; program, vdm_exec runs that one on top of this box (see there).
 ;
-; ITS STANDARD HANDLES ARE THE DOS PROGRAM'S.  A 32-bit program reads
-; slot 0 and writes slot 1; a DOS program's 0 and 1 are entries in its
-; own table, and COMMAND.COM's "MORE < FILE" put a file in its entry
-; 0.  So the slots the DOS program's 0-2 name are copied into slots
-; 0-2 for the run, and afterwards what the 32-bit program did to them -
-; how far it read, what it appended - is copied back, and slots 0-2
-; are what they were.  See d32_swapin and d32_swapout.
+; ITS STANDARD HANDLES ARE THE DOS PROGRAM'S, SHARED AS THEY ARE THERE.
+; A 32-bit program's handle is a slot, and it reads 0 and writes 1; a
+; DOS program's 0 and 1 are entries in its own table, and COMMAND.COM's
+; "MORE < FILE" put a file in its entry 0.  So for the run the 32-bit
+; program's 0-2 ARE the slots the DOS program's 0-2 name: d32_map says
+; which, and sft_getbx reads it (INT21.INC).  One open file is one
+; position and one size however many of the three name it - a DOS
+; program that has made standard error its standard output (46h, BX=1
+; CX=2) gets what the 32-bit program writes through 1 and 2 in the
+; order it was written.  Each of the three holds a reference in
+; jft_ref, as a table entry does, and lets it go at the end; what the
+; DOS program's entries say then is what the 32-bit program left.  See
+; d32_swapin, d32_swapout and, for a 46h onto one of them, d32_dup2.
+;
+; THEY WERE COPIES UNTIL 2026-12-19: each slot the DOS program's 0-2
+; named was copied into slot 0-2 for the run and back afterwards.  Two
+; of the three on one slot became two copies with a position each, so
+; what went through 1 and 2 landed on top of each other, and the copy
+; of 2, put back last, gave the file the position and size of what 2
+; alone had written.  A 46h the 32-bit program left on one of them was
+; copied over the DOS program's own slot.
 ;=====================================================================
-D32S_SLOTS      EQU     0               ; 3 bytes: the slot handle 0-2 was
-                                        ; swapped for, FFh = not swapped
-D32S_SFT        EQU     4               ; slots 0-2 as they were
-D32S_LEN        EQU     D32S_SFT + 3 * SFT_LEN
+; THE RECORD, on this stack so that bridges nest: what the bridge
+; outside this one had - or none - for d32_swapout to put back.
+D32S_MAP        EQU     0               ; dd - d32_map and d32_live
+D32S_ORG        EQU     4               ; dd - d32_org
+D32S_OWN        EQU     8               ; dd - d32_own
+D32S_STD        EQU     12              ; dd - std_islot and std_oslot
+D32S_LEN        EQU     16
 
 vdm_d32:
         sub     esp,D32S_LEN            ; the swap's own record, on this
@@ -4332,90 +4349,240 @@ vd32_fail:
         jmp     vdm_loop
 
 ;---------------------------------------------------------------------
-; d32_swapin - EBX -> a swap record.  The DOS program's handles 0-2,
-;              into slots 0-2.
-; d32_swapout - the same record: back again.
+; d32_swapin - EBX -> a swap record.  The 32-bit program's 0-2 become
+;              the slots the DOS program's 0-2 name.
+; d32_swapout - the same record: the three references let go, and what
+;              the bridge outside this one had put back, or none.
 ;
-; A slot the DOS program's handle names that is itself one of 0-2 is
-; read from the copy taken first, so a program that has swapped its
-; own 0 and 1 is not half-copied over itself; the copy back skips it,
-; since that slot is live under its own number the whole time.
+; A handle the DOS program has closed (FFh), or one naming a slot that
+; is not open, stays as it was: slot 0-2 itself, or what an outer
+; bridge made it.  All three hold a reference either way, so that
+; d32_swapout lets go of exactly what is there at the end.  A slot
+; below 3 is never closed by jft_release, and the DOS program holds
+; its own reference to every other, so nothing closes here that the
+; 32-bit program did not make (d32_dup2).
 ;---------------------------------------------------------------------
 d32_swapin:
         pushad
-        mov     dword ptr [ebx+D32S_SLOTS],0FFFFFFFFh
-        mov     esi,OFFSET sft_tbl      ; slots 0-2 aside, all three
-        lea     edi,[ebx+D32S_SFT]
-        mov     ecx,3 * SFT_LEN
-        rep     movsb
-        call    jft_where               ; -> ESI, ECX: the program's table
-        jc      d32i_out
+        mov     eax,dword ptr [d32_map]         ; the outer bridge's, or
+        mov     [ebx+D32S_MAP],eax              ; 0-2 and none live
+        mov     eax,dword ptr [d32_org]
+        mov     [ebx+D32S_ORG],eax
+        mov     eax,[d32_own]
+        mov     [ebx+D32S_OWN],eax
+        movzx   eax,word ptr [std_islot]
+        mov     [ebx+D32S_STD],eax
+        mov     eax,[cur_own]                   ; the DOS program's: what
+        mov     [d32_own],eax                   ; d32_dup2 copies is its
+        mov     dword ptr [d32_org],0FFFFFFFFh
+        call    jft_where                       ; -> ESI, ECX: its table
+        jc      d32i_refs
         xor     edx,edx
 d32i_one:
-        cmp     edx,3
-        jae     d32i_out
         cmp     edx,ecx
-        jae     d32i_out
+        jae     d32i_refs
         movzx   eax,byte ptr [esi+edx]
-        cmp     eax,edx
-        je      d32i_next                ; already where a 32-bit program looks
         cmp     eax,MAX_HANDLES
-        jae     d32i_next                ; closed: slot i stays as it is
-        mov     byte ptr [ebx+D32S_SLOTS+edx],al
-        pushad
-        cmp     eax,3                   ; the source: one of 0-2, from the
-        jb      d32i_saved               ; copy; any other, from the table
-        imul    eax,SFT_LEN
-        lea     esi,[sft_tbl+eax]
-        jmp     short d32i_copy
-d32i_saved:
-        imul    eax,SFT_LEN
-        lea     esi,[ebx+D32S_SFT+eax]
-d32i_copy:
-        imul    edx,SFT_LEN
-        lea     edi,[sft_tbl+edx]
-        mov     ecx,SFT_LEN
-        rep     movsb
-        popad
+        jae     d32i_next                       ; closed: as it was
+        imul    edi,eax,SFT_LEN
+        test    dword ptr [sft_tbl+edi+SFT_FLAGS],SFTF_INUSE
+        jz      d32i_next
+        mov     byte ptr [d32_org+edx],al
+        mov     byte ptr [d32_map+edx],al
 d32i_next:
         inc     edx
-        jmp     short d32i_one
-d32i_out:
+        cmp     edx,3
+        jb      d32i_one
+d32i_refs:
+        xor     edx,edx
+d32i_ref:
+        movzx   eax,byte ptr [d32_map+edx]
+        inc     byte ptr [jft_ref+eax]
+        inc     edx
+        cmp     edx,3
+        jb      d32i_ref
+        mov     byte ptr [d32_live],1
+        mov     ax,word ptr [d32_map]           ; AL, AH: 0 and 1, for the
+        call    std_set                         ; character functions
         popad
         ret
 
 d32_swapout:
         pushad
+        mov     edi,ebx
         xor     edx,edx
 d32o_one:
+        movzx   ebx,byte ptr [d32_map+edx]
+        call    jft_release                     ; CF (a copy's close refused)
+        inc     edx                             ; is nobody's to act on now
         cmp     edx,3
-        jae     d32o_out
-        movzx   eax,byte ptr [ebx+D32S_SLOTS+edx]
-        cmp     eax,0FFh
-        je      d32o_next
-        pushad
-        cmp     eax,3
-        jb      d32o_restore
-        mov     esi,edx                 ; what the program did to the file
-        imul    esi,SFT_LEN             ; goes back to the DOS program's
-        add     esi,OFFSET sft_tbl      ; slot...
-        imul    eax,SFT_LEN
-        lea     edi,[sft_tbl+eax]
-        mov     ecx,SFT_LEN
-        rep     movsb
-d32o_restore:
-        mov     eax,edx                 ; ...and slot i is what it was
-        imul    eax,SFT_LEN
-        lea     esi,[ebx+D32S_SFT+eax]
-        lea     edi,[sft_tbl+eax]
-        mov     ecx,SFT_LEN
-        rep     movsb
+        jb      d32o_one
+        mov     eax,[edi+D32S_MAP]
+        mov     dword ptr [d32_map],eax
+        mov     eax,[edi+D32S_ORG]
+        mov     dword ptr [d32_org],eax
+        mov     eax,[edi+D32S_OWN]
+        mov     [d32_own],eax
+        mov     eax,[edi+D32S_STD]
+        call    std_set
         popad
-d32o_next:
-        inc     edx
-        jmp     short d32o_one
-d32o_out:
-        popad
+        ret
+
+;---------------------------------------------------------------------
+; d32_dup2 - 46h from a 32-bit program a DOS program started, onto one
+;            of its 0-2 (fn46).  ESI -> the source's entry, EBX = its
+;            slot, ECX = the handle.  Ends the call.
+;
+; THE DOS PROGRAM'S OPEN IS NOT CLOSED.  Handle CX lets go of its
+; reference, as a DOS program's 46h does (JFT.INC, jp_dup2), and then
+; names what BX names:
+;
+;   THE SAME SLOT, with a reference of its own, when that is an open
+;   the three handles name or named at the start - BX's slot itself,
+;   or a copy of one, which keeps its claim id (d32_same).  CMD.EXE's
+;   "> FILE" parks 1 with 45h and puts it back with 46h, and 1 is the
+;   DOS program's open again afterwards, its position shared with 2.
+;
+;   OTHERWISE A COPY in a slot of its own, as 46h copies for a 32-bit
+;   program, the DOS program's (d32_own) so that the 32-bit program's
+;   end does not take it; the last reference closes it, at the next
+;   46h onto the handle or in d32_swapout.  With no slot free for it
+;   the call fails, 4, and nothing has changed.
+;---------------------------------------------------------------------
+d32_dup2:
+        call    d32_same                        ; -> EAX, CF
+        jnc     d2_ref
+        mov     edx,esi                         ; the source
+        call    sft_new                         ; -> AX, ESI: a free entry
+        jc      d2_full
+        movzx   eax,ax
+        mov     edi,esi
+        mov     esi,edx
+        call    sft_dupent                      ; -> ESI: the copy
+        mov     edx,[d32_own]
+        mov     [esi+SFT_OWNER],edx
+d2_ref:
+        inc     byte ptr [jft_ref+eax]
+        movzx   ebx,byte ptr [d32_map+ecx]
+        mov     byte ptr [d32_map+ecx],al
+        call    jft_release                     ; what CX named: closed if
+        mov     ax,word ptr [d32_map]           ; that was the last of it
+        call    std_set
+        jmp     i21_ok
+d2_full:
+        jmp     i21_enohandles
+
+;---------------------------------------------------------------------
+; d32_same - EBX = a slot, ESI -> its entry, ECX = the handle (0-2) it
+;            is going onto.  EAX = the bridge's own slot that is the
+;            same open, CF if none - the first of:
+;              BX's slot, if the three handles name it now (d32_map) or
+;              named it at the start (d32_org);
+;              what handle CX named at the start, if BX's slot is a
+;              copy of it - which is what CMD.EXE puts back after
+;              "> FILE";
+;              another slot the three name or named, if BX's slot is a
+;              copy of it.
+;            The rest kept.
+;
+; A 45h or 46h copy keeps the claim id (SFT_STAMP), and the file's place
+; is compared with it: the id is sixteen bits and comes round again
+; after 65,535 opens (sft_new), and a different open of a different
+; file must never pass for the DOS program's.  Slots 0-2 as sft_init
+; made them have no id, 0, and three consoles do not stand in for one
+; another: one of those is the same open only as the handle's own.
+;---------------------------------------------------------------------
+d32_same:
+        push    edi
+        push    edx
+        xor     edx,edx                         ; BX's slot itself
+        mov     edi,OFFSET d32_map
+        call    d32s_three
+        jnc     d32s_out
+        mov     edi,OFFSET d32_org
+        call    d32s_three
+        jnc     d32s_out
+        movzx   eax,byte ptr [d32_org+ecx]      ; what CX named
+        call    d32s_open
+        jnc     d32s_out
+        cmp     dword ptr [esi+SFT_STAMP],0
+        stc
+        je      d32s_out                        ; no claim id to go by
+        inc     edx                             ; a copy of another
+        mov     edi,OFFSET d32_map
+        call    d32s_three
+        jnc     d32s_out
+        mov     edi,OFFSET d32_org
+        call    d32s_three
+d32s_out:
+        pop     edx
+        pop     edi
+        ret
+
+; d32s_three - EDI -> three slot bytes, FFh for none.  EDX = 0: EBX's
+;              slot among them; otherwise one ESI's entry is a copy of
+;              (d32s_open).  EAX = it, CF if none.  The rest kept.
+d32s_three:
+        push    ecx
+        xor     ecx,ecx
+d32s_one:
+        movzx   eax,byte ptr [edi+ecx]
+        or      edx,edx
+        jnz     d32s_byid
+        cmp     eax,ebx
+        je      d32s_found
+        jmp     short d32s_next
+d32s_byid:
+        call    d32s_open
+        jnc     d32s_found
+d32s_next:
+        inc     ecx
+        cmp     ecx,3
+        jb      d32s_one
+        pop     ecx
+        stc
+        ret
+d32s_found:
+        pop     ecx
+        clc
+        ret
+
+; d32s_open - EAX = a slot, FFh for none; ESI -> an entry.  CF clear if
+;             the slot is open with the entry's claim id on the same
+;             file.  Everything kept.
+d32s_open:
+        cmp     eax,MAX_HANDLES
+        jae     d32so_no
+        push    eax
+        push    edx
+        imul    edx,eax,SFT_LEN
+        add     edx,OFFSET sft_tbl
+        test    dword ptr [edx+SFT_FLAGS],SFTF_INUSE
+        jz      d32so_differ
+        mov     eax,[esi+SFT_STAMP]
+        cmp     eax,[edx+SFT_STAMP]
+        jne     d32so_differ
+        mov     eax,[esi+SFT_DRIVE]
+        cmp     eax,[edx+SFT_DRIVE]
+        jne     d32so_differ
+        mov     eax,[esi+SFT_DIRSTART]
+        cmp     eax,[edx+SFT_DIRSTART]
+        jne     d32so_differ
+        mov     eax,[esi+SFT_DIRENT]
+        cmp     eax,[edx+SFT_DIRENT]
+        jne     d32so_differ
+        mov     eax,[esi+SFT_DEVID]
+        cmp     eax,[edx+SFT_DEVID]
+        jne     d32so_differ
+        pop     edx
+        pop     eax
+        clc
+        ret
+d32so_differ:
+        pop     edx
+        pop     eax
+d32so_no:
+        stc
         ret
 
 d32_pblk    dd  0, 0
@@ -5624,8 +5791,9 @@ vdm_killprog:
         mov     dword ptr ds:[vdm_gframe],0
         mov     dword ptr ds:[dpmi_rmact],0     ; a simulated interrupt in
                                                 ; flight has gone with the stack
-        mov     ax,0100h                        ; the standard handles are
+        mov     ax,word ptr [d32_map]           ; the standard handles are
         call    std_set                         ; CMD.EXE's between calls
+                                                ; (0 and 1, or a bridge's)
         cmp     dword ptr ds:[dpmi_active],0
         je      vkp_v86
         call    dpmi_drop                       ; a DPMI client IS its program
@@ -5647,7 +5815,7 @@ vkp_inner:
         mov     byte ptr [crit_busy],0
         mov     byte ptr ds:[DOS_ERRFLG],0
         mov     dword ptr ds:[vdm_gframe],0
-        mov     ax,0100h
+        mov     ax,word ptr [d32_map]
         call    std_set
         jmp     short vkp_v86
 
@@ -5842,8 +6010,10 @@ vd_nodpmi:
         ; AND THE STANDARD HANDLES ARE CMD.EXE'S AGAIN.  A guest's
         ; character call aims std_in and std_out at its own 0 and 1 for
         ; as long as the call lasts (JFT.INC) - and a ^C in the middle
-        ; of one leaves through here without ever finishing it.
-        mov     ax,0100h
+        ; of one leaves through here without ever finishing it.  The
+        ; 32-bit program's 0 and 1, that is: slots 0 and 1, or the DOS
+        ; program's slots if a DOS program started it (d32_map).
+        mov     ax,word ptr [d32_map]
         call    std_set
 
         call    vdm_cleanup
@@ -6522,6 +6692,15 @@ vdm_tailp   dd  0                       ; the caller's command tail
 vdm_envp    dd  0                       ; and its environment, flat
 vdm_pathp   dd  0                       ; the program's path, as given
 vdm_envstr  dd  0                       ; bytes of environment strings
+
+; The bridge (vdm_d32): a 32-bit program's 0-2 are the slots d32_map
+; says - themselves, but while a DOS program has started it.  d32_map
+; and d32_live are one dword, and so is d32_org, for the swap record.
+d32_own     dd  0                       ; the DOS program's owner id
+d32_map     db  0, 1, 2                 ; the slots 0-2 are
+d32_live    db  0                       ; nonzero while a bridge runs
+d32_org     db  0FFh, 0FFh, 0FFh        ; the slots the DOS program's 0-2
+            db  0FFh                    ; named at the start, FFh for none
 
 ; A guest's 4Bh, taken out of its memory before the load can move
 ; anything.  One set is enough: a load runs to completion before the

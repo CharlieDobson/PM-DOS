@@ -486,6 +486,9 @@ jq_full:
 ;
 ; The first program of a box has no DOS parent, and gets what CMD.EXE
 ; has - its three standard handles, slots 0 to 2 - and AUX and PRN.
+; So does a DOS program a 32-bit program starts: the 32-bit program's
+; 0-2, which are slots 0-2 themselves - or, when a DOS program started
+; the 32-bit one, that DOS program's slots (d32_map, VDM.INC).
 ;=====================================================================
 jft_inherit:
         pushad
@@ -538,8 +541,9 @@ ji_next:
 ji_top:
         xor     eax,eax
 ji_std:
-        mov     byte ptr [ebx+RSP_JFT+eax],al
-        inc     byte ptr [jft_ref+eax]
+        movzx   edx,byte ptr [d32_map+eax]     ; slot 0-2 itself, or under
+        mov     byte ptr [ebx+RSP_JFT+eax],dl  ; a bridge the slot the DOS
+        inc     byte ptr [jft_ref+edx]         ; program's handle names
         inc     eax
         cmp     eax,JFT_STD
         jb      ji_std
