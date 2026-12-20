@@ -1842,6 +1842,8 @@ cfg_device:
         jnz     cdv_said
         call    dl_load
         jnc     cdv_out
+        cmp     eax,DLERR_QUIET         ; it said why itself (dll_none)
+        je      cdv_out
 cdv_said:
         push    eax
         call    cfg_show_line
@@ -1854,6 +1856,8 @@ cdv_said:
         je      cdv_full
         cmp     eax,DLERR_INIT
         je      cdv_init
+        cmp     eax,DLERR_HIFULL
+        je      cdv_hifull
         mov     esi,OFFSET msgDevNoFile
         jmp     short cdv_say
 cdv_block:
@@ -1867,6 +1871,9 @@ cdv_full:
         jmp     short cdv_say
 cdv_init:
         mov     esi,OFFSET msgDevInit
+        jmp     short cdv_say
+cdv_hifull:
+        mov     esi,OFFSET msgDevHiFull
 cdv_say:
         call    dword ptr ds:[IOS_CONSTR]
 cdv_out:
@@ -2810,6 +2817,8 @@ msgDevNoMem     db  'Not enough memory for device driver',13,10,0
 msgDevUnits     db  'Device driver has no units',13,10,0
 msgDevInit      db  'Device driver failed to initialize',13,10,0
 msgDevFull      db  'Too many device drivers',13,10,0
+msgDevHiFull    db  'Too many vectors hooked from upper memory: '
+                db  'load this driver with DEVICE=',13,10,0
 msgNoUmb        db  'DOS=UMB: no upper memory is available on this machine',13,10,0
 msgNoEms        db  'EMS: no 64K page frame is available on this machine',13,10,0
 msgEmsSeg       db  'EMS: the page frame wants a 16K-aligned segment from '

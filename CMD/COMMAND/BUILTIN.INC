@@ -1009,6 +1009,8 @@ tn_out:
 ; has the code pages built in and NLSFUNC is not there to be loaded,
 ; so that is never said.  Until then every one of these was "Invalid
 ; code page", and CHCP 0, CHCP 65536 and CHCP 437 850 said nothing.
+; A page DOS takes that DISPLAY.SYS has not got (6602h, CF and 41h)
+; is "Code page nnn not prepared for all devices", and is in use.
 ;---------------------------------------------------------------------
 cmd_chcp:
         mov     di,OFFSET arg1
@@ -1070,8 +1072,26 @@ chcp_set:
         mov     ax,6602h
         int     21h
         jnc     chcp_out
+        cmp     ax,41h
+        jne     chcp_bad
+        push    bx
+        mov     si,OFFSET msg_cpnot
+        call    puts_err
+        pop     ax
+        movzx   eax,ax
+        push    word ptr [fn_sep]
+        mov     byte ptr [fn_sep],0
+        call    fmt_num                 ; -> SI, CX: the page's digits
+        pop     word ptr [fn_sep]
+        mov     dx,si
+        mov     bx,2                    ; standard error, as puts_err
+        mov     ah,40h
+        int     21h
+        mov     si,OFFSET msg_cpnotall
+        jmp     short chcp_say
 chcp_bad:
         mov     si,OFFSET msg_badcp
+chcp_say:
         call    puts_err
 chcp_out:
         ret
@@ -2261,6 +2281,8 @@ msg_c16ver  db  'PM-DOS COMMAND.COM version ',0
 msg_runson  db  ', running on DOS ',0
 msg_codepage db 'Active code page: ',0
 msg_badcp   db  'Invalid code page',13,10,0
+msg_cpnot   db  'Code page ',0
+msg_cpnotall db ' not prepared for all devices',13,10,0
 msg_curdate db  'Current date is ',0
 msg_newdate db  'Enter new date (',0
 msg_baddate db  13,10,'Invalid date',13,10,0

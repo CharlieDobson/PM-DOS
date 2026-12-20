@@ -50,3 +50,10 @@ in those two files is under that license's terms, not the MIT License's.
 CMD\FC\FC.C's text comparison and the lock table in DOS\SHARE.INC follow
 Microsoft's MS-DOS 4.0 source, released under the MIT License; the
 notice is in each of the two files.
+
+NLS\FONTS\DOS4\ holds MS-DOS 4.0's screen fonts for code pages 437,
+850, 860, 863 and 865, as they are in that source, with its MIT License
+in LICENSE.TXT beside them.  TOOLS\MKCPI.PS1 builds EGA.CPI, EGA2.CPI
+and EGA3.CPI from them and from NLS\FONTS\GLYPHS.DEF, whose characters
+(Cyrillic, Greek, and the letters of the other code pages) were drawn
+for PM-DOS.

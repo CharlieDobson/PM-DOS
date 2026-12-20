@@ -34,5 +34,7 @@ void  sys_video_restore( void );            /* the text screen from before */
 /* "count" DAC entries from "first": blue, green, red and a zero each,
    six bits a color */
 int   sys_video_palette( int first, int count, const uint8_t *entries );
+/* the code page DISPLAY.SYS shows, or -1: none, or no driver */
+int   sys_screen_cp( void );
 
 #endif

@@ -31,7 +31,10 @@
 ; The other sections go into SETUP.INF as they are; SETUP.INF's header
 ; (CMD\SETUP\INF.C) says what each is for.  %DOSDIR% is the directory
 ; the user chose; a line that is %COUNTRY% or %KEYB% becomes the COUNTRY=
-; or KEYB line for the choice, or nothing for the United States.
+; or KEYB line for the choice, or nothing for the United States.  A line
+; that is %DISPLAY% becomes the DISPLAY.SYS line, and %CODEPAGE% the two
+; MODE CON CODEPAGE lines, when the country's code page is not 437, the
+; card's own, and nothing when it is (CMD\SETUP\CFG.C).
 
 [setup]
 product=PM-DOS
@@ -76,6 +79,10 @@ BIN\MOVE.EXE        DOS
 BIN\DELTREE.EXE     DOS
 BIN\TREE.EXE        DOS
 BIN\MODE.EXE        DOS
+BIN\DISPLAY.SYS     DOS
+BIN\EGA.CPI         DOS
+BIN\EGA2.CPI        DOS
+BIN\EGA3.CPI        DOS
 BIN\DEBUG.EXE       DOS
 BIN\LABEL.EXE       DOS
 BIN\FC.EXE          DOS
@@ -159,6 +166,7 @@ SHELL=%DOSDIR%\CMD.EXE /P
 DEVICE=%DOSDIR%\SETVER.EXE
 DEVICE=%DOSDIR%\X87EMU.SYS
 %COUNTRY%
+%DISPLAY%
 BUFFERS=30,8
 FILES=40
 FCBS=4,0
@@ -176,6 +184,7 @@ NULLTRAP=ON
 PROMPT $P$G
 PATH %DOSDIR%
 SET TEMP=%DOSDIR%
+%CODEPAGE%
 %KEYB%
 
 ; What Networking adds to CONFIG.SYS, on a new system or over another
@@ -194,8 +203,10 @@ DPMI=ON
 NULLTRAP=ON
 
 ; Programs an upgrade turns into REM lines: PM-DOS does their work itself
-; (memory, the disk cache, SHARE, the mouse, the CD-ROM and its driver),
-; or cannot use them (code pages, DoubleSpace and DriveSpace)
+; (memory, the disk cache, SHARE, the mouse, the CD-ROM and its driver,
+; and NLSFUNC's switching of code pages), or cannot use them (DoubleSpace
+; and DriveSpace).  DISPLAY.SYS's line is not one of them: it follows the
+; country chosen, like the COUNTRY= line (CMD\SETUP\CFG.C).
 [config.remove]
 HIMEM.SYS
 EMM386.EXE
@@ -206,7 +217,6 @@ QEMM386.SYS
 386MAX.SYS
 DBLSPACE.SYS
 DRVSPACE.SYS
-DISPLAY.SYS
 MOUSE.SYS
 NLSFUNC.EXE
 SHARE.EXE

@@ -39,6 +39,9 @@ rem     PMDOS.SYS    the 32-bit DOS kernel
 rem     SYS16.COM    16-bit SYS - builds a PM-DOS disk from real DOS
 rem     COUNTRY.SYS  the countries COUNTRY= in CONFIG.SYS can name
 rem     KEYBOARD.SYS the keyboard layouts KEYB loads
+rem     EGA.CPI, EGA2.CPI and EGA3.CPI
+rem                  the screen fonts of the code pages, which MODE
+rem                  loads into DISPLAY.SYS
 rem
 rem and, in IMAGES\:
 rem     PMDOS.IMG    the boot disk: a bootable 1.44M floppy with PM-DOS
@@ -390,7 +393,7 @@ rem each one has to be named here too: a directory missing from this
 rem list is one whose failed assembly links yesterday's object.  (A
 rem failed COMPILE does not need it - wcc386, unlike wasm, returns an
 rem error - but CHKDSK's and LABEL's startup is assembled like the rest.)
-for %%D in (LIB PMWRITE MPLAY ANSI ATTRIB CACHE CDEX CHKDSK CHOICE DEBUG DEFRAG DELTREE DISKCOMP DISKCOPY DRIVES EDIT FC FDISK FIND FORMAT HELP ISAPNP KEYB LABEL LFNAPI LRGDISK MEM MODE MORE MOUNT MOVE PMD QBASIC SCANDISK SETUP SHUTDOWN SORT SYS TREE TREEVIEW UNDELETE USB XARC XCOPY NET SNTP WGET FTP TELNET IPCONFIG PING) do if exist CMD\%%D\*.obj del /q CMD\%%D\*.obj
+for %%D in (LIB PMWRITE MPLAY ANSI DISPLAY ATTRIB CACHE CDEX CHKDSK CHOICE DEBUG DEFRAG DELTREE DISKCOMP DISKCOPY DRIVES EDIT FC FDISK FIND FORMAT HELP ISAPNP KEYB LABEL LFNAPI LRGDISK MEM MODE MORE MOUNT MOVE PMD QBASIC SCANDISK SETUP SHUTDOWN SORT SYS TREE TREEVIEW UNDELETE USB XARC XCOPY NET SNTP WGET FTP TELNET IPCONFIG PING) do if exist CMD\%%D\*.obj del /q CMD\%%D\*.obj
 if exist CMD\NET\TLS\*.obj del /q CMD\NET\TLS\*.obj
 if exist NLS\*.obj del /q NLS\*.obj
 rem ...and the 32-bit drivers under DRV\, the shared base and a
@@ -568,6 +571,16 @@ rem 8086 code; its tables and stack lie past the end of the file.
 cd CMD\ANSI
 wasm -q ansi.asm                                || goto :fail
 wlink form raw bin name ..\..\BIN\ANSI.SYS file ansi.obj order clname CODE || goto :fail
+cd ..\..
+
+echo === DISPLAY.SYS (16-bit: code pages for an EGA or VGA screen) ===
+rem A real-mode character driver named CON that is not the console:
+rem the kernel hands it the code page IOCTLs (dl_cprow, DEVLOAD.INC).
+rem Linked at offset 0 like ANSI.SYS; its stack and fonts lie past
+rem the end of the file.
+cd CMD\DISPLAY
+wasm -q display.asm                             || goto :fail
+wlink form raw bin name ..\..\BIN\DISPLAY.SYS file display.obj order clname CODE || goto :fail
 cd ..\..
 
 echo === external commands ===
@@ -848,6 +861,17 @@ wasm -q country.asm                             || goto :fail
 wlink form raw bin option offset=0x0 name ..\BIN\COUNTRY.SYS file country.obj || goto :fail
 wasm -q keyboard.asm                            || goto :fail
 wlink form raw bin option offset=0x0 name ..\BIN\KEYBOARD.SYS file keyboard.obj || goto :fail
+rem EGA.CPI, EGA2.CPI and EGA3.CPI are the screen fonts, in MS-DOS's
+rem .CPI format and with the code pages MS-DOS 6.22's files have.  The
+rem .ASM files are written by TOOLS\MKCPI.PS1 from NLS\FONTS\ (MS-DOS
+rem 4.0's fonts, and GLYPHS.DEF for the characters 4.0 did not have),
+rem and are kept in the tree for the same reason as the two above.
+wasm -q ega.asm                                 || goto :fail
+wlink form raw bin option offset=0x0 name ..\BIN\EGA.CPI file ega.obj || goto :fail
+wasm -q ega2.asm                                || goto :fail
+wlink form raw bin option offset=0x0 name ..\BIN\EGA2.CPI file ega2.obj || goto :fail
+wasm -q ega3.asm                                || goto :fail
+wlink form raw bin option offset=0x0 name ..\BIN\EGA3.CPI file ega3.obj || goto :fail
 cd ..
 rem LRGDISK.386 is a driver for Windows 3.1 and Windows for Workgroups,
 rem not a PM-DOS program: 32-bit disk access for the IDE disks WDCTRL
@@ -1764,6 +1788,11 @@ rem MOVEPROB times a 2K move to extended memory and back, by INT 15h
 rem 87h and by XMS 0Bh, from a DOS box or a prompt: the number RMCACHE's
 rem choice of mover under WIN386 rests on.  A 16-bit DOS program.
 wcl -zq -bt=dos -ms -fe=..\BIN\TESTS\MOVEPROB.EXE moveprob.c || goto :fail
+rem DSPTEST runs MODE CON CP and CHCP and reads the font back out of the
+rem card, for TOOLS\RUNTESTS.PS1: every row without DISPLAY.SYS, and
+rem the display rows with it.  A 16-bit DOS .COM: it parks the kernel
+rem and runs itself on RMDOS, and the park starts only a .COM.
+wcl -zq -bt=com -mt -fe=..\BIN\TESTS\DSPTEST.COM dsptest.c || goto :fail
 cd ..
 
 echo === RMDOS.SYS (the real-mode DOS PM-DOS leaves behind) ===
@@ -2958,8 +2987,10 @@ rem QBASIC.HLP (half a megabyte between them) came after, then
 rem TREEVIEW.EXE, and QBRUN.EXE (Make EXE File's runtime) last.
 rem TREEVIEW.EXE went on to the applications disk on 2026-11-14, so
 rem that this one has room for the help to grow: 360K free then.
+rem DISPLAY.SYS and the three .CPI files came on 2026-12-19, beside
+rem MODE.EXE, which loads them: 175K of the 380K that was left.
 echo === PMDOS2.IMG (the help disk) ===
-TOOLS\MKDISK.EXE IMAGES\PMDOS2.IMG BIN\BOOT.BIN -label "PM-DOS HELP" -nolfn BIN\HELP.EXE DISK\HELP.HLP BIN\LRGDISK.386 BIN\LRGSTAT.EXE BIN\UNDELETE.386 BIN\MODE.EXE BIN\DEBUG.EXE BIN\QBASIC.EXE DISK\QBASIC.HLP BIN\QBRUN.EXE || goto :fail
+TOOLS\MKDISK.EXE IMAGES\PMDOS2.IMG BIN\BOOT.BIN -label "PM-DOS HELP" -nolfn BIN\HELP.EXE DISK\HELP.HLP BIN\LRGDISK.386 BIN\LRGSTAT.EXE BIN\UNDELETE.386 BIN\MODE.EXE BIN\DISPLAY.SYS BIN\EGA.CPI BIN\EGA2.CPI BIN\EGA3.CPI BIN\DEBUG.EXE BIN\QBASIC.EXE DISK\QBASIC.HLP BIN\QBRUN.EXE || goto :fail
 
 rem === PMDOS3.IMG - the applications disk ===
 rem The full-screen programs that are not needed to start or mend a
@@ -3005,7 +3036,7 @@ TOOLS\MKDISK.EXE IMAGES\TESTS.IMG BIN\BOOT.BIN -label "PM-DOS TEST" -dir ^
     BIN\TESTS\CTRYTEST.COM BIN\TESTS\CRASH.EXE BIN\TESTS\R3TEST.EXE BIN\TESTS\MS32TEST.EXE BIN\TESTS\RAWKEY.EXE BIN\TESTS\VPICTEST.COM BIN\TESTS\TIMERTST.COM BIN\TESTS\RMIVT.COM BIN\TESTS\IRQXTEST.COM BIN\TESTS\IRQXWAIT.EXE BIN\TESTS\DMATEST.COM BIN\TESTS\DPMIIRQ.COM BIN\TESTS\DPMII32.COM BIN\TESTS\DPMIVEC.COM BIN\TESTS\DPMIV32.COM BIN\TESTS\DPMIEXC.COM BIN\TESTS\DPMIE32.COM BIN\TESTS\DPMINEST.COM BIN\TESTS\VDSTEST.COM BIN\TESTS\NICIRQ.COM BIN\TESTS\PCITEST.EXE BIN\TESTS\IRQTEST.EXE BIN\TESTS\FPUTEST.COM BIN\TESTS\FPU32.EXE BIN\TESTS\DPMIFPU.COM BIN\TESTS\DPMIFP32.COM ^
     BIN\TESTS\LPTTEST.COM BIN\TESTS\RMSPEED.COM BIN\TESTS\HNDTEST.COM BIN\TESTS\RMFSTEST.COM BIN\TESTS\WINDRV.EXE BIN\TESTS\VBETEST.EXE ^
     BIN\TESTS\EXECLEAK.EXE BIN\TESTS\SLOTTEST.EXE BIN\TESTS\BIGMEM.EXE BIN\TESTS\LRGTEST.COM BIN\TESTS\ATAPIRD.COM BIN\TESTS\SRSTTEST.COM ^
-    BIN\TESTS\SDSTAT.COM BIN\TESTS\TICKS.COM BIN\TESTS\MOVEPROB.EXE BIN\TESTS\WINSWEEP.EXE BIN\TESTS\TIMEPROB.EXE BIN\TESTS\SPYTICK.EXE DISK\BATTEST.BAT ^
+    BIN\TESTS\SDSTAT.COM BIN\TESTS\TICKS.COM BIN\TESTS\MOVEPROB.EXE BIN\TESTS\DSPTEST.COM BIN\TESTS\WINSWEEP.EXE BIN\TESTS\TIMEPROB.EXE BIN\TESTS\SPYTICK.EXE DISK\BATTEST.BAT ^
     DISK\SUB.BAT DISK\CHTEST.BAT DISK\GOTOTEST.BAT DISK\LOOPTEST.BAT DISK\REDTEST.BAT ^
     DISK\LFNTEST.BAT DISK\CMDTEST.CMD DISK\SUBQ.CMD DISK\BATQ.BAT DISK\CTRLC.BAT DISK\CHAIN1.BAT ^
     DISK\CHAIN2.BAT DISK\NOLABEL.BAT DISK\SHIFT12.BAT DISK\VDMTEST.BAT DISK\NESTTEST.BAT ^

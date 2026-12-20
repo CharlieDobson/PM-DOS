@@ -10,38 +10,39 @@ menu, or press F1.  To leave, press ALT, F, X.
 
 <\aAbout PM-DOS\vAbout PM-DOS\v>
 
-<\aAhci\vAHCI\v>                     <\aFcbs\vFCBS\v>                     <\aPrompt\vPROMPT\v>
-<\aANSI.SYS\vANSI.SYS\v>                 <\aFdisk\vFDISK\v>                    <\aQbasic\vQBASIC\v>
-<\aAttrib\vATTRIB\v>                   <\aFiles\vFILES\v>                    <\aRAMDISK.SYS\vRAMDISK.SYS\v>
-<\aAutocheck\vAUTOCHECK\v>                <\aFind\vFIND\v>                     <\aRd\vRD\v>
-<\aBatch\vBatch Commands\v>                    <\aFor\vFOR\v>                      <\aRem\vREM\v>
-<\aBreak\vBREAK\v>                    <\aFormat\vFORMAT\v>                   <\aRen\vREN\v>
-<\aBuffers\vBUFFERS\v>                  <\aFtp\vFTP\v>                      <\aSBLASTER.SYS\vSBLASTER.SYS\v>
-<\aCache\vCACHE\v>                    <\aGoto\vGOTO\v>                     <\aScandisk\vSCANDISK\v>
-<\aCall\vCALL\v>                     <\aHelp\vHELP\v>                     <\aScsi\vSCSI\v>
-<\aCd\vCD\v>                       <\aIde32\vIDE32\v>                    <\aSet\vSET\v>
-<\aCdex\vCDEX\v>                     <\aIdecable\vIDECABLE\v>                 <\aSetup\vSETUP\v>
-<\aCdrom\vCDROM\v>                    <\aIdedma\vIDEDMA\v>                   <\aSetver\vSETVER\v>
-<\aChcp\vCHCP\v>                     <\aIf\vIF\v>                       <\aSETVER.EXE\vSETVER.EXE\v>
-<\aChkdsk\vCHKDSK\v>                   <\aInclude\vINCLUDE\v>                  <\aShare\vSHARE\v>
-<\aChoice\vCHOICE\v>                   <\aInstall\vINSTALL\v>                  <\aShell\vSHELL\v>
-<\aCls\vCLS\v>                      <\aInstallhigh\vINSTALLHIGH\v>              <\aShift\vSHIFT\v>
-<\aCmd\vCMD\v>                      <\aInternational\vInternational Commands\v>            <\aShutdown\vSHUTDOWN\v>
-<\aCommand\vCOMMAND\v>                  <\aIpconfig\vIPCONFIG\v>                 <\aSMBFS.SYS\vSMBFS.SYS\v>
-<\aCONFIG\vCONFIG.SYS Commands\v>                   <\aIsapnp\vISAPNP\v>                   <\aSmbsrv\vSMBSRV\v>
-<\aCopy\vCOPY\v>                     <\aKeyb\vKEYB\v>                     <\aSntp\vSNTP\v>
-<\aCountry\vCOUNTRY\v>                  <\aKeyrate\vKEYRATE\v>                  <\aSort\vSORT\v>
-<\aCtty\vCTTY\v>                     <\aLabel\vLABEL\v>                    <\aStacks\vSTACKS\v>
-<\aDate\vDATE\v>                     <\aLastdrive\vLASTDRIVE\v>                <\aStarting\vStarting PM-DOS\v>
-<\aDebug\vDEBUG\v>                    <\aLfn\vLFN\v>                      <\aSubmenu\vSUBMENU\v>
-<\aDefrag\vDEFRAG\v>                   <\aLoadhigh\vLOADHIGH\v>                 <\aSwitches\vSWITCHES\v>
-<\aDel\vDEL\v>                      <\aMd\vMD\v>                       <\aSys\vSYS\v>
-<\aDeltree\vDELTREE\v>                  <\aMem\vMEM\v>                      <\aTCPIP.SYS\vTCPIP.SYS\v>
-<\aDevice\vDEVICE\v>                   <\aMenucolor\vMENUCOLOR\v>                <\aTelnet\vTELNET\v>
-<\aDevicehigh\vDEVICEHIGH\v>               <\aMenudefault\vMENUDEFAULT\v>              <\aTime\vTIME\v>
-<\aDir\vDIR\v>                      <\aMenuitem\vMENUITEM\v>                 <\aTree\vTREE\v>
-<\aDiskcomp\vDISKCOMP\v>                 <\aMode\vMODE\v>                     <\aTreeView\vTREEVIEW\v>
-<\aDiskcopy\vDISKCOPY\v>                 <\aMore\vMORE\v>                     <\aType\vTYPE\v>
+<\aAhci\vAHCI\v>                     <\aFc\vFC\v>                       <\aPmwrite\vPMWRITE\v>
+<\aANSI.SYS\vANSI.SYS\v>                 <\aFcbs\vFCBS\v>                     <\aPrompt\vPROMPT\v>
+<\aAttrib\vATTRIB\v>                   <\aFdisk\vFDISK\v>                    <\aQbasic\vQBASIC\v>
+<\aAutocheck\vAUTOCHECK\v>                <\aFiles\vFILES\v>                    <\aRAMDISK.SYS\vRAMDISK.SYS\v>
+<\aBatch\vBatch Commands\v>                    <\aFind\vFIND\v>                     <\aRd\vRD\v>
+<\aBreak\vBREAK\v>                    <\aFor\vFOR\v>                      <\aRem\vREM\v>
+<\aBuffers\vBUFFERS\v>                  <\aFormat\vFORMAT\v>                   <\aRen\vREN\v>
+<\aCache\vCACHE\v>                    <\aFtp\vFTP\v>                      <\aSBLASTER.SYS\vSBLASTER.SYS\v>
+<\aCall\vCALL\v>                     <\aGoto\vGOTO\v>                     <\aScandisk\vSCANDISK\v>
+<\aCd\vCD\v>                       <\aHelp\vHELP\v>                     <\aScsi\vSCSI\v>
+<\aCdex\vCDEX\v>                     <\aIde32\vIDE32\v>                    <\aSet\vSET\v>
+<\aCdrom\vCDROM\v>                    <\aIdecable\vIDECABLE\v>                 <\aSetup\vSETUP\v>
+<\aChcp\vCHCP\v>                     <\aIdedma\vIDEDMA\v>                   <\aSetver\vSETVER\v>
+<\aChkdsk\vCHKDSK\v>                   <\aIf\vIF\v>                       <\aSETVER.EXE\vSETVER.EXE\v>
+<\aChoice\vCHOICE\v>                   <\aInclude\vINCLUDE\v>                  <\aShare\vSHARE\v>
+<\aCls\vCLS\v>                      <\aInstall\vINSTALL\v>                  <\aShell\vSHELL\v>
+<\aCmd\vCMD\v>                      <\aInstallhigh\vINSTALLHIGH\v>              <\aShift\vSHIFT\v>
+<\aCommand\vCOMMAND\v>                  <\aInternational\vInternational Commands\v>            <\aShutdown\vSHUTDOWN\v>
+<\aCONFIG\vCONFIG.SYS Commands\v>                   <\aIpconfig\vIPCONFIG\v>                 <\aSMBFS.SYS\vSMBFS.SYS\v>
+<\aCopy\vCOPY\v>                     <\aIsapnp\vISAPNP\v>                   <\aSmbsrv\vSMBSRV\v>
+<\aCountry\vCOUNTRY\v>                  <\aKeyb\vKEYB\v>                     <\aSntp\vSNTP\v>
+<\aCtty\vCTTY\v>                     <\aKeyrate\vKEYRATE\v>                  <\aSort\vSORT\v>
+<\aDate\vDATE\v>                     <\aLabel\vLABEL\v>                    <\aStacks\vSTACKS\v>
+<\aDebug\vDEBUG\v>                    <\aLastdrive\vLASTDRIVE\v>                <\aStarting\vStarting PM-DOS\v>
+<\aDefrag\vDEFRAG\v>                   <\aLfn\vLFN\v>                      <\aSubmenu\vSUBMENU\v>
+<\aDel\vDEL\v>                      <\aLoadhigh\vLOADHIGH\v>                 <\aSwitches\vSWITCHES\v>
+<\aDeltree\vDELTREE\v>                  <\aMd\vMD\v>                       <\aSys\vSYS\v>
+<\aDevice\vDEVICE\v>                   <\aMem\vMEM\v>                      <\aTCPIP.SYS\vTCPIP.SYS\v>
+<\aDevicehigh\vDEVICEHIGH\v>               <\aMenucolor\vMENUCOLOR\v>                <\aTelnet\vTELNET\v>
+<\aDir\vDIR\v>                      <\aMenudefault\vMENUDEFAULT\v>              <\aTime\vTIME\v>
+<\aDiskcomp\vDISKCOMP\v>                 <\aMenuitem\vMENUITEM\v>                 <\aTree\vTREE\v>
+<\aDiskcopy\vDISKCOPY\v>                 <\aMode\vMODE\v>                     <\aTreeView\vTREEVIEW\v>
+<\aDISPLAY.SYS\vDISPLAY.SYS\v>              <\aMore\vMORE\v>                     <\aType\vTYPE\v>
 <\aDos\vDOS\v>                      <\aMount\vMOUNT\v>                    <\aUndelete\vUNDELETE\v>
 <\aDoskey\vDOSKEY\v>                   <\aMove\vMOVE\v>                     <\aUsb\vUSB\v>
 <\aDosshell\vDOSSHELL\v>                 <\aMplay\vMPLAY\v>                    <\aVer\vVER\v>
@@ -54,7 +55,6 @@ menu, or press F1.  To leave, press ALT, F, X.
 <\aES1371.SYS\vES1371.SYS\v>               <\aPause\vPAUSE\v>                    <\aXarc\vXARC\v>
 <\aExit\vEXIT\v>                     <\aPing\vPING\v>                     <\aXcopy\vXCOPY\v>
 <\aEXP16.SYS\vEXP16.SYS\v>                <\aPmd\vPMD\v>
-<\aFc\vFC\v>                       <\aPmwrite\vPMWRITE\v>
 
 Every command and every CONFIG.SYS statement PM-DOS has is listed.  A
 command's topic says what it does, how it is written, and what each
@@ -983,8 +983,8 @@ nnn
 
 \bRelated Commands\p
 
-See <\aCOUNTRY\vCOUNTRY\v> for the countries and their code pages, and <\aKEYB\vKEYB\v> for
-the keyboard.
+See <\aCOUNTRY\vCOUNTRY\v> for the countries and their code pages, <\aKEYB\vKEYB\v> for
+the keyboard, and <\aDISPLAY.SYS\vDISPLAY.SYS\v> for the screen.
  
                                      
 .context CHCP--Notes
@@ -998,14 +998,19 @@ the keyboard.
 \bWhat a code page changes\p
 
 The code page sets which letters count as capitals of which, how SORT
-orders them, and the tables COUNTRY= gives programs.  It does not
-change the characters the screen shows: those are the ones in the
-video card, code page 437 on most.
+orders them, and the tables COUNTRY= gives programs.  When
+<\aDISPLAY.SYS\vDISPLAY.SYS\v> is loaded, CHCP switches the screen to the new code
+page as well.  The page has to be prepared first with MODE CON CP
+PREPARE, unless the page is the hardware page on the DISPLAY.SYS
+line.  If DISPLAY.SYS does not have the page, CHCP says that the page
+is not prepared for all devices: the country's tables change, and the
+screen does not.  Without DISPLAY.SYS the screen keeps the video
+card's characters, code page 437 on most cards.
 
 \bNo NLSFUNC\p
 
 There is nothing to load first.  The kernel goes back to COUNTRY.SYS
-by itself when the page changes.
+by itself when the page changes, and tells DISPLAY.SYS to switch.
 
 \bThe keyboard\p
 
@@ -4179,6 +4184,104 @@ To make several copies of one diskette with one drive, checking each:
     diskcopy a: a: /v
  
                                      
+.context DISPLAY.SYS
+.topic DISPLAY.SYS
+.freeze 3
+\i\aNotes\vDISPLAY.SYS--Notes\v  \aExamples\vDISPLAY.SYS--Examples\v\p
+\b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
+ 
+                                 DISPLAY.SYS
+ 
+Lets the screen show the characters of code pages other than the video
+card's own.  MODE loads the code pages into DISPLAY.SYS from a .CPI
+file, and MODE or CHCP chooses the one the screen shows.
+
+\bSyntax\p
+
+    DEVICE=[drive:][path]DISPLAY.SYS CON[:]=([type][,[hwcp][,n]])
+    DEVICE=[drive:][path]DISPLAY.SYS CON[:]=([type][,[hwcp][,(n,m)]])
+
+\bParameters\p
+
+[drive:][path]
+    Location of the DISPLAY.SYS file.
+
+type
+    The display adapter.  EGA is used for both EGA and VGA cards; VGA
+    is not accepted.  LCD, CGA and MONO are accepted too, but make no
+    difference.
+
+hwcp
+    The code page of the video card's own characters, 437 on most
+    cards.  Without hwcp, only prepared code pages can be selected.
+
+n
+    How many code pages can be prepared besides hwcp, from 0 to 6.
+    Default is 1.  Each one takes about 10K of memory.
+
+m
+    How many character sizes each code page keeps, from 1 to 3.
+    Default is every size the card uses: three on a VGA (8x16, 8x14
+    and 8x8), two on an EGA.  At a size left out, the screen shows the
+    video card's own characters.
+
+\bRelated Commands\p
+
+DISPLAY.SYS is loaded with <\aDEVICE=\vDEVICE\v>.  <\aMode\vMODE\v> prepares and
+selects the code pages, and <\aCHCP\vCHCP\v> switches DISPLAY.SYS along with
+the country's tables.
+ 
+                                     
+.context DISPLAY.SYS--Notes
+.topic DISPLAY.SYS--Notes
+.freeze 3
+\i\aExamples\vDISPLAY.SYS--Examples\v  \aSyntax\vDISPLAY.SYS\v\p
+\b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
+ 
+                            DISPLAY.SYS컴Notes
+ 
+\bThe font files\p
+
+    EGA.CPI     437, 850, 852, 860, 863 and 865
+    EGA2.CPI    850, 852, 857, 861, 869 and 737
+    EGA3.CPI    437, 850, 852, 855 and 866
+
+Each code page is there in three sizes: 8x16 for 25 lines on a VGA,
+8x14 for 25 lines on an EGA and 28 on a VGA, and 8x8 for 43 and 50
+lines.
+
+\bWhat Setup adds\p
+
+For a country whose first code page is not 437, Setup adds a
+DISPLAY.SYS line to CONFIG.SYS, and two MODE lines to AUTOEXEC.BAT
+that prepare and select the country's code page.
+
+\bKeeping the characters\p
+
+The selected code page stays on the screen when a program changes the
+screen mode or the number of lines.  <\aANSI.SYS\vANSI.SYS\v> and DISPLAY.SYS can
+be loaded in either order, as long as both are loaded with DEVICE= or
+both with DEVICEHIGH=.
+ 
+                                     
+.context DISPLAY.SYS--Examples
+.topic DISPLAY.SYS--Examples
+.freeze 3
+\i\aSyntax\vDISPLAY.SYS\v  \aNotes\vDISPLAY.SYS--Notes\v\p
+\b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
+ 
+                          DISPLAY.SYS컴Examples
+ 
+To let the screen show one code page besides 437:
+
+    device=c:\\dos\\display.sys con=(ega,437,1)
+
+Then, in AUTOEXEC.BAT, to load code page 850 and show it:
+
+    mode con cp prepare=((850) c:\\dos\\ega.cpi)
+    mode con cp select=850
+ 
+                                     
 .context DOSSHELL
 .context Dosshell
 .topic DOSSHELL
@@ -5876,6 +5979,10 @@ display
 yyy
     A code page number.
 
+[drive:][path]filename
+    The file the code pages are loaded from: EGA.CPI, EGA2.CPI or
+    EGA3.CPI.  See <\aDISPLAY.SYS\vDISPLAY.SYS\v> for the pages in each.
+
 \bSwitches\p
 
 /STATUS or /STA
@@ -5917,9 +6024,14 @@ without ANSI.SYS.
 
 \bCode pages\p
 
-PM-DOS has no DISPLAY.SYS or PRINTER.SYS, so the CP options report
-that the device does not support code pages.  CHCP changes the code
-page for the country and the keyboard.
+MODE CON CP needs <\aDISPLAY.SYS\vDISPLAY.SYS\v> loaded in CONFIG.SYS.  PREPARE loads
+code pages into DISPLAY.SYS from a .CPI file, SELECT shows one of them
+on the screen, REFRESH loads the selected page into the video card
+again, and /STATUS lists the pages.  <\aCHCP\vCHCP\v> also switches the screen,
+along with the country's tables.
+
+PM-DOS has no PRINTER.SYS, so the CP options for a printer report that
+the device does not support code pages.
 
 \bShifting the screen\p
 
@@ -5956,6 +6068,11 @@ To show 50 lines on a VGA screen:
 To make a held-down key repeat as fast as it can:
 
     mode con rate=32 delay=1
+
+To load code page 850 into DISPLAY.SYS and show it on the screen:
+
+    mode con cp prepare=((850) c:\\dos\\ega.cpi)
+    mode con cp select=850
 
 To see every setting:
 
@@ -9536,9 +9653,17 @@ them, sort its letters in its order, and take its keyboard.
     Loads a keyboard layout from KEYBOARD.SYS.  It goes in
     AUTOEXEC.BAT.
 
-There is no NLSFUNC to load and no DISPLAY.SYS: the kernel reads
-COUNTRY.SYS by itself, and the characters on the screen are the ones
-in the video card, code page 437 on most.
+\i<\aDISPLAY.SYS\vDISPLAY.SYS\v>\p
+    In CONFIG.SYS: lets the screen show the characters of other code
+    pages, which MODE loads from EGA.CPI, EGA2.CPI and EGA3.CPI.
+
+\i<\aMode\vMODE\v>\p
+    MODE CON CP prepares the screen's code pages and selects one.
+
+There is no NLSFUNC to load: the kernel reads COUNTRY.SYS by itself,
+and CHCP switches DISPLAY.SYS to the new code page too.  Without
+DISPLAY.SYS the screen shows the video card's own characters, code
+page 437 on most cards.
  
                                      
 .context Multiple Configurations
@@ -9868,8 +9993,9 @@ code
     the United States, 001.
 
 page
-    A code page.  Without one, the first the file lists for the
-    country, which is 437 wherever 437 has the country's letters.
+    A code page.  Defaults to the first one the file lists for the
+    country, as on MS-DOS 6.22: 850 for most of Europe and the
+    Americas.
 
 file
     The file of tables.  Without one, COUNTRY.SYS where the shell is,
@@ -9903,29 +10029,33 @@ MS-DOS's COUNTRY.SYS as well as its own.
 \bNot the keyboard, not the screen\p
 
 COUNTRY= does not change the keyboard: that is KEYB, in AUTOEXEC.BAT.
-Neither changes the characters the screen shows, which are the ones
-in the video card.
+The screen shows the video card's own characters, code page 437 on
+most cards, until <\aDISPLAY.SYS\vDISPLAY.SYS\v> is loaded and MODE has loaded the
+country's code page into DISPLAY.SYS.  Setup adds both for a country
+whose first code page is not 437.
 
 \bThe countries in the file\p
 
-    001 United States   437 850    045 Denmark         865 850
-    002 Canada, French  863 850    046 Sweden          437 850
-    003 Latin America   437 850    047 Norway          865 850
+The first code page listed is the one a country gets by default.
+
+    001 United States   437 850    045 Denmark         850 865
+    002 Canada, French  850 863    046 Sweden          850 437
+    003 Latin America   850 437    047 Norway          850 865
     007 Russia      866 437 850    048 Poland          852 850
-    027 South Africa    437 850    049 Germany         437 850
-    030 Greece      737 869 850    052 Mexico          437 850
-    031 Netherlands     437 850    054 Argentina       437 850
-    032 Belgium         437 850    055 Brazil          437 850
-    033 France          437 850    056 Chile           437 850
-    034 Spain           437 850    057 Colombia        437 850
-    036 Hungary         852 850    058 Venezuela       437 850
+    027 South Africa    437 850    049 Germany         850 437
+    030 Greece      869 737 850    052 Mexico          850 437
+    031 Netherlands     850 437    054 Argentina       850 437
+    032 Belgium         850 437    055 Brazil          850 437
+    033 France          850 437    056 Chile           850 437
+    034 Spain           850 437    057 Colombia        850 437
+    036 Hungary         852 850    058 Venezuela       850 437
     038 Yugoslavia      852 850    061 Australia       437 850
-    039 Italy           437 850    064 New Zealand     437 850
+    039 Italy           850 437    064 New Zealand     437 850
     040 Romania         852 850    090 Turkey          857 850
-    041 Switzerland     437 850    351 Portugal        860 850
-    042 Czech Republic  852 850    353 Ireland         437 850
-    043 Austria         437 850    354 Iceland         861 850
-    044 United Kingdom  437 850    358 Finland         437 850
+    041 Switzerland     850 437    351 Portugal        850 860
+    042 Czech Republic  852 850    353 Ireland         850 437
+    043 Austria         850 437    354 Iceland         850 861
+    044 United Kingdom  850 437    358 Finland         850 437
     359 Bulgaria        855 850    385 Croatia         852 850
     386 Slovenia        852 850    421 Slovakia        852 850
  
@@ -10064,6 +10194,13 @@ is, and <\aLOADHIGH\vLOADHIGH\v> for programs.
 
 Without DOS=UMB, or when no upper memory block is big enough, the
 driver loads in conventional memory and works just the same.
+
+\bDrivers and programs loaded after it\p
+
+A driver or resident program loaded into conventional memory after a
+driver loaded high can stop the computer when Windows starts or ends,
+or when the screen mode changes.  If that happens, load the high
+driver with DEVICE= instead.
  
                                      
 .context DEVICEHIGH--Examples

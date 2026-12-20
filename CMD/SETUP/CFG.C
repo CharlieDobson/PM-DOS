@@ -4,8 +4,11 @@
  * A NEW SYSTEM gets SETUP.INF's [config] and [autoexec] with %DOSDIR%
  * filled in.  A line that is %COUNTRY% or %KEYB% by itself becomes the
  * COUNTRY= line or the KEYB line for what was chosen, or goes, for the
- * United States.  A CONFIG.SYS or AUTOEXEC.BAT already there is kept as
- * CONFIG.OLD / AUTOEXEC.OLD, as 6.22 kept them.
+ * United States.  %DISPLAY% and %CODEPAGE% become the DISPLAY.SYS line
+ * and the two MODE CON CODEPAGE lines that put the country's code page
+ * on the screen, as 6.22's Setup wrote them, when that page is not the
+ * card's own (437); otherwise they go too.  A CONFIG.SYS or AUTOEXEC.BAT
+ * already there is kept as CONFIG.OLD / AUTOEXEC.OLD, as 6.22 kept them.
  *
  * AN UPGRADE keeps the user's own files and changes only what PM-DOS
  * needs (the copies as they were are in OLD_DOS, see UNDO.C):
@@ -14,9 +17,11 @@
  *     work of HIMEM, EMM386, SMARTDRV, SHARE, MSCDEX and the rest itself;
  *   - SHELL= becomes PM-DOS's interpreter, which is what tells the
  *     kernel where the rest of the system is;
- *   - the COUNTRY= and KEYB lines become what was chosen;
- *   - MODE CON CODEPAGE lines go (PM-DOS has no screen code pages), and
- *     SET COMSPEC= too (the kernel sets it);
+ *   - the COUNTRY= and KEYB lines become what was chosen, and so do the
+ *     DISPLAY.SYS and MODE CON CODEPAGE lines, which follow the country:
+ *     the old ones become REM lines, and new ones are written when the
+ *     country's code page needs them;
+ *   - SET COMSPEC= becomes a REM line too (the kernel sets it);
  *   - PATH gets the DOS directory if it lacks it;
  *   - the lines of [config.add] are added if missing;
  *   - a DEVICE= line for SETVER.EXE is added if none loads it.  PM-DOS
@@ -28,8 +33,9 @@
  * New lines go at the top of CONFIG.SYS, before any [menu] block, where
  * every configuration reads them.
  *
- * A REINSTALL of PM-DOS changes only the COUNTRY= and KEYB lines, and
- * only when they were changed on the settings screen.
+ * A REINSTALL of PM-DOS changes only the COUNTRY= and KEYB lines and the
+ * code page lines that follow the country, and only when the country or
+ * the keyboard layout was changed on the settings screen.
  *
  * NETWORKING, when it is installed on a new system or over another DOS,
  * adds [config.net]'s lines - the NE2000 driver, TCPIP.SYS and SMBFS.SYS
@@ -512,6 +518,110 @@ static void keyb_line( char *line, int max )
     sfmt( line, max, "KEYB %s%s", kb->code, id );
 }
 
+/* The screen fonts: which .CPI file has a code page.  The pages are
+   those of MS-DOS 6.22's EGA.CPI, EGA2.CPI and EGA3.CPI, which
+   TOOLS\MKCPI.PS1 gives PM-DOS's files too; a page in more than one
+   file is named in the first. */
+#define CPI_PAGES       6
+static const struct {
+    const char *file;
+    uint16_t   page[CPI_PAGES];
+} cpi_file[] = {
+    { "EGA.CPI",  { 437, 850, 852, 860, 863, 865 } },
+    { "EGA2.CPI", { 850, 852, 857, 861, 869, 737 } },
+    { "EGA3.CPI", { 437, 850, 852, 855, 866, 0 } }
+};
+#define CPI_FILES       ((int)(sizeof( cpi_file ) / sizeof( cpi_file[0] )))
+
+/* The code page the screen needs for the country chosen, and the .CPI
+   file with that page; 0 when the card's own characters (437) are the
+   country's, or no file has the page */
+static uint16_t screen_page( const char **file )
+{
+    uint16_t page;
+    int i, j;
+
+    *file = NULL;
+    if ( opt.country == NULL || opt.country->npages == 0 ) {
+        return 0;
+    }
+    page = opt.country->page[0];
+    if ( page == 437 ) {
+        return 0;
+    }
+    for ( i = 0; i < CPI_FILES; i++ ) {
+        for ( j = 0; j < CPI_PAGES; j++ ) {
+            if ( cpi_file[i].page[j] == page ) {
+                *file = cpi_file[i].file;
+                return page;
+            }
+        }
+    }
+    return 0;
+}
+
+/* "DEVICE=C:\DOS\DISPLAY.SYS CON=(EGA,,1)" when the screen needs a code
+   page of its own (screen_page), "" when it does not */
+static void display_line( char *line, int max )
+{
+    const char *file;
+
+    line[0] = 0;
+    if ( screen_page( &file ) ) {
+        sfmt( line, max, "DEVICE=%s\\DISPLAY.SYS CON=(EGA,,1)", opt.dosdir );
+    }
+}
+
+/* The two AUTOEXEC.BAT lines that load the country's code page into
+   DISPLAY.SYS and put it on the screen:
+       MODE CON CODEPAGE PREPARE=((866) C:\DOS\EGA3.CPI)
+       MODE CON CODEPAGE SELECT=866
+   "" both when the screen needs no code page of its own */
+static void codepage_lines( char *prepare, char *select, int max )
+{
+    const char *file;
+    uint16_t page = screen_page( &file );
+
+    prepare[0] = 0;
+    select[0] = 0;
+    if ( page ) {
+        sfmt( prepare, max, "MODE CON CODEPAGE PREPARE=((%u) %s\\%s)", page, opt.dosdir, file );
+        sfmt( select, max, "MODE CON CODEPAGE SELECT=%u", page );
+    }
+}
+
+/* A CONFIG.SYS line ("word" its keyword, "val" what follows the '=')
+   that loads DISPLAY.SYS */
+static int loads_display( const char *word, const char *val )
+{
+    char name[16];
+
+    if ( str_icmp( word, "DEVICE" ) && str_icmp( word, "DEVICEHIGH" ) ) {
+        return 0;
+    }
+    program_of( val, name, sizeof( name ), 1 );
+    return !str_icmp( name, "DISPLAY.SYS" );
+}
+
+/* A MODE command ("cmd" past any @ or LOADHIGH) that prepares, selects
+   or refreshes a code page: MODE CON CODEPAGE ..., MODE CON CP ... */
+static int mode_codepage( const char *cmd )
+{
+    char name[16];
+    int i;
+
+    program_of( cmd, name, sizeof( name ), 0 );
+    if ( str_icmp( name, "MODE" ) ) {
+        return 0;
+    }
+    for ( i = 0; cmd[i]; i++ ) {
+        if ( !str_nicmp( cmd + i, "CODEPAGE", 8 ) || !str_nicmp( cmd + i, " CP ", 4 ) ) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void fill_dosdir( char *out, const char *in, int max )
 {
     int len = 0;
@@ -659,7 +769,7 @@ void cfg_read_current( void )
 static int write_template( char **tmpl, int count, const char *name )
 {
     LINES lines;
-    char path[PATHLEN], old[PATHLEN], line[LINELEN];
+    char path[PATHLEN], old[PATHLEN], line[LINELEN], prepare[LINELEN];
     int i, rc;
     uint16_t attr;
 
@@ -669,6 +779,13 @@ static int write_template( char **tmpl, int count, const char *name )
             country_line( line, sizeof( line ) );
         } else if ( !str_icmp( tmpl[i], "%KEYB%" ) ) {
             keyb_line( line, sizeof( line ) );
+        } else if ( !str_icmp( tmpl[i], "%DISPLAY%" ) ) {
+            display_line( line, sizeof( line ) );
+        } else if ( !str_icmp( tmpl[i], "%CODEPAGE%" ) ) {
+            codepage_lines( prepare, line, sizeof( line ) );
+            if ( prepare[0] ) {
+                lines_add( &lines, prepare );
+            }
         } else {
             fill_dosdir( line, tmpl[i], sizeof( line ) );
             if ( !line[0] ) {
@@ -753,6 +870,8 @@ static int upgrade_config( int full )
         if ( !str_icmp( word, "COUNTRY" ) ) {
             lines_rem( &lines, i );
             have_country = 1;
+        } else if ( loads_display( word, val ) ) {
+            lines_rem( &lines, i );             /* follows the country: below */
         } else if ( !full ) {
             continue;
         } else if ( !str_icmp( word, "SHELL" ) ) {
@@ -799,6 +918,10 @@ static int upgrade_config( int full )
     }
     country_line( line, sizeof( line ) );
     if ( line[0] && (full || have_country || opt.country) ) {
+        lines_insert( &lines, top++, line );
+    }
+    display_line( line, sizeof( line ) );
+    if ( line[0] ) {
         lines_insert( &lines, top++, line );
     }
     if ( full ) {
@@ -898,12 +1021,35 @@ static void path_first( LINES *lines, int at, const char *how, const char *list 
     xfree( line );
 }
 
+/* A PATH or SET PATH= line: the MODE and KEYB lines come after one, as
+   they name their programs without a directory */
+static int sets_path( const char *cmd, const char *name )
+{
+    const char *var;
+
+    if ( !str_icmp( name, "PATH" ) ) {
+        return 1;
+    }
+    if ( str_icmp( name, "SET" ) ) {
+        return 0;
+    }
+    var = skip_blanks( cmd + 3 );
+    return !str_nicmp( var, "PATH", 4 ) && *skip_blanks( var + 4 ) == '=';
+}
+
+/* Where a line goes at the top of AUTOEXEC.BAT: after an @ECHO line */
+static int top_line( const LINES *lines )
+{
+    return lines->n && !str_nicmp( skip_blanks( lines->line[0] ), "@ECHO", 5 ) ? 1 : 0;
+}
+
 static int upgrade_autoexec( int full )
 {
     LINES lines;
     char path[PATHLEN], name[16], line[LINELEN], keyb[LINELEN];
+    char prepare[LINELEN], select[LINELEN];
     const char *cmd;
-    int i, have_path = 0, keyb_at = -1, rc, at;
+    int i, have_path = 0, keyb_at = -1, mode_at = -1, path_at = -1, rc, at;
 
     root_path( path, "AUTOEXEC.BAT" );
     if ( lines_read( &lines, path ) ) {
@@ -923,19 +1069,18 @@ static int upgrade_autoexec( int full )
             lines_rem( &lines, i );
             continue;
         }
+        if ( mode_codepage( cmd ) ) {
+            mode_at = i;                        /* follows the country: below */
+            lines_rem( &lines, i );
+            continue;
+        }
+        if ( sets_path( cmd, name ) ) {
+            path_at = i;                        /* the last one */
+        }
         if ( !full ) {
             continue;
         }
-        if ( !str_icmp( name, "MODE" ) ) {
-            /* MODE CON CODEPAGE ... / MODE CON CP ... */
-            int j;
-            for ( j = 0; cmd[j]; j++ ) {
-                if ( !str_nicmp( cmd + j, "CODEPAGE", 8 ) || !str_nicmp( cmd + j, " CP ", 4 ) ) {
-                    lines_rem( &lines, i );
-                    break;
-                }
-            }
-        } else if ( !str_icmp( name, "SET" ) ) {
+        if ( !str_icmp( name, "SET" ) ) {
             const char *var = skip_blanks( cmd + 3 );
             if ( !str_nicmp( var, "COMSPEC", 7 ) ) {
                 lines_rem( &lines, i );
@@ -959,18 +1104,28 @@ static int upgrade_autoexec( int full )
             lines_rem( &lines, i );
         }
     }
+    /* the code page lines, then KEYB: where the old KEYB line was, or
+       else the old code page lines, or else after the PATH line - and
+       never above the PATH line, or MODE and KEYB are not found.  With
+       no PATH line at all, a full upgrade puts one at the top, and
+       these go just below it rather than at the end, past a WIN */
+    codepage_lines( prepare, select, sizeof( prepare ) );
     keyb_line( keyb, sizeof( keyb ) );
+    at = keyb_at >= 0 ? keyb_at + 1 : mode_at >= 0 ? mode_at + 1 :
+         path_at >= 0 ? path_at + 1 : full && !have_path ? top_line( &lines ) : lines.n;
+    if ( path_at >= at ) {
+        at = path_at + 1;
+    }
+    if ( prepare[0] ) {
+        lines_insert( &lines, at++, prepare );
+        lines_insert( &lines, at++, select );
+    }
     if ( keyb[0] ) {
-        at = keyb_at >= 0 ? keyb_at + 1 : lines.n;
         lines_insert( &lines, at, keyb );
     }
     if ( full && !have_path ) {
         sfmt( line, sizeof( line ), "PATH %s", opt.dosdir );
-        at = 0;
-        if ( lines.n && !str_nicmp( skip_blanks( lines.line[0] ), "@ECHO", 5 ) ) {
-            at = 1;
-        }
-        lines_insert( &lines, at, line );
+        lines_insert( &lines, top_line( &lines ), line );
     }
     out_path( path, "AUTOEXEC.BAT" );
     rc = lines_write( &lines, path );

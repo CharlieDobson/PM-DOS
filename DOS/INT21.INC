@@ -4116,10 +4116,14 @@ dtn_end:
 ;       capitals and its collating weights - and refuses one it has
 ;       none for with 2, which is what DOS says then.
 ;
-; ONLY THE TABLES CHANGE.  MS-DOS went on from here to tell every
-; device that had a font prepared for the page to switch to it; there
-; are no such devices here, and the screen goes on showing the video
-; card's own characters.
+; AND THE SCREEN IS TOLD.  MS-DOS, through NLSFUNC, went on to tell
+; every device with code pages to switch to it, and so does this: the
+; code page driver, DISPLAY.SYS, gets 440Ch 034Ah (dl_cpsel).  One
+; that has not got the page leaves the tables changed and makes the
+; answer CF and 41h, which CHCP shows as "not prepared for all
+; devices" - MS-DOS 6.22's answer, measured.  The driver is told even
+; when the page is already DOS's: MODE may have put another on the
+; screen since.
 ;=====================================================================
 fn66:
         mov     al,[ebp+F_EAX]
@@ -4135,15 +4139,26 @@ fn66:
         call    nls_load
         jc      f66_bad
 f66_same:
+        mov     ax,[ebp+F_EBX]          ; and the screen, the page in use
+        call    dl_cpsel                ; or not: MS-DOS told it either way
+        jc      f66_notall
         jmp     i21_ok
+f66_notall:
+        mov     ax,ERR_NOTALL           ; the page is DOS's, not the screen's
+        jmp     i21_fail
 f66_get:
         mov     ax,word ptr [ctry_page]
         mov     word ptr [ebp+F_EBX],ax
         mov     ax,word ptr [ctry_syspage]
         mov     word ptr [ebp+F_EDX],ax
         jmp     i21_ok
+        ; NO TABLES FOR THAT PAGE: 2 to the caller, and 13, "invalid
+        ; data", kept for 59h - MS-DOS 6.22 with NLSFUNC, measured.
 f66_bad:
-        jmp     i21_enofile
+        mov     byte ptr [err_onnet],0
+        mov     word ptr [ebp+F_EAX],ERR_NOFILE
+        mov     ax,ERR_BADDATA
+        jmp     i21_fnote
 f66_fn:
         jmp     i21_unsup
 
@@ -7281,8 +7296,8 @@ f44_io:
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
         jz      f44_iofunc
         call    sft_dev
-        call    con_devid               ; the console: its driver's, if any
-        cmp     dl,DEV_EMM
+        call    con_cpdev               ; the console: DISPLAY.SYS's, or
+        cmp     dl,DEV_EMM              ; its driver's, if any
         je      f44_emmrd
         cmp     dl,DEV_LOADED
         jne     f44_iofunc
@@ -7339,25 +7354,45 @@ f44_emmrd:
         jmp     i21_ok
 
 ;--- 0Ch: the generic IOCTL for a character device.  CH the category,
-;--- CL the function, DS:DX its block, SI and DI passed on.
+;--- CL the function, DS:DX its block, SI and DI passed on.  A native
+;--- program's block is copied for the driver (dl_genioctl), as far as
+;--- its own length words say, and those have to be the program's.
 f44_genchar:
         call    sft_getbx
         jc      f44_bad
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
         jz      f44_unsup
         call    sft_dev
-        call    con_devid               ; MODE CON LINES= is ANSI.SYS's
-        cmp     dl,DEV_PRN
+        movzx   ecx,word ptr [ebp+F_ECX]
+        call    con_gendev              ; MODE CON LINES= is ANSI.SYS's,
+        cmp     dl,DEV_PRN              ; MODE CON CP DISPLAY.SYS's
         je      f44_prnioc
         cmp     dl,DEV_LOADED
         jne     f44_unsup
         mov     eax,[ebp+F_EDX]
+        cmp     eax,100000h
+        jb      fgc_call
+        push    ecx
+        mov     ecx,4                   ; the length words
+        call    cbuf_ok
+        jc      fgc_deny
+        mov     ecx,[esp]
+        call    gen_size                ; -> ECX = the whole block
+        jc      fgc_size                ; dl_genioctl refuses it
+        call    cbuf_ok
+        jc      fgc_deny
+fgc_size:
+        pop     ecx
+fgc_call:
         movzx   ecx,word ptr [ebp+F_ECX]
         movzx   esi,word ptr [ebp+F_ESI]
         movzx   edi,word ptr [ebp+F_EDI]
         call    dl_genioctl
         jc      f44_drverr
         jmp     i21_ok
+fgc_deny:
+        pop     ecx
+        jmp     buf_deny
 
 ;--- 0Ch on PRN or LPTn (DH = the port, 0 = LPT1): category 05h, the
 ;--- printer's iteration count - 45h sets it from the word at DS:DX, 65h
@@ -9390,7 +9425,8 @@ f4B_vgo:
         mov     edx,OFFSET exec_path
         mov     esi,OFFSET exec_tail
         call    vdm_exec
-        jc      f4B_vfail
+        call    dl_cppay                ; a font a box's end left owed
+        jc      f4B_vfail               ; (vdm_scrtext); flags kept
         mov     al,byte ptr ds:[vdm_exit]       ; 4Dh answers with it
         mov     [exit_code],al
         ; ...and with how it ended, in AH: ^C, an Abort, or resident.
@@ -10266,6 +10302,14 @@ f4C_next:
         mov     byte ptr ds:[DOS_ERRFLG],0
         mov     esp,[edi+XN_EBP]        ; its frame is intact again
         mov     ebp,esp
+        ; THE FONT A CODE PAGE DRIVER IN UPPER MEMORY IS OWED, if
+        ; vbe_exit put a mode back above (DEVLOAD.INC, dl_cppay).  Not
+        ; up there: a driver is called through an excursion, which
+        ; wants an INT 21h call in progress, and the one that was is
+        ; the program that just ended.  Here it is the waiting
+        ; program's 4Bh, as it was when it went to the child, with its
+        ; slot, its InDOS depth and its frame back.
+        call    dl_cppay
         mov     word ptr [ebp+F_EAX],0
         call    i21_ok
         jmp     i21_return
@@ -13301,7 +13345,8 @@ fF0_lines:
         mov     al,10h
         call    dword ptr ds:[IOS_REALINT]
 fl_size:
-        call    dword ptr ds:[IOS_SCRSIZE]
+        call    dl_cpshow               ; DISPLAY.SYS's font, if it was
+        call    dword ptr ds:[IOS_SCRSIZE]      ; left out (DEVLOAD.INC)
         mov     [ebp+F_EDX],dx
         jmp     i21_ok
 
@@ -13372,7 +13417,8 @@ fmo_set:
         mov     al,10h
         call    dword ptr ds:[IOS_REALINT]
 fmo_size:
-        call    dword ptr ds:[IOS_SCRSIZE]
+        call    dl_cpshow               ; DISPLAY.SYS's font, if it was
+        call    dword ptr ds:[IOS_SCRSIZE]      ; left out (DEVLOAD.INC)
         mov     [ebp+F_EDX],dx
         jmp     i21_ok
 fmo_bad:
@@ -13409,6 +13455,8 @@ fF0_text:
         call    vdm_scrtext
         setc    al
         mov     [ebp+F_EAX],al
+        call    dl_cppay                ; DISPLAY.SYS's font, if that or
+                                        ; another BIOS mode set left it out
         call    dword ptr ds:[IOS_SCRSIZE]
         mov     [ebp+F_EDX],dx
         jmp     i21_ok

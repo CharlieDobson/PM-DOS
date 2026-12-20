@@ -259,7 +259,8 @@ vsm_noted:
         mov     [ebp+F_EAX],eax
         mov     [ebp+F_ECX],ecx
         mov     [ebp+F_EDX],edx
-        jmp     i21_ok
+        call    dl_cpmode               ; DISPLAY.SYS's fonts, if they were
+        jmp     i21_ok                  ; left out (DEVLOAD.INC)
 vsm_bad:
         jmp     i21_ebaddata
 
@@ -269,6 +270,7 @@ vsm_bad:
 vrs_go:
         mov     eax,[r3_depth]
         call    vbe_exit
+        call    dl_cppay
         jmp     i21_ok
 
 ;---------------------------------------------------------------------
@@ -417,6 +419,8 @@ vbb_ask:
 ;            has not put it back, put back the one it found.  For 4Ch,
 ;            a fault and VBF_RESTORE.  CF if a mode was set (dos_fault
 ;            prints its report again then); everything else preserved.
+;            A mode set is a font owed (dl_cpowed): 4Ch and a fault
+;            are no place to call a driver from (dl_cppay).
 ;
 ; The one it found was either a parent's - which is set again, frame
 ; buffer and all, so that the parent's SEL_VBE still describes what it
@@ -438,6 +442,7 @@ vbe_exit:
         call    vbe_apply
 vex_set:
         mov     word ptr [vbe_cur],bx
+        mov     byte ptr [dl_cpowed],1
         popad
         stc
         ret
@@ -654,10 +659,12 @@ vbe_savetext:
 ; For VBF_RESTORE and a native program's exit (vap_text), and for a
 ; DOS box the kernel is ending (vdm_scrtext).  AL may be a graphics
 ; mode for vap_text - the screen the first VBF_SET found - and then
-; there is no font to load.
+; there is no font to load.  The code page driver's font is owed
+; (dl_cpowed): none of these is a place to call a driver from.
 ;---------------------------------------------------------------------
 vbe_textset:
         pushad
+        mov     byte ptr [dl_cpowed],1
         mov     bl,ah
         movzx   eax,al                          ; AH = 00h: set the mode
         push    eax

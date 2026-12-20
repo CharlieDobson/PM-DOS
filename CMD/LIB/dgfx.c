@@ -48,6 +48,10 @@
  * that point that vector at a table of another height.  The 8x16 is
  * the one font every VGA BIOS has, and the only one used here.
  *
+ * A CODE PAGE ON THE SCREEN is in that vector too: DISPLAY.SYS points it
+ * at the selected page's 8x16 after each mode set, so the font read is
+ * the page's, and it is read again when the page changes (font_fresh).
+ *
  * THE POINTER, THE CURSOR AND THE CARET ARE NOT IN THE PICTURE.  They
  * are laid over each scan line as it is copied out, so moving the
  * pointer is two small rectangles copied again and nothing redrawn.
@@ -103,6 +107,8 @@ static uint8_t  *hibuf;         /* a line as the screen's pixels */
 static uint16_t *dirty_lo, *dirty_hi;   /* a line's changed pixels: lo > hi for none */
 static int       dirty_top, dirty_bottom = -1;    /* the lines with a change: top > bottom for none */
 static int have_font, tried_font;
+static int font_page = -2;     /* the code page it is (sys_screen_cp): -1 for
+                                   none, -2 before the first */
 
 static int clip_x0, clip_y0, clip_x1, clip_y1;
 static int cover_cut = 128;    /* 16 colors: the coverage that is ink */
@@ -549,6 +555,19 @@ static int romfont_load( void )
     return have_font;
 }
 
+/* The font read is of the code page that was on the screen then (A
+   CODE PAGE, above); when DISPLAY.SYS shows another now - CHCP or MODE
+   in a program run from this one - it is read again. */
+static void font_fresh( void )
+{
+    int page = sys_screen_cp();
+
+    if ( page != font_page ) {
+        have_font = tried_font = 0;
+        font_page = page;
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* what changed                                                        */
 /* ------------------------------------------------------------------ */
@@ -693,6 +712,7 @@ int gfx_enter( const DISPMODE *mode )
         return DSE_NOMEM;
     }
     /* the font first: finding it sets a mode of its own */
+    font_fresh();
     if ( !romfont_load() ) {
         return DSE_NOFONT;
     }

@@ -41,6 +41,12 @@
  * once; a mode that uses another mode's font (34 lines on a VGA is the
  * 8x14 font in mode 12h) costs one extra mode set, the first time.
  *
+ * WITH A CODE PAGE ON THE SCREEN the vector is DISPLAY.SYS's, pointing
+ * at that page's characters after each mode set, so the fonts read are
+ * the page's - the 8x8 from mode 6, since the ROM's table at F000:FA6E
+ * is the BIOS's own.  They are read again when the page has changed
+ * since (font_fresh).
+ *
  * NOT EVERY VGA BIOS HAS AN 8x14 FONT.  Cirrus Logic's ROMs for the
  * GD5436, GD5446 and GD5480 hold the 8x8 and the 8x16 and nothing
  * between: in mode 10h the BIOS says 14 lines at 0040:0085 and points
@@ -97,6 +103,8 @@ static uint8_t *planes;             /* up to BAND_LINES changed lines as four pl
 static uint8_t  font8[8 * 256], font14[14 * 256], font16[16 * 256];
 static int      have8, have14, have16;
 static int      tried14, tried16;   /* the BIOS has been asked for that one */
+static int      font_page = -2;     /* the code page they are, sys_screen_cp: -1
+                                       for none, -2 before the first */
 
 /* a scan line's changed pixels, first and last: first > last for none */
 static uint16_t dirty_lo[GFX_MAX_H], dirty_hi[GFX_MAX_H];
@@ -329,6 +337,20 @@ static void rom16( void )
     }
 }
 
+/* The fonts read so far are of the code page that was on the screen
+   then; when DISPLAY.SYS shows another now (CHCP or MODE in a program
+   run from this one), they are read again. */
+static void font_fresh( void )
+{
+    int page = sys_screen_cp();
+
+    if ( page != font_page ) {
+        have8 = have14 = have16 = 0;
+        tried14 = tried16 = 0;
+        font_page = page;
+    }
+}
+
 /* 1 = that font is in memory, the BIOS's own or one made from the
    BIOS's nearest.  May leave another mode set. */
 static int font_load( int height )
@@ -362,6 +384,13 @@ static int font_load( int height )
         return have16;
     }
     if ( have8 ) {
+        return 1;
+    }
+    /* A CODE PAGE ON THE SCREEN (DISPLAY.SYS) is in vector 43h after a
+       mode set, all 256 characters of it in mode 6; the ROM's table and
+       vector 1Fh are the BIOS's own characters */
+    if ( font_page >= 0 && set_mode( 0x06 ) && font_of_mode( 8, font8 ) ) {
+        have8 = 1;
         return 1;
     }
     sys_peek( ROM_FONT8, font8, 8 * 128 );
@@ -461,6 +490,7 @@ int gfx_open( int kind, int font_h, int rows )
         }
     }
     vmode = kind == GA_EGA ? 0x10 : kind == GA_VGA ? 0x12 : ((uint32_t)gfx_vbe | VMODE_LFB);
+    font_fresh();
     /* the font first: finding one may set a mode of its own */
     if ( !font_load( font_h ) || !set_mode( vmode ) ) {
         gfx_leave();

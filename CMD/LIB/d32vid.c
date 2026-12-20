@@ -116,3 +116,36 @@ int sys_video_palette( int first, int count, const uint8_t *entries )
     call21( &regs, F1( 0x1F, 4 ) );
     return !CF( regs );
 }
+
+/* The code page DISPLAY.SYS has on the screen, or -1 when there is no
+   such driver or no page selected: 440Ch 036Ah on CON.  A font read
+   from the BIOS's vectors is that page's characters, and is read again
+   when the page changes. */
+int sys_screen_cp( void )
+{
+    REGS regs;
+    uint16_t block[2];
+    int handle, page = -1;
+
+    clear( &regs );
+    regs.edx = (uint32_t)"CON";
+    call21( &regs, 0x3D00 );
+    if ( CF( regs ) ) {
+        return -1;
+    }
+    handle = (int)AX( regs );
+    block[0] = 2;
+    block[1] = 0xFFFF;
+    clear( &regs );
+    regs.ebx = (uint32_t)handle;
+    regs.ecx = 0x036A;
+    regs.edx = (uint32_t)block;
+    call21( &regs, 0x440C );
+    if ( !CF( regs ) && block[1] != 0xFFFF ) {
+        page = block[1];
+    }
+    clear( &regs );
+    regs.ebx = (uint32_t)handle;
+    call21( &regs, 0x3E00 );
+    return page;
+}

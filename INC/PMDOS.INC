@@ -4015,6 +4015,10 @@ ERR_NOTSUP      EQU     50                      ; request not supported - DOS's
                                                 ; redirector to read through:
                                                 ; a CD, exFAT, an image, a
                                                 ; driver's unit
+ERR_NOTALL      EQU     41h                     ; 6602h: the page is DOS's, but
+                                                ; a device has not got it -
+                                                ; NLSFUNC's answer, measured
+                                                ; under MS-DOS 6.22 (fn66)
 ERR_DISKFULL    EQU     70h                     ; (PM-DOS: no free clusters)
 ERR_SHARING     EQU     20h                     ; sharing violation (SHARE)
 ERR_LOCKVIOL    EQU     21h                     ; lock violation

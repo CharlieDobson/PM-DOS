@@ -332,7 +332,9 @@ const char TXFAR tx_h_ctry_text[] =
     "are sorted. It also chooses the code page, the set of characters "
     "PM-DOS uses.\n\n"
     "Setup adds a COUNTRY= line to CONFIG.SYS for any country but the United "
-    "States.";
+    "States. When the country's code page is not 437, the screen's own, "
+    "Setup also adds DISPLAY.SYS to CONFIG.SYS and two MODE lines to "
+    "AUTOEXEC.BAT, so the screen shows that code page's characters.";
 const char TXFAR tx_kb_1[] =
     "PM-DOS supports the keyboard layouts of many countries. Choose the "
     "keyboard layout you want:";

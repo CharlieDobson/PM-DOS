@@ -2410,6 +2410,12 @@ IFDEF EXIT_TRACE
 ENDIF
         mov     byte ptr [vfl_parked],0         ; the next commit may mark
                                                 ; them clean again
+
+        ; DISPLAY.SYS LOADED HIGH WAS OUT OF INT 10h for the trip (see
+        ; park_savevecs), so the mode Windows set on its way out came
+        ; with the card's own font.  Its code page goes back on the
+        ; screen here; loaded low, the driver saw that mode set itself.
+        call    dl_cpshow
         popad
         ret
 
@@ -2544,8 +2550,9 @@ park_savevecs:
         mov     dword ptr [edi+DEVH_NAME],'    '
         mov     dword ptr [edi+DEVH_NAME+4],'    '
 psv_out:
-        popad
-        ret
+        call    dl_hipark               ; and no vector into upper memory,
+        popad                           ; which is not there while parked
+        ret                             ; (DEVLOAD.INC)
 
 park_restvecs:
         pushad
@@ -2586,7 +2593,8 @@ prv_keep:
         mov     dword ptr [edi+DEVH_NAME],'XMME'        ; 'EMMX'
         mov     dword ptr [edi+DEVH_NAME+4],'0XXX'      ; 'XXX0'
 prv_out:
-        popad
+        call    dl_hiunpark             ; the upper-memory drivers' vectors
+        popad                           ; (DEVLOAD.INC)
         ret
 
 ; The same sequence 21h/F1h AL=2 uses on one drive, on all of them:

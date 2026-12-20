@@ -6,11 +6,13 @@
  * IOCTL (440Ch: category 3 for CON, 5 for a printer) as MS-DOS's MODE
  * asked DISPLAY.SYS and PRINTER.SYS - status 6Ah and 6Bh, select 4Ah,
  * and a prepare or a refresh as 4Ch, the font file written with 4403h,
- * and 4Dh.  PM-DOS has neither driver, and its console and printers
- * answer "invalid function", so what MODE says here is what 6.22 said
- * on a machine without them: "Code page operation not supported on
- * this device", "Device error during select".  A driver that does
- * answer will be driven as MS-DOS's were.
+ * and 4Dh.  For CON that is PM-DOS's DISPLAY.SYS (CMD\DISPLAY), which
+ * the kernel hands the console's code page requests to; without it,
+ * and for the printers, which have no such driver, the answer is
+ * "invalid function", and what MODE says is what 6.22 said on a
+ * machine without them: "Code page operation not supported on this
+ * device", "Device error during select".  Every message and exit code
+ * here was measured against MS-DOS 6.22's MODE and DISPLAY.SYS.
  *
  * Breaking is off while a device is in the middle of it, as in 6.22.
  */
@@ -26,7 +28,10 @@
 #define ERR_DEVICE      29      /* 0Ah                                   */
 #define ERR_NOREFRESH   31      /* 0Ch                                   */
 
-#define CHUNK       4096
+/* the font file goes to the driver in pieces of this size: the kernel
+   copies a native program's IOCTL write through a 512-byte buffer
+   (DL_XBUFLEN, DEVLOAD.INC) and refuses a longer one */
+#define CHUNK       512
 
 static int not_supported( int rc )
 {
@@ -215,12 +220,15 @@ static void say_cp( const char *tmpl, int cp )
     out_line( tmpl, num + (len >= 3 ? 2 : len == 2 ? 1 : 0), NULL );
 }
 
-/* "Active code page", then the hardware and prepared lists */
+/* "Active code page", then the hardware and prepared lists.  As 6.22:
+   no "Hardware code pages:" line when there are none, and "Device CON
+   not prepared" when there is no page at all - and the status is still
+   "completed", with exit code 0. */
 void cp_status( int kind, int unit )
 {
     char name[8], num[8];
     uint16_t packet[2 + 2 * (CP_MAX + 1)];
-    int handle, rc, cat, n, count, used = 0, problem = 0, list;
+    int handle, rc, cat, n, count, used = 0, list;
     int brk;
 
     dev_name( name, kind, unit );
@@ -266,7 +274,9 @@ void cp_status( int kind, int unit )
         if ( count > CP_MAX ) {
             count = CP_MAX;
         }
-        out_line( M_CPLIST, list == 0 ? M_HARDWARE : M_PREPARED, NULL );
+        if ( list == 1 || count > 0 ) {
+            out_line( M_CPLIST, list == 0 ? M_HARDWARE : M_PREPARED, NULL );
+        }
         while ( count-- > 0 ) {
             if ( packet[n] != 0xFFFF ) {
                 used = 1;
@@ -276,11 +286,8 @@ void cp_status( int kind, int unit )
     }
     if ( !used ) {
         out_line( M_CPDEVNOTPREP, name, NULL );
-        problem = 1;
     }
-    if ( !problem ) {
-        out_line( M_CPDONE, M_W_STATUS, NULL );
-    }
+    out_line( M_CPDONE, M_W_STATUS, NULL );
 done:
     sys_close( handle );
     sys_break( 1, brk );
@@ -306,18 +313,11 @@ static void start_error( int rc, const char *word )
 /* the font file, through IOCTL writes, in binary */
 static int send_file( int handle, int file )
 {
-    uint8_t *buf;
+    static uint8_t buf[CHUNK];
     unsigned int got;
     uint16_t info;
     int rc;
 
-    buf = (uint8_t *)sys_mem_alloc( CHUNK );
-    if ( buf == NULL ) {
-        out_raw( H_ERR, M_NOMEM, str_len( M_NOMEM ) );
-        out_raw( H_ERR, "\r\n", 2 );
-        failed = 1;
-        return 1;
-    }
     if ( sys_devinfo( handle, &info ) == 0 ) {
         sys_setinfo( handle, (uint16_t)((info | 0x20) & 0xFF) );
     }
@@ -349,7 +349,7 @@ void cp_run( const REQ *rq )
 {
     char name[8];
     uint16_t packet[3 + CP_MAX];
-    int handle, file = -1, rc, cat, n, brk;
+    int handle, file = -1, rc, cat, n, brk, write_bad;
     const char *word;
 
     if ( rq->cpop == CP_STATUS ) {
@@ -411,14 +411,14 @@ void cp_run( const REQ *rq )
         start_error( rc, word );
         goto close;
     }
-    if ( file >= 0 && send_file( handle, file ) != 0 ) {
-        goto close;
-    }
+    /* the end is sent after a failed write too, as 6.22 does: the
+       driver hears that the prepare is over, and refuses it again */
+    write_bad = file >= 0 ? send_file( handle, file ) : 0;
     rc = sys_genioctl( handle, cat, 0x4D, packet );
     if ( rc != 0 ) {
         out_line( M_CPDEVERR, word, NULL );
         failed = 1;
-    } else {
+    } else if ( !write_bad ) {
         out_line( M_CPDONE, word, NULL );
     }
 close:

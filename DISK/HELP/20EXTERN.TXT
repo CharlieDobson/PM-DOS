@@ -843,6 +843,77 @@ To copy the diskette in A: to the one in B:
 To make several copies of one diskette with one drive, checking each:
 
     diskcopy a: a: /v
+#topic DISPLAY.SYS
+Lets the screen show the characters of code pages other than the video
+card's own.  MODE loads the code pages into DISPLAY.SYS from a .CPI
+file, and MODE or CHCP chooses the one the screen shows.
+
+{b}Syntax{p}
+
+    DEVICE=[drive:][path]DISPLAY.SYS CON[:]=([type][,[hwcp][,n]])
+    DEVICE=[drive:][path]DISPLAY.SYS CON[:]=([type][,[hwcp][,(n,m)]])
+
+{b}Parameters{p}
+
+[drive:][path]
+    Location of the DISPLAY.SYS file.
+
+type
+    The display adapter.  EGA is used for both EGA and VGA cards; VGA
+    is not accepted.  LCD, CGA and MONO are accepted too, but make no
+    difference.
+
+hwcp
+    The code page of the video card's own characters, 437 on most
+    cards.  Without hwcp, only prepared code pages can be selected.
+
+n
+    How many code pages can be prepared besides hwcp, from 0 to 6.
+    Default is 1.  Each one takes about 10K of memory.
+
+m
+    How many character sizes each code page keeps, from 1 to 3.
+    Default is every size the card uses: three on a VGA (8x16, 8x14
+    and 8x8), two on an EGA.  At a size left out, the screen shows the
+    video card's own characters.
+
+{b}Related Commands{p}
+
+DISPLAY.SYS is loaded with [[DEVICE=|DEVICE]].  [[Mode|MODE]] prepares and
+selects the code pages, and [[CHCP]] switches DISPLAY.SYS along with
+the country's tables.
+#notes
+{b}The font files{p}
+
+    EGA.CPI     437, 850, 852, 860, 863 and 865
+    EGA2.CPI    850, 852, 857, 861, 869 and 737
+    EGA3.CPI    437, 850, 852, 855 and 866
+
+Each code page is there in three sizes: 8x16 for 25 lines on a VGA,
+8x14 for 25 lines on an EGA and 28 on a VGA, and 8x8 for 43 and 50
+lines.
+
+{b}What Setup adds{p}
+
+For a country whose first code page is not 437, Setup adds a
+DISPLAY.SYS line to CONFIG.SYS, and two MODE lines to AUTOEXEC.BAT
+that prepare and select the country's code page.
+
+{b}Keeping the characters{p}
+
+The selected code page stays on the screen when a program changes the
+screen mode or the number of lines.  [[ANSI.SYS]] and DISPLAY.SYS can
+be loaded in either order, as long as both are loaded with DEVICE= or
+both with DEVICEHIGH=.
+#examples
+To let the screen show one code page besides 437:
+
+    device=c:\dos\display.sys con=(ega,437,1)
+
+Then, in AUTOEXEC.BAT, to load code page 850 and show it:
+
+    mode con cp prepare=((850) c:\dos\ega.cpi)
+    mode con cp select=850
 #topic DOSSHELL|Dosshell
 Starts the PM-DOS Shell: the drives, directories, files and programs
 in lists and menus, with the keyboard or the mouse.

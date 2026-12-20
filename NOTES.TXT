@@ -43848,3 +43848,136 @@ new wording of Setup's welcome (DISK\SETUP.MSG).  RUNTESTS -All
 134 x 7 matched.  NLSTESTS: 9 rows matched.  VM: HD16.IMG (XARC.EXE
 put in place, boot check clean), HD32.IMG and PMDOS3.IMG; the old
 ones kept as .bak-20261219-1435.
+
+
+SCREEN CODE PAGES: DISPLAY.SYS AND THE THREE EGA .CPI FILES
+(2026-12-19; QUESTIONS-5 C4, option A; C:\Temp\pmk\dsply\DSPLY.TXT)
+  - The screen can now show every code page COUNTRY.SYS has, as on
+MS-DOS 6.22: DISPLAY.SYS in CONFIG.SYS, MODE CON CODEPAGE PREPARE and
+SELECT in AUTOEXEC.BAT, and CHCP switching the screen along with the
+country's tables, as NLSFUNC did.
+  - The fonts.  EGA.CPI (437, 850, 852, 860, 863, 865), EGA2.CPI (850,
+852, 857, 861, 869, 737) and EGA3.CPI (437, 850, 852, 855, 866) hold
+the pages of 6.22's files of those names, each at 8x16, 8x14 and 8x8.
+437, 850, 860, 863 and 865 are MS-DOS 4.0's fonts, which Microsoft
+released under the MIT license (NLS\FONTS\DOS4, with its LICENSE.TXT;
+README.md says so).  The other seven pages take 4.0's characters
+where 4.0 has them.  The 217 characters 4.0 never had (Cyrillic,
+Greek, more Latin letters, marks) were drawn for PM-DOS in 4.0's
+style, some from 4.0's letters of the same shape
+(NLS\FONTS\GLYPHS.DEF).  TOOLS\MKCPI.PS1 makes NLS\EGA.ASM, EGA2.ASM
+and EGA3.ASM from the two, and BUILD.CMD assembles them as it does
+COUNTRY.SYS.  No character comes from 6.22's files or any other font.
+  - Countries start on 6.22's first page.  COUNTRY= with no page now
+gives 850 for the 24 countries 6.22 starts there (Germany, France,
+the U.K., Spain, Italy and the rest) and 869 for Greece, at Charlie's
+word; every country 6.22 also has now starts where 6.22 does.
+COUNTRY.SYS keeps its size.
+  - DISPLAY.SYS is new: the 16-bit CON driver 6.22 loads for an EGA or
+VGA.  The DEVICE= line is read as 6.22 reads it, with its messages.
+MODE CON CP prepares pages into it from a .CPI file and selects one;
+the page's font goes back after every mode set and every BIOS font
+load (1101h, 1102h, 1104h, 1111h, 1112h, 1114h), at 25, 28, 43 and 50
+lines, and vectors 43h and 1Fh point at it in the graphics modes.
+INT 2Fh AD00h-AD03h and AD10h answer as 6.22's.  Measured against
+6.22 in QEMU by reading the font back out of plane 2; the font-file
+walk and what a failed prepare empties follow DOS4SRC
+v4.0\src\DEV\DISPLAY.
+  - It is not the console.  Under MS-DOS it was, and passed every
+other request down the chain; here the kernel sends it the console's
+code page requests (440Ch category 3 4Ah, 4Ch, 4Dh, 6Ah, 6Bh, and
+4402h/4403h), and CON opened by name is still the console.  So is CON
+by name with two DISPLAY.SYS lines: the lookup now passes over any
+CON that is neither standard input nor output, as RMDOS's does (the
+older driver had answered, and the first ECHO > CON stopped at "Abort,
+Retry, Ignore, Fail?" for good).  ANSI.SYS and DISPLAY.SYS work in
+either order when both are loaded the same way.
+  - 6602h tells DISPLAY.SYS, as NLSFUNC did.  A page it has not got
+leaves the country's tables changed and answers CF and 41h, and CHCP
+in both shells says "Code page nnn not prepared for all devices".  A
+page with no tables now leaves 59h at 13, as 6.22.
+  - MODE CON CP: /STATUS, prepare and refresh say what 6.22's MODE
+says.  The font file goes in 512-byte writes; the 4,096-byte writes
+were more than the kernel copies for a native program, and their
+buffer was never given back.  With ANSI.SYS loaded, MODE CON LINES=
+and COLS= now go through ANSI.SYS, as 6.22's MODE does; the console
+follows the mode ANSI.SYS sets (checked at 50 lines and back, with
+DISPLAY.SYS low, high and not loaded).
+  - DOSSHELL, DEFRAG and SCANDISK /G, PMWRITE and MPLAY draw the page
+on the screen: their fonts come from vector 43h, where DISPLAY.SYS
+puts the page, and are read again when the page changes.
+  - DEVICEHIGH=: real mode cannot see upper memory, so the vectors a
+driver loaded high takes are kept out of the table the kernel's BIOS
+calls run through, and out of the table at 0 while parked; the font
+goes back with a refresh.  ANSI.SYS loaded high hung the park's way
+back before this, on 219af02 too.  A mode the kernel puts back where
+no driver can be called (a native program ending or faulting in
+graphics, a DOS box ending in graphics) leaves the font owed, paid in
+the waiting program's 4Ch return, in 4Bh after a DOS box, or before
+the shell's prompt; none in a VBE mode.  A driver refused after its
+INIT has the vectors it hooked put back and its records dropped, and
+a seventeenth vector taken from upper memory refuses the driver with
+"Too many vectors hooked from upper memory: load this driver with
+DEVICE=" (eight ANSI.SYS and DISPLAY.SYS, all high, used to stop at
+MODE CON LINES=50).
+  - Left as it is, for Charlie: a driver or resident program loaded
+into conventional memory AFTER a driver loaded high, hooking the same
+vector, still stops the park (ANSI.SYS low after DISPLAY.SYS high; a
+TSR hooking INT 10h), and from INSTALL= the kernel's own mode sets
+too.  The help says to use DEVICE= then.  The proposed cure is a
+small stub in conventional memory for each such vector (about 20
+bytes each).
+  - Setup: for a country whose first page is not 437, Setup writes
+"DEVICE=C:\DOS\DISPLAY.SYS CON=(EGA,,1)" after COUNTRY=, and "MODE
+CON CODEPAGE PREPARE=((850) C:\DOS\EGA.CPI)" and "MODE CON CODEPAGE
+SELECT=850" (the country's page and file) before KEYB, as 6.22's Setup
+did.  An upgrade or reinstall puts REM before the old DISPLAY.SYS and
+MODE CODEPAGE lines and writes them for the country chosen.  The MODE
+and KEYB lines go after the last PATH line, since they name their
+programs without a directory, rather than at the end, where a WIN may
+be; with no PATH line, an upgrade from another DOS puts "PATH C:\DOS"
+first and these just below it.  DISPLAY.SYS and the three .CPI files
+are on setup disk 1 and go to \DOS, and DISPLAY.SYS is no longer one
+of the lines Setup takes out.
+  - Help: a DISPLAY.SYS topic; COUNTRY's page table, CHCP, MODE's code
+pages and DEVICEHIGH brought up to date.
+  - Two reviews, one of DISPLAY.ASM and one of the kernel, MODE, CHCP
+and Setup.  Fixed from them: DISPLAY.SYS's select refuses page FFFFh
+even with none selected; the font-file walk skips a font of any width
+whole; the cursor shape is read again after AH=11h; the two
+DISPLAY.SYS lines, the font owed, the VBE modes and the refused
+drivers above; Setup's line placement; DSPTEST's standard error with
+no free handle.
+  DELIVERED: DISPLAY.SYS 3,751, EGA.CPI 58,847, EGA2.CPI 58,847,
+EGA3.CPI 49,067 (new), PMDOS.SYS 207,812 -> 211,980, RMDOS.SYS 56,414
+(same size), COUNTRY.SYS 21,255 (same size), SETUP.EXE 181,798 ->
+184,450, CMD.EXE 48,403 -> 48,490, COMMAND.COM 38,973 -> 39,063,
+MODE.EXE 18,216 -> 18,096, DOSSHELL.EXE 106,727 -> 107,059, DEFRAG.EXE
+70,541 -> 70,869, SCANDISK.EXE 88,637 -> 88,965, PMWRITE.EXE 608,619 ->
+608,855, MPLAY.EXE 261,571 -> 261,803, and 4 bytes more in PMD, QBASIC
+and QBRUN; TESTS\DSPTEST.COM 24,052 (new); HELP.HLP 331,698 -> 336,938
+(389 -> 392 topics).  Tested: every DEVICE= line, MODE CON CP case and
+CHCP case measured on 6.22, again on PM-DOS in QEMU: the same messages,
+errorlevels and plane-2 bytes; six pages from the largest .CPI; DSPTEST
+without the driver, with DEVICE= and with DEVICEHIGH=; the park with
+ANSI.SYS and DISPLAY.SYS high; VBETEST's 12 checks under DEVICEHIGH=,
+plane 2 850 after each exit and fault; two DISPLAY.SYS lines; 16 and 18
+high vectors.  4.0's five pages are 6.22's EGA.CPI fonts byte for byte
+(compared, not copied); pages read back out of the built .CPI files and
+drawn (737 at 8x16, 852 at 8x14, 855 at 8x8) show every letter as drawn.
+Setup in the host harness, 32- and 16-bit: new systems for the U.S.,
+Germany, Russia and Greece; a 6.22 German upgrade; an AUTOEXEC.BAT
+ending in WIN, and one with no PATH; a reinstall from Germany to Greece.
+The setup disks: disk 1 2,847 of 2,847 clusters, disk 2 2,845, disk 3
+223 (was 83).  RUNTESTS -All -Update: 135 x 7 and 3 x 2 (the new display
+and display-hi rows); moved: RMTEST's "36h free" 68DD -> 68BC, RMFIND's
+\TESTS 0091 -> 0092 entries, CACHETST's "a write is owed" 4 -> 5 on six
+rows, SFTSCAN's addresses; the -All after: 135 x 7 and 3 x 2 matched.
+NLSTESTS: nls-gr, nls-uk, nls-dk, nls-sp and nls-dir moved by the 850
+default only (6501h's page and 850's tables, KEYB's page, the 850 keys,
+Spain's currency "Pts", 38h for country 49 on the Danish row),
+re-recorded with -Update; the run after: 9 rows matched.  VM: HD16.IMG
+(15 files put in place, DISPLAY.SYS, the three .CPI files and
+TESTS\DSPTEST.COM added, boot check clean; MEM run first gives the same
+lines on the old and the new image), HD32.IMG, PMDOS.IMG, PMDOS2.IMG,
+PMDOS3.IMG and TESTS.IMG; the old ones kept as .bak-20261219-1913.

@@ -27,6 +27,10 @@ param(
                                                  # rows, where KEYB GR,850 has a comma of its own
     [string]$SysDir = '',                        # the system's files in C:\<this> and not in the
                                                  # root, as an installed system has them
+    [string]$Display = '',                       # a DEVICE= or DEVICEHIGH= line for DISPLAY.SYS:
+                                                 # the driver and EGA.CPI on the disk, the line
+                                                 # in CONFIG.SYS, $cptests run (-All's display
+                                                 # rows); not with -SysDir
     [switch]$Sound,                              # a Sound Blaster in the machine (DMATEST);
                                                  # the baselines are without one
     [string]$SbType = 'sb16'                     # ...and which: sb16vibra for ISAPNP
@@ -91,6 +95,13 @@ param(
 # its file by it.  Tests that list the root answer differently there,
 # so give such a run a -Name of its own.
 #
+# -Display puts DISPLAY.SYS and the font file EGA.CPI on the disk, adds
+# the line given to CONFIG.SYS, and runs $cptests unless -Run
+# names others.  -All's last two rows are such runs: DEVICE= with a
+# hardware page and two places, and DEVICEHIGH= with six and none,
+# where the kernel's own mode sets cannot reach DISPLAY.SYS's INT 10h
+# (DEVLOAD.INC dl_hifix) and the font goes back by a refresh.
+#
 # -Update writes what this run said as the new baseline, after masking.
 # Run it twice on an unchanged build before trusting a row: anything
 # that differs between two runs of the same kernel belongs in $masks.
@@ -103,20 +114,28 @@ $perl = 'C:\Program Files\Git\usr\bin\perl.exe'
 # The machines.  The 386 is the floor the README promises; the 486 has
 # no 4MB pages; 252/256/260MB sit either side of the 64 page tables
 # PMDOS.INC maps, and 1GB/3GB either side of 2GB.  Each has its own
-# BASELINE\<cpu>-<MB>.
+# BASELINE\<cpu>-<MB>.  The two after them are the 486 again with
+# DISPLAY.SYS loaded (-Display), BASELINE\<name>.
 $rows = @( @( '386', 4 ), @( '486', 32 ), @( 'pentium', 252 ), @( 'pentium', 256 ),
-           @( 'pentium', 260 ), @( 'pentium', 1024 ), @( 'pentium', 3072 ) )
+           @( 'pentium', 260 ), @( 'pentium', 1024 ), @( 'pentium', 3072 ),
+           @( '486', 32, 'display', 'DEVICE=C:\DISPLAY.SYS CON=(EGA,437,2)' ),
+           @( '486', 32, 'display-hi', 'DEVICEHIGH=C:\DISPLAY.SYS CON=(EGA,,6)' ) )
 
 if ( $All ) {
     $bad = 0
     foreach ( $row in $rows ) {
         $args1 = @( '-NoProfile', '-File', $PSCommandPath, '-Cpu', $row[0], '-MemMB', "$( $row[1] )", '-Seconds', "$Seconds" )
+        $label = "$( $row[0] )-$( $row[1] )"
+        if ( $row.Count -gt 2 ) {
+            $label = $row[2]
+            $args1 += '-Name', $row[2], '-Display', $row[3]
+        }
         if ( $Update ) { $args1 += '-Update' }
         $said = & powershell @args1 2>&1
         if ( $LASTEXITCODE -ne 0 ) { $bad++ }
-        $notes = @( $said | Where-Object { "$_" -match 'DIFFERENT|HUNG|not reached|no output|unknown|no baseline|never written' } )
+        $notes = @( $said | Where-Object { "$_" -match 'DIFFERENT|HUNG|not reached|no output|unknown|no baseline|never written|is missing' } )
         $same = @( $said | Where-Object { "$_" -match '\s(same|recorded)$' } ).Count
-        "{0,-13} {1,-4} {2,2} matched{3}" -f "$( $row[0] )-$( $row[1] )", $( if ( $LASTEXITCODE -eq 0 ) { 'ok' } else { 'FAIL' } ), $same,
+        "{0,-13} {1,-4} {2,2} matched{3}" -f $label, $( if ( $LASTEXITCODE -eq 0 ) { 'ok' } else { 'FAIL' } ), $same,
             $( if ( $notes.Count -gt 0 ) { ':  ' + ( ( $notes | ForEach-Object { ( "$_" -replace '\s+', ' ' ).Trim() } ) -join '; ' ) } else { '' } )
     }
     if ( $bad -gt 0 ) { exit 1 }
@@ -155,6 +174,9 @@ $default = @(
     # progress to the printer.
     'MODE', 'MODE LPT2=COM1', 'MODE COM1:96,N,8,1,E', 'MODE /STATUS', 'MODE LPT2', 'MODE COM1:96,N,8,1',
     'MODE CON LINES=50', 'MODE CON', 'MODE CON LINES=25',
+    # ...and the code page, with no DISPLAY.SYS to have one: what MODE
+    # CON CP and CHCP say then.  The display rows run it with one.
+    'DSPTEST',
     # the box's interrupt flag as the box sees it: CLI, STI, PUSHF, POPF,
     # IRET and INT, and a timer tick held off and handed over at the
     # instruction that turns the flag back on
@@ -182,6 +204,11 @@ $default = @(
     # and the clock that IRQXWAIT, a native program, waits on
     'IRQXTEST /I', 'IRQXWAIT', 'IRQXTEST /R'
 )
+
+# -Display's tests: DSPTEST prepares, selects and reads the font back
+# out of the card (see TOOLS\DSPTEST.C); MODE CON then shows the code
+# page it left, and MEM /D where DISPLAY.SYS went and its size.
+$cptests = @( 'DSPTEST', 'MODE CON', 'MEM /D' )
 
 # Run-to-run noise: a pattern and what it becomes.  Each one was seen to
 # differ between two runs of one unchanged build, and each masks only
@@ -229,7 +256,15 @@ $masks = @(
 $runsep = if ( $Nls ) { '\|' } else { ',' }
 $Run = @( $Run | ForEach-Object { $_ -split $runsep } | Where-Object { $_ -ne '' } )
 $Cfg = @( $Cfg | ForEach-Object { $_ -split ';' } | Where-Object { $_ -ne '' } )
-if ( $Run.Count -eq 0 ) { $Run = $default }
+if ( $Display -ne '' ) {
+    # BIN\EGA.CPI is built from NLS\EGA.ASM, with the code page fonts
+    if ( -not ( Test-Path -LiteralPath "$root\BIN\EGA.CPI" ) ) {
+        'BIN\EGA.CPI is missing: the display rows need the font file'
+        exit 1
+    }
+    $Cfg += $Display
+}
+if ( $Run.Count -eq 0 ) { $Run = $( if ( $Display -ne '' ) { $cptests } else { $default } ) }
 # A test named twice answers into a second file: MEM.OUT, then MEM2.OUT.
 $tests = @()
 $seen = @{}
@@ -289,6 +324,9 @@ function New-Disk {
         # ...and the two files of tables, which COUNTRY= and KEYB look
         # for beside the interpreter.
         $files += 'BIN\RMDOS.SYS', 'BIN\COUNTRY.SYS', 'BIN\KEYBOARD.SYS', 'BIN\NE2000.SYS', 'BIN\RAMDISK.SYS', "$stage\CONFIG.SYS", "$stage\AUTOEXEC.BAT"
+        # ...and for -Display the driver and its font file, where the
+        # DEVICE= line and DSPTEST look for them
+        if ( $Display -ne '' ) { $files += 'BIN\DISPLAY.SYS', 'BIN\EGA.CPI' }
     } else {
         # The root has what the boot code reads, the half of the kernel
         # SYS puts beside it, the two files DOS looks for there, and

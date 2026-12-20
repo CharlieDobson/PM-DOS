@@ -114,6 +114,19 @@ DLERR_BLOCK     EQU     3               ; kept: the number is in no message
 DLERR_INIT      EQU     4
 DLERR_FULL      EQU     5
 DLERR_NOUNITS   EQU     6               ; a block driver with no units
+DLERR_QUIET     EQU     7               ; a character driver that kept
+                                        ; nothing and said no error: no
+                                        ; message (dll_none)
+DLERR_HIFULL    EQU     8               ; dl_hivec has no room for a vector
+                                        ; a driver in upper memory took
+
+DL_HIMAX        EQU     16              ; vectors upper-memory drivers took
+DLH_VEC         EQU     0               ; db - the vector     (dl_hivec)
+DLH_GONE        EQU     1               ; db - 1: out of the table at 0
+                                        ; for a park (dl_hipark)
+DLH_NEW         EQU     2               ; dd - what INIT put there
+DLH_OLD         EQU     6               ; dd - what was there before
+DLH_LEN         EQU     10
 
 ;=====================================================================
 ; dl_init - the scratch block, taken from conventional memory the
@@ -578,6 +591,7 @@ dlf_err:
 dl_load:
         pushad
         mov     dword ptr [dl_keep],0   ; nothing linked yet
+        mov     byte ptr [dl_hiinit],0  ; and no INIT for dl_hidrop to undo
         call    dl_init
         jc      dll_nomem
 
@@ -689,9 +703,12 @@ dll_ischar:
         call    sv_find
         mov     word ptr ds:[sv_initver],ax
         pop     esi
+        call    dl_hisave               ; upper memory: the vectors before
         call    dl_doinit
         mov     word ptr ds:[sv_initver],0      ; a MOV: CF survives it
         jc      dll_initbad
+        call    dl_hinote               ; ...and the ones it took
+        jc      dll_hifull
 
         ; WHAT INIT ASKED TO KEEP, CHECKED BEFORE THE HEADER IS LINKED.
         ; It has to end past this header and inside the block it was
@@ -704,7 +721,8 @@ dll_ischar:
         mov     ecx,[dl_drvseg]
         shl     ecx,4
         sub     eax,ecx                 ; how many bytes of it are resident
-        jbe     dll_initbad             ; at or below the start: it refused
+        jz      dll_none                ; at the start: it kept nothing
+        jb      dll_initbad             ; below it: it refused
         mov     ecx,[dl_brkseg]
         sub     ecx,[dl_drvseg]
         shl     ecx,4
@@ -761,27 +779,42 @@ dll_nofile_c:
         call    sft_close
 dll_nofile:
         mov     eax,DLERR_NOFILE
-        jmp     short dll_fail
+        jmp     dll_fail
 dll_nomem_c:
         mov     esi,[dl_sft]
         call    sft_close
 dll_nomem:
         mov     eax,DLERR_NOMEM
-        jmp     short dll_fail
+        jmp     dll_fail
 dll_nounits:
         mov     eax,DLERR_NOUNITS
         jmp     short dll_undo
 dll_initbad:
         mov     eax,DLERR_INIT
         jmp     short dll_undo
+
+        ; A CHARACTER DRIVER THAT KEPT NOTHING AND SAID NO ERROR has
+        ; decided not to stay, and has said why if it had anything to say:
+        ; DISPLAY.SYS with a line it cannot use.  MS-DOS 6.22 adds nothing
+        ; to its message, and neither does CONFIG.INC (DLERR_QUIET).  A
+        ; block driver, or one that set the error bit, still fails aloud.
+dll_none:
+        cmp     byte ptr [dl_isblk],0
+        jne     dll_initbad
+        mov     eax,DLERR_QUIET
+        jmp     short dll_undo
 dll_full:
         mov     eax,DLERR_FULL
+        jmp     short dll_undo
+dll_hifull:
+        mov     eax,DLERR_HIFULL
 dll_undo:
         push    eax
         mov     eax,[dl_drvseg]
         mov     ebx,[dl_keep]
         or      ebx,ebx
         jnz     dll_part
+        call    dl_hidrop               ; upper memory: what its INIT hooked
         call    lm_free
         jmp     short dll_undone
 dll_part:
@@ -1088,6 +1121,15 @@ dlc_full:
 ; (dl_conadopt) is DEV_CON itself: CON opened by name is the console,
 ; with the console's line editing and ^C, whose characters happen to
 ; go through a driver - not a device that merely shares its name.
+;
+; AND THE CODE PAGE DRIVER IS SKIPPED.  DISPLAY.SYS is named CON too,
+; and under MS-DOS it was the console, passing all but its own requests
+; down the chain; here it is not (dl_cprow), and CON by name goes past
+; it to the console it stands beside.  So does any CON whose header
+; says it is neither standard input nor standard output (bits 0 and 1),
+; as RMDEV.INC's drv_find does: with two DISPLAY.SYS lines the older
+; one is still in the table, no longer dl_cprow, and refuses all but
+; its own requests.
 ;=====================================================================
 dl_lookup:
         push    ebx
@@ -1099,6 +1141,8 @@ dlk_try:
         or      ebx,ebx
         jz      dlk_no
         dec     ebx
+        cmp     ebx,[dl_cprow]
+        je      dlk_try
         mov     eax,ebx
         imul    eax,DLE_LEN
         add     eax,OFFSET dl_tab
@@ -1107,6 +1151,15 @@ dlk_try:
         mov     ecx,8
         repe    cmpsb
         jne     dlk_try
+        cmp     dword ptr [dev_name],204E4F43h  ; "CON "
+        jne     dlk_found
+        movzx   esi,word ptr [eax+DLE_SEG]
+        shl     esi,4
+        movzx   ecx,word ptr [eax+DLE_HDR]
+        add     esi,ecx
+        test    word ptr [esi+DEVH_ATTR],0003h
+        jz      dlk_try                 ; a CON that is not the console
+dlk_found:
         mov     eax,DEV_CON
         cmp     ebx,[dl_conrow]
         je      dlk_have
@@ -1322,14 +1375,13 @@ dlin_none:
 ; dl_conadopt - the header at [dl_hdrflat] is a character driver, just
 ;               chained as the newest row.  Named CON and standard
 ;               output: it is the console from now on, and its keyboard
-;               too if it says it is standard input.  The newest wins,
-;               as DOS's does.  All registers preserved.
+;               too if it says it is standard input.  Named CON with
+;               the generic IOCTL and neither: the code page driver
+;               (dl_cprow).  The newest wins, as DOS's does.  All
+;               registers preserved.
 ;---------------------------------------------------------------------
 dl_conadopt:
         pushad
-        mov     esi,[dl_hdrflat]
-        test    word ptr [esi+DEVH_ATTR],0002h
-        jz      dca_out
         mov     edx,[dl_count]
         dec     edx                     ; the row dl_chain gave it
         mov     esi,edx
@@ -1339,6 +1391,19 @@ dl_conadopt:
         mov     ecx,8
         repe    cmpsb                   ; the row's name, folded by dl_chain
         jne     dca_out
+        mov     esi,[dl_hdrflat]
+        test    word ptr [esi+DEVH_ATTR],0002h
+        jnz     dca_con
+
+        ; A CON THAT IS NOT THE CONSOLE but takes the generic IOCTL is a
+        ; code page driver, DISPLAY.SYS: the console's code page requests
+        ; go to it (con_cpdev, con_gendev), and nothing else does.
+        test    word ptr [esi+DEVH_ATTR],DEV_ATTR_GENIOCTL
+        jz      dca_out
+        mov     [dl_cprow],edx
+        mov     byte ptr [dl_cpreal],1
+        jmp     short dca_out
+dca_con:
         mov     [dl_conrow],edx
         mov     esi,[dl_hdrflat]
         mov     al,byte ptr [esi+DEVH_ATTR]
@@ -1763,6 +1828,48 @@ con_devid:
 cdi_out:
         ret
 
+;--- con_cpdev - con_devid for 4402h and 4403h: the console's IOCTL
+;--- reads and writes are the code page driver's when there is one (a
+;--- font file, for MODE's prepare).  Everything else kept.
+con_cpdev:
+        cmp     dl,DEV_CON
+        jne     cdi_out
+        cmp     dword ptr [dl_cprow],-1
+        je      con_devid
+ccd_cp:
+        mov     edx,[dl_cprow]
+        shl     edx,8
+        add     edx,DEV_LOADED
+        ret
+
+;--- con_gendev - con_devid for 440Ch, ECX = CH category, CL function.
+;--- Category 3's code page functions are the code page driver's, the
+;--- rest the console driver's (ANSI.SYS's 5Fh and 7Fh); with no console
+;--- driver they are the code page driver's too, which says "unknown
+;--- command" as MS-DOS 6.22's console behind DISPLAY.SYS did (59h 22).
+;--- Everything else kept.
+con_gendev:
+        cmp     dl,DEV_CON
+        jne     cdi_out
+        cmp     dword ptr [dl_cprow],-1
+        je      con_devid
+        cmp     ch,03h
+        jne     cgd_rest
+        cmp     cl,4Ah                  ; select
+        je      ccd_cp
+        cmp     cl,4Ch                  ; prepare begins
+        je      ccd_cp
+        cmp     cl,4Dh                  ; prepare ends
+        je      ccd_cp
+        cmp     cl,6Ah                  ; which page
+        je      ccd_cp
+        cmp     cl,6Bh                  ; the lists
+        je      ccd_cp
+cgd_rest:
+        cmp     dword ptr [dl_conrow],-1
+        je      ccd_cp
+        jmp     con_devid
+
 dlc_conname db  'CON     '
 dlc_cls     db  1Bh,'[2J'
 dlc_spaces  db  8 dup (' ')
@@ -1920,17 +2027,28 @@ dli_out:
 ;               and EDI the caller's SI and DI, EAX = its parameter
 ;               block, flat.  -> CF and EAX = the error.
 ;
-; The block's length belongs to the category and is not ours to know,
-; so it is passed only from below the megabyte: a native program's is
-; refused rather than half copied.
+; BELOW THE MEGABYTE the driver is handed the block where it is.  ABOVE
+; it - a native program's, or the kernel's own (dl_cpsel) - the block
+; goes through DL_XBUF, there and back, as dl_ioctl's bytes do; but its
+; length belongs to the category, so only blocks whose length gen_size
+; knows are passed.  Any other is refused rather than half copied.
 ;---------------------------------------------------------------------
 dl_genioctl:
         push    ebx
         push    ecx
         push    edx
+        push    esi
         push    edi
+        mov     byte ptr [dli_bounce],0
         cmp     eax,100000h
-        jae     dgi_func
+        jb      dgi_low
+        push    ecx
+        call    gen_size                ; -> ECX = the block's length
+        mov     [dgi_len],ecx
+        pop     ecx
+        jc      dgi_func
+        mov     byte ptr [dli_bounce],1
+dgi_low:
         mov     [dli_buf],eax
         mov     [dli_cnt],ecx
         mov     [dli_cmd],esi           ; the caller's SI, kept a moment
@@ -1952,13 +2070,42 @@ dl_genioctl:
         mov     eax,[dli_cmd]
         mov     word ptr [edi+REQG_SI],ax
         mov     word ptr [edi+REQG_DI],dx
+        cmp     byte ptr [dli_bounce],0
+        jne     dgi_viabuf
         mov     eax,[dli_buf]
         mov     edx,eax
         shr     edx,4
         and     eax,0Fh
         mov     word ptr [edi+REQG_PKTOFF],ax
         mov     word ptr [edi+REQG_PKTSEG],dx
-        call    dl_fire
+        jmp     short dgi_go
+dgi_viabuf:
+        mov     word ptr [edi+REQG_PKTOFF],DL_XBUF
+        mov     eax,[dl_seg]
+        mov     word ptr [edi+REQG_PKTSEG],ax
+        mov     edx,edi
+        mov     esi,[dli_buf]           ; the caller's block in
+        mov     edi,[dl_seg]
+        shl     edi,4
+        add     edi,DL_XBUF
+        mov     ecx,[dgi_len]
+        cld
+        rep     movsb
+        mov     edi,edx
+dgi_go:
+        call    dl_fire                 ; -> AX, CF
+        pushfd
+        cmp     byte ptr [dli_bounce],0
+        je      dgi_back
+        mov     esi,[dl_seg]            ; and the driver's answer out,
+        shl     esi,4                   ; failed or not: 6Ah writes the
+        add     esi,DL_XBUF             ; page it has not got before it
+        mov     edi,[dli_buf]           ; says so, as 6.22's does
+        mov     ecx,[dgi_len]
+        cld
+        rep     movsb
+dgi_back:
+        popfd
         jnc     dgi_out
         call    dl_errcode
         stc
@@ -1968,9 +2115,414 @@ dgi_func:
         stc
 dgi_out:
         pop     edi
+        pop     esi
         pop     edx
         pop     ecx
         pop     ebx
+        ret
+
+;---------------------------------------------------------------------
+; gen_size - EAX = a generic IOCTL's block, flat, ECX = CH category and
+;            CL function.  -> ECX = the block's length, from the words
+;            in it; CF if the function is not one whose block this
+;            knows, or the block is longer than DL_XBUF.  EAX kept.
+;
+; Category 3 (the screen) and 5 (a printer), as MS-DOS 6.22's MODE
+; builds them: select, which page and the lists are a length word and
+; that many bytes; a prepare's start and end are a flags word, a length
+; word and that many; ANSI.SYS's display information is two bytes, a
+; length word and that many.
+;---------------------------------------------------------------------
+gen_size:
+        cmp     ch,03h
+        je      gsz_cat
+        cmp     ch,05h
+        jne     gsz_no
+gsz_cat:
+        cmp     cl,4Ah
+        je      gsz_lead
+        cmp     cl,6Ah
+        je      gsz_lead
+        cmp     cl,6Bh
+        je      gsz_lead
+        cmp     cl,4Ch
+        je      gsz_second
+        cmp     cl,4Dh
+        je      gsz_second
+        cmp     ch,03h
+        jne     gsz_no
+        cmp     cl,5Fh
+        je      gsz_second
+        cmp     cl,7Fh
+        je      gsz_second
+gsz_no:
+        stc
+        ret
+gsz_lead:
+        movzx   ecx,word ptr [eax]
+        add     ecx,2
+        jmp     short gsz_cap
+gsz_second:
+        movzx   ecx,word ptr [eax+2]
+        add     ecx,4
+gsz_cap:
+        cmp     ecx,DL_XBUFLEN
+        ja      gsz_no
+        clc
+        ret
+
+;---------------------------------------------------------------------
+; dl_cpsel - AX = a code page: the code page driver, if there is one,
+;            told to show it (440Ch 034Ah), as NLSFUNC told every
+;            device for 6602h.  CF if it would not: EAX = the error, 26
+;            for a page it has not got.  "Unknown command" is not a
+;            refusal.  No driver: CF clear.  Everything else kept.
+;---------------------------------------------------------------------
+dl_cpsel:
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        cmp     dword ptr [dl_cprow],-1
+        je      dcs_ok
+        mov     word ptr [dl_cpblk],2
+        mov     word ptr [dl_cpblk+2],ax
+        mov     edx,[dl_cprow]
+        shl     edx,8
+        add     edx,DEV_LOADED
+        mov     ecx,034Ah
+        xor     esi,esi
+        xor     edi,edi
+        mov     eax,OFFSET dl_cpblk
+        call    dl_genioctl
+        jnc     dcs_ok
+        cmp     eax,ERR_BADFUNC
+        je      dcs_ok
+        stc                             ; anything else: refused
+        jmp     short dcs_out
+dcs_ok:
+        clc
+dcs_out:
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        ret
+
+;---------------------------------------------------------------------
+; dl_cpshow - after a text mode the kernel set through the BIOS, and
+;             after a park: the code page driver's font put back, when
+;             the driver's own INT 10h was not in the way (dl_hifix and
+;             dl_hipark take it out).  A refresh, 440Ch 034Ch with no
+;             pages and then 034Dh, as MODE CON CP REFRESH.  Whatever
+;             dl_cpowed said is paid.  Everything preserved.
+;
+; dl_cpmode - the same after a mode VBF_SET or vbe_exit set: none for a
+;             VBE mode (100h and up), which draws no characters.  The
+;             driver goes by the BIOS's mode byte, which a VBE BIOS may
+;             leave at 03h, and would load a text font through the
+;             BIOS's AH=11h into the picture and the card's registers.
+;             The debt is then left owing (dl_cpowed).
+;
+; dl_cppay - dl_cpmode if dl_cpowed says a mode was set where no driver
+;            could be called: by vbe_exit in 4Ch before its unwind, or
+;            in a fault; by vbe_textset for a DOS box that is ending.
+;            Paid by 4Ch once it is back in the waiting program's frame,
+;            by 4Bh when a DOS box has ended, and by 21h/F0h AL=0Eh
+;            before a shell's prompt.  Flags preserved as well.
+;
+; ONLY FROM AN INT 21h FUNCTION, as 440Ch itself is: the driver is
+; called through an excursion.
+;---------------------------------------------------------------------
+dl_cppay:
+        pushfd
+        cmp     byte ptr [dl_cpowed],0
+        je      dcy_out
+        call    dl_cpmode
+dcy_out:
+        popfd
+        ret
+
+dl_cpmode:
+        cmp     word ptr [vbe_cur],VBE_NONE
+        je      dl_cpshow               ; the text mode the first VBF_SET
+        test    word ptr [vbe_cur],VBM_MODE AND 0FF00h  ; found, or a VGA
+        jz      dl_cpshow                               ; mode
+        ret
+
+dl_cpshow:
+        mov     byte ptr [dl_cpowed],0
+        cmp     byte ptr [dl_cpreal],0
+        jne     dcw_none
+        cmp     dword ptr [dl_cprow],-1
+        je      dcw_none
+        pushad
+        mov     edx,[dl_cprow]
+        shl     edx,8
+        add     edx,DEV_LOADED
+        mov     dword ptr [dl_cpblk],00020000h  ; no flags, length 2
+        mov     dword ptr [dl_cpblk+4],0        ; no pages
+        mov     ecx,034Ch
+        xor     esi,esi
+        xor     edi,edi
+        mov     eax,OFFSET dl_cpblk
+        call    dl_genioctl
+        jc      dcw_out                 ; nothing selected: nothing to do
+        mov     ecx,034Dh
+        mov     eax,OFFSET dl_cpblk
+        call    dl_genioctl
+dcw_out:
+        popad
+dcw_none:
+        ret
+
+;---------------------------------------------------------------------
+; dl_hisave, dl_hinote, dl_hifix - the vectors a driver in upper memory
+;             takes, kept out of the table BIOS calls run with.
+;
+; UPPER MEMORY IS PAGED (UMB.INC), and a BIOS call from the kernel runs
+; in real mode with paging off, through the copy of the vector table
+; rm_freeze takes when CONFIG.SYS is done (RMCALL.INC).  A vector there
+; that points into upper memory points at whatever the bus has at that
+; address - nothing, or a ROM - and the kernel's own INT 10h, or the
+; BIOS's INT 1Ch from the clock, runs off into it.  DISPLAY.SYS loaded
+; with DEVICEHIGH= hooks INT 10h, and the first MODE CON LINES= after
+; it stopped the machine.
+;
+; So for a driver given upper memory dl_hisave keeps the table as it
+; is before INIT, and dl_hinote notes each vector INIT pointed into the
+; driver's own block and what it was before.  dl_hifix, after the copy
+; is taken, puts the old value back in the copy - and in RMT_IRQORIG
+; for an interrupt line - wherever the driver's is still there.  The
+; driver is still reached from a DOS box and from its own requests,
+; which run in V86 mode where upper memory is mapped.  Vectors 0 to 3
+; are left out: the null guard watches them, and no driver takes them.
+;
+; THE COPY BEFORE INIT IS KEPT IN BIOS_IVT, which nothing uses until
+; rm_freeze fills it.
+;
+; A DRIVER REFUSED AFTER ITS INIT, with nothing from its file linked,
+; has its block freed (dll_undo), and a vector its INIT pointed into
+; the block would send every box, BIOS call and park into memory that
+; is no longer the driver's.  dl_hidrop puts each such vector back as
+; the copy has it, in the table at 0, and drops the records dl_hinote
+; made for that INIT, which would otherwise hold slots of dl_hivec.
+; dl_hinote finding no slot for a vector is CF, and dl_load refuses the
+; driver (DLERR_HIFULL) rather than leave the vector out of the record.
+;---------------------------------------------------------------------
+dl_hisave:
+        cmp     dword ptr [dl_drvseg],0A000h
+        jb      dhs_out
+        pushad
+        mov     eax,[dl_hicount]
+        mov     [dl_hibase],eax         ; this INIT's records start here
+        mov     byte ptr [dl_hiinit],1  ; and dl_hidrop has a copy to use
+        mov     esi,4 * 4
+        mov     edi,BIOS_IVT + 4 * 4
+        mov     ecx,256 - 4
+        cld
+        rep     movsd
+        popad
+dhs_out:
+        ret
+
+dl_hinote:
+        cmp     dword ptr [dl_drvseg],0A000h
+        jb      dhn_low
+        pushad
+        mov     ebx,4
+dhn_one:
+        mov     eax,[ebx*4]
+        cmp     eax,dword ptr ds:[BIOS_IVT + ebx*4]
+        je      dhn_next
+        call    dl_hiblk
+        jc      dhn_next                ; not into the driver's block
+        mov     ecx,[dl_hicount]
+        cmp     ecx,DL_HIMAX
+        jae     dhn_full                ; no room: the driver is refused
+        imul    ecx,DLH_LEN
+        add     ecx,OFFSET dl_hivec
+        mov     byte ptr [ecx+DLH_VEC],bl
+        mov     dword ptr [ecx+DLH_NEW],eax
+        mov     eax,dword ptr ds:[BIOS_IVT + ebx*4]
+        mov     dword ptr [ecx+DLH_OLD],eax
+        inc     dword ptr [dl_hicount]
+dhn_next:
+        inc     ebx
+        cmp     ebx,256
+        jb      dhn_one
+        popad
+dhn_low:
+        clc
+        ret
+dhn_full:
+        popad
+        stc
+        ret
+
+dl_hidrop:
+        cmp     byte ptr [dl_hiinit],0
+        je      dhd_out
+        pushad
+        mov     byte ptr [dl_hiinit],0
+        mov     eax,[dl_hibase]
+        mov     [dl_hicount],eax
+        mov     ebx,4
+dhd_one:
+        mov     eax,[ebx*4]
+        cmp     eax,dword ptr ds:[BIOS_IVT + ebx*4]
+        je      dhd_next
+        call    dl_hiblk
+        jc      dhd_next                ; not into the driver's block
+        mov     eax,dword ptr ds:[BIOS_IVT + ebx*4]
+        mov     [ebx*4],eax             ; as it was before the INIT
+dhd_next:
+        inc     ebx
+        cmp     ebx,256
+        jb      dhd_one
+        popad
+dhd_out:
+        ret
+
+;--- dl_hiblk - EAX = a vector.  CF clear if it points into the block the
+;--- driver was given, dl_drvseg up to dl_brkseg.  Everything preserved.
+dl_hiblk:
+        push    ecx
+        push    edx
+        mov     edx,eax                 ; the address it names, flat
+        shr     edx,16
+        shl     edx,4
+        movzx   ecx,ax
+        add     edx,ecx
+        mov     ecx,[dl_drvseg]
+        shl     ecx,4
+        cmp     edx,ecx
+        jb      dhb_out                 ; below it: CF
+        mov     ecx,[dl_brkseg]
+        shl     ecx,4
+        cmp     edx,ecx
+        cmc                             ; at or past its end: CF
+dhb_out:
+        pop     edx
+        pop     ecx
+        ret
+
+        ; NEWEST FIRST, in dl_hifix and dl_hipark: two drivers loaded high
+        ; can take one vector - ANSI.SYS and DISPLAY.SYS both take INT
+        ; 2Fh - and then the later one's old value is the earlier one's
+        ; new.  Walked oldest first, the earlier one's record found the
+        ; later one's address in the table and left it, and the later
+        ; one's then put the earlier one's back: a vector into upper
+        ; memory all the same.
+dl_hifix:
+        pushad
+        mov     ecx,[dl_hicount]
+        jmp     short dhf_test
+dhf_one:
+        mov     esi,ecx
+        imul    esi,DLH_LEN
+        add     esi,OFFSET dl_hivec
+        movzx   ebx,byte ptr [esi+DLH_VEC]
+        mov     eax,dword ptr [esi+DLH_NEW]
+        mov     edx,dword ptr [esi+DLH_OLD]
+        cmp     dword ptr ds:[BIOS_IVT + ebx*4],eax
+        jne     dhf_lines
+        mov     dword ptr ds:[BIOS_IVT + ebx*4],edx
+        cmp     ebx,10h                 ; the code page driver's INT 10h:
+        jne     dhf_lines               ; dl_cpshow puts its font back
+        cmp     dword ptr [dl_cprow],-1
+        je      dhf_lines
+        push    eax
+        mov     eax,[dl_cprow]
+        imul    eax,DLE_LEN
+        movzx   edi,word ptr [dl_tab + eax + DLE_SEG]
+        pop     eax
+        push    eax
+        shr     eax,16
+        cmp     eax,edi
+        pop     eax
+        jne     dhf_lines
+        mov     byte ptr [dl_cpreal],0
+dhf_lines:
+        xor     edi,edi                 ; and where an interrupt line goes
+dhf_line:
+        cmp     dword ptr ds:[IO_BASE + RMT_IRQORIG + edi*4],eax
+        jne     dhf_lnext
+        mov     dword ptr ds:[IO_BASE + RMT_IRQORIG + edi*4],edx
+dhf_lnext:
+        inc     edi
+        cmp     edi,16
+        jb      dhf_line
+dhf_test:
+        dec     ecx
+        jns     dhf_one
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; dl_hipark, dl_hiunpark - the same vectors, out of the table at 0 for
+;             a park (PARK.INC), and back in it after.
+;
+; PARKED, UPPER MEMORY IS NOT THERE EITHER.  RMDOS and the program it
+; runs have the machine in real mode with paging off, and they run
+; through the table at 0 - the one the boxes use, where a driver given
+; upper memory is still hooked.  DISPLAY.SYS loaded with DEVICEHIGH=
+; stopped the machine at RMDOS's first INT 10h, and ANSI.SYS loaded
+; high stopped it on the way back, on the kernel as released too.
+;
+; So dl_hipark puts the old value back in every vector of the list
+; that still holds the driver's, newest first, and marks the record;
+; dl_hiunpark puts the driver's back in every marked one that still
+; holds the old value, oldest first.  One the parked program changed
+; is left as it left it.  A vector hooked on top of the driver's - by
+; a program in a box that chains to the driver - is not the driver's
+; and is not touched: that chain still leads into upper memory.
+;---------------------------------------------------------------------
+dl_hipark:
+        pushad
+        mov     ecx,[dl_hicount]
+        jmp     short dhp_test
+dhp_one:
+        mov     esi,ecx
+        imul    esi,DLH_LEN
+        add     esi,OFFSET dl_hivec
+        mov     byte ptr [esi+DLH_GONE],0
+        movzx   ebx,byte ptr [esi+DLH_VEC]
+        mov     eax,dword ptr [esi+DLH_NEW]
+        cmp     dword ptr [ebx*4],eax
+        jne     dhp_test
+        mov     eax,dword ptr [esi+DLH_OLD]
+        mov     dword ptr [ebx*4],eax
+        mov     byte ptr [esi+DLH_GONE],1
+dhp_test:
+        dec     ecx
+        jns     dhp_one
+        popad
+        ret
+
+dl_hiunpark:
+        pushad
+        xor     ecx,ecx
+        jmp     short dhu_test
+dhu_one:
+        mov     esi,ecx
+        imul    esi,DLH_LEN
+        add     esi,OFFSET dl_hivec
+        cmp     byte ptr [esi+DLH_GONE],0
+        je      dhu_next
+        mov     byte ptr [esi+DLH_GONE],0
+        movzx   ebx,byte ptr [esi+DLH_VEC]
+        mov     eax,dword ptr [esi+DLH_OLD]
+        cmp     dword ptr [ebx*4],eax
+        jne     dhu_next
+        mov     eax,dword ptr [esi+DLH_NEW]
+        mov     dword ptr [ebx*4],eax
+dhu_next:
+        inc     ecx
+dhu_test:
+        cmp     ecx,[dl_hicount]
+        jb      dhu_one
+        popad
         ret
 
 ;---------------------------------------------------------------------
@@ -2181,7 +2733,18 @@ dl_outax    dd  0                       ; ...and as the last one left it
 dl_conrow   dd  -1                      ; the console's dl_tab row, or -1
 dl_conin    db  0                       ; 1: and it reads the keyboard
 dl_conansi  db  0                       ; 1: and answers INT 2Fh AX=1A00h
-            db  0,0
+dl_cpreal   db  1                       ; 0: dl_hifix took the code page
+                                        ; driver's INT 10h out (dl_cpshow)
+dl_cpowed   db  0                       ; 1: the kernel set a mode where
+                                        ; no driver can be called (dl_cppay)
+dl_cprow    dd  -1                      ; the code page driver's row, or -1
+dl_cpblk    dw  4 dup (0)               ; the kernel's own 440Ch blocks
+dgi_len     dd  0                       ; a block dl_genioctl copies
+dl_hicount  dd  0                       ; dl_hivec's entries
+dl_hibase   dd  0                       ; ...before the INIT being loaded
+dl_hiinit   db  0                       ; 1: dl_hisave copied the table for
+                                        ; that INIT (dl_hidrop)
+dl_hivec    db  DL_HIMAX * DLH_LEN dup (0)
 dl_sft      dd  0
 dl_fsize    dd  0
 dl_got      dd  0

@@ -267,7 +267,17 @@ dfd_try:
         repe    cmpsb                   ; ZF set only if all eight agree
         pop     si
         pop     cx
-        je      dfd_hit
+        jne     dfd_next
+        test    word ptr es:[si+4],0003h
+        jnz     dfd_hit
+        cmp     byte ptr [rd_devname],'C'       ; a CON that is neither
+        jne     dfd_hit                         ; input nor output is a
+        cmp     byte ptr [rd_devname+1],'O'     ; code page driver,
+        jne     dfd_hit                         ; DISPLAY.SYS, and CON by
+        cmp     byte ptr [rd_devname+2],'N'     ; name is the console past
+        jne     dfd_hit                         ; it (dl_lookup does the
+        cmp     byte ptr [rd_devname+3],' '     ; same, DEVLOAD.INC)
+        jne     dfd_hit
 dfd_next:
         les     si,dword ptr es:[si]
         loop    dfd_one

@@ -304,20 +304,25 @@ nnn
 
 {b}Related Commands{p}
 
-See [[COUNTRY]] for the countries and their code pages, and [[KEYB]] for
-the keyboard.
+See [[COUNTRY]] for the countries and their code pages, [[KEYB]] for
+the keyboard, and [[DISPLAY.SYS]] for the screen.
 #notes
 {b}What a code page changes{p}
 
 The code page sets which letters count as capitals of which, how SORT
-orders them, and the tables COUNTRY= gives programs.  It does not
-change the characters the screen shows: those are the ones in the
-video card, code page 437 on most.
+orders them, and the tables COUNTRY= gives programs.  When
+[[DISPLAY.SYS]] is loaded, CHCP switches the screen to the new code
+page as well.  The page has to be prepared first with MODE CON CP
+PREPARE, unless the page is the hardware page on the DISPLAY.SYS
+line.  If DISPLAY.SYS does not have the page, CHCP says that the page
+is not prepared for all devices: the country's tables change, and the
+screen does not.  Without DISPLAY.SYS the screen keeps the video
+card's characters, code page 437 on most cards.
 
 {b}No NLSFUNC{p}
 
 There is nothing to load first.  The kernel goes back to COUNTRY.SYS
-by itself when the page changes.
+by itself when the page changes, and tells DISPLAY.SYS to switch.
 
 {b}The keyboard{p}
 

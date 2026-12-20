@@ -451,6 +451,10 @@ display
 yyy
     A code page number.
 
+[drive:][path]filename
+    The file the code pages are loaded from: EGA.CPI, EGA2.CPI or
+    EGA3.CPI.  See [[DISPLAY.SYS]] for the pages in each.
+
 {b}Switches{p}
 
 /STATUS or /STA
@@ -483,9 +487,14 @@ without ANSI.SYS.
 
 {b}Code pages{p}
 
-PM-DOS has no DISPLAY.SYS or PRINTER.SYS, so the CP options report
-that the device does not support code pages.  CHCP changes the code
-page for the country and the keyboard.
+MODE CON CP needs [[DISPLAY.SYS]] loaded in CONFIG.SYS.  PREPARE loads
+code pages into DISPLAY.SYS from a .CPI file, SELECT shows one of them
+on the screen, REFRESH loads the selected page into the video card
+again, and /STATUS lists the pages.  [[CHCP]] also switches the screen,
+along with the country's tables.
+
+PM-DOS has no PRINTER.SYS, so the CP options for a printer report that
+the device does not support code pages.
 
 {b}Shifting the screen{p}
 
@@ -513,6 +522,11 @@ To show 50 lines on a VGA screen:
 To make a held-down key repeat as fast as it can:
 
     mode con rate=32 delay=1
+
+To load code page 850 into DISPLAY.SYS and show it on the screen:
+
+    mode con cp prepare=((850) c:\dos\ega.cpi)
+    mode con cp select=850
 
 To see every setting:
 

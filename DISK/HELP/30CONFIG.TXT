@@ -117,9 +117,17 @@ them, sort its letters in its order, and take its keyboard.
     Loads a keyboard layout from KEYBOARD.SYS.  It goes in
     AUTOEXEC.BAT.
 
-There is no NLSFUNC to load and no DISPLAY.SYS: the kernel reads
-COUNTRY.SYS by itself, and the characters on the screen are the ones
-in the video card, code page 437 on most.
+{i}[[DISPLAY.SYS]]{p}
+    In CONFIG.SYS: lets the screen show the characters of other code
+    pages, which MODE loads from EGA.CPI, EGA2.CPI and EGA3.CPI.
+
+{i}[[Mode|MODE]]{p}
+    MODE CON CP prepares the screen's code pages and selects one.
+
+There is no NLSFUNC to load: the kernel reads COUNTRY.SYS by itself,
+and CHCP switches DISPLAY.SYS to the new code page too.  Without
+DISPLAY.SYS the screen shows the video card's own characters, code
+page 437 on most cards.
 #group Multiple Configurations|Multi-config|Multiconfig|Menu
 CONFIG.SYS can hold more than one configuration.  Each one is a block
 of lines that starts with its name in brackets, and a menu at startup
@@ -323,8 +331,9 @@ code
     the United States, 001.
 
 page
-    A code page.  Without one, the first the file lists for the
-    country, which is 437 wherever 437 has the country's letters.
+    A code page.  Defaults to the first one the file lists for the
+    country, as on MS-DOS 6.22: 850 for most of Europe and the
+    Americas.
 
 file
     The file of tables.  Without one, COUNTRY.SYS where the shell is,
@@ -349,29 +358,33 @@ MS-DOS's COUNTRY.SYS as well as its own.
 {b}Not the keyboard, not the screen{p}
 
 COUNTRY= does not change the keyboard: that is KEYB, in AUTOEXEC.BAT.
-Neither changes the characters the screen shows, which are the ones
-in the video card.
+The screen shows the video card's own characters, code page 437 on
+most cards, until [[DISPLAY.SYS]] is loaded and MODE has loaded the
+country's code page into DISPLAY.SYS.  Setup adds both for a country
+whose first code page is not 437.
 
 {b}The countries in the file{p}
 
-    001 United States   437 850    045 Denmark         865 850
-    002 Canada, French  863 850    046 Sweden          437 850
-    003 Latin America   437 850    047 Norway          865 850
+The first code page listed is the one a country gets by default.
+
+    001 United States   437 850    045 Denmark         850 865
+    002 Canada, French  850 863    046 Sweden          850 437
+    003 Latin America   850 437    047 Norway          850 865
     007 Russia      866 437 850    048 Poland          852 850
-    027 South Africa    437 850    049 Germany         437 850
-    030 Greece      737 869 850    052 Mexico          437 850
-    031 Netherlands     437 850    054 Argentina       437 850
-    032 Belgium         437 850    055 Brazil          437 850
-    033 France          437 850    056 Chile           437 850
-    034 Spain           437 850    057 Colombia        437 850
-    036 Hungary         852 850    058 Venezuela       437 850
+    027 South Africa    437 850    049 Germany         850 437
+    030 Greece      869 737 850    052 Mexico          850 437
+    031 Netherlands     850 437    054 Argentina       850 437
+    032 Belgium         850 437    055 Brazil          850 437
+    033 France          850 437    056 Chile           850 437
+    034 Spain           850 437    057 Colombia        850 437
+    036 Hungary         852 850    058 Venezuela       850 437
     038 Yugoslavia      852 850    061 Australia       437 850
-    039 Italy           437 850    064 New Zealand     437 850
+    039 Italy           850 437    064 New Zealand     437 850
     040 Romania         852 850    090 Turkey          857 850
-    041 Switzerland     437 850    351 Portugal        860 850
-    042 Czech Republic  852 850    353 Ireland         437 850
-    043 Austria         437 850    354 Iceland         861 850
-    044 United Kingdom  437 850    358 Finland         437 850
+    041 Switzerland     850 437    351 Portugal        850 860
+    042 Czech Republic  852 850    353 Ireland         850 437
+    043 Austria         850 437    354 Iceland         850 861
+    044 United Kingdom  850 437    358 Finland         850 437
     359 Bulgaria        855 850    385 Croatia         852 850
     386 Slovenia        852 850    421 Slovakia        852 850
 #examples
@@ -452,6 +465,13 @@ is, and [[LOADHIGH]] for programs.
 
 Without DOS=UMB, or when no upper memory block is big enough, the
 driver loads in conventional memory and works just the same.
+
+{b}Drivers and programs loaded after it{p}
+
+A driver or resident program loaded into conventional memory after a
+driver loaded high can stop the computer when Windows starts or ends,
+or when the screen mode changes.  If that happens, load the high
+driver with DEVICE= instead.
 #examples
     DOS=UMB
     DEVICEHIGH=C:\DRIVERS\ANSI.SYS

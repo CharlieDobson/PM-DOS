@@ -7379,6 +7379,9 @@ date_bad:
 ;              it to another the country has tables for in COUNTRY.SYS.
 ;              The 16-bit COMMAND.COM has had the command since 0.60;
 ;              there was one code page then and nothing to change to.
+;              6602h's 41h is a page DOS took and the screen has not
+;              got (DISPLAY.SYS, nothing prepared for it): MS-DOS 6.22's
+;              CHCP says so, on standard error, and the page is in use.
 ;=====================================================================
 cmd_chcp:
         mov     esi,[arg_ptr]
@@ -7405,7 +7408,18 @@ chcp_set:
         mov     ebx,eax
         mov     ax,6602h
         int     21h
-        jc      chcp_bad
+        jnc     chcp_out
+        cmp     ax,41h
+        jne     chcp_bad
+        call    err_on
+        mov     edx,OFFSET msg_cpnot
+        call    print
+        movzx   eax,bx
+        call    pdec1
+        mov     edx,OFFSET msg_cpnotall
+        call    print
+        call    err_off
+chcp_out:
         ret
 chcp_bad:
         mov     edx,OFFSET msg_badcp
@@ -10227,6 +10241,8 @@ day_names   db  'Sun $Mon $Tue $Wed $Thu $Fri $Sat $' ; pdate_now's, 2Ah's
                                         ; AL (0 = Sunday) times five
 msg_codepage db 'Active code page: ','$'
 msg_badcp   db  'Invalid code page',13,10,'$'
+msg_cpnot   db  'Code page ','$'
+msg_cpnotall db ' not prepared for all devices',13,10,'$'
 msg_baddate db  'Invalid date',13,10,'$'
 msg_newdate db  'Enter new date (','$'     ; COMMAND.COM's words, as the
 msg_askend  db  '): ','$'                  ; lines around them are

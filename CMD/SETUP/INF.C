@@ -25,7 +25,9 @@
  *                 12|24,code pages
  *   [keyboards]   code,id,name,code pages
  *   [config] [autoexec]           a new system's CONFIG.SYS and
- *                                 AUTOEXEC.BAT; %DOSDIR% is replaced
+ *                                 AUTOEXEC.BAT; %DOSDIR% is replaced,
+ *                                 and a %COUNTRY%, %KEYB%, %DISPLAY% or
+ *                                 %CODEPAGE% line is made by CFG.C
  *   [config.add]                  lines an upgrade adds to CONFIG.SYS
  *                                 when they are not there
  *   [config.remove] [autoexec.remove]

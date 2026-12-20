@@ -301,6 +301,9 @@ ENDIF
                                         ; CONFIG.SYS left it, and nothing
                                         ; a program hooks from here on
                                         ; (RMCALL.INC)
+        call    dl_hifix                ; less what a driver in upper
+                                        ; memory took, which real mode
+                                        ; cannot see (DEVLOAD.INC)
         call    vfl_bootscan            ; and every hard disk volume, for
                                         ; the ones not shut down properly:
                                         ; shell_restart runs CHKDSK on those
