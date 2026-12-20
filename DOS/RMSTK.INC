@@ -297,12 +297,16 @@ ENDIF
         ; (version 5, measured 2026-12-04).  DOSMGR writes a
         ; per-machine id through User_id and leaves the rest alone for
         ; a version 5 DOS, which does its own patching - see the
-        ; callouts in i2F below.
+        ; callouts in i2F below.  User_id is the swappable area's 1Eh,
+        ; where 6.22's table points (033Eh) and DOS4SRC inc\const2.asm
+        ; has USER_ID; DOSMGR swaps it with the area (RMINFO.INC, 5D06h),
+        ; so each box reads its own number there (LOC5.TXT).  It was a
+        ; word of its own, 0124h, until 2026-12-20, and 1Eh stayed 0.
         mov     word ptr es:[RL_DOSVARS],0005h          ; 5.0
         mov     word ptr es:[RL_DOSVARS + 2],RL_SAVEDS
         mov     word ptr es:[RL_DOSVARS + 4],RL_SAVEBX
         mov     word ptr es:[RL_DOSVARS + 6],RL_SDA + SD_INDOS
-        mov     word ptr es:[RL_DOSVARS + 8],RL_USERID
+        mov     word ptr es:[RL_DOSVARS + 8],RL_SDA + SD_USERID
         mov     word ptr es:[RL_DOSVARS + 0Ah],RL_CRITPATCH
         mov     word ptr es:[RL_DOSVARS + 0Ch],RL_UMBHEAD
 

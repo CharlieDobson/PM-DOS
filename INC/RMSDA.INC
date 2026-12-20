@@ -36,6 +36,11 @@ SD_LEN          EQU 1Ah
 ;--- THISCDS and WFP_START at exactly these, and the current PSP at 10h.
 SD_USERAX       EQU 1Ah                 ; dw  the caller's AX (USER_IN_AX)
 SD_PROCID       EQU 1Ch                 ; dw  the process the call is for
+SD_USERID       EQU 1Eh                 ; dw  the machine (USER_ID): DOSMGR
+                                        ; writes each virtual machine's own
+                                        ; number here (RMSTK.INC, callout 0)
+SD_SWAPLEN      EQU 20h                 ; 5D06h's CX: through USER_ID, which
+                                        ; DOSMGR then swaps (RMINFO.INC)
 SD_FN1          EQU 9Eh                 ; 128 the name (OPENBUF)
 SD_FN2          EQU 11Eh                ; 128 a rename's new name (RENBUF)
 SD_SRCH         EQU 19Eh                ; 21 + 32: a search's state, then

@@ -662,7 +662,9 @@ RL_DOSVARS      EQU     0110h           ; version, then six offsets - the
                                         ; shape of MS-DOS 6.22's (callout 0)
 RL_SAVEDS       EQU     0120h           ; dw
 RL_SAVEBX       EQU     0122h           ; dw
-RL_USERID       EQU     0124h           ; dw - the one DOSMGR really uses
+                                        ; 0124h: unused - User_ID, the word
+                                        ; DOSMGR writes, is the SDA's 1Eh
+                                        ; (RMSDA.INC, SD_USERID; RMSTK.INC)
 RL_CRITPATCH    EQU     0126h           ; dw
 RL_UMBHEAD      EQU     0128h           ; dw
 RL_NLS          EQU     0130h           ; the kernel's country tables, left
@@ -681,8 +683,9 @@ RL_BRKFLAG      EQU     RL_NLS + 1B8h   ; db  3 once the Break key is down:
                                         ; RMDOS (GNLS_BRKFLAG, RMCON.INC)
 RL_FSHARE       EQU     0303h           ; db  SHARE's "installed" flag
 RL_SDA          EQU     0320h           ; the swappable data area: DOS 5's,
-RL_SDALEN       EQU     02E0h           ; to the CDS array.  The first SD_LEN
-                                        ; bytes are what 5D06h says to swap;
+RL_SDALEN       EQU     02E0h           ; to the CDS array.  The first
+                                        ; SD_SWAPLEN bytes are what 5D06h
+                                        ; says to swap, through User_ID;
                                         ; the rest is what MS-DOS fills in for
                                         ; a network redirector - the name, the
                                         ; file table entry, the CDS - and what

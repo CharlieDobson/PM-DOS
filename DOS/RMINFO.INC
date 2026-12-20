@@ -783,6 +783,14 @@ rd_stand    db  39h, ERR_ACCESS,  3Ah, ERR_ACCESS,  3Bh, ERR_NOPATH
 ; its own copy of DOS's per-process state.  A DOS that cannot answer
 ; is a DOS Windows will not instance, and one DOS box's current
 ; directory becomes every DOS box's current directory.
+;
+; CX REACHES USER_ID, 20h, and DX stays 1Ah: MS-DOS 6.22 answers CX =
+; 078Ch and DX = 001Ah (measured, LOC5.TXT), and DOSMGR swaps the CX
+; bytes, so its USER_ID at 1Eh is each box's own (2, 3, as INT 2Fh
+; 1683h says).  Past it is only what RMDOS fills in for a redirector
+; before each call (RMNET.INC), so CX ends there.  It was 1Ah until
+; 2026-12-20, and 1Ah-1Fh (the caller's AX, the process, the machine)
+; were one for all boxes.
 ;=====================================================================
 fn5D:
         mov     al,byte ptr [bp+F_AX]
@@ -794,7 +802,7 @@ f5D_sda:
         mov     ax,[rd_lowseg]
         mov     [bp+F_DS],ax
         mov     word ptr [bp+F_SI],RL_SDA
-        mov     word ptr [bp+F_CX],SD_LEN
+        mov     word ptr [bp+F_CX],SD_SWAPLEN
         mov     word ptr [bp+F_DX],SD_LEN
         jmp     i21_ok
 

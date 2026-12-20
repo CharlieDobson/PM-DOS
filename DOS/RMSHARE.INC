@@ -43,7 +43,8 @@
 ;
 ; WHO OWNS AN OPEN is (User_ID, PSP): the PSP alone is the same number
 ; in two boxes, and DOSMGR gives each virtual machine its own User_ID
-; at RL_USERID, which RMDOS has Windows instance (RMCON2.INC, rd_inst).
+; at the swappable area's 1Eh, as on MS-DOS, and swaps it with the area
+; (RMINFO.INC, 5D06h).
 ; It is kept for each entry of the file table in the owner table, and
 ; with each lock.
 ;
@@ -1088,12 +1089,12 @@ rlc_out:
 ;=====================================================================
 
 ;--- rs_me - the caller's machine into rs_uid: DOSMGR's word for it,
-;--- RL_USERID in the low block.  All kept.
+;--- the swappable area's USER_ID.  All kept.
 rs_me:
         push    ax
         push    es
         mov     es,[rd_lowseg]
-        mov     ax,es:[RL_USERID]
+        mov     ax,es:[RL_SDA + SD_USERID]
         mov     [rs_uid],ax
         pop     es
         pop     ax

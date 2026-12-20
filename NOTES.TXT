@@ -44353,3 +44353,26 @@ cell moved.  RUNTESTS -All -Update: 137 x 7 and 3 x 2; moved: the seven
 SFTSCAN.OUT, where "CON" in the kernel's and RMDOS's code now sits a few
 bytes higher (the table it finds is the same); the -All after: all
 matched.  NLSTESTS: 9 rows matched.
+
+
+EACH DOS BOX'S USER_ID IS IN THE SWAPPABLE AREA, AS ON MS-DOS 6.22
+(2026-12-20; AFTER-REVIEW.TXT item 3, C:\Temp\pmk\loc5\LOC5.TXT)
+  - The swappable area's 1Eh (User_ID) was 0 in every WfW box.  On
+6.22 it is the box's own number (2, 3, as INT 2Fh 1683h says), because
+the table DOSMGR asks for names 033Eh and DOSMGR swaps the area.
+RMDOS's table now names the same word (RMSTK.INC), and 5D06h answers
+CX = 20h (was 1Ah) so that DOSMGR swaps 1Ah-1Fh too; DX stays 1Ah, as
+6.22's.  6.22 answers CX = 078Ch: programs that copy the area by these
+sizes copy less than on 6.22, as before.
+  - RMDOS's sharing takes the machine from there (rs_me); the word of
+its own at 0124h and its entry in the instance list are gone.  The
+caller's AX and the process at 1Ah and 1Ch are each box's now too.
+  DELIVERED: BIN and IMAGES (the VM with the item 8 and 9 locus entry),
+on top of round 7 (made and measured on 766141f, then rebased onto
+8c5e283); RMDOS.SYS 56,692 -> 56,682.  Tested in QEMU, WfW 3.11 with two
+boxes against 6.22: SDA+1Eh 2 and 3 in each box throughout, 0 at the
+prompt before and after Windows, 1683h the same; VSH's T1 grid, T4 and
+T6 as before; UID and SDAQ again on 8c5e283 with the whole stack:
+SDA+1Eh the same.  RUNTESTS -All -Update moved no baseline on 766141f;
+on 8c5e283 it moved the seven SFTSCAN.OUT (RMDOS's table 16 bytes
+lower).  -All and NLSTESTS all matched.
