@@ -223,6 +223,10 @@ my %scripts = (
          . '{CLICK 24,5}{DUMP}{CLICK 23,79}{CLICK 23,79}{DUMP}{CLICK 2,79}{DUMP}{ALT}FX',
     # HL3: HELP NOSUCH: the message, then the contents
     HL3 => '{DUMP}{ENTER}{DUMP}{ALT}FX',
+    # HL4: with HLPPOLL set a search reads the keys too.  Find "zzqqzz",
+    #      which is nowhere: the screen during the search, a letter (which
+    #      does nothing), Esc, and the contents as before
+    HL4 => '{ALT}SFzzqqzz{ENTER}{DUMP}c{ESC}{DUMP}{ALT}FX',
 );
 
 

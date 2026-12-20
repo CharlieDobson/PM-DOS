@@ -44707,3 +44707,28 @@ Cirrus): the model as MSD's, but for Oak's; in QEMU "SeaBIOS VBE
 Adapter".  RUNTESTS -All -Update moved PMD.OUT's Video line on all
 seven machines (DOSBox-X's S3 now has its product name); the -All
 after it and NLSTESTS all matched.
+
+
+HELP: ESC STOPS A SEARCH (2026-12-20; AFTER-REVIEW.TXT item 12, the
+recommended fix)
+  - "Searching - press Esc to cancel" stood on the status line, but the
+search never looked at the keyboard: Esc stayed in the buffer and then
+closed the "Match not found" box.
+  - Measured on 6.22 (QEMU, slowed down): the same words, and Esc stops
+the search with no box, the topic and the cursor as they were.  Any
+other key is dropped, and Ctrl+Break does not stop it.
+  - DLGS.C search() looks at the keyboard after every 256 lines, about
+45 looks in a search of the whole file (stop_asked).  00HELP.TXT says
+so.
+  - Test mode: HLPPOLL=1 gives a search the key file's keys too;
+HLPTEST.BAT's new HL4 uses that.
+  DELIVERED: BIN, IMAGES and the VM, its help disk PMDOS2.IMG too.
+HELP.EXE 42,005 (41,901).  Tested: on PM-DOS in QEMU at two million
+instructions a second, with real keys, Esc, a letter and then Esc, a
+letter alone and Ctrl+Break, all as on 6.22; HLPTEST under DOSBox-X,
+old HELP against new: only HL4's screen during the search differs.
+On S:, with item 13's change: the same 375 warnings, and HELP.EXE,
+QBASIC.EXE and QBRUN.EXE the only programs changed; RUNTESTS -All
+-Update moved only RMTEST's free space and CACHETST's count of writes
+owed, by one (the disk is fuller); the -All after it and NLSTESTS all
+matched; the VM's boot check the same but for that free space.

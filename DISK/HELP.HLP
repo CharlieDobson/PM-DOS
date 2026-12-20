@@ -177,6 +177,7 @@ says what happens when the machine starts.
  goes on through the topics that follow, round to the start of the
  file and back to where it began.  When the text is found, the topic it
  is in is shown with the cursor on it.  Press F3 to find the next one.
+ To stop a search, press ESC.
 
  Match Upper/Lowercase finds only text written with the same capitals.
  Whole Word skips the text when it is part of a longer word.

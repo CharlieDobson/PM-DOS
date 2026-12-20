@@ -57,7 +57,24 @@ static int match_in( const char *line, int at )
     return -1;
 }
 
-/* from just after the cursor, through every topic and round: where */
+#define LOOK_LINES  256         /* a look at the keyboard after this many */
+
+/* Is Esc pressed while search() runs?  Any other key is dropped, as in
+   MS-DOS 6.22's HELP.  In test mode the key file's keys are for what
+   comes after the search, unless HLPPOLL is set. */
+static int stop_asked( void )
+{
+    int key;
+
+    if ( key_testing() && sys_getenv( "HLPPOLL" ) == NULL ) {
+        return 0;
+    }
+    key = key_wait_for( 0 );
+    return !key_service( key ) && (key & ~K_SHIFT) == K_ESC;
+}
+
+/* from just after the cursor, through every topic and round: 1 = where,
+   0 = nowhere, -1 = Esc stopped the search */
 static int search( int *topic, unsigned int *line, int *col )
 {
     static char text[RL_MAX + 1];
@@ -94,6 +111,9 @@ static int search( int *topic, unsigned int *line, int *col )
                 return 0;                       /* all the way round */
             }
             visited++;
+            if ( visited % LOOK_LINES == 0 && stop_asked() ) {
+                return -1;
+            }
         }
         at_topic = (at_topic + 1) % ntopics;
         at_line = 0;
@@ -108,22 +128,22 @@ static int search( int *topic, unsigned int *line, int *col )
 
 static void find_and_show( void )
 {
-    int topic, col;
+    int topic, col, found;
     unsigned int line;
 
     app_status( "Searching - press Esc to cancel" );
     app_draw();
     scr_flush();
-    if ( search( &topic, &line, &col ) ) {
-        app_status( NULL );
+    found = search( &topic, &line, &col );
+    app_status( NULL );
+    if ( found == 0 ) {
+        msg_box( "Match not found", MB_OKHELP, CTX_NOTFOUND );
+    } else if ( found > 0 ) {
         if ( topic != view.topic ) {
             app_show( topic );
         }
         view_goto( line, (unsigned int)col );
-        return;
-    }
-    app_status( NULL );
-    msg_box( "Match not found", MB_OKHELP, CTX_NOTFOUND );
+    }                                           /* (stopped: all as before) */
 }
 
 /* the word the cursor is on, or the one to its left */
