@@ -276,6 +276,26 @@ Upper memory is there only with DOS=UMB in CONFIG.SYS.  Without it, or
 when no block is big enough, the program loads in conventional memory
 and runs just the same.
 
+{b}Windows{p}
+
+While Windows runs, a program loaded high is not there.  Load a
+program that MS-DOS Prompt needs without LOADHIGH.
+
+{b}Programs that look at an interrupt{p}
+
+A program that looks at the code an interrupt points to does not find
+a program loaded high there.  A resident program that checks this way
+whether it is already loaded can load a second copy, and one that
+checks whether it can unload stays loaded.  Load such a program
+without LOADHIGH.  Packet drivers are still found.
+
+{b}Too many interrupts{p}
+
+Drivers and programs loaded high can take 32 interrupts between them.
+A program that would take more is not kept, and PM-DOS says "Too many
+vectors hooked from upper memory".  Load that program without
+LOADHIGH.
+
 {b}/L and /S{p}
 
 MS-DOS's /L and /S switches are accepted and change nothing: PM-DOS

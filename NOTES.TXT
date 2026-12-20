@@ -44061,3 +44061,46 @@ standard error, now caught; the -All after: all matched.  NLSTESTS:
 9 rows matched.  VM boot check: XCOPY one file more, CHKDSK 2 files
 and 19 clusters, MEM the same.  Not run: Windows with the 32-bit
 change, a real EGA.
+
+
+RESIDENT PROGRAMS LOADED HIGH GO THROUGH STUBS TOO
+(2026-12-19; C:\Temp\pmk\dsply\DSPLY.TXT section 15)
+  - A program loaded with LOADHIGH or INSTALLHIGH= now gets, at its
+31h or INT 27h, the stubs a driver loaded high gets: each vector it
+changed since it started and pointed into an upper-memory block it
+owns goes through a stub in conventional memory (VDM.INC vdm_stay,
+vdm_tsrstub; DEVLOAD.INC dl_tsrnote).  The park, Windows 3.1 in both
+modes and, from INSTALLHIGH=, MODE CON LINES= no longer stop the
+machine.  64 bytes of conventional memory for one vector, 112 for
+two.  This settles the previous entry's "Left for the next round".
+  - 49h on the program's PSP puts its vectors back and frees the
+stubs (dl_hiretire).  A stub something chained to since, or that the
+BIOS calls' frozen table holds (INSTALLHIGH=), stays, going on to the
+old handler.
+  - No room - 32 records, drivers and programs together, or no
+conventional memory - refuses the program with a message, and it
+ends as with 4Ch.  DL_HIMAX was 16.
+  - The stub reads the vector: a program that puts itself first again
+no longer loops through its own stub.  A packet driver's vector gets
+no stub, so programs still find "PKT DRVR".  The stub is 50 bytes.
+lm_blkat (LOWMEM.INC) is vdm_ivtdead's arena walk, now shared.
+  - Changed: a program that unloads only when its vectors still point
+at it no longer unloads when loaded high (before, it unloaded, and a
+park stopped while it was loaded); one that finds itself by the code
+its vector points at can load a second copy.
+  - Left: a re-hooking program loaded high still stops Windows in
+standard mode (DOSX keeps its address); a program that moves itself
+into upper memory and ends with 4Ch is not covered.
+  - Help: LOADHIGH gets notes on Windows, programs that look at an
+interrupt and the 32-interrupt limit; INSTALLHIGH points to them and
+repeats INSTALL='s BIOS note.  INSTALL='s "INStALL=" spelled right.
+  DELIVERED: PMDOS.SYS 211,992 -> 212,152; HELP.HLP 393 topics.  BIN,
+IMAGES, the VM.  Tested in QEMU: LH and INSTALLHIGH= with LINES=50
+and the park; low over high and high over high; unload, and four
+load-unload cycles with MEM /D the same each time; a full table; a
+re-hooker; a packet driver; Windows 3.1 in both modes with resident
+programs loaded high (both stopped at the logo before), and the
+previous entry's Windows runs again.  RUNTESTS -All -Update: 137 x 7
+and 3 x 2; moved: display-hi's MEM.OUT, DISPLAY.SYS's stub block 64
+-> 112 bytes; the -All after: all matched.  NLSTESTS: 9 rows matched.
+VM boot check: CHKDSK one cluster more (HELP.HLP), MEM the same.

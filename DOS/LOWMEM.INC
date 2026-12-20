@@ -887,3 +887,61 @@ lbo_bad:
         pop     eax
         stc
         ret
+
+;=====================================================================
+; lm_blkat - EBX = a flat address.  CF clear: ESI -> the header of the
+;            block it falls in, header or data.  CF set: no block -
+;            below the arena or past it, between the two chains, or
+;            where a chain is broken.  Everything else preserved.
+;
+; THE WALK GOES ON INTO UPPER MEMORY WHEN THE CHAINS ARE NOT LINKED.  A
+; program may have unlinked them (58h/03h) and still hold a block up
+; there; the conventional chain's 'Z' then ends where the first upper
+; header is, umb_head.  A pointer into neither chain is not the arena's.
+;=====================================================================
+lm_blkat:
+        push    eax
+        cmp     ebx,V86_TPA
+        jb      lba_none
+        cmp     ebx,[lm_chtop]
+        jae     lba_none
+        mov     esi,V86_TPA
+lba_walk:
+        cmp     esi,[lm_chtop]
+        jae     lba_none
+        cmp     byte ptr [esi+RMCB_SIG],'M'
+        je      lba_blk
+        cmp     byte ptr [esi+RMCB_SIG],'Z'
+        jne     lba_none                        ; a broken chain says nothing
+lba_blk:
+        call    lm_blkok
+        jc      lba_none
+        cmp     ebx,esi
+        jb      lba_none                        ; between chains: nobody's
+        movzx   eax,word ptr [esi+RMCB_LEN]
+        inc     eax
+        shl     eax,4
+        add     eax,esi                         ; where this block ends
+        cmp     ebx,eax
+        jb      lba_here                        ; header or data: this one
+        cmp     byte ptr [esi+RMCB_SIG],'Z'
+        je      lba_end
+        mov     esi,eax
+        jmp     lba_walk
+lba_end:
+        cmp     dword ptr [umb_have],0          ; the end of a chain - the
+        je      lba_none                        ; conventional one, unlinked,
+        mov     eax,[umb_head]                  ; goes on at umb_head
+        shl     eax,4
+        cmp     eax,esi
+        jbe     lba_none                        ; already up there: the end
+        mov     esi,eax
+        jmp     lba_walk
+lba_here:
+        pop     eax
+        clc
+        ret
+lba_none:
+        pop     eax
+        stc
+        ret

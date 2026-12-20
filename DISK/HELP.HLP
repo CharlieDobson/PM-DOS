@@ -2098,6 +2098,26 @@ Upper memory is there only with DOS=UMB in CONFIG.SYS.  Without it, or
 when no block is big enough, the program loads in conventional memory
 and runs just the same.
 
+\bWindows\p
+
+While Windows runs, a program loaded high is not there.  Load a
+program that MS-DOS Prompt needs without LOADHIGH.
+
+\bPrograms that look at an interrupt\p
+
+A program that looks at the code an interrupt points to does not find
+a program loaded high there.  A resident program that checks this way
+whether it is already loaded can load a second copy, and one that
+checks whether it can unload stays loaded.  Load such a program
+without LOADHIGH.  Packet drivers are still found.
+
+\bToo many interrupts\p
+
+Drivers and programs loaded high can take 32 interrupts between them.
+A program that would take more is not kept, and PM-DOS says "Too many
+vectors hooked from upper memory".  Load that program without
+LOADHIGH.
+
 \b/L and /S\p
 
 MS-DOS's /L and /S switches are accepted and change nothing: PM-DOS
@@ -10709,7 +10729,7 @@ INSTALL= lines run last after every DEVICE= line has completed.
 \bA program that extends the BIOS\p
 
 A TSR that extends the BIOS, such as a printer redirector or a VBE
-driver, has to be loaded with INStALL=.
+driver, has to be loaded with INSTALL=.
  
                                      
 .context INSTALL--Examples
@@ -10728,7 +10748,7 @@ driver, has to be loaded with INStALL=.
 .context INSTALLHIGH=
 .topic INSTALLHIGH
 .freeze 3
-\i\aExamples\vINSTALLHIGH--Examples\v\p
+\i\aNotes\vINSTALLHIGH--Notes\v  \aExamples\vINSTALLHIGH--Examples\v\p
 \b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
  
                                  INSTALLHIGH
@@ -10747,10 +10767,30 @@ conventional memory and runs just the same.
 See <\aINSTALL=\vINSTALL\v> and <\aDOS=\vDOS\v>.
  
                                      
+.context INSTALLHIGH--Notes
+.topic INSTALLHIGH--Notes
+.freeze 3
+\i\aExamples\vINSTALLHIGH--Examples\v  \aSyntax\vINSTALLHIGH\v\p
+\b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
+ 
+                            INSTALLHIGH컴Notes
+ 
+\bPrograms loaded high\p
+
+A program loaded with INSTALLHIGH= is loaded high as with <\aLOADHIGH\vLOADHIGH\v>,
+and the notes there apply.  Where they say to load a program without
+LOADHIGH, use INSTALL=.
+
+\bA program that extends the BIOS\p
+
+PM-DOS's own BIOS calls do not go through a program loaded high.  A
+TSR that extends the BIOS has to be loaded with INSTALL=.
+ 
+                                     
 .context INSTALLHIGH--Examples
 .topic INSTALLHIGH--Examples
 .freeze 3
-\i\aSyntax\vINSTALLHIGH\v\p
+\i\aSyntax\vINSTALLHIGH\v  \aNotes\vINSTALLHIGH--Notes\v\p
 \b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
  
                           INSTALLHIGH컴Examples

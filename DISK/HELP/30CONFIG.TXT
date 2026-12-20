@@ -730,7 +730,7 @@ INSTALL= lines run last after every DEVICE= line has completed.
 {b}A program that extends the BIOS{p}
 
 A TSR that extends the BIOS, such as a printer redirector or a VBE
-driver, has to be loaded with INStALL=.
+driver, has to be loaded with INSTALL=.
 #examples
     INSTALL=C:\UTILS\REDIR.EXE
 #topic INSTALLHIGH|Installhigh|INSTALLHIGH=
@@ -746,6 +746,17 @@ conventional memory and runs just the same.
 {b}Related Commands{p}
 
 See [[INSTALL=|INSTALL]] and [[DOS=|DOS]].
+#notes
+{b}Programs loaded high{p}
+
+A program loaded with INSTALLHIGH= is loaded high as with [[LOADHIGH]],
+and the notes there apply.  Where they say to load a program without
+LOADHIGH, use INSTALL=.
+
+{b}A program that extends the BIOS{p}
+
+PM-DOS's own BIOS calls do not go through a program loaded high.  A
+TSR that extends the BIOS has to be loaded with INSTALL=.
 #examples
     DOS=UMB
     INSTALLHIGH=C:\UTILS\REDIR.EXE

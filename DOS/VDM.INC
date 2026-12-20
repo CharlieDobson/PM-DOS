@@ -2078,21 +2078,35 @@ vvi_out:
 ;=====================================================================
 vdm_ivtkeep:
         pushad
-        mov     edi,dword ptr ds:[vdm_ivtsave]
-        or      edi,edi
-        jz      vvk_out
-        mov     eax,dword ptr ds:[vdm_depth]    ; 1 to VDM_MAXNEST while a
-        dec     eax                             ; program runs: 0 (no box) is
-        cmp     eax,VDM_MAXNEST                 ; FFFFFFFFh here, and no copy
-        jae     vvk_out
-        shl     eax,10                          ; 400h bytes a level
-        add     edi,eax
+        call    vdm_ivtcopy
+        jc      vvk_out
+        mov     edi,eax
         xor     esi,esi                         ; 0:0, read: the null trap
         mov     ecx,256                         ; watches for writes only
         cld
         rep     movsd
 vvk_out:
         popad
+        ret
+
+;---------------------------------------------------------------------
+; vdm_ivtcopy - EAX -> the copy of the vector table for the level that
+;               is running (vdm_ivtkeep), flat.  CF if there is none: no
+;               room was had for the copies, or no program runs.
+;---------------------------------------------------------------------
+vdm_ivtcopy:
+        mov     eax,dword ptr ds:[vdm_depth]    ; 1 to VDM_MAXNEST while a
+        dec     eax                             ; program runs: 0 (no box) is
+        cmp     eax,VDM_MAXNEST                 ; FFFFFFFFh here, and no copy
+        jae     vic_none
+        cmp     dword ptr ds:[vdm_ivtsave],0
+        je      vic_none
+        shl     eax,10                          ; 400h bytes a level
+        add     eax,dword ptr ds:[vdm_ivtsave]
+        clc
+        ret
+vic_none:
+        stc
         ret
 
 ;=====================================================================
@@ -3349,7 +3363,8 @@ vdm_dealloc:                                    ; 49h - ES = the block
         mov     eax,dword ptr [vdm_ctx+V86C_ES]
         call    lm_free
         jc      vf_fail
-        jmp     vdm_okloop
+        call    dl_hiretire                     ; a resident program's PSP:
+        jmp     vdm_okloop                      ; its stubs go too (DEVLOAD.INC)
 vf_fail:
         mov     ax,ERR_BADBLOCK
         jmp     vdm_failax
@@ -5308,6 +5323,15 @@ vs_noblk:
         call    vdm_termvecs                    ; DOS puts them back for a
                                                 ; TSR too - its handlers are
                                                 ; hooked by vector, not by PSP
+
+        ; AND WHAT IT HOOKED FROM UPPER MEMORY GOES THROUGH A STUB, as a
+        ; driver's hooks do (DEVLOAD.INC, dl_tsrnote): the kernel's BIOS
+        ; calls and a park run where upper memory is not.  A program
+        ; loaded high that hooked INT 10h or 21h stopped the first park,
+        ; and from INSTALLHIGH= the first MODE CON LINES= too.  With no
+        ; room for a stub the program ends instead (vs_refused).
+        call    vdm_tsrstub
+        jc      vs_refused
         mov     eax,1                           ; staying
         call    vdm_rmleave                     ; (see vdm_exitprog)
         jnc     vsk_go
@@ -5327,6 +5351,40 @@ vdm_toparent:
         call    vdm_pop
         mov     word ptr [vdm_ctx+V86C_EAX],0
         jmp     vdm_okloop
+
+;--- vdm_tsrstub - for vdm_stay: the vectors the program going resident
+;--- pointed into upper memory it owns, each through a stub (DEVLOAD.INC,
+;--- dl_tsrnote).  CF with EAX = DLERR_HIFULL or DLERR_NOMEM if one
+;--- could not be, and every one of them is then as it was when it
+;--- started.  EAX changed.
+vdm_tsrstub:
+        push    edx
+        movzx   edx,word ptr ds:[vdm_pspseg]
+        or      edx,edx
+        jz      vtsr_out                        ; no block of its own: CF clear
+        call    vdm_ivtcopy                     ; the vectors as it started
+        jc      vtsr_none
+        call    dl_tsrnote
+        jmp     short vtsr_out
+vtsr_none:
+        clc                                     ; no copy to tell them by
+vtsr_out:
+        pop     edx
+        ret
+
+;--- 31h or INT 27h refused (vdm_stay): EAX = DLERR_HIFULL or DLERR_NOMEM.
+;--- The program ends as if by 4Ch with the same code, and its memory and
+;--- the vectors it hooked into that memory go back (vdm_cleanup).
+vs_refused:
+        mov     esi,OFFSET msgVdmHiFull
+        cmp     eax,DLERR_HIFULL
+        je      vsr_say
+        mov     esi,OFFSET msgVdmHiMem
+vsr_say:
+        call    dword ptr ds:[IOS_CONSTR]
+        mov     dword ptr ds:[vdm_extype],VDX_NORMAL
+        mov     dword ptr ds:[vdm_resident],0
+        jmp     vdm_exitprog
 
 ;---------------------------------------------------------------------
 ; vdm_rmleave - the running program is ending (EAX = 0) or going
@@ -6180,15 +6238,9 @@ vt_resident:
 ;=====================================================================
 vdm_ivtback:
         pushad
-        mov     esi,dword ptr ds:[vdm_ivtsave]
-        or      esi,esi
-        jz      vvb_out
-        mov     eax,dword ptr ds:[vdm_depth]    ; this level's copy, as
-        dec     eax                             ; vdm_ivtkeep took it
-        cmp     eax,VDM_MAXNEST
-        jae     vvb_out
-        shl     eax,10
-        add     esi,eax
+        call    vdm_ivtcopy                     ; this level's copy, as
+        jc      vvb_out                         ; vdm_ivtkeep took it
+        mov     esi,eax
         xor     ecx,ecx                         ; the vector
 vvb_one:
         mov     edx,dword ptr ds:[ecx*4]
@@ -6220,12 +6272,8 @@ vvb_out:
 ;   let the client's go by now, and a vector it pointed at one comes
 ;   to a HLT that answers nobody
 ;
-; Everything preserved.
-;
-; THE WALK GOES ON INTO UPPER MEMORY WHEN THE CHAINS ARE NOT LINKED.  A
-; program may have unlinked them (58h/03h) and still hold a block up
-; there; the conventional chain's 'Z' then ends where the first upper
-; header is, umb_head.  A pointer into neither chain is not the arena's.
+; Everything preserved.  The arena's block is lm_blkat's (LOWMEM.INC),
+; which walks on into upper memory when the chains are not linked.
 ;---------------------------------------------------------------------
 vdm_ivtdead:
         pushad
@@ -6249,43 +6297,8 @@ vvd_arena:
         shl     eax,4
         movzx   ebx,dx
         add     ebx,eax                         ; flat; past 1MB is the HMA,
-        cmp     ebx,V86_TPA                     ; which is not the arena
-        jb      vvd_live
-        cmp     ebx,[lm_chtop]
-        jae     vvd_live
-        mov     esi,V86_TPA
-vvd_walk:
-        cmp     esi,[lm_chtop]
-        jae     vvd_live
-        cmp     byte ptr [esi+RMCB_SIG],'M'
-        je      vvd_blk
-        cmp     byte ptr [esi+RMCB_SIG],'Z'
-        jne     vvd_live                        ; a broken chain says nothing
-vvd_blk:
-        call    lm_blkok
+        call    lm_blkat                        ; which is not the arena
         jc      vvd_live
-        cmp     ebx,esi
-        jb      vvd_live                        ; between chains: nobody's
-        movzx   eax,word ptr [esi+RMCB_LEN]
-        inc     eax
-        shl     eax,4
-        add     eax,esi                         ; where this block ends
-        cmp     ebx,eax
-        jb      vvd_here                        ; header or data: this one
-        cmp     byte ptr [esi+RMCB_SIG],'Z'
-        je      vvd_end
-        mov     esi,eax
-        jmp     vvd_walk
-vvd_end:
-        cmp     dword ptr [umb_have],0          ; the end of a chain - the
-        je      vvd_live                        ; conventional one, unlinked,
-        mov     eax,[umb_head]                  ; goes on at umb_head
-        shl     eax,4
-        cmp     eax,esi
-        jbe     vvd_live                        ; already up there: the end
-        mov     esi,eax
-        jmp     vvd_walk
-vvd_here:
         mov     ax,word ptr [esi+RMCB_OWN]
         or      ax,ax
         jz      vvd_dead                        ; free already
@@ -6817,6 +6830,10 @@ msgVdmCode  db  '  code',0
 msgVdmRegs  db  '    ',0
 msgVdmExc   db  ' excursion=',0
 msgVdmCR    db  13,10,0
+msgVdmHiFull db 'Too many vectors hooked from upper memory',13,10
+            db  'Load this program without LOADHIGH or INSTALLHIGH',13,10,0
+msgVdmHiMem db  'Not enough conventional memory to keep this program '
+            db  'resident',13,10,0
 IFDEF VDM_DEBUG
 msgVdmEntry db  'VDM: entry ',0
 msgVdmBytes db  ' bytes ',0
