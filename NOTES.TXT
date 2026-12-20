@@ -44772,3 +44772,17 @@ tests on S: are in the entry before this one.
   - Left for Charlie (AFTER-REVIEW.TXT items 24 and 25): QBasic keeps
 locals, STATICs and string arrays in the default segment, ours does not;
 and QBasic refuses a SUB and an array of the same name.
+
+
+HLPTEST: HL4.KEY ON THE TEST DISKS (2026-12-20; a slip in item 12's
+round)
+  - Item 12's HL4 session in HLPTEST.BAT reads C:\TESTS\HL4.KEY, but
+that key file was made by hand for the test only: it was in neither
+DISK\ nor MKHD.CMD's lists, so on the images HL4 found no keys.  Now
+DISK\HL4.KEY is there, made by TOOLS\MKEDKEYS.PL as HL1 to HL3 are, and
+MKHD.CMD puts it on HD16 and HD32.
+  DELIVERED: IMAGES\HD16.IMG and HD32.IMG, and the VM: HLPTEST.BAT and
+HL4.KEY into its HD16's \TESTS (its HLPTEST.BAT was the one from
+before item 12), HD32 copied.  Tested: HLPTEST from the new HD16 under
+DOSBox-X, with nothing added by hand: HL4 as in item 12's test; the
+VM's boot check the same but for the one file more.
