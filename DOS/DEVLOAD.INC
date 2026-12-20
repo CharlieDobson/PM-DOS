@@ -138,6 +138,11 @@ DLH_OWN         EQU     14              ; dw - the block whose 49h retires
 DLH_LEN         EQU     16
 
 ; The stub a vector taken from upper memory points at (dl_histub).
+DLS_JNC         EQU     0Ah             ; db - the JNC to the old one in real
+                                        ; mode, or a JMP there once the stub
+                                        ; goes to it for good (dl_hidemote)
+DLS_JNCOP       EQU     73h
+DLS_JMPOP       EQU     0EBh
 DLS_VSEG        EQU     16h             ; dw - the vector's segment word, at 0
 DLS_NSEG        EQU     1Ah             ; dw - minus the driver's segment
 DLS_NEW         EQU     24h             ; dd - where it goes in a box: the
@@ -2373,16 +2378,40 @@ dcw_none:
 ; the trip, as it does in a table's.  The same goes for a driver, which
 ; never does this.
 ;
-; BUT WHAT TAKES THE VECTOR AFTER SUCH A PROGRAM FINDS ITS OWN ADDRESS
-; THERE, not a stub, and keeps it: a park or a BIOS call through that
-; finds nothing at the address, and a call that comes back to this stub
-; through the program finds the vector somebody else's and goes to the
-; program again.  Windows' DOSX in standard mode copies the whole table
-; in a box and writes the copy back while parked, with no 35h or 25h for
-; the kernel to answer.  A stub cannot tell a call that has been through
-; the program from one that has not, and the vector cannot hold both the
-; program's address, which it puts back, and a stub; this is left as it
-; is.
+; BUT A PROGRAM LOADED AFTER IT TAKES THE VECTOR WITH THE PROGRAM'S OWN
+; ADDRESS IN IT, and a call that comes back to the stub through the
+; program found the vector somebody else's and went to the program
+; again, round and round: REHOOKT, which puts itself first once at its
+; first tick, with HOOK10 loaded low after it (2026-12-20).  So once
+; the vector has held the program's own address, the stub goes to the
+; old one for good, in a box as in real mode (dl_hidemote).  By then
+; every way into the stub has been through the program: what it saved
+; when it put itself first is the stub, or a chain that ends there, and
+; whatever took the stub from the vector before that is behind it now.
+; The kernel looks at EXEC, a program's end, 25h, 35h, DPMI's 0200h and
+; 0201h, a park and the timer tick; a program that takes the vector
+; after the program has put itself first is loaded by an EXEC, so the
+; stub has gone to the old one before it can.  One that hooks it from
+; an interrupt handler, in the same tick as the program and with none
+; of those between, is not seen in time.  The program's whole address,
+; not its segment, as the stub tests: one that puts another handler of
+; its own in the vector for a while, and the stub back after it, would
+; otherwise lose its hook for good.  One that puts the very address
+; its hook has there for a while, and the stub back, loses it anyway.
+;
+; WHAT THIS DOES NOT MEND IS A PARK.  The program loaded after it took
+; the program's own address with 35h, keeps it, and passes calls
+; straight into upper memory, which a park does not have: with REHOOKT
+; and HOOK10 low the box worked and the park stopped at RMTEST's first
+; INT 10h, in real mode at CA06h:010Bh (2026-12-20).  Nothing the
+; kernel holds can send that program round the address it kept.
+;
+; WINDOWS' DOSX IN STANDARD MODE copies the whole table in a box and
+; writes the copy back while parked, with no 35h or 25h for the kernel
+; to answer: a vector it copied with the program's own address in it
+; points at upper memory while upper memory is not there.  The vector
+; cannot hold both that address, which the program put there, and a
+; stub; this is left as it is.
 ;
 ; THE HANDLER GETS WHAT THE CALLER LEFT.  Every register comes back off
 ; the stack, and LAHF and SAHF carry SF, ZF, AF, PF and CF across the
@@ -2397,7 +2426,7 @@ dcw_none:
 ;   06  86 C4             xchg    ah,al
 ;   08  9E                sahf                    ; CF = PE
 ;   09  58                pop     ax
-;   0A  73 1F             jnc     old             ; real mode
+;   0A  73 1F             jnc     old             ; real mode (EB: always)
 ;   0C  1E                push    ds
 ;   0D  53                push    bx
 ;   0E  51                push    cx
@@ -2751,13 +2780,14 @@ dhx_one:
         mov     word ptr [edi-DLS_LEN+DLS_NSEG],ax
         mov     eax,[esi+DLH_OLD]
         mov     [edi-DLS_LEN+DLS_OLD],eax
-        mov     [esi+DLH_STUB],ebp
-        mov     [ebx*4],ebp             ; the vector: the stub from here on
+        mov     [ebx*4],ebp             ; the vector: the stub from here on,
+        mov     [esi+DLH_STUB],ebp      ; and then the record (dl_hidemote)
         add     ebp,DLS_LEN
 dhx_next:
         inc     ecx
         jmp     short dhx_one
 dhx_done:
+        call    dl_hiclock              ; and the timer tick looks at them
         popad
         clc
         ret
@@ -2865,9 +2895,11 @@ dhd_out:
 ;--- BIOS calls use, which rm_freeze copied with INSTALLHIGH= programs in
 ;--- it and nothing puts back, and one the program went in front of again
 ;--- and left there (the vector gets the stub back).  Otherwise the block
-;--- is given back.  The records go, a run at a time: the records one
+;--- is given back.  A stub dl_hidemote sent to the old one for good is
+;--- no different here.  The records go, a run at a time: the records one
 ;--- dl_hiscan made, which are together and have one block of stubs, the
-;--- only records with stubs in it.  Registers preserved.
+;--- only records with stubs in it; with interrupts off, as the timer tick
+;--- reads them (dl_hidemote).  Registers preserved.
 dl_hiretire:
         pushad
         or      ax,ax
@@ -2953,14 +2985,17 @@ dhr_drop:
         mov     eax,[dl_hicount]
         sub     eax,edi
         imul    eax,DLH_LEN             ; EAX = the bytes of the ones after
-        sub     [dl_hicount],edx
         imul    edi,ecx,DLH_LEN
         add     edi,OFFSET dl_hivec     ; EDI = its first record
         imul    esi,edx,DLH_LEN
         add     esi,edi                 ; ESI = the one after its last
         mov     ecx,eax
+        pushfd
+        cli                             ; no tick sees a record half moved
+        sub     [dl_hicount],edx
         cld
         rep     movsb
+        popfd
         pop     ecx
         pop     eax
         or      bp,bp
@@ -3041,6 +3076,66 @@ dl_hiflat:
         pop     eax
         ret
 
+;--- dl_hidemote - each record whose vector holds its program's own
+;--- address, all of it (DLH_NEW), has its stub sent to the old one for
+;--- good: its JNC becomes a JMP, which a park and its end leave alone.
+;--- From EXEC, a program's end, 25h, 35h, DPMI's 0200h and 0201h, a
+;--- park (VDM.INC, DPMI.INC, dl_hipark) and the timer tick (dl_hiclock),
+;--- which finds the kernel anywhere: so it only reads the records and
+;--- writes that byte, a record is whole before dl_hicount counts it
+;--- (dl_hiscan), its vector is at its stub before DLH_STUB names the
+;--- stub (dl_histub), and the records move with interrupts off
+;--- (dl_hiretire).  Registers preserved, flags not.
+dl_hidemote:
+        push    eax
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        mov     ecx,[dl_hicount]
+        mov     esi,OFFSET dl_hivec
+        jmp     short dhm_test
+dhm_one:
+        mov     edx,[esi+DLH_STUB]
+        or      edx,edx
+        jz      dhm_next                ; no stub: a table, a packet driver
+        movzx   ebx,byte ptr [esi+DLH_VEC]
+        mov     eax,[esi+DLH_NEW]
+        cmp     [ebx*4],eax
+        jne     dhm_next                ; not the program's own address
+        call    dl_hiflat
+        mov     byte ptr [edx+DLS_JNC],DLS_JMPOP
+dhm_next:
+        add     esi,DLH_LEN
+dhm_test:
+        dec     ecx
+        jns     dhm_one
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        pop     eax
+        ret
+
+;--- dl_hiclock - dl_hidemote on the timer tick from the first stubs on
+;--- (dl_histub): the one way to see a program put itself first again
+;--- from an interrupt handler, with no DOS call after it.  At most
+;--- thirty-two records, each a few instructions.  A full table of tick
+;--- hooks (VTIMER.INC) leaves it to the rest, and the next stubs ask
+;--- again.  Registers preserved.
+dl_hiclock:
+        cmp     byte ptr [dl_hiticked],0
+        jne     dhl_out
+        pushad
+        mov     edi,OFFSET dl_hidemote
+        call    dword ptr ds:[IOS_TICKHOOK]
+        jc      dhl_full
+        mov     byte ptr [dl_hiticked],1
+dhl_full:
+        popad
+dhl_out:
+        ret
+
 ;---------------------------------------------------------------------
 ; dl_hipark, dl_hiunpark - the stubs, the tables' vectors and the device
 ;             chain, for a park (PARK.INC) and after it.
@@ -3051,6 +3146,8 @@ dl_hiflat:
 ; them into the driver.  So dl_hipark puts the vector's old address in
 ; the driver's place in every stub, and dl_hiunpark the driver's back:
 ; while parked every stub goes on to the old one, whoever reaches it.
+; A stub dl_hidemote sent to the old one for good jumps past that place
+; and stays sent, parked or not.
 ;
 ; A TABLE'S VECTOR has no stub, and a program in upper memory that put
 ; itself first again has gone round its own.  dl_hipark puts the old
@@ -3071,6 +3168,7 @@ dl_hiflat:
 ;---------------------------------------------------------------------
 dl_hipark:
         call    dl_hicut
+        call    dl_hidemote             ; one whose program is first again
         pushad
         mov     ecx,[dl_hicount]
         jmp     short dhp_test
@@ -3432,8 +3530,10 @@ dl_hisnap   dd  BIOS_IVT                ; that copy, flat (dl_hibegin)
 dl_hiown    dd  0                       ; a resident program's PSP, or 0 for
                                         ; a driver (dl_hiblk) - or a block
 dl_hiself   db  0                       ; 1: of upper memory (dl_progend)
+dl_hiticked db  0                       ; 1: dl_hidemote is on the clock
 dl_hivec    db  DL_HIMAX * DLH_LEN dup (0)
-dl_stubcode db  50h, 9Fh, 50h, 0Fh, 01h, 0E0h, 86h, 0C4h, 9Eh, 58h, 73h, 1Fh
+dl_stubcode db  50h, 9Fh, 50h, 0Fh, 01h, 0E0h, 86h, 0C4h, 9Eh, 58h
+dls_tjnc    db  DLS_JNCOP, 1Fh
             db  1Eh, 53h, 51h, 0B9h, 00h, 00h, 8Eh, 0D9h, 8Bh, 1Eh
 dls_tvseg   dw  0
             db  8Dh, 8Fh
@@ -3442,6 +3542,7 @@ dls_tnseg   dw  0
 dls_tnew    dd  0
             db  59h, 5Bh, 1Fh, 9Eh, 58h, 0EAh
 dls_told    dd  0
+.ERRNZ  (dls_tjnc - dl_stubcode) - DLS_JNC, <DLS_JNC is not the JNC's address>
 .ERRNZ  (dls_tvseg - dl_stubcode) - DLS_VSEG, <DLS_VSEG is not the first MOV's address>
 .ERRNZ  (dls_tnseg - dl_stubcode) - DLS_NSEG, <DLS_NSEG is not the LEA's displacement>
 .ERRNZ  (dls_tnew - dl_stubcode) - DLS_NEW, <DLS_NEW is not the first far jump's address>

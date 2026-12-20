@@ -44572,3 +44572,46 @@ matched; the VM's boot check (XCOPY, DELTREE, MEM, CHKDSK, MODE, TREE)
 the same as before.  Not run: a diskette sector across 64K with RMDOS
 in the HMA, the packet calls (42h, 43h) through the buffer, a driver's
 unit with RMDOS in the HMA, and real hardware.
+
+
+A STUB WHOSE PROGRAM PUT ITSELF FIRST AGAIN GOES TO THE OLD HANDLER
+(2026-12-20; C:\Temp\pmk\dsply\DSPLY.TXT section 17.1, the demotion
+held back from round 6, applied on Charlie's word)
+  - Since 766141f a vector that a resident program loaded high hooks
+points at a stub in low memory (DEVLOAD.INC dl_histub): in a box the
+stub goes on to the program, parked to the old handler.  A program
+that put itself first in that vector again (REHOOKT, once, at its
+first tick), with a program loaded low after it hooking the same
+vector (HOOK10), sent calls round for good: each came back to the
+stub through the program, found the vector somebody else's and went
+to the program again.  The prompt hung at the next INT 10h; MS-DOS
+6.22 runs it.
+  - Now, once the vector holds the program's own whole address, the
+stub's real-mode JNC becomes a JMP and the stub goes to the old
+handler for good, in a box as in real mode (dl_hidemote).  It is
+looked at on EXEC, a program's end, 25h before and after the set, 35h,
+DPMI 0200h and 0201h, a park, and on the timer tick (dl_hiclock, one
+of VTIMER's tick-hook slots, from the first stubs on).  dl_histub sets
+the vector before the record names its stub, and dl_hiretire moves
+the records with interrupts off, so a tick never sees half a record.
+  - Left: a park and Windows still stop in that case.  The program
+loaded after the re-hook took the resident program's upper-memory
+address with 35h and keeps it, and a park has no upper memory.  A
+second way into each stub would mend that (DSPLY.TXT 17.1, 14 bytes
+of conventional memory a vector, and a resident program that looks
+for itself in the vector would load twice); not built.  A program
+that hooks in the same tick as the re-hook is not seen in time.
+  - Changed: a program that puts its own hook's very address in the
+vector for a while, and the stub back after it, loses its hook for
+good.  No program known does that.
+  DELIVERED: BIN, IMAGES and the VM.  PMDOS.SYS 216,544, the same
+size; RMDOS.SYS unchanged.  Tested in QEMU by DSPLY's agent on
+bf7365d, before and after: in t8t and t8o the box works (MODE CON
+LINES=50 and back) where it hung, and the park still stops at
+RMTEST's first INT 10h; in w14 and w14s the box works and Windows
+stops at its logo in both modes, where the box hung; the other 45
+round 3 to 7 scenarios, the other 19 Windows runs and round 7's
+eight, file for file the same.  On S:, the same 375 warnings;
+RUNTESTS -All -Update moved nothing, the -All after matched; NLSTESTS
+9 rows matched; the VM's boot check (XCOPY, DELTREE, MEM, CHKDSK,
+MODE, TREE) the same as before.

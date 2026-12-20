@@ -1263,6 +1263,7 @@ ddr_no:
 ; for the DOS box as well, which is exactly what it means to.
 ;---------------------------------------------------------------------
 d31_getrmvec:
+        call    dl_hidemote                     ; as 35h (VDM.INC, vdm_getvec)
         movzx   ebx,byte ptr [ebp+F_EBX]
         shl     ebx,2
         mov     eax,dword ptr ds:[ebx]
@@ -1279,7 +1280,9 @@ d31_setrmvec:
         movzx   edx,word ptr [ebp+F_ECX]
         shl     edx,16
         mov     dx,word ptr [ebp+F_EDX]
+        call    dl_hidemote                     ; as 25h (VDM.INC, vdm_setvec)
         call    ivt_set
+        call    dl_hidemote
         jmp     d31_ok
 
 ;---------------------------------------------------------------------

@@ -2103,10 +2103,14 @@ vvi_out:
 ; vdm_ivtkeep - the real-mode vector table as the program at this level
 ;               starts, into that level's copy (vdm_ivtsave).  All 256:
 ;               what a program may leave hooked is not only the timer.
-;               Everything preserved.
+;               And a stub whose program has put itself first again goes
+;               to the old one for good, before this program can take
+;               the vector (DEVLOAD.INC, dl_hidemote).  Registers
+;               preserved.
 ;=====================================================================
 vdm_ivtkeep:
         pushad
+        call    dl_hidemote
         call    vdm_ivtcopy
         jc      vvk_out
         mov     edi,eax
@@ -5243,16 +5247,24 @@ ivt_set:
 ; through - so that is where these two read and write.  Hooking INT
 ; 24h, 1Bh, 23h or the timer is ordinary behaviour for a DOS program
 ; and it has to work.
+;
+; AND EACH LOOKS AT WHAT IT REPLACES OR ANSWERS, 25h at what it puts
+; there too: a vector that holds the own address of a resident program
+; in upper memory again sends that program's stub to the old one for
+; good (DEVLOAD.INC, dl_hidemote).  DPMI's 0200h and 0201h do the same.
 ;---------------------------------------------------------------------
 vdm_setvec:                                     ; 25h - AL = vector, DS:DX
         movzx   eax,byte ptr [vdm_ctx+V86C_EAX]
         mov     edx,dword ptr [vdm_ctx+V86C_DS]
         shl     edx,16
         mov     dx,word ptr [vdm_ctx+V86C_EDX]
+        call    dl_hidemote
         call    ivt_set
+        call    dl_hidemote
         jmp     vdm_loop
 
 vdm_getvec:                                     ; 35h - AL = vector, -> ES:BX
+        call    dl_hidemote
         movzx   eax,byte ptr [vdm_ctx+V86C_EAX]
         shl     eax,2
         mov     eax,dword ptr ds:[eax]
@@ -5440,9 +5452,12 @@ vtsr_out:
 ;--- staying (vdm_stay): each vector it hooked into a block of upper memory
 ;--- that stays, which it moved itself into, goes through a stub
 ;--- (DEVLOAD.INC, dl_progend).  One that could not is put back, and the
-;--- console says so.  Everything preserved.
+;--- console says so.  First, a stub whose program has put itself first
+;--- again goes to the old one for good (dl_hidemote).  Registers
+;--- preserved.
 vdm_hiend:
         pushad
+        call    dl_hidemote
         call    vdm_ivtcopy                     ; the vectors as it started
         jc      vhe_out                         ; no copy to tell them by
         movzx   edx,word ptr ds:[vdm_pspseg]
