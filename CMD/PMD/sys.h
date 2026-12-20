@@ -145,6 +145,7 @@ int   sys_pci_irq( uint32_t addr, int *line, int *pin );
 int   sys_pnp_cards( int *read_port );
 
 /* VBE: 1 and the version (0200h is 2.0) when the video BIOS has it */
-int   sys_vbe_info( int *version, char *oem, unsigned int oem_max, int *memory_64k, int *modes );
+int   sys_vbe_info( int *version, char *oem, unsigned int oem_max, char *product,
+                    unsigned int product_max, int *memory_64k, int *modes );
 
 #endif

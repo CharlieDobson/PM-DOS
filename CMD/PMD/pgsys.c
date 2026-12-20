@@ -261,18 +261,26 @@ void sum_computer( char *line1, char *line2 )
 /* ------------------------------------------------------------------ */
 
 static const char *const video_names[] = {
-    "Cirrus", "Tseng", "Trident", "Paradise", "Western Digital", "Oak Tech", "Chips & Tech",
-    "Chips and Tech", "Video Seven", "Headland", "Genoa", "Matrox", "Number Nine", "Diamond",
+    "Cirrus", "Tseng", "Trident", "Paradise", "Western Digital", "Oak", "Chips & Technologies",
+    "Chips and Technologies", "Video Seven", "Headland", "Genoa", "Matrox", "Number Nine", "Diamond",
     "Orchid", "Hercules", "NVIDIA", "3dfx", "Rendition", "Realtek", "Avance", "Weitek",
     "Alliance", "ARK Logic", "NeoMagic", "Compaq", "Bochs", "Plex86", "SeaBIOS", "DOSBox",
     "VMware", "Intel", "ATI", "S3", "STB", "SiS", "IBM",
     NULL
 };
 
+/* The models MSD 2.11 names, each a word in its maker's ROM.  It knows
+   nothing of VBE: a card newer than it says its own product name. */
+static const struct {
+    const char *maker, *model;
+} video_models[] = {
+    { "Paradise", "Paradise" }, { "Video Seven", "1024i" }
+};
+
 typedef struct {
     int  have;
     const char *adapter, *display, *second;
-    char maker[24], model[40];
+    char maker[24], model[64];
     int  mode, cols, rows;
     char versions[3][64];
     int  nversions;
@@ -323,11 +331,26 @@ static int is_hercules( void )
     return 0;
 }
 
+/* the model the ROM names, for a maker whose models are known */
+static void rom_model( VIDEO *vid, const uint8_t *rom, unsigned int len )
+{
+    int index;
+
+    for ( index = 0; index < (int)(sizeof( video_models ) / sizeof( video_models[0] )); index++ ) {
+        if ( str_cmp( vid->maker, video_models[index].maker ) == 0
+             && mem_ifind( rom, len, video_models[index].model ) >= 0 ) {
+            str_cpy( vid->model, video_models[index].model );
+            return;
+        }
+    }
+}
+
 static VIDEO *get_video( void )
 {
     VIDEO *vid = &video;
     BREGS regs;
     const char *adapter, *display;
+    char product[sizeof( vid->model )];
     uint8_t *rom;
     unsigned int len;
     int index, ega;
@@ -387,14 +410,18 @@ static VIDEO *get_video( void )
             index = rom_find_name( rom, len, video_names );
             if ( index >= 0 ) {
                 str_cpy( vid->maker, video_names[index] );
+                rom_model( vid, rom, len );
             }
             vid->nversions = rom_versions( rom, len, vid->versions );
             rom_date( rom, len, vid->date );
             xfree( rom );
         }
     }
-    vid->vesa = sys_vbe_info( &vid->vesa_version, vid->oem, sizeof( vid->oem ), &vid->memory_64k,
-                              &vid->modes );
+    vid->vesa = sys_vbe_info( &vid->vesa_version, vid->oem, sizeof( vid->oem ), product,
+                              sizeof( product ), &vid->memory_64k, &vid->modes );
+    if ( vid->vesa && vid->model[0] == 0 ) {
+        str_cpy( vid->model, product );
+    }
     return vid;
 }
 

@@ -44678,3 +44678,32 @@ menus, dialogs, mouse and links in 50 lines too.
 On S:, with item 11's change: the same 375 warnings, HELP.EXE and
 PMD.EXE the only programs changed; RUNTESTS -All and NLSTESTS all
 matched; the VM's boot check the same as before.
+
+
+PMD'S VIDEO "MODEL:" LINE IS FILLED (2026-12-20; AFTER-REVIEW.TXT
+item 11, the recommended fix)
+  - VIDEO.model was never written, so the Video page's "Model:" line
+and the main screen's second Video line were empty on every card.
+  - Measured: 6.22's MSD 2.11 on 27 of 86Box's cards and QEMU's.  Its
+model is a word found in the video ROM, for a few makers only:
+"Paradise" for Paradise and Western Digital, "1024i" for Video Seven,
+"SVGA" for Radius, "Ultra" for an ATI 8514/A; empty for Cirrus, Tseng,
+Trident, S3, Realtek and ATI's VGAs.  It never uses VBE, whose product
+name came after it.  (Oak's is "RVGA", out of "VGA ColorVGA Mono";
+that is no model, and not copied.)
+  - PMD gives MSD's word for Paradise and Video Seven (PGSYS.C
+video_models, rom_model), and where MSD's line is empty the card's
+own VBE 2.0 product name (sys_vbe_info, SYS_D32.C).  A VBE 1.x card
+has no such name and its line stays empty, as in MSD.
+  - Two of PMD's maker names could never be found: a name must stand
+as a word of its own, and "Oak Tech" is not one in "OAK TECHNOLOGY",
+nor "Chips and Tech" in "Chips and Technologies".  An Oak card was
+called IBM, from its "not for IBM".  They are "Oak", as MSD says, and
+the whole names now.
+  DELIVERED: BIN, IMAGES and the VM.  PMD.EXE 77,681 (77,437).
+Tested: PMD on PM-DOS in 86Box on eight of the cards MSD was run on
+(Video Seven, WD90C11 and C30, Oak 067 and 077, S3 801, Mach64 and a
+Cirrus): the model as MSD's, but for Oak's; in QEMU "SeaBIOS VBE
+Adapter".  RUNTESTS -All -Update moved PMD.OUT's Video line on all
+seven machines (DOSBox-X's S3 now has its product name); the -All
+after it and NLSTESTS all matched.

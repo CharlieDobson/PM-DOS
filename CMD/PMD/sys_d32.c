@@ -374,14 +374,28 @@ int sys_pnp_cards( int *read_port )
     return CF( regs ) ? 0 : (int)regs.eax;
 }
 
+/* one of the strings 4F00h's block points at: "" where there is none */
+static void vbe_string( const uint8_t *block, unsigned int at, char *out, unsigned int max )
+{
+    const char *text = (const char *)*(const uint32_t *)(block + at);
+    unsigned int len = text ? str_len( text ) : 0;
+
+    if ( len > max - 1 ) {
+        len = max - 1;
+    }
+    if ( len ) {
+        mem_cpy( out, text, len );
+    }
+    out[len] = 0;
+}
+
 /* VBF_INFO: 4F00h's block, with its strings copied into it and its
-   pointers made ours */
-int sys_vbe_info( int *version, char *oem, unsigned int oem_max, int *memory_64k, int *modes )
+   pointers made ours.  The product name is VBE 2.0's: "" before that. */
+int sys_vbe_info( int *version, char *oem, unsigned int oem_max, char *product,
+                  unsigned int product_max, int *memory_64k, int *modes )
 {
     static uint8_t block[512];
     REGS regs;
-    const char *name;
-    unsigned int len;
 
     mem_set( block, 0, sizeof( block ) );
     clear( &regs );
@@ -393,16 +407,8 @@ int sys_vbe_info( int *version, char *oem, unsigned int oem_max, int *memory_64k
     *version = (int)(regs.eax & 0xFFFF);
     *modes = (int)regs.ecx;
     *memory_64k = *(uint16_t *)(block + 0x12);
-    name = (const char *)*(uint32_t *)(block + 0x06);
-    oem[0] = 0;
-    if ( name && oem_max ) {
-        len = str_len( name );
-        if ( len > oem_max - 1 ) {
-            len = oem_max - 1;
-        }
-        mem_cpy( oem, name, len );
-        oem[len] = 0;
-    }
+    vbe_string( block, 0x06, oem, oem_max );
+    vbe_string( block, 0x1A, product, product_max );
     return 1;
 }
 
