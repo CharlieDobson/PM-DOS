@@ -8,9 +8,10 @@
 ; The job: find PMIO.SYS in the root directory and load it at
 ; 2000:0000 by FOLLOWING ITS CLUSTER CHAIN, then chain to it exactly
 ; as the floppy boot sector does.  Nothing on the volume needs to be
-; contiguous.  One binary serves FAT16 and FAT32 - and FAT12, though
-; nothing currently boots that way - because FATLOAD works the type
-; out from the cluster count at run time.
+; contiguous.  One binary serves FAT16 and FAT32 - and FAT12, which
+; FORMAT, FDISK and Setup make of a partition of 32,680 sectors or
+; less - because FATLOAD works the type out from the cluster count at
+; run time.
 ;
 ; Linked with:  wlink form raw bin option offset=0x8000
 ; (a 4K multiple, so wlink's silent round-up of a non-4K offset does

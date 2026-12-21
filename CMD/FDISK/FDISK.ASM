@@ -5802,12 +5802,12 @@ fmb_go:
 ; that reformats the BPB a volume already has, and a partition just
 ; made has none.  The width goes by the size - FAT32 past what FAT16
 ; can address, or where the type byte already says FAT32 and the size
-; is 512MB or more; FAT12 for 4MB and less, where FAT16 cannot have enough
-; clusters; FAT16 everywhere else - and the cluster size is Microsoft's
-; for that size and width, so the volume is the one DOS and Windows
-; would have made.  The type byte is then made to say what it is.
+; is 512MB or more; FAT12 with 4K clusters up to 32,680 sectors, as
+; MS-DOS 6.22's FORMAT makes it; FAT16 everywhere else - and the cluster
+; size is Microsoft's for that size and width, so the volume is the one
+; DOS and Windows would have made.  The type byte is then made to say
+; what it is.
 ;=====================================================================
-FF12_MAX        EQU     8400            ; FAT12 at and below this many sectors
 FF_ROOTENT      EQU     512             ; FAT12 and FAT16's root directory
 FF_RSVD32       EQU     32              ; FAT32's reserved sectors, with the
 FF_FSINFO       EQU     1               ; FSInfo sector in the second and the
@@ -5977,11 +5977,11 @@ ff_layout:
 ffl_small:
         mov     dword ptr [fv_rsvd],1
         mov     dword ptr [fv_rootent],FF_ROOTENT
-        cmp     dword ptr [ff_len],FF12_MAX
-        jbe     ffl_12
         mov     eax,[ff_len]
         mov     esi,OFFSET fnw_tab16
         call    fnw_spcfor              ; -> ECX
+        cmp     eax,FD_FAT12MAX
+        jbe     ffl_12
 ffl_16try:
         call    ff_try
         jc      ffl_16up
@@ -5999,17 +5999,15 @@ ffl_16up:
         jmp     short ffl_no
 
 ffl_12:
-        mov     ecx,1                   ; the smallest cluster FAT12 can count
-ffl_12try:
+        ; FAT12 WITH THE TABLE'S 4K CLUSTERS, and no walk: 6.22's FORMAT
+        ; makes that, however small the partition, or nothing
         call    ff_try
-        jc      ffl_12up
+        jc      ffl_no
         cmp     dword ptr [fg_exec+FG_BITS],12
-        je      ffl_ok
-ffl_12up:
-        shl     ecx,1
-        cmp     ecx,RM_SPCMAX
-        jbe     ffl_12try
-        jmp     short ffl_no
+        jne     ffl_no
+        call    ff_spf12
+        jc      ffl_no
+        jmp     short ffl_ok
 
 ffl_32:
         mov     dword ptr [fv_rsvd],FF_RSVD32
@@ -6051,6 +6049,41 @@ ff_try:
         ret
 fft_no:
         inc     dword ptr [ff_iter]     ; stays at one: every try now fails
+        stc
+        ret
+
+;--- ff_spf12 - the FAT12 volume in fg_exec given the FAT MS-DOS 6.22's
+;--- FORMAT gives one (fnw_spf12), so that FDISK's Format and FORMAT
+;--- make the same volume, and the data area and clusters that follow
+;--- from it.  The FAT is never shorter than fg_forspc's.  CF, and the
+;--- record marked invalid, when no cluster is left.
+ff_spf12:
+        pushad
+        mov     ecx,dword ptr [fg_exec+FG_SPC]
+        mov     eax,[ff_len]
+        call    fnw_spf12               ; -> EAX
+        mov     dword ptr [fg_exec+FG_SPF],eax
+        imul    eax,[fv_nfats]
+        add     eax,[fv_rsvd]
+        add     eax,dword ptr [fg_exec+FG_ROOT]
+        mov     ebx,[ff_len]
+        sub     ebx,eax
+        jbe     ff12_no                 ; the FATs and the root fill it
+        mov     dword ptr [fg_exec+FG_DATA],ebx
+        mov     eax,ebx
+        xor     edx,edx
+        div     ecx
+        or      eax,eax
+        jz      ff12_no
+        mov     dword ptr [fg_exec+FG_CLUS],eax
+        imul    eax,ecx                 ; capacity, in sectors
+        mov     dword ptr [fg_exec+FG_CAP],eax
+        popad
+        clc
+        ret
+ff12_no:
+        mov     dword ptr [fg_exec+FG_VALID],0
+        popad
         stc
         ret
 

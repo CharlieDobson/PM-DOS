@@ -20,6 +20,8 @@
 ; The FAT type decides which of the three gets used, and it is worked
 ; out here from the TARGET's own BPB by the usual cluster-count rule,
 ; because there is no PM-DOS kernel around to answer 21h/F1h AL=1.
+; A FAT12 volume with the fixed-disk media byte is a hard disk's, and
+; gets the FAT16 sector and stage 2.
 ; The target keeps that BPB and its OEM name, but for the names older
 ; PM-DOS boot sectors and FORMAT wrote: only the code around them is
 ; replaced.
@@ -159,13 +161,27 @@ ENDIF
         mov     si,[type_name]
         call    sy_puts
 
+        ; HOW THE TARGET BOOTS: as its FAT type has it, but a FAT12
+        ; volume with the fixed-disk media byte is a hard disk's - FORMAT,
+        ; FDISK and Setup make one of 32,680 sectors or less - and boots
+        ; through stage 2 as FAT16 does
+        mov     al,[fat_type]
+        cmp     al,12
+        jne     sy_kind
+        mov     si,[tgt_sec]
+        cmp     byte ptr [si+15h],MEDIA_F8
+        jne     sy_kind
+        mov     al,16
+sy_kind:
+        mov     [boot_kind],al
+
 ;--- pick the matching boot code and give it the target's BPB --------
         mov     si,OFFSET img_fat12
         mov     cx,3Eh - 03h            ; OEM name and BPB: through the
-        cmp     byte ptr [fat_type],12  ; FAT16 EBPB, or the longer
+        cmp     byte ptr [boot_kind],12 ; FAT16 EBPB, or the longer
         je      sy_haveimg              ; FAT32 one
         mov     si,OFFSET img_fat16
-        cmp     byte ptr [fat_type],16
+        cmp     byte ptr [boot_kind],16
         je      sy_haveimg
         mov     si,OFFSET img_fat32
         mov     cx,5Ah - 03h
@@ -211,12 +227,12 @@ sy_oemok:
 ; FAT.  The classic "No room for system on destination disk" is that
 ; check, and it has to happen while the disk is still intact.
 ;---------------------------------------------------------------------
-        cmp     byte ptr [fat_type],12
-        je      sy_roomok               ; floppies boot in one sector
+        cmp     byte ptr [boot_kind],12
+        je      sy_roomok               ; diskettes boot in one sector
         mov     si,[tgt_sec]
         movzx   eax,word ptr [si+0Eh]   ; the target's reserved count
         mov     edx,S2_START16 + S2_SECTORS
-        cmp     byte ptr [fat_type],32
+        cmp     byte ptr [boot_kind],32
         jne     sy_room
         mov     edx,S2_START32 + S2_SECTORS
 sy_room:
@@ -231,7 +247,7 @@ sy_roomok:
         call    ab_write
         jc      sy_ioerr
 
-        cmp     byte ptr [fat_type],32  ; FAT32 keeps a backup copy,
+        cmp     byte ptr [boot_kind],32 ; FAT32 keeps a backup copy,
         jne     sy_nobackup             ; wherever its BPB says
         mov     si,[tgt_sec]
         mov     dx,[si+32h]
@@ -244,10 +260,10 @@ sy_roomok:
 sy_nobackup:
 
 ;--- stage 2, hard disks only ----------------------------------------
-        cmp     byte ptr [fat_type],12
+        cmp     byte ptr [boot_kind],12
         je      sy_files
         mov     dx,S2_START16
-        cmp     byte ptr [fat_type],32
+        cmp     byte ptr [boot_kind],32
         jne     sy_s2have
         mov     dx,S2_START32
 sy_s2have:
@@ -978,6 +994,8 @@ err_ax      dw  0                       ; the failing call's AX, kept
 tgt_log     db  0
 tgt_letter  db  0
 fat_type    db  0
+boot_kind   db  0                       ; 12 a diskette, 16 a hard disk's
+                                        ; FAT12 or FAT16, 32 FAT32
 sys_attr    db  0
 oem_old     db  'PM-DOS  '                ; OEM names PM-DOS once wrote:
             db  'PMDOS0.6'                ; boot sectors, and FORMAT 0.61

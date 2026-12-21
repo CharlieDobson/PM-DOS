@@ -12,7 +12,7 @@
 ;      the target (and to the FAT32 backup at sector 6).  No boot
 ;      image is carried inside SYS at all.
 ;   2. Stage 2, on hard disks: the FAT-walking loader lives in the
-;      partition's reserved sectors (1..8 on FAT16, 9..16 on FAT32
+;      partition's reserved sectors (1..8 on FAT12 and FAT16, 9..16 on FAT32
 ;      - the S2_* constants).  Copied sector for sector.
 ;   3. PMIO.SYS, PMDOS.SYS, RMDOS.SYS, CMD.EXE and COMMAND.COM,
 ;      copied as ordinary files into the target's root, the three
@@ -37,8 +37,11 @@
 ; hidden and system, is made ordinary here so that COPY can replace it.
 ;
 ; Because the boot code is filesystem-specific, source and target
-; must carry the SAME FAT type - 21h/F1h AL=1 asks the kernel, which
-; already knows the cluster-count rule.  The sectors move through
+; must boot the SAME WAY (sy_kind): a diskette in one sector, a hard
+; disk's FAT12 or FAT16 volume through stage 2 in its reserved sectors,
+; or FAT32.  21h/F1h AL=1 asks the kernel for the FAT type, which it
+; already knows by the cluster-count rule, and a FAT12 volume with the
+; fixed-disk media byte is a hard disk's.  The sectors move through
 ; INT 25h/26h, the DOS absolute disk API, new in this kernel and
 ; existing for exactly this program.
 ;
@@ -122,7 +125,7 @@ sy_up:
         cmp     al,[tgt_log]
         je      sy_same
 
-;--- both volumes must carry the same FAT type -----------------------
+;--- both volumes must boot the same way -----------------------------
         mov     dl,[src_log]
         inc     dl                      ; F1h speaks 1-based drives
         mov     ax,0F101h
@@ -130,7 +133,7 @@ sy_up:
         jc      sy_baddrv
         cmp     al,F1T_EXFAT            ; exFAT on either side: no boot code
         je      sy_exfat                ; here reads it, and the two would
-        mov     [src_type],al           ; pass the test below as alike
+        mov     [src_kind],al           ; pass the test below as alike
         mov     dl,[tgt_log]
         inc     dl
         mov     ax,0F101h
@@ -138,8 +141,7 @@ sy_up:
         jc      sy_baddrv
         cmp     al,F1T_EXFAT
         je      sy_exfat
-        cmp     al,[src_type]
-        jne     sy_mismatch
+        mov     [tgt_kind],al
 
         ; and 512-byte sectors on both, which is all the boot code and
         ; stage 2 know - and the size of a sector buffer below
@@ -162,16 +164,33 @@ sy_up:
         int     25h
         jc      sy_ioerr
 
+        ; the FAT types, and the media bytes, say how each boots
+        mov     al,[src_kind]
+        mov     edx,[src_sec]
+        call    sy_kind
+        mov     [src_kind],al
+        mov     al,[tgt_kind]
+        mov     edx,[tgt_sec]
+        call    sy_kind
+        cmp     al,[src_kind]
+        je      sy_alike
+        cmp     al,12                   ; a diskette on one side only
+        je      sy_notkind
+        cmp     byte ptr [src_kind],12
+        je      sy_notkind
+        jmp     sy_mismatch             ; FAT32 on one side only
+sy_alike:
+
         ; the target must have room for stage 2 in its reserved area
         ; BEFORE anything is written - a one-reserved-sector disk
         ; would have its FATs overwritten (the classic SYS message
         ; exists for exactly this reason)
-        cmp     byte ptr [src_type],12  ; floppies boot in one sector
+        cmp     byte ptr [src_kind],12  ; diskettes boot in one sector
         je      sy_roomok
         mov     edx,[tgt_sec]
         movzx   eax,word ptr [edx+0Eh]  ; the target's reserved count
         mov     edx,S2_START16 + S2_SECTORS
-        cmp     byte ptr [src_type],32
+        cmp     byte ptr [src_kind],32
         jne     sy_room
         mov     edx,S2_START32 + S2_SECTORS
 sy_room:
@@ -180,7 +199,7 @@ sy_room:
 sy_roomok:
 
         mov     ecx,3Eh - 03h           ; the span to preserve: the OEM
-        cmp     byte ptr [src_type],32  ; name and the BPB through the
+        cmp     byte ptr [src_kind],32  ; name and the BPB through the
         jne     sy_span                 ; FAT16 EBPB, or the longer
         mov     ecx,5Ah - 03h           ; FAT32 one
 sy_span:
@@ -218,14 +237,14 @@ sy_oemok:
         ; in PMBOOT.SYS - and a boot sector from before the field has
         ; zero there, which means the reserved area.  On the target it
         ; goes in the reserved area, so the copy carries the default.
-        ; A FAT12 floppy's boot sector has no field and no stage 2.
-        cmp     byte ptr [src_type],12
+        ; A diskette's boot sector has no field and no stage 2.
+        cmp     byte ptr [src_kind],12
         je      sy_fielddone
         mov     edx,[src_sec]
         mov     eax,[edx+S2_FIELD]
         mov     [s2_from],eax
         mov     dword ptr [edx+S2_FIELD],S2_START16
-        cmp     byte ptr [src_type],32
+        cmp     byte ptr [src_kind],32
         jne     sy_fielddone
         mov     dword ptr [edx+S2_FIELD],S2_START32
 sy_fielddone:
@@ -236,7 +255,7 @@ sy_fielddone:
         xor     edx,edx
         int     26h
         jc      sy_ioerr
-        cmp     byte ptr [src_type],32  ; FAT32 keeps a backup at 6
+        cmp     byte ptr [src_kind],32  ; FAT32 keeps a backup at 6
         jne     sy_nobackup
         mov     al,[tgt_log]
         mov     ebx,[src_sec]
@@ -247,10 +266,10 @@ sy_fielddone:
 sy_nobackup:
 
 ;--- stage 2, hard disks only ----------------------------------------
-        cmp     byte ptr [src_type],12
-        je      sy_files                ; floppies boot in one sector
+        cmp     byte ptr [src_kind],12
+        je      sy_files                ; diskettes boot in one sector
         mov     edx,S2_START16
-        cmp     byte ptr [src_type],32
+        cmp     byte ptr [src_kind],32
         jne     sy_s2have
         mov     edx,S2_START32
 sy_s2have:
@@ -364,6 +383,9 @@ sy_die:
 sy_secsize:
         mov     edx,OFFSET msg_secsize
         jmp     short sy_die
+sy_notkind:                             ; after sy_die: wasm will not take
+        mov     edx,OFFSET msg_kind     ; one more short jump ahead to it
+        jmp     short sy_die
 
 ;---------------------------------------------------------------------
 ; sy_sec512 - DL = a 0-based drive.  Returns if its sectors are 512
@@ -378,6 +400,23 @@ sy_sec512:
         je      sy_baddrv
         cmp     cx,512
         jne     sy_secsize
+        ret
+
+;---------------------------------------------------------------------
+; sy_kind - AL = a drive's FAT type (12, 16 or 32), EDX -> its boot
+;           sector -> AL = how the drive boots: 12 for a diskette, in
+;           one sector; 16 for a hard disk's FAT12 or FAT16 volume,
+;           through stage 2; 32 for FAT32.  A FAT12 volume with the
+;           fixed-disk media byte is a hard disk's, as FORMAT, FDISK
+;           and Setup make one of 32,680 sectors or less.
+;---------------------------------------------------------------------
+sy_kind:
+        cmp     al,12
+        jne     sk_out
+        cmp     byte ptr [edx+15h],MEDIA_F8
+        jne     sk_out
+        mov     al,16
+sk_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -575,7 +614,8 @@ tgt_hdl     dd  0
 src_log     db  0                       ; 0-based logical drives
 tgt_log     db  0
 tgt_letter  db  0
-src_type    db  0
+src_kind    db  0                       ; how each drive boots: sy_kind
+tgt_kind    db  0
 sys_attr    db  0
 src_absent  db  0                       ; sy_copy: the source had no such file
 src_beside  db  0                       ; sy_copy: look beside the interpreter
@@ -608,6 +648,7 @@ msg_usage   db  'Copies PM-DOS system files and command interpreter to a disk yo
 msg_baddrv  db  'Invalid drive specification',13,10,'$'
 msg_same    db  'Source and target are the same drive',13,10,'$'
 msg_mismatch db 'Source and target filesystems differ',13,10,'$'
+msg_kind    db  'Source and target are not the same kind of disk',13,10,'$'
 msg_exfat   db  'An exFAT drive cannot hold the system',13,10,'$'
 msg_secsize db  'The system needs 512-byte sectors on both drives',13,10,'$'
 msg_noroom  db  'No room for system on destination disk',13,10,'$'

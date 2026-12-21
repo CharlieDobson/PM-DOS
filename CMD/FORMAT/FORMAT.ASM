@@ -505,9 +505,11 @@ fm_nofit:
 ; fh_layout - g_* for a volume of [fh_len] sectors, from nothing:
 ;             the width /FS: names, or else the one the partition's
 ;             type byte names; FAT12 where FAT16 would have too few
-;             clusters; and the cluster size Microsoft's FORMAT would
-;             have chosen for that size and width.  CF if no layout
-;             fits.
+;             clusters, which without /A: is every volume of 32,680
+;             sectors or less; and the cluster size Microsoft's FORMAT would
+;             have chosen for that size and width, with a FAT12 FAT as
+;             long as MS-DOS 6.22 makes it (fnw_spf12).  CF if no
+;             layout fits.
 ;
 ; THE TYPE BYTE IS FDISK'S ANSWER TO "FAT16 OR FAT32?", and FORMAT
 ; keeps to it: 0Bh or 0Ch is FAT32, and every other type - 01h, 04h,
@@ -582,10 +584,8 @@ fhl_16:
         jmp     fhl_derive
 fhl_12:
         mov     byte ptr [fat_kind],12
-        add     eax,2
-        lea     eax,[eax+eax*2]         ; three bytes to two entries
-        add     eax,1023
-        shr     eax,10
+        mov     eax,[fh_len]
+        call    fnw_spf12               ; the FAT as long as 6.22 makes it
         mov     [g_spf],eax
         jmp     fhl_derive
 
@@ -630,8 +630,8 @@ fhl_ck16:
 fhl_ck12:
         cmp     eax,4084
         ja      fhl_no
-        cmp     eax,16                  ; a volume of fewer clusters than
-        jb      fhl_no                  ; that is not worth having
+        or      eax,eax                 ; one cluster is a volume: 6.22
+        jz      fhl_no                  ; makes one of five
 fhl_ok:
         popad
         clc

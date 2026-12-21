@@ -18,12 +18,13 @@
  * formats it without asking.  (6.22 did exactly that.)
  *
  * THE FORMAT is Setup's own, not FORMAT.COM's: FORMAT asks its
- * questions on the console, and gives a FAT16 drive one reserved
- * sector where the PM-DOS boot needs nine.  FAT16 up to the 2GB FAT16
- * can hold, so that every DOS can read the drive; FAT32 past that, or
- * when the partition's type byte (0Bh, 0Ch) asks for it.  The cluster
- * sizes are Microsoft's, the ones FORMAT and FDISK's Format use
- * (spc_tab16 and spc_tab32).
+ * questions on the console, and gives a new FAT12 or FAT16 drive one
+ * reserved sector where the PM-DOS boot needs nine.  FAT12 with 4K
+ * clusters up to 32,680 sectors, as MS-DOS 6.22's FORMAT makes it;
+ * FAT16 up to the 2GB FAT16 can hold, so that every DOS can read the
+ * drive; FAT32 past that, or when the partition's type byte (0Bh, 0Ch)
+ * asks for it.  The cluster sizes are Microsoft's, the ones FORMAT and
+ * FDISK's Format use (spc_tab16 and spc_tab32).
  *
  * THE BOOT CODE.  The volume boot record is stage 1 (BOOT\BOOTHD.ASM);
  * all it does is read the 8 sectors of stage 2, which walks the FAT to
@@ -49,6 +50,8 @@ TARGET tgt;
 #define S2_START32      9
 #define VBR_S2          0x1F8           /* BOOTHD.ASM's s2_where         */
 #define MARK            "PM-DOS Setup 1"
+#define FAT12_MAX       32680ul         /* FAT12 at and below this, as     */
+                                        /* MS-DOS 6.22's FORMAT makes it   */
 #define FAT16_MAX       4193536ul       /* 65524 clusters of 32K: FAT16's  */
                                         /* largest volume                  */
 #define FAT32_MIN       1048576ul       /* FAT32 is not made below 512MB   */
@@ -690,9 +693,9 @@ static void put_chs( uint8_t *at, uint32_t lba )
 
 /* The type byte, as FDISK gives it (fd_typefor): FAT32 only past the
    2GB FAT16 holds; 0Ch or 0Eh only for a partition that ends past the
-   BIOS's CHS reach; and inside it 0Bh, or for FAT16 DOS's own rule -
-   06h when the partition ends past sector 65535, 04h below that.
-   Setup formats FAT16 at 8MB and up, never FAT12, so never 01h. */
+   BIOS's CHS reach; and inside it 0Bh, or DOS's own rule - 01h up to
+   32,680 sectors, which Setup formats FAT12, and for FAT16 06h when the
+   partition ends past sector 65535, 04h below that. */
 static uint8_t part_type( uint32_t lba, uint32_t secs )
 {
     uint32_t chs_end = tgt.chs_secs ? tgt.chs_secs : 1024ul * tgt.heads * tgt.spt;
@@ -703,6 +706,9 @@ static uint8_t part_type( uint32_t lba, uint32_t secs )
     }
     if ( beyond ) {
         return 0x0E;
+    }
+    if ( secs <= FAT12_MAX ) {
+        return 0x01;
     }
     return (uint8_t)(lba + secs < 65536ul ? 0x04 : 0x06);
 }
@@ -836,7 +842,7 @@ static void bpb_write( uint8_t *boot, const BPB *bpb, int fat32, uint32_t serial
         label[i] = (char)ch_upper( (uint8_t)inf.label[i] );
     }
     mem_cpy( boot + at + 7, label, 11 );
-    mem_cpy( boot + at + 18, fat32 ? "FAT32   " : "FAT16   ", 8 );
+    mem_cpy( boot + at + 18, fat32 ? "FAT32   " : bpb->fat == 12 ? "FAT12   " : "FAT16   ", 8 );
 }
 
 static uint32_t serial_now( void )
@@ -850,14 +856,15 @@ static uint32_t serial_now( void )
 
 /* Microsoft's cluster sizes, a row for the volumes up to "secs" sectors.
    FORMAT and FDISK have the same rows in INC\FATNEW.INC (fnw_tab16 and
-   fnw_tab32): change both files together. */
+   fnw_tab32): change both files together.  The first row's 4K clusters
+   leave fewer clusters than FAT16 can have: those volumes are FAT12. */
 typedef struct {
     uint32_t secs;
     uint8_t  spc;
 } SPCROW;
 
 static const SPCROW spc_tab16[] = {
-    { 32680ul, 2 }, { 262144ul, 4 }, { 524288ul, 8 }, { 1048576ul, 16 },
+    { FAT12_MAX, 8 }, { 262144ul, 4 }, { 524288ul, 8 }, { 1048576ul, 16 },
     { 2097152ul, 32 }, { 0xFFFFFFFFul, 64 }
 };
 static const SPCROW spc_tab32[] = {
@@ -873,13 +880,25 @@ static uint8_t spc_for( const SPCROW *row, uint32_t total )
     return row->spc;
 }
 
-/* The layout of a new volume of "total" sectors: FAT16 where FAT16 can
-   be, FAT32 past that or when the type byte says FAT32 - unless the
-   partition is under 512MB (FAT32_MIN, as FDISK and FORMAT have it),
-   which then gets FAT16. */
+/* The sectors of a FAT12 FAT as MS-DOS 6.22's FORMAT sizes a hard
+   disk's, measured: the whole volume counted as clusters, three bytes
+   to each pair, rounded up.  FORMAT and FDISK's Format do the same sum
+   (fnw_spf12, INC\FATNEW.INC).  With Setup's 4K clusters the FAT is
+   never shorter than its clusters need. */
+static uint32_t fat12_dos( uint32_t total, uint32_t spc )
+{
+    uint32_t pairs = (total + 2 * spc - 1) / (2 * spc);
+
+    return (pairs * 3 + SECSIZE - 1) / SECSIZE;
+}
+
+/* The layout of a new volume of "total" sectors: FAT12 up to FAT12_MAX
+   sectors, FAT16 where FAT16 can be, FAT32 past that or when the type
+   byte says FAT32 - unless the partition is under 512MB (FAT32_MIN, as
+   FDISK and FORMAT have it), which then gets FAT16. */
 static int layout( BPB *bpb, uint32_t total )
 {
-    uint32_t nclus;
+    uint32_t nclus, over;
     int fat32 = total > FAT16_MAX || (total >= FAT32_MIN &&
                 (tgt.part_type == 0x0B || tgt.part_type == 0x0C));
 
@@ -906,11 +925,24 @@ static int layout( BPB *bpb, uint32_t total )
         bpb->rsvd = 1 + S2_SECTORS;
         bpb->rootents = 512;
         bpb->spc = spc_for( spc_tab16, total );
-        nclus = fat_fit( total - bpb->rsvd - bpb->rootents / 16, bpb->spc, FF_FAT16, &bpb->spf );
-        if ( nclus < 4085 || nclus > 65524ul ) {
-            return 1;
+        if ( total <= FAT12_MAX ) {
+            bpb->spf = fat12_dos( total, bpb->spc );
+            over = bpb->rsvd + 2 * bpb->spf + bpb->rootents / 16;
+            if ( total <= over ) {
+                return 1;
+            }
+            nclus = (total - over) / bpb->spc;
+            if ( nclus == 0 || nclus > 4084 || (nclus + 2) * 3 > bpb->spf * 1024ul ) {
+                return 1;
+            }
+            bpb->fat = 12;
+        } else {
+            nclus = fat_fit( total - bpb->rsvd - bpb->rootents / 16, bpb->spc, FF_FAT16, &bpb->spf );
+            if ( nclus < 4085 || nclus > 65524ul ) {
+                return 1;
+            }
+            bpb->fat = 16;
         }
-        bpb->fat = 16;
     }
     bpb->fatlba = bpb->rsvd;
     bpb->rootlba = bpb->rsvd + 2 * bpb->spf;
@@ -952,15 +984,20 @@ int disk_format( void (*progress)( uint32_t done, uint32_t total ) )
     uint32_t total, done = 0, serial = serial_now();
     int fat32, f;
     uint16_t date, time;
+    uint8_t want;
     int y, m, d, h, mi;
 
     if ( layout( &bpb, tgt.part_secs ) ) {
         return 1;
     }
-    /* a partition typed FAT32 that gets FAT16: the table is made to say
-       FAT16, as FORMAT makes it (fm_fattype) */
-    if ( bpb.fat == 16 && (tgt.part_type == 0x0B || tgt.part_type == 0x0C) &&
-         type_put( part_type( tgt.part_lba, tgt.part_secs ) ) ) {
+    /* a partition typed for another width than it gets - FAT32 that gets
+       FAT16, FAT12 that gets FAT16, or the other way - is made to say
+       the width it has, as FORMAT makes it (fm_fattype) */
+    want = part_type( tgt.part_lba, tgt.part_secs );
+    if ( bpb.fat != 32 && want != tgt.part_type &&
+         (tgt.part_type == 0x0B || tgt.part_type == 0x0C || tgt.part_type == 0x01 ||
+          want == 0x01) &&
+         type_put( want ) ) {
         return 1;
     }
     fat32 = bpb.fat == 32;
@@ -1006,6 +1043,10 @@ int disk_format( void (*progress)( uint32_t done, uint32_t total ) )
             WR32( sec, 0x0FFFFFF8ul );
             WR32( sec + 4, 0x0FFFFFFFul );
             WR32( sec + 8, 0x0FFFFFFFul );      /* cluster 2, the root */
+        } else if ( bpb.fat == 12 ) {
+            sec[0] = 0xF8;
+            sec[1] = 0xFF;
+            sec[2] = 0xFF;
         } else {
             WR16( sec, 0xFFF8 );
             WR16( sec + 2, 0xFFFF );

@@ -45335,3 +45335,76 @@ S:: the same 375 warnings; RUNTESTS moved RMTEST's free space by two
 clusters (QBASIC.EXE and QBRUN.EXE are larger), re-recorded by a full
 -Update, then a plain run: 137 x 7 ok; NLSTESTS matched; the VM's
 boot check the same but for those clusters.
+
+SMALL HARD DISKS ARE FAT12, AS 6.22 MAKES THEM (2026-12-20;
+AFTER-REVIEW.TXT item 26, the recommended fix, done by agent FAT26; its
+notes are C:\Temp\pmk\fat26\FAT26.TXT)
+  - FORMAT and FDISK's Format make a hard-disk volume of 32,680 sectors
+or less FAT12 with 4K clusters, as MS-DOS 6.22's FORMAT does.  FORMAT
+made FAT12 with 1K clusters up to 8,202 sectors and FAT16 with 1K
+clusters above; FDISK's Format made FAT12 with 512-byte or 1K clusters
+up to 8,400 sectors and FAT16 above.  From 32,681 sectors on nothing
+changes: FAT16 with 2K clusters.  The first row of the cluster table
+(INC\FATNEW.INC fnw_tab16, and Setup's spc_tab16) is 8 sectors now.
+  - The FAT is as long as 6.22 makes it.  6.22 counts the whole volume
+as clusters, the FATs and root with it: three bytes to each pair, the
+pairs and then the sectors rounded up (FATNEW.INC fnw_spf12, Setup's
+fat12_dos).  That is up to a sector more than the clusters need.
+Measured in QEMU with 6.22's FORMAT at 109 FAT12 sizes from 80 to
+32,680 sectors; twelve of the sizes were predicted by the rule before
+any code changed, and 6.22 gave each one.  With /A:'s 64-sector
+clusters the rule can come out short, so FORMAT then takes the old sum.
+  - FORMAT makes a volume of one cluster or more.  It refused fewer
+than 16; 6.22 makes one of 5 clusters at 80 sectors.
+  - Reserved sectors: FORMAT and FDISK keep one, as 6.22 does, so a
+volume they lay out from nothing has no room for stage 2, and FORMAT
+/S or SYS onto one says "No room for system on destination disk", as
+on FAT16 before.  Setup gives 9 (1 + stage 2) and puts stage 2 in
+PMBOOT.SYS on a volume with 1.  A volume with 9 keeps them through
+FORMAT, which keeps a layout it finds.
+  - Setup formats a partition of 32,680 sectors or less FAT12 too, with
+its 9 reserved sectors, types the partition 01h as FDISK does
+(part_type), and names the boot sector's file system FAT12.
+  - SYS and SYS16: a FAT12 volume with the fixed-disk media byte (F8h)
+is a hard disk's, and gets the hard-disk boot sector and stage 2.
+Fixed: SYS from the diskette onto a FAT12 hard disk said "System
+transferred" and the disk did not start (PMIO.SYS not found).  SYS
+now says "Source and target are not the same kind of disk", as it
+refused a diskette onto a FAT16 disk before.
+  - BOOT\BOOT2.ASM: comment only.  Stage 2 already walked FAT12 chains;
+BOOT2.BIN is the same.
+  - Found on the way, not changed: FORMAT refuses /V[:label] ("Invalid
+switch") though its help lists it; FORMAT's FAT16 FAT is a sector
+longer than 6.22's at about 6% of sizes; FORMAT's closing lines have
+no thousands separators and no allocation-unit or serial-number lines;
+FORMAT /S on a freshly laid-out hard-disk volume fails for room where
+6.22 works; SYS takes only A: to D:; PM-DOS gives a drive letter to a
+partition of 60 sectors or less, where 6.22 gives none (AFTER-REVIEW.TXT
+item 44).
+  DELIVERED: BIN\FORMAT.COM 13,208 (13,151), FDISK.EXE 72,560
+(72,420), SYS.COM 2,440 (2,305), SYS16.COM 8,681 (8,658), SETUP.EXE
+184,986 (184,746); BOOT2.BIN, PMIO.SYS and PMDOS.SYS the same;
+IMAGES; the VM's HD16 (FORMAT.COM, FDISK.EXE and SYS.COM by FATREPL),
+HD32 and PMDOS.IMG.  Tested by the agent in a copy of the tree, in
+QEMU, first on the old build: FAT12 4K hard disks of 2,048 to 32,680
+sectors, stage 2 in the reserved sectors or PMBOOT.SYS, PMIO.SYS and
+PMDOS.SYS broken up across FAT entries that straddle two sectors, all
+started PM-DOS.  Then: FORMAT and FDISK's Format each at 40 sizes from
+80 to 32,681 sectors, all 40 the same as 6.22's volume (FAT type,
+cluster size, FAT length, clusters, reserved sectors, root, OEM name,
+type byte); PM-DOS CHKDSK and real 6.22 CHKDSK clean on all 80.
+FAT12 hard disks made by SYS, FORMAT /S, SYS16 under 6.22, FDISK's
+Format with Setup (PMBOOT.SYS) and Setup on blank disks of 17,073,
+29,169 and 32,193 sectors each started PM-DOS alone, with CHKDSK
+clean; 33,201 sectors gave FAT16 2K and started too.  On a FAT12 hard
+disk: DEFRAG /F and SCANDISK /CHECKONLY exit code 0, and the
+defragmented disk still started; a 4,077-cluster disk filled to its
+last cluster and read back; MOUNT of 2,048- and 8,192-sector images,
+FC /B the same after a remount.  Real 6.22 CHKDSK clean on every one
+of those.  RUNTESTS -All and NLSTESTS in the agent's copy:
+137 x 7 and both display rows ok, every NLS row matched; no baseline
+moved.
+Put into S: as the agent left them (none of the seven files had
+changed since); the five programs built on S: are the agent's tested
+files byte for byte.  On S:: the same 375 warnings; RUNTESTS 137 x 7
+ok, no baseline moved; NLSTESTS matched; the VM's boot check the same.
