@@ -260,12 +260,17 @@ void sum_computer( char *line1, char *line2 )
 /* Video                                                               */
 /* ------------------------------------------------------------------ */
 
+/* The video BIOS's maker: the first name of this list that the ROM has,
+   as MSD 2.11 goes through its own list.  Its order, measured on 86Box's
+   cards: Phoenix and Quadtel, who wrote BIOSes for chip makers, come
+   after Cirrus and before Trident, Realtek and S3; LSI before Headland
+   (their ROMs name both); ATI before Compaq (ATI's ROMs say Compaq). */
 static const char *const video_names[] = {
-    "Cirrus", "Tseng", "Trident", "Paradise", "Western Digital", "Oak", "Chips & Technologies",
-    "Chips and Technologies", "Radius", "Video Seven", "Headland", "Genoa", "Matrox", "Number Nine", "Diamond",
-    "Orchid", "Hercules", "NVIDIA", "3dfx", "Rendition", "Realtek", "Avance", "Weitek",
-    "Alliance", "ARK Logic", "NeoMagic", "Compaq", "Bochs", "Plex86", "SeaBIOS", "DOSBox",
-    "VMware", "Intel", "ATI", "S3", "STB", "SiS", "IBM",
+    "Cirrus", "Tseng", "Phoenix", "Quadtel", "Trident", "Paradise", "Western Digital", "Oak",
+    "Chips & Technologies", "Chips and Technologies", "Radius", "Video Seven", "LSI", "Headland", "Genoa",
+    "Matrox", "Number Nine", "Diamond", "Orchid", "Hercules", "NVIDIA", "3dfx", "Rendition", "Realtek",
+    "Avance", "Weitek", "Alliance", "ARK Logic", "NeoMagic", "ATI", "Compaq", "Bochs", "Plex86", "SeaBIOS",
+    "DOSBox", "VMware", "Intel", "S3", "STB", "SiS", "IBM",
     NULL
 };
 
@@ -316,6 +321,21 @@ static void display_code( int code, const char **adapter, const char **display )
     }
 }
 
+/* A 6845 (an MDA's, a Hercules's or a CGA's) at "base", 3B4h or 3D4h:
+   its cursor register, 0Fh, keeps a value written to it.  What was there
+   is put back.  Where no card answers, the port reads FFh. */
+static int crtc_present( unsigned base )
+{
+    unsigned old, back;
+
+    port_out( base, 0x0F );
+    old = port_in( base + 1 ) & 0xFF;
+    port_out( base + 1, old ^ 0x5A );
+    back = port_in( base + 1 ) & 0xFF;
+    port_out( base + 1, old );
+    return back == (old ^ 0x5A);
+}
+
 /* A Hercules card is a monochrome adapter whose status port's top bit
    follows the vertical retrace; an MDA's never moves. */
 static int is_hercules( void )
@@ -329,6 +349,29 @@ static int is_hercules( void )
         }
     }
     return 0;
+}
+
+/* An MDA or a Hercules card at 3B4h: 1 if there is one, its name and
+   display in VID */
+static int mono_adapter( VIDEO *vid )
+{
+    if ( !crtc_present( 0x3B4 ) ) {
+        return 0;
+    }
+    vid->adapter = is_hercules() ? "Hercules" : "MDA";
+    vid->display = "Monochrome";
+    return 1;
+}
+
+/* A CGA at 3D4h: 1 if there is one, its name and display in VID */
+static int color_adapter( VIDEO *vid )
+{
+    if ( !crtc_present( 0x3D4 ) ) {
+        return 0;
+    }
+    vid->adapter = "CGA";
+    vid->display = "CGA Color";
+    return 1;
 }
 
 /* An 8514/A's drawing engine, or a card built like it (ATI's Mach8 and
@@ -441,11 +484,20 @@ static VIDEO *get_video( void )
             vid->display = (regs.ebx & 0xFF00) ? "EGA Monochrome" : "EGA Color";
             ega = 1;
         } else if ( (peek_w( 0x410 ) & 0x30) == 0x30 ) {
-            vid->adapter = is_hercules() ? "Hercules" : "MDA";
-            vid->display = "Monochrome";
-        } else {
-            vid->adapter = "CGA";
-            vid->display = "CGA Color";
+            /* the equipment word's choice first, then the other port:
+               a setup that names the wrong card still finds the one
+               that is there */
+            if ( !mono_adapter( vid ) ) {
+                color_adapter( vid );
+            }
+        } else if ( !color_adapter( vid ) ) {
+            mono_adapter( vid );
+        }
+        if ( vid->adapter == NULL ) {
+            /* nothing answers: MSD 2.11 says None, with no display type
+               and no maker, though a ROM may be there */
+            vid->adapter = "None";
+            vid->display = "";
         }
     }
     vid->mode = peek_b( 0x449 );
@@ -463,7 +515,7 @@ static VIDEO *get_video( void )
         }
         rom = rom_load( 0xC0000UL, len );
         if ( rom ) {
-            index = rom_find_name( rom, len, video_names );
+            index = str_cmp( vid->adapter, "None" ) == 0 ? -1 : rom_find_name( rom, len, video_names );
             if ( index >= 0 ) {
                 str_cpy( vid->maker, video_names[index] );
                 rom_model( vid, rom, len );

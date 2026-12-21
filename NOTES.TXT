@@ -45248,3 +45248,38 @@ cluster less free), re-recorded by a full -Update, then a plain run:
 137 x 7 ok (CACHETST, which moved in the copy, did not here);
 NLSTESTS matched; the VM's boot check the same but for the clusters
 the larger files take.
+
+PMD'S VIDEO MAKER AS MSD'S, AND "NONE" WHERE NO CARD ANSWERS
+(2026-12-20; AFTER-REVIEW.TXT item 32, the recommended fix)
+  - PMD named another video maker than MSD 2.11 on 13 of 86Box's 30
+cards.  MSD does not take the name that comes first in the ROM: it
+goes through its own list and takes the first name of the list the
+ROM has.  The S3 86C801's ROM says Quadtel before Phoenix and MSD says
+Phoenix; the HT216's says Headland before LSI and MSD says LSI.  PMD's
+list (PGSYS.C video_names) is in MSD's order now, as far as the 30
+ROMs show it: Phoenix and Quadtel, who wrote BIOSes for chip makers,
+after Cirrus and before Trident, Realtek and S3; LSI, a new name,
+before Headland; ATI before Compaq, since ATI's ROMs say COMPAQ.  The
+Mach32 is ATI, model Ultra, as in MSD.
+  - Where no card answered at all, PMD said MDA, from the BIOS's
+equipment word alone.  It now checks that a 6845 is there (its cursor
+register keeps a value written to it), first at the port the
+equipment word names and then at the other, and says None, with no
+display type and maker Unknown, where neither answers, as MSD does.
+A setup that names the wrong card no longer hides the card that is
+there: on 86Box's Packard Bell, whose CMOS is set for a VGA, an MDA, a
+Hercules card and a CGA are named as MSD 2.11 names them on the same
+machine (PMD said CGA for the MDA before).
+  - Left as it was: the ELSA S3 86C928 is S3 in PMD and Unknown in MSD
+("S3" is one of PMD's own names).  PMD already printed MSD's empty
+"Model:" line; the item's runs had read past it.  Smaller differences
+these runs found are AFTER-REVIEW.TXT item 41.
+  DELIVERED: BIN\PMD.EXE 78,361 (78,101); IMAGES; the VM's HD16
+(PMD.EXE by FATREPL), HD32 and PMDOS.IMG.  Tested: PMD on PM-DOS from
+a diskette on 86Box's Packard Bell with each of the 30 cards, against
+MSD 2.11's runs on 6.22 there: adapter and maker the same on 29, the
+86C928 as above; the Mach8 and Mach32 8514/A, ATI, Ultra; the three
+cards 86Box cannot start None and Unknown, as in MSD; and an MDA, a
+Hercules card and a CGA against new MSD runs on the same machine.  On
+S:, built with item 21: the same 375 warnings; RUNTESTS and NLSTESTS
+as there.
