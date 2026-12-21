@@ -123,13 +123,25 @@ static void rpt_title( REPORT *rpt, const char *name )
 }
 
 /* a section: its title, its lines as a block in the middle of the
-   page, and a blank line.  "as_is" for a file's lines, which start at
+   page, and a blank line.  A line wider than the page starts at the
+   margin, and the rest of it goes on the lines below, at the margin
+   too, as in MSD's report.  "as_is" for a file's lines, which start at
    the margin and are cut where the page ends. */
 static void rpt_section( REPORT *rpt, const char *name, const TEXT *text, int as_is )
 {
     char cut[REPORT_WIDTH + 1];
+    const char *rest;
+    unsigned int len;
     int index, width = tx_width( text ), indent, need = text->count + 3;
 
+    if ( !as_is ) {
+        for ( index = 0; index < text->count; index++ ) {
+            len = str_len( text->line[index] );
+            if ( len > REPORT_WIDTH ) {
+                need += (int)((len - 1) / REPORT_WIDTH);
+            }
+        }
+    }
     if ( rpt->line + need > PAGE_LINES && need <= PAGE_LINES - 5 && rpt->line > 5 ) {
         rpt_header( rpt );
     }
@@ -139,12 +151,24 @@ static void rpt_section( REPORT *rpt, const char *name, const TEXT *text, int as
         indent += (REPORT_WIDTH - width) / 2;
     }
     for ( index = 0; index < text->count; index++ ) {
-        if ( str_len( text->line[index] ) > REPORT_WIDTH ) {
-            mem_cpy( cut, text->line[index], REPORT_WIDTH );
+        rest = text->line[index];
+        len = str_len( rest );
+        if ( len <= REPORT_WIDTH ) {
+            rpt_line( rpt, indent, rest );
+            continue;
+        }
+        while ( len > REPORT_WIDTH ) {
+            mem_cpy( cut, rest, REPORT_WIDTH );
             cut[REPORT_WIDTH] = 0;
             rpt_line( rpt, REPORT_INDENT, cut );
-        } else {
-            rpt_line( rpt, indent, text->line[index] );
+            if ( as_is ) {
+                break;
+            }
+            rest += REPORT_WIDTH;
+            len -= REPORT_WIDTH;
+        }
+        if ( !as_is ) {
+            rpt_line( rpt, REPORT_INDENT, rest );
         }
     }
     rpt_line( rpt, 0, "" );

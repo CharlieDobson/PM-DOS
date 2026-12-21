@@ -45930,3 +45930,27 @@ and CACHETST (a write owed 4, not 5; not on 386-4) moved with
 SETUP.EXE's size, re-recorded by a full -Update, then a plain run: 137
 x 7 ok.  NLSTESTS matched.  The VM's boot check the same.  Into IMAGES
 and the VM's HD16 (HELP.HLP by FATREPL), HD32 and PMDOS2.IMG.
+
+PMD'S REPORT CARRIES A LONG LINE OVER, AS MSD'S DOES; A BOX'S LOCKS
+STAY AS 6.22'S DO (2026-12-21; AFTER-REVIEW.TXT items 52 N1 and 53 N4)
+  - PMD's /P report (and File, Print Report) cut a page's line at the
+page's width: a 49-character Video BIOS Version (QEMU's, the S3
+86C801's, the Stealth 64's) lost its last character.  MSD's report puts
+the first 72 characters at the margin and the rest on the line below,
+at the margin too.  PMD's does the same now, and counts those lines
+when it keeps a section on one page.  A file's lines in the report are
+still cut at the width (MSD's not measured there).
+  - Item 53 N4 asked whether a DOS program's locks should go when it
+ends in a box, as fn4C's share_relown takes a 32-bit program's.
+Measured on MS-DOS 6.22 with SHARE.EXE (agent LCK's probe, part c, on
+C:): a child that locks a range through a handle it inherited, then
+ends, leaves the lock, and the parent is refused the range (21h) until
+the file is closed.  PM-DOS's box answers the same, line for line, so
+vdm_cleanup stays as it is, with a comment that says why.
+  Files: CMD\PMD\REPORT.C; DOS\VDM.INC (a comment only).
+  DELIVERED: BIN\PMD.EXE 78,641 (78,513).  Tested in QEMU: PMD /P's
+Video lines are MSD's (76 columns, then "2" alone at the margin, then
+the two "rel-1.17.0" lines).  The same 375 warnings; PMDOS.SYS the
+same size.  RUNTESTS 137 x 7 ok, both display rows ok; NLSTESTS
+matched.  The VM's boot check the same.  Into IMAGES and the VM's HD16
+(by FATREPL) and HD32 (by fat32put).

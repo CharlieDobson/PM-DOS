@@ -6332,6 +6332,14 @@ vt_next:
         loop    vt_sweep
         call    find_freeown            ; its open 714Eh searches too
 
+        ; NOT its locks (no share_relown, which fn4C calls for a 32-bit
+        ; program).  A lock it took through a handle it inherited stays
+        ; until the file is closed, as on MS-DOS 6.22 with SHARE.EXE:
+        ; there the parent is refused the range after the child ends
+        ; (measured, 2026-12-21).  A lock through a handle of its own
+        ; goes when that file is closed, above.  A share's locks are
+        ; the server's, and those go at ND_ENDED.
+
         ; The environment goes with it: it was handed to the PSP when
         ; the PSP was built, so one sweep takes both.
         movzx   eax,word ptr ds:[vdm_pspseg]
