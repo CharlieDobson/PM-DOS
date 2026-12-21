@@ -45954,3 +45954,70 @@ the two "rel-1.17.0" lines).  The same 375 warnings; PMDOS.SYS the
 same size.  RUNTESTS 137 x 7 ok, both display rows ok; NLSTESTS
 matched.  The VM's boot check the same.  Into IMAGES and the VM's HD16
 (by FATREPL) and HD32 (by fat32put).
+
+57h'S AL FIRST, A DEVICE'S WORD AND DATE, CLOCK$, AND A COMMIT ON
+RMDOS'S OWN SHARES (2026-12-21; AFTER-REVIEW.TXT items 47, 49 D1-D4
+and 50 S2, the recommended fixes; C:\Temp\pmk\dev47\DEV47.TXT)
+  - 57h with AL 02h or above is 1, "invalid function", whatever the
+handle, as $File_Times tests AL first (DOS4SRC dos\handle.asm) and
+6.22 answers.  Both kernels said 6 for an unopened handle or FFFFh
+(47).
+  - PRN's word is A0C0h, as 6.22's PRN header has it (bit 13, output
+until busy): 4400h, and the PRN header in a box's device chain.  The
+native kernel said 80C0h (D1).
+  - 4400h gives the word in AX as well as in DX, as 6.22 and RMDOS do
+(DOS4SRC dos\ioctl.asm).  A file on a share keeps AX = 4400h, as
+Windows for Workgroups' redirector answers.  The native kernel left
+4400h in AX for every handle (D2).
+  - A device's entry has the time and date of its open, the standard
+handles the start's.  5700h answers with that stamp; 5701h sets a new
+one, takes 40h out of the flags word and puts 4000h in, until the next
+write puts 40h back, as 6.22 does.  The native kernel said 6 for 57h
+on a device; RMDOS answered 0000h and its 5701h changed no flag (D3).
+  - CLOCK$ is a device in both kernels, as in 6.22: a read gives the
+six-byte record (days since 1980-01-01, minute, hour, hundredths,
+second) of the clock 2Ah and 2Ch read, a write of six bytes sets the
+date and the time as 2Bh and 2Dh do, 4400h says 80C8h, 4406h 0000h,
+4407h raises INT 24h "unknown command" writing CLOCK$ (Ignore 01FFh,
+Fail FFFFh, Retry asks again).  An open of CLOCK$ was 2 (D4).  Where
+6.22 reads or writes six bytes past a shorter count, PM-DOS does not,
+and a write of less than six bytes sets nothing.  CLOCK$ is in the
+device tables the name rules read, so 41h, 4301h, 56h and 4Eh take
+CLOCK$ as a device, as they take CON (not measured with CLOCK$).
+  - RMDOS's own redirector (a WfW box's network drives on PM-DOS): 68h
+on a written file is passed on as INT 2Fh 1107h, as DOS_COMMIT does
+(DOS4SRC dos\close.asm), and 4400h says 004Ah again after the 68h.
+5701h no longer puts 4000h in the file's word or takes 40h out (440Ah
+804Ah, 800Ah after a write), as WfW's redirector answers.  The 5701h
+date still reaches the server at the last close (50 S2).
+  - Left as they were: the List of Lists' CLOCK$ pointer (FFFF:FFFF),
+and no CLOCK$ header in the device chain.  New differences found on
+the way (4401h, the reads a clear 40h stops on 6.22, and others) are
+in DEV47.TXT, with three questions.
+  Files: DOS\CRITERR.INC, INT21.INC, JFT.INC, VDM.INC, RMCON2.INC,
+RMDEV3.INC, RMFCB.INC, RMFILE.INC, RMFILE2.INC, RMINFO.INC,
+RMIOCTL.INC, RMNET2.INC, RMNET3.INC; INC\PMDOS.INC.
+  NEW SIZES: BIN\PMDOS.SYS 216,544 (216,544), RMDOS.SYS 58,620
+(58,005); nothing else in BIN changes.
+Tested: a probe (D47.EXE) on 6.22 at the prompt in QEMU, at the prompt
+and in WfW 3.11 boxes on 6.22 in DOSBox-X (C:, and K: through
+Microsoft's redirector), and on PM-DOS before and after: natively on
+C: and on the SMB1 test peer, and in a WfW 3.11 box on PM-DOS (C:, and
+K: through RMDOS's redirector).  Each item's lines read as 6.22's or
+WfW's now, but for the differences DEV47.TXT lists.  The other rounds'
+probes (LDR18's G4P and SFTW, DUPDT's DUPD, FCB3's FQ3, LOC6's L6)
+natively and in the box, G4P parked too: the same lines before and
+after but the times, two lines these fixes move (G4P's PRN A0C0h, L6's
+AX after 4400h, now 6.22's) and SFTW's table addresses in the box
+(RMDOS's size); DUPD's files hold the same bytes.  CHKDSK clean after
+every run.  375 warnings.  RUNTESTS -All matched after a full -All -Update
+that moved only RMTEST's free space (one cluster less, RMDOS's size)
+and SFTSCAN's four "at" lines on the seven CPU rows (RMDOS's code and
+tables move with its 615 bytes); a plain -All then matched 137 x 7 and
+both display rows.  NLSTESTS matched.
+  DELIVERED: BIN\PMDOS.SYS and RMDOS.SYS; IMAGES; the VM's HD16 (by
+FATREPL), HD32 (by fat32put) and PMDOS.IMG, whole from IMAGES, which
+gives the floppy b1ad4ab's PMD.EXE as well.  Built again here: every
+BIN file the same as DEV47's, the same RUNTESTS answers and the same
+new baselines, NLSTESTS matched.  The VM's boot check the same but for
+RMDOS.SYS's one cluster more.

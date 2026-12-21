@@ -133,6 +133,8 @@ n2_serve:
         je      n2sv_sft                ; read:  by the SFT's signature
         cmp     al,09h
         je      n2sv_sft                ; write: by the SFT's signature
+        cmp     al,07h
+        je      n2sv_sft                ; commit: by the SFT's signature
         cmp     al,21h
         je      n2sv_sft                ; seek from end: by the SFT's signature
         cmp     al,13h
@@ -186,6 +188,8 @@ n2_dispatch:
         je      n2_read
         cmp     al,09h
         je      n2_write
+        cmp     al,07h
+        je      n2_commit               ; RMNET3.INC
         cmp     al,21h
         je      n2_seekend
         cmp     al,13h
@@ -776,10 +780,14 @@ nwr_sized:
 ;--- says it (4400h 000Ah for K:, measured, SFT36.TXT N2), and a 5701h
 ;--- date before it is forgotten: the close dates the file by the clock,
 ;--- as WfW's CLOSE does after write, 5701h, write (measured).  Its own
-;--- SFF_WRITTEN is n2_close's to read (a redirector's entry keeps what
-;--- it likes in the bytes DOS's own files keep SFF_* in, RMFILE.INC).
+;--- SFF_WRITTEN and SFF_N2DATE are n2_close's to read (a redirector's
+;--- entry keeps what it likes in the bytes DOS's own files keep SFF_* in,
+;--- RMFILE.INC).  The 5701h date was NF_NODATE, in DOS's word, until
+;--- 2026-12-21, where WfW's 440Ah shows no such bit (AFTER-REVIEW item
+;--- 50 S2; fn57).
 n2_wrote:
-        and     word ptr es:[di+SFT_DEVINFO],NOT (NF_NODATE * 256 OR NF_CLEAN) AND 0FFFFh
+        and     byte ptr es:[di+SFT_DEVINFO],NOT NF_CLEAN AND 0FFh
+        and     byte ptr es:[di+SFT_FLAGS],NOT SFF_N2DATE AND 0FFh
         or      byte ptr es:[di+SFT_FLAGS],SFF_WRITTEN
         ret
 
@@ -800,7 +808,7 @@ n2_close:
         ; the server kept the time of the last write.
         test    byte ptr es:[di+SFT_FLAGS],SFF_WRITTEN
         jz      ncl_dated
-        test    byte ptr es:[di+SFT_DEVINFO+1],NF_NODATE
+        test    byte ptr es:[di+SFT_FLAGS],SFF_N2DATE
         jnz     ncl_dated
         call    rd_stamp                        ; -> AX time, DX date
         mov     word ptr es:[di+SFT_TIME],ax
@@ -820,12 +828,12 @@ ncl_dated:
         call    n2_reqzero
         mov     dword ptr [n2_req+NR_OP],REDIR_CLOSE
         mov     dword ptr [n2_req+NR_HANDLE],eax
-        ; 5701h DATED IT (fn57, f57_netset): the date goes to the server
-        ; with the close, as MS-DOS leaves it to a redirector's close to do.
-        ; Without it the file kept the time of its last write, and every
-        ; copy File Manager made onto a share was dated when it was made.
-        ; WRITTEN: the clock's, stamped above.
-        test    byte ptr es:[di+SFT_DEVINFO+1],NF_NODATE
+        ; 5701h DATED IT (fn57, f57_netset; SFF_N2DATE): the date goes to
+        ; the server with the close, as MS-DOS leaves it to a redirector's
+        ; close to do.  Without it the file kept the time of its last
+        ; write, and every copy File Manager made onto a share was dated
+        ; when it was made.  WRITTEN: the clock's, stamped above.
+        test    byte ptr es:[di+SFT_FLAGS],SFF_N2DATE
         jnz     ncl_date
         test    byte ptr es:[di+SFT_FLAGS],SFF_WRITTEN
         jz      ncl_send

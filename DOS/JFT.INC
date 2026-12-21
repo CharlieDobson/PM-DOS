@@ -252,9 +252,9 @@ jp_notchar:
         cmp     al,42h
         je      jp_bx
         cmp     al,57h
-        je      jp_bx
+        je      jp_al01
         cmp     al,5Ch
-        je      jp_5C
+        je      jp_al01
         cmp     al,68h
         je      jp_bx
         cmp     al,6Ah
@@ -294,12 +294,15 @@ jp_pass:
         clc
         ret
 
-        ; 5Ch'S AL IS LOOKED AT BEFORE ITS HANDLE: one that is not 0 or 1
-        ; is 1, "invalid function", at locus 1 whatever BX is, as
-        ; $LockOper tests AL first (DOS4SRC dos\lock.asm) and MS-DOS 6.22
-        ; answers (measured, FCB35.TXT).  fn5C says it.  A bad handle
-        ; with it was 6 here until 2026-12-21.
-jp_5C:
+        ; 57h'S AND 5Ch'S AL IS LOOKED AT BEFORE THE HANDLE: one that is
+        ; not 0 or 1 is 1, "invalid function", whatever BX is, as
+        ; $File_Times (DOS4SRC dos\handle.asm) and $LockOper (dos\lock.asm)
+        ; test AL first and MS-DOS 6.22 answers (measured: FCB35.TXT for
+        ; 5Ch; DEV47.TXT for 57h, AL 02h-07h and FFh with an unopened
+        ; handle and FFFFh).  fn57 and fn5C say it.  A bad handle with
+        ; such an AL was 6 here until 2026-12-21 (57h: AFTER-REVIEW item
+        ; 47).
+jp_al01:
         cmp     dl,1
         ja      jp_pass
 jp_bx:

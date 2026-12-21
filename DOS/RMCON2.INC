@@ -281,7 +281,10 @@ rb0_again:
         cmp     al,RIN_DEV
         jne     rb0_end                 ; NUL
         cmp     byte ptr [si+SFT_DRIVE],DEV_DRV
-        jne     rb0_end                 ; PRN: nothing to read
+        je      rb0_file
+        cmp     byte ptr [si+SFT_DRIVE],DEV_CLOCK
+        jne     rb0_end                 ; PRN: nothing to read; CLOCK$
+                                        ; its record's first byte (dr_clock)
 rb0_file:                               ; one byte, as 3Fh reads it
         mov     cx,1
         push    cs

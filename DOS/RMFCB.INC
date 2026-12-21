@@ -673,7 +673,7 @@ fbrd_file:
 ;--- network one (DOS4SRC dos\disk.asm, Check_FCB_RO): IFSMGR's, with
 ;--- Windows for Workgroups' 32-bit file access, after 16h made it so -
 ;--- AL = 01 and nothing written, as on MS-DOS 6.22 (measured, FCB35.TXT).
-;--- Written until 2026-12-21.  Not the bridge's (n2_sftmine): on a share
+;--- Written until 2026-12-21.  Not the bridge's (n2_simine): on a share
 ;--- the server decides, and Microsoft's redirector writes such a file.
 fb_write:
         mov     ax,ERR_ACCESS
@@ -681,14 +681,7 @@ fb_write:
         jz      fbwr_deny               ; opened for reading
         call    sft_isnet
         jne     fbwr_ours
-        push    es
-        push    di
-        push    ds
-        pop     es
-        mov     di,si
-        call    n2_sftmine              ; ZF: the bridge's
-        pop     di
-        pop     es
+        call    n2_simine               ; ZF: the bridge's (RMNET3.INC)
         je      fbwr_net
         test    byte ptr [si+SFT_ATTR],ATTR_READONLY
         jnz     fbwr_deny

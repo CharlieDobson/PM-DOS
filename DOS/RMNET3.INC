@@ -158,6 +158,33 @@ n2_held:
 n2hd_out:
         jmp     n2_fail
 
+;---------------------------------------------------------------------
+; 1107h COMMIT - ES:DI = the SFT (2026-12-21, AFTER-REVIEW item 50 S2).
+; DOS sends it for a 68h on a file whose flags word is not clean (fn68,
+; RMFILE2.INC; DOS4SRC dos\close.asm, DOS_COMMIT).  A write here is at
+; the server when 1109h answers, so nothing is held to send: the file
+; is clean again, and 4400h says 004Ah after the 68h, as Windows for
+; Workgroups' redirector says it (measured, DEV47.TXT 2.5).  SFF_WRITTEN
+; stays, so the close still dates the file by the clock (n2_close).
+; Until then 1107h was not this server's, and 68h was not asked.
+;---------------------------------------------------------------------
+n2_commit:
+        or      byte ptr es:[di+SFT_DEVINFO],NF_CLEAN
+        jmp     n2_ok
+
+;--- n2_simine - SI = a file table entry in this segment (DS = CS): ZF
+;--- if it is one of this server's files, as n2_sftmine asks of ES:DI.
+;--- Every register is kept.
+n2_simine:
+        push    ax
+        cmp     word ptr [si+SFT_DEVPTR],OFFSET n2_sig
+        jne     n2si_out
+        mov     ax,cs
+        cmp     word ptr [si+SFT_DEVPTR+2],ax
+n2si_out:
+        pop     ax
+        ret
+
 ;=====================================================================
 ; A SHARE'S LOCKS ARE THE SERVER'S (LCK, 2026-12-21; AFTER-REVIEW 9 R13).
 ; A 5Ch on a share in a box was "done" and locked nothing: DOS hands it to

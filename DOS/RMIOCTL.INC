@@ -100,14 +100,68 @@ f44_setown:
         jmp     i21_ok
 f44_instat:
         call    i21_hsft
+        call    f44_isclk
+        je      f44_clkin
         mov     al,DVC_INSTAT
         call    f44_drvstat
         jmp     i21_okal                  ; it is busy
+f44_clkin:                                ; CLOCK$: AX = 0000h, as MS-DOS
+        jmp     i21_okw0                  ; 6.22's answers (DEV47.TXT 2.4)
 f44_outstat:
         call    i21_hsft
+        call    f44_isclk
+        je      f44_clkout
         mov     al,DVC_OUTSTAT
         call    f44_drvstat
         jmp     i21_okal
+
+;--- 07h ON CLOCK$ IS A CRITICAL ERROR, as MS-DOS 6.22's clock driver
+;--- answers the output status: "unknown command" (DI = 3), writing to
+;--- a character device, CLOCK$'s own header shown (rd_clkhdr) and all
+;--- four answers offered - Abort and Retry while ^P echoes, as rd_ccrit
+;--- asks.  Retry asks again; Ignore is AX = 01FFh and Fail FFFFh, and
+;--- neither fails the call; Abort ends the program (measured, DEV47.TXT
+;--- 2.4).  The kernel's f44_clkout.  Until 2026-12-21 CLOCK$ was 2.
+f44_clkout:
+        mov     bl,[rd_cerr]            ; the call's, before the question
+f44k_ask:
+        mov     byte ptr [rd_xcode],3   ; unknown command
+        mov     word ptr [rcr_hdp],OFFSET rd_clkhdr
+        mov     ax,0BF00h               ; ^P's echo off: all four
+        cmp     byte ptr [rd_pflag],0
+        je      f44k_go
+        mov     ah,97h                  ; on: Abort and Retry
+f44k_go:
+        push    bx
+        call    rcr_given               ; -> AL (RMNET3.INC)
+        pop     bx
+        mov     word ptr [rd_f59],010Dh         ; unknown, unknown, and
+        mov     byte ptr [rd_f59+2],04h         ; abort, as rd_ccrit
+        cmp     al,CRA_RETRY
+        je      f44k_ask
+        mov     word ptr [bp+F_AX],01FFh        ; Ignore
+        cmp     al,CRA_FAIL
+        jne     f44k_said
+        mov     word ptr [bp+F_AX],0FFFFh       ; Fail
+f44k_said:
+        test    byte ptr [rd_cerr],RCE_ABORT
+        jnz     f44k_out
+        mov     [rd_cerr],bl            ; a Fail here is not the call's
+f44k_out:
+        jmp     i21_ok
+
+;--- f44_isclk - SI = an SFT -> ZF if it is CLOCK$, and not a
+;--- redirector's file.  Every register is kept.
+f44_isclk:
+        call    sft_isnet
+        je      f44c_no
+        test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
+        jz      f44c_no
+        cmp     byte ptr [si+SFT_DRIVE],DEV_CLOCK
+        ret
+f44c_no:
+        or      sp,sp                   ; NZ
+        ret
 
 ;--- f44_isdrv - SI = an SFT -> CF clear if it is a loaded driver ----
 ;--- A redirector's file is not, whatever it keeps where SFF_* would be.

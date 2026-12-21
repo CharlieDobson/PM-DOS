@@ -67,7 +67,25 @@ sfti_dev:
         mov     [si+SFT_DRIVE],al
         call    sft_devname
         call    sft_setdev
+        call    sft_devstamp
         mov     word ptr [si+SFT_MODE],2
+        ret
+
+;--- sft_devstamp - SI = a device's entry, being opened: dated now, as
+;--- MS-DOS dates every device it opens (DOS4SRC dos\dir2.asm, DEVNAME,
+;--- puts the date and time in the entry it makes, and dos\mknode.asm,
+;--- DOOPEN, copies them in): 5700h answers the open's, and the three
+;--- standard handles' the start's (measured, DEV47.TXT 2.3).  Until
+;--- 2026-12-21 they were 0000h (AFTER-REVIEW item 49 D3).  Every
+;--- register is kept.
+sft_devstamp:
+        push    ax
+        push    dx
+        call    rd_stamp                ; AX = the time, DX = the date
+        mov     [si+SFT_TIME],ax
+        mov     [si+SFT_DATE],dx
+        pop     dx
+        pop     ax
         ret
 
 ;--- sft_setdev - AL = a device index, SI = its entry: the device
@@ -82,6 +100,8 @@ sfti_dev:
 ;--- DOS4SRC dos\ioctl.asm).  6.22 shows 00C0h, 00D3h, 00C4h here
 ;--- (measured, SFT36.TXT T2); this kept 80C0h, 80D3h and 80C4h, so
 ;--- 440Ah and a program reading the chain saw the header's high byte.
+;--- CLOCK$ is 00C8h, the clock's bit, with a header of its own in this
+;--- segment (rd_clkhdr, RMDEV3.INC): it is in no chain.
 sft_setdev:
         push    ax
         push    bx
@@ -100,8 +120,14 @@ sdi_notcon:                                     ; standard in and out
         mov     word ptr [si+SFT_DEVINFO],00C4h  ; ...the bit bucket
         mov     bx,RL_NULDEV
 sdi_notnul:
+        cmp     al,DEV_CLOCK
+        mov     ax,[rd_lowseg]                  ; (MOV keeps the flags)
+        jne     sdi_ptr
+        mov     word ptr [si+SFT_DEVINFO],00C8h  ; ...the clock
+        mov     bx,OFFSET rd_clkhdr
+        mov     ax,cs
+sdi_ptr:
         mov     [si+SFT_DEVPTR],bx
-        mov     ax,[rd_lowseg]
         mov     [si+SFT_DEVPTR+2],ax
         pop     bx
         pop     ax
@@ -365,6 +391,7 @@ sub_devopen:
         mov     [si+SFT_DRIVE],al
         mov     dword ptr [si+SFT_SIZE],0
         mov     dword ptr [si+SFT_POS],0
+        call    sft_devstamp            ; the open's time, a driver's too
         cmp     al,DEV_DRV
         je      sdo_driver
         call    sft_devname
@@ -426,6 +453,7 @@ rd_devtab   db  DEV_CON,'CON     '
             db  DEV_AUX,'COM2    '
             db  DEV_AUX,'COM3    '
             db  DEV_AUX,'COM4    '
+            db  DEV_CLOCK,'CLOCK$  '    ; (2026-12-21, RMDEV3.INC)
             db  0FFh
 rd_opdev    db  0
 
@@ -1463,6 +1491,13 @@ sft_touch:
         ret
 f40_dev:
         mov     byte ptr [rd_callloc],4 ; a device: 59h's locus (fn59)
+        ; A WRITE SAYS THE DEVICE'S INPUT MAY GO ON: the flags word's 40h,
+        ; which 5701h clears (fn57), is set again, as MS-DOS's WRTDEV
+        ; sets it before anything else (DOS4SRC dos\disk.asm; measured,
+        ; DEV47.TXT 2.3).  A loaded driver's drv_write sets it too.
+        or      byte ptr [si+SFT_DEVINFO],DIF_EOF
+        cmp     byte ptr [si+SFT_DRIVE],DEV_CLOCK
+        je      f40_clock               ; RMDEV3.INC
         cmp     byte ptr [si+SFT_DRIVE],DEV_CON
         jne     f40_devgo
         test    byte ptr [si+SFT_DEVINFO],DIF_RAW
@@ -2046,7 +2081,14 @@ f43_netpath:
         jmp     i21_enopath
 
 ;--- 57h a file's time and date --------------------------------------
+;--- AL BEFORE THE HANDLE: 02h and up are 1 whatever BX is, as MS-DOS
+;--- 6.22 answers (DOS4SRC dos\handle.asm, $File_Times, tests AL first;
+;--- measured, DEV47.TXT 2.1).  Until 2026-12-21 a bad handle was 6
+;--- there (AFTER-REVIEW item 47).
 fn57:
+        mov     al,byte ptr [bp+F_AX]
+        cmp     al,1
+        ja      f57_fn
         call    i21_hsft
         mov     al,byte ptr [bp+F_AX]
         or      al,al
@@ -2057,8 +2099,6 @@ fn57:
         mov     [bp+F_DX],ax
         jmp     i21_ok
 f57_set:
-        cmp     al,1
-        jne     f57_fn
         mov     ax,[bp+F_CX]
         mov     [si+SFT_TIME],ax
         mov     ax,[bp+F_DX]
@@ -2067,18 +2107,32 @@ f57_set:
         je      f57_netset
         or      byte ptr [si+SFT_FLAGS],SFF_WRITTEN
         and     byte ptr [si+SFT_FLAGS],NOT SFF_DATENOW AND 0FFh
-        test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
-        jnz     f57_done                ; a device's word is the device's
-f57_netset:
-        ; DOS's flags word says it, a file of this DOS's as a redirector's
-        ; (which looks at it at its close): not clean, and do not stamp it
-        ; (DOS4SRC dos/handle.asm, $File_Times).  6.22 shows 4002h for C:
-        ; (measured, SFT36.TXT T1); a disk file's 4400h leaves the high
-        ; byte out (f44_get).
+f57_dos:
+        ; DOS's flags word says it, a file's and a device's, as a
+        ; redirector's (which looks at it at its close): not clean, and
+        ; do not stamp it (DOS4SRC dos/handle.asm, $File_Times).  6.22
+        ; shows 4002h for C:, and for a device 4400h's 40h cleared - CON
+        ; 8093h, CLOCK$ 8088h - until a write sets it again (f40_dev;
+        ; measured, SFT36.TXT T1, DEV47.TXT 2.3).  A disk file's 4400h
+        ; leaves the high byte out (f44_get).  A device's word was left
+        ; alone until 2026-12-21 (AFTER-REVIEW item 49 D3).
         and     byte ptr [si+SFT_DEVINFO],NOT NF_CLEAN AND 0FFh
         or      byte ptr [si+SFT_DEVINFO+1],NF_NODATE
 f57_done:
         jmp     i21_ok
+f57_netset:
+        ; THIS DOS'S OWN REDIRECTOR'S FILE (RMNET2.INC) LEAVES THE WORD
+        ; ALONE, as Windows for Workgroups' answers 5701h on a share
+        ; without DOS: 4400h 004Ah or 000Ah before and after, 440Ah
+        ; 804Ah or 800Ah (measured, DEV47.TXT 2.5).  Its own SFF_N2DATE
+        ; says it instead, and the last close sends the date (n2_close,
+        ; AFTER-REVIEW item 38).  This cleared 40h and set 4000h until
+        ; 2026-12-21 (AFTER-REVIEW item 50 S2).  Another redirector's
+        ; file has DOS's word, as $File_Times writes it.
+        call    n2_simine
+        jne     f57_dos
+        or      byte ptr [si+SFT_FLAGS],SFF_N2DATE
+        jmp     short f57_done
 f57_fn:
         jmp     i21_unsup
 
@@ -2758,16 +2812,31 @@ rd_jftnew   dw  0                       ; ...and where they are going
 ;--- 68h / 6Ah commit a file: its directory entry and everything of ours
 ;--- go out, as a close would put them (2026-11-21 - it was the windows
 ;--- alone, and a file's new length waited for its last close).
+;---
+;--- A REDIRECTOR'S FILE THAT IS NOT CLEAN IS ITS REDIRECTOR'S TO COMMIT:
+;--- INT 2Fh 1107h, as MS-DOS's DOS_COMMIT sends it (DOS4SRC dos\close.asm)
+;--- - this DOS's own redirector marks the file clean (n2_commit,
+;--- RMNET3.INC), and 4400h says 004Ah after it, as Windows for
+;--- Workgroups' does (measured, DEV47.TXT 2.5).  Until 2026-12-21 a
+;--- redirector's file was not asked, and said 000Ah (AFTER-REVIEW item
+;--- 50 S2).  A redirector's refusal is the call's.
 fn68:
         call    i21_hsft
         call    sft_isnet
-        je      f68_done                ; a redirector's file is its own
+        je      f68_net
         call    file_commit
         jc      f68_gone                ; the entry not the file's: 6
 f68_done:
         jmp     i21_okflush
 f68_gone:
         jmp     i21_gone
+f68_net:
+        test    byte ptr [si+SFT_DEVINFO],NF_CLEAN
+        jnz     f68_done
+        mov     ax,1107h
+        call    net_sft
+        jnc     f68_done
+        jmp     i21_fail
 
 ;--- 6Ch the extended open is in RMXOPEN.INC, behind the stack slots.
 
@@ -3182,7 +3251,9 @@ sc2_nofile:
         jmp     short sc2_out
 
 ;--- rd_stamp - now, in directory-entry form -> AX = time, DX = date.
-;--- Every other register is preserved.
+;--- Every other register is preserved.  Out of rd_date and rd_time, as
+;--- 2Ah and 2Ch read the chip (RMINFO.INC), since 2026-12-21; with no
+;--- clock, 00:00:00 on 1-Jan-1980, as before.
 ;
 ; UNTIL v0.60 IT PRESERVED ONLY CX, and both of the others it lost
 ; mattered.  The century was multiplied with a sixteen-bit MUL, which
@@ -3197,65 +3268,24 @@ sc2_nofile:
 rd_stamp:
         push    bx
         push    cx
-        push    si
-        mov     ah,02h
-        int     1Ah                     ; CH:CL:DH = hours:minutes:seconds, BCD
-        jc      rst_none
-        mov     al,ch
-        call    bcd2bin
-        movzx   si,al
-        shl     si,11
-        mov     al,cl
-        call    bcd2bin
-        movzx   ax,al
+        call    rd_date                 ; CX year, DH month, DL day; AX BX
+        sub     cx,1980                 ; lost (1-Jan-1980 with no chip)
+        shl     cx,9
+        movzx   bx,dh
+        shl     bx,5
+        or      bl,dl
+        or      bx,cx                   ; BX = the date
+        call    rd_time                 ; CH hour, CL minute, DH second;
+        jnc     rst_time                ; CF and all 0 with no clock
+        mov     bx,(1 SHL 5) OR 1       ; ...and then 1-Jan-1980
+rst_time:
+        movzx   ax,ch
+        shl     ax,6
+        or      al,cl
         shl     ax,5
-        or      si,ax
-        mov     al,dh
-        call    bcd2bin
-        shr     al,1
-        movzx   ax,al
-        or      si,ax                   ; SI = the time
-        mov     ah,04h
-        int     1Ah                     ; CH:CL = century:year, DH:DL = month:day
-        jc      rst_nodate
-        mov     al,ch
-        call    bcd2bin
-        mov     bl,100
-        mul     bl                      ; EIGHT bits: AX = AL * BL, DX untouched
-        mov     bx,ax
-        mov     al,cl
-        call    bcd2bin
-        xor     ah,ah
-        add     ax,bx
-        sub     ax,1980
-        shl     ax,9
-        mov     bx,ax
-        mov     al,dh
-        call    bcd2bin
-        xor     ah,ah
-        shl     ax,5
-        or      bx,ax
-        mov     al,dl
-        call    bcd2bin
-        xor     ah,ah
-        or      ax,bx
-        mov     dx,ax                   ; DX = the date
-        mov     ax,si
-        pop     si
-        pop     cx
-        pop     bx
-        ret
-rst_nodate:
-        mov     ax,si
-        mov     dx,(1 SHL 5) OR 1       ; 1-Jan-1980
-        pop     si
-        pop     cx
-        pop     bx
-        ret
-rst_none:
-        xor     ax,ax
-        mov     dx,(1 SHL 5) OR 1
-        pop     si
+        shr     dh,1
+        or      al,dh                   ; AX = the time
+        mov     dx,bx                   ; DX = the date
         pop     cx
         pop     bx
         ret
@@ -3344,6 +3374,8 @@ dr_own:
         push    di
         push    es
         mov     al,[si+SFT_DRIVE]
+        cmp     al,DEV_CLOCK
+        je      dr_clock                ; RMDEV3.INC
         cmp     al,DEV_CON
         jne     dr_none
         or      ecx,ecx
@@ -3406,6 +3438,8 @@ dw_own:
         mov     al,[si+SFT_DRIVE]
         cmp     al,DEV_NUL
         je      dw_sink
+        cmp     al,DEV_CLOCK            ; CLOCK$ is set by 40h alone
+        je      dw_sink                 ; (f40_clock)
         cmp     al,DEV_CON
         jne     dw_prn                  ; PRN and AUX: RMDEV3.INC
         or      ecx,ecx

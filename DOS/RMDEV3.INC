@@ -250,6 +250,337 @@ rcc_dev     dd  -1                      ; the header rd_ccrit shows: a
             dw  0, 0                    ; PRN's or AUX's, and the name
             db  8 dup(' ')
 
+;=====================================================================
+; CLOCK$ (2026-12-21, AFTER-REVIEW item 49 D4) - the date and the time
+; as a device, as MS-DOS 6.22 has it: a program opens CLOCK$, reads six
+; bytes - the days since 1980-01-01 (a word), the minute, the hour, the
+; hundredths and the second - and writes six to set the clock (measured,
+; DEV47.TXT 2.4).  It said 2 until then.  The same chip as 2Ah-2Dh
+; (RMINFO.INC), so the three agree, and the kernel's CLOCK$ is the
+; kernel's clock (INT21.INC, clk_rec).  The entry's flags are 00C8h and
+; its header is rd_clkhdr (sft_setdev, RMFILE2.INC), which 4400h's
+; 80C8h and 4407h's critical error show.  Here, behind the stack slots,
+; for the room - with 2Bh's and 2Dh's setting, which CLOCK$'s writes
+; share.
+;=====================================================================
+rd_clkhdr   dd  -1                      ; CLOCK$'s header, as 6.22's has it:
+            dw  8008h                   ; a character device, the clock;
+            dw  OFFSET rd_devnop        ; its two entries a RETF, as
+            dw  OFFSET rd_devnop        ; rd_blkdev's (RMDISK.INC)
+            db  'CLOCK$  '
+
+;--- dr_clock - dev_read's CLOCK$ (dr_own, RMFILE2.INC; DI and ES are
+;--- pushed, dr_done takes them): ECX bytes to ES:DI.  Raw, the record
+;--- (rd_clkrec), as much of it as was asked for, and ECX as asked, as
+;--- MS-DOS 6.22 answers - which writes all six bytes for a count of one
+;--- to five; this writes no byte past the count.  Cooked, MS-DOS's
+;--- character read, which asks the driver for a byte at a time and is
+;--- given the record's first each time: that byte as many times as
+;--- asked, and once only when it is a CR or a ^Z, which end a cooked
+;--- read (measured, DEV47.TXT 2.4).  The kernel's f3F_clock and
+;--- di_clock.
+dr_clock:
+        or      ecx,ecx
+        jz      drk_out
+        call    rd_clkrec
+        push    si
+        cld
+        test    byte ptr [si+SFT_DEVINFO],DIF_RAW
+        jz      drk_cooked
+        push    ecx
+        cmp     ecx,6
+        jbe     drk_raw
+        mov     ecx,6                   ; the record, and the rest left
+drk_raw:
+        mov     si,OFFSET rd_clkbuf
+        rep     movsb
+        pop     ecx                     ; what was asked
+        jmp     short drk_pop
+drk_cooked:
+        mov     al,[rd_clkbuf]
+        cmp     al,13
+        je      drk_one
+        cmp     al,1Ah
+        je      drk_one
+        push    ecx
+        rep     stosb
+        pop     ecx
+        jmp     short drk_pop
+drk_one:
+        stosb
+        mov     ecx,1
+drk_pop:
+        pop     si
+drk_out:
+        jmp     dr_done
+
+;--- f40_clock - 40h's CLOCK$ (f40_dev, RMFILE2.INC): six bytes or more
+;--- at ES:DI set the date and the time from the first six (rd_clkput),
+;--- and AX is the count, as MS-DOS 6.22 answers a raw write (measured,
+;--- DEV47.TXT 2.4).  A shorter write sets nothing, where 6.22's reads
+;--- six bytes whatever the count, past the caller's.
+f40_clock:
+        cmp     ecx,6
+        jb      f40k_out
+        call    rd_clkput
+f40k_out:
+        jmp     i21_okcx
+
+;--- rd_clkrec - what a read of CLOCK$ gives, at rd_clkbuf: the days
+;--- since 1980-01-01, the minute, the hour, the hundredths and the
+;--- second, out of the same chip 2Ah and 2Ch read (rd_date, rd_time).
+;--- The hundredths are 0, as 2Ch's are here.  Every register is kept.
+rd_clkrec:
+        pusha
+        call    rd_date                 ; CX DH DL
+        call    rd_days                 ; AX
+        mov     word ptr [rd_clkbuf],ax
+        call    rd_time                 ; CH CL DH DL
+        mov     byte ptr [rd_clkbuf+2],cl
+        mov     byte ptr [rd_clkbuf+3],ch
+        mov     byte ptr [rd_clkbuf+4],dl
+        mov     byte ptr [rd_clkbuf+5],dh
+        popa
+        ret
+
+;--- rd_clkput - ES:DI -> a CLOCK$ record (rd_clkrec): the date and the
+;--- time set from it, as 2Bh and 2Dh set them.  CF and nothing set
+;--- when the time is none or the date is outside 2Bh's years; the
+;--- hundredths are not kept.  Every register is kept.
+rd_clkput:
+        pusha
+        mov     ch,es:[di+3]            ; hour
+        mov     cl,es:[di+2]            ; minute
+        mov     dh,es:[di+5]            ; second
+        cmp     ch,23
+        ja      rcp_bad
+        cmp     cl,59
+        ja      rcp_bad
+        cmp     dh,59
+        ja      rcp_bad
+        push    cx
+        push    dx
+        mov     ax,es:[di]
+        call    rd_ddate                ; CX year, DH month, DL day
+        call    rd_setdate
+        pop     dx
+        pop     cx
+        jc      rcp_out
+        call    rd_settime
+        jmp     short rcp_out
+rcp_bad:
+        stc
+rcp_out:
+        popa
+        ret
+
+rd_clkbuf   db  6 dup (0)
+
+;--- rd_days - CX = year, DH = month, DL = day -> AX = the days since
+;--- 1980-01-01, the first word of CLOCK$'s record; 0 for a date that
+;--- is none (rd_dateok).  Every fourth year a leap year, which holds
+;--- for 1980-2099.  Every other register is kept.
+rd_days:
+        push    bx
+        push    dx
+        call    rd_dateok
+        mov     ax,0
+        jc      rdy_out
+        mov     ax,cx
+        sub     ax,1980
+        mov     bx,ax
+        add     bx,3
+        shr     bx,2                    ; BX = the leap years before it
+        imul    ax,ax,365               ; no DX
+        add     ax,bx
+        movzx   bx,dl
+        dec     bx
+        add     ax,bx                   ; + the day, counted from 0
+        mov     bl,dh                   ; BL = this month
+        mov     dh,1
+rdy_mon:                                ; + every month before it
+        cmp     dh,bl
+        jae     rdy_out
+        push    ax
+        call    rd_mdays                ; AL = month DH's days
+        mov     bh,al
+        pop     ax
+        add     al,bh
+        adc     ah,0
+        inc     dh
+        jmp     short rdy_mon
+rdy_out:
+        pop     dx
+        pop     bx
+        ret
+
+;--- rd_ddate - AX = days since 1980-01-01 -> CX = year, DH = month, DL
+;--- = day: rd_days the other way, for CLOCK$ (rd_clkput).  A count
+;--- past 2099 gives a year rd_setdate refuses.  AX and BX are kept.
+rd_ddate:
+        push    ax
+        push    bx
+        mov     cx,1980
+rdda_year:
+        mov     bx,365
+        test    cl,3
+        jnz     rdda_ylen
+        inc     bx                      ; 366 every fourth year
+rdda_ylen:
+        cmp     ax,bx
+        jb      rdda_inyear
+        sub     ax,bx
+        inc     cx
+        jmp     short rdda_year
+rdda_inyear:
+        mov     dh,1
+rdda_month:
+        push    ax
+        call    rd_mdays                ; AL = month DH's days
+        movzx   bx,al
+        pop     ax
+        cmp     ax,bx
+        jb      rdda_inmonth
+        sub     ax,bx
+        inc     dh
+        jmp     short rdda_month
+rdda_inmonth:
+        inc     al
+        mov     dl,al                   ; the day, from 1
+        pop     bx
+        pop     ax
+        ret
+
+;--- rd_mdays - CX = year, DH = month (1-12) -> AL = the days the month
+;--- has: February 29 every fourth year (rd_mlen, RMINFO.INC).  Every
+;--- other register is kept.
+rd_mdays:
+        push    bx
+        movzx   bx,dh
+        dec     bx
+        mov     al,[rd_mlen + bx]
+        cmp     bl,1
+        jne     rmdy_out
+        test    cl,3
+        jnz     rmdy_out
+        inc     al                      ; February 29
+rmdy_out:
+        pop     bx
+        ret
+
+;--- rd_dateok - CX = year, DH = month, DL = day -> CF unless the date
+;--- is one 2Bh takes: 1980-2099, and a day the month has.  Every
+;--- register is kept.
+rd_dateok:
+        push    ax
+        mov     ax,cx
+        sub     ax,1980
+        cmp     ax,2099-1980
+        ja      rdok_bad
+        mov     al,dh
+        dec     al                      ; month 1-12
+        cmp     al,12-1
+        ja      rdok_bad
+        call    rd_mdays                ; AL = the month's days
+        cmp     dl,1
+        jb      rdok_bad
+        cmp     dl,al
+        ja      rdok_bad
+        clc
+        jmp     short rdok_out
+rdok_bad:
+        stc
+rdok_out:
+        pop     ax
+        ret
+
+;--- rd_setdate - CX = year, DH = month, DL = day into the chip; CF and
+;--- nothing written for a date 2Bh refuses (rd_dateok).  2Bh's (fn2B,
+;--- RMINFO.INC), and CLOCK$'s (rd_clkput).  Every register is kept.
+rd_setdate:
+        pusha
+        call    rd_dateok
+        jc      rsda_out
+        mov     ax,cx
+        mov     bl,100
+        div     bl                      ; AL = century, AH = year in it
+        mov     bl,ah
+        call    bin2bcd
+        mov     ch,al
+        mov     al,bl
+        call    bin2bcd
+        mov     cl,al
+        mov     al,dh
+        call    bin2bcd
+        mov     dh,al
+        mov     al,dl
+        call    bin2bcd
+        mov     dl,al
+        mov     ah,05h                  ; CH century CL year DH month DL day
+        call    rd_chipset
+        clc
+rsda_out:
+        popa
+        ret
+
+;--- rd_settime - CH = hour, CL = minute, DH = second into the chip; CF
+;--- and nothing written for a time 2Dh refuses.  The hundredths are
+;--- not kept: the chip has none.  2Dh's (fn2D, RMINFO.INC), and
+;--- CLOCK$'s (rd_clkput).  Every register is kept.
+rd_settime:
+        pusha
+        mov     al,ch
+        cmp     al,23
+        ja      rsti_bad
+        call    bin2bcd
+        mov     ch,al
+        mov     al,cl
+        cmp     al,59
+        ja      rsti_bad
+        call    bin2bcd
+        mov     cl,al
+        mov     al,dh
+        cmp     al,59
+        ja      rsti_bad
+        call    bin2bcd
+        mov     dh,al
+        xor     dl,dl                   ; no daylight saving
+        mov     ah,03h                  ; CH hour CL minute DH second
+        call    rd_chipset
+        clc
+        jmp     short rsti_out
+rsti_bad:
+        stc
+rsti_out:
+        popa
+        ret
+
+;--- rd_chipset - AH = 03h (time) or 05h (date), CX and DX in BCD as
+;--- INT 1Ah takes them, into the chip, as the kernel's 2Bh and 2Dh
+;--- write it: the chip read first, and a date written twice (INT21.INC,
+;--- fn2B and rtc_fresh, say why: QEMU's chip).  AX, CX and DX are kept.
+rd_chipset:
+        or      byte ptr [h_flags],RMHF_CLKSET  ; for the kernel's tick count
+        push    ax                              ; (PARK.INC, VTIMER.INC)
+        mov     ah,02h                  ; the chip read first
+        call    rcs_int
+        pop     ax
+        call    rcs_int
+        cmp     ah,05h
+        jne     rcs_out
+        call    rcs_int                 ; a date twice
+rcs_out:
+        ret
+rcs_int:                                ; INT 1Ah, AX CX DX kept
+        push    ax
+        push    cx
+        push    dx
+        int     1Ah
+        pop     dx
+        pop     cx
+        pop     ax
+        ret
+
 ;--- f36_bdrv - RMDISK.INC's 36h on a drive that is not there: AX =
 ;--- FFFFh, and 59h says 15, as MS-DOS 6.22's does, at 2, its row's
 ;--- (DOS4SRC dos\getset.asm: FCB_RET_ERR).  It said the error before,

@@ -1458,8 +1458,9 @@ GLOL_DBCS       EQU     0D2h            ; dw - 63h hands back DS:SI pointing
 ; The units are NOT separate headers.  LPT1-3 are one PRN driver with
 ; three of them and COM1-4 one AUX driver with four, exactly as
 ; dev_tab already says, because that is what a unit number is for.
-; CLOCK$ has no header for the reason dev_tab gives: half a clock
-; would be a lie, and 2Ah-2Dh are the whole of the truth.
+; CLOCK$ is opened, read and written as MS-DOS 6.22's is (dev_tab), but
+; has no header in this chain and the list of lists' pointer to it is
+; FFFF:FFFF (VDM.INC): no program measured needs either.
 ;---------------------------------------------------------------------
 DEVH_NEXT       EQU     00h             ; dd - FFFF:FFFF ends the chain
 DEVH_ATTR       EQU     04h             ; dw
@@ -1527,18 +1528,24 @@ GLOL_SIZE       EQU     GLOL_HPRN + DEVH_LEN
 ; that lost it, and the bit was left clear until 2026-12-09 so that no
 ; program would choose that path.
 ;
-; PRN IS 80C0h, NOT 6.22's A0C0h.  Bits 6 and 7 - the generic IOCTL and
-; its query - are 44h's 0Ch and 10h, which PRN answers (INT21.INC
-; f44_prnioc, f44_qchar).  Bit 13, "output until busy", promises a
-; request a program sends the driver itself through the header, and
-; these headers' entries are a RETF: nothing reaches a driver there.
-; It was 8000h until 2026-12-09.  CLOCK$, COM1-4 and LPT1-3 have no
-; headers of their own here (dev_tab); a critical error on LPTn or COMn
-; shows a copy of PRN's or AUX's with the port's name (CRITERR.INC).
+; PRN IS A0C0h, AS 6.22's IS.  Bits 6 and 7 - the generic IOCTL and its
+; query - are 44h's 0Ch and 10h, which PRN answers (INT21.INC
+; f44_prnioc, f44_qchar).  Bit 13, "output until busy", tells a program
+; that sends requests to the driver itself that PRN takes a write of
+; many bytes and may take only some; nothing here calls through these
+; headers (their entries are a RETF), and 4400h, the chain and a
+; critical error's header show the word 6.22 shows.  It was 8000h until
+; 2026-12-09 and 80C0h until 2026-12-21 (AFTER-REVIEW item 49 D1; RMDOS
+; has said A0C0h since item 36, RMINFO.INC rsi_devtab).  CLOCK$, COM1-4
+; and LPT1-3 have no headers of their own in the chain here (dev_tab); a
+; critical error on LPTn, COMn or CLOCK$ shows a copy of PRN's or AUX's
+; with the port's name, or CLOCK$'s own (CRITERR.INC).
 DEV_ATTR_NUL    EQU     8004h           ; character, and the bit bucket
 DEV_ATTR_CON    EQU     8013h           ; character, INT 29h, stdout, stdin
 DEV_ATTR_AUX    EQU     8000h           ; character, and nothing special
-DEV_ATTR_PRN    EQU     80C0h           ; character, generic IOCTL, query
+DEV_ATTR_PRN    EQU     0A0C0h          ; character, output until busy,
+                                        ; generic IOCTL, query
+DEV_ATTR_CLOCK  EQU     8008h           ; character, and the clock
 DEV_ATTR_CHAR   EQU     8000h           ; the bit that says which kind
 DEV_ATTR_IOCTL  EQU     4000h           ; takes IOCTL read and write (02h-05h)
 DEV_ATTR_OCRM   EQU     0800h           ; wants to hear about opens and closes
@@ -5415,6 +5422,11 @@ SFTF_NETWR      EQU     0800h                   ; a net file written since its
                                                 ; SFTF_DIRTY on a net file:
                                                 ; written since the open or
                                                 ; the last 68h (4400h's 40h)
+SFTF_DEVEOF     EQU     1000h                   ; a device 5701h dated, and no
+                                                ; write to it since: 4400h's
+                                                ; 40h is clear, as MS-DOS
+                                                ; clears it (f44_devword).
+                                                ; Reads go on as before
 SFTF_NET        EQU     0040h                   ; a file on a network drive: its
                                                 ; bytes are on an SMB server, read
                                                 ; and written through the NDTF_REDIR
@@ -5538,6 +5550,11 @@ DEV_EMM         EQU     5                       ; EMMXXXX0, and only when there
                                                 ; behaves.  See ems_devname.
                                                 ; 4402h function 1 is answered
                                                 ; for WIN.COM: f44_emmrd
+DEV_CLOCK       EQU     6                       ; CLOCK$: six bytes, the days
+                                                ; since 1980 and the time, read
+                                                ; and set as 2Ah-2Dh read and
+                                                ; set them (INT21.INC clk_rec,
+                                                ; clk_put)
 DEV_UNIT        EQU     256                     ; multiply the unit by this
 DEV_KIND        EQU     0FFh                    ; and mask by this to undo it
 

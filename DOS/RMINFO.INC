@@ -219,21 +219,38 @@ rsi_devtab:
                                         ; (440Ch, 4410h: RMIOCTL.INC): 6.22's
                                         ; PRN header, which its 4400h shows
                                         ; (A0C0h, measured: LDR18.TXT 13,
-                                        ; SFT36.TXT T2).  80C0h, the kernel's
-                                        ; DEV_ATTR_PRN, until 2026-12-21
+                                        ; SFT36.TXT T2).  The kernel's
+                                        ; DEV_ATTR_PRN says the same since
+                                        ; 2026-12-21 (AFTER-REVIEW item 49
+                                        ; D1); it said 80C0h before
 
 ;=====================================================================
 ; 2Ah - the date -> CX = year, DH = month, DL = day, AL = weekday
 ; 2Ch - the time -> CH:CL = hours:minutes, DH:DL = seconds:hundredths
 ;
-; Both out of the CMOS through the BIOS, because there is no clock
-; driver here and inventing one would mean keeping a tick count that
-; nothing increments.  2Bh and 2Dh below write the same chip.
+; Both out of the CMOS through the BIOS (rd_date, rd_time), because
+; the chip is the only clock here: a clock driver of this DOS's own
+; would mean keeping a tick count that nothing increments.  2Bh and 2Dh
+; below write the same chip, and so does CLOCK$, whose reads and writes
+; (RMDEV3.INC, since 2026-12-21) go through rd_clkrec and rd_clkput.
 ;=====================================================================
 fn2A:
+        call    rd_date                 ; CX DH DL
+        mov     [bp+F_CX],cx
+        mov     [bp+F_DX],dx
+        mov     al,2                    ; 1980-01-01 was a Tuesday
+        jc      f2A_al
+        call    rd_weekday              ; CX year, DH month, DL day -> AL
+f2A_al:
+        jmp     i21_okal
+
+;--- rd_date - the date out of the chip: CX = year, DH = month, DL =
+;--- day, binary.  CF and 1980-01-01 when the BIOS has no clock.  AX and
+;--- BX are lost.  2Ah's, rd_stamp's, and CLOCK$'s (rd_clkrec).
+rd_date:
         mov     ah,04h
         int     1Ah                     ; CH=century CL=year DH=month DL=day
-        jc      f2A_none
+        jc      rda_none
         mov     al,ch
         call    bcd2bin
         mov     bl,al
@@ -250,25 +267,21 @@ fn2A:
         ; was "WinExec never returns" in the enhanced-mode sweep.  The
         ; kernel's own 2Ah never had this; this file's did.
         imul    ax,ax,100               ; no DX
-        movzx   bx,bh
-        add     ax,bx
-        mov     [bp+F_CX],ax
+        movzx   cx,bh
+        add     cx,ax                   ; CX = year
         mov     al,dh
         call    bcd2bin
-        mov     byte ptr [bp+F_DX+1],al
         mov     dh,al                   ; DH = month, binary
         mov     al,dl
         call    bcd2bin
-        mov     byte ptr [bp+F_DX],al
         mov     dl,al                   ; DL = day, binary
-        mov     cx,[bp+F_CX]
-        call    rd_weekday              ; CX year, DH month, DL day -> AL
-        jmp     i21_okal
-f2A_none:
-        mov     word ptr [bp+F_CX],1980
-        mov     word ptr [bp+F_DX],0101h
-        mov     byte ptr [bp+F_AX],2
-        jmp     i21_ok
+        clc
+        ret
+rda_none:
+        mov     cx,1980
+        mov     dx,0101h
+        stc
+        ret
 
 ;--- rd_weekday - CX = year, DH = month (1-12), DL = day -> AL = the day
 ;--- of the week, 0 Sunday, as 2Ah answers it.  Sakamoto's method: the
@@ -319,24 +332,36 @@ rwd_tab     db  0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4
 rd_mlen     db  31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
 
 fn2C:
+        call    rd_time
+        mov     [bp+F_CX],cx
+        mov     [bp+F_DX],dx
+        jmp     i21_ok
+
+;--- rd_time - the time out of the chip: CH = hour, CL = minute, DH =
+;--- second, binary, and DL = 0 hundredths, which the chip does not
+;--- keep; CF and all four 0 when the BIOS has no clock.  AX is lost.
+;--- 2Ch's, rd_stamp's, and CLOCK$'s (rd_clkrec).
+rd_time:
         mov     ah,02h
         int     1Ah                     ; CH=hours CL=minutes DH=seconds
-        jc      f2C_none
+        jc      rti_none
         mov     al,ch
         call    bcd2bin
-        mov     byte ptr [bp+F_CX+1],al
+        mov     ch,al
         mov     al,cl
         call    bcd2bin
-        mov     byte ptr [bp+F_CX],al
+        mov     cl,al
         mov     al,dh
         call    bcd2bin
-        mov     byte ptr [bp+F_DX+1],al
-        mov     byte ptr [bp+F_DX],0
-        jmp     i21_ok
-f2C_none:
-        mov     word ptr [bp+F_CX],0
-        mov     word ptr [bp+F_DX],0
-        jmp     i21_ok
+        mov     dh,al
+        mov     dl,0
+        clc
+        ret
+rti_none:
+        xor     cx,cx
+        xor     dx,dx
+        stc
+        ret
 
 ;--- rd_hund - EAX = the time of day in hundredths of a second, as
 ;--- MS-DOS's clock gives it: the BIOS's tick count, a tick 108000/19663
@@ -401,83 +426,21 @@ f5a_pack:
 ;--- before it is written, and a date is written twice (INT21.INC, fn2B
 ;--- and rtc_fresh, say why: QEMU's chip).
 fn2B:
-        mov     ax,[bp+F_CX]
-        sub     ax,1980
-        cmp     ax,2099-1980
-        ja      f2T_bad
-        mov     ax,[bp+F_DX]
-        dec     ah                      ; month 1-12
-        cmp     ah,12-1
-        ja      f2T_bad
-        movzx   bx,ah
-        mov     ah,[rd_mlen + bx]       ; AH = the month's days
-        cmp     bl,1
-        jne     f2B_len
-        test    byte ptr [bp+F_CX],3
-        jnz     f2B_len
-        inc     ah                      ; February 29
-f2B_len:
-        dec     al                      ; day 1 to AH
-        cmp     al,ah
-        jae     f2T_bad
-        mov     ax,[bp+F_CX]
-        mov     bl,100
-        div     bl                      ; AL = century, AH = year in it
-        mov     bl,ah
-        call    bin2bcd
-        mov     ch,al
-        mov     al,bl
-        call    bin2bcd
-        mov     cl,al
-        mov     al,byte ptr [bp+F_DX+1]
-        call    bin2bcd
-        mov     dh,al
-        mov     al,byte ptr [bp+F_DX]
-        call    bin2bcd
-        mov     dl,al
-        mov     ah,05h                  ; CH century CL year DH month DL day
-        jmp     short f2T_set
-fn2D:
-        mov     al,byte ptr [bp+F_CX+1]
-        cmp     al,23
-        ja      f2T_bad
-        call    bin2bcd
-        mov     ch,al
-        mov     al,byte ptr [bp+F_CX]
-        cmp     al,59
-        ja      f2T_bad
-        call    bin2bcd
-        mov     cl,al
-        mov     al,byte ptr [bp+F_DX+1]
-        cmp     al,59
-        ja      f2T_bad
-        call    bin2bcd
-        mov     dh,al
-        xor     dl,dl                   ; no daylight saving
-        mov     ah,03h                  ; CH hour CL minute DH second
-f2T_set:
-        or      byte ptr [h_flags],RMHF_CLKSET  ; for the kernel's tick count
-        push    ax                              ; (PARK.INC, VTIMER.INC)
-        mov     ah,02h                  ; the chip read first
-        call    f2T_int
-        pop     ax
-        call    f2T_int
-        cmp     ah,05h
-        jne     f2T_out
-        call    f2T_int                 ; a date twice
-f2T_out:
+        mov     cx,[bp+F_CX]
+        mov     dx,[bp+F_DX]
+        call    rd_setdate
+f2T_said:
+        jc      f2T_bad
         jmp     i21_ok0
-f2T_int:                                ; INT 1Ah, AX CX DX kept
-        push    ax
-        push    cx
-        push    dx
-        int     1Ah
-        pop     dx
-        pop     cx
-        pop     ax
-        ret
 f2T_bad:
         jmp     i21_okff
+fn2D:
+        mov     cx,[bp+F_CX]
+        mov     dx,[bp+F_DX]
+        call    rd_settime
+        jmp     short f2T_said
+        ; (rd_setdate, rd_settime and the rest of the clock's setting
+        ; are behind the stack slots, for the room: RMDEV3.INC)
 
 ;--- bin2bcd - AL (0-99) -> AL in BCD.  AH is destroyed.
 bin2bcd:

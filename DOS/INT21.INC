@@ -2720,45 +2720,52 @@ sv_r3:
 ; all gets 0, as everything did before.
 ;=====================================================================
 fn2A:
-        mov     ah,04h                  ; RTC read date, BCD answers
-        call    rtc_call
-        jc      f2A_dflt
-
-        movzx   eax,byte ptr ds:[RMR_ECX+1]     ; century
-        call    bcd2bin
-        imul    eax,100
-        push    eax
-        movzx   eax,byte ptr ds:[RMR_ECX]       ; year in century
-        call    bcd2bin
-        pop     ecx
-        add     ecx,eax
+        call    clk_date                ; CF: no answer, and 1980-01-01
         mov     [ebp+F_ECX],cx
-
-        movzx   eax,byte ptr ds:[RMR_EDX+1]     ; month
-        call    bcd2bin
-        mov     [ebp+F_EDX+1],al
-        movzx   eax,byte ptr ds:[RMR_EDX]       ; day
-        call    bcd2bin
-        mov     [ebp+F_EDX],al
-
-        mov     cx,[ebp+F_ECX]
-        mov     dx,[ebp+F_EDX]
+        mov     [ebp+F_EDX],dx
+        mov     bl,2                    ; 1980-01-01 was a Tuesday
+        jc      f2A_wday
         call    date_days               ; EAX = days since 1980-01-01
-        mov     dl,0
+        mov     bl,0
         jc      f2A_wday                ; not a date
-        add     eax,2                   ; 1980-01-01 was a Tuesday
+        add     eax,2
         xor     edx,edx
         mov     ecx,7
         div     ecx                     ; DL = the weekday
+        mov     bl,dl
 f2A_wday:
-        mov     [ebp+F_EAX],dl
+        mov     [ebp+F_EAX],bl
         jmp     i21_ok
-f2A_dflt:
-        mov     word ptr [ebp+F_ECX],1980
-        mov     byte ptr [ebp+F_EDX+1],1
-        mov     byte ptr [ebp+F_EDX],1
-        mov     byte ptr [ebp+F_EAX],2
-        jmp     i21_ok
+
+;---------------------------------------------------------------------
+; clk_date - the date the chip holds -> CX = year, DH = month, DL =
+;            day, CF clear; CF set and 1980-01-01 when the BIOS has no
+;            answer.  2Ah's, and CLOCK$'s (clk_rec).  EAX is lost; EBX,
+;            ESI and EDI are kept.
+;---------------------------------------------------------------------
+clk_date:
+        mov     ah,04h                  ; RTC read date, BCD answers
+        call    rtc_call
+        jc      cdt_dflt
+        movzx   eax,byte ptr ds:[RMR_ECX+1]     ; century
+        call    bcd2bin
+        imul    ecx,eax,100
+        movzx   eax,byte ptr ds:[RMR_ECX]       ; year in century
+        call    bcd2bin
+        add     ecx,eax                         ; ECX = the year
+        movzx   eax,byte ptr ds:[RMR_EDX+1]     ; month
+        call    bcd2bin
+        mov     dh,al
+        movzx   eax,byte ptr ds:[RMR_EDX]       ; day
+        call    bcd2bin
+        mov     dl,al
+        clc
+        ret
+cdt_dflt:
+        mov     cx,1980
+        mov     dx,0101h
+        stc
+        ret
 
 ;=====================================================================
 ; 2Ch - get time -> CH = hour, CL = min, DH = sec, DL = hundredths
@@ -2802,20 +2809,32 @@ CLKS_CHIP       EQU     1               ; counting on from its answer
 CLKS_BARE       EQU     2               ; it had none: the ticks alone
 
 fn2C:
+        call    clk_time
+        mov     [ebp+F_ECX],cx
+        mov     [ebp+F_EDX],dx
+        jmp     i21_ok
+
+;---------------------------------------------------------------------
+; clk_time - the time of day 2Ch answers -> CH = hour, CL = minute,
+;            DH = second, DL = hundredths.  2Ch's, and CLOCK$'s
+;            (clk_rec).  EAX and EBX are lost; ESI and EDI are kept.
+;---------------------------------------------------------------------
+clk_time:
         call    clk_now                 ; EAX = hundredths since midnight
         xor     edx,edx
         mov     ecx,100
         div     ecx
-        mov     [ebp+F_EDX],dl          ; hundredths
+        mov     ebx,edx                 ; BL = the hundredths
         xor     edx,edx
         mov     ecx,60
         div     ecx
-        mov     [ebp+F_EDX+1],dl        ; second
+        mov     bh,dl                   ; BH = the second
         xor     edx,edx
-        div     ecx
-        mov     [ebp+F_ECX],dl          ; minute
-        mov     [ebp+F_ECX+1],al        ; hour
-        jmp     i21_ok
+        div     ecx                     ; EAX = the hour, EDX = the minute
+        mov     ch,al
+        mov     cl,dl
+        mov     dx,bx
+        ret
 
 ;---------------------------------------------------------------------
 ; clk_now - EAX = hundredths of a second since midnight.
@@ -2997,16 +3016,35 @@ clk_hunds   dd  0                       ; the hundredths the count started at
 ; first (rtc_fresh).
 ;=====================================================================
 fn2B:
-        movzx   eax,word ptr [ebp+F_ECX]
-        cmp     eax,2099
-        ja      f2B_bad
-        mov     cx,ax
+        mov     cx,[ebp+F_ECX]
         mov     dx,[ebp+F_EDX]
+        call    clk_setdate             ; CF: not a date 2Bh takes
+f2B_said:                               ; (2Dh's too)
+        mov     al,0
+        jnc     f2B_al
+        mov     al,0FFh
+f2B_al:
+        mov     [ebp+F_EAX],al
+        jmp     i21_ok
+
+;---------------------------------------------------------------------
+; clk_setdate - CX = year, DH = month, DL = day: the chip given that
+;               date, and 40:6C the time of day 2Ch has (clk_setbios).
+;               CF set, and nothing written, if it is not a date 2Bh
+;               takes: 1980-2099, a day the month has.  2Bh's, and
+;               CLOCK$'s (clk_put).  All registers kept.
+;---------------------------------------------------------------------
+clk_setdate:
+        pushad
+        movzx   eax,cx
+        cmp     eax,2099
+        ja      csd_bad
         call    date_days               ; 1980 on, a day of the month
-        jc      f2B_bad
+        jc      csd_bad
+        mov     esi,edx                 ; ESI = the month and the day
 
         ; RMFRAME: INT 1Ah/05h, CH=century CL=year DH=month DL=day, BCD
-        movzx   eax,word ptr [ebp+F_ECX]
+        movzx   eax,cx
         mov     ecx,100
         xor     edx,edx
         div     ecx                     ; EAX=century, EDX=year-in-century
@@ -3015,10 +3053,11 @@ fn2B:
         mov     eax,edx
         call    bin2bcd
         mov     bl,al                   ; year BCD
-        movzx   eax,byte ptr [ebp+F_EDX+1]
+        mov     edx,esi
+        movzx   eax,dh
         call    bin2bcd
         mov     ch,al                   ; month BCD
-        movzx   eax,byte ptr [ebp+F_EDX]
+        movzx   eax,dl
         call    bin2bcd
         mov     cl,al                   ; day BCD
 
@@ -3029,11 +3068,13 @@ fn2B:
         call    rtc_put
         call    clk_now                 ; and the time of day, as 2Ch has it,
         call    clk_setbios             ; written to 40:6C with the date
-        mov     byte ptr [ebp+F_EAX],0
-        jmp     i21_ok
-f2B_bad:
-        mov     byte ptr [ebp+F_EAX],0FFh
-        jmp     i21_ok
+        popad
+        clc
+        ret
+csd_bad:
+        popad
+        stc
+        ret
 
 ;=====================================================================
 ; 2Dh - set time.  CH = hour, CL = minute, DH = second, DL = hundredths.
@@ -3053,23 +3094,35 @@ f2B_bad:
 ; and two seconds on).  The chip is read first (rtc_fresh).
 ;=====================================================================
 fn2D:
-        mov     al,[ebp+F_ECX+1]
-        cmp     al,23
-        ja      f2D_bad
-        mov     al,[ebp+F_ECX]
-        cmp     al,59
-        ja      f2D_bad
-        mov     al,[ebp+F_EDX+1]
-        cmp     al,59
-        ja      f2D_bad
+        mov     cx,[ebp+F_ECX]
+        mov     dx,[ebp+F_EDX]
+        call    clk_settime             ; CF: not a time of day
+        jmp     f2B_said
 
-        movzx   eax,byte ptr [ebp+F_ECX+1]
+;---------------------------------------------------------------------
+; clk_settime - CH = hour, CL = minute, DH = second, DL = hundredths:
+;               the chip given that time, and 40:6C too.  CF set, and
+;               nothing written, if it is not a time of day.  2Dh's, and
+;               CLOCK$'s (clk_put).  All registers kept.
+;---------------------------------------------------------------------
+clk_settime:
+        pushad
+        cmp     ch,23
+        ja      cst_bad
+        cmp     cl,59
+        ja      cst_bad
+        cmp     dh,59
+        ja      cst_bad
+        mov     esi,ecx                 ; ESI = the hour and the minute
+        mov     edi,edx                 ; EDI = the second and the hundredths
+
+        movzx   eax,ch
         call    bin2bcd
         mov     bh,al                   ; hours BCD
-        movzx   eax,byte ptr [ebp+F_ECX]
+        movzx   eax,cl
         call    bin2bcd
         mov     bl,al                   ; minutes BCD
-        movzx   eax,byte ptr [ebp+F_EDX+1]
+        movzx   eax,dh
         call    bin2bcd
         mov     ch,al                   ; seconds BCD
         xor     cl,cl                   ; no DST
@@ -3081,25 +3134,29 @@ fn2D:
         ; AND THE BIOS'S COUNT, which is what a DOS program, INT 1Ah/00h
         ; and every driver's timeouts read: the time given, DL's
         ; hundredths with it (MS-DOS's 2Dh takes them too)
-        movzx   eax,byte ptr [ebp+F_ECX+1]      ; hours
+        mov     ecx,esi
+        mov     edx,edi
+        movzx   eax,ch                  ; hours
         imul    eax,eax,60
-        movzx   ecx,byte ptr [ebp+F_ECX]        ; minutes
-        add     eax,ecx
+        movzx   ebx,cl                  ; minutes
+        add     eax,ebx
         imul    eax,eax,60
-        movzx   ecx,byte ptr [ebp+F_EDX+1]      ; seconds
-        add     eax,ecx
+        movzx   ebx,dh                  ; seconds
+        add     eax,ebx
         imul    eax,eax,100
-        movzx   ecx,byte ptr [ebp+F_EDX]        ; hundredths
-        cmp     ecx,99
-        ja      f2D_nohund
-        add     eax,ecx
-f2D_nohund:
+        movzx   ebx,dl                  ; hundredths
+        cmp     ebx,99
+        ja      cst_nohund
+        add     eax,ebx
+cst_nohund:
         call    clk_setbios             ; and 2Ch starts from the chip again
-        mov     byte ptr [ebp+F_EAX],0
-        jmp     i21_ok
-f2D_bad:
-        mov     byte ptr [ebp+F_EAX],0FFh
-        jmp     i21_ok
+        popad
+        clc
+        ret
+cst_bad:
+        popad
+        stc
+        ret
 
 ;---------------------------------------------------------------------
 ; rtc_call - INT 1Ah function AH through the real-mode thunk.
@@ -3216,19 +3273,7 @@ date_days:
         cmp     ebx,12-1
         ja      dd_bad
 
-        mov     eax,ecx
-        xor     edx,edx
-        div     dword ptr [dd_hundred]  ; EAX = the century, EDX = the rest
-        xor     edi,edi                 ; EDI = 1 in a leap year
-        test    cl,3
-        jnz     dd_common               ; not a fourth year
-        or      edx,edx
-        jnz     dd_leap                 ; a fourth year, not a hundredth
-        test    al,3
-        jnz     dd_common               ; a hundredth, not a four-hundredth
-dd_leap:
-        inc     edi
-dd_common:
+        call    yr_leap                 ; EDI = 1 in a leap year
         movzx   eax,byte ptr [dd_mlen+ebx]
         cmp     ebx,1
         jne     dd_len
@@ -3272,6 +3317,133 @@ dd_out:
         pop     ecx
         pop     ebx
         ret
+
+;--- yr_leap - ECX = a year -> EDI = 1 if it is a leap year (every
+;--- fourth, but a hundredth only when it is a four-hundredth too), 0 if
+;--- not.  Every other register is kept.
+yr_leap:
+        push    eax
+        push    edx
+        xor     edi,edi
+        test    cl,3
+        jnz     yl_out                  ; not a fourth year
+        mov     eax,ecx
+        xor     edx,edx
+        div     dword ptr [dd_hundred]  ; EAX = the century, EDX = the rest
+        or      edx,edx
+        jnz     yl_leap                 ; a fourth year, not a hundredth
+        test    al,3
+        jnz     yl_out                  ; a hundredth, not a four-hundredth
+yl_leap:
+        inc     edi
+yl_out:
+        pop     edx
+        pop     eax
+        ret
+
+;--- days_date - EAX = days from 1980-01-01 -> CX = year, DH = month,
+;--- DL = day: date_days the other way, for CLOCK$ (clk_put).  Every
+;--- other register is kept.
+days_date:
+        push    eax
+        push    ebx
+        push    esi
+        push    edi
+        mov     ecx,1980
+ddt_year:
+        call    yr_leap                 ; EDI = 1 in a leap year
+        lea     esi,[edi+365]           ; ESI = the year's days
+        cmp     eax,esi
+        jb      ddt_inyear
+        sub     eax,esi
+        inc     ecx
+        jmp     short ddt_year
+ddt_inyear:
+        xor     ebx,ebx                 ; EBX = the month, 0-11
+ddt_month:
+        movzx   esi,byte ptr [dd_mlen+ebx]
+        cmp     ebx,1
+        jne     ddt_mlen
+        add     esi,edi                 ; February
+ddt_mlen:
+        cmp     eax,esi
+        jb      ddt_inmonth             ; (a year's days end in December)
+        sub     eax,esi
+        inc     ebx
+        jmp     short ddt_month
+ddt_inmonth:
+        mov     dh,bl
+        inc     dh                      ; the month, 1-12
+        mov     dl,al
+        inc     dl                      ; the day, 1-31
+        pop     edi
+        pop     esi
+        pop     ebx
+        pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; clk_rec - what a read of CLOCK$ gives, at clk_buf: the days since
+;           1980-01-01 (a word), the minute, the hour, the hundredths
+;           and the second, a byte each - MS-DOS's CLOCK$ record
+;           (measured on 6.22: DEV47.TXT 2.4) - out of the date and the
+;           time 2Ah and 2Ch answer.  A date the chip holds that is no
+;           date is day 0.  All registers kept.
+;
+; clk_put - ESI -> six bytes in that form: the clock set to them, the
+;           date as 2Bh sets it and then the time as 2Dh does.  CF set,
+;           and nothing set, if they are not a date 2Bh takes (to
+;           2099-12-31) and a time of day 2Dh takes.  All registers
+;           kept.
+;
+; CLOCK$ WAS NOT HERE UNTIL 2026-12-21 (AFTER-REVIEW item 49 D4): its
+; name was a file's, 3Dh said 2, and a program that reads or sets the
+; clock through it could not.  MS-DOS 6.22 opens it, and its 4400h says
+; 80C8h.  Read and set through the same chip and the same tick count as
+; 2Ah-2Dh, the two ways agree.
+;---------------------------------------------------------------------
+clk_rec:
+        pushad
+        call    clk_date                ; CX, DH, DL; 1980-01-01 if none
+        call    date_days               ; -> EAX
+        jnc     crc_day
+        xor     eax,eax                 ; not a date: day 0
+crc_day:
+        mov     word ptr [clk_buf],ax
+        call    clk_time                ; CH, CL, DH, DL
+        mov     byte ptr [clk_buf+2],cl         ; the minute
+        mov     byte ptr [clk_buf+3],ch         ; the hour
+        mov     byte ptr [clk_buf+4],dl         ; the hundredths
+        mov     byte ptr [clk_buf+5],dh         ; the second
+        popad
+        ret
+
+clk_put:
+        pushad
+        cmp     byte ptr [esi+3],23     ; the time is looked at before the
+        ja      cpt_bad                 ; date is set: all of it or none
+        cmp     byte ptr [esi+2],59
+        ja      cpt_bad
+        cmp     byte ptr [esi+5],59
+        ja      cpt_bad
+        movzx   eax,word ptr [esi]
+        call    days_date               ; -> CX, DH, DL
+        call    clk_setdate             ; CF: past 2099
+        jc      cpt_bad
+        mov     ch,[esi+3]              ; the hour
+        mov     cl,[esi+2]              ; the minute
+        mov     dh,[esi+5]              ; the second
+        mov     dl,[esi+4]              ; the hundredths (past 99: 0, as 2Dh)
+        call    clk_settime
+        popad
+        clc
+        ret
+cpt_bad:
+        popad
+        stc
+        ret
+
+clk_buf     db  6 dup (0)               ; clk_rec's record
 
 dd_hundred  dd  100
 dd_mlen     db  31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
@@ -3601,9 +3773,8 @@ create_core:
         mov     edx,eax
         call    sft_new
         jc      f3C_full
-        mov     dword ptr [esi+SFT_FLAGS],SFTF_INUSE OR SFTF_DEVICE
-        mov     dword ptr [esi+SFT_MODE],2      ; reading and writing, as
-        mov     [esi+SFT_DEVID],edx             ; the file's below
+        mov     ecx,2                   ; reading and writing, as the
+        call    sft_devopen             ; file's below
         clc
         ret
 
@@ -4939,12 +5110,10 @@ open_core:
         mov     edx,eax
         call    sft_new
         jc      f3D_full
-        mov     dword ptr [esi+SFT_FLAGS],SFTF_INUSE OR SFTF_DEVICE
         mov     ecx,[open_mode]
-        mov     [esi+SFT_MODE],ecx
+        call    sft_devopen
         mov     ecx,[open_share]
         mov     [esi+SFT_SHARE],ecx
-        mov     [esi+SFT_DEVID],edx
         call    dl_devopen              ; a loaded driver may want to know,
         jc      oc_devno                ; and may say no
         clc
@@ -5751,11 +5920,18 @@ dev_in:
         je      di_aux
         cmp     dl,DEV_LOADED
         je      di_loaded
+        cmp     dl,DEV_CLOCK
+        je      di_clock
 di_eof:
         stc                             ; DEV_NUL, DEV_PRN, anything unknown
         ret
 di_loaded:
         jmp     dl_in                   ; DH is its row; its RET is ours
+di_clock:                               ; CLOCK$ a byte at a time: its
+        call    clk_rec                 ; record's first, as MS-DOS 6.22's
+        movzx   eax,byte ptr [clk_buf]  ; gives a cooked read (f3F_dev)
+        clc
+        ret
 di_con:
         call    dos_conin
         clc
@@ -5941,6 +6117,38 @@ sft_dev:
         mov     edx,[esi+SFT_DEVID]
         ret
 
+;---------------------------------------------------------------------
+; sft_devopen - ESI -> a free entry, EDX = a device id, ECX = the access
+;               (0 read, 1 write, 2 both): the entry is that device's,
+;               open, and stamped with the time and date of the open
+;               (sft_devstamp).  open_core's and create_core's, and
+;               sft_init's and 4Ch's for the standard handles.  All
+;               registers kept.
+;
+; sft_devstamp - ESI -> a device's entry: the time and date now in it.
+;               All registers kept.
+;
+; A DEVICE'S ENTRY HAS THE TIME AND DATE OF ITS OPEN, as MS-DOS gives it:
+; DEVNAME puts DATE16's in the directory entry it makes up for the device
+; and DOOPEN copies them into the SFT (DOS4SRC dos\dir2.asm,
+; dos\mknode.asm).  5700h answers them, and the standard handles have the
+; boot's (measured, MS-DOS 6.22: DEV47.TXT 2.3).  Until 2026-12-21 the
+; entry had none and 57h called a device a bad handle (AFTER-REVIEW item
+; 49 D3).
+;---------------------------------------------------------------------
+sft_devopen:
+        mov     dword ptr [esi+SFT_FLAGS],SFTF_INUSE OR SFTF_DEVICE
+        mov     [esi+SFT_MODE],ecx
+        mov     [esi+SFT_DEVID],edx
+sft_devstamp:
+        push    eax
+        call    get_dostime
+        mov     [esi+SFT_TIME],ax
+        call    get_dosdate
+        mov     [esi+SFT_DATE],ax
+        pop     eax
+        ret
+
 ;--- the table.  Eight blank-padded characters, then the id ----------
 DEVT_LEN        EQU     12
 dev_tab:
@@ -5966,6 +6174,8 @@ dev_tab:
         dd  DEV_AUX + 2 * DEV_UNIT
         db  'COM4    '
         dd  DEV_AUX + 3 * DEV_UNIT
+        db  'CLOCK$  '                  ; the clock, as 2Ah-2Dh have it
+        dd  DEV_CLOCK                   ; (clk_rec, clk_put)
 
         ; EMMXXXX0, and ONLY WHEN THERE IS EXPANDED MEMORY.  The name
         ; is written here by ems_hdr and is eight FFh bytes until then
@@ -5984,9 +6194,14 @@ ems_devname:
         db  0FFh,0FFh,0FFh,0FFh,0FFh,0FFh,0FFh,0FFh
         dd  DEV_EMM
 
-        db  0,0,0,0,0,0,0,0             ; CLOCK$ is deliberately absent:
-        dd  0                           ; half of it would be a lie, and
-                                        ; 2Ah-2Dh are the whole of the truth
+        ; THE END OF THE TABLE.  CLOCK$ was left out of it until
+        ; 2026-12-21, on the grounds that a clock device beside 2Ah-2Dh
+        ; would be half a clock; MS-DOS 6.22 opens CLOCK$, reads and sets
+        ; the date and time through it, and calls the name a device in
+        ; every directory, and so does this now (AFTER-REVIEW item 49 D4)
+        ; - through the same clock as 2Ah-2Dh, so the two agree.
+        db  0,0,0,0,0,0,0,0
+        dd  0
 dev_name    db  '        '
 
 ;=====================================================================
@@ -6305,7 +6520,11 @@ f3F_dev:
         cmp     dl,DEV_CON
         je      f3F_con
         test    dword ptr [esi+SFT_FLAGS],SFTF_RAW
-        jnz     f3F_other
+        jz      f3F_cooked
+        cmp     dl,DEV_CLOCK
+        je      f3F_clock
+        jmp     short f3F_other
+f3F_cooked:
         test    dword ptr [esi+SFT_FLAGS],SFTF_CONIN
         jnz     f3F_ccon                ; CTTY's terminal: a line, typed
 f3F_other:
@@ -6329,7 +6548,14 @@ f3Fo_lp:
         ; it a program reading a line from a CTTY terminal - through C's
         ; stdin, which asks for a whole buffer - would wait for the
         ; buffer to fill rather than for the Enter key.
+        ;
+        ; AND CLOCK$, whose bytes in a cooked read are its record's first
+        ; again and again (di_clock): MS-DOS 6.22's stops after one when
+        ; that is a CR or a ^Z, as every cooked device's read stops
+        ; (measured, DEV47.TXT 2.4).
         cmp     dl,DEV_LOADED
+        je      f3Fo_cooked
+        cmp     dl,DEV_CLOCK
         je      f3Fo_cooked
         cmp     dl,DEV_AUX
         jne     f3Fo_lp
@@ -6342,6 +6568,29 @@ f3Fo_cooked:
         jne     f3Fo_lp
 f3Fo_done:
         mov     [ebp+F_EAX],ebx
+        jmp     i21_ok
+
+;--- CLOCK$ in raw mode: its record (clk_rec), as much of it as was
+;--- asked for, and AX = what was asked, as MS-DOS 6.22's answers -
+;--- which writes all six bytes for a count of one to five (measured,
+;--- DEV47.TXT 2.4); this writes no byte past the count.  A count of 0
+;--- reads nothing.
+f3F_clock:
+        mov     ecx,[ebp+F_ECX]
+        jecxz   f3Fk_done
+        call    clk_rec
+        push    ecx
+        cmp     ecx,6
+        jbe     f3Fk_part
+        mov     ecx,6                   ; the record, and the rest left
+f3Fk_part:
+        mov     esi,OFFSET clk_buf
+        mov     edi,[ebp+F_EDX]         ; checked by cbuf_dx above
+        cld
+        rep     movsb
+        pop     ecx
+f3Fk_done:
+        mov     [ebp+F_EAX],ecx
         jmp     i21_ok
 
 ;--- the console: one line, CR turned into CR/LF ----------------------
@@ -6678,7 +6927,13 @@ fn40:
 ; MS-DOS's WRITECON sends a write to CON through the same OUTT - and in
 ; raw mode it does neither, which is what raw mode is for.
         mov     byte ptr [call_loc],4   ; WRTDEV's (err_classify)
+        ; A WRITE SETS 40h AGAIN, "not at the end of input", whatever its
+        ; length - WRTDEV's first act (DOS4SRC dos\disk.asm) - after a
+        ; 5701h cleared it (fn57; measured, DEV47.TXT 2.3).
+        and     dword ptr [esi+SFT_FLAGS],NOT SFTF_DEVEOF
         call    sft_dev
+        cmp     dl,DEV_CLOCK
+        je      f40_clock
         xor     ebx,ebx                 ; EBX = 1: stop at a ^Z
         xor     edi,edi                 ; EDI = 1: the screen, cooked
         test    dword ptr [esi+SFT_FLAGS],SFTF_RAW
@@ -6768,6 +7023,23 @@ f40_devdone:
 f40_fail24:
         mov     ax,ERR_ACCESS
         jmp     i21_fail
+
+;--- CLOCK$: the date and the time set from the first six bytes, in
+;--- clk_rec's form (clk_put), and AX = the count, as MS-DOS 6.22's
+;--- raw write sets them (measured, DEV47.TXT 2.4).  Its write of one to
+;--- five bytes reads six all the same, and its cooked write sets the
+;--- clock again from each byte on; here a write of less than six sets
+;--- nothing, and a cooked one is the raw one.  Six that are not a date
+;--- and a time set nothing either.  A count of 0 sets nothing.
+f40_clock:
+        mov     ecx,[ebp+F_ECX]
+        cmp     ecx,6
+        jb      f40_clkcnt
+        mov     esi,[ebp+F_EDX]         ; checked by cbuf_dx above
+        call    clk_put                 ; (CF: not a date and a time)
+f40_clkcnt:
+        xor     ecx,ecx                 ; all of it taken
+        jmp     f40_devdone
 
 ;--- f40_zlen - ESI, ECX = a write: ECX cut to the bytes before its first
 ;--- ^Z when EBX says a ^Z ends it (the cooked console's run, above).
@@ -7322,10 +7594,10 @@ f42_bad:
 ; 0Fh, 10h, 11h AND PRN'S 0Ch CAME WITH THE ATTRIBUTE WORDS (2026-12-09):
 ; 4409h now answers a drive's as MS-DOS 6.22 does (08C2h for a disk of
 ; the kernel's own), and PRN's header says it takes the generic IOCTL
-; and its query (80C0h) - bits that promise exactly these calls, which
-; MS-DOS 6.22 answers (measured, KERN3\src\K3G.ASM).  A function the
-; device does not have is CF, AX = 5 and 59h 22 "bad command", a call of
-; the wrong category for it 1, as 6.22 answers.
+; and its query (A0C0h now, 6.22's word) - bits that promise exactly
+; these calls, which MS-DOS 6.22 answers (measured, KERN3\src\K3G.ASM).
+; A function the device does not have is CF, AX = 5 and 59h 22 "bad
+; command", a call of the wrong category for it 1, as 6.22 answers.
 ;
 ; Still refused: 04h, 05h and the rest of 0Dh, the block-device IOCTLs
 ; - a driver drive's requests would have to reach it through the unit
@@ -7385,13 +7657,25 @@ f44_get:
         ; while it is not written, as ioctl_read answers (sft_dosword).
         ; This said 0000h, drive A: and written, for every file until
         ; 2026-12-21 (LDR18.TXT 13, SFT36.TXT T5).
+        ;
+        ; AND AX = DX, as ioctl_read leaves it: it builds the word in AX,
+        ; copies it to DX, and SYS_RET_OK hands AX back as it is (DOS4SRC
+        ; dos\ioctl.asm, dos\ms_code.asm) - a file's and a device's;
+        ; MS-DOS 6.22 answers AX = DX (measured, DEV47.TXT 2.3).  A
+        ; share's file keeps AX = 4400h, as Windows for Workgroups'
+        ; redirector answers (DEV47.TXT 2.5).  AX stayed 4400h for all of
+        ; them until 2026-12-21 (AFTER-REVIEW item 49 D2).
         call    sft_dosword
         jc      f44_isdev
         movzx   edx,dl
-        jmp     short f44_have
+        test    dword ptr [esi+SFT_FLAGS],SFTF_NET
+        jnz     f44_have
+        jmp     short f44_axdx
 f44_isdev:
         mov     byte ptr [call_loc],4
         call    f44_devword
+f44_axdx:
+        mov     [ebp+F_EAX],dx
 f44_have:
         mov     [ebp+F_EDX],dx
         jmp     i21_ok
@@ -7402,6 +7686,9 @@ f44_have:
 ;--- 6.22: CON 00D3h, opened 3D80h 10D3h, a file opened 3D80h 1042h, a
 ;--- file 5701h dated 4002h; WfW's redirector's file 804Ah (measured,
 ;--- SFT36.TXT T5).  It was "invalid function" until 2026-12-21.
+;--- A device 5701h dated has 4000h too, as a file has, and its 40h is
+;--- clear (f44_devword): 6.22's CON says 4093h then (measured,
+;--- DEV47.TXT 2.3).
 f44_hremote:
         call    sft_getbx
         jc      f44_bad
@@ -7410,31 +7697,54 @@ f44_hremote:
         call    f44_devword
         movzx   edx,dl
         test    byte ptr [esi+SFT_SHARE],80h
-        jz      f44_have
+        jz      f44_hrinh
         or      dh,10h
+f44_hrinh:
+        test    dword ptr [esi+SFT_FLAGS],SFTF_SETDT
+        jz      f44_have
+        or      dh,40h
         jmp     short f44_have
 
 ;---------------------------------------------------------------------
 ; f44_devword - ESI -> a device's SFT entry -> DX = what 4400h answers
 ;               for it: the header's attribute word as DOS builds it,
 ;               with the handle's own bits.  EAX lost.
+;
+; AS IOCTL_READ BUILDS IT: the header's high byte, and the entry's low
+; byte - 80h a device, 40h not at the end of input, and the header's
+; low five bits (DOS4SRC dos\ioctl.asm; dos\dir2.asm DEVNAME and
+; dos\mknode.asm DOOPEN make the entry's).  Bit 1 is "this is the
+; console output", bit 2 NUL, bit 3 the clock; MORE-like filters read
+; bit 1 to decide whether they are talking to a screen.  So each of
+; this kernel's devices is its attribute word (PMDOS.INC, DEV_ATTR_*),
+; the one its chain header shows: CON 80D3h, NUL 80C4h, AUX 80C0h, PRN
+; A0C0h, CLOCK$ 80C8h, as MS-DOS 6.22 answers (measured, SFT36.TXT T2,
+; DEV47.TXT 2.3).  PRN said 80C0h until 2026-12-21 (AFTER-REVIEW item
+; 49 D1).
 ;---------------------------------------------------------------------
 f44_devword:
-        ; A character device, and WHICH one matters: bit 1 is "this is
-        ; the console output", bit 2 is NUL, bit 6 is "not at end of
-        ; file".  A program that pipes to NUL and asks about it is
-        ; entitled to be told, and MORE-like filters read bit 1 to
-        ; decide whether they are talking to a screen.
-        mov     dx,80C0h                ; character device, data available
         mov     eax,[esi+SFT_DEVID]
+        mov     dx,DEV_ATTR_AUX
+        cmp     al,DEV_AUX
+        je      f44_attr
+        mov     dx,DEV_ATTR_PRN
+        cmp     al,DEV_PRN
+        je      f44_attr
+        mov     dx,DEV_ATTR_NUL
+        cmp     al,DEV_NUL
+        je      f44_attr
+        mov     dx,DEV_ATTR_CLOCK
+        cmp     al,DEV_CLOCK
+        je      f44_attr
+        mov     dx,DEV_ATTR_CHAR OR DEV_ATTR_IOCTL      ; EMMXXXX0 takes IOCTL
+        cmp     al,DEV_EMM                              ; reads, as EMM386's
+        je      f44_attr                                ; does (f44_emmrd)
+        mov     dx,DEV_ATTR_CON
         cmp     al,DEV_CON
         je      f44_con
-        cmp     al,DEV_NUL
-        je      f44_nul
-        cmp     al,DEV_EMM
-        je      f44_emmget
+        mov     dx,80C0h                ; a character device, and no more
         cmp     al,DEV_LOADED
-        jne     f44_raw                 ; PRN and AUX carry neither bit
+        jne     f44_raw
         push    edx                     ; a loaded driver: what its header
         mov     edx,eax                 ; says, as DOS reports it
         call    dl_devinfo
@@ -7444,25 +7754,28 @@ f44_devword:
         mov     dx,ax
         jmp     short f44_raw
 f44_con:
-        mov     dx,80D3h                ; CON, in and out
         cmp     dword ptr [dl_conrow],-1
-        je      f44_raw
+        je      f44_attr                ; CON, in and out
         push    edx                     ; ...or as ANSI.SYS's header has it
         mov     edx,eax                 ; when that is the console
         call    con_devid
         call    dl_devinfo
         mov     eax,edx
-        pop     edx
-        jc      f44_raw
+        pop     edx                     ; (DX = DEV_ATTR_CON again)
+        jc      f44_attr
         mov     dx,ax
         jmp     short f44_raw
-f44_nul:
-        mov     dx,80C4h                ; the bit bucket
-        jmp     short f44_raw
-f44_emmget:
-        mov     dx,0C0C0h               ; EMMXXXX0 takes IOCTL reads, as
-                                        ; EMM386's does - see f44_emmrd
+f44_attr:
+        and     dl,1Fh                  ; the header's low five bits, a
+        or      dl,0C0h                 ; device, not at the end of input
 f44_raw:
+        ; ...WHICH 5701h CLEARS, as MS-DOS's $File_Times does for a device
+        ; as for a file, until the next write sets it again (SFTF_DEVEOF;
+        ; measured, DEV47.TXT 2.3: CON 8093h).
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVEOF
+        jz      f44_rawbit
+        and     dl,NOT 40h AND 0FFh
+f44_rawbit:
         ; Bit 5 is the one 01h can change, so it has to be REPORTED from
         ; the handle rather than from the device's fixed description -
         ; a program that sets raw mode and reads it back to check is
@@ -7581,12 +7894,17 @@ f44_instat:
         mov     ecx,DEVC_INSTAT         ; a loaded driver is asked, and
         jmp     short f44_drvstat       ; busy means nothing to read
 f44_inown:
+        cmp     dl,DEV_CLOCK
+        je      f44_clkin
         cmp     dl,DEV_CON
         jne     f44_ready               ; NUL is always ready to say "end",
                                         ; and a port is asked when read
         call    con_kst
         jz      f44_notready
         jmp     short f44_ready
+f44_clkin:                              ; CLOCK$: AX = 0000h, as MS-DOS 6.22
+        mov     word ptr [ebp+F_EAX],0  ; answers (DEV47.TXT 2.4)
+        jmp     i21_ok
 f44_infile:
         mov     eax,[esi+SFT_POS]
         cmp     eax,[esi+SFT_SIZE]
@@ -7609,6 +7927,8 @@ f44_outstat:
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
         jz      f44_ready
         call    sft_dev
+        cmp     dl,DEV_CLOCK
+        je      f44_clkout
         cmp     dl,DEV_LOADED
         jne     f44_ready
         mov     ecx,DEVC_OUTSTAT        ; ...and busy here means full
@@ -7618,6 +7938,21 @@ f44_drvstat:
         test    eax,DEVS_BUSY           ; is not busy for the asking
         jz      f44_ready
         jmp     f44_notready
+
+;--- 07h ON CLOCK$ IS A CRITICAL ERROR, as MS-DOS 6.22's clock driver
+;--- makes it: "unknown command" writing the device (AH = BFh, DI = 3),
+;--- and then AX = 01FFh for Ignore and FFFFh for Fail, with the carry
+;--- clear either way; Retry asks again (measured, DEV47.TXT 2.4).
+f44_clkout:
+        call    crit_clock              ; -> AL, the answer
+        cmp     al,CERR_RETRY
+        je      f44_clkout
+        mov     word ptr [ebp+F_EAX],01FFh      ; Ignore
+        cmp     al,CERR_FAIL
+        jne     f44_clkign
+        mov     word ptr [ebp+F_EAX],0FFFFh     ; Fail
+f44_clkign:
+        jmp     i21_ok
 
 ;--- 02h and 03h: IOCTL read and write.  DS:DX the buffer, CX the
 ;--- count, AX what moved.  See dl_ioctl for which drivers and why a
@@ -8579,6 +8914,15 @@ fn34:
 ; The stamp rides in the handle rather than being read back out of the
 ; directory on demand, because the directory entry does not yet hold
 ; what the program just set - the write-back happens at close.
+;
+; A DEVICE HAS ONE TOO: the time and date of its open (sft_devopen),
+; which 5701h sets as a file's.  And 5701h says so in DOS's flags word
+; as for a file - 4000h, and 40h, "not at the end of input", cleared
+; until the next write (f44_devword, f44_hremote) - as $File_Times does
+; whatever the handle is (DOS4SRC dos\handle.asm; measured, MS-DOS
+; 6.22, DEV47.TXT 2.3: CON 4093h, PRN 4080h, CLOCK$ 4088h).  Nothing is
+; written back for a device.  57h called a device a bad handle, 6,
+; until 2026-12-21 (AFTER-REVIEW item 49 D3).
 ;=====================================================================
 fn57:
         mov     al,[ebp+F_EAX]
@@ -8588,9 +8932,6 @@ fn57:
         call    sft_getbx
         pop     eax
         jc      f57_bad
-        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
-        jnz     f57_bad                 ; a device has no timestamp, and
-                                        ; DOS calls that a bad handle
         or      al,al
         jnz     f57_set
         movzx   eax,word ptr [esi+SFT_TIME]
@@ -8613,7 +8954,12 @@ f57_set:
         or      dword ptr [esi+SFT_FLAGS],SFTF_SETDT
         test    dword ptr [esi+SFT_FLAGS],SFTF_NET
         jnz     f57_ok
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
+        jnz     f57_dev
         or      dword ptr [esi+SFT_FLAGS],SFTF_DIRTY
+        jmp     short f57_ok
+f57_dev:
+        or      dword ptr [esi+SFT_FLAGS],SFTF_DEVEOF
 f57_ok:
         jmp     i21_ok
 f57_bad:
@@ -10758,6 +11104,7 @@ f4C_stdisdev:
         mov     dword ptr [esi+SFT_FLAGS],SFTF_INUSE OR SFTF_DEVICE
         mov     dword ptr [esi+SFT_DEVID],DEV_CON       ; and back on CON,
                                         ; not on whatever "EXIT > NUL" left
+        call    sft_devstamp            ; (opened again now)
         add     esi,SFT_LEN
         loop    f4C_std
         call    term_vectors            ; the kernel's own handlers back
@@ -12581,13 +12928,17 @@ sft_init:
         mov     ecx,(MAX_HANDLES * SFT_LEN) / 4
         rep     stosd
 
-        ; handles 0,1,2 = CON
-        mov     edi,OFFSET sft_tbl
+        ; handles 0,1,2 = CON, stamped with the boot's time and date
+        ; (sft_devstamp)
+        push    esi
+        mov     esi,OFFSET sft_tbl
         mov     ecx,3
 si_std:
-        mov     dword ptr [edi+SFT_FLAGS],SFTF_INUSE OR SFTF_DEVICE
-        add     edi,SFT_LEN
+        mov     dword ptr [esi+SFT_FLAGS],SFTF_INUSE OR SFTF_DEVICE
+        call    sft_devstamp
+        add     esi,SFT_LEN
         loop    si_std
+        pop     esi
         pop     edi
         pop     ecx
         pop     eax

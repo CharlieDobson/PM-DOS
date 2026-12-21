@@ -1641,11 +1641,14 @@ vdm_lolinit:
         mov     [edi+GLOL_SFT],eax
 
         ; CON points at the real CON header now.  CLOCK$ says FFFF:FFFF
-        ; with the rest of what is not here: PM-DOS deliberately has no
-        ; clock driver - see dev_tab - and pointing this at some other
-        ; device's header would be the exact half-truth that comment
-        ; refuses.  Nothing walks the chain from here anyway; walkers
-        ; start at NUL, which is what the +22h header is for.
+        ; with the rest of what is not here.  CLOCK$ is a device since
+        ; 2026-12-21 (dev_tab; AFTER-REVIEW item 49 D4) - opened, read
+        ; and written as MS-DOS 6.22's is - but the kernel serves it,
+        ; and it has no header in the chain for this to point at;
+        ; pointing it at some other device's would be a half-truth.  No
+        ; program measured reads this pointer.  Nothing walks the chain
+        ; from here anyway; walkers start at NUL, which is what the +22h
+        ; header is for.
         ;
         ; ...AND IT DOES NOW.  It said GLOL_CON, which is this field's
         ; own offset, so the console device was a far pointer to

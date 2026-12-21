@@ -868,6 +868,46 @@ cbi_hdr:
         pop     ebx
         ret
 
+;---------------------------------------------------------------------
+; crit_clock - the critical error 4407h on CLOCK$ is (INT21.INC,
+;              f44_clkout): "unknown command" writing the device, the
+;              answers crit_chrok offers, and CLOCK$'s own header shown -
+;              attribute 8008h, the name - built where crit_bios builds
+;              LPTn's, as MS-DOS 6.22's driver is shown ("Invalid device
+;              request writing device CLOCK$", measured, DEV47.TXT 2.4).
+;              With no room below 1MB, the block stand-in and a null
+;              BP:SI, as crit_guest says.  -> AL = the answer.  Every
+;              other register kept.
+;---------------------------------------------------------------------
+crit_clock:
+        push    ebx
+        push    edx
+        push    esi
+        push    edi
+        mov     esi,OFFSET crit_devhdr
+        mov     ebx,[crit_rmdef]
+        mov     edi,[crit_chrflat]
+        or      edi,edi
+        jz      ccl_ask
+        mov     dword ptr [edi+DEVH_NEXT],-1
+        mov     word ptr [edi+DEVH_ATTR],DEV_ATTR_CLOCK
+        mov     word ptr [edi+DEVH_STRAT],0     ; nothing calls through it
+        mov     word ptr [edi+DEVH_INTR],0
+        mov     dword ptr [edi+DEVH_NAME],'COLC'        ; "CLOCK$  " (stored
+        mov     dword ptr [edi+DEVH_NAME+4],'  $K'      ; reversed)
+        mov     esi,edi
+        mov     ebx,[crit_rmchr]
+ccl_ask:
+        mov     edi,CERR_CMD
+        mov     ah,CE_WRITE
+        call    crit_chrok              ; AH = the flags
+        call    crit_chr                ; -> AL
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ebx
+        ret
+
 ;=====================================================================
 ; crit_init - a copy of crit_devhdr somewhere a 16-bit program can
 ;             point at.  Once, at boot.

@@ -68,6 +68,10 @@ SFF_EOF         EQU 04h
 SFF_DATENOW     EQU 08h                 ; written since the open or 5701h:
                                         ; each commit and close dates the
                                         ; file by the clock (sft_touch)
+SFF_N2DATE      EQU 10h                 ; RMNET2's own files alone: 5701h
+                                        ; dated it, and nothing was written
+                                        ; since - the last close sends the
+                                        ; date (fn57, n2_close)
 
 ;--- A REDIRECTOR'S FILE IS DOS'S SHAPE THROUGHOUT.  The redirector fills
 ;--- the entry in (RMNET.INC) and keeps what it likes in the bytes this
@@ -151,6 +155,8 @@ DEV_PRN         EQU 2
 DEV_NUL         EQU 3
 DEV_DRV         EQU 4                   ; a driver CONFIG.SYS loaded, whose
                                         ; header SFT_DEVPTR names - RMDEV.INC
+DEV_CLOCK       EQU 5                   ; CLOCK$ (2026-12-21): the chip, as
+                                        ; 2Ah-2Dh read it - RMDEV3.INC
 
 ;--- a directory entry, which has not moved since 1983 ---------------
 DE_NAME         EQU 00h
