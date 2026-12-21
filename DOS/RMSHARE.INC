@@ -88,7 +88,9 @@ RSL_LEN         EQU     14
 
 ;=====================================================================
 ; rs_layout - rd_layout's: the owner table and the lock table, after
-;             the file table's second block, zeroed.  As many locks as
+;             the file table's second block and the pool's tags,
+;             zeroed.  An owner for each entry of the first block and of
+;             the pool (sft_borrow), which follows it.  As many locks as
 ;             the kernel's SHARE= says, or as fit before RD_TAILEND if
 ;             that is fewer.  With SHARE=OFF, or no room for the owners
 ;             (a trace build's file table may take it all), none of it.
@@ -102,10 +104,12 @@ rs_layout:
         mov     byte ptr [rs_on],al
         mov     [rs_nlk],ax
         mov     [rs_held],ax
-        mov     di,[rd_sftep]
-        add     di,6 + SFT_LEN          ; past the second block's one entry
+        mov     di,[rd_nback]
+        shl     di,2                    ; SBT_LEN each
+        add     di,[rd_btagp]           ; past the second block and the tags
         mov     [rs_ownp],di
         mov     ax,[rd_nsft]
+        add     ax,[rd_nback]
         shl     ax,2                    ; RSO_LEN each
         add     ax,di
         jc      rly_none
@@ -877,13 +881,10 @@ rs_refs:
         push    di
         push    es
         mov     [rs_doclose],cl
-        xor     si,si                   ; SI = how many
-        mov     ax,di
-        sub     ax,[rd_sftp]
-        xor     dx,dx
-        mov     bx,SFT_LEN
-        div     bx
+        mov     si,di
+        call    sft_sfnof               ; -> AL, its number in the chain
         mov     dl,al                   ; DL = its index
+        xor     si,si                   ; SI = how many
         mov     es,[rd_psp]
         call    jft_ptr                 ; -> ES:DI, CX
         xor     bx,bx
@@ -1120,13 +1121,10 @@ rlc_out:
 ;--- rs_me - the caller's machine into rs_uid: DOSMGR's word for it,
 ;--- the swappable area's USER_ID.  All kept.
 rs_me:
-        push    ax
-        push    es
-        mov     es,[rd_lowseg]
-        mov     ax,es:[RL_SDA + SD_USERID]
-        mov     [rs_uid],ax
-        pop     es
-        pop     ax
+        push    dx
+        call    sb_me
+        mov     [rs_uid],dx
+        pop     dx
         ret
 
 ;--- rs_iddir - the file dir_find found is the one asked about;
@@ -1173,11 +1171,11 @@ rs_ownof:
 ;           begin -> DI = the next one after it that is a file of this
 ;           DOS's, open on the file rs_id names, whose machine is not
 ;           known to be gone.  CF when there is none.  AX, BX, EDX lost.
+;           The first block's entries and then the pool's (sft_borrow),
+;           every machine's: the second block's header ends them.
 ;---------------------------------------------------------------------
 rs_next:
-        mov     ax,[rd_nsft]
-        imul    ax,ax,SFT_LEN
-        add     ax,[rd_sftp]            ; the end of the table
+        mov     ax,[rd_sftep]           ; the end of the table
 rsn_lp:
         add     di,SFT_LEN
         cmp     di,ax
@@ -1221,6 +1219,362 @@ rs_refuse:
         ret
 
 ;=====================================================================
+; THE POOL: DOSMGR'S ENTRIES, HANDED OUT (2026-12-20, AFTER-REVIEW 21)
+;
+; In 386 enhanced mode DOSMGR links a block of its own after the second
+; one, PerVMFiles= entries (ten), and gives each virtual machine its own
+; copy of it: the same address, each machine's own contents.  MS-DOS
+; 6.22 numbers the entries across every block of the chain (DOS4SRC
+; dos\util.asm, SFFromSFN) and hands out the first free one (SFNFree),
+; so a box has the blocks in front of DOSMGR's, which every machine
+; shares, and ten of its own after them.  Measured on 6.22 under WfW
+; 3.11 (SFT21.TXT): a box that opens files until refused leaves the
+; next box its ten, and the next box starts.  RMDOS handed out its own
+; first block only, and the next box did not start ("Insufficient file
+; handles").
+;
+; THE ENTRIES STAY HERE.  RMDOS reaches an entry through a near pointer
+; in more than 250 places.  So when its first block is full,
+; sft_alloc takes an entry of the pool (rd_backp, between the first
+; block and the second, where no walker of the chain looks) and gives
+; the program the number of a free entry in DOSMGR's block.  A tag
+; says which machine's number the pool entry is (the SDA's USER_ID,
+; as RMSHARE's owners), and sft_ofsfn finds the pool entry again from
+; that machine's number.  DOSMGR's entry itself is marked taken at once,
+; and at the end of every call (i21_out, and RMMEM.INC's two ways out
+; that skip it: a child's start, a program's end) sft_pub writes each of
+; the caller's pool entries over the entry in DOSMGR's block it stands
+; for, where a walker of the chain reads the file as it is - and lets go
+; of the pool entries whose count is 0.  The pool is every machine's,
+; so RMSHARE sees each box's opens of a file, as VSHARE sees them on
+; 6.22 (B refused, SFT21.TXT).
+;
+; THE POOL HAS SFT_BACK ENTRIES, for every machine together; 6.22 has
+; no such bound.  It has fewer, SFT_BACKMIN at least, when SHARE= asks
+; for more locks than fit beside SFT_BACK (sft_poolsz): Charlie's
+; choice, 2026-12-20 - the locks SHARE= asks for come before the pool's
+; entries past SFT_BACKMIN.  A full pool is "too many open files", as a
+; full table is.  A pool entry of a machine that crashed or was terminated
+; (rs_dead) is taken back when the pool is full; one a box kept when
+; it ended in the ordinary way (a resident program's file) stays taken
+; until Windows ends, as that file's entry in the first block does.
+; FCBs keep to the first block (fb_open).
+;=====================================================================
+
+;---------------------------------------------------------------------
+; sft_poolsz - rd_layout's, in 386 enhanced mode: AX = the first block's
+;              entries -> CX = the pool's.  SFT_BACK when SHARE='s locks
+;              fit beside them in the room after the image; when they do
+;              not, as many as leave the locks their room, SFT_BACKMIN at
+;              least - and the locks get what is left then, as rs_layout
+;              gives it.  Each pool entry takes SB_EACH: itself, its tag
+;              and its owner.  SHARE='s default 20 locks always fit
+;              beside SFT_BACK (the build's check at rd_imgend).  All
+;              else kept.
+;---------------------------------------------------------------------
+SB_EACH         EQU     SFT_LEN + SBT_LEN + RSO_LEN
+sft_poolsz:
+        push    eax
+        push    edx
+        movzx   edx,ax
+        imul    edx,edx,SFT_LEN + RSO_LEN       ; the first block, its owners
+        mov     ax,OFFSET rd_imgend + 15
+        and     ax,0FFF0h               ; where rd_layout starts
+        movzx   eax,ax
+        add     edx,eax
+        add     edx,12 + SFT_LEN        ; two headers, the second's entry
+        movzx   eax,word ptr [rd_rows + RMX_SHARE]
+        imul    eax,eax,RSL_LEN         ; SHARE='s locks (0: SHARE=OFF)
+        add     edx,eax
+        mov     eax,RD_TAILEND
+        sub     eax,edx                 ; EAX = what is left for the pool
+        mov     cx,SFT_BACK
+        cmp     eax,SFT_BACK * SB_EACH
+        jge     sps_out                 ; all of it
+        mov     cx,SFT_BACKMIN
+        cmp     eax,SFT_BACKMIN * SB_EACH
+        jl      sps_out                 ; the least, and fewer locks
+        xor     dx,dx                   ; (EAX is below SFT_BACK * SB_EACH)
+        mov     cx,SB_EACH
+        div     cx
+        mov     cx,ax                   ; as many as fit
+sps_out:
+        pop     edx
+        pop     eax
+        ret
+
+;--- sb_me - DX = the caller's machine: the swappable area's USER_ID,
+;--- which DOSMGR gives each one.  All else kept.
+sb_me:
+        push    es
+        mov     es,[rd_lowseg]
+        mov     dx,es:[RL_SDA + SD_USERID]
+        pop     es
+        ret
+
+;--- sft_ofsfn - AL = an entry's number, as a handle table holds it ->
+;--- SI = the entry: the first block's, or the caller's machine's pool
+;--- entry for that number.  CF if it is neither.  All else kept.
+sft_ofsfn:
+        cmp     al,byte ptr [rd_nsft]
+        jae     sof_far
+        movzx   si,al
+        imul    si,si,SFT_LEN           ; not MUL: see sft_get
+        add     si,[rd_sftp]
+        clc
+        ret
+sof_far:
+        push    bx
+        push    cx
+        push    dx
+        call    sb_me
+        mov     bx,[rd_btagp]
+        mov     si,[rd_backp]
+        mov     cx,[rd_nback]
+        jcxz    sof_none
+sof_lp:
+        cmp     [bx+SBT_SFN],al
+        jne     sof_next
+        cmp     [bx+SBT_UID],dx
+        je      sof_out                 ; (CF clear)
+sof_next:
+        add     bx,SBT_LEN
+        add     si,SFT_LEN
+        loop    sof_lp
+sof_none:
+        stc
+sof_out:
+        pop     dx
+        pop     cx
+        pop     bx
+        ret
+
+;--- sft_sfnof - SI = an entry of the first block or the pool -> AX =
+;--- its number, as the handle table of the pool entry's machine holds
+;--- it.  All else kept.
+sft_sfnof:
+        push    bx
+        push    dx
+        mov     ax,si
+        sub     ax,[rd_sftp]
+        xor     dx,dx
+        mov     bx,SFT_LEN
+        div     bx                      ; AX = which entry, counted from 0
+        sub     ax,[rd_nsft]
+        jae     ssn_pool
+        add     ax,[rd_nsft]            ; the first block's: that number
+        jmp     short ssn_out
+ssn_pool:
+        shl     ax,2                    ; SBT_LEN each
+        mov     bx,ax
+        add     bx,[rd_btagp]
+        movzx   ax,byte ptr [bx+SBT_SFN]
+ssn_out:
+        pop     dx
+        pop     bx
+        ret
+
+;--- sft_farptr - AL = a number past the first block -> ES:DI = that
+;--- entry in the chain, from the second block on, as SFFromSFN finds
+;--- one.  CF if the chain is shorter (or longer than sixteen blocks).
+;--- All else kept.
+sft_farptr:
+        push    ax
+        push    cx
+        movzx   ax,al
+        sub     ax,[rd_nsft]
+        push    cs
+        pop     es
+        mov     di,[rd_sftep]
+        mov     cx,16
+sfp_lp:
+        cmp     ax,es:[di+4]
+        jb      sfp_here
+        sub     ax,es:[di+4]
+        les     di,es:[di]
+        cmp     di,0FFFFh
+        je      sfp_none
+        loop    sfp_lp
+sfp_none:
+        stc
+        jmp     short sfp_out
+sfp_here:
+        imul    ax,ax,SFT_LEN
+        add     di,ax
+        add     di,6                    ; past the block's header
+        clc
+sfp_out:
+        pop     cx
+        pop     ax
+        ret
+
+;---------------------------------------------------------------------
+; sft_borrow - sft_alloc's, its first block full: a pool entry for the
+;              first free entry after the second block -> SI, AL = that
+;              entry's number.  CF if there is none, or no pool entry
+;              free.  The entry in the chain is marked taken; the pool
+;              entry is sa_got's to clear.  All else kept.
+;---------------------------------------------------------------------
+sft_borrow:
+        push    bx
+        push    cx
+        push    dx
+        push    di
+        push    es
+        cmp     word ptr [rd_nback],0
+        je      sbk_none
+        call    sft_pub                 ; the caller's closed ones are free
+        mov     bx,[rd_btagp]
+        mov     si,[rd_backp]
+        mov     cx,[rd_nback]
+sbk_slot:
+        cmp     byte ptr [bx+SBT_SFN],0
+        je      sbk_free
+        add     bx,SBT_LEN
+        add     si,SFT_LEN
+        loop    sbk_slot
+        push    ax                      ; (AH, as sft_alloc keeps it)
+        call    sbk_dead                ; none: a gone machine's, maybe
+        pop     ax
+        jc      sbk_none
+sbk_free:
+        call    sb_me                   ; DX = the caller's machine
+        mov     al,byte ptr [rd_nsft]
+        inc     al                      ; past the second block's one entry
+sbk_far:
+        call    sft_farptr              ; -> ES:DI
+        jc      sbk_none
+        cmp     word ptr es:[di+SFT_REF],0
+        jne     sbk_next
+        push    si
+        call    sft_ofsfn               ; one of the caller's already?
+        pop     si
+        jnc     sbk_next
+        mov     word ptr es:[di+SFT_REF],1      ; taken, to every walker
+        mov     [bx+SBT_UID],dx
+        mov     [bx+SBT_SFN],al
+        inc     word ptr [rd_nbused]
+        clc
+        jmp     short sbk_out
+sbk_next:
+        inc     al
+        cmp     al,0FFh                 ; (FFh is a closed handle)
+        jb      sbk_far
+sbk_none:
+        stc
+sbk_out:
+        pop     es
+        pop     di
+        pop     dx
+        pop     cx
+        pop     bx
+        ret
+
+;--- sbk_dead - every pool entry is taken: the first whose machine is
+;--- gone (rs_dead) is let go, and its locks with it, since they name
+;--- the entry and not the file - and -> BX = its tag, SI = the entry.
+;--- CF if there is none.  AX, CX lost.
+sbk_dead:
+        call    rs_me                   ; (rs_dead: the caller's is not gone)
+        mov     bx,[rd_btagp]
+        mov     si,[rd_backp]
+        mov     cx,[rd_nback]
+sbd_lp:
+        mov     ax,[bx+SBT_UID]
+        call    rs_dead
+        jc      sbd_got
+        add     bx,SBT_LEN
+        add     si,SFT_LEN
+        loop    sbd_lp
+        stc
+        ret
+sbd_got:
+        call    rs_unlock
+        mov     byte ptr [bx+SBT_SFN],0
+        dec     word ptr [rd_nbused]
+        clc
+        ret
+
+;---------------------------------------------------------------------
+; sft_pub - the end of a call: each of the caller's pool entries over
+;           the entry in the chain it stands for, and the ones whose
+;           count is 0 let go.  Every register kept, but not the flags
+;           when no pool entry is taken.
+;---------------------------------------------------------------------
+sft_pub:
+        cmp     word ptr [rd_nbused],0
+        jne     spb_go
+        ret
+spb_go:
+        pushf
+        pusha
+        push    es
+        call    sb_me                   ; DX = the caller's machine
+        mov     bx,[rd_btagp]
+        mov     si,[rd_backp]
+        mov     cx,[rd_nback]
+spb_lp:
+        mov     al,[bx+SBT_SFN]
+        or      al,al
+        jz      spb_next
+        cmp     [bx+SBT_UID],dx
+        jne     spb_next
+        call    sft_farptr              ; -> ES:DI
+        jc      spb_lost
+        push    cx
+        push    si
+        mov     cx,SFT_LEN
+        cld
+        rep     movsb
+        pop     si
+        pop     cx
+        cmp     word ptr [si+SFT_REF],0
+        jne     spb_next
+        jmp     short spb_drop
+spb_lost:
+        ; THE CHAIN NO LONGER HAS THE ENTRY - its block was taken out.
+        ; Nothing can reach the file through its number any more, so it
+        ; is closed here, as far as this DOS goes: no locks, no count.
+        call    rs_unlock
+        mov     word ptr [si+SFT_REF],0
+spb_drop:
+        mov     byte ptr [bx+SBT_SFN],0
+        dec     word ptr [rd_nbused]
+spb_next:
+        add     bx,SBT_LEN
+        add     si,SFT_LEN
+        loop    spb_lp
+        pop     es
+        popa
+        popf
+        ret
+
+;---------------------------------------------------------------------
+; rs_share - i2F's 1000h (RMINFO.INC), is SHARE loaded: yes, AL = FFh,
+;            but while Windows in 386 enhanced mode starts (rd_winit,
+;            from its 1605h to its 1608h): no, AL = 0.  DOSMGR asks
+;            then, and links its PerVMFiles= block only for a DOS with
+;            no SHARE, whose machines may have files of their own;
+;            MS-DOS 6.22 with SHARE.EXE has none, and RMDOS without
+;            VSHARE had none (measured, SFT21.TXT).  With VSHARE the
+;            block is there whatever this said, on 6.22 and here.
+;            RMDOS's sharing sees the pool, every machine's, as VSHARE
+;            sees the boxes' own entries.
+;---------------------------------------------------------------------
+rs_share:
+        mov     al,0FFh
+        cmp     byte ptr cs:[rd_winit],0
+        je      rssh_out
+        xor     al,al
+rssh_out:
+        iret
+
+;--- rs_winup - i2F's 1608h: Windows has started.  IRET.
+rs_winup:
+        mov     byte ptr cs:[rd_winit],0
+        iret
+
+;=====================================================================
 ; Data
 ;=====================================================================
 rs_cuca     LABEL   WORD                ; SHARE's table, as VSHARE reads it
@@ -1241,6 +1595,12 @@ rs_ni       dw  0                       ; rs_open's new row and flag
 rs_code     dw  0                       ; 59h's code for a refusal here
 rs_lo       dd  0                       ; the range a lock or a transfer
 rs_hi       dd  0                       ; asks about: [rs_lo, rs_hi)
+rd_backp    dw  0                       ; the pool's entries (rd_layout)
+rd_nback    dw  0                       ; ...how many (sft_poolsz), or none
+rd_btagp    dw  0                       ; ...their tags, SBT_LEN each
+rd_nbused   dw  0                       ; ...how many tags are taken
+rd_winit    db  0                       ; 386 enhanced mode is starting:
+                                        ; 1000h says no SHARE (rs_share)
 rd_csay     dw  0                       ; rcr_note: 59h's code meanwhile
 rd_crmode   dw  2                       ; the mode sub_create opens with:
                                         ; 6Ch's BL while it runs

@@ -45185,3 +45185,66 @@ in and under COUNTRY=001,437 and 049,437, gives 6.22's 128 bytes.  On
 S:: the same 375 warnings; RUNTESTS's NLSTEST showed the new 45h,
 re-recorded by a full -Update, then a plain run: 137 x 7 ok; NLSTESTS
 matched; the VM's boot check the same.
+
+A SECOND DOS BOX STARTS WHEN THE FIRST HAS FILLED THE FILE TABLE
+(2026-12-20; AFTER-REVIEW.TXT item 21, the recommended fix, with
+Charlie's choices: a pool of 30, smaller when SHARE= asks for more
+locks, and "no SHARE" while 386 enhanced mode starts; agent SFT21,
+C:\Temp\pmk\sft21\SFT21.TXT)
+  - Under Windows for Workgroups 3.11 and Windows 3.1 in 386 enhanced
+mode, a DOS box that opened files until refused took every entry of
+RMDOS's file table, and the next box did not start ("Insufficient file
+handles").  MS-DOS 6.22 starts it: DOSMGR links a block of each
+machine's own into the chain (PerVMFiles=, ten), and DOS hands those
+entries out after its own.  RMDOS now hands them out too, once its
+first block is full.  Measured against 6.22 with VSHARE, with 32-bit
+file access, without VSHARE, with SHARE=OFF, under Windows 3.1, and at
+FILES=8, 20, 40 and 64: the first box opens as many files as on 6.22
+(22, 22, 32, 56), and the second box starts and opens its ten.
+  - The entries stay in RMDOS's segment: RMDOS keeps a pool of up to 30
+entries between its two blocks, one for each entry it hands out of
+DOSMGR's block, and copies each over the entry it stands for at the end
+of every call, where a program that walks the chain reads it.  The pool
+is shared by all machines, so RMDOS's sharing sees every box's opens.
+6.22 has no such bound: with PerVMFiles=40 a box opens 52 files (6.22
+62) and the next box does not start; at the default ten, three boxes
+can hold their ten at once.
+  - In 386 enhanced mode RMDOS's first block is FILES= entries, 30 at
+least, as 6.22's chain is in front of DOSMGR's block.  It was FILES=
+plus ten, 40 at least.  A program that walks the chain counts 51
+entries at FILES=40 (6.22 50, before 61); the one more is RMDOS's
+second block's one entry, which it never hands out.  Standard mode
+keeps FILES= plus ten.
+  - INT 2Fh 1000h says "no SHARE" while Windows' 386 enhanced mode
+starts (from its 1605h to its 1608h), so DOSMGR links its block
+without VSHARE too, as on 6.22 without SHARE.EXE.  It says FFh, as
+before, at every other time; a box that asks hears FFh.
+  - The pool and SHARE='s lock table share RMDOS's segment.  When
+SHARE= asks for more locks than fit beside 30 pool entries, the pool
+gives way, down to 10 entries.  In 386 enhanced mode the pool stays at
+30 up to SHARE=271 at FILES=30 or less (226 at FILES=40, 118 at 64),
+and SHARE= gets at most 367 locks (322, 214; before 406, 361, 253).
+The default 20 always fits beside 30.  Standard mode has no pool; its
+most is 325 at FILES=40 (before 361).  Measured at FILES=8, 40 and 64
+with SHARE= at the default, where the pool starts to shrink, where it
+reaches 10, and 1024: the pool and the locks as worked out, and the
+next lock "no room" (error 24h).
+  - Found, older than this, not fixed: FCB3's FQ3 in a box under WfW
+3.11 without VSHARE and with SHARE=OFF stopped once in 15 runs with
+"violated system integrity" (invalid instruction); the old RMDOS did
+too, once in 14.  AFTER-REVIEW.TXT item 39.
+  DELIVERED: BIN\RMDOS.SYS 57,739 (57,230); PMDOS.SYS the same;
+IMAGES; the VM's HD16 (RMDOS.SYS by FATREPL), HD32 and PMDOS.IMG.
+Conventional memory the same: a box's largest block 493,200 bytes
+before and after.  No interface between the halves changed.  Made and
+measured by agent SFT21 in a copy of the tree: LOC6's L6 and GONE,
+FCB3's FQ3 and LDR18's SFTW and G4P in boxes as before but for the
+chain's shape and the clock; Windows 3.1 standard mode starts and
+ends; CHKDSK clean after every run.  Put into S: as the agent left it
+(none of its eight files had changed since).  On S:: the same 375
+warnings; RUNTESTS moved SFTSCAN.OUT (RMDOS's "CON" names move with
+its code: the same five lines as in the copy) and RMTEST.OUT (one
+cluster less free), re-recorded by a full -Update, then a plain run:
+137 x 7 ok (CACHETST, which moved in the copy, did not here);
+NLSTESTS matched; the VM's boot check the same but for the clusters
+the larger files take.

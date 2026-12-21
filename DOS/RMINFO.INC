@@ -1268,6 +1268,8 @@ ENDIF
         je      i2F_bambi
         cmp     ax,1606h
         je      i2F_winexit
+        cmp     ax,1608h
+        je      rs_winup                ; (RMSHARE.INC)
         cmp     ax,1607h
         je      i2F_devcall
         cmp     ax,160Ah
@@ -1483,9 +1485,12 @@ i2F_nowin:
 ;--- is 0 or 1, and this DOS had its list of lists there.  The block is
 ;--- laid out as DOS 5's now (RMDOS.INC), and VSHARE loads; once loaded
 ;--- it answers 1000h itself, in V86, before this sees it.
+;---
+;--- BUT NOT WHILE WINDOWS STARTS (2026-12-20): DOSMGR asks then, and
+;--- links its PerVMFiles= block only for a DOS with no SHARE, as for
+;--- 6.22 with no SHARE.EXE.  See rs_share, RMSHARE.INC.
 i2F_share:
-        mov     al,0FFh
-        iret
+        jmp     rs_share
 
 ;--- 4A10h: SMARTDRV's own interface, answered by RMCACHE.SYS - a
 ;--- program asking "is SMARTDRV there?" gets BABEh and the figures, and
@@ -1501,7 +1506,8 @@ i2F_winexit:
 IFDEF EXIT_TRACE
         XTMARK16 50,057h                ; 'W'
 ENDIF
-        call    dword ptr cs:[rc_winex]
+        mov     byte ptr cs:[rd_winit],0        ; (rs_share's, if Windows
+        call    dword ptr cs:[rc_winex]         ; ends before its 1608h)
         iret
 i2F_iret:
         iret

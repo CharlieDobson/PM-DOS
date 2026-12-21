@@ -1597,6 +1597,8 @@ ENDIF
         mov     bx,[bp+F_OWNOFF]
         dec     byte ptr [rd_stkdep]
         dec     byte ptr [rd_indos]
+        call    sft_pub                 ; the pool's entries where the chain's
+                                        ; walkers read them (RMSHARE.INC)
         call    sda_sync                ; the published SDA, for the next
                                         ; caller and for DOSMGR's swap
         call    crit_out                ; and another machine may have DOS
@@ -2088,7 +2090,9 @@ rd_stkpsp   dw  RD_STKLVL dup (0)
 
 ;--- THE END OF THE IMAGE, and the start of the room rd_layout lays the
 ;--- file table out in.  It has to hold the most FILES= can ask for and
-;--- the ten more a box hands out (SFT_TOP, RMFILE.INC).
+;--- the ten more a box hands out (SFT_TOP, RMFILE.INC) - or, in 386
+;--- enhanced mode, the pool for DOSMGR's entries and its tags
+;--- (SFT_ROOM, SFT_BACK).
 ;--- The sector cache's tables were after the file table until
 ;--- 2026-12-09, and are RMCACHE.SYS's own now, in its own block.
 rd_imgend:
@@ -2105,7 +2109,7 @@ ELSE
 ;--- ...AND BEHIND IT RMSHARE.INC'S TABLES (rs_layout): whose each entry
 ;--- is, and at least SHARE.EXE's twenty locks.  A trace build has them
 ;--- if there is room, and sharing is off if there is not.
-IF (rd_imgend - h_sig) + RMH_BASE + 15 + 12 + (SFT_TOP + 1) * SFT_LEN + SFT_TOP * RSO_LEN + RS_MINLK * RSL_LEN GT RD_TAILEND
+IF (rd_imgend - h_sig) + RMH_BASE + 15 + 12 + (SFT_ROOM + 1) * SFT_LEN + SFT_BACK * SBT_LEN + SFT_ROOM * RSO_LEN + RS_MINLK * RSL_LEN GT RD_TAILEND
         .ERR    <RMDOS.ASM: the room after the image is too small for FILES= and SHARE=>
 ENDIF
 ENDIF

@@ -168,14 +168,12 @@ n2_owncompat:
         call    jft_ptr                         ; -> ES:DI the table, CX
         jcxz    n2oc_none
 n2oc_lp:
-        movzx   ax,byte ptr es:[di]
+        mov     al,es:[di]
         inc     di
-        cmp     ax,[rd_nsft]                    ; FFh, free, is past it too
-        jae     n2oc_next
-        mov     bx,SFT_LEN
-        mul     bx                              ; (DX lost)
-        mov     si,[rd_sftp]
-        add     si,ax
+        cmp     al,0FFh                         ; free
+        je      n2oc_next
+        call    sft_ofsfn                       ; AL -> SI (RMSHARE.INC)
+        jc      n2oc_next
         cmp     word ptr [si+SFT_REF],0
         je      n2oc_next
         call    sft_isnet

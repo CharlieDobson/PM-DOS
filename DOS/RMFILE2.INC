@@ -459,8 +459,6 @@ sft_get:
         mov     al,es:[bx+di]
         cmp     al,0FFh
         je      sg_bad
-        cmp     al,byte ptr [rd_nsft]
-        jae     sg_bad
         ; IMUL, AND THAT IS THE WHOLE POINT OF IT.  This was MUL SI,
         ; which is a 16-bit multiply and therefore writes DX:AX - so
         ; sft_get, whose contract is "BX in, SI out, CF on error",
@@ -471,10 +469,10 @@ sft_get:
         ; calling this, which is how EXEC came to read every file it
         ; loads into offset zero of the destination segment.  See
         ; sub_read below and f4B_com in RMMEM.INC, where the second
-        ; half of that accident is written down.
-        movzx   si,al
-        imul    si,si,SFT_LEN
-        add     si,[rd_sftp]
+        ; half of that accident is written down.  The IMUL is in
+        ; sft_ofsfn now (RMSHARE.INC), which keeps DX too.
+        call    sft_ofsfn               ; AL -> SI, the first block's or
+        jc      sg_bad                  ; the pool's
         cmp     word ptr [si+SFT_REF],0
         je      sg_bad
         pop     di
@@ -513,7 +511,9 @@ sft_isnet:
         pop     ax
         ret
 
-;--- sft_alloc - a free table entry -> SI, AL = its index.  CF if full
+;--- sft_alloc - a free table entry -> SI, AL = its index.  CF if full.
+;--- The first block's, and when they are all taken one of DOSMGR's in
+;--- 386 enhanced mode, through the pool (sft_borrow, RMSHARE.INC).
 sft_alloc:
         push    cx
         mov     si,[rd_sftp]
@@ -525,8 +525,9 @@ sa_loop:
         add     si,SFT_LEN
         inc     al
         loop    sa_loop
+        call    sft_borrow              ; -> SI, AL; CF
+        jnc     sa_got
         pop     cx
-        stc
         ret
 sa_got:
         push    di
@@ -578,11 +579,8 @@ sfm_inh:
 sft_addref:
         push    si
         push    ax
-        cmp     al,byte ptr [rd_nsft]
-        jae     sar_done
-        movzx   si,al
-        imul    si,si,SFT_LEN           ; not MUL: see sft_get
-        add     si,[rd_sftp]
+        call    sft_ofsfn               ; AL -> SI (RMSHARE.INC)
+        jc      sar_done
         inc     word ptr [si+SFT_REF]
 sar_done:
         pop     ax

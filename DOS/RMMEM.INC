@@ -438,11 +438,8 @@ jin_lp:
         mov     al,es:[bx+18h]
         cmp     al,0FFh
         je      jin_next
-        cmp     al,byte ptr [rd_nsft]
-        jae     jin_drop
-        movzx   si,al
-        imul    si,si,SFT_LEN
-        add     si,[rd_sftp]
+        call    sft_ofsfn               ; AL -> SI (RMSHARE.INC)
+        jc      jin_drop
         cmp     word ptr [si+SFT_REF],0
         je      jin_drop                ; not open any more
         test    byte ptr [si+SFT_DEVINFO+1],NF_NOINH    ; opened no-inherit,
@@ -712,6 +709,7 @@ tc_frmdone:
         pop     ds
         mov     byte ptr [rd_indos],0   ; the two counters this call
         mov     byte ptr [rd_stkdep],0  ; raised and will never lower
+        call    sft_pub                 ; the pool, as i21_out (RMSHARE.INC)
         call    sda_sync                ; the parent is the process now,
                                         ; and the published SDA says so
         call    crit_out                ; and this call is over, as far as
@@ -1696,6 +1694,7 @@ ENDIF
         ; borrowed is about to be abandoned along with everything else.
         mov     byte ptr [rd_indos],0
         mov     byte ptr [rd_stkdep],0
+        call    sft_pub                 ; the pool, as i21_out (RMSHARE.INC)
         call    sda_sync                ; the child is the process now -
                                         ; this leaves without i21_out
         call    crit_out                ; ...so what i21_out would have

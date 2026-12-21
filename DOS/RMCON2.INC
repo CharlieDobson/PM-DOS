@@ -158,11 +158,13 @@ cnt_out:
 ; program at a time and gets nothing.
 ;=====================================================================
 rd_sisin:
+        mov     byte ptr cs:[rd_winit],0
         cmp     word ptr cs:[h_frame + RMI_GS - RMH_IRET],1605h
         jne     rsi_out                 ; not Windows' broadcast
         test    byte ptr cs:[h_frame + RMI_EDX - RMH_IRET],1
         jnz     rsi_out                 ; standard mode
-        push    ax
+        mov     byte ptr cs:[rd_winit],1        ; starting: rs_share's
+        push    ax                              ; (RMSHARE.INC)
         mov     ax,word ptr cs:[h_frame + RMI_EBX - RMH_IRET]
         mov     word ptr cs:[rd_sis + 2],ax     ; the chain as it came
         mov     ax,word ptr cs:[h_frame + RMI_ES - RMH_IRET]

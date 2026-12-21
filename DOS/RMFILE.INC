@@ -97,15 +97,44 @@ SFT_MAX         EQU 64                  ; and the kernel's FILES_TOP, which
 ;--- makes thirty, then DOSMGR's PerVMFiles= (ten).  So a box at
 ;--- FILES=64 has 74 entries and opens 56 files, at FILES=40 50 and 32,
 ;--- at FILES=10 to 30 40 and 22 (measured, LOC5.TXT 7.1 and 10.B).
-;--- RMDOS hands out its first block only, so that block holds them:
-;--- FILES= plus SFT_VMFILES, and SFT_BOXMIN at least.  DOSMGR's block
-;--- is still linked behind the second one, and nothing here hands it
-;--- out.  Parked with no Windows the table is that size too, where a
-;--- DOS's is FILES=.
+;--- RMDOS handed out its first block only, so that block held them:
+;--- FILES= plus SFT_VMFILES, and SFT_BOXMIN at least.  Standard mode
+;--- and a park with no Windows, where DOSMGR links no block, keep that.
+;---
+;--- BUT NOT IN 386 ENHANCED MODE (2026-12-20, AFTER-REVIEW item 21).
+;--- DOSMGR's block is each machine's own, and with every entry in
+;--- RMDOS's block one box could hold them all: the next box did not
+;--- start ("Insufficient file handles"), where 6.22 starts it with its
+;--- own ten.  RMDOS hands out DOSMGR's entries now, as 6.22 does
+;--- (sft_borrow, RMSHARE.INC), and its first block is what 6.22's chain
+;--- is in front of them: FILES=, and SFT_WINMIN at least.
 SFT_VMFILES     EQU 10                  ; DOSMGR's PerVMFiles= default
 SFT_BOXMIN      EQU 40                  ; a box's chain on 6.22 below FILES=30
+SFT_WINMIN      EQU 30                  ; what Windows brings a chain up to
 SFT_TOP         EQU SFT_MAX + SFT_VMFILES       ; the most the first block
+                                        ; holds outside 386 enhanced mode
+SFT_BACK        EQU 30                  ; the pool in 386 enhanced mode:
+                                        ; RMDOS's entries for DOSMGR's
+                                        ; (sft_borrow, RMSHARE.INC)
+SFT_BACKMIN     EQU 10                  ; ...fewer when SHARE='s locks need
+                                        ; the room, but never fewer than
+                                        ; this (sft_poolsz, RMSHARE.INC)
+IF SFT_BACKMIN GT SFT_BACK
+        .ERR    <RMFILE.INC: SFT_BACKMIN is more than SFT_BACK>
+ENDIF
+SFT_ROOM        EQU SFT_MAX + SFT_BACK  ; the most entries RMDOS's segment
                                         ; holds: what the build makes room for
+IF SFT_TOP GT SFT_ROOM
+        .ERR    <RMFILE.INC: SFT_ROOM is smaller than SFT_TOP>
+ENDIF
+SBT_UID         EQU 0                   ; dw  a pool entry's tag: the machine
+                                        ; (the SDA's USER_ID, as RMSHARE's)
+SBT_SFN         EQU 2                   ; db  ...and the number of the entry in
+                                        ; DOSMGR's block it is; 0 = free
+SBT_LEN         EQU 4                   ; (rd_layout and sft_sfnof shift by 2)
+IF SBT_LEN NE 4
+        .ERR    <RMFILE.INC: SBT_LEN is not 4>
+ENDIF
 RD_TAILEND      EQU 0FFF0h              ; the end of the room after the image
 JFT_COUNT       EQU 20                  ; what fits in a PSP, and what a
                                         ; process starts with.  It is NOT the
@@ -1537,30 +1566,34 @@ ENDIF
 ; of 0 is four thousand million entries, and it wrote over ring-0
 ; memory until it faulted - Windows' silent halt with IFSHLP.SYS in
 ; CONFIG.SYS.  One entry is enough.  RMDOS never hands it out (sft_alloc
-; looks in the first block only), and its zero reference count says free to
-; anything else that looks.
+; looks in the first block, and sft_borrow after this one), and its zero
+; reference count says free to anything else that looks.
 ;
 ; AND IT IS NOT IN THE IMAGE (2026-11-01).  It was eighty entries here
 ; whatever FILES= said - 4.7K of the segment.  rd_layout builds both
 ; blocks in the room after the image instead, the first with as many
-; entries as FILES= hands out (and the ten a DOS hands out of Windows'
-; blocks: SFT_VMFILES), and these say where.
+; entries as FILES= hands out (SFT_WINMIN, SFT_VMFILES), and these say
+; where.  In 386 enhanced mode sft_borrow's pool is between the two
+; blocks (rd_backp, RMSHARE.INC): a walker of the chain does not see it.
 rd_sfthp    dw  0                       ; the first block's header
 rd_sftp     dw  0                       ; ...its entries
-rd_nsft     dw  0                       ; ...how many: FILES= + SFT_VMFILES,
-                                        ; SFT_BOXMIN at least (rd_layout)
+rd_nsft     dw  0                       ; ...how many (rd_layout)
 rd_sftep    dw  0                       ; the second block, one entry
 
 ;=====================================================================
-; rd_layout - the room after the image: the file table, as many entries
-;             as FILES= said and SFT_VMFILES more (SFT_BOXMIN at least),
-;             laid out as DOS lays out its blocks - a header (next,
-;             count), the entries, and a second block of one entry that
-;             ends the chain (see above for why both).  Then SHARE='s
-;             tables (rs_layout).  What is left after them is not used:
-;             the sector cache's tables were there until 2026-12-09, and
-;             are RMCACHE.SYS's own now (RMCLINK.INC).  Runs before
-;             anything opens a file or publishes the list of lists.
+; rd_layout - the room after the image: the file table, laid out as DOS
+;             lays out its blocks - a header (next, count), the entries,
+;             and a second block of one entry that ends the chain (see
+;             above for why both).  The first block has as many entries
+;             as FILES= says - SFT_WINMIN at least in 386 enhanced mode,
+;             with sft_borrow's pool after them (as many as sft_poolsz
+;             says); elsewhere SFT_VMFILES more, and SFT_BOXMIN at
+;             least.  After the second block the
+;             pool's tags, then SHARE='s tables (rs_layout).  What is
+;             left after them is not used: the sector cache's tables
+;             were there until 2026-12-09, and are RMCACHE.SYS's own now
+;             (RMCLINK.INC).  Runs before anything opens a file or
+;             publishes the list of lists.
 ;=====================================================================
 rd_layout:
         pusha
@@ -1576,6 +1609,18 @@ rdl_notlow:
         jbe     rdl_nothigh
         mov     ax,SFT_MAX
 rdl_nothigh:
+        xor     cx,cx                   ; CX = the pool: none...
+        cmp     word ptr [h_frame + RMI_GS - RMH_IRET],1605h
+        jne     rdl_alone               ; ...with no Windows
+        test    byte ptr [h_frame + RMI_EDX - RMH_IRET],1
+        jnz     rdl_alone               ; ...or in standard mode
+        cmp     ax,SFT_WINMIN           ; 386 enhanced mode (rd_sisin)
+        jae     rdl_win
+        mov     ax,SFT_WINMIN
+rdl_win:
+        call    sft_poolsz              ; -> CX, the pool (RMSHARE.INC)
+        jmp     short rdl_nottop
+rdl_alone:
         add     ax,SFT_VMFILES          ; what a DOS hands out of Windows'
         cmp     ax,SFT_BOXMIN           ; blocks (SFT_VMFILES above)
         jae     rdl_nottop
@@ -1583,37 +1628,54 @@ rdl_nothigh:
 rdl_nottop:
 IFDEF RD_STKFLOAT
         ; A TRACE BUILD MAY NOT HAVE ROOM FOR THAT MANY (RMDOS.ASM, at
-        ; rd_imgend): the entries that fit between the image and
-        ; RD_TAILEND, with the second block's one after them, if FILES=
-        ; says more.  A release build always has the room - the build
-        ; checks it - and does not look.
+        ; rd_imgend): with no pool, the entries that fit between the
+        ; image and RD_TAILEND, with the second block's one after them,
+        ; if the first block and the pool do not fit.  A release build
+        ; always has the room - the build checks it - and does not look.
+        mov     si,RD_TAILEND - 12 - SFT_LEN
+        mov     di,OFFSET rd_imgend + 15
+        and     di,0FFF0h
+        sub     si,di                   ; SI = the room
         mov     bx,ax
-        mov     ax,RD_TAILEND - 12 - SFT_LEN
-        mov     cx,OFFSET rd_imgend + 15
-        and     cx,0FFF0h
-        sub     ax,cx
+        add     bx,cx
+        imul    bx,bx,SFT_LEN
+        imul    di,cx,SBT_LEN
+        add     bx,di                   ; what the entries and tags take
+        cmp     bx,si
+        jbe     rdl_trace
+        xor     cx,cx                   ; no pool
+        mov     bx,ax
+        mov     ax,si
         xor     dx,dx
-        mov     cx,SFT_LEN
-        div     cx                      ; AX = how many fit
+        mov     si,SFT_LEN
+        div     si                      ; AX = how many fit
         cmp     bx,ax
         ja      rdl_trace
         mov     ax,bx
 rdl_trace:
 ENDIF
         mov     [rd_nsft],ax
+        mov     [rd_nback],cx
         mov     di,OFFSET rd_imgend + 15
         and     di,0FFF0h
         mov     [rd_sfthp],di
         lea     bx,[di+6]
         mov     [rd_sftp],bx
-        imul    cx,ax,SFT_LEN
-        add     bx,cx
+        imul    dx,ax,SFT_LEN
+        add     bx,dx
+        mov     [rd_backp],bx           ; the pool, after the first block
+        imul    dx,cx,SFT_LEN
+        add     bx,dx
         mov     [rd_sftep],bx
-        lea     cx,[bx+6+SFT_LEN]
+        add     bx,6 + SFT_LEN
+        mov     [rd_btagp],bx           ; the pool's tags, after the second
+        shl     cx,2                    ; SBT_LEN each
+        add     cx,bx
         sub     cx,di                   ; all of it, zeroed
         xor     al,al
         cld
         rep     stosb
+        mov     [rd_nbused],cx          ; (0) no tag taken
         mov     di,[rd_sfthp]
         mov     ax,[rd_sftep]
         mov     [di],ax                 ; next: the second block
