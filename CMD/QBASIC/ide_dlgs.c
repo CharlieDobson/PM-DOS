@@ -939,10 +939,14 @@ static int find_from_cursor( void )
     return 1;
 }
 
+static int find_box( int change, int repeat );
+
+/* F3: the last search again, or with none yet the Find box under the
+   command's own name (QBasic 1.1's, measured) */
 void find_again( void )
 {
     if ( !have_find || find_text[0] == 0 ) {
-        dlg_find( 0 );
+        find_box( 0, 1 );
         return;
     }
     find_from_cursor();
@@ -1254,10 +1258,13 @@ static int find_press( DLG *dlg, int ctl )
         return ID_CANCEL;
     }
     if ( dlg->ctl[1].buf[0] == 0 ) {
-        /* nothing to look for: a box says so and the Find or Change box
-           stays (QBasic 1.1's, measured: every button but Cancel and
+        /* nothing to look for: a box says so, with the Find or Change
+           box taken down until it is answered, and then the box is back
+           as it was (QBasic 1.1's, measured: every button but Cancel and
            Help, in both boxes) */
+        dlg->hidden = 1;
         msg_box( "No text to find", MB_OK, 1 );
+        dlg->hidden = 0;
         return 0;
     }
     return id;
@@ -1291,8 +1298,9 @@ static void offer_word( char *out, unsigned int max, int word )
 }
 
 /* The box works on copies, put back only by an answer other than Cancel:
-   Esc keeps none of what was typed or ticked (QBasic 1.1's). */
-int dlg_find( int change )
+   Esc keeps none of what was typed or ticked (QBasic 1.1's).  "repeat":
+   the Find box opened by Repeat Last Find, which bears that title. */
+static int find_box( int change, int repeat )
 {
     CTL ctl[11];
     DLG dlg;
@@ -1338,7 +1346,7 @@ int dlg_find( int change )
         button( &ctl[count++], 9, 9, " OK ", ID_OK, 1 );
         button( &ctl[count++], 9, 24, " Cancel ", ID_CANCEL, 0 );
         button( &ctl[count++], 9, 42, " &Help ", ID_HELP, 0 );
-        dlg.title = "Find";
+        dlg.title = repeat ? "Repeat Last Find" : "Find";
         dlg.top = 7;
         dlg.left = 10;
         dlg.rows = 11;
@@ -1365,6 +1373,11 @@ int dlg_find( int change )
     }
     change_all( answer == ID_YES );
     return 1;
+}
+
+int dlg_find( int change )
+{
+    return find_box( change, 0 );
 }
 
 /* ------------------------------------------------------------------ */

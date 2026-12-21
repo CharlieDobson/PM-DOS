@@ -410,7 +410,12 @@ static void draw_line( VIEW *view, int row, unsigned int line, POS *from, POS *t
    arrow), the horizontal one as a screen column */
 static int vthumb( VIEW *view )
 {
-    return scroll_thumb( (int)view->line, (int)view->doc->count - 1, view_text_rows( view ) - 2 );
+    unsigned int line = view->bar_held ? view->bar_line : view->line;
+
+    if ( view->doc->count > 0 && line >= view->doc->count ) {
+        line = view->doc->count - 1;
+    }
+    return scroll_thumb( (int)line, (int)view->doc->count - 1, view_text_rows( view ) - 2 );
 }
 
 static int hthumb( VIEW *view )

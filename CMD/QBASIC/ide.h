@@ -80,6 +80,8 @@ typedef struct {
     int          bars;          /* scroll bars drawn (the active window has them) */
     int          dirty;         /* the cursor's line has been typed on */
     int          err_line;      /* a line left with an error in it: not asked again */
+    int          bar_held;      /* the scroll box stays at bar_line, not the cursor's */
+    unsigned int bar_line;
 } VIEW;
 
 extern int insert_mode;
@@ -216,6 +218,7 @@ typedef struct DLG {
     int   stay;             /* set by activate: Enter was used up, the dialog stays */
     int   placed;           /* top is this screen's row already: not a 25-line layout */
     int   lit;              /* the letters are lit (dlg_run's) */
+    int   hidden;           /* not drawn: a box over it stands alone */
 } DLG;
 
 int   dlg_run( DLG *dlg );

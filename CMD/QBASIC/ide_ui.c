@@ -519,7 +519,9 @@ void ui_redraw( void )
 
     app_draw();
     for ( index = 0; index < depth; index++ ) {
-        dlg_draw( stack[index] );
+        if ( !stack[index]->hidden ) {
+            dlg_draw( stack[index] );
+        }
     }
 }
 

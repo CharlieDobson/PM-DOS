@@ -45457,3 +45457,32 @@ by FATREPL), HD32 and PMDOS.IMG.  On the pb410a with each card, PMD's
 Video page and summary are now MSD's line for line but the Video BIOS
 Version above.  The same 375 warnings; RUNTESTS 137 x 7 ok, no
 baseline moved; NLSTESTS matched; the VM's boot check the same.
+
+QBASIC: F3'S BOX TITLE, THE SCROLL BOX UNDER A COMPILE ERROR, AND THE
+FIND BOX UNDER ITS MESSAGE (2026-12-21; AFTER-REVIEW.TXT items 45 and
+46, the recommended fixes, and a correction to item 40)
+  - Measured on QBasic 1.1: F3 (Repeat Last Find, the key or the
+Search menu's item) with no search yet opens the Find box titled
+"Repeat Last Find".  Ours titled it "Find".  Now IDE_DLGS.C find_box
+takes the title from the command (dlg_find keeps "Find").
+  - Measured: while a compile error's box is up, QBasic 1.1 lights the
+error's word, as ours did, but leaves the vertical scroll box where
+the cursor was; the box moves to the error's line after the message is
+answered.  Ours moved it first.  Now MAIN.C show_compile_error holds
+the scroll box (VIEW bar_held, bar_line; IDE_VIEW.C vthumb) until the
+box is answered, when the error is in the text the window shows.
+  - Correction to the item 40 entry above: its "every screen the same"
+missed that QBasic 1.1 takes the Find or Change box down while
+"Must specify search string" is up and puts it back after OK; ours
+showed the message over the box.  Now IDE_DLGS.C find_press hides the
+box (DLG hidden, which IDE_UI.C ui_redraw passes over) until the
+message is answered.  The screens now differ from QBasic's only in
+the message's words and the width they give the box.
+  DELIVERED: BIN\QBASIC.EXE 255,230 (255,054); QBRUN.EXE unchanged
+(128,012); IMAGES; the VM's HD16 (QBASIC.EXE by FATREPL), HD32 and
+PMDOS2.IMG.  Measured on QBasic 1.1 and PM-DOS in QEMU (rig15 runs
+qb-E against pq-E, qb-F2 against pq-F2 with the screen's colors, and
+pq-G): every screen the same as QBasic's but the message's words.  The
+same 375 warnings; RUNTESTS 137 x 7 ok, no baseline moved (one lane's
+SFTSCAN found one name fewer once and matched when run again);
+NLSTESTS matched; the VM's boot check the same.

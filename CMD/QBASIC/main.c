@@ -621,13 +621,25 @@ static void show_place( int text, unsigned int line, int col, int len, int selec
 }
 
 /* a compile error: its place lit with the message over it, and then the
-   cursor at the start of the place, where QBasic 1.1 leaves it */
+   cursor at the start of the place, where QBasic 1.1 leaves it.  While
+   the message is up the scroll box stays where the cursor was, in the
+   same text (QBasic 1.1's, measured: it moves after the box). */
 static void show_compile_error( const CERR *err )
 {
+    VIEW *view = &views[active > 1 ? 0 : active];   /* (show_place's window) */
+    int text = view->text;
+    unsigned int line = view->line;
+
     show_place( err->text, err->line, err->col, err->len > 0 ? err->len : 1, 1 );
-    msg_about_row = view_screen_row( &views[active] );
+    view = &views[active];
+    if ( view->text == text ) {
+        view->bar_held = 1;
+        view->bar_line = line;
+    }
+    msg_about_row = view_screen_row( view );
     msg_box( err->msg, MB_OK, 1 );
-    views[active].sel = 0;
+    view->bar_held = 0;
+    view->sel = 0;
     show_place( err->text, err->line, err->col, 0, 0 );
 }
 
