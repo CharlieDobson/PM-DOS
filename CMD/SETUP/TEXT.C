@@ -489,6 +489,8 @@ const char TXFAR tx_w_again[] =
     "The Windows settings were not changed. To try again, run SETUP /W.";
 const char TXFAR tx_w_done_title[] = "Windows Support Installed";
 const char TXFAR tx_w_done[] = "The PM-DOS support for Windows is installed in %s.";
+const char TXFAR tx_w_done_root[] =
+    "The PM-DOS support for Windows is installed in the root of drive %c:.";
 const char TXFAR tx_w_done_enter[] =
     "To go back to the prompt, press ENTER. Windows uses the changes the next "
     "time Windows starts.";

@@ -1739,7 +1739,8 @@ the Uninstall disk Setup made and press ENTER.
 
 PMIO.SYS, PMDOS.SYS and RMDOS.SYS go in the root of drive C:,
 everything else in C:\DOS or the directory you choose.  CONFIG.SYS
-gets a SHELL= line that names that directory.
+gets a SHELL= line that names that directory.  A reinstall puts the
+files where the installed CMD.EXE is: the root, on a disk MKDISK made.
 
 {b}Optional parts{p}
 

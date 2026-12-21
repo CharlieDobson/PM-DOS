@@ -1206,7 +1206,11 @@ static void windows_done( void )
     scr_status( "", NULL );
     dlg_start( &dlg, tx_w_done_title, 48 );
     dlg_blank( &dlg );
-    sfmt( line, sizeof( line ), tx_w_done, opt.dosdir );
+    if ( dosdir_is_root() ) {
+        sfmt( line, sizeof( line ), tx_w_done_root, opt.dosdir[0] );
+    } else {
+        sfmt( line, sizeof( line ), tx_w_done, opt.dosdir );
+    }
     dlg_para( &dlg, line );
     if ( kept_text( kept, sizeof( kept ) ) ) {
         dlg_blank( &dlg );

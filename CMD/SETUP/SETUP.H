@@ -371,6 +371,7 @@ int      disk_wanted( int disk );       /* 0 = the disk is in the drive  */
 uint32_t copy_total( int floppy );
 void     copy_dest( const INFFILE *file, char *dest, int max );
 int      copy_rootdest( const INFFILE *file, char *dest, int max ); /* 1 = has one */
+int      dosdir_is_root( void );        /* 1 = opt.dosdir is "C:\"        */
 int      copy_retry_box( const char *fmt, const char *name, const char *esc );
                                         /* 1 = retry, 0 = skip; esc = what */
                                         /* ESC does, NULL = not offered   */

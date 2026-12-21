@@ -45890,3 +45890,43 @@ plain run: 137 x 7 ok, both display rows ok; NLSTESTS matched; the VM's
 boot check the same but CHKDSK's two clusters more in use.  Into
 IMAGES and the VM's HD16 (PMDOS.SYS, RMDOS.SYS and SMBFS.SYS by
 FATREPL), HD32 and PMDOS.IMG.
+
+SETUP: A REINSTALL'S COUNTRY LINES FOLLOW THE NEW DIRECTORY; SETUP /W
+SAYS "THE ROOT OF DRIVE C:" (2026-12-21; AFTER-REVIEW.TXT item 34,
+Charlie's answers to agent SET34's questions)
+  - A reinstall that finds no CMD.EXE makes the directory and names it
+in SHELL=, PM-DOS's DEVICE= lines and the PATH.  The country lines
+follow now too, where they name a file: DISPLAY.SYS's DEVICE= line
+(device_path), a COUNTRY= line's COUNTRY.SYS and a MODE line's .CPI
+file, with a path or without one (files_follow, CFG.C), so that this
+release's copies load and not the older ones left in the root.  A
+COUNTRY= line with no file already finds COUNTRY.SYS beside SHELL=.
+  - SETUP /W's last box said "installed in C:\." on a disk with
+everything in the root; it says "in the root of drive C:." now
+(tx_w_done_root; dosdir_is_root in COPY.C, has_rootcopy's test too).
+  - DISK\HELP\21EXTERN.TXT, SETUP, "Where the files go": "A reinstall
+puts the files where the installed CMD.EXE is: the root, on a disk
+MKDISK made."  HELP.HLP regenerated, checked equal to its parts first.
+  - Kept, as Charlie answered: a PM-DOS from before 0.60 takes the
+fallback; the free-space check stays; another program named in SHELL=
+is left; the standard handles' owner stays 0000 (item 36 T4); FORMAT's
+FAT one sector longer at the 0.41% of FAT16 sizes where 6.22's is a
+sector short (item 44); SYS refuses FAT32 with fewer than 17 reserved
+sectors (item 44).
+  Files: CMD\SETUP\CFG.C, COPY.C, MAIN.C, SETUP.H, TEXT.C, TEXT.H;
+DISK\HELP\21EXTERN.TXT, DISK\HELP.HLP.
+  DELIVERED: BIN\SETUP.EXE 188,662 (187,510), DISK\HELP.HLP 339,869
+(339,775).  Tested in QEMU from the Setup CD image: HD16 with
+C:\CMD.EXE deleted, "COUNTRY=034,850,c:\country.sys" and
+"DEVICE=C:\DISPLAY.SYS CON=(EGA,,1)" in CONFIG.SYS, "MODE CON CODEPAGE
+PREPARE=((850) EGA.CPI)" in AUTOEXEC.BAT, reinstalled: they became
+COUNTRY=034,850,C:\DOS\COUNTRY.SYS, DEVICE=C:\DOS\DISPLAY.SYS
+CON=(EGA,,1) and MODE CON CODEPAGE PREPARE=((850) C:\DOS\EGA.CPI), the
+SELECT line as it was.  Started alone: MODE prepared and selected 850,
+CHKDSK clean with Spain's separators, COMSPEC C:\DOS.  SETUP /W on
+HD16 with Windows grafted in: "... installed in the root of drive
+C:."  The same 375 warnings.  RUNTESTS: RMTEST (one cluster less free)
+and CACHETST (a write owed 4, not 5; not on 386-4) moved with
+SETUP.EXE's size, re-recorded by a full -Update, then a plain run: 137
+x 7 ok.  NLSTESTS matched.  The VM's boot check the same.  Into IMAGES
+and the VM's HD16 (HELP.HLP by FATREPL), HD32 and PMDOS2.IMG.

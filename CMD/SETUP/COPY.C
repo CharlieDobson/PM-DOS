@@ -392,13 +392,20 @@ void copy_dest( const INFFILE *file, char *dest, int max )
     path_join( dest, dir, file->dst, max );
 }
 
+/* Is the DOS directory the root itself ("C:\"), as a reinstall over a
+   disk MKDISK made finds it? */
+int dosdir_is_root( void )
+{
+    return str_len( opt.dosdir ) <= 3;
+}
+
 /* A file installed in the DOS directory that has a copy in the root too
    (R in SETUP.LST): CMD.EXE, which the kernel looks for in the root when
    the startup files are bypassed.  None when the DOS directory is the
-   root itself, as a reinstall over a disk MKDISK made finds it */
+   root itself (dosdir_is_root) */
 static int has_rootcopy( const INFFILE *file )
 {
-    return file->where == WH_DOS && (file->flags & FF_ROOTTOO) && str_len( opt.dosdir ) > 3;
+    return file->where == WH_DOS && (file->flags & FF_ROOTTOO) && !dosdir_is_root();
 }
 
 /* The root copy of a file installed in the DOS directory (has_rootcopy).

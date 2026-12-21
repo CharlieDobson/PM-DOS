@@ -966,6 +966,61 @@ static void device_path( LINES *lines, int at, const char *val, const char *name
     xfree( made );
 }
 
+/* a character that ends a file name in a COUNTRY= or MODE line */
+static int name_ends( char ch )
+{
+    return ch == 0 || ch == ' ' || ch == '\t' || ch == ',' || ch == '(' || ch == ')' ||
+           ch == '=' || ch == ';' || ch == '/';
+}
+
+/* Every file of the PM-DOS directory that a line names, with a path or
+   without one, named in the PM-DOS directory as SETUP.INF names it:
+   "COUNTRY=049,850,C:\COUNTRY.SYS" and "MODE CON CODEPAGE PREPARE=((850)
+   C:\EGA.CPI)" on a reinstall that makes the directory (UP_DIR alone),
+   so that this release's copy loads and not the older one left in the
+   root.  A file of an optional part that was not chosen keeps its name,
+   as in device_path. */
+static void files_follow( LINES *lines, int at )
+{
+    INFFILE *file;
+    char name[16], path[PATHLEN], *made;
+    int start = 0, end, base, size;
+
+    for ( ;; ) {
+        const char *line = lines->line[at];
+
+        while ( line[start] && name_ends( line[start] ) ) {
+            start++;
+        }
+        if ( !line[start] ) {
+            return;
+        }
+        end = base = start;
+        while ( !name_ends( line[end] ) ) {
+            if ( line[end] == '\\' || line[end] == ':' ) {
+                base = end + 1;
+            }
+            end++;
+        }
+        if ( end - base < (int)sizeof( name ) ) {
+            str_cpyn( name, line + base, end - base + 1 );
+            file = inf_file( name );
+            if ( file != NULL && file->where == WH_DOS && file_wanted( file ) ) {
+                path_join( path, opt.dosdir, file->dst, sizeof( path ) );
+                size = start + str_len( path ) + str_len( line + end ) + 1;
+                made = (char *)xalloc( (uint32_t)size );
+                str_cpyn( made, line, start + 1 );
+                str_catn( made, path, size );
+                str_catn( made, line + end, size );
+                lines_set( lines, at, made );
+                xfree( made );
+                end = start + str_len( path );
+            }
+        }
+        start = end;
+    }
+}
+
 /* CONFIG.SYS: "parts" (UP_ bits) say which lines change */
 static int upgrade_config( int parts )
 {
@@ -987,10 +1042,15 @@ static int upgrade_config( int parts )
             if ( parts & UP_NLS ) {
                 lines_rem( &lines, i );
                 have_country = 1;
+            } else if ( parts & UP_DIR ) {
+                files_follow( &lines, i );      /* COUNTRY.SYS, if named */
             }
         } else if ( loads_display( word, val ) ) {
             if ( parts & UP_NLS ) {
                 lines_rem( &lines, i );         /* follows the country: below */
+            } else if ( parts & UP_DIR ) {
+                program_of( val, name, sizeof( name ), 1 );
+                device_path( &lines, i, val, name );
             }
         } else if ( !str_icmp( word, "SHELL" ) ) {
             if ( parts & UP_DIR ) {
@@ -1204,6 +1264,8 @@ static int upgrade_autoexec( int parts )
             if ( parts & UP_NLS ) {
                 mode_at = i;                    /* follows the country: below */
                 lines_rem( &lines, i );
+            } else if ( parts & UP_DIR ) {
+                files_follow( &lines, i );      /* the .CPI file it names */
             }
             continue;
         }

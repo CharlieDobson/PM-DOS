@@ -86,6 +86,7 @@ extern const char TXFAR tx_w_nowin[];
 extern const char TXFAR tx_w_again[];
 extern const char TXFAR tx_w_done_title[];
 extern const char TXFAR tx_w_done[];
+extern const char TXFAR tx_w_done_root[];
 extern const char TXFAR tx_w_done_enter[];
 #endif
 
