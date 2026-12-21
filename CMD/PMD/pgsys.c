@@ -37,24 +37,30 @@ static void sum_set( char *dst, const char *src )
 /* Computer                                                            */
 /* ------------------------------------------------------------------ */
 
-/* who made the machine, where its BIOS says */
+/* who made the machine, where its BIOS says.  Not "ASUS" or "Hewlett
+   Packard": MSD 2.11 gives Award for an ASUS P3B-F whose BIOS says
+   "ASUS P3B-F" and "Copyright 1999 by Hewlett Packard", and for an ASUS
+   486 board's "ASUS_FLASH" */
 static const char *const computer_names[] = {
     "QEMU", "Bochs", "DOSBox", "86Box", "VirtualBox", "VMware",
-    "Compaq", "Dell", "Hewlett-Packard", "Hewlett Packard", "Gateway", "Packard Bell",
+    "Compaq", "Dell", "Hewlett-Packard", "Gateway", "Packard Bell",
     "Toshiba", "Zenith", "Tandy", "Epson", "Olivetti", "Northgate", "Everex", "Micron",
     "Digital Equipment", "AT&T", "Unisys", "Amstrad", "Commodore", "Leading Edge",
     "Samsung", "Hyundai", "Goldstar", "Mitsubishi", "Panasonic", "Siemens", "Tandon",
     "Texas Instruments", "CompuAdd", "Mitac", "Acer", "AST", "NEC", "NCR", "Wang",
     "Zeos", "Wyse", "ALR", "DTK", "Sharp", "Sony",
-    "ASUS", "Gigabyte", "Micro-Star", "Supermicro", "Tyan",
+    "Gigabyte", "Micro-Star", "Supermicro", "Tyan",
     NULL
 };
 
-/* and who wrote the BIOS */
+/* and who wrote the BIOS.  IBM comes late: MSD 2.11 gives Phoenix,
+   Award, American Megatrends or DTK for ROMs that also say "IBM is a
+   trademark", and IBM for an MR BIOS that says both that and "Microid
+   Research" (86Box's mr495) */
 static const char *const bios_names[] = {
-    "SeaBIOS", "Phoenix", "Award", "American Megatrends", "Microid Research", "Quadtel",
+    "SeaBIOS", "Phoenix", "Award", "American Megatrends", "Quadtel",
     "General Software", "Insyde", "Micronics", "Olivetti", "Western Digital", "Compaq",
-    "Mylex", "Zenith", "Bochs", "DOSBox", "AMI", "DTK", "IBM",
+    "Mylex", "Zenith", "Bochs", "DOSBox", "AMI", "DTK", "IBM", "Microid Research",
     NULL
 };
 
@@ -133,15 +139,15 @@ static COMPUTER *get_computer( void )
         if ( index >= 0 ) {
             str_cpy( comp->maker, bios_names[index] );
         }
-        comp->nversions = rom_versions( rom, 0x10000UL, comp->versions );
-        /* the date a BIOS keeps at F000:FFF5 is THE date; failing that,
-           the latest one anywhere in it */
-        if ( rom[0xFFF7] == '/' && rom[0xFFFA] == '/' ) {
-            mem_cpy( comp->date, rom + 0xFFF5, 8 );
-            comp->date[8] = 0;
-        } else {
-            rom_date( rom, 0x10000UL, comp->date );
+        /* a ROM that names no maker of computers: MSD 2.11 gives the
+           BIOS's maker as the computer's name (Phoenix/Phoenix, IBM/IBM) */
+        if ( str_cmp( comp->name, "Unknown" ) == 0 ) {
+            str_cpy( comp->name, comp->maker );
         }
+        comp->nversions = rom_versions( rom, 0x10000UL, comp->versions );
+        /* the latest date anywhere in it, not the one at F000:FFF5: MSD
+           2.11 shows 01/04/93 for an Acer whose FFF5 says 07/01/91 */
+        rom_date( rom, 0x10000UL, comp->date );
         comp->eisa = mem_cmp( rom + 0xFFD9, "EISA", 4 ) == 0;
         xfree( rom );
     }
@@ -444,6 +450,28 @@ static void rom_model( VIDEO *vid, const uint8_t *rom, unsigned int len )
     }
 }
 
+static int has_option_rom( uint32_t addr )
+{
+    return peek_w( addr ) == 0xAA55;
+}
+
+/* The option ROM at ADDR - 55 AA, then its length in 512s - read into
+   the heap, its length in *LEN; NULL if there is none or no memory */
+static uint8_t *option_rom( uint32_t addr, unsigned int *len )
+{
+    if ( !has_option_rom( addr ) ) {
+        return NULL;
+    }
+    *len = (unsigned int)peek_b( addr + 2 ) * 512;
+    if ( *len < 0x2000 ) {
+        *len = 0x2000;
+    }
+    if ( *len > 0x10000UL ) {
+        *len = 0x10000UL;
+    }
+    return rom_load( addr, *len );
+}
+
 static VIDEO *get_video( void )
 {
     VIDEO *vid = &video;
@@ -504,26 +532,25 @@ static VIDEO *get_video( void )
     vid->cols = peek_w( 0x44A );
     vid->rows = ega ? peek_b( 0x484 ) + 1 : 25;
 
-    /* the video BIOS: 55 AA and its length in 512s at C000:0000 */
-    if ( peek_w( 0xC0000UL ) == 0xAA55 ) {
-        len = (unsigned int)peek_b( 0xC0002UL ) * 512;
-        if ( len < 0x2000 ) {
-            len = 0x2000;
+    /* the video BIOS at C000:0000.  Where there is none (an MDA, a CGA,
+       or video whose BIOS is in the system ROM), MSD 2.11 takes the
+       version and the date from an option ROM at E000:0000 if there is
+       one, whatever it is for; the maker it takes from C000 only. */
+    if ( has_option_rom( 0xC0000UL ) ) {
+        rom = option_rom( 0xC0000UL, &len );
+        index = rom == NULL || str_cmp( vid->adapter, "None" ) == 0 ? -1
+                : rom_find_name( rom, len, video_names );
+        if ( index >= 0 ) {
+            str_cpy( vid->maker, video_names[index] );
+            rom_model( vid, rom, len );
         }
-        if ( len > 0x10000UL ) {
-            len = 0x10000UL;
-        }
-        rom = rom_load( 0xC0000UL, len );
-        if ( rom ) {
-            index = str_cmp( vid->adapter, "None" ) == 0 ? -1 : rom_find_name( rom, len, video_names );
-            if ( index >= 0 ) {
-                str_cpy( vid->maker, video_names[index] );
-                rom_model( vid, rom, len );
-            }
-            vid->nversions = rom_versions( rom, len, vid->versions );
-            rom_date( rom, len, vid->date );
-            xfree( rom );
-        }
+    } else {
+        rom = option_rom( 0xE0000UL, &len );
+    }
+    if ( rom ) {
+        vid->nversions = rom_versions( rom, len, vid->versions );
+        rom_date( rom, len, vid->date );
+        xfree( rom );
     }
     vid->vesa = sys_vbe_info( &vid->vesa_version, vid->oem, sizeof( vid->oem ), product,
                               sizeof( product ), &vid->memory_64k, &vid->modes );

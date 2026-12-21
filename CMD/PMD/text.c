@@ -144,7 +144,7 @@ static int name_at( const uint8_t *rom, unsigned int len, unsigned int pos, unsi
 }
 
 #define ROM_GROUP   64          /* names tried in one pass: the longest
-                                   list, the computers, has 52 */
+                                   list, the computers, has 50 */
 
 /* One pass over the ROM for up to ROM_GROUP names: the lowest index
    found, or -1; *count is how many of the names it took. */
@@ -231,71 +231,100 @@ static int names_version( const uint8_t *text, unsigned int len )
     return 0;
 }
 
-/* Up to three strings that hold a version number: a full stop with a
-   digit on each side of it, in readable text that says "version" one
-   way or another.  Returns how many. */
+/* Up to three version strings, found as MSD 2.11 finds them (measured
+   on 86Box and QEMU ROMs): at each full stop with a digit on each side
+   of it, the readable text from 40 bytes before the stop, or from where
+   the text starts if that is nearer, to where the text ends, 49
+   characters at most - kept if the part before the stop says Ver, Rev
+   or Rel or has a v and a digit.  A string with two such stops
+   ("v1.1.5") is quoted twice, and a BIOS that says the same thing twice
+   is quoted twice.  Returns how many. */
+#define VERSION_LONGEST 49      /* characters MSD shows of one: Diamond's
+                                   "...(c) Diamond Multimedi", 3dfx's
+                                   "...-SD Copyright" */
+
 int rom_versions( const uint8_t *rom, unsigned int len, char found[3][64] )
 {
     unsigned int pos, start, end, count;
-    int have = 0, same;
+    int have = 0;
 
     found[0][0] = found[1][0] = found[2][0] = 0;
     for ( pos = 1; pos + 1 < len && have < 3; pos++ ) {
         if ( rom[pos] != '.' || !is_digit( rom[pos - 1] ) || !is_digit( rom[pos + 1] ) ) {
             continue;
         }
-        for ( start = pos; start > 0 && pos - start < 56 && printable( rom[start - 1] ); start-- ) {
+        for ( start = pos; start > 0 && pos - start < 40 && printable( rom[start - 1] ); start-- ) {
+        }
+        if ( !names_version( rom + start, pos - start ) ) {
+            continue;
         }
         for ( end = pos; end < len && printable( rom[end] ); end++ ) {
         }
-        if ( names_version( rom + start, end - start ) ) {
-            while ( start < end && rom[start] == ' ' ) {
-                start++;
-            }
-            count = end - start > 63 ? 63 : end - start;
-            mem_cpy( found[have], rom + start, count );
-            found[have][count] = 0;
-            /* a BIOS that says the same thing twice is quoted once */
-            for ( same = 0; same < have && str_cmp( found[same], found[have] ) != 0; same++ ) {
-            }
-            if ( same == have ) {
-                have++;
-            } else {
-                found[have][0] = 0;
-            }
+        while ( start < end && rom[start] == ' ' ) {
+            start++;
         }
-        pos = end;                      /* one string, one answer */
+        if ( end - start > VERSION_LONGEST ) {
+            end = start + VERSION_LONGEST;
+        }
+        while ( end > start && rom[end - 1] == ' ' ) {
+            end--;
+        }
+        count = end - start;
+        mem_cpy( found[have], rom + start, count );
+        found[have][count] = 0;
+        have++;
     }
     return have;
 }
 
-/* The latest "nn/nn/nn" there is, as mm/dd/yy.  Two digits of year: 80
-   and up are taken for the 1900s. */
+/* two characters of a date as a number, a blank counting as 0 */
+static unsigned int date_part( const uint8_t *text )
+{
+    unsigned int tens = text[0] == ' ' ? 0 : (unsigned int)(text[0] - '0');
+    unsigned int ones = text[1] == ' ' ? 0 : (unsigned int)(text[1] - '0');
+
+    return tens * 10 + ones;
+}
+
+/* The latest "mm/dd/yy" there is, chosen as MSD 2.11 chooses it: a
+   blank may stand for the first digit of the month and for the last of
+   the year (" 3/23/93", "94/11/7 "), and dates are compared on the two
+   digits of the year as they stand - 99 is later than 20 - then the
+   month and the day.  A blank first is shown as 0, a blank last is
+   left off. */
 int rom_date( const uint8_t *rom, unsigned int len, char *date )
 {
     unsigned int pos, best = 0, stamp;
-    int year;
+    int found = 0;
 
     date[0] = 0;
     for ( pos = 2; pos + 6 <= len; pos++ ) {
         if ( rom[pos] != '/' || rom[pos + 3] != '/' ) {
             continue;
         }
-        if ( !is_digit( rom[pos - 2] ) || !is_digit( rom[pos - 1] ) || !is_digit( rom[pos + 1] )
-             || !is_digit( rom[pos + 2] ) || !is_digit( rom[pos + 4] ) || !is_digit( rom[pos + 5] ) ) {
+        if ( !(is_digit( rom[pos - 2] ) || rom[pos - 2] == ' ') || !is_digit( rom[pos - 1] )
+             || !is_digit( rom[pos + 1] ) || !is_digit( rom[pos + 2] ) || !is_digit( rom[pos + 4] )
+             || !(is_digit( rom[pos + 5] ) || rom[pos + 5] == ' ') ) {
             continue;
         }
-        year = (rom[pos + 4] - '0') * 10 + (rom[pos + 5] - '0');
-        year += year < 80 ? 2000 : 1900;
-        stamp = (unsigned int)year * 10000 + (unsigned int)((rom[pos - 2] - '0') * 10 + (rom[pos - 1] - '0')) * 100
-                + (unsigned int)((rom[pos + 1] - '0') * 10 + (rom[pos + 2] - '0'));
-        if ( stamp > best ) {
+        stamp = date_part( rom + pos + 4 ) * 10000 + date_part( rom + pos - 2 ) * 100
+                + date_part( rom + pos + 1 );
+        if ( !found || stamp > best ) {
+            found = 1;
             best = stamp;
             mem_cpy( date, rom + pos - 2, 8 );
             date[8] = 0;
         }
     }
-    return best != 0;
+    if ( found ) {
+        if ( date[0] == ' ' ) {
+            date[0] = '0';
+        }
+        if ( date[7] == ' ' ) {
+            date[7] = 0;
+        }
+    }
+    return found;
 }
 
 static int in_string( int ch )

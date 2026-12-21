@@ -45775,3 +45775,59 @@ out 32,865 sectors (2K clusters, two FATs of 32 sectors): 21h/36h
 entries still FFF8h FFFFh, the two FATs the same, the root whole,
 CHKDSK clean.  The same 375 warnings; RUNTESTS 137 x 7 ok, no baseline
 moved; NLSTESTS matched; the VM's boot check the same.
+
+PMD'S COMPUTER NAME, BIOS VERSIONS AND DATES AS MSD'S, AND THE VIDEO
+BIOS FROM E000h (2026-12-21; AFTER-REVIEW.TXT item 41, second part,
+done by agent PMD41; its notes are C:\Temp\pmk\pmd41\PMD41.TXT)
+  - Measured: MSD 2.11 on MS-DOS 6.22 from a diskette on 22 86Box
+machines (Phoenix, Award, AMI, MR, DTK and Compaq BIOSes; IBM,
+Olivetti, Amstrad, Tandy, Dell, Acer, NCR, Packard Bell and ASUS
+machines) and QEMU, with the ROMs dumped by DEBUG on the same runs.
+  - Computer Name: MSD takes the first computer maker of its list the
+F000h ROM names, and if there is none, the BIOS maker: Phoenix/Phoenix,
+Award/Award, IBM/IBM.  PMD said Unknown there.  Not names of computers
+to MSD: "ASUS" (an ASUS P3B-F, and a 486 board's "ASUS_FLASH") and
+"Hewlett Packard" in the same P3B-F's ROM (MSD: Award/Award); both are
+out of PMD's list.  BIOS maker: an MR BIOS, which says "Microid
+Research" and "IBM is a trademark", is IBM to MSD; Microid Research
+is after IBM in PMD's list now.  The emulator names stay (QEMU is
+QEMU/SeaBIOS in PMD, Unknown/Unknown in MSD).
+  - BIOS Version and Video BIOS Version: at each '.' with a digit on
+each side, the readable text from 40 bytes before it (or from where
+the text starts) to where it ends, 49 characters at most, kept when
+the part before the '.' says Ver, Rev or Rel or has a v and a digit.
+Three at most, in ROM order, and nothing merged: "v1.1.5" gives two
+lines, and a ROM that says a thing twice shows it twice.  PMD looked
+56 bytes back, tested the whole string, took one line a string, cut
+at 63 and dropped repeats.
+  - BIOS Date and Video BIOS Date: the latest "mm/dd/yy" in the ROM,
+compared on the two year digits as they stand (99 after 20), a blank
+allowed for the month's first digit and the year's last (" 3/23/93",
+shown 03/23/93).  The BIOS Date is not the one at F000:FFF5 (an Acer:
+FFF5 07/01/91, MSD 01/04/93).
+  - Video: with no ROM at C000h (an MDA, a CGA, video built into the
+board), MSD reads the version and date from an option ROM at E000h
+if there is one, whatever it is for; it does not look at C800h-DFFFh;
+the maker comes from C000h only.  On 86Box's Packard Bell that is the
+LSI Logic ROM's two lines and 03/23/93, which PMD now shows too.
+  - Found, not changed: PMD names IBM for IBM's own VGA and 3dfx for a
+Voodoo3, MSD Unknown; PMD's report cuts a value at column 76 where
+MSD's /P report carries the rest to the next line (a 49-character
+Video BIOS Version loses its last character).
+  Files: CMD\PMD\PGSYS.C (computer_names, bios_names, get_computer,
+option_rom, get_video), TEXT.C (rom_versions, rom_date).
+  DELIVERED: BIN\PMD.EXE 78,513 (78,389).  Tested by the agent in a
+copy of the tree: PMD before and after on PM-DOS from a diskette on
+the 386-and-up machines measured, item 32's 33 cards on the Packard
+Bell, and QEMU, against MSD on the same machines; the Computer and
+Video lines MSD's on every one but the differences above, the CPU's
+name, and QEMU's emulator names.  The rules, run over the ROM dumps
+of every MSD run (XT and 286 ones too), give MSD's lines on all.  The
+same 375 warnings.  RUNTESTS -All in the copy: 136 matched on every
+row, display rows ok, SFTSCAN different on every row - the same with
+the old PMD.EXE (the copy's kernel is 41a5a9a's, the baselines S:'s
+newer one); no baseline moves.  NLSTESTS matched.
+  On S: with the commits before this one: PMD.EXE byte for byte the
+agent's; RUNTESTS 137 x 7 ok, SFTSCAN too, both display rows ok, no
+baseline moved; NLSTESTS matched; the VM's boot check the same.  Into
+IMAGES and the VM's HD16 (PMD.EXE by FATREPL), HD32 and PMDOS.IMG.
