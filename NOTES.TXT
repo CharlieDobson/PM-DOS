@@ -44951,3 +44951,40 @@ the final build's.  On S:: the same 375 warnings; RUNTESTS's RMTEST
 showed one cluster fewer free (PMD.EXE took one more), re-recorded by
 a full -Update, then a plain run: 137 x 7 ok; NLSTESTS matched.  The
 VM's boot check the same but for that cluster.
+
+HARD DISKS ARE NAMED MSDOS5.0 (2026-12-20; AFTER-REVIEW.TXT item 33,
+found by the item 18 round)
+  - MS-DOS 6.22 does not take the BPB of a hard-disk volume named
+'PM-DOS  ', the name BOOT\BOOTHD.ASM and TOOLS\MKDISK.C wrote: it
+works out a BPB of its own (the SYS16 and FORMAT notes above guessed
+as much).  Measured in QEMU with a copy of IMAGES\HD16.IMG as D:: 6.22's
+CHKDSK saw 2,048-byte units and 7,445 lost units in 2,347 chains.
+Named MSDOS5.0, the same disk is clean, with 1,024-byte units and the
+25,776 free the host check counts.
+  - BOOT\BOOT.ASM, BOOTHD.ASM, TOOLS\MKDISK.C and MKMULTI.C write
+MSDOS5.0, as FORMAT and Setup already did.
+  - SYS (CMD\SYS\SYS.ASM) and SYS16 took the OEM name from the boot
+code with it; they keep the target's own now, with its BPB.  A name
+PM-DOS once wrote, 'PM-DOS  ' or FORMAT 0.61's PMDOS0.6, becomes
+MSDOS5.0.  Setup does the same when it reinstalls over a PM-DOS disk
+(CMD\SETUP\DISK.C oem_update).
+  - SYS16 under MS-DOS can now make a PM-DOS hard disk.  sy_agree
+refused one before, because 6.22 read the disk wrongly; with MSDOS5.0
+it reads the disk as the BPB says.  An old-name disk is still refused.
+  - Found on the way, left for later (AFTER-REVIEW item 34): Setup
+cannot reinstall over a PM-DOS disk with no C:\DOS, which every MKDISK
+disk is.
+  DELIVERED: BIN\BOOT.BIN, BOOT16.BIN, BOOT32.BIN, SYS.COM 2,305
+(2,222), SYS16.COM 8,658 (8,589), SETUP.EXE 184,746,
+TESTS\TESTIMG.IMG; IMAGES; the VM's HD16 (OEM name set in place,
+SYS.COM and TESTIMG.IMG by FATREPL), HD32 and its four diskettes.
+Tested in QEMU: PM-DOS SYS onto disks named 'PM-DOS  ', PMDOS0.6 and
+MSWIN4.1 (MSDOS5.0, MSDOS5.0, kept); SYS16 under 6.22 onto MSDOS5.0
+and MSWIN4.1 disks (names kept, and PM-DOS boots from both) and onto
+a 'PM-DOS  ' disk (refused, nothing written); Setup from the CD
+reinstalling over a 'PM-DOS  ' disk (MSDOS5.0).  Each time the BPB
+was kept, the code was BOOT16.BIN's and the host check was clean.  On
+S:: the same 375 warnings; RUNTESTS 137 x 7 and NLSTESTS matched.  A
+first RUNTESTS run, beside four other emulators, had SFTSCAN find one
+"CON" fewer in low memory in one row; run alone, every row matched.
+The VM's boot check is the same as item 23's.

@@ -38,7 +38,9 @@ start:
         jmp     short begin
         nop
 
-bsOEM           db      'PM-DOS  '
+; MSDOS5.0, as FORMAT writes, not our own name: MS-DOS does not trust
+; the BPB under an OEM name it does not know (BOOTHD.ASM says more).
+bsOEM           db      'MSDOS5.0'
 bpbBytesPerSec  dw      512
 bpbSecPerClus   db      1
 bpbRsvdSec      dw      1

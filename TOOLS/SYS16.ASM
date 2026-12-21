@@ -20,7 +20,9 @@
 ; The FAT type decides which of the three gets used, and it is worked
 ; out here from the TARGET's own BPB by the usual cluster-count rule,
 ; because there is no PM-DOS kernel around to answer 21h/F1h AL=1.
-; The target keeps that BPB: only the code around it is replaced.
+; The target keeps that BPB and its OEM name, but for the names older
+; PM-DOS boot sectors and FORMAT wrote: only the code around them is
+; replaced.
 ; Anything the target's own FORMAT put on the disk - FATs, root,
 ; FSInfo - is left alone, exactly as SYS.COM leaves it.
 ;
@@ -159,14 +161,14 @@ ENDIF
 
 ;--- pick the matching boot code and give it the target's BPB --------
         mov     si,OFFSET img_fat12
-        mov     cx,3Eh - 0Bh            ; BPB span: through the FAT16
-        cmp     byte ptr [fat_type],12  ; EBPB, or the longer FAT32 one
-        je      sy_haveimg
+        mov     cx,3Eh - 03h            ; OEM name and BPB: through the
+        cmp     byte ptr [fat_type],12  ; FAT16 EBPB, or the longer
+        je      sy_haveimg              ; FAT32 one
         mov     si,OFFSET img_fat16
         cmp     byte ptr [fat_type],16
         je      sy_haveimg
         mov     si,OFFSET img_fat32
-        mov     cx,5Ah - 0Bh
+        mov     cx,5Ah - 03h
 sy_haveimg:
         push    cx
         mov     di,[work_sec]
@@ -174,11 +176,34 @@ sy_haveimg:
         rep     movsb
         pop     cx
 
-        mov     si,[tgt_sec]            ; the target's own numbers back
-        add     si,0Bh                  ; over the boot code
+        mov     si,[tgt_sec]            ; the target's own name and
+        add     si,03h                  ; numbers back over the boot code
         mov     di,[work_sec]
-        add     di,0Bh
+        add     di,03h
         rep     movsb
+
+        ; ...but not a name PM-DOS once wrote, under which MS-DOS does
+        ; not trust the BPB (BOOTHD.ASM): FORMAT's MSDOS5.0 in its place
+        mov     bx,OFFSET oem_old
+        mov     dx,OEM_OLDN
+sy_oemchk:
+        mov     si,[work_sec]
+        add     si,03h
+        mov     di,bx
+        mov     cx,8
+        repe    cmpsb
+        je      sy_oemnew
+        add     bx,8
+        dec     dx
+        jnz     sy_oemchk
+        jmp     short sy_oemok
+sy_oemnew:
+        mov     di,[work_sec]
+        add     di,03h
+        mov     si,OFFSET oem_new
+        mov     cx,8
+        rep     movsb
+sy_oemok:
 
 ;--- room for stage 2, checked BEFORE a byte is written --------------
 ; A disk whose reserved area is one sector has nowhere to put the
@@ -385,11 +410,13 @@ sf_bad:
 ; sy_agree - does the host DOS read this volume the way its BPB says?
 ;            CF if it does not.
 ;
-; It is not a silly question.  MS-DOS 6.0 refuses a FAT16 BPB with
-; nine reserved sectors - which is exactly what a PM-DOS hard disk
-; has, because stage 2 lives in them - calls the volume a "probable
-; non-DOS disk", and quietly invents a geometry of its own: CHKDSK
-; reports half the clusters at twice the size.  Sectors still go
+; It is not a silly question.  MS-DOS 6.0 refused a FAT16 BPB on a
+; PM-DOS hard disk, called the volume a "probable non-DOS disk", and
+; quietly invented a geometry of its own: CHKDSK reports half the
+; clusters at twice the size.  This blamed the nine reserved sectors
+; stage 2 lives in, but on 6.22 it is the OEM name, 'PM-DOS  ' then:
+; the same disk named MSDOS5.0 is read as its BPB says (BOOTHD.ASM).
+; A disk still named so is refused here.  Sectors still go
 ; where they are asked to, because INT 25h/26h count from the start
 ; of the volume, so the boot sector and stage 2 would land correctly
 ; - and then the three files would be written into a directory PM-DOS
@@ -952,6 +979,10 @@ tgt_log     db  0
 tgt_letter  db  0
 fat_type    db  0
 sys_attr    db  0
+oem_old     db  'PM-DOS  '                ; OEM names PM-DOS once wrote:
+            db  'PMDOS0.6'                ; boot sectors, and FORMAT 0.61
+OEM_OLDN    EQU ($ - oem_old) / 8
+oem_new     db  'MSDOS5.0'                ; FORMAT's now
 
 name_io     db  'PMIO.SYS',0
 name_dos    db  'PMDOS.SYS',0

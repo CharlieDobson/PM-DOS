@@ -51,8 +51,18 @@ start:
 ;---------------------------------------------------------------------
 ; BPB template.  MKDISK overwrites all of it; only its length matters
 ; here, because that is where the code begins.
+;
+; THE OEM NAME IS MSDOS5.0, as FORMAT, FDISK and Setup write it.  It was
+; 'PM-DOS  ', and MS-DOS 6.22 does not take the BPB of a hard-disk
+; volume under a name it does not know: it works out a layout of its
+; own, so its CHKDSK saw 2,048-byte clusters on a disk of 1,024-byte
+; ones and thousands of lost units, and anything it wrote there would
+; have landed in the wrong places.  The same disk named MSDOS5.0 checks
+; clean.  SYS, SYS16 and Setup keep a disk's own name, but put this
+; one in place of a name PM-DOS once wrote ('PM-DOS  ', or FORMAT
+; 0.61's PMDOS0.6).
 ;---------------------------------------------------------------------
-bsOEM           db      'PM-DOS  '
+bsOEM           db      'MSDOS5.0'
 bpbBytesPerSec  dw      512
 bpbSecPerClus   db      2
 bpbRsvdSec      dw      9

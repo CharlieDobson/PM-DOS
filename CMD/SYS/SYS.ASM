@@ -179,16 +179,39 @@ sy_room:
         jb      sy_noroom
 sy_roomok:
 
-        mov     ecx,3Eh - 0Bh           ; the BPB span to preserve:
-        cmp     byte ptr [src_type],32  ; through the FAT16 EBPB, or
-        jne     sy_span                 ; the longer FAT32 one
-        mov     ecx,5Ah - 0Bh
+        mov     ecx,3Eh - 03h           ; the span to preserve: the OEM
+        cmp     byte ptr [src_type],32  ; name and the BPB through the
+        jne     sy_span                 ; FAT16 EBPB, or the longer
+        mov     ecx,5Ah - 03h           ; FAT32 one
 sy_span:
-        mov     esi,[tgt_sec]           ; target's own numbers over
-        add     esi,0Bh                 ; the source's boot code
+        mov     esi,[tgt_sec]           ; target's own name and numbers
+        add     esi,03h                 ; over the source's boot code
         mov     edi,[src_sec]
-        add     edi,0Bh
+        add     edi,03h
         rep     movsb
+
+        ; ...but not a name PM-DOS once wrote, under which MS-DOS does
+        ; not trust the BPB (BOOTHD.ASM): FORMAT's MSDOS5.0 in its place
+        mov     ebx,OFFSET oem_old
+        mov     edx,OEM_OLDN
+sy_oemchk:
+        mov     esi,[src_sec]
+        add     esi,03h
+        mov     edi,ebx
+        mov     ecx,8
+        repe    cmpsb
+        je      sy_oemnew
+        add     ebx,8
+        dec     edx
+        jnz     sy_oemchk
+        jmp     short sy_oemok
+sy_oemnew:
+        mov     edi,[src_sec]
+        add     edi,03h
+        mov     esi,OFFSET oem_new
+        mov     ecx,8
+        rep     movsb
+sy_oemok:
 
         ; WHERE STAGE 2 IS (S2_FIELD, PMDOS.INC).  On the source it is
         ; wherever its own field says - a drive SETUP upgraded keeps it
@@ -564,6 +587,10 @@ name_rm     db  'RMDOS.SYS',0
 name_cd     db  'RMCD.SYS',0
 name_cmd    db  'CMD.EXE',0
 name_c16    db  'COMMAND.COM',0
+oem_old     db  'PM-DOS  '                ; OEM names PM-DOS once wrote:
+            db  'PMDOS0.6'                ; boot sectors, and FORMAT 0.61
+OEM_OLDN    EQU ($ - oem_old) / 8
+oem_new     db  'MSDOS5.0'                ; FORMAT's now
 src_path    db  'A:\'
             db  16 dup(0)
 tgt_path    db  'A:\'

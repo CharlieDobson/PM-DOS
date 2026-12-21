@@ -3330,8 +3330,8 @@ itp_out:
 ; There is no OEM *string* in this call, or anywhere else in the DOS
 ; API - just this byte and the serial.  The one OEM string a DOS
 ; system carries is the 8-byte OEM name in a FAT boot sector, and
-; ours already says 'PM-DOS  ' (BOOT.ASM's bsOEM; MKDISK writes the
-; same into hard-disk volume boot records).
+; ours said 'PM-DOS  ' until MS-DOS 6.22 was found not to trust the
+; BPB under it; it says MSDOS5.0 now, as FORMAT's does (BOOTHD.ASM).
 ;=====================================================================
 PMDOS_OEM       EQU     03h
 

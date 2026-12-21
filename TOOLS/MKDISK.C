@@ -675,8 +675,8 @@ static int build_hd(int fat32, long mb, int argc, char **argv, int firstfile,
     } else {
         vbr[0] = 0xEB; vbr[1] = 0xFE; vbr[2] = 0x90;  /* jmp $         */
     }
-    memcpy(vbr + 3, "PM-DOS  ", 8);
-    put16(vbr + 11, SECSIZE);
+    memcpy(vbr + 3, "MSDOS5.0", 8);                /* MS-DOS trusts the  */
+    put16(vbr + 11, SECSIZE);                       /* BPB under this name */
     vbr[13] = (uint8_t)spc;
     put16(vbr + 14, (uint16_t)rsvd);
     vbr[16] = 2;                                    /* FAT copies      */

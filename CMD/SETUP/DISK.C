@@ -637,6 +637,26 @@ void disk_examine( void )
 #endif
 }
 
+/* The OEM name a boot sector gets: FORMAT's.  MS-DOS does not trust the
+   BPB under a name it does not know, and PM-DOS once wrote two of them:
+   'PM-DOS  ' in its boot sectors (BOOT\BOOTHD.ASM) and PMDOS0.6 in
+   FORMAT 0.61. */
+static const char oem_ms[] = "MSDOS5.0";
+static const char *const oem_old[] = { "PM-DOS  ", "PMDOS0.6" };
+
+/* Put MSDOS5.0 over an OEM name PM-DOS once wrote; any other stays. */
+static void oem_update( uint8_t *boot )
+{
+    unsigned i;
+
+    for ( i = 0; i < sizeof( oem_old ) / sizeof( oem_old[0] ); i++ ) {
+        if ( mem_cmp( boot + 3, oem_old[i], 8 ) == 0 ) {
+            mem_cpy( boot + 3, oem_ms, 8 );
+            return;
+        }
+    }
+}
+
 #if HALF32
 /* nonzero when the unformatted partition is the one Setup made */
 int disk_marked( void )
@@ -782,11 +802,10 @@ int disk_activate( int made )
 
 static void bpb_write( uint8_t *boot, const BPB *bpb, int fat32, uint32_t serial )
 {
-    static const char oem[] = "MSDOS5.0";
     char label[12];
     int i, at = fat32 ? 0x40 : 0x24;
 
-    mem_cpy( boot + 3, oem, 8 );
+    mem_cpy( boot + 3, oem_ms, 8 );
     WR16( boot + 0x0B, SECSIZE );
     boot[0x0D] = bpb->spc;
     WR16( boot + 0x0E, bpb->rsvd );
@@ -1193,9 +1212,11 @@ int disk_bootable( void )
             goto out;
         }
     }
-    /* stage 1: our code round the volume's BPB and OEM name */
+    /* stage 1: our code round the volume's BPB and OEM name, unless the
+       name is one PM-DOS used to write */
     mem_cpy( sec, fat32 ? code_fat32 : code_fat16, SECSIZE );
     mem_cpy( sec + 3, old + 3, (uint16_t)(span - 3) );
+    oem_update( sec );
     sec[fat32 ? 0x40 : 0x24] = 0x80;
     WR32( sec + VBR_S2, where );
     if ( plat_vol_write( tgt.drive, 0, 1, sec ) ) {
