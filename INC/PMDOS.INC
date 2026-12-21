@@ -5406,6 +5406,15 @@ SFTF_RESTAMP    EQU     0400h                   ; written, then committed: the
                                                 ; next commit or close still
                                                 ; writes the entry and stamps
                                                 ; it (sc_body), as 6.22 does
+SFTF_NETWR      EQU     0800h                   ; a net file written since its
+                                                ; open: each close dates it by
+                                                ; the clock unless 5701h's
+                                                ; date stands, and the last
+                                                ; sends that date (net_close),
+                                                ; as WfW's redirector does.
+                                                ; SFTF_DIRTY on a net file:
+                                                ; written since the open or
+                                                ; the last 68h (4400h's 40h)
 SFTF_NET        EQU     0040h                   ; a file on a network drive: its
                                                 ; bytes are on an SMB server, read
                                                 ; and written through the NDTF_REDIR

@@ -61,11 +61,19 @@ f44_get:
         jz      f44_gloc
         mov     byte ptr [rd_callloc],4
 f44_gloc:
-        mov     dx,[si+SFT_DEVINFO]     ; a device's word, or a file's
-                                        ; drive - sft_setdev and
-                                        ; sub_fromdir wrote it
-        and     dh,NOT NF_NOINH AND 0FFh        ; less no-inherit, which 6.22's
-                                        ; 4400h does not show (sft_askmode)
+        ; THE FLAGS WORD'S LOW BYTE, AND A DEVICE'S HEADER'S HIGH BYTE, as
+        ; DOS builds the answer (DOS4SRC dos\ioctl.asm, ioctl_read): a
+        ; file's high byte - no-inherit, 5701h's no-date, a redirector's
+        ; 80h - is not shown.  6.22: a file opened 3D80h, 1042h, answers
+        ; 0042h, PRN (00C0h) A0C0h; WfW's redirector's file 004Ah
+        ; (measured, SFT36.TXT T1, T2).  Until 2026-12-21 the entry kept
+        ; the answer itself, and this gave it back less no-inherit.
+        movzx   dx,byte ptr [si+SFT_DEVINFO]    ; sft_setdev, drv_setsft
+        test    dl,80h                          ; and sub_fromdir wrote it
+        jz      f44_gfile
+        call    drv_attr                        ; -> AX, the header's word
+        mov     dh,ah
+f44_gfile:
         mov     [bp+F_DX],dx
         mov     [bp+F_AX],dx
         jmp     i21_ok
@@ -146,7 +154,10 @@ f44_io:
         call    i21_hsft
         call    f44_isdrv
         jc      f44_unsup
-        test    word ptr [si+SFT_DEVINFO],DVA_IOCTL
+        push    ax
+        call    drv_attr                ; the header's (the entry's flags
+        test    ax,DVA_IOCTL            ; word has only the low byte)
+        pop     ax
         jz      f44_unsup
         mov     cx,[bp+F_CX]
         mov     es,[bp+F_DS]
@@ -361,9 +372,10 @@ f44g_unsup:
         jmp     f44_unsup
 
 ;--- 0Ah: is the HANDLE somebody else's?  DX = DOS's flags word for it,
-;--- whose bit 15 says a redirector's file - for a device or a file of
-;--- this DOS's own, the same word 00h answers, but with the no-inherit
-;--- bit (1000h), which 00h leaves out; 6.22's two differ the same way.
+;--- whose bit 15 says a redirector's file: the word itself, which 00h
+;--- gives only the low byte of, with a device's header's high byte
+;--- (6.22: CON 00D3h, opened 3D80h 10D3h, a file 5701h dated 4002h;
+;--- measured, SFT36.TXT T2).
 f44_hremote:
         call    i21_hsft
         mov     dx,[si+SFT_DEVINFO]

@@ -198,11 +198,21 @@ jr_refused:
 jr_more:
         mov     eax,ebx
         imul    eax,SFT_LEN
-        mov     eax,dword ptr [sft_tbl+eax+SFT_FLAGS]
-        test    eax,SFTF_DEVICE OR SFTF_NET
+        lea     esi,[sft_tbl+eax]
+        mov     eax,dword ptr [esi+SFT_FLAGS]
+        test    eax,SFTF_DEVICE
         jnz     jr_out
         test    eax,SFTF_INUSE
         jz      jr_out
+        ; A SHARE'S FILE: nothing to commit, but a written one is dated by
+        ; this close, as WfW's redirector dates its entry (net_stamp,
+        ; NETFS.INC; SFT36.TXT N4).  Its time went to the server with
+        ; the last close only, and still does (DUPDT.TXT Q1).
+        test    eax,SFTF_NET
+        jz      jr_local
+        call    net_stamp
+        jmp     short jr_out
+jr_local:
         test    eax,SFTF_DIRTY OR SFTF_RESTAMP
         jz      jr_out                  ; nothing owed on this disk
         mov     eax,6800h               ; the kernel's own commit

@@ -523,8 +523,11 @@ tm_out:
         call    putc
         mov     ax,[res2]
         call    put4
-        test    word ptr [res],8000h
-        jz      in_bad
+        ; 4400h gives a file's flags' low byte alone, AH 0 (DOS4SRC
+        ; dos\ioctl.asm, ioctl_read; WfW's redirector's file 004Ah,
+        ; SFT36.TXT); 440Ah gives the word, bit 15 and all
+        test    word ptr [res],0FF80h
+        jnz     in_bad
         test    word ptr [res2],8000h
         jz      in_bad
         call    ok
@@ -2254,7 +2257,7 @@ t_open      db  '  3Dh open it to read, deny none:$'
 t_lseek     db  '  4202h, deny none, from the redirector:$'
 t_read      db  '  3Fh read it into an odd offset:$'
 t_times     db  '  5700h, the date it was given:$'
-t_info      db  '  4400h and 440Ah, bit 15:$'
+t_info      db  '  4400h a file, 440Ah bit 15:$'
 t_dup       db  '  45h, and both closed:$'
 t_new       db  '  5Bh on a name that is there:$'
 t_remote    db  '  4409h on the drive: $'

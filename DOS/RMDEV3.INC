@@ -228,7 +228,7 @@ rcc_prn:
 rcc_name:
         mov     dword ptr [rcc_dev+0Ah],eax
         add     byte ptr [rcc_dev+0Dh],dl
-        mov     word ptr [rcc_dev+4],80C0h      ; PRN's and LPTn's attribute,
+        mov     word ptr [rcc_dev+4],0A0C0h     ; PRN's and LPTn's attribute,
         cmp     bl,DEV_AUX                      ; as their header has it
         jne     rcc_attr                        ; (RMINFO.INC, rsi_devtab)
         mov     word ptr [rcc_dev+4],8000h      ; AUX's and COMn's

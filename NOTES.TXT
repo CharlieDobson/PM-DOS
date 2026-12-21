@@ -45596,3 +45596,83 @@ RUNTESTS moved RMTEST's free space by three clusters in all seven rows
 (SETUP.EXE is larger) and CACHETST's count of writes owed, 4 -> 5, in
 all but 386-4, and nothing else; the baselines are re-recorded with
 the next entry's change.  NLSTESTS matched.
+
+THE FILE TABLE'S FLAGS WORD AS 6.22 KEEPS IT (2026-12-21;
+AFTER-REVIEW.TXT item 36, T1-T5 and LDR18's 13.5, the recommended
+fixes, done by agent SFT36; its notes are C:\Temp\pmk\sft36\SFT36.TXT)
+  - RMDOS's files carry 40h, "not written", in DOS's flags word from
+the open or the create until a write or a 5701h, as 6.22's do:
+Windows' own files in the chain are 1042h, were 1002h, and a file
+5701h dated is 4002h.  A 3Ch over a file is clean again once the cut
+is on the disk, so a close with nothing written after it leaves the
+create's time, as 6.22's does; RMDOS dated it again at the close.
+  - RMDOS's devices keep DOS's flags word alone: CON 00D3h, AUX and PRN
+00C0h, NUL 00C4h, a loaded driver's the header's low five bits with
+C0h.  4400h adds the header's high byte when asked (CON 80D3h, PRN
+A0C0h, which is 6.22's PRN header now in RMDOS too), so a driver's
+bit 12 shows there again (LDR18's 13.5); 440Ah gives the word itself,
+10D3h for a CON opened 3D80h.  The entry kept 4400h's answer, so 440Ah
+and anything reading the chain saw 80C0h and 80D3h.
+  - RMDOS's PRN starts in mode 1, for writing only, as 6.22's.
+  - In the box, 4400h on a file gives the low byte of the word 6.22
+keeps, the drive and 40h until written, where it gave 0000h; 440Ah
+answers for files and devices (1042h, 4002h, 00D3h, 10D3h) where it
+said "invalid function".  A share's file answers as WfW's redirector
+does: 004Ah, 000Ah once written, 004Ah again after a 68h; 440Ah 804Ah.
+  - Left: the standard handles' owner stays 0000h; 6.22's is SYSINIT's
+PSP, ended and in free memory (SFT36.TXT, T4).  Found, not changed:
+the box's PRN is 80C0h at 4400h (6.22 A0C0h), its 4400h leaves AX
+alone, a device's 5700h fails (6.22 gives the open's stamp), and CLOCK$
+cannot be opened, in RMDOS either.
+  Files: DOS\RMFILE2.INC, RMDEV.INC, RMDEV3.INC, RMINFO.INC,
+RMIOCTL.INC; INT21.INC's 44h (f44_get, f44_hremote, sft_dosword) and
+57h for a share's file; TOOLS\NETTEST.ASM's check.
+  - TOOLS\NETTEST.ASM's check "4400h and 440Ah, bit 15" wanted bit 15
+at 4400h, which DOS never gives a file (DOS4SRC dos\ioctl.asm,
+ioctl_read) and WfW's redirector's file does not show (004Ah).  Now
+4400h on a file must have no high byte, and 440Ah bit 15.
+  DELIVERED: BIN\RMDOS.SYS 57,803 (57,790), PMDOS.SYS 216,544 (the
+same size: the code grew inside the data's alignment); IMAGES; the
+VM's HD16 (PMDOS.SYS and RMDOS.SYS by FATREPL), HD32 and PMDOS.IMG.
+Tested by agent SFT36 in a copy of the tree against MS-DOS 6.22 and
+WfW 3.11 on 6.22 in DOSBox-X: its probe (S36) and LDR18's G4P and
+SFTW, before and after, in PM-DOS's box, parked on RMDOS, and in WfW's
+boxes on PM-DOS (plain, 32-bit file access, no VSHARE); every file and
+device line 6.22's but those left above.  FQ3, L6 and CHKDSK the same
+before and after.  Merged here over item 35's change to the same
+files; the same 375 warnings.  RUNTESTS moved APITEST (stdout's 4400h,
+0002 now, 6.22's answer), SFTSCAN (the kernel grew), NETTEST (the
+check's line, "4400h a file, 440Ah bit 15: calls 0059 8059 ok") and,
+for the SETUP entry above, RMTEST and CACHETST, on every row, and
+nothing else; re-recorded by a full -Update, then a plain run:
+137 x 7 and both display rows ok.  NLSTESTS matched; the VM's boot
+check the same.
+
+A SHARE'S FILE DATED AT EVERY CLOSE, AND A COMMIT'S STAMP IN THE
+HANDLE (2026-12-21; AFTER-REVIEW.TXT item 38, N2-N4, matched to 6.22
+and WfW 3.11 on 6.22, done by agent SFT36; its notes are
+C:\Temp\pmk\sft36\SFT36.TXT)
+  - A share's file written since its open is dated by the clock at
+each close, a copy's too, unless a 5701h after the last write stands,
+and the last close sends that date to the server, as WfW's redirector
+does.  5700h through the original after a copy that wrote has closed
+gives the copy's close; a 5701h followed by a write gives the clock.
+The server kept the time of the last write, or the 5701h's.  Both
+halves: the box (SFTF_NETWR) and RMDOS's own redirector.
+  - A 68h or a copy's close puts the stamp it gives the directory
+entry in the handle as well, so 5700h answers it, as 6.22 does; the
+handle kept the open's.
+  - Left: WfW's redirector holds writes back and sends them with an
+SMB FLUSH at a copy's close; PM-DOS sends each write as it is made,
+so the server's write time is the write's (SFT36.TXT, N1).  Found, not
+changed: RMDOS's own redirector says "written" at 4400h after a 68h
+and shows 5701h at 440Ah, where WfW's does neither.
+  Files: INC\PMDOS.INC (SFTF_NETWR), DOS\NETFS.INC, JFT.INC,
+RMNET2.INC, and INT21.INC's sc_body.  INT21.INC belongs to both
+entries.
+  DELIVERED: with the entry above (the same two files).  Tested by
+the agent with DUPDT's DUPD a-j and its own probe on the SMB1 peer
+(K:), natively and in WfW's box on PM-DOS, against WfW on 6.22: the
+peer's log has the same requests, sizes and order as before, only the
+CLOSE's date moved, and every DUPD file on the share is byte for byte
+the one WfW wrote.  On C:, DUPD and the probe give 6.22's stamps.

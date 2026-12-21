@@ -209,8 +209,8 @@ drv_short:
         pop     bx
         ret
 
-;--- drv_attr - SI = the SFT of a loaded device -> AX = its header's
-;--- attribute word.  Everything else kept.
+;--- drv_attr - SI = the SFT of a device, loaded or this DOS's own -> AX
+;--- = its header's attribute word.  Everything else kept.
 drv_attr:
         push    di
         push    es
@@ -302,11 +302,18 @@ dfd_hit:
 
 ;=====================================================================
 ; drv_setsft - SI = an SFT being made for the driver at [rd_drvhdr].
-;              Its header, its name, and the device information word
-;              DOS builds from the header's attributes: the high byte
-;              as the header has it (IOCTL, output until busy, open and
-;              close), "a device, input not at its end", and the low
-;              five bits - standard in and out, NUL, clock, INT 29h.
+;              Its header, its name, and the flags word DOS builds from
+;              the header's attributes: "a device, input not at its
+;              end" and the low five bits - standard in and out, NUL,
+;              clock, INT 29h - with a high byte of 0 (DOS4SRC
+;              dos\dir2.asm DEVNAME, dos\mknode.asm DOOPEN).  The
+;              header's high byte (IOCTL, output until busy, open and
+;              close) is 4400h's to add (RMIOCTL.INC, f44_get).
+;
+; IT KEPT THE HIGH BYTE until 2026-12-21, less bit 12, which in the
+; flags word is no-inherit: 440Ah and a program reading the chain saw
+; the header's bits, and a driver with bit 12 (a network device, 1000h)
+; lost it from 4400h's answer, which 6.22 gives whole (SFT36.TXT T2).
 ;=====================================================================
 drv_setsft:
         push    ax
@@ -321,8 +328,8 @@ drv_setsft:
         mov     word ptr [si+SFT_DEVPTR+2],ax
         les     di,dword ptr [si+SFT_DEVPTR]
         mov     ax,word ptr es:[di+4]
-        and     ax,0EF1Fh               ; not bit 12, which is the flags
-        or      al,80h OR DIF_EOF       ; word's no-inherit (sft_askmode)
+        and     ax,001Fh                ; the low five bits alone
+        or      al,80h OR DIF_EOF
         mov     word ptr [si+SFT_DEVINFO],ax
         ; the name, as the header spells it, and a blank extension
         push    ds

@@ -38,6 +38,9 @@ rd_sftinit:
         add     si,SFT_LEN
         mov     al,DEV_PRN
         call    sfti_dev                ; 2 - PRN
+        mov     word ptr [si+SFT_MODE],1        ; for writing only, as 6.22's
+                                        ; PRN entry has it (measured
+                                        ; 2026-12-21, SFT36.TXT T3)
 
         ; And the process's own table, which points at them
         mov     es,[h_psp]
@@ -69,27 +72,32 @@ sfti_dev:
 
 ;--- sft_setdev - AL = a device index, SI = its entry: the device
 ;--- (not sft_devinfo: wasm folds case, and that is the equate above)
-;--- information word 4400h answers with, and the far pointer to the
-;--- device's header in the block below 64K (RMINFO.INC, rd_sysinit).
+;--- flags word DOS keeps for it, and the far pointer to the device's
+;--- header in the block below 64K (RMINFO.INC, rd_sysinit).
+;---
+;--- THE FLAGS WORD ALONE, NOT 4400h'S ANSWER: a device's high byte is
+;--- 0 and its low byte is the header's low five bits with 80h and 40h,
+;--- as DOS4SRC dos\dir2.asm (DEVNAME) and dos\mknode.asm (DOOPEN) build
+;--- it; 4400h ORs the header's high byte in when asked (f44_get,
+;--- DOS4SRC dos\ioctl.asm).  6.22 shows 00C0h, 00D3h, 00C4h here
+;--- (measured, SFT36.TXT T2); this kept 80C0h, 80D3h and 80C4h, so
+;--- 440Ah and a program reading the chain saw the header's high byte.
 sft_setdev:
         push    ax
         push    bx
-        mov     word ptr [si+SFT_DEVINFO],80C0h  ; a character device, not
+        mov     word ptr [si+SFT_DEVINFO],00C0h  ; a character device, not
                                                 ; at its end: PRN, AUX, LPTn
-                                                ; and COMn, as the kernel's
-                                                ; 4400h answers them (and
-                                                ; MS-DOS 6.22's PRN, K3G.ASM)
+                                                ; and COMn
         movzx   bx,al
         imul    bx,bx,RL_DEVLEN
         add     bx,RL_DEVS                      ; CON, AUX, PRN in that order
         cmp     al,DEV_CON
         jne     sdi_notcon
-        mov     word ptr [si+SFT_DEVINFO],80D3h  ; ...the console, with
+        mov     word ptr [si+SFT_DEVINFO],00D3h  ; ...the console, with
 sdi_notcon:                                     ; standard in and out
         cmp     al,DEV_NUL
         jne     sdi_notnul
-        mov     word ptr [si+SFT_DEVINFO],80C4h  ; ...the bit bucket, as
-                                                ; MS-DOS 6.22 says it
+        mov     word ptr [si+SFT_DEVINFO],00C4h  ; ...the bit bucket
         mov     bx,RL_NULDEV
 sdi_notnul:
         mov     [si+SFT_DEVPTR],bx
@@ -494,14 +502,14 @@ sg_bad:
 ;             bit 15 of DOS's flags word set and bit 7, a device, clear.
 ;             Every register is kept.
 ;
-; BIT 15 ALONE IS NOT ENOUGH HERE, though it is in MS-DOS.  This DOS's
-; own devices keep in that word what 4400h answers - 80D3h for CON,
-; 80C0h for AUX and PRN - and 4400h's high byte is the device header's,
-; whose bit 15 means "a character device".  MS-DOS keeps the flags alone
-; in the entry and builds 4400h's answer when asked; here the answer is
-; kept, so a device's bit 15 is set, and the first child to end with
-; CON inherited closed it through the redirector (NETTEST, 2026-10-07).
-; A redirector's entry is a file, so bit 7 tells them apart.
+; BIT 7 IS TESTED TOO, though MS-DOS tests bit 15 alone.  Until
+; 2026-12-21 this DOS's own devices kept in that word what 4400h answers
+; - 80D3h for CON, 80C0h for AUX and PRN, the header's high byte with
+; its bit 15, "a character device" - and the first child to end with CON
+; inherited closed it through the redirector (NETTEST, 2026-10-07).  The
+; entry keeps DOS's flags alone now, a device's high byte 0, as MS-DOS
+; keeps them (sft_setdev); a redirector's entry is a file, so bit 7
+; still tells them apart if a driver's ever has bit 15.
 ;=====================================================================
 sft_isnet:
         push    ax
@@ -1445,8 +1453,13 @@ f40_trunc:
 ;--- commit and close after a write: 5700h after a write still gives
 ;--- the open's stamp.  This took the write's time until 2026-12-20, and
 ;--- 5700h gave it back (LOC6.TXT E2).
+;---
+;--- THE FLAGS WORD SAYS IT TOO, as DISKWRITE's WRITE_OK clears it:
+;--- not clean (NF_CLEAN), and no 5701h date to keep (NF_NODATE).  6.22
+;--- shows 0002h after a write of any length (measured, SFT36.TXT T1).
 sft_touch:
         or      byte ptr [si+SFT_FLAGS],SFF_DATENOW
+        and     word ptr [si+SFT_DEVINFO],NOT (NF_NODATE * 256 OR NF_CLEAN) AND 0FFFFh
         ret
 f40_dev:
         mov     byte ptr [rd_callloc],4 ; a device: 59h's locus (fn59)
@@ -2054,13 +2067,17 @@ f57_set:
         je      f57_netset
         or      byte ptr [si+SFT_FLAGS],SFF_WRITTEN
         and     byte ptr [si+SFT_FLAGS],NOT SFF_DATENOW AND 0FFh
-        jmp     i21_ok
+        test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
+        jnz     f57_done                ; a device's word is the device's
 f57_netset:
-        ; A redirector's file says it in DOS's flags word, where the
-        ; redirector looks at its close: not clean, and do not stamp it
-        ; (DOS4SRC dos/handle.asm, $File_Times)
+        ; DOS's flags word says it, a file of this DOS's as a redirector's
+        ; (which looks at it at its close): not clean, and do not stamp it
+        ; (DOS4SRC dos/handle.asm, $File_Times).  6.22 shows 4002h for C:
+        ; (measured, SFT36.TXT T1); a disk file's 4400h leaves the high
+        ; byte out (f44_get).
         and     byte ptr [si+SFT_DEVINFO],NOT NF_CLEAN AND 0FFh
         or      byte ptr [si+SFT_DEVINFO+1],NF_NODATE
+f57_done:
         jmp     i21_ok
 f57_fn:
         jmp     i21_unsup
@@ -2921,7 +2938,14 @@ sub_fromdir:
 
         mov     al,[rp_drv]
         mov     [si+SFT_DRIVE],al
-        mov     byte ptr [si+SFT_DEVINFO],al    ; a file: its drive, and
+        ; A FILE: ITS DRIVE, AND NOT WRITTEN (NF_CLEAN), as every open and
+        ; create starts it (DOS4SRC dos\mknode.asm, DOOPEN): 6.22 shows
+        ; 0042h for C: until a write or 5701h (sft_touch, fn57) takes the
+        ; bit off; a 68h does not put it back.  This never set it, so
+        ; Windows' files were 1002h where 6.22's are 1042h (measured,
+        ; LDR18.TXT 13 and SFT36.TXT T1).
+        or      al,NF_CLEAN
+        mov     byte ptr [si+SFT_DEVINFO],al
         mov     byte ptr [si+SFT_DEVINFO+1],0   ; no device bit
         ; THE DRIVE'S PARAMETER BLOCK, WHERE DOS PUTS IT (2026-11-21) - it
         ; was FFFF:FFFF, "there is none", from before rd_sysinit built
@@ -3054,6 +3078,13 @@ sub_create:
         call    file_commit             ; ...now, as MS-DOS writes it: a disk
                                         ; that refuses it refuses the create
                                         ; (i21_cfail; KERN4.TXT, K4 W)
+        ; AND THEN IT IS A CLEAN FILE AGAIN: 6.22 dates the file at the
+        ; create, shows 0042h for it, and its close writes nothing if
+        ; nothing more was written (measured, SFT36.TXT T1: 3Ch over a
+        ; file, closed 3 s later, keeps the create's time).  This dated it
+        ; again at the close.
+        and     byte ptr [si+SFT_FLAGS],NOT (SFF_WRITTEN OR SFF_DATENOW) AND 0FFh
+        or      byte ptr [si+SFT_DEVINFO],NF_CLEAN
         jmp     sc2_local
 
 sc2_new:

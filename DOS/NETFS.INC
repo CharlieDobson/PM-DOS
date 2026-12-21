@@ -567,8 +567,16 @@ nrw_out:
 ;             here stayed).  A write that moved no byte of the ones
 ;             asked - the server's disk full, or FFFFFFFFh (net_rw) -
 ;             grows nothing, wherever the position stands.  EDX lost.
+;
+; AND THE FILE IS A WRITTEN ONE (SFTF_NETWR): its closes date it by the
+; clock (net_close, net_stamp), a 5701h before the write forgotten, as
+; WfW's redirector dates a written file (measured, SFT36.TXT N2: write,
+; 5701h, write, and the CLOSE sends the clock), and 4400h no longer says
+; "not written" (SFTF_DIRTY, until a 68h: 000Ah, then 004Ah for K:).
 ;---------------------------------------------------------------------
 net_wrote:
+        or      dword ptr [esi+SFT_FLAGS],SFTF_NETWR OR SFTF_DIRTY
+        and     dword ptr [esi+SFT_FLAGS],NOT SFTF_SETDT
         add     [esi+SFT_POS],eax
         mov     edx,[esi+SFT_POS]
         jecxz   nwd_size
@@ -794,6 +802,7 @@ nwr_fail:
 ;=====================================================================
 net_close:
         pushad
+        call    net_stamp                       ; written: the clock's time
         call    net_twin                        ; -> EDI, another copy
         jnc     ncl_shared
         mov     ebx,REDIR_CLOSE
@@ -804,8 +813,11 @@ net_close:
         mov     eax,[esi+SFT_CLUSTER]
         mov     [net_req+NR_HANDLE],eax
         ; 5701h dated it (fn57 sets SFTF_SETDT): the date goes with the
-        ; close, or the server keeps the time of the last write
-        test    dword ptr [esi+SFT_FLAGS],SFTF_SETDT
+        ; close, or the server keeps the time of the last write.  AND A
+        ; WRITTEN FILE'S, the clock's at this close (net_stamp), as WfW's
+        ; CLOSE carries it (measured, DUPDT.TXT N2, SFT36.TXT); this sent
+        ; none until 2026-12-21, and the server kept the last write's.
+        test    dword ptr [esi+SFT_FLAGS],SFTF_SETDT OR SFTF_NETWR
         jz      ncl_send
         movzx   eax,word ptr [esi+SFT_DATE]
         shl     eax,16
@@ -831,11 +843,21 @@ ncl_free:
         ; Until 2026-12-12 that close closed the file on the server under
         ; handle 1: ECHO's bytes went nowhere, and the driver was free to
         ; give the same handle to the next file opened.  The last copy to
-        ; close closes the file, with a date 5701h gave this one.
+        ; close closes the file, with a date 5701h gave this one - or,
+        ; written through this one, the clock's at its close (net_stamp),
+        ; which 5700h through the other gives from now on, as WfW's does
+        ; (SFT36.TXT N4).
 ncl_shared:
         test    dword ptr [esi+SFT_FLAGS],SFTF_SETDT
+        jnz     ncl_setdt
+        test    dword ptr [esi+SFT_FLAGS],SFTF_NETWR
         jz      ncl_free
+        or      dword ptr [edi+SFT_FLAGS],SFTF_NETWR OR SFTF_DIRTY
+        and     dword ptr [edi+SFT_FLAGS],NOT SFTF_SETDT
+        jmp     short ncl_date
+ncl_setdt:
         or      dword ptr [edi+SFT_FLAGS],SFTF_SETDT
+ncl_date:
         mov     ax,word ptr [esi+SFT_DATE]
         mov     word ptr [edi+SFT_DATE],ax
         mov     ax,word ptr [esi+SFT_TIME]
@@ -873,6 +895,30 @@ ntw_next:
 ntw_found:
         pop     ecx
         pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; net_stamp - ESI -> a net handle's SFT entry at a close, a copy's or the
+;             last.  Written (SFTF_NETWR) and no 5701h date after the
+;             write (SFTF_SETDT): SFT_TIME and SFT_DATE become the
+;             clock's, as WfW's redirector dates the entry at each close
+;             of a written file - 5700h through the original after a 45h
+;             copy that wrote has closed gives that close's time
+;             (measured, DUPDT.TXT N4).  net_close and a DOS program's
+;             copy (JFT.INC, jft_release) call it.  All registers kept.
+;---------------------------------------------------------------------
+net_stamp:
+        test    dword ptr [esi+SFT_FLAGS],SFTF_NETWR
+        jz      nst_out
+        test    dword ptr [esi+SFT_FLAGS],SFTF_SETDT
+        jnz     nst_out
+        push    eax
+        call    get_dostime
+        mov     word ptr [esi+SFT_TIME],ax
+        call    get_dosdate
+        mov     word ptr [esi+SFT_DATE],ax
+        pop     eax
+nst_out:
         ret
 
 ;=====================================================================

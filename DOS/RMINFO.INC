@@ -214,10 +214,13 @@ rsi_devtab:
         db  'CON     '                  ; INT 29h is served here (i29)
         dw  8000h
         db  'AUX     '
-        dw  80C0h                       ; PRN: character, and the generic
-        db  'PRN     '                  ; IOCTL and its query (440Ch, 4410h:
-                                        ; RMIOCTL.INC), as the kernel's
-                                        ; DEV_ATTR_PRN (8000h until 2026-12-09)
+        dw  0A0C0h                      ; PRN: character, output until busy,
+        db  'PRN     '                  ; and the generic IOCTL and its query
+                                        ; (440Ch, 4410h: RMIOCTL.INC): 6.22's
+                                        ; PRN header, which its 4400h shows
+                                        ; (A0C0h, measured: LDR18.TXT 13,
+                                        ; SFT36.TXT T2).  80C0h, the kernel's
+                                        ; DEV_ATTR_PRN, until 2026-12-21
 
 ;=====================================================================
 ; 2Ah - the date -> CX = year, DH = month, DL = day, AL = weekday

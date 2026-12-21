@@ -715,6 +715,7 @@ n2_write:
         les     di,dword ptr [n2_sftptr]
         mov     eax,[n2_pos]
         mov     dword ptr es:[di+SFT_SIZE],eax
+        call    n2_wrote
         xor     cx,cx
         jmp     n2_ok
 nwr_loop:
@@ -759,8 +760,21 @@ nwr_end:
         jbe     nwr_sized
         mov     dword ptr es:[di+SFT_SIZE],eax
 nwr_sized:
+        call    n2_wrote
         mov     cx,word ptr [n2_done]
         jmp     n2_ok
+
+;--- n2_wrote - ES:DI = one of our files, written (a write of nothing,
+;--- which cuts, included).  The flags word says so, as WfW's redirector
+;--- says it (4400h 000Ah for K:, measured, SFT36.TXT N2), and a 5701h
+;--- date before it is forgotten: the close dates the file by the clock,
+;--- as WfW's CLOSE does after write, 5701h, write (measured).  Its own
+;--- SFF_WRITTEN is n2_close's to read (a redirector's entry keeps what
+;--- it likes in the bytes DOS's own files keep SFF_* in, RMFILE.INC).
+n2_wrote:
+        and     word ptr es:[di+SFT_DEVINFO],NOT (NF_NODATE * 256 OR NF_CLEAN) AND 0FFFFh
+        or      byte ptr es:[di+SFT_FLAGS],SFF_WRITTEN
+        ret
 
 ;---------------------------------------------------------------------
 ; 1106h CLOSE - ES:DI = the SFT.  Close the driver's handle, then drop
@@ -770,6 +784,21 @@ nwr_sized:
 n2_close:
         mov     word ptr [n2_sftptr],di
         mov     word ptr [n2_sftptr+2],es
+        ; WRITTEN, AND NO 5701h DATE: DATED BY THE CLOCK AT EVERY CLOSE, a
+        ; copy's too, as WfW's redirector dates the entry: 5700h through
+        ; the original after a 45h copy that wrote has closed gives the
+        ; copy's close's time, and the last CLOSE sends the clock at that
+        ; close (measured, DUPDT.TXT N2 and N4, SFT36.TXT).  Until
+        ; 2026-12-21 the open's time stayed, and the last close sent none:
+        ; the server kept the time of the last write.
+        test    byte ptr es:[di+SFT_FLAGS],SFF_WRITTEN
+        jz      ncl_dated
+        test    byte ptr es:[di+SFT_DEVINFO+1],NF_NODATE
+        jnz     ncl_dated
+        call    rd_stamp                        ; -> AX time, DX date
+        mov     word ptr es:[di+SFT_TIME],ax
+        mov     word ptr es:[di+SFT_DATE],dx
+ncl_dated:
         ; DROP ONE REFERENCE AND CLOSE THE SERVER FILE ONLY ON THE LAST ONE.
         ; A DUP shares the entry and the one server handle (COMMAND redirects
         ; a command's output by opening the file, FORCEDUP'ing it onto stdout
@@ -788,8 +817,12 @@ n2_close:
         ; with the close, as MS-DOS leaves it to a redirector's close to do.
         ; Without it the file kept the time of its last write, and every
         ; copy File Manager made onto a share was dated when it was made.
+        ; WRITTEN: the clock's, stamped above.
         test    byte ptr es:[di+SFT_DEVINFO+1],NF_NODATE
+        jnz     ncl_date
+        test    byte ptr es:[di+SFT_FLAGS],SFF_WRITTEN
         jz      ncl_send
+ncl_date:
         mov     ax,word ptr es:[di+SFT_DATE]
         shl     eax,16
         mov     ax,word ptr es:[di+SFT_TIME]

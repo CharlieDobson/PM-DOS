@@ -6121,12 +6121,20 @@ sc_named:
         ; file sets the original date on the handle and closing it must
         ; not throw that away in favour of the wall clock.  A write
         ; after the 57h takes the exception back (sft_wrote).
+        ;
+        ; THE HANDLE IS GIVEN THE STAMP TOO, as MS-DOS's SetSFTTimes puts
+        ; it in the SFT before CloseEntry copies it out (DOS4SRC
+        ; dos\close.asm): 5700h after a 68h, or after a copy's close,
+        ; answers that time, as 6.22's does (measured, SFT36.TXT N3).  It
+        ; answered the open's until 2026-12-21.
         test    dword ptr [edi+SFT_FLAGS],SFTF_SETDT
         jnz     sc_keepdt
         call    get_dostime
         mov     [esi+DE_TIME],ax
+        mov     [edi+SFT_TIME],ax
         call    get_dosdate
         mov     [esi+DE_DATE],ax
+        mov     [edi+SFT_DATE],ax
         jmp     short sc_stamped
 sc_keepdt:
         mov     eax,[edi+SFT_TIME]      ; time and date in one dword
@@ -7352,6 +7360,8 @@ fn44:
         je      f44_removbl
         cmp     al,09h
         je      f44_remote
+        cmp     al,0Ah
+        je      f44_hremote
         cmp     al,0Bh
         je      f44_retry
         cmp     al,0Eh
@@ -7371,11 +7381,45 @@ f44_get:
         ; A FILE IS AT LOCUS 2 AND A DEVICE AT 4, as MS-DOS's ioctl_read
         ; puts them (DOS4SRC dos\ioctl.asm; err_classify).
         mov     byte ptr [call_loc],2
-        mov     dx,0                    ; plain file on drive 0
-        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
-        jz      f44_have
+        ; A FILE: THE LOW BYTE OF DOS'S FLAGS WORD, its drive and 40h
+        ; while it is not written, as ioctl_read answers (sft_dosword).
+        ; This said 0000h, drive A: and written, for every file until
+        ; 2026-12-21 (LDR18.TXT 13, SFT36.TXT T5).
+        call    sft_dosword
+        jc      f44_isdev
+        movzx   edx,dl
+        jmp     short f44_have
+f44_isdev:
         mov     byte ptr [call_loc],4
+        call    f44_devword
+f44_have:
+        mov     [ebp+F_EDX],dx
+        jmp     i21_ok
 
+;--- 0Ah: DOS'S FLAGS WORD for the handle - whose bit 15 says a share's
+;--- file - as MS-DOS 6.22 answers it: a file's whole (sft_dosword), a
+;--- device's the low byte of 00h's answer with no-inherit (1000h).
+;--- 6.22: CON 00D3h, opened 3D80h 10D3h, a file opened 3D80h 1042h, a
+;--- file 5701h dated 4002h; WfW's redirector's file 804Ah (measured,
+;--- SFT36.TXT T5).  It was "invalid function" until 2026-12-21.
+f44_hremote:
+        call    sft_getbx
+        jc      f44_bad
+        call    sft_dosword
+        jnc     f44_have
+        call    f44_devword
+        movzx   edx,dl
+        test    byte ptr [esi+SFT_SHARE],80h
+        jz      f44_have
+        or      dh,10h
+        jmp     short f44_have
+
+;---------------------------------------------------------------------
+; f44_devword - ESI -> a device's SFT entry -> DX = what 4400h answers
+;               for it: the header's attribute word as DOS builds it,
+;               with the handle's own bits.  EAX lost.
+;---------------------------------------------------------------------
+f44_devword:
         ; A character device, and WHICH one matters: bit 1 is "this is
         ; the console output", bit 2 is NUL, bit 6 is "not at end of
         ; file".  A program that pipes to NUL and asks about it is
@@ -7436,11 +7480,54 @@ f44_cin:
         or      dx,0001h
 f44_cout:
         test    dword ptr [esi+SFT_FLAGS],SFTF_CONOUT
-        jz      f44_have
+        jz      f44_dwout
         or      dx,0002h
-f44_have:
-        mov     [ebp+F_EDX],dx
-        jmp     i21_ok
+f44_dwout:
+        ret
+
+;---------------------------------------------------------------------
+; sft_dosword - ESI -> an SFT entry.  A device: CF.  A file: CF clear and
+;               DX = MS-DOS's flags word for it (sf_flags), which this
+;               kernel's entry does not keep: the drive in bits 0-5, 40h
+;               while not written (DOS4SRC dos\mknode.asm DOOPEN sets it,
+;               dos\disk3.asm DISKWRITE and dos\handle.asm $File_Times
+;               clear it, a commit leaves it off), 4000h once 5701h dated
+;               it and no write since, 1000h opened no-inherit.  A share's
+;               file as WfW's redirector answers: 8000h, the drive, and
+;               40h while nothing was written since the open or the last
+;               68h - no 1000h or 4000h (measured, SFT36.TXT T5).  EAX
+;               kept.
+;---------------------------------------------------------------------
+sft_dosword:
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
+        jnz     sdw_dev
+        mov     edx,[esi+SFT_DRIVE]
+        and     edx,3Fh
+        test    dword ptr [esi+SFT_FLAGS],SFTF_NET
+        jnz     sdw_net
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DIRTY OR SFTF_RESTAMP OR SFTF_SETDT
+        jnz     sdw_written
+        or      dl,40h
+sdw_written:
+        test    dword ptr [esi+SFT_FLAGS],SFTF_SETDT
+        jz      sdw_dated
+        or      dh,40h
+sdw_dated:
+        test    byte ptr [esi+SFT_SHARE],80h
+        jz      sdw_out
+        or      dh,10h
+sdw_out:
+        clc
+        ret
+sdw_net:
+        or      dh,80h
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DIRTY
+        jnz     sdw_out
+        or      dl,40h
+        jmp     short sdw_out
+sdw_dev:
+        stc
+        ret
 
 ;--- 01h: raw mode, and the console bits -----------------------------
 ; DH must be zero (DOS says so, and it is how the call is told apart
@@ -8518,8 +8605,16 @@ f57_set:
         mov     [esi+SFT_DATE],ax
         ; DIRTY as well as SETDT: a handle opened only for reading has
         ; nothing else to write back, and without this the close would
-        ; decide there was nothing to do and drop the new stamp.
-        or      dword ptr [esi+SFT_FLAGS],SFTF_DIRTY OR SFTF_SETDT
+        ; decide there was nothing to do and drop the new stamp.  A
+        ; share's file takes SETDT alone: its close sends the date
+        ; whatever else (net_close), and 4400h still says "not written",
+        ; as WfW's redirector answers after a 5701h (measured, SFT36.TXT
+        ; T5).
+        or      dword ptr [esi+SFT_FLAGS],SFTF_SETDT
+        test    dword ptr [esi+SFT_FLAGS],SFTF_NET
+        jnz     f57_ok
+        or      dword ptr [esi+SFT_FLAGS],SFTF_DIRTY
+f57_ok:
         jmp     i21_ok
 f57_bad:
         jmp     i21_ebadh
