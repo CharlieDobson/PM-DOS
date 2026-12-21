@@ -52,6 +52,24 @@
                                   bits from attr, for 4301h */
 #define REDIR_UNC        21    /* the drive's "\\server\share" -> path: what
                                   PMNET.DRV shows Windows for the letter */
+#define REDIR_LOCK       22    /* 5Ch: lock (spare 0) or unlock (spare 1) count
+                                  bytes from pos_lo of an open handle, for
+                                  owner - see below */
+#define REDIR_ENDED      23    /* owner has ended: every lock it still holds
+                                  goes (no drive) */
+
+/* REDIR_LOCK AND REDIR_ENDED (LCK, 2026-12-21).  A share's locks are the
+   server's, as under Microsoft's redirector: a lock is the owner's,
+   through that handle, and a read, a write or a lock of the range through
+   another handle, or by another owner, is status 33 (ERR_LOCKVIOL); an
+   unlock must name a lock the owner took through the handle, exactly, or
+   it is 33 too.  A close lets the handle's locks go, and REDIR_ENDED the
+   owner's on every handle - a child's on a handle it inherited.  Status 36
+   when the driver's table of locks is full.  `owner` is filled in for
+   every op (0: nobody's): the kernel's cur_own, or for a program in a
+   Windows box 80000000h | (its machine's User_ID << 16) | its PSP.  A
+   driver older than these answers ERR_FUNC, and the kernel and RMDOS then
+   lock as they did before. */
 
 /* THE DRIVER KEEPS EACH DRIVE'S CURRENT DIRECTORY, and a path that does
    not start with a backslash is taken from it.  Every path handed over is
@@ -131,7 +149,8 @@ typedef struct {
                                 for MOUNT: the DOS clock */
     uint32_t bufptr;         /* in: flat data buffer for READ/WRITE */
     uint32_t gen;            /* in: the listing id for FINDNEXT */
-    uint32_t freeclus;       /* out: free "clusters" for INFO */
+    uint32_t owner;          /* in: whose call it is, 0 nobody's (REDIR_LOCK);
+                                was freeclus, which no op used, until LCK */
     uint32_t spare;
     char     path[260];      /* in: share-relative path (dir, for FIND; old name for RENAME) */
     char     pattern[16];    /* in: the DOS wildcard pattern, for FINDFIRST */

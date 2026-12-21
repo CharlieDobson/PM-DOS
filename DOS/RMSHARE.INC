@@ -529,18 +529,18 @@ rak_read:
 ; rs_lock - 5Ch (fn5C jumps here).  BX = the handle, AL = 0 lock or 1
 ;           unlock, CX:DX the first byte, SI:DI how many.
 ;
-; A REDIRECTOR'S FILE is answered "done", as before: DOS hands its 5Ch
-; to the redirector (DOS4SRC dos\lock.asm), which this DOS does not -
-; VSH.TXT, section 8.  A device's is "done" too.  With SHARE=OFF, 1.
-; AL above 1 is 1 before the handle is looked at, and 0 bytes are 21h,
-; lock or unlock (DOS4SRC dos\lock.asm; 6.22 SHARE, FCB3.TXT B1, B3).
+; A REDIRECTOR'S FILE is the redirector's (rlk_net), sharing or not, as
+; DOS hands its 5Ch over (DOS4SRC dos\lock.asm).  A device's is "done".
+; With SHARE=OFF, 1.  AL above 1 is 1 before the handle is looked at,
+; and 0 bytes are 21h, lock or unlock (DOS4SRC dos\lock.asm; 6.22 SHARE,
+; FCB3.TXT B1, B3).
 ;=====================================================================
 rs_lock:
         cmp     byte ptr [bp+F_AX],1
         ja      rlk_func
         call    i21_hsft                ; -> SI (6 if the handle is not)
         call    sft_isnet
-        je      rlk_ok
+        je      rlk_net                 ; LCK
         cmp     byte ptr [rs_on],0
         je      rlk_func                ; SHARE=OFF: 1, as with no SHARE
         test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
@@ -634,6 +634,42 @@ rlk_full:
         jmp     i21_fail
 rlk_func:
         jmp     i21_unsup
+
+;---------------------------------------------------------------------
+; rlk_net - rs_lock's for the redirector's file SI (LCK, 2026-12-21;
+; AFTER-REVIEW 9 R13).  It was "done", and nothing was locked: DOS's
+; hand-off (DOS4SRC dos\lock.asm, $LockOper) - INT 2Fh 110Ah, ES:DI the
+; entry, BX the caller's AX, CX = 1 range, DS:DX -> Lock_Buffer, the
+; first byte and the length.  Lock_Buffer is the SDA's second name here,
+; which no 5Ch uses.  A redirector that answers 1 - RMCD's, or an
+; SMBFS.SYS from before REDIR_LOCK - leaves the call "done", as before.
+; 0 bytes stay "done" too, as before, with nothing asked.
+;---------------------------------------------------------------------
+rlk_net:
+        mov     cx,[bp+F_SI]
+        or      cx,[bp+F_DI]
+        jz      rlk_ok                  ; 0 bytes
+        push    es
+        mov     es,word ptr [rd_lowseg]
+        mov     di,RL_SDA + SD_FN2
+        mov     ax,[bp+F_DX]
+        mov     es:[di],ax              ; the first byte
+        mov     ax,[bp+F_CX]
+        mov     es:[di+2],ax
+        mov     ax,[bp+F_DI]
+        mov     es:[di+4],ax            ; the length
+        mov     ax,[bp+F_SI]
+        mov     es:[di+6],ax
+        pop     es
+        mov     bx,[bp+F_AX]
+        mov     cx,1
+        mov     dx,RL_SDA + SD_FN2
+        mov     ax,110Ah
+        call    net_sft                 ; RMNET.INC
+        jnc     rlk_ok
+        cmp     ax,ERR_FUNC
+        je      rlk_ok                  ; not served: "done"
+        jmp     i21_fail
 
 ;--- rs_close - sft_release's, SI = an entry nothing points at any more:
 ;--- its locks go.  rs_unlock - the same for an entry being forgotten.
@@ -1057,6 +1093,8 @@ rse_fother:
         je      rse_fput                ; the failed question's own
         cmp     byte ptr [rd_n2no],0
         je      rse_fput                ; not this DOS's redirector (n2_fail)
+        cmp     ax,ERR_LOCKVIOL         ; LCK: a server's lock, in any call,
+        je      rse_fnet                ; is at 3 (LCK.TXT, w2)
         sub     bl,11h
         cmp     bl,17h - 11h
         ja      rse_fput                ; not 11h-17h

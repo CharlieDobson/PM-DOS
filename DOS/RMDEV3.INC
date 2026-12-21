@@ -288,8 +288,12 @@ rcn_put:                                ; makes DI 0Ch (DOS4SRC dos\ctrlc.asm)
         call    rs_unmark
         mov     byte ptr [rd_c24loc],2  ; a block device
         test    byte ptr [cr24_ah],80h
-        jz      rcn_loc
+        jz      rcn_net
         mov     byte ptr [rd_c24loc],4  ; a character device
+rcn_net:
+        cmp     byte ptr [rd_xcode],21h ; LCK: a server's lock in the way
+        jne     rcn_loc                 ; (n2_lockask) is the network's, 3,
+        mov     byte ptr [rd_c24loc],3  ; as MS-DOS 6.22 says it (LCK.TXT)
 rcn_loc:
         call    rd_note                 ; 59h's code, at its locus
         pop     ax

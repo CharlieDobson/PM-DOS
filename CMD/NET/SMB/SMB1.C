@@ -1292,6 +1292,38 @@ int smb1_close_dated( smb1_client *cl, const smb2_fh *fh, unsigned int date, uns
     return ( cl->last_status == 0 ) ? 0 : -1;
 }
 
+/* LOCKING_ANDX (24h), one range, as Windows for Workgroups' redirector
+   sends one when it gives a lock to the server (measured, LCK.TXT): an
+   exclusive lock with 32-bit offsets, no wait, the range's PID and the
+   header's both 'pid'.  The server keeps the lock for that PID through
+   that FID; another PID or FID that reads, writes or locks over it is
+   refused (LCK, 2026-12-21). */
+int smb1_lock( smb1_client *cl, const smb2_fh *fh, unsigned int pid,
+               uint32_t start, uint32_t len, int unlock )
+{
+    uint8_t *p = smb1_begin( cl, 0x24 );              /* LOCKING_ANDX */
+    uint8_t *w = p + 1, *bc;
+
+    put16( cl->sendbuf + 4 + 26, pid );               /* the header's PID */
+    p[0] = 8;                                         /* WordCount */
+    w[0] = 0xFF; w[1] = 0; put16( w + 2, 0 );         /* AndX none */
+    put16( w + 4, get16( fh->file_id ) );             /* FID */
+    w[6] = 0;                                         /* TypeOfLock: exclusive */
+    w[7] = 0;                                         /* NewOplockLevel */
+    put32( w + 8, 0 );                                /* Timeout: no wait */
+    put16( w + 12, unlock ? 1U : 0U );                /* NumberOfUnlocks */
+    put16( w + 14, unlock ? 0U : 1U );                /* NumberOfLocks */
+    bc = w + 16;
+    put16( bc, 10 );                                  /* ByteCount: one range */
+    put16( bc + 2, pid );                             /* the range's PID */
+    put32( bc + 4, start );                           /* ByteOffset */
+    put32( bc + 8, len );                             /* LengthInBytes */
+
+    cl->stage = unlock ? "unlock" : "lock";
+    if ( smb1_txrx( cl, bc + 12 ) < 0 ) return -1;
+    return ( cl->last_status == 0 ) ? 0 : -1;
+}
+
 /* ====================================================================== */
 /* delete / mkdir / rmdir (the classic, widely-served commands)            */
 /* ====================================================================== */

@@ -8734,6 +8734,8 @@ ec_net:
         je      ec_f24
         cmp     ax,ERR_SHARING
         je      ec_f24
+        cmp     ax,ERR_LOCKVIOL         ; LCK: and a lock's, refused or asked
+        je      ec_f24                  ; about (LCK.TXT)
         mov     ch,2
 ec_f24:
         ; 83, "FAIL ON INT 24h", HAS THE CLASS, ACTION AND LOCUS OF THE
@@ -15725,8 +15727,8 @@ f38_wrong:
 ; machine and for a device, as MS-DOS 6.22 answers every 5Ch without
 ; SHARE.EXE (measured, FCB2.TXT, item 9; share_lock).  It granted
 ; everything until 2026-12-20, on the belief that a DOS without SHARE
-; did; none did.  A file on a share is granted, as DOS gives it to the
-; redirector.
+; did; none did.  A file on a share is the redirector's, SHARE or not,
+; as DOS gives it over (net_lock, NETFS.INC; LCK, 2026-12-21).
 ;
 ; The handle is checked either way, first.  Succeeding on a handle the
 ; program never opened would hide a real bug in it.
@@ -15749,6 +15751,8 @@ f5C_file:                               ; (SHARE=OFF: share_lock says 1)
         shl     ecx,16
         mov     cx,word ptr [ebp+F_EDI] ; ECX = how many
         mov     al,[ebp+F_EAX]          ; lock or unlock
+        test    dword ptr [esi+SFT_FLAGS],SFTF_NET      ; LCK: a share's is
+        jnz     net_lock                                ; the server's (NETFS.INC)
         call    share_lock
         jc      f5C_refused
 f5C_ok:

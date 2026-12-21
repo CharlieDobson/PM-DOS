@@ -33,6 +33,9 @@ REDIR_PWL       EQU     19              ; the password list: NR_BUFPTR -> a pwl_
                                         ; of NR_COUNT bytes, its status inside it
 REDIR_SETATTR   EQU     20              ; NR_PATH's attributes from NR_ATTR (4301h)
 REDIR_UNC       EQU     21              ; the drive's "\\server\share" -> NR_PATH
+REDIR_LOCK      EQU     22              ; LCK: 5Ch, NR_SPARE 0 lock 1 unlock, NR_COUNT
+                                        ; bytes from NR_POSLO, NR_OWNER's (REDIR.H)
+REDIR_ENDED     EQU     23              ; LCK: NR_OWNER has ended, its locks go
 ; The driver keeps each drive's current directory and applies it to a
 ; path that does not start with "\" (REDIR.H).  FINDFIRST with NR_SPARE
 ; 1 is 714Eh's: long names matched, and each one back in NR_PATH.
@@ -73,7 +76,7 @@ NR_ATTR        EQU     40
 NR_TIMEDATE    EQU     44
 NR_BUFPTR      EQU     48
 NR_GEN         EQU     52
-NR_FREECLUS    EQU     56
+NR_OWNER       EQU     56              ; LCK: whose call (REDIR.H); was NR_FREECLUS
 NR_SPARE       EQU     60
 NR_PATH        EQU     64              ; char[260]
 NR_PATTERN     EQU     324             ; char[16]

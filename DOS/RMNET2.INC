@@ -49,6 +49,7 @@ NR_ATTR         EQU     40
 NR_TIMEDATE     EQU     44              ; (date << 16) | time
 NR_BUFPTR       EQU     48              ; a read's destination, a flat linear address
 NR_GEN          EQU     52              ; a find's listing id, in and out
+NR_OWNER        EQU     56              ; LCK: whose call (n2_owner, RMNET3.INC)
 NR_SPARE        EQU     60              ; open: 0 = open existing (no create)
 NR_PATH         EQU     64              ; char[260]
 NR_NAME         EQU     340             ; char[16], the 8.3 name a find returns
@@ -71,6 +72,8 @@ REDIR_ISDIR     EQU     14
 REDIR_GETATTR   EQU     15              ; NR_PATH's attribute byte -> NR_ATTR
 REDIR_SETATTR   EQU     20              ; NR_PATH's attributes from NR_ATTR
 REDIR_UNC       EQU     21              ; the drive's "\\server\share" -> NR_PATH
+REDIR_LOCK      EQU     22              ; LCK: 5Ch (n2_lockin, RMNET3.INC)
+REDIR_ENDED     EQU     23              ; LCK: NR_OWNER has ended (n2_endin)
 REDIR_RESUME    EQU     1000h
 REDIR_PENDING   EQU     0FFh
 N2_SRCH_FILTER  EQU     80h             ; SMBFS: a directory search (native's SRCH_FILTER)
@@ -144,6 +147,10 @@ n2_serve:
         je      n2sv_cds                ; get attributes: by THISCDS (a path)
         cmp     al,0Eh
         je      n2sv_cds                ; set attributes: likewise
+        cmp     al,0Ah
+        je      n2_lockin               ; LCK: lock, by the SFT (RMNET3.INC)
+        cmp     al,1Dh
+        je      n2_endin                ; LCK: a process's end (RMNET3.INC)
         ; 111Eh, 5Fh's list, is NOT served, on purpose.  Answering 5F02h
         ; with the kernel's letters (tried 2026-11-27) told Windows' *DOSNET
         ; at start-up that a real-mode network was there, and from then on
@@ -1085,6 +1092,7 @@ n2_reqzero:
         rep     stosb
         movzx   eax,byte ptr [n2_letter]
         mov     dword ptr [n2_req+NR_DRIVE],eax
+        call    n2_owner                ; LCK: NR_OWNER (RMNET3.INC)
         pop     es
         pop     di
         pop     cx

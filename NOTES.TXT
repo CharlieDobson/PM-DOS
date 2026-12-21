@@ -45831,3 +45831,62 @@ newer one); no baseline moves.  NLSTESTS matched.
 agent's; RUNTESTS 137 x 7 ok, SFTSCAN too, both display rows ok, no
 baseline moved; NLSTESTS matched; the VM's boot check the same.  Into
 IMAGES and the VM's HD16 (PMD.EXE by FATREPL), HD32 and PMDOS.IMG.
+
+A SHARE'S LOCKS ARE THE SERVER'S, IN A BOX TOO; A PROGRAM'S OWN OPEN
+OF A HELD FILE ASKS AS WFW DOES (2026-12-21; AFTER-REVIEW.TXT items 9
+R13 and 17 B4, B5, the recommended fixes)
+  - Measured on Windows for Workgroups 3.11 under MS-DOS 6.22 (VREDIR,
+the share as K:, one box and two): a 5Ch lock is the program's through
+that handle.  Another handle, the same program's too, a child through
+the handle it inherited, or another box is refused a read or a write
+over it (5, 59h 21h at 0Ah/2/3 for a handle in a deny mode; for one in
+compatibility mode or an FCB's, INT 24h with DI = 21h and AH = 18h, and
+83 after a Fail) and a lock over it (21h).  An unlock must name a lock
+the program took through the handle.  A lock on one file does not stand
+in the way of another file's.  A child's lock goes when the child ends.
+  - The kernel kept a share's locks in SHARE's own table, where every
+file of a share drive is the same file: a lock on one file refused a
+lock on another, the server never heard of one, and with SHARE=OFF all
+were granted.  RMDOS answered every 5Ch on a share "done" and locked
+nothing.  Now both hand a share's 5Ch to the driver (NETFS.INC
+net_lock; RMSHARE.INC rlk_net through INT 2Fh 110Ah, as DOS4SRC
+dos\lock.asm does, and RMNET3.INC n2_lockin), for the program that
+asks (REDIR.H's new owner field: the kernel's cur_own, or in a box the
+machine's User_ID and the PSP).  SMBFS.SYS locks the range at the
+server (SMB1 LOCKING_ANDX; SMB2 LOCK, written to the specification and
+not run against a server), gives each program with a lock a PID of its
+own for its locks, reads and writes, lets a handle's locks go before
+its close, and a program's at its end (the kernel's ND_ENDED; RMDOS's
+111Dh, REDIR_ENDED).  A refused read or write is answered as WfW
+answers it (net_lockq, n2_lockask).  0 bytes are answered as before.
+An SMBFS.SYS from before these leaves the kernel locking as before.
+  - A rename or 17h of a file the program held in compatibility mode on
+the share was 5 with no question (net_owncompat, n2_owncompat).  WfW
+asks INT 24h with DI = 20h.  Both shortcuts are gone.  A file held only
+by FCBs is renamed or deleted, as WfW does: SMBFS closes those FCBs'
+handles at the server first (fcb_let_go) and opens each again by name
+at its next use.
+  - Measured, not changed (left for Charlie): 41h, 13h and a child's
+41h of a file the program holds through a handle in compatibility mode
+delete the file, as the server allows; WfW's redirector refuses them
+on its own machine, with INT 24h DI = 20h.
+  DELIVERED: BIN\PMDOS.SYS 216,544 (the same size, inside its pad),
+RMDOS.SYS 58,005 (57,803), SMBFS.SYS 70,524 (67,748); PMDOS.386
+unchanged (15,119).  The box's largest free block is the same (493,200
+bytes).  Tested by agent LCK in a copy of the tree, in QEMU, against
+Charlie's SMB1 server (in a test folder, removed after): LCK.EXE's
+parts a-e natively and in a WfW 3.11 box, and two boxes, line for
+line WfW's on 6.22 but the three deletes above (and "handles 5 7" in
+a box, as before).  The same 375 warnings.  RUNTESTS
+moved SFTSCAN.OUT on every row (RMDOS's "CON" name moves with its
+code), re-recorded by a full -Update, then a plain run: 137 x 7 ok.
+NLSTESTS: 9 rows ok, none moved.
+  On S: with the commits before this one (the patch applied with
+offsets only; fn5C's comment that a share's 5Ch is granted put right):
+SMBFS.SYS and PMDOS.386 byte for byte the agent's; the same 375
+warnings; SFTSCAN.OUT's one line moved on every row ("at 0002EC81 gap
+0000604B", as the agent foresaw), re-recorded by a full -Update, then a
+plain run: 137 x 7 ok, both display rows ok; NLSTESTS matched; the VM's
+boot check the same but CHKDSK's two clusters more in use.  Into
+IMAGES and the VM's HD16 (PMDOS.SYS, RMDOS.SYS and SMBFS.SYS by
+FATREPL), HD32 and PMDOS.IMG.

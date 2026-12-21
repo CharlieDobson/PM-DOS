@@ -163,6 +163,11 @@ int  smb2_set_eof( smb2_client *cl, const smb2_fh *fh, uint32_t off_lo, uint32_t
 /* Close a file opened with smb2_open_file. */
 int  smb2_close_file( smb2_client *cl, const smb2_fh *fh );
 
+/* LOCK: an exclusive lock (unlock 0) that does not wait, or an unlock (1),
+   of 'len' bytes from 'start' of the open file.  0, or <0 with the
+   server's status in last_status (LCK, 2026-12-21). */
+int  smb2_lock( smb2_client *cl, const smb2_fh *fh, uint32_t start, uint32_t len, int unlock );
+
 /* ...and give it a last write time on the way: SET_INFO on the open handle
    with the FILETIME ft_lo/ft_hi, then CLOSE (both 0: a plain close).  What
    DOS's 5701h set reaches the server this way. */

@@ -110,8 +110,10 @@ n2ow_out:
 ;--- n2_shareask - the sharing question for the drive in n2_letter:
 ;--- INT 24h with DI = 20h and AH = 18h, Retry and Fail.  -> ZF for a
 ;--- Retry; else NZ and AX = 83, whose 59h is 0Ah/2/3.  AL lost.
+;--- n2_codeask - the same with DI = [rd_xcode] (n2_lockask's 21h).
 n2_shareask:
         mov     byte ptr [rd_xcode],20h         ; the code as it is
+n2_codeask:
         mov     al,[n2_letter]
         mov     ah,CEA_FAIL OR CEA_RETRY
         call    rd_ncode
@@ -131,12 +133,13 @@ n2_shareask:
 ; which the client makes 5 (rd_netout) or an FCB call's FFh.  It was 5
 ; with no question.
 ;
-; NOT WHEN THE PROGRAM HAS A FILE OPEN ON THE DRIVE IN COMPATIBILITY
-; MODE through one of its handles (n2_owncompat): the refusal may be of
-; its own open, which that redirector let it delete and rename; the
-; server cannot be told so, and it stays 5, without a question.  RMDOS
-; keeps no opener in a file table entry, so a handle the program got
-; from its parent counts as its own here - the kernel asks then.
+; THE PROGRAM'S OWN OPEN IS ASKED ABOUT TOO (LCK, 2026-12-21; AFTER-
+; REVIEW 17 B5).  It was 5 with no question while the program had a file
+; of the drive open in compatibility mode through a handle (n2_owncompat,
+; gone) - a handle from its parent counted as its own.  That redirector
+; asks then, and deletes or renames a file open only by FCBs, which the
+; driver now closes at the server first (SMBFS, fcb_let_go): measured,
+; LCK.TXT, part e; the kernel's net_held.
 ;---------------------------------------------------------------------
 n2_renno:
         mov     dword ptr [n2_pathfn],REDIR_RENAME      ; what a Retry makes
@@ -147,9 +150,6 @@ n2_pathno:
 n2_held:
         cmp     ax,ERR_SHARING
         jne     n2hd_out
-        call    n2_owncompat
-        mov     ax,ERR_ACCESS                   ; (MOV keeps the flags)
-        je      n2hd_out                        ; the program's own, maybe
         call    n2_shareask
         jne     n2hd_out                        ; AX = 83
         cmp     dword ptr [n2_pathfn],REDIR_RENAME
@@ -158,43 +158,93 @@ n2_held:
 n2hd_out:
         jmp     n2_fail
 
-;--- n2_owncompat - ZF if the program (rd_psp) has a handle on a file of
-;--- the drive in n2_letter open in compatibility mode or as an FCB's:
-;--- sharing 0 or 7.  Registers kept.
-n2_owncompat:
-        pusha
+;=====================================================================
+; A SHARE'S LOCKS ARE THE SERVER'S (LCK, 2026-12-21; AFTER-REVIEW 9 R13).
+; A 5Ch on a share in a box was "done" and locked nothing: DOS hands it to
+; the redirector (DOS4SRC dos\lock.asm, Net_Xlock, INT 2Fh 110Ah), and
+; RMDOS did not (RMSHARE.INC, rs_lock, does now) nor did this server
+; answer it.  Now the driver locks the range at the server for the
+; program - its machine and its PSP (n2_owner) - through the handle, as
+; the kernel's own 5Ch does (NETFS.INC, net_lock), and lets what the
+; program left locked go when it ends (111Dh, REDIR_ENDED).
+;=====================================================================
+
+;---------------------------------------------------------------------
+; 110Ah LOCK - ES:DI = the SFT, BL = 0 lock or 1 unlock, CX = the ranges
+; (DOS sends 1), and the caller's DS:DX -> the range: its first byte and
+; its length, two dwords (Lock_Buffer).  The caller's DS is under n2_serve's
+; ES on the stack.  A driver from before REDIR_LOCK leaves NR_STATUS as it
+; found it, 1: the client then answers as before.
+;---------------------------------------------------------------------
+n2_lockin:
+        call    n2_sftmine              ; ZF + n2_letter: ours
+        jnz     n2_notours              ; another redirector's (RMCD's: 1)
+        mov     eax,dword ptr es:[di+SFT_START] ; the driver's handle
+        call    n2_reqzero              ; keeps EAX
+        mov     dword ptr [n2_req+NR_OP],REDIR_LOCK
+        mov     dword ptr [n2_req+NR_HANDLE],eax
+        movzx   eax,bl
+        mov     dword ptr [n2_req+NR_SPARE],eax
+        push    bp
+        mov     bp,sp
         push    es
-        mov     es,[rd_psp]
-        call    jft_ptr                         ; -> ES:DI the table, CX
-        jcxz    n2oc_none
-n2oc_lp:
-        mov     al,es:[di]
-        inc     di
-        cmp     al,0FFh                         ; free
-        je      n2oc_next
-        call    sft_ofsfn                       ; AL -> SI (RMSHARE.INC)
-        jc      n2oc_next
-        cmp     word ptr [si+SFT_REF],0
-        je      n2oc_next
-        call    sft_isnet
-        jne     n2oc_next
-        mov     al,byte ptr [si+SFT_DEVINFO]
-        and     al,3Fh                          ; the net letter (n2o_sized)
-        cmp     al,[n2_letter]
-        jne     n2oc_next
-        mov     al,byte ptr [si+SFT_MODE]
-        and     al,70h
-        jz      n2oc_out                        ; compatibility: ZF
-        cmp     al,70h
-        je      n2oc_out                        ; an FCB's: ZF
-n2oc_next:
-        loop    n2oc_lp
-n2oc_none:
-        or      sp,sp                           ; NZ
-n2oc_out:
+        mov     es,[bp+4]               ; BP ES DS: the caller's DS
+        mov     si,dx
+        mov     eax,es:[si]
+        mov     dword ptr [n2_req+NR_POSLO],eax
+        mov     eax,es:[si+4]
+        mov     dword ptr [n2_req+NR_COUNT],eax
         pop     es
-        popa
+        pop     bp
+        mov     dword ptr [n2_req+NR_STATUS],ERR_FUNC
+        push    bx
+        call    n2_do                   ; AX = why, on failure
+        pop     bx                      ; (POP keeps the flags)
+        jc      n2_fail
+        or      bl,bl
+        jnz     n2lk_ok
+        mov     byte ptr [n2_locked],1  ; a lock was taken: tell 111Dh
+n2lk_ok:
+        jmp     n2_ok
+
+;---------------------------------------------------------------------
+; 111Dh - a process is ending, not to stay resident, and its files are
+; closed (RMMEM.INC, term_common): what it still has locked through a
+; handle that stays open - its parent's - goes, REDIR_ENDED for it
+; (n2_owner).  Asked of the driver only once a lock has been granted
+; here (n2_locked): until then there is nothing to let go.  Answered as
+; before, not ours: the call is every redirector's, and nobody looks at
+; the answer.
+;---------------------------------------------------------------------
+n2_endin:
+        cmp     byte ptr [n2_locked],0
+        je      n2ei_out
+        pushad                          ; term_common's registers
+        mov     al,REDIR_ENDED
+        call    n2_reqop
+        call    n2_pdapi                ; best effort
+        popad
+n2ei_out:
+        jmp     n2_notours
+
+;--- n2_owner - n2_reqzero's: NR_OWNER = whose call it is, 80000000h |
+;--- (the machine's User_ID << 16) | the PSP - the pair RMSHARE.INC tells
+;--- programs apart by (rs_me, rd_psp), and bit 31 says "a box's" to the
+;--- driver.  Registers kept.
+n2_owner:
+        push    eax
+        push    dx
+        call    sb_me                   ; DX = the machine
+        movzx   eax,dx
+        or      ax,8000h
+        shl     eax,16
+        mov     ax,[rd_psp]
+        mov     dword ptr [n2_req+NR_OWNER],eax
+        pop     dx
+        pop     eax
         ret
+
+n2_locked   db  0                       ; a 110Ah lock was granted (n2_endin)
 
 n2_crattr   db  0                       ; a create's attribute (n2_crwhich)
 
@@ -355,8 +405,11 @@ ndi_why:
 
 ;--- n2_rwgone - AX = why a read's or a write's trip failed.  -> ZF for a
 ;--- Retry; NZ and AX = 83 for a Fail, or AX as it came when the server is
-;--- not what is gone.  Other registers kept.
+;--- not what is gone.  Other registers kept.  A lock in the way is
+;--- n2_lockask's.
 n2_rwgone:
+        cmp     ax,21h                          ; LCK: ERR_LOCKVIOL (RMSHARE.INC)
+        je      n2_lockask
         cmp     ax,ERR_NOTRDY                   ; (a listing, nff_broke)
         je      nrg_ask
         cmp     ax,ERR_NETBUSY
@@ -370,6 +423,30 @@ nrg_ask:
         mov     ax,ERR_FAIL24                   ; (MOV keeps the NZ)
 nrg_out:
         ret
+
+;--- n2_lockask - n2_rwgone's: a lock at the server in the way of a read
+;--- or a write (33) through the file in n2_sftptr (LCK, 2026-12-21).  In
+;--- compatibility mode or an FCB's, INT 24h with DI = 21h and AH = 18h,
+;--- Retry and Fail, 59h saying 21h at the network's locus meanwhile
+;--- (rcr_note), and 83 at 0Ah/2/3 after a Fail; in a deny mode 33 with
+;--- no question.  As MS-DOS 6.22 answers under Microsoft's redirector
+;--- (measured, LCK.TXT, w2 a and b; the kernel's net_lockq).  -> as
+;--- n2_rwgone.
+n2_lockask:
+        push    es
+        push    di
+        les     di,dword ptr [n2_sftptr]
+        mov     al,byte ptr es:[di+SFT_MODE]
+        pop     di
+        pop     es
+        and     al,70h                          ; the sharing
+        jz      nla_ask                         ; 0: compatibility
+        cmp     al,70h                          ; 7: an FCB's
+        mov     ax,21h                          ; (MOV keeps the flags)
+        jne     nrg_out                         ; a deny mode: NZ, 33
+nla_ask:
+        mov     byte ptr [rd_xcode],21h         ; the code as it is
+        jmp     n2_codeask
 
 ;--- f36_nbad - RMDISK.INC's 36h on a redirector's drive that would not
 ;--- say: AX = FFFFh, and 59h the redirector's reason (54 for a server

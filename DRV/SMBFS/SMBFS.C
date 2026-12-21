@@ -103,6 +103,8 @@ int __cdecl nds_pmneeds( uint32_t minimum, const char *name );     /* NDRV.H */
                                       open's sharing will not have, or that
                                       will not have it (the kernel and RMDOS
                                       ask INT 24h for a compatibility one) */
+#define E_LOCKVIOL 33              /* a lock is in the way (LCK) */
+#define E_SHAREBUF 36              /* no room for one more lock (LCK) */
 /* E_NOTREADY and E_NETBUSY are what Microsoft's redirector answers a DOS
    program in those two cases, measured 2026-12-08 (MS-DOS 6.22, Windows
    for Workgroups 3.11's VREDIR, a DOS box): a find-next whose listing
@@ -1224,8 +1226,10 @@ static int pool_grow( nlist *l, unsigned int need )
     return 1;
 }
 
+static void lk_drop_drive( int drive );
+
 /* the drive goes: its tree is disconnected, and its connection with it
-   when it was the last drive on it */
+   when it was the last drive on it; the locks on it go with the tree */
 static void drop_session( int drive )
 {
     session *s = g_sess[drive];
@@ -1233,6 +1237,7 @@ static void drop_session( int drive )
     int i;
 
     if ( s == (session *)0 ) return;
+    lk_drop_drive( drive );                 /* LCK */
     c = s->nc;
     if ( !conn_broken( c ) && s->tgen == c->gen ) {
         sess_tree( s );
@@ -1887,17 +1892,341 @@ static int do_open( redir_req *r )
     return 0;
 }
 
+static void lk_drop_slot( session *s, int slot, int tell );
+
 /* an open file's handle on the connection as it is now: one from before
    a reconnect is opened again by its name, in the mode it was (access
-   and sharing).  0, or -1. */
+   and sharing).  0, or -1.  The locks taken through the old handle went
+   with it at the server, and go here too (LCK). */
 static int file_ready( session *s, int slot )
 {
     smb2_fh fh;
     if ( s->open[slot].gen == s->nc->gen ) return 0;
+    lk_drop_slot( s, slot, 0 );
     if ( sess_open( s, s->open[slot].path, s->open[slot].mode, 0U, 0x1UL, &fh ) != 0 ) return -1;
     s->open[slot].fh = fh;
     s->open[slot].gen = s->nc->gen;
     return 0;
+}
+
+/* -------------------------------------------------------------------
+   A SHARE'S LOCKS ARE THE SERVER'S (LCK, 2026-12-21; AFTER-REVIEW 9 R13
+   and 17 B4).  5Ch on a share was kept in the kernel's own table, where
+   every file of a share looked like one file (a lock on one file
+   refused a lock on another), and in a Windows box it locked nothing at
+   all.  Windows for Workgroups' redirector under MS-DOS 6.22 locks a
+   range for the program, through the handle (measured, LCK.TXT): another
+   handle, the same program's too, or another program - a child through
+   a handle it inherited, or a program in another box - that reads,
+   writes or locks over it is refused; an unlock names a lock the
+   program took through that handle, exactly; a close lets the handle's
+   locks go, and a program's end the ones it took through handles that
+   stay open (its parent's).  So:
+     - a lock goes to the server: SMB1's LOCKING_ANDX with a PID of the
+       owner's own, which its reads and writes carry too (sess_as), so
+       that the server tells programs apart as Microsoft's redirector
+       has it tell them (the program's PSP there); SMB2's LOCK, which
+       knows only the handle;
+     - this driver keeps each lock it was given (g_lock): to unlock what
+       a program leaves locked at its end (REDIR_ENDED, ND_ENDED), and to
+       refuse at once what the server cannot tell apart on SMB2 - two
+       owners through one handle - and does on SMB1 (lk_inway);
+     - the owner is the request's (REDIR.H): the kernel's cur_own, or
+       RMDOS's machine and PSP for a program in a Windows box.
+   Opens, deletes and the rest keep the connection's own PID, so that
+   the server judges them as it did.
+   ------------------------------------------------------------------- */
+#define NET_LOCKS 64               /* locks held at once, all drives */
+
+typedef struct {
+    uint8_t   used;
+    uint8_t   drive;               /* the session's drive, 0 = A */
+    uint8_t   slot;                /* the open file it is on (open[]) */
+    uint8_t   pidx;                /* SMB1: the PID is the connection's
+                                      plus this, the owner's (lk_pidx) */
+    uint32_t  owner;               /* who took it (REDIR.H) */
+    uint32_t  start, len;          /* the range, as the program gave it */
+} nlock;
+
+static nlock g_lock[NET_LOCKS];
+static int   g_nlock;              /* how many are in use */
+
+/* one past a range's last byte, FFFFFFFFh for one that runs past 4GB, as
+   the kernel's share_lock ends a lock */
+static uint32_t lk_end( uint32_t start, uint32_t len )
+{
+    uint32_t end = start + len;
+    return ( end < start ) ? 0xFFFFFFFFUL : end;
+}
+
+/* does the range meet the lock? */
+static int lk_meets( const nlock *lock, uint32_t start, uint32_t len )
+{
+    return start < lk_end( lock->start, lock->len ) && lock->start < lk_end( start, len );
+}
+
+static void lk_free( nlock *lock )
+{
+    lock->used = 0;
+    g_nlock--;
+}
+
+/* the PID index of the owner's locks: the one its locks carry, or with
+   'take' the lowest no lock carries.  0 - the connection's own PID - for
+   nobody's, and for an owner with no lock and no 'take'.  NET_LOCKS
+   locks never carry more than NET_LOCKS indexes, so a free one is found
+   whenever a free lock is. */
+static unsigned int lk_pidx( uint32_t owner, int take )
+{
+    unsigned int want;
+    int i;
+
+    if ( owner == 0 || ( g_nlock == 0 && !take ) ) return 0;
+    for ( i = 0; i < NET_LOCKS; i++ ) {
+        if ( g_lock[i].used && g_lock[i].owner == owner ) return g_lock[i].pidx;
+    }
+    if ( !take ) return 0;
+    for ( want = 1; want <= NET_LOCKS; want++ ) {
+        for ( i = 0; i < NET_LOCKS; i++ ) {
+            if ( g_lock[i].used && g_lock[i].pidx == want ) break;
+        }
+        if ( i == NET_LOCKS ) return want;
+    }
+    return 0;
+}
+
+/* 1 if a lock another owner took through this same handle is in the way
+   of the range: the one case an SMB2 server cannot see (it keeps locks
+   by handle), answered here on SMB1 too, as its server would.  Locks
+   through other handles, and other machines', are the server's to
+   judge. */
+static int lk_inway( int drive, int slot, uint32_t owner, uint32_t start, uint32_t len )
+{
+    int i;
+
+    if ( g_nlock == 0 || len == 0 ) return 0;
+    for ( i = 0; i < NET_LOCKS; i++ ) {
+        const nlock *lock = &g_lock[i];
+        if ( lock->used && lock->drive == (uint8_t)drive && lock->slot == (uint8_t)slot &&
+             lock->owner != owner && lk_meets( lock, start, len ) ) return 1;
+    }
+    return 0;
+}
+
+/* the drive's number, 0 = A, of a session */
+static int sess_drive( const session *s )
+{
+    int d;
+    for ( d = 0; d < NET_DRIVES; d++ ) {
+        if ( g_sess[d] == s ) return d;
+    }
+    return -1;
+}
+
+/* lock (unlock 0) or unlock (1) a range of an open file at the server,
+   with the PID index 'pidx' on SMB1 */
+static int sess_lock( session *s, int slot, unsigned int pidx, uint32_t start, uint32_t len, int unlock )
+{
+    sess_tree( s );
+    if ( s->nc->proto == 1 ) {
+        smb1_client *cl = &s->nc->u.c1;
+        return smb1_lock( cl, &s->open[slot].fh, ( cl->pid + pidx ) & 0xFFFFU, start, len, unlock );
+    }
+    return smb2_lock( &s->nc->u.c2, &s->open[slot].fh, start, len, unlock );
+}
+
+/* did the last request fail because of a lock?  STATUS_FILE_LOCK_CONFLICT
+   (a read or a write), STATUS_LOCK_NOT_GRANTED (a lock),
+   STATUS_RANGE_NOT_LOCKED (an unlock), or LAN Manager's ERRDOS 33 and 158 */
+static int sess_lockvio( session *s )
+{
+    uint32_t st = conn_status( s->nc );
+    return st == 0xC0000054UL || st == 0xC0000055UL || st == 0xC000007EUL ||
+           st == ( ( 33UL << 16 ) | 1UL ) || st == ( ( 158UL << 16 ) | 1UL );
+}
+
+/* SMB1: a read or a write carries the PID of the owner's locks, so that
+   the server lets it through them and no other.  -> the connection's own
+   PID, for sess_as_end */
+static unsigned int sess_as( session *s, uint32_t owner )
+{
+    unsigned int base;
+
+    if ( s->nc->proto != 1 ) return 0;
+    base = s->nc->u.c1.pid;
+    s->nc->u.c1.pid = ( base + lk_pidx( owner, 0 ) ) & 0xFFFFU;
+    return base;
+}
+static void sess_as_end( session *s, unsigned int base )
+{
+    if ( s->nc->proto == 1 ) s->nc->u.c1.pid = base;
+}
+
+/* a lock let go: at the server, where its handle is still there, and here */
+static void lk_let_go( nlock *lock )
+{
+    session *s = g_sess[lock->drive];
+
+    if ( s != (session *)0 && s->open[lock->slot].used &&
+         s->open[lock->slot].gen == s->nc->gen && !conn_broken( s->nc ) ) {
+        (void)sess_lock( s, lock->slot, lock->pidx, lock->start, lock->len, 1 );
+    }
+    lk_free( lock );
+}
+
+/* the locks through an open file.  'tell': the file is about to be closed,
+   and each lock is let go at the server first - a server can keep the
+   lock of a compatibility-mode handle past the handle's close (measured,
+   LCK.TXT, n12 b).  Not 'tell': the handle at the server is gone already
+   (a reconnect, a park), and the locks with it. */
+static void lk_drop_slot( session *s, int slot, int tell )
+{
+    int i, drive;
+
+    if ( g_nlock == 0 ) return;
+    drive = sess_drive( s );
+    for ( i = 0; i < NET_LOCKS; i++ ) {
+        nlock *lock = &g_lock[i];
+        if ( !lock->used || lock->drive != (uint8_t)drive || lock->slot != (uint8_t)slot ) continue;
+        if ( tell ) {
+            lk_let_go( lock );
+        } else {
+            lk_free( lock );
+        }
+    }
+}
+
+/* every lock on a drive whose session is going (drop_session): the
+   tree's disconnect lets them go at the server.  Left in the table, one
+   would stand in the way of whatever a later NET USE of the letter
+   opened in its slot (lk_inway). */
+static void lk_drop_drive( int drive )
+{
+    int i;
+
+    if ( g_nlock == 0 ) return;
+    for ( i = 0; i < NET_LOCKS; i++ ) {
+        if ( g_lock[i].used && g_lock[i].drive == (uint8_t)drive ) lk_free( &g_lock[i] );
+    }
+}
+
+/* every lock the owner holds, let go: the owner has ended (REDIR_ENDED,
+   ND_ENDED) */
+static void lk_drop_owner( uint32_t owner )
+{
+    int i;
+
+    if ( g_nlock == 0 || owner == 0 ) return;
+    for ( i = 0; i < NET_LOCKS; i++ ) {
+        if ( g_lock[i].used && g_lock[i].owner == owner ) lk_let_go( &g_lock[i] );
+    }
+}
+
+/* LOCK (REDIR.H): 5Ch's lock or unlock, for r->owner */
+static int do_lock( redir_req *r )
+{
+    int drive = (int)r->drive, slot = (int)r->handle - 1, i, rc;
+    session *s;
+    nlock *lock = (nlock *)0;
+    uint32_t start = r->pos_lo, len = r->count;
+
+    if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) { r->status = E_ACCESS; return 0; }
+    s = g_sess[drive];
+    if ( slot < 0 || slot >= NET_OPEN_MAX || !s->open[slot].used ) { r->status = E_NOHANDLE; return 0; }
+    if ( file_ready( s, slot ) != 0 ) { r->status = E_ACCESS; return 0; }
+
+    if ( r->spare != 0 ) {
+        /* AN UNLOCK NAMES A LOCK THE OWNER TOOK THROUGH THIS HANDLE: its
+           first byte and its end.  Gone here whatever the server says -
+           it has no such lock either way. */
+        for ( i = 0; i < NET_LOCKS; i++ ) {
+            nlock *k = &g_lock[i];
+            if ( k->used && k->drive == (uint8_t)drive && k->slot == (uint8_t)slot && k->owner == r->owner &&
+                 k->start == start && lk_end( k->start, k->len ) == lk_end( start, len ) ) break;
+        }
+        if ( i == NET_LOCKS ) { r->status = E_LOCKVIOL; return 0; }
+        lock = &g_lock[i];
+        rc = sess_lock( s, slot, lock->pidx, lock->start, lock->len, 1 );
+        lk_free( lock );
+        r->status = ( rc == 0 ) ? 0 : ( sess_lockvio( s ) ? E_LOCKVIOL : E_ACCESS );
+        return 0;
+    }
+
+    /* A LOCK OVER ANY LOCK THROUGH THIS HANDLE IS REFUSED, the owner's own
+       too, as the server refuses one (LCK.TXT: "1st locks 5-14 (own)"),
+       and so is a lock of nothing */
+    if ( len == 0 ) { r->status = E_LOCKVIOL; return 0; }
+    for ( i = 0; i < NET_LOCKS; i++ ) {
+        nlock *k = &g_lock[i];
+        if ( !k->used ) {
+            if ( lock == (nlock *)0 ) lock = k;
+            continue;
+        }
+        if ( k->drive == (uint8_t)drive && k->slot == (uint8_t)slot && lk_meets( k, start, len ) ) {
+            r->status = E_LOCKVIOL; return 0;
+        }
+    }
+    if ( lock == (nlock *)0 ) { r->status = E_SHAREBUF; return 0; }
+    {
+        unsigned int pidx = lk_pidx( r->owner, 1 );
+        if ( sess_lock( s, slot, pidx, start, len, 0 ) != 0 ) {
+            r->status = sess_lockvio( s ) ? E_LOCKVIOL : E_ACCESS;
+            return 0;
+        }
+        lock->used  = 1;
+        lock->drive = (uint8_t)drive;
+        lock->slot  = (uint8_t)slot;
+        lock->pidx  = (uint8_t)pidx;
+        lock->owner = r->owner;
+        lock->start = start;
+        lock->len   = len;
+        g_nlock++;
+    }
+    r->status = 0;
+    return 0;
+}
+
+/* -------------------------------------------------------------------
+   A DELETE OR A RENAME OF A FILE THIS MACHINE HAS OPEN ONLY BY FCBs
+   (LCK, 2026-12-21; AFTER-REVIEW 17 B5).  An FCB's open is
+   compatibility mode at the server (smb1_open_dos), and the server
+   refused a rename of the file while the program that had it open by
+   an FCB asked: 5.  Windows for Workgroups' redirector under MS-DOS 6.22
+   closes its FCB opens of the file at the server first, and the delete
+   or rename goes through (measured, LCK.TXT, part e, and its packets).
+   So does this driver: when every open of the name on this machine is
+   an FCB's, each one's handle at the server is closed, and the slot
+   stays, to open the file again by its name at its next use
+   (file_ready) - the FCB's file, which the program still has.  A name
+   open here through a handle as well is the server's to judge, as
+   before.
+   ------------------------------------------------------------------- */
+static void fcb_let_go( const session *asking, const char *path )
+{
+    int d, k, fcbs = 0;
+
+    for ( d = 0; d < NET_DRIVES; d++ ) {
+        const session *held = g_sess[d];
+        if ( held == (session *)0 || !same_place( held, asking ) ) continue;
+        for ( k = 0; k < NET_OPEN_MAX; k++ ) {
+            if ( !held->open[k].used || !same_text( held->open[k].path, path ) ) continue;
+            if ( OM_SHARE( held->open[k].mode ) != 7 ) return;     /* a handle's */
+            fcbs++;
+        }
+    }
+    if ( fcbs == 0 ) return;
+    for ( d = 0; d < NET_DRIVES; d++ ) {
+        session *held = g_sess[d];
+        if ( held == (session *)0 || !same_place( held, asking ) ) continue;
+        for ( k = 0; k < NET_OPEN_MAX; k++ ) {
+            if ( !held->open[k].used || !same_text( held->open[k].path, path ) ) continue;
+            lk_drop_slot( held, k, 1 );
+            if ( held->open[k].gen == held->nc->gen && !conn_broken( held->nc ) ) {
+                sess_close( held, &held->open[k].fh, 0 );
+            }
+            held->open[k].gen = 0;             /* no connection's: opened again */
+        }
+    }
 }
 
 static int do_read( redir_req *r )
@@ -1907,7 +2236,7 @@ static int do_read( redir_req *r )
     smb2_fh *fh;
     uint8_t *dst = (uint8_t *)r->bufptr;
     uint32_t off_lo = r->pos_lo, off_hi = r->pos_hi;
-    unsigned int want = r->count, done = 0;
+    unsigned int want = r->count, done = 0, base;
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) { r->status = E_ACCESS; return 0; }
     s = g_sess[drive];
@@ -1915,21 +2244,29 @@ static int do_read( redir_req *r )
     if ( file_ready( s, slot ) != 0 ) { r->status = E_ACCESS; return 0; }
     fh = &s->open[slot].fh;
 
+    /* A LOCK IN THE WAY IS 33 (LCK): one another owner took through this
+       handle, here; the rest the server says, to the PID of the owner's
+       own locks (sess_as).  It was 5, and nothing locked anything. */
+    if ( off_hi == 0 && lk_inway( drive, slot, r->owner, off_lo, want ) ) {
+        r->status = E_LOCKVIOL; return 0;
+    }
+    base = sess_as( s, r->owner );
+    r->status = 0;
     while ( done < want ) {
         unsigned int chunk = want - done;
         int n;
         uint32_t nlo;
         if ( chunk > 0x10000UL ) chunk = 0x10000UL;          /* both engines take less */
         n = sess_read( s, fh, off_lo, off_hi, dst + done, (int)chunk );
-        if ( n < 0 ) { r->status = E_ACCESS; return 0; }
+        if ( n < 0 ) { r->status = sess_lockvio( s ) ? E_LOCKVIOL : E_ACCESS; break; }
         if ( n == 0 ) break;                               /* end of file */
         done += (unsigned int)n;
         nlo = off_lo + (uint32_t)n;
         if ( nlo < off_lo ) off_hi++;
         off_lo = nlo;
     }
-    r->result = done;
-    r->status = 0;
+    sess_as_end( s, base );
+    if ( r->status == 0 ) r->result = done;
     return 0;
 }
 
@@ -1940,7 +2277,7 @@ static int do_write( redir_req *r )
     smb2_fh *fh;
     const uint8_t *src = (const uint8_t *)r->bufptr;
     uint32_t off_lo = r->pos_lo, off_hi = r->pos_hi;
-    unsigned int want = r->count, done = 0;
+    unsigned int want = r->count, done = 0, base;
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) { r->status = E_ACCESS; return 0; }
     s = g_sess[drive];
@@ -1956,21 +2293,27 @@ static int do_write( redir_req *r )
         return 0;
     }
 
+    /* a lock in the way, as for a read (do_read) */
+    if ( off_hi == 0 && lk_inway( drive, slot, r->owner, off_lo, want ) ) {
+        r->status = E_LOCKVIOL; return 0;
+    }
+    base = sess_as( s, r->owner );
+    r->status = 0;
     while ( done < want ) {
         unsigned int chunk = want - done;
         int n;
         uint32_t nlo;
         if ( chunk > 0x10000UL ) chunk = 0x10000UL;          /* both engines take less */
         n = sess_write( s, fh, off_lo, off_hi, src + done, (int)chunk );
-        if ( n <= 0 ) { r->status = E_ACCESS; return 0; }
+        if ( n <= 0 ) { r->status = ( n < 0 && sess_lockvio( s ) ) ? E_LOCKVIOL : E_ACCESS; break; }
         if ( (unsigned int)n > chunk ) n = (int)chunk;
         done += (unsigned int)n;
         nlo = off_lo + (uint32_t)n;
         if ( nlo < off_lo ) off_hi++;
         off_lo = nlo;
     }
-    r->result = done;
-    r->status = 0;
+    sess_as_end( s, base );
+    if ( r->status == 0 ) r->result = done;
     return 0;
 }
 
@@ -2007,6 +2350,7 @@ static int do_pathop( redir_req *r, int op )
         return 0;
     }
     if ( op == REDIR_RMDIR && is_a_cwd( s, path ) ) { r->status = E_CURDIR; return 0; }
+    if ( op == REDIR_DELETE && !has_wild( path ) ) fcb_let_go( s, path );    /* LCK, B5 */
     switch ( op ) {
     case REDIR_DELETE: rc = sess_delete( s, path ); break;
     case REDIR_MKDIR:  rc = sess_mkdir( s, path );  break;
@@ -2055,6 +2399,7 @@ static int do_rename( redir_req *r )
          trail1 || trail2 || oldp[0] == 0 || newp[0] == 0 ||
          wild_inside( oldp ) || wild_inside( newp ) ) { r->status = E_NOPATH; return 0; }
     if ( !has_wild( oldp ) && is_a_cwd( s, oldp ) ) { r->status = E_CURDIR; return 0; }
+    if ( !has_wild( oldp ) ) fcb_let_go( s, oldp );                         /* LCK, B5 */
     rc = sess_rename( s, oldp, newp );
     if ( rc == 0 ) { r->status = 0; return 0; }
     /* the old name open elsewhere 32, as do_pathop's DEL; the old name
@@ -2409,6 +2754,7 @@ static int do_close( redir_req *r )
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) { r->status = 0; return 0; }
     s = g_sess[drive];
     if ( slot >= 0 && slot < NET_OPEN_MAX && s->open[slot].used ) {
+        lk_drop_slot( s, slot, 1 );             /* its locks go first (LCK) */
         /* a handle from before a reconnect went with the old connection */
         if ( s->open[slot].gen == s->nc->gen && !conn_broken( s->nc ) )
             sess_close( s, &s->open[slot].fh, r->time_date );
@@ -2475,9 +2821,10 @@ static int redir_dispatch( unsigned int op, redir_req *r )
     session *s = (session *)0;
     int rc;
 
-    /* REDIR_UNC only reads what the session keeps: no server is asked */
+    /* REDIR_UNC only reads what the session keeps: no server is asked;
+       REDIR_ENDED names no drive, and each lock it lets go is on its own */
     if ( op != REDIR_MOUNT && op != REDIR_UMOUNT && op != REDIR_PWL && op != REDIR_UNC &&
-         r->drive < NET_DRIVES )
+         op != REDIR_ENDED && r->drive < NET_DRIVES )
         s = g_sess[r->drive];
     if ( s == (session *)0 ) return redir_run( op, r );
     if ( sess_ready( s ) != 0 ) {               /* the server is not there: the
@@ -2531,6 +2878,11 @@ static int redir_run( unsigned int op, redir_req *r )
     case REDIR_CHDIR:     return do_chdir( r );
     case REDIR_GETCWD:    return do_getcwd( r );
     case REDIR_CANON:     return do_canon( r );
+    case REDIR_LOCK:      return do_lock( r );
+    case REDIR_ENDED:                           /* a box's program (RMDOS) */
+        lk_drop_owner( r->owner );
+        r->status = 0;
+        return 0;
     case REDIR_PWL:
         /* the block is the program's, checked by the kernel to be its own
            and this long; the answer goes in it */
@@ -2582,6 +2934,12 @@ int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
 {
     redir_req *r = (redir_req *)buf;
     *answer = 0;
+    /* A PROGRAM HAS ENDED (the kernel's ND_ENDED, NDTF_ENDS): what it left
+       locked on a handle that stays open - its parent's - goes (LCK) */
+    if ( fn == ND_ENDED ) {
+        if ( len >= 4 ) lk_drop_owner( *(const uint32_t *)buf );
+        return 0;
+    }
     if ( len < sizeof( redir_req ) ) return ERR_BADLEN;
 
     if ( !( fn & REDIR_RESUME ) )
@@ -2654,6 +3012,7 @@ void __cdecl nd_park( int back )
         if ( abandoned ) conn_mark_broken( s->nc );
         for ( slot = 0; slot < NET_OPEN_MAX; slot++ ) {
             if ( s->open[slot].used && s->open[slot].bridged ) {
+                lk_drop_slot( s, slot, 0 );     /* and its locks (LCK) */
                 s->open[slot].used = 0;
                 conn_mark_broken( s->nc );
             }
@@ -2666,7 +3025,7 @@ void __cdecl nd_park( int back )
 /* =================================================================== */
 
 const ND_TABLE nd_table = {
-    NDT_SIGVAL, NDT_VERSION, NDTF_REDIR,
+    NDT_SIGVAL, NDT_VERSION, NDTF_REDIR | NDTF_ENDS,   /* ND_ENDED: LCK */
     { 'S', 'M', 'B', 'F', 'S', ' ', ' ', ' ' },
     ndv_init, ndv_park, ndv_halt, ndv_call
 };

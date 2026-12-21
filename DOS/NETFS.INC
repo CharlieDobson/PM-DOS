@@ -140,8 +140,10 @@ ncz_done:
 
 ;---------------------------------------------------------------------
 ; net_req_begin - EBX = a REDIR_* op, AL = the net drive.  Zero the
-;                 request block and set its op and drive.  Preserves the
-;                 general registers.
+;                 request block and set its op and drive, and whose call
+;                 it is: the running program (NR_OWNER, LCK - the driver
+;                 keeps a lock for it, and lets its reads and writes
+;                 through that lock).  Preserves the general registers.
 ;---------------------------------------------------------------------
 net_req_begin:
         pushad
@@ -153,6 +155,8 @@ net_req_begin:
         rep     stosd
         mov     [net_req+NR_OP],ebx
         mov     [net_req+NR_DRIVE],edx
+        mov     eax,[cur_own]                   ; LCK
+        mov     [net_req+NR_OWNER],eax
         popad
         ret
 
@@ -330,12 +334,13 @@ net_share:
 ;--- drive for a Retry; else NZ and AX = 83.  EDX lost.
 net_shareask:
         push    edi
+        mov     edi,ERR_SHARING                 ; DI as Microsoft's gives it
+nsa_code:                                       ; (LCK: net_lockask's, DI 33)
         mov     al,byte ptr [net_req+NR_DRIVE]
         push    eax
         mov     ah,CE_FAIL_OK OR CE_RETRY_OK
-        mov     edi,ERR_SHARING                 ; DI as Microsoft's gives it
-        mov     word ptr [crit_say],ERR_SHARING ; and 59h meanwhile: 32, a
-        mov     byte ptr [crit_sayn],1          ; share's (crit_raise)
+        mov     word ptr [crit_say],di          ; and 59h meanwhile: the code,
+        mov     byte ptr [crit_sayn],1          ; a share's (crit_raise)
         call    net_critdi                      ; -> AL = the answer
         mov     word ptr [crit_f59],030Ah       ; 83's: the sharing's own
         mov     byte ptr [crit_f59+2],02h       ; (used after a Fail only)
@@ -362,58 +367,97 @@ nsh_out:
 ; FFh, and 59h says 83 at 0Ah/2/3.  They were 5, and 59h 5 at 3/3/2,
 ; with no question.
 ;
-; BUT NOT WHEN THIS PROGRAM HAS A FILE OPEN ON THE DRIVE IN
-; COMPATIBILITY MODE OR BY AN FCB (net_owncompat): the server's refusal
-; may be of the program's own open, and that redirector deleted and
-; renamed a file its own program had open that way (measured, the same
-; run).  The server here cannot be told that the open is the same
-; program's, so that one is still 5 - but it is not made a critical
-; error box in front of a program that never asked for one.
+; THE PROGRAM'S OWN OPEN IS ASKED ABOUT TOO (LCK, 2026-12-21; AFTER-REVIEW
+; 17 B5).  A rename was 5 with no question while the program had a file
+; on the drive open in compatibility mode or by an FCB (net_owncompat,
+; gone): the refusal might have been of its own open, which that
+; redirector was thought to let it rename.  Measured (LCK.TXT, part e):
+; WfW's redirector asks INT 24h as above for a file the program has open
+; through a handle in compatibility mode, and deletes or renames a file
+; it has open only by FCBs - which SMBFS does now (fcb_let_go: their
+; handles at the server are closed first), so the server refuses only
+; what that redirector refuses.
 ;---------------------------------------------------------------------
 net_held:
         cmp     ax,ERR_SHARING
-        jne     nhd_out                         ; NZ: as it came
-        push    eax
-        mov     al,byte ptr [net_req+NR_DRIVE]
-        call    net_owncompat
-        pop     eax                             ; (POP keeps the flags)
-        jne     net_shareask                    ; nobody's we know: ask
-        mov     ax,ERR_ACCESS                   ; ours, maybe: 5 as it was
-        or      ax,ax                           ; NZ
-nhd_out:
-        ret
+        je      net_shareask                    ; LCK: whoever's it is
+        ret                                     ; NZ: as it came
 
-;--- net_owncompat - AL = a net drive.  ZF if the running program has a
-;--- file open there in compatibility mode or by an FCB: an entry in use
-;--- on the drive whose owner is cur_own and whose sharing is 0 or 7.
-;--- Registers kept.
-net_owncompat:
-        pushad
-        movzx   edx,al
-        mov     esi,OFFSET sft_tbl
-        mov     ecx,MAX_HANDLES
-noc_lp:
-        mov     eax,[esi+SFT_FLAGS]
-        and     eax,SFTF_INUSE OR SFTF_NET
-        cmp     eax,SFTF_INUSE OR SFTF_NET
-        jne     noc_next
-        cmp     [esi+SFT_DRIVE],edx
-        jne     noc_next
-        mov     eax,[esi+SFT_OWNER]
-        cmp     eax,[cur_own]
-        jne     noc_next
-        mov     al,byte ptr [esi+SFT_SHARE]
-        and     al,OM_SHARE
-        jz      noc_out                         ; compatibility mode: ZF
-        cmp     al,OM_NETFCB
-        je      noc_out                         ; an FCB's: ZF
-noc_next:
-        add     esi,SFT_LEN
-        loop    noc_lp
-        or      esp,esp                         ; none: NZ
-noc_out:
-        popad
+;---------------------------------------------------------------------
+; net_lockq - ESI -> a net handle's SFT entry whose read or write a lock
+;             was in the way of (AX = 33, the driver's).  -> ZF and AL =
+;             the drive for a Retry; else NZ and AX = the code to fail
+;             with (net_fail).  EDX lost.  (LCK, 2026-12-21)
+;
+; AS MS-DOS 6.22 ANSWERS UNDER MICROSOFT'S REDIRECTOR (WfW 3.11, a DOS
+; box, measured, LCK.TXT parts a and b): through a handle in a deny mode
+; the call is 5 and 59h 33 at 0Ah/2/3, with no question; through one in
+; compatibility mode, or an FCB's, INT 24h with DI = 21h - the code as it
+; is - AH = 18h (Retry and Fail, "reading" for a write too) and 59h 33
+; meanwhile; Fail is 5 and 59h 83 at 0Ah/2/3, as for a sharing question
+; (net_shareask).  Until now nothing was locked on a share at all.
+;---------------------------------------------------------------------
+net_lockq:
+        mov     dl,byte ptr [esi+SFT_SHARE]
+        and     dl,OM_SHARE
+        jz      net_lockask                     ; compatibility mode
+        cmp     dl,OM_NETFCB
+        je      net_lockask                     ; an FCB's
+        mov     ax,ERR_LOCKVIOL                 ; a deny mode: 33 (MOV keeps NZ)
         ret
+;--- net_lockask - net_shareask's question with DI = 33
+net_lockask:
+        push    edi
+        mov     edi,ERR_LOCKVIOL
+        jmp     nsa_code
+
+;=====================================================================
+; net_lock - 5Ch on a net handle (fn5C, INT21.INC).  ESI -> the SFT
+;            entry, AL = 0 lock / 1 unlock, EBX = the first byte, ECX =
+;            how many.  Ends the call.  (LCK, 2026-12-21)
+;
+; THE SERVER KEEPS A SHARE'S LOCKS, as DOS hands a share's 5Ch to its
+; redirector (DOS4SRC dos\lock.asm, Net_Xlock), SHARE or not: REDIR_LOCK,
+; for the running program (NR_OWNER), through the handle.  Until now this
+; kernel kept them in its own table (share_lock), where every file of a
+; share was one file - SFT_DIRENT and SFT_DIRSTART are 0 for all of them
+; - so a lock on one file refused a lock on another (AFTER-REVIEW 17 B4),
+; the server never heard of any, and with SHARE=OFF every lock was
+; granted.  Measured under WfW 3.11 on MS-DOS 6.22 (LCK.TXT): a lock over
+; any lock on the file is 21h, the program's own too; an unlock of a
+; lock it did not take through the handle 21h; 59h 33 at 0Ah/2/3 - the
+; network's locus (err_classify).  Nothing to hold or let go is answered
+; as before (share_lock), and so is all of it by a driver from before
+; REDIR_LOCK, which leaves NR_STATUS as it found it.
+;=====================================================================
+net_lock:
+        jecxz   nlk_local                       ; 0 bytes: as before
+        push    eax
+        push    ebx
+        mov     eax,[esi+SFT_DRIVE]
+        mov     ebx,REDIR_LOCK
+        call    net_req_begin                   ; AL = the drive
+        pop     ebx
+        pop     eax
+        mov     [net_req+NR_POSLO],ebx
+        mov     [net_req+NR_COUNT],ecx
+        movzx   edx,al
+        mov     [net_req+NR_SPARE],edx
+        mov     edx,[esi+SFT_CLUSTER]
+        mov     [net_req+NR_HANDLE],edx
+        mov     dword ptr [net_req+NR_STATUS],ERR_FUNC  ; an old driver's
+        call    net_send
+        jnc     nlk_ok
+        cmp     dword ptr [net_req+NR_STATUS],ERR_FUNC
+        jne     net_fail                        ; AX = the driver's: 33, 36...
+        mov     al,byte ptr [net_req+NR_SPARE]  ; a driver with no REDIR_LOCK
+nlk_local:
+        call    share_lock                      ; as before LCK
+        jc      nlk_fail
+nlk_ok:
+        jmp     i21_ok
+nlk_fail:
+        jmp     i21_fail
 
 ;---------------------------------------------------------------------
 ; net_send - net_fire, with the answer as a DOS call gives one: CF
@@ -739,6 +783,12 @@ net_read:
         ; the call with 5 and 59h says 83.  Any other refusal is the
         ; call's code at once.
 nrd_fail:
+        cmp     ax,ERR_LOCKVIOL                 ; LCK: a lock in the way
+        jne     nrd_gone
+        call    net_lockq
+        je      net_read
+        jmp     net_fail                        ; 33 or 83: the call's 5
+nrd_gone:
         cmp     ax,ERR_NETBUSY
         jne     net_fail
         call    nrw_crit
@@ -788,6 +838,12 @@ net_write:
         ; a handle whose server is gone: the question, as for a read
         ; (nrw_crit); Retry writes again, Fail is 5 and 59h 83
 nwr_fail:
+        cmp     ax,ERR_LOCKVIOL                 ; LCK: a lock in the way
+        jne     nwr_gone
+        call    net_lockq
+        je      net_write
+        jmp     net_fail
+nwr_gone:
         cmp     ax,ERR_NETBUSY
         jne     net_fail
         call    nrw_crit

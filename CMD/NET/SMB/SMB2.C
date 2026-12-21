@@ -187,6 +187,7 @@ static int recv_msg( smb2_client *cl )
 #define CMD_CLOSE            6
 #define CMD_READ             8
 #define CMD_WRITE            9
+#define CMD_LOCK             10     /* LCK, 2026-12-21 */
 #define CMD_QUERY_DIRECTORY  14
 #define CMD_QUERY_INFO       16
 #define CMD_SET_INFO         17
@@ -1318,6 +1319,34 @@ int smb2_set_eof( smb2_client *cl, const smb2_fh *fh, uint32_t lo, uint32_t hi )
     put32( ibuf + 0, lo );                  /* EndOfFile */
     put32( ibuf + 4, hi );
     if ( send_msg( cl, 64 + 32 + 8 ) != 0 ) return -1;
+    if ( recv_msg( cl ) != 0 ) return -1;
+    return ( cl->last_status == ST_SUCCESS ) ? 0 : -1;
+}
+
+/* LOCK, one element (MS-SMB2 2.2.26): an exclusive lock that fails at once
+   rather than wait, or an unlock, of 'len' bytes from 'start' of the open
+   file.  The lock is the open's (FileId) at the server: another open that
+   reads, writes or locks over it is refused, STATUS_FILE_LOCK_CONFLICT or
+   STATUS_LOCK_NOT_GRANTED.  An SMB2 server has no PIDs for locks, so SMBFS
+   keeps two programs on one handle apart itself.  0, or -1 with
+   last_status the server's answer (LCK, 2026-12-21; written to the spec,
+   not run against an SMB2 server). */
+int smb2_lock( smb2_client *cl, const smb2_fh *fh, uint32_t start, uint32_t len, int unlock )
+{
+    uint8_t *msg, *b;
+
+    cl->stage = unlock ? "unlock" : "lock";
+    msg = build_header( cl, CMD_LOCK );
+    b = msg + 64;
+    memset( b, 0, 48 );
+    put16( b + 0, 48 );                     /* StructureSize */
+    put16( b + 2, 1 );                      /* LockCount */
+    memcpy( b + 8, fh->file_id, 16 );       /* FileId */
+    put32( b + 24, start );                 /* Offset (low; high 0) */
+    put32( b + 32, len );                   /* Length (low; high 0) */
+    put32( b + 40, unlock ? 0x04UL          /* SMB2_LOCKFLAG_UNLOCK */
+                          : 0x12UL );       /* EXCLUSIVE | FAIL_IMMEDIATELY */
+    if ( send_msg( cl, 64 + 48 ) != 0 ) return -1;
     if ( recv_msg( cl ) != 0 ) return -1;
     return ( cl->last_status == ST_SUCCESS ) ? 0 : -1;
 }

@@ -123,6 +123,13 @@ int  smb1_close_file( smb1_client *cl, const smb2_fh *fh );
    a plain close), which is how DOS's 5701h reaches the server */
 int  smb1_close_dated( smb1_client *cl, const smb2_fh *fh, unsigned int date, unsigned int time );
 
+/* LOCKING_ANDX: lock (unlock 0) or unlock (1) 'len' bytes from 'start' of
+   the open file for 'pid', which is the lock's owner at the server and the
+   request's PID.  No wait.  0, or <0 with the server's status in
+   last_status (LCK, 2026-12-21). */
+int  smb1_lock( smb1_client *cl, const smb2_fh *fh, unsigned int pid,
+                uint32_t start, uint32_t len, int unlock );
+
 /* a DOS date and time as a FILETIME, with no time zone: every time this
    engine gives is the server's local time already, and SMBFS moves an
    SMB2 server's UTC ones itself (smb1_ft_shift) */
