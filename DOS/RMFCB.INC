@@ -62,6 +62,7 @@ FBB_DATE        EQU     14h             ; dw
 FBB_TIME        EQU     16h             ; dw
 FBB_SRCH0       EQU     15h             ; 11h/12h: the search's first byte
 FBB_SLOT        EQU     18h             ; db  ours: which of fb_sft
+FBB_WROTE       EQU     19h             ; db  ours: 1 = written since its open
 FBB_STAMP       EQU     1Ah             ; dw  ours: that slot's stamp
 FBB_OWN         EQU     1Ch             ; dw  ours: the PSP that opened it
 FBB_REC         EQU     20h             ; db  the record in the block
@@ -91,11 +92,29 @@ fn0F:
 ; 10h - close.  An FCB no longer open has nothing to close and is
 ;       answered AL = 0, as $FCB_Close answers one whose entry it cannot
 ;       find (DOS4SRC dos\fcbio.asm).
+;       BUT WITH NEITHER SHARE NOR VSHARE (rs_on 0) one on this DOS's
+;       disk that was written since its open is opened again by its name
+;       and closed, and FFh with 2 if the file is gone: FCBRegen makes
+;       its entry again, dirty, from the FCB (DOS4SRC dos\fcbio.asm),
+;       and MS-DOS 6.22 and WfW without VSHARE answer so (measured,
+;       FCB3.TXT C3).  It said 0 until 2026-12-20.
 ;=====================================================================
 fn10:
         call    fb_get
         call    fb_bound                ; -> BX = its slot
-        jc      fb10_none
+        jnc     fb10_have
+        cmp     byte ptr [rs_on],0
+        jne     fb10_none
+        les     si,dword ptr [fb_fptr]
+        test    byte ptr es:[si+FBB_WROTE],1
+        jz      fb10_none
+        mov     di,OFFSET fb_name
+        call    fb_mkname
+        call    fb_isnet
+        jnz     fb10_none
+        call    fb_reopen               ; -> BX
+        jc      fb_fail
+fb10_have:
         call    fb_close
         jc      fb10_gone
 fb10_none:
@@ -225,7 +244,9 @@ fb16_new:
 ;=====================================================================
 ; 17h - rename every file the FCB matches to the name at 11h, where a
 ;       "?" keeps the old name's character.  Each is 56h's, in place;
-;       the first refusal ends it (5 for a name that is taken).
+;       on a disk the first refusal ends it (5 for a name that is
+;       taken); on a share the rest are renamed and the answer is the
+;       last refusal's (80 for a name that is taken).
 ;=====================================================================
 fn17:
         call    fb_get
@@ -270,13 +291,19 @@ fb17_put:
         mov     si,OFFSET fn56
         call    fb_hcall
         jc      fb17_bad
-        mov     byte ptr [fb_did],1
+        or      byte ptr [fb_did],1
+fb17_more:
         call    fb_next
         jmp     short fb17_lp
 fb17_end:
+        test    byte ptr [fb_did],2     ; a share's refusal: the answer
+        jnz     fb17_last
         cmp     byte ptr [fb_did],0
         je      fb_fail
         jmp     i21_ok0
+fb17_last:
+        mov     ax,[fb_why]
+        jmp     short fb_fail
 fb17_bad:
         test    byte ptr [fb_sbuf],80h
         jnz     fb17_nbad
@@ -286,9 +313,12 @@ fb17_bad:
         jmp     short fb_fail
 fb17_nbad:
         ; ON A SHARE "TAKEN" IS 80, as WfW on 6.22 and the kernel's f17_net
-        ; answer it (measured); the server's 5 is asked about
+        ; answer it (measured); the server's 5 is asked about.  AND THE
+        ; RENAME GOES ON to the next file, as WfW's and f17_net's do
+        ; (measured, FCB3.TXT A6); it stopped at the first refusal until
+        ; 2026-12-20.
         cmp     ax,ERR_ACCESS
-        jne     fb_fail
+        jne     fb17_keep
         push    ax
         mov     ax,4300h
         mov     dx,OFFSET fb_name3
@@ -297,9 +327,12 @@ fb17_nbad:
         mov     si,OFFSET fn43
         call    fb_hcall                ; is the new name there?
         pop     ax
-        jc      fb_fail
+        jc      fb17_keep
         mov     ax,ERR_EXISTS
-        jmp     short fb_fail
+fb17_keep:
+        mov     [fb_why],ax
+        or      byte ptr [fb_did],2
+        jmp     short fb17_more
 
 ;--- fb_fail - AX = why: AL = FFh, and 59h says AX - 2 for a name that
 ;--- matched nothing (a find's 18).  A share's sharing refusal answered
@@ -386,15 +419,15 @@ fn24:
 ; name through 41h, as the kernel's f13_net deletes them.  The server's
 ; delete takes no "?" and no search attribute: until 2026-12-13 a
 ; pattern was "access denied" and a plain FCB deleted a hidden file.
-; Done if one went; the server's reason if some matched and none went;
+; Done if every file that matched went; the server's reason if it
+; refused one, even when others went, as WfW's redirector answers
+; (measured, FCB3.TXT A7; it said done if one went until 2026-12-20);
 ; 2 if none matched.  The program's FCB files on shares are closed
 ; first, as WfW's redirector closes them (measured: "0Fh > 13h").
 ;=====================================================================
 fb13_net:
         call    fb_netdrop
-        mov     byte ptr [fb_did],0
-        mov     byte ptr [fb_hit],0
-        mov     word ptr [fb_why],ERR_ACCESS
+        mov     byte ptr [fb_hit],0     ; 1: one matched, 2: one stayed
         les     si,dword ptr [fb_fptr]
         mov     di,OFFSET fb_name
         call    fb_mkname
@@ -405,7 +438,7 @@ fb13_lp:
         jc      fb13_end
         test    byte ptr [fb_dent + DE_ATTR],ATTR_DIR OR ATTR_VOLUME
         jnz     fb13_next
-        mov     byte ptr [fb_hit],1
+        or      byte ptr [fb_hit],1
         push    cs
         pop     es
         mov     si,OFFSET fb_dent
@@ -416,20 +449,17 @@ fb13_lp:
         mov     ax,4100h
         mov     si,OFFSET fn41
         call    fb_hcall
-        jc      fb13_no
-        mov     byte ptr [fb_did],1
-        jmp     short fb13_next
-fb13_no:
+        jnc     fb13_next
         mov     [fb_why],ax
+        or      byte ptr [fb_hit],2
 fb13_next:
         call    fb_next
         jmp     short fb13_lp
 fb13_end:
-        cmp     byte ptr [fb_did],0
-        jne     fb13_ok
-        cmp     byte ptr [fb_hit],0
-        je      fb13_fail               ; AX = the find's: 18, made 2
-        mov     ax,[fb_why]
+        cmp     byte ptr [fb_hit],1
+        je      fb13_ok                 ; every one went
+        jb      fb13_fail               ; none matched: AX = the find's: 18,
+        mov     ax,[fb_why]             ; made 2
 fb13_fail:
         jmp     fb_fail
 fb13_ok:
@@ -588,6 +618,7 @@ fbio_rr:
 fbio_date:
         test    byte ptr [fb_op],FBO_READ
         jnz     fbio_cx
+        mov     byte ptr es:[si+FBB_WROTE],1    ; for fn10
         call    rd_stamp                ; AX = the time, DX = the date
         mov     es:[si+FBB_DATE],dx
         mov     es:[si+FBB_TIME],ax
@@ -821,6 +852,7 @@ fbpr_out:
 ;--- records of 128 bytes, the time, the date and the size.
 fb_fill:
         les     di,dword ptr [fb_fptr]
+        mov     byte ptr es:[di+FBB_WROTE],0    ; not written yet (fn10)
         test    byte ptr [si+SFT_DEVINFO],80h
         jnz     fbfl_dev
         mov     al,[fb_drv]
@@ -886,6 +918,13 @@ fb_bind:
 ;--- and on a redirector's drive with an FCB's sharing, 7, as DOS sends
 ;--- it.  -> SI = the entry, BX its slot; CF and AX (2, not 18, for
 ;--- nothing there).
+;--- A DIRECTORY on this DOS's disk is found when fb_attr asks for one
+;--- (10h), and is 5, as DOS_Open refuses it (DOS4SRC dos\open.asm); on
+;--- a redirector's drive it is always found and its open is the
+;--- redirector's to answer, as DOS sends a share's FCB open by name -
+;--- 5 under 32-bit file access, the server's answer on a share
+;--- (measured, FCB3.TXT A4, L3).  Both were 2, and a "?" name opened
+;--- the next file after a directory, until 2026-12-20.
 fb_reopen:
         les     si,dword ptr [fb_fptr]
         mov     di,OFFSET fb_name
@@ -902,13 +941,21 @@ fbro_file:
         call    fb_isnet                ; a share's server opens hidden and
         mov     al,[fb_attr]            ; system files by name, as WfW on
         jz      fbro_local              ; 6.22 and the kernel (fcb_hidden)
-        mov     al,ATTR_HIDDEN OR ATTR_SYSTEM   ; open them there (measured)
-fbro_local:
-        and     al,ATTR_HIDDEN OR ATTR_SYSTEM
+        mov     al,ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_DIR ; open them there
+fbro_local:                             ; (measured)
+        and     al,ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_DIR
         call    fb_first
         jc      fbro_none
         call    fb_netwild              ; and take no "?" there
         jc      fbro_fail
+        test    byte ptr [fb_dent + DE_ATTR],ATTR_DIR
+        jz      fbro_name
+        test    byte ptr [fb_sbuf],80h  ; a redirector's directory: its open
+        jnz     fbro_name               ; answers
+        mov     ax,ERR_ACCESS
+        stc
+        ret
+fbro_name:
         push    cs
         pop     es
         mov     si,OFFSET fb_dent       ; the name found, not the pattern
@@ -1340,8 +1387,10 @@ fb_attr     db  0                       ; ...its attribute
 fb_drv      db  0                       ; the FCB's drive, 1-based
 fb_root     db  0                       ; fb_mkname: the root's, not the cwd's
 fb_new      db  0                       ; fb_open: a create
-fb_did      db  0                       ; 13h, 17h: something went
-fb_hit      db  0                       ; 13h: something matched
+fb_did      db  0                       ; 17h: 1 something went, 2 a share
+                                        ; refused one
+fb_hit      db  0                       ; 13h: 1 something matched, 2 it
+                                        ; stayed
 fb_why      dw  0                       ; ...and why it did not go
 fb_op       db  0                       ; fb_io: FBO_*
 fb_err      db  0                       ; ...FBE_*, AL's answer

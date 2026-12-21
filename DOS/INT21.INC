@@ -305,6 +305,15 @@ i21_dispatch:
         call    crit_letgo                      ; it is let go (CACHE.INC)
 i21_dnested:
         movzx   eax,byte ptr [ebp+F_EAX+1]      ; AH = function
+        call    i21_none                        ; no such function: before
+        jc      i21_nofn                        ; the locus moves (i21_nofn)
+        cmp     word ptr [ebp+F_CS],SEL_CODE32  ; a program's or a client's
+        je      i21_dkern                       ; call: SDA+1Ah and 1Ch
+        push    eax                             ; (sda_callin; a DOS box's
+        mov     eax,[ebp+F_EAX]                 ; in VDM.INC, vdm_dos_go)
+        call    sda_callin
+        pop     eax
+i21_dkern:
         call    loc_begin
         cmp     eax,I21_MAXFN
         jae     i21_dhigh
@@ -316,12 +325,56 @@ i21_dhigh:
         je      fn73
         cmp     eax,0F0h                        ; PM-DOS console extension
         je      fnF0
-        cmp     eax,0F1h                        ; PM-DOS kernel information
-        je      fnF1
-        jmp     i21_unsup
+        jmp     fnF1                            ; PM-DOS kernel information
+                                                ; (i21_none let no other by)
 IF I21_MAXFN GT 71h
         .ERR    <i21_dispatch tests the range first: 71h must be above I21_MAXFN>
 ENDIF
+
+;--- i21_nofn - i21_dispatch's for a function there is none of.  A DPMI
+;--- client's call is answered as MS-DOS 6.22 answers a DOS program's:
+;--- AL = 0, and AH, the flags and 59h as they were (DOS4SRC dos\disp.asm,
+;--- BADCALL; measured, LOC6.TXT A4).  A DOS box's never comes here
+;--- (VDM.INC, vdm_dos_go).  The kernel's own call and a native
+;--- program's are answered 1 with the carry, as before.
+i21_nofn:
+        test    byte ptr [ebp+F_CS],4
+        jz      i21_nofnk
+        mov     byte ptr [ebp+F_EAX],0
+        ret
+i21_nofnk:
+        call    loc_begin
+        jmp     i21_unsup
+
+;---------------------------------------------------------------------
+; i21_none - EAX = an INT 21h function.  CF if there is no such
+;            function here: one past the table (I21_MAXFN) that is not
+;            71h, 73h, F0h or F1h, the four i21_dhigh knows.
+;            i21_dispatch's and a DOS box's (vdm_dos_go).  All kept but
+;            the flags.
+;
+; NOT 1 AND THE CARRY FOR A DOS PROGRAM, which a box and a DPMI client
+; were answered until 2026-12-20: MS-DOS 6.22 gives back AL = 0 and the
+; caller's own carry, and leaves 59h alone (DOS4SRC dos\disp.asm: BADCALL
+; is reached before the dispatcher touches anything).  RMDOS answers so
+; already (RMDOS.ASM, i21_bad).
+;---------------------------------------------------------------------
+i21_none:
+        cmp     eax,I21_MAXFN
+        jb      inn_known
+        cmp     eax,71h
+        je      inn_known
+        cmp     eax,73h
+        je      inn_known
+        cmp     eax,0F0h
+        je      inn_known
+        cmp     eax,0F1h
+        je      inn_known
+        stc
+        ret
+inn_known:
+        clc
+        ret
 
 ;---------------------------------------------------------------------
 ; loc_begin - AL = the function of an INT 21h that is starting.  The
@@ -338,6 +391,34 @@ loc_begin:
         je      lb_out
         mov     byte ptr [call_loc],1
 lb_out:
+        ret
+
+;---------------------------------------------------------------------
+; loc_noshare - a file's open, create, delete (41h) or 4301h has worked
+;               on a disk of this machine.  Without SHARE its locus is 1,
+;               with it 2 (the path walk's, resolve_core).  All but the
+;               flags kept.
+;
+; MS-DOS 6.22 ASKS SHARE ABOUT THESE FOUR, and without SHARE the answer
+; leaves 59h's locus at 1: measured after each that worked, 1 without
+; SHARE (and in a box of Windows for Workgroups without VSHARE), 2 with
+; it, where 4300h, 56h, 39h, 3Ah, 3Bh and 4Eh say 2 either way (LOC6.TXT
+; C1).  Both said 2 here, SHARE or not.  fn41 and attr_core call it, and
+; fn3D and 3Ch's f3C_go2 (6Ch, 716Ch too) through loc_nsopen.  Not
+; open_core and create_core: an FCB's 0Fh that works is 2 in 6.22 either
+; way (LOC6.TXT G7), and DEVLOAD.INC and NDLOAD.INC open with them.
+;
+; loc_nsopen - the same for 3Dh's or 3Ch's file: ESI = its entry.  A
+;              device keeps the locus it had.
+;---------------------------------------------------------------------
+loc_nsopen:
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
+        jnz     lns_out
+loc_noshare:
+        cmp     byte ptr [share_on],0
+        jne     lns_out
+        mov     byte ptr [call_loc],1
+lns_out:
         ret
 
 ;=====================================================================
@@ -1199,6 +1280,10 @@ i21_fail:                               ; AX = error code
         cmp     ax,ERR_LOCKVIOL
         je      i21_fshare
         mov     word ptr [ebp+F_EAX],ax
+        cmp     ax,ERR_CANTMAKE         ; no room for the entry: the call
+        jne     i21_fmine               ; answers 5 and 59h keeps 82, as
+        mov     word ptr [ebp+F_EAX],ERR_ACCESS ; MS-DOS 6.22 (LOC6.TXT 16 A3)
+i21_fmine:
         mov     byte ptr [err_onnet],0
 i21_fnote:
         mov     word ptr [last_err],ax  ; and 59h can ask about it later
@@ -3491,6 +3576,7 @@ f3C_go2:                                ; 716C, which set open_share itself
         call    create_core
         jc      f3C_err
         mov     [ebp+F_EAX],ax
+        call    loc_nsopen              ; 59h's locus without SHARE
         jmp     i21_ok
 f3C_err:
         jmp     i21_fail
@@ -3516,8 +3602,8 @@ create_core:
         call    sft_new
         jc      f3C_full
         mov     dword ptr [esi+SFT_FLAGS],SFTF_INUSE OR SFTF_DEVICE
-        mov     dword ptr [esi+SFT_MODE],1
-        mov     [esi+SFT_DEVID],edx
+        mov     dword ptr [esi+SFT_MODE],2      ; reading and writing, as
+        mov     [esi+SFT_DEVID],edx             ; the file's below
         clc
         ret
 
@@ -3575,7 +3661,7 @@ f3C_file:
 
 f3C_new:
         call    dir_newslot             ; a long name gets its ~N alias and a chain
-        jc      f3C_deny
+        jc      f3C_cant
 f3C_fill:
         push    ebx
         push    esi
@@ -3615,7 +3701,11 @@ f3C_stamp:
         call    sft_new                 ; ESI = fresh SFT entry
         jc      f3C_full
         mov     dword ptr [esi+SFT_FLAGS],SFTF_INUSE
-        mov     dword ptr [esi+SFT_MODE],1      ; write
+        ; READING AND WRITING, as MS-DOS's $CREAT opens what it makes
+        ; (DOS4SRC dos\create.asm, open_for_both): 3Fh through 3Ch's
+        ; handle reads, as on 6.22, now that 3Fh refuses a handle opened
+        ; for writing only (fn3F).  6Ch sets the mode it was asked for.
+        mov     dword ptr [esi+SFT_MODE],2
         mov     dword ptr [esi+SFT_CLUSTER],0
         mov     dword ptr [esi+SFT_CURCLUS],0
         mov     dword ptr [esi+SFT_SIZE],0
@@ -3704,6 +3794,15 @@ ssv_out:
 
 f3C_deny:
         mov     ax,ERR_ACCESS
+        stc
+        ret
+; NO ROOM IN THE DIRECTORY - a full root, a directory that cannot grow
+; on a full disk: 82, which the call answers as 5 (i21_fail) and an
+; FCB's 16h as FFh (fcb_fail), as MS-DOS's MakeNode says it (DOS4SRC
+; dos\create.asm, CRTERRTAB "error 2", error_cannot_make; MS-DOS 6.22
+; measured, 82 at 01/04/02: LOC6.TXT 16 A3).  This said 5 at 03/03.
+f3C_cant:
+        mov     ax,ERR_CANTMAKE
         stc
         ret
 f3C_full:
@@ -4301,11 +4400,17 @@ f69_io:
 ; written.
 ;=====================================================================
 fn68:
-        movzx   ebx,word ptr [ebp+F_EBX]
-        cmp     ebx,3                   ; the standard handles are devices
-        jb      i21_ok                  ; or files nobody else can flush
-        call    sft_get
-        jc      f68_bad
+        ; A STANDARD HANDLE THAT IS A FILE ("> FILE") IS COMMITTED TOO, as
+        ; MS-DOS 6.22 commits it, and as jft_release asks at its close
+        ; (measured, LOC6.TXT F2).  0-2 were never looked at, so the file
+        ; stayed 0 bytes long on the disk until its last close.  A device
+        ; has nothing to write (sc_body); a closed 0-2 is still no error.
+        call    sft_getbx
+        jnc     f68_flush
+        cmp     word ptr [ebp+F_EBX],3
+        jb      i21_ok
+        jmp     short f68_bad
+f68_flush:
         call    sft_flush
         jc      f68_bad                 ; refused: 6, still owed (sc_body)
         cmp     byte ptr [sc_gone],0    ; the entry not the file's: 6 too
@@ -4399,6 +4504,7 @@ f41_go:
         jc      f41_nofile              ; may have moved the cache
         call    rcy_delete              ; the long name, the chain, the
         jc      f41_failed              ; entry - or all of it kept
+        call    loc_noshare             ; 59h's locus without SHARE
         jmp     i21_ok
 f41_share:                              ; open elsewhere, and INT 24h said
         mov     dx,ERR_NOFILE           ; Fail: 2 and 59h 83, as 6.22 with
@@ -4474,7 +4580,7 @@ mkdir_core:
         mov     [mk_par_start],edx
 
         call    dir_newslot             ; a long name gets its ~N alias and a chain
-        jc      f39_deny
+        jc      f39_cant                ; no room: 82 (f3C_cant)
 f39_slotok:
         mov     [mk_slot],ebx
 
@@ -4602,6 +4708,10 @@ f39_full:
         mov     ax,ERR_DISKFULL
         stc
         ret
+f39_cant:
+        mov     ax,ERR_CANTMAKE
+        stc
+        ret
 f39_deny:
         mov     ax,ERR_ACCESS
 f39_ret:
@@ -4693,12 +4803,19 @@ f3A_notempty:
 ; MS-DOS 6.22's answers when the path is not one name (OPENCR2,
 ; 2026-12-01): a name that ends in "\" is 3; a wildcard, the root and
 ; "C:\DOS\.." are 16, "the current directory", odd as that is for a
-; wildcard - it is what the real thing says.  This said 5.
+; wildcard - it is what the real thing says.  This said 5.  BUT THE
+; ROOT IS 16 ONLY AS THE DRIVE'S CURRENT DIRECTORY, which OPENCR2's was:
+; $RMDIR answers 16 for a path that is a drive's current one, and the
+; root otherwise falls to DOS_RMDIR's 5 (DOS4SRC dos\path.asm; MS-DOS
+; 6.22, "RD C:\" from C:\L6, 5 at 2: LOC6.TXT A2).  It said 16 always.
 f3A_notplain:
         cmp     byte ptr [rp_noname],0
         je      f3A_curdir              ; a wildcard
         cmp     dword ptr [rp_cnt],0
-        je      f3A_curdir              ; the root
+        jne     f3A_nopath
+        cmp     dword ptr [cwd_cnt],0   ; the root: the volume's current
+        je      f3A_curdir              ; directory, or not
+        jmp     short f3A_deny
 f3A_nopath:
         jmp     i21_enopath
 f3A_deny:
@@ -4790,6 +4907,7 @@ fn3D:
         call    open_core
         jc      f3D_err
         mov     [ebp+F_EAX],ax
+        call    loc_nsopen              ; 59h's locus without SHARE
         jmp     i21_ok
 f3D_err:
         jmp     i21_fail
@@ -4947,8 +5065,10 @@ f3D_notimg:
         call    xv_sftbind              ; an exFAT file's run and valid
         jc      f3D_big                 ; length; 4G and up is read-only
         call    sft_setname             ; the name the entry has (after
-        clc                             ; xv_sftbind: it reads what the
-        ret                             ; open's search left)
+                                        ; xv_sftbind: it reads what the
+                                        ; open's search left)
+        clc
+        ret
 f3D_big:
         mov     dword ptr [esi+SFT_FLAGS],0     ; the slot back, unused
         mov     ax,ERR_ACCESS
@@ -5939,7 +6059,7 @@ sc_netcommit:
         clc
         ret
 sc_notnet:
-        test    dword ptr [esi+SFT_FLAGS],SFTF_DIRTY
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DIRTY OR SFTF_RESTAMP
         jz      sc_clear
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
         jnz     sc_clear
@@ -6027,11 +6147,22 @@ sc_clear:
         ; except the claim that it has unwritten data in it - unless a
         ; write was refused, and then that claim is still true, or the
         ; entry was not the file's, and then it is owed for good.
+        ;
+        ; BUT THE FILE STAYS A WRITTEN ONE (SFTF_RESTAMP): the next commit
+        ; or close writes the entry again and stamps it with its own
+        ; time, as MS-DOS 6.22 dates a file at its close after a 68h and
+        ; at the last close after a copy's (measured, LOC6.TXT E1, F1 and
+        ; C6: its 59h locus is then the close's 2).  Clearing DIRTY alone
+        ; left the 68h's stamp on the file for good.  DIRTY itself goes:
+        ; a volume with nothing unwritten is clean (VOLFLAG.INC).
         call    sc_refused
         jc      sc_owed
         cmp     byte ptr [sc_gone],0
         jne     sc_owed                 ; (CF clear)
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DIRTY OR SFTF_RESTAMP
+        jz      sc_owed                 ; nothing was owed (CF clear)
         and     dword ptr [esi+SFT_FLAGS],NOT SFTF_DIRTY
+        or      dword ptr [esi+SFT_FLAGS],SFTF_RESTAMP
 sc_owed:
         popad
         ret                             ; CF: sc_refused's
@@ -6081,6 +6212,14 @@ fn3F:
                                         ; addressable byte to the kernel
         call    sft_getbx
         jc      f3F_bad
+
+        ; OPENED FOR WRITING ONLY: 5 at 1, with nothing read - a file's, a
+        ; device's, a share's, and a count of 0 too - as MS-DOS's DOS_READ
+        ; asks before anything else (DOS4SRC dos\disk.asm; MS-DOS 6.22
+        ; measured, LOC6.TXT A1).  This read through it.  40h's half is
+        ; f40_file's.
+        cmp     dword ptr [esi+SFT_MODE],1
+        je      i21_eaccess
 
         test    dword ptr [esi+SFT_FLAGS],SFTF_NET
         jnz     net_read                ; the bytes are on an SMB server
@@ -8544,8 +8683,9 @@ ec_out:
 ; (LOC5.TXT, 2026-12-20), 6.22 says the table's: 2 for 2, 3, 15, 16, 18
 ; and 80, 1 for 4, 6 and 12, 5 for 8 and 9, and the call's for 5
 ; (LOC_CALL, err_classify).  5's row was moved first (LOC5.TXT item 2),
-; then 2, 3, 15, 16, 18 and 80 (item 8).  8 and 9 still say 1, and 17,
-; which DOS4SRC's table puts at 2, was not measured.
+; then 2, 3, 15, 16, 18 and 80 (item 8), then 8 and 9 at 5 and 17 at 2,
+; DOS4SRC's too, with 82's row (LOC6.TXT A6 and 16 A3: 48h of FFFFh,
+; 49h of no block, 56h from C: to D:, 3Ch in a full root).
 ;
 ; THE LOCUS A ROW GIVES IS WRITTEN AT THE FAILURE, NOT READ AT 59h:
 ; MS-DOS writes it into EXTERR_LOCUS as the call fails (DOS4SRC
@@ -8561,13 +8701,13 @@ err_xlat:
         db  ERR_ACCESS,    03h, 03h, LOC_CALL ; m
         db  ERR_BADHANDLE, 07h, 04h, 01h   ; m
         db  ERR_BADMCB,    04h, 05h, 05h
-        db  ERR_NOMEM,     01h, 04h, 01h   ; m
-        db  ERR_BADBLOCK,  07h, 04h, 01h   ; m
+        db  ERR_NOMEM,     01h, 04h, 05h   ; m
+        db  ERR_BADBLOCK,  07h, 04h, 05h   ; m
         db  ERR_EXEFMT,    09h, 04h, 01h
         db  ERR_BADACCESS, 07h, 04h, 01h   ; m
         db  ERR_BADDRIVE,  08h, 03h, 02h   ; m
         db  ERR_CURDIR,    03h, 03h, 02h   ; m
-        db  ERR_NOTSAME,   0Dh, 03h, 01h   ; m
+        db  ERR_NOTSAME,   0Dh, 03h, 02h   ; m
         db  ERR_NOMORE,    08h, 03h, 02h   ; m
         ; THE CRITICAL ERRORS' CODES, 19 and up (INT 24h's code plus 19,
         ; crit_raise): DOS4SRC dos\mstable.asm's ERR_TABLE_24, which is
@@ -8597,6 +8737,7 @@ err_xlat:
         db  ERR_SHAREBUF,  01h, 04h, 05h
         db  ERR_NETBUSY,   02h, 02h, 02h   ; m (the redirector's)
         db  ERR_EXISTS,    0Ch, 03h, 02h   ; m
+        db  ERR_CANTMAKE,  01h, 04h, 02h   ; m (f3C_cant)
         db  ERR_FAIL24,    0Dh, 04h, 01h   ; m (and see ec_have)
         db  ERR_DISKFULL,  01h, 04h, 02h
         db  0
@@ -11000,6 +11141,7 @@ f43_set:
         mov     ah,al
         mov     word ptr [ebp+F_EAX],ax
 f43_setdone:
+        call    loc_noshare             ; 59h's locus without SHARE
         jmp     i21_ok
 f43_badfn:
         jmp     i21_unsup
@@ -11191,13 +11333,21 @@ f7e_have:
         mov     ebx,[f71_hdl]
         mov     al,[cur_vol]
         mov     [ebx+FH_DRIVE],al
+        mov     al,[ebp+F_ECX+1]        ; CH = required attributes
+        mov     [ebx+FH_REQ],al
+        mov     al,[ebp+F_ECX]          ; CL = allowable attributes
+        mov     [ebx+FH_ALLOW],al
+        ; CL 08H ALONE IS THE LABEL'S SEARCH, as 4Eh takes it: the label
+        ; only, from the root (srch_labelonly).  It listed the files of
+        ; the directory named until 2026-12-20 (FCB3.TXT A5).
+        call    srch_labelonly
+        jne     f7e_ctx
+        or      byte ptr [ebx+FH_REQ],ATTR_VOLUME
+        call    ctx_root
+f7e_ctx:
         call    ctx_save                ; AL = isroot, EDX = start
         mov     [ebx+FH_ISROOT],al
         mov     [ebx+FH_DIR],edx
-        mov     al,[ebp+F_ECX]          ; CL = allowable attributes
-        mov     [ebx+FH_ALLOW],al
-        mov     al,[ebp+F_ECX+1]        ; CH = required attributes
-        mov     [ebx+FH_REQ],al
         mov     dword ptr [ebx+FH_NEXT],0
 
         push    esi                     ; the 8.3 half of the pattern

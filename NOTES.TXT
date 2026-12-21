@@ -44988,3 +44988,143 @@ S:: the same 375 warnings; RUNTESTS 137 x 7 and NLSTESTS matched.  A
 first RUNTESTS run, beside four other emulators, had SFTSCAN find one
 "CON" fewer in low memory in one row; run alone, every row matched.
 The VM's boot check is the same as item 23's.
+
+ITEMS 16 TO 20: FCB, FIND, LOCK, LOAD AND ERROR CALLS NEARER 6.22
+(2026-12-20; AFTER-REVIEW.TXT items 16 to 20, the recommended fixes,
+done in three parts by agents FCB3, LDR18 and LOC6; their notes are
+C:\Temp\pmk\fcb3\FCB3.TXT, ldr18\LDR18.TXT and loc6\LOC6.TXT)
+
+FCB, find and lock calls (FCB3: items 16, 17 and 19's C2, C3, L3)
+  - 13h with an extended FCB whose attribute asks for read-only (01h)
+deletes read-only files, as DOS_DELETE does (DOS4SRC dos\delete.asm)
+and 6.22 answers.  Both kernels kept them with 5 (A1).
+  - 2Fh in a DOS box gives back the segment and offset 1Ah was given,
+and PSP:0080 at a program's start, as 6.22 does.  The kernel gave the
+same byte under another segment and offset (A2).
+  - RMDOS's 0Fh with 10h in an extended FCB: a directory is 5, and
+"FQ?.DAT" with a directory first is 5, as in WfW's box on 6.22.  On a
+redirector's drive the open of a directory is the redirector's to
+answer: 5 under 32-bit file access, as WfW.  They were 2, and the "?"
+name opened the next file (A4, L3).
+  - 714Eh with CL 08h alone (read-only and archive not counted) is the
+label's search, as 4Eh takes it: the label only, from the root.  It
+listed the files of the directory named (A5).  Windows 98 was not
+measured.
+  - RMDOS's 17h on a share goes on past a name that is taken and
+answers 80 at the end, as WfW and the native kernel do (A6).
+  - 13h with "?" on a share: FF and the server's reason when the
+server refused one file, even if others went, as WfW's redirector
+answers.  Both kernels said done (A7).  On a disk one file gone is
+still done, as 6.22 answers.
+  - 5Ch of 0 bytes is 21h, lock or unlock, with SHARE, as 6.22's SHARE
+and WfW's VSHARE answer.  Both kernels granted the lock, RMDOS the
+unlock too (B1).  RMDOS's 5Ch with AL above 1 is 1 before the handle
+is looked at (DOS4SRC dos\lock.asm): a device's was granted and
+handle 99 was 6 (B3).
+  - With SHARE, 10h of an FCB whose file was deleted is AL=00 with 59h
+as it was, as 6.22 with SHARE answers (FCBRegen refuses, DOS4SRC
+dos\fcbio.asm).  The native kernel said FF and 2 (C2).
+  - RMDOS with SHARE=OFF: 10h of a closed FCB that was written since
+its open opens the file by name again and closes it, FF and 2 if the
+file is gone, as 6.22 without SHARE and WfW without VSHARE answer
+(FCBRegen makes a dirty entry from the FCB).  It said AL=00 (C3).  A
+byte of the FCB's reserved area, 19h, notes the write.
+  - Left as they were: B2 (RMDOS's held file is answered as VSHARE
+answers, with no INT 24h; only SHARE.EXE in place of VSHARE asks),
+B4, B5 and L2.  New differences found on the way are in FCB3.TXT.
+
+Loading, overlays and the file table (LDR18: items 18, 20 and 19's
+G3-G5)
+  - An .EXE's image is whole 512-byte pages less the header, as MS-DOS
+counts it: the bytes-in-the-last-page word is not read (DOS4SRC
+EXEC.ASM).  Both kernels counted that word, so up to 511 bytes at the
+end of the last page were not loaded, a MINALLOC up to 1Eh paragraphs
+too big loaded, and a load-high image sat up to 1Eh paragraphs higher
+than on 6.22.
+  - The DOS box loads an .EXE with MAXALLOC 0 high, as 6.22 and RMDOS
+do: the largest block, the PSP at its bottom and the image at its top.
+It loaded it low in a block of its own size.
+  - A .COM overlay (4B03h) of 65,535 bytes or more: its first 65,535
+bytes are read in, then the answer is 8, as on 6.22.  Both kernels
+answered 8 and read nothing.  An overlay below the first memory block
+is still refused with 5; 6.22 loads it over the vectors.
+  - RMDOS keeps the open's AL, less 80h, as the file's mode, and 80h
+as the flags word's no-inherit bit (1000h), as DOS keeps them.  It kept
+the whole AX (3D80h for each of Windows' files), and a device opened by
+name was mode 2, so CON or NUL opened with 80h was handed to a child.
+4400h does not show the bit; 440Ah does, as on 6.22.
+  - RMDOS's file table has the owner where DOS has it (31h): the PSP
+that opened the file.  A cluster number was there.  Under Windows each
+of Windows' files now says KRNL386's PSP, as on 6.22.
+  - The DOS box handed a child every handle opened with 80h: the test
+looked at the access bits only.  It looks at the mode as given now.
+  - Kept, by Charlie's choice: FILES= stops at 64, silently (6.22
+takes up to 255, at 11,280 bytes more memory, and refuses 256);
+CONFIG.INC's comment, which said real DOS caps silently too, is
+corrected.  An overlay below the first memory block is still refused
+with 5 (6.22 loads it over the vectors).  MAXALLOC 0 with a MINALLOC
+the largest block cannot hold is still 8 (6.22 loads it and its stack
+runs over the next block's header).
+
+59h, the swappable area and file dates (LOC6: items 16 A3 and the rest
+of 19)
+  - A create or MD with no room left in the directory answers 5 and 59h
+says 82 at 01/04/02, as 6.22 does.  The kernel said 5 at 03/03/02
+(16 A3).
+  - 3Fh through a handle opened for writing only is 5, a count of 0
+too, as DOS_READ refuses it (DOS4SRC dos\disk.asm).  Both kernels
+read.  The kernel's 3Ch now opens what it makes for reading and
+writing, as 6.22, so 3Fh through 3Ch's handle still reads.  With
+LDR18's G4, RMDOS's device opened by name keeps the mode asked for,
+so NUL opened with 3D01h is 5 to 3Fh too (A1).
+  - RD of the root is 16 only when the root is the drive's current
+directory, and 5 otherwise, as 6.22.  Both said 16 (A2).
+  - RMDOS's 41h of NUL on a drive 32-bit file access has is 5, as on
+any other drive.  It was the redirector's 2 (A3).
+  - INT 21h with a function there is none of: AL=0, and AH, the carry
+and 59h left as they were, as 6.22, in a DOS box and for a DPMI
+client.  The kernel answered 1 with the carry (A4).
+  - RMDOS's 59h takes the class and action from the swappable area,
+where IFSMGR leaves them for calls it answers (A5), and writes them
+there with the code (B3).  They were 0.
+  - 48h, 49h and 56h's errors 8, 9 and 17 are at the loci 6.22 gives
+(5, 5, 2).  RMDOS's 49h of no block is 9, as 6.22 (A6).
+  - Fixed: the kernel's 4Ah of a segment that is no block's resized it
+anyway and wrote a new header into the program's data.  It is now 7
+with BX 0, as 6.22 answers (A6).
+  - The swappable area has the call's AX (1Ah) and the caller's PSP
+(1Ch), written as 6.22 writes them, in both kernels (B1, B2).
+  - Without SHARE, a 3Dh, 3Ch, 5Bh, 6Ch, 41h or 4301h that works leaves
+59h's locus 1, as 6.22 and WfW without VSHARE.  Both said 2 (C1).
+  - After a program ends, its parent's 59h says 6 at 07/04/01, or the
+code of the lowest handle whose close failed, as 6.22's end closes
+every entry, the last first (DOS4SRC dos\abort.asm).  It said the
+child's own last error (C5).
+  - A commit leaves a written file owed a date: the next commit or
+close writes the entry and dates the file again, as 6.22 (C6, E1).
+RMDOS dates a written file at its commit or close, not at the write;
+5700h after a write gives the open's date, as 6.22 (E2).
+  - Fixed: a program's output sent to a file ("> FILE") stayed 0 bytes
+long on the disk until the program that made the file closed it.
+The entry is now written when a program closes its handle 1 and when
+each program ends, as 6.22 (F2).  68h commits handles 0-2 when they
+are files.
+  - Measured, not changed: on a share, a date set with 5701h through a
+copy of a handle reaches the server at the last close (F3).
+  - Left, by Charlie's choice: 5D06h's CX (B4).
+  DELIVERED: BIN\PMDOS.SYS 216,544 (the same size, inside its pad),
+RMDOS.SYS 57,230 (56,976: FCB3 +69, LDR18 +3, LOC6 +182); IMAGES; the
+VM's HD16 (the two by FATREPL), HD32 and PMDOS.IMG.  Each part was
+tested on its own against MS-DOS 6.22 in QEMU, at the prompt and in
+WfW 3.11 boxes (VSHARE, SHARE.EXE, neither, 32-bit file access), with
+CHKDSK after each run.  The three were merged onto the tree with git
+merge-file, with no conflicts.  The merged kernels then gave each
+part's final answers to its own probes but where two parts meet as
+expected: LOC6's 3Fh refusal reaches a device opened by name now that
+LDR18 keeps the mode asked for (6.22's answer), and FCB3's 10h
+answers show in LOC6's tests.  The share runs (the SMB1 peer) were not
+repeated after the merge.  RMDOS's INT 21h entry takes 6 more bytes
+of the caller's stack, for the error class and action (AFTER-REVIEW
+item 37 N17).  On S:: the same 375 warnings; RUNTESTS's SFTSCAN "at"
+lines moved with RMDOS's size, re-recorded by a full -Update, then a
+plain run: 137 x 7 ok; NLSTESTS matched; the VM's boot check the same.

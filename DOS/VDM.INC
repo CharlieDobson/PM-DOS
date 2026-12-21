@@ -1143,6 +1143,8 @@ vl_exe:
         mov     ecx,0FFFFh
 vx_ask:
         call    vl_winres                       ; WIN386.EXE: RMDOS's segment
+        cmp     word ptr ds:[vdm_hdrbuf+EXE_MAXALLOC],0
+        je      vx_big                          ; load high: the largest
         mov     ebx,ecx
         call    lm_alloc
         jnc     vx_got
@@ -1153,6 +1155,7 @@ vx_ask:
         ; stopped being one number the moment there were two regions.
         ; See lm_allocbig: asking globally is what would have made every
         ; DEVICEHIGH and every LOADHIGH load low without a word.
+vx_big:
         mov     ebx,dword ptr ds:[vdm_minpar]
         call    lm_allocbig
         jc      vx_nomem
@@ -1166,6 +1169,22 @@ vx_got:
         shl     edx,4
         movzx   edx,word ptr [edx+RMCB_LEN]
         mov     word ptr ds:[vdm_paras],dx
+
+        ; MAXALLOC ZERO IS LOAD HIGH: the largest block, the PSP at its
+        ; bottom and the image at its TOP, with the free paragraphs
+        ; between them, as MS-DOS and RMDOS (RMMEM.INC f4B_exe) load it.
+        ; A box loaded it low in a block of exactly its own size, so a
+        ; program that sizes anything from that run got nothing.  The
+        ; block still has to hold MINALLOC, as RMDOS has it.  6.22 does
+        ; not ask, and runs a program whose stack is past the block's
+        ; end (measured 2026-12-20: the next block written over).
+        cmp     word ptr ds:[vdm_hdrbuf+EXE_MAXALLOC],0
+        jne     vx_low
+        mov     cx,word ptr ds:[vdm_pspseg]
+        add     cx,dx
+        sub     cx,word ptr ds:[vdm_imgpar]
+        mov     word ptr ds:[vdm_loadseg],cx
+vx_low:
         movzx   eax,word ptr ds:[vdm_pspseg]
         call    vdm_psp                         ; AX = seg, DX = paragraphs
 
@@ -3074,6 +3093,12 @@ vdm_dos:
         cmp     byte ptr ds:[irx_busy],0        ; a handler an excursion ran
         jne     irx_dos                         ; (IRQX.INC) has no program
 vdm_dos_go:
+        call    i21_none                        ; no such function: AL = 0
+        jc      vdm_nofn                        ; and nothing else (INT21.INC)
+        push    eax
+        mov     eax,dword ptr [vdm_ctx+V86C_EAX]
+        call    sda_callin                      ; SDA+1Ah and 1Ch (WINDOWS.INC)
+        pop     eax
         call    loc_begin                       ; 59h's locus (INT21.INC)
         cmp     al,4Ch
         je      vdm_term
@@ -3139,17 +3164,25 @@ vdm_dos_v86:                             ; dl_excur comes in here
 ; given noted with the address: the FCB record calls hold a DOS program
 ; to the end of the DTA's SEGMENT, as DOS holds it (FCB.INC fcb_segleft),
 ; and a flat address has lost which segment that was.  A 1Ah the kernel
-; refuses leaves dta_ptr where it was, so the two no longer agree and
-; fcb_segleft does not believe the note.
+; refuses leaves dta_ptr where it was, and the note with it: noted only
+; once dta_ptr is the new address, so 2Fh still gives the old DTA as it
+; was given (vdm_getdta; BUFTEST 4).
 vdm_setdta:
         movzx   eax,word ptr [vdm_ctx+V86C_EDX]
-        mov     dword ptr ds:[vdm_dtaoff],eax
         mov     edx,dword ptr [vdm_ctx+V86C_DS]
         shl     edx,4
-        add     eax,edx
-        mov     dword ptr ds:[vdm_dtaflat],eax
+        add     edx,eax
+        push    eax
+        push    edx
         mov     eax,1Ah
         call    vdm_do21
+        pop     edx
+        pop     eax
+        cmp     edx,dword ptr [dta_ptr]
+        jne     vdta_kept                       ; refused: the old note stays
+        mov     dword ptr ds:[vdm_dtaoff],eax
+        mov     dword ptr ds:[vdm_dtaflat],edx
+vdta_kept:
         jmp     vdm_loop
 
 ;=====================================================================
@@ -3430,8 +3463,7 @@ vdm_setblock:                                   ; 4Ah - ES, BX paragraphs
         jmp     vdm_okloop
 vsb_fail:
         mov     word ptr [vdm_ctx+V86C_EBX],bx
-        mov     ax,ERR_NOMEM
-        jmp     vdm_failax
+        jmp     vdm_failax                      ; AX = 8, or 7 (lm_resize)
 
 vdm_getpsp:                                     ; 62h/51h - BX = our PSP
         movzx   eax,word ptr ds:[vdm_curpsp]
@@ -3448,11 +3480,25 @@ vdm_setpsp:
         mov     word ptr ds:[vdm_curpsp],ax
         jmp     vdm_okloop
 
-vdm_getdta:                                     ; 2Fh - ES:BX = the DTA
-        mov     eax,dword ptr [dta_ptr]         ; flat, back to a far pointer
+; 2Fh - ES:BX = the DTA, AS 1AH GAVE IT (or PSP:0080 at the start), as
+; 6.22 answers (measured, FCB3.TXT A2): the segment and offset noted by
+; vdm_setdta while dta_ptr still agrees with the note, else the flat
+; address split.  It was always split until 2026-12-20: PSP:0080 read
+; back as (PSP+8):0000.
+vdm_getdta:
+        mov     eax,dword ptr [dta_ptr]
+        cmp     eax,dword ptr ds:[vdm_dtaflat]
+        jne     vgd_split                       ; moved by someone else
+        mov     edx,eax
+        mov     eax,dword ptr ds:[vdm_dtaoff]
+        sub     edx,eax
+        shr     edx,4
+        jmp     short vgd_put
+vgd_split:
         mov     edx,eax
         shr     edx,4
         and     eax,0Fh
+vgd_put:
         mov     word ptr [vdm_ctx+V86C_EBX],ax
         mov     dword ptr [vdm_ctx+V86C_ES],edx
         jmp     vdm_loop
@@ -4819,8 +4865,8 @@ vl1_unpark:
 ; 65,535 bytes or more is error 8, as MS-DOS 6.22 answers (measured
 ; 2026-12-20: 65,520 and 65,534 bytes load; 65,535, 65,536 and 70,000
 ; are 8).  This used to read the first FFF0h bytes of any longer file
-; and answer success.  6.22 reads the first 65,535 before it answers 8;
-; this reads nothing.  AX comes back 0 on success, as 6.22's does; it
+; and answer success.  6.22 reads the first 65,535 before it answers 8,
+; and so does this.  AX comes back 0 on success, as 6.22's does; it
 ; was 4B03h.
 ;
 ; A .EXE one is a read and the same fixup walk vl_exe does, with the
@@ -4884,7 +4930,9 @@ vov_flat:
         call    k21
         jc      vov_ioerr
         cmp     eax,0FFFFh                      ; 65,535 bytes or more is
-        jae     vov_big                         ; 8 (vc_overlay's note)
+        jb      vov_fits                        ; 8, after the first 65,535
+        mov     eax,0FFFFh                      ; are read in (vc_overlay's
+vov_fits:                                       ; note)
         mov     dword ptr ds:[vdm_imgsz],eax
         mov     ebx,dword ptr ds:[vdm_hdl]
         xor     ecx,ecx
@@ -4900,6 +4948,8 @@ vov_flat:
         mov     eax,3F00h
         call    k21
         jc      vov_ioerr
+        cmp     dword ptr ds:[vdm_imgsz],0FFFFh
+        je      vov_big                         ; a longer file: 8
         jmp     vov_done
 
 ;--- an .EXE overlay: the load module, then its fixups ---------------
@@ -4928,16 +4978,15 @@ vov_exe:
 ;               vdm_hdrbuf.  -> EAX = the load module's bytes.  CF when
 ;               the header claims to be the whole file.  EDX is used.
 ;               A program's load and an overlay's both ask here.
+;
+; WHOLE PAGES, AS MS-DOS COUNTS THEM: EXE_CBLP is not looked at (DOS4SRC
+; EXEC.ASM, exec_res_len_para), and the block, the place a load-high
+; image starts and the bytes read in all follow from this (measured
+; under 6.22, 2026-12-20; RMMEM.INC's f4B_exe has the numbers).
 ;---------------------------------------------------------------------
 vdm_exesize:
         movzx   eax,word ptr ds:[vdm_hdrbuf+EXE_CP]
         shl     eax,9                           ; pages of 512
-        movzx   edx,word ptr ds:[vdm_hdrbuf+EXE_CBLP]
-        or      edx,edx
-        jz      vxs_whole                       ; 0 = the last page is full
-        sub     eax,512
-        add     eax,edx
-vxs_whole:
         movzx   edx,word ptr ds:[vdm_hdrbuf+EXE_CPARHDR]
         shl     edx,4
         mov     dword ptr ds:[vdm_hdrsz],edx
@@ -5044,6 +5093,9 @@ vxf_fmt:
 vdm_okloop:
         and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
         jmp     vdm_loop
+vdm_nofn:                                       ; vdm_dos_go's: MS-DOS 6.22's
+        mov     byte ptr [vdm_ctx+V86C_EAX],0   ; answer, AH, the flags and 59h
+        jmp     vdm_loop                        ; kept (LOC6.TXT A4)
 vdm_failex:
         cmp     byte ptr [crit_failed],0
         jne     vdm_failin
@@ -5095,9 +5147,10 @@ vov_nofile:
 ; the days when it expected 4B03h to be refused - read ARGS.COM over
 ; the interrupt vector table and on into the thunk's frame and the
 ; real-mode stack the kernel stands on at 0600h, and the machine went
-; round in circles.  Real DOS would have done the first half of that
-; too; the second half is PM-DOS's to refuse, the way buf_ok refuses
-; it for every other buffer a guest names.
+; round in circles.  Real DOS does the first half of that too - MS-DOS
+; 6.22 loads an overlay at 0000h or 0040h and answers AX=0 (measured
+; 2026-12-20) - but the second half is PM-DOS's to refuse, the way
+; buf_ok refuses it for every other buffer a guest names, and so is 5.
 ;---------------------------------------------------------------------
 vov_where:
         ; BELOW THE ARENA IS NOBODY'S TO LOAD INTO: the vector table,
@@ -6249,8 +6302,9 @@ vdm_cleanup:
         call    xms_hookback
 
         ; Its handle table first: every entry let go, and a file nobody
-        ; else's table names is closed with it (JFT.INC).
-        call    jft_exit
+        ; else's table names is closed with it (JFT.INC).  59h then
+        ; says what MS-DOS's sweep leaves it saying (jft_end).
+        call    jft_end
 
         ; Then what the guest left open outside that table - an FCB's
         ; file has no handle - and take back what it kept.  NOT a slot

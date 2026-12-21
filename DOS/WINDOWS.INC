@@ -169,6 +169,51 @@ wss_dta:
 wss_done:
         ret
 
+;---------------------------------------------------------------------
+; sda_callin - AX = the AX of a DOS program's or a DPMI client's INT
+;              21h, a function there is (i21_none), as it starts: the
+;              caller's AX (SDA+1Ah) and PSP (SDA+1Ch) are written as
+;              MS-DOS writes them.  VDM.INC's vdm_dos_go and
+;              i21_dispatch call it.  All kept but the flags.
+;
+; MS-DOS WRITES THESE TWO AS A CALL COMES IN (DOS4SRC dos\disp.asm: the
+; PSP before the call is dispatched, the AX at DSKROUT, which is 0 and
+; the calls above 0Ch but 59h).  33h, 50h, 51h, 62h and 64h are
+; answered before either, and a function there is none of earlier
+; still: MS-DOS 6.22, measured (LOC6.TXT B1, B2).  PM-DOS wrote
+; neither, so both read 0.  The PSP is 0 for a native program, as
+; wss_raw has it.
+;---------------------------------------------------------------------
+sda_callin:
+        push    edx
+        cmp     ah,33h
+        je      sci_out
+        cmp     ah,50h
+        je      sci_out
+        cmp     ah,51h
+        je      sci_out
+        cmp     ah,62h
+        je      sci_out
+        cmp     ah,64h
+        je      sci_out
+        xor     edx,edx
+        cmp     dword ptr ds:[vdm_depth],0
+        je      sci_psp
+        mov     dx,word ptr ds:[vdm_curpsp]
+sci_psp:
+        mov     word ptr ds:[SDA_BASE + SDA_PROCID],dx
+        or      ah,ah
+        jz      sci_ax
+        cmp     ah,0Ch
+        jbe     sci_out
+        cmp     ah,59h
+        je      sci_out
+sci_ax:
+        mov     word ptr ds:[SDA_BASE + SDA_USERAX],ax
+sci_out:
+        pop     edx
+        ret
+
 ;=====================================================================
 ; 5Dh - the server-call family.  PM-DOS answers one of it.
 ;

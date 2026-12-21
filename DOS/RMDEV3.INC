@@ -415,6 +415,19 @@ fn59:
         mov     [bp+F_AX],ax
         call    rd_errloc
         call    rs_loc
+        ; THE CLASS AND ACTION ARE THE SDA'S TOO (sda_sync), as MS-DOS's
+        ; 59h reads them: IFSMGR's for a call it answered itself, and 0
+        ; with code 0, locus and all (MS-DOS 6.22 after a write with 32-bit
+        ; file access: 0000 00/00/00).  The row's until 2026-12-20 (LOC6.TXT
+        ; A5).
+        push    es
+        mov     es,[rd_lowseg]
+        mov     bx,word ptr es:[RL_SDA + SD_ACTION]
+        or      ax,ax
+        jnz     f59_put
+        mov     ch,byte ptr es:[RL_SDA + SD_LOCUS]
+f59_put:
+        pop     es
         mov     [bp+F_BX],bx
         mov     byte ptr [bp+F_CX+1],ch
         jmp     i21_ok
@@ -498,6 +511,116 @@ rd_locbegin:
 rlb_out:
         ret
 
+;--- rd_noshare - a file's open, create, delete (41h) or 4301h has worked
+;--- on this DOS's disk: without sharing (SHARE=OFF, rs_on) its locus is
+;--- 1, with it 2 (rd_path's).  MS-DOS 6.22 asks SHARE about these four,
+;--- and without SHARE, or in a box of Windows for Workgroups without
+;--- VSHARE, 59h's locus is 1 after them (LOC6.TXT C1; the kernel's
+;--- loc_noshare).  Both said 2.  sub_open, sub_create, fn41 and fn43's.
+;--- Not for an FCB's call (AH below 30h: 0Fh that works is 2 in 6.22
+;--- either way, LOC6.TXT G7) nor 4Bh's open, as the kernel's: the
+;--- function as it was asked (rs_end), which 4301h's AX has replaced in
+;--- this frame by now.  All but the flags kept.
+rd_noshare:
+        cmp     byte ptr [rs_on],0
+        jne     rns_out
+        push    es
+        push    si
+        les     si,dword ptr [bp+F_OWNOFF]
+        cmp     byte ptr es:[si+F_AX+1],30h
+        jb      rns_pop
+        cmp     byte ptr es:[si+F_AX+1],4Bh
+        je      rns_pop
+        mov     byte ptr [rd_callloc],1
+rns_pop:
+        pop     si
+        pop     es
+rns_out:
+        ret
+
+;--- sda_userax - AX = the caller's AX (RMDOS.ASM, i21): USER_IN_AX in
+;--- the SDA, where MS-DOS's dispatcher leaves it and a redirector looks
+;--- to see which call one of its own is part of, and the process into
+;--- PROC_ID.  All but the flags kept.  RMINFO.INC's until 2026-12-20.
+;---
+;--- AS MS-DOS WRITES THEM (DOS4SRC dos\disp.asm): PROC_ID for every
+;--- call, USER_IN_AX for 0 and the calls above 0Ch but 59h, and neither
+;--- for 33h, 50h, 51h, 62h, 64h and a function there is none of, which
+;--- are answered first.  MS-DOS 6.22, measured (LOC6.TXT B1, B2).  This
+;--- wrote USER_IN_AX for every call and PROC_ID only for a redirector's
+;--- (net_call) until 2026-12-20.  The kernel's is sda_callin.
+sda_userax:
+        cmp     ah,33h
+        je      sua_out
+        cmp     ah,50h
+        je      sua_out
+        cmp     ah,51h
+        je      sua_out
+        cmp     ah,62h
+        je      sua_out
+        cmp     ah,64h
+        je      sua_out
+        cmp     ah,I21_MAX
+        jb      sua_known
+        cmp     ah,0F1h                 ; PM-DOS's own (RMDOS.ASM, i21_past)
+        jne     sua_out
+sua_known:
+        push    es
+        push    dx
+        mov     es,word ptr cs:[rd_lowseg]
+        mov     dx,word ptr cs:[rd_psp]
+        mov     word ptr es:[RL_SDA + SD_PROCID],dx
+        pop     dx
+        or      ah,ah
+        jz      sua_ax
+        cmp     ah,0Ch
+        jbe     sua_pop
+        cmp     ah,59h
+        je      sua_pop
+sua_ax:
+        mov     word ptr es:[RL_SDA + SD_USERAX],ax
+sua_pop:
+        pop     es
+sua_out:
+        ret
+
+;--- sda_err - sda_sync's (RMINFO.INC), ES = the low segment: 59h's code
+;--- into the published SDA, and its class and action with it.  All kept.
+;---
+;--- THE CLASS AND ACTION ARE KEPT WITH THE CODE, where MS-DOS keeps them
+;--- (06h, 07h) and fn59 reads them: 0 here until 2026-12-20 (LOC6.TXT
+;--- B3).  Only for a code that is new: one IFSMGR wrote for a call it
+;--- answered itself stays as IFSMGR wrote it.  0 for code 0.  83's every
+;--- time: its class is the failed question's (rd_errloc).
+sda_err:
+        pushf
+        push    ax
+        mov     ax,word ptr cs:[rd_lasterr]
+        cmp     ax,word ptr es:[RL_SDA + SD_EXTERR]
+        jne     sde_new
+        cmp     ax,ERR_FAIL24
+        jne     sde_out
+sde_new:
+        mov     word ptr es:[RL_SDA + SD_EXTERR],ax
+        push    bx
+        push    cx
+        xor     bx,bx
+        or      ax,ax
+        jz      sde_put
+        push    ds
+        push    cs
+        pop     ds
+        call    rd_errloc               ; -> BH class, BL action
+        pop     ds
+sde_put:
+        mov     word ptr es:[RL_SDA + SD_ACTION],bx
+        pop     cx
+        pop     bx
+sde_out:
+        pop     ax
+        popf
+        ret
+
 ;--- code, class, action, locus: the kernel's err_xlat, row for row,
 ;--- whose "m" rows are MS-DOS 6.22's measured answers (INT21.INC says
 ;--- which).  A locus of FFh is the device's (rcr_note), and LOC_CALL
@@ -514,13 +637,13 @@ rd_errtab:
         db  ERR_ACCESS,    03h, 03h, LOC_CALL
         db  ERR_BADHANDLE, 07h, 04h, 01h
         db  ERR_BADMCB,    04h, 05h, 05h
-        db  ERR_NOMEM,     01h, 04h, 01h
-        db  ERR_BADBLOCK,  07h, 04h, 01h
+        db  ERR_NOMEM,     01h, 04h, 05h   ; m: 8, 9 and 17 said 1
+        db  ERR_BADBLOCK,  07h, 04h, 05h   ; m  until 2026-12-20 (LOC6)
         db  ERR_EXEFMT,    09h, 04h, 01h
         db  ERR_BADACCESS, 07h, 04h, 01h
         db  ERR_BADDRIVE,  08h, 03h, 02h
         db  ERR_CURDIR,    03h, 03h, 02h
-        db  ERR_NOTSAME,   0Dh, 03h, 01h
+        db  ERR_NOTSAME,   0Dh, 03h, 02h   ; m
         db  ERR_NOMORE,    08h, 03h, 02h
         db  ERR_WRPROT,    0Bh, 07h, 0FFh
         db  20,            04h, 05h, 01h

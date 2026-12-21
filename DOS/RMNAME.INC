@@ -478,7 +478,8 @@ fn3A:
 rmd_ours:
         ; MS-DOS 6.22's answers (OPENCR2, 2026-12-01): a name that ends in
         ; "\" is 3 (net_canon's), a wildcard and the root ("C:\DOS\.."
-        ; too) are 16, a file is 5.  rd_canon drops the "\", so "RD C:\DOS\"
+        ; too) are 16 (the root 5 where no drive stands in it: rmd_notone),
+        ; a file is 5.  rd_canon drops the "\", so "RD C:\DOS\"
         ; removed C:\DOS here; the rest were 5, 5 and 3.
         call    rd_path
         jc      rmd_nopath
@@ -540,8 +541,21 @@ rmd_empty:
         jmp     i21_okflush
 
 rmd_notone:
-        cmp     byte ptr [rd_fcb],' '   ; the root: 16
-        je      rmd_curdir
+        ; THE ROOT IS 16 ONLY WHERE A DRIVE STANDS IN IT, and 5 where
+        ; none does: $RMDIR answers 16 for a path that is some drive's
+        ; current directory, and DOS_RMDIR 5 for the root (DOS4SRC
+        ; dos\path.asm; MS-DOS 6.22 measured, LOC6.TXT A2).  16 always
+        ; until 2026-12-20.  A CDS may spell the root 0 (CDS_CLUS).
+        cmp     byte ptr [rd_fcb],' '
+        jne     rmd_wild
+        mov     [rn_vol],si
+        call    rn_cwdat                ; EBX = the root's (rd_path)
+        jc      rmd_curdir
+        xor     ebx,ebx
+        call    rn_cwdat
+        jc      rmd_curdir
+        jmp     short rmd_access
+rmd_wild:
         call    rn_wild                 ; a wildcard: 16
         jnc     rmd_access              ; ".X": 5, as before
 rmd_curdir:

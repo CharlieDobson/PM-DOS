@@ -952,8 +952,7 @@ sda_sync:
         mov     word ptr es:[RL_SDA + SD_DTA + 2],ax
         mov     al,byte ptr cs:[rd_drive]
         mov     byte ptr es:[RL_SDA + SD_DRIVE],al
-        mov     ax,word ptr cs:[rd_lasterr]
-        mov     word ptr es:[RL_SDA + SD_EXTERR],ax
+        call    sda_err                 ; 59h's code, class and action
         mov     ax,word ptr cs:[rd_exitcode]
         mov     word ptr es:[RL_SDA + SD_EXITCODE],ax
         mov     al,byte ptr cs:[rd_indos]
@@ -969,15 +968,7 @@ sda_sync:
         pop     ax
         ret
 
-;--- sda_userax - AX = the caller's AX, into the SDA's USER_IN_AX, where
-;--- MS-DOS's dispatcher leaves it on every call and a redirector looks
-;--- to see which call one of its own is part of.
-sda_userax:
-        push    es
-        mov     es,word ptr cs:[rd_lowseg]
-        mov     word ptr es:[RL_SDA + SD_USERAX],ax
-        pop     es
-        ret
+;--- sda_userax is RMDEV3.INC's, behind the stack slots (2026-12-20).
 
 sda_pull:
         push    ax

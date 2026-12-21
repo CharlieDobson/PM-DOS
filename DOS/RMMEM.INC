@@ -199,9 +199,11 @@ mc_done:
 
 ;--- mcb_arg - ES = the header of the block whose data the caller's ES
 ;--- is.  A header that is neither M nor Z ENDS THE CALL with error 7
-;--- and carry, and the handler is not come back to: for a handler's
-;--- first lines only, as i21_hsft is.  AX lost.
+;--- (mcb_argdx: DX) and carry, and the handler is not come back to: for
+;--- a handler's first lines only, as i21_hsft is.  AX and DX lost.
 mcb_arg:
+        mov     dx,ERR_BADMCB
+mcb_argdx:
         mov     ax,[bp+F_ES]
         dec     ax
         mov     es,ax
@@ -211,16 +213,20 @@ mcb_arg:
         cmp     al,'Z'
         je      mga_ok
         pop     ax                      ; the return into the handler
-        mov     ax,ERR_BADMCB
+        mov     ax,dx
         jmp     i21_fail
 mga_ok:
         ret
 
 ;=====================================================================
 ; 49h - free the block whose data segment is ES
+;
+; NO BLOCK THERE IS 9, as MS-DOS 6.22 answers 49h (4Ah's is 7) and the
+; kernel's vdm_dealloc: measured, LOC6.TXT A6.  7 until 2026-12-20.
 ;=====================================================================
 fn49:
-        call    mcb_arg
+        mov     dx,ERR_BADBLOCK
+        call    mcb_argdx
         mov     word ptr es:[RMCB_OWN],0
         jmp     i21_ok
 
@@ -439,13 +445,9 @@ jin_lp:
         add     si,[rd_sftp]
         cmp     word ptr [si+SFT_REF],0
         je      jin_drop                ; not open any more
-        test    byte ptr [si+SFT_MODE],80h
-        jnz     jin_drop                ; opened no-inherit
-        call    sft_isnet
-        jne     jin_keep                ; ...or a redirector's file opened
-        test    byte ptr [si+SFT_DEVINFO+1],NF_NOINH    ; so, which DOS marks
-        jnz     jin_drop                ; in its flags word (RMNET.INC)
-jin_keep:
+        test    byte ptr [si+SFT_DEVINFO+1],NF_NOINH    ; opened no-inherit,
+        jnz     jin_drop                ; which DOS marks in its flags word
+                                        ; (sft_askmode, RMFILE2.INC; net_open)
         call    sft_addref              ; AL = the index
         jmp     short jin_next
 jin_drop:
@@ -784,25 +786,38 @@ tk_out:
         ret
 
 ;--- proc_close - close every handle the current process holds -------
+;
+; THE LAST FIRST, AND 59h TOLD OF IT, as MS-DOS's DOS_ABORT closes each
+; entry through $close (DOS4SRC dos\abort.asm): an entry that names
+; nothing is a close that fails with 6, a file whose entry has gone says
+; 2 (file_commit), and after a failure the locus is 1.  So 59h in the
+; parent after any program says 6 at 07/04/01, or the code of the
+; lowest-numbered handle that failed: MS-DOS 6.22, measured (LOC6.TXT
+; C5).  This went first to last and noted no 6 until 2026-12-20, and
+; 59h said the child's own last failure.
 proc_close:
         pusha
         push    es
         mov     es,[rd_psp]
         call    jft_ptr                 ; -> ES:DI the table, CX its size
-        xor     bx,bx
+        xor     dx,dx                   ; DX = 1: a close failed
 pc_loop:
-        cmp     bx,cx
-        jae     pc_done
+        jcxz    pc_done
+        dec     cx
+        mov     bx,cx
         mov     al,es:[bx+di]
         cmp     al,0FFh
-        je      pc_next
+        je      pc_none
         push    bx
         push    cx
         push    di
-        call    sft_release
+        call    sft_release             ; CF: 2 noted (file_commit)
         pop     di
         pop     cx
         pop     bx
+        jnc     pc_shut
+        mov     dl,1
+pc_shut:
 IFDEF DBG_LPT
         ; Counted only until the first terminate has been recorded, so
         ; that the number belongs to the same process as the rest of
@@ -815,10 +830,18 @@ IFDEF DBG_LPT
 pc_nocount:
 ENDIF
         mov     byte ptr es:[bx+di],0FFh
-pc_next:
-        inc     bx
+        jmp     short pc_loop
+pc_none:
+        mov     word ptr [rd_lasterr],ERR_BADHANDLE
+        mov     dl,1
         jmp     short pc_loop
 pc_done:
+        or      dl,dl
+        jz      pc_out
+        mov     byte ptr [rd_callerr],0 ; the locus is written: 1
+        mov     es,[rd_lowseg]
+        mov     byte ptr es:[RL_SDA + SD_LOCUS],1
+pc_out:
         pop     es
         popa
         ret
@@ -1236,16 +1259,18 @@ IFDEF RMDOS_MARK
         call    rd_vstage
         pop     ax
 ENDIF
-        ; How big is the image, in paragraphs?  The header says how
-        ; many 512-byte pages and how many bytes are used in the last.
+        ; How big is the image?  WHOLE 512-BYTE PAGES, less the header,
+        ; as MS-DOS counts it: the bytes-in-the-last-page word is not
+        ; looked at (DOS4SRC EXEC.ASM, exec_res_len_para).  Measured
+        ; under 6.22 (2026-12-20): a header counting 1,032 bytes in 3
+        ; pages gets 1,504 bytes of image - in the block it needs, where
+        ; a load-high image starts, and in what is read, the file's
+        ; bytes past the count included.  Counting the last page's bytes
+        ; let a MINALLOC up to 1Eh paragraphs too big load, and put a
+        ; load-high image up to 1Eh paragraphs higher.  An overlay's .EXE
+        ; is counted the same way (f4B_ovlexe).
         movzx   eax,word ptr [rd_exehdr+4]      ; pages
         shl     eax,9
-        movzx   ecx,word ptr [rd_exehdr+2]      ; bytes in the last page
-        or      ecx,ecx
-        jz      f4B_pages
-        sub     eax,512
-        add     eax,ecx
-f4B_pages:
         movzx   ecx,word ptr [rd_exehdr+8]      ; the header's own size
         shl     ecx,4
         sub     eax,ecx
@@ -1454,8 +1479,8 @@ f4B_noreloc:
 ;--- memory never touched (2026-12-20).  An .EXE's is read and fixed up
 ;--- as a program's is; a .COM's is the whole file, and MS-DOS 6.22
 ;--- answers 8 for one of 65,535 bytes or more (measured: 65,520 and
-;--- 65,534 load; 65,535, 65,536 and 70,000 are 8).  6.22 reads the first
-;--- 65,535 bytes before it answers; this reads nothing.
+;--- 65,534 load; 65,535, 65,536 and 70,000 are 8) - AFTER it has read
+;--- the first 65,535 bytes in, and so does this (f4B_cread).
 f4B_ovlexe:
         call    ep_ovlblk               ; -> rd_execimg, rd_execfix
         jc      f4B_deny
@@ -1466,7 +1491,9 @@ f4B_ovlcom:
         jc      f4B_bad
         mov     ecx,dword ptr [si+SFT_SIZE]
         cmp     ecx,0FFFFh
-        jae     f4B_nomem
+        jb      f4B_ovlfit
+        mov     ecx,0FFFFh              ; 65,535 read, then 8
+f4B_ovlfit:
         mov     dword ptr [rd_execsize],ecx
         call    ep_ovlblk
         jc      f4B_deny
@@ -1553,7 +1580,11 @@ f4B_cread:
         call    sub_read                        ; above
         jc      f4B_bad
         cmp     byte ptr [rd_execmode],3
-        je      f4B_start                       ; an overlay has no stack
+        jne     f4B_cstack                      ; an overlay has no stack,
+        cmp     word ptr [rd_execsize],0FFFFh   ; and a longer file than
+        je      f4B_nomem                       ; was read is 8 (f4B_ovlcom)
+        jmp     f4B_start
+f4B_cstack:
 
         mov     ax,[rd_execpsp]
         mov     [rd_execcs],ax
@@ -2100,8 +2131,9 @@ ep_failfree:
 ;--- to load at into rd_execimg, the factor for the fixups into
 ;--- rd_execfix.  CF if the segment is under the arena's first header -
 ;--- the vectors, DOS's data and what the kernel left there, nobody's to
-;--- load into; VDM.INC's vov_where refuses the same in a DOS box.  AX
-;--- is used.
+;--- load into; VDM.INC's vov_where refuses the same in a DOS box.  6.22
+;--- loads there (measured 2026-12-20); this is 5 (vov_where's note).
+;--- AX is used.
 EP_OVLSEG       EQU     00h             ; OVL_SEG (INC\PMDOS.INC)
 EP_OVLRELOC     EQU     02h             ; OVL_RELOC
 ep_ovlblk:

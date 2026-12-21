@@ -2204,6 +2204,12 @@ SDA_CPSWSAVE    EQU     19h     ; db - and a copy of it kept across an abort
 SDA_LEN         EQU     1Ah     ; MS-DOS's Swap_Always is here, and so is our
                                 ; end: every byte of ours must always be
                                 ; swapped, so 5D06h answers CX = DX = this
+; PAST THE END, TWO WORDS MS-DOS 6.22 WRITES AS A CALL STARTS (DOS4SRC
+; dos\disp.asm and dos\const2.asm, USER_IN_AX and PROC_ID; measured,
+; LOC6.TXT): the call's AX and the process it is for.  A redirector and
+; a TSR read them where they are; the length 5D06h answers stays.
+SDA_USERAX      EQU     1Ah     ; dw - the call's AX (sda_callin)
+SDA_PROCID      EQU     1Ch     ; dw - the caller's PSP (sda_callin)
 
 DOS_ERRFLG      EQU     SDA_BASE + SDA_ERRMODE  ; byte - in a critical error
 DOS_INDOS       EQU     SDA_BASE + SDA_INDOS    ; byte - INT 21h nesting depth
@@ -2221,6 +2227,9 @@ IF SDA_OFF + SDA_LEN GT DOSDATA_SIZE
 ENDIF
 IF SDA_OFF + SDA_LEN GT GSFT_OFF
         .ERR    <SDA: the swappable data area runs into the file table>
+ENDIF
+IF SDA_OFF + SDA_PROCID + 2 GT GSFT_OFF
+        .ERR    <SDA: PROC_ID runs into the file table>
 ENDIF
 
 RMT_PM2RM       EQU     0010h                   ; entry in the RM stub
@@ -4006,6 +4015,9 @@ ERR_NOTSAME     EQU     11h                     ; not same device (56h)
 ERR_EXISTS      EQU     80                      ; file already exists
 ERR_FAIL24      EQU     83                      ; 59h's code after INT 24h
                                                 ; was answered Fail
+ERR_CANTMAKE    EQU     82                      ; 59h's code for a directory
+                                                ; with no room for the entry
+                                                ; (the call answers 5)
 ERR_BADACCESS   EQU     12                      ; invalid access code (3Dh)
 ERR_WRPROT      EQU     19                      ; write protect: INT 24h's
                                                 ; code 0, and 59h's code for
@@ -5390,6 +5402,10 @@ SFTF_CONOUT     EQU     0100h                   ; 44h/01h bit 1: its output
 SFTF_FCBRO      EQU     0200h                   ; 16h made the file read-only:
                                                 ; no FCB call may write it
                                                 ; (FCB.INC fio_write)
+SFTF_RESTAMP    EQU     0400h                   ; written, then committed: the
+                                                ; next commit or close still
+                                                ; writes the entry and stamps
+                                                ; it (sc_body), as 6.22 does
 SFTF_NET        EQU     0040h                   ; a file on a network drive: its
                                                 ; bytes are on an SMB server, read
                                                 ; and written through the NDTF_REDIR

@@ -35,6 +35,7 @@
 ;                        any opened no-inherit, or for the first program
 ;                        of a box CMD.EXE's three and AUX and PRN
 ;   jft_exit             a program's references, given back when it ends
+;                        (jft_end at its end, with 59h's notes)
 ;
 ; jft_ref counts the table entries that point at each slot.  A slot is
 ; closed when its count falls to zero - EXCEPT slots 0-2, which are the
@@ -159,6 +160,13 @@ jf_full:
 ; Until 2026-12-20 only the last one wrote it, so a program that closed
 ; a copy and went on with the original had a size on disk from before
 ; its writes.
+;
+; AND A STANDARD SLOT'S FILE TOO, which is not closed: a program's
+; handle 1 sent to a file ("> FILE") is slot 1 here, and MS-DOS 6.22
+; writes that file's entry when the program closes its handle 1, as any
+; other (measured, LOC6.TXT F2).  It stayed 0 bytes long on the disk
+; until the program that made it closed it.  A file written, then
+; committed, is still owed a stamp (SFTF_RESTAMP, sc_body).
 ;---------------------------------------------------------------------
 jft_release:
         pushad
@@ -170,7 +178,7 @@ jft_release:
         jnz     jr_more
 jr_last:
         cmp     ebx,JFT_STD
-        jb      jr_out
+        jb      jr_more                 ; never closed, but committed
         mov     eax,ebx
         imul    eax,SFT_LEN
         test    dword ptr [sft_tbl+eax+SFT_FLAGS],SFTF_INUSE
@@ -188,14 +196,15 @@ jr_refused:
         stc
         ret
 jr_more:
-        cmp     ebx,JFT_STD
-        jb      jr_out
         mov     eax,ebx
         imul    eax,SFT_LEN
         mov     eax,dword ptr [sft_tbl+eax+SFT_FLAGS]
-        and     eax,SFTF_INUSE OR SFTF_DIRTY OR SFTF_DEVICE OR SFTF_NET
-        cmp     eax,SFTF_INUSE OR SFTF_DIRTY
-        jne     jr_out                  ; nothing owed on this disk
+        test    eax,SFTF_DEVICE OR SFTF_NET
+        jnz     jr_out
+        test    eax,SFTF_INUSE
+        jz      jr_out
+        test    eax,SFTF_DIRTY OR SFTF_RESTAMP
+        jz      jr_out                  ; nothing owed on this disk
         mov     eax,6800h               ; the kernel's own commit
         jmp     short jr_call
 
@@ -550,8 +559,12 @@ ji_one:
         imul    eax,SFT_LEN
         test    dword ptr [sft_tbl+eax+SFT_FLAGS],SFTF_INUSE
         jz      ji_skip
-        test    byte ptr [sft_tbl+eax+SFT_MODE],80h
-        jnz     ji_skip                 ; opened no-inherit
+        test    byte ptr [sft_tbl+eax+SFT_SHARE],80h
+        jnz     ji_skip                 ; opened no-inherit: the bit is in
+                                        ; the mode as given (SFT_SHARE);
+                                        ; SFT_MODE keeps only the access,
+                                        ; so this never skipped one
+                                        ; (measured 2026-12-20)
         pop     eax
         mov     byte ptr [ebx+RSP_JFT+edx],al
         inc     byte ptr [jft_ref+eax]
@@ -611,8 +624,26 @@ jft_prnnm       db      'PRN',0
 ; jft_exit - the program ending is [vdm_pspseg]'s: every entry in its
 ;            table is let go.  A slot nobody else names closes, which is
 ;            the sweep DOS does at termination.
+; jft_end  - the same at a program's end (VDM.INC, vdm_cleanup), as
+;            59h sees it: an entry that names nothing is a close that
+;            fails with 6, and a close that fails says why (fn3E).
+;
+; THE SWEEP IS MS-DOS'S CLOSE OF EVERY ENTRY, THE LAST FIRST (DOS4SRC
+; dos\abort.asm, DOS_ABORT: $close for each), and a close of an entry
+; that names nothing fails with 6.  So after any program ends its
+; parent's 59h says 6 at 07/04/01, or the code of the lowest-numbered
+; handle whose close failed - 2 for a file deleted while it was open
+; and written - at locus 1: MS-DOS 6.22, measured (LOC6.TXT C5).  This
+; went first to last and noted nothing for an empty entry, so the
+; parent's 59h said whatever the child's own last failure had been.
+; Not for a load that failed (VDM.INC, vl_undo): no program ran.
 ;=====================================================================
+jft_end:
+        mov     byte ptr [jft_noting],1
+        jmp     short jx_go
 jft_exit:
+        mov     byte ptr [jft_noting],0
+jx_go:
         pushad
         movzx   eax,word ptr ds:[vdm_pspseg]
         or      eax,eax
@@ -630,24 +661,38 @@ jx_len:
         lea     edx,[esi+ecx]
         cmp     edx,110000h
         ja      jx_out
-        xor     edx,edx
+        xor     edi,edi                 ; EDI = 1: a close failed
 jx_one:
-        cmp     edx,ecx
-        jae     jx_out
-        movzx   ebx,byte ptr [esi+edx]
+        jecxz   jx_swept
+        dec     ecx                     ; the last entry first
+        movzx   ebx,byte ptr [esi+ecx]
         cmp     ebx,0FFh
-        je      jx_next
-        mov     byte ptr [esi+edx],0FFh
-        call    jft_release
-jx_next:
-        inc     edx
+        je      jx_none
+        mov     byte ptr [esi+ecx],0FFh
+        call    jft_release             ; a refusal noted its own code
+        jnc     jx_one
+        mov     edi,1
         jmp     short jx_one
+jx_none:
+        cmp     byte ptr [jft_noting],0
+        je      jx_one
+        mov     ax,ERR_BADHANDLE        ; 6, at its row's locus
+        call    err_note
+        mov     edi,1
+        jmp     short jx_one
+jx_swept:
+        cmp     byte ptr [jft_noting],0
+        je      jx_out
+        or      edi,edi
+        jz      jx_out
+        mov     byte ptr [call_loc],1   ; where 6.22's sweep leaves it
 jx_out:
         popad
         ret
 _DOS    ENDS
 _DDATA  SEGMENT
 
+jft_noting      db      0               ; jft_end, not jft_exit
 jft_newlen      dd      0
 jft_newseg      dd      0
 jft_ref         db      MAX_HANDLES dup(0)

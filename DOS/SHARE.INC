@@ -525,8 +525,10 @@ shl_endok:
         mov     [shl_end],ebx
         cmp     byte ptr [shl_op],0
         jne     shl_unlock
-        or      ecx,ecx
-        jz      shl_done                ; nothing to hold
+        or      ecx,ecx                 ; nothing to hold: 21h, as 6.22's
+        jz      shl_viol                ; SHARE (FCB3.TXT B1); granted until
+                                        ; 2026-12-20.  Unlocking 0 bytes
+                                        ; finds no lock, 21h too
 
         ; any lock on this file that overlaps is a refusal - own ones
         ; too, which is SHARE's rule for setting (SLE with Z clear)

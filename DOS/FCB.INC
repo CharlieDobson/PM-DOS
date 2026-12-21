@@ -119,6 +119,12 @@ f0F_bad:
 ; nothing to close and is answered AL = 0 at once, as DOS answers it
 ; (DOS4SRC dos\fcbio.asm, $FCB_Close: no SFT is regenerated for a
 ; network FCB's close, and the close says it went well).
+;
+; NOR WITH SHARE, when it cannot be opened again: AL = 0 and 59h as it
+; was, as $FCB_Close answers when FCBRegen refuses a close with the
+; sharer present (DOS4SRC dos\fcbio.asm) and MS-DOS 6.22 with SHARE
+; answers after the file was deleted (measured, FCB3.TXT C2).  It said
+; FFh and 2 until 2026-12-20.
 ;=====================================================================
 fn10:
         mov     edx,[ebp+F_EDX]
@@ -137,6 +143,8 @@ f10_have:
         jne     f10_gone
         jmp     fcb_ok
 f10_bad:
+        cmp     byte ptr [share_on],0
+        jne     fcb_ok
         jmp     fcb_fail
         ; THE ENTRY NO LONGER THE FILE'S: FFh, and the 2 the close noted
         ; for 59h (sc_body), as MS-DOS 6.22's $FCB_Close answers it
@@ -377,8 +385,15 @@ f13_lp:
         ; undone.
         test    byte ptr [esi+DE_ATTR],ATTR_DIR
         jnz     f13_next
+        ; A READ-ONLY FILE GOES when an extended FCB's attribute asks for
+        ; read-only (01h), as DOS_DELETE deletes it then (DOS4SRC dos\
+        ; delete.asm) and MS-DOS 6.22 answers (measured, FCB3.TXT A1).  It
+        ; was kept with 5 until 2026-12-20.
         test    byte ptr [esi+DE_ATTR],ATTR_READONLY
-        jnz     f13_kept
+        jz      f13_rw
+        test    byte ptr [fq_attr],ATTR_READONLY
+        jz      f13_kept
+f13_rw:
 
         ; NOR ONE A PROGRAM HAS OPEN, with SHARE on (share_busy, as for
         ; 41h): asked about, and after a Fail passed over as a read-only
@@ -464,13 +479,15 @@ f13_none:
 ; 13h on a share.  AL = the drive (fcb_netdrv).
 ;
 ; THE KERNEL EXPANDS THE PATTERN and the driver deletes one file at a
-; time: SMB2 has no delete by wildcard.  The answer is DOS's (DOS4SRC
-; dos\delete.asm, DOS_DELETE): done when a file went, even if another
-; would not; "access denied" - or the server's own reason - when files
-; matched and none went; 2 when none matched.  A read-only file is the
-; server's to refuse.  A file open elsewhere is asked about with INT 24h
-; and is 83 after a Fail (net_held, NETFS.INC), as Microsoft's
-; redirector answers it (measured, FCB2.TXT, Q3).
+; time: SMB2 has no delete by wildcard.  The answer is Microsoft's
+; redirector's (Windows for Workgroups 3.11 on MS-DOS 6.22, measured,
+; FCB3.TXT A7): done when every file that matched went; the server's
+; reason when it refused one, even if others went; 2 when none
+; matched.  It said done when one went, as DOS_DELETE on a disk does,
+; until 2026-12-20.  A read-only file is the server's to refuse.  A
+; file open elsewhere is asked about with INT 24h and is 83 after a
+; Fail (net_held, NETFS.INC), as Microsoft's redirector answers it
+; (measured, FCB2.TXT, Q3).
 ;
 ; THE PROGRAM'S OWN FCB FILES ON THE DRIVE ARE CLOSED FIRST
 ; (fcb_netdrop), as Microsoft's redirector closes an FCB's file before
@@ -481,9 +498,7 @@ f13_net:
         mov     byte ptr [fq_onnet],2   ; the network's locus (fcb_fail)
         call    fcb_netpat
         call    fcb_netdrop
-        mov     byte ptr [fq_hit],0     ; a file matched
-        mov     byte ptr [fq_did],0     ; and one went
-        mov     word ptr [fq_why],ERR_ACCESS
+        mov     byte ptr [fq_hit],0     ; 1: a file matched, 2: one stayed
         mov     al,[fq_attr]
         or      al,SRCH_FILTER
         mov     [srch_attr],al
@@ -492,7 +507,7 @@ f13_nlp:
         jc      f13_nend
         test    byte ptr [fq_ent+DE_ATTR],ATTR_DIR OR ATTR_VOLUME
         jnz     f13_nnext
-        mov     byte ptr [fq_hit],1
+        or      byte ptr [fq_hit],1
 f13_nsend:
         mov     al,[fq_ndrv]
         mov     ebx,REDIR_DELETE
@@ -500,21 +515,18 @@ f13_nsend:
         mov     esi,OFFSET fq_one       ; the name the listing gave
         call    net_setpath
         call    net_send
-        jc      f13_nrefused
-        mov     byte ptr [fq_did],1
-        jmp     short f13_nnext
-f13_nrefused:
+        jnc     f13_nnext
         call    net_held                ; open elsewhere: asked (NETFS.INC)
         je      f13_nsend               ; Retry
         mov     [fq_why],ax
+        or      byte ptr [fq_hit],2
 f13_nnext:
         call    fcb_netnext             ; the listing is the driver's, so
         jmp     f13_nlp                 ; a delete does not disturb it
 f13_nend:
-        cmp     byte ptr [fq_did],0
-        jne     fcb_ok
-        cmp     byte ptr [fq_hit],0
-        je      fcb_fail                ; AX = the find's: 2, or why not
+        cmp     byte ptr [fq_hit],1
+        je      fcb_ok                  ; every one went
+        jb      fcb_fail                ; none matched: AX = the find's
         mov     ax,[fq_why]
         jmp     fcb_fail
 
@@ -2657,7 +2669,8 @@ fq_ptr      dd  0                       ; and the plain FCB inside it
 fq_isx      db  0                       ; it was an extended one
 fq_attr     db  0                       ; and this was its attribute byte
 fq_drv      db  0                       ; the drive, 1-based and resolved
-fq_hit      db  0                       ; a wildcard call did something
+fq_hit      db  0                       ; a wildcard call did something (13h
+                                        ; on a share: 1 matched, 2 refused)
 fq_bad      db  0                       ; ...and something else went wrong
 fq_haslfn   db  0                       ; 17h: the file found has a long name
 fq_first    dd  0                       ; ...and its chain starts at this slot
@@ -2693,8 +2706,7 @@ fq_ndrv     db  0                       ; the share's drive, 0 = A
 fq_nacc     db  0                       ; the open mode an open is asking
 fq_onnet    db  0                       ; err_onnet for fcb_fail: 0 a disk's
 fq_evdrv    db  0                       ; fcb_evictd's drive, FFh any
-fq_did      db  0                       ; 13h: a file went
-            db  0
+            db  0, 0
 fq_one      db  FQ_ONELEN dup(0)        ; the name the listing gave
 fq_two      db  16 dup(0)               ; 17h: the name it is to have
 _DDATA  ENDS

@@ -687,6 +687,15 @@ lo_done:
 ;             CF set and BX = what it could have had, exactly as 4Ah
 ;             does, because "shrink me to my real size" is the first
 ;             thing a .COM does and "grow me" has to be able to fail.
+;             EAX is then 4Ah's code: 8, or 7 for a segment that is
+;             not a block's (BX = 0).
+;
+; A SEGMENT WITH NO HEADER BEFORE IT WAS RESIZED ANYWAY until
+; 2026-12-20: nothing looked for the 'M' or 'Z', so a 4Ah of a segment
+; inside a block took whatever word sat at its length's place, wrote it
+; over, and wrote a new header into the middle of somebody's data.
+; MS-DOS 6.22 answers such a 4Ah 7 (measured, LOC6.TXT A6), as lm_free
+; refuses the same segment for 49h.
 ;=====================================================================
 lm_resize:
         push    ecx
@@ -700,6 +709,11 @@ lm_resize:
         jb      lr_bad
         cmp     esi,[lm_chtop]
         jae     lr_bad
+        cmp     byte ptr [esi+RMCB_SIG],'M'
+        je      lr_sig
+        cmp     byte ptr [esi+RMCB_SIG],'Z'
+        jne     lr_bad
+lr_sig:
         call    lm_blkok                        ; its length has to end inside
         jc      lr_bad                          ; the chain before it is used
 
@@ -797,6 +811,7 @@ lr_toobig:
         add     ebx,eax
         inc     ebx
 lr_bad2:
+        mov     eax,ERR_NOMEM
         pop     edi
         pop     esi
         pop     edx
@@ -805,6 +820,7 @@ lr_bad2:
         ret
 lr_bad:
         xor     ebx,ebx
+        mov     eax,ERR_BADMCB
         pop     edi
         pop     esi
         pop     edx

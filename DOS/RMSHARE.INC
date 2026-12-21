@@ -528,8 +528,12 @@ rak_read:
 ; A REDIRECTOR'S FILE is answered "done", as before: DOS hands its 5Ch
 ; to the redirector (DOS4SRC dos\lock.asm), which this DOS does not -
 ; VSH.TXT, section 8.  A device's is "done" too.  With SHARE=OFF, 1.
+; AL above 1 is 1 before the handle is looked at, and 0 bytes are 21h,
+; lock or unlock (DOS4SRC dos\lock.asm; 6.22 SHARE, FCB3.TXT B1, B3).
 ;=====================================================================
 rs_lock:
+        cmp     byte ptr [bp+F_AX],1
+        ja      rlk_func
         call    i21_hsft                ; -> SI (6 if the handle is not)
         call    sft_isnet
         je      rlk_ok
@@ -537,8 +541,6 @@ rs_lock:
         je      rlk_func                ; SHARE=OFF: 1, as with no SHARE
         test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
         jnz     rlk_ok
-        cmp     byte ptr [bp+F_AX],1
-        ja      rlk_func
         call    rs_me
         call    rs_idsft
         mov     ax,[bp+F_CX]
@@ -548,8 +550,8 @@ rs_lock:
         mov     cx,[bp+F_SI]
         shl     ecx,16
         mov     cx,[bp+F_DI]
-        or      ecx,ecx                 ; nothing to hold, or to let go
-        jz      rlk_ok
+        or      ecx,ecx                 ; nothing to hold, or to let go:
+        jz      rlk_viol                ; 21h
         add     eax,ecx
         jnc     rlk_end
         mov     eax,0FFFFFFFFh          ; past the end of everything
@@ -1010,6 +1012,11 @@ rs_end:
         push    es
         les     si,dword ptr [bp+F_OWNOFF]
         mov     al,es:[si+F_AX+1]       ; the function, as it was asked
+        cmp     al,I21_MAX              ; NO SUCH FUNCTION (i21_bad): 59h
+        jb      rse_known               ; and the locus as they were, with
+        cmp     al,0F1h                 ; the caller's carry or not, as
+        jne     rse_out                 ; MS-DOS 6.22 (LOC6.TXT A4; 32-bit
+rse_known:                              ; file access had them 1 here)
         test    byte ptr [bp+F_FL],FL_CF
         jnz     rse_failed
         cmp     byte ptr [bp+F_AX],0FFh

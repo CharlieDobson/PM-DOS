@@ -355,7 +355,6 @@ sub_devopen:
         mov     byte ptr [si+SFT_FLAGS],SFF_DEVICE
         mov     al,[rd_opdev]
         mov     [si+SFT_DRIVE],al
-        mov     word ptr [si+SFT_MODE],2
         mov     dword ptr [si+SFT_SIZE],0
         mov     dword ptr [si+SFT_POS],0
         cmp     al,DEV_DRV
@@ -381,6 +380,7 @@ sdo_driver:
         stc
         ret
 sdo_jft:
+        call    sft_askmode             ; the mode asked for; it was 2
         push    es                      ; the handle points at the entry -
         push    cx                      ; written the same way sub_fromdir
         push    di                      ; writes it, because there is no
@@ -546,9 +546,32 @@ sa_got:
         mov     si,di
         pop     di
         mov     word ptr [si+SFT_REF],1
+        mov     cx,[rd_psp]             ; whose it is, as DOS stamps it
+        mov     [si+SFT_PID],cx         ; (SFT_PID, RMFILE.INC)
         mov     word ptr [rd_growsft],0 ; whose end sft_grow knew: maybe this
         pop     cx                      ; entry's, when it was another file's
         clc
+        ret
+
+;--- sft_askmode - SI = an entry being opened, its flags word written: the
+;--- mode asked for ([rd_opmode]'s low byte) into SFT_MODE, and its
+;--- no-inherit bit (80h) into the flags word, as DOS keeps them ($Open,
+;--- DOS4SRC FILE.ASM): 6.22 holds the open's AL only, less that bit.  The
+;--- word had the call's whole AX in it - 3D80h for each of Windows' files,
+;--- the high byte DOS 4's "no INT 24h" bit to a redirector - and a device
+;--- opened by name had 2, so CON or NUL opened no-inherit was inherited
+;--- (measured 2026-12-20).  Every register kept.  (Not sft_mode: wasm
+;--- folds case, and that is SFT_MODE, RMFILE.INC.)
+sft_askmode:
+        push    ax
+        movzx   ax,byte ptr [rd_opmode]
+        test    al,80h
+        jz      sfm_inh
+        and     al,7Fh
+        or      byte ptr [si+SFT_DEVINFO+1],NF_NOINH
+sfm_inh:
+        mov     [si+SFT_MODE],ax
+        pop     ax
         ret
 
 ;--- sft_addref / sft_release - AL = a table index -------------------
@@ -737,6 +760,12 @@ file_commit:
         pop     si
         jne     fcm_gone                ; not the file's any more
 
+        test    byte ptr [si+SFT_FLAGS],SFF_DATENOW
+        jz      fcm_dated               ; the open's stamp, or 5701h's
+        call    rd_stamp                ; written: now (sft_touch)
+        mov     [si+SFT_TIME],ax
+        mov     [si+SFT_DATE],dx
+fcm_dated:
         mov     eax,dword ptr [si+SFT_SIZE]
         mov     dword ptr [rd_dirbuf + bx + DE_SIZE],eax
         mov     eax,dword ptr [si+SFT_START]
@@ -1313,6 +1342,14 @@ f3E_gone:
 ;--- 3Fh read --------------------------------------------------------
 fn3F:
         call    i21_hsft
+        ; OPENED FOR WRITING ONLY: 5, with nothing read, as MS-DOS's
+        ; DOS_READ refuses before anything else (DOS4SRC dos\disk.asm)
+        ; and the kernel's fn3F.  Until 2026-12-20 this read through
+        ; such a handle (LOC6.TXT A1).
+        mov     al,byte ptr [si+SFT_MODE]
+        and     al,3
+        cmp     al,1
+        je      f3F_ioerr
         call    sft_isnet
         jne     f3F_ours
         mov     ax,1108h                ; a redirector's file - RMNET.INC
@@ -1369,8 +1406,9 @@ f40_trunc:
         call    file_trunc
         jmp     i21_okw0
 
-;--- sft_touch - SI = an SFT that is about to be written: it takes the
-;--- time of the write, and the close puts that in the directory.
+;--- sft_touch - SI = an SFT that is about to be written: from now on
+;--- each commit and close dates the file by the clock (file_commit).
+;--- All but the flags kept.
 ;---
 ;--- A 5701h BEFORE THE WRITE IS TAKEN BACK, as MS-DOS 6.22's DISKWRITE
 ;--- takes it back for every write past the lock check, none too short
@@ -1379,14 +1417,14 @@ f40_trunc:
 ;--- after the lock check (rs_io), and a write refused there, or by a
 ;--- read-only handle, leaves the 5701h's stamp.  Until 2026-12-20 a
 ;--- 5701h's stamp stood whatever was written after it (SFF_STAMPED).
+;---
+;--- AND THE CLOCK IS READ AT THE CLOSE, NOT AT THE WRITE, as MS-DOS's
+;--- CloseEntry dates a written file (DOS4SRC dos\close.asm), at every
+;--- commit and close after a write: 5700h after a write still gives
+;--- the open's stamp.  This took the write's time until 2026-12-20, and
+;--- 5700h gave it back (LOC6.TXT E2).
 sft_touch:
-        push    ax
-        push    dx
-        call    rd_stamp
-        mov     [si+SFT_TIME],ax
-        mov     [si+SFT_DATE],dx
-        pop     dx
-        pop     ax
+        or      byte ptr [si+SFT_FLAGS],SFF_DATENOW
         ret
 f40_dev:
         mov     byte ptr [rd_callloc],4 ; a device: 59h's locus (fn59)
@@ -1644,10 +1682,16 @@ f46_bad:
 fn41:
         call    net_canon_dx
         jc      f41_bad
-        jnz     f41_net
+        pushf                           ; NZ: a redirector's drive
+        ; A DEVICE ON ANY DRIVE IS 5, a redirector's too: MS-DOS finds
+        ; the device before it asks the redirector (DOS4SRC dos\delete.asm,
+        ; $UNLINK).  NUL on a drive 32-bit file access had was the
+        ; redirector's 2 until 2026-12-20 (LOC6.TXT A3, AFTER-REVIEW 16).
         call    rd_esdx                 ; ES:SI = the caller's DS:DX
         call    dev_name
-        jnc     f41_ro
+        jnc     f41_dev
+        popf
+        jnz     f41_net
         call    rd_path                 ; (a "\" at the end: net_canon's 3)
         jc      f41_bad
         call    rn_badname              ; the root, or a wildcard
@@ -1678,12 +1722,15 @@ fn41:
         mov     eax,ebx
         call    fat_freechain
 f41_nochain:
+        call    rd_noshare              ; this DOS's disk (RMDEV3.INC)
         jmp     i21_okflush
 f41_notplain:
         cmp     byte ptr [rd_fcb],' '   ; blank: the root itself
         je      f41_ro
 f41_nopath:
         jmp     i21_enopath
+f41_dev:
+        popf
 f41_ro:
         jmp     i21_eaccess
 f41_nofile:
@@ -1781,8 +1828,11 @@ f13_cmpnext:
         inc     di
         loop    f13_cmp
         mov     byte ptr [f13_found],1
-        test    al,ATTR_READONLY
-        jnz     f13_next
+        test    al,ATTR_READONLY        ; read-only: kept unless the FCB's
+        jz      f13_rw                  ; attribute asks for read-only, as
+        test    byte ptr [fb_attr],ATTR_READONLY        ; DOS_DELETE (DOS4SRC
+        jz      f13_next                ; dos\delete.asm; FCB3.TXT A1)
+f13_rw:
         call    rs_f13                  ; nor one that is open (RMSHARE)
 
         ; one of them: its long name, the entry, then the chain
@@ -1907,6 +1957,7 @@ f43_set:
         mov     al,[rp_drv]
         mov     ah,al
         mov     [bp+F_AX],ax
+        call    rd_noshare              ; this DOS's disk (RMDEV3.INC)
         jmp     i21_okflush
 f43_fn:
         jmp     i21_unsup
@@ -1979,6 +2030,7 @@ f57_set:
         call    sft_isnet
         je      f57_netset
         or      byte ptr [si+SFT_FLAGS],SFF_WRITTEN
+        and     byte ptr [si+SFT_FLAGS],NOT SFF_DATENOW AND 0FFh
         jmp     i21_ok
 f57_netset:
         ; A redirector's file says it in DOS's flags word, where the
@@ -2753,6 +2805,7 @@ so_rwok:
         jc      so_out                  ; (RMSHARE.INC)
         call    sub_fromdir
         jc      so_nohandles
+        call    rd_noshare              ; this DOS's disk (RMDEV3.INC)
 so_good:
         pop     es
         pop     si
@@ -2863,8 +2916,7 @@ sub_fromdir:
         add     ax,OFFSET rd_dpbs
         mov     word ptr [si+SFT_DEVPTR],ax
         mov     word ptr [si+SFT_DEVPTR+2],cs
-        mov     ax,[rd_opmode]
-        mov     [si+SFT_MODE],ax
+        call    sft_askmode             ; and the flags word's no-inherit
         mov     al,byte ptr [rd_dirbuf + di + DE_ATTR]
         mov     [si+SFT_ATTR],al
         mov     byte ptr [si+SFT_FLAGS],0
@@ -2979,7 +3031,7 @@ sub_create:
         call    file_commit             ; ...now, as MS-DOS writes it: a disk
                                         ; that refuses it refuses the create
                                         ; (i21_cfail; KERN4.TXT, K4 W)
-        jmp     sc2_ok
+        jmp     sc2_local
 
 sc2_new:
         mov     si,[rd_opvol]
@@ -3009,6 +3061,8 @@ sc2_new:
         call    sub_fromdir
         jc      sc2_nohandles
         or      byte ptr [si+SFT_FLAGS],SFF_WRITTEN
+sc2_local:
+        call    rd_noshare              ; this DOS's disk (RMDEV3.INC)
 sc2_ok:
         mov     bx,[rd_ophnd]
         pop     es

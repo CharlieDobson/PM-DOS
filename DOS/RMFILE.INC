@@ -48,16 +48,26 @@ SFT_NAME        EQU 20h                 ; 11 bytes, the 8.3 form
 SFT_FLAGS       EQU 2Bh                 ; db  SFF_* - SHARE's bytes from here
 SFT_DRIVE       EQU 2Ch                 ; db  0 = A, or a device index
 SFT_START       EQU 2Dh                 ; dd  first cluster
-SFT_CURCLUS     EQU 31h                 ; dd  the cluster POS is in
-SFT_CURIDX      EQU 35h                 ; dd  and which index that is
+SFT_PID         EQU 31h                 ; dw  the PSP that opened it, DOS's
+                                        ;     sf_PID (sft_alloc)
+SFT_CURCLUS     EQU 33h                 ; dd  the cluster POS is in
+SFT_CURIDX      EQU 37h                 ; dd  and which index that is
 SFT_LEN         EQU 3Bh
+;--- THE OWNER WORD IS DOS'S, AT 31h (2026-12-20).  SFT_CURCLUS was there,
+;--- so a reader of the owner - a redirector, Windows, a program walking
+;--- the chain - found a cluster number in it, a different one for each
+;--- of Windows' files, where MS-DOS 6.22 has the PSP that opened the
+;--- file (DOS4SRC UTIL.ASM, SFNFree: every entry handed out is stamped).
+;--- The two cluster words moved up into DOS's sf_MFT, sf_lstclus and
+;--- sf_IFS_HDR (33h-3Ah), which a DOS 5 or later without SHARE leaves 0
+;--- and nothing in this DOS or in Windows was seen to read.
 
 SFF_DEVICE      EQU 01h                 ; a character device, not a file
 SFF_WRITTEN     EQU 02h                 ; the directory entry needs updating
 SFF_EOF         EQU 04h
-                                        ; (08h was SFF_STAMPED, 5701h's
-                                        ; "keep this stamp": a write takes
-                                        ; it back now, sft_touch)
+SFF_DATENOW     EQU 08h                 ; written since the open or 5701h:
+                                        ; each commit and close dates the
+                                        ; file by the clock (sft_touch)
 
 ;--- A REDIRECTOR'S FILE IS DOS'S SHAPE THROUGHOUT.  The redirector fills
 ;--- the entry in (RMNET.INC) and keeps what it likes in the bytes this

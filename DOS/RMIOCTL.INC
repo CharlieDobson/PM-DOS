@@ -64,6 +64,8 @@ f44_gloc:
         mov     dx,[si+SFT_DEVINFO]     ; a device's word, or a file's
                                         ; drive - sft_setdev and
                                         ; sub_fromdir wrote it
+        and     dh,NOT NF_NOINH AND 0FFh        ; less no-inherit, which 6.22's
+                                        ; 4400h does not show (sft_askmode)
         mov     [bp+F_DX],dx
         mov     [bp+F_AX],dx
         jmp     i21_ok
@@ -360,7 +362,8 @@ f44g_unsup:
 
 ;--- 0Ah: is the HANDLE somebody else's?  DX = DOS's flags word for it,
 ;--- whose bit 15 says a redirector's file - for a device or a file of
-;--- this DOS's own, the same word 00h answers.
+;--- this DOS's own, the same word 00h answers, but with the no-inherit
+;--- bit (1000h), which 00h leaves out; 6.22's two differ the same way.
 f44_hremote:
         call    i21_hsft
         mov     dx,[si+SFT_DEVINFO]

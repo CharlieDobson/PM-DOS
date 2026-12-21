@@ -1132,8 +1132,10 @@ ckp_no:
 ; two standard slots MS-DOS does not have (STD_EXTRA, PMDOS.INC), so a
 ; DOS program opens as many files as on 6.22.
 ;
-; A LINE ASKING FOR MORE THAN THERE IS GETS WHAT THERE IS, silently,
-; which is what real DOS does with its own ceiling of 255 - and is why
+; A LINE ASKING FOR MORE THAN THERE IS GETS WHAT THERE IS, silently.
+; Real DOS refuses a line over its own ceiling of 255 instead: on 6.22
+; FILES=256 is "Bad command or parameters" and FILES stays at eight.
+; Here a FILES=100 line still gets the most there is, which is why
 ; raising the table to sixty-four mattered more than making the
 ; statement adjustable.  At thirty-two a FILES=40 line was a promise
 ; the kernel could not keep and did not say so.  Now the only lines it

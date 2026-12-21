@@ -321,8 +321,8 @@ drv_setsft:
         mov     word ptr [si+SFT_DEVPTR+2],ax
         les     di,dword ptr [si+SFT_DEVPTR]
         mov     ax,word ptr es:[di+4]
-        and     ax,0FF1Fh
-        or      al,80h OR DIF_EOF
+        and     ax,0EF1Fh               ; not bit 12, which is the flags
+        or      al,80h OR DIF_EOF       ; word's no-inherit (sft_askmode)
         mov     word ptr [si+SFT_DEVINFO],ax
         ; the name, as the header spells it, and a blank extension
         push    ds
