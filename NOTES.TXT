@@ -45158,3 +45158,30 @@ spaces and over blank lines, and Replace asking at each one from line
 cluster more free (EDIT.EXE took one fewer), re-recorded by a full
 -Update, then a plain run: 137 x 7 ok; NLSTESTS matched; the VM's boot
 check the same but for that cluster.
+
+QBASIC'S CHANGE AND TOPIC:, AND THE KERNEL'S CAPITAL FOR 82H
+(2026-12-20; AFTER-REVIEW.TXT items 30 and 31, the recommended fixes,
+found by item 15's measurements)
+  - QBASIC's Change offers the text selected on one line and nothing
+else, as QBasic 1.1's; its Find still offers the word at the cursor
+(30).  Help > Topic: ends the word at a '!', as QBasic 1.1's: "bq!bq"
+gives "bq", where % and & do not end it.  F1 looks up the word Topic:
+names (IDE_HELP.C help_word, one helper for both).
+  - The kernel's built-in capitals for code page 437 give 82h ("e"
+with an acute) 45h, the plain E, as MS-DOS 6.22 does, not 437's 90h
+(31).  Measured on 6.22 with 6520h: 45h built in and under
+COUNTRY=001,437, 049,437 and 049,850.  TOOLS\MKNLS.PS1 makes the same
+exception, so COUNTRY.SYS's 437 tables say 45h too (NLS\COUNTRY.ASM
+written again by it: the case and file-name case tables, nothing
+else).  INT21.INC's comment at f65_capchar said the table was the
+identity with no COUNTRY= line; it says what it is now.
+  DELIVERED: BIN\PMDOS.SYS 216,544 (the same size), COUNTRY.SYS 21,255
+(the same size), QBASIC.EXE 254,242 (254,210); IMAGES; the VM's HD16
+(the three by FATREPL), HD32, PMDOS.IMG and PMDOS2.IMG.  Tested: item
+15's QBasic runs again: Topic: and Find give QBasic 1.1's word in all
+nine cases, Change opens empty as QBasic 1.1's, and its Whole Word
+Change gives QBasic 1.1's file.  6520h over 80h-FFh on PM-DOS, built
+in and under COUNTRY=001,437 and 049,437, gives 6.22's 128 bytes.  On
+S:: the same 375 warnings; RUNTESTS's NLSTEST showed the new 45h,
+re-recorded by a full -Update, then a plain run: 137 x 7 ok; NLSTESTS
+matched; the VM's boot check the same.

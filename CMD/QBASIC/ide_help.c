@@ -880,11 +880,27 @@ void help_mouse( void )
 /* keywords                                                            */
 /* ------------------------------------------------------------------ */
 
+/* the word F1 looks up and Help > Topic: names: the word at the cursor,
+   ended at a '!' as in QBasic 1.1 (measured: "bq!bq" gives "bq", where
+   % and & do not end it and Find takes the whole of it) */
+void help_word( VIEW *view, char *out, unsigned int max )
+{
+    unsigned int i;
+
+    view_word_at( view, out, max );
+    for ( i = 0; out[i] != 0; i++ ) {
+        if ( out[i] == '!' ) {
+            out[i] = 0;
+            break;
+        }
+    }
+}
+
 int help_has_keyword( VIEW *view )
 {
     char word[40];
 
-    view_word_at( view, word, sizeof( word ) );
+    help_word( view, word, sizeof( word ) );
     return word[0] != 0;
 }
 
@@ -893,7 +909,7 @@ void help_keyword( VIEW *view )
     char word[40];
     unsigned int len;
 
-    view_word_at( view, word, sizeof( word ) );
+    help_word( view, word, sizeof( word ) );
     if ( word[0] == 0 ) {
         help_topic( "contents" );
         return;

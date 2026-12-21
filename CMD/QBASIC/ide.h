@@ -256,5 +256,6 @@ int   help_key( int key );                  /* 1 = it was the window's */
 void  help_mouse( void );
 void  help_keyword( VIEW *view );           /* F1 on the word at the cursor */
 int   help_has_keyword( VIEW *view );
+void  help_word( VIEW *view, char *out, unsigned int max );  /* the word F1 and Topic: use */
 
 #endif

@@ -15898,7 +15898,8 @@ f65_tpage:
 ;--- 20h: capitalise the character in DL ------------------------------
 ; ASCII's letters, and for 80h and up the table 6502h hands out - one
 ; table and one answer, whichever way a program asks.  With no
-; COUNTRY= line that table is the identity, as it always was.
+; COUNTRY= line it is code page 437's built-in table (VDM.INC
+; vdm_nlsup437), which gives 82h the plain E as MS-DOS 6.22 does.
 f65_capchar:
         mov     al,[ebp+F_EDX]
         call    nls_upchar

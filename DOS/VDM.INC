@@ -6955,9 +6955,10 @@ vdm_imgpar  dd  0                       ; ...and rounded up to paragraphs
 vdm_minpar  dd  0                       ; the smallest block it can live in
 ; 80h-FFh in upper case, code page 437: what TOOLS\MKNLS.PS1 writes for
 ; the United States - a small letter is its capital where 437 has the
-; capital, and the plain capital where it has not
+; capital, and the plain capital where it has not; but 82h is 45h, the
+; plain E, as MS-DOS 6.22 gives it (measured), not 437's 90h
 vdm_nlsup437 LABEL BYTE
-            db  080h,09Ah,090h,041h,08Eh,041h,08Fh,080h,045h,045h,045h,049h,049h,049h,08Eh,08Fh    ; 80h
+            db  080h,09Ah,045h,041h,08Eh,041h,08Fh,080h,045h,045h,045h,049h,049h,049h,08Eh,08Fh    ; 80h
             db  090h,092h,092h,04Fh,099h,04Fh,055h,055h,059h,099h,09Ah,09Bh,09Ch,09Dh,09Eh,09Fh    ; 90h
             db  041h,049h,04Fh,055h,0A5h,0A5h,0A6h,0A7h,0A8h,0A9h,0AAh,0ABh,0ACh,0ADh,0AEh,0AFh    ; A0h
             db  0B0h,0B1h,0B2h,0B3h,0B4h,0B5h,0B6h,0B7h,0B8h,0B9h,0BAh,0BBh,0BCh,0BDh,0BEh,0BFh    ; B0h

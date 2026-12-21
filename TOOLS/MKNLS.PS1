@@ -32,7 +32,8 @@ param(
 #
 #   upper case   a small letter becomes its capital when the code page
 #                has the capital, and the unaccented capital when it
-#                does not; everything else is itself.
+#                does not; everything else is itself.  But 82h in code
+#                page 437 is 45h, as in MS-DOS 6.22 (Get-Upper).
 #   collating    a letter weighs what its unaccented capital does, a
 #                currency sign what '$' does, and the letters a
 #                country puts after Z ('sort' in COUNTRY.DEF) come
@@ -95,6 +96,11 @@ function Test-Script( $cp, [int]$u ) {  # is this letter one the page is an alph
 function Get-Upper( $cp, [int]$b ) {    # the byte's capital in this page
     $u = $cp.uni[$b]
     if ( $b -lt 0x80 ) { if ( $b -ge 0x61 -and $b -le 0x7A ) { return ( $b - 0x20 ) } else { return $b } }
+    # the one exception to the rule: in code page 437 MS-DOS 6.22 gives
+    # 82h ("e" with an acute) the plain capital E, as it does 88h-8Ah,
+    # though 437 has the accented capital at 90h (measured: 6520h, built
+    # in and under COUNTRY=001,437 and 049,437)
+    if ( $cp.id -eq 437 -and $b -eq 0x82 ) { return 0x45 }
     $ch = [char]$u
     if ( -not [char]::IsLetter( $ch ) -or -not ( Test-Script $cp $u ) ) { return $b }
     $up = [int][char]::ToUpperInvariant( $ch )

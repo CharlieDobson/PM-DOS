@@ -1259,8 +1259,10 @@ static int find_press( DLG *dlg, int ctl )
     return id;
 }
 
-/* the word at the cursor, or the selection on one line, to offer */
-static void offer_word( char *out, unsigned int max )
+/* the selection on one line to offer, or with "word" set and nothing
+   selected, the word at the cursor.  QBasic 1.1's Find offers the word
+   and its Change does not (measured). */
+static void offer_word( char *out, unsigned int max, int word )
 {
     VIEW *view = app_view();
     POS from, to;
@@ -1279,7 +1281,9 @@ static void offer_word( char *out, unsigned int max )
         }
         return;
     }
-    view_word_at( view, out, max );
+    if ( word ) {
+        view_word_at( view, out, max );
+    }
 }
 
 /* The box works on copies, put back only by an answer other than Cancel:
@@ -1292,7 +1296,7 @@ int dlg_find( int change )
     char what[sizeof( find_text )], to[sizeof( change_text )];
 
     mem_set( &dlg, 0, sizeof( dlg ) );
-    offer_word( what, sizeof( what ) );
+    offer_word( what, sizeof( what ), !change );
     if ( what[0] == 0 ) {
         str_cpy( what, find_text );
     }

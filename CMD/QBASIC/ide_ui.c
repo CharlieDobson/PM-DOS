@@ -203,7 +203,7 @@ static void topic_update( void )
 
     str_cpy( topic_text, "&Topic:" );
     if ( active < 2 && help_has_keyword( app_view() ) ) {
-        view_word_at( app_view(), word, sizeof( word ) );
+        help_word( app_view(), word, sizeof( word ) );
         str_catn( topic_text, " ", sizeof( topic_text ) );
         str_catn( topic_text, word, sizeof( topic_text ) );
     }
