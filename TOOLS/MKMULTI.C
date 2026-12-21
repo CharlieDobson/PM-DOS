@@ -131,7 +131,11 @@ static int format_volume(uint32_t start, uint32_t secs,
 
     /* Try each legal cluster size until the count lands in range. */
     for (spc = 1; spc <= 64; spc <<= 1) {
-        nclus = fat_fit(secs - rsvd - rootsecs, spc, fat12 ? FF_FAT12 : FF_FAT16, &spf);
+        if ( fat12 ) {
+            nclus = fat12_fit( secs, secs - rsvd - rootsecs, spc, &spf );
+        } else {
+            nclus = fat_fit( secs - rsvd - rootsecs, spc, FF_FAT16, &spf );
+        }
         if (fat12) { if (nclus < 4085) break; }
         else       { if (nclus >= 4085 && nclus < 65525) break; }
     }

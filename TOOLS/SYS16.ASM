@@ -8,14 +8,12 @@
 ; PM-DOS disk can be built on any DOS machine instead of only on a
 ; machine that already has one.
 ;
-; One thing cannot be done the same way.  SYS.COM carries no boot
-; image at all: it runs ON a PM-DOS disk, so the boot code it needs is
-; sitting in its own sector 0 and it just reads it.  Here there is no
-; PM-DOS disk to read - that a PM-DOS disk does not exist yet is the
-; entire reason this program exists - so all three boot sectors and
-; stage 2 are BUILT INTO the file, turned into DB statements by
-; TOOLS\BIN2INC at build time.  SYS16.COM is therefore only as current
-; as the build that produced it; rebuild it when the boot code moves.
+; As in SYS.COM, all three boot sectors and stage 2 are BUILT INTO the
+; file, turned into DB statements by TOOLS\BIN2INC at build time:
+; there is no PM-DOS disk here to read them from - that a PM-DOS disk
+; does not exist yet is the entire reason this program exists.
+; SYS16.COM is therefore only as current as the build that produced
+; it; rebuild it when the boot code moves.
 ;
 ; The FAT type decides which of the three gets used, and it is worked
 ; out here from the TARGET's own BPB by the usual cluster-count rule,
@@ -28,9 +26,11 @@
 ; Anything the target's own FORMAT put on the disk - FATs, root,
 ; FSInfo - is left alone, exactly as SYS.COM leaves it.
 ;
-; Unlike SYS.COM this will take any drive letter, not just A: to D:.
-; PM-DOS itself only has four drives, but the disk being built does
-; not care which letter the machine building it happened to use.
+; It takes any drive letter, as SYS.COM does: the disk being built
+; does not care which letter the machine building it happened to use.
+; Unlike SYS.COM it needs stage 2's room in the reserved sectors, and
+; refuses a FAT12 or FAT16 volume of one reserved sector rather than
+; putting stage 2 in PMBOOT.SYS.
 ;
 ; Needs DOS 3.0+ and a 386.  Neither is a restriction: PM-DOS needs a
 ; 386 to run at all, and the 32-bit registers are what make the

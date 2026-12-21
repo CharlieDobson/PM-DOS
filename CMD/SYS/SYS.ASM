@@ -4,16 +4,18 @@
 ;   SYS d:          make drive d: bootable from the current drive
 ;
 ; Three jobs, all of them plain I/O now that nothing on a PM-DOS
-; disk has to be contiguous:
+; disk has to be contiguous but stage 2:
 ;
-;   1. The boot sector.  The SOURCE disk is itself bootable, so its
-;      boot code is sitting right there in logical sector 0: read
-;      it, splice the TARGET's own BPB over the middle, write it to
-;      the target (and to the FAT32 backup at sector 6).  No boot
-;      image is carried inside SYS at all.
-;   2. Stage 2, on hard disks: the FAT-walking loader lives in the
-;      partition's reserved sectors (1..8 on FAT12 and FAT16, 9..16 on FAT32
-;      - the S2_* constants).  Copied sector for sector.
+;   1. Stage 2, on hard disks: the FAT-walking loader lives in the
+;      volume's reserved sectors (1..8 on FAT12 and FAT16, 9..16 on
+;      FAT32 - the S2_* constants) when there are enough of them.  A
+;      FAT12 or FAT16 volume with one reserved sector, as MS-DOS 6.22's
+;      FORMAT and FDISK and PM-DOS's FORMAT make one, gets it in the
+;      file PMBOOT.SYS instead, in one piece, as Setup does
+;      (sy_pmboot): the volume keeps its layout.
+;   2. The boot sector: the boot code the TARGET's kind of volume
+;      needs, round the target's own BPB, and where stage 2 is
+;      (S2_FIELD); on FAT32 the backup copy as well.
 ;   3. PMIO.SYS, PMDOS.SYS, RMDOS.SYS, CMD.EXE and COMMAND.COM,
 ;      copied as ordinary files into the target's root, the three
 ;      .SYS files re-marked read-only+hidden+system.  RMDOS.SYS and
@@ -36,14 +38,17 @@
 ; COPY carries it.  A copy an earlier SYS left on the target, read-only
 ; hidden and system, is made ordinary here so that COPY can replace it.
 ;
-; Because the boot code is filesystem-specific, source and target
-; must boot the SAME WAY (sy_kind): a diskette in one sector, a hard
-; disk's FAT12 or FAT16 volume through stage 2 in its reserved sectors,
-; or FAT32.  21h/F1h AL=1 asks the kernel for the FAT type, which it
-; already knows by the cluster-count rule, and a FAT12 volume with the
-; fixed-disk media byte is a hard disk's.  The sectors move through
-; INT 25h/26h, the DOS absolute disk API, new in this kernel and
-; existing for exactly this program.
+; THE BOOT CODE IS CARRIED, all three kinds of it and stage 2, as
+; SYS16.COM carries it (BOOTIMG.INC, made by TOOLS\BIN2INC from the
+; build's BIN\BOOT*.BIN), so the source need not boot the way the
+; target does: SYS C: from a diskette, as MS-DOS 6.22 allows.  How the
+; target boots (sy_kind) picks the code: a diskette in one sector, a
+; hard disk's FAT12 or FAT16 volume through stage 2, or FAT32.  21h/F1h
+; AL=1 asks the kernel for the FAT type, which it already knows by the
+; cluster-count rule, and a FAT12 volume with the fixed-disk media byte
+; is a hard disk's.  Any letter the kernel has a FAT volume on can be
+; the target.  The sectors move through INT 25h/26h, the DOS absolute
+; disk API.
 ;
 ; Linked with:  wlink form raw bin option offset=0x181000
 ;=====================================================================
@@ -64,13 +69,14 @@ _SYS    SEGMENT USE32 PUBLIC 'CODE'
 ;=====================================================================
 sy_entry:
         mov     eax,OFFSET img_end      ; carve up the BSS
-        mov     [src_sec],eax           ; 512: source boot sector
+        mov     [new_sec],eax           ; 512: the boot sector made
         add     eax,512
         mov     [tgt_sec],eax           ; 512: target boot sector
         add     eax,512
         mov     [s2_buf],eax            ; 4K: stage 2
         add     eax,S2_SECTORS * 512
-        mov     [copy_buf],eax          ; 16K: file copies
+        mov     [copy_buf],eax          ; 16K: file copies, and the root
+                                        ; and FAT sectors sy_pmboot reads
 
 ;--- the target drive from the tail ----------------------------------
         mov     esi,SLOT_PSP + PSP_TAIL
@@ -107,8 +113,8 @@ sy_notq:
         sub     al,20h
 sy_up:
         sub     al,'A'
-        cmp     al,4                    ; A: B: C: D:
-        jae     sy_baddrv
+        cmp     al,26                   ; any letter: the kernel says
+        jae     sy_baddrv               ; below whether it has a volume
         mov     [tgt_log],al
         add     al,'A'
         mov     [tgt_letter],al         ; patch the path templates
@@ -125,87 +131,59 @@ sy_up:
         cmp     al,[tgt_log]
         je      sy_same
 
-;--- both volumes must boot the same way -----------------------------
-        mov     dl,[src_log]
+;--- what the target is ----------------------------------------------
+        mov     dl,[tgt_log]
         inc     dl                      ; F1h speaks 1-based drives
         mov     ax,0F101h
         int     21h
-        jc      sy_baddrv
-        cmp     al,F1T_EXFAT            ; exFAT on either side: no boot code
-        je      sy_exfat                ; here reads it, and the two would
-        mov     [src_kind],al           ; pass the test below as alike
-        mov     dl,[tgt_log]
-        inc     dl
-        mov     ax,0F101h
-        int     21h
-        jc      sy_baddrv
-        cmp     al,F1T_EXFAT
+        jc      sy_baddrv               ; no volume there
+        cmp     al,F1T_EXFAT            ; no boot code here reads exFAT
         je      sy_exfat
+        cmp     al,12
+        je      sy_isfat
+        cmp     al,16
+        je      sy_isfat
+        cmp     al,32
+        jne     sy_baddrv               ; a CD's, or nothing the boot reads
+sy_isfat:
+        mov     [tgt_fat],al
         mov     [tgt_kind],al
 
-        ; and 512-byte sectors on both, which is all the boot code and
-        ; stage 2 know - and the size of a sector buffer below
-        mov     dl,[src_log]
-        call    sy_sec512
+        ; 512-byte sectors, which is all the boot code and stage 2 know -
+        ; and the size of a sector buffer below
         mov     dl,[tgt_log]
         call    sy_sec512
 
-;--- the boot sector: source code, target BPB ------------------------
-        mov     al,[src_log]            ; read both boot sectors
-        mov     ebx,[src_sec]
+        mov     al,[tgt_log]            ; the target's boot sector: its
+        mov     ebx,[tgt_sec]           ; BPB, and how it boots
         mov     ecx,1
         xor     edx,edx
         int     25h
         jc      sy_ioerr
-        mov     al,[tgt_log]
-        mov     ebx,[tgt_sec]
-        mov     ecx,1
-        xor     edx,edx
-        int     25h
-        jc      sy_ioerr
-
-        ; the FAT types, and the media bytes, say how each boots
-        mov     al,[src_kind]
-        mov     edx,[src_sec]
-        call    sy_kind
-        mov     [src_kind],al
         mov     al,[tgt_kind]
         mov     edx,[tgt_sec]
         call    sy_kind
-        cmp     al,[src_kind]
-        je      sy_alike
-        cmp     al,12                   ; a diskette on one side only
-        je      sy_notkind
-        cmp     byte ptr [src_kind],12
-        je      sy_notkind
-        jmp     sy_mismatch             ; FAT32 on one side only
-sy_alike:
+        mov     [tgt_kind],al
 
-        ; the target must have room for stage 2 in its reserved area
-        ; BEFORE anything is written - a one-reserved-sector disk
-        ; would have its FATs overwritten (the classic SYS message
-        ; exists for exactly this reason)
-        cmp     byte ptr [src_kind],12  ; diskettes boot in one sector
-        je      sy_roomok
-        mov     edx,[tgt_sec]
-        movzx   eax,word ptr [edx+0Eh]  ; the target's reserved count
-        mov     edx,S2_START16 + S2_SECTORS
-        cmp     byte ptr [src_kind],32
-        jne     sy_room
-        mov     edx,S2_START32 + S2_SECTORS
-sy_room:
-        cmp     eax,edx
-        jb      sy_noroom
-sy_roomok:
-
-        mov     ecx,3Eh - 03h           ; the span to preserve: the OEM
-        cmp     byte ptr [src_kind],32  ; name and the BPB through the
-        jne     sy_span                 ; FAT16 EBPB, or the longer
-        mov     ecx,5Ah - 03h           ; FAT32 one
-sy_span:
+;--- the boot code for that kind, round the target's BPB -------------
+        mov     esi,OFFSET img_fat12
+        mov     ecx,3Eh - 03h           ; the span to keep: the OEM name
+        cmp     al,12                   ; and the BPB through the FAT16
+        je      sy_haveimg              ; EBPB, or the longer FAT32 one
+        mov     esi,OFFSET img_fat16
+        cmp     al,16
+        je      sy_haveimg
+        mov     esi,OFFSET img_fat32
+        mov     ecx,5Ah - 03h
+sy_haveimg:
+        mov     edi,[new_sec]
+        push    ecx
+        mov     ecx,512 / 4
+        rep     movsd
+        pop     ecx
         mov     esi,[tgt_sec]           ; target's own name and numbers
-        add     esi,03h                 ; over the source's boot code
-        mov     edi,[src_sec]
+        add     esi,03h                 ; over the carried boot code
+        mov     edi,[new_sec]
         add     edi,03h
         rep     movsb
 
@@ -214,7 +192,7 @@ sy_span:
         mov     ebx,OFFSET oem_old
         mov     edx,OEM_OLDN
 sy_oemchk:
-        mov     esi,[src_sec]
+        mov     esi,[new_sec]
         add     esi,03h
         mov     edi,ebx
         mov     ecx,8
@@ -225,68 +203,78 @@ sy_oemchk:
         jnz     sy_oemchk
         jmp     short sy_oemok
 sy_oemnew:
-        mov     edi,[src_sec]
+        mov     edi,[new_sec]
         add     edi,03h
         mov     esi,OFFSET oem_new
         mov     ecx,8
         rep     movsb
 sy_oemok:
 
-        ; WHERE STAGE 2 IS (S2_FIELD, PMDOS.INC).  On the source it is
-        ; wherever its own field says - a drive SETUP upgraded keeps it
-        ; in PMBOOT.SYS - and a boot sector from before the field has
-        ; zero there, which means the reserved area.  On the target it
-        ; goes in the reserved area, so the copy carries the default.
-        ; A diskette's boot sector has no field and no stage 2.
-        cmp     byte ptr [src_kind],12
-        je      sy_fielddone
-        mov     edx,[src_sec]
-        mov     eax,[edx+S2_FIELD]
-        mov     [s2_from],eax
-        mov     dword ptr [edx+S2_FIELD],S2_START16
-        cmp     byte ptr [src_kind],32
-        jne     sy_fielddone
-        mov     dword ptr [edx+S2_FIELD],S2_START32
-sy_fielddone:
+;--- stage 2, hard disks only, before the boot sector that finds it --
+        cmp     byte ptr [tgt_kind],12
+        je      sy_boot                 ; diskettes boot in one sector
+        mov     edi,[s2_buf]            ; 4K of it: zeros, and the code
+        mov     ecx,S2_SECTORS * 512 / 4 ; over the front
+        xor     eax,eax
+        rep     stosd
+        mov     esi,OFFSET img_s2
+        mov     edi,[s2_buf]
+        mov     ecx,[s2_len]
+        rep     movsb
 
-        mov     al,[tgt_log]            ; and down it goes
-        mov     ebx,[src_sec]
+        ; IN THE RESERVED SECTORS when there are enough of them
+        mov     edx,[tgt_sec]
+        movzx   eax,word ptr [edx+0Eh]  ; the target's reserved count
+        mov     edx,S2_START16
+        cmp     byte ptr [tgt_kind],32
+        jne     sy_room
+        mov     edx,S2_START32
+sy_room:
+        lea     ecx,[edx+S2_SECTORS]
+        cmp     eax,ecx
+        jb      sy_s2file
+        mov     [s2_lba],edx
+        mov     al,[tgt_log]
+        mov     ebx,[s2_buf]
+        mov     ecx,S2_SECTORS
+        int     26h
+        jc      sy_ioerr
+        jmp     short sy_s2done
+
+        ; AND IN PMBOOT.SYS WHEN THERE ARE NOT, on FAT12 and FAT16.  A
+        ; FAT32 volume has 32 reserved sectors from every FORMAT there
+        ; is, and one with fewer than 17 is not given the system (as
+        ; Setup does not).  Nothing has been written to the disk yet.
+sy_s2file:
+        cmp     byte ptr [tgt_kind],32
+        je      sy_noroom
+        call    sy_pmboot               ; -> s2_lba
+        jc      sy_noroom
+sy_s2done:
+        mov     edx,[new_sec]
+        mov     eax,[s2_lba]
+        mov     [edx+S2_FIELD],eax
+
+;--- the boot sector, and on FAT32 its backup ------------------------
+sy_boot:
+        mov     al,[tgt_log]
+        mov     ebx,[new_sec]
         mov     ecx,1
         xor     edx,edx
         int     26h
         jc      sy_ioerr
-        cmp     byte ptr [src_kind],32  ; FAT32 keeps a backup at 6
-        jne     sy_nobackup
+        cmp     byte ptr [tgt_kind],32  ; where the BPB says, if it is in
+        jne     sy_files                ; the reserved sectors
+        mov     edx,[tgt_sec]
+        movzx   eax,word ptr [edx+0Eh]
+        movzx   edx,word ptr [edx+32h]
+        or      edx,edx
+        jz      sy_files
+        cmp     edx,eax
+        jae     sy_files
         mov     al,[tgt_log]
-        mov     ebx,[src_sec]
+        mov     ebx,[new_sec]
         mov     ecx,1
-        mov     edx,6
-        int     26h
-        jc      sy_ioerr
-sy_nobackup:
-
-;--- stage 2, hard disks only ----------------------------------------
-        cmp     byte ptr [src_kind],12
-        je      sy_files                ; diskettes boot in one sector
-        mov     edx,S2_START16
-        cmp     byte ptr [src_kind],32
-        jne     sy_s2have
-        mov     edx,S2_START32
-sy_s2have:
-        mov     [s2_lba],edx
-        cmp     dword ptr [s2_from],0   ; the source's own place for it
-        je      sy_s2read
-        mov     edx,[s2_from]
-sy_s2read:
-        mov     al,[src_log]
-        mov     ebx,[s2_buf]
-        mov     ecx,S2_SECTORS
-        int     25h
-        jc      sy_ioerr
-        mov     al,[tgt_log]
-        mov     ebx,[s2_buf]
-        mov     ecx,S2_SECTORS
-        mov     edx,[s2_lba]
         int     26h
         jc      sy_ioerr
 
@@ -361,9 +349,6 @@ sy_baddrv:
 sy_same:
         mov     edx,OFFSET msg_same
         jmp     short sy_die
-sy_mismatch:
-        mov     edx,OFFSET msg_mismatch
-        jmp     short sy_die
 sy_exfat:
         mov     edx,OFFSET msg_exfat
         jmp     short sy_die
@@ -382,9 +367,6 @@ sy_die:
         int     21h
 sy_secsize:
         mov     edx,OFFSET msg_secsize
-        jmp     short sy_die
-sy_notkind:                             ; after sy_die: wasm will not take
-        mov     edx,OFFSET msg_kind     ; one more short jump ahead to it
         jmp     short sy_die
 
 ;---------------------------------------------------------------------
@@ -417,6 +399,278 @@ sy_kind:
         jne     sk_out
         mov     al,16
 sk_out:
+        ret
+
+;---------------------------------------------------------------------
+; sy_pmboot - stage 2 (s2_buf) as the file PMBOOT.SYS in the target's
+;             root, in one piece -> s2_lba = the sector it starts at,
+;             counted from the start of the volume.  CF if it cannot be
+;             made: the disk is full, or eight tries gave no run of
+;             clusters long enough.  FAT12 and FAT16 only.  Registers
+;             kept.
+;
+; AS SETUP DOES IT (stage2_file, CMD\SETUP\DISK.C): the file written,
+; the kernel's buffers committed, and its first cluster read out of the
+; root and its chain out of the FAT.  Clusters that are not one run are
+; kept by renaming the file PMBOOT.n, so that the next try is given
+; others, and those files are deleted at the end.  The deletes are
+; 21h/F1h AL=19h's, which UNDELETE=ON does not keep.
+;---------------------------------------------------------------------
+sy_pmboot:
+        pushad
+        mov     esi,[tgt_sec]           ; the layout, from the target's BPB
+        movzx   ecx,byte ptr [esi+0Dh]
+        or      ecx,ecx
+        jz      pb_fail
+        mov     [pb_spc],ecx
+        movzx   eax,word ptr [esi+0Eh]
+        mov     [pb_fatlba],eax
+        movzx   ebx,word ptr [esi+16h]  ; sectors a FAT
+        movzx   edx,byte ptr [esi+10h]  ; FATs
+        imul    ebx,edx
+        add     eax,ebx
+        mov     [pb_rootlba],eax
+        movzx   ebx,word ptr [esi+11h]  ; root entries, 16 a sector
+        add     ebx,15
+        shr     ebx,4
+        add     eax,ebx
+        mov     [pb_datalba],eax
+        movzx   ebx,word ptr [esi+13h]  ; the volume's sectors
+        or      ebx,ebx
+        jnz     pb_tot
+        mov     ebx,[esi+20h]
+pb_tot:
+        sub     ebx,eax
+        jbe     pb_fail
+        mov     eax,ebx
+        xor     edx,edx
+        div     ecx
+        mov     [pb_clus],eax           ; clusters in the data area
+        mov     eax,S2_SECTORS
+        add     eax,ecx
+        dec     eax
+        xor     edx,edx
+        div     ecx
+        mov     [pb_need],eax           ; ...and how many stage 2 takes
+        mov     al,[tgt_letter]
+        mov     [pb_path],al
+        mov     [pb_temp],al
+        mov     byte ptr [pb_temps],0
+        mov     byte ptr [pb_tries],8
+
+pb_try:
+        mov     edx,OFFSET pb_path      ; one from before goes first
+        xor     ecx,ecx
+        mov     ax,4301h
+        int     21h
+        mov     edx,OFFSET pb_path
+        call    sy_kill
+        mov     edx,OFFSET pb_path
+        xor     ecx,ecx
+        mov     ah,3Ch
+        int     21h
+        jc      pb_fail
+        movzx   ebx,ax
+        mov     edx,[s2_buf]
+        mov     ecx,S2_SECTORS * 512
+        mov     ah,40h
+        int     21h
+        jc      pb_wfail
+        cmp     eax,ecx
+        jb      pb_wfail                ; the disk is full
+        mov     ah,3Eh
+        int     21h
+        mov     ah,0Dh                  ; the kernel's buffers on the disk,
+        int     21h                     ; for the reads below
+
+        call    pb_first                ; -> EAX = its first cluster
+        jc      pb_fail1
+        cmp     eax,2
+        jb      pb_fail1
+        lea     edx,[eax-2]
+        cmp     edx,[pb_clus]
+        jae     pb_fail1
+        mov     ecx,[pb_clus]
+        sub     ecx,edx                 ; clusters from there to the end
+        cmp     [pb_need],ecx
+        ja      pb_fail1
+        mov     [pb_start],eax
+        mov     ecx,[pb_need]           ; in one piece?
+pb_chain:
+        dec     ecx
+        jz      pb_whole
+        mov     edx,eax
+        call    pb_next                 ; -> EAX = the next cluster
+        jc      pb_fail1
+        inc     edx
+        cmp     eax,edx
+        je      pb_chain
+
+        ; NOT IN ONE PIECE: those clusters kept under another name, so
+        ; that the next try is given others
+        dec     byte ptr [pb_tries]
+        jz      pb_fail1
+        mov     al,[pb_temps]
+        call    pb_tempname
+        inc     byte ptr [pb_temps]
+        mov     edx,OFFSET pb_path
+        mov     edi,OFFSET pb_temp
+        mov     ah,56h
+        int     21h
+        jc      pb_fail1
+        jmp     pb_try
+
+pb_whole:
+        mov     eax,[pb_start]
+        sub     eax,2
+        imul    eax,[pb_spc]
+        add     eax,[pb_datalba]
+        mov     [s2_lba],eax
+        mov     edx,OFFSET pb_path
+        mov     ecx,ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM
+        mov     ax,4301h
+        int     21h
+        clc
+        jmp     short pb_out
+pb_wfail:
+        mov     ah,3Eh
+        int     21h
+pb_fail1:
+        mov     edx,OFFSET pb_path
+        call    sy_kill
+pb_fail:
+        stc
+pb_out:
+        pushfd
+pb_tmplp:
+        cmp     byte ptr [pb_temps],0   ; the files that held clusters go
+        je      pb_ret
+        dec     byte ptr [pb_temps]
+        mov     al,[pb_temps]
+        call    pb_tempname
+        mov     edx,OFFSET pb_temp
+        call    sy_kill
+        jmp     short pb_tmplp
+pb_ret:
+        popfd
+        popad
+        ret
+
+;--- pb_tempname - AL = 0 to 7 -> pb_temp = X:\PMBOOT.00n
+pb_tempname:
+        add     al,'0'
+        mov     [pb_temp+12],al
+        ret
+
+;--- pb_first - EAX = the first cluster of PMBOOT.SYS, from the root
+;--- read sector by sector.  CF if the root has no such file.  The
+;--- other registers kept.
+pb_first:
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        mov     edx,[pb_rootlba]
+pf_sec:
+        cmp     edx,[pb_datalba]
+        jae     pf_no
+        mov     al,[tgt_log]
+        mov     ebx,[copy_buf]
+        mov     ecx,1
+        int     25h
+        jc      pf_no
+        mov     ecx,16                  ; entries in the sector
+pf_ent:
+        cmp     byte ptr [ebx],0        ; the end of the directory
+        je      pf_no
+        test    byte ptr [ebx+0Bh],ATTR_VOLUME
+        jnz     pf_next                 ; a label, or a long name's part
+        mov     esi,ebx
+        mov     edi,OFFSET pb_name
+        push    ecx
+        mov     ecx,11
+        repe    cmpsb
+        pop     ecx
+        je      pf_hit
+pf_next:
+        add     ebx,32
+        loop    pf_ent
+        inc     edx
+        jmp     short pf_sec
+pf_hit:
+        movzx   eax,word ptr [ebx+1Ah]
+        clc
+        jmp     short pf_out
+pf_no:
+        stc
+pf_out:
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+
+;--- pb_next - EAX = a cluster -> EAX = its FAT entry, through the first
+;--- FAT.  Two sectors are read: a FAT12 entry can straddle them.  CF on
+;--- a read error.  The other registers kept.
+pb_next:
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        mov     esi,eax                 ; ESI = the cluster
+        mov     edx,eax
+        cmp     byte ptr [tgt_fat],12
+        jne     pn_16
+        shr     edx,1
+        add     edx,eax                 ; a byte and a half an entry
+        jmp     short pn_off
+pn_16:
+        add     edx,edx                 ; two bytes an entry
+pn_off:
+        mov     ecx,edx
+        and     ecx,1FFh                ; ECX = the entry's offset
+        shr     edx,9
+        add     edx,[pb_fatlba]
+        push    ecx
+        mov     al,[tgt_log]
+        mov     ebx,[copy_buf]
+        mov     ecx,2
+        int     25h
+        pop     ecx
+        jc      pn_out
+        movzx   eax,word ptr [ebx+ecx]
+        cmp     byte ptr [tgt_fat],12
+        jne     pn_ok
+        test    esi,1
+        jz      pn_even
+        shr     eax,4
+        jmp     short pn_ok
+pn_even:
+        and     eax,0FFFh
+pn_ok:
+        clc
+pn_out:
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+
+;--- sy_kill - EDX -> a path: deleted with 21h/F1h AL=19h, so that
+;--- UNDELETE=ON keeps no copy, or with 41h where the kernel has no
+;--- AL=19h.  A file that is not there is no error.  EAX lost.
+sy_kill:
+        push    edx
+        mov     eax,0F119h
+        int     21h
+        pop     edx
+        jnc     sk_done
+        mov     ah,41h
+        int     21h
+sk_done:
         ret
 
 ;---------------------------------------------------------------------
@@ -603,19 +857,27 @@ sy_sc1:
 ;=====================================================================
 ; Data
 ;=====================================================================
-src_sec     dd  0                       ; BSS carve-outs
+new_sec     dd  0                       ; BSS carve-outs
 tgt_sec     dd  0
 s2_buf      dd  0
 copy_buf    dd  0
-s2_lba      dd  0
-s2_from     dd  0                       ; the source's S2_FIELD, 0 = none
+s2_lba      dd  0                       ; where stage 2 went: S2_FIELD
 src_hdl     dd  0
 tgt_hdl     dd  0
+pb_spc      dd  0                       ; sy_pmboot: the target's layout,
+pb_fatlba   dd  0
+pb_rootlba  dd  0
+pb_datalba  dd  0
+pb_clus     dd  0                       ; its clusters,
+pb_need     dd  0                       ; the ones stage 2 takes,
+pb_start    dd  0                       ; and PMBOOT.SYS's first
 src_log     db  0                       ; 0-based logical drives
 tgt_log     db  0
 tgt_letter  db  0
-src_kind    db  0                       ; how each drive boots: sy_kind
-tgt_kind    db  0
+tgt_fat     db  0                       ; the target's FAT type: 12, 16, 32
+tgt_kind    db  0                       ; how the target boots: sy_kind
+pb_temps    db  0                       ; sy_pmboot: PMBOOT.n files made
+pb_tries    db  0                       ; ...and tries left
 sys_attr    db  0
 src_absent  db  0                       ; sy_copy: the source had no such file
 src_beside  db  0                       ; sy_copy: look beside the interpreter
@@ -636,6 +898,9 @@ src_path    db  'A:\'
 tgt_path    db  'A:\'
             db  16 dup(0)
 alt_path    db  SHELLNAME_MAX + 16 dup(0)       ; sy_beside's answer
+pb_path     db  'A:\PMBOOT.SYS',0           ; sy_pmboot's file
+pb_temp     db  'A:\PMBOOT.000',0           ; ...and the ones it keeps
+pb_name     db  'PMBOOT  SYS'               ; ...as the root has it
 
 ; ONE ARGUMENT, and it is the target: the source is the current drive,
 ; which has to be a system disk itself.  A help screen that showed
@@ -647,14 +912,21 @@ msg_usage   db  'Copies PM-DOS system files and command interpreter to a disk yo
             db  '          The current drive is the source, and must be a system disk.',13,10,'$'
 msg_baddrv  db  'Invalid drive specification',13,10,'$'
 msg_same    db  'Source and target are the same drive',13,10,'$'
-msg_mismatch db 'Source and target filesystems differ',13,10,'$'
-msg_kind    db  'Source and target are not the same kind of disk',13,10,'$'
 msg_exfat   db  'An exFAT drive cannot hold the system',13,10,'$'
-msg_secsize db  'The system needs 512-byte sectors on both drives',13,10,'$'
+msg_secsize db  'The system needs 512-byte sectors on the drive',13,10,'$'
 msg_noroom  db  'No room for system on destination disk',13,10,'$'
 msg_ioerr   db  'Disk error writing the system areas',13,10,'$'
 msg_nofile  db  'Cannot copy the system files',13,10,'$'
 msg_done    db  'System transferred',13,10,'$'
+
+; The boot code: img_fat12 (BIN\BOOT.BIN, a diskette's), img_fat16
+; (BOOT16.BIN), img_fat32 (BOOT32.BIN), 512 bytes each, and img_s2
+; (BOOT2.BIN, img_s2_len bytes), made into DB lines by BUILD.CMD with
+; TOOLS\BIN2INC just before this file is assembled
+        INCLUDE BOOTIMG.INC
+.ERRE   img_s2_len LE S2_SECTORS * 512, <stage 2 has outgrown its sectors>
+s2_len      dd  img_s2_len              ; for the code above, which wasm
+                                        ; cannot give a constant from below
 
 img_end:                                ; the BSS begins here
 

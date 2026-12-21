@@ -13,6 +13,8 @@
 ;   FORMAT d: /F:size   a diskette of that capacity.  /F:1.68 and
 ;                       /F:DMF are Microsoft's DMF on a 1.44M disk
 ;   FORMAT d: /S        ...and the system copied to it afterwards
+;   FORMAT d: /V:label  the label given rather than asked for; /V
+;                       alone asks, as FORMAT does without it
 ;   FORMAT d: /B        accepted, and does nothing: see fm_swb
 ;
 ; TWO JOBS UNDER ONE NAME, and which one is done depends on what is in
@@ -66,6 +68,9 @@
 
 CHUNK_SECS      EQU     32              ; 16K of sectors at a time
 SYSPATH_MAX     EQU     144             ; sys_path: COMSPEC's directory + SYS.COM
+DEC_LEN         EQU     32              ; dec_buf: 20 digits, 6 separators, '$'
+FN_WIDTH        EQU     13              ; fm_num's columns, as 6.22's
+LBL_BADLEN      EQU     20              ; lbl_bad's characters
 
 ; a row of fd_sizes
 FS_KB           EQU     0               ; dw - what /F: calls it
@@ -221,6 +226,8 @@ fm_swnb:
         jc      fm_badclus
         jmp     fm_sw
 fm_swna:
+        cmp     al,'V'
+        je      fm_swv
         cmp     al,'F'
         jne     fm_badsw
         ; /FS: names a filesystem, /F: a diskette's size
@@ -238,6 +245,51 @@ fm_swna:
 fm_swf:
         call    fm_size
         jc      fm_badsize
+        jmp     fm_sw
+
+        ; /V ASKS FOR THE LABEL, which FORMAT does anyway, and /V:label
+        ; gives it.  As MS-DOS 6.22 has it, measured: the label runs to
+        ; the next blank or switch, is cut to 11 characters, and one
+        ; character a label cannot have stops FORMAT before it begins;
+        ; "/V:" alone, or a second /V, is refused the same way
+fm_swv:
+        cmp     byte ptr [vflag],0
+        jne     fm_badsw
+        mov     byte ptr [vflag],1
+        or      ecx,ecx
+        jz      fm_sw
+        cmp     byte ptr [esi],':'
+        jne     fm_sw                   ; /V alone
+        inc     esi
+        dec     ecx
+        xor     eax,eax                 ; EAX = the label's length
+fm_swvlen:
+        cmp     eax,ecx
+        jae     fm_swvend
+        mov     bl,[esi+eax]
+        cmp     bl,' '
+        je      fm_swvend
+        cmp     bl,9
+        je      fm_swvend
+        cmp     bl,0Dh
+        je      fm_swvend
+        cmp     bl,'/'
+        je      fm_swvend
+        inc     eax
+        jmp     short fm_swvlen
+fm_swvend:
+        or      eax,eax
+        jz      fm_nolbl
+        push    ecx
+        push    esi
+        mov     ecx,eax
+        call    fm_chklabel             ; -> lbl_name, lbl_len
+        pop     esi
+        pop     ecx
+        jc      fm_badlbl
+        add     esi,eax
+        sub     ecx,eax
+        mov     byte ptr [lbl_given],1
         jmp     fm_sw
 fm_swstep:
         inc     esi
@@ -328,15 +380,7 @@ fm_isex:
 
 ;--- the warning -----------------------------------------------------
 fm_keep:
-        mov     edx,OFFSET msg_warn
-        call    puts
-        mov     ah,01h
-        int     21h
-        call    fm_upcase
-        push    eax
-        call    fm_crlf
-        pop     eax
-        cmp     al,'Y'
+        call    fm_yesno
         jne     fm_quit
 
         call    fm_readbpb
@@ -446,15 +490,7 @@ fh_geoown:
         jc      fm_notmnt
 
 ;--- the warning, as for any volume with data on it ------------------
-        mov     edx,OFFSET msg_warn
-        call    puts
-        mov     ah,01h
-        int     21h
-        call    fm_upcase
-        push    eax
-        call    fm_crlf
-        pop     eax
-        cmp     al,'Y'
+        call    fm_yesno
         jne     fm_quit
 
 ;--- the layout, and the sectors that make it a volume ---------------
@@ -508,8 +544,10 @@ fm_nofit:
 ;             clusters, which without /A: is every volume of 32,680
 ;             sectors or less; and the cluster size Microsoft's FORMAT would
 ;             have chosen for that size and width, with a FAT12 FAT as
-;             long as MS-DOS 6.22 makes it (fnw_spf12).  CF if no
-;             layout fits.
+;             long as MS-DOS 6.22 makes it (fnw_spf12) and a FAT16 or
+;             FAT32 FAT the least that holds every cluster (fnw_spf),
+;             the same as 6.22's FAT16 FAT except where 6.22's is
+;             short.  CF if no layout fits.
 ;
 ; THE TYPE BYTE IS FDISK'S ANSWER TO "FAT16 OR FAT32?", and FORMAT
 ; keeps to it: 0Bh or 0Ch is FAT32, and every other type - 01h, 04h,
@@ -573,13 +611,16 @@ fhl_16:
         mov     [g_spc],ecx
         mov     eax,[fh_len]
         sub     eax,1 + 32              ; the boot sector and the root
+        jbe     fhl_12
+        mov     ebx,eax
         xor     edx,edx
         div     ecx                     ; EAX = clusters, near enough
         cmp     eax,FH_FAT16MIN
         jb      fhl_12
         mov     byte ptr [fat_kind],16
-        add     eax,2 + 255             ; two reserved entries, two bytes
-        shr     eax,8                   ; each, 256 to a sector, rounded up
+        mov     eax,ebx
+        mov     ebx,4                   ; four half-bytes to an entry
+        call    fnw_spf                 ; the least FAT that holds them
         mov     [g_spf],eax
         jmp     fhl_derive
 fhl_12:
@@ -603,10 +644,8 @@ fhl_32:
         mov     [g_spc],ecx
         mov     eax,[fh_len]
         sub     eax,32
-        xor     edx,edx
-        div     ecx
-        add     eax,2 + 127             ; four bytes an entry, 128 a sector
-        shr     eax,7
+        mov     ebx,8                   ; eight half-bytes to an entry
+        call    fnw_spf                 ; the least FAT that holds them
         mov     [g_spf],eax
 
 fhl_derive:
@@ -620,6 +659,8 @@ fhl_derive:
         je      fhl_ck16
         cmp     eax,65525               ; FAT32: at least this many
         jb      fhl_no
+        cmp     eax,0FFFFFF5h           ; and no more than 28 bits number
+        ja      fhl_no
         jmp     short fhl_ok
 fhl_ck16:
         cmp     eax,FH_FAT16MIN
@@ -704,20 +745,93 @@ fm_bootbase:
         mov     [edi+1Ah],ax
         ret
 
-;--- fm_asklabel - the label prompt, and a line typed into lbl_in ->
-;--- ECX = how many characters, and the flags of OR ECX,ECX, so that a
-;--- JZ and a JECXZ after it both still work.  EAX and EDX lost.  The
-;--- FAT path and the exFAT path.
-fm_asklabel:
+;--- fm_getlabel - the label /V: gave, or else one asked for and typed,
+;--- in lbl_name and lbl_len.  ZF if there is none.  A typed label with
+;--- a character a label cannot have is refused and asked for again,
+;--- as MS-DOS 6.22 does.  EAX, ECX, EDX, ESI and EDI lost.  The FAT
+;--- path and the exFAT path.
+fm_getlabel:
+        cmp     byte ptr [lbl_given],0
+        jne     fgl_have
+fgl_ask:
         mov     edx,OFFSET msg_label
         call    puts
         mov     edx,OFFSET lbl_in
         mov     byte ptr [lbl_in],12
-        mov     ah,0Ah
-        int     21h
+        mov     ax,0C0Ah                ; keys typed while the disk was
+        int     21h                     ; formatted are not the label
         call    fm_crlf
+        mov     esi,OFFSET lbl_in + 2
         movzx   ecx,byte ptr [lbl_in+1]
+        call    fm_chklabel
+        jnc     fgl_have
+        mov     edx,OFFSET msg_badlbl
+        call    puts
+        jmp     short fgl_ask
+fgl_have:
+        cmp     byte ptr [lbl_len],0
+        ret
+
+;--- fm_chklabel - ECX characters at ESI as a label: leading blanks
+;--- skipped, every character checked, the first 11 kept in lbl_name,
+;--- blank-padded, and lbl_len the length without trailing blanks.  The
+;--- case is kept: the FAT path makes it upper case as it writes it.
+;--- CF, and nothing changed, if a character is one a label cannot have
+;--- (lbl_bad, as LABEL.EXE's).  Registers kept.
+fm_chklabel:
+        pushad
+fkl_lead:
         or      ecx,ecx
+        jz      fkl_scan
+        cmp     byte ptr [esi],' '
+        jne     fkl_scan
+        inc     esi
+        dec     ecx
+        jmp     short fkl_lead
+fkl_scan:
+        mov     ebx,esi
+        mov     edx,ecx
+        mov     ebp,ecx                 ; EBP = the length past the blanks
+fkl_ch:
+        or      edx,edx
+        jz      fkl_good
+        mov     al,[ebx]
+        cmp     al,' '
+        jb      fkl_bad
+        mov     edi,OFFSET lbl_bad
+        mov     ecx,LBL_BADLEN
+        repne   scasb
+        je      fkl_bad
+        inc     ebx
+        dec     edx
+        jmp     short fkl_ch
+fkl_bad:
+        popad
+        stc
+        ret
+fkl_good:
+        mov     ecx,ebp
+        cmp     ecx,11
+        jbe     fkl_cnt
+        mov     ecx,11
+fkl_cnt:
+        mov     edi,OFFSET lbl_name
+        push    ecx
+        mov     ecx,11
+        mov     al,' '
+        rep     stosb
+        pop     ecx
+        mov     edi,OFFSET lbl_name
+        rep     movsb
+        mov     ecx,11
+fkl_trim:
+        cmp     byte ptr [lbl_name+ecx-1],' '
+        jne     fkl_len
+        loop    fkl_trim
+fkl_len:
+        mov     [lbl_len],cl
+        popad
+        clc
         ret
 
 ;---------------------------------------------------------------------
@@ -858,6 +972,7 @@ fmd_key:
         int     21h
         cmp     al,0Dh
         jne     fmd_key
+        call    fm_eatline
         call    fm_crlf
 
         ; what the drive is
@@ -1204,13 +1319,159 @@ fmv_end:
         call    fm_wipepct
 
 ;=====================================================================
-; Volume label
+; Tell the kernel; then the system, the label and the report, in
+; MS-DOS 6.22's order, measured: "Format complete", what /S puts on,
+; the label asked for, and the numbers.
 ;=====================================================================
 fm_label:
-        call    fm_asklabel
-        jz      fm_finish
+fm_finish:
+        call    fm_remount              ; fresh BPB, caches discarded,
+        jc      fm_ioerr                ; cwd at the root
+        mov     edx,OFFSET msg_done
+        call    puts
 
-        ; the label entry goes into the empty root's first sector
+        ; FORMAT's OWN numbers, not 21h/36h's: that call reports
+        ; clusters in a 16-bit register, so it saturates at 65535 and
+        ; would call this 40MB volume a 32MB one.  The program that
+        ; just laid the volume out knows the truth exactly.
+        mov     eax,[g_spc]
+        shl     eax,9                   ; * 512 bytes per sector
+        mov     [v_cbytes],eax
+        mov     eax,[g_totclus]
+        sub     eax,[v_bad]
+        cmp     byte ptr [fat_kind],32
+        jne     fmx_used
+        dec     eax                     ; FAT32's root took a cluster
+fmx_used:
+        mov     [v_free],eax
+        mov     [v_left],eax
+
+        cmp     byte ptr [sysit],0
+        je      fmx_nosys
+        call    fm_sys
+fmx_nosys:
+        call    fm_getlabel
+        jz      fmx_report
+        call    fm_putlabel
+        jc      fm_ioerr
+        call    fm_remount
+        jc      fm_ioerr
+fmx_report:
+        cmp     byte ptr [sysit],0
+        je      fmx_lines
+        call    fm_freenow              ; what SYS left free
+fmx_lines:
+        call    fm_getsep
+        call    fm_crlf
+        mov     eax,[g_totclus]
+        mul     dword ptr [v_cbytes]    ; 64 bits: a volume past 4G
+        mov     ebx,OFFSET msg_total
+        call    fm_num
+        mov     eax,[v_bad]
+        mov     ebx,OFFSET msg_bad
+        call    fm_bytesln
+        mov     eax,[v_free]
+        sub     eax,[v_left]
+        mov     ebx,OFFSET msg_used
+        call    fm_bytesln
+        mov     eax,[v_left]
+        mul     dword ptr [v_cbytes]
+        mov     ebx,OFFSET msg_avail
+        call    fm_num
+        call    fm_crlf
+        mov     eax,[v_cbytes]
+        xor     edx,edx
+        mov     ebx,OFFSET msg_unit
+        call    fm_num
+        mov     eax,[v_left]
+        xor     edx,edx
+        mov     ebx,OFFSET msg_units
+        call    fm_num
+
+        ; the serial number in the boot sector, which is a new one when
+        ; FORMAT wrote the boot sector and the volume's own when not
+        mov     esi,[boot_sec]
+        mov     eax,26h                 ; FAT12 and FAT16: 29h at 26h,
+        cmp     byte ptr [fat_kind],32  ; the number after it
+        jne     fmx_sig
+        mov     eax,42h                 ; FAT32: 1Ch further on
+fmx_sig:
+        cmp     byte ptr [esi+eax],29h
+        jne     fm_exit
+        mov     eax,[esi+eax+1]
+        call    fm_pserial
+fm_exit:
+        mov     al,[exit_rc]
+        mov     ah,4Ch
+        int     21h
+
+;--- fm_remount - the kernel reads the volume afresh (21h/F1h AL=2):
+;--- every cached notion of it discarded, the BPB read back.  CF as the
+;--- call's.  EAX and EDX lost.
+fm_remount:
+        mov     dl,[tgt_log]
+        inc     dl
+        mov     ax,0F102h
+        int     21h
+        ret
+
+;--- fm_bytesln - EAX clusters as bytes, on a line with the '$' text at
+;--- EBX, if there are any.  EAX and EDX lost.
+fm_bytesln:
+        or      eax,eax
+        jz      fbl_out
+        mul     dword ptr [v_cbytes]
+        call    fm_num
+fbl_out:
+        ret
+
+;--- fm_pserial - EAX printed as a serial number, XXXX-XXXX, on its line
+;--- after a blank one.  EAX and EDX lost.
+fm_pserial:
+        push    eax
+        call    fm_crlf
+        mov     edx,OFFSET msg_serial
+        call    puts
+        pop     eax
+        push    eax
+        shr     eax,16
+        call    phex4
+        mov     dl,'-'
+        mov     ah,02h
+        int     21h
+        pop     eax
+        call    phex4
+        jmp     fm_crlf
+
+;--- fm_freenow - v_left = the clusters free now, through 7303h, which
+;--- counts in 32 bits: what SYS took is v_free less that.  v_left is
+;--- left alone if the call fails.  EAX, ECX, EDX and EDI lost.
+fm_freenow:
+        mov     al,[tgt_log]
+        add     al,'A'
+        mov     [fs_path],al
+        mov     edx,OFFSET fs_path
+        mov     edi,OFFSET fs_rec
+        mov     ecx,F73_SIZE
+        mov     ax,7303h
+        int     21h
+        jc      ffn_out
+        mov     eax,dword ptr [fs_rec+F73_FREECL]
+        cmp     eax,[v_free]            ; never more than the format left
+        ja      ffn_out
+        mov     [v_left],eax
+ffn_out:
+        ret
+
+;---------------------------------------------------------------------
+; fm_putlabel - lbl_name into the root's first free entry: the root is
+;               empty, or holds what SYS has just put there.  The first
+;               sector has room for 16 entries and SYS makes seven at
+;               most.  CF if the sector cannot be read or written.
+;---------------------------------------------------------------------
+fm_putlabel:
+        mov     ah,0Dh                  ; SYS's writes out of the kernel's
+        int     21h                     ; buffers first
         cmp     byte ptr [fat_kind],32
         jne     fml_16
         call    root32_lba
@@ -1223,34 +1484,35 @@ fml_have:
         mov     ebx,[fat_work]
         mov     ecx,1
         call    sec_read
-        jc      fm_ioerr
+        jc      fml_out
 
-        mov     edi,[fat_work]          ; name, upcased, space-padded
-        mov     esi,OFFSET lbl_in + 2
-        movzx   ecx,byte ptr [lbl_in+1]
-        cmp     ecx,11
-        jbe     fml_cp
+        mov     edi,[fat_work]
+        mov     ecx,16
+fml_find:
+        mov     al,[edi]
+        or      al,al
+        jz      fml_free
+        cmp     al,0E5h
+        je      fml_free
+        add     edi,32
+        loop    fml_find
+        clc                             ; no room: no label (not reached)
+        ret
+fml_free:
+        push    edi
+        mov     ecx,32 / 4
+        xor     eax,eax
+        rep     stosd
+        pop     edi
+        mov     esi,OFFSET lbl_name     ; the name, upper case
         mov     ecx,11
-fml_cp:
-        push    ecx
-        mov     ecx,11
-fml_pad:
-        mov     byte ptr [edi],' '
-        inc     edi
-        loop    fml_pad
-        sub     edi,11
-        pop     ecx
 fml_name:
-        or      ecx,ecx
-        jz      fml_named
         lodsb
         call    fm_upcase
         mov     [edi],al
         inc     edi
-        dec     ecx
-        jmp     short fml_name
-fml_named:
-        mov     edi,[fat_work]
+        loop    fml_name
+        sub     edi,11
         mov     byte ptr [edi+0Bh],ATTR_VOLUME
 
         mov     ah,2Ch                  ; stamp it with now
@@ -1280,12 +1542,20 @@ fml_named:
         mov     ebx,[fat_work]
         mov     ecx,1
         call    sec_write
-        jc      fm_ioerr
+        jc      fml_out
 
-        ; a boot sector FORMAT wrote carries the label as well
+        ; A BOOT SECTOR FORMAT WROTE carries the label as well - read
+        ; back first, because /S has had SYS write its own boot code
+        ; round the BPB since, and FORMAT's copy would undo it
         cmp     byte ptr [fresh],0
-        je      fm_finish
-        mov     esi,[fat_work]
+        je      fml_out                 ; (CF clear)
+        push    edi
+        xor     edx,edx
+        mov     ebx,[boot_sec]
+        mov     ecx,1
+        call    sec_read
+        pop     esi
+        jc      fml_out
         mov     edi,[boot_sec]
         add     edi,2Bh
         mov     ecx,11
@@ -1294,75 +1564,8 @@ fml_named:
         mov     ebx,[boot_sec]
         mov     ecx,1
         call    sec_write
-        jc      fm_ioerr
-
-;=====================================================================
-; Tell the kernel, and report what the volume now holds
-;=====================================================================
-fm_finish:
-        mov     dl,[tgt_log]
-        inc     dl
-        mov     ax,0F102h               ; remount: fresh BPB, caches
-        int     21h                     ; discarded, cwd at the root
-        jc      fm_ioerr
-
-        mov     edx,OFFSET msg_done
-        call    puts
-
-        ; FORMAT's OWN numbers, not 21h/36h's: that call reports
-        ; clusters in a 16-bit register, so it saturates at 65535 and
-        ; would call this 40MB volume a 32MB one.  The program that
-        ; just laid the volume out knows the truth exactly.
-        mov     eax,[g_spc]
-        shl     eax,9                   ; * 512 bytes per sector
-        mov     [v_cbytes],eax
-        mov     eax,[g_totclus]
-        mul     dword ptr [v_cbytes]   ; 64 bits: a volume past 4G
-        call    pdec64
-        mov     edx,OFFSET msg_total
-        call    puts
-
-        mov     eax,[g_totclus]
-        sub     eax,[v_bad]
-        cmp     byte ptr [fat_kind],32
-        jne     fmx_used
-        dec     eax                     ; FAT32's root took a cluster
-fmx_used:
-        mov     [v_free],eax
-
-        cmp     dword ptr [v_bad],0
-        je      fmx_free
-        mov     eax,[v_bad]
-        mul     dword ptr [v_cbytes]
-        call    pdec64
-        mov     edx,OFFSET msg_bad
-        call    puts
-fmx_free:
-        mov     eax,[v_free]
-        mul     dword ptr [v_cbytes]
-        call    pdec64
-        mov     edx,OFFSET msg_avail
-        call    puts
-
-        cmp     byte ptr [fresh],0      ; a serial number is the boot
-        je      fmx_noser               ; sector's, and only a new one
-        mov     edx,OFFSET msg_serial   ; has a new one
-        call    puts
-        mov     esi,[boot_sec]
-        movzx   eax,word ptr [esi+29h]
-        call    phex4
-        mov     dl,'-'
-        mov     ah,02h
-        int     21h
-        movzx   eax,word ptr [esi+27h]
-        call    phex4
-        call    fm_crlf
-fmx_noser:
-        cmp     byte ptr [sysit],0
-        jne     fm_sys
-fm_exit:
-        mov     ax,4C00h
-        int     21h
+fml_out:
+        ret
 
 ;=====================================================================
 ; /S - and it is SYS.COM that does it, run as a child.
@@ -1383,11 +1586,13 @@ fm_exit:
 ; current directory - and a plain "not found" from EXEC is a good
 ; enough message for a disk that has been formatted correctly and
 ; simply cannot be made bootable from here.
+;
+; SYS says "System transferred" itself, which is where MS-DOS 6.22's
+; FORMAT says it too: after "Format complete" and before the label.
+; If SYS.COM will not run, FORMAT says so, finishes, and ends with
+; errorlevel 1.
 ;=====================================================================
 fm_sys:
-        mov     edx,OFFSET msg_sysing
-        call    puts
-
         call    fm_syspath              ; sys_path = where SYS.COM is
         mov     edi,OFFSET sys_tail     ; " d:" as a DOS command tail
         mov     byte ptr [edi],3
@@ -1413,13 +1618,19 @@ fm_sys:
         mov     ebx,OFFSET sys_blk
         mov     ax,4B00h
         int     21h
-        jc      fm_sysfail
-        jmp     short fm_exit
-fm_sysfail:
+        jc      fsy_fail
+        mov     ah,4Dh                  ; SYS ran: did it finish?
+        int     21h
+        or      al,al
+        jz      fsy_out
+        mov     byte ptr [exit_rc],1    ; it has said why
+        ret
+fsy_fail:
         mov     edx,OFFSET msg_nosys
         call    puts
-        mov     ax,4C01h
-        int     21h
+        mov     byte ptr [exit_rc],1
+fsy_out:
+        ret
 
 ;---------------------------------------------------------------------
 ; fm_syspath - sys_path = COMSPEC's directory + "SYS.COM", or just
@@ -1535,6 +1746,12 @@ fm_badfs:
         jmp     fm_die
 fm_badclus:
         mov     edx,OFFSET msg_badclus
+        jmp     fm_die
+fm_nolbl:
+        mov     edx,OFFSET msg_nolbl
+        jmp     fm_die
+fm_badlbl:
+        mov     edx,OFFSET msg_badlbl
         jmp     fm_die
 fm_fsdisk:
         mov     edx,OFFSET msg_fsdisk
@@ -1934,7 +2151,38 @@ fm_derive:
         mov     eax,ebx
         xor     edx,edx
         div     dword ptr [g_spc]
-        mov     [g_totclus],eax
+        mov     ecx,eax                 ; ECX = the clusters the data holds
+
+        ; NO MORE CLUSTERS THAN THE FAT HAS ENTRIES FOR.  MS-DOS 6.22's
+        ; FORMAT makes FAT16 volumes, at 0.41% of sizes, whose FAT is a
+        ; sector short of the data area, and uses only the clusters the
+        ; FAT can number (measured: 8,190 at 32,861 sectors).  Kept to
+        ; that, a reformat of such a volume marks nothing past the FAT.
+        movzx   ebx,byte ptr [fat_kind]
+        cmp     bl,12
+        je      fdz_kind
+        cmp     bl,16
+        je      fdz_kind
+        cmp     bl,32
+        jne     fdz_out                 ; exFAT's 0EFh, ISO's 0: not here
+fdz_kind:
+        shr     ebx,2                   ; half-bytes an entry: 3, 4 or 8
+        mov     eax,[g_spf]
+        mov     edx,eax
+        shr     edx,22
+        shl     eax,10                  ; EDX:EAX = half-bytes in a FAT
+        cmp     edx,ebx
+        jae     fdz_out                 ; more entries than any volume has
+        div     ebx
+        sub     eax,2                   ; the two that are not clusters
+        jae     fdz_cap
+        xor     eax,eax
+fdz_cap:
+        cmp     ecx,eax
+        jbe     fdz_out
+        mov     ecx,eax
+fdz_out:
+        mov     [g_totclus],ecx
         ret
 
 ;=====================================================================
@@ -2595,6 +2843,10 @@ vh_lp:
         xor     edx,edx
         div     dword ptr [g_spc]
         add     eax,2
+        mov     ecx,[g_totclus]         ; the sectors past the last
+        inc     ecx                     ; cluster are in none: no entry
+        cmp     eax,ecx                 ; to mark, and one past the FAT's
+        ja      vh_step                 ; end must not be written
         cmp     eax,[v_lastbad]         ; one mark per cluster
         je      vh_step
         mov     [v_lastbad],eax
@@ -2739,14 +2991,13 @@ fmx_vend:
 
 ;--- the label: as typed, case and all, as exFAT keeps it ------------
 fmx_label:
-        call    fm_asklabel
-        jecxz   fmx_type
-        cmp     ecx,11
-        jbe     fmx_lcnt
-        mov     ecx,11
-fmx_lcnt:
+        mov     edx,OFFSET msg_done
+        call    puts
+        call    fm_getlabel
+        jz      fmx_type
+        movzx   ecx,byte ptr [lbl_len]
         mov     [exf_lcount],cl
-        mov     esi,OFFSET lbl_in + 2
+        mov     esi,OFFSET lbl_name
         mov     edi,OFFSET exf_lchars
         rep     movsb
         call    exf_setlabel
@@ -2756,50 +3007,39 @@ fmx_lcnt:
 fmx_type:
         mov     al,PT_EXFAT
         call    fm_settype
-        mov     dl,[tgt_log]
-        inc     dl
-        mov     ax,0F102h
-        int     21h
+        call    fm_remount
         jc      fm_ioerr
 
-        mov     edx,OFFSET msg_done
-        call    puts
+        ; the numbers FAT's report has, in its order (fm_finish)
+        call    fm_getsep
+        call    fm_crlf
+        mov     eax,[exf_cbytes]
+        mov     [v_cbytes],eax
         mov     eax,[exf_nclus]
-        mul     dword ptr [exf_cbytes]
-        call    pdec64
-        mov     edx,OFFSET msg_total
-        call    puts
-        cmp     dword ptr [v_bad],0
-        je      fmx_nobad
+        mul     dword ptr [v_cbytes]
+        mov     ebx,OFFSET msg_total
+        call    fm_num
         mov     eax,[v_bad]
-        mul     dword ptr [exf_cbytes]
-        call    pdec64
-        mov     edx,OFFSET msg_bad
-        call    puts
-fmx_nobad:
+        mov     ebx,OFFSET msg_bad
+        call    fm_bytesln
         mov     eax,[exf_nclus]
         sub     eax,[exf_used]
         sub     eax,[v_bad]
-        mul     dword ptr [exf_cbytes]
-        call    pdec64
-        mov     edx,OFFSET msg_avail
-        call    puts
-        mov     eax,[exf_cbytes]
-        call    pdec
-        mov     edx,OFFSET msg_unit
-        call    puts
-        mov     edx,OFFSET msg_serial
-        call    puts
-        mov     eax,[exf_serial]
-        push    eax
-        shr     eax,16
-        call    phex4
-        mov     dl,'-'
-        mov     ah,02h
-        int     21h
-        pop     eax
-        call    phex4
+        mov     [v_left],eax
+        mul     dword ptr [v_cbytes]
+        mov     ebx,OFFSET msg_avail
+        call    fm_num
         call    fm_crlf
+        mov     eax,[v_cbytes]
+        xor     edx,edx
+        mov     ebx,OFFSET msg_unit
+        call    fm_num
+        mov     eax,[v_left]
+        xor     edx,edx
+        mov     ebx,OFFSET msg_units
+        call    fm_num
+        mov     eax,[exf_serial]
+        call    fm_pserial
         jmp     fm_exit
 
 fm_exnofit:
@@ -3059,29 +3299,67 @@ fm_serial:
         pop     ecx
         ret
 
-; pdec64 - EDX:EAX printed in unsigned decimal
-pdec64:
+; fm_num - EDX:EAX in decimal, the thousands grouped with num_sep and
+; the whole right-aligned in FN_WIDTH columns, as MS-DOS 6.22's FORMAT
+; prints its numbers; then the '$' text at EBX.  Registers kept.
+fm_num:
         pushad
-        mov     edi,OFFSET dec_buf + 21
+        mov     edi,OFFSET dec_buf + DEC_LEN - 1
         mov     byte ptr [edi],'$'
-        mov     ebx,10
         mov     ecx,edx                 ; ECX:EAX = the number
-pd64_div:
+        mov     esi,10
+        mov     ebp,3                   ; digits to go before a separator
+fn_div:
         push    eax                     ; the high half divided first, its
         mov     eax,ecx                 ; remainder carried into the low
         xor     edx,edx
-        div     ebx
+        div     esi
         mov     ecx,eax
         pop     eax
-        div     ebx
+        div     esi
         dec     edi
         add     dl,'0'
         mov     [edi],dl
         mov     edx,eax
         or      edx,ecx
-        jnz     pd64_div
+        jz      fn_pad
+        dec     ebp
+        jnz     fn_div
+        mov     ebp,3
+        dec     edi
+        mov     dl,[num_sep]
+        mov     [edi],dl
+        jmp     short fn_div
+fn_pad:
+        cmp     edi,OFFSET dec_buf + DEC_LEN - 1 - FN_WIDTH
+        jbe     fn_put
+        dec     edi
+        mov     byte ptr [edi],' '
+        jmp     short fn_pad
+fn_put:
         mov     edx,edi
         call    puts
+        mov     edx,[esp+16]            ; PUSHAD's EBX: the text
+        call    puts
+        popad
+        ret
+
+; fm_getsep - num_sep = the country's thousands separator (21h/38h,
+; offset 7), as MEM and CHKDSK take it; a comma if there is none, or if
+; it is the '$' that would end the line.  Registers kept.
+fm_getsep:
+        pushad
+        mov     edx,OFFSET ctry_buf
+        mov     ax,3800h
+        int     21h
+        jc      fgs_out
+        mov     al,[ctry_buf+7]
+        or      al,al
+        jz      fgs_out
+        cmp     al,'$'
+        je      fgs_out
+        mov     [num_sep],al
+fgs_out:
         popad
         ret
 
@@ -3158,6 +3436,42 @@ fm_crlf:
         mov     edx,OFFSET msg_crlf
         call    puts
         pop     edx
+        ret
+
+;--- fm_yesno - msg_warn, one key read and echoed -> AL the key in upper
+;--- case, ZF if Y.  EDX lost.
+fm_yesno:
+        mov     edx,OFFSET msg_warn
+        call    puts
+        mov     ah,01h
+        int     21h
+        call    fm_upcase
+        push    eax
+        call    fm_eatline
+        call    fm_crlf
+        pop     eax
+        cmp     al,'Y'
+        ret
+
+;--- fm_eatline - after a key read alone, the rest of its line thrown
+;--- away when the input is a file, so that the next line read is the
+;--- next answer: "Y", CR, LF, a label, as MS-DOS 6.22 reads its input
+;--- (measured, FORMAT /V < a file).  A key from the keyboard has no
+;--- line after it.  Registers kept.
+fm_eatline:
+        pushad
+        mov     eax,4400h
+        xor     ebx,ebx                 ; handle 0
+        int     21h
+        jc      fel_out
+        test    dl,80h
+        jnz     fel_out                 ; a device
+        mov     edx,OFFSET lbl_in       ; a file: 0Ah reads up to the CR
+        mov     byte ptr [lbl_in],12    ; and the LF after it
+        mov     ah,0Ah
+        int     21h
+fel_out:
+        popad
         ret
 
 ;=====================================================================
@@ -3245,10 +3559,22 @@ lbl_lba     dd  0
 
 bad_tracks  dd  0,0,0,0,0               ; a bit a track, 160 of them
 
+v_left      dd  0                       ; usable clusters left after /S
+vflag       db  0                       ; /V was given
+lbl_given   db  0                       ; ...with a label, in lbl_name
+lbl_len     db  0                       ; the label's length, 0 = none
+exit_rc     db  0                       ; FORMAT's errorlevel at the end
+lbl_name    db  11 dup(' ')             ; the label, blank-padded
+num_sep     db  ','                     ; the thousands separator, 38h's
+lbl_bad     db  '*?/\|.,;:+=[]()&^<>"'  ; what a label cannot have: LABEL's
+.ERRE   ($ - lbl_bad) EQ LBL_BADLEN, <LBL_BADLEN is not lbl_bad's length>
 lbl_in      db  12, 0
             db  14 dup(0)
-dec_buf     db  24 dup(0)               ; twenty digits and a '$', for pdec64
+dec_buf     db  DEC_LEN dup(0)
 drv_rec     db  DRV_LEN dup(0)
+fs_path     db  'A:\',0                 ; fm_freenow's 7303h
+fs_rec      db  F73_SIZE dup(0)
+ctry_buf    db  34 dup(0)               ; 21h/38h's country block
 
 ; What a diskette can be.  The order is /F:'s and fd_can's.
 fd_sizes:
@@ -3363,12 +3689,15 @@ msg_quicking db 'Quick format ','$'
 msg_noquick db  'No format to reuse: formatting every track.',13,10,'$'
 msg_pct     db  ' percent completed','$'
 msg_wipe    db  '                     ','$'
-msg_label   db  13,10,'Volume label (11 characters, ENTER for none)? ','$'
-msg_done    db  13,10,'Format complete',13,10,13,10,'$'
-msg_total   db  ' bytes total disk space',13,10,'$'
-msg_bad     db  ' bytes in bad sectors',13,10,'$'
-msg_avail   db  ' bytes available on disk',13,10,'$'
-msg_serial  db  13,10,'Volume Serial Number is ','$'
+msg_label   db  13,10,'Label for this volume (up to 11 characters, ENTER for none)? ','$'
+msg_done    db  13,10,'Format complete',13,10,'$'
+msg_total   db  ' bytes of disk space',13,10,'$'
+msg_bad     db  ' bytes lost to bad sectors',13,10,'$'
+msg_used    db  ' bytes taken by the system',13,10,'$'
+msg_avail   db  ' bytes free',13,10,'$'
+msg_unit    db  ' bytes to a cluster',13,10,'$'
+msg_units   db  ' clusters free',13,10,'$'
+msg_serial  db  'Volume serial number: ','$'
 msg_usage   db  'Formats a disk for use with PM-DOS.',13,10,13,10
             db  'FORMAT drive: [/V[:label]] [/Q] [/U] [/F:size] [/B | /S] [/C]',13,10
             db  '              [/FS:type] [/A:size]',13,10,13,10
@@ -3382,7 +3711,6 @@ msg_usage   db  'Formats a disk for use with PM-DOS.',13,10,13,10
             db  '  /C          Tests clusters that are currently marked "bad."',13,10
             db  '  /FS:type    Makes the volume FAT, FAT32 or EXFAT.',13,10
             db  '  /A:size     Sets the cluster size, from 512 to 32M (4K, 32K...).',13,10,13,10,'$'
-msg_sysing  db  'Transferring the system...',13,10,'$'
 msg_nosys   db  'System not transferred (SYS.COM would not run)',13,10,'$'
 fm_comspec  db  'COMSPEC=',0
 fm_sysname  db  'SYS.COM',0
@@ -3403,7 +3731,8 @@ msg_nochange db 'The filesystem on this drive cannot be changed',13,10,'$'
 msg_fsdisk  db  'A diskette can only be FAT',13,10,'$'
 msg_badfs   db  'Invalid file system for /FS (FAT, FAT32 or EXFAT)',13,10,'$'
 msg_badclus db  'Invalid cluster size for /A',13,10,'$'
-msg_unit    db  ' bytes in each allocation unit',13,10,'$'
+msg_nolbl   db  'No label after /V:',13,10,'$'
+msg_badlbl  db  'Invalid character in the label',13,10,'$'
 msg_notmnt  db  'Invalid media or Track 0 bad - disk unusable',13,10
             db  '(No readable BPB on this volume)',13,10,'$'
 msg_track0  db  13,10,'Track 0 bad - disk unusable',13,10,'$'

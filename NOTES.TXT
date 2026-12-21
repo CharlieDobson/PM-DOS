@@ -45676,3 +45676,81 @@ the agent with DUPDT's DUPD a-j and its own probe on the SMB1 peer
 peer's log has the same requests, sizes and order as before, only the
 CLOSE's date moved, and every DUPD file on the share is byte for byte
 the one WfW wrote.  On C:, DUPD and the probe give 6.22's stamps.
+
+FORMAT AND SYS AS 6.22 HAS THEM (2026-12-21; AFTER-REVIEW.TXT item 44:
+Q1 (b), N1, N2, N3, N5 and N6; N4 is Q1, N7 and N8 not changed; done
+by agent FAT44; its notes are C:\Temp\pmk\fat44\FAT44.TXT)
+  - SYS onto a FAT12 or FAT16 volume of one reserved sector, as 6.22's
+FORMAT and FDISK and PM-DOS's FORMAT make one, puts stage 2 in the
+file PMBOOT.SYS, in one piece, as Setup does, and the boot sector
+points at it (S2_FIELD); the volume keeps its layout.  A run of
+clusters that is not one piece is kept under PMBOOT.00n for the next
+try, eight tries, and those files are deleted after.  FAT32 keeps
+stage 2 in its reserved sectors; one with fewer than 17 is refused.
+SYS said "No room for system on destination disk" to every
+one-reserved-sector volume.  FORMAT /S gets the same through SYS.
+  - SYS carries the boot code, as SYS16.COM does (TOOLS\BOOTIMG.INC,
+made by BIN2INC in BUILD.CMD's SYS block), and gives the target the
+code its own kind needs: SYS C: from a boot diskette works, as on
+6.22.  SYS read the source's sector 0 and refused a source that did
+not boot the way the target does.
+  - SYS takes any drive letter the kernel has a FAT volume on; it
+took A: to D: only.
+  - FORMAT takes /V, which asks for the label (FORMAT asks anyway, as
+6.22 does), and /V:label, which gives it: the label runs to the next
+blank or switch and is cut to 11, as on 6.22; "/V:" alone, a second
+/V, or a character a label cannot have (LABEL's list) stops FORMAT
+before it starts.  A typed label with such a character is refused and
+asked for again.  /V was in the usage and refused as a bad switch.
+  - FORMAT's closing lines carry what 6.22's do, in its order: "Format
+complete", "System transferred" (SYS's) with /S, the label prompt,
+then the disk space, bytes lost to bad sectors, bytes taken by the
+system (/S), bytes free, bytes to a cluster, clusters free, the
+volume serial number; the numbers in 13 columns with the country's
+thousands separator (21h/38h), as 6.22's.  The serial number is shown
+for a volume kept as well.  If SYS.COM will not run, FORMAT says so,
+finishes, and ends with errorlevel 1.
+  - FORMAT's Y/N answer, and the ENTER a diskette waits for, take the
+rest of their line with them when the input is a file, so "Y", a
+label, works from a file as on 6.22; the label prompt throws away
+keys typed during the format.
+  - ONE FAT RULE: 6.22's FAT, or where that would not give every
+cluster an entry, the least FAT that does.  FORMAT's FAT16 FAT was a
+sector over 6.22's at 260,352 sizes; now FORMAT, FDISK, Setup, MKDISK
+and MKMULTI all make the least FAT for FAT16 and FAT32 (fnw_spf in
+INC\FATNEW.INC, fat_fit in INC\FATFIT.H), which is 6.22's FAT except
+at the 0.41% of FAT16 sizes where 6.22's is a sector short and 6.22
+leaves the last cluster or two unused.  FAT12 keeps 6.22's sum
+(fnw_spf12, fat12_fit), now with the least FAT taken where the sum is
+short (64-sector clusters only).  FORMAT also no longer counts
+clusters past the FAT's end on a volume it keeps, does not mark them
+bad, and refuses a FAT32 layout of more than 0FFFFFF5h clusters.
+  Files: CMD\FORMAT\FORMAT.ASM, CMD\SYS\SYS.ASM, INC\FATNEW.INC,
+INC\FATFIT.H, CMD\SETUP\DISK.C (fat12_fit for fat12_dos),
+TOOLS\MKMULTI.C, BUILD.CMD (SYS block), TOOLS\SYS16.ASM (comments).
+  - Found, not changed: 21h/36h counts the data area's clusters on a
+6.22 volume whose FAT is short (8,192 at 32,865 sectors; 6.22 and
+CHKDSK 8,190), though nothing is put past the FAT's end (FAT.INC's
+fat_totclus); 21h/0Ah echoes nothing from a file, where 6.22's FORMAT
+shows the label it read; no "Format another" after a diskette;
+CHKDSK counts the label among the hidden files.
+  DELIVERED: BIN\FORMAT.COM 14,128 (13,208), SYS.COM 5,890 (2,440),
+FDISK.EXE 72,638 (72,560), SETUP.EXE 187,510 (187,422); IMAGES; the
+VM's HD16 (FDISK.EXE, FORMAT.COM and SYS.COM by FATREPL), HD32 and
+PMDOS.IMG.  Tested by agent FAT44 in a copy of the tree against MS-DOS
+6.22 in QEMU: FORMAT at 45 sizes, every FAT12 FAT 6.22's, FAT16 6.22's
+but at the 14 sizes where 6.22's is short, every disk clean under
+PM-DOS's and 6.22's CHKDSK with 6.22 counting the same clusters; two
+of the 14 filled to the last cluster on PM-DOS and read back on 6.22.
+FORMAT /S and SYS onto FAT12, FAT16 and FAT32 volumes FORMAT and FDISK
+made, FAT12 and FAT16 volumes 6.22 made, and SYS C: from a boot
+diskette onto each kind: every volume started alone, CHKDSK clean.
+SYS G: (a logical drive) and I: (a second primary), CHKDSK clean; I:
+started loads PM-DOS but finds no shell, C: being the first primary.
+The /V cases of 6.22 side by side.  Built here: FORMAT.COM, SYS.COM,
+FDISK.EXE and SYS16.COM the agent's byte for byte, TOOLS\BOOTIMG.INC
+unchanged; the same 375 warnings.  RUNTESTS moved RMTEST's free space
+by four clusters in all seven memory rows (FORMAT.COM and SYS.COM are
+larger), and nothing else; re-recorded, then a plain run: 137 x 7 and
+both display rows ok.  NLSTESTS matched; the VM's boot check the same
+but CHKDSK's four clusters more in use.

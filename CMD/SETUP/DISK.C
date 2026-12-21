@@ -880,18 +880,6 @@ static uint8_t spc_for( const SPCROW *row, uint32_t total )
     return row->spc;
 }
 
-/* The sectors of a FAT12 FAT as MS-DOS 6.22's FORMAT sizes a hard
-   disk's, measured: the whole volume counted as clusters, three bytes
-   to each pair, rounded up.  FORMAT and FDISK's Format do the same sum
-   (fnw_spf12, INC\FATNEW.INC).  With Setup's 4K clusters the FAT is
-   never shorter than its clusters need. */
-static uint32_t fat12_dos( uint32_t total, uint32_t spc )
-{
-    uint32_t pairs = (total + 2 * spc - 1) / (2 * spc);
-
-    return (pairs * 3 + SECSIZE - 1) / SECSIZE;
-}
-
 /* The layout of a new volume of "total" sectors: FAT12 up to FAT12_MAX
    sectors, FAT16 where FAT16 can be, FAT32 past that or when the type
    byte says FAT32 - unless the partition is under 512MB (FAT32_MIN, as
@@ -926,7 +914,9 @@ static int layout( BPB *bpb, uint32_t total )
         bpb->rootents = 512;
         bpb->spc = spc_for( spc_tab16, total );
         if ( total <= FAT12_MAX ) {
-            bpb->spf = fat12_dos( total, bpb->spc );
+            /* MS-DOS 6.22's FAT12 FAT; FORMAT and FDISK's Format make
+               the same (fnw_spf12, INC\FATNEW.INC) */
+            fat12_fit( total, total - bpb->rsvd - bpb->rootents / 16, bpb->spc, &bpb->spf );
             over = bpb->rsvd + 2 * bpb->spf + bpb->rootents / 16;
             if ( total <= over ) {
                 return 1;

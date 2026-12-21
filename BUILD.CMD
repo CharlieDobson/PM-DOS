@@ -642,7 +642,15 @@ wasm -q -i=..\..\INC sort.asm                   || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\SORT.COM file sort.obj || goto :fail
 cd ..\..
 cd CMD\SYS
-wasm -q -i=..\..\INC sys.asm                    || goto :fail
+rem SYS CARRIES THE BOOT CODE, as SYS16.COM does, so that SYS C: from
+rem a diskette gives C: the boot code a hard disk needs: TOOLS\BOOTIMG.INC,
+rem made here from the boot sectors just built, and made again for
+rem SYS16.COM further down.  BIN2INC is compiled here for the same
+rem reason FDISK's block compiles it: SYS is built first.
+wcl386 -q -bt=nt -fe=..\..\TOOLS\bin2inc.exe ..\..\TOOLS\bin2inc.c || goto :fail
+..\..\TOOLS\bin2inc.exe ..\..\TOOLS\BOOTIMG.INC img_fat12=..\..\BIN\BOOT.BIN ^
+    img_fat16=..\..\BIN\BOOT16.BIN img_fat32=..\..\BIN\BOOT32.BIN img_s2=..\..\BIN\BOOT2.BIN || goto :fail
+wasm -q -i=..\..\INC -i=..\..\TOOLS sys.asm     || goto :fail
 wlink form raw bin option offset=0x2000 name ..\..\BIN\SYS.COM file sys.obj || goto :fail
 cd ..\..
 cd CMD\FORMAT
@@ -2920,9 +2928,8 @@ wlink form raw bin option offset=0x2000 name ..\BIN\TESTS\CRASH.EXE file crash.o
 cd ..
 
 echo === SYS16.COM ===
-rem The 16-bit SYS, which runs on ordinary DOS and so cannot read the
-rem boot code off a PM-DOS disk the way SYS.COM does - it carries all
-rem of it instead, which is what BIN2INC is for.  Built here, AFTER
+rem The 16-bit SYS, which runs on ordinary DOS and carries the boot
+rem code, as SYS.COM does, which is what BIN2INC is for.  Built here, AFTER
 rem the boot sectors, because it is made out of them: a SYS16.COM
 rem from an older build would write an older boot sector.
 rem
