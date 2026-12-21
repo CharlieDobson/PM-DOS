@@ -73,6 +73,8 @@ int      sys_ram_test( uint32_t addr );     /* 1 = a byte written there is kept 
 
 unsigned __cdecl port_in( unsigned port );
 void     __cdecl port_out( unsigned port, unsigned value );
+unsigned __cdecl port_inw( unsigned port );                 /* one word-wide access */
+void     __cdecl port_outw( unsigned port, unsigned value );
 int      __cdecl cpu_flag_holds( uint32_t mask );
 void     __cdecl cpu_id( uint32_t leaf, uint32_t *regs );
 int      __cdecl cpu_div_keeps_flags( void );

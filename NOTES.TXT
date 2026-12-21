@@ -44867,3 +44867,40 @@ changed; RUNTESTS -All and NLSTESTS matched.  RUNTESTS's baselines were
 refreshed by a full run for two counts that move with the images'
 layout (RMTEST's free space, CACHETST's owed writes).  The VM's boot
 check the same but for the free space.
+
+
+PMD: AN 8514/A, AND THE RADIUS (2026-12-20; AFTER-REVIEW.TXT item 22,
+the recommended fixes)
+  - MSD 2.11 calls an ATI Mach8 or Mach32 "8514/A", model "Ultra", with
+the VGA as the second adapter; PMD said VGA.  PMD now writes two words
+to the 8514/A's error term register, 92E8h, and reads each back
+(PGSYS.C is_8514a); the VGA becomes the second adapter, and an ATI's
+model is "Ultra".  86Box's S3s read FFFFh there and do not pass.
+  - The register is written and read as a word.  86Box's Mach8 and
+Mach32 ignore a byte written to 92E8h (measured with a small probe in
+a box), so PMD's DOSINT.ASM has port_inw and port_outw now, one access
+each, from INC\D32CRT.INC's new D32C_PORTINW and D32C_PORTOUTW.  And
+D32CRT.INC's comment said a native program's IN and OUT all fault and
+are carried out a byte at a time; only the kernel's own ports do (the
+A20 gate, the interrupt controllers, the timer, DMA); the rest reach
+the hardware through the TSS's bitmap at their own width.  Corrected,
+and PMD's DOSINT.ASM with it.
+  - A serial card that decodes ten bits of a port number answers at
+92E8h as 2E8h, COM4's usual place; 86Box's Packard Bell puts COM2
+there.  Where the BIOS lists a serial port at 2E8h, PMD writes 55h and
+AAh to its scratch register (2EFh) and reads 92EFh: if the values show
+through, nothing is written to 92E8h.  Otherwise the probe goes ahead,
+as MSD's does.  An 8250, with no scratch register, that decodes ten
+bits would be sent two bytes.
+  - The Radius: "Radius" in video_names, model "SVGA", as MSD says.
+  - New AFTER-REVIEW.TXT item 32: PMD's maker is not MSD's on 13 of the
+30 cards (ATI's VGAs and the Mach32 say Compaq, and others), and the
+three names 86Box has no working card for.
+  DELIVERED: BIN\PMD.EXE 78,101 (77,681); IMAGES, and the VM's HD16
+and HD32.  Tested: PMD on PM-DOS in 86Box (pb410a) on all 30 cards
+MSD was run on: the Mach8 8514/A, ATI, Ultra, VGA, as MSD; the Mach32
+8514/A, Compaq, VGA (item 32); no other card an 8514/A; the Radius
+Radius, SVGA.  In QEMU with four serial ports and COM4 at 2E8h written
+to a file: the probe went ahead (QEMU decodes all 16 bits) and nothing
+reached COM4.  Not tried: a real 8514/A, and a serial card that
+decodes ten bits.

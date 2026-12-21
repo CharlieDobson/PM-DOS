@@ -246,10 +246,17 @@ _vid_fill endp
         ENDM
 
 ;---------------------------------------------------------------------
-; THE PORTS.  IN and OUT fault at ring 3 and the kernel carries them
-; out, a byte at a time.
-;   D32C_PORTOUT - void port_out( unsigned port, unsigned value )
-;   D32C_PORTIN  - unsigned port_in( unsigned port )
+; THE PORTS.  At ring 3 an IN or an OUT goes to the hardware through
+; the TSS's I/O bitmap (VM86.INC, v86_init), at the width it was
+; written, except at the ports the kernel keeps: the A20 gate, the
+; interrupt controllers, the timer and the DMA controllers.  Those
+; fault, and the kernel carries them out a byte at a time.
+;   D32C_PORTOUT  - void port_out( unsigned port, unsigned value )
+;   D32C_PORTIN   - unsigned port_in( unsigned port )
+;   D32C_PORTOUTW - void port_outw( unsigned port, unsigned value )
+;   D32C_PORTINW  - unsigned port_inw( unsigned port )
+; The last two are one word-wide access each, for a card that does
+; not take a word register as two bytes.
 ;---------------------------------------------------------------------
 D32C_PORTOUT MACRO
 _port_out proc  near
@@ -267,4 +274,22 @@ _port_in proc   near
         in      al,dx
         ret
 _port_in endp
+        ENDM
+
+D32C_PORTOUTW MACRO
+_port_outw proc near
+        mov     edx,[esp+4]
+        mov     eax,[esp+8]
+        out     dx,ax
+        ret
+_port_outw endp
+        ENDM
+
+D32C_PORTINW MACRO
+_port_inw proc  near
+        mov     edx,[esp+4]
+        xor     eax,eax
+        in      ax,dx
+        ret
+_port_inw endp
         ENDM

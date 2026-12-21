@@ -262,7 +262,7 @@ void sum_computer( char *line1, char *line2 )
 
 static const char *const video_names[] = {
     "Cirrus", "Tseng", "Trident", "Paradise", "Western Digital", "Oak", "Chips & Technologies",
-    "Chips and Technologies", "Video Seven", "Headland", "Genoa", "Matrox", "Number Nine", "Diamond",
+    "Chips and Technologies", "Radius", "Video Seven", "Headland", "Genoa", "Matrox", "Number Nine", "Diamond",
     "Orchid", "Hercules", "NVIDIA", "3dfx", "Rendition", "Realtek", "Avance", "Weitek",
     "Alliance", "ARK Logic", "NeoMagic", "Compaq", "Bochs", "Plex86", "SeaBIOS", "DOSBox",
     "VMware", "Intel", "ATI", "S3", "STB", "SiS", "IBM",
@@ -274,7 +274,7 @@ static const char *const video_names[] = {
 static const struct {
     const char *maker, *model;
 } video_models[] = {
-    { "Paradise", "Paradise" }, { "Video Seven", "1024i" }
+    { "Paradise", "Paradise" }, { "Video Seven", "1024i" }, { "Radius", "SVGA" }
 };
 
 typedef struct {
@@ -329,6 +329,62 @@ static int is_hercules( void )
         }
     }
     return 0;
+}
+
+/* An 8514/A's drawing engine, or a card built like it (ATI's Mach8 and
+   Mach32): a word written to its error term register, 92E8h, reads
+   back.  Two patterns inside the register's 14 bits are tried, and what
+   was there is put back; where no card answers, the port reads FFFFh.
+   The register is a word, and it is written and read as one: 86Box's
+   Mach8 and Mach32 ignore a byte written there.
+
+   Many serial cards decode only the low ten bits of a port number, so
+   to one of those, 92E8h is 2E8h, where COM4 usually is (86Box's
+   Packard Bell puts COM2 there).  Where the BIOS lists a serial port
+   there, its scratch register (2EFh) is written and read back through
+   92EFh.  If the value shows through, the card answers at 92E8h too,
+   and nothing is written there; if not, the probe goes ahead, as
+   MSD's does.  An 8250 has no scratch register, so one that decodes
+   ten bits gets two bytes to send. */
+#define PORT_ERR_TERM   0x92E8
+#define PORT_10BITS     0x03FF
+#define UART_SCRATCH    7
+
+/* 1 if the serial port at BASE also answers at BASE's port plus 9000h */
+static int com_aliases( unsigned base )
+{
+    static const uint8_t marks[] = { 0x55, 0xAA };
+    unsigned saved = port_in( base + UART_SCRATCH );
+    int index, aliased = 1;
+
+    for ( index = 0; aliased && index < (int)sizeof( marks ); index++ ) {
+        port_out( base + UART_SCRATCH, marks[index] );
+        aliased = port_in( PORT_ERR_TERM + UART_SCRATCH ) == marks[index];
+    }
+    port_out( base + UART_SCRATCH, saved );
+    return aliased;
+}
+
+static int is_8514a( void )
+{
+    static const uint16_t tries[] = { 0x1A5A, 0x0525 };
+    unsigned saved, base;
+    int index, found = 1;
+
+    for ( index = 0; index < 4; index++ ) {
+        base = com_port( index );
+        if ( base != 0 && (base & PORT_10BITS) == (PORT_ERR_TERM & PORT_10BITS)
+             && com_aliases( base ) ) {
+            return 0;
+        }
+    }
+    saved = port_inw( PORT_ERR_TERM );
+    for ( index = 0; found && index < (int)(sizeof( tries ) / sizeof( tries[0] )); index++ ) {
+        port_outw( PORT_ERR_TERM, tries[index] );
+        found = (port_inw( PORT_ERR_TERM ) & 0x3FFF) == tries[index];
+    }
+    port_outw( PORT_ERR_TERM, saved );
+    return found;
 }
 
 /* the model the ROM names, for a maker whose models are known */
@@ -421,6 +477,16 @@ static VIDEO *get_video( void )
                               sizeof( product ), &vid->memory_64k, &vid->modes );
     if ( vid->vesa && vid->model[0] == 0 ) {
         str_cpy( vid->model, product );
+    }
+
+    /* An 8514/A works beside a VGA, and MSD 2.11 names the 8514/A first
+       and the VGA as the second adapter.  ATI's are its Ultra. */
+    if ( str_cmp( vid->adapter, "VGA" ) == 0 && is_8514a() ) {
+        vid->adapter = "8514/A";
+        vid->second = "VGA";
+        if ( str_cmp( vid->maker, "ATI" ) == 0 ) {
+            str_cpy( vid->model, "Ultra" );
+        }
     }
     return vid;
 }

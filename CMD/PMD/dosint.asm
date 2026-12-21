@@ -17,9 +17,10 @@
 ; flags alone (a Cyrix chip's signature) and how a coprocessor treats
 ; infinity are all single instructions with no spelling in C.
 ;
-; THE PORTS ARE READ HERE TOO.  IN and OUT fault at ring 3 and the
-; kernel carries them out, a byte at a time - so port_in and port_out
-; are bytes, and a word is two of them.
+; THE PORTS ARE READ HERE TOO.  port_in and port_out are a byte each;
+; port_inw and port_outw are a word in one access, which is how an
+; 8514/A's registers are reached (D32CRT.INC says where the kernel
+; steps in).
 ;
 ; kernel_facts is what PMDOS.INC says about the kernel this program
 ; was built with, for the pages that describe it: where a DOS box's
@@ -74,6 +75,14 @@ D32STACK        equ     6000h           ; 24K: a page being built under a
 ; void port_out( unsigned port, unsigned value ) - one byte
         public  _port_out
         D32C_PORTOUT
+
+; unsigned port_inw( unsigned port ) - one word
+        public  _port_inw
+        D32C_PORTINW
+
+; void port_outw( unsigned port, unsigned value ) - one word
+        public  _port_outw
+        D32C_PORTOUTW
 
 ; int cpu_flag_holds( unsigned long mask ) - 1 if those bits of EFLAGS
 ; can be changed: AC (40000h) on a 486 and later, ID (200000h) where
