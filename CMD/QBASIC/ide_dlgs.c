@@ -1253,7 +1253,11 @@ static int find_press( DLG *dlg, int ctl )
     if ( id == ID_CANCEL ) {
         return ID_CANCEL;
     }
-    if ( dlg->ctl[1].buf[0] == 0 ) {            /* nothing to look for: the box stays */
+    if ( dlg->ctl[1].buf[0] == 0 ) {
+        /* nothing to look for: a box says so and the Find or Change box
+           stays (QBasic 1.1's, measured: every button but Cancel and
+           Help, in both boxes) */
+        msg_box( "No text to find", MB_OK, 1 );
         return 0;
     }
     return id;

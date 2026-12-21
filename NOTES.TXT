@@ -45408,3 +45408,32 @@ Put into S: as the agent left them (none of the seven files had
 changed since); the five programs built on S: are the agent's tested
 files byte for byte.  On S:: the same 375 warnings; RUNTESTS 137 x 7
 ok, no baseline moved; NLSTESTS matched; the VM's boot check the same.
+
+QBASIC: A SEARCH WITH NOTHING TO FIND, AND FOR ON A FUNCTION'S NAME
+(2026-12-21; AFTER-REVIEW.TXT items 40 and 43 N2, the recommended
+fixes)
+  - Measured on QBasic 1.1 (6.22 in QEMU): with Find What empty, every
+button of the Find and Change boxes but Cancel and Help (OK, Find and
+Verify, Change All, with or without a Change To) shows an OK and Help
+box that says there is no search string, and after OK the Find or
+Change box is back as it was.  Ours kept the box and said nothing.  Now
+a box says "No text to find" and the box stays (IDE_DLGS.C
+find_press).
+  - Measured: FOR f = with FUNCTION f% declared, or with a DEF FN's
+name, is "Variable required" at the name.  Ours said "Expected:
+variable".  Now COMP.C st_for says QBasic's; a token that is not a name
+is still "Expected: variable", and a CONST's name "Duplicate
+definition", as before.
+  - Found, left (AFTER-REVIEW.TXT item 45): F3 before any search opens
+QBasic 1.1's Find box titled "Repeat Last Find"; ours is titled "Find".
+  DELIVERED: BIN\QBASIC.EXE 255,054 (254,998); QBRUN.EXE unchanged
+(128,012); IMAGES; the VM's HD16 (QBASIC.EXE by FATREPL), HD32 and
+PMDOS2.IMG.  Measured on QBasic 1.1 and PM-DOS in QEMU (rig15 runs
+qb-E and pq-E: the empty search in every button of both boxes, and F3
+before and after; qb-F against pq-F and pq-G: FOR on a DEF FN's and a
+FUNCTION's name): every screen the same but the two F3 titles (item
+45) and the scroll box while the error's box is up (item 46).  The
+host build: FOR on a FUNCTION's and a DEF FN's name 2:5 "Variable
+required", FOR 1 = "Expected: variable", FOR on a CONST "Duplicate
+definition".  The same 375 warnings; RUNTESTS 137 x 7 ok, no baseline
+moved; NLSTESTS matched; the VM's boot check the same.

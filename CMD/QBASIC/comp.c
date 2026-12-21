@@ -1184,8 +1184,12 @@ static void st_for( void )
     BLOCK *blk;
     VREF ref;
 
-    if ( !c_is( TK_ID ) || !c_var( &ref, 1, 0 ) ) {
+    if ( !c_is( TK_ID ) ) {
         c_expect_msg( "variable" );
+    }
+    if ( !c_var( &ref, 1, 0 ) ) {
+        /* a FUNCTION's or a DEF FN's name (QBasic 1.1's, measured) */
+        c_fail_err( E_VAR_REQUIRED );
     }
     if ( !IS_NUMT( ref.type ) || ref.sym == NULL || ref.sym->kind != SK_VAR
       || (!ref.simple && ref.sym->scope != SC_REF && ref.sym->scope != SC_STATIC)
