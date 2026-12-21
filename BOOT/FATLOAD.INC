@@ -150,18 +150,76 @@ fi_typed:
         ret
 
 ;=====================================================================
-; fl_read - read ECX sectors from LBA EAX into ES:BX.
+; fl_read - read CX sectors from LBA EAX into ES:BX.
 ;
 ; BX comes back advanced past the data - the one register that must
 ; survive the wholesale PUSHAD/POPAD, so callers can keep feeding it
 ; back in to load a file cluster by cluster.
 ;
-; Retries three times, resetting the controller between tries.
+; AS MANY SECTORS TO A BIOS CALL as are left on the track (read by
+; CHS), and as fit before ES:BX reaches a 64K boundary: the DMA
+; controller's, or BX's own.  A sector to a call was a turn of the
+; disk for every sector on a slow BIOS, and PMDOS.SYS took about a
+; minute to come off a diskette on 86Box's Packard Bell.
+;
+; Retries three times, resetting the controller between tries.  A call
+; for several sectors that fails all three goes back to a sector at a
+; time, for this read and every one after it: a BIOS that cannot take
+; several at once still reads PMDOS.SYS the way it always did.
 ;=====================================================================
 fl_read:
         pushad
+        movzx   ecx,cx                  ; the count is CX, as LOOP's was
+        or      ecx,ecx                 ; (and nothing is nothing to read)
+        jz      fr_done
 fr_one:
-        push    ecx
+        push    ecx                     ; the sectors still to read
+        push    eax
+
+        ; this call's count: no more than are left, than the track has
+        ; left...
+        cmp     byte ptr [fl_single],0
+        je      fr_several
+        mov     ecx,1                   ; (or one, after a refusal)
+        jmp     short fr_count
+fr_several:
+        cmp     byte ptr [fl_lba],0
+        jne     fr_bound
+        xor     edx,edx
+        div     dword ptr [fl_spt]      ; EDX = the sector, from 0
+        mov     eax,[fl_spt]
+        sub     eax,edx
+        cmp     ecx,eax
+        jbe     fr_bound
+        mov     ecx,eax
+fr_bound:
+        ; ...than fit before the nearer 64K boundary, of the address or
+        ; of BX...
+        mov     ax,es
+        shl     ax,4
+        add     ax,bx                   ; the address, inside its 64K
+        cmp     ax,bx
+        jae     fr_nearer
+        mov     ax,bx
+fr_nearer:
+        movzx   eax,ax
+        mov     edx,10000h
+        sub     edx,eax
+        shr     edx,9                   ; whole sectors before it
+        jnz     fr_room
+        inc     edx                     ; under one: a sector, as before
+fr_room:
+        cmp     ecx,edx
+        jbe     fr_cap
+        mov     ecx,edx
+fr_cap:
+        ; ...and than any BIOS takes at once
+        cmp     ecx,127
+        jbe     fr_count
+        mov     cl,127
+fr_count:
+        mov     [fl_count],cx           ; this call's count
+        pop     eax
         mov     di,3
 fr_try:
         push    di
@@ -183,7 +241,8 @@ fr_try:
         and     al,3
         shl     al,6                    ; cylinder bits 8-9 -> CL bits 7-6
         or      cl,al
-        mov     ax,0201h
+        mov     al,byte ptr [fl_count]
+        mov     ah,2
         int     13h
 fr_read:
         pop     eax
@@ -198,6 +257,11 @@ fr_read:
         dec     di
         jnz     fr_try
         pop     ecx
+        cmp     word ptr [fl_count],1
+        jbe     fr_fail
+        mov     byte ptr [fl_single],1  ; several refused: one at a time
+        jmp     fr_one
+fr_fail:
         mov     [fl_bxsave],bx
         popad
         mov     bx,[fl_bxsave]
@@ -205,19 +269,26 @@ fr_read:
         ret
 fr_ok:
         pop     ecx
-        inc     eax
-        add     bx,512
-        loop    fr_one
+        movzx   edx,word ptr [fl_count]
+        add     eax,edx                 ; the next LBA
+        sub     ecx,edx                 ; the sectors still to read
+        shl     dx,9
+        add     bx,dx                   ; BX past them
+        jecxz   fr_done
+        jmp     fr_one
+fr_done:
         mov     [fl_bxsave],bx
         popad
         mov     bx,[fl_bxsave]
         clc
         ret
 
-; by LBA: one sector to ES:BX (here, out of the loop, so that LOOP above
-; still reaches fr_one)
+; by LBA: fl_dapcnt sectors to ES:BX (here, out of the loop, so that the
+; short jumps above still reach)
 fr_lba:
         mov     [fl_dapsec],eax
+        mov     ax,[fl_count]           ; again each try: a BIOS may have
+        mov     [fl_dapcnt],ax          ; written what it managed there
         mov     [fl_dapoff],bx
         mov     [fl_dapseg],es
         mov     si,OFFSET fl_dap
@@ -450,11 +521,13 @@ fl_drive    db  0
 fl_type     db  0                       ; 12, 16 or 32
 fl_lba      db  0                       ; nonzero: read by the INT 13h extensions
             db  0
-fl_dap      db  10h, 0                  ; their packet: one sector,
-            dw  1                       ; to fl_dapseg:fl_dapoff, from
+fl_dap      db  10h, 0                  ; their packet: fl_dapcnt sectors,
+fl_dapcnt   dw  1                       ; to fl_dapseg:fl_dapoff, from
 fl_dapoff   dw  0                       ; fl_dapsec (the LBA's high
 fl_dapseg   dw  0                       ; dword stays zero)
 fl_dapsec   dd  0, 0
+fl_count    dw  0                       ; fl_read: this call's sectors
+fl_single   db  0                       ; nonzero: a sector to a call
 fl_nameptr  dw  0
 fl_bxsave   dw  0                       ; carries BX across POPAD
 fl_spc      dd  0

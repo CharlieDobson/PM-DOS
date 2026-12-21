@@ -5,6 +5,13 @@
 ; Locates PMIO.SYS in the root directory, follows its FAT12 cluster
 ; chain into 2000:0000, and transfers control there with DL intact.
 ;
+; A TRACK TO A BIOS CALL.  Clusters that follow one another on the disk
+; are read together, as much of them to a call as the track has left.
+; A sector to a call can cost a turn of the disk for every sector on a
+; slow BIOS.  Most of the slow diskette start blamed on this sector was
+; PMIO.SYS reading PMDOS.SYS the same way (FATLOAD.INC), but this one
+; did a few seconds of it on 86Box's Packard Bell.
+;
 ; Linked with:  wlink form raw bin option offset=0
 ; All data references go through DS = 07C0h, so OFFSET values are
 ; segment-relative and need no load-address fixup at all.
@@ -125,43 +132,40 @@ nofile:
         jmp     fatal
 
 found:
-        mov     ax,es:[di+1Ah]          ; starting cluster
-        mov     [cluster],ax
+        mov     si,es:[di+1Ah]          ; SI = the starting cluster
 
-;--- walk the cluster chain into 2000:0000 ---------------------------
+;--- walk the cluster chain into 2000:0000, a run at a time ----------
+        ; a run is the clusters that follow one another on the disk, as
+        ; the clusters of a file copied onto an empty diskette do
         mov     ax,LOADSEG
         mov     es,ax
         xor     bx,bx
 loadlp:
-        mov     ax,[cluster]
-        cmp     ax,0FF8h
+        cmp     si,0FF8h
         jae     loaded
+        push    si                      ; the run's first cluster
+        xor     di,di                   ; and how many clusters it is
+runlp:
+        inc     di
+        call    fatnext                 ; DX = the cluster after SI's
+        inc     si
+        cmp     dx,si
+        je      runlp
+        mov     si,dx                   ; the next run, or the end mark
 
-        ; LBA = datastart + (cluster - 2) * SecPerClus
-        sub     ax,2
+        ; LBA = datastart + (cluster - 2) * SecPerClus, for DI clusters
+        pop     ax
+        dec     ax
+        dec     ax
         mov     cl,[bpbSecPerClus]
         xor     ch,ch
-        mul     cx                      ; DX:AX only: CX is still the count
+        mul     cx
         add     ax,[datastart]
-        call    readmany                ; advances BX by CX*512
-
-        ; next cluster: FAT12 entry at (cluster + cluster/2)
-        mov     ax,[cluster]
-        mov     si,ax
-        shr     si,1
-        add     si,ax                   ; SI = byte offset into the FAT
-        ; the FAT is at FATSEG:0, which DS reaches too: DS is 07C0h, and
-        ; the entry is that many bytes further on from DS:SI
-        mov     dx,[si + (FATSEG - 07C0h) * 16]
-        test    ax,1
-        jz      even_ent
-        mov     cl,4
-        shr     dx,cl                   ; odd cluster: high 12 bits
-        jmp     short store_ent
-even_ent:
-        and     dx,0FFFh                ; even cluster: low 12 bits
-store_ent:
-        mov     [cluster],dx
+        xchg    ax,di                   ; DI = the LBA, AX = the clusters
+        mul     cx
+        xchg    ax,cx                   ; CX = the sectors
+        mov     ax,di
+        call    readmany                ; advances ES:BX past them
         jmp     short loadlp
 
 loaded:
@@ -171,71 +175,103 @@ loaded:
         dw      LOADSEG
 
 ;---------------------------------------------------------------------
-; readmany - read CX sectors starting at LBA AX into ES:BX.
-;            BX is advanced past the data.  All else preserved.
+; fatnext - SI = a cluster -> DX = the next one in its chain, the FAT12
+;           entry at cluster + cluster / 2 of the FAT at 0000:7E00.
+;           CL and BP are used; the rest are kept.
+;---------------------------------------------------------------------
+fatnext:
+        mov     bp,si
+        shr     bp,1                    ; CF = an odd cluster
+        ; [BP+SI] is SS-relative, and SS is 0: the FAT's own address
+        mov     dx,[bp+si+FATSEG*16]
+        jnc     fn_even
+        mov     cl,4
+        shr     dx,cl                   ; odd cluster: the high 12 bits
+fn_even:
+        and     dh,0Fh                  ; even cluster: the low 12 bits
+        ret
+
+;---------------------------------------------------------------------
+; readmany - read CX sectors starting at LBA AX into ES:BX, as many to
+;            a BIOS call as the track has left, and never across the
+;            64K boundary that DMA cannot cross.  BX is advanced past
+;            the data, and ES by 64K each time BX comes round.  AX, CX
+;            and SI come back as they went; DX, DI and BP do not.
+;            Three tries a call.
 ;---------------------------------------------------------------------
 readmany:
         push    ax
         push    cx
 rmlp:
-        call    readsec
-        add     bh,2                    ; = BX + 512, one byte shorter, and
-        jnc     rmnc                    ; carries out of BX just the same
-        ; BX wrapped - step ES forward a full 64K so >64K loads work
-        push    ax
-        mov     ax,es
-        add     ax,1000h
-        mov     es,ax
-        pop     ax
-rmnc:
-        inc     ax
-        loop    rmlp
-        pop     cx
-        pop     ax
-        ret
-
-;---------------------------------------------------------------------
-; readsec - read one sector, LBA in AX, into ES:BX.  Retries 3 times.
-;---------------------------------------------------------------------
-readsec:
-        push    ax
-        push    bx
-        push    cx
-        push    dx
-        mov     di,3
-rslp:
-        push    di
-        push    ax
-
+        push    ax                      ; the LBA
+        push    cx                      ; the sectors still to read
         xor     dx,dx
-        div     word ptr [bpbSecPerTrk] ; AX = track, DX = sector-1
-        inc     dl
-        mov     cl,dl                   ; CL = sector
+        div     word ptr [bpbSecPerTrk] ; AX = track, DX = sector - 1
+        mov     di,[bpbSecPerTrk]
+        sub     di,dx                   ; DI = what the track has left
+        mov     cx,dx
+        inc     cx                      ; CL = sector
         xor     dx,dx
         div     word ptr [bpbHeads]     ; AX = cylinder, DX = head
         mov     dh,dl                   ; DH = head
         mov     ch,al                   ; CH = cylinder (< 256 on floppy)
+
+        ; what the 64K that ES:BX is in has left, in sectors: BX moves
+        ; in whole sectors, and PMIO.SYS starts on a 64K boundary (the
+        ; FAT and the root directory lie well inside the first 64K, and
+        ; a track of either ends before 10000h)
+        mov     ax,bx
+        neg     ax
+        dec     ax
+        mov     al,ah
+        shr     al,1
+        cbw
+        inc     ax                      ; AX = 1 to 128
+        cmp     ax,di
+        jb      rm_track
+        xchg    ax,di
+rm_track:
+        pop     di                      ; DI = the sectors still to read
+        push    di
+        cmp     ax,di
+        jb      rm_count
+        xchg    ax,di
+rm_count:
+        mov     ah,2                    ; AL = the sectors, this call
         mov     dl,[bootdrv]
-        mov     ax,0201h
+        mov     bp,3
+rmtry:
+        push    ax
         int     13h
         pop     ax
-        pop     di
-        jnc     rsok
-
+        jnc     rmok
         push    ax
         xor     ax,ax                   ; reset the controller and retry
-        mov     dl,[bootdrv]
         int     13h
         pop     ax
-        dec     di
-        jnz     rslp
-
+        dec     bp
+        jnz     rmtry
         mov     si,OFFSET msgDisk
         jmp     short fatal
-rsok:
-        pop     dx
+
+rmok:
+        cbw                             ; AX = the sectors read (a track
+                                        ; at most, 63, so AH comes out 0)
         pop     cx
-        pop     bx
+        sub     cx,ax                   ; CX = the sectors still to read
+        pop     dx
+        add     dx,ax                   ; DX = the next LBA
+        shl     al,1
+        add     bh,al                   ; BX + AX * 512
+        jnc     rmnc
+        mov     ax,es                   ; BX came round: the next 64K
+        add     ah,10h
+        mov     es,ax
+rmnc:
+        xchg    ax,dx                   ; AX = the next LBA
+        or      cx,cx
+        jnz     rmlp
+        pop     cx
         pop     ax
         ret
 
@@ -272,18 +308,13 @@ msgDisk     db  13,10,'Disk error',0
 msgHalt     db  13,10,'Press a key to reboot',13,10,0
 
 bootdrv     db  0
-cluster     dw  0
 datastart   dw  0
 
 ;---------------------------------------------------------------------
-; Size guard.  The limit is 200h, not 1FEh, because the last two bytes
-; of the sector ARE datastart: the 0AA55h signature below overwrites its
-; zero initialiser.  That is harmless - datastart is written (from the
-; root directory size) before it is ever read - but one more byte would
-; push a live variable past the end of the loaded sector and into the
-; FAT buffer at 0000:7E00, where the chain walk would corrupt it.
+; Size guard: everything, the two variables too, has to end before the
+; signature at 1FEh.
 boot_end:
-.ERRE   (boot_end - start) LE 200h, <the sector has overflowed - see the note above>
+.ERRE   (boot_end - start) LE 1FEh, <the boot sector has run into its signature>
 
         ORG     1FEh
         dw      0AA55h

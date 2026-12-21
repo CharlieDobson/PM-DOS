@@ -2108,6 +2108,16 @@ FL_BPBSEG       EQU     07C0h                   ; the VBR, still resident
 MEMMAP          EQU     00004600h               ; E820 entries land here
 MEMMAP_MAX      EQU     32                      ; 32 * 24 = 768 bytes
 
+; PMDOS.SYS COMES THROUGH HERE on its way above 1M (IORM.ASM, load_dos),
+; boot-only like the three above.  64K, on a 64K boundary, so that a
+; BIOS can fill all of it by DMA a track at a time.  It is clear of
+; PMIO.SYS's own load image at IO_LOAD_SEG while the file stays inside
+; BUILD.CMD's limits on it, 8K and IO_PM_MAX, which end at 52000h
+; (IORM.ASM checks that).  load_dos clears it when it is done.
+LD_BUF          EQU     00060000h
+LD_BUFSEG       EQU     6000h
+LD_BUFSIZE      EQU     00010000h
+
 ;---------------------------------------------------------------------
 ; Thunk interface (see RMCALL.INC / IORM.ASM)
 ;---------------------------------------------------------------------

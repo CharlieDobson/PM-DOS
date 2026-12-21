@@ -1428,7 +1428,7 @@ gu2:
 ; come from FATLOAD.INC, the same code the hard-disk stage 2 uses to
 ; load us.  Nothing on any volume has to be contiguous.
 ;
-; Clusters are staged through XFER_BUF (below 1M, where the BIOS can
+; Clusters are staged through LD_BUF (below 1M, where the BIOS can
 ; reach) and then blitted above 1M through the unreal-mode FS
 ; descriptor, which has to be re-armed after every INT 13h because
 ; some BIOSes restore FS from the real-mode value on the way out.
@@ -1458,10 +1458,24 @@ ld_loop:
         cmp     eax,[fl_eoc]
         jae     ld_done
 
-        push    eax
-        call    fl_c2l                  ; EAX = the cluster's first sector
+        ; A RUN OF CLUSTERS AT A TIME: the ones that follow one another
+        ; on the disk, as a file copied onto an empty disk's do, are read
+        ; as one piece, so fl_read can ask the BIOS for a track at once
+        push    eax                     ; the run's first cluster
+        mov     ecx,eax                 ; ECX = its last, so far
+ld_run:
+        mov     eax,ecx
+        call    fl_next                 ; EAX = the cluster after it
+        inc     ecx
+        cmp     eax,ecx
+        je      ld_run
+        mov     [ld_next],eax           ; where the chain goes after it
+        pop     eax
+        sub     ecx,eax                 ; ECX = the clusters in the run
+        call    fl_c2l                  ; EAX = the run's first sector
         mov     [ld_lba],eax
         mov     eax,[fl_spc]
+        mul     ecx
         mov     [ld_left],eax
 
 ;--- a cluster AT A TIME WAS THE BUG ---------------------------------
@@ -1474,20 +1488,26 @@ ld_loop:
 ; it, and PM-DOS booted off a kernel image that had been written over
 ; while it was being loaded: exception 0E at DOS_BASE+15, every time.
 ;
-; The cluster is now moved in XFER_SIZE-sized pieces, so the buffer
-; bounds the transfer rather than the cluster size doing it - the same
-; rule bio_loop in BLOCK.INC already followed.
+; The cluster is now moved in pieces the size of the buffer, so the
+; buffer bounds the transfer rather than the cluster size doing it -
+; the same rule bio_loop in BLOCK.INC already followed.
+;
+; The buffer is LD_BUF now, not XFER_BUF: 64K, where XFER_BUF's 8K
+; split every 18-sector track of a diskette into two BIOS calls, and
+; the copy above 1M after each piece cost the disk a turn.
 ;---------------------------------------------------------------------
+.ERRE   (IO_LOAD_SEG * 16 + 2000h + IO_PM_MAX) LE LD_BUF, <PMIO.SYS can now reach LD_BUF as it loads>
+.ERRE   (LD_BUF AND 0FFFFh) EQ 0, <LD_BUF has to start a 64K block>
 ld_chunk:
         mov     ecx,[ld_left]
-        cmp     ecx,XFER_SIZE / 512
+        cmp     ecx,LD_BUFSIZE / 512
         jbe     ld_cap
-        mov     ecx,XFER_SIZE / 512
+        mov     ecx,LD_BUFSIZE / 512
 ld_cap:
         mov     [ld_this],ecx
         mov     eax,[ld_lba]
         push    es
-        mov     bx,XFER_SEG             ; stage it below 1M
+        mov     bx,LD_BUFSEG            ; stage it below 1M
         mov     es,bx
         xor     bx,bx
         call    fl_read
@@ -1499,7 +1519,7 @@ ld_cap:
         mov     ecx,[ld_this]           ; blit the piece past 1M
         shl     ecx,7                   ; sectors * 512 / 4 = dwords
         push    ds
-        mov     ax,XFER_SEG
+        mov     ax,LD_BUFSEG
         mov     ds,ax
         xor     si,si
 ld_blit:
@@ -1518,17 +1538,26 @@ IFDEF PMDOS_DEBUG
         mov     al,'.'                  ; crude progress indicator
         call    rputc
 ENDIF
-        pop     eax
-        call    fl_next
+        mov     eax,[ld_next]
         jmp     ld_loop
 
 ld_done:
+        ; LD_BUF IS CLEARED ON THE WAY OUT.  It is conventional memory a
+        ; DOS box is given later, and the last piece of PMDOS.SYS left in
+        ; it was found there: SFTSCAN took a file name in it for one of
+        ; DOS's.  XFER_BUF never showed this, being written over later.
+        mov     ax,LD_BUFSEG
+        mov     es,ax
+        xor     di,di
+        xor     eax,eax
+        mov     cx,LD_BUFSIZE / 4
+        cld
+        rep     stosd
         pop     es
 ld_cdboot:
         ret
 
 ld_diskerr:
-        pop     eax
         mov     si,OFFSET msgDisk
         jmp     rm_fatal
 ld_missing:
@@ -1596,7 +1625,8 @@ msgHalt     db  13,10,'System halted.',13,10,0
 dosname     db  'PMDOS   SYS'   ; 8.3 padded to exactly 11 bytes
 
 ld_lba      dd  0                       ; load_dos: the piece being moved
-ld_left     dd  0                       ; sectors of this cluster to go
+ld_left     dd  0                       ; sectors of this run to go
+ld_next     dd  0                       ; the cluster after the run
 ld_this     dd  0                       ; sectors in the piece in hand
 
 ; (the loader's own state lives in FATLOAD.INC)

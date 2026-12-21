@@ -44904,3 +44904,50 @@ Radius, SVGA.  In QEMU with four serial ports and COM4 at 2E8h written
 to a file: the probe went ahead (QEMU decodes all 16 bits) and nothing
 reached COM4.  Not tried: a real 8514/A, and a serial card that
 decodes ten bits.
+
+
+THE BOOT DISKETTE STARTS SOONER (2026-12-20; AFTER-REVIEW.TXT item 23,
+the recommended fix)
+  - On 86Box's 25MHz Packard Bell (pb410a) a PM-DOS diskette took 98
+seconds from 86Box's start to the end of AUTOEXEC.BAT, 31 on an Award
+machine.  The item blamed the boot sector, which read PMIO.SYS a
+sector to a BIOS call.  Measured with a stand-in PMIO.SYS of the same
+size that only prints a line: it had control at 13 to 16 seconds on
+both machines, from the old boot sector and the new.  The time went
+on PMIO.SYS reading PMDOS.SYS, 216K: FATLOAD.INC's fl_read took one
+sector to a BIOS call, and load_dos a cluster at a time through the
+8K XFER_BUF, so a track was split into pieces and the disk turned for
+each.
+  - BOOT\BOOT.ASM: clusters that follow one another are read together,
+up to the rest of the track to a call and never across 64K.  BOOT2.ASM,
+the hard disk's second stage, is unchanged and still asks fl_read for
+a sector at a time; it is bigger only for the new fl_read.
+  - BOOT\FATLOAD.INC fl_read: CX sectors in as few calls as the track
+(CHS) and the 64K block allow, 127 at most; LBA likewise, without the
+track.  A BIOS that refuses a multi-sector read three times gets the
+rest one sector at a time, as before.
+  - IO\IORM.ASM load_dos: runs of clusters, through LD_BUF, 64K at
+60000h (INC\PMDOS.INC), on a 64K boundary so a BIOS can fill it by DMA
+a track at a time.  .ERRE checks that PMIO.SYS's own load image, at
+its BUILD.CMD limits, ends below LD_BUF, and that LD_BUF starts a 64K
+block.  load_dos clears LD_BUF when it is done: RUNTESTS's SFTSCAN,
+in a box, found a file name in the end of PMDOS.SYS left there.
+  - From 86Box's start to the end of AUTOEXEC.BAT: pb410a 98 s before,
+38 now; Award 31-32, 31.  With the 8K buffer and the new reads
+pb410a took 44 s and the Award 38, which is why the 64K buffer.
+  DELIVERED: BIN\BOOT.BIN, BOOT2.BIN 1,385 (1,228), PMIO.SYS 95,199
+(94,988), SYS16.COM (it carries both boot files), TESTS\TESTIMG.IMG;
+IMAGES; the VM's HD16 (the new second stage written in place at sector
+64, PMIO.SYS and TESTIMG.IMG by FATREPL) and HD32, and its four
+diskettes from IMAGES, which brings PMDOS.IMG and PMDOS2.IMG item 15's
+EDIT, HELP and QBASIC too.  Tested, on scratch builds: QEMU and
+DOSBox-X booted 1.44MB and 720K diskettes, whole and with the files
+broken up (gaps of 1 to 7 clusters), and FAT16 and FAT32 hard disks
+broken up.  On the final build, in QEMU: PMDOS.SYS in memory after the
+boot, against the file, differs in the same sectors as with the old
+loader (its own data) from a broken-up 1.44MB, a 720K and a FAT32
+disk; a broken-up FAT16 disk started.  The two 86Box times above are
+the final build's.  On S:: the same 375 warnings; RUNTESTS's RMTEST
+showed one cluster fewer free (PMD.EXE took one more), re-recorded by
+a full -Update, then a plain run: 137 x 7 ok; NLSTESTS matched.  The
+VM's boot check the same but for that cluster.
