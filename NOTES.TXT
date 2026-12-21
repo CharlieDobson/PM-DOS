@@ -43910,7 +43910,7 @@ puts the page, and are read again when the page changes.
 driver loaded high takes are kept out of the table the kernel's BIOS
 calls run through, and out of the table at 0 while parked; the font
 goes back with a refresh.  ANSI.SYS loaded high hung the park's way
-back before this, on 219af02 too.  A mode the kernel puts back where
+back before this, on 78dc19a too.  A mode the kernel puts back where
 no driver can be called (a native program ending or faulting in
 graphics, a DOS box ending in graphics) leaves the font owed, paid in
 the waiting program's 4Ch return, in 4Bh after a DOS box, or before
@@ -44047,7 +44047,7 @@ TESTS\DSPTEST.COM 24,052 -> 24,068; TESTS\STDSHR.COM 16,890 and
 STDSHR32.EXE 1,686 (new); HELP.HLP 392 topics.  BIN, IMAGES, the VM.
 Tested: STDSHR and STDSHR /D give real MS-DOS 6.22's (QEMU, a copy of
 the 86Box 6.22 disk) and 5.00's STDSHR /D output but the first line;
-9aa952a's kernel fails eight of the nine cases; free slots the same
+67eada4's kernel fails eight of the nine cases; free slots the same
 after 100 bridges and after a full table.  Stubs, in QEMU and
 DOSBox-X: every order of ANSI.SYS, DISPLAY.SYS and a TSR hooking INT
 10h, low and high, with LINES=50 and the park; 16, 18 vectors and a
@@ -44343,8 +44343,8 @@ only 5's row moves here (the others: loc8.diff).
 into a read-only file too.  It now refuses with 5, as MS-DOS and the
 native kernel do.
   DELIVERED: BIN and IMAGES (the VM with the item 8 and 9 locus entry),
-on top of round 7 (made and measured on 766141f, then rebased onto
-8c5e283); PMDOS.SYS 216,372, the same size; RMDOS.SYS 56,566 -> 56,692.
+on top of round 7 (made and measured on 4c5ef19, then rebased onto
+03f64e6); PMDOS.SYS 216,372, the same size; RMDOS.SYS 56,566 -> 56,692.
 Tested in QEMU with LOC5.EXE against 6.22 at the prompt (SHARE off and
 on) and in WfW 3.11 boxes (32-bit file access off, with and without
 VSHARE and IFSHLP, and on): every error-5 cell the same as 6.22's but a
@@ -44368,13 +44368,13 @@ sizes copy less than on 6.22, as before.
 its own at 0124h and its entry in the instance list are gone.  The
 caller's AX and the process at 1Ah and 1Ch are each box's now too.
   DELIVERED: BIN and IMAGES (the VM with the item 8 and 9 locus entry),
-on top of round 7 (made and measured on 766141f, then rebased onto
-8c5e283); RMDOS.SYS 56,692 -> 56,682.  Tested in QEMU, WfW 3.11 with two
+on top of round 7 (made and measured on 4c5ef19, then rebased onto
+03f64e6); RMDOS.SYS 56,692 -> 56,682.  Tested in QEMU, WfW 3.11 with two
 boxes against 6.22: SDA+1Eh 2 and 3 in each box throughout, 0 at the
 prompt before and after Windows, 1683h the same; VSH's T1 grid, T4 and
-T6 as before; UID and SDAQ again on 8c5e283 with the whole stack:
-SDA+1Eh the same.  RUNTESTS -All -Update moved no baseline on 766141f;
-on 8c5e283 it moved the seven SFTSCAN.OUT (RMDOS's table 16 bytes
+T6 as before; UID and SDAQ again on 03f64e6 with the whole stack:
+SDA+1Eh the same.  RUNTESTS -All -Update moved no baseline on 4c5ef19;
+on 03f64e6 it moved the seven SFTSCAN.OUT (RMDOS's table 16 bytes
 lower).  -All and NLSTESTS all matched.
 
 
@@ -44397,8 +44397,8 @@ keeps a byte per box for it (rd_callerr).
 over the code the close inside noted (JFT.INC).  For Fail that close
 notes 83 itself.
   DELIVERED: BIN and IMAGES (the VM with the item 8 and 9 locus entry),
-on top of round 7 (made and measured on 766141f, then rebased onto
-8c5e283); RMDOS.SYS 56,682 -> 56,726.  Tested in QEMU against 6.22 at
+on top of round 7 (made and measured on 4c5ef19, then rebased onto
+03f64e6); RMDOS.SYS 56,682 -> 56,726.  Tested in QEMU against 6.22 at
 the prompt and in WfW 3.11 boxes, with and without SHARE and VSHARE:
 GONE.C's cases as 6.22's, except a duplicate's close in the native
 kernel (item 6); CHKDSK clean.  RUNTESTS -All -Update moved the seven
@@ -44418,8 +44418,8 @@ the lock check (rs_io), and SFF_STAMPED is gone.
   - A file on a share is not changed: its stamp is the redirector's
 business, as on 6.22.
   DELIVERED: BIN and IMAGES (the VM with the item 8 and 9 locus entry),
-on top of round 7 (made and measured on 766141f, then rebased onto
-8c5e283); RMDOS.SYS 56,726 -> 56,736.  Tested in QEMU against 6.22 at
+on top of round 7 (made and measured on 4c5ef19, then rebased onto
+03f64e6); RMDOS.SYS 56,726 -> 56,736.  Tested in QEMU against 6.22 at
 the prompt and in WfW 3.11 boxes, with and without SHARE and VSHARE:
 GONE.C's twelve 5701h cases as 6.22's; CHKDSK clean.  RUNTESTS -All
 -Update moved the seven SFTSCAN.OUT baselines (addresses); -All and
@@ -44443,8 +44443,8 @@ comment now says so.
   - RMDOS already wrote the entry at every close.  A file on a share
 is not changed.
   DELIVERED: BIN and IMAGES (the VM with the item 8 and 9 locus entry),
-on top of round 7 (made and measured on 766141f, then rebased onto
-8c5e283); PMDOS.SYS 216,372 and RMDOS.SYS 56,736, both the same size as
+on top of round 7 (made and measured on 4c5ef19, then rebased onto
+03f64e6); PMDOS.SYS 216,372 and RMDOS.SYS 56,736, both the same size as
 before.  Tested in QEMU against 6.22 at the prompt and in WfW 3.11
 boxes, with and without SHARE and VSHARE: DUPP a-d, V1P's dup case, and
 GONE's G5 and U1-U4 as 6.22's; CHKDSK clean.  RUNTESTS -All -Update
@@ -44469,12 +44469,12 @@ to the table (PerVMFILES= and more at low FILES=), which RMDOS never
 uses: 56 against 46 at FILES=64, 22 against 2 at FILES=20.  Left for
 Charlie's call (AFTER-REVIEW item 7; LOC5.TXT 7.6 G1).
   DELIVERED: BIN and IMAGES (the VM with the item 8 and 9 locus entry),
-on top of round 7 (made and measured on 766141f, then rebased onto
-8c5e283); PMDOS.SYS 216,372 -> 216,544 (two slots), RMDOS.SYS 56,736
+on top of round 7 (made and measured on 4c5ef19, then rebased onto
+03f64e6); PMDOS.SYS 216,372 -> 216,544 (two slots), RMDOS.SYS 56,736
 (same length).  Tested in QEMU against 6.22 at the prompt and in WfW
 3.11 boxes, with and without SHARE and VSHARE, at FILES=20, 64 and 255:
 SFTW's table walks and V1P F's counts; GONE, DUPP and V1P as before;
-CHKDSK clean.  SFTW and V1P F again on 8c5e283 with the whole stack: the
+CHKDSK clean.  SFTW and V1P F again on 03f64e6 with the whole stack: the
 same counts.  RUNTESTS -All -Update moved CFGTEST.OUT (58 -> 60 files)
 and SFTSCAN.OUT (one CON entry in RMDOS's table, not three); -All and
 NLSTESTS all matched.
@@ -44500,7 +44500,7 @@ after a Fail keeps the failed question's class, action and locus
 (0Ah/2/3 for a share's sharing question).
   - 8 and 9 still say 1 (6.22: 5), and 17 is not measured.
   DELIVERED: BIN, IMAGES and the VM, on top of round 7 (made and
-measured on 766141f, then rebased onto 8c5e283); PMDOS.SYS 216,544, the
+measured on 4c5ef19, then rebased onto 03f64e6); PMDOS.SYS 216,544, the
 same size; RMDOS.SYS 56,736 -> 56,755.  Tested in QEMU against 6.22 at
 the prompt and in WfW 3.11 boxes, with and without SHARE, VSHARE and
 32-bit file access: the FCB probe's 59h cells all as 6.22's (24 to 27
@@ -44565,7 +44565,7 @@ in both modes and every round 3 to 7 scenario that parks RMDOS low the
 same as before; 15 overlay loads the same as 6.22.  RUNTESTS -All:
 SFTSCAN's baseline moved (RMDOS's layout), nothing else.  NLSTESTS: 9
 rows matched.
-On S:, on 6442d62: the same 375 warnings, and RMDOS.SYS and PMDOS.SYS
+On S:, on 79971bf: the same 375 warnings, and RMDOS.SYS and PMDOS.SYS
 byte for byte DSPLY's; RUNTESTS -All -Update moved SFTSCAN.OUT on all
 seven machines (as DSPLY's), the -All after matched; NLSTESTS 9 rows
 matched; the VM's boot check (XCOPY, DELTREE, MEM, CHKDSK, MODE, TREE)
@@ -44577,7 +44577,7 @@ unit with RMDOS in the HMA, and real hardware.
 A STUB WHOSE PROGRAM PUT ITSELF FIRST AGAIN GOES TO THE OLD HANDLER
 (2026-12-20; C:\Temp\pmk\dsply\DSPLY.TXT section 17.1, the demotion
 held back from round 6, applied on Charlie's word)
-  - Since 766141f a vector that a resident program loaded high hooks
+  - Since 4c5ef19 a vector that a resident program loaded high hooks
 points at a stub in low memory (DEVLOAD.INC dl_histub): in a box the
 stub goes on to the program, parked to the old handler.  A program
 that put itself first in that vector again (REHOOKT, once, at its
@@ -44606,7 +44606,7 @@ vector for a while, and the stub back after it, loses its hook for
 good.  No program known does that.
   DELIVERED: BIN, IMAGES and the VM.  PMDOS.SYS 216,544, the same
 size; RMDOS.SYS unchanged.  Tested in QEMU by DSPLY's agent on
-bf7365d, before and after: in t8t and t8o the box works (MODE CON
+ee9ce56, before and after: in t8t and t8o the box works (MODE CON
 LINES=50 and back) where it hung, and the park still stops at
 RMTEST's first INT 10h; in w14 and w14s the box works and Windows
 stops at its logo in both modes, where the box hung; the other 45
@@ -44650,7 +44650,7 @@ before; Windows 3.1 in standard mode starts and ends (a DOS program
 from standard mode not tested); CHKDSK clean.  RUNTESTS -All -Update
 moved SFTSCAN.OUT (RMDOS's "CON" strings 11 bytes up; the table found
 is the same); -All and NLSTESTS all matched.
-On S:, on 74edd2f: the same 375 warnings, and RMDOS.SYS byte for byte
+On S:, on 1b013ce: the same 375 warnings, and RMDOS.SYS byte for byte
 LOC5's; RUNTESTS -All -Update moved SFTSCAN.OUT on all seven machines
 (as LOC5's), the -All after matched; NLSTESTS 9 rows matched; the
 VM's boot check (XCOPY, DELTREE, MEM, CHKDSK, MODE, TREE) the same as
@@ -45825,7 +45825,7 @@ name, and QEMU's emulator names.  The rules, run over the ROM dumps
 of every MSD run (XT and 286 ones too), give MSD's lines on all.  The
 same 375 warnings.  RUNTESTS -All in the copy: 136 matched on every
 row, display rows ok, SFTSCAN different on every row - the same with
-the old PMD.EXE (the copy's kernel is 41a5a9a's, the baselines S:'s
+the old PMD.EXE (the copy's kernel is 88190b3's, the baselines S:'s
 newer one); no baseline moves.  NLSTESTS matched.
   On S: with the commits before this one: PMD.EXE byte for byte the
 agent's; RUNTESTS 137 x 7 ok, SFTSCAN too, both display rows ok, no
