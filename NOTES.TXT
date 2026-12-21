@@ -45283,3 +45283,55 @@ cards 86Box cannot start None and Unknown, as in MSD; and an MDA, a
 Hercules card and a CGA against new MSD runs on the same machine.  On
 S:, built with item 21: the same 375 warnings; RUNTESTS and NLSTESTS
 as there.
+
+QBASIC: A PROCEDURE'S VARIABLES IN THE DEFAULT SEGMENT, AND NO VARIABLE
+WITH A SUB'S NAME (2026-12-20; AFTER-REVIEW.TXT items 24 and 25, the
+recommended fixes)
+  - Measured on QBasic 1.1 (6.22 in QEMU), 15 programs: a SUB's or
+FUNCTION's local variables of every type, its STATIC variables and
+every string array are in DGROUP, the module's segment, so PEEK and
+POKE through VARPTR reach them with no DEF SEG, and BSAVE and BLOAD
+too.  Numeric, fixed-length and record arrays have segments of their
+own.  A deeper call is lower, the same depth has the same place, and
+a value passed to a parameter is a copy there.
+  - Ours gave them segments of their own: PEEK(VARPTR(x)) with no DEF
+SEG read the module's data, and a POKE changed it.  Now MACH.C gives a
+call's frame, a STATIC area or a string array a place in DGROUP when
+VARPTR or VARSEG first asks (dgroup_block): between the module's data,
+with the Immediate window's room, and SADD's strings; frames from the
+top down (frame_lin), the others the lowest clear place (room_fit).  A
+block that does not fit, or whose place is taken, gets a segment of
+its own as before.  No block overlaps another or passes 64K.
+  - Measured, 76 programs and 8 typed lines: a variable, array,
+constant or parameter with the name of a SUB or FUNCTION, whatever its
+suffix, is "Duplicate definition" at the name when the program is run
+- DIM, REDIM, COMMON, SHARED, STATIC, CONST, a value given or read,
+ERASE, UBOUND, an argument, a SUB line's or DEF FN's parameter.  A
+typed line gets no box.  Ours ran such programs, or said "Type
+mismatch" or "Array not defined".  Now the compiler says it at the
+name (CSYM.C c_not_proc), and the line check leaves it to the run,
+f$ against FUNCTION f% and f = 2 too.
+  - Left (AFTER-REVIEW.TXT item 43): with a FUNCTION no DECLARE
+names, QBasic says some of these at the FUNCTION line, and "Type
+mismatch" for a plain DIM; ours says "Duplicate definition" at the
+name.  FOR f = with FUNCTION f is "Variable required" in QBasic,
+"Expected: variable" here.  QBasic's DGROUP holds more: l$(3000)
+beside g$(2500) is there in QBasic, in a segment of its own here
+(about 15K of room in a small program); and QBasic runs out of stack
+after about 80 calls, ours far later.
+  DELIVERED: BIN\QBASIC.EXE 254,998 (254,242), QBRUN.EXE 128,012
+(127,492); IMAGES; the VM's HD16 (the two by FATREPL), HD32 and
+PMDOS2.IMG.  Made and measured by agent QB24 in a copy of the tree
+(C:\Temp\pmk\qb24\QB24.TXT): the measured programs against QBasic
+1.1's answers, on the host build and packed; on PM-DOS in DOSBox-X,
+QBASIC /RUN, the same programs made into .EXE files, and the IDE (the
+box at F5, not while typing; the cursor at the name); the 535 programs
+of the corpus, run and packed, old against new: no change but a time
+of day; live heap blocks the same as before; 1,500 calls deep, a full
+DGROUP and 40 nested string arrays.  Put into S: as the agent left
+them (none of the five files had changed since); its PM-DOS runs
+again on S:'s build: all 29 result files the same as in the copy.  On
+S:: the same 375 warnings; RUNTESTS moved RMTEST's free space by two
+clusters (QBASIC.EXE and QBRUN.EXE are larger), re-recorded by a full
+-Update, then a plain run: 137 x 7 ok; NLSTESTS matched; the VM's
+boot check the same but for those clusters.

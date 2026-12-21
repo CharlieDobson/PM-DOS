@@ -525,6 +525,14 @@ static void st_assign( void )
         if ( tok->kind == TK_ID && (tok->flags & TF_FN) ) {
             c_fail_err( E_FUNC_UNDEF );
         }
+        if ( cc->checking && tok->kind == TK_ID && c_peek( 1 )->kind == TK_EQ ) {
+            /* a FUNCTION's name given a value: Duplicate definition when
+               the program runs, as c_not_proc */
+            c_next();
+            c_next();
+            expr();
+            return;
+        }
         c_fail_err( E_DUPLICATE );
     }
     if ( ref.simple && (TKIND( ref.type ) == TY_FSTR || TKIND( ref.type ) == TY_REC) ) {
@@ -1931,6 +1939,7 @@ static void st_dim( int how )
             c_expect_msg( c_identifier );
         }
         c_name_of( tok, upper );
+        c_not_proc( upper );
         sfx = tok->ntype;
         c_next();
         is_array = c_is( TK_LPAREN );
@@ -2123,6 +2132,9 @@ static void st_const( int define )
             c_expect_msg( c_identifier );
         }
         c_name_of( tok, upper );
+        if ( cc->pass != 0 ) {
+            c_not_proc( upper );                /* (pass 0 knows only the DECLAREs above) */
+        }
         sfx = tok->ntype;
         c_next();
         c_need( TK_EQ, "=" );
@@ -2200,6 +2212,9 @@ static void param_list( PROC *proc, SCOPE *scope, uint8_t *deftype, int is_decla
                 c_expect_msg( c_identifier );
             }
             c_name_of( tok, upper );
+            if ( scope != NULL ) {
+                c_not_proc( upper );            /* (the procedure's own line, not a DECLARE) */
+            }
             sfx = tok->ntype;
             c_next();
             is_array = 0;

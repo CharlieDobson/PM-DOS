@@ -983,6 +983,7 @@ int c_var( VREF *ref, int for_store, int allow_whole )
         if ( proc->kind != PK_SUB ) {
             return 0;
         }
+        c_not_proc( upper );                    /* a SUB's name */
     }
     if ( tok->flags & TF_FN ) {
         return 0;                               /* a DEF FN, called */
@@ -1168,6 +1169,7 @@ SYM *c_array_slot( int need_dims )
         c_expect_msg( c_identifier );
     }
     c_name_of( tok, upper );
+    c_not_proc( upper );
     sym = var_lookup( upper, tok->ntype, SK_ARRAY, 0, &type, 0, 0 );
     if ( sym == NULL && cc->checking ) {
         /* the line check: a module's array seen from a procedure, say -
@@ -1318,6 +1320,7 @@ static void one_arg( PARAM *param, int parens, int by_value_only )
             c_fail( c_param_mismatch );
         }
         c_name_of( tok, upper );
+        c_not_proc( upper );
         sym = var_lookup( upper, tok->ntype, SK_ARRAY, 0, &atype, 0, 0 );
         if ( sym == NULL ) {
             c_fail_err( E_ARRAY_UNDEF );
@@ -1415,8 +1418,8 @@ static QTYPE call_function( SYM *psym )
     TOKEN *tok = c_tok();
     int base;
 
-    if ( tok->ntype && tok->ntype != TKIND( proc->rettype ) ) {
-        c_fail_err( E_DUPLICATE );
+    if ( tok->ntype && tok->ntype != TKIND( proc->rettype ) && (!cc->checking || proc->kind == PK_DEFFN) ) {
+        c_fail_err( E_DUPLICATE );              /* (a FUNCTION's: when the program runs, as c_not_proc) */
     }
     if ( !proc->defined && !cc->checking ) {
         c_fail_err( proc->kind == PK_DEFFN ? E_FUNC_UNDEF : E_SUB_UNDEF );
@@ -1973,9 +1976,6 @@ static QTYPE parse_atom( void )
             /* a FUNCTION's name with no ( inside itself, being assigned,
                is not this; c_var took care of that case */
             return call_function( sym );
-        }
-        if ( sym != NULL ) {
-            c_fail_err( E_TYPE_MISMATCH );          /* a SUB used as a value */
         }
         if ( tok->flags & TF_FN ) {
             c_fail_err( E_FUNC_UNDEF );

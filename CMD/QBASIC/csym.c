@@ -477,6 +477,26 @@ SYM *sym_add( SCOPE *scope, const char *upper, int tkey, int kind )
     return sym;
 }
 
+/* A variable, an array, a constant or a parameter with a SUB's or a
+   FUNCTION's name, whatever its suffix, is QBasic's "Duplicate
+   definition", at the name (the current token), when the program is run.
+   The line check leaves it alone, as QBasic does not look at names when
+   a line is typed.  (With a FUNCTION no DECLARE names, QBasic puts some
+   of these at the FUNCTION line, or says "Type mismatch"; here they stay
+   at the name.) */
+void c_not_proc( const char *upper )
+{
+    SYM *sym;
+
+    if ( cc->checking ) {
+        return;
+    }
+    sym = sym_find( &cc->module, upper, 0, SK_PROC );
+    if ( sym != NULL && cc->procs[sym->proc].kind != PK_DEFFN ) {
+        c_fail_err( E_DUPLICATE );
+    }
+}
+
 unsigned int scope_alloc( SCOPE *scope, unsigned int size, int is_static )
 {
     unsigned int *where = is_static ? &scope->ssize : &scope->size;

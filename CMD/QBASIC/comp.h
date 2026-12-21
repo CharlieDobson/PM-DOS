@@ -256,6 +256,7 @@ void         scope_init( SCOPE *scope, int proc );
 SCOPE       *scope_new( int proc );             /* from the pool, chained for freeing */
 SYM         *sym_find( SCOPE *scope, const char *upper, int tkey, int kind );
 SYM         *sym_add( SCOPE *scope, const char *upper, int tkey, int kind );
+void         c_not_proc( const char *upper );   /* a SUB's or FUNCTION's name: Duplicate definition */
 unsigned int scope_alloc( SCOPE *scope, unsigned int size, int is_static );
 void         scope_note_str( SCOPE *scope, unsigned int off );
 void         scope_note_arr( SCOPE *scope, unsigned int off );

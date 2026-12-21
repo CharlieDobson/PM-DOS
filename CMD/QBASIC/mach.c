@@ -6,10 +6,12 @@
  * THERE IS NO REAL MODE HERE, so the first megabyte a program PEEKs and
  * POKEs is put together for it:
  *
- *   its own variables   VARSEG and VARPTR hand out segments for the
- *                       module's data (one "DGROUP", the default DEF
- *                       SEG), the frames, the statics, each array and
- *                       each string asked about; PEEK and POKE there
+ *   its own variables   VARSEG and VARPTR hand out places in "DGROUP",
+ *                       the default DEF SEG, for what QBasic keeps there
+ *                       - the module's data, the procedures' frames and
+ *                       STATIC variables and string arrays (while they
+ *                       fit), SADD's strings - and segments of their own
+ *                       for the rest; PEEK and POKE there
  *                       reach the real bytes, and no further - but a
  *                       string variable reads as QBasic's descriptor
  *                       (the length, then SADD's offset), and a POKE to
@@ -265,22 +267,152 @@ void mem_forget( const uint8_t *lo, const uint8_t *hi )
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* DGROUP                                                              */
+/* ------------------------------------------------------------------ */
+
+/* DGROUP, the default segment, holds what QBasic keeps there: the
+   module's data from offset 0 (and the room the Immediate window's
+   variables have), SADD's strings in the top half, and between the two
+   the room for a procedure's frames and STATIC variables and for string
+   arrays, each given a place when VARPTR or VARSEG first asks about it.
+   A block that does not fit there gets a segment of its own. */
+
+/* where SADD's strings go in DGROUP: above the module's data and the
+   room the Immediate window's variables have */
+static uint32_t sadd_low( void )
+{
+    uint32_t low = (vm.gcap + 15) & ~15UL;
+
+    if ( low < 0x8000UL ) {
+        low = 0x8000UL;
+    }
+    if ( low > 0xF000UL ) {
+        low = 0xF000UL;                         /* a module of 60K: at least 4K of room */
+    }
+    return low;
+}
+
+/* the room's bottom; its top is sadd_low() (no room when this is not
+   below it) */
+static uint32_t room_low( void )
+{
+    return (vm.gcap + 15) & ~15UL;
+}
+
+/* is [lin, lin + size) clear of every region? */
+static int lin_clear( uint32_t lin, uint32_t size )
+{
+    int i;
+
+    for ( i = 0; i < nregions; i++ ) {
+        if ( regions[i].lin < lin + size && lin < regions[i].lin + regions[i].size ) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* the lowest clear place in the room for a block of "size" bytes, on a
+   paragraph: its linear address, or 0 for none */
+static uint32_t room_fit( uint32_t size )
+{
+    uint32_t at = room_low(), top = sadd_low(), lin;
+    int i;
+
+    for ( ;; ) {
+        if ( at >= top || size > top - at ) {
+            return 0;
+        }
+        lin = (uint32_t)DGROUP * 16 + at;
+        for ( i = 0; i < nregions; i++ ) {
+            if ( regions[i].lin < lin + size && lin < regions[i].lin + regions[i].size ) {
+                break;
+            }
+        }
+        if ( i == nregions ) {
+            return lin;
+        }
+        /* past the block in the way (it ends above "at", so this moves up) */
+        at = (regions[i].lin + regions[i].size - (uint32_t)DGROUP * 16 + 15) & ~15UL;
+    }
+}
+
+/* a frame's place in the room: the frames go down from its top as the
+   calls' stack does, so a deeper call's variables are lower and a call
+   at the same depth has the same place.  0 = below the room. */
+static uint32_t frame_lin( const FRAME *frame )
+{
+    uint32_t top = sadd_low(), low = room_low();
+    uint32_t end = (uint32_t)(frame->mine - vm.farena) + frame->mine_size;
+
+    if ( low >= top || end > top - low ) {
+        return 0;
+    }
+    return (uint32_t)DGROUP * 16 + (top - end);
+}
+
+/* the call whose frame holds "addr", or NULL */
+static FRAME *frame_at( const uint8_t *addr )
+{
+    unsigned int k;
+
+    for ( k = vm.nframes; k-- > 0; ) {
+        FRAME *frame = &vm.frames[k];
+        if ( addr >= frame->mine && addr < frame->mine + frame->mine_size ) {
+            return frame;
+        }
+    }
+    return NULL;
+}
+
+#define ROOM_FIT    1           /* (no DGROUP address: DGROUP starts at 10000h) */
+
+/* The region of a block QBasic keeps in DGROUP: the one it was given
+   before, else a place in the room - "lin", or with ROOM_FIT the lowest
+   clear one - if that is clear, else a segment of its own (lin 0). */
+static REGION *dgroup_block( uint8_t *base, uint32_t size, uint32_t lin, int strs )
+{
+    int i;
+
+    for ( i = nregions - 1; i >= 0; i-- ) {
+        if ( regions[i].base == base && regions[i].slot == NULL ) {
+            if ( regions[i].size == size ) {
+                region_strs[i] = (uint8_t)strs;
+                return &regions[i];
+            }
+            region_drop( i );                   /* (not this block's: never grown in place) */
+            break;
+        }
+    }
+    if ( lin == ROOM_FIT ) {
+        lin = room_fit( size );
+    } else if ( lin != 0 && !lin_clear( lin, size ) ) {
+        lin = 0;
+    }
+    return region_for( base, size, lin, NULL, strs );
+}
+
 /* where a variable is, as segment and offset */
 static void address_of( uint8_t *addr, uint16_t *seg, uint32_t *off )
 {
     PROGRAM *prog = vm.prog;
     REGION *r = NULL;
+    FRAME *frame;
     int i;
 
     if ( addr >= vm.gdata && addr < vm.gdata + prog->gsize && prog->gsize <= 0xFFF0UL ) {
         r = region_for( vm.gdata, prog->gsize, (uint32_t)DGROUP * 16, NULL, STRS_SOME );
     } else if ( addr >= vm.farena && addr < vm.farena + vm.fcap ) {
-        r = region_for( vm.farena, vm.fcap, 0, NULL, STRS_SOME );
+        frame = frame_at( addr );
+        if ( frame != NULL ) {
+            r = dgroup_block( frame->mine, frame->mine_size, frame_lin( frame ), STRS_SOME );
+        }
     } else {
         for ( i = 0; i < prog->nprocs && r == NULL; i++ ) {
             PROC *proc = &prog->procs[i];
             if ( proc->static_data && addr >= proc->static_data && addr < proc->static_data + proc->static_size ) {
-                r = region_for( proc->static_data, proc->static_size, 0, NULL, STRS_SOME );
+                r = dgroup_block( proc->static_data, proc->static_size, ROOM_FIT, STRS_SOME );
             }
         }
     }
@@ -305,6 +437,11 @@ static void address_of( uint8_t *addr, uint16_t *seg, uint32_t *off )
             r = region_for( addr, size, 0, NULL, STRS_SOME ); /* (the module's data) */
         }
     }
+    if ( r->lin >= (uint32_t)DGROUP * 16 && r->lin < (uint32_t)DGROUP * 16 + 0x10000UL ) {
+        *seg = DGROUP;                          /* (every block there ends below 64K) */
+        *off = r->lin - (uint32_t)DGROUP * 16 + (uint32_t)(addr - r->base);
+        return;
+    }
     *seg = (uint16_t)(r->lin >> 4);
     *off = (uint32_t)(addr - r->base) + (r->lin & 15);
     if ( *off > 0xFFFFUL ) {
@@ -314,7 +451,8 @@ static void address_of( uint8_t *addr, uint16_t *seg, uint32_t *off )
 }
 
 /* VARPTR, VARSEG and SADD take the variable's address; an array's
-   element is registered with its whole array */
+   element is registered with its whole array - a string array in DGROUP,
+   as QBasic keeps it, any other in a segment of its own */
 static void register_array_of( uint8_t *addr )
 {
     AREA area;
@@ -328,8 +466,11 @@ static void register_array_of( uint8_t *addr )
         for ( i = 0; i < area.narrs; i++ ) {
             arr = *(ARR **)(area.data + area.arrs[i]);
             if ( arr && addr >= arr->data && addr < arr->data + arr->count * arr->esize ) {
-                region_for( arr->data, arr->count * arr->esize, 0, NULL,
-                            TKIND( arr->type ) == TY_STR ? STRS_ALL : 0 );
+                if ( TKIND( arr->type ) == TY_STR ) {
+                    dgroup_block( arr->data, arr->count * arr->esize, ROOM_FIT, STRS_ALL );
+                } else {
+                    region_for( arr->data, arr->count * arr->esize, 0, NULL, 0 );
+                }
                 return;
             }
         }
@@ -386,21 +527,6 @@ void mem_own( STR **slot )
     if ( !text_set_len( slot, QS_LEN( *slot ) ) ) {
         vm_error( E_OUT_OF_STRSPACE );
     }
-}
-
-/* where SADD's strings go in DGROUP: above the module's data and the
-   room the Immediate window's variables have */
-static uint32_t sadd_low( void )
-{
-    uint32_t low = (vm.gcap + 15) & ~15UL;
-
-    if ( low < 0x8000UL ) {
-        low = 0x8000UL;
-    }
-    if ( low > 0xF000UL ) {
-        low = 0xF000UL;                         /* a module of 60K: at least 4K of room */
-    }
-    return low;
 }
 
 /* the offset of a string variable's text, the string made its own first
