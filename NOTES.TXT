@@ -45754,3 +45754,24 @@ by four clusters in all seven memory rows (FORMAT.COM and SYS.COM are
 larger), and nothing else; re-recorded, then a plain run: 137 x 7 and
 both display rows ok.  NLSTESTS matched; the VM's boot check the same
 but CHKDSK's four clusters more in use.
+
+NO MORE CLUSTERS THAN THE FAT NUMBERS (2026-12-21; AFTER-REVIEW.TXT
+item 51 F1, a wrong answer found by agent FAT44)
+  - MS-DOS 6.22's FORMAT makes FAT16 volumes, at 0.41% of sizes, whose
+FAT is a sector short of the data area: at 32,865 sectors the data
+area holds 8,192 clusters and the FAT numbers 8,190, which is what
+6.22 and both CHKDSKs count.  The kernel counted the data area's:
+21h/36h said 8,192, and the last two clusters' entries were the first
+ones of the sector past the first FAT - the second FAT's, or the
+root's.  Now the mount (DOS\FAT.INC, fm_typed) takes no more clusters
+than the FAT has entries for; the FAT type is still the data area's
+count, as MS-DOS takes it.
+  DELIVERED: BIN\PMDOS.SYS 216,544 (the same size, inside its pad);
+IMAGES; the VM's HD16 (PMDOS.SYS by FATREPL), HD32 and PMDOS.IMG.
+Measured in DOSBox-X with a second disk laid out as 6.22's FORMAT lays
+out 32,865 sectors (2K clusters, two FATs of 32 sectors): 21h/36h
+8,192 total before, 8,190 now; D: then filled to the last cluster -
+36h 0 free, clusters 8,190 and 8,191 in use, the second FAT's first
+entries still FFF8h FFFFh, the two FATs the same, the root whole,
+CHKDSK clean.  The same 375 warnings; RUNTESTS 137 x 7 ok, no baseline
+moved; NLSTESTS matched; the VM's boot check the same.

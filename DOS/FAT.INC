@@ -1514,6 +1514,29 @@ fm_is12:
         call    fat12_load
         jc      fm_iofail
 fm_typed:
+        ; NO MORE CLUSTERS THAN THE FAT HAS ENTRIES FOR.  MS-DOS 6.22's
+        ; FORMAT makes FAT16 volumes, at 0.41% of sizes, whose FAT is a
+        ; sector short of the data area: at 32,865 sectors 8,192
+        ; clusters of data and 8,190 the FAT can number, which is what
+        ; 6.22 and its CHKDSK count (measured, FAT44.TXT).  The type
+        ; stays the data area's, as MS-DOS takes it; the clusters used
+        ; are the ones with entries.  Until 2026-12-21 the last two
+        ; counted here, 21h/36h said 8,192, and their entries were the
+        ; first ones of the sector past the FAT - the second FAT's, or
+        ; the root's.
+        mov     eax,[fat_spf]           ; 512-byte sectors (fm_scale)
+        mov     ecx,512 * 8
+        mul     ecx                     ; EDX:EAX = the FAT's bits
+        movzx   ecx,byte ptr [fat_type] ; 12, 16 or 32 to an entry
+        cmp     edx,ecx
+        jae     fm_capped               ; more entries than 32 bits number
+        div     ecx                     ; EAX = the FAT's entries
+        sub     eax,2                   ; 0 and 1 are not clusters
+        jbe     fm_fail
+        cmp     eax,[fat_totclus]
+        jae     fm_capped
+        mov     [fat_totclus],eax
+fm_capped:
         call    fat_checkmedia
         jc      fm_fail
         call    vfl_mounted                     ; and the clean-shutdown bit,
