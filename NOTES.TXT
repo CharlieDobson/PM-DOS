@@ -45128,3 +45128,33 @@ of the caller's stack, for the error class and action (AFTER-REVIEW
 item 37 N17).  On S:: the same 375 warnings; RUNTESTS's SFTSCAN "at"
 lines moved with RMDOS's size, re-recorded by a full -Update, then a
 plain run: 137 x 7 ok; NLSTESTS matched; the VM's boot check the same.
+
+EDIT: FIND OFFERS A SELECTION ONLY; CTRL+LEFT AND REPLACE AS DOS 7'S
+(2026-12-20; AFTER-REVIEW.TXT items 27 to 29, found by item 15's
+measurements; 27 the recommended fix, 28 and 29 as DOS 7's EDIT)
+  - Find and Replace offer the text selected on one line, and nothing
+else, as DOS 7's EDIT.  They offered the word at the cursor (27).
+  - Ctrl+Left goes one character back first, then back over what is
+not a word and to the start of the word before, as DOS 7's EDIT: from
+a word's second letter it goes to the word before, and it passes a
+one-letter word just before the cursor (28).  Measured further on DOS
+7 and copied: from past the end of a line there is no step; a line
+with no word before the cursor is left for the line above; blank lines
+are passed (ours stopped on an empty line); on each line above, the
+same step back from its end comes first.
+  - Replace and Replace All run from the cursor to the end of the file
+and leave the text above the cursor, as DOS 7's EDIT, which was
+measured asking at each one too (29).  They went on from the top of
+the file back to the cursor.  The Find and Replace help pages say so.
+  DELIVERED: BIN\EDIT.EXE 67,476 (67,640); IMAGES; the VM's HD16
+(EDIT.EXE by FATREPL), HD32 and PMDOS.IMG.  Tested: item 15's runs
+again on ours: Ctrl+Left over every mark and from inside words now
+gives DOS 7's file byte for byte; the Find boxes are DOS 7's, empty
+without a selection; Replace All from line 1 leaves line 0 as DOS 7's
+does, line 1 differing only by item 31 (90h).  New runs, the same on
+DOS 7 and ours: Ctrl+Left past the end, at column 1, from leading
+spaces and over blank lines, and Replace asking at each one from line
+2 of 4.  On S:: the same 375 warnings; RUNTESTS's RMTEST showed one
+cluster more free (EDIT.EXE took one fewer), re-recorded by a full
+-Update, then a plain run: 137 x 7 ok; NLSTESTS matched; the VM's boot
+check the same but for that cluster.

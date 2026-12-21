@@ -172,9 +172,9 @@ static const char *const topic_save[] = {
 static const char *const topic_find[] = {
     "Finding text",
     "",
-    "Type what to look for; the word at the cursor is offered.  Match",
-    "Case makes \"Cat\" and \"cat\" different; Match Whole Word Only",
-    "skips it inside longer words.  The search starts at the cursor and",
+    "Type what to look for; selected text is offered.  Match Case",
+    "makes \"Cat\" and \"cat\" different; Match Whole Word Only skips a",
+    "match inside a longer word.  The search starts at the cursor and",
     "goes round from the end to the top.  F3 finds the next one.",
     "",
     "@AThe list of subjects",
@@ -187,7 +187,8 @@ static const char *const topic_replace[] = {
     "Type what to look for and what to put in its place.  Replace",
     "stops at each one and asks: Replace it, Skip it, or Cancel the",
     "rest.  Replace All changes every one without asking.  Either",
-    "way it starts at the cursor and goes all the way round the file.",
+    "way the changes run from the cursor to the end of the file; the",
+    "text above the cursor is not changed.",
     "",
     "@AThe list of subjects",
     NULL

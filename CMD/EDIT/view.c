@@ -370,8 +370,8 @@ void view_place_cursor( VIEW *view )
 
 /* A word as DOS 7's EDIT has one, measured: A-Z, a-z, 0-9, the
    underscore, # and `, and every byte from 80h up.  Ctrl+Left and
-   Ctrl+Right, a double click, Find's Whole Word and the word Find
-   offers all ask this one test. */
+   Ctrl+Right, a double click and Find's Whole Word all ask this one
+   test. */
 int edit_word_ch( int ch )
 {
     return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
@@ -400,6 +400,14 @@ static void word_right( VIEW *view, unsigned int *line, unsigned int *col )
     *col = doc_col_of( view->doc, text, index );
 }
 
+/* Ctrl+Left as DOS 7's EDIT does it, measured: one character back
+   first, then back over what is not a word and to the start of the
+   word before.  So from a word's second letter the cursor goes to the
+   word before, and a one-letter word just before the cursor is passed.
+   From past the end of a line there is no step: the search starts at
+   the end.  A line with no word before the cursor is left for the line
+   above, blank lines are passed, and on each line above the same step
+   back from its end is taken first. */
 static void word_left( VIEW *view, unsigned int *line, unsigned int *col )
 {
     LINE *text = doc_line( view->doc, *line );
@@ -407,11 +415,16 @@ static void word_left( VIEW *view, unsigned int *line, unsigned int *col )
 
     if ( index > text->len ) {
         index = text->len;
-    }
-    while ( index > 0 && !edit_word_ch( (uint8_t)text->text[index - 1] ) ) {
+    } else if ( index > 0 ) {
         index--;
     }
-    if ( index == 0 ) {
+    for ( ;; ) {
+        while ( index > 0 && !edit_word_ch( (uint8_t)text->text[index - 1] ) ) {
+            index--;
+        }
+        if ( index > 0 ) {
+            break;
+        }
         if ( *line == 0 ) {
             *col = 0;
             return;
@@ -419,7 +432,7 @@ static void word_left( VIEW *view, unsigned int *line, unsigned int *col )
         (*line)--;
         text = doc_line( view->doc, *line );
         index = text->len;
-        while ( index > 0 && !edit_word_ch( (uint8_t)text->text[index - 1] ) ) {
+        if ( index > 0 ) {
             index--;
         }
     }

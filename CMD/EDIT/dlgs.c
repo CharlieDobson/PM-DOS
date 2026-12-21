@@ -578,13 +578,13 @@ void find_again( void )
     }
 }
 
-/* the word under the cursor, to offer in the Find field */
-static void word_at_cursor( char *out, unsigned int max )
+/* the selection, to offer in the Find field.  DOS 7's EDIT offers a
+   selection and nothing else, measured: not the word at the cursor. */
+static void sel_to_find( char *out, unsigned int max )
 {
     VIEW *view = app_view();
     LINE *line = doc_line( view->doc, view->line );
     POS from, to;
-    unsigned int start, end;
 
     out[0] = 0;
     if ( view_has_sel( view ) ) {
@@ -593,22 +593,6 @@ static void word_at_cursor( char *out, unsigned int max )
             mem_cpy( out, line->text + from.col, to.col - from.col );
             out[to.col - from.col] = 0;
         }
-        return;
-    }
-    start = doc_index_of( view->doc, line, view->col );
-    if ( start >= line->len || !edit_word_ch( (uint8_t)line->text[start] ) ) {
-        return;
-    }
-    while ( start > 0 && edit_word_ch( (uint8_t)line->text[start - 1] ) ) {
-        start--;
-    }
-    end = start;
-    while ( end < line->len && edit_word_ch( (uint8_t)line->text[end] ) ) {
-        end++;
-    }
-    if ( end - start < max ) {
-        mem_cpy( out, line->text + start, end - start );
-        out[end - start] = 0;
     }
 }
 
@@ -747,9 +731,9 @@ static void replace_all( int verify )
 {
     VIEW *view = app_view();
     DOC *doc = view->doc;
-    POS at = view_pos( view ), limit, found, end;
+    POS at = view_pos( view ), found, end;
     unsigned int find_len = str_len( find_text ), change_len = str_len( change_text );
-    int wrapped = 0, changed = 0, stopped = 0, cancelled = 0, answer, rc;
+    int changed = 0, stopped = 0, cancelled = 0, answer, rc;
     LINE *line = doc_line( doc, at.line );
     SKIPS skips;
 
@@ -757,18 +741,13 @@ static void replace_all( int verify )
         at.col = line->len;
     }
     mem_set( &skips, 0, sizeof( skips ) );
-    limit = at;                             /* where it started, to stop at */
+    /* from the cursor to the end of the file and no further: the text
+       above the cursor stays as it is, as in DOS 7's EDIT (measured) */
     for ( ;; ) {
         end.line = doc->count - 1;
         end.col = doc_line( doc, end.line )->len;
-        if ( !search_range( doc, at, wrapped ? limit : end, &found ) ) {
-            if ( wrapped ) {
-                break;
-            }
-            wrapped = 1;
-            at.line = 0;
-            at.col = 0;
-            continue;
+        if ( !search_range( doc, at, end, &found ) ) {
+            break;
         }
         if ( verify ) {
             select_match( view, found );
@@ -805,10 +784,6 @@ static void replace_all( int verify )
         }
         at = found;
         at.col += change_len;
-        /* a change before the starting point, on its line, moves it */
-        if ( found.line == limit.line && found.col < limit.col ) {
-            limit.col = limit.col + change_len - find_len;
-        }
         changed++;
     }
     view->sel = 0;
@@ -840,7 +815,7 @@ int dlg_find( int replace )
 
     mem_set( ctl, 0, sizeof( ctl ) );
     mem_set( &dlg, 0, sizeof( dlg ) );
-    word_at_cursor( text, sizeof( text ) );
+    sel_to_find( text, sizeof( text ) );
     if ( text[0] == 0 ) {
         str_cpy( text, find_text );
     }
