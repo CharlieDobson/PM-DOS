@@ -45486,3 +45486,56 @@ pq-G): every screen the same as QBasic's but the message's words.  The
 same 375 warnings; RUNTESTS 137 x 7 ok, no baseline moved (one lane's
 SFTSCAN found one name fewer once and matched when run again);
 NLSTESTS matched; the VM's boot check the same.
+
+FCB CLOSE, 13h, 17h AND 5Ch ANSWER AS 6.22; A CHILD'S LOCK ENDS WITH IT
+UNDER WFW'S 32-BIT FILE ACCESS (2026-12-21; AFTER-REVIEW.TXT item 35,
+the recommended fixes)
+  - 5Ch with an AL other than 0 or 1 is 1 at locus 1 whatever BX is,
+as 6.22: $LockOper looks at AL first (DOS4SRC dos\lock.asm).  The
+kernel said 6 for a bad handle with it (N1).  RMDOS answered so
+already.
+  - 10h of an FCB whose file is no longer open: with SHARE, AL=0 and
+59h and its locus as they were; without SHARE the same for an FCB not
+written since its open, as 6.22.  The kernel opened the file again
+each time, so 59h's locus was 2 (L-a, L-c), and without SHARE a file
+deleted meanwhile was FFh and 2 (N2).  An FCB that was written is
+opened again and closed as before (FCB3.TXT C3).  The kernel keeps
+the mark in bit 7 of the FCB's drive byte (FCBR_WROTE, INC\PMDOS.INC),
+as RMDOS keeps FBB_WROTE.
+  - Without SHARE, 59h's locus is 1 after 13h has deleted a file, and
+after 17h for every file but the first, renamed or refused, as 6.22:
+DOS_DELETE and DOS_RENAME ask SHARE about each file, and DOS_RENAME
+walks the new name's path for the first file only (DOS4SRC
+dos\delete.asm, dos\rename.asm).  The kernel and RMDOS said 2 (L-b).
+RMDOS's is rd_nsfcb (RMDEV3.INC), not on a share.
+  - RMDOS under WfW's 32-bit file access: an FCB write to a file that
+16h made read-only is refused, AL=01 and nothing written, as on 6.22
+(DOS_WRITE's Check_FCB_RO, DOS4SRC dos\disk.asm).  It wrote the file
+(N3 a).  On a PM-DOS share the server decides, as before (FCB2 R9).
+  - RMDOS empties a handle's slot before it closes the file, as $close
+does (DOS4SRC dos\handle.asm).  IFSMGR keeps a process's locks on a
+file while the process's handle table names it, so under WfW's 32-bit
+file access a lock a child took through an inherited handle outlived
+the child: the parent's read of those bytes was 5 and its lock 21h,
+where 6.22 does both (N3 b).  One place for every close
+(sft_release, RMFILE2.INC jfn_free).
+  - Measured, not changed: under WfW's 32-bit file access, 11h/12h and
+4Eh/4Fh with attribute 08h list a disk's long-name entries after the
+label.  6.22 with WfW lists the same pieces on a disk that has them:
+it is VFAT's answer (N3 c).
+  DELIVERED: BIN\PMDOS.SYS 216,544 (the same size, inside its pad),
+RMDOS.SYS 57,790 (57,739); IMAGES; the VM's HD16 (PMDOS.SYS and
+RMDOS.SYS by FATREPL), HD32 and PMDOS.IMG.  Tested by agent FCB35 in a
+copy of the tree, in QEMU, against MS-DOS 6.22: FCB3's FQ3 at the
+prompt with SHARE and SHARE=OFF, line for line 6.22's but the label,
+NUL's count and 714Eh; in WfW 3.11 boxes (VSHARE, neither, 32-bit file
+access, 32-bit file and disk access) line for line 6.22's but the
+label, NUL's count and VFAT's long-name pieces; on a share (the SMB1
+peer) the same as before.  LOC6's L6 and GONE at the prompt and in
+boxes as before but GONE's 10h with SHARE, at locus 1 now as on 6.22.
+CHKDSK clean after every run.  The same 375 warnings.  RUNTESTS moved
+SFTSCAN.OUT on every row (RMDOS's "CON" names move with its code),
+re-recorded by a full -Update, then a plain run: 137 x 7 ok but one
+lane's SFTSCAN, which found one name fewer (00000F9A) and matched when
+run again - the same as in the item 45 run, before this change.
+NLSTESTS matched; the VM's boot check the same.

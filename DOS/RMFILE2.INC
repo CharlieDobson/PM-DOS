@@ -600,11 +600,21 @@ sar_done:
 ; that after each megabyte it adds to its swap file: the megabyte was
 ; in this DOS's FAT window and nowhere else, and the directory still
 ; gave the old length, for as long as the file stayed open.
+;
+; THE HANDLE'S SLOT IS EMPTIED FIRST, before the file is closed, as
+; $close frees the JFN before DOS_CLOSE (DOS4SRC dos\handle.asm).  A
+; redirector looks: IFSMGR, under Windows for Workgroups' 32-bit file
+; access, keeps a process's locks on a file at 1106h while the process's
+; table still names the file, so a lock a child took through an inherited
+; handle outlived the child until 2026-12-21.  MS-DOS 6.22 lets it go
+; with the child (measured, FCB35.TXT).  The callers' own FFh after this
+; is for a slot whose entry was already gone.
 sft_release:
         push    si
         push    ax
         call    sft_get
         jc      srl_done
+        call    jfn_free
         call    sft_isnet
         je      srl_net
         cmp     word ptr [si+SFT_REF],0
@@ -643,6 +653,20 @@ srl_net:
         pop     es
         popa
         jmp     short srl_done
+
+;--- jfn_free - BX = an open handle of rd_psp's (sft_get said so): its
+;--- slot FFh.  Every register kept.
+jfn_free:
+        push    es
+        push    cx
+        push    di
+        mov     es,[rd_psp]
+        call    jft_ptr
+        mov     byte ptr es:[bx+di],0FFh
+        pop     di
+        pop     cx
+        pop     es
+        ret
 
 ;--- jft_alloc - a free slot in the process's table -> BX ------------
 ;=====================================================================
@@ -1849,7 +1873,8 @@ f13_rw:
         call    fat_freechain
 f13_nochain:
         mov     byte ptr [f13_hit],1
-f13_next:
+        call    rd_nsfcb                ; 59h's locus 1 without sharing,
+f13_next:                               ; as 6.22 (RMDEV3.INC)
         add     bx,DE_LEN
         cmp     bx,SECSIZE
         jb      f13_entry

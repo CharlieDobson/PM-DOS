@@ -521,6 +521,11 @@ rlb_out:
 ;--- either way, LOC6.TXT G7) nor 4Bh's open, as the kernel's: the
 ;--- function as it was asked (rs_end), which 4301h's AX has replaced in
 ;--- this frame by now.  All but the flags kept.
+;---
+;--- rd_nsfcb - the same for a file 13h deletes or 17h renames, which
+;--- MS-DOS 6.22 asks SHARE about too (REN_DEL_Check, DOS4SRC dos\
+;--- delete.asm): 59h's locus 1 after it without sharing (measured,
+;--- FCB35.TXT).  The function is not looked at.  All but the flags kept.
 rd_noshare:
         cmp     byte ptr [rs_on],0
         jne     rns_out
@@ -536,6 +541,11 @@ rns_pop:
         pop     si
         pop     es
 rns_out:
+        ret
+rd_nsfcb:
+        cmp     byte ptr [rs_on],0
+        jne     rns_out
+        mov     byte ptr [rd_callloc],1
         ret
 
 ;--- sda_userax - AX = the caller's AX (RMDOS.ASM, i21): USER_IN_AX in

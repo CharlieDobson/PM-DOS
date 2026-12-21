@@ -120,11 +120,19 @@ f0F_bad:
 ; (DOS4SRC dos\fcbio.asm, $FCB_Close: no SFT is regenerated for a
 ; network FCB's close, and the close says it went well).
 ;
-; NOR WITH SHARE, when it cannot be opened again: AL = 0 and 59h as it
-; was, as $FCB_Close answers when FCBRegen refuses a close with the
-; sharer present (DOS4SRC dos\fcbio.asm) and MS-DOS 6.22 with SHARE
-; answers after the file was deleted (measured, FCB3.TXT C2).  It said
-; FFh and 2 until 2026-12-20.
+; NOR WITH SHARE: AL = 0 and 59h as it was, locus too, as $FCB_Close
+; answers with the sharer present, where FCBRegen makes no entry
+; (DOS4SRC dos\fcbio.asm), and MS-DOS 6.22 with SHARE answers, the file
+; deleted or not (measured, FCB3.TXT C2; FCB35.TXT).  It said FFh and 2
+; until 2026-12-20, and until 2026-12-21 it opened the file again,
+; which left 59h's locus at 2.
+;
+; NOR WITHOUT IT, FOR AN FCB NOT WRITTEN SINCE ITS OPEN (FCBR_WROTE):
+; the same answer, as MS-DOS 6.22 without SHARE gives it for one whose
+; file was deleted (measured, FCB35.TXT).  One that was written is
+; opened again and closed, FFh and 2 if the file is gone, as FCBRegen
+; makes its entry again, dirty (FCB3.TXT C3).  RMDOS's fn10 is the
+; same (FBB_WROTE).  Every one was opened again until 2026-12-21.
 ;=====================================================================
 fn10:
         mov     edx,[ebp+F_EDX]
@@ -133,8 +141,13 @@ fn10:
         jnc     f10_have
         call    fcb_netdrv              ; a share's that is not: nothing
         jnc     fcb_ok                  ; to close
+        cmp     byte ptr [share_on],0
+        jne     fcb_ok
+        mov     esi,[fq_ptr]
+        test    byte ptr [esi+FCBR_DRV],FCBR_WROTE
+        jz      fcb_ok
         call    fcb_bind
-        jc      f10_bad
+        jc      fcb_fail                ; AX = why (fcb_reopen)
 f10_have:
         mov     esi,edi
         call    sft_close
@@ -142,10 +155,6 @@ f10_have:
         cmp     byte ptr [sc_gone],0
         jne     f10_gone
         jmp     fcb_ok
-f10_bad:
-        cmp     byte ptr [share_on],0
-        jne     fcb_ok
-        jmp     fcb_fail
         ; THE ENTRY NO LONGER THE FILE'S: FFh, and the 2 the close noted
         ; for 59h (sc_body), as MS-DOS 6.22's $FCB_Close answers it
         ; (DOS4SRC dos\fcbio.asm; measured, LOC5.TXT item 4).  It said 0.
@@ -453,6 +462,11 @@ f13_free:
         pop     ebx
         jc      f13_end
         mov     byte ptr [fq_hit],1
+        ; 59h'S LOCUS IS 1 AFTER IT WITHOUT SHARE: DOS_DELETE asks SHARE
+        ; about each file it deletes (REN_DEL_Check, DOS4SRC dos\
+        ; delete.asm), and MS-DOS 6.22 without SHARE says 1 for a 13h
+        ; that deleted one (measured, FCB35.TXT).  It said 2.
+        call    loc_noshare
         jmp     short f13_next
 
         ; A FILE THAT MATCHED AND STAYED - read-only, held open, or a
@@ -751,6 +765,7 @@ fio_after:
         mov     [esi+FCB_FILSIZ],eax
         test    byte ptr [fq_op],FIOP_READ
         jnz     fio_tail
+        or      byte ptr [esi+FCBR_DRV],FCBR_WROTE     ; for fn10
         call    get_dostime             ; a write stamps the FCB, exactly as
         mov     [esi+FCB_FTIME],ax      ; the close will stamp the directory
         call    get_dosdate
@@ -953,6 +968,17 @@ f17_lp:
         call    ctx_restore
         jmp     f17_lp                  ; (which sets srch_attr again)
 f17_free:
+
+        ; EVERY FILE BUT THE FIRST IS AT LOCUS 1 WITHOUT SHARE, renamed
+        ; or refused: DOS_RENAME asks SHARE about each (REN_DEL_Check)
+        ; and walks the path of the new name after the first only
+        ; (DOS4SRC dos\rename.asm).  A taken name after a file renamed
+        ; was 5 at 2 here; MS-DOS 6.22 without SHARE says 1 (measured,
+        ; FCB35.TXT).
+        cmp     byte ptr [fq_hit],0
+        je      f17_first
+        call    loc_noshare
+f17_first:
 
         ; ITS LONG NAME, IF IT HAS ONE, IS NOTED NOW.  The search for
         ; the target name below leaves lfn_ok and lfn_first describing
@@ -2495,7 +2521,8 @@ fcb_adopt:
         mov     [esi+FCBR_OWN],eax
         mov     eax,[edi+SFT_DRIVE]
         inc     eax
-        mov     [esi+FCBR_DRV],al
+        and     byte ptr [esi+FCBR_DRV],FCBR_WROTE     ; (fcb_fill's to clear)
+        or      [esi+FCBR_DRV],al
         call    fcb_touch
         pop     esi
         pop     eax
@@ -2608,6 +2635,7 @@ fcb_fill:
         push    eax
         push    esi
         mov     esi,[fq_ptr]
+        and     byte ptr [esi+FCBR_DRV],(NOT FCBR_WROTE) AND 0FFh ; (fn10)
         mov     word ptr [esi+FCB_RECSIZ],128
         mov     word ptr [esi+FCB_EXTENT],0
         mov     eax,[edi+SFT_SIZE]

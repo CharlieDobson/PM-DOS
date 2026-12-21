@@ -244,7 +244,7 @@ jp_notchar:
         cmp     al,57h
         je      jp_bx
         cmp     al,5Ch
-        je      jp_bx
+        je      jp_5C
         cmp     al,68h
         je      jp_bx
         cmp     al,6Ah
@@ -284,6 +284,14 @@ jp_pass:
         clc
         ret
 
+        ; 5Ch'S AL IS LOOKED AT BEFORE ITS HANDLE: one that is not 0 or 1
+        ; is 1, "invalid function", at locus 1 whatever BX is, as
+        ; $LockOper tests AL first (DOS4SRC dos\lock.asm) and MS-DOS 6.22
+        ; answers (measured, FCB35.TXT).  fn5C says it.  A bad handle
+        ; with it was 6 here until 2026-12-21.
+jp_5C:
+        cmp     dl,1
+        ja      jp_pass
 jp_bx:
         movzx   ebx,word ptr [ebp+F_EBX]
         push    ebx

@@ -5476,6 +5476,8 @@ FCBR_DRV        EQU     19h                     ; db - drive it resolved to, 1-b
 FCBR_STAMP      EQU     1Ah                     ; dw - the entry's claim id
 FCBR_OWN        EQU     1Ch                     ; dd - the program that opened it
 FCBR_NONE       EQU     0FFh                    ; SFN value meaning "not bound"
+FCBR_WROTE      EQU     80h                     ; in FCBR_DRV: written since its
+                                                ; open or create (fn10)
 
 ; The four things an FCB read or write can be, in the two bits that
 ; distinguish them, plus the block flag that says CX holds a count.

@@ -290,6 +290,19 @@ fb17_put:
         mov     ax,5600h
         mov     si,OFFSET fn56
         call    fb_hcall
+        ; EVERY FILE BUT THE FIRST IS AT LOCUS 1 WITHOUT SHARING, done or
+        ; refused: DOS_RENAME asks SHARE about each (REN_DEL_Check) and
+        ; walks the path of the new name after the first only (DOS4SRC
+        ; dos\rename.asm).  59h said 2 here; MS-DOS 6.22 in a box without
+        ; VSHARE says 1 (measured, FCB35.TXT).  Not on a share.
+        pushf
+        test    byte ptr [fb_sbuf],80h
+        jnz     fb17_loc
+        test    byte ptr [fb_did],1
+        jz      fb17_loc
+        call    rd_nsfcb                ; (RMDEV3.INC)
+fb17_loc:
+        popf
         jc      fb17_bad
         or      byte ptr [fb_did],1
 fb17_more:
@@ -654,12 +667,32 @@ fbrd_file:
         mov     byte ptr [rd_iowr],0
         jmp     file_io
 
+;---
+;--- A REDIRECTOR'S FILE THAT ITS ENTRY CALLS READ-ONLY IS REFUSED TOO, as
+;--- DOS_WRITE refuses an FCB's before it asks whether the file is a
+;--- network one (DOS4SRC dos\disk.asm, Check_FCB_RO): IFSMGR's, with
+;--- Windows for Workgroups' 32-bit file access, after 16h made it so -
+;--- AL = 01 and nothing written, as on MS-DOS 6.22 (measured, FCB35.TXT).
+;--- Written until 2026-12-21.  Not the bridge's (n2_sftmine): on a share
+;--- the server decides, and Microsoft's redirector writes such a file.
 fb_write:
         mov     ax,ERR_ACCESS
         test    byte ptr [si+SFT_MODE],3
         jz      fbwr_deny               ; opened for reading
         call    sft_isnet
         jne     fbwr_ours
+        push    es
+        push    di
+        push    ds
+        pop     es
+        mov     di,si
+        call    n2_sftmine              ; ZF: the bridge's
+        pop     di
+        pop     es
+        je      fbwr_net
+        test    byte ptr [si+SFT_ATTR],ATTR_READONLY
+        jnz     fbwr_deny
+fbwr_net:
         mov     ax,1109h                ; (no bytes: the server cuts there;
         jmp     net_xfer                ; and a file 16h made read-only is
 fbwr_ours:                              ; written there, as WfW writes it)
