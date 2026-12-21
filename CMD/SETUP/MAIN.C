@@ -16,7 +16,10 @@
  *   - a PM-DOS already on the disk is upgraded, or reinstalled over when
  *     it is the same version (tgt.pmver);
  *   - the system files go in the root and everything else in the DOS
- *     directory, with SHELL= saying where (see CFG.C);
+ *     directory, with SHELL= saying where (see CFG.C); a reinstall puts
+ *     them where the installed CMD.EXE is, even the root (CFG.C pm_dir),
+ *     and with no CMD.EXE found makes the directory and names it in
+ *     CONFIG.SYS and AUTOEXEC.BAT;
  *   - two optional parts, chosen on a page of their own as 6.22 chose its
  *     programs: Networking, and the Windows support, which is offered
  *     only when Windows is on the drive.  Setup then offers to change
@@ -371,12 +374,26 @@ static void packed_page( void )
 #define ITEM_LEAVE      tx_item_exit
 #endif
 
+/* The system on drive C:, upgraded or reinstalled over: its country and
+   keyboard are the settings' defaults, and its directory is where the
+   files go - for a PM-DOS, where its CMD.EXE is (CFG.C pm_dir).  A
+   PM-DOS whose CMD.EXE Setup can't find gets the directory made, and
+   named in CONFIG.SYS and AUTOEXEC.BAT (opt.new_dir) */
+static void current_system( void )
+{
+    cfg_read_current();
+    if ( tgt.olddir[0] ) {
+        str_cpyn( opt.dosdir, tgt.olddir, sizeof( opt.dosdir ) );
+    }
+    opt.new_dir = tgt.state == TG_PMDOS && !tgt.cmd_found;
+}
+
 /* Get drive C: ready, or decide it is.  Comes back when the settings
    are next; restarts or leaves otherwise. */
 static void prepare_disk( void )
 {
     const char *items[2];
-    char item0[70], para[300];
+    char item0[70], para[400];
 
     ui_working( tx_checking );
     disk_examine();
@@ -451,6 +468,7 @@ static void prepare_disk( void )
 #endif
     case TG_MSDOS: {
         char para2[300];
+        current_system();
         sfmt( para, sizeof( para ), tx_upg_1, tgt.sysname, 'A' + tgt.drive );
         sfmt( para2, sizeof( para2 ), opt.no_uninstall ? tx_upg_2g : tx_upg_2,
               "OLD_DOS" );
@@ -467,9 +485,10 @@ static void prepare_disk( void )
     case TG_PMDOS: {
         /* an older PM-DOS is upgraded, the same one reinstalled */
         uint16_t mine = version_number( inf.version );
-        int up = tgt.pmver < mine;
+        int up = tgt.pmver < mine, len;
         char was[8];
 
+        current_system();
         sfmt( was, sizeof( was ), "%u.%02u", tgt.pmver >> 8, tgt.pmver & 0xFF );
         if ( tgt.pmver == 0 ) {
             sfmt( para, sizeof( para ), tx_up_old, 'A' + tgt.drive, inf.version );
@@ -479,6 +498,13 @@ static void prepare_disk( void )
             sfmt( para, sizeof( para ), tx_re_newer, was, 'A' + tgt.drive );
         } else {
             sfmt( para, sizeof( para ), tx_re_1, 'A' + tgt.drive );
+        }
+        str_catn( para, " ", sizeof( para ) );
+        len = str_len( para );
+        if ( opt.new_dir ) {
+            sfmt( para + len, sizeof( para ) - len, tx_re_nocmd, 'A' + tgt.drive, opt.dosdir );
+        } else {
+            str_catn( para, tx_re_keep, sizeof( para ) );
         }
         items[0] = up ? tx_up_item : tgt.pmver > mine ? tx_re_newer_item : tx_re_item;
         items[1] = ITEM_LEAVE;
@@ -950,6 +976,22 @@ static void directory_page( void )
     }
 }
 
+/* A reinstall that found no CMD.EXE (opt.new_dir): the directory is made
+   as directory_page makes it, without the page.  When it can't be, the
+   box says so and the page follows, for another path. */
+static void dir_for_reinstall( void )
+{
+    char text[PATHLEN + 80];
+
+    if ( make_dir( opt.dosdir ) == 0 ) {
+        return;
+    }
+    scr_desk( title );                  /* not over the settings page */
+    sfmt( text, sizeof( text ), tx_mkdir, opt.dosdir );
+    ui_notice( tx_mkdir_title, text, A_BAR, tx_keys_ex );
+    directory_page();
+}
+
 /* ------------------------------------------------------------------ */
 /* the optional parts                                                  */
 /* ------------------------------------------------------------------ */
@@ -1083,9 +1125,11 @@ static void windows_only( void )
     if ( tgt.state != TG_PMDOS ) {
         cannot( tx_w_nopm );
     }
-    cfg_read_current();
-    if ( tgt.olddir[0] ) {
-        str_cpyn( opt.dosdir, tgt.olddir, sizeof( opt.dosdir ) );
+    /* the files go where the installed CMD.EXE is; with none found, PM-DOS
+       is not whole, and /W has nowhere to put them */
+    current_system();
+    if ( opt.new_dir ) {
+        cannot( tx_w_nocmd );
     }
     if ( !win_find() ) {
         cannot( tx_w_nowin );
@@ -1178,18 +1222,22 @@ static void windows_done( void )
 /* One try at one of drive C:'s files: "which" is CF_CONFIG, CF_AUTOEXEC,
    or CF_NET for Networking's lines in CONFIG.SYS.  What is written is
    decided by what is on the drive: another DOS's files are upgraded, a
-   PM-DOS's get only a changed country or keyboard, a new system gets
+   PM-DOS's get only a changed country or keyboard - and the directory
+   Setup made, when it found no CMD.EXE (opt.new_dir) - a new system gets
    SETUP.INF's.  0 = written, or nothing to write */
 static int cfg_step( int which )
 {
+    int parts;
+
     if ( which == CF_NET ) {
         return cfg_net();
     }
     if ( tgt.state == TG_MSDOS ) {
-        return cfg_upgrade( 1, which );
+        return cfg_upgrade( UP_FULL, which );
     }
     if ( tgt.state == TG_PMDOS ) {
-        return opt.nls_changed ? cfg_upgrade( 0, which ) : 0;
+        parts = (opt.nls_changed ? UP_NLS : 0) | (opt.new_dir ? UP_DIR : 0);
+        return parts ? cfg_upgrade( parts, which ) : 0;
     }
     return cfg_write_new( which );
 }
@@ -1281,14 +1329,16 @@ static void saved_step( char *text, int max, const char *saved, const char *name
    (CF_ bits "saved") is to be copied into place; for one that could not
    be saved: the line CONFIG.SYS needs to find the system, the lines of
    Networking, the PATH - or, for a PM-DOS reinstalled, Setup again for
-   the country and keyboard */
+   the country and keyboard; a reinstall into a directory Setup made
+   (opt.new_dir) needs the SHELL= line and the PATH, as a new system does,
+   and Setup again for a country or keyboard that was changed */
 static void cfg_failed( int bad, int saved )
 {
     char names[48], one[20], lines[400], para[400], text[900];
     const char *dir = opt.dosdir;
     char final = tgt.final;
     uint16_t attr;
-    int nls = 0;
+    int nls = 0, same_dir = tgt.state == TG_PMDOS && !opt.new_dir;
 
     if ( !bad ) {
         return;
@@ -1303,12 +1353,13 @@ static void cfg_failed( int bad, int saved )
             str_catn( text, " ", sizeof( text ) );
             str_catn( text, para, sizeof( text ) );
         }
-    } else if ( tgt.state == TG_PMDOS ) {
+    } else if ( same_dir ) {
         nls = bad & CF_CONFIG;
     } else {
         if ( bad & CF_CONFIG ) {
             sfmt( para, sizeof( para ), tx_fix_cfg, dir, final, dir );
             note_add( text, sizeof( text ), para );
+            nls = tgt.state == TG_PMDOS && opt.nls_changed;
         }
         if ( bad & CF_NET ) {
             cfg_net_text( lines, sizeof( lines ) );
@@ -1324,7 +1375,7 @@ static void cfg_failed( int bad, int saved )
     }
     if ( saved & CF_AUTOEXEC ) {
         saved_step( text, sizeof( text ), "AUTOEXEC.NEW", "AUTOEXEC.BAT" );
-    } else if ( (bad & CF_AUTOEXEC) && tgt.state == TG_PMDOS ) {
+    } else if ( (bad & CF_AUTOEXEC) && same_dir ) {
         nls = 1;
     } else if ( bad & CF_AUTOEXEC ) {
         /* with no AUTOEXEC.BAT at all, the PATH line is a new line */
@@ -1333,6 +1384,9 @@ static void cfg_failed( int bad, int saved )
                                                                    : tx_fix_path_new,
               dir, final, dir );
         note_add( text, sizeof( text ), para );
+        if ( tgt.state == TG_PMDOS && opt.nls_changed ) {
+            nls = 1;
+        }
     }
     if ( nls ) {
         note_add( text, sizeof( text ), tx_fix_nls );
@@ -1425,7 +1479,7 @@ static void space_check( void )
 
     /* each file takes up to a cluster more than its bytes */
     need += (uint32_t)inf.nfiles * cluster;
-    if ( tgt.state == TG_PMDOS ) {
+    if ( tgt.state == TG_PMDOS && !opt.new_dir ) {
         return;                         /* the old files make room */
     }
     if ( !disk_space_ok( need ) ) {
@@ -1582,16 +1636,12 @@ void setup_main( void )
         leave( stopped ? 1 : 0 );
     }
 
-    prepare_disk();
-    if ( tgt.state == TG_MSDOS || tgt.state == TG_PMDOS ) {
-        cfg_read_current();
-        if ( tgt.olddir[0] ) {
-            str_cpyn( opt.dosdir, tgt.olddir, sizeof( opt.dosdir ) );
-        }
-    }
+    prepare_disk();                     /* and current_system for an upgrade */
     settings( 0 );
     if ( tgt.state != TG_PMDOS ) {
         directory_page();
+    } else if ( opt.new_dir ) {
+        dir_for_reinstall();
     }
     /* decided before anything changes: an upgrade's Uninstall disk says
        what the Windows support will do */

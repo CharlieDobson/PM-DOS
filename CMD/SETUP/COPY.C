@@ -392,14 +392,22 @@ void copy_dest( const INFFILE *file, char *dest, int max )
     path_join( dest, dir, file->dst, max );
 }
 
-/* The root copy of a file installed in the DOS directory (R in
-   SETUP.LST): CMD.EXE, which the kernel looks for in the root when the
-   startup files are bypassed.  -> 1 and its path, or 0 if it has none */
+/* A file installed in the DOS directory that has a copy in the root too
+   (R in SETUP.LST): CMD.EXE, which the kernel looks for in the root when
+   the startup files are bypassed.  None when the DOS directory is the
+   root itself, as a reinstall over a disk MKDISK made finds it */
+static int has_rootcopy( const INFFILE *file )
+{
+    return file->where == WH_DOS && (file->flags & FF_ROOTTOO) && str_len( opt.dosdir ) > 3;
+}
+
+/* The root copy of a file installed in the DOS directory (has_rootcopy).
+   -> 1 and its path, or 0 if it has none */
 int copy_rootdest( const INFFILE *file, char *dest, int max )
 {
     INFFILE root;
 
-    if ( file->where != WH_DOS || !(file->flags & FF_ROOTTOO) ) {
+    if ( !has_rootcopy( file ) ) {
         return 0;
     }
     root = *file;
@@ -640,7 +648,7 @@ uint32_t copy_total( int floppy )
         }
         total += inf.file[i].size;
         /* the root copy, written twice on drive C: (a floppy has one) */
-        if ( !floppy && (inf.file[i].flags & FF_ROOTTOO) && inf.file[i].where == WH_DOS ) {
+        if ( !floppy && has_rootcopy( &inf.file[i] ) ) {
             total += inf.file[i].size;
         }
     }

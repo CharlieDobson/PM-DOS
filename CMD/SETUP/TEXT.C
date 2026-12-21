@@ -188,13 +188,19 @@ const char TXFAR tx_h_upg_text[] =
     "PM-DOS does the work of, such as HIMEM.SYS, EMM386.EXE and SMARTDRV, "
     "are turned into REM lines. The files as they were are saved in OLD_DOS.";
 
+/* tx_re_1, tx_re_newer, tx_up_1 and tx_up_old are followed by tx_re_keep,
+   or by tx_re_nocmd when Setup found no CMD.EXE to copy over (MAIN.C
+   prepare_disk) */
 const char TXFAR tx_re_1[] =
     "PM-DOS is already installed on drive %c:. Setup will copy this version's "
-    "files over it. Your CONFIG.SYS and AUTOEXEC.BAT stay as they are.";
+    "files over it.";
 const char TXFAR tx_re_newer[] =
     "PM-DOS %s, a newer version than this one, is installed on drive %c:. "
-    "Setup will copy this version's files over it. Your CONFIG.SYS and "
-    "AUTOEXEC.BAT stay as they are.";
+    "Setup will copy this version's files over it.";
+const char TXFAR tx_re_keep[] = "Your CONFIG.SYS and AUTOEXEC.BAT stay as they are.";
+const char TXFAR tx_re_nocmd[] =
+    "Setup can't find CMD.EXE on drive %c:, so Setup will put the PM-DOS "
+    "commands in %s and name that directory in CONFIG.SYS and AUTOEXEC.BAT.";
 const char TXFAR tx_re_item[] = "Reinstall PM-DOS (recommended).";
 const char TXFAR tx_re_newer_item[] = "Reinstall PM-DOS.";
 const char TXFAR tx_h_re[] = "Reinstalling PM-DOS";
@@ -204,10 +210,10 @@ const char TXFAR tx_h_re_text[] =
 
 const char TXFAR tx_up_1[] =
     "PM-DOS %s is installed on drive %c:. Setup will upgrade it to PM-DOS "
-    "%s. Your CONFIG.SYS and AUTOEXEC.BAT stay as they are.";
+    "%s.";
 const char TXFAR tx_up_old[] =
     "An older version of PM-DOS is installed on drive %c:. Setup will upgrade "
-    "it to PM-DOS %s. Your CONFIG.SYS and AUTOEXEC.BAT stay as they are.";
+    "it to PM-DOS %s.";
 const char TXFAR tx_up_item[] = "Upgrade PM-DOS (recommended).";
 const char TXFAR tx_h_up[] = "Upgrading PM-DOS";
 const char TXFAR tx_h_up_text[] =
@@ -473,6 +479,9 @@ const char TXFAR tx_w_16[] =
 const char TXFAR tx_w_nopm[] =
     "PM-DOS isn't installed on drive %c:. SETUP /W adds the Windows support "
     "to a PM-DOS that is installed. To install PM-DOS, run Setup without /W.";
+const char TXFAR tx_w_nocmd[] =
+    "Setup can't find CMD.EXE on drive %c:. To reinstall PM-DOS, run Setup "
+    "without /W, and then run SETUP /W again.";
 const char TXFAR tx_w_nowin[] =
     "Setup can't find Windows on drive %c:. Install Windows 3.1 or Windows "
     "for Workgroups 3.11 first, and then run SETUP /W again.";

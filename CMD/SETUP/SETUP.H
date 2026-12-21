@@ -202,7 +202,10 @@ typedef struct {
     /* the system on it */
     char     sysname[24];          /* "MS-DOS 6.22", for the screens     */
     char     sysfile[2][13];       /* IO.SYS / MSDOS.SYS, or IBM's names */
-    char     olddir[PATHLEN];      /* where its commands are             */
+    char     olddir[PATHLEN];      /* where its commands are, as PM-DOS  */
+                                   /* names it; TG_PMDOS: "C:\" = the root */
+    int      cmd_found;            /* TG_PMDOS: olddir is where its      */
+                                   /* CMD.EXE is (cfg_read_current)      */
     uint16_t pmver;                /* TG_PMDOS: major*256+minor, 0 = before 0.70 */
     /* disk compression, on this drive or another (disk_examine) */
     int      packed;               /* PK_*                               */
@@ -220,6 +223,9 @@ typedef struct {
     int  floppy_drive;          /* 0 = A:                                */
     int  no_uninstall;          /* /G                                    */
     int  upgrade;               /* tgt.state is TG_MSDOS or TG_PMDOS     */
+    int  new_dir;               /* TG_PMDOS with no CMD.EXE found: dosdir */
+                                /* is made, and CONFIG.SYS and           */
+                                /* AUTOEXEC.BAT get to name it           */
     int  nls_changed;           /* the country or keyboard was changed   */
     int  want_net;              /* Networking is installed               */
     int  want_win;              /* the Windows support is installed      */
@@ -390,8 +396,13 @@ int  billboard_draw( int disk );        /* 0 = drawn; 1 = the disk has none */
 #define CF_CONFIG       0x01            /* CONFIG.SYS                    */
 #define CF_AUTOEXEC     0x02            /* AUTOEXEC.BAT                  */
 #define CF_NET          0x04            /* Networking's lines in CONFIG.SYS */
+/* what cfg_upgrade changes ("parts") */
+#define UP_NLS          0x01            /* the country, keyboard and code page lines */
+#define UP_DIR          0x02            /* SHELL=, the PATH, PM-DOS's drivers: its directory */
+#define UP_DOS          0x04            /* the rest of an upgrade over another DOS */
+#define UP_FULL         (UP_NLS | UP_DIR | UP_DOS)
 int  cfg_write_new( int which );
-int  cfg_upgrade( int full, int which );
+int  cfg_upgrade( int parts, int which );
 int  cfg_floppy( int drive, int which );
 int  cfg_retry( int (*write)( int which ), int which, const char *path );
                                         /* write offered again while it
@@ -404,7 +415,9 @@ void cfg_net_text( char *text, int max );       /* "DEVICE=..., ... and   */
 void cfg_names( char *names, int max, int bad, int letter );
                                         /* "C:\CONFIG.SYS and C:\AUTOEXEC.BAT" */
 void cfg_read_current( void );          /* country, keyboard and DOS dir
-                                           of the system being upgraded */
+                                           of the system being upgraded;
+                                           a PM-DOS's: where its CMD.EXE
+                                           is (tgt.cmd_found)            */
 int  cfg_has_device( const char *name );        /* CONFIG.SYS loads it */
 int  cfg_loads( const char *const *names, int count ); /* which, or -1   */
 int  cfg_net( void );                   /* [config.net]'s lines, if no   */

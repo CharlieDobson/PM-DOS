@@ -33,9 +33,14 @@
  * New lines go at the top of CONFIG.SYS, before any [menu] block, where
  * every configuration reads them.
  *
- * A REINSTALL of PM-DOS changes only the COUNTRY= and KEYB lines and the
- * code page lines that follow the country, and only when the country or
- * the keyboard layout was changed on the settings screen.
+ * A REINSTALL of PM-DOS writes its files where the installed CMD.EXE is
+ * (cfg_read_current), the root of a disk MKDISK made among them.  It
+ * changes only the COUNTRY= and KEYB lines and the code page lines that
+ * follow the country, and only when the country or the keyboard layout
+ * was changed on the settings screen - and, when no CMD.EXE was found and
+ * Setup made the directory (MAIN.C), the SHELL= line, the PATH and the
+ * DEVICE= lines of PM-DOS's own drivers, so that they name the new
+ * directory as a new install's do.
  *
  * NETWORKING, when it is installed on a new system or over another DOS,
  * adds [config.net]'s lines - the NE2000 driver, TCPIP.SYS and SMBFS.SYS
@@ -560,6 +565,18 @@ static uint16_t screen_page( const char **file )
     return 0;
 }
 
+/* "DEVICE=C:\DOS\SETVER.EXE": "head", then "name" in the PM-DOS
+   directory, then "tail".  The directory may be the root, "C:\", on a
+   reinstall (cfg_read_current), which takes no second '\' */
+static void dos_line( char *line, int max, const char *head, const char *name,
+                      const char *tail )
+{
+    char path[PATHLEN];
+
+    path_join( path, opt.dosdir, name, sizeof( path ) );
+    sfmt( line, max, "%s%s%s", head, path, tail );
+}
+
 /* "DEVICE=C:\DOS\DISPLAY.SYS CON=(EGA,,1)" when the screen needs a code
    page of its own (screen_page), "" when it does not */
 static void display_line( char *line, int max )
@@ -568,7 +585,7 @@ static void display_line( char *line, int max )
 
     line[0] = 0;
     if ( screen_page( &file ) ) {
-        sfmt( line, max, "DEVICE=%s\\DISPLAY.SYS CON=(EGA,,1)", opt.dosdir );
+        dos_line( line, max, "DEVICE=", "DISPLAY.SYS", " CON=(EGA,,1)" );
     }
 }
 
@@ -580,12 +597,14 @@ static void display_line( char *line, int max )
 static void codepage_lines( char *prepare, char *select, int max )
 {
     const char *file;
+    char head[40];
     uint16_t page = screen_page( &file );
 
     prepare[0] = 0;
     select[0] = 0;
     if ( page ) {
-        sfmt( prepare, max, "MODE CON CODEPAGE PREPARE=((%u) %s\\%s)", page, opt.dosdir, file );
+        sfmt( head, sizeof( head ), "MODE CON CODEPAGE PREPARE=((%u) ", page );
+        dos_line( prepare, max, head, file, ")" );
         sfmt( select, max, "MODE CON CODEPAGE SELECT=%u", page );
     }
 }
@@ -633,6 +652,9 @@ static void fill_dosdir( char *out, const char *in, int max )
                 out[len++] = *dir++;
             }
             in += 8;
+            if ( len && out[len - 1] == '\\' && *in == '\\' ) {
+                in++;                   /* the root, "C:\", and its '\' */
+            }
         } else {
             out[len++] = *in++;
         }
@@ -660,17 +682,106 @@ static int has_command( const char *dir, const char *name )
     return plat_get_attr( path, &attr ) == 0;
 }
 
+/* A directory Setup can install into: the root ("C:\", a PM-DOS's only),
+   or a path_valid one with room for a '\' and an 8.3 name after it */
+static int dir_fits( const char *dir )
+{
+    if ( str_len( dir ) == 3 && dir[1] == ':' && dir[2] == '\\' ) {
+        return 1;
+    }
+    return path_valid( dir ) && str_len( dir ) <= PATHLEN - 1 - 13;
+}
+
+/* The directory of the program a SHELL= line loads ("val" is past the
+   '='), as PM-DOS names it - "C:\DOS", or "C:\" for the root - when the
+   program is CMD.EXE on drive C:; "" for another program or drive.  The
+   kernel reads CONFIG.SYS in the root of drive C:, so a name with no
+   drive is on drive C:, and one with no directory is in the root. */
+static void shell_cmd_dir( const char *val, char *dir, int max )
+{
+    char word[PATHLEN], *path, *slash;
+    int len = 0;
+
+    dir[0] = 0;
+    val = skip_blanks( val );
+    while ( *val && *val != ' ' && *val != '\t' && *val != '/' &&
+            len < (int)sizeof( word ) - 1 ) {
+        word[len++] = *val++;
+    }
+    word[len] = 0;
+    str_upper( word );
+    path = word;
+    if ( word[0] && word[1] == ':' ) {
+        if ( word[0] != tgt.final ) {
+            return;
+        }
+        path = word + 2;
+    }
+    slash = str_rchr( path, '\\' );
+    if ( str_icmp( slash ? slash + 1 : path, "CMD.EXE" ) ) {
+        return;
+    }
+    if ( slash == NULL || slash == path ) {
+        sfmt( dir, max, "%c:\\", tgt.final );
+        return;
+    }
+    *slash = 0;
+    sfmt( dir, max, "%c:%s%s", tgt.final, *path == '\\' ? "" : "\\", path );
+}
+
+/* WHERE AN INSTALLED PM-DOS IS.  A reinstall puts its files where the
+   CMD.EXE the kernel starts is, found as the kernel finds it (DOS\
+   DOSMAIN.ASM, "NOT THERE, OR NOT OURS"): the one CONFIG.SYS's SHELL=
+   line names - "shell", from the last SHELL= line, which is the one the
+   kernel keeps - else CMD.EXE in the root.  That directory is the
+   system's own: the kernel looks there for COUNTRY.SYS, RMCD.SYS and the
+   rest (sys_open), the PATH finds the commands there, and the SHELL=
+   line, which a reinstall leaves alone, loads the new CMD.EXE from there.
+   It is C:\DOS on a disk Setup made and the root on one MKDISK made,
+   which has no SHELL= line.  A SHELL= directory counts while it is
+   there, even with its CMD.EXE gone: the line still names it, and the
+   reinstall puts CMD.EXE back.  The PATH is not asked (MKDISK's names
+   C:\TESTS as well), nor is a C:\DOS that no SHELL= line names, which
+   may be another DOS's left behind.  Found: olddir is the directory and
+   cmd_found is 1.  Not found, or a directory Setup cannot name: neither
+   changes, and the rules after this in cfg_read_current pick the
+   directory, which MAIN.C then makes (opt.new_dir). */
+static void pm_dir( const char *shell )
+{
+    char here[PATHLEN];
+
+    if ( shell[0] ) {
+        str_cpyn( here, shell, sizeof( here ) );
+        here[0] = (char)('A' + tgt.drive);
+        if ( !here[3] || dir_exists( here ) ) {
+            if ( dir_fits( shell ) ) {
+                str_cpyn( tgt.olddir, shell, sizeof( tgt.olddir ) );
+                tgt.cmd_found = 1;
+            }
+            return;
+        }
+    }
+    sfmt( here, sizeof( here ), "%c:\\", 'A' + tgt.drive );
+    if ( has_command( here, "CMD.EXE" ) ) {
+        sfmt( tgt.olddir, sizeof( tgt.olddir ), "%c:\\", tgt.final );
+        tgt.cmd_found = 1;
+    }
+}
+
 /* The country and keyboard the system uses now, and where its commands
-   are - the defaults for the settings and the directory screens */
+   are - the defaults for the settings and the directory screens, and a
+   PM-DOS's own directory (pm_dir) */
 void cfg_read_current( void )
 {
     LINES lines;
-    char path[PATHLEN], word[24], dir[PATHLEN], name[16];
+    char path[PATHLEN], word[24], dir[PATHLEN], name[16], shell[PATHLEN];
     const char *val;
     char *slash;
     int i;
 
     tgt.olddir[0] = 0;
+    tgt.cmd_found = 0;
+    shell[0] = 0;
     root_path( path, "CONFIG.SYS" );
     lines_read( &lines, path );
     for ( i = 0; i < lines.n; i++ ) {
@@ -693,9 +804,13 @@ void cfg_read_current( void )
                 str_upper( dir );
                 str_cpyn( tgt.olddir, dir, sizeof( tgt.olddir ) );
             }
+            shell_cmd_dir( val, shell, sizeof( shell ) );
         }
     }
     lines_free( &lines );
+    if ( tgt.state == TG_PMDOS ) {
+        pm_dir( shell );
+    }
 
     root_path( path, "AUTOEXEC.BAT" );
     lines_read( &lines, path );
@@ -755,8 +870,7 @@ void cfg_read_current( void )
     }
     if ( tgt.olddir[0] ) {
         tgt.olddir[0] = tgt.final;
-        /* room for a '\' and an 8.3 name after it */
-        if ( !path_valid( tgt.olddir ) || str_len( tgt.olddir ) > PATHLEN - 1 - 13 ) {
+        if ( !dir_fits( tgt.olddir ) ) {
             tgt.olddir[0] = 0;
         }
     }
@@ -826,32 +940,34 @@ int cfg_write_new( int which )
 
 /* A DEVICE= or INSTALL= line for a program PM-DOS has a version of
    (SETVER.EXE) names it in the PM-DOS directory, which need not be the
-   one the old DOS was in.  "val" points at the file name in the line. */
+   one the old DOS was in - when the program is copied there: an optional
+   part's driver that was not chosen keeps its line as it was.  "val"
+   points at the file name in the line. */
 static void device_path( LINES *lines, int at, const char *val, const char *name )
 {
     INFFILE *file = inf_file( name );
     const char *line = lines->line[at], *end = val;
-    char *made;
+    char *made, path[PATHLEN];
     int size;
 
-    if ( file == NULL || file->where != WH_DOS ) {
+    if ( file == NULL || file->where != WH_DOS || !file_wanted( file ) ) {
         return;
     }
     while ( *end && *end != ' ' && *end != '\t' && *end != '/' ) {
         end++;
     }
-    size = (int)(val - line) + str_len( opt.dosdir ) + 1 + str_len( name ) + str_len( end ) + 1;
+    path_join( path, opt.dosdir, name, sizeof( path ) );
+    size = (int)(val - line) + str_len( path ) + str_len( end ) + 1;
     made = (char *)xalloc( (uint32_t)size );
     str_cpyn( made, line, (int)(val - line) + 1 );
-    str_catn( made, opt.dosdir, size );
-    str_catn( made, "\\", size );
-    str_catn( made, name, size );
+    str_catn( made, path, size );
     str_catn( made, end, size );
     lines_set( lines, at, made );
     xfree( made );
 }
 
-static int upgrade_config( int full )
+/* CONFIG.SYS: "parts" (UP_ bits) say which lines change */
+static int upgrade_config( int parts )
 {
     LINES lines;
     char path[PATHLEN], word[24], name[16], line[LINELEN];
@@ -868,18 +984,26 @@ static int upgrade_config( int full )
         cfg_keyword( lines.line[i], word, sizeof( word ) );
         val = cfg_value( lines.line[i] );
         if ( !str_icmp( word, "COUNTRY" ) ) {
-            lines_rem( &lines, i );
-            have_country = 1;
+            if ( parts & UP_NLS ) {
+                lines_rem( &lines, i );
+                have_country = 1;
+            }
         } else if ( loads_display( word, val ) ) {
-            lines_rem( &lines, i );             /* follows the country: below */
-        } else if ( !full ) {
-            continue;
+            if ( parts & UP_NLS ) {
+                lines_rem( &lines, i );         /* follows the country: below */
+            }
         } else if ( !str_icmp( word, "SHELL" ) ) {
-            lines_rem( &lines, i );
+            if ( parts & UP_DIR ) {
+                lines_rem( &lines, i );
+            }
+        } else if ( !(parts & (UP_DIR | UP_DOS)) ) {
+            continue;
         } else if ( !str_icmp( word, "DEVICE" ) || !str_icmp( word, "DEVICEHIGH" ) ||
                     !str_icmp( word, "INSTALL" ) || !str_icmp( word, "INSTALLHIGH" ) ) {
+            /* PM-DOS's own drivers follow the directory (device_path);
+               another DOS's that PM-DOS does the work of become REMs */
             program_of( val, name, sizeof( name ), 1 );
-            if ( named_in( inf.cfgdrop, inf.ncfgdrop, name ) ) {
+            if ( (parts & UP_DOS) && named_in( inf.cfgdrop, inf.ncfgdrop, name ) ) {
                 if ( !str_icmp( name, "EMM386.EXE" ) ) {
                     char upper[LINELEN];
                     str_cpyn( upper, val, sizeof( upper ) );
@@ -904,27 +1028,31 @@ static int upgrade_config( int full )
         }
     }
     /* the new lines, at the top */
-    if ( full ) {
-        sfmt( line, sizeof( line ), "SHELL=%s\\CMD.EXE /P", opt.dosdir );
+    if ( parts & UP_DIR ) {
+        dos_line( line, sizeof( line ), "SHELL=", "CMD.EXE", " /P" );
         lines_insert( &lines, top++, line );
+    }
+    if ( parts & UP_DOS ) {
         if ( !have_setver ) {
-            sfmt( line, sizeof( line ), "DEVICE=%s\\SETVER.EXE", opt.dosdir );
+            dos_line( line, sizeof( line ), "DEVICE=", "SETVER.EXE", "" );
             lines_insert( &lines, top++, line );
         }
         if ( !have_x87 ) {
-            sfmt( line, sizeof( line ), "DEVICE=%s\\X87EMU.SYS", opt.dosdir );
+            dos_line( line, sizeof( line ), "DEVICE=", "X87EMU.SYS", "" );
             lines_insert( &lines, top++, line );
         }
     }
-    country_line( line, sizeof( line ) );
-    if ( line[0] && (full || have_country || opt.country) ) {
-        lines_insert( &lines, top++, line );
+    if ( parts & UP_NLS ) {
+        country_line( line, sizeof( line ) );
+        if ( line[0] && ((parts & UP_DOS) || have_country || opt.country) ) {
+            lines_insert( &lines, top++, line );
+        }
+        display_line( line, sizeof( line ) );
+        if ( line[0] ) {
+            lines_insert( &lines, top++, line );
+        }
     }
-    display_line( line, sizeof( line ) );
-    if ( line[0] ) {
-        lines_insert( &lines, top++, line );
-    }
-    if ( full ) {
+    if ( parts & UP_DOS ) {
         for ( j = 0; j < inf.ncfgadd; j++ ) {
             int found = 0;
             cfg_keyword( inf.cfgadd[j], word, sizeof( word ) );
@@ -1043,7 +1171,8 @@ static int top_line( const LINES *lines )
     return lines->n && !str_nicmp( skip_blanks( lines->line[0] ), "@ECHO", 5 ) ? 1 : 0;
 }
 
-static int upgrade_autoexec( int full )
+/* AUTOEXEC.BAT: "parts" (UP_ bits) say which lines change */
+static int upgrade_autoexec( int parts )
 {
     LINES lines;
     char path[PATHLEN], name[16], line[LINELEN], keyb[LINELEN];
@@ -1063,27 +1192,33 @@ static int upgrade_autoexec( int full )
             continue;
         }
         if ( !str_icmp( name, "KEYB" ) ) {
-            if ( keyb_at < 0 ) {
-                keyb_at = i;
+            if ( parts & UP_NLS ) {
+                if ( keyb_at < 0 ) {
+                    keyb_at = i;
+                }
+                lines_rem( &lines, i );
             }
-            lines_rem( &lines, i );
             continue;
         }
         if ( mode_codepage( cmd ) ) {
-            mode_at = i;                        /* follows the country: below */
-            lines_rem( &lines, i );
+            if ( parts & UP_NLS ) {
+                mode_at = i;                    /* follows the country: below */
+                lines_rem( &lines, i );
+            }
             continue;
         }
         if ( sets_path( cmd, name ) ) {
             path_at = i;                        /* the last one */
         }
-        if ( !full ) {
+        if ( !(parts & UP_DIR) ) {
             continue;
         }
         if ( !str_icmp( name, "SET" ) ) {
             const char *var = skip_blanks( cmd + 3 );
             if ( !str_nicmp( var, "COMSPEC", 7 ) ) {
-                lines_rem( &lines, i );
+                if ( parts & UP_DOS ) {
+                    lines_rem( &lines, i );
+                }
             } else if ( !str_nicmp( var, "PATH", 4 ) && str_chr( var, '=' ) ) {
                 have_path = 1;
                 if ( !path_has( str_chr( var, '=' ) + 1, opt.dosdir ) ) {
@@ -1100,19 +1235,23 @@ static int upgrade_autoexec( int full )
             if ( *list != ';' && !path_has( list, opt.dosdir ) ) {
                 path_first( &lines, i, "PATH ", list );
             }
-        } else if ( named_in( inf.autodrop, inf.nautodrop, name ) ) {
+        } else if ( (parts & UP_DOS) && named_in( inf.autodrop, inf.nautodrop, name ) ) {
             lines_rem( &lines, i );
         }
     }
     /* the code page lines, then KEYB: where the old KEYB line was, or
        else the old code page lines, or else after the PATH line - and
        never above the PATH line, or MODE and KEYB are not found.  With
-       no PATH line at all, a full upgrade puts one at the top, and
-       these go just below it rather than at the end, past a WIN */
-    codepage_lines( prepare, select, sizeof( prepare ) );
-    keyb_line( keyb, sizeof( keyb ) );
+       no PATH line at all, an upgrade that names the directory puts one
+       at the top, and these go just below it rather than at the end,
+       past a WIN */
+    prepare[0] = select[0] = keyb[0] = 0;
+    if ( parts & UP_NLS ) {
+        codepage_lines( prepare, select, sizeof( prepare ) );
+        keyb_line( keyb, sizeof( keyb ) );
+    }
     at = keyb_at >= 0 ? keyb_at + 1 : mode_at >= 0 ? mode_at + 1 :
-         path_at >= 0 ? path_at + 1 : full && !have_path ? top_line( &lines ) : lines.n;
+         path_at >= 0 ? path_at + 1 : (parts & UP_DIR) && !have_path ? top_line( &lines ) : lines.n;
     if ( path_at >= at ) {
         at = path_at + 1;
     }
@@ -1123,7 +1262,7 @@ static int upgrade_autoexec( int full )
     if ( keyb[0] ) {
         lines_insert( &lines, at, keyb );
     }
-    if ( full && !have_path ) {
+    if ( (parts & UP_DIR) && !have_path ) {
         sfmt( line, sizeof( line ), "PATH %s", opt.dosdir );
         lines_insert( &lines, top_line( &lines ), line );
     }
@@ -1133,12 +1272,14 @@ static int upgrade_autoexec( int full )
     return rc;
 }
 
-/* full = an upgrade from another DOS; 0 = a reinstall of PM-DOS, which
-   changes only the country and keyboard lines.  One file ("which":
-   CF_CONFIG or CF_AUTOEXEC); 0 = written */
-int cfg_upgrade( int full, int which )
+/* "parts": UP_FULL for an upgrade from another DOS; for a reinstall of
+   PM-DOS, UP_NLS for the country and keyboard lines, UP_DIR for the
+   SHELL= line, the PATH and PM-DOS's DEVICE= lines when Setup made the
+   directory, or both.  One file ("which": CF_CONFIG or CF_AUTOEXEC);
+   0 = written */
+int cfg_upgrade( int parts, int which )
 {
-    return which == CF_CONFIG ? upgrade_config( full ) : upgrade_autoexec( full );
+    return which == CF_CONFIG ? upgrade_config( parts ) : upgrade_autoexec( parts );
 }
 
 /* The first of "names" a DEVICE=, DEVICEHIGH=, INSTALL= or INSTALLHIGH=

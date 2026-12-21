@@ -45539,3 +45539,60 @@ re-recorded by a full -Update, then a plain run: 137 x 7 ok but one
 lane's SFTSCAN, which found one name fewer (00000F9A) and matched when
 run again - the same as in the item 45 run, before this change.
 NLSTESTS matched; the VM's boot check the same.
+
+SETUP: A REINSTALL GOES WHERE CMD.EXE IS (2026-12-21; AFTER-REVIEW.TXT
+item 34, the recommended fix, done by agent SET34; its notes are
+C:\Temp\pmk\set34\SET34.TXT)
+  - Setup reinstalling over a PM-DOS disk with no C:\DOS - every disk
+MKDISK makes - stopped at its first command: "Setup could not write the
+file C:\DOS\CMD.EXE".  cfg_read_current never took the root, so SETUP.INF's
+C:\DOS was used, and a reinstall shows no directory page to make it.
+  - Now a reinstall puts every file where the CMD.EXE the kernel starts
+is, found as DOS\DOSMAIN.ASM finds it (CMD\SETUP\CFG.C pm_dir): the
+directory of the CMD.EXE that the last SHELL= line names, when that
+directory is there; else the root, when C:\CMD.EXE is there.  That is
+the root of a MKDISK disk, C:\DOS of a disk Setup made, and any other
+directory SHELL= names.  The PATH is not asked, nor a C:\DOS no SHELL=
+line names.  CONFIG.SYS and AUTOEXEC.BAT stay as they are, as before.
+With the root as the DOS directory there is no second, root copy of
+CMD.EXE (COPY.C has_rootcopy), and a changed country writes
+DEVICE=C:\DISPLAY.SYS and C:\EGA.CPI with one '\': CFG.C joins the
+directory with path_join everywhere now.
+  - With no CMD.EXE found, Setup makes the directory the old rules pick
+(C:\DOS unless SHELL= or the PATH names another), without the directory
+page, and the reinstall page says so.  CONFIG.SYS gets
+SHELL=<dir>\CMD.EXE /P (an old SHELL= line becomes a REM), PM-DOS's own
+DEVICE= lines name <dir>, and the PATH gets <dir> in front - so that
+the new commands are the ones that run.  The free space is checked as
+for a new system.  SETUP /W refuses such a disk: "Setup can't find
+CMD.EXE on drive C:. To reinstall PM-DOS, run Setup without /W, and
+then run SETUP /W again."  cfg_upgrade takes UP_ bits for what it
+changes; an upgrade over MS-DOS passes all of them and is unchanged.
+  - Found on the way and fixed: an upgrade pointed a DEVICE= line for
+an optional part's driver at the PM-DOS directory when that part was
+not installed there (device_path asks file_wanted now).  Found by
+reading; no test disk had such a line.
+  DELIVERED: BIN\SETUP.EXE 187,422 (184,986); IMAGES\SETUP, where the
+VM's Setup disks come from (none of the VM's own disks carries
+SETUP.EXE).  Tested by agent SET34 in a copy of the tree, in QEMU with
+Setup from PMDOSCD.ISO, old build against new: over HD16 and HD32 the
+old Setup stopped at 7% at C:\DOS\CMD.EXE; the new one put every file
+in the root (HD32 gained COUNTRY.SYS, KEYB.COM and KEYBOARD.SYS, which
+it never had), made no C:\DOS and left CONFIG.SYS and AUTOEXEC.BAT
+byte for byte.  A disk Setup made on a blank disk, reinstalled: old
+and new the same, file for file and MD5 for MD5.  Also, new only: a
+disk with the commands moved to C:\PMDOS and SHELL= and the PATH
+naming it (everything went there); HD16 with CMD.EXE deleted (C:\DOS
+made, SHELL=, DEVICE= and PATH lines as above, and a second reinstall
+over it found C:\DOS); the same with a file named DOS in the root (the
+box, the directory page, C:\PMDOS2 typed and named); a country change
+on the root layout (COUNTRY=034, DEVICE=C:\DISPLAY.SYS, MODE ...
+C:\EGA.CPI, the code page loaded at the next start); Windows 3.1 on
+the root layout, by the parts page and by SETUP /W (device=C:\PMDOS.386
+in SYSTEM.INI); SETUP /W with no CMD.EXE (refused).  Every disk then
+started alone, CHKDSK clean, a command run through the PATH.  Built
+here byte for byte the agent's SETUP.EXE; the same 375 warnings.
+RUNTESTS moved RMTEST's free space by three clusters in all seven rows
+(SETUP.EXE is larger) and CACHETST's count of writes owed, 4 -> 5, in
+all but 386-4, and nothing else; the baselines are re-recorded with
+the next entry's change.  NLSTESTS matched.
