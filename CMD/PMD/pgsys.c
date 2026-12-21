@@ -302,7 +302,7 @@ static void display_code( int code, const char **adapter, const char **display )
         uint8_t     code;
         const char *adapter, *display;
     } codes[] = {
-        { 0x01, "MDA", "Monochrome" },      { 0x02, "CGA", "CGA Color" },
+        { 0x01, "MDA", "TTL Monochrome" },  { 0x02, "CGA", "CGA Monitor" },
         { 0x04, "EGA", "EGA Color" },       { 0x05, "EGA", "EGA Monochrome" },
         { 0x06, "PGA", "PGA Color" },       { 0x07, "VGA", "VGA Monochrome" },
         { 0x08, "VGA", "VGA Color" },       { 0x0A, "MCGA", "MCGA Digital Color" },
@@ -358,8 +358,8 @@ static int mono_adapter( VIDEO *vid )
     if ( !crtc_present( 0x3B4 ) ) {
         return 0;
     }
-    vid->adapter = is_hercules() ? "Hercules" : "MDA";
-    vid->display = "Monochrome";
+    vid->adapter = is_hercules() ? "Hercules or Compatible" : "MDA";
+    vid->display = "TTL Monochrome";
     return 1;
 }
 
@@ -370,7 +370,7 @@ static int color_adapter( VIDEO *vid )
         return 0;
     }
     vid->adapter = "CGA";
-    vid->display = "CGA Color";
+    vid->display = "CGA Monitor";
     return 1;
 }
 

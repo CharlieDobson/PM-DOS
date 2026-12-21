@@ -45437,3 +45437,23 @@ host build: FOR on a FUNCTION's and a DEF FN's name 2:5 "Variable
 required", FOR 1 = "Expected: variable", FOR on a CONST "Duplicate
 definition".  The same 375 warnings; RUNTESTS 137 x 7 ok, no baseline
 moved; NLSTESTS matched; the VM's boot check the same.
+
+PMD: MSD'S WORDS FOR AN MDA, A CGA AND A HERCULES CARD (2026-12-21;
+AFTER-REVIEW.TXT item 41, the recommended fix, first part)
+  - Measured on 86Box's Packard Bell (pb410a) with MSD 2.11 under 6.22
+(item 32's runs): MSD calls the display of an MDA and a Hercules card
+"TTL Monochrome" and a CGA's "CGA Monitor", and the Hercules card
+"Hercules or Compatible" ("Hercules or Compat" in the summary).  PMD
+said "Monochrome", "CGA Color" and "Hercules".  Now PGSYS.C
+mono_adapter and color_adapter use MSD's words, and so does
+display_code for 1A00h's codes 01h and 02h (the same displays; not
+measured there).
+  - Left for later in item 41: the Computer Name (MSD says Phoenix on
+the pb410a, PMD Unknown) and the Video BIOS Version and Date MSD reads
+from the option ROM at E000h when there is none at C000h; both are to
+be measured on more than one BIOS first.
+  DELIVERED: BIN\PMD.EXE 78,389 (78,361); IMAGES; the VM's HD16 (PMD.EXE
+by FATREPL), HD32 and PMDOS.IMG.  On the pb410a with each card, PMD's
+Video page and summary are now MSD's line for line but the Video BIOS
+Version above.  The same 375 warnings; RUNTESTS 137 x 7 ok, no
+baseline moved; NLSTESTS matched; the VM's boot check the same.
