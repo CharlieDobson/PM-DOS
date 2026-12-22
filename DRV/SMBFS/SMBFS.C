@@ -182,6 +182,9 @@ typedef struct {
     struct {
         int       used;
         int       bridged;         /* opened through the bridge, while parked */
+        uint32_t  machine;         /* the Windows box that opened it: its
+                                      owner's high word (REDIR.H), 0 if
+                                      none (REDIR_VMEND) */
         unsigned  mode;            /* DOS's open mode: access and sharing */
         unsigned  attr;            /* the file's attributes (clash_here) */
         unsigned  gen;             /* fh is from when nc->gen was this */
@@ -1763,6 +1766,13 @@ static int clash_here( const session *asking, const char *path, unsigned int mod
     return 0;
 }
 
+/* the Windows box an owner is in (REDIR.H): the owner's high word, its
+   machine's User_ID under bit 31; 0 for the kernel's own */
+static uint32_t owner_machine( uint32_t owner )
+{
+    return ( owner & 0x80000000UL ) ? ( owner & 0xFFFF0000UL ) : 0;
+}
+
 static int do_open( redir_req *r )
 {
     int drive = (int)r->drive;
@@ -1869,6 +1879,7 @@ static int do_open( redir_req *r )
     }
     s->open[slot].used = 1;
     s->open[slot].bridged = g_on_fiber;
+    s->open[slot].machine = owner_machine( r->owner );
     s->open[slot].fh = fh;
     s->open[slot].mode = mode;
     s->open[slot].attr = (unsigned)( fh.attr & 0xFFUL );
@@ -2133,6 +2144,12 @@ static int do_lock( redir_req *r )
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) { r->status = E_ACCESS; return 0; }
     s = g_sess[drive];
     if ( slot < 0 || slot >= NET_OPEN_MAX || !s->open[slot].used ) { r->status = E_NOHANDLE; return 0; }
+    /* A LOCK OR AN UNLOCK OF NOTHING IS REFUSED, and no server is asked:
+       Windows for Workgroups' VREDIR answers every 0-byte 5Ch 33 (21h)
+       itself, whatever is locked, its oplock on the file held or not
+       (measured, LK53.TXT; AFTER-REVIEW 53 Q2).  The kernel and RMDOS
+       hand them over from 2026-12-21 (LK53), as DOS does. */
+    if ( len == 0 ) { r->status = E_LOCKVIOL; return 0; }
     if ( file_ready( s, slot ) != 0 ) { r->status = E_ACCESS; return 0; }
 
     if ( r->spare != 0 ) {
@@ -2153,9 +2170,7 @@ static int do_lock( redir_req *r )
     }
 
     /* A LOCK OVER ANY LOCK THROUGH THIS HANDLE IS REFUSED, the owner's own
-       too, as the server refuses one (LCK.TXT: "1st locks 5-14 (own)"),
-       and so is a lock of nothing */
-    if ( len == 0 ) { r->status = E_LOCKVIOL; return 0; }
+       too, as the server refuses one (LCK.TXT: "1st locks 5-14 (own)") */
     for ( i = 0; i < NET_LOCKS; i++ ) {
         nlock *k = &g_lock[i];
         if ( !k->used ) {
@@ -2746,6 +2761,18 @@ static int do_info( redir_req *r )
     return 0;
 }
 
+/* an open file closed: its locks go first (LCK), then its handle at the
+   server - one from before a reconnect went with the old connection -
+   and the slot is free */
+static void slot_close( session *s, int slot, uint32_t time_date )
+{
+    lk_drop_slot( s, slot, 1 );
+    if ( s->open[slot].gen == s->nc->gen && !conn_broken( s->nc ) ) {
+        sess_close( s, &s->open[slot].fh, time_date );
+    }
+    s->open[slot].used = 0;
+}
+
 static int do_close( redir_req *r )
 {
     int drive = (int)r->drive, slot = (int)r->handle - 1;
@@ -2753,15 +2780,44 @@ static int do_close( redir_req *r )
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) { r->status = 0; return 0; }
     s = g_sess[drive];
-    if ( slot >= 0 && slot < NET_OPEN_MAX && s->open[slot].used ) {
-        lk_drop_slot( s, slot, 1 );             /* its locks go first (LCK) */
-        /* a handle from before a reconnect went with the old connection */
-        if ( s->open[slot].gen == s->nc->gen && !conn_broken( s->nc ) )
-            sess_close( s, &s->open[slot].fh, r->time_date );
-        s->open[slot].used = 0;
-    }
+    if ( slot >= 0 && slot < NET_OPEN_MAX && s->open[slot].used ) slot_close( s, slot, r->time_date );
     r->status = 0;
     return 0;
+}
+
+/* -------------------------------------------------------------------
+   A WINDOWS BOX THAT HAS ENDED LEAVES NOTHING AT THE SERVER (LK53,
+   2026-12-21; AFTER-REVIEW 53 Q8).  A box ended by its Settings'
+   Terminate, or one that crashed, runs no 4Ch, so neither its closes
+   nor 111Dh came here: its files stayed open at the server and their
+   locks held, against every other program and machine, until Windows
+   ended (nd_park).  (Ctrl+Alt+Del's "close this application" ends the
+   box through DOS, which closes them.)  WfW's VREDIR closes them at
+   once (measured, LK53.TXT).  PMDOS.386 now says when a box
+   has ended (REDIR_VMEND, the owner's high word naming it, as RMDOS's
+   n2_owner fills it in), and what it left goes as a program's end and
+   its closes let it go: every lock its programs hold, at the server,
+   then every file it opened, closed there.  Nothing of another box, or
+   of the kernel's own, is touched.  RMDOS's file table keeps the box's
+   entries until Windows ends, and no program reaches them, so the slots
+   freed here are never named again.
+   ------------------------------------------------------------------- */
+static void vm_ended( uint32_t owner )
+{
+    uint32_t machine = owner_machine( owner );
+    int i, drive, slot;
+
+    if ( ( machine & 0x7FFF0000UL ) == 0 ) return;         /* names no box */
+    for ( i = 0; i < NET_LOCKS && g_nlock != 0; i++ ) {
+        if ( g_lock[i].used && owner_machine( g_lock[i].owner ) == machine ) lk_let_go( &g_lock[i] );
+    }
+    for ( drive = 0; drive < NET_DRIVES; drive++ ) {
+        session *s = g_sess[drive];
+        if ( s == (session *)0 ) continue;
+        for ( slot = 0; slot < NET_OPEN_MAX; slot++ ) {
+            if ( s->open[slot].used && s->open[slot].machine == machine ) slot_close( s, slot, 0 );
+        }
+    }
 }
 
 /* =================================================================== */
@@ -2822,9 +2878,10 @@ static int redir_dispatch( unsigned int op, redir_req *r )
     int rc;
 
     /* REDIR_UNC only reads what the session keeps: no server is asked;
-       REDIR_ENDED names no drive, and each lock it lets go is on its own */
+       REDIR_ENDED and REDIR_VMEND name no drive, and each lock or file they
+       let go is on its own */
     if ( op != REDIR_MOUNT && op != REDIR_UMOUNT && op != REDIR_PWL && op != REDIR_UNC &&
-         op != REDIR_ENDED && r->drive < NET_DRIVES )
+         op != REDIR_ENDED && op != REDIR_VMEND && r->drive < NET_DRIVES )
         s = g_sess[r->drive];
     if ( s == (session *)0 ) return redir_run( op, r );
     if ( sess_ready( s ) != 0 ) {               /* the server is not there: the
@@ -2881,6 +2938,10 @@ static int redir_run( unsigned int op, redir_req *r )
     case REDIR_LOCK:      return do_lock( r );
     case REDIR_ENDED:                           /* a box's program (RMDOS) */
         lk_drop_owner( r->owner );
+        r->status = 0;
+        return 0;
+    case REDIR_VMEND:                           /* a box (PMDOS.386) */
+        vm_ended( r->owner );
         r->status = 0;
         return 0;
     case REDIR_PWL:

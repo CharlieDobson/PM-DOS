@@ -210,6 +210,9 @@ NR_USER                 EQU     500
 NR_PASS                 EQU     564
 NR_DOMAIN               EQU     628
 NR_SIZE                 EQU     692
+NR_OWNER                EQU     56              ; whose call (REDIR.H)
+REDIR_VMEND             EQU     24              ; LK53: a box has ended, NR_OWNER's high
+                                                ; word naming it: its files and locks go
 REDIR_SRCH              EQU     16h             ; the find's search attribute (dirs too)
 PD_SELFDRIVE            EQU     13              ; the self-test's net-drive slot (N:)
 
@@ -369,6 +372,15 @@ PDAPI_GONE              EQU     5               ; 0.73: BX = a machine's User_ID
                                                 ; before an open of a machine's refuses one
                                                 ; of another's (DOS\RMSHARE.INC)
 PD_NGONE                EQU     64              ; how many such machines are remembered
+PD_NEND                 EQU     16              ; ended boxes whose files wait to be closed
+PDR_IDLE                EQU     0               ; pd_rstate: the driver's one op is nobody's,
+PDR_V86                 EQU     1               ; ...a box's, between its polls (pd_rvm),
+PDR_END                 EQU     2               ; ...or the tick's REDIR_VMEND
+PD_RSTALE               EQU     36              ; ticks (2 s) a box's op waits for its next
+                                                ; poll, another box waiting, before the tick
+                                                ; runs it out
+PD_ELOST                EQU     59              ; a poll for an op the driver no longer has:
+                                                ; DOS's "unexpected network error"
 PDS_MAXLEN              EQU     0300h           ; the bounce buffer's room (PGO_RES-PGO_BUF)
 PDS_IOHDR               EQU     16              ; SOCK_IO header before the data (SOCKET.H)
 PD_V86TOP               EQU     110000h         ; the end of a VM's 1:1 window (1MB + HMA);
@@ -456,7 +468,19 @@ pd_pumps        dd      0                       ; SOCK_PUMP calls made (a trace 
 pd_hbctr        dd      0                       ; ticks since the last heartbeat
 pd_gone         dw      PD_NGONE dup(0)         ; machines that crashed or were nuked
 pd_gonex        db      0                       ; ...where the next one goes
-                db      0, 0, 0
+pd_rstate       db      0                       ; PDR_*: whose op the driver is in
+pd_rdead        db      0                       ; PDR_V86, and the tick runs it out: 1 its
+                                                ; box is away and another waits, or RMDOS
+                                                ; gave it up; 2 its box ended
+pd_v86in        db      0                       ; pv_redir has the bounce buffer
+pd_rvm          dd      0                       ; PDR_V86: the box (its VM handle)
+pd_callvm       dd      0                       ; pv_redir's caller, this call
+pd_rpoll        dd      0                       ; PDR_V86: pd_pumps at the box's last poll
+pd_endq         dw      PD_NEND dup(0)          ; ended boxes' User_IDs, oldest first
+pd_endn         db      0                       ; ...how many
+pd_rwant        db      0                       ; PDR_V86: another box was told to wait
+                                                ; since the owner's last poll
+                db      0, 0
 pd_ba1          db      0                       ; the self-test lookup: 0 idle,
                                                 ; 1 outstanding, 2 finished
 pd_nicirq       db      0                       ; the card's line, from NIC_INFO
@@ -762,18 +786,46 @@ pc_devinit:
 ; table, where nothing will close them; RMDOS asks here (PDAPI_GONE)
 ; before such an open refuses anybody, and forgets it.  One that ended
 ; in the ordinary way closed its own.  The last PD_NGONE are kept.
+;
+; WHAT ANY BOX LEFT OPEN OR LOCKED ON A SHARE GOES TOO (LK53, AFTER-REVIEW
+; 53 Q8): its User_ID joins pd_endq, and the tick has the driver close
+; its files and let its locks go (REDIR_VMEND, pd_rtick) as a program's
+; end and closes would have, as WfW's VREDIR closes them (measured,
+; LK53.TXT).  Until now a box ended by Settings, Terminate, or one that
+; crashed, kept them open and locked at the server until Windows ended.  A box that
+; ended in the ordinary way has none left, unless a program stayed
+; resident in it.  The system VM's are Windows' own, closed when it ends.
 ;---------------------------------------------------------------------
 pd_vmgone:
-        test    edx,VNE_CRASHED OR VNE_NUKED
-        jz      pc_other
         push    eax
         push    ecx
         mov     eax,[ebx+CB_VMID]
+        test    edx,VNE_CRASHED OR VNE_NUKED
+        jz      pvm_ended
         movzx   ecx,byte ptr [pd_gonex]
         mov     word ptr [pd_gone+ecx*2],ax
         inc     ecx
         and     ecx,PD_NGONE - 1
         mov     byte ptr [pd_gonex],cl
+pvm_ended:
+        cmp     eax,1
+        jbe     pvm_done                        ; the system VM (1); 0 is nobody
+        pushfd
+        cli                                     ; the tick reads both
+        cmp     byte ptr [pd_rstate],PDR_V86
+        jne     pvm_queue
+        cmp     [pd_rvm],ebx
+        jne     pvm_queue
+        mov     byte ptr [pd_rdead],2           ; its op is mid-way: the tick ends it
+pvm_queue:
+        movzx   ecx,byte ptr [pd_endn]
+        cmp     ecx,PD_NEND
+        jae     pvm_full                        ; full: its files stay till Windows ends
+        mov     word ptr [pd_endq+ecx*2],ax
+        inc     byte ptr [pd_endn]
+pvm_full:
+        popfd
+pvm_done:
         pop     ecx
         pop     eax
         clc
@@ -899,6 +951,7 @@ pd_tick:
 pt_pumped:
         inc     dword ptr [pd_pumps]
         call    pd_rx_pump                      ; D1c: hand NetBEUI its frames
+        call    pd_rtick                        ; LK53: an ended box's files
 
         cmp     byte ptr [pd_ba1],1
 IFDEF BA2_TICKSELFTEST
@@ -1271,6 +1324,106 @@ pd_niceoi:
         ret
 
 ;---------------------------------------------------------------------
+; pd_rtick - the tick's turn at the redirector (LK53, AFTER-REVIEW 53
+; Q8): one slice of REDIR_VMEND for the oldest ended box in pd_endq, in
+; the bounce buffer, until the driver has closed what that box left.
+;
+; THE DRIVER RUNS ONE OP AT A TIME, on one worker fibre, and resumes
+; whichever op is under way for whoever calls next.  So the tick starts
+; its op only when the driver is in nobody's (PDR_IDLE) and no box is in
+; pv_redir this instant (pd_v86in), and while it runs pv_redir tells
+; every box to poll again.  A box that ended with its own op mid-way
+; (PDR_V86, pd_rdead) has that op run to its end here first, the answer
+; thrown away: left, it would have been handed to the next box that
+; asked.  So has a live box's op that box has not polled for PD_RSTALE
+; ticks while another box waits for the driver (pd_rwant), which would
+; otherwise wait until the first box came back, and an op RMDOS gave up
+; on (N2_POLLMAX), which the box's next call finds (pv_redir).  An op in
+; nobody's way waits for its box, however long the box is away.  A box
+; that polls an op run out this way gets PD_ELOST once; pv_redir never
+; starts it again.  A bridge another call held this instant is tried
+; next tick; a bridge or a driver that cannot run it has nothing open to
+; close, and the box is taken off.  Interrupt time, EBX the current VM;
+; everything but the flags may change (pd_tick saved them).
+;---------------------------------------------------------------------
+pd_rtick:
+        cmp     dword ptr [pd_pg],0
+        je      prt_done                        ; no bridge: nothing was opened
+        cmp     byte ptr [pd_v86in],0
+        jne     prt_done                        ; a box has the bounce buffer
+        mov     al,[pd_rstate]
+        cmp     al,PDR_END
+        je      prt_slice
+        cmp     al,PDR_V86
+        jne     prt_idle
+        cmp     byte ptr [pd_rdead],0
+        jne     prt_slice                       ; ended, given up, or the tick's
+        cmp     byte ptr [pd_rwant],0
+        je      prt_done                        ; in nobody's way: it waits for its box
+        mov     eax,[pd_pumps]
+        sub     eax,[pd_rpoll]
+        cmp     eax,PD_RSTALE
+        jb      prt_done                        ; its box polls it to its end
+        mov     byte ptr [pd_rdead],1           ; ...no more: the tick does
+        jmp     short prt_slice
+prt_idle:
+        cmp     byte ptr [pd_endn],0
+        je      prt_done
+        mov     edi,[pd_pg]
+        add     edi,PGO_BUF
+        mov     ecx,NR_SIZE
+        call    pd_rzero
+        mov     ebp,[pd_pg]
+        mov     dword ptr [ebp+PGO_BUF+NR_OP],REDIR_VMEND
+        movzx   eax,word ptr [pd_endq]
+        shl     eax,16
+        or      eax,80000000h                   ; as RMDOS's n2_owner has a box
+        mov     [ebp+PGO_BUF+NR_OWNER],eax
+        mov     byte ptr [pd_rstate],PDR_END
+prt_slice:
+        mov     eax,NDTF_REDIR
+        xor     edx,edx
+        mov     ebx,REDIR_VMEND OR REDIR_RESUME ; (an op under way goes on)
+        mov     ecx,NR_SIZE
+        mov     edi,PGO_BUF
+        call    pd_bridge_call
+        jnc     prt_ran
+        cmp     eax,0FFFFFFFEh
+        je      prt_done                        ; held this instant: next tick
+        jmp     short prt_end
+prt_ran:
+        mov     ebp,[pd_pg]
+        cmp     dword ptr [ebp+PGO_BUF+NR_STATUS],REDIR_PENDING
+        je      prt_done
+prt_end:
+        cmp     byte ptr [pd_rstate],PDR_END
+        jne     prt_free                        ; a box's op, run out
+        call    pd_endpop
+prt_free:
+        mov     byte ptr [pd_rstate],PDR_IDLE
+        mov     byte ptr [pd_rdead],0
+        mov     byte ptr [pd_rwant],0
+prt_done:
+        ret
+
+;--- pd_endpop - the oldest of pd_endq off, the rest moved up.  Only the
+;--- tick takes from the queue; pd_vmgone adds with interrupts off.
+pd_endpop:
+        pushfd
+        cli
+        movzx   ecx,byte ptr [pd_endn]
+        jecxz   pep_done
+        dec     ecx
+        mov     byte ptr [pd_endn],cl
+        mov     edi,OFFSET FLAT:pd_endq
+        lea     esi,[edi+2]
+        cld
+        rep     movsw
+pep_done:
+        popfd
+        ret
+
+;---------------------------------------------------------------------
 ; pd_v86api - the V86 API entry (DDB_V86_API_Proc).  Entered at ring 0
 ; with EBP -> the calling VM's Client_Reg_Struc and EBX = its VM handle,
 ; DS = ES = the VMM flat data selector (base 0).  The caller reached it
@@ -1393,17 +1546,57 @@ ENDIF
 ; caller cannot make this write past the buffer it owns.
 ;---------------------------------------------------------------------
 pv_redir:
+        mov     [pd_callvm],ebx                 ; the caller's VM
         mov     ecx,NR_SIZE                     ; the caller's redir_req, flat
         call    pv_clbuf
         jc      pv_fail                         ; runs past the VM's first megabyte
         mov     byte ptr [pd_xused],0
         cmp     dword ptr [pd_pg],0
         je      pv_rbusy                        ; bridge not up: no page to copy into
+        ; LK53: the driver's one op must be nobody's, or this box's own;
+        ; an ended box's files go first (pd_rtick).  Else poll again.
+        pushfd
+        cli
+        mov     al,[pd_rstate]
+        cmp     al,PDR_V86
+        je      pvr_v86
+        cmp     al,PDR_IDLE
+        jne     pvr_held                        ; the tick's REDIR_VMEND
+        cmp     byte ptr [pd_endn],0
+        jne     pvr_held
+        jmp     short pvr_mine
+pvr_v86:
+        cmp     [pd_rvm],ebx
+        jne     pvr_wait                        ; another box's, mid-way
+        cmp     byte ptr [pd_rdead],2
+        je      pvr_held                        ; an ended box's (a new VM at its address)
+pvr_mine:
+        mov     byte ptr [pd_v86in],1           ; the tick keeps off the buffers
+        popfd
         mov     ecx,NR_SIZE                     ; into the bounce buffer
         call    pd_cin
+        ; A POLL GOES ON WITH THE BOX'S OWN OP, AND NEVER STARTS ONE.
+        ; RMDOS clears every new request (n2_reqzero: NR_STATUS 0), and
+        ; a pending slice copies REDIR_PENDING back into the block, so a
+        ; poll still carries it; pv_rbusy copies nothing back, so a call
+        ; told to wait still carries 0.  The driver starts a new op for
+        ; any call that finds it idle (SMBFS nd_call).
+        mov     esi,[pd_pg]
+        cmp     byte ptr [pd_rstate],PDR_V86
+        je      pvr_ownop                       ; (pvr_v86: this box's)
+        cmp     dword ptr [esi+PGO_BUF+NR_STATUS],REDIR_PENDING
+        je      pvr_lost
+        jmp     short pvr_start
+pvr_ownop:
+        cmp     dword ptr [esi+PGO_BUF+NR_STATUS],REDIR_PENDING
+        jne     pvr_given
+        mov     byte ptr [pd_rdead],0           ; its own, polled again: the box's
+        mov     byte ptr [pd_rwant],0
+        mov     eax,[pd_pumps]
+        mov     [pd_rpoll],eax
+pvr_start:
         ; the driver reads every string field as ASCIIZ, so end each one
         ; in the copy, whatever the caller left in its last byte
-        mov     esi,[pd_pg]
         mov     byte ptr [esi+PGO_BUF+NR_PATH+259],0
         mov     byte ptr [esi+PGO_BUF+NR_PATTERN+15],0
         mov     byte ptr [esi+PGO_BUF+NR_NAME+15],0
@@ -1459,8 +1652,35 @@ pvr_chkbuf:
         pop     esi
         jmp     short pvr_bufok
 pvr_badbuf:
+        mov     byte ptr [pd_v86in],0
         mov     word ptr [ebp+C_EAX],5          ; access denied
         jmp     pv_fail
+pvr_wait:
+        mov     byte ptr [pd_rwant],1           ; the owner's op is in this box's way
+pvr_held:
+        popfd
+        jmp     pv_rbusy
+pvr_lost:
+        ; A POLL FOR AN OP THE DRIVER NO LONGER HAS: the tick ran it out
+        ; while the box was away and another box waited, or the driver
+        ; ended it (pvr_bufok).  Run again it would be done twice: a
+        ; create-new would say "exists", a delete "not found".  What it
+        ; did at the server is not known, so the call fails with 59,
+        ; DOS's "unexpected network error": RMDOS gives the program the
+        ; call's own stand-in (rd_stand, 5 for most) and 59h says 59.
+        mov     edi,[pd_clbuf]
+        mov     dword ptr [edi+NR_STATUS],PD_ELOST
+        mov     word ptr [ebp+C_EAX],PD_ELOST
+        and     word ptr [ebp+C_EFLAGS],0FFFEh
+        mov     byte ptr [pd_v86in],0
+        jmp     pv_done
+pvr_given:
+        ; A NEW CALL FROM A BOX WHOSE OP IS STILL UNDER WAY: RMDOS gave
+        ; that op up (N2_POLLMAX) and failed its call.  The tick runs it
+        ; out, its answer nobody's, and this call waits for the driver
+        ; and then starts; it would otherwise be handed the old answer.
+        mov     byte ptr [pd_rdead],1
+        jmp     short pvr_unheld
 pvr_bufok:
         ; one slice; the op comes from NR_OP, ORed with REDIR_RESUME
         mov     ebx,[esi+PGO_BUF+NR_OP]
@@ -1470,7 +1690,14 @@ pvr_bufok:
         mov     ecx,NR_SIZE
         mov     edi,PGO_BUF
         call    pd_bridge_call                  ; preserves EBP (the client struct)
-        jc      pv_rbusy
+        jnc     pvr_ran
+        cmp     eax,0FFFFFFFEh
+        je      pvr_unheld                      ; held this instant: nothing ran
+        mov     byte ptr [pd_rstate],PDR_IDLE   ; the driver ended the op, refused
+pvr_unheld:
+        mov     byte ptr [pd_v86in],0
+        jmp     pv_rbusy
+pvr_ran:
         mov     ecx,NR_SIZE                     ; the request block back to the caller
         call    pd_cout
         ; through the transfer buffer: the caller's block gets its own
@@ -1500,6 +1727,18 @@ pvr_answer:
         mov     eax,[esi+PGO_BUF+NR_STATUS]
         mov     word ptr [ebp+C_EAX],ax
         and     word ptr [ebp+C_EFLAGS],0FFFEh
+        ; LK53: an op left mid-way is this box's until it ends
+        mov     byte ptr [pd_rstate],PDR_IDLE
+        mov     byte ptr [pd_rwant],0           ; ended, or its owner just polled
+        cmp     eax,REDIR_PENDING
+        jne     pvr_owned
+        mov     edx,[pd_callvm]
+        mov     [pd_rvm],edx
+        mov     edx,[pd_pumps]
+        mov     [pd_rpoll],edx
+        mov     byte ptr [pd_rstate],PDR_V86
+pvr_owned:
+        mov     byte ptr [pd_v86in],0
 IFDEF PD_TRACE
         ; trace only a finished op, so polling does not flood the log
         cmp     eax,REDIR_PENDING
@@ -1509,7 +1748,8 @@ ENDIF
         jmp     pv_done
 pv_rbusy:
         ; the tick held the bridge this instant: tell the caller to poll
-        ; again (REDIR_PENDING), carry clear
+        ; again (REDIR_PENDING), carry clear.  Nothing is copied back: the
+        ; caller's block keeps the NR_STATUS it came with (pvr_mine)
         mov     word ptr [ebp+C_EAX],REDIR_PENDING
         and     word ptr [ebp+C_EFLAGS],0FFFEh
         jmp     pv_done

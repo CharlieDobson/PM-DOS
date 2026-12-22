@@ -426,12 +426,18 @@ net_lockask:
 ; granted.  Measured under WfW 3.11 on MS-DOS 6.22 (LCK.TXT): a lock over
 ; any lock on the file is 21h, the program's own too; an unlock of a
 ; lock it did not take through the handle 21h; 59h 33 at 0Ah/2/3 - the
-; network's locus (err_classify).  Nothing to hold or let go is answered
-; as before (share_lock), and so is all of it by a driver from before
-; REDIR_LOCK, which leaves NR_STATUS as it found it.
+; network's locus (err_classify).  A driver from before REDIR_LOCK,
+; which leaves NR_STATUS as it found it, has all of it answered as
+; before (share_lock).
+;
+; NOTHING TO HOLD OR LET GO GOES TO THE DRIVER TOO (LK53, 2026-12-21;
+; AFTER-REVIEW 53 Q2), as DOS hands it to its redirector.  WfW's VREDIR
+; refuses a 0-byte lock or unlock 21h, 59h 33 at 0Ah/2/3, whatever is
+; locked, its oplock held or not, and sends the server nothing
+; (measured, LK53.TXT); SMBFS answers so.  It was share_lock's: 21h at
+; 0Ah/2/2 with SHARE, granted with SHARE=OFF.
 ;=====================================================================
 net_lock:
-        jecxz   nlk_local                       ; 0 bytes: as before
         push    eax
         push    ebx
         mov     eax,[esi+SFT_DRIVE]

@@ -57,13 +57,18 @@
                                   owner - see below */
 #define REDIR_ENDED      23    /* owner has ended: every lock it still holds
                                   goes (no drive) */
+#define REDIR_VMEND      24    /* a Windows box has ended (PMDOS.386), the
+                                  one owner's high word names: every lock
+                                  its programs hold goes and every file it
+                                  opened is closed (no drive; LK53) */
 
 /* REDIR_LOCK AND REDIR_ENDED (LCK, 2026-12-21).  A share's locks are the
    server's, as under Microsoft's redirector: a lock is the owner's,
    through that handle, and a read, a write or a lock of the range through
    another handle, or by another owner, is status 33 (ERR_LOCKVIOL); an
    unlock must name a lock the owner took through the handle, exactly, or
-   it is 33 too.  A close lets the handle's locks go, and REDIR_ENDED the
+   it is 33 too; so is a lock or an unlock of 0 bytes, and no server is
+   asked (LK53).  A close lets the handle's locks go, and REDIR_ENDED the
    owner's on every handle - a child's on a handle it inherited.  Status 36
    when the driver's table of locks is full.  `owner` is filled in for
    every op (0: nobody's): the kernel's cur_own, or for a program in a

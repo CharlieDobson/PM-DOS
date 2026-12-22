@@ -643,12 +643,13 @@ rlk_func:
 ; first byte and the length.  Lock_Buffer is the SDA's second name here,
 ; which no 5Ch uses.  A redirector that answers 1 - RMCD's, or an
 ; SMBFS.SYS from before REDIR_LOCK - leaves the call "done", as before.
-; 0 bytes stay "done" too, as before, with nothing asked.
+; 0 bytes are the redirector's too, as DOS hands them over (LK53,
+; 2026-12-21; AFTER-REVIEW 53 Q2, Q3): Windows for Workgroups' VREDIR
+; refuses each one 21h and asks no server, and SMBFS answers the same;
+; MSCDEX has every 5Ch done, and RMCD's 1 leaves it so (measured,
+; LK53.TXT).  They were "done" here, with nothing asked, until now.
 ;---------------------------------------------------------------------
 rlk_net:
-        mov     cx,[bp+F_SI]
-        or      cx,[bp+F_DI]
-        jz      rlk_ok                  ; 0 bytes
         push    es
         mov     es,word ptr [rd_lowseg]
         mov     di,RL_SDA + SD_FN2

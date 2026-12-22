@@ -511,8 +511,33 @@ ssh_next:                               ; slot all the same
 ; is no locking.  A file on a share is granted, as it was: DOS hands a
 ; share's 5Ch to the redirector, SHARE or not.  It granted everything
 ; until 2026-12-20, which no DOS did.
+;
+; A CD-ROM'S FILE IS DONE, lock or unlock, any length, SHARE or not,
+; and nothing is held.  MSCDEX is a redirector, so DOS hands it every
+; 5Ch on its drive (DOS4SRC dos\lock.asm, Net_Xlock), and MSCDEX 2.23
+; on MS-DOS 6.22 answers each one done, with SHARE.EXE and without,
+; at the prompt and in a WfW box (measured, LK53.TXT, Q3).  This
+; table refused a second lock of the same bytes with 21h until
+; 2026-12-21.
 ;=====================================================================
 share_lock:
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE OR SFTF_NET
+        jnz     shl_notcd
+        push    eax
+        push    edx
+        mov     eax,[esi+SFT_DRIVE]
+        movzx   edx,byte ptr [drv_count]
+        cmp     eax,edx
+        mov     dl,0                    ; no row: not a CD-ROM
+        jae     shl_cdtest
+        imul    eax,eax,DRV_LEN
+        mov     dl,[drv_tbl+eax+DRV_FLAGS]
+shl_cdtest:
+        test    dl,DRVF_CDROM
+        pop     edx
+        pop     eax
+        jnz     shl_ok
+shl_notcd:
         cmp     byte ptr [share_on],0
         je      shl_off
         pushad

@@ -46090,3 +46090,78 @@ again here: all 254 BIN files the same as CLK54's, the same RUNTESTS
 answers and the same 14 new baselines (a first -Update's 386-4 row
 did not boot and wrote nothing; the next full -Update was clean),
 NLSTESTS matched.  The VM's boot check the same.
+
+A 0-BYTE LOCK GOES TO THE REDIRECTOR, A CD-ROM FILE'S 5Ch IS DONE, AND A
+TERMINATED BOX'S SHARE FILES ARE CLOSED (2026-12-21; AFTER-REVIEW.TXT
+item 53 Q2, Q3, Q5 and Q8; C:\Temp\pmk\lk53\LK53.TXT)
+  - Q2: a lock or an unlock of 0 bytes on a share file goes to the
+redirector, natively and in a box, as DOS hands every 5Ch on a network
+handle to it (DOS4SRC dos\lock.asm).  Measured first: Windows for
+Workgroups' VREDIR on 6.22 refuses each one 21h, 59h 33 at 0Ah/2/3,
+wherever it is and whatever is locked, its oplock held or broken, and
+sends the server nothing (no LOCKING_ANDX of 0 bytes in 2,016).  SMBFS
+answers the same, before any packet (Charlie: keep it so).  The
+native kernel said 21h at 0Ah/2/2 (its own table); RMDOS said "done"
+and asked nobody.
+  - Q3: a 5Ch on a file of a CD-ROM is done, lock or unlock, any
+length, SHARE or not, and nothing is held, as MSCDEX 2.23 answers on
+6.22 (at the prompt with and without SHARE.EXE, and in a WfW box).  The
+native kernel ran its SHARE table on CD files: a second lock was 21h,
+another handle's read 5 or INT 24h.  RMCD already answered as MSCDEX.
+  - Q8: a box ended by its Settings' Terminate (or a crash) left its
+share files open and their locks held at the server until Windows
+ended: another box or machine could not lock or open them.  WfW's
+VREDIR closes them at once.  PMDOS.386 now queues each box that ends
+(VM_Not_Executeable) and, on its tick, has SMBFS let go of that box's
+locks and close the files it opened (REDIR_VMEND, new); the other box
+got the lock and the open at its next try.  A box ended by
+Ctrl+Alt+Del's "close this application" already closed them through
+DOS, as WfW does.  To run its op, the tick now takes turns with the
+boxes: while one box's
+redirector op is under way, or the tick's, another box's call is told
+to poll again, where before it could resume the first box's op.  An op
+whose box ended is run to its end by the tick and its answer dropped;
+so is a live box's op that box has not polled for 2 s while another
+box waits for the driver, and one RMDOS gave up on.  An op in nobody's
+way waits for its box.  A box that polls an op run out this way fails
+that one call (59, "unexpected network error"; the call itself says
+5, as for any redirector code it does not list) and never starts it
+again; a new call never gets an older op's answer.  So no op runs
+twice.
+  - Q5 (measured only, LK53.TXT and TIMES.TXT): 500 lock+unlock pairs
+of 10 bytes on a share file in QEMU, the same server.  WfW, one box
+holding an oplock: 0.07 ms a pair, nothing on the wire; WfW, the oplock
+broken by another machine: 2.6 ms; PM-DOS at the prompt: 1.5 to 1.6
+ms; a WfW box on PM-DOS: 8.7 to 8.9 ms (three runs each, the same
+before the change).  PM-DOS takes no oplock, so every lock is a round
+trip, as WfW's are once another machine opens the file (AFTER-REVIEW
+item 56).  Not measured on a real 486.
+  Files: CMD\PMDOS386\pmdos386.asm; DOS\NETFS.INC, RMSHARE.INC,
+SHARE.INC; DRV\SMBFS\SMBFS.C; INC\REDIR.H, REDIR.INC.
+  NEW SIZES: BIN\PMDOS.SYS 216,544 (216,544), RMDOS.SYS 58,842
+(58,850), SMBFS.SYS 70,792 (70,524), PMDOS.386 15,487 (15,119); RMCD.SYS
+the same.  A box's largest free block the same, 485,024 bytes.
+Tested in QEMU: LK53.EXE on 6.22 with WfW 3.11 (one box, two boxes, and
+with PM-DOS on a second machine breaking the oplock), MSCDEX 2.23 at the
+prompt and in a box, and PM-DOS before and after, at the prompt and in
+a WfW 3.11 box, on \\TROLLA-STORAGE (SMB1) and PM-DOS's CD-ROM.  Every
+0-byte line now reads as WfW's, every CD line as MSCDEX's; a terminated
+holder's lock and deny-write open went at once, the other box's own
+file, lock and handles kept.  LCK's probe (a-e) the same lines before
+and after, natively and in the box.  Two boxes opening and reading
+their own files 300 times each at once: no failure, no other box's
+bytes, before and after.  A box that leaves its own op mid-way and
+comes back (RQ.EXE, PMDOS.386's API called straight; RMDOS, inside
+DOS's critical section, never does): alone it gets its op's answer,
+with another box waiting one 59, each op sent once.  375 warnings.
+RUNTESTS -All matched, 137 x 7 and both display rows, and NLSTESTS
+matched; no baseline moved in the agent's tree (on 2aa6faa).
+  DELIVERED: merged here on top of the CLK54 entry above; the seven
+files the same as LK53's, and BIN\PMDOS.386, SMBFS.SYS and RMCD.SYS the
+same bytes.  RMDOS.SYS's 8 bytes less now cross a paragraph, so one of
+SFTSCAN's "at" lines in the box moved 10h on the seven CPU rows,
+re-recorded by a full -All -Update; a plain -All then matched 137 x 7
+and both display rows.  NLSTESTS matched.  IMAGES; the VM's HD16 (by
+FATREPL) and HD32 (by fat32put) with PMDOS.SYS, RMDOS.SYS, SMBFS.SYS
+and PMDOS.386, and PMDOS.IMG whole from IMAGES.  The VM's boot check
+the same but for the two clusters more.
