@@ -46314,3 +46314,52 @@ matched 137 x 7 and both display rows, and NLSTESTS matched; no
 baseline moved.  IMAGES; the VM's HD16 (by FATREPL) and HD32 (by
 fat32put) with COMMAND.COM, and PMDOS.IMG whole from IMAGES.  The VM's
 boot check the same.
+
+A BOX WAITS FOR A KEY OUTSIDE THE CRITICAL SECTION, AS 6.22 DOES; THE
+TWO-BOX CRASH IS QEMU'S BIOS (2026-12-22; AFTER-REVIEW.TXT item 58;
+C:\Temp\pmk\b58\B58.TXT)
+  - In a box, RMDOS waits for a key (01h, 07h, 08h, 0Ah, a read of
+CON) with DOSMGR's critical section let go: it lets it go once, then
+calls INT 28h and asks the BIOS (INT 16h 01h) in turn until there is a
+key or a Break, and takes the section back to read the key.  Until
+now it took the section back after every INT 28h and asked the BIOS
+holding it.  6.22 in a WfW 3.11 box, traced on port E9h, takes no INT
+2Ah 80h/81h while 0Ah or COPY CON waits; nor does DOS 4.0's STATCHK
+(DOS4SRC CTRLC.ASM).
+  - THE CRASH IS QEMU'S.  Two WfW 3.11 boxes, one in COPY CON or 0Ah
+and the other calling INT 16h itself, on 86Box with a real BIOS (the
+pb410a's Phoenix ROM runs INT 08h, 09h and 16h on the caller's stack):
+PM-DOS before item 55 0 of 10, after 0 of 10, with this change 0 of
+10, 6.22 0 of 10.  On QEMU the same runs can end in WfW's "invalid
+page fault": SeaBIOS runs INT 16h and INT 08h on one stack at DA80h
+that every box shares.  This change does not cure it (QEMU: after 8
+of 24, before 6 of 23, 6.22 0 of 9), nor did polling 11h, INT 2Ah
+8400h, no INT 28h in 3Fh's wait, or leaving PMDOS.386 out.  6.22's
+boxes are almost never switched while inside SeaBIOS (0 to 7 times a
+run, traced; PM-DOS 19 to 730); why was not found.  Charlie kept
+the change and closed the item as QEMU's (2026-12-22); why a box's
+DOS calls are slower than 6.22's is AFTER-REVIEW item 62, for later.
+  - Not changed (6.22 differs): 6.22 polls 11h and reads 10h with an
+enhanced keyboard, calls INT 2Ah 8400h after each empty poll, and
+calls no INT 28h while a call above 0Ch (a cooked 3Fh) waits.
+  Files: DOS\RMCON.INC.
+  NEW SIZES: BIN\RMDOS.SYS 58,861 (58,861; the code 28 bytes longer,
+taken from the room in front of the stacks: 98 bytes left there, 251
+behind); PMDOS.SYS the same.  A box's largest free block the same,
+504,080 bytes.
+Tested in QEMU and 86Box: the two-box runs above; CON55's probe
+(C55.EXE) natively and in a box, the same lines before and after (^C
+included); COPY CON typed through QEMU's monitor at the prompt;
+LK53.EXE natively, in a box and in two boxes at once (300 rounds each,
+none failed), the same; FREE and MEM the same.  375 warnings.
+RUNTESTS -All: only SFTSCAN moved (lines 12-15, three addresses 1Ch
+higher), recorded again by a full -All -Update; a plain -All then
+matched 137 x 7 and both display rows.  NLSTESTS matched.
+  DELIVERED: merged here on e258e93; RMDOS.SYS the same as the agent's,
+and the only other BIN file that differs from the agent's is
+COMMAND.COM (items 57 and R1).  SFTSCAN's lines 12-15 moved on the
+seven CPU rows, re-recorded by a full -All -Update, the same as the
+agent's; a plain -All then matched 137 x 7 and both display rows.
+NLSTESTS matched.  IMAGES; the VM's HD16 (by FATREPL) and HD32 (by
+fat32put) with RMDOS.SYS, and PMDOS.IMG whole from IMAGES.  The VM's
+boot check the same.

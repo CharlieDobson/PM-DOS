@@ -137,7 +137,7 @@ ci_wait:
         mov     ah,01h
         int     16h
         jnz     ci_take
-        call    con_idle
+        call    con_kwait
         jmp     short ci_wait
 ci_take:
         xor     ah,ah
@@ -162,7 +162,10 @@ ci_have:
         ret
 
 ;---------------------------------------------------------------------
-; con_idle - one pass of waiting for a key.
+; con_idle  - one pass of waiting for a key.
+; con_kwait - the same, but the pass lasts until the BIOS has a key or
+;             the Break key's mark is waiting (con_in, con_inck).
+; Both keep every register.
 ;
 ; WAIT BY SAYING SO.  A DOS with nothing to do calls INT 28h, which is
 ; where a TSR gets its turn and, under Windows, where DOSMGR lets another
@@ -182,7 +185,25 @@ ci_have:
 ; before it looks at them again.  (Until 2026-12-10 0Ah kept its line on
 ; the stack itself.)  The column is each box's under enhanced mode too
 ; (rd_sisin, RMCON2.INC); the copy here is the same byte, kept.
+;
+; THE KEY IS WAITED FOR OUTSIDE THE CRITICAL SECTION (2026-12-22), as
+; MS-DOS waits: DOS 4.0's STATCHK polls the keyboard and calls INT 28h
+; with no EnterCrit round either (CTRLC.ASM, STATCHK and SPOOLINT), and
+; 6.22 with SHARE, traced, takes none in 0Ah's wait or a cooked read's.
+; RMDOS took the section back after every INT 28h and asked the BIOS
+; for the key holding it.  Now the section is let go once, the BIOS is
+; asked between INT 28h's, and the section is taken back when there is
+; something to read.  Nothing in the loop writes RMDOS's own data.
+; (B58.TXT.  It does not cure the crash of AFTER-REVIEW item 58, which
+; is QEMU's BIOS: B58.TXT sections 2 and 4.)
+con_kwait:
+        push    ax
+        mov     ah,1                    ; wait here for the key
+        jmp     short cid_go
 con_idle:
+        push    ax
+        xor     ah,ah                   ; one INT 28h
+cid_go:
         push    cx
         push    dx
         push    si
@@ -207,7 +228,20 @@ con_idle:
         rep     movsb
         call    sda_sync
         call    crit_out                ; another machine may have DOS
+cid_pass:
+        push    ax
         int     28h                     ; while this one waits
+        pop     ax
+        or      ah,ah
+        jz      cid_back
+        call    con_marked
+        jnz     cid_back
+        push    ax
+        mov     ah,01h
+        int     16h
+        pop     ax
+        jz      cid_pass
+cid_back:
         call    crit_in
         call    sda_pull
         pop     cx
@@ -231,6 +265,7 @@ con_idle:
         pop     si
         pop     dx
         pop     cx
+        pop     ax
         ret
 
 ;---------------------------------------------------------------------
@@ -426,7 +461,7 @@ con_inck:
 cik_wait:
         call    con_stat
         jnz     cik_key
-        call    con_idle
+        call    con_kwait
         jmp     short cik_wait
 cik_key:
         call    con_statchk
