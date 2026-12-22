@@ -78,26 +78,45 @@ f44_gfile:
         mov     [bp+F_AX],dx
         jmp     i21_ok
 f44_set:
-        ; RAW OR COOKED, for a loaded driver: the one bit DOS lets a
-        ; program change, and READDEV and WRTDEV's rules turn on it.
-        ; This DOS's own devices read and write the same either way,
-        ; but they keep the bit too: 4400h then answers what was set,
-        ; and a write to the console in raw mode is not looked through
-        ; for a ^C (f40_dev), which is MS-DOS's rule.  A file is still
-        ; answered with nothing done.
+        ; THE DEVICE'S FLAGS BYTE, AS MS-DOS 6.22 SETS IT: DL replaces the
+        ; low byte of the entry's flags word, with 80h - a device - kept,
+        ; and AL answers the byte it had: AX = 44h:old (DOS4SRC
+        ; dos\ioctl.asm; measured, CLK54.TXT 2.1: CON answers 44D3h, and
+        ; DX = 0000h leaves it 0080h).  So a program can take away what
+        ; the header gave - the console's input and output, the NUL bit,
+        ; the clock bit - as well as set raw mode, and 3Fh and 40h read
+        ; and write this DOS's own devices as 6.22's READDEV and WRTDEV
+        ; do with the bits given (dev_rbits, dev_wbits, RMDEV3.INC; a
+        ; loaded driver's: drv_read, drv_write).  Refused as 6.22 refuses
+        ; (CLK54.TXT 2.2, 2.3): a handle not open 6; a redirector's file
+        ; 1 whatever DX is, at the network's locus, as Windows for
+        ; Workgroups' redirector's file; DH not 0, 13; a file 1.  Until
+        ; 2026-12-21 this set the raw bit alone, a file was answered
+        ; with nothing done, and AX stayed 4401h (AFTER-REVIEW item 54
+        ; Q2); the kernel's f44_set.
         call    i21_hsft
         call    sft_isnet
-        je      f44_setown
-        test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
-        jz      f44_setown
+        je      f44_snet
         cmp     byte ptr [bp+F_DX+1],0
-        jne     f44_unsup
-        and     byte ptr [si+SFT_DEVINFO],NOT DIF_RAW
+        jne     f44_sdata
+        test    byte ptr [si+SFT_FLAGS],SFF_DEVICE
+        jz      f44_unsup               ; a file has no device byte to set
+        mov     byte ptr [rd_callloc],4 ; a device: 59h's locus (fn59)
+        mov     al,byte ptr [si+SFT_DEVINFO]
+        mov     byte ptr [bp+F_AX],al   ; AX = 44h:the byte it had
         mov     al,byte ptr [bp+F_DX]
-        and     al,DIF_RAW
-        or      byte ptr [si+SFT_DEVINFO],al
-f44_setown:
+        or      al,80h                  ; still a device
+        mov     byte ptr [si+SFT_DEVINFO],al
         jmp     i21_ok
+f44_sdata:
+        mov     ax,ERR_BADDATA
+        jmp     i21_fail
+f44_snet:
+        mov     ax,ERR_FUNC
+        call    i21_fail
+        mov     byte ptr [rd_callloc],3 ; the network's: rs_end writes it
+        mov     byte ptr [rd_callerr],2
+        ret
 f44_instat:
         call    i21_hsft
         call    f44_isclk

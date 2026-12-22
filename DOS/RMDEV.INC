@@ -82,6 +82,8 @@ DVA_BIG         EQU 0002h               ; block: takes RQ_HUGE
 DIF_EOF         EQU 40h                 ; SFT_DEVINFO: input NOT at its end
 DIF_RAW         EQU 20h
 DIF_NUL         EQU 04h
+DIF_COUT        EQU 02h                 ; the console's output and input:
+DIF_CIN         EQU 01h                 ; CON's, until 4401h takes them away
 
 RD_CHAINMAX     EQU 32                  ; headers a walk of the chain will
                                         ; follow - see rd_chain, RMINFO.INC

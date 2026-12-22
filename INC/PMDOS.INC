@@ -1147,7 +1147,8 @@ DPMI_MEMTAG     EQU     424D5044h               ; "DPMB"
 ;   0090  SHARE's jump table      0B80  the guest file table, block 2
 ;   00D0  ours: the RETF, the     17C0  the drive parameter blocks
 ;         media byte, the DBCS word, CON, AUX and PRN's headers,
-;         RMDOS's DOSMGR table, the country tables
+;         RMDOS's DOSMGR table, the country tables, the kernel's
+;         CLOCK$ header (2F0h)
 ;
 ; THE PRICE IS 5C0h BYTES OF CONVENTIONAL MEMORY, and it is the price
 ; of the current directory array, which DOS 5 has and this segment did
@@ -1458,9 +1459,14 @@ GLOL_DBCS       EQU     0D2h            ; dw - 63h hands back DS:SI pointing
 ; The units are NOT separate headers.  LPT1-3 are one PRN driver with
 ; three of them and COM1-4 one AUX driver with four, exactly as
 ; dev_tab already says, because that is what a unit number is for.
-; CLOCK$ is opened, read and written as MS-DOS 6.22's is (dev_tab), but
-; has no header in this chain and the list of lists' pointer to it is
-; FFFF:FFFF (VDM.INC): no program measured needs either.
+;
+; CLOCK$ ENDS THE CHAIN, after PRN, and the list of lists' pointer
+; (LoL+08h) is its header, as MS-DOS 6.22 has both: NUL, the loaded
+; drivers, CON, AUX, PRN, CLOCK$ 8008h, then its disks and ports
+; (measured, CLK54.TXT 2.6).  The kernel serves CLOCK$ (dev_tab), so
+; its header is one more RETF pair, here at GLOL_HCLOCK.  The chain
+; ended at PRN and LoL+08h was FFFF:FFFF until 2026-12-21
+; (AFTER-REVIEW item 54 Q3).
 ;---------------------------------------------------------------------
 DEVH_NEXT       EQU     00h             ; dd - FFFF:FFFF ends the chain
 DEVH_ATTR       EQU     04h             ; dw
@@ -1478,6 +1484,11 @@ GLOL_HAUX       EQU     0ECh            ; addresses (RL_DEVS), so that a
 GLOL_HPRN       EQU     0FEh            ; loaded driver's link to the kernel's
                                         ; CON is a link to RMDOS's after the
                                         ; handover - see PARK.INC
+GLOL_HCLOCK     EQU     2F0h            ; CLOCK$, past the country tables:
+                                        ; the kernel's alone.  RMDOS's is
+                                        ; in its own code (RMDEV3.INC
+                                        ; rd_clkhdr), and RMDOS clears
+                                        ; this while it runs (RMSTK.INC)
 GLOL_FSHARE     EQU     303h            ; db - SHARE's "installed" flag: 0
 
 ; UMB_HEAD, AND IT IS NOT PART OF THE LIST OF LISTS AT ALL.
@@ -1536,10 +1547,10 @@ GLOL_SIZE       EQU     GLOL_HPRN + DEVH_LEN
 ; headers (their entries are a RETF), and 4400h, the chain and a
 ; critical error's header show the word 6.22 shows.  It was 8000h until
 ; 2026-12-09 and 80C0h until 2026-12-21 (AFTER-REVIEW item 49 D1; RMDOS
-; has said A0C0h since item 36, RMINFO.INC rsi_devtab).  CLOCK$, COM1-4
-; and LPT1-3 have no headers of their own in the chain here (dev_tab); a
-; critical error on LPTn, COMn or CLOCK$ shows a copy of PRN's or AUX's
-; with the port's name, or CLOCK$'s own (CRITERR.INC).
+; has said A0C0h since item 36, RMINFO.INC rsi_devtab).  COM1-4 and
+; LPT1-3 have no headers of their own in the chain here (dev_tab); a
+; critical error on LPTn or COMn shows a copy of PRN's or AUX's with the
+; port's name, and one on CLOCK$ its header in the chain (CRITERR.INC).
 DEV_ATTR_NUL    EQU     8004h           ; character, and the bit bucket
 DEV_ATTR_CON    EQU     8013h           ; character, INT 29h, stdout, stdin
 DEV_ATTR_AUX    EQU     8000h           ; character, and nothing special
@@ -1712,8 +1723,11 @@ ENDIF
 IF GNLS_OFF LT GLOL_SIZE + 1Ch
         .ERR    <GNLS: the country tables are on top of the device headers or RMDOS's DOSMGR table>
 ENDIF
-IF GNLS_END GT GLOL_FSHARE
-        .ERR    <GNLS: the country tables run into SHARE's flag>
+IF GNLS_END GT GLOL_HCLOCK
+        .ERR    <GNLS: the country tables run into the CLOCK$ header>
+ENDIF
+IF GLOL_HCLOCK + DEVH_LEN GT GLOL_FSHARE
+        .ERR    <GLOL: the CLOCK$ header runs into SHARE's flag>
 ENDIF
 IF DOSDATA + DOSDATA_SIZE NE V86_TPA
         .ERR    <GLOL: the DOS data segment does not end where the arena begins>
@@ -4089,9 +4103,9 @@ LOC_CALL        EQU     0FEh
 
 ; err_onnet (INT21.INC) says where last_err came from, for the locus
 ; err_classify gives it: 0 the code's row, 1 a share (2; a sharing
-; violation 3), 2 an FCB call on a share (3), and ERRAT_CALL the call's
-; locus as it stands, as for a LOC_CALL row - the 2 a close leaves when
-; the file's directory entry is gone (sc_body).
+; violation 3), 2 an FCB call or a 4401h on a share (3), and ERRAT_CALL
+; the call's locus as it stands, as for a LOC_CALL row - the 2 a close
+; leaves when the file's directory entry is gone (sc_body).
 ERRAT_CALL      EQU     3
 
 ;---------------------------------------------------------------------
@@ -5391,8 +5405,20 @@ SFT_XVDL        EQU     68                      ; dd - ValidDataLength
 ; still in it, as MS-DOS's close does (DOS4SRC dos\close.asm,
 ; CloseEntry).  A zero first byte is "not known", for an entry the
 ; kernel fills in by itself (RECYCLE.INC): written as before.
-SFT_NAME        EQU     72                      ; 11 bytes, and one spare
+SFT_NAME        EQU     72                      ; 11 bytes
+SFT_DEVBITS     EQU     83                      ; db - a device's flags byte
+                                                ; as 4401h gave it, while
+                                                ; SFTF_DEVSET says so: MS-DOS's
+                                                ; sf_flags low byte, DEVB_*
 SFT_LEN         EQU     84
+
+; SFT_DEVBITS's bits, MS-DOS's for a device (DOS4SRC dos\ioctl.asm,
+; dos\disk.asm READDEV and WRTDEV); 80h is always set, and 40h is
+; SFTF_DEVEOF's to say
+DEVB_CIN        EQU     01h                     ; the console's input
+DEVB_COUT       EQU     02h                     ; the console's output
+DEVB_NUL        EQU     04h                     ; the bit bucket
+DEVB_RAW        EQU     20h                     ; binary
 
 SFTF_INUSE      EQU     0001h
 SFTF_DEVICE     EQU     0002h                   ; a character device, not a file
@@ -5422,11 +5448,16 @@ SFTF_NETWR      EQU     0800h                   ; a net file written since its
                                                 ; SFTF_DIRTY on a net file:
                                                 ; written since the open or
                                                 ; the last 68h (4400h's 40h)
-SFTF_DEVEOF     EQU     1000h                   ; a device 5701h dated, and no
+SFTF_DEVEOF     EQU     1000h                   ; a device 5701h dated, or that
+                                                ; 4401h gave no 40h, and no
                                                 ; write to it since: 4400h's
                                                 ; 40h is clear, as MS-DOS
                                                 ; clears it (f44_devword).
                                                 ; Reads go on as before
+SFTF_DEVSET     EQU     2000h                   ; 4401h gave the device's flags
+                                                ; byte: SFT_DEVBITS is it, and
+                                                ; SFTF_RAW, _CONIN and _CONOUT
+                                                ; copy its bits (f44_set)
 SFTF_NET        EQU     0040h                   ; a file on a network drive: its
                                                 ; bytes are on an SMB server, read
                                                 ; and written through the NDTF_REDIR

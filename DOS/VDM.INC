@@ -1565,7 +1565,7 @@ vdm_ciret:
 ; counts that CAN change are written by vdm_lol when it is asked.
 ;
 ; See the GLOL_ block in PMDOS.INC for what each field says and why
-; four of the pointers deliberately say nothing at all.
+; some of the pointers deliberately say nothing at all.
 ;=====================================================================
 vdm_lolinit:
         pushad
@@ -1640,22 +1640,21 @@ vdm_lolinit:
         mov     ax,GSFT_OFF
         mov     [edi+GLOL_SFT],eax
 
-        ; CON points at the real CON header now.  CLOCK$ says FFFF:FFFF
-        ; with the rest of what is not here.  CLOCK$ is a device since
-        ; 2026-12-21 (dev_tab; AFTER-REVIEW item 49 D4) - opened, read
-        ; and written as MS-DOS 6.22's is - but the kernel serves it,
-        ; and it has no header in the chain for this to point at;
-        ; pointing it at some other device's would be a half-truth.  No
-        ; program measured reads this pointer.  Nothing walks the chain
-        ; from here anyway; walkers start at NUL, which is what the +22h
-        ; header is for.
+        ; CON POINTS AT THE REAL CON HEADER.  It said GLOL_CON, which is
+        ; this field's own offset, so the console device was a far
+        ; pointer to itself until the layout moved under it (2026-10-06).
         ;
-        ; ...AND IT DOES NOW.  It said GLOL_CON, which is this field's
-        ; own offset, so the console device was a far pointer to
-        ; itself until the layout moved under it (2026-10-06).
-        mov     dword ptr [edi+GLOL_CLOCK],0FFFFFFFFh
+        ; AND CLOCK$ AT ITS HEADER, the chain's last (vdm_devlist), as
+        ; MS-DOS 6.22's LoL+08h points at its CLOCK$ header (measured,
+        ; CLK54.TXT 2.6).  The kernel serves CLOCK$ (dev_tab); the
+        ; header is for the walkers - MEM, MSD, PMD - and for 4407h's
+        ; critical error (CRITERR.INC crit_clock).  It said FFFF:FFFF,
+        ; with no header to point at, until 2026-12-21 (AFTER-REVIEW
+        ; item 54 Q3).
         movzx   eax,word ptr ds:[vdm_lolseg]
         shl     eax,16
+        mov     ax,GLOL_HCLOCK
+        mov     [edi+GLOL_CLOCK],eax
         mov     ax,GLOL_HCON
         mov     [edi+GLOL_CON],eax
 
@@ -1720,7 +1719,7 @@ vli_extok:
         mov     byte ptr [edi+GLOL_MEDIA],0
         mov     word ptr [edi+GLOL_DBCS],0
 
-        ; And the device chain, built from a table so that four headers
+        ; And the device chain, built from a table so that five headers
         ; cannot drift apart.  NUL is first because the list of lists
         ; anchors there and because DEVICE= will insert behind it.
         mov     esi,OFFSET vdm_devlist
@@ -1896,10 +1895,13 @@ vdm_nlsterm:
 vdm_nlsacc:
         db      'CUEAAAACEEEIIIAAEAAOOOUUYOU$$$$$AIOUNN'
 
-; The chain, in DOS's own order: NUL, CON, AUX, PRN.  Each row is
-; where the header goes, where the NEXT one is, the attribute word,
+; The chain, in DOS's own order: NUL, CON, AUX, PRN, CLOCK$.  Each row
+; is where the header goes, where the NEXT one is, the attribute word,
 ; and the eight-byte name.  FFFFh in the second column means the chain
-; ends; FFFFh in the first ends the table.
+; ends; FFFFh in the first ends the table.  CLOCK$ came on 2026-12-21
+; (AFTER-REVIEW item 54 Q3): MS-DOS 6.22's follows PRN (measured,
+; CLK54.TXT 2.6), and its disks and ports, which have no headers here,
+; follow it.
 ;
 ; This is the order MS-DOS used and it is worth keeping even though
 ; nothing depends on it yet: software that expects NUL first and CON
@@ -1917,9 +1919,12 @@ vdm_devlist:
         dw  GLOL_HAUX, GLOL_HPRN
         dw  DEV_ATTR_AUX
         db  'AUX     '
-        dw  GLOL_HPRN, 0FFFFh
+        dw  GLOL_HPRN, GLOL_HCLOCK
         dw  DEV_ATTR_PRN
         db  'PRN     '
+        dw  GLOL_HCLOCK, 0FFFFh
+        dw  DEV_ATTR_CLOCK
+        db  'CLOCK$  '
         dw  0FFFFh
 
 ;=====================================================================

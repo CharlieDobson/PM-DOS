@@ -813,7 +813,8 @@ lpe_time:
 
 ;--- crit_bios - the critical error for PRN or AUX, a write: ECX = the
 ;--- code, EAX = the header's offset in the low DOS data (GLOL_HPRN,
-;--- GLOL_HAUX).  -> AL = the answer.  Everything else preserved: a Retry
+;--- GLOL_HAUX; GLOL_HCLOCK for crit_clock, with ESI = 0).  -> AL = the
+;--- answer.  Everything else preserved: a Retry
 ;--- starts again from the port and the byte in ESI and EDI.  The answers
 ;--- offered are crit_chrok's.
 ;---
@@ -871,41 +872,24 @@ cbi_hdr:
 ;---------------------------------------------------------------------
 ; crit_clock - the critical error 4407h on CLOCK$ is (INT21.INC,
 ;              f44_clkout): "unknown command" writing the device, the
-;              answers crit_chrok offers, and CLOCK$'s own header shown -
-;              attribute 8008h, the name - built where crit_bios builds
-;              LPTn's, as MS-DOS 6.22's driver is shown ("Invalid device
-;              request writing device CLOCK$", measured, DEV47.TXT 2.4).
-;              With no room below 1MB, the block stand-in and a null
-;              BP:SI, as crit_guest says.  -> AL = the answer.  Every
-;              other register kept.
+;              answers crit_chrok offers, and CLOCK$'s header shown, as
+;              MS-DOS 6.22's driver is shown ("Invalid device request
+;              writing device CLOCK$", measured, DEV47.TXT 2.4) - the
+;              header in the chain, GLOL_HCLOCK (VDM.INC), as crit_bios
+;              shows PRN's and AUX's.  A copy was built for it in
+;              crit_bios's room below 1MB until 2026-12-21, when the
+;              chain had none (AFTER-REVIEW item 54 Q3).  -> AL = the
+;              answer.  Every other register kept.
 ;---------------------------------------------------------------------
 crit_clock:
-        push    ebx
-        push    edx
+        push    ecx
         push    esi
-        push    edi
-        mov     esi,OFFSET crit_devhdr
-        mov     ebx,[crit_rmdef]
-        mov     edi,[crit_chrflat]
-        or      edi,edi
-        jz      ccl_ask
-        mov     dword ptr [edi+DEVH_NEXT],-1
-        mov     word ptr [edi+DEVH_ATTR],DEV_ATTR_CLOCK
-        mov     word ptr [edi+DEVH_STRAT],0     ; nothing calls through it
-        mov     word ptr [edi+DEVH_INTR],0
-        mov     dword ptr [edi+DEVH_NAME],'COLC'        ; "CLOCK$  " (stored
-        mov     dword ptr [edi+DEVH_NAME+4],'  $K'      ; reversed)
-        mov     esi,edi
-        mov     ebx,[crit_rmchr]
-ccl_ask:
-        mov     edi,CERR_CMD
-        mov     ah,CE_WRITE
-        call    crit_chrok              ; AH = the flags
-        call    crit_chr                ; -> AL
-        pop     edi
+        mov     eax,GLOL_HCLOCK
+        mov     ecx,CERR_CMD
+        xor     esi,esi                 ; the device itself, no port
+        call    crit_bios
         pop     esi
-        pop     edx
-        pop     ebx
+        pop     ecx
         ret
 
 ;=====================================================================

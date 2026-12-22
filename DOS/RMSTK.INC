@@ -212,8 +212,9 @@ rsi_jshare:
         ; rd_sfthp in RMFILE.INC for what FFFF:FFFF here cost.  And
         ; two blocks long, the second with one entry, because VSHARE
         ; looks one block further than the last - rd_layout built both
-        mov     dword ptr es:[RL_LOL + LL_CLOCK],0FFFFFFFFh
-        mov     dword ptr es:[RL_LOL + LL_BUFFERS],0FFFFFFFFh
+        mov     word ptr es:[RL_LOL + LL_CLOCK],OFFSET rd_clkhdr
+        mov     word ptr es:[RL_LOL + LL_CLOCK + 2],cs  ; CLOCK$, the chain's
+        mov     dword ptr es:[RL_LOL + LL_BUFFERS],0FFFFFFFFh   ; last (below)
         mov     word ptr es:[RL_LOL + LL_CDS],RL_CDS     ; real now: DOSMGR
         mov     word ptr es:[RL_LOL + LL_CDS + 2],es    ; instances it
         mov     word ptr es:[RL_LOL + LL_FCB],OFFSET rd_fcbtab  ; DOS 5's
@@ -256,6 +257,15 @@ rsi_jshare:
         ; handle's SFT_DEVPTR pointing nowhere.  The chain runs NUL,
         ; CON, AUX, PRN, as DOS orders the first four - with the
         ; drivers CONFIG.SYS loaded between NUL and CON (rd_chain).
+        ;
+        ; AND CLOCK$ LAST, after PRN, as MS-DOS 6.22's chain has it, with
+        ; LoL+08h at it (measured, CLK54.TXT 2.6): its header is this
+        ; DOS's own, rd_clkhdr (RMDEV3.INC), the one CLOCK$'s handles
+        ; and 4407h's critical error show already.  PRN ended the chain
+        ; and LoL+08h was FFFF:FFFF until 2026-12-21 (AFTER-REVIEW item
+        ; 54 Q3).  Its next is made the end here, at each start, as
+        ; PRN's was: Windows hangs its EMMXXXX0 on the chain's last
+        ; header (measured, CLK54.TXT 6.2).
         call    rd_chain                        ; NUL's next
         call    drv_coninit                     ; and a loaded CON, which
         cmp     word ptr [rd_condrv+2],0        ; is then the list's console
@@ -272,7 +282,9 @@ rsi_dev:
         mov     word ptr es:[di+2],es
         cmp     cx,1
         jne     rsi_devnext
-        mov     dword ptr es:[di],0FFFFFFFFh    ; ...or the end of the chain
+        mov     word ptr es:[di],OFFSET rd_clkhdr       ; ...or CLOCK$,
+        mov     word ptr es:[di+2],cs
+        mov     dword ptr [rd_clkhdr],0FFFFFFFFh        ; whose next ends it
 rsi_devnext:
         mov     ax,[si]
         mov     es:[di+4],ax                    ; the attribute word

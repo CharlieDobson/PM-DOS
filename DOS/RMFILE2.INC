@@ -101,7 +101,7 @@ sft_devstamp:
 ;--- (measured, SFT36.TXT T2); this kept 80C0h, 80D3h and 80C4h, so
 ;--- 440Ah and a program reading the chain saw the header's high byte.
 ;--- CLOCK$ is 00C8h, the clock's bit, with a header of its own in this
-;--- segment (rd_clkhdr, RMDEV3.INC): it is in no chain.
+;--- segment (rd_clkhdr, RMDEV3.INC), the chain's last (rsi_dev).
 sft_setdev:
         push    ax
         push    bx
@@ -1424,8 +1424,11 @@ f3F_ours:
         jmp     i21_okcx
 f3F_dev:
         mov     byte ptr [rd_callloc],4 ; a device: 59h's locus (fn59)
+        call    dev_rbits               ; 4401h's bits (RMDEV3.INC)
+        jnc     f3F_devok
         call    dev_read
         jc      f3F_deverr              ; only a loaded driver can fail
+f3F_devok:
         jmp     i21_okcx
 f3F_deverr:
         jmp     i21_fail
@@ -1496,6 +1499,8 @@ f40_dev:
         ; sets it before anything else (DOS4SRC dos\disk.asm; measured,
         ; DEV47.TXT 2.3).  A loaded driver's drv_write sets it too.
         or      byte ptr [si+SFT_DEVINFO],DIF_EOF
+        call    dev_wbits               ; 4401h's bits (RMDEV3.INC)
+        jnc     f40_devok
         cmp     byte ptr [si+SFT_DRIVE],DEV_CLOCK
         je      f40_clock               ; RMDEV3.INC
         cmp     byte ptr [si+SFT_DRIVE],DEV_CON
@@ -1506,20 +1511,7 @@ f40_dev:
         ; answers 1; raw, all four (the kernel's f40_zlen, KERN3\src\
         ; K3Z.ASM).  02h, 06h and 09h draw a ^Z, as 6.22's do.  This wrote
         ; all four either way until 2026-12-09.
-        jecxz   f40_zcut
-        push    edi
-        push    ecx
-        mov     al,1Ah
-        cld
-        repne   scasb                   ; ES:DI, CX
-        pop     eax                     ; the length asked for
-        jne     f40_noz
-        sub     eax,ecx                 ; up to and with the ^Z...
-        dec     eax                     ; ...and without it
-f40_noz:
-        mov     ecx,eax
-        pop     edi
-f40_zcut:
+        call    dev_zlen                ; RMDEV3.INC
         call    con_outchk              ; the screen: the keyboard every
         call    con_cooks               ; 64th, as 02h has it (RMCON.INC),
         jmp     short f40_devok         ; and on paper too with ^P, a TAB
@@ -3445,10 +3437,12 @@ dw_own:
         or      ecx,ecx
         jz      dw_done
         push    bx
-        mov     bx,OFFSET con_out       ; cooked: a TAB as spaces
+        mov     bx,OFFSET con_raw       ; raw, or without the console's
         test    byte ptr [si+SFT_DEVINFO],DIF_RAW
-        jz      dw_cooked
-        mov     bx,OFFSET con_raw       ; raw: as it is (RMCON.INC)
+        jnz     dw_cooked               ; output (4401h's, dev_wbits): as
+        test    byte ptr [si+SFT_DEVINFO],DIF_COUT
+        jz      dw_cooked               ; it is (RMCON.INC)
+        mov     bx,OFFSET con_out       ; cooked: a TAB as spaces
 dw_cooked:
         push    ecx
         mov     si,di

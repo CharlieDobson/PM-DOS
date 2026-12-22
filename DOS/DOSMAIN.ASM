@@ -656,12 +656,15 @@ dos_fault:
         ; leaves COMMAND.COM reading unedited single characters
         ; forever.  The whole point of this recovery is to buy back a
         ; usable prompt, and a console nobody can type at is not one.
-        ; Every device handle goes back to cooked; a file has no such
-        ; flag to clear, so testing SFTF_DEVICE would only cost time.
+        ; Every device handle goes back to cooked, and to its device's
+        ; own bits if 4401h gave it others (SFTF_DEVSET: a CON without
+        ; its console-in bit reads keys without showing them); a file
+        ; has neither flag to clear, so testing SFTF_DEVICE would only
+        ; cost time.
         mov     ebx,OFFSET sft_tbl
         mov     ecx,MAX_HANDLES
 df_cook:
-        and     dword ptr [ebx+SFT_FLAGS],NOT SFTF_RAW
+        and     dword ptr [ebx+SFT_FLAGS],NOT (SFTF_RAW OR SFTF_DEVSET)
         add     ebx,SFT_LEN
         loop    df_cook
 

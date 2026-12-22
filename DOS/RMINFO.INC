@@ -1277,14 +1277,14 @@ i2F_dmfn:
         cmp     cx,1
         jne     i2F_dm3
         mov     bx,dx
-        jmp     short i2F_dmdone
+        jmp     i2F_dmdone              ; (near: CLOCK$'s lines, below)
 i2F_dm3:
         cmp     cx,3
         jne     i2F_dm4
         test    dx,1
         jz      i2F_iret
         mov     cx,CDS_LEN
-        jmp     short i2F_dmdone
+        jmp     i2F_dmdone
 i2F_dm4:
         cmp     cx,4
         jne     i2F_dm5
@@ -1314,11 +1314,25 @@ i2F_dm5:
         ; owned by 8 in front of the driver's segment is the size, from
         ; the device header to the block's end.  Anything else still
         ; gets the 0 MS-DOS gives when it cannot tell.
+        ;
+        ; AND CLOCK$, whose header is in this DOS's own code (rd_clkhdr,
+        ; RMDEV3.INC), the chain's last since 2026-12-21: the same exact
+        ; answer, its header the whole of it.
         push    ax
         mov     ax,es
         cmp     ax,word ptr cs:[rd_lowseg]
+        je      i2F_dm5low
+        push    bx
+        mov     bx,cs
+        cmp     ax,bx
+        pop     bx
         pop     ax
         jne     i2F_dm5drv
+        cmp     di,OFFSET rd_clkhdr
+        je      i2F_dm5ours
+        jmp     short i2F_dm5drv
+i2F_dm5low:
+        pop     ax
         cmp     di,RL_NULDEV
         je      i2F_dm5ours
         cmp     di,RL_DEVS

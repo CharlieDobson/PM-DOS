@@ -46021,3 +46021,72 @@ gives the floppy b1ad4ab's PMD.EXE as well.  Built again here: every
 BIN file the same as DEV47's, the same RUNTESTS answers and the same
 new baselines, NLSTESTS matched.  The VM's boot check the same but for
 RMDOS.SYS's one cluster more.
+
+4401h SETS A DEVICE'S BYTE AS 6.22'S DOES; CLOCK$ HAS A HEADER IN THE
+CHAIN (2026-12-21; AFTER-REVIEW.TXT item 54 Q2 and Q3, Charlie: "Let's
+match 6.22." and "Yes, let's add it."; C:\Temp\pmk\clk54\CLK54.TXT)
+  - 4401h on a device puts DL in the low byte of the device's flags
+word, with 80h kept, and answers AX = 44h:the byte it had, as 6.22
+does (DOS4SRC dos\ioctl.asm): CON opened anew answers 44D3h, and DX =
+0000h leaves 4400h saying 8080h.  So a program can take away the
+console's input and output bits, the NUL bit and the clock bit as well
+as set raw mode.  The kernel set or cleared bits 0, 1 and 5 alone,
+RMDOS bit 5 alone, and AX stayed 4401h.
+  - Refused as 6.22 refuses: a handle not open 6; a file on a share 1
+whatever DX is, 59h at the network's locus (3), as WfW's redirector
+answers; DH not 0, 13, 59h 0D/09/04/01; a file 1.  Both kernels said 1
+for DH not 0, and RMDOS answered a file with nothing done and CF clear.
+Error 13's class and action are DOS4SRC's (09h, 04h) in both tables;
+they said 0Dh/05h and 0Dh/07h, the unknown row's.
+  - Reads and writes after a 4401h go by the bits as 6.22's READDEV and
+WRTDEV do (DOS4SRC dos\disk.asm): the NUL bit reads nothing and takes a
+cooked write whole, on CON and CLOCK$ too; NUL without it reads the
+count (raw) or up to a CR or ^Z the buffer already held (cooked), and
+writes a byte at a time up to a ^Z; CON without the console-in bit
+reads a byte at a time, no echo, up to a CR or ^Z, which is kept; CON
+without the console-out bit writes as raw mode does, the TAB's glyph,
+up to a ^Z.  A handle no 4401h touched reads and writes as before.  The
+40h bit is still not read (item 54 Q1, "leave it").
+  - CLOCK$ ends the device chain, after PRN, and LoL+08h points at it,
+as on 6.22: attribute 8008h, its entries a RETF.  The kernel's header
+is at 0400:02F0, after the country tables; RMDOS's is the header its
+CLOCK$ handles already pointed at, in its own code (in the HMA when
+RMDOS is, where the A20 gate stays open), and DOSMGR's callout 5 sizes
+it exactly.  MSD /P and PMD /P list CLOCK$ 0400:02F0 1...........1...
+as MSD lists 6.22's.  4407h's critical error on CLOCK$ shows that
+header.  No DOS box memory.
+  - Every 4401h in PM-DOS's own programs (CMD.EXE and COMMAND.COM's
+CTTY, CMD.EXE's console after ^C, COMMAND.COM's /init device, MODE,
+APITEST, BRKTEST, DRVTEST) reads 4400h first and passes its low byte
+back with DH 0; none needed a change.
+  - New differences from 6.22 found on the way (no INT 29h for CON's
+output, ^C's echo, RMDOS's console reads in a WfW box, and smaller
+ones) are in CLK54.TXT and AFTER-REVIEW.TXT item 55.
+  Files: DOS\CRITERR.INC, DOSMAIN.ASM, INT21.INC, VDM.INC, RMDEV.INC,
+RMDEV3.INC, RMFILE2.INC, RMINFO.INC, RMIOCTL.INC, RMSTK.INC;
+INC\PMDOS.INC; TOOLS\LOLTEST.ASM (its chain check ends at CLOCK$).
+  NEW SIZES: BIN\PMDOS.SYS 216,544 (216,544; the code 267 bytes
+longer, inside its last page), RMDOS.SYS 58,850 (58,620),
+TESTS\LOLTEST.COM 2,482 (2,482).
+Tested: a probe (C54.EXE) on 6.22 at the prompt in QEMU, in a WfW 3.11
+box on 6.22 in DOSBox-X (C:, and K: through Microsoft's redirector),
+and on PM-DOS before and after: natively on C: and on the SMB1 test
+peer, and in a WfW 3.11 box on PM-DOS (C:, and K:).  4401h's answers,
+the CON and NUL reads and writes after it, and the files' refusals
+read as 6.22's or WfW's now, but for the differences CLK54.TXT lists
+(no INT 29h, RMDOS's console reads, 40h).  DEV47's D47 and the other
+rounds' probes (G4P, SFTW, DUPD, FQ3, L6) the same before and after
+but the times, D47's 4401h and LoL lines (now 6.22's) and SFTW's
+table addresses in the box (RMDOS's size).  MEM and MEM /D the same;
+MSD /P and PMD /P list CLOCK$.  CHKDSK clean after every run.  375
+warnings.  RUNTESTS: LOLTEST's chain line (CLOCK$, seven headers) and
+SFTSCAN's "at" lines (RMDOS's size) moved, re-recorded by a full -All
+-Update, then a plain -All matched.  NLSTESTS matched.
+  DELIVERED: BIN\PMDOS.SYS, RMDOS.SYS and TESTS\LOLTEST.COM; IMAGES;
+the VM's HD16 (by FATREPL), HD32 (by fat32put), and PMDOS.IMG and
+TESTS.IMG whole from IMAGES - the VM's TESTS.IMG still had the
+NETTEST.COM from before an earlier round's test change.  Built
+again here: all 254 BIN files the same as CLK54's, the same RUNTESTS
+answers and the same 14 new baselines (a first -Update's 386-4 row
+did not boot and wrote nothing; the next full -Update was clean),
+NLSTESTS matched.  The VM's boot check the same.

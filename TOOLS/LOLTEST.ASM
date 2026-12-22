@@ -308,16 +308,19 @@ d_end:
         call    put4
         mov     dx,OFFSET msg_devs
         call    puts
-        ; NUL, CON, AUX, PRN - and anything CONFIG.SYS loaded, which goes
-        ; in behind NUL, so the chain is at least four long and still
-        ; ends in the kernel's own PRN.  It was exactly four until the
-        ; regression's CONFIG.SYS loaded drivers of its own (2026-10-06).
-        cmp     cx,4
+        ; NUL, CON, AUX, PRN, CLOCK$ - and anything CONFIG.SYS loaded,
+        ; which goes in behind NUL, so the chain is at least five long
+        ; and still ends in the kernel's own CLOCK$, after PRN as on
+        ; MS-DOS 6.22 (whose disks and ports follow it; there are no
+        ; headers for those here).  It was exactly four until the
+        ; regression's CONFIG.SYS loaded drivers of its own (2026-10-06),
+        ; and ended in PRN until CLOCK$ had a header (2026-12-21).
+        cmp     cx,5
         jb      d_bad
         mov     es,[d_seg]
         mov     di,[d_off]
         add     di,0Ah
-        mov     si,OFFSET n_prn
+        mov     si,OFFSET n_clock
         push    cx
         mov     cx,8
         cld
@@ -863,7 +866,7 @@ msg_devs    db  ' headers, terminated$'
 msg_broken  db  ' chain broken$'
 msg_runaway db  ' NEVER TERMINATED$'
 msg_nodev   db  'no device chain$'
-n_prn       db  'PRN     '
+n_clock     db  'CLOCK$  '
 msg_8086    db  ' = 8086$'
 msg_286     db  ' = 286$'
 msg_386     db  ' = 386 or better$'

@@ -251,6 +251,154 @@ rcc_dev     dd  -1                      ; the header rd_ccrit shows: a
             db  8 dup(' ')
 
 ;=====================================================================
+; THE BYTE 4401h GAVE (f44_set, RMIOCTL.INC), read and written by as
+; MS-DOS 6.22's READDEV and WRTDEV read and write (DOS4SRC dos\disk.asm;
+; measured, CLK54.TXT 2.4, 2.5), for this DOS's own devices: a loaded
+; driver's are drv_read's and drv_write's (RMDEV.INC).  The bytes the
+; devices open with - CON's D3h, NUL's C4h, CLOCK$'s C8h, PRN's and
+; AUX's C0h - lead to nothing new here.  The kernel's f3F_dev and
+; f40_dev (INT21.INC).  2026-12-21, AFTER-REVIEW item 54 Q2.
+;=====================================================================
+
+;--- dev_rbits - f3F_dev's (RMFILE2.INC): SI = the entry, ES:DI = the
+;--- buffer, ECX = the count.  CF clear: the read is done here, ECX =
+;--- what was read.  The NUL bit reads nothing, CON and CLOCK$ too.  NUL
+;--- without it is asked for bytes and gives none, so the count comes
+;--- back with the buffer as it was: raw, all of it; cooked, up to a CR
+;--- or a ^Z the buffer held already.  CON without the console's input
+;--- is read a byte at a time as raw mode has the keys, with no echo, a
+;--- ^C at the front a break (con_inck), a CR or a ^Z the end, and kept:
+;--- 6.22 answers 3 for "xk" CR.  CF set: dev_read's, as before.  The
+;--- 40h is not looked at (AFTER-REVIEW item 54 Q1).  AX lost; all but
+;--- ECX kept.
+dev_rbits:
+        cmp     byte ptr [si+SFT_DRIVE],DEV_DRV
+        je      drb_no
+        mov     al,byte ptr [si+SFT_DEVINFO]
+        test    al,DIF_NUL
+        jnz     drb_none
+        and     al,DIF_RAW OR DIF_CIN
+        cmp     byte ptr [si+SFT_DRIVE],DEV_NUL
+        je      drb_nul
+        cmp     byte ptr [si+SFT_DRIVE],DEV_CON
+        jne     drb_no
+        or      al,al
+        jz      drb_con                 ; cooked, not the console's input
+drb_no:
+        stc
+        ret
+drb_nul:
+        cmp     al,DIF_CIN              ; cooked, the console's input:
+        je      drb_none                ; nothing, as before
+        or      al,al
+        jz      drb_buf
+        clc                             ; raw: all of it
+        ret
+drb_none:
+        xor     ecx,ecx
+        clc
+        ret
+drb_buf:
+        push    di
+        push    edx
+        xor     edx,edx
+drf_lp:
+        cmp     edx,ecx
+        jae     drb_out
+        mov     al,es:[di]
+        inc     di
+        inc     edx
+        cmp     al,13
+        je      drb_out
+        cmp     al,1Ah
+        jne     drf_lp
+drb_out:
+        mov     ecx,edx
+        pop     edx
+        pop     di
+        clc
+        ret
+drb_con:
+        push    di
+        push    edx
+        xor     edx,edx
+drc_lp:
+        cmp     edx,ecx
+        jae     drb_out
+        push    ecx
+        push    edx
+        push    di
+        push    es
+        call    con_inck
+        pop     es
+        pop     di
+        pop     edx
+        pop     ecx
+        mov     es:[di],al
+        inc     di
+        inc     edx
+        cmp     al,13
+        je      drb_out
+        cmp     al,1Ah
+        jne     drc_lp
+        jmp     short drb_out
+
+;--- dev_wbits - f40_dev's (RMFILE2.INC), after its 40h: SI = the entry,
+;--- ES:DI = the bytes, ECX = the count.  CF clear: the write is done
+;--- here, ECX = what was written.  Raw, or the console's output: CF
+;--- set, f40_dev's, as before.  If not, the NUL bit takes the whole
+;--- write and puts it nowhere, CON's and CLOCK$'s too; if not, the
+;--- device is given a byte at a time up to a ^Z: NUL takes each, and
+;--- CON without the console's output puts each on the screen as raw
+;--- mode does, a TAB its glyph (dev_write).  6.22 answers 2 for "ab"
+;--- ^Z "c" on NUL, and 4 for "Tf" TAB "U" ^Z "V" on CON, with the
+;--- TAB's glyph shown.  AX lost; all but ECX kept.
+dev_wbits:
+        cmp     byte ptr [si+SFT_DRIVE],DEV_DRV
+        je      dwb_no
+        test    byte ptr [si+SFT_DEVINFO],DIF_RAW OR DIF_COUT
+        jnz     dwb_no
+        test    byte ptr [si+SFT_DEVINFO],DIF_NUL
+        jnz     dwb_all
+        cmp     byte ptr [si+SFT_DRIVE],DEV_NUL
+        je      dwb_nul
+        cmp     byte ptr [si+SFT_DRIVE],DEV_CON
+        je      dwb_con
+dwb_no:
+        stc
+        ret
+dwb_con:
+        call    dev_zlen
+        call    dev_write               ; CON's never fails
+        jmp     short dwb_all
+dwb_nul:
+        call    dev_zlen
+dwb_all:
+        clc
+        ret
+
+;--- dev_zlen - ES:DI, ECX = a write -> ECX cut to the bytes before its
+;--- first ^Z, where a cooked write ends.  AL lost; all else kept.  The
+;--- kernel's f40_zlen.
+dev_zlen:
+        jecxz   dzl_out
+        push    di
+        push    edx
+        mov     edx,ecx
+        mov     al,1Ah
+        cld
+        repne   scasb                   ; ES:DI, CX
+        jne     dzl_all                 ; no ^Z in it
+        sub     edx,ecx                 ; up to and with the ^Z...
+        dec     edx                     ; ...and without it
+dzl_all:
+        mov     ecx,edx
+        pop     edx
+        pop     di
+dzl_out:
+        ret
+
+;=====================================================================
 ; CLOCK$ (2026-12-21, AFTER-REVIEW item 49 D4) - the date and the time
 ; as a device, as MS-DOS 6.22 has it: a program opens CLOCK$, reads six
 ; bytes - the days since 1980-01-01 (a word), the minute, the hour, the
@@ -262,6 +410,13 @@ rcc_dev     dd  -1                      ; the header rd_ccrit shows: a
 ; 80C8h and 4407h's critical error show.  Here, behind the stack slots,
 ; for the room - with 2Bh's and 2Dh's setting, which CLOCK$'s writes
 ; share.
+;
+; THE HEADER ENDS THE CHAIN, after PRN's, and the list of lists' CLOCK$
+; pointer points at it (rsi_dev, RMSTK.INC), as MS-DOS 6.22's (measured,
+; CLK54.TXT 2.6), so MEM /D, MSD and PMD list CLOCK$.  It was in no
+; chain, and the pointer FFFF:FFFF, until 2026-12-21 (AFTER-REVIEW item
+; 54 Q3).  Its next is the end, FFFF:FFFF, which rsi_dev writes at each
+; start: Windows hangs its EMMXXXX0 on the chain's last header.
 ;=====================================================================
 rd_clkhdr   dd  -1                      ; CLOCK$'s header, as 6.22's has it:
             dw  8008h                   ; a character device, the clock;
@@ -990,6 +1145,9 @@ rd_errtab:
         db  ERR_CURDIR,    03h, 03h, 02h
         db  ERR_NOTSAME,   0Dh, 03h, 02h   ; m
         db  ERR_NOMORE,    08h, 03h, 02h
+        ; 13: 4401h with DH not 0 (CLK54.TXT 2.2), and DOS4SRC
+        ; dos\ms_table.asm.  rd_errunk's until 2026-12-21.
+        db  ERR_BADDATA,   09h, 04h, 01h   ; m
         db  ERR_WRPROT,    0Bh, 07h, 0FFh
         db  20,            04h, 05h, 01h
         db  ERR_NOTRDY,    05h, 07h, 0FFh

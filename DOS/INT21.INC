@@ -6199,7 +6199,9 @@ ems_devname:
         ; would be half a clock; MS-DOS 6.22 opens CLOCK$, reads and sets
         ; the date and time through it, and calls the name a device in
         ; every directory, and so does this now (AFTER-REVIEW item 49 D4)
-        ; - through the same clock as 2Ah-2Dh, so the two agree.
+        ; - through the same clock as 2Ah-2Dh, so the two agree.  Its
+        ; header ends the chain, after PRN's, and the list of lists
+        ; points at it (GLOL_HCLOCK, VDM.INC; item 54 Q3), as 6.22's.
         db  0,0,0,0,0,0,0,0
         dd  0
 dev_name    db  '        '
@@ -6517,6 +6519,25 @@ f3F_bad:
 f3F_dev:
         mov     byte ptr [call_loc],4   ; READDEV's (err_classify)
         call    sft_dev
+        ; THE BYTE 4401h GAVE, where a program gave one (f44_set), read
+        ; by as MS-DOS's READDEV reads (DOS4SRC dos\disk.asm; MS-DOS 6.22
+        ; measured, CLK54.TXT 2.4, 2.5): the NUL bit reads nothing,
+        ; whatever the device, CON too; NUL without it is asked for
+        ; bytes and gives none (f3F_nulbuf); CON without the console's
+        ; input is read a byte at a time (f3F_conbyte).  Its 40h is not
+        ; looked at: a read goes on after 5701h or a ^Z as before
+        ; (AFTER-REVIEW item 54 Q1, "leave it").
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVSET
+        jz      f3F_bydev
+        test    byte ptr [esi+SFT_DEVBITS],DEVB_NUL
+        jnz     f3F_none
+        cmp     dl,DEV_NUL
+        jne     f3F_bydev
+        mov     al,[esi+SFT_DEVBITS]
+        and     al,DEVB_RAW OR DEVB_CIN
+        cmp     al,DEVB_CIN             ; cooked and the console's input:
+        jne     f3F_nulbuf              ; a line, read as before (f3F_ccon)
+f3F_bydev:
         cmp     dl,DEV_CON
         je      f3F_con
         test    dword ptr [esi+SFT_FLAGS],SFTF_RAW
@@ -6569,6 +6590,36 @@ f3Fo_cooked:
 f3Fo_done:
         mov     [ebp+F_EAX],ebx
         jmp     i21_ok
+f3F_none:
+        xor     ebx,ebx
+        jmp     short f3Fo_done
+
+;--- NUL WITHOUT ITS NUL BIT (4401h took it away) reads as MS-DOS 6.22's:
+;--- DOS asks the NUL driver, which moves nothing and says it moved all,
+;--- so the count comes back with the buffer as it was - raw, the whole
+;--- count; cooked, a byte at a time up to a CR or a ^Z the buffer held
+;--- already (DOS4SRC dos\disk.asm, READDEV and NOTRDCON; measured,
+;--- CLK54.TXT 2.5).
+f3F_nulbuf:
+        mov     ecx,[ebp+F_ECX]
+        test    dword ptr [esi+SFT_FLAGS],SFTF_RAW
+        jnz     f3Fn_out
+        mov     edi,[ebp+F_EDX]
+        xor     ebx,ebx
+f3Fn_lp:
+        cmp     ebx,ecx
+        jae     f3Fn_out
+        mov     al,[edi+ebx]
+        inc     ebx
+        cmp     al,13
+        je      f3Fn_cut
+        cmp     al,1Ah
+        jne     f3Fn_lp
+f3Fn_cut:
+        mov     ecx,ebx
+f3Fn_out:
+        mov     [ebp+F_EAX],ecx
+        jmp     i21_ok
 
 ;--- CLOCK$ in raw mode: its record (clk_rec), as much of it as was
 ;--- asked for, and AX = what was asked, as MS-DOS 6.22's answers -
@@ -6604,6 +6655,10 @@ f3F_con:
         xor     edx,edx
         test    dword ptr [esi+SFT_FLAGS],SFTF_RAW
         jnz     f3F_conraw
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVSET
+        jz      f3Fd_key
+        test    byte ptr [esi+SFT_DEVBITS],DEVB_CIN
+        jz      f3F_conbyte             ; 4401h took the console's input away
 f3Fd_key:
         cmp     edx,ecx
         jae     f3Fd_done
@@ -6758,20 +6813,52 @@ f3F_conraw:
 f3Fr_key:
         cmp     edx,ecx
         jae     f3Fd_done
-        cmp     byte ptr [con_pending],0
-        je      f3Fr_read
-        mov     al,[con_pending]
-        mov     byte ptr [con_pending],0
-        jmp     short f3Fr_store
-f3Fr_read:
-        call    dos_conin               ; idles for the DOS box while it waits
-        or      al,al
-        jnz     f3Fr_store
-        mov     [con_pending],ah        ; extended: the scan code follows
-f3Fr_store:
+        call    con_rawbyte
         mov     [edi+edx],al
         inc     edx
         jmp     short f3Fr_key
+
+;--- and the console without its console-in bit (4401h took it away),
+;--- read as MS-DOS reads any cooked device that is not the console's
+;--- input (NOTRDCON, DOS4SRC dos\disk.asm): a byte at a time as raw
+;--- mode has them, with no echo and no line editing; a ^C at the front
+;--- breaks first (DSKSTATCHK: brk_check); a CR or a ^Z ends the read,
+;--- and is kept.  MS-DOS 6.22: "xk" CR is AX = 3, nothing shown; a ^C
+;--- typed first is INT 23h, and the read again (measured, CLK54.TXT
+;--- 2.4).
+f3F_conbyte:
+        or      ecx,ecx
+        jz      f3Fd_done
+f3Fb_key:
+        cmp     edx,ecx
+        jae     f3Fd_done
+        call    brk_check
+        call    con_rawbyte
+        mov     [edi+edx],al
+        inc     edx
+        cmp     al,13
+        je      f3Fd_done
+        cmp     al,1Ah
+        jne     f3Fb_key
+        jmp     f3Fd_done
+
+;--- con_rawbyte - AL = the console's next byte as raw mode reads it: a
+;--- key's character, or an extended key's 00h and then, at the next
+;--- call, its scan code (con_pending).  Waits for a key, idling a DOS
+;--- box.  AH lost; every other register kept.
+con_rawbyte:
+        cmp     byte ptr [con_pending],0
+        je      crb_read
+        mov     al,[con_pending]
+        mov     byte ptr [con_pending],0
+        ret
+crb_read:
+        call    dos_conin               ; idles for the DOS box while it waits
+        or      al,al
+        jnz     crb_out
+        mov     [con_pending],ah        ; extended: the scan code follows
+crb_out:
+        ret
 
 ;---------------------------------------------------------------------
 ; file_chunk - move bytes out of the cluster under SFT_POS.
@@ -6932,6 +7019,26 @@ fn40:
         ; 5701h cleared it (fn57; measured, DEV47.TXT 2.3).
         and     dword ptr [esi+SFT_FLAGS],NOT SFTF_DEVEOF
         call    sft_dev
+        ; THE BYTE 4401h GAVE, where a program gave one (f44_set), written
+        ; by as MS-DOS's WRTDEV writes (DOS4SRC dos\disk.asm; MS-DOS 6.22
+        ; measured, CLK54.TXT 2.4, 2.5): raw, or the console's output, as
+        ; the device has it below; if not, the NUL bit takes the whole
+        ; write and puts nothing anywhere, CLOCK$ too; if not, the device
+        ; is given a byte at a time up to a ^Z - the screen as raw mode
+        ; has it, a TAB its glyph (f40_cbyte), and NUL taking each byte
+        ; (f40_nulz).
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVSET
+        jz      f40_bydev
+        test    byte ptr [esi+SFT_DEVBITS],DEVB_RAW OR DEVB_COUT
+        jnz     f40_bydev
+        xor     ecx,ecx                 ; all of it taken (f40_devdone)
+        test    byte ptr [esi+SFT_DEVBITS],DEVB_NUL
+        jnz     f40_devdone
+        cmp     dl,DEV_NUL
+        je      f40_nulz
+        cmp     dl,DEV_CON
+        je      f40_cbyte
+f40_bydev:
         cmp     dl,DEV_CLOCK
         je      f40_clock
         xor     ebx,ebx                 ; EBX = 1: stop at a ^Z
@@ -6962,17 +7069,17 @@ f40_noz:
         cmp     dword ptr [dl_conrow],-1
         je      f40_lp
         push    dword ptr [crit_nfail]  ; see f40_put
-        or      edi,edi
+        call    f40_zlen                ; cooked, or a byte at a time
+        or      edi,edi                 ; (f40_cbyte): up to a ^Z
         jz      f40_rawrun
-        call    f40_zlen                ; cooked: up to a ^Z
         call    con_wrun
-        neg     ecx
-        add     ecx,[ebp+F_ECX]         ; what a ^Z kept back
-        jmp     short f40_conran
+        jmp     short f40_ranrun
 f40_rawrun:
         mov     eax,[dl_conrow]
         call    dl_write
-        xor     ecx,ecx
+f40_ranrun:
+        neg     ecx
+        add     ecx,[ebp+F_ECX]         ; what a ^Z kept back
 f40_conran:
         pop     eax
         cmp     eax,[crit_nfail]
@@ -7023,6 +7130,26 @@ f40_devdone:
 f40_fail24:
         mov     ax,ERR_ACCESS
         jmp     i21_fail
+
+;--- CON without the console's output, 4401h's (f40_dev): the screen a
+;--- byte at a time as raw mode puts it, a TAB its glyph, up to a ^Z -
+;--- MS-DOS 6.22 answers 4 for "Tf" TAB "U" ^Z "V" and shows the TAB's
+;--- glyph (measured, CLK54.TXT 2.4).
+f40_cbyte:
+        xor     edi,edi                 ; not the cooked screen,
+        mov     ebx,1                   ; but ended by a ^Z
+        jmp     f40_noz
+
+;--- NUL without its NUL bit, 4401h's (f40_dev): each byte to a driver
+;--- that takes it, up to a ^Z - MS-DOS 6.22 answers 2 for "ab" ^Z "c"
+;--- (measured, CLK54.TXT 2.5).
+f40_nulz:
+        mov     esi,[ebp+F_EDX]
+        mov     ecx,[ebp+F_ECX]
+        mov     ebx,1
+        call    f40_zlen                ; ECX = the bytes before a ^Z
+        mov     [ebp+F_EAX],ecx
+        jmp     i21_ok
 
 ;--- CLOCK$: the date and the time set from the first six bytes, in
 ;--- clk_rec's form (clk_put), and AX = the count, as MS-DOS 6.22's
@@ -7769,6 +7896,13 @@ f44_attr:
         and     dl,1Fh                  ; the header's low five bits, a
         or      dl,0C0h                 ; device, not at the end of input
 f44_raw:
+        ; OR THE BYTE 4401h GAVE, which replaces the header's bits as
+        ; MS-DOS's ioctl_set puts DL in the flags' low byte (f44_set).
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVSET
+        jz      f44_eof
+        mov     dl,[esi+SFT_DEVBITS]
+        or      dl,40h                  ; (SFTF_DEVEOF says, below)
+f44_eof:
         ; ...WHICH 5701h CLEARS, as MS-DOS's $File_Times does for a device
         ; as for a file, until the next write sets it again (SFTF_DEVEOF;
         ; measured, DEV47.TXT 2.3: CON 8093h).
@@ -7842,9 +7976,20 @@ sdw_dev:
         stc
         ret
 
-;--- 01h: raw mode, and the console bits -----------------------------
-; DH must be zero (DOS says so, and it is how the call is told apart
-; from a block-device 01h), and only a character device can be set.
+;--- 01h: the device's flags byte, as MS-DOS 6.22 sets it ------------
+; DL REPLACES THE LOW BYTE of the device's flags word, with 80h - "a
+; device" - kept, and AL answers the byte it had: AX = 44h:old (DOS4SRC
+; dos\ioctl.asm, ioctl_check_device; MS-DOS 6.22 measured, CLK54.TXT
+; 2.1: CON answers 44D3h, and DX = 0000h leaves it 8080h, DX = 0020h
+; 80A0h).  So a program can take away what the device's header gave -
+; console input and output, the NUL bit, the clock bit - as well as
+; set raw mode, and 3Fh and 40h then read and write as 6.22's do with
+; the bits given (f3F_dev, f40_dev; CLK54.TXT 2.4, 2.5).  The byte is
+; the handle's (SFT_DEVBITS, SFTF_DEVSET); its 40h is SFTF_DEVEOF's,
+; which a write sets again, and SFTF_RAW, _CONIN and _CONOUT copy bits
+; 5, 0 and 1 for the paths that read those.  Until 2026-12-21 this set
+; bits 0, 1 and 5 alone, on top of the device's own, and AX stayed
+; 4401h (AFTER-REVIEW item 54 Q2).
 ;
 ; Raw - "binary" - mode means the driver stops interpreting: no line
 ; editing, no echo, no ^C, and no ^Z ending the input.  For CON that is
@@ -7853,30 +7998,55 @@ sdw_dev:
 ;
 ; Bits 0 and 1 say the device is the console's input and output.  CTTY
 ; sets both on the device it moves the console to, as MS-DOS's does
-; (tcmd2b.asm, "Make sure has CON attributes"), and a cooked 3Fh then
-; reads a line from it as it would from the keyboard - edited, echoed,
-; with an LF after the CR (f3F_ccon).  They are remembered on the
-; handle, like bit 5: CON reports them whatever is set.
+; (tcmd2b.asm, "Make sure has CON attributes"), on the byte 4400h gave
+; it, and a cooked 3Fh then reads a line from it as it would from the
+; keyboard - edited, echoed, with an LF after the CR (f3F_ccon).
+;
+; REFUSED AS 6.22 REFUSES (measured, CLK54.TXT 2.2, 2.3): a handle not
+; open 6; a share's file 1 whatever DX is, at the network's locus, as
+; Windows for Workgroups' redirector answers; DH not 0, 13 "invalid
+; data" (DOS 4 took DH = 1, 6.22 does not); a file 1.  Until then DH
+; was looked at before the handle, and a file was 1 for any DX.
 f44_set:
-        cmp     byte ptr [ebp+F_EDX+1],0
-        jne     f44_unsup
         call    sft_getbx
         jc      f44_bad
+        test    dword ptr [esi+SFT_FLAGS],SFTF_NET
+        jnz     f44_snet
+        cmp     byte ptr [ebp+F_EDX+1],0
+        jne     f44_sdata
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
-        jz      f44_unsup               ; a file has no device data to set
-        and     dword ptr [esi+SFT_FLAGS],NOT (SFTF_RAW OR SFTF_CONIN OR SFTF_CONOUT)
-        test    byte ptr [ebp+F_EDX],01h
+        jz      f44_unsup               ; a file has no device byte to set
+        mov     byte ptr [call_loc],4   ; ioctl_check_device's
+        call    f44_devword             ; DL = the byte it has
+        mov     byte ptr [ebp+F_EAX],dl ; AX = 44h:that
+        mov     al,byte ptr [ebp+F_EDX]
+        or      al,80h                  ; still a device
+        mov     [esi+SFT_DEVBITS],al
+        and     dword ptr [esi+SFT_FLAGS],NOT (SFTF_RAW OR SFTF_CONIN OR SFTF_CONOUT OR SFTF_DEVEOF)
+        or      dword ptr [esi+SFT_FLAGS],SFTF_DEVSET
+        test    al,40h
+        jnz     f44_seof
+        or      dword ptr [esi+SFT_FLAGS],SFTF_DEVEOF
+f44_seof:
+        test    al,DEVB_CIN
         jz      f44_snoin
         or      dword ptr [esi+SFT_FLAGS],SFTF_CONIN
 f44_snoin:
-        test    byte ptr [ebp+F_EDX],02h
+        test    al,DEVB_COUT
         jz      f44_snoout
         or      dword ptr [esi+SFT_FLAGS],SFTF_CONOUT
 f44_snoout:
-        test    byte ptr [ebp+F_EDX],20h
+        test    al,DEVB_RAW
         jz      i21_ok
         or      dword ptr [esi+SFT_FLAGS],SFTF_RAW
         jmp     i21_ok
+f44_sdata:
+        jmp     i21_ebaddata
+f44_snet:
+        mov     word ptr [ebp+F_EAX],ERR_FUNC
+        mov     word ptr [last_err],ERR_FUNC
+        mov     byte ptr [err_onnet],2  ; at 3, the network's (err_classify)
+        jmp     i21_failed
 
 ;--- 06h: is there anything to read? ----------------------------------
 ; FFh means ready, 00h means not.  For a FILE the answer is "not at the
@@ -9152,6 +9322,10 @@ err_xlat:
         db  ERR_CURDIR,    03h, 03h, 02h   ; m
         db  ERR_NOTSAME,   0Dh, 03h, 02h   ; m
         db  ERR_NOMORE,    08h, 03h, 02h   ; m
+        ; 13, "invalid data": bad format, abort, unknown, as DOS4SRC
+        ; dos\ms_table.asm has it and 6.22's 4401h with DH not 0 says
+        ; (CLK54.TXT 2.2).  The unknown row's 0Dh/05h until 2026-12-21.
+        db  ERR_BADDATA,   09h, 04h, 01h   ; m
         ; THE CRITICAL ERRORS' CODES, 19 and up (INT 24h's code plus 19,
         ; crit_raise): DOS4SRC dos\mstable.asm's ERR_TABLE_24, which is
         ; what MS-DOS 6.22 answers where measured (KERN3\src\K3E.ASM and
