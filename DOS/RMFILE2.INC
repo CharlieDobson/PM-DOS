@@ -3372,40 +3372,22 @@ dr_own:
         jne     dr_none
         or      ecx,ecx
         jz      dr_done
-        mov     dx,cx
-        xor     cx,cx
-dr_loop:
-        push    dx
-        push    cx
-        push    di
-        push    es
+        ; COOKED, 0Ah's line, echoed and edited, given out as it is asked
+        ; for (rd_conln, RMCON.INC).  RAW, the count's bytes as typed, a
+        ; CR or a ^C among them, nothing echoed: MS-DOS 6.22's
+        ; (CON55.TXT).  Until 2026-12-21 both read a key at a time up to
+        ; a CR, and put an LF after it if there was room.
         test    byte ptr [si+SFT_DEVINFO],DIF_RAW
         jnz     dr_raw
-        call    con_inck                ; cooked: ^S, ^P and ^C are DOS's,
-        jmp     short dr_got            ; as in 0Ah
-dr_raw:
-        call    con_in
-dr_got:
-        pop     es
-        pop     di
-        pop     cx
-        pop     dx
-        cmp     al,13
-        je      dr_eol
-        stosb
-        inc     cx
-        cmp     cx,dx
-        jb      dr_loop
+        call    rd_conln
         jmp     short dr_fin
-dr_eol:
-        mov     al,13
+dr_raw:
+        mov     dx,cx
+dr_rawlp:
+        call    con_in
         stosb
-        inc     cx
-        cmp     cx,dx
-        jae     dr_fin
-        mov     al,10
-        stosb
-        inc     cx
+        loop    dr_rawlp
+        mov     cx,dx
 dr_fin:
         movzx   ecx,cx
 dr_done:

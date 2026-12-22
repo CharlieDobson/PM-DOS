@@ -46165,3 +46165,65 @@ and both display rows.  NLSTESTS matched.  IMAGES; the VM's HD16 (by
 FATREPL) and HD32 (by fat32put) with PMDOS.SYS, RMDOS.SYS, SMBFS.SYS
 and PMDOS.386, and PMDOS.IMG whole from IMAGES.  The VM's boot check
 the same but for the two clusters more.
+
+3Fh READS CON A LINE AT A TIME AS 6.22'S DOES, IN A BOX AND NATIVELY
+(2026-12-22; AFTER-REVIEW.TXT item 55 C3, "fix it"; C:\Temp\pmk\con55\
+CON55.TXT)
+  - A cooked read of CON (3Fh on a CON handle, or on handle 0 when it
+is the console) types a line with 0Ah's own editor and its keys (BS,
+Esc, F1, F3, F6, Left and the rest as 0Ah has them) into DOS's buffer,
+127 characters and the CR, from the keyboard and echoed on the screen
+whatever handles 0 and 1 are, as MS-DOS 6.22's READCON does (DOS4SRC
+dos\disk.asm).  Each read gives up to its count; an LF follows the CR
+and is echoed when a read takes it; what a read leaves is the next
+read's, through any CON handle and in any program, and 0Ah, 01h and
+08h read the keyboard past it.  A line that begins with ^Z ends the
+input: AX = 0, the ^Z in the buffer, an LF echoed.  A ^C whose handler
+goes back starts the line again.  The line before is the template for
+the next.  Until now RMDOS took one key a read, with no echo and no
+editing, and added an LF if there was room; the kernel gave each read
+its own editor (BS only) that ended with the read, so a program reading
+a byte at a time to the LF waited for ever, and kept nothing for the
+next read.
+  - EACH BOX ITS OWN LINE.  RMDOS's buffer and the place in it are one
+new instance item (133 bytes, rd_inst), as each 6.22 box has its own:
+two boxes in COPY CON at once each get their own lines.
+  - A raw read of CON (4401h bit 5) gives the keys as typed up to the
+count, a CR among them, as 6.22 at its prompt does; RMDOS stopped at
+the CR and added an LF.  (WfW's own box gives 6.22 one byte a read
+with 4401h's console bits set; that is WfW's, not a target.)
+  - No DOS box memory: a program in a box loads at the same place with
+the same largest block after it, 504,080 bytes.  Not changed: the 40h
+(EOF) bit a ^Z sets on 6.22, so later reads there return 0 at once
+(item 54 Q1, "leave it").
+  - On QEMU only, a box calling the BIOS's INT 16h itself while another
+box waits in RMDOS's console input can end with WfW's "invalid page
+fault": QEMU's BIOS runs INT 16h and INT 08h on one stack in upper
+memory that every box shares.  0Ah's wait had it before; a cooked 3Fh
+waits the same way now.  6.22 in the same rig did not show it.
+CON55.TXT section 6.  Charlie kept the change and the kernel's
+(2026-12-22); the crash is AFTER-REVIEW item 58, a real BIOS (86Box)
+first.
+  Files: DOS\RMCON.INC, RMCON2.INC, RMFILE2.INC, INT21.INC.
+  NEW SIZES: BIN\PMDOS.SYS 216,544 (216,544; the code 143 bytes longer,
+taken from its padding), RMDOS.SYS 58,861 (58,842).  RMDOS's room: 126
+bytes in front of the stacks, 251 behind (CON55.TXT: 417 and 262 before,
+on its base).
+Tested: a probe (C55.EXE) on 6.22 at its prompt and in a WfW 3.11 box
+in QEMU, then on PM-DOS before and after, natively and in a box: the
+cooked reads, the editing keys, ^C ^Z ^P, raw reads, the rest of a
+line across handles and programs, stdin and stdout redirected, 127
+and 130 keys, two boxes at once; COPY CON NAME typed through QEMU's
+monitor, then TYPE NAME.  All as 6.22 now but the EOF bit.  CLK54's
+and DEV47's probes the same before and after but the times, CLOCK$'s
+entry offsets in RMDOS, and the box's CON reads (now the kernel's);
+CHKDSK clean after those runs.  RUNTESTS -All: only SFTSCAN moved (its
+addresses, lines 12-16), recorded again; NLSTESTS as before.  375
+warnings.
+  DELIVERED: merged here on 5a5aff7 (the agent's tree was 3b9dfa3; the
+four files the same); every BIN file the same as the agent's but the
+four LK53 changed.  SFTSCAN's lines 12-16 moved on the seven CPU rows,
+re-recorded by a full -All -Update; a plain -All then matched 137 x 7
+and both display rows.  NLSTESTS matched.  IMAGES; the VM's HD16 (by
+FATREPL) and HD32 (by fat32put) with PMDOS.SYS and RMDOS.SYS, and
+PMDOS.IMG whole from IMAGES.  The VM's boot check the same.

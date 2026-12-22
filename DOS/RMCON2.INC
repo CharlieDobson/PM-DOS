@@ -134,7 +134,11 @@ cnt_out:
 ;   rd_callloc, after rd_c24loc - the locus a call is at (rs_end), which
 ;     a call waiting for a key must find as it left it (LOC5, 2026-12-20),
 ;     and rd_callerr after it - that 59h's code is at that locus, as the
-;     2 of a close whose entry was gone is (file_commit).
+;     2 of a close whose entry was gone is (file_commit);
+;   rd_contpos and rd_conbuf (133 bytes, in a row, RMCON.INC) - the line
+;     a read of CON typed and the part of it still to be read
+;     (rd_conln): two boxes in a COPY CON each read their own, as on
+;     MS-DOS 6.22 (CON55, 2026-12-21).
 ; The machine DOSMGR says a box is (callout 0's User_ID, which it writes
 ; as each one starts) was here too, at a word of its own, from VSH plan
 ; B until LOC5 (2026-12-20): before plan B one word for all, the last box
@@ -175,6 +179,7 @@ rd_sisin:
         mov     word ptr cs:[rd_inst + 20],cs
         mov     word ptr cs:[rd_inst + 26],cs
         mov     word ptr cs:[rd_inst + 32],cs
+        mov     word ptr cs:[rd_inst + 38],cs
         mov     ax,word ptr cs:[rd_lowseg]      ; ...and in the low block
         mov     word ptr cs:[rd_inst + 14],ax
         mov     word ptr cs:[h_frame + RMI_EBX - RMH_IRET],OFFSET rd_sis
@@ -194,9 +199,13 @@ rd_inst     dw  OFFSET con_pend, 0, 4   ; con_pend to rd_carpos
             dw  OFFSET rd_cerr, 0, 13   ; rd_cerr to rd_frss
             dw  OFFSET rd_f59, 0, 3
             dw  OFFSET rd_c24loc, 0, 3  ; rd_c24loc to rd_callerr
+            dw  OFFSET rd_contpos, 0, 133       ; and rd_conbuf
             dd  0                       ; the list's end
 IF (OFFSET rd_carpos - OFFSET con_pend) NE 3
         .ERR    <RMCON2.INC: con_pend, rd_conch, rd_pflag, rd_carpos are no longer four bytes in a row>
+ENDIF
+IF (OFFSET rd_conbuf - OFFSET rd_contpos) NE 2
+        .ERR    <RMCON2.INC: rd_contpos and rd_conbuf (RMCON.INC) are no longer one item>
 ENDIF
 ; (rd_c24loc to rd_callerr: RMDEV3.INC checks they are three in a row)
 ; (rd_cerr to rd_frss: RMDOS.ASM checks they are thirteen bytes in a row)
@@ -718,6 +727,10 @@ f09_end:
 ; "c", and the template is the buffer's again) and as the kernel's DOS
 ; box does: con_break comes to r0a_again, which puts the stack back as
 ; it was when the call came in.  The line went on until 2026-12-10.
+;
+; 3Fh FROM CON types its line with the same editor (r0a_edit), into
+; DOS's own buffer, from the keyboard and echoed on the screen
+; (rd_conln, RMCON.INC; 2026-12-21).
 ;=====================================================================
 r0a_again:
         mov     sp,bp
@@ -741,6 +754,16 @@ fn0A:
         mov     [r0a_kind],al
         cmp     al,RIN_FILE
         je      r0a_file
+        mov     byte ptr [r0a_scr],0    ; the echo through handle 1
+        call    r0a_edit
+r0a_done:
+        jmp     i21_ok
+
+;--- r0a_edit - a line typed at [r0a_kind] into the buffer at r0a_buf,
+;--- [r0a_room] characters and the CR, the buffer as it comes the
+;--- template; echoed through handle 1, or for 3Fh's line (r0a_scr) on
+;--- the screen.  Every register but BP and the segments lost.
+r0a_edit:
         les     bx,[r0a_buf]
         movzx   si,byte ptr es:[bx+1]   ; the template: the count less than
         mov     ax,si                   ; the room, and a CR after the text
@@ -798,7 +821,7 @@ r0a_save:                               ; AL into the line, shown
         jmp     short r0a_key
 r0a_full:
         mov     dl,7                    ; the bell, and the key is lost
-        call    rd_outt
+        call    r0a_out
         jmp     short r0a_key
 r0a_ext:                                ; AH = the key's scan code
         mov     si,OFFSET r0a_keys
@@ -887,11 +910,11 @@ r0a_bs:                                 ; BS, DEL, Left: the last one off
 r0a_rub:
         jcxz    r0a_bsback
         mov     dl,8
-        call    rd_outt
+        call    r0a_out
         mov     dl,' '
-        call    rd_outt
+        call    r0a_out
         mov     dl,8
-        call    rd_outt
+        call    r0a_out
         loop    r0a_rub
 r0a_bsback:
         cmp     byte ptr [r0a_ins],0    ; and the template one back
@@ -903,14 +926,14 @@ r0a_bsback:
 
 r0a_lf:                                 ; ^J: a new line on the screen, and
         mov     dl,13                   ; nothing in the buffer
-        call    rd_outt
+        call    r0a_out
         mov     dl,10
-        call    rd_outt
+        call    r0a_out
         jmp     r0a_key
 
 r0a_reedit:                             ; F5: "@", and what is typed is the
         mov     dl,'@'                  ; template from here on
-        call    rd_outt
+        call    r0a_out
         mov     cl,[r0a_n]
         mov     [r0a_tlen],cl
         xor     ch,ch
@@ -923,24 +946,24 @@ r0a_reedit:                             ; F5: "@", and what is typed is the
         jmp     short r0a_putnew
 r0a_kill:                               ; Esc: "\", and the line given up
         mov     dl,'\'
-        call    rd_outt
+        call    r0a_out
 r0a_putnew:                             ; a new line, under where this one
         mov     dl,13                   ; began, and the typing again
-        call    rd_outt
+        call    r0a_out
         mov     dl,10
-        call    rd_outt
+        call    r0a_out
         movzx   cx,byte ptr [r0a_col]
         jcxz    r0a_pngo
         mov     dl,' '
 r0a_pnlp:
-        call    rd_outt
+        call    r0a_out
         loop    r0a_pnlp
 r0a_pngo:
         jmp     r0a_new
 
 r0a_cr:                                 ; Enter: the CR echoed, and the line
         mov     dl,13                   ; and its CR the caller's
-        call    rd_outt
+        call    r0a_out
 r0a_end:                                ; (the input's end: the line as typed)
         movzx   cx,byte ptr [r0a_n]
         les     di,[r0a_buf]
@@ -953,8 +976,7 @@ r0a_end:                                ; (the input's end: the line as typed)
         cld
         rep     movsb
         mov     byte ptr [r0a_n],0      ; nothing for con_idle to keep now
-r0a_done:
-        jmp     i21_ok
+        ret
 
 ;--- 0Ah FROM A FILE, as the kernel's (f0A_file): one line of it, no echo
 ;--- and no editing; CR LF ends it, and a bare LF too, so a file of LF
@@ -993,7 +1015,8 @@ rf_eol:
         mov     es:[bx+1],dl
         jmp     i21_ok
 
-;--- r0a_get - the next key through handle 0 -> AX: AL the character, or
+;--- r0a_get - the next key through handle 0 (for 3Fh's line the
+;--- keyboard's) -> AX: AL the character, or
 ;--- AL = 0 and AH the scan code of a key that has none; CF at the end of
 ;--- the input (NUL, PRN).  ^C breaks (rd_byte0), and a handler that
 ;--- comes back starts the call again (r0a_again).  ^S and ^P are DOS's
@@ -1008,7 +1031,7 @@ r0a_get:
         push    di
         push    es
 r0g_again:
-        call    rd_byte0                ; through handle 0; ^C breaks there
+        call    r0a_byte                ; through handle 0; ^C breaks there
         jc      r0g_back                ; the end of the input
         or      al,al
         jnz     r0g_back
@@ -1016,7 +1039,7 @@ r0g_again:
         jne     r0g_again               ; from a device a 00h is lost, as at
                                         ; MS-DOS 6.22's CTTY (the kernel's
                                         ; f0A_get)
-        call    rd_byte0                ; the keyboard: the scan code, owed
+        call    r0a_byte                ; the keyboard: the scan code, owed
         mov     ah,al                   ; (con_pend)
         xor     al,al
         clc
@@ -1032,7 +1055,8 @@ r0g_back:
 ;--- r0a_show - AL, a character put in the line, shown as 6.22 shows it:
 ;--- from a space up as it is, a TAB as spaces, 14h and 15h as their
 ;--- glyphs, any other control code "^" and its letter.  Through handle
-;--- 1 (rd_outt).  All registers preserved.
+;--- 1, or on the screen for 3Fh's line (r0a_out).  All registers
+;--- preserved.
 r0a_show:
         push    dx
         mov     dl,al
@@ -1045,11 +1069,11 @@ r0a_show:
         cmp     al,15h
         je      r0s_put
         mov     dl,'^'
-        call    rd_outt
+        call    r0a_out
         mov     dl,al
         or      dl,40h
 r0s_put:
-        call    rd_outt
+        call    r0a_out
         pop     dx
         ret
 
@@ -1150,6 +1174,13 @@ r0a_tp      db  0                       ; it, the characters typed, FFh while
 r0a_n       db  0                       ; inserting
 r0a_ins     db  0
 r0a_kind    db  0                       ; what handle 0 is (RIN_*)
+r0a_scr     db  0                       ; 1: 3Fh's line (r0a_byte, r0a_out)
 rd_inraw    db  0                       ; 1: 07h's read, ^C a key
 rd_inch     db  0                       ; the byte rd_byte0 read
 r0a_line    db  256 dup (0)             ; the line as it is typed
+IF (OFFSET r0a_scr - OFFSET r0a_kind) NE 1
+        .ERR    <RMCON2.INC: rcl_edit (RMCON.INC) sets r0a_kind and r0a_scr as one word>
+ENDIF
+IF RIN_CON NE 0
+        .ERR    <RMCON2.INC: rcl_edit (RMCON.INC) takes RIN_CON to be 0>
+ENDIF

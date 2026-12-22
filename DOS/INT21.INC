@@ -2062,6 +2062,10 @@ f09_done:
 ; MS-DOS's does (dos_outt) - "DATE > X" has the typing in X.  Until
 ; 2026-12-10 there was no template, control keys were dropped, and from
 ; the keyboard the echo went to the screen whatever handle 1 was.
+;
+; 3Fh FROM CON types its line with the same editor (f0A_edit), into
+; DOS's own buffer, from the keyboard and echoed on the screen (f3F_con,
+; 2026-12-21).
 ;=====================================================================
 fn0A:
         mov     edi,[ebp+F_EDX]
@@ -2083,6 +2087,16 @@ fn0A:
         je      f0A_typed
         mov     byte ptr [f0A_dev],1
 f0A_typed:
+        mov     byte ptr [f0A_scr],0    ; the echo through handle 1
+        call    f0A_edit
+f0A_done:
+        jmp     i21_ok
+
+;--- f0A_edit - a line typed (at [f0A_dev]) into the buffer at EDI, CL
+;--- characters and the CR, the buffer as it comes the template; echoed
+;--- through handle 1, or on the screen for 3Fh's line (f0A_scr).
+;--- EAX, EBX, ECX, EDX and ESI lost.
+f0A_edit:
         mov     [f0A_room],cl
         ; THE TEMPLATE is the buffer as it came: its count and its text,
         ; if the count is less than the room and a CR is where the count
@@ -2140,7 +2154,7 @@ f0A_save:                               ; AL into the line, shown
         jmp     f0A_key
 f0A_full:
         mov     al,7                    ; the bell, and the key is lost
-        call    dos_outt
+        call    f0A_out
         jmp     f0A_key
 f0A_ext:                                ; AH = the key's scan code
         mov     esi,OFFSET f0A_keys
@@ -2226,11 +2240,11 @@ f0A_bs:                                 ; BS, DEL, Left: the last one off
 f0A_rub:
         jecxz   f0A_bsback
         mov     al,8
-        call    dos_outt
+        call    f0A_out
         mov     al,' '
-        call    dos_outt
+        call    f0A_out
         mov     al,8
-        call    dos_outt
+        call    f0A_out
         loop    f0A_rub
 f0A_bsback:
         cmp     byte ptr [f0A_ins],0    ; and the template one back
@@ -2242,14 +2256,14 @@ f0A_bsback:
 
 f0A_lf:                                 ; ^J: a new line on the screen, and
         mov     al,13                   ; nothing in the buffer
-        call    dos_outt
+        call    f0A_out
         mov     al,10
-        call    dos_outt
+        call    f0A_out
         jmp     f0A_key
 
 f0A_reedit:                             ; F5: "@", and what is typed is the
         mov     al,'@'                  ; template from here on
-        call    dos_outt
+        call    f0A_out
         movzx   ecx,byte ptr [f0A_n]
         mov     [f0A_tlen],cl
         jecxz   f0A_putnew
@@ -2262,24 +2276,24 @@ f0A_reedit:                             ; F5: "@", and what is typed is the
         jmp     short f0A_putnew
 f0A_kill:                               ; Esc: "\", and the line given up
         mov     al,'\'
-        call    dos_outt
+        call    f0A_out
 f0A_putnew:                             ; a new line, under where this one
         mov     al,13                   ; began, and the typing again
-        call    dos_outt
+        call    f0A_out
         mov     al,10
-        call    dos_outt
+        call    f0A_out
         movzx   ecx,byte ptr [f0A_col]
         jecxz   fpn_go
         mov     al,' '
 fpn_lp:
-        call    dos_outt
+        call    f0A_out
         loop    fpn_lp
 fpn_go:
         jmp     f0A_new
 
 f0A_cr:                                 ; Enter: the CR echoed, and the line
         mov     al,13                   ; and its CR the caller's
-        call    dos_outt
+        call    f0A_out
 f0A_eof:                                ; (a device that ended: as typed)
         movzx   ecx,byte ptr [f0A_n]
         mov     [edi+1],cl
@@ -2291,8 +2305,7 @@ f0A_eof:                                ; (a device that ended: as typed)
         cld
         rep     movsb
         pop     edi
-f0A_done:
-        jmp     i21_ok
+        ret
 
 ;--- stdin is a file --------------------------------------------------
 f0A_file:
@@ -2368,25 +2381,35 @@ fgt_brk:
 ;--- shows it (measured, KERN3\src\K30A.ASM): from a space up as it is,
 ;--- a TAB as spaces, 14h and 15h as their glyphs, any other control code
 ;--- as "^" and its letter - ^A is "^A", F7's 00h "^@".  Through handle
-;--- 1, cooked (dos_outt), as all of 0Ah's echo goes.  All registers
-;--- preserved.
+;--- 1, cooked (dos_outt), as all of 0Ah's echo goes, or on the screen
+;--- for 3Fh's line (f0A_out).  All registers preserved.
 f0A_show:
         cmp     al,20h
-        jae     dos_outt
+        jae     f0A_out
         cmp     al,9
-        je      dos_outt
+        je      f0A_out
         cmp     al,14h
-        je      dos_outt
+        je      f0A_out
         cmp     al,15h
-        je      dos_outt
+        je      f0A_out
         push    eax
         mov     al,'^'
-        call    dos_outt
+        call    f0A_out
         mov     al,[esp]
         or      al,40h
-        call    dos_outt
+        call    f0A_out
         pop     eax
         ret
+
+;--- f0A_out - AL, the editor's echo: through handle 1 (dos_outt), or for
+;--- 3Fh's line on the screen, whatever handle 1 is (con_echo), as
+;--- MS-DOS 6.22's READCON echoes to the console it reads (measured,
+;--- CON55.TXT: "C55 o > OUT.TXT" shows the typing, the file is empty).
+;--- All registers preserved.
+f0A_out:
+        cmp     byte ptr [f0A_scr],0
+        je      dos_outt
+        jmp     con_echo
 
 ;--- f0A_tabw - ECX = the cells to rub out for the TAB at f0A_line+EDX
 ;--- (MS-DOS 6.22, measured: KERN3\src\K30A.ASM, tests 16 and 28-36):
@@ -6644,7 +6667,24 @@ f3Fk_done:
         mov     [ebp+F_EAX],ecx
         jmp     i21_ok
 
-;--- the console: one line, CR turned into CR/LF ----------------------
+;--- the console: 0Ah's line, given out as it is asked for -------------
+; COOKED, AS MS-DOS 6.22's READCON reads it (DOS4SRC dos\disk.asm;
+; measured, CON55.TXT): a line is typed into DOS's own buffer (con_buf:
+; 127 characters and the CR) with 0Ah's editor (f0A_edit) - from the
+; keyboard whatever handle 0 is, echoed on the screen whatever handle 1
+; is, the line before it the template (F1, F3...) - and each read takes
+; the next bytes of it up to its count, an LF after the CR; the LF is
+; echoed as a read takes it.  What a read leaves is the next read's
+; (con_tpos), through any handle on CON, in any program; 0Ah, 01h and
+; 08h read the keyboard and leave it.  So a program reading a byte at a
+; time gets the whole line, LF and all.  A LINE THAT STARTS WITH ^Z IS
+; THE END OF THE INPUT: nothing is given (the ^Z is put in the buffer,
+; not counted), and an LF goes to the screen - it is how SORT, or
+; anything that reads to the end, is told the typing is over.  Until
+; 2026-12-21 each read had an editor of its own, BS alone, that ended
+; with the read: a read of one byte took a new key each time, a CR came
+; back without its LF, and a program reading a byte at a time to the LF
+; waited for ever (FTP did, 2026-10-31).
 ; Unless 44h/01h put the handle in RAW mode, in which case none of
 ; that: the caller gets exactly the bytes it asked for, as typed, with
 ; no echo, no backspace handling, no ^C and no line to wait for.  That
@@ -6656,67 +6696,53 @@ f3F_con:
         test    dword ptr [esi+SFT_FLAGS],SFTF_RAW
         jnz     f3F_conraw
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVSET
-        jz      f3Fd_key
+        jz      f3Fd_line
         test    byte ptr [esi+SFT_DEVBITS],DEVB_CIN
         jz      f3F_conbyte             ; 4401h took the console's input away
-f3Fd_key:
-        cmp     edx,ecx
-        jae     f3Fd_done
-        call    dos_conchk              ; ^S and ^P are DOS's, as in 0Ah
-        cmp     al,3                    ; ^C breaks a device read
-        jne     f3Fd_nobrk
-        call    ctrl_break
-        jmp     short f3Fd_key
-f3Fd_nobrk:
-        cmp     al,13
-        je      f3Fd_cr
-        cmp     al,8
-        je      f3Fd_bs
-        or      al,al                   ; an extended key has no character
-        jz      f3Fd_key                ; to put in a line - 0Ah drops them
-                                        ; too, and a NUL echoed into the
-                                        ; middle of what the user typed is
-                                        ; not the alternative anybody wants
+f3Fd_line:
+        jecxz   f3Fd_done
+        cld
+        mov     esi,[con_tpos]
+        or      esi,esi
+        jnz     f3Fd_give               ; the rest of the last line
+        push    ecx
+        push    edi
+        cmp     byte ptr [con_buf],128
+        je      f3Fd_tmpl
+        mov     word ptr [con_buf],0FF80h       ; 128 bytes, no template
+f3Fd_tmpl:
+        mov     edi,OFFSET con_buf
+        mov     cl,127
+        mov     byte ptr [f0A_dev],0    ; the keyboard
+        mov     byte ptr [f0A_scr],1    ; the echo on the screen
+        call    f0A_edit                ; a ^C in a DOS box starts the call
+        pop     edi                     ; again (ctrl_break)
+        pop     ecx
+        xor     edx,edx                 ; (the editor's)
+        mov     esi,OFFSET con_buf + 2
+        cmp     byte ptr [esi],1Ah
+        jne     f3Fd_give
+        mov     byte ptr [edi],1Ah      ; ^Z first: the end of the input,
+        jmp     short f3Fd_lf           ; nothing counted
+f3Fd_give:
+        lodsb
         mov     [edi+edx],al
         inc     edx
-        call    con_echo
-        jmp     short f3Fd_key
-f3Fd_bs:
-        or      edx,edx
-        jz      f3Fd_key
-        dec     edx
-        mov     al,8
-        call    con_echo
-        mov     al,' '
-        call    con_echo
-        mov     al,8
-        call    con_echo
-        jmp     short f3Fd_key
-f3Fd_cr:
-        mov     al,13
-        call    con_echo
-        ; A LINE THAT STARTS WITH ^Z IS THE END OF THE INPUT, as MS-DOS
-        ; reads the console (disk.asm, READCON): nothing is given, and
-        ; the LF goes to the screen.  It is how SORT, or anything that
-        ; reads to the end, is told the typing is over - SORT took the
-        ; ^Z line as one more line and waited for the next for ever.
-        or      edx,edx
-        jz      f3Fd_crst
-        cmp     byte ptr [edi],1Ah
-        jne     f3Fd_crst
-        mov     al,10
-        call    con_echo
-        xor     edx,edx
-        jmp     f3Fd_done
-f3Fd_crst:
-        mov     byte ptr [edi+edx],13
-        inc     edx
+        cmp     al,13
+        jne     f3Fd_ncr
+        mov     byte ptr [esi],10       ; an LF follows the CR
+f3Fd_ncr:
+        cmp     al,10
+        je      f3Fd_lf
         cmp     edx,ecx
-        jae     f3Fd_done
-        mov     byte ptr [edi+edx],10
-        inc     edx
-        mov     al,10
+        jb      f3Fd_give
+        jmp     short f3Fd_part         ; the count came first: the rest kept
+f3Fd_lf:
+        xor     esi,esi                 ; the line is all given out, and its
+        mov     al,10                   ; LF shown
         call    con_echo
+f3Fd_part:
+        mov     [con_tpos],esi
 f3Fd_done:
         mov     [ebp+F_EAX],edx
         jmp     i21_ok
@@ -8711,6 +8737,7 @@ f0A_tp          db      0
 f0A_n           db      0
 f0A_ins         db      0
 f0A_dev         db      0
+f0A_scr         db      0                       ; 1: 3Fh's line (f0A_out)
 f0A_keys        db      3Bh                     ; the keys with no character:
                 dd      f0A_copy1               ; F1
                 db      4Dh
@@ -8735,6 +8762,10 @@ f0A_keys        db      3Bh                     ; the keys with no character:
                 dd      f0A_skip1               ; Del
                 db      0
 f0A_line        db      256 dup (0)             ; the line as it is typed
+; 3Fh's line from CON (f3F_con): the rest of it still to be read (0 if
+; none), and the line - 0Ah's buffer of 128 bytes, and the LF after its CR
+con_tpos        dd      0
+con_buf         db      131 dup (0)
 f4d_drive       db      0
 f4d_bios        db      0
 f4d_fdt         db      0

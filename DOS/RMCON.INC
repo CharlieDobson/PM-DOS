@@ -287,6 +287,9 @@ cs_none:
         cmp     sp,sp                   ; ZF = 1
         ret
 
+R0A_3F      EQU 0BFh                    ; the frame's AH while 3Fh's line is
+                                        ; typed (rd_conln)
+
 ;---------------------------------------------------------------------
 ; con_break - AL = a character just read.  If it is Ctrl-C and
 ;             checking is on, run the program's INT 23h.
@@ -309,11 +312,15 @@ con_break:
         mov     dl,10
         call    con_outp
 con_brk23:                              ; (rd_auxbrk, RMCON2.INC: the ^C
-        int     23h                     ; was said at the terminal; AX on
-        pop     ax                      ; the stack)
+        push    word ptr cs:[r0a_bpsp]  ; was said at the terminal; AX on
+        int     23h                     ; the stack.)  r0a_bpsp kept: a
+        pop     word ptr cs:[r0a_bpsp]  ; handler that reads a line moves it
+        pop     ax
         cmp     byte ptr [bp+F_AX+1],0Ah        ; a handler that went back
         je      r0a_again               ; during 0Ah: the call starts again
-cb_no:                                  ; (RMCON2.INC)
+        cmp     byte ptr [bp+F_AX+1],R0A_3F     ; (RMCON2.INC), during 3Fh's
+        je      rcl_again               ; line: the line starts again
+cb_no:
         ret
 
 ;---------------------------------------------------------------------
@@ -685,6 +692,124 @@ f06_in:
         jmp     rd_06in                 ; through handle 0 (RMCON2.INC)
 
 ;=====================================================================
+; 3Fh FROM CON IN COOKED MODE - a line typed with 0Ah's editor and given
+; out as it is asked for, as MS-DOS 6.22's READCON gives it (DOS4SRC
+; dos\disk.asm).  The line goes into DOS's own buffer (rd_conbuf: 127
+; characters and the CR), echoed on the screen whatever handle 1 is,
+; from the keyboard whatever handle 0 is, the line before it the
+; template (r0a_edit, RMCON2.INC).  Each read takes the next bytes of it
+; up to its count, an LF after the CR, and the LF is echoed as a read
+; takes it.  What a read leaves is the next read's (rd_contpos), through
+; any handle on CON, in any program; 0Ah, 01h and 08h read the keyboard
+; and leave it.  A line that begins with ^Z is the end of the input: AX
+; = 0, the ^Z in the buffer but not counted, an LF echoed.  A ^C whose
+; handler goes back starts the line again, as 6.22 starts the call again
+; (con_break, rcl_again).  All measured on MS-DOS 6.22, at its prompt and
+; in a WfW 3.11 box (CON55.TXT, 2026-12-21).  Until then a cooked read
+; took the keys one at a time, with no echo and no editing, up to a CR
+; and an LF added if there was room.
+;
+; EACH BOX ITS OWN LINE.  rd_contpos and rd_conbuf are one instance item
+; (rd_inst, RMCON2.INC), as each machine has its own on 6.22: two boxes,
+; each in a COPY CON and typed at in turn, each read their own lines.
+;=====================================================================
+
+;--- rd_conln - dev_read's (RMFILE2.INC): ES:DI = the buffer, CX = the
+;--- count, not 0 -> CX = what was read.  AX and DX lost; all else kept.
+rd_conln:
+        push    bx
+        push    si
+        cld
+        mov     si,[rd_contpos]
+        or      si,si
+        jnz     rcl_give                ; the rest of the last line
+        push    cx
+        push    di
+        push    es
+        mov     al,R0A_3F               ; while the line is typed the frame
+        xchg    al,byte ptr [bp+F_AX+1] ; says so (con_break)
+        push    ax
+        call    rcl_edit
+        pop     ax
+        mov     byte ptr [bp+F_AX+1],al
+        pop     es
+        pop     di
+        pop     cx
+        mov     si,OFFSET rd_conbuf + 2
+        cmp     byte ptr [si],1Ah
+        jne     rcl_give
+        mov     byte ptr es:[di],1Ah    ; ^Z first: the end of the input,
+        xor     cx,cx                   ; nothing counted
+        mov     bx,cx
+        jmp     short rcl_lf
+rcl_give:
+        mov     bx,cx
+rcl_lp:
+        lodsb
+        stosb
+        cmp     al,13
+        jne     rcl_ncr
+        mov     byte ptr [si],10        ; an LF follows the CR
+rcl_ncr:
+        cmp     al,10
+        loopne  rcl_lp
+        jne     rcl_part                ; the count came first: the rest kept
+rcl_lf:
+        xor     si,si                   ; the line is all given out, and its
+        mov     dl,10                   ; LF shown
+        call    con_outp
+rcl_part:
+        sub     bx,cx
+        mov     cx,bx
+        mov     [rd_contpos],si
+        pop     si
+        pop     bx
+        ret
+
+;--- rcl_edit  - a new line into rd_conbuf, with the line before it the
+;---             template (0FF80h: 128 bytes and none, as 6.22 sets it).
+;--- rcl_again - con_break's, for a ^C whose handler went back: the stack
+;---             as rcl_edit found it, and the line again.
+rcl_again:
+        mov     sp,bp
+        sub     sp,cs:[r0a_bpsp]
+rcl_edit:
+        mov     ax,bp                   ; where the stack is, for rcl_again
+        sub     ax,sp
+        mov     [r0a_bpsp],ax
+        cmp     byte ptr [rd_conbuf],128
+        je      rce_go
+        mov     word ptr [rd_conbuf],0FF80h
+rce_go:
+        mov     word ptr [r0a_buf],OFFSET rd_conbuf
+        mov     word ptr [r0a_buf+2],cs
+        mov     byte ptr [r0a_room],127
+        mov     word ptr [r0a_kind],0100h       ; the keyboard (RIN_CON), the
+        jmp     r0a_edit                        ; echo on the screen (r0a_scr)
+
+;--- r0a_byte - the next byte of 0Ah's line (r0a_get): handle 0's
+;---            (rd_byte0), or for 3Fh's line the keyboard's, a ^C a
+;---            break.  CF at the end of the input.
+;--- r0a_out  - DL, 0Ah's echo: through handle 1 (rd_outt), or for 3Fh's
+;---            line on the screen (con_outp).  All registers preserved.
+r0a_byte:
+        cmp     byte ptr [r0a_scr],0
+        je      rd_byte0
+        call    con_inck
+        cmp     al,3
+        clc
+        jne     r0y_out
+        call    con_break
+        jmp     short r0a_byte
+r0y_out:
+        ret
+
+r0a_out:
+        cmp     byte ptr [r0a_scr],0
+        je      rd_outt
+        jmp     con_outp
+
+;=====================================================================
 ; 01h, 07h, 08h, 09h, 0Ah, 0Bh, 0Ch and 06h's input are in RMCON2.INC,
 ; behind the stack slots, where the room is: they read through handle
 ; 0, a TAB is spaces in a file too, and 0Ah has the template.
@@ -698,3 +823,7 @@ rd_conch    db  0                       ; the one byte 02h and 06h write
 rd_pflag    db  0                       ; ^P: FFh while the printer echoes
                                         ; the screen (con_echo)
 rd_carpos   db  0                       ; DOS's column (con_count)
+rd_contpos  dw  0                       ; the rest of 3Fh's line in rd_conbuf
+                                        ; (rd_conln), 0 if none
+rd_conbuf   db  131 dup (0)             ; 3Fh's line: 0Ah's buffer of 128
+                                        ; bytes, and the LF after its CR
