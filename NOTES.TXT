@@ -46227,3 +46227,50 @@ re-recorded by a full -All -Update; a plain -All then matched 137 x 7
 and both display rows.  NLSTESTS matched.  IMAGES; the VM's HD16 (by
 FATREPL) and HD32 (by fat32put) with PMDOS.SYS and RMDOS.SYS, and
 PMDOS.IMG whole from IMAGES.  The VM's boot check the same.
+
+A PROGRAM UNDER A REDIRECTION OPENS 5 AND 6, AS ON 6.22 (2026-12-22;
+AFTER-REVIEW.TXT item 57; C:\Temp\pmk\h57\H57.TXT)
+  - Under "<", ">", ">>" or a pipe, COMMAND.COM kept what the standard
+handle had been with a 45h dup, which went in the lowest free slot, 6,
+and every program run under the redirection inherited that copy: its
+first two opens were 5 and 7 (5 and 8 under "<" and ">" together).  A
+WfW 3.11 box starts every program from "COMMAND.COM /C", so a box always
+showed it; at the PM-DOS prompt CMD.EXE keeps its copy elsewhere, and a
+program there got 5 and 6.  Nothing else held the slot: not RMDOS,
+WIN386, a driver or the network.  MS-DOS 6.22's COMMAND.COM gives 5 and
+6 in every case, at its prompt and in a WfW box, with slots 5-19 free
+(measured).
+  - Now COMMAND.COM moves the file's table entry into the standard slot
+and keeps the old entry out of the table with its reference held, as
+6.22's does; redir_pop closes the standard handle and puts the old
+entry back.  ^C pops every redirection in force, and so does EXIT
+("EXIT > F"), so nothing held outside the table is left when a shell
+ends.
+  - The old entry is committed (68h) as it leaves the table.  A box
+ended from Windows (Ctrl+Alt+Del, Enter) has its programs' tables
+closed, but not what COMMAND.COM holds: without the commit, "PROG > G"
+inside "COMMAND /C X.BAT > F" left F 0 bytes long on the disk.  The
+dup's 46h wrote F's entry by closing the standard handle; 6.22 writes
+it when Windows ends.  F keeps its 7 bytes of 7, as before.
+  Files: CMD\COMMAND\COMMAND.ASM.
+  NEW SIZES: BIN\COMMAND.COM 39,069 (39,063).  Its resident part is the
+same 7DCh paragraphs, so no DOS box memory: a program in a box loads at
+the same place with the same largest block after it, 504,080 bytes, and
+at the prompt at the same PSP.  RMDOS.SYS, PMDOS.SYS and PMDOS.386 the
+same: RMDOS's room still 126 bytes in front of the stacks, 251 behind.
+Tested in QEMU: a probe (H57.EXE) on 6.22 at its prompt and in a WfW
+3.11 box, then on PM-DOS before and after, in a box and at the prompt
+(COMMAND /C under CMD.EXE, and SHELL=COMMAND.COM /P): "> F", "< F",
+"< F > G", both ends of a pipe, ">>", FOR, a nested COMMAND /C, "EXIT >
+F", ^C at "PAUSE > F", and a box ended mid-redirection.  LK53.EXE,
+LCK.EXE and C55.EXE the same lines before and after, in a box and at
+the prompt, but the five "handles 5 7" in the box, now "handles 5 6";
+MEM and MEM /C the same.  RUNTESTS -All matched, 137 x 7 and both
+display rows, and NLSTESTS matched; no baseline moved in the agent's
+tree (on ae0abbd).  375 warnings.
+  DELIVERED: merged here on ae0abbd; every BIN file the same as the
+agent's, and only COMMAND.COM differs from before.  RUNTESTS -All
+matched 137 x 7 and both display rows, and NLSTESTS matched; no
+baseline moved.  IMAGES; the VM's HD16 (by FATREPL) and HD32 (by
+fat32put) with COMMAND.COM, and PMDOS.IMG whole from IMAGES.  The VM's
+boot check the same.

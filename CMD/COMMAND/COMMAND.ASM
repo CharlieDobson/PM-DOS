@@ -451,10 +451,16 @@ pm_ver:                                 ; $V
 ; What our PSP said on the way in goes back first: this shell has been
 ; its own parent all along (see init), and DOS decides where a
 ; terminating program returns to from exactly those two fields.
+; So do the standard handles ("EXIT > F"): what one was before a
+; redirection is held outside the handle table (redir_push), where the
+; 4Ch's closing of the table would never let its reference go.
 ;=====================================================================
 exit_shell:
         cmp     byte ptr [permanent],0
         jne     xs_perm
+xs_redir:
+        call    redir_pop
+        jnc     xs_redir
         mov     ax,[orig_parent]
         mov     ds:[PSP_PARENT],ax
         mov     ax,word ptr [orig_term]
@@ -1065,70 +1071,94 @@ oo_fail:
 ;---------------------------------------------------------------------
 ; redir_push - BX = 0 or 1, AX = an open file.  Make the file that
 ;              standard handle, remembering what it was.  The file's
-;              own handle is closed: from here on only the standard one
-;              refers to it.  CF on failure (the file is closed anyway).
-;              Everything but AX preserved.
+;              own handle is left free: from here on only the standard
+;              one refers to it.  CF on failure (the file is closed
+;              anyway).  Everything but AX preserved.
 ;
-; redir_pop  - undo the most recent one.
+; redir_pop  - undo the most recent one.  CF if none is in force.
+;              Everything preserved.
 ;
 ; A stack rather than locals, so that a ^C can undo every redirection
 ; in force, from the inside out, without knowing whose they were.
+;
+; WHAT THE STANDARD HANDLE WAS IS KEPT OUT OF THE HANDLE TABLE, as
+; MS-DOS 6.22's COMMAND.COM keeps it (measured 2026-12-22, agent H57,
+; at its prompt and in a WfW 3.11 box): the file's table entry moves
+; into the standard slot, the file's own slot is left free, and the
+; standard slot's old entry goes onto rd_stack still holding its
+; reference, so that nothing is closed or opened on the way in or out.
+; A program run under "<", ">", ">>" or a pipe inherits handles 0 to 4
+; and nothing else, and its first two opens are 5 and 6, as on 6.22.
+; The old entry used to be kept by a 45h dup, in the lowest free slot
+; - 6 - which every program run under the redirection inherited: its
+; second open was 7 (8 under "<" and ">" together), in a Windows box
+; and at a COMMAND.COM prompt alike.  AFTER-REVIEW.TXT item 57.
+;
+; THE OLD ENTRY IS COMMITTED (68h) BEFORE IT LEAVES THE TABLE.  A box
+; ended from Windows (Ctrl+Alt+Del, Enter) has the handle tables of its
+; programs closed, and every close writes the file's directory entry,
+; but nothing closes what rd_stack holds: with "PROG > G" inside
+; "COMMAND /C X.BAT > F", F was left 0 bytes long on the disk.  The
+; dup's 46h closed the standard handle, which wrote F's entry; 6.22
+; writes it only when Windows ends (measured, H57.TXT).
 ;---------------------------------------------------------------------
 redir_push:
         push    bx
-        push    cx
-        push    dx
+        push    si
         push    di
-        mov     dx,ax                   ; DX = the file
+        push    es
         cmp     word ptr [rd_depth],RD_MAX
         jae     rp_fail
-        mov     ah,45h                  ; the standard handle, kept
-        int     21h
-        jc      rp_fail
-        mov     di,[rd_depth]
+        push    ax
+        mov     ah,68h                  ; BX: what it has written, on
+        int     21h                     ; the disk (a device, a closed
+        pop     ax                      ; handle: nothing to do)
+        les     si,ds:[PSP_JFTPTR]      ; our own handle table, which AX
+        mov     di,si                   ; indexes: DOS has just given it
+        add     di,ax                   ; ES:DI -> the file's slot
+        add     si,bx                   ; ES:SI -> the standard one
+        mov     al,0FFh
+        xchg    al,es:[di]              ; the file's entry; its slot free
+        xchg    al,es:[si]              ; the file is the standard handle,
+        mov     di,[rd_depth]           ; and AL = what that was
         shl     di,2
         mov     [rd_stack+di],bx
-        mov     [rd_stack+di+2],ax
+        mov     byte ptr [rd_stack+di+2],al
         inc     word ptr [rd_depth]
-        mov     cx,bx                   ; the file becomes it
-        mov     bx,dx
-        mov     ah,46h
-        int     21h
-        mov     ah,3Eh
-        int     21h
         clc
         jmp     short rp_out
 rp_fail:
-        mov     bx,dx
+        mov     bx,ax
         mov     ah,3Eh
         int     21h
         stc
 rp_out:
+        pop     es
         pop     di
-        pop     dx
-        pop     cx
+        pop     si
         pop     bx
         ret
 
 redir_pop:
         push    ax
         push    bx
-        push    cx
         push    di
-        cmp     word ptr [rd_depth],0
-        je      rpp_out
+        push    es
+        cmp     word ptr [rd_depth],1
+        jb      rpp_out                 ; none: CF
         dec     word ptr [rd_depth]
         mov     di,[rd_depth]
         shl     di,2
-        mov     cx,[rd_stack+di]        ; which standard handle
-        mov     bx,[rd_stack+di+2]      ; what it was
-        mov     ah,46h
+        mov     bx,[rd_stack+di]        ; which standard handle
+        mov     ah,3Eh                  ; the file's reference goes
         int     21h
-        mov     ah,3Eh
-        int     21h
+        mov     al,byte ptr [rd_stack+di+2]     ; what it was, back
+        les     di,ds:[PSP_JFTPTR]
+        mov     es:[di+bx],al
+        clc
 rpp_out:
+        pop     es
         pop     di
-        pop     cx
         pop     bx
         pop     ax
         ret
@@ -1808,11 +1838,8 @@ ab_nc:
         add     si,2
         loop    ab_close
 ab_redir:
-        cmp     word ptr [rd_depth],0
-        je      ab_pipes
-        call    redir_pop
-        jmp     ab_redir
-ab_pipes:
+        call    redir_pop               ; every one, from the inside out
+        jnc     ab_redir
         cmp     byte ptr [pa_live],0
         je      ab_pb
         mov     dx,OFFSET pa_name
