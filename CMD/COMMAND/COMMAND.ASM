@@ -1139,15 +1139,23 @@ rp_out:
         pop     bx
         ret
 
+; THE ENTRY LEAVES RD_STACK AFTER THE CLOSE, NOT BEFORE.  The close can
+; meet a disk that is gone, and an Abort we could not turn into a Fail
+; (int24_hand) comes back through abort_entry, whose abandon pops only
+; what rd_stack still holds.  An entry taken off first left 0 or 1
+; empty for good, and the shell wrote nothing more, its prompt
+; included (measured on MS-DOS 6.22, 2026-12-22, H57 R1).  Popped
+; again, the entry's 3Eh does nothing: before any INT 24h is asked DOS
+; has emptied the slot and let the file's reference go, so the second
+; close is error 6 alone - on 6.22, in RMDOS and in the kernel (H57 R1).
 redir_pop:
         push    ax
         push    bx
         push    di
         push    es
-        cmp     word ptr [rd_depth],1
-        jb      rpp_out                 ; none: CF
-        dec     word ptr [rd_depth]
         mov     di,[rd_depth]
+        sub     di,1
+        jc      rpp_out                 ; none: CF
         shl     di,2
         mov     bx,[rd_stack+di]        ; which standard handle
         mov     ah,3Eh                  ; the file's reference goes
@@ -1155,6 +1163,7 @@ redir_pop:
         mov     al,byte ptr [rd_stack+di+2]     ; what it was, back
         les     di,ds:[PSP_JFTPTR]
         mov     es:[di+bx],al
+        dec     word ptr [rd_depth]
         clc
 rpp_out:
         pop     es

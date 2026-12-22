@@ -46274,3 +46274,43 @@ matched 137 x 7 and both display rows, and NLSTESTS matched; no
 baseline moved.  IMAGES; the VM's HD16 (by FATREPL) and HD32 (by
 fat32put) with COMMAND.COM, and PMDOS.IMG whole from IMAGES.  The VM's
 boot check the same.
+
+AN ABORT AT A REDIRECTION'S CLOSE KEEPS THE STANDARD HANDLE (2026-12-22;
+R1 of AFTER-REVIEW.TXT item 57; C:\Temp\pmk\h57\H57.TXT section 13)
+  - COMMAND.COM's redir_pop took its entry off the redirection stack
+before the 3Eh that closes the redirected file.  When that close met a
+disk that was gone and the question was answered with an Abort that
+could not be made a Fail, DOS sent the shell to abort_entry, whose
+abandon pops only what is still on the stack: handle 1 (or 0) stayed
+empty, and the shell wrote nothing more, its prompt included.  Under
+"COMMAND /C X.BAT > F" the inner shell never let F's reference go, and
+F stayed open in DOS's file table.  Measured on MS-DOS 6.22's kernel,
+with a test build of the shell that answers Abort as Abort: PM-DOS
+offers Fail for every disk error, and the shell makes an Abort in its
+own call a Fail, so it does not take that path as it stands.
+  - The entry now leaves the stack after the close.  Popped again by
+abandon, its 3Eh answers 6 and does nothing else: DOS has emptied the
+slot and let the file's reference go before any question is asked
+(MS-DOS 6.22, RMDOS and the kernel, measured).  The shell keeps its
+prompt and its handles, CON's count is what it was, and F is closed
+once.  Retry and Fail are as before.
+  Files: CMD\COMMAND\COMMAND.ASM.
+  NEW SIZES: BIN\COMMAND.COM 39,067 (39,069).  Its resident part is the
+same 7DCh paragraphs, with 3 bytes spare now, so no DOS box memory.
+RMDOS.SYS, PMDOS.SYS and PMDOS.386 the same.
+Tested in QEMU: a program's output and PAUSE's redirected to a diskette
+taken out while they wait, answered Abort, Retry and Fail, alone and in
+a nested COMMAND /C, on MS-DOS 6.22 at its prompt and in a WfW 3.11
+box, and on PM-DOS at the prompt (SHELL=COMMAND.COM /P) and in a box;
+test builds of the old and new shell as a second shell on 6.22.
+RUNTESTS -All matched, 137 x 7 and both display rows, and NLSTESTS
+matched; no baseline moved in the agent's tree (on b4bbb26).  375
+warnings.
+The run found kernel and RMDOS bugs (B1-B5) and differences (N1-N5),
+recorded as AFTER-REVIEW.TXT item 61.
+  DELIVERED: merged here on b4bbb26; every BIN file the same as the
+agent's, and only COMMAND.COM differs from before.  RUNTESTS -All
+matched 137 x 7 and both display rows, and NLSTESTS matched; no
+baseline moved.  IMAGES; the VM's HD16 (by FATREPL) and HD32 (by
+fat32put) with COMMAND.COM, and PMDOS.IMG whole from IMAGES.  The VM's
+boot check the same.
