@@ -47856,3 +47856,23 @@ RUNTESTS -All matched 137 x 7 and both display rows, NLSTESTS matched.
 375 warnings.  IMAGES; the VM's HD16 and HD32 with PMDOS.SYS and
 SMBFS.SYS, and PMDOS.IMG whole from IMAGES; the VM's boot check the
 same but for PMDOS.SYS's four clusters more.
+THE SHELL= LINE ON TWO LINES (2026-12-23; AFTER-REVIEW.TXT item 56,
+N20)
+
+Charlie: split the line.  As one line it was 81 characters, so on an
+80-column screen the last "." stood alone on the next line.  Now
+DOSMAIN.ASM's msgBadShell ends the first sentence with CR LF in place
+of its two blanks:
+  Missing or invalid command interpreter on SHELL statement.
+  Loading CMD.EXE . . .
+The same length, so PMDOS.SYS is still 220,721 bytes; two bytes
+differ.  And Charlie keeps N21 as it is: a MOUNT image on a share reads
+every sector from the server, with no oplock.
+
+TESTED.  375 warnings.  In QEMU on HD16 (CF56's cases): SHELL=C:\
+NOSUCH.EXE /P and SHELL=C:\COMMAND.COM /P show the two lines, then
+CMD.EXE runs AUTOEXEC.BAT; no SHELL= line and SHELL=C:\CMD.EXE /P show
+nothing.  RUNTESTS -All matched 137 x 7 and both display rows,
+NLSTESTS matched, no baseline moved.  IMAGES; the VM's HD16 and HD32
+with PMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's boot check
+the same.

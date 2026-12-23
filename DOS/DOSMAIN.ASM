@@ -948,8 +948,8 @@ msgFat32    db  'FAT32',13,10,0
 ENDIF
 msgNoMount  db  'WARNING: cannot mount the boot volume - no filesystem',13,10,0
 msgNoVolMem db  'no arena for the per-drive volume state',0
-msgBadShell db  'Missing or invalid command interpreter on SHELL statement.'
-            db  '  Loading CMD.EXE . . .',13,10,0
+msgBadShell db  'Missing or invalid command interpreter on SHELL statement.',13,10
+            db  'Loading CMD.EXE . . .',13,10,0
 msgNoShell  db  13,10,'Bad or missing command interpreter'
             db  13,10,'Insert a system diskette and press any key',13,10,0
 msgNoShellMem db 13,10,'Not enough memory to start the command interpreter'
