@@ -47019,3 +47019,27 @@ matched.  IMAGES; the VM's HD16 (by FATREPL) and HD32 (by fat32put)
 with PMDOS.SYS and RMDOS.SYS, and PMDOS.IMG whole from IMAGES.  The
 VM's boot check the same.  Charlie's calls on what this round found
 (N14, N19-N24, Q14-Q18): AFTER-REVIEW item 61.
+
+PMD NAMES OAK'S MODEL RVGA AS MSD DOES (2026-12-23; AFTER-REVIEW.TXT
+item 52 N4)
+  - MSD 2.11 gives the Oak OTI-067 and OTI-077 the model RVGA ("VGA,
+Oak , RVGA" in its summary); PMD gave no model.  RVGA is not a word in
+those ROMs: MSD looks for it with case ignored and finds it inside
+"ColorVGA", one of the ROM's display type names.  An OTI-037C ROM has
+no such names, and MSD shows no model there (item 32's MSD reports on
+86Box's oti037c, oti067 and oti077 cards, and item 41's on the
+acer100t).  PMD's table of MSD's models now has Oak's RVGA, looked for
+the same way (pgsys.c video_models).
+  - Not changed, by Charlie's choice (item 52 N2, N3, N5): where PMD
+names more than MSD - IBM's own VGA, a Voodoo3, a Pentium II, QEMU's
+486 as a 486DX4 - PMD's name stays.  MSD's blank before the comma in
+"Oak , RVGA" and "ATI , Ultra" is not copied.
+  Files: CMD\PMD\pgsys.c.
+  NEW SIZE: BIN\PMD.EXE 78,657 (78,645).
+  Tested: PMD's own rom_model and mem_ifind, taken from the sources and
+compiled on the host, on the Oak ROM files 86Box uses: the OTI-037C's
+no model; the ROM of the oti067 and oti077 cards, and the acer100t's,
+RVGA, as MSD; the ama932j's OTI-067 ROM (MSD not run there) RVGA.
+RUNTESTS -All and NLSTESTS matched.  IMAGES; the VM's HD16 and HD32
+with PMD.EXE, and PMDOS.IMG whole from IMAGES; the VM's boot check the
+same.

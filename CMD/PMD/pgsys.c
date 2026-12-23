@@ -280,12 +280,16 @@ static const char *const video_names[] = {
     NULL
 };
 
-/* The models MSD 2.11 names, each a word in its maker's ROM.  It knows
-   nothing of VBE: a card newer than it says its own product name. */
+/* The models MSD 2.11 names, each a word in its maker's ROM, found with
+   case ignored.  Oak's RVGA is no word of its own: MSD finds it inside
+   "ColorVGA", the display names in the OTI-067 and OTI-077 ROMs, and an
+   OTI-037C ROM, which has no such names, gets no model (measured on
+   86Box's oti037c, oti067, oti077 and acer100t).  MSD knows nothing of
+   VBE: a card newer than it says its own product name. */
 static const struct {
     const char *maker, *model;
 } video_models[] = {
-    { "Paradise", "Paradise" }, { "Video Seven", "1024i" }, { "Radius", "SVGA" }
+    { "Paradise", "Paradise" }, { "Video Seven", "1024i" }, { "Radius", "SVGA" }, { "Oak", "RVGA" }
 };
 
 typedef struct {
