@@ -227,11 +227,20 @@ cid_go:
         cld
         rep     movsb
         call    sda_sync
+        mov     al,[rd_errmode]         ; read while the section is ours
         call    crit_out                ; another machine may have DOS
+        ; NO INT 28h WHILE AN INT 24h HANDLER WAITS for its key through
+        ; 01h-0Ch: MS-DOS 6.22 calls none then, at the prompt or in a
+        ; Windows box (DOS4SRC dos\ctrlc.asm, SPOOLINT, tests ErrorMode;
+        ; measured, FS63.TXT N4).  One went after every poll until
+        ; 2026-12-23 (AFTER-REVIEW.TXT 62 N4).
 cid_pass:
+        or      al,al
+        jnz     cid_quiet
         push    ax
         int     28h                     ; while this one waits
         pop     ax
+cid_quiet:
         or      ah,ah
         jz      cid_back
         call    con_marked

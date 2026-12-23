@@ -48210,3 +48210,115 @@ IMAGES; the VM's HD16 and HD32 with FORMAT.COM and CHKDSK.EXE, and
 PMDOS.IMG and TESTS.IMG whole from IMAGES; the VM's boot check the
 same.  The kernel fix for FM64's F1 (r3_lastesp at INT 25h and 26h)
 went to agent KC61; FORMAT's sec_here stays until then and after.
+FCB RECORDS ASK SHARE ABOUT A LOCK, 29h KEEPS A MISSING DRIVE'S NUMBER,
+AND NO INT 28h IN A BOX WHILE A HANDLER WAITS (2026-12-23;
+AFTER-REVIEW.TXT item 63 Q1 Q4 Q5 Q6, 62 N4, 61 K1;
+C:\Temp\pmk\fs63\FS63.TXT)
+
+WHAT WAS WRONG.
+  Q1: at the prompt an FCB record call on a local disk (14h, 15h, 21h,
+  22h, 27h, 28h) never asked SHARE about locks.  Records another
+  program had locked were read and written over, and 28h with CX = 0
+  cut a file inside a lock.
+  K1: 21h/29h put FFh in the FCB's drive byte for a drive that is not
+  there, in a program's own FCB and in the two FCBs of a new program's
+  PSP.  6.22 puts the number the letter gave: Q: 11h, Z: 1Ah, "1:" F1h.
+  N4: in a WfW box, RMDOS called INT 28h after every keyboard poll even
+  while a program's INT 24h handler waited for its key.  6.22 calls
+  none then, at the prompt or in a box.
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU, at the prompt and in a WfW
+3.11 box, and on \\TROLLA-STORAGE with WfW 3.11 on 6.22:
+
+  With SHARE, each read or write of records that meets another
+  program's lock asks INT 24h: AH 1Eh reading, 1Fh writing, AL 02, DI
+  0Ch, 59h 33 at 0Ah/2/2 meanwhile.  Fail gives AL = 1, nothing moved,
+  and 59h 83 at 0Dh/4/1; Retry asks again; Ignore is taken as Fail.
+  A read is asked about only as far as the end of the file: 27h of
+  FFFFh bytes from 3000 in a 3,100-byte file reads its 100 bytes with
+  a lock at 68000.  28h with CX = 0 is asked about FFFFh bytes from the
+  position: at 2466 a lock at 68000 refuses the cut, at 2465 it does
+  not.  Without SHARE every call goes through.
+
+  29h: AL = FFh and the drive byte the letter's number, as above.
+
+  K58's INT 24h handler waiting on 21h/08h for a key: INT 16h polls,
+  no INT 28h, at the prompt and in a box.
+
+WHAT CHANGED.
+
+  DOS\SHARE.INC
+  - share_rwchk (new): share_iochk over the bytes 6.22 asks about - a
+    read only as far as the end of the file, a write of no bytes over
+    FFFFh bytes from the position.
+
+  DOS\FCB.INC
+  - fio_bind, the local path: share_rwchk before file_read, and before
+    file_write and the cut; a refusal ends at the net path's tail (now
+    fio_lockv): 59h 83 at 0Dh/4/1, AL = 1, the fields as for end of
+    file.  Without SHARE nothing changes.
+  - f29_baddrv stores AL, the letter's number, where FFh went.
+
+  DOS\RMCON.INC
+  - con_kwait/con_idle read rd_errmode before crit_out and skip INT
+    28h while it is set.  7 bytes.
+
+  NEW SIZES: PMDOS.SYS 220,721, the same: the code is padded to the
+  next 4K.  RMDOS.SYS 59,044, the same length; 5 bytes of room in
+  front of its stack slots (12 before), 11 behind.  SMBFS.SYS,
+  PMDOS.386 and every other file in BIN unchanged.
+
+LEFT AS THEY ARE, for Charlie:
+
+  1. Q6: RMDOS keeps its critical section through every INT 24h
+     question, a lock at the server's too, so while one box is asked
+     no other box gets into DOS.  A box that holds a lock and waits
+     for another box's file before it lets go never sees the file;
+     the other box's Retries all fail.  WfW on 6.22 lets the other box
+     in while a server's lock is asked about.  Releasing the section
+     for that question takes 50 to 70 bytes of RMDOS.
+  2. Q4: a write over 8,064 bytes at the prompt (32,768 in a box) that
+     meets another machine's lock past its first piece writes the
+     pieces in front of the lock and then fails; WfW writes nothing.
+     A read leaves the first pieces in the buffer on both.  SMBFS
+     could ask the server about the whole range first (a lock and an
+     unlock with no wait) before a write of more than one piece.
+  3. Q5: two PM-DOS machines in QEMU on one host have the same card
+     address, so TCPIP.SYS gives both the name PMDOS-123456, and the
+     server takes each one's logon (VcNumber 0, as WfW's first logon
+     says too) as the other restarting.  A different address or
+     /NAME= for each machine ends it.
+  4. In a box, 28h with CX = 0 and 40h with CX = 0 cut a file inside
+     another program's lock without asking (about 13 bytes of RMDOS),
+     and a read whose count runs past the end of the file is refused
+     by a lock past the end (about 25 bytes).
+  5. At the prompt, 40h with CX = 0 inside another program's lock is
+     not asked about (6.22 asks, and Fail gives CF = 1, AX = 5), and
+     3Fh is refused by a lock past the end of the file (6.22 reads to
+     the end).  INT21.INC f40_trunc0 and fn3F; share_rwchk is ready.
+  6. In a box, an FCB open on an empty A: asks about the data area
+     (AH 1Eh); 6.22's box asks about the FAT (1Ah).
+
+TESTED.  Built: 375 warnings, 4 "error" lines, no "find:", and MKHD
+said "IMAGES\MULTI.IMG ready."  In QEMU, 6.22 against the d9481fb build
+and the new:
+
+  FCB53's phase L with 28h CX = 0 at 2466, 900 and 2465, 40h CX = 0
+  at 1050, and a 27h, a 22h and a 3Fh at the end of a 3,100-byte file,
+  at the prompt with SHARE: every FCB line as 6.22's (AL, CX, the
+  FCB's fields, the bytes moved, 59h, the question), Retry, Ignore and
+  Abort as 6.22's, but the two in LEFT AS THEY ARE 5.  SHARE=OFF and
+  the box: the same as before, line for line.
+  K61's 40 tails with PSPD and PSPE: the drive bytes as 6.22's in all
+  but the CMD.EXE tail K2 already lists; the box as before.
+  K58 E in a box under T58: no INT 28h in the handler's wait (24
+  before); at the prompt none before or after.
+  Conventional memory at the prompt 616,512 and in a box 493,056,
+  before and after.
+Merged here on c4c5f5e: BIN\PMDOS.SYS and RMDOS.SYS the agent's bytes,
+no other file in BIN changed.  A full RUNTESTS -All -Update moved
+SFTSCAN.OUT on the seven CPU rows, byte for byte as the agent's, and
+nothing else; then RUNTESTS -All matched 137 x 7 and both display rows,
+and NLSTESTS matched.  375 warnings.  IMAGES; the VM's HD16 and HD32
+with PMDOS.SYS and RMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's
+boot check the same.

@@ -686,11 +686,22 @@ fio_bind:
         test    dword ptr [edi+SFT_FLAGS],SFTF_NET
         jnz     fio_net
 
+        ; ANOTHER PROGRAM'S LOCK IN THE WAY IS ASKED ABOUT with SHARE, as
+        ; for a handle in compatibility mode (share_rwchk): INT 24h with
+        ; DI = 0Ch, AH = 1Eh reading and 1Fh writing, Retry and Fail, 59h
+        ; 33 meanwhile.  Fail is AL = 1, no byte moved, the FCB's fields
+        ; as fio_dead leaves them, and 59h 83 at class 0Dh, action 4,
+        ; locus 1 (fio_lockv) - MS-DOS 6.22, measured (FCB53.TXT part a,
+        ; FS63.TXT Q1; DOS4SRC dos\disk2.asm, READ_LOCK_VIOLATION).
+        ; Until 2026-12-23 the records moved, the lock or not.
         mov     esi,edi
         mov     ecx,[fq_bytes]
         mov     edi,[dta_ptr]
         test    byte ptr [fq_op],FIOP_READ
         jz      fio_write
+        mov     al,CE_AREA_DATA
+        call    share_rwchk
+        jc      fio_lockv
         call    file_read
         jc      fio_dead
         mov     [fq_done],edx
@@ -705,6 +716,9 @@ fio_write:
         ; It was written until 2026-12-20.
         test    dword ptr [esi+SFT_FLAGS],SFTF_FCBRO
         jnz     fio_dead
+        mov     al,CE_AREA_DATA OR CE_WRITE
+        call    share_rwchk             ; the cut of 28h CX = 0 as well
+        jc      fio_lockv
         or      ecx,ecx
         jz      fio_wtrunc
         call    file_write
@@ -883,6 +897,7 @@ fio_nfail:
         call    net_lockq               ; ZF: Retry (ESI kept, the position
         je      fio_nagain              ; not moved: net_rw)
         call    fcb_netf24              ; 83's class, action and locus
+fio_lockv:                              ; (a disk's: crit_raise's)
         call    err_notecr              ; 59h: 83 after the Fail
         jmp     fio_dead
 
@@ -1338,9 +1353,15 @@ f29_noscan:
         mov     [edi+FCB_DRIVE],al
         add     esi,2
         jmp     short f29_name
+        ; A DRIVE NOT THERE STILL GOES IN AS THE NUMBER THE LETTER GAVE,
+        ; AL = FFh saying it is none: Q: 11h, Z: 1Ah, "1:" F1h, in the
+        ; FCB and in a new program's PSP alike (VDM.INC, vdm_fcbs) - MS-DOS
+        ; 6.22, measured (K61.TXT N24, FS63.TXT K1; DOS4SRC dos\fcb.asm,
+        ; MakeFcb: BADDRV sets only the answer, HAVDRV stores AL).  FFh
+        ; went in until 2026-12-23.
 f29_baddrv:
         mov     byte ptr [fq_bad],1
-        mov     byte ptr [edi+FCB_DRIVE],0FFh
+        mov     [edi+FCB_DRIVE],al
         add     esi,2
 
 f29_name:

@@ -756,6 +756,43 @@ sio_refused:
         stc
         ret
 
+;---------------------------------------------------------------------
+; share_rwchk - share_iochk over the bytes MS-DOS 6.22 asks about: a read
+;               as far as the end of the file and none from there on
+;               (DOS4SRC dos\disk2.asm, DISKREAD), and a write of none -
+;               a cut - over FFFFh bytes from the position (dos\disk.asm,
+;               CHECK_WRITE_LOCK: 28h with CX = 0 at 2466 is refused by a
+;               lock at 68000, at 2465 not; FS63.TXT Q1).  ESI, ECX and
+;               AL as for share_iochk.  For FCB.INC's fcb_io; INT21.INC's
+;               3Fh asks share_iochk over the whole count, and its 40h
+;               with CX = 0 asks nothing (FS63.TXT, NEW DIFFERENCES).
+;               Preserves the rest.
+;---------------------------------------------------------------------
+share_rwchk:
+        push    ecx
+        test    al,CE_WRITE
+        jz      srw_read
+        or      ecx,ecx
+        jnz     srw_ask
+        mov     ecx,0FFFFh
+        jmp     short srw_ask
+srw_read:
+        push    eax
+        mov     eax,[esi+SFT_SIZE]
+        sub     eax,[esi+SFT_POS]
+        ja      srw_left
+        xor     eax,eax                 ; at or past the end: nothing to ask
+srw_left:
+        cmp     ecx,eax
+        jbe     srw_cut
+        mov     ecx,eax
+srw_cut:
+        pop     eax
+srw_ask:
+        call    share_iochk
+        pop     ecx
+        ret
+
 ;=====================================================================
 ; share_release - the SFT entry at ESI is being freed: its locks go.
 ; share_relown  - the program EDX is ending: every lock it took goes,
