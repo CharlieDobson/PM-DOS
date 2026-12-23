@@ -1338,7 +1338,7 @@ pd_niceoi:
 ; asked.  So has a live box's op that box has not polled for PD_RSTALE
 ; ticks while another box waits for the driver (pd_rwant), which would
 ; otherwise wait until the first box came back, and an op RMDOS gave up
-; on (N2_POLLMAX), which the box's next call finds (pv_redir).  An op in
+; on (N2_WAITMAX), which the box's next call finds (pv_redir).  An op in
 ; nobody's way waits for its box, however long the box is away.  A box
 ; that polls an op run out this way gets PD_ELOST once; pv_redir never
 ; starts it again.  A bridge another call held this instant is tried
@@ -1676,7 +1676,7 @@ pvr_lost:
         jmp     pv_done
 pvr_given:
         ; A NEW CALL FROM A BOX WHOSE OP IS STILL UNDER WAY: RMDOS gave
-        ; that op up (N2_POLLMAX) and failed its call.  The tick runs it
+        ; that op up (N2_WAITMAX) and failed its call.  The tick runs it
         ; out, its answer nobody's, and this call waits for the driver
         ; and then starts; it would otherwise be handed the old answer.
         mov     byte ptr [pd_rdead],1

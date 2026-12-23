@@ -109,10 +109,12 @@ int __cdecl nds_pmneeds( uint32_t minimum, const char *name );     /* NDRV.H */
 /* how long an answer is waited for, while the connection is up: most
    requests, then the connection is counted lost and made again (rerun);
    and the requests a server may hold until another client has answered
-   its oplock break - Windows Server 2003 waits about 39 s for that
-   client before it answers (OP56).  See sess_long. */
+   its oplock break - Windows Server 2003 waits 39 to 45 s, and once more
+   than 45 s, for that client before it answers (OP56).  See sess_long.
+   RMDOS's limit for one call through the bridge (N2_WAITMAX, RMNET2.INC)
+   is sized from these. */
 #define NET_WAIT_MS        6000UL
-#define NET_BREAK_WAIT_MS 45000UL
+#define NET_BREAK_WAIT_MS 60000UL
 
 /* E_NOTREADY and E_NETBUSY are what Microsoft's redirector answers a DOS
    program in those two cases, measured 2026-12-08 (MS-DOS 6.22, Windows
@@ -631,7 +633,7 @@ static int attr_match( uint8_t ent, uint8_t srch )
 
 /* (after a long wait that ran out with the connection up - outwaited,
    sess_long - nothing more is sent on it in this call: each request
-   would wait again for a server that has not answered in 45 s.  The
+   would wait again for a server that has not answered in 60 s.  The
    next call makes the connection again.) */
 static int drv_smb_send( void *ctx, const uint8_t *buf, int len )
 {
@@ -933,7 +935,7 @@ static int sess_list_dir( session *s, const char *dir, const char *pat,
    before it answers a request that conflicts with it - an open, a delete,
    a rename, a change of attributes - and answers once that client has
    written back what it kept and let go, or, when that client says
-   nothing, after about 39 s (Windows Server 2003, OP56).  Such a request
+   nothing, after 39 to 45 s (Windows Server 2003, OP56).  Such a request
    waited 6 s, was counted a lost connection, ran again on a new one, and
    failed 54 after about 12 s, while the server was still working on it.
    These requests now wait up to NET_BREAK_WAIT_MS while the connection is

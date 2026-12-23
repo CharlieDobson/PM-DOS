@@ -68,12 +68,14 @@ RB_SELC32       EQU     10h             ; flat 32-bit code
 RB_SELC16       EQU     18h             ; 16-bit code at this segment
 RB_SELD16       EQU     20h             ; 16-bit data, 64K
 
-RB_WAITMAX      EQU     2184            ; ticks (two minutes) before an op that
-                                        ; never finishes is given up - SMBFS
-                                        ; gives up on a server long before
+;--- An op that never finishes is given up after N2_WAITMAX (RMNET2.INC),
+;--- as in a box.  It was RB_WAITMAX, two minutes, until 2026-12-22: less
+;--- than SMBFS's longest call once a held request waits 60 s (OP56).
 
 ;--- data, ahead of the code that names it ----------------------------
 rb_state    db  0                       ; 0 not tried, 1 up, 2 no way in
+rb_stale    db  0                       ; 1: an op given up is still the
+                                        ; driver's (rb_redir)
 rb_a20      db  0                       ; the gate as rb_call found it
 rb_cf       dw  0                       ; low byte 0FFh: brg_entry's carry
 rb_slot     dw  0                       ; the stack slot's top
@@ -251,7 +253,16 @@ rbu_out:
 ;            here (NIC_SERVICE), which puts NetBEUI's frames in its own
 ;            queue, and NETBEUI.SYS reads them when SMBFS calls it.
 ;            -> CF clear and NR_STATUS, or CF when there is no way in.
-;            Registers kept.
+;            An op that does not end in N2_WAITMAX is given up, NR_STATUS
+;            59 (n2_waited, RMNET3.INC).  Registers kept.
+;
+; AN OP GIVEN UP IS STILL THE DRIVER'S.  SMBFS takes a new request only
+; when its worker is idle (nd_call), so the next call's slices run the
+; old op on, and the slice that ends it hands that call the OLD op's
+; answer.  rb_stale says so: that answer is thrown away, and the call it
+; came to fails 59 - its own request was never run; the call after runs
+; as ever.  Until 2026-12-22 the given-up call failed with REDIR_PENDING
+; for its status, and the next call took the old answer for its own.
 ;=====================================================================
 rb_redir:
         pushad
@@ -267,7 +278,7 @@ rb_redir:
         xor     edx,edx
         mov     esi,dword ptr [n2_req+NR_OP]
         or      esi,REDIR_RESUME
-        mov     ebp,dword ptr es:[46Ch] ; when it started (the BIOS clock,
+        call    n2_waitset              ; the wait starts (the BIOS clock,
 rbr_poll:                               ; which runs under Windows)
         mov     eax,RB_NDTF_STACK
         mov     ebx,RB_SOCK_PUMP
@@ -283,15 +294,16 @@ rbr_resume:
         jc      rbr_none                ; no redirector to run it
         cmp     dword ptr [n2_req+NR_STATUS],REDIR_PENDING
         jne     rbr_done
-        mov     eax,dword ptr es:[46Ch]
-        cmp     eax,ebp
-        jae     rbr_since
-        mov     ebp,eax                 ; midnight: count from here
-rbr_since:
-        sub     eax,ebp
-        cmp     eax,RB_WAITMAX
-        jb      rbr_poll                ; still waiting: NR_STATUS says so
+        call    n2_waited
+        jc      rbr_poll                ; still waiting: NR_STATUS says so
+        mov     byte ptr [rb_stale],1   ; given up, 59: the driver has it yet
+        jmp     short rbr_out
 rbr_done:
+        cmp     byte ptr [rb_stale],0
+        je      rbr_out
+        mov     byte ptr [rb_stale],0   ; the old op's answer: thrown away
+        mov     dword ptr [n2_req+NR_STATUS],N2_ELOST
+rbr_out:
         pop     es
         popad
         clc

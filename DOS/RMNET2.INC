@@ -87,7 +87,26 @@ N2_DATASIZE     EQU     512             ; the read bounce buffer, in RMDOS's own
 N2_DEVID        EQU     504Dh           ; the VxD's device id ("PM")
 N2_PDAPI_REDIR  EQU     1               ; the redirector sub-function
 N2_PDAPI_XBUF   EQU     4               ; ...and the transfer buffer's size (0.72)
-N2_POLLMAX      EQU     60000           ; a wedged op gives up, it does not hang
+
+;--- A WEDGED OP GIVES UP, IT DOES NOT HANG: after N2_WAITMAX ticks of
+;--- the BIOS clock (n2_waited, RMNET3.INC), in a box and in real mode
+;--- alike, and the call fails N2_ELOST, 59, DOS's "unexpected network
+;--- error" - what PMDOS.386 answers a poll for an op it no longer has.
+;--- It was 60,000 polls until 2026-12-22 (OP56, PART 7).  A count: 65 s
+;--- in QEMU while each poll ran a slice of the op, and 12.4 s while
+;--- PMDOS.386 only said "poll again", the driver still busy with an op
+;--- given up before - and then the call said "ok" with nothing done.
+;--- On a faster machine, less.  The limit has to be above the longest
+;--- one call SMBFS makes with its own waits: up to 40 s to make a lost
+;--- connection again (two connects of 5 s, SMB2's try first, and five
+;--- requests of 6 s), the call's own requests (6 s each, a held one
+;--- NET_BREAK_WAIT_MS, 60 s), and, when the connection ends under it,
+;--- the same again once - about 250 s if every wait ran to its end.
+;--- So five minutes, counted twice: while the call waits for the
+;--- driver to finish an earlier op, and again from the first poll that
+;--- runs its own.
+N2_WAITMAX      EQU     5462            ; 300 s of 18.2065 ticks
+N2_ELOST        EQU     59              ; PMDOS.386's PD_ELOST
 
 ;--- the 21-byte search state this server keeps in SEARCHBUF ----------
 ; SS_DRIVE is 80h + the one-based letter, as RMDOS reads it to know a
@@ -1143,6 +1162,14 @@ ndo_status:
 ; when a box first reaches here - and WIN386 answers INT 2Fh 1684h and
 ; 1680h itself, above RMDOS's own INT 2Fh hook, so neither re-enters it.
 ;
+; AN OP THAT DOES NOT END IN N2_WAITMAX IS GIVEN UP (n2_waited): NR_STATUS
+; and AX are N2_ELOST, and the call fails.  Until 2026-12-22 the block
+; came back as it was - NR_STATUS 0, "ok", when the op had not started
+; (PMDOS.386 says "poll again" without copying the block back), and
+; REDIR_PENDING, which no caller knows, when it had.  An op given up
+; mid-way is still the driver's: PMDOS.386 runs it out before this box's
+; next op starts (pvr_given), and rb_redir throws its answer away.
+;
 ; IN REAL MODE THERE IS NO VxD - Windows in standard mode, whose DOSX
 ; drops to real mode for every DOS call, or no Windows at all - and
 ; real mode is ours to leave: rb_redir (RMBRG.INC) runs the op through
@@ -1165,10 +1192,8 @@ n2p_v86:
         call    n2_getapi
         jc      n2p_noapi
 n2p_have:
-        push    cx
-        mov     cx,N2_POLLMAX
+        call    n2_waitset              ; the wait starts now (RMNET3.INC)
 n2p_poll:
-        push    cx
         push    es
         push    cs
         pop     es
@@ -1176,14 +1201,13 @@ n2p_poll:
         mov     ax,N2_PDAPI_REDIR
         call    dword ptr [n2_apient]   ; -> AX = NR_STATUS, CF clear
         pop     es
-        pop     cx
         cmp     ax,REDIR_PENDING
         jne     n2p_done
         mov     ax,1680h                ; release this VM's time slice
         int     2Fh
-        loop    n2p_poll
-n2p_done:
-        pop     cx
+        call    n2_waited               ; CF while within the limit
+        jc      n2p_poll
+n2p_done:                               ; (given up: NR_STATUS = AX = 59)
         clc
         ret
 n2p_noapi:

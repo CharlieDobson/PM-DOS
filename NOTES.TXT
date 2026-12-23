@@ -46588,3 +46588,68 @@ then matched 137 x 7 and both display rows, and NLSTESTS matched.
 IMAGES; the VM's HD16 (by FATREPL) and HD32 (by fat32put) with
 PMDOS.SYS, PMIO.SYS and RMDOS.SYS, and PMDOS.IMG whole from IMAGES.
 The VM's boot check the same.
+
+A NET CALL THROUGH THE BRIDGE GIVES UP AFTER 5 MINUTES, AND FAILS 59
+(2026-12-22; AFTER-REVIEW.TXT item 56, part A2: item 60 D4;
+C:\Temp\pmk\op56\OP56.TXT PART 7)
+  - In a box RMDOS gave a net call up after 60,000 polls of PMDOS.386.
+That is a count, not a time: 65-77 s in QEMU while each poll ran a
+slice of the op, 12.4-13.5 s while PMDOS.386 only said "poll again",
+and less on a faster machine.  The call given up failed with 59h
+saying FFh, and while the driver was still at that op the box's next
+calls said "ok" with nothing done: a read of 0 bytes, 4300h attributes
+0, a 4301h never sent.  In real mode (Windows 3.1 in standard mode,
+rb_redir) the limit was 2 minutes, and the call whose poll ended the
+given-up op was handed that op's answer as its own: a 4300h of a
+read-only file said 32 and asked the server nothing.
+  - Now the limit is a time: 300 s of the BIOS clock (40:6C, across
+midnight too), in a box and in real mode alike.  The time a call waits
+for the driver to finish an earlier op and the time its own op runs
+are counted apart, 300 s each.  The longest one call SMBFS makes is
+about 250 s: up to 40 s to make a lost connection again, the call's
+requests (a held one 60 s), and the same again once if the connection
+ends under it.
+  - A call given up fails 59, "unexpected network error", as PMDOS.386
+answers a box whose op it ran out.  In a box the next call waits for
+the driver to finish the old op, then runs.  In real mode the old op's
+answer is thrown away, the call it came to fails 59, and the next call
+runs as ever.
+  - SMBFS: an open, delete, rename or 4301h that a server may hold for
+another machine's oplock break now waits up to 60 s, not 45 s (Charlie,
+2026-12-22).  Windows Server 2003 answered a held rename after 47.3 s.
+  Files: DOS\RMNET2.INC, DOS\RMNET3.INC, DOS\RMBRG.INC,
+DRV\SMBFS\SMBFS.C; CMD\PMDOS386\pmdos386.asm (comments only).
+  NEW SIZES: BIN\RMDOS.SYS 58,979 (58,892).  RMDOS's room in front of
+the stack slots 93 bytes (92): the change takes none there; it takes 87
+bytes of the room behind them.  SMBFS.SYS 71,192, PMDOS.SYS and
+PMDOS.386 the same.  A box's largest free block the same, 485,024 bytes.
+Tested in QEMU, with RMDOS built with a 40 s limit and SMBFS with a
+150 s wait so that the limit is reached, against the SMB1 peer on the
+host stopped with the connection up.  In a WfW 3.11 box an open failed
+59 after 40.0 s, and the read, 4300h and 4301h after it failed 59 after
+40.0 s each (before: "ok" after 13.4 s each), until the old op ended;
+then each call ran, and all worked once the peer did.  The same with
+the wait across midnight.  Under Windows 3.1 in standard mode: 59 after
+40 s three times, then 59 when the old op's answer came and was thrown
+away, then 54 for a call that ran; with the peer back while the given-
+up open was still out, the 4300h after it failed 59 (before: 32 for a
+file that was 33) and the calls after it worked.  With the A2 files
+themselves the limit is not reached: the open failed 54 after 60.0 s,
+SMBFS's own answer, at the prompt, in a box and in standard mode.  On
+\\TROLLA-STORAGE (Windows Server 2003) with a stopped WfW machine
+holding the files: the held rename "sharing violation" after 47.3 s
+(step 0's 45 s would have failed it 54), the delete after 40.0 s, the
+open let in after 39.0 s.  LK53's cases (LK53.EXE, LCK.EXE, MEMQ.EXE,
+Q8's two boxes, two boxes at once) the same lines before and after but
+the times, and no call reached the limit.  RUNTESTS -All matched 137 x
+7 and both display rows, and NLSTESTS matched; SFTSCAN.OUT moved in the
+7 CPU rows (one address: RMDOS's size) and was re-recorded.  375
+warnings.
+  DELIVERED: merged here on bead006 (item 61's change in, which takes
+30 bytes of the room in front of the stack slots and RMDOS's size not
+at all); RMDOS.SYS 58,979, SMBFS.SYS and PMDOS.386 the same as the
+agent's.  RUNTESTS -All: SFTSCAN.OUT's line 16 moved as the agent's,
+recorded again by a full -All -Update; a plain -All then matched 137 x
+7 and both display rows, and NLSTESTS matched.  IMAGES; the VM's HD16
+(by FATREPL) and HD32 (by fat32put) with RMDOS.SYS and SMBFS.SYS, and
+PMDOS.IMG whole from IMAGES.  The VM's boot check the same.

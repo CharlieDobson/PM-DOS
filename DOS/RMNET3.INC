@@ -481,3 +481,58 @@ nla_ask:
 f36_nbad:
         call    rd_note
         jmp     f36_bad
+
+;---------------------------------------------------------------------
+; n2_waitset - a bridge call's wait starts: n2_since = now, the BIOS
+; tick (rd_ticks), and the op not yet the driver's (n2_mine).  Called
+; where n2_pdrun (RMNET2.INC) and rb_redir (RMBRG.INC) begin to poll.
+; Registers kept.
+;
+; n2_waited - after a poll that left [n2_req] unfinished: -> CF while
+; fewer than N2_WAITMAX ticks have passed since n2_since; NC, and
+; NR_STATUS = AX = N2_ELOST, once they have: the op is given up
+; (RMNET2.INC, at N2_WAITMAX, says why it is so long).  The first poll
+; after which the block says REDIR_PENDING - a slice of the op has run,
+; so the driver has it - starts the count again: the time a call waits
+; for the driver (another box's op, or one given up before) is counted
+; apart from its own op's.  40:6C goes back to 0 at midnight,
+; RD_DAYTICKS (1800B0h) into the day (rd_hund), so a count below the
+; start is the next day's.  Registers kept but AX at the limit: EAX's
+; top half may be the program's (RMDOS's INT 21h saves the 16-bit
+; registers only), and the count these replace did not touch it.
+;
+; One wait at a time: a box's DOS call holds DOSMGR's critical section
+; (crit_in, RMDOS.ASM) while it polls, and there is one n2_req.  The start
+; is kept here, not in a register, so that the poll loop in front of the
+; stack slots, where room is short, costs no more than the count did.
+;---------------------------------------------------------------------
+n2_since    dd  0                               ; the tick the wait started
+n2_mine     db  0                               ; 1 once the driver has the op
+n2_waitset:
+        push    eax
+        mov     byte ptr [n2_mine],0
+        call    rd_ticks                        ; (RMDISK.INC)
+        mov     [n2_since],eax
+        pop     eax
+        ret
+n2_waited:
+        push    eax
+        cmp     byte ptr [n2_mine],0
+        jne     nwt_count                       ; the driver's already
+        cmp     byte ptr [n2_req+NR_STATUS],REDIR_PENDING
+        jne     nwt_count                       ; not yet: still waiting for it
+        call    n2_waitset                      ; the driver's from this poll:
+        inc     byte ptr [n2_mine]              ; its own time starts now
+nwt_count:
+        call    rd_ticks
+        sub     eax,[n2_since]
+        jnc     nwt_since
+        add     eax,RD_DAYTICKS                 ; past midnight
+nwt_since:
+        cmp     eax,N2_WAITMAX
+        pop     eax                             ; (POP keeps the flags)
+        jb      nwt_out                         ; CF: wait on
+        mov     byte ptr [n2_req+NR_STATUS],N2_ELOST    ; (it was 0 or
+        mov     ax,N2_ELOST                     ; 0FFh; NC, from the CMP)
+nwt_out:
+        ret
