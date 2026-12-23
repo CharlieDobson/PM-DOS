@@ -1320,24 +1320,41 @@ time_try:
 time_out:
         ret
 
-; read_short - a line of up to 29 characters from the keyboard, and a
-;              line end after it; SI -> the line, ASCIIZ
-; read_raw   - the same with no line end after it (DEL's question)
+; read_short - DATE's and TIME's answer: a line of up to 127 characters
+;              from the keyboard, and a line end after it; SI -> the
+;              line, ASCIIZ.  127 IS MS-DOS 6.22'S ROOM, and each key
+;              past it a BEL (measured 2026-12-23, S61 m622DL2; AFTER-
+;              REVIEW item 61 S2).  It was 29: 29 blanks and a date lost
+;              the date and kept the old one (S61 apDNC).
+; read_raw   - DEL's question: up to 29, with no line end after it
+;
+; 0AH READS INTO bat_raw, which is bat_read's and nobody else's, and is
+; spent once bat_read returns: these commands read no batch file.  The
+; 34 bytes this had of its own are given back, so the longer answer
+; costs the resident part nothing.
 read_short:
-        call    read_raw
+        mov     al,LINE_MAX
+        call    read_al
         jmp     crlf                    ; (SI kept)
 read_raw:
-        mov     byte ptr [short_buf],30
-        mov     byte ptr [short_buf+1],0
-        mov     dx,OFFSET short_buf
+        mov     al,30
+read_al:
+        mov     [bat_raw],al
+        mov     byte ptr [bat_raw+1],0
+        mov     dx,OFFSET bat_raw
         mov     ah,0Ah
         int     21h
-        movzx   bx,byte ptr [short_buf+1]
-        mov     byte ptr [short_buf+2+bx],0
-        mov     si,OFFSET short_buf+2
+        movzx   bx,byte ptr [bat_raw+1]
+        mov     byte ptr [bat_raw+2+bx],0
+        mov     si,OFFSET bat_raw+2
         ret
 
-; put_datefmt - "mm-dd-yy" in the country's order and separator
+; put_datefmt - "mm-dd-yy" in the country's order, WITH HYPHENS WHATEVER
+;               THE COUNTRY'S SEPARATOR, as MS-DOS 6.22 asks: "(dd-mm-yy)"
+;               under COUNTRY=044 and 049, "(yy-mm-dd)" under 036, whose
+;               dates have '/', '.' and '.' (measured 2026-12-23, SH61
+;               m622N001-N049; AFTER-REVIEW item 61 S3).  It put the
+;               country's separator there.
 put_datefmt:
         mov     cx,3
 pdf_loop:
@@ -1349,7 +1366,7 @@ pdf_loop:
         call    putc
         dec     cx
         jz      pdf_out
-        mov     al,[ctry_dsep]
+        mov     al,'-'
         call    putc
         jmp     pdf_loop
 pdf_out:
@@ -1425,15 +1442,24 @@ pdy_2:
 
 ;---------------------------------------------------------------------
 ; put_time_12 - " 4:39:05.77p" the way TIME shows it: twelve-hour with
-;               a/p unless the country keeps a 24-hour clock.
-; put_time_now - "16:39:05.77", which is PROMPT's $T.
+;               a/p unless the country keeps a 24-hour clock, and then
+;               THE HOUR IN THREE COLUMNS, "  9:04:59,94" and " 13:04:59,98",
+;               as MS-DOS 6.22's TIME shows it under COUNTRY=044, 036, 046
+;               and 049 (measured 2026-12-23, S61 m622THG, SH61 m622N044-
+;               N049; AFTER-REVIEW item 61 S4).  It had two.
+; put_time_now - "16:39:05.77", which is PROMPT's $T: 24-hour, the hour
+;               in two columns, in every country (SH61 m622N001-N049).
 ;---------------------------------------------------------------------
+pt_24:
+        mov     al,' '
+        call    putc
+        jmp     short pt_any
 put_time_12:
         mov     ah,2Ch
         int     21h
         mov     byte ptr [pt_ap],0
         cmp     byte ptr [ctry_24h],0
-        jne     pt_any
+        jne     pt_24
         mov     byte ptr [pt_ap],'a'
         cmp     ch,12
         jb      pt_am
@@ -1607,6 +1633,12 @@ ptm_am:
         jne     ptm_skipm
         mov     word ptr [ptn_h],0
 ptm_skipm:
+        ; NO a OR p WHERE THE COUNTRY KEEPS A 24-HOUR CLOCK: "1:02p" is
+        ; "Invalid time" under COUNTRY=049 on MS-DOS 6.22 (measured
+        ; 2026-12-23, S61 m622DTG; AFTER-REVIEW item 61 S5).  It set
+        ; 13:02 here.
+        cmp     byte ptr [ctry_24h],0
+        jne     ptm_bad
         inc     si
         mov     al,[si]
         call    upcase
@@ -2347,4 +2379,3 @@ arg3        db  NAME_MAX dup(0)
 arg4        db  NAME_MAX + PATH_MAX dup(0)
 ren_old     db  14 dup(0)
 set_buf     db  LINE_MAX + PATH_MAX + 2 dup(0)
-short_buf   db  34 dup(0)

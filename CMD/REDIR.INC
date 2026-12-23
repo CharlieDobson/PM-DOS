@@ -166,7 +166,17 @@ rdp_end:
         ; for them; TYPE, MD, CD and RD do not call sw_scan, so every
         ; one of them failed the moment its line was redirected.
         ; Real DOS trims the tail for the same reason.
+        ;
+        ; BUT NOT ECHO'S: its text is everything up to the sign, blanks
+        ; and all.  "ECHO l > F" writes "l", a blank and the line end,
+        ; four bytes, as MS-DOS 6.22's ECHO and COMMAND.COM's do (measured
+        ; 2026-12-23, SH61 m622MV; AFTER-REVIEW item 64 M10).  It wrote
+        ; three until 2026-12-23.
         mov     eax,[esp+4]             ; the saved ESI: the line's start
+        xchg    eax,esi
+        call    rdp_isecho
+        xchg    eax,esi
+        je      rdp_term
 rdp_trim:
         cmp     edi,eax
         jbe     rdp_term
@@ -180,6 +190,41 @@ rdp_cut:
 rdp_term:
         mov     byte ptr [edi],0
         pop     edi
+        pop     esi
+        pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; rdp_isecho - ZF set when the line at ESI is an ECHO: blanks, tabs and
+;              '@' first, then ECHO in either case and what ends the
+;              verb there - the end, '.', '/', or a delimiter (is_dosdl).
+;              Every register kept.
+;---------------------------------------------------------------------
+rdp_isecho:
+        push    eax
+        push    esi
+rie_lead:
+        lodsb
+        cmp     al,' '
+        je      rie_lead
+        cmp     al,9
+        je      rie_lead
+        cmp     al,'@'
+        je      rie_lead
+        dec     esi
+        mov     eax,[esi]
+        and     eax,0DFDFDFDFh          ; letters to upper case
+        cmp     eax,4F484345h           ; "ECHO"
+        jne     rie_out
+        mov     al,[esi+4]
+        or      al,al
+        jz      rie_out
+        cmp     al,'.'
+        je      rie_out
+        cmp     al,'/'
+        je      rie_out
+        call    is_dosdl
+rie_out:
         pop     esi
         pop     eax
         ret

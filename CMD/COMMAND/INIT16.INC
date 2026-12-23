@@ -43,6 +43,9 @@ in_verok:
         int     21h
         push    cs
         pop     es
+        mov     [pb_tail+2],cs          ; EXEC's parameter block, once
+        mov     [pb_fcb1+2],cs          ; (exec_program)
+        mov     [pb_fcb2+2],cs
 
         call    in_selfpath
         mov     ax,ds:[PSP_PARENT]

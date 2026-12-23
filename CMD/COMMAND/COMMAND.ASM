@@ -1507,24 +1507,13 @@ fpg_extok:
         add     si,5
         jmp     fpg_extok
 fpg_extdone:
-        mov     di,[fp_name]
-        cmp     di,OFFSET verb_buf
+        call    fp_full
+        cmp     word ptr [fp_name],OFFSET verb_buf
         je      fpg_search
-        ; a path of its own: that directory and nowhere else
-        mov     si,OFFSET verb_buf
-        mov     di,OFFSET fp_dir
-fpg_cpdir:
-        cmp     si,[fp_name]
-        je      fpg_dirend
-        movsb
-        jmp     fpg_cpdir
-fpg_dirend:
-        mov     byte ptr [di],0
-        call    fp_trydir
-        ret
+        jmp     fp_trydir               ; a path of its own: that directory
+                                        ; and nowhere else
 fpg_search:
-        mov     byte ptr [fp_dir],0     ; the current directory first
-        call    fp_trydir
+        call    fp_trydir               ; the current directory first
         jnc     fpg_found
         mov     word ptr [fp_pathpos],0
 fpg_pathnext:
@@ -1549,6 +1538,80 @@ fpg_found:
 fpg_no:
         stc
         ret
+
+;---------------------------------------------------------------------
+; fp_full - fp_dir <- the directory of the name in verb_buf, made full:
+;           the drive, then - unless what was typed starts at the root -
+;           '\', the drive's current directory and '\', then the
+;           directory part as typed (verb_buf up to [fp_name]).
+;
+; 4B00h IS GIVEN THE PROGRAM'S FULL NAME, as MS-DOS 6.22's COMMAND.COM
+; gives it, and DOS puts that name behind the program's environment,
+; where a program looks for its own files: "ENVD" in C:\T is C:\T\ENVD.COM,
+; "T\ENVD" from C:\ C:\T\ENVD.COM, "C:ENVD" in C:\T the same, and what
+; was typed is kept, "..\ENVD" from C:\T\D being C:\T\D\..\ENVD.COM
+; (measured 2026-12-23, SH61 m622E8; AFTER-REVIEW item 61 K8).  A PATH
+; entry is used as it stands, "T" giving T\ENVD.COM there too.  The name
+; as typed, "ENVD.COM", was given until 2026-12-23.
+;
+; A FULL NAME THAT WOULD BE LONGER THAN A DOS PATH (PATH_MAX - 1, with
+; ".COM" and the name) - a deep current directory and a long relative
+; path - is left as typed: prog_path has room for that, and DOS finds it.
+;---------------------------------------------------------------------
+fp_full:
+        mov     si,OFFSET verb_buf
+        mov     di,OFFSET fp_dir
+        mov     ah,19h
+        int     21h                     ; AL = the current drive, 0 = A:
+        cmp     byte ptr [si+1],':'
+        jne     ff_drive
+        lodsw                           ; "X:" typed: that drive
+        call    upcase                  ; (a quoted name is as typed)
+        sub     al,'A'
+ff_drive:
+        mov     dl,al
+        add     al,'A'
+        mov     ah,':'
+        stosw
+        cmp     byte ptr [si],'\'
+        je      ff_typed                ; from the root: no directory first
+        mov     al,'\'
+        stosb
+        push    si
+        mov     si,di
+        inc     dx                      ; 47h's DL: 1 = A:
+        mov     ah,47h
+        int     21h                     ; 64 bytes at most, and fp_dir has
+        pop     si                      ; PATH_MAX past "D:\"
+        jc      ff_astyped
+ff_end:
+        cmp     byte ptr [di],0
+        je      ff_sep
+        inc     di
+        jmp     ff_end
+ff_sep:
+        cmp     byte ptr [di-1],'\'     ; the root's is there already
+        je      ff_typed
+        mov     al,'\'
+        stosb
+ff_typed:
+        call    strlen                  ; CX = the rest, name and all
+        add     cx,di                   ; the length of the full name with
+        sub     cx,OFFSET fp_dir - 4    ; ".COM" on it
+        cmp     cx,PATH_MAX - 1
+        ja      ff_astyped
+ff_cp:
+        cmp     si,[fp_name]
+        je      ff_done
+        movsb
+        jmp     ff_cp
+ff_done:
+        mov     byte ptr [di],0
+        ret
+ff_astyped:
+        mov     si,OFFSET verb_buf
+        mov     di,OFFSET fp_dir
+        jmp     ff_cp
 
 ; fp_trydir - look in fp_dir for the name.  CF clear if found.
 fp_trydir:
@@ -1669,8 +1732,18 @@ fnp_none:
 ;
 ; The tail is the text after the name exactly as it was typed, blank
 ; and all - "DIR /W" hands DIR " /W" and "PROG/X" hands PROG "/X" -
-; and the two FCBs are its first two words, parsed by 29h, because
+; and the two FCBs are its first two arguments, parsed by 29h, because
 ; programs from DOS 1 still read their arguments out of those.
+;
+; THE ARGUMENTS ARE CUT AS MS-DOS 6.22'S COMMAND.COM CUTS THEM (measured,
+; K61.TXT 3: 40 tails at its prompt and in its WfW box; the kernel's
+; vdm_fcbs does the same at the PM-DOS prompt): at blanks, tabs, commas,
+; semicolons and equal signs, and a switch's '/' starts an argument of
+; its own and is stepped over before 29h.  So "FOO\X.TXT BAR" is FOO and
+; BAR, "/X FOO" is X and FOO, "FOO+BAR X" is FOO and X.  The second FCB
+; went on where 29h had left the first until 2026-12-23: BAR was lost
+; behind the '\', "/X" was two blanks (AFTER-REVIEW item 61 K6).  What
+; 29h then makes of an argument is DOS's own.
 ;---------------------------------------------------------------------
 exec_program:
         mov     si,[args_ptr]
@@ -1689,27 +1762,28 @@ ep_tailend:
         mov     byte ptr [di],0Dh
         mov     [exec_tail],cl
 
-        mov     di,OFFSET fcb1
-        mov     cx,74
-        xor     al,al
-        rep     stosb
+        ; (29h writes the drive, the name and the extension, all twelve
+        ; bytes, every time; nothing writes the rest of the two FCBs)
         mov     si,[args_ptr]
         mov     di,OFFSET fcb1
-        mov     ax,2901h
-        int     21h
+        call    ep_fcb                  ; SI -> the first argument
+        cmp     byte ptr [si],'/'       ; past it: a switch's '/' is its
+        jne     ep_fnext                ; own, and one later starts the
+ep_fstep:                               ; next argument
+        inc     si
+ep_fnext:
+        mov     al,[si]
+        or      al,al
+        jz      ep_fsecond
+        cmp     al,'/'
+        je      ep_fsecond
+        call    is_dl
+        jne     ep_fstep
+ep_fsecond:
         mov     di,OFFSET fcb2
-        mov     ax,2901h
-        int     21h
+        call    ep_fcb
 
-        mov     ax,[env_seg]
-        mov     [pb_env],ax
-        mov     word ptr [pb_tail],OFFSET exec_tail
-        mov     [pb_tail+2],cs
-        mov     word ptr [pb_fcb1],OFFSET fcb1
-        mov     [pb_fcb1+2],cs
-        mov     word ptr [pb_fcb2],OFFSET fcb2
-        mov     [pb_fcb2+2],cs
-
+        ; (parm_block is filled once: init sets its segments)
         ; DOS 2 lost every register but CS:IP across an EXEC, SS:SP
         ; included, and nothing since has promised otherwise.
         mov     [exec_sp],sp
@@ -1732,15 +1806,17 @@ ep_tailend:
         mov     [errlevel],al
         call    set_dta                 ; the child had its own
         call    set_vectors
-        cmp     ah,1                    ; ended by ^C, or by Abort at
-        je      ep_broken               ; the critical error prompt
+        ; ENDED BY ^C (1) OR BY AN ABORT AT THE CRITICAL ERROR PROMPT
+        ; (2): its FOR or pipeline goes with it.  The batch question is
+        ; asked after a ^C only.  After an Abort a batch file goes on
+        ; with its next line, under /C or not, as MS-DOS 6.22's does
+        ; (S61 m622CX, m622DXN, m622DXY; AFTER-REVIEW item 61 S1).
         cmp     ah,2
-        jne     ep_out
-        mov     byte ptr [cc_broken],1  ; its FOR or pipeline goes with it,
-        jmp     abort_endbat            ; whatever the batch answer
-ep_broken:
+        ja      ep_out                  ; 3: it stayed resident
+        cmp     ah,1
+        jb      ep_out                  ; 0: it ended
         mov     byte ptr [cc_broken],1
-        call    ask_endbat
+        je      ask_endbat              ; (the flags are cmp's)
 ep_out:
         ret
 
@@ -1761,6 +1837,21 @@ ep_notden:
         mov     si,OFFSET msg_execfail
 ep_say:
         jmp     puts_err
+
+; ep_fcb - SI -> the delimiters in front of an argument (is_dl): SI past
+;          them, to the argument, and 29h AL=1 from it - from past its
+;          '/' for a switch - into the FCB at DI.  AX lost.
+ep_fcb:
+        call    skip_dl
+        push    si
+        cmp     byte ptr [si],'/'
+        jne     epf_parse
+        inc     si
+epf_parse:
+        mov     ax,2901h
+        int     21h
+        pop     si
+        ret
 
 ;=====================================================================
 ; The ^C and critical-error handlers, and where they come home to.
@@ -1805,7 +1896,10 @@ int23_hand:
 ; the blank line under "Abort, Retry, Fail?a" at the prompt is the
 ; prompt's own (crlf_owed, set for the line that ran), and a batch file
 ; goes on with its next line straight under it (measured 2026-12-23,
-; S61 m622DA, m622DZN).  The batch question is abort_endbat's.
+; S61 m622DA, m622DZN).  NOR A BATCH QUESTION: a batch file goes on
+; with its next line, under /C or not, as 6.22's does (S61 m622CY,
+; m622DYN, m622DZN, m622FD1; AFTER-REVIEW item 61 S1).  A ^C keeps its
+; question (cmd_home).
 ;---------------------------------------------------------------------
 abort_entry:
         cli
@@ -1833,11 +1927,9 @@ ae_where:
         cmp     word ptr [ab_sp],0
         jne     ae_frame
         call    abandon
-        call    abort_endbat
         jmp     main_loop
 ae_frame:
         call    abandon_cmd
-        call    abort_endbat
         jmp     ef_back                 ; as if exec_line had returned
 
 ;---------------------------------------------------------------------
@@ -1973,22 +2065,6 @@ ask_endbat:
 aeb_end:
         call    bat_end_all
 aeb_out:
-        ret
-
-;---------------------------------------------------------------------
-; abort_endbat - the batch question after an Abort at the critical
-;                error prompt: a child's (exec_program's 4Dh says 2) or
-;                our own (abort_entry).  UNDER /C THE BATCH FILE GOES ON
-;                with its next line, as MS-DOS 6.22's does (H57 R1 n622,
-;                pn622; S61 m622CX, CY, CZ), where a ^C ends it
-;                (ask_endbat).  Until 2026-12-23 an Abort ended it there
-;                too.  Elsewhere the question is asked, as before; 6.22
-;                asks none after an Abort and goes on (S61 m622DXN, DYN,
-;                DZN: AFTER-REVIEW item 61, a new difference).
-;---------------------------------------------------------------------
-abort_endbat:
-        cmp     byte ptr [single_mode],SM_DONE
-        jne     ask_endbat
         ret
 
 ;---------------------------------------------------------------------
@@ -3731,9 +3807,11 @@ cn_lh       db  'LH',0
 cn_loadhigh db  'LOADHIGH',0
 cn_md       db  'MD',0
 cn_mkdir    db  'MKDIR',0
-cn_path     db  'PATH',0
+cn_path     LABEL BYTE                  ; the command's name and the
+name_path   db  'PATH',0                ; variable's (env_find)
 cn_pause    db  'PAUSE',0
-cn_prompt   db  'PROMPT',0
+cn_prompt   LABEL BYTE
+name_prompt db  'PROMPT',0
 cn_rd       db  'RD',0
 cn_rem      db  'REM',0
 cn_ren      db  'REN',0
@@ -3847,9 +3925,7 @@ ce_fail     db  ', Fail',0
 ce_query    db  '?',0
 ce_crlf     db  13,10,0
 
-name_prompt db  'PROMPT',0
-name_path   db  'PATH',0
-name_temp   db  'TEMP',0
+name_temp  db  'TEMP',0
 name_comspec db 'COMSPEC',0
 name_dircmd db  'DIRCMD',0
 name_copycmd db 'COPYCMD',0
@@ -3862,7 +3938,15 @@ pipe_ext    db  '.$$$',0
 ; State
 ;=====================================================================
 main_sp     dw  0
-env_seg     dw  0
+; EXEC's parameter block (exec_program), filled once: the environment is
+; our own block, which DOS copies for the child, and the tail and the
+; FCBs are always the same buffers.  init puts CS in the three segments.
+parm_block  LABEL WORD
+env_seg     LABEL WORD
+pb_env      dw  0
+pb_tail     dw  OFFSET exec_tail, 0
+pb_fcb1     dw  OFFSET fcb1, 0
+pb_fcb2     dw  OFFSET fcb2, 0
 env_size    dw  0
 orig_parent dw  0
 orig_term   dd  0
@@ -3955,11 +4039,6 @@ fp_pathpos  dw  0
 hl_pos      dw  0
 hl_len      dw  0
 exec_sp     dw  0
-parm_block  LABEL WORD
-pb_env      dw  0
-pb_tail     dw  0, 0
-pb_fcb1     dw  0, 0
-pb_fcb2     dw  0, 0
 rd_stack    dw  RD_MAX * 2 dup(0)
 bat_segs    dw  BAT_MAX dup(0)
 self_path   db  PATH_MAX dup(0)         ; this file - for /? (set by init)

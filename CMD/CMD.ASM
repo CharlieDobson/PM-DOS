@@ -32,7 +32,10 @@
         INCLUDE PMDOS.INC
 
 CMDLINE_MAX     EQU     120
-ASK_MAX         EQU     40              ; DATE's and TIME's answer, CR in
+ASK_MAX         EQU     128             ; DATE's and TIME's answer, CR in:
+                                        ; 127 characters, MS-DOS 6.22's
+                                        ; room (S61 m622DL2; AFTER-REVIEW
+                                        ; item 61 S2), where it was 39
 ENV_SIZE        EQU     1024
 QVERB_MAX       EQU     128             ; a quoted verb (a long path)
 PATHDIR_MAX     EQU     128             ; one PATH= directory
@@ -488,6 +491,7 @@ gl_term:
 int23_hand:
         cmp     byte ptr [brk_asking],0
         jne     i23_ignore
+        mov     byte ptr [brk_abort],0  ; a ^C: the batch question
         cmp     byte ptr [in_child],0
         je      cmd_gohome
         mov     byte ptr [child_brk],1  ; try_exec asks once it is back
@@ -587,6 +591,14 @@ cb_nopipe:
 ;             in ContC: cmd_gohome has let them go.  Under /C there is
 ;             no question: the batch file ends, and /C with it.
 ;
+; AFTER AN ABORT AT THE CRITICAL ERROR PROMPT THERE IS NO QUESTION, and
+; the batch file goes on with its next line, under /C too, as MS-DOS
+; 6.22's does (measured 2026-12-22, S61 m622DXN, m622DZN, m622CX,
+; m622CZ; AFTER-REVIEW item 61 S1): ce_aborted sets [brk_abort], a ^C
+; (int23_hand) and each program run (try_exec) clear it.  Until
+; 2026-12-23 an Abort asked, and under /C ended the batch file.  6.22's
+; FOR goes on with its next item too (m622FD1); this one's FOR is over.
+;
 ; THE ANSWER IS READ FROM THE CONSOLE, which cmd_gohome has just put
 ; back over handles 0 and 1, with what was typed ahead thrown away
 ; first (6.22 asks with 0C01h for the same reason): a key pressed
@@ -596,6 +608,11 @@ cb_nopipe:
 ; go by (brk_asking).
 ;---------------------------------------------------------------------
 brk_batch:
+        cmp     byte ptr [brk_abort],0
+        je      bb_ask
+        mov     byte ptr [brk_abort],0  ; an Abort: no question, and the
+        ret                             ; batch file goes on
+bb_ask:
         cmp     dword ptr [bat_cur],0
         je      bb_out                  ; no batch file: nothing to ask
         cmp     byte ptr [c_once],0
@@ -1002,6 +1019,7 @@ ce_nocon:
 
 ;--- Abort.  Whose program is it? ------------------------------------
 ce_aborted:
+        mov     byte ptr [brk_abort],1  ; no batch question (brk_batch)
         cmp     byte ptr [in_child],0
         je      ce_ourown
         mov     byte ptr [child_brk],1  ; try_exec asks once it is back
@@ -1518,6 +1536,13 @@ bad_command:
 ;=====================================================================
 external:
         ; build the DOS-style tail once: len, ' ' + args, 0Dh
+        ;
+        ; THE BLANKS IN FRONT OF THE ARGUMENTS GO AS THEY WERE TYPED:
+        ; "PROG    FOO" hands PROG "    FOO", tabs and all, as MS-DOS
+        ; 6.22's COMMAND.COM does (measured, K61.TXT; AFTER-REVIEW item
+        ; 61 K2).  They are the ones between [arg_raw] and [arg_ptr];
+        ; anything else there (a ',' after the verb) gets the one blank.
+        ; One blank went, whatever was typed, until 2026-12-23.
         mov     edi,OFFSET tail_buf
         mov     esi,[arg_ptr]
         xor     ecx,ecx
@@ -1525,6 +1550,23 @@ external:
         je      ext_tail_done
         cmp     byte ptr [tail_glued],0 ; "MEM/C": the tail is "/C", as
         jne     ext_tail_cp             ; DOS hands it over
+        mov     eax,[arg_raw]
+        cmp     eax,esi
+        je      ext_tail_one            ; none typed: the one blank
+ext_tail_bl:
+        cmp     eax,esi
+        je      ext_tail_raw
+        cmp     byte ptr [eax],' '
+        je      ext_tail_bstep
+        cmp     byte ptr [eax],9
+        jne     ext_tail_one
+ext_tail_bstep:
+        inc     eax
+        jmp     short ext_tail_bl
+ext_tail_raw:
+        mov     esi,[arg_raw]           ; blanks and tabs only: from there
+        jmp     short ext_tail_cp
+ext_tail_one:
         mov     byte ptr [edi+1],' '
         inc     ecx
 ext_tail_cp:
@@ -1766,6 +1808,7 @@ try_exec:
         mov     [parm_blk],eax          ; this below 1MB; a D32 one ignores
         mov     ebx,OFFSET parm_blk     ; it and reads ours through 21h
         mov     byte ptr [child_brk],0
+        mov     byte ptr [brk_abort],0
         mov     byte ptr [in_child],1   ; a ^C now belongs to the child
         mov     ax,4B00h
         int     21h
@@ -2098,7 +2141,8 @@ dir_attrok:
 ; The label is looked for BEFORE a word of the header is printed.  It
 ; is the first thing DIR touches on the disk, so it is where a dead
 ; drive announces itself - and half a header followed by "Not ready
-; reading drive B" is not a line anybody wants to read.
+; reading drive B" is not a line anybody wants to read.  Only the blank
+; line comes first (drv_blank), as in MS-DOS 6.22's DIR.
 ;
 ; /B asks for the same find and prints none of it: a bare listing is
 ; names and nothing else, and it is still the question that tells a
@@ -2107,6 +2151,10 @@ dir_attrok:
 ; arg_drive takes the quotes off first, and [arg_ptr] keeps the bare
 ; text for everything below.
         call    arg_drive               ; EDX -> "\*.*" on the listed drive
+        test    dword ptr [dir_sw],SW_B
+        jnz     dir_lblfind
+        call    drv_blank               ; first, as 6.22's DIR has it
+dir_lblfind:
         mov     ecx,ATTR_VOLUME
         mov     ah,4Eh
         int     21h
@@ -7241,6 +7289,7 @@ cmd_vol:
         mov     ah,1Ah
         int     21h
         call    arg_drive               ; "VOL C:" asks about C:
+        call    drv_blank
         mov     ecx,ATTR_VOLUME
         mov     ah,4Eh
         int     21h                     ; asked before anything is
@@ -7260,11 +7309,74 @@ vol_have:
 vol_say:
         call    vol_line
         call    put_crlf
+        jmp     vol_serial
+
+;---------------------------------------------------------------------
+; drv_blank - the blank line VOL and DIR begin with, as MS-DOS 6.22's
+;             do, written before the disk is read: 6.22's DIR A: with
+;             no diskette has it above the critical error's question
+;             (measured 2026-12-23, SH61 m622S6, m622MV; AFTER-REVIEW
+;             items 61 S6 and 64 M10).  None for a drive that is not
+;             there - 4409h asks the drive table, not the disk - which
+;             the label's find then names.  [dir_drv] the drive, from
+;             arg_drive.  Every register kept.  Neither had the line
+;             until 2026-12-23.
+;---------------------------------------------------------------------
+drv_blank:
+        pushad
+        mov     bl,[dir_drv]
+        mov     ax,4409h
+        int     21h
+        jc      dbl_out
+        call    put_crlf
+dbl_out:
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; vol_serial - " Volume Serial Number is 1A2B-3C4D" and its line end,
+;              out of 6900h, for the drive [dir_drv] names; nothing for
+;              a disk with none (a CD, one formatted before DOS 4).
+;              VOL's second line, as MS-DOS 6.22's VOL and COMMAND.COM's
+;              print it (measured 2026-12-23, SH61 m622MV; AFTER-REVIEW
+;              item 64 M10); VOL had no such line until 2026-12-23.
+;              Every register kept.
+;---------------------------------------------------------------------
+vol_serial:
+        pushad
+        mov     bl,[dir_drv]
+        mov     edx,OFFSET vs_buf
+        mov     ax,6900h
+        int     21h
+        jc      vs_out
+        mov     edx,OFFSET msg_serial
+        call    print
+        mov     esi,dword ptr [vs_buf+2]
+        mov     ecx,8
+vs_digit:
+        rol     esi,4
+        mov     edx,esi
+        and     dl,0Fh
+        add     dl,'0'
+        cmp     dl,'9'
+        jbe     vs_put
+        add     dl,'A' - '9' - 1
+vs_put:
+        call    out_dl
+        cmp     ecx,5                   ; four digits, a hyphen, four
+        jne     vs_next
+        mov     dl,'-'
+        call    out_dl
+vs_next:
+        loop    vs_digit
+        call    put_crlf
+vs_out:
+        popad
         ret
 
 ;---------------------------------------------------------------------
 ; vol_line - " Volume in drive C is LABEL", or "... has no label", with
-;            no line end: DIR's first line and VOL's only one.  AL = 1
+;            no line end: DIR's first line and VOL's first.  AL = 1
 ;            when the label is in the DTA; [dir_drv] from arg_drive
 ;            names the drive, 0 meaning the current one.
 ;
@@ -7478,7 +7590,7 @@ chcp_bad:
 ; SHOWN IN THE COUNTRY'S FORM, by ptime_12, as COMMAND.COM's TIME and
 ; MS-DOS 6.22's show it (measured 2026-12-23, S61 m622DT1, m622DT2;
 ; AFTER-REVIEW item 61 N19): "Current time is  4:39:05.77p", or
-; "16:39:05.77" where the country keeps a 24-hour clock.  It was NT's
+; " 16:39:05.77" where the country keeps a 24-hour clock.  It was NT's
 ; 24-hour form whatever the country (ptime_now, PROMPT's $T), and
 ; "16:39:05" before 2026-12-13.  TIME /T is NT 4.0's short form,
 ; ptime_short: " 4:39p".
@@ -7578,9 +7690,17 @@ tms_go:
         mov     al,[esi]
         call    upcase
         cmp     al,'A'
-        je      tms_am
+        je      tms_ap
         cmp     al,'P'
         jne     tms_end
+tms_ap:
+        ; A 24-HOUR COUNTRY HAS NO a OR p: "TIME 1:02p" is "Invalid time"
+        ; there, as MS-DOS 6.22 answers it (S61 m622DTG, SH61 m622N044-
+        ; N049; AFTER-REVIEW item 61 S5).  It set 13:02 until 2026-12-23.
+        cmp     byte ptr [clock24],0
+        jne     tms_bad
+        cmp     al,'A'
+        je      tms_am
         cmp     ecx,12
         jae     tms_m
         add     ecx,12                  ; p: 1 to 11 are 13 to 23
@@ -7729,7 +7849,11 @@ ine_no:
 ; ptime_12    - the time as TIME shows it: the same, but twelve-hour
 ;               with a or p - " 9:05:00.00a", "12:36:41.46p" - unless
 ;               the country keeps a 24-hour clock (pt_ampm).  COMMAND.COM's
-;               put_time_12, and MS-DOS 6.22's TIME (S61 m622DT1).
+;               put_time_12, and MS-DOS 6.22's TIME (S61 m622DT1).  THE
+;               24-HOUR HOUR HAS THREE COLUMNS, "  9:04:59,94" and
+;               " 13:04:59,98", where an a or p would have stood after
+;               it, as 6.22 shows it (measured 2026-12-23, SH61 m622N044-
+;               N049; AFTER-REVIEW item 61 S4); two until 2026-12-23.
 ; ptime_short - TIME /T, NT 4.0's "%2d:%02d%c" ("11:34a" measured):
 ;               hours and minutes only, as ptime_12 shows them.
 ; All three keep every register.
@@ -7745,6 +7869,12 @@ ptime_12:
         mov     ah,2Ch
         int     21h
         call    pt_ampm
+        or      bl,bl                   ; a 24-hour clock: a blank first,
+        jnz     ptl_show                ; the hour in three columns
+        push    edx
+        mov     dl,' '
+        call    out_dl
+        pop     edx
 ptl_show:
         movzx   eax,ch
         call    pdec2b
@@ -8993,6 +9123,7 @@ ENDIF
 ob_begin:
         pushad
         mov     byte ptr [ob_on],0
+        mov     byte ptr [ob_dead],0
         mov     dword ptr [ob_n],0
         mov     ax,4400h
         mov     ebx,1
@@ -9010,15 +9141,30 @@ ob_end:
         mov     byte ptr [ob_on],0
         ret
 
+;
+; A WRITE THAT INT 24h'S FAIL ENDED ENDS DIR'S OUTPUT, as it ends a
+; command's output to a device (od_write): fail_note says "Stopped by
+; Fail" and nothing more is written - DIR goes to its end without a
+; word.  MS-DOS 6.22's DIR to a write-protected diskette stops after
+; its first failed write too (measured 2026-12-22, S61 m622WF:
+; "Fail on INT 24"; AFTER-REVIEW item 61 S7).  Until 2026-12-23 every
+; 512-byte piece was asked about again and DIR went on.
 ob_flush:
         pushad
         mov     ecx,[ob_n]
         jecxz   obf_out
         mov     dword ptr [ob_n],0
+        cmp     byte ptr [ob_dead],0
+        jne     obf_out                 ; dropped: a Fail stopped DIR
         mov     edx,OFFSET ob_buf
         mov     ebx,1
         mov     ah,40h
         int     21h
+        jnc     obf_out
+        xor     esi,esi
+        call    fail_note               ; CF: a Fail, and said
+        jnc     obf_out
+        mov     byte ptr [ob_dead],1
 obf_out:
         popad
         ret
@@ -9510,7 +9656,11 @@ hw_yes:
         stc
         ret
 
-; word_is_on / word_is_off - CF clear if the word at EDI is ON / OFF
+; word_is_on / word_is_off - CF clear if the word at EDI is ON / OFF,
+;                             with nothing after it but blanks and tabs:
+;                             ECHO's text keeps the blanks in front of a
+;                             redirection (rdp_isecho), and "ECHO OFF >
+;                             NUL" is still OFF.  EDI kept, AL lost.
 word_is_on:
         mov     al,[edi]
         call    upcase
@@ -9520,10 +9670,9 @@ word_is_on:
         call    upcase
         cmp     al,'N'
         jne     wo_no
-        cmp     byte ptr [edi+2],0
-        jne     wo_no
-        clc
-        ret
+        push    edi
+        add     edi,2
+        jmp     short wo_tail
 wo_no:
         stc
         ret
@@ -9532,21 +9681,26 @@ word_is_off:
         mov     al,[edi]
         call    upcase
         cmp     al,'O'
-        jne     wf_no
+        jne     wo_no
         mov     al,[edi+1]
         call    upcase
         cmp     al,'F'
-        jne     wf_no
+        jne     wo_no
         mov     al,[edi+2]
         call    upcase
         cmp     al,'F'
-        jne     wf_no
-        cmp     byte ptr [edi+3],0
-        jne     wf_no
-        clc
-        ret
-wf_no:
-        stc
+        jne     wo_no
+        push    edi
+        add     edi,3
+wo_tail:
+        mov     al,[edi]
+        inc     edi
+        cmp     al,' '
+        je      wo_tail
+        cmp     al,9
+        je      wo_tail
+        pop     edi
+        neg     al                      ; CF clear for the end alone
         ret
 
 ; parse_num - unsigned decimal at ESI -> EAX; ESI past it.  CF if none.
@@ -9635,8 +9789,12 @@ pdn_date:
         ret
 
 ; pdate_fmt - DATE's hint, "mm-dd-yy", in the country's order (date_ord,
-;             0 to 2 from start-up) and with its separator, as
-;             COMMAND.COM shows it.  Keeps every register.
+;             0 to 2 from start-up), as COMMAND.COM shows it.  Keeps
+;             every register.  THE HINT HAS HYPHENS WHATEVER THE
+;             COUNTRY'S SEPARATOR, as MS-DOS 6.22's: 049 "23.12.2026"
+;             asks "(dd-mm-yy)", 046 "2026-12-23" "(yy-mm-dd)" (measured
+;             2026-12-23, SH61 m622N001-N049; AFTER-REVIEW item 61 S3).
+;             It had the country's separator until 2026-12-23.
 pdate_fmt:
         pushad
         movzx   esi,byte ptr [date_ord]
@@ -9651,7 +9809,7 @@ pdf_lp:
         add     esi,2
         dec     ecx
         jz      pdf_out
-        mov     dl,[date_sep]
+        mov     dl,'-'
         call    out_dl
         jmp     short pdf_lp
 pdf_out:
@@ -10294,6 +10452,7 @@ msg_freepad db  '                    ','$'
 msg_vol1    db  ' Volume in drive ','$'
 msg_volis   db  ' is ','$'
 msg_nolabel db  ' has no label','$'
+msg_serial  db  ' Volume Serial Number is ','$'
 msg_dirof   db  ' Directory of ','$' ; dir_dirof ends the lines
 msg_isdir   db  '         <DIR>','$'  ; as wide as a size, 14
 msg_totlist db  'Total files listed:','$'
@@ -10377,6 +10536,7 @@ pat_all     db  '*.*',0
 pat_root    db  '\*.*',0
 dir_lbl     db  'A:\*.*',0              ; drive letter patched by arg_drive
 dir_drv     db  0                       ; 1-based drive of the listing
+vs_buf      db  26 dup(0)               ; 6900h's answer (vol_serial)
 dir_hdl     dw  0                       ; the 714Eh find handle
             dw  0
 _CMD    ENDS
@@ -10412,7 +10572,8 @@ own_kind    db  OWN_MAX dup(0)          ; own_add.  Kind 0: a free row
 in_child    db  0                       ; a 4Bh child is running
 child_brk   db  0                       ; ...and our ^C or Abort ended it
 brk_asking  db  0                       ; "Terminate batch job" is up
-            db  0,0,0
+brk_abort   db  0                       ; an Abort, not a ^C (brk_batch)
+            db  0,0
 
 arg_ptr     dd  0
 arg_raw     dd  0                       ; args before leading blanks are cut
@@ -10501,7 +10662,8 @@ dir_nfill   dd  0                       ; ...and how many are stored
 dsi_gap     dd  0                       ; dir_sortidx: the step in hand
 ob_n        dd  0                       ; out_dl: characters waiting in ob_buf
 ob_on       db  0                       ; ...and DIR's output is being collected
-            db  0,0,0
+ob_dead     db  0                       ; ...and a Fail ended it (ob_flush)
+            db  0,0
 _CMD    ENDS
 _CMDB   SEGMENT
 ob_buf      db  OB_SIZE dup(?)

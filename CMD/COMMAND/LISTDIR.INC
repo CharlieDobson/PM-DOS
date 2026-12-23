@@ -88,8 +88,21 @@ dir_noenv:
         inc     al
 dir_drvgot:
         mov     [dir_drv],al
-        ; a drive that is not there says so before anything else
-        mov     dl,al
+        ; A DRIVE THAT IS NOT THERE says so before anything else, and one
+        ; that is gets DIR's blank line before its disk is read: MS-DOS
+        ; 6.22's DIR A: with no diskette gives that line and then the
+        ; critical error's own (measured 2026-12-23, SH61 m622S6;
+        ; AFTER-REVIEW item 61 S6).  4409h asks the drive table, not the
+        ; disk.  The blank line came after the error until 2026-12-23.
+        mov     bl,al
+        mov     ax,4409h
+        int     21h
+        jc      dir_drvbad
+        test    word ptr [dir_flags],DRF_B
+        jnz     dir_drvread
+        call    crlf
+dir_drvread:
+        mov     dl,[dir_drv]
         mov     ah,36h
         int     21h
         cmp     ax,0FFFFh
@@ -110,12 +123,7 @@ dir_drvgot:
         call    ask59
         cmp     ax,54
         jne     dir_drvbad
-        test    word ptr [dir_flags],DRF_B
-        jnz     dir_netmsg
-        call    crlf
-        mov     dl,[dir_drv]
-        call    vol_header
-dir_netmsg:
+        call    dir_volfirst
         mov     si,OFFSET msg_netgone
         call    puts_err
         call    crlf_err
@@ -200,13 +208,7 @@ dir_ready2:
         mov     byte ptr [dir_depth],0
         mov     byte ptr [pd_year4],0
 
-        test    word ptr [dir_flags],DRF_B
-        jnz     dir_nohead
-        call    crlf
-        mov     dl,[dir_drv]
-        call    vol_header
-        mov     word ptr [dir_lines],3
-dir_nohead:
+        call    dir_volfirst
         test    word ptr [dir_flags],DRF_O
         jz      dir_go
         mov     bx,0FFFh
@@ -314,15 +316,17 @@ dmd_ok:
         clc
         ret
 
-;--- dir_volfirst - unless /B, a blank line and the volume's two lines
-;--- (vol_header), which MS-DOS 6.22's DIR prints before it says
-;--- "Invalid directory" or "Path not found" (measured, 2026-12-01).
+;--- dir_volfirst - unless /B, the volume's two lines (vol_header) under
+;--- the blank line cmd_dir has given: the listing's heading, and what
+;--- MS-DOS 6.22's DIR prints before it says "Invalid directory", "Path
+;--- not found" (measured, 2026-12-01) or that a server is gone.  The
+;--- three lines are counted for /P.
 dir_volfirst:
         test    word ptr [dir_flags],DRF_B
         jnz     dvf_out
-        call    crlf
         mov     dl,[dir_drv]
         call    vol_header
+        mov     word ptr [dir_lines],3
 dvf_out:
         ret
 

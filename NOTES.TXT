@@ -48553,3 +48553,90 @@ then matched 137 x 7 and both display rows; NLSTESTS matched.  375
 warnings.  IMAGES; the VM's HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG
 whole from IMAGES; the VM's boot check the same.  FORMAT's sec_here
 stays.
+THE SHELLS' DATE, TIME, DIR, VOL, ECHO, ABORT AND PROGRAM NAME AS
+MS-DOS 6.22's (2026-12-23; AFTER-REVIEW.TXT item 61 S1-S7, K2, K6, K8
+and item 64 M10; C:\Temp\pmk\sh61\SH61.TXT)
+  - After an Abort at the critical error prompt a batch file goes on
+with its next line, with no "Terminate batch job (Y/N)?", at the prompt
+and under /C, in both shells, as 6.22's does.  A ^C still asks.  CMD.EXE
+asked after an Abort and ended the batch file under /C; COMMAND.COM
+asked outside /C.  6.22's FOR goes on with its next item after an Abort;
+CMD.EXE's FOR still ends there, COMMAND.COM's goes on.
+  - CMD.EXE takes 127 characters for DATE's and TIME's answer, as 6.22
+and COMMAND.COM: it took 39.  COMMAND.COM's answer now goes into the
+batch reader's scratch buffer, which no other command uses while DATE
+or TIME asks: its own 34-byte buffer is gone.
+  - DATE's pattern has hyphens whatever the country's separator, as
+6.22's: COUNTRY=049 asks "(dd-mm-yy)", 046 "(yy-mm-dd)".  Both shells
+showed the separator, "(dd.mm.yy)".
+  - In a country with a 24-hour clock TIME shows the hour in three
+columns, "  9:04:59,94" and " 13:04:59,98", as 6.22; it had two.
+PROMPT's $T and CMD.EXE's TIME /T are as they were (6.22's $T has two
+columns in every country).
+  - In a country with a 24-hour clock "TIME 1:02p" is "Invalid time",
+as 6.22 answers it.  Both shells set 13:02.
+  - DIR writes its blank line before it reads the disk, as 6.22: DIR A:
+with no diskette has two blank lines over "General failure reading
+drive A", one DIR's and one the question's.  A drive that is not there
+("DIR Q:") and /B get none.  4409h, which reads the drive table and not
+the disk, says whether the drive is there.  CMD.EXE's DIR had no blank
+line at all; it now opens with one, as 6.22's.
+  - CMD.EXE's VOL now begins with a blank line and ends with "Volume
+Serial Number is XXXX-XXXX" (6900h), as 6.22's VOL and COMMAND.COM's;
+FAT32 too.  It printed the label line alone.
+  - CMD.EXE's ECHO keeps the blanks in front of a redirection: "ECHO l
+> F" writes "l", a blank and the line end, 4 bytes, as 6.22's and
+COMMAND.COM's.  It wrote 3.  ON and OFF may have blanks after them, so
+"ECHO OFF > NUL" is still OFF.
+  - CMD.EXE stops DIR's output after the first write that INT 24h's Fail
+ends, as it stops output to a device: "Stopped by Fail" and nothing
+more is written; DIR runs to its end without a word.  DIR C:\ /S >>
+A:\F.TXT on a write-protected diskette asked about every 512-byte piece
+and went on.  COMMAND.COM stopped already.
+  - CMD.EXE hands a program the blanks in front of its arguments as
+they were typed: "PROG    FOO" gives "    FOO", as 6.22.  It gave one.
+  - COMMAND.COM fills a program's two FCBs as 6.22's COMMAND.COM does:
+the second starts after the first argument's next blank, tab, ',', ';'
+or '=', or at a '/', which is stepped over.  "PROG FOO\X.TXT BAR" gives
+FOO and BAR (it gave FOO and nothing), "/X FOO" X and FOO.
+  - COMMAND.COM gives 4B00h the program's full name - drive, the current
+directory unless the typed path starts at the root, and the path as
+typed - as 6.22's, so the name behind a program's environment is full
+in a Windows box too: "ENVD" in C:\T is C:\T\ENVD.COM there, where it
+was ENVD.COM.  A PATH entry is used as written, as 6.22 uses it.  At the
+PM-DOS prompt the kernel made the name full already, for both shells.
+  Routines: CMD.ASM drv_blank, vol_serial and REDIR.INC rdp_isecho new;
+cmd_vol, the DIR heading, brk_batch, int23_hand, ce_aborted, try_exec,
+external, time_set, ptime_12, pdate_fmt, word_is_on, word_is_off,
+ob_begin and ob_flush changed.  COMMAND.ASM fp_full and ep_fcb new;
+exec_program, find_program and abort_entry changed, abort_endbat gone;
+EXEC's parameter block filled once (INIT16.INC).  BUILTIN.INC read_al
+new; read_short, read_raw, put_datefmt, put_time_12 and parse_time
+changed, short_buf gone.  LISTDIR.INC cmd_dir and dir_volfirst
+changed.
+  Files: CMD\CMD.ASM, CMD\REDIR.INC, CMD\COMMAND\COMMAND.ASM,
+BUILTIN.INC, LISTDIR.INC, INIT16.INC.
+  NEW SIZES: BIN\COMMAND.COM 39,213 (39,203); its resident part ends
+at 7243h (7245h), 2,021 paragraphs in a box before and after.
+BIN\CMD.EXE 49,109 (48,637).
+  Tested in QEMU against MS-DOS 6.22: DATE and TIME in countries 001,
+044, 049, 036 and 003 (046 on 6.22 alone): patterns, three-column
+hours, 1:02p, answers of 127 characters, too long and valid; DIR A:
+with no diskette, DIR /B A:, DIR Q:, DIR A:\X\; Abort in a batch file
+at the prompt, under /C and in a FOR; VOL with and without a label, on
+FAT12, FAT16 and (PM-DOS alone) FAT32; ECHO with one to three blanks
+before > and >>; DIR to a write-protected diskette; 36 command tails
+for the FCBs; 20 ways to
+name a program, a 66-character current directory and a program found
+along PATH - in both shells at the PM-DOS prompt and COMMAND.COM in a
+WfW 3.11 box.  RUNTESTS -All matched 137 x 7 and both display rows;
+NLSTESTS matched; no baseline moved.  375 warnings.
+Merged here on e3f8715: the six files the agent's; BIN\COMMAND.COM and
+CMD.EXE the agent's bytes; no other file in BIN changed.  RUNTESTS -All
+matched 137 x 7 and both display rows, NLSTESTS matched, no baseline
+moved.  375 warnings.  IMAGES; the VM's HD16 and HD32 with COMMAND.COM
+and CMD.EXE, and PMDOS.IMG whole from IMAGES; the VM's boot check the
+same.  Left for Charlie: COMMAND.COM's fp_trydir can write up to 42
+bytes past prog_path into fp_dir (from before this round; fp_dir is
+filled again before it is read, and so long a name is not found); the
+bound costs about 8 resident bytes.
