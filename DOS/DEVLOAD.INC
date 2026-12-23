@@ -629,8 +629,9 @@ dl_load:
         jc      dll_nomem
 
         ; The path is the first word of it; the WHOLE of it is what
-        ; the driver is given, because that is what DOS passes and
-        ; every driver with an option switch parses it for itself.
+        ; the driver is given, with a blank where the path ends (see
+        ; dl_split), because that is what DOS passes and every driver
+        ; with an option switch parses it for itself.
         call    dl_split
         jc      dll_nofile
         call    dl_setargs
@@ -945,62 +946,113 @@ dmz_bad:
 
 ;---------------------------------------------------------------------
 ; dl_split - ESI -> the line.  Copies the leading path into dl_path
-;            and the whole line into dl_line.  CF if there is no path.
+;            and the whole line into dl_line.  CF if there is no path,
+;            or one too long for dl_path: a name cut to fit could be
+;            some other file's.
+;
+; THE PATH ENDS WHERE DOS'S DOES (cfg_pathend): DEVICE=C:\SMBFS.SYS/X
+; loads SMBFS.SYS, as DEVICE=C:\DOS\ANSI.SYS/K loads ANSI.SYS on 6.22.
+;
+; AND THE DRIVER IS GIVEN THE LINE THE WAY 6.22'S DEVICE= GIVES IT: the
+; character that ended the path becomes a blank, and a '/' that ended
+; it keeps its place behind a blank put in.  The rest is as written.
+; Measured 2026-12-23 with a driver that keeps what INIT was given
+; (DOS4SRC BIOS\SYSINIT2.ASM does it the same way, End_file_slash):
+;
+;   DEVICE=C:\X.SYS/K         "C:\X.SYS /K"
+;   DEVICE=C:\X.SYS,K         "C:\X.SYS K", and the same for ; = and tab
+;   DEVICE=C:\X.SYS  /K  Y    "C:\X.SYS  /K  Y"
+;   DEVICE=C:\X.SYS,/K        "C:\X.SYS /K"
+;   DEVICE=C:\X.SYS /A,B;C=D  "C:\X.SYS /A,B;C=D"
+;
+; So a driver that steps over its own path to the first blank, as most
+; do, PM-DOS's own among them, finds its switches either way.  6.22 also
+; turns the line to capitals; here it is as it was written.  And 6.22's
+; DEVICEHIGH= hands over the line as typed, with no blank put in; here
+; DEVICEHIGH= gives the driver what DEVICE= does.
 ;---------------------------------------------------------------------
 dl_split:
         push    eax
         push    ecx
+        push    edx
         push    esi
         push    edi
-        mov     edi,OFFSET dl_line      ; the whole of it, first
+        mov     edi,OFFSET dl_path      ; the path out of the front
         xor     ecx,ecx
-dls_line:
+dls_path:
         mov     al,[esi+ecx]
+        call    cfg_pathend
+        je      dls_pend
+        cmp     ecx,DL_PATH_MAX - 1
+        jae     dls_long
+        mov     [edi+ecx],al
+        inc     ecx
+        jmp     short dls_path
+dls_long:
+        xor     ecx,ecx                 ; too long: no name at all
+dls_pend:
+        mov     byte ptr [edi+ecx],0
+        jecxz   dls_none
+
+        ; then the line: the path again (DL_PATH_MAX is well inside
+        ; DL_ARG_MAX), the blank, and the rest from ESI
+        mov     edi,OFFSET dl_line
+        xor     edx,edx
+dls_cpath:
+        mov     al,[esi+edx]
+        mov     [edi+edx],al
+        inc     edx
+        cmp     edx,ecx
+        jb      dls_cpath
+        add     esi,ecx
+        mov     al,[esi]                ; what ended the path
         or      al,al
         jz      dls_lend
         cmp     al,13
         je      dls_lend
         cmp     al,10
         je      dls_lend
-        cmp     ecx,DL_ARG_MAX - 3
+        cmp     al,'/'
+        je      dls_blank
+        inc     esi                     ; past it: the blank stands for it
+dls_blank:
+        mov     byte ptr [edi+edx],' '
+        inc     edx
+dls_line:
+        mov     al,[esi]
+        or      al,al
+        jz      dls_lend
+        cmp     al,13
+        je      dls_lend
+        cmp     al,10
+        je      dls_lend
+        cmp     edx,DL_ARG_MAX - 3
         jae     dls_lend
-        mov     [edi+ecx],al
-        inc     ecx
+        mov     [edi+edx],al
+        inc     edx
+        inc     esi
         jmp     short dls_line
 dls_lend:
-        mov     byte ptr [edi+ecx],13   ; a driver looks for the CR, and
-        mov     byte ptr [edi+ecx+1],10 ; some look for the zero
-        mov     byte ptr [edi+ecx+2],0
-        mov     [dl_linelen],ecx
-
-        mov     edi,OFFSET dl_path      ; then the path out of the front
-        xor     ecx,ecx
-dls_path:
-        mov     al,[esi+ecx]
-        or      al,al
-        jz      dls_pend
-        cmp     al,' '
-        jbe     dls_pend
-        cmp     al,','
-        je      dls_pend
-        cmp     ecx,DL_PATH_MAX - 1
-        jae     dls_pend
-        mov     [edi+ecx],al
-        inc     ecx
-        jmp     short dls_path
-dls_pend:
-        mov     byte ptr [edi+ecx],0
+        mov     byte ptr [edi+edx],13   ; a driver looks for the CR, and
+        mov     byte ptr [edi+edx+1],10 ; some look for the zero
+        mov     byte ptr [edi+edx+2],0
+        mov     [dl_linelen],edx
         pop     edi
         pop     esi
+        pop     edx
         pop     ecx
         pop     eax
-        cmp     byte ptr [dl_path],0    ; the count is the CALLER's ECX by
-        je      dls_none                ; now: ask the buffer instead
         clc
         ret
 dls_none:
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     eax
         stc
         ret
+.ERRNZ  DL_ARG_MAX - 3 LT DL_PATH_MAX, <dl_split: the path into dl_line>
 
 ;--- dl_setargs - the line, copied down where a driver can see it, and
 ;--- the far pointer to it worked out.

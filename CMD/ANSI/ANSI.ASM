@@ -2135,7 +2135,8 @@ pie_out:
         ret
 
 ;--- pa_is - ZF set if swbuf holds the switch whose name, length first,
-;--- is at CS:BX
+;--- is at CS:BX.  Every name has a letter at least, so CX is not 0 at
+;--- the loop.
 pa_is:
         push    cx
         push    si
@@ -2150,6 +2151,9 @@ pis_lp:
         jne     pis_out
         inc     si
         loop    pis_lp
+        cmp     al,al                   ; all of them: ZF again, which
+                                        ; the INC took (until 2026-12-23
+                                        ; no switch ever matched)
 pis_out:
         pop     si
         pop     cx

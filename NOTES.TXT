@@ -47586,3 +47586,159 @@ warnings.
 IMAGES; the VM's HD16 and HD32 with SYS.COM, and PMDOS.IMG whole from
 IMAGES; the VM's boot check the same but for SYS.COM's one cluster
 more.
+DEVICE=, DEVICEHIGH=, INSTALL= AND SHELL= END THE PATH WHERE MS-DOS
+DOES; ANSI.SYS TAKES ITS SWITCHES (2026-12-23; AFTER-REVIEW.TXT item
+56, N11)
+
+WHAT WAS WRONG.  DEVICE=C:\SMBFS.SYS/NOOPLOCK did not load.  dl_split
+ended a driver's path only at a blank, a control character or a comma,
+so it opened "C:\SMBFS.SYS/NOOPLOCK" and said "Bad or missing device
+driver".  The same for DEVICEHIGH=, for ';' and '=' after the name, and
+for RAMDISK.SYS/E and ANSI.SYS/K.  SHELL= and INSTALL= (cfg_pathtail)
+ended the path only at a blank or a tab: INSTALL=C:\TAIL1.COM/AB said
+"INSTALL= cannot run a 32-bit program", and SHELL=C:\CMD.EXE/P started
+CMD.EXE with no /P, so AUTOEXEC.BAT did not run.  MS-DOS 6.22 loads
+DEVICE=C:\DOS\ANSI.SYS/K as it loads DEVICE=C:\DOS\ANSI.SYS /K.
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU on a copy of the 86Box
+"DOS 6.22" disk, with a probe driver that keeps the line INIT was given
+and a probe program that writes its own PSP:80h out (runs in
+C:\Temp\pmk\n11\run: dev, devh, dev2, inst, inst2, inst3, sh1-sh9, shD,
+shF):
+
+  The path ends at a blank, a tab, '/', ',', ';' or '=', on all four
+  statements.  '+' does not end it ("Bad or missing C:\TAIL6.COM+AB"),
+  and a '/' always does: DEVICE=C:/ARGA.SYS is a missing driver.
+  DOS4SRC BIOS\SYSINIT2.ASM has the same set (DELIM).
+
+  DEVICE= gives INIT the line with the character that ended the path
+  made a blank, and a blank put in front of a '/' that ended it.  The
+  rest is as written (DOS4SRC BIOS\SYSINIT2.ASM, End_file_slash):
+
+    DEVICE=C:\X.SYS/K         "C:\X.SYS /K"
+    DEVICE=C:\X.SYS,K         "C:\X.SYS K"  (and the same for ; = tab)
+    DEVICE=C:\X.SYS  /K  Y    "C:\X.SYS  /K  Y"
+    DEVICE=C:\X.SYS,/K        "C:\X.SYS /K"
+    DEVICE=C:\X.SYS /A,B;C=D  "C:\X.SYS /A,B;C=D"
+
+  DEVICEHIGH= gives the line as typed, with a blank on the end:
+  "C:\X.SYS/K ".
+
+  INSTALL= gives the program a blank and then what follows the
+  character that ended the path (a '/' stays); SHELL= gives what
+  follows, with no blank in front:
+
+    INSTALL=C:\P.COM /X    " /X"      SHELL=C:\P.COM /X    "/X"
+    INSTALL=C:\P.COM/X     " /X"      SHELL=C:\P.COM/X     "/X"
+    INSTALL=C:\P.COM,X     " X"       SHELL=C:\P.COM,X     "X"
+    INSTALL=C:\P.COM  /X   "  /X"     SHELL=C:\P.COM  /X   " /X"
+    INSTALL=C:\P.COM       ""         SHELL=C:\P.COM       ""
+
+  All four lines are turned to capitals, and blanks at the end of the
+  line are kept.
+
+WHAT CHANGED.
+
+  DOS\CONFIG.INC - new cfg_pathend, 6.22's set: ZF if AL ends a path.
+  cfg_pathtail ends the path there, and its tail is what follows the
+  character that ended it, with AH in front: a blank for INSTALL=
+  (cfg_split), none for SHELL= (cfg_shell).  Until now SHELL='s tail
+  had a blank in front that 6.22 does not give, and INSTALL= with two
+  blanks before its switches lost one.  A path too long for its room
+  is refused, not cut: a cut name could be another file's.
+  cfg_install says "Bad or missing INSTALL= program" for a program that
+  is not there and for a name too long to take; it said "INSTALL=
+  cannot run a 32-bit program" for a missing file.
+
+  DOS\DEVLOAD.INC - dl_split ends the path at cfg_pathend and gives
+  the driver the line in 6.22's DEVICE= form, for DEVICE= and
+  DEVICEHIGH= and for real-mode and 32-bit drivers alike.  A driver
+  that steps over its own path to the first blank finds its switches
+  either way.  A path over 79 characters is refused, not cut.
+
+  CMD\ANSI\ANSI.ASM - pa_is never said a switch matched: the INC SI
+  after the last compare took the ZF away, and LOOP does not set it.
+  So ANSI.SYS refused /X, /K, /R, /S and /L, with or without a blank
+  ("ANSI.SYS: invalid switch - /K", on PM-DOS and on 6.22 alike).  A
+  CMP AL,AL after the loop puts the ZF back.
+
+  NEW SIZES: BIN\ANSI.SYS 3,848 (3,846).  BIN\PMDOS.SYS 216,540, the
+  same: the code is padded to the next 4K.  No other file in BIN
+  changed.
+
+THE DRIVERS, checked for a switch glued to the name.  With the kernel
+giving every driver "path /switch", none needed a change for it:
+
+  NETCORE.C (line_args, net_switch) - E1000, EEPRO100, EL3C509,
+    EL3C515, EL3C90X, EXP16, IGB, IXGBE, NE2000, PCNET, RTL8139,
+    RTL8169, TULIP, VIRTIO, VMXNET3, WD80X3: skip the path to a blank.
+  SMBFS.C, NETBEUI.C, SBLASTER.C (parse_line), TCPIP.C (parse_line,
+    drv_dir_from): skip the path to a blank.  TCPIP's drv_dir_from
+    would have taken "TCPIP.SYS/INI:C:\X\" for its folder; now it gets
+    the blank.
+  RAMDISK.ASM (rd_skipword) and DISPLAY.SYS (pl_path): to a blank.
+  ANSI.SYS: already stopped at '/'; the pa_is fault above.
+  ES1371.SYS, X87EMU.SYS, SETVER.EXE, PMDOSND.SYS: the line is not
+    read.
+  RMDOS.SYS, RMCD.SYS, RMCACHE.SYS: the kernel loads them, not DEVICE=.
+  INSTALL=: PM-DOS runs only 16-bit programs there and ships none for
+    it (KEYB and MODE are native).  Its tail is as before for a line
+    with one blank.
+
+LEFT AS THEY ARE, for Charlie:
+
+  1. 6.22 turns the four lines to capitals.  PM-DOS gives them as
+     written.
+  2. 6.22's DEVICEHIGH= gives the line as typed, "C:\X.SYS/K ".  Here
+     DEVICEHIGH= gives what DEVICE= gives, "C:\X.SYS /K".
+  3. 6.22 keeps blanks at the end of a line: INSTALL=C:\P.COM and a
+     blank gives " " (length 1).  cfg_keyword cuts them, so here "".
+  4. 6.22's DEVICE= with nothing after the path ends the line with a
+     blank and a line feed, no carriage return.  Here CR, LF, 0.
+  5. A '/' now ends a path, as on 6.22: DEVICE=C:/DOS/X.SYS no longer
+     loads, and a long name with , ; or = in it cannot be named on
+     these lines.
+  6. SHELL= naming a program that is not there: 6.22 says "Bad or
+     missing Command Interpreter"; PM-DOS goes on to CMD.EXE without a
+     word, as before.
+  7. 6.22 got a 145-character INSTALL= line wrong (a tail of junk,
+     then "INSTALL=u [Y,N]?"), so it says nothing about the 126 limit.
+     PM-DOS keeps 126 characters of a tail and drops the rest.
+  Not measured: the tail 6.22 gives the shell when there is no SHELL=
+  line.  A probe put in place of C:\COMMAND.COM was not run.
+
+TESTED.  Built: 375 warnings, 4 "error" lines, no "find:", and MKHD
+said "IMAGES\MULTI.IMG ready."  In QEMU on HD16.IMG, the old build
+(IMAGES\HD16.IMG as it was) and the new:
+
+  DEVICE= and DEVICEHIGH= (with DOS=HIGH,UMB) with the probe driver,
+  each of / , ; = tab + blank, nothing, two blanks, and the 6.22 lines
+  above: the new build loads every one 6.22 loads, high when asked,
+  and refuses +, C:/ARGA.SYS, as 6.22 does, and the probe got the same
+  line as on 6.22 but for capitals and blanks at the end.  The old
+  build refused / ; = and gave the probe "C:\ARG2.SYS,Ab" for a comma.
+  A line of 125 characters reached the driver whole, and one of 131
+  was cut to 125.  A path of 79 characters loaded the driver; one of
+  80 got "Bad or missing device driver".
+  RAMDISK.SYS/E 128 and RAMDISK.SYS /E 96: "RAM disk E: is 128K",
+  "RAM disk F: is 96K" (before: "Bad or missing device driver" for the
+  first).  SMBFS.SYS/NOOPLOCK and DEVICEHIGH=C:\SMBFS.SYS /NOOPLOCK:
+  loaded, in MEM /D (before: the first was "Bad or missing").
+  ANSI.SYS /K and ANSI.SYS/K: loaded (before: "invalid switch - /K").
+  Under 6.22, the new ANSI.SYS/K loaded (MEM /C 4,496 bytes) and the
+  old one with /K did not.
+  INSTALL= with the probe program, the same lines: the tails 6.22
+  gives, but for capitals and blanks at the end; 126 characters kept
+  whole, 131 cut to 126.  A path of 143 characters ran; one of 144
+  and a missing program got "Bad or missing INSTALL= program".
+  SHELL= with a native probe that prints its tail: the tails 6.22
+  gives; a path of 79 ran, one of 80 got "Invalid parameter in
+  CONFIG.SYS" and CMD.EXE started.  SHELL=C:\CMD.EXE/P ran
+  AUTOEXEC.BAT (before: CMD.EXE without /P, no AUTOEXEC.BAT).
+  RUNTESTS -All, the nine rows side by side: 137 x 7 and both display
+  rows matched.  NLSTESTS: all nine rows matched.  No baseline moved.
+Merged here on 5de8643: BIN\ANSI.SYS and PMDOS.SYS the agent's bytes,
+no other file in BIN changed; RUNTESTS -All matched 137 x 7 and both
+display rows, NLSTESTS matched, no baseline moved.  375 warnings.
+IMAGES; the VM's HD16 and HD32 with PMDOS.SYS and ANSI.SYS, and
+PMDOS.IMG whole from IMAGES; the VM's boot check the same.

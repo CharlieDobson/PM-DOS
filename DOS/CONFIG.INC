@@ -672,6 +672,7 @@ cfg_shell:
         mov     edi,OFFSET shell_name
         mov     ecx,SHELLNAME_MAX
         mov     edx,OFFSET shell_tail
+        mov     ah,0                    ; no blank in front of the tail
         call    cfg_pathtail
         jc      cfg_badparm
         ret
@@ -1677,10 +1678,12 @@ cfg_insthigh:
 
 cfg_install:
         call    cfg_split
-        jc      cin_noname
+        jc      cin_nopath
 
         mov     edx,OFFSET inst_path            ; whose kind of program?
         call    exec_kind
+        cmp     eax,EK_NOFILE                   ; none: missing, and not
+        je      cin_failed                      ; "a 32-bit program"
         cmp     eax,EK_16BIT
         jne     cin_native
 
@@ -1695,7 +1698,12 @@ cin_env:
         jc      cin_failed
         ret
 
-cin_noname:
+; NO PATH, OR ONE TOO LONG TO TAKE: cfg_split refuses both, and a line
+; that does name something is told its program is missing.
+cin_nopath:
+        mov     al,[esi]
+        call    cfg_pathend
+        jne     cin_failed
         call    cfg_show_line
         mov     esi,OFFSET msgInstName
         jmp     short cin_say
@@ -1713,71 +1721,91 @@ cin_say:
 ;---------------------------------------------------------------------
 ; cfg_split - ESI -> "path arguments".  Fills inst_path with the path
 ;             and inst_tail with the rest in DOS command-tail form.
-;             CF if there is no path at all.  All registers kept.
+;             CF if there is no path, or one too long to take.  All
+;             registers kept.
 ;---------------------------------------------------------------------
 cfg_split:
+        push    eax
         push    ecx
         push    edx
         push    edi
         mov     edi,OFFSET inst_path
         mov     ecx,EXEC_PATH_MAX
         mov     edx,OFFSET inst_tail
+        mov     ah,' '                  ; a blank in front of the tail
         call    cfg_pathtail
         pop     edi
         pop     edx
         pop     ecx
+        pop     eax
         ret
 
 ;---------------------------------------------------------------------
 ; cfg_pathtail - ESI -> "path arguments", EDI -> room for the path,
 ;                ECX = how many bytes of room (one at least), EDX ->
-;                128 bytes for the tail.  The path, cut to fit, goes to
-;                EDI with a NUL; the rest goes to EDX in DOS command-
-;                tail form - a length byte, the text, and a carriage
-;                return.  CF if there is no path at all.  All registers
-;                kept.  SHELL= and INSTALL= both come here.
+;                128 bytes for the tail, AH = the character the tail
+;                starts with, or 0 for none.  The path goes to EDI with
+;                a NUL; the rest goes to EDX in DOS command-tail form -
+;                a length byte, the text, and a carriage return.  CF if
+;                there is no path, or one too long for the room, which
+;                then holds an empty name: a name cut to fit could be
+;                some other file's.  All registers kept.  SHELL= and
+;                INSTALL= both come here.
 ;
-; THE TAIL BEGINS WITH ONE SPACE and then the first thing that is not a
-; blank.  That is what a program parsing its own tail expects to find,
-; what COMMAND.COM builds when it starts one, and what MS-DOS hands a
-; program named by SHELL= or INSTALL=.  (INSTALL= had a copy of this
-; that put the space in and then copied the separating blank behind
-; it: two blanks, and one character less of the 126.)
+; THE PATH ENDS WHERE DOS'S DOES (cfg_pathend), so that
+; INSTALL=C:\DOS\SHARE.EXE/L:20 runs SHARE.EXE with /L:20.
+;
+; THE TAIL IS WHAT FOLLOWS THE CHARACTER THAT ENDED THE PATH, as it was
+; written.  A '/' that ended the path stays, as the first switch.
+; INSTALL= puts one blank in front of it and SHELL= none, which is what
+; MS-DOS 6.22 hands each (measured 2026-12-23, a probe that writes its
+; own PSP:80h out):
+;
+;   INSTALL=C:\P.COM /X    " /X"       SHELL=C:\P.COM /X    "/X"
+;   INSTALL=C:\P.COM/X     " /X"       SHELL=C:\P.COM/X     "/X"
+;   INSTALL=C:\P.COM,X     " X"        SHELL=C:\P.COM,X     "X"
+;   INSTALL=C:\P.COM  /X   "  /X"      SHELL=C:\P.COM  /X   " /X"
+;   INSTALL=C:\P.COM       ""          SHELL=C:\P.COM       ""
+;
+; 6.22 also turns the tail to capitals and keeps the blanks at the end
+; of the line.  Here the tail is as it was written, and cfg_keyword has
+; cut those blanks off.  At most 126 characters are kept.
 ;---------------------------------------------------------------------
 cfg_pathtail:
         push    eax
         push    ebx
         push    ecx
         push    esi
-        push    edi
         lea     ebx,[ecx-1]             ; EBX = the most characters of path
         xor     ecx,ecx
 cpt_path:
         mov     al,[esi]
-        or      al,al
-        jz      cpt_pend
-        cmp     al,' '
-        je      cpt_pend
-        cmp     al,9
+        call    cfg_pathend
         je      cpt_pend
         cmp     ecx,ebx
-        jae     cpt_pskip
-        mov     [edi],al
-        inc     edi
+        jae     cpt_long
+        mov     [edi+ecx],al
         inc     ecx
-cpt_pskip:
         inc     esi
         jmp     short cpt_path
+cpt_long:
+        xor     ecx,ecx                 ; too long: no name at all
 cpt_pend:
-        mov     byte ptr [edi],0
-        or      ecx,ecx
-        jz      cpt_none
+        mov     byte ptr [edi+ecx],0
+        jecxz   cpt_none
 
-        call    cfg_blanks
+        ; past the character that ended the path, unless it is a '/'
         xor     ecx,ecx
-        cmp     byte ptr [esi],0
-        je      cpt_tend
-        mov     byte ptr [edx+1],' '
+        mov     al,[esi]
+        or      al,al
+        jz      cpt_tend                ; nothing after the path
+        cmp     al,'/'
+        je      cpt_lead
+        inc     esi
+cpt_lead:
+        or      ah,ah
+        jz      cpt_tail
+        mov     [edx+1],ah
         inc     ecx
 cpt_tail:
         mov     al,[esi]
@@ -1797,7 +1825,6 @@ cpt_tend:
 cpt_none:
         stc
 cpt_out:
-        pop     edi
         pop     esi
         pop     ecx
         pop     ebx
@@ -2628,6 +2655,33 @@ ct_cut:
 ct_out:
         pop     eax
         pop     esi
+        ret
+
+;---------------------------------------------------------------------
+; cfg_pathend - ZF set if AL ends the path at the front of a DEVICE=,
+;               DEVICEHIGH=, INSTALL= or SHELL= value: a NUL, a blank,
+;               a tab or any other control character, or one of the
+;               four / , ; and =.  That is MS-DOS 6.22's set (DOS4SRC
+;               BIOS\SYSINIT2.ASM, DELIM; measured 2026-12-23), so
+;               DEVICE=C:\DOS\ANSI.SYS/K loads ANSI.SYS.  A '+' does
+;               not end a path, and a '/' always does: on 6.22
+;               DEVICE=C:/ARG.SYS is a missing driver.  dl_split and
+;               cfg_pathtail ask it.
+;---------------------------------------------------------------------
+cfg_pathend:
+        cmp     al,' '
+        jbe     cpe_yes
+        cmp     al,'/'
+        je      cpe_out
+        cmp     al,','
+        je      cpe_out
+        cmp     al,';'
+        je      cpe_out
+        cmp     al,'='
+cpe_out:
+        ret
+cpe_yes:
+        cmp     al,al                   ; ZF
         ret
 _DOS    ENDS
 _DDATA  SEGMENT
