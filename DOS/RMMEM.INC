@@ -1835,12 +1835,13 @@ exec_psp:
 
         mov     es,[rd_execpsp]
         xor     di,di
-        mov     cx,80h
-        xor     al,al
         cld
+        mov     ax,20CDh                        ; INT 20h, and zeros
+        stosw                                   ; to 7Fh
+        mov     cx,7Eh
+        xor     al,al
         rep     stosb
 
-        mov     word ptr es:[0],20CDh           ; INT 20h
         mov     ax,[rd_execpsp]
         mov     bx,ax
         dec     bx
@@ -1886,10 +1887,22 @@ ENDIF
         mov     di,18h
         mov     al,0FFh
         rep     stosb
-        mov     word ptr es:[32h],JFT_COUNT
-        mov     word ptr es:[34h],18h
+        ; 32h the table's length, 34h its address, and FFFF:FFFF at 38h
+        ; and INT 21h and RETF at 50h, as 6.22's EXEC has them (SETMEM;
+        ; measured in 6.22's WfW box, K61.TXT 4).  38h and 50h were
+        ; zeros until 2026-12-23 (AFTER-REVIEW item 61 N22).
+        mov     di,32h
+        mov     ax,JFT_COUNT
+        stosw
+        mov     al,18h                          ; AH is 0
+.ERRNZ  JFT_COUNT GT 0FFh, <exec_psp: JFT_COUNT leaves AH nonzero for 34h>
+        stosw
         mov     ax,[rd_execpsp]
-        mov     word ptr es:[36h],ax
+        stosw
+        mov     ax,0FFFFh
+        stosw
+        stosw
+        mov     dword ptr es:[50h],0CB21CDh
 
         ; THE VERSION 30h WILL TELL IT: SETVER's entry for the file the
         ; caller's DS:DX names, its "*" entry, or 6.22 - see
@@ -2200,24 +2213,25 @@ ep_envcopy:
         mov     [ep_envsrc],ax
 
 ;--- how long are the strings, the empty one that ends them included?
+;--- Up to the first two zeros in a row, and those two, as exec.asm
+;--- (Exec_Check_Environ) counts: a block with no strings is 00 00, and
+;--- a C start-up looks for that pair before the word.  Measured in
+;--- 6.22's WfW box (K61.TXT 8).  Until 2026-12-23 one zero there, the
+;--- first, and a program looking for its name read past the block.
         mov     es,ax
         xor     di,di
         xor     cx,cx
 ec_scan:
-        cmp     byte ptr es:[di],0              ; an empty string ends them
+        cmp     word ptr es:[di],0
         je      ec_sized
-ec_ch:
         inc     di
         inc     cx
         cmp     cx,8000h                        ; a runaway block is not a
-        jae     ec_fail                         ; block
-        cmp     byte ptr es:[di],0
-        jne     ec_ch
-        inc     di
-        inc     cx
-        jmp     short ec_scan
+        jb      ec_scan                         ; block
+        jmp     short ec_fail
 ec_sized:
-        inc     cx                              ; the empty string itself
+        inc     cx                              ; the pair
+        inc     cx
         mov     [ep_envlen],cx
 
 ;--- and how long is the name the child is being started by?

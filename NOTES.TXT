@@ -47954,3 +47954,165 @@ agent's with the handle fix (9 bytes), no other file in BIN changed;
 RUNTESTS -All matched 137 x 7 and both display rows, NLSTESTS matched,
 no baseline moved.  375 warnings.  IMAGES and the VM with item 61's
 kernel round (the next entry).
+A FAILED 1216h, THE EXEC PSP AND ITS FCBS, CALL 5, 26h'S VERSION, A
+WRITE TO A DISKETTE THAT IS GONE, AND AN EMPTY ENVIRONMENT AS MS-DOS
+HAS THEM (2026-12-23; AFTER-REVIEW.TXT item 61, N6 N16 N22 N23 N24 Q18,
+and CF56's empty environment; C:\Temp\pmk\k61\K61.TXT)
+
+WHAT WAS WRONG.
+  N16: a 1216h past the file tables at the prompt came back with BX and
+  ES:DI as they went in.
+  N24: at the prompt the kernel filled a program's two FCBs with a
+  parser of its own: "C:\T\R6P.OUT" gave "\T\R6P" "OUT", "/X FOO" and
+  ",FOO;BAR" gave two blank names, the second FCB went on from where
+  the first one stopped, and AX at the start said 0101h for "*.*".  20
+  of 40 tails came out unlike MS-DOS 6.22's.
+  N22: RMDOS's EXEC PSP had zeros at 38h and 50h.
+  N23: the EXEC PSP at the prompt had a RETF at 5, and CALL 5 never
+  came back: the RETF took the near CALL's return address for IP.  In
+  a WfW box CALL 5 hung: the PSP's far call reached 0000:00C0, where
+  there was no code.  38h was zero.
+  Q18: the PSP 26h makes took the caller's version for 40h, so a
+  program SETVER lists as 5.00 put 05 00 there.
+  N6: a write to a diskette that had been taken out asked "reading
+  drive A" (AH 1Ah): the media check reads, and asks before the write
+  is tried.
+  The environment: a program given no strings (INSTALL= with no SET=
+  before it, a 4B00h of an empty block) got one zero before the word
+  0001h.  A C start-up looks for two zeros in a row and then the word,
+  so it found no name, or read past the block's end.  A block over
+  8,192 bytes was cut inside a string, with the same result, at the
+  prompt; RMDOS had the one zero too.
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU on a copy of the 86Box
+"DOS 6.22" disk, at the prompt and in a WfW 3.11 box, with probes that
+write out their PSP, their FCBs, the 1216h answers, CALL 5's answers,
+the INT 24h questions and their environment (runs in
+C:\Temp\pmk\k61\rig\runs):
+
+  1216h past the tables: CF, AX the word pushed, BX less every block's
+  count (FILES=40: 28h -> 0, FFFFh -> FFD7h; FILES=64: FFh -> BFh),
+  ES:DI the chain's last link.  DOS4SRC DOS\UTIL.ASM, SFFromSFN.
+
+  COMMAND.COM splits the tail at a blank, a tab, ',', ';' or '=', and
+  a '/' starts a new argument and is stepped over; '+', ':' and '"' do
+  not split.  Each of the first two arguments goes through 29h AL=1.
+  AX at the start: FFh for each FCB whose drive is not there.
+
+  EXEC's PSP: INT 20h at 0, a far call at 5 (F01D:FEF0), FFFF:FFFF at
+  38h, CD 21 CB at 50h; 26h's PSP the same.
+
+  CALL 5 (a near CALL 5 with the function in CL): 00h-24h run as
+  INT 21h, SP balanced, flags as they went in; CL 2Ah or 30h gives AX
+  = the CS's high byte and 00, nothing done (DOS4SRC DOS\DISP.ASM,
+  CALL_ENTRY).  The same at the prompt and in the box.
+
+  With SETVER PSPD.COM 5.00: PSPD's own PSP says 05 00 at 40h, and the
+  PSP 26h makes for it says 06 16.
+
+  A write to a diskette that was taken out: "writing" (AH 3Fh).
+
+  No strings: 00 00, the word 0001h and the path, 2 paragraphs.  9,000
+  and 32,700 bytes of strings are copied whole (DOS4SRC DOS\EXEC.ASM:
+  up to the first two zeros, 32K less one at most).
+
+WHAT CHANGED.
+
+  DOS\VDM.INC
+  - d12_sft: a failed 1216h takes the entries the guest's chain holds
+    off BX (new vdm_gsftn: FILES=, at most 64; vdm_lolfresh uses it
+    too), and ES:DI is FFFF:FFFF, that chain's last link.
+  - vdm_fcbs: 6.22's split, and each argument through the kernel's own
+    29h.  vdm_fcbpart and vdm_sep are gone.
+  - vdm_psp and vdm_newpsp share a new vdm_setmem: INT 20h, the far
+    call at 5, 22h-24h, the handle table's length and address, FFFF:
+    FFFF at 38h, CD 21 CB at 50h.  [2Eh] and the parent are as before.
+  - CALL 5: vdm_stubs puts a JMP FAR at 0000:00C0 to thirteen bytes in
+    the stub block's spare room (dvs_c5code; the block stays 6
+    paragraphs) that turn the far call's frame round, AH = CL, and
+    call the INT 21h stub.  At the prompt vdm_h21 knows the call by
+    its return address and refuses CL over 24h as 6.22 does.  Under
+    Windows the stub is RMDOS's jump, and every CL runs.
+  - vdm_newpsp: 26h's PSP gets the version a program SETVER does not
+    list.
+  - vdm_env: no strings gives two zeros, and the block is sized for
+    them; strings are copied up to 32K less one (was 8K).
+
+  DOS\RMMEM.INC
+  - exec_psp: FFFF:FFFF at 38h, CD 21 CB at 50h.
+  - ep_envcopy: the length is EXEC.ASM's, up to and with the first two
+    zeros, so no strings gives 00 00.  Seven bytes shorter.
+
+  DOS\CRITERR.INC, DOS\INT21.INC
+  - file_write and f40_trunc0 choose the file's volume through a new
+    sft_selwr, which sets crit_wrsel; cd_raise adds "writing" to AH
+    while a diskette that went away is being asked about.  crit_forget
+    clears it when a handler abandons the call.
+
+  NEW SIZES: PMDOS.SYS 216,540, the same: the code is padded to the
+  next 4K.  RMDOS.SYS 59,044, the same length; 12 bytes of room in
+  front of its stack slots (10 before), 11 behind.  PMIO.SYS and every
+  other file in BIN unchanged.
+
+LEFT AS THEY ARE, for Charlie:
+
+  1. N6 in a box: RMDOS asks "reading, boot area" (AH 18h).  The same
+     change there takes 15 bytes or more of RMDOS.
+  2. N6 at the prompt: the question is about the FAT (1Ah, 1Bh) with
+     no Ignore, where 6.22 asks about the data (3Eh, 3Fh) with Ignore;
+     a write of 10 bytes asks here and not on 6.22, which buffers it;
+     a close or commit asks once, "reading", where 6.22 asks about
+     each write of the flush.
+  3. The kernel's 29h puts FFh in an FCB's drive byte for a drive
+     that is not there, where 6.22 puts the drive's number (11h for
+     Q:).  FCB.INC fn29.
+  4. CMD.EXE drops the blanks in front of a command tail: "   FOO"
+     reaches the program as " FOO".
+  5. INT 21h 02h, 09h, 0Bh, 19h and 24h, and CALL 5 with them, come
+     back with CF clear; 6.22 leaves the caller's CF.
+  6. CALL 5 in a box runs any CL (2Ah gives the date); 6.22 refuses
+     past 24h.
+  7. In a box, PM-DOS's COMMAND.COM and RMDOS's 29h fill the FCBs
+     unlike 6.22 in many tails, and RMDOS's 1216h keeps BX.
+  8. In a box COMMAND.COM gives 4B00h the name as typed, so the
+     environment holds "ENVD.COM" where 6.22's holds C:\T\ENVD.COM.
+  9. An environment that starts with an empty string and has more
+     after it: the prompt copies 00 00, the box and 6.22 copy all of
+     it up to the first two zeros (from the source, not run).
+
+TESTED.  Built: 375 warnings, 4 "error" lines, no "find:", and MKHD
+said "IMAGES\MULTI.IMG ready."  In QEMU, 6.22 against the de07bca
+build and the new, at the prompt and in a WfW box:
+
+  1216h with FILES=40 and FILES=64: 6.22's numbers past the tables.
+  40 tails, the longest 123 bytes with both FCBs full: the new build
+  gives 6.22's drive, name, extension and AX in all but the two in
+  LEFT AS THEY ARE 3 and 4.
+  PSP at the prompt and in a box: 5, 38h and 50h as 6.22's.  CALL 5:
+  all seven calls come back, with 6.22's answers at the prompt and,
+  for 00h-24h, in a box (before: lost at the prompt, a hang in the
+  box).
+  SETVER PSPD.COM 5.00, second boot: 26h's PSP says 06 16.
+  The diskette taken out before a read, a write and a commit: the
+  writes ask "writing", the rest as before, and the diskette's FAT
+  and directory came out as before.
+  INSTALL= with no SET=, and 4B00h with no strings, "A=1", 9,000 and
+  32,700 bytes: the block, its size in paragraphs and the name as
+  6.22's, at the prompt and in a box.
+  RUNTESTS -All, the nine rows side by side: SFTSCAN moved on the
+  seven rows (one name in RMDOS's image two bytes lower), every other
+  test matched; NLSTESTS: all nine rows matched.
+  CALL 5 at the prompt reaches 0000:00C0 through F01D:FEF0, which
+wraps there only with the A20 gate shut: with the gate open it lands
+in the HMA, as on MS-DOS 6.22 with DOS=LOW.  A box starts with the
+gate shut (xms_a20reset), and no program in the tests opened it.
+Merged here on 5936d94, with CF56's and S61's rounds in: BIN\RMDOS.SYS
+and PMIO.SYS the agent's bytes, PMDOS.SYS rebuilt with CF56's changes
+as well (220,721, the size it had after CF56); no other file in BIN
+changed.  A full RUNTESTS -All -Update moved SFTSCAN.OUT on the seven
+CPU rows, byte for byte as the agent's, and nothing else; then
+RUNTESTS -All matched 137 x 7 and both display rows, and NLSTESTS
+matched.  CALL5.COM at the prompt and in a WfW box gave the agent's
+answers word for word.  375 warnings.  IMAGES; the VM's HD16 and HD32
+with PMDOS.SYS, RMDOS.SYS and S61's COMMAND.COM and CMD.EXE, and
+PMDOS.IMG whole from IMAGES; the VM's boot check the same.

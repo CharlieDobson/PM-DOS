@@ -7277,7 +7277,7 @@ f40_file:
         jmp     i21_ok
 
 f40_trunc0:
-        call    sft_seldrv
+        call    sft_selwr
         jc      f40_ioerr
         call    file_trunc
         mov     dword ptr [ebp+F_EAX],0
@@ -7293,7 +7293,7 @@ f40_trunc0:
 ; The other half of the split file_read describes.
 ;---------------------------------------------------------------------
 file_write:
-        call    sft_seldrv              ; the file's volume, not the cwd's
+        call    sft_selwr               ; the file's volume, not the cwd's
         jc      f40_wioerr
         call    sft_wrote
         xor     edx,edx                 ; bytes done
@@ -7319,6 +7319,19 @@ f40_fin:
         ret
 f40_wioerr:
         stc
+        ret
+
+;---------------------------------------------------------------------
+; sft_selwr - sft_seldrv for a call that writes the file (40h, the FCB
+;             writes, a 40h of nothing that cuts it): a diskette its
+;             media check finds gone is asked about as "writing"
+;             (crit_wrsel, cd_raise), as 6.22 asks about the write.
+;             Until 2026-12-23 "reading" (AFTER-REVIEW item 61 N6).
+;---------------------------------------------------------------------
+sft_selwr:
+        mov     byte ptr [crit_wrsel],CE_WRITE
+        call    sft_seldrv
+        mov     byte ptr [crit_wrsel],0         ; CF stays sft_seldrv's
         ret
 
 ;---------------------------------------------------------------------

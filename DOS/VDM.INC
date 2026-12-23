@@ -208,16 +208,18 @@ vdm_psp:
         rep     stosd
         pop     edi
 
-        mov     word ptr [edi+RSP_INT20],20CDh  ; INT 20h
         movzx   eax,dx                          ; top of our memory,
         mov     ebx,edi                         ; as a paragraph
         shr     ebx,4
         add     eax,ebx
         mov     [edi+RSP_MEMTOP],ax
-        mov     byte ptr [edi+RSP_DISP],0CBh    ; a bare RETF: the 5Ch
-                                                ; far-call entry is a
-                                                ; museum piece, but it
-                                                ; must not execute rubbish
+        ; INT 20h, the far call at 5, the saved vectors, the handle
+        ; table's length and address, FFFF:FFFF at 38h and INT 21h at
+        ; 50h, as 26h's PSP has them.  [5] was a bare RETF until
+        ; 2026-12-23, which a near CALL 5 - a CP/M program's way in -
+        ; took for a far return, and [38h] was 0 (AFTER-REVIEW item 61
+        ; N23).  The CALL 5 entry: dvs_c5.
+        call    vdm_setmem
         ; The parent, which is zero for the program the shell started -
         ; a 32-bit shell is not a real-mode PSP and there is nothing
         ; honest to put here - and the caller's PSP for an EXEC'd
@@ -228,32 +230,12 @@ vdm_psp:
         mov     [edi+RSP_PARENT],ax
         mov     ax,word ptr ds:[vdm_envseg]
         mov     [edi+RSP_ENV],ax
-        mov     word ptr [edi+RSP_JFTLEN],20
 
         ; The DOS version this program is told, which 30h reads back
         ; from here: SETVER's entry for its file name, or the real one.
         mov     esi,dword ptr ds:[vdm_pathp]
         call    sv_find
         mov     [edi+RSP_VERSION],ax
-
-        mov     eax,dword ptr ds:[22h*4]        ; the guest's own vectors,
-        mov     [edi+RSP_TERM],eax              ; out of the IVT the monitor
-        mov     eax,dword ptr ds:[23h*4]        ; reflects through
-        mov     [edi+RSP_CTRLC],eax
-        mov     eax,dword ptr ds:[24h*4]
-        mov     [edi+RSP_CRITERR],eax
-        ; THE TABLE'S ADDRESS IS A FAR POINTER, the PSP's segment and
-        ; 18h.  It used to be the flat address stored as a dword, which
-        ; reads back as 0000:flat and so pointed at the right byte only
-        ; while the PSP sat below 64K; above it the offset wrapped.
-        ; COMMAND.COM follows this pointer in its critical-error handler,
-        ; MS-DOS's and PM-DOS's alike.
-        mov     eax,edi
-        shl     eax,12                          ; flat >> 4 = the segment,
-        mov     ax,RSP_JFT                      ; into the high word
-        mov     [edi+RSP_JFTPTR],eax
-        mov     word ptr [edi+RSP_DOSCALL],21CDh
-        mov     byte ptr [edi+RSP_DOSCALL+2],0CBh
 
         ; The handles: the parent's, or CMD.EXE's five - see JFT.INC.
         call    jft_inherit
@@ -296,6 +278,58 @@ vp_notail:
 vp_noenv:
         pop     edi
         popad
+        ret
+
+;---------------------------------------------------------------------
+; vdm_setmem - EDI -> a PSP, flat, its top of memory ([2]) in place.
+;              What MS-DOS's SETMEM writes into every PSP it makes,
+;              EXEC's and 26h's (DOS4SRC dos\misc.asm; 6.22 measured,
+;              H57.TXT 17, K61.TXT 3): INT 20h at 0; at 5 a far call,
+;              F01D:FEF0 when [2] is 0FFFh or more paragraphs above the
+;              PSP, else 0000:00C0 - both are 0000:00C0 while A20 is
+;              off, where vdm_stubs puts a jump to the CALL 5 entry
+;              (dvs_c5); the saved vectors 22h-24h, out of the IVT the
+;              monitor reflects through; 32h = 20 and 34h = PSP:0018,
+;              A FAR POINTER (it was the flat address as a dword once,
+;              which pointed at the table only while the PSP sat below
+;              64K, and COMMAND.COM follows it in its critical-error
+;              handler); FFFF:FFFF at 38h; INT 21h and RETF at 50h.
+;              AL = the low byte of the offset DOS 4 counts from the
+;              distance, which 26h hands back.  EAX changed.
+;---------------------------------------------------------------------
+vdm_setmem:
+        push    edx
+        mov     word ptr [edi+RSP_INT20],20CDh
+        mov     edx,edi
+        shr     edx,4                           ; the PSP's segment
+        mov     ax,word ptr [edi+RSP_MEMTOP]
+        sub     ax,dx                           ; paragraphs above it
+        mov     edx,000000C0h                   ; 0000:00C0
+        cmp     ax,0FFFh
+        jb      vsm_near
+        mov     ax,0FFFh                        ; DOS 4's MAXDIF, at most
+        mov     edx,0F01DFEF0h                  ; F01D:FEF0
+vsm_near:
+        mov     byte ptr [edi+RSP_DISP],9Ah     ; CALL FAR
+        mov     dword ptr [edi+RSP_DISP+1],edx
+        shl     al,4                            ; the offset's low byte
+        push    eax
+        mov     eax,dword ptr ds:[22h*4]
+        mov     [edi+RSP_TERM],eax
+        mov     eax,dword ptr ds:[23h*4]
+        mov     [edi+RSP_CTRLC],eax
+        mov     eax,dword ptr ds:[24h*4]
+        mov     [edi+RSP_CRITERR],eax
+        mov     word ptr [edi+RSP_JFTLEN],20
+        mov     eax,edi
+        shl     eax,12                          ; flat >> 4 = the segment,
+        mov     ax,RSP_JFT                      ; into the high word
+        mov     [edi+RSP_JFTPTR],eax
+        mov     dword ptr [edi+RSP_NEXT],-1
+        mov     word ptr [edi+RSP_DOSCALL],21CDh
+        mov     byte ptr [edi+RSP_DOSCALL+2],0CBh
+        pop     eax
+        pop     edx
         ret
 
 ;=====================================================================
@@ -433,8 +467,9 @@ svf_out:
 ; SEL_PROG_CS a native program, another selector a DPMI client, and
 ; SEL_CODE32 the kernel - from a DOS box when k21u marked F_EIP 1.
 ;
-; sv_dosver is the second half alone: DX = what a DOS program is told
-; (26h stamps it in the PSP it makes, vdm_newpsp).
+; sv_dosver is the second half alone: DX = what a DOS program is told.
+; (26h stamped it in the PSP it makes until 2026-12-23; vdm_newpsp
+; gives the unlisted version now, as 6.22's 26h does.)
 ;=====================================================================
 sv_caller:
         mov     dx,DOSVER_MINOR * 256 + DOSVER_MAJOR
@@ -474,190 +509,109 @@ svc_out:
 ; This is furniture from 1981 that programs still read: an .EXE built
 ; by any Microsoft language checks AL for FFh to reject "PROG X:" when
 ; X: is not a drive, and a good deal of software written for FCBs
-; never parses its own tail at all.  The codes are DOS's: FFh if the
-; argument named a drive that does not exist, 01h if it holds a
-; wildcard, 00h otherwise.
+; never parses its own tail at all.
+;
+; AS MS-DOS 6.22'S PROMPT FILLS THEM (measured, K61.TXT 3: 40 tails at
+; its prompt and in its WfW box).  The tail is cut into arguments at
+; blanks, tabs, commas, semicolons and equal signs, and a switch's '/'
+; starts one of its own; the first two arguments go through 29h with
+; AL = 1 - the kernel's own (FCB.INC fn29), so the separators and the
+; quirks are DOS's - and a switch's letters are parsed without its
+; '/'.  So "C:\T\R6P.OUT" is drive C: and a blank name, "FOO\X.TXT
+; BAR" is FOO and BAR, "/X FOO" is X and FOO, and "FOO+BAR X" is FOO
+; and X.  The codes are EXEC's (DOS4SRC dos\exec.asm, GetVisDrv on each
+; FCB's drive byte): FFh for a drive that does not exist, 00h for any
+; other, wildcards or none.  Until 2026-12-23 a parser of its own did
+; this: "\" was part of a name, the second FCB went on where the first
+; stopped, a bad drive was not written and a wildcard gave 01h
+; (AFTER-REVIEW item 61 N24).
 ;=====================================================================
 vdm_fcbs:
         pushad
+        mov     ebx,edi                         ; EBX = the PSP
         lea     esi,[edi+RSP_TAIL+1]            ; past the length byte
-        push    edi
-        add     edi,RSP_FCB1
+        call    vdm_fcbarg
+        lea     edi,[ebx+RSP_FCB1]
         call    vdm_fcb1
         mov     byte ptr ds:[vdm_fcbax],al
-        pop     edi
-        add     edi,RSP_FCB2
+        call    vdm_fcbnext
+        lea     edi,[ebx+RSP_FCB2]
         call    vdm_fcb1
         mov     byte ptr ds:[vdm_fcbax+1],al
         popad
         ret
 
 ;---------------------------------------------------------------------
-; vdm_fcb1 - parse one argument at ESI into the FCB at EDI, advancing
-;            ESI past it.  AL = the result code.
+; vdm_fcb1 - ESI -> an argument (vdm_fcbarg).  29h, AL = 1, from it
+;            into the FCB at EDI: sixteen bytes, the drive, the name and
+;            the four zero bytes after it, which is all the room a PSP
+;            has (the second FCB ends four bytes short of the tail).  AL
+;            = FFh for a drive that does not exist, else 00h.  Every
+;            other register preserved.
 ;---------------------------------------------------------------------
 vdm_fcb1:
-        push    ebx
-        push    ecx
-        push    edx
-        push    edi
-        xor     ebx,ebx                         ; the result code so far
-
-        mov     byte ptr [edi],0                ; drive: the default one
-        push    edi
-        inc     edi
-        mov     ecx,11                          ; name and extension, blank
-        mov     al,' '                          ; padded, as an FCB wants
-        rep     stosb
-        ; SIXTEEN BYTES, not the thirty-seven an open FCB occupies: the
-        ; two in a PSP are sixteen apart and the second one ends four
-        ; bytes short of the command tail.  Zeroing a whole FCB here
-        ; would wipe the tail it was parsed from.
-        mov     ecx,4
-        xor     al,al
-        rep     stosb
-        pop     edi
-
-vf_skip:
-        mov     al,[esi]                        ; leading whitespace is not
-        cmp     al,' '                          ; part of the argument
-        je      vf_step
-        cmp     al,9
-        jne     vf_drive
-vf_step:
-        inc     esi
-        jmp     short vf_skip
-
-;--- "X:" in front of it ---------------------------------------------
-vf_drive:
-        cmp     byte ptr [esi+1],':'
-        jne     vf_name
-        mov     al,[esi]
-        call    fsr_fold
-        sub     al,'A'
-        jb      vf_baddrv
-        cmp     al,MAX_DRIVES
-        jae     vf_baddrv
-        inc     al                              ; 1 = A:, DOS's numbering
-        mov     [edi],al
-        add     esi,2
-        jmp     short vf_name
-vf_baddrv:
-        mov     bl,0FFh                         ; there is no such drive
-        add     esi,2
-
-;--- the name, then the extension ------------------------------------
-vf_name:
-        push    edi
-        inc     edi
-        mov     ecx,8
-        call    vdm_fcbpart
-        pop     edi
-        cmp     byte ptr [esi],'.'
-        jne     vf_done
-        inc     esi
-        push    edi
-        add     edi,9
-        mov     ecx,3
-        call    vdm_fcbpart
-        pop     edi
-vf_done:
-        mov     al,bl
-        pop     edi
-        pop     edx
-        pop     ecx
-        pop     ebx
+        push    esi
+        cmp     byte ptr [esi],'/'              ; a switch: its letters,
+        jne     vf1_parse                       ; which 29h would not take
+        inc     esi                             ; past the '/'
+vf1_parse:
+        mov     eax,2901h
+        call    k21
+        pop     esi
+        cmp     al,0FFh
+        je      vf1_out
+        xor     al,al                           ; a wildcard is no matter
+vf1_out:                                        ; to EXEC
         ret
 
 ;---------------------------------------------------------------------
-; vdm_fcbpart - copy up to ECX characters of a name from ESI to EDI,
-;               uppercased, stopping at a separator.  '*' fills the
-;               rest of the field with '?', which is what DOS's own
-;               parser does and why "*.*" arrives as eleven of them.
-;               BL collects the result code.
+; vdm_fcbnext - ESI -> an argument.  ESI -> the next one, or the CR at
+;               the end of the tail: past the argument's own characters
+;               (a switch's '/' is one of them), then vdm_fcbarg.
+; vdm_fcbarg  - ESI -> past the blanks, tabs, commas, semicolons and
+;               equal signs in front of an argument.
+;
+; The tail always ends in its CR (vdm_psp), and the CR stops both.
 ;---------------------------------------------------------------------
-vdm_fcbpart:
-        or      ecx,ecx
-        jz      vfp_eat
+vdm_fcbnext:
+        cmp     byte ptr [esi],'/'
+        jne     vfn_char
+vfn_step:
+        inc     esi
+vfn_char:
         mov     al,[esi]
-        call    vdm_sep
-        jc      vfp_end
-        cmp     al,'*'
-        je      vfp_star
-        cmp     al,'?'
-        jne     vfp_ch
-        or      bl,bl                           ; a wildcard, unless the
-        jnz     vfp_ch                          ; drive was already wrong
-        mov     bl,1
-vfp_ch:
-        call    nls_upname              ; as a file name is folded
-        mov     [edi],al
-        inc     edi
-        inc     esi
-        dec     ecx
-        jmp     short vdm_fcbpart
-vfp_star:
-        or      bl,bl
-        jnz     vfp_sfill
-        mov     bl,1
-vfp_sfill:
-        mov     al,'?'
-        rep     stosb
-        inc     esi
-        ; and everything up to the separator goes with it
-vfp_eat:
-        mov     al,[esi]
-        call    vdm_sep                         ; '.' is one of them, so an
-        jc      vfp_end                         ; extension still gets its turn
-        inc     esi
-        jmp     short vfp_eat
-vfp_end:
-        ret
-
-;---------------------------------------------------------------------
-; vdm_sep - CF set if AL ends a filename argument.  The list is DOS's,
-;           and it is longer than it looks: everything that could ever
-;           separate two things on a command line is in it.
-;---------------------------------------------------------------------
-vdm_sep:
-        cmp     al,0
-        je      vsp_yes
         cmp     al,0Dh
-        je      vsp_yes
-        cmp     al,' '
-        je      vsp_yes
-        cmp     al,9
-        je      vsp_yes
-        cmp     al,'.'
-        je      vsp_yes
-        cmp     al,':'
-        je      vsp_yes
-        cmp     al,';'
-        je      vsp_yes
-        cmp     al,','
-        je      vsp_yes
-        cmp     al,'='
-        je      vsp_yes
-        cmp     al,'+'
-        je      vsp_yes
+        je      vfn_out
+        or      al,al
+        jz      vfn_out
         cmp     al,'/'
-        je      vsp_yes
-        cmp     al,'"'
-        je      vsp_yes
-        cmp     al,'['
-        je      vsp_yes
-        cmp     al,']'
-        je      vsp_yes
-        cmp     al,'|'
-        je      vsp_yes
-        cmp     al,'<'
-        je      vsp_yes
-        cmp     al,'>'
-        je      vsp_yes
-        clc
+        je      vfn_out                         ; a switch starts the next
+        call    vdm_fcbsep
+        jne     vfn_step
+vfn_out:
+vdm_fcbarg:
+        mov     al,[esi]
+        call    vdm_fcbsep
+        jne     vfa_out
+        inc     esi
+        jmp     short vdm_fcbarg
+vfa_out:
         ret
-vsp_yes:
-        stc
+
+;--- vdm_fcbsep - ZF set if AL is a character the prompt's command line
+;--- separates arguments with: 6.22's set, measured (K61.TXT 3).  '+'
+;--- and ':' are not in it: "FOO+BAR X" and "FOO:BAR X" give X.
+vdm_fcbsep:
+        cmp     al,' '
+        je      vfs_out
+        cmp     al,9
+        je      vfs_out
+        cmp     al,','
+        je      vfs_out
+        cmp     al,';'
+        je      vfs_out
+        cmp     al,'='
+vfs_out:
         ret
 
 ;=====================================================================
@@ -681,8 +635,18 @@ vsp_yes:
 ;
 ; Failing to build one is NOT fatal: a program with no environment is
 ; a program from DOS 1, and there were plenty.
+;
+; NO STRINGS AT ALL IS 00 00, then the word and the path, as 6.22 gives
+; an INSTALL= program with no SET= before it and a 4B00h of a block that
+; holds none: DOS4SRC dos\exec.asm copies up to the first pair of zeros
+; and a C start-up looks for that pair before the word (measured,
+; K61.TXT 8).  Until 2026-12-23 there was one zero there, and a program
+; looking for its name the start-up way read past the block's end.  The
+; strings are copied up to 32K less one, the most DOS4SRC's scan takes;
+; until then 8K, and a bigger block arrived cut inside a string with
+; no 00 00 before the word.
 ;=====================================================================
-VDM_ENVMAX      EQU     8192            ; a runaway block is not copied
+VDM_ENVMAX      EQU     7FFFh           ; a runaway block is not copied
 
 vdm_env:
         pushad
@@ -718,7 +682,11 @@ ve_sized:
         call    vdm_slen
         add     ecx,eax
         add     ecx,4                           ; the empty string, the word
-        mov     ebx,ecx                         ; 0001h, and the path's NUL
+        cmp     dword ptr ds:[vdm_envstr],0     ; 0001h, and the path's NUL,
+        jne     ve_room                         ; and with no strings the
+        inc     ecx                             ; zero in front (ve_noset)
+ve_room:
+        mov     ebx,ecx
         add     ebx,15
         shr     ebx,4
         call    lm_alloc
@@ -730,10 +698,13 @@ ve_sized:
         shl     edi,4
         mov     esi,dword ptr ds:[vdm_envp]
         mov     ecx,dword ptr ds:[vdm_envstr]
+        xor     al,al
         jecxz   ve_noset
         rep     movsb
+        jmp     short ve_end
 ve_noset:
-        xor     al,al
+        stosb                                   ; no strings: 00 00
+ve_end:
         stosb                                   ; the empty string
         mov     ax,1                            ; how many things follow
         stosw
@@ -1352,6 +1323,9 @@ vt_noems:
 ; manager to name; until then an IRET is the whole of the right
 ; answer, and AH comes back unchanged rather than saying "no error".
 ;=====================================================================
+DVS_C5      EQU     DVS_CCPAD + 1               ; the CALL 5 entry (dvs_c5code)
+DVS_C5RET   EQU     12                          ; its call's return, from DVS_C5
+C5_MAXFN    EQU     24h                         ; DOS4SRC dos\ms_table.asm, MAXCALL
 vdm_stubs:
         pushad
         movzx   eax,word ptr ds:[xms_cbseg]
@@ -1372,7 +1346,14 @@ vdm_stubs:
         mov     word ptr ds:[dvs_seg],ax
 vs_have:
         call    dvs_plant
+        ; 0000:00C0, WHERE EVERY PSP'S CALL AT 5 GOES (vdm_setmem): a
+        ; jump to the CALL 5 entry, as MS-DOS keeps one there.  It is
+        ; vector 30h and the first byte of 31h, which DOS has never used
+        ; as vectors either.
         movzx   eax,word ptr ds:[dvs_seg]
+        mov     byte ptr ds:[0C0h],0EAh         ; JMP FAR
+        mov     word ptr ds:[0C1h],DVS_C5
+        mov     word ptr ds:[0C3h],ax
         shl     eax,16                          ; seg:0, the stub for 20h
         mov     edi,20h * 4
         mov     ecx,DVS_COUNT
@@ -1452,6 +1433,11 @@ dvp_next:
         add     edi,DVS_LEN
         loop    dvp_one
         mov     byte ptr [edi],0F4h             ; DVS_CCPAD
+        inc     edi                             ; DVS_C5, right behind it
+        mov     esi,OFFSET dvs_c5code
+        mov     ecx,DVS_C5LEN
+        cld
+        rep     movsb
 dvp_none:
         popad
         ret
@@ -1462,6 +1448,30 @@ dvp_none:
 ; DOS either unless a program hooks them.
 dvs_served  db  1, 1, 0, 1, 0, 1, 1, 1          ; 20h - 27h
             db  0, 1, 0, 0, 0, 0, 0, 1          ; 28h - 2Fh
+
+; THE CALL 5 ENTRY, in the stubs' spare bytes behind the ^C pad, which
+; 0000:00C0 jumps to (vdm_stubs) and so the far call at every PSP's 5
+; (vdm_setmem).  Thirteen bytes of real-mode code, the same at the
+; prompt and under Windows, with no HLT of their own: they take the far
+; call's frame apart, AH = CL, and call the INT 21h stub with an
+; interrupt's frame.  At the prompt that stub's HLT is the kernel's,
+; and vdm_h21 knows a CALL 5 by where the stub returns to (DVS_C5 +
+; DVS_C5RET): CL 00h-24h is served, a higher CL refused, as 6.22's.
+; Under Windows the stub is RMDOS's jump by then (rd_vecs) and CL is
+; not checked.  No HLT, because under standard-mode Windows this runs
+; in real mode, where a HLT waits for an interrupt.
+dvs_c5code  db      66h, 58h                    ; pop eax: far IP, far CS
+            db      58h                         ; pop ax: EAX = far CS:near IP
+            db      66h, 50h                    ; push eax: a RETF to it
+            db      8Ah, 0E1h                   ; mov ah,cl
+            db      9Ch                         ; pushf
+            db      0Eh                         ; push cs
+            db      0E8h                        ; call DVS_LEN, the INT 21h stub
+            dw      DVS_LEN - (DVS_C5 + DVS_C5RET)
+.ERRNZ  ($ - dvs_c5code) - DVS_C5RET, <DVS_C5RET is not where the CALL 5 entry's call returns>
+            db      0CBh                        ; retf
+DVS_C5LEN   EQU     $ - dvs_c5code
+.ERRNZ  (DVS_C5 + DVS_C5LEN) GT (DVS_PARAS * 16), <the CALL 5 entry is past the stubs' paragraphs>
 
 ;---------------------------------------------------------------------
 ; dvs_which - is the context standing on one of the stubs' HLTs?  CF
@@ -2438,7 +2448,7 @@ vdm_dvs:
         or      eax,eax
         jz      vdm_ccret               ; an INT 23h handler, come back
         cmp     eax,21h
-        je      vdm_s21
+        je      vdm_h21
         cmp     eax,2Fh
         je      vdm_s2F
         cmp     eax,29h
@@ -2458,6 +2468,37 @@ vdm_dvs:
 vdm_s21:
         call    vdm_ciret
         jmp     vdm_dos
+
+;--- CALL 5, the CP/M way into DOS, at the prompt: a near CALL 5, the
+;--- far call at PSP:5 (vdm_setmem), the jump at 0000:00C0 (vdm_stubs)
+;--- and dvs_c5code, which turns the frame round, AH = CL, and calls
+;--- the INT 21h stub with an interrupt's frame, back to DVS_C5 +
+;--- DVS_C5RET.  That return address is how vdm_h21 knows the call.  As
+;--- 6.22's (DOS4SRC dos\disp.asm, CALL_ENTRY): CL 00h-24h goes on as
+;--- INT 21h and back through the code's RETF; a higher CL is answered
+;--- AL = 0 and AH the caller's CS's high byte, nothing done, the flags
+;--- as they came.  AL going in is the near CALL's low byte, where 6.22
+;--- has its CS's: only 0Ch reads it.  Measured at 6.22's prompt and in
+;--- its WfW box (CALL5.COM, K61.TXT 5).  Until 2026-12-23 [5] was a
+;--- RETF, and a near CALL 5 went to 0000:return address.
+vdm_h21:
+        call    vdm_ciret
+        cmp     dword ptr [vdm_ctx+V86C_EIP],DVS_C5 + DVS_C5RET
+        jne     vdm_dos
+        movzx   eax,word ptr ds:[dvs_seg]
+        cmp     eax,dword ptr [vdm_ctx+V86C_CS]
+        jne     vdm_dos
+        cmp     byte ptr [vdm_ctx+V86C_EAX+1],C5_MAXFN  ; AH, the caller's CL
+        jbe     vdm_dos
+        call    vdm_cpop                ; the code's RETF, taken here: the
+        mov     ecx,eax                 ; near CALL's return address
+        call    vdm_cpop                ; and the caller's CS
+        mov     dword ptr [vdm_ctx+V86C_EIP],ecx
+        mov     dword ptr [vdm_ctx+V86C_CS],eax
+        mov     byte ptr [vdm_ctx+V86C_EAX],0   ; DOS4SRC's BADCALL: AL = 0
+        mov     byte ptr [vdm_ctx+V86C_EAX+1],ah
+        jmp     vdm_loop
+
 vdm_s20:
         call    vdm_ciret
         cmp     byte ptr ds:[irx_busy],0        ; nothing to end in an
@@ -2838,12 +2879,21 @@ d12_pcset:
 ;--- 16h: the file table entry of the system file number in BX.  There
 ;--- is none in DOS's format for a guest to read (the kernel's own table
 ;--- is 32-bit, above the megabyte), so the answer is the one 6.22 gives
-;--- a number past its tables: CF set, AX the pushed word.  (6.22 also
-;--- takes its tables' count off BX and leaves ES:DI at the chain's
-;--- end, offset FFFFh - DOS4SRC dos\util.asm, SFFromSFN; not here.)
+;--- a number past its tables: CF set, AX the pushed word, BX less the
+;--- entries the chain a guest walks holds (vdm_gsftn), and ES:DI that
+;--- chain's last link, FFFF:FFFF.  DOS4SRC dos\util.asm, SFFromSFN,
+;--- takes each block's count off BX on the way down; 6.22 measured at
+;--- its prompt with FILES=40 and 25 and in its WfW box (BX 28h -> 0 and
+;--- FFFFh -> FFD7h at 40; K61.TXT 2).  A number under the count, which
+;--- 6.22 finds, wraps here the same way.  Until 2026-12-23 BX and ES:DI
+;--- came back as they went in (AFTER-REVIEW item 61 N16).
 d12_sft:
         mov     eax,[d12_arg]
         mov     word ptr [vdm_ctx+V86C_EAX],ax
+        call    vdm_gsftn                       ; -> ECX
+        sub     word ptr [vdm_ctx+V86C_EBX],cx
+        mov     word ptr [vdm_ctx+V86C_EDI],0FFFFh
+        mov     dword ptr [vdm_ctx+V86C_ES],0FFFFh
         or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
         jmp     d12_done
 
@@ -3569,14 +3619,18 @@ vdm_setpsp:
 ; not of the current PSP: 6.22 takes the code segment for the PSP, as
 ; DOS 1 did, and a .COM's CS is its PSP.  Its 256 bytes, then the 20
 ; handles from the table its 34h points to into the new 18h - copied,
-; not held again, so no reference count moves - and then SETMEM's own:
-; INT 20h at 0; vectors 22h-24h out of the interrupt table at 0Ah; 32h
-; = 20 and 34h = DX:0018; FFFF:FFFF at 38h; the version 30h gives a
-; DOS program at 40h; INT 21h and RETF at 50h; and at 5 a far call,
+; not held again, so no reference count moves - and then SETMEM's own
+; (vdm_setmem, which EXEC's PSP has too): INT 20h at 0; vectors 22h-24h
+; out of the interrupt table at 0Ah; 32h = 20 and 34h = DX:0018;
+; FFFF:FFFF at 38h; INT 21h and RETF at 50h; and at 5 a far call,
 ; F01D:FEF0 when the copy's top of memory ([2], kept) is 0FFFh or more
 ; paragraphs above DX, else 0000:00C0, with AL the low byte of the
 ; offset DOS 4 counts from that distance (6.22's, every one of 19
-; distances measured).  The parent, the environment and the rest are
+; distances measured).  At 40h the version a program SETVER does not
+; list is told, whatever the caller is told: a program SETVER lists as
+; 5.00 gets 06 16 there from 6.22's 26h, 05 00 in its own PSP (measured,
+; K61.TXT 7; AFTER-REVIEW item 61 Q18).  It was the caller's until
+; 2026-12-23.  The parent, the environment and the rest are
 ; the copy's.  The current PSP stays; the flags and every other
 ; register come back as they went in.  Until 2026-12-23 26h failed here
 ; (AX = 1, CF; AFTER-REVIEW item 61 N15), and 6.22's DEBUG with no file
@@ -3615,34 +3669,11 @@ vdm_newpsp:
         mov     ecx,20
         rep     movsb
         pop     edi
-        mov     word ptr [edi+RSP_INT20],20CDh
-        mov     ax,word ptr [edi+RSP_MEMTOP]
-        sub     ax,word ptr [vdm_ctx+V86C_EDX]  ; paragraphs above DX
-        mov     edx,000000C0h                   ; 0000:00C0
-        cmp     ax,0FFFh
-        jb      vnp_near
-        mov     ax,0FFFh                        ; DOS 4's MAXDIF, at most
-        mov     edx,0F01DFEF0h                  ; F01D:FEF0
-vnp_near:
-        mov     byte ptr [edi+RSP_DISP],9Ah     ; CALL FAR
-        mov     dword ptr [edi+RSP_DISP+1],edx
-        shl     al,4                            ; the offset's low byte
+        call    vdm_setmem                      ; [2] is the copy's
         mov     byte ptr [vdm_ctx+V86C_EAX],al
-        mov     eax,dword ptr ds:[22h*4]
-        mov     [edi+RSP_TERM],eax
-        mov     eax,dword ptr ds:[23h*4]
-        mov     [edi+RSP_CTRLC],eax
-        mov     eax,dword ptr ds:[24h*4]
-        mov     [edi+RSP_CRITERR],eax
-        mov     word ptr [edi+RSP_JFTLEN],20
-        mov     word ptr [edi+RSP_JFTPTR],RSP_JFT
-        mov     ax,word ptr [vdm_ctx+V86C_EDX]
-        mov     word ptr [edi+RSP_JFTPTR+2],ax
-        mov     dword ptr [edi+RSP_NEXT],-1
-        call    sv_dosver                       ; -> DX
-        mov     [edi+RSP_VERSION],dx
-        mov     word ptr [edi+RSP_DOSCALL],21CDh
-        mov     byte ptr [edi+RSP_DOSCALL+2],0CBh
+        xor     esi,esi                         ; no name: what a program
+        call    sv_find                         ; SETVER does not list is told
+        mov     [edi+RSP_VERSION],ax
         jmp     vdm_loop
 vnp_deny:
         mov     ax,ERR_ACCESS
@@ -4015,11 +4046,7 @@ vl_lastok:
         ; first cannot hold them all: a block with no entries in it is
         ; not a thing DOS ever made, and a walker is entitled to stop
         ; at one or divide by it.
-        mov     ecx,dword ptr ds:[files_max]
-        cmp     ecx,GSFT_ENTRIES
-        jbe     vl_filesok
-        mov     ecx,GSFT_ENTRIES
-vl_filesok:
+        call    vdm_gsftn
         mov     edx,ecx
         cmp     edx,GSFT_N1
         jbe     vl_files1
@@ -4049,6 +4076,20 @@ vl_files2:
         ret
 vlf_none:
         stc
+        ret
+
+;---------------------------------------------------------------------
+; vdm_gsftn - ECX = the file table entries the chain a guest walks
+;             holds in all: FILES=, at most GSFT_ENTRIES.  vdm_lolfresh
+;             shares them out between the two blocks, and a failed
+;             1216h takes them off BX (d12_sft).  Nothing else changed.
+;---------------------------------------------------------------------
+vdm_gsftn:
+        mov     ecx,dword ptr ds:[files_max]
+        cmp     ecx,GSFT_ENTRIES
+        jbe     vgn_out
+        mov     ecx,GSFT_ENTRIES
+vgn_out:
         ret
 
 ;---------------------------------------------------------------------

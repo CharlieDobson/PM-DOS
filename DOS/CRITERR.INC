@@ -392,6 +392,15 @@ cd_raise:
         call    crit_area               ; -> AH = the area bits
         or      ah,CE_FAIL_OK OR CE_RETRY_OK
         or      ah,[dio_wr]
+        ; A DISKETTE GONE AT A WRITE'S MEDIA CHECK IS "WRITING": the
+        ; check (flp_chkmedia) reads, and asks before the write is
+        ; tried, but the call that met it writes, and MS-DOS 6.22 asks
+        ; about that write (AH 3Fh; measured, K61.TXT 6).  It said
+        ; "reading" until 2026-12-23 (AFTER-REVIEW item 61 N6).
+        cmp     byte ptr [crit_gonevol],0
+        je      cd_wrsel
+        or      ah,[crit_wrsel]
+cd_wrsel:
 
         mov     al,[dio_drv]
         call    bios2log                ; the handler speaks A: = 0
@@ -1397,6 +1406,8 @@ crit_unwound:
 ;               Everything preserved.
 ;---------------------------------------------------------------------
 crit_forget:
+        mov     byte ptr [crit_wrsel],0 ; a write abandoned with it never
+                                        ; gets back to sft_selwr to say so
         cmp     byte ptr [crit_gonevol],0
         je      cfo_out
         pushad
@@ -1497,7 +1508,10 @@ crit_exiting db 0                       ; a program's end is closing its
 crit_gonevol db 0                       ; a diskette that does not read is
                                         ; being asked about: its letter + 1
                                         ; (flp_chkmedia, crit_forget)
-            db  0,0
+crit_wrsel  db  0                       ; CE_WRITE while a write selects
+                                        ; its volume (sft_selwr): that
+                                        ; media check asks "writing"
+            db  0
 
 crit_dwr    dd  -1                      ; a disk write being asked about:
                                         ; its code (cd_raise), -1 if not -
