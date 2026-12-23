@@ -6,7 +6,8 @@
 ; when the default cache gave up 128K of its tables in RMDOS's segment
 ; for code, and on 2026-12-09, when the cache left for RMCACHE.SYS.  The
 ; kernel has each of these too (INT21.INC, CRITERR.INC), measured
-; against MS-DOS 6.22 and Windows 98 (KERN3.TXT, K3W.COM).
+; against MS-DOS 6.22 and Windows 98 (KERN3.TXT, K3W.COM).  INT 2Fh's
+; 1213h, which an INT 24h handler asks, came on 2026-12-22 (i2F_dos12).
 ;=====================================================================
 
 ;---------------------------------------------------------------------
@@ -249,6 +250,39 @@ rcc_dev     dd  -1                      ; the header rd_ccrit shows: a
             dw  8000h                   ; character device, the attribute of
             dw  0, 0                    ; PRN's or AUX's, and the name
             db  8 dup(' ')
+
+;---------------------------------------------------------------------
+; i2F_dos12 - INT 2Fh AH=12h, DOS's own services: i2F's (RMINFO.INC),
+;            here behind the slots for the room.  1213h alone is
+;            answered: the character in the word the caller pushed
+;            before the INT, in upper case as a file name's character
+;            is (rd_nlsup: a to z, and from 80h up the country's table,
+;            which 6502h and 6504h both hand out).  As MS-DOS 6.22
+;            answers, measured (U13.EXE, H57.TXT 15): AL = the
+;            character, AH = the pushed word's high byte, CF clear, and
+;            the word left on the stack for the caller.  An INT 24h
+;            handler folds its key through 1213h - MS-DOS 6.22's
+;            COMMAND.COM does - and with AL = 0 for every key, that
+;            COMMAND.COM as a box's shell asked "Abort, Retry, Fail?"
+;            for ever.  Any other 12xxh: AL = 0, as before.
+;---------------------------------------------------------------------
+i2F_dos12:
+        cmp     al,13h
+        jne     i2F_d12no
+        push    bp
+        mov     bp,sp
+        mov     ax,[bp+8]               ; the word under IP, CS and FLAGS
+        and     byte ptr [bp+6],NOT 1   ; CF clear in the FLAGS IRET takes
+        push    ds
+        push    cs
+        pop     ds                      ; rd_nlsup reads rd_lowseg
+        call    rd_nlsup
+        pop     ds
+        pop     bp
+        iret
+i2F_d12no:
+        mov     al,0
+        iret
 
 ;=====================================================================
 ; THE BYTE 4401h GAVE (f44_set, RMIOCTL.INC), read and written by as

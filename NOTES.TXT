@@ -46753,3 +46753,41 @@ agent's, and no other file in BIN changed.  RUNTESTS -All matched 137 x
 IMAGES; the VM's HD16 (by FATREPL) and HD32 (by fat32put) with the
 seven programs, and PMDOS.IMG and PMDOS2.IMG whole from IMAGES (the
 second disk carries some of them).  The VM's boot check the same.
+
+MS-DOS 6.22'S COMMAND.COM AS A WINDOWS BOX'S SHELL TAKES AN ANSWER TO A
+DISK QUESTION (2026-12-22; AFTER-REVIEW.TXT item 61, B6;
+C:\Temp\pmk\h57\H57.TXT section 15)
+  - RMDOS answered every INT 2Fh AH=12h call with AL = 0.  MS-DOS
+6.22's COMMAND.COM upper-cases the key read at a disk question with
+1213h, so as the shell of a Windows box it took no key as an answer and
+asked "Abort, Retry, Fail?" for ever.  1213h now answers as MS-DOS 6.22
+does, measured: AL = the character in the word pushed before the INT,
+in upper case by the table file names use (a to z, and from 80h up the
+country's table that 6502h and 6504h hand out), AH = that word's high
+byte, CF clear.  Every other 12xxh call still answers AL = 0.  PM-DOS's
+own shell does not ask 1213h, and the kernel at the PM-DOS prompt
+answered 1213h already (VDM.INC, dos12_int2F).
+  Routines: RMINFO.INC i2F (AH=12h goes to i2F_dos12; i2F_none is
+gone); RMDEV3.INC i2F_dos12, new, behind the stack slots, which calls
+rd_nlsup (RMINFO.INC).
+  Files: DOS\RMINFO.INC, DOS\RMDEV3.INC.
+  NEW SIZES: BIN\RMDOS.SYS 59,005 (was 58,979).  The change gives 3
+bytes back to the room in front of the stack slots (63 -> 66) and takes
+28 bytes of the room behind them (78 -> 50), as the build's own checks
+count them.  No DOS box memory: the largest free block in a box is
+473,872 bytes before and after.
+Tested in QEMU in WfW 3.11 boxes: 1213h for all 256 characters, against
+MS-DOS 6.22's box and prompt; MS-DOS 6.22's COMMAND.COM as the box's
+shell, a program's output redirected to a diskette taken out while the
+program waits, answered A, R and F in lower and upper case, and DIR A:
+with no disk, against MS-DOS 6.22's own box; PM-DOS's own COMMAND.COM
+the same, with the same screens as before.  RUNTESTS -All and NLSTESTS
+matched, with SFTSCAN.OUT's line 16 re-recorded on the seven CPU rows
+(baseline\).  375 warnings.
+  DELIVERED: merged here on 8a66b3a; RMDOS.SYS the same as the agent's,
+and no other file in BIN changed.  RUNTESTS -All: SFTSCAN.OUT's line 16
+moved as the agent's, recorded again by a full -All -Update; a plain
+-All then matched 137 x 7 and both display rows, and NLSTESTS matched.
+IMAGES; the VM's HD16 (by FATREPL) and HD32 (by fat32put) with
+RMDOS.SYS, and PMDOS.IMG whole from IMAGES.  The VM's boot check the
+same.

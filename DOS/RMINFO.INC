@@ -1243,7 +1243,7 @@ ENDIF
         cmp     ax,4680h
         je      i2F_iret
         cmp     ah,12h
-        je      i2F_none                ; DOS's own internal services
+        je      i2F_dos12               ; DOS's own services (RMDEV3.INC)
         iret
 
 ;---------------------------------------------------------------------
@@ -1377,9 +1377,6 @@ i2F_dm5no:
 i2F_dmdone:
         mov     ax,0B97Ch
         mov     dx,0A2ABh
-        iret
-i2F_none:
-        mov     al,0
         iret
 
 ;--- 11h: the network redirector - none, if the call has got this far.
