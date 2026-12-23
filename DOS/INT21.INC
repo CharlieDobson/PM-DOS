@@ -11168,6 +11168,9 @@ fn4C:
         ; global handle table and no owner, a child's exit would take
         ; the shell's open batch file down with it - which is exactly
         ; what happened the first time CHOICE became an external.
+        ; An Abort asked in the sweep is a Fail (cr_answered), until the
+        ; files are on the disk.
+        mov     byte ptr [crit_exiting],1
         mov     esi,OFFSET sft_tbl + 3 * SFT_LEN
         mov     ecx,MAX_HANDLES - 3
         mov     edx,[cur_own]
@@ -11206,6 +11209,7 @@ f4C_next:
         ; which is the promise the write cache is only allowed to
         ; exist on.
         call    dos_commit
+        mov     byte ptr [crit_exiting],0
 
         ; A HANDLER OF THIS PROGRAM'S MAY BE WHAT CALLED 4Ch, and if so
         ; it is not going back.  COMMAND's INT 23h handler does exactly
@@ -11259,8 +11263,7 @@ f4C_next:
         mov     eax,[exec_depth]        ; and the floating-point state it
         call    fps_back                ; had, whatever the child left
         call    term_vectors
-        mov     byte ptr [crit_busy],0  ; an abort has finished unwinding
-        mov     byte ptr ds:[DOS_ERRFLG],0
+        call    crit_unwound            ; an abort has finished unwinding
         mov     esp,[edi+XN_EBP]        ; its frame is intact again
         mov     ebp,esp
         ; THE FONT A CODE PAGE DRIVER IN UPPER MEMORY IS OWED, if
@@ -11313,8 +11316,7 @@ f4C_stdisdev:
         add     esi,SFT_LEN
         loop    f4C_std
         call    term_vectors            ; the kernel's own handlers back
-        mov     byte ptr [crit_busy],0  ; an abort has finished unwinding
-        mov     byte ptr ds:[DOS_ERRFLG],0
+        call    crit_unwound            ; an abort has finished unwinding
         jmp     shell_restart           ; in DOSMAIN.ASM
 
 ;---------------------------------------------------------------------
@@ -13196,7 +13198,16 @@ sn_lp:
         imul    esi,SFT_LEN
         add     esi,OFFSET sft_tbl
         test    dword ptr [esi+SFT_FLAGS],SFTF_INUSE
-        jz      sn_have
+        jnz     sn_next
+        ; NOR ONE A DOS PROGRAM'S TABLE STILL NAMES: a slot taken away by
+        ; a disk change (sft_dropdrv) keeps its table entries and their
+        ; count until they are closed.  Handed out again, the new file
+        ; had the old entries' count on it, and its last close only took
+        ; that count down: the file stayed open, and a delete of it was
+        ; a sharing violation (H57.TXT section 14, B3).
+        cmp     byte ptr [jft_ref+ebx],0
+        je      sn_have
+sn_next:
         inc     ebx
         jmp     short sn_lp
 sn_have:
@@ -15777,8 +15788,7 @@ fF1_mend:
 ;--- says so first.  Real DOS's error-mode flag lives in the SDA and
 ;--- gets put back by hand for exactly the same reason.
 fF1_crit:
-        mov     byte ptr [crit_busy],0
-        mov     byte ptr ds:[DOS_ERRFLG],0
+        call    crit_unwound            ; and no program's end is swept
 
         ; AND THE HANDLER ITSELF IS NOT COMING BACK.  This call already
         ; meant "I am leaving by a route of my own" - it exists because

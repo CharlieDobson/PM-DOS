@@ -1396,11 +1396,28 @@ ENDIF                                   ; can make it wait (RME9.INC)
         ; draws the same line (DOS4SRC dos/disp.asm, DskROut) and puts
         ; DOS back together there; crit_abandon does it here.  BP is the
         ; caller's frame, on the caller's stack, which SS still is.
+        ;
+        ; AND 33h, 50h, 51h AND 62h, which MS-DOS answers on the caller's
+        ; stack before InDOS, the error-mode test and the PSP's stack
+        ; stamp (DOS4SRC dos\disp.asm, SAVREGS).  A handler may ask them
+        ; and go back to DOS: COMMAND.COM's asks 62h at every question.
+        ; They were taken for its going home until 2026-12-22, and the
+        ; call being asked about lost its stack slot under it: every
+        ; question in a Windows box hung the box (H57.TXT section 14, B1).
+        ; They leave the PSP's stamp (2Eh) alone, as SAVREGS does.
         cmp     byte ptr [rd_errmode],0
         je      i21_newcall
         mov     al,byte ptr [bp+F_AX+1]
         cmp     al,59h
         je      i21_cerrkeep
+        cmp     al,62h
+        je      i21_savregs
+        cmp     al,33h
+        je      i21_savregs
+        cmp     al,50h
+        je      i21_savregs
+        cmp     al,51h
+        je      i21_savregs
         or      al,al
         jz      i21_abandon
         cmp     al,0Ch
@@ -1429,6 +1446,7 @@ i21_cerrkeep:                           ; may be asked one of its own
         mov     word ptr es:[2Eh],dx
         mov     word ptr es:[30h],cx
         pop     es
+i21_savregs:
 
         mov     al,[rd_stkdep]
         push    ax                      ; the caller's PSP, at this level

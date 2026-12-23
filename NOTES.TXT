@@ -46499,3 +46499,92 @@ and no other file in BIN changed.  RUNTESTS -All matched 137 x 7 and
 both display rows, and NLSTESTS matched; no baseline moved.  IMAGES;
 the VM's HD16 (by FATREPL) and HD32 (by fat32put) with PMIO.SYS, and
 PMDOS.IMG whole from IMAGES.  The VM's boot check the same.
+
+A DISKETTE THAT DOES NOT READ IS ASKED ABOUT AND KEPT (2026-12-22;
+AFTER-REVIEW.TXT item 61, B2-B4; C:\Temp\pmk\h57\H57.TXT section 14)
+  - The media check took a diskette that did not read for a different
+disk.  The disk's open files were closed from under their programs,
+and its FAT and the writes owed to it were dropped, before the question
+was asked.  Retry with the disk back in then wrote nothing of an open
+file: W57's 10 bytes came out as 0 (MS-DOS 6.22: 10).  The floppy
+driver now tells "no disk that reads" apart from "another disk".  The
+volume layer asks the question there and keeps everything: Retry
+reads again, Fail fails the call with 83, and an Abort forgets the
+disk as before, so the closes that come after the Abort ask nothing.
+  - A close of a handle whose file a disk change had taken away
+answered 6 and left the table entry and its count behind.  A program
+that put such an entry back (COMMAND.COM's redirection) kept a count on
+a slot nothing could close.  The next file opened in that slot stayed
+open after its last close, and the next open of that file was a
+sharing violation.  At the prompt, after "COMMAND /C X.BAT" lost its
+diskette and was answered Abort, every command failed with "General
+failure reading drive C".  The close now empties the entry and lets
+the count go, and still answers 6, as MS-DOS frees the handle before
+the close (DOS4SRC dos\handle.asm, $Close).  A slot that a program's
+table still names is not handed out again.
+  - 46h emptied CX's entry only after closing CX's file, and AX came
+back as it went in.  CX's entry is now emptied first, the copy is made
+whatever that close answers, and AX = CX, as on MS-DOS 6.22.
+  - An Abort asked while a program's files are closed at its end is a
+Fail, as DOS 4 has it (fAborting).  The Abort was a second end: at the
+prompt, CMD.EXE's own end, with the sweep left half done, and the next
+program's AUX and PRN came up as 05 and 06 instead of 04 and 05.
+  Files: DOS\JFT.INC, DOS\INT21.INC, DOS\CRITERR.INC, DOS\VDM.INC,
+DOS\FAT.INC, IO\FLOPPY.INC.
+  NEW SIZES: BIN\PMDOS.SYS 216,548 (216,544).  The code grew by 201
+bytes into the padding in front of the data page, which is 1,270
+bytes now (1,471).  BIN\PMIO.SYS 95,219 (95,203).  RMDOS.SYS,
+PMDOS.386 and COMMAND.COM are the same.  No DOS box memory.
+Tested in QEMU, with a program's output, PAUSE's, and a nested COMMAND
+/C's redirected to a diskette taken out while they wait, answered
+Abort, Retry and Fail: on PM-DOS at the prompt (SHELL=COMMAND.COM /P),
+with MS-DOS 6.22's COMMAND.COM as the inner shell, with another
+diskette put in, and in a WfW 3.11 box; and against MS-DOS 6.22 at its
+prompt and in a box.  RUNTESTS -All matched, 137 x 7 and both display
+rows, with SFTSCAN.OUT lines 12-15 re-recorded on the seven CPU rows
+(the lines move with the sizes; patch-k\baseline); NLSTESTS matched.
+375 warnings.
+
+A DISK QUESTION IN A WINDOWS BOX NO LONGER HANGS THE BOX (2026-12-22;
+AFTER-REVIEW.TXT item 61, B1 and B5; C:\Temp\pmk\h57\H57.TXT
+section 14)
+  - While an INT 24h handler runs, RMDOS took any call but 01h-0Ch and
+59h as the handler having gone back to its program, and gave back the
+stack slot of the call the question was about.  COMMAND.COM's handler
+asks 62h at every question, so every disk question in a Windows box
+hung the box (Abort and Fail), or blanked the box and asked again
+(Retry).  33h, 50h, 51h and 62h now pass that test, as MS-DOS answers
+these four before InDOS, the error mode and the PSP's stack stamp
+(DOS4SRC dos\disp.asm, SAVREGS).  They leave the stamp alone, as
+SAVREGS does.  MS-DOS 6.22's COMMAND.COM asks 51h there.
+  - A process that is its own parent, such as the shell of a box, had
+its handles and memory taken by an Abort in its own call, and then the
+machine reset.  Such a process now keeps everything and goes to its
+terminate address on its own stack, as DOS 4's reset_environment sends
+it (DOS4SRC dos\ctrlc.asm), and the shell's prompt comes back, as on
+MS-DOS 6.22.  The PSP RMDOS was handed still ends as before.  PM-DOS's
+shell makes an Abort in its own command a Fail, so it does not take
+this path as it stands; a test build of the shell that answers Abort as
+Abort does, and so does MS-DOS 6.22's COMMAND.COM as a box's shell.
+  Routines: RMDOS.ASM i21 (the error-mode test, label i21_savregs);
+RMMEM.INC term_common (label tc_going; the own-parent jump to
+term_home is gone).
+  Files: DOS\RMDOS.ASM, DOS\RMMEM.INC.
+  NEW SIZES: BIN\RMDOS.SYS 58,892, the same (the stack slots are
+pinned).  The change takes 30 bytes of the room in front of the stack
+slots (92 -> 62) and none of the room behind.  No DOS box memory.
+Tested in QEMU in WfW 3.11 boxes: a program's output and PAUSE's
+redirected to a diskette taken out while they wait, answered Abort,
+Retry and Fail, alone and in a nested COMMAND /C; DIR A: with no disk,
+with PM-DOS's shell, a test build of it, and MS-DOS 6.22's
+COMMAND.COM; against MS-DOS 6.22's box.  RUNTESTS -All and NLSTESTS
+matched, with SFTSCAN.OUT's line 14 re-recorded (patch-k\baseline).
+375 warnings.
+  DELIVERED (both entries): merged here on 3ac3bab; PMDOS.SYS and
+RMDOS.SYS the same as the agent's, and PMIO.SYS 95,219 (the agent's
+95,215 and N5's 4 bytes).  RUNTESTS -All: only SFTSCAN moved, recorded
+again by a full -All -Update and the same as the agent's; a plain -All
+then matched 137 x 7 and both display rows, and NLSTESTS matched.
+IMAGES; the VM's HD16 (by FATREPL) and HD32 (by fat32put) with
+PMDOS.SYS, PMIO.SYS and RMDOS.SYS, and PMDOS.IMG whole from IMAGES.
+The VM's boot check the same.

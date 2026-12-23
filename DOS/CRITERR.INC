@@ -1323,7 +1323,22 @@ cr_answered:
         call    crit_allowed            ; an answer the error does not allow
         mov     al,[crit_resp]
         cmp     al,CERR_ABORT
+        jne     cr_notabort
+        ; AN ABORT WHILE A PROGRAM'S FILES ARE BEING CLOSED AT ITS END IS
+        ; A FAIL, allowed or not: the program is ending already, and a
+        ; second 4Ch from inside its sweep ends whoever is running next -
+        ; its parent in a box, and at the prompt CMD.EXE itself, once
+        ; vdm_done has said the box is over (vdm_busy 0).  The sweep was
+        ; left half done each time: an entry of the box's first program
+        ; was never let go, and its AUX and PRN slots stayed in use
+        ; (H57.TXT section 14, B4).  DOS 4 turns such an Abort into a
+        ; Fail (DOS4SRC dos\ctrlc.asm, HardErr: fAborting, set in
+        ; reset_environment for every way out).
+        cmp     byte ptr [crit_exiting],0
         je      cr_abort
+        mov     al,CERR_FAIL
+        mov     [crit_resp],al
+cr_notabort:
         cmp     al,CERR_FAIL
         jne     crr_out
         inc     dword ptr [crit_nfail]  ; for RECYCLE.INC: see crit_nfail
@@ -1354,10 +1369,45 @@ cr_abort:
         call    crit_wrfail
 cra_go:
         call    crit_hdrback
+        call    crit_forget             ; a diskette that did not read
         mov     byte ptr [crit_busy],1
         mov     byte ptr ds:[DOS_ERRFLG],1
         mov     ax,4C00h
         int     21h
+
+;---------------------------------------------------------------------
+; crit_unwound - a call abandoned by an unwind (an Abort or ^C's 4Ch, a
+;                handler that went home): no handler is running, and no
+;                program's end is being swept any more.  Everything
+;                preserved.
+;---------------------------------------------------------------------
+crit_unwound:
+        call    crit_forget             ; (a handler that went home)
+        mov     byte ptr [crit_busy],0
+        mov     byte ptr ds:[DOS_ERRFLG],0
+        mov     byte ptr [crit_exiting],0
+        ret
+
+;---------------------------------------------------------------------
+; crit_forget - an Abort, or a handler that went home, at the question
+;               a diskette that does not read was asked about
+;               (flp_chkmedia): the disk is forgotten, as a changed one
+;               is (flp_forget), and the files the call leaves open on
+;               it are closed with nothing written and nothing asked.
+;               Everything preserved.
+;---------------------------------------------------------------------
+crit_forget:
+        cmp     byte ptr [crit_gonevol],0
+        je      cfo_out
+        pushad
+        mov     al,[crit_gonevol]
+        mov     byte ptr [crit_gonevol],0
+        dec     al
+        call    vol_swap                ; its volume, mounted or not; the
+        call    flp_forget              ; handler may have loaded another
+        popad
+cfo_out:
+        ret
 
 ;=====================================================================
 ; int24_default - what a program with no handler of its own gets.
@@ -1441,6 +1491,13 @@ crit_nfail  dd  0                       ; critical errors answered Fail,
                                         ; tried as well - one question
                                         ; for one DEL on a write-protected
                                         ; floppy, not two
+crit_exiting db 0                       ; a program's end is closing its
+                                        ; files: an Abort is a Fail
+                                        ; (cr_answered; fn4C, vdm_cleanup)
+crit_gonevol db 0                       ; a diskette that does not read is
+                                        ; being asked about: its letter + 1
+                                        ; (flp_chkmedia, crit_forget)
+            db  0,0
 
 crit_dwr    dd  -1                      ; a disk write being asked about:
                                         ; its code (cd_raise), -1 if not -

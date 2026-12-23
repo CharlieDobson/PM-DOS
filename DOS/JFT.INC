@@ -353,7 +353,7 @@ jp_close:
         movzx   ebx,word ptr [ebp+F_EBX]
         mov     edx,ebx
         call    jft_h2s
-        jc      jp_badh
+        jc      jp_cdrop
         mov     byte ptr [esi+edx],0FFh
         call    jft_release
         jnc     jp_ok
@@ -369,6 +369,28 @@ jp_close:
         stc
         ret
 
+        ; AN ENTRY WHOSE SLOT WAS DROPPED goes too, and its reference, and
+        ; the answer is 6 as for any handle that names nothing.  A disk
+        ; seen to change takes the slots of its open files away
+        ; (sft_dropdrv) and leaves the tables naming them; this close was
+        ; error 6 with the entry and the count left behind until
+        ; 2026-12-22, and a program that put the entry back (COMMAND's
+        ; redir_pop) kept a count on a slot that nothing could close.  The
+        ; next file opened in that slot was never closed, and a delete of
+        ; it was a sharing violation (H57.TXT section 14, B3).  A 3Eh of
+        ; such a handle on MS-DOS 6.22 empties the entry and lets the
+        ; file's reference go before anything is asked (DOS4SRC
+        ; dos\handle.asm, $Close: FreeJFN before DOS_Close).
+jp_cdrop:
+        cmp     edx,ecx
+        jae     jp_badh
+        movzx   ebx,byte ptr [esi+edx]
+        cmp     ebx,MAX_HANDLES
+        jae     jp_badh                 ; closed already: nothing to let go
+        mov     byte ptr [esi+edx],0FFh
+        call    jft_release             ; a count only: the slot is not
+        jmp     jp_badh                 ; in use, and nothing is closed
+
 ;--- 45h: a second entry naming the same slot -------------------------
 jp_dup:
         movzx   ebx,word ptr [ebp+F_EBX]
@@ -382,6 +404,13 @@ jp_dup:
         jmp     jp_ok
 
 ;--- 46h: CX names what BX names; what CX named is let go first --------
+; AS 3Eh LETS IT GO: CX's entry is empty before its file is closed or
+; written, so a question that close asks sees CX closed, and a Fail
+; there still makes the copy (DOS4SRC dos\handle.asm, $Dup2: $Close of
+; CX, its answer not looked at, then the dup).  AX = CX, as $Dup2's
+; answer is (MS-DOS 6.22: CF clear, AX 6 for CX 6; H57.TXT section 13).
+; The new entry went in first and AX was left as it came until
+; 2026-12-22 (B2).
 jp_dup2:
         movzx   ebx,word ptr [ebp+F_EBX]
         call    jft_h2s
@@ -389,15 +418,20 @@ jp_dup2:
         movzx   edx,word ptr [ebp+F_ECX]
         cmp     edx,ecx
         jae     jp_badh
+        mov     word ptr [ebp+F_EAX],dx
         movzx   eax,byte ptr [esi+edx]
         cmp     eax,ebx
         je      jp_ok                   ; already the same file
-        mov     [esi+edx],bl
-        inc     byte ptr [jft_ref+ebx]
+        mov     byte ptr [esi+edx],0FFh
         cmp     eax,MAX_HANDLES
-        jae     jp_ok                   ; CX was closed: nothing to let go
+        jae     jp_d2put                ; CX was closed: nothing to let go
+        push    ebx
         mov     ebx,eax
         call    jft_release
+        pop     ebx
+jp_d2put:
+        mov     [esi+edx],bl
+        inc     byte ptr [jft_ref+ebx]
         jmp     jp_ok
 
 ;--- 67h: a bigger table, in the program's own memory -----------------

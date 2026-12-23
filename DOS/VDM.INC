@@ -2294,8 +2294,7 @@ crit_direct:
         mov     dword ptr ds:[dpmi_rmact],0     ; as dpmi_rmdone leaves them
         mov     eax,dword ptr ds:[dpmi_rmesp0]
         mov     dword ptr ds:[TSS_BASE + TSS_ESP0],eax
-        mov     byte ptr [crit_busy],0          ; as crit_raise leaves them
-        mov     byte ptr ds:[DOS_ERRFLG],0
+        call    crit_unwound                    ; as crit_raise leaves them
         mov     byte ptr ds:[DOS_INDOS],0       ; and the call is not in DOS
         mov     esp,dword ptr ds:[vdm_esp]
         jmp     vdm_loop
@@ -6010,8 +6009,7 @@ vdm_killprog:
         mov     esp,dword ptr ds:[vdm_esp]
         mov     byte ptr ds:[DOS_INDOS],0       ; the box runs idle; vdm_done
         sti                                     ; puts the shell's depth back
-        mov     byte ptr [crit_busy],0
-        mov     byte ptr ds:[DOS_ERRFLG],0
+        call    crit_unwound
         mov     dword ptr ds:[vdm_gframe],0
         mov     dword ptr ds:[dpmi_rmact],0     ; a simulated interrupt in
                                                 ; flight has gone with the stack
@@ -6036,8 +6034,7 @@ vkp_inner:
         mov     esp,eax
         mov     byte ptr ds:[DOS_INDOS],0
         sti
-        mov     byte ptr [crit_busy],0
-        mov     byte ptr ds:[DOS_ERRFLG],0
+        call    crit_unwound
         mov     dword ptr ds:[vdm_gframe],0
         mov     ax,word ptr [d32_map]
         call    std_set
@@ -6269,6 +6266,9 @@ vd_outer:
 ;=====================================================================
 vdm_cleanup:
         pushad
+        ; AN ABORT ASKED IN HERE IS A FAIL (cr_answered): the program is
+        ; ending already, and the sweep has to finish.
+        mov     byte ptr [crit_exiting],1
         ; INT 22h, 23h and 24h go back to what the program's PSP saved,
         ; which is what they were when it started - DOS does this on
         ; every way out, a TSR's included.  This did not, so a program
@@ -6386,6 +6386,7 @@ vt_resident:
         ; comes here too, and is committed as well - it has ended as
         ; far as anybody waiting for its output is concerned.
         call    dos_commit
+        mov     byte ptr [crit_exiting],0
         popad
         ret
 

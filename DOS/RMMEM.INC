@@ -537,8 +537,28 @@ term_common:
         ; 1106h by proc_close - so that whatever the redirector still
         ; holds for the process goes too.  The SDA names the process
         ; (net_call), which is still the current one here.
+        ;
+        ; NOT A PROCESS THAT IS ITS OWN PARENT: DOS closes and frees
+        ; nothing of it, and sends it to its terminate address on its
+        ; own stack (DOS4SRC dos\ctrlc.asm, reset_environment: parent =
+        ; current goes to reset_return, past arena_free_process and
+        ; DOS_ABORT).  COMMAND.COM makes itself its own parent so that
+        ; an Abort in one of its own commands puts its prompt back
+        ; (PSP:0Ah).  Until 2026-12-22 its handles and memory went here,
+        ; and then the whole machine went home (term_home): the shell of
+        ; a Windows box answering Abort to its own DIR A: reset the PC
+        ; (H57.TXT section 14, B5).  The PSP RMDOS was handed still ends.
         mov     ax,1122h
         call    net_call
+        push    es
+        mov     ax,[rd_psp]
+        mov     es,ax
+        cmp     ax,es:[16h]
+        pop     es
+        jne     tc_going
+        cmp     ax,[h_psp]
+        jne     term_resident           ; its own parent: nothing goes
+tc_going:
         call    fb_endproc              ; its FCBs (RMFCB.INC), then
         call    proc_close              ; its handles
         mov     ax,111Dh
@@ -578,8 +598,9 @@ ENDIF                                   ; it wants to go
         mov     bx,es:[16h]             ; the parent
         or      bx,bx
         jz      term_home
-        cmp     bx,ax                   ; its own parent: DOS returns
-        je      term_home               ; instead of terminating
+        ; ITS OWN PARENT goes on with the rest: its terminate address, on
+        ; the frame its own PSP's stamp names (tc_ownfrm), which is the
+        ; stack DOS's reset_return takes it from (PDB_user_stack).
         mov     ax,word ptr es:[0Ah]    ; the terminate address
         mov     dx,word ptr es:[0Ch]
         mov     cx,ax

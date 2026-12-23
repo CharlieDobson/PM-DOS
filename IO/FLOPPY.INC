@@ -47,7 +47,8 @@ IVT_INT1E       EQU     1Eh * 4
 ; does.
 IFNDEF FDF_CHANGED
 FDF_CHANGED     EQU     6       ; EDI -> the FAT's first sector or 0 ->
-                                ; AH = 0 the same disk, 1 another one
+                                ; AH = 0 the same disk, 1 another one,
+                                ; 2 none that reads (AL = the status)
 FDF_MOUNTED     EQU     7       ; ESI -> the boot sector just mounted
 ENDIF
 FPY_SAME_TICKS  EQU     36      ; two seconds of the BIOS's 18.2 a second
@@ -243,8 +244,15 @@ fpy_fgout:
 ; FDF_CHANGED - is the disk in the drive still the one FDF_MOUNTED was
 ;               shown?  EDI -> 512 bytes the first FAT sector (sector
 ;               1) should hold, or 0 not to compare it.  -> AH = 0 the
-;               same disk, 1 another one or none that reads.  CF clear.
-;               Everything else kept.
+;               same disk, 1 another one, 2 none that reads (AL = the
+;               BIOS's status).  CF clear.  Everything else kept.
+;
+; A DISK THAT DOES NOT READ IS NOT ANOTHER DISK.  It was answered 1
+; until 2026-12-22, and the volume layer forgot the disk and closed its
+; open files before the question was asked: Retry with the disk back
+; in wrote nothing of the file (H57.TXT section 14, B2).  MS-DOS asks
+; at its media check and keeps the files until a different disk is
+; seen.  The latch is left set, so the next ask reads the disk again.
 ;
 ; THREE WITNESSES FIRST, cheapest first, and the first two cost no BIOS
 ; call.  The latch: the BIOS said 06h to a read (bio_retry), the one
@@ -334,7 +342,7 @@ fch_rd:
         call    blk_read                ; itself: nothing else is in it
         movzx   ecx,byte ptr [fpy_drive]
         mov     byte ptr [fpy_chg+ecx],0
-        jc      fch_new                 ; no disk, or none that reads
+        jc      fch_gone                ; no disk, or none that reads
         mov     esi,ecx
         shl     esi,6                   ; * FPY_IDLEN
         add     esi,OFFSET fpy_id
@@ -362,6 +370,13 @@ IFDEF FDD_DEBUG
 ENDIF
         popad
         mov     ah,1
+        clc
+        ret
+fch_gone:
+        mov     byte ptr [fpy_chg+ecx],1        ; the next ask reads again
+        mov     byte ptr [esp+28],ah            ; AL = the BIOS's status
+        popad
+        mov     ah,2
         clc
         ret
 

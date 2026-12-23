@@ -33,7 +33,8 @@ XV_UPN          EQU     500h            ; how much of an exFAT volume's
 ; lines, and the guard keeps both right once PMDOS.INC does.
 IFNDEF FDF_CHANGED
 FDF_CHANGED     EQU     6       ; EDI -> the FAT's first sector or 0 ->
-                                ; AH = 0 the same disk, 1 another one
+                                ; AH = 0 the same disk, 1 another one,
+                                ; 2 none that reads (AL = the status)
 FDF_MOUNTED     EQU     7       ; ESI -> the boot sector just mounted
 ENDIF
 
@@ -2221,8 +2222,9 @@ icm_out:
 
 ;---------------------------------------------------------------------
 ; flp_chkmedia - a mounted diskette is asked whether it is still the
-;                same disk, and forgotten if it is not.  All registers
-;                preserved.
+;                same disk, and forgotten if it is not.  CF if it does
+;                not read and the question was answered Fail.  All
+;                registers preserved.
 ;
 ; A DISKETTE WAS MOUNTED ONCE AND NEVER AGAIN, and that was the 720K
 ; disk and the Norton disk on a real 5x86: DIR of the first was right,
@@ -2257,6 +2259,22 @@ icm_out:
 ; directory back at the root.  The files open on it are closed
 ; from under their programs as a USB disk's are (sft_dropdrv), which
 ; is what DOS's "Invalid disk change" came down to.
+;
+; A DISK THAT DOES NOT READ IS ASKED ABOUT, AND NOTHING IS FORGOTTEN:
+; Retry looks again, and the same disk back in keeps its files, its FAT
+; and what is owed to it.  It was forgotten as a different disk until
+; 2026-12-22, before the question the mount then asked, so Retry with
+; the disk back wrote nothing of an open file (H57.TXT section 14, B2).
+; The question is the one the mount asked: reading, the FAT area, as
+; MS-DOS 6.22 asks at its media check (crit_area).  Fail is CF, as a
+; failed mount is.
+;
+; AN ABORT FORGETS THE DISK, as before (crit_forget): the call never
+; comes back, and the files it leaves open on that disk are closed by
+; whatever ends it - CMD.EXE going home, a 4Ch's sweep.  Kept, each of
+; those closes asked again, and CMD.EXE's went on asking until Fail.
+; MS-DOS has let go of the file before it asks (DOS4SRC dos\close.asm,
+; Free_SFT before CloseEntry's I/O).
 ;---------------------------------------------------------------------
 flp_chkmedia:
         pushad
@@ -2282,12 +2300,50 @@ fkm_ask:
         jc      fkm_same
         or      ah,ah
         jz      fkm_same
+        cmp     ah,2
+        je      fkm_gone
+        call    flp_forget              ; another disk
+fkm_same:
+        popad
+        clc
+        ret
+fkm_gone:
+        mov     ah,al                   ; the status, for crit_disk
+        mov     al,[ebx+(fat_drive-vol_state)]
+        mov     [dio_drv],al
+        mov     byte ptr [dio_wr],0
+        mov     ecx,[ebx+(fat_fatlba-vol_state)]
+        mov     [dio_lba],ecx           ; the FAT area (crit_area)
+        mov     word ptr [dio_cnt],1
+        movzx   ecx,byte ptr [crit_gonevol]
+        push    ecx                     ; (a question inside the question's)
+        mov     cl,[cur_vol]
+        inc     cl
+        mov     [crit_gonevol],cl       ; an Abort forgets it (crit_forget)
+        call    crit_disk               ; EBX and EDI kept
+        pop     ecx
+        mov     [crit_gonevol],cl
+        cmp     al,CERR_RETRY
+        je      fkm_ask
+        popad                           ; Fail
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; flp_forget - the loaded volume's diskette is not the one it was
+;              mounted from, or an Abort left it unread (crit_forget):
+;              its sectors in the cache, its open files and its mount
+;              are forgotten, and nothing is written.  All registers
+;              preserved.
+;---------------------------------------------------------------------
+flp_forget:
+        push    eax
+        mov     al,[fat_drive]
         call    cache_dropdrv           ; its sectors are the last disk's
         mov     al,[cur_vol]
         call    sft_dropdrv             ; and so are its open files
         mov     byte ptr [fat_ok],0
-fkm_same:
-        popad
+        pop     eax
         ret
 
 vol_select:
@@ -2297,6 +2353,7 @@ vol_select:
                                         ; letter was mounted from
         call    usb_chkmedia            ; nor the stick (USBDRV.INC)
         call    flp_chkmedia            ; nor the diskette
+        jc      vs_fail                 ; one that does not read: Fail
         cmp     byte ptr [fat_ok],0
         jne     vs_ok
         call    fat_mount               ; not mounted - try it now.  Which
