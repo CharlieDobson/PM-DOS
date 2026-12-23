@@ -47043,3 +47043,30 @@ RVGA, as MSD; the ama932j's OTI-067 ROM (MSD not run there) RVGA.
 RUNTESTS -All and NLSTESTS matched.  IMAGES; the VM's HD16 and HD32
 with PMD.EXE, and PMDOS.IMG whole from IMAGES; the VM's boot check the
 same.
+
+4406h ON AUX AND 59h AFTER A DEVICE'S 4402h, AS 6.22 (2026-12-23;
+AFTER-REVIEW.TXT item 54 N6, N8)
+  - 4406h on AUX now says whether a byte has come in at the port (00h
+or FFh, INT 14h AH=03h, as 0Bh asks it), as MS-DOS 6.22 answers: 00h
+with nothing at COM1 (DEV47.TXT N8).  It said FFh always (f44_auxin).
+  - 4402h and 4403h on a character device now leave 59h at locus 4,
+"serial device": 1, 7, 4, 4 on 6.22 for CLOCK$ (DEV47.TXT N6), where
+DOS4SRC's localrw (dos\ioctl.asm) sets the locus for every character
+device before it tests the header's IOCTL bit.  PM-DOS's own devices
+and a loaded driver whose header takes no IOCTL (not run: read from
+dl_ioctl) refuse with 1 at locus 4 (i21_failc, 59h at the call's locus
+as a close whose entry is gone has it); a file's 4402h stays at 1.  It
+said locus 1.
+  - The DOS box (RMDOS) is not changed: it has no call's locus to keep,
+and its 4406h would need the port and INT 14h, more than the 10 and 11
+bytes of room it has.  Not changed, by Charlie's choice (item 54 N4,
+N5, N7, N9, N10, N11, and N8's AH, which stays 44h).
+  Files: DOS\INT21.INC.
+  NEW SIZE: BIN\PMDOS.SYS 216,556 (the same: the image is padded).
+  Tested: DEV47's D47.EXE at the PM-DOS prompt in QEMU: CLOCK$'s 4402h
+and 4403h CF 1, 59h 01/07/04/04 (01/07/04/01 before); 4406h on handle 3
+4400h with no COM1 (44FFh before).  A probe with COM1 on a TCP socket:
+4400h at first, 44FFh once the host sent a byte, the byte read with
+3Fh, then 4400h.  RUNTESTS -All and NLSTESTS matched.  IMAGES; the VM's
+HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's
+boot check the same.

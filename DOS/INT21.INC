@@ -1277,6 +1277,14 @@ i21_failx:
         mov     eax,edx
         mov     byte ptr [err_onnet],1
         jmp     short i21_fnote
+; i21_failc - AX = the code, for a failure 59h is to say at the locus the
+;             call has reached (call_loc) rather than at its code's row,
+;             as MS-DOS keeps one locus as it goes: 4402h and 4403h on a
+;             device, at 4 (f44_io).
+i21_failc:
+        mov     word ptr [ebp+F_EAX],ax
+        mov     byte ptr [err_onnet],ERRAT_CALL
+        jmp     short i21_fnote
 i21_fail:                               ; AX = error code
         cmp     ax,ERR_SHARING
         je      i21_fshare
@@ -8121,12 +8129,20 @@ f44_instat:
 f44_inown:
         cmp     dl,DEV_CLOCK
         je      f44_clkin
+        cmp     dl,DEV_AUX
+        je      f44_auxin
         cmp     dl,DEV_CON
         jne     f44_ready               ; NUL is always ready to say "end",
-                                        ; and a port is asked when read
+                                        ; and a printer is never read
         call    con_kst
         jz      f44_notready
         jmp     short f44_ready
+; A SERIAL PORT IS READY WHEN A BYTE HAS COME IN, as MS-DOS 6.22 answers:
+; 00h on AUX with nothing at COM1 (DEV47.TXT N8).  It said FFh always.
+f44_auxin:
+        call    aux_stat                ; -> AL = FFh or 00h
+        mov     byte ptr [ebp+F_EAX],al
+        jmp     i21_ok
 f44_clkin:                              ; CLOCK$: AX = 0000h, as MS-DOS 6.22
         mov     word ptr [ebp+F_EAX],0  ; answers (DEV47.TXT 2.4)
         jmp     i21_ok
@@ -8197,12 +8213,18 @@ f44_io:
         jc      f44_iobad
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
         jz      f44_iofunc
+        ; A DEVICE'S IS AT LOCUS 4, "serial device", as DOS4SRC's localrw
+        ; (dos\ioctl.asm) sets it for every character device before it
+        ; tests the header's IOCTL bit: 59h after a 4402h or a 4403h that
+        ; a device without IOCTL refused says 1, 7, 4, 4 on MS-DOS 6.22
+        ; (DEV47.TXT N6).  It said locus 1.
+        mov     byte ptr [call_loc],4
         call    sft_dev
         call    con_cpdev               ; the console: DISPLAY.SYS's, or
         cmp     dl,DEV_EMM              ; its driver's, if any
         je      f44_emmrd
         cmp     dl,DEV_LOADED
-        jne     f44_iofunc
+        jne     f44_iodev
         pop     ecx
         mov     edi,[ebp+F_EDX]
         movzx   eax,word ptr [ebp+F_ECX]
@@ -8211,6 +8233,8 @@ f44_io:
         mov     [ebp+F_EAX],ax
         jmp     i21_ok
 f44_drverr:
+        cmp     ax,ERR_FUNC             ; the header takes no IOCTL
+        je      f44_devfunc
         jmp     i21_fail
 f44_iodeny:
         pop     ecx
@@ -8221,6 +8245,11 @@ f44_iobad:
 f44_iofunc:
         pop     ecx
         jmp     f44_unsup
+f44_iodev:                              ; PM-DOS's own devices take none
+        pop     ecx
+f44_devfunc:
+        mov     ax,ERR_FUNC
+        jmp     i21_failc
 
 ;--- 02h to EMMXXXX0: function 1 of EMM386's IOCTL read, and only that.
 ; The first byte of the buffer is the function.  1 asks for Windows'
