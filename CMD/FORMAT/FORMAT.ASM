@@ -93,6 +93,8 @@ FS_LEN          EQU     20
 FS_COUNT        EQU     9
 
 NO_SIZE         EQU     0FFh
+ROWS_525        EQU     02Fh            ; the 5.25" rows of fd_sizes, a bit
+ROWS_35         EQU     1D0h            ; each, and the 3.5" ones
 NO_DRIVE        EQU     0FFh            ; tgt_log: no drive on the line yet
 NO_CRIT         EQU     0FFh            ; io_crit: no failure has given one
 
@@ -165,6 +167,7 @@ fm_sw:
         jne     fm_word
         mov     [sw_at],esi             ; where the switch began, to name it
         mov     [sw_left],ecx
+        mov     dword ptr [sw_list],0   ; 6.22's words for a bad value
         cmp     ecx,2
         jb      fm_badsw
         mov     al,[esi+1]
@@ -202,6 +205,7 @@ fm_swnhelp:
         jne     fm_swna
         cmp     dword ptr [want_clus],0
         jne     fm_badsw                ; a second /A:
+        mov     dword ptr [sw_list],OFFSET msg_badclus
         call    fm_needcolon
         call    fm_cluster              ; /A:size - the cluster
         jmp     short fm_swvalend
@@ -221,6 +225,7 @@ fm_swna:
         dec     ecx
         cmp     byte ptr [want_fs],0
         jne     fm_badsw                ; a second /FS:
+        mov     dword ptr [sw_list],OFFSET msg_badfs
         call    fm_needcolon
         call    fm_fstype
         jmp     short fm_swvalend
@@ -447,8 +452,8 @@ fm_notexsys:
 ; Anything that is not a diskette drive
 ;=====================================================================
 fm_fixed:
-        cmp     byte ptr [fsize],NO_SIZE
-        jne     fm_nosize               ; /F: is a diskette's
+        ; /F: IS A DISKETTE's, and is refused after the warning
+        ; (fm_proceed), as MS-DOS 6.22 refuses it
 
 ;--- the current drive cannot be pulled out from under itself --------
         mov     ah,19h
@@ -1125,17 +1130,36 @@ fmd_blank:
 fmd_want:
         mov     [fd_want],al
 
-        ; ...and whether this drive can make one
-        movzx   ecx,al
-        movzx   eax,byte ptr [fd_type]
-        movzx   eax,word ptr [fd_can+eax*2]
-        bt      eax,ecx
-        jnc     fm_nosize
-
         movzx   esi,byte ptr [fd_want]
         imul    esi,FS_LEN
         add     esi,OFFSET fd_sizes
         mov     [fd_row],esi
+
+        ; ...and whether this drive can make one.  NOT, AS MS-DOS 6.22
+        ; REFUSES IT (measured, FM64: run\622-N2, T1-T5): a diskette of
+        ; the other kind, 5.25" on a 3.5" drive or the other way about,
+        ; is "Parameters not compatible." and "Format terminated."; one
+        ; of the drive's own kind that is more than the drive can lay
+        ; down (2.88M on a 1.44M drive) is "Parameters not supported."
+        ; under the line that names it.  Errorlevel 4, and no other
+        ; diskette offered, both ways
+        movzx   ecx,byte ptr [fd_want]
+        movzx   eax,byte ptr [fd_type]
+        movzx   eax,word ptr [fd_can+eax*2]
+        bt      eax,ecx
+        jc      fmd_can
+        mov     eax,ROWS_525
+        cmp     byte ptr [fd_type],FDT_720
+        jb      fmd_family
+        mov     eax,ROWS_35
+fmd_family:
+        bt      eax,ecx
+        jnc     fm_compat               ; the other kind of diskette
+        mov     edx,OFFSET msg_formatting
+        call    puts
+        call    fd_sayname
+        jmp     fm_nosupp
+fmd_can:
 
         ; every track, if the format that is there will not do
         cmp     byte ptr [has_fs],0
@@ -1160,8 +1184,21 @@ fmd_say:
 fmd_tracks:
         cmp     byte ptr [quick],0
         je      fmd_notq
+        cmp     byte ptr [has_fs],0
+        jne     fmd_resize
+        ; /Q AND NO FORMAT THAT READS: MS-DOS 6.22's question, and any
+        ; answer but Y ends FORMAT with errorlevel 5, no other diskette
+        ; offered (measured, FM64: run\622-Q1, Q1n, E1)
+        mov     edx,OFFSET msg_noqfmt
+        call    puts
+        call    fm_answer
+        cmp     al,'Y'
+        jne     fm_quit
+        jmp     short fmd_full
+fmd_resize:                             ; /Q, and a format of another size
         mov     edx,OFFSET msg_noquick
         call    puts
+fmd_full:
         mov     byte ptr [quick],0
 fmd_notq:
         mov     edx,OFFSET msg_formatting
@@ -1263,9 +1300,8 @@ fdl_failed:
         mov     edx,OFFSET msg_notrdy
         cmp     bl,80h
         je      fm_fdfail
-        mov     edx,OFFSET msg_nosize
-        cmp     bl,0Ch
-        je      fm_die
+        cmp     bl,0Ch                  ; the BIOS has no such medium for
+        je      fm_nosupp               ; the drive
         jmp     fm_ioerr
 fdl_track0:
         call    fm_wipepct
@@ -1464,8 +1500,15 @@ fmx_used:
 fmx_nosys:
         call    fm_getlabel
         jz      fmx_report
+fmx_putlbl:
         call    fm_putlabel
-        jc      fm_ioerr
+        jnc     fmx_lblon
+        cmp     byte ptr [io_crit],CERR_WRPROT
+        jne     fm_ioerr
+        call    fm_arf                  ; Abort, Retry, Fail? - Abort does
+        jnc     fmx_putlbl              ; not come back; Retry; and Fail
+        jmp     short fmx_report        ; goes on without the label
+fmx_lblon:
         call    fm_remount
         jc      fm_ioerr
 fmx_report:
@@ -1953,10 +1996,16 @@ fsp_name:
 
 ;--- fm_proceed - the warning, and FORMAT ends unless the answer is Y
 ;--- (errorlevel 5, as MS-DOS 6.22 ends on N, measured: FM64); then
+;--- /F:, which a disk that is not a diskette does not take, "Parameters
+;--- not compatible with fixed disk." and errorlevel 4, as 6.22 has it
+;--- after the warning (measured, FM64: run\lb622 F1, F2); then
 ;--- fm_bscheck.  EAX and EDX lost.
 fm_proceed:
         call    fm_yesno
         jne     fm_quit
+        mov     edx,OFFSET msg_fixcompat
+        cmp     byte ptr [fsize],NO_SIZE
+        jne     fm_terminate
         ; fall into
 ;--- fm_bscheck - /B with /S ends FORMAT, "Parameters not compatible."
 ;--- and errorlevel 4, before anything is written.  MS-DOS 6.22 takes
@@ -1970,6 +2019,9 @@ fm_bscheck:
         ret
 fm_compat:
         mov     edx,OFFSET msg_compat
+        ; fm_terminate - the message at EDX, "Format terminated.", and
+        ; errorlevel 4
+fm_terminate:
         call    puts
         mov     edx,OFFSET msg_term
         call    puts
@@ -2004,10 +2056,17 @@ fm_noval:                               ; "/F" - a switch's value missing
         jmp     short fm_swerr
 fm_badfmt:                              ; "/F:" - the ':' and nothing
         mov     edx,OFFSET msg_badfmt
-        jmp     short fm_swerr
+        jmp     short fm_swval
 fm_badval:                              ; "/F:999" - a value not taken
         mov     edx,OFFSET msg_badval
-        jmp     short fm_swerr
+        ; /A: AND /FS: ARE PM-DOS's OWN, and a value missing or wrong is
+        ; told with what they take (sw_list), as before FM64's first
+        ; round; 6.22 has neither switch to measure
+fm_swval:
+        cmp     dword ptr [sw_list],0
+        je      fm_swerr
+        mov     edx,[sw_list]
+        jmp     short fm_edie
 fm_badsw:
         mov     edx,OFFSET msg_badsw    ; the switch, from its "/"
 fm_swerr:
@@ -2046,9 +2105,11 @@ fm_badlbl:                              ; /V:'s label, on standard output
 fm_fsdisk:
         mov     edx,OFFSET msg_fsdisk
         jmp     fm_die
-fm_nosize:
-        mov     edx,OFFSET msg_nosize
-        jmp     fm_die
+fm_nosupp:                              ; a size the drive cannot lay down
+        mov     edx,OFFSET msg_nosupp   ; (fm_diskette), errorlevel 4
+        call    puts
+        mov     ax,4C04h
+        int     21h
 fm_iscur:
         mov     edx,OFFSET msg_iscur
         jmp     fm_die
@@ -2135,6 +2196,121 @@ fm_fdfail:
         call    puts
         mov     byte ptr [fd_rc],4
         jmp     fm_askagain
+
+;--- fm_arf - the label would not go on a write-protected disk.  MS-DOS
+;--- 6.22 asks Abort, Retry, Fail there: its FORMAT makes the label
+;--- through DOS, and the shell's INT 24h handler asks (measured, FM64:
+;--- run\622-W5f, W5a, W5r).  The label goes on here by INT 26h, which
+;--- raises no critical error (DOS\CRITERR.INC), so FORMAT asks, in the
+;--- words and the way of the shell's handler (CMD\CMD.ASM int24_hand):
+;--- a line end, "Write protect error writing drive A", "Abort, Retry,
+;--- Fail?" on standard error, one key from the console (standard error
+;--- put on handle 0 for the read, so that a file of answers on standard
+;--- input does not answer it), the key shown, and the question again
+;--- under a key that is not an answer.  Abort ends FORMAT, errorlevel
+;--- 0, as the kernel ends a program on Abort (CRITERR.INC cr_abort) and
+;--- as 6.22 ended (W5a).  -> CF clear for Retry, CF set for Fail; no
+;--- console to ask is Fail.  Registers kept.
+fm_arf:
+        pushad
+        mov     al,[tgt_log]
+        add     al,'A'
+        mov     [arf_drv],al
+        mov     edx,OFFSET msg_arfwp
+        call    fm_eputs
+        mov     eax,4400h               ; standard error a device, and
+        mov     ebx,2                   ; not NUL
+        int     21h
+        jc      farf_fail
+        test    dl,80h
+        jz      farf_fail
+        test    dl,04h
+        jnz     farf_fail
+        xor     ebx,ebx                 ; handle 0 kept aside...
+        mov     ah,45h
+        int     21h
+        jc      farf_fail
+        movzx   eax,ax
+        mov     [arf_in0],eax
+        mov     ebx,2                   ; ...and made the console
+        xor     ecx,ecx
+        mov     ah,46h
+        int     21h
+        jc      farf_close
+farf_ask:
+        mov     edx,OFFSET msg_arfq
+        call    fm_eputs
+        mov     ah,08h
+        int     21h
+        or      al,al
+        jnz     farf_key
+        mov     ah,08h                  ; an arrow or function key: its
+        int     21h                     ; scan code read too, a blank shown
+        mov     al,' '
+        jmp     short farf_wrong
+farf_key:
+        mov     ah,al                   ; shown as typed
+        call    fm_upcase
+        mov     ebx,CERR_ABORT
+        cmp     al,'A'
+        je      farf_answer
+        mov     ebx,CERR_RETRY
+        cmp     al,'R'
+        je      farf_answer
+        mov     ebx,CERR_FAIL
+        cmp     al,'F'
+        je      farf_answer
+        mov     al,ah
+farf_wrong:
+        call    farf_show
+        jmp     short farf_ask
+farf_answer:
+        mov     al,ah
+        call    farf_show
+        push    ebx
+        mov     ebx,[arf_in0]           ; handle 0 as it was
+        xor     ecx,ecx
+        mov     ah,46h
+        int     21h
+        mov     ebx,[arf_in0]
+        mov     ah,3Eh
+        int     21h
+        pop     ebx
+        cmp     ebx,CERR_ABORT
+        je      farf_abort
+        cmp     ebx,CERR_RETRY
+        jne     farf_fail
+        popad
+        clc
+        ret
+farf_close:
+        mov     ebx,[arf_in0]
+        mov     ah,3Eh
+        int     21h
+farf_fail:
+        popad
+        stc
+        ret
+farf_abort:
+        mov     ax,4C00h
+        int     21h
+
+; farf_show - AL to standard error, and a line end.  Not Backspace, as
+; the shell's handler does not show it (ce_showkey): it would rub the
+; '?' out, where 6.22's stays
+farf_show:
+        pushad
+        cmp     al,08h
+        je      farf_eol
+        mov     [arf_key],al
+        mov     edx,OFFSET arf_key
+        mov     ecx,1
+        call    fm_ewrite
+farf_eol:
+        mov     edx,OFFSET msg_crlf
+        call    fm_eputs
+        popad
+        ret
 
 ;=====================================================================
 ; fm_size - /F:'s value at ESI (fm_needval has read the ':'), ECX bytes
@@ -3981,6 +4157,9 @@ line_in     db  LBL_ROOM, 0             ; fm_readline's 0Ah buffer: an
             db  LBL_ROOM dup(0)         ; answer, or a label
 sw_at       dd  0                       ; the switch being read, for
 sw_left     dd  0                       ; fm_badsw: where, and the tail left
+sw_list     dd  0                       ; its own bad-value message, or 0
+arf_in0     dd  0                       ; fm_arf: handle 0 kept aside
+arf_key     db  0                       ; ...and the key, to show
 dec_buf     db  DEC_LEN dup(0)
 drv_rec     db  DRV_LEN dup(0)
 fs_path     db  'A:\',0                 ; fm_freenow's 7303h
@@ -4098,10 +4277,13 @@ msg_formatting db 'Formatting ','$'
 msg_checking db 'Checking ','$'
 msg_quicking db 'Quick format ','$'
 msg_noquick db  'No format to reuse: formatting every track.',13,10,'$'
+msg_noqfmt  db  'Invalid existing format.',13,10
+            db  'This disk cannot be QuickFormatted.',13,10
+            db  'Proceed with Unconditional Format (Y/N)? ','$'
 msg_pct     db  ' percent completed','$'
 msg_wipe    db  '                     ','$'
 msg_label   db  13,10,'Label for this volume (up to 11 characters, ENTER for none)? ','$'
-msg_done    db  13,10,'Format complete',13,10,'$'
+msg_done    db  13,10,'Format complete.',13,10,'$'
 msg_another db  'Format another diskette (Y/N)? ','$'
 msg_qanother db 'QuickFormat another (Y/N)? ','$' ; ...under /Q, 6.22's
 msg_total   db  ' bytes of disk space',13,10,'$'
@@ -4119,7 +4301,7 @@ msg_usage   db  'Formats a disk for use with PM-DOS.',13,10,13,10
             db  '  /U          Performs an unconditional format.',13,10
             db  '  /F:size     Specifies the size of the floppy disk to format (such',13,10
             db  '              as 160, 180, 320, 360, 720, 1.2, 1.44, 1.68, 2.88).',13,10
-            db  '  /B          Allocates space on the formatted disk for system files.',13,10
+            db  '  /B          Accepted for older batch files, and does nothing.',13,10
             db  '  /S          Copies system files to the formatted disk.',13,10
             db  '  /C          Tests clusters that are currently marked "bad."',13,10
             db  '  /FS:type    Makes the volume FAT, FAT32 or EXFAT.',13,10
@@ -4138,8 +4320,12 @@ msg_toomany db  'Too many parameters - ','$'
 msg_badfmt  db  'Parameter format not correct - ','$'
 msg_badval  db  'Parameter value not allowed - ','$'
 msg_noval   db  'Required parameter missing - ','$'
-msg_nosize  db  'Size not supported by drive',13,10,'$'
+msg_badfs   db  'Invalid file system for /FS (FAT, FAT32 or EXFAT)',13,10,'$'
+msg_badclus db  'Invalid cluster size for /A',13,10,'$'
+msg_nosupp  db  'Parameters not supported.',13,10,'$'
 msg_compat  db  13,10,'Parameters not compatible.',13,10,'$'
+msg_fixcompat db 13,10,'Parameters not compatible',13,10
+            db  'with fixed disk.',13,10,'$'
 msg_term    db  'Format terminated.',13,10,'$'
 msg_iscur   db  'Cannot format the current drive',13,10,'$'
 msg_nofit   db  'No FAT layout fits a volume of this size',13,10,'$'
@@ -4149,10 +4335,14 @@ msg_exsys   db  'An exFAT volume cannot be made bootable',13,10,'$'
 msg_nochange db 'The filesystem on this drive cannot be changed',13,10,'$'
 msg_fsdisk  db  'A diskette can only be FAT',13,10,'$'
 msg_badlbl  db  'Invalid Volume ID.',13,10,'$'
-msg_notmnt  db  'Invalid media or Track 0 bad - disk unusable',13,10
+msg_notmnt  db  'Invalid media or Track 0 bad - disk unusable.',13,10
             db  '(No readable BPB on this volume)',13,10,'$'
-msg_track0  db  13,10,'Track 0 bad - disk unusable',13,10,'$'
+msg_track0  db  13,10,'Invalid media or Track 0 bad - disk unusable.',13,10,'$'
 msg_wprot   db  13,10,'Write protect error',13,10,'$'
+msg_arfwp   db  13,10,'Write protect error writing drive '
+arf_drv     db  'A'
+            db  13,10,'$'
+msg_arfq    db  'Abort, Retry, Fail?','$'
 msg_notrdy  db  13,10,'Drive not ready',13,10,'$'
 msg_ioerr   db  13,10,'Format failure',13,10,'$'
 msg_crlf    db  13,10,'$'

@@ -254,8 +254,11 @@ static void show_volume_id( void )
     char label[12], date_buf[16], time_buf[16], hi_buf[8], lo_buf[8];
     uint16_t date, time;
 
-    out_blank();
+    /* a blank line above the label's line, and none above the serial
+       number of a disk with no label, as MS-DOS 6.22 has it (measured,
+       FM64: run\lb622 R_CKE, R_CVE) */
     if ( find_label( label, &date, &time ) ) {
+        out_blank();
         out_msg( H_OUT, M_VOLID, label, fmt_date( date, date_buf ),
                  fmt_time( time, time_buf ) );
     }

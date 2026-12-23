@@ -48640,3 +48640,77 @@ same.  Left for Charlie: COMMAND.COM's fp_trydir can write up to 42
 bytes past prog_path into fp_dir (from before this round; fp_dir is
 filled again before it is read, and so long a name is not found); the
 bound costs about 8 resident bytes.
+FORMAT REFUSES /F: ON A HARD DISK AND SIZES A DRIVE CANNOT MAKE, ASKS
+BEFORE /Q MAKES A DISKETTE FROM NOTHING, AND ASKS ABORT, RETRY, FAIL
+AT A WRITE-PROTECTED LABEL, AS MS-DOS 6.22's DOES (2026-12-23;
+AFTER-REVIEW.TXT item 64, second round; C:\Temp\pmk\fm64\FM64.TXT)
+  - /F: on a hard disk was "Size not supported by drive", errorlevel
+1, before the warning.  6.22 asks "Proceed with Format (Y/N)?" first;
+after Y it says "Parameters not compatible with fixed disk." on two
+lines and "Format terminated.", errorlevel 4, and writes nothing.
+FORMAT does the same; N is errorlevel 5 as before.
+  - A size the drive cannot make was "Size not supported by drive",
+errorlevel 1.  Now, as 6.22: a 5.25-inch size in a 3.5-inch drive or
+the other way round is "Parameters not compatible." and "Format
+terminated."; a size of the drive's own kind that is too large for
+it (2.88M in a 1.44M drive) is "Formatting 2.88M" and "Parameters not
+supported.".  Errorlevel 4 both ways, and no other diskette offered.
+6.22 does not take /F:2.88 in QEMU's 1.44M drive either: it asks its
+UNFORMAT question first and refuses after Y.  The drive type FORMAT
+reads (INT 13h AH=08h, CMOS 10h) is right.
+  - /Q on a diskette with no format formatted every track without a
+word.  Now FORMAT says "Invalid existing format." and "This disk
+cannot be QuickFormatted." and asks "Proceed with Unconditional
+Format (Y/N)?", 6.22's words; Y formats every track, N ends FORMAT
+with errorlevel 5.  /Q /U the same.
+  - No diskette in the drive: "Invalid media or Track 0 bad - disk
+unusable.", 6.22's words (was "Track 0 bad - disk unusable").
+  - A label typed for a diskette that has been write-protected since
+was "Write protect error", "Format terminated.", errorlevel 4.  6.22
+asks "Abort, Retry, Fail?" there, through COMMAND.COM's INT 24h
+handler.  INT 26h raises no critical error in PM-DOS, so FORMAT asks
+itself, in the shell's words and way (fm_arf): Retry writes the label
+again, Fail goes on without it (errorlevel 0), Abort ends FORMAT
+(errorlevel 0).  Any other key asks again on the next line.
+  - "Format complete" has 6.22's period.
+  - A bad or empty /FS: or /A: value says "Invalid file system for /FS
+(FAT, FAT32 or EXFAT)" or "Invalid cluster size for /A" again, on
+standard error, errorlevel 1.
+  - The usage text said /B "Allocates space on the formatted disk for
+system files", which PM-DOS's FORMAT does not do.  Now "Accepted for
+older batch files, and does nothing."
+  - CHKDSK put a blank line above "Volume Serial Number" on a disk with
+no label.  6.22 does not; it has one above the label's line only.
+  - FMT1.KEY and FMT2.KEY lose the two spare CRs; FMTTEST.BAT gets one
+"(Y/N)? N" for each format.
+  Routines: FORMAT.ASM fm_arf, farf_show, fm_nosupp, fm_terminate,
+fm_swval, new; fm_diskette, fm_proceed, fm_finish, fm_badfmt,
+fm_badval, the /A: and /FS: switches and fm_fixed changed; fm_nosize
+gone.  CHKDSK main.c show_volume_id changed.
+  Files: CMD\FORMAT\FORMAT.ASM, CMD\CHKDSK\main.c, DISK\FMT1.KEY,
+DISK\FMT2.KEY.
+  NEW SIZES: BIN\FORMAT.COM 15,818 (was 15,084).  BIN\CHKDSK.EXE
+25,721 (was 25,721; not the same bytes).
+Tested in QEMU against MS-DOS 6.22: /F: on a FAT16 hard disk (Y and
+N, ten spellings); /F: sizes each drive cannot make on 1.2M,
+1.44M and 2.88M drives; /Q and /Q /U on a blank diskette (Y and N,
+and the diskette taken out); no diskette; write-protected at the
+label question with Abort, Retry (still protected, then not) and
+Fail; a 12-character label and a refused label typed at the
+question; CHKDSK and CHKDSK /V with and without a label.  PM-DOS
+alone: every size on each drive type with a label (DMF on the 2.88M
+drive: QEMU's 1.44M drive will not take 21 sectors a track),
+CHKDSK /V on FAT32 without a label, long names, help, and
+FMTTEST.BAT.
+RUNTESTS -All matched 137 x 7 and both display rows after a full
+-Update run; NLSTESTS matched.  RMTEST and CACHETST moved on every
+row but 386-4's CACHETST: FORMAT.COM takes one more 1K cluster of the
+test disk (baseline\REASONS.TXT).  375 warnings.
+Merged here on a8062b4: the four files the agent's; BIN\FORMAT.COM and
+CHKDSK.EXE the agent's bytes; no other file in BIN changed.  A full
+RUNTESTS -All -Update moved RMTEST.OUT on the seven CPU rows and
+CACHETST.OUT on six, byte for byte as the agent's, and nothing else;
+then RUNTESTS -All matched 137 x 7 and both display rows, and NLSTESTS
+matched.  375 warnings.  IMAGES; the VM's HD16 and HD32 with FORMAT.COM
+and CHKDSK.EXE, and PMDOS.IMG and TESTS.IMG whole from IMAGES; the VM's
+boot check the same but one cluster more for FORMAT.COM.
