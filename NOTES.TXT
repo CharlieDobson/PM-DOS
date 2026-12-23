@@ -46839,3 +46839,100 @@ fat32put) with PMDOS.SYS and RMDOS.SYS, and PMDOS.IMG whole from
 IMAGES.  The VM's boot check the same.  Not done (AFTER-REVIEW item
 61): N10 in a box, which takes 82 bytes of RMDOS's room, and N11, which
 waits for a choice of how 0Ah from a file echoes (Q11-Q12).
+
+SMBFS HOLDS AN OPLOCK, AND KEEPS LOCKS, SMALL READS AND WRITES HERE
+(2026-12-22; AFTER-REVIEW.TXT item 56, part B, steps 1-7, with D1;
+C:\Temp\pmk\op56\OP56.TXT PART 8)
+  - Every lock, read and write on a share went to the server, even for
+a file nobody else had open: 0.9-1.2 ms for a read of 10 bytes on
+\\TROLLA-STORAGE, where Windows for Workgroups 3.11's redirector takes
+0.03 ms because it holds an oplock and answers at home.
+  - Now a program's open at the PM-DOS prompt asks for a batch oplock
+over SMB1 (TCP, NT LM 0.12; SESSION_SETUP says MaxMpxCount 2, without
+which Windows Server 2003 grants none).  While the open holds it, nobody
+else has the file open, and SMBFS keeps what WfW's redirector keeps:
+5Ch locks granted or refused here, by the server's rules, with nothing
+sent; reads of under 4 KB from 4 KB pages, eight in all, each fetched
+once; writes of up to 4 KB in a row gathered into one, which goes
+before any other request, at the close, at 68h, at 0Dh, and once it is
+2 s old; and the close of an open that only read held up to 5 s, so
+that the next open of the file in the same mode takes the handle back
+with nothing sent.  A second open of the file from this machine ends
+all of that for the file, whether the server broke the oplock or not
+(Windows Server 2003 let LCK's second 3D02 in without a break).
+  - When another machine opens the file, the server breaks the oplock.
+SMBFS answers with a release that carries the locks it kept (each with
+its owner's PID), or with the CLOSE of a held close, and from then on
+the file's calls go to the server as before.  Breaks are read at every
+SMBFS call and, new, at the kernel's idle moments: a wait for a key,
+the end of a native program's DOS call, 1680h, and a DOS program's
+wait for a key through the BIOS with no DOS call - a HLT with
+interrupts on, as SeaBIOS's INT 16h waits, and INT 15h AH=90h, which
+an AT BIOS's INT 16h calls before it spins (ND_POLL, at most once a
+tick, for a 32-bit driver that asks with NDTF_POLL).  The server waits
+39 to 45 s for the answer, then lets the other machine in.  So a
+program that makes no DOS call and waits no other way for more than
+30 s may have lost what was kept, and its next call on that file fails
+59 (Charlie's choice); a close in that case fails 6.
+  - 68h on a share sends the gathered write and then SMB FLUSH, as WfW's
+redirector does (D1; REDIR_COMMIT, new).  It answered "done" with
+nothing sent.  0Dh and the kernel's own commits send every gathered
+write.  Before Windows starts, every held close and everything kept
+goes to the server, and nothing is kept while Windows runs.  Once the
+32-bit drivers are parked for Windows, TCPIP.SYS's stack has stopped:
+from then until they are back the kernel makes no redirector call and
+gives no idle moment (nd_down), and SMBFS looks for no break until
+Windows' bridge makes its first call (it made a REDIR_COMMIT, and
+looked for breaks, after the park).  A file of a share still open
+across Windows has its break answered at that first call.
+  - Not this round: programs in a Windows box ask for no oplock, nor
+does SMB2 (step 0's wait stays), NetBEUI or a LAN Manager dialect.
+  - A new SMBFS.SYS on an old kernel asks for no oplock (no ND_POLL
+comes); an old SMBFS.SYS on this kernel answers REDIR_COMMIT ERR_FUNC,
+which counts as done.
+  Files: DRV\SMBFS\SMBFS.C, DRVSOCK.C, DRVSOCK.H; CMD\NET\SMB\SMB1.C,
+SMB1.H; DOS\NDLOAD.INC, INT21.INC, VDM.INC, WINDOWS.INC, NETFS.INC,
+CACHE.INC, PARK.INC; INC\NDRV.H, NDRV.INC, REDIR.H, REDIR.INC.
+  NEW SIZES: BIN\SMBFS.SYS 80,056 (71,192); BIN\PMDOS.SYS 216,556
+(216,548: 8 bytes of data, the code fits the padding before the data).
+RMDOS.SYS, PMDOS.386, RMCD.SYS and PMIO.SYS the same.  SMBFS's image
+144,336 bytes in extended memory (98,720); XMS in use 47 KB more;
+conventional memory the same, 613 KB free.
+  Tested in QEMU at the PM-DOS prompt against \\TROLLA-STORAGE
+(Windows Server 2003, SMB1), each pair run twice, ms a call, before ->
+after: reads of 10 bytes in a row 0.92-1.19 -> 0.085; writes of 10
+bytes 0.90-0.99 -> 0.10; open 3D40, read 10, close 4.1-4.3 -> 0.58;
+open 3D42, close 2.9-3.1, the same; a record (lock, read 128, every
+4th written, unlock) 3.3-3.4 -> 0.79; LK53's lock+unlock pair 2.6-2.9
+-> 0.71-0.77; LK53's 512-byte reads over a 256 KB file 1.5 -> 1.1; a
+200-line batch file 0.7-0.9 s -> 0.1 s with COMMAND.COM, 0.6-0.8 s ->
+1 tick with CMD.EXE; COPY of 256 KB to NUL 0.4-0.5 s, the same.  A
+0-byte lock, answered here before too, 0.07 -> 0.09.  With a second
+machine (WfW 3.11 on MS-DOS 6.22) opening the files: the break answered
+in 1-32 ms, the other machine let in at once (it waited 15.9 s while
+the holder idled in 1680h before ND_POLL), the holder's written bytes
+and locks seen there, and the holder's 59 on its next call after 120 s
+of computing with no DOS call.  A holder waiting for a key through the
+BIOS (16h/00h, or a loop of 15h/9002h) answered in 17-53 ms and sent
+its gathered write 2.0 s after it was made (before: the break waited
+15-17 s, until the key, and the next call failed 59).  A file of the
+share kept open across WIN: no SMBFS call between the park and
+Windows' first call on the share, which answered the break.  OP56's
+self-checking limits (16 handles, held closes pushed out, eight pages,
+64 locks carried by one release, reads and writes against a copy of
+the file, 68h and 0Dh):
+1,296 checks, none failed, on TROLLA and on the SMB1 peer on the host
+(which grants no oplock: times and requests the same as before).
+LK53's cases (LK53.EXE, LCK.EXE, MEMQ.EXE, Q8's two boxes, two boxes at
+once) the same lines as before but the times.  RUNTESTS -All matched
+137 x 7 and both display rows; NLSTESTS matched.  375 warnings.
+  DELIVERED: merged here on cc7fb80 as OP56 delivered it after the
+review round's two fixes (the BIOS key waits at vdm_halt and vdm_i15;
+nd_down and SMBFS's g_parked for the commit after the park).
+PMDOS.SYS and SMBFS.SYS the same as the agent's.  RUNTESTS -All
+matched 137 x 7 and both display rows and NLSTESTS matched, with no
+baseline moved; 375 warnings.  IMAGES; the VM's HD16 (by FATREPL) and
+HD32 (by fat32put) with PMDOS.SYS and SMBFS.SYS, and PMDOS.IMG whole
+from IMAGES.  The VM's boot check the same but for SMBFS.SYS's 9 more
+clusters.  Charlie's calls on what this round left (Q11-Q24, D6-D8):
+AFTER-REVIEW item 56.

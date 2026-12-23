@@ -29,6 +29,43 @@
 #define SMB1_TRANSPARM 16        /* the most a TRANS2 reply's parameters total */
 #define SMB1_TRANSDATA 16384     /* ...and its data (the MaxDataCount we ask) */
 
+/* OPLOCKS (OP56, 2026-12-22).  An open may ask for a batch oplock
+   (cl->oplocks, OPEN_ANDX Flags 7, as Microsoft's DOS redirector asks
+   one: Windows for Workgroups 3.11, measured), and cl->granted says
+   whether the server gave one (OPEN_ANDX's Action bit 15).  While the
+   client holds one, nobody else has the file open, and its program's
+   reads, writes and locks may be kept at home - which is the
+   caller's business, not the engine's.  The server takes an oplock
+   back with a BREAK, a LOCKING_ANDX of its own with MID FFFFh
+   (MS-CIFS 2.2.4.32), and waits for the answer before it lets the
+   other opener in.  The engine reads a break wherever it finds one -
+   between the parts of a reply it waits for, or in smb1_poll - and
+   answers it with what cl->on_break says: a release (LOCKING_ANDX
+   type 02h, level none) carrying the ranges the caller kept at home,
+   or a CLOSE of a file whose program has closed it already.  A
+   release with ranges, and a CLOSE, are answered: the engine keeps
+   their MID (side_mid), passes the answer over as it comes, and tells
+   cl->on_side whether it failed.  ONE SUCH ANSWER IS AWAITED AT A
+   TIME, beside the request in flight: SESSION_SETUP says MaxMpxCount
+   2.  A break that comes while one is awaited waits in brkq, and is
+   answered when that one has come.  on_break may not send anything:
+   the request it may be called inside of holds sendbuf and recvbuf. */
+#define SMB1_BRKLOCKS  64        /* the ranges one release can carry */
+#define SMB1_BRKQ      16        /* breaks waiting for their answer */
+
+typedef struct {
+    unsigned int   pid;               /* the range's owner, as its lock went */
+    uint32_t       start, len;
+} smb1_range;
+
+typedef struct {
+    unsigned int   fid;               /* in: the file the server asks back */
+    unsigned int   tid;               /* in: the tree it is on */
+    int            close;             /* out: answer with a CLOSE */
+    int            nlocks;            /* out: the ranges the release carries */
+    smb1_range     lock[SMB1_BRKLOCKS];
+} smb1_break;
+
 typedef struct {
     smb_send_fn    send;
     smb_recv_fn    recv;
@@ -57,6 +94,22 @@ typedef struct {
     int            broken;            /* the connection failed under a call:
                                          a send or a receive came to nothing */
 
+    /* oplocks (above): set by the caller */
+    int            oplocks;           /* the next open asks for one */
+    int          ( *ready )( void *ioctx );          /* bytes waiting? no wait */
+    void         ( *on_break )( void *ioctx, smb1_break *brk );
+    void         ( *on_side )( void *ioctx, unsigned int fid, int failed );
+    /* ...and the engine's */
+    int            granted;           /* the last open was given one */
+    unsigned int   side_mid;          /* an answered answer out: its MID
+                                         | 10000h, 0 none */
+    unsigned int   side_fid;
+    int            brkn;              /* breaks waiting (brkq) */
+    unsigned int   brkq_fid[SMB1_BRKQ];
+    unsigned int   brkq_tid[SMB1_BRKQ];
+    smb1_break     brk;               /* the break being answered */
+    uint8_t        brkbuf[4 + 33 + 16 + 2 + 10 * SMB1_BRKLOCKS];
+
     uint8_t        sendbuf[SMB1_SENDBUF];
     uint8_t        recvbuf[SMB1_RECVBUF];
     int            recvlen;
@@ -74,6 +127,11 @@ extern char smb1_calling[16];
    logon to a server, 1 for another to the same one (0 tells Windows Server
    2003 the client has restarted, and it ends the client's other connections) */
 extern unsigned int smb1_vc_number;
+
+/* the MaxMpxCount the next smb1_connect's session setup says (NT LM 0.12):
+   1, or 2 for a client that answers oplock breaks - with 1 Windows Server
+   2003 grants no oplock at all (OP56, S2.3) */
+extern unsigned int smb1_mpx_count;
 
 /* Open the NetBIOS session, negotiate (NT LM 0.12, else a LAN Manager
    dialect), authenticate and tree-connect \\server\share.  The TCP
@@ -129,6 +187,18 @@ int  smb1_close_dated( smb1_client *cl, const smb2_fh *fh, unsigned int date, un
    last_status (LCK, 2026-12-21). */
 int  smb1_lock( smb1_client *cl, const smb2_fh *fh, unsigned int pid,
                 uint32_t start, uint32_t len, int unlock );
+
+/* FLUSH (05h): the server is asked to put what the open file was given
+   on its disk (68h, as Microsoft's DOS redirector sends it).  0, or <0. */
+int  smb1_flush( smb1_client *cl, const smb2_fh *fh );
+
+/* Read what the server sent while no request was under way, without
+   waiting (cl->ready): its breaks go to brkq, a late reply is passed
+   over.  smb1_answer then answers every break in brkq, waiting for the
+   answer to one before the next where it must (side_mid).  Both do
+   nothing on a broken connection. */
+void smb1_poll( smb1_client *cl );
+void smb1_answer( smb1_client *cl );
 
 /* a DOS date and time as a FILETIME, with no time zone: every time this
    engine gives is the server's local time already, and SMBFS moves an

@@ -219,8 +219,10 @@ i21_return:
 i21_r3native:
         ; AN INTERRUPT A RESIDENT DRIVER IS OWED, which nothing has been
         ; in a position to give it while this program ran (IRQX.INC).
-        ; The call is over and still open, which is the moment.
+        ; The call is over and still open, which is the moment.  And the
+        ; same moment for the 32-bit drivers that asked (nd_idlecall, OP56).
         call    irx_try
+        call    nd_idlecall
         call    r3_unxlat
         mov     eax,[r3_esp0]
         mov     dword ptr ds:[TSS_BASE + TSS_ESP0],eax
@@ -5400,11 +5402,14 @@ kci_have:
         ret
 
 ;---------------------------------------------------------------------
-; dos_idle - one pass of doing nothing, as usefully as possible.  An
-;            interrupt a resident driver is owed goes first (IRQX.INC):
+; dos_idle - one pass of doing nothing, as usefully as possible.  The
+;            32-bit drivers that asked are told, at most once a tick
+;            (nd_idlecall: SMBFS answers its servers' oplock breaks; OP56).
+;            An interrupt a resident driver is owed goes next (IRQX.INC):
 ;            a key that the wait is for may be the next thing it does.
 ;---------------------------------------------------------------------
 dos_idle:
+        call    nd_idlecall
         call    irx_try
         jnc     di_ran
         call    dos_int28
@@ -6288,15 +6293,24 @@ sc_body:
         test    dword ptr [esi+SFT_FLAGS],SFTF_NET
         jz      sc_notnet
         cmp     byte ptr [sc_keepopen],0
-        jne     sc_netcommit            ; 68h commit: a net file has nothing
-        call    net_close               ; to flush; a close ends the SMB handle
-        popad                           ; (net_close frees the slot)
-        clc
-        ret
+        jne     sc_netcommit            ; 68h commit: the driver's (OP56)
+        call    net_close               ; a close ends the SMB handle (and
+        popad                           ; frees the slot): CF, a driver
+        ret                             ; that refused (POPAD keeps it)
 sc_netcommit:
+        ; WHAT THE REDIRECTOR KEEPS GOES TO THE SERVER, and the server's
+        ; disk is asked for it (net_commit).  The entry stays owed when
+        ; the driver says a kept write was lost, as for a disk that
+        ; refuses: 68h answers 6.
+        call    net_commit
+        jc      scn_lost
         and     dword ptr [esi+SFT_FLAGS],NOT SFTF_DIRTY
         popad
         clc
+        ret
+scn_lost:
+        popad
+        stc
         ret
 sc_notnet:
         test    dword ptr [esi+SFT_FLAGS],SFTF_DIRTY OR SFTF_RESTAMP

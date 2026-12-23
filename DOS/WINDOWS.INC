@@ -288,7 +288,7 @@ win_int2F:
         cmp     ax,4680h
         je      w2f_held
         cmp     ax,1680h
-        je      w2f_held
+        je      w2f_idle
 
         ; 1606h, 1607h, 1608h and 1609h - Windows exiting, calling out
         ; to a named virtual device, finishing its initialisation,
@@ -315,6 +315,16 @@ w2f_none:
 ;--- back exactly as they went in, so the handler is a deliberate
 ;--- nothing.  Writing the registers would be writing what is there.
 w2f_held:
+        clc
+        ret
+
+;--- 1680h is the same nothing, and a program that gives its time away
+;--- is idle by its own word: the 32-bit drivers that asked are told
+;--- (NDLOAD.INC nd_idlecall; OP56: SMBFS answers its servers' oplock
+;--- breaks, where a program that waits this way made no DOS call to do
+;--- it at).
+w2f_idle:
+        call    nd_idlecall
         clc
         ret
 

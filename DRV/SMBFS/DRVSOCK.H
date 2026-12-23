@@ -18,6 +18,7 @@ int      dsock_connect( int handle, uint32_t ip, uint16_t port, uint32_t ms ); /
 int      dsock_send( int handle, const void *data, unsigned int len, uint32_t ms );  /* bytes sent */
 int      dsock_recvwait( int handle, void *buf, unsigned int max, uint32_t ms );     /* bytes; 0 closed/timeout */
 int      dsock_closed( int handle );                      /* 1 closed or reset, nothing left to read */
+int      dsock_pending( int handle );                     /* 1 when bytes wait to be read; no wait */
 
 /* NetBIOS over NetBEUI, through NETBEUI.SYS (INC\NETBIOS.H) */
 int      dnb_here( char *name );                               /* 1 when NETBEUI.SYS has its name, into name[16] */

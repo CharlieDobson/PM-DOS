@@ -2198,9 +2198,13 @@ clg_out:
 ; program that wrote a file and exited becomes a file on the disk; and
 ; from both 4Bh paths, so that nothing a program's parent wrote is
 ; still owed when the program starts.
+;
+; AND A SHARE'S, FIRST OF ALL: the writes a redirector gathered go to
+; their server (NETFS.INC net_commitall; OP56).
 ;=====================================================================
 dos_commit:
         pushad
+        call    net_commitall
         call    crit_letgo              ; a medium that refused, first
 dcm_disks:
         ; Every mounted volume, by the DISK it lives on.  vol_syncdrv

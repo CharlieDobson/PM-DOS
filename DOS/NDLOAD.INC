@@ -438,9 +438,20 @@ nfw_out:
 ;           with a PARK entry, the last loaded first on the way down
 ;           and the first loaded first on the way back, as drivers
 ;           have always been unwound.  Everything preserved.
+;
+; THE DRIVERS ARE DOWN from the first entry on the way down to the last
+; one on the way back (nd_down): no redirector call goes to them
+; (NETFS.INC net_fire) and no idle moment is given (nd_idlecall).
+; TCPIP.SYS has stopped its stack by then, and park_go's dos_commit,
+; which sends a share's gathered writes (net_commitall), still comes
+; after this - net_parkall has sent them all already (OP56).
 ;=====================================================================
 nd_park:
         pushad
+        or      al,al
+        jnz     ndp_count
+        mov     byte ptr [nd_down],1
+ndp_count:
         mov     ecx,[nd_count]
         jecxz   ndp_out
         or      al,al
@@ -479,6 +490,10 @@ ndp_unext:
         dec     ecx
         jnz     ndp_upnext
 ndp_out:
+        or      al,al                   ; the way back: the drivers are up
+        jz      ndp_ret
+        mov     byte ptr [nd_down],0
+ndp_ret:
         popad
         ret
 
@@ -554,6 +569,66 @@ npe_skip:
         jmp     npe_next
 npe_out:
         popad
+        ret
+
+;=====================================================================
+; nd_idlecall - an idle moment: every driver whose flags ask for it
+;           (NDTF_POLL) is told, in loading order, through its CALL
+;           entry - EBX = ND_POLL, EDI = 0, ECX = 0, EDX = 0 - at most
+;           once a tick, with interrupts on for the call.  Not inside
+;           another one, nor while a real-mode driver is at work
+;           (dl_depth), nor while the drivers are parked (nd_down).  The
+;           answers are not looked at.  Everything preserved, the flags
+;           too.
+;
+; From dos_idle (every wait for a key), i21_r3native (a native
+; program's DOS call is over), k21u's end (a box's) and a box's 2Fh/1680h
+; (WINDOWS.INC) - the moments irx_try gives a resident driver what it
+; is owed.  And from the two ways a box's program waits for a key
+; through the BIOS, with no DOS call (VDM.INC): a HLT with interrupts
+; on (SeaBIOS's INT 16h), and INT 15h AH=90h, "device busy", which an AT
+; BIOS's INT 16h calls before it spins.  OP56: SMBFS answers its
+; servers' oplock breaks here, which they wait 39 s for before they
+; give up; a call of its own came only when a program next used a
+; share.
+;=====================================================================
+nd_idlecall:
+        pushfd
+        pushad
+        cmp     byte ptr [nd_polling],0
+        jne     npl_out
+        cmp     byte ptr [nd_down],0
+        jne     npl_out
+        cmp     dword ptr [dl_depth],0
+        jne     npl_out
+        mov     al,CKF_COUNT
+        call    dword ptr ds:[IOS_CLOCK]        ; -> EAX = the tick count
+        cmp     eax,[nd_polled]
+        je      npl_out                         ; this tick's has been
+        mov     [nd_polled],eax
+        mov     byte ptr [nd_polling],1
+        mov     ecx,[nd_count]
+        mov     esi,OFFSET nd_tab
+npl_next:
+        jecxz   npl_done
+        test    dword ptr [esi+ND_FLAGS],NDTF_POLL
+        jz      npl_skip
+        pushad
+        mov     ebx,ND_POLL
+        xor     edi,edi
+        xor     ecx,ecx
+        xor     edx,edx
+        call    nd_callon               ; interrupts on for the call only
+        popad
+npl_skip:
+        add     esi,ND_LEN
+        dec     ecx
+        jmp     npl_next
+npl_done:
+        mov     byte ptr [nd_polling],0
+npl_out:
+        popad
+        popfd
         ret
 
 ;=====================================================================
@@ -1188,6 +1263,10 @@ nd_blk     dd  0                       ; the block
 nd_err      dd  0
 nd_callee   dd  0                       ; an entry, while it runs
 nd_endown   dd  0                       ; ND_ENDED's dword: who ended
+nd_polled   dd  0FFFFFFFFh              ; nd_idlecall: the tick it last ran in
+nd_polling  db  0                       ; ...and it is running
+nd_down     db  0                       ; nd_park: the drivers are parked
+            db  0, 0
 
 ; The probe buffer is read into for every DEVICE= line and holds
 ; nothing between them: below the arena, and not in the file.

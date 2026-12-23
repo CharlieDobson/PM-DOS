@@ -38,6 +38,8 @@ REDIR_LOCK      EQU     22              ; LCK: 5Ch, NR_SPARE 0 lock 1 unlock, NR
 REDIR_ENDED     EQU     23              ; LCK: NR_OWNER has ended, its locks go
 REDIR_VMEND     EQU     24              ; LK53: NR_OWNER's Windows box has ended
                                         ; (PMDOS.386): its locks and files go
+REDIR_COMMIT    EQU     25              ; OP56: 68h of NR_HANDLE (to the server's
+                                        ; disk); NR_HANDLE 0 = 0Dh: kept writes go
 ; The driver keeps each drive's current directory and applies it to a
 ; path that does not start with "\" (REDIR.H).  FINDFIRST with NR_SPARE
 ; 1 is 714Eh's: long names matched, and each one back in NR_PATH.

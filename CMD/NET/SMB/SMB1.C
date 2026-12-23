@@ -114,6 +114,187 @@ static uint8_t *smb1_begin( smb1_client *cl, int command )
     return p + 32;                              /* -> WordCount */
 }
 
+/* ====================================================================== */
+/* oplock breaks (SMB1.H, "OPLOCKS")                                      */
+/* ====================================================================== */
+
+/* is the message in recvbuf a break?  LOCKING_ANDX from the server, MID
+   FFFFh, LockType with OPLOCK_RELEASE (02h) (MS-CIFS 2.2.4.32.1) */
+static int is_break( const smb1_client *cl )
+{
+    return cl->recvlen >= 33 + 16 && cl->recvbuf[4] == 0x24 &&
+           get16( cl->recvbuf + 30 ) == 0xFFFFU && cl->recvbuf[32] >= 8 &&
+           ( cl->recvbuf[33 + 6] & 0x02 ) != 0;
+}
+
+/* the answer to the break of cl->brk.fid, as on_break filled cl->brk: a
+   CLOSE, or a release - LOCKING_ANDX, OPLOCK_RELEASE, level none - with
+   the ranges in it, as Microsoft's redirector sends one (OP56, M1.15).
+   In brkbuf: sendbuf may hold the request whose reply is awaited, and
+   req_mid is left alone.  The CLOSE and a release with ranges are
+   answered (side_mid); a bare release is not (MS-CIFS 3.3.5.30). */
+static void brk_send( smb1_client *cl )
+{
+    smb1_break *brk = &cl->brk;
+    uint8_t *m = cl->brkbuf, *h = m + 4, *w = h + 33, *q;
+    unsigned int mid;
+    int smblen, i;
+
+    memset( m, 0, 4 + 33 + 16 + 2 );
+    h[0] = 0xFF; h[1] = 'S'; h[2] = 'M'; h[3] = 'B';
+    h[9] = 0x18;                                /* Flags, as smb1_begin's */
+    put16( h + 10, cl->flags2 );
+    put16( h + 24, brk->tid );                  /* the file's tree */
+    put16( h + 26, cl->pid );
+    put16( h + 28, cl->uid );
+    if ( ( cl->mid & 0xFFFFU ) == 0xFFFFU ) cl->mid++;
+    mid = cl->mid++ & 0xFFFFU;
+    put16( h + 30, mid );
+    if ( brk->close ) {
+        h[4] = 0x04;                            /* CLOSE */
+        h[32] = 3;                              /* WordCount */
+        put16( w, brk->fid );
+        put32( w + 2, 0xFFFFFFFFUL );           /* LastWriteTime: leave it */
+        q = w + 8;                              /* ByteCount 0 */
+    } else {
+        h[4] = 0x24;                            /* LOCKING_ANDX */
+        h[32] = 8;                              /* WordCount */
+        w[0] = 0xFF;                            /* AndX none */
+        put16( w + 4, brk->fid );
+        w[6] = 0x02;                            /* LockType: OPLOCK_RELEASE */
+        w[7] = 0;                               /* NewOplockLevel: none */
+        put16( w + 14, (unsigned int)brk->nlocks ); /* NumberOfLocks */
+        q = w + 18;
+        for ( i = 0; i < brk->nlocks; i++ ) {
+            put16( q, brk->lock[i].pid );
+            put32( q + 2, brk->lock[i].start );
+            put32( q + 6, brk->lock[i].len );
+            q += 10;
+        }
+        put16( w + 16, (unsigned int)( q - ( w + 18 ) ) );   /* ByteCount */
+    }
+    smblen = (int)( q - h );
+    m[2] = (uint8_t)( smblen >> 8 );
+    m[3] = (uint8_t)smblen;
+    if ( send_all( cl, m, smblen + 4 ) < 0 ) return;
+    if ( brk->close || brk->nlocks > 0 ) {
+        cl->side_mid = mid | 0x10000UL;
+        cl->side_fid = brk->close ? 0x10000U : brk->fid;   /* a CLOSE's: nobody's */
+    }
+}
+
+/* answer the break of 'fid' on 'tid' now: on_break says how */
+static void brk_answer( smb1_client *cl, unsigned int fid, unsigned int tid )
+{
+    cl->brk.fid = fid;
+    cl->brk.tid = tid;
+    cl->brk.close = 0;
+    cl->brk.nlocks = 0;
+    if ( cl->on_break ) cl->on_break( cl->ioctx, &cl->brk );
+    if ( cl->brk.nlocks < 0 || cl->brk.nlocks > SMB1_BRKLOCKS ) cl->brk.nlocks = 0;
+    brk_send( cl );
+}
+
+/* the breaks in brkq, answered while no answer to one is awaited */
+static void brk_drain( smb1_client *cl )
+{
+    while ( cl->brkn > 0 && cl->side_mid == 0 && !cl->broken ) {
+        unsigned int fid = cl->brkq_fid[0], tid = cl->brkq_tid[0];
+        int i;
+        for ( i = 1; i < cl->brkn; i++ ) {
+            cl->brkq_fid[i - 1] = cl->brkq_fid[i];
+            cl->brkq_tid[i - 1] = cl->brkq_tid[i];
+        }
+        cl->brkn--;
+        brk_answer( cl, fid, tid );
+    }
+}
+
+/* A MESSAGE THAT IS NOT THE REPLY AWAITED, in recvbuf: a break - answered
+   at once ('now', while nothing is awaited and none waits before it), or
+   put in brkq - or the answer to a break's answer, which on_side is told
+   of.  1 if it was one of the two, 0 if it is something else.  A break
+   with no room in brkq is answered at once all the same: two answers
+   awaited beside a request, past MaxMpxCount, rather than a server that
+   waits. */
+static int brk_seen( smb1_client *cl, int now )
+{
+    if ( is_break( cl ) ) {
+        unsigned int fid = get16( cl->recvbuf + 33 + 4 ), tid = get16( cl->recvbuf + 24 );
+        if ( now && cl->side_mid == 0 && cl->brkn == 0 ) {
+            brk_answer( cl, fid, tid );
+        } else if ( cl->brkn < SMB1_BRKQ ) {
+            cl->brkq_fid[cl->brkn] = fid;
+            cl->brkq_tid[cl->brkn] = tid;
+            cl->brkn++;
+        } else {
+            brk_answer( cl, fid, tid );
+        }
+        return 1;
+    }
+    if ( cl->side_mid != 0 && get16( cl->recvbuf + 30 ) == ( cl->side_mid & 0xFFFFU ) ) {
+        unsigned int fid = cl->side_fid;
+        int failed = get32( cl->recvbuf + 5 ) != 0;
+        cl->side_mid = 0;
+        if ( cl->on_side && fid < 0x10000U ) cl->on_side( cl->ioctx, fid, failed );
+        if ( now ) brk_drain( cl );
+        return 1;
+    }
+    return 0;
+}
+
+/* one whole message into recvbuf, if one has begun to arrive: no wait for
+   the first byte.  1 a message, 0 none, -1 the connection failed.  Not
+   nbt_recv: after a keep-alive that one waits for the next message. */
+static int poll_one( smb1_client *cl )
+{
+    uint8_t hdr[4];
+    int len;
+
+    for ( ;; ) {
+        if ( cl->ready == 0 || !cl->ready( cl->ioctx ) ) return 0;
+        if ( read_n( cl, hdr, 4 ) < 0 ) return -1;
+        len = ( ( hdr[1] & 1 ) << 16 ) | ( hdr[2] << 8 ) | hdr[3];
+        if ( hdr[0] == 0x85 || len == 0 ) continue;         /* a keep-alive */
+        if ( len > (int)sizeof( cl->recvbuf ) ) { cl->broken = 1; return -1; }
+        if ( read_n( cl, cl->recvbuf, len ) < 0 ) return -1;
+        cl->recvlen = len;
+        if ( len < 33 || cl->recvbuf[0] != 0xFF || cl->recvbuf[1] != 'S' ||
+             cl->recvbuf[2] != 'M' || cl->recvbuf[3] != 'B' ) { cl->broken = 1; return -1; }
+        return 1;
+    }
+}
+
+/* the most messages one smb1_poll reads */
+#define SMB1_POLLMOST 32
+
+void smb1_poll( smb1_client *cl )
+{
+    int most = SMB1_POLLMOST;
+
+    if ( cl->broken ) return;
+    while ( most-- > 0 && poll_one( cl ) > 0 ) {
+        (void)brk_seen( cl, 0 );                /* anything else: a reply no
+                                                   request waits for any more */
+    }
+}
+
+void smb1_answer( smb1_client *cl )
+{
+    int most = SMB1_POLLMOST;
+
+    while ( cl->brkn > 0 && !cl->broken ) {
+        brk_drain( cl );
+        if ( cl->brkn == 0 || cl->broken ) break;
+        /* an answer is awaited before the next can go: wait for it */
+        if ( most-- <= 0 ) break;
+        cl->recvlen = nbt_recv( cl, cl->recvbuf, (int)sizeof( cl->recvbuf ) );
+        if ( cl->recvlen < 33 || cl->recvbuf[0] != 0xFF || cl->recvbuf[1] != 'S' ||
+             cl->recvbuf[2] != 'M' || cl->recvbuf[3] != 'B' ) { cl->broken = 1; break; }
+        (void)brk_seen( cl, 0 );
+    }
+}
+
 /* the most messages passed over while waiting for one reply */
 #define SMB1_MAXSKIP 64
 
@@ -121,10 +302,12 @@ static uint8_t *smb1_begin( smb1_client *cl, int command )
    with another MID is not that reply but a piece of an older one that
    was never read, and is passed over: taken as the answer, it would be
    an earlier listing's entries answering this request, and every reply
-   after it one behind.  Stores cl->last_status.  0 if the reply came
-   (even an error status), <0 on a transport failure or a malformed
-   reply (a success whose word or byte block runs past what was
-   received). */
+   after it one behind.  An oplock break is answered here, while the
+   reply waits (brk_seen): the server may hold this very request's
+   reply until it is - the same machine opening a file it holds open
+   (OP56, P4).  Stores cl->last_status.  0 if the reply came (even an
+   error status), <0 on a transport failure or a malformed reply (a
+   success whose word or byte block runs past what was received). */
 static int smb1_rx( smb1_client *cl )
 {
     int skipped = 0;
@@ -136,6 +319,7 @@ static int smb1_rx( smb1_client *cl )
         if ( cl->recvbuf[0] != 0xFF || cl->recvbuf[1] != 'S' ||
              cl->recvbuf[2] != 'M' || cl->recvbuf[3] != 'B' ) return -1;
         if ( get16( cl->recvbuf + 30 ) == cl->req_mid ) break;
+        if ( brk_seen( cl, 1 ) ) continue;
         if ( ++skipped > SMB1_MAXSKIP ) { cl->broken = 1; return -1; }
     }
     cl->last_status = get32( cl->recvbuf + 5 );
@@ -259,6 +443,8 @@ char smb1_calling[16] = "PMDOS";
    Windows Server 2003 then ends every other connection from it, so a
    second logon to a server that already has one says 1 (SMBFS sets it). */
 unsigned int smb1_vc_number = 0;
+
+unsigned int smb1_mpx_count = 1;
 
 static int nbt_session_request( smb1_client *cl, const char *server )
 {
@@ -398,7 +584,7 @@ static int do_session_setup( smb1_client *cl, const char *user,
     w[0] = 0xFF; w[1] = 0;                       /* AndXCommand = none */
     put16( w + 2, 0 );                          /* AndXOffset */
     put16( w + 4, (unsigned int)sizeof( cl->recvbuf ) - 256 ); /* MaxBufferSize */
-    put16( w + 6, 1 );                          /* MaxMpxCount */
+    put16( w + 6, smb1_mpx_count );             /* MaxMpxCount */
     put16( w + 8, smb1_vc_number );             /* VcNumber */
     put32( w + 10, cl->sesskey );               /* SessionKey: the server's, given back */
     put16( w + 14, 24 );                        /* OEM (LM) password length */
@@ -1103,8 +1289,10 @@ int smb1_open_dos( smb1_client *cl, const char *path, unsigned int mode,
 
     p[0] = 15;                                        /* WordCount */
     w[0] = 0xFF; w[1] = 0; put16( w + 2, 0 );         /* AndX none */
-    put16( w + 4, 0x0001 );                           /* Flags: send the size and attributes
-                                                         (Windows answers 0 without) */
+    /* Flags: send the size and attributes (Windows answers 0 without);
+       and with cl->oplocks REQ_OPLOCK and REQ_OPBATCH (SMB1.H) */
+    put16( w + 4, cl->oplocks ? 0x0007U : 0x0001U );
+    cl->granted = 0;
     put16( w + 6, access );                           /* AccessMode */
     put16( w + 8, 0 );                                /* SearchAttributes */
     put16( w + 10, attrs & 0x27 );                    /* FileAttributes: R, H, S, A */
@@ -1131,6 +1319,7 @@ int smb1_open_dos( smb1_client *cl, const char *path, unsigned int mode,
     fh->size_hi = 0;
     fh->action  = get16( r_words( cl ) + 22 ) & 3;      /* Action: 1 opened,
                                                            2 created, 3 truncated */
+    if ( cl->oplocks && ( get16( r_words( cl ) + 22 ) & 0x8000U ) != 0 ) cl->granted = 1;
     /* LastWriteTime, seconds since 1970, as a FILETIME - the form a FIND
        gives it in: + 11,644,473,600 seconds to 1601 (2 in the high word),
        times 10,000,000.  0 is "not given" and stays 0. */
@@ -1321,6 +1510,20 @@ int smb1_lock( smb1_client *cl, const smb2_fh *fh, unsigned int pid,
 
     cl->stage = unlock ? "unlock" : "lock";
     if ( smb1_txrx( cl, bc + 12 ) < 0 ) return -1;
+    return ( cl->last_status == 0 ) ? 0 : -1;
+}
+
+int smb1_flush( smb1_client *cl, const smb2_fh *fh )
+{
+    uint8_t *p = smb1_begin( cl, 0x05 );              /* FLUSH */
+    uint8_t *w = p + 1;
+
+    p[0] = 1;                                         /* WordCount */
+    put16( w + 0, get16( fh->file_id ) );             /* FID */
+    put16( w + 2, 0 );                                /* ByteCount */
+
+    cl->stage = "flush";
+    if ( smb1_txrx( cl, w + 4 ) < 0 ) return -1;
     return ( cl->last_status == 0 ) ? 0 : -1;
 }
 

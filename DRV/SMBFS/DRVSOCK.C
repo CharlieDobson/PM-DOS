@@ -251,6 +251,15 @@ int dsock_closed( int handle )
     return state == SS_CLOSED || state == SS_ERROR || state == SS_CLOSING;
 }
 
+/* bytes have come and wait to be read: no wait (an oplock break while
+   nothing was asked, OP56) */
+int dsock_pending( int handle )
+{
+    SOCK_STAT st;
+    (void)dsock_state( handle, &st );
+    return st.rxready != 0;
+}
+
 int dsock_recvwait( int handle, void *buf, unsigned int max, uint32_t ms )
 {
     uint32_t start = nds_ticks(), limit = ms_ticks( ms );

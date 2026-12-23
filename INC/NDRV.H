@@ -51,6 +51,8 @@ typedef struct {
 #define NDTF_ENDS    0x0080              /* not a kind but a wish: CALL is
                                             told ND_ENDED when a program
                                             ends (NDS_VERSION 8) */
+#define NDTF_POLL    0x0100              /* a wish too: CALL is told ND_POLL
+                                            at the kernel's idle moments */
 
 /* CALL functions from ND_KFN up are the kernel's notices, never a
    program's (NDF_CALL and the WfW bridge refuse them).  ND_ENDED: a
@@ -61,6 +63,15 @@ typedef struct {
    DOS program that goes resident has not ended. */
 #define ND_KFN       0xFFFF0000UL
 #define ND_ENDED     0xFFFF0001UL
+/* ND_POLL (2026-12-22, OP56): a moment the machine waits or a program's
+   DOS call is over - every wait for a key (dos_idle), the end of each DOS
+   call a native program or a DOS box makes, and a box's 2Fh/1680h -
+   at most once a tick; buf 0, len 0.  To every driver whose table has
+   NDTF_POLL, with interrupts on, at CALL time; the answer is not looked
+   at.  Never while the kernel is parked (Windows runs) or a real-mode
+   driver is at work.  A driver that must look at a socket between the
+   calls made of it - SMBFS, its servers' oplock breaks - does it here. */
+#define ND_POLL      0xFFFF0002UL
 #define NDI_QUIET    0x54495551UL        /* nd_init's refusal with no word
                                             from the kernel after it: the
                                             driver has said why itself */

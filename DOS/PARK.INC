@@ -120,6 +120,14 @@ pk_keeppsp:
         jc      pk_nomem
 pk_nofill:
 
+        ; WHAT A REDIRECTOR KEEPS GOES TO ITS SERVER FIRST (OP56): a
+        ; share's gathered writes and locks, and the closes it holds,
+        ; while the network can still carry them - a driver call has
+        ; interrupts on (net_fire), and the arena has all it had.
+        ; nd_park below comes after the extended memory is measured out
+        ; for Windows, and SMBFS sends nothing there.
+        call    net_parkall
+
         ; THE CACHE'S MEMORY GOES BACK BEFORE THE POOL IS SIZED, and
         ; the order is the whole of it: park_xmsgrab below measures the
         ; largest free block in the arena and hands that over, so a

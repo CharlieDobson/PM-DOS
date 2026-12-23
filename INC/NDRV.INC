@@ -129,6 +129,14 @@
 ; time's rules.  The answer is not looked at.  A driver that keeps
 ; things for a program (TCPIP.SYS its sockets) lets them go here.  A
 ; DOS program that goes resident has not ended.
+;
+; THE IDLE NOTICE (NDTF_POLL, 2026-12-22).  At every wait for a key
+; (dos_idle), at the end of each DOS call a native program or a DOS box
+; makes, and at a box's 2Fh/1680h - at most once a tick - every driver
+; whose flags have NDTF_POLL gets a CALL with EBX = ND_POLL, EDI = 0,
+; ECX = 0, EDX = 0.  CALL time's rules, interrupts on; never while the
+; kernel is parked or a real-mode driver is at work.  The answer is not
+; looked at.  SMBFS answers its servers' oplock breaks here.
 ;---------------------------------------------------------------------
 NDT_SIG         EQU     0               ; dd - NDT_SIGVAL
 NDT_VER         EQU     4               ; dw - NDT_VERSION
@@ -190,11 +198,17 @@ NDTF_AUDIO      EQU     0040h           ; a sound card (DRV\SBLASTER, DRV\ES1371
 NDTF_ENDS       EQU     0080h           ; not a kind but a wish: tell this
                                         ; driver when a program ends (ND_ENDED,
                                         ; above).  Since NDS_VERSION 8
+NDTF_POLL       EQU     0100h           ; a wish too: tell this driver of the
+                                        ; kernel's idle moments (ND_POLL)
 
 ND_KFN          EQU     0FFFF0000h      ; CALL functions from here up are the
                                         ; kernel's, never a program's
 ND_ENDED        EQU     0FFFF0001h      ; a program has ended: EDI -> its
                                         ; owner number, ECX = 4
+ND_POLL         EQU     0FFFF0002h      ; an idle moment (NDLOAD.INC nd_idlecall):
+                                        ; at most once a tick, EDI 0, ECX 0;
+                                        ; never parked or under a real-mode
+                                        ; driver.  The answer is not looked at
 
 NDB_TAG         EQU     4E440000h       ; 'N','D' over a row number: the
                                         ; mark (ARENA.INC MCB_TAG) on every

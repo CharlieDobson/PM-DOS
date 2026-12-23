@@ -105,6 +105,9 @@ int __cdecl nds_pmneeds( uint32_t minimum, const char *name );     /* NDRV.H */
                                       ask INT 24h for a compatibility one) */
 #define E_LOCKVIOL 33              /* a lock is in the way (LCK) */
 #define E_SHAREBUF 36              /* no room for one more lock (LCK) */
+#define E_NETERR   59              /* "unexpected network error": what was kept
+                                      here for a file may not have reached the
+                                      server (OPLOCKS, opl_lose) */
 
 /* how long an answer is waited for, while the connection is up: most
    requests, then the connection is counted lost and made again (rerun);
@@ -183,6 +186,12 @@ typedef struct {
     char          domain[64];
     long          bias;            /* minutes from an SMB2 server's UTC to the
                                       time this machine keeps (zone_bias) */
+    int           oplocks;         /* SMB1 over TCP in the NT dialect: an open
+                                      may ask for an oplock (OPLOCKS, below) */
+    unsigned int  pid0;            /* the engine's own PID, as the logon made
+                                      it (sess_as changes it for a while) */
+    uint32_t      polled;          /* nds_ticks() when its breaks were last
+                                      looked for (opl_poll) */
     union {                        /* one protocol engine, per the logon */
         smb2_client c2;
         smb1_client c1;
@@ -205,6 +214,15 @@ typedef struct {
         unsigned  gen;             /* fh is from when nc->gen was this */
         smb2_fh   fh;
         char      path[260];       /* to open it again after a reconnect */
+        int       opl;             /* the oplock it holds, OPL_* (OPLOCKS) */
+        int       held;            /* its program has closed it: kept open a
+                                      while for the next open (opl_hold) */
+        int       lost;            /* what was kept here for it may not have
+                                      reached the server: its next call
+                                      fails 59 (opl_lose) */
+        uint32_t  fsize;           /* the file's size, while OPL_HOME */
+        uint32_t  heldat;          /* nds_ticks() at the held close */
+        int       did;             /* OPL_DID*: what this open has done */
     } open[NET_OPEN_MAX];
     /* the listings of the finds open on the drive (NET_FIND_LISTS): the
        first made at the mount, the others when a find needs one */
@@ -230,6 +248,33 @@ static unsigned g_gen = 1;
 static int      g_on_fiber;                /* an op the bridge runs is on the worker
                                               fibre: dsock_idle() yields, and a file
                                               it opens is the bridge's (nd_park) */
+static int      g_busy;                    /* redir_dispatch is running (ND_POLL) */
+static int      g_parked;                  /* nd_park(0) has come, and neither the
+                                              way back nor a call of the bridge's:
+                                              the network may not be moving, and no
+                                              break is looked for (OPLOCKS) */
+
+/* ---- oplocks (OPLOCKS, below) ---- */
+#define OPL_NONE  0                /* none, or the server has taken it back */
+#define OPL_HOME  1                /* held: reads, writes and locks may be
+                                      kept here */
+#define OPL_IDLE  2                /* held at the server, nothing kept here:
+                                      a file of 4GB or more, a file open
+                                      here twice, or after a park */
+#define OPL_PAGES 8                /* the read pages, all files */
+#define OPL_PAGE  4096U            /* ...of this many bytes; and the most one
+                                      gathered write holds */
+#define OPL_LATE    546UL          /* ticks (30 s): a poll later than this may
+                                      have let the server give up on us */
+#define OPL_RUNAGE   36UL          /* ticks (2 s): a gathered write goes out */
+#define OPL_HELDAGE  91UL          /* ticks (5 s): a held close goes out */
+#define OPL_DIDREAD   1            /* open[].did: it has read... */
+#define OPL_DIDWRITE  2            /* ...it has written */
+
+static int      g_polls;                   /* ND_POLL has come: the kernel tells
+                                              this driver of its idle moments */
+static int      g_opl;                     /* slots with an oplock, all drives */
+static int      g_askopl;                  /* the open now going asks for one */
 
 /* =================================================================== */
 /* small helpers                                                       */
@@ -754,12 +799,27 @@ static int conn_lost( const netconn *c )
 /* requests put to a server in the op redir_dispatch is running (net_gone) */
 static unsigned int g_asked;
 
-/* every request this drive makes is on its own tree */
+static int run_flush( void );
+static void opl_conn( netconn *c );
+static void opl_conn_gone( netconn *c );
+
+/* the drive's tree, for the engine's next request */
+static void tree_set( session *s )
+{
+    if ( s->nc->proto == 1 ) s->nc->u.c1.tree_id = s->tid;
+    else                     s->nc->u.c2.tree_id = s->tid;
+}
+
+/* every request this drive makes is on its own tree; and NOTHING KEPT
+   HERE GOES UNSENT PAST IT (OPLOCKS): a gathered write goes out first,
+   so that a break found while the request's answer is awaited never
+   needs a write in its answer.  Only before a request: sess_ready, at
+   the start of every call, sets the tree alone. */
 static void sess_tree( session *s )
 {
     g_asked++;
-    if ( s->nc->proto == 1 ) s->nc->u.c1.tree_id = s->tid;
-    else                     s->nc->u.c2.tree_id = s->tid;
+    (void)run_flush();
+    tree_set( s );
 }
 
 static void conn_hangup( netconn *c )
@@ -817,6 +877,7 @@ static unsigned int conn_open( netconn *c, const char *share, uint32_t *srvstatu
         c->nbh = dnb_call( c->server, 0x20, 8000 );     /* the server service */
         if ( c->nbh == 0 ) return MNT_NONAME;
         smb1_vc_number = c->vc;
+        smb1_mpx_count = 1;                     /* no oplocks over NetBEUI */
         rc = smb1_connect( &c->u.c1, nb_smb_send, nb_smb_recv, (void *)c, seed,
                            c->server, share, c->user, c->pass, c->domain );
     } else {
@@ -850,10 +911,13 @@ static unsigned int conn_open( netconn *c, const char *share, uint32_t *srvstatu
         if ( c->proto == 1 ) {
             dsock_nbname( smb1_calling );       /* introduce ourselves by /NAME= */
             smb1_vc_number = c->vc;
+            smb1_mpx_count = 2;                 /* a break's answer beside a
+                                                   request (OPLOCKS) */
             rc = smb1_connect( &c->u.c1, drv_smb_send, drv_smb_recv, (void *)c, seed,
                                c->server, share, c->user, c->pass, c->domain );
         }
     }
+    if ( rc == 0 && c->proto == 1 ) opl_conn( c );
     if ( rc != 0 ) {
         unsigned int step;
         if ( c->proto == 1 ) {
@@ -876,6 +940,7 @@ static int tree_again( session *s )
     netconn *c = s->nc;
     int rc;
 
+    (void)run_flush();                      /* a request: as sess_tree (OPLOCKS) */
     if ( c->proto == 1 ) {
         rc = smb1_tree_connect( &c->u.c1, c->server, s->share, c->pass );
         s->tid = c->u.c1.tree_id;
@@ -897,6 +962,7 @@ static int conn_revive( session *s )
     netconn *c = s->nc;
     uint32_t srvstatus;
 
+    opl_conn_gone( c );                     /* its oplocks went with it */
     conn_hangup( c );
     if ( conn_open( c, s->share, &srvstatus ) != 0 ) return -1;
     c->gen++;
@@ -915,7 +981,7 @@ static int sess_ready( session *s )
     if ( s->tgen != c->gen && tree_again( s ) != 0 ) {
         if ( !conn_lost( c ) || conn_revive( s ) != 0 ) return -1;
     }
-    sess_tree( s );
+    tree_set( s );                          /* (no request: OPLOCKS, sess_tree) */
     return 0;
 }
 
@@ -960,8 +1026,14 @@ static int sess_open( session *s, const char *path, unsigned int mode, unsigned 
 
     sess_tree( s );
     sess_long( s, 1 );
-    if ( s->nc->proto == 1 ) rc = smb1_open_dos( &s->nc->u.c1, path, mode, attrs, disp, fh );
-    else                     rc = smb2_open_dos( &s->nc->u.c2, path, mode, attrs, disp, fh );
+    if ( s->nc->proto == 1 ) {
+        smb1_client *cl = &s->nc->u.c1;
+        cl->oplocks = g_askopl && s->nc->oplocks;  /* do_open's (OPLOCKS) */
+        rc = smb1_open_dos( cl, path, mode, attrs, disp, fh );
+        cl->oplocks = 0;
+    } else {
+        rc = smb2_open_dos( &s->nc->u.c2, path, mode, attrs, disp, fh );
+    }
     sess_long( s, 0 );
     return rc;
 }
@@ -1008,8 +1080,14 @@ static int sess_reopen( session *s, const smb2_fh *old, const char *path, unsign
     sess_tree( s );
     if ( s->nc->proto == 1 ) smb1_close_dated( &s->nc->u.c1, old, 0, 0 );
     sess_long( s, 1 );
-    if ( s->nc->proto == 1 ) rc = smb1_open_dos( &s->nc->u.c1, path, mode, attrs, disp, fh );
-    else                     rc = smb2_reopen_dos( &s->nc->u.c2, old, path, mode, attrs, disp, fh );
+    if ( s->nc->proto == 1 ) {
+        smb1_client *cl = &s->nc->u.c1;
+        cl->oplocks = g_askopl && s->nc->oplocks;  /* as sess_open */
+        rc = smb1_open_dos( cl, path, mode, attrs, disp, fh );
+        cl->oplocks = 0;
+    } else {
+        rc = smb2_reopen_dos( &s->nc->u.c2, old, path, mode, attrs, disp, fh );
+    }
     sess_long( s, 0 );
     return rc;
 }
@@ -1115,6 +1193,14 @@ static int sess_fs_size( session *s, smb_fs_size *fs )
 {
     sess_tree( s );
     return ( s->nc->proto == 1 ) ? smb1_fs_size( &s->nc->u.c1, fs ) : smb2_fs_size( &s->nc->u.c2, fs );
+}
+/* 68h: the server puts what the open file was given on its disk (FLUSH,
+   as Microsoft's redirector sends one, OP56 M1.11).  SMB1's; SMB2's FLUSH
+   is not sent - no SMB2 server could be reached to try it (OP56 S2.1). */
+static int sess_flush( session *s, const smb2_fh *fh )
+{
+    sess_tree( s );
+    return ( s->nc->proto == 1 ) ? smb1_flush( &s->nc->u.c1, fh ) : 0;
 }
 
 /* the connection's slot in g_conn, or -1 */
@@ -1303,9 +1389,11 @@ static int pool_grow( nlist *l, unsigned int need )
 }
 
 static void lk_drop_drive( int drive );
+static void opl_sess_gone( session *s );
 
 /* the drive goes: its tree is disconnected, and its connection with it
-   when it was the last drive on it; the locks on it go with the tree */
+   when it was the last drive on it; the locks on it go with the tree, and
+   what is kept here for its files (OPLOCKS) - a gathered write sent first */
 static void drop_session( int drive )
 {
     session *s = g_sess[drive];
@@ -1313,6 +1401,7 @@ static void drop_session( int drive )
     int i;
 
     if ( s == (session *)0 ) return;
+    opl_sess_gone( s );
     lk_drop_drive( drive );                 /* LCK */
     c = s->nc;
     if ( !conn_broken( c ) && s->tgen == c->gen ) {
@@ -1832,7 +1921,8 @@ static int clash_here( const session *asking, const char *path, unsigned int mod
         for ( k = 0; k < NET_OPEN_MAX; k++ ) {
             unsigned int attr = held->open[k].attr;  /* the file's, as that
                                                         open found it */
-            if ( !held->open[k].used || !same_text( held->open[k].path, path ) ) continue;
+            if ( !held->open[k].used || held->open[k].held ||        /* (OPLOCKS) */
+                 !same_text( held->open[k].path, path ) ) continue;
             if ( modes_clash( judged( mode, attr ), judged( held->open[k].mode, attr ) ) ) return 1;
         }
     }
@@ -1845,6 +1935,17 @@ static uint32_t owner_machine( uint32_t owner )
 {
     return ( owner & 0x80000000UL ) ? ( owner & 0xFFFF0000UL ) : 0;
 }
+
+/* (OPLOCKS, below) */
+static int  slot_ok( const session *s, int slot );
+static int  opl_lostcall( session *s, int slot, redir_req *r );
+static void opl_idle( session *s, int slot );
+static int  opl_wanted( const session *s );
+static void opl_granted( session *s, int slot );
+static void opl_alone( session *s, int slot );
+static int  opl_take( session *s, const char *path, unsigned int mode, redir_req *r );
+static void opl_unhold( const session *asking, const char *path );
+static int  opl_unhold_oldest( session *s );
 
 static int do_open( redir_req *r )
 {
@@ -1885,11 +1986,19 @@ static int do_open( redir_req *r )
     }
     attrs = (unsigned int)( r->attr & 0x27 );
 
+    /* A CLOSE HELD FOR THE FILE IN THIS MODE IS TAKEN OVER, and nothing
+       is sent; any other close held for the file is sent first (OPLOCKS,
+       opl_take) */
+    if ( opl_take( s, path, mode, r ) ) return 0;
+    opl_unhold( s, path );
+
     /* all sixteen in use: "too many open files", as DOS says it of its
-       own table (until 2026-11-30 this said 6, "invalid handle") */
+       own table (until 2026-11-30 this said 6, "invalid handle") - but
+       for a held close, which goes to make room (OPLOCKS) */
     for ( slot = 0; slot < NET_OPEN_MAX; slot++ )
         if ( !s->open[slot].used ) break;
-    if ( slot == NET_OPEN_MAX ) { r->status = E_TOOMANY; return 0; }
+    if ( slot == NET_OPEN_MAX ) slot = opl_unhold_oldest( s );
+    if ( slot < 0 ) { r->status = E_TOOMANY; return 0; }
 
     /* this machine's own opens first, on SMB2 (clash_here): before the
        server is asked, so a create that clashes empties nothing */
@@ -1931,9 +2040,13 @@ static int do_open( redir_req *r )
         int creates = ( r->spare >= 1 && r->spare <= 3 );
         int empties = ( r->spare == 1 || r->spare == 4 );
         uint32_t first = disp;
+        int rc;
 
         if ( empties ) first = ( r->spare == 1 ) ? 0x3UL /* FILE_OPEN_IF */ : 0x1UL /* FILE_OPEN */;
-        if ( sess_open( s, path, mode, creates ? attrs : 0U, first, &fh ) != 0 ) {
+        g_askopl = opl_wanted( s );                /* OPLOCKS: this open only */
+        rc = sess_open( s, path, mode, creates ? attrs : 0U, first, &fh );
+        g_askopl = 0;
+        if ( rc != 0 ) {
             r->status = open_why( s, path, creates );
             return 0;
         }
@@ -1944,7 +2057,10 @@ static int do_open( redir_req *r )
                 r->status = E_ACCESS;
                 return 0;
             }
-            if ( sess_reopen( s, &had, path, mode, 0U, disp, &fh ) != 0 ) {
+            g_askopl = opl_wanted( s );
+            rc = sess_reopen( s, &had, path, mode, 0U, disp, &fh );
+            g_askopl = 0;
+            if ( rc != 0 ) {
                 r->status = open_why( s, path, creates );
                 return 0;
             }
@@ -1958,6 +2074,8 @@ static int do_open( redir_req *r )
     s->open[slot].attr = (unsigned)( fh.attr & 0xFFUL );
     s->open[slot].gen = s->nc->gen;
     scopy( s->open[slot].path, path, (int)sizeof( s->open[slot].path ) );
+    opl_granted( s, slot );                        /* OPLOCKS */
+    opl_alone( s, slot );
     r->handle = (uint32_t)( slot + 1 );
     /* THE WHOLE SIZE, and the server's own attributes, not dos_size's and
        dos_attr's: MOUNT serves a disk image on a share through this open
@@ -2022,12 +2140,17 @@ static int file_ready( session *s, int slot )
    ------------------------------------------------------------------- */
 #define NET_LOCKS 64               /* locks held at once, all drives */
 
+/* a break's release carries every home lock of the open (opl_onbreak) */
+typedef char net_locks_fit[( NET_LOCKS <= SMB1_BRKLOCKS ) ? 1 : -1];
+
 typedef struct {
     uint8_t   used;
     uint8_t   drive;               /* the session's drive, 0 = A */
     uint8_t   slot;                /* the open file it is on (open[]) */
     uint8_t   pidx;                /* SMB1: the PID is the connection's
                                       plus this, the owner's (lk_pidx) */
+    uint8_t   home;                /* granted here, under an oplock: the
+                                      server has not been told (OPLOCKS) */
     uint32_t  owner;               /* who took it (REDIR.H) */
     uint32_t  start, len;          /* the range, as the program gave it */
 } nlock;
@@ -2146,12 +2269,13 @@ static void sess_as_end( session *s, unsigned int base )
     if ( s->nc->proto == 1 ) s->nc->u.c1.pid = base;
 }
 
-/* a lock let go: at the server, where its handle is still there, and here */
+/* a lock let go: at the server, where its handle is still there and the
+   server was told of it (not a home lock), and here */
 static void lk_let_go( nlock *lock )
 {
     session *s = g_sess[lock->drive];
 
-    if ( s != (session *)0 && s->open[lock->slot].used &&
+    if ( !lock->home && s != (session *)0 && s->open[lock->slot].used &&
          s->open[lock->slot].gen == s->nc->gen && !conn_broken( s->nc ) ) {
         (void)sess_lock( s, lock->slot, lock->pidx, lock->start, lock->len, 1 );
     }
@@ -2216,7 +2340,8 @@ static int do_lock( redir_req *r )
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) { r->status = E_ACCESS; return 0; }
     s = g_sess[drive];
-    if ( slot < 0 || slot >= NET_OPEN_MAX || !s->open[slot].used ) { r->status = E_NOHANDLE; return 0; }
+    if ( slot < 0 || slot >= NET_OPEN_MAX || !slot_ok( s, slot ) ) { r->status = E_NOHANDLE; return 0; }
+    if ( opl_lostcall( s, slot, r ) ) return 0;
     /* A LOCK OR AN UNLOCK OF NOTHING IS REFUSED, and no server is asked:
        Windows for Workgroups' VREDIR answers every 0-byte 5Ch 33 (21h)
        itself, whatever is locked, its oplock on the file held or not
@@ -2224,11 +2349,16 @@ static int do_lock( redir_req *r )
        hand them over from 2026-12-21 (LK53), as DOS does. */
     if ( len == 0 ) { r->status = E_LOCKVIOL; return 0; }
     if ( file_ready( s, slot ) != 0 ) { r->status = E_ACCESS; return 0; }
+    /* A RANGE THAT RUNS PAST 4GB is the server's to judge (its limits, not
+       a lock's rules): the file's oplock is no longer used here first, and
+       its home locks go to the server (OPLOCKS, opl_idle) */
+    if ( start + len < start ) opl_idle( s, slot );
 
     if ( r->spare != 0 ) {
         /* AN UNLOCK NAMES A LOCK THE OWNER TOOK THROUGH THIS HANDLE: its
            first byte and its end.  Gone here whatever the server says -
-           it has no such lock either way. */
+           it has no such lock either way.  A home lock goes with nothing
+           sent: the server never had it (OPLOCKS). */
         for ( i = 0; i < NET_LOCKS; i++ ) {
             nlock *k = &g_lock[i];
             if ( k->used && k->drive == (uint8_t)drive && k->slot == (uint8_t)slot && k->owner == r->owner &&
@@ -2236,6 +2366,11 @@ static int do_lock( redir_req *r )
         }
         if ( i == NET_LOCKS ) { r->status = E_LOCKVIOL; return 0; }
         lock = &g_lock[i];
+        if ( lock->home ) {
+            lk_free( lock );
+            r->status = 0;
+            return 0;
+        }
         rc = sess_lock( s, slot, lock->pidx, lock->start, lock->len, 1 );
         lk_free( lock );
         r->status = ( rc == 0 ) ? 0 : ( sess_lockvio( s ) ? E_LOCKVIOL : E_ACCESS );
@@ -2256,12 +2391,18 @@ static int do_lock( redir_req *r )
     }
     if ( lock == (nlock *)0 ) { r->status = E_SHAREBUF; return 0; }
     {
+        /* UNDER AN OPLOCK THE LOCK IS GRANTED HERE, with nothing sent: no
+           other handle has the file open, so the rules above are all the
+           server's too; a break's answer takes it to the server (OPLOCKS).
+           As Microsoft's redirector does (OP56 M1.11, M1.15). */
         unsigned int pidx = lk_pidx( r->owner, 1 );
-        if ( sess_lock( s, slot, pidx, start, len, 0 ) != 0 ) {
+        int home = ( s->open[slot].opl == OPL_HOME );
+        if ( !home && sess_lock( s, slot, pidx, start, len, 0 ) != 0 ) {
             r->status = sess_lockvio( s ) ? E_LOCKVIOL : E_ACCESS;
             return 0;
         }
         lock->used  = 1;
+        lock->home  = (uint8_t)home;
         lock->drive = (uint8_t)drive;
         lock->slot  = (uint8_t)slot;
         lock->pidx  = (uint8_t)pidx;
@@ -2271,6 +2412,745 @@ static int do_lock( redir_req *r )
         g_nlock++;
     }
     r->status = 0;
+    return 0;
+}
+
+/* ===================================================================
+   OPLOCKS (OP56, 2026-12-22).  An open on a share asks the server for a
+   batch oplock, as Microsoft's DOS redirector asks one (Windows for
+   Workgroups 3.11 on MS-DOS 6.22, measured: OP56.TXT PART 1).  While an
+   open holds one, nobody else has the file open, and this driver keeps
+   at home what that redirector keeps:
+     - LOCKS: 5Ch is judged by do_lock's own rules, and granted or
+       refused with nothing sent (OP56 M1.11);
+     - READS of less than 4 KB come from pages of 4 KB, eight in all,
+       each fetched once, whole (M1.13);
+     - WRITES of up to 4 KB in a row from one program gather into one
+       run of up to 4 KB, which goes out before any other request, at
+       the close, at 68h (with a FLUSH, M1.11), at 0Dh, and once it is
+       2 s old.  Never past the next request (sess_tree): a break found
+       while a request's answer is awaited never needs a write;
+     - CLOSES of an open that read and did not write are held up to 5 s,
+       and an open of the file in the same mode takes the handle over
+       with nothing sent (M1.12).
+   Another open of the file from this machine ends all that, whether the
+   server broke the oplock for it or not (opl_alone).
+   When another machine opens the file the server breaks the oplock
+   (SMB1.C): the answer is a release that carries the home locks to the
+   server (M1.15), or the CLOSE of a held close; the pages go.  From then
+   on the open's calls go to the server, as before.  Breaks are read at
+   every call of this driver and at the kernel's idle moments (ND_POLL:
+   a wait for a key, the end of a DOS call, a box's 1680h).  The server
+   waits 39 to 45 s for the answer (M1.23), then lets the other machine
+   in without a word: so a poll more than 30 s after the one before may
+   come too late, and an open that kept locks or a write here then fails
+   its next call with 59 - its program is told (Charlie's choice, OP56
+   Q6).  So does one whose gathered write or home locks the server
+   refused, or whose connection went down with them.
+   Only SMB1 over TCP in the NT dialect asks; only a native program's
+   open (no poll reaches this driver while Windows runs); and only once
+   ND_POLL has come (a kernel that has it).  Before the kernel parks
+   (REDIR_COMMIT, NR_SPARE 1) the held closes go out and what is kept
+   at home goes to the server, and the oplocks stay with nothing kept
+   (OPL_IDLE).  SMB2 asks for none (OP56 S2.1).
+   =================================================================== */
+typedef struct {
+    session      *sess;            /* the page's file: sess->open[slot]; 0 free */
+    int           slot;
+    uint32_t      page;            /* its number in the file: offset / OPL_PAGE */
+    unsigned int  len;             /* bytes of the file in it: OPL_PAGE, less
+                                      at the file's end */
+    unsigned int  used;            /* g_pageuse when last used */
+    uint8_t       data[OPL_PAGE];
+} oplpage;
+
+static oplpage      g_page[OPL_PAGES];
+static unsigned int g_pageuse;
+
+/* the gathered write: one, of one open, for one owner (its locks' PID) */
+static struct {
+    session      *sess;            /* 0: none */
+    int           slot;
+    uint32_t      owner;
+    uint32_t      start;
+    unsigned int  len;
+    uint32_t      at;              /* nds_ticks() at its first byte */
+    uint8_t       data[OPL_PAGE];
+} g_run;
+
+static void slot_free( session *sess, int slot );
+static int  slot_close( session *sess, int slot, uint32_t time_date );
+
+/* the SMB1 FID of an open file (SMB1.C keeps it in file_id[0..1]) */
+static unsigned int fh_fid( const smb2_fh *fh )
+{
+    return (unsigned int)fh->file_id[0] | ( (unsigned int)fh->file_id[1] << 8 );
+}
+
+/* the slot is a program's: open, and not a held close */
+static int slot_ok( const session *sess, int slot )
+{
+    return sess->open[slot].used && !sess->open[slot].held;
+}
+
+/* the oplock a slot holds, and the count of slots with one */
+static void opl_set( session *sess, int slot, int level )
+{
+    int had = ( sess->open[slot].opl != OPL_NONE );
+
+    if ( had && level == OPL_NONE ) g_opl--;
+    if ( !had && level != OPL_NONE ) g_opl++;
+    sess->open[slot].opl = level;
+}
+
+/* the slot's pages go */
+static void pg_drop( const session *sess, int slot )
+{
+    int i;
+
+    for ( i = 0; i < OPL_PAGES; i++ ) {
+        if ( g_page[i].sess == sess && g_page[i].slot == slot ) g_page[i].sess = (session *)0;
+    }
+}
+
+/* page 'page' of the slot's file: kept, or fetched whole (4 KB, or to the
+   end of the file) into the page used longest ago and kept while the
+   oplock is still held when it has come.  -> the page, or 0 with *status
+   the read's error.  A page fetched for an open whose oplock went while
+   it came is not kept, and serves this one read. */
+static oplpage *pg_get( session *sess, int slot, uint32_t owner, uint32_t page, uint32_t *status )
+{
+    oplpage *pg = (oplpage *)0;
+    unsigned int len = 0, most = OPL_PAGE, base;
+    uint32_t first = page * OPL_PAGE;
+    int i;
+
+    for ( i = 0; i < OPL_PAGES; i++ ) {
+        if ( g_page[i].sess == sess && g_page[i].slot == slot && g_page[i].page == page ) {
+            g_page[i].used = ++g_pageuse;
+            return &g_page[i];
+        }
+    }
+    /* no further than the file's size, which is known while the oplock is
+       held: a last page is one read, not that read and one that finds the
+       end */
+    if ( sess->open[slot].fsize > first && sess->open[slot].fsize - first < OPL_PAGE ) {
+        most = (unsigned int)( sess->open[slot].fsize - first );
+    }
+    for ( i = 0; i < OPL_PAGES; i++ ) {
+        if ( g_page[i].sess == (session *)0 ) { pg = &g_page[i]; break; }
+        if ( pg == (oplpage *)0 || g_pageuse - g_page[i].used > g_pageuse - pg->used ) pg = &g_page[i];
+    }
+    pg->sess = (session *)0;                   /* nobody's while it comes */
+    base = sess_as( sess, owner );
+    while ( len < most ) {
+        int got = sess_read( sess, &sess->open[slot].fh, first + len, 0,
+                             pg->data + len, (int)( most - len ) );
+        if ( got < 0 ) {
+            sess_as_end( sess, base );
+            *status = sess_lockvio( sess ) ? E_LOCKVIOL : E_ACCESS;
+            return (oplpage *)0;
+        }
+        if ( got == 0 ) break;                 /* the end of the file */
+        len += (unsigned int)got;
+    }
+    sess_as_end( sess, base );
+    pg->len = len;
+    if ( sess->open[slot].opl == OPL_HOME ) {
+        pg->sess = sess;
+        pg->slot = slot;
+        pg->page = page;
+        pg->used = ++g_pageuse;
+    }
+    return pg;
+}
+
+/* the file has grown to 'size': the part of a kept page past the old end
+   is the file's now, zeros */
+static void pg_grow( const session *sess, int slot, uint32_t size )
+{
+    int i;
+
+    for ( i = 0; i < OPL_PAGES; i++ ) {
+        oplpage *pg = &g_page[i];
+        uint32_t first = pg->page * OPL_PAGE, now;
+        if ( pg->sess != sess || pg->slot != slot || pg->len >= OPL_PAGE || size <= first + pg->len ) continue;
+        now = ( size - first < OPL_PAGE ) ? size - first : OPL_PAGE;
+        memset( pg->data + pg->len, 0, now - pg->len );
+        pg->len = (unsigned int)now;
+    }
+}
+
+/* 'len' bytes written at 'off' (below 4GB, not past it): into the kept
+   pages they land in, and the file's size, while the oplock is held */
+static void opl_wrote( session *sess, int slot, uint32_t off, const uint8_t *src, unsigned int len )
+{
+    uint32_t end = off + len;
+    int i;
+
+    if ( sess->open[slot].opl != OPL_HOME || len == 0 ) return;
+    if ( end > sess->open[slot].fsize ) {
+        pg_grow( sess, slot, end );
+        sess->open[slot].fsize = end;
+    }
+    for ( i = 0; i < OPL_PAGES; i++ ) {
+        oplpage *pg = &g_page[i];
+        uint32_t first, from, upto;
+        if ( pg->sess != sess || pg->slot != slot ) continue;
+        if ( off / OPL_PAGE > pg->page || ( end - 1 ) / OPL_PAGE < pg->page ) continue;
+        first = pg->page * OPL_PAGE;           /* (end > first: the test above) */
+        from = ( off > first ) ? off - first : 0;
+        upto = ( end - first < OPL_PAGE ) ? end - first : OPL_PAGE;
+        if ( from > pg->len ) memset( pg->data + pg->len, 0, from - pg->len );
+        memcpy( pg->data + from, src + ( first + from - off ), upto - from );
+        if ( upto > pg->len ) pg->len = (unsigned int)upto;
+    }
+}
+
+/* has the slot anything here the server has not been told of: home
+   locks, or the gathered write? */
+static int opl_kept( const session *sess, int slot )
+{
+    int i, drive;
+
+    if ( g_run.sess == sess && g_run.slot == slot ) return 1;
+    if ( g_nlock == 0 ) return 0;
+    drive = sess_drive( sess );
+    for ( i = 0; i < NET_LOCKS; i++ ) {
+        if ( g_lock[i].used && g_lock[i].home && g_lock[i].drive == (uint8_t)drive &&
+             g_lock[i].slot == (uint8_t)slot ) return 1;
+    }
+    return 0;
+}
+
+/* WHAT WAS KEPT HERE FOR THE SLOT MAY NOT HAVE REACHED THE SERVER: its
+   home locks and gathered write go, unsent, its pages too, and its next
+   call fails 59 (opl_lostcall).  The server may still hold the oplock
+   for the handle, and break it later: OPL_IDLE, so that breaks are
+   still looked for (g_opl), while the handle is the server's. */
+static void opl_lose( session *sess, int slot )
+{
+    int i, drive = sess_drive( sess );
+    int theirs = ( sess->open[slot].opl != OPL_NONE && sess->open[slot].gen == sess->nc->gen &&
+                   !conn_broken( sess->nc ) );
+
+    sess->open[slot].lost = 1;
+    if ( g_run.sess == sess && g_run.slot == slot ) g_run.sess = (session *)0;
+    for ( i = 0; i < NET_LOCKS && g_nlock != 0; i++ ) {
+        if ( g_lock[i].used && g_lock[i].home && g_lock[i].drive == (uint8_t)drive &&
+             g_lock[i].slot == (uint8_t)slot ) lk_free( &g_lock[i] );
+    }
+    pg_drop( sess, slot );
+    opl_set( sess, slot, theirs ? OPL_IDLE : OPL_NONE );
+}
+
+/* a lost slot's call: 59, once */
+static int opl_lostcall( session *sess, int slot, redir_req *req )
+{
+    if ( !sess->open[slot].lost ) return 0;
+    sess->open[slot].lost = 0;
+    req->status = E_NETERR;
+    return 1;
+}
+
+/* the gathered write goes to the server, for its owner's PID.  0, or -1
+   when it did not get there all (its slot is then lost). */
+static int run_flush( void )
+{
+    session *sess = g_run.sess;
+    int slot = g_run.slot;
+    unsigned int done = 0, keep = 0;
+    smb1_client *cl;
+
+    if ( sess == (session *)0 ) return 0;
+    g_run.sess = (session *)0;                 /* first: the write's own sess_tree */
+    if ( !sess->open[slot].used || sess->open[slot].gen != sess->nc->gen || conn_broken( sess->nc ) ) {
+        g_run.sess = sess;                     /* (so that opl_lose drops it) */
+        opl_lose( sess, slot );
+        return -1;
+    }
+    cl = &sess->nc->u.c1;                      /* SMB1: oplocks are only there */
+    keep = cl->pid;                            /* (sess_as may have it: put back) */
+    cl->pid = ( sess->nc->pid0 + lk_pidx( g_run.owner, 0 ) ) & 0xFFFFU;
+    while ( done < g_run.len ) {
+        int put = sess_write( sess, &sess->open[slot].fh, g_run.start + done, 0,
+                              g_run.data + done, (int)( g_run.len - done ) );
+        if ( put <= 0 ) break;
+        done += ( (unsigned int)put > g_run.len - done ) ? g_run.len - done : (unsigned int)put;
+    }
+    cl->pid = keep;
+    if ( done < g_run.len ) {
+        opl_lose( sess, slot );
+        return -1;
+    }
+    return 0;
+}
+
+/* A WRITE UNDER THE OPLOCK, of up to OPL_PAGE bytes below 4GB: onto the
+   gathered write when it follows it (the same open and owner, and room),
+   or as a new one after that one has gone.  1 if it was kept; 0 if it
+   must go to the server after all (the oplock went meanwhile). */
+static int run_add( session *sess, int slot, uint32_t owner, uint32_t off, const uint8_t *src, unsigned int len )
+{
+    if ( !( g_run.sess == sess && g_run.slot == slot && g_run.owner == owner &&
+            g_run.start + g_run.len == off && g_run.len + len <= OPL_PAGE ) ) {
+        (void)run_flush();
+        if ( sess->open[slot].opl != OPL_HOME || sess->open[slot].lost ) return 0;
+        g_run.sess = sess;
+        g_run.slot = slot;
+        g_run.owner = owner;
+        g_run.start = off;
+        g_run.len = 0;
+        g_run.at = nds_ticks();
+    }
+    memcpy( g_run.data + g_run.len, src, len );
+    g_run.len += len;
+    opl_wrote( sess, slot, off, src, len );
+    return 1;
+}
+
+/* a read of fewer than OPL_PAGE bytes at 'off' under the oplock, from the
+   pages, which end at the file's size.  -> status; *got = bytes read. */
+static uint32_t opl_read( session *sess, int slot, uint32_t owner, uint32_t off, uint8_t *dst,
+                          unsigned int want, unsigned int *got )
+{
+    uint32_t size = sess->open[slot].fsize, status = 0;
+
+    *got = 0;
+    if ( off >= size ) return 0;
+    if ( want > size - off ) want = (unsigned int)( size - off );
+    while ( *got < want ) {
+        uint32_t at = off + *got;
+        unsigned int in = (unsigned int)( at % OPL_PAGE ), part;
+        oplpage *pg = pg_get( sess, slot, owner, at / OPL_PAGE, &status );
+        if ( pg == (oplpage *)0 ) return ( *got != 0 ) ? 0 : status;
+        if ( pg->len <= in ) break;            /* the server's file is shorter */
+        part = pg->len - in;
+        if ( part > want - *got ) part = want - *got;
+        memcpy( dst + *got, pg->data + in, part );
+        *got += part;
+    }
+    return 0;
+}
+
+/* the slot's home locks go to the server, which holds them from now on.
+   A refusal makes the slot lost. */
+static void lk_home_out( session *sess, int slot )
+{
+    int i, drive = sess_drive( sess );
+
+    for ( i = 0; i < NET_LOCKS && g_nlock != 0; i++ ) {
+        nlock *lock = &g_lock[i];
+        if ( !lock->used || !lock->home || lock->drive != (uint8_t)drive || lock->slot != (uint8_t)slot ) continue;
+        lock->home = 0;                        /* first: a break read while it
+                                                  goes must not carry it too */
+        if ( sess_lock( sess, slot, lock->pidx, lock->start, lock->len, 0 ) != 0 ) {
+            lock->home = 1;                    /* not the server's: */
+            opl_lose( sess, slot );            /* it and the rest go unsent */
+            return;
+        }
+    }
+}
+
+/* THE OPLOCK IS NO LONGER USED HERE, though the server still holds it for
+   the open: what is kept goes to the server, the pages go (a range past
+   4GB; another open of the file here, opl_alone; the park) */
+static void opl_idle( session *sess, int slot )
+{
+    if ( sess->open[slot].opl != OPL_HOME ) return;
+    if ( g_run.sess == sess && g_run.slot == slot ) (void)run_flush();
+    if ( sess->open[slot].opl == OPL_HOME ) lk_home_out( sess, slot );
+    pg_drop( sess, slot );
+    if ( sess->open[slot].opl == OPL_HOME ) opl_set( sess, slot, OPL_IDLE );
+}
+
+/* should the open going on now ask for an oplock?  (above) */
+static int opl_wanted( const session *sess )
+{
+    return g_polls && !g_on_fiber && sess->nc->proto == 1 && sess->nc->oplocks && !conn_broken( sess->nc );
+}
+
+/* a new open in the slot: what the server gave it.  A file of 4GB or more
+   keeps nothing here (OPL_IDLE): its size and offsets are past what the
+   pages count in. */
+static void opl_granted( session *sess, int slot )
+{
+    int level = OPL_NONE;
+
+    sess->open[slot].held = 0;
+    sess->open[slot].lost = 0;
+    sess->open[slot].did = 0;
+    sess->open[slot].fsize = sess->open[slot].fh.size_lo;
+    if ( sess->nc->proto == 1 && sess->nc->u.c1.granted ) {
+        level = ( sess->open[slot].fh.size_hi != 0 ) ? OPL_IDLE : OPL_HOME;
+        sess->nc->u.c1.granted = 0;
+        sess->nc->polled = nds_ticks();        /* breaks are looked for from now */
+    }
+    opl_set( sess, slot, level );
+}
+
+/* THE FILE IS OPEN HERE TWICE NOW, and the server need not have broken
+   anything for it: Windows Server 2003 gave the program's second
+   compatibility-mode open of a file (LCK's 3D02 twice) a FID of its own
+   and no oplock, and left the first one's oplock alone (OP56 PART 8).
+   The first's home locks would then stand in the way of nobody, and its
+   pages would miss the second's writes.  So every other open of the file
+   on the share from this machine keeps nothing here from now on
+   (opl_idle: what it kept goes to the server, before the new handle's
+   first call), and the new one keeps nothing either. */
+static void opl_alone( session *sess, int slot )
+{
+    int d, k, others = 0;
+
+    for ( d = 0; d < NET_DRIVES; d++ ) {
+        session *other = g_sess[d];
+        if ( other == (session *)0 || !same_place( other, sess ) ) continue;
+        for ( k = 0; k < NET_OPEN_MAX; k++ ) {
+            if ( ( other == sess && k == slot ) || !slot_ok( other, k ) ||
+                 !same_text( other->open[k].path, sess->open[slot].path ) ) continue;
+            others = 1;
+            opl_idle( other, k );
+        }
+    }
+    if ( others && sess->open[slot].opl == OPL_HOME ) opl_set( sess, slot, OPL_IDLE );
+}
+
+/* A CLOSE IS HELD for an open under the oplock that read and wrote
+   nothing, as Microsoft's redirector holds one (M1.12): the handle stays
+   open at the server up to OPL_HELDAGE, with its pages, for the next
+   open of the file in the same mode (opl_take).  Its locks go now, as at
+   a close; a date from 5701h goes with a close that is sent.  1 if
+   held. */
+static int opl_hold( session *sess, int slot, uint32_t time_date )
+{
+    if ( sess->open[slot].opl != OPL_HOME || sess->open[slot].lost || sess->open[slot].bridged ||
+         time_date != 0 || sess->open[slot].did != OPL_DIDREAD ) return 0;
+    lk_drop_slot( sess, slot, 1 );
+    sess->open[slot].held = 1;
+    sess->open[slot].heldat = nds_ticks();
+    return 1;
+}
+
+/* an open (3Dh, 716Ch: open, never make or empty) of 'path' in 'mode' that
+   a held close of the file on this drive answers: it is the program's
+   again, and nothing is sent.  1 if so, with req filled as do_open fills
+   it. */
+static int opl_take( session *sess, const char *path, unsigned int mode, redir_req *req )
+{
+    int k;
+
+    if ( req->spare != 0 || g_on_fiber ) return 0;
+    for ( k = 0; k < NET_OPEN_MAX; k++ ) {
+        if ( !sess->open[k].used || !sess->open[k].held || sess->open[k].mode != mode ||
+             !same_text( sess->open[k].path, path ) ) continue;
+        sess->open[k].held = 0;
+        sess->open[k].did = 0;
+        sess->open[k].machine = owner_machine( req->owner );
+        req->handle = (uint32_t)( k + 1 );
+        req->size_lo = sess->open[k].fsize;
+        req->size_hi = 0;
+        req->attr = (uint8_t)( sess->open[k].fh.attr & 0x37 );
+        req->time_date = shown_time( conn_bias( sess->nc ), sess->open[k].fh.wtime_lo, sess->open[k].fh.wtime_hi );
+        req->result = 1;                       /* opened */
+        req->status = 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* is 'path' the held one, or inside it (a directory)?  0 = every one */
+static int held_under( const char *held, const char *path )
+{
+    int n;
+
+    if ( path == (const char *)0 ) return 1;
+    for ( n = 0; path[n] && held[n] && upper( path[n] ) == upper( held[n] ); n++ ) {
+    }
+    return path[n] == 0 && ( held[n] == 0 || held[n] == '\\' );
+}
+
+/* the held closes of 'path', or of what is inside it, on the share
+   asking names (any drive of this machine on it) are sent: before an
+   open in another mode, a create, a delete, a rename, an RD or a 4301h
+   of it.  The server would break the oplock for them, and wait for the
+   CLOSE (M1.10); this sends it first. */
+static void opl_unhold( const session *asking, const char *path )
+{
+    int d, k;
+
+    for ( d = 0; d < NET_DRIVES; d++ ) {
+        session *held = g_sess[d];
+        if ( held == (session *)0 || !same_place( held, asking ) ) continue;
+        for ( k = 0; k < NET_OPEN_MAX; k++ ) {
+            if ( held->open[k].used && held->open[k].held && held_under( held->open[k].path, path ) ) {
+                (void)slot_close( held, k, 0 );
+            }
+        }
+    }
+}
+
+/* every slot of the drive in use: the oldest held close goes to make
+   room.  -> its slot, or -1 */
+static int opl_unhold_oldest( session *sess )
+{
+    int k, oldest = -1;
+    uint32_t now = nds_ticks();
+
+    for ( k = 0; k < NET_OPEN_MAX; k++ ) {
+        if ( !sess->open[k].used || !sess->open[k].held ) continue;
+        if ( oldest < 0 || now - sess->open[k].heldat > now - sess->open[oldest].heldat ) oldest = k;
+    }
+    if ( oldest >= 0 ) (void)slot_close( sess, oldest, 0 );
+    return oldest;
+}
+
+/* the slot on conn whose FID and tree the server names, with an oplock
+   (a held close has one).  1 if there is one. */
+static int opl_find( const netconn *conn, unsigned int fid, unsigned int tid, session **found, int *slot )
+{
+    int d, k;
+
+    for ( d = 0; d < NET_DRIVES; d++ ) {
+        session *sess = g_sess[d];
+        if ( sess == (session *)0 || sess->nc != conn || ( tid != 0x10000U && sess->tid != tid ) ) continue;
+        for ( k = 0; k < NET_OPEN_MAX; k++ ) {
+            if ( sess->open[k].used && sess->open[k].gen == conn->gen &&
+                 ( tid == 0x10000U || sess->open[k].opl != OPL_NONE ) && fh_fid( &sess->open[k].fh ) == fid ) {
+                *found = sess;
+                *slot = k;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* THE SERVER TAKES AN OPLOCK BACK (SMB1.C on_break): how the engine is to
+   answer.  A held close: a CLOSE, and the slot is free.  Any other: a
+   release that carries the open's home locks, which the server holds
+   from then on; its pages go.  Nothing is sent from here - the engine
+   sends - and a gathered write is never kept when a break can be read
+   (sess_tree; opl_poll sends it first). */
+static void opl_onbreak( void *ioctx, smb1_break *brk )
+{
+    netconn *conn = (netconn *)ioctx;
+    session *sess;
+    int slot, i, drive;
+
+    if ( !opl_find( conn, brk->fid, brk->tid, &sess, &slot ) ) return;     /* a bare release */
+    if ( sess->open[slot].held ) {
+        brk->close = 1;
+        slot_free( sess, slot );
+        return;
+    }
+    pg_drop( sess, slot );
+    if ( g_run.sess == sess && g_run.slot == slot ) {
+        opl_lose( sess, slot );                /* (cannot be: above) - and */
+    }                                          /* its home locks went with it */
+    drive = sess_drive( sess );
+    for ( i = 0; i < NET_LOCKS && g_nlock != 0 && brk->nlocks < SMB1_BRKLOCKS; i++ ) {
+        nlock *lock = &g_lock[i];
+        if ( !lock->used || !lock->home || lock->drive != (uint8_t)drive || lock->slot != (uint8_t)slot ) continue;
+        brk->lock[brk->nlocks].pid = ( conn->pid0 + lock->pidx ) & 0xFFFFU;
+        brk->lock[brk->nlocks].start = lock->start;
+        brk->lock[brk->nlocks].len = lock->len;
+        brk->nlocks++;
+        lock->home = 0;
+    }
+    opl_set( sess, slot, OPL_NONE );
+}
+
+/* the server's answer to a release that carried locks: refused, the
+   locks are not the server's and the open is lost */
+static void opl_onside( void *ioctx, unsigned int fid, int failed )
+{
+    session *sess;
+    int slot;
+
+    if ( !failed || !opl_find( (const netconn *)ioctx, fid, 0x10000U, &sess, &slot ) ) return;
+    lk_drop_slot( sess, slot, 0 );
+    sess->open[slot].lost = 1;
+}
+
+/* the engine's "bytes waiting?" (smb1_poll): no wait */
+static int opl_ready( void *ioctx )
+{
+    const netconn *conn = (const netconn *)ioctx;
+    return conn->sock != 0 && dsock_pending( conn->sock );
+}
+
+/* a connection just made (conn_open): the engine's oplock calls, and
+   whether its opens may ask for one - over TCP, in the NT dialect */
+static void opl_conn( netconn *conn )
+{
+    smb1_client *cl = &conn->u.c1;
+
+    cl->ready = opl_ready;
+    cl->on_break = opl_onbreak;
+    cl->on_side = opl_onside;
+    conn->oplocks = ( conn->ip != 0 && !cl->lm );
+    conn->pid0 = cl->pid;
+    conn->polled = nds_ticks();
+}
+
+/* the connection has gone (conn_revive), and the oplocks with it: an open
+   that kept something here is lost, a held close is free (the server
+   closed it), and every page of its files goes */
+static void opl_conn_gone( netconn *conn )
+{
+    int d, k;
+
+    for ( d = 0; d < NET_DRIVES; d++ ) {
+        session *sess = g_sess[d];
+        if ( sess == (session *)0 || sess->nc != conn ) continue;
+        for ( k = 0; k < NET_OPEN_MAX; k++ ) {
+            if ( !sess->open[k].used || sess->open[k].opl == OPL_NONE ) continue;
+            if ( sess->open[k].held ) {
+                slot_free( sess, k );
+            } else {
+                if ( opl_kept( sess, k ) ) opl_lose( sess, k );
+                pg_drop( sess, k );
+                opl_set( sess, k, OPL_NONE );
+            }
+        }
+    }
+}
+
+/* the drive goes (drop_session): its gathered write first, then what is
+   kept for its files, which the tree's disconnect closes at the server */
+static void opl_sess_gone( session *sess )
+{
+    int k;
+
+    if ( g_run.sess == sess ) (void)run_flush();
+    for ( k = 0; k < NET_OPEN_MAX; k++ ) {
+        if ( sess->open[k].used && sess->open[k].held ) {
+            slot_free( sess, k );
+        } else {
+            pg_drop( sess, k );
+            opl_set( sess, k, OPL_NONE );
+        }
+    }
+}
+
+/* BREAKS ARE LOOKED FOR on one connection: the ones read are answered
+   once the gathered write has gone, and after a poll later than OPL_LATE
+   an open that kept something here is told it may have lost it (above);
+   its home locks still go in the release */
+static void opl_poll( netconn *conn )
+{
+    smb1_client *cl = &conn->u.c1;
+    int i;
+
+    if ( conn->proto != 1 || !conn->oplocks || conn_broken( conn ) ) return;
+    smb1_poll( cl );
+    if ( cl->brkn > 0 ) {
+        if ( nds_ticks() - conn->polled > OPL_LATE ) {
+            for ( i = 0; i < cl->brkn; i++ ) {
+                session *sess;
+                int slot;
+                if ( opl_find( conn, cl->brkq_fid[i], cl->brkq_tid[i], &sess, &slot ) &&
+                     opl_kept( sess, slot ) ) sess->open[slot].lost = 1;
+            }
+        }
+        if ( g_run.sess != (session *)0 && g_run.sess->nc == conn ) (void)run_flush();
+        smb1_answer( cl );
+    }
+    conn->polled = nds_ticks();
+}
+
+/* the work of an idle moment (ND_POLL) and of the start of every call:
+   every connection's breaks, a gathered write 2 s old, held closes 5 s
+   old */
+static void opl_work( void )
+{
+    uint32_t now;
+    int d, k;
+
+    for ( d = 0; d < NET_DRIVES; d++ ) {
+        if ( g_conn[d] != (netconn *)0 ) opl_poll( g_conn[d] );
+    }
+    now = nds_ticks();
+    if ( g_run.sess != (session *)0 && now - g_run.at > OPL_RUNAGE ) (void)run_flush();
+    for ( d = 0; d < NET_DRIVES; d++ ) {
+        session *sess = g_sess[d];
+        if ( sess == (session *)0 ) continue;
+        for ( k = 0; k < NET_OPEN_MAX; k++ ) {
+            if ( sess->open[k].used && sess->open[k].held && now - sess->open[k].heldat > OPL_HELDAGE ) {
+                (void)slot_close( sess, k, 0 );
+            }
+        }
+    }
+}
+
+/* is there work for opl_work?  A slot with an oplock (g_opl), or an
+   engine with a break waiting for its answer, or an answer to one of
+   ours still to come - an oplock this driver no longer counts may be
+   broken all the same */
+static int opl_due( void )
+{
+    int d;
+
+    if ( g_opl > 0 ) return 1;
+    for ( d = 0; d < NET_DRIVES; d++ ) {
+        const netconn *conn = g_conn[d];
+        if ( conn != (netconn *)0 && conn->proto == 1 &&
+             ( conn->u.c1.brkn > 0 || conn->u.c1.side_mid != 0 ) ) return 1;
+    }
+    return 0;
+}
+
+/* THE KERNEL PARKS (Windows starts).  With 'send' (REDIR_COMMIT, NR_SPARE
+   1, while the network still works): the gathered write and every home
+   lock go to the server, every held close is sent, and the oplocks stay
+   with nothing kept here (OPL_IDLE) - no poll reaches this driver while
+   Windows runs, only a box's calls.  Without (nd_park, where nothing may
+   be sent): whatever is left kept is lost. */
+static void opl_park( int send )
+{
+    int d, k;
+
+    if ( send ) (void)run_flush();
+    else if ( g_run.sess != (session *)0 ) opl_lose( g_run.sess, g_run.slot );
+    for ( d = 0; d < NET_DRIVES; d++ ) {
+        session *sess = g_sess[d];
+        if ( sess == (session *)0 ) continue;
+        for ( k = 0; k < NET_OPEN_MAX; k++ ) {
+            if ( !sess->open[k].used || sess->open[k].opl != OPL_HOME ) continue;
+            if ( send && sess->open[k].held ) {
+                (void)slot_close( sess, k, 0 );
+            } else if ( send ) {
+                opl_idle( sess, k );
+            } else if ( !sess->open[k].held ) {
+                if ( opl_kept( sess, k ) ) opl_lose( sess, k );
+                pg_drop( sess, k );
+                if ( sess->open[k].opl == OPL_HOME ) opl_set( sess, k, OPL_IDLE );
+            }
+        }
+    }
+}
+
+/* REDIR_COMMIT (68h, 0Dh, the park): above */
+static int do_commit( redir_req *r )
+{
+    int drive = (int)r->drive, slot = (int)r->handle - 1;
+    session *sess;
+
+    r->status = 0;
+    if ( r->handle == 0 ) {
+        if ( r->spare == 1 ) opl_park( 1 );
+        else                 (void)run_flush();
+        return 0;
+    }
+    if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) return 0;
+    sess = g_sess[drive];
+    if ( slot < 0 || slot >= NET_OPEN_MAX || !slot_ok( sess, slot ) ) return 0;
+    if ( g_run.sess == sess && g_run.slot == slot ) (void)run_flush();
+    if ( opl_lostcall( sess, slot, r ) ) return 0;
+    /* the FLUSH's own answer is not looked at: a server that cannot is
+       one whose disk has the file already */
+    if ( om_writes( sess->open[slot].mode ) && sess->open[slot].gen == sess->nc->gen &&
+         !conn_broken( sess->nc ) ) (void)sess_flush( sess, &sess->open[slot].fh );
     return 0;
 }
 
@@ -2309,6 +3189,9 @@ static void fcb_let_go( const session *asking, const char *path )
         for ( k = 0; k < NET_OPEN_MAX; k++ ) {
             if ( !held->open[k].used || !same_text( held->open[k].path, path ) ) continue;
             lk_drop_slot( held, k, 1 );
+            if ( g_run.sess == held && g_run.slot == k ) (void)run_flush();   /* OPLOCKS: */
+            pg_drop( held, k );                /* the oplock goes with the handle */
+            opl_set( held, k, OPL_NONE );
             if ( held->open[k].gen == held->nc->gen && !conn_broken( held->nc ) ) {
                 sess_close( held, &held->open[k].fh, 0 );
             }
@@ -2328,7 +3211,8 @@ static int do_read( redir_req *r )
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) { r->status = E_ACCESS; return 0; }
     s = g_sess[drive];
-    if ( slot < 0 || slot >= NET_OPEN_MAX || !s->open[slot].used ) { r->status = E_NOHANDLE; return 0; }
+    if ( slot < 0 || slot >= NET_OPEN_MAX || !slot_ok( s, slot ) ) { r->status = E_NOHANDLE; return 0; }
+    if ( opl_lostcall( s, slot, r ) ) return 0;
     if ( file_ready( s, slot ) != 0 ) { r->status = E_ACCESS; return 0; }
     fh = &s->open[slot].fh;
 
@@ -2337,6 +3221,14 @@ static int do_read( redir_req *r )
        own locks (sess_as).  It was 5, and nothing locked anything. */
     if ( off_hi == 0 && lk_inway( drive, slot, r->owner, off_lo, want ) ) {
         r->status = E_LOCKVIOL; return 0;
+    }
+    s->open[slot].did |= OPL_DIDREAD;
+    /* UNDER THE OPLOCK a read of less than a page comes from the pages
+       (OPLOCKS); a bigger one goes to the server, as before */
+    if ( s->open[slot].opl == OPL_HOME && off_hi == 0 && want < OPL_PAGE ) {
+        r->status = opl_read( s, slot, r->owner, off_lo, dst, want, &done );
+        if ( r->status == 0 ) r->result = done;
+        return 0;
     }
     base = sess_as( s, r->owner );
     r->status = 0;
@@ -2369,15 +3261,22 @@ static int do_write( redir_req *r )
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) { r->status = E_ACCESS; return 0; }
     s = g_sess[drive];
-    if ( slot < 0 || slot >= NET_OPEN_MAX || !s->open[slot].used ) { r->status = E_NOHANDLE; return 0; }
+    if ( slot < 0 || slot >= NET_OPEN_MAX || !slot_ok( s, slot ) ) { r->status = E_NOHANDLE; return 0; }
+    if ( opl_lostcall( s, slot, r ) ) return 0;
     if ( file_ready( s, slot ) != 0 ) { r->status = E_ACCESS; return 0; }
     fh = &s->open[slot].fh;
+    s->open[slot].did |= OPL_DIDWRITE;
+    /* a file growing to 4GB or past it keeps nothing here (OPLOCKS) */
+    if ( off_hi != 0 || off_lo + want < off_lo ) opl_idle( s, slot );
 
     /* A WRITE OF NOTHING CUTS THE FILE AT THE POSITION, or stretches it to
-       there, as on a disk; until 2026-11-30 it did nothing here */
+       there, as on a disk; until 2026-11-30 it did nothing here.  Under
+       the oplock the file's pages go, and its size is the position. */
     if ( want == 0 ) {
         r->result = 0;
         r->status = ( sess_set_eof( s, fh, off_lo, off_hi ) == 0 ) ? 0 : E_ACCESS;
+        pg_drop( s, slot );
+        if ( r->status == 0 ) s->open[slot].fsize = off_lo;
         return 0;
     }
 
@@ -2385,6 +3284,15 @@ static int do_write( redir_req *r )
     if ( off_hi == 0 && lk_inway( drive, slot, r->owner, off_lo, want ) ) {
         r->status = E_LOCKVIOL; return 0;
     }
+    /* UNDER THE OPLOCK a write of up to a page is gathered (OPLOCKS); a
+       bigger one goes to the server, and into the pages it lands in */
+    if ( s->open[slot].opl == OPL_HOME && want <= OPL_PAGE &&
+         run_add( s, slot, r->owner, off_lo, src, want ) ) {
+        r->result = want;
+        r->status = 0;
+        return 0;
+    }
+    if ( opl_lostcall( s, slot, r ) ) return 0;     /* the run before it was lost */
     base = sess_as( s, r->owner );
     r->status = 0;
     while ( done < want ) {
@@ -2401,6 +3309,7 @@ static int do_write( redir_req *r )
         off_lo = nlo;
     }
     sess_as_end( s, base );
+    opl_wrote( s, slot, r->pos_lo, src, done );   /* OPLOCKS: the pages */
     if ( r->status == 0 ) r->result = done;
     return 0;
 }
@@ -2438,6 +3347,7 @@ static int do_pathop( redir_req *r, int op )
         return 0;
     }
     if ( op == REDIR_RMDIR && is_a_cwd( s, path ) ) { r->status = E_CURDIR; return 0; }
+    opl_unhold( s, has_wild( path ) ? (const char *)0 : path );            /* OPLOCKS */
     if ( op == REDIR_DELETE && !has_wild( path ) ) fcb_let_go( s, path );    /* LCK, B5 */
     switch ( op ) {
     case REDIR_DELETE: rc = sess_delete( s, path ); break;
@@ -2487,6 +3397,7 @@ static int do_rename( redir_req *r )
          trail1 || trail2 || oldp[0] == 0 || newp[0] == 0 ||
          wild_inside( oldp ) || wild_inside( newp ) ) { r->status = E_NOPATH; return 0; }
     if ( !has_wild( oldp ) && is_a_cwd( s, oldp ) ) { r->status = E_CURDIR; return 0; }
+    opl_unhold( s, has_wild( oldp ) ? (const char *)0 : oldp );             /* OPLOCKS */
     if ( !has_wild( oldp ) ) fcb_let_go( s, oldp );                         /* LCK, B5 */
     rc = sess_rename( s, oldp, newp );
     if ( rc == 0 ) { r->status = 0; return 0; }
@@ -2732,6 +3643,7 @@ static int do_setattr( redir_req *r )
     if ( s->fent.size_hi != 0 && !( s->fent.attr & ATTR_DIR ) ) {
         attr = ( attr & ~(unsigned int)ATTR_READONLY ) | ( s->fent.attr & ATTR_READONLY );
     }
+    opl_unhold( s, path );                                         /* OPLOCKS */
     rc = sess_setattr( s, path, attr | ( s->fent.attr & ATTR_DIR ) );
     r->status = ( rc == 0 ) ? 0 : E_ACCESS;
     return 0;
@@ -2834,27 +3746,53 @@ static int do_info( redir_req *r )
     return 0;
 }
 
-/* an open file closed: its locks go first (LCK), then its handle at the
-   server - one from before a reconnect went with the old connection -
-   and the slot is free */
-static void slot_close( session *s, int slot, uint32_t time_date )
+/* the slot is free, with nothing sent: what was kept for it goes */
+static void slot_free( session *sess, int slot )
 {
+    lk_drop_slot( sess, slot, 0 );
+    if ( g_run.sess == sess && g_run.slot == slot ) g_run.sess = (session *)0;
+    pg_drop( sess, slot );
+    opl_set( sess, slot, OPL_NONE );
+    sess->open[slot].held = 0;
+    sess->open[slot].lost = 0;
+    sess->open[slot].did = 0;
+    sess->open[slot].used = 0;
+}
+
+/* an open file closed: its locks go first (LCK), and its gathered write
+   (OPLOCKS), then its handle at the server - one from before a reconnect
+   went with the old connection - and the slot is free.  1 if what was
+   kept for it was lost (opl_lose), before or now. */
+static int slot_close( session *s, int slot, uint32_t time_date )
+{
+    int lost;
+
     lk_drop_slot( s, slot, 1 );
+    if ( g_run.sess == s && g_run.slot == slot ) (void)run_flush();
+    lost = s->open[slot].lost;
+    pg_drop( s, slot );                     /* (a break while the CLOSE goes */
+    opl_set( s, slot, OPL_NONE );           /* finds no oplock here) */
     if ( s->open[slot].gen == s->nc->gen && !conn_broken( s->nc ) ) {
         sess_close( s, &s->open[slot].fh, time_date );
     }
-    s->open[slot].used = 0;
+    slot_free( s, slot );
+    return lost;
 }
 
+/* CLOSE: a close is held for the next open of the file (OPLOCKS,
+   opl_hold), or sent.  59 for an open whose kept writes or locks were
+   lost; the handle is closed all the same. */
 static int do_close( redir_req *r )
 {
     int drive = (int)r->drive, slot = (int)r->handle - 1;
     session *s;
 
-    if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) { r->status = 0; return 0; }
-    s = g_sess[drive];
-    if ( slot >= 0 && slot < NET_OPEN_MAX && s->open[slot].used ) slot_close( s, slot, r->time_date );
     r->status = 0;
+    if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) return 0;
+    s = g_sess[drive];
+    if ( slot < 0 || slot >= NET_OPEN_MAX || !slot_ok( s, slot ) ) return 0;
+    if ( opl_hold( s, slot, r->time_date ) ) return 0;
+    if ( slot_close( s, slot, r->time_date ) ) r->status = E_NETERR;
     return 0;
 }
 
@@ -2888,7 +3826,7 @@ static void vm_ended( uint32_t owner )
         session *s = g_sess[drive];
         if ( s == (session *)0 ) continue;
         for ( slot = 0; slot < NET_OPEN_MAX; slot++ ) {
-            if ( s->open[slot].used && s->open[slot].machine == machine ) slot_close( s, slot, 0 );
+            if ( s->open[slot].used && s->open[slot].machine == machine ) (void)slot_close( s, slot, 0 );
         }
     }
 }
@@ -2945,7 +3883,23 @@ static void net_gone( session *s, redir_req *r )
         r->status = E_NETBUSY;
 }
 
+static int redir_go( unsigned int op, redir_req *r );
+
+/* every call: the servers' breaks first, while oplocks are held (OPLOCKS:
+   opl_work) and the drivers are not parked (g_parked), and no ND_POLL
+   while it runs */
 static int redir_dispatch( unsigned int op, redir_req *r )
+{
+    int rc;
+
+    g_busy++;
+    if ( !g_parked && opl_due() ) opl_work();
+    rc = redir_go( op, r );
+    g_busy--;
+    return rc;
+}
+
+static int redir_go( unsigned int op, redir_req *r )
 {
     session *s = (session *)0;
     int rc;
@@ -3020,6 +3974,7 @@ static int redir_run( unsigned int op, redir_req *r )
         vm_ended( r->owner );
         r->status = 0;
         return 0;
+    case REDIR_COMMIT:    return do_commit( r );    /* OPLOCKS */
     case REDIR_PWL:
         /* the block is the program's, checked by the kernel to be its own
            and this long; the answer goes in it */
@@ -3077,10 +4032,26 @@ int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
         if ( len >= 4 ) lk_drop_owner( *(const uint32_t *)buf );
         return 0;
     }
+    /* AN IDLE MOMENT (the kernel's ND_POLL, NDTF_POLL): the servers'
+       breaks, an old gathered write, old held closes (OPLOCKS).  Not
+       while a call of this driver runs, or an op of the bridge's waits on
+       the fibre, nor while parked.  Its first coming says the kernel gives
+       it: only then do opens ask for oplocks. */
+    if ( fn == ND_POLL ) {
+        g_polls = 1;
+        if ( g_busy == 0 && !g_parked && g_wstate == WS_IDLE && opl_due() ) {
+            g_busy++;
+            opl_work();
+            g_busy--;
+        }
+        return 0;
+    }
     if ( len < sizeof( redir_req ) ) return ERR_BADLEN;
 
     if ( !( fn & REDIR_RESUME ) )
         return redir_dispatch( fn, r );     /* native: run to completion */
+
+    g_parked = 0;                           /* the bridge's: it moves the network */
 
     if ( g_wstate == WS_IDLE ) {            /* the first slice of a new op */
         memcpy( &g_wreq, r, sizeof( g_wreq ) );
@@ -3138,19 +4109,24 @@ void __cdecl nd_park( int back )
     int i, slot, abandoned;
     session *s;
 
-    if ( !back ) return;
+    /* on the way down nothing may be sent: what is kept here went to the
+       servers before (REDIR_COMMIT, NR_SPARE 1, the kernel's park_run);
+       whatever is left is lost (OPLOCKS), and no break is looked for
+       until the bridge calls or the kernel is back (g_parked) */
+    if ( !back ) { opl_park( 0 ); g_parked = 1; return; }
+    g_parked = 0;
     abandoned = ( g_wstate != WS_IDLE );
     g_wstate = WS_IDLE;
     g_on_fiber = 0;                         /* a native call must not yield */
     g_wlive = 0;                            /* the next resumable op starts a new fibre */
+    g_busy = 0;                             /* (an abandoned op's) */
     for ( i = 0; i < NET_DRIVES; i++ ) {
         s = g_sess[i];
         if ( s == (session *)0 ) continue;
         if ( abandoned ) conn_mark_broken( s->nc );
         for ( slot = 0; slot < NET_OPEN_MAX; slot++ ) {
             if ( s->open[slot].used && s->open[slot].bridged ) {
-                lk_drop_slot( s, slot, 0 );     /* and its locks (LCK) */
-                s->open[slot].used = 0;
+                slot_free( s, slot );           /* and its locks (LCK) */
                 conn_mark_broken( s->nc );
             }
         }
@@ -3162,7 +4138,8 @@ void __cdecl nd_park( int back )
 /* =================================================================== */
 
 const ND_TABLE nd_table = {
-    NDT_SIGVAL, NDT_VERSION, NDTF_REDIR | NDTF_ENDS,   /* ND_ENDED: LCK */
+    NDT_SIGVAL, NDT_VERSION, NDTF_REDIR | NDTF_ENDS | NDTF_POLL,   /* ND_ENDED: LCK;
+                                                                      ND_POLL: OPLOCKS */
     { 'S', 'M', 'B', 'F', 'S', ' ', ' ', ' ' },
     ndv_init, ndv_park, ndv_halt, ndv_call
 };

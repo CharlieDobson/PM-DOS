@@ -206,9 +206,16 @@ npp_copy:
 ; caller's flags are saved, interrupts enabled for the call, and the
 ; flags put back - the driver is a long operation like a driver INIT,
 ; which the kernel also runs with interrupts on.
+;
+; NOT WHILE THE DRIVERS ARE PARKED (NDLOAD.INC nd_down): CF, as for no
+; redirector.  The network stack has stopped there, and the one call
+; that comes then - park_go's dos_commit, net_commitall - has nothing
+; left to send (OP56).
 net_fire:
         pushad
         pushfd
+        cmp     byte ptr [nd_down],0
+        jne     nf_fail
         sti
         mov     eax,NDTF_REDIR
         xor     edx,edx
@@ -860,10 +867,15 @@ nwr_gone:
 ; net_close - CLOSE a net handle on the server and free the SFT entry.
 ;             ESI -> the SFT entry.  Called from 3Eh and from sft_close
 ;             (process termination).  Preserves the general registers;
-;             the entry is freed (SFT_FLAGS = 0) either way.
+;             the entry is freed (SFT_FLAGS = 0) either way.  CF when the
+;             driver says the close failed: SMBFS's 59 for a file whose
+;             writes or locks it kept were lost (OP56) - sft_close's
+;             refusal, which 3Eh answers 6, as for a disk that refuses
+;             (sc_body).  It said "done" whatever the driver answered.
 ;=====================================================================
 net_close:
         pushad
+        mov     byte ptr [net_cl_bad],0
         call    net_stamp                       ; written: the clock's time
         call    net_twin                        ; -> EDI, another copy
         jnc     ncl_shared
@@ -888,6 +900,10 @@ net_close:
 ncl_send:
         call    net_fire
         mov     esi,[net_cl_esi]
+        jc      ncl_free                        ; no driver: nothing to say
+        cmp     dword ptr [net_req+NR_STATUS],0
+        je      ncl_free
+        mov     byte ptr [net_cl_bad],1
 ncl_free:
         ; ITS LOCKS GO WITH IT, as sft_close lets a disk file's go
         ; (share_release).  A share's 5Ch locks are kept here too
@@ -897,6 +913,11 @@ ncl_free:
         call    share_release
         mov     dword ptr [esi+SFT_FLAGS],0
         popad
+        cmp     byte ptr [net_cl_bad],0
+        jne     ncl_bad
+        ret                                     ; (CMP equal: CF clear)
+ncl_bad:
+        stc
         ret
         ; ANOTHER COPY OF THE ENTRY KEEPS THE FILE OPEN ON THE SERVER.  45h
         ; and 46h copy an entry, the server's handle with it (INT21.INC,
@@ -981,6 +1002,66 @@ net_stamp:
         mov     word ptr [esi+SFT_DATE],ax
         pop     eax
 nst_out:
+        ret
+
+;=====================================================================
+; net_commit - 68h on a net handle (sc_body).  ESI -> the SFT entry.
+;              REDIR_COMMIT: what the driver keeps of the file goes to the
+;              server, and the server is asked to put the file on its
+;              disk.  CF when the driver says a write it kept was lost
+;              (SMBFS's 59), which 68h answers 6, as for a disk that
+;              refuses.  Preserves the general registers.
+;
+; AS WfW's REDIRECTOR DOES AT 68h (measured, OP56 M1.11, D1): the bytes
+; it gathered go out, then an SMB FLUSH.  This sent nothing, and a 68h
+; on a share said "done" with the server's own cache unwritten.  A
+; driver from before REDIR_COMMIT answers ERR_FUNC (CF): nothing it
+; keeps, and the commit is done.
+;=====================================================================
+net_commit:
+        pushad
+        mov     eax,[esi+SFT_DRIVE]
+        mov     ebx,REDIR_COMMIT
+        mov     edx,[esi+SFT_CLUSTER]           ; the driver's handle
+        call    net_req_begin                   ; AL = the drive
+        mov     [net_req+NR_HANDLE],edx
+        call    net_fire
+        jc      ncm_ok                          ; an old driver, or none
+        cmp     dword ptr [net_req+NR_STATUS],0
+        jne     ncm_bad
+ncm_ok:
+        popad
+        clc
+        ret
+ncm_bad:
+        popad
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; net_commitall - 0Dh's and dos_commit's share of it: every write the
+;                 redirector keeps goes to its server (REDIR_COMMIT,
+;                 handle 0).  net_parkall: the same before a park (NR_SPARE
+;                 1), and the closes it holds go too, while the network
+;                 can still carry them (PARK.INC park_run, OP56).  The
+;                 driver's answer is not looked at.  All registers kept.
+;---------------------------------------------------------------------
+net_parkall:
+        push    edx
+        mov     edx,1
+        jmp     short nca_go
+net_commitall:
+        push    edx
+        xor     edx,edx
+nca_go:
+        pushad
+        mov     ebx,REDIR_COMMIT
+        mov     al,0FFh                         ; no drive's
+        call    net_req_begin
+        mov     [net_req+NR_SPARE],edx          ; (NR_HANDLE 0: every file)
+        call    net_fire
+        popad
+        pop     edx
         ret
 
 ;=====================================================================
@@ -2016,7 +2097,8 @@ net_lfndrv  db  0
 net_cddrv   db  0                       ; net_chdir: the drive
 net_fdrv    db  0                       ; net_find: the drive, for a Retry
 net_tmph    dw  0
-            dw  0
+net_cl_bad  db  0                       ; net_close: the driver said it failed
+            db  0
 net_cl_esi  dd  0
 net_fh      dd  0                       ; the find handle being filled
 net_fhidx   dd  0                       ; ...and its index (the 714Eh handle)

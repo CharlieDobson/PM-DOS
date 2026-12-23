@@ -138,6 +138,16 @@ k21_nobrk:
 k21_done:
         call    jft_post                ; a no-op unless jft_pre asked
         dec     byte ptr ds:[DOS_INDOS]
+        ; A BOX'S DOS CALL IS OVER, the outermost one: the moment
+        ; i21_r3native gives a native program's, for the 32-bit drivers
+        ; that asked (NDLOAD.INC nd_idlecall, OP56).  A DOS program does not
+        ; pass i21_r3native.
+        cmp     dword ptr [ebp+F_EIP],1
+        jne     k21_res
+        cmp     byte ptr ds:[DOS_INDOS],0
+        jne     k21_res
+        call    nd_idlecall
+k21_res:
         mov     eax,[ebp+F_EAX]
         mov     dword ptr ds:[k21_eax],eax
         mov     eax,[ebp+F_EBX]
@@ -2362,6 +2372,11 @@ vdm_halt:
         ; where a guest has got stuck.
         test    dword ptr [vdm_ctx+V86C_FLAGS],EFL_IF
         jz      vdm_abend
+        ; AND AN IDLE MOMENT for the 32-bit drivers that asked (NDLOAD.INC
+        ; nd_idlecall, OP56): SeaBIOS's INT 16h waits for a key this way,
+        ; and a program that reads its keys through the BIOS makes no DOS
+        ; call while it waits.
+        call    nd_idlecall
         sti
         hlt                             ; until the next interrupt - the
                                         ; timer at worst, 18.2 times a second
@@ -2568,8 +2583,18 @@ vdm_i14:
 ; INT 2Fh used to be claimed the same way.  It is not claimed now: it
 ; goes through the guest's table like DOS's, and dvs_do2F is what the
 ; end of the chain reaches.
+;
+; AH=90h, "DEVICE BUSY", IS AN IDLE MOMENT: an AT BIOS's INT 16h calls
+; it (AL=02h, the keyboard) before it spins for a key, for a multitasker
+; to take the time.  The 32-bit drivers that asked are told (NDLOAD.INC
+; nd_idlecall, OP56), and the call goes on to the guest's vector as
+; before.
 ;---------------------------------------------------------------------
 vdm_i15:
+        cmp     byte ptr [vdm_ctx+V86C_EAX+1],90h
+        jne     vi15_ours
+        call    nd_idlecall
+vi15_ours:
         mov     esi,OFFSET vdm_ctx      ; C2h, the BIOS's mouse: refused while
         call    dword ptr ds:[IOS_MSI15]        ; the kernel drives it
         jnc     vdm_loop

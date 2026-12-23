@@ -61,6 +61,13 @@
                                   one owner's high word names: every lock
                                   its programs hold goes and every file it
                                   opened is closed (no drive; LK53) */
+#define REDIR_COMMIT     25    /* 68h of an open handle (handle != 0): what
+                                  the driver keeps of the file goes to the
+                                  server and the server is asked to write
+                                  the file to its disk.  handle 0: every
+                                  handle's kept writes go out (0Dh, a
+                                  program's end).  Status 0, or 59 when an
+                                  earlier write was lost (OP56) */
 
 /* REDIR_LOCK AND REDIR_ENDED (LCK, 2026-12-21).  A share's locks are the
    server's, as under Microsoft's redirector: a lock is the owner's,
