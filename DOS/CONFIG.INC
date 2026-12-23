@@ -667,8 +667,16 @@ cph_last:
 ; kernel loads and what tail it gets.  Leaving "/P" off is meaningful
 ; rather than a mistake - it is how you get an interpreter that does
 ; not run AUTOEXEC.BAT and that EXIT can terminate.
+;
+; A PROGRAM THAT DOES NOT LOAD AS THE INTERPRETER is said once, when
+; CMD.EXE is started in its place (shell_restart, DOSMAIN.ASM): a line
+; acted on sets shell_cfg, a line not acted on (F5, F8's N, a block not
+; chosen) leaves it clear.  The line is kept as typed: CMD.EXE is a
+; 32-bit program.
 ;---------------------------------------------------------------------
 cfg_shell:
+        mov     byte ptr [shell_cfg],1  ; for shell_restart's word, should
+                                        ; the program named not load
         mov     edi,OFFSET shell_name
         mov     ecx,SHELLNAME_MAX
         mov     edx,OFFSET shell_tail
@@ -1687,6 +1695,16 @@ cfg_install:
         cmp     eax,EK_16BIT
         jne     cin_native
 
+        ; ITS NAME AND ITS TAIL IN CAPITALS, as 6.22 gives an INSTALL=
+        ; program both - the name is the one behind its environment
+        ; (cfg_caps).  The file is the same one: a DOS name has no case.
+        mov     esi,OFFSET inst_path
+        mov     ecx,EXEC_PATH_MAX
+        call    cfg_caps
+        mov     esi,OFFSET inst_tail + 1
+        movzx   ecx,byte ptr [inst_tail]
+        call    cfg_caps
+
         mov     edi,OFFSET master_env           ; the environment it gets is
         cmp     dword ptr [master_envlen],0     ; the one SET= built, and it
         jne     cin_env                         ; is the same block the shell
@@ -1768,8 +1786,10 @@ cfg_split:
 ;   INSTALL=C:\P.COM       ""          SHELL=C:\P.COM       ""
 ;
 ; 6.22 also turns the tail to capitals and keeps the blanks at the end
-; of the line.  Here the tail is as it was written, and cfg_keyword has
-; cut those blanks off.  At most 126 characters are kept.
+; of the line.  Here the tail is as it was written - cfg_install puts a
+; 16-bit program's in capitals (cfg_caps), SHELL= keeps CMD.EXE's as
+; typed - and cfg_keyword has cut those blanks off.  At most 126
+; characters are kept.
 ;---------------------------------------------------------------------
 cfg_pathtail:
         push    eax
@@ -2682,6 +2702,40 @@ cpe_out:
         ret
 cpe_yes:
         cmp     al,al                   ; ZF
+        ret
+
+;---------------------------------------------------------------------
+; cfg_caps - ESI -> text, ECX = the most bytes of it: a to z in it made
+;            capitals in place, up to ECX bytes or a NUL.  Nothing else
+;            changes.  All registers kept.
+;
+; WHAT MS-DOS 6.22 DOES TO A DEVICE=, DEVICEHIGH=, INSTALL= OR SHELL=
+; LINE before it hands the line over (measured 2026-12-23, a driver
+; that keeps the line its INIT got and a program that writes out its
+; PSP:80h and its environment): the whole line, path and switches, and
+; a to z only - bytes 80h-FFh go as written, with or without a COUNTRY=
+; line, so the country's case table has no part in it.  PM-DOS gives
+; the capitals to a 16-bit driver (dl_setargs) and a 16-bit INSTALL=
+; program (cfg_install).  Its own 32-bit drivers and CMD.EXE get the
+; line as typed: a 32-bit driver may take a value whose case matters.
+;---------------------------------------------------------------------
+cfg_caps:
+        push    eax
+        push    ecx
+        push    esi
+        jecxz   cap_out
+cap_lp:
+        mov     al,[esi]
+        or      al,al
+        jz      cap_out
+        call    fsr_fold
+        mov     [esi],al
+        inc     esi
+        loop    cap_lp
+cap_out:
+        pop     esi
+        pop     ecx
+        pop     eax
         ret
 _DOS    ENDS
 _DDATA  SEGMENT

@@ -2081,6 +2081,14 @@ imcp_nodrive:
 ; net_req IS FREE HERE: this is F1h's own call, with no file operation
 ; of anybody's in the middle of it, so the mount uses NETFS's routines.
 ; The transfers later use img_nreq, which nothing else touches.
+;
+; NO OPLOCK FOR AN IMAGE (NR_NOOPLOCK in the open mode).  The file stays
+; open as long as the letter is mounted, so an oplock on it would make
+; every other machine's open of the file wait for the server to break
+; the oplock - and while Windows runs the break is not answered at once,
+; so the other machine waited 33 seconds.  Without one, the server
+; answers the other machine at once.  The driver asks for an oplock on
+; every other open as before.
 ;=====================================================================
 img_netopen:
         pushad
@@ -2117,6 +2125,7 @@ imn_open:
         mov     esi,[imm_path]
         call    net_setpath
         mov     eax,[imn_access]
+        or      eax,NR_NOOPLOCK
         mov     [net_req+NR_COUNT],eax          ; NR_SPARE 0: an existing file
         call    net_fire
         jc      imn_general

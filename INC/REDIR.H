@@ -102,7 +102,11 @@
    not say).  status 32 when the file is open elsewhere in a way the
    sharing will not have, or that will not have it.  Spare 3 and 4 and
    the result since 2026-11-26; the sharing and attr since 2026-12-13,
-   when count was the access alone. */
+   when count was the access alone.  REDIR_NOOPLOCK in count (since
+   2026-12-23): ask the server for no oplock.  The kernel sets the bit for
+   a MOUNT image on a share (IMAGE.INC, img_netopen), which stays open as
+   long as the letter is mounted. */
+#define REDIR_NOOPLOCK   0x100UL
 
 /* REDIR_MOUNT: time_date, in = the DOS clock (0: none), by which the
    driver shows an SMB2 server's UTC times in this machine's zone. */

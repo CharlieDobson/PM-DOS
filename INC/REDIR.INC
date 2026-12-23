@@ -51,7 +51,10 @@ REDIR_COMMIT    EQU     25              ; OP56: 68h of NR_HANDLE (to the server'
 ; if there; NR_RESULT = 6Ch's CX (1 opened, 2 created, 3 emptied), or 0.
 ; NR_COUNT = DOS's open mode, access in bits 0-2 and sharing in bits 4-6
 ; (3Ch and 5Bh 02h); NR_ATTR in = a create's attributes; status 32 is a
-; sharing refusal.  REDIR_MOUNT's NR_TIMEDATE in = the DOS clock.
+; sharing refusal.  NR_NOOPLOCK in NR_COUNT: ask the server for no oplock
+; (a MOUNT image's open, IMAGE.INC img_netopen).  REDIR_MOUNT's
+; NR_TIMEDATE in = the DOS clock.
+NR_NOOPLOCK     EQU     100h
 NR_OPEN         EQU     0
 NR_OVERWRITEIF  EQU     1
 NR_OPENIF       EQU     2

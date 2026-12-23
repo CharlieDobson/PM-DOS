@@ -47742,3 +47742,117 @@ no other file in BIN changed; RUNTESTS -All matched 137 x 7 and both
 display rows, NLSTESTS matched, no baseline moved.  375 warnings.
 IMAGES; the VM's HD16 and HD32 with PMDOS.SYS and ANSI.SYS, and
 PMDOS.IMG whole from IMAGES; the VM's boot check the same.
+16-BIT DRIVERS AND INSTALL= PROGRAMS GET THEIR LINE IN CAPITALS; A
+SHELL= PROGRAM THAT DOES NOT LOAD IS SAID; A MOUNT IMAGE ON A SHARE
+HAS NO OPLOCK (2026-12-23; AFTER-REVIEW.TXT item 56, N13, N18, Q25)
+
+WHAT WAS WRONG.  MS-DOS 6.22 hands DEVICE=, DEVICEHIGH= and INSTALL=
+their lines in capitals; PM-DOS gave the lines as typed (N11's list,
+1).  A SHELL= line naming a program that is not there, or one this
+kernel cannot run as its interpreter - SHELL=C:\COMMAND.COM, the
+16-bit shell - went on to CMD.EXE without a word (N11's list, 6).  And
+a MOUNT image on a share was opened with a batch oplock and kept open:
+once WIN had started, another machine's open of the file waited for
+the break, which nothing answers while Windows runs - 33 to 36 s on
+TROLLA (OPF56, F1).
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU on a copy of the 86Box
+"DOS 6.22" disk, with N11's probe driver and program and a new one that
+writes out its environment: a to z become A to Z over the whole line,
+path and switches, and nothing else changes.  Bytes 80h-FFh go as
+written (82h stays 82h) with no COUNTRY= line, with COUNTRY=049,850
+first or last, and with COUNTRY=001,437; ` { | } ~ @ [ \ ] ^ _ stay.
+DEVICE=c:\arg1.sys /Ab cd <82h>x reaches the driver as "C:\ARG1.SYS
+/AB CD <82h>X"; DEVICEHIGH= the same; INSTALL= tails the same, and the
+program's own name behind its environment too (C:\TAILE2.COM for
+INSTALL=C:\TaIlE2.CoM); SHELL='s tail as well.  So the rule is
+fsr_fold's, not the country's case table.
+
+THE CHANGE.
+  CONFIG.INC: cfg_caps, a to z to capitals in place (fsr_fold per
+    byte), up to a count or a NUL.  cfg_install puts a 16-bit
+    program's path and tail through it.  cfg_shell sets shell_cfg.
+  DEVLOAD.INC: dl_setargs puts the driver's copy of the line through
+    cfg_caps.  dl_line stays as typed, so a 32-bit driver (nd_load)
+    gets the line as typed, and SHELL= gives CMD.EXE its tail as typed.
+  DOSMAIN.ASM: when the SHELL= line's program does not load,
+    shell_restart says, once, before it tries CMD.EXE:
+      Missing or invalid command interpreter on SHELL statement.
+      Loading CMD.EXE . . .
+    (Charlie's words, one line on the screen with two blanks after the
+    period, then CR LF.)  shell_cfg is cleared there, so no reload of
+    the shell says the line again; with no SHELL= line shell_cfg is
+    never set.  If CMD.EXE does not load either, "Bad or missing
+    command interpreter" and the key go round as before.
+  IMAGE.INC: img_netopen ORs NR_NOOPLOCK (100h) into REDIR_OPEN's
+    open mode.  Every other caller fills the mode with 73h at most, and
+    SMBFS masks the mode with 73h, so the bit reaches nothing else.
+  INC\REDIR.INC and REDIR.H: the bit named for both sides, NR_NOOPLOCK
+    and REDIR_NOOPLOCK, with REDIR_OPEN's other fields.
+  SMBFS.C: do_open asks no oplock for an open with REDIR_NOOPLOCK, and
+    takes over no held close for the image - a held close has the
+    oplock - but sends the held close first.  Every other open asks as
+    before; SMB2 asks for none anyway.
+
+  NEW SIZES: BIN\PMDOS.SYS 220,721 (216,540): 85 bytes of data, and
+  the code crossed a 4K line, so the variables start a page later.
+  BIN\SMBFS.SYS 80,700 (80,588).  No other file in BIN changed.
+
+LEFT AS THEY ARE, for Charlie:
+
+  1. The SHELL= line is 81 characters: on an 80-column screen its last
+     "." is on a line of its own.
+  2. A MOUNT image on a share now reads its sectors from the server
+     one at a time: 1.06 MB through X: took 1.41 s, 0.53 s with the
+     oplock's pages.
+  And, found on the way, a bug sent to agent K61 (VDM.INC is its file
+  this round): INSTALL= with no SET= line, or any program started with
+  an empty environment, gets one zero byte before the count and path;
+  6.22 gives two (vdm_env).  A program that finds its own name by the
+  two zeros reads past the block.
+
+TESTED.  Built: 375 warnings, 4 "error" lines, no "find:", and MKHD
+said "IMAGES\MULTI.IMG ready."  In QEMU on HD16.IMG, the old build
+and the new:
+
+  DEVICE=, DEVICEHIGH= and INSTALL= with the probes, the same lines as
+  under 6.22, with and without COUNTRY=049,850: the new build hands
+  over what 6.22 does but for N11's blanks; the old one gave the lines
+  as typed.  SMBFS.SYS /xYz: "/xYz is not an SMBFS.SYS switch", as
+  typed.  A SHELL= probe's tail: as typed.  A 159-character DEVICE=
+  line: 125 kept, in capitals to the last byte, then CR, LF, 0; a
+  79-character path in small letters loaded; INSTALL= tails of 126 in
+  capitals to the last byte.
+  SHELL=: no line, SHELL=C:\CMD.EXE /P and a 79-character path to
+  CMD.EXE: CMD.EXE, nothing said.  SHELL=C:\NOSUCH.EXE /P,
+  SHELL=C:\COMMAND.COM /P and a 79-character path to a missing
+  program: the line, then CMD.EXE (before: nothing said).  An
+  80-character path: "Invalid parameter in CONFIG.SYS", then the
+  line.  SHELL=C:\NOSUCH.EXE and EXIT: the line at the start only.  A
+  SHELL= program deleted, then EXIT twice: the line at the first EXIT
+  only.  No CMD.EXE to fall back on: the line, then "Bad or missing
+  command interpreter", and each key after that only "Bad or missing".
+  On TROLLA (SMB1), KV.DAT mounted as X:, WIN started, WfW 3.11 on
+  6.22 opening KV.DAT while Windows ran: refused (sharing) after 35.8 s
+  before, 1.0 s after, the server's own second for a refusal; no break
+  sent.  The image's open asked no oplock (flags 1), COPY's open of
+  the same file still asked and got one.  A file copied onto X: from a
+  DOS box under Windows and at the prompt, and the two files on the
+  image, compared the same after a MOUNT /U and a second MOUNT.
+  Ordinary files: every open asked for an oplock, and the server gave
+  one as before (909 of 912; before, 814 of 817); 65 lock requests in
+  OP56's and LK53's runs both ways; OP56's 1296 limit checks passed.
+  MEM: 613K conventional free, as before.
+  RUNTESTS -All, three rows at a time: RMTEST differed on the seven
+  main rows, 36h's free clusters 6892h -> 688Eh - PMDOS.SYS's four 1K
+  clusters more on the test disk.  New baselines from a full -Update
+  run, then 137 x 7 and both display rows matched.  NLSTESTS: all nine
+  rows matched.  Moved: BASELINE\<the seven main rows>\RMTEST.OUT.
+Merged here on de07bca, with the bit's two local names moved into
+INC\REDIR.INC and REDIR.H: BIN\PMDOS.SYS and SMBFS.SYS the agent's
+bytes, no other file in BIN changed.  RMTEST.OUT on the seven main
+rows re-recorded by a full -Update run, the same as the agent's; then
+RUNTESTS -All matched 137 x 7 and both display rows, NLSTESTS matched.
+375 warnings.  IMAGES; the VM's HD16 and HD32 with PMDOS.SYS and
+SMBFS.SYS, and PMDOS.IMG whole from IMAGES; the VM's boot check the
+same but for PMDOS.SYS's four clusters more.

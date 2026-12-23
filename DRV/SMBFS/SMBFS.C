@@ -1951,6 +1951,12 @@ static int  opl_take( session *s, const char *path, unsigned int mode, redir_req
 static void opl_unhold( const session *asking, const char *path );
 static int  opl_unhold_oldest( session *s );
 
+/* REDIR_OPEN's count with REDIR_NOOPLOCK (REDIR.H): an open that asks for
+   no oplock.  The kernel sets the bit for a MOUNT image on a share
+   (IMAGE.INC, img_netopen), which stays open as long as the letter is
+   mounted.  With an oplock on the image, another machine's open of the
+   file waited for the break, and no break is answered while Windows runs
+   (33 s, CF56). */
 static int do_open( redir_req *r )
 {
     int drive = (int)r->drive;
@@ -1959,6 +1965,7 @@ static int do_open( redir_req *r )
     smb2_fh fh;
     unsigned int mode, attrs;
     int slot, trail;
+    int image = ( r->count & REDIR_NOOPLOCK ) != 0;
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) {
         r->status = E_GENERAL; return 0;
@@ -1992,8 +1999,10 @@ static int do_open( redir_req *r )
 
     /* A CLOSE HELD FOR THE FILE IN THIS MODE IS TAKEN OVER, and nothing
        is sent; any other close held for the file is sent first (OPLOCKS,
-       opl_take) */
-    if ( opl_take( s, path, mode, r ) ) return 0;
+       opl_take).  An image's open takes over nothing, as the held handle
+       has an oplock: the held close is sent, and the image is opened
+       without one. */
+    if ( !image && opl_take( s, path, mode, r ) ) return 0;
     opl_unhold( s, path );
 
     /* all sixteen in use: "too many open files", as DOS says it of its
@@ -2047,7 +2056,7 @@ static int do_open( redir_req *r )
         int rc;
 
         if ( empties ) first = ( r->spare == 1 ) ? 0x3UL /* FILE_OPEN_IF */ : 0x1UL /* FILE_OPEN */;
-        g_askopl = opl_wanted( s );                /* OPLOCKS: this open only */
+        g_askopl = !image && opl_wanted( s );      /* OPLOCKS: this open only */
         rc = sess_open( s, path, mode, creates ? attrs : 0U, first, &fh );
         g_askopl = 0;
         if ( rc != 0 ) {
@@ -2061,7 +2070,7 @@ static int do_open( redir_req *r )
                 r->status = E_ACCESS;
                 return 0;
             }
-            g_askopl = opl_wanted( s );
+            g_askopl = !image && opl_wanted( s );
             rc = sess_reopen( s, &had, path, mode, 0U, disp, &fh );
             g_askopl = 0;
             if ( rc != 0 ) {
@@ -2457,7 +2466,9 @@ static int do_lock( redir_req *r )
    (REDIR_COMMIT, NR_SPARE 1) the held closes go out and what is kept
    at home goes to the server, and the oplocks stay with nothing kept
    (OPL_IDLE).  SMB2 asks for none (OP56 S2.1); with /NOOPLOCK nothing
-   asks (g_nooplock).
+   asks (g_nooplock).  A MOUNT image's open asks for none either
+   (REDIR_NOOPLOCK, do_open): the image stays open while Windows runs, and
+   another machine's open of the file then waited 33 s for the break.
    =================================================================== */
 typedef struct {
     session      *sess;            /* the page's file: sess->open[slot]; 0 free */

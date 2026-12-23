@@ -967,9 +967,10 @@ dmz_bad:
 ;
 ; So a driver that steps over its own path to the first blank, as most
 ; do, PM-DOS's own among them, finds its switches either way.  6.22 also
-; turns the line to capitals; here it is as it was written.  And 6.22's
-; DEVICEHIGH= hands over the line as typed, with no blank put in; here
-; DEVICEHIGH= gives the driver what DEVICE= does.
+; turns the line to capitals, a to z only: dl_setargs does that for a
+; 16-bit driver, and a 32-bit one gets dl_line as it was written.  And
+; 6.22's DEVICEHIGH= hands over the line with no blank put in (in
+; capitals too); here DEVICEHIGH= gives the driver what DEVICE= does.
 ;---------------------------------------------------------------------
 dl_split:
         push    eax
@@ -1054,8 +1055,9 @@ dls_none:
         ret
 .ERRNZ  DL_ARG_MAX - 3 LT DL_PATH_MAX, <dl_split: the path into dl_line>
 
-;--- dl_setargs - the line, copied down where a driver can see it, and
-;--- the far pointer to it worked out.
+;--- dl_setargs - the line, copied down where a 16-bit driver can see
+;--- it, in capitals as 6.22 gives a driver its line - path and
+;--- switches, a to z only (cfg_caps).  dl_line keeps it as typed.
 dl_setargs:
         pushad
         mov     esi,OFFSET dl_line
@@ -1063,8 +1065,12 @@ dl_setargs:
         and     edi,0FFFFh
         shl     edi,4
         add     edi,DL_ARG
+        mov     edx,edi
         mov     ecx,DL_ARG_MAX
         rep     movsb
+        mov     esi,edx
+        mov     ecx,[dl_linelen]        ; the line, not its CR LF
+        call    cfg_caps
         popad
         ret
 

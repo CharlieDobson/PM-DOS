@@ -377,6 +377,22 @@ shell_restart:
         ; release has no CMD.EXE, and its COMMAND.COM is the D32 one.
         ; Whichever loads becomes shell_name, so that F1h AL=3 - which is
         ; where the interpreter learns its own path - tells the truth.
+        ;
+        ; A SHELL= LINE'S PROGRAM THAT DID NOT LOAD IS SAID, ONCE A START
+        ; (Charlie's words), before CMD.EXE is tried.  shell_cfg is set
+        ; by cfg_shell and cleared here, so no reload of the shell says
+        ; it again - after the fallback shell_name is CMD.EXE's anyway,
+        ; and if CMD.EXE does not load either, no_shell's message and
+        ; key go round as before.  Every way in: the start (after the
+        ; CHKDSK runs ack_next puts in the shell's place), the shell's
+        ; end (f4C_shell: EXIT, a fault in the shell, CHKDSK's end),
+        ; and the key after no_shell or no_shellmem.
+        cmp     byte ptr [shell_cfg],0
+        je      shell_dfltgo
+        mov     byte ptr [shell_cfg],0
+        mov     esi,OFFSET msgBadShell
+        call    dword ptr ds:[IOS_CONSTR]
+shell_dfltgo:
         mov     esi,OFFSET shell_dflt
         call    shell_try
         jnc     shell_loaded
@@ -916,6 +932,8 @@ shell_dflt  db  'A:\CMD.EXE',0
 shell_old   db  'A:\COMMAND.COM',0
 shell_tail  db  3,' /P',0Dh             ; DOS tail: length, text, CR
             db  SHELLTAIL_MAX - 5 dup(0)
+shell_cfg   db  0                       ; 1: a SHELL= line was acted on and
+                                        ; nothing has been said of it yet
 SYSPATH_MAX     EQU     SHELLNAME_MAX + 16      ; sys_path, at the end of
                                                 ; this file
 
@@ -930,6 +948,8 @@ msgFat32    db  'FAT32',13,10,0
 ENDIF
 msgNoMount  db  'WARNING: cannot mount the boot volume - no filesystem',13,10,0
 msgNoVolMem db  'no arena for the per-drive volume state',0
+msgBadShell db  'Missing or invalid command interpreter on SHELL statement.'
+            db  '  Loading CMD.EXE . . .',13,10,0
 msgNoShell  db  13,10,'Bad or missing command interpreter'
             db  13,10,'Insert a system diskette and press any key',13,10,0
 msgNoShellMem db 13,10,'Not enough memory to start the command interpreter'
