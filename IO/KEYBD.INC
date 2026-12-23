@@ -1349,8 +1349,17 @@ kg_notbrk:
         ; would make an arrow key look like a printable character.
         ; The scan code in AH is untouched and is what tells them
         ; apart anyway.
+        ;
+        ; WITH NO SCAN CODE, 00E0h IS A CHARACTER: Alt and 224 on the
+        ; keypad, or a program's INT 16h function 05h.  MS-DOS 6.22
+        ; gives it as E0h (measured).  Folded, it was a zero with a zero
+        ; for its scan code, and the program reading that scan code
+        ; took the next key for it.  Every E0h this decoder makes has
+        ; the scan code with it (kb_grey).
         cmp     al,0E0h
         jne     kg_notgrey
+        or      ah,ah
+        jz      kg_notgrey              ; 00E0h, the character
         xor     al,al
 kg_notgrey:
         pop     ecx

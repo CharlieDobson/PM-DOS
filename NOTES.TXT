@@ -46460,3 +46460,42 @@ SFTSCAN.OUT the same as the agent's.  RUNTESTS -All, after a full -All
 IMAGES; the VM's HD16 (by FATREPL) and HD32 (by fat32put) with
 RMDOS.SYS, and PMDOS.IMG whole from IMAGES.  The VM's boot check the
 same.
+
+THE CONSOLE KEEPS ALT+224'S CHARACTER, AS 6.22 DOES (2026-12-22;
+AFTER-REVIEW.TXT item 58, N5; C:\Temp\pmk\b58\B58.TXT section 12)
+  - The kernel's console read (kb_getchar) made every E0h a 00h, the
+grey keys' mark, whatever came with it.  A 00E0h has no scan code: it
+is the character E0h, Alt and 224 on the keypad (a real BIOS composes
+it once a DOS program has hooked INT 09h) or a program's INT 16h
+function 05h.  Folded, it was an extended key with a zero for its scan
+code, and the program asking for that scan code got the next key
+instead: two keys gone through 01h, 06h, 07h, 08h, 0Bh and a raw read
+of CON, and the E0h gone from 0Ah and a cooked read.  6.22 gives E0h.
+Now E0h is folded only when a scan code is with it.  Every grey key
+the kernel's decoder makes has one, and still comes out as 00h and its
+scan code.
+  - Not changed (AFTER-REVIEW item 62): an F0h mark (0EF0h, Alt+
+Backspace as a 101-key BIOS stores it) still comes out as F0h, and a
+typed key can make one: once a DOS program has hooked INT 09h, QEMU's
+BIOS marks Alt+Backspace and Alt+[ that way.  Ctrl+Tab still gives 09h
+and Ctrl+keypad Enter 0Dh, and the decoder still makes no character
+from Alt and a number (Alt and 2, 2, 4 type the digits 224).  A KEYB
+layout's character E0h (O acute on code page 850, the Cyrillic er on
+866) is stored with its scan code and is still folded; what 6.22 gives
+is not measured yet.
+  Files: IO\KEYBD.INC (kb_getchar).
+  NEW SIZES: BIN\PMIO.SYS 95,203 (95,199); PMDOS.SYS, RMDOS.SYS and
+PMDOS.386 the same.  The change is in PMIO's 32-bit part, which runs
+at 2 MB: a DOS program's largest free block at the prompt the same,
+627,392 bytes.
+Tested in QEMU: K58.EXE's 51 keys through every console path at the
+prompt, against 6.22: only Alt+224 changed, now E0h in all eight
+paths as on 6.22.  Keys typed through QEMU's monitor, with INT 09h
+hooked and without, came out the same before and after (each grey key
+00h and its scan code).  375 warnings.  RUNTESTS -All matched, 137 x
+7 and both display rows: no baseline moved.  NLSTESTS matched.
+  DELIVERED: merged here on 54eaac9; PMIO.SYS the same as the agent's,
+and no other file in BIN changed.  RUNTESTS -All matched 137 x 7 and
+both display rows, and NLSTESTS matched; no baseline moved.  IMAGES;
+the VM's HD16 (by FATREPL) and HD32 (by fat32put) with PMIO.SYS, and
+PMDOS.IMG whole from IMAGES.  The VM's boot check the same.
