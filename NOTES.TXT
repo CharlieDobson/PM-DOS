@@ -46363,3 +46363,52 @@ agent's; a plain -All then matched 137 x 7 and both display rows.
 NLSTESTS matched.  IMAGES; the VM's HD16 (by FATREPL) and HD32 (by
 fat32put) with RMDOS.SYS, and PMDOS.IMG whole from IMAGES.  The VM's
 boot check the same.
+
+AN OPEN WAITS WHILE THE SERVER BREAKS ANOTHER MACHINE'S OPLOCK
+(2026-12-22; AFTER-REVIEW.TXT item 56, step 0; C:\Temp\pmk\op56\OP56.TXT
+PART 6)
+  - SMBFS waited 6 s for every answer.  A server that has given another
+machine an oplock on a file breaks it before it answers a request that
+conflicts with it, and waits for that machine to let go: Windows Server
+2003 waits 39-45 s and more for one that does not answer.  An open,
+delete or rename of such a file waited 6 s, was counted a lost
+connection, was sent again on a new one, and failed 54 after 12.1 s
+while the server was still working on it.  Windows for Workgroups'
+VREDIR waits for the answer.
+  - Now every open SMBFS makes (the reopen after a reconnect too), a
+delete, a rename and a 4301h wait up to 45 s for the answer while the
+connection is up, on SMB1 and SMB2, over TCP and NetBEUI.  One that
+waits the 45 s with no answer fails 54 and is not sent again: nothing
+more goes on that connection in that call, and the next call makes the
+connection again.  A connection that ends during the wait is made again
+and the request sent once more, as before.  Reads, writes, locks,
+closes, listings, 4300h, MKDIR, RMDIR, disk free and the logon still
+wait 6 s.
+  Files: DRV\SMBFS\SMBFS.C, DRV\SMBFS\DRVSOCK.C, DRV\SMBFS\DRVSOCK.H.
+  NEW SIZES: BIN\SMBFS.SYS 71,192 (70,792).  PMDOS.SYS, RMDOS.SYS and
+PMDOS.386 the same: no DOS box memory.
+Tested in QEMU against \\TROLLA-STORAGE (Windows Server 2003, SMB1),
+with a WfW 3.11 machine on MS-DOS 6.22 holding the files and then
+stopped: an open, rename or delete of a held file, which failed 54
+after 12.1 s, now gets the server's answer after 38.9-44.9 s, at the
+prompt and in a WfW box on PM-DOS - the open let in with the bytes the
+server has, the rename and delete "sharing violation", as VREDIR's.
+Once in nine the server took longer than 45 s, and that open failed 54
+at 45 s.  4300h and 4301h are not held.  Against the SMB1 peer on the
+host: a peer that ends costs each call 5 s, as before; a peer that
+stops with the connection up costs the first open 45 s (18.2 s before)
+and each later call 6 s, as before, at the prompt and in a box, and the
+drive works again once the peer does.  SMB2 is untested (no SMB2 server
+here); NetBEUI is untested (QEMU's network carries none).  LK53's
+cases (LK53.EXE, LCK.EXE, MEMQ.EXE, Q8's two boxes, two boxes at once)
+the same lines before and after but the times; RUNTESTS -All matched
+137 x 7 and both display rows, and NLSTESTS matched; no baseline
+moved.  375 warnings.
+In a box, RMDOS gives up a call after 60,000 polls (65 s in QEMU) and
+the box's next calls then answer "ok" with nothing done: AFTER-REVIEW
+item 60 D4, fixed next.
+  DELIVERED: merged here on 62f94d7; SMBFS.SYS the same as the
+agent's.  RUNTESTS -All matched 137 x 7 and both display rows, and
+NLSTESTS matched; no baseline moved.  IMAGES; the VM's HD16 (by
+FATREPL) and HD32 (by fat32put) with SMBFS.SYS, and PMDOS.IMG whole from
+IMAGES.  The VM's boot check the same.

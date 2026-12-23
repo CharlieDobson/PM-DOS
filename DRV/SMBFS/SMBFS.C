@@ -105,6 +105,15 @@ int __cdecl nds_pmneeds( uint32_t minimum, const char *name );     /* NDRV.H */
                                       ask INT 24h for a compatibility one) */
 #define E_LOCKVIOL 33              /* a lock is in the way (LCK) */
 #define E_SHAREBUF 36              /* no room for one more lock (LCK) */
+
+/* how long an answer is waited for, while the connection is up: most
+   requests, then the connection is counted lost and made again (rerun);
+   and the requests a server may hold until another client has answered
+   its oplock break - Windows Server 2003 waits about 39 s for that
+   client before it answers (OP56).  See sess_long. */
+#define NET_WAIT_MS        6000UL
+#define NET_BREAK_WAIT_MS 45000UL
+
 /* E_NOTREADY and E_NETBUSY are what Microsoft's redirector answers a DOS
    program in those two cases, measured 2026-12-08 (MS-DOS 6.22, Windows
    for Workgroups 3.11's VREDIR, a DOS box): a find-next whose listing
@@ -157,6 +166,10 @@ typedef struct {
     int           want;            /* 1 SMB1 (NET USE /SMB1), 2 SMB2 first */
     unsigned int  vc;              /* the logon's VcNumber (SMB1) */
     int           sock;            /* the TCP socket */
+    uint32_t      wait_ms;         /* an answer's wait: NET_WAIT_MS, or
+                                      NET_BREAK_WAIT_MS in sess_long */
+    int           outwaited;       /* a long wait ran out with the
+                                      connection still up (sess_long) */
     int           proto;           /* 1 = SMB1 (NBT/139), 2 = SMB2/3 (445) */
     uint32_t      nbh;             /* or a NetBEUI session (SMB1 then) */
     uint8_t       nb_pend[4];      /* NetBIOS-over-TCP header bytes still to give */
@@ -616,13 +629,22 @@ static int attr_match( uint8_t ent, uint8_t srch )
 /* the SMB2 transport callbacks                                         */
 /* =================================================================== */
 
+/* (after a long wait that ran out with the connection up - outwaited,
+   sess_long - nothing more is sent on it in this call: each request
+   would wait again for a server that has not answered in 45 s.  The
+   next call makes the connection again.) */
 static int drv_smb_send( void *ctx, const uint8_t *buf, int len )
 {
-    return dsock_send( (int)ctx, buf, (unsigned int)len, 5000 );
+    const netconn *c = (const netconn *)ctx;
+    if ( c->outwaited ) return -1;
+    return dsock_send( c->sock, buf, (unsigned int)len, 5000 );
 }
 static int drv_smb_recv( void *ctx, uint8_t *buf, int len )
 {
-    return dsock_recvwait( (int)ctx, buf, (unsigned int)len, 6000 );
+    netconn *c = (netconn *)ctx;
+    int got = dsock_recvwait( c->sock, buf, (unsigned int)len, c->wait_ms );
+    if ( got == 0 && c->wait_ms == NET_BREAK_WAIT_MS && !dsock_closed( c->sock ) ) c->outwaited = 1;
+    return got;
 }
 
 /* The same callbacks over NetBEUI.  The SMB1 engine speaks NetBIOS over
@@ -636,7 +658,7 @@ static int nb_smb_send( void *ctx, const uint8_t *buf, int len )
     netconn *s = (netconn *)ctx;
     unsigned int plen;
 
-    if ( len < 4 ) return -1;
+    if ( len < 4 || s->outwaited ) return -1;      /* (outwaited: drv_smb_send) */
     if ( buf[0] == 0x81 ) {             /* SESSION REQUEST: already in session */
         s->nb_pend[0] = 0x82;
         s->nb_pend[1] = s->nb_pend[2] = s->nb_pend[3] = 0;
@@ -656,8 +678,11 @@ static int nb_smb_recv( void *ctx, uint8_t *buf, int len )
 
     if ( len <= 0 ) return 0;
     if ( s->nb_pendoff == s->nb_pendn && s->nb_msgleft == 0 ) {
-        n = dnb_wait( s->nbh, 6000 );   /* the next message: make its header */
-        if ( n == 0 ) return 0;
+        n = dnb_wait( s->nbh, s->wait_ms );     /* the next message: make its header */
+        if ( n == 0 ) {
+            if ( s->wait_ms == NET_BREAK_WAIT_MS && !dnb_ended( s->nbh ) ) s->outwaited = 1;
+            return 0;
+        }
         s->nb_pend[0] = 0x00;
         s->nb_pend[1] = (uint8_t)( ( n >> 16 ) & 1 );
         s->nb_pend[2] = (uint8_t)( n >> 8 );
@@ -782,6 +807,8 @@ static unsigned int conn_open( netconn *c, const char *share, uint32_t *srvstatu
     *srvstatus = 0;
     c->nb_pendn = c->nb_pendoff = 0;
     c->nb_msgleft = 0;
+    c->wait_ms = NET_WAIT_MS;
+    c->outwaited = 0;
     if ( c->ip == 0 ) {
         /* NetBEUI, with SMB1 - the only SMB that runs over it */
         c->proto = 1;
@@ -806,7 +833,7 @@ static unsigned int conn_open( netconn *c, const char *share, uint32_t *srvstatu
             if ( c->sock == 0 ) return MNT_CONNECT;
         }
         if ( c->proto == 2 ) {
-            rc = smb2_connect( &c->u.c2, drv_smb_send, drv_smb_recv, (void *)c->sock, seed,
+            rc = smb2_connect( &c->u.c2, drv_smb_send, drv_smb_recv, (void *)c, seed,
                                c->server, share, c->user, c->pass, c->domain );
             if ( rc != 0 && smb2_smb1_only( &c->u.c2 ) ) {
                 /* the server answered in SMB1 (Windows Server 2003, an
@@ -821,7 +848,7 @@ static unsigned int conn_open( netconn *c, const char *share, uint32_t *srvstatu
         if ( c->proto == 1 ) {
             dsock_nbname( smb1_calling );       /* introduce ourselves by /NAME= */
             smb1_vc_number = c->vc;
-            rc = smb1_connect( &c->u.c1, drv_smb_send, drv_smb_recv, (void *)c->sock, seed,
+            rc = smb1_connect( &c->u.c1, drv_smb_send, drv_smb_recv, (void *)c, seed,
                                c->server, share, c->user, c->pass, c->domain );
         }
     }
@@ -901,14 +928,40 @@ static int sess_list_dir( session *s, const char *dir, const char *pat,
     if ( s->nc->proto == 1 ) return smb1_list_dir( &s->nc->u.c1, dir, pat, emit, user );
     return smb2_list_dir( &s->nc->u.c2, dir, pat, emit, user );
 }
+/* REQUESTS THE SERVER MAY HOLD FOR ANOTHER CLIENT wait longer.  A server
+   that has given another client an oplock on a file breaks that oplock
+   before it answers a request that conflicts with it - an open, a delete,
+   a rename, a change of attributes - and answers once that client has
+   written back what it kept and let go, or, when that client says
+   nothing, after about 39 s (Windows Server 2003, OP56).  Such a request
+   waited 6 s, was counted a lost connection, ran again on a new one, and
+   failed 54 after about 12 s, while the server was still working on it.
+   These requests now wait up to NET_BREAK_WAIT_MS while the connection is
+   up.  A long wait that runs out with the connection up (outwaited) fails
+   the request and is not run again: the connection is counted lost, and
+   the next request makes it again.  A connection that ends during the wait
+   is made again and the request run once more, as before.  Every other
+   request keeps NET_WAIT_MS, and so does one that follows a request of
+   the same call that went unanswered (the connection broken): that
+   server did not answer in 6 s. */
+static void sess_long( session *s, int on )
+{
+    s->nc->wait_ms = ( on && !conn_broken( s->nc ) ) ? NET_BREAK_WAIT_MS : NET_WAIT_MS;
+}
+
 /* open as DOS asks: 'mode' DOS's open mode (access and sharing), 'attrs'
    the attributes a file the open makes is given */
 static int sess_open( session *s, const char *path, unsigned int mode, unsigned int attrs,
                       uint32_t disp, smb2_fh *fh )
 {
+    int rc;
+
     sess_tree( s );
-    if ( s->nc->proto == 1 ) return smb1_open_dos( &s->nc->u.c1, path, mode, attrs, disp, fh );
-    return smb2_open_dos( &s->nc->u.c2, path, mode, attrs, disp, fh );
+    sess_long( s, 1 );
+    if ( s->nc->proto == 1 ) rc = smb1_open_dos( &s->nc->u.c1, path, mode, attrs, disp, fh );
+    else                     rc = smb2_open_dos( &s->nc->u.c2, path, mode, attrs, disp, fh );
+    sess_long( s, 0 );
+    return rc;
 }
 static int sess_read( session *s, const smb2_fh *fh, uint32_t lo, uint32_t hi, uint8_t *buf, int len )
 {
@@ -948,17 +1001,25 @@ static void sess_close( session *s, const smb2_fh *fh, uint32_t td )
 static int sess_reopen( session *s, const smb2_fh *old, const char *path, unsigned int mode,
                         unsigned int attrs, uint32_t disp, smb2_fh *fh )
 {
+    int rc;
+
     sess_tree( s );
-    if ( s->nc->proto == 1 ) {
-        smb1_close_dated( &s->nc->u.c1, old, 0, 0 );
-        return smb1_open_dos( &s->nc->u.c1, path, mode, attrs, disp, fh );
-    }
-    return smb2_reopen_dos( &s->nc->u.c2, old, path, mode, attrs, disp, fh );
+    if ( s->nc->proto == 1 ) smb1_close_dated( &s->nc->u.c1, old, 0, 0 );
+    sess_long( s, 1 );
+    if ( s->nc->proto == 1 ) rc = smb1_open_dos( &s->nc->u.c1, path, mode, attrs, disp, fh );
+    else                     rc = smb2_reopen_dos( &s->nc->u.c2, old, path, mode, attrs, disp, fh );
+    sess_long( s, 0 );
+    return rc;
 }
 static int sess_delete( session *s, const char *path )
 {
+    int rc;
+
     sess_tree( s );
-    return ( s->nc->proto == 1 ) ? smb1_delete( &s->nc->u.c1, path ) : smb2_delete( &s->nc->u.c2, path );
+    sess_long( s, 1 );
+    rc = ( s->nc->proto == 1 ) ? smb1_delete( &s->nc->u.c1, path ) : smb2_delete( &s->nc->u.c2, path );
+    sess_long( s, 0 );
+    return rc;
 }
 static int sess_mkdir( session *s, const char *path )
 {
@@ -972,8 +1033,13 @@ static int sess_rmdir( session *s, const char *path )
 }
 static int sess_rename( session *s, const char *oldp, const char *newp )
 {
+    int rc;
+
     sess_tree( s );
-    return ( s->nc->proto == 1 ) ? smb1_rename( &s->nc->u.c1, oldp, newp ) : smb2_rename( &s->nc->u.c2, oldp, newp );
+    sess_long( s, 1 );
+    rc = ( s->nc->proto == 1 ) ? smb1_rename( &s->nc->u.c1, oldp, newp ) : smb2_rename( &s->nc->u.c2, oldp, newp );
+    sess_long( s, 0 );
+    return rc;
 }
 /* did the last request fail because the name is taken?  NT's
    STATUS_OBJECT_NAME_COLLISION, or LAN Manager's ERRDOS 80, which the
@@ -1030,8 +1096,13 @@ static int sess_set_eof( session *s, const smb2_fh *fh, uint32_t lo, uint32_t hi
 }
 static int sess_setattr( session *s, const char *path, unsigned int attr )
 {
+    int rc;
+
     sess_tree( s );
-    return ( s->nc->proto == 1 ) ? smb1_setattr( &s->nc->u.c1, path, attr ) : smb2_setattr( &s->nc->u.c2, path, attr );
+    sess_long( s, 1 );
+    rc = ( s->nc->proto == 1 ) ? smb1_setattr( &s->nc->u.c1, path, attr ) : smb2_setattr( &s->nc->u.c2, path, attr );
+    sess_long( s, 0 );
+    return rc;
 }
 static int sess_isdir( session *s, const char *path )
 {
@@ -2893,8 +2964,11 @@ static int redir_dispatch( unsigned int op, redir_req *r )
     }
     memcpy( &g_rreq, r, sizeof( g_rreq ) );
     g_asked = 0;
+    s->nc->outwaited = 0;
     rc = redir_run( op, r );
-    if ( g_sess[r->drive] == s && conn_lost( s->nc ) && conn_revive( s ) == 0 ) {
+    /* (not a request that outwaited a held answer: the server, still
+       there, has it in hand - sess_long) */
+    if ( g_sess[r->drive] == s && conn_lost( s->nc ) && !s->nc->outwaited && conn_revive( s ) == 0 ) {
         memcpy( r, &g_rreq, sizeof( *r ) );
         g_asked = 0;
         rc = redir_run( op, r );

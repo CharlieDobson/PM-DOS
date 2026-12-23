@@ -241,7 +241,9 @@ static int dsock_recv( int handle, void *buf, unsigned int max )
     return (int)got;
 }
 
-static int dsock_closed( int handle )
+/* the peer has closed or reset the connection, and nothing it sent is
+   left to read: what tells dsock_recvwait's two 0s apart */
+int dsock_closed( int handle )
 {
     SOCK_STAT st;
     unsigned int state = dsock_state( handle, &st );
@@ -369,6 +371,14 @@ unsigned int dnb_wait( uint32_t handle, uint32_t ms )
         if ( since( start ) > limit ) return 0;
         dsock_idle();
     }
+}
+
+/* the session has ended, and nothing it brought is left to read: what
+   tells dnb_wait's two 0s apart */
+int dnb_ended( uint32_t handle )
+{
+    NB_STAT st;
+    return nb_state( handle, &st ) != NBX_UP && st.rxready == 0;
 }
 
 /* the next part of the message waiting, up to max bytes */
