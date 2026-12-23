@@ -89,7 +89,7 @@ CF_PREFIX       EQU     00000002h       ; "CD..", "CD\DOS", "DIR\TESTS":
                                         ; the verb may run straight into
                                         ; a '.' or a '\' (see tbl_prefix)
 
-DIR_PAGE        EQU     SCR_ROWS - 2    ; listing lines between /P stops
+DIR_PAGE        EQU     SCR_ROWS - 1    ; listing lines between /P stops
 DIR_MAXKEY      EQU     8               ; sort keys in one /O
 DIR_MAXDEPTH    EQU     32              ; how far /S will descend
 DIR_SUBNAME     EQU     16              ; one subdirectory's 8.3 name
@@ -2071,7 +2071,12 @@ dir_notall:
         mov     eax,[sw_negm]
         mov     [dir_neg],eax
         call    dir_dircmd              ; ...and DIRCMD underneath them
-        mov     dword ptr [dir_lines],0
+        ; ONE LINE ON THE PAGE ALREADY, the one the command was typed
+        ; on: the first stop's line end scrolls that line away, as it
+        ; scrolls away MS-DOS 6.22's blank line before its heading, and
+        ; the listing's first line stays on the screen.
+        mov     dword ptr [dir_lines],1
+        mov     dword ptr [dir_where],0
         mov     dword ptr [dir_col],0
         mov     dword ptr [dir_total],0
         mov     dword ptr [dir_tbytes],0
@@ -2259,8 +2264,10 @@ dir_go:
         jz      dir_free                 ; recursive listing has
         test    dword ptr [dir_sw],SW_B  ; ...and only when it is not bare
         jnz     dir_free
+        call    dir_endline              ; a blank line, the words
         mov     edx,OFFSET msg_totlist
         call    print
+        call    dir_endline
         mov     eax,[dir_total]
         call    pgrp10
         mov     edx,OFFSET msg_files
@@ -2639,21 +2646,19 @@ dir_totals:
 ;                total (measured 2026-12-12: 4,294,967,295 bytes, but
 ;                4,296,011,677 is "4,097.00 MB" - rounded - and
 ;                4,294,967,300 "4,096.00 MB").  The figure ends where
-;                the bytes would.  Until 2026-12-12 the total was 32
-;                bits: three files of 4,294,967,295 bytes came to
-;                4,294,967,293.  Every register kept.
+;                the bytes would, and the line ends (dir_endline).
+;                Until 2026-12-12 the total was 32 bits: three files of
+;                4,294,967,295 bytes came to 4,294,967,293.  Every
+;                register kept.
 ;---------------------------------------------------------------------
 dir_putbytes:
+        pushad
         or      edx,edx
         jnz     dpb_mb
         call    pgrp14
-        push    edx
         mov     edx,OFFSET msg_bytes
-        call    print
-        pop     edx
-        ret
+        jmp     short dpb_end
 dpb_mb:
-        pushad
         ; hundredths of a megabyte, rounded: (bytes x 100 + 2^19) / 2^20
         mov     ecx,edx
         mov     ebx,100
@@ -2681,7 +2686,9 @@ dpb_mb:
         pop     eax
         call    pdec2                   ; two digits, 0-filled
         mov     edx,OFFSET msg_mb
+dpb_end:
         call    print
+        call    dir_endline
         popad
         ret
 
@@ -2755,6 +2762,7 @@ dir_fsout:
         call    pgrp14w
         mov     edx,OFFSET msg_free
         call    print
+        call    dir_endline
 dir_done:
         ret
 dir_none:
@@ -2866,18 +2874,12 @@ dsp_cut:
         dec     edx
 dsp_keep:
         mov     byte ptr [edi+edx],0
-        mov     edx,OFFSET msg_dirof
-        call    print
         mov     esi,OFFSET dir_hdrbuf
-        call    print_asciiz
         jmp     short dsp_tail
 dsp_cwd:
-        mov     edx,OFFSET msg_dirof
-        call    print
-        call    put_dcwd
+        xor     esi,esi                 ; the drive's current directory
 dsp_tail:
-        mov     edx,OFFSET msg_dirof2
-        call    print
+        call    dir_dirof
         popad
         ret
 
@@ -2885,6 +2887,12 @@ dsp_tail:
 ; dir_endline - end one line of the listing, and with /P stop for a
 ;               key every screenful.  It counts LINES rather than
 ;               entries, so the wide form pauses in the same places.
+;               EVERY LINE DIR WRITES ENDS HERE - the headings, the
+;               totals and the free space as well as the entries - as
+;               MS-DOS 6.22 counts its page; they went by uncounted, and
+;               a page of 23 entries pushed the heading off the top of a
+;               25-line screen before the first stop.  Every register
+;               kept.
 ;---------------------------------------------------------------------
 dir_endline:
         call    put_crlf
@@ -2901,8 +2909,8 @@ dir_endline:
         mov     eax,0F003h
         int     21h
         movzx   eax,dh
-        sub     eax,2                   ; the heading and the prompt
-        cmp     eax,2
+        dec     eax                     ; the screen less the question's
+        cmp     eax,2                   ; line, as COMMAND.COM's page
         jae     dle_page
         mov     eax,DIR_PAGE            ; a screen too short to page
 dle_page:
@@ -2910,15 +2918,55 @@ dle_page:
         pop     edx
         pop     eax
         jb      dle_out
-        mov     dword ptr [dir_lines],0
-        push    edx
+        ; PAUSE'S WORDS, WHICH END THEIR LINE, the key, one line end and
+        ; "(continuing C:\WHERE)", as MS-DOS 6.22's DIR /P stops and
+        ; COMMAND.COM's (LISTDIR.INC dir_endline).  The words had a blank
+        ; after them and no line said where the listing went on.  The
+        ; two lines after the key are this page's (dir_lines).
+        pushad
+        mov     dword ptr [dir_lines],2
         mov     edx,OFFSET msg_pause
         call    print
         mov     ah,08h
         int     21h
         call    put_crlf
-        pop     edx
+        mov     edx,OFFSET msg_contin
+        call    print
+        mov     esi,[dir_where]
+        call    dir_putplace
+        mov     edx,OFFSET msg_contend
+        call    print
+        popad
 dle_out:
+        ret
+
+;---------------------------------------------------------------------
+; dir_putplace - the directory at ESI, or with ESI = 0 the listed
+;                drive's current one.  Every register kept.
+;---------------------------------------------------------------------
+dir_putplace:
+        or      esi,esi
+        jz      put_dcwd
+        jmp     print_asciiz
+
+;---------------------------------------------------------------------
+; dir_dirof - the "Directory of" heading: the end of the line before it
+;             (the volume line, or the blank one after a directory's
+;             totals), the words and the directory at ESI (0: the
+;             listed drive's current one), and a blank line.  ESI is
+;             then what a /P stop's "(continuing" names.  Every register
+;             kept.
+;---------------------------------------------------------------------
+dir_dirof:
+        push    edx
+        mov     [dir_where],esi
+        call    dir_endline
+        mov     edx,OFFSET msg_dirof
+        call    print
+        call    dir_putplace
+        call    dir_endline
+        call    dir_endline
+        pop     edx
         ret
 
 ;---------------------------------------------------------------------
@@ -3550,6 +3598,7 @@ dis_yes:
 ;---------------------------------------------------------------------
 dir_showpath:
         pushad
+        mov     dword ptr [dir_where],OFFSET dir_showbuf
         mov     esi,OFFSET dir_dirpath
         mov     edi,OFFSET dir_showbuf
         mov     ecx,2                   ; CL = 2, the long form
@@ -3576,16 +3625,10 @@ dir_heading:
         test    dword ptr [dir_sw],SW_B ; no headings in a bare listing
         jnz     dh_out
         mov     dword ptr [dir_hdrdone],1
-        push    edx
         push    esi
-        mov     edx,OFFSET msg_dirof
-        call    print
         mov     esi,OFFSET dir_showbuf
-        call    print_asciiz
-        mov     edx,OFFSET msg_dirof2
-        call    print
+        call    dir_dirof
         pop     esi
-        pop     edx
 dh_out:
         ret
 
@@ -7742,6 +7785,11 @@ pt_tsep:
 ;=====================================================================
 ; PAUSE
 ;=====================================================================
+; The words end their line before the key is waited for, and one more
+; line end follows the key, as MS-DOS 6.22's PAUSE does and COMMAND.COM's
+; (BUILTIN.INC cmd_pause): a ^C then shows at the start of the line, not
+; after the words (AFTER-REVIEW item 59 N1).  The words had a blank after
+; them, the cursor waited there, and one line end followed.
 cmd_pause:
         mov     edx,OFFSET msg_pause
         call    print
@@ -10212,19 +10260,18 @@ msg_toolong db  'Path too long: ','$'
 msg_denied  db  'Access denied',13,10,'$'
 msg_nofiles db  'No files found',13,10,'$'
 msg_files   db  ' file(s)  ','$'
-msg_bytes   db  ' bytes',13,10,'$'
-msg_mb      db  ' MB',13,10,'$'
-msg_free    db  ' bytes free',13,10,'$'
+msg_bytes   db  ' bytes','$'       ; dir_putbytes ends the line
+msg_mb      db  ' MB','$'
+msg_free    db  ' bytes free','$'  ; then dir_endline
 ; Ten columns for the file count and ten for " file(s)  ": what the
 ; byte total on the line above is indented by.
 msg_freepad db  '                    ','$'
 msg_vol1    db  ' Volume in drive ','$'
 msg_volis   db  ' is ','$'
 msg_nolabel db  ' has no label','$'
-msg_dirof   db  13,10,' Directory of ','$'
-msg_dirof2  db  13,10,13,10,'$'
+msg_dirof   db  ' Directory of ','$' ; dir_dirof ends the lines
 msg_isdir   db  '         <DIR>','$'  ; as wide as a size, 14
-msg_totlist db  13,10,'Total files listed:',13,10,'$'
+msg_totlist db  'Total files listed:','$'
 msg_badattr db  'Invalid switch - /A accepts H, S, D, A and R',13,10,'$'
 env_dircmd  db  'DIRCMD',0
 msg_mdfail  db  'Unable to create directory',13,10,'$'
@@ -10276,7 +10323,9 @@ msg_curtime db  'Current time is ','$'
 msg_newtime db  'Enter new time: ','$'
 date_fmts   db  'mmddyyddmmyyyymmdd'      ; pdate_fmt's, by date_ord
 msg_badtime db  'Invalid time',13,10,'$'
-msg_pause   db  'Press any key to continue . . . ','$'
+msg_pause   db  'Press any key to continue . . .',13,10,'$'
+msg_contin  db  '(continuing ','$'      ; DIR /P, after the key
+msg_contend db  ')',13,10,'$'
 msg_delq    db  ', Delete (Y/N)? ','$'
 msg_stepq   db  ' [Y/N]?','$'
 msg_echois  db  'ECHO is ','$'
@@ -10452,6 +10501,8 @@ dir_eargs   db  (26 * SW_ARGMAX) dup(?) ; and the arguments it carried
 _CMDB   ENDS
 _CMD    SEGMENT
 dir_lines   dd  0                       ; lines since the last /P pause
+dir_where   dd  0                       ; -> the directory /P's "(continuing"
+                                        ; names; 0: the drive's current one
 dir_col     dd  0                       ; /W column, 0 = start of a row
 sw_start    dd  0                       ; sw_scan's text, for the trim
 sw_negm     dd  0                       ; the "/-x" switches of that scan

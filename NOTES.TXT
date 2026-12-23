@@ -47096,3 +47096,35 @@ back to CMD.EXE, H57.TXT 14.4.)  D3 left, by Charlie's choice.
 RUNTESTS -All and NLSTESTS matched.  IMAGES; the VM's HD16 and HD32
 with PMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's boot check
 the same.
+
+PAUSE AND DIR /P STOP AS 6.22 STOPS, IN CMD.EXE (2026-12-23;
+AFTER-REVIEW.TXT item 59 N1)
+  - CMD.EXE's PAUSE now ends the line after "Press any key to continue
+. . .", waits for the key at the start of the next line, and ends one
+more line after the key, as MS-DOS 6.22's PAUSE and PM-DOS's
+COMMAND.COM do: a ^C there shows at the start of a line.  The words
+had a blank after them, the cursor waited behind them, and one line
+end followed.
+  - DIR /P stops with the same words, then the key, a line end and
+"(continuing C:\WHERE)", the directory being listed, as 6.22's DIR /P
+does.  It said only the words.
+  - DIR /P now counts every line it writes - the headings, the totals
+and the free space as well as the entries - and stops when the screen
+less one line is full, as 6.22 and COMMAND.COM count.  The headings and
+totals went by uncounted: the first page held 23 entries under a
+three-line heading, so on a 25-line screen the heading had scrolled
+away before the first stop, and under /S each directory's heading and
+totals pushed lines away unread.  Now the first page holds 23 lines
+(the line the command was typed on is the one the stop scrolls away,
+as 6.22's opening blank line is), and each later page 22 lines below
+the two after the key.  CMD.EXE keeps its own listing layout.
+  Files: CMD\CMD.ASM.
+  NEW SIZE: BIN\CMD.EXE 48,613 (48,548).
+  Tested in QEMU: DIR /P, /W /P, /S /P and /B /P of a directory of 60
+files with a subdirectory of 30, and PAUSE, the keys from a file,
+against COMMAND.COM's in the same run: the same stop lines, the same
+directories named, pages of 23, 22, 22, 22 lines (COMMAND.COM's 24
+with its opening blank line, 22, 22, 22); PAUSE's output the same
+bytes.  RUNTESTS -All and NLSTESTS matched.  IMAGES; the VM's HD16 and
+HD32 with CMD.EXE, and PMDOS.IMG whole from IMAGES; the VM's boot check
+the same.
