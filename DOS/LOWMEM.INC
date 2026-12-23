@@ -520,15 +520,19 @@ lsa_out:
 ;=====================================================================
 ; lm_setname - AX = a block's data segment, ESI -> a path.  Writes the
 ;              base name of the path into the block's eight-byte name
-;              field, upper-cased, blank-padded, extension dropped -
-;              which is what DOS 4 and later put there and what MEM,
-;              MSD and every other memory reporter print in the "Name"
-;              column of their listings.
+;              field, upper-cased, extension dropped, and a name of
+;              fewer than eight letters ended with zeros - which is
+;              what DOS 4 and later put there and what MEM, MSD and
+;              every other memory reporter print in the "Name" column
+;              of their listings.
 ;
 ; PM-DOS never wrote it, so those listings named whichever program had
 ; last owned that memory.  The name is not load-bearing to the arena;
 ; it is load-bearing to everything that DESCRIBES the arena, which is
 ; the same argument as the sub-block headers and UMB_HEAD before it.
+; ZEROS AFTER THE NAME, NOT BLANKS, as MS-DOS 6.22 ends it ("H57" and a
+; zero, measured, H57.TXT D1): a program that looks for a block by its
+; eight bytes ("COMMAND" and a zero) finds it.  It was blank-padded.
 ;=====================================================================
 lm_setname:
         pushad
@@ -569,7 +573,7 @@ ls_copy:
         jnz     ls_copy
         jmp     short ls_done
 ls_pad:
-        mov     al,' '
+        xor     al,al
         rep     stosb
 ls_done:
         popad

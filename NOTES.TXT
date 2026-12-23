@@ -47070,3 +47070,29 @@ and 4403h CF 1, 59h 01/07/04/04 (01/07/04/01 before); 4406h on handle 3
 3Fh, then 4400h.  RUNTESTS -All and NLSTESTS matched.  IMAGES; the VM's
 HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's
 boot check the same.
+
+A PROGRAM'S BLOCK NAME ENDS WITH ZEROS, AS 6.22 (2026-12-23;
+AFTER-REVIEW.TXT item 59 D1, D4)
+  - The eight-byte name the kernel writes into a DOS program's memory
+block at the prompt (lm_setname) now ends with zeros, as MS-DOS 6.22
+ends it ("H57" and a zero, H57.TXT D1): "MCBN" and four zeros,
+"COMMAND" and one.  It was padded with blanks, so a program that looks
+for a block by its eight bytes ("COMMAND" and a zero) did not find it.
+PM-DOS's own readers take both: PMD stops at a zero and trims blanks,
+MEM does not read the field, and the park's RMDOS check compares the
+first five letters.  RMDOS, in a Windows box, still leaves the bytes as
+they were: no room (by Charlie's choice).
+  - D4 is not a difference, measured: ^C at PAUSE in "COMMAND /C
+C1.BAT", run from AUTOEXEC.BAT, ends the COMMAND /C with no question
+and a plain exit (4Dh 0000h), and AUTOEXEC.BAT goes on - on 6.22 and
+at the PM-DOS prompt alike.  C1.BAT run by the shell itself asks
+"Terminate batch job (Y/N)?" and N goes on with it, on both.  (H57's
+"SHELL=COMMAND.COM" runs were CMD.EXE: at the prompt that line falls
+back to CMD.EXE, H57.TXT 14.4.)  D3 left, by Charlie's choice.
+  Files: DOS\LOWMEM.INC.
+  NEW SIZE: BIN\PMDOS.SYS 216,556 (the same: the image is padded).
+  Tested: a probe at the prompt and under COMMAND /C shows the zeros;
+6.22 in QEMU and PM-DOS for D4 with ^C sent at PAUSE's prompt.
+RUNTESTS -All and NLSTESTS matched.  IMAGES; the VM's HD16 and HD32
+with PMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's boot check
+the same.
