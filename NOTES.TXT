@@ -47164,3 +47164,64 @@ FCB's size after the cut, as before.  LCK's and LK53's cases the same
 lines, at the prompt and in a box.  RUNTESTS -All and NLSTESTS
 matched.  IMAGES; the VM's HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG
 whole from IMAGES; the VM's boot check the same.
+
+FORMAT READS ITS COMMAND LINE, ITS ANSWERS AND "FORMAT ANOTHER" AS
+MS-DOS 6.22's DOES; CHKDSK DOES NOT COUNT THE LABEL (2026-12-23;
+AFTER-REVIEW.TXT item 51 F3-F7; C:\Temp\pmk\f51a\F51A.TXT)
+  - A word after the drive that was not a switch, a switch FORMAT does
+not have, a switch given twice and a switch with more on the end were
+all "Invalid switch", nothing named, and a second /S, /Q, /U, /C or
+/B was taken without a word.  Now, as 6.22 has it, measured in 39
+cases: a word that is not a switch is "Too many parameters - " and
+the first such word ("/V:AB CD EF" names CD), and the rest are
+"Invalid switch - " and the switch as typed, value and all ("/V:XYZ",
+"/F:720", "/QX", "/?X"); a second /A:, /F: or /FS: is refused the same
+way.  Both go to standard error, as 6.22's and the other commands'
+do; the errorlevel stays 1 where 6.22 gives 0.
+  - The Y/N answer was one key.  Now it is a line, as 6.22 reads it:
+keys pressed before the question are thrown away (0Ch), the line is
+edited and seen until ENTER (0Ah, 79 characters), and its first
+character decides: Y, "y" and "yes" are yes, anything else no.  From
+a file it is the next line.  The insert prompt is a line read too.
+  - The label was read with room for 11 characters, so a longer one
+from a file showed 11 of them and a bell for each of the rest.  Now
+the line has 6.22's room, 127 characters, is shown whole and cut to
+11.
+  - After a diskette FORMAT ended.  Now it asks "Format another
+diskette (Y/N)? ", as 6.22 does: Y formats the next one with the same
+switches and /V: label, from its insert prompt, N ends FORMAT, and
+anything else is asked again on the next line.  Input from a file or
+NUL that has nothing left ends FORMAT as N would.  A hard disk is
+never asked.
+  - FORMAT from a file threw away the line after the insert prompt's,
+so FMTTEST.BAT's label never reached its disk.  It does now.
+  - CHKDSK counted the volume label as a hidden file: "6 hidden files"
+where 6.22 says 5 for the same disk.  Now only files with the hidden
+bit are counted; long name entries never were.
+  Routines: FORMAT.ASM fm_sw (fm_swflag, fm_swend, new), fm_wordlen,
+fm_wordend, fm_errword, fm_eputs, fm_ewrite, fm_answer, fm_readline,
+fm_ineof, fm_again, new; fm_yesno, fm_getlabel, fm_diskette and
+fm_exit changed; fm_eatline gone.  scan.c do_label.
+  Files: CMD\FORMAT\FORMAT.ASM, CMD\CHKDSK\scan.c.
+  NEW SIZES: BIN\FORMAT.COM 14,610 (was 14,128).  BIN\CHKDSK.EXE
+25,804 (was 25,808).
+  Tested in QEMU against MS-DOS 6.22 on the same disks: 39 command
+lines; the hard disk question from the keyboard (15 ways) and from a
+file (15); the label at 11 characters, at 13 with a bad one after
+the 11th, at 16 and at 100; "Format another" with Y, N, "yes", "no",
+"x", ENTER, Esc, /Q, /S, /V:, from a file, and a write-protected
+second disk (/F:720 and /F:1.44 on PM-DOS only: 6.22 says "Parameters
+not supported" to any /F: on QEMU's drive); CHKDSK on FAT12 and FAT16
+disks 6.22 made, and on FAT32 with long names.  Hard disk FAT12,
+FAT16 and FAT32 and 1.44M and 720K diskettes, and FMTTEST.BAT, old
+FORMAT against new: the same but for the lines above.
+RUNTESTS -All: RMTEST.OUT's line 9 on the seven CPU rows (one cluster
+less free) and CACHETST.OUT's line 10 on the 486 and five Pentium rows
+(0004 -> 0005 owed) re-recorded by a full -All -Update (baseline\):
+both move with FORMAT.COM's one cluster more alone - the old FORMAT
+padded to the new size moved them the same.  A plain -All then
+matched 137 x 7 and both display rows; NLSTESTS matched.  375
+warnings.
+IMAGES; the VM's HD16 and HD32 with FORMAT.COM and CHKDSK.EXE, and
+PMDOS.IMG whole from IMAGES; the VM's boot check the same but CHKDSK's
+"3 hidden files" (4: the label) and the one cluster FORMAT.COM took.

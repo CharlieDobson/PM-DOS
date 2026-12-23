@@ -15,7 +15,7 @@
 ;   FORMAT d: /S        ...and the system copied to it afterwards
 ;   FORMAT d: /V:label  the label given rather than asked for; /V
 ;                       alone asks, as FORMAT does without it
-;   FORMAT d: /B        accepted, and does nothing: see fm_swb
+;   FORMAT d: /B        accepted, and does nothing: see fm_sw
 ;
 ; TWO JOBS UNDER ONE NAME, and which one is done depends on what is in
 ; the drive.
@@ -71,6 +71,9 @@ SYSPATH_MAX     EQU     144             ; sys_path: COMSPEC's directory + SYS.CO
 DEC_LEN         EQU     32              ; dec_buf: 20 digits, 6 separators, '$'
 FN_WIDTH        EQU     13              ; fm_num's columns, as 6.22's
 LBL_BADLEN      EQU     20              ; lbl_bad's characters
+ANS_ROOM        EQU     80              ; line_in's room for an answer and for
+LBL_ROOM        EQU     128             ; a label, CR and all, as 6.22's
+BAD_TRACKS_DW   EQU     5               ; bad_tracks: a bit for each of 160
 
 ; a row of fd_sizes
 FS_KB           EQU     0               ; dw - what /F: calls it
@@ -168,7 +171,15 @@ fm_notq:
         add     esi,2
         sub     ecx,2
 
-;--- switches --------------------------------------------------------
+;--- switches, and anything else after the drive ---------------------
+; AS MS-DOS 6.22 READS THEM (measured, F51A): a word that is not a
+; switch is "Too many parameters" and the word, the first one there is
+; ("/V:AB CD EF" names CD); a switch FORMAT does not have, a switch
+; given a second time, and a switch with more on the end than it takes
+; ("/QX", "/?X") are "Invalid switch" and the switch as typed, value and
+; all ("/V:XYZ", "/F:720").  A word or a switch runs to the next blank,
+; tab or switch character, and the first thing wrong from the left is
+; the one named (fm_errword).
 fm_sw:
         or      ecx,ecx
         jz      fm_argsdone
@@ -179,7 +190,9 @@ fm_sw:
         cmp     byte ptr [esi],0Dh
         je      fm_argsdone
         cmp     byte ptr [esi],'/'
-        jne     fm_badsw
+        jne     fm_toomany
+        mov     [sw_at],esi             ; where the switch began, to name it
+        mov     [sw_left],ecx
         cmp     ecx,2
         jb      fm_badsw
         mov     al,[esi+1]
@@ -187,44 +200,39 @@ fm_sw:
         add     esi,2
         sub     ecx,2
         cmp     al,'?'                  ; "FORMAT C: /?" - a question
-        je      fm_help                 ; about FORMAT, not an order
+        jne     fm_swnhelp              ; about FORMAT, not an order
+        call    fm_wordend
+        jne     fm_badsw
+        jmp     fm_help
+fm_swnhelp:
+        mov     edi,OFFSET quick
         cmp     al,'Q'
-        jne     fm_swnq
-        mov     byte ptr [quick],1
-        jmp     short fm_sw
-fm_swnq:
+        je      fm_swflag
+        mov     edi,OFFSET sysit
         cmp     al,'S'
-        jne     fm_swns
-        mov     byte ptr [sysit],1
-        jmp     short fm_sw
-fm_swns:
+        je      fm_swflag
+        mov     edi,OFFSET uncond
         cmp     al,'U'
-        jne     fm_swnu
-        mov     byte ptr [uncond],1
-        jmp     short fm_sw
-fm_swnu:
+        je      fm_swflag
+        mov     edi,OFFSET retest
         cmp     al,'C'
-        jne     fm_swnc
-        mov     byte ptr [retest],1
-        jmp     short fm_sw
-fm_swnc:
-        cmp     al,'B'
-        jne     fm_swnb
+        je      fm_swflag
         ; /B KEPT ROOM FOR TWO SYSTEM FILES that had to be the first
         ; things on the disk and in one piece, so that a later SYS
         ; could put them there.  PM-DOS's loader follows the FAT, SYS
         ; copies its files wherever there is room, and so there is
         ; nothing to keep.  The switch is taken so that a batch file
         ; written for another DOS runs
-fm_swb:
-        mov     byte ptr [bflag],1
-        jmp     fm_sw
-fm_swnb:
+        mov     edi,OFFSET bflag
+        cmp     al,'B'
+        je      fm_swflag
         cmp     al,'A'
         jne     fm_swna
+        cmp     dword ptr [want_clus],0
+        jne     fm_badsw                ; a second /A:
         call    fm_cluster              ; /A:size - the cluster
         jc      fm_badclus
-        jmp     fm_sw
+        jmp     fm_swend
 fm_swna:
         cmp     al,'V'
         je      fm_swv
@@ -239,19 +247,35 @@ fm_swna:
         jne     fm_swf
         inc     esi
         dec     ecx
+        cmp     byte ptr [want_fs],0
+        jne     fm_badsw                ; a second /FS:
         call    fm_fstype
         jc      fm_badfs
-        jmp     fm_sw
+        jmp     fm_swend
 fm_swf:
+        cmp     byte ptr [fsize],NO_SIZE
+        jne     fm_badsw                ; a second /F:
         call    fm_size
         jc      fm_badsize
+        jmp     fm_swend
+
+        ; A SWITCH THAT IS ON OR OFF, its byte at EDI: given once
+fm_swflag:
+        cmp     byte ptr [edi],0
+        jne     fm_badsw
+        mov     byte ptr [edi],1
+        ; ...and every switch ends where its word does
+fm_swend:
+        call    fm_wordend
+        jne     fm_badsw
         jmp     fm_sw
 
         ; /V ASKS FOR THE LABEL, which FORMAT does anyway, and /V:label
         ; gives it.  As MS-DOS 6.22 has it, measured: the label runs to
         ; the next blank or switch, is cut to 11 characters, and one
         ; character a label cannot have stops FORMAT before it begins;
-        ; "/V:" alone, or a second /V, is refused the same way
+        ; "/V:" alone is refused the same way, and a second /V is an
+        ; invalid switch
 fm_swv:
         cmp     byte ptr [vflag],0
         jne     fm_badsw
@@ -259,25 +283,11 @@ fm_swv:
         or      ecx,ecx
         jz      fm_sw
         cmp     byte ptr [esi],':'
-        jne     fm_sw                   ; /V alone
+        jne     fm_swend                ; /V alone, and /VX is not /V
         inc     esi
         dec     ecx
-        xor     eax,eax                 ; EAX = the label's length
-fm_swvlen:
-        cmp     eax,ecx
-        jae     fm_swvend
-        mov     bl,[esi+eax]
-        cmp     bl,' '
-        je      fm_swvend
-        cmp     bl,9
-        je      fm_swvend
-        cmp     bl,0Dh
-        je      fm_swvend
-        cmp     bl,'/'
-        je      fm_swvend
-        inc     eax
-        jmp     short fm_swvlen
-fm_swvend:
+        xor     eax,eax
+        call    fm_wordlen              ; EAX = the label's length
         or      eax,eax
         jz      fm_nolbl
         push    ecx
@@ -295,7 +305,42 @@ fm_swstep:
         inc     esi
         dec     ecx
         jmp     fm_sw
+
+;--- fm_wordlen - ESI -> the tail, ECX bytes of it left, EAX = where in
+;--- it to start looking -> EAX = where the word ends there: at the next
+;--- blank, tab, CR or switch character, or the end of the tail.  Every
+;--- other register kept.
+fm_wordlen:
+        push    ebx
+fwl_lp:
+        cmp     eax,ecx
+        jae     fwl_out
+        mov     bl,[esi+eax]
+        cmp     bl,' '
+        je      fwl_out
+        cmp     bl,9
+        je      fwl_out
+        cmp     bl,0Dh
+        je      fwl_out
+        cmp     bl,'/'
+        je      fwl_out
+        inc     eax
+        jmp     short fwl_lp
+fwl_out:
+        pop     ebx
+        ret
+
+;--- fm_wordend - ZF if ESI (ECX left) is where a word ends: a switch
+;--- that has been read must end there.  EAX lost.
+fm_wordend:
+        xor     eax,eax
+        call    fm_wordlen
+        or      eax,eax
+        ret
+
 fm_argsdone:
+        mov     al,[quick]              ; /Q as asked, for every diskette:
+        mov     [quick_sw],al           ; fmd_tracks may take it back
         mov     al,[bflag]              ; room for a system, and the
         and     al,[sysit]              ; system: one or the other
         jnz     fm_clash
@@ -756,13 +801,10 @@ fm_getlabel:
 fgl_ask:
         mov     edx,OFFSET msg_label
         call    puts
-        mov     edx,OFFSET lbl_in
-        mov     byte ptr [lbl_in],12
-        mov     ax,0C0Ah                ; keys typed while the disk was
-        int     21h                     ; formatted are not the label
-        call    fm_crlf
-        mov     esi,OFFSET lbl_in + 2
-        movzx   ecx,byte ptr [lbl_in+1]
+        mov     al,LBL_ROOM             ; as long a line as 6.22 takes, so
+        call    fm_readline             ; that all of it is seen typed
+        mov     esi,OFFSET line_in + 2
+        movzx   ecx,byte ptr [line_in+1]
         call    fm_chklabel
         jnc     fgl_have
         mov     edx,OFFSET msg_badlbl
@@ -967,13 +1009,7 @@ fm_diskette:
         jne     fm_fsdisk
         mov     edx,OFFSET msg_insert
         call    puts
-fmd_key:
-        mov     ah,08h
-        int     21h
-        cmp     al,0Dh
-        jne     fmd_key
-        call    fm_eatline
-        call    fm_crlf
+        call    fm_answer               ; ENTER, or a line ended by it
 
         ; what the drive is
         movzx   edx,byte ptr [fd_bios]
@@ -1401,9 +1437,45 @@ fmx_sig:
         mov     eax,[esi+eax+1]
         call    fm_pserial
 fm_exit:
-        mov     al,[exit_rc]
+        ; ANOTHER DISKETTE, as MS-DOS 6.22 offers one after each,
+        ; measured (F51A): Y formats the next one with the same switches
+        ; and the same /V: label, N ends FORMAT, and anything else, ENTER
+        ; alone too, is asked again on the next line.  A hard disk is
+        ; never asked.
+        cmp     byte ptr [floppy],0
+        je      fmx_rc
+        mov     edx,OFFSET msg_another
+fmx_ask:
+        call    puts
+        call    fm_answer
+        cmp     al,'Y'
+        je      fm_again
+        cmp     al,'N'
+        je      fmx_rc
+        call    fm_ineof                ; a file or NUL with nothing left
+        jc      fmx_rc                  ; would be asked for ever
+        mov     edx,OFFSET msg_another_q
+        jmp     short fmx_ask
+fmx_rc:
+        mov     al,[exit_rc]            ; 1 if any diskette's SYS failed
         mov     ah,4Ch
         int     21h
+
+;--- fm_again - the next diskette.  What the last one left behind is
+;--- put back as the command line had it, and the diskette's job runs
+;--- again from its prompt.
+fm_again:
+        mov     al,[quick_sw]
+        mov     [quick],al
+        mov     byte ptr [has_fs],0
+        mov     byte ptr [fd_have],0
+        mov     dword ptr [v_bad],0
+        mov     edi,OFFSET bad_tracks
+        mov     ecx,BAD_TRACKS_DW
+        xor     eax,eax
+        rep     stosd
+        call    fm_crlf
+        jmp     fm_diskette
 
 ;--- fm_remount - the kernel reads the volume afresh (21h/F1h AL=2):
 ;--- every cached notion of it discarded, the BPB read back.  CF as the
@@ -1736,8 +1808,28 @@ fm_baddrv:
         mov     edx,OFFSET msg_baddrv
         jmp     fm_die
 fm_badsw:
-        mov     edx,OFFSET msg_badsw
-        jmp     fm_die
+        mov     edx,OFFSET msg_badsw    ; the switch, from its "/"
+        mov     esi,[sw_at]
+        mov     ecx,[sw_left]
+        jmp     short fm_errword
+fm_toomany:
+        mov     edx,OFFSET msg_toomany  ; the word, at ESI already
+        ; THE MESSAGE AT EDX AND THE WORD AT ESI (ECX of the tail left,
+        ; never 0 here) on standard error, where 6.22's FORMAT and the
+        ; other commands put a mistake in the command line.  The word
+        ; is its first character and what follows up to a blank, a tab,
+        ; a CR or a switch character, as the parse read it.
+fm_errword:
+        call    fm_eputs
+        mov     eax,1
+        call    fm_wordlen
+        mov     edx,esi
+        mov     ecx,eax
+        call    fm_ewrite
+        mov     edx,OFFSET msg_crlf
+        call    fm_eputs
+        mov     ax,4C01h
+        int     21h
 fm_badsize:
         mov     edx,OFFSET msg_badsize
         jmp     fm_die
@@ -3438,40 +3530,94 @@ fm_crlf:
         pop     edx
         ret
 
-;--- fm_yesno - msg_warn, one key read and echoed -> AL the key in upper
-;--- case, ZF if Y.  EDX lost.
+; fm_eputs - the '$'-ended string at EDX to standard error.  Registers
+; kept.
+fm_eputs:
+        pushad
+        xor     ecx,ecx
+fep_len:
+        cmp     byte ptr [edx+ecx],'$'
+        je      fep_put
+        inc     ecx
+        jmp     short fep_len
+fep_put:
+        call    fm_ewrite
+        popad
+        ret
+
+; fm_ewrite - ECX bytes at EDX to standard error.  Registers kept.
+fm_ewrite:
+        pushad
+        mov     ebx,2
+        mov     ah,40h
+        int     21h
+        popad
+        ret
+
+;--- fm_yesno - msg_warn and the answer -> AL its first character in
+;--- upper case, ZF if Y.  EDX lost.
 fm_yesno:
         mov     edx,OFFSET msg_warn
         call    puts
-        mov     ah,01h
-        int     21h
-        call    fm_upcase
-        push    eax
-        call    fm_eatline
-        call    fm_crlf
-        pop     eax
+        call    fm_answer
         cmp     al,'Y'
         ret
 
-;--- fm_eatline - after a key read alone, the rest of its line thrown
-;--- away when the input is a file, so that the next line read is the
-;--- next answer: "Y", CR, LF, a label, as MS-DOS 6.22 reads its input
-;--- (measured, FORMAT /V < a file).  A key from the keyboard has no
-;--- line after it.  Registers kept.
-fm_eatline:
+;--- fm_answer - an answer read as MS-DOS 6.22's FORMAT reads one,
+;--- measured (F51A): a line, through 21h/0Ch and 0Ah, so that keys
+;--- pressed before the question are not the answer, the answer is
+;--- edited and seen until ENTER, and from a file it is the next line,
+;--- the rest of it read and thrown away.  Y, "y" and "yes" are yes;
+;--- anything else, ENTER alone too, is not.  -> AL = the line's first
+;--- character in upper case, 0 if the line is empty; the line in
+;--- line_in.  EDX lost.
+fm_answer:
+        mov     al,ANS_ROOM
+        ; fm_readline - the same with AL = line_in's room, the CR in it
+fm_readline:
+        mov     edx,OFFSET line_in
+        mov     [line_in],al
+        mov     byte ptr [line_in+1],0  ; nothing left from the last line
+        mov     ax,0C0Ah                ; to be offered again by 0Ah
+        int     21h
+        call    fm_crlf
+        xor     eax,eax
+        cmp     byte ptr [line_in+1],0
+        je      fan_out
+        mov     al,[line_in+2]
+        call    fm_upcase
+fan_out:
+        ret
+
+;--- fm_ineof - CF if standard input has nothing more to give: a file
+;--- read to its end (21h/4406h), the NUL device, or no handle 0 at all
+;--- (21h/4400h).  The keyboard, and any other device, can still be
+;--- typed at.  Registers kept.
+fm_ineof:
         pushad
         mov     eax,4400h
         xor     ebx,ebx                 ; handle 0
         int     21h
-        jc      fel_out
+        jc      fie_end
         test    dl,80h
-        jnz     fel_out                 ; a device
-        mov     edx,OFFSET lbl_in       ; a file: 0Ah reads up to the CR
-        mov     byte ptr [lbl_in],12    ; and the LF after it
-        mov     ah,0Ah
+        jz      fie_file
+        test    dl,04h                  ; the NUL device
+        jnz     fie_end
+        jmp     short fie_more
+fie_file:
+        mov     eax,4406h
+        xor     ebx,ebx
         int     21h
-fel_out:
+        jc      fie_end
+        or      al,al
+        jz      fie_end                 ; 00h: all of it read
+fie_more:
         popad
+        clc
+        ret
+fie_end:
+        popad
+        stc
         ret
 
 ;=====================================================================
@@ -3487,6 +3633,7 @@ tgt_log     db  0                       ; 0-based logical drive
 fat_kind    db  0                       ; 12, 16 or 32
 g_media     db  0
 quick       db  0                       ; /Q
+quick_sw    db  0                       ; ...as the command line had it
 sysit       db  0                       ; /S
 uncond      db  0                       ; /U
 retest      db  0                       ; /C
@@ -3557,7 +3704,7 @@ v_pct       db  0
             db  0,0,0
 lbl_lba     dd  0
 
-bad_tracks  dd  0,0,0,0,0               ; a bit a track, 160 of them
+bad_tracks  dd  BAD_TRACKS_DW dup(0)    ; a bit a track, 160 of them
 
 v_left      dd  0                       ; usable clusters left after /S
 vflag       db  0                       ; /V was given
@@ -3568,8 +3715,10 @@ lbl_name    db  11 dup(' ')             ; the label, blank-padded
 num_sep     db  ','                     ; the thousands separator, 38h's
 lbl_bad     db  '*?/\|.,;:+=[]()&^<>"'  ; what a label cannot have: LABEL's
 .ERRE   ($ - lbl_bad) EQ LBL_BADLEN, <LBL_BADLEN is not lbl_bad's length>
-lbl_in      db  12, 0
-            db  14 dup(0)
+line_in     db  LBL_ROOM, 0             ; fm_readline's 0Ah buffer: an
+            db  LBL_ROOM dup(0)         ; answer, or a label
+sw_at       dd  0                       ; the switch being read, for
+sw_left     dd  0                       ; fm_badsw: where, and the tail left
 dec_buf     db  DEC_LEN dup(0)
 drv_rec     db  DRV_LEN dup(0)
 fs_path     db  'A:\',0                 ; fm_freenow's 7303h
@@ -3691,6 +3840,8 @@ msg_pct     db  ' percent completed','$'
 msg_wipe    db  '                     ','$'
 msg_label   db  13,10,'Label for this volume (up to 11 characters, ENTER for none)? ','$'
 msg_done    db  13,10,'Format complete',13,10,'$'
+msg_another db  13,10                   ; fm_exit's question, and again
+msg_another_q db 'Format another diskette (Y/N)? ','$' ; on the next line
 msg_total   db  ' bytes of disk space',13,10,'$'
 msg_bad     db  ' bytes lost to bad sectors',13,10,'$'
 msg_used    db  ' bytes taken by the system',13,10,'$'
@@ -3718,7 +3869,8 @@ sys_path    db  SYSPATH_MAX dup(0)      ; where SYS.COM turned out to be
 sys_tail    db  16 dup(0)               ; " d:" as EXEC wants it
 sys_blk     db  16 dup(0)               ; and the parameter block
 msg_baddrv  db  'Invalid drive specification',13,10,'$'
-msg_badsw   db  'Invalid switch',13,10,'$'
+msg_badsw   db  'Invalid switch - ','$' ; these two: fm_errword, and the
+msg_toomany db  'Too many parameters - ','$' ; word after them
 msg_badsize db  'Invalid size for /F',13,10,'$'
 msg_nosize  db  'Size not supported by drive',13,10,'$'
 msg_clash   db  '/B and /S cannot be used together',13,10,'$'

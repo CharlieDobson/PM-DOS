@@ -505,7 +505,9 @@ static void do_label( const char *path )
     if ( opt.noisy ) {
         out_msg( H_OUT, M_NOISY, path, NULL, NULL );
     }
-    st.hid_cnt++;               /* DOS counts the label as a hidden file */
+    /* The label is not counted as a hidden file: MS-DOS 6.22's CHKDSK
+       counts only files with the hidden bit (measured, F51A: a label
+       and five hidden files are "5 hidden files", FAT12 and FAT16). */
 }
 
 static void do_file( DIRBUF *dir, unsigned int idx, const char *path )
