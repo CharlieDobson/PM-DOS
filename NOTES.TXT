@@ -46936,3 +46936,15 @@ HD32 (by fat32put) with PMDOS.SYS and SMBFS.SYS, and PMDOS.IMG whole
 from IMAGES.  The VM's boot check the same but for SMBFS.SYS's 9 more
 clusters.  Charlie's calls on what this round left (Q11-Q24, D6-D8):
 AFTER-REVIEW item 56.
+
+DBXRUN.PS1 READS THE PRINTER FILE WHERE DOSBOX-X WRITES IT (2026-12-23)
+  - DOSBox-X is started in PowerShell's location and opens -Lpt from
+there, but -Until's watch opened -Lpt through .NET, whose directory
+need not be that location.  A boot check given "-Lpt lpt.txt" read an
+old lpt.txt (12-20) in .NET's directory that already held CHECKDONE,
+and the run was ended after 4 s, before the guest had booted; the files
+it should have written were missing, which is how the run was caught.
+  - Now -Lpt is made a full path against PowerShell's location before
+the old capture is removed and before every read.  The same boot check
+then ran to its own CHECKDONE (14 s) with the files written.
+  Files: TOOLS\DBXRUN.PS1.

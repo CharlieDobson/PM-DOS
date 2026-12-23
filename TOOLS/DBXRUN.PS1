@@ -103,7 +103,14 @@ if ( $Cap -ne '' ) {
     New-Item -ItemType Directory -Force $Cap | Out-Null
     Get-ChildItem $Cap | Remove-Item -Force
 }
-if ( $Lpt -ne '' -and ( Test-Path $Lpt ) ) { Remove-Item $Lpt -Force }
+# DOSBox-X starts in PowerShell's location and opens the printer file
+# from there, so the host reads the file from there too.  .NET's own
+# directory need not be that location: a relative -Lpt read against
+# .NET's directory once found an old capture that already held the
+# -Until text, and the run was ended before the guest booted (2026-12-23).
+$lptPath = ''
+if ( $Lpt -ne '' ) { $lptPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath( $Lpt ) }
+if ( $lptPath -ne '' -and ( Test-Path -LiteralPath $lptPath ) ) { Remove-Item -LiteralPath $lptPath -Force }
 $conf = Join-Path $dir 'dbxrun.conf'
 $lines = @( '[sdl]', 'output=surface', '[dosbox]', "memsize=$MemMB" )
 if ( $Cap -ne '' ) { $lines += "captures=$Cap" }
@@ -173,7 +180,7 @@ try {
             # images on the network share, never with this read).
             $fs = $null
             try {
-                $fs = [IO.File]::Open( $Lpt, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite )
+                $fs = [IO.File]::Open( $lptPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite )
                 $sr = New-Object IO.StreamReader( $fs )
                 $printed = $sr.ReadToEnd()
             } catch {
