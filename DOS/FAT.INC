@@ -265,6 +265,13 @@ dfl_fits:
 ; labelled and its AUTOEXEC written on that assumption, so getting the
 ; order right is the difference between reading somebody's disk and
 ; reading somebody's disk with the letters shuffled.
+;
+; ONE PARTITION GOES FIRST ON ITS DISK: the one the machine started
+; from (ds_bootpart).  Started from a second primary, that primary is
+; C: and the first one waits with the remaining primaries, after the
+; logical drives - MS-DOS 6.22 does the same with the active primary
+; (measured 2026-12-23, F51B).  A start from the first primary letters
+; every disk as before.
 ;=====================================================================
 
 ;---------------------------------------------------------------------
@@ -382,6 +389,7 @@ disk_scan:
         mov     edi,OFFSET drv_tbl + DRV_LEN
         or      byte ptr [edi+DRV_FLAGS],DRVF_FLOPPY
 
+        call    ds_bootpart
         call    ds_passes
 
         popad
@@ -398,6 +406,7 @@ disk_scan:
 ;---------------------------------------------------------------------
 ds_passes:
 ;--- pass 1: the first primary FAT partition on each disk ------------
+; or, on the disk the machine started from, the one it started from
         mov     byte ptr [ds_disk],80h
 ds_p1:
         call    ds_primary
@@ -468,6 +477,7 @@ drs_next:
 
 drs_go:
         call    drv_dropcds
+        call    ds_bootpart             ; if the first read could not tell
         call    ds_passes
         mov     dword ptr [sec_lba],-1  ; the passes read into sec_buf, and
                                         ; this time a volume is mounted:
@@ -707,7 +717,9 @@ dm_out:
 
 ;---------------------------------------------------------------------
 ; ds_primary - give a letter to the first primary FAT partition on
-;              [ds_disk], and remember which entry it was.
+;              [ds_disk], and remember which entry it was.  On the disk
+;              the machine started from, the partition it started from
+;              is taken instead, wherever it is in the table.
 ;
 ; A disk with no partition table at all is not an error: plenty of
 ; removable media and a few hard disks were formatted as one big
@@ -749,6 +761,8 @@ dp_scan:
         mov     [ds_extlba+ebp*4],eax
         jmp     short dp_step
 dp_notext:
+        call    ds_isstart                      ; the one the machine
+        jnc     dp_take                         ; started from, over all
         or      edi,edi                         ; already have one
         jnz     dp_step
         call    part_isfat
@@ -808,6 +822,69 @@ dp_try0:
         call    drv_add
 dp_none:
         popad
+        ret
+
+;---------------------------------------------------------------------
+; ds_bootpart - ds_started = the first sector of the partition the
+;               machine started from, or 0 when that is not known.
+;               Registers are the caller's to have saved.
+;
+; NOTHING NEW IS HANDED OVER FOR THIS.  The boot sector the BIOS read is
+; still at 0000:7C00 - stage 2 and PMIO.SYS read the BPB there - and its
+; hidden-sectors field says where on disk GV_BOOTDRV the volume starts.
+;
+; THE FIELD IS BELIEVED ONLY WHEN THE DISK AGREES: the sector it names,
+; read now, must carry the same BPB.  Memory written over, a start from
+; a diskette or a CD, or a BIOS drive number that names another disk in
+; this kernel leave ds_started at 0, and every disk is lettered as it
+; was before.  Found once, it stays for disk_rescan.
+;---------------------------------------------------------------------
+ds_bootpart:
+        cmp     dword ptr [ds_started],0
+        jne     dbp_out
+        cmp     byte ptr ds:[GV_CDBOOT],0
+        jne     dbp_out
+        mov     al,byte ptr ds:[GV_BOOTDRV]
+        cmp     al,80h
+        jb      dbp_out
+        mov     ebx,dword ptr ds:[FL_BPBSEG*16 + BPB_HIDDSEC]
+        or      ebx,ebx
+        jz      dbp_out
+        mov     cx,1
+        mov     edi,OFFSET sec_buf
+        call    dword ptr ds:[IOS_RDBLK]
+        jc      dbp_out
+        mov     esi,FL_BPBSEG*16 + BPB_BPS
+        mov     edi,OFFSET sec_buf + BPB_BPS
+        mov     ecx,BPB_TOTSEC32 + 4 - BPB_BPS  ; through the hidden count
+        repe    cmpsb                           ; and the total
+        jne     dbp_out
+        mov     eax,dword ptr ds:[FL_BPBSEG*16 + BPB_HIDDSEC]
+        mov     [ds_started],eax
+dbp_out:
+        ret
+
+;---------------------------------------------------------------------
+; ds_isstart - ESI = an entry of [ds_disk]'s partition table.  CF clear
+;              if it is the FAT partition the machine started from.
+;---------------------------------------------------------------------
+ds_isstart:
+        push    eax
+        mov     eax,[ds_started]
+        or      eax,eax
+        jz      dis_no
+        cmp     eax,dword ptr [esi+PE_START]
+        jne     dis_no
+        mov     al,[ds_disk]
+        cmp     al,byte ptr ds:[GV_BOOTDRV]
+        jne     dis_no
+        mov     al,[esi+PE_TYPE]
+        call    part_isfat                      ; CF as the type says
+        pop     eax
+        ret
+dis_no:
+        pop     eax
+        stc
         ret
 
 ;---------------------------------------------------------------------
@@ -1876,9 +1953,10 @@ ENDIF
 ;             letter (0 = A:), also kept in boot_vol.
 ;
 ; A START FROM A DISKETTE OR A HARD DISK is the BIOS's drive number
-; turned into a letter, as it always was (bios2log).  That includes a
-; CD that emulates one: the BIOS calls its image 00h or 80h and reads
-; it for us.
+; turned into a letter, as it always was (bios2log): the disk's first
+; letter, which disk_scan gave the partition it started from.  That
+; includes a CD that emulates one: the BIOS calls its image 00h or 80h
+; and reads it for us.
 ;
 ; A START FROM A CD WITH NO EMULATION (BOOT\BOOTCD.ASM, GV_CDBOOT) has
 ; a drive number the BIOS made up - E0h on most - and nothing in this
@@ -5087,6 +5165,8 @@ ds_extlba   dd  MAX_PHYS dup(0)         ; and where its extended chain
                                         ; starts, 0 = it has none
 ds_gtaken   dd  MAX_PHYS dup(0)         ; a GPT disk's: the slot pass 1
                                         ; lettered, -1 for none
+ds_started  dd  0                       ; where the started partition
+                                        ; begins, 0 = unknown (ds_bootpart)
 ds_isgpt    db  MAX_PHYS dup(0)         ; its letters come from a GPT
             db  0,0
 drv_tbl     db  (MAX_DRIVES * DRV_LEN) dup(0)

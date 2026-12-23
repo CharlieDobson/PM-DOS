@@ -47225,3 +47225,102 @@ warnings.
 IMAGES; the VM's HD16 and HD32 with FORMAT.COM and CHKDSK.EXE, and
 PMDOS.IMG whole from IMAGES; the VM's boot check the same but CHKDSK's
 "3 hidden files" (4: the label) and the one cluster FORMAT.COM took.
+
+SYS16 PUTS STAGE 2 IN PMBOOT.SYS ON A VOLUME OF ONE RESERVED SECTOR,
+AS SYS DOES (2026-12-23; AFTER-REVIEW.TXT item 51 F8;
+C:\Temp\pmk\f51b\F51B.TXT section 2)
+  - SYS16.COM refused a FAT12 or FAT16 hard-disk volume of one reserved
+sector, which is what MS-DOS's FORMAT and FDISK make, with "No room for
+system on destination disk".  SYS.COM puts stage 2 in the file
+PMBOOT.SYS there.  SYS16 now does the same, in SYS.COM's order: stage
+2 first (in the reserved sectors when there are 9 or more, else in
+PMBOOT.SYS), then the boot sector with stage 2's place in it, then on
+FAT32 the backup boot sector (only when the BPB puts it inside the
+reserved sectors, as SYS.COM checks), then the files.  A FAT32 volume
+of fewer than 17 reserved sectors is still refused.  A diskette needs
+no stage 2 and is not changed.
+  - PMBOOT.SYS is SYS.COM's sy_pmboot in 16 bits: the 4K written,
+DOS's buffers put on the disk (0Dh), the first cluster read out of the
+root and the chain out of the first FAT with INT 25h.  Clusters that
+are not one run are kept as PMBOOT.00n for the next try (eight tries)
+and deleted at the end.  SYS16 counts such a file only after the
+rename made it, so a PMBOOT.00n that was on the disk before is never
+deleted (SYS.COM counts it first: see F51B.TXT, DEFECTS).  A new line
+"  PMBOOT.SYS" comes before "  boot sector", as the files have theirs.
+  - ab_read and ab_write put the direction flag back clear after INT
+25h and 26h.
+  Files: TOOLS\SYS16.ASM (sy_pmboot, pb_first, pb_next, pb_tempname,
+new; the stage 2 order in sy_entry).
+  NEW SIZES: BIN\SYS16.COM 9,421 (8,681).  No other file in BIN
+changed by this part.
+  Tested in QEMU under MS-DOS 6.22, on volumes 6.22's FORMAT made: a
+FAT12 hard-disk volume (4K clusters), a FAT16 one (2K), a 1.44M
+diskette; and a FAT12 one of 1K clusters laid out as 6.22 does (made
+by a script, clean to 6.22's CHKDSK), where PMBOOT.SYS's chain crosses
+a FAT sector.  Each then started PM-DOS by itself, and 6.22's CHKDSK and
+PM-DOS's found each clean.  Full: with exactly the clusters needed left
+(FAT12, FAT16, diskette) every file went on and 0 were free after;
+one cluster short, COMMAND.COM did not fit ("Disk full writing
+COMMAND.COM"); one cluster free, "No room for system on destination
+disk" and the disk as it was.  A one-cluster hole in front of the free
+space: PMBOOT.SYS went on at the second try, PMBOOT.000 gone after.
+With the user's own PMBOOT.000 on the disk: "No room", and that file
+still there.  A FAT16 volume of 9 reserved sectors (under 6.22) and
+HD32's FAT32 (under PM-DOS): the old and the new SYS16 left the same
+disk but two time stamps.  The old SYS16 refused the 6.22 volumes.
+375 warnings.  RUNTESTS -All matched 137 x 7 and both display rows;
+NLSTESTS matched; no baseline moved.
+SYS16.COM is in BIN only: the VM's disks do not carry it.
+
+PM-DOS STARTED FROM A SECOND PRIMARY PARTITION GIVES IT C: (2026-12-23;
+AFTER-REVIEW.TXT item 51, F9; C:\Temp\pmk\f51b\F51B.TXT section 3)
+  - Started from a second primary partition made active, PM-DOS loaded
+and then said "Bad or missing command interpreter": the first primary
+was C: and the boot drive, and that one held no system.  Now the partition
+PM-DOS started from is the first letter of its disk: C: on the first
+disk, then as before - the first primary of each other disk, the
+logical drives, the remaining primaries in table order (the first
+primary of the started disk among them), the CD-ROMs.  The boot drive
+(21h/3305h, the list of lists, COMSPEC, CONFIG.SYS and AUTOEXEC.BAT,
+Windows' RMDOS) is that letter, through boot_find as before.
+  - MS-DOS 6.22 measured the same on its own disk: the system on the
+second primary only, that one active, 6.22 starts with that one as C:, the
+two logical drives D: and E:, the first primary F:, a third G:.  The
+third primary active: C: the third, then D: E: F: G:.  6.22 goes by the
+ACTIVE entry on every disk (a second disk too), PM-DOS by the partition
+it started from on that disk only; with a standard MBR the two are the
+same partition.
+  - Nothing new is handed over: the boot sector the BIOS read is still
+at 0000:7C00 when the disks are scanned (measured), and its hidden
+sectors are where the partition starts.  The kernel believes the field
+only when the disk agrees: the sector named, read again, must hold the
+same BPB (bytes per sector through the total).  A start from a
+diskette, a CD, a superfloppy (hidden 0), a GPT disk (its own pass), a
+logical drive, or anything that fails the check letters every disk as
+before.
+  Files: DOS\FAT.INC (ds_bootpart and ds_isstart, new; ds_started;
+disk_scan, disk_rescan and ds_primary call them).
+  NEW SIZES: BIN\PMDOS.SYS 216,560 (216,556): ds_started's 4 bytes;
+the code, about 140 bytes, inside the page the kernel's code already
+had.  PMIO.SYS, RMDOS.SYS, PMDOS.386 and the boot code the same.  MEM
+at the prompt the same (625,632 bytes the largest free block); a
+box's largest free block the same, 504,080 bytes.
+  Tested in QEMU: a disk of three primaries and two logical drives, the
+system on all three primaries: started from the second, C: is the
+second, D: E: the logical drives, F: the first primary, G: the third,
+H: the CD-ROM (before: C: the first, and its AUTOEXEC.BAT ran; with
+the system on the second only, "Bad or missing command interpreter",
+and now the prompt with C: the second); from the third, C: the third
+and F: G: the first two; from the first, every
+letter as before.  The same disk with a second disk of the same layout:
+C: the started one, D: the second disk's first primary, then E: to H:
+the four logical drives, I: to L: the remaining primaries.  A FAT16
+first primary and a FAT32 second, started from the FAT32: C: the
+FAT32.  Unchanged, letter for letter and DIR for DIR, before and after:
+HD16 and HD32 with MULTI.IMG as a second disk, a diskette start, a
+superfloppy, a GPT disk started from its second volume (C: is still
+the first), the PM-DOS CD (El Torito, no emulation), and the Setup USB
+stick.  375 warnings.  RUNTESTS -All matched 137 x 7 and both display
+rows; NLSTESTS matched; no baseline moved.
+IMAGES; the VM's HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG whole
+from IMAGES; the VM's boot check the same.

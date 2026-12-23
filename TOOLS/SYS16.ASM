@@ -28,9 +28,11 @@
 ;
 ; It takes any drive letter, as SYS.COM does: the disk being built
 ; does not care which letter the machine building it happened to use.
-; Unlike SYS.COM it needs stage 2's room in the reserved sectors, and
-; refuses a FAT12 or FAT16 volume of one reserved sector rather than
-; putting stage 2 in PMBOOT.SYS.
+; Stage 2 goes where SYS.COM puts it: in the reserved sectors when the
+; volume has enough of them, and on a FAT12 or FAT16 volume of fewer -
+; one, as MS-DOS's FORMAT and FDISK make it - in the file PMBOOT.SYS,
+; in one piece (sy_pmboot), with the boot sector pointing at it.  A FAT32
+; volume of fewer than 17 is refused, as SYS.COM refuses it.
 ;
 ; Needs DOS 3.0+ and a 386.  Neither is a restriction: PM-DOS needs a
 ; 386 to run at all, and the 32-bit registers are what make the
@@ -221,26 +223,47 @@ sy_oemnew:
         rep     movsb
 sy_oemok:
 
-;--- room for stage 2, checked BEFORE a byte is written --------------
-; A disk whose reserved area is one sector has nowhere to put the
-; FAT-walking loader, and writing it anyway would land on the first
-; FAT.  The classic "No room for system on destination disk" is that
-; check, and it has to happen while the disk is still intact.
+;--- stage 2, hard disks only, before the boot sector that finds it --
+; IN THE RESERVED SECTORS when there are enough of them.  Writing it
+; there anyway on a volume of one reserved sector would land on the
+; first FAT, so such a FAT12 or FAT16 volume gets the file PMBOOT.SYS
+; instead, and a FAT32 one - every FORMAT there is gives 32 - is
+; refused with the classic "No room for system on destination disk".
+; Both checks are made while nothing has been written.
 ;---------------------------------------------------------------------
         cmp     byte ptr [boot_kind],12
-        je      sy_roomok               ; diskettes boot in one sector
+        je      sy_boot                 ; diskettes boot in one sector
         mov     si,[tgt_sec]
         movzx   eax,word ptr [si+0Eh]   ; the target's reserved count
-        mov     edx,S2_START16 + S2_SECTORS
+        mov     edx,S2_START16
         cmp     byte ptr [boot_kind],32
         jne     sy_room
-        mov     edx,S2_START32 + S2_SECTORS
+        mov     edx,S2_START32
 sy_room:
-        cmp     eax,edx
-        jb      sy_noroom
-sy_roomok:
+        mov     ecx,edx
+        add     ecx,S2_SECTORS
+        cmp     eax,ecx
+        jb      sy_s2file
+        mov     [s2_lba],edx
+        mov     bx,OFFSET img_s2        ; written straight out of our
+        mov     cx,S2_SECTORS           ; own data, padding and all, at
+        call    ab_write                ; DX = S2_START16 or S2_START32
+        jc      sy_ioerr
+        jmp     short sy_s2done
 
-;--- down it goes ----------------------------------------------------
+        ; AND IN PMBOOT.SYS WHEN THERE ARE NOT, on FAT12 and FAT16
+sy_s2file:
+        cmp     byte ptr [boot_kind],32
+        je      sy_noroom
+        call    sy_pmboot               ; -> s2_lba
+        jc      sy_noroom
+sy_s2done:
+        mov     di,[work_sec]           ; where stage 1 finds it
+        mov     eax,[s2_lba]
+        mov     [di+S2_FIELD],eax
+
+;--- the boot sector, and on FAT32 its backup ------------------------
+sy_boot:
         mov     bx,[work_sec]
         xor     dx,dx
         mov     cx,1
@@ -248,27 +271,15 @@ sy_roomok:
         jc      sy_ioerr
 
         cmp     byte ptr [boot_kind],32 ; FAT32 keeps a backup copy,
-        jne     sy_nobackup             ; wherever its BPB says
-        mov     si,[tgt_sec]
+        jne     sy_files                ; where its BPB says, if that is
+        mov     si,[tgt_sec]            ; in the reserved sectors
         mov     dx,[si+32h]
         or      dx,dx
-        jz      sy_nobackup
+        jz      sy_files
+        cmp     dx,[si+0Eh]
+        jae     sy_files
         mov     bx,[work_sec]
         mov     cx,1
-        call    ab_write
-        jc      sy_ioerr
-sy_nobackup:
-
-;--- stage 2, hard disks only ----------------------------------------
-        cmp     byte ptr [boot_kind],12
-        je      sy_files
-        mov     dx,S2_START16
-        cmp     byte ptr [boot_kind],32
-        jne     sy_s2have
-        mov     dx,S2_START32
-sy_s2have:
-        mov     bx,OFFSET img_s2        ; written straight out of our
-        mov     cx,S2_SECTORS           ; own data, padding and all
         call    ab_write
         jc      sy_ioerr
 
@@ -468,6 +479,275 @@ sa_bad:
         ret
 
 ;=====================================================================
+; sy_pmboot - stage 2 (img_s2, padded to its four kilobytes) as the
+;             file PMBOOT.SYS in the target's root, in one piece ->
+;             s2_lba = the sector it starts at, counted from the start
+;             of the volume.  CF if it cannot be made: the disk is full,
+;             or eight tries gave no run of clusters long enough.  FAT12
+;             and FAT16 only.  Registers kept.
+;
+; SYS.COM's sy_pmboot (CMD\SYS\SYS.ASM), step for step, in 16 bits: the
+; file written and DOS's buffers put on the disk (0Dh), its first
+; cluster read out of the root and its chain out of the first FAT.
+; Clusters that are not one run are kept by renaming the file
+; PMBOOT.00n, so that the next try is given others, and those files are
+; deleted at the end.  The deletes are 41h's: the 21h/F1h AL=19h SYS.COM
+; asks first is PM-DOS's own.
+;=====================================================================
+sy_pmboot:
+        pushad
+        mov     si,OFFSET msg_file      ; "  PMBOOT.SYS", as the files say
+        call    sy_puts                 ; theirs
+        mov     si,OFFSET pb_path + 3
+        call    sy_puts
+        mov     si,OFFSET msg_crlf
+        call    sy_puts
+        mov     si,[tgt_sec]            ; the layout, from the target's BPB
+        movzx   ecx,byte ptr [si+0Dh]   ; (sy_fattype has checked it)
+        mov     [pb_spc],ecx
+        movzx   eax,word ptr [si+0Eh]
+        mov     [pb_fatlba],eax
+        movzx   ebx,word ptr [si+16h]   ; sectors a FAT
+        movzx   edx,byte ptr [si+10h]   ; FATs
+        imul    ebx,edx
+        add     eax,ebx
+        mov     [pb_rootlba],eax
+        movzx   ebx,word ptr [si+11h]   ; root entries, 16 a sector
+        add     ebx,15
+        shr     ebx,4
+        add     eax,ebx
+        mov     [pb_datalba],eax
+        cmp     eax,10000h              ; every sector read below is in
+        jae     pb_fail                 ; front of it: ab_read's 16 bits
+        movzx   ebx,word ptr [si+13h]   ; the volume's sectors
+        or      ebx,ebx
+        jnz     pb_tot
+        mov     ebx,[si+20h]
+pb_tot:
+        sub     ebx,eax
+        jbe     pb_fail
+        mov     eax,ebx
+        xor     edx,edx
+        div     ecx
+        mov     [pb_clus],eax           ; clusters in the data area
+        mov     eax,S2_SECTORS
+        add     eax,ecx
+        dec     eax
+        xor     edx,edx
+        div     ecx
+        mov     [pb_need],eax           ; ...and how many stage 2 takes
+        mov     al,[tgt_letter]
+        mov     [pb_path],al
+        mov     [pb_temp],al
+        mov     byte ptr [pb_temps],0
+        mov     byte ptr [pb_tries],8
+
+pb_try:
+        mov     dx,OFFSET pb_path       ; one from before goes first
+        xor     cx,cx
+        mov     ax,4301h
+        int     21h
+        mov     dx,OFFSET pb_path       ; (not there is no error)
+        mov     ah,41h
+        int     21h
+        mov     dx,OFFSET pb_path
+        xor     cx,cx
+        mov     ah,3Ch
+        int     21h
+        jc      pb_fail
+        mov     bx,ax
+        mov     dx,OFFSET img_s2        ; all four kilobytes
+        mov     cx,S2_BYTES
+        mov     ah,40h
+        int     21h
+        jc      pb_wfail
+        cmp     ax,cx
+        jb      pb_wfail                ; the disk is full
+        mov     ah,3Eh
+        int     21h
+        jc      pb_fail1
+        mov     ah,0Dh                  ; DOS's buffers on the disk, for
+        int     21h                     ; the reads below
+
+        call    pb_first                ; -> EAX = its first cluster
+        jc      pb_fail1
+        cmp     eax,2
+        jb      pb_fail1
+        mov     edx,eax
+        sub     edx,2
+        cmp     edx,[pb_clus]
+        jae     pb_fail1
+        mov     ecx,[pb_clus]
+        sub     ecx,edx                 ; clusters from there to the end
+        cmp     [pb_need],ecx
+        ja      pb_fail1
+        mov     [pb_start],eax
+        mov     ecx,[pb_need]           ; in one piece?
+pb_chain:
+        dec     ecx
+        jz      pb_whole
+        mov     edx,eax
+        call    pb_next                 ; -> EAX = the next cluster
+        jc      pb_fail1
+        inc     edx
+        cmp     eax,edx
+        je      pb_chain
+
+        ; NOT IN ONE PIECE: those clusters kept under another name, so
+        ; that the next try is given others
+        dec     byte ptr [pb_tries]
+        jz      pb_fail1
+        mov     al,[pb_temps]
+        call    pb_tempname
+        mov     dx,OFFSET pb_path
+        mov     di,OFFSET pb_temp
+        mov     ah,56h
+        int     21h
+        jc      pb_fail1                ; a PMBOOT.00n of somebody else's
+        inc     byte ptr [pb_temps]     ; is not ours to delete at the end
+        jmp     pb_try
+
+pb_whole:
+        mov     eax,[pb_start]
+        sub     eax,2
+        imul    eax,[pb_spc]
+        add     eax,[pb_datalba]
+        mov     [s2_lba],eax
+        mov     dx,OFFSET pb_path
+        mov     cx,ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM
+        mov     ax,4301h
+        int     21h
+        clc
+        jmp     short pb_out
+pb_wfail:
+        mov     ah,3Eh                  ; BX is still the handle
+        int     21h
+pb_fail1:
+        mov     dx,OFFSET pb_path
+        mov     ah,41h
+        int     21h
+pb_fail:
+        stc
+pb_out:
+        pushf
+pb_tmplp:
+        cmp     byte ptr [pb_temps],0   ; the files that held clusters go
+        je      pb_ret
+        dec     byte ptr [pb_temps]
+        mov     al,[pb_temps]
+        call    pb_tempname
+        mov     dx,OFFSET pb_temp
+        mov     ah,41h
+        int     21h
+        jmp     short pb_tmplp
+pb_ret:
+        popf
+        popad
+        ret
+
+;--- pb_tempname - AL = 0 to 7 -> pb_temp = X:\PMBOOT.00n
+pb_tempname:
+        add     al,'0'
+        mov     [pb_temp+12],al
+        ret
+
+;--- pb_first - EAX = the first cluster of PMBOOT.SYS, from the root
+;--- read sector by sector.  CF if the root has no such file.  The other
+;--- registers kept, but for what ab_read takes.
+pb_first:
+        push    si
+        push    di
+        mov     eax,[pb_rootlba]
+        mov     [pb_lba],eax
+pf_sec:
+        mov     eax,[pb_lba]
+        cmp     eax,[pb_datalba]
+        jae     pf_no
+        mov     dx,ax
+        mov     bx,[copy_buf]
+        mov     cx,1
+        call    ab_read
+        jc      pf_no
+        mov     bx,[copy_buf]
+        mov     cx,16                   ; entries in the sector
+pf_ent:
+        cmp     byte ptr [bx],0         ; the end of the directory
+        je      pf_no
+        test    byte ptr [bx+0Bh],ATTR_VOLUME
+        jnz     pf_next                 ; a label, or a long name's part
+        mov     si,bx
+        mov     di,OFFSET pb_name
+        push    cx
+        mov     cx,11
+        repe    cmpsb
+        pop     cx
+        je      pf_hit
+pf_next:
+        add     bx,32
+        loop    pf_ent
+        inc     dword ptr [pb_lba]
+        jmp     short pf_sec
+pf_hit:
+        movzx   eax,word ptr [bx+1Ah]
+        clc
+        jmp     short pf_out
+pf_no:
+        stc
+pf_out:
+        pop     di
+        pop     si
+        ret
+
+;--- pb_next - EAX = a cluster -> EAX = its FAT entry, through the first
+;--- FAT.  Two sectors are read: a FAT12 entry can straddle them.  CF on
+;--- a read error.  The other registers kept.
+pb_next:
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        mov     [pb_cur],eax
+        mov     edx,eax
+        cmp     byte ptr [fat_type],12
+        jne     pn_16
+        shr     edx,1
+        add     edx,eax                 ; a byte and a half an entry
+        jmp     short pn_at
+pn_16:
+        add     edx,edx                 ; two bytes an entry
+pn_at:
+        mov     ecx,edx
+        and     cx,1FFh
+        mov     [pb_ofs],cx             ; the entry's offset in the sector
+        shr     edx,9
+        add     edx,[pb_fatlba]         ; DX = its sector (pb_datalba is
+        mov     bx,[copy_buf]           ; below 10000h, and the FAT in front)
+        mov     cx,2
+        call    ab_read
+        jc      pn_out
+        mov     bx,[copy_buf]
+        add     bx,[pb_ofs]
+        movzx   eax,word ptr [bx]
+        cmp     byte ptr [fat_type],12
+        jne     pn_ok
+        test    byte ptr [pb_cur],1
+        jz      pn_even
+        shr     eax,4
+        jmp     short pn_ok
+pn_even:
+        and     eax,0FFFh
+pn_ok:
+        clc
+pn_out:
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+
+;=====================================================================
 ; ab_read / ab_write - DX = first logical sector, CX = sectors,
 ;                      BX -> buffer, [tgt_log] = drive.  CF on error.
 ;
@@ -477,8 +757,12 @@ sa_bad:
 ; Which one a given DOS will accept for a given volume is not worth
 ; predicting, so the first call tries the old form and, if it is
 ; refused, switches to the packet and stays there.  Every sector this
-; program touches is in the first 17 of the volume, so the choice is
-; about what DOS will allow, never about what it can reach.
+; program touches is in front of the data area - the reserved sectors,
+; and for PMBOOT.SYS the first FAT and the root - so the choice is about
+; what DOS will allow, never about what it can reach.
+;
+; Every register but the segments may come back changed, as DOS
+; documents for both calls, and the direction flag is put back clear.
 ;
 ; Both forms leave the CALLER'S flags on the stack - a 1983 calling
 ; convention that outlived its reason.  Rather than pop the word and
@@ -539,6 +823,7 @@ ab_p25:
 ab_done:
         sbb     ax,ax                   ; the carry into a register,
         mov     sp,[ab_sp]              ; the stack back to our own,
+        cld
         add     ax,1                    ; and the carry out again
         jnc     ab_ok
         cmp     byte ptr [ab_again],0
@@ -991,6 +1276,19 @@ ab_pkt      dd  0                       ; DOS 4 packet: sector,
             dw  0                       ; count,
             dd  0                       ; buffer
 err_ax      dw  0                       ; the failing call's AX, kept
+s2_lba      dd  0                       ; where stage 2 went: S2_FIELD
+pb_spc      dd  0                       ; sy_pmboot: the target's layout,
+pb_fatlba   dd  0
+pb_rootlba  dd  0
+pb_datalba  dd  0
+pb_clus     dd  0                       ; its clusters,
+pb_need     dd  0                       ; the ones stage 2 takes,
+pb_start    dd  0                       ; and PMBOOT.SYS's first;
+pb_lba      dd  0                       ; the root sector pb_first reads,
+pb_cur      dd  0                       ; the cluster pb_next looks up
+pb_ofs      dw  0                       ; ...and its entry's offset
+pb_temps    db  0                       ; PMBOOT.00n files made
+pb_tries    db  0                       ; ...and tries left
 tgt_log     db  0
 tgt_letter  db  0
 fat_type    db  0
@@ -1012,6 +1310,9 @@ cp_optional db  0
 msg_skipped db  '    (not there - skipped)',13,10,0
 tgt_path    db  'A:\'
             db  16 dup(0)
+pb_path     db  'A:\PMBOOT.SYS',0           ; sy_pmboot's file
+pb_temp     db  'A:\PMBOOT.000',0           ; ...and the ones it keeps
+pb_name     db  'PMBOOT  SYS'               ; ...as the root has it
 src_dir     db  100 dup(0)              ; the directory SYS16 came from
 src_path    db  100 dup(0)              ; that, then the name, rebuilt
                                         ; for every file
