@@ -497,19 +497,6 @@ static void ask_convert( DIRBUF *pd, unsigned int idx, uint32_t nclus )
     dir_fix( pd, idx );
 }
 
-static void do_label( const char *path )
-{
-    if ( pass != 1 ) {
-        return;
-    }
-    if ( opt.noisy ) {
-        out_msg( H_OUT, M_NOISY, path, NULL, NULL );
-    }
-    /* The label is not counted as a hidden file: MS-DOS 6.22's CHKDSK
-       counts only files with the hidden bit (measured, F51A: a label
-       and five hidden files are "5 hidden files", FAT12 and FAT16). */
-}
-
 static void do_file( DIRBUF *dir, unsigned int idx, const char *path )
 {
     uint8_t *ent = dir->data + idx * DE_LEN;
@@ -519,8 +506,10 @@ static void do_file( DIRBUF *dir, unsigned int idx, const char *path )
         cross_chain( entry_first( ent ), path );
         return;
     }
+    /* /V names each file on a line of its own, from the first column,
+       as MS-DOS 6.22's CHKDSK does (measured, FM64: FAT12 and FAT16). */
     if ( opt.noisy ) {
-        out_msg( H_OUT, M_NOISY, path, NULL, NULL );
+        out_line( H_OUT, path );
     }
     check_entry( dir, idx, path, 0, NULL, &ch );
     if ( ent[DE_ATTR] & A_HIDDEN ) {
@@ -677,12 +666,15 @@ static int process_dir( DIRBUF *dir, uint32_t self, uint32_t parent, const char 
         }
         lfn_begin( &walk->run );
 
+        /* The label is passed over: MS-DOS 6.22's CHKDSK /V does not
+           name it (measured, FM64), and does not count it as a hidden
+           file, counting only files with the hidden bit (measured,
+           F51A: a label and five hidden files are "5 hidden files",
+           FAT12 and FAT16). */
         child = path_dup( path, walk->name );
         if ( ent[DE_ATTR] & A_DIR ) {
             do_subdir( dir, self, i, child );
-        } else if ( ent[DE_ATTR] & A_VOLID ) {
-            do_label( child );
-        } else {
+        } else if ( !(ent[DE_ATTR] & A_VOLID) ) {
             do_file( dir, i, child );
         }
         xfree( child );

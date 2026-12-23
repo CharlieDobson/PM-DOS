@@ -31,7 +31,6 @@ extern const char M_BADIDBYT[];
 extern const char M_BADCD[];
 extern const char M_FIXMES[];
 extern const char M_DIREC[];
-extern const char M_NOISY[];
 extern const char M_BADCHAIN[];
 extern const char M_BADSUBDIR[];
 extern const char M_NDOT[];

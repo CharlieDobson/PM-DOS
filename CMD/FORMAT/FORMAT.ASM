@@ -13,9 +13,11 @@
 ;   FORMAT d: /F:size   a diskette of that capacity.  /F:1.68 and
 ;                       /F:DMF are Microsoft's DMF on a 1.44M disk
 ;   FORMAT d: /S        ...and the system copied to it afterwards
-;   FORMAT d: /V:label  the label given rather than asked for; /V
-;                       alone asks, as FORMAT does without it
-;   FORMAT d: /B        accepted, and does nothing: see fm_sw
+;   FORMAT d: /V:label  the label given rather than asked for, in quotes
+;                       if it has a blank; /V alone asks, as FORMAT
+;                       does without it
+;   FORMAT d: /B        accepted, and does nothing: see fm_sw.  With /S
+;                       it is refused, as 6.22 refuses it (fm_bscheck)
 ;
 ; TWO JOBS UNDER ONE NAME, and which one is done depends on what is in
 ; the drive.
@@ -91,6 +93,8 @@ FS_LEN          EQU     20
 FS_COUNT        EQU     9
 
 NO_SIZE         EQU     0FFh
+NO_DRIVE        EQU     0FFh            ; tgt_log: no drive on the line yet
+NO_CRIT         EQU     0FFh            ; io_crit: no failure has given one
 
 ; what /FS: asked for; 0 = nothing, which keeps what is there
 FSW_FAT         EQU     1               ; FAT12 or FAT16, as the size has it
@@ -131,55 +135,23 @@ fm_entry:
         int     21h
 
 ;--- the command tail: FORMAT d: [switches] --------------------------
+; AS MS-DOS 6.22 READS IT (measured, F51A and FM64): the whole line,
+; left to right, and the first thing wrong is the one named
+; (fm_errword), on standard error.  The drive is the one word that is
+; not a switch, and it may come before the switches or after them
+; ("/Q D:"); a word that is not a letter and a colon is "Parameter
+; format not correct" ("XYZ", "D:XYZ", "D:\", "1:"), a second word "Too
+; many parameters" ("/V:AB CD EF" names CD), and no drive at all
+; "Required parameter missing".  A switch FORMAT does not have, a
+; switch given a second time, and a switch with more on the end than
+; it takes ("/QX", "/?X") are "Invalid switch" and the switch as
+; typed, value and all ("/V:XYZ", "/F:720"); a value that is missing
+; or is not one the switch takes is fm_needval's and fm_badval's.  A
+; word or a switch runs to the next blank, tab or switch character.
+; /? is the help where it comes in that order: "XYZ /?" is the word.
         mov     esi,SLOT_PSP + PSP_TAIL
         movzx   ecx,byte ptr [esi]
         inc     esi
-fm_skipb:
-        or      ecx,ecx
-        jz      fm_usage
-        cmp     byte ptr [esi],' '
-        je      fm_bstep
-        cmp     byte ptr [esi],9
-        jne     fm_havearg
-fm_bstep:
-        inc     esi
-        dec     ecx
-        jmp     short fm_skipb
-fm_havearg:
-        ; /? BEFORE THE DRIVE IS PARSED, because it stands where the
-        ; drive would and there is nothing else it could mean.  The
-        ; switch loop below never sees it: it runs after a drive has
-        ; been accepted, and "FORMAT /?" has no drive in it.
-        cmp     byte ptr [esi],'/'
-        jne     fm_notq
-        cmp     byte ptr [esi+1],'?'
-        je      fm_help
-fm_notq:
-        cmp     ecx,2
-        jb      fm_usage
-        mov     al,[esi]
-        cmp     byte ptr [esi+1],':'
-        jne     fm_usage
-        call    fm_upcase
-        sub     al,'A'
-        cmp     al,LASTDRIVE
-        jae     fm_baddrv
-        mov     [tgt_log],al
-        add     al,'A'
-        mov     [warn_drv],al           ; the prompts name the drive
-        mov     [ins_drv],al
-        add     esi,2
-        sub     ecx,2
-
-;--- switches, and anything else after the drive ---------------------
-; AS MS-DOS 6.22 READS THEM (measured, F51A): a word that is not a
-; switch is "Too many parameters" and the word, the first one there is
-; ("/V:AB CD EF" names CD); a switch FORMAT does not have, a switch
-; given a second time, and a switch with more on the end than it takes
-; ("/QX", "/?X") are "Invalid switch" and the switch as typed, value and
-; all ("/V:XYZ", "/F:720").  A word or a switch runs to the next blank,
-; tab or switch character, and the first thing wrong from the left is
-; the one named (fm_errword).
 fm_sw:
         or      ecx,ecx
         jz      fm_argsdone
@@ -190,7 +162,7 @@ fm_sw:
         cmp     byte ptr [esi],0Dh
         je      fm_argsdone
         cmp     byte ptr [esi],'/'
-        jne     fm_toomany
+        jne     fm_word
         mov     [sw_at],esi             ; where the switch began, to name it
         mov     [sw_left],ecx
         cmp     ecx,2
@@ -230,9 +202,9 @@ fm_swnhelp:
         jne     fm_swna
         cmp     dword ptr [want_clus],0
         jne     fm_badsw                ; a second /A:
+        call    fm_needcolon
         call    fm_cluster              ; /A:size - the cluster
-        jc      fm_badclus
-        jmp     fm_swend
+        jmp     short fm_swvalend
 fm_swna:
         cmp     al,'V'
         je      fm_swv
@@ -249,15 +221,23 @@ fm_swna:
         dec     ecx
         cmp     byte ptr [want_fs],0
         jne     fm_badsw                ; a second /FS:
+        call    fm_needcolon
         call    fm_fstype
-        jc      fm_badfs
-        jmp     fm_swend
+        jmp     short fm_swvalend
 fm_swf:
         cmp     byte ptr [fsize],NO_SIZE
         jne     fm_badsw                ; a second /F:
+        call    fm_needval
         call    fm_size
-        jc      fm_badsize
-        jmp     fm_swend
+        ; THE VALUE IS THE REST OF THE WORD, as 6.22 reads /F: (measured,
+        ; FM64): one the switch does not take, and one with more on the
+        ; end ("/F:720X"), is "Parameter value not allowed" and the
+        ; switch with it
+fm_swvalend:
+        jc      fm_badval
+        call    fm_wordend
+        jne     fm_badval
+        jmp     fm_sw
 
         ; A SWITCH THAT IS ON OR OFF, its byte at EDI: given once
 fm_swflag:
@@ -271,25 +251,65 @@ fm_swend:
         jmp     fm_sw
 
         ; /V ASKS FOR THE LABEL, which FORMAT does anyway, and /V:label
-        ; gives it.  As MS-DOS 6.22 has it, measured: the label runs to
-        ; the next blank or switch, is cut to 11 characters, and one
-        ; character a label cannot have stops FORMAT before it begins;
-        ; "/V:" alone is refused the same way, and a second /V is an
-        ; invalid switch
+        ; gives it.  As MS-DOS 6.22 has it, measured (F51A, FM64): the
+        ; label runs to the next blank or switch, or is in quotes; it is
+        ; cut to 11 characters; one character a label cannot have is
+        ; "Invalid Volume ID." there and then, before anything to the
+        ; right of it is read, and on standard output; "/V:" alone is
+        ; "Parameter format not correct", and a second /V is an invalid
+        ; switch
 fm_swv:
         cmp     byte ptr [vflag],0
         jne     fm_badsw
         mov     byte ptr [vflag],1
-        or      ecx,ecx
-        jz      fm_sw
+        call    fm_wordend
+        je      fm_sw                   ; /V alone: the label is asked for
         cmp     byte ptr [esi],':'
-        jne     fm_swend                ; /V alone, and /VX is not /V
+        jne     fm_badsw                ; and /VX is not /V
+        inc     esi
+        dec     ecx
+        call    fm_wordend
+        je      fm_badfmt               ; "/V:" and nothing
+        cmp     byte ptr [esi],'"'
+        jne     fsv_word
+        ; A LABEL IN QUOTES is what is between them, blanks and switch
+        ; characters too, and the word ends at the closing quote
+        ; ('/V:"AB CD"XY' is too many parameters, XY).  On a line with no
+        ; closing quote the quote is dropped and the label runs to the
+        ; end of the word, as 6.22 reads it: '/V:"AB CD' is the label AB
+        ; and too many parameters, CD.  '/V:""' is no label, and none is
+        ; asked for.
         inc     esi
         dec     ecx
         xor     eax,eax
+fsv_find:
+        cmp     eax,ecx
+        jae     fsv_word
+        cmp     byte ptr [esi+eax],0Dh
+        je      fsv_word
+        cmp     byte ptr [esi+eax],'"'
+        je      fsv_closed
+        inc     eax
+        jmp     short fsv_find
+fsv_closed:
+        call    fsv_take                ; EAX characters at ESI
+        inc     esi                     ; and the closing quote
+        dec     ecx
+        jmp     fm_sw
+fsv_word:
+        xor     eax,eax
         call    fm_wordlen              ; EAX = the label's length
-        or      eax,eax
-        jz      fm_nolbl
+        call    fsv_take
+        jmp     fm_sw
+fm_swstep:
+        inc     esi
+        dec     ecx
+        jmp     fm_sw
+
+;--- fsv_take - the EAX characters at ESI (ECX of the tail left) are
+;--- /V:'s label: fm_chklabel's, and ESI and ECX past them.  A label
+;--- with a character it cannot have does not come back (fm_badlbl).
+fsv_take:
         push    ecx
         push    esi
         mov     ecx,eax
@@ -300,11 +320,60 @@ fm_swv:
         add     esi,eax
         sub     ecx,eax
         mov     byte ptr [lbl_given],1
+        ret
+
+;--- fm_word - a word that is not a switch, at ESI (ECX left): the
+;--- drive, if there is none yet - a letter and a colon, and nothing
+;--- else in the word - and "Too many parameters" if there is.
+fm_word:
+        cmp     byte ptr [tgt_log],NO_DRIVE
+        jne     fm_toomany
+        xor     eax,eax
+        call    fm_wordlen
+        cmp     eax,2
+        jne     fm_badword
+        cmp     byte ptr [esi+1],':'
+        jne     fm_badword
+        mov     al,[esi]
+        call    fm_upcase
+        cmp     al,'A'
+        jb      fm_badword
+        cmp     al,'Z'
+        ja      fm_badword
+        mov     [warn_drv],al           ; the prompts name the drive
+        mov     [ins_drv],al
+        sub     al,'A'
+        mov     [tgt_log],al
+        add     esi,2
+        sub     ecx,2
         jmp     fm_sw
-fm_swstep:
+
+;--- fm_needval - ESI at what follows a switch's letters (ECX left): the
+;--- ':' and a value after it, as 6.22 wants them (measured, FM64).
+;--- Nothing at all is "Required parameter missing" and the switch
+;--- ("/F"), and a ':' with nothing after it "Parameter format not
+;--- correct" ("/F:"); neither comes back.  /F: may leave the ':' out,
+;--- as it always could here ("/F720"); /A: and /FS: may not
+;--- (fm_needcolon: "/AX" is an invalid switch).  ESI and ECX past the
+;--- ':'.  EAX lost.
+fm_needcolon:
+        call    fm_wordend
+        je      fm_noval
+        cmp     byte ptr [esi],':'
+        jne     fm_badsw
+        jmp     short fnv_colon
+fm_needval:
+        call    fm_wordend
+        je      fm_noval
+        cmp     byte ptr [esi],':'
+        jne     fnv_out
+fnv_colon:
         inc     esi
         dec     ecx
-        jmp     fm_sw
+        call    fm_wordend
+        je      fm_badfmt
+fnv_out:
+        ret
 
 ;--- fm_wordlen - ESI -> the tail, ECX bytes of it left, EAX = where in
 ;--- it to start looking -> EAX = where the word ends there: at the next
@@ -339,25 +408,29 @@ fm_wordend:
         ret
 
 fm_argsdone:
+        cmp     byte ptr [tgt_log],NO_DRIVE
+        je      fm_nodrive
         mov     al,[quick]              ; /Q as asked, for every diskette:
         mov     [quick_sw],al           ; fmd_tracks may take it back
-        mov     al,[bflag]              ; room for a system, and the
-        and     al,[sysit]              ; system: one or the other
-        jnz     fm_clash
-        cmp     byte ptr [want_fs],FSW_EXFAT    ; and a system on exFAT is
-        jne     fm_notexsys                     ; one nothing here can boot
-        cmp     byte ptr [sysit],0
-        jne     fm_exsys
-fm_notexsys:
+        ; /B WITH /S is taken here, as 6.22 takes it, and refused after
+        ; the warning or the insert prompt (fm_bscheck)
 
 ;--- what is this letter? --------------------------------------------
+; The line is all read before the drive is looked at, as on 6.22: "Q:
+; /X" is the switch, "Q:" alone "Invalid drive specification" on
+; standard error.
         movzx   edx,byte ptr [tgt_log]
         mov     edi,OFFSET drv_rec
         mov     eax,0F106h
         int     21h
-        jc      fm_baddrv
+        jc      fm_ebaddrv
         test    byte ptr [drv_rec+DRV_FLAGS],DRVF_PRESENT
-        jz      fm_baddrv
+        jz      fm_ebaddrv
+        cmp     byte ptr [want_fs],FSW_EXFAT    ; a system on exFAT is one
+        jne     fm_notexsys                     ; nothing here can boot
+        cmp     byte ptr [sysit],0
+        jne     fm_exsys
+fm_notexsys:
         mov     al,[drv_rec+DRV_FLAGS]
         test    al,DRVF_FLOPPY
         jz      fm_fixed
@@ -425,8 +498,7 @@ fm_isex:
 
 ;--- the warning -----------------------------------------------------
 fm_keep:
-        call    fm_yesno
-        jne     fm_quit
+        call    fm_proceed
 
         call    fm_readbpb
         jc      fm_ioerr
@@ -535,8 +607,7 @@ fh_geoown:
         jc      fm_notmnt
 
 ;--- the warning, as for any volume with data on it ------------------
-        call    fm_yesno
-        jne     fm_quit
+        call    fm_proceed
 
 ;--- the layout, and the sectors that make it a volume ---------------
         cmp     byte ptr [want_fs],FSW_EXFAT
@@ -1010,6 +1081,8 @@ fm_diskette:
         mov     edx,OFFSET msg_insert
         call    puts
         call    fm_answer               ; ENTER, or a line ended by it
+        call    fm_bscheck              ; /B with /S stops here
+        mov     byte ptr [io_crit],NO_CRIT      ; this diskette's failures
 
         ; what the drive is
         movzx   edx,byte ptr [fd_bios]
@@ -1186,10 +1259,10 @@ fdl_stop:
 fdl_failed:
         mov     edx,OFFSET msg_wprot
         cmp     bl,03h
-        je      fm_die
+        je      fm_fdfail
         mov     edx,OFFSET msg_notrdy
         cmp     bl,80h
-        je      fm_die
+        je      fm_fdfail
         mov     edx,OFFSET msg_nosize
         cmp     bl,0Ch
         je      fm_die
@@ -1198,8 +1271,9 @@ fdl_track0:
         call    fm_wipepct
         call    fdl_end
 fm_track0:
-        mov     edx,OFFSET msg_track0
-        jmp     fm_die
+        mov     edx,OFFSET msg_track0   ; ...or the boot sector would not
+        call    fm_iomsg                ; go on: write protected, perhaps
+        jmp     fm_fdfail
 
 fdl_end:
         movzx   edx,byte ptr [fd_bios]
@@ -1361,6 +1435,8 @@ fmv_end:
 ;=====================================================================
 fm_label:
 fm_finish:
+        call    fm_newserial            ; a kept boot sector's new number
+        jc      fm_ioerr
         call    fm_remount              ; fresh BPB, caches discarded,
         jc      fm_ioerr                ; cwd at the root
         mov     edx,OFFSET msg_done
@@ -1424,27 +1500,28 @@ fmx_lines:
         mov     ebx,OFFSET msg_units
         call    fm_num
 
-        ; the serial number in the boot sector, which is a new one when
-        ; FORMAT wrote the boot sector and the volume's own when not
+        ; the serial number in the boot sector, a new one (fm_newserial)
+        ; unless the boot sector has no extended BPB to hold one
+        call    fm_extbpb               ; -> EBX = where its 29h is
+        jc      fm_exit
         mov     esi,[boot_sec]
-        mov     eax,26h                 ; FAT12 and FAT16: 29h at 26h,
-        cmp     byte ptr [fat_kind],32  ; the number after it
-        jne     fmx_sig
-        mov     eax,42h                 ; FAT32: 1Ch further on
-fmx_sig:
-        cmp     byte ptr [esi+eax],29h
-        jne     fm_exit
-        mov     eax,[esi+eax+1]
+        mov     eax,[esi+ebx+1]
         call    fm_pserial
 fm_exit:
         ; ANOTHER DISKETTE, as MS-DOS 6.22 offers one after each,
         ; measured (F51A): Y formats the next one with the same switches
         ; and the same /V: label, N ends FORMAT, and anything else, ENTER
         ; alone too, is asked again on the next line.  A hard disk is
-        ; never asked.
+        ; never asked.  Under /Q the question is 6.22's "QuickFormat
+        ; another", as the command line had it, whatever the disk got.
         cmp     byte ptr [floppy],0
         je      fmx_rc
+        call    fm_crlf                 ; a blank line before it, here
+fm_askagain:                            ; (fm_fdfail's comes without)
         mov     edx,OFFSET msg_another
+        cmp     byte ptr [quick_sw],0
+        je      fmx_ask
+        mov     edx,OFFSET msg_qanother
 fmx_ask:
         call    puts
         call    fm_answer
@@ -1453,11 +1530,16 @@ fmx_ask:
         cmp     al,'N'
         je      fmx_rc
         call    fm_ineof                ; a file or NUL with nothing left
-        jc      fmx_rc                  ; would be asked for ever
-        mov     edx,OFFSET msg_another_q
-        jmp     short fmx_ask
+        jnc     fm_askagain             ; would be asked for ever
 fmx_rc:
-        mov     al,[exit_rc]            ; 1 if any diskette's SYS failed
+        ; 4 IF THE LAST DISKETTE FAILED (fm_fdfail).  One that failed and
+        ; then another that did not is 0 on 6.22, measured (FM64); SYS's
+        ; 1 is kept from any diskette, as it was
+        mov     al,[fd_rc]
+        or      al,al
+        jnz     fmx_quit
+        mov     al,[exit_rc]
+fmx_quit:
         mov     ah,4Ch
         int     21h
 
@@ -1469,6 +1551,7 @@ fm_again:
         mov     [quick],al
         mov     byte ptr [has_fs],0
         mov     byte ptr [fd_have],0
+        mov     byte ptr [fd_rc],0
         mov     dword ptr [v_bad],0
         mov     edi,OFFSET bad_tracks
         mov     ecx,BAD_TRACKS_DW
@@ -1585,7 +1668,10 @@ fml_name:
         inc     edi
         loop    fml_name
         sub     edi,11
-        mov     byte ptr [edi+0Bh],ATTR_VOLUME
+        ; LABEL AND ARCHIVE, 28h, as MS-DOS 6.22's FORMAT writes the
+        ; entry (measured: its own install's MS-DOS_6, and every label
+        ; FORMAT /V: made in F51A's and FM64's runs)
+        mov     byte ptr [edi+0Bh],ATTR_VOLUME OR ATTR_ARCHIVE
 
         mov     ah,2Ch                  ; stamp it with now
         int     21h
@@ -1616,11 +1702,11 @@ fml_name:
         call    sec_write
         jc      fml_out
 
-        ; A BOOT SECTOR FORMAT WROTE carries the label as well - read
-        ; back first, because /S has had SYS write its own boot code
-        ; round the BPB since, and FORMAT's copy would undo it
-        cmp     byte ptr [fresh],0
-        je      fml_out                 ; (CF clear)
+        ; THE BOOT SECTOR carries the label as well, as 6.22's does
+        ; after every format, the one FORMAT wrote and the one it kept
+        ; (fm_newserial put "NO NAME" there) - read back first, because
+        ; /S has had SYS write its own boot code round the BPB since,
+        ; and FORMAT's copy would undo it
         push    edi
         xor     edx,edx
         mov     ebx,[boot_sec]
@@ -1628,15 +1714,90 @@ fml_name:
         call    sec_read
         pop     esi
         jc      fml_out
+        call    fm_extbpb               ; -> EBX = where its 29h is
+        jc      fml_none                ; no label field in this one
         mov     edi,[boot_sec]
-        add     edi,2Bh
+        lea     edi,[edi+ebx+5]
         mov     ecx,11
         rep     movsb
+        call    fm_bootput
+fml_out:
+        ret
+fml_none:
+        clc
+        ret
+
+;--- fm_extbpb - EBX = where the extended BPB's 29h is in boot_sec, for
+;--- fat_kind (26h, or 42h on FAT32), the serial number 1 past it and
+;--- the label 5.  CF if the sector has no 29h there: an old format,
+;--- whose bytes there are boot code.  Every other register kept.
+fm_extbpb:
+        mov     ebx,26h
+        cmp     byte ptr [fat_kind],32
+        jne     feb_look
+        mov     ebx,42h
+feb_look:
+        push    eax
+        mov     eax,[boot_sec]
+        cmp     byte ptr [eax+ebx],29h
+        pop     eax
+        je      feb_out                 ; (CF clear)
+        stc
+feb_out:
+        ret
+
+;--- fm_bootput - boot_sec written back as sector 0, and on FAT32 as the
+;--- backup boot sector too (g_bkboot), so that the two agree.  CF on
+;--- I/O error.  Registers kept.
+fm_bootput:
+        pushad
         xor     edx,edx
         mov     ebx,[boot_sec]
         mov     ecx,1
         call    sec_write
-fml_out:
+        jc      fbp_out
+        cmp     byte ptr [fat_kind],32  ; (which can borrow: CF is set
+        jne     fbp_ok                  ; for 12 and 16)
+        mov     edx,[g_bkboot]
+        or      edx,edx                 ; (CF clear)
+        jz      fbp_out
+        call    sec_write
+        jmp     short fbp_out
+fbp_ok:
+        clc
+fbp_out:
+        popad
+        ret
+
+;--- fm_newserial - a boot sector FORMAT kept is given a new serial
+;--- number, and "NO NAME" in its label field for fm_putlabel to fill,
+;--- as MS-DOS 6.22 gives every disk it formats a new number (measured,
+;--- FM64: /Q, /U and neither, on diskettes and on hard disks).  A boot
+;--- sector FORMAT wrote has its number already, and one with no
+;--- extended BPB has nowhere to put one: both are left as they are.
+;--- CF on I/O error.  EAX, EBX, ECX, ESI and EDI lost.
+fm_newserial:
+        cmp     byte ptr [fresh],0
+        jne     fns_none
+        cmp     byte ptr [fresh_hd],0
+        jne     fns_none
+        call    fm_extbpb               ; -> EBX
+        jc      fns_none
+        call    fm_serial               ; -> EAX
+        mov     edi,[boot_sec]
+        cmp     eax,[edi+ebx+1]         ; NEW: a format of the same disk in
+        jne     fns_put                 ; the same tick of the clock - a
+        inc     eax                     ; batch file in an emulator - would
+        mov     [last_serial],eax       ; have kept the number it had
+fns_put:
+        mov     [edi+ebx+1],eax
+        lea     edi,[edi+ebx+5]
+        mov     esi,OFFSET boot_stub + 2Bh      ; 'NO NAME    '
+        mov     ecx,11
+        rep     movsb
+        jmp     fm_bootput
+fns_none:
+        clc
         ret
 
 ;=====================================================================
@@ -1789,8 +1950,33 @@ fsp_name:
         pop     ecx
         pop     eax
         ret
+
+;--- fm_proceed - the warning, and FORMAT ends unless the answer is Y
+;--- (errorlevel 5, as MS-DOS 6.22 ends on N, measured: FM64); then
+;--- fm_bscheck.  EAX and EDX lost.
+fm_proceed:
+        call    fm_yesno
+        jne     fm_quit
+        ; fall into
+;--- fm_bscheck - /B with /S ends FORMAT, "Parameters not compatible."
+;--- and errorlevel 4, before anything is written.  MS-DOS 6.22 takes
+;--- the two together on the line and refuses them here, measured
+;--- (FM64): after a hard disk's warning, and after a diskette's insert
+;--- prompt, with no other diskette offered.  AL lost.
+fm_bscheck:
+        mov     al,[bflag]
+        and     al,[sysit]
+        jnz     fm_compat
+        ret
+fm_compat:
+        mov     edx,OFFSET msg_compat
+        call    puts
+        mov     edx,OFFSET msg_term
+        call    puts
+        mov     ax,4C04h
+        int     21h
 fm_quit:
-        mov     ax,4C01h
+        mov     ax,4C05h
         int     21h
 
 ;--- help, which is not an error -------------------------------------
@@ -1801,16 +1987,35 @@ fm_help:
         int     21h
 
 ;--- errors ----------------------------------------------------------
-fm_usage:
-        mov     edx,OFFSET msg_usage
-        jmp     fm_die
-fm_baddrv:
+; THE COMMAND LINE'S, as MS-DOS 6.22's parser words them (measured,
+; F51A and FM64), on standard error and errorlevel 1: the message and
+; the switch or word it is about.
+fm_nodrive:                             ; no drive on the line at all
+        mov     edx,OFFSET msg_noparm
+        jmp     short fm_edie
+fm_ebaddrv:                             ; a letter that is no drive
         mov     edx,OFFSET msg_baddrv
-        jmp     fm_die
+fm_edie:
+        call    fm_eputs
+        mov     ax,4C01h
+        int     21h
+fm_noval:                               ; "/F" - a switch's value missing
+        mov     edx,OFFSET msg_noval
+        jmp     short fm_swerr
+fm_badfmt:                              ; "/F:" - the ':' and nothing
+        mov     edx,OFFSET msg_badfmt
+        jmp     short fm_swerr
+fm_badval:                              ; "/F:999" - a value not taken
+        mov     edx,OFFSET msg_badval
+        jmp     short fm_swerr
 fm_badsw:
         mov     edx,OFFSET msg_badsw    ; the switch, from its "/"
+fm_swerr:
         mov     esi,[sw_at]
         mov     ecx,[sw_left]
+        jmp     short fm_errword
+fm_badword:                             ; "XYZ" where the drive was wanted
+        mov     edx,OFFSET msg_badfmt
         jmp     short fm_errword
 fm_toomany:
         mov     edx,OFFSET msg_toomany  ; the word, at ESI already
@@ -1830,29 +2035,19 @@ fm_errword:
         call    fm_eputs
         mov     ax,4C01h
         int     21h
-fm_badsize:
-        mov     edx,OFFSET msg_badsize
+
+; THE REST on standard output
+fm_baddrv:
+        mov     edx,OFFSET msg_baddrv
         jmp     fm_die
-fm_badfs:
-        mov     edx,OFFSET msg_badfs
-        jmp     fm_die
-fm_badclus:
-        mov     edx,OFFSET msg_badclus
-        jmp     fm_die
-fm_nolbl:
-        mov     edx,OFFSET msg_nolbl
-        jmp     fm_die
-fm_badlbl:
-        mov     edx,OFFSET msg_badlbl
+fm_badlbl:                              ; /V:'s label, on standard output
+        mov     edx,OFFSET msg_badlbl   ; as 6.22 puts it
         jmp     fm_die
 fm_fsdisk:
         mov     edx,OFFSET msg_fsdisk
         jmp     fm_die
 fm_nosize:
         mov     edx,OFFSET msg_nosize
-        jmp     fm_die
-fm_clash:
-        mov     edx,OFFSET msg_clash
         jmp     fm_die
 fm_iscur:
         mov     edx,OFFSET msg_iscur
@@ -1901,16 +2096,50 @@ fho_no:
         pop     ebx
         stc
         ret
+;--- fm_ioerr - a read or a write has failed.  A diskette's job ends
+;--- as fm_fdfail ends one, the failure named if fm_iomsg knows it; any
+;--- other disk's ends FORMAT, errorlevel 1.
 fm_ioerr:
         mov     edx,OFFSET msg_ioerr
+        cmp     byte ptr [floppy],0
+        je      fm_die
+        call    fm_iomsg
+        jmp     short fm_fdfail
 fm_die:
         call    puts
         mov     ax,4C01h
         int     21h
 
+;--- fm_iomsg - EDX = the message for the failure io_crit holds, if it
+;--- has one of its own: write protection, or no disk in the drive.
+;--- Otherwise EDX is left as it came.
+fm_iomsg:
+        cmp     byte ptr [io_crit],CERR_WRPROT
+        jne     fim_ready
+        mov     edx,OFFSET msg_wprot
+fim_ready:
+        cmp     byte ptr [io_crit],CERR_NOTREADY
+        jne     fim_out
+        mov     edx,OFFSET msg_notrdy
+fim_out:
+        ret
+
+;--- fm_fdfail - this diskette's format has failed, for the reason at
+;--- EDX: that, "Format terminated.", and another diskette offered, as
+;--- MS-DOS 6.22 ends one (measured, FM64: write protected, and no disk
+;--- in the drive).  Errorlevel 4 unless a later diskette is made.
+fm_fdfail:
+        call    fm_wipepct              ; a percent line goes first
+        call    puts
+        mov     edx,OFFSET msg_term
+        call    puts
+        mov     byte ptr [fd_rc],4
+        jmp     fm_askagain
+
 ;=====================================================================
-; fm_size - the rest of /F: at ESI, ECX bytes left.  fsize = its row
-;           in fd_sizes.  CF if it names no capacity there is.
+; fm_size - /F:'s value at ESI (fm_needval has read the ':'), ECX bytes
+;           of the tail left.  fsize = its row in fd_sizes, and ESI and
+;           ECX past what was read.  CF if it names no capacity there is.
 ;
 ; 1440, 1440K, 1440KB, 1.44, 1.44M and 1.44MB are one size, so the
 ; number is read as thousandths when it has a point in it and the
@@ -1921,13 +2150,6 @@ fm_size:
         push    ebx
         push    edx
         push    edi
-        or      ecx,ecx
-        jz      fsz_bad
-        cmp     byte ptr [esi],':'
-        jne     fsz_num
-        inc     esi
-        dec     ecx
-fsz_num:
         cmp     ecx,3
         jb      fsz_notdmf
         mov     al,[esi]
@@ -2023,17 +2245,11 @@ fsz_found:
         ret
 
 ;---------------------------------------------------------------------
-; fm_fstype - /FS: has been read up to the S: what follows is ":" and a
-;             name, FAT, FAT32 or EXFAT, into [want_fs].  ESI/ECX past
-;             it; CF if it is none of those.
+; fm_fstype - /FS:'s value at ESI (fm_needcolon has read the ':'), ECX
+;             bytes of the tail left: a name, FAT, FAT32 or EXFAT, into
+;             [want_fs].  ESI/ECX past it; CF if it is none of those.
 ;---------------------------------------------------------------------
 fm_fstype:
-        or      ecx,ecx
-        jz      fft_bad
-        cmp     byte ptr [esi],':'
-        jne     fft_bad
-        inc     esi
-        dec     ecx
         mov     edi,OFFSET fs_names
 fft_try:
         movzx   edx,byte ptr [edi]      ; the name's length, 0 = no more
@@ -2095,26 +2311,26 @@ fs_names    db  3, 'FAT', FSW_FAT
             db  0
 
 ;---------------------------------------------------------------------
-; fm_cluster - /A: read up to the A: ":" and a size in bytes, or with K
-;              or M after it, into [want_clus].  A power of two from 512
+; fm_cluster - /A:'s value at ESI (fm_needcolon has read the ':'), ECX
+;              bytes of the tail left: a size in bytes, or with K or M
+;              after it, into [want_clus].  A power of two from 512
 ;              bytes to 32M.  CF if not.
 ;---------------------------------------------------------------------
 fm_cluster:
-        or      ecx,ecx
-        jz      fcl_bad
-        cmp     byte ptr [esi],':'
-        jne     fcl_bad
-        inc     esi
-        dec     ecx
         xor     ebx,ebx
         xor     edi,edi
 fcl_dig:
         call    fsz_digit
         jc      fcl_num
+        ; NOTHING PAST 32M IS A CLUSTER, and stopping there keeps the
+        ; number in 32 bits: 1,000,000,000 was the limit, and ten times
+        ; it went round, so that "/A:4294967808" was 512 bytes - and a
+        ; K or an M is checked before it is multiplied, for the same
+        ; reason ("/A:4194305K" was 1K)
         imul    ebx,10
         add     ebx,eax
         inc     edi
-        cmp     ebx,1000000000
+        cmp     ebx,32 * 1024 * 1024
         ja      fcl_bad
         jmp     short fcl_dig
 fcl_num:
@@ -2126,11 +2342,15 @@ fcl_num:
         call    fm_upcase
         cmp     al,'K'
         jne     fcl_notk
+        cmp     ebx,32 * 1024
+        ja      fcl_bad
         shl     ebx,10
         jmp     short fcl_unit
 fcl_notk:
         cmp     al,'M'
         jne     fcl_check
+        cmp     ebx,32
+        ja      fcl_bad
         shl     ebx,20
 fcl_unit:
         inc     esi
@@ -2738,18 +2958,22 @@ s12_put:
 
 ;=====================================================================
 ; sec_read / sec_write - ECX sectors at volume sector EDX, to or from
-;                        EBX.  CF on error.  All registers kept.
+;                        EBX.  CF on error, and io_crit the CERR_* code
+;                        of it (NO_CRIT after a call that worked), for
+;                        fm_iomsg to name.  All registers kept.
 ;
 ; A volume with a letter goes by INT 25h and 26h, which are the
 ; kernel's own path and keep its caches honest.  A diskette that is
 ; being made has no letter to go by, and is the one volume whose
-; sectors and whose drive's sectors are the same numbers.
+; sectors and whose drive's sectors are the same numbers.  INT 25h and
+; 26h fail with the CERR_* code in AL, and 21h/F1h with the extended
+; error in AX, which is 13h more.
 ;=====================================================================
 sec_read:
         pushad
         cmp     byte ptr [raw_io],0
         jne     srd_raw
-        mov     al,[tgt_log]
+        call    sec_here
         int     25h
         jmp     short sec_out
 srd_raw:
@@ -2759,7 +2983,7 @@ sec_write:
         pushad
         cmp     byte ptr [raw_io],0
         jne     swr_raw
-        mov     al,[tgt_log]
+        call    sec_here
         int     26h
         jmp     short sec_out
 swr_raw:
@@ -2770,8 +2994,30 @@ sec_raw:
         add     ebx,[raw_base]          ; where the volume starts on the
         movzx   edx,byte ptr [fd_bios]  ; disk: 0 for a diskette
         int     21h
+        jnc     sec_out
+        sub     al,13h                  ; extended error -> CERR_*
+        stc
 sec_out:
+        mov     byte ptr [io_crit],NO_CRIT
+        jnc     sec_done
+        mov     [io_crit],al
+sec_done:
         popad
+        ret
+
+;--- sec_here - AL = tgt_log for INT 25h or 26h, after a call to INT 21h
+;--- from below the caller's stack pointer.  THE KERNEL RUNS fm_crit
+;--- BELOW THE STACK POINTER OF THE LAST INT 21h, and INT 25h and 26h
+;--- do not move that mark (DOS\INT21.INC sets r3_lastesp in i21_native
+;--- only).  A diskette taken out at the label question had the INT 25h
+;--- of fm_putlabel raise a critical error, and fm_crit's frame went in
+;--- over sec_read's return address, left there by the 0Dh before it:
+;--- "Program fault: exception 0E at 00000000" (FM64, run\oldpm-E2 and
+;--- run\newpm-E2).  21h/19h does nothing but move the mark.  AH lost.
+sec_here:
+        mov     ah,19h
+        int     21h
+        mov     al,[tgt_log]
         ret
 
 ;---------------------------------------------------------------------
@@ -2981,7 +3227,8 @@ root32_lba:
 
 ;---------------------------------------------------------------------
 ; fm_percent - v_done of v_total, printed when the number moves
-; fm_wipepct - and the line it was on, blank again
+; fm_wipepct - and the line it was on, blank again, if there is one
+;              (v_pct is 0FFh when there is not)
 ;---------------------------------------------------------------------
 fm_percent:
         pushad
@@ -3004,6 +3251,9 @@ fpc_out:
         ret
 
 fm_wipepct:
+        cmp     byte ptr [v_pct],0FFh
+        je      fwp_none
+        mov     byte ptr [v_pct],0FFh
         pushad
         mov     dl,13
         mov     ah,02h
@@ -3014,6 +3264,7 @@ fm_wipepct:
         mov     ah,02h
         int     21h
         popad
+fwp_none:
         ret
 
 ;=====================================================================
@@ -3367,8 +3618,11 @@ fab_go:
         ret
 
 ;---------------------------------------------------------------------
-; fm_serial - EAX = a serial number out of the clock, for fh_boot and
-;             fd_newboot: the time and the date, each as CX:DX, added.
+; fm_serial - EAX = a serial number out of the clock, for fh_boot,
+;             fd_newboot and fm_newserial: the time and the date, each as
+;             CX:DX, added - and never the one this run gave the last
+;             disk, which a clock that has not moved would give again
+;             (two quick formats from a file, in an emulator: FM64).
 ;             Every other register is kept.
 ;---------------------------------------------------------------------
 fm_serial:
@@ -3386,6 +3640,11 @@ fm_serial:
         mov     cx,dx
         pop     eax
         add     eax,ecx
+        cmp     eax,[last_serial]
+        jne     fse_new
+        inc     eax
+fse_new:
+        mov     [last_serial],eax
         pop     ecx
         pop     edx
         pop     ecx
@@ -3629,7 +3888,7 @@ chunk_buf   dd  0
 scratch     dd  0
 exf_buf     dd  0                       ; EXFMT.INC's work buffer: fat_work
 
-tgt_log     db  0                       ; 0-based logical drive
+tgt_log     db  NO_DRIVE                ; 0-based logical drive
 fat_kind    db  0                       ; 12, 16 or 32
 g_media     db  0
 quick       db  0                       ; /Q
@@ -3700,9 +3959,10 @@ v_bad       dd  0                       ; bad CLUSTERS found
 v_lastbad   dd  0
 v_cbytes    dd  0                       ; bytes per cluster (report)
 v_free      dd  0                       ; usable clusters (report)
-v_pct       db  0
+v_pct       db  0FFh                    ; the percent shown, 0FFh = none
             db  0,0,0
 lbl_lba     dd  0
+last_serial dd  0                       ; fm_serial's last number
 
 bad_tracks  dd  BAD_TRACKS_DW dup(0)    ; a bit a track, 160 of them
 
@@ -3711,6 +3971,8 @@ vflag       db  0                       ; /V was given
 lbl_given   db  0                       ; ...with a label, in lbl_name
 lbl_len     db  0                       ; the label's length, 0 = none
 exit_rc     db  0                       ; FORMAT's errorlevel at the end
+fd_rc       db  0                       ; ...4 if this diskette failed
+io_crit     db  NO_CRIT                 ; the last I/O failure's CERR_*
 lbl_name    db  11 dup(' ')             ; the label, blank-padded
 num_sep     db  ','                     ; the thousands separator, 38h's
 lbl_bad     db  '*?/\|.,;:+=[]()&^<>"'  ; what a label cannot have: LABEL's
@@ -3840,8 +4102,8 @@ msg_pct     db  ' percent completed','$'
 msg_wipe    db  '                     ','$'
 msg_label   db  13,10,'Label for this volume (up to 11 characters, ENTER for none)? ','$'
 msg_done    db  13,10,'Format complete',13,10,'$'
-msg_another db  13,10                   ; fm_exit's question, and again
-msg_another_q db 'Format another diskette (Y/N)? ','$' ; on the next line
+msg_another db  'Format another diskette (Y/N)? ','$'
+msg_qanother db 'QuickFormat another (Y/N)? ','$' ; ...under /Q, 6.22's
 msg_total   db  ' bytes of disk space',13,10,'$'
 msg_bad     db  ' bytes lost to bad sectors',13,10,'$'
 msg_used    db  ' bytes taken by the system',13,10,'$'
@@ -3869,11 +4131,16 @@ sys_path    db  SYSPATH_MAX dup(0)      ; where SYS.COM turned out to be
 sys_tail    db  16 dup(0)               ; " d:" as EXEC wants it
 sys_blk     db  16 dup(0)               ; and the parameter block
 msg_baddrv  db  'Invalid drive specification',13,10,'$'
-msg_badsw   db  'Invalid switch - ','$' ; these two: fm_errword, and the
-msg_toomany db  'Too many parameters - ','$' ; word after them
-msg_badsize db  'Invalid size for /F',13,10,'$'
+msg_noparm  db  'Required parameter missing',13,10,'$'
+; fm_errword's, and the switch or the word after them
+msg_badsw   db  'Invalid switch - ','$'
+msg_toomany db  'Too many parameters - ','$'
+msg_badfmt  db  'Parameter format not correct - ','$'
+msg_badval  db  'Parameter value not allowed - ','$'
+msg_noval   db  'Required parameter missing - ','$'
 msg_nosize  db  'Size not supported by drive',13,10,'$'
-msg_clash   db  '/B and /S cannot be used together',13,10,'$'
+msg_compat  db  13,10,'Parameters not compatible.',13,10,'$'
+msg_term    db  'Format terminated.',13,10,'$'
 msg_iscur   db  'Cannot format the current drive',13,10,'$'
 msg_nofit   db  'No FAT layout fits a volume of this size',13,10,'$'
 msg_under32 db  'FAT32 needs a partition of 512MB or more',13,10,'$'
@@ -3881,14 +4148,11 @@ msg_exnofit db  'No exFAT layout fits a volume of this size',13,10,'$'
 msg_exsys   db  'An exFAT volume cannot be made bootable',13,10,'$'
 msg_nochange db 'The filesystem on this drive cannot be changed',13,10,'$'
 msg_fsdisk  db  'A diskette can only be FAT',13,10,'$'
-msg_badfs   db  'Invalid file system for /FS (FAT, FAT32 or EXFAT)',13,10,'$'
-msg_badclus db  'Invalid cluster size for /A',13,10,'$'
-msg_nolbl   db  'No label after /V:',13,10,'$'
-msg_badlbl  db  'Invalid character in the label',13,10,'$'
+msg_badlbl  db  'Invalid Volume ID.',13,10,'$'
 msg_notmnt  db  'Invalid media or Track 0 bad - disk unusable',13,10
             db  '(No readable BPB on this volume)',13,10,'$'
 msg_track0  db  13,10,'Track 0 bad - disk unusable',13,10,'$'
-msg_wprot   db  13,10,'Disk is write protected',13,10,'$'
+msg_wprot   db  13,10,'Write protect error',13,10,'$'
 msg_notrdy  db  13,10,'Drive not ready',13,10,'$'
 msg_ioerr   db  13,10,'Format failure',13,10,'$'
 msg_crlf    db  13,10,'$'

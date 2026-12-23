@@ -50,7 +50,6 @@ const char M_WRFAULT[]    = "Write fault error writing drive %1";
 const char M_FIXMES[]     = "Errors found, F parameter not specified\n"
                             "Corrections will not be written to disk";
 const char M_DIREC[]      = "Directory %1";
-const char M_NOISY[]      = "        %1";
 const char M_BADCHAIN[]   = "   Has invalid allocation unit, file truncated";
 const char M_BADSUBDIR[]  = "   Invalid sub-directory entry";
 const char M_NDOT[]       = "   Does not exist";

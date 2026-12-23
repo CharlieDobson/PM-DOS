@@ -48116,3 +48116,97 @@ matched.  CALL5.COM at the prompt and in a WfW box gave the agent's
 answers word for word.  375 warnings.  IMAGES; the VM's HD16 and HD32
 with PMDOS.SYS, RMDOS.SYS and S61's COMMAND.COM and CMD.EXE, and
 PMDOS.IMG whole from IMAGES; the VM's boot check the same.
+FORMAT ANSWERS A WRONG COMMAND LINE, /B WITH /S, N AND A WRITE-
+PROTECTED DISKETTE AS MS-DOS 6.22's DOES; EVERY FORMAT A NEW SERIAL
+NUMBER; CHKDSK /V LEAVES THE LABEL OUT (2026-12-23; AFTER-REVIEW.TXT
+item 64; C:\Temp\pmk\fm64\FM64.TXT)
+  - "FORMAT" alone and "FORMAT /Q" printed the usage text, errorlevel
+1.  Now "Required parameter missing", 6.22's words.  A word where the
+drive goes ("FORMAT XYZ D:", "D:XYZ", "D", "1:", "D:\", "D::", "XYZ:")
+printed the usage text or "Too many parameters"; now it is "Parameter
+format not correct - " and the word.  "/F:" and "/V:" with nothing
+after the colon are "Parameter format not correct - /F:", a size /F:
+does not know is "Parameter value not allowed - /F:999" (was "Invalid
+size for /F"), and /F with no colon is "Required parameter missing -
+/F".  /A: and /FS: are read the same way.  These and "Invalid drive
+specification" go to standard error, as 6.22's do; the errorlevel
+stays 1 where 6.22 gives 0.  Switches before the drive ("FORMAT /Q
+D:", "/V:AB D:") printed the usage text; they are taken now.
+  - /V:"AB CD" was "Invalid character in the label".  Now a label in
+quotes runs to the closing quote, blanks and all; 11 characters with
+a blank work, and a longer label is cut to 11, as 6.22 cuts it (it
+does not refuse it).  A quote that is not closed is dropped and the
+label ends at the blank, so /V:"AB CD is "Too many parameters - CD".
+A label with a character a label cannot have is "Invalid Volume ID."
+on standard output, 6.22's words, from the command line and at the
+label question.
+  - /B with /S was refused before anything was asked.  6.22 asks its
+question first (the hard disk's "Proceed with Format", a diskette's
+insert prompt) and then says "Parameters not compatible." and "Format
+terminated.", errorlevel 4, nothing written.  FORMAT does the same.
+  - N at "Proceed with Format" gave errorlevel 1; now 5, as 6.22.
+  - The label's directory entry had attribute 08h; now 28h (label and
+archive), as 6.22 writes it.
+  - A disk that had a format kept its serial number, and the boot
+sector's label field said NO NAME whatever the label.  6.22 gives
+every format a new serial number, /Q too, and puts the label (or NO
+NAME) in the boot sector.  FORMAT does now, in FAT32's backup boot
+sector as well; the boot code stays, so a disk that booted still
+boots.  Two formats in one clock tick (55 ms) got the same number;
+the second now gets the number after.
+  - A write-protected diskette was "Format failure" or "Track 0 bad -
+disk unusable", errorlevel 1, and FORMAT ended.  Now, as 6.22: "Write
+protect error", "Format terminated." and "Format another diskette
+(Y/N)?"; errorlevel 4 if the last diskette failed, 0 if a later one
+was made.  A diskette taken out ends the same way, with "Track 0 bad
+- disk unusable" or "Format failure".
+  - Under /Q the question at the end is "QuickFormat another (Y/N)?",
+6.22's words.  Without /Q it stays "Format another diskette (Y/N)?".
+  - A diskette taken out at the label question, a label typed, was
+"Program fault: exception 0E at 00000000", errorlevel 255.  The INT
+24h handler of a native program, called from inside INT 25h or 26h,
+ran on a stack placed below ESP as it was at the program's last INT
+21h, over the program's own stack: the kernel records that ESP in
+INT 21h only.  FORMAT now calls INT 21h (19h) just before each INT
+25h and 26h.  The real fix is for the kernel's INT 25h and 26h entry
+to record ESP too (DOS\INT21.INC, not changed); SYS.ASM uses INT 25h
+and 26h as well.
+  - "/A:4294967808" was taken as 512 and "/A:4194305K" as 1K: the
+number wrapped.  A value over 32M is refused now.
+  - CHKDSK /V named the volume label as a file and put eight blanks
+before each name.  6.22 does neither: each name is its full path from
+the start of the line.  FAT32 the same.
+  - FMT1.KEY and FMT2.KEY end with N, for "Format another diskette";
+FMTTEST.BAT's FORMAT B: /B /S now gets to the insert prompt and is
+refused there.
+  Routines: FORMAT.ASM fm_word, fm_needcolon, fm_needval, fm_swvalend,
+fm_swerr, fm_nodrive, fm_badword, fm_badfmt, fm_badval, fm_noval,
+fm_ebaddrv, fm_edie, fm_proceed, fm_bscheck, fm_compat, fm_askagain,
+fm_fdfail, fm_iomsg, fm_extbpb, fm_bootput, fm_newserial, sec_here,
+new; the command-line loop, /V, fm_size, fm_fstype, fm_cluster,
+fm_putlabel, fm_serial, fm_finish, fm_exit, fm_ioerr, sec_read,
+sec_write and fm_wipepct changed; fm_usage, fm_badsize, fm_badfs,
+fm_badclus, fm_nolbl and fm_clash gone.  scan.c process_dir and
+do_file changed, do_label gone; msg.c and msg.h M_NOISY gone.
+  Files: CMD\FORMAT\FORMAT.ASM, CMD\CHKDSK\scan.c, msg.c, msg.h,
+DISK\FMT1.KEY, DISK\FMT2.KEY, DISK\FMTTEST.BAT.
+  NEW SIZES: BIN\FORMAT.COM 15,084 (was 14,610).  BIN\CHKDSK.EXE
+25,721 (was 25,804).
+Tested in QEMU against MS-DOS 6.22 on the same disks: 75 command lines
+(stream, words and errorlevel each); labels, /B /S, N and serial
+numbers on FAT16 hard disks (19 cases); a write-protected diskette at
+the insert prompt (/Q, plain, /U), at the label question and between
+two good ones; a diskette taken out at three points; /Q on a blank
+diskette; sizes the drive cannot make; CHKDSK /V on FAT12 and FAT16,
+with long names.  PM-DOS alone: FAT32 /Q and full with labels (both
+boot sectors read back, CHKDSK /V), every size on 1.2M, 1.44M and 2.88M
+drives, /S, help and /A: at its limits, and FMTTEST.BAT old against
+new.  RUNTESTS -All matched 137 x 7 and both display rows; NLSTESTS
+matched; no baseline moved.  375 warnings.
+Merged here on d9481fb: BIN\FORMAT.COM and CHKDSK.EXE the agent's bytes,
+no other file in BIN changed; RUNTESTS -All matched 137 x 7 and both
+display rows, NLSTESTS matched, no baseline moved.  375 warnings.
+IMAGES; the VM's HD16 and HD32 with FORMAT.COM and CHKDSK.EXE, and
+PMDOS.IMG and TESTS.IMG whole from IMAGES; the VM's boot check the
+same.  The kernel fix for FM64's F1 (r3_lastesp at INT 25h and 26h)
+went to agent KC61; FORMAT's sec_here stays until then and after.
