@@ -47128,3 +47128,39 @@ with its opening blank line, 22, 22, 22); PAUSE's output the same
 bytes.  RUNTESTS -All and NLSTESTS matched.  IMAGES; the VM's HD16 and
 HD32 with CMD.EXE, and PMDOS.IMG whole from IMAGES; the VM's boot check
 the same.
+
+FCB RECORD CALLS ON A SHARE ASK ABOUT A LOCK IN THE WAY, AS 6.22
+(2026-12-23; AFTER-REVIEW.TXT item 53 N2)
+  - At the PM-DOS prompt, an FCB read or write (14h, 15h, 21h, 22h, 27h,
+28h) on a share that ran into another program's lock ended at once as
+the end of the file or a full disk: AL = 1, CX = 0, no INT 24h, and 59h
+as it was.  MS-DOS 6.22 under Windows for Workgroups 3.11's redirector
+asks INT 24h there (measured: two WfW boxes, the file on Windows Server
+2003): DI = 21h, AH = 18h (Retry and Fail, "reading" for a write too),
+AL = the drive, 59h 33 at 0Ah/2/3 inside the handler.  Retry asks again
+until the lock is gone and then moves the records; Fail and Ignore are
+AL = 1, nothing moved, the FCB's fields as before, and 59h 83 at
+0Dh/4/1; Abort ends the program.  The prompt now does the same
+(FCB.INC fio_nfail: net_lockq asks, as for a handle in compatibility
+mode, and fcb_netf24 gives the 83 the class, action and locus of an
+FCB's open there).  A write of nothing (28h with CX = 0) inside the lock
+is let through, as WfW lets it.
+  - Not changed: a box's FCB calls (RMDOS), which asked already; an FCB
+on this machine's own disks, which reads and writes through another
+program's lock where MS-DOS 6.22 with SHARE asks INT 24h with DI = 0Ch
+(a new difference, for Charlie: AFTER-REVIEW.TXT item 63).
+  Files: DOS\FCB.INC.
+  NEW SIZE: BIN\PMDOS.SYS 216,556 (the same: the image is padded).
+RMDOS.SYS unchanged; a box's largest free block 493,216 bytes before
+and after.
+  Tested in QEMU against MS-DOS 6.22 with SHARE on a local disk and
+WfW 3.11 boxes on 6.22 on the share: every record call over the lock,
+wholly and partly, a record ending on the lock's first byte and one
+starting on its last, the largest block 27h and 28h move in one call,
+with INT 24h answered Fail, Retry, Ignore and Abort; the same with no
+lock, on the share and on C:.  The prompt's lines are WfW's but for
+the device header's attribute, 59h after a call that works and the
+FCB's size after the cut, as before.  LCK's and LK53's cases the same
+lines, at the prompt and in a box.  RUNTESTS -All and NLSTESTS
+matched.  IMAGES; the VM's HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG
+whole from IMAGES; the VM's boot check the same.

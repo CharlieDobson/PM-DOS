@@ -844,8 +844,20 @@ fio_dead:
 ;--- of none - 28h with CX = 0 - cuts or stretches the file at the
 ;--- position, as 40h's does there (net_wrote).  Every FCB record call
 ;--- failed on a share until 2026-12-13.
+;
+; ANOTHER PROGRAM'S LOCK IN THE WAY IS ASKED ABOUT, as MS-DOS 6.22 asks
+; under Microsoft's redirector (Windows for Workgroups 3.11, two DOS
+; boxes, measured, FCB53.TXT part b): INT 24h with DI = 21h, AH = 18h
+; (Retry and Fail, "reading" for a write too) and 59h 33 meanwhile, as
+; for a handle in compatibility mode (net_lockq).  Retry moves the
+; records again from the same place; Fail is AL = 1, no byte moved, the
+; FCB's fields as fio_dead leaves them (WfW's), and 59h 83 at class 0Dh,
+; action 4, locus 1, as after an FCB's open there (fcb_netf24).  Until
+; 2026-12-23 the call ended at once as the end of the file, or a full
+; disk, with no question and 59h as it was (AFTER-REVIEW.TXT 53 N2).
 fio_net:
         mov     esi,edi
+fio_nagain:
         mov     ecx,[fq_bytes]
         mov     edi,[dta_ptr]
         mov     ebx,REDIR_READ
@@ -856,7 +868,7 @@ fio_net:
         mov     ebx,REDIR_WRITE                 ; no write, not even the cut
 fio_nrw:                                        ; of 28h CX = 0, as on MS-DOS
         call    net_rw                  ; -> EAX = bytes moved
-        jc      fio_dead
+        jc      fio_nfail
         mov     [fq_done],eax
         test    byte ptr [fq_op],FIOP_READ
         jz      fio_nwrote
@@ -865,6 +877,14 @@ fio_nrw:                                        ; of 28h CX = 0, as on MS-DOS
 fio_nwrote:
         call    net_wrote               ; the position, and the size
         jmp     fio_after
+fio_nfail:
+        cmp     ax,ERR_LOCKVIOL
+        jne     fio_dead                ; any other refusal: as it was
+        call    net_lockq               ; ZF: Retry (ESI kept, the position
+        je      fio_nagain              ; not moved: net_rw)
+        call    fcb_netf24              ; 83's class, action and locus
+        call    err_notecr              ; 59h: 83 after the Fail
+        jmp     fio_dead
 
 ;=====================================================================
 ; 16h - create a file through an FCB
@@ -2459,6 +2479,8 @@ fnc_share:
 ;--- failed.  After a Fail to INT 24h, 59h's 83 is at class 0Dh, action 4
 ;--- and locus 1: what MS-DOS 6.22 says after an FCB's open there under
 ;--- Microsoft's redirector (FCB.TXT); a handle's open says 0Ah, 2, 3.
+;--- And after an FCB's record call there that a lock was in the way of
+;--- (fio_nfail, FCB53.TXT); a handle's read or write says 0Ah, 2, 3.
 fcb_netf24:
         cmp     ax,ERR_FAIL24
         jne     fnf24_out
