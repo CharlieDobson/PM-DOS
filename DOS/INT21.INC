@@ -6038,8 +6038,9 @@ di_none:
 ; THE WAIT DOES NOT SLEEP.  Nothing raises an interrupt for the port,
 ; and its receiver holds one byte, so a HLT until the next timer tick
 ; would drop most of a line pasted into the terminal.  Each round gives
-; a resident driver's owed interrupt and INT 28h their turn instead, as
-; MS-DOS's input loop gives INT 28h its turn.
+; the 32-bit drivers' idle moment (nd_idlecall, once a tick), a resident
+; driver's owed interrupt and INT 28h their turn instead, as MS-DOS's
+; input loop gives INT 28h its turn.
 ;
 ; A RECEIVE THAT FAILS - a time-out, a framing or a parity error - gives
 ; no byte, and the wait goes on.  An overrun's byte is good: the one
@@ -6082,6 +6083,7 @@ dg_idle:
 dg_mark:
         cmp     byte ptr ds:[DOSDATA + GNLS_BRKFLAG],0
         jne     dg_none                 ; a Break that was not acted on
+        call    nd_idlecall             ; the drivers' idle moment (NDLOAD)
         call    irx_try
         jnc     dg_poll                 ; something ran: look again at once
         call    dos_int28

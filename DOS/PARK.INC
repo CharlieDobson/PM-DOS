@@ -103,9 +103,7 @@ pk_keeppsp:
         mov     al,1
         call    dword ptr ds:[IOS_A20]
 
-        ; No file may be open.  Handles 0 to 4 are the standard ones
-        ; and are devices; anything above them is a file, and a file is
-        ; a reason to refuse.
+        ; No file may be open, any program's (park_filesopen).
         call    park_filesopen
         jc      pk_busy
 
@@ -384,21 +382,31 @@ pfr_done:
         ret
 
 ;---------------------------------------------------------------------
-; park_filesopen - CF set if this process has a file open.
+; park_filesopen - CF set if any program has a file open.
+;
+; A FILE LEFT OPEN HERE GOES STALE WHILE WINDOWS HAS THE DISKS: RMDOS
+; keeps a handle table of its own and its own idea of where each file
+; is, and what it writes is not what the open file here says.  That
+; is as true of a parent's file - a shell's, or a program that runs
+; WIN.COM - as of the program's own, so every slot of the machine's
+; one table is looked at, up to MAX_HANDLES: a program's own handle
+; table may be any size 67h made it, and once slots 3 to 19 are taken
+; the next file goes in slot 20 or past it.  OPF56: slots 20 and up
+; were not looked at.
+;
+; From 3, and devices do not count.  The standard handles are slots
+; 0-2, and a DOS box holds AUX and PRN open in whichever slots they
+; got (JFT.INC) - a device has nothing on a disk to go stale.  A MOUNT
+; image is read by its driver, through no slot, and a batch file is
+; closed between its lines (CMD, COMMAND.COM): neither is seen here.
 ;---------------------------------------------------------------------
 park_filesopen:
         push    eax
         push    ebx
         push    esi
-        ; From 3, and devices do not count.  The standard handles are
-        ; slots 0-2; 3 and 4 are ordinary slots and always were, and a
-        ; DOS box now holds AUX and PRN open in whichever slots they got
-        ; (JFT.INC) - a device has nothing on a disk to go stale while
-        ; Windows has the machine, which is the whole reason a FILE is a
-        ; reason to refuse.
         mov     ebx,3
 pfo_loop:
-        cmp     ebx,20
+        cmp     ebx,MAX_HANDLES
         jae     pfo_clear
         push    ebx
         call    sft_get                 ; -> ESI, CF if not open

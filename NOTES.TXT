@@ -47385,3 +47385,77 @@ the same contents, then a plain -All and NLSTESTS matched.
 IMAGES; the VM's HD16 and HD32 with SYS.COM (neither carries
 SYS16.COM), and PMDOS.IMG whole from IMAGES; the VM's boot check the
 same but the one cluster SYS.COM took.
+WINDOWS WAITS FOR EVERY FILE; SMBFS.SYS /NOOPLOCK, SMB2 FLUSH (2026-12-23;
+AFTER-REVIEW.TXT item 56 Q16, Q17, Q18, Q23)
+  - WIN refuses to start while any program has a file open in any slot
+of the machine's one handle table, up to MAX_HANDLES (park_filesopen).
+Only slots 3 to 19 were looked at: a file in slot 20 or past it (once
+slots 3 to 19 are taken, devices too, in a table 67h made larger) went
+across Windows and went stale under RMDOS, and a file of a share kept
+its oplock there, so another computer that opened it waited out the
+server's time-out (OP56 k8b, 38.9 s).  Devices, the standard handles,
+a MOUNT image (the driver holds it through no slot) and a batch file
+between its lines still let Windows start.  By Charlie's choice, a
+program with that many handles open that starts WIN is now refused.
+  - The refusal's words now wait for a text screen.  WIN.COM has its
+logo up in a graphics mode when the refusal comes and leaves it there
+when Windows gives up, and the console writes into the text page: the
+words were never seen, and the mode set before the shell's next prompt
+cleared them.  They are now said after that mode set, or at a DOS
+program's end in a text mode (win_refused, win_latesay), and a new
+start of Windows forgets a refusal not yet said.  The words are new:
+"A program has a file open.  RMDOS.SYS keeps a table of open files of
+its own, so Windows cannot start while a file is open here.  Close the
+file and run WIN again."
+  - A wait for a key at a serial port (CTTY COMn, dev_get) now gives
+the 32-bit drivers their idle moment, once a tick (nd_idlecall), as a
+wait at the keyboard does.  An oplock break that came while a program
+waited for a key at COM1 waited for the key: 46.5 s in the run below,
+and the server let the other computer in at its own time-out, so the
+holder's next read failed 59h=3Bh.  Now 17-34 ms.
+  - DEVICE=SMBFS.SYS /NOOPLOCK: no open asks the server for an oplock
+(OPEN_ANDX flags 1, MaxMpxCount 1, as before oplocks); every read,
+write and lock goes to the server.  SMB2 asks for none either way.  A
+switch SMBFS.SYS does not know is named ("SMBFS: /X is not an SMBFS.SYS
+switch"), as TCPIP.SYS names one, and the driver loads all the same.
+  - 68h on a network file open for writing now sends SMB2's FLUSH too
+(MS-SMB2 2.2.17; smb2_flush), as SMB1's FLUSH went (OP56 M1.11); a
+file open for reading sends none.  The FLUSH's answer is not looked at,
+for SMB1 and SMB2 alike: 68h answers done.
+  - Not done: OP56 F1, an SMB1 oplock given back at the park.  Windows
+Server 2003 takes an unsolicited OPLOCK_RELEASE and keeps the oplock
+([MS-CIFS] 3.3.5.30: with no break outstanding, nothing is released),
+then breaks it later all the same (OPF56.TXT F1).  A MOUNT image on a
+share is the one file that still holds an oplock across Windows.
+  Files: DOS\PARK.INC, DOS\WINDOWS.INC, DOS\VDM.INC, DOS\INT21.INC,
+DOS\NDLOAD.INC (a comment), DRV\SMBFS\SMBFS.C, CMD\NET\SMB\SMB2.C,
+CMD\NET\SMB\SMB2.H.
+  NEW SIZE: BIN\PMDOS.SYS 216,536 (216,556: the refusal's words are
+shorter; the code grew inside the page it had).  BIN\SMBFS.SYS 80,588
+(80,056).  BIN\TESTS\SMBTEST.EXE 92,236 (92,228).  BIN\NET.EXE the same.
+  Tested: in QEMU at the PM-DOS prompt, WfW 3.11 on PM-DOS for WIN.
+WIN.COM with a file in slot 3, 20 and 65 (the last) refused, the words
+on the text screen with mode 03h; NUL in slot 20, AUX in slot 40, a
+MOUNT image on C: and one on TROLLA, WIN from AUTOEXEC.BAT with its
+output sent to a file and from a batch file run by COMMAND.COM: Windows
+started.  On TROLLA (Windows Server 2003, SMB1) against WfW 3.11 on
+MS-DOS 6.22: the holder at CTTY COM1 waiting 90 s for a key, the break
+answered after 46.5 s before (at the key), 17 ms after (the other
+computer's open 20 ms); the BIOS key wait's break 53 ms, in OP56's
+17-53; WIN with a MOUNT image of TROLLA held 39.8 s (39.5 s before), no
+stall; with /NOOPLOCK 2,013 opens flags 1, 2,202 locks on the wire, lock
+and unlock 2.306 ms a pair and reads of 10 0.659 ms (0.944 and 0.082
+without, as before), OP56's part l 1,296 checks, 0 failed, with and
+without; /NOOPLOK and /X named at the boot, the driver loaded.  On the
+host's share (Windows 11, SMB 3.1.1, signing): 2,001 68h after a write
+sent 2,001 FLUSHes, each answered; 2,001 on a handle open for reading
+sent none; write and 68h 0.631 ms before, 1.428 ms after.  RUNTESTS
+-All and NLSTESTS matched.
+Merged here on 83751b0 (FCB53's and F51B's kernel changes in): BIN\
+PMDOS.SYS 216,540 (216,560), SMBFS.SYS and NET.EXE the agent's bytes;
+RUNTESTS -All matched 137 x 7 and both display rows, NLSTESTS matched,
+no baseline moved.  375 warnings.
+IMAGES; the VM's HD16 and HD32 with PMDOS.SYS and SMBFS.SYS, and
+PMDOS.IMG whole from IMAGES (HD16's TESTS folder, which was not kept
+current before either, is left as it was); the VM's boot check the
+same.

@@ -3128,6 +3128,8 @@ vdm_reflect:
 ;=====================================================================
 vdm_winpark:
         mov     byte ptr ds:[win_parkreq],0
+        mov     dword ptr ds:[win_saywhy],0     ; an earlier refusal not yet
+                                                ; said is old news (OPF56)
         call    park_fromv86
         xor     esi,esi
         call    park_run
@@ -3154,30 +3156,13 @@ ENDIF
 ;--- in common from the user's side: one is a missing file, one is a
 ;--- full machine, and one is something the user did a moment ago and
 ;--- can undo.  park_run already distinguishes them in EAX and the
-;--- first version of this handler threw that away.
+;--- first version of this handler threw that away.  The words wait
+;--- for a text screen - a program's end in a text mode, or the one
+;--- vdm_scrtext sets before the shell's next prompt (WINDOWS.INC,
+;--- win_refused): said here, they went into the text page under
+;--- WIN.COM's logo, and that mode set cleared them (OPF56).
 vwp_failed:
-        push    esi
-        push    eax
-        mov     esi,OFFSET msgWinPark
-        call    dword ptr ds:[IOS_CONSTR]
-        pop     eax
-        mov     esi,OFFSET msgWinPMem
-        cmp     eax,ERR_ACCESS
-        jne     vwp_why2
-        mov     esi,OFFSET msgWinPFile
-        jmp     short vwp_say
-vwp_why2:
-        cmp     eax,ERR_NOFILE
-        jne     vwp_why3
-        mov     esi,OFFSET msgWinPNoRM
-        jmp     short vwp_say
-vwp_why3:
-        cmp     eax,ERR_BADDATA
-        jne     vwp_say
-        mov     esi,OFFSET msgWinPBad
-vwp_say:
-        call    dword ptr ds:[IOS_CONSTR]
-        pop     esi
+        call    win_refused
         mov     word ptr [vdm_ctx+V86C_ECX],1
         jmp     vdm_loop
 
@@ -5983,20 +5968,25 @@ vf_order    db  'ax',V86C_EAX, 'bx',V86C_EBX, 'cx',V86C_ECX, 'dx',V86C_EDX
 ; The mode set clears the screen, as it does under DOS; the picture
 ; was lost the moment the program died.  Not in an excursion: the box
 ; is not ending there, and the screen belongs to the program at the
-; prompt (IRQX.INC).
+; prompt (IRQX.INC).  On a text screen, a refusal of Windows' start
+; that waited for one is said (WINDOWS.INC, win_latesay).
 ;---------------------------------------------------------------------
 vdm_scrtext:
         pushad
         cmp     byte ptr ds:[irx_busy],0
         jne     vst_no
         call    vbe_isgfx
-        jnc     vst_no
+        jnc     vst_text
         mov     al,byte ptr ds:[vdm_txtmode]
         mov     ah,byte ptr ds:[vdm_txtrows]
         call    vbe_textset
+        call    win_latesay             ; a refusal of Windows' start that
+                                        ; waited for a text screen (OPF56)
         popad
         stc
         ret
+vst_text:
+        call    win_latesay
 vst_no:
         popad
         clc
@@ -6442,6 +6432,8 @@ vd_outer:
 ;=====================================================================
 vdm_cleanup:
         pushad
+        call    win_latesay             ; a refusal of Windows' start that
+                                        ; waits for a text screen (WINDOWS.INC)
         ; AN ABORT ASKED IN HERE IS A FAIL (cr_answered): the program is
         ; ending already, and the sweep has to finish.
         mov     byte ptr [crit_exiting],1

@@ -581,8 +581,9 @@ npe_out:
 ;           answers are not looked at.  Everything preserved, the flags
 ;           too.
 ;
-; From dos_idle (every wait for a key), i21_r3native (a native
-; program's DOS call is over), k21u's end (a box's) and a box's 2Fh/1680h
+; From dos_idle (every wait for a key), dev_get (the wait for a key at
+; a serial port, CTTY COMn: OPF56), i21_r3native (a native program's
+; DOS call is over), k21u's end (a box's) and a box's 2Fh/1680h
 ; (WINDOWS.INC) - the moments irx_try gives a resident driver what it
 ; is owed.  And from the two ways a box's program waits for a key
 ; through the BIOS, with no DOS call (VDM.INC): a HLT with interrupts

@@ -168,6 +168,11 @@ int  smb2_close_file( smb2_client *cl, const smb2_fh *fh );
    server's status in last_status (LCK, 2026-12-21). */
 int  smb2_lock( smb2_client *cl, const smb2_fh *fh, uint32_t start, uint32_t len, int unlock );
 
+/* FLUSH: the server is asked to put what the open file was given on its
+   disk (68h, as smb1_flush).  0, or <0 with the server's status in
+   last_status (OPF56, 2026-12-23). */
+int  smb2_flush( smb2_client *cl, const smb2_fh *fh );
+
 /* ...and give it a last write time on the way: SET_INFO on the open handle
    with the FILETIME ft_lo/ft_hi, then CLOSE (both 0: a plain close).  What
    DOS's 5701h set reaches the server this way. */

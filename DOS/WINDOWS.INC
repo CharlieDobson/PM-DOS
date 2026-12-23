@@ -364,8 +364,71 @@ w2f_start:
         mov     byte ptr ds:[win_parkreq],1
         clc
         ret
+
+;=====================================================================
+; win_refused - EAX = park_run's error, when vdm_winpark could not
+;               hand the machine over: why Windows will not start, kept
+;               for win_latesay.  Registers preserved.
+;
+; NOT SAID HERE.  WIN.COM has its logo on the screen, in a graphics
+; mode, when the refusal comes, and leaves it there when Windows gives
+; up (WfW 3.11's, measured).  This console writes into the text page,
+; which no graphics mode shows: said at once, the words were never
+; seen, and the shell's next prompt set a text mode, which cleared
+; them (OP56 F2; OPF56).
+;=====================================================================
+win_refused:
+        push    esi
+        mov     esi,OFFSET msgWinPMem
+        cmp     eax,ERR_ACCESS
+        jne     wrf_why2
+        mov     esi,OFFSET msgWinPFile
+        jmp     short wrf_keep
+wrf_why2:
+        cmp     eax,ERR_NOFILE
+        jne     wrf_why3
+        mov     esi,OFFSET msgWinPNoRM
+        jmp     short wrf_keep
+wrf_why3:
+        cmp     eax,ERR_BADDATA
+        jne     wrf_keep
+        mov     esi,OFFSET msgWinPBad
+wrf_keep:
+        mov     dword ptr ds:[win_saywhy],esi
+        pop     esi
+        ret
+
+;---------------------------------------------------------------------
+; win_latesay - a DOS program ends (VDM.INC, vdm_cleanup), or the
+;               kernel has made the screen one a prompt can be read on
+;               (vdm_scrtext, before the shell's prompt).  The refusal
+;               win_refused kept is said if the screen is in a text
+;               mode, and is then forgotten; in a graphics mode it waits.
+;               Registers preserved.
+;---------------------------------------------------------------------
+win_latesay:
+        cmp     dword ptr ds:[win_saywhy],0
+        je      wls_ret
+        pushad
+        cmp     byte ptr ds:[irx_busy],0
+        jne     wls_out                 ; an excursion's: not the prompt's
+        call    vbe_isgfx               ; CF: a graphics mode
+        jc      wls_out
+        mov     esi,OFFSET msgWinPark
+        call    dword ptr ds:[IOS_CONSTR]
+        mov     esi,dword ptr ds:[win_saywhy]
+        call    dword ptr ds:[IOS_CONSTR]
+        mov     dword ptr ds:[win_saywhy],0
+wls_out:
+        popad
+wls_ret:
+        ret
 _DOS    ENDS
 _DDATA  SEGMENT
+
+win_saywhy  dd  0                   ; win_refused's reason, until
+                                    ; win_latesay says it or the next
+                                    ; start is asked (vdm_winpark); 0 none
 
 win_parkreq db  0                   ; set here, acted on and cleared in
                                     ; vdm_winpark - the two are in
@@ -385,12 +448,11 @@ msgWinPMem  db  'There is not enough conventional memory left for RMDOS.SYS.'
 msgWinPBad  db  'RMDOS.SYS is there and could not be read: it is empty, or '
             db  'bigger',13,10
             db  'than the 64K it has to fit in, or the read failed.',13,10,0
-msgWinPFile db  'A file is open, and the handover cannot carry one across: '
-            db  'RMDOS',13,10
-            db  'has its own handle table, so a handle that means something '
-            db  'here',13,10
-            db  'would mean something else there.  Close it and try again.'
-            db  13,10,0
+msgWinPFile db  'A program has a file open.  RMDOS.SYS keeps a table of open '
+            db  'files of its',13,10
+            db  'own, so Windows cannot start while a file is open here.  '
+            db  'Close the file',13,10
+            db  'and run WIN again.',13,10,0
 _DDATA  ENDS
 _DOS    SEGMENT
 

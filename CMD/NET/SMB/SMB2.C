@@ -185,6 +185,7 @@ static int recv_msg( smb2_client *cl )
 #define CMD_TREE_DISCONNECT  4
 #define CMD_CREATE           5
 #define CMD_CLOSE            6
+#define CMD_FLUSH            7      /* OPF56, 2026-12-23 */
 #define CMD_READ             8
 #define CMD_WRITE            9
 #define CMD_LOCK             10     /* LCK, 2026-12-21 */
@@ -1365,6 +1366,23 @@ int smb2_close_file( smb2_client *cl, const smb2_fh *fh )
     if ( recv_msg( cl ) != 0 ) return -1;
     if ( cl->last_status != ST_SUCCESS ) return -1;
     return 0;
+}
+
+/* FLUSH (MS-SMB2 2.2.17): StructureSize 24, two reserved fields, the
+   FileId at 8 */
+int smb2_flush( smb2_client *cl, const smb2_fh *fh )
+{
+    uint8_t *msg, *b;
+
+    cl->stage = "flush";
+    msg = build_header( cl, CMD_FLUSH );
+    b = msg + 64;
+    memset( b, 0, 24 );
+    put16( b + 0, 24 );                     /* StructureSize */
+    memcpy( b + 8, fh->file_id, 16 );       /* FileId */
+    if ( send_msg( cl, 64 + 24 ) != 0 ) return -1;
+    if ( recv_msg( cl ) != 0 ) return -1;
+    return ( cl->last_status == ST_SUCCESS ) ? 0 : -1;
 }
 
 int smb2_list_dir( smb2_client *cl, const char *dir, const char *pattern,

@@ -16,6 +16,9 @@
  * Linked behind DRV\NDSTART.ASM with the SMB2 engine, the crypto, the
  * TLS SHA/SHA512/AES primitives, the socket shim (DRVSOCK) and the
  * little C runtime (DRVRT) - see BUILD.CMD.
+ *
+ *   DEVICE=SMBFS.SYS [/NOOPLOCK]
+ *     /NOOPLOCK  no open asks the server for an oplock (OPLOCKS, below)
  */
 #define ND_DRIVER
 #include "ndrv.h"
@@ -275,6 +278,7 @@ static int      g_polls;                   /* ND_POLL has come: the kernel tells
                                               this driver of its idle moments */
 static int      g_opl;                     /* slots with an oplock, all drives */
 static int      g_askopl;                  /* the open now going asks for one */
+static int      g_nooplock;                /* /NOOPLOCK: no open asks for one */
 
 /* =================================================================== */
 /* small helpers                                                       */
@@ -911,8 +915,9 @@ static unsigned int conn_open( netconn *c, const char *share, uint32_t *srvstatu
         if ( c->proto == 1 ) {
             dsock_nbname( smb1_calling );       /* introduce ourselves by /NAME= */
             smb1_vc_number = c->vc;
-            smb1_mpx_count = 2;                 /* a break's answer beside a
-                                                   request (OPLOCKS) */
+            /* 2: a break's answer beside a request (OPLOCKS); 1 with
+               /NOOPLOCK, as before oplocks */
+            smb1_mpx_count = g_nooplock ? 1 : 2;
             rc = smb1_connect( &c->u.c1, drv_smb_send, drv_smb_recv, (void *)c, seed,
                                c->server, share, c->user, c->pass, c->domain );
         }
@@ -1195,12 +1200,11 @@ static int sess_fs_size( session *s, smb_fs_size *fs )
     return ( s->nc->proto == 1 ) ? smb1_fs_size( &s->nc->u.c1, fs ) : smb2_fs_size( &s->nc->u.c2, fs );
 }
 /* 68h: the server puts what the open file was given on its disk (FLUSH,
-   as Microsoft's redirector sends one, OP56 M1.11).  SMB1's; SMB2's FLUSH
-   is not sent - no SMB2 server could be reached to try it (OP56 S2.1). */
+   as Microsoft's redirector sends one, OP56 M1.11; SMB2's, OPF56) */
 static int sess_flush( session *s, const smb2_fh *fh )
 {
     sess_tree( s );
-    return ( s->nc->proto == 1 ) ? smb1_flush( &s->nc->u.c1, fh ) : 0;
+    return ( s->nc->proto == 1 ) ? smb1_flush( &s->nc->u.c1, fh ) : smb2_flush( &s->nc->u.c2, fh );
 }
 
 /* the connection's slot in g_conn, or -1 */
@@ -2452,7 +2456,8 @@ static int do_lock( redir_req *r )
    ND_POLL has come (a kernel that has it).  Before the kernel parks
    (REDIR_COMMIT, NR_SPARE 1) the held closes go out and what is kept
    at home goes to the server, and the oplocks stay with nothing kept
-   (OPL_IDLE).  SMB2 asks for none (OP56 S2.1).
+   (OPL_IDLE).  SMB2 asks for none (OP56 S2.1); with /NOOPLOCK nothing
+   asks (g_nooplock).
    =================================================================== */
 typedef struct {
     session      *sess;            /* the page's file: sess->open[slot]; 0 free */
@@ -2980,7 +2985,8 @@ static int opl_ready( void *ioctx )
 }
 
 /* a connection just made (conn_open): the engine's oplock calls, and
-   whether its opens may ask for one - over TCP, in the NT dialect */
+   whether its opens may ask for one - over TCP, in the NT dialect, and
+   not with /NOOPLOCK */
 static void opl_conn( netconn *conn )
 {
     smb1_client *cl = &conn->u.c1;
@@ -2988,7 +2994,7 @@ static void opl_conn( netconn *conn )
     cl->ready = opl_ready;
     cl->on_break = opl_onbreak;
     cl->on_side = opl_onside;
-    conn->oplocks = ( conn->ip != 0 && !cl->lm );
+    conn->oplocks = ( conn->ip != 0 && !cl->lm && !g_nooplock );
     conn->pid0 = cl->pid;
     conn->polled = nds_ticks();
 }
@@ -3835,11 +3841,56 @@ static void vm_ended( uint32_t owner )
 /* the driver entries                                                   */
 /* =================================================================== */
 
+/* does a switch's name end here? */
+static int sw_end( char ch )
+{
+    return ch == 0 || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '/';
+}
+
+/* "SMBFS: /X is not an SMBFS.SYS switch", as TCPIP.SYS names one */
+static void say_switch( const char *p )
+{
+    char text[80];
+    int i;
+
+    scopy( text, "SMBFS: ", (int)sizeof( text ) );
+    i = slen( text );
+    do {
+        text[i++] = *p++;
+    } while ( !sw_end( *p ) && i < 40 );
+    text[i] = 0;
+    scopy( text + i, " is not an SMBFS.SYS switch\r\n", (int)sizeof( text ) - i );
+    nds_print( text );
+}
+
+/* the DEVICE= line's switches, after the driver's own name: /NOOPLOCK.
+   Any other is named, as TCPIP.SYS names one it does not know, and the
+   driver loads all the same. */
+static void parse_line( const char *line )
+{
+    static const char nooplock[] = "NOOPLOCK";
+    const char *p = line;
+
+    if ( p == (const char *)0 ) return;
+    while ( *p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' ) p++;
+    for ( ; *p && *p != '\r' && *p != '\n'; p++ ) {
+        int n = 0;
+        if ( *p != '/' ) continue;
+        while ( nooplock[n] && upper( p[1 + n] ) == nooplock[n] ) n++;
+        if ( nooplock[n] == 0 && sw_end( p[1 + n] ) ) {
+            g_nooplock = 1;
+            p += n;
+            continue;
+        }
+        say_switch( p );
+    }
+}
+
 int __cdecl nd_init( const char *line )
 {
     int i;
-    (void)line;
     if ( !nds_pmneeds( SMBFS_NEEDS_PMDOS, "SMBFS" ) ) return (int)NDI_QUIET;
+    parse_line( line );
     for ( i = 0; i < NET_DRIVES; i++ ) g_sess[i] = (session *)0;
     nds_print( "SMBFS: SMB2/3 + SMB1 network redirector ready.\r\n" );
     return 0;
