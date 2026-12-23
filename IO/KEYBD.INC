@@ -1351,15 +1351,26 @@ kg_notbrk:
         ; apart anyway.
         ;
         ; WITH NO SCAN CODE, 00E0h IS A CHARACTER: Alt and 224 on the
-        ; keypad, or a program's INT 16h function 05h.  MS-DOS 6.22
-        ; gives it as E0h (measured).  Folded, it was a zero with a zero
-        ; for its scan code, and the program reading that scan code
-        ; took the next key for it.  Every E0h this decoder makes has
-        ; the scan code with it (kb_grey).
+        ; keypad, a program's INT 16h function 05h, or a layout's E0h
+        ; (kn_nomark).  MS-DOS 6.22 gives it as E0h (measured).  Folded,
+        ; it was a zero with a zero for its scan code, and the program
+        ; reading that scan code took the next key for it.  The grey
+        ; keys this decoder makes have their scan codes (kb_grey).
+        ;
+        ; F0h WITH A SCAN CODE IS A MARK TOO, a 101-key BIOS's on the
+        ; keys an 84-key board lacks (Alt+Backspace is 0EF0h).  INT 16h
+        ; function 10h makes 00h of it, so 6.22's console gives 00h and
+        ; 0Eh (measured).  It is in the ring when a DOS program has
+        ; hooked INT 09h and the ROM decodes the keys, or by 05h.  An
+        ; F0h with no scan code is the character: Alt and 240, or a
+        ; layout's, as the Cyrillic capital Yo of code page 866.
         cmp     al,0E0h
+        je      kg_mark
+        cmp     al,0F0h
         jne     kg_notgrey
+kg_mark:
         or      ah,ah
-        jz      kg_notgrey              ; 00E0h, the character
+        jz      kg_notgrey              ; 00E0h or 00F0h, a character
         xor     al,al
 kg_notgrey:
         pop     ecx
@@ -1559,6 +1570,7 @@ kn_none:
 
 kn_char:
         call    kb_compose
+        call    kn_nomark
 kn_store:
         pop     edx
         pop     ecx
@@ -1591,6 +1603,29 @@ kn_level:
         ret
 knl_char:
         clc
+        ret
+
+;---------------------------------------------------------------------
+; kn_nomark - AL = a character the layout makes, AH = its key.  An E0h
+;             or an F0h goes into the ring with 00h for its scan code.
+;
+; IN THE RING E0h AND F0h WITH A SCAN CODE ARE MARKS: a grey key's, and
+; a 101-key BIOS's for the keys an 84-key board lacks.  The console
+; (kb_getchar) and INT 16h function 00h make an extended key of either,
+; so the Cyrillic er of code page 866 and the O acute of 850 and 852
+; came out as 00h and a scan code, or not at all in a line.  MS-DOS
+; 6.22's KEYB stores them with no scan code (measured: Hungarian O
+; acute 00E0h where o acute is 0DA2h; Russian er 00E0h, Yo 00F0h), and
+; so does this decoder now.  Every other character keeps its key's.
+;---------------------------------------------------------------------
+kn_nomark:
+        cmp     al,0E0h
+        je      knm_zero
+        cmp     al,0F0h
+        jne     knm_out
+knm_zero:
+        xor     ah,ah
+knm_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -1651,6 +1686,7 @@ kc_both:
         push    eax
         mov     al,byte ptr [esi]
         mov     ah,byte ptr [kb_deadscan]
+        call    kn_nomark
         call    kb_put
         pop     eax
 kc_out:

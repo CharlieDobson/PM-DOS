@@ -46653,3 +46653,65 @@ recorded again by a full -All -Update; a plain -All then matched 137 x
 7 and both display rows, and NLSTESTS matched.  IMAGES; the VM's HD16
 (by FATREPL) and HD32 (by fat32put) with RMDOS.SYS and SMBFS.SYS, and
 PMDOS.IMG whole from IMAGES.  The VM's boot check the same.
+
+KEYB'S O ACUTE AND CYRILLIC ER COME THROUGH AS LETTERS, AS ON 6.22
+(2026-12-22; AFTER-REVIEW.TXT item 62, N10 and N6; C:\Temp\pmk\b58\
+B58.TXT section 13)
+  - The kernel's KEYB decoder put every character a layout makes into
+the ring with its key's scan code.  In the ring an E0h or an F0h with
+a scan code is a mark (a grey key's, or a 101-key BIOS's), so the
+console and INT 16h function 00h took a layout's E0h for an extended
+key.  The Cyrillic er (KEYB RU, code page 866, the H key) came out as
+00h and 23h, which is Alt+H, through 01h, 07h, 08h and a raw read of
+CON, and not at all through 0Ah or a cooked read.  O acute did the
+same on 850 (SP: dead acute, then Shift+O) and on 852 (HU, a key of
+its own).  INT 16h function 00h gave the capital Yo of 866 (F0h) as
+2900h.  MS-DOS 6.22's KEYB stores a layout's E0h and F0h with no scan
+code (measured: Hungarian O acute 00E0h where o acute is 0DA2h; the
+Russian er 00E0h and Yo 00F0h; the Spanish O acute 00E0h).  This
+decoder now does the same, and every other character keeps its key's
+scan code.
+  - N6: a BIOS's F0h mark with a scan code (Alt+Backspace is 0EF0h)
+comes out of the console as 00h and the scan code, as on 6.22, where
+it gave F0h.  The ring holds such a mark when a DOS program has hooked
+INT 09h and the ROM decodes the keys, or after INT 16h function 05h.
+An F0h with no scan code (Alt and 240, or Yo) is still the character
+F0h.
+  - Not changed: 6.22's KEYB RU stores the other Cyrillic letters with
+no scan code (the capital er 0090h), and its KEYB SP a character made
+with a dead key too (o acute 00A2h); PM-DOS keeps the key's (2390h,
+18A2h).  Through DOS the character is the same; a program reading INT
+16h sees a scan code that 6.22 does not give (N11).  KEYB RU here has
+no Latin mode; 6.22's starts in Latin and Alt+Right Shift switches to
+Cyrillic.  A DOS box under WfW still has the US keyboard.  EDIT,
+DOSSHELL and the other programs on CMD\LIB\scr.c take 00E0h for a key
+with no character, so the er and O acute still type nothing there
+(N12; before this change the er was Alt+H there).
+  Files: IO\KEYBD.INC (kn_nomark, new; kn_char, kb_compose's accent by
+itself, kb_getchar).
+  NEW SIZES: BIN\PMIO.SYS 95,243 (95,219); PMDOS.SYS, RMDOS.SYS and
+PMDOS.386 the same.  The change is in PMIO's 32-bit part, which runs
+at 2 MB: a DOS program's largest free block the same, 627,392 bytes
+at the prompt and 504,080 in a box.
+Tested in QEMU against 6.22 with its own KEYB: KEYB RU, SP and HU
+typed through the QEMU monitor, read through 01h, 07h, 08h, 0Ah, a raw
+and a cooked read of CON, INT 16h 00h and 10h, and straight out of the
+ring.  The er, O acute and Yo now give 6.22's ring words and 6.22's
+bytes in every path.  K58.EXE's 62 keys put in with 05h: only the F0h
+marks changed (now 00h and the scan code in all eight paths, as on
+6.22).  In a WfW box nothing changed: each of those keys there was
+already 6.22's.  375 warnings.  RUNTESTS -All matched, 137 x 7 and
+both display rows: no baseline moved.  NLSTESTS matched.
+  DELIVERED: merged here on 1a566ee (item 61's change in, PMIO.SYS
+95,219 before this); PMIO.SYS 95,243, 24 bytes more as the agent's, and
+no other file in BIN changed.  RUNTESTS -All: RMTEST.OUT moved in the
+seven CPU rows, line 9 only (36h's free clusters 6896 -> 6895: PMIO.SYS
+now takes 94 clusters of 1,024 bytes on the test disk, not 93), recorded
+again by a full -All -Update; a plain -All then matched 137 x 7 and
+both display rows, and NLSTESTS matched.  Once, in the first run,
+SFTSCAN on 386-4 missed the console name at 0:0F9A (10 found, not 11);
+the same row alone found all 11, and so did the -Update and the plain
+run.  IMAGES; the VM's HD16 (by FATREPL) and HD32 (by fat32put) with
+PMIO.SYS, and PMDOS.IMG whole from IMAGES.  The VM's boot check the
+same but PMIO.SYS's cluster: 1,024 bytes more in hidden files, one
+allocation unit less free.
