@@ -48435,3 +48435,121 @@ rows, and NLSTESTS matched.  375 warnings.  IMAGES; the VM's HD16 and
 HD32 with PMDOS.SYS and MEM.EXE, and PMDOS.IMG whole from IMAGES; the
 VM's boot check the same but MEM's Upper row (256 144 111 -> 112 0
 111) and CHKDSK's two more clusters for MEM.EXE.
+INT 24h ON THE PROGRAM'S OWN STACK IN A NATIVE INT 25h AND 26h, THE
+CALLER'S CARRY WHERE 6.22 KEEPS IT, AND ENVIRONMENT 0 FROM THE PARENT'S
+2Ch (2026-12-23; AFTER-REVIEW.TXT item 61, K3 and K10, and FM64's F1;
+C:\Temp\pmk\kc61\KC61.TXT)
+
+WHAT WAS WRONG.
+  F1: the kernel noted a native program's stack pointer (r3_lastesp)
+  only in its INT 21h.  A critical error inside the program's INT 25h
+  or 26h ran the program's INT 24h handler below the ESP of its last
+  INT 21h, on top of what it had pushed since: Fail and Retry came
+  back to "Program fault: exception 0E at 00000000" (FORMAT /Q with
+  the diskette taken out at the label question; FORMAT works round it
+  with sec_here).  INT 20h, whose 4Ch closes files, the same.
+  K3: a DOS program's INT 21h at the prompt came back with CF clear
+  after every call that worked, and with CF set (AX 1) for 18h, 1Dh,
+  1Eh, 20h, 53h, 55h, 61h, 64h and 6Bh.  MS-DOS 6.22 changes CF only
+  in the calls that report in it.
+  K10: 4B00h and 4B01h with environment 0 copied the block the kernel
+  had made for the parent, not the block the parent's PSP names at
+  2Ch: a program that moved 2Ch, or freed its environment and set 2Ch
+  to 0, gave its child the old strings, out of memory it had given
+  back.
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU on a copy of the 86Box
+"DOS 6.22" disk, at the prompt and in a WfW 3.11 box (runs in
+C:\Temp\pmk\kc61\rig\runs):
+
+  Every INT 21h function 00h-6Ch that returns, called with CF, PF, AF,
+  ZF, SF and OF set and again with them clear (FLG.COM): 00h-37h,
+  50h-55h, 61h, 62h, 64h and 6Bh come back with the caller's CF; 38h-
+  4Fh, 56h-60h, 63h, 65h-6Ah and 6Ch clear it when they work (DOS4SRC
+  DOS\MS_CODE.ASM, SYS_RET_OK; 33h, 50h, 51h and 62h IRET straight
+  back, DOS\DISP.ASM).  ZF moves only in 06h's read; PF, AF, SF and OF
+  never.  The WfW box the same.
+
+  4B00h with environment 0 (ENVK.COM): the child gets a copy of the
+  block the parent's 2Ch names - one moved to a block of its own, one
+  of a single paragraph, one of 32K less one (801h paragraphs) - and
+  2Ch 0 with no block when the parent freed its own and set 2Ch to 0
+  (DOS4SRC DOS\EXEC.ASM, exec_check_environ).
+
+WHAT CHANGED.
+
+  DOS\INT21.INC
+  - int20_entry, int25_entry, int26_entry: a native program's ESP into
+    r3_lastesp first, through a new r3_noteesp (CS SEL_PROG_CS only).
+
+  DOS\VDM.INC
+  - vdm_result split into vdm_resregs and vdm_rescf; a new vdm_cfput
+    gives the guest the answer's CF only for a function outside
+    vdm_cfkeep, a 128-bit map of the functions 6.22 hands back with
+    the caller's.  vdm_do21 and vd_go use it; 34h, 52h, 50h, 51h and
+    62h end at vdm_loop, not vdm_okloop.  The kernel's own refusals
+    (the pointer guard, 52h with no low memory, 26h on the kernel's
+    memory) still set CF.
+  - vc_args: environment 0 is the block the current PSP (50h's) names
+    at 2Ch; for a DPMI client whose 2Ch is still the host's selector,
+    the segment behind it (dpmi_envseg); 0 is VDM_NOENV, and vdm_env
+    then makes no block (the child's 2Ch is 0).  vdm_d32 gives a
+    native child fn4B's "none" for VDM_NOENV.
+
+  NEW SIZES: PMDOS.SYS 220,737 (220,721).  PMIO.SYS, RMDOS.SYS and
+  every other file in BIN unchanged.  MEM the same: 616K, 613K free.
+
+LEFT AS THEY ARE, for Charlie:
+
+  1. In a box (RMDOS) every call keeps clearing CF when it works, and
+     18h, 1Dh, 1Eh, 20h, 53h, 61h, 64h and 6Bh set it (measured).
+  2. The calls the kernel does not have (18h, 1Dh, 1Eh, 20h, 53h, 55h,
+     61h, 64h, 6Bh; 33h AL=3 or 4, from DOS4SRC) answer AX 1; 6.22
+     keeps AH with AL 0 (53h: 20h).  53h and 55h do nothing here.
+  3. 5E00h is refused at the prompt (6.22 gives the machine name);
+     5Ch locks without SHARE (6.22 refuses it).
+  4. 0Ah with redirected input leaves the LF on 6.22 (the next 08h
+     reads it) and takes it here.
+  5. A DPMI client of PM-DOS's own host that starts a program by a
+     real-mode 4B00h (INT 31h 0300h) with environment 0 gets its own
+     strings, through the segment behind the selector in its 2Ch.  DOS
+     under Windows' host reads the selector as a segment (6.22 and
+     RMDOS in a WfW box both gave junk).  Kept; Charlie's call.
+  6. RMDOS's 4B00h with environment 0 (ep_envcopy) measured: as 6.22's
+     in all five cases; nothing to change.
+
+TESTED.  Built: 375 warnings, 4 "error" lines, no "find:", and MKHD
+said "IMAGES\MULTI.IMG ready."  In QEMU, against the d9481fb build:
+
+  F1P.EXE, INT 26h and 25h on a diskette taken out, INT 24h hooked,
+  three calls deep with a pattern on the stack: before, the handler
+  ran 252 bytes above the live stack and Fail or Retry ended in
+  exception 0E; now it runs below the INT's ESP, and Abort, Retry
+  (diskette back, and still out then Fail) and Fail each come back
+  with the pattern whole.  INT 20h with a file open on the gone
+  diskette: both questions on the program's stack.
+  FLG.COM at the prompt: all 113 calls as 6.22's but 5Ch and 5E00h
+  (LEFT AS THEY ARE 3); AX the same as before the change in every one.
+  ENVK.COM at the prompt: N, M, O, L and Z as 6.22's, the same sizes,
+  offsets and sums.  ENVK /D, CMD.EXE as the child: K10=MOVED, and
+  none for 2Ch 0 (before: the parent's old strings both times).
+  DPX.COM, a DPMI client's 0300h 4B00h: the parent's strings, as
+  before.  MEM: the same.
+  RUNTESTS -All, the nine rows side by side: PROBE13 moved on the seven
+  CPU rows ("flags 0292" -> "0293": the carry into its own INT 21h 09h
+  now comes back), every other test matched; a full -Update, then a
+  plain run: 137 x 7 and both display rows.  NLSTESTS: all nine rows
+  matched.
+Merged here on 063d3d8: DOS\INT21.INC and VDM.INC the agent's files;
+BIN\PMDOS.SYS 220,737 (FS63's and LT65's changes are in it too, so not
+the agent's bytes); no other file in BIN changed.  A full RUNTESTS -All
+-Update moved PROBE13.OUT on the seven CPU rows, byte for byte as the
+agent's.  That run also failed BRK32 (^C, ^S and ^P at 0Bh) and RAWKEY,
+RAWKEY3 and RAWKEY5 ("got 41 want 61") on five rows while two other
+agents' emulators ran, and wrote those failures into BASELINE; they
+are native keyboard tests this change does not reach.  BASELINE was
+put back with PROBE13.OUT alone moved, and two plain RUNTESTS -All runs
+then matched 137 x 7 and both display rows; NLSTESTS matched.  375
+warnings.  IMAGES; the VM's HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG
+whole from IMAGES; the VM's boot check the same.  FORMAT's sec_here
+stays.

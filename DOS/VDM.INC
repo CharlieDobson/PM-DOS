@@ -634,7 +634,9 @@ vfs_out:
 ; the shell's environment.
 ;
 ; Failing to build one is NOT fatal: a program with no environment is
-; a program from DOS 1, and there were plenty.
+; a program from DOS 1, and there were plenty.  Nor is having none: a
+; 4Bh with environment 0 from a program whose 2Ch is 0 gives the child
+; 2Ch 0 and no block (vdm_envp VDM_NOENV; vc_args).
 ;
 ; NO STRINGS AT ALL IS 00 00, then the word and the path, as 6.22 gives
 ; an INSTALL= program with no SET= before it and a 4B00h of a block that
@@ -647,10 +649,13 @@ vfs_out:
 ; no 00 00 before the word.
 ;=====================================================================
 VDM_ENVMAX      EQU     7FFFh           ; a runaway block is not copied
+VDM_NOENV       EQU     0FFFFFFFFh      ; vdm_envp: no block, 2Ch 0 (vc_args)
 
 vdm_env:
         pushad
         mov     word ptr ds:[vdm_envseg],0
+        cmp     dword ptr ds:[vdm_envp],VDM_NOENV
+        je      ve_none                         ; a 4Bh caller with 2Ch 0
 
 ;--- the program's own path, fully qualified -------------------------
         mov     esi,dword ptr ds:[vdm_pathp]    ; with LFN=OFF too: see
@@ -3433,15 +3438,16 @@ vd_nobx:
         mov     dword ptr ds:[vdm_gframe],-1    ; a ^C in this one: k21u
         call    k21u                    ; u for the guest's: see buf_ok
         pop     dword ptr ds:[vdm_gframe]       ; writes its frame in
-        call    vdm_result
+        call    vdm_resregs
         pop     ebx
         pop     edx
         pop     esi                     ; the guest's BX
         pop     edi                     ; the guest's DX
         pop     eax                     ; the guest's AX
+        call    vdm_cfput               ; AH: the carry, 6.22's way
 
         ; 06h's READ ANSWERS IN ZF as well, set when nothing was there,
-        ; and vdm_result hands back only the carry: the box went on with
+        ; and vdm_cfput hands back only the carry: the box went on with
         ; the zero flag it had before the call.  A program polling the
         ; keyboard with "mov dl,0FFh / mov ah,6 / int 21h / jz none" took
         ; whatever that was for its answer, and threw away a key it had
@@ -3532,9 +3538,40 @@ vpc_bad:
 ;---------------------------------------------------------------------
 ; vdm_result - the kernel's answer, back into the guest's registers.
 ;              Sixteen bits of each, and the carry flag, which for
-;              most of the DOS API is the whole return value.
+;              most of the DOS API is the whole return value.  For a
+;              call that reports in the carry: 38h and 65h.
+; vdm_resregs - the registers alone.
+; vdm_rescf - the carry alone.
+; vdm_cfput - AH = the function the guest called: the carry, the
+;             answer's (vdm_rescf), or the guest's own where MS-DOS 6.22
+;             leaves it (vdm_cfkeep).
+; vdm_result and vdm_resregs use EAX; the other two keep everything.
+;
+; MS-DOS 6.22 TOUCHES THE CALLER'S CARRY ONLY IN THE CALLS THAT REPORT
+; IN IT: they end through SYS_RET_OK or SYS_RET_ERR, which clear or set
+; it in the caller's flags and nothing else (DOS4SRC dos\ms_code.asm),
+; and every other call leaves all the flags as the INT pushed them -
+; 33h, 50h, 51h and 62h IRET straight back (dos\disp.asm).  Measured
+; call by call (KC61.TXT K3, FLG.COM): 00h-37h, 50h-55h, 61h, 62h, 64h
+; and 6Bh come back with the caller's CF, set or clear; 38h-4Fh,
+; 56h-60h, 63h, 65h-6Ah and 6Ch clear it when they work; ZF moves only
+; in 06h's read, and no call moves PF, AF, SF or OF.  Until 2026-12-23
+; every call that worked came back here with CF clear, and 18h, 1Dh,
+; 1Eh, 20h, 53h, 55h, 61h, 64h and 6Bh with it set: a program that
+; keeps a carry of its own across one of those calls lost it.
 ;---------------------------------------------------------------------
+VDM_CFKEEPN     EQU     128             ; vdm_cfkeep's bits
 vdm_result:
+        call    vdm_resregs
+vdm_rescf:
+        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
+        test    dword ptr ds:[k21_flg],FL_CF
+        jz      vr_nocf
+        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
+vr_nocf:
+        ret
+
+vdm_resregs:
         mov     eax,dword ptr ds:[k21_eax]
         mov     word ptr [vdm_ctx+V86C_EAX],ax
         mov     eax,dword ptr ds:[k21_ebx]
@@ -3543,11 +3580,19 @@ vdm_result:
         mov     word ptr [vdm_ctx+V86C_ECX],ax
         mov     eax,dword ptr ds:[k21_edx]
         mov     word ptr [vdm_ctx+V86C_EDX],ax
-        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
-        test    dword ptr ds:[k21_flg],FL_CF
-        jz      vr_nocf
-        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
-vr_nocf:
+        ret
+
+vdm_cfput:
+        push    eax
+        movzx   eax,ah
+        cmp     eax,VDM_CFKEEPN
+        jae     vcp_ans                         ; past the map: the answer's
+        bt      dword ptr ds:[vdm_cfkeep],eax
+        jc      vcp_out                         ; the caller's, as it came
+vcp_ans:
+        call    vdm_rescf
+vcp_out:
+        pop     eax
         ret
 
 ;--- the calls that cannot be passed through -------------------------
@@ -3601,7 +3646,7 @@ vsb_fail:
 vdm_getpsp:                                     ; 62h/51h - BX = our PSP
         movzx   eax,word ptr ds:[vdm_curpsp]
         mov     word ptr [vdm_ctx+V86C_EBX],ax
-        jmp     vdm_okloop
+        jmp     vdm_loop                        ; CF as it came (vdm_cfput)
 
 ; 50h - set the current PSP.  It moves what 51h/62h answer and NOTHING
 ; else: the block this VM will give back at the end is the one it was
@@ -3611,7 +3656,7 @@ vdm_getpsp:                                     ; 62h/51h - BX = our PSP
 vdm_setpsp:
         mov     eax,dword ptr [vdm_ctx+V86C_EBX]
         mov     word ptr ds:[vdm_curpsp],ax
-        jmp     vdm_okloop
+        jmp     vdm_loop                        ; CF as it came (vdm_cfput)
 
 ; 26h - a new PSP at DX:0000, as MS-DOS 6.22 makes one (DOS4SRC
 ; dos\misc.asm, $CREATE_PROCESS_DATA_BLOCK and SETMEM; measured at 6.22's
@@ -3717,7 +3762,7 @@ vdm_indosptr:
         call    dd_split                        ; -> DX:AX
         mov     word ptr [vdm_ctx+V86C_EBX],ax
         mov     dword ptr [vdm_ctx+V86C_ES],edx
-        jmp     vdm_okloop
+        jmp     vdm_loop                        ; CF as it came (vdm_cfput)
 
 ; 52h - ES:BX = the list of lists.  DOS's most-used undocumented call,
 ; and the one this bridge could NOT pass through to the kernel: fn52
@@ -3856,7 +3901,7 @@ vce_run:
         call    vdm_result
         jmp     vdm_loop
 
-; WHICH REGISTER IS DECIDED BEFORE THE CALL AND NOT AFTER.  vdm_result
+; WHICH REGISTER IS DECIDED BEFORE THE CALL AND NOT AFTER.  vdm_resregs
 ; writes the ANSWER's AX into the context, so by the time the pointer
 ; needs splitting there is no function number left to test - reading
 ; AH there would be reading whatever the call returned.
@@ -3890,8 +3935,11 @@ vd_go:
         movzx   ebx,word ptr [vdm_ctx+V86C_EBX]
         movzx   ecx,word ptr [vdm_ctx+V86C_ECX]
         movzx   edx,word ptr [vdm_ctx+V86C_EDX]
+        push    eax                             ; the call, for vdm_cfput
         call    k21
-        call    vdm_result
+        call    vdm_resregs
+        pop     eax
+        call    vdm_cfput
         test    dword ptr ds:[k21_flg],FL_CF
         jnz     vdm_loop                        ; it failed, and the pointer
                                                 ; in it means nothing
@@ -3950,7 +3998,7 @@ vdm_lol:
         jc      vl_nolol
         mov     word ptr [vdm_ctx+V86C_EBX],GLOL_PTR
         mov     dword ptr [vdm_ctx+V86C_ES],eax
-        jmp     vdm_okloop
+        jmp     vdm_loop                        ; CF as it came (vdm_cfput)
 vl_nolol:
         ; No low memory at boot, so there is nothing to point at.  CF
         ; set is not an answer real DOS ever gives to 52h, but a caller
@@ -4620,6 +4668,10 @@ vdm_d32:
         mov     byte ptr ds:[GV_BOX1B],GVB_NONE ; the Break key is the child's
 
         mov     eax,dword ptr ds:[vdm_cenv]     ; fn4B's parameter block:
+        cmp     eax,VDM_NOENV                   ; (2Ch 0: fn4B's none, a
+        jne     vd32_env                        ; block with the path alone)
+        xor     eax,eax
+vd32_env:
         mov     dword ptr ds:[d32_pblk],eax     ; the environment and the
         mov     eax,dword ptr ds:[vdm_ctail]    ; tail, flat - it copies
         mov     dword ptr ds:[d32_pblk+4],eax   ; both before anything else
@@ -4952,13 +5004,45 @@ vc_args:
         ; is the STRINGS - vdm_env copies them and appends the child's
         ; own path, so the child gets its own block and its own name in
         ; it, exactly as DOS 3 did.
+        ;
+        ; INHERITED FROM THE BLOCK THE CALLER'S PSP NAMES AT 2Ch, and
+        ; none at all when that is 0: DOS4SRC dos\exec.asm takes
+        ; CurrentPDB's PDB_environ, and a 0 there leaves the child's 2Ch
+        ; 0.  Measured at 6.22's prompt (KC61.TXT K10, ENVK.COM): a 2Ch
+        ; moved to another block, one of one paragraph and one of 32K
+        ; less one are each what the child gets; a freed one with 2Ch 0
+        ; gives the child 2Ch 0.  Until 2026-12-23 it was the block this
+        ; bridge had made for the caller (vdm_envseg), so a TSR that
+        ; moved 2Ch before starting a program gave it the old strings,
+        ; and one that had freed its environment gave it a copy of
+        ; memory it had handed back.  The current PSP, 50h's, as DOS's.
+        ;
+        ; A DPMI CLIENT'S 2Ch IS THE HOST'S SELECTOR for that block
+        ; (dpmi_switch), and a client that starts a program through a
+        ; real-mode INT 21h (INT 31h 0300h) with environment 0 means the
+        ; block, not segment 0057h: the segment behind the selector,
+        ; dpmi_envseg, while the PSP is dpmi_envpsp and still holds it.
+        ; Measured, DPX.COM (KC61.TXT K10): the child got the parent's
+        ; strings before this change, and 00 00 from 0057:0000 without
+        ; this test.
         movzx   eax,word ptr [ebx+EP_ENV]
         or      eax,eax
         jnz     vca_given
-        movzx   eax,word ptr ds:[vdm_envseg]    ; still the parent's
-vca_given:
+        movzx   ecx,word ptr ds:[vdm_curpsp]
+        shl     ecx,4
+        movzx   eax,word ptr [ecx+RSP_ENV]
+        jecxz   vca_seg                         ; (no client has PSP 0)
+        cmp     ecx,dword ptr ds:[dpmi_envpsp]
+        jne     vca_seg
+        cmp     eax,(DPMI_IDX_ENV SHL 3) + DPMI_SELBITS
+        jne     vca_seg
+        mov     eax,dword ptr ds:[dpmi_envseg]
+vca_seg:
         or      eax,eax
-        jz      vca_flat
+        jnz     vca_given
+        mov     eax,VDM_NOENV                   ; none (vdm_env)
+        jmp     short vca_flat
+vca_given:
         shl     eax,4
 vca_flat:
         mov     dword ptr ds:[vdm_cenv],eax
@@ -7120,6 +7204,13 @@ vdm_ctail   dd  0
 vdm_cenv    dd  0
 vdm_cfcb1   dd  0
 vdm_cfcb2   dd  0
+
+; vdm_cfput's map: bit n set for each function n that MS-DOS 6.22 hands
+; back with the caller's carry (vdm_result).  Past it, the answer's.
+vdm_cfkeep  dd  0FFFFFFFFh              ; 00h-1Fh
+            dd  000FFFFFFh              ; 20h-37h
+            dd  0003F0000h              ; 50h-55h
+            dd  000000816h              ; 61h, 62h, 64h, 6Bh
 
 vdm_err     dw  ERR_NOFILE              ; why the last load failed
 vdm_fcbax   dw  0                       ; the two FCB codes, guest AX

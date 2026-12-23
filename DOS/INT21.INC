@@ -178,7 +178,8 @@ ENDIF
 ; Its stack pointer is remembered because it is the only place the
 ; kernel can learn it: a handler this program has hooked runs on that
 ; stack, below whatever it was using when it called in, exactly as DOS
-; has always run one.  The CPU pushed it on the way here.
+; has always run one.  The CPU pushed it on the way here.  INT 20h, 25h
+; and 26h note it through r3_noteesp.
 i21_native:
         mov     eax,[ebp+F_ESP3]
         mov     [r3_lastesp],eax
@@ -438,6 +439,7 @@ int20_entry:
         mov     ds,ax
         mov     es,ax
         cld
+        call    r3_noteesp              ; 4Ch's sweep can ask its INT 24h
         inc     byte ptr ds:[DOS_INDOS] ; it leaves through i21_r0 too
         mov     byte ptr [ebp+F_EAX],0  ; exit code 0
         jmp     fn4C
@@ -486,6 +488,7 @@ int25_entry:
         mov     ds,ax                   ; reloaded, which is that the gate
         mov     es,ax                   ; leaves them holding the caller's
         cld
+        call    r3_noteesp              ; where its INT 24h handler runs
         call    disk_absptr
         jc      i25_fail
         call    disk_absio
@@ -518,6 +521,7 @@ int26_entry:
         mov     ds,ax
         mov     es,ax
         cld
+        call    r3_noteesp
         call    disk_absptr
         jc      i26_fail
         call    disk_absio
@@ -537,6 +541,32 @@ i26_out:
         pop     es
         pop     ds
         iretd
+
+;---------------------------------------------------------------------
+; r3_noteesp - EBP -> an INT frame int21_entry's shape.  A native
+;              program's ESP at the INT, out of the frame (F_ESP3, which
+;              the CPU pushed), into r3_lastesp; a DPMI client's or the
+;              kernel's own call leaves it.  Registers kept, not flags.
+;
+; WHERE THE PROGRAM'S INT 24h HANDLER RUNS: r3_thunk puts its frame
+; below r3_lastesp (RING3.INC).  i21_native noted it for INT 21h and
+; nothing else did, so a critical error inside a native program's
+; INT 25h or 26h ran the handler below the ESP of its last INT 21h - on
+; top of whatever the program had pushed since.  FORMAT /Q with the
+; diskette taken out at the label question lost its return addresses
+; that way: "exception 0E at 00000000" (FM64.TXT F1; KC61.TXT F1).
+; INT 20h too, whose 4Ch closes the program's files and can ask the
+; handler it still has hooked.
+;---------------------------------------------------------------------
+r3_noteesp:
+        cmp     word ptr [ebp+F_CS],SEL_PROG_CS
+        jne     rne_out
+        push    eax
+        mov     eax,[ebp+F_ESP3]
+        mov     [r3_lastesp],eax
+        pop     eax
+rne_out:
+        ret
 
 ;---------------------------------------------------------------------
 ; disk_absptr - the caller's buffer, in the kernel's terms.
