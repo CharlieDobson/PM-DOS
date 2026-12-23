@@ -271,7 +271,15 @@ dfl_fits:
 ; C: and the first one waits with the remaining primaries, after the
 ; logical drives - MS-DOS 6.22 does the same with the active primary
 ; (measured 2026-12-23, F51B).  A start from the first primary letters
-; every disk as before.
+; that disk as before.  A GPT disk started from its second volume or a
+; later one is lettered the same way (ds_gptfirst).
+;
+; AND ON EVERY OTHER DISK, THE ACTIVE PRIMARY, as MS-DOS 6.22 gives it
+; (measured 2026-12-23, LT65): a second disk whose active entry is in
+; slot 1 has that partition as its first letter, D: beside a C:.  With
+; no entry active, or an active one DOS has no letter for, it is the
+; first primary.  A GPT disk has no active entry, and its first volume
+; stays first.
 ;=====================================================================
 
 ;---------------------------------------------------------------------
@@ -405,8 +413,9 @@ disk_scan:
 ; other would letter a machine differently after IDE32=OFF than at boot.
 ;---------------------------------------------------------------------
 ds_passes:
-;--- pass 1: the first primary FAT partition on each disk ------------
-; or, on the disk the machine started from, the one it started from
+;--- pass 1: one primary FAT partition on each disk ------------------
+; the one the machine started from, on the disk it started from; the
+; active one on the others; else the first (ds_primary)
         mov     byte ptr [ds_disk],80h
 ds_p1:
         call    ds_primary
@@ -716,16 +725,32 @@ dm_out:
         ret
 
 ;---------------------------------------------------------------------
-; ds_primary - give a letter to the first primary FAT partition on
-;              [ds_disk], and remember which entry it was.  On the disk
-;              the machine started from, the partition it started from
-;              is taken instead, wherever it is in the table.
+; ds_primary - give a letter to the primary FAT partition that goes
+;              first on [ds_disk], and remember which entry it was:
+;
+;   on the disk the machine started from, the partition it started
+;   from, wherever it is in the table (F9);
+;   on every other hard disk, the ACTIVE one (80h, MBRBOOT's test);
+;   and with neither, the first in the table.
+;
+; THE ACTIVE ONE ON THE OTHER DISKS is MS-DOS 6.22's rule, measured
+; (2026-12-23, F51B and LT65): a second, third and fourth disk with
+; the active entry in slot 0, 1, 2 or 3 each gave that partition the
+; disk's first letter, and the first primary waited with the rest.  An
+; active entry DOS has no letter for (07h, say) counts as none.  A
+; start from a diskette or a CD has no disk it started from, so there
+; every hard disk goes by its active entry, 6.22's start from a
+; diskette included.
 ;
 ; A disk with no partition table at all is not an error: plenty of
 ; removable media and a few hard disks were formatted as one big
 ; volume with a BPB in sector 0 and nothing else.  If sector 0 looks
 ; like a boot sector, the whole disk is the volume.
 ;---------------------------------------------------------------------
+DPR_FIRST       EQU     1               ; ds_primary's ranks: the first
+DPR_ACTIVE      EQU     2               ; volume, the active one, and the
+DPR_STARTED     EQU     3               ; one the machine started from
+
 ds_primary:
         pushad
         movzx   ebp,byte ptr [ds_disk]
@@ -744,11 +769,17 @@ ds_primary:
         call    ds_gptfirst
         jnc     dp_none
 
+        ; THE ACTIVE FLAG COUNTS on every disk but the one started from
+        mov     byte ptr [dp_actrank],DPR_ACTIVE
+        call    ds_isboot
+        jc      dp_act
+        mov     byte ptr [dp_actrank],DPR_FIRST ; there it is just a volume
+dp_act:
         mov     esi,OFFSET sec_buf + PART_OFF
         xor     ecx,ecx                         ; entry index
         xor     edi,edi                         ; the entry we will take
-        mov     bl,0FFh                         ; ...and its number
-dp_scan:
+        mov     bx,00FFh                        ; BL: its number, BH: its
+dp_scan:                                        ; rank (DPR_*), 0 = none yet
         mov     al,[esi+PE_TYPE]
         call    part_isext
         jc      dp_notext
@@ -762,14 +793,27 @@ dp_scan:
         jmp     short dp_step
 dp_notext:
         call    ds_isstart                      ; the one the machine
-        jnc     dp_take                         ; started from, over all
-        or      edi,edi                         ; already have one
-        jnz     dp_step
+        jnc     dp_started                      ; started from, over all
+        cmp     bh,DPR_ACTIVE
+        jae     dp_step                         ; as good as it gets here
+        mov     ah,DPR_FIRST
+        cmp     byte ptr [esi+PE_BOOT],80h
+        jne     dp_rank
+        mov     ah,[dp_actrank]
+dp_rank:
+        cmp     ah,bh                           ; no better than the one in
+        jbe     dp_step                         ; hand: not even looked at
+        mov     al,[esi+PE_TYPE]
         call    part_isfat
-        jnc     dp_take
+        jnc     dp_better
         mov     edx,dword ptr [esi+PE_START]    ; 07h, and exFAT inside?
-        call    ds_isexfat
+        call    ds_isexfat                      ; (AH kept)
         jc      dp_step
+dp_better:
+        mov     bh,ah
+        jmp     short dp_take
+dp_started:
+        mov     bh,DPR_STARTED
 dp_take:
         mov     bl,cl
         mov     edi,esi
@@ -875,15 +919,35 @@ ds_isstart:
         jz      dis_no
         cmp     eax,dword ptr [esi+PE_START]
         jne     dis_no
-        mov     al,[ds_disk]
-        cmp     al,byte ptr ds:[GV_BOOTDRV]
-        jne     dis_no
+        call    ds_isboot
+        jc      dis_no
         mov     al,[esi+PE_TYPE]
         call    part_isfat                      ; CF as the type says
         pop     eax
         ret
 dis_no:
         pop     eax
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; ds_isboot - CF clear if [ds_disk] is the disk the machine started
+;             from: the BIOS's boot drive, unless that was a CD with no
+;             emulation, whose drive number the BIOS made up.  A start
+;             from a diskette names no hard disk either.  Everything
+;             preserved but the flags.
+;---------------------------------------------------------------------
+ds_isboot:
+        cmp     byte ptr ds:[GV_CDBOOT],0
+        jne     dib_no
+        push    eax
+        mov     al,[ds_disk]
+        cmp     al,byte ptr ds:[GV_BOOTDRV]
+        pop     eax
+        jne     dib_no
+        clc
+        ret
+dib_no:
         stc
         ret
 
@@ -1045,6 +1109,14 @@ dgo_sized:
 ;               when it is one: the first volume has its letter, and the
 ;               rest have to wait for pass 3, like any disk's.
 ;
+; OR THE VOLUME THE MACHINE STARTED FROM, on the disk it started from,
+; as ds_primary takes a started primary on an MBR disk (F9): MBRBOOT
+; starts the first entry with the legacy BIOS bootable bit, which need
+; not be the first volume, and ds_started (ds_bootpart, believed only
+; when the disk agrees) says where it begins.  The first volume then
+; waits with the rest.  There is no MS-DOS to measure this against:
+; 6.22 reads no GPT.
+;
 ; NO LOGICAL DRIVES, so pass 2 has nothing here: ds_extlba stays zero.
 ;---------------------------------------------------------------------
 ds_gptfirst:
@@ -1056,7 +1128,7 @@ ds_gptfirst:
         mov     byte ptr [ds_isgpt+ebp],1
         mov     dword ptr [ds_gtaken+ebp*4],-1
         push    ebp
-        xor     ebp,ebp
+        call    ds_gptstart             ; -> EBP = the slot to look from
         call    gpt_next                ; -> EBP = the slot, AH EDX ECX
         mov     ebx,ebp
         pop     ebp
@@ -1076,6 +1148,37 @@ dgf_no:
         popad
         stc
 dgf_out:
+        ret
+
+;---------------------------------------------------------------------
+; ds_gptstart - EBP = the slot of the lettered volume that begins at
+;               ds_started, on the disk the machine started from; 0
+;               anywhere else, or when no volume there does.  The table
+;               is the one ds_gptopen just opened.  Everything else
+;               preserved.
+;---------------------------------------------------------------------
+ds_gptstart:
+        push    eax
+        push    ecx
+        push    edx
+        xor     ebp,ebp
+        cmp     dword ptr [ds_started],0
+        je      dgs_out
+        call    ds_isboot
+        jc      dgs_out
+dgs_lp:
+        call    gpt_next                ; -> EBP, and EDX = where it begins
+        jc      dgs_none
+        cmp     edx,[ds_started]
+        je      dgs_out
+        inc     ebp
+        jmp     short dgs_lp
+dgs_none:
+        xor     ebp,ebp                 ; not here after all: the first
+dgs_out:
+        pop     edx
+        pop     ecx
+        pop     eax
         ret
 
 ;---------------------------------------------------------------------
@@ -5168,7 +5271,9 @@ ds_gtaken   dd  MAX_PHYS dup(0)         ; a GPT disk's: the slot pass 1
 ds_started  dd  0                       ; where the started partition
                                         ; begins, 0 = unknown (ds_bootpart)
 ds_isgpt    db  MAX_PHYS dup(0)         ; its letters come from a GPT
-            db  0,0
+dp_actrank  db  0                       ; ds_primary: what the active entry
+                                        ; ranks as on the disk it is on
+            db  0
 drv_tbl     db  (MAX_DRIVES * DRV_LEN) dup(0)
 
 ; vol_syncdrv's working copies.  Outside vol_state on purpose: the

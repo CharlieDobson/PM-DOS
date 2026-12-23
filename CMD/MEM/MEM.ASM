@@ -5,6 +5,9 @@
 ;   MEM /D          plus every block in the DOS arena, and the 32-bit
 ;                   drivers DEVICE= loaded
 ;   MEM /F          plus the FREE blocks only
+;   MEM /C          the programs and drivers below 1MB, one row each,
+;                   and the summary in bytes - MS-DOS 6.22's layout
+;   MEM /P          with any of them: a pause after each screenful
 ;
 ; MEM was an external in MS-DOS and is an external here.  It was
 ; briefly an internal in COMMAND.COM, which was the wrong place twice
@@ -25,6 +28,8 @@
 ;   21h/F1h AL=25h  the 32-bit drivers: NDF_COUNT, NDF_INFO for each
 ;                   one's name, image and kind, NDF_MEM for what it
 ;                   allocated after it was loaded
+;   21h/F1h AL=20h  bytes of the first megabyte, for /C and /P: a
+;                   block's name, the device chain, the screen's rows
 ;
 ; IT USED TO READ THE HEADERS ITSELF, from the pointer 21h/52h hands
 ; out, which is exactly what MEM did under real DOS and worked here for
@@ -48,6 +53,20 @@ SIG_END         EQU     'E'
 
 BLOCKS_MAX      EQU     2000            ; refuse to loop forever on a
                                         ; corrupted chain
+
+;--- /C's table: a row for the system, one for each driver and one for
+;--- each program that owns memory below 1MB.  A block makes one row at
+;--- most and each region's walk stops at BLOCKS_MAX blocks, so the rows
+;--- cannot outnumber ROWS_MAX.
+ROW_KEY         EQU     0               ; dd - the owner's PSP, or a
+                                        ; driver's block | ROWK_DRV
+ROW_CONV        EQU     4               ; dd - bytes in conventional memory
+ROW_UPPER       EQU     8               ; dd - bytes in upper memory
+ROW_NAME        EQU     12              ; 8 bytes, zero padded
+ROW_LEN         EQU     20
+ROWS_MAX        EQU     2 * BLOCKS_MAX + 1
+ROWK_DRV        EQU     80000000h       ; above any PSP segment
+DEV_WALK        EQU     256             ; device headers followed at most
 
 ;--- the table's columns ----------------------------------------------
 ; The label field is LABEL_W wide (print_pad fills it), and col_kb
@@ -111,24 +130,48 @@ me_slash:
         jz      me_argdone
         mov     al,[esi]
         call    upcase
+        cmp     al,'C'
+        je      me_sw_c
         cmp     al,'D'
         je      me_sw_d
         cmp     al,'F'
         je      me_sw_f
+        cmp     al,'P'
+        je      me_sw_p
         cmp     al,'?'
         je      me_help
         jmp     me_badsw                ; the whole report sits in between
+
+; /C IS A REPORT OF ITS OWN, so it goes with neither /D nor /F nor a
+; second /C, and the switch that makes two is named, as 6.22 names it
+; ("Too many parameters - /F", measured 2026-12-23).  /D with /F is
+; what it always was.
+me_sw_c:
+        cmp     byte ptr [want_list],0
+        jne     me_many
+        cmp     byte ptr [want_class],0
+        jne     me_many
+        mov     byte ptr [want_class],1
+        jmp     short me_argnext
 me_sw_d:
+        cmp     byte ptr [want_class],0
+        jne     me_many
         mov     byte ptr [want_list],1
         jmp     short me_argnext
 me_sw_f:
+        cmp     byte ptr [want_class],0
+        jne     me_many
         mov     byte ptr [want_list],1
         mov     byte ptr [free_only],1
+        jmp     short me_argnext
+me_sw_p:
+        mov     byte ptr [want_page],1
 me_argnext:
         inc     esi
         dec     ecx
-        jmp     short me_arg
+        jmp     me_arg
 me_argdone:
+        call    pg_init
 
 ;=====================================================================
 ; The summary.
@@ -138,7 +181,12 @@ me_argdone:
 ; mode that makes a memory report useless.
 ;=====================================================================
         call    survey
+        cmp     byte ptr [want_class],0
+        je      me_summary
+        call    classify
+        jmp     me_done
 
+me_summary:
         mov     edx,OFFSET msg_head1
         call    print
         mov     edx,OFFSET msg_head2
@@ -207,23 +255,13 @@ no_upper:
         call    print
         mov     edx,OFFSET msg_row_tot
         call    row_label
-        ; The three rows above, added up - and they have to add up, or
-        ; the table is worse than no table at all.
-        mov     eax,[a_total]
-        add     eax,[c_total]
-        add     eax,[u_total]
-        add     eax,[x_osrsv]
+        mov     eax,[t_total]           ; the rows above, added up (survey)
         shr     eax,10
         call    col_kb
-        mov     eax,[a_used]
-        add     eax,[c_used]
-        add     eax,[u_used]
-        add     eax,[x_osrsv]
+        mov     eax,[t_used]
         shr     eax,10
         call    col_kb
-        mov     eax,[a_free]
-        add     eax,[c_free]
-        add     eax,[u_free]
+        mov     eax,[t_free]
         shr     eax,10
         call    col_kb
         call    crlf
@@ -290,6 +328,30 @@ me_help:
         mov     edx,OFFSET msg_usage
         call    print
         mov     ax,4C00h
+        int     21h
+
+; me_many - ESI at the letter of the switch that made one report too
+; many.  The switch is named as it was typed, up to the next blank or
+; switch, through 02h: a '$' in it would end a 09h string early.
+me_many:
+        mov     edx,OFFSET msg_many
+        call    print
+        mov     dl,[esi-1]              ; the '/' or '-' in front
+mm_put:
+        mov     ah,02h
+        int     21h
+        or      ecx,ecx                 ; ECX counts from the letter on
+        jz      mm_end
+        mov     dl,[esi]
+        inc     esi
+        dec     ecx
+        cmp     dl,' '
+        jbe     mm_end                  ; blank, tab or the CR
+        cmp     dl,'/'
+        jne     mm_put                  ; or the next switch
+mm_end:
+        call    crlf
+        mov     ax,4C01h
         int     21h
 
 me_badsw:
@@ -395,11 +457,22 @@ cv_out:
 ; region I asked about".  When DOS=UMB was never given there are none,
 ; u_total stays at zero, and the row is not printed - a report with an
 ; empty Upper line would be a report inviting the question.
+;
+; THE DISPLAY AND THE ROMS ARE NOT UPPER MEMORY.  The chain steps over
+; them in blocks the system owns and names 'SC' (UMB.INC, umb_filler),
+; and MEM used to count those as upper memory in use: 177K of 289K in
+; QEMU with ANSI.SYS and DOSKEY loaded high, which take 9K.  MS-DOS
+; 6.22 leaves them out (Upper 117,632 bytes, 15,088 used, measured
+; 2026-12-23), and so does this: what is left is the memory a
+; DEVICEHIGH or a LOADHIGH can have.  The header of each is counted,
+; being the last paragraph of the run in front of it.
         xor     ebx,ebx
 uv_lp:
         mov     dl,F8_UPPER
         call    get_block
         jc      uv_out
+        call    blk_gap
+        jc      uv_next                 ; only the header is memory
         mov     eax,dword ptr [blk+F8_SIZE]
         cmp     dword ptr [blk+F8_OWNER],0
         je      uv_free
@@ -419,6 +492,96 @@ uv_out:
         mov     eax,[u_used]
         add     eax,[u_free]
         mov     [u_total],eax
+
+;--- and the rows added up, for both reports' Total memory lines - and
+;--- they have to add up, or the table is worse than no table at all.
+        mov     eax,[a_total]
+        add     eax,[c_total]
+        add     eax,[u_total]
+        add     eax,[x_osrsv]
+        mov     [t_total],eax
+        mov     eax,[a_used]
+        add     eax,[c_used]
+        add     eax,[u_used]
+        add     eax,[x_osrsv]
+        mov     [t_used],eax
+        mov     eax,[a_free]
+        add     eax,[c_free]
+        add     eax,[u_free]
+        mov     [t_free],eax
+        ret
+
+;---------------------------------------------------------------------
+; blk_gap - CF if the block in [blk] is one of the system's 'SC'
+;           stretches: display memory, a ROM, the gap between two runs
+;           of upper memory.  [hdrbuf] = its header when it is the
+;           system's.  Registers preserved.
+; hdr_gap - the same test on the header already in [hdrbuf].
+;
+; 'SC' and blanks (UMB.INC) or 'SC' and zeros (MS-DOS 6.22's own).
+;---------------------------------------------------------------------
+blk_gap:
+        cmp     dword ptr [blk+F8_OWNER],8
+        jne     bg_no
+        call    rd_hdr
+        jc      bg_no
+hdr_gap:
+        cmp     dword ptr [blk+F8_OWNER],8
+        jne     bg_no
+        cmp     word ptr [hdrbuf+RMCB_NAME],'CS'        ; "SC", as bytes
+        jne     bg_no
+        cmp     byte ptr [hdrbuf+RMCB_NAME+2],' '
+        je      bg_yes
+        cmp     byte ptr [hdrbuf+RMCB_NAME+2],0
+        jne     bg_no
+bg_yes:
+        stc
+        ret
+bg_no:
+        clc
+        ret
+
+;---------------------------------------------------------------------
+; rd_hdr - the sixteen-byte header of the block in [blk] into [hdrbuf]
+;          (DOS's: the name is at RMCB_NAME).  CF, and [hdrbuf] zero,
+;          if the kernel would not read it.  Registers preserved.
+; peek   - EBX = an address below 1MB, ECX = bytes, EDI -> where they
+;          go.  21h/F1h AL=20h, which a native program needs for any
+;          byte down there.  CF, and the buffer zero, on a refusal.
+;          Registers preserved.
+;---------------------------------------------------------------------
+rd_hdr:
+        push    ebx
+        push    ecx
+        push    edi
+        mov     ebx,dword ptr [blk+F8_ADDR]
+        mov     ecx,RMCB_SIZE
+        mov     edi,OFFSET hdrbuf
+        call    peek
+        pop     edi
+        pop     ecx
+        pop     ebx
+        ret
+
+peek:
+        push    eax
+        push    ecx
+        push    edi
+        mov     eax,(LMF_READ SHL 16) OR 0F120h
+        int     21h
+        pop     edi
+        pop     ecx
+        jnc     pk_out
+        push    ecx
+        push    edi
+        xor     al,al
+        cld
+        rep     stosb
+        pop     edi
+        pop     ecx
+        stc
+pk_out:
+        pop     eax
         ret
 
 ;---------------------------------------------------------------------
@@ -441,6 +604,446 @@ get_block:
         pop     edi
         pop     ebx
         pop     eax
+        ret
+
+;=====================================================================
+; classify - MEM /C: who has the memory below 1MB, then the summary in
+;            bytes, in MS-DOS 6.22's layout (its headings and lines,
+;            measured 2026-12-23: LT65.TXT, N7).
+;
+; A ROW FOR EACH OWNER, IN THE ORDER THE CHAIN MEETS THEM, as 6.22 has
+; it: a program's blocks - its own, its environment, what it asked for
+; - are one row whatever region they are in, and two copies of one
+; program are two rows (DOSKEY twice, measured).  The system's blocks
+; are the first row, named PMDOS as 6.22 names its own MSDOS; each
+; driver DEVICE= or DEVICEHIGH= loaded is a row of its own.  The free
+; blocks are the last.
+;
+; EVERY BLOCK'S HEADER IS IN ITS OWNER'S ROW, and a free block's is the
+; system's, so the columns add up to the summary's Conventional and
+; Upper exactly as survey counts them.  The 'SC' stretches are not
+; memory (survey) and only their headers are counted, with the system.
+;=====================================================================
+classify:
+        mov     edi,OFFSET rows         ; row 0: the system's
+        mov     dword ptr [edi+ROW_KEY],-1
+        mov     eax,dword ptr [c_sysname]
+        mov     dword ptr [edi+ROW_NAME],eax
+        mov     eax,dword ptr [c_sysname+4]
+        mov     dword ptr [edi+ROW_NAME+4],eax
+        mov     dword ptr [rows_n],1
+
+        mov     dword ptr [cl_col],ROW_CONV
+        mov     byte ptr [ld_region],F8_CONV
+        call    cl_walk
+        mov     dword ptr [cl_col],ROW_UPPER
+        mov     byte ptr [ld_region],F8_UPPER
+        call    cl_walk
+
+        mov     edx,OFFSET msg_c_title
+        call    print
+        mov     edx,OFFSET msg_c_head1
+        call    print
+        mov     edx,OFFSET msg_c_head2
+        call    print
+        mov     esi,OFFSET rows
+        mov     ecx,[rows_n]
+cf_rows:
+        call    row_out
+        add     esi,ROW_LEN
+        dec     ecx
+        jnz     cf_rows
+        mov     esi,OFFSET frow
+        call    row_out
+
+        mov     edx,OFFSET msg_c_sum
+        call    print
+        mov     edx,OFFSET msg_c_dash
+        call    print
+        mov     edx,OFFSET msg_row_conv
+        mov     eax,[c_total]
+        mov     esi,[c_used]
+        mov     edi,[c_free]
+        call    sum_row
+        mov     edx,OFFSET msg_row_upper
+        mov     eax,[u_total]
+        mov     esi,[u_used]
+        mov     edi,[u_free]
+        call    sum_row
+        mov     edx,OFFSET msg_row_sys
+        mov     eax,[x_osrsv]
+        mov     esi,eax
+        xor     edi,edi
+        call    sum_row
+        mov     edx,OFFSET msg_row_arena
+        mov     eax,[a_total]
+        mov     esi,[a_used]
+        mov     edi,[a_free]
+        call    sum_row
+        mov     edx,OFFSET msg_c_dash
+        call    print
+        mov     edx,OFFSET msg_row_tot
+        mov     eax,[t_total]
+        mov     esi,[t_used]
+        mov     edi,[t_free]
+        call    sum_row
+        call    crlf
+        mov     edx,OFFSET msg_c_under
+        mov     eax,[c_total]
+        add     eax,[u_total]
+        mov     esi,[c_used]
+        add     esi,[u_used]
+        mov     edi,[c_free]
+        add     edi,[u_free]
+        call    sum_row
+        call    crlf
+        mov     edx,OFFSET msg_c_exec
+        mov     eax,[c_largest]
+        call    big_row
+        mov     edx,OFFSET msg_c_umb
+        mov     eax,[u_largest]
+        call    big_row
+        ret
+
+;--- cl_walk - every block of the region in [ld_region] into the rows,
+;--- in the column [cl_col] names
+cl_walk:
+        xor     ebx,ebx
+clw_lp:
+        mov     dl,[ld_region]
+        call    get_block
+        jc      clw_out
+        call    cl_block
+        inc     ebx
+        cmp     ebx,BLOCKS_MAX
+        jb      clw_lp
+clw_out:
+        ret
+
+;--- cl_block - the block in [blk], counted in its row.  Registers
+;--- preserved.
+cl_block:
+        pushad
+        call    rd_hdr
+        mov     ecx,[cl_col]
+        mov     eax,dword ptr [blk+F8_OWNER]
+        or      eax,eax
+        jz      clb_free
+        cmp     eax,8
+        je      clb_sys
+
+        call    row_find                ; a program's: its row, or a new
+        jnc     clb_add                 ; one named for it
+        call    row_new
+        jc      clb_system              ; no room: cannot happen (ROWS_MAX)
+        call    prog_name
+        jmp     short clb_add
+
+clb_sys:
+        call    hdr_gap
+        jc      clb_hdr                 ; the display or a ROM
+        mov     eax,dword ptr [blk+F8_ADDR]
+        add     eax,RMCB_SIZE
+        call    drv_find                ; a driver's image starts the block
+        jc      clb_system
+        mov     eax,dword ptr [blk+F8_ADDR]
+        or      eax,ROWK_DRV
+        call    row_new
+        jc      clb_system
+        call    drv_name
+        jmp     short clb_add
+clb_system:
+        mov     edi,OFFSET rows
+clb_add:
+        mov     eax,dword ptr [blk+F8_SIZE]
+        add     eax,RMCB_SIZE
+        add     [edi+ecx],eax
+        jmp     short clb_out
+clb_free:
+        mov     eax,dword ptr [blk+F8_SIZE]
+        add     [frow+ecx],eax
+clb_hdr:
+        add     dword ptr [rows+ecx],RMCB_SIZE  ; the header, the system's
+clb_out:
+        popad
+        ret
+
+;--- row_find - EAX = a key.  EDI -> its row, or CF if there is none.
+;--- The system's row is never found this way.
+row_find:
+        push    ecx
+        mov     edi,OFFSET rows + ROW_LEN
+        mov     ecx,[rows_n]
+        dec     ecx
+        jz      rf_none
+rf_lp:
+        cmp     [edi+ROW_KEY],eax
+        je      rf_got
+        add     edi,ROW_LEN
+        dec     ecx
+        jnz     rf_lp
+rf_none:
+        pop     ecx
+        stc
+        ret
+rf_got:
+        pop     ecx
+        clc
+        ret
+
+;--- row_new - EAX = a key.  EDI -> a new row for it, empty, or CF when
+;--- the table is full.
+row_new:
+        push    ecx
+        mov     ecx,[rows_n]
+        cmp     ecx,ROWS_MAX
+        jae     rn_full
+        imul    edi,ecx,ROW_LEN
+        add     edi,OFFSET rows
+        inc     dword ptr [rows_n]
+        mov     [edi+ROW_KEY],eax
+        xor     ecx,ecx
+        mov     [edi+ROW_CONV],ecx
+        mov     [edi+ROW_UPPER],ecx
+        mov     [edi+ROW_NAME],ecx
+        mov     [edi+ROW_NAME+4],ecx
+        pop     ecx
+        clc
+        ret
+rn_full:
+        pop     ecx
+        stc
+        ret
+
+;--- prog_name - EDI -> a program's new row, EAX = its PSP segment.
+;--- The name DOS put in the header of the PSP's own block (lm_setname)
+;--- - believed when that header is one, owned by the PSP itself - or
+;--- else the name in this block's header, or else "???".  Registers
+;--- preserved.
+prog_name:
+        pushad
+        mov     ebp,edi
+        movzx   eax,ax
+        cmp     eax,V86_TPA SHR 4
+        jbe     pn_own                  ; no block starts down there
+        mov     edx,eax
+        shl     eax,4
+        lea     ebx,[eax-RMCB_SIZE]
+        mov     ecx,RMCB_SIZE
+        mov     edi,OFFSET namebuf
+        call    peek
+        jc      pn_own
+        cmp     byte ptr [namebuf+RMCB_SIG],'M'
+        je      pn_sig
+        cmp     byte ptr [namebuf+RMCB_SIG],'Z'
+        jne     pn_own
+pn_sig:
+        cmp     word ptr [namebuf+RMCB_OWN],dx
+        jne     pn_own
+        mov     esi,OFFSET namebuf + RMCB_NAME
+        call    name_copy
+        jnc     pn_out
+pn_own:
+        mov     esi,OFFSET hdrbuf + RMCB_NAME
+        call    name_copy
+        jnc     pn_out
+        mov     esi,OFFSET c_noname
+        call    name_copy
+pn_out:
+        popad
+        ret
+
+;--- drv_name - EDI -> a driver's new row; [hdrbuf] its block's header,
+;--- [devbuf] the device header the block starts with.  The block's
+;--- name when DOS gave it one; a character device's own name when it
+;--- did not; else "DRIVER" - a block device's header has no name, and
+;--- the file's is not kept (LT65.TXT, QUESTIONS FOR CHARLIE).
+;--- Registers preserved.
+drv_name:
+        pushad
+        mov     ebp,edi
+        mov     esi,OFFSET hdrbuf + RMCB_NAME
+        call    name_copy
+        jnc     dn_out
+        test    word ptr [devbuf+DEVH_ATTR],DEV_ATTR_CHAR
+        jz      dn_block
+        mov     esi,OFFSET devbuf + DEVH_NAME
+        call    name_copy
+        jnc     dn_out
+dn_block:
+        mov     esi,OFFSET c_drvname
+        call    name_copy
+dn_out:
+        popad
+        ret
+
+;--- name_copy - ESI -> eight bytes of a name, EBP -> a row.  Into the
+;--- row's name: up to a zero, the blanks at the end dropped, and a
+;--- control character, a '$' (which ends a 09h string) or a byte past
+;--- 7Eh shown as '?'.  CF, and the row's name untouched, if that
+;--- leaves nothing.  Registers preserved.
+name_copy:
+        pushad
+        mov     edi,OFFSET namewrk
+        xor     edx,edx                 ; the length, blanks at the end
+        xor     ebx,ebx                 ; not counted
+        mov     ecx,8
+nc_lp:
+        mov     al,[esi]
+        or      al,al
+        jz      nc_end
+        inc     esi
+        inc     ebx
+        cmp     al,' '
+        je      nc_put                  ; a blank: kept if more follows
+        jb      nc_odd
+        cmp     al,'$'
+        je      nc_odd
+        cmp     al,7Eh
+        jbe     nc_char
+nc_odd:
+        mov     al,'?'
+nc_char:
+        mov     edx,ebx                 ; the name reaches this far
+nc_put:
+        mov     [edi],al
+        inc     edi
+        dec     ecx
+        jnz     nc_lp
+nc_end:
+        or      edx,edx
+        jz      nc_none
+        lea     edi,[ebp+ROW_NAME]
+        mov     esi,OFFSET namewrk
+        mov     ecx,edx
+        cld
+        rep     movsb
+        mov     ecx,8
+        sub     ecx,edx
+        xor     al,al
+        rep     stosb
+        popad
+        clc
+        ret
+nc_none:
+        popad
+        stc
+        ret
+
+;--- drv_find - EAX = a flat address.  CF clear, and [devbuf] the header,
+;--- if a device header in the chain is there; CF if none is.  The chain
+;--- starts at NUL, in the DOS data segment (GLOL_NUL), and is followed
+;--- DEV_WALK links at most.  Registers preserved.
+drv_find:
+        pushad
+        mov     ebp,eax
+        mov     ebx,DOSDATA + GLOL_NUL
+        mov     edx,DEV_WALK
+        mov     edi,OFFSET devbuf
+        mov     ecx,DEVH_LEN
+df_lp:
+        call    peek
+        jc      df_none
+        cmp     ebx,ebp
+        je      df_got
+        movzx   eax,word ptr [devbuf+DEVH_NEXT]         ; the offset
+        cmp     eax,0FFFFh
+        je      df_none
+        movzx   ebx,word ptr [devbuf+DEVH_NEXT+2]       ; the segment
+        shl     ebx,4
+        add     ebx,eax
+        dec     edx
+        jnz     df_lp
+df_none:
+        popad
+        stc
+        ret
+df_got:
+        popad
+        clc
+        ret
+
+;--- row_out - ESI -> a row: its name, then the total, conventional and
+;--- upper columns, each in bytes and in KB.  Registers preserved.
+row_out:
+        pushad
+        mov     edx,OFFSET msg_2sp
+        call    print
+        lea     ebx,[esi+ROW_NAME]
+        mov     edi,OFFSET dv_name
+        mov     ecx,8
+ro_nm:
+        mov     al,[ebx]
+        or      al,al
+        jz      ro_nmend
+        mov     [edi],al
+        inc     ebx
+        inc     edi
+        dec     ecx
+        jnz     ro_nm
+ro_nmend:
+        mov     byte ptr [edi],'$'
+        mov     edx,OFFSET dv_name
+        mov     ebx,8
+        call    print_pad
+        mov     eax,[esi+ROW_CONV]
+        add     eax,[esi+ROW_UPPER]
+        mov     ebx,10
+        call    fig_k
+        mov     eax,[esi+ROW_CONV]
+        mov     ebx,11
+        call    fig_k
+        mov     eax,[esi+ROW_UPPER]
+        mov     ebx,11
+        call    fig_k
+        call    crlf
+        popad
+        ret
+
+;--- fig_k - EAX bytes, right-aligned EBX wide, then "(nK)" eight wide
+fig_k:
+        call    pdec_cw
+        mov     ebx,8
+        jmp     kpar_cw
+
+;--- sum_row - the summary's: the label at EDX sixteen wide, then EAX,
+;--- ESI and EDI right-aligned where 6.22's columns end.  Registers
+;--- preserved.
+sum_row:
+        pushad
+        push    edx
+        mov     edx,OFFSET msg_2sp
+        call    print
+        pop     edx
+        mov     ebx,16
+        call    print_pad
+        mov     ebx,12
+        call    pdec_cw
+        mov     eax,esi
+        mov     ebx,13
+        call    pdec_cw
+        mov     eax,edi
+        call    pdec_cw
+        call    crlf
+        popad
+        ret
+
+;--- big_row - the label at EDX thirty-one wide, EAX bytes fifteen wide
+;--- and "(nK)" nine.  Registers preserved.
+big_row:
+        pushad
+        push    edx
+        mov     edx,OFFSET msg_2sp
+        call    print
+        pop     edx
+        mov     ebx,31
+        call    print_pad
+        mov     ebx,15
+        call    pdec_cw
+        mov     ebx,9
+        call    kpar_cw
+        call    crlf
+        popad
         ret
 
 ;=====================================================================
@@ -744,8 +1347,134 @@ lvt_out:
 ; Output helpers
 ;=====================================================================
 
-; print - EDX -> a '$'-terminated string
-        CQ_PRINT print
+; print_raw - EDX -> a '$'-terminated string
+        CQ_PRINT print_raw
+
+;---------------------------------------------------------------------
+; print - EDX -> a '$'-terminated string; with /P, a pause after each
+;         screenful.  Registers preserved.
+;
+; THE PAUSE COMES BEFORE THE LINE THAT WOULD NOT FIT, not after the
+; one that filled the screen, so output that ends on a full screen
+; ends without one.  Lines are counted as they go out, which every
+; report here shares by printing through this; a line printed in
+; pieces is one line.  6.22 pauses after 24 lines on a 25-line screen
+; and not at all for 33 on a 50-line one, and puts its prompt in the
+; file when the report is redirected (measured 2026-12-23) - so does
+; this.  With standard input on NUL, or on a file with nothing left
+; in it, 6.22 prints the prompt and goes on (MEM /C /P < NUL, measured
+; 2026-12-23); here in_eof says so and no key is read.  The text goes
+; by 40h: a line is a piece of the string, with no '$' after it to end
+; a 09h.
+;---------------------------------------------------------------------
+print:
+        cmp     byte ptr [want_page],0
+        je      print_raw
+        pushad
+        mov     esi,edx
+pr_line:
+        mov     edi,esi
+pr_scan:
+        mov     al,[edi]
+        cmp     al,'$'
+        je      pr_tail
+        inc     edi
+        cmp     al,10
+        jne     pr_scan
+        call    pr_put                  ; [ESI, EDI): a line, LF and all
+        inc     dword ptr [pg_count]
+        mov     esi,edi
+        jmp     short pr_line
+pr_tail:
+        cmp     edi,esi
+        je      pr_out
+        call    pr_put                  ; the start of one
+pr_out:
+        popad
+        ret
+
+; pr_put - [ESI, EDI) to the standard output, after the pause if the
+; screen is full.  ESI and EDI preserved.
+pr_put:
+        mov     eax,[pg_count]
+        cmp     eax,[pg_max]
+        jb      pp_say
+        mov     edx,OFFSET msg_more
+        call    print_raw
+        call    in_eof                  ; nothing to read: no wait
+        jc      pp_go
+        mov     ah,08h                  ; a key, not shown
+        int     21h
+        or      al,al
+        jnz     pp_go
+        mov     ah,08h                  ; an extended key: its second
+        int     21h                     ; half, thrown away
+pp_go:
+        mov     dword ptr [pg_count],0
+pp_say:
+        mov     edx,esi
+        mov     ecx,edi
+        sub     ecx,esi
+        mov     ebx,1
+        mov     ah,40h
+        int     21h
+        ret
+
+;---------------------------------------------------------------------
+; in_eof - CF set when standard input can give nothing more: NUL, or a
+;          file at its end (4406h answers 0 there).  Another device -
+;          the console, a serial line - may still give a key: CF clear.
+;          CMD.ASM's in_eof, the same test.  Keeps every register.
+;---------------------------------------------------------------------
+in_eof:
+        pushad
+        xor     ebx,ebx
+        mov     ax,4400h
+        int     21h
+        jc      ine_no
+        test    dl,80h
+        jz      ine_file
+        test    dl,04h                  ; NUL
+        jz      ine_no
+        jmp     short ine_yes
+ine_file:
+        mov     ax,4406h
+        int     21h
+        jc      ine_no
+        or      al,al
+        jnz     ine_no
+ine_yes:
+        popad
+        stc
+        ret
+ine_no:
+        popad
+        clc
+        ret
+
+;--- pg_init - with /P, the lines on a page: the screen's rows less one
+;--- for the prompt, from the BIOS's count at 0040:0084 (rows less one
+;--- already).  A value no screen has is taken as 25 rows.
+pg_init:
+        cmp     byte ptr [want_page],0
+        je      pgi_out
+        push    ebx
+        push    ecx
+        push    edi
+        mov     ebx,0484h
+        mov     ecx,1
+        mov     edi,OFFSET pg_rows
+        call    peek
+        pop     edi
+        pop     ecx
+        pop     ebx
+        jc      pgi_out
+        movzx   eax,byte ptr [pg_rows]
+        cmp     eax,9
+        jb      pgi_out
+        mov     [pg_max],eax
+pgi_out:
+        ret
 
         CQ_CRLF_MSG crlf
 
@@ -823,6 +1552,28 @@ pdec_cw:
         pushad
         mov     edi,OFFSET numbuf + 23
         mov     byte ptr [edi],'$'
+        call    pc_build
+        jmp     short pc_pad
+
+; kpar_cw - EAX bytes as "(nK)", n rounded to the nearest KB as 6.22
+;           rounds it (480 bytes "(0K)", 565,984 "(553K)"), right-
+;           aligned in a field EBX wide
+kpar_cw:
+        pushad
+        add     eax,512
+        shr     eax,10
+        mov     edi,OFFSET numbuf + 21
+        mov     byte ptr [edi],'K'
+        mov     byte ptr [edi+1],')'
+        mov     byte ptr [edi+2],'$'
+        call    pc_build
+        dec     edi
+        mov     byte ptr [edi],'('
+        jmp     short pc_pad
+
+; pc_build - EAX in decimal, grouped, ending just before EDI; EDI comes
+; back at its first character.  At most thirteen of them.
+pc_build:
         xor     ebp,ebp                 ; digits since the last comma
         mov     ecx,10
 pc_lp:
@@ -833,7 +1584,7 @@ pc_lp:
         mov     [edi],dl
         inc     ebp
         or      eax,eax
-        jz      pc_pad
+        jz      pc_done
         cmp     ebp,3
         jne     pc_lp
         dec     edi
@@ -841,6 +1592,8 @@ pc_lp:
         mov     [edi],dl
         xor     ebp,ebp
         jmp     short pc_lp
+pc_done:
+        ret
 
 pc_pad:
         ; EBX = field width; pad with blanks on the left
@@ -890,6 +1643,22 @@ want_list   db  0
 free_only   db  0
 num_sep     db  ','                     ; the thousands separator, 38h's
             db  0
+want_class  db  0                       ; /C
+want_page   db  0                       ; /P
+pg_rows     db  0                       ; 0040:0084, as pg_init read it
+            db  0
+pg_count    dd  0                       ; lines on the screen since the
+pg_max      dd  24                      ; last pause, and how many fit
+t_total     dd  0                       ; every row of the summary,
+t_used      dd  0                       ; added up
+t_free      dd  0
+cl_col      dd  0                       ; ROW_CONV or ROW_UPPER
+rows_n      dd  0                       ; rows in use, the system's too
+frow        dd  0,0,0                   ; the free blocks, as a row
+            db  'Free',0,0,0,0
+c_sysname   db  'PMDOS',0,0,0           ; the system's row
+c_drvname   db  'DRIVER',0,0            ; a driver with no name to show
+c_noname    db  '???',0,0,0,0,0
 x_memkb     dd  0
 x_osrsv     dd  ARENA_BASE - HMA_BASE   ; OS Reserved: below the arena,
                                         ; and survey adds what is above it
@@ -964,12 +1733,35 @@ msg_1sp     db  ' ','$'
 msg_2sp     db  '  ','$'
 msg_crlf    db  13,10,'$'
 
+;--- /C: the headings and the lines under the table are MS-DOS 6.22's,
+;--- blank for blank (measured 2026-12-23, LT65.TXT N7)
+msg_c_title db  13,10,'Modules using memory below 1 MB:',13,10,13,10,'$'
+msg_c_head1 db  2 dup(' '),'Name',11 dup(' '),'Total',7 dup(' '),'='
+            db  3 dup(' '),'Conventional',3 dup(' '),'+',3 dup(' ')
+            db  'Upper Memory',13,10,'$'
+msg_c_head2 db  2 dup(' '),8 dup('-'),2 dup(' '),16 dup('-')
+            db  3 dup(' '),16 dup('-'),3 dup(' '),16 dup('-'),13,10,'$'
+msg_c_sum   db  13,10,'Memory Summary:',13,10,13,10
+            db  2 dup(' '),'Type of Memory',7 dup(' '),'Total',3 dup(' ')
+            db  '=',4 dup(' '),'Used',4 dup(' '),'+',4 dup(' '),'Free'
+            db  13,10,'$'
+msg_c_dash  db  2 dup(' '),16 dup('-'),2 dup(' '),10 dup('-')
+            db  3 dup(' '),10 dup('-'),3 dup(' '),10 dup('-'),13,10,'$'
+msg_c_under db  'Total under 1 MB','$'
+msg_c_exec  db  'Largest executable program size','$'
+msg_c_umb   db  'Largest free upper memory block','$'
+msg_more    db  'Press any key to continue . . .',13,10,'$'
+msg_many    db  'Too many parameters - $'
+
 msg_badsw   db  'Invalid switch',13,10,'$'
 msg_usage   db  'Displays the amount of used and free memory in your system.',13,10,13,10
-            db  'MEM [/DEBUG | /FREE]',13,10,13,10
+            db  'MEM [/CLASSIFY | /DEBUG | /FREE] [/PAGE]',13,10,13,10
+            db  '  /CLASSIFY or /C  Lists the memory each program and driver below',13,10
+            db  '                   1 MB uses, then the totals in bytes.',13,10
             db  '  /DEBUG or /D     Displays every memory block in both arenas, with',13,10
             db  '                   its owner and status, and the 32-bit drivers.',13,10
-            db  '  /FREE or /F      Displays only the free memory blocks.',13,10,'$'
+            db  '  /FREE or /F      Displays only the free memory blocks.',13,10
+            db  '  /PAGE or /P      Waits for a key after each screenful.',13,10,'$'
 
 ;---------------------------------------------------------------------
 ; The BSS: buffers the loader zeroes past the image, so that they take
@@ -983,7 +1775,12 @@ dv_row      EQU     hexbuf + 12         ; a 32-bit driver, as NDF_INFO
                                         ; answers
 dv_name     EQU     dv_row + ND_LEN     ; 12: its name, '$'-ended
 ctry_buf    EQU     dv_name + 12        ; 34: 38h's country block
-MEM_BSS     EQU     F8_LEN + 24 + 12 + ND_LEN + 12 + 34
+hdrbuf      EQU     ctry_buf + 34       ; 16: a block's header (rd_hdr)
+namebuf     EQU     hdrbuf + 16         ; 16: the header of a PSP's block
+devbuf      EQU     namebuf + 16        ; 20: a device header (drv_find)
+namewrk     EQU     devbuf + 20         ; 8: a name as name_copy cleans it
+rows        EQU     namewrk + 8         ; /C's table
+MEM_BSS     EQU     (rows - img_end) + ROWS_MAX * ROW_LEN
 
 _MEM    ENDS
         END

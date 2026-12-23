@@ -48322,3 +48322,116 @@ nothing else; then RUNTESTS -All matched 137 x 7 and both display rows,
 and NLSTESTS matched.  375 warnings.  IMAGES; the VM's HD16 and HD32
 with PMDOS.SYS and RMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's
 boot check the same.
+THE ACTIVE PRIMARY FIRST ON EVERY OTHER DISK, AND A GPT START FROM A
+LATER VOLUME AS C: (2026-12-23; AFTER-REVIEW.TXT item 65, Q1 Q2 Q4;
+C:\Temp\pmk\lt65\LT65.TXT)
+
+WHAT WAS WRONG.
+  Q1: on a disk the machine did not start from, pass 1 gave the disk's
+  letter to the first primary.  MS-DOS 6.22 gives it to the ACTIVE
+  primary: a second disk with slot 1 active has slot 1 as D:.
+  Q2: a start from the second volume of a GPT disk (or a later one)
+  made the first volume C: and the boot drive: "Bad or missing command
+  interpreter" when that volume had no shell.
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU on a copy of the 86Box
+"DOS 6.22" disk, test disks made by 6.22's FORMAT: with three more
+disks, slot 0, 1 and 3 active, the active primaries are D: E: F:, then
+the logical drives, then the other primaries; with none active, or an
+active entry of type 07h, the first primary; started from its own
+diskette, every hard disk by its active entry; eight hard disks (four
+on an AHCI card) the same, to Z:, with "WARNING! Logical drives past
+Z: exist and will be ignored".  6.22 reads no GPT: Q2 follows F9.
+
+WHAT CHANGED.
+  - ds_primary ranks the entries: the one started from (F9), then an
+active one on any disk but the one started from, then the first.
+ds_isboot (new) says which disk was started from: GV_BOOTDRV, unless
+the start was a CD with no emulation; ds_isstart uses it.
+  - ds_gptstart (new): on the disk started from, the GPT slot of the
+volume that begins where the started volume does (ds_started); pass
+1 takes it and pass 3 the others in table order.
+  Routines: FAT.INC ds_primary, ds_isstart, ds_isboot (new),
+ds_gptfirst, ds_gptstart (new); dp_actrank in the pad after ds_isgpt.
+  Files: DOS\FAT.INC.
+  NEW SIZES: BIN\PMDOS.SYS 220,721 (the same).
+
+TESTED.  Built: 375 warnings, 4 "error" lines, no "find:", and MKHD
+said "IMAGES\MULTI.IMG ready."  In QEMU, d9481fb against the new:
+HD16 with the same disks as 6.22 gave 6.22's letters to P: (C: and
+the started disk's letters as before); the PM-DOS boot diskette with
+two of them gave 6.22's letters exactly; eight hard disks (limit),
+6.22's to P:; MULTI.IMG as the second disk, a CD and MOUNT as before
+(the CD and the mounted image after the disks); WfW 3.11: a DOS box
+has the prompt's letters.  GPT: started from the 2nd of 2, the 14th
+of 14 (C: to P:) and the 16th of 16 volumes: C: is the started
+volume, boot drive C:, its AUTOEXEC.BAT ran (before: no shell);
+started from the first, and a GPT disk not started from: as before.
+RUNTESTS -All and NLSTESTS: no difference from this change.  Started
+from a USB stick (C:), a second disk with slot 1 active: D: is slot 1
+(before: slot 0).
+Merged here on 792eddd with the MEM change below; the tests and the
+VM are under that entry.
+MEM /C (/CLASSIFY) AND /P (/PAGE), AND UPPER MEMORY COUNTED WITHOUT
+THE DISPLAY AND THE ROMS (2026-12-23; AFTER-REVIEW.TXT item 65 N7;
+C:\Temp\pmk\lt65\LT65.TXT)
+
+WHAT WAS WRONG.
+  MEM /C and MEM /P were "Invalid switch".  NOTES.TXT's "MEM /C works"
+  of 2026-08-19 was MS-DOS's own MEM in a box.  Plain MEM counted the
+  'SC' blocks - the display and the ROMs, which the upper chain steps
+  over - as upper memory in use: Upper 289K, 177K used, with 9K loaded
+  high.
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU (with DEVICEHIGH and
+LOADHIGH, without UMBs, with no HIMEM, and in WfW 3.11 boxes): MEM /C
+lists one row per owner below 1MB in the order the chain meets them -
+MSDOS first, each driver, each program (two DOSKEYs are two rows),
+Free last - in bytes and KB rounded to the nearest, then the summary
+in bytes, Total under 1 MB and the two largest blocks.  /P stops after
+24 lines on a 25-line screen with "Press any key to continue . . .",
+also into a redirected file, and not at all on 50 lines; with input
+from NUL or a file run dry it goes on without a key.  /C with /D, /F
+or /C: "Too many parameters - /F".
+
+WHAT CHANGED.
+  - MEM /C: 6.22's headings and lines; rows PMDOS (the system's
+blocks), each DEVICE= driver, each program, Free; the summary in bytes
+with PM-DOS's own rows (as plain MEM's).  A driver is named by its
+block, else by a character device's name, else DRIVER (DEVICE= leaves
+the block unnamed).
+  - /P with any report: the screen's rows less one (0040:0084); no
+key is read when standard input is NUL or a file at its end.
+  - /C with /D, /F or /C: "Too many parameters - " and the switch.
+  - Upper memory leaves the 'SC' blocks out (their headers counted), in
+the summary and in /C.
+  - MEM /? lists /CLASSIFY and /PAGE.
+  Routines: MEM.ASM classify, cl_walk, cl_block, row_find, row_new,
+prog_name, drv_name, name_copy, drv_find, row_out, fig_k, sum_row,
+big_row, blk_gap, hdr_gap, rd_hdr, peek, kpar_cw, pc_build, print (now
+pages), pg_init, in_eof, me_many (all new); survey (upper, the totals), the
+switches.
+  Files: CMD\MEM\MEM.ASM.
+  NEW SIZES: BIN\MEM.EXE 5,793 (3,336).
+
+TESTED.  In QEMU: MEM /C with SETVER, ANSI.SYS high and 6.22's
+RAMDRIVE low, DOSKEY high and low: the columns add up to Conventional
+and Upper; with 12 drivers and 6 DOSKEYs, high and low (limit), /P
+stopped once at 25 lines, at the prompt and redirected, and not at 50
+lines; MEM /C /P < NUL, and with one key in a file, went on (a first
+draft hung on NUL).  A full RUNTESTS -All -Update moved MEM.OUT on the
+nine rows (Upper without the 'SC' blocks), RMTEST.OUT on the seven CPU
+rows and CACHETST.OUT on the six from 486-32 up (MEM.EXE is two
+clusters longer on the test disk; with the old MEM.EXE they matched);
+NLSTESTS matched.  In a WfW 3.11 box MEM says "This application
+requires 32-bit DOS mode." as before.
+Merged here on 792eddd, with the change above: BIN\MEM.EXE the agent's
+bytes; BIN\PMDOS.SYS 220,721 (FS63's change is in it too, so not the
+agent's bytes); no other file in BIN changed.  A full RUNTESTS -All
+-Update moved MEM.OUT on the nine rows, RMTEST.OUT on the seven CPU
+rows and CACHETST.OUT on the six from 486-32 up, byte for byte as the
+agent's, and nothing else; then RUNTESTS -All matched on all nine
+rows, and NLSTESTS matched.  375 warnings.  IMAGES; the VM's HD16 and
+HD32 with PMDOS.SYS and MEM.EXE, and PMDOS.IMG whole from IMAGES; the
+VM's boot check the same but MEM's Upper row (256 144 111 -> 112 0
+111) and CHKDSK's two more clusters for MEM.EXE.
