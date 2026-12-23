@@ -47876,3 +47876,81 @@ nothing.  RUNTESTS -All matched 137 x 7 and both display rows,
 NLSTESTS matched, no baseline moved.  IMAGES; the VM's HD16 and HD32
 with PMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's boot check
 the same.
+AN ABORT IN COMMAND.COM'S OWN COMMAND IS AN ABORT, AS ON MS-DOS 6.22
+(2026-12-23; AFTER-REVIEW.TXT item 61 N1, N2 and N7;
+C:\Temp\pmk\s61\S61.TXT)
+  - PM-DOS's COMMAND.COM made an Abort answered in one of its own
+commands a Fail, and the command went on failing: DIR A: with no
+diskette asked four times and said "Stopped by Fail", and an Abort of
+a redirected write said "Stopped by Fail".  The answer now stands.  DOS
+sends the shell, its own parent, to its terminate address with its
+files and memory kept, and the command is dropped there: DIR A: asks
+once and the prompt comes back, and an Abort says nothing, as on 6.22.
+In a box this rests on item 61's B5 (RMDOS keeps such a process's
+handles and memory).  A Fail still says "Stopped by Fail".
+  - Under COMMAND /C a batch file whose command ended in Abort went no
+further.  It now goes on with its next line, as 6.22's does, for an
+Abort in a program and in the shell's own command alike.  A ^C under
+/C still ends it, as on 6.22.  Outside /C "Terminate batch job (Y/N)?"
+is still asked after an Abort; 6.22 asks nothing there (S61's NEW
+DIFFERENCES 1, left for Charlie).
+  - An Abort in a FOR's command, or in a batch file a FOR has CALLed,
+ends that command only: the FOR goes on with its next item and the
+CALLed file with its next line, as on 6.22.  An Abort while the batch
+file itself is read (its diskette taken out) ends every batch file
+with no word and no question, as on 6.22; it said "Batch file
+missing".
+  Routines: COMMAND.ASM int24_hand (the turn to Fail is gone),
+abort_entry, abort_endbat and exec_frame (new), abandon and
+abandon_cmd (split), main_loop, exec_program; BATFILE.INC for_run,
+run_until, bat_read.
+  Files: CMD\COMMAND\COMMAND.ASM, CMD\COMMAND\BATFILE.INC.
+  NEW SIZES: BIN\COMMAND.COM 39,203 (39,067), with the handle fix
+below; what stays in memory, the stack with it, is 144 bytes more
+(2,467 paragraphs, was 2,458), in every box whose shell it is.
+
+CMD.EXE'S DATE AND TIME SHOW AND ASK AS COMMAND.COM'S (2026-12-23;
+AFTER-REVIEW.TXT item 61 N19; C:\Temp\pmk\s61\S61.TXT)
+  - "Invalid date" and "Invalid time" have a blank line in front, for
+an answer typed or read from a file and for a date or time given on
+the line, as in COMMAND.COM and on MS-DOS 6.22.
+  - TIME shows the time in the country's form: twelve-hour with a or
+p where the country has a 12-hour clock (" 1:02:06.50p", midnight
+"12:05:00.50a"), 24-hour where it keeps one ("13:05:00,50" under
+COUNTRY=049).  It was always 24-hour.  TIME /T and PROMPT's $T are
+as they were.
+  Routines: CMD.ASM cmd_time, ptime_12 and pt_ampm (new), ptime_short
+(now on pt_ampm); msg_baddate, msg_badtime.
+  Files: CMD\CMD.ASM.
+  NEW SIZES: BIN\CMD.EXE 48,637 (48,613).  No other file in BIN
+changed.
+Tested in QEMU against MS-DOS 6.22 at its prompt, in WfW 3.11 boxes
+with PM-DOS's COMMAND.COM as the shell and at the PM-DOS prompt, with
+a diskette taken out while a program or PAUSE wrote to it and with a
+write-protected one: COMMAND /C and plain batch files whose program or
+own command (PAUSE > A:, DIR A:) ended in Abort, Y and N to the batch
+question, FOR over DIR A: and over CALL of a file with DIR A: in it, a
+batch whose last line is DIR A: with no line end, a batch file on a
+diskette taken out at its PAUSE, DIR A: in a second COMMAND at the
+PM-DOS prompt, and DIR A: and a typed FOR over it in a second COMMAND
+in a box and on MS-DOS 6.22 itself.  DATE and TIME typed and from
+files, good and bad answers, on the line, Enter alone, answers of 39
+and 140 characters, TIME after 9:05, 13:05, 0:05, 12:05 and
+23:59:59.99, under the US and COUNTRY=049, in both shells.  RUNTESTS
+-All matched 137 x 7 and both display rows, and NLSTESTS matched; no
+baseline moved.  375 warnings.
+  - Found in the merge review, a bug the change made reachable: >> onto
+a file reads the file's last byte, for a ^Z to write over, between the
+open and redir_push, and the handle was in no table there.  A ^C at
+that read left the file open for good, and now an Abort did too (it
+was a Fail before, which went on to redir_push).  open_output now
+keeps the handle in h_misc until oo_have, so abandon closes it.  In
+QEMU under the new COMMAND.COM and the old: >> onto a file ending in
+^Z wrote over the ^Z, 25 appends by a FOR and DIR /? after them gave
+the same files byte for byte.  The read failing there was not made to
+happen (it needs a disk that fails between an open and a read).
+Merged here on 89bc775: BIN\CMD.EXE the agent's bytes, COMMAND.COM the
+agent's with the handle fix (9 bytes), no other file in BIN changed;
+RUNTESTS -All matched 137 x 7 and both display rows, NLSTESTS matched,
+no baseline moved.  375 warnings.  IMAGES and the VM with item 61's
+kernel round (the next entry).

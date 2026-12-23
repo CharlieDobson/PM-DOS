@@ -118,6 +118,7 @@ start:
 ;=====================================================================
 main_loop:
         mov     sp,[main_sp]
+        mov     word ptr [ab_sp],0      ; no exec_frame is left on the stack
         mov     byte ptr [cc_broken],0
         mov     byte ptr [call_flag],0
         mov     byte ptr [out_fail],0   ; the prompt is written (out_w)
@@ -130,16 +131,8 @@ main_loop:
         pop     si
         setne   byte ptr [crlf_owed]
         call    exec_line
-        cmp     byte ptr [crit_abort],0
-        je      main_loop
-        ; Abort, answered at the Abort, Retry, Fail? prompt in one of
-        ; our own commands.  The handler turned it into Fail so that DOS
-        ; would not terminate the shell (see int24_hand); the command
-        ; has now failed its way out, and in a batch file the question
-        ; DOS asked after an Abort is still owed.
-        mov     byte ptr [crit_abort],0
-        call    ask_endbat
-        jmp     main_loop
+        jmp     main_loop               ; (an Abort comes back through
+                                        ; abort_entry)
 
 ;---------------------------------------------------------------------
 ; get_command - the next line to run.  CF clear: SI -> it, ASCIIZ.
@@ -996,6 +989,11 @@ rdn_term:
 ; >> onto a file that ends in ^Z backs up over it, as DOS did, or
 ; everything appended would sit after the end-of-file mark where TYPE
 ; and every ASCII copy would never see it.
+;
+; THE FILE IS h_misc's WHILE IT IS READ for the ^Z, until it goes back
+; to redir_push: an Abort answered at that read (abort_entry), or a ^C
+; (cmd_home), closes it with the command's other files (abandon).  It
+; was in no table there, and stayed open for good.
 ;---------------------------------------------------------------------
 open_output:
         push    bx
@@ -1007,6 +1005,7 @@ open_output:
         int     21h
         jc      oo_wronly
         mov     bx,ax
+        mov     [h_misc],ax             ; abandon's, until oo_have
         xor     cx,cx
         xor     dx,dx
         mov     ax,4202h
@@ -1060,6 +1059,7 @@ oo_create:
         jc      oo_fail
         mov     bx,ax
 oo_have:
+        mov     word ptr [h_misc],-1    ; redir_push's from here
         mov     ax,bx
         clc
 oo_fail:
@@ -1140,14 +1140,14 @@ rp_out:
         ret
 
 ; THE ENTRY LEAVES RD_STACK AFTER THE CLOSE, NOT BEFORE.  The close can
-; meet a disk that is gone, and an Abort we could not turn into a Fail
-; (int24_hand) comes back through abort_entry, whose abandon pops only
-; what rd_stack still holds.  An entry taken off first left 0 or 1
-; empty for good, and the shell wrote nothing more, its prompt
-; included (measured on MS-DOS 6.22, 2026-12-22, H57 R1).  Popped
-; again, the entry's 3Eh does nothing: before any INT 24h is asked DOS
-; has emptied the slot and let the file's reference go, so the second
-; close is error 6 alone - on 6.22, in RMDOS and in the kernel (H57 R1).
+; meet a disk that is gone, and an Abort there (int24_hand) comes back
+; through abort_entry, whose abandon pops only what rd_stack still
+; holds.  An entry taken off first left 0 or 1 empty for good, and the
+; shell wrote nothing more, its prompt included (measured on MS-DOS
+; 6.22, 2026-12-22, H57 R1).  Popped again, the entry's 3Eh does
+; nothing: before any INT 24h is asked DOS has emptied the slot and let
+; the file's reference go, so the second close is error 6 alone - on
+; 6.22, in RMDOS and in the kernel (H57 R1).
 redir_pop:
         push    ax
         push    bx
@@ -1736,9 +1736,11 @@ ep_tailend:
         je      ep_broken               ; the critical error prompt
         cmp     ah,2
         jne     ep_out
-ep_broken:
         mov     byte ptr [cc_broken],1  ; its FOR or pipeline goes with it,
-        call    ask_endbat              ; whatever the batch answer
+        jmp     abort_endbat            ; whatever the batch answer
+ep_broken:
+        mov     byte ptr [cc_broken],1
+        call    ask_endbat
 ep_out:
         ret
 
@@ -1790,25 +1792,90 @@ int23_hand:
         retf
 
 ;---------------------------------------------------------------------
-; cmd_home - abandon the command and go back to the loop, asking the
-;            batch question on the way if a batch file is running.
-; abort_entry - the same, arrived at from DOS: our PSP's terminate
-;               address points here (see init), and this is where DOS
-;               sends us after it has "terminated" us for an Abort we
-;               could not turn into a Fail.  Being our own parent is
-;               what makes DOS leave our memory and files alone.
+; abort_entry - an Abort answered in one of our own commands, arrived at
+;               from DOS: our PSP's terminate address points here (see
+;               init), and this is where DOS sends us after it has
+;               "terminated" us.  Being our own parent is what makes DOS
+;               leave our memory and files alone.  The command is
+;               abandoned and the loop that ran it goes on: main_loop, or
+;               the innermost exec_frame - a FOR's next item, the next
+;               line of a file a FOR has CALLed.
+;
+; NO LINE END OF ITS OWN, as MS-DOS 6.22 writes none after an Abort:
+; the blank line under "Abort, Retry, Fail?a" at the prompt is the
+; prompt's own (crlf_owed, set for the line that ran), and a batch file
+; goes on with its next line straight under it (measured 2026-12-23,
+; S61 m622DA, m622DZN).  The batch question is abort_endbat's.
 ;---------------------------------------------------------------------
 abort_entry:
         cli
         mov     ax,cs
         mov     ss,ax
         mov     sp,cs:[main_sp]
+        cmp     word ptr cs:[ab_sp],0
+        je      ae_stack
+        mov     sp,cs:[ab_sp]           ; the frame's, past its exec_line
+ae_stack:
         sti
         mov     ds,ax
         mov     es,ax
         cld
         call    set_vectors             ; DOS put the parent's back
-        jmp     short ch_common
+        ; THE BATCH FILE ITSELF COULD NOT BE READ (bat_read): every batch
+        ; file ends there, with no word and no question, as MS-DOS 6.22's
+        ; does with its diskette taken out (measured 2026-12-23, S61
+        ; m622BD, m622BC).  Read again, it would only be asked about again.
+        cmp     byte ptr [br_live],0
+        je      ae_where
+        mov     byte ptr [br_live],0
+        call    bat_end_all
+ae_where:
+        cmp     word ptr [ab_sp],0
+        jne     ae_frame
+        call    abandon
+        call    abort_endbat
+        jmp     main_loop
+ae_frame:
+        call    abandon_cmd
+        call    abort_endbat
+        jmp     ef_back                 ; as if exec_line had returned
+
+;---------------------------------------------------------------------
+; exec_frame - exec_line with a place for abort_entry to come back to,
+;              for the lines that FOR (for_run) and a file a FOR has
+;              CALLed (run_until) run.  AN ABORT IN OUR OWN COMMAND THERE
+;              ENDS THAT COMMAND ONLY: the FOR goes on with its next item,
+;              the CALLed file with its next line, as MS-DOS 6.22's do
+;              (measured 2026-12-23: FOR %%A IN (1 2) DO DIR A: asks twice
+;              and goes on, S61 m622FC1, FD1; FOR ... DO CALL Z3.BAT runs
+;              Z3.BAT's line after its DIR A:, twice, m622FC2, FD2).  The
+;              old build made that Abort a Fail, and the loop went on that
+;              way.  Frames nest; main_loop runs outside them all (ab_sp
+;              0).  SI -> the line, as for exec_line; no register is kept.
+;---------------------------------------------------------------------
+exec_frame:
+        push    word ptr [ab_sp]
+        push    word ptr [ab_rd]
+        push    word ptr [ab_pipe]
+        mov     ax,[rd_depth]           ; what is in force now stays
+        mov     [ab_rd],ax
+        mov     al,[pb_live]
+        shl     al,1
+        or      al,[pa_live]
+        xor     ah,ah
+        mov     [ab_pipe],ax
+        mov     [ab_sp],sp
+        call    exec_line
+ef_back:
+        pop     word ptr [ab_pipe]
+        pop     word ptr [ab_rd]
+        pop     word ptr [ab_sp]
+        ret
+
+;---------------------------------------------------------------------
+; cmd_home - abandon the command and go back to the loop, asking the
+;            batch question on the way if a batch file is running.
+;---------------------------------------------------------------------
 cmd_home:
         cli
         mov     ax,cs
@@ -1818,7 +1885,6 @@ cmd_home:
         mov     ds,ax
         mov     es,ax
         cld
-ch_common:
         call    abandon
         call    crlf
         call    ask_endbat
@@ -1827,13 +1893,23 @@ ch_common:
                                         ; under "^C" (SHELL3 q\m6r3)
 
 ;---------------------------------------------------------------------
-; abandon - undo everything a command in progress may have left: the
-;           files it had open, the redirections in force, the pipe
-;           files, the memory it borrowed, the DTA.
+; abandon     - undo everything a command in progress may have left: the
+;               files it had open, the redirections in force, the pipe
+;               files, the memory it borrowed, the DTA, and every FOR.
+; abandon_cmd - the same for the command an exec_frame ran, leaving what
+;               was there when the frame began: the redirections below
+;               ab_rd, the pipe files ab_pipe names, and the FORs.
 ;---------------------------------------------------------------------
 abandon:
         mov     byte ptr [for_active],0
+        mov     word ptr [ab_rd],0
+        mov     word ptr [ab_pipe],0
+        call    abandon_cmd
+        jmp     for_unpark
+
+abandon_cmd:
         mov     byte ptr [call_flag],0
+        mov     byte ptr [br_live],0    ; (h_bat is closed below)
         mov     si,OFFSET open_hdls
         mov     cx,OPEN_SLOTS
 ab_close:
@@ -1847,8 +1923,14 @@ ab_nc:
         add     si,2
         loop    ab_close
 ab_redir:
-        call    redir_pop               ; every one, from the inside out
-        jnc     ab_redir
+        mov     ax,[rd_depth]           ; from the inside out
+        cmp     ax,[ab_rd]
+        jbe     ab_pa
+        call    redir_pop
+        jmp     ab_redir
+ab_pa:
+        test    byte ptr [ab_pipe],1
+        jnz     ab_pb
         cmp     byte ptr [pa_live],0
         je      ab_pb
         mov     dx,OFFSET pa_name
@@ -1856,6 +1938,8 @@ ab_redir:
         int     21h
         mov     byte ptr [pa_live],0
 ab_pb:
+        test    byte ptr [ab_pipe],2
+        jnz     ab_mem
         cmp     byte ptr [pb_live],0
         je      ab_mem
         mov     dx,OFFSET pb_name
@@ -1864,9 +1948,7 @@ ab_pb:
         mov     byte ptr [pb_live],0
 ab_mem:
         call    work_free
-        call    for_unpark
-        call    set_dta
-        ret
+        jmp     set_dta
 
 ;---------------------------------------------------------------------
 ; ask_endbat - "Terminate batch job (Y/N)?", if a batch file is running.
@@ -1894,6 +1976,22 @@ aeb_out:
         ret
 
 ;---------------------------------------------------------------------
+; abort_endbat - the batch question after an Abort at the critical
+;                error prompt: a child's (exec_program's 4Dh says 2) or
+;                our own (abort_entry).  UNDER /C THE BATCH FILE GOES ON
+;                with its next line, as MS-DOS 6.22's does (H57 R1 n622,
+;                pn622; S61 m622CX, CY, CZ), where a ^C ends it
+;                (ask_endbat).  Until 2026-12-23 an Abort ended it there
+;                too.  Elsewhere the question is asked, as before; 6.22
+;                asks none after an Abort and goes on (S61 m622DXN, DYN,
+;                DZN: AFTER-REVIEW item 61, a new difference).
+;---------------------------------------------------------------------
+abort_endbat:
+        cmp     byte ptr [single_mode],SM_DONE
+        jne     ask_endbat
+        ret
+
+;---------------------------------------------------------------------
 ; int24_hand - Abort, Retry, Ignore, Fail?
 ;
 ; ONLY 01h-0Ch MAY BE CALLED HERE, which is DOS's rule and not ours:
@@ -1904,12 +2002,17 @@ aeb_out:
 ; handles 0 and 1 are pointed at OUR standard error for the length of
 ; the question (savhand/resthand), and put back after.
 ;
-; ABORT in one of our own commands would have DOS terminate the shell.
-; Where Fail is allowed, the answer becomes Fail and crit_abort is set:
-; the command fails its way out and the main loop asks the batch
-; question an Abort would have.  Where it is not, Abort it is, and DOS
-; brings us back through abort_entry.  In a child's command, Abort is
-; Abort: the child ends and our EXEC returns.
+; ABORT IS ABORT, in our own commands as in a child's.  A child ends and
+; our EXEC returns; in one of ours DOS "terminates" the shell, which is
+; its own parent, and so is sent to abort_entry with its memory and
+; files kept: one question, then the prompt, as MS-DOS 6.22's DIR A:
+; with no diskette (H57 d622b; S61 m622DA, m622DS).  Until 2026-12-23
+; the answer was made a Fail where Fail was allowed, so that the shell
+; would not be terminated: DIR A: then asked four times and said
+; "Stopped by Fail", and an Abort of a write said "Stopped by Fail"
+; (AFTER-REVIEW item 61 N7, N2).  A box's RMDOS keeps the handles and
+; memory of a process that is its own parent since item 61's B5
+; (2026-12-22), as DOS does.
 ;---------------------------------------------------------------------
 int24_hand:
         sti
@@ -2066,20 +2169,7 @@ ce_keyok:
         mov     si,OFFSET ce_crlf
         call    ce_puts
         call    resthand
-        mov     al,bl
-        cmp     al,2
-        jne     ce_answer
-        push    ax
-        mov     ah,62h                  ; Abort: whose command?
-        int     21h
-        pop     ax
-        mov     cx,cs
-        cmp     bx,cx
-        jne     ce_answer               ; a child's: let DOS end it
-        test    byte ptr [ce_flags],CE_FAIL_OK
-        jz      ce_answer               ; must be Abort: see abort_entry
-        mov     byte ptr [crit_abort],1
-        mov     al,3
+        mov     al,bl                   ; the answer, as given
 ce_answer:
         pop     es
         pop     ds
@@ -3786,7 +3876,9 @@ echo_on     db  1
 crlf_owed   db  1                       ; a line end before the next prompt
 errlevel    db  0
 crit_fail   db  0
-crit_abort  db  0
+ab_sp       dw  0                       ; exec_frame's SP for abort_entry, 0:
+ab_rd       dw  0                       ; none; rd_depth at its start, and
+ab_pipe     dw  0                       ; pa_live (bit 0), pb_live (bit 1)
 call_flag   db  0
 ga_quoted   db  0                      ; get_arg's argument had a quote
 ga_from     dw  0                       ; ...and its text, for parse_err
@@ -3799,6 +3891,7 @@ for_active  db  0
 cc_broken   db  0                       ; a child ended by ^C or Abort: the
                                         ; FOR or pipe it was part of stops
 bat_gone    db  0
+br_live     db  0                       ; bat_read has the file in hand
 prog_isbat  db  0
 pa_live     db  0
 pb_live     db  0

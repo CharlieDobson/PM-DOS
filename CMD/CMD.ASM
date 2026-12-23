@@ -7308,7 +7308,10 @@ vl_none:
 ; 2026-12-13): DATE alone shows the date and asks for a new one, and
 ; Enter alone keeps the date.  A date that will not do - typed in
 ; answer, or given on the line - is answered and asked for again,
-; without the date shown again.  /T (NT 4.0's) shows the date and asks
+; without the date shown again.  A BLANK LINE COMES BEFORE "Invalid
+; date", as in COMMAND.COM and MS-DOS 6.22 (measured 2026-12-23, S61
+; m622DT1, m622DT2; AFTER-REVIEW item 61 N19): there was none until
+; 2026-12-23.  /T (NT 4.0's) shows the date and asks
 ; nothing.  Until 2026-12-13 DATE alone only showed the date.  The
 ; words are this shell's and COMMAND.COM's, as "Current date is" and
 ; "Invalid date" were already: "Enter new date (mm-dd-yy): " in the
@@ -7471,10 +7474,14 @@ chcp_bad:
 
 ;=====================================================================
 ; TIME [/T | hh:mm[:ss[.hh]]] - shown, asked and answered as DATE is
-; (NT 3.51's and NT 4.0's CMD.EXE, measured 2026-12-13).  The time is
-; shown NT's way, with hundredths and on a 24-hour clock, by ptime_now:
-; "Current time is 16:39:05.77".  It was "16:39:05".  TIME /T is NT
-; 4.0's short form, ptime_short: " 4:39p".
+; (NT 3.51's and NT 4.0's CMD.EXE, measured 2026-12-13).  THE TIME IS
+; SHOWN IN THE COUNTRY'S FORM, by ptime_12, as COMMAND.COM's TIME and
+; MS-DOS 6.22's show it (measured 2026-12-23, S61 m622DT1, m622DT2;
+; AFTER-REVIEW item 61 N19): "Current time is  4:39:05.77p", or
+; "16:39:05.77" where the country keeps a 24-hour clock.  It was NT's
+; 24-hour form whatever the country (ptime_now, PROMPT's $T), and
+; "16:39:05" before 2026-12-13.  TIME /T is NT 4.0's short form,
+; ptime_short: " 4:39p".
 ;=====================================================================
 cmd_time:
         mov     esi,[arg_ptr]
@@ -7494,7 +7501,7 @@ time_t:
 time_show:
         mov     edx,OFFSET msg_curtime
         call    print
-        call    ptime_now
+        call    ptime_12
         call    put_crlf
 time_ask:
         mov     edx,OFFSET msg_newtime
@@ -7714,21 +7721,32 @@ ine_no:
         ret
 
 ;---------------------------------------------------------------------
-; ptime_now   - the time as TIME and PROMPT's $T show it, NT's way
+; ptime_now   - the time as PROMPT's $T shows it, NT's way
 ;               ("%2d:%02d:%02d.%02d" in NT 4.0's CMD.EXE; "11:34:46.58"
-;               measured for both in NT 3.51 and NT 4.0, 2026-12-13):
-;               24-hour, the hour in two columns - " 9:05:00.00" - with
-;               the country's time separator and decimal point.
+;               measured in NT 3.51 and NT 4.0, 2026-12-13): 24-hour,
+;               the hour in two columns - " 9:05:00.00" - with the
+;               country's time separator and decimal point.
+; ptime_12    - the time as TIME shows it: the same, but twelve-hour
+;               with a or p - " 9:05:00.00a", "12:36:41.46p" - unless
+;               the country keeps a 24-hour clock (pt_ampm).  COMMAND.COM's
+;               put_time_12, and MS-DOS 6.22's TIME (S61 m622DT1).
 ; ptime_short - TIME /T, NT 4.0's "%2d:%02d%c" ("11:34a" measured):
-;               twelve-hour with a or p, unless the country keeps a
-;               24-hour clock (38h, clock24), then " 9:05" or "23:59".
-; Both keep every register.
+;               hours and minutes only, as ptime_12 shows them.
+; All three keep every register.
 ;---------------------------------------------------------------------
 ptime_now:
         pushad
         mov     ah,2Ch
         int     21h                     ; CH hour, CL minute, DH second,
-        movzx   eax,ch                  ; DL hundredths
+        xor     ebx,ebx                 ; DL hundredths; no a or p
+        jmp     short ptl_show
+ptime_12:
+        pushad
+        mov     ah,2Ch
+        int     21h
+        call    pt_ampm
+ptl_show:
+        movzx   eax,ch
         call    pdec2b
         call    pt_tsep
         movzx   eax,cl
@@ -7742,37 +7760,44 @@ ptime_now:
         pop     edx
         movzx   eax,dl
         call    pdec2
-        popad
-        ret
+        jmp     short pt_ap
 
 ptime_short:
         pushad
         mov     ah,2Ch
         int     21h
-        xor     ebx,ebx                 ; BL: 'a', 'p', or 0 for neither
-        cmp     byte ptr [clock24],0
-        jne     pts_any
-        mov     bl,'a'
-        cmp     ch,12
-        jb      pts_am
-        mov     bl,'p'
-        sub     ch,12
-pts_am:
-        or      ch,ch                   ; midnight and noon are 12
-        jnz     pts_any
-        mov     ch,12
-pts_any:
+        call    pt_ampm
         movzx   eax,ch
         call    pdec2b
         call    pt_tsep
         movzx   eax,cl
         call    pdec2
-        or      bl,bl
-        jz      pts_out
+pt_ap:
+        or      bl,bl                   ; (ptime_now and ptime_12 end here
+        jz      pts_out                 ; too, inside their own PUSHAD)
         mov     dl,bl
         call    out_dl
 pts_out:
         popad
+        ret
+
+; pt_ampm - CH, the hour from 2Ch, made twelve-hour, with BL = 'a' or
+;           'p'; or CH as it is and BL = 0 where the country keeps a
+;           24-hour clock (38h, clock24).  Midnight and noon are 12.
+pt_ampm:
+        xor     ebx,ebx
+        cmp     byte ptr [clock24],0
+        jne     pta_out
+        mov     bl,'a'
+        cmp     ch,12
+        jb      pta_am
+        mov     bl,'p'
+        sub     ch,12
+pta_am:
+        or      ch,ch
+        jnz     pta_out
+        mov     ch,12
+pta_out:
         ret
 
 pt_tsep:
@@ -10316,13 +10341,14 @@ msg_codepage db 'Active code page: ','$'
 msg_badcp   db  'Invalid code page',13,10,'$'
 msg_cpnot   db  'Code page ','$'
 msg_cpnotall db ' not prepared for all devices',13,10,'$'
-msg_baddate db  'Invalid date',13,10,'$'
+msg_baddate db  13,10,'Invalid date',13,10,'$'  ; a blank line before,
+                                        ; as COMMAND.COM's and 6.22's (S61)
 msg_newdate db  'Enter new date (','$'     ; COMMAND.COM's words, as the
 msg_askend  db  '): ','$'                  ; lines around them are
 msg_curtime db  'Current time is ','$'
 msg_newtime db  'Enter new time: ','$'
 date_fmts   db  'mmddyyddmmyyyymmdd'      ; pdate_fmt's, by date_ord
-msg_badtime db  'Invalid time',13,10,'$'
+msg_badtime db  13,10,'Invalid time',13,10,'$'  ; (msg_baddate)
 msg_pause   db  'Press any key to continue . . .',13,10,'$'
 msg_contin  db  '(continuing ','$'      ; DIR /P, after the key
 msg_contend db  ')',13,10,'$'

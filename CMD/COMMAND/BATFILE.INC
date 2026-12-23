@@ -216,13 +216,19 @@ bn_skip:
 ;
 ; A line ends at CR, CR LF or a bare LF, so files written anywhere
 ; read the same; a ^Z is the end of the file wherever it is.
+;
+; [br_live] is set while the file is opened and read: an Abort answered
+; there ends every batch file (abort_entry), which a second reading
+; would only ask about again.
 ;---------------------------------------------------------------------
 bat_read:
         mov     [br_pos],eax
+        mov     byte ptr [br_live],1
         mov     dx,OFFSET bat_cur + BCO_NAME
         mov     ax,3D00h
         int     21h
         jnc     br_open
+        mov     byte ptr [br_live],0
         mov     byte ptr [bat_gone],1
         stc
         ret
@@ -242,6 +248,7 @@ br_open:
         mov     ah,3Eh
         int     21h
         mov     word ptr [h_bat],-1
+        mov     byte ptr [br_live],0
         pop     cx
         popf
         jc      br_eof
@@ -936,10 +943,11 @@ for_subput:
 for_subend:
         mov     byte ptr [di],0
         mov     si,OFFSET for_line
-        call    exec_line
-        call    set_dta
-        cmp     byte ptr [cc_broken],0  ; a ^C or an Abort in what it ran
-        jne     for_stop                ; ends the loop, as it ended DOS's
+        call    exec_frame              ; an Abort in our own command ends
+        call    set_dta                 ; only that command (exec_frame)...
+        cmp     byte ptr [cc_broken],0  ; ...a ^C, or an Abort in a program
+        jne     for_stop                ; it ran, ends the loop, as it ended
+                                        ; DOS's
         ; Did that start a batch file?  CALL made a level: run it to
         ; its end now and then carry on, which is DOS's order - the
         ; idiom FOR %%F IN (*.TXT) DO CALL ONE.BAT %%F depends on it.
@@ -1054,12 +1062,8 @@ ru_loop:
         mov     byte ptr [call_flag],0
         call    get_command
         jc      ru_loop
-        call    exec_line
-        cmp     byte ptr [crit_abort],0
-        je      ru_loop
-        mov     byte ptr [crit_abort],0
-        call    ask_endbat
-        jmp     ru_loop
+        call    exec_frame              ; (an Abort in our own command
+        jmp     ru_loop                 ; comes back there: the next line)
 ru_done:
         pop     ax
         ret
