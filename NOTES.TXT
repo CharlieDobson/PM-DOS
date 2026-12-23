@@ -46412,3 +46412,51 @@ agent's.  RUNTESTS -All matched 137 x 7 and both display rows, and
 NLSTESTS matched; no baseline moved.  IMAGES; the VM's HD16 (by
 FATREPL) and HD32 (by fat32put) with SMBFS.SYS, and PMDOS.IMG whole from
 IMAGES.  The VM's boot check the same.
+
+A BOX GETS F11, F12 AND THE OTHER ENHANCED KEYS, AS ON 6.22
+(2026-12-22; AFTER-REVIEW.TXT item 58, N1; C:\Temp\pmk\b58\B58.TXT
+section 11)
+  - RMDOS's console asked the BIOS for keys with INT 16h 00h and 01h.
+A 101-key BIOS answers those by throwing away the keys an 84-key
+keyboard lacks and handing out the next one: on 86Box's Phoenix BIOS,
+F11, F12, Shift/Ctrl/Alt with them, Ctrl+Up, Ctrl+Tab, Alt+Up, the
+Ctrl and Alt keypad keys, and Alt+Backspace, Alt+Enter and Alt+[ as
+the BIOS marks them (F0h): 22 keys, every one lost in a WfW box
+through 01h, 06h, 07h, 08h, 0Bh and a raw read of CON.  6.22 in the
+same box gets every one, as 00h and the scan code.  Now RMDOS asks
+with 10h and 11h when the BIOS has them (bit 4 of 40:96h, read once
+at start-up, as 6.22 chooses once), and makes a grey key's E0h a 00h
+as 00h would (00E0h, Alt+224, stays a character): the box gives what
+6.22 gives, key for key, on 86Box and QEMU.  QEMU's SeaBIOS hands the
+keys out through 00h too, so nothing was lost there; natively the
+kernel's own decoder gives them already.
+  - A BIOS without the calls leaves the bit clear and is asked with
+00h and 01h as before (the bit cleared before WIN: the box gives what
+it gave before, key for key).
+  - Not changed (AFTER-REVIEW item 62): natively, a 00E0h put in with
+INT 16h 05h loses its E0h and the key after it (kb_getchar folds every
+E0h), an F0h mark put in the same way comes out as F0h, Ctrl+Tab gives
+09h and Ctrl+keypad Enter 0Dh; in a box, RMDOS calls INT 28h while a
+program's INT 24h handler waits for a key, which 6.22 does not do
+(DOS 4.0's SPOOLINT tests ErrorMode).
+  Files: DOS\RMCON.INC (con_in, con_kwait, con_stat and con_chkc call
+con_kbd), DOS\RMCON2.INC (con_kbd and con_kfn, new; fn0C calls
+con_kbd), DOS\RMSTK.INC (rd_sysinit sets con_kfn).
+  NEW SIZES: BIN\RMDOS.SYS 58,892 (58,861): 6 bytes from the room in
+front of the stack slots (92 left), 31 behind (220 left); PMDOS.SYS
+the same.  A box's largest free block the same, 504,080 bytes.
+Tested in QEMU and 86Box: K58.EXE's 51 keys through every console
+path, at the prompt and in a box, against 6.22 (and keys typed through
+QEMU's monitor); two boxes in COPY CON or 0Ah at once on 86Box, 10 of
+10, and on QEMU, where SeaBIOS's shared stack still fails some as
+before (6 of 18 failed, 5 of 18 before); CON55's probe in a box,
+LK53.EXE in one box and in two at once, the same.  375 warnings.
+RUNTESTS -All: only SFTSCAN moved (lines 12-16, console names 6 and
+20h higher), recorded again by a full -All -Update; a plain -All then
+matched 137 x 7 and both display rows.  NLSTESTS matched.
+  DELIVERED: merged here on 62ac8be; RMDOS.SYS and the seven
+SFTSCAN.OUT the same as the agent's.  RUNTESTS -All, after a full -All
+-Update, matched 137 x 7 and both display rows, and NLSTESTS matched.
+IMAGES; the VM's HD16 (by FATREPL) and HD32 (by fat32put) with
+RMDOS.SYS, and PMDOS.IMG whole from IMAGES.  The VM's boot check the
+same.

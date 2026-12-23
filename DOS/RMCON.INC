@@ -135,13 +135,13 @@ ci_wait:
         call    con_marked
         jnz     ci_break
         mov     ah,01h
-        int     16h
-        jnz     ci_take
+        call    con_kbd                 ; (RMCON2.INC: 11h and 10h on a
+        jnz     ci_take                 ; 101-key BIOS)
         call    con_kwait
         jmp     short ci_wait
 ci_take:
         xor     ah,ah
-        int     16h
+        call    con_kbd
         or      ax,ax                   ; the Break key's leftover
         jz      ci_wait
         cmp     ax,7200h
@@ -238,7 +238,7 @@ cid_pass:
         jnz     cid_back
         push    ax
         mov     ah,01h
-        int     16h
+        call    con_kbd
         pop     ax
         jz      cid_pass
 cid_back:
@@ -302,12 +302,12 @@ con_stat:
         push    bx
 cs_again:
         mov     ah,01h
-        int     16h
+        call    con_kbd
         jz      cs_none
         or      ax,ax
         jnz     cs_key
         xor     ah,ah                   ; a Break's 0000h: gone
-        int     16h
+        call    con_kbd
         jmp     short cs_again
 cs_key:
         pop     bx
@@ -379,7 +379,7 @@ con_chkc:
         cmp     byte ptr [con_pend],0
         jne     ckc_no                  ; a scan code is owed first
         mov     ah,01h
-        int     16h
+        call    con_kbd
         jz      ckc_no
         cmp     al,3
         jne     ckc_no

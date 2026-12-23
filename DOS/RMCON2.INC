@@ -571,6 +571,44 @@ f0B_no:
         jmp     i21_ok0
 
 ;=====================================================================
+; con_kbd - INT 16h function AH, 00h (read a key) or 01h (look at the
+;           next), and the BIOS's answer back, ZF too: as function 10h
+;           or 11h when the BIOS has the enhanced keyboard's calls
+;           (con_kfn).  A grey key's E0h in AL is made 00h then, the
+;           scan code in AH kept, as function 00h makes it.  DS may be
+;           anything (con_kwait calls this after INT 28h).  (con_in,
+;           con_kwait, con_stat, con_chkc, 0Ch.)
+;
+; FUNCTIONS 00h AND 01h OF A 101-KEY BIOS DO NOT GIVE OUT THE KEYS AN
+; 84-KEY BOARD LACKS: F11, F12, Ctrl+Up, Alt+F11, Ctrl+Tab and the
+; rest, and the ones the BIOS marks with F0h (Alt+Backspace, Alt+[),
+; are thrown away and the next key given.  MS-DOS 6.22 reads with 10h
+; and polls with 11h, and its boxes get those keys; a box on RMDOS lost
+; all of them on a real BIOS (B58.TXT section 11).  6.22 chooses once:
+; clearing bit 4 of 40:96h later does not change its calls (measured).
+; A BIOS without the calls leaves the bit clear and is asked with 00h
+; and 01h, as before, its answers not touched.  Alt and 224 on the
+; keypad is 00E0h: AH is 0, and the E0h stays a character.
+;=====================================================================
+con_kbd:
+        or      ah,byte ptr cs:[con_kfn]
+        int     16h
+        pushf
+        cmp     byte ptr cs:[con_kfn],0
+        je      ckb_out
+        cmp     al,0E0h
+        jne     ckb_out
+        or      ah,ah
+        jz      ckb_out
+        xor     al,al
+ckb_out:
+        popf
+        ret
+
+con_kfn     db  0                       ; 10h: the enhanced calls (rd_sysinit,
+                                        ; RMSTK.INC, from 40:96h bit 4)
+
+;=====================================================================
 ; 0Ch - throw away what is typed ahead, then do the input call in AL.
 ;
 ; Only 01h, 06h, 07h, 08h and 0Ah may follow; anything else is a flush
@@ -585,10 +623,10 @@ fn0C:
         jne     f0C_dry
 f0C_drain:
         mov     ah,01h                  ; the BIOS's buffer
-        int     16h
+        call    con_kbd
         jz      f0C_flushed
         xor     ah,ah
-        int     16h
+        call    con_kbd
         jmp     short f0C_drain
 f0C_flushed:
         mov     byte ptr [con_pend],0

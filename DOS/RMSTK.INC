@@ -128,6 +128,16 @@ rd_lowkeep  db  RD_KEEPLEN dup(0)
 rd_sysinit:
         pusha
         push    es
+
+        ; THE KEYBOARD'S CALLS (con_kbd, RMCON2.INC): 10h and 11h if the
+        ; BIOS found a 101-key keyboard, which bit 4 of 40:96h says, or
+        ; 00h and 01h - chosen here once, as 6.22 chooses.
+        mov     ax,40h
+        mov     es,ax
+        mov     al,byte ptr es:[96h]
+        and     al,10h
+        mov     [con_kfn],al
+
         mov     es,[rd_lowseg]
 
         ; HOW MANY LETTERS: LASTDRIVE= as it was written, never fewer
