@@ -432,16 +432,19 @@ svf_out:
 ; Who is calling is read off the frame exactly as i21_return reads it:
 ; SEL_PROG_CS a native program, another selector a DPMI client, and
 ; SEL_CODE32 the kernel - from a DOS box when k21u marked F_EIP 1.
+;
+; sv_dosver is the second half alone: DX = what a DOS program is told
+; (26h stamps it in the PSP it makes, vdm_newpsp).
 ;=====================================================================
 sv_caller:
         mov     dx,DOSVER_MINOR * 256 + DOSVER_MAJOR
         cmp     word ptr [ebp+F_CS],SEL_PROG_CS
         je      svc_out
         cmp     word ptr [ebp+F_CS],SEL_CODE32
-        jne     svc_dos
+        jne     sv_dosver
         cmp     dword ptr [ebp+F_EIP],1
         jne     svc_out
-svc_dos:
+sv_dosver:
         mov     dx,COMPAT_MINOR * 256 + COMPAT_MAJOR    ; a DOS program's, if
         cmp     word ptr ds:[sv_initver],0              ; nothing says otherwise
         je      svc_psp
@@ -3214,6 +3217,8 @@ vdm_dos_v86:                             ; dl_excur comes in here
         je      vdm_getpsp                      ; call; 51h was the one DOS
         cmp     al,50h                          ; never wrote down
         je      vdm_setpsp
+        cmp     al,26h
+        je      vdm_newpsp
         cmp     al,2Fh
         je      vdm_getdta
         cmp     al,34h
@@ -3572,6 +3577,91 @@ vdm_setpsp:
         mov     eax,dword ptr [vdm_ctx+V86C_EBX]
         mov     word ptr ds:[vdm_curpsp],ax
         jmp     vdm_okloop
+
+; 26h - a new PSP at DX:0000, as MS-DOS 6.22 makes one (DOS4SRC
+; dos\misc.asm, $CREATE_PROCESS_DATA_BLOCK and SETMEM; measured at 6.22's
+; prompt, R6P.EXE, H57.TXT 17).  THE COPY IS OF THE CALLER'S CS:0000,
+; not of the current PSP: 6.22 takes the code segment for the PSP, as
+; DOS 1 did, and a .COM's CS is its PSP.  Its 256 bytes, then the 20
+; handles from the table its 34h points to into the new 18h - copied,
+; not held again, so no reference count moves - and then SETMEM's own:
+; INT 20h at 0; vectors 22h-24h out of the interrupt table at 0Ah; 32h
+; = 20 and 34h = DX:0018; FFFF:FFFF at 38h; the version 30h gives a
+; DOS program at 40h; INT 21h and RETF at 50h; and at 5 a far call,
+; F01D:FEF0 when the copy's top of memory ([2], kept) is 0FFFh or more
+; paragraphs above DX, else 0000:00C0, with AL the low byte of the
+; offset DOS 4 counts from that distance (6.22's, every one of 19
+; distances measured).  The parent, the environment and the rest are
+; the copy's.  The current PSP stays; the flags and every other
+; register come back as they went in.  Until 2026-12-23 26h failed here
+; (AX = 1, CF; AFTER-REVIEW item 61 N15), and 6.22's DEBUG with no file
+; to load ran its program with SP = B91Fh, where 6.22 gives FFEEh.
+; Memory the guest could not write itself (buf_ok): AX = 5 and CF,
+; which 6.22 never says.
+vdm_newpsp:
+        movzx   esi,word ptr [vdm_ctx+V86C_CS]
+        shl     esi,4                           ; the copy, flat
+        mov     eax,esi
+        mov     ecx,RSP_SIZE
+        call    buf_ok
+        jc      vnp_deny
+        movzx   edi,word ptr [vdm_ctx+V86C_EDX]
+        shl     edi,4                           ; the new PSP, flat
+        mov     eax,edi
+        call    buf_ok
+        jc      vnp_deny
+        movzx   eax,word ptr [esi+RSP_JFTPTR+2]
+        shl     eax,4
+        movzx   edx,word ptr [esi+RSP_JFTPTR]
+        add     eax,edx                         ; the copy's table, flat
+        mov     ecx,20
+        call    buf_ok
+        jc      vnp_deny
+        mov     ebx,eax
+        cld
+        push    edi
+        ; DX and CS are a whole number of paragraphs apart, so a copy by
+        ; dwords comes out as 6.22's by words even where the two overlap
+        mov     ecx,RSP_SIZE / 4
+        rep     movsd
+        mov     esi,ebx
+        mov     edi,[esp]
+        add     edi,RSP_JFT
+        mov     ecx,20
+        rep     movsb
+        pop     edi
+        mov     word ptr [edi+RSP_INT20],20CDh
+        mov     ax,word ptr [edi+RSP_MEMTOP]
+        sub     ax,word ptr [vdm_ctx+V86C_EDX]  ; paragraphs above DX
+        mov     edx,000000C0h                   ; 0000:00C0
+        cmp     ax,0FFFh
+        jb      vnp_near
+        mov     ax,0FFFh                        ; DOS 4's MAXDIF, at most
+        mov     edx,0F01DFEF0h                  ; F01D:FEF0
+vnp_near:
+        mov     byte ptr [edi+RSP_DISP],9Ah     ; CALL FAR
+        mov     dword ptr [edi+RSP_DISP+1],edx
+        shl     al,4                            ; the offset's low byte
+        mov     byte ptr [vdm_ctx+V86C_EAX],al
+        mov     eax,dword ptr ds:[22h*4]
+        mov     [edi+RSP_TERM],eax
+        mov     eax,dword ptr ds:[23h*4]
+        mov     [edi+RSP_CTRLC],eax
+        mov     eax,dword ptr ds:[24h*4]
+        mov     [edi+RSP_CRITERR],eax
+        mov     word ptr [edi+RSP_JFTLEN],20
+        mov     word ptr [edi+RSP_JFTPTR],RSP_JFT
+        mov     ax,word ptr [vdm_ctx+V86C_EDX]
+        mov     word ptr [edi+RSP_JFTPTR+2],ax
+        mov     dword ptr [edi+RSP_NEXT],-1
+        call    sv_dosver                       ; -> DX
+        mov     [edi+RSP_VERSION],dx
+        mov     word ptr [edi+RSP_DOSCALL],21CDh
+        mov     byte ptr [edi+RSP_DOSCALL+2],0CBh
+        jmp     vdm_loop
+vnp_deny:
+        mov     ax,ERR_ACCESS
+        jmp     vdm_failax
 
 ; 2Fh - ES:BX = the DTA, AS 1AH GAVE IT (or PSP:0080 at the start), as
 ; 6.22 answers (measured, FCB3.TXT A2): the segment and offset noted by

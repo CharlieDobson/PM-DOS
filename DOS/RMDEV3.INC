@@ -8,7 +8,7 @@
 ; kernel has each of these too (INT21.INC, CRITERR.INC), measured
 ; against MS-DOS 6.22 and Windows 98 (KERN3.TXT, K3W.COM).  INT 2Fh's
 ; 1213h, which an INT 24h handler asks, came on 2026-12-22 (i2F_dos12),
-; and its flags as 6.22's the same day.
+; and its flags as 6.22's the same day; 1216h and 1220h on 2026-12-23.
 ;=====================================================================
 
 ;---------------------------------------------------------------------
@@ -254,8 +254,8 @@ rcc_dev     dd  -1                      ; the header rd_ccrit shows: a
 
 ;---------------------------------------------------------------------
 ; i2F_dos12 - INT 2Fh AH=12h, DOS's own services: i2F's (RMINFO.INC),
-;            here behind the slots for the room.  1213h alone is
-;            answered: the character in the word the caller pushed
+;            here behind the slots for the room.  1213h is answered
+;            here: the character in the word the caller pushed
 ;            before the INT, in upper case as a file name's character
 ;            is (rd_nlsup: a to z, and from 80h up the country's table,
 ;            which 6502h and 6504h both hand out).  As MS-DOS 6.22
@@ -276,28 +276,34 @@ rcc_dev     dd  -1                      ; the header rd_ccrit shows: a
 ;            set, DF the caller's (measured on 6.22, at the prompt and
 ;            in a box, all 256 with the flags going in set and clear:
 ;            R5.EXE, H57.TXT 16).  Until then only CF was cleared.
+;
+;            1216h AND 1220h, which 6.22 answers with a pointer to its
+;            own tables, are in front of the slots, as this side has no
+;            room for them (i2F_d12sft, RMINFO.INC).
 ;---------------------------------------------------------------------
 i2F_dos12:
-        cmp     al,13h
-        jne     i2F_d12no
         push    bp
         mov     bp,sp
-        mov     ax,[bp+8]               ; the word under IP, CS and FLAGS
         push    ds
         push    cs
         pop     ds                      ; rd_nlsup reads rd_lowseg
+        cmp     al,16h
+        je      i2F_d12sft
+        cmp     al,20h
+        je      i2F_d12jft
+        cmp     al,13h
+        mov     al,0                    ; any other: AL = 0, as before
+        jne     i2F_d12ret
+        mov     ax,[bp+8]               ; the word under IP, CS and FLAGS
         call    rd_nlsup
-        pop     ds
         and     word ptr [bp+6],0F700h  ; in the FLAGS IRET takes: CF, PF,
         or      word ptr [bp+6],0202h   ; AF, ZF, SF and OF clear, IF set
         call    p29_isterm
-        jne     i2F_d12up
+        jne     i2F_d12ret
         or      byte ptr [bp+6],44h     ; ZF and PF: a TEST that gave 0
-i2F_d12up:
+i2F_d12ret:
+        pop     ds
         pop     bp
-        iret
-i2F_d12no:
-        mov     al,0
         iret
 
 ;=====================================================================

@@ -1863,6 +1863,8 @@ RSP_STACK       EQU     2Eh                     ; dd - SS:SP of the last INT 21h
                                                 ; writes (park_frames)
 RSP_JFTLEN      EQU     32h                     ; dw - 20
 RSP_JFTPTR      EQU     34h                     ; dd - far pointer to the JFT
+RSP_NEXT        EQU     38h                     ; dd - FFFF:FFFF from 26h: DOS's
+                                                ; chain of a server's PSPs
 RSP_VERSION     EQU     40h                     ; dw - what 30h tells it (SETVER)
 RSP_DOSCALL     EQU     50h                     ; INT 21h / RETF
 RSP_FCB1        EQU     5Ch

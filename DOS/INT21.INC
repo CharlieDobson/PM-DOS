@@ -7,8 +7,9 @@
 ; offset in ECX and returns it in EAX.  Errors come back as CF set
 ; with the error code in AX, exactly as always.
 ;
-; Functions with real-mode-segment semantics (26h PSP games, EXEC and
-; friends) are not here yet.
+; Functions with real-mode-segment semantics are a DOS program's: 26h,
+; which makes a real-mode PSP, is answered in VDM.INC (vdm_newpsp) and
+; refused here.
 ;
 ; Included by DOSMAIN.ASM.
 ;=====================================================================
@@ -2024,9 +2025,10 @@ f09_done:
 ;=====================================================================
 ; 0Ah - buffered line input.  EDX -> max byte, then count byte, then
 ;       the characters.  CR terminates and is stored but not counted.
-;       From a redirected stdin: one line of the file, no echo and no
-;       editing - the CR LF convention is honoured and a bare LF
-;       terminates too, so LF-only files still read line by line.
+;       From a redirected stdin: one line of the file, echoed as MS-DOS
+;       6.22 echoes it but not edited (f0A_file) - the CR LF convention
+;       is honoured and a bare LF terminates too, so LF-only files still
+;       read line by line.
 ;
 ; FROM ANOTHER DEVICE - CTTY COM1's terminal, above all - the line is
 ; typed, and it is edited and echoed as the keyboard's is, the echo
@@ -2080,6 +2082,7 @@ fn0A:
         jz      f0A_done
         dec     ecx                     ; room for the CR
         xor     ebx,ebx                 ; EBX = count so far
+        mov     byte ptr [f0A_scr],0    ; the echo through handle 1
         mov     edx,[std_inp]
         test    dword ptr [edx+SFT_FLAGS],SFTF_DEVICE
         jz      f0A_file
@@ -2089,7 +2092,6 @@ fn0A:
         je      f0A_typed
         mov     byte ptr [f0A_dev],1
 f0A_typed:
-        mov     byte ptr [f0A_scr],0    ; the echo through handle 1
         call    f0A_edit
 f0A_done:
         jmp     i21_ok
@@ -2309,28 +2311,41 @@ f0A_eof:                                ; (a device that ended: as typed)
         pop     edi
         ret
 
-;--- stdin is a file --------------------------------------------------
+;--- stdin is a file: one line of it, echoed through handle 1 as MS-DOS
+;--- 6.22 echoes it - each character as its editor shows it (f0A_show),
+;--- a bell for each one past the room, and the CR - but not edited.
+;--- The file's end ends the line with no echo.  (6.22 runs its editor
+;--- over the file's bytes and waits at the file's end, H57.TXT 17.)
+;--- Until 2026-12-23 there was no echo (AFTER-REVIEW item 61 N11).
 f0A_file:
         call    std_in
         jc      f0A_feol                ; end of file ends the line
         cmp     al,13
         je      f0A_fcr
         cmp     al,10
-        je      f0A_feol                ; a bare LF terminates too
+        je      f0A_flf                 ; a bare LF terminates too
         cmp     ebx,ecx
-        jae     f0A_file                ; line full - swallow the rest
+        jae     f0A_ffull
         mov     [edi+ebx+2],al
         inc     ebx
+        call    f0A_show
+        jmp     short f0A_file
+f0A_ffull:
+        mov     al,7                    ; line full: the bell, and the
+        call    f0A_out                 ; character is passed over
         jmp     short f0A_file
 f0A_fcr:
         call    std_in                  ; swallow the LF of a CR LF pair
-        jc      f0A_feol
+        jc      f0A_flf
         cmp     al,10
-        je      f0A_feol
+        je      f0A_flf
         mov     edx,[std_inp]
         test    dword ptr [edx+SFT_FLAGS],SFTF_DEVICE
-        jnz     f0A_feol                ; a device has no position to rewind
+        jnz     f0A_flf                 ; a device has no position to rewind
         dec     dword ptr [edx+SFT_POS] ; not LF - un-read it
+f0A_flf:
+        mov     al,13                   ; the CR, as Enter echoes it
+        call    f0A_out
 f0A_feol:
         mov     byte ptr [edi+ebx+2],13
         mov     [edi+1],bl

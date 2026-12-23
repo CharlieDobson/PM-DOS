@@ -46948,3 +46948,74 @@ it should have written were missing, which is how the run was caught.
 the old capture is removed and before every read.  The same boot check
 then ran to its own CHECKDONE (14 s) with the files written.
   Files: TOOLS\DBXRUN.PS1.
+
+0Ah FROM A FILE ECHOES AS MS-DOS 6.22's DOES; 1216h AND 1220h IN A BOX;
+26h AT THE PM-DOS PROMPT (2026-12-23; AFTER-REVIEW.TXT item 61 N11, N10
+and N15; C:\Temp\pmk\h57\H57.TXT section 17)
+  - 0Ah (buffered line input) with standard input redirected from a
+file read one line with no echo, at the PM-DOS prompt and in a Windows
+box, so a program reading its commands from a file showed nothing of
+them: 6.22's DEBUG < FILE showed a bare "-" where 6.22 shows "-r", and
+DATE < FILE showed no date.  Now the line is echoed through standard
+output as 6.22 echoes it: each character as 6.22's line editor shows
+it (a control code as "^A", a TAB as spaces), a bell for each
+character past the buffer's room, and the CR at the end of the line.
+The line still ends at a bare LF (the CR echoed) and at the file's
+end (nothing echoed); 6.22 runs a file of LF lines together and waits
+forever at the end, and acts on editing keys such as BS and Esc in
+the file, which PM-DOS stores and shows as "^H" and "^[".  Measured
+byte for byte against 6.22, at the prompt and in a box, with the
+output redirected and on the screen.
+  - In a Windows box INT 2Fh 1216h and 1220h said AL = 0 and left ES:DI
+as the caller had it.  Now 1220h gives ES:DI = the byte for handle BX
+in the current PSP's handle table, CF clear, or CF set with AL = 6 for
+a handle past the table's length; 1216h gives ES:DI = the file table
+entry of system file number BX, CF clear, or CF set for a number with
+no entry; AX is the word pushed before the INT, as on 6.22 (DOS4SRC
+dos\util.asm, SFFromSFN and pJFNFromHandle).
+  - 26h (create a new PSP) failed at the PM-DOS prompt with AX = 1, and
+6.22's DEBUG with no file to load ran its program with SP = B91Fh,
+where 6.22 gives FFEEh.  Now it makes the PSP at DX:0000 as 6.22 does,
+measured field by field: the 256 bytes at the caller's CS:0000 (not
+the current PSP), the 20 handles the copy's handle table pointer names
+into the new table, INT 20h at 0, vectors 22h-24h from the interrupt
+table, 32h = 20 and 34h = DX:0018, FFFF:FFFF at 38h, the version 30h
+gives the program at 40h, INT 21h and RETF at 50h, and at 5 the far
+call 6.22 writes, F01D:FEF0 or 0000:00C0 by how far the copy's top of
+memory is above DX.  AL comes back as 6.22 leaves it; the flags, the
+other registers and the current PSP are unchanged.  The new PSP's
+handles are copies, as on 6.22, and no file's count of users changes.
+In a Windows box RMDOS's 26h is unchanged.
+  Routines: RMCON2.INC fn0A and r0a_file; INT21.INC fn0A and f0A_file
+(both reuse their editor's r0a_show/f0A_show and r0a_out/f0A_out);
+RMDEV3.INC i2F_dos12; RMINFO.INC i2F_d12sft and i2F_d12jft, new;
+VDM.INC vdm_dos and vdm_newpsp, new (calls buf_ok and sv_dosver, the
+second half of sv_caller, now named).
+  Files: DOS\INT21.INC, DOS\RMCON2.INC, DOS\RMDEV3.INC, DOS\RMINFO.INC,
+DOS\VDM.INC, INC\PMDOS.INC (RSP_NEXT, new).
+  NEW SIZES: BIN\RMDOS.SYS 59,044 (was 59,020).  RMDOS's room in front
+of the stack slots 66 -> 10 bytes, behind them 35 -> 11.  BIN\PMDOS.SYS
+216,556, the same size (its code 273 bytes longer, inside the page it
+had).  No DOS box memory: the largest
+free block in a box is 473,872 bytes before and after, at the PM-DOS
+prompt 597,200.
+Tested in QEMU, at the PM-DOS prompt and in WfW 3.11 boxes, against
+MS-DOS 6.22's prompt and box: 0Ah from CR LF, LF-only, too-long and
+control-character lines, ^Z and a file ending with no CR; 6.22's DEBUG
+reading commands from a file, with and without a file to load; DATE
+and TIME reading a file; PM-DOS's COMMAND.COM reading a file; a probe
+that makes PSPs with 26h from three places and 19 distances to the
+top of memory; 1213h, 1216h and 1220h in a box; MS-DOS 6.22's
+COMMAND.COM and PM-DOS's as a box's shell answering a disk question.
+RUNTESTS -All and NLSTESTS matched, with SFTSCAN.OUT's line 16 and
+CMD.OUT's lines 1 and 8 (CMD.EXE's commands from a file, now echoed)
+re-recorded on the seven CPU rows (baseline\).  375 warnings.
+  DELIVERED: merged here on 4e54af4 (OP56's part B in; r6 applied with
+line offsets only); RMDOS.SYS and PMDOS.SYS the same sizes as the
+agent's.  RUNTESTS -All: SFTSCAN.OUT and CMD.OUT moved on the seven
+CPU rows as the agent's, recorded again by a full -All -Update; a
+plain -All then matched 137 x 7 and both display rows, and NLSTESTS
+matched.  IMAGES; the VM's HD16 (by FATREPL) and HD32 (by fat32put)
+with PMDOS.SYS and RMDOS.SYS, and PMDOS.IMG whole from IMAGES.  The
+VM's boot check the same.  Charlie's calls on what this round found
+(N14, N19-N24, Q14-Q18): AFTER-REVIEW item 61.

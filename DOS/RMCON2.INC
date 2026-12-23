@@ -790,9 +790,9 @@ fn0A:
         mov     byte ptr [rd_inraw],0
         call    rd_in0                  ; what handle 0 is
         mov     [r0a_kind],al
+        mov     byte ptr [r0a_scr],0    ; the echo through handle 1
         cmp     al,RIN_FILE
         je      r0a_file
-        mov     byte ptr [r0a_scr],0    ; the echo through handle 1
         call    r0a_edit
 r0a_done:
         jmp     i21_ok
@@ -1016,41 +1016,50 @@ r0a_end:                                ; (the input's end: the line as typed)
         mov     byte ptr [r0a_n],0      ; nothing for con_idle to keep now
         ret
 
-;--- 0Ah FROM A FILE, as the kernel's (f0A_file): one line of it, no echo
-;--- and no editing; CR LF ends it, and a bare LF too, so a file of LF
-;--- lines reads line by line; the file's end ends it; past the room the
-;--- rest of the line is passed over.  (MS-DOS 6.22 runs its editor over
-;--- a file's bytes, echoed, and waits at the end - K3RD.ASM.)
+;--- 0Ah FROM A FILE, as the kernel's (f0A_file): one line of it, echoed
+;--- through handle 1 as MS-DOS 6.22 echoes it - each character as its
+;--- editor shows it (r0a_show), a bell for each one past the room, and
+;--- the CR - but not edited; CR LF ends the line, and a bare LF too (the
+;--- CR echoed), so a file of LF lines reads line by line; the file's end
+;--- ends it, with no echo.  (6.22 runs its editor over a file's bytes
+;--- and waits at the file's end - H57.TXT 17.)  Until 2026-12-23 there
+;--- was no echo (AFTER-REVIEW item 61 N11).
 r0a_file:
-        xor     dx,dx                   ; DX = the count
+        xor     cx,cx                   ; CX = the count
 rf_lp:
         call    rd_byte0
-        jc      rf_eol
+        jc      rf_eol                  ; the end: no echo
         cmp     al,13
         je      rf_cr
         cmp     al,10
-        je      rf_eol
-        cmp     dl,[r0a_room]
-        jae     rf_lp
+        je      rf_lf
+        cmp     cl,[r0a_room]
+        jae     rf_full
         les     bx,[r0a_buf]
-        mov     si,dx
+        mov     si,cx
         mov     es:[bx+si+2],al
-        inc     dx
+        inc     cx
+        call    r0a_show
+        jmp     short rf_lp
+rf_full:
+        mov     dl,7                    ; past the room: the bell, and the
+        call    r0a_out                 ; character is passed over
         jmp     short rf_lp
 rf_cr:
         call    rd_byte0                ; the LF of a CR LF pair
-        jc      rf_eol
+        jc      rf_lf
         cmp     al,10
-        je      rf_eol
-        push    dx                      ; not a LF: it is the next line's
-        call    rd_in0
+        je      rf_lf
+        call    rd_in0                  ; not a LF: the next line's
         dec     dword ptr [si+SFT_POS]
-        pop     dx
+rf_lf:
+        mov     dl,13                   ; the CR, as Enter echoes it
+        call    r0a_out
 rf_eol:
         les     bx,[r0a_buf]
-        mov     si,dx
+        mov     si,cx
         mov     byte ptr es:[bx+si+2],13
-        mov     es:[bx+1],dl
+        mov     es:[bx+1],cl
         jmp     i21_ok
 
 ;--- r0a_get - the next key through handle 0 (for 3Fh's line the

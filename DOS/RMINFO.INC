@@ -1247,6 +1247,53 @@ ENDIF
         iret
 
 ;---------------------------------------------------------------------
+; i2F_d12sft, i2F_d12jft - INT 2Fh 1216h and 1220h, from i2F_dos12
+; (RMDEV3.INC: BP the frame, DS = CS, both to be popped).  As 6.22
+; answers them (DOS4SRC dos\util.asm, SFFromSFN and pJFNFromHandle;
+; measured, H57.TXT 16), with AX the pushed word:
+;   1216h  ES:DI = the file table entry of system file number BX, CF
+;          clear; one this table has no entry for (BX past the first
+;          block and not this machine's in the pool, sft_ofsfn): CF
+;          (6.22 also takes its tables' count off BX; not here)
+;   1220h  ES:DI = handle BX's byte in the current PSP's table, CF
+;          clear; BX not under the table's length: CF, AL = 6, ES the
+;          PSP and DI as it came
+; Until 2026-12-23 both said AL = 0 with the caller's flags and ES:DI
+; (AFTER-REVIEW item 61 N10).
+;---------------------------------------------------------------------
+i2F_d12sft:
+        push    si
+        mov     al,bl
+        or      bh,bh
+        stc
+        jnz     i2F_d12sfx              ; 100h and up: none
+        call    sft_ofsfn               ; -> SI, CF if none
+        mov     di,si
+        push    cs
+        pop     es
+i2F_d12sfx:
+        pop     si
+        mov     ax,[bp+8]
+        jmp     short i2F_d12cf
+i2F_d12jft:
+        mov     ax,[bp+8]
+        mov     es,[rd_psp]
+        cmp     bx,es:[32h]
+        jae     i2F_d12h6
+        les     di,es:[34h]
+        add     di,bx                   ; (CF clear)
+        jmp     short i2F_d12cf
+i2F_d12h6:
+        mov     al,6
+        stc
+i2F_d12cf:                              ; CF into the FLAGS IRET takes
+        rcr     byte ptr [bp+6],1
+        rol     byte ptr [bp+6],1
+        pop     ds
+        pop     bp
+        iret
+
+;---------------------------------------------------------------------
 ; 1607h - a virtual device calling out to the DOS.  BX names the
 ; device, and the only one a DOS answers is DOSMGR (0015h); CX is
 ; the question.  The answers are MS-DOS 6.22's, all six measured
