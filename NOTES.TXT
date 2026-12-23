@@ -47459,3 +47459,130 @@ IMAGES; the VM's HD16 and HD32 with PMDOS.SYS and SMBFS.SYS, and
 PMDOS.IMG whole from IMAGES (HD16's TESTS folder, which was not kept
 current before either, is left as it was); the VM's boot check the
 same.
+SYS AND SYS16 COUNT THE ROOT, LEAVE THE OLD SYSTEM ALONE WHEN THEY
+REFUSE, AND DO NOT COPY A FILE ONTO ITSELF (2026-12-23; AFTER-REVIEW.TXT
+item 65, B3-B10)
+  - A full root.  On a disk whose root had one entry fewer than the
+system needs (six on a hard disk: PMBOOT.SYS and five files; five on a
+diskette), SYS and SYS16 wrote stage 2, the boot sector and four files
+and then could not make COMMAND.COM.  On a diskette with a full root
+SYS16 wrote the boot sector and stopped at PMIO.SYS, and the diskette
+then started nothing.  Now sy_space counts a root entry for every name
+new to the root, and for each PMBOOT.nnn kept while the program looks
+for room for PMBOOT.SYS.  A FAT32 root that has to grow is counted as
+one cluster more.  A disk that is short is refused with "No room for
+system on destination disk" and not changed.
+  - MS-DOS 6.22's SYS, on disks its own FORMAT made, wants four entries
+here (IO.SYS, MSDOS.SYS, DRVSPACE.BIN, COMMAND.COM).  With three free
+it writes three and says it could not copy COMMAND.COM; with two it
+leaves an empty IO.SYS and MSDOS.SYS and says "Cannot make directory
+entry"; with none it says "No room for system on destination disk"
+and writes nothing.  PM-DOS refuses the whole system instead.
+  - The old PMBOOT.SYS.  SYS deleted it before making the new one, so a
+disk that then had no room for PMBOOT.SYS was left with a boot sector
+pointing at freed clusters.  Now one of stage 2's size in one piece is
+written over where it is.  Any other is renamed to a PMBOOT.nnn of its
+own while the new one is made, put back if that fails, and deleted
+once the new boot sector is written.  Before anything is written, SYS
+plays its tries out on the FAT (pb_sim), and a disk where eight tries
+find no run of free clusters long enough is refused with "No room".
+  - A PMBOOT.nnn that is the user's is passed over without using up a
+try.  SYS16 already did this; SYS stopped with "No room".
+  - A source without PMIO.SYS, PMDOS.SYS or CMD.EXE is refused before
+anything is written, with each program's own message ("Cannot copy
+the system files"; "Cannot find CMD.EXE - DOS error 0002").  Both
+used to write half a system first.
+  - SYS16 onto the drive it was run from, from the root holding the
+system: PMIO.SYS was cut to nothing and MS-DOS then hung at "General
+failure reading drive D".  Now SYS16 compares the true names (60h)
+of each source and its target first, and stops with "Source and
+target are the same file: D:\PMIO.SYS".  A SUBST letter for that same
+root is stopped too.  From another directory of the same drive
+(D:\PMDOS\SYS16 D:) it works as before.
+  - SYS16 says "Cannot read NAME - DOS error 00xx" when a source will
+not read.  It used to say "Cannot write".
+  - SYS16's sector reads and writes take a 32-bit sector number, for a
+FAT32 root and FAT past sector 65535.
+  - A directory named PMBOOT.SYS in the target's root.  pb_first took
+the directory for an old PMBOOT.SYS, so SYS and SYS16 renamed the
+directory to PMBOOT.000, made a new PMBOOT.SYS and then could not
+delete the directory: the user's directory was left under the new
+name.  Now pb_first passes over directories, and such a disk
+gets "No room for system on destination disk" with nothing written.
+  - The 0Dh that puts DOS's buffers on the disk now comes at the start
+of sy_space, before the root is counted.  Under MS-DOS, SYS16 reads
+the root and the FAT with int 25h, which may not see what DOS still
+holds in its buffers.  SYS at the PM-DOS prompt works as before: PM-DOS
+writes its buffers out before an int 25h read.
+  - A directory in the target's root under the name of a file to be
+copied (PMIO.SYS, CMD.EXE, COMMAND.COM and the rest).  The directory
+could not be opened, so sy_space counted the name as new, and the copy
+failed only after PMBOOT.SYS, the boot sector and the files before
+that name were on the disk.  With a directory named PMIO.SYS the disk
+was left with a new boot sector and no PMIO.SYS.  Now rm_add asks 4300h
+about a name that will not open, and a name that is there is refused
+before anything is written.  SYS16 says "Cannot create on the target:
+CMD.EXE - DOS error 0005", SYS says "Cannot copy the system files",
+and both end with errorlevel 1.
+  Files: CMD\SYS\SYS.ASM (sy_space, rm_add; new rm_take, rt_add,
+rt_count, rt_sector, rt_next32, pb_layout, pb_plan, pb_sim, pb_ent,
+pb_inone, pb_freename, pb_tempname, pb_putback, pb_dropold; sy_pmboot,
+pb_first), TOOLS\SYS16.ASM (the same, and new sy_self and sc_rdfail;
+ab_read and ab_write).
+  NEW SIZES: BIN\SYS.COM 7,914 (6,347), BIN\SYS16.COM 11,342 (9,735).
+No other file in BIN changed.  The images that carry SYS.COM have a
+free cluster fewer (HD16.IMG, 1K clusters) or three (PMDOS.IMG and
+HD32.IMG, 512 bytes).
+Tested in QEMU, SYS16 under MS-DOS 6.22 and SYS at the PM-DOS prompt,
+the old and new of each, on FAT12 (4K clusters), FAT16 (2K) and
+1.44M diskette volumes 6.22's FORMAT made, and on FAT32 volumes MKDISK
+made (512-byte clusters).  A root with exactly the entries needed:
+"System transferred" and PM-DOS started.  One short, or full: "No
+room" and not a sector changed (before: the system up to COMMAND.COM;
+on a full diskette, the boot sector only).  FAT32 with four entries
+free: 899 clusters gave "System transferred" and a root one cluster
+longer; 898 gave "No room" (before: "Disk full writing COMMAND.COM"
+after the rest).  Clusters exact, one over, one short: as before.
+A second SYS onto a full root, and onto a disk with no cluster free:
+"System transferred", PMBOOT.SYS where it was.  Free space in
+one-cluster holes and an old PMBOOT.SYS in two pieces: "No room",
+nothing written, PMBOOT.SYS still there (before: deleted).  The
+user's PMBOOT.000 and .001 in front of a hole: transferred, both kept.
+Free space past the FAT's 32nd sector behind a one-cluster hole:
+transferred, PM-DOS started.  No CMD.EXE in the source: refused, not
+a sector changed (before: PMBOOT.SYS, the boot sector, PMIO.SYS and
+PMDOS.SYS written).  SYS16 D: from D:\ with the system there: "Source
+and target are the same file", and the same through SUBST G: D:\;
+from D:\PMDOS: transferred, and PM-DOS started.  375 warnings.
+RUNTESTS -All: SYS.COM's extra cluster on the test disk moved RMTEST
+on every main row (36h free 6893 -> 6892), and the old SYS.COM gave
+6893 back; new baselines from a full -Update run, then 137 x 7 and
+both display rows matched.  NLSTESTS matched.
+Tested in QEMU, SYS16 under MS-DOS 6.22 and SYS at the PM-DOS prompt,
+on FAT16 volumes 6.22's FORMAT made.  A directory PMBOOT.SYS holding
+one file: "No room", not a sector changed, the directory and its file
+as they were (before: "System transferred" and the directory renamed
+to PMBOOT.000).  A new system on an empty disk, a second SYS over a
+PMBOOT.SYS in one piece, an old PMBOOT.SYS in two pieces with room and
+without, a root with exactly the entries needed and one short, and a
+FAT32 volume MKDISK made: the same results as before, and every disk
+that took the system started PM-DOS.  RUNTESTS -All and NLSTESTS
+matched.
+Tested in QEMU, SYS16 under MS-DOS 6.22 and SYS at the PM-DOS prompt,
+on FAT16 volumes 6.22's FORMAT made.  A directory named CMD.EXE,
+PMIO.SYS or COMMAND.COM, holding one file: refused, not a sector
+changed, the directory and its file as they were (before: PMBOOT.SYS,
+the boot sector and the files ahead of the name written).  A new
+system on an empty disk, and a second SYS over a whole system: "System
+transferred", and PM-DOS started.  A root one entry short, and a
+directory named PMBOOT.SYS: "No room", as before.  RUNTESTS -All and
+NLSTESTS matched.
+Merged here on bab8b44 (OPF56's kernel and SMBFS changes in): BIN\
+SYS.COM 7,914 and SYS16.COM 11,342, the agent's bytes, and no other
+file in BIN changed; RMTEST re-recorded on the seven main rows by a
+full -Update (36h free 6893 -> 6892, the agent's files), then RUNTESTS
+-All matched 137 x 7 and both display rows, NLSTESTS matched.  375
+warnings.
+IMAGES; the VM's HD16 and HD32 with SYS.COM, and PMDOS.IMG whole from
+IMAGES; the VM's boot check the same but for SYS.COM's one cluster
+more.
