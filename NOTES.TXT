@@ -47324,3 +47324,64 @@ stick.  375 warnings.  RUNTESTS -All matched 137 x 7 and both display
 rows; NLSTESTS matched; no baseline moved.
 IMAGES; the VM's HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG whole
 from IMAGES; the VM's boot check the same.
+SYS AND SYS16 WRITE NOTHING TO A DISK THAT CANNOT TAKE THE WHOLE
+SYSTEM; SYS KEEPS A PMBOOT.000 IT DID NOT MAKE (2026-12-23;
+AFTER-REVIEW.TXT item 51, F51B's D3 and N6)
+  - On a disk one cluster short of the system, SYS.COM and SYS16.COM
+wrote stage 2, the boot sector and every file before COMMAND.COM, and
+then stopped part way through COMMAND.COM: SYS with "Cannot copy the
+system files", SYS16 with "Disk full writing COMMAND.COM - DOS error
+0000" (the 0000 was a byte count, not a code).  Either way the part
+of COMMAND.COM written was left on the disk.  Now both count first,
+while nothing has been written (sy_space): every file they will copy
+in whole clusters, PMBOOT.SYS where it is made, less what each file
+being replaced gives back, at the most the running count reaches.  A
+disk without that many free clusters is refused with "No room for
+system on destination disk" and not changed.  A write that still
+comes up short (another program filled the disk meanwhile) says "Disk
+full writing NAME" with no code, and the part written is deleted.
+  - MS-DOS 6.22's SYS, measured on disks its own FORMAT made, counts
+only its hidden system files first: when those do not fit, "No room
+for system on destination disk" and not a sector changed.  When only
+COMMAND.COM does not fit, it writes the rest and the boot sector,
+says it could not copy COMMAND.COM, and deletes the part it wrote.
+PM-DOS refuses the whole system instead.
+  - SYS.COM counted a PMBOOT.00n as its own before the rename that
+makes one.  With the user's own PMBOOT.000 on the disk the rename
+failed, and the clean-up at the end deleted the user's file.  SYS now
+counts the file after the rename, as SYS16 does.
+  Files: CMD\SYS\SYS.ASM (sy_space, rm_add, rm_clus, rm_hsize,
+sy_opensrc, sy_puts, new; the stage 2 order; sy_copy deletes a file
+cut short; pb_try), TOOLS\SYS16.ASM (sy_space, rm_add, rm_clus,
+rm_hsize, sy_opensrc, new; the stage 2 order; sc_shut deletes a file
+cut short; sc_die gives no code for a full disk).
+  NEW SIZES: BIN\SYS.COM 6,347 (5,890), BIN\SYS16.COM 9,735 (9,421).
+IMAGES\PMDOS.IMG has one free cluster less (SYS.COM takes one more).
+No other file in BIN changed.
+Tested in QEMU, SYS16 under MS-DOS 6.22 and SYS at the PM-DOS prompt,
+on volumes 6.22's FORMAT made: FAT12 (4K clusters), FAT16 (2K) and a
+1.44M diskette, each program on each.  Exactly the clusters needed
+free: "System transferred", 0 free after, both CHKDSKs clean, and
+PM-DOS started from it.  One cluster over: the same, 1 free.  One
+cluster short: "No room for system on destination disk" and not one
+sector changed (before: the system up to a part of COMMAND.COM).  A
+test copy of each program without the room check, on the same disks
+one cluster short: "Disk full writing COMMAND.COM", no code, and no
+COMMAND.COM left.  A hole in front of the free space: PMBOOT.SYS at
+the second try, no PMBOOT.000 left, the same disk as before.  The hole
+and the user's PMBOOT.000: "No room" as before, and PMBOOT.000 still
+there (before: deleted).  SYS16's earlier cases (a chain across a FAT
+sector; the user's PMBOOT.000 with room to spare; 9 reserved sectors)
+and HD16 and HD32 with both programs: the same disks as before but
+time stamps and the unused end of a last cluster.  One cluster free:
+"No room" as before, now with no sector changed.  375 warnings.
+RUNTESTS -All: SYS.COM's extra cluster on the test disk moved RMTEST
+on every main row (36h free 6894 -> 6893) and CACHETST on six ("a
+write is owed" 0005 -> 0004), the old SYS.COM gave the old numbers
+back; new baselines from a full -Update run, then 137 x 7 and both
+display rows matched.  NLSTESTS matched.
+Merged here the same bytes; a full -Update moved the same 13 files to
+the same contents, then a plain -All and NLSTESTS matched.
+IMAGES; the VM's HD16 and HD32 with SYS.COM (neither carries
+SYS16.COM), and PMDOS.IMG whole from IMAGES; the VM's boot check the
+same but the one cluster SYS.COM took.

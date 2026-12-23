@@ -33,6 +33,9 @@
 ; one, as MS-DOS's FORMAT and FDISK make it - in the file PMBOOT.SYS,
 ; in one piece (sy_pmboot), with the boot sector pointing at it.  A FAT32
 ; volume of fewer than 17 is refused, as SYS.COM refuses it.
+; As SYS.COM does, it writes nothing until it has counted the room for
+; all of it (sy_space), and a disk that cannot take the whole system is
+; refused as it was.
 ;
 ; Needs DOS 3.0+ and a 386.  Neither is a restriction: PM-DOS needs a
 ; 386 to run at all, and the 32-bit registers are what make the
@@ -110,7 +113,9 @@ sy_up:
         cmp     al,'Z'
         ja      sy_baddrv
         mov     [tgt_letter],al
-        mov     [tgt_path],al           ; patch the path template
+        mov     [tgt_path],al           ; patch the path templates
+        mov     [pb_path],al
+        mov     [pb_temp],al
         mov     [mt_drv],al             ; and the message
         sub     al,'A'
         mov     [tgt_log],al
@@ -223,16 +228,16 @@ sy_oemnew:
         rep     movsb
 sy_oemok:
 
-;--- stage 2, hard disks only, before the boot sector that finds it --
+;--- where stage 2 goes, hard disks only -----------------------------
 ; IN THE RESERVED SECTORS when there are enough of them.  Writing it
 ; there anyway on a volume of one reserved sector would land on the
 ; first FAT, so such a FAT12 or FAT16 volume gets the file PMBOOT.SYS
 ; instead, and a FAT32 one - every FORMAT there is gives 32 - is
 ; refused with the classic "No room for system on destination disk".
-; Both checks are made while nothing has been written.
 ;---------------------------------------------------------------------
+        mov     byte ptr [s2_file],0
         cmp     byte ptr [boot_kind],12
-        je      sy_boot                 ; diskettes boot in one sector
+        je      sy_s2where              ; diskettes boot in one sector
         mov     si,[tgt_sec]
         movzx   eax,word ptr [si+0Eh]   ; the target's reserved count
         mov     edx,S2_START16
@@ -240,21 +245,31 @@ sy_oemok:
         jne     sy_room
         mov     edx,S2_START32
 sy_room:
-        mov     ecx,edx
-        add     ecx,S2_SECTORS
-        cmp     eax,ecx
-        jb      sy_s2file
         mov     [s2_lba],edx
-        mov     bx,OFFSET img_s2        ; written straight out of our
-        mov     cx,S2_SECTORS           ; own data, padding and all, at
-        call    ab_write                ; DX = S2_START16 or S2_START32
-        jc      sy_ioerr
-        jmp     short sy_s2done
-
-        ; AND IN PMBOOT.SYS WHEN THERE ARE NOT, on FAT12 and FAT16
-sy_s2file:
+        add     edx,S2_SECTORS
+        cmp     eax,edx
+        jae     sy_s2where
         cmp     byte ptr [boot_kind],32
         je      sy_noroom
+        mov     byte ptr [s2_file],1
+sy_s2where:
+
+;--- room for all of it, counted while nothing has been written ------
+        call    sy_space
+        jc      sy_noroom
+
+;--- stage 2, before the boot sector that finds it -------------------
+        cmp     byte ptr [boot_kind],12
+        je      sy_boot
+        cmp     byte ptr [s2_file],0
+        jne     sy_s2file
+        mov     dx,word ptr [s2_lba]    ; S2_START16 or S2_START32
+        mov     bx,OFFSET img_s2        ; written straight out of our
+        mov     cx,S2_SECTORS           ; own data, padding and all
+        call    ab_write
+        jc      sy_ioerr
+        jmp     short sy_s2done
+sy_s2file:
         call    sy_pmboot               ; -> s2_lba
         jc      sy_noroom
 sy_s2done:
@@ -536,9 +551,6 @@ pb_tot:
         xor     edx,edx
         div     ecx
         mov     [pb_need],eax           ; ...and how many stage 2 takes
-        mov     al,[tgt_letter]
-        mov     [pb_path],al
-        mov     [pb_temp],al
         mov     byte ptr [pb_temps],0
         mov     byte ptr [pb_tries],8
 
@@ -960,29 +972,184 @@ sd_out:
         ret
 
 ;=====================================================================
-; sy_copy - SI -> a bare 8.3 name.  Copy it from our own directory to
-;           the root of the target and give it [sys_attr].  Any
-;           failure ends the program: a half-transferred system is
-;           worse than none, and there is nothing useful to carry on
-;           with once a system file is missing.
+; sy_space - CF if the target has not the free clusters the whole
+;            system takes.  Called before a byte is written, so that a
+;            disk that cannot take all of it is refused as it was.
+;
+; EVERY FILE sy_copy will copy, in whole clusters of the target, and
+; PMBOOT.SYS when [s2_file] says it is made, less what the target's own
+; copy of each gives back when it is replaced.  The files go across
+; one at a time and an old copy is only freed when its file's turn
+; comes, so what has to be free is the most the running count ever
+; reaches, not the sum at the end.  A source file that is not there
+; counts nothing: an optional one is skipped by sy_copy as well, and a
+; missing PMIO.SYS fails there with its own message.
+;
+; 36h's free count is 16 bits.  A volume with more free clusters than
+; that answers 65535, which is still more than the system takes.
+; sy_agree has already checked that 36h counts in the BPB's clusters.
 ;=====================================================================
-sy_copy:
+sy_space:
+        pushad
+        mov     si,[tgt_sec]
+        movzx   eax,byte ptr [si+0Dh]
+        shl     eax,9
+        mov     [rm_bpc],eax            ; bytes a cluster
+        xor     eax,eax
+        mov     [rm_run],eax            ; clusters taken so far
+        mov     [rm_peak],eax           ; ...and the most at any point
+        cmp     byte ptr [s2_file],0
+        je      rs_files
+        mov     eax,S2_BYTES            ; PMBOOT.SYS first; an old one is
+        mov     dx,OFFSET pb_path       ; deleted before it is written
+        call    rm_add
+rs_files:
+        mov     bx,OFFSET rm_list
+rs_next:
+        mov     si,[bx]
+        or      si,si
+        jz      rs_free
+        push    bx
         mov     [cp_name],si
-        ; The prefix lives in src_dir and the candidate path is built
-        ; fresh in src_path every time.  It used to be built ONCE, in
-        ; place, and the current-directory fallback below overwrote the
-        ; whole of src_path with the bare name - so the file after the
-        ; first one to fall back was looked for at "<prefix bytes of the
-        ; PREVIOUS name><this name>", a path that cannot exist.  It then
-        ; fell back itself and worked, which is exactly why it survived:
-        ; the bug repaired its own symptom one file late.
+        call    sy_opensrc              ; -> AX = handle
+        jc      rs_skip                 ; not there: nothing to count
+        mov     bx,ax
+        call    rm_hsize                ; -> EAX = its bytes, closed
+        mov     si,[cp_name]
+        mov     di,OFFSET tgt_path + 3
+        call    sy_strcpy
+        mov     dx,OFFSET tgt_path
+        call    rm_add
+rs_skip:
+        pop     bx
+        add     bx,2
+        jmp     short rs_next
+rs_free:
+        mov     ah,36h
+        mov     dl,[tgt_log]
+        inc     dl                      ; 36h counts drives from 1
+        int     21h
+        cmp     ax,0FFFFh
+        je      rs_short
+        movzx   ebx,bx                  ; free clusters
+        cmp     [rm_peak],ebx
+        jg      rs_short
+        popad
+        clc
+        ret
+rs_short:
+        popad
+        stc
+        ret
+
+; rm_add - EAX = the bytes a file will have, DX -> its path on the
+;          target: the running count and its peak brought up to date
+rm_add:
+        call    rm_clus
+        push    eax                     ; the new copy's clusters
+        mov     ax,3D00h                ; less the old copy's, if there
+        int     21h                     ; is one
+        mov     ecx,0
+        jc      ra_new
+        mov     bx,ax
+        call    rm_hsize
+        call    rm_clus
+        mov     ecx,eax
+ra_new:
+        pop     eax
+        sub     eax,ecx                 ; below 0 when the old was bigger
+        add     eax,[rm_run]
+        mov     [rm_run],eax
+        cmp     eax,[rm_peak]
+        jle     ra_out
+        mov     [rm_peak],eax
+ra_out:
+        ret
+
+; rm_clus - EAX = bytes -> EAX = the clusters of [rm_bpc] they fill
+rm_clus:
+        push    edx
+        xor     edx,edx
+        div     dword ptr [rm_bpc]
+        or      edx,edx
+        jz      rc_out
+        inc     eax
+rc_out:
+        pop     edx
+        ret
+
+; rm_hsize - BX = an open handle -> EAX = its file's size; the handle
+;            closed.  0 if the size cannot be had.
+rm_hsize:
+        push    ecx
+        push    edx
+        mov     ax,4202h                ; to the end: DX:AX = the size
+        xor     cx,cx
+        xor     dx,dx
+        int     21h
+        jnc     rh_got
+        xor     ax,ax
+        xor     dx,dx
+rh_got:
+        shl     edx,16
+        mov     dx,ax
+        push    edx
+        mov     ah,3Eh
+        int     21h
+        pop     eax
+        pop     edx
+        pop     ecx
+        ret
+
+;=====================================================================
+; sy_opensrc - [cp_name] -> a bare 8.3 name.  Open it read-only from
+;              our own directory, or else from the current one.  AX =
+;              the handle, or CF and AX = DOS's error code.
+;
+; The prefix lives in src_dir and the candidate path is built fresh in
+; src_path every time.  It used to be built ONCE, in place, and the
+; current-directory fallback below overwrote the whole of src_path
+; with the bare name - so the file after the first one to fall back was
+; looked for at "<prefix bytes of the PREVIOUS name><this name>", a
+; path that cannot exist.  It then fell back itself and worked, which
+; is exactly why it survived: the bug repaired its own symptom one file
+; late.
+;=====================================================================
+sy_opensrc:
         mov     si,OFFSET src_dir       ; our directory...
         mov     di,OFFSET src_path
         mov     cx,[src_len]
         rep     movsb
         mov     si,[cp_name]            ; ...+ the name
         call    sy_strcpy
-        mov     si,[cp_name]
+        mov     dx,OFFSET src_path
+        mov     ax,3D00h
+        int     21h
+        jnc     so_out
+        cmp     word ptr [src_len],0
+        je      so_fail
+        mov     si,[cp_name]            ; not beside us - try the
+        mov     di,OFFSET src_path      ; current directory
+        call    sy_strcpy
+        mov     dx,OFFSET src_path
+        mov     ax,3D00h
+        int     21h
+        jnc     so_out
+so_fail:
+        stc
+so_out:
+        ret
+
+;=====================================================================
+; sy_copy - SI -> a bare 8.3 name.  Copy it from our own directory to
+;           the root of the target and give it [sys_attr].  Any
+;           failure ends the program: a half-transferred system is
+;           worse than none, and there is nothing useful to carry on
+;           with once a system file is missing.  sy_space has made
+;           sure the disk has the room.
+;=====================================================================
+sy_copy:
+        mov     [cp_name],si
         mov     di,OFFSET tgt_path + 3  ; the target's root + the name
         call    sy_strcpy
 
@@ -993,20 +1160,8 @@ sy_copy:
         mov     si,OFFSET msg_crlf
         call    sy_puts
 
-        mov     dx,OFFSET src_path
-        mov     ax,3D00h
-        int     21h
-        jnc     sc_got
-        cmp     word ptr [src_len],0
-        je      sc_nosrc
-        mov     si,[cp_name]            ; not beside us - try the
-        mov     di,OFFSET src_path      ; current directory
-        call    sy_strcpy
-        mov     dx,OFFSET src_path
-        mov     ax,3D00h
-        int     21h
+        call    sy_opensrc
         jc      sc_nosrc
-sc_got:
         mov     [src_hdl],ax
 
         mov     dx,OFFSET tgt_path      ; a previous system's file may
@@ -1061,9 +1216,16 @@ sc_done:
 ; no code at all, so "it would not copy PMIO.SYS" could mean the
 ; source was not found, the target could not be created, or the disk
 ; filled up - and there was no way to tell them apart from the output.
+;
+; A WRITE THAT COMES UP SHORT is a full disk - sy_space counted the
+; room, so only another program can have taken it since - and 40h then
+; hands back the bytes it wrote, not an error code: the line says "Disk
+; full" and gives no code.  A file cut short, by that or by an error,
+; is deleted rather than left looking whole, as MS-DOS 6.22's SYS
+; deletes a COMMAND.COM it could not finish.
 ;---------------------------------------------------------------------
 sc_full:
-        mov     [err_ax],ax             ; bytes actually written, here
+        mov     byte ptr [err_none],1   ; AX is a byte count, not a code
         mov     si,OFFSET msg_full
         jmp     short sc_shut
 sc_iofail:
@@ -1073,6 +1235,9 @@ sc_shut:
         push    si
         mov     bx,[tgt_hdl]
         mov     ah,3Eh
+        int     21h
+        mov     dx,OFFSET tgt_path      ; the part written goes
+        mov     ah,41h
         int     21h
         mov     bx,[src_hdl]
         mov     ah,3Eh
@@ -1099,12 +1264,15 @@ sc_die:
         call    sy_perr
         mov     si,[cp_name]
         call    sy_perr
+        cmp     byte ptr [err_none],0
+        jne     sx_nocode
         mov     si,OFFSET msg_errcode
         call    sy_perr
         mov     al,byte ptr [err_ax+1]
         call    sy_hexe
         mov     al,byte ptr [err_ax]
         call    sy_hexe
+sx_nocode:
         mov     si,OFFSET msg_crlf
         call    sy_perr
         mov     si,OFFSET msg_lastpath
@@ -1276,7 +1444,18 @@ ab_pkt      dd  0                       ; DOS 4 packet: sector,
             dw  0                       ; count,
             dd  0                       ; buffer
 err_ax      dw  0                       ; the failing call's AX, kept
+err_none    db  0                       ; ...or 1: it is no error code
+s2_file     db  0                       ; 1 = stage 2 goes in PMBOOT.SYS
 s2_lba      dd  0                       ; where stage 2 went: S2_FIELD
+rm_bpc      dd  0                       ; sy_space: bytes a cluster,
+rm_run      dd  0                       ; clusters taken so far,
+rm_peak     dd  0                       ; ...and the most at any point
+rm_list     dw  OFFSET name_io          ; the files sy_copy copies, in
+            dw  OFFSET name_dos         ; its order
+            dw  OFFSET name_rm
+            dw  OFFSET name_cmd
+            dw  OFFSET name_c16
+            dw  0
 pb_spc      dd  0                       ; sy_pmboot: the target's layout,
 pb_fatlba   dd  0
 pb_rootlba  dd  0

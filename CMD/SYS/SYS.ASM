@@ -24,6 +24,14 @@
 ;      and without COMMAND.COM - the 16-bit interpreter DOS programs
 ;      get - a DOS program cannot shell out.
 ;
+; NOTHING IS WRITTEN UNTIL THE ROOM IS COUNTED (sy_space): a target
+; whose free clusters cannot take all of it - PMBOOT.SYS where it is
+; needed and every file, less what the files replaced give back - is
+; refused with "No room for system on destination disk" and left as it
+; was.  MS-DOS 6.22's SYS counts only its system files first, and on a
+; disk that has no room left for COMMAND.COM it writes the rest and
+; then says it could not copy COMMAND.COM (measured, F51B).
+;
 ; WHERE THE SOURCE HAS THEM.  PMIO.SYS and PMDOS.SYS are in its root,
 ; because the boot code reads nothing else.  The other three are
 ; looked for there first, and then in the directory the interpreter
@@ -119,6 +127,8 @@ sy_up:
         add     al,'A'
         mov     [tgt_letter],al         ; patch the path templates
         mov     [tgt_path],al
+        mov     [pb_path],al
+        mov     [pb_temp],al
 
 ;--- the source is the current drive ---------------------------------
         mov     ah,19h
@@ -211,8 +221,9 @@ sy_oemnew:
 sy_oemok:
 
 ;--- stage 2, hard disks only, before the boot sector that finds it --
+        mov     byte ptr [s2_file],0
         cmp     byte ptr [tgt_kind],12
-        je      sy_boot                 ; diskettes boot in one sector
+        je      sy_s2where              ; diskettes boot in one sector
         mov     edi,[s2_buf]            ; 4K of it: zeros, and the code
         mov     ecx,S2_SECTORS * 512 / 4 ; over the front
         xor     eax,eax
@@ -222,7 +233,11 @@ sy_oemok:
         mov     ecx,[s2_len]
         rep     movsb
 
-        ; IN THE RESERVED SECTORS when there are enough of them
+        ; IN THE RESERVED SECTORS when there are enough of them, AND IN
+        ; PMBOOT.SYS WHEN THERE ARE NOT, on FAT12 and FAT16.  A FAT32
+        ; volume has 32 reserved sectors from every FORMAT there is, and
+        ; one with fewer than 17 is not given the system (as Setup does
+        ; not).
         mov     edx,[tgt_sec]
         movzx   eax,word ptr [edx+0Eh]  ; the target's reserved count
         mov     edx,S2_START16
@@ -230,24 +245,31 @@ sy_oemok:
         jne     sy_room
         mov     edx,S2_START32
 sy_room:
-        lea     ecx,[edx+S2_SECTORS]
-        cmp     eax,ecx
-        jb      sy_s2file
         mov     [s2_lba],edx
+        add     edx,S2_SECTORS
+        cmp     eax,edx
+        jae     sy_s2where
+        cmp     byte ptr [tgt_kind],32
+        je      sy_noroom
+        mov     byte ptr [s2_file],1
+sy_s2where:
+
+        ; ROOM FOR ALL OF IT, counted while nothing has been written
+        call    sy_space
+        jc      sy_noroom
+
+        cmp     byte ptr [tgt_kind],12
+        je      sy_boot
+        cmp     byte ptr [s2_file],0
+        jne     sy_s2file
         mov     al,[tgt_log]
         mov     ebx,[s2_buf]
         mov     ecx,S2_SECTORS
+        mov     edx,[s2_lba]
         int     26h
         jc      sy_ioerr
         jmp     short sy_s2done
-
-        ; AND IN PMBOOT.SYS WHEN THERE ARE NOT, on FAT12 and FAT16.  A
-        ; FAT32 volume has 32 reserved sectors from every FORMAT there
-        ; is, and one with fewer than 17 is not given the system (as
-        ; Setup does not).  Nothing has been written to the disk yet.
 sy_s2file:
-        cmp     byte ptr [tgt_kind],32
-        je      sy_noroom
         call    sy_pmboot               ; -> s2_lba
         jc      sy_noroom
 sy_s2done:
@@ -360,6 +382,8 @@ sy_ioerr:
         jmp     short sy_die
 sy_nofile:
         mov     edx,OFFSET msg_nofile
+        cmp     byte ptr [cp_full],0
+        jne     sy_full
 sy_die:
         mov     ah,09h
         int     21h
@@ -367,6 +391,14 @@ sy_die:
         int     21h
 sy_secsize:
         mov     edx,OFFSET msg_secsize
+        jmp     short sy_die
+sy_full:
+        mov     edx,OFFSET msg_full     ; "Disk full writing " and the
+        mov     ah,09h                  ; file's name
+        int     21h
+        mov     esi,OFFSET tgt_path + 3
+        call    sy_puts
+        mov     edx,OFFSET msg_crlf
         jmp     short sy_die
 
 ;---------------------------------------------------------------------
@@ -452,9 +484,6 @@ pb_tot:
         xor     edx,edx
         div     ecx
         mov     [pb_need],eax           ; ...and how many stage 2 takes
-        mov     al,[tgt_letter]
-        mov     [pb_path],al
-        mov     [pb_temp],al
         mov     byte ptr [pb_temps],0
         mov     byte ptr [pb_tries],8
 
@@ -512,12 +541,12 @@ pb_chain:
         jz      pb_fail1
         mov     al,[pb_temps]
         call    pb_tempname
-        inc     byte ptr [pb_temps]
         mov     edx,OFFSET pb_path
         mov     edi,OFFSET pb_temp
         mov     ah,56h
         int     21h
-        jc      pb_fail1
+        jc      pb_fail1                ; a PMBOOT.00n of somebody else's
+        inc     byte ptr [pb_temps]     ; is not ours to delete at the end
         jmp     pb_try
 
 pb_whole:
@@ -695,39 +724,184 @@ so_out:
         ret
 
 ;---------------------------------------------------------------------
+; sy_space - CF if the target has not the free clusters the whole
+;            system takes.  Called before a byte is written, so that a
+;            disk that cannot take all of it is refused as it was.
+;
+; EVERY FILE sy_files will copy, in whole clusters of the target, and
+; PMBOOT.SYS when [s2_file] says it is made, less what the target's own
+; copy of each gives back when it is replaced.  The files go across
+; one at a time and an old copy is only freed when its file's turn
+; comes, so what has to be free is the most the running count ever
+; reaches, not the sum at the end.  A source file that is not there
+; counts nothing: an optional one is skipped by sy_copyopt as well,
+; and a missing PMIO.SYS fails in sy_files with its own message.
+;
+; 36h's free count is 16 bits.  A volume with more free clusters than
+; that answers 65535, which is still more than the system takes.
+;---------------------------------------------------------------------
+sy_space:
+        pushad
+        mov     esi,[tgt_sec]
+        movzx   eax,byte ptr [esi+0Dh]
+        shl     eax,9
+        mov     [rm_bpc],eax            ; bytes a cluster
+        xor     eax,eax
+        mov     [rm_run],eax            ; clusters taken so far
+        mov     [rm_peak],eax           ; ...and the most at any point
+        cmp     byte ptr [s2_file],0
+        je      rs_files
+        mov     eax,S2_SECTORS * 512    ; PMBOOT.SYS first; an old one is
+        mov     edx,OFFSET pb_path      ; deleted before it is written
+        call    rm_add
+rs_files:
+        mov     ebx,OFFSET rm_list
+rs_next:
+        mov     esi,[ebx]
+        or      esi,esi
+        jz      rs_free
+        mov     al,[ebx+4]              ; where sy_files looks for it
+        mov     [src_beside],al
+        push    ebx
+        push    esi
+        call    sy_opensrc              ; -> EAX = handle
+        pop     esi
+        jc      rs_skip                 ; not there: nothing to count
+        mov     ebx,eax
+        call    rm_hsize                ; -> EAX = its bytes, closed
+        push    eax
+        mov     edi,OFFSET tgt_path + 3
+        call    sy_strcpy
+        pop     eax
+        mov     edx,OFFSET tgt_path
+        call    rm_add
+rs_skip:
+        pop     ebx
+        add     ebx,8
+        jmp     short rs_next
+rs_free:
+        mov     dl,[tgt_log]
+        inc     dl                      ; 36h speaks 1-based drives
+        mov     ah,36h
+        int     21h
+        cmp     ax,0FFFFh
+        je      rs_short
+        movzx   ebx,bx                  ; free clusters
+        cmp     [rm_peak],ebx
+        jg      rs_short
+        popad
+        clc
+        ret
+rs_short:
+        popad
+        stc
+        ret
+
+; rm_add - EAX = the bytes a file will have, EDX -> its path on the
+;          target: the running count and its peak brought up to date
+rm_add:
+        call    rm_clus
+        push    eax                     ; the new copy's clusters
+        mov     ax,3D00h                ; less the old copy's, if there
+        int     21h                     ; is one
+        mov     ecx,0
+        jc      ra_new
+        movzx   ebx,ax
+        call    rm_hsize
+        call    rm_clus
+        mov     ecx,eax
+ra_new:
+        pop     eax
+        sub     eax,ecx                 ; below 0 when the old was bigger
+        add     eax,[rm_run]
+        mov     [rm_run],eax
+        cmp     eax,[rm_peak]
+        jle     ra_out
+        mov     [rm_peak],eax
+ra_out:
+        ret
+
+; rm_clus - EAX = bytes -> EAX = the clusters of [rm_bpc] they fill
+rm_clus:
+        push    edx
+        xor     edx,edx
+        div     dword ptr [rm_bpc]
+        or      edx,edx
+        jz      rc_out
+        inc     eax
+rc_out:
+        pop     edx
+        ret
+
+; rm_hsize - EBX = an open handle -> EAX = its file's size; the handle
+;            closed.  0 if the size cannot be had.
+rm_hsize:
+        push    ecx
+        push    edx
+        mov     ax,4202h                ; to the end: EAX = the size
+        xor     ecx,ecx
+        int     21h
+        jnc     rh_got
+        xor     eax,eax
+rh_got:
+        push    eax
+        mov     ah,3Eh
+        int     21h
+        pop     eax
+        pop     edx
+        pop     ecx
+        ret
+
+;---------------------------------------------------------------------
+; sy_opensrc - ESI -> a bare 8.3 name: open it read-only in the
+;              source's root, or with [src_beside] set, beside the
+;              interpreter (sy_beside) when the root has not got it.
+;              EAX = the handle.  CF if neither opens, with
+;              [src_absent] set; clear when a file opened.
+;---------------------------------------------------------------------
+sy_opensrc:
+        push    esi                     ; the name into the template
+        mov     edi,OFFSET src_path + 3
+        call    sy_strcpy
+        pop     esi
+        mov     byte ptr [src_absent],1
+        mov     edx,OFFSET src_path
+        mov     ax,3D00h
+        int     21h
+        jnc     sos_ok
+        cmp     byte ptr [src_beside],0
+        je      sos_no
+        call    sy_beside
+        jc      sos_no
+        mov     edx,OFFSET alt_path
+        mov     ax,3D00h
+        int     21h
+        jc      sos_no
+sos_ok:
+        mov     byte ptr [src_absent],0
+        movzx   eax,ax
+        clc
+        ret
+sos_no:
+        stc
+        ret
+
+;---------------------------------------------------------------------
 ; sy_copy - ESI -> the bare 8.3 name; copy X:\name to Y:\name and
 ;           set [sys_attr] on the result.  With [src_beside] set, a
 ;           name the source's root has not got is looked for beside
 ;           the interpreter as well (sy_beside).  CF on any failure,
 ;           with [src_absent] saying whether the failure was only that
-;           the source has no such file.
+;           the source has no such file, and [cp_full] whether a write
+;           came up short.  sy_space has made sure of the room.
 ;---------------------------------------------------------------------
 sy_copy:
-        push    esi                     ; the name into both templates
-        mov     edi,OFFSET src_path + 3
-        call    sy_strcpy
-        pop     esi
-        push    esi
+        push    esi                     ; the name into the template
         mov     edi,OFFSET tgt_path + 3
         call    sy_strcpy
         pop     esi
-
-        mov     byte ptr [src_absent],1
-        mov     edx,OFFSET src_path
-        mov     ax,3D00h
-        int     21h
-        jnc     sc_opened
-        cmp     byte ptr [src_beside],0
-        je      sc_fail
-        call    sy_beside
+        call    sy_opensrc
         jc      sc_fail
-        mov     edx,OFFSET alt_path
-        mov     ax,3D00h
-        int     21h
-        jc      sc_fail
-sc_opened:
-        mov     byte ptr [src_absent],0
-        movzx   eax,ax
         mov     [src_hdl],eax
 
         ; a previous system's file may sit there read-only
@@ -760,8 +934,9 @@ sc_pump:
         int     21h
         jc      sc_fail2
         cmp     eax,ecx
-        jb      sc_fail2                ; the target filled up
-        jmp     short sc_pump
+        jae     sc_pump
+        mov     byte ptr [cp_full],1    ; the target filled up
+        jmp     short sc_fail2
 
 sc_done:
         mov     ebx,[tgt_hdl]
@@ -777,10 +952,16 @@ sc_done:
         clc
         ret
 
+        ; A FILE CUT SHORT, by a full disk or an error, is deleted rather
+        ; than left looking whole, as MS-DOS 6.22's SYS deletes a
+        ; COMMAND.COM it could not finish.  sy_space counted the room, so
+        ; only another program can have filled the disk since.
 sc_fail2:
         mov     ebx,[tgt_hdl]
         mov     ah,3Eh
         int     21h
+        mov     edx,OFFSET tgt_path
+        call    sy_kill
 sc_fail1:
         mov     ebx,[src_hdl]
         mov     ah,3Eh
@@ -841,6 +1022,21 @@ sb_no:
         stc
         ret
 
+; sy_puts - the ASCIIZ string at ESI to standard output
+sy_puts:
+        mov     edx,esi
+        xor     ecx,ecx
+sp_len:
+        cmp     byte ptr [esi+ecx],0
+        je      sp_go
+        inc     ecx
+        jmp     short sp_len
+sp_go:
+        mov     ebx,1
+        mov     ah,40h
+        int     21h
+        ret
+
 ; sy_strcpy - ASCIIZ at ESI to EDI
 sy_strcpy:
         push    eax
@@ -862,6 +1058,15 @@ tgt_sec     dd  0
 s2_buf      dd  0
 copy_buf    dd  0
 s2_lba      dd  0                       ; where stage 2 went: S2_FIELD
+rm_bpc      dd  0                       ; sy_space: bytes a cluster,
+rm_run      dd  0                       ; clusters taken so far,
+rm_peak     dd  0                       ; ...and the most at any point
+rm_list     dd  OFFSET name_io, 0       ; the files sy_files copies, in
+            dd  OFFSET name_dos, 0      ; its order, and its src_beside
+            dd  OFFSET name_rm, 1       ; for each
+            dd  OFFSET name_cmd, 1
+            dd  OFFSET name_c16, 1
+            dd  0
 src_hdl     dd  0
 tgt_hdl     dd  0
 pb_spc      dd  0                       ; sy_pmboot: the target's layout,
@@ -882,6 +1087,8 @@ sys_attr    db  0
 src_absent  db  0                       ; sy_copy: the source had no such file
 src_beside  db  0                       ; sy_copy: look beside the interpreter
                                         ; too
+cp_full     db  0                       ; sy_copy: a write came up short
+s2_file     db  0                       ; 1 = stage 2 goes in PMBOOT.SYS
 
 name_io     db  'PMIO.SYS',0
 name_dos    db  'PMDOS.SYS',0
@@ -917,6 +1124,8 @@ msg_secsize db  'The system needs 512-byte sectors on the drive',13,10,'$'
 msg_noroom  db  'No room for system on destination disk',13,10,'$'
 msg_ioerr   db  'Disk error writing the system areas',13,10,'$'
 msg_nofile  db  'Cannot copy the system files',13,10,'$'
+msg_full    db  'Disk full writing $'
+msg_crlf    db  13,10,'$'
 msg_done    db  'System transferred',13,10,'$'
 
 ; The boot code: img_fat12 (BIN\BOOT.BIN, a diskette's), img_fat16
