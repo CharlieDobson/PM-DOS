@@ -2635,7 +2635,13 @@ d2f_out:
 ; path separators, a character out, the packed date, and the string
 ; routines with DOS's own rules - upper case, '/' the same as '\'.
 ; The rest name DOS's buffers, SFTs and CDSs, which are not DOS's shape
-; here; they go on down the chain and come back unanswered.
+; here; they go on down the chain and come back unanswered - but for
+; two that a program can be told the truth by (2026-12-22, AFTER-REVIEW
+; item 61 N10): 1220h, the handle's byte in the PSP's own table, which
+; is DOS's shape here too, and 1216h, which fails as 6.22 fails a
+; number it has no entry for, as the kernel's files are not in DOS's
+; format below the megabyte.  Until then both said CF clear and left
+; ES:DI as the caller had it, which a caller took for the answer.
 ;=====================================================================
 dos12_int2F:
         cmp     byte ptr [vdm_ctx+V86C_EAX+1],12h
@@ -2663,10 +2669,14 @@ dos12_int2F:
         je      d12_ucase
         cmp     al,14h
         je      d12_pointcmp
+        cmp     al,16h
+        je      d12_sft
         cmp     al,1Ah
         je      d12_drvtext
         cmp     al,1Eh
         je      d12_strcmp
+        cmp     al,20h
+        je      d12_jft
         cmp     al,21h
         je      d12_truename
         cmp     al,25h
@@ -2766,11 +2776,24 @@ d12_lend:
         mov     word ptr [vdm_ctx+V86C_ECX],cx
         jmp     d12_done
 
-;--- 13h: the pushed character, upper case, in AL
+;--- 13h: the pushed character, upper case, in AL, and AH the pushed
+;--- word's high byte: AX is the word, as DOS's dispatcher has it.  The
+;--- flags as 6.22 leaves them (DOS4SRC dos\fcb.asm, GetLet2: TEST of
+;--- the character's bits in its table of character types): ZF and PF
+;--- set for a character that ends a file name (f29_isdelim's set, the
+;--- same one), clear for the rest; CF, AF, SF and OF clear, IF set,
+;--- DF the caller's (measured, H57.TXT 16).  Until 2026-12-22 AH was
+;--- 12h and the flags the caller's (AFTER-REVIEW item 61 N12).
 d12_ucase:
         mov     eax,[d12_arg]
         call    d12_up
-        mov     byte ptr [vdm_ctx+V86C_EAX],al
+        mov     word ptr [vdm_ctx+V86C_EAX],ax
+        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT 08D5h
+        or      dword ptr [vdm_ctx+V86C_FLAGS],EFL_IF
+        cld                             ; f29_isdelim's SCASB
+        call    f29_isdelim
+        jne     d12_done
+        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_ZF OR 04h     ; and PF
         jmp     d12_done
 
 ;--- 14h: ZF if DS:SI and ES:DI are the same pointer
@@ -2782,6 +2805,44 @@ d12_pointcmp:
         cmp     ax,word ptr [vdm_ctx+V86C_ES]
 d12_pcset:
         call    d12_zf
+        jmp     d12_done
+
+;--- 16h: the file table entry of the system file number in BX.  There
+;--- is none in DOS's format for a guest to read (the kernel's own table
+;--- is 32-bit, above the megabyte), so the answer is the one 6.22 gives
+;--- a number past its tables: CF set, AX the pushed word.  (6.22 also
+;--- takes its tables' count off BX and leaves ES:DI at the chain's
+;--- end, offset FFFFh - DOS4SRC dos\util.asm, SFFromSFN; not here.)
+d12_sft:
+        mov     eax,[d12_arg]
+        mov     word ptr [vdm_ctx+V86C_EAX],ax
+        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
+        jmp     d12_done
+
+;--- 20h: ES:DI = the byte for handle BX in the current PSP's handle
+;--- table, as DOS4SRC dos\util.asm, pJFNFromHandle, finds it: ES the
+;--- PSP; BX not under the table's length (PSP 32h): CF, AL = 6, DI as
+;--- it came; else ES:DI the table (PSP 34h) plus BX, CF clear.  AX the
+;--- pushed word, AH in both cases (measured, H57.TXT 16).
+d12_jft:
+        mov     eax,[d12_arg]
+        mov     word ptr [vdm_ctx+V86C_EAX],ax
+        movzx   eax,word ptr ds:[vdm_curpsp]
+        mov     dword ptr [vdm_ctx+V86C_ES],eax
+        shl     eax,4
+        jz      d12_jbad                ; no PSP: no table
+        mov     bx,word ptr [vdm_ctx+V86C_EBX]
+        cmp     bx,word ptr [eax+RSP_JFTLEN]
+        jae     d12_jbad
+        add     bx,word ptr [eax+RSP_JFTPTR]
+        mov     word ptr [vdm_ctx+V86C_EDI],bx
+        movzx   eax,word ptr [eax+RSP_JFTPTR+2]
+        mov     dword ptr [vdm_ctx+V86C_ES],eax
+        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
+        jmp     d12_done
+d12_jbad:
+        mov     byte ptr [vdm_ctx+V86C_EAX],6
+        or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
         jmp     d12_done
 
 ;--- 1Ah: a drive letter at DS:SI?  AL = 0 if none, else 1 for A: and

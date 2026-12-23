@@ -7,7 +7,8 @@
 ; for code, and on 2026-12-09, when the cache left for RMCACHE.SYS.  The
 ; kernel has each of these too (INT21.INC, CRITERR.INC), measured
 ; against MS-DOS 6.22 and Windows 98 (KERN3.TXT, K3W.COM).  INT 2Fh's
-; 1213h, which an INT 24h handler asks, came on 2026-12-22 (i2F_dos12).
+; 1213h, which an INT 24h handler asks, came on 2026-12-22 (i2F_dos12),
+; and its flags as 6.22's the same day.
 ;=====================================================================
 
 ;---------------------------------------------------------------------
@@ -259,12 +260,22 @@ rcc_dev     dd  -1                      ; the header rd_ccrit shows: a
 ;            is (rd_nlsup: a to z, and from 80h up the country's table,
 ;            which 6502h and 6504h both hand out).  As MS-DOS 6.22
 ;            answers, measured (U13.EXE, H57.TXT 15): AL = the
-;            character, AH = the pushed word's high byte, CF clear, and
-;            the word left on the stack for the caller.  An INT 24h
-;            handler folds its key through 1213h - MS-DOS 6.22's
-;            COMMAND.COM does - and with AL = 0 for every key, that
-;            COMMAND.COM as a box's shell asked "Abort, Retry, Fail?"
-;            for ever.  Any other 12xxh: AL = 0, as before.
+;            character, AH = the pushed word's high byte, and the word
+;            left on the stack for the caller.  An INT 24h handler folds
+;            its key through 1213h - MS-DOS 6.22's COMMAND.COM does -
+;            and with AL = 0 for every key, that COMMAND.COM as a box's
+;            shell asked "Abort, Retry, Fail?" for ever.  Any other
+;            12xxh: AL = 0, as before.
+;
+;            THE FLAGS ARE 6.22's TOO (2026-12-22, AFTER-REVIEW item 61
+;            N12).  6.22 tests the upper-case character's bits in its
+;            table of character types (DOS4SRC dos\fcb.asm, GetLet2:
+;            TEST AL,fChk), so ZF and PF are set for a character that
+;            ends a file name - 00h-20h and ."/\[]:|<>+=;, (p29_isterm's
+;            set) - and clear for the rest; CF, AF, SF and OF clear, IF
+;            set, DF the caller's (measured on 6.22, at the prompt and
+;            in a box, all 256 with the flags going in set and clear:
+;            R5.EXE, H57.TXT 16).  Until then only CF was cleared.
 ;---------------------------------------------------------------------
 i2F_dos12:
         cmp     al,13h
@@ -272,12 +283,17 @@ i2F_dos12:
         push    bp
         mov     bp,sp
         mov     ax,[bp+8]               ; the word under IP, CS and FLAGS
-        and     byte ptr [bp+6],NOT 1   ; CF clear in the FLAGS IRET takes
         push    ds
         push    cs
         pop     ds                      ; rd_nlsup reads rd_lowseg
         call    rd_nlsup
         pop     ds
+        and     word ptr [bp+6],0F700h  ; in the FLAGS IRET takes: CF, PF,
+        or      word ptr [bp+6],0202h   ; AF, ZF, SF and OF clear, IF set
+        call    p29_isterm
+        jne     i2F_d12up
+        or      byte ptr [bp+6],44h     ; ZF and PF: a TEST that gave 0
+i2F_d12up:
         pop     bp
         iret
 i2F_d12no:

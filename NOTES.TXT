@@ -46791,3 +46791,51 @@ moved as the agent's, recorded again by a full -All -Update; a plain
 IMAGES; the VM's HD16 (by FATREPL) and HD32 (by fat32put) with
 RMDOS.SYS, and PMDOS.IMG whole from IMAGES.  The VM's boot check the
 same.
+
+INT 2Fh 1213h'S FLAGS, AND 1216h AND 1220h AT THE PM-DOS PROMPT, AS
+MS-DOS 6.22'S (2026-12-22; AFTER-REVIEW.TXT item 61 N12 and N10;
+C:\Temp\pmk\h57\H57.TXT section 16)
+  - 1213h (upper case for a file name's character) left the caller's
+flags, in a box and at the PM-DOS prompt, and at the prompt it gave AH
+= 12h and the caller's CF.  Now, in both, AX is the word pushed before
+the INT with AL in upper case, and the flags are MS-DOS 6.22's,
+measured for all 256 characters with the flags going in set and clear:
+ZF and PF set for a character that ends a file name (00h-20h and
+."/\[]:|<>+=;,), clear for the rest; CF, AF, SF and OF clear; IF set;
+DF the caller's.  6.22 gets them from a TEST of its character-type
+table (DOS4SRC dos\fcb.asm, GetLet2).
+  - At the PM-DOS prompt 1220h said CF clear and left ES:DI as the
+caller had it.  Now it gives ES:DI = the byte for handle BX in the
+current PSP's handle table, CF clear, or for a handle past the table's
+length CF set with AL = 6 and ES the PSP, as 6.22 does (DOS4SRC
+dos\util.asm, pJFNFromHandle).  1216h did the same, but the kernel's
+file table is not in DOS's format below the megabyte, so 1216h now
+fails as 6.22 fails a number it has no entry for: CF set, AX the
+pushed word.  In a Windows box 1216h and 1220h are unchanged (AL = 0):
+RMDOS has no room for them.
+  Routines: RMDEV3.INC i2F_dos12 (calls p29_isterm, RMNAME.INC);
+VDM.INC dos12_int2F, d12_ucase (calls f29_isdelim, FCB.INC), d12_sft
+and d12_jft, new.
+  Files: DOS\RMDEV3.INC, DOS\VDM.INC.
+  NEW SIZES: BIN\RMDOS.SYS 59,020 (was 59,005).  RMDOS's room behind
+the stack slots 50 -> 35 bytes; in front 66, unchanged.  BIN\PMDOS.SYS
+216,548, the same size.  No DOS box memory: the largest free block in
+a box is 473,872 bytes before and after, at the PM-DOS prompt 597,200.
+Tested in QEMU, at the prompt and in WfW 3.11 boxes, against MS-DOS
+6.22's prompt and box: 1213h for all 256 characters in three passes,
+1216h and 1220h for every number and for a file opened twice (mode,
+size, position and name through the pointer); MS-DOS 6.22's
+COMMAND.COM as a box's shell answering a disk question, and PM-DOS's
+own COMMAND.COM, with the same screens as before; MS-DOS 6.22's DEBUG
+and PM-DOS's DEBUG.EXE reading commands from a file.  RUNTESTS -All
+and NLSTESTS matched, with SFTSCAN.OUT's line 16 re-recorded on the
+seven CPU rows (baseline\).  375 warnings.
+  DELIVERED: merged here on 9bd5d8a; RMDOS.SYS and PMDOS.SYS the same
+as the agent's, and no other file in BIN changed.  RUNTESTS -All:
+SFTSCAN.OUT's line 16 moved as the agent's, recorded again by a full
+-All -Update; a plain -All then matched 137 x 7 and both display rows,
+and NLSTESTS matched.  IMAGES; the VM's HD16 (by FATREPL) and HD32 (by
+fat32put) with PMDOS.SYS and RMDOS.SYS, and PMDOS.IMG whole from
+IMAGES.  The VM's boot check the same.  Not done (AFTER-REVIEW item
+61): N10 in a box, which takes 82 bytes of RMDOS's room, and N11, which
+waits for a choice of how 0Ah from a file echoes (Q11-Q12).
