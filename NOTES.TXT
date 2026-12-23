@@ -46715,3 +46715,41 @@ run.  IMAGES; the VM's HD16 (by FATREPL) and HD32 (by fat32put) with
 PMIO.SYS, and PMDOS.IMG whole from IMAGES.  The VM's boot check the
 same but PMIO.SYS's cluster: 1,024 bytes more in hidden files, one
 allocation unit less free.
+
+EDIT, QBASIC AND THE SHELL TYPE KEYB'S O ACUTE AND CYRILLIC ER
+(2026-12-22; AFTER-REVIEW.TXT item 62, N12; C:\Temp\pmk\b58\B58.TXT
+section 14)
+  - The full-screen programs' key reader (CMD\LIB\scr.c, translate)
+took every E0h for a key with no character, with a scan code or not.
+Since 6ea8ab0 the kernel gives a KEYB layout's E0h with no scan code,
+as 6.22 does, so the Cyrillic er (KEYB RU, code page 866) and O acute
+(850 and 852) reached these programs as K_EXT( 0 ) and typed nothing.
+Now E0h is an extended key only with a scan code, as CMD\LIB\dscr.c
+and XARC's SCR.C already have it.  The grey keys are not changed: the
+kernel gives each one as 00h and its scan code.
+  - The programs are the seven linked with scr.obj or scrg.obj: EDIT,
+HELP, QBASIC's editor, PMD, DOSSHELL, SCANDISK and DEFRAG.  scr.c has
+no F0h test and needs none: since N6 a BIOS's F0h mark comes as 00h
+and its scan code, and Yo (00F0h) types as the character F0h.
+  Files: CMD\LIB\scr.c (translate).
+  NEW SIZES: BIN\EDIT.EXE 67,480 (67,476), HELP.EXE 42,497 (42,493),
+QBASIC.EXE 255,234 (255,230), PMD.EXE 78,645 (78,641), DOSSHELL.EXE
+107,063 (107,059), SCANDISK.EXE 88,969 (88,965), DEFRAG.EXE 70,873
+(70,869).  No other file in BIN changed.
+Tested in QEMU, natively, with KEYB RU (866) and KEYB SP (850): the
+er, capital er, Yo and yo, and O acute, o acute, n tilde and capital
+N tilde typed into EDIT (and saved), into QBASIC's editor, and into
+DOSSHELL's Create Directory box (and the directory made).  Before the
+change, the er and O acute were missing in all three programs.  Now
+each one is there, and every other key does what it did before: the
+grey arrows, Home, End and Del, F11 and F12 (nothing typed), Alt+F
+for the File menu with the layout on, and the arrows in a menu and
+between lines.  HELP, PMD, SCANDISK and DEFRAG have the same code and
+were not typed into.  375 warnings.  RUNTESTS -All matched, 137 x 7
+and both display rows; NLSTESTS matched; no baseline moved.
+  DELIVERED: merged here on 6ea8ab0; the seven programs the same as the
+agent's, and no other file in BIN changed.  RUNTESTS -All matched 137 x
+7 and both display rows, and NLSTESTS matched; no baseline moved.
+IMAGES; the VM's HD16 (by FATREPL) and HD32 (by fat32put) with the
+seven programs, and PMDOS.IMG and PMDOS2.IMG whole from IMAGES (the
+second disk carries some of them).  The VM's boot check the same.

@@ -1064,7 +1064,10 @@ static int translate( int raw, int shift )
     if ( (style->options & SCR_ALT_PAD) && (shift & SH_ALT) && (scan == 0x4E || scan == 0x4A) ) {
         return scan == 0x4E ? K_ALTPLUS : K_ALTMINUS;
     }
-    if ( ascii == 0 || ascii == 0xE0 ) {
+    /* E0h with a scan code is a grey key's mark.  With none it is a
+       character: the Cyrillic er on code page 866, O acute on 850 and
+       852, or Alt and 224 */
+    if ( ascii == 0 || ( ascii == 0xE0 && scan != 0 ) ) {
         return with_shift( K_EXT( scan ), shift );
     }
     if ( (style->options & SCR_CTRL_LETTERS) && ascii >= 1 && ascii <= 26 && (shift & SH_CTRL)
