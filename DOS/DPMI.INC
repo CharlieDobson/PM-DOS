@@ -3767,6 +3767,16 @@ dux_done:
 ; the KERNEL'S table - to the client's code, translated to a flat
 ; address and entered at ring 0.  DOS/4GW never let a 25h through to
 ; the host (it hooks INT 21h itself); Borland's RTM does.
+;
+; AND THE CALLS THAT DO NOTHING ARE ANSWERED AS A DOS BOX'S ARE (VDM.INC,
+; vdm_dos_go): 64h, and 33h with AL 3 or 4, with everything as it came,
+; 59h's locus too; 18h, 1Dh, 1Eh, 20h, 61h and 6Bh (vdm_idlefn) with AL
+; = 0, SDA+1Ah and 1Ch written and the locus put back to 1, AH, the
+; flags and 59h's code as they came.  MS-DOS 6.22 has no DPMI host of
+; its own, and a DPMI 0.9 host hands a client's INT 21h to real-mode
+; DOS, so these are 6.22's real-mode answers (measured at the prompt and
+; in a box, KC61 QX; AFTER-REVIEW item 61 KQ8).  They were AX = 1 with
+; the carry (i21_unsup) until 2026-12-24.
 ;=====================================================================
 dpmi_pre21:
         push    eax
@@ -3778,8 +3788,33 @@ dpmi_pre21:
         je      dp2_get
         cmp     ah,50h
         je      dp2_setpsp
+        cmp     ah,64h
+        je      dp2_asis
+        cmp     ah,33h
+        je      dp2_33
+        movzx   eax,ah
+        bt      dword ptr ds:[vdm_idlefn],eax
+        jc      dp2_idle
         pop     eax
         clc
+        ret
+dp2_33:
+        cmp     al,3
+        je      dp2_asis
+        cmp     al,4
+        je      dp2_asis
+        pop     eax
+        clc
+        ret
+dp2_idle:
+        mov     eax,dword ptr [ebp+F_EAX]
+        call    sda_callin
+        movzx   eax,byte ptr [ebp+F_EAX+1]
+        call    loc_begin
+        mov     byte ptr [ebp+F_EAX],0
+dp2_asis:
+        pop     eax
+        stc
         ret
 
         ; 50h TAKES THE SELECTOR 51h AND 62h HAND OUT (dpmi_post21), and

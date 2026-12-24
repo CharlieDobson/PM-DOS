@@ -1690,6 +1690,164 @@ dlw_out:
         ret
 
 ;---------------------------------------------------------------------
+; dl_rawio - a raw read or write of a loaded character driver.  EAX =
+;            its row, ECX = DEVC_READ or DEVC_WRITE, EDI = the caller's
+;            buffer (flat), EDX = the count.  -> EAX = the bytes the
+;            driver says it moved; CF and EAX = ERR_ACCESS when INT 24h
+;            was answered Fail.  The rest kept.
+;
+; ONE REQUEST WITH THE WHOLE COUNT, as MS-DOS hands a raw read or write
+; to a device (DOS4SRC dos\disk.asm, DVRDRAW and DVWRTRAW): Retry sends
+; it again, Ignore takes the count the driver gave back.  MS-DOS 6.22,
+; measured with a logging driver: 3Fh of 1, 2 and 65535 bytes and 40h of
+; 1, 2 and 300, one request each, where PM-DOS sent one a byte (KC61.TXT
+; round 8, R8-4; item 61 KQ16).  BELOW THE MEGABYTE the driver is given
+; the buffer where it is, as dl_ioctl gives it, at an offset of 0-0Fh so
+; that the request stays inside its segment: a count over FFF0h may take
+; two.  ABOVE IT - a native program's - the bytes go by way of DL_XBUF, a
+; request a piece.  A piece the driver does not take whole ends it.
+;
+; THE COUNT IS READ FROM THE PACKET, and a read's bytes out of DL_XBUF,
+; before INT 24h is asked: dl_fire has ended the level, and a handler
+; that writes to a loaded console reuses the packet and DL_XBUF.  So a
+; Retry copies a write's piece into DL_XBUF again.
+;---------------------------------------------------------------------
+dl_rawio:
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        push    ecx                     ; [esp+4] = the command
+        push    eax                     ; [esp] = the row
+        mov     esi,edx                 ; ESI = what is left
+        xor     ebp,ebp                 ; EBP = what has moved
+dlr_piece:
+        or      esi,esi
+        jz      dlr_done
+        mov     ebx,esi                 ; EBX = this request's count
+        cmp     ebx,0FFFFh              ; a word in the packet
+        jbe     dlr_word
+        mov     ebx,0FFFFh
+dlr_word:
+        lea     eax,[edi+ebx]
+        cmp     eax,100000h
+        ja      dlr_high
+        mov     eax,edi
+        and     eax,0Fh
+        neg     eax
+        add     eax,10000h              ; the room to its segment's end
+        cmp     ebx,eax
+        jbe     dlr_send
+        mov     ebx,eax
+        jmp     short dlr_send
+dlr_high:
+        cmp     ebx,DL_XBUFLEN
+        jbe     dlr_send
+        mov     ebx,DL_XBUFLEN
+dlr_send:
+        lea     eax,[edi+ebx]           ; a write's piece into DL_XBUF
+        cmp     eax,100000h
+        jbe     dlr_prep
+        cmp     dword ptr [esp+4],DEVC_WRITE
+        jne     dlr_prep
+        push    esi
+        push    edi
+        mov     esi,edi
+        movzx   edi,word ptr [dl_seg]
+        shl     edi,4
+        add     edi,DL_XBUF
+        mov     ecx,ebx
+        cld
+        rep     movsb
+        pop     edi
+        pop     esi
+dlr_prep:
+        push    edi                     ; [esp] = the caller's buffer
+        mov     eax,[esp+4]
+        mov     ecx,[esp+8]
+        push    ebx                     ; dl_prep takes EBX (dl_enter's)
+        call    dl_prep                 ; -> EDI = the packet
+        pop     ebx
+        jc      dlr_lost
+        mov     word ptr [edi+REQC_COUNT],bx
+        mov     eax,[esp]
+        lea     ecx,[eax+ebx]
+        cmp     ecx,100000h
+        ja      dlr_viabuf
+        mov     ecx,eax
+        shr     ecx,4
+        and     eax,0Fh
+        mov     word ptr [edi+REQC_BUFOFF],ax
+        mov     word ptr [edi+REQC_BUFSEG],cx
+        jmp     short dlr_fire
+dlr_viabuf:
+        mov     word ptr [edi+REQC_BUFOFF],DL_XBUF
+        mov     eax,[dl_seg]
+        mov     word ptr [edi+REQC_BUFSEG],ax
+dlr_fire:
+        call    dl_fire                 ; -> AX, CF; EDI = the packet
+        pushfd
+        movzx   ecx,word ptr [edi+REQC_COUNT]   ; ECX = what it moved
+        cmp     ecx,ebx
+        jbe     dlr_cnt
+        mov     ecx,ebx                 ; no more than was asked for
+dlr_cnt:
+        mov     edx,[esp+4]             ; the caller's buffer
+        lea     edi,[edx+ebx]
+        cmp     edi,100000h
+        jbe     dlr_noout
+        cmp     dword ptr [esp+12],DEVC_READ
+        jne     dlr_noout
+        push    esi                     ; a read's bytes out of DL_XBUF
+        push    ecx
+        movzx   esi,word ptr [dl_seg]
+        shl     esi,4
+        add     esi,DL_XBUF
+        mov     edi,edx
+        cld
+        rep     movsb
+        pop     ecx
+        pop     esi
+dlr_noout:
+        popfd
+        pop     edi                     ; the caller's buffer
+        jnc     dlr_moved
+        push    ecx
+        call    dl_crit                 ; AX = the status -> AL = the answer
+        pop     ecx
+        cmp     al,CERR_RETRY
+        je      dlr_send
+        cmp     al,CERR_IGNORE
+        jne     dlr_fail
+dlr_moved:
+        add     ebp,ecx
+        add     edi,ecx
+        sub     esi,ecx
+        cmp     ecx,ebx
+        je      dlr_piece               ; all of it: the next piece
+dlr_done:
+        mov     eax,ebp
+        clc
+        jmp     short dlr_out
+dlr_lost:
+        pop     edi                     ; no level for it: what has moved
+        jmp     short dlr_done
+dlr_fail:
+        mov     eax,ERR_ACCESS
+        stc
+dlr_out:
+        lea     esp,[esp+8]             ; the row and the command
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+
+;---------------------------------------------------------------------
 ; dl_peek - EAX = a loaded driver's row.  Its non-destructive read: CF
 ;           clear and AL = the byte the next read will give, CF set if
 ;           there is none (the busy bit) or the driver failed it.  Every

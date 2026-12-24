@@ -3919,6 +3919,7 @@ vcp_cntok:
         mov     word ptr [edi+RSP_PARENT],ax
         mov     eax,dword ptr [vdm_ctx+V86C_EDX]
         mov     word ptr ds:[vdm_curpsp],ax     ; the child is current
+        call    vdm_kidadd                      ; and noted (vdm_kidleft)
         mov     eax,dword ptr [vdm_ctx+V86C_ESI]
         mov     word ptr [edi+RSP_MEMTOP],ax
         call    vdm_setmem
@@ -4057,7 +4058,8 @@ vkn_no:
 ; The child ends and the program goes on, as 6.22 ends a current PSP
 ; that is not its own parent (DOS4SRC dos\ctrlc.asm, reset_environment;
 ; measured, KC61 P55, K5 and KL): INT 22h, 23h and 24h from its 0Ah;
-; its handles let go (jft_end) and its memory freed; its parent current
+; its handles let go (jft_end), the files its FCBs opened closed
+; (fcb_pspend; KC61.TXT round 8) and its memory freed; its parent current
 ; again; 4Dh's code its.  The program then goes on at INT 22h, with the
 ; registers and the stack of the frame at its parent's 2Eh, the 55h or
 ; 4Bh AL=1 call's (vdm_frameback), and the flags 6.22's reset_return
@@ -4086,6 +4088,8 @@ vdm_kidendt:
         pop     eax
         mov     word ptr ds:[vdm_pspseg],ax
         movzx   eax,dx
+        call    vdm_kiddrop
+        call    fcb_pspend                      ; its FCBs' files (FCB.INC)
         call    lm_freeown
         call    dos_commit
         mov     byte ptr [crit_exiting],0
@@ -4176,6 +4180,116 @@ vks_one:
         mov     word ptr ds:[vdm_curpsp],ax
         loop    vks_one
 vks_out:
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; vdm_kidadd  - AX = a child PSP 55h or 4Bh AL=1 has just made for the
+;               running program (vdm_pspseg): noted in vdm_kids, once.
+;               A full table notes nothing.  Everything preserved.
+; vdm_kiddrop - AX = a child PSP that has ended: no longer noted.
+;               Everything preserved.
+; vdm_kidleft - the program at this level is ending (vdm_cleanup): each
+;               child noted for it that is not current, and is still a
+;               PSP of its (vdm_kidof), lets go its handles (jft_exit).
+;               Its memory stays: a block it was given while current is
+;               its own, as on 6.22.  None is noted for the program any
+;               more.  Everything preserved.
+; vdm_kidkeep - the same for a program that stays resident, which keeps
+;               every handle its children hold: they are only forgotten.
+;
+; A CHILD LEFT BEHIND, 50h back to the program, HELD ITS HANDLES UNTIL
+; THE BOX ENDED: each file it inherited stayed open, and the AUX and the
+; PRN it was given (AFTER-REVIEW item 61 KQ7).  MS-DOS 6.22 at the
+; program's end: with SHARE the files the program opened are closed,
+; the child's hold or not; without it the child's hold stays until the
+; machine starts again, the file's entry and the devices' counts too
+; (measured, KC61.TXT round 8, R8-2; DOS4SRC dos\abort.asm, DOS_ABORT:
+; the sharer closes by the PSP that opened them).  Here the hold goes
+; at the program's end either way, so no entry is held longer than on
+; 6.22.  A child still current then is vdm_kidsweep's.
+;---------------------------------------------------------------------
+VDM_KIDTAB      EQU     8               ; vdm_kids' entries
+vdm_kidadd:
+        push    ecx
+        push    edx
+        push    esi
+        call    vdm_kiddrop             ; once
+        movzx   edx,ax
+        or      edx,edx
+        jz      vka_out
+        movzx   ecx,word ptr ds:[vdm_pspseg]
+        shl     ecx,16
+        or      edx,ecx                 ; the program's PSP, then the child's
+        mov     esi,OFFSET vdm_kids
+        mov     ecx,VDM_KIDTAB
+vka_lp:
+        cmp     dword ptr [esi],0
+        je      vka_put
+        add     esi,4
+        loop    vka_lp
+        jmp     short vka_out           ; full: not noted
+vka_put:
+        mov     [esi],edx
+vka_out:
+        pop     esi
+        pop     edx
+        pop     ecx
+        ret
+
+vdm_kiddrop:
+        push    ecx
+        push    esi
+        mov     esi,OFFSET vdm_kids
+        mov     ecx,VDM_KIDTAB
+vkd_lp:
+        cmp     word ptr [esi],ax
+        jne     vkd_next
+        mov     dword ptr [esi],0
+vkd_next:
+        add     esi,4
+        loop    vkd_lp
+        pop     esi
+        pop     ecx
+        ret
+
+vdm_kidkeep:
+        pushad
+        mov     ebp,1                   ; forget only
+        jmp     short vkl_go
+vdm_kidleft:
+        pushad
+        xor     ebp,ebp
+vkl_go:
+        mov     esi,OFFSET vdm_kids
+        mov     ecx,VDM_KIDTAB
+        movzx   ebx,word ptr ds:[vdm_pspseg]
+vkl_lp:
+        mov     eax,[esi]
+        or      eax,eax
+        jz      vkl_next
+        mov     edx,eax
+        shr     edx,16
+        cmp     edx,ebx
+        jne     vkl_next                ; another level's
+        mov     dword ptr [esi],0
+        or      ebp,ebp
+        jnz     vkl_next
+        movzx   edx,ax                  ; the child
+        cmp     dx,word ptr ds:[vdm_curpsp]
+        je      vkl_next
+        call    vdm_kidof
+        jc      vkl_next                ; no longer a PSP of the program's
+        mov     edi,edx
+        shl     edi,4
+        cmp     word ptr [edi],20CDh
+        jne     vkl_next                ; nor a PSP at all
+        mov     word ptr ds:[vdm_pspseg],dx     ; jft_exit's table: the child's
+        call    jft_exit
+        mov     word ptr ds:[vdm_pspseg],bx
+vkl_next:
+        add     esi,4
+        loop    vkl_lp
         popad
         ret
 
@@ -5856,6 +5970,7 @@ vl1_pushed:
         shl     edi,4                           ; the caller's PSP, flat
         mov     eax,dword ptr ds:[vl1_psp]
         mov     word ptr ds:[vdm_curpsp],ax
+        call    vdm_kidadd                      ; noted (vdm_kidleft)
         call    vdm_dtapsp
         mov     eax,dword ptr ds:[vl1_cs]
         mov     word ptr [vdm_ctx+V86C_EAX],ax
@@ -7421,7 +7536,7 @@ vdm_cleanup:
         ; program's memory out of that field means the parent's own
         ; exit skips the sweep and leaks everything it had.
         cmp     dword ptr ds:[vdm_resident],0
-        jne     vt_resident
+        jne     vt_staying
 
         ; Its mouse handlers, and its cursor if it reset the driver and
         ; left it showing - a TSR's stay, which is why this is below the
@@ -7446,8 +7561,10 @@ vdm_cleanup:
         call    xms_hookback
 
         ; A child PSP 55h made and left current goes with it, handles
-        ; and memory, up to its own PSP (vdm_kidsweep).
+        ; and memory, up to its own PSP (vdm_kidsweep); one left behind
+        ; by 50h lets its handles go (vdm_kidleft).
         call    vdm_kidsweep
+        call    vdm_kidleft
 
         ; Its handle table first: every entry let go, and a file nobody
         ; else's table names is closed with it (JFT.INC).  59h then
@@ -7515,6 +7632,9 @@ vt_nomem:
                                         ; and deliberately frees nothing
         mov     eax,[cur_own]           ; and the drivers that keep things
         call    nd_progend              ; for a program (NDLOAD.INC)
+        jmp     short vt_resident
+vt_staying:
+        call    vdm_kidkeep             ; its children's handles stay too
 vt_resident:
         ; AND WHAT IT WROTE IS ON THE DISK, as fn4C makes sure of for a
         ; D32 program - and a guest never goes through fn4C, so until
@@ -8061,7 +8181,8 @@ vdm_cfkeep  dd  0FFFFFFFFh              ; 00h-1Fh
 
 ; vdm_dos_go's map of the calls 6.22 has in its table and does nothing
 ; in: AL 0 and the rest as it came.  Bit n for function n, all 256 that
-; i21_none can let by.
+; i21_none can let by.  A DPMI client's are answered by it too (DPMI.INC,
+; dpmi_pre21).
 vdm_idlefn  dd  061000000h              ; 18h, 1Dh, 1Eh
             dd  000000001h              ; 20h
             dd  0, 000000802h           ; 61h, 6Bh
@@ -8198,5 +8319,7 @@ msgVdmEntry db  'VDM: entry ',0
 msgVdmBytes db  ' bytes ',0
 ENDIF
 msgVdmKey   db  'VDM: press a key to carry on booting',13,10,0
+vdm_kids    dd  VDM_KIDTAB dup(0)       ; vdm_kidadd's: the child's PSP,
+                                        ; its program's above it; 0 = free
 _DDATA  ENDS
 _DOS    SEGMENT

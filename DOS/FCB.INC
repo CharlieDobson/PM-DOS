@@ -721,9 +721,12 @@ fio_write:
         jc      fio_lockv
         or      ecx,ecx
         jz      fio_wtrunc
-        call    file_write
+        push    dword ptr [esi+SFT_SIZE]        ; the size before, for 59h's
+        call    file_write                      ; locus (loc_wrote)
+        pop     eax
         jc      fio_dead
         mov     [fq_done],edx
+        call    loc_wrote
         jmp     short fio_after
 
 ;--- 28h with CX = 0: the file becomes exactly as long as the random
@@ -2317,8 +2320,22 @@ fcb_bbad:
 ; which is precisely the case the recycling exists to prevent.  Real
 ; DOS calls its LRUFcb from the open and the create as well as from
 ; the regeneration, for the same reason.
+;
+; IN THE FCB TABLE'S SLOTS: fq_tab is set while either runs, and the
+; entry is one past the handles' (sft_find, fcb_tabroom).
 ;---------------------------------------------------------------------
 fcb_openx:
+        mov     byte ptr [fq_tab],1
+        call    fcb_openx1
+        mov     byte ptr [fq_tab],0     ; MOV keeps the CF
+        ret
+fcb_createx:
+        mov     byte ptr [fq_tab],1
+        call    fcb_createx1
+        mov     byte ptr [fq_tab],0
+        ret
+
+fcb_openx1:
         mov     [fq_opath],esi
         mov     [fq_omode],eax
         call    net_drive_file          ; a share's file: the driver opens
@@ -2356,7 +2373,7 @@ fcb_oxfull:
 ; until 2026-12-13, and a 16h was judged in the mode of whatever open
 ; came before it - after a 3Dh in deny none, a file another program held
 ; in deny write was emptied without a question (FCB.TXT, F2).
-fcb_createx:
+fcb_createx1:
         mov     [fq_opath],esi
         mov     [fq_omode],ecx
         call    net_drive_file          ; a share's file: the driver makes
@@ -2546,7 +2563,9 @@ fcb_netroom:
 
 ;---------------------------------------------------------------------
 ; fcb_adopt - EDI = a table entry, EBX = its index.  Stamp the FCB
-;             with everything needed to recognise it again.
+;             with everything needed to recognise it again, and note
+;             the PSP current for a DOS program's call (fq_psp, 0 for
+;             the kernel's and a native program's): fcb_pspend's.
 ;---------------------------------------------------------------------
 fcb_adopt:
         push    eax
@@ -2562,6 +2581,17 @@ fcb_adopt:
         and     byte ptr [esi+FCBR_DRV],FCBR_WROTE     ; (fcb_fill's to clear)
         or      [esi+FCBR_DRV],al
         call    fcb_touch
+        xor     eax,eax
+        test    byte ptr [ebp+F_CS],4           ; a DPMI client's
+        jnz     fad_psp
+        cmp     word ptr [ebp+F_CS],SEL_CODE32
+        jne     fad_set                         ; a native program's
+        cmp     dword ptr [ebp+F_EIP],1
+        jne     fad_set                         ; the kernel's own
+fad_psp:
+        mov     ax,word ptr ds:[vdm_curpsp]     ; a DOS box's (fcb_segleft)
+fad_set:
+        mov     word ptr [fq_psp+ebx*2],ax
         pop     esi
         pop     eax
         ret
@@ -2656,6 +2686,124 @@ fcb_evnone:
         pop     ebx
         pop     eax
         stc
+        ret
+
+;---------------------------------------------------------------------
+; fcb_tabroom - sft_find's slots for an FCB's file (fq_tab), EAX = one
+;               past the handles' on entry.  -> EBX = the first slot and
+;               EAX one past the last; CF if the FCB table has all the
+;               entries it may have, which fcb_evict makes one of.  With
+;               no slot past the handles' (FILES= at its largest) the
+;               handles' are kept, as before.  The rest kept.
+;
+; MS-DOS 6.22 OPENS AN FCB'S FILE IN A TABLE OF ITS OWN, never in the
+; handles' (FCBS=; DOS4SRC dos\fcbio2.asm, LRUFcb): measured, six FCBs
+; take no handle, and with every handle open an FCB's 0Fh and 16h still
+; work; past the table's size the entry the longest unused is taken.
+; It has 4 entries (FCBS=4,0), or 16 with SHARE and no FCBS= line
+; (KC61.TXT round 8, R8-3).  Here the FCB table is the slots past
+; FILES=, as many as that and no more; fcb_tabmax is FCBS='s number,
+; 0 for none.  Until 2026-12-24 an FCB took a handle's slot, and with
+; the handles used up its open answered FFh (AFTER-REVIEW item 61
+; KQ13).
+;---------------------------------------------------------------------
+FCB_TABNONE     EQU     4               ; FCBS='s default
+FCB_TABSHARE    EQU     16              ; ...and SHARE's
+fcb_tabroom:
+        cmp     eax,MAX_HANDLES
+        jae     ftr_handles             ; no slot past the handles'
+        push    ecx
+        push    edx
+        push    esi
+        mov     ebx,eax                 ; the first FCB slot
+        movzx   ecx,byte ptr [fcb_tabmax]
+        or      ecx,ecx
+        jnz     ftr_count
+        mov     ecx,FCB_TABNONE
+        cmp     byte ptr [share_on],0
+        je      ftr_count
+        mov     ecx,FCB_TABSHARE
+ftr_count:
+        xor     edx,edx                 ; EDX = the entries in use
+        mov     esi,ebx
+        imul    esi,SFT_LEN
+        add     esi,OFFSET sft_tbl
+ftr_lp:
+        cmp     eax,MAX_HANDLES
+        jae     ftr_counted
+        test    dword ptr [esi+SFT_FLAGS],SFTF_INUSE
+        jz      ftr_next
+        inc     edx
+ftr_next:
+        add     esi,SFT_LEN
+        inc     eax
+        jmp     short ftr_lp
+ftr_counted:                            ; EAX = MAX_HANDLES
+        cmp     edx,ecx
+        pop     esi
+        pop     edx
+        pop     ecx
+        jae     ftr_full
+        clc
+        ret
+ftr_full:
+        stc
+        ret
+ftr_handles:
+        mov     ebx,3
+        clc
+        ret
+
+;---------------------------------------------------------------------
+; fcb_pspend - AX = a child PSP that has ended (VDM.INC, vdm_kidendt):
+;              the files FCBs opened while it was current are closed
+;              (fq_psp).  Everything preserved.
+;
+; AS MS-DOS 6.22 ENDS ONE: a 55h child or a 4Bh AL=1 child that opened
+; an FCB's file and ended by 4Ch, a ^C, a fault or INT 20h has let the
+; entry go - with SHARE closed, the size on the disk; without it
+; dropped (DOS4SRC dos\abort.asm, DOS_ABORT: the sharer's close by the
+; PSP, then the PSP's FCB entries zeroed).  The parent's next call
+; through the FCB opens the file again (fcb_bind), as 6.22 does without
+; SHARE (measured, KC61.TXT round 8, R8-1).  Until 2026-12-24 the file
+; stayed open until the program ended (AFTER-REVIEW item 61 KD3).
+;---------------------------------------------------------------------
+fcb_pspend:
+        pushad
+        movzx   eax,ax
+        or      eax,eax
+        jz      fpe_out
+        mov     edx,[cur_own]
+        mov     esi,OFFSET sft_tbl + 3 * SFT_LEN
+        mov     ebx,3                   ; the slot ESI is
+fpe_lp:
+        cmp     ebx,MAX_HANDLES
+        jae     fpe_out
+        test    dword ptr [esi+SFT_FLAGS],SFTF_INUSE
+        jz      fpe_next
+        cmp     dword ptr [esi+SFT_FCBLRU],0
+        je      fpe_next                ; a handle's
+        cmp     [esi+SFT_OWNER],edx
+        jne     fpe_next                ; another program's
+        cmp     ax,word ptr [fq_psp+ebx*2]
+        jne     fpe_next                ; opened with another PSP current
+        cmp     byte ptr [jft_ref+ebx],0
+        jne     fpe_next                ; a table names it after all
+        push    eax
+        push    ebx
+        push    edx
+        push    esi
+        call    sft_close
+        pop     esi
+        pop     edx
+        pop     ebx
+        pop     eax
+fpe_next:
+        add     esi,SFT_LEN
+        inc     ebx
+        jmp     short fpe_lp
+fpe_out:
+        popad
         ret
 
 ;---------------------------------------------------------------------
@@ -2772,8 +2920,11 @@ fq_ndrv     db  0                       ; the share's drive, 0 = A
 fq_nacc     db  0                       ; the open mode an open is asking
 fq_onnet    db  0                       ; err_onnet for fcb_fail: 0 a disk's
 fq_evdrv    db  0                       ; fcb_evictd's drive, FFh any
-            db  0, 0
+fq_tab      db  0                       ; 1: sft_find's slot is an FCB's
+fcb_tabmax  db  0                       ; FCBS='s number, 0 = none given
 fq_one      db  FQ_ONELEN dup(0)        ; the name the listing gave
 fq_two      db  16 dup(0)               ; 17h: the name it is to have
+fq_psp      dw  MAX_HANDLES dup(0)      ; the PSP each FCB entry was
+                                        ; opened under (fcb_adopt)
 _DDATA  ENDS
 _DOS    SEGMENT

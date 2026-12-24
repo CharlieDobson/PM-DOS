@@ -60,7 +60,13 @@
 045 Denmark         850,865      dmy - 24 .  .  ,  ;  kr       2 2  J N  dk
 046 Sweden          850,437      ymd - 24 .  sp ,  ;  kr       3 2  J N  sv
 047 Norway          850,865      dmy . 24 :  sp ,  ;  kr       2 2  J N  dk
-048 Poland          852,850      ymd . 24 :  sp ,  ;  zł|Zl    0 2  T N  -
+; 048, 354, 359 and 386: the currency symbols 6.22's 38h and 6501h give
+; under each code page its COUNTRY.SYS has for the country (KC61 runs
+; s8n048852 to s8n386850, 2026-12-24; SH61 round 2 new difference 1).
+; They were 048 "zł", 354/861 "kr", 359/855 "лв" and 386 "SIT".  354 is
+; two lines: 6.22 gives "kr" on 850 and A5h "Kr" ("ÍKr") on 861, and 850
+; has the "Í" too, so one line cannot give both.
+048 Poland          852,850      ymd . 24 :  sp ,  ;  Zł|Zl    0 2  T N  -
 049 Germany         850,437      dmy . 24 :  .  ,  ;  DM       3 2  J N  -
 052 Mexico          850,437      dmy / 12 :  ,  .  ,  N$       0 2  S N  -
 054 Argentina       850,437      dmy / 24 .  .  ,  ,  $        0 2  S N  -
@@ -73,9 +79,10 @@
 090 Turkey          857,850      dmy / 24 :  .  ,  ;  TL       0 2  E H  -
 351 Portugal        850,860      dmy - 24 :  .  ,  ;  Esc.     3 2  S N  -
 353 Ireland         850,437      dmy / 24 :  ,  .  ,  IR£      0 2  Y N  -
-354 Iceland         850,861      ymd - 24 :  .  ,  ;  kr       3 2  J N  -
+354 Iceland         850          ymd - 24 :  .  ,  ;  kr       3 2  J N  -
+354 Iceland         861          ymd - 24 :  .  ,  ;  ÍKr      3 2  J N  -
 358 Finland         850,437      dmy . 24 .  sp ,  ;  mk       3 2  K E  sv
-359 Bulgaria        855,850      dmy . 24 .  sp ,  ;  лв|Lv    3 2  Д Н  -
+359 Bulgaria        855,850      dmy . 24 .  sp ,  ;  лв.|Lv   3 2  Д Н  -
 385 Croatia         852,850      ymd - 24 :  .  ,  ,  Din      2 2  D N  -
-386 Slovenia        852,850      ymd - 24 :  .  ,  ,  SIT      2 2  D N  -
+386 Slovenia        852,850      ymd - 24 :  .  ,  ,  Din      2 2  D N  -
 421 Slovakia        852,850      dmy . 24 .  sp ,  ;  Sk       3 2  A N  -

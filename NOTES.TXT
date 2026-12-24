@@ -50869,3 +50869,127 @@ C:\Temp\pmdos-c-apply\baseline-before-rm66r5); a plain run then
 matched 137 on each CPU row and both display rows; NLSTESTS matched.
 375 warnings.  IMAGES; the VM's HD16 and HD32 with RMDOS.SYS, and
 PMDOS.IMG whole from IMAGES; the VM's boot check the same as the last.
+KERNEL: FCB FILES TAKE NO HANDLES; A CHILD'S END CLOSES ITS FCB FILES;
+A 55h CHILD LEFT BEHIND LETS GO AT THE PROGRAM'S END; A LOADED DRIVER'S
+RAW READ AND WRITE IN ONE REQUEST; 59h'S LOCUS AFTER AN FCB WRITE; A
+DPMI CLIENT'S IDLE CALLS; THE CURRENCY SYMBOLS OF 048, 354, 359 AND 386
+(2026-12-24; AFTER-REVIEW.TXT item 61 KD3, KD2 (KQ7), KD11 (KQ13) at
+the prompt, KD14 (KQ16), KD6 (KQ8); item 63 D7; the currency symbols
+of SH61 round 2's new difference 1; C:\Temp\pmk\kc61\KC61.TXT, ROUND 8)
+
+WHAT WAS DIFFERENT.
+  - At the prompt an FCB's file took a handle's slot: six FCBs open
+left six handles fewer, and with the handles used up 0Fh and 16h
+answered FFh and a read through an FCB 01h.
+  - The FCB files a child opened (4Bh AL=1's child, a 55h child made
+current) stayed open until the program ended.
+  - A 55h child left behind by 50h held its handles until the DOS box
+ended: the files it was given, and its AUX and PRN.
+  - A loaded character driver in raw mode was asked for one byte a
+request, by 3Fh and by 40h.
+  - Without SHARE, an FCB write over records already there left 59h's
+locus at 1.
+  - A DPMI client's 18h, 1Dh, 1Eh, 20h, 61h, 6Bh, 64h, and 33h with AL
+3 or 4, answered AX 1 with the carry.
+  - The currency symbol of 048 on page 852 was "z" and 88h, of 354 on
+861 "kr", of 359 on 855 two bytes, of 386 "SIT".
+
+WHAT 6.22 DOES, measured 2026-12-24 in QEMU.
+  - FCBs open in a table of their own and take no handle; with every
+handle open, 0Fh, 16h, 14h, 15h, 21h and 10h work.  The table has 4
+entries, or 16 with SHARE and no FCBS= line; FCBS=1 gives 1, FCBS=255
+255.  Past its size the entry used longest ago is taken, and the FCB
+whose entry it was opens again at its next call; with SHARE that call
+asks INT 24h and answers 01h instead.
+  - A child's end lets go of the FCB files it opened: with SHARE they
+are closed, without it dropped unwritten.
+  - At the program's end, a 55h child's handles: with SHARE the files
+the program opened are closed; without it the child's hold stays, and
+the device entries' counts stay up either way.
+  - A loaded driver: a raw 3Fh of 1, 2 and 65,535 bytes and a raw 40h
+of 1, 2 and 300 are one request each; cooked, one byte a request.
+  - Without SHARE, a write that works and does not make the file longer
+leaves 59h's locus at 2, one that makes it longer at 1; with SHARE 2.
+40h goes the same way.
+  - 18h, 1Dh, 1Eh, 20h, 61h and 6Bh: AL 0, AH and the flags as they
+came, 59h's code kept and its locus 1.  64h and 33h with AL 3 or 4: AX,
+the flags and 59h as they were.  6.22 has no DPMI host of its own, so
+these are its real-mode answers, which a DPMI 0.9 host passes on.
+  - 38h and 6501h's currency symbol: 048 "Z" 88h (852) and "Zl" (850);
+354 "kr" (850) and A5h "Kr" (861); 359 D0h EBh "." (855) and "Lv"
+(850); 386 "Din" (852 and 850).
+
+WHAT CHANGED.
+  - An FCB's file opens in the slots past FILES= (fcb_tabroom, new):
+sft_find asks it while fcb_openx or fcb_createx runs (fq_tab, cleared
+by i21_dispatch at the outermost call too).  4 entries, or 16 with
+SHARE on (fcb_tabmax for an FCBS= number, 0 for now); with the table
+full fcb_evict closes the entry used longest ago, as before.  With
+FILES=64 or no FILES= line there is no slot past the handles', and an
+FCB's file takes a handle as before.
+  - fcb_adopt notes the PSP current at a DOS program's FCB open
+(fq_psp, new).  A child's end (vdm_kidendt) closes the FCB files
+opened under its PSP that no table names (fcb_pspend, new).
+  - vdm_kids (new, 8 entries): the children 55h and 4Bh AL=1 make,
+noted for the program (vdm_kidadd, vdm_kiddrop).  At the program's
+end each one left behind lets go of its handles (vdm_kidleft); a
+program that stays resident keeps them (vdm_kidkeep).
+  - dl_rawio (DEVLOAD.INC, new): a raw 3Fh or 40h of a loaded driver
+in one request with the whole count, the buffer handed to the driver
+where it is; a buffer above the megabyte goes through DL_XBUF, 512
+bytes a request.  Retry sends again, Ignore takes the driver's count,
+Fail is CF and AX 5.  f3F_bydev and f40_bydev (f40_raw, new) call it.
+  - loc_wrote (INT21.INC, new): fcb_io's write leaves the locus at 2
+without SHARE when the file did not grow.
+  - dpmi_pre21 answers a client's calls that do nothing as a DOS box's
+are answered (vdm_idlefn).
+  - NLS\COUNTRY.DEF: 048 "Zł|Zl"; 354 two lines, 850 "kr" and 861
+"ÍKr"; 359 "лв.|Lv"; 386 "Din".  TOOLS\MKNLS.PS1 made NLS\COUNTRY.ASM
+again: eleven bytes in five lines; KEYBOARD.ASM came out the same.
+  Left as they were: 40h's locus without SHARE (a new difference); a
+child's FCB file without SHARE is closed and written where 6.22 drops
+it; with SHARE an FCB whose entry was taken opens again where 6.22
+asks INT 24h; FCBS= is not read yet (CONFIG.INC), and FILES=64 leaves
+no FCB table (PMDOS.INC); the DOS box's FCBs (RMFCB.INC).
+  Routines: INT21.INC i21_dispatch, sft_find, f3F_bydev, f40_bydev,
+f40_raw (new), loc_wrote (new); FCB.INC fcb_openx, fcb_createx (new,
+around fcb_openx1 and fcb_createx1), fcb_adopt, fio_write,
+fcb_tabroom (new), fcb_pspend (new); VDM.INC vdm_childpsp, vc_load1,
+vdm_kidendt, vdm_cleanup, vdm_kidadd, vdm_kiddrop, vdm_kidleft and
+vdm_kidkeep (new); DPMI.INC dpmi_pre21; DEVLOAD.INC dl_rawio (new).
+  Files: DOS\INT21.INC, DOS\FCB.INC, DOS\VDM.INC, DOS\DEVLOAD.INC,
+DOS\DPMI.INC, NLS\COUNTRY.DEF, NLS\COUNTRY.ASM.
+
+TESTED.  In QEMU, 6.22 and PM-DOS before and after: FCB opens,
+creates, reads and closes with FILES= used up, with and without SHARE,
+FCBS= at its default, 1 and 255 (PM-DOS: the table's size set in a
+test build), FILES=40, 61 and 64; a 55h child and a 4Bh AL=1 child
+that make and write an FCB file and end by 4Ch, a ^C and a divide
+fault, then the parent's calls on the same FCB; a 55h child left
+behind and the program's end, with and without SHARE; a logging
+character driver read and written raw and cooked (1, 2 and 65,535
+bytes; 64 with a CR every 4th; 1, 2 and 300; a ^Z); 59h after every
+FCB call that works, after writes past the end and over records
+already there, with and without SHARE; a 16-bit DPMI client's idle
+calls, 64h and 33h.  Every PM-DOS after line is 6.22's, but for the
+differences left above.  COUNTRY= 048, 354, 359 and 386 on each page
+6.22's COUNTRY.SYS has for the country: the same bytes as 6.22's.
+RUNTESTS: RMTEST.OUT moved on the seven CPU rows (36h's free space, 4
+clusters fewer: PMDOS.SYS is 4K longer) and nls-pl's NLSTEST.OUT (the
+currency symbol, three lines); after -Update every row matched.
+
+  NEW SIZE: BIN\PMDOS.SYS 220,937 -> 225,197.  The code grew 1,013
+  bytes, past the 682 bytes of padding before _DDATA, so _DDATA starts
+  a page higher; 3,765 bytes of padding now.  164 bytes of new
+  variables.  No DOS box memory.  BIN\COUNTRY.SYS 21,255, the same
+  (eleven bytes).  No other file in BIN changed.  Build: 375 warnings,
+  4 "error" lines, no "find:", "IMAGES\MULTI.IMG ready."
+Merged here on 9e44729: the seven files the agent's byte for byte, and
+TOOLS\MKNLS.PS1 makes the same COUNTRY.ASM and KEYBOARD.ASM from the
+.DEF files; BIN\PMDOS.SYS 225,197 and BIN\COUNTRY.SYS 21,255 the
+agent's byte for byte, no other file in BIN changed.  RUNTESTS: a full
+-Update moved RMTEST.OUT on the seven CPU rows and nls-pl's
+NLSTEST.OUT, the agent's byte for byte, and no other file (the baseline
+before is in C:\Temp\pmdos-c-apply\baseline-before-kc61r8); a plain run
+then matched 137 on each CPU row, both display rows and every NLSTESTS
+row.  375 warnings.  IMAGES; the VM with RM66 round 6's merge, next.

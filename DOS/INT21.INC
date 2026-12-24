@@ -304,6 +304,8 @@ i21_dispatch:
         cmp     byte ptr ds:[DOS_INDOS],1       ; the outermost call: no
         jne     i21_dnested                     ; Fail answered in it yet
         mov     byte ptr [crit_failed],0
+        mov     byte ptr [fq_tab],0             ; nor an FCB's open an Abort
+                                                ; left (FCB.INC, fcb_openx)
         cmp     byte ptr [crit_dropwr],0        ; ...and what an earlier one
         je      i21_dnested                     ; owed to a disk that refused
         call    crit_letgo                      ; it is let go (CACHE.INC)
@@ -437,6 +439,29 @@ loc_noshare:
         jne     lns_out
         mov     byte ptr [call_loc],1
 lns_out:
+        ret
+
+;---------------------------------------------------------------------
+; loc_wrote - a write of bytes to a file on a disk of this machine has
+;             worked: ESI = its entry, EAX = its size before the write.
+;             Without SHARE the locus is 2, the disk's, unless the write
+;             made the file longer, which leaves the 1 the call started
+;             at (loc_begin).  With SHARE, share_iochk or share_rwchk set
+;             2 already.  All but the flags kept.
+;
+; MS-DOS 6.22 WITHOUT SHARE, measured: an FCB's 15h, 22h and 28h over
+; records already there leave 59h's locus at 2, past the end of the file
+; at 1; with SHARE 2 either way (KC61.TXT round 8, R8-5; item 63 D7).
+; They said 1 without SHARE.  fcb_io calls it.  6.22's 40h goes the same
+; way; fn40 still leaves 1 without SHARE (a new difference, listed).
+;---------------------------------------------------------------------
+loc_wrote:
+        cmp     byte ptr [share_on],0
+        jne     lwr_out
+        cmp     eax,[esi+SFT_SIZE]
+        jb      lwr_out                 ; longer now
+        mov     byte ptr [call_loc],2
+lwr_out:
         ret
 
 ;=====================================================================
@@ -6757,7 +6782,20 @@ f3F_bydev:
         jz      f3F_cooked
         cmp     dl,DEV_CLOCK
         je      f3F_clock
-        jmp     short f3F_other
+        cmp     dl,DEV_LOADED
+        jne     f3F_other
+        ; A LOADED DRIVER IN RAW MODE is asked once, for the whole count
+        ; (dl_rawio), as MS-DOS's READDEV asks it (DVRDRAW): what it
+        ; gives back is AX, and a Fail to INT 24h is CF and AX = 5.  It
+        ; was asked for a byte at a time until 2026-12-24 (item 61 KQ16).
+        movzx   eax,dh                  ; its row
+        mov     ecx,DEVC_READ
+        mov     edi,[ebp+F_EDX]
+        mov     edx,[ebp+F_ECX]
+        call    dl_rawio
+        jc      i21_fail
+        mov     [ebp+F_EAX],eax
+        jmp     i21_ok
 f3F_cooked:
         test    dword ptr [esi+SFT_FLAGS],SFTF_CONIN
         jnz     f3F_ccon                ; CTTY's terminal: a line, typed
@@ -7260,7 +7298,7 @@ f40_bydev:
         xor     ebx,ebx                 ; EBX = 1: stop at a ^Z
         xor     edi,edi                 ; EDI = 1: the screen, cooked
         test    dword ptr [esi+SFT_FLAGS],SFTF_RAW
-        jnz     f40_noz
+        jnz     f40_raw
         cmp     dl,DEV_CON
         jne     f40_notcon
         inc     edi
@@ -7346,6 +7384,22 @@ f40_devdone:
 f40_fail24:
         mov     ax,ERR_ACCESS
         jmp     i21_fail
+
+;--- a loaded driver in raw mode: one request with the whole count, as
+;--- MS-DOS's WRTDEV gives it (DVWRTRAW; dl_rawio, f3F_bydev), and AX the
+;--- count it gives back.  Every other device in raw mode a byte at a
+;--- time, as before (f40_noz).
+f40_raw:
+        cmp     dl,DEV_LOADED
+        jne     f40_noz
+        movzx   eax,dh                  ; its row
+        mov     ecx,DEVC_WRITE
+        mov     edi,[ebp+F_EDX]
+        mov     edx,[ebp+F_ECX]
+        call    dl_rawio
+        jc      i21_fail                ; AX = 5: a Fail to INT 24h
+        mov     [ebp+F_EAX],eax
+        jmp     i21_ok
 
 ;--- CON without the console's output, 4401h's (f40_dev): the screen a
 ;--- byte at a time as raw mode puts it, a TAB its glyph, up to a ^Z -
@@ -13488,12 +13542,22 @@ sg_bad:
 ; said 2: 3Ch, 6Ch, 716Ch and an FCB's 16h emptied a file and failed,
 ; and 5Bh, 5Ah, 6Ch and 16h left a new one behind (AFTER-REVIEW item 65
 ; LN12).
+;
+; AN FCB'S FILE (fq_tab) TAKES ONE PAST THEM, in the FCB table's slots
+; (FCB.INC, fcb_tabroom): an FCB takes no handle and a handle no FCB's
+; entry, as on MS-DOS.
 ;---------------------------------------------------------------------
 sft_find:
+        push    eax
         mov     ebx,3                   ; never hand out the std handles
+        mov     eax,[files_max]         ; ...and only as many as FILES= said,
+        add     eax,STD_EXTRA           ; with the STD_EXTRA (PMDOS.INC)
+        cmp     byte ptr [fq_tab],0
+        je      sff_lp
+        call    fcb_tabroom             ; -> EBX, EAX: the FCB table's
+        jc      sff_full
 sff_lp:
-        lea     esi,[ebx-STD_EXTRA]     ; ...and only as many as FILES= said,
-        cmp     esi,[files_max]         ; with the STD_EXTRA (PMDOS.INC)
+        cmp     ebx,eax
         jae     sff_full
         mov     esi,ebx
         imul    esi,SFT_LEN
@@ -13512,9 +13576,11 @@ sff_next:
         inc     ebx
         jmp     short sff_lp
 sff_have:
+        pop     eax
         clc
         ret
 sff_full:
+        pop     eax
         stc
         ret
 
