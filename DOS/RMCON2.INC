@@ -277,8 +277,9 @@ ri0_out:
 ;--- 0Ah, waited for -> AL; CF set at the end of the input (a file's
 ;--- end, NUL, PRN).  The keyboard's keys as con_inck and con_in give
 ;--- them (an extended key a 00h, then its scan code); ^C, at the
-;--- keyboard or at a serial port's terminal, breaks - not for 07h
-;--- ([rd_inraw]), which reads it as a key.  Every other register kept.
+;--- keyboard whatever handle 0 is, or at a serial port's terminal,
+;--- breaks - not for 07h ([rd_inraw]), which reads it as a key.  Every
+;--- other register kept.
 rd_byte0:
         push    bx
         push    cx
@@ -301,7 +302,11 @@ rb0_again:
         cmp     byte ptr [si+SFT_DRIVE],DEV_CLOCK
         jne     rb0_end                 ; PRN: nothing to read; CLOCK$
                                         ; its record's first byte (dr_clock)
-rb0_file:                               ; one byte, as 3Fh reads it
+rb0_file:                               ; one byte, as 3Fh reads it, after
+        call    con_chkin               ; a ^C at the keyboard: MS-DOS 6.22
+                                        ; takes it with standard input a
+                                        ; file (measured in a box, RM66.TXT
+                                        ; R5.2; not taken until 2026-12-24)
         mov     cx,1
         push    cs
         pop     es
@@ -393,10 +398,7 @@ rag_poll:
         clc
         jmp     short rag_out
 rag_idle:
-        cmp     byte ptr [rd_inraw],0
-        jne     rag_mark
-        call    con_chkc                ; a ^C at the keyboard
-rag_mark:
+        call    con_chkin               ; a ^C at the keyboard
         call    con_marked
         jnz     rag_end                 ; a Break not acted on: no more
         call    con_idle
@@ -656,7 +658,11 @@ f0C_go:
         movzx   bx,al
         shl     bx,1
         mov     byte ptr [bp+F_AX+1],al ; the frame has to say which call it
-        jmp     word ptr [i21_tab + bx] ; became, for the ones that look
+        call    word ptr [i21_tab + bx] ; became, for the ones that look
+        mov     byte ptr [bp+F_AX+1],0Ch ; (con_break), and then 0Ch again:
+        ret                             ; MS-DOS 6.22 gives AH back 0Ch
+                                        ; (measured in a box, RM66.TXT
+                                        ; R5.2; AL's call until 2026-12-24)
 
 ;=====================================================================
 ; 04h / 05h - a byte to AUX (COM1) and to PRN (LPT1).  DL = the byte.

@@ -376,7 +376,14 @@ cb_no:
 ; outermost level, the keyboard and not standard input, only the key at
 ; the front - and the Break key's mark even with half an extended key
 ; owed.
+;
+; con_chkin is con_chkc for a read through handle 0 (rd_byte0 and
+; rd_auxget, RMCON2.INC), but not for 07h's and 06h's ([rd_inraw]),
+; which take a ^C as a key.
 ;---------------------------------------------------------------------
+con_chkin:
+        cmp     byte ptr [rd_inraw],0
+        jne     ckc_out
 con_chkc:
         cmp     byte ptr [rd_indos],1
         jne     ckc_out

@@ -50794,3 +50794,78 @@ the question cannot start with a space; DISK\HELP.HLP 343,615 bytes.
 IMAGES; the VM's HD16 and HD32 with CMD.EXE, COMMAND.COM, LABEL.EXE,
 XCOPY.EXE and HELP.HLP, and PMDOS.IMG and PMDOS2.IMG whole from IMAGES;
 the VM's boot check the same as the last.
+RMDOS: 4Bh AL=1 HANDS A DEBUGGER ITS PROGRAM AS DOS DOES; 0Ch GIVES AH
+BACK 0Ch; A ^C AT THE KEYBOARD BREAKS WITH INPUT FROM A FILE
+(2026-12-24; AFTER-REVIEW.TXT item 61 KD47 and KD46, and KQ14's side
+in a box; C:\Temp\pmk\rm66\RM66.TXT, ROUND 5)
+
+WHAT WAS WRONG.
+  In a WfW box, 4Bh AL=1 (load, do not run) wrote the child's SP, SS,
+  IP and CS at 0Ch, 0Eh, 10h and 12h of the caller's block, two bytes
+  low: FCB 2's segment was lost and CS never reached 14h.  SP was the
+  stack's top with no word pushed, and the caller stayed the current
+  process with its own DTA.  6.22's DEBUG in a box started its program
+  at 0000:xxxx (KC61), or printed nothing; with the offsets right, G on
+  a .COM that ends with RET hung the box.
+  0Ch gave AH back as the call it made (01h, 06h, 07h, 08h, 0Ah).  With
+  standard input a file, a ^C waiting at the keyboard was not taken by
+  01h, 08h, 0Ah or 0Ch.
+
+WHAT 6.22 DOES, measured 2026-12-24 in QEMU, in a WfW 3.11 box:
+  4Bh AL=1 of a .COM: SP FFFCh at 0Eh, SS at 10h, IP 0100h at 12h, CS
+  at 14h, FCB 2's pointer kept; the word at SS:SP is 0 (the child's
+  AX); the child's PSP is current and its 80h the DTA; AX 0100h.  Of
+  an .EXE: SP the header's less 2, AX the entry IP.  DEBUG's T steps
+  with SP FFFEh; G on a program that ends with RET says "Program
+  terminated normally".
+  0Ch with AL 01h, 06h, 07h, 08h and 0Ah: AH 0Ch.  A ^C in the ring
+  with input from a file: 01h, 08h, 0Ah, 0Ch with AL 01h and 08h run
+  INT 23h and take it; 07h leaves it.  0Ah from a file gives AL 0Dh.
+
+WHAT CHANGED.
+  - f4B (RMMEM.INC): the child's PSP and DTA are made current before
+the AL=1 test, as exec_set_return does in DOS4SRC dos\exec.asm
+(f4B_run's until now).  The AL=1 hand-back copies SP, SS, IP and CS
+to 0Eh-15h in one run of MOVSW (rd_execsp, rd_execss, rd_execip and
+rd_execcs now in that order), SP 2 lower and a 0 word there: the AX
+this DOS starts every child with (DOS4SRC's "'push' default AX").
+  - fn0C (RMCON2.INC) calls the function in AL instead of jumping to
+it and puts AH back to 0Ch after; while that call runs AH is AL, which
+con_break's restart of 0Ah looks for.
+  - con_chkin (RMCON.INC, new): con_chkc, but not for a read that
+takes ^C as a key ([rd_inraw]: 07h, 06h).  rd_byte0 asks it before a
+byte from a file or a device; rd_auxget's wait asks it as before.
+  - Left: AX after 4Bh AL=1 (6.22 the entry IP; the box keeps 4B01h;
+6 bytes in front) and AL after 0Ah (6.22 0Dh; the box keeps the
+caller's; 2 bytes behind).
+  Room: front 6 -> 7 bytes, behind 3 -> 2.
+  Routines: RMMEM.INC f4B, f4B_run; RMCON2.INC fn0C, rd_byte0,
+rd_auxget; RMCON.INC con_chkin (new).
+  Files: DOS\RMMEM.INC, DOS\RMCON.INC, DOS\RMCON2.INC.
+
+TESTED.  In QEMU, 6.22 and PM-DOS before and after, in a WfW box: 4Bh
+AL=1 of a .COM and of an .EXE (the block, AX, 62h, the DTA, the word
+at SS:SP, the child freed after); 6.22's DEBUG stepping a program with
+T and running one to its RET with G; 0Ch with each AL, 01h and 0Ah
+with input from a file, and a ^C in the ring before 01h, 08h, 0Ah,
+0Ch, 07h and 0Bh.  The box after matches 6.22's box on every line but
+the AX after 4Bh AL=1 and the AL after 0Ah.  KC61's KF F, O and C, QX,
+KX, P0A, Q5E, KF L, KF B and C, KF R and X: as before, but KX A6's
+62h is now the child, as on 6.22.  Box memory 493,248 before and
+after, and the same after the DEBUG runs.  RUNTESTS: SFTSCAN.OUT on
+the seven CPU rows moved (four of the console names it finds are in
+RMDOS's image, and three moved with the code); after -Update 137
+matched on each CPU row, both display rows matched; NLSTESTS matched.
+
+  NEW SIZE: BIN\RMDOS.SYS 59,053 (59,052).  No other file in BIN
+  changed; every image keeps its size.  Build: 375 warnings, 4 "error"
+  lines, no "find:", "IMAGES\MULTI.IMG ready."
+Merged here on 91557e1: the three files the agent's byte for byte;
+BIN\RMDOS.SYS 59,053 the agent's byte for byte, no other file in BIN
+changed.  RUNTESTS: a full -Update moved SFTSCAN.OUT on the seven CPU
+rows, the same four lines on each and the agent's byte for byte, and
+no other file (the baseline before is in
+C:\Temp\pmdos-c-apply\baseline-before-rm66r5); a plain run then
+matched 137 on each CPU row and both display rows; NLSTESTS matched.
+375 warnings.  IMAGES; the VM's HD16 and HD32 with RMDOS.SYS, and
+PMDOS.IMG whole from IMAGES; the VM's boot check the same as the last.

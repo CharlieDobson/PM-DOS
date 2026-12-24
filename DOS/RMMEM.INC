@@ -1642,22 +1642,46 @@ ENDIF
         call    exec_psp                ; build it and copy the tail over
         jc      f4B_nomem
 
+        ; The child is the current process now, and its PSP:80h is the
+        ; DTA - for AL=1 as well, which hands the child to a debugger
+        ; that asks 62h for it (DOS4SRC dos\exec.asm, exec_set_return,
+        ; before the exec_func_no_execute test; 6.22 measured, RM66.TXT
+        ; R5.1).  This was f4B_run's until 2026-12-24, and AL=1 left the
+        ; caller's current: 6.22's DEBUG in a box printed nothing.
+        mov     ax,[rd_execpsp]
+        mov     [rd_psp],ax
+        mov     [rd_dtaseg],ax
+        mov     word ptr [rd_dtaoff],80h
+
         cmp     byte ptr [rd_execmode],1
         jne     f4B_run
 
         ; AL=1: hand the frame back and run nothing.  The caller wanted
         ; to load a program and start it itself, which is what a
-        ; debugger does.
+        ; debugger does.  The block is the environment (0), the tail
+        ; (2), FCB 1 (6) and FCB 2 (0Ah), then SP 0Eh, SS 10h, IP 12h
+        ; and CS 14h (DOS4SRC dos\exec.asm, exec1_SP to exec1_CS; MS-DOS
+        ; 6.22 measured, RM66.TXT R5.1).  The SP given is one word
+        ; lower, and that word is the AX the child starts with, which
+        ; the debugger pops (DOS4SRC "'push' default AX"; this DOS
+        ; starts every child with AX 0, f4B_run).  Until 2026-12-24 the
+        ; four were written two bytes low, from 0Ch, and without the
+        ; word: FCB 2's segment was lost, 6.22's DEBUG in a box started
+        ; its program at 0000:xxxx (KC61.TXT, round 7), and with the
+        ; offsets right SP was two bytes high: a .COM's closing RET,
+        ; run with DEBUG's G, hung the box.
         mov     es,[bp+F_ES]
-        mov     bx,[bp+F_BX]
-        mov     ax,[rd_execss]
-        mov     es:[bx+0Eh],ax
-        mov     ax,[rd_execsp]
-        mov     es:[bx+0Ch],ax
-        mov     ax,[rd_execcs]
-        mov     es:[bx+12h],ax
-        mov     ax,[rd_execip]
-        mov     es:[bx+10h],ax
+        mov     di,[bp+F_BX]
+        sub     word ptr [rd_execsp],2
+        add     di,0Eh
+        mov     si,OFFSET rd_execsp     ; SP, SS, IP, CS: RMMEM's order too
+        movsw
+        movsw
+        movsw
+        movsw
+        les     di,dword ptr es:[di-8]  ; the SS:SP just given
+        xor     ax,ax
+        stosw
         jmp     i21_ok
 
 f4B_overlay:
@@ -1687,11 +1711,7 @@ ENDIF
         ; exec_psp, which is where DOS puts them - so a process that
         ; nobody EXECed still knows where to go, and two children that
         ; end out of order do not overwrite each other's way home.
-
-        mov     ax,[rd_execpsp]
-        mov     [rd_psp],ax
-        mov     [rd_dtaseg],ax
-        mov     word ptr [rd_dtaoff],80h
+        ; The child's PSP and DTA were made current before the AL=1 test.
 
         ; DOS IS NOT BUSY ANY MORE, AND HAS TO SAY SO.
         ;
@@ -2457,11 +2477,11 @@ rd_execfix  dw  0                   ; what each fixup gets added: execimg,
                                     ; or an overlay's factor
 rd_exechigh db  0
 rd_execseg  dw  0
+rd_execsp   dw  0                   ; these four in the order of the
+rd_execss   dw  0                   ; ...4Bh AL=1 block's 0Eh-14h: the
+rd_execip   dw  0                   ; ...hand-back copies them as one
 rd_execcs   dw  0
-rd_execip   dw  0
 rd_execjmp  dd  0                   ; the child's CS:IP, jumped through
-rd_execss   dw  0
-rd_execsp   dw  0
 rd_execsize dd  0
 rd_exechdrsz dd 0
 rd_execparas dd 0
