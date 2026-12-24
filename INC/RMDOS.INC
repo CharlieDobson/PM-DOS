@@ -723,18 +723,22 @@ RL_DPBLEN       EQU     21h             ; a drive parameter block, MS-DOS
                                         ; KBSS's), so they are in RMDOS's
                                         ; own segment now (rd_dpbs, RMIMG.INC)
 RL_LEN          EQU     RL_CDS + RL_NCDS * RL_CDSLEN
-RL_NKEEP        EQU     16              ; the letters whose current directory
+RL_NKEEP        EQU     26              ; the letters whose current directory
                                         ; RMDOS starts where the kernel left it
-                                        ; (rd_sysinit) - A: to P:.  The copy is
-                                        ; in the stack slots, and twenty-six
-                                        ; would take five of six (1.07); a
-                                        ; letter past P: starts at its root
-RD_KEEPLEN      EQU     RL_CDS + RL_NKEEP * RL_CDSLEN
+                                        ; (rd_sysinit) - A: to Z:, as a box of
+                                        ; MS-DOS 6.22 has them (measured,
+                                        ; RM66.TXT R2.1).  It was A: to P:
+                                        ; until 2026-12-23, when the copy began
+                                        ; at the block's start: twenty-six
+                                        ; would have taken five slots of six
+RD_KEEPNUL      EQU     0               ; in rd_lowkeep: NUL's next link,
+RD_KEEPCDS      EQU     4               ; then the kernel's CDS array
+RD_KEEPLEN      EQU     RD_KEEPCDS + RL_NKEEP * RL_CDSLEN
                                         ; what RMDOS copies out of the block
                                         ; before it builds there (rd_lowsave):
-                                        ; the kernel's CDS for the volumes
-                                        ; RMDOS has, and NUL's link.  The
-                                        ; kernel keeps all of it (park_lowkeep)
+                                        ; NUL's link and the kernel's CDS for
+                                        ; every letter.  The kernel keeps all
+                                        ; of the block (park_lowkeep)
                                         ; the end of what RMDOS builds in
 RL_SAVEMAX      EQU     1000h           ; the most RMDOS keeps and puts back:
                                         ; past its own twenty-six structures

@@ -358,11 +358,13 @@ rsi_cds:
         test    byte ptr [si+RMD_FLAGS],RMDF_PRESENT
         jz      rsi_cdsnext
         mov     word ptr es:[di+CDS_FLAGS],4000h
-        cmp     cx,RL_NKEEP             ; past what rd_lowkeep holds: the
-        jae     rsi_cdsnext             ; root (RMDOS.INC, RL_NKEEP)
+IF RL_NKEEP LT LASTDRIVE
+        .ERR    <RMSTK.INC: rd_lowkeep must hold every letter's structure>
+ENDIF
         push    si
-        mov     si,OFFSET rd_lowkeep            ; the kernel's entry, at the
-        add     si,di                           ; same offset in its copy
+        mov     si,OFFSET rd_lowkeep + RD_KEEPCDS - RL_CDS
+        add     si,di                           ; the kernel's entry
+        ; (A: TO Z: since 2026-12-23; A: to P: before, RMDOS.INC)
         test    word ptr [si+CDS_FLAGS],4000h
         jz      rsi_cdsown
         cmp     word ptr [si+CDS_TEXT+1],'\:'   ; a path the kernel wrote
@@ -584,9 +586,12 @@ rcm_out:
 ; traced build no longer fitted the segment (2026-10-09).
 ;
 ; What is kept here is only what rd_sysinit and rd_chain read before
-; they write over it: the kernel's current directories for the drives
-; this DOS has volumes for, and NUL's next link - RD_KEEPLEN bytes from
-; the start, at the same offsets.  RMH_LOWLEN is still checked: no less
+; they write over it: NUL's next link (at RD_KEEPNUL) and the kernel's
+; current directory structures for all twenty-six letters (from
+; RD_KEEPCDS).  Until 2026-12-23 the copy was the block's first
+; RD_KEEPLEN bytes, the 600h bytes in front of the structures with
+; them, so that only A: to P: fitted in the slots and a box found Q:
+; to Z: at the root.  RMH_LOWLEN is still checked: no less
 ; than RMDOS builds in, and no more than the kernel says it keeps.
 ;=====================================================================
 rd_lowsave:
@@ -617,11 +622,15 @@ rd_lowsave:
         mov     word ptr [rd_country+14h],ax
         mov     di,cs
         mov     es,di
-        mov     di,OFFSET rd_lowkeep
+        mov     di,OFFSET rd_lowkeep + RD_KEEPNUL
         mov     ds,ax
-        xor     si,si
-        mov     cx,RD_KEEPLEN
         cld
+        mov     si,RL_NULDEV            ; NUL's next link...
+        movsw
+        movsw
+        mov     di,OFFSET rd_lowkeep + RD_KEEPCDS
+        mov     si,RL_CDS               ; ...and every letter's structure
+        mov     cx,RL_NKEEP * RL_CDSLEN
         rep     movsb
         clc
         jmp     short rls_out

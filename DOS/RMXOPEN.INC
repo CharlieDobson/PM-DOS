@@ -143,3 +143,33 @@ rom_bad:
         stc
 rom_ok:
         ret
+
+;---------------------------------------------------------------------
+; so_room - sub_open's and sub_create's, before the name is looked at:
+; CF and AX = 4 if the caller's handle table or the file table has no
+; free entry, as MS-DOS takes both before the path (DOS4SRC dos\
+; file.asm, AccessFile: SFNFree, JFNFree, then TransPath).  Nothing is
+; held: the entry sft_alloc gives is free again at once, and a pool
+; entry goes back at the call's end (sft_pub, RMSHARE.INC).  Until
+; 2026-12-23 a full table was found after the name: 3Dh and 6Ch of a
+; missing name said 2 where MS-DOS 6.22 says 4, and 5Ah, 5Bh, a 6Ch
+; create and FCB 16h made the file and then said 4 (KC61.TXT S8).  All
+; else kept, and AX too when there is room.
+;---------------------------------------------------------------------
+so_room:
+        push    bx
+        push    si
+        push    ax
+        call    jft_alloc               ; -> BX, nothing taken
+        jc      sor_full
+        call    sft_alloc               ; -> SI, taken...
+        jc      sor_full
+        and     word ptr [si+SFT_REF],0 ; ...and free again (NC)
+sor_full:
+        pop     ax
+        jnc     sor_out
+        mov     ax,ERR_NOHANDLES
+sor_out:
+        pop     si
+        pop     bx
+        ret

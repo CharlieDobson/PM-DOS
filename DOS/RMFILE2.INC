@@ -2871,6 +2871,8 @@ sub_open:
         mov     ax,[rd_opfail]
         jmp     short so_out
 so_notdev:
+        call    so_room                 ; no free entry: 4 before the name
+        jc      so_out                  ; is looked at (RMXOPEN.INC)
         cmp     byte ptr es:[si],0      ; "" names nothing: 2, as DOS says
         je      so_nofile
         call    net_canon               ; "C:\DIR\": 3 (its rn_trail)
@@ -3094,6 +3096,8 @@ sub_create:
         push    di
         push    si
         push    es
+        call    so_room                 ; no free entry: 4, and nothing
+        jc      sc2_out                 ; made or emptied (RMXOPEN.INC)
         cmp     byte ptr es:[si],0      ; "" names nothing: 2, as DOS says
         je      sc2_nofile
         call    net_canon               ; "C:\DIR\": 3 (its rn_trail)

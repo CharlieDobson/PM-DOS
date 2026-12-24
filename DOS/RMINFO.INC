@@ -87,8 +87,8 @@ rd_chain:
         mov     ax,es
         mov     fs,ax                           ; FS:BX = the link to write,
         mov     bx,RL_NULDEV                    ; NUL's to start with
-        mov     si,word ptr [rd_lowkeep + RL_NULDEV]
-        mov     dx,word ptr [rd_lowkeep + RL_NULDEV + 2]
+        mov     si,word ptr [rd_lowkeep + RD_KEEPNUL]     ; (rd_lowsave)
+        mov     dx,word ptr [rd_lowkeep + RD_KEEPNUL + 2]
         mov     cx,RD_CHAINMAX
 rch_one:
         cmp     si,0FFFFh
@@ -558,10 +558,17 @@ fn33:
         je      f33_boot
         cmp     al,6
         je      f33_true
-        jmp     i21_unsup
+        ; 3 AND 4 DO NOTHING, AND 7 AND UP ANSWER AL FFh, as MS-DOS
+        ; 6.22's: AH, DX and the caller's carry as they came (measured,
+        ; KC61.TXT R8 and RM66.TXT R2.4; DOS4SRC dos\disp.asm, CPSWchk
+        ; and BadVal).  All were AX 1 with the carry until 2026-12-23.
+        cmp     al,4
+        jbe     f33_ok
+        jmp     i21_okff
 f33_get:
         mov     al,[rd_brkchk]
         mov     byte ptr [bp+F_DX],al
+f33_ok:
         jmp     i21_ok
 f33_set:
         mov     al,byte ptr [bp+F_DX]
@@ -617,7 +624,13 @@ f37_ok:
 ; 38h - country information.  One country: the one the kernel was
 ;       using when it parked, which COUNTRY= chose (RMH_CTRY).  Another
 ;       is refused - there is no COUNTRY.SYS read down here.
+;       A GET WRITES BYTES 00h-17h AND NO MORE, and gives the code in
+;       AX as well as BX, as MS-DOS 6.22 does in a box (measured,
+;       KC61.TXT S5; DOS4SRC dos\getset.asm, $INTERNATIONAL: "Return
+;       country code in AX too") and the kernel's fn38 (CTRY_OUT).  It
+;       wrote all 34 bytes of the block and left AX until 2026-12-23.
 ;=====================================================================
+F38_OUT         EQU     18h             ; the bytes a get writes
 fn38:
         mov     al,byte ptr [bp+F_AX]   ; 0 the country in use, FFh the one
         xor     ah,ah                   ; in BX, anything else a code
@@ -625,11 +638,19 @@ fn38:
         jne     f38_which
         mov     ax,[bp+F_BX]
 f38_which:
-        or      ax,ax
-        jz      f38_ours
         cmp     ax,[h_ctrycode]
-        je      f38_ours
-        jmp     i21_enofile                ; it has no table for
+        je      f38_ours                ; the one there is: a get or a set
+        or      ax,ax
+        jnz     f38_none
+        cmp     word ptr [bp+F_DX],0FFFFh
+        jne     f38_ours                ; 0: a get of the one in use...
+f38_none:
+        ; ...BUT A SET OF 0 IS 1, AND SO IS ANOTHER COUNTRY, which has no
+        ; data here: MS-DOS 6.22 without NLSFUNC answers both CF and AX
+        ; 1 (measured, KC61.TXT S5; DOS4SRC dos\getset.asm,
+        ; international_get).  A set of 0 was taken, and another country
+        ; was 2, until 2026-12-23.
+        jmp     i21_unsup
 f38_ours:
         mov     ax,[bp+F_DX]
         cmp     ax,0FFFFh
@@ -638,7 +659,7 @@ f38_ours:
         mov     es,[bp+F_DS]
         mov     di,ax
         mov     si,OFFSET rd_country
-        mov     cx,34
+        mov     cx,F38_OUT
         push    ds
         push    cs
         pop     ds
@@ -648,6 +669,7 @@ f38_ours:
         pop     es
         mov     ax,[h_ctrycode]
         mov     [bp+F_BX],ax            ; the country code
+        mov     [bp+F_AX],ax            ; ...in AX too
         jmp     i21_ok
 f38_set:
         jmp     i21_ok                  ; there is only one to set it to
@@ -814,7 +836,10 @@ f5E_get:
         pop     ds
         mov     cx,[rd_mynum]
         mov     [bp+F_CX],cx
-        jmp     i21_ok
+f5E_okw0:
+        jmp     i21_okw0                ; AX 0, as 6.22's 5E00h and 5E01h
+                                        ; (KC61.TXT R8, RM66.TXT R2.4); it
+                                        ; was kept until 2026-12-23
 f5E_set:
         push    ds
         push    es
@@ -831,7 +856,7 @@ f5E_set:
         mov     ax,[bp+F_CX]
         mov     [rd_mynum],ax
         mov     byte ptr [rd_difnam],1
-        jmp     i21_ok
+        jmp     short f5E_okw0
 
 rd_myname   db  15 dup(' '), 0          ; the machine name, as 5E01h set it
 rd_mynum    dw  0                       ; its NetBIOS name number

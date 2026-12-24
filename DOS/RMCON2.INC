@@ -1031,15 +1031,26 @@ r0a_end:                                ; (the input's end: the line as typed)
 ;--- ends it, with no echo.  (6.22 runs its editor over a file's bytes
 ;--- and waits at the file's end - H57.TXT 17.)  Until 2026-12-23 there
 ;--- was no echo (AFTER-REVIEW item 61 N11).
+;--- THE LF AFTER THE CR IS LEFT FOR THE NEXT READ, as the kernel leaves
+;--- it: the CR ends the line, and a LF first on a line is passed over
+;--- unshown, so a 3Fh or an 08h after 0Ah reads that LF, as on 6.22
+;--- (measured in a box, KC61.TXT R8, P0A).  A bare LF inside a line
+;--- ends it and is left for the next read too (PM-DOS's own, as the
+;--- kernel's).  The LF after a CR was read here until 2026-12-23.
 r0a_file:
         xor     cx,cx                   ; CX = the count
-rf_lp:
         call    rd_byte0
         jc      rf_eol                  ; the end: no echo
-        cmp     al,13
-        je      rf_cr
         cmp     al,10
+        jne     rf_have                 ; a LF first: passed over
+rf_lp:
+        call    rd_byte0
+        jc      rf_eol
+rf_have:
+        cmp     al,13
         je      rf_lf
+        cmp     al,10
+        je      rf_bare
         cmp     cl,[r0a_room]
         jae     rf_full
         les     bx,[r0a_buf]
@@ -1052,13 +1063,9 @@ rf_full:
         mov     dl,7                    ; past the room: the bell, and the
         call    r0a_out                 ; character is passed over
         jmp     short rf_lp
-rf_cr:
-        call    rd_byte0                ; the LF of a CR LF pair
-        jc      rf_lf
-        cmp     al,10
-        je      rf_lf
-        call    rd_in0                  ; not a LF: the next line's
-        dec     dword ptr [si+SFT_POS]
+rf_bare:
+        call    rd_in0                  ; -> SI, handle 0's entry
+        dec     dword ptr [si+SFT_POS]  ; the LF un-read, for the next read
 rf_lf:
         mov     dl,13                   ; the CR, as Enter echoes it
         call    r0a_out

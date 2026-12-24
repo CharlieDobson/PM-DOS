@@ -49682,3 +49682,93 @@ the agent's byte for byte; no other file in BIN changed.  RUNTESTS
 baseline moved.  375 warnings.  IMAGES; the VM's HD16 and HD32 with
 FORMAT.COM, and PMDOS.IMG whole from IMAGES; the VM's boot check the
 same.
+RMDOS: EVERY LETTER'S CURRENT DIRECTORY UNDER WINDOWS; A FULL FILE
+TABLE SEEN FIRST; AN FCB'S POOL ENTRY FREED; 38h WRITES 24 BYTES;
+IDLE CALLS, 33h, 5Eh AND 0Ah FROM A FILE AS 6.22 (2026-12-23;
+AFTER-REVIEW.TXT items 65 LQ7 LN8 LN14, 61 KD16 SQ10 KQ15 KQ9;
+C:\Temp\pmk\rm66\RM66.TXT, ROUND 2)
+
+WHAT WAS WRONG.
+  Under Windows a box, and File Manager, found Q: to Z: at the root:
+  RMDOS carried the current directory set at the prompt for A: to P:
+  only.  Every letter past P: worked otherwise (WfW 3.11 and Windows
+  3.1, a box, File Manager, a MOUNT letter).
+  In a WfW box, with the file table full: 3Dh and 6Ch of a missing
+  name said 2, not 4; 5Ah, 5Bh, a 6Ch create and FCB 16h made the
+  file and then said 4 (5Ah left an empty file each time).
+  In a 386 enhanced box an FCB's entry in DOSMGR's pool stayed taken
+  after 10h: after one FCB open and close with one entry free, every
+  open said 4.
+  38h's get wrote all 34 bytes of the block and left AX.  A set of
+  country 0 was taken, and another country said 2.
+  18h, 1Dh, 1Eh, 20h, 61h, 64h, 6Bh and 33h AL 3, 4 and 7 up said
+  AX 1 with the carry and set 59h; 5E00h and 5E01h kept AX; 0Ah with
+  input from a file read the LF after the CR, so a 3Fh or 08h after
+  it lost the next line's first character.
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU:
+  WfW 3.11, one IDE disk of 17 volumes (C: to T:): a box starts with
+  each letter's directory from the prompt (P:\SUB to T:\SUB), and
+  File Manager opens T: at T:\SUB.
+  In a WfW box, with the table full, 3Dh, 6Ch, 5Ah, 5Bh and FCB 16h
+  say 4 (FF) and make nothing; with one entry free, 40 FCB 0Fh/10h
+  pairs, 40 3Dh/3Eh pairs and 40 5Ah/3Eh/41h rounds all work.
+  38h's get writes bytes 00h-17h and gives the code in AX and BX; a
+  set of 0, or a get or set of a country it has no data for, is CF
+  with AX 1; a set of the one in use leaves BX.
+  18h, 1Dh, 1Eh, 20h, 61h, 6Bh: AL 0, AH and 59h's code kept; 64h and
+  33h AL 3/4 change nothing; 33h AL 7: AL FFh; all with the caller's
+  carry.  5E00h and 5E01h: AX 0, with a name set or not.
+  0Ah from a file leaves the LF for the next read and passes over a
+  LF at the start of a line.
+
+WHAT CHANGED.
+  - rd_lowsave keeps NUL's link and the kernel's current directory
+structures for all 26 letters, and not the 600h bytes in front of
+them; RL_NKEEP 26.  The start-up still takes four slots.
+  - sub_open (past the device check) and sub_create (before anything)
+call so_room: CF and AX 4 when the caller's handle table or the file
+table has no free entry, before the name is looked at.
+  - fb_sftof maps an FCB's entry number through sft_ofsfn, which knows
+the pool; fb_bound and fb_netdrop pass over another machine's entry.
+  - fn38 copies 18h bytes and puts the code in AX too; f38_which sends
+a set of 0 and another country to i21_unsup.
+  - The table answers 18h, 1Dh, 1Eh, 20h, 61h, 6Bh with i21_ok0 and
+64h with i21_ok; fn33 answers AL 3/4 with i21_ok and 7 up with
+i21_okff; fn5E's get and set end in i21_okw0.
+  - r0a_file stops at the CR, drops a LF at the start of a line and
+un-reads a bare LF, as the kernel's f0A_file.
+  Room: front 30 -> 6 bytes, behind 28 -> 4.
+  Routines: RMXOPEN.INC so_room (new); RMSTK.INC rd_lowsave,
+rd_sysinit; RMINFO.INC rd_chain, fn38, f38_which, fn33, fn5E;
+RMFILE2.INC sub_open, sub_create; RMFCB.INC fb_sftof, fb_bound,
+fb_netdrop; RMDOS.ASM i21_tab; RMCON2.INC r0a_file.
+  Files: DOS\RMDOS.ASM, DOS\RMCON2.INC, DOS\RMFCB.INC, DOS\RMFILE2.INC,
+DOS\RMINFO.INC, DOS\RMSTK.INC, DOS\RMXOPEN.INC, INC\RMDOS.INC.
+
+TESTED.  In QEMU, 6.22 and PM-DOS before and after.  Letters C: to Z:
+(25 volumes on three IDE disks) and C: to T: plus a MOUNT letter U:,
+WfW 3.11: each letter past P: listed, read, copied within and to the
+next letter, written and run from in Windows before and after a box
+and in a box, right at the prompt after Windows; File Manager on T:
+and U: (open, F8 copy, File > Run); Windows 3.1 standard mode, the
+Windows side and the prompt after (a DOS program from standard mode
+does not run in this QEMU rig on either DOS).  In a WfW box: KC61's
+KF (F, O, C), QX and P0A, KF L (40 rounds each with one entry free),
+Q5E (5E00h, 5E01h, 3307h).  Box memory 493,072 before and after.
+RUNTESTS: SFTSCAN.OUT moved on the seven CPU rows (one CON name
+fewer in RMDOS's slots: patch2\baseline\WHY.TXT); after -Update 137
+matched on each, both display rows matched.  NLSTESTS matched.
+
+  NEW SIZE: BIN\RMDOS.SYS 59,051 (59,027).  No other file in BIN
+  changed.  Build: 375 warnings, 4 "error" lines, no "find:",
+  "IMAGES\MULTI.IMG ready."
+Merged here on 0d57de7: the eight files the agent's; BIN\RMDOS.SYS
+59,051 the agent's byte for byte; no other file in BIN changed.
+RUNTESTS: SFTSCAN.OUT recorded again on the seven CPU rows, equal to
+the agent's; after -Update 137 matched on each and both display rows.
+NLSTESTS matched.  375 warnings.  IMAGES; the VM's HD16 and HD32 with
+RMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's boot check the
+same.  fbop_bind's fb_sftof has no carry test: the entry was opened
+by sub_open on this machine a moment before, so sft_ofsfn always finds
+it there.

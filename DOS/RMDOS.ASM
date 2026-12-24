@@ -136,7 +136,7 @@ RD_LINEMIN  EQU 256                     ; the least room the stray stack is
                                         ; given in one slot - see rd_stks
 RD_INITLEN  EQU 1152                    ; the start-up code assembled in the
                                         ; slots, above rd_lowkeep (RMSTK.INC):
-                                        ; with RD_KEEPLEN, 4 slots exactly
+                                        ; with RD_KEEPLEN, within 4 slots
 RD_KEEPSLOTS EQU (RD_KEEPLEN + RD_INITLEN + RD_STKSIZE - 1) / RD_STKSIZE
 RD_KEEPMAP  EQU (1 SHL RD_KEEPSLOTS) - 1 ; the slots rd_lowkeep and that
                                         ; code are in - see rd_stks
@@ -1871,6 +1871,12 @@ i21_failmk:
 ; The dispatch table.  Anything not here is refused rather than
 ; ignored: a program told "no" can say which call failed, where one
 ; given a silent success cannot.
+;
+; BUT 18h, 1Dh, 1Eh, 20h, 61h AND 6Bh ANSWER AL 0, AND 64h NOTHING, as
+; MS-DOS 6.22 answers them in a box: AH, the other registers, 59h's
+; code and the caller's carry (i21_out) as they came (measured, KC61.TXT
+; R8; DOS4SRC dos\disp.asm, $Set_Printer_Flag for 64h).  Each was AX 1
+; with the carry, and 59h 1, until 2026-12-23.
 ;=====================================================================
 i21_tab:
         dw  fn00,      fn01,      fn02,      i21_unsup   ; 00-03
@@ -1879,9 +1885,9 @@ i21_tab:
         dw  fn0C,      fn0D,      fn0E,      fn0F        ; 0C-0F (0Fh-12h,
         dw  fn10,      fn11,      fn12,      fn13        ; 10-13  14h-17h,
         dw  fn14,      fn15,      fn16,      fn17        ; 14-17  21h-24h,
-        dw  i21_unsup, fn19,      fn1A,      fn1B        ; 18-1B  27h, 28h:
-        dw  fn1C,      i21_unsup, i21_unsup, fn1F        ; 1C-1F  RMFCB.INC)
-        dw  i21_unsup, fn21,      fn22,      fn23        ; 20-23
+        dw  i21_ok0,   fn19,      fn1A,      fn1B        ; 18-1B  27h, 28h:
+        dw  fn1C,      i21_ok0,   i21_ok0,   fn1F        ; 1C-1F  RMFCB.INC)
+        dw  i21_ok0,   fn21,      fn22,      fn23        ; 20-23
         dw  fn24,      fn25,      fn26,      fn27        ; 24-27
         dw  fn28,      fn29,      fn2A,      fn2B        ; 28-2B
         dw  fn2C,      fn2D,      fn2E,      fn2F        ; 2C-2F
@@ -1898,9 +1904,9 @@ i21_tab:
         dw  fn54,      fn55,      fn56,      fn57        ; 54-57
         dw  fn58,      fn59,      fn5A,      fn5B        ; 58-5B
         dw  fn5C,      fn5D,      fn5E,      fn5F        ; 5C-5F
-        dw  fn60,      i21_unsup, fn51,      fn63        ; 60-63
-        dw  i21_unsup, fn65,      fn66,      fn67        ; 64-67
-        dw  fn68,      fn69,      fn68,      i21_unsup   ; 68-6B
+        dw  fn60,      i21_ok0,   fn51,      fn63        ; 60-63
+        dw  i21_ok,    fn65,      fn66,      fn67        ; 64-67
+        dw  fn68,      fn69,      fn68,      i21_ok0     ; 68-6B
         dw  fn6C                                         ; 6C
 
 IF ($ - i21_tab) NE I21_MAX * 2
@@ -2096,8 +2102,8 @@ rd_old13    dd  0                       ; ...the vector a reboot would want
 rd_ivt13    dd  0                       ; ...and the table's, when we came
 rd_lowseg   dw  0                       ; the block below 64K - RMH_LOWSEG,
 rd_lowlen   dw  0                       ; once rd_lowsave has accepted it
-IF RL_NULDEV + 4 GT RD_KEEPLEN
-        .ERR    <RMDOS.ASM: NUL's link is past what rd_lowsave keeps>
+IF RD_KEEPNUL + 4 GT RD_KEEPCDS
+        .ERR    <RMDOS.ASM: NUL's link and the structures overlap in rd_lowkeep>
 ENDIF
 
 msg_hello   db  13,10,'RMDOS is the DOS in this machine now.',13,10,0

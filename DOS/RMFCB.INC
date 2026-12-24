@@ -915,6 +915,7 @@ fb_bound:
         cmp     ax,[fb_own + bx]
         jne     fbb_no
         call    fb_sftof
+        jc      fbb_no
         cmp     word ptr [si+SFT_REF],0
         je      fbb_no
         call    fb_touch
@@ -1188,6 +1189,7 @@ fbnd_lp:
         cmp     ax,[rd_psp]
         jne     fbnd_next
         call    fb_sftof
+        jc      fbnd_next
         call    sft_isnet
         jne     fbnd_next
         call    fb_close
@@ -1243,11 +1245,16 @@ fbnw_no:
         clc
         ret
 
-;--- fb_sftof - BX = a slot (times 2) -> SI = its entry
+;--- fb_sftof - BX = a slot (times 2) -> SI = its entry; CF if it is a
+;--- pool entry that is not the caller's machine's (sft_ofsfn).  AL lost.
+;--- IN 386 ENHANCED MODE A BOX'S FCB OFTEN HAS A POOL ENTRY (sft_borrow,
+;--- RMSHARE.INC), and this took every number as the first block's: an
+;--- address past that block was the FCB's entry, fb_bound found it not
+;--- open, and 10h closed nothing - the entry stayed taken (KC61.TXT S8)
+;--- - and an open set the FCB bit in whatever was there (2026-12-23).
 fb_sftof:
-        movzx   si,byte ptr [fb_sft + bx]
-        imul    si,si,SFT_LEN
-        add     si,[rd_sftp]
+        mov     al,byte ptr [fb_sft + bx]
+        call    sft_ofsfn               ; (RMSHARE.INC)
         ret
 
 ;--- fb_touch - BX = a slot (times 2): the most recently used.  AX lost.
