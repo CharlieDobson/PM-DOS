@@ -49613,3 +49613,72 @@ agent's; ALLOCTST.OUT and RMTEST.OUT did not move; then 137 matched x
 VM's HD16 with the four files, HD32 with COMMAND.COM, CMD.EXE and
 LABEL.EXE, and PMDOS.IMG and TESTS.IMG whole from IMAGES; the VM's
 boot check the same.
+FORMAT SAYS "VERIFYING", "QUICKFORMATTING" AND A HARD DISK'S SIZE AS
+MS-DOS 6.22's DOES, AND ASKS BEFORE /Q ON A PARTITION WITH NO FORMAT
+(2026-12-23; AFTER-REVIEW.TXT item 64, fourth round; C:\Temp\pmk\fm64\
+FM64.TXT)
+
+WHAT WAS DIFFERENT.
+  Over a diskette's format FORMAT said "Checking 1.44M" under
+  "Checking existing disk format.", and "Quick format 1.44M" under /Q.
+  A hard disk got no such line.  /Q on a partition with no format
+  quick-formatted it without a question.  "Format another" had one
+  blank line after Y and none after N.  "A diskette can only be FAT"
+  went to standard output.
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU: "Verifying 1.2M" when
+the format is kept, "QuickFormatting 1.2M" under /Q, "Formatting 1.2M"
+for /U, a blank diskette or another size.  A hard disk gets the same
+words with the volume's size, by the size and not the FAT: under
+1,000K in kilobytes ("472K"), up to 10,000K in thousands of them
+("5.51M", "   10M"), past that in megabytes ("9.76M" for 10,001K,
+"16.21M", "1051.28M"); two decimals cut, a 0 at the end dropped
+("54.1M"), none at all with the number in five columns ("   61M"); '.'
+and no separator under any country.  /Q and /Q /U on a partition
+with no format: "Invalid existing format." / "This disk cannot be
+QuickFormatted." / "Proceed with Unconditional Format (Y/N)?"; N is
+errorlevel 5, Y a full format.  After Y at "Format another", two
+blank lines; after the last N, one.
+
+WHAT CHANGED.
+  - The diskette's line is 6.22's: "Verifying", "QuickFormatting",
+"Formatting".
+  - A hard disk prints the line, word and size, as 6.22 does: under
+"Checking existing disk format." for a volume that is kept, after the
+warning for one made from nothing.  FAT32 and exFAT volumes, which
+6.22 has not, follow the same rule.
+  - /Q and /Q /U on a hard disk partition with no format (a USB disk's
+or a GPT partition's too) ask 6.22's question after the warning, as
+a diskette with none has since the second round.  N ends FORMAT with
+errorlevel 5; Y makes the volume and reads every sector back.
+  - Two blank lines before the next diskette's prompt, one after the
+last answer.
+  - "A diskette can only be FAT" (/FS: or /A: for a diskette) goes to
+standard error, errorlevel 1, as the command line's other mistakes.
+  Routines: FORMAT.ASM fm_askuncond, fm_sayword, fm_hdline, fm_putc
+new; fm_keep, fm_freshhd, fh_clusok, fm_exfat, fmd_reuse, fmd_tracks,
+fm_exit, fm_again, fm_fsdisk and phex4 changed.
+  Files: CMD\FORMAT\FORMAT.ASM.
+
+TESTED.  In QEMU against 6.22: every size on the 1.2M drive (/U, no
+switch, /Q, /Q /U, from a blank diskette); the 1.44M and 2.88M
+drives; three diskettes, Y, Y, N, typed and from a file; /Q and /Q /U
+on partitions with no format answered N and Y; the line on volumes of
+472K, 1.48M, 5.51M, 9.99M, 10M, 9.76M, 15.22M, 16M, 16.21M, 20.14M,
+54.1M, 61M and 1051.28M (partitions of 19,998 to 32,768 sectors made
+to sizes FDISK cannot give), also under COUNTRY=049, and on a FAT16
+volume of 5.51M and a FAT12 one of 16.21M.  PM-DOS alone: no switch
+and /U on a blank partition, exFAT and back, FAT32 made and kept, /FS:
+and /A: on a diskette with standard error apart.  The earlier rounds'
+sets again.  RUNTESTS (all CPU rows, display rows) and NLSTESTS: all
+matched, no baseline moved.
+
+  NEW SIZE: BIN\FORMAT.COM 16,314 (16,000).  No other file in BIN
+  changed.  Build: 375 warnings, 4 "error" lines, no "find:",
+  "IMAGES\MULTI.IMG ready."
+Merged here on bb9e9aa: the file the agent's; BIN\FORMAT.COM 16,314
+the agent's byte for byte; no other file in BIN changed.  RUNTESTS
+-All matched 137 x 7 and both display rows, NLSTESTS matched, no
+baseline moved.  375 warnings.  IMAGES; the VM's HD16 and HD32 with
+FORMAT.COM, and PMDOS.IMG whole from IMAGES; the VM's boot check the
+same.

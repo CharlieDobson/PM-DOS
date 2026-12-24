@@ -72,6 +72,8 @@ CHUNK_SECS      EQU     32              ; 16K of sectors at a time
 SYSPATH_MAX     EQU     144             ; sys_path: COMSPEC's directory + SYS.COM
 DEC_LEN         EQU     32              ; dec_buf: 20 digits, 6 separators, '$'
 FN_WIDTH        EQU     13              ; fm_num's columns, as 6.22's
+HDL_KMAX        EQU     10000           ; fm_hdline: kilobytes up to which a
+                                        ; size is in thousands of them (6.22)
 LBL_BADLEN      EQU     20              ; lbl_bad's characters
 ANS_ROOM        EQU     80              ; line_in's room for an answer and for
 LBL_ROOM        EQU     128             ; a label, CR and all, as 6.22's
@@ -509,6 +511,9 @@ fm_keep:
 
         call    fm_readbpb
         jc      fm_ioerr
+        mov     ah,1                    ; "Verifying 20.14M", or what /Q
+        mov     ecx,[g_totsec]          ; or /U makes of the word
+        call    fm_hdline
         jmp     fm_reformat
 
 ;=====================================================================
@@ -520,6 +525,8 @@ fm_freshhd:
         ; disk's alone, a hard disk's partition being FDISK's to lay out
         ; - but a GPT disk gets letters for partitions that are blank,
         ; whoever made them, and FORMAT is what a letter is given to.
+        ; /Q has no format to reuse on one, and asks first (fh_clusok)
+        mov     byte ptr [hd_blank],1
         test    byte ptr [drv_rec+DRV_FLAGS],DRVF_USB
         jz      fh_fixed
 
@@ -624,11 +631,28 @@ fh_geoown:
 fh_clusok:
         call    fm_proceed
 
+        ; /Q, AND /Q /U, ON A PARTITION WITH NO FORMAT: MS-DOS 6.22's
+        ; question under the warning, a blank line between, as a
+        ; diskette with none gets it (fmd_tracks).  N ends FORMAT with
+        ; errorlevel 5; Y puts /Q aside, and the volume is made and
+        ; every sector read back, as 6.22 does, measured (FM64:
+        ; run\h2-622 F0, F1, G0, G1, H1; fr1-622, fr3-622)
+        cmp     byte ptr [hd_blank],0
+        je      fh_asked
+        cmp     byte ptr [quick],0
+        je      fh_asked
+        call    fm_crlf
+        call    fm_askuncond
+fh_asked:
+
 ;--- the layout, and the sectors that make it a volume ---------------
         cmp     byte ptr [want_fs],FSW_EXFAT
         je      fm_exfat
         call    fh_layout
         jc      fm_nofit
+        xor     ah,ah                   ; "Formatting 5.51M", or
+        mov     ecx,[g_totsec]          ; "QuickFormatting 5.51M"
+        call    fm_hdline
         mov     byte ptr [raw_io],1
         call    fh_boot
         xor     edx,edx
@@ -1194,12 +1218,8 @@ fmd_can:
         cmp     byte ptr [quick],0
         je      fmd_tracks
 fmd_reuse:
-        mov     edx,OFFSET msg_quicking
-        cmp     byte ptr [quick],0
-        jne     fmd_say
-        mov     edx,OFFSET msg_checking
-fmd_say:
-        call    puts
+        mov     ah,1                    ; "Verifying 1.44M", or under /Q
+        call    fm_sayword              ; "QuickFormatting 1.44M"
         call    fd_sayname
         jmp     fm_reformat
 
@@ -1211,12 +1231,8 @@ fmd_tracks:
         ; /Q AND NO FORMAT THAT READS: MS-DOS 6.22's question, and any
         ; answer but Y ends FORMAT with errorlevel 5, no other diskette
         ; offered (measured, FM64: run\622-Q1, Q1n, E1)
-        mov     edx,OFFSET msg_noqfmt
-        call    puts
-        call    fm_answer
-        cmp     al,'Y'
-        jne     fm_quit
-        jmp     short fmd_full
+        call    fm_askuncond
+        jmp     short fmd_notq
 fmd_resize:                             ; /Q, and a format of another size
         mov     edx,OFFSET msg_noquick
         call    puts
@@ -1579,6 +1595,8 @@ fm_exit:
         ; alone too, is asked again on the next line.  A hard disk is
         ; never asked.  Under /Q the question is 6.22's "QuickFormat
         ; another", as the command line had it, whatever the disk got.
+        ; N ends with a blank line under the answer, as 6.22 does
+        ; (measured, FM64: run\w144-622 M1, M2 from a file, 622-A3 typed)
         cmp     byte ptr [floppy],0
         je      fmx_rc
         call    fm_crlf                 ; a blank line before it, here
@@ -1593,9 +1611,12 @@ fmx_ask:
         cmp     al,'Y'
         je      fm_again
         cmp     al,'N'
-        je      fmx_rc
+        je      fmx_no
         call    fm_ineof                ; a file or NUL with nothing left
         jnc     fm_askagain             ; would be asked for ever
+        jmp     short fmx_rc
+fmx_no:
+        call    fm_crlf
 fmx_rc:
         ; 4 IF THE LAST DISKETTE FAILED (fm_fdfail).  One that failed and
         ; then another that did not is 0 on 6.22, measured (FM64); SYS's
@@ -1610,7 +1631,8 @@ fmx_quit:
 
 ;--- fm_again - the next diskette.  What the last one left behind is
 ;--- put back as the command line had it, and the diskette's job runs
-;--- again from its prompt.
+;--- again from its prompt, two blank lines under the answer, as MS-DOS
+;--- 6.22 leaves them (measured, FM64: run\w144-622 M1, M2, 622-A3).
 fm_again:
         mov     al,[quick_sw]
         mov     [quick],al
@@ -1622,6 +1644,7 @@ fm_again:
         mov     ecx,BAD_TRACKS_DW
         xor     eax,eax
         rep     stosd
+        call    fm_crlf
         call    fm_crlf
         jmp     fm_diskette
 
@@ -2076,6 +2099,119 @@ fch_say:
 fch_out:
         ret
 
+;--- fm_askuncond - /Q and no format to reuse, on a diskette or a hard
+;--- disk partition: MS-DOS 6.22's "Invalid existing format." and its
+;--- question.  Any answer but Y ends FORMAT, errorlevel 5; Y comes back
+;--- with /Q put aside, so that every track or sector is formatted and
+;--- read back.  EAX and EDX lost.
+fm_askuncond:
+        mov     edx,OFFSET msg_noqfmt
+        call    puts
+        call    fm_answer
+        cmp     al,'Y'
+        jne     fm_quit
+        mov     byte ptr [quick],0
+        ret
+
+;--- fm_sayword - MS-DOS 6.22's word for the work about to be done, the
+;--- start of the line that names the size: "QuickFormatting" under /Q
+;--- (with /U too), "Verifying" for a format that is kept and read back
+;--- (AH not 0, and no /U), and "Formatting" for one made afresh (AH 0,
+;--- or /U alone).  Measured, FM64: run\w12-622, w144-622, w288-622,
+;--- h2-622, lb622 R_SR1-R_SR4.  Registers kept.
+fm_sayword:
+        push    edx
+        mov     edx,OFFSET msg_quicking
+        cmp     byte ptr [quick],0
+        jne     fwd_put
+        mov     edx,OFFSET msg_formatting
+        or      ah,ah
+        jz      fwd_put
+        cmp     byte ptr [uncond],0
+        jne     fwd_put
+        mov     edx,OFFSET msg_verifying
+fwd_put:
+        call    puts
+        pop     edx
+        ret
+
+;--- fm_hdline - a hard disk's line before its work: fm_sayword's word
+;--- (AH as there) and the volume's size, ECX sectors of 512 bytes, as
+;--- MS-DOS 6.22 prints it, by the size and whatever the FAT (measured,
+;--- FM64: run\h2-622, h3-622, h6-622, h8-622 to h12-622).  The
+;--- kilobytes, cut: under 1,000 as they are, "472K"; up to HDL_KMAX in
+;--- thousands, "5.51M", "   10M"; past it in megabytes of 1,048,576
+;--- bytes, "9.76M" (10,001K), "16.21M", "1051.28M".  Two decimals, cut
+;--- and not rounded, a 0 at the end dropped, "54.1M", and none at all
+;--- with the whole part in five columns, "   61M".  Always '.', and no
+;--- thousands separator, whatever the country.  Registers kept.
+fm_hdline:
+        pushad
+        call    fm_sayword
+        mov     eax,ecx
+        shr     eax,1                   ; EAX = the kilobytes, cut
+        cmp     eax,1000
+        jae     fhd_meg
+        call    pdec
+        mov     edx,OFFSET msg_kline
+        jmp     fhd_end
+fhd_meg:
+        cmp     eax,HDL_KMAX
+        ja      fhd_mib
+        xor     edx,edx                 ; thousands of kilobytes
+        mov     ecx,1000
+        div     ecx
+        mov     ecx,eax                 ; ECX = the whole part
+        mov     eax,edx
+        xor     edx,edx
+        mov     ebx,10
+        div     ebx                     ; EAX = the hundredths, cut
+        jmp     short fhd_put
+fhd_mib:
+        mov     ecx,eax                 ; megabytes
+        shr     ecx,10                  ; ECX = the whole part
+        and     eax,1023
+        imul    eax,eax,100
+        shr     eax,10                  ; EAX = the hundredths, cut
+fhd_put:
+        xchg    eax,ecx                 ; EAX = the whole part
+        or      ecx,ecx
+        jnz     fhd_frac
+        mov     ebx,10                  ; no decimals: five columns
+fhd_pad:
+        cmp     eax,ebx
+        jae     fhd_wide
+        mov     dl,' '
+        call    fm_putc
+fhd_wide:
+        imul    ebx,ebx,10
+        cmp     ebx,10000
+        jbe     fhd_pad
+        call    pdec
+        jmp     short fhd_unit
+fhd_frac:
+        call    pdec
+        mov     dl,'.'
+        call    fm_putc
+        mov     eax,ecx
+        xor     edx,edx
+        mov     ebx,10
+        div     ebx                     ; EAX = tenths, EDX = hundredths
+        mov     ecx,edx
+        add     al,'0'
+        mov     dl,al
+        call    fm_putc
+        jecxz   fhd_unit                ; a 0 at the end is dropped
+        add     cl,'0'
+        mov     dl,cl
+        call    fm_putc
+fhd_unit:
+        mov     edx,OFFSET msg_mline
+fhd_end:
+        call    puts
+        popad
+        ret
+
 ;--- help, which is not an error -------------------------------------
 fm_help:
         mov     edx,OFFSET msg_usage
@@ -2098,6 +2234,9 @@ fm_edie:
         int     21h
 fm_badclus:                             ; /A: past 32K for a FAT volume
         mov     edx,OFFSET msg_badclus
+        jmp     short fm_edie
+fm_fsdisk:                              ; /FS: or /A: for a diskette, the
+        mov     edx,OFFSET msg_fsdisk   ; one cause it has, so here
         jmp     short fm_edie
 fm_noval:                               ; "/F" - a switch's value missing
         mov     edx,OFFSET msg_noval
@@ -2149,9 +2288,6 @@ fm_baddrv:
         jmp     fm_die
 fm_badlbl:                              ; /V:'s label, on standard output
         mov     edx,OFFSET msg_badlbl   ; as 6.22 puts it
-        jmp     fm_die
-fm_fsdisk:
-        mov     edx,OFFSET msg_fsdisk
         jmp     fm_die
 fm_nosupp:                              ; a size the drive cannot lay down
         mov     edx,OFFSET msg_nosupp   ; (fm_diskette), errorlevel 4
@@ -3510,6 +3646,9 @@ fm_exfat:
         mov     [exf_cbytes],eax
         call    exf_layout
         jc      fm_exnofit
+        xor     ah,ah                   ; the line a FAT volume gets
+        mov     ecx,[exf_len]
+        call    fm_hdline
         call    fm_serial
         mov     [exf_serial],eax
         mov     eax,[fat_work]
@@ -3948,6 +4087,14 @@ puts:
         pop     eax
         ret
 
+; fm_putc - the character in DL.  Registers kept.
+fm_putc:
+        push    eax
+        mov     ah,02h
+        int     21h
+        pop     eax
+        ret
+
 ; pdec - EAX printed in unsigned decimal
 pdec:
         pushad
@@ -3981,10 +4128,7 @@ ph4_lp:
         jbe     ph4_put
         add     dl,7
 ph4_put:
-        push    eax
-        mov     ah,02h
-        int     21h
-        pop     eax
+        call    fm_putc
         dec     ecx
         jnz     ph4_lp
         popad
@@ -4139,11 +4283,12 @@ has_fs      db  0                       ; the disk in it has a format
 fd_have     db  0                       ; ...this row of fd_sizes
 fd_want     db  0                       ; the row being made
 raw_io      db  0                       ; sectors go by drive, not letter
-fresh_hd    db  0                       ; a USB disk given a volume from
+fresh_hd    db  0                       ; a partition given a volume from
+                                        ; nothing: no mark in its FAT is one
 fh_want     db  0                       ; fh_letterof's drive number
 fh_alias    db  0                       ; the BIOS drive the disk came up as
-                                        ; nothing: no mark in its FAT is one
-            db  0,0
+hd_blank    db  0                       ; a partition with no format
+            db  0
 raw_base    dd  0                       ; ...and where the volume starts on
                                         ; the drive, for the raw path
 fh_len      dd  0                       ; the fresh volume's sectors
@@ -4321,11 +4466,13 @@ msg_insert  db  'Insert the diskette to format in drive '
 ins_drv     db  'A'
             db  ':',13,10
             db  'and press ENTER when ready...','$'
-msg_formatting db 'Formatting ','$'
-msg_checking db 'Checking ','$'
+msg_formatting db 'Formatting ','$'     ; fm_sayword's, 6.22's words
+msg_verifying db 'Verifying ','$'
+msg_quicking db 'QuickFormatting ','$'
+msg_kline   db  'K',13,10,'$'           ; ...and fm_hdline's size units
+msg_mline   db  'M',13,10,'$'
 msg_chkhd   db  13,10                   ; a hard disk's: a blank line first
 msg_chkfmt  db  'Checking existing disk format.',13,10,'$' ; a diskette's
-msg_quicking db 'Quick format ','$'
 msg_noquick db  'No format to reuse: formatting every track.',13,10,'$'
 msg_noqfmt  db  'Invalid existing format.',13,10
             db  'This disk cannot be QuickFormatted.',13,10
