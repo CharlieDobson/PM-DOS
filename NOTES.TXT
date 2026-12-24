@@ -48714,3 +48714,107 @@ then RUNTESTS -All matched 137 x 7 and both display rows, and NLSTESTS
 matched.  375 warnings.  IMAGES; the VM's HD16 and HD32 with FORMAT.COM
 and CHKDSK.EXE, and PMDOS.IMG and TESTS.IMG whole from IMAGES; the VM's
 boot check the same but one cluster more for FORMAT.COM.
+A SPLIT WRITE TO A SHARE MEETS A LOCK WITH NOTHING WRITTEN, AND THE
+PROMPT'S 3Fh AND 40h CUT ASK SHARE AS 6.22 DOES (2026-12-23;
+AFTER-REVIEW.TXT item 63 Q-B, D1, D2; C:\Temp\pmk\fs63\FS63.TXT,
+ROUND 2)
+
+WHAT WAS WRONG.
+  Q-B: SMBFS sends a write longer than one server request (8,064 bytes
+  on an SMB1 server that takes no larger write) piece by piece.  When
+  another program's lock lay past the first piece, the pieces in front
+  of it were written and the call then failed, so the file changed
+  under a write its program was told did not happen.
+  D1: at the prompt, 40h with CX = 0 cut a file inside another
+  program's lock without asking SHARE.
+  D2: at the prompt, 3Fh asked SHARE about the whole count, so a lock
+  past the end of the file refused a read of the bytes in front of it.
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU, at the prompt with SHARE
+/L:20, and with WfW 3.11 on 6.22 on \\TROLLA-STORAGE:
+
+  WfW sends a long write as one request.  Another machine's lock
+  anywhere in it refuses the whole write: CF = 1, AX = 5, nothing
+  written.  Within one machine WfW refuses before anything is sent,
+  and asks INT 24h for a file opened in compatibility mode.  A write
+  clear of the lock, and one over the writer's own lock, go through.
+
+  40h with CX = 0 is asked about over FFFFh bytes from the position, as
+  28h's cut is: at 2466 a lock at 68000 refuses it, at 2465 not; on a
+  lock's last byte it is refused.  INT 24h AH 1Fh, Fail gives CF = 1,
+  AX = 5, 59h 83 at 0Dh/4/1, the size kept.
+  3Fh is asked about only as far as the end of the file: 1,001 bytes
+  from 67000 in a 68,000-byte file with a lock at 68000 reads 1,000
+  bytes with no question, and a read at the end reads none.
+
+WHAT CHANGED.
+
+  DRV\SMBFS\SMBFS.C
+  - wr_piece (new): the most one write request carries, by the bounds
+    smb1_write and smb2_write put on a piece.
+  - wr_ask (new): the range of a write is locked at the server with no
+    wait, under the PID the write carries, and let go at once; the
+    owner's own locks through the handle are left out.  A refusal is
+    E_LOCKVIOL.
+  - do_write asks wr_ask before a write of more than one piece, unless
+    the file is held under an oplock or the write runs past 4GB; a
+    refusal fails the call with nothing written.  A server that gives
+    any other answer is written to as before.
+
+  DOS\INT21.INC
+  - f40_trunc0: share_rwchk (FFFFh bytes from the position) before the
+    cut; a refusal fails as 40h with bytes does.
+  - fn3F: share_rwchk in place of share_iochk (the count trimmed to the
+    end of the file).
+
+  DOS\SHARE.INC
+  - share_rwchk's comment names its callers.
+
+  NEW SIZES: PMDOS.SYS 220,737, the same: the code is padded to the
+  next 4K.  SMBFS.SYS 81,176 (was 80,700).  RMDOS.SYS, PMDOS.386 and
+  every other file in BIN unchanged.
+
+  THE COST: two small requests more for each write longer than one
+  piece (about 1 ms on the test network), and none under an oplock,
+  which a program writing a file nobody else has open holds.  Writing
+  8 MB with a second handle open: 32,768-byte calls 13% slower, 65,535-
+  byte calls 5%.
+
+LEFT AS THEY ARE, for Charlie:
+
+  1. In a WfW box a write longer than 32,768 bytes still writes its
+     first 32K when the lock lies past them: RMDOS sends a box's write
+     to SMBFS in trips of PMDOS.386's 32K buffer, and SMBFS sees each
+     trip alone.
+  2. Between SMBFS's question and the write another program can still
+     take a lock, which then meets a piece; WfW's one request has no
+     such gap.
+  3. The SMB2/3 half of the check has not been run against an SMB2
+     server.
+  4. Without SHARE, an FCB write at the prompt leaves 59h at locus 1;
+     6.22 says 2.
+  5. After a write to a share that works, WfW's box says 59h is 0;
+     PM-DOS leaves what was there.
+
+TESTED.  Built: 375 warnings, 4 "error" lines, no "find:", and MKHD
+said "IMAGES\MULTI.IMG ready."  In QEMU, 6.22 and WfW 3.11 against the
+e3f8715 build and the new:
+
+  At the prompt with SHARE, FCB53's phase L with 3Fh and 40h through a
+  handle at the edges of two locks and of the end of the file: every
+  line as 6.22's, but the device header attribute in the handler, as
+  before.  SHARE=OFF and the box: the same as before.
+  On \\TROLLA-STORAGE (SMB1), nine writes around another program's
+  lock, within one machine and across two: the largest (FFFFh), one
+  that ends on the lock's first byte, one that starts on its last, one
+  piece over it, the two neighbors, one over the writer's own lock,
+  and the largest past it.  Every answer and every byte in the file as
+  WfW's.
+  Conventional memory at the prompt 616,512, before and after.
+Merged here on f7d39a7: the three files the agent's; BIN\PMDOS.SYS and
+SMBFS.SYS the agent's bytes; no other file in BIN changed.  RUNTESTS
+-All matched 137 x 7 and both display rows, NLSTESTS matched, no
+baseline moved.  375 warnings.  IMAGES; the VM's HD16 and HD32 with
+PMDOS.SYS and SMBFS.SYS, and PMDOS.IMG whole from IMAGES; the VM's boot
+check the same but one cluster more for SMBFS.SYS.  The SMB2/3 side of
+the check has not met a server yet.

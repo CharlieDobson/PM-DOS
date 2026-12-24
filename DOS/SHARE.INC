@@ -763,9 +763,8 @@ sio_refused:
 ;               a cut - over FFFFh bytes from the position (dos\disk.asm,
 ;               CHECK_WRITE_LOCK: 28h with CX = 0 at 2466 is refused by a
 ;               lock at 68000, at 2465 not; FS63.TXT Q1).  ESI, ECX and
-;               AL as for share_iochk.  For FCB.INC's fcb_io; INT21.INC's
-;               3Fh asks share_iochk over the whole count, and its 40h
-;               with CX = 0 asks nothing (FS63.TXT, NEW DIFFERENCES).
+;               AL as for share_iochk.  For FCB.INC's fcb_io, and
+;               INT21.INC's 3Fh and 40h's cut (FS63.TXT D1, D2).
 ;               Preserves the rest.
 ;---------------------------------------------------------------------
 share_rwchk:

@@ -6544,10 +6544,14 @@ fn3F:
         jnz     f3F_dev
 
 ;--- plain file -------------------------------------------------------
+        ; A LOCK IN THE WAY is 21h, which the call answers as 5
+        ; (i21_fshare).  Asked about only as far as the end of the file,
+        ; as MS-DOS 6.22 asks (share_rwchk): a lock past the end stopped a
+        ; read of the bytes in front of it until 2026-12-23 (FS63.TXT D2).
         mov     ecx,[ebp+F_ECX]         ; bytes wanted
         mov     al,CE_AREA_DATA         ; reading
-        call    share_iochk             ; a lock in the way: 21h, which the
-        jc      f3F_lock                ; call answers as 5 (i21_fshare)
+        call    share_rwchk
+        jc      f3F_lock
         mov     edi,[ebp+F_EDX]         ; destination
         call    file_read
         jc      f3F_ioerr
@@ -7307,6 +7311,13 @@ f40_file:
         jmp     i21_ok
 
 f40_trunc0:
+        ; THE CUT IS ASKED ABOUT as MS-DOS 6.22 asks: over FFFFh bytes
+        ; from the position (share_rwchk).  Until 2026-12-23 nothing was
+        ; asked, and the cut went through another program's lock
+        ; (FS63.TXT D1).
+        mov     al,CE_AREA_DATA OR CE_WRITE
+        call    share_rwchk             ; ECX = 0
+        jc      f40_lock
         call    sft_selwr
         jc      f40_ioerr
         call    file_trunc

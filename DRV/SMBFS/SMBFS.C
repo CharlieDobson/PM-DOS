@@ -3267,6 +3267,79 @@ static int do_read( redir_req *r )
     return 0;
 }
 
+/* -------------------------------------------------------------------
+   A WRITE THAT GOES OUT IN PIECES IS ASKED ABOUT WHOLE FIRST (FS63,
+   2026-12-23; AFTER-REVIEW 63 Q-B).  The server takes a write in pieces
+   of what one request carries (wr_piece), and another program's lock
+   part way along refused the piece that met it, after the pieces in
+   front of it had gone in: the call failed, and the file had changed.
+   Windows for Workgroups' redirector under MS-DOS 6.22 sends such a
+   write as one request, which the server refuses whole: nothing is
+   written (measured, FS63.TXT 5.2).  So before a write of more than one
+   piece the server is asked for a lock of the range, with no wait,
+   under the PID the write carries (sess_as), and the lock is let go at
+   once; a refusal fails the write as the piece's refusal did, with
+   nothing written.  The owner's own locks through this handle are left
+   out of what is asked: the server lets the owner's write through them,
+   but refuses a lock over them.  Any other answer lets the write go on,
+   piece by piece, as before.  Under the oplock nobody else has the file
+   open, and nothing is asked.  A lock taken between the question and
+   the write still meets a piece; WfW's one request leaves no such gap.
+   ------------------------------------------------------------------- */
+#define WR_LARGE_WRITEX 0x00008000UL   /* SMB1.C's CAP_LARGE_WRITEX */
+
+/* the most one write request carries: the bounds smb1_write and
+   smb2_write put on a piece, which this follows */
+static unsigned int wr_piece( const session *s )
+{
+    long most;
+
+    if ( s->nc->proto == 1 ) {
+        const smb1_client *cl = &s->nc->u.c1;
+        most = (long)SMB1_SENDBUF - 128;
+        if ( ( cl->lm || !( cl->capabilities & WR_LARGE_WRITEX ) ) &&
+             most > (long)cl->max_buffer - 64 ) {
+            most = (long)cl->max_buffer - 64;
+        }
+    } else {
+        most = (long)SMB2_SENDBUF - 128;
+        if ( (uint32_t)most > s->nc->u.c2.max_write ) most = (long)s->nc->u.c2.max_write;
+    }
+    return ( most > 0 ) ? (unsigned int)most : 1U;
+}
+
+/* is a lock in the way of a write of 'len' bytes from 'start' (which
+   does not run past 4GB) through the open file 'slot'?  E_LOCKVIOL when
+   the server refuses a lock of what the owner does not hold itself, 0
+   when it grants one (let go at once) or answers anything else */
+static int wr_ask( session *s, int drive, int slot, uint32_t owner, uint32_t start, uint32_t len )
+{
+    unsigned int pidx = lk_pidx( owner, 0 );
+    uint32_t at = start, end = start + len;
+    int i;
+
+    while ( at < end ) {
+        uint32_t upto = end;
+        for ( i = 0; i < NET_LOCKS; i++ ) {
+            const nlock *lock = &g_lock[i];
+            if ( !lock->used || lock->drive != (uint8_t)drive || lock->slot != (uint8_t)slot ||
+                 lock->owner != owner ) continue;
+            if ( lock->start <= at && at < lk_end( lock->start, lock->len ) ) break;
+            if ( lock->start > at && lock->start < upto ) upto = lock->start;
+        }
+        if ( i < NET_LOCKS ) {                     /* at is in the owner's own */
+            at = lk_end( g_lock[i].start, g_lock[i].len );
+            continue;
+        }
+        if ( sess_lock( s, slot, pidx, at, upto - at, 0 ) != 0 ) {
+            return sess_lockvio( s ) ? E_LOCKVIOL : 0;
+        }
+        (void)sess_lock( s, slot, pidx, at, upto - at, 1 );
+        at = upto;
+    }
+    return 0;
+}
+
 static int do_write( redir_req *r )
 {
     int drive = (int)r->drive, slot = (int)r->handle - 1;
@@ -3310,6 +3383,12 @@ static int do_write( redir_req *r )
         return 0;
     }
     if ( opl_lostcall( s, slot, r ) ) return 0;     /* the run before it was lost */
+    /* MORE THAN ONE PIECE: the range asked about whole first (wr_ask) */
+    if ( s->open[slot].opl != OPL_HOME && off_hi == 0 && off_lo + want > off_lo &&
+         want > wr_piece( s ) ) {
+        r->status = wr_ask( s, drive, slot, r->owner, off_lo, want );
+        if ( r->status != 0 ) return 0;
+    }
     base = sess_as( s, r->owner );
     r->status = 0;
     while ( done < want ) {
