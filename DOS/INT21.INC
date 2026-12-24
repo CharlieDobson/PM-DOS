@@ -934,6 +934,25 @@ bk_out:
         ret
 
 ;---------------------------------------------------------------------
+; brk_file - standard input is a FILE: a ^C waiting at the keyboard is
+;            taken (brk_check) before 01h, 08h and 0Ah read the file -
+;            and so 0Ch with those.  All registers preserved.
+;
+; AS MS-DOS 6.22 TAKES IT (measured, KC61.TXT round 6: a ^C put in the
+; keyboard buffer, input from a file - INT 23h for 01h, 08h, 0Ah, 0Bh
+; and 0Ch, the key left for 06h, 07h and 3Fh).  Until 2026-12-24 the
+; file was read and the ^C waited for whoever read the keyboard next -
+; COMMAND.COM's "Terminate batch job" (AFTER-REVIEW item 61 KD22).
+;---------------------------------------------------------------------
+brk_file:
+        push    edx
+        mov     edx,[std_inp]
+        test    dword ptr [edx+SFT_FLAGS],SFTF_DEVICE
+        pop     edx
+        jz      brk_check
+        ret
+
+;---------------------------------------------------------------------
 ; brk_call - BREAK ON: a program's DOS call looks for a ^C before it
 ;            starts.  EBP = the call's frame.  All registers preserved.
 ;
@@ -1960,6 +1979,10 @@ con_extin:
         clc
         ret
 cei_read:
+        cmp     byte ptr [sin_raw],0    ; 01h and 08h, not 07h: a ^C at
+        jne     cei_get                 ; the keyboard, input or not
+        call    brk_file                ; from a file
+cei_get:
         call    std_in
         jc      cei_end                 ; end of input: nothing to park
         or      al,al
@@ -2380,6 +2403,7 @@ f0A_eof:                                ; (a device that ended: as typed)
 ;--- Until 2026-12-23 the LF after a CR was read here (AFTER-REVIEW item
 ;--- 61 Q4).
 f0A_file:
+        call    brk_check               ; a ^C at the keyboard (brk_file)
         call    std_in
         jc      f0A_feol                ; end of file ends the line
         cmp     al,10
@@ -4622,7 +4646,19 @@ fn69:
         cmp     byte ptr [ebp+F_EAX],0
         jne     f66_fn
         mov     al,[ebp+F_EBX]
-        call    f73_aldrv               ; BL: 0 = the default drive
+        call    drv_arg                 ; BL: 0 = the default drive
+        jc      f69_drive
+        ; A FIXED DISK FORMAT NEVER MADE A VOLUME ON, asked about already
+        ; (fm_fail, fm_badvol): 5, and 59h 26, with no second question,
+        ; as MS-DOS 6.22 answers (KC61.TXT round 6) - VOL then says "has
+        ; no label" after one question, not two.
+        call    vol_cdsonly
+        jc      f69_sel
+        movzx   ecx,al
+        bt      dword ptr [fm_badvol],ecx
+        jc      f69_notfs
+f69_sel:
+        call    vol_select
         jc      f69_drive
         cmp     byte ptr [vol_fs],FS_EXFAT
         je      f69_exfat
@@ -4671,6 +4707,11 @@ f69_drive:
         jmp     i21_ebaddrv
 f69_io:
         jmp     i21_eaccess
+f69_notfs:
+        mov     byte ptr [err_onnet],0
+        mov     word ptr [ebp+F_EAX],ERR_ACCESS
+        mov     ax,ERR_NOTDOS
+        jmp     i21_fnote
 
 ;=====================================================================
 ; 68h / 6Ah - commit file.  BX = handle.  Everything written through
@@ -9065,8 +9106,14 @@ f46_bad:
 ;       backslash, root = "")
 ;=====================================================================
 fn47:
-        call    f73_dldrv               ; the caller's DL: 0 = default, 1 = A:
+        mov     al,[ebp+F_EDX]          ; the caller's DL: 0 = default, 1 = A:
+        call    drv_arg
         jc      f47_bad
+        call    vol_cdsonly             ; a fixed disk's volume not mounted:
+        jnc     f47_cds                 ; the root, nothing read (FAT.INC)
+        call    vol_select
+        jc      f47_bad
+f47_cds:
         xor     edx,edx                 ; a share's is the driver's, in
         cmp     byte ptr [vol_fs],FS_NET        ; 8.3 (NETFS.INC)
         je      net_getcwd
@@ -11306,16 +11353,21 @@ fn4C:
         ; merely waiting in its EXEC call, and take AUTOEXEC.BAT round
         ; again.  vdm_abort ends the DOS box instead and hands the
         ; shell back its EXEC.
+        ;
+        ; AN ABORT'S 4Ch (cr_abort) is taken first, on both ways: 4Dh's
+        ; AH 2 for a 32-bit program, and nothing left over for the next.
+        mov     al,0
+        xchg    al,byte ptr [crit_abend]
         cmp     dword ptr ds:[vdm_busy],0
         jne     f4C_vdm
 
         ; A program under a debugger, or a debugger with a program held
         ; - which ends first, and without running again (DBGAPI.INC).
-        call    dbx_onexit
+        call    dbx_onexit              ; (EAX kept)
 
+        mov     [exit_type],al          ; 0, or an Abort's 2 (cr_abort)
         mov     al,[ebp+F_EAX]
         mov     [exit_code],al
-        mov     byte ptr [exit_type],0  ; not a DOS program's left over
 
         ; Lift the saved vectors out of the PSP NOW, while the PSP is
         ; still ours: the slot it is in goes back to the arena below.
@@ -11576,8 +11628,8 @@ tv_set:
 ;       program ended - 0 normally, 1 ^C, 2 an Abort at the critical-
 ;       error prompt, 3 resident - as MS-DOS has it, and 2 as well for
 ;       a DOS program the kernel ended for a fault (VDX_CRITERR).
-;       Only a DOS program's end is told apart (exit_type); a 32-bit
-;       program's is 0.  Answered once, and then forgotten.
+;       A 32-bit program's end is 0, or 2 after an Abort (cr_abort,
+;       fn4C).  Answered once, and then forgotten.
 ;=====================================================================
 fn4D:
         mov     al,[exit_code]
@@ -11758,7 +11810,12 @@ f4E_rpfail:
         call    find_devroot            ; \DEV\NUL with no DEV directory
         jnc     f4E_devroot
         cmp     ax,ERR_BADDRIVE
-        je      f4E_nopath
+        je      f4E_rpdrv
+        jmp     i21_fail
+f4E_rpdrv:
+        cmp     byte ptr [rp_baddrv],2  ; a volume FORMAT never made, Fail
+        jne     f4E_nopath              ; answered: 18, and 59h 83, as
+        mov     ax,ERR_NOMORE           ; MS-DOS 6.22 (rc_mntfail)
         jmp     i21_fail
 f4E_nopath:
         jmp     i21_enopath
@@ -13015,7 +13072,9 @@ fn716C:
         mov     al,[ebp+F_EBX]
         and     al,3
         cmp     al,3
-        je      f6c_deny                ; 3 is no access mode
+        je      f3D_deny                ; 3 is no access mode: 12, as 3Dh
+                                        ; and 6.22 (it was 5 until
+                                        ; 2026-12-24; AFTER-REVIEW 65 RN14)
         mov     al,[ebp+F_EBX]
         call    om_badshare             ; 5, 6 or 7 no sharing mode: 12,
         jc      f3D_deny                ; as 3Dh answers them

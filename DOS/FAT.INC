@@ -1480,6 +1480,8 @@ fm_start:
         mov     al,[cur_vol]
         cmp     al,MAX_DRIVES
         jae     fm_nodrive
+        movzx   ecx,al                  ; a new try: fm_fail's note goes
+        btr     dword ptr [fm_badvol],ecx
         call    drv_slot
         test    byte ptr [ebx+DRV_FLAGS],DRVF_PRESENT
         jz      fm_nodrive
@@ -1939,6 +1941,10 @@ fm_media_tbl:
 
 fm_hasbpb   db  0                       ; sec_buf holds a boot sector with
                                         ; a BPB in it, for fm_layout
+fm_badvol   dd  0                       ; a bit a letter: its last mount
+                                        ; found no file system, and the
+                                        ; question was answered Fail
+                                        ; (fm_fail); a new try clears it
 
 ;=====================================================================
 ; fat_checkmedia - is FAT[0] the shape a FAT[0] has to be?
@@ -2009,6 +2015,17 @@ fm_fail:
         call    crit_media
         cmp     al,CERR_RETRY
         je      fm_start
+        ; FAIL IS NOTED, for the letter (fm_badvol): the drive is there
+        ; and FORMAT never made a volume on it, which MS-DOS 6.22 answers
+        ; in words of its own - 4Eh 18, not "invalid drive" (PATH.INC,
+        ; rc_mntfail), and 6900h 5 with no second question (fn69).  A
+        ; fixed disk's partition only (vol_fixed): a diskette is 3 as
+        ; before, and its next try may find no diskette at all.
+        mov     al,[cur_vol]
+        call    vol_fixed
+        jc      fm_iofail
+        movzx   eax,al
+        bts     dword ptr [fm_badvol],eax
 
 ;--- ...whereas a transfer that FAILED has already been through
 ;--- INT 24h on its own account; asking twice about one disk is how
@@ -2669,6 +2686,59 @@ flp_forget:
         call    sft_dropdrv             ; and so are its open files
         mov     byte ptr [fat_ok],0
         pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; vol_cdsonly - AL = a logical drive below MAX_DRIVES.  CF clear when it
+;               is a partition of a fixed disk whose volume is not
+;               mounted: it is the loaded one then (vol_swap), nothing
+;               read, and its directory is the root - where its next
+;               mount puts it (fat_mount).  CF set for anything else,
+;               which vol_select is for.  All registers kept.
+;
+; FOR 47h, WHICH IS ANSWERED FROM THE CDS, NOT THE DISK, on MS-DOS 6.22
+; once the disk has been looked at: a partition FORMAT never made is
+; asked about at the first 47h after boot and no more (measured,
+; KC61.TXT round 6), and COMMAND.COM's VOL and DIR ask 47h whether a
+; drive is there (drive_gone) before they read it.  A diskette, a CD, a
+; stick, an image or a driver's disk is looked at each time, as 6.22
+; looks at a diskette.
+;---------------------------------------------------------------------
+vol_cdsonly:
+        pushad
+        call    vol_fixed
+        jc      vco_no
+        call    vol_swap
+        cmp     byte ptr [fat_ok],0
+        jne     vco_no
+        mov     dword ptr [cwd_cnt],0   ; (fat_mount's root)
+        popad
+        clc
+        ret
+vco_no:
+        popad
+        stc
+        ret
+
+;--- vol_fixed - AL = a logical drive below MAX_DRIVES.  CF clear when
+;--- it is there and is a partition of a fixed disk: not a diskette, a
+;--- CD, a stick, an image, a driver's disk or a network drive.  EBX =
+;--- its table entry (drv_slot); nothing else is touched.  vol_cdsonly
+;--- and fm_fail's note (fm_badvol) are for these alone.
+VFX_LOOK1       EQU     DRVF_FLOPPY OR DRVF_CDROM OR DRVF_DRIVER
+VFX_LOOKED      EQU     VFX_LOOK1 OR DRVF_IMAGE OR DRVF_USB
+vol_fixed:
+        call    drv_slot
+        test    byte ptr [ebx+DRV_FLAGS],DRVF_PRESENT
+        jz      vfx_no
+        test    byte ptr [ebx+DRV_FLAGS],VFX_LOOKED
+        jnz     vfx_no
+        cmp     byte ptr [ebx+DRV_TYPE],NET_DRV_TYPE
+        je      vfx_no
+        clc
+        ret
+vfx_no:
+        stc
         ret
 
 vol_select:

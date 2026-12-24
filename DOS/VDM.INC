@@ -2475,8 +2475,21 @@ vh_ems:
 ;              round 5), and a debugger goes on.  Otherwise the box ends
 ;              as before (vdm_abend).  Until 2026-12-24 the box ended
 ;              either way (AFTER-REVIEW item 61 KD20, KQ17).
+; vdm_divend - "Divide overflow" said already (vdm_fltloop): a child as
+;              vdm_fltend; otherwise the program running ends, at
+;              whatever level, and its parent goes on, as 6.22's DIVOV
+;              ends the current PSP (ctrlc_abort).  4Dh 0200h, as an
+;              Abort's, where 6.22 says 0100h: both shells ask the batch
+;              question for 0100h, and 6.22's do not ask it after a
+;              divide (measured, KC61.TXT round 6).  A driver interrupt
+;              excursion and a DPMI client as vdm_fltend.
 ;---------------------------------------------------------------------
+vdm_divend:
+        mov     al,1
+        jmp     short vfe_go
 vdm_fltend:
+        xor     al,al
+vfe_go:
         cmp     byte ptr ds:[irx_busy],0        ; (vdm_abend's own test)
         jne     vdm_abend
         cmp     dword ptr ds:[dpmi_active],0    ; a client is its program
@@ -2485,7 +2498,12 @@ vdm_fltend:
         movzx   edx,word ptr ds:[vdm_curpsp]
         call    vdm_kidnow
         pop     edx
-        jc      vdm_abend
+        jnc     vfe_prog                        ; a child: it alone, 0100h
+        or      al,al
+        jz      vdm_abend                       ; a fault: the box
+        mov     eax,VDX_CRITERR                 ; a divide: the program
+        jmp     vdm_killprog
+vfe_prog:
         mov     eax,VDX_CTRLC
         jmp     vdm_killprog                    ; (vkp_kid)
 
@@ -5329,7 +5347,9 @@ vdm_d32back:
         jc      vd32_fail
         movzx   eax,byte ptr [exit_code]        ; 4Dh answers with it
         mov     dword ptr ds:[vdm_exit],eax
-        mov     dword ptr ds:[vdm_extype],VDX_NORMAL
+        movzx   eax,byte ptr [exit_type]        ; and with how: 2 after an
+        mov     dword ptr ds:[vdm_extype],eax   ; Abort (fn4C), as 6.22
+                                                ; (AFTER-REVIEW 61 SQ23)
         mov     word ptr [vdm_ctx+V86C_EAX],0
         and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
         add     esp,D32S_LEN
@@ -6673,10 +6693,35 @@ vdm_fltloop:
         ; INT 75h to the program, and it is the program's handler that
         ; is being named.  "Vector 10" would be the video BIOS.
         cmp     ebx,16
-        jne     vfl_say
+        jne     vfl_div
         mov     ebx,FPU_VEC
-vfl_say:
+vfl_div:
         call    vdm_scrtext             ; a screen the report can be read on
+
+        ; A DIVIDE OVERFLOW WITH THE BOX'S OWN VECTOR 0 IS DOS'S TO SAY:
+        ; MS-DOS 6.22 says "Divide overflow" on the console, a CR LF
+        ; before and after, and ends the program (DOS4SRC dos\ctrlc.asm,
+        ; DIVOV to ctrlc_abort; measured, KC61.TXT round 6; the end is
+        ; vdm_divend's).  A box has no DOS handler on vector 0, only
+        ; what the BIOS left, which IRETs onto the DIV again - so a loop
+        ; on vector 0 that is still the one the box started with (level
+        ; 1's copy, vdm_ivtkeep) is that divide.  A program's own
+        ; handler that loops is still named, below.  Until 2026-12-24
+        ; both were the VDM line and the box ended (AFTER-REVIEW item 61
+        ; KD26, KQ22).
+        or      ebx,ebx
+        jnz     vfl_say
+        mov     eax,dword ptr ds:[vdm_ivtsave]
+        or      eax,eax
+        jz      vfl_say                 ; no copies: no telling whose
+        mov     eax,[eax]               ; vector 0 as the box started
+        cmp     eax,dword ptr ds:[0]
+        jne     vfl_say                 ; a program's own handler
+        mov     esi,OFFSET msgVdmDiv
+        call    dword ptr ds:[IOS_CONSTR]
+        jmp     vdm_divend
+msgVdmDiv   db  13,10,'Divide overflow',13,10,0
+vfl_say:
         push    ebx
         mov     esi,OFFSET msgVdmLoop
         call    dword ptr ds:[IOS_CONSTR]
@@ -7182,6 +7227,10 @@ vtv_out:
 ;                  in which case it has been sent to its terminate
 ;                  address with its vectors put back, and nothing else
 ;                  about it has changed.  See vdm_exitprog.
+;                  The flags are 6.22's: its reset_return IRETs F202h,
+;                  7202h on a 386, for every end (DOS4SRC dos\ctrlc.asm;
+;                  measured, KC61.TXT round 6), as vdm_kidend.  They were
+;                  0202h until 2026-12-24 (AFTER-REVIEW item 61 KD28).
 ;---------------------------------------------------------------------
 vdm_selfparent:
         push    eax
@@ -7199,7 +7248,7 @@ vdm_selfparent:
         mov     dword ptr [vdm_ctx+V86C_EIP],esi
         shr     eax,16
         mov     dword ptr [vdm_ctx+V86C_CS],eax
-        mov     dword ptr [vdm_ctx+V86C_FLAGS],EFL_IF
+        mov     dword ptr [vdm_ctx+V86C_FLAGS],EFL_IF OR V86_VFLAGS
         pop     esi
         pop     eax
         clc

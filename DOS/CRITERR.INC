@@ -1381,6 +1381,12 @@ cra_go:
         call    crit_forget             ; a diskette that did not read
         mov     byte ptr [crit_busy],1
         mov     byte ptr ds:[DOS_ERRFLG],1
+        ; AND 4Dh SAYS IT WAS AN ABORT, AH 2, for a 32-bit program too,
+        ; as DOS4SRC dos\ctrlc.asm's DoAbort sets exit_type before its
+        ; exit (measured on 6.22: FIND after an Abort, 4Dh 0200h).  A
+        ; box's program had it already (f4C_vdm); a 32-bit one's said
+        ; 0000h until 2026-12-24 (AFTER-REVIEW item 61 SD31, SQ23).
+        mov     byte ptr [crit_abend],VDX_CRITERR
         mov     ax,4C00h
         int     21h
 
@@ -1511,7 +1517,8 @@ crit_gonevol db 0                       ; a diskette that does not read is
 crit_wrsel  db  0                       ; CE_WRITE while a write selects
                                         ; its volume (sft_selwr): that
                                         ; media check asks "writing"
-            db  0
+crit_abend  db  0                       ; cr_abort's 4Ch is under way: fn4C
+                                        ; takes it as the exit type, 2
 
 crit_dwr    dd  -1                      ; a disk write being asked about:
                                         ; its code (cd_raise), -1 if not -

@@ -42,7 +42,7 @@ rc_nodrive:
         mov     al,[cur_drive]          ; no prefix: the default drive
 rc_seldrv:
         call    vol_select
-        jc      rc_baddrive
+        jc      rc_mntfail
         ; THE CALL IS AT THE DISK NOW, locus 2, where MS-DOS's GetPath
         ; puts it before the walk (DOS4SRC dos\dir2.asm; err_classify)
         mov     byte ptr [call_loc],2
@@ -193,9 +193,22 @@ rc_done:
 ;--- came back as "file not found" until v0.20, which is how DIR of
 ;--- an empty drive used to say "No files found" and then ask about
 ;--- the same dead disk a second time.
+;---
+;--- A VOLUME FORMAT NEVER MADE, and the question answered Fail (fm_fail,
+;--- fm_badvol): rp_baddrv 2, and 4Eh answers 18 for it, as MS-DOS 6.22
+;--- does, where a drive that is not there or a diskette that is not in
+;--- is 3 (KC61.TXT round 6; AFTER-REVIEW item 64 FN16).
+rc_mntfail:
+        movzx   eax,byte ptr [cur_vol]
+        bt      dword ptr [fm_badvol],eax
+        jnc     rc_baddrive
+        popad
+        mov     byte ptr [rp_baddrv],2
+        jmp     short rc_bdcode
 rc_baddrive:
         popad
         mov     byte ptr [rp_baddrv],1
+rc_bdcode:
         mov     ax,ERR_BADDRIVE
         stc
         ret
@@ -659,8 +672,8 @@ rp_cnt      dd  0
 n83_inner   db  0                       ; n83_part: show a blank inside a
             db  0,0,0                   ; part (60h's answer)
 rp_noname   db  0
-rp_baddrv   db  0                       ; the DRIVE is what failed
-            db  0,0
+rp_baddrv   db  0                       ; the DRIVE is what failed: 1, or 2
+            db  0,0                     ; for no file system (rc_mntfail)
 rp_names    db  MAX_DEPTH * 11 dup(0)
 
 ; the long-name shadow of rp_names: per component, a pointer into the

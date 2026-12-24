@@ -50346,3 +50346,107 @@ agent's; BIN\FORMAT.COM 16,534 the agent's byte for byte.  RUNTESTS
 and NLSTESTS as in the entry above; no baseline moved.  IMAGES; the
 VM's HD16 and HD32 with FORMAT.COM, and PMDOS.IMG whole from IMAGES;
 the VM's boot check as in the entry above.
+KERNEL: "DIVIDE OVERFLOW" IN A DOS BOX; AN ABORT'S 4Dh 0200h FOR A
+32-BIT PROGRAM; A ^C TYPED AHEAD WITH INPUT FROM A FILE; VOL ON A
+PARTITION WITH NO FILE SYSTEM; 6Ch ACCESS 3 IS 12; A SELF-PARENT'S
+END COMES BACK WITH 7202h
+(2026-12-24; AFTER-REVIEW.TXT item 61 KD26 (KQ22), KD28 (KQ25), SD31
+(SQ23), KD22, item 64 FN16 (SQ24), item 65 RN14 (RQ12); KD21 described
+only; C:\Temp\pmk\kc61\KC61.TXT, ROUND 6)
+
+WHAT WAS DIFFERENT.
+  - A divide by zero in a DOS box whose vector 0 was still the box's
+own said "VDM: the guest is stuck on its own handler for vector 00
+at ..." and ended the whole box: a program run by another one took
+its parent with it, and COMMAND /C's batch file stopped.
+  - A 32-bit program (FIND) ended by an Abort gave 4Dh 0000h.
+  - With standard input from a file, a ^C waiting at the keyboard was
+left there by 01h, 08h, 0Ah and 0Ch; COMMAND.COM found it later and
+asked "Terminate batch job (Y/N)?".
+  - VOL of a hard disk partition FORMAT never ran on said "Invalid
+drive specification" in both shells after one question; DIR the same.
+  - 6Ch with access 3 answered 5.
+  - A program that is its own parent (COMMAND.COM) came back to its
+0Ah after a 4Ch, a ^C or an Abort with flags 0202h.
+
+WHAT 6.22 DOES, measured 2026-12-24 in QEMU.
+  - "Divide overflow" with CR LF before and after, and the program
+alone ends, 4Dh 0100h; its parent goes on, and so does a batch file,
+with no batch question, in both shells.
+  - FIND, or a 16-bit program, ended by an Abort: 4Dh 0200h;
+ERRORLEVEL 0.
+  - With input from a file: INT 23h at 01h, 08h, 0Ah, 0Bh and 0Ch;
+06h, 07h and 3Fh leave the ^C in the buffer.
+  - On a partition with no file system: 47h asks once after boot and
+then answers the root; 4Eh asks and answers 18 (59h 83); 6900h does
+not ask and answers 5 (59h 26); 36h asks and answers FFFFh.  VOL asks
+once and says "Volume in drive D has no label", with no serial line.
+  - 6Ch and 3Dh with access 3 answer 12, for every sharing value.
+  - A self-parent's end comes back with flags 7202h (F202h through an
+IRET on a 386).
+
+WHAT CHANGED.
+  - vdm_fltloop: a loop on vector 0 that is still level 1's copy
+(vdm_ivtsave) says "Divide overflow" and goes to vdm_divend, new: a
+child PSP current ends alone, 4Dh 0100h, as at a fault; otherwise the
+running program ends alone at any level (vdm_killprog), 4Dh 0200h.  A
+program's own handler that loops keeps the VDM line, and the box ends.
+  - cr_abort marks its 4Ch (crit_abend); fn4C sets exit_type from it,
+0 or 2, and clears it.  vdm_d32back gives a DOS parent the 32-bit
+child's exit_type, where it gave 0.
+  - brk_file, new: with input from a file, con_extin (01h, 08h, not
+07h) and f0A_file take a ^C at the keyboard first (brk_check).
+  - fm_fail notes a fixed disk's letter whose mount found no file
+system and was answered Fail (fm_badvol); the next mount try clears
+the bit.  rc_mntfail (PATH.INC) then gives rp_baddrv 2, and 4Eh
+answers 18 for it (f4E_rpdrv).  6900h answers 5, 59h 26, without a
+second question.  47h answers the root of a fixed disk's volume that
+is not mounted without reading it (vol_cdsonly, new), so COMMAND.COM's
+VOL gets past its 47h.  vol_fixed, new, says which letters these are:
+not a diskette, CD, stick, image, driver's disk or share.
+  - fn716C: access 3 is 12, as 3Dh.
+  - vdm_selfparent: flags 7202h (IF, IOPL 3, NT), as vdm_kidend.
+  A divide's 4Dh is 0200h where 6.22's is 0100h: both shells ask the
+batch question for 0100h, and 6.22's do not after a divide.  Diskettes
+are as before: a missing diskette is 3 to 4Eh and asks at 6900h (6.22:
+5, no question), and both shells' VOL A: and DIR A: still say "Invalid
+drive specification".  CMD.EXE's DIR of such a partition asks at each
+of its long-name calls (six times; 6.22's asks twice), and
+COMMAND.COM's says "Invalid drive specification" after its 36h; both
+are the shells'.
+  KD21 (DEBUG's T and P in a box run the program to its end) is not
+changed: the monitor drops TF (V86_UFLAGS, INC\PMDOS.INC).
+  Routines: INT21.INC brk_file (new), con_extin, f0A_file, fn47, fn4C,
+fn4E, fn69, fn716C; VDM.INC vdm_fltloop, vdm_divend (new),
+vdm_fltend, vdm_d32back, vdm_selfparent; CRITERR.INC cr_abort,
+crit_abend (new, in a padding byte); FAT.INC fat_mount, fm_fail,
+fm_badvol (new), vol_cdsonly (new), vol_fixed (new); PATH.INC
+rc_seldrv, rc_mntfail (new).
+  Files: DOS\INT21.INC, DOS\VDM.INC, DOS\CRITERR.INC, DOS\FAT.INC,
+DOS\PATH.INC.
+
+TESTED.  In QEMU, 6.22 and PM-DOS before and after, in both shells:
+a divide by zero with vector 0 the box's, at the top of a box, under
+a 16-bit parent, under a 32-bit parent and in COMMAND /C's batch file;
+a program's own INT 0 handler that ends and one that loops; a 4Ch and
+a ^C of a program that is its own parent; COMMAND.COM's EXIT under a
+16-bit parent, and DIR A: answered Abort in COMMAND.COM's own command;
+an Abort under FIND and under a 16-bit program, each from a 16-bit
+and a 32-bit parent, then IF ERRORLEVEL; 01h, 06h, 07h, 08h, 0Ah, 0Bh,
+0Ch and 3Fh with a ^C in the keyboard buffer and input from a file;
+6Ch and 3Dh with each access and sharing value; 47h, 4Eh, 6900h, 36h,
+60h, 7160h, 7147h and 714Eh, VOL and DIR on a partition with no file
+system, on C: and on A: with no diskette; 6.22's DEBUG T and P on a
+short program.  RUNTESTS: 137 matched on each CPU row, both display
+rows and all nine NLS rows matched; no baseline moved.
+
+  NEW SIZE: none.  BIN\PMDOS.SYS 220,937, the same: 361 bytes of the
+  padding before _DDATA used (1,588 -> 1,227).  No other file in BIN
+  changed.  Build: 375 warnings, 4 "error" lines, no "find:",
+  "IMAGES\MULTI.IMG ready."
+Merged here on 7ca2a01: the five files the agent's byte for byte;
+BIN\PMDOS.SYS 220,937 the agent's byte for byte, no other file in BIN
+changed.  RUNTESTS: 137 matched on each CPU row, both display rows
+matched; NLSTESTS matched; no baseline moved.  375 warnings.  IMAGES;
+the VM's HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG whole from
+IMAGES; the VM's boot check the same as the last.
