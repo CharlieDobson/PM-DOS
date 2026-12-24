@@ -470,15 +470,13 @@ svf_out:
 ; sv_dosver is the second half alone: DX = what a DOS program is told.
 ; (26h stamped it in the PSP it makes until 2026-12-23; vdm_newpsp
 ; gives the unlisted version now, as 6.22's 26h does.)
+;
+; sv_isdos is the first half alone.
 ;=====================================================================
 sv_caller:
         mov     dx,DOSVER_MINOR * 256 + DOSVER_MAJOR
-        cmp     word ptr [ebp+F_CS],SEL_PROG_CS
-        je      svc_out
-        cmp     word ptr [ebp+F_CS],SEL_CODE32
-        jne     sv_dosver
-        cmp     dword ptr [ebp+F_EIP],1
-        jne     svc_out
+        call    sv_isdos
+        jnc     svc_out
 sv_dosver:
         mov     dx,COMPAT_MINOR * 256 + COMPAT_MAJOR    ; a DOS program's, if
         cmp     word ptr ds:[sv_initver],0              ; nothing says otherwise
@@ -498,6 +496,26 @@ svc_psp:
 svc_none:
         pop     eax
 svc_out:
+        ret
+
+;---------------------------------------------------------------------
+; sv_isdos - EBP -> a frame.  CF if a DOS program is making the call:
+;            from a box, as a DPMI client, or through the kernel for a
+;            box (k21u's F_EIP 1).  Clear for a native program and the
+;            kernel itself.  Everything preserved.
+;---------------------------------------------------------------------
+sv_isdos:
+        cmp     word ptr [ebp+F_CS],SEL_PROG_CS
+        je      svd_no
+        cmp     word ptr [ebp+F_CS],SEL_CODE32
+        jne     svd_yes
+        cmp     dword ptr [ebp+F_EIP],1
+        jne     svd_no
+svd_yes:
+        stc
+        ret
+svd_no:
+        clc
         ret
 
 ;=====================================================================
@@ -4995,6 +5013,41 @@ vdo_sat:
 vdo_satok:
         ret
 
+;---------------------------------------------------------------------
+; vdm_jftfree - CF and AX = ERR_NOHANDLES if the running program's
+;               handle table (jft_where) has no free entry; clear if it
+;               has one, or if there is no table.  The rest kept.
+;
+; 4Bh NEEDS ONE, as MS-DOS's EXEC opens the program's file with a
+; handle of the caller's before it does anything else.  MS-DOS 6.22
+; answers 4B00h, 4B01h and 4B03h with 4 when every entry is in use, a
+; table 67h made 30 long included, and one free entry anywhere in the
+; table is enough (measured, KC61.TXT round 3).  PM-DOS's loader opens
+; the file with none of the caller's handles and ran the child until
+; 2026-12-23 (AFTER-REVIEW item 65 LQ5).
+;---------------------------------------------------------------------
+vdm_jftfree:
+        push    eax
+        push    ecx
+        push    esi
+        call    jft_where               ; -> ESI, ECX
+        jc      vjf_ok                  ; no table: none needed
+        call    jft_free                ; -> EAX; CF if it is full
+        jc      vjf_full
+vjf_ok:
+        pop     esi
+        pop     ecx
+        pop     eax
+        clc
+        ret
+vjf_full:
+        pop     esi
+        pop     ecx
+        pop     eax
+        mov     ax,ERR_NOHANDLES
+        stc
+        ret
+
 ;=====================================================================
 ; 4Bh - EXEC.  A guest starting another program.
 ;
@@ -5016,14 +5069,22 @@ vdo_satok:
 ; are here now; 01h and 03h are vc_load1 and vc_overlay below, and the
 ; three of them share the path-copying above and nothing else, because
 ; the three of them ARE three different jobs.
+;
+; ALL THREE NEED A FREE ENTRY IN THE CALLER'S HANDLE TABLE, asked first
+; (vdm_jftfree), before the file is opened or anything allocated.
 ;=====================================================================
 vdm_child:
+        movzx   eax,byte ptr [vdm_ctx+V86C_EAX]
+        cmp     eax,3
+        ja      vc_badfn
+        cmp     eax,2
+        je      vc_badfn
+        call    vdm_jftfree             ; a free handle entry first, for
+        jc      vdm_failax              ; the program's file: 4
         cmp     byte ptr [vdm_ctx+V86C_EAX],3
         je      vc_overlay
         cmp     byte ptr [vdm_ctx+V86C_EAX],1
         je      vc_load1
-        cmp     byte ptr [vdm_ctx+V86C_EAX],0
-        jne     vc_badfn
 
         ; EVERYTHING WRITTEN SO FAR GOES OUT BEFORE A PROGRAM STARTS -
         ; see fn4B, which says why.  Load-only and overlays run nothing
@@ -5155,6 +5216,7 @@ vdm_d32:
         sub     esp,D32S_LEN            ; the swap's own record, on this
         mov     ebx,esp                 ; stack, so bridges can nest
         call    d32_swapin
+        jc      vd32_full
         mov     dword ptr ds:[vdm_busy],0
         mov     byte ptr ds:[GV_BOX1B],GVB_NONE ; the Break key is the child's
 
@@ -5208,6 +5270,9 @@ vdm_d32back:
         and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
         add     esp,D32S_LEN
         jmp     vdm_loop
+vd32_full:                              ; no room in a count (d32_swapin):
+        mov     ax,ERR_NOHANDLES        ; 4, nothing started
+        call    err_note
 vd32_fail:
         mov     word ptr [vdm_ctx+V86C_EAX],ax
         or      dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
@@ -5227,6 +5292,13 @@ vd32_fail:
 ; below 3 is never closed by jft_release, and the DOS program holds
 ; its own reference to every other, so nothing closes here that the
 ; 32-bit program did not make (d32_dup2).
+;
+; CF IF A COUNT HAS NO ROOM for its three references (jft_room, as for
+; 45h, 46h, 4Bh and 55h): d32_map, d32_org and d32_own are put back as
+; the record has them, and nothing else has changed.  vdm_d32 answers
+; the 4Bh with 4.  The counts are bytes, and one already near 255 went
+; round past it here, so that the first close shut the file under the
+; other holders (AFTER-REVIEW item 65 LN16).
 ;---------------------------------------------------------------------
 d32_swapin:
         pushad
@@ -5260,6 +5332,11 @@ d32i_next:
         cmp     edx,3
         jb      d32i_one
 d32i_refs:
+        mov     eax,OFFSET d32_map              ; the three, each held once
+        mov     ecx,3                           ; more: room for that?
+        mov     dl,JFR_DUP
+        call    jft_room
+        jc      d32i_full
         xor     edx,edx
 d32i_ref:
         movzx   eax,byte ptr [d32_map+edx]
@@ -5271,6 +5348,17 @@ d32i_ref:
         mov     ax,word ptr [d32_map]           ; AL, AH: 0 and 1, for the
         call    std_set                         ; character functions
         popad
+        clc
+        ret
+d32i_full:
+        mov     eax,[ebx+D32S_MAP]              ; as it was
+        mov     dword ptr [d32_map],eax
+        mov     eax,[ebx+D32S_ORG]
+        mov     dword ptr [d32_org],eax
+        mov     eax,[ebx+D32S_OWN]
+        mov     [d32_own],eax
+        popad
+        stc
         ret
 
 d32_swapout:
@@ -5314,10 +5402,26 @@ d32o_one:
 ;   end does not take it; the last reference closes it, at the next
 ;   46h onto the handle or in d32_swapout.  With no slot free for it
 ;   the call fails, 4, and nothing has changed.
+;
+; THE SAME SLOT'S COUNT IS ASKED FOR ROOM FIRST (jft_room), as a DOS
+; program's 46h asks: 4 and nothing changed if it is at 255, which it
+; went round past until 2026-12-23 (AFTER-REVIEW item 65 LN16).  A new
+; copy's count is 0 (sft_new).
 ;---------------------------------------------------------------------
 d32_dup2:
         call    d32_same                        ; -> EAX, CF
-        jnc     d2_ref
+        jc      d2_copy
+        push    ecx                             ; the handle
+        push    eax                             ; [ESP]: the one entry
+        mov     eax,esp                         ; held once more
+        mov     ecx,1
+        mov     dl,JFR_DUP
+        call    jft_room
+        pop     eax
+        pop     ecx
+        jc      d2_full
+        jmp     short d2_ref
+d2_copy:
         mov     edx,esi                         ; the source
         call    sft_new                         ; -> AX, ESI: a free entry
         jc      d2_full

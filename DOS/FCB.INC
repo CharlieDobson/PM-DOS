@@ -2517,23 +2517,18 @@ fnf24_out:
 ;              ERR_NOHANDLES if every entry is a handle's.  Others kept.
 ; fcb_netroom - close the FCB entry on the share fq_ndrv that has waited
 ;              longest (fcb_evictd).  CF if there is none.  Others kept.
+;
+; THE ENTRY sft_new WILL CLAIM, asked of sft_find (INT21.INC).  This had
+; a copy of the search without its jft_ref test, so a slot a disk change
+; left named in a DOS program's table passed for free: nothing was
+; closed, the server made or emptied the file, and sft_new then said 4
+; (AFTER-REVIEW item 65 LN12).
 ;---------------------------------------------------------------------
 fcb_mkroom:
         push    ebx
         push    esi
-        mov     ebx,3                   ; as sft_new looks
-fmr_lp:
-        lea     esi,[ebx-STD_EXTRA]
-        cmp     esi,[files_max]
-        jae     fmr_full
-        mov     esi,ebx
-        imul    esi,SFT_LEN
-        add     esi,OFFSET sft_tbl
-        test    dword ptr [esi+SFT_FLAGS],SFTF_INUSE
-        jz      fmr_out                 ; (TEST: CF clear)
-        inc     ebx
-        jmp     short fmr_lp
-fmr_full:
+        call    sft_find
+        jnc     fmr_out
         call    fcb_evict
         jnc     fmr_out
         mov     ax,ERR_NOHANDLES

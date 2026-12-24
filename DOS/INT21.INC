@@ -3722,14 +3722,21 @@ f30_oem:
 ;   AL=06h  get the TRUE version    -> BL = major, BH = minor,
 ;                                      DL = revision, DH = flags
 ;
-; 06h IS THE VERSION SETVER IS LYING ABOUT, and has been PM-DOS's own
-; after v0.68: the same number 30h gives a program SETVER leaves alone,
-; and F100h gives everybody.  Before that it was 6.22, as 30h was, so
-; that the two never told different stories (PMDOS.INC).
+; 06h IS NOT LIED TO: PM-DOS's own version to every caller, the one VER
+; shows, while 30h tells a DOS program 6.22 (sv_caller, VDM.INC).  That
+; is how a program tells PM-DOS from MS-DOS 6.22 (PMDOS.INC; SETVER's
+; help says so too).  F100h gives the same to everybody.  MS-DOS 6.22
+; answers 1606h (measured, KC61 QX); telling DOS programs 6.22 here is
+; held for Charlie (AFTER-REVIEW item 61 KQ10).  Before v0.68 it was
+; 6.22 for everybody (PMDOS.INC).
 ;
 ; DH's flags say DOS is neither in ROM (08h) nor in the HMA (10h), both
 ; of which are true: it is in extended memory, which the flags have no
 ; way of saying.
+;
+; 00h AND 05h ANSWER IN DL ALONE, and DH is the caller's, as MS-DOS 6.22
+; leaves it (measured, KC61 QX: DX 3333h in, 3300h and 3303h out).
+; Both set the whole of DX until 2026-12-23 (item 61 KQ10).
 ;=====================================================================
 fn33:
         mov     al,[ebp+F_EAX]
@@ -3746,8 +3753,8 @@ fn33:
         jmp     i21_unsup
 
 f33_getbrk:
-        movzx   eax,byte ptr [break_flag]
-        mov     [ebp+F_EDX],eax
+        mov     al,byte ptr [break_flag]
+        mov     byte ptr [ebp+F_EDX],al ; DL; DH as it came
         jmp     i21_ok
 f33_setbrk:
         mov     al,[ebp+F_EDX]
@@ -3763,8 +3770,7 @@ f33_xchgbrk:
 f33_boot:
         mov     al,[boot_vol]           ; boot_find's, which knows a CD
         inc     al                      ; 1 = A:, as this call reports it
-        movzx   eax,al
-        mov     [ebp+F_EDX],eax
+        mov     byte ptr [ebp+F_EDX],al ; DL; DH as it came
         jmp     i21_ok
 f33_ver:
         mov     dword ptr [ebp+F_EBX],DOSVER_MINOR * 256 + DOSVER_MAJOR
@@ -3842,6 +3848,8 @@ fn5B:
 f3C_go:
         mov     dword ptr [open_share],OM_COMPAT OR OM_RDWR
 f3C_go2:                                ; 716C, which set open_share itself
+        call    sft_room                ; a table entry first, on a share
+        jc      i21_fail                ; too: 4 (sft_room)
         mov     esi,[ebp+F_EDX]
         cmp     byte ptr [esi],0        ; "" is 2 on a share too
         je      f3D_noname
@@ -3865,8 +3873,15 @@ f3C_err:
 ;
 ; The other half of the open_core split, and for the same reason: the
 ; FCB API's 16h is this call with the path spelled differently.
+;
+; A FULL TABLE IS 4 BEFORE ANYTHING ELSE, the file as it was (sft_room):
+; fcb_createx makes room and asks again.
 ;---------------------------------------------------------------------
 create_core:
+        call    sft_room
+        jnc     cc_room
+        ret                             ; AX = 4
+cc_room:
         mov     [cr_attr],ecx
         push    esi
         call    dev_find                ; a device is a fine create target -
@@ -4229,6 +4244,8 @@ fn5A:
         ; anything else (DOS4SRC dos\file.asm).  This made a plain file.
         test    word ptr [ebp+F_ECX],NOT (ATTR_READONLY OR ATTR_HIDDEN OR ATTR_SYSTEM OR ATTR_ARCHIVE)
         jnz     f5A_badattr
+        call    sft_room                ; then a table entry: 4, and the
+        jc      i21_fail                ; caller's buffer as it was
         ; where the generated name goes, and the caller's terminator
         mov     esi,[ebp+F_EDX]
         mov     edi,esi
@@ -5162,6 +5179,8 @@ mk_clus       dd 0
 ;       -> AX = handle
 ;=====================================================================
 fn3D:
+        call    sft_room                ; a table entry first, before the
+        jc      i21_fail                ; mode and the name: 4 (sft_room)
         movzx   eax,byte ptr [ebp+F_EAX]
         mov     [open_share],eax        ; the sharing bits, for SHARE.INC
         and     al,3
@@ -5200,8 +5219,15 @@ f3D_noname:
 ; the sequence below, and the memory of what an inline unnamed
 ; correction costs is recent enough (v0.35's lm_setown) to make one
 ; routine with a name the obvious answer.
+;
+; A full table is 4 before the name is looked up (sft_room), as for
+; create_core: fcb_openx makes room and asks again.
 ;---------------------------------------------------------------------
 open_core:
+        call    sft_room
+        jnc     oc_room
+        ret                             ; AX = 4
+oc_room:
         mov     [open_mode],eax
 
         ; device name?
@@ -12984,6 +13010,8 @@ prd_room13:
 ; with the path staged in F_EDX, which is restored afterwards so the
 ; caller's DX comes home intact.
 fn716C:
+        call    sft_room                ; a table entry first, before the
+        jc      i21_fail                ; mode and the name: 4 (sft_room)
         mov     al,[ebp+F_EBX]
         and     al,3
         cmp     al,3
@@ -13324,21 +13352,34 @@ sg_bad:
         ret
 
 ;---------------------------------------------------------------------
-; sft_new - claim a free entry.  -> AX = handle, ESI = entry.  CF if
-;           the table is full.
+; sft_find - the entry sft_new would claim.  -> EBX = its slot, ESI =
+;            the entry; CF if the table is full.  Nothing is changed.
+; sft_room - CF and AX = ERR_NOHANDLES if the table is full; the rest
+;            kept.
+;
+; AN OPEN OR A CREATE ASKS sft_room FIRST, before the name is looked up
+; and before the directory is touched, as MS-DOS takes its table entry
+; before it reads the path (DOS4SRC dos\file.asm, AccessFile: SFNFree,
+; then JFNFree, then TransPath; 6Ch and 5Ah go the same way).  With the
+; table full, MS-DOS 6.22 answers 3Ch, 5Bh, 3Dh, 5Ah and every 6Ch
+; action with 4 and leaves the disk as it was, a missing name included
+; (measured, KC61.TXT round 3).  create_core asked only after it had
+; emptied the file or made the new entry, and 3Dh of a missing name
+; said 2: 3Ch, 6Ch, 716Ch and an FCB's 16h emptied a file and failed,
+; and 5Bh, 5Ah, 6Ch and 16h left a new one behind (AFTER-REVIEW item 65
+; LN12).
 ;---------------------------------------------------------------------
-sft_new:
-        push    ebx
+sft_find:
         mov     ebx,3                   ; never hand out the std handles
-sn_lp:
+sff_lp:
         lea     esi,[ebx-STD_EXTRA]     ; ...and only as many as FILES= said,
         cmp     esi,[files_max]         ; with the STD_EXTRA (PMDOS.INC)
-        jae     sn_full
+        jae     sff_full
         mov     esi,ebx
         imul    esi,SFT_LEN
         add     esi,OFFSET sft_tbl
         test    dword ptr [esi+SFT_FLAGS],SFTF_INUSE
-        jnz     sn_next
+        jnz     sff_next
         ; NOR ONE A DOS PROGRAM'S TABLE STILL NAMES: a slot taken away by
         ; a disk change (sft_dropdrv) keeps its table entries and their
         ; count until they are closed.  Handed out again, the new file
@@ -13346,11 +13387,36 @@ sn_lp:
         ; that count down: the file stayed open, and a delete of it was
         ; a sharing violation (H57.TXT section 14, B3).
         cmp     byte ptr [jft_ref+ebx],0
-        je      sn_have
-sn_next:
+        je      sff_have
+sff_next:
         inc     ebx
-        jmp     short sn_lp
-sn_have:
+        jmp     short sff_lp
+sff_have:
+        clc
+        ret
+sff_full:
+        stc
+        ret
+
+sft_room:
+        push    ebx
+        push    esi
+        call    sft_find
+        pop     esi
+        pop     ebx
+        jnc     srm_out
+        mov     ax,ERR_NOHANDLES
+srm_out:
+        ret
+
+;---------------------------------------------------------------------
+; sft_new - claim a free entry.  -> AX = handle, ESI = entry.  CF if
+;           the table is full.
+;---------------------------------------------------------------------
+sft_new:
+        push    ebx
+        call    sft_find
+        jc      sn_full
         call    share_release           ; nothing may still name this slot
         ; stamp the owner NOW, at the one place a handle is ever
         ; claimed, so that termination can tell whose it was
@@ -16351,7 +16417,17 @@ f32_bad:
 ; character.  It points at twelve bytes in the DOS data segment that
 ; look AL up in the table 6502h hands out (GNLS_CASEMAP).  It was a
 ; bare RETF while the only table was the identity.
+;
+; TWENTY-FOUR BYTES ARE WRITTEN, up to the list separator, and the ten
+; reserved ones after it are the caller's as they were: MS-DOS copies
+; the table its own comment lays out, which ends there (DOS4SRC
+; dos\getset.asm, $INTERNATIONAL), and MS-DOS 6.22 leaves bytes 18h-21h
+; of a buffer filled with a pattern alone (measured, KC61.TXT round 3).
+; This zeroed them until 2026-12-23 (AFTER-REVIEW item 61 SQ10).  A DOS
+; program's 38h comes here through vdm_country, a native's directly.
 ;=====================================================================
+CTRY_OUT        EQU     CTRY_RESERVED   ; what 38h writes of the 34 bytes
+
 fn38:
         ; AL = 0 asks about the country in use, AL = 1 to FEh names
         ; one, and AL = FFh means the code is in BX.  Setting a country
@@ -16368,7 +16444,7 @@ f38_named:
         cmp     word ptr [ebp+F_EDX],0FFFFh
         je      f38_set
 
-        mov     ecx,CTRY_SIZE
+        mov     ecx,CTRY_OUT
         call    cbuf_dx
         jc      buf_deny
         mov     esi,OFFSET ctry_block
@@ -16382,7 +16458,7 @@ f38_named:
         mov     esi,OFFSET nls_sinfo
 f38_copy:
         mov     edi,[ebp+F_EDX]
-        mov     ecx,CTRY_SIZE
+        mov     ecx,CTRY_OUT
         rep     movsb
 
         ; The case-map far call, patched in rather than stored: the

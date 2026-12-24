@@ -411,7 +411,8 @@ dlx_back21:
         jmp     dlx_run
 
 dlx_ems:
-        call    ems_call
+        mov     eax,OFFSET ems_call     ; the driver's, owner 0 (dlx_own0)
+        call    dlx_own0
         jmp     short dlx_run
 
 ;--- the HLT.  WHICH one?  Only the pad ends the excursion; a HLT
@@ -472,14 +473,11 @@ dlx_nodvs:
         ; sector through 0Bh after.  Its HLT was taken for the driver
         ; stopping, and RAMDRIVE /E "failed to initialize" (2026-12-23;
         ; 6.22 with HIMEM.SYS loads it).  What a driver allocates is the
-        ; kernel's, owner 0, as a driver outlives every program: owned
-        ; by whoever was running, the end of that program would free it.
+        ; kernel's (dlx_own0).
         call    xms_iscb
         jc      dlx_noxms
-        push    dword ptr [cur_own]
-        mov     dword ptr [cur_own],0
-        call    xms_call
-        pop     dword ptr [cur_own]
+        mov     eax,OFFSET xms_call
+        call    dlx_own0
         jmp     dlx_run
 dlx_noxms:
         call    ems_iscb                ; and EMS 56h's return, for a driver
@@ -524,6 +522,26 @@ dlx_out:
 
         popad
         popfd                           ; the caller's interrupt flag
+        ret
+
+;---------------------------------------------------------------------
+; dlx_own0 - EAX = xms_call or ems_call: the driver's call served with
+;            cur_own 0, and cur_own back as it was.  The rest as the
+;            call leaves it.
+;
+; WHAT A DRIVER TAKES IS THE KERNEL'S, owner 0, as a driver outlives
+; every program.  Owned by whoever was running, the end of that program
+; would free it (xms_relown, ems_relown) while the driver goes on using
+; it.  EMS was served under the running program's owner until
+; 2026-12-23: a page a driver took during a program's read or write
+; went at that program's end (AFTER-REVIEW item 65 LN15; KC61.TXT
+; round 3, KEMS.SYS).
+;---------------------------------------------------------------------
+dlx_own0:
+        push    dword ptr [cur_own]
+        mov     dword ptr [cur_own],0
+        call    eax
+        pop     dword ptr [cur_own]
         ret
 
 ;=====================================================================

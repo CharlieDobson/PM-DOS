@@ -49403,3 +49403,124 @@ Merged here on 6028a05: the five files the agent's; BIN\PMDOS.SYS
 matched 137 x 7 and both display rows, NLSTESTS matched, no baseline
 moved.  375 warnings.  IMAGES; the VM's HD16 and HD32 with PMDOS.SYS,
 and PMDOS.IMG whole from IMAGES; the VM's boot check the same.
+A FULL FILE TABLE TOUCHES NOTHING, 4Bh NEEDS A FREE HANDLE, A DRIVER'S
+EMS IS THE KERNEL'S, 38h WRITES 24 BYTES, 3300h AND 3305h KEEP DH
+(2026-12-23; AFTER-REVIEW.TXT item 65 LN12, LN15, LN16 and
+LQ5, item 61 SQ10 and KQ10; C:\Temp\pmk\kc61\KC61.TXT, ROUND 3)
+
+WHAT WAS WRONG.
+  LN12: with every entry of the system file table in use (FILES=), 3Ch,
+  6Ch, 716Ch and an FCB's 16h emptied an existing file and then said 4
+  (16h: FFh); 5Bh, 5Ah, 6Ch and 16h left a new file behind.  3Dh and
+  6Ch of a missing name said 2.  The FCB calls looked for room with a
+  copy of sft_new's search that missed its jft_ref test.
+  LN15: a DEVICE= driver's EMS calls were served under the running
+  program's owner, so a page the driver took during a program's read
+  or write was freed at that program's end.
+  LN16: a 32-bit program started from a DOS program held the DOS
+  program's 0-2 once more each with no limit on the count (a byte): a
+  file named 254 times came round, the 32-bit program's end closed the
+  file under the DOS program, and its next write said 6.  A 46h onto
+  0-2 inside the 32-bit program the same, for one hold.
+  LQ5: 4Bh ran the child with every handle of the caller in use.
+  SQ10: 38h zeroed bytes 18h-21h of the caller's buffer.
+  KQ10: 3300h and 3305h set DH to 0.
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU on a copy of the 86Box
+"DOS 6.22" disk, at the prompt and in a WfW 3.11 box:
+  LN12: with FILES=40 full, 3Ch, 5Bh, 3Dh (a missing name too), every
+  6Ch action and 5Ah answer 4 and the disk is as it was (DOS4SRC
+  dos\file.asm, AccessFile: a free SFT, then a free JFN, then the
+  path).  FCB 0Fh and 16h still work: FCBs have their own table.
+  LN15: (EMM386) the driver's page outlives the program that was
+  running, and the next program's 4Ch of the handle says 1 page.
+  LQ5: 4B00h, 4B01h and 4B03h answer 4 with every handle in use, in a
+  table of 20 and in one 67h made 30; one free entry anywhere is
+  enough.
+  SQ10: 38h writes bytes 00h-17h and leaves 18h-21h alone, for AL 0, 1
+  and FFh, and for BX the country in use.
+  KQ10: 3306h BX 1606h, DX 0; 3300h and 3305h keep DH.
+
+WHAT CHANGED.
+  DOS\INT21.INC
+  - sft_find, the entry sft_new would claim, and sft_room, CF and AX 4
+    if there is none; sft_new uses sft_find.  3Dh, 3Ch and 5Bh
+    (f3C_go2), 6Ch, 716Ch, 5Ah, create_core and open_core ask
+    sft_room first.
+  - fn38 writes 24 bytes (CTRY_OUT).
+  - fn33: 3300h and 3305h write DL alone.  3306h still gives PM-DOS's
+    own version to every caller (see LEFT AS THEY ARE, 6).
+  DOS\FCB.INC
+  - fcb_mkroom asks sft_find.
+  DOS\DEVLOAD.INC
+  - dlx_own0: a driver's XMS and EMS calls are served with owner 0.
+  DOS\VDM.INC
+  - sv_isdos, the test sv_caller made.
+  - d32_swapin and d32_dup2 ask jft_room first: the DOS program's 4B00h
+    answers 4 and nothing has changed (vdm_d32); the 32-bit program's
+    46h answers 4.
+  - vdm_jftfree: vdm_child refuses 4B00h, 4B01h and 4B03h with 4 when
+    the caller's handle table has no free entry, before anything is
+    opened or allocated.
+
+  NEW SIZES: PMDOS.SYS 220,937, the same: the code grew into the
+  padding before _DDATA (2,087 bytes of it); no new data.  PMIO.SYS
+  95,243 and RMDOS.SYS 59,027 unchanged.  MEM the same: 616K, 613K
+  free.
+
+  RUNTESTS: CTRYDMP and CTRYTEST show FE for bytes 18h-21h on the seven
+  CPU rows.
+
+LEFT AS THEY ARE, for Charlie:
+  1. FCB 0Fh and 16h with the system file table full: 6.22 opens them
+     through its FCB table; here FFh.
+  2. 4B01h: 6.22 makes the child's PSP current and returns AX 0100h;
+     here the caller stays current and AX is the child's PSP.
+  3. 38h set: 6.22 leaves BX; here BX is set to the code.  A set with
+     AL 0: 6.22 CF and AX 1; here it is taken.  A country with no data
+     here: AX 2; 6.22 with no NLSFUNC: AX 1.
+  4. A loaded character driver is asked for one byte per request here;
+     6.22 passes a raw read's whole count.
+  5. The box (RMDOS): with the table full 3Dh and 6Ch of a missing name
+     say 2 and FCB calls FFh, and 5Ah leaves an empty file behind; 38h
+     writes 34 bytes, keeps AX and takes a set with AL 0; 3306h says
+     0.73; 4B01h keeps AX and the caller current (measured; for the
+     RMDOS round).
+  6. 3306h: 6.22 says BX 1606h; here PM-DOS's own version to every
+     caller, as set on 2026-11-10 (PMDOS.INC) and as the help says
+     (21EXTERN.TXT): that is how a program tells PM-DOS from 6.22.
+     The agent's change to 6.22 for DOS programs was held back.
+
+TESTED.  Built: 375 warnings, 4 "error" lines, no "find:", and MKHD
+said "IMAGES\MULTI.IMG ready."  In QEMU, against the a1586b0 build and
+6.22:
+  KF.COM: FILES=40 filled with NUL opens, then 3Ch, 5Bh, 3Dh, 6Ch 01h,
+  12h, 10h and 11h, 716Ch, FCB 16h and 0Fh and 5Ah, over four files of
+  16 bytes and four new names: every call 4 (FCB FFh), every file's 16
+  bytes still there, no new name, the directory for 5Ah empty.  Before:
+  four files emptied and five left behind.  With one entry free, each
+  call works, as 6.22.  38h over a buffer filled with a pattern: bytes
+  00h-17h written, 18h-21h as they were, as 6.22.
+  KD.COM: a file named 254 times by a DOS program's table, 0-2 among
+  them: MEM.EXE (32-bit) refused with 4, then the file written through
+  handle 5 and its size 4.  Before: MEM ran, the write said 6, and
+  MEM's output was in the file.  At 252 (the counts reach 255) MEM
+  runs and the write after it works.
+  KE.COM and KEMS.SYS (a driver that takes an EMS page when written
+  to): the page outlives the program that wrote, the next program's
+  4Ch of it says 1 page, as 6.22.  Before: 4Ch said 83h, no handle.
+  KX.COM: 4B00h, 4B01h, 4B03h with 20 of 20 and 30 of 30 handles in
+  use: 4; with one free anywhere: they work.  As 6.22.
+  QX.COM: 3300h and 3305h as 6.22's.
+  RUNTESTS -All, the nine rows side by side: 137 matched on every CPU
+  row once the outputs above moved; NLSTESTS matched.
+Merged here on a1586b0: the four files the agent's except 3306h,
+held back (LEFT AS THEY ARE, 6): f33_ver's sv_isdos test and its
+6.22 answer taken out, and the fn30, fn33 and VDM.INC comments put
+back to match.  BIN\PMDOS.SYS 220,937, the agent's size, its bytes
+different by those lines; no other file in BIN changed.  RUNTESTS
+-All: CTRYDMP and CTRYTEST moved on the seven CPU rows and were
+recorded again, equal to the agent's; APITEST did not move; then 137
+matched x 7 and both display rows.  NLSTESTS matched.  375 warnings.
+IMAGES; the VM's HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG whole
+from IMAGES; the VM's boot check the same.
