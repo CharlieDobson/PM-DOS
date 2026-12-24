@@ -504,6 +504,8 @@ fm_isex:
 ;--- the warning -----------------------------------------------------
 fm_keep:
         call    fm_proceed
+        mov     edx,OFFSET msg_chkhd
+        call    fm_chkline
 
         call    fm_readbpb
         jc      fm_ioerr
@@ -612,6 +614,14 @@ fh_geoown:
         jc      fm_notmnt
 
 ;--- the warning, as for any volume with data on it ------------------
+        ; /A: PAST 32K IS FOR exFAT ALONE (fm_cluster takes up to 32M for
+        ; it): a FAT volume is refused with /A:'s own message, before the
+        ; warning, and not with "No FAT layout fits" after it
+        cmp     byte ptr [want_fs],FSW_EXFAT
+        je      fh_clusok
+        cmp     dword ptr [want_clus],32 * 1024
+        ja      fm_badclus
+fh_clusok:
         call    fm_proceed
 
 ;--- the layout, and the sectors that make it a volume ---------------
@@ -771,7 +781,7 @@ fhl_32:
 
 fhl_derive:
         cmp     dword ptr [g_spc],64    ; 32K is the most FAT clusters are
-        ja      fhl_no                  ; here: /A: may have asked for more
+        ja      fhl_no                  ; here (fh_clusok has refused more)
         call    fm_derive               ; rootstart, datastart, totclus
         mov     eax,[g_totclus]
         cmp     byte ptr [fat_kind],12
@@ -1086,6 +1096,10 @@ fm_diskette:
         mov     edx,OFFSET msg_insert
         call    puts
         call    fm_answer               ; ENTER, or a line ended by it
+        ; A BLANK LINE UNDER THE ANSWER, whatever comes next, as MS-DOS
+        ; 6.22 leaves one (measured, FM64: run\rd622, 622-T2, 622-E4)
+        call    fm_crlf
+        mov     edx,OFFSET msg_compatd
         call    fm_bscheck              ; /B with /S stops here
         mov     byte ptr [io_crit],NO_CRIT      ; this diskette's failures
 
@@ -1142,7 +1156,11 @@ fmd_want:
         ; of the drive's own kind that is more than the drive can lay
         ; down (2.88M on a 1.44M drive) is "Parameters not supported."
         ; under the line that names it.  Errorlevel 4, and no other
-        ; diskette offered, both ways
+        ; diskette offered, both ways.  The same rule for the drives
+        ; QEMU cannot make, 360K and 720K: a size of the drive's kind
+        ; larger than the drive's own is not supported (1.2M in a 360K
+        ; drive; 1.44M, 1.68M and 2.88M in a 720K one), the other kind
+        ; is not compatible
         movzx   ecx,byte ptr [fd_want]
         movzx   eax,byte ptr [fd_type]
         movzx   eax,word ptr [fd_can+eax*2]
@@ -1155,11 +1173,15 @@ fmd_want:
 fmd_family:
         bt      eax,ecx
         jnc     fm_compat               ; the other kind of diskette
+        mov     edx,OFFSET msg_chkfmt
+        call    fm_chkline
         mov     edx,OFFSET msg_formatting
         call    puts
         call    fd_sayname
         jmp     fm_nosupp
 fmd_can:
+        mov     edx,OFFSET msg_chkfmt
+        call    fm_chkline
 
         ; every track, if the format that is there will not do
         cmp     byte ptr [has_fs],0
@@ -2006,8 +2028,11 @@ fm_proceed:
         mov     edx,OFFSET msg_fixcompat
         cmp     byte ptr [fsize],NO_SIZE
         jne     fm_terminate
+        mov     edx,OFFSET msg_compat   ; a blank line, then the words
         ; fall into
 ;--- fm_bscheck - /B with /S ends FORMAT, "Parameters not compatible."
+;--- (EDX: msg_compat after a hard disk's warning, msg_compatd after a
+;--- diskette's insert prompt, which has left its blank line already)
 ;--- and errorlevel 4, before anything is written.  MS-DOS 6.22 takes
 ;--- the two together on the line and refuses them here, measured
 ;--- (FM64): after a hard disk's warning, and after a diskette's insert
@@ -2015,10 +2040,10 @@ fm_proceed:
 fm_bscheck:
         mov     al,[bflag]
         and     al,[sysit]
-        jnz     fm_compat
+        jnz     fm_terminate
         ret
-fm_compat:
-        mov     edx,OFFSET msg_compat
+fm_compat:                              ; a diskette of the other kind
+        mov     edx,OFFSET msg_compatd
         ; fm_terminate - the message at EDX, "Format terminated.", and
         ; errorlevel 4
 fm_terminate:
@@ -2030,6 +2055,26 @@ fm_terminate:
 fm_quit:
         mov     ax,4C05h
         int     21h
+
+;--- fm_chkline - MS-DOS 6.22's "Checking existing disk format." (EDX:
+;--- msg_chkfmt under a diskette's insert prompt, msg_chkhd under a hard
+;--- disk's warning), where 6.22 says it: before anything is done to a
+;--- disk that has a format or may have one, under /Q, /Q /U or neither,
+;--- and not under /U alone, which does not look (measured, FM64:
+;--- run\rd622, lb622 R_SL1, R_SR1-R_SR4, 622-E1, E3, E4, Q1u, T6).  Not
+;--- for a diskette of the other kind or /B with /S, refused first;
+;--- not for a partition with no format (run\fr1-622..fr3-622), nor for
+;--- an exFAT volume or one given a filesystem of another kind, which
+;--- are laid out from nothing (6.22 has neither).  EDX kept.
+fm_chkline:
+        cmp     byte ptr [uncond],0
+        je      fch_say
+        cmp     byte ptr [quick],0
+        je      fch_out
+fch_say:
+        call    puts
+fch_out:
+        ret
 
 ;--- help, which is not an error -------------------------------------
 fm_help:
@@ -2051,6 +2096,9 @@ fm_edie:
         call    fm_eputs
         mov     ax,4C01h
         int     21h
+fm_badclus:                             ; /A: past 32K for a FAT volume
+        mov     edx,OFFSET msg_badclus
+        jmp     short fm_edie
 fm_noval:                               ; "/F" - a switch's value missing
         mov     edx,OFFSET msg_noval
         jmp     short fm_swerr
@@ -4275,6 +4323,8 @@ ins_drv     db  'A'
             db  'and press ENTER when ready...','$'
 msg_formatting db 'Formatting ','$'
 msg_checking db 'Checking ','$'
+msg_chkhd   db  13,10                   ; a hard disk's: a blank line first
+msg_chkfmt  db  'Checking existing disk format.',13,10,'$' ; a diskette's
 msg_quicking db 'Quick format ','$'
 msg_noquick db  'No format to reuse: formatting every track.',13,10,'$'
 msg_noqfmt  db  'Invalid existing format.',13,10
@@ -4284,7 +4334,7 @@ msg_pct     db  ' percent completed','$'
 msg_wipe    db  '                     ','$'
 msg_label   db  13,10,'Label for this volume (up to 11 characters, ENTER for none)? ','$'
 msg_done    db  13,10,'Format complete.',13,10,'$'
-msg_another db  'Format another diskette (Y/N)? ','$'
+msg_another db  'Format another (Y/N)? ','$'     ; 6.22's words
 msg_qanother db 'QuickFormat another (Y/N)? ','$' ; ...under /Q, 6.22's
 msg_total   db  ' bytes of disk space',13,10,'$'
 msg_bad     db  ' bytes lost to bad sectors',13,10,'$'
@@ -4321,9 +4371,11 @@ msg_badfmt  db  'Parameter format not correct - ','$'
 msg_badval  db  'Parameter value not allowed - ','$'
 msg_noval   db  'Required parameter missing - ','$'
 msg_badfs   db  'Invalid file system for /FS (FAT, FAT32 or EXFAT)',13,10,'$'
-msg_badclus db  'Invalid cluster size for /A',13,10,'$'
+msg_badclus db  'Invalid cluster size for /A (512, 1K, 2K ... 32K;'
+            db  ' up to 32M for EXFAT)',13,10,'$'
 msg_nosupp  db  'Parameters not supported.',13,10,'$'
-msg_compat  db  13,10,'Parameters not compatible.',13,10,'$'
+msg_compat  db  13,10                   ; a hard disk's: a blank line first
+msg_compatd db  'Parameters not compatible.',13,10,'$' ; a diskette's
 msg_fixcompat db 13,10,'Parameters not compatible',13,10
             db  'with fixed disk.',13,10,'$'
 msg_term    db  'Format terminated.',13,10,'$'

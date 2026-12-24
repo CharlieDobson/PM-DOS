@@ -49228,3 +49228,44 @@ IMAGES; the VM's HD16 with the four files, HD32 with CMD.EXE,
 COMMAND.COM and LABEL.EXE (it has no COUNTRY.SYS), and PMDOS.IMG whole
 from IMAGES; the VM's boot check the same but CHKDSK's one cluster
 fewer free.
+FORMAT SAYS "CHECKING EXISTING DISK FORMAT." AND ASKS "FORMAT ANOTHER
+(Y/N)?" AS MS-DOS 6.22's DOES, AND /A: SAYS WHAT IT TAKES (2026-12-23;
+AFTER-REVIEW.TXT item 64, third round; C:\Temp\pmk\fm64\FM64.TXT)
+  - 6.22 prints "Checking existing disk format." before it formats a
+diskette, or a hard disk partition that has a format, unless /U is
+given without /Q.  FORMAT does the same.  The line is not printed for
+a diskette of the other kind or /B with /S, which are refused first,
+nor for a partition with no format (6.22 prints none there either).
+There is no UNFORMAT, so 6.22's UNFORMAT question is not asked.
+  - 6.22 leaves a blank line under the ENTER at "Insert new diskette";
+FORMAT does too.  "Parameters not compatible." for a diskette comes
+after that one blank line, as on 6.22, not after two.
+  - "Format another diskette (Y/N)?" is now 6.22's "Format another
+(Y/N)?".  /Q's "QuickFormat another (Y/N)?" is as it was.
+  - "Invalid cluster size for /A" names the sizes /A: takes: "512, 1K,
+2K ... 32K; up to 32M for EXFAT".  /A: over 32K for a volume that is
+to be FAT was taken, the warning asked, and then "No FAT layout fits
+a volume of this size"; now the /A: message, on standard error with
+errorlevel 1, before the warning.
+  - A 1.2M diskette in a 360K drive, and 1.44M, 1.68M or 2.88M in a
+720K drive, are "Parameters not supported." by the rule measured for
+2.88M in a 1.44M drive.  QEMU has no 360K or 720K drive to measure.
+  Routines: FORMAT.ASM fm_chkline and fm_badclus new; fm_diskette,
+fm_keep, fm_proceed, fm_bscheck, fm_compat and fm_fixed changed.
+  Files: CMD\FORMAT\FORMAT.ASM, DISK\FMTTEST.BAT (a comment).
+  NEW SIZE: BIN\FORMAT.COM 16,000 (was 15,818).
+Tested in QEMU against MS-DOS 6.22: diskette answers typed and read
+from a file (/Q, /U, plain, /F:1.2, /B /S, a second diskette Y then
+N, with and without /V:), a hard disk with a format (/Q /U, /Q,
+plain, /U, labels, /B /S, /F:), and a partition with no format (/Q,
+plain, /Q /U).  PM-DOS alone: every size on each drive type, /A: at
+256, 512, 3K, 32K, 64K, 32M and 64M on FAT and exFAT, FMTTEST.BAT.
+RUNTESTS -All matched 137 x 7 and both display rows; NLSTESTS
+matched.  No baseline moved: FORMAT.COM is still sixteen 1K clusters
+of the test disk.  375 warnings.
+Merged here on df9bb6d: the two files the agent's; BIN\FORMAT.COM the
+agent's byte for byte; no other file in BIN changed.  RUNTESTS -All
+matched 137 x 7 and both display rows, NLSTESTS matched, no baseline
+moved.  375 warnings.  IMAGES; the VM's HD16 and HD32 with FORMAT.COM,
+and PMDOS.IMG and TESTS.IMG whole from IMAGES; the VM's boot check the
+same.

@@ -9,7 +9,7 @@ REM   FMTTEST
 REM FORMAT asks for ENTER and for a label, and a batch file cannot
 REM press a key, so the answers are typed by a file.  FMT1.KEY is
 REM ENTER, the label FMTTEST and ENTER; FMT2.KEY is ENTER and no label.
-REM Each ends with N, the answer to "Format another diskette (Y/N)?".
+REM Each ends with N, the answer to "Format another (Y/N)?".
 REM
 REM What it covers is each way a diskette can be made:
 REM   /U          every track formatted, a new boot sector
