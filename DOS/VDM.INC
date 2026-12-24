@@ -2137,15 +2137,23 @@ vdm_newid:
         movzx   eax,word ptr ds:[vdm_pspseg]
         mov     word ptr ds:[vdm_curpsp],ax     ; what 51h/62h answer, until
                                                 ; a program moves it with 50h
-        shl     eax,4
-        add     eax,RSP_TAIL
-        mov     dword ptr [dta_ptr],eax
-        mov     dword ptr ds:[vdm_dtaflat],eax  ; PSP:0080, for the FCB
-        mov     dword ptr ds:[vdm_dtaoff],RSP_TAIL      ; calls (vdm_setdta)
+        call    vdm_dtapsp                      ; the DTA at its 80h
         call    vdm_ivtkeep                     ; and the vectors it starts
                                                 ; with - see vdm_ivtback
         call    vdm_txtkeep                     ; and the text screen it
         popad                                   ; starts on - see vdm_scrtext
+        ret
+
+;--- vdm_dtapsp - the DTA at PSP:0080, EAX = the PSP's segment, noted
+;--- with its offset as vdm_setdta notes one, for the FCB calls.  A
+;--- program starting (vdm_newid) and 4Bh AL=1's child (vc_load1).  EAX
+;--- is used.
+vdm_dtapsp:
+        shl     eax,4
+        add     eax,RSP_TAIL
+        mov     dword ptr [dta_ptr],eax
+        mov     dword ptr ds:[vdm_dtaflat],eax
+        mov     dword ptr ds:[vdm_dtaoff],RSP_TAIL
         ret
 
 ;=====================================================================
@@ -5664,13 +5672,27 @@ vca_flat:
 ; vdm_push and vdm_pop already agreed on, and the entry point is read
 ; out of vdm_ctx in between.
 ;
-; THE CHILD'S MEMORY IS NOT FREED and no nesting level is used.  There
-; is no child as far as the box is concerned: there is a caller, and
-; some memory with a program in it that the caller now owns the
-; problem of.  Real DOS says the same thing in the same words - the
-; documentation's warning that the loaded program's memory is the
-; caller's to release is the whole of the contract - and it is why the
-; child's PSP is handed back rather than kept.
+; THE CHILD IS THE CURRENT PSP when the call comes back, its DTA is at
+; its own 80h, AX is its entry IP, and its own AX - the two FCB codes -
+; is pushed on its stack, with SS:SP in the block the word under it, as
+; MS-DOS 6.22 answers (DOS4SRC dos\exec.asm, exec_set_return; measured,
+; KC61.TXT round 4: AX 0100h for a .COM, 0020h for an .EXE whose IP is
+; 20h; 62h and 2Fh the child's).  A debugger takes AX off that stack:
+; with no word there, 6.22's DEBUG ran a .COM with SP = 0, where a RET
+; takes 20CDh.  No nesting level is used: the child runs in the
+; caller's level, as a PSP 55h made does, and its end - 4Ch, or 00h or
+; INT 20h from its own segment - ends it alone (vdm_kidend): its
+; handles and memory go and its parent is current again, with the DTA
+; still at the child's 80h, as on 6.22.  One the caller's program ends
+; without running is swept up with it (vdm_kidsweep) while current.
+;
+; Until 2026-12-23 the caller stayed current with its own DTA, and AX
+; was the child's PSP (AFTER-REVIEW item 61 KQ14): the child's 4Ch then
+; ended the caller, and the child's memory was never freed.  NOT
+; 6.22'S: the child's 0Ah and INT 22h are left as they were (6.22 makes
+; them the caller's return address), and the caller's 2Eh is not
+; written (KD5).  A stack word the guest could not write itself
+; (buf_ok) is not pushed.
 ;=====================================================================
 vc_load1:
         call    vc_args                 ; path, tail, FCBs, environment
@@ -5688,6 +5710,20 @@ vc_load1:
         mov     edx,OFFSET vdm_cpath
         call    vdm_load
         jc      vl1_failed
+
+        ; The child's AX onto its stack, SP wrapping in its segment as
+        ; a PUSH wraps.
+        mov     eax,dword ptr [vdm_ctx+V86C_SS]
+        shl     eax,4
+        movzx   ecx,word ptr [vdm_ctx+V86C_ESP]
+        sub     cx,2
+        add     eax,ecx
+        mov     ecx,2
+        call    buf_ok
+        jc      vl1_pushed
+        mov     eax,dword ptr [vdm_ctx+V86C_EAX]
+        call    vdm_cpush
+vl1_pushed:
 
         ; The two far pointers, out of the context the load just built
         ; and before it is thrown away.
@@ -5717,9 +5753,12 @@ vc_load1:
         mov     eax,dword ptr ds:[vl1_cs]
         mov     dword ptr [ebx+EP_CSIP],eax
 
-        ; AX = the child's PSP, which DOS leaves there and a debugger
-        ; reads to find the program it has just been handed.
+        ; The child current, as 51h/62h tell a debugger, its DTA at its
+        ; own 80h, and AX = its entry IP.
         mov     eax,dword ptr ds:[vl1_psp]
+        mov     word ptr ds:[vdm_curpsp],ax
+        call    vdm_dtapsp
+        mov     eax,dword ptr ds:[vl1_cs]
         mov     word ptr [vdm_ctx+V86C_EAX],ax
         jmp     vdm_okloop
 

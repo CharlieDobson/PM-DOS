@@ -16437,13 +16437,12 @@ fn38:
         jne     f38_which
         movzx   ebx,word ptr [ebp+F_EBX]
 f38_which:
+        cmp     word ptr [ebp+F_EDX],0FFFFh
+        je      f38_set
         cmp     bx,word ptr [ctry_code]
         jne     f38_named
         xor     ebx,ebx                 ; EBX = 0: the one in use
 f38_named:
-        cmp     word ptr [ebp+F_EDX],0FFFFh
-        je      f38_set
-
         mov     ecx,CTRY_OUT
         call    cbuf_dx
         jc      buf_deny
@@ -16474,23 +16473,36 @@ f38_copy:
         ; register after the call on both; see TOOLS\CTRYDMP.ASM.
         or      ebx,ebx
         jnz     f38_code
-f38_inuse:
         movzx   ebx,word ptr [ctry_code]
 f38_code:
         mov     word ptr [ebp+F_EAX],bx
         mov     word ptr [ebp+F_EBX],bx
         jmp     i21_ok
+
+        ; A SET answers as MS-DOS 6.22 without NLSFUNC (measured, KC61.TXT
+        ; round 4): AX the code now in use, BX as it came, and code 0 -
+        ; AL = 0, or FFh with BX = 0 - refused with AX = 1, as a country
+        ; with no table is.  A country COUNTRY.SYS has is still switched
+        ; to, which there needed NLSFUNC.  Until 2026-12-23 a set wrote
+        ; the code into BX as well, took code 0 for the one in use, and
+        ; a country with no table was AX = 2 (AFTER-REVIEW item 61 KQ15).
 f38_set:
-        or      ebx,ebx                 ; the one in use already
-        jz      f38_inuse
+        or      ebx,ebx
+        jz      f38_wrong
+        cmp     bx,word ptr [ctry_code]
+        je      f38_setok               ; the one in use already
         mov     eax,ebx
         movzx   edx,word ptr [ctry_page]
         mov     cl,1
         call    nls_load
         jc      f38_wrong
-        jmp     short f38_inuse
+f38_setok:
+        mov     ax,word ptr [ctry_code]
+        mov     word ptr [ebp+F_EAX],ax
+        jmp     i21_ok
 f38_wrong:
-        jmp     i21_enofile                ; has no table for
+        jmp     i21_unsup               ; 1, as 6.22 answers a country it
+                                        ; has no table for
 
 ;=====================================================================
 ; 5Ch - lock and unlock a region of a file.  AL = 0 lock, 1 unlock,
@@ -16707,7 +16719,7 @@ f65_page:
 f65_other:
         xor     ecx,ecx
         call    nls_load
-        jc      f38_wrong
+        jc      i21_enofile             ; 2 (38h's answer is 1)
         mov     esi,OFFSET nls_sinfo
 f65_build:
         mov     edi,OFFSET f65_ans

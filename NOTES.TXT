@@ -49849,3 +49849,92 @@ both display rows.  NLSTESTS matched.  375 warnings.  IMAGES; the VM's
 HD16 and HD32 with CMD.EXE and COMMAND.COM, and PMDOS.IMG whole from
 IMAGES; the VM's boot check the same but CHKDSK's one cluster less
 free (CMD.EXE's).
+KERNEL: 38h SET AS 6.22 WITHOUT NLSFUNC; 4Bh AL=1 MAKES THE CHILD
+CURRENT, AX ITS ENTRY IP, ITS AX ON ITS STACK, ITS DTA AT ITS 80h
+(2026-12-23; AFTER-REVIEW.TXT item 61 KQ15 KQ14;
+C:\Temp\pmk\kc61\KC61.TXT, ROUND 4)
+
+WHAT WAS WRONG.
+  38h with DX FFFFh (a set) wrote the code into BX as well as AX, took
+  country 0 (AL 0, or AL FFh with BX 0) for the one in use, and said
+  AX 2 for a country COUNTRY.SYS has no data for.  A get of such a
+  country said 2 too.
+  4Bh AL=1 left the caller current and its DTA in place, gave the
+  child's PSP in AX and did not put the child's AX on the child's
+  stack.  6.22's DEBUG then ran a .COM with SP 0 (a RET there goes to
+  20CDh), and the child's 4Ch ended DEBUG, not the child: the child's
+  memory was never freed (590K gone after one G), so every program
+  after it had 23K.  KC61's KL, which loads and runs a child the way a
+  debugger does, was ended by the child's 4Ch the same way.
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU, at the prompt:
+  38h without NLSFUNC: a get of the country in use (AL 0, its code, or
+  AL FFh with BX 0) writes 24 bytes and gives the code in AX and BX;
+  any other country is CF, AX 1, BX kept.  A set of the country in
+  use (AL its code, or AL FFh with BX its code) is AX the code, BX
+  kept, no carry; a set with AL 0, AL FFh and BX 0, or any other
+  country is CF, AX 1, BX kept.  The same under COUNTRY=044.  With
+  NLSFUNC a set of another country with data is AX 0, a country with
+  no data AX 2.
+  4Bh AL=1: AX the entry IP (0100h for a .COM, 0020h for an .EXE whose
+  IP is 20h); 62h the child; 2Fh the child's 80h; INT 22h and the
+  child's 0Ah the caller's return address; the block's SS:SP one word
+  under the program's own, with the child's AX (0000h) there.  The
+  caller's own calls before the child runs go to the child: a 3Ch's
+  handle is in the child's table (48h finds no memory: a .COM child
+  has it all), and a 1Ah is the DTA the child starts with.  The
+  child's 4Ch, INT 20h and 00h end the child alone: the caller is
+  current again at the child's 0Ah, 4Dh gives the code, the child's
+  memory is free again, 2Fh still the child's 80h.  A ^C whose handler
+  says end, and a divide by zero, end the child alone too (4Dh
+  0100h).  A load that fails leaves the caller current (AX 2).
+
+WHAT CHANGED.
+  - fn38 sends a set to f38_set before the "in use" test; f38_set
+refuses code 0, takes the one in use, switches to a country
+COUNTRY.SYS has (nls_load), and answers AX the code in use and BX as
+it came (f38_setok); f38_wrong is AX 1 (i21_unsup).  6501h keeps AX 2
+for a country with no data (i21_enofile).
+  - vc_load1 pushes the child's AX on its stack (vdm_cpush, buf_ok
+first), makes the child current, puts the DTA at its 80h and answers
+AX the entry IP.  vdm_dtapsp is new: the DTA at a PSP's 80h, from
+vdm_newid and vc_load1.
+  The child's end is the 55h child's (vdm_kidend), and one never run is
+let go at the program's end (vdm_kidsweep).  The child's 0Ah and INT
+22h stay as they were (6.22: the caller's return address), and the
+caller's 2Eh is not written (KD5).  A ^C a handler ends, and a fault,
+still end the caller's whole program with the child (KD4), cleanly:
+no memory is lost.
+  Routines: INT21.INC fn38, f38_set, f38_setok (new), f38_wrong,
+f65_info; VDM.INC vc_load1, vdm_newid, vdm_dtapsp (new).
+  Files: DOS\INT21.INC, DOS\VDM.INC.
+
+TESTED.  In QEMU, 6.22 and PM-DOS before and after, at the prompt.
+KC61's KC: 38h get and set with AL 0, 1, 2Ch, FEh and FFh (BX 0,
+1, 31h, 3E7h), the one in use, another country with data and one
+without, with no COUNTRY.SYS (every line as 6.22's), with COUNTRY.SYS
+and with COUNTRY=044.  KC61's KL: 4Bh AL=1 of a .COM and an .EXE,
+each run to its end by 4Ch, INT 20h and 00h (the .COM), with the
+caller's own 3Ch, 40h, 3Eh, 48h, 1Ah and 2Fh between the load and the
+start, with the child's 0Ah left alone, a ^C and a divide by zero, and
+a load that fails.  6.22's DEBUG: G of a .COM ended by 4Ch, INT 20h
+and 00h and of an .EXE (SP FFFEh and 1000h, "Program terminated
+normally" each time), a ^C in the program's keyboard read (DEBUG
+shows the registers, as on 6.22), MEM after with nothing lost.
+RUNTESTS: NLSTEST.OUT moved on the seven CPU rows and NLSTEST.OUT
+and NLSTEST2.OUT on eight NLS rows (38h of a country with no data, AX
+2 -> 1: patch4\baseline\REASONS.TXT); after -Update 137 matched on
+each CPU row, both display rows and all nine NLS rows matched.  MEM
+the same (613K conventional free, 28,785K XMS).
+
+  NEW SIZE: none.  BIN\PMDOS.SYS 220,937, the same: 91 bytes of the
+  padding before _DDATA used (1,876 -> 1,785).  No other file in BIN
+  changed.  Build: 375 warnings, 4 "error" lines, no "find:",
+  "IMAGES\MULTI.IMG ready."
+Merged here on b4b516b: the two files the agent's; BIN\PMDOS.SYS
+220,937 the agent's byte for byte; no other file in BIN changed.
+RUNTESTS and NLSTESTS: NLSTEST.OUT and NLSTEST2.OUT recorded again on
+the same 17 rows, equal to the agent's; after -Update 137 matched on
+each CPU row, both display rows and all nine NLS rows.  375 warnings.
+IMAGES; the VM's HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG whole
+from IMAGES; the VM's boot check the same.
