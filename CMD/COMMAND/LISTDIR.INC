@@ -1553,27 +1553,36 @@ vh_have:
         jz      vh_nolabel
         mov     si,OFFSET msg_volis
         call    puts
-        ; the name without the '.' a search puts after eight characters,
-        ; and without the blanks that pad it
+        ; THE LABEL AS ITS DIRECTORY ENTRY HOLDS IT: eleven characters,
+        ; the blanks that pad it too, as MS-DOS 6.22's VOL and DIR show it
+        ; ("Q          ", "AB CD      "; measured 2026-12-23, SH61 m622LB,
+        ; AFTER-REVIEW item 61 SN4).  The search gives it as a name, with
+        ; a '.' after the eighth character when more follow: eleven blanks,
+        ; and the part after a '.' goes from the ninth.  The blanks were
+        ; cut off until 2026-12-23.  (Two NULs: a name of twelve with no
+        ; '.', which no FAT label is, still ends.  The search writes 43
+        ; bytes of dta's 44, so the name ends by its last byte at worst,
+        ; 21 bytes into dir_line.)
+        mov     di,OFFSET dir_line
+        mov     cx,11
+        mov     al,' '
+        rep     stosb
+        xor     ax,ax
+        stosw
         mov     si,OFFSET dta + 1Eh
         mov     di,OFFSET dir_line
 vh_lcp:
         lodsb
         or      al,al
-        jz      vh_lend
+        jz      vh_lput
         cmp     al,'.'
-        je      vh_lcp
+        jne     vh_lchar
+        mov     di,OFFSET dir_line + 8
+        jmp     vh_lcp
+vh_lchar:
         stosb
         jmp     vh_lcp
-vh_lend:
-        cmp     di,OFFSET dir_line
-        je      vh_lput
-        cmp     byte ptr [di-1],' '
-        jne     vh_lput
-        dec     di
-        jmp     vh_lend
 vh_lput:
-        mov     byte ptr [di],0
         mov     si,OFFSET dir_line
         call    puts
         jmp     short vh_serial

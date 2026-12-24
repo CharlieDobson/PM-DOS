@@ -427,16 +427,10 @@ pm_bs:  mov     al,8                    ; $H: back over the last character
         call    putc
         mov     al,8
         jmp     putc
-pm_nl:  jmp     crlf
-pm_time:                                ; $T
-        call    put_time_now
-        ret
-pm_date:                                ; $D
-        call    put_date_now
-        ret
-pm_ver:                                 ; $V
-        call    put_version
-        ret
+; $T, $D, $V and $_ are put_time_now, put_date_now, put_version and crlf,
+; named in prompt_codes itself: each had a stub here that only called it
+; (2026-12-23: fifteen resident bytes, toward the eleven of fp_trydir's
+; bound, AFTER-REVIEW item 61 SQ2).
 
 ;=====================================================================
 ; exit_shell - EXIT, or /C with nothing left to do.
@@ -902,8 +896,7 @@ es_nocreate:
         jmp     es_unwind
 es_toolong:
         mov     si,OFFSET msg_rdlong
-        call    puts_err
-        ret
+        jmp     puts_err
 
 ; rd_name - the file after < or >: SI after the sign, BX -> buffer.
 ;           Delimiters first, then everything up to a delimiter, a '/',
@@ -1414,8 +1407,7 @@ show_help:
         int     21h
         pop     ds
 shl_free:
-        call    work_free
-        ret
+        jmp     work_free
 shl_none:
         mov     si,OFFSET msg_nohelp
         jmp     puts_err
@@ -1613,7 +1605,19 @@ ff_astyped:
         mov     di,OFFSET fp_dir
         jmp     ff_cp
 
+;---------------------------------------------------------------------
 ; fp_trydir - look in fp_dir for the name.  CF clear if found.
+;
+; A NAME THAT WILL NOT FIT IN prog_path IS NOT IN THAT DIRECTORY.  The
+; directory (fp_full's, at most PATH_MAX - 6 characters, or a PATH
+; entry, at most PATH_MAX - 14), a '\', the name (up to VERB_MAX
+; characters) and ".COM" could come to 138 bytes, and prog_path has
+; NAME_MAX: up to 42 bytes ran on into fp_dir.  Nothing was seen to go
+; wrong - fp_dir is filled again before it is read, and no DOS path is
+; that long - but the copy now stops short and the next directory is
+; tried, as when the name is not there (AFTER-REVIEW item 61 SQ2,
+; 2026-12-23).
+;---------------------------------------------------------------------
 fp_trydir:
         mov     di,OFFSET prog_path
         mov     si,OFFSET fp_dir
@@ -1629,6 +1633,10 @@ fp_trydir:
         inc     di
 fpt_noslash:
         mov     si,[fp_name]
+        call    strlen                  ; the name, and room after it for
+        add     cx,di                   ; '.', an extension and the NUL
+        cmp     cx,OFFSET prog_path + NAME_MAX - 5
+        ja      fpt_none
         call    strcpy                  ; DI at its NUL
         mov     [fp_end],di
         cmp     byte ptr [fp_hasext],0
@@ -2369,7 +2377,7 @@ putc:
 ; 2026-12-08, a printer that is off): the line's end is still written -
 ; "ECHO X > PRN" asks twice, for "X " and for the line end, VER once, for
 ; its opening blank line - and then nothing more is, and fail_note says
-; "Stopped by Fail".  What comes between on that line is not tried.
+; "Fail on INT 24".  What comes between on that line is not tried.
 ; Until then every write was asked about in turn: VER > PRN asked eight
 ; times.  exec_simple starts each command with output on, main_loop the
 ; prompt.  TYPE writes for itself, and 6.22's TYPE says nothing after a
@@ -2474,13 +2482,15 @@ crlf:
 
 ;---------------------------------------------------------------------
 ; fail_note - after a call that failed: when it failed because INT 24h
-;             was answered Fail (59h: 83), "Stopped by Fail" on standard
+;             was answered Fail (59h: 83), "Fail on INT 24" on standard
 ;             error - with " - " and the name at SI after it when SI is
 ;             not 0 - and CF set.  CF clear: some other error, and
 ;             nothing said.  MS-DOS 6.22 reports a Fail so after ECHO,
 ;             COPY and MD (measured 2026-12-08: "ECHO X > PRN" to a
 ;             printer that is off, COPY and MD onto a write-protected
-;             diskette), in its own words.  Every register kept.
+;             diskette), in those words: "Fail on INT 24 - A:\X" (NAMES.TXT
+;             part 2).  It said "Stopped by Fail" until 2026-12-23
+;             (AFTER-REVIEW item 61 SQ1).  Every register kept.
 ;
 ;             A NETWORK DRIVE WHOSE SERVER IS GONE (A10, 2026-12-08): the
 ;             DOS answers each call with one of its own codes (5, 3, 18)
@@ -3826,7 +3836,8 @@ cn_ver      db  'VER',0
 cn_verify   db  'VERIFY',0
 cn_vol      db  'VOL',0
 
-; the $ codes of PROMPT: a letter and its routine
+; the $ codes of PROMPT: a letter and its routine (show_prompt keeps DI
+; around the call; the routine may use any other register but SP)
 prompt_codes:
         db      'P'
         dw      OFFSET pm_path
@@ -3841,15 +3852,15 @@ prompt_codes:
         db      '$'
         dw      OFFSET pm_dol
         db      'T'
-        dw      OFFSET pm_time
+        dw      OFFSET put_time_now
         db      'D'
-        dw      OFFSET pm_date
+        dw      OFFSET put_date_now
         db      'V'
-        dw      OFFSET pm_ver
+        dw      OFFSET put_version
         db      'N'
         dw      OFFSET pm_drive
         db      '_'
-        dw      OFFSET pm_nl
+        dw      OFFSET crlf
         db      'E'
         dw      OFFSET pm_esc
         db      'H'
@@ -3875,7 +3886,7 @@ msg_denied  db  'Access denied ',0      ; 6.22's blank (err_line, err_named)
 msg_toobig  db  'Program too big to fit in memory',13,10,0
 msg_execfail db 'EXEC failure',13,10,0
 msg_nocreate db 'File creation error',13,10,0
-msg_failed  db  'Stopped by Fail',0     ; fail_note
+msg_failed  db  'Fail on INT 24',0      ; fail_note: 6.22's words (SQ1)
 msg_netgone db  'Network server not answering',0        ; fail_note: 59h 54
 fn_net      db  0                       ; fail_note said msg_netgone
 msg_faildash db ' - ',0

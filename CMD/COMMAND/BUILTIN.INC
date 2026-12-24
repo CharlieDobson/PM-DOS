@@ -239,7 +239,7 @@ cmd_md:
         mov     al,[ga_quoted]          ; MD "M,N": 7139h (lfn_mkdir)
         call    lfn_mkdir
         jnc     md_out
-        mov     si,OFFSET arg1          ; answered Fail: "Stopped by Fail -
+        mov     si,OFFSET arg1          ; answered Fail: "Fail on INT 24 -
         call    fail_note               ; A:\X", as 6.22 names it
         jc      md_out
         call    drive_gone
@@ -783,18 +783,14 @@ vol_there:
         call    upcase_dl
         sub     dl,'A' - 1
 vol_go:
-        call    call_crlf_vol
-        ret
+        call    crlf
+        jmp     vol_header              ; LISTDIR.INC
 vol_fmt:
         mov     si,OFFSET msg_badfmt
         jmp     parse_err
 vol_badsw:
         mov     si,OFFSET msg_badsw
         jmp     parse_err
-
-call_crlf_vol:
-        call    crlf
-        jmp     vol_header              ; LISTDIR.INC
 
 ;---------------------------------------------------------------------
 ; TYPE file

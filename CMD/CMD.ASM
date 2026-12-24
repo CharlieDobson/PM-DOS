@@ -511,11 +511,45 @@ i23_ignore:
 ; would carry that lock off with it - after which every critical
 ; error would quietly answer itself "fail" forever.  For a plain ^C
 ; the call is a no-op, which is the cheapest kind of correctness.
+;
+; AN ABORT INSIDE A FOR ENDS THAT ONE COMMAND, AND THE FOR GOES ON with
+; its next item, as MS-DOS 6.22's does (measured: S61 m622FD1, SH61
+; m622FD3; AFTER-REVIEW item 61 SN1); the line of a file a pass CALLed
+; is one command too, and the file goes on.  Every command run inside a
+; FOR has a way back (xl_core, REDIR.INC, [ab_esp]): what the command
+; had open is given back (own_pass), VERIFY too, and xl_core puts the
+; standard handles back as they were when the command began.  A ^C, and
+; an Abort outside a FOR, come home as before.  Until 2026-12-23 an
+; Abort ended the FOR too.
 ;---------------------------------------------------------------------
+XC_DUP1         EQU     0               ; xl_core's frame, at [ab_esp]: the
+XC_DUP0         EQU     4               ; copies of handles 1 and 0 (-1:
+                                        ; none), then for_busy, call_flag,
+XC_STATE        EQU     8               ; fx_stop and the depth outside
+XC_PARKED       EQU     12              ; (bytes 0-3), fx_parked and the
+XC_OUTER        EQU     16              ; [ab_esp] of the command around it
+
 cmd_gohome:
         mov     ax,0F105h
         int     21h
-
+        cmp     byte ptr [brk_abort],0
+        je      cg_home
+        mov     eax,[ab_esp]
+        or      eax,eax
+        jz      cg_home
+        mov     esp,eax                 ; the command's way back
+        sti
+        mov     al,byte ptr [esp+XC_STATE+3]    ; the depth outside it,
+        inc     al                              ; and what was taken at
+        mov     [own_depth],al                  ; its own goes back
+        call    own_pass
+        cmp     byte ptr [cp_vfyset],0
+        je      cg_pvfy
+        call    cp_vfyback
+cg_pvfy:
+        mov     byte ptr [brk_abort],0  ; brk_batch's part: no question
+        jmp     xc_abort
+cg_home:
         mov     esp,[break_esp]
         sti                             ; the gate cleared IF; nothing
                                         ; below IRETs to restore it
@@ -524,6 +558,8 @@ cmd_gohome:
         je      cg_vfyok                ; under way
         call    cp_vfyback
 cg_vfyok:
+        mov     dword ptr [ab_esp],0    ; no FOR's command is running
+        mov     byte ptr [own_depth],0
         mov     byte ptr [for_busy],0
         mov     dword ptr [fx_parked],0 ; a FOR waiting on a CALLed file
         mov     byte ptr [fx_stop],0
@@ -680,8 +716,12 @@ bb_out:
 ; own_del  - the same two registers.  Forgotten: the command is giving
 ;            it back itself, now.
 ; own_free - give back everything still remembered.
+; own_pass - give back what was remembered at [own_depth] or deeper: what
+;            the command an Abort ended inside a FOR had taken, and not
+;            what the FOR and the commands around it hold (cmd_gohome;
+;            xl_core counts the depth).
 ;
-; All three preserve every register.  Closing all of handles 5 and up
+; All four preserve every register.  Closing all of handles 5 and up
 ; instead, as MS-DOS's COMMAND.COM does, would close a parent shell's
 ; parked console along with ours - a native program's handles are not
 ; its own table's (JFT.INC says so at length).
@@ -689,12 +729,16 @@ bb_out:
 OWN_FILE        EQU     1               ; 3Eh gives it back
 OWN_FIND        EQU     2               ; 71A1h
 OWN_BLOCK       EQU     3               ; 49h
-OWN_MAX         EQU     48              ; DIR /S holds a block a level, to
+OWN_MAX         EQU     64              ; DIR /S holds a block a level, to
                                         ; DIR_MAXDEPTH; a redirection two
-                                        ; handles a level; then the command's
+                                        ; handles a level, and a command
+                                        ; inside a FOR two (xl_core); then
+                                        ; the command's.  It was 48 until
+                                        ; xl_core's two came, 2026-12-23
 
 own_add:
         push    ebx
+        push    edx
         xor     ebx,ebx
 oa_scan:
         cmp     byte ptr [own_kind+ebx],0
@@ -702,11 +746,14 @@ oa_scan:
         inc     ebx
         cmp     ebx,OWN_MAX
         jb      oa_scan
-        pop     ebx
-        ret
+        jmp     short oa_out
 oa_put:
         mov     [own_kind+ebx],cl
         mov     [own_val+ebx*4],eax
+        mov     dl,[own_depth]
+        mov     [own_lvl+ebx],dl
+oa_out:
+        pop     edx
         pop     ebx
         ret
 
@@ -754,6 +801,12 @@ own_shut:
 
 own_free:
         pushad
+        xor     ebp,ebp                 ; EBP = the depth from which: all
+        jmp     short of_go
+own_pass:
+        pushad
+        movzx   ebp,byte ptr [own_depth]
+of_go:
         mov     byte ptr [ob_on],0      ; ^C in a DIR to a file: what was
         mov     dword ptr [ob_n],0      ; waiting to be written is dropped
         mov     byte ptr [brl_keep],0   ; a GOTO's search, if ^C came in
@@ -763,6 +816,9 @@ of_lp:
         movzx   ecx,byte ptr [own_kind+esi]
         or      ecx,ecx
         jz      of_next
+        movzx   eax,byte ptr [own_lvl+esi]
+        cmp     eax,ebp
+        jb      of_next                 ; taken outside: not this one's
         mov     byte ptr [own_kind+esi],0
         mov     ebx,[own_val+esi*4]
         cmp     ecx,OWN_FILE
@@ -2182,7 +2238,10 @@ dir_haslabel:
         jnz     dir_hdrnet
         call    vol_line
         cmp     byte ptr [dir_netgone],0        ; the volume line waits for
-        je      dir_hdrnet                      ; the heading to end it
+        jne     dir_volend                      ; the heading to end it -
+        call    dir_serial                      ; or the serial number's,
+        jmp     short dir_hdrnet                ; which follows it (SN2)
+dir_volend:
         call    put_crlf
 dir_hdrnet:
         ; THE SERVER IS GONE: the volume line, then that, and no more -
@@ -6237,7 +6296,7 @@ cpx_rerr:
 
 ; cpx_say - the source is closed and the message at EDX printed - unless
 ;           INT 24h was answered Fail, when the file at ESI is named
-;           instead, as MS-DOS 6.22's COPY names it: "Stopped by Fail -
+;           instead, as MS-DOS 6.22's COPY names it: "Fail on INT 24 -
 ;           A:\CONFIG.SYS" (fail_note, asked first, while 59h still has
 ;           the answer).
 cpx_say:
@@ -7342,14 +7401,41 @@ dbl_out:
 ;              print it (measured 2026-12-23, SH61 m622MV; AFTER-REVIEW
 ;              item 64 M10); VOL had no such line until 2026-12-23.
 ;              Every register kept.
+; dir_serial - the same line in DIR's heading, under the volume line and
+;              over "Directory of", as 6.22's DIR and COMMAND.COM's have
+;              it (SH61 m622MV, m622LB; AFTER-REVIEW item 61 SN2): the
+;              volume line is ended first (dir_endline, which /P counts)
+;              and this one is left for dir_dirof to end.  DIR had no
+;              such line until 2026-12-23.  Every register kept.
 ;---------------------------------------------------------------------
 vol_serial:
         pushad
+        call    vs_get
+        jc      vs_out
+        call    vs_put
+        call    put_crlf
+vs_out:
+        popad
+        ret
+
+dir_serial:
+        pushad
+        call    vs_get
+        jc      vs_out
+        call    dir_endline
+        call    vs_put
+        jmp     short vs_out
+
+; vs_get - 6900h for the drive [dir_drv] names, into vs_buf; CF: none
+vs_get:
         mov     bl,[dir_drv]
         mov     edx,OFFSET vs_buf
         mov     ax,6900h
         int     21h
-        jc      vs_out
+        ret
+
+; vs_put - " Volume Serial Number is 1A2B-3C4D" out of vs_buf, no line end
+vs_put:
         mov     edx,OFFSET msg_serial
         call    print
         mov     esi,dword ptr [vs_buf+2]
@@ -7360,9 +7446,9 @@ vs_digit:
         and     dl,0Fh
         add     dl,'0'
         cmp     dl,'9'
-        jbe     vs_put
+        jbe     vs_hex
         add     dl,'A' - '9' - 1
-vs_put:
+vs_hex:
         call    out_dl
         cmp     ecx,5                   ; four digits, a hyphen, four
         jne     vs_next
@@ -7370,9 +7456,6 @@ vs_put:
         call    out_dl
 vs_next:
         loop    vs_digit
-        call    put_crlf
-vs_out:
-        popad
         ret
 
 ;---------------------------------------------------------------------
@@ -7383,6 +7466,12 @@ vs_out:
 ;
 ; The letter used to be missing - " Volume in drive is LABEL" - which
 ; read as a sentence with a word left out, because it was one.
+;
+; THE LABEL IS SHOWN AS ITS DIRECTORY ENTRY HOLDS IT, eleven characters
+; with the blanks that pad it, as MS-DOS 6.22's VOL and DIR show it ("Q"
+; and ten blanks, "AB CD" and six; measured 2026-12-23, SH61 m622LB;
+; AFTER-REVIEW item 61 SN4): lbl_pad.  It was shown as the search gave
+; it until 2026-12-23.
 ;---------------------------------------------------------------------
 vol_line:
         pushad
@@ -7403,13 +7492,50 @@ vl_named:
         jz      vl_none
         mov     edx,OFFSET msg_volis
         call    print
-        mov     esi,OFFSET dta + 1Eh
+        call    lbl_pad
+        mov     esi,OFFSET lbl_buf
         call    print_asciiz
         popad
         ret
 vl_none:
         mov     edx,OFFSET msg_nolabel
         call    print
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; lbl_pad - the label a search left at DTA+1Eh into lbl_buf as the
+;           entry holds it: eleven blanks, the name over them, and the
+;           part after a '.' - which the search puts after the eighth
+;           character when more follow - from the ninth.  Twelve
+;           characters at most go in, and a NUL is after them: a name
+;           of twelve with no '.', which no FAT label is, still ends.
+;           Every register kept.
+;---------------------------------------------------------------------
+lbl_pad:
+        pushad
+        mov     edi,OFFSET lbl_buf
+        mov     ecx,11
+        mov     al,' '
+        rep     stosb
+        xor     eax,eax
+        stosw
+        mov     esi,OFFSET dta + 1Eh
+        mov     edi,OFFSET lbl_buf
+lp_next:
+        lodsb
+        or      al,al
+        jz      lp_out
+        cmp     al,'.'
+        jne     lp_char
+        mov     edi,OFFSET lbl_buf + 8
+        jmp     short lp_next
+lp_char:
+        cmp     edi,OFFSET lbl_buf + 12 ; lbl_buf+12 stays the NUL
+        jae     lp_out
+        stosb
+        jmp     short lp_next
+lp_out:
         popad
         ret
 
@@ -8009,7 +8135,7 @@ cmd_echodot:
 ; a printer that is off): after it only the line's end is tried - "ECHO
 ; X > PRN" asks twice, for "X" and for the line end, VER once, for its
 ; opening blank line - and then nothing more is written, and fail_note
-; says "Stopped by Fail".  Until then a printer that was off was asked
+; says "Fail on INT 24".  Until then a printer that was off was asked
 ; about once a character: ECHO X > PRN asked three times, VER > PRN
 ; twenty.  The console and files go as they always did.
 ;---------------------------------------------------------------------
@@ -8143,12 +8269,14 @@ ask59:
 
 ;---------------------------------------------------------------------
 ; fail_note - after a call that failed: when it failed because INT 24h
-;             was answered Fail (59h: ERR_FAIL24), "Stopped by Fail" on
+;             was answered Fail (59h: ERR_FAIL24), "Fail on INT 24" on
 ;             STDERR - with " - " and the name at ESI after it when ESI
 ;             is not 0 - and CF set.  CF clear: some other error, and
 ;             nothing said.  MS-DOS 6.22's COMMAND.COM reports a Fail the
 ;             same way after ECHO, COPY and MD (measured 2026-12-08), in
-;             its own words.  Every register kept.
+;             those words: "Fail on INT 24 - A:\X" (NAMES.TXT part 2).  It
+;             said "Stopped by Fail" until 2026-12-23 (AFTER-REVIEW item
+;             61 SQ1).  Every register kept.
 ;
 ;             A NETWORK DRIVE WHOSE SERVER IS GONE (A10, 2026-12-08): the
 ;             kernel answers each call with one of its own codes (5, 3,
@@ -8417,7 +8545,7 @@ cmd_md:
 md_out:
         ret
 md_fail:
-        call    fail_note               ; answered Fail: "Stopped by Fail -
+        call    fail_note               ; answered Fail: "Fail on INT 24 -
         jc      md_out                  ; A:\X", as 6.22 names it
         mov     edx,OFFSET msg_mdfail
         call    eprint
@@ -10437,12 +10565,13 @@ msg_totlist db  'Total files listed:','$'
 msg_badattr db  'Invalid switch - /A accepts H, S, D, A and R',13,10,'$'
 env_dircmd  db  'DIRCMD',0
 msg_mdfail  db  'Unable to create directory',13,10,'$'
-msg_failed  db  'Stopped by Fail',0     ; fail_note: STDERR, ASCIIZ
+msg_failed  db  'Fail on INT 24',0      ; fail_note: STDERR, ASCIIZ; 6.22's
+                                        ; words (SQ1)
 msg_netgone db  'Network server not answering',0        ; fail_note: 59h 54
 msg_netdir  db  'Network server not answering',13,10,'$' ; DIR (dir_ferrmsg)
 fn_net      db  0                       ; fail_note said msg_netgone
 dir_netgone db  0                       ; DIR: the label's find said 59h 54
-msg_faildir db  'Stopped by Fail',13,10,'$'             ; ...the same
+msg_faildir db  'Fail on INT 24',13,10,'$'              ; ...the same
 msg_faildash db ' - ',0
 od_state    db  0                       ; od_dev: 0 not asked, 1 the console
                                         ; or a file, 2 another device
@@ -10515,6 +10644,9 @@ pat_root    db  '\*.*',0
 dir_lbl     db  'A:\*.*',0              ; drive letter patched by arg_drive
 dir_drv     db  0                       ; 1-based drive of the listing
 vs_buf      db  26 dup(0)               ; 6900h's answer (vol_serial)
+lbl_buf     db  16 dup(0)               ; the label, eleven wide (lbl_pad:
+                                        ; 13 used, 16 to keep what follows
+                                        ; where it was in its dword)
 dir_hdl     dw  0                       ; the 714Eh find handle
             dw  0
 _CMD    ENDS
@@ -10545,13 +10677,17 @@ adv_parse   db  AP_NT                   ; how quotes are read: AP_NT at
 
 break_esp   dd  0                       ; int23_hand's longjmp target
 cb_hdl      dd  0
+ab_esp      dd  0                       ; a FOR's command's way back from an
+                                        ; Abort (xl_core); 0: none
 own_val     dd  OWN_MAX dup(0)          ; what a command has open - see
 own_kind    db  OWN_MAX dup(0)          ; own_add.  Kind 0: a free row
+own_lvl     db  OWN_MAX dup(0)          ; [own_depth] when it was taken
 in_child    db  0                       ; a 4Bh child is running
 child_brk   db  0                       ; ...and our ^C or Abort ended it
 brk_asking  db  0                       ; "Terminate batch job" is up
 brk_abort   db  0                       ; an Abort, not a ^C (brk_batch)
-            db  0,0
+own_depth   db  0                       ; FOR commands one inside another
+            db  0                       ; (xl_core)
 
 arg_ptr     dd  0
 arg_raw     dd  0                       ; args before leading blanks are cut

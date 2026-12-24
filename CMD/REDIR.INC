@@ -72,7 +72,7 @@ xl_plain:
         call    redir_parse
         cmp     byte ptr [rx_flags],0
         jne     xl_wrap
-        jmp     exec_core               ; nothing redirected: zero cost
+        jmp     xl_core                 ; nothing redirected: zero cost
 xl_wrap:
         jmp     redir_run
 xl_pipe:
@@ -93,11 +93,108 @@ redir_run:
         jc      rdx_out                 ;    (-1 = never touched)
         push    ebx
         push    ecx
-        call    exec_core
+        call    xl_core
         pop     ecx
         pop     ebx
         call    redir_restore
 rdx_out:
+        ret
+
+;---------------------------------------------------------------------
+; xl_core - exec_core on the line at ESI.  Inside a FOR - its passes,
+;           and the lines of a file a pass CALLed ([for_busy], or a FOR
+;           parked in [fx_parked]) - with a way back for an Abort.
+;
+; AN ABORT ENDS THE COMMAND AND NOT THE FOR, as MS-DOS 6.22's FOR goes
+; on with its next item (measured: S61 m622FD1, SH61 m622FD3; AFTER-
+; REVIEW item 61 SN1).  The frame below is at [ab_esp] while exec_core
+; runs, and cmd_gohome comes back to it (xc_abort) with what the command
+; had open given back: the standard handles are put back from the
+; copies made here (the command's own redirection, or the half of one an
+; Abort stopped, goes with them), and the FOR's flags as they were.  A
+; redirection around this command has its parked handles on the stack
+; above the frame, so redir_run still puts them back.  Each command run
+; this way costs two 45h and two 3Eh; outside a FOR nothing changes.
+; Registers as exec_core leaves them.
+;---------------------------------------------------------------------
+xl_core:
+        cmp     byte ptr [for_busy],0
+        jne     xc_guard
+        cmp     dword ptr [fx_parked],0
+        jne     xc_guard
+        jmp     exec_core
+xc_guard:
+        push    dword ptr [ab_esp]      ; XC_OUTER
+        push    dword ptr [fx_parked]   ; XC_PARKED
+        movzx   eax,byte ptr [fx_stop]  ; XC_STATE: for_busy, call_flag,
+        mov     ah,[own_depth]          ; fx_stop, the depth outside
+        shl     eax,16
+        mov     al,[for_busy]
+        mov     ah,[call_flag]
+        push    eax
+        push    esi
+        xor     ebx,ebx
+        call    xc_dup                  ; EAX = a copy of handle 0
+        xchg    eax,[esp]               ; XC_DUP0, and EAX = the line
+        push    eax
+        mov     ebx,1
+        call    xc_dup                  ; ...and of handle 1
+        pop     esi
+        push    eax                     ; XC_DUP1
+        inc     byte ptr [own_depth]    ; what the command takes from here
+        mov     [ab_esp],esp
+        call    exec_core
+xc_back:
+        mov     al,byte ptr [esp+XC_STATE+3]
+        mov     [own_depth],al
+        pop     ebx
+        call    xc_undup
+        pop     ebx
+        call    xc_undup
+        add     esp,8
+        pop     dword ptr [ab_esp]
+        ret
+
+; xc_abort - cmd_gohome, after an Abort in the command: ESP is [ab_esp]
+xc_abort:
+        mov     ebx,[esp+XC_DUP0]
+        xor     ecx,ecx
+        call    xc_force
+        mov     ebx,[esp+XC_DUP1]
+        mov     ecx,1
+        call    xc_force
+        mov     eax,[esp+XC_STATE]
+        mov     [for_busy],al
+        mov     [call_flag],ah
+        shr     eax,16
+        mov     [fx_stop],al
+        mov     eax,[esp+XC_PARKED]
+        mov     [fx_parked],eax
+        jmp     xc_back
+
+; xc_dup   - EAX = a copy (45h) of handle EBX, on the ^C list; -1 if none
+; xc_undup - the copy in EBX closed and off the list (nothing for -1)
+; xc_force - the copy in EBX over handle ECX (46h; nothing for -1)
+xc_dup:
+        mov     ah,45h
+        int     21h
+        jc      xcd_none
+        movzx   eax,ax
+        jmp     own_open
+xcd_none:
+        or      eax,-1
+        ret
+xc_undup:
+        cmp     ebx,-1
+        je      xcu_out
+        call    own_shut
+xcu_out:
+        ret
+xc_force:
+        cmp     ebx,-1
+        je      xcu_out
+        mov     ah,46h
+        int     21h
         ret
 
 ;---------------------------------------------------------------------
@@ -172,9 +269,16 @@ rdp_end:
         ; four bytes, as MS-DOS 6.22's ECHO and COMMAND.COM's do (measured
         ; 2026-12-23, SH61 m622MV; AFTER-REVIEW item 64 M10).  It wrote
         ; three until 2026-12-23.
+        ;
+        ; NOR IF'S, FOR'S OR CALL'S, whose command comes back through
+        ; exec_line and is trimmed there - unless it is an ECHO.  6.22
+        ; writes "l " for "IF 1==1 ECHO l > F", "FOR %%A IN (l) DO ECHO %%A
+        ; > F", "CALL ECHO l > F", IF in IF and IF in FOR (measured
+        ; 2026-12-23, SH61 m622EI; AFTER-REVIEW item 61 SN11); only the
+        ; first word was looked at until 2026-12-23, and those wrote "l".
         mov     eax,[esp+4]             ; the saved ESI: the line's start
         xchg    eax,esi
-        call    rdp_isecho
+        call    rdp_keeps
         xchg    eax,esi
         je      rdp_term
 rdp_trim:
@@ -195,13 +299,18 @@ rdp_term:
         ret
 
 ;---------------------------------------------------------------------
-; rdp_isecho - ZF set when the line at ESI is an ECHO: blanks, tabs and
-;              '@' first, then ECHO in either case and what ends the
-;              verb there - the end, '.', '/', or a delimiter (is_dosdl).
-;              Every register kept.
+; rdp_keeps - ZF set when the line at ESI keeps its trailing blanks: an
+;             ECHO, or an IF, a FOR or a CALL, whose own command is
+;             trimmed or kept when it comes back through exec_line.
+;             Blanks, tabs and '@' first, then the word in either case
+;             and what ends a verb there - the end, '.', '/', or a
+;             delimiter (is_dosdl).  The four bytes read are inside the
+;             line's buffer, or past its NUL in the same buffer.  Every
+;             register kept.
 ;---------------------------------------------------------------------
-rdp_isecho:
+rdp_keeps:
         push    eax
+        push    ecx
         push    esi
 rie_lead:
         lodsb
@@ -214,9 +323,21 @@ rie_lead:
         dec     esi
         mov     eax,[esi]
         and     eax,0DFDFDFDFh          ; letters to upper case
+        mov     ecx,4                   ; ECX = the word's length
         cmp     eax,4F484345h           ; "ECHO"
+        je      rie_end
+        cmp     eax,4C4C4143h           ; "CALL"
+        je      rie_end
+        dec     ecx
+        and     eax,00FFFFFFh
+        cmp     eax,00524F46h           ; "FOR"
+        je      rie_end
+        dec     ecx
+        and     eax,0000FFFFh
+        cmp     eax,00004649h           ; "IF"
         jne     rie_out
-        mov     al,[esi+4]
+rie_end:
+        mov     al,[esi+ecx]
         or      al,al
         jz      rie_out
         cmp     al,'.'
@@ -226,6 +347,7 @@ rie_lead:
         call    is_dosdl
 rie_out:
         pop     esi
+        pop     ecx
         pop     eax
         ret
 

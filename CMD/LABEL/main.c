@@ -318,7 +318,11 @@ static void change_label( const uint8_t *label )
         if ( ent[0] == DEL_MARK ) {
             ent[0] = E5_ALIAS;
         }
-        ent[DE_ATTR] = A_VOLID;
+        /* the volume bit and the archive bit, 28h, as MS-DOS 6.22's
+           LABEL and PM-DOS's FORMAT write the entry (SH61 m622MV,
+           m622LB; AFTER-REVIEW item 61 SN12).  It was 08h until
+           2026-12-23. */
+        ent[DE_ATTR] = A_VOLID | A_ARCH;
         sys_get_datetime( &date, &time );
         WR16( ent + DE_TIME, time );
         WR16( ent + DE_DATE, date );

@@ -763,8 +763,7 @@ cpp_toset:
         call    cp_same
         jnc     cpp_notsame
         mov     si,OFFSET msg_self
-        call    puts_err
-        ret
+        jmp     puts_err
 cpp_notsame:
         call    cp_mayover
         jc      cpp_next
@@ -1068,7 +1067,7 @@ cpf_srcmode:
         mov     al,[cp_dq]              ; a quoted destination: 716Ch
         call    lfn_create
         jnc     cpf_dst
-        mov     si,OFFSET cp_to         ; answered Fail: "Stopped by Fail -
+        mov     si,OFFSET cp_to         ; answered Fail: "Fail on INT 24 -
         call    fail_note               ; A:\CONFIG.SYS", as 6.22 names it
         pushf                           ; (asked first, while 59h has it)
         push    ax                      ; the create's error
@@ -1159,7 +1158,7 @@ cpf_close:
 cpf_full:
         mov     byte ptr [cpf_failed],0
         cmp     byte ptr [cp_wfail],0   ; a write that INT 24h's Fail ended:
-        je      cpf_shut                ; "Stopped by Fail - PRN", not "disk
+        je      cpf_shut                ; "Fail on INT 24 - PRN", not "disk
         mov     si,OFFSET cp_to         ; full"
         call    fail_note
         jnc     cpf_shut

@@ -49144,3 +49144,87 @@ BIN changed.  RUNTESTS -All matched 137 x 7 and both display rows,
 NLSTESTS matched, no baseline moved.  375 warnings.  IMAGES; the VM's
 HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's
 boot check the same.
+THE SHELLS' FAIL WORDS, FOR AFTER AN ABORT, DIR'S SERIAL LINE, ECHO
+THROUGH IF AND FOR, THE LABEL'S WIDTH, LABEL'S 28h AND COUNTRY 036'S
+CLOCK AS MS-DOS 6.22's (2026-12-23; AFTER-REVIEW.TXT item 61 SQ1, SQ2,
+SN1, SN2, SN4, SN8, SN11, SN12; C:\Temp\pmk\sh61\SH61.TXT)
+  - After INT 24h is answered Fail both shells say "Fail on INT 24", as
+6.22 says it, with " - " and the name after it where there is one
+("Fail on INT 24 - A:\X").  They said "Stopped by Fail".
+  - After an Abort inside a FOR, CMD.EXE's FOR goes on with its next
+item, as 6.22's and COMMAND.COM's do; a line of a batch file a pass
+CALLed goes on to the file's next line.  A FOR of thirteen COPYs with
+six Aborts copies the other seven, and CALLs in it go on, as on 6.22.
+The FOR ended at the first Abort.  Each command run inside a FOR now
+has its own way back: the standard handles as they were when it began
+(two 45h at the start, two 3Eh at the end), the FOR's flags, and what
+the command itself had open, given back.  ^C, and an Abort outside a
+FOR, are as they were.  An Abort while CMD.EXE expands a wildcard item
+(A:\*.TXT with no diskette) still ends the FOR: CMD.EXE expands the
+whole list first, in BATCH.INC.
+  - CMD.EXE's DIR heading has the "Volume Serial Number is XXXX-XXXX"
+line under the volume line, as 6.22's and COMMAND.COM's; /P counts it.
+Not on a drive that gives no serial number (6900h fails), nor with /B.
+  - CMD.EXE keeps the blank before > after IF, FOR and CALL as after
+ECHO: "IF 1==1 ECHO l > F", "FOR %%A IN (l) DO ECHO %%A > F", "CALL
+ECHO l > F", IF in IF and IF in FOR write "l", a blank and the line
+end, 4 bytes, as 6.22.  They wrote 3.  The command an IF, FOR or CALL
+runs is trimmed as before unless it is an ECHO, so TYPE, CD and the
+rest see no blank.
+  - VOL and DIR show the volume label eleven wide, with the blanks that
+pad it, as 6.22: "Volume in drive A is Q" and ten blanks, "AB CD" and
+six.  A label of eleven is as it was.  Both shells cut the blanks off.
+  - LABEL writes the label entry with attribute 28h (label and
+archive), as 6.22's LABEL and PM-DOS's FORMAT.  It wrote 08h.
+  - COUNTRY=036 (Hungary) separates hours, minutes and seconds with '.'
+in COUNTRY.SYS, as 6.22: TIME shows "  9.05.00,50", DIR's times and
+$T have '.', so has 38h's buffer, and "TIME 13.06.00" is taken (it
+was "Invalid time").  "TIME 14:07" is still taken.
+  - COMMAND.COM's fp_trydir no longer writes past prog_path: a
+directory and a name that would not fit (a 66-character PATH entry and
+a 66-character name, up to 42 bytes past it) is a miss, and the next
+directory is tried.  Nothing was seen to go wrong before.
+  - COMMAND.COM: PROMPT's $T, $D, $V and $_ call their routines
+straight from the table (15 resident bytes), and four calls followed
+by RET are jumps (7).  With the shorter Fail words (1) and the label's
+new copy (3), the resident part is 15 bytes smaller after the bound's
+11.
+  Routines: CMD.ASM dir_serial, vs_get, vs_put, lbl_pad, own_pass new;
+cmd_gohome, own_add, own_free, vol_serial, vol_line, fail_note and the
+DIR heading changed; OWN_MAX 64 (48).  REDIR.INC xl_core, xc_abort,
+xc_dup, xc_undup, xc_force new; rdp_isecho is rdp_keeps (ECHO, IF, FOR,
+CALL); exec_line and redir_run go through xl_core.  COMMAND.ASM
+fp_trydir changed, pm_nl, pm_time, pm_date and pm_ver gone, es_toolong
+and shl_free jump.  BUILTIN.INC call_crlf_vol gone (vol_go).
+FILECOPY.INC cpp_toset jumps.  LISTDIR.INC vol_header changed.
+LABEL main.c.  NLS\COUNTRY.DEF 036, NLS\COUNTRY.ASM by MKNLS.PS1.
+  Files: CMD\CMD.ASM, CMD\REDIR.INC, CMD\COMMAND\COMMAND.ASM,
+BUILTIN.INC, FILECOPY.INC, LISTDIR.INC, CMD\LABEL\main.c,
+NLS\COUNTRY.DEF, NLS\COUNTRY.ASM.
+  NEW SIZES: BIN\COMMAND.COM 39,198 (39,213); its resident part ends
+at 7234h (7243h), 2,020 paragraphs in a box (2,021).  BIN\CMD.EXE
+49,759 (49,109).  BIN\LABEL.EXE 12,013 (the same; one byte differs).
+BIN\COUNTRY.SYS 21,255 (the same; 036's two entries differ).
+  Tested in QEMU against MS-DOS 6.22: ECHO through IF, IF NOT, IF
+EXIST, IF ERRORLEVEL, IF in IF, FOR, IF in FOR, CALL and COMMAND /C,
+with one and several words before > and >>; VOL and DIR with labels
+of eleven, eight-and-three, five and one characters, and LABEL's entry
+on the diskette; COUNTRY=036 TIME, DATE, DIR, 38h and $T, and 042,
+359, 421, 061 and 048 on 6.22; FOR with an Abort in the middle of
+eight and of thirteen items, with > NUL on each, and CALLs in and out
+of a FOR; a 66-character PATH entry, a 66-character name and a
+62-character current directory; Fail on DIR >>, MD and COPY to a
+write-protected diskette - in both shells at the PM-DOS prompt.
+RUNTESTS -All matched 137 x 7 and both display rows once RMTEST.OUT's
+free-space line moved by one cluster in the seven CPU rows (CMD.EXE
+takes one more 1K cluster of the test disk); NLSTESTS matched.  375
+warnings.
+Merged here on 75452e5: the nine files the agent's; BIN\COMMAND.COM,
+BIN\CMD.EXE, BIN\COUNTRY.SYS and BIN\LABEL.EXE the agent's byte for
+byte; no other file in BIN changed.  RUNTESTS -All matched 137 x 7 and
+both display rows once RMTEST.OUT moved in the seven CPU rows (the
+agent's files: 688B to 688A); NLSTESTS matched.  375 warnings.
+IMAGES; the VM's HD16 with the four files, HD32 with CMD.EXE,
+COMMAND.COM and LABEL.EXE (it has no COUNTRY.SYS), and PMDOS.IMG whole
+from IMAGES; the VM's boot check the same but CHKDSK's one cluster
+fewer free.
