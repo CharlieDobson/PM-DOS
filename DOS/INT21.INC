@@ -16483,9 +16483,12 @@ f38_code:
         ; round 4): AX the code now in use, BX as it came, and code 0 -
         ; AL = 0, or FFh with BX = 0 - refused with AX = 1, as a country
         ; with no table is.  A country COUNTRY.SYS has is still switched
-        ; to, which there needed NLSFUNC.  Until 2026-12-23 a set wrote
-        ; the code into BX as well, took code 0 for the one in use, and
-        ; a country with no table was AX = 2 (AFTER-REVIEW item 61 KQ15).
+        ; to, which there needed NLSFUNC, and answers AX = 0, as 6.22
+        ; with NLSFUNC does (measured, KC61.TXT round 5).  Until
+        ; 2026-12-23 a set wrote the code into BX as well, took code 0
+        ; for the one in use, and a country with no table was AX = 2
+        ; (AFTER-REVIEW item 61 KQ15); until 2026-12-24 a switch answered
+        ; AX = the new code (KQ19).
 f38_set:
         or      ebx,ebx
         jz      f38_wrong
@@ -16496,6 +16499,8 @@ f38_set:
         mov     cl,1
         call    nls_load
         jc      f38_wrong
+        mov     word ptr [ebp+F_EAX],0  ; switched
+        jmp     i21_ok
 f38_setok:
         mov     ax,word ptr [ctry_code]
         mov     word ptr [ebp+F_EAX],ax

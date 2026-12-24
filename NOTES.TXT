@@ -50061,3 +50061,101 @@ byte; IMAGES\PMDOS2.IMG, HD16.IMG and HD32.IMG changed.  RUNTESTS
 moved.  IMAGES; the VM's HD16 and HD32 with HELP.HLP, and PMDOS2.IMG
 whole from IMAGES; the VM's boot check the same but CHKDSK's four
 clusters less free (HELP.HLP's).
+KERNEL: A 38h SET THAT SWITCHES ANSWERS AX 0; A 4Bh AL=1 CHILD'S END
+COMES BACK AS 6.22'S, AND A ^C, AN ABORT OR A FAULT ENDS A CHILD PSP
+ALONE
+(2026-12-24; AFTER-REVIEW.TXT item 61 KQ19 KQ17 KQ18;
+C:\Temp\pmk\kc61\KC61.TXT, ROUND 5)
+
+WHAT WAS WRONG.
+  A 38h set (DX FFFFh) that switched to another country COUNTRY.SYS
+  has answered AX = the new code.
+  4Bh AL=1 left the child's 0Ah and INT 22h as they were (the box's
+  stub) and wrote nothing at the caller's 2Eh.  A caller that did not
+  point the child's 0Ah at itself ended with the child; a caller's own
+  4Ch before the child ran ended the caller; and every end came back
+  with the child's registers and stack, flags 0202h.
+  With a child PSP current (4Bh AL=1's or 55h's), a ^C whose handler
+  says end, an Abort at a critical error, a divide by zero and any
+  other fault the box could not go on from ended the caller's whole
+  program; a divide or a fault ended the whole box, COMMAND /C with
+  it.  6.22's DEBUG ended when the program it ran with G divided by
+  zero.
+
+WHAT 6.22 DOES, measured 2026-12-24 in QEMU:
+  38h set with NLSFUNC (the only 6.22 that switches): each of the 59
+  countries in its COUNTRY.SYS switches with AX 0000h, BX as it came,
+  no carry; a set of the one in use is AX its code.
+  4Bh AL=1: the child's 0Ah and INT 22h are the caller's return
+  address, and the caller's 2Eh holds SS:SP of DOS's frame of the call
+  (18h bytes under the caller's SP).  The child's 4Ch, INT 20h and 00h
+  come back at the child's 0Ah with the caller's SS:SP of the call and
+  flags 7202h; a caller that left 0Ah alone goes on at the 4Bh call's
+  return.  A caller's own 4Ch with the child current and never run
+  ends the child: back at the 4Bh return, 4Dh the code.
+  With a child current (4Bh AL=1's or 55h's): a ^C the handler ends
+  ends the child alone, 4Dh 0100h, and the caller goes on at the
+  child's 0Ah; a ^C the handler resumes goes on; an Abort ends the
+  child alone, 4Dh 0200h; a divide by zero prints "Divide overflow"
+  and ends the child alone, 4Dh 0100h.  A child of a child: each level
+  ends alone.  The child's handles are let go and its memory freed
+  each time.  6.22's DEBUG: G of a program that divides by zero says
+  "Divide overflow", "Program terminated normally", and DEBUG goes on.
+
+WHAT CHANGED.
+  - f38_set answers AX 0 after a switch; the one in use is still AX
+its code.
+  - vc_load1 makes the child's 0Ah and INT 22h the caller's return
+address, and writes DOS's frame of the call, holding its answer, on
+the caller's stack, with SS:SP of it at the child's 2Eh and at the
+caller's (where the guest could write the caller's 2Eh itself: 50h
+takes any segment).  vdm_frameok and vdm_framepush are 55h's frame
+check and push made routines, for both.
+  - vdm_kidend: the flags an end comes back with are 7202h, as 6.22's
+IRET of F202h shows on a 386 (IF, and IOPL 3 and NT, which a box only
+ever sees).  vdm_kidendt is a way in with the end's code and kind set
+already.
+  - vdm_killprog (a ^C, an Abort): with a child current and the
+program in its own loop (vdm_kidnow), the child alone ends, 4Dh 0100h
+or 0200h (vkp_kid).  vdm_fltend, new, is where vdm_fltloop and
+vdm_fault now go after their report: with a child current, no DPMI
+client and no driver interrupt excursion, the child ends as at a ^C;
+otherwise the box ends, as before (vdm_abend).
+  The caller's 2Eh is written by 4Bh AL=1 and 55h only, not at every
+INT 21h as 6.22 writes it (KD5): an end comes back with AX the 4Bh
+answer, where 6.22's AX is whatever the caller's later calls left
+over that frame.  A divide by zero still says "VDM: the guest is stuck
+on its own handler for vector 00 at ..." where 6.22 says "Divide
+overflow".
+  Routines: INT21.INC f38_set; VDM.INC vc_load1, vdm_childpsp,
+vdm_frameok (new), vdm_framepush (new), vdm_kidend, vdm_kidendt (new),
+vdm_killprog, vdm_fltend (new), vdm_fltloop, vdm_fault.
+  Files: DOS\INT21.INC, DOS\VDM.INC.
+
+TESTED.  In QEMU, 6.22 and PM-DOS before and after.  KC61's KS: a 38h
+set of each country COUNTRY.SYS has, twice (the second a set of the
+one in use), and back to the first: 6.22 with and without NLSFUNC.
+KC61's KL: 4Bh AL=1 of a .COM and an .EXE ended by 4Ch, INT 20h and
+00h, a ^C a handler ends and one it resumes, a divide by zero, an
+Abort (no disk in A:), with the child's 0Ah pointed at the caller and
+left alone, the caller's own 4Ch before the child runs, and a child of
+a child; UD2 and LGDT on PM-DOS.  KC61's K5: a 55h child ended the
+same ways, and a 55h child's 55h child.  6.22's DEBUG: G of a .COM
+ended by 4Ch, INT 20h and 00h, of an .EXE, of a divide by zero and a
+divide overflow (and on PM-DOS of UD2 and LGDT), at the keyboard and
+from a file.  Every end came back as on 6.22: where, SS:SP, flags
+7202h, 4Dh, 62h, 2Fh, INT 22h, the free block, the handle let go.
+RUNTESTS: no baseline file moved; 137 matched on each CPU row, both
+display rows and all nine NLS rows matched.  MEM the same (613K
+conventional free, 28,785K XMS).
+
+  NEW SIZE: none.  BIN\PMDOS.SYS 220,937, the same: 197 bytes of the
+  padding before _DDATA used (1,785 -> 1,588).  No other file in BIN
+  changed.  Build: 375 warnings, 4 "error" lines, no "find:",
+  "IMAGES\MULTI.IMG ready."
+Merged here on a987f14: both files the agent's; BIN\PMDOS.SYS 220,937
+the agent's byte for byte; no other file in BIN changed.  RUNTESTS:
+137 matched on each CPU row, both display rows matched; NLSTESTS
+matched; no baseline moved.  375 warnings.  IMAGES; the VM's HD16 and
+HD32 with PMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's boot
+check the same.

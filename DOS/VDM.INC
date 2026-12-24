@@ -2467,6 +2467,29 @@ vh_ems:
         jmp     vdm_loop
 
 ;---------------------------------------------------------------------
+; vdm_fltend - a fault the box cannot go on from (vdm_fault, vdm_fltloop),
+;              said on the screen already.  With a child PSP current -
+;              55h's, 4Bh AL=1's - the child alone ends, 4Dh 0100h, as
+;              6.22 ends the current PSP at a divide overflow (DOS4SRC
+;              dos\ctrlc.asm, DIVOV to ctrlc_abort; measured, KC61.TXT
+;              round 5), and a debugger goes on.  Otherwise the box ends
+;              as before (vdm_abend).  Until 2026-12-24 the box ended
+;              either way (AFTER-REVIEW item 61 KD20, KQ17).
+;---------------------------------------------------------------------
+vdm_fltend:
+        cmp     byte ptr ds:[irx_busy],0        ; (vdm_abend's own test)
+        jne     vdm_abend
+        cmp     dword ptr ds:[dpmi_active],0    ; a client is its program
+        jne     vdm_abend
+        push    edx
+        movzx   edx,word ptr ds:[vdm_curpsp]
+        call    vdm_kidnow
+        pop     edx
+        jc      vdm_abend
+        mov     eax,VDX_CTRLC
+        jmp     vdm_killprog                    ; (vkp_kid)
+
+;---------------------------------------------------------------------
 ; vdm_abend - the box ends because something went wrong rather than
 ;             because a program asked to.  The whole box: a fault at
 ;             any depth has already lost the machine state its parents
@@ -3806,7 +3829,7 @@ vnp_deny:
 ; INT's IP, CS and flags, 18h bytes under SP, with SS:SP of it at 2Eh
 ; in the current PSP before the copy, so in the child's too.  The
 ; child's end comes back to it (vdm_kidend).  PM-DOS writes it for this
-; call alone.
+; call and 4Bh AL=1 alone (vdm_framepush).
 ;
 ; Until 2026-12-23 55h failed here (AX = 1, CF; AFTER-REVIEW item 61
 ; N3).  NOT 6.22'S: memory the guest could not write itself (buf_ok),
@@ -3859,27 +3882,8 @@ vcp_cnt:
         mov     ax,ERR_NOHANDLES
         jmp     vdm_failax
 vcp_cntok:
-        movzx   ebx,word ptr [vdm_ctx+V86C_ESP]
-        movzx   edx,word ptr [vdm_ctx+V86C_SS]
-        shl     edx,4                           ; the stack's segment, flat
-        cmp     ebx,VDM_FRAMELEN
-        jb      vcp_wrap
-        lea     eax,[edx+ebx-VDM_FRAMELEN]
-        mov     ecx,VDM_FRAMELEN
-        call    buf_ok
+        call    vdm_frameok                     ; room for the frame
         jc      vcp_deny
-        jmp     short vcp_make
-vcp_wrap:                                       ; the frame wraps the segment:
-        lea     eax,[edx+ebx+10000h-VDM_FRAMELEN]
-        mov     ecx,VDM_FRAMELEN                ; its top...
-        sub     ecx,ebx
-        call    buf_ok
-        jc      vcp_deny
-        mov     eax,edx                         ; ...and its bottom
-        mov     ecx,ebx
-        call    buf_ok
-        jc      vcp_deny
-vcp_make:
         push    esi
         push    edi
         cld
@@ -3905,26 +3909,71 @@ vcp_make:
         call    sv_find                         ; SETVER does not list is told
         mov     [edi+RSP_VERSION],ax
         pop     esi
-        ; the frame, pushed as 6.22 pushes it, and SP as it was
+        call    vdm_framepush                   ; the frame, SS:SP at 2Eh
+        mov     [esi+RSP_STACK],eax
+        mov     [edi+RSP_STACK],eax
+        jmp     vdm_loop
+vcp_deny:
+        mov     ax,ERR_ACCESS
+        jmp     vdm_failax
+
+;---------------------------------------------------------------------
+; vdm_frameok   - CF clear if the guest could write DOS's frame itself
+;                 (buf_ok): VDM_FRAMELEN bytes under its SS:SP, and
+;                 where SP is lower than that, the part a PUSH wraps to
+;                 the top of the segment.
+; vdm_framepush - the frame written there, as 6.22 leaves one at an
+;                 INT 21h: AX, BX, CX, DX, SI, DI, BP, DS, ES, then IP,
+;                 CS and the flags, from vdm_ctx, and SP as it was.  EAX
+;                 = SS:SP of the frame, for a PSP's 2Eh.  vdm_frameok
+;                 first.
+; Both preserve every other register.  55h (vdm_childpsp) and 4Bh AL=1
+; (vc_load1) write one; a child's end comes back through it
+; (vdm_frameback).
+;---------------------------------------------------------------------
+vdm_frameok:
+        pushad
+        movzx   ebx,word ptr [vdm_ctx+V86C_ESP]
+        movzx   edx,word ptr [vdm_ctx+V86C_SS]
+        shl     edx,4                           ; the stack's segment, flat
+        cmp     ebx,VDM_FRAMELEN
+        jb      vfo_wrap
+        lea     eax,[edx+ebx-VDM_FRAMELEN]
+        mov     ecx,VDM_FRAMELEN
+        call    buf_ok
+        jmp     short vfo_out
+vfo_wrap:                                       ; the frame wraps the segment:
+        lea     eax,[edx+ebx+10000h-VDM_FRAMELEN]
+        mov     ecx,VDM_FRAMELEN                ; its top...
+        sub     ecx,ebx
+        call    buf_ok
+        jc      vfo_out
+        mov     eax,edx                         ; ...and its bottom
+        mov     ecx,ebx
+        call    buf_ok
+vfo_out:
+        popad                                   ; (CF as buf_ok left it)
+        ret
+
+vdm_framepush:
+        push    ebx
+        push    edx
         mov     ebx,dword ptr [vdm_ctx+V86C_ESP]
         mov     edx,VDM_FRAMEN
-vcp_push:
+vfp_push:
         dec     edx
         movzx   eax,byte ptr [vdm_frame+edx]
         mov     eax,dword ptr [vdm_ctx+eax]
         call    vdm_cpush
         or      edx,edx
-        jnz     vcp_push
+        jnz     vfp_push
         mov     eax,dword ptr [vdm_ctx+V86C_SS]
         shl     eax,16
         mov     ax,word ptr [vdm_ctx+V86C_ESP]  ; SS:SP of the frame
-        mov     [esi+RSP_STACK],eax
-        mov     [edi+RSP_STACK],eax
         mov     dword ptr [vdm_ctx+V86C_ESP],ebx
-        jmp     vdm_loop
-vcp_deny:
-        mov     ax,ERR_ACCESS
-        jmp     vdm_failax
+        pop     edx
+        pop     ebx
+        ret
 
 ;---------------------------------------------------------------------
 ; vdm_kidof - EDX = a PSP's segment.  CF clear if it is a child of the
@@ -3982,16 +4031,21 @@ vkn_no:
         ret
 
 ;---------------------------------------------------------------------
-; vdm_kidend - EDX = the current PSP, a child of the running program
-;              (vdm_kidof), and EAX = its code: 4Ch, or 00h or INT 20h
-;              from its own segment.  The child ends and the program goes
-;              on, as 6.22 ends a current PSP that is not its own parent
-;              (DOS4SRC dos\ctrlc.asm, reset_environment; measured, KC61
-;              P55): INT 22h, 23h and 24h from its 0Ah; its handles let
-;              go (jft_end) and its memory freed; its parent current
-;              again; 4Dh's code its.  The program then goes on at INT
-;              22h, with the registers and the stack of the frame at its
-;              parent's 2Eh, the 55h call's (vdm_frameback), and IF set.
+; vdm_kidend  - EDX = the current PSP, a child of the running program
+;               (vdm_kidof), and EAX = its code: 4Ch, or 00h or INT 20h
+;               from its own segment.
+; vdm_kidendt - the same with vdm_exit and vdm_extype set already: a ^C
+;               a handler ends, an Abort, a fault (vdm_killprog).
+; The child ends and the program goes on, as 6.22 ends a current PSP
+; that is not its own parent (DOS4SRC dos\ctrlc.asm, reset_environment;
+; measured, KC61 P55, K5 and KL): INT 22h, 23h and 24h from its 0Ah;
+; its handles let go (jft_end) and its memory freed; its parent current
+; again; 4Dh's code its.  The program then goes on at INT 22h, with the
+; registers and the stack of the frame at its parent's 2Eh, the 55h or
+; 4Bh AL=1 call's (vdm_frameback), and the flags 6.22's reset_return
+; leaves (F202h through an IRET; a 386 shows 7202h): IF, and IOPL 3 and
+; NT, which a box only ever sees (V86_VFLAGS).  Until 2026-12-24 the
+; flags were 0202h (AFTER-REVIEW item 61 KD5, KD19).
 ;
 ; AN INT 22h THAT IS THE BOX'S OWN STUB is a terminate address nobody
 ; set, which on 6.22 is the program's own: its parent's EXEC returns
@@ -4000,6 +4054,7 @@ vkn_no:
 vdm_kidend:
         mov     dword ptr ds:[vdm_exit],eax
         mov     dword ptr ds:[vdm_extype],VDX_NORMAL
+vdm_kidendt:
         movzx   esi,dx
         shl     esi,4                           ; the child, flat
         mov     ax,word ptr [esi+RSP_PARENT]
@@ -4028,14 +4083,14 @@ vdm_kidend:
         mov     dword ptr [vdm_ctx+V86C_EIP],ecx
         shr     eax,16
         mov     dword ptr [vdm_ctx+V86C_CS],eax
-        mov     dword ptr [vdm_ctx+V86C_FLAGS],EFL_IF
+        mov     dword ptr [vdm_ctx+V86C_FLAGS],EFL_IF OR V86_VFLAGS
         call    vdm_frameback
         jmp     vdm_loop
 
 ;---------------------------------------------------------------------
 ; vdm_frameback - the registers and the stack a child's end comes back
 ;                 with (vdm_kidend): the frame at the current PSP's 2Eh
-;                 (vdm_childpsp's), AX, BX, CX, DX, SI, DI, BP, DS and ES
+;                 (55h's or 4Bh AL=1's), AX, BX, CX, DX, SI, DI, BP, DS and ES
 ;                 out of it and SS:SP just past it, as 6.22's
 ;                 restore_world and IRET leave them (DOS4SRC dos\ctrlc.asm).
 ;                 No frame there - 2Eh 0, or one that would wrap its
@@ -4074,10 +4129,11 @@ vfb_out:
 ;---------------------------------------------------------------------
 ; vdm_kidsweep - the program at this level is ending (vdm_cleanup) with
 ;                a child PSP still current: 00h or INT 20h from code not
-;                the child's, a ^C, a fault.  Each child from the current
-;                PSP up gives back its handles (jft_exit) and its memory,
-;                and the program's PSP is current again.  Everything
-;                preserved.
+;                the child's, a ^C or a fault where the child could not
+;                end alone (vdm_kidnow), the box ending (vdm_abend).
+;                Each child from the current PSP up gives back its
+;                handles (jft_exit) and its memory, and the program's
+;                PSP is current again.  Everything preserved.
 ;---------------------------------------------------------------------
 vdm_kidsweep:
         pushad
@@ -5681,18 +5737,27 @@ vca_flat:
 ; with no word there, 6.22's DEBUG ran a .COM with SP = 0, where a RET
 ; takes 20CDh.  No nesting level is used: the child runs in the
 ; caller's level, as a PSP 55h made does, and its end - 4Ch, or 00h or
-; INT 20h from its own segment - ends it alone (vdm_kidend): its
+; INT 20h from its own segment, or a ^C a handler ends, an Abort or a
+; fault (vdm_killprog, vdm_fltend) - ends it alone (vdm_kidend): its
 ; handles and memory go and its parent is current again, with the DTA
 ; still at the child's 80h, as on 6.22.  One the caller's program ends
 ; without running is swept up with it (vdm_kidsweep) while current.
 ;
+; AND THE CHILD'S END COMES BACK AS 6.22'S DOES: its 0Ah and INT 22h are
+; the caller's return address, and DOS's frame of the call is on the
+; caller's stack with SS:SP of it at the caller's 2Eh and the child's
+; (exec_set_return; $Dup_PDB copied the caller's 2Eh).  A caller that
+; does not point the child's 0Ah anywhere goes on at the 4Bh call's
+; return, with the registers out of that frame.
+;
 ; Until 2026-12-23 the caller stayed current with its own DTA, and AX
 ; was the child's PSP (AFTER-REVIEW item 61 KQ14): the child's 4Ch then
-; ended the caller, and the child's memory was never freed.  NOT
-; 6.22'S: the child's 0Ah and INT 22h are left as they were (6.22 makes
-; them the caller's return address), and the caller's 2Eh is not
-; written (KD5).  A stack word the guest could not write itself
-; (buf_ok) is not pushed.
+; ended the caller, and the child's memory was never freed.  Until
+; 2026-12-24 the child's 0Ah and INT 22h were left as they were and no
+; frame was written (KD18, KD19, KQ18): a caller that did not set 0Ah
+; ended with the child.  NOT 6.22'S: the caller's 2Eh is written by
+; this call and 55h, not by every INT 21h (KD5).  A stack word the
+; guest could not write itself (buf_ok) is not pushed.
 ;=====================================================================
 vc_load1:
         call    vc_args                 ; path, tail, FCBs, environment
@@ -5753,13 +5818,51 @@ vl1_pushed:
         mov     eax,dword ptr ds:[vl1_cs]
         mov     dword ptr [ebx+EP_CSIP],eax
 
+        ; The child's 0Ah and INT 22h: the caller's return address, so
+        ; an end the caller did not point anywhere comes back to the
+        ; 4Bh call's return.
+        mov     esi,dword ptr ds:[vl1_psp]
+        shl     esi,4                           ; the child, flat
+        mov     edx,dword ptr [vdm_ctx+V86C_CS]
+        shl     edx,16
+        mov     dx,word ptr [vdm_ctx+V86C_EIP]
+        mov     [esi+RSP_TERM],edx
+        mov     al,22h
+        call    ivt_set
+
         ; The child current, as 51h/62h tell a debugger, its DTA at its
         ; own 80h, and AX = its entry IP.
+        movzx   edi,word ptr ds:[vdm_curpsp]
+        shl     edi,4                           ; the caller's PSP, flat
         mov     eax,dword ptr ds:[vl1_psp]
         mov     word ptr ds:[vdm_curpsp],ax
         call    vdm_dtapsp
         mov     eax,dword ptr ds:[vl1_cs]
         mov     word ptr [vdm_ctx+V86C_EAX],ax
+
+        ; DOS's frame of this call, holding its answer, on the caller's
+        ; stack, with SS:SP of it at the caller's 2Eh and the child's:
+        ; the child's end comes back with its registers (vdm_frameback).
+        ; None where the guest could not write it: 2Eh 0, and the end
+        ; keeps the registers it has.  The caller's 2Eh only where the
+        ; guest could write it too: 50h takes any segment (as 55h's).
+        and     dword ptr [vdm_ctx+V86C_FLAGS],NOT FL_CF
+        xor     eax,eax
+        call    vdm_frameok
+        jc      vl1_frame
+        call    vdm_framepush
+vl1_frame:
+        or      edi,edi
+        jz      vl1_nocaller
+        push    eax
+        lea     eax,[edi+RSP_STACK]
+        mov     ecx,4
+        call    buf_ok
+        pop     eax
+        jc      vl1_nocaller
+        mov     [edi+RSP_STACK],eax
+vl1_nocaller:
+        mov     [esi+RSP_STACK],eax
         jmp     vdm_okloop
 
 vl1_failed:
@@ -6589,7 +6692,7 @@ vfl_say:
         call    vdm_hex4
         mov     esi,OFFSET msgVdmCR
         call    dword ptr ds:[IOS_CONSTR]
-        jmp     vdm_abend
+        jmp     vdm_fltend              ; (a child current: it alone)
 
 vdm_fault:
         ; Say WHICH fault and WHERE.  "The guest faulted" on its own
@@ -6719,8 +6822,9 @@ vf_regs:
         call    vdm_hex8
         mov     esi,OFFSET msgVdmCR
         call    dword ptr ds:[IOS_CONSTR]
-        jmp     vdm_abend               ; near: the hex helpers below sit
-                                        ; between here and it
+        jmp     vdm_fltend              ; near: the hex helpers below sit
+                                        ; between here and it (a child
+                                        ; current: it alone)
 
 vf_order    db  'ax',V86C_EAX, 'bx',V86C_EBX, 'cx',V86C_ECX, 'dx',V86C_EDX
             db  'si',V86C_ESI, 'di',V86C_EDI, 'bp',V86C_EBP, 'ds',V86C_DS
@@ -6932,7 +7036,8 @@ vcr_again:
 
 ;=====================================================================
 ; vdm_killprog - end the running program, and only it, from wherever
-;                the kernel is.  EAX = how it ended: VDX_CTRLC or
+;                the kernel is - or the child PSP that is current, alone
+;                (vkp_kid).  EAX = how it ended: VDX_CTRLC or
 ;                VDX_CRITERR.
 ;
 ; DOS's ^C and Abort end the CURRENT process: its parent's 4Bh returns,
@@ -6964,8 +7069,24 @@ vdm_killprog:
         call    std_set                         ; CMD.EXE's between calls
                                                 ; (0 and 1, or a bridge's)
         cmp     dword ptr ds:[dpmi_active],0
-        je      vkp_v86
+        je      vkp_kid
         call    dpmi_drop                       ; a DPMI client IS its program
+        jmp     short vkp_v86
+vkp_kid:
+        ; A CHILD PSP CURRENT - 55h's, 4Bh AL=1's - ENDS ALONE, as 6.22
+        ; ends the current PSP at a ^C a handler ends, an Abort and a
+        ; divide overflow (DOS4SRC dos\ctrlc.asm: ctrlc_abort and HardErr
+        ; go to $EXIT; measured, KC61.TXT round 5), and its parent goes
+        ; on at the child's 0Ah (vdm_kidend).  Under a debugger that is
+        ; the debugger.  Until 2026-12-24 the whole program ended
+        ; (AFTER-REVIEW item 61 KD4, KD20, KQ17).
+        movzx   edx,word ptr ds:[vdm_curpsp]
+        call    vdm_kidnow
+        jc      vkp_v86
+        mov     dword ptr ds:[vdm_exit],0
+        mov     eax,dword ptr ds:[vdm_abrt]
+        mov     dword ptr ds:[vdm_extype],eax
+        jmp     vdm_kidendt
 vkp_v86:
         mov     dword ptr ds:[vdm_exit],0
         mov     eax,dword ptr ds:[vdm_abrt]
