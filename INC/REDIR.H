@@ -156,7 +156,11 @@ typedef struct {
     uint32_t pos_lo, pos_hi; /* in: the byte offset for read/write */
     uint32_t count;          /* in: bytes for read/write; FINDNEXT: the index */
     uint32_t result;         /* out: bytes moved / new handle / listing id */
-    uint32_t size_lo, size_hi; /* out: file size (OPEN) or entry size (FIND) */
+    uint32_t size_lo, size_hi; /* out: file size (OPEN) or entry size (FIND);
+                                in, for WRITE: size_lo is what is left of the
+                                caller's call from this request on, 0 when the
+                                request is the whole call - the range a lock
+                                is asked about over (RMNET2.INC, n2_rwtrip) */
     uint32_t attr;           /* out: the entry's DOS attribute byte; in, for
                                 OPEN: a create's attributes */
     uint32_t time_date;      /* out: (date << 16) | time, DOS format; in, for

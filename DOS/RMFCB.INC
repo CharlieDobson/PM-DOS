@@ -695,15 +695,12 @@ fbwr_ours:                              ; written there, as WfW writes it)
         jz      fbwr_file
         jmp     dev_write
 fbwr_file:
-        or      ecx,ecx
-        jz      fbwr_cut
         mov     byte ptr [rd_iowr],1
+        or      ecx,ecx
+        jz      rs_trunc                ; no records: the length is here,
+                                        ; unless a lock is in the way
+                                        ; (RMSHARE.INC)
         jmp     file_io                 ; (dated there: rs_io)
-fbwr_cut:
-        call    sft_touch               ; a cut is a write too
-        call    file_trunc              ; no records: the length is here
-        clc
-        ret
 fbwr_deny:
         stc
         ret
@@ -1407,28 +1404,11 @@ fb_tick     dw  0                       ; the use count fb_lru is taken from
 fb_jft      db  0FFh                    ; the handle table fb_jon lends
 fb_jpsp     dw  0                       ; ...to this PSP, 0 = not lent
 fb_psav     dw  3 dup(0)                ; ...and the PSP's own, kept
-fb_fptr     dw  0, 0                    ; the FCB, past an extended one's 7
-fb_isx      db  0                       ; an extended FCB
-fb_attr     db  0                       ; ...its attribute
-fb_drv      db  0                       ; the FCB's drive, 1-based
-fb_root     db  0                       ; fb_mkname: the root's, not the cwd's
-fb_new      db  0                       ; fb_open: a create
-fb_did      db  0                       ; 17h: 1 something went, 2 a share
-                                        ; refused one
-fb_hit      db  0                       ; 13h: 1 something matched, 2 it
-                                        ; stayed
-fb_why      dw  0                       ; ...and why it did not go
-fb_op       db  0                       ; fb_io: FBO_*
-fb_err      db  0                       ; ...FBE_*, AL's answer
-fb_isdev    db  0                       ; ...the entry is a device
-fb_mode     dw  0                       ; fb_open's mode
-fb_crec     dw  0                       ; records asked for
-fb_rsz      dw  0                       ; ...of this size
-fb_crr      dw  0                       ; records moved
-fb_rpos     dd  0                       ; the record
-fb_bpos     dd  0                       ; ...as a byte
-fb_cbyte    dd  0                       ; bytes asked for
-fb_cres     dd  0                       ; ...and moved
+; (fb_fptr to fb_cres, the call's FCB and its records, are each box's
+; since 2026-12-23, in RMDOS.ASM's Data after rd_n2no: a read or a write
+; asked about a server's lock lets go of DOS for the question, and
+; another box's FCB call may run before it goes on - rcr_mayfree,
+; RMDISK.INC.  The table lent above is never out across that question.)
 fb_name     db  16 dup(0)               ; "D:\NAME????.EXT", its NUL the 16th
 fb_name2    db  16 dup(0)
 fb_name3    db  16 dup(0)

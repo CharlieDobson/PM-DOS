@@ -653,6 +653,14 @@ nrb_out:
 ;--- write fail under MS-DOS: until 2026-12-08 it was taken for the end
 ;--- of the file (a read) or a full disk (a write), and a read on a
 ;--- handle whose server had gone answered "nothing left" with no error.
+;---
+;--- NR_SIZELO SAYS WHAT IS LEFT OF THE CALL, this trip's bytes and the
+;--- ones after (2026-12-23).  SMBFS asks the server about another
+;--- program's lock over that whole range before a write's first byte
+;--- goes (DRV\SMBFS\SMBFS.C, do_write), so a lock past the first trip
+;--- refuses the call with nothing written, as Windows for Workgroups'
+;--- one request is refused (FS63.TXT D9).  Until then the first 32K went
+;--- in before the trip that met the lock failed.  A read's is not used.
 n2_rwtrip:
         push    eax
         call    n2_reqzero
@@ -662,6 +670,9 @@ n2_rwtrip:
         mov     eax,[n2_pos]
         add     eax,[n2_done]
         mov     dword ptr [n2_req+NR_POSLO],eax
+        mov     eax,[n2_total]                          ; what is left of the
+        sub     eax,[n2_done]                           ; call from here on
+        mov     dword ptr [n2_req+NR_SIZELO],eax        ; (below)
         mov     eax,[n2_chunk]
         mov     dword ptr [n2_req+NR_COUNT],eax
         pop     eax
@@ -1298,8 +1309,12 @@ ndm_out:
 ;=====================================================================
 ; Data - one request block (a redirector call runs to completion inside
 ; one INT 2Fh and never nests here), the cached API entry, and scratch.
+; A CALL'S OWN - n2_letter, and n2_sftptr to n2_dmax, its trip - are in
+; RMDOS.ASM's Data since 2026-12-23, after rd_n2no, and each box's: a
+; read or a write asked about a server's lock lets go of DOS for the
+; question (rcr_mayfree, RMDISK.INC), and another box's call may run
+; through here before it goes on.  n2_req is built again for each trip.
 ;=====================================================================
-n2_letter   db  0
 n2_apitried db  0
 n2_apient   label dword
 n2_apioff   dw  0
@@ -1308,19 +1323,6 @@ n2_savegen  dd  0
 n2_saveidx  dd  0
 n2_sig      dd  0                       ; a net file's SFT_DEVPTR points here - the
                                         ; address is the signature, not the value
-n2_sftptr   dd  0                       ; the SFT a handle call is about, far
-n2_uptr     dd  0                       ; a read's destination or a write's
-                                        ; source (the caller's DTA), far
-n2_pathfn   dd  0                       ; a path op's REDIR_* function
-n2_crdisp   db  0                       ; open (0) or create/truncate (1)
-n2_handle   dd  0                       ; the driver's open-file handle
-n2_pos      dd  0                       ; a read's start position
-n2_total    dd  0                       ; bytes a read asked for
-n2_done     dd  0                       ; ...and moved so far
-n2_chunk    dd  0                       ; this slice's byte count
-n2_uflat    dd  0                       ; a read's or write's caller buffer, flat
-n2_dmax     dd  0                       ; ...the most one trip moves straight to or
-                                        ; from it (n2_dirmax), 0 = through n2_data
 n2_xbsize   dw  0                      ; PMDOS.386's transfer buffer (PDAPI_XBUF),
 n2_xbtried  db  0                       ; 0 = none; asked for once
 n2_busy     db  0                       ; 1 while n2_pdapi has n2_req out

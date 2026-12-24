@@ -812,6 +812,12 @@ RC_LOCAL        EQU     80              ; ...and the most a name on a drive
                                         ; was RC_MAX until a redirector's
                                         ; roots needed more: a deeper local
                                         ; path is one MS-DOS refuses too
+RC_DIRMAX       EQU     66              ; ...and a directory's: "D:\" and 63,
+                                        ; what a current directory structure
+                                        ; holds before its NUL (MS-DOS's
+                                        ; DIRSTRLEN, 67, with it) - longer is
+                                        ; 3 for 3Bh and 5 for 39h, rd_canbuf
+                                        ; ending at [rc_nul]
 rd_canon:
         push    bx
         push    cx
@@ -889,8 +895,13 @@ rc_letter2:
         mov     cx,2
 rc_letter:
         mov     [rc_back],cx
-        mov     word ptr [rc_lim],RC_LOCAL - 14 ; a drive of ours: as long
-                                        ; as MS-DOS lets a local name be
+        mov     word ptr [rc_lim],RC_LOCAL - 13 ; a drive of ours: as long
+                                        ; as MS-DOS lets a local name be:
+                                        ; "C:\", a directory of 63, "\",
+                                        ; 8.3 and the NUL are RC_LOCAL.
+                                        ; It was 14 until 2026-12-23, and
+                                        ; no name in a directory of 63
+                                        ; could be reached (SN6)
         mov     al,[rc_drv]
         add     al,'A'
         stosb
@@ -1023,6 +1034,7 @@ rc_end:
         dec     di
 rc_term:
         mov     byte ptr [di],0
+        mov     [rc_nul],di             ; where it ends (RC_DIRMAX)
         mov     al,[rc_drv]
         pop     es
         pop     di
@@ -1504,7 +1516,8 @@ rc_n83      db  11 dup(0)               ; one component, 8.3, on its way there
 rc_drv      db  0
 rc_back     dw  2                       ; the drive's curdir_end
 rc_root     dw  0                       ; in rd_canbuf, just past the root
-rc_lim      dw  RC_LOCAL - 14           ; how long the name may grow
+rc_lim      dw  RC_LOCAL - 13           ; how long the name may grow
+rc_nul      dw  OFFSET rd_canbuf        ; ...and its NUL, when it is made
 rd_fcb      db  11 dup(0)               ; the component being looked for
 rd_deoff    dw  0                       ; where the found entry is, in buf
 rd_delba    dd  0                       ; and which sector that was

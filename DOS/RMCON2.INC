@@ -130,7 +130,12 @@ cnt_out:
 ;     go of DOS (con_idle), another box's call comes in, and the first
 ;     must find its own when it goes on;
 ;   rd_f59 and rd_c24loc - what 59h tells of a critical error answered
-;     Fail, as the error itself is each box's (the swappable area);
+;     Fail, as the error itself is each box's (the swappable area); and
+;     after rd_f59 (RD_CALLOWN bytes in a row, RMDOS.ASM's Data) the rest
+;     of what a call reads when it goes on after a question that let go
+;     of DOS - a server's lock in the way of a read or a write
+;     (rcr_mayfree, RMDISK.INC, 2026-12-23): rd_netcf and rd_n2no, the
+;     question (cr24_*), RMNET2.INC's trip and RMFCB.INC's records;
 ;   rd_callloc, after rd_c24loc - the locus a call is at (rs_end), which
 ;     a call waiting for a key must find as it left it (LOC5, 2026-12-20),
 ;     and rd_callerr after it - that 59h's code is at that locus, as the
@@ -152,8 +157,9 @@ cnt_out:
 ; Ctrl+Break in one box broke the next box to read.  Not here: 0Ah's
 ; line (con_idle keeps it on the waiting call's stack; the template
 ; between calls is the caller's buffer), and the rest of the critical
-; error's state (cr24_*, rcc_dev): a call keeps hold of DOS while its
-; INT 24h handler runs (crit_in), so no other box's call comes in.
+; error's state (rcc_dev, rcr_net): a call keeps hold of DOS while its
+; INT 24h handler runs (crit_in), so no other box's call comes in - but
+; for a server's lock, whose question is each box's (above).
 ; Already each box's: BREAK ON/OFF, the process, DTA, drive and last
 ; error (the swappable area DOSMGR instances, sda_sync), INT 23h and 24h
 ; (each box's vectors and PSPs), and a CTTY device (handles 0-2 in the
@@ -197,7 +203,7 @@ rd_inst     dw  OFFSET con_pend, 0, 4   ; con_pend to rd_carpos
             dw  OFFSET rd_charco, 0, 2
             dw  RL_BRKFLAG, 0, 1        ; (the low block's segment)
             dw  OFFSET rd_cerr, 0, 13   ; rd_cerr to rd_frss
-            dw  OFFSET rd_f59, 0, 3
+            dw  OFFSET rd_f59, 0, RD_CALLOWN    ; to fb_cres
             dw  OFFSET rd_c24loc, 0, 3  ; rd_c24loc to rd_callerr
             dw  OFFSET rd_contpos, 0, 133       ; and rd_conbuf
             dd  0                       ; the list's end
@@ -209,6 +215,7 @@ IF (OFFSET rd_conbuf - OFFSET rd_contpos) NE 2
 ENDIF
 ; (rd_c24loc to rd_callerr: RMDEV3.INC checks they are three in a row)
 ; (rd_cerr to rd_frss: RMDOS.ASM checks they are thirteen bytes in a row)
+; (rd_f59 to fb_cres: RMDOS.ASM checks they are RD_CALLOWN bytes in a row)
 
 ;=====================================================================
 ; INPUT THROUGH HANDLE 0.  01h, 06h, 07h, 08h, 0Ah and 0Bh read what

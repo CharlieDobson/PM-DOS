@@ -118,6 +118,13 @@ RC_FRAME    EQU 24                      ; MS-DOS's frame: nine registers and
 RCE_FAILED  EQU 01h                     ; [rd_cerr]: the user said Fail -
 RCE_ABORT   EQU 02h                     ; or Abort - so this call fails,
 RCE_QUIET   EQU 04h                     ; and nothing more is asked
+RCE_FREED   EQU 08h                     ; its question let go of DOS (rcr_mayfree)
+RCE_FREEDB  EQU 3                       ; ...that bit's number
+RCE_FCBQ    EQU 10h                     ; ...and the call is an FCB's records
+RCE_FCBQB   EQU 4
+RD_CALLOWN  EQU 101                     ; rd_f59 to fb_cres: the instance item
+                                        ; a question that lets go of DOS
+                                        ; needs (Data; RMCON2.INC, rd_inst)
 ERR_FAIL24  EQU 83                      ; 59h's code after a Fail
 ERR_CANTMAKE EQU 82                     ; 59h's code for a directory with
                                         ; no room (i21_failmk)
@@ -127,8 +134,9 @@ RD_STKLVL   EQU 3                       ; nesting levels rd_stkpsp remembers
 RD_STKSLOTS EQU 6                       ; stacks there are - see stk_take
 RD_LINEMIN  EQU 256                     ; the least room the stray stack is
                                         ; given in one slot - see rd_stks
-RD_INITLEN  EQU 1024                    ; the start-up code assembled in the
-                                        ; slots, above rd_lowkeep (RMSTK.INC)
+RD_INITLEN  EQU 1152                    ; the start-up code assembled in the
+                                        ; slots, above rd_lowkeep (RMSTK.INC):
+                                        ; with RD_KEEPLEN, 4 slots exactly
 RD_KEEPSLOTS EQU (RD_KEEPLEN + RD_INITLEN + RD_STKSIZE - 1) / RD_STKSIZE
 RD_KEEPMAP  EQU (1 SHL RD_KEEPSLOTS) - 1 ; the slots rd_lowkeep and that
                                         ; code are in - see rd_stks
@@ -167,6 +175,7 @@ RD_STKFLOAT EQU 1
 ENDIF
 ENDIF
 I21_MAX     EQU 6Dh
+I21_CFKEEPN EQU 6Ch                     ; i21_cfkeep's bits (i21_out)
 
 _RD     SEGMENT USE16 PUBLIC 'CODE'
         ASSUME  CS:_RD, DS:_RD, ES:NOTHING, SS:_RD
@@ -854,74 +863,10 @@ xt_sp       dw  0
 xt_end:
 ENDIF
 
-;=====================================================================
-; rd_lowsave - adopt the block below 64K that PM-DOS handed over, and
-;              keep the part of it this DOS reads.  CF set if there is
-;              no usable block.
-;
-; The block is the kernel's DOS data segment and everything in it is
-; the kernel's - its list of lists, its SDA, the file table and country
-; tables its boxes read.  RMDOS overwrites the first RL_LEN bytes of it
-; with its own versions of the same things for the length of the
-; excursion (RMINFO.INC, rd_sysinit), and THE KERNEL PUTS THEM BACK:
-; it keeps the RMH_LOWLEN bytes itself, above the megabyte, from the
-; handover to its recovery (PARK.INC, park_lowkeep).  This side used to
-; keep them in its own 64K and restore them on the way home - until the
-; twenty-six letters Windows' network maps to made the copy 4K and the
-; traced build no longer fitted the segment (2026-10-09).
-;
-; What is kept here is only what rd_sysinit and rd_chain read before
-; they write over it: the kernel's current directories for the drives
-; this DOS has volumes for, and NUL's next link - RD_KEEPLEN bytes from
-; the start, at the same offsets.  RMH_LOWLEN is still checked: no less
-; than RMDOS builds in, and no more than the kernel says it keeps.
-;=====================================================================
-rd_lowsave:
-        push    ax
-        push    cx
-        push    si
-        push    di
-        push    ds
-        push    es
-        mov     ax,[h_lowseg]
-        or      ax,ax
-        jz      rls_bad
-        mov     cx,[h_lowlen]
-        cmp     cx,RL_LEN
-        jb      rls_bad
-        cmp     cx,RL_SAVEMAX
-        ja      rls_bad
-        mov     [rd_lowseg],ax
-        mov     [rd_lowlen],cx
-        ; The country block's case-map far call (38h and 6501h hand it
-        ; out) points at the twelve bytes the kernel left in the block
-        ; for it, where the kernel points its own (GNLS_CASEMAP): a
-        ; character from 80h up comes back as the country's table has
-        ; it.  It was zero until WfW's network called it - a far call
-        ; to 0000:0000 runs the interrupt table as code - and a bare
-        ; far return while the table was the identity.
-        mov     word ptr [rd_country+12h],RL_NLSMAP
-        mov     word ptr [rd_country+14h],ax
-        mov     di,cs
-        mov     es,di
-        mov     di,OFFSET rd_lowkeep
-        mov     ds,ax
-        xor     si,si
-        mov     cx,RD_KEEPLEN
-        cld
-        rep     movsb
-        clc
-        jmp     short rls_out
-rls_bad:
-        stc
-rls_out:
-        pop     es
-        pop     ds
-        pop     di
-        pop     si
-        pop     cx
-        pop     ax
-        ret
+;--- rd_lowsave, which adopts the block below 64K and keeps what this
+;--- DOS reads of it, is in the start-up code in the slots (RMSTK.INC)
+;--- since 2026-12-23, with rd_hook13 and rs_layout: each runs once,
+;--- from rd_entry, and the bytes they had here are room for code.
 
 IFDEF RMDOS_MARK
 ;--- AL = a character, onto the screen and nowhere else.  CS overrides
@@ -1219,27 +1164,10 @@ i_iret:
 ;--- (RMINFO.INC, i2F_disk13): the way a driver - Windows' BLOCKDEV.386
 ;--- among them - puts itself in front of every disk call DOS makes.
 ;--- This is that hook, and this DOS's own INT 13h calls all come
-;--- through it.  rd_hook13 puts it in the table, rd_unhook13 takes it
-;--- out on the way home.
+;--- through it.  rd_hook13 puts it in the table (start-up code in the
+;--- slots, RMSTK.INC), rd_unhook13 takes it out on the way home.
 i13:
         jmp     dword ptr cs:[rd_orig13]
-
-rd_hook13:
-        push    eax
-        push    es
-        xor     ax,ax
-        mov     es,ax
-        cli
-        mov     eax,dword ptr es:[13h*4]
-        mov     dword ptr [rd_ivt13],eax        ; to put back
-        mov     dword ptr [rd_orig13],eax       ; Orig13 and Old13, the
-        mov     dword ptr [rd_old13],eax        ; BIOS's own both
-        mov     word ptr es:[13h*4],OFFSET i13
-        mov     word ptr es:[13h*4+2],cs
-        sti
-        pop     es
-        pop     eax
-        ret
 
 ; Only if the vector is still this one: anything that hooked INT 13h in
 ; front of it would have its own way back, and is not this DOS's to
@@ -1607,6 +1535,23 @@ ENDIF
         mov     si,bp                   ; our copy...
         mov     di,[bp+F_OWNOFF]        ; ...back into theirs
         mov     es,[bp+F_OWNSEG]
+        ; THE CALLER'S OWN CARRY for the calls that do not answer in it:
+        ; 00h-37h, 50h-55h, 61h, 62h, 64h and 6Bh, as MS-DOS 6.22 hands
+        ; them back in a WfW box, set or clear (KC61.TXT K3, N8): only
+        ; the calls that end through SYS_RET_OK or SYS_RET_ERR touch it
+        ; (DOS4SRC dos\ms_code.asm).  The prompt's map (VDM.INC,
+        ; vdm_cfkeep).  Until 2026-12-23 each of them that worked cleared
+        ; it here, and 18h, 1Dh, 1Eh, 20h, 53h, 61h, 64h and 6Bh set it.
+        movzx   ax,byte ptr es:[di+F_AX+1]      ; the call, as it was asked
+        cmp     al,I21_CFKEEPN                  ; (not EAX: the top half
+        jae     i21_cfans                       ; is the program's)
+        bt      word ptr [i21_cfkeep],ax
+        jnc     i21_cfans
+        mov     al,es:[di+F_FL]
+        xor     al,byte ptr [bp+F_FL]
+        and     al,FL_CF
+        xor     byte ptr [bp+F_FL],al   ; the caller's CF, the rest ours
+i21_cfans:
         mov     cx,F_LEN / 2
         cld
         rep     movsw
@@ -1627,6 +1572,14 @@ ENDIF
         pop     ds
         popa
         iret
+
+;--- i21_cfkeep - the calls whose carry is the caller's, a bit each from
+;--- 00h, as VDM.INC's vdm_cfkeep: 00h-37h, 50h-55h, 61h, 62h, 64h, 6Bh.
+;--- I21_CFKEEPN bits; BT reads the word of the bit, the last 60h-6Fh.
+i21_cfkeep  dd  0FFFFFFFFh              ; 00h-1Fh
+            dd  000FFFFFFh              ; 20h-37h
+            dd  0003F0000h              ; 50h-55h
+            dw  0816h                   ; 61h, 62h, 64h, 6Bh
 
 ;=====================================================================
 ; crit_in / crit_out - a DOSMGR critical section round every DOS call.
@@ -1667,7 +1620,10 @@ crit_out:
 ;                back itself before the INT - and the directory and FAT
 ;                windows, which may hold what it never wrote, are
 ;                forgotten.  Only the machine that was asked can be here:
-;                that call still holds the critical section.
+;                that call still holds the critical section - unless its
+;                question was about a server's lock, which lets go of
+;                it (rcr_mayfree, RMDISK.INC): then that call holds
+;                nothing to give back, and the new call keeps its own.
 ;=====================================================================
 crit_abandon:
         push    bx
@@ -1675,7 +1631,10 @@ crit_abandon:
         mov     bx,[rd_c24slot]
         call    stk_freeat
         dec     byte ptr [rd_stkdep]
+        btr     word ptr [rd_cerr],RCE_FREEDB
+        jc      cab_freed
         call    crit_out
+cab_freed:
         call    rd_bufdrop
         call    rs_abandon              ; 6Ch's mode, a lock's question, and
                                         ; the FCB calls' loans (RMSHARE.INC)
@@ -2072,6 +2031,59 @@ rd_netcf    db  0                       ; a redirector refused in this call
                                         ; (net_call; rd_netout at i21_out)
 rd_n2no     db  0                       ; this DOS's own redirector did
                                         ; (n2_fail; rs_end, rd_locbegin)
+; A CALL'S OWN, THROUGH A QUESTION THAT LETS GO OF DOS (2026-12-23): rd_f59
+; to fb_cres are one instance item (RMCON2.INC, rd_inst), because a read
+; or a write asked about a server's lock lets go of the critical section
+; for the question (rcr_mayfree, RMDISK.INC) and another box's call may
+; run before the asking call goes on.  The question, RMNET2.INC's trip
+; and RMFCB.INC's records were in the files that use them until then.
+cr24_ah     db  0                       ; rd_crit's question: its AH,
+cr24_drv    db  0                       ; ...AL,
+cr24_hdr    dd  0                       ; ...BP:SI,
+cr24_ds     dw  0                       ; ...and the caller's DS and ES,
+cr24_es     dw  0
+cr24_ss     dw  0                       ; ...on the caller's stack
+cr24_sp     dw  0
+n2_letter   db  0                       ; RMNET2.INC's call: the drive,
+n2_sftptr   dd  0                       ; the SFT a handle call is about, far
+n2_uptr     dd  0                       ; a read's destination or a write's
+                                        ; source (the caller's DTA), far
+n2_pathfn   dd  0                       ; a path op's REDIR_* function
+n2_crdisp   db  0                       ; open (0) or create/truncate (1)
+n2_handle   dd  0                       ; the driver's open-file handle
+n2_pos      dd  0                       ; a read's start position
+n2_total    dd  0                       ; bytes a read asked for
+n2_done     dd  0                       ; ...and moved so far
+n2_chunk    dd  0                       ; this slice's byte count
+n2_uflat    dd  0                       ; a read's or write's caller buffer, flat
+n2_dmax     dd  0                       ; ...the most one trip moves straight to or
+                                        ; from it (n2_dirmax), 0 = through n2_data
+fb_fptr     dw  0, 0                    ; RMFCB.INC's call: the FCB, past an
+                                        ; extended one's 7
+fb_isx      db  0                       ; an extended FCB
+fb_attr     db  0                       ; ...its attribute
+fb_drv      db  0                       ; the FCB's drive, 1-based
+fb_root     db  0                       ; fb_mkname: the root's, not the cwd's
+fb_new      db  0                       ; fb_open: a create
+fb_did      db  0                       ; 17h: 1 something went, 2 a share
+                                        ; refused one
+fb_hit      db  0                       ; 13h: 1 something matched, 2 it
+                                        ; stayed
+fb_why      dw  0                       ; ...and why it did not go
+fb_op       db  0                       ; fb_io: FBO_*
+fb_err      db  0                       ; ...FBE_*, AL's answer
+fb_isdev    db  0                       ; ...the entry is a device
+fb_mode     dw  0                       ; fb_open's mode
+fb_crec     dw  0                       ; records asked for
+fb_rsz      dw  0                       ; ...of this size
+fb_crr      dw  0                       ; records moved
+fb_rpos     dd  0                       ; the record
+fb_bpos     dd  0                       ; ...as a byte
+fb_cbyte    dd  0                       ; bytes asked for
+fb_cres     dd  0                       ; ...and moved
+IF (OFFSET fb_cres + 4 - OFFSET rd_f59) NE RD_CALLOWN
+        .ERR    <RMDOS.ASM: rd_f59 to fb_cres are one instance item (RMCON2.INC, rd_inst): keep them RD_CALLOWN bytes in a row>
+ENDIF
 rd_verify   db  0
 rd_brkchk   db  0                       ; BREAK: 33h, and RMHF_BREAK at entry
 rd_charco   dw  0                       ; characters out, for con_outchk

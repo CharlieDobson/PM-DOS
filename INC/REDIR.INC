@@ -53,7 +53,9 @@ REDIR_COMMIT    EQU     25              ; OP56: 68h of NR_HANDLE (to the server'
 ; (3Ch and 5Bh 02h); NR_ATTR in = a create's attributes; status 32 is a
 ; sharing refusal.  NR_NOOPLOCK in NR_COUNT: ask the server for no oplock
 ; (a MOUNT image's open, IMAGE.INC img_netopen).  REDIR_MOUNT's
-; NR_TIMEDATE in = the DOS clock.
+; NR_TIMEDATE in = the DOS clock.  REDIR_WRITE's NR_SIZELO in = what is
+; left of the caller's call from this request on, 0 when the request is
+; the whole call: the range a lock is asked about over (REDIR.H).
 NR_NOOPLOCK     EQU     100h
 NR_OPEN         EQU     0
 NR_OVERWRITEIF  EQU     1

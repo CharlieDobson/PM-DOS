@@ -371,6 +371,13 @@ md_ours:
         jc      md_nopath
         call    rn_badname
         jc      md_bad
+        ; NONE DEEPER THAN A CURRENT DIRECTORY CAN BE: 5 for a name past 66
+        ; characters, as $MKDIR's Check_PathLen refuses it (DOS4SRC
+        ; dos\path.asm; MS-DOS 6.22 in a WfW box, SN6, 2026-12-23), so
+        ; that CD reaches every directory there is.  Until then this made
+        ; one that no CD could stand in.
+        cmp     word ptr [rc_nul],OFFSET rd_canbuf + RC_DIRMAX
+        ja      md_access
         mov     [rn_vol],si
         mov     dword ptr [rn_parent],ebx
         call    dir_findfcb

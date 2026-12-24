@@ -3348,12 +3348,22 @@ static int do_write( redir_req *r )
     const uint8_t *src = (const uint8_t *)r->bufptr;
     uint32_t off_lo = r->pos_lo, off_hi = r->pos_hi;
     unsigned int want = r->count, done = 0, base;
+    uint32_t ask;
 
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) { r->status = E_ACCESS; return 0; }
     s = g_sess[drive];
     if ( slot < 0 || slot >= NET_OPEN_MAX || !slot_ok( s, slot ) ) { r->status = E_NOHANDLE; return 0; }
     if ( opl_lostcall( s, slot, r ) ) return 0;
     if ( file_ready( s, slot ) != 0 ) { r->status = E_ACCESS; return 0; }
+    /* THE CALL'S WHOLE RANGE IS WHAT THE LOCK QUESTIONS BELOW ARE ABOUT
+       (RM66, 2026-12-23; FS63.TXT D9).  RMDOS sends a DOS box's write in
+       trips of PMDOS.386's transfer buffer, each a request of its own,
+       and size_lo says what is left of the call from this trip on
+       (RMNET2.INC, n2_rwtrip): another program's lock past the first
+       trip refuses the call before a byte of it is written, as Windows
+       for Workgroups' one request is refused.  A caller that sends the
+       call whole leaves size_lo 0, and the request is the call. */
+    ask = ( r->size_lo > want ) ? r->size_lo : want;
     fh = &s->open[slot].fh;
     s->open[slot].did |= OPL_DIDWRITE;
     /* a file growing to 4GB or past it keeps nothing here (OPLOCKS) */
@@ -3370,8 +3380,8 @@ static int do_write( redir_req *r )
         return 0;
     }
 
-    /* a lock in the way, as for a read (do_read) */
-    if ( off_hi == 0 && lk_inway( drive, slot, r->owner, off_lo, want ) ) {
+    /* a lock in the way, as for a read (do_read): of the call (ask) */
+    if ( off_hi == 0 && lk_inway( drive, slot, r->owner, off_lo, ask ) ) {
         r->status = E_LOCKVIOL; return 0;
     }
     /* UNDER THE OPLOCK a write of up to a page is gathered (OPLOCKS); a
@@ -3383,10 +3393,11 @@ static int do_write( redir_req *r )
         return 0;
     }
     if ( opl_lostcall( s, slot, r ) ) return 0;     /* the run before it was lost */
-    /* MORE THAN ONE PIECE: the range asked about whole first (wr_ask) */
-    if ( s->open[slot].opl != OPL_HOME && off_hi == 0 && off_lo + want > off_lo &&
-         want > wr_piece( s ) ) {
-        r->status = wr_ask( s, drive, slot, r->owner, off_lo, want );
+    /* MORE THAN ONE PIECE: the range asked about whole first (wr_ask), the
+       call's (ask) */
+    if ( s->open[slot].opl != OPL_HOME && off_hi == 0 && off_lo + ask > off_lo &&
+         ask > wr_piece( s ) ) {
+        r->status = wr_ask( s, drive, slot, r->owner, off_lo, ask );
         if ( r->status != 0 ) return 0;
     }
     base = sess_as( s, r->owner );

@@ -560,6 +560,173 @@ rsi_cdmark:
 rcm_out:
         ret
 
+;--- MORE START-UP CODE (2026-12-23).  rd_lowsave (RMDOS.ASM's),
+;--- rd_hook13 (RMDOS.ASM's) and rs_layout (RMSHARE.INC's) run once
+;--- each, from rd_entry or rd_layout, while rd_stkmap says RD_KEEPMAP,
+;--- and were moved here to give the code in front of the slots and
+;--- behind them room.  rd_lowsave writes rd_lowkeep, which is below
+;--- this code, and nothing above it.
+
+;=====================================================================
+; rd_lowsave - adopt the block below 64K that PM-DOS handed over, and
+;              keep the part of it this DOS reads.  CF set if there is
+;              no usable block.
+;
+; The block is the kernel's DOS data segment and everything in it is
+; the kernel's - its list of lists, its SDA, the file table and country
+; tables its boxes read.  RMDOS overwrites the first RL_LEN bytes of it
+; with its own versions of the same things for the length of the
+; excursion (rd_sysinit), and THE KERNEL PUTS THEM BACK: it keeps the
+; RMH_LOWLEN bytes itself, above the megabyte, from the handover to
+; its recovery (PARK.INC, park_lowkeep).  This side used to keep them
+; in its own 64K and restore them on the way home - until the
+; twenty-six letters Windows' network maps to made the copy 4K and the
+; traced build no longer fitted the segment (2026-10-09).
+;
+; What is kept here is only what rd_sysinit and rd_chain read before
+; they write over it: the kernel's current directories for the drives
+; this DOS has volumes for, and NUL's next link - RD_KEEPLEN bytes from
+; the start, at the same offsets.  RMH_LOWLEN is still checked: no less
+; than RMDOS builds in, and no more than the kernel says it keeps.
+;=====================================================================
+rd_lowsave:
+        push    ax
+        push    cx
+        push    si
+        push    di
+        push    ds
+        push    es
+        mov     ax,[h_lowseg]
+        or      ax,ax
+        jz      rls_bad
+        mov     cx,[h_lowlen]
+        cmp     cx,RL_LEN
+        jb      rls_bad
+        cmp     cx,RL_SAVEMAX
+        ja      rls_bad
+        mov     [rd_lowseg],ax
+        mov     [rd_lowlen],cx
+        ; The country block's case-map far call (38h and 6501h hand it
+        ; out) points at the twelve bytes the kernel left in the block
+        ; for it, where the kernel points its own (GNLS_CASEMAP): a
+        ; character from 80h up comes back as the country's table has
+        ; it.  It was zero until WfW's network called it - a far call
+        ; to 0000:0000 runs the interrupt table as code - and a bare
+        ; far return while the table was the identity.
+        mov     word ptr [rd_country+12h],RL_NLSMAP
+        mov     word ptr [rd_country+14h],ax
+        mov     di,cs
+        mov     es,di
+        mov     di,OFFSET rd_lowkeep
+        mov     ds,ax
+        xor     si,si
+        mov     cx,RD_KEEPLEN
+        cld
+        rep     movsb
+        clc
+        jmp     short rls_out
+rls_bad:
+        stc
+rls_out:
+        pop     es
+        pop     ds
+        pop     di
+        pop     si
+        pop     cx
+        pop     ax
+        ret
+
+;--- rd_hook13 - i13 (RMDOS.ASM) into the interrupt table as IO.SYS's
+;--- hook on INT 13h, with the BIOS's vector as Orig13 and Old13 and
+;--- kept to put back (rd_unhook13).  Every register kept.
+rd_hook13:
+        push    eax
+        push    es
+        xor     ax,ax
+        mov     es,ax
+        cli
+        mov     eax,dword ptr es:[13h*4]
+        mov     dword ptr [rd_ivt13],eax        ; to put back
+        mov     dword ptr [rd_orig13],eax       ; Orig13 and Old13, the
+        mov     dword ptr [rd_old13],eax        ; BIOS's own both
+        mov     word ptr es:[13h*4],OFFSET i13
+        mov     word ptr es:[13h*4+2],cs
+        sti
+        pop     es
+        pop     eax
+        ret
+
+;--- RMSHARE.INC's owner table: one entry for each entry of the file
+;--- table -----------------------------------------------------------
+RSO_UID         EQU     0               ; dw  User_ID of the machine
+RSO_PSP         EQU     2               ; dw  and the PSP that opened it
+RSO_LEN         EQU     4
+RSO_GONE        EQU     0FFFFh          ; RSO_UID: its machine is gone
+
+;--- ...and its lock table -------------------------------------------
+RSL_SFT         EQU     0               ; dw  the entry it is on, 0 = free
+RSL_UID         EQU     2               ; dw  who took it: the machine
+RSL_PSP         EQU     4               ; dw  ...and the program
+RSL_START       EQU     6               ; dd  the first byte
+RSL_END         EQU     10              ; dd  one past the last, saturated
+RSL_LEN         EQU     14
+
+;=====================================================================
+; rs_layout - rd_layout's: the owner table and the lock table, after
+;             the file table's second block and the pool's tags,
+;             zeroed.  An owner for each entry of the first block and of
+;             the pool (sft_borrow), which follows it.  As many locks as
+;             the kernel's SHARE= says, or as fit before RD_TAILEND if
+;             that is fewer.  With SHARE=OFF, or no room for the owners
+;             (a trace build's file table may take it all), none of it.
+;=====================================================================
+rs_layout:
+        pusha
+        push    es
+        push    cs
+        pop     es
+        xor     ax,ax
+        mov     byte ptr [rs_on],al
+        mov     [rs_nlk],ax
+        mov     [rs_held],ax
+        mov     di,[rd_nback]
+        shl     di,2                    ; SBT_LEN each
+        add     di,[rd_btagp]           ; past the second block and the tags
+        mov     [rs_ownp],di
+        mov     ax,[rd_nsft]
+        add     ax,[rd_nback]
+        shl     ax,2                    ; RSO_LEN each
+        add     ax,di
+        jc      rly_none
+        cmp     ax,RD_TAILEND
+        ja      rly_none
+        mov     [rs_lockp],ax
+        mov     bx,word ptr [rd_rows + RMX_SHARE]
+        or      bx,bx
+        jz      rly_none                ; SHARE=OFF
+        mov     cx,RD_TAILEND
+        sub     cx,ax
+        mov     ax,cx                   ; the room left...
+        xor     dx,dx
+        mov     cx,RSL_LEN
+        div     cx                      ; ...in locks
+        cmp     bx,ax
+        jbe     rly_count
+        mov     bx,ax
+rly_count:
+        mov     [rs_nlk],bx
+        mov     byte ptr [rs_on],1
+        imul    cx,bx,RSL_LEN
+        add     cx,[rs_lockp]
+        sub     cx,di                   ; both tables, from the owners'
+        xor     al,al
+        cld
+        rep     stosb
+rly_none:
+        pop     es
+        popa
+        ret
+
 rd_initend:                             ; the end of the start-up code
 IF (rd_initend - rd_lowkeep) GT RD_KEEPLEN + RD_INITLEN
         .ERR    <RMSTK.INC: the start-up code in the slots is more than RD_INITLEN>

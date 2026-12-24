@@ -834,6 +834,10 @@ ENDIF
 ; retry writes from are one copy for every VM; letting another machine
 ; into this DOS while the user decides would let it overwrite them.  A
 ; handler must keep to the console and 59h, as DOS has always said.
+; BUT NOT THROUGH A SERVER'S LOCK (2026-12-23): rcr_mayfree and
+; rcr_retake, below, let go of it and take it back round that question,
+; for a read or a write, as Windows for Workgroups' redirector does
+; under MS-DOS 6.22.  Nothing of a disk's is in that call's hands.
 ;
 ; rd_ncrit (RMNET3.INC) asks the same question for a redirector's drive.
 ;=====================================================================
@@ -936,6 +940,7 @@ rcr_place:
         call    sda_sync
         mov     [rd_c24ss],ss
         mov     [rd_c24sp],sp
+        call    rcr_mayfree             ; a server's lock: DOS let go of
 
         mov     ah,[cr24_ah]
         mov     al,[cr24_drv]
@@ -955,6 +960,7 @@ rcr_place:
         sti
         push    cs
         pop     ds
+        call    rcr_retake              ; ...and taken back
         mov     byte ptr [rd_errmode],0
         inc     byte ptr [rd_indos]
         call    sda_sync
@@ -1003,6 +1009,54 @@ rcr_quiet:
         mov     al,CRA_FAIL
         ret
 
+;--- rcr_mayfree - rd_crit's, once DOS is published as out of the call:
+;--- a lock at a server in the way of a read or a write (n2_lockask's
+;--- 21h) lets go of the critical section for the question, as Windows
+;--- for Workgroups' redirector lets go of MS-DOS 6.22 then (FS63.TXT,
+;--- 4.3): another box's calls go on while the user decides.  3Fh, 40h
+;--- and an FCB's records alone; every other question keeps hold of it.
+;--- What the asking call reads when it goes on is each box's (rd_inst,
+;--- RMCON2.INC).  ES:BX = MS-DOS's frame, the call's AH in it.  AX lost.
+rcr_mayfree:
+        cmp     byte ptr [rd_xcode],21h
+        jne     rmf_out
+        mov     al,es:[bx+UE_AX+1]      ; the call
+        mov     ah,RCE_FREED OR RCE_FCBQ
+        call    fb_isio
+        je      rmf_free                ; an FCB's records
+        mov     ah,RCE_FREED
+        sub     al,3Fh
+        cmp     al,1
+        ja      rmf_out                 ; not 3Fh or 40h
+rmf_free:
+        or      [rd_cerr],ah
+        jmp     crit_out
+rmf_out:
+        ret
+
+;--- rcr_retake - after the handler: the critical section taken back if
+;--- rcr_mayfree let go of it, and this box's published state read in
+;--- again (sda_pull), as con_kwait does round its wait.  A Retry for an
+;--- FCB whose file table entry went to another program's FCB meanwhile
+;--- (the fifth open closes the one used longest ago, fb_slot) is a Fail,
+;--- and the entry is not touched.  AL = the answer, kept but for that.
+rcr_retake:
+        btr     word ptr [rd_cerr],RCE_FREEDB
+        jnc     rrt_out
+        call    crit_in
+        call    sda_pull
+        btr     word ptr [rd_cerr],RCE_FCBQB
+        jnc     rrt_out
+        cmp     al,CRA_RETRY
+        jne     rrt_out
+        pusha
+        call    fb_bound                ; CF: the FCB's entry is gone
+        popa
+        jnc     rrt_out
+        mov     al,CRA_FAIL
+rrt_out:
+        ret
+
 ;--- cr24_area - CL = where the sector EAX of the volume SI lies: 0 the
 ;--- boot area, 1 the FAT, 2 a FAT12/16 root, 3 the data.  A FAT32 root
 ;--- is a cluster chain in the data area, and that is what it is called.
@@ -1033,13 +1087,9 @@ rd_blkdev   dd  -1
 rd_devnop:
         retf
 
-cr24_ah       db  0
-cr24_drv      db  0
-cr24_hdr      dd  0
-cr24_ds       dw  0
-cr24_es       dw  0
-cr24_ss       dw  0
-cr24_sp       dw  0
+; (cr24_ah to cr24_sp, the question rd_crit asks, are each box's since
+; 2026-12-23, with the rest of a call that a server's lock question lets
+; go of DOS for: RMDOS.ASM's Data, after rd_n2no)
 rcr_net       dw  0                     ; rd_ncrit's AX
 rcr_isnet     db  0                     ; 1: rd_ncrit or rd_ccrit asked
 rcr_hdp       dw  0                     ; ...with this header (BP:SI;

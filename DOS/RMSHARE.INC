@@ -72,75 +72,10 @@ RS_MINLK        EQU     20              ; the build keeps room for this many
                                         ; locks: SHARE.EXE's /L: default
 RS_PDGONE       EQU     5               ; PMDOS.386's PDAPI_GONE
 
-;--- the owner table: one entry for each entry of the file table ------
-RSO_UID         EQU     0               ; dw  User_ID of the machine
-RSO_PSP         EQU     2               ; dw  and the PSP that opened it
-RSO_LEN         EQU     4
-RSO_GONE        EQU     0FFFFh          ; RSO_UID: its machine is gone
-
-;--- the lock table --------------------------------------------------
-RSL_SFT         EQU     0               ; dw  the entry it is on, 0 = free
-RSL_UID         EQU     2               ; dw  who took it: the machine
-RSL_PSP         EQU     4               ; dw  ...and the program
-RSL_START       EQU     6               ; dd  the first byte
-RSL_END         EQU     10              ; dd  one past the last, saturated
-RSL_LEN         EQU     14
-
-;=====================================================================
-; rs_layout - rd_layout's: the owner table and the lock table, after
-;             the file table's second block and the pool's tags,
-;             zeroed.  An owner for each entry of the first block and of
-;             the pool (sft_borrow), which follows it.  As many locks as
-;             the kernel's SHARE= says, or as fit before RD_TAILEND if
-;             that is fewer.  With SHARE=OFF, or no room for the owners
-;             (a trace build's file table may take it all), none of it.
-;=====================================================================
-rs_layout:
-        pusha
-        push    es
-        push    cs
-        pop     es
-        xor     ax,ax
-        mov     byte ptr [rs_on],al
-        mov     [rs_nlk],ax
-        mov     [rs_held],ax
-        mov     di,[rd_nback]
-        shl     di,2                    ; SBT_LEN each
-        add     di,[rd_btagp]           ; past the second block and the tags
-        mov     [rs_ownp],di
-        mov     ax,[rd_nsft]
-        add     ax,[rd_nback]
-        shl     ax,2                    ; RSO_LEN each
-        add     ax,di
-        jc      rly_none
-        cmp     ax,RD_TAILEND
-        ja      rly_none
-        mov     [rs_lockp],ax
-        mov     bx,word ptr [rd_rows + RMX_SHARE]
-        or      bx,bx
-        jz      rly_none                ; SHARE=OFF
-        mov     cx,RD_TAILEND
-        sub     cx,ax
-        mov     ax,cx                   ; the room left...
-        xor     dx,dx
-        mov     cx,RSL_LEN
-        div     cx                      ; ...in locks
-        cmp     bx,ax
-        jbe     rly_count
-        mov     bx,ax
-rly_count:
-        mov     [rs_nlk],bx
-        mov     byte ptr [rs_on],1
-        imul    cx,bx,RSL_LEN
-        add     cx,[rs_lockp]
-        sub     cx,di                   ; both tables, from the owners'
-        xor     al,al
-        cld
-        rep     stosb
-rly_none:
-        pop     es
-        popa
-        ret
+;--- THE OWNER TABLE AND THE LOCK TABLE (RSO_ and RSL_), AND rs_layout,
+;--- which lays the two out, are in the start-up code in the slots
+;--- (RMSTK.INC) since 2026-12-23: rs_layout runs once, from rd_layout,
+;--- and wasm cannot use an EQU in front of where it is defined.
 
 ;=====================================================================
 ; rs_open - sub_open's and sub_create's, before the entry dir_findfcb
@@ -407,6 +342,28 @@ rsio_out:
         ret
 
 ;---------------------------------------------------------------------
+; rs_trunc - a write of nothing through the entry SI, [rd_iowr] 1: the
+;          file cut or stretched at SFT_POS.  Another program's lock in
+;          FFFFh bytes from there is in the way, as DOS looks for one
+;          (DOS4SRC dos\disk.asm, CHECK_WRITE_LOCK, "the whole file"):
+;          asked about as a write's is (rs_iochk), and nothing is cut
+;          when it stays, as on MS-DOS 6.22 in a WfW box (FS63.TXT D4).
+;          A cut that goes on is a write, dated by the clock.  -> CF and
+;          AX as file_io's; ECX = 0.  40h's and 28h's (f40_trunc,
+;          fbwr_file); they cut inside such a lock until 2026-12-23.
+;---------------------------------------------------------------------
+rs_trunc:
+        dec     cx                      ; FFFFh bytes: CX was 0
+        call    rs_iochk                ; (ECX = 0 after a refusal)
+        jc      rtc_out
+        inc     cx
+        call    sft_touch
+        call    file_trunc              ; (and rs_cut, for the other opens)
+        clc
+rtc_out:
+        ret
+
+;---------------------------------------------------------------------
 ; rs_iochk - may ECX bytes at SFT_POS of the entry SI be read or written
 ;            ([rd_iowr])?  CF, AX = 21h and ECX = 0 if a lock somebody
 ;            else took is in the way: "somebody else" is any other
@@ -438,6 +395,20 @@ rsck_held:
         call    rs_idsft
         mov     eax,dword ptr [si+SFT_POS]
         mov     [rs_lo],eax
+        ; A READ AS FAR AS THE END OF THE FILE, and none from there on:
+        ; DOS cuts the count to the end before it looks for a lock
+        ; (DOS4SRC dos\disk2.asm, DISKREAD), so a lock past the end is not
+        ; in the way, as on MS-DOS 6.22 in a WfW box (FS63.TXT D3; the
+        ; kernel's share_rwchk).  Until 2026-12-23 one was asked about.
+        cmp     byte ptr [rd_iowr],0
+        jne     rsck_span
+        mov     edx,dword ptr [si+SFT_SIZE]
+        sub     edx,eax
+        jbe     rsck_free               ; at the end or past it: nothing
+        cmp     ecx,edx
+        jbe     rsck_span
+        mov     ecx,edx
+rsck_span:
         add     eax,ecx
         jnc     rsck_end
         mov     eax,0FFFFFFFFh

@@ -48929,3 +48929,96 @@ the agent's files byte for byte, and nothing else; a plain run matched
 137 x 7 and both display rows; NLSTESTS matched.  375 warnings.
 IMAGES; the VM's HD16 and HD32 with PMDOS.SYS and MEM.EXE, and
 PMDOS.IMG whole from IMAGES; the VM's boot check the same.
+RMDOS: ROOM FIRST; A SERVER'S LOCK QUESTION LETS OTHER BOXES IN; CUTS
+AND READS ROUND A LOCK; 63-CHARACTER DIRECTORIES; THE CALLER'S CARRY;
+A SPLIT BOX WRITE ASKED WHOLE (2026-12-23; AFTER-REVIEW.TXT items 63
+Q-A D3 D4 Q-F, 61 SN6 Q2; C:\Temp\pmk\rm66\RM66.TXT)
+
+WHAT WAS WRONG.
+  RMDOS had 5 bytes free in front of its stack slots and 11 behind.
+  Q-A: while one box was asked about another program's lock at a
+  server, no other box got into DOS, so a box that would free the lock
+  never ran and the Retries all failed.
+  D4: in a box, 28h and 40h with CX = 0 cut a file inside another
+  program's lock, with no question.
+  D3: in a box, 27h and 3Fh whose count ran past the end of the file
+  asked about a lock past the end, and failed.
+  SN6: a WfW box could not reach a file in a 63-character directory
+  (COPY copied nothing, DIR listed nothing, ENVD was not found), and
+  MD made a 64-character directory no CD could stand in.
+  Q2: in a box every call that worked cleared CF, and 18h, 1Dh, 1Eh,
+  20h, 53h, 61h, 64h and 6Bh set it.
+  Q-F: a box write over 32,768 bytes into a range with another
+  program's lock past the first 32K wrote those 32K, then failed.
+
+WHAT 6.22 DOES, measured 2026-12-23 in a WfW 3.11 box in QEMU:
+  Q-A: on TROLLA the holder box sees the asker's flag while the asker
+  is asked; the asker's next Retry reads once the lock goes; Fail ends
+  it with nothing read.
+  D4: 28h and 40h with CX = 0 ask INT 24h (AH 1Fh) when another
+  program's lock is in the FFFFh bytes from the position; Fail keeps
+  the size, CF=1 AX=5 (40h), AL=1 (28h).
+  D3: a read is cut to the end of the file first; a lock past the end
+  is not asked about (100 bytes of a 3,100-byte file from 3000).
+  SN6: names in a 63-character directory work (79 characters and the
+  NUL); MD of a 64-character directory and of anything in one says 5;
+  CD to one deeper says 3; ENVD runs by its full name.
+  Q2: 00h-37h, 50h-55h, 61h, 62h, 64h and 6Bh hand back the caller's
+  CF, set or clear.
+  Q-F: the 64K write is refused with nothing written, the lock past
+  32K or short of it.
+
+WHAT CHANGED.
+  - Room: rd_lowsave, rd_hook13 and rs_layout, run once at start-up,
+went into the start-up code in the slots (RD_INITLEN 1,152).  Room
+120 in front and 117 behind; 30 and 28 after the items below.
+  - Q-A: rd_crit lets go of the critical section for a question about
+a server's lock in a 3Fh, a 40h or an FCB record call (rcr_mayfree)
+and takes it back after (rcr_retake), as con_kwait does round a key.
+What such a call reads when it goes on is each box's: one instance
+item of 101 bytes from rd_f59 (rd_inst's, made longer).  An FCB whose
+table entry went to another program meanwhile gets Fail for Retry.
+  - D4: rs_trunc asks about FFFFh bytes from the position before a cut
+(40h and 28h).  A cut that works is at 59h locus 2, as 6.22's.
+  - D3: rs_iochk cuts a read's range to the end of the file.
+  - SN6: rd_canon lets a local name be 79 characters and the NUL
+(RC_LOCAL - 13); MD refuses a directory past 66 characters with 5, and
+CD's check is the same compare (rc_nul, RC_DIRMAX).
+  - Q2: i21_out puts the caller's CF back for the calls in i21_cfkeep,
+VDM.INC's map at the prompt.
+  - Q-F: RMNET2 sends what is left of the call in NR_SIZELO with each
+write trip; SMBFS's do_write asks about that whole range first.
+  Routines: RMDISK.INC rd_crit, rcr_mayfree, rcr_retake (new);
+RMDOS.ASM crit_abandon, i21_out, i21_cfkeep (new); RMSHARE.INC rs_trunc
+(new), rs_iochk; RMFCB.INC fbwr_file; RMFILE2.INC fn40, fn3B; RMFILE.INC
+rd_canon; RMNAME.INC fn39; RMNET2.INC n2_rwtrip; RMSTK.INC rd_lowsave,
+rd_hook13, rs_layout (moved); SMBFS.C do_write.
+  Files: DOS\RMDOS.ASM, DOS\RMSTK.INC, DOS\RMSHARE.INC, DOS\RMDISK.INC,
+DOS\RMCON2.INC, DOS\RMNET2.INC, DOS\RMFCB.INC, DOS\RMFILE.INC,
+DOS\RMFILE2.INC, DOS\RMNAME.INC, DRV\SMBFS\SMBFS.C.
+
+TESTED.  In QEMU, WfW 3.11 boxes, 6.22 and PM-DOS before and after.
+On TROLLA, three boxes at once (holder, looker, asker): the asker's
+read works after 22 Retries once the holder frees the lock (before: 41
+Retries, Fail, the holder stalled); the lock kept, 40 Retries end in
+Fail as on 6.22; the 64K write with the lock just past 32K and just
+short of it writes nothing (before: 32K written past 32K).  On C:,
+FS63 /P line for line as 6.22's but 59h's locus after a lock refusal
+(02, 6.22 01, as before).  SN6 and EXQ in the 63-character directory
+as 6.22, but ENVD typed by its full name (COMMAND.COM's VERB_MAX).
+KC61's FLG.COM: every flag as 6.22's, AX of every call as before.
+Box memory 493,056 (493,072 with the network), the prompt 616,512,
+before and after.  RUNTESTS: SFTSCAN.OUT moved on the seven CPU rows
+(addresses inside RMDOS), nothing else; NLSTESTS matched.
+
+  NEW SIZES: BIN\RMDOS.SYS 59,027 (59,044); BIN\SMBFS.SYS 81,208
+  (81,176).  PMDOS.SYS and PMDOS.386 the same.  Build: 375 warnings,
+  4 "error" lines, no "find:", "IMAGES\MULTI.IMG ready."
+Merged here on 2e5790a: the eleven files the agent's; BIN\RMDOS.SYS and
+SMBFS.SYS the agent's bytes; no other file in BIN changed.  INC\REDIR.H
+and INC\REDIR.INC say REDIR_WRITE's size_lo is an input now (comments
+only, no byte changed).  RUNTESTS -All -Update moved SFTSCAN.OUT on the
+seven CPU rows, the agent's files byte for byte, and nothing else; a
+plain run matched 137 x 7 and both display rows; NLSTESTS matched.  375
+warnings.  IMAGES; the VM's HD16 and HD32 with RMDOS.SYS and SMBFS.SYS,
+and PMDOS.IMG whole from IMAGES; the VM's boot check the same.

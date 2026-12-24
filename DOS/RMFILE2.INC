@@ -1456,15 +1456,15 @@ f40_ours:
         ; into a read-only file's data too (LOC5.TXT).
         test    byte ptr [si+SFT_MODE],3
         jz      f40_deny
+        mov     byte ptr [rd_iowr],1
         or      ecx,ecx
         jz      f40_trunc
-        mov     byte ptr [rd_iowr],1
         call    file_io                 ; (dated there: rs_io)
         jc      f40_ioerr
         jmp     i21_okcx
 f40_trunc:
-        call    sft_touch               ; a cut is a write too
-        call    file_trunc
+        call    rs_trunc                ; unless a lock is in the way,
+        jc      f40_ioerr               ; and dated (RMSHARE.INC)
         jmp     i21_okw0
 
 ;--- sft_touch - SI = an SFT that is about to be written: from now on
@@ -2156,15 +2156,8 @@ f3B_here:
         ; prompt of $P never moved; and since relative paths now start
         ; from this text (rd_canon), it is the directory, not a label.
         ; rd_canbuf still holds what rd_path walked: "D:\" and the rest.
-        mov     si,OFFSET rd_canbuf + 3
-        mov     cx,64
-f3B_len:
-        cmp     byte ptr [si],0
-        je      f3B_fits
-        inc     si
-        loop    f3B_len
-        jmp     short f3B_nopath        ; longer than a DOS path may be
-f3B_fits:
+        cmp     word ptr [rc_nul],OFFSET rd_canbuf + RC_DIRMAX
+        ja      f3B_nopath              ; longer than a DOS path may be
         mov     al,byte ptr [rp_drv]
         movzx   di,al
         mov     ax,CDS_LEN
