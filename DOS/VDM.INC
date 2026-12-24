@@ -3200,7 +3200,7 @@ IFDEF EXIT_TRACE
         XTMARK32 66,05Ah                ; 'Z'
 ENDIF
         mov     byte ptr [vdm_ctx+V86C_EAX],al
-        jmp     vdm_term
+        jmp     vdm_termlvl                     ; the program, not a child PSP
 
 ;--- The excursion did not happen: no RMDOS.SYS, no room for it, or a
 ;--- file still open.  Say so, because the guest is about to act on a
@@ -3231,11 +3231,27 @@ vdm_dos:
 vdm_dos_go:
         call    i21_none                        ; no such function: AL = 0
         jc      vdm_nofn                        ; and nothing else (INT21.INC)
+        ; 64h AND 33h WITH AL 3 OR 4 ARE ANSWERED BEFORE MS-DOS'S
+        ; DISPATCHER, by an IRET with AL as it came: 64h only notes AL as
+        ; its printer flag, and $SET_CTRL_C_TRAPPING has nothing for 3 and
+        ; 4 (DOS4SRC dos\disp.asm).  AH, the flags and 59h - its locus too
+        ; - as they came; measured, 6.22 at the prompt and in a box (KC61
+        ; QX).  The kernel answered AX 1 until 2026-12-23 (item 61 Q1).
+        cmp     al,64h
+        je      vdm_loop
+        cmp     al,33h
+        je      vdm_dos33
+vdm_dos_disp:
         push    eax
         mov     eax,dword ptr [vdm_ctx+V86C_EAX]
         call    sda_callin                      ; SDA+1Ah and 1Ch (WINDOWS.INC)
         pop     eax
         call    loc_begin                       ; 59h's locus (INT21.INC)
+        ; 18h 1Dh 1Eh 20h 61h AND 6Bh ARE IN 6.22'S TABLE AND DO NOTHING:
+        ; AL = 0, and AH, the flags and 59h's code as they came, its locus
+        ; put back to 1 as for any call (measured, KC61 QX; item 61 Q1).
+        bt      dword ptr ds:[vdm_idlefn],eax
+        jc      vdm_nofn
         cmp     al,4Ch
         je      vdm_term
         cmp     al,00h
@@ -3250,6 +3266,10 @@ vdm_dos_go:
         je      vdm_dealloc
         cmp     al,4Ah
         je      vdm_setblock
+        cmp     al,55h                          ; a child PSP made current:
+        je      vdm_childpsp                    ; a program's, not a driver's
+        cmp     al,5Eh
+        je      vdm_machname
 vdm_dos_v86:                             ; dl_excur comes in here
         cmp     al,62h
         je      vdm_getpsp
@@ -3259,6 +3279,8 @@ vdm_dos_v86:                             ; dl_excur comes in here
         je      vdm_setpsp
         cmp     al,26h
         je      vdm_newpsp
+        cmp     al,53h
+        je      vdm_setdpb
         cmp     al,2Fh
         je      vdm_getdta
         cmp     al,34h
@@ -3723,6 +3745,510 @@ vdm_newpsp:
 vnp_deny:
         mov     ax,ERR_ACCESS
         jmp     vdm_failax
+
+; 55h - a child PSP at DX:0000, made the current PSP, as MS-DOS 6.22
+; makes one (DOS4SRC dos\misc.asm, $Dup_PDB and SETMEM; measured at
+; 6.22's prompt, KC61 P55): the current PSP's 256 bytes; its first
+; twenty handles held again, each slot's count up by one, but FFh for
+; one opened no-inherit and for a closed one (jft_inherit, as at an
+; EXEC); the current PSP at 16h; [2] = SI and SETMEM's own (vdm_setmem),
+; AL its answer; at 40h the version a program SETVER does not list, as
+; 26h's (vdm_newpsp).  DX is the current PSP from here on.  AH, the
+; flags and the other registers come back as they went in.
+;
+; AND DOS'S FRAME ON THE CALLER'S STACK, which 6.22 leaves at every
+; INT 21h: AX (AL the answer), BX, CX, DX, SI, DI, BP, DS, ES and the
+; INT's IP, CS and flags, 18h bytes under SP, with SS:SP of it at 2Eh
+; in the current PSP before the copy, so in the child's too.  The
+; child's end comes back to it (vdm_kidend).  PM-DOS writes it for this
+; call alone.
+;
+; Until 2026-12-23 55h failed here (AX = 1, CF; AFTER-REVIEW item 61
+; N3).  NOT 6.22'S: memory the guest could not write itself (buf_ok),
+; or a new PSP on the current PSP's handle table, whose counts the copy
+; would lose: AX = 5 and CF.  A slot the child's handles would name
+; more than 255 times, the most its count holds (vdm_jftroom): AX = 4
+; and CF.
+VDM_FRAMEN      EQU     12              ; vdm_frame's words: the registers,
+VDM_FRAMEREG    EQU     9               ; nine, then IP, CS and the flags
+VDM_FRAMELEN    EQU     VDM_FRAMEN * 2
+vdm_childpsp:
+        movzx   esi,word ptr ds:[vdm_curpsp]
+        shl     esi,4                           ; the current PSP, flat
+        jz      vcp_deny                        ; none: no parent to copy
+        lea     eax,[esi+RSP_STACK]
+        mov     ecx,4
+        call    buf_ok
+        jc      vcp_deny
+        movzx   edi,word ptr [vdm_ctx+V86C_EDX]
+        shl     edi,4                           ; the new PSP, flat
+        cmp     edi,esi
+        je      vcp_deny
+        mov     eax,edi
+        mov     ecx,RSP_SIZE
+        call    buf_ok
+        jc      vcp_deny
+        movzx   eax,word ptr [esi+RSP_JFTPTR+2]
+        shl     eax,4
+        movzx   edx,word ptr [esi+RSP_JFTPTR]
+        add     eax,edx                         ; the current table, flat
+        movzx   ecx,word ptr [esi+RSP_JFTLEN]
+        add     ecx,eax                         ; and one past its end
+        cmp     ecx,edi
+        jbe     vcp_tblok                       ; below the new PSP
+        lea     edx,[edi+RSP_SIZE]
+        cmp     eax,edx
+        jb      vcp_deny                        ; under it
+vcp_tblok:
+        movzx   ecx,word ptr [esi+RSP_JFTLEN]   ; the entries the child
+        cmp     ecx,20                          ; takes: twenty at most
+        jbe     vcp_cnt
+        mov     ecx,20
+vcp_cnt:
+        lea     edx,[eax+ecx]
+        cmp     edx,110000h
+        ja      vcp_cntok                       ; (jft_inherit takes none)
+        call    vdm_jftroom                     ; and room in their counts
+        jnc     vcp_cntok
+        mov     ax,ERR_NOHANDLES
+        jmp     vdm_failax
+vcp_cntok:
+        movzx   ebx,word ptr [vdm_ctx+V86C_ESP]
+        movzx   edx,word ptr [vdm_ctx+V86C_SS]
+        shl     edx,4                           ; the stack's segment, flat
+        cmp     ebx,VDM_FRAMELEN
+        jb      vcp_wrap
+        lea     eax,[edx+ebx-VDM_FRAMELEN]
+        mov     ecx,VDM_FRAMELEN
+        call    buf_ok
+        jc      vcp_deny
+        jmp     short vcp_make
+vcp_wrap:                                       ; the frame wraps the segment:
+        lea     eax,[edx+ebx+10000h-VDM_FRAMELEN]
+        mov     ecx,VDM_FRAMELEN                ; its top...
+        sub     ecx,ebx
+        call    buf_ok
+        jc      vcp_deny
+        mov     eax,edx                         ; ...and its bottom
+        mov     ecx,ebx
+        call    buf_ok
+        jc      vcp_deny
+vcp_make:
+        push    esi
+        push    edi
+        cld
+        mov     ecx,RSP_SIZE / 4                ; paragraphs apart: as 6.22's
+        rep     movsd                           ; copy by words (vdm_newpsp)
+        pop     edi
+        mov     ax,word ptr ds:[vdm_parpsp]
+        push    eax
+        mov     ax,word ptr ds:[vdm_curpsp]
+        mov     word ptr ds:[vdm_parpsp],ax     ; the parent jft_inherit
+        call    jft_inherit                     ; takes the handles from
+        pop     eax
+        mov     word ptr ds:[vdm_parpsp],ax
+        mov     ax,word ptr ds:[vdm_curpsp]
+        mov     word ptr [edi+RSP_PARENT],ax
+        mov     eax,dword ptr [vdm_ctx+V86C_EDX]
+        mov     word ptr ds:[vdm_curpsp],ax     ; the child is current
+        mov     eax,dword ptr [vdm_ctx+V86C_ESI]
+        mov     word ptr [edi+RSP_MEMTOP],ax
+        call    vdm_setmem
+        mov     byte ptr [vdm_ctx+V86C_EAX],al
+        xor     esi,esi                         ; no name: what a program
+        call    sv_find                         ; SETVER does not list is told
+        mov     [edi+RSP_VERSION],ax
+        pop     esi
+        ; the frame, pushed as 6.22 pushes it, and SP as it was
+        mov     ebx,dword ptr [vdm_ctx+V86C_ESP]
+        mov     edx,VDM_FRAMEN
+vcp_push:
+        dec     edx
+        movzx   eax,byte ptr [vdm_frame+edx]
+        mov     eax,dword ptr [vdm_ctx+eax]
+        call    vdm_cpush
+        or      edx,edx
+        jnz     vcp_push
+        mov     eax,dword ptr [vdm_ctx+V86C_SS]
+        shl     eax,16
+        mov     ax,word ptr [vdm_ctx+V86C_ESP]  ; SS:SP of the frame
+        mov     [esi+RSP_STACK],eax
+        mov     [edi+RSP_STACK],eax
+        mov     dword ptr [vdm_ctx+V86C_ESP],ebx
+        jmp     vdm_loop
+vcp_deny:
+        mov     ax,ERR_ACCESS
+        jmp     vdm_failax
+
+;---------------------------------------------------------------------
+; vdm_jftroom - EAX = a handle table, flat, and ECX = how many of its
+;               entries a child takes (jft_inherit: twenty at most).  CF
+;               if a slot they name would then be named more than 255
+;               times, the most its count holds (JFT.INC, jft_ref, a
+;               byte): its count now and one more for each of those
+;               entries that names it.  The entries jft_inherit passes
+;               over - closed, a slot not in use, a file opened
+;               no-inherit - add nothing.  Everything preserved.
+;
+; ONE CHILD CAN TAKE A SLOT TWENTY TIMES: handles 45h or 46h made all
+; name the one slot, and each is held again.  So the test is the count
+; plus the entries, not the count alone (a count of 250 and fifteen
+; entries would come round to 9, and the first close would shut the
+; file under the other holders).  4Bh's jft_inherit could ask the same.
+;---------------------------------------------------------------------
+vdm_jftroom:
+        pushad
+        mov     esi,eax
+        mov     edi,ecx                         ; EDI = the entries
+        xor     ebx,ebx                         ; EBX = the one asked about
+vjr_one:
+        cmp     ebx,edi
+        jae     vjr_ok
+        movzx   eax,byte ptr [esi+ebx]
+        cmp     eax,MAX_HANDLES
+        jae     vjr_next                        ; closed
+        imul    edx,eax,SFT_LEN
+        test    dword ptr [sft_tbl+edx+SFT_FLAGS],SFTF_INUSE
+        jz      vjr_next
+        test    byte ptr [sft_tbl+edx+SFT_SHARE],80h
+        jnz     vjr_next                        ; no-inherit (jft_inherit)
+        movzx   edx,byte ptr [jft_ref+eax]      ; its count, and one for
+        xor     ecx,ecx                         ; each entry naming it
+vjr_cnt:
+        cmp     byte ptr [esi+ecx],al
+        jne     vjr_cnext
+        inc     edx
+vjr_cnext:
+        inc     ecx
+        cmp     ecx,edi
+        jb      vjr_cnt
+        cmp     edx,0FFh
+        ja      vjr_full
+vjr_next:
+        inc     ebx
+        jmp     short vjr_one
+vjr_ok:
+        popad
+        clc
+        ret
+vjr_full:
+        popad
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; vdm_kidof - EDX = a PSP's segment.  CF clear if it is a child of the
+;             running program's PSP (vdm_pspseg), or a child of one, up
+;             to sixteen deep, by the parents at 16h: a PSP 55h made, or
+;             26h and 50h.  Everything preserved.
+;---------------------------------------------------------------------
+VDM_KIDMAX      EQU     16
+vdm_kidof:
+        push    eax
+        push    ecx
+        push    edx
+        movzx   ecx,word ptr ds:[vdm_pspseg]
+        or      ecx,ecx
+        jz      vko_no
+        movzx   edx,dx
+        cmp     edx,ecx
+        je      vko_no                          ; the program itself
+        mov     eax,VDM_KIDMAX
+vko_up:
+        or      edx,edx
+        jz      vko_no
+        shl     edx,4
+        movzx   edx,word ptr [edx+RSP_PARENT]   ; a generation up
+        cmp     edx,ecx
+        je      vko_yes
+        dec     eax
+        jnz     vko_up
+vko_no:
+        pop     edx
+        pop     ecx
+        pop     eax
+        stc
+        ret
+vko_yes:
+        pop     edx
+        pop     ecx
+        pop     eax
+        clc
+        ret
+
+;--- vdm_kidnow - vdm_kidof, and the program is in its own loop: not in a
+;--- handler the kernel called into the box in the middle of a call of
+;--- its own (INT 24h, an idle hook: dpmi_rmact, crit_busy), where the
+;--- kernel's call is still open and only the whole program's end
+;--- unwinds it (vdm_exitprog).  Everything preserved.
+vdm_kidnow:
+        cmp     dword ptr ds:[dpmi_rmact],0
+        jne     vkn_no
+        cmp     byte ptr [crit_busy],0
+        jne     vkn_no
+        jmp     vdm_kidof
+vkn_no:
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; vdm_kidend - EDX = the current PSP, a child of the running program
+;              (vdm_kidof), and EAX = its code: 4Ch, or 00h or INT 20h
+;              from its own segment.  The child ends and the program goes
+;              on, as 6.22 ends a current PSP that is not its own parent
+;              (DOS4SRC dos\ctrlc.asm, reset_environment; measured, KC61
+;              P55): INT 22h, 23h and 24h from its 0Ah; its handles let
+;              go (jft_end) and its memory freed; its parent current
+;              again; 4Dh's code its.  The program then goes on at INT
+;              22h, with the registers and the stack of the frame at its
+;              parent's 2Eh, the 55h call's (vdm_frameback), and IF set.
+;
+; AN INT 22h THAT IS THE BOX'S OWN STUB is a terminate address nobody
+; set, which on 6.22 is the program's own: its parent's EXEC returns
+; there.  So the program ends, with the child's code (vdm_exitprog).
+;---------------------------------------------------------------------
+vdm_kidend:
+        mov     dword ptr ds:[vdm_exit],eax
+        mov     dword ptr ds:[vdm_extype],VDX_NORMAL
+        movzx   esi,dx
+        shl     esi,4                           ; the child, flat
+        mov     ax,word ptr [esi+RSP_PARENT]
+        push    eax                             ; (before its memory goes)
+        call    vdm_termvecsx
+        mov     byte ptr [crit_exiting],1       ; an Abort is a Fail, as in
+        mov     ax,word ptr ds:[vdm_pspseg]     ; vdm_cleanup
+        push    eax
+        mov     word ptr ds:[vdm_pspseg],dx     ; jft_end's table: the child's
+        call    jft_end
+        pop     eax
+        mov     word ptr ds:[vdm_pspseg],ax
+        movzx   eax,dx
+        call    lm_freeown
+        call    dos_commit
+        mov     byte ptr [crit_exiting],0
+        pop     eax
+        mov     word ptr ds:[vdm_curpsp],ax
+        mov     eax,dword ptr ds:[22h*4]
+        movzx   ecx,word ptr ds:[dvs_seg]
+        shl     ecx,16
+        mov     cx,(22h - 20h) * DVS_LEN        ; the box's own stub for 22h
+        cmp     eax,ecx
+        je      vdm_exitprog
+        movzx   ecx,ax
+        mov     dword ptr [vdm_ctx+V86C_EIP],ecx
+        shr     eax,16
+        mov     dword ptr [vdm_ctx+V86C_CS],eax
+        mov     dword ptr [vdm_ctx+V86C_FLAGS],EFL_IF
+        call    vdm_frameback
+        jmp     vdm_loop
+
+;---------------------------------------------------------------------
+; vdm_frameback - the registers and the stack a child's end comes back
+;                 with (vdm_kidend): the frame at the current PSP's 2Eh
+;                 (vdm_childpsp's), AX, BX, CX, DX, SI, DI, BP, DS and ES
+;                 out of it and SS:SP just past it, as 6.22's
+;                 restore_world and IRET leave them (DOS4SRC dos\ctrlc.asm).
+;                 No frame there - 2Eh 0, or one that would wrap its
+;                 segment - leaves them as the call that ended the child
+;                 had them.  Everything preserved.
+;---------------------------------------------------------------------
+vdm_frameback:
+        pushad
+        movzx   esi,word ptr ds:[vdm_curpsp]
+        shl     esi,4
+        jz      vfb_out
+        mov     eax,[esi+RSP_STACK]
+        or      eax,eax
+        jz      vfb_out
+        movzx   ebx,ax                          ; SP
+        cmp     ebx,10000h - VDM_FRAMELEN
+        ja      vfb_out
+        shr     eax,16                          ; SS
+        mov     dword ptr [vdm_ctx+V86C_SS],eax
+        shl     eax,4
+        lea     esi,[eax+ebx]                   ; the frame, flat
+        add     ebx,VDM_FRAMELEN
+        mov     word ptr [vdm_ctx+V86C_ESP],bx
+        xor     edx,edx
+vfb_reg:
+        movzx   ecx,byte ptr [vdm_frame+edx]
+        mov     ax,[esi+edx*2]
+        mov     word ptr [vdm_ctx+ecx],ax
+        inc     edx
+        cmp     edx,VDM_FRAMEREG
+        jb      vfb_reg
+vfb_out:
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; vdm_kidsweep - the program at this level is ending (vdm_cleanup) with
+;                a child PSP still current: 00h or INT 20h from code not
+;                the child's, a ^C, a fault.  Each child from the current
+;                PSP up gives back its handles (jft_exit) and its memory,
+;                and the program's PSP is current again.  Everything
+;                preserved.
+;---------------------------------------------------------------------
+vdm_kidsweep:
+        pushad
+        mov     ecx,VDM_KIDMAX
+vks_one:
+        movzx   edx,word ptr ds:[vdm_curpsp]
+        call    vdm_kidof
+        jc      vks_out
+        mov     esi,edx
+        shl     esi,4
+        mov     ax,word ptr [esi+RSP_PARENT]
+        push    eax
+        mov     ax,word ptr ds:[vdm_pspseg]
+        push    eax
+        mov     word ptr ds:[vdm_pspseg],dx
+        call    jft_exit
+        pop     eax
+        mov     word ptr ds:[vdm_pspseg],ax
+        mov     eax,edx
+        call    lm_freeown
+        pop     eax
+        mov     word ptr ds:[vdm_curpsp],ax
+        loop    vks_one
+vks_out:
+        popad
+        ret
+
+; 53h - a drive parameter block at ES:BP from the BIOS parameter block
+; at DS:SI, as MS-DOS 6.22 builds one (DOS4SRC dos\misc.asm, $SETDPB;
+; measured at 6.22's prompt over a DPB filled first, KC61 P53): the
+; sector size at 2; with FATs, the cluster mask at 4 and its shift at 5,
+; the first FAT at 6, the FAT count at 8, the root's entries at 9, the
+; first data sector at 0Bh, the highest cluster plus one at 0Dh, the
+; FAT's sectors at 0Fh, the root's first sector at 11h and the media at
+; 17h.  A 16-bit total of 0 takes the 32-bit one at 15h.  The sums are
+; 16 bits, as 6.22's.  With no FATs: the sector size, a FAT count of 0
+; and the size plus one at 0Dh.  Both ways 0 at 1Dh and FFFFh at 1Fh,
+; and the rest - drive, unit, driver, next DPB - as it was.  AL = the
+; low byte of 0Dh's word; the flags and the other registers as they
+; went in.  Until 2026-12-23 53h failed here (AX = 1, CF; AFTER-REVIEW
+; item 61 N3).  NOT 6.22'S, where 6.22 does not come back: 0 sectors a
+; cluster (it counts the shift for ever) is a shift of 0, and a sector
+; under 32 bytes (it divides by 0) no root sectors.  A DPB the guest
+; could not write itself (buf_ok), or a BPB past 10FFFFh: AX = 5, CF.
+VDM_BPBLEN      EQU     19h             ; a BPB to its 32-bit total
+VDM_DPBLEN      EQU     21h             ; a DPB to its free count
+vdm_setdpb:
+        movzx   esi,word ptr [vdm_ctx+V86C_DS]
+        shl     esi,4
+        movzx   eax,word ptr [vdm_ctx+V86C_ESI]
+        add     esi,eax                         ; the BPB, flat
+        movzx   edi,word ptr [vdm_ctx+V86C_ES]
+        shl     edi,4
+        movzx   eax,word ptr [vdm_ctx+V86C_EBP]
+        add     edi,eax                         ; the DPB, flat
+        mov     eax,edi
+        mov     ecx,VDM_DPBLEN
+        call    buf_ok
+        jc      vpb_deny
+        lea     eax,[esi+VDM_BPBLEN]
+        cmp     eax,110000h                     ; the kernel is not a BPB
+        ja      vpb_deny
+        mov     ax,word ptr [esi]               ; bytes in a sector
+        mov     word ptr [edi+2],ax
+        cmp     byte ptr [esi+5],0
+        jne     vpb_fat
+        mov     byte ptr [edi+8],0              ; no FATs
+        jmp     vpb_end
+vpb_fat:
+        mov     bx,ax                           ; BX = the sector's size
+        mov     al,byte ptr [esi+2]             ; sectors a cluster
+        dec     al
+        mov     byte ptr [edi+4],al             ; the mask
+        movzx   eax,byte ptr [esi+2]
+        bsf     eax,eax                         ; the shift: the low zero
+        jnz     vpb_shift                       ; bits, which 6.22 counts
+        xor     eax,eax
+vpb_shift:
+        mov     byte ptr [edi+5],al
+        push    eax
+        mov     ax,word ptr [esi+3]
+        mov     word ptr [edi+6],ax             ; the first FAT
+        mov     al,byte ptr [esi+5]
+        mov     byte ptr [edi+8],al             ; the FATs
+        movzx   eax,word ptr [esi+6]
+        mov     word ptr [edi+9],ax             ; the root's entries
+        movzx   ecx,bx
+        shr     ecx,5                           ; entries a sector holds
+        jz      vpb_noroot
+        dec     ax
+        add     ax,cx                           ; rounded up, in 16 bits
+        xor     edx,edx
+        div     ecx
+        mov     ecx,eax                         ; ECX = the root's sectors
+vpb_noroot:
+        mov     ax,word ptr [esi+8]
+        mov     word ptr [edi+0Dh],ax           ; the total, until the end
+        mov     al,byte ptr [esi+0Ah]
+        mov     byte ptr [edi+17h],al           ; the media
+        mov     ax,word ptr [esi+0Bh]
+        mov     word ptr [edi+0Fh],ax           ; sectors a FAT
+        movzx   edx,byte ptr [esi+5]
+        mul     dx                              ; all the FATs, low word
+        add     ax,word ptr [edi+6]
+        mov     word ptr [edi+11h],ax           ; the root's first sector
+        add     ax,cx
+        mov     word ptr [edi+0Bh],ax           ; the first data sector
+        pop     ecx                             ; CL = the shift
+        cmp     word ptr [edi+0Dh],0
+        jne     vpb_small
+        mov     edx,dword ptr [esi+15h]         ; the 32-bit total
+        movzx   eax,ax
+        sub     edx,eax
+        shr     edx,cl
+        mov     eax,edx
+        jmp     short vpb_end
+vpb_small:
+        mov     dx,word ptr [edi+0Dh]
+        sub     dx,ax                           ; the data sectors
+        shr     dx,cl
+        mov     ax,dx
+vpb_end:
+        inc     ax
+        mov     word ptr [edi+0Dh],ax
+        mov     word ptr [edi+1Dh],0            ; the next free cluster
+        mov     word ptr [edi+1Fh],0FFFFh       ; and the free count unknown
+        mov     byte ptr [vdm_ctx+V86C_EAX],al
+        jmp     vdm_loop
+vpb_deny:
+        mov     ax,ERR_ACCESS
+        jmp     vdm_failax
+
+; 5E00h - the machine's name, at the prompt as in a box (RMDOS answers
+; the same): none set, CX = 0, the name 15 spaces and a 0 at DS:DX, AX
+; = 0 and CF clear, the other flags and DX as they came - as 6.22
+; without a network (measured, KC61 QX).  The rest of 5Eh is the
+; kernel's.  Until 2026-12-23 AX = 1 and CF (AFTER-REVIEW item 61 Q5).
+; NOT 6.22'S: a buffer the guest could not write itself (buf_ok): AX =
+; 5 and CF.
+vdm_machname:
+        cmp     byte ptr [vdm_ctx+V86C_EAX],0
+        jne     vmn_kern
+        movzx   edi,word ptr [vdm_ctx+V86C_DS]
+        shl     edi,4
+        movzx   eax,word ptr [vdm_ctx+V86C_EDX]
+        add     edi,eax                         ; the name's 16 bytes, flat
+        mov     eax,edi
+        mov     ecx,16
+        call    buf_ok
+        jc      vpb_deny
+        mov     eax,20202020h
+        mov     [edi],eax
+        mov     [edi+4],eax
+        mov     [edi+8],eax
+        mov     dword ptr [edi+12],00202020h    ; 15 spaces and the 0
+        mov     word ptr [vdm_ctx+V86C_ECX],0
+        mov     word ptr [vdm_ctx+V86C_EAX],0
+        jmp     vdm_okloop
+vmn_kern:
+        call    vdm_do21
+        jmp     vdm_loop
 
 ; 2Fh - ES:BX = the DTA, AS 1AH GAVE IT (or PSP:0080 at the start), as
 ; 6.22 answers (measured, FCB3.TXT A2): the segment and offset noted by
@@ -5389,6 +5915,13 @@ vdm_okloop:
 vdm_nofn:                                       ; vdm_dos_go's: MS-DOS 6.22's
         mov     byte ptr [vdm_ctx+V86C_EAX],0   ; answer, AH, the flags and 59h
         jmp     vdm_loop                        ; kept (LOC6.TXT A4)
+vdm_dos33:                                      ; 33h: 3 and 4 do nothing at
+        mov     dl,byte ptr [vdm_ctx+V86C_EAX]  ; all (vdm_dos_go); the rest
+        cmp     dl,3                            ; are the kernel's
+        je      vdm_loop
+        cmp     dl,4
+        je      vdm_loop
+        jmp     vdm_dos_disp
 vdm_failex:
         cmp     byte ptr [crit_failed],0
         jne     vdm_failin
@@ -5656,12 +6189,27 @@ vsk_fail:
 ; outermost program in the box, or a child with a parent waiting?
 ;=====================================================================
 vdm_term:                                       ; 4Ch - AL is the code
+        movzx   edx,word ptr ds:[vdm_curpsp]    ; a child PSP made current
+        call    vdm_kidnow                      ; (55h): it alone ends
+        jnc     vdm_kidterm
+vdm_termlvl:                                    ; vdm_winpark's
         movzx   eax,byte ptr [vdm_ctx+V86C_EAX]
         mov     dword ptr ds:[vdm_exit],eax
         mov     dword ptr ds:[vdm_extype],VDX_NORMAL
         jmp     short vdm_exitprog
+vdm_kidterm:
+        movzx   eax,byte ptr [vdm_ctx+V86C_EAX]
+        jmp     vdm_kidend
 
 vdm_ret0:                                       ; 00h and INT 20h
+        movzx   edx,word ptr [vdm_ctx+V86C_CS]  ; the PSP is the caller's CS:
+        cmp     dx,word ptr ds:[vdm_curpsp]     ; a child PSP made current,
+        jne     vr0_prog                        ; there, ends alone
+        call    vdm_kidnow
+        jc      vr0_prog
+        xor     eax,eax
+        jmp     vdm_kidend
+vr0_prog:
         mov     dword ptr ds:[vdm_exit],0
         mov     dword ptr ds:[vdm_extype],VDX_NORMAL
         ; fall through
@@ -6375,6 +6923,7 @@ vdm_outer:
 ;---------------------------------------------------------------------
 ; vdm_termvecs - INT 22h, 23h and 24h back to what the ending program's
 ;                PSP saved.  Everything preserved.
+; vdm_termvecsx - the same from the PSP at ESI, flat (vdm_kidend).
 ;---------------------------------------------------------------------
 vdm_termvecs:
         pushad
@@ -6382,6 +6931,10 @@ vdm_termvecs:
         or      esi,esi
         jz      vtv_out
         shl     esi,4
+        jmp     short vtv_go
+vdm_termvecsx:
+        pushad
+vtv_go:
         mov     edx,[esi+RSP_TERM]
         mov     al,22h
         call    ivt_set
@@ -6601,6 +7154,10 @@ vdm_cleanup:
         ; left jumps into the same memory (XMS.INC).
         call    vdm_ivtback
         call    xms_hookback
+
+        ; A child PSP 55h made and left current goes with it, handles
+        ; and memory, up to its own PSP (vdm_kidsweep).
+        call    vdm_kidsweep
 
         ; Its handle table first: every entry let go, and a file nobody
         ; else's table names is closed with it (JFT.INC).  59h then
@@ -7211,6 +7768,22 @@ vdm_cfkeep  dd  0FFFFFFFFh              ; 00h-1Fh
             dd  000FFFFFFh              ; 20h-37h
             dd  0003F0000h              ; 50h-55h
             dd  000000816h              ; 61h, 62h, 64h, 6Bh
+
+; vdm_dos_go's map of the calls 6.22 has in its table and does nothing
+; in: AL 0 and the rest as it came.  Bit n for function n, all 256 that
+; i21_none can let by.
+vdm_idlefn  dd  061000000h              ; 18h, 1Dh, 1Eh
+            dd  000000001h              ; 20h
+            dd  0, 000000802h           ; 61h, 6Bh
+            dd  0, 0, 0, 0
+
+; The frame MS-DOS leaves on the caller's stack at an INT 21h, from SP
+; up (DOS4SRC dos\disp.asm, save_world, under the INT's own three): the
+; vdm_ctx field of each word (vdm_childpsp, vdm_frameback).
+vdm_frame   db  V86C_EAX, V86C_EBX, V86C_ECX, V86C_EDX, V86C_ESI
+            db  V86C_EDI, V86C_EBP, V86C_DS, V86C_ES
+            db  V86C_EIP, V86C_CS, V86C_FLAGS
+.ERRNZ  ($ - vdm_frame) - VDM_FRAMEN, <vdm_frame is not VDM_FRAMEN words>
 
 vdm_err     dw  ERR_NOFILE              ; why the last load failed
 vdm_fcbax   dw  0                       ; the two FCB codes, guest AX

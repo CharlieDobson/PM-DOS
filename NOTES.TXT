@@ -49022,3 +49022,125 @@ seven CPU rows, the agent's files byte for byte, and nothing else; a
 plain run matched 137 x 7 and both display rows; NLSTESTS matched.  375
 warnings.  IMAGES; the VM's HD16 and HD32 with RMDOS.SYS and SMBFS.SYS,
 and PMDOS.IMG whole from IMAGES; the VM's boot check the same.
+55h (A CHILD PSP) AND 53h (BPB TO DPB) AT THE PROMPT, THE CALLS 6.22 HAS
+AND DOES NOTHING WITH, 5E00h, AND 0Ah LEAVING THE LF (2026-12-23;
+AFTER-REVIEW.TXT item 61, N3 and Charlie's Q1, Q4 and Q5;
+C:\Temp\pmk\kc61\KC61.TXT, ROUND 2)
+
+WHAT WAS WRONG.
+  N3: a DOS program's 55h and 53h at the prompt came back AX 1 and did
+  nothing.  6.22 makes a child PSP and makes it current (55h), and
+  fills a DPB from a BPB (53h).
+  Q1: 18h, 1Dh, 1Eh, 20h, 61h, 64h and 6Bh, and 33h with AL 3 or 4,
+  came back AX 1.  6.22 has them and does nothing: AL 0, or AL as it
+  came for 64h and 33h.  33h, 50h, 51h, 62h and 64h also put 59h's
+  locus back to 1 here, where 6.22 leaves it.
+  Q4: 0Ah with standard input from a file read the LF after the line's
+  CR, so the next 08h or 3Fh got the next line's first byte.  6.22
+  leaves the LF for that read.
+  Q5: 5E00h (the machine's name) came back AX 1 at the prompt.
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU on a copy of the 86Box
+"DOS 6.22" disk, at the prompt and in a WfW 3.11 box (runs in
+C:\Temp\pmk\kc61\rig\runs):
+
+  55h: the current PSP's 256 bytes at DX:0000, 16h the current PSP,
+  the first twenty handles held again (each count up one; FFh for a
+  closed handle and for a file opened no-inherit), [2] = SI and AL as
+  26h's SETMEM gives it (0, 10h or F0h), 32h/34h the child's own
+  twenty; DX current from then on; AH, the flags and the other
+  registers as they came (DOS4SRC DOS\MISC.ASM, $Dup_PDB).  DOS's frame
+  for the call (AX BX CX DX SI DI BP DS ES IP CS FL) is 18h bytes under
+  SP, and SS:SP of it at 2Eh in both PSPs.  The child's 4Ch (or INT 20h
+  from the child's own segment) closes the child's handles, frees its
+  memory, makes the parent current, sets INT 22h-24h from the child's
+  0Ah and goes to INT 22h with the registers and SS:SP of the 55h
+  call's frame (DOS4SRC DOS\CTRLC.ASM, reset_environment).
+
+  53h: the DPB as DOS4SRC DOS\MISC.ASM $SETDPB builds it, in 16 bits,
+  over a 360K, 1.44M, FAT16, 2 GB and no-FAT BPB; AL the low byte of
+  the highest cluster plus one; 1Dh 0, 1Fh FFFFh; the rest kept.
+
+  The idle calls: AL 0 (64h and 33h AL 3 or 4: AL kept), AH, the flags
+  and every other register kept; 59h kept, its locus back to 1 (64h,
+  33h, 51h and 62h leave the locus too).  5E00h: AX 0, CX 0, CF clear,
+  15 spaces and a 0 at DS:DX.  0Ah from a file: the CR ends the line
+  and the LF is the next read's.
+
+WHAT CHANGED.
+
+  DOS\VDM.INC
+  - vdm_childpsp (55h): the copy, jft_inherit with the current PSP as
+    the parent, 16h, [2], SETMEM, 40h, and the frame pushed on the
+    caller's stack with SS:SP at 2Eh in both PSPs.  Refused (AX 5, CF)
+    for memory the guest could not write, or a new PSP on top of the
+    current PSP's handle table; AX 4 and CF when a slot would be named
+    more than 255 times (the count is a byte; vdm_jftroom).
+  - vdm_kidend: 4Ch, or 00h or INT 20h from the child's segment, with
+    a child of the running program current (vdm_kidof; not inside an
+    INT 24h handler or a simulated interrupt) ends that child only:
+    vectors from its 0Ah, jft_end, its memory freed, its parent
+    current, then INT 22h with the 55h frame (vdm_frameback).  An INT
+    22h that is the box's own stub ends the program.
+  - vdm_cleanup: vdm_kidsweep first, so a program that ends with a
+    child still current gives back the child's handles and memory too.
+  - vdm_setdpb (53h), vdm_machname (5E00h; the rest of 5Eh as before).
+  - vdm_dos_go: 64h, and 33h with AL 3 or 4, end at once; vdm_idlefn
+    maps 18h, 1Dh, 1Eh, 20h, 61h and 6Bh to AL 0.
+
+  DOS\INT21.INC
+  - loc_begin: 33h, 50h, 51h, 62h and 64h keep 59h's locus (DOS4SRC
+    DOS\DISP.ASM: answered before DSKROUT).
+  - f0A_file: the CR ends the line and the LF stays in the file; a LF
+    first on a line is passed over unshown.  A bare LF inside a line
+    still ends the line here (6.22 goes on with the same line).
+
+  NEW SIZES: PMDOS.SYS 220,781 (220,737): 44 bytes of new data; the
+  code grew 1,406 bytes into the padding before _DDATA (4,083 bytes of
+  it left 2,677).  PMIO.SYS 95,243 and RMDOS.SYS 59,044 unchanged.  MEM
+  the same: 616K, 613K free.
+
+LEFT AS THEY ARE, for Charlie:
+
+  1. A bare LF inside a line ends 0Ah's line here; 6.22 echoes CR LF
+     and goes on with the same line, so a file of LF-only lines reads
+     as one long line there.
+  2. A box (RMDOS): 53h and the idle calls answer AX 1 with CF; 26h and
+     55h clear CF; 55h's child is ended with the 4Ch caller's registers;
+     5E00h keeps AX; 0Ah from a file still takes the LF; 33h, 51h and
+     62h reset the locus (measured; for the RMDOS round).
+  3. A DPMI client's real-mode idle calls still answer AX 1.
+  4. 3306h tells a DOS program PM-DOS's own version (BX 4900h); 6.22
+     says 1606h.  3300h and 3305h give DH 0; 6.22 keeps DH.
+
+TESTED.  Built: 375 warnings, 4 "error" lines, no "find:", and MKHD
+said "IMAGES\MULTI.IMG ready."  In QEMU, against the eb81568 build and
+6.22:
+
+  P55.COM: 55h against 26h from the same parent, byte for byte (16h,
+  the handle table with a file, a no-inherit file, NUL and a closed
+  handle, 2Ch, 2Eh, 32h-37h, 40h), the current PSP after (51h, 62h),
+  AL and the flags; the child's 4Ch: the registers and stack of the
+  55h call, the child's table all FFh, its block freed, the parent
+  current, 4Dh 0037h; then the parent's handles written and closed and
+  the file opened deny-all.  All twenty handles open; 67h to thirty
+  handles; SI = DX+10h, DX+11h and FFFFh (AL 0, 10h, F0h); INT 20h at
+  the child's 0000; a slot at 255 (241 handles and a child's 14), then
+  a 55h refused with AX 4, both children ended, the file opened
+  deny-all after.  As 6.22 but the resume flags (0202h in V86, 7202h
+  on 6.22) and 6.22's word counts (it takes the second 55h).
+  P53.COM: all six BPBs as 6.22's, byte for byte over a filled buffer.
+  QX.COM: the idle calls, 5E00h, 33h, 51h and 62h as 6.22's (but the
+  DH and 3306h items above).  FLG.COM: every call's flags as 6.22's
+  but 5Ch, and now 6.22's AX for the idle calls, 53h, 55h and 5E00h.
+  P0A.COM: 3Fh and 08h after 0Ah read the LF, as 6.22.  MORE, SORT,
+  FIND and both shells reading redirected input: the same bytes before
+  and after.
+  RUNTESTS -All, the nine rows side by side, and NLSTESTS: all matched.
+Merged here on 377779a: the two files the agent's; BIN\PMDOS.SYS
+220,909 (220,865 before, the agent's 44 bytes more; its bytes not the
+agent's, as LT65's round 2 and RM66 are in it too); no other file in
+BIN changed.  RUNTESTS -All matched 137 x 7 and both display rows,
+NLSTESTS matched, no baseline moved.  375 warnings.  IMAGES; the VM's
+HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's
+boot check the same.

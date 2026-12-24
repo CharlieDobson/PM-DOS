@@ -382,17 +382,31 @@ inn_known:
 
 ;---------------------------------------------------------------------
 ; loc_begin - AL = the function of an INT 21h that is starting.  The
-;             locus goes back to 1 for every call but 0-0Ch and 59h, as
+;             locus goes back to 1 for every call but 0-0Ch, 59h and the
+;             five MS-DOS answers on the caller's own stack (33h, 50h,
+;             51h, 62h, 64h: sda_callin's five, WINDOWS.INC), as
 ;             MS-DOS's dispatcher puts it back (DOS4SRC dos\disp.asm,
-;             DSKROUT; err_classify).  i21_dispatch's, and a DOS box's
-;             for the calls it answers itself (VDM.INC, vdm_dos).  All
-;             registers kept.
+;             SAVREGS and DSKROUT; err_classify; 33h, 51h, 62h and 64h
+;             measured on 6.22, KC61 QX, item 61 Q1).  i21_dispatch's,
+;             and a DOS box's for the calls it answers itself (VDM.INC,
+;             vdm_dos).  All registers kept.
 ;---------------------------------------------------------------------
 loc_begin:
         cmp     al,0Ch
         jbe     lb_out
+        cmp     al,33h
+        je      lb_out
+        cmp     al,50h
+        jb      lb_set
+        cmp     al,51h
+        jbe     lb_out                          ; 50h and 51h
         cmp     al,59h
         je      lb_out
+        cmp     al,62h
+        je      lb_out
+        cmp     al,64h
+        je      lb_out
+lb_set:
         mov     byte ptr [call_loc],1
 lb_out:
         ret
@@ -2355,32 +2369,44 @@ f0A_eof:                                ; (a device that ended: as typed)
 ;--- The file's end ends the line with no echo.  (6.22 runs its editor
 ;--- over the file's bytes and waits at the file's end, H57.TXT 17.)
 ;--- Until 2026-12-23 there was no echo (AFTER-REVIEW item 61 N11).
+;--- THE LF AFTER THE CR IS LEFT FOR THE NEXT READ: the CR ends the line
+;--- and nothing past it is read, and a LF first on a line is passed
+;--- over unshown, as the editor passes over a terminal's.  So a 3Fh or
+;--- an 08h after 0Ah reads that LF, as on 6.22 (measured, KC61 P0A).
+;--- A BARE LF INSIDE A LINE ENDS IT, which is PM-DOS's own: 6.22 shows
+;--- CR LF there and goes on with the same line, and a file of LF-only
+;--- lines read with 0Ah would be one line.  That LF is left for the
+;--- next read too, so an empty line in such a file is still one line.
+;--- Until 2026-12-23 the LF after a CR was read here (AFTER-REVIEW item
+;--- 61 Q4).
 f0A_file:
         call    std_in
         jc      f0A_feol                ; end of file ends the line
-        cmp     al,13
-        je      f0A_fcr
         cmp     al,10
-        je      f0A_flf                 ; a bare LF terminates too
+        jne     f0A_fhave               ; a LF first: passed over
+f0A_fnext:
+        call    std_in
+        jc      f0A_feol
+f0A_fhave:
+        cmp     al,13
+        je      f0A_flf
+        cmp     al,10
+        je      f0A_fbare
         cmp     ebx,ecx
         jae     f0A_ffull
         mov     [edi+ebx+2],al
         inc     ebx
         call    f0A_show
-        jmp     short f0A_file
+        jmp     short f0A_fnext
 f0A_ffull:
         mov     al,7                    ; line full: the bell, and the
         call    f0A_out                 ; character is passed over
-        jmp     short f0A_file
-f0A_fcr:
-        call    std_in                  ; swallow the LF of a CR LF pair
-        jc      f0A_flf
-        cmp     al,10
-        je      f0A_flf
+        jmp     short f0A_fnext
+f0A_fbare:
         mov     edx,[std_inp]
         test    dword ptr [edx+SFT_FLAGS],SFTF_DEVICE
         jnz     f0A_flf                 ; a device has no position to rewind
-        dec     dword ptr [edx+SFT_POS] ; not LF - un-read it
+        dec     dword ptr [edx+SFT_POS] ; the LF un-read, for the next read
 f0A_flf:
         mov     al,13                   ; the CR, as Enter echoes it
         call    f0A_out
