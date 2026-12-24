@@ -151,10 +151,11 @@ fi_none:
 ;            is as it was.  Everything else preserved.
 ;
 ; LD_DEFAULT OF THEM AT START, AND MORE ONLY WHEN LASTDRIVE= ASKS
-; (2026-11-01).  A state is VOL_STATE_SIZE, nine kilobytes, so Z: for
-; everybody would have been ninety more of the arena on every machine
-; for letters most never use.  cfg_lastdrv calls this, while CONFIG.SYS
-; is read and nothing is mounted part-way.
+; (2026-11-01) OR THE DISKS HAVE VOLUMES PAST P: (ds_grow, 2026-12-23).
+; A state is VOL_STATE_SIZE, nine kilobytes, so Z: for everybody would
+; have been ninety more of the arena on every machine for letters most
+; never use.  cfg_lastdrv and ds_grow call this, while CONFIG.SYS is
+; read and nothing is mounted part-way.
 ;
 ; THE FIRST SIXTEEN STAY WHERE THEY ARE and the letters past them get a
 ; block of their own (vol_slotp2), which is why every slot is found
@@ -406,12 +407,12 @@ disk_scan:
         ; THE DISKS' LETTERS GO TO Z:, AS MS-DOS 6.22 GIVES THEM, and a
         ; volume past Z: is said once, in 6.22's words, where 6.22 says
         ; it: after "Starting MS-DOS...", before CONFIG.SYS (measured
-        ; 2026-12-23, eight disks).  The tables hold P: until LASTDRIVE=
-        ; grows them (vol_grow), so the letters past [drv_ceil] wait in
-        ; ds_parked and come back when CONFIG.SYS's first walk has made
-        ; room for them (ds_unpark).  With no room they stay out, as
-        ; before: a letter costs nothing below 1MB that LASTDRIVE= has
-        ; not asked for.
+        ; 2026-12-23, eight disks).  The tables hold P: until they grow
+        ; (vol_grow), so the letters past [drv_ceil] wait in ds_parked
+        ; and come back once CONFIG.SYS's first walk is done: the tables
+        ; grow to the last of them (ds_grow), then they get their
+        ; letters (ds_unpark).  A machine with nothing parked grows
+        ; nothing.
         push    dword ptr [drv_ceil]
         mov     dword ptr [drv_ceil],MAX_DRIVES
         mov     byte ptr [drv_lost],0
@@ -435,12 +436,12 @@ msgPastZ    db  'WARNING! Logical drives past Z: exist and will be ignored'
 ; ds_park - the letters the scan gave at and past [drv_ceil] taken out
 ;           of drv_tbl, in order, into ds_parked; drv_count back to the
 ;           ceiling.  Everything preserved.
-; ds_unpark - after CONFIG.SYS's first walk, which reads LASTDRIVE=
-;           (CONFIG.INC config_run): as many of them back as [drv_ceil]
-;           now allows, after the letters there are, and the CD-ROMs
-;           placed again behind them - the disks' letters first, as
-;           6.22's MSCDEX letters come after them.  Once.  Everything
-;           preserved.
+; ds_unpark - after CONFIG.SYS's first walk, which reads LASTDRIVE=,
+;           and ds_grow (CONFIG.INC config_run): as many of them back
+;           as [drv_ceil] now allows, after the letters there are,
+;           and the CD-ROMs placed again behind them - the disks'
+;           letters first, as 6.22's MSCDEX letters come after them.
+;           Once.  Everything preserved.
 ;
 ; NOTHING STANDS ON A PARKED LETTER: it is past every letter the boot
 ; uses (the started volume is C:, F9), the CD-ROMs found the table full
@@ -504,6 +505,40 @@ dup_done:
         jz      dup_out
         call    drv_addcds              ; the CD-ROMs behind them
 dup_out:
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; ds_grow - after CONFIG.SYS's first walk and before vdm_cdsgrow sizes
+;           the current directory array (CONFIG.INC config_run): the
+;           volume states grown to the last letter ds_park holds, and
+;           drv_ceil with them, so that ds_unpark gives every parked
+;           volume a letter, LASTDRIVE= or not.  Everything preserved.
+;
+; AS MS-DOS 6.22 LETTERS THEM: every volume to Z: with no LASTDRIVE=,
+; and a LASTDRIVE= below the last volume raised to it (LASTDRIVE=S and
+; 25 volumes: C: to Z:, measured 2026-12-23).  The letters past the
+; last volume still come only from LASTDRIVE=, which has grown the
+; tables already when it asks for more.
+;
+; NOTHING PARKED, NOTHING GROWN: volumes that end at P: or before cost
+; nothing more.  No room above 1MB leaves the tables and the ceiling as
+; they were, and ds_unpark gives back what fits.
+;---------------------------------------------------------------------
+ds_grow:
+        pushad
+        mov     eax,[ds_parkn]
+        or      eax,eax
+        jz      dsgr_out                ; none parked
+        movzx   edx,byte ptr [drv_count]
+        add     eax,edx                 ; EAX = the letters with them back
+        call    vol_grow                ; (no more than MAX_DRIVES)
+        jc      dsgr_out
+        mov     eax,[vol_slotn]
+        cmp     eax,[drv_ceil]
+        jbe     dsgr_out                ; LASTDRIVE= went further
+        mov     [drv_ceil],eax
+dsgr_out:
         popad
         ret
 

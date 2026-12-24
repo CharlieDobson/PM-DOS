@@ -108,9 +108,8 @@ DL_PARAS        EQU     (DL_SIZE + 15) / 16
 
 DLERR_NOFILE    EQU     1
 DLERR_NOMEM     EQU     2
-DLERR_BLOCK     EQU     3               ; kept: the number is in no message
-                                        ; now, and renumbering the rest to
-                                        ; close the gap would be churn
+DLERR_BLOCK     EQU     3               ; a block driver with no letter
+                                        ; left, refused before its INIT
 DLERR_INIT      EQU     4
 DLERR_FULL      EQU     5
 DLERR_NOUNITS   EQU     6               ; a block driver with no units
@@ -468,6 +467,21 @@ dlx_nodvs:
         or      eax,MSTOK_BOX
         call    dword ptr ds:[IOS_MSHLT]
         jnc     dlx_run
+        ; THE XMS ENTRY, which INT 2Fh 4310h gave the driver (dvs_do2F):
+        ; RAMDRIVE.SYS /E takes its disk there at INIT and copies every
+        ; sector through 0Bh after.  Its HLT was taken for the driver
+        ; stopping, and RAMDRIVE /E "failed to initialize" (2026-12-23;
+        ; 6.22 with HIMEM.SYS loads it).  What a driver allocates is the
+        ; kernel's, owner 0, as a driver outlives every program: owned
+        ; by whoever was running, the end of that program would free it.
+        call    xms_iscb
+        jc      dlx_noxms
+        push    dword ptr [cur_own]
+        mov     dword ptr [cur_own],0
+        call    xms_call
+        pop     dword ptr [cur_own]
+        jmp     dlx_run
+dlx_noxms:
         call    ems_iscb                ; and EMS 56h's return, for a driver
         jc      dlx_noems               ; that calls an overlay of its own
         call    ems_callret
@@ -734,6 +748,19 @@ dll_hdr:
         test    ax,DEV_ATTR_CHAR
         jnz     dll_ischar
         mov     byte ptr [dl_isblk],1
+
+        ; A BLOCK DRIVER WITH NO LETTER LEFT IS REFUSED BEFORE ITS INIT,
+        ; as MS-DOS 6.22 refuses one: "Too many block devices", nothing
+        ; in the driver called, and its memory given back (measured
+        ; 2026-12-23, a RAMDRIVE.SYS after Z:).  Its INIT would only
+        ; have built a disk for a letter nobody could reach.
+        push    ebx
+        push    ecx
+        call    dl_unitroom             ; ECX letters left
+        or      ecx,ecx
+        pop     ecx
+        pop     ebx
+        jz      dll_noletter
 dll_ischar:
 
         ; WHAT 30h TELLS THE DRIVER WHILE ITS INIT RUNS: SETVER's entry
@@ -829,6 +856,9 @@ dll_nomem:
         jmp     dll_fail
 dll_nounits:
         mov     eax,DLERR_NOUNITS
+        jmp     short dll_undo
+dll_noletter:
+        mov     eax,DLERR_BLOCK
         jmp     short dll_undo
 dll_initbad:
         mov     eax,DLERR_INIT
@@ -1113,8 +1143,9 @@ dl_doinit:
         ; drv_add gives them (dl_blkinit) and as a 32-bit driver is told
         ; (dl_unitroom).  6.22's RAMDRIVE says "virtual disk D:" from
         ; this byte on a machine with only C: (measured 2026-12-23);
-        ; given 0, it said A:.  With no letter left, 0 as before: the
-        ; next one is past Z: there, and RAMDRIVE said "virtual disk [:".
+        ; given 0, it said A:.  With no letter left, 0 as before: only a
+        ; character driver comes here then, as dl_load refuses a block
+        ; driver first (DLERR_BLOCK).
         push    ebx
         push    ecx
         call    dl_unitroom             ; ECX letters left, EBX the next

@@ -156,7 +156,8 @@ cfg_shut:
         mov     dword ptr [cfg_pass],CFG_PASS_KEYS
         call    cfg_walk
         call    cfg_keys
-        jc      cfg_out                 ; bypassed: none of it is acted on
+        jc      cfg_letters             ; bypassed: none of it is acted on,
+                                        ; and the volumes get their letters
 
         cmp     byte ptr [cfg_over],0
         je      cfg_fitted
@@ -170,7 +171,7 @@ cfg_fitted:
         ; the lines that configuration has (MULTICFG.INC).  F5 on the
         ; menu is a safe-mode start like F5 before it.
         call    mcf_choose
-        jc      cfg_out
+        jc      cfg_letters
 
 IFDEF PMDOS_DEBUG
         mov     esi,OFFSET msgCfgFound
@@ -189,23 +190,36 @@ ENDIF
         mov     dword ptr [cfg_pass],CFG_PASS_DOS
         call    cfg_walk
         call    cfg_upper
-        call    vdm_cdsgrow             ; and LASTDRIVE='s letters, in an
-                                        ; arena no driver has used yet
-        call    ds_unpark               ; and the disks' volumes past P:
-                                        ; back, as far as LASTDRIVE= now
-                                        ; goes, before a DEVICE= line
-                                        ; takes a letter (FAT.INC)
+        call    cfg_letters             ; and the letters it has settled
         mov     dword ptr [cfg_pass],CFG_PASS_MAIN
         call    cfg_walk
         mov     dword ptr [cfg_pass],CFG_PASS_INST
         call    cfg_walk
-cfg_out:
         ret
 
         ; No CONFIG.SYS, and the keys still count: they are how
         ; AUTOEXEC.BAT is skipped too.
 cfg_none:
+        call    cfg_letters
         jmp     cfg_keys
+
+;---------------------------------------------------------------------
+; cfg_letters - the letters CONFIG.SYS's first walk settles, walk or
+;               no walk: the tables grown to the disks' last volume
+;               past P: (ds_grow; LASTDRIVE= has grown them already if
+;               it asks for more), the current directory array sized
+;               for them while no driver has used the arena yet
+;               (vdm_cdsgrow), and the volumes past P: given their
+;               letters before a DEVICE= line takes one (ds_unpark).
+;               Once.  Registers are the caller's to have saved.
+;
+; ALSO WITH NO CONFIG.SYS AND WITH ITS LINES BYPASSED, as 6.22 gives the
+; disks their letters before it reads the file.
+;---------------------------------------------------------------------
+cfg_letters:
+        call    ds_grow                 ; FAT.INC
+        call    vdm_cdsgrow             ; VDM.INC
+        jmp     ds_unpark               ; FAT.INC
 
 ;=====================================================================
 ; cfg_keys - the startup keys.  CF set if they bypassed CONFIG.SYS and
@@ -1436,10 +1450,11 @@ ci32_go:
 ; program should bother looking, and since 2026-11-01 how far a letter
 ; can be GIVEN once the machine has started: NET USE, MOUNT and a USB
 ; stick stop at it, as under MS-DOS (drv_fixletters).  Without the line
-; that is P:.  Past P: costs 58h bytes of conventional memory a letter
-; for the current directory array (vdm_cdsgrow), which is why it is
-; asked for rather than always there.  Read on the first walk, with
-; DOS=, so that it is in force before any DEVICE= line takes a letter.
+; that is P:, or the disks' last volume past P: (ds_grow).  Past P:
+; costs 58h bytes of conventional memory a letter for the current
+; directory array (vdm_cdsgrow), which is why it is asked for rather
+; than always there.  Read on the first walk, with DOS=, so that it is
+; in force before any DEVICE= line takes a letter.
 ;---------------------------------------------------------------------
 ;---------------------------------------------------------------------
 ; CDROM=<letter> - which drive letter the first CD-ROM takes.
@@ -1900,6 +1915,11 @@ cfg_device:
         cmp     eax,DLERR_QUIET         ; it said why itself (dll_none)
         je      cdv_out
 cdv_said:
+        ; A BLOCK DRIVER WITH NO LETTER LEFT (DLERR_BLOCK) is said as
+        ; MS-DOS 6.22 says it: a blank line, "Too many block devices",
+        ; and not the line itself (measured 2026-12-23).
+        cmp     eax,DLERR_BLOCK
+        je      cdv_noletter
         push    eax
         call    cfg_show_line
         pop     eax
@@ -1929,6 +1949,9 @@ cdv_init:
         jmp     short cdv_say
 cdv_hifull:
         mov     esi,OFFSET msgDevHiFull
+        jmp     short cdv_say
+cdv_noletter:
+        mov     esi,OFFSET msgDevNoLetter
 cdv_say:
         call    dword ptr ds:[IOS_CONSTR]
 cdv_out:
@@ -2933,6 +2956,7 @@ msgDevNoMem     db  'Not enough memory for device driver',13,10,0
 msgDevUnits     db  'Device driver has no units',13,10,0
 msgDevInit      db  'Device driver failed to initialize',13,10,0
 msgDevFull      db  'Too many device drivers',13,10,0
+msgDevNoLetter  db  13,10,'Too many block devices',13,10,0
 msgDevHiFull    db  'Too many vectors hooked from upper memory: '
                 db  'load this driver with DEVICE=',13,10,0
 msgNoUmb        db  'DOS=UMB: no upper memory is available on this machine',13,10,0

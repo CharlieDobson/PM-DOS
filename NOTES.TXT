@@ -49269,3 +49269,137 @@ matched 137 x 7 and both display rows, NLSTESTS matched, no baseline
 moved.  375 warnings.  IMAGES; the VM's HD16 and HD32 with FORMAT.COM,
 and PMDOS.IMG and TESTS.IMG whole from IMAGES; the VM's boot check the
 same.
+EVERY HARD DISK VOLUME GETS A LETTER UP TO Z:, LASTDRIVE= OR NOT
+(2026-12-23; AFTER-REVIEW.TXT item 65 round 3, LQ1; C:\Temp\pmk\lt65\
+LT65.TXT)
+
+WHAT WAS WRONG.
+  Without LASTDRIVE=, volumes past P: had no letter: with 25 volumes,
+  Q: to Z: were missing.  A LASTDRIVE= below the last volume (S:) cut
+  the letters off there.
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU, 25 volumes: C: to Z: and
+the past-Z: warning, with no LASTDRIVE= and with LASTDRIVE=S; 15
+volumes and LASTDRIVE=E: C: to Q:.
+
+WHAT CHANGED.
+  - After CONFIG.SYS's first walk the kernel's tables grow to the last
+volume the scan parked past P: (ds_grow), before the current directory
+array is sized (vdm_cdsgrow) and the volumes get their letters
+(ds_unpark).  LASTDRIVE= still raises the ceiling past the volumes; a
+LASTDRIVE= below them is raised to the last one, as 6.22 does.
+  - The same with no CONFIG.SYS and with F5 (cfg_letters).
+  - A machine whose volumes end at P: or before grows nothing.
+  Routines: FAT.INC ds_grow (new), vol_grow (comment); CONFIG.INC
+config_run, cfg_letters (new); VDM.INC vdm_cdsgrow (comment).
+  Files: DOS\FAT.INC, DOS\CONFIG.INC, DOS\VDM.INC.
+
+TESTED.  In QEMU with 14, 15, 19, 24 and 25 volumes, against 75452e5
+and 6.22: 25 volumes give 6.22's letters C: to Z:, volume for volume,
+with no LASTDRIVE= and with LASTDRIVE=S (before: P: and S:); 15
+volumes and LASTDRIVE=E, C: to Q:; LASTDRIVE=Z, the same letters and
+memory as before; an empty CONFIG.SYS and F5, the letters to U: on 19.
+Memory, measured (FREE.COM in a box, MEM /F, MEM /C, MEM): 14 volumes
+the same as before, byte for byte.  One letter past P: 1,520 bytes of
+conventional and box memory and 9,184 of the XMS pool; five, 1,872 and
+45,824; ten, 2,304 and 91,616 - what LASTDRIVE=Z already cost.
+
+"TOO MANY BLOCK DEVICES" (2026-12-23; AFTER-REVIEW.TXT item 65 round 3,
+LQ2; C:\Temp\pmk\lt65\LT65.TXT)
+
+WHAT WAS WRONG.
+  A block driver with no letter left was loaded and kept, with no drive
+  and no word: RAMDRIVE said "virtual disk A:" and its memory was lost.
+
+WHAT 6.22 DOES, measured 2026-12-23: "Too many block devices" after a
+blank line, where the DEVICE= line is in CONFIG.SYS's order, without
+the line itself; the driver says nothing and MEM /C has no row for it.
+
+WHAT CHANGED.
+  - dl_load asks dl_unitroom as soon as it knows the header is a block
+driver's; with no letter left the driver is refused before its INIT,
+nothing in it called, and its block freed (DLERR_BLOCK).
+  - cfg_device says 6.22's words in 6.22's form.
+  Routines: DEVLOAD.INC dl_load, dl_doinit (comment); CONFIG.INC
+cfg_device.
+  Files: DOS\DEVLOAD.INC, DOS\CONFIG.INC.
+
+TESTED.  In QEMU: 24 volumes and a RAMDRIVE, 23 and three, 14 and one,
+15 and one with LASTDRIVE=E: "Too many block devices" for each, as
+6.22 lays it out, no RAMDRIVE in MEM /C; 23 and three with
+LASTDRIVE=Z: the first Z:, the other two refused, as on 6.22; 13
+volumes and one: the RAMDRIVE is P:, as before.  Not as 6.22: without
+a LASTDRIVE= that reaches them, 6.22 still gives such drivers letters
+up to Z: (14 and one: Q:); PM-DOS's tables end at the last volume.
+
+RAMDRIVE /E: A DEVICE= DRIVER'S XMS CALLS ARE SERVED (2026-12-23;
+AFTER-REVIEW.TXT item 65 round 3, LN6; C:\Temp\pmk\lt65\LT65.TXT)
+
+WHAT WAS WRONG.
+  RAMDRIVE.SYS 512 /E said "Device driver failed to initialize".  INT
+  2Fh 4310h gave the driver the XMS entry, but the entry's HLT was
+  taken for the driver stopping in the middle of itself.
+
+WHAT 6.22 DOES, measured 2026-12-23 with HIMEM.SYS: the 512K disk, COPY
+in and out, FC, CHKDSK 520,192 bytes total.
+
+WHAT CHANGED.
+  - The driver excursion serves the XMS entry as a box does (xms_iscb,
+xms_call).  What a driver allocates is the kernel's (owner 0), so no
+program's end frees it.
+  Routines: DEVLOAD.INC dlx_nodvs.
+  Files: DOS\DEVLOAD.INC.
+
+TESTED.  In QEMU: RAMDRIVE.SYS 512 /E is E:, 512K; COPY in and out and
+FC after several programs had run and ended, CHKDSK 520,192 bytes
+total as on 6.22; MEM /C RAMDRIVE 1,152 bytes.
+
+A FILE'S HANDLE COUNT STOPS AT 255, AND AN OPEN WITH NO FREE HANDLE
+TOUCHES NOTHING (2026-12-23; AFTER-REVIEW.TXT item 65 round 3, KD7;
+C:\Temp\pmk\lt65\LT65.TXT)
+
+WHAT WAS WRONG.
+  45h, 46h and 4Bh added to a file's handle count (a byte) with no
+  limit: at 255 one more came round to 0, and the next close shut the
+  file under its 254 other handles.  A create or open with every
+  handle in the program's table in use ran first and failed after:
+  3Ch emptied an existing file, and 5Bh left a new one behind.
+
+WHAT 6.22 DOES, measured 2026-12-23: its counts are words and it takes
+all of these.  An EXEC with no handle left for the program's file is
+AX 4 with CF.  3Ch, 3Dh and 5Bh with all twenty handles in use: AX 4,
+the file untouched, nothing made (DOS4SRC dos\file.asm, AccessFile,
+takes a free JFN first).
+
+WHAT CHANGED.
+  - One test for the four calls, jft_room (KC61's vdm_jftroom, moved
+to JFT.INC): 45h and 46h answer 4 when the file is named 255 times
+(46h before CX is let go, so CX keeps its file); 4Bh answers 4 before
+anything is loaded when the child's twenty entries would take a count
+past 255; 55h as before.
+  - The open and create calls find a free entry first (jp_create).
+  Routines: JFT.INC jft_room, jft_kidtbl, jp_duproom (new), jp_dup,
+jp_dup2, jp_create, jft_inherit; VDM.INC vdm_load, vdm_childpsp;
+vdm_jftroom gone.
+  Files: DOS\JFT.INC, DOS\VDM.INC.
+
+TESTED.  JFR.COM in QEMU, against 75452e5 and 6.22: a file named 254
+times (its 5 copied to 6-243 and a 55h child's 15): 46h, 255, taken;
+46h, 45h, 46h onto another open file, 4Bh and 55h at 255, each AX 4,
+nothing changed (the other file still written and closed); a close,
+then 45h at 254, taken; 4Bh at 240, the child taking it to 255, and
+its own 45h refused; 4Bh and 55h at 241 refused, 55h at 240 taken;
+every handle closed and the file opened deny-all after (nothing still
+held it).  Before: the count came round, the file was closed under
+its other handles and every later call said 6.  3Ch, 3Dh and 5Bh with
+twenty handles in use: as 6.22.
+
+  NEW SIZES: BIN\PMDOS.SYS 220,937 (220,909).  No other file in BIN
+  changed.  Build: 375 warnings, 4 "error" lines, no "find:",
+  "IMAGES\MULTI.IMG ready."
+Merged here on 6028a05: the five files the agent's; BIN\PMDOS.SYS
+220,937 the agent's byte for byte (no other kernel change came between
+75452e5 and here); no other file in BIN changed.  RUNTESTS -All
+matched 137 x 7 and both display rows, NLSTESTS matched, no baseline
+moved.  375 warnings.  IMAGES; the VM's HD16 and HD32 with PMDOS.SYS,
+and PMDOS.IMG whole from IMAGES; the VM's boot check the same.

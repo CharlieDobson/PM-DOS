@@ -49,6 +49,12 @@
 JFT_STD         EQU     3               ; slots 0-2: the standard handles,
                                         ; never closed here - as 3Eh keeps them
 JFT_MAXLEN      EQU     255             ; the most entries a table is taken at
+JFT_KIDLEN      EQU     20              ; the most a child takes (jft_inherit)
+
+; jft_room's DL: whose copies the entries are about to be
+JFR_DUP         EQU     0               ; 45h's or 46h's: every file
+JFR_CHILD       EQU     1               ; a child's (jft_inherit): not a
+                                        ; file opened no-inherit
 
 ; The per-call record, in the frame's F_ESP slot: popad never reads
 ; that one back, and a frame is per call, so these nest where a global
@@ -141,6 +147,102 @@ jf_got:
         clc
         ret
 jf_full:
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; jft_room - EAX = handle table entries, flat; ECX = how many of them
+;            are about to be held once more each; DL = JFR_DUP for the
+;            one entry 45h or 46h copies, or JFR_CHILD for a child's
+;            copy of its parent's (jft_inherit, for 4Bh and 55h).  CF
+;            if a slot they name would then be named more than 255
+;            times, the most its count holds (jft_ref, a byte): its
+;            count now and one more for each of those entries naming
+;            it.  Closed entries and slots not in use add nothing, and
+;            in a child's copy neither does a file opened no-inherit,
+;            which jft_inherit passes over.  Everything preserved.
+;
+; ONE CHILD CAN TAKE A SLOT TWENTY TIMES: handles 45h or 46h made all
+; name the one slot, and each is held again.  So the test is the count
+; plus the entries, not the count alone (a count of 250 and fifteen
+; entries would come round to 9, and the first close would shut the
+; file under the other holders).
+;
+; ONE TEST FOR ALL FOUR CALLS (2026-12-23; 55h's since KC61).  6.22's
+; counts are words, and it refuses none of them; here each answers 4,
+; too many open files, and changes nothing.
+;---------------------------------------------------------------------
+jft_room:
+        pushad
+        mov     esi,eax
+        mov     edi,ecx                         ; EDI = the entries
+        movzx   ebp,dl                          ; EBP = JFR_DUP or JFR_CHILD
+        xor     ebx,ebx                         ; EBX = the one asked about
+jrm_one:
+        cmp     ebx,edi
+        jae     jrm_ok
+        movzx   eax,byte ptr [esi+ebx]
+        cmp     eax,MAX_HANDLES
+        jae     jrm_next                        ; closed
+        imul    edx,eax,SFT_LEN
+        test    dword ptr [sft_tbl+edx+SFT_FLAGS],SFTF_INUSE
+        jz      jrm_next
+        test    byte ptr [sft_tbl+edx+SFT_SHARE],80h
+        jz      jrm_count
+        cmp     ebp,JFR_CHILD                   ; no-inherit: a child's copy
+        je      jrm_next                        ; passes it over
+jrm_count:
+        movzx   edx,byte ptr [jft_ref+eax]      ; its count, and one for
+        xor     ecx,ecx                         ; each entry naming it
+jrm_cnt:
+        cmp     byte ptr [esi+ecx],al
+        jne     jrm_cnext
+        inc     edx
+jrm_cnext:
+        inc     ecx
+        cmp     ecx,edi
+        jb      jrm_cnt
+        cmp     edx,0FFh
+        ja      jrm_full
+jrm_next:
+        inc     ebx
+        jmp     short jrm_one
+jrm_ok:
+        popad
+        clc
+        ret
+jrm_full:
+        popad
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; jft_kidtbl - EAX = a PSP's segment.  ESI = its handle table, flat,
+;              and ECX = how many of its entries a child takes: twenty
+;              at most.  CF if the table is not a real-mode address.
+;              Everything else preserved.
+;---------------------------------------------------------------------
+jft_kidtbl:
+        push    edx
+        movzx   ecx,ax
+        shl     ecx,4
+        movzx   esi,word ptr [ecx+RSP_JFTPTR+2]
+        shl     esi,4
+        movzx   edx,word ptr [ecx+RSP_JFTPTR]
+        add     esi,edx
+        movzx   ecx,word ptr [ecx+RSP_JFTLEN]
+        cmp     ecx,JFT_KIDLEN
+        jbe     jkt_len
+        mov     ecx,JFT_KIDLEN
+jkt_len:
+        lea     edx,[esi+ecx]
+        cmp     edx,110000h
+        ja      jkt_bad
+        pop     edx
+        clc
+        ret
+jkt_bad:
+        pop     edx
         stc
         ret
 
@@ -318,7 +420,15 @@ jp_bx:
         clc
         ret
 
+        ; A FREE ENTRY FIRST, before anything is created or opened: none
+        ; is 4 with the file untouched, as DOS4SRC dos\file.asm takes a
+        ; free JFN (AccessFile, JFNFree) before the open or create does
+        ; anything.  Until 2026-12-23 the entry was looked for after the
+        ; call, so a 3Ch of an existing file with every handle in use
+        ; emptied the file and then failed (measured; jq_full).
 jp_create:
+        call    jft_free
+        jc      jp_full
         mov     dword ptr [ebp+F_ESP],JOP_NEWH SHL 16
         popad
         clc
@@ -392,8 +502,12 @@ jp_cdrop:
         jmp     jp_badh                 ; in use, and nothing is closed
 
 ;--- 45h: a second entry naming the same slot -------------------------
+; 4, and nothing changed, when the slot is named 255 times already, the
+; most its count holds (jft_room).
 jp_dup:
         movzx   ebx,word ptr [ebp+F_EBX]
+        call    jp_duproom              ; CF: no room in its count
+        jc      jp_full
         call    jft_h2s
         jc      jp_badh
         call    jft_free
@@ -410,10 +524,13 @@ jp_dup:
 ; CX, its answer not looked at, then the dup).  AX = CX, as $Dup2's
 ; answer is (MS-DOS 6.22: CF clear, AX 6 for CX 6; H57.TXT section 13).
 ; The new entry went in first and AX was left as it came until
-; 2026-12-22 (B2).
+; 2026-12-22 (B2).  BX's slot named 255 times already is 4, asked
+; before CX is let go, so that CX keeps its file (jft_room).
 jp_dup2:
         movzx   ebx,word ptr [ebp+F_EBX]
+        push    ebx
         call    jft_h2s
+        pop     edi                     ; EDI = the handle, for the room
         jc      jp_badh
         movzx   edx,word ptr [ebp+F_ECX]
         cmp     edx,ecx
@@ -422,6 +539,10 @@ jp_dup2:
         movzx   eax,byte ptr [esi+edx]
         cmp     eax,ebx
         je      jp_ok                   ; already the same file
+        xchg    ebx,edi
+        call    jp_duproom              ; CF: no room in its count
+        xchg    ebx,edi
+        jc      jp_full
         mov     byte ptr [esi+edx],0FFh
         cmp     eax,MAX_HANDLES
         jae     jp_d2put                ; CX was closed: nothing to let go
@@ -433,6 +554,26 @@ jp_d2put:
         mov     [esi+edx],bl
         inc     byte ptr [jft_ref+ebx]
         jmp     jp_ok
+
+; jp_duproom - EBX = a handle in the table at ESI/ECX: CF if the slot
+; it names is named 255 times already (jft_room).  A handle out of the
+; table, or naming nothing, is clear: the caller's jft_h2s says 6.
+; Everything preserved.
+jp_duproom:
+        cmp     ebx,ecx
+        jae     jdr_out                 ; (CF clear)
+        push    eax
+        push    ecx
+        push    edx
+        lea     eax,[esi+ebx]           ; its entry, held once more
+        mov     ecx,1
+        mov     dl,JFR_DUP
+        call    jft_room
+        pop     edx
+        pop     ecx
+        pop     eax
+jdr_out:
+        ret
 
 ;--- 67h: a bigger table, in the program's own memory -----------------
 ; Never a smaller one - DOS refused that while handles were open above
@@ -552,7 +693,9 @@ jq_newh:
         jmp     short jq_out
 jq_full:
         ; No room in the program's table: the file it just opened is
-        ; closed again and the open fails, exactly as DOS fails it.
+        ; closed again and the open fails.  jp_create has found a free
+        ; entry first, so only a table filled while the call ran - by a
+        ; critical-error handler's own opens - comes here.
         call    jft_release
         mov     ax,ERR_NOHANDLES
         mov     word ptr [ebp+F_EAX],ax
@@ -569,7 +712,9 @@ jq_full:
 ; survives an EXEC: the parent points 1 at a file, and the child's 1 is
 ; that file.  A file opened with the no-inherit bit (80h in the open
 ; mode) stays behind.  More than twenty entries are never passed on -
-; the child's table is twenty long until it asks 67h for more.
+; the child's table is twenty long until it asks 67h for more.  Room in
+; the counts for them has been asked already (jft_room: vdm_load for
+; 4Bh, vdm_childpsp for 55h).
 ;
 ; The first program of a box has no DOS parent, and gets what CMD.EXE
 ; has - its three standard handles, slots 0 to 2 - and AUX and PRN.
@@ -587,22 +732,8 @@ jft_inherit:
         movzx   eax,word ptr ds:[vdm_parpsp]
         or      eax,eax
         jz      ji_top
-        push    ebx
-        mov     ecx,eax
-        shl     ecx,4
-        movzx   esi,word ptr [ecx+RSP_JFTPTR+2]
-        shl     esi,4
-        movzx   edx,word ptr [ecx+RSP_JFTPTR]
-        add     esi,edx
-        movzx   ecx,word ptr [ecx+RSP_JFTLEN]
-        pop     ebx
-        cmp     ecx,20
-        jbe     ji_len
-        mov     ecx,20
-ji_len:
-        lea     edx,[esi+ecx]
-        cmp     edx,110000h
-        ja      ji_out                  ; a parent with no believable table
+        call    jft_kidtbl              ; -> ESI, ECX: twenty at most
+        jc      ji_out                  ; a parent with no believable table
         xor     edx,edx
 ji_one:
         cmp     edx,ecx

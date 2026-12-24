@@ -761,6 +761,25 @@ vdm_load:
         mov     word ptr ds:[vdm_err],ERR_NOFILE
         mov     dword ptr ds:[vdm_pathp],edx
 
+        ; ROOM IN THE COUNTS FOR THE HANDLES THE CHILD TAKES, before
+        ; anything is opened or allocated: jft_inherit (vdm_psp) holds
+        ; again each of the parent's first twenty entries, and a slot's
+        ; count is a byte (jft_room).  No room is 4, as 6.22's EXEC
+        ; answers when it has no handle left for the program's file
+        ; (measured 2026-12-23), and nothing has changed.
+        movzx   eax,word ptr ds:[vdm_parpsp]
+        or      eax,eax
+        jz      vl_room                         ; no DOS parent: no copy
+        call    jft_kidtbl                      ; -> ESI, ECX
+        jc      vl_room                         ; (jft_inherit takes none)
+        mov     eax,esi
+        mov     dl,JFR_CHILD
+        call    jft_room
+        jnc     vl_room
+        mov     word ptr ds:[vdm_err],ERR_NOHANDLES
+        jmp     vl_undo
+vl_room:
+
         ; The environment FIRST, and the order matters: a .COM is given
         ; every free paragraph there is, so anything allocated after it
         ; would find nothing left.
@@ -3767,8 +3786,8 @@ vnp_deny:
 ; N3).  NOT 6.22'S: memory the guest could not write itself (buf_ok),
 ; or a new PSP on the current PSP's handle table, whose counts the copy
 ; would lose: AX = 5 and CF.  A slot the child's handles would name
-; more than 255 times, the most its count holds (vdm_jftroom): AX = 4
-; and CF.
+; more than 255 times, the most its count holds (jft_room): AX = 4 and
+; CF.
 VDM_FRAMEN      EQU     12              ; vdm_frame's words: the registers,
 VDM_FRAMEREG    EQU     9               ; nine, then IP, CS and the flags
 VDM_FRAMELEN    EQU     VDM_FRAMEN * 2
@@ -3801,14 +3820,15 @@ vdm_childpsp:
         jb      vcp_deny                        ; under it
 vcp_tblok:
         movzx   ecx,word ptr [esi+RSP_JFTLEN]   ; the entries the child
-        cmp     ecx,20                          ; takes: twenty at most
+        cmp     ecx,JFT_KIDLEN                  ; takes: twenty at most
         jbe     vcp_cnt
-        mov     ecx,20
+        mov     ecx,JFT_KIDLEN
 vcp_cnt:
         lea     edx,[eax+ecx]
         cmp     edx,110000h
         ja      vcp_cntok                       ; (jft_inherit takes none)
-        call    vdm_jftroom                     ; and room in their counts
+        mov     dl,JFR_CHILD                    ; and room in their counts
+        call    jft_room                        ; (JFT.INC)
         jnc     vcp_cntok
         mov     ax,ERR_NOHANDLES
         jmp     vdm_failax
@@ -3879,62 +3899,6 @@ vcp_push:
 vcp_deny:
         mov     ax,ERR_ACCESS
         jmp     vdm_failax
-
-;---------------------------------------------------------------------
-; vdm_jftroom - EAX = a handle table, flat, and ECX = how many of its
-;               entries a child takes (jft_inherit: twenty at most).  CF
-;               if a slot they name would then be named more than 255
-;               times, the most its count holds (JFT.INC, jft_ref, a
-;               byte): its count now and one more for each of those
-;               entries that names it.  The entries jft_inherit passes
-;               over - closed, a slot not in use, a file opened
-;               no-inherit - add nothing.  Everything preserved.
-;
-; ONE CHILD CAN TAKE A SLOT TWENTY TIMES: handles 45h or 46h made all
-; name the one slot, and each is held again.  So the test is the count
-; plus the entries, not the count alone (a count of 250 and fifteen
-; entries would come round to 9, and the first close would shut the
-; file under the other holders).  4Bh's jft_inherit could ask the same.
-;---------------------------------------------------------------------
-vdm_jftroom:
-        pushad
-        mov     esi,eax
-        mov     edi,ecx                         ; EDI = the entries
-        xor     ebx,ebx                         ; EBX = the one asked about
-vjr_one:
-        cmp     ebx,edi
-        jae     vjr_ok
-        movzx   eax,byte ptr [esi+ebx]
-        cmp     eax,MAX_HANDLES
-        jae     vjr_next                        ; closed
-        imul    edx,eax,SFT_LEN
-        test    dword ptr [sft_tbl+edx+SFT_FLAGS],SFTF_INUSE
-        jz      vjr_next
-        test    byte ptr [sft_tbl+edx+SFT_SHARE],80h
-        jnz     vjr_next                        ; no-inherit (jft_inherit)
-        movzx   edx,byte ptr [jft_ref+eax]      ; its count, and one for
-        xor     ecx,ecx                         ; each entry naming it
-vjr_cnt:
-        cmp     byte ptr [esi+ecx],al
-        jne     vjr_cnext
-        inc     edx
-vjr_cnext:
-        inc     ecx
-        cmp     ecx,edi
-        jb      vjr_cnt
-        cmp     edx,0FFh
-        ja      vjr_full
-vjr_next:
-        inc     ebx
-        jmp     short vjr_one
-vjr_ok:
-        popad
-        clc
-        ret
-vjr_full:
-        popad
-        stc
-        ret
 
 ;---------------------------------------------------------------------
 ; vdm_kidof - EDX = a PSP's segment.  CF clear if it is a child of the
@@ -4681,8 +4645,9 @@ vgn_out:
 ; drive parameter blocks of the letters past GDPB_NLOW go
 ; (vdm_dpbaddr).
 ;
-; CALLED AFTER CONFIG.SYS'S FIRST WALK (config_run), which is where
-; LASTDRIVE= is read, and before the second loads any driver: the
+; CALLED AFTER CONFIG.SYS'S FIRST WALK (cfg_letters), which is where
+; LASTDRIVE= is read, after ds_grow has grown the tables to the disks'
+; last volume, and before the second walk loads any driver: the
 ; block is taken while the arena is empty, so it sits at the bottom as
 ; DOS's own does, and a driver that asks 52h at its INIT is shown the
 ; array that stays.  Once only; vol_slotn does not grow after this.
