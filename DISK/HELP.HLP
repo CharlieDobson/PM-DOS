@@ -9576,9 +9576,10 @@ For a file or two, see <\aCOPY\vCOPY\v>.  To move rather than copy, see
  
 \bFile or directory?\p
 
-When the destination does not exist and more than one file is being
-copied, XCOPY asks whether it is a file or a directory.  A backslash
-on the end of the name, or /I, makes it a directory without asking.
+When the destination does not exist, XCOPY asks whether it is a file
+or a directory.  A backslash on the end of the name makes it a
+directory without asking, and so does /I when more than one file is
+copied.
 
 \bLong names\p
 

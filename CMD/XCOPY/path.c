@@ -235,3 +235,52 @@ void map_name( const char *src, const char *tmpl, char *out )
     }
     out[pos] = 0;
 }
+
+/*
+ * short_form - a name or a pattern as MS-DOS 6.22's XCOPY shows one: in
+ * capitals, a '*' written out as the '?'s it stands for, and what
+ * follows a '*' in its half dropped - "*.QQQ" is "????????.QQQ", "ABC*"
+ * "ABC?????", "*." "????????", "n7.txt" "N7.TXT" (measured 2026-12-24,
+ * SH61 m622X6 P1-PF and D1-DB; AFTER-REVIEW item 61 SD36).  A LONG NAME
+ * IS SHOWN AS IT WAS TYPED - more than eight characters before the dot
+ * or three after it, a second dot, a leading one, or a character no
+ * short name has: 6.22 shows "ABCDEFGHIJ.TXT" cut to "ABCDEFGH.TX", and
+ * this XCOPY looks for the long name whole.  The answer is "name" itself
+ * or a buffer of this function's, good until the next call.
+ */
+const char *short_form( const char *name )
+{
+    static char out[13];                    /* 8 + '.' + 3 + NUL */
+    const char *cur;
+    unsigned int used = 0, typed = 0, count = 0, room = 8;
+
+    if ( *name == '.' ) {
+        return name;
+    }
+    for ( cur = name; *cur; cur++ ) {
+        if ( *cur == '.' ) {
+            if ( room == 3 ) {
+                return name;                /* a second dot */
+            }
+            out[used++] = '.';
+            room = 3;
+            typed = 0;
+            count = 0;
+        } else if ( ++typed > room || (uint8_t)*cur < ' ' || str_chr( " +,;=[]", *cur ) ) {
+            return name;
+        } else if ( *cur == '*' ) {
+            while ( count < room ) {
+                out[used++] = '?';
+                count++;
+            }
+        } else if ( count < room ) {        /* nothing after a '*' */
+            out[used++] = (char)ch_upper( *cur );
+            count++;
+        }
+    }
+    if ( used && out[used - 1] == '.' ) {
+        used--;                             /* "ABC." and "*." have no extension */
+    }
+    out[used] = 0;
+    return out;
+}

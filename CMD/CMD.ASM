@@ -7877,24 +7877,27 @@ time_out:
 ;            after a date (date_set): "TIME 4:39p" set 04:39 until
 ;            2026-12-13, was "Invalid time" until 2026-12-20, and is
 ;            16:39 now.
+;
+; THE MINUTES FOLLOW THE SAME SEPARATORS AS THE SECONDS (tsep_at), and
+; '-', '/' and the rest are "Invalid time": MS-DOS 6.22 refuses "13-06",
+; "14/07", "15,08", "16;09" and "17 10" in each of the 40 countries of
+; COUNTRY.DEF (measured 2026-12-24, SH61 m622T6001-T6421; AFTER-REVIEW
+; item 61 SD38).  The hours and minutes took DATE's separators (skip_sep)
+; until then, '-' and '/' among them.
 ;---------------------------------------------------------------------
 time_set:
         call    parse_num
         jc      tms_bad
         mov     ecx,eax                 ; ECX = the hour
-        call    skip_sep
+        call    tsep_at
+        jne     tms_bad
+        inc     esi
         call    parse_num
         jc      tms_bad
         mov     ebx,eax                 ; EBX = the minute
         xor     edx,edx                 ; no seconds, no hundredths
-        mov     al,[esi]
-        cmp     al,':'
-        je      tms_sec
-        cmp     al,'.'
-        je      tms_sec
-        cmp     al,[time_sep]
+        call    tsep_at
         jne     tms_go
-tms_sec:
         inc     esi
         call    parse_num               ; (keeps EBX and ECX)
         jc      tms_bad
@@ -7975,6 +7978,23 @@ tms_end:
         ret
 tms_bad:
         stc
+        ret
+
+;---------------------------------------------------------------------
+; tsep_at - ZF set when the character at ESI goes between hours, minutes
+;           and seconds: ':' or '.' in every country, as MS-DOS 6.22's
+;           TIME takes them (SH61 m622T001-T358, m622T6001-T6421), or
+;           the country's own (never 0: cmd_entry keeps ':' for a 0).
+;           AL = the character; every other register kept.
+;---------------------------------------------------------------------
+tsep_at:
+        mov     al,[esi]
+        cmp     al,':'
+        je      tsa_out
+        cmp     al,'.'
+        je      tsa_out
+        cmp     al,[time_sep]
+tsa_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -9939,6 +9959,10 @@ wo_tail:
         ret
 
 ; parse_num - unsigned decimal at ESI -> EAX; ESI past it.  CF if none.
+;             A NUMBER PAST 999999999 IS FFFFFFFFh, which every caller
+;             refuses (none takes more than FFFFh): the number wrapped
+;             round 32 bits, so "TIME 4294967309:00" set 13:00 and
+;             "DATE 12-24-4294969323" the year 2027 until 2026-12-24.
 parse_num:
         push    ebx
         push    ecx
@@ -9949,11 +9973,17 @@ pn_lp:
         sub     ecx,'0'
         cmp     ecx,9
         ja      pn_end
+        cmp     eax,100000000           ; nine digits in already
+        jae     pn_big
         imul    eax,10
         add     eax,ecx
+pn_step:
         inc     ebx
         inc     esi
         jmp     short pn_lp
+pn_big:
+        or      eax,-1                  ; and it stays so
+        jmp     short pn_step
 pn_end:
         or      ebx,ebx                 ; ZF = no digits at all
         pop     ecx

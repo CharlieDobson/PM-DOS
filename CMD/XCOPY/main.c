@@ -7,12 +7,16 @@
  *         [/Y | /-Y]
  *
  * WINDOWS 98's XCOPY32 IS THE MODEL - the one that keeps long names -
- * and not the real-mode XCOPY in front of it, which shows 8.3 names
- * and says "Reading source file(s)..." first.  So: names as they are on
- * the disk, every switch it has, its messages and its questions, and
- * DOS's errorlevels (0 copied, 1 nothing found, 2 ^C, 4 could not
- * start or out of space, 5 a read or write failed) - and one more of
- * its own, 6: a source directory too large to list in memory.
+ * and not the real-mode XCOPY in front of it, which shows 8.3 names.
+ * So: names as they are on the disk, every switch it has, its messages
+ * and its questions, and DOS's errorlevels (0 copied, 1 nothing found,
+ * 2 ^C, 4 could not start or out of space, 5 a read or write failed) -
+ * and one more of its own, 6: a source directory too large to list in
+ * memory.  Where MS-DOS 6.22's XCOPY says the same things another way -
+ * the "Reading source file(s)..." line, how a question is asked and
+ * answered, the reason it stops on standard error with the count after
+ * it - this one says them the 6.22 way (AFTER-REVIEW item 61 SD19,
+ * SD36).
  *
  * THE DESTINATION IS WORKED OUT BEFORE ANYTHING IS COPIED, and it is
  * one of four things.  A directory, if it is one, ends in a backslash,
@@ -42,10 +46,20 @@ void quit( int code )
     sys_exit( code );
 }
 
+/* The reason XCOPY stops before it copies anything: on standard error,
+   and the count after it on standard output, as MS-DOS 6.22's XCOPY
+   ends (measured 2026-12-24, SH61 m622X6 E1-EB; AFTER-REVIEW item 61
+   SD36).  The reason alone was written, on standard output, until then. */
+void fatal( const char *tmpl, const char *arg )
+{
+    err_msg( tmpl, arg );
+    out_msg( opt.list ? M_FILES : M_COPIED, "        0", NULL );
+    quit( EXIT_INIT );
+}
+
 void out_of_memory( void )
 {
-    out_line( M_NOMEM );
-    quit( EXIT_INIT );
+    fatal( M_NOMEM, NULL );
 }
 
 /* ^C while a question is waiting: nothing is half-done, so just go.
@@ -59,34 +73,47 @@ void __cdecl break_exit( void )
     quit( EXIT_BREAK );
 }
 
-/* A question and a one-key answer out of "keys", echoed.  -1 when the
-   input runs out.  ^C ends the program from inside the read. */
-int ask( const char *tmpl, const char *arg, const char *keys )
+/* A question and a one-key answer out of "keys", in capitals, or any key
+   when "keys" is NULL.  -1 when the input runs out.  ^C ends the program
+   from inside the read.  The answer is echoed as it came - "y", a CR,
+   the 0 of an extended key - as MS-DOS 6.22's XCOPY echoes it.  A key
+   that is no answer is echoed too, and the whole question asked again,
+   when "again" is set: so 6.22 asks F/D and /P (measured 2026-12-24,
+   SH61 m622X6 D8-DA, Y1-Y6, W1-W2, m622KS6; AFTER-REVIEW item 61 SD36).
+   Without it the key is passed over unseen, as 6.22 passes over one at
+   "Overwrite" (m622KS7).  Only the answer was echoed, in capitals, until
+   then. */
+int ask( const char *tmpl, const char *arg, const char *keys, int again )
 {
-    char echo[2];
-    int key, pos;
+    int key, up, pos;
 
-    out_prompt( tmpl, arg );
     in_prompt = 1;
-    if ( sys_break_hit() ) {                /* a ^C already on its way */
-        break_exit();
-    }
+    out_prompt( tmpl, arg );
     for ( ;; ) {
+        if ( sys_break_hit() ) {            /* a ^C already on its way */
+            break_exit();
+        }
         key = sys_read_key();
         if ( key < 0 ) {
             in_prompt = 0;
             out_line( "" );
             return -1;
         }
-        key = ch_upper( key );
-        for ( pos = 0; keys[pos]; pos++ ) {
-            if ( keys[pos] == key ) {
-                in_prompt = 0;
-                echo[0] = (char)key;
-                echo[1] = 0;
-                out_line( echo );
-                return key;
+        up = ch_upper( key );
+        pos = 0;
+        if ( keys ) {
+            while ( keys[pos] && keys[pos] != up ) {
+                pos++;
             }
+        }
+        if ( keys == NULL || keys[pos] ) {
+            in_prompt = 0;
+            out_key( key );
+            return up;
+        }
+        if ( again ) {
+            out_key( key );
+            out_prompt( tmpl, arg );
         }
     }
 }
@@ -177,8 +204,7 @@ static void bad_switch( const char *start, unsigned int len )
     text[0] = '/';
     mem_cpy( text + 1, start, len );
     text[len + 1] = 0;
-    out_msg( M_BADPARM, text, NULL );
-    quit( EXIT_INIT );
+    fatal( M_BADPARM, text );
 }
 
 /* one switch, the text after its '/'.  From COPYCMD only /Y and /-Y
@@ -200,8 +226,7 @@ static void one_switch( const char *sw, unsigned int len, int from_env )
     }
     if ( letter == 'D' && len >= 2 && sw[1] == ':' ) {
         if ( parse_date( sw + 2, len - 2, &opt.date ) != 0 ) {
-            out_line( M_BADDATE );
-            quit( EXIT_INIT );
+            fatal( M_BADDATE, NULL );
         }
         opt.date_mode = DATE_SINCE;
         return;
@@ -296,8 +321,7 @@ static void parse_line( const char *line, int from_env )
             continue;
         }
         if ( dst == NULL ) {
-            out_line( M_NPARMS );
-            quit( EXIT_INIT );
+            fatal( M_NPARMS, NULL );
         }
         dst[used] = 0;
         nparams++;
@@ -324,8 +348,7 @@ static void check_drive( const char *path )
     if ( path[0] && path[1] == ':' ) {
         int drv = ch_upper( path[0] ) - 'A';
         if ( drv < 0 || drv > 25 || !sys_drive_valid( drv ) ) {
-            out_line( M_BADDRIVE );
-            quit( EXIT_INIT );
+            fatal( M_BADDRIVE, NULL );
         }
     }
 }
@@ -355,12 +378,10 @@ static void full_or_fail( const char *dir, char *out, const char *typed )
     int rc = make_full( dir, out );
 
     if ( rc == ERR_BADDRIVE ) {
-        out_line( M_BADDRIVE );
-        quit( EXIT_INIT );
+        fatal( M_BADDRIVE, NULL );
     }
     if ( rc != 0 ) {
-        out_msg( M_BADPATH, typed, NULL );
-        quit( EXIT_INIT );
+        fatal( M_BADPATH, typed );
     }
 }
 
@@ -378,8 +399,7 @@ static void resolve_source( const char *arg )
         isdir = 1;
     } else if ( !has_wild( last ) ) {
         if ( sys_name_is_device( arg ) ) {
-            out_line( M_FROMDEV );
-            quit( EXIT_INIT );
+            fatal( M_FROMDEV, NULL );
         }
         if ( sys_get_attr( arg, &attr ) == 0 && (attr & ATTR_DIR) ) {
             isdir = 1;
@@ -404,8 +424,7 @@ static void resolve_source( const char *arg )
     full_or_fail( dir, job.src_full, arg );
     if ( str_len( job.src_full ) > 3
          && (sys_get_attr( job.src_full, &attr ) != 0 || !(attr & ATTR_DIR)) ) {
-        out_msg( M_BADPATH, arg, NULL );
-        quit( EXIT_INIT );
+        fatal( M_BADPATH, arg );
     }
     end_slash( job.src_full );
     multi = isdir || has_wild( job.pattern ) || opt.subdirs;
@@ -431,18 +450,16 @@ static void resolve_dest( const char *arg )
     } else if ( sys_get_attr( arg, &attr ) == 0 ) {
         isdir = (attr & ATTR_DIR) != 0;
         if ( !isdir && sys_name_is_device( arg ) ) {
-            out_line( M_TODEV );
-            quit( EXIT_INIT );
+            fatal( M_TODEV, NULL );
         }
     } else if ( has_wild( last ) ) {
         isdir = 0;
     } else if ( sys_name_is_device( arg ) ) {
-        out_line( M_TODEV );
-        quit( EXIT_INIT );
+        fatal( M_TODEV, NULL );
     } else if ( opt.assume_dir && multi ) {
         isdir = 1;
     } else {
-        key = ask( M_FILEDIR, arg, "FD" );
+        key = ask( M_FILEDIR, short_form( last ), "FD", 1 );
         if ( key < 0 ) {
             quit( EXIT_INIT );
         }
@@ -479,8 +496,7 @@ void xcopy_main( void )
     }
     parse_line( sys_cmdline(), 0 );
     if ( nparams == 0 ) {
-        out_line( M_NPARMS );
-        quit( EXIT_INIT );
+        fatal( M_NPARMS, NULL );
     }
     if ( opt.empty || opt.tree ) {
         opt.subdirs = 1;
@@ -491,21 +507,14 @@ void xcopy_main( void )
 
     if ( opt.subdirs
          && str_nicmp( job.dst_full, job.src_full, str_len( job.src_full ) ) == 0 ) {
-        out_line( M_CYCLIC );
-        quit( EXIT_INIT );
+        fatal( M_CYCLIC, NULL );
     }
     job.same_dir = str_icmp( job.dst_full, job.src_full ) == 0;
 
-    if ( opt.wait ) {
-        in_prompt = 1;
-        out_line( M_PRESSKEY );
-        if ( sys_break_hit() ) {
-            break_exit();
-        }
-        if ( sys_read_key() < 0 ) {
-            quit( EXIT_INIT );
-        }
-        in_prompt = 0;
+    /* the key after the /W line, echoed on it (m622KS6 K1-K4, m622X6
+       W1-W2) */
+    if ( opt.wait && ask( M_PRESSKEY, NULL, NULL, 0 ) < 0 ) {
+        quit( EXIT_INIT );
     }
     if ( opt.verify ) {
         old_verify = sys_get_verify();

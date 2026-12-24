@@ -50450,3 +50450,86 @@ changed.  RUNTESTS: 137 matched on each CPU row, both display rows
 matched; NLSTESTS matched; no baseline moved.  375 warnings.  IMAGES;
 the VM's HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG whole from
 IMAGES; the VM's boot check the same as the last.
+CMD.EXE'S TIME TAKES ONLY ':' OR '.' AFTER THE HOUR, AND XCOPY ASKS,
+ECHOES AND STOPS AS MS-DOS 6.22'S DOES
+(2026-12-24; AFTER-REVIEW.TXT item 61 SD36, SD38;
+C:\Temp\pmk\sh61\SH61.TXT, ROUND 6)
+  - CMD.EXE's TIME takes between the hours and the minutes only what it
+takes between the minutes and the seconds: ':', '.' or the country's
+own.  "TIME 13-06" and "TIME 14/07" are "Invalid time", as are ',',
+';' and a blank there, as 6.22 answers in each of the 40 countries of
+COUNTRY.DEF.  They set 13:06 and 14:07: the hours and minutes took
+DATE's separators.
+  - CMD.EXE's numbers no longer wrap round 32 bits: "TIME 4294967309:00"
+set 13:00, "TIME 13:4294967300" 13:04 and "DATE 12-24-4294969323" the
+year 2027; all three are "Invalid time" or "Invalid date" now, as in
+6.22.  A number past 999999999 is read as FFFFFFFFh, which no caller
+takes (CHCP too).
+  - XCOPY writes the reason it stops before copying on standard error,
+and "        0 File(s) copied" after it on standard output: a bad switch
+or date, the number of parameters, a missing drive or path, a reserved
+device, a cyclic copy, too little memory.  "File cannot be copied onto
+itself" ("Reading source file(s)..." above it), "Access denied" and the
+other copy errors, and "Unable to create directory" go to standard
+error too, as 6.22's.  "File not found", the names and the count stay
+on standard output, as there.  Everything went to standard output, and
+a stop before copying wrote no count.
+  - XCOPY's questions end at the '?' with no blank, and the key that
+answers is echoed as it came: "y", a CR, the 0 of an extended key.  At
+F/D and /P a key that is no answer is echoed and the whole question
+asked again; from a file every byte is a key, so an answer on a line
+of its own leaves a CR and an LF that each ask again, as 6.22.  At
+"Overwrite" such a key is passed over unseen, as 6.22 passes it over.
+/W echoes its key the same way.  Only the answer was echoed, in
+capitals, after a blank, and line ends in a file were skipped.
+  - XCOPY's F/D question names the destination's last element in
+capitals ("Does N1.TXT specify..." for C:\T\n1.txt), and "File not
+found" shows a pattern as 6.22 does: ????????.QQQ for *.QQQ, ABC?????
+for ABC*, ???????? for *. and *.  A long name (more than 8.3, a second
+dot, a blank) is shown as typed: 6.22 cuts ABCDEFGHIJ.TXT to
+ABCDEFGH.TX, and XCOPY looks for the long name whole.
+  Not done (not asked for this round; SH61.TXT NEW 1-10, SQ26-SQ32):
+6.22 asks F/D about NUL and says "Cannot XCOPY to a reserved
+device" after the file's name; it asks no Overwrite question in a batch
+file, and at the prompt writes that question to the screen and lists no
+name after it; its "*" is "*." (no extension); its wording "Invalid
+switch - /Z", "Invalid path" with no name, and "Unable to create
+directory" for a missing destination drive; a lone hour ("TIME 10")
+and a trailing separator ("TIME 9:", "8:19:", "7:20:30.") are times
+there and "Invalid time" in CMD.EXE.
+  Routines: CMD.ASM time_set changed, tsep_at new, parse_num changed.
+XCOPY fatal, err_msg, out_key, short_form, say_reading new; ask,
+sys_read_key, report_error, ensure_dir, do_file, copy_run,
+resolve_dest, xcopy_main and every stop before copying changed.
+  Files: CMD\CMD.ASM, CMD\XCOPY\COPY.C, MAIN.C, MSG.C, MSG.H, PATH.C,
+SYS.H, SYS_D32.C, XCOPY.H.
+  NEW SIZES: BIN\CMD.EXE 50,270 (50,245).  BIN\XCOPY.EXE 16,610
+(16,317).  No other file in BIN changed.
+  Tested in QEMU against MS-DOS 6.22: TIME with '-', '/', ',', ';', a
+blank, ':' and '.' in each place, a lone hour and trailing separators,
+in all 40 countries; TIME and DATE with numbers of 9, 10 and more
+digits.  XCOPY of a file and of a tree (/S, to a missing destination
+answered F and D), every stop before copying, a file onto itself, a
+read-only destination, NUL and a missing drive; patterns with '*' and
+'?' in each half, long ones and lowercase ones; F/D and /P answered
+from files with CR LF, LF only, no line ends, lowercase and wrong
+keys, and typed (x, Enter, F1, Esc, y); Overwrite at the prompt and
+with /-Y; /W typed and from a file.  XCTEST.CMD before and after: the
+same errorlevels throughout.  RUNTESTS: RMTEST.OUT x7 (one free cluster
+fewer) and CACHETST.OUT x6 ("a write is owed" 0005 -> 0004) moved,
+because XCOPY.EXE takes a ninth 2K cluster and the files after it start
+one further on (with the old XCOPY.EXE in BIN all 137 matched); after
+-Update 137 matched on each CPU row, both display rows matched;
+NLSTESTS matched.  375 warnings.
+Merged here on b861aed: the nine files the agent's byte for byte;
+BIN\CMD.EXE 50,270 and XCOPY.EXE 16,610 the agent's byte for byte, no
+other file in BIN changed.  RUNTESTS: a full -Update moved the same 13
+lines and no others (the baseline before is in
+C:\Temp\pmdos-c-apply\baseline-before-sh61r6); a plain run then
+matched 137 on each CPU row and both display rows; NLSTESTS matched.
+375 warnings.  HELP (AFTER-REVIEW item 61 SQ32): XCOPY's "File or
+directory?" note now says the question comes whenever the destination
+does not exist, as both XCOPYs ask; DISK\HELP.HLP 343,419 bytes.
+IMAGES; the VM's HD16 and HD32 with CMD.EXE, XCOPY.EXE and HELP.HLP,
+and PMDOS.IMG and PMDOS2.IMG whole from IMAGES; the VM's boot check the
+same but CHKDSK's one cluster more in use.

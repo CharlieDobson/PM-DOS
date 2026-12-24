@@ -62,10 +62,16 @@ const char M_BADDRIVE[]  = "Invalid drive specification";
 const char M_BADPATH[]   = "Invalid path - %1";
 const char M_COPYERR[]   = "Error copying file %1 to %2";
 const char M_MKDIR[]     = "Unable to create directory %1";
+
+/* A question ends at its '?', and the answer follows with no blank, as
+   MS-DOS 6.22's XCOPY asks (measured 2026-12-24, SH61 m622X6 D1-DB and
+   Y1-Y6, m622KS6, m622KS7; AFTER-REVIEW item 61 SD36).  The F/D
+   question names the destination's last element only, in its short
+   form (short_form, PATH.C). */
 const char M_FILEDIR[]   = "Does %1 specify a file name\n"
                            "or directory name on the target\n"
-                           "(F = file, D = directory)? ";
-const char M_YESNO[]     = "%1 (Y/N)? ";
+                           "(F = file, D = directory)?";
+const char M_YESNO[]     = "%1 (Y/N)?";
 const char M_PRESSKEY[]  = "Press any key to begin copying file(s)";
 const char M_READING[]   = "Reading source file(s)...";
 const char M_COPIED[]    = "%1 File(s) copied";
@@ -74,7 +80,7 @@ const char M_LONGWARN[]  = "Warning: Not all files were found/copied because the
                            "path and/or filename would have been too long";
 const char M_CYCLIC[]    = "Cannot perform a cyclic copy";
 const char M_SELF[]      = "File cannot be copied onto itself";
-const char M_OVERWRITE[] = "Overwrite %1 (Yes/No/All)? ";
+const char M_OVERWRITE[] = "Overwrite %1 (Yes/No/All)?";
 const char M_ARROW[]     = "%1 -> %2";
 const char M_FROMDEV[]   = "Cannot XCOPY from a reserved device";
 const char M_TODEV[]     = "Cannot XCOPY to a reserved device";
@@ -101,9 +107,11 @@ const char *msg_error( int code )
     return "General failure";
 }
 
+static int to_handle = H_OUT;       /* H_ERR while err_msg() writes */
+
 static void raw( const char *buf, unsigned int len )
 {
-    sys_put( H_OUT, buf, len );
+    sys_put( to_handle, buf, len );
 }
 
 /* "\n" as CR LF, in runs, so a line is one or two writes */
@@ -164,4 +172,21 @@ void out_msg( const char *tmpl, const char *a1, const char *a2 )
 void out_prompt( const char *tmpl, const char *a1 )
 {
     expand( tmpl, a1, NULL );
+}
+
+void err_msg( const char *tmpl, const char *a1 )
+{
+    to_handle = H_ERR;
+    out_msg( tmpl, a1, NULL );
+    to_handle = H_OUT;
+}
+
+/* the key that answered a question, byte for byte - a CR, an LF, the 0
+   of an extended key - and the end of the line */
+void out_key( int key )
+{
+    char ch = (char)key;
+
+    raw( &ch, 1 );
+    raw( "\r\n", 2 );
 }

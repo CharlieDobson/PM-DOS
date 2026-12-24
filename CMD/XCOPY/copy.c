@@ -179,7 +179,7 @@ static int list_dir( const char *dir, const char *pattern, int dirs, ELIST *list
    error's, except that a full disk's (4) stands over any other. */
 static int report_error( const char *why, int level )
 {
-    out_line( why );
+    err_msg( why, NULL );                   /* "Access denied", m622KS7 */
     errors++;
     if ( level == EXIT_INIT || error_exit == 0 ) {
         error_exit = level;
@@ -262,7 +262,7 @@ static int ensure_dir( void )
             rc = sys_mkdir( path );
         }
         if ( rc != 0 ) {
-            out_msg( M_MKDIR, path, NULL );
+            err_msg( M_MKDIR, path );
             errors++;
             error_exit = error_exit ? error_exit : EXIT_WRITE;
             path[pos] = '\\';
@@ -365,6 +365,22 @@ static int newer( const ENTRY *ent, const FINDREC *there )
     return ent->time > there->time;
 }
 
+/* "Reading source file(s)..." on standard output above the first name,
+   once a file is about to be copied, as MS-DOS 6.22's XCOPY writes it:
+   after the F/D answer and the /W key, never with /P, and not when
+   nothing is copied (measured 2026-12-24, SH61 m622X5, m622L6, m622KS5;
+   AFTER-REVIEW item 61 SD19) - or above "File cannot be copied onto
+   itself" (m622X6 E8; SD36).  6.22 says it again each time its memory
+   is full; this copies file by file and says it once.  /L and /Q copy
+   nothing or show nothing, and say nothing either. */
+static void say_reading( void )
+{
+    if ( !reading_said && !opt.prompt && !opt.list && !opt.quiet ) {
+        out_line( M_READING );
+        reading_said = 1;
+    }
+}
+
 /* -1 stops the whole copy, 0 goes on */
 static int do_file( const ENTRY *ent )
 {
@@ -417,14 +433,15 @@ static int do_file( const ENTRY *ent )
 
     if ( job.same_dir && src_rel[0] == 0 && (str_icmp( name, ent_name( ent ) ) == 0
                                              || str_icmp( name, ent_alias( ent ) ) == 0) ) {
-        out_line( M_SELF );
+        say_reading();
+        err_msg( M_SELF, NULL );
         errors++;
         error_exit = EXIT_INIT;
         return opt.cont ? 0 : -1;
     }
 
     if ( opt.prompt ) {
-        key = ask( M_YESNO, disp, "YN" );
+        key = ask( M_YESNO, disp, "YN", 1 );
         if ( key < 0 || broken ) {
             return -1;
         }
@@ -440,7 +457,7 @@ static int do_file( const ENTRY *ent )
             return file_error( ERR_ACCESS, disp, dst );
         }
         if ( !opt.overwrite && !overwrite_all ) {
-            key = ask( M_OVERWRITE, dst, "YNA" );
+            key = ask( M_OVERWRITE, dst, "YNA", 0 );
             if ( key < 0 || broken ) {
                 return -1;
             }
@@ -453,18 +470,7 @@ static int do_file( const ENTRY *ent )
         }
     }
 
-    /* "Reading source file(s)..." on standard output above the first
-       name, once a file is about to be copied, as MS-DOS 6.22's XCOPY
-       writes it: after the F/D answer and the /W key, never with /P,
-       and not when nothing is copied (measured 2026-12-24, SH61
-       m622X5, m622L6, m622KS5; AFTER-REVIEW item 61 SD19).  6.22 says
-       it again each time its memory is full; this copies file by file
-       and says it once.  /L and /Q copy nothing or show nothing, and
-       say nothing either. */
-    if ( !reading_said && !opt.prompt && !opt.list && !opt.quiet ) {
-        out_line( M_READING );
-        reading_said = 1;
-    }
+    say_reading();
     if ( opt.full ) {
         out_msg( M_ARROW, src, dst );
     } else if ( !opt.quiet ) {
@@ -590,7 +596,7 @@ int copy_run( void )
     }
     /* nothing matched - unless what was not listed might have */
     if ( matched == 0 && !opt.tree && !unlisted ) {
-        out_msg( M_NOTFOUND, job.pattern, NULL );
+        out_msg( M_NOTFOUND, short_form( job.pattern ), NULL );
     }
     if ( too_long ) {
         out_line( M_LONGWARN );

@@ -65,8 +65,9 @@ extern JOB     job;
 /* MAIN.C */
 void xcopy_main( void );
 void out_of_memory( void );
+void fatal( const char *tmpl, const char *arg );
 void quit( int code );
-int  ask( const char *tmpl, const char *arg, const char *keys );
+int  ask( const char *tmpl, const char *arg, const char *keys, int again );
 
 /* COPY.C */
 int  copy_run( void );
@@ -78,5 +79,6 @@ const char *name_part( const char *path );
 void  end_slash( char *path );
 int   make_full( const char *in, char *out );
 void  map_name( const char *src, const char *tmpl, char *out );
+const char *short_form( const char *name );
 
 #endif

@@ -22,6 +22,7 @@
 
 #define H_IN    0
 #define H_OUT   1
+#define H_ERR   2
 
 #define ERR_SHARE       32
 #define ERR_LOCK        33
@@ -30,7 +31,7 @@
 #define PATH_MAX        260     /* the long-name API's own limit, NUL included */
 
 int   sys_init( void );
-int   sys_read_key( void );                 /* no echo; -1 at end of input */
+int   sys_read_key( void );                 /* no echo; -1 at end of a file */
 int   sys_break_hit( void );
 void  sys_break_abandon( void );            /* from inside the handler */
 int   sys_name_is_device( const char *path );   /* a character device by name */

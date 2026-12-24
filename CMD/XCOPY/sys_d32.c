@@ -53,8 +53,12 @@ static int read_byte( void )
 
 /* A keystroke for a question.  From the keyboard it is 08h - no echo,
    and ^C is noticed - with an extended key read whole and answered as
-   0.  From a file (a batch file's "< ANSWERS") line ends are skipped, so
-   a file of one answer to a line works. */
+   0.  From a file (a batch file's "< ANSWERS") each byte is a key, the
+   CR and the LF that end a line included, as MS-DOS 6.22's XCOPY reads
+   a file: an answer on a line of its own leaves two keys that answer
+   nothing, and the next question is asked again for each of the two
+   (measured 2026-12-24, SH61 m622X6 Y1-Y6; AFTER-REVIEW item 61 SD36).
+   Line ends were skipped until then. */
 int sys_read_key( void )
 {
     REGS regs;
@@ -70,10 +74,7 @@ int sys_read_key( void )
         }
         return key;
     }
-    do {
-        key = read_byte();
-    } while ( key == '\r' || key == '\n' );
-    return key;
+    return read_byte();
 }
 
 int sys_break_hit( void )

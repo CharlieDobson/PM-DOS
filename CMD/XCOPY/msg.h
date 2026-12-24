@@ -3,9 +3,12 @@
  *
  * All user-visible text lives in MSG.C.  Templates take %1 and %2 as
  * already-formatted string arguments, and "\n" becomes CR LF on output.
- * Everything goes to standard output, errors included: neither shell
- * here can redirect standard error, and a batch file that logs an XCOPY
- * wants its complaints in the log.
+ * Everything goes to standard output except what err_msg() writes: the
+ * reason XCOPY stops before it copies, "File cannot be copied onto
+ * itself" and "Unable to create directory", which MS-DOS 6.22's XCOPY
+ * writes to standard error (measured 2026-12-24, SH61 m622X6 E1-EB;
+ * AFTER-REVIEW item 61 SD36).  "File not found", the names and the
+ * count stay on standard output, as there.
  */
 #ifndef MSG_H
 #define MSG_H
@@ -43,5 +46,7 @@ void  out_text( const char *str );
 void  out_line( const char *str );
 void  out_msg( const char *tmpl, const char *a1, const char *a2 );   /* + newline */
 void  out_prompt( const char *tmpl, const char *a1 );               /* no newline */
+void  err_msg( const char *tmpl, const char *a1 );     /* standard error, + newline */
+void  out_key( int key );                   /* a question's answer, + newline */
 
 #endif
