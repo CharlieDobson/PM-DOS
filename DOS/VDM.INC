@@ -1691,7 +1691,7 @@ vdm_lolinit:
         ; honest answer for this one - it is a CHAIN HEAD, and a
         ; walker does not read it as "nothing here", it follows it.
         ; Two blocks, the second terminated the way DOS terminates one,
-        ; with MAX_HANDLES entries between them that the zero-fill above
+        ; with GSFT_ENTRIES entries between them that the zero-fill above
         ; has already made "not open".  See GSFT_ in PMDOS.INC for what
         ; this cost and what it bought; vdm_lolfresh shares FILES= out
         ; between the two.

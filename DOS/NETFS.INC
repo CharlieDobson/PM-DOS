@@ -611,6 +611,13 @@ nrw_fits:
         jbe     nrw_sent
         mov     eax,[net_req+NR_COUNT]
 nrw_sent:
+        ; AND 59h SAYS 0, class and action 0, its locus kept, as Windows
+        ; for Workgroups' redirector leaves a read or a write that worked
+        ; (measured in its box, RM66.TXT round 6, R6.3: 3Fh, 40h, a 40h
+        ; of nothing, FCB 14h, 21h and 22h; err_classify).  It kept the
+        ; error before until 2026-12-24 (AFTER-REVIEW item 65 RN27).
+        mov     word ptr [last_err],0
+        mov     byte ptr [err_onnet],0
         clc                                     ; (a short answer left CF set)
 nrw_out:
         ret

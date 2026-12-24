@@ -47,8 +47,10 @@
 ; 036, 042, 048, 090, 359 and 421: the separators and money formats 6.22's
 ; 38h gives (SH61 m622C036, C042, C048, C090, C090B, C359, C359B, C421,
 ; 2026-12-23; AFTER-REVIEW item 61 SD1).  They were 036 money 3, 042 ':'
-; and ';', 048 '-' and money 3, 090 money 3, 359 ':', 421 ':'.  359 keeps
-; money 3: 6.22 gives 3 on 855 and 0 on 850, and a line has one format.
+; and ';', 048 '-' and money 3, 090 money 3, 359 ':', 421 ':'.  359 is
+; two lines: 6.22 gives money 3 on 855 and 0 on 850, and a line has one
+; format (KC61 s9n359850, s9n359855, 2026-12-24; AFTER-REVIEW item 61
+; KD58).  It was one line, with 3 on both.
 036 Hungary         852,850      ymd . 24 .  sp ,  ;  Ft       0 2  I N  -
 038 Yugoslavia      852,850      ymd - 24 :  .  ,  ,  Din      2 2  D N  -
 039 Italy           850,437      dmy / 24 .  .  ,  ;  L.       2 0  S N  -
@@ -65,7 +67,9 @@
 ; s8n048852 to s8n386850, 2026-12-24; SH61 round 2 new difference 1).
 ; They were 048 "zł", 354/861 "kr", 359/855 "лв" and 386 "SIT".  354 is
 ; two lines: 6.22 gives "kr" on 850 and A5h "Kr" ("ÍKr") on 861, and 850
-; has the "Í" too, so one line cannot give both.
+; has the "Í" too, so one line cannot give both.  354's thousands
+; separator is a blank on both, as 6.22 gives it (KC61 s9n354850,
+; s9n354861, 2026-12-24; AFTER-REVIEW item 61 KD57); it was '.'.
 048 Poland          852,850      ymd . 24 :  sp ,  ;  Zł|Zl    0 2  T N  -
 049 Germany         850,437      dmy . 24 :  .  ,  ;  DM       3 2  J N  -
 052 Mexico          850,437      dmy / 12 :  ,  .  ,  N$       0 2  S N  -
@@ -79,10 +83,11 @@
 090 Turkey          857,850      dmy / 24 :  .  ,  ;  TL       0 2  E H  -
 351 Portugal        850,860      dmy - 24 :  .  ,  ;  Esc.     3 2  S N  -
 353 Ireland         850,437      dmy / 24 :  ,  .  ,  IR£      0 2  Y N  -
-354 Iceland         850          ymd - 24 :  .  ,  ;  kr       3 2  J N  -
-354 Iceland         861          ymd - 24 :  .  ,  ;  ÍKr      3 2  J N  -
+354 Iceland         850          ymd - 24 :  sp ,  ;  kr       3 2  J N  -
+354 Iceland         861          ymd - 24 :  sp ,  ;  ÍKr      3 2  J N  -
 358 Finland         850,437      dmy . 24 .  sp ,  ;  mk       3 2  K E  sv
-359 Bulgaria        855,850      dmy . 24 .  sp ,  ;  лв.|Lv   3 2  Д Н  -
+359 Bulgaria        855          dmy . 24 .  sp ,  ;  лв.      3 2  Д Н  -
+359 Bulgaria        850          dmy . 24 .  sp ,  ;  Lv       0 2  Д Н  -
 385 Croatia         852,850      ymd - 24 :  .  ,  ,  Din      2 2  D N  -
 386 Slovenia        852,850      ymd - 24 :  .  ,  ,  Din      2 2  D N  -
 421 Slovakia        852,850      dmy . 24 .  sp ,  ;  Sk       3 2  A N  -

@@ -5343,10 +5343,20 @@ SRCH_FILTER     EQU     80h
 ; FILES=64 where 6.22 opens 60.  So the table is STD_EXTRA slots longer
 ; than FILES= says and sft_new hands them out (LOC5.TXT item 7).  What
 ; a guest is shown (GSFT) and what RMDOS is given is FILES= itself.
+;
+; AND FCB_TOP SLOTS PAST THOSE, for the files FCBs open (2026-12-24).
+; MS-DOS 6.22 opens an FCB's file in a table of its own (FCBS=), so an
+; FCB takes no handle; here the FCB table is the slots past FILES= and
+; its STD_EXTRA (FCB.INC, fcb_tabroom).  With FILES=64 or no FILES=
+; line there were none past them, and an FCB took a handle as before
+; (AFTER-REVIEW item 61 KD59).  16 more make 80 minus FILES= for FCBs,
+; 16 at the least: 1,392 bytes of the kernel's data (sft_tbl, jft_ref,
+; fq_psp), above the megabyte.  The GSFT and RMDOS stay at FILES=.
 ;---------------------------------------------------------------------
 FILES_TOP       EQU     64              ; the most FILES= says; see cfg_files
 STD_EXTRA       EQU     2               ; standard slots past DOS's one CON
-MAX_HANDLES     EQU     FILES_TOP + STD_EXTRA   ; the table
+FCB_TOP         EQU     16              ; FCB slots past both, at the least
+MAX_HANDLES     EQU     FILES_TOP + STD_EXTRA + FCB_TOP   ; the table
 IF GSFT_ENTRIES NE FILES_TOP
         .ERR    <GSFT: the published file table is not as long as FILES= can say>
 ENDIF

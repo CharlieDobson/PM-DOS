@@ -51196,3 +51196,109 @@ fewer free and free expanded memory 28,272 KB (28,336): the larger
 HELP.HLP alone gives the same 64 KB on the old files (the disk cache's
 blocks fall differently; XMS used and free the same), so it is the
 layout, not the code.
+KERNEL: AN FCB TABLE WITH FILES=64 TOO, AND FCBS= READ; 59h'S LOCUS
+AFTER A 40h OVER BYTES THERE; 3Dh's AND 6Ch's ACCESS IN FOUR BITS, AND
+3 ON A SHARE; A WRITE THROUGH A READ-ONLY DEVICE HANDLE; 59h AFTER A
+SHARE'S READ OR WRITE AT THE PROMPT; 354's THOUSANDS AND 359/850's
+MONEY FORMAT
+(2026-12-24; AFTER-REVIEW.TXT item 61 KD59 (KQ34), KD54, KD57, KD58;
+item 65 RN25, RN26, RN27; C:\Temp\pmk\kc61\KC61.TXT, ROUND 9)
+
+WHAT WAS DIFFERENT.
+  - With FILES=64 or no FILES= line an FCB's file still took a handle:
+with the handles used up 0Fh and 16h answered FFh.  An FCBS= line was
+read and ignored.
+  - Without SHARE a 40h over bytes already there left 59h's locus at 1.
+  - 3Dh and 6Ch took the access from bits 0 and 1 alone: 3D04h-3D06h,
+3D08h-3D0Ah and 3D0Ch-3D0Eh opened (and 3D44h and the like), and 6Ch's
+open actions with BL 04h-0Eh; BL 04h, 08h or 0Ch made a handle that
+could not write, 05h, 09h or 0Dh one that could not read.  On a share
+3D03h and 6Ch's open actions with access 3 answered 12.
+  - 40h through a device or a share's handle opened for reading wrote
+(NUL took the bytes).
+  - At the prompt 59h kept the last error after a share's 3Fh, 40h, a
+40h of nothing, and FCB 14h, 21h and 22h that worked.
+  - 38h's thousands separator for 354 was "."; 359 on page 850 had
+money format 3.
+
+WHAT 6.22 DOES, measured 2026-12-24 in QEMU (and Windows for
+Workgroups' box on a share, RM66.TXT round 6).
+  - FCBS=n,m: n 1 to 255, m 0 to 255 or left out, and m changes
+nothing (52h's protected count stays 0).  0, 256 and more, or no
+number, for either: an error at boot and the table as with no line.
+  - Without SHARE a write that works and does not make the file
+longer leaves 59h's locus at 2, one that makes it longer at 1.
+  - 3Dh: access is AL's low four bits, and 3 to 15 are 12, on a disk
+and for NUL.  6Ch's open actions: the same.  A handle refuses a read
+only for access 1 and a write only for access 0, a device's too.
+  - On a share the redirector opens 3D03h and 6Ch's access 3; the
+handle reads and does not write.  After a read or a write there that
+works, 59h says 0000, class and action 0, locus 2.
+  - 354: thousands " " on 850 and 861.  359: money format 0 on 850, 3
+on 855.
+
+WHAT CHANGED.
+  - INC\PMDOS.INC: FCB_TOP (16) more slots in the file table
+(MAX_HANDLES 82), for the FCB table past FILES=: 80 minus FILES=
+slots, 16 at the least.  The GSFT and RMDOS stay at FILES=.
+  - CONFIG.INC cfg_fcbs (new): FCBS=n[,m] into fcb_tabmax, as 6.22
+reads it; a bad line changes nothing.  BUFFERS= and STACKS= are left
+inert.
+  - fn3D: AL AND 0Fh; 4 to 15 are 12; 3 is 12 but on a share, where
+the server is asked ("" stays 12).  The 6Ch head lets access 3 go on
+to f6c_net on a share.  f6c_okmode and f6c_fin: BL AND 0Fh.
+  - fn40 asks about access 0 before anything else, for every handle;
+f40_file no longer asks.  The standard handles (sft_init, f4C_std) are
+opened for reading and writing.
+  - f40_file calls loc_wrote after a write that worked.
+  - NETFS.INC net_rw: last_err and err_onnet 0 after a read or a
+write that worked; err_classify gives code 0 class 0, action 0 and
+the call's locus (err_none, new).
+  - NLS\COUNTRY.DEF: 354's two lines "sp"; 359 two lines, 855 with 3
+and 850 with 0.  TOOLS\MKNLS.PS1 made NLS\COUNTRY.ASM again: three
+bytes; KEYBOARD.ASM came out the same.
+  Left as they were: NUL with access 3 or sharing 7 by 6Ch (RN18); a
+bad FCBS= line's message is PM-DOS's own.
+  Routines: INT21.INC fn3D, fn40, f40_file, fn716C, f6c_fin,
+f6c_okmode, err_classify, sft_init, f4C_shell; NETFS.INC net_rw;
+CONFIG.INC cfg_fcbs (new).
+  Files: INC\PMDOS.INC, DOS\INT21.INC, DOS\NETFS.INC, DOS\CONFIG.INC,
+DOS\FCB.INC and DOS\VDM.INC (notes only), NLS\COUNTRY.DEF,
+NLS\COUNTRY.ASM.
+
+TESTED.  In QEMU, 6.22 and PM-DOS before and after: six and twenty
+FCBs with FILES=64, FILES=8, FILES=40 and no FILES= line, with and
+without SHARE, the handles used up; FCBS=1, 255, 0, 20,300, 4,2 and
+20,; 3Dh with AL 00h-0Fh and 40h-72h and 6Ch with BL 00h-0Fh (DL 01h
+and 12h), each handle written and read, on a disk, for NUL and on a
+share; 40h over bytes there and past the end with 59h after each,
+SHARE on and off; a share's 3Fh, 40h, 40h of nothing and FCB reads and
+writes with 59h after each; COUNTRY=354 and 359 on each of their
+pages.  Every PM-DOS after line is 6.22's on a disk, and Windows for
+Workgroups' box's on a share, but for what is left above.  RUNTESTS:
+every row matched but RMTEST.OUT on the seven CPU rows: 36h's free
+space, B9h clusters more with SETUP.EXE missing from the test disk
+here, 2 fewer because PMDOS.SYS is 2 clusters longer.
+
+  NEW SIZE: BIN\PMDOS.SYS 225,197 -> 226,589.  The code grew 167
+  bytes, in the padding before _DDATA: 3,583 bytes of padding left.
+  1,392 bytes of new table data above the megabyte.  No DOS box
+  memory.  BIN\COUNTRY.SYS 21,255, the same (three bytes).  No other
+  file in BIN changed.  Build: 375 warnings, 4 "error" lines, no
+  "find:", "IMAGES\MULTI.IMG ready."
+Merged here on 30ab1bb (kernel round 9): the eight files the agent's
+byte for byte (TOOLS\MKNLS.PS1 made the same COUNTRY.ASM from the new
+COUNTRY.DEF, and the same KEYBOARD.ASM); BIN\PMDOS.SYS and COUNTRY.SYS
+the agent's byte for byte, no other file in BIN changed.  Reviewed with
+the new 40h check in mind: every entry the kernel opens for a device,
+AUX and PRN for handles 3 and 4 too (jft_inherit, 3D02h), is opened for
+writing, and CMD.EXE's console handle for an error's question is only
+read, so the check refuses nothing a program had.  Help: the agent's
+words in DISK\HELP\30CONFIG.TXT (the FCBS= topic, and a FILES= line);
+DISK\HELP.HLP 345,205 bytes.  RUNTESTS: a full -Update moved
+RMTEST.OUT on the seven CPU rows, 36h's free space 0002/6883 to
+0002/6881 (PMDOS.SYS two clusters longer), as the agent said, and no
+other file (the baseline before is in
+C:\Temp\pmdos-c-apply\baseline-before-kc61r9); a plain run then
+matched 137 on each CPU row, both display rows and every NLSTESTS row.
+375 warnings.  IMAGES; the VM with RMDOS round 7b's merge.

@@ -452,8 +452,9 @@ lns_out:
 ; MS-DOS 6.22 WITHOUT SHARE, measured: an FCB's 15h, 22h and 28h over
 ; records already there leave 59h's locus at 2, past the end of the file
 ; at 1; with SHARE 2 either way (KC61.TXT round 8, R8-5; item 63 D7).
-; They said 1 without SHARE.  fcb_io calls it.  6.22's 40h goes the same
-; way; fn40 still leaves 1 without SHARE (a new difference, listed).
+; They said 1 without SHARE.  fcb_io calls it, and f40_file for 40h,
+; which 6.22 answers the same way: it said 1 without SHARE until
+; 2026-12-24 (KC61.TXT round 9, R9-2; item 61 KD54).
 ;---------------------------------------------------------------------
 loc_wrote:
         cmp     byte ptr [share_on],0
@@ -5273,9 +5274,23 @@ fn3D:
         jc      i21_fail                ; mode and the name: 4 (sft_room)
         movzx   eax,byte ptr [ebp+F_EAX]
         mov     [open_share],eax        ; the sharing bits, for SHARE.INC
-        and     al,3
+        ; THE ACCESS IS AL'S LOW FOUR BITS, and 3 to 15 are 12, as MS-DOS
+        ; 6.22 answers on a disk (DOS4SRC dos\open.asm, Check_Access_AX:
+        ; access_mask; measured, KC61.TXT round 9, R9-5) - but 3 on a
+        ; share, which Windows for Workgroups' redirector opens: the
+        ; handle reads and does not write (SMBFS, do_write).  This took
+        ; bits 0 and 1 alone until 2026-12-24: 3D04h-3D0Fh opened, and on
+        ; a share 3D03h was 12 (AFTER-REVIEW item 65 RN25).
+        and     al,0Fh
         cmp     al,3
-        je      f3D_deny                ; 3 is not a valid access mode
+        ja      f3D_deny                ; 4-15: never
+        jb      f3D_access
+        mov     esi,[ebp+F_EDX]         ; 3: a share's server is asked,
+        cmp     byte ptr [esi],0        ; but "" stays 12, as it was
+        je      f3D_deny
+        call    net_drive_file
+        jc      f3D_deny
+f3D_access:
         mov     al,[ebp+F_EAX]
         call    om_badshare             ; nor 5, 6 or 7 a sharing mode
         jc      f3D_deny
@@ -5500,7 +5515,7 @@ f3D_share:                              ; AX = ERR_SHARING already, and
         stc                             ; INT 24h has had its say
         ret
 
-f3D_deny:                               ; access 3: "invalid access code",
+f3D_deny:                               ; a bad access: "invalid access code",
         mov     ax,ERR_BADACCESS        ; 12, as MS-DOS 6.22 answers 3D7Fh
         jmp     i21_fail                ; (KERN3.TXT, measured; it was 5)
 
@@ -6676,7 +6691,7 @@ fn3F:
         ; device's, a share's, and a count of 0 too - as MS-DOS's DOS_READ
         ; asks before anything else (DOS4SRC dos\disk.asm; MS-DOS 6.22
         ; measured, LOC6.TXT A1).  This read through it.  40h's half is
-        ; f40_file's.
+        ; fn40's.
         cmp     dword ptr [esi+SFT_MODE],1
         je      i21_eaccess
 
@@ -7245,6 +7260,15 @@ fn40:
         call    sft_getbx
         jc      f40_bad
 
+        ; OPENED FOR READING ONLY: 5 at 1, with nothing written - a
+        ; file's, a device's, a share's, and a count of 0 too - as
+        ; MS-DOS's DOS_WRITE asks before anything else (DOS4SRC
+        ; dos\disk.asm; MS-DOS 6.22 measured, KC61.TXT round 9, R9-6:
+        ; NUL opened 3D00h).  Only a file was asked until 2026-12-24, and
+        ; NUL and a share took the bytes (AFTER-REVIEW item 65 RN26).
+        cmp     dword ptr [esi+SFT_MODE],0
+        je      f40_deny
+
         test    dword ptr [esi+SFT_FLAGS],SFTF_NET
         jnz     net_write               ; the bytes go to an SMB server
         test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
@@ -7466,8 +7490,6 @@ fzl_out:
 
 ;--- plain file -------------------------------------------------------
 f40_file:
-        cmp     dword ptr [esi+SFT_MODE],0
-        je      f40_deny                ; opened read-only
         mov     ecx,[ebp+F_ECX]
         or      ecx,ecx
         jz      f40_trunc0
@@ -7476,9 +7498,12 @@ f40_file:
         jc      f40_lock
 
         mov     edi,[ebp+F_EDX]         ; source data
+        push    dword ptr [esi+SFT_SIZE]
         call    file_write
+        pop     eax                     ; the size before (POP keeps CF)
         jc      f40_ioerr
         mov     [ebp+F_EAX],edx
+        call    loc_wrote               ; 59h's locus without SHARE
         jmp     i21_ok
 
 f40_trunc0:
@@ -9518,7 +9543,10 @@ ec_scan:
         jmp     short ec_scan
 ec_unknown:
         mov     esi,OFFSET err_unknown
-ec_have:
+        or      ax,ax                   ; 0, no error: class and action 0,
+        jnz     ec_have                 ; at the call's locus, as Windows
+        mov     esi,OFFSET err_none     ; for Workgroups' redirector leaves
+ec_have:                                ; it (NETFS.INC net_rw)
         mov     bh,[esi+1]              ; class
         mov     bl,[esi+2]              ; action
         mov     ch,[esi+3]              ; locus
@@ -9682,6 +9710,8 @@ err_xlat:
         db  0
 err_unknown:
         db  0,             0Dh, 05h, 01h
+err_none:
+        db  0,             00h, 00h, LOC_CALL
 
 ;=====================================================================
 ; err_narrow - AX = an error code, BL = the INT 21h function it is the
@@ -11614,6 +11644,7 @@ f4C_stdisdev:
         mov     dword ptr [esi+SFT_FLAGS],SFTF_INUSE OR SFTF_DEVICE
         mov     dword ptr [esi+SFT_DEVID],DEV_CON       ; and back on CON,
                                         ; not on whatever "EXIT > NUL" left
+        mov     dword ptr [esi+SFT_MODE],OM_RDWR        ; (sft_init)
         call    sft_devstamp            ; (opened again now)
         add     esi,SFT_LEN
         loop    f4C_std
@@ -13153,15 +13184,23 @@ prd_room13:
 fn716C:
         call    sft_room                ; a table entry first, before the
         jc      i21_fail                ; mode and the name: 4 (sft_room)
-        ; ACCESS 3 AND SHARING 5-7 ARE AN OPEN'S TO REFUSE, with 12 as
-        ; 3Dh: an open action (DL bit 0), found or not, and a device,
+        ; ACCESS 3 TO 15 AND SHARING 5-7 ARE AN OPEN'S TO REFUSE, with 12
+        ; as 3Dh: an open action (DL bit 0), found or not, and a device,
         ; which is always opened.  A create or a replace makes the file
         ; with them, as 6.22's (DOS4SRC dos\file.asm, $Extended_Open:
         ; only $Open2 asks; measured, RM66.TXT round 4 R4.2).  Every
         ; action was 12 until 2026-12-24 (AFTER-REVIEW item 65 RN13).
+        ; ON A SHARE f6c_net judges BL, and access 3 goes to the server,
+        ; as Windows for Workgroups' redirector sends it (RN25); it was
+        ; 12 here until 2026-12-24.
         test    byte ptr [ebp+F_EDX],1
         jz      f6c_any
         call    f6c_okmode
+        jnc     f6c_any
+        mov     esi,[ebp+F_ESI]         ; a share's: f6c_net judges, but
+        cmp     byte ptr [esi],0        ; "" stays 12, as it was
+        je      f3D_deny
+        call    net_drive_file
         jc      f3D_deny
 f6c_any:
         mov     eax,[ebp+F_EDX]
@@ -13249,7 +13288,13 @@ f6c_fin:
         jc      f6c_out
         mov     eax,[open_share]        ; BL, as f6c_creat judged it
         mov     [esi+SFT_SHARE],eax
-        and     eax,3
+        ; THE ACCESS IS BL'S LOW FOUR BITS, and a read is refused only to
+        ; 1 and a write only to 0 (fn3F, fn40), as MS-DOS 6.22's
+        ; DOS_Read and DOS_Write ask (DOS4SRC dos\disk.asm: access_mask;
+        ; measured, KC61.TXT round 9, R9-6).  Bits 0 and 1 alone until
+        ; 2026-12-24: BL 04h or 08h made a handle that could not write,
+        ; 05h or 09h one that could not read (AFTER-REVIEW item 65 RN26).
+        and     eax,0Fh
         mov     [esi+SFT_MODE],eax
 f6c_out:
         ret
@@ -13286,15 +13331,16 @@ f6c_net:
         jmp     net_lopen               ; (AL, the drive, kept)
 
 ;--- f6c_okmode - CF if BL holds no mode an open can be made in: access
-;--- 3, or sharing 5, 6 or 7 (3Dh's 12).  Everything kept.
+;--- 3 to 15 (the low four bits, RN25), or sharing 5, 6 or 7 (3Dh's
+;--- 12).  Everything kept.
 f6c_okmode:
         push    eax
         mov     al,[ebp+F_EBX]
         call    om_badshare             ; CF: sharing 5-7
         jc      fom_out
-        and     al,3
+        and     al,0Fh
         cmp     al,3                    ; CF for 0-2, so...
-        cmc                             ; ...CF for 3 alone
+        cmc                             ; ...CF for 3 to 15
 fom_out:
         pop     eax
         ret
@@ -13489,12 +13535,14 @@ sft_init:
         rep     stosd
 
         ; handles 0,1,2 = CON, stamped with the boot's time and date
-        ; (sft_devstamp)
+        ; (sft_devstamp), for reading and writing: 3Fh and 40h ask
+        ; (2026-12-24, AFTER-REVIEW item 65 RN26)
         push    esi
         mov     esi,OFFSET sft_tbl
         mov     ecx,3
 si_std:
         mov     dword ptr [esi+SFT_FLAGS],SFTF_INUSE OR SFTF_DEVICE
+        mov     dword ptr [esi+SFT_MODE],OM_RDWR
         call    sft_devstamp
         add     esi,SFT_LEN
         loop    si_std

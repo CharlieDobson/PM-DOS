@@ -576,15 +576,32 @@ to 32MB.
     EMS=AUTO
     EMS=D000
 #topic FCBS|Fcbs|FCBS=
-For backwards compatibility only.  Has no effect under PM-DOS.
+Sets how many files can be open at once through file control blocks
+(FCBs), the file calls of DOS 1.  These files take no handles.
 
 {b}Syntax{p}
 
     FCBS=n[,m]
+
+{b}Parameters{p}
+
+n
+    1 to 255.  Default is 4, or 16 when SHARE is on.  No more than 80
+    minus the FILES= number are open at once.
+m
+    0 to 255.  Accepted and not used.
+#notes
+{b}What it does{p}
+
+When a program opens one more FCB file than n allows, the file used
+longest ago is closed.  The program's next call through that FCB opens
+the file again.
 #examples
     FCBS=4,0
+    FCBS=16
 #topic FILES|Files|FILES=
 Sets how many files can be open at once, across the whole system.
+Files opened through FCBs are counted by FCBS= instead.
 
 {b}Syntax{p}
 

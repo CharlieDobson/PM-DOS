@@ -2693,8 +2693,9 @@ fcb_evnone:
 ;               past the handles' on entry.  -> EBX = the first slot and
 ;               EAX one past the last; CF if the FCB table has all the
 ;               entries it may have, which fcb_evict makes one of.  With
-;               no slot past the handles' (FILES= at its largest) the
-;               handles' are kept, as before.  The rest kept.
+;               no slot past the handles' the handles' are kept, as
+;               before: only if FCB_TOP (PMDOS.INC) is made 0, as it
+;               keeps 16 past FILES=64.  The rest kept.
 ;
 ; MS-DOS 6.22 OPENS AN FCB'S FILE IN A TABLE OF ITS OWN, never in the
 ; handles' (FCBS=; DOS4SRC dos\fcbio2.asm, LRUFcb): measured, six FCBs
@@ -2702,10 +2703,10 @@ fcb_evnone:
 ; work; past the table's size the entry the longest unused is taken.
 ; It has 4 entries (FCBS=4,0), or 16 with SHARE and no FCBS= line
 ; (KC61.TXT round 8, R8-3).  Here the FCB table is the slots past
-; FILES=, as many as that and no more; fcb_tabmax is FCBS='s number,
-; 0 for none.  Until 2026-12-24 an FCB took a handle's slot, and with
-; the handles used up its open answered FFh (AFTER-REVIEW item 61
-; KQ13).
+; FILES=, 80 minus FILES= of them, and as many of those as FCBS= says
+; (fcb_tabmax, CONFIG.INC cfg_fcbs; 0 for no FCBS= line).  Until
+; 2026-12-24 an FCB took a handle's slot, and with the handles used up
+; its open answered FFh (AFTER-REVIEW item 61 KQ13, KD59).
 ;---------------------------------------------------------------------
 FCB_TABNONE     EQU     4               ; FCBS='s default
 FCB_TABSHARE    EQU     16              ; ...and SHARE's

@@ -10537,27 +10537,52 @@ to 32MB.
 .context FCBS=
 .topic FCBS
 .freeze 3
-\i\aExamples\vFCBS--Examples\v\p
+\i\aNotes\vFCBS--Notes\v  \aExamples\vFCBS--Examples\v\p
 \b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
  
                                      FCBS
  
-For backwards compatibility only.  Has no effect under PM-DOS.
+Sets how many files can be open at once through file control blocks
+(FCBs), the file calls of DOS 1.  These files take no handles.
 
 \bSyntax\p
 
     FCBS=n[,m]
+
+\bParameters\p
+
+n
+    1 to 255.  Default is 4, or 16 when SHARE is on.  No more than 80
+    minus the FILES= number are open at once.
+m
+    0 to 255.  Accepted and not used.
+ 
+                                     
+.context FCBS--Notes
+.topic FCBS--Notes
+.freeze 3
+\i\aExamples\vFCBS--Examples\v  \aSyntax\vFCBS\v\p
+\b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
+ 
+                               FCBS컴Notes
+ 
+\bWhat it does\p
+
+When a program opens one more FCB file than n allows, the file used
+longest ago is closed.  The program's next call through that FCB opens
+the file again.
  
                                      
 .context FCBS--Examples
 .topic FCBS--Examples
 .freeze 3
-\i\aSyntax\vFCBS\v\p
+\i\aSyntax\vFCBS\v  \aNotes\vFCBS--Notes\v\p
 \b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
  
                               FCBS컴Examples
  
     FCBS=4,0
+    FCBS=16
  
                                      
 .context FILES
@@ -10571,6 +10596,7 @@ For backwards compatibility only.  Has no effect under PM-DOS.
                                     FILES
  
 Sets how many files can be open at once, across the whole system.
+Files opened through FCBs are counted by FCBS= instead.
 
 \bSyntax\p
 

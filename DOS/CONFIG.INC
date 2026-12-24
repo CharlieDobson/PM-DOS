@@ -787,15 +787,15 @@ csw_out:
 ; A statement parked here is a statement waiting for its machinery,
 ; and the note beside it is what says which.
 ;
+; FCBS= HAS LEFT TOO (2026-12-24): the files FCBs open have a table of
+; their own now, the slots past FILES=, and FCBS= sizes it (cfg_fcbs).
+;
 ; WHAT IS LEFT, AND WHY EACH ONE STAYS - because "inert" without a
-; reason is indistinguishable from "not done yet", and four of these
-; will never be done:
+; reason is indistinguishable from "not done yet", and BUFFERS= and
+; STACKS= will never be done:
 ;
 ;   BUFFERS=    PM-DOS caches per volume, not in a global pool.  There
 ;               is no number here to set.
-;   FCBS=       there is no system FCB table to size: an FCB lives in
-;               the CALLER's memory and carries its own index - see
-;               FCB.INC, which is the whole argument.
 ;   STACKS=     interrupt stack switching, which this kernel does in
 ;               hardware through the TSS.
 ;   DRIVPARM=   overrides a block driver's BPB.  There is something
@@ -1184,6 +1184,41 @@ cfi_low:
 cfi_high:
         mov     [files_max],eax
         mov     dword ptr [dos_lol+4],eax       ; and 52h says the same number
+        ret
+
+;---------------------------------------------------------------------
+; FCBS=n[,m] - how many files FCBs may have open at once: the FCB
+; table's size (fcb_tabmax, FCB.INC fcb_tabroom).  One more is opened
+; in the entry used longest ago, and its FCB opens the file again at
+; its next call.
+;
+; AS MS-DOS 6.22 READS IT (measured, KC61.TXT round 9, R9-1): n is 1
+; to 255; m is 0 to 255, or left out with or without its comma, and is
+; not used (52h's protected count stays 0, and the first m entries are
+; recycled as the rest).  0, 256 or more, or no number, for either is
+; "bad", and the line changes nothing: 4 entries, or 16 with SHARE, as
+; with no FCBS= line.  No more are opened than there are slots past
+; FILES= (80 minus FILES=).
+;---------------------------------------------------------------------
+cfg_fcbs:
+        call    cfg_num                 ; n
+        jc      cfg_badparm
+        mov     edx,eax
+        dec     eax                     ; 0 comes round to FFFFFFFFh
+        cmp     eax,255
+        jae     cfg_badparm             ; 0, or 256 and more
+        cmp     byte ptr [esi],','
+        jne     cfb_set
+        inc     esi
+        call    cfg_blanks
+        cmp     byte ptr [esi],0        ; "n," - m left out
+        je      cfb_set
+        call    cfg_num                 ; m, read and not used
+        jc      cfg_badparm
+        cmp     eax,255
+        ja      cfg_badparm
+cfb_set:
+        mov     [fcb_tabmax],dl
         ret
 
 ;---------------------------------------------------------------------
@@ -2803,7 +2838,7 @@ cfg_table:
         dd      OFFSET cfgn_buffers, OFFSET cfg_ignore
         dd      OFFSET cfgn_files,   OFFSET cfg_files
         dd      OFFSET cfgn_lastdrv, OFFSET cfg_lastdrv
-        dd      OFFSET cfgn_fcbs,    OFFSET cfg_ignore
+        dd      OFFSET cfgn_fcbs,    OFFSET cfg_fcbs
         dd      OFFSET cfgn_stacks,  OFFSET cfg_ignore
         dd      OFFSET cfgn_country, OFFSET cfg_country
         dd      OFFSET cfgn_numlock, OFFSET cfg_numlock
