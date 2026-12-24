@@ -126,12 +126,8 @@ xl_core:
 xc_guard:
         push    dword ptr [ab_esp]      ; XC_OUTER
         push    dword ptr [fx_parked]   ; XC_PARKED
-        movzx   eax,byte ptr [fx_stop]  ; XC_STATE: for_busy, call_flag,
-        mov     ah,[own_depth]          ; fx_stop, the depth outside
-        shl     eax,16
-        mov     al,[for_busy]
-        mov     ah,[call_flag]
-        push    eax
+        call    xc_flags
+        push    eax                     ; XC_STATE
         push    esi
         xor     ebx,ebx
         call    xc_dup                  ; EAX = a copy of handle 0
@@ -153,6 +149,37 @@ xc_back:
         call    xc_undup
         add     esp,8
         pop     dword ptr [ab_esp]
+        ret
+
+;---------------------------------------------------------------------
+; xc_try - call the routine at EDX with xl_core's way back from an Abort,
+;          for the shell's own work that changes no handle: FOR's search
+;          of a pattern (fr_find).  An Abort at the critical-error prompt
+;          comes back here as if the routine had returned.  Registers are
+;          not kept.
+;
+; xc_flags - EAX = XC_STATE's dword: for_busy, call_flag, fx_stop and
+;            the depth outside (own_depth)
+;---------------------------------------------------------------------
+xc_try:
+        push    dword ptr [ab_esp]      ; XC_OUTER
+        push    dword ptr [fx_parked]   ; XC_PARKED
+        call    xc_flags
+        push    eax                     ; XC_STATE
+        or      eax,-1
+        push    eax                     ; XC_DUP0 and XC_DUP1: no copies
+        push    eax
+        inc     byte ptr [own_depth]
+        mov     [ab_esp],esp
+        call    edx
+        jmp     xc_back
+
+xc_flags:
+        movzx   eax,byte ptr [fx_stop]
+        mov     ah,[own_depth]
+        shl     eax,16
+        mov     al,[for_busy]
+        mov     ah,[call_flag]
         ret
 
 ; xc_abort - cmd_gohome, after an Abort in the command: ESP is [ab_esp]
@@ -255,43 +282,9 @@ rdp_one:
         or      byte ptr [rx_flags],RX_OUT
         jmp     short rdp_lp
 rdp_end:
-        ; TRIM WHAT THE REDIRECTOR LEFT BEHIND.  "TYPE FILE > OUT"
-        ; compacts to "TYPE FILE " - the space in front of the '>' is
-        ; ordinary text and is copied through - and a command that
-        ; takes its argument raw then opens a name with a space on the
-        ; end of it.  DIR and DEL never saw this because sw_scan trims
-        ; for them; TYPE, MD, CD and RD do not call sw_scan, so every
-        ; one of them failed the moment its line was redirected.
-        ; Real DOS trims the tail for the same reason.
-        ;
-        ; BUT NOT ECHO'S: its text is everything up to the sign, blanks
-        ; and all.  "ECHO l > F" writes "l", a blank and the line end,
-        ; four bytes, as MS-DOS 6.22's ECHO and COMMAND.COM's do (measured
-        ; 2026-12-23, SH61 m622MV; AFTER-REVIEW item 64 M10).  It wrote
-        ; three until 2026-12-23.
-        ;
-        ; NOR IF'S, FOR'S OR CALL'S, whose command comes back through
-        ; exec_line and is trimmed there - unless it is an ECHO.  6.22
-        ; writes "l " for "IF 1==1 ECHO l > F", "FOR %%A IN (l) DO ECHO %%A
-        ; > F", "CALL ECHO l > F", IF in IF and IF in FOR (measured
-        ; 2026-12-23, SH61 m622EI; AFTER-REVIEW item 61 SN11); only the
-        ; first word was looked at until 2026-12-23, and those wrote "l".
-        mov     eax,[esp+4]             ; the saved ESI: the line's start
-        xchg    eax,esi
-        call    rdp_keeps
-        xchg    eax,esi
-        je      rdp_term
-rdp_trim:
-        cmp     edi,eax
-        jbe     rdp_term
-        cmp     byte ptr [edi-1],' '
-        je      rdp_cut
-        cmp     byte ptr [edi-1],9
-        jne     rdp_term
-rdp_cut:
-        dec     edi
-        jmp     short rdp_trim
-rdp_term:
+        ; The blanks in front of a '>' stay in the line: the internal
+        ; commands lose them in tail_trim (exec_core), and a program
+        ; is handed them (SQ7, there).
         mov     byte ptr [edi],0
         pop     edi
         pop     esi
@@ -349,6 +342,61 @@ rie_out:
         pop     esi
         pop     ecx
         pop     eax
+        ret
+
+;---------------------------------------------------------------------
+; tail_trim - exec_core, for an internal command: the blanks and tabs
+;             at the end of the line at [arg_ptr] cut off, unless the
+;             line at [verb_start] keeps them (rdp_keeps).  Every
+;             register kept.
+;
+; "TYPE FILE > OUT" COMPACTS TO "TYPE FILE " - the space in front of the
+; '>' is ordinary text and is copied through (redir_parse) - and a
+; command that takes its argument raw then opens a name with a space on
+; the end of it.  DIR and DEL never saw this because sw_scan trims for
+; them; TYPE, MD, CD and RD do not call sw_scan.
+;
+; BUT NOT ECHO'S: its text is everything up to the sign, blanks and all.
+; "ECHO l > F" writes "l", a blank and the line end, four bytes, as
+; MS-DOS 6.22's ECHO and COMMAND.COM's do (measured 2026-12-23, SH61
+; m622MV; AFTER-REVIEW item 64 M10).  NOR IF'S, FOR'S OR CALL'S, whose
+; command comes back through exec_line and is looked at here again:
+; 6.22 writes "l " for "IF 1==1 ECHO l > F", "FOR %%A IN (l) DO ECHO %%A
+; > F", "CALL ECHO l > F", IF in IF and IF in FOR (measured 2026-12-23,
+; SH61 m622EI; AFTER-REVIEW item 61 SN11).
+;
+; NOR A PROGRAM'S, which is never trimmed: "PROG FOO  > F" hands PROG
+; " FOO  ", as MS-DOS 6.22's COMMAND.COM does with or without the '>',
+; and "COMMAND /C ECHO l  > F" writes "l  " (measured 2026-12-23, SH61
+; m622TL; AFTER-REVIEW item 61 SQ7).  Every line that went through
+; redir_parse was trimmed until 2026-12-23, programs' too.
+;---------------------------------------------------------------------
+tail_trim:
+        pushad
+        mov     esi,[verb_start]
+        call    rdp_keeps
+        je      ttr_out
+        mov     esi,[arg_ptr]           ; past the leading blanks
+        mov     edi,esi                 ; (skip_blanks): the cut ends there
+ttr_end:
+        cmp     byte ptr [edi],0
+        je      ttr_back
+        inc     edi
+        jmp     short ttr_end
+ttr_back:
+        cmp     edi,esi
+        jbe     ttr_cut
+        cmp     byte ptr [edi-1],' '
+        je      ttr_dec
+        cmp     byte ptr [edi-1],9
+        jne     ttr_cut
+ttr_dec:
+        dec     edi
+        jmp     short ttr_back
+ttr_cut:
+        mov     byte ptr [edi],0
+ttr_out:
+        popad
         ret
 
 ;---------------------------------------------------------------------

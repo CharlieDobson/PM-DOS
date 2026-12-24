@@ -68,6 +68,7 @@ ch_scan:
         jmp     short be_parent
 ch_next:
         loop    ch_scan
+        jmp     short be_parent     ; blanks alone: the parent
 
 ;=====================================================================
 ; THE CHILD.  Allocate, say so, and exit WITHOUT freeing - which is

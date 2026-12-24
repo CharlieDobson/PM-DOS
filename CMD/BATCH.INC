@@ -1426,10 +1426,8 @@ fr_pfxneed:
 fr_pfxoff:
         mov     [fr_pfxon],al           ; whether names from here have one
 fr_pfxset:
-        mov     edx,OFFSET tok_buf
-        xor     ecx,ecx
         mov     ah,4Eh
-        int     21h
+        call    fr_find
         jc      fr_nomatch
 fr_match:
         mov     esi,OFFSET dta + 1Eh
@@ -1437,7 +1435,7 @@ fr_match:
         call    fr_addname
         jc      fr_nomatch              ; full: no part of a name goes in
         mov     ah,4Fh
-        int     21h
+        call    fr_find
         jnc     fr_match
 fr_nomatch:
         pop     esi
@@ -1501,6 +1499,38 @@ fr_step:
 fr_done:
         mov     byte ptr [for_busy],0
         mov     byte ptr [fx_stop],0
+        ret
+
+;---------------------------------------------------------------------
+; fr_find - the find in AH into dta: 4Eh, the first file tok_buf
+;           matches, or 4Fh, the next.  CF set when there is none, or
+;           when an Abort at the critical-error prompt ended the find.
+;           EDI kept; the rest are not.
+;
+; AN ABORT ENDS THAT ITEM'S NAMES AND THE SET GOES ON with its next item,
+; as MS-DOS 6.22's FOR does: with no diskette in A:, FOR %%A IN (S1*.TXT
+; S2*.TXT A:\*.TXT S5*.TXT S6*.TXT) DO COPY %%A OUT copies S1, S2, S5 and
+; S6, and asks about A: once (measured 2026-12-23, SH61 m622FD7; AFTER-
+; REVIEW item 61 SD4).  The Abort ended the whole FOR until 2026-12-23,
+; and nothing was copied.  The way back is xl_core's (xc_try).
+;---------------------------------------------------------------------
+fr_find:
+        push    edi
+        mov     [fr_found],ah           ; (the call, for frf_call)
+        mov     edx,OFFSET frf_call
+        call    xc_try
+        pop     edi
+        cmp     byte ptr [fr_found],1   ; CF: 0, nothing found
+        ret
+frf_call:
+        mov     ah,[fr_found]
+        mov     byte ptr [fr_found],0   ; and so it stays after an Abort
+        mov     edx,OFFSET tok_buf
+        xor     ecx,ecx                 ; files only
+        int     21h
+        jc      frf_out
+        mov     byte ptr [fr_found],1
+frf_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -2885,6 +2915,7 @@ be_resume   dd  0
 fr_lim      dd  0
 fr_pfxon    db  0                       ; FOR: names now get a pattern's directory
 fr_full     db  0                       ; ...and for_names is full (fr_addname)
+fr_found    db  0                       ; fr_find: 1 found; the call before
 fr_nopfx    db  0                       ; the empty directory (fr_run)
 
 errorlevel  db  0                       ; last external command's code

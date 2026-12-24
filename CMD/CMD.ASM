@@ -518,9 +518,10 @@ i23_ignore:
 ; is one command too, and the file goes on.  Every command run inside a
 ; FOR has a way back (xl_core, REDIR.INC, [ab_esp]): what the command
 ; had open is given back (own_pass), VERIFY too, and xl_core puts the
-; standard handles back as they were when the command began.  A ^C, and
-; an Abort outside a FOR, come home as before.  Until 2026-12-23 an
-; Abort ended the FOR too.
+; standard handles back as they were when the command began.  So has
+; FOR's search of a pattern in its set (fr_find, BATCH.INC; xc_try).  A
+; ^C, and an Abort outside a FOR, come home as before.  Until 2026-12-23
+; an Abort ended the FOR too.
 ;---------------------------------------------------------------------
 XC_DUP1         EQU     0               ; xl_core's frame, at [ab_esp]: the
 XC_DUP0         EQU     4               ; copies of handles 1 and 0 (-1:
@@ -1453,7 +1454,8 @@ tbl_hit:
         ; without help and cannot be written in a way that forgets to
         ; look for it.  The two rules below are MS-DOS 6.22's, as its
         ; COMMAND.COM answered them (measured, 2026-12-04).
-        call    help_wanted
+        call    tail_trim               ; (REDIR.INC; a program's tail
+        call    help_wanted             ; keeps its blanks)
         jnc     tbl_run
         ; NUL-TERMINATED AND NOT '$'-TERMINATED, and it is PROMPT that
         ; says why: its help has to print $P, $N, $G and $_ to be of
@@ -1600,11 +1602,16 @@ external:
         ; 61 K2).  They are the ones between [arg_raw] and [arg_ptr];
         ; anything else there (a ',' after the verb) gets the one blank.
         ; One blank went, whatever was typed, until 2026-12-23.
+        ;
+        ; SO DO THE BLANKS AFTER THEM, and blanks with nothing after
+        ; them: "PROG FOO  > F" hands PROG " FOO  " and "PROG   > F"
+        ; "   ", as 6.22's COMMAND.COM does (measured 2026-12-23, SH61
+        ; m622TL, m622TL2; AFTER-REVIEW item 61 SQ7).  redir_parse cut
+        ; them off every line until then; tail_trim (REDIR.INC) cuts
+        ; them off for our own commands alone.
         mov     edi,OFFSET tail_buf
         mov     esi,[arg_ptr]
         xor     ecx,ecx
-        cmp     byte ptr [esi],0
-        je      ext_tail_done
         cmp     byte ptr [tail_glued],0 ; "MEM/C": the tail is "/C", as
         jne     ext_tail_cp             ; DOS hands it over
         mov     eax,[arg_raw]
@@ -1624,6 +1631,8 @@ ext_tail_raw:
         mov     esi,[arg_raw]           ; blanks and tabs only: from there
         jmp     short ext_tail_cp
 ext_tail_one:
+        cmp     byte ptr [esi],0        ; no arguments: no blank either
+        je      ext_tail_done
         mov     byte ptr [edi+1],' '
         inc     ecx
 ext_tail_cp:
@@ -8120,15 +8129,23 @@ cmd_echodot:
         ret
 
 ;---------------------------------------------------------------------
-; od_dev - CF clear when standard output is a device that is not the
-;          console: PRN, AUX, NUL.  Asked once for each place handle 1
-;          points: [od_state] goes back to 0 at each command line
-;          (exec_line) and whenever handle 1 changes (redir_apply,
+; od_dev - CF clear when standard output is a file or a device that is
+;          not the console: PRN, AUX, NUL.  Asked once for each place
+;          handle 1 points: [od_state] goes back to 0 at each command
+;          line (exec_line) and whenever handle 1 changes (redir_apply,
 ;          redir_restore).  Every register kept.
 ;
-; od_write - ECX bytes at EDX to such a device, with 40h: out_dl and
-;            print send there with it rather than with 02h and 09h,
+; od_write - ECX bytes at EDX to such a file or device, with 40h: out_dl
+;            and print send there with it rather than with 02h and 09h,
 ;            whose failures nobody can see.  Every register kept.
+;
+; A TAB GOES INTO A FILE AS A TAB.  02h and 09h turn it into blanks up to
+; the next eighth column on the way to a file as well as to the screen
+; (MS-DOS 6.22's kernel does too, SH61 m622T02); 6.22's COMMAND.COM
+; writes with 40h, and ECHO a<tab>b > X.TXT leaves the tab in X.TXT
+; (measured 2026-12-23, SH61 m622ET: ECHO, ECHO in IF and FOR, >>;
+; AFTER-REVIEW item 61 SQ6).  Until then a file had blanks.  The
+; console still gets 02h, which expands the tab on the screen.
 ;
 ; A WRITE THAT INT 24h'S FAIL ENDED ENDS THE COMMAND'S OUTPUT at the end
 ; of that line, as MS-DOS 6.22's COMMAND.COM stops (measured 2026-12-08,
@@ -8137,7 +8154,8 @@ cmd_echodot:
 ; opening blank line - and then nothing more is written, and fail_note
 ; says "Fail on INT 24".  Until then a printer that was off was asked
 ; about once a character: ECHO X > PRN asked three times, VER > PRN
-; twenty.  The console and files go as they always did.
+; twenty.  The console goes as it always did; a file goes this way too
+; since the tab change above.
 ;---------------------------------------------------------------------
 od_dev:
         cmp     byte ptr [od_state],0
@@ -8149,9 +8167,10 @@ od_dev:
         int     21h
         jc      odd_set
         test    dl,80h
-        jz      odd_set                 ; a file
+        jz      odd_40h                 ; a file
         test    dl,02h
         jnz     odd_set                 ; the console
+odd_40h:
         mov     byte ptr [od_state],2
 odd_set:
         popad
@@ -10573,8 +10592,8 @@ fn_net      db  0                       ; fail_note said msg_netgone
 dir_netgone db  0                       ; DIR: the label's find said 59h 54
 msg_faildir db  'Fail on INT 24',13,10,'$'              ; ...the same
 msg_faildash db ' - ',0
-od_state    db  0                       ; od_dev: 0 not asked, 1 the console
-                                        ; or a file, 2 another device
+od_state    db  0                       ; od_dev: 0 not asked, 1 the console,
+                                        ; 2 a file or another device
 od_fail     db  0                       ; od_write: a write was answered Fail
 od_stop     db  0                       ; ...and the command's output ended
 od_byte     db  0                       ; out_dl's one byte for od_write

@@ -747,11 +747,12 @@ if_syntax:
 ; FOR %v IN (set) DO command
 ;
 ; In a batch file it is written %%v, and bat_expand has already turned
-; that into %v, so by here both look the same.  Each item of the set
-; is substituted for %v in the command and the command is run as a
-; line of its own - through exec_line, so the command's redirections
-; apply to each run and not to the loop (see exec_simple).  An item
-; with * or ? in it is every file it matches, path and all.
+; that into %v, so by here both look the same.  The command is run as
+; a line of its own for each item of the set - through exec_line, so
+; its redirections apply to each run and not to the loop - and
+; exec_simple puts the item in for %v as it copies the command, the
+; redirections' names left as they are.  An item with * or ? in it is
+; every file it matches, path and all.
 ;
 ; FOR cannot be nested, which was DOS's rule as well, and a FOR whose
 ; command starts a batch file stops there: that batch file has
@@ -813,7 +814,7 @@ for_setend:
         mov     di,OFFSET for_body
         call    strcpy
 
-        mov     byte ptr [for_active],1
+        mov     word ptr [for_active],1 ; and for_quit 0
         mov     ax,[bat_depth]          ; how to tell a batch file was
         mov     [for_bdepth],ax         ; started: the level changes, or
         mov     eax,dword ptr [bat_cur + BCO_POS]
@@ -864,13 +865,8 @@ for_wild:
         mov     si,OFFSET for_val
         call    name_part
         mov     [for_namep],di
-        mov     dx,OFFSET for_dta
-        mov     ah,1Ah
-        int     21h
-        mov     dx,OFFSET for_val
-        xor     cx,cx
-        mov     ah,4Eh
-        int     21h
+        mov     cl,4Eh
+        call    for_find
         jc      for_wdone
 for_wone:
         mov     si,OFFSET for_val       ; path part, then the name
@@ -886,11 +882,8 @@ for_wname:
         mov     si,OFFSET for_file
         call    for_runf
         jc      for_done
-        mov     dx,OFFSET for_dta
-        mov     ah,1Ah
-        int     21h
-        mov     ah,4Fh
-        int     21h
+        mov     cl,4Fh
+        call    for_find
         jnc     for_wone
 for_wdone:
         call    set_dta
@@ -903,51 +896,46 @@ for_syntax:
         mov     si,OFFSET msg_syntax
         jmp     puts_err
 
+;---------------------------------------------------------------------
+; for_find - 4Eh (CL) on for_val, or 4Fh, into for_dta.  CF: no file,
+;            or no more.
+;
+; AN ABORT THERE ENDS THE ITEM AND NOT THE FOR: the next item is taken,
+; as MS-DOS 6.22 takes it - FOR %%A IN (S1*.TXT A:\*.TXT S5*.TXT) DO
+; COPY %%A X with no diskette in A: asks once, and S1 and S5 are copied
+; (measured 2026-12-23, SH61 m622FD7, m622FD3; AFTER-REVIEW item 61
+; SD4).  The search is made in a frame of its own (frame_call), as the
+; command an item runs is.  The Abort ended the FOR.
+;---------------------------------------------------------------------
+for_find:
+        mov     bx,OFFSET ffd_call
+        jmp     frame_call
+ffd_call:
+        mov     dx,OFFSET for_dta
+        mov     ah,1Ah
+        int     21h
+        mov     ah,cl
+        mov     dx,OFFSET for_val
+        xor     cx,cx                   ; (4Eh's attribute: files)
+        int     21h
+        ret
+
 ; for_run  - run the command once with for_val as %v.  CF: stop the loop.
-; for_runf - the same with SI -> the value.
+; for_runf - the same with SI -> the value.  The body goes as it stands:
+;            exec_simple puts the value in as it copies it (es_put),
+;            and not into a redirection's name.
 for_run:
         mov     si,OFFSET for_val
 for_runf:
         mov     [for_valp],si
         mov     si,OFFSET for_body
-        mov     di,OFFSET for_line
-        mov     dx,OFFSET for_line + EXP_MAX
-for_sub:
-        lodsb
-        or      al,al
-        jz      for_subend
-        cmp     al,'%'
-        jne     for_subput
-        mov     ah,[si]
-        cmp     ah,[for_var]
-        jne     for_subput
-        inc     si
-        push    si
-        mov     si,[for_valp]
-for_subv:
-        lodsb
-        or      al,al
-        jz      for_subvend
-        cmp     di,dx
-        jae     for_subv
-        stosb
-        jmp     for_subv
-for_subvend:
-        pop     si
-        jmp     for_sub
-for_subput:
-        cmp     di,dx
-        jae     for_sub
-        stosb
-        jmp     for_sub
-for_subend:
-        mov     byte ptr [di],0
-        mov     si,OFFSET for_line
         call    exec_frame              ; an Abort in our own command ends
         call    set_dta                 ; only that command (exec_frame)...
         cmp     byte ptr [cc_broken],0  ; ...a ^C, or an Abort in a program
         jne     for_stop                ; it ran, ends the loop, as it ended
                                         ; DOS's
+        cmp     byte ptr [for_quit],0   ; and so does a redirection of the
+        jne     for_stop                ; command that failed (exec_simple)
         ; Did that start a batch file?  CALL made a level: run it to
         ; its end now and then carry on, which is DOS's order - the
         ; idiom FOR %%F IN (*.TXT) DO CALL ONE.BAT %%F depends on it.
@@ -1033,8 +1021,8 @@ for_nest:
         mov     ah,49h
         int     21h
         pop     es
-        mov     byte ptr [for_active],1
-        clc
+        mov     word ptr [for_active],1 ; (for_quit: the called file's FORs
+        clc                             ; are not this one)
         ret
 fn_full:
         push    es
@@ -1107,7 +1095,6 @@ gt_label    db  10 dup(0)
 bs_full     db  TRUE_MAX dup(0)         ; 60h's answer: up to 128 bytes
 if_str1     db  LINE_MAX dup(0)
 if_str2     db  LINE_MAX dup(0)
-for_line    db  EXP_MAX + 3 dup(0)
 
 ; One FOR's whole state, in one piece so that for_nest can park it.
 for_state   LABEL BYTE

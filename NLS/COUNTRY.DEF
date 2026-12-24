@@ -41,18 +41,23 @@
 034 Spain           850,437      dmy / 24 :  .  ,  ;  ₧|Pts    3 0  S N  -
 ; 036: '.' between hours and minutes, as MS-DOS 6.22's TIME, DIR and 38h
 ; give it (SH61 m622C036, 2026-12-23; AFTER-REVIEW item 61 SN8); it was ':'
-036 Hungary         852,850      ymd . 24 .  sp ,  ;  Ft       3 2  I N  -
+; 036, 042, 048, 090, 359 and 421: the separators and money formats 6.22's
+; 38h gives (SH61 m622C036, C042, C048, C090, C090B, C359, C359B, C421,
+; 2026-12-23; AFTER-REVIEW item 61 SD1).  They were 036 money 3, 042 ':'
+; and ';', 048 '-' and money 3, 090 money 3, 359 ':', 421 ':'.  359 keeps
+; money 3: 6.22 gives 3 on 855 and 0 on 850, and a line has one format.
+036 Hungary         852,850      ymd . 24 .  sp ,  ;  Ft       0 2  I N  -
 038 Yugoslavia      852,850      ymd - 24 :  .  ,  ,  Din      2 2  D N  -
 039 Italy           850,437      dmy / 24 .  .  ,  ;  L.       2 0  S N  -
 040 Romania         852,850      ymd - 24 :  .  ,  ,  Lei      2 2  D N  -
 041 Switzerland     850,437      dmy . 24 :  '  .  ;  SFr.     2 2  J N  -
-042 Czech-Republic  852,850      dmy . 24 :  sp ,  ;  Kč|Kc    3 2  A N  -
+042 Czech-Republic  852,850      dmy . 24 .  sp ,  ,  Kč|Kc    3 2  A N  -
 043 Austria         850,437      dmy . 24 :  .  ,  ;  S        2 2  J N  -
 044 United-Kingdom  850,437      dmy / 24 :  ,  .  ,  £        0 2  Y N  -
 045 Denmark         850,865      dmy - 24 .  .  ,  ;  kr       2 2  J N  dk
 046 Sweden          850,437      ymd - 24 .  sp ,  ;  kr       3 2  J N  sv
 047 Norway          850,865      dmy . 24 :  sp ,  ;  kr       2 2  J N  dk
-048 Poland          852,850      ymd - 24 :  sp ,  ;  zł|Zl    3 2  T N  -
+048 Poland          852,850      ymd . 24 :  sp ,  ;  zł|Zl    0 2  T N  -
 049 Germany         850,437      dmy . 24 :  .  ,  ;  DM       3 2  J N  -
 052 Mexico          850,437      dmy / 12 :  ,  .  ,  N$       0 2  S N  -
 054 Argentina       850,437      dmy / 24 .  .  ,  ,  $        0 2  S N  -
@@ -62,12 +67,12 @@
 058 Venezuela       850,437      dmy / 12 :  .  ,  ,  Bs.      0 2  S N  -
 061 Australia       437,850      dmy / 24 :  ,  .  ,  $        0 2  Y N  -
 064 New-Zealand     437,850      dmy / 24 :  ,  .  ,  $        0 2  Y N  -
-090 Turkey          857,850      dmy / 24 :  .  ,  ;  TL       3 2  E H  -
+090 Turkey          857,850      dmy / 24 :  .  ,  ;  TL       0 2  E H  -
 351 Portugal        850,860      dmy - 24 :  .  ,  ;  Esc.     3 2  S N  -
 353 Ireland         850,437      dmy / 24 :  ,  .  ,  IR£      0 2  Y N  -
 354 Iceland         850,861      ymd - 24 :  .  ,  ;  kr       3 2  J N  -
 358 Finland         850,437      dmy . 24 .  sp ,  ;  mk       3 2  K E  sv
-359 Bulgaria        855,850      dmy . 24 :  sp ,  ;  лв|Lv    3 2  Д Н  -
+359 Bulgaria        855,850      dmy . 24 .  sp ,  ;  лв|Lv    3 2  Д Н  -
 385 Croatia         852,850      ymd - 24 :  .  ,  ,  Din      2 2  D N  -
 386 Slovenia        852,850      ymd - 24 :  .  ,  ,  SIT      2 2  D N  -
-421 Slovakia        852,850      dmy . 24 :  sp ,  ;  Sk       3 2  A N  -
+421 Slovakia        852,850      dmy . 24 .  sp ,  ;  Sk       3 2  A N  -

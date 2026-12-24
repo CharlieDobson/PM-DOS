@@ -49524,3 +49524,92 @@ recorded again, equal to the agent's; APITEST did not move; then 137
 matched x 7 and both display rows.  NLSTESTS matched.  375 warnings.
 IMAGES; the VM's HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG whole
 from IMAGES; the VM's boot check the same.
+LONG COMMAND NAMES, AN ABORT IN A FOR'S WILDCARD, TABS AND TAIL BLANKS,
+FOR'S %%A AND REDIRECTION, LABEL'S PROMPT, THE 24-HOUR DIR AND SIX
+COUNTRIES AS MS-DOS 6.22's (2026-12-23; AFTER-REVIEW.TXT item 63 RQ1,
+item 61 SQ5-SQ9, SD1-SD8; C:\Temp\pmk\sh61\SH61.TXT)
+  - COMMAND.COM keeps a command's name up to 79 characters (VERB_MAX
+80; it kept 65): a program typed by its full path in a 63-character
+directory runs, at the prompt and in a batch file, as on 6.22 (75 and
+79 characters, with and without .COM, and from the root without a
+drive).  A longer name is "Bad command or file name"; it was cut to
+fit and looked for.  The program's own name in its environment has
+the drive when it fits in 79, as 6.22 gives it: ".COM" is counted
+only when no extension was typed.
+  - An Abort at the critical-error prompt while a FOR expands a
+wildcard item (A:\*.TXT with no diskette) ends that item and the FOR
+goes on with the next, in both shells, as 6.22: FOR %%A IN (S1*.TXT
+S2*.TXT A:\*.TXT S5*.TXT S6*.TXT) DO COPY %%A OUT copies four files
+and asks once.  COMMAND.COM ended the FOR there, CMD.EXE before any
+item ran.  COMMAND.COM makes the search in a frame_call frame;
+CMD.EXE in xl_core's (xc_try, fr_find).
+  - CMD.EXE writes to a file with 40h, as to a device, so a tab stays a
+tab: ECHO a<tab>b > X.TXT, in IF and FOR and with >>, gives the bytes
+6.22 gives.  02h turned it into blanks.  The console still gets 02h.
+  - CMD.EXE hands a program its tail as typed, the blanks at the end
+too, with and without a redirection after them: "PSPD FOO  > F" is
+" FOO  ", "PSPD   > F" is "   ", and COMMAND /C ECHO l  > F writes
+"l  ", as 6.22.  Every line was trimmed.  Its own commands are still
+trimmed (tail_trim), unless the line is an ECHO, IF, FOR or CALL.
+  - COMMAND.COM's FOR puts the item into its command and not into a
+redirection's name: FOR %%A IN (a b) DO ECHO %%A > F%%A.TXT makes one
+file, F%A.TXT, holding "b", and FIND "x" < %%A reads a file called %A,
+as 6.22.  It made FA.TXT and FB.TXT.  for_line (258 bytes) is gone:
+exec_simple puts the item in as it copies the command (es_put).
+  - COMMAND.COM opens a redirection's file once the command is found:
+"NOSUCH > OLD.TXT" leaves OLD.TXT as it was and makes no new file, and
+"NOSUCH < NOFILE" is "Bad command or file name", as 6.22.  The file
+was made or emptied first.  Its own commands, IF and FOR, a drive
+change and a line with no command still open theirs first, as there.
+A FOR's command has its redirection opened before it is looked for,
+and one that cannot be opened ends the FOR with one message, as 6.22.
+  - LABEL writes "Volume label (11 characters, ENTER for none)? " to
+standard error, as 6.22: LABEL A: < IN > OUT leaves the prompt out of
+OUT.
+  - COMMAND.COM's DIR in a 24-hour country writes the hour in the
+12-hour column, a blank in front of one digit: "    9.05", "   13.05",
+"    0.06", as 6.22.  It was "  09.05".
+  - COUNTRY.SYS: the separators and money formats 6.22 gives for 036
+(money 0), 042 ('.' and ','), 048 ('.' and money 0), 090 (money 0),
+359 ('.') and 421 ('.').  Currency symbols are as they were.
+  Routines: COMMAND.ASM rd_apply, rd_unwind, es_put new; exec_simple,
+dispatch, get_verb, run_external, fp_full, frame_call (exec_frame),
+ae_frame, abandon, abandon_cmd changed.  BATFILE.INC for_find new;
+for_runf, cmd_for, for_nest changed; for_line gone.  LISTDIR.INC dsh_24.
+CMD.ASM od_dev, external and tbl_hit changed.  REDIR.INC tail_trim,
+xc_try, xc_flags new; redir_parse no longer trims.  BATCH.INC fr_find
+new.  LABEL main.c ask_label.  NLS\COUNTRY.DEF, NLS\COUNTRY.ASM by
+MKNLS.PS1.
+  Files: CMD\CMD.ASM, CMD\REDIR.INC, CMD\BATCH.INC,
+CMD\COMMAND\COMMAND.ASM, BATFILE.INC, LISTDIR.INC, CMD\LABEL\main.c,
+NLS\COUNTRY.DEF, NLS\COUNTRY.ASM.
+  NEW SIZES: BIN\COMMAND.COM 39,002 (39,198); its resident part ends
+at 7170h (7234h), 2,007 paragraphs in a box (2,020).  BIN\CMD.EXE
+49,892 (49,759).  BIN\LABEL.EXE 12,013 (the same; one byte differs).
+BIN\COUNTRY.SYS 21,255 (the same; the six countries' entries differ).
+  Tested in QEMU against MS-DOS 6.22: programs by 75, 77, 79, 80, 81,
+100 and 120-character names in a batch file and at the prompt; FOR
+with an Abort on one and on two wildcard items among plain names;
+ECHO with tabs to files, IF, FOR, >>, PRN, NUL and the screen; tails
+with blanks before > and with none, blanks alone, a tab, through FOR,
+IF and CALL, FIND, XCOPY and COMMAND /C; FOR's %%A in > and < names;
+redirections of commands that are not there, of IF and FOR, and in a
+pipe; LABEL with input and output redirected; DIR at 9, 13 and 0
+o'clock in 036 and 001; 38h in the six countries - in both shells.
+RUNTESTS -All matched 137 x 7 and both display rows once ARGS.OUT
+moved in the seven CPU rows ("tail [ ]": "ARGS > C:\ARGS.OUT" hands
+ARGS the blank before '>', as 6.22) and with TOOLS\ALLOCTST.ASM taking
+a tail of blanks alone as no tail (it ran as its own child and wrote
+nothing; 6.22 does the same with the old one); NLSTESTS matched once
+nls-pl's NLSTEST.OUT moved (048's '.' and money 0).  375 warnings.
+Merged here on a5e64b2: the nine files the agent's, and its one-line
+proposal for TOOLS\ALLOCTST.ASM (a tail of blanks alone makes it the
+parent; BIN\TESTS\ALLOCTST.COM 928, was 926).  BIN\COMMAND.COM,
+CMD.EXE, LABEL.EXE and COUNTRY.SYS the agent's byte for byte; no other
+file in BIN changed.  RUNTESTS -All: ARGS.OUT moved on the seven CPU
+rows and NLSTEST.OUT on nls-pl and were recorded again, equal to the
+agent's; ALLOCTST.OUT and RMTEST.OUT did not move; then 137 matched x
+7 and both display rows, NLSTESTS matched.  375 warnings.  IMAGES; the
+VM's HD16 with the four files, HD32 with COMMAND.COM, CMD.EXE and
+LABEL.EXE, and PMDOS.IMG and TESTS.IMG whole from IMAGES; the VM's
+boot check the same.

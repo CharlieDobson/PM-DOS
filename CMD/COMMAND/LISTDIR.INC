@@ -1197,9 +1197,16 @@ dsh_am:
         mov     al,12
         jmp     short dsh_hr
 dsh_24:
+        ; A 24-HOUR CLOCK TAKES THE COLUMN THE 12-HOUR ONE DOES, a blank
+        ; first where the 'a' or 'p' would end it and the hour with a
+        ; blank for its tens, as MS-DOS 6.22's DIR writes it: "    9.05",
+        ; "   13.05", "    0.06" (measured 2026-12-23, SH61 m622H036,
+        ; m622H061; AFTER-REVIEW item 61 SD8).  It was "  09.05".
         mov     byte ptr [dsh_ap],0
-        call    put_2d
-        jmp     short dsh_mins
+        push    ax
+        mov     al,' '
+        call    putc
+        pop     ax
 dsh_hr:
         cmp     al,10
         jae     dsh_h2

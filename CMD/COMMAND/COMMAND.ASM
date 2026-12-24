@@ -43,7 +43,7 @@ NAME_MAX        EQU     96              ; a path we build, with room
 TRUE_MAX        EQU     128             ; what 60h may write: its contract
 CTN_MAX         EQU     260             ; ...and 7160h (FILECOPY.INC)
 EXP_MAX         EQU     255             ; a batch line after %-expansion
-VERB_MAX        EQU     66
+VERB_MAX        EQU     80              ; a command's name: 79 characters
 STACK_SIZE      EQU     3072
 BAT_MAX         EQU     32              ; CALL nesting
 RD_MAX          EQU     8               ; redirections in force at once
@@ -746,16 +746,33 @@ h3_d:
         ret
 
 ;=====================================================================
-; exec_simple - one command with no '|' in it: take < > >> off it, put
-;               them in force, run what is left, and take them away.
+; exec_simple - one command with no '|' in it: take < > >> off it, run
+;               what is left with them in force, and take them away.
 ;
 ; FOR keeps its redirections.  DOS applied them to each command the
 ; loop ran, not to the loop - which is why FOR ... DO TYPE %F >> ALL
 ; is written with >> - so the body is left to find them itself.
+;
+; FOR'S %v GOES IN AS ITS COMMAND IS COPIED HERE, AND NOT INTO A
+; REDIRECTION'S NAME: FOR %%A IN (a b) DO ECHO %%A > F%%A.TXT writes one
+; file, F%A.TXT, twice - "b" is what is left in it - and "FIND X < %%A"
+; reads a file called %A, as MS-DOS 6.22's FOR does (measured 2026-12-23,
+; SH61 m622FR, m622EI; AFTER-REVIEW item 61 SD3).  for_run hands its
+; body over as it stands (SI = for_body) and es_put puts the item in.
+; The item used to go into a copy of the whole body first: F A.TXT and
+; F B.TXT, and "< %%A" read the item.
+;
+; THE REDIRECTIONS ARE PUT IN FORCE ONCE THE COMMAND IS FOUND (rd_apply,
+; from dispatch and run_external).  A program that is not there opens,
+; makes and empties nothing - "NOSUCH > OLD.TXT" leaves OLD.TXT as it
+; was, and "NOSUCH < NOFILE" is "Bad command or file name" - as on 6.22
+; (measured 2026-12-23, SH61 m622SR; AFTER-REVIEW item 61 SD7).  Our own
+; commands, IF and FOR among them, have theirs in force before they
+; start, as there.  Everything was opened here, before the search.
 ;=====================================================================
 exec_simple:
-        mov     byte ptr [out_fail],0   ; output on (out_w)
-        mov     byte ptr [out_stop],0
+        xor     eax,eax                 ; output on (out_w), nothing for
+        mov     dword ptr [out_fail],eax ; rd_apply yet (and verb_quoted)
         push    si
         call    skip_dl
         mov     di,OFFSET cn_for
@@ -766,11 +783,15 @@ exec_simple:
 
 es_redir:
         mov     di,OFFSET seg_buf
-        mov     byte ptr [rd_inname],0
-        mov     byte ptr [rd_outname],0
-        mov     byte ptr [rd_append],0
-        mov     byte ptr [rd_long],0
-        mov     byte ptr [rd_want],0
+        xor     eax,eax
+        mov     [rd_inname],al
+        mov     [rd_outname],al
+        mov     dword ptr [rd_append],eax ; and rd_long, rd_want, rd_lastq
+        cmp     si,OFFSET for_body
+        jne     es_novar
+        mov     al,[for_var]
+es_novar:
+        mov     [es_var],al
 es_copy:
         lodsb
         or      al,al
@@ -781,9 +802,7 @@ es_copy:
         je      es_lt
         cmp     al,'>'
         je      es_gt
-        cmp     di,OFFSET seg_buf + EXP_MAX
-        jae     es_copy
-        stosb
+        call    es_put
         jmp     es_copy
 es_quote:
         ; A QUOTED < OR > IS TEXT, as find_pipe's '|' is: the quote, what
@@ -797,10 +816,7 @@ es_quote:
         dec     si
 es_qcp:
         lodsb
-        cmp     di,OFFSET seg_buf + EXP_MAX
-        jae     es_qnext
-        stosb
-es_qnext:
+        call    es_put
         cmp     si,bx
         jbe     es_qcp
         jmp     es_copy
@@ -830,73 +846,69 @@ es_copied:
         mov     byte ptr [di],0
         cmp     byte ptr [rd_long],0    ; a name cut to fit would be some
         jne     es_toolong              ; other file: the command stops
-
-        ; A SIGN WITH NO NAME AFTER IT is refused as MS-DOS 6.22 refuses it
-        ; (measured 2026-12-13): "ECHO X <" is "File not found", "ECHO X >"
-        ; and "ECHO X >>" "File creation error", and nothing runs.  Until
-        ; then the sign was dropped and ECHO wrote "X " to the screen.
-        xor     cx,cx
-        mov     ax,2                    ; (es_innf: "File not found")
-        cmp     byte ptr [rd_inname],0
-        jne     es_in
-        test    byte ptr [rd_want],1
-        jnz     es_innf
-        jmp     short es_noin
-es_in:
-        mov     dx,OFFSET rd_inname
-        mov     ax,3D00h
-        int     21h
-        jc      es_innf
-        xor     bx,bx
-        call    redir_push
-        jc      es_run
-        inc     cx
-es_noin:
-        cmp     byte ptr [rd_outname],0
-        jne     es_outnamed
-        test    byte ptr [rd_want],2
-        jnz     es_nocreate
-        jmp     short es_run
-es_outnamed:
-        mov     dx,OFFSET rd_outname
-        call    open_output
-        jc      es_nocreate
-        mov     bx,1
-        call    redir_push
-        jc      es_run
-        inc     cx
+        mov     byte ptr [rd_pending],1
+        push    word ptr [rd_depth]     ; what is in force now stays
+        ; FOR'S COMMAND HAS ITS REDIRECTIONS IN FORCE BEFORE IT IS LOOKED
+        ; FOR, and one that cannot be opened ends the FOR: 6.22 makes
+        ; PH%A.TXT for FOR %%A IN (1 2) DO NOSUCH > PH%%A.TXT, and says
+        ; "File not found" once for FOR %%A IN (1 2) DO ECHO %%A < NOFILE
+        ; (measured 2026-12-23, SH61 m622RF, m622SR).
+        cmp     byte ptr [es_var],0
+        je      es_run
+        call    rd_apply
+        jnc     es_run
+        mov     byte ptr [for_quit],1
+        jmp     short es_ran
 es_run:
-        push    cx
         mov     si,OFFSET seg_buf
         call    dispatch
-        pop     cx
-es_unwind:
-        jcxz    es_out
-es_pop:
+es_ran:
+        pop     ax
+
+; rd_unwind - redirections undone, from the inside out, until AX are
+;             left in force.
+rd_unwind:
+        cmp     [rd_depth],ax
+        jbe     ru_out
         call    redir_pop
-        loop    es_pop
-es_out:
+        jmp     rd_unwind
+ru_out:
         ret
-es_innf:
-        ; AX = the open's error.  A directory or a drive that is not there
-        ; is "Path not found", as 6.22 says "ECHO X < C:\NODIR\X.TXT" and
-        ; "< Q:\X.TXT" (measured 2026-12-13); it was "File not found".
-        mov     si,OFFSET msg_pathnf
-        cmp     ax,3
-        je      es_insay
-        cmp     ax,15
-        je      es_insay
-        mov     si,OFFSET msg_notfound
-es_insay:
-        call    puts_err
-        jmp     es_unwind
-es_nocreate:
-        mov     si,OFFSET msg_nocreate
-        call    puts_err
-        jmp     es_unwind
+
 es_toolong:
         mov     si,OFFSET msg_rdlong
         jmp     puts_err
+
+; es_put - AL into seg_buf at DI, while there is room.  A '%' with
+;          FOR's variable after it ([es_var], 0 when the line is not
+;          FOR's) puts the item there instead ([for_valp]).  SI is moved
+;          past the variable; BX and DX are kept.
+es_put:
+        cmp     al,'%'
+        jne     esp_one
+        mov     ah,[es_var]
+        or      ah,ah
+        jz      esp_one
+        cmp     ah,[si]
+        jne     esp_one
+        inc     si
+        push    si
+        mov     si,[for_valp]
+esp_val:
+        lodsb
+        or      al,al
+        jz      esp_vend
+        call    esp_one
+        jmp     esp_val
+esp_vend:
+        pop     si
+        ret
+esp_one:
+        cmp     di,OFFSET seg_buf + EXP_MAX
+        jae     esp_out
+        stosb
+esp_out:
+        ret
 
 ; rd_name - the file after < or >: SI after the sign, BX -> buffer.
 ;           Delimiters first, then everything up to a delimiter, a '/',
@@ -1172,10 +1184,10 @@ rpp_out:
 dispatch:
         call    skip_dl
         mov     al,[si]
-        or      al,al
-        jz      dp_none
+        or      al,al                   ; no command: what was redirected
+        jz      rd_apply                ; is opened all the same
         cmp     al,':'                  ; a label: nothing to run
-        je      dp_none
+        je      rd_apply
         mov     [verb_start],si
         call    get_verb
         mov     [args_ptr],si
@@ -1203,11 +1215,15 @@ dp_plain:
         jne     dp_notdrv
         cmp     byte ptr [verb_buf+1],':'
         jne     dp_notdrv
+        call    rd_apply
+        jc      dp_none
         jmp     drive_change
 dp_notdrv:
         call    find_internal
         or      bx,bx
         jz      dp_external
+        call    rd_apply
+        jc      dp_none
         mov     si,[args_ptr]
         call    want_help
         jc      dp_help
@@ -1222,6 +1238,74 @@ dp_external:
         jmp     run_external
 
 ;---------------------------------------------------------------------
+; rd_apply - what exec_simple took off the line put in force, while
+;            [rd_pending] says it waits: dispatch calls it before one
+;            of our own commands starts (and for a line with no command
+;            in it), run_external when the program has been found.  CF:
+;            a file could not be opened, that has been said, and the
+;            command is not run.  BX is kept; AX, DX and SI are lost.
+;
+; A SIGN WITH NO NAME AFTER IT is refused as MS-DOS 6.22 refuses it
+; (measured 2026-12-13): "ECHO X <" is "File not found", "ECHO X >"
+; and "ECHO X >>" "File creation error", and nothing runs.  Until
+; then the sign was dropped and ECHO wrote "X " to the screen.
+;---------------------------------------------------------------------
+rd_apply:
+        cmp     byte ptr [rd_pending],0
+        je      ra_out                  ; (CF clear)
+        mov     byte ptr [rd_pending],0
+        push    bx
+        mov     ax,2                    ; (ra_innf: "File not found")
+        cmp     byte ptr [rd_inname],0
+        jne     ra_in
+        test    byte ptr [rd_want],1
+        jnz     ra_innf
+        jmp     short ra_noin
+ra_in:
+        mov     dx,OFFSET rd_inname
+        mov     ax,3D00h
+        int     21h
+        jc      ra_innf
+        xor     bx,bx
+        call    redir_push
+        jc      ra_ok
+ra_noin:
+        cmp     byte ptr [rd_outname],0
+        jne     ra_outnamed
+        test    byte ptr [rd_want],2
+        jz      ra_ok
+        jmp     short ra_nocreate
+ra_outnamed:
+        mov     dx,OFFSET rd_outname
+        call    open_output
+        jc      ra_nocreate
+        mov     bx,1
+        call    redir_push
+ra_ok:
+        clc
+ra_pop:
+        pop     bx
+ra_out:
+        ret
+ra_innf:
+        ; AX = the open's error.  A directory or a drive that is not there
+        ; is "Path not found", as 6.22 says "ECHO X < C:\NODIR\X.TXT" and
+        ; "< Q:\X.TXT" (measured 2026-12-13); it was "File not found".
+        mov     si,OFFSET msg_pathnf
+        cmp     ax,3
+        je      ra_say
+        cmp     ax,15
+        je      ra_say
+        mov     si,OFFSET msg_notfound
+        jmp     short ra_say
+ra_nocreate:
+        mov     si,OFFSET msg_nocreate
+ra_say:
+        call    puts_err
+        stc
+        jmp     ra_pop
+
+;---------------------------------------------------------------------
 ; get_verb - the command word at SI into verb_buf, upper case.  SI is
 ;            left on the character that ended it, which is where the
 ;            arguments start - "DIR/W" hands DIR "/W".
@@ -1231,6 +1315,14 @@ dp_external:
 ; [verb_quoted] says so (2: it did not fit).  It is always a program or
 ; a batch file: Windows 98's COMMAND /C "DIR /B" is "Bad command or file
 ; name" (measured 2026-12-08).
+;
+; A NAME OF UP TO 79 CHARACTERS IS KEPT, as MS-DOS 6.22 runs a program
+; typed by its full path in a 63-character directory - 75 and 79
+; characters - and refuses 80 and more (measured 2026-12-23, SH61
+; m622RV; AFTER-REVIEW item 63 RN1).  One that does not fit sets
+; [verb_quoted] to 2 as well: "Bad command or file name", where it was
+; cut to fit and looked for - some other file, or none.  65 characters
+; were kept until 2026-12-23.
 ;---------------------------------------------------------------------
 get_verb:
         mov     di,OFFSET verb_buf
@@ -1285,11 +1377,14 @@ gv_loop:
         je      gv_end
         inc     si
         cmp     cx,VERB_MAX - 1
-        jae     gv_loop
+        jae     gv_long
         call    upcase
         mov     [di],al
         inc     di
         inc     cx
+        jmp     gv_loop
+gv_long:
+        mov     byte ptr [verb_quoted],2
         jmp     gv_loop
 gv_end:
         mov     byte ptr [di],0
@@ -1435,11 +1530,15 @@ dc_out:
         ret
 
 ;=====================================================================
-; run_external - not internal: find it and run it, or say so.
+; run_external - not internal: find it and run it, or say so.  What
+;                exec_simple took off the line is put in force once it
+;                has been found, and not before (rd_apply).
 ;=====================================================================
 run_external:
         call    find_program
         jc      rx_bad
+        call    rd_apply
+        jc      dc_out                  ; (a RET)
         cmp     byte ptr [prog_isbat],0
         jne     rx_bat
         jmp     exec_program
@@ -1484,7 +1583,7 @@ fpg_ext:
         inc     di
         cmp     al,'.'
         jne     fpg_ext
-        mov     byte ptr [fp_hasext],1
+        mov     byte ptr [fp_hasext],4  ; (".COM"'s length: fp_full)
         mov     [fp_extp],di
         mov     si,OFFSET ext_list
 fpg_extok:
@@ -1549,6 +1648,9 @@ fpg_no:
 ; A FULL NAME THAT WOULD BE LONGER THAN A DOS PATH (PATH_MAX - 1, with
 ; ".COM" and the name) - a deep current directory and a long relative
 ; path - is left as typed: prog_path has room for that, and DOS finds it.
+; ".COM" is counted only when no extension was typed: 6.22 gives the 77
+; characters "\T\...\ENVDXXXX.COM" the name C:\T\...\ENVDXXXX.COM, 79
+; (measured 2026-12-23, SH61 m622RV; AFTER-REVIEW item 63 RQ1).
 ;---------------------------------------------------------------------
 fp_full:
         mov     si,OFFSET verb_buf
@@ -1589,7 +1691,10 @@ ff_sep:
 ff_typed:
         call    strlen                  ; CX = the rest, name and all
         add     cx,di                   ; the length of the full name with
-        sub     cx,OFFSET fp_dir - 4    ; ".COM" on it
+        sub     cx,OFFSET fp_dir - 4    ; ".COM" on it...
+        mov     al,[fp_hasext]
+        cbw
+        sub     cx,ax                   ; ...unless it has one already
         cmp     cx,PATH_MAX - 1
         ja      ff_astyped
 ff_cp:
@@ -1938,7 +2043,8 @@ ae_where:
         jmp     main_loop
 ae_frame:
         call    abandon_cmd
-        jmp     ef_back                 ; as if exec_line had returned
+        stc                             ; as if what the frame called had
+        jmp     ef_back                 ; returned, with CF
 
 ;---------------------------------------------------------------------
 ; exec_frame - exec_line with a place for abort_entry to come back to,
@@ -1952,8 +2058,14 @@ ae_frame:
 ;              old build made that Abort a Fail, and the loop went on that
 ;              way.  Frames nest; main_loop runs outside them all (ab_sp
 ;              0).  SI -> the line, as for exec_line; no register is kept.
+; frame_call - the same for the routine at BX: CF when an Abort ended
+;              it (abandon_cmd), or as the routine left it.  AX is lost;
+;              the routine gets the other registers as they were.  FOR's
+;              4Eh and 4Fh are made in one (for_find).
 ;---------------------------------------------------------------------
 exec_frame:
+        mov     bx,OFFSET exec_line
+frame_call:
         push    word ptr [ab_sp]
         push    word ptr [ab_rd]
         push    word ptr [ab_pipe]
@@ -1965,7 +2077,7 @@ exec_frame:
         xor     ah,ah
         mov     [ab_pipe],ax
         mov     [ab_sp],sp
-        call    exec_line
+        call    bx
 ef_back:
         pop     word ptr [ab_pipe]
         pop     word ptr [ab_rd]
@@ -2001,9 +2113,9 @@ cmd_home:
 ;               ab_rd, the pipe files ab_pipe names, and the FORs.
 ;---------------------------------------------------------------------
 abandon:
-        mov     byte ptr [for_active],0
-        mov     word ptr [ab_rd],0
-        mov     word ptr [ab_pipe],0
+        xor     eax,eax
+        mov     [for_active],al
+        mov     dword ptr [ab_rd],eax   ; and ab_pipe
         call    abandon_cmd
         jmp     for_unpark
 
@@ -2022,12 +2134,8 @@ ab_close:
 ab_nc:
         add     si,2
         loop    ab_close
-ab_redir:
-        mov     ax,[rd_depth]           ; from the inside out
-        cmp     ax,[ab_rd]
-        jbe     ab_pa
-        call    redir_pop
-        jmp     ab_redir
+        mov     ax,[ab_rd]              ; from the inside out
+        call    rd_unwind
 ab_pa:
         test    byte ptr [ab_pipe],1
         jnz     ab_pb
@@ -3981,8 +4089,14 @@ ga_to       dw  0
 out_fail    db  0                       ; a write to standard output failed,
 out_stop    db  0                       ; ...and the command's output ends
                                         ; (out_w)
+rd_pending  db  0                       ; exec_simple's redirections wait for
+                                        ; rd_apply.  THESE FOUR IN THIS ORDER:
+                                        ; exec_simple clears them in one go
 verb_quoted db  0                       ; get_verb's verb was quoted: 2 = cut
 for_active  db  0
+for_quit    db  0                       ; a redirection of FOR's command
+                                        ; failed: the FOR ends (for_run).
+                                        ; Cleared with for_active's 1
 cc_broken   db  0                       ; a child ended by ^C or Abort: the
                                         ; FOR or pipe it was part of stops
 bat_gone    db  0
@@ -3991,12 +4105,13 @@ prog_isbat  db  0
 pa_live     db  0
 pb_live     db  0
 pl_first    db  0
-fp_hasext   db  0
-rd_append   db  0
+fp_hasext   db  0                       ; 4: an extension typed (fp_full)
+rd_append   db  0                      ; (these four: es_redir clears them
 rd_long     db  0                       ; a redirection's name did not fit
 rd_want     db  0                       ; 1: a '<' was there, 2: a '>'
-rd_lastq    db  0                       ; rd_name's name had a quote in it
+rd_lastq    db  0                       ; rd_name's name had a quote in it)
 rd_outq     db  0                       ; ...and so did the output's
+es_var      db  0                       ; FOR's variable, in FOR's command
 pn_triedroot db 0
 on_pmdos    db  0                       ; 30h's OEM byte said PM-DOS's kernel
 fn_sep      db  1, 0                    ; a word: put_dec saves it whole

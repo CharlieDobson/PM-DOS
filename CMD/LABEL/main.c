@@ -217,7 +217,11 @@ static void show_label( int have )
     }
 }
 
-/* "Volume label (11 characters, ENTER for none)? " until it is valid */
+/* "Volume label (11 characters, ENTER for none)? " until it is valid.
+   The prompt goes to standard error, so "LABEL A: < IN > OUT" leaves
+   the prompt out of OUT and still shows it, as MS-DOS 6.22's LABEL
+   writes it (measured 2026-12-23, SH61 m622LH; AFTER-REVIEW item 61
+   SD6).  It went to standard output until 2026-12-23. */
 static int ask_label( uint8_t *label, int bad )
 {
     char buf[130];
@@ -227,7 +231,7 @@ static int ask_label( uint8_t *label, int bad )
         if ( bad ) {
             out_line( H_ERR, M_BADCHR );
         }
-        out_text( H_OUT, M_NEWLABEL );
+        out_text( H_ERR, M_NEWLABEL );
         out_flush();
         if ( sys_read_line( buf, sizeof( buf ) ) < 0 ) {
             buf[0] = 0;                 /* end of input: ENTER */
