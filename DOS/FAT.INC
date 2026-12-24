@@ -98,6 +98,8 @@ MAX_DRIVES      EQU     LASTDRIVE       ; shared with COMMAND.COM
                                         ; (MAX_PHYS, the hard disks the
                                         ; block layer has numbers for, is
                                         ; in PMDOS.INC beside USB_DRV0)
+PARK_ROWS       EQU     MAX_DRIVES - LD_DEFAULT ; the letters past P: the
+                                        ; scan finds before LASTDRIVE=
 
 ; Size of the swappable per-volume state block.  wasm cannot divide by
 ; a forward-referenced label difference, so this is stated by hand and
@@ -337,7 +339,8 @@ drv_slot:
 ;---------------------------------------------------------------------
 ; drv_add - claim the next free letter.  AL = BIOS drive, AH = type,
 ;           EDX = start LBA, ECX = sectors, BL = primary index or FFh.
-;           CF set if there are no letters left.
+;           CF set if there are no letters left, and drv_lost with it
+;           (disk_scan's "past Z:").
 ;---------------------------------------------------------------------
 drv_add:
         push    ebx
@@ -359,6 +362,7 @@ drv_add:
         clc
         ret
 da_full:
+        mov     byte ptr [drv_lost],1
         pop     edi
         pop     ebx
         stc
@@ -398,8 +402,108 @@ disk_scan:
         or      byte ptr [edi+DRV_FLAGS],DRVF_FLOPPY
 
         call    ds_bootpart
-        call    ds_passes
 
+        ; THE DISKS' LETTERS GO TO Z:, AS MS-DOS 6.22 GIVES THEM, and a
+        ; volume past Z: is said once, in 6.22's words, where 6.22 says
+        ; it: after "Starting MS-DOS...", before CONFIG.SYS (measured
+        ; 2026-12-23, eight disks).  The tables hold P: until LASTDRIVE=
+        ; grows them (vol_grow), so the letters past [drv_ceil] wait in
+        ; ds_parked and come back when CONFIG.SYS's first walk has made
+        ; room for them (ds_unpark).  With no room they stay out, as
+        ; before: a letter costs nothing below 1MB that LASTDRIVE= has
+        ; not asked for.
+        push    dword ptr [drv_ceil]
+        mov     dword ptr [drv_ceil],MAX_DRIVES
+        mov     byte ptr [drv_lost],0
+        call    ds_disks
+        pop     dword ptr [drv_ceil]
+        call    ds_park
+        cmp     byte ptr [drv_lost],0
+        je      dsk_cds
+        mov     esi,OFFSET msgPastZ
+        call    dword ptr ds:[IOS_CONSTR]
+dsk_cds:
+        call    drv_addcds              ; pass 4, as ds_passes ends
+
+        popad
+        ret
+
+msgPastZ    db  'WARNING! Logical drives past Z: exist and will be ignored'
+            db  13,10,0
+
+;---------------------------------------------------------------------
+; ds_park - the letters the scan gave at and past [drv_ceil] taken out
+;           of drv_tbl, in order, into ds_parked; drv_count back to the
+;           ceiling.  Everything preserved.
+; ds_unpark - after CONFIG.SYS's first walk, which reads LASTDRIVE=
+;           (CONFIG.INC config_run): as many of them back as [drv_ceil]
+;           now allows, after the letters there are, and the CD-ROMs
+;           placed again behind them - the disks' letters first, as
+;           6.22's MSCDEX letters come after them.  Once.  Everything
+;           preserved.
+;
+; NOTHING STANDS ON A PARKED LETTER: it is past every letter the boot
+; uses (the started volume is C:, F9), the CD-ROMs found the table full
+; to the ceiling and took none, and nothing else gives a letter before
+; CONFIG.SYS's first walk is done.
+;---------------------------------------------------------------------
+ds_park:
+        pushad
+        movzx   ecx,byte ptr [drv_count]
+        mov     eax,[drv_ceil]
+        sub     ecx,eax                 ; ECX = the rows past it
+        jbe     dpk_out                 ; none
+        mov     [drv_count],al
+        imul    esi,eax,DRV_LEN
+        add     esi,OFFSET drv_tbl      ; ESI -> the first of them
+        mov     edx,ecx
+        cmp     edx,PARK_ROWS           ; at most what ds_parked holds,
+        jbe     dpk_fits                ; which is every letter past P:
+        mov     edx,PARK_ROWS
+dpk_fits:
+        mov     [ds_parkn],edx
+        imul    ecx,ecx,DRV_LEN         ; ECX = the bytes of all of them
+        imul    edx,edx,DRV_LEN         ; EDX = the bytes kept
+        push    ecx
+        push    esi
+        mov     edi,OFFSET ds_parked
+        mov     ecx,edx
+        rep     movsb
+        pop     edi
+        pop     ecx
+        xor     eax,eax
+        rep     stosb                   ; and the table clean past it
+dpk_out:
+        popad
+        ret
+
+ds_unpark:
+        pushad
+        mov     ecx,[ds_parkn]
+        jecxz   dup_out
+        mov     dword ptr [ds_parkn],0
+        mov     esi,OFFSET ds_parked
+        xor     edx,edx                 ; EDX = rows given back
+dup_lp:
+        movzx   eax,byte ptr [drv_count]
+        cmp     eax,[drv_ceil]
+        jae     dup_done                ; LASTDRIVE= ends them here
+        call    drv_slot                ; EBX = the row at drv_count
+        test    byte ptr [ebx+DRV_FLAGS],DRVF_PRESENT
+        jnz     dup_done                ; not free after all: stop
+        push    ecx
+        mov     edi,ebx
+        mov     ecx,DRV_LEN
+        rep     movsb
+        pop     ecx
+        inc     byte ptr [drv_count]
+        inc     edx
+        loop    dup_lp
+dup_done:
+        or      edx,edx
+        jz      dup_out
+        call    drv_addcds              ; the CD-ROMs behind them
+dup_out:
         popad
         ret
 
@@ -407,12 +511,17 @@ disk_scan:
 ; ds_passes - the hard disks' letters and then the CD-ROMs', in the
 ;             order DOS gives them out.  Registers are the caller's to
 ;             have saved.
+; ds_disks  - the hard disks' only: passes 1 to 3.
 ;
 ; ONE COPY, for disk_scan at boot and disk_rescan after CONFIG.SYS: each
 ; had the four passes written out, and a pass added to one and not the
 ; other would letter a machine differently after IDE32=OFF than at boot.
 ;---------------------------------------------------------------------
 ds_passes:
+        call    ds_disks
+        jmp     drv_addcds
+
+ds_disks:
 ;--- pass 1: one primary FAT partition on each disk ------------------
 ; the one the machine started from, on the disk it started from; the
 ; active one on the others; else the first (ds_primary)
@@ -438,15 +547,15 @@ ds_p3:
         inc     byte ptr [ds_disk]
         cmp     byte ptr [ds_disk],80h + MAX_PHYS
         jb      ds_p3
+        ret
 
-;--- pass 4: the CD-ROMs, AFTER every hard disk has its letter -------
-; Order matters and this is the only place it can be got right.  A CD
-; taking a letter in the middle would push every partition after it
-; along, so the same machine would name its volumes differently
-; depending on whether a drive was plugged in.  Real DOS put MSCDEX's
-; letters after the disks for the same reason, and CDROM= in
-; CONFIG.SYS moves them further out when the user wants a fixed one.
-        jmp     drv_addcds
+;--- pass 4 (ds_passes, disk_scan): the CD-ROMs, AFTER every hard disk
+; has its letter.  Order matters and this is the only place it can be
+; got right.  A CD taking a letter in the middle would push every
+; partition after it along, so the same machine would name its volumes
+; differently depending on whether a drive was plugged in.  Real DOS
+; put MSCDEX's letters after the disks for the same reason, and CDROM=
+; in CONFIG.SYS moves them further out when the user wants a fixed one.
 
 ;=====================================================================
 ; disk_rescan - the hard disks again, if the scan found no volume on
@@ -5275,6 +5384,10 @@ dp_actrank  db  0                       ; ds_primary: what the active entry
                                         ; ranks as on the disk it is on
             db  0
 drv_tbl     db  (MAX_DRIVES * DRV_LEN) dup(0)
+ds_parked   db  (PARK_ROWS * DRV_LEN) dup(0)    ; the scan's letters past
+ds_parkn    dd  0                       ; P:, and how many (ds_park)
+drv_lost    db  0                       ; drv_add found no letter left
+            db  0,0,0
 
 ; vol_syncdrv's working copies.  Outside vol_state on purpose: the
 ; routine swaps volumes underneath itself, so anything it needs to

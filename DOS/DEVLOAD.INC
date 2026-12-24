@@ -672,6 +672,12 @@ dl_load:
         mov     [dl_brkseg],edx                 ; the paragraph after it
         mov     dx,8                    ; DOS owns it: a driver outlives
         call    lm_setown               ; every program in the machine
+        ; ...AND IT IS NAMED BY ITS FILE, SETVER or RAMDRIVE, as MS-DOS
+        ; 6.22's MEM /C shows a driver (measured 2026-12-23).  The block
+        ; had no name of its own, so MEM showed the device's or none.
+        mov     eax,[dl_drvseg]
+        mov     esi,OFFSET dl_path
+        call    lm_setname
 
         mov     edi,[dl_drvseg]
         shl     edi,4
@@ -1103,7 +1109,22 @@ dl_doinit:
         mov     word ptr [edi+REQI_ARGOFF],DL_ARG
         mov     eax,[dl_seg]
         mov     word ptr [edi+REQI_ARGSEG],ax
-        mov     byte ptr [edi+REQI_DRIVE],0
+        ; THE LETTER ITS FIRST UNIT WILL GET, 0 = A: - the next one, as
+        ; drv_add gives them (dl_blkinit) and as a 32-bit driver is told
+        ; (dl_unitroom).  6.22's RAMDRIVE says "virtual disk D:" from
+        ; this byte on a machine with only C: (measured 2026-12-23);
+        ; given 0, it said A:.  With no letter left, 0 as before: the
+        ; next one is past Z: there, and RAMDRIVE said "virtual disk [:".
+        push    ebx
+        push    ecx
+        call    dl_unitroom             ; ECX letters left, EBX the next
+        or      ecx,ecx
+        jnz     dld_letter
+        xor     ebx,ebx
+dld_letter:
+        mov     byte ptr [edi+REQI_DRIVE],bl
+        pop     ecx
+        pop     ebx
         mov     word ptr [edi+REQI_ENDOFF],0    ; how far it may grow: the
         mov     eax,[dl_brkseg]                 ; end of the block dl_load
         mov     word ptr [edi+REQI_ENDSEG],ax   ; gave it, as DOS 5 says

@@ -358,6 +358,39 @@ cqx_123:
         ret
         ENDM
 
+;--- CF set when standard input can give nothing more: NUL, or a file
+;--- at its end (4406h answers 0 there).  Another device - the console,
+;--- a serial line - may still give a key: CF clear.  COMMAND.COM's
+;--- in_eof, the same test; CMD and MEM ask it before they wait for a
+;--- key.  Every register kept.
+CQ_INEOF MACRO entry
+entry:
+        pushad
+        xor     ebx,ebx
+        mov     ax,4400h
+        int     21h
+        jc      cqx_130
+        test    dl,80h
+        jz      cqx_128
+        test    dl,04h                  ; NUL
+        jz      cqx_130
+        jmp     short cqx_129
+cqx_128:
+        mov     ax,4406h
+        int     21h
+        jc      cqx_130
+        or      al,al
+        jnz     cqx_130
+cqx_129:
+        popad
+        stc
+        ret
+cqx_130:
+        popad
+        clc
+        ret
+        ENDM
+
 ;--- the command tail, for a command that takes nothing but /?: the
 ;--- usage and 4C00h for /?, "Invalid parameter" and 4C01h for anything
 ;--- else, and on to "done" for nothing.  The program's entry point.

@@ -191,6 +191,10 @@ ENDIF
         call    cfg_upper
         call    vdm_cdsgrow             ; and LASTDRIVE='s letters, in an
                                         ; arena no driver has used yet
+        call    ds_unpark               ; and the disks' volumes past P:
+                                        ; back, as far as LASTDRIVE= now
+                                        ; goes, before a DEVICE= line
+                                        ; takes a letter (FAT.INC)
         mov     dword ptr [cfg_pass],CFG_PASS_MAIN
         call    cfg_walk
         mov     dword ptr [cfg_pass],CFG_PASS_INST

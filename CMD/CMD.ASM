@@ -30,6 +30,7 @@
 ;=====================================================================
         .386
         INCLUDE PMDOS.INC
+        INCLUDE CQPUT.INC               ; in_eof (macros only)
 
 CMDLINE_MAX     EQU     120
 ASK_MAX         EQU     128             ; DATE's and TIME's answer, CR in:
@@ -7813,32 +7814,9 @@ akl_empty:
 ;          file at its end (4406h answers 0 there).  Another device -
 ;          the console, a serial line - may still give a key: CF clear.
 ;          COMMAND.COM's in_eof, the same test.  Keeps every register.
+;          One copy, shared with MEM (INC\CQPUT.INC).
 ;---------------------------------------------------------------------
-in_eof:
-        pushad
-        xor     ebx,ebx
-        mov     ax,4400h
-        int     21h
-        jc      ine_no
-        test    dl,80h
-        jz      ine_file
-        test    dl,04h                  ; NUL
-        jz      ine_no
-        jmp     short ine_yes
-ine_file:
-        mov     ax,4406h
-        int     21h
-        jc      ine_no
-        or      al,al
-        jnz     ine_no
-ine_yes:
-        popad
-        stc
-        ret
-ine_no:
-        popad
-        clc
-        ret
+        CQ_INEOF in_eof
 
 ;---------------------------------------------------------------------
 ; ptime_now   - the time as PROMPT's $T shows it, NT's way

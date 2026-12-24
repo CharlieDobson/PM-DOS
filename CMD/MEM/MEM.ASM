@@ -330,16 +330,19 @@ me_help:
         mov     ax,4C00h
         int     21h
 
+; A MISTAKE IN THE COMMAND LINE GOES TO STANDARD ERROR, exit code 1, as
+; 6.22's MEM puts it: MEM /C /F > FILE and MEM /X > FILE leave the file
+; empty (measured 2026-12-23).
+;
 ; me_many - ESI at the letter of the switch that made one report too
 ; many.  The switch is named as it was typed, up to the next blank or
-; switch, through 02h: a '$' in it would end a 09h string early.
+; switch.
 me_many:
         mov     edx,OFFSET msg_many
-        call    print
+        call    eputs
         mov     dl,[esi-1]              ; the '/' or '-' in front
 mm_put:
-        mov     ah,02h
-        int     21h
+        call    eputc
         or      ecx,ecx                 ; ECX counts from the letter on
         jz      mm_end
         mov     dl,[esi]
@@ -350,18 +353,55 @@ mm_put:
         cmp     dl,'/'
         jne     mm_put                  ; or the next switch
 mm_end:
-        call    crlf
+        jmp     short me_errend
+
+; me_badsw - ESI at the character after the '/' or '-'.  6.22's line:
+; the switch character and that one letter, in capitals, and no more -
+; "/X" for /x, /XYZ and /X:1 alike, and "/" alone for a '/' that has a
+; blank after it (measured 2026-12-23).  No usage after it.
+me_badsw:
+        mov     edx,OFFSET msg_badsw
+        call    eputs
+        mov     dl,[esi-1]
+        call    eputc
+        mov     al,[esi]
+        cmp     al,' '
+        jbe     me_errend               ; blank, tab or the CR: nothing
+        call    upcase
+        mov     dl,al
+        call    eputc
+me_errend:
+        mov     edx,OFFSET msg_crlf
+        call    eputs
         mov     ax,4C01h
         int     21h
 
-me_badsw:
-        mov     edx,OFFSET msg_badsw
-        call    print
-me_usage:
-        mov     edx,OFFSET msg_usage
-        call    print
-        mov     ax,4C01h
+;--- eputs - EDX -> a '$'-ended text, to standard error.  eputc - DL,
+;--- the same way.  Registers preserved.
+eputs:
+        pushad
+        mov     edi,edx
+        mov     al,'$'
+        or      ecx,-1
+        cld
+        repne   scasb
+        not     ecx
+        dec     ecx                     ; the length, the '$' left out
+        mov     ebx,2
+        mov     ah,40h
         int     21h
+        popad
+        ret
+eputc:
+        pushad
+        mov     [err_ch],dl
+        mov     edx,OFFSET err_ch
+        mov     ecx,1
+        mov     ebx,2
+        mov     ah,40h
+        int     21h
+        popad
+        ret
 
 ;=====================================================================
 ; survey - walk the arena once and total it up.
@@ -518,7 +558,9 @@ uv_out:
 ;           system's.  Registers preserved.
 ; hdr_gap - the same test on the header already in [hdrbuf].
 ;
-; 'SC' and blanks (UMB.INC) or 'SC' and zeros (MS-DOS 6.22's own).
+; 'SC' AND SIX BLANKS, all eight bytes, as UMB.INC writes them.  A
+; DEVICE= block is named by its file with zeros after the name
+; (lm_setname), so a driver loaded from SC.SYS is a driver, not a gap.
 ;---------------------------------------------------------------------
 blk_gap:
         cmp     dword ptr [blk+F8_OWNER],8
@@ -528,13 +570,10 @@ blk_gap:
 hdr_gap:
         cmp     dword ptr [blk+F8_OWNER],8
         jne     bg_no
-        cmp     word ptr [hdrbuf+RMCB_NAME],'CS'        ; "SC", as bytes
+        cmp     dword ptr [hdrbuf+RMCB_NAME],'  CS'     ; "SC  ", as bytes
         jne     bg_no
-        cmp     byte ptr [hdrbuf+RMCB_NAME+2],' '
-        je      bg_yes
-        cmp     byte ptr [hdrbuf+RMCB_NAME+2],0
+        cmp     dword ptr [hdrbuf+RMCB_NAME+4],'    '
         jne     bg_no
-bg_yes:
         stc
         ret
 bg_no:
@@ -746,11 +785,10 @@ clb_sys:
         add     eax,RMCB_SIZE
         call    drv_find                ; a driver's image starts the block
         jc      clb_system
-        mov     eax,dword ptr [blk+F8_ADDR]
-        or      eax,ROWK_DRV
-        call    row_new
-        jc      clb_system
+        mov     edi,OFFSET drow         ; its name first: one row a name
         call    drv_name
+        call    drv_row
+        jc      clb_system
         jmp     short clb_add
 clb_system:
         mov     edi,OFFSET rows
@@ -853,12 +891,12 @@ pn_out:
         popad
         ret
 
-;--- drv_name - EDI -> a driver's new row; [hdrbuf] its block's header,
-;--- [devbuf] the device header the block starts with.  The block's
-;--- name when DOS gave it one; a character device's own name when it
-;--- did not; else "DRIVER" - a block device's header has no name, and
-;--- the file's is not kept (LT65.TXT, QUESTIONS FOR CHARLIE).
-;--- Registers preserved.
+;--- drv_name - EDI -> a row for a driver's name; [hdrbuf] its block's
+;--- header, [devbuf] the device header the block starts with.  The
+;--- block's name, which DEVICE= gives it from the file (lm_setname);
+;--- a character device's own name when the block has none; else
+;--- "DRIVER" - a block device's header has no name.  Registers
+;--- preserved.
 drv_name:
         pushad
         mov     ebp,edi
@@ -875,6 +913,47 @@ dn_block:
         call    name_copy
 dn_out:
         popad
+        ret
+
+;--- drv_row - EDI -> the row of the driver named in [drow]: the one
+;--- already counted under that name, as 6.22 adds its three RAMDRIVEs,
+;--- two low and one high, into one row where the first stands
+;--- (measured 2026-12-23) - a program is a row a PSP - or a new one.
+;--- CF when the table is full.  Registers preserved but EDI.
+drv_row:
+        push    eax
+        push    ecx
+        mov     edi,OFFSET rows + ROW_LEN
+        mov     ecx,[rows_n]
+        dec     ecx
+        jz      drw_new
+drw_lp:
+        test    dword ptr [edi+ROW_KEY],ROWK_DRV
+        jz      drw_next
+        mov     eax,dword ptr [drow+ROW_NAME]
+        cmp     [edi+ROW_NAME],eax
+        jne     drw_next
+        mov     eax,dword ptr [drow+ROW_NAME+4]
+        cmp     [edi+ROW_NAME+4],eax
+        je      drw_got
+drw_next:
+        add     edi,ROW_LEN
+        dec     ecx
+        jnz     drw_lp
+drw_new:
+        mov     eax,dword ptr [blk+F8_ADDR]
+        or      eax,ROWK_DRV
+        call    row_new
+        jc      drw_out
+        mov     eax,dword ptr [drow+ROW_NAME]
+        mov     [edi+ROW_NAME],eax
+        mov     eax,dword ptr [drow+ROW_NAME+4]
+        mov     [edi+ROW_NAME+4],eax
+drw_got:
+        clc
+drw_out:
+        pop     ecx
+        pop     eax
         ret
 
 ;--- name_copy - ESI -> eight bytes of a name, EBP -> a row.  Into the
@@ -1420,37 +1499,9 @@ pp_say:
         int     21h
         ret
 
-;---------------------------------------------------------------------
 ; in_eof - CF set when standard input can give nothing more: NUL, or a
-;          file at its end (4406h answers 0 there).  Another device -
-;          the console, a serial line - may still give a key: CF clear.
-;          CMD.ASM's in_eof, the same test.  Keeps every register.
-;---------------------------------------------------------------------
-in_eof:
-        pushad
-        xor     ebx,ebx
-        mov     ax,4400h
-        int     21h
-        jc      ine_no
-        test    dl,80h
-        jz      ine_file
-        test    dl,04h                  ; NUL
-        jz      ine_no
-        jmp     short ine_yes
-ine_file:
-        mov     ax,4406h
-        int     21h
-        jc      ine_no
-        or      al,al
-        jnz     ine_no
-ine_yes:
-        popad
-        stc
-        ret
-ine_no:
-        popad
-        clc
-        ret
+;          file at its end.  CMD's, the one copy in INC\CQPUT.INC.
+        CQ_INEOF in_eof
 
 ;--- pg_init - with /P, the lines on a page: the screen's rows less one
 ;--- for the prompt, from the BIOS's count at 0040:0084 (rows less one
@@ -1656,6 +1707,7 @@ cl_col      dd  0                       ; ROW_CONV or ROW_UPPER
 rows_n      dd  0                       ; rows in use, the system's too
 frow        dd  0,0,0                   ; the free blocks, as a row
             db  'Free',0,0,0,0
+drow        db  ROW_LEN dup (0)         ; a driver's name, before its row
 c_sysname   db  'PMDOS',0,0,0           ; the system's row
 c_drvname   db  'DRIVER',0,0            ; a driver with no name to show
 c_noname    db  '???',0,0,0,0,0
@@ -1753,7 +1805,8 @@ msg_c_umb   db  'Largest free upper memory block','$'
 msg_more    db  'Press any key to continue . . .',13,10,'$'
 msg_many    db  'Too many parameters - $'
 
-msg_badsw   db  'Invalid switch',13,10,'$'
+msg_badsw   db  'Invalid switch - $'
+err_ch      db  0                       ; eputc's character
 msg_usage   db  'Displays the amount of used and free memory in your system.',13,10,13,10
             db  'MEM [/CLASSIFY | /DEBUG | /FREE] [/PAGE]',13,10,13,10
             db  '  /CLASSIFY or /C  Lists the memory each program and driver below',13,10

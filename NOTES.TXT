@@ -48818,3 +48818,114 @@ baseline moved.  375 warnings.  IMAGES; the VM's HD16 and HD32 with
 PMDOS.SYS and SMBFS.SYS, and PMDOS.IMG whole from IMAGES; the VM's boot
 check the same but one cluster more for SMBFS.SYS.  The SMB2/3 side of
 the check has not met a server yet.
+THE DISKS' LETTERS TO Z:, AND 6.22'S WARNING PAST Z: (2026-12-23;
+AFTER-REVIEW.TXT item 65 round 2, Q6; C:\Temp\pmk\lt65\LT65.TXT)
+
+WHAT WAS WRONG.
+  The partition scan stopped at P: even with LASTDRIVE=Z, the shipped
+  setting: with eight disks, volumes Q: to Z: had no letter, and a
+  CD-ROM drive past P: had none either.  Volumes past Z: were dropped
+  with no word.
+
+WHAT 6.22 DOES, measured 2026-12-23 in QEMU, eight hard disks (four on
+an AHCI card) made by 6.22's FORMAT: letters C: to Z: (the active
+primaries, the logical drives disk by disk, the other primaries), and
+"WARNING! Logical drives past Z: exist and will be ignored" after
+"Starting MS-DOS..." and a blank line, before CONFIG.SYS's output.
+
+WHAT CHANGED.
+  - disk_scan gives the disks' letters to Z:.  The rows past P: wait in
+the kernel (ds_park) until CONFIG.SYS's first walk has read LASTDRIVE=
+and grown the tables; then as many as LASTDRIVE= allows come back,
+before any DEVICE= line, and the CD-ROM drives after them (ds_unpark).
+  - The warning, in 6.22's words, when a volume is past Z:.
+  - Without LASTDRIVE= the letters stop at P: as before: a letter past
+P: costs 88 bytes of conventional memory, which only LASTDRIVE= asks
+for.
+  Routines: FAT.INC disk_scan, ds_park, ds_unpark, ds_disks (new: passes
+1 to 3 of ds_passes), drv_add (drv_lost); CONFIG.INC config_run.
+  Files: DOS\FAT.INC, DOS\CONFIG.INC.
+
+TESTED.  In QEMU with the same eight disks: LASTDRIVE=Z gives 6.22's
+letters C: to Z:, volume for volume, and the warning; no LASTDRIVE, P:
+and the warning; LASTDRIVE=S, S: and the warning; exactly 24 volumes,
+C: to Z: and no warning; four disks and a CD, the CD after the disks
+(U:, before: none).  6.22's COMMAND.COM in a box reads Q: and Z:.
+Conventional, upper and box memory the same as before (MEM /C, MEM /F,
+a 48h probe in a box), with and without LASTDRIVE=.
+
+DEVICE= NAMES THE DRIVER'S BLOCK BY ITS FILE, AND TELLS A BLOCK DRIVER
+ITS FIRST LETTER (2026-12-23; AFTER-REVIEW.TXT item 65 round 2, Q1 Q7;
+C:\Temp\pmk\lt65\LT65.TXT)
+
+WHAT WAS WRONG.
+  Q1: a DEVICE= block had no name, so MEM /C showed SETVER as SETVERXX,
+  ANSI.SYS as CON and RAMDRIVE as DRIVER.
+  Q7: INIT was told drive 0, so 6.22's RAMDRIVE said "virtual disk A:"
+  for the letter it was about to get.
+
+WHAT 6.22 DOES, measured 2026-12-23: MEM /C names each driver by its
+file (SETVER, ANSI, RAMDRIVE); RAMDRIVE says "virtual disk D:" on a
+machine with only C:, from the byte INIT is given.
+
+WHAT CHANGED.
+  - dl_load names the block from the DEVICE= path (lm_setname), also
+for DEVICEHIGH=.
+  - dl_doinit gives INIT the letter the first unit will get, the one a
+32-bit driver is told (dl_unitroom).  With no letter left it gives 0,
+as before.
+  Routines: DEVLOAD.INC dl_load, dl_doinit.
+  Files: DOS\DEVLOAD.INC.
+
+TESTED.  In QEMU: 12 drivers - SETVER, ANSI.SYS high, 6.22's ANSI.SYS,
+three RAMDRIVEs (two low, one high), RAMDRIVE copied as SC.SYS, as
+R1.SYS to R6.SYS, and as LONGPATH.SYS at a 79-character path (the
+longest DEVICE= takes): MEM /C shows each by its file name, the three
+RAMDRIVEs in one row as 6.22 shows them; each RAMDRIVE said the letter
+VOL then found (E: to O:).  All 24 letters taken, and no LASTDRIVE
+with P: taken: "virtual disk A:", as before.  RUNTESTS MCBTEST.OUT
+shows IOCDEV and TESTBLK now (baseline moved on the seven CPU rows).
+
+MEM: 6.22'S "INVALID SWITCH - /X", A DRIVER'S ROW BY ITS NAME, AND ONE
+in_eof (2026-12-23; AFTER-REVIEW.TXT item 65 round 2, Q5 Q8 Q1;
+C:\Temp\pmk\lt65\LT65.TXT)
+
+WHAT WAS WRONG.
+  An unknown switch said "Invalid switch" and the usage, on standard
+  output.  CMD.ASM and MEM.ASM each had a copy of in_eof.
+
+WHAT 6.22 DOES, measured 2026-12-23: "Invalid switch - /X" and no
+more, on standard error, exit code 1 - the '/' and the switch's first
+letter in capitals, for /x, /XYZ, /X:1, /C /X alike.  "Too many
+parameters - /F" goes to standard error too.  Drivers of one name are
+one row in MEM /C (three RAMDRIVEs, low and high).
+
+WHAT CHANGED.
+  - me_badsw: "Invalid switch - " and the switch as 6.22 shows it, on
+standard error, exit code 1; me_many to standard error.  /CL, -C and
+"MEM C" are taken as before.
+  - MEM /C adds drivers of one name into one row (drv_row).
+  - An upper memory gap is a block named 'SC' and six blanks, as
+UMB.INC writes it, so a driver loaded from SC.SYS is a driver.
+  - CQ_INEOF in INC\CQPUT.INC: CMD and MEM use the one copy (same
+bytes out: CMD.EXE unchanged).
+  Routines: MEM.ASM me_badsw, me_many, eputs, eputc, drv_row (new),
+cl_block, hdr_gap; CQPUT.INC CQ_INEOF (new); CMD.ASM in_eof.
+  Files: CMD\MEM\MEM.ASM, INC\CQPUT.INC, CMD\CMD.ASM.
+
+TESTED.  MEM /X, /x, /XYZ, /C /X, /X /C, /C/X, /D /X, /F/x, /Xc into a
+file: the file empty, "Invalid switch - /X" on the screen, exit code 1;
+MEM -q "Invalid switch - -Q"; MEM /C /F "Too many parameters - /F".
+RUNTESTS and NLSTESTS: only MCBTEST.OUT moved (Q1).
+
+  NEW SIZES: BIN\PMDOS.SYS 220,865 (220,737); BIN\MEM.EXE 5,963
+  (5,793); BIN\CMD.EXE 49,109 (the same).  Build: 375 warnings, 4
+  "error" lines, no "find:", "IMAGES\MULTI.IMG ready."
+Merged here on eb81568: the six files the agent's; BIN\MEM.EXE the
+agent's bytes; BIN\PMDOS.SYS the agent's size, its bytes not (FS63's
+round 2 is in it too); CMD.EXE the same bytes; no other file in BIN
+changed.  RUNTESTS -All -Update moved MCBTEST.OUT on the seven CPU rows,
+the agent's files byte for byte, and nothing else; a plain run matched
+137 x 7 and both display rows; NLSTESTS matched.  375 warnings.
+IMAGES; the VM's HD16 and HD32 with PMDOS.SYS and MEM.EXE, and
+PMDOS.IMG whole from IMAGES; the VM's boot check the same.
