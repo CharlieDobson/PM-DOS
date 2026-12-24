@@ -905,11 +905,24 @@ fm_bootbase:
 ;--- fm_getlabel - the label /V: gave, or else one asked for and typed,
 ;--- in lbl_name and lbl_len.  ZF if there is none.  A typed label with
 ;--- a character a label cannot have is refused and asked for again,
-;--- as MS-DOS 6.22 does.  EAX, ECX, EDX, ESI and EDI lost.  The FAT
-;--- path and the exFAT path.
+;--- as MS-DOS 6.22 does.  NO QUESTION - the label given by /V:label,
+;--- or none at all for 160K or 320K by /F: (fd_eight) - leaves the
+;--- blank line that is above the question, so that two stand between
+;--- "Format complete." (or the system's line) and the numbers, as 6.22
+;--- has them on every size and on a hard disk (measured, FM64:
+;--- run\w6v622, w6h622, w5a622 A01).  EAX, ECX, EDX, ESI and EDI lost.
+;--- The FAT path and the exFAT path.
 fm_getlabel:
+        cmp     byte ptr [fd_eight],0
+        je      fgl_given
+        mov     byte ptr [lbl_len],0
+        jmp     short fgl_skip
+fgl_given:
         cmp     byte ptr [lbl_given],0
-        jne     fgl_have
+        je      fgl_ask
+fgl_skip:
+        call    fm_crlf
+        jmp     short fgl_have
 fgl_ask:
         mov     edx,OFFSET msg_label
         call    puts
@@ -1567,16 +1580,8 @@ fmx_used:
         je      fmx_nosys
         call    fm_sys
 fmx_nosys:
-        ; 160K or 320K by /F: has no label to ask for, and 6.22 leaves
-        ; the blank line that would have been above the question
-        ; (measured, FM64: run\w5a622 A01, A07)
-        cmp     byte ptr [fd_eight],0
-        je      fmx_asklbl
-        call    fm_crlf
-        jmp     short fmx_report
-fmx_asklbl:
-        call    fm_getlabel
-        jz      fmx_report
+        call    fm_getlabel             ; no question for 160K or 320K by
+        jz      fmx_report              ; /F:, nor with /V:label
 fmx_putlbl:
         call    fm_putlabel
         jnc     fmx_lblon

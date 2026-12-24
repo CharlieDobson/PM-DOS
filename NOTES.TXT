@@ -50304,3 +50304,45 @@ one name fewer once and matched when run again); no baseline moved.
 375 warnings.  IMAGES; the VM's HD16 and HD32 with the four files, and
 PMDOS.IMG whole from IMAGES; the VM's boot check the same but XCOPY's
 new "Reading source file(s)..." line.
+FORMAT LEAVES TWO BLANK LINES WHEN /V:LABEL MEANS NO LABEL QUESTION,
+AS MS-DOS 6.22 DOES
+(2026-12-24; AFTER-REVIEW.TXT item 64, FN19 (FQ13), sixth round;
+C:\Temp\pmk\fm64\FM64.TXT)
+
+WHAT WAS DIFFERENT.
+  With /V:label FORMAT asks no label question, and it left one blank
+line between "Format complete." (or the system's line under /S) and
+the totals.
+
+WHAT 6.22 DOES, measured 2026-12-24 in QEMU: two blank lines there
+whenever no label question is asked - /V:label, /V:"", and 160K or
+320K by /F: - on a diskette and on a hard disk, with /U, /Q, /Q /U,
+none, /S and /B, and on each diskette after "Format another".  With
+the question: a blank line, the question, a blank line.
+
+WHAT CHANGED.
+  - fm_getlabel prints the blank line that stands above the question
+when there is no question to ask: /V:label, or 160K or 320K by /F:.
+The fifth round's test for 160K and 320K in fm_finish moved into
+fm_getlabel, so the rule is in one place.  The exFAT path calls the
+same routine and follows the same rule.  No path prints three.
+  Files: CMD\FORMAT\FORMAT.ASM.
+
+TESTED.  In QEMU against 6.22: on the 1.2M drive /V:label with /U,
+no switch, /Q, /Q /U, /S /U, /Q /U /S, /Q /S and /B; /F:360 and /F:1.2
+with /V:; two diskettes from a file under /V:; an 11-character label
+and a longer one; /V and /Q asked, /F:160 and /F:160 /S as controls.
+On a hard disk partition: /V:label with no switch, /Q, /Q /U, /U,
+/U /S and /Q /U /S, /V:"" and the second round's label set, the
+question asked as controls; exFAT with /V: and without (PM-DOS
+alone).  The earlier rounds' diskette sets again.  RUNTESTS (all CPU
+rows, display rows) and NLSTESTS: all matched, no baseline moved.
+
+  NEW SIZE: BIN\FORMAT.COM 16,534 (16,525).  No other file in BIN
+  changed.  Build: 375 warnings, 4 "error" lines, no "find:",
+  "IMAGES\MULTI.IMG ready."
+Merged here on 272e463 (built and tested with it): the file the
+agent's; BIN\FORMAT.COM 16,534 the agent's byte for byte.  RUNTESTS
+and NLSTESTS as in the entry above; no baseline moved.  IMAGES; the
+VM's HD16 and HD32 with FORMAT.COM, and PMDOS.IMG whole from IMAGES;
+the VM's boot check as in the entry above.
