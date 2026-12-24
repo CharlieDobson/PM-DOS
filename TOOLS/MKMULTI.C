@@ -66,7 +66,10 @@ static void put32(uint8_t *p, uint32_t v)
    the address stops fitting, which is what every tool has done since
    disks passed 8GB - the LBA fields are the real answer and these are
    there so that something reading only CHS sees a legal value rather
-   than a wrapped one. */
+   than a wrapped one.  The maximum is this geometry's last cylinder
+   a CHS field can hold, last head and last sector: 1023/15/63 here,
+   what a 255-head disk writes as 1023/254/63.  This disk (164
+   cylinders) never reaches it. */
 static void putchs(uint8_t *p, uint32_t lba)
 {
     uint32_t c = lba / SECPERCYL;
@@ -217,16 +220,23 @@ static int format_volume(uint32_t start, uint32_t secs,
     return 0;
 }
 
-/*--- one partition table entry ------------------------------------*/
-static void putpart(uint8_t *pe, int type, uint32_t start,
-                    uint32_t secs, int active)
+/*--- one partition table entry ------------------------------------
+ * start is what the LBA field holds: from the disk's first sector in
+ * the master boot record, and in an extended record from that record
+ * (entry 0) or from the first container (entry 1).  base is the sector
+ * it counts from, so that the CHS fields are where the partition really
+ * is on the disk, as FDISK writes them.  They were the RELATIVE number
+ * read as CHS until 2026-12-24, and MS-DOS 6.22, which walks the chain
+ * by CHS, found the first logical drive and nothing after it. */
+static void putpart( uint8_t *pe, int type, uint32_t base, uint32_t start,
+                     uint32_t secs, int active )
 {
     pe[0] = (uint8_t)(active ? 0x80 : 0x00);
-    putchs(pe + 1, start);
+    putchs( pe + 1, base + start );
     pe[4] = (uint8_t)type;
-    putchs(pe + 5, start + secs - 1);
-    put32(pe + 8, start);
-    put32(pe + 12, secs);
+    putchs( pe + 5, base + start + secs - 1 );
+    put32( pe + 8, start );
+    put32( pe + 12, secs );
 }
 
 int main(int argc, char **argv)
@@ -274,18 +284,24 @@ int main(int argc, char **argv)
     if (mbrfile) {
         FILE *mf = fopen(mbrfile, "rb");
         uint8_t code[SECSIZE];
-        if (!mf) { fprintf(stderr, "cannot open %s\n", mbrfile); return 1; }
-        if (fread(code, 1, SECSIZE, mf) != SECSIZE) {
-            fprintf(stderr, "%s is not 512 bytes\n", mbrfile); return 1;
+        size_t got;
+        if ( !mf ) {
+            fprintf( stderr, "cannot open %s\n", mbrfile );
+            goto fail;
         }
-        fclose(mf);
+        got = fread( code, 1, SECSIZE, mf );
+        fclose( mf );
+        if ( got != SECSIZE ) {
+            fprintf( stderr, "%s is not 512 bytes\n", mbrfile );
+            goto fail;
+        }
         memcpy(m, code, 0x1BE);
     }
     pe = m + 0x1BE;
-    putpart(pe +  0, 0x06, SPT,                 p1s, 1);
-    putpart(pe + 16, 0x01, SPT + p1s,           p2s, 0);
-    putpart(pe + 32, 0x83, SPT + p1s + p2s,     p3s, 0);   /* not FAT */
-    putpart(pe + 48, 0x05, extbase,             extsecs, 0);
+    putpart( pe +  0, 0x06, 0, SPT,             p1s, 1 );
+    putpart( pe + 16, 0x01, 0, SPT + p1s,       p2s, 0 );
+    putpart( pe + 32, 0x83, 0, SPT + p1s + p2s, p3s, 0 );   /* not FAT */
+    putpart( pe + 48, 0x05, 0, extbase,         extsecs, 0 );
     m[510] = 0x55; m[511] = 0xAA;
 
     /*--- the extended chain ------------------------------------------
@@ -293,50 +309,77 @@ int main(int argc, char **argv)
      * relative to the FIRST container.  Getting those two bases the
      * same way round is the whole difficulty of extended partitions,
      * and a builder that gets it wrong produces an image that only
-     * a reader with the same bug can read. */
+     * a reader with the same bug can read.
+     *
+     * The records start a track or two into a cylinder, not at head 0
+     * as FDISK puts them.  MS-DOS 6.22 gives every logical drive here
+     * a letter but reads none of them: it finds a logical drive at the
+     * start of its record's cylinder plus the relative sectors
+     * (measured 2026-12-24, RM66.TXT R4.1).  Moving them would move
+     * the partitions FDTEST.BAT, FDMTEST.BAT and MKFDKEYS.PL count on. */
     l1base = extbase;
     l2base = extbase + SPT + l1secs;
     l3base = l2base  + SPT + l2secs;
 
     m = sec(l1base); pe = m + 0x1BE;
-    putpart(pe +  0, 0x04, SPT, l1secs, 0);
-    putpart(pe + 16, 0x05, l2base - extbase, SPT + l2secs, 0);
+    putpart( pe +  0, 0x04, l1base,  SPT, l1secs, 0 );
+    putpart( pe + 16, 0x05, extbase, l2base - extbase, SPT + l2secs, 0 );
     m[510] = 0x55; m[511] = 0xAA;
 
     m = sec(l2base); pe = m + 0x1BE;
-    putpart(pe +  0, 0x06, SPT, l2secs, 0);
-    putpart(pe + 16, 0x05, l3base - extbase, SPT + l3secs, 0);
+    putpart( pe +  0, 0x06, l2base,  SPT, l2secs, 0 );
+    putpart( pe + 16, 0x05, extbase, l3base - extbase, SPT + l3secs, 0 );
     m[510] = 0x55; m[511] = 0xAA;
 
     m = sec(l3base); pe = m + 0x1BE;
-    putpart(pe +  0, 0x16, SPT, l3secs, 0);     /* HIDDEN: no letter */
+    putpart( pe +  0, 0x16, l3base,  SPT, l3secs, 0 );  /* HIDDEN: no letter */
     m[510] = 0x55; m[511] = 0xAA;
 
     /*--- and the volumes themselves ----------------------------------*/
     printf("  volume                                                 \n");
-    if (format_volume(SPT,           p1s,    0, "PRIMARY-ONE", "PRIM1.TXT",
-                      "This is the first primary partition, type 06h.\r\n"))
-        return 1;
-    if (format_volume(SPT + p1s,     p2s,    1, "PRIMARY-TWO", "PRIM2.TXT",
-                      "This is the second primary partition, type 01h.\r\n"))
-        return 1;
-    if (format_volume(l1base + SPT,  l1secs, 0, "LOGICAL-ONE", "LOG1.TXT",
-                      "This is the first logical drive, type 04h.\r\n"))
-        return 1;
-    if (format_volume(l2base + SPT,  l2secs, 0, "LOGICAL-TWO", "LOG2.TXT",
-                      "This is the second logical drive, type 06h.\r\n"))
-        return 1;
-    if (format_volume(l3base + SPT,  l3secs, 0, "HIDDEN-VOL", "HIDDEN.TXT",
-                      "This volume is hidden and must not get a letter.\r\n"))
-        return 1;
-
-    f = fopen(out, "wb");
-    if (!f) { fprintf(stderr, "cannot create %s\n", out); return 1; }
-    if (fwrite(image, SECSIZE, img_secs, f) != (size_t)img_secs) {
-        fprintf(stderr, "short write\n"); return 1;
+    if ( format_volume( SPT,           p1s,    0, "PRIMARY-ONE", "PRIM1.TXT",
+             "This is the first primary partition, type 06h.\r\n" ) ) {
+        goto fail;
     }
-    fclose(f);
+    if ( format_volume( SPT + p1s,     p2s,    1, "PRIMARY-TWO", "PRIM2.TXT",
+             "This is the second primary partition, type 01h.\r\n" ) ) {
+        goto fail;
+    }
+    if ( format_volume( l1base + SPT,  l1secs, 0, "LOGICAL-ONE", "LOG1.TXT",
+             "This is the first logical drive, type 04h.\r\n" ) ) {
+        goto fail;
+    }
+    if ( format_volume( l2base + SPT,  l2secs, 0, "LOGICAL-TWO", "LOG2.TXT",
+             "This is the second logical drive, type 06h.\r\n" ) ) {
+        goto fail;
+    }
+    if ( format_volume( l3base + SPT,  l3secs, 0, "HIDDEN-VOL", "HIDDEN.TXT",
+             "This volume is hidden and must not get a letter.\r\n" ) ) {
+        goto fail;
+    }
+
+    /* The buffer is freed on every way out, and the file is closed
+       before any of them (a full disk can first show at fclose). */
+    f = fopen(out, "wb");
+    if ( !f ) {
+        fprintf( stderr, "cannot create %s\n", out );
+        goto fail;
+    }
+    if ( fwrite( image, SECSIZE, img_secs, f ) != (size_t)img_secs ) {
+        fprintf( stderr, "short write\n" );
+        fclose( f );
+        goto fail;
+    }
+    if ( fclose( f ) != 0 ) {
+        fprintf( stderr, "cannot finish %s\n", out );
+        goto fail;
+    }
     printf("  expected letters: C: PRIMARY-ONE  D: LOGICAL-ONE  "
            "E: LOGICAL-TWO  F: PRIMARY-TWO\n");
+    free( image );
     return 0;
+
+fail:
+    free( image );
+    return 1;
 }

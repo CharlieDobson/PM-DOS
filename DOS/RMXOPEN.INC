@@ -22,6 +22,18 @@
 ; until 2026-12-13 it was read and write, compatibility, whatever BL
 ; said (rd_crmode).  A redirector's create is still that (sc2_net).
 ;
+; ONLY AN OPEN LOOKS AT BL (rd_okmode at f6C_open), as MS-DOS checks
+; the mode in DOS_Open alone and its creates take BL as it is (DOS4SRC
+; dos\file.asm, $Extended_Open: $CreateNewFile and $Creat; dos\
+; create.asm, Set_EXT_mode ORs BL into the new entry's mode).  MS-DOS
+; 6.22 measured, in a WfW box and at the prompt (RM66.TXT R4.2): a
+; create or replace with BL 03h or 70h makes or empties the file; the
+; handle reads and writes with access 3, reads and refuses a write (5)
+; with 70h (access 0); under WfW a second open of the file is judged as
+; beside a compatibility open (3D00h works, 3D42h is 5).  The open
+; actions - DL 01h, and 11h of a missing name - say 12, as 3Dh.  Until
+; 2026-12-24 this box said 12 to every 6Ch with such a BL.
+;
 ; UNTIL 2026-11-26 THIS ANSWERED "INVALID FUNCTION", and Windows' File
 ; Manager makes every copy's destination with 6C00h (DX = 0012h, replace
 ; or create): every copy in File Manager onto a drive this DOS serves -
@@ -29,10 +41,7 @@
 ; "File Manager cannot create or replace ...: Invalid MS-DOS function".
 ;=====================================================================
 fn6C:
-        mov     al,byte ptr [bp+F_BX]
-        call    rd_okmode               ; access 3, sharing 5-7: 12
-        jc      f6C_fail
-        movzx   ax,al
+        movzx   ax,byte ptr [bp+F_BX]
         mov     [rd_crmode],ax          ; sub_create's mode, for this call
         mov     es,[bp+F_DS]
         mov     si,[bp+F_SI]
@@ -61,6 +70,8 @@ f6C_new:
 
 f6C_open:
         mov     ax,[bp+F_BX]
+        call    rd_okmode               ; access 3, sharing 5-7: 12
+        jc      f6C_fail
         xor     ah,ah
         call    sub_open                ; keeps ES:SI
         jnc     f6C_opened
@@ -118,7 +129,7 @@ f6C_fail:
 f6c_act     db  0                       ; DL, the action, while it is used
 
 ;---------------------------------------------------------------------
-; rd_okmode - 3Dh's and 6Ch's: AL = the mode a program gave -> CF and
+; rd_okmode - 3Dh's and 6Ch's open: AL = the mode a program gave -> CF and
 ; AX = 12, "invalid access code", when its access is 3 or its sharing
 ; 5, 6 or 7, as MS-DOS 6.22 refuses them on a disk and under Windows for
 ; Workgroups on a share (the kernel's f3D_deny and om_badshare,

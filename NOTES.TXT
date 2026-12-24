@@ -50533,3 +50533,80 @@ does not exist, as both XCOPYs ask; DISK\HELP.HLP 343,419 bytes.
 IMAGES; the VM's HD16 and HD32 with CMD.EXE, XCOPY.EXE and HELP.HLP,
 and PMDOS.IMG and PMDOS2.IMG whole from IMAGES; the VM's boot check the
 same but CHKDSK's one cluster more in use.
+RMDOS: A 6Ch CREATE OR REPLACE TAKES ANY BL, AS 6.22; MKMULTI WRITES
+THE EXTENDED RECORDS' CHS AS ABSOLUTE SECTORS (2026-12-24;
+AFTER-REVIEW.TXT item 65 RQ10, RQ11 and item 61 KD40;
+C:\Temp\pmk\rm66\RM66.TXT, ROUND 4)
+
+WHAT WAS WRONG.
+  In a WfW box, a 6Ch that creates or replaces (DL 10h, 02h, 12h)
+  with BL 03h (access 3) or 70h (sharing 7) said 12 (invalid access)
+  and made nothing.
+  TOOLS\MKMULTI.C wrote the CHS fields of the extended partition's
+  records from the relative sector numbers, so MS-DOS 6.22, which
+  walks the chain by CHS, found the first logical drive of MULTI.IMG
+  and nothing after it.  The tool also did not free its image buffer
+  or close the boot code file on its error returns, and did not test
+  fclose of the image.
+
+WHAT 6.22 DOES, measured 2026-12-24 in QEMU, in a WfW 3.11 box and at
+the prompt:
+  A 6Ch create or replace with BL 03h or 70h makes or empties the
+  file (CX 2 or 3).  The handle reads and writes with BL 03h; with
+  70h it reads and a write answers 5.  4400h gives DX 0042h.  Under
+  WfW a second open of the file works with 3D00h and is 5 with 3D42h.
+  The open actions (DL 01h, and 11h of a missing name) answer 12.
+  With the table full every one of them answers 4 and nothing is made.
+  716Ch, any mode: AX 7100h, the carry as the caller gave it.
+  With the new MULTI.IMG 6.22 gives every logical drive a letter
+  (before: the first only), but reads none of them: it finds a logical
+  drive at the start of its extended record's cylinder plus the
+  relative sectors (FDISK's layout), and MULTI.IMG's records start a
+  track or two into their cylinders.  FDISK /STATUS lists no logical
+  drive, before or after.
+
+WHAT CHANGED.
+  - fn6C: rd_okmode moves from the top to f6C_open, so only an open
+(and a device's name, which 6Ch always opens) is refused 12; a create
+or replace keeps BL in rd_crmode, which sub_create gives the new entry,
+as MS-DOS checks the mode only in DOS_Open (DOS4SRC dos\file.asm,
+$Extended_Open; dos\create.asm, Set_EXT_mode).
+  - MKMULTI.C putpart: a base argument, the sector the LBA field counts
+from; the CHS fields are written from base + start.  The clamp past
+cylinder 1023 is as before (1023, last head, last sector).  Every
+error return frees the image buffer; the boot code file is closed
+after its read; fclose of the image is tested.  A comment at the
+extended chain says why 6.22 cannot read the logical drives.
+  - The box's 716Ch is not changed: the box has no long-name calls and
+answers every 71xxh as 6.22 does.  Answering 12 for access 3 would
+need about 16 bytes, and would tell a program that long names exist.
+  Room: front 6 -> 6 bytes, behind 1 -> 3.
+  Routines: RMXOPEN.INC fn6C, f6C_open; MKMULTI.C putpart, main.
+  Files: DOS\RMXOPEN.INC, TOOLS\MKMULTI.C.
+
+TESTED.  In QEMU, 6.22 and PM-DOS, in a WfW box and at the prompt:
+KF R (6Ch create, replace and open with BL 03h and 70h, with the table
+full, with one entry free, and with room and a second open; a write,
+a seek and a read through each handle) and KF X (716Ch with each
+access, sharing 7, create and replace).  The box after matches 6.22's
+box on every line but the AX that 67h and 3Eh leave (KQ7, KQ8).  In a
+WfW box: KC61's KF F, O and C, QX and KX, P0A, Q5E, KF L, KF B and C,
+as round 3's runs (KF B's create and replace lines now as 6.22's).
+MULTI.IMG: changes only in the three extended records' CHS bytes; on
+6.22 (164/16/63) the letters above; on PM-DOS, FDISK /STATUS, VOL and
+DIR of every drive the same as before.  Box memory 493,248 before and
+after.  RUNTESTS: 137 matched on each CPU row, both display rows
+matched; NLSTESTS matched; no baseline moved.
+
+  NEW SIZE: BIN\RMDOS.SYS 59,052 (59,054).  No other file in BIN
+  changed; every image keeps its size (IMAGES\MULTI.IMG 84,639,744).
+  Build: 375 warnings, 4 "error" lines, no "find:", "IMAGES\MULTI.IMG
+  ready."
+Merged here on bbb3581: the two files the agent's byte for byte;
+BIN\RMDOS.SYS 59,052 and IMAGES\MULTI.IMG the agent's byte for byte
+(MULTI.IMG differs from before in 20 bytes, all CHS fields of the
+three extended records); no other file in BIN changed.  RUNTESTS: 137
+matched on each CPU row, both display rows matched; NLSTESTS matched;
+no baseline moved.  375 warnings.  IMAGES; the VM's HD16 and HD32 with
+RMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's boot check the
+same as the last.
