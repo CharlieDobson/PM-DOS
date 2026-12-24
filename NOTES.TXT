@@ -49938,3 +49938,77 @@ the same 17 rows, equal to the agent's; after -Update 137 matched on
 each CPU row, both display rows and all nine NLS rows.  375 warnings.
 IMAGES; the VM's HD16 and HD32 with PMDOS.SYS, and PMDOS.IMG whole
 from IMAGES; the VM's boot check the same.
+FORMAT GIVES /F:160 AND /F:320 DISKETTES NO VOLUME LABEL AND NO
+SERIAL NUMBER, AS MS-DOS 6.22 DOES
+(2026-12-24; AFTER-REVIEW.TXT item 64, FN13, fifth round;
+C:\Temp\pmk\fm64\FM64.TXT)
+
+WHAT WAS DIFFERENT.
+  FORMAT A: /F:160 and /F:320 asked for a volume label and printed
+"Volume serial number", and /V:label made a labeled 160K or 320K
+diskette.  Every boot sector FORMAT wrote had an extended BPB.  /Q
+with no size over a diskette whose boot sector has no extended BPB
+(6.22's 160K, an older DOS's diskette) asked for the label but
+printed no serial number and left the old boot sector.
+
+WHAT 6.22 DOES, measured 2026-12-23 and 24 in QEMU's 1.2M drive:
+FORMAT goes by the command line, not by the diskette.  /F:160 and
+/F:320 (and 6.22's /8 forms), with /U, /Q, /Q /U, /S, /B or none, ask
+no label question and print no serial number line; "Format
+complete." is followed by two blank lines, then the totals.  The
+boot sector has no extended BPB, also when 6.22 keeps the format,
+unless /S is given: then it has the usual one with a serial number,
+and still no serial line is printed.  /V, with a label or without,
+stops after the insert prompt: "Volume label is not supported with
+/8 parameter." / "Format terminated.", errorlevel 4; in a drive that
+cannot make the size, "Parameters not compatible." comes first.
+180K and 360K, and a 160K or 320K diskette formatted with no /F:,
+are asked for a label and get the serial line like any other size.
+A kept boot sector with no extended BPB is written afresh with a
+serial number.
+
+WHAT CHANGED.
+  - /F:160 and /F:320 ask no label question and print no serial
+number line, with or without /Q, /U, /S and /B.  A blank line stands
+where the question was, as on 6.22.
+  - /V or /V:label with /F:160 or /F:320: "A 160K or 320K diskette
+cannot have a volume label." and "Format terminated.", errorlevel 4,
+no other diskette offered, once the drive is known to make the size.
+PM-DOS has no /8, so the words are its own.
+  - Their boot sector has the extended BPB (26h to 3Dh) cleared,
+unless /S is given.  The rest of PM-DOS's boot sector stays as it
+was (jump, "MSDOS5.0", code, 55AA); 6.22 writes an older boot record
+of its own there.
+  - A diskette whose boot sector has no extended BPB, when the format
+is kept, gets a new boot sector with its BPB as it was and a serial
+number, which is printed.
+  Routines: FORMAT.ASM fd_oldboot new; fm_diskette, fm_newserial and
+fd_newboot changed; fd_eight and msg_lbl8 new.
+  Files: CMD\FORMAT\FORMAT.ASM.
+
+TESTED.  In QEMU against 6.22: 160K, 180K, 320K and 360K on the 1.2M
+drive, from a blank diskette and over a format, with /U, no switch,
+/Q, /Q /U, /V:label, /V, /S, /B and /U /V:label; no size given on
+160K and 320K diskettes (/Q, /U, /Q /U, none); /S over 160K and 320K
+diskettes with no extended BPB; /F:160 and /F:320 with /V in a 1.44M
+drive; two diskettes of different sizes after Y, typed and from a
+file; each boot sector read back, with VOL, DIR and CHKDSK after.
+The earlier rounds' sets again (1.2M, 1.44M and 2.88M drives, labels
+with blanks, DMF, FMTTEST).  RUNTESTS (all CPU rows, display rows)
+and NLSTESTS: all matched after one baseline line moved: RMTEST.OUT's
+free space on the test disk, one cluster less in each CPU row,
+because FORMAT.COM is now past 16K and takes 17 clusters of 1K.
+
+  NEW SIZE: BIN\FORMAT.COM 16,525 (16,314).  No other file in BIN
+  changed.  Build: 375 warnings, 4 "error" lines, no "find:",
+  "IMAGES\MULTI.IMG ready."
+Merged here on e583a0e: the file the agent's; BIN\FORMAT.COM 16,525
+the agent's byte for byte; no other file in BIN changed.  RUNTESTS:
+RMTEST.OUT recorded again on the seven CPU rows (6888 free: CMD.EXE's
+cluster from b4b516b as well), and CACHETST.OUT on the six rows with
+a cache ("a write is owed" 4 -> 5: the test's scratch file lands one
+cluster on and touches one more cache block), no other line; after
+-Update 137 matched on each and both display rows.  NLSTESTS matched.
+375 warnings.  IMAGES; the VM's HD16 and HD32 with FORMAT.COM, and
+PMDOS.IMG whole from IMAGES; the VM's boot check the same but CHKDSK's
+one cluster less free (FORMAT.COM's).

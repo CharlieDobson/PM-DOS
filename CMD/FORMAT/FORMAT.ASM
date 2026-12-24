@@ -11,7 +11,9 @@
 ;   FORMAT d: /C        clusters the old FAT had marked bad are tested
 ;                       again instead of staying marked
 ;   FORMAT d: /F:size   a diskette of that capacity.  /F:1.68 and
-;                       /F:DMF are Microsoft's DMF on a 1.44M disk
+;                       /F:DMF are Microsoft's DMF on a 1.44M disk.
+;                       /F:160 and /F:320 give no label and no serial
+;                       number, and refuse /V (fm_diskette)
 ;   FORMAT d: /S        ...and the system copied to it afterwards
 ;   FORMAT d: /V:label  the label given rather than asked for, in quotes
 ;                       if it has a blank; /V alone asks, as FORMAT
@@ -1125,6 +1127,27 @@ fm_diskette:
         call    fm_crlf
         mov     edx,OFFSET msg_compatd
         call    fm_bscheck              ; /B with /S stops here
+
+        ; 160K AND 320K, ASKED FOR ON THE COMMAND LINE (/F:160, /F:320:
+        ; eight sectors a track, the first DOS's diskettes), GET NO LABEL
+        ; AND NO SERIAL NUMBER, as MS-DOS 6.22 makes them: no label
+        ; question, no "Volume Serial Number" line, and a boot sector
+        ; with no extended BPB unless /S is to make the disk boot
+        ; (fd_newboot, fm_newserial).  /V, with a label or without, ends
+        ; FORMAT once the drive is known to make the size (fmd_can),
+        ; errorlevel 4, no other diskette offered.  A diskette of that
+        ; size formatted with no /F: is not one of them: it is asked for
+        ; a label like any other.  Measured, FM64: run\w5a622, w5b622,
+        ; w5d622, w5e622, w5n622
+        mov     byte ptr [fd_eight],0
+        movzx   eax,byte ptr [fsize]
+        cmp     al,NO_SIZE
+        je      fmd_sized
+        imul    eax,eax,FS_LEN
+        cmp     byte ptr [fd_sizes+eax+FS_SPT],8
+        jne     fmd_sized
+        mov     byte ptr [fd_eight],1
+fmd_sized:
         mov     byte ptr [io_crit],NO_CRIT      ; this diskette's failures
 
         ; what the drive is
@@ -1204,6 +1227,14 @@ fmd_family:
         call    fd_sayname
         jmp     fm_nosupp
 fmd_can:
+        ; /V WITH /F:160 OR /F:320, refused here: after the drive's own
+        ; refusal, which 6.22 gives first (measured, FM64: run\w5n622,
+        ; a 1.44M drive), and before "Checking existing disk format.",
+        ; which 6.22 does not print then (run\w5a622 A05)
+        mov     al,[fd_eight]
+        and     al,[vflag]
+        mov     edx,OFFSET msg_lbl8
+        jnz     fm_terminate
         mov     edx,OFFSET msg_chkfmt
         call    fm_chkline
 
@@ -1536,6 +1567,14 @@ fmx_used:
         je      fmx_nosys
         call    fm_sys
 fmx_nosys:
+        ; 160K or 320K by /F: has no label to ask for, and 6.22 leaves
+        ; the blank line that would have been above the question
+        ; (measured, FM64: run\w5a622 A01, A07)
+        cmp     byte ptr [fd_eight],0
+        je      fmx_asklbl
+        call    fm_crlf
+        jmp     short fmx_report
+fmx_asklbl:
         call    fm_getlabel
         jz      fmx_report
 fmx_putlbl:
@@ -1582,7 +1621,11 @@ fmx_lines:
         call    fm_num
 
         ; the serial number in the boot sector, a new one (fm_newserial)
-        ; unless the boot sector has no extended BPB to hold one
+        ; unless the boot sector has no extended BPB to hold one.  Never
+        ; for 160K or 320K by /F:, even when /S left one there
+        ; (measured, FM64: run\w5a622 A12, w5d622 D03)
+        cmp     byte ptr [fd_eight],0
+        jne     fm_exit
         call    fm_extbpb               ; -> EBX = where its 29h is
         jc      fm_exit
         mov     esi,[boot_sec]
@@ -1861,8 +1904,10 @@ fbp_out:
 ;--- number, and "NO NAME" in its label field for fm_putlabel to fill,
 ;--- as MS-DOS 6.22 gives every disk it formats a new number (measured,
 ;--- FM64: /Q, /U and neither, on diskettes and on hard disks).  A boot
-;--- sector FORMAT wrote has its number already, and one with no
-;--- extended BPB has nowhere to put one: both are left as they are.
+;--- sector FORMAT wrote has its number already, and a hard disk's with
+;--- no extended BPB has nowhere to put one: both are left as they are.
+;--- A diskette's with none is written afresh (fd_newboot).  160K or
+;--- 320K by /F: with no /S has no extended BPB at all (fd_oldboot).
 ;--- CF on I/O error.  EAX, EBX, ECX, ESI and EDI lost.
 fm_newserial:
         cmp     byte ptr [fresh],0
@@ -1870,7 +1915,9 @@ fm_newserial:
         cmp     byte ptr [fresh_hd],0
         jne     fns_none
         call    fm_extbpb               ; -> EBX
-        jc      fns_none
+        jc      fns_noext
+        call    fd_oldboot              ; 160K or 320K by /F: loses the
+        jc      fm_bootput              ; extended BPB instead
         call    fm_serial               ; -> EAX
         mov     edi,[boot_sec]
         cmp     eax,[edi+ebx+1]         ; NEW: a format of the same disk in
@@ -1883,6 +1930,20 @@ fns_put:
         mov     esi,OFFSET boot_stub + 2Bh      ; 'NO NAME    '
         mov     ecx,11
         rep     movsb
+        jmp     fm_bootput
+fns_noext:
+        ; A DISKETTE WHOSE BOOT SECTOR HAS NO EXTENDED BPB - 160K or
+        ; 320K made by /F:, here or by 6.22, or a diskette of an older
+        ; DOS - kept by this format is given a new boot sector, its BPB
+        ; as it was: 6.22 writes its own over the old one every time.
+        ; The new one has a serial number, which 6.22 prints, unless
+        ; this format is 160K or 320K by /F: with no /S (fd_oldboot)
+        ; (measured, FM64: run\w5a622 A04, A10, w5e622 E04-E07,
+        ; w5m622, f5622-F1, F2).  The root has been emptied, so the old
+        ; boot sector had no system left to start
+        cmp     byte ptr [floppy],0
+        je      fns_none
+        call    fd_newboot
         jmp     fm_bootput
 fns_none:
         clc
@@ -2950,7 +3011,36 @@ fd_newboot:
         mov     edi,[boot_sec]
         mov     [edi+27h],eax
         mov     word ptr [edi+1FEh],0AA55h
+        call    fd_oldboot              ; none of it on 160K or 320K by /F:
         popad
+        ret
+
+;---------------------------------------------------------------------
+; fd_oldboot - 160K or 320K asked for by /F: (fd_eight), and no /S:
+;              boot_sec's extended BPB, 26h to 3Dh (its 29h, the serial
+;              number, the label and "FAT12"), cleared, and CF set.
+;              Otherwise nothing changes, and CF is clear.  MS-DOS 6.22
+;              writes these diskettes' boot sector with no extended BPB,
+;              over a format it keeps too, and with /S one that has it
+;              (measured, FM64: run\w5a622 A01-A03, A07, A12, w5d622
+;              D03, w5e622 E05, E07, w5m622).  Registers kept.
+;---------------------------------------------------------------------
+fd_oldboot:
+        cmp     byte ptr [fd_eight],0
+        je      fob_keep
+        cmp     byte ptr [sysit],0
+        jne     fob_keep
+        pushad
+        mov     edi,[boot_sec]
+        add     edi,26h
+        mov     ecx,3Eh - 26h
+        xor     eax,eax
+        rep     stosb
+        popad
+        stc
+        ret
+fob_keep:
+        clc
         ret
 
 ;=====================================================================
@@ -4288,7 +4378,7 @@ fresh_hd    db  0                       ; a partition given a volume from
 fh_want     db  0                       ; fh_letterof's drive number
 fh_alias    db  0                       ; the BIOS drive the disk came up as
 hd_blank    db  0                       ; a partition with no format
-            db  0
+fd_eight    db  0                       ; /F:160 or /F:320 (fm_diskette)
 raw_base    dd  0                       ; ...and where the volume starts on
                                         ; the drive, for the raw path
 fh_len      dd  0                       ; the fresh volume's sectors
@@ -4526,6 +4616,7 @@ msg_compatd db  'Parameters not compatible.',13,10,'$' ; a diskette's
 msg_fixcompat db 13,10,'Parameters not compatible',13,10
             db  'with fixed disk.',13,10,'$'
 msg_term    db  'Format terminated.',13,10,'$'
+msg_lbl8    db  'A 160K or 320K diskette cannot have a volume label.',13,10,'$'
 msg_iscur   db  'Cannot format the current drive',13,10,'$'
 msg_nofit   db  'No FAT layout fits a volume of this size',13,10,'$'
 msg_under32 db  'FAT32 needs a partition of 512MB or more',13,10,'$'
