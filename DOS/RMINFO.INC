@@ -652,6 +652,7 @@ f38_none:
         ; was 2, until 2026-12-23.
         jmp     i21_unsup
 f38_ours:
+        mov     [bp+F_AX],ax            ; a set answers AX = the code
         mov     ax,[bp+F_DX]
         cmp     ax,0FFFFh
         je      f38_set
@@ -669,10 +670,13 @@ f38_ours:
         pop     es
         mov     ax,[h_ctrycode]
         mov     [bp+F_BX],ax            ; the country code
-        mov     [bp+F_AX],ax            ; ...in AX too
-        jmp     i21_ok
+        mov     [bp+F_AX],ax            ; ...in AX too (a get of 0 had 0)
 f38_set:
-        jmp     i21_ok                  ; there is only one to set it to
+        ; A set: there is only one to set it to.  AX is the code and BX
+        ; is left, as MS-DOS 6.22 answers a set of the country in use
+        ; (measured, RM66.TXT R2.3 and R3.2); AX was left too until
+        ; 2026-12-24.
+        jmp     i21_ok
 
 ;=====================================================================
 ; 52h - the list of lists.  ES:BX, and the word BELOW it is the first

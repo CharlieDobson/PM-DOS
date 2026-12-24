@@ -50159,3 +50159,62 @@ the agent's byte for byte; no other file in BIN changed.  RUNTESTS:
 matched; no baseline moved.  375 warnings.  IMAGES; the VM's HD16 and
 HD32 with PMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's boot
 check the same.
+RMDOS: A FULL FILE TABLE IS 4 BEFORE A BAD OPEN MODE; 38h SET GIVES
+THE CODE IN AX; THE XMSPOOLCAP TRACE BUILD GONE (2026-12-24;
+AFTER-REVIEW.TXT item 65 RQ5, RQ7, RQ9; C:\Temp\pmk\rm66\RM66.TXT,
+ROUND 3)
+
+WHAT WAS WRONG.
+  In a WfW box, with the file table full, 3Dh with access 3 or
+  sharing 7 and 6Ch with BL 03h or 70h said 12 (invalid access); a
+  good mode said 4.
+  A 38h set of the country in use (3801h, or 38FFh with BX 1) left
+  AX as it came (3801h, 38FFh).
+  The trace builds cap16 and lptcap (XMSPOOLCAP) no longer assembled:
+  the clamp they add was 8 bytes too big for the room in front of
+  RMDOS's stack slots.
+
+WHAT 6.22 DOES, measured 2026-12-24 in QEMU, in a WfW 3.11 box and at
+the prompt:
+  With the table full, every open and create answers 4 whatever the
+  mode: 3D00h, 3D03h, 3D70h, and 6Ch with BL 02h, 03h or 70h (open,
+  create and replace).  With one entry free, 3D03h, 3D70h and a 6Ch
+  open with BL 03h answer 12.
+  A set of the country in use answers AX = the code (0001) and leaves
+  BX; a set of 0, or of a country it has no data for, is CF with AX 1.
+
+WHAT CHANGED.
+  - rd_okmode: a bad mode asks so_room before it answers 12, so a full
+caller's handle table or file table answers 4 first, as MS-DOS takes
+both entries before it looks at the mode.
+  - fn38: AX = the code before the get and set part ways, so a set
+answers it; the set's own jump to i21_ok is the get's last line now.
+  - The IFDEF XMSPOOLCAP clamp in RMXMS.INC, and BUILD.CMD's cap16 and
+lptcap targets, are gone; a comment says what the clamp was.
+  Room: front 6 -> 6 bytes (the set 3, the shared jump -3), behind
+4 -> 1.
+  Routines: RMXOPEN.INC rd_okmode; RMINFO.INC fn38; RMXMS.INC
+rx_init's pool end.
+  Files: BUILD.CMD, DOS\RMINFO.INC, DOS\RMXMS.INC, DOS\RMXOPEN.INC.
+
+TESTED.  In QEMU, 6.22 and PM-DOS before and after, in a WfW box and
+at the prompt: B1-B10 of KF B (3Dh and 6Ch open, create and replace,
+each with a good mode and with access 3 or sharing 7) with the table
+full and with one entry free; KF C (38h get of 0, 1, FFh with BX 1,
+44, 358; set of 1, FFh with BX 1, 0, 44, FFh with BX 358).  In a WfW
+box: KC61's KF F, O and C, QX and KX, P0A, Q5E, KF L, as round 2's
+runs.  Box memory 493,280 before and after.  BUILD lptq: the target is
+taken, and RMDOS.SYS stops at its trace-build check, as every DBG_LPT
+build of RMDOS did already on 2026-12-23 (12,202 bytes short behind
+the image).  RUNTESTS: 137 matched on each CPU row, both display rows
+matched; NLSTESTS matched; no baseline moved.
+
+  NEW SIZE: BIN\RMDOS.SYS 59,054 (59,051).  No other file in BIN
+  changed.  Build: 375 warnings, 4 "error" lines, no "find:",
+  "IMAGES\MULTI.IMG ready."
+Merged here on ae9c85f: the diff applied to the four files, each then
+the agent's byte for byte; BIN\RMDOS.SYS 59,054 the agent's byte for
+byte; no other file in BIN changed.  RUNTESTS: 137 matched on each CPU
+row, both display rows matched; NLSTESTS matched; no baseline moved.
+375 warnings.  IMAGES; the VM's HD16 and HD32 with RMDOS.SYS, and
+PMDOS.IMG whole from IMAGES; the VM's boot check the same.

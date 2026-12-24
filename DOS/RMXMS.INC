@@ -416,15 +416,12 @@ rx_init:
         ; SIZE; the cap experiments were measuring the wrong thing.
         ; There is still no real-DOS control on this machine.
         ; See NOTES.TXT, v0.53 and v0.54.
-IFDEF XMSPOOLCAP
-        ; Kept, off by default, because it is how the middle line above
-        ; was measured and it will be needed again the moment the small
-        ; pool works.
-        cmp     eax,1000000h
-        jbe     rxi_nocap
-        mov     eax,1000000h
-rxi_nocap:
-ENDIF
+        ;
+        ; The cap of the "cap 16MB" line above was a clamp of EAX to
+        ; 1000000h here, built with BUILD cap16 or lptcap (XMSPOOLCAP).
+        ; Those builds were taken out on 2026-12-24 (AFTER-REVIEW item
+        ; 65, RQ7): the clamp no longer fit in front of the stack slots.
+        ; To measure that line again, clamp EAX before this store.
         mov     [rx_end],eax
 IFDEF DBG_LPT
         call    rdbg_xpool              ; what this host was actually given

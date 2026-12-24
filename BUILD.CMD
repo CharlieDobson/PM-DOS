@@ -89,8 +89,8 @@ rem first: bracketing both sides anchors the comparison at each end, so
 rem "lpt" cannot match "lptfrz".  A plain "BUILD" pays nothing for this.
 set TGT=%1
 if "%TGT%"=="" goto :gottgt
-for %%T in (debug ata ataq nohost iso fdd img move i13 vfy rmbisect rmmark rmexec rmlow rmhigh cap16 ^
-  lptcap lpthigh lptpad rmlowm vdm vdmdbg v86 trace watch watchq nomode ^
+for %%T in (debug ata ataq nohost iso fdd img move i13 vfy rmbisect rmmark rmexec rmlow rmhigh ^
+  lpthigh lptpad rmlowm vdm vdmdbg v86 trace watch watchq nomode ^
   tracenm watchnm lpt stamp freeze stampfrz lptfrz lptfz lptq lpt0 lptnm ^
   lptlow kbionm calls kbio rme9 rme9lpt rme9com irqtest fpuirq x87emu eager32 trust32 hang scsi6) do echo [%TGT%]| find /i "[%%T]" > nul && set TGT=%%T
 :gottgt
@@ -231,8 +231,6 @@ rem low OR NOTHING - no quiet fall back - and "rmhigh" is what the
 rem default was up to v0.52, kept so the two are one build apart.
 if "%TGT%"=="rmlow" set DEFS=-dRMDOS_LOW
 if "%TGT%"=="rmhigh" set DEFS=-dRMDOS_HIGH
-if "%TGT%"=="cap16" set DEFS=-dXMSPOOLCAP
-if "%TGT%"=="lptcap" set DEFS=-dDBG_LPT -dXMSPOOLCAP
 if "%TGT%"=="lpthigh" set DEFS=-dDBG_LPT -dRMDOS_HIGH
 if "%TGT%"=="lptpad" set DEFS=-dDBG_LPT -dRMDOS_PAD
 rem ...and the same with the markers on, which is the pairing that

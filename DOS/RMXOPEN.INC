@@ -125,6 +125,12 @@ f6c_act     db  0                       ; DL, the action, while it is used
 ; INT21.INC, say what was measured).  Until 2026-12-13 a disk here
 ; opened all of them - 3D03h, and 3D50h to 3D72h as if they were 3D00h
 ; to 3D02h - and 6Ch never looked at BL's sharing.  AX kept otherwise.
+; A FULL TABLE IS 4 BEFORE A BAD MODE IS 12 (so_room), as MS-DOS takes
+; the entries before it looks at the mode (DOS4SRC dos\file.asm,
+; AccessFile, then dos\open.asm, DOS_Open: Check_Access_AX).  MS-DOS
+; 6.22 answers 3D03h, 3D70h and 6Ch with BL 03h or 70h with 4 when the
+; table is full, in a WfW box and at the prompt (measured, RM66.TXT
+; R3.3); the box said 12 until 2026-12-24.
 ;---------------------------------------------------------------------
 rd_okmode:
         push    ax
@@ -139,7 +145,8 @@ rd_okmode:
         cmc
         jnc     rom_ok
 rom_bad:
-        mov     ax,ERR_BADACCESS
+        mov     ax,ERR_BADACCESS        ; 12, or 4 when the caller's handle
+        call    so_room                 ; table or the file table is full
         stc
 rom_ok:
         ret
