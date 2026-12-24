@@ -814,7 +814,7 @@ for_setend:
         mov     di,OFFSET for_body
         call    strcpy
 
-        mov     word ptr [for_active],1 ; and for_quit 0
+        mov     word ptr [for_active],1 ; and cc_broken 0
         mov     ax,[bat_depth]          ; how to tell a batch file was
         mov     [for_bdepth],ax         ; started: the level changes, or
         mov     eax,dword ptr [bat_cur + BCO_POS]
@@ -933,9 +933,9 @@ for_runf:
         call    set_dta                 ; only that command (exec_frame)...
         cmp     byte ptr [cc_broken],0  ; ...a ^C, or an Abort in a program
         jne     for_stop                ; it ran, ends the loop, as it ended
-                                        ; DOS's
-        cmp     byte ptr [for_quit],0   ; and so does a redirection of the
-        jne     for_stop                ; command that failed (exec_simple)
+                                        ; DOS's, and so does a redirection
+                                        ; of the command that failed
+                                        ; (rd_apply)
         ; Did that start a batch file?  CALL made a level: run it to
         ; its end now and then carry on, which is DOS's order - the
         ; idiom FOR %%F IN (*.TXT) DO CALL ONE.BAT %%F depends on it.
@@ -996,11 +996,6 @@ for_nest:
 
         mov     ax,[for_bdepth]
         call    run_until
-        ; A ^C IN THE FILE IT CALLED DOES NOT STOP THIS FOR.  Its FOR state
-        ; is this level's, and 6.22 clears the flag of the level the ^C
-        ; came in - FOR %%F IN (1 2 3) DO CALL X.BAT runs X.BAT three
-        ; times there however many of them are broken off.
-        mov     byte ptr [cc_broken],0
 
         dec     word ptr [for_nsaved]
         mov     di,[for_nsaved]
@@ -1021,8 +1016,12 @@ for_nest:
         mov     ah,49h
         int     21h
         pop     es
-        mov     word ptr [for_active],1 ; (for_quit: the called file's FORs
-        clc                             ; are not this one)
+        ; A ^C IN THE FILE IT CALLED DOES NOT STOP THIS FOR, nor does a
+        ; redirection that failed there: the flag is the level's it came
+        ; in, as 6.22 keeps it - FOR %%F IN (1 2 3) DO CALL X.BAT runs X.BAT
+        ; three times there however many of them are broken off.
+        mov     word ptr [for_active],1 ; and cc_broken 0
+        clc
         ret
 fn_full:
         push    es
@@ -1047,7 +1046,7 @@ ru_loop:
         push    ax
         cmp     [bat_depth],ax
         jbe     ru_done
-        mov     byte ptr [call_flag],0
+        mov     word ptr [cc_broken],0  ; and call_flag: the line's own
         call    get_command
         jc      ru_loop
         call    exec_frame              ; (an Abort in our own command

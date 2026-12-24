@@ -119,8 +119,7 @@ start:
 main_loop:
         mov     sp,[main_sp]
         mov     word ptr [ab_sp],0      ; no exec_frame is left on the stack
-        mov     byte ptr [cc_broken],0
-        mov     byte ptr [call_flag],0
+        mov     word ptr [cc_broken],0  ; and call_flag
         mov     byte ptr [out_fail],0   ; the prompt is written (out_w)
         mov     byte ptr [out_stop],0
         call    get_command
@@ -598,10 +597,10 @@ pl_run:
         mov     si,[pl_this]
         call    exec_simple
         pop     cx
-        cmp     byte ptr [cc_broken],0  ; a stage ended by ^C or Abort ends
-        je      pl_unwind               ; the pipe: no stage after it runs
-        mov     word ptr [pl_bar],0
-        jmp     short pl_unwind
+        cmp     byte ptr [cc_broken],0  ; a stage ended by ^C or Abort, or
+        je      pl_unwind               ; whose redirection failed (rd_apply),
+        mov     word ptr [pl_bar],0     ; ends the pipe: no stage after it
+        jmp     short pl_unwind         ; runs
 pl_nofile:
         mov     si,OFFSET msg_pipefail
         call    puts_err
@@ -620,19 +619,23 @@ pl_popped:
         mov     byte ptr [pa_live],0
 pl_next:
         mov     byte ptr [pl_first],0
-        cmp     word ptr [pl_bar],0
-        je      pl_done
-        ; this stage's output is the next one's input
+        ; this stage's output is the next one's input - or, when the pipe
+        ; ends early, a file to delete as the input was above.  It was
+        ; left on the disk until 2026-12-23.
         mov     si,OFFSET pb_name
         mov     di,OFFSET pa_name
         call    strcpy
         mov     al,[pb_live]
         mov     [pa_live],al
         mov     byte ptr [pb_live],0
+        cmp     word ptr [pl_bar],0
+        je      pl_end
         mov     ax,[pl_rest]
         mov     [pl_this],ax
         jmp     pl_stage
-pl_done:
+pl_end:
+        cmp     byte ptr [pa_live],0
+        jne     pl_popped
         ret
 
 ;---------------------------------------------------------------------
@@ -849,16 +852,14 @@ es_copied:
         mov     byte ptr [rd_pending],1
         push    word ptr [rd_depth]     ; what is in force now stays
         ; FOR'S COMMAND HAS ITS REDIRECTIONS IN FORCE BEFORE IT IS LOOKED
-        ; FOR, and one that cannot be opened ends the FOR: 6.22 makes
-        ; PH%A.TXT for FOR %%A IN (1 2) DO NOSUCH > PH%%A.TXT, and says
-        ; "File not found" once for FOR %%A IN (1 2) DO ECHO %%A < NOFILE
-        ; (measured 2026-12-23, SH61 m622RF, m622SR).
+        ; FOR, and one that cannot be opened ends the FOR (rd_apply sets
+        ; cc_broken): 6.22 makes PH%A.TXT for FOR %%A IN (1 2) DO NOSUCH >
+        ; PH%%A.TXT, and says "File not found" once for FOR %%A IN (1 2) DO
+        ; ECHO %%A < NOFILE (measured 2026-12-23, SH61 m622RF, m622SR).
         cmp     byte ptr [es_var],0
         je      es_run
         call    rd_apply
-        jnc     es_run
-        mov     byte ptr [for_quit],1
-        jmp     short es_ran
+        jc      es_ran
 es_run:
         mov     si,OFFSET seg_buf
         call    dispatch
@@ -1301,6 +1302,12 @@ ra_innf:
 ra_nocreate:
         mov     si,OFFSET msg_nocreate
 ra_say:
+        ; ...AND THE FOR OR THE PIPE THE COMMAND IS PART OF ENDS THERE
+        ; (cc_broken), as 6.22 ends them: ECHO x < NOFILE | FIND "x" >
+        ; PF.TXT says "File not found" once and makes no PF.TXT (measured
+        ; 2026-12-23, SH61 m622RF, m622RD3; AFTER-REVIEW item 61 SQ13).  The
+        ; stages after it ran until 2026-12-23, and PF.TXT was emptied.
+        mov     byte ptr [cc_broken],1
         call    puts_err
         stc
         jmp     ra_pop
@@ -4082,7 +4089,6 @@ crit_fail   db  0
 ab_sp       dw  0                       ; exec_frame's SP for abort_entry, 0:
 ab_rd       dw  0                       ; none; rd_depth at its start, and
 ab_pipe     dw  0                       ; pa_live (bit 0), pb_live (bit 1)
-call_flag   db  0
 ga_quoted   db  0                      ; get_arg's argument had a quote
 ga_from     dw  0                       ; ...and its text, for parse_err
 ga_to       dw  0
@@ -4093,12 +4099,13 @@ rd_pending  db  0                       ; exec_simple's redirections wait for
                                         ; rd_apply.  THESE FOUR IN THIS ORDER:
                                         ; exec_simple clears them in one go
 verb_quoted db  0                       ; get_verb's verb was quoted: 2 = cut
-for_active  db  0
-for_quit    db  0                       ; a redirection of FOR's command
-                                        ; failed: the FOR ends (for_run).
-                                        ; Cleared with for_active's 1
-cc_broken   db  0                       ; a child ended by ^C or Abort: the
-                                        ; FOR or pipe it was part of stops
+for_active  db  0                       ; THESE THREE IN THIS ORDER: for_active
+cc_broken   db  0                       ; is set with cc_broken cleared, and
+call_flag   db  0                       ; cc_broken cleared with call_flag.
+                                        ; cc_broken: a child ended by ^C or
+                                        ; Abort, or a redirection that failed
+                                        ; (rd_apply): the FOR or pipe it was
+                                        ; part of stops
 bat_gone    db  0
 br_live     db  0                       ; bat_read has the file in hand
 prog_isbat  db  0

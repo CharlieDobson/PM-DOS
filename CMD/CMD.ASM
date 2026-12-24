@@ -530,6 +530,14 @@ XC_STATE        EQU     8               ; fx_stop and the depth outside
 XC_PARKED       EQU     12              ; (bytes 0-3), fx_parked and the
 XC_OUTER        EQU     16              ; [ab_esp] of the command around it
 
+RR_IN           EQU     0               ; a redirection's record (rd_mark,
+RR_OUT          EQU     4               ; REDIR.INC): the copies parked of
+RR_FLAGS        EQU     8               ; handles 0 and 1 (-1: none), the
+RR_DEPTH        EQU     9               ; RX_ flags, the depth they are
+RR_ITEM         EQU     10              ; listed at, 1 for a FOR's item, the
+RR_NAMES        EQU     12              ; names, and the [rd_slot] before it
+RR_OUTER        EQU     16
+
 cmd_gohome:
         mov     ax,0F105h
         int     21h
@@ -559,6 +567,8 @@ cg_home:
         je      cg_vfyok                ; under way
         call    cp_vfyback
 cg_vfyok:
+        mov     dword ptr [rd_slot],0   ; no record waits: the stack it was
+                                        ; on has gone (rd_mark)
         mov     dword ptr [ab_esp],0    ; no FOR's command is running
         mov     byte ptr [own_depth],0
         mov     byte ptr [for_busy],0
@@ -1236,17 +1246,23 @@ ce_in0      dd  -1                      ; handle 0 parked while the question
 ; only live between here and the handler's first instruction, and
 ; anything a handler wants to survive a nested command it keeps on
 ; its own stack.
+;
+; THE LINE'S REDIRECTIONS ARE OPENED ONCE ITS COMMAND IS FOUND (rd_open,
+; REDIR.INC): here for a line with no command, a drive change, ECHO. and
+; our own commands; in try_exts (tx_found) for a program or a batch file.
 ;=====================================================================
 exec_core:
         call    skip_blanks
         cmp     byte ptr [esi],0
-        je      el_done
+        je      el_empty
         cmp     byte ptr [esi],'@'      ; echo suppression, already
         jne     el_go                   ; acted on by bat_getline
         inc     esi
         call    skip_blanks
         cmp     byte ptr [esi],0
-        je      el_done
+        jne     el_go
+el_empty:
+        jmp     rd_open                 ; no command: opened all the same
 el_go:
 
 ;--- "ECHO." and "ECHO.text" -----------------------------------------
@@ -1266,6 +1282,8 @@ el_ed:
         loop    el_ed
         pop     eax                     ; drop the saved start
         mov     [arg_ptr],esi
+        call    rd_open
+        jc      el_done
         call    cmd_echodot
         ret
 el_ed_no:
@@ -1415,6 +1433,8 @@ vb_noeq:
         ; 19h says which of those happened.
         cmp     dl,26
         jae     bad_command
+        call    rd_open
+        jc      drv_ok
         mov     bl,dl                   ; remember what we asked for
         mov     ah,0Eh
         int     21h
@@ -1457,6 +1477,8 @@ tbl_hit:
         call    tail_trim               ; (REDIR.INC; a program's tail
         call    help_wanted             ; keeps its blanks)
         jnc     tbl_run
+        call    rd_open                 ; the help goes where the line says
+        jc      el_done
         ; NUL-TERMINATED AND NOT '$'-TERMINATED, and it is PROMPT that
         ; says why: its help has to print $P, $N, $G and $_ to be of
         ; any use, and 21h/09h stops at the first '$' it meets.  The
@@ -1467,6 +1489,23 @@ tbl_hit:
         call    print_asciiz
         ret
 tbl_run:
+        ; OUR OWN COMMANDS HAVE THE LINE'S REDIRECTIONS IN FORCE BEFORE THEY
+        ; START, IF and FOR among them: IF 1==2 ECHO X > F empties F, and
+        ; FOR ... DO NOSUCH > F makes F, as on 6.22 (measured 2026-12-23,
+        ; SH61 m622RD1, m622SR).  BUT IN A FOR'S ITEM, IF LEAVES THE FOR'S
+        ; REDIRECTION TO THE COMMAND AFTER IT: FOR %%A IN (a b) DO IF
+        ; %%A==a ECHO %%A > F leaves "a" in F there (m622RD2).
+        cmp     dword ptr [ebx+CMDE_FUNC],OFFSET cmd_if
+        jne     tbl_open
+        mov     eax,[rd_slot]
+        or      eax,eax
+        jz      tbl_go                  ; nothing waits
+        cmp     byte ptr [eax+RR_ITEM],0
+        jne     tbl_go
+tbl_open:
+        call    rd_open                 ; (FOR takes [rd_last] from it)
+        jc      el_done
+tbl_go:
         call    dword ptr [ebx+CMDE_FUNC]
 el_done:
         ret
@@ -1805,6 +1844,10 @@ tx_ecp:
         mov     [edi],al
         inc     edi
         loop    tx_ecp
+        mov     edx,OFFSET path_buf
+        call    tx_found                ; CF: not there
+        jc      tx_step
+        jnz     tx_ran                  ; there, and a redirection failed
         cmp     dword ptr [ebx+4],0     ; 0 = EXEC it, 1 = interpret it
         jne     tx_bat
         mov     edx,OFFSET path_buf
@@ -1836,6 +1879,10 @@ tx_literal:
         mov     esi,OFFSET path_buf
         call    ext_kind
         jc      tx_none
+        mov     edx,esi
+        call    tx_found
+        jc      tx_none
+        jnz     tx_ran
         or      eax,eax
         jnz     tx_litbat
         mov     edx,OFFSET path_buf
@@ -1853,6 +1900,34 @@ tx_none:
         ret
 tx_ran:
         clc
+        ret
+
+;---------------------------------------------------------------------
+; tx_found - EDX -> a name the search came to.  CF set when there is no
+;            such file (4300h; a directory is none).  CF clear when there
+;            is: the line's redirections are put in force (rd_open), and
+;            ZF is clear when one of them could not be - the message has
+;            been said, and nothing runs.  Every register kept.
+;
+; 4Bh WAS THE SEARCH: each name was handed to it until one ran, so a
+; redirection had to be in force before the first try - and "NOSUCH >
+; OLD.TXT" emptied OLD.TXT (AFTER-REVIEW item 61 SD14).
+;---------------------------------------------------------------------
+tx_found:
+        push    eax
+        push    ecx
+        mov     ax,4300h
+        int     21h
+        jc      txf_out                 ; not there
+        test    cl,10h
+        stc
+        jnz     txf_out                 ; a directory
+        call    rd_open
+        sbb     eax,eax                 ; ZF: opened (or nothing waited)
+        clc
+txf_out:
+        pop     ecx
+        pop     eax
         ret
 
 ext_tbl:

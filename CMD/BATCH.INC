@@ -40,7 +40,8 @@ FR_PFX          EQU     01h             ; for_names: a directory record
 ; are defined (ff_state_end, FFQ_TMPMAX).
 FX_FFLEN        EQU     72              ; ff_eol to the end of ff_delims
 FX_TMPLEN       EQU     96              ; ff_tmp
-FORPARK_LEN     EQU     1 + FORLIST_MAX + FORBODY_MAX + FORNAMES_MAX + 4 + FX_FFLEN + FX_TMPLEN
+FX_RDLEN        EQU     1 + 2 * SPATH_MAX       ; for_rdf, for_rdin, for_rdout
+FORPARK_LEN     EQU     1 + FORLIST_MAX + FORBODY_MAX + FORNAMES_MAX + 4 + FX_FFLEN + FX_TMPLEN + FX_RDLEN
 
 ; Frame layout.
 ;
@@ -1275,10 +1276,14 @@ ig_end:
 ; The set is expanded in full before the body runs even once, because
 ; the body is free to use the DTA - and would otherwise walk all over
 ; the very search that is feeding it.
+;
+; THE LINE'S REDIRECTION IS OPENED AGAIN FOR EACH ITEM (for_exec), as
+; 6.22's FOR opens it; tbl_run opened it once before the FOR started.
 ;=====================================================================
 cmd_for:
         cmp     byte ptr [for_busy],0
         jne     for_nested
+        call    for_rdtake
         mov     esi,[arg_ptr]
         call    skip_blanks
         cmp     byte ptr [esi],'/'      ; FOR /F: lines and tokens, below
@@ -1623,12 +1628,19 @@ for_nested:
 ; of the FOR or of the file it was in.  This ran every pass, each
 ; chain replacing the last, and the last pass's file ran.  fx_stop
 ; says so to the loops (fr_run, ff_text, ff_files).
+;
+; THE FOR LINE'S REDIRECTION IS OPENED AGAIN FOR THE PASS, once its
+; command is found, and put back before a file it CALLed runs: 6.22
+; leaves "b" in F after FOR %%A IN (a b) DO ECHO %%A > F, and FOR %%A IN
+; (a b) DO CALL B2.BAT > F writes B2.BAT's lines to the screen (measured
+; 2026-12-23, SH61 m622RD2; AFTER-REVIEW item 61 SD13, SQ15).  One that
+; cannot be opened ends the FOR (fx_stop), as there.  Every pass wrote
+; into the one file until then, and the CALLed file's lines too.
 ;---------------------------------------------------------------------
 for_exec:
         push    dword ptr [bat_seq]     ; [esp+4] = files started before
         push    dword ptr [bat_lvl]     ; [esp] = the level before the pass
-        mov     esi,OFFSET for_line
-        call    exec_line
+        call    fx_line
         mov     eax,[esp]
         cmp     [bat_lvl],eax
         ja      fx_called
@@ -1656,6 +1668,54 @@ fx_back:
         mov     byte ptr [for_busy],1
 fx_out:
         add     esp,8
+        ret
+
+; fx_line - for_line run, with the FOR line's redirection waiting in a
+;           record of its own (rd_mark) and put back after it
+fx_line:
+        mov     esi,OFFSET for_line
+        mov     al,[for_rdf]
+        or      al,al
+        jz      exec_line               ; nothing redirected
+        mov     ah,1                    ; a FOR's item
+        mov     edx,OFFSET for_rdin
+        call    rd_mark
+        mov     byte ptr [rx_failed],0
+        call    exec_line
+        call    rd_drop
+        cmp     byte ptr [rx_failed],0
+        je      fxl_out
+        mov     byte ptr [fx_stop],1    ; it could not be opened
+fxl_out:
+        ret
+
+; for_rdtake - the FOR line's redirection kept for its passes: the flags
+;              and names of the record tbl_run opened for it ([rd_last]),
+;              or none.  What that record opened is put back now, and the
+;              record left with nothing for its owner to put back: 6.22
+;              makes or empties the file before the FOR starts, but writes
+;              the lines of a file a pass CALLed to the screen (m622RD2).
+;              A record with no flags is a pipe's (exec_pipeline), which
+;              stays.  EAX, EBX, ECX, ESI and EDI lost.
+for_rdtake:
+        mov     ebx,[rd_last]
+        xor     al,al
+        or      ebx,ebx
+        jz      frt_none
+        or      al,[ebx+RR_FLAGS]
+        jz      frt_none
+        mov     esi,[ebx+RR_NAMES]
+        mov     edi,OFFSET for_rdin
+        mov     ecx,2 * SPATH_MAX
+        rep     movsb
+        or      ecx,-1
+        xchg    ecx,[ebx+RR_OUT]
+        push    dword ptr [ebx+RR_IN]
+        mov     dword ptr [ebx+RR_IN],-1
+        pop     ebx
+        call    redir_restore
+frt_none:
+        mov     [for_rdf],al
         ret
 
 ;---------------------------------------------------------------------
@@ -2984,6 +3044,11 @@ for_body    db  FORBODY_MAX dup(?)
 for_line    db  FORLINE_MAX dup(?)
 for_names   db  FORNAMES_MAX dup(?)
 for_item    db  FORITEM_MAX dup(?)      ; one item, its directory in front
+; THESE THREE IN THIS ORDER, parked as one (fx_parts): the FOR line's
+; RX_ flags and its < and > names, for each item (for_rdtake, for_exec).
+for_rdf     db  ?
+for_rdin    db  SPATH_MAX dup(?)
+for_rdout   db  SPATH_MAX dup(?)
 _CMDB   ENDS
 _CMD    SEGMENT
 
@@ -3044,6 +3109,7 @@ fx_parts    dd  OFFSET for_var, 1
             dd  OFFSET for_nv, 4
             dd  OFFSET ff_eol, FX_FFLEN
             dd  OFFSET ff_tmp, FX_TMPLEN
+            dd  OFFSET for_rdf, FX_RDLEN
             dd  0
 fx_parked   dd  0                       ; park slots in use
 bat_seq     dd  0                       ; batch files started, ever

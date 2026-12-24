@@ -49772,3 +49772,80 @@ RMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's boot check the
 same.  fbop_bind's fb_sftof has no carry test: the entry was opened
 by sub_open on this machine a moment before, so sft_ofsfn always finds
 it there.
+CMD.EXE OPENS A REDIRECTION ONCE THE COMMAND IS FOUND, A FOR'S FOR EACH
+ITEM, AND A PIPE ENDS AT A STAGE WHOSE REDIRECTION FAILS, IN BOTH SHELLS,
+AS MS-DOS 6.22 (2026-12-23; AFTER-REVIEW.TXT item 61 SD14, SD16, SQ13,
+SQ15; C:\Temp\pmk\sh61\SH61.TXT)
+  - CMD.EXE opens a line's < > >> once its command is found: our own
+command before it starts, a program or a batch file once the search
+has found it.  "NOSUCH > OLD.TXT" leaves OLD.TXT as it was and makes
+no file, "NOSUCH >> OLD.TXT" too, and "NOSUCH < NOFILE" is "Bad command
+or file name", as 6.22.  OLD.TXT was emptied: everything was opened
+before the search.  IF, FOR and CALL still have theirs opened first
+(IF 1==2 ECHO X > F empties F, as there); so do a drive change and a
+line with no command, as in COMMAND.COM (6.22 opens neither: "C: > F"
+leaves F alone; a new difference, both shells).  The search asks 4300h
+if a name is there and opens the files before it hands the name to 4Bh.
+  - CMD.EXE's FOR opens its line's redirection before it starts and
+again for each item, once the item's command is found, and puts it
+back before a file the item CALLed runs: FOR %%A IN (a b) DO ECHO %%A
+> F leaves "b" in F, >> adds both, FIND's output for the last item is
+what is left, FOR %%A IN (ECHO NOSUCH) DO %%A x > F leaves "x", and
+FOR ... DO CALL B.BAT > F writes B.BAT's lines to the screen, as 6.22.
+In a FOR's item, IF leaves it to the command after it: FOR %%A IN (a
+b) DO IF %%A==a ECHO %%A > F leaves "a", as there.  Every item went
+into the one file, and the CALLed file's lines too.  One that cannot
+be opened ends the FOR.
+  - CMD.EXE: a stage of a pipe whose own redirection fails ends the
+pipe with one message, and the pipe's output file is left alone: ECHO
+x < NOFILE | FIND "x" > F says "File not found" once and F keeps what
+it had, as 6.22.  The next stage ran and said "File not found" again.
+A stage's pipe files are still opened at once (NOSUCH | FIND "x" > F
+empties F, as there).
+  - CMD.EXE: an Abort at the critical-error prompt while a redirection
+is opened in a line of a file a FOR CALLed ends that command, and the
+FOR goes on, as 6.22 (FOR %%A IN (1 2) DO CALL G1.BAT %%A, eight files
+deep, ECHO X > A:\F with no diskette: two questions).  It ended the
+FOR and every batch file after the first question: the file was opened
+before xl_core's frame was made.
+  - COMMAND.COM ends a pipe when a stage's redirection fails, as 6.22:
+ECHO x < NOFILE | FIND "x" > F says "File not found" once and leaves F
+alone; so does a middle stage.  The stages after it ran and F was
+emptied.  The output file of the stage that stopped is deleted; it was
+left on the disk when a ^C or an Abort in a program stopped a pipe.
+for_quit is gone (cc_broken says it), and a file a FOR CALLed clears
+cc_broken for each of its lines, as main_loop does.
+  Routines: REDIR.INC xl_stage, rd_mark, rd_drop, rd_open, rd_one new;
+redir_apply gone; redir_run, exec_pipeline, xc_abort, redir_restore
+changed; rx_pout gone, rd_slot, rd_last, rx_failed new.  CMD.ASM
+tx_found new; exec_core, tbl_run, try_exts, cmd_gohome changed.
+BATCH.INC fx_line, for_rdtake new; cmd_for, for_exec, fx_parts
+changed.  COMMAND.ASM rd_apply, pipeline (pl_next, pl_end),
+exec_simple, main_loop changed; BATFILE.INC for_runf, for_nest,
+run_until, cmd_for changed.
+  Files: CMD\CMD.ASM, CMD\REDIR.INC, CMD\BATCH.INC,
+CMD\COMMAND\COMMAND.ASM, CMD\COMMAND\BATFILE.INC.
+  NEW SIZES: BIN\CMD.EXE 50,218 (49,892).  BIN\COMMAND.COM 38,991
+(39,002); its resident part ends at 7165h (7170h), 2,007 paragraphs in
+a box (the same).
+  Tested in QEMU against MS-DOS 6.22, in both shells: a missing program
+with > and >> onto a file with data and with < from a missing file, in
+a batch file, IF, CALL and FOR and as a pipe's stage; found programs
+and our own commands with the same; FOR with >, >>, <, FIND, TYPE of
+missing files, IF, CALL, a missing item and %%A in the name; pipes
+whose first, middle and last stage cannot open its file or is missing;
+an Abort at the prompt while a redirection's file is opened at the
+prompt's level, in FOR, in a pipe, in IF EXIST three IFs deep in a FOR
+and eight CALLed files deep in a FOR; CALL eight files deep with a
+FOR of its own in the last.  RUNTESTS -All matched 137 x 7 and both
+display rows once RMTEST.OUT moved in the seven CPU rows (one cluster
+less free: CMD.EXE takes 50 clusters, 49 before); NLSTESTS matched.
+375 warnings.
+Merged here on 4c176c0: the five files the agent's; BIN\CMD.EXE
+50,218 and BIN\COMMAND.COM 38,991 the agent's byte for byte; no other
+file in BIN changed.  RUNTESTS: RMTEST.OUT recorded again on the seven
+CPU rows, equal to the agent's; after -Update 137 matched on each and
+both display rows.  NLSTESTS matched.  375 warnings.  IMAGES; the VM's
+HD16 and HD32 with CMD.EXE and COMMAND.COM, and PMDOS.IMG whole from
+IMAGES; the VM's boot check the same but CHKDSK's one cluster less
+free (CMD.EXE's).

@@ -18,15 +18,32 @@
 ; Tokens only ever exist at the OUTERMOST level of a line.  This
 ; layer strips them before exec_core parses the verb, so a line
 ; re-fed by IF or FOR arrives here already clean and drops straight
-; through.  That ordering is DOS's own: redirection is set up before
-; IF even looks at its condition - a false IF still leaves an empty
-; target file - and FOR's iterations all land in ONE open file
-; rather than each reopening and truncating it.
+; through.
+;
+; THEY ARE OPENED ONCE THE COMMAND IS FOUND (rd_open, from exec_core):
+; our own command before it starts, a program or a batch file once the
+; search has found it, a drive change, a line with no command.  A
+; program that is not there opens, makes and empties nothing - "NOSUCH >
+; OLD.TXT" leaves OLD.TXT as it was, and "NOSUCH < NOFILE" is "Bad
+; command or file name" - as on MS-DOS 6.22 (measured 2026-12-23, SH61
+; m622SR, m622RD1; AFTER-REVIEW item 61 SD14).  Everything was opened
+; before the search until then, and a typing slip emptied the file.
+; IF still has its redirection in force before it looks at its
+; condition - a false IF leaves an empty target file - as 6.22's does.
+;
+; A FOR'S REDIRECTION IS OPENED BEFORE THE FOR STARTS AND AGAIN FOR EACH
+; ITEM, once the item's command is found (for_exec), as 6.22's FOR opens
+; it: FOR %%A IN (a b) DO ECHO %%A > F leaves "b" in F, >> adds both,
+; FIND's output for the last item is all that is left, and one that
+; cannot be opened is said once and ends the FOR (measured 2026-12-23,
+; SH61 m622RD2, m622RF; AFTER-REVIEW item 61 SD13, SQ15).  The FOR's
+; items all went into one file, opened once, until then.
 ;
 ; Pipes are DOS pipes: sequential, through temp files in the current
 ; directory (%PIPE1.$$$ and %PIPE2.$$$, alternating), stage by stage
 ; left to right.  Nothing runs concurrently, exactly like the real
-; thing.
+; thing.  A stage's pipe files are opened at once, whatever the stage
+; is; its own < and > when its command is found, over them.
 ;
 ; Included by COMMAND.ASM.
 ;=====================================================================
@@ -40,6 +57,9 @@ RX_LONG         EQU     8               ; a name was too long to keep
 ; whatever file the first 79 characters happened to name.  A name that
 ; will not fit now stops the command instead.
 RXNAME_MAX      EQU     SPATH_MAX
+IF RXNAME_MAX NE SPATH_MAX
+        .ERR    for_rdin and for_rdout (BATCH.INC) are SPATH_MAX long
+ENDIF
 
 ;=====================================================================
 ; exec_line - run the command line at ESI, honouring < > >> and |.
@@ -67,38 +87,67 @@ xl_pstep:
         jmp     short xl_pscan
 xl_plain:
         pop     esi
-        mov     dword ptr [rx_pin],0    ; no pipe plumbing this run
-        mov     dword ptr [rx_pout],0
+; xl_stage - the command at ESI, with no '|' in it: its < > >> taken
+;            off (redir_parse) to be opened once it is found (redir_run);
+;            nothing redirected costs nothing.
+xl_stage:
         call    redir_parse
         cmp     byte ptr [rx_flags],0
-        jne     xl_wrap
-        jmp     xl_core                 ; nothing redirected: zero cost
-xl_wrap:
-        jmp     redir_run
+        jne     redir_run
+        jmp     xl_core
 xl_pipe:
         pop     esi
         jmp     exec_pipeline
 
 ;---------------------------------------------------------------------
-; redir_run - apply what redir_parse found (plus any pipe plumbing in
-;             rx_pin/rx_pout), run exec_core on the stripped line at
-;             ESI, and put the standard handles back.
+; redir_run - exec_core on the stripped line at ESI, with what
+;             redir_parse found waiting in a record (rd_mark) for
+;             rd_open, and the standard handles put back afterwards.
 ;
-; The parked handles live on the STACK, not in statics: exec_core can
-; re-enter exec_line (IF, FOR), and an inner run zeroes the parse
-; statics - an outer restore must not depend on them.
+; THE RECORD IS ON THE STACK, not in statics: exec_core can re-enter
+; exec_line (IF, FOR, CALL), and an inner line parses over the statics -
+; rd_open has used them by then, and the record keeps what it opened.
+;
+; rd_mark - a record onto the CALLER's stack, and made the one waiting
+;           ([rd_slot]): EDX -> the names (the input's, then the
+;           output's RXNAME_MAX on), AL = the RX_ flags, AH = 1 for a
+;           FOR's item (IF leaves it to its command: tbl_run).  The
+;           parked handles' depth is [own_depth] now.  EAX and EDI lost.
+; rd_drop - the caller's record off its stack, [rd_slot] as it was
+;           before it, and the handles it opened put back
+;           (redir_restore).  EBX, ECX and EDI lost.
 ;---------------------------------------------------------------------
 redir_run:
-        call    redir_apply             ; -> EBX/ECX = parked 0 and 1
-        jc      rdx_out                 ;    (-1 = never touched)
-        push    ebx
-        push    ecx
+        mov     al,[rx_flags]
+        xor     ah,ah
+        mov     edx,OFFSET rx_inname
+        call    rd_mark
         call    xl_core
-        pop     ecx
-        pop     ebx
-        call    redir_restore
-rdx_out:
+        call    rd_drop
         ret
+
+rd_mark:
+        pop     edi                     ; the way back
+        push    dword ptr [rd_slot]     ; RR_OUTER
+        push    edx                     ; RR_NAMES
+        movzx   eax,ax                  ; AL the flags, AH "an item"
+        shl     eax,8
+        mov     al,[own_depth]
+        xchg    al,ah
+        push    eax                     ; RR_FLAGS, RR_DEPTH, RR_ITEM
+        push    -1                      ; RR_OUT: nothing parked yet
+        push    -1                      ; RR_IN
+        mov     [rd_slot],esp
+        jmp     edi
+
+rd_drop:
+        pop     edi
+        pop     ebx                     ; RR_IN
+        pop     ecx                     ; RR_OUT
+        add     esp,8
+        pop     dword ptr [rd_slot]     ; RR_OUTER
+        push    edi
+        jmp     redir_restore
 
 ;---------------------------------------------------------------------
 ; xl_core - exec_core on the line at ESI.  Inside a FOR - its passes,
@@ -111,11 +160,13 @@ rdx_out:
 ; runs, and cmd_gohome comes back to it (xc_abort) with what the command
 ; had open given back: the standard handles are put back from the
 ; copies made here (the command's own redirection, or the half of one an
-; Abort stopped, goes with them), and the FOR's flags as they were.  A
-; redirection around this command has its parked handles on the stack
-; above the frame, so redir_run still puts them back.  Each command run
-; this way costs two 45h and two 3Eh; outside a FOR nothing changes.
-; Registers as exec_core leaves them.
+; Abort stopped, goes with them), and the FOR's flags as they were.  The
+; command's own redirection is opened inside the frame (rd_open), but
+; the copies it parks are listed at the depth outside it (RR_DEPTH), so
+; own_pass leaves them and the record's owner (redir_run, for_exec,
+; exec_pipeline) still puts them back.  Each command run this way costs
+; two 45h and two 3Eh; outside a FOR nothing changes.  Registers as
+; exec_core leaves them.
 ;---------------------------------------------------------------------
 xl_core:
         cmp     byte ptr [for_busy],0
@@ -197,6 +248,10 @@ xc_abort:
         mov     [fx_stop],al
         mov     eax,[esp+XC_PARKED]
         mov     [fx_parked],eax
+        ; A record made in the command went with its stack.  Whoever made
+        ; one outside puts [rd_slot] back as it drops it (rd_drop), and no
+        ; command runs before that.
+        mov     dword ptr [rd_slot],0
         jmp     xc_back
 
 ; xc_dup   - EAX = a copy (45h) of handle EBX, on the ^C list; -1 if none
@@ -507,153 +562,145 @@ rdn_term:
         ret
 
 ;---------------------------------------------------------------------
-; redir_apply - point handles 0/1 at the named files.  An explicit
-;               < or > beats the pipe plumbing; the pipe fills
-;               whichever direction the stage left open.
-;               -> EBX = parked stdin, ECX = parked stdout, -1 for a
-;               direction never touched.  CF set on failure with the
-;               message printed and everything already undone - the
-;               command must not run.
+; rd_open - what the waiting record ([rd_slot], rd_mark) holds put in
+;           force, once: exec_core calls it when the command is found -
+;           before one of our own commands starts, when a program or a
+;           batch file has been found (tx_found), for a drive change and
+;           for a line with no command.  CF set when a file cannot be
+;           opened: the message has been said, [rx_failed] is set, and
+;           the command must not run; what did open is put back when the
+;           record goes (rd_drop).  Nothing waiting: CF clear.  [rd_last]
+;           is the record, or 0, for FOR (for_rdtake).  Every register
+;           kept.
 ;---------------------------------------------------------------------
-redir_apply:
-        push    esi
-        push    edi
-        mov     ebx,-1
-        mov     ecx,-1
-        test    byte ptr [rx_flags],RX_LONG
-        jnz     rda_long
+rd_open:
+        pushad
+        mov     ebp,[rd_slot]
+        mov     [rd_last],ebp
+        or      ebp,ebp
+        jz      rdo_out                 ; (CF clear)
+        mov     dword ptr [rd_slot],0   ; once
+        mov     bl,[ebp+RR_FLAGS]
+        mov     edx,OFFSET msg_rxlong
+        test    bl,RX_LONG
+        jnz     rdo_say
+        mov     edx,[ebp+RR_NAMES]
+        xor     ecx,ecx                 ; < over handle 0
+        test    bl,RX_IN
+        jz      rdo_noin
+        call    rd_one
+        jc      rdo_fail
+rdo_noin:
+        test    bl,RX_OUT
+        jz      rdo_done
+        add     edx,RXNAME_MAX          ; > and >> over handle 1
+        inc     ecx
+        mov     al,bl
+        call    rd_one
+        jc      rdo_fail
+rdo_done:
+        call    od_reset                ; handle 1 may be a device now
+        clc
+rdo_out:
+        popad
+        ret
+rdo_say:
+        call    eprint
+rdo_fail:
+        mov     byte ptr [rx_failed],1
+        stc
+        jmp     short rdo_out
 
-        ; --- stdin -----------------------------------------------
-        mov     edx,OFFSET rx_inname
-        test    byte ptr [rx_flags],RX_IN
-        jnz     rda_havein
-        mov     edx,[rx_pin]
-        or      edx,edx
-        jz      rda_indone
-rda_havein:
-        cmp     byte ptr [edx],0        ; "DIR <" names nothing
-        je      rda_syntax
-        mov     ax,3D00h                ; open to read
+;---------------------------------------------------------------------
+; rd_one - the file EDX names over handle ECX: 0, opened to read; 1,
+;          made new - or, with RX_APP in AL, opened at its end and made
+;          only when it is not there.  The handle it replaces is kept in
+;          a copy that the record at EBP holds (RR_IN, RR_OUT) and lists
+;          at the record's depth (RR_DEPTH), so that an Abort in the
+;          command leaves the copy for the record's owner to put back.
+;          CF set, the message said and the file closed, when it cannot
+;          be done.  EAX and EDI are lost.
+;
+; A SIGN WITH NO NAME AFTER IT ("DIR <") is a syntax error.
+;---------------------------------------------------------------------
+rd_one:
+        push    ebx
+        push    ecx
+        push    edx
+        cmp     byte ptr [edx],0
+        je      ro_syntax
+        jecxz   ro_read
+        test    al,RX_APP
+        jz      ro_make
+        mov     ax,3D01h                ; >>: opened to write ...
         int     21h
-        jc      rda_nofile
-        movzx   edi,ax                  ; EDI = the source file
+        jc      ro_make                 ; ... or made if new
+        movzx   edi,ax
         movzx   eax,ax                  ; every handle here goes on the
         call    own_open                ; ^C list (own_add, CMD.ASM)
-
-        mov     ebx,0
-        mov     ah,45h                  ; park the real stdin
-        int     21h
-        jc      rda_full
-        movzx   ebx,ax                  ; EBX = the parked copy
-        movzx   eax,ax
-        call    own_open
-
-        push    ebx
-        push    ecx
         mov     ebx,edi
         xor     ecx,ecx
-        mov     ah,46h                  ; the file becomes handle 0
-        int     21h
-        call    own_shut                ; the opening handle can go
-        pop     ecx
-        pop     ebx
-rda_indone:
-
-        ; --- stdout ----------------------------------------------
-        mov     edx,OFFSET rx_outname
-        test    byte ptr [rx_flags],RX_OUT
-        jnz     rda_haveout
-        mov     edx,[rx_pout]
-        or      edx,edx
-        jz      rda_outdone
-rda_haveout:
-        cmp     byte ptr [edx],0
-        je      rda_syntax
-        test    byte ptr [rx_flags],RX_APP
-        jz      rda_creat
-        mov     ax,3D01h                ; >>: open to write ...
-        int     21h
-        jc      rda_creat               ; ... or create if new
-        movzx   edi,ax
-        movzx   eax,ax
-        call    own_open
-        push    ebx
-        push    ecx
-        movzx   ebx,ax
-        xor     ecx,ecx
+        xor     edx,edx
         mov     ax,4202h                ; ... standing at the END
         int     21h
-        pop     ecx
-        pop     ebx
-        jmp     short rda_gotout
-rda_creat:
-        push    ecx
+        jmp     short ro_park
+ro_make:
         xor     ecx,ecx                 ; plain attributes
-        mov     ah,3Ch                  ; create / truncate
+        mov     ah,3Ch                  ; made, or emptied
         int     21h
-        pop     ecx
-        jc      rda_nocreate
-        movzx   edi,ax
+        jc      ro_nocreate
+        jmp     short ro_got
+ro_read:
+        mov     ax,3D00h
+        int     21h
+        jc      ro_nofile
+ro_got:
+        movzx   edi,ax                  ; EDI = the file
         movzx   eax,ax
         call    own_open
-rda_gotout:
-        push    ebx
-        mov     ebx,1
-        mov     ah,45h                  ; park the real stdout
+ro_park:
+        mov     ebx,[esp+4]             ; the handle (ECX at entry)
+        mov     ah,45h                  ; a copy of what it is now
         int     21h
-        pop     ebx
-        jc      rda_full
-        movzx   ecx,ax                  ; ECX = the parked copy
+        jc      ro_full
         movzx   eax,ax
-        call    own_open
-
-        push    ebx
-        push    ecx
+        mov     dl,[ebp+RR_DEPTH]
+        xchg    dl,[own_depth]
+        call    own_open                ; listed at the record's depth
+        mov     [own_depth],dl
+        mov     [ebp+ebx*4],eax         ; RR_IN or RR_OUT
+        mov     ecx,ebx
         mov     ebx,edi
-        mov     ecx,1
-        mov     ah,46h                  ; the file becomes handle 1
+        mov     ah,46h                  ; the file becomes the handle
         int     21h
-        call    own_shut
+        call    own_shut                ; and its own handle goes
+        clc
+ro_back:
+        pop     edx
         pop     ecx
         pop     ebx
-rda_outdone:
-        call    od_reset                ; handle 1 may be a device now
-        pop     edi
-        pop     esi
-        clc
         ret
-
-        ; failures: close strays, put back whatever went in, say why
-rda_full:
-        push    ebx
-        mov     ebx,edi                 ; the file we opened but never
-        call    own_shut                ; installed
-        pop     ebx
+ro_full:
+        mov     ebx,edi                 ; the file opened but not put in
+        call    own_shut
         mov     edx,OFFSET msg_handles
-        jmp     short rda_err
-rda_syntax:
+        jmp     short ro_say
+ro_syntax:
         mov     edx,OFFSET msg_syntax
-        jmp     short rda_err
-rda_long:
-        mov     edx,OFFSET msg_rxlong
-        jmp     short rda_err
-rda_nofile:
+        jmp     short ro_say
+ro_nofile:
         mov     edx,OFFSET msg_notfound
-        jmp     short rda_err
-rda_nocreate:
+        jmp     short ro_say
+ro_nocreate:
         mov     edx,OFFSET msg_nocreate
-rda_err:
+ro_say:
         call    eprint                  ; standard error, which no
-                                        ; redirection has moved
-        call    redir_restore           ; the -1s make this safe here
-        pop     edi
-        pop     esi
-        stc
-        ret
+        stc                             ; redirection has moved
+        jmp     short ro_back
 
 ;---------------------------------------------------------------------
-; redir_restore - undo redir_apply.  EBX/ECX = the parked handles it
-;                 returned; -1 means that direction was never
+; redir_restore - undo rd_one.  EBX/ECX = the parked handles a record
+;                 kept (rd_drop); -1 means that direction was never
 ;                 touched.  Restoring is what CLOSES the target file:
 ;                 46h flushes and frees whatever the slot held before
 ;                 installing the parked console over it.
@@ -690,8 +737,22 @@ rdr_done:
 ; each one's stdout caught in a temp file the next one reads.  The
 ; statics are safe: an inner exec_line never sees a '|' (this split
 ; consumed them all), so pipelines cannot nest.
+;
+; A STAGE'S PIPE FILES ARE OPENED AT ONCE, whatever the stage is, as
+; 6.22 makes them: NOSUCH | FIND "x" > F says "Bad command or file name"
+; and FIND reads an empty pipe into F (measured 2026-12-23, SH61 m622SR,
+; m622RD3).  The stage's own < and > are opened over them once its
+; command is found (redir_run).
+;
+; A STAGE WHOSE OWN REDIRECTION FAILS ENDS THE PIPE, as 6.22 ends it:
+; ECHO x < NOFILE | FIND "x" > PF.TXT says "File not found" once and
+; makes no PF.TXT (measured 2026-12-23, SH61 m622RF, m622RD3; AFTER-
+; REVIEW item 61 SD16).  The next stage ran until 2026-12-23, said "File
+; not found" again for the pipe file that was never made, and stopped.
 ;=====================================================================
 exec_pipeline:
+        push    dword ptr [rd_slot]     ; nothing waiting outside this line
+        mov     dword ptr [rd_slot],0   ; is the stages' (a FOR's item)
         mov     [pip_cur],esi
         mov     byte ptr [pip_toggle],0
         mov     byte ptr [pip_live],1   ; a ^C deletes the files too:
@@ -723,16 +784,32 @@ pip_bar:
         inc     esi
         mov     [pip_next],esi
 pip_cut:
-        mov     dword ptr [rx_pout],0
+        xor     eax,eax                 ; a record for the pipe files,
+        call    rd_mark                 ; which rd_open finds empty
+        mov     ebp,esp
+        mov     edx,[rx_pin]            ; what the stage before wrote
+        or      edx,edx
+        jz      pip_noin
+        xor     ecx,ecx
+        call    rd_one
+        jc      pip_fail
+pip_noin:
         cmp     dword ptr [pip_next],0  ; last stage keeps real stdout
         je      pip_run
         call    pip_wname
-        mov     [rx_pout],edx
+        mov     ecx,1
+        xor     eax,eax                 ; made new
+        call    rd_one
+        jc      pip_fail
 pip_run:
+        call    od_reset                ; handle 1 may be a file now
+        mov     byte ptr [rx_failed],0
         mov     esi,[pip_cur]
-        call    redir_parse             ; the stage's own < and >
-        call    redir_run               ; a failed stage still lets
-                                        ; the rest of the line try
+        call    xl_stage                ; the stage's own < and >
+pip_ran:
+        call    rd_drop
+        cmp     byte ptr [rx_failed],0  ; its redirection failed: the
+        jne     pip_done                ; rest of the line does not run
         cmp     dword ptr [pip_next],0
         je      pip_done
         call    pip_wname               ; what this stage wrote is
@@ -741,6 +818,9 @@ pip_run:
         mov     eax,[pip_next]
         mov     [pip_cur],eax
         jmp     pip_stage
+pip_fail:
+        mov     byte ptr [rx_failed],1    ; a pipe file: said, and the end
+        jmp     short pip_ran
 pip_done:
         mov     edx,OFFSET pipe1_name   ; take the plumbing down
         mov     ah,41h
@@ -749,6 +829,7 @@ pip_done:
         mov     ah,41h
         int     21h
         mov     byte ptr [pip_live],0
+        pop     dword ptr [rd_slot]
         ret
 
 ; pip_wname - EDX = the pipe file the CURRENT stage writes into
@@ -770,7 +851,12 @@ pip_live    db  0                       ; a pipeline is running: its files
 rx_inname   db  RXNAME_MAX dup(0)
 rx_outname  db  RXNAME_MAX dup(0)
 rx_pin      dd  0                       ; pipe feed for this stage, or 0
-rx_pout     dd  0                       ; pipe catch for this stage, or 0
+rd_slot     dd  0                       ; the record whose redirections wait
+                                        ; for rd_open (rd_mark), or 0
+rd_last     dd  0                       ; the one rd_open last took, or 0
+rx_failed   db  0                       ; rd_open could not open one: the
+                                        ; pipe or the FOR ends (cleared by
+                                        ; exec_pipeline and for_exec)
 pip_cur     dd  0
 pip_next    dd  0
 
