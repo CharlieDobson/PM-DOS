@@ -2809,7 +2809,8 @@ Press ENTER to keep it.
 hh:mm[:ss[.hh]]
     The time to set: hours and minutes, and seconds and hundredths if
     wanted, on the 24-hour clock.  For a 12-hour time, add a or p, as
-    in 2:20p.
+    in 2:20p.  A country that keeps a 24-hour clock (COUNTRY= in
+    CONFIG.SYS) takes no a or p.
 
 \bSwitches\p
 
@@ -5125,7 +5126,9 @@ drive:
 \bSwitches\p
 
 /V[:label]
-    The volume label.  Without a label, FORMAT asks for one.
+    The volume label, up to 11 characters.  A label with a blank in
+    it goes in quotes: /V:"MY DISK".  Without a label, FORMAT asks
+    for one.
 
 /Q
     Quick: the tables and the root directory only.  The data is not
@@ -5137,10 +5140,16 @@ drive:
 
 /F:size
     The capacity of the diskette: 160, 180, 320, 360, 720, 1.2, 1.44,
-    1.68 or 2.88.  1.68 is DMF on a 1.44M diskette.
+    1.68 or 2.88.  1.68 is DMF on a 1.44M diskette.  A 5.25-inch
+    size in a 3.5-inch drive, or the other way round, is refused, and
+    so is a size larger than the drive takes.  /F: on a hard disk is
+    refused after the warning.  160 and 320 make diskettes as the
+    first versions of DOS did, with no volume label and no serial
+    number.  /V cannot be given with either size.
 
 /B
     Accepted, and does nothing: SYS puts the system on afterwards.
+    /B and /S together are refused.
 
 /S
     Copies the system files afterwards, so the disk boots.
@@ -5185,21 +5194,40 @@ A partition with no file system gets the one its partition type
 names: FAT32 for type 0B or 0C, otherwise FAT16, or FAT12 when the
 partition is small.  Partitions over 2GB always get FAT32, and
 partitions under 512MB never do.  /FS: overrides the partition
-type.
+type.  Under /Q, FORMAT first asks "Proceed with Unconditional Format
+(Y/N)?": there is no format to keep.  Y formats the partition and
+reads every sector back; N ends FORMAT.
 
 \bA disk that has a format already\p
 
 The layout is kept and the tables are written afresh.  Every data
 sector is read back and the bad ones' clusters marked, unless /Q
-skips the reading.  The boot sector is not touched, so a disk that
-booted still boots.  A hard disk always gets this: there are no
-tracks to lay down on an IDE disk.
+skips the reading.  The boot sector keeps its code, so a disk that
+booted still boots; it is given a new serial number and the new
+label.  A diskette whose boot sector has no place for a serial number
+(made by an older DOS, or by /F:160 or /F:320) is given a new boot
+sector.  A hard disk always gets this: there are no tracks to lay
+down on an IDE disk.
 
 \bA diskette with no format, or the wrong one\p
 
 Every track is formatted and read back, and then the boot sector,
 tables and root directory are written for the capacity asked for, or
-the drive's own.
+the drive's own.  Under /Q, FORMAT first asks "Proceed with
+Unconditional Format (Y/N)?": there is no format to keep.  Y formats
+every track; N ends FORMAT.
+
+\bAnother diskette\p
+
+After a diskette, FORMAT asks "Format another (Y/N)?", or under /Q
+"QuickFormat another (Y/N)?".  Y formats the next diskette the same
+way.
+
+\bA write-protected diskette\p
+
+If the label cannot be written because the diskette is write-
+protected, FORMAT asks "Abort, Retry, Fail?".  R tries again, after
+you slide the tab back.  F goes on without the label.  A ends FORMAT.
 
 \bexFAT\p
 
@@ -5218,7 +5246,12 @@ the test that made them.  /C or /U tests those clusters again.
 
 \bThe exit code\p
 
-0 when the format was done, 1 otherwise.
+0 when the format was done.  1 for a mistake in the command line or a
+disk that could not be formatted.  4 when the last diskette could not
+be formatted, /B and /S were given together, /V was given with
+/F:160 or /F:320, /F: was given for a hard disk, or the drive cannot
+make the size /F: asks for.  5 when the answer to "Proceed with
+Format" or "Proceed with Unconditional Format" was N.
  
                                      
 .context FORMAT--Examples
@@ -5871,13 +5904,18 @@ Shows how much memory the machine has, and what is using it.
 
 \bSyntax\p
 
-    MEM [/DEBUG | /FREE]
+    MEM [/CLASSIFY | /DEBUG | /FREE] [/PAGE]
 
 Type MEM on its own for the summary: conventional, upper, extended
 and expanded memory, how much of each is free, and the largest
 program that will fit.
 
 \bSwitches\p
+
+/CLASSIFY or /C
+    Lists the programs and drivers below 1MB and how many bytes each
+    has in conventional and in upper memory, then the summary in
+    bytes.
 
 /DEBUG or /D
     Lists every block in the DOS arena and in upper memory, with its
@@ -5886,6 +5924,9 @@ program that will fit.
 
 /FREE or /F
     Lists the free blocks only.
+
+/PAGE or /P
+    Waits for a key after each screenful.
 
 \bRelated Commands\p
 
@@ -5935,9 +5976,13 @@ To see the summary:
 
     mem
 
+To see which programs and drivers are below 1MB:
+
+    mem /c
+
 To see who has what, a screen at a time:
 
-    mem /d | more
+    mem /d /p
  
                                      
 .context MODE
@@ -7998,12 +8043,18 @@ letters.
 
 \bSyntax\p
 
-    DEVICE=[drive:][path]SMBFS.SYS
+    DEVICE=[drive:][path]SMBFS.SYS [/NOOPLOCK]
 
 \bParameters\p
 
 [drive:][path]
     Location of the SMBFS.SYS file.
+
+\bSwitches\p
+
+/NOOPLOCK
+    Keeps nothing on this computer: every read, write and lock goes to
+    the server at once.
 
 \bRelated Commands\p
 
@@ -8059,6 +8110,19 @@ not allow.
 A file opened without a sharing mode, as most programs open one, is
 shared among this computer's programs as on a local disk.  Whether
 another computer can open the file is up to the server.
+
+\bFiles only this computer has open\p
+
+When only this computer has a file open on an SMB1 server, SMBFS.SYS
+keeps the file's locks, small reads and small writes here, as Windows
+for Workgroups does.  They go to the server when another computer
+opens the file, when a program commits the file, or at a disk reset.
+This is done at the PM-DOS prompt, not in Windows.
+
+A program that makes no DOS call for more than 30 seconds, and does not
+wait for a key, can miss the server's request for the file.  The
+program's next use of the file then fails with a network error.  To
+keep nothing here, use /NOOPLOCK.
 
 \bPM-DOS version\p
 
@@ -10161,7 +10225,9 @@ SMARTDRV, EMM386, HIMEM.SYS, SHARE or a DPMI host.
 
 \bBlock drivers\p
 
-A block driver's drives get the letters after the last disk.
+A block driver's drives get the letters after the disks and the
+CD-ROM drives, up to LASTDRIVE.  With no letter left, the driver is
+not loaded and PM-DOS shows "Too many block devices".
 
 \b32-bit drivers\p
 
@@ -10905,10 +10971,12 @@ Sets the highest drive letter programs should look for.
 \bParameters\p
 
 x
-    A letter, up to Z.  LASTDRIVE never goes below the drives the
-    machine has, and adds none.  NET USE, MOUNT and the rest can only
-    use letters up to LASTDRIVE.  The default setting is P.  Each
-    letter past P uses 88 bytes of conventional memory.
+    A letter, up to Z.  LASTDRIVE never goes below the letters the
+    hard disk partitions have, and adds no drives.  CD-ROM drives,
+    block drivers, NET USE and MOUNT can only use letters up to
+    LASTDRIVE.  The default setting is P, or the last partition's
+    letter when there are partitions past P.  Each letter past P uses
+    88 bytes of conventional memory.
 
 \bRelated Commands\p
 
@@ -10923,6 +10991,12 @@ x
  
                              LASTDRIVEÄÄNotes
  
+\bMany partitions\p
+
+Every hard disk partition gets a letter, up to Z, with or without
+LASTDRIVE.  Partitions past Z get no letter, and PM-DOS shows a
+warning when it starts.
+
 \bUnder Windows\p
 
 Network drives Windows for Workgroups connects can only use letters up
@@ -11351,6 +11425,12 @@ are located in C:\\DOS, use:
 
 This automatically places C:\\DOS in the PATH as well if one
 is not specified.
+
+\bWhen the interpreter cannot be loaded\p
+
+If the program named is not there, or is not a PM-DOS program, PM-DOS
+says so and starts CMD.EXE from the root of the boot drive.  A 16-bit
+program, such as COMMAND.COM, cannot be the shell.
  
                                      
 .context SHELL--Examples

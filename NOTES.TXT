@@ -50012,3 +50012,52 @@ cluster on and touches one more cache block), no other line; after
 375 warnings.  IMAGES; the VM's HD16 and HD32 with FORMAT.COM, and
 PMDOS.IMG whole from IMAGES; the VM's boot check the same but CHKDSK's
 one cluster less free (FORMAT.COM's).
+HELP TEXT FOR THE REVIEW ROUNDS' CHANGES: FORMAT, TIME, MEM, SMBFS.SYS,
+LASTDRIVE=, DEVICE= AND SHELL=
+(2026-12-24; AFTER-REVIEW.TXT items 56, 61, 64 and 65; the agents'
+HELP-PROPOSED.TXT files)
+
+WHAT WAS DIFFERENT.
+  The review rounds changed what these commands and statements do,
+and the help still described the old behavior.  Each agent wrote the
+new words in a HELP-PROPOSED.TXT file for Charlie to add.  Charlie,
+2026-12-24: "go ahead and add the help text instead of putting them
+in a proposed.txt file.  I'll work on the help text at some other
+point."  From now on the words go into DISK\HELP at merge time.
+
+WHAT CHANGED.
+  - FORMAT (20EXTERN.TXT; FM64 rounds 1 to 5, the latest words of
+each): /V takes up to 11 characters, a label with a blank goes in
+quotes; /F: refuses a size of the other drive type, a size larger
+than the drive takes, and a hard disk; 160 and 320 make no label and
+no serial number, and /V cannot go with them; /B with /S is refused;
+/Q on a new partition or an unformatted diskette asks "Proceed with
+Unconditional Format (Y/N)?"; a kept format's boot sector keeps its
+code and gets a new serial number and label, and an old boot sector
+with no place for a serial number is replaced; new paragraphs for
+another diskette and a write-protected diskette; exit codes 0, 1, 4
+and 5.
+  - TIME (11INTERN.TXT; SH61): a country with a 24-hour clock takes
+no a or p.
+  - MEM (21EXTERN.TXT; LT65): /CLASSIFY and /PAGE, and two examples.
+  - SMBFS.SYS (21EXTERN.TXT; OPF56): /NOOPLOCK, and a note on files
+only this computer has open on an SMB1 server.
+  - LASTDRIVE= (30CONFIG.TXT; LT65 round 3): partitions past P get
+letters without the line, and a "Many partitions" note.
+  - DEVICE= (30CONFIG.TXT; LT65 round 3): a block driver's letters
+come after the CD-ROM drives, and with none left the driver is not
+loaded.
+  - SHELL= (30CONFIG.TXT; CF56): what happens when the interpreter
+cannot be loaded.  CF56's sentence on MS-DOS's COMMAND.COM now says
+any 16-bit program, since PM-DOS's own COMMAND.COM is 16-bit too.
+  Files: DISK\HELP\11INTERN.TXT, 20EXTERN.TXT, 21EXTERN.TXT,
+30CONFIG.TXT; DISK\HELP.HLP by TOOLS\MKHELP.PL.
+
+TESTED.  MKHELP.PL: no long line and no link to nowhere; 394 topics,
+134 in the contents, 343,415 bytes (339,869).  No added line is past
+78 columns.  Build: 375 warnings; every file in BIN the same byte for
+byte; IMAGES\PMDOS2.IMG, HD16.IMG and HD32.IMG changed.  RUNTESTS
+(all CPU rows, display rows) and NLSTESTS: all matched, no baseline
+moved.  IMAGES; the VM's HD16 and HD32 with HELP.HLP, and PMDOS2.IMG
+whole from IMAGES; the VM's boot check the same but CHKDSK's four
+clusters less free (HELP.HLP's).

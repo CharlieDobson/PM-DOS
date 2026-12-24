@@ -419,7 +419,9 @@ SMARTDRV, EMM386, HIMEM.SYS, SHARE or a DPMI host.
 
 {b}Block drivers{p}
 
-A block driver's drives get the letters after the last disk.
+A block driver's drives get the letters after the disks and the
+CD-ROM drives, up to LASTDRIVE.  With no letter left, the driver is
+not loaded and PM-DOS shows "Too many block devices".
 
 {b}32-bit drivers{p}
 
@@ -800,15 +802,23 @@ Sets the highest drive letter programs should look for.
 {b}Parameters{p}
 
 x
-    A letter, up to Z.  LASTDRIVE never goes below the drives the
-    machine has, and adds none.  NET USE, MOUNT and the rest can only
-    use letters up to LASTDRIVE.  The default setting is P.  Each
-    letter past P uses 88 bytes of conventional memory.
+    A letter, up to Z.  LASTDRIVE never goes below the letters the
+    hard disk partitions have, and adds no drives.  CD-ROM drives,
+    block drivers, NET USE and MOUNT can only use letters up to
+    LASTDRIVE.  The default setting is P, or the last partition's
+    letter when there are partitions past P.  Each letter past P uses
+    88 bytes of conventional memory.
 
 {b}Related Commands{p}
 
 [[MOUNT]] takes the free letters.
 #notes
+{b}Many partitions{p}
+
+Every hard disk partition gets a letter, up to Z, with or without
+LASTDRIVE.  Partitions past Z get no letter, and PM-DOS shows a
+warning when it starts.
+
 {b}Under Windows{p}
 
 Network drives Windows for Workgroups connects can only use letters up
@@ -1039,6 +1049,12 @@ are located in C:\DOS, use:
 
 This automatically places C:\DOS in the PATH as well if one
 is not specified.
+
+{b}When the interpreter cannot be loaded{p}
+
+If the program named is not there, or is not a PM-DOS program, PM-DOS
+says so and starts CMD.EXE from the root of the boot drive.  A 16-bit
+program, such as COMMAND.COM, cannot be the shell.
 #examples
     SHELL=C:\DOS\CMD.EXE /P
 #topic STACKS|Stacks|STACKS=

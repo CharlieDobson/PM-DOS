@@ -340,13 +340,18 @@ Shows how much memory the machine has, and what is using it.
 
 {b}Syntax{p}
 
-    MEM [/DEBUG | /FREE]
+    MEM [/CLASSIFY | /DEBUG | /FREE] [/PAGE]
 
 Type MEM on its own for the summary: conventional, upper, extended
 and expanded memory, how much of each is free, and the largest
 program that will fit.
 
 {b}Switches{p}
+
+/CLASSIFY or /C
+    Lists the programs and drivers below 1MB and how many bytes each
+    has in conventional and in upper memory, then the summary in
+    bytes.
 
 /DEBUG or /D
     Lists every block in the DOS arena and in upper memory, with its
@@ -355,6 +360,9 @@ program that will fit.
 
 /FREE or /F
     Lists the free blocks only.
+
+/PAGE or /P
+    Waits for a key after each screenful.
 
 {b}Related Commands{p}
 
@@ -386,9 +394,13 @@ To see the summary:
 
     mem
 
+To see which programs and drivers are below 1MB:
+
+    mem /c
+
 To see who has what, a screen at a time:
 
-    mem /d | more
+    mem /d /p
 #topic MODE|Mode
 Sets up the printer ports, the serial ports, the screen and the
 keyboard, and shows how they are set.
@@ -1938,12 +1950,18 @@ letters.
 
 {b}Syntax{p}
 
-    DEVICE=[drive:][path]SMBFS.SYS
+    DEVICE=[drive:][path]SMBFS.SYS [/NOOPLOCK]
 
 {b}Parameters{p}
 
 [drive:][path]
     Location of the SMBFS.SYS file.
+
+{b}Switches{p}
+
+/NOOPLOCK
+    Keeps nothing on this computer: every read, write and lock goes to
+    the server at once.
 
 {b}Related Commands{p}
 
@@ -1990,6 +2008,19 @@ not allow.
 A file opened without a sharing mode, as most programs open one, is
 shared among this computer's programs as on a local disk.  Whether
 another computer can open the file is up to the server.
+
+{b}Files only this computer has open{p}
+
+When only this computer has a file open on an SMB1 server, SMBFS.SYS
+keeps the file's locks, small reads and small writes here, as Windows
+for Workgroups does.  They go to the server when another computer
+opens the file, when a program commits the file, or at a disk reset.
+This is done at the PM-DOS prompt, not in Windows.
+
+A program that makes no DOS call for more than 30 seconds, and does not
+wait for a key, can miss the server's request for the file.  The
+program's next use of the file then fails with a network error.  To
+keep nothing here, use /NOOPLOCK.
 
 {b}PM-DOS version{p}
 

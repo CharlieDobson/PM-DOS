@@ -1500,7 +1500,9 @@ drive:
 {b}Switches{p}
 
 /V[:label]
-    The volume label.  Without a label, FORMAT asks for one.
+    The volume label, up to 11 characters.  A label with a blank in
+    it goes in quotes: /V:"MY DISK".  Without a label, FORMAT asks
+    for one.
 
 /Q
     Quick: the tables and the root directory only.  The data is not
@@ -1512,10 +1514,16 @@ drive:
 
 /F:size
     The capacity of the diskette: 160, 180, 320, 360, 720, 1.2, 1.44,
-    1.68 or 2.88.  1.68 is DMF on a 1.44M diskette.
+    1.68 or 2.88.  1.68 is DMF on a 1.44M diskette.  A 5.25-inch
+    size in a 3.5-inch drive, or the other way round, is refused, and
+    so is a size larger than the drive takes.  /F: on a hard disk is
+    refused after the warning.  160 and 320 make diskettes as the
+    first versions of DOS did, with no volume label and no serial
+    number.  /V cannot be given with either size.
 
 /B
     Accepted, and does nothing: SYS puts the system on afterwards.
+    /B and /S together are refused.
 
 /S
     Copies the system files afterwards, so the disk boots.
@@ -1551,21 +1559,40 @@ A partition with no file system gets the one its partition type
 names: FAT32 for type 0B or 0C, otherwise FAT16, or FAT12 when the
 partition is small.  Partitions over 2GB always get FAT32, and
 partitions under 512MB never do.  /FS: overrides the partition
-type.
+type.  Under /Q, FORMAT first asks "Proceed with Unconditional Format
+(Y/N)?": there is no format to keep.  Y formats the partition and
+reads every sector back; N ends FORMAT.
 
 {b}A disk that has a format already{p}
 
 The layout is kept and the tables are written afresh.  Every data
 sector is read back and the bad ones' clusters marked, unless /Q
-skips the reading.  The boot sector is not touched, so a disk that
-booted still boots.  A hard disk always gets this: there are no
-tracks to lay down on an IDE disk.
+skips the reading.  The boot sector keeps its code, so a disk that
+booted still boots; it is given a new serial number and the new
+label.  A diskette whose boot sector has no place for a serial number
+(made by an older DOS, or by /F:160 or /F:320) is given a new boot
+sector.  A hard disk always gets this: there are no tracks to lay
+down on an IDE disk.
 
 {b}A diskette with no format, or the wrong one{p}
 
 Every track is formatted and read back, and then the boot sector,
 tables and root directory are written for the capacity asked for, or
-the drive's own.
+the drive's own.  Under /Q, FORMAT first asks "Proceed with
+Unconditional Format (Y/N)?": there is no format to keep.  Y formats
+every track; N ends FORMAT.
+
+{b}Another diskette{p}
+
+After a diskette, FORMAT asks "Format another (Y/N)?", or under /Q
+"QuickFormat another (Y/N)?".  Y formats the next diskette the same
+way.
+
+{b}A write-protected diskette{p}
+
+If the label cannot be written because the diskette is write-
+protected, FORMAT asks "Abort, Retry, Fail?".  R tries again, after
+you slide the tab back.  F goes on without the label.  A ends FORMAT.
 
 {b}exFAT{p}
 
@@ -1584,7 +1611,12 @@ the test that made them.  /C or /U tests those clusters again.
 
 {b}The exit code{p}
 
-0 when the format was done, 1 otherwise.
+0 when the format was done.  1 for a mistake in the command line or a
+disk that could not be formatted.  4 when the last diskette could not
+be formatted, /B and /S were given together, /V was given with
+/F:160 or /F:320, /F: was given for a hard disk, or the drive cannot
+make the size /F: asks for.  5 when the answer to "Proceed with
+Format" or "Proceed with Unconditional Format" was N.
 #examples
 To format the diskette in A: and label it:
 

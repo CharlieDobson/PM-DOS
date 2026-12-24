@@ -706,7 +706,8 @@ Press ENTER to keep it.
 hh:mm[:ss[.hh]]
     The time to set: hours and minutes, and seconds and hundredths if
     wanted, on the 24-hour clock.  For a 12-hour time, add a or p, as
-    in 2:20p.
+    in 2:20p.  A country that keeps a 24-hour clock (COUNTRY= in
+    CONFIG.SYS) takes no a or p.
 
 {b}Switches{p}
 
