@@ -357,6 +357,13 @@ v86_leave:
         mov     dword ptr ds:[v86_reason],eax
         mov     dword ptr ds:[v86_rvec],ebx
 
+        ; NO SINGLE STEP IS OWED FROM HERE (v86_tfat).  An INT the
+        ; caller claimed is an INT: the processor takes no step at one,
+        ; and the box's TF, kept in its flags, gives the step after the
+        ; instruction that follows the call, as the IRET at the end of
+        ; DOS's own INT 21h handler does (measured on MS-DOS 6.22).
+        mov     byte ptr ds:[v86_tfat],0
+
         ; The PUSHAD block is in V86C_EDI..V86C_EAX order already
         mov     esi,esp
         mov     edi,dword ptr ds:[v86_ctx]
@@ -449,7 +456,9 @@ v86_ctxto:
         mov     eax,[esi+V86C_EIP]              ; already past the INT: the
         call    vic_push                        ; monitor skipped it before
                                                 ; it decided whose this was
-        and     dword ptr [esi+V86C_FLAGS],NOT EFL_IF   ; an ISR starts closed
+        and     dword ptr [esi+V86C_FLAGS],NOT (EFL_IF OR EFL_TF)
+                                                ; an ISR starts closed, and
+                                                ; is not single-stepped
 
         movzx   edx,bx
         mov     [esi+V86C_EIP],edx
@@ -765,6 +774,11 @@ vf_not7:
         jnz     vf_exc
         jmp     vf_notgp
 vf_isgp:
+        ; An instruction done here with TF set owes the box its single
+        ; step, as one done by the processor would (v86_ckkbd gives
+        ; it; v86_deliverto and v86_leave take it back).
+        test    byte ptr [ebp+FR_FLAGS+1],EFL_TF SHR 8
+        setnz   byte ptr ds:[v86_tfat]
 
         ; The faulting instruction, at CS:IP in the guest's address
         ; space - which, with no paging yet, is just a linear address.
@@ -1707,7 +1721,9 @@ vfp_bits        db      0               ; ...and these are they
 vbp_live        db      0               ; a box's DR7 enables a breakpoint
 vbp_in          db      0               ; the processor's are the box's now
 vbp_owed        db      0               ; one went off under the monitor
-                db      0
+v86_tfat        db      0               ; a single step is owed after the
+                                        ; instruction in hand (v86_gpfast):
+                                        ; one word with vbp_owed, one INT 1
 vbp_reg         dd      4 dup(0)        ; a box's DR0 to DR3
 vbp_6           dd      DR6_FIXED       ; ...its DR6
 vbp_7           dd      DR7_FIXED       ; ...and its DR7, as it wrote it
@@ -2432,6 +2448,15 @@ v86_deliverto:
         call    v86_push
 
         mov     byte ptr ds:[v86_vif],0 ; an ISR starts with IF clear
+        and     byte ptr [ebp+FR_FLAGS+1],NOT (EFL_TF SHR 8)
+                                        ; ...and TF clear, as the 8086
+                                        ; enters one: DEBUG's own INT 1
+                                        ; handler is not single-stepped
+        mov     byte ptr ds:[v86_tfat],0
+                                        ; nor is a step owed: an INT n
+                                        ; or a fault takes none, and the
+                                        ; handler's IRET gives TF back
+                                        ; (measured on MS-DOS 6.22)
 
         pop     eax
         movzx   ebx,ax                  ; offset
@@ -2555,10 +2580,13 @@ ENDIF
         ; A BREAKPOINT OF THE BOX'S THAT WENT OFF UNDER THE MONITOR comes
         ; first, and whatever the box's interrupt flag says: it is a
         ; trap, and the processor would have taken it before anything
-        ; else (exc_common, vsr_emul).
-        cmp     byte ptr ds:[vbp_owed],0
+        ; else (exc_common, vsr_emul).  So is the single step owed after
+        ; an instruction the monitor did for a box with TF set
+        ; (v86_tfat, the byte after vbp_owed): one INT 1 for both, as
+        ; the processor gives one debug exception for both.
+        cmp     word ptr ds:[vbp_owed],0
         je      vck_nodb
-        mov     byte ptr ds:[vbp_owed],0
+        mov     word ptr ds:[vbp_owed],0
         cmp     dword ptr ds:[1 * 4],0
         je      vck_nodb
         mov     eax,1
@@ -3140,7 +3168,11 @@ IFDEF V86_FAST
 ; only things this changes that can let an interrupt in are the
 ; virtual flag going on and a breakpoint of the box's going off under
 ; it, so those are the two looked at on the way out, and only then is
-; v86_ckkbd asked - through v86_resume, as from any other trap.
+; v86_ckkbd asked - through v86_resume, as from any other trap.  A
+; third is TF: an instruction done here for a box that had TF set when
+; it trapped owes the box its single step, at the next instruction, as
+; the processor would have given it (v86_tfat) - all but an INT, which
+; takes none (v86_deliverto).
 ;=====================================================================
 v86_gpfast:
         ; WHOSE IS IT, asked with two registers and before any frame is
@@ -3165,6 +3197,8 @@ v86_gpfast:
         pushad                          ; and v86_fault's, so that what is not
         mov     ebp,esp                 ; finished here goes on there as
         add     ebp,32                  ; though it had never been here
+        test    byte ptr [ebp+FR_FLAGS+1],EFL_TF SHR 8
+        setnz   byte ptr ds:[v86_tfat]  ; a step owed after this one
         call    v86_vmein
 IFDEF V86_TCOUNT
         call    tc_gp
@@ -3302,7 +3336,9 @@ vgf_int:
         mov     word ptr [edi],ax       ; IP
         mov     word ptr [ebp+FR_ESP],dx
         mov     byte ptr ds:[v86_vif],0 ; the handler starts with it off
-        mov     eax,dword ptr ds:[ebx*4]
+        and     byte ptr [ebp+FR_FLAGS+1],NOT (EFL_TF SHR 8)    ; and TF,
+        mov     byte ptr ds:[v86_tfat],0        ; with no step owed (as in
+        mov     eax,dword ptr ds:[ebx*4]        ; v86_deliverto)
         movzx   edx,ax
         mov     [ebp+FR_EIP],edx
         shr     eax,16
@@ -3314,8 +3350,8 @@ vgf_int:
 vgf_out:
         cmp     byte ptr ds:[v86_vif],0
         jne     vgf_open
-        cmp     byte ptr ds:[vbp_owed],0        ; owed whatever the flag
-        jne     vgf_deliver
+        cmp     word ptr ds:[vbp_owed],0        ; owed whatever the flag,
+        jne     vgf_deliver                     ; and so is a step (v86_tfat)
 vgf_go:
         call    v86_vmeout
         popad
@@ -3438,8 +3474,9 @@ ENDIF
 
 ;---------------------------------------------------------------------
 ; v86_owed - CF if anything may be owed to the box: a breakpoint of its
-;            own, a line from the interrupt controller, a key, the Break
-;            key or a mouse event.  Never less than v86_ckkbd would
+;            own or a single step (v86_tfat), a line from the interrupt
+;            controller, a key, the Break key or a mouse event.
+;            Never less than v86_ckkbd would
 ;            deliver, and as little more as can be told cheaply, because
 ;            under VME this is VIP, and VIP makes the box's every STI
 ;            fault until it is clear: a line in service or masked is not
@@ -3449,7 +3486,7 @@ ENDIF
 ;            for it.  Nothing is consumed.  Everything preserved.
 ;---------------------------------------------------------------------
 v86_owed:
-        cmp     byte ptr ds:[vbp_owed],0
+        cmp     word ptr ds:[vbp_owed],0        ; and v86_tfat
         jne     vow_yes
         cmp     byte ptr ds:[v86_vmetvip],0     ; v86_vmeinit's VIP check
         jne     vow_yes

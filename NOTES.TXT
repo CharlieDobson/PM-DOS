@@ -50610,3 +50610,103 @@ matched on each CPU row, both display rows matched; NLSTESTS matched;
 no baseline moved.  375 warnings.  IMAGES; the VM's HD16 and HD32 with
 RMDOS.SYS, and PMDOS.IMG whole from IMAGES; the VM's boot check the
 same as the last.
+KERNEL: DEBUG'S T AND P IN A DOS BOX; A SELF-PARENT'S END AFTER A ^C;
+THE CONSOLE CALLS KEEP AH; A ^C'D 32-BIT PROGRAM'S 4Dh 0100h; 6900h ON
+AN EMPTY DRIVE A: ASKS NOTHING; 6Ch CREATES WITH BL 03h OR 70h; THE
+DATE UNDER COUNTRY=001
+(2026-12-24; AFTER-REVIEW.TXT item 61 KD21 (KQ28), KD30, KD31, KD32,
+KD33, SD47 (SQ31), item 65 RN13 (RQ11); KD27 (KQ23) measured only;
+C:\Temp\pmk\kc61\KC61.TXT, ROUND 7)
+
+WHAT WAS DIFFERENT.
+  - MS-DOS 6.22's DEBUG in a DOS box: the first T or P ran the program
+to its end ("Program terminated normally").  A program that set TF
+itself got no INT 1.
+  - A program that is its own parent, ended by a ^C, came to its INT
+22h with AX the handler's and SP 6 lower; after a ^C or a 4Ch, BX and
+ES were the caller's.
+  - 01h, 06h, 07h, 08h and 0Ch gave AH 0 or the key's scan code.
+  - A 32-bit program ended by a ^C gave 4Dh 0000h.
+  - 6900h on A: with no diskette asked "Abort, Retry, Fail?" and
+answered 15.
+  - 6Ch create or replace (DL 10h, 12h, 02h) with BL 03h or 70h
+answered 12 and made nothing.
+  - With COUNTRY=001, DATE showed 12-24-2026.
+
+WHAT 6.22 DOES, measured 2026-12-24 in QEMU.
+  - T and P step one instruction each; P steps over CALL and INT.  A
+program with TF set gets INT 1 after each instruction, none at an INT
+n (the handler runs with TF clear), and one after the POPF that clears
+TF.
+  - The self-parent comes to INT 22h with BX:ES its address; after a
+^C, AX 4C00h and the SP of the call it was in.
+  - AH comes back as the caller left it.
+  - A 16-bit program ended by a ^C: 4Dh 0100h.  The batch question is
+asked from a batch file and under a 16-bit parent; COMMAND /C's batch
+file ends with no question.
+  - 6900h on A: with no diskette: 5, 59h 31, no question.
+  - The create or replace works: BL 03h reads and writes, BL 70h
+reads only (a write is 5).  An open action is still 12.
+  - COUNTRY=001: 12/24/2026; with no COUNTRY= line, 12-24-2026.
+
+WHAT CHANGED.
+  - V86_UFLAGS (INC\PMDOS.INC) has TF.  IO\VM86.INC: an interrupt the
+monitor delivers clears TF in the handler's flags (v86_deliverto,
+vgf_int, v86_ctxto); an instruction the monitor does for a box with TF
+set owes the box INT 1 after it (v86_tfat, given with a box
+breakpoint's by v86_ckkbd, vgf_out and v86_owed); an INT the DOS side
+answers owes none (v86_leave).
+  - vdm_selfparent sets BX and ES to the INT 22h address.  vdm_ccret
+pops the INT 21h frame and sets AX 4C00h before vdm_killprog.
+  - fn01, fn06, fn07 store AL only (0Ch goes through them).
+  - int23_default marks its 4Ch as a ^C's (crit_abend).  fn4C asks
+r3_brkend (RING3.INC, new): a shell's INT 23h handler running over
+its child (CMD.EXE's) ends the child as a ^C, 4Dh AH 1.  A program's
+own handler that calls 4Ch still gets 0, as on 6.22.
+  - fn69 asks crit_disk for no question (crit_mute, new, in a padding
+byte); a read that fails is 5, 59h 31.
+  - fn716C refuses access 3 and sharing 5-7 only for an open action
+(f6c_okmode, new) and on a share (f6c_net, new: not measured there).
+A create keeps BL; sharing 5 and 6 are judged as compatibility, since
+SHARE.INC's table has no row for them.
+  - NLS\COUNTRY.DEF: 001's date separator '/'.  TOOLS\MKNLS.PS1 made
+NLS\COUNTRY.ASM again: two bytes (001 437 and 001 850); KEYBOARD.ASM
+came out the same.
+  Left as they were: VOL A: and DIR A: with no diskette ("Invalid
+drive specification": the shells', SH61's KD34); CMD.EXE's batch
+question after COMMAND /C when a 32-bit grandchild was ^C'd (before
+and after: CMD.EXE's handler ran for it); RMDOS's 0Ch AH and its ^C
+in the keyboard ring (RM66's).
+  Routines: VM86.INC v86_leave, v86_ctxto, vf_isgp, v86_deliverto,
+v86_ckkbd, v86_gpfast, vgf_int, vgf_out, v86_owed, v86_tfat (new);
+VDM.INC vdm_ccret, vdm_selfparent; INT21.INC int23_default, fn01,
+fn06, fn07, fn4C, fn69, fn716C, f6c_net (new), f6c_okmode (new);
+RING3.INC r3_brkend (new); CRITERR.INC crit_disk, crit_mute (new).
+  Files: INC\PMDOS.INC, IO\VM86.INC, DOS\INT21.INC, DOS\VDM.INC,
+DOS\RING3.INC, DOS\CRITERR.INC, NLS\COUNTRY.DEF, NLS\COUNTRY.ASM.
+
+TESTED.  In QEMU, 6.22 and PM-DOS before and after: 6.22's DEBUG T
+and P over MOV, PUSHF/POPF, a CALL, IRET, INT 12h and INT 21h, at the
+prompt and in WfW boxes; a program that sets TF itself; a self-parent's
+4Ch and ^C with DS = ES = 0040h; 01h, 06h, 07h, 08h, 0Ah, 0Bh, 0Ch and
+3Fh with typed keys, with a ^C and input from a file, at the prompt
+and in a WfW box; ^C in a 16-bit and a 32-bit program from a batch
+file, under a 16-bit and a 32-bit parent and in COMMAND /C's batch
+file; 47h, 4Eh, 6900h, 36h, 60h, VOL and DIR on A: with no diskette
+and with a blank one, in both shells; 6Ch with BL 03h, 70h, 02h and
+42h and DL 10h, 12h and 02h; 38h and DATE with COUNTRY=001 and with no
+COUNTRY= line.  RUNTESTS: 137 matched on each CPU row, both display
+rows and all nine NLS rows matched; no baseline moved.
+
+  NEW SIZE: BIN\PMIO.SYS 95,243 -> 95,299.  BIN\PMDOS.SYS 220,937, the
+  same: 181 bytes of the padding before _DDATA used (1,227 -> 1,046).
+  BIN\COUNTRY.SYS 21,255, the same (two bytes).  No other file in BIN
+  changed.  Build: 375 warnings, 4 "error" lines, no "find:",
+  "IMAGES\MULTI.IMG ready."
+Merged here on 4fdd382: the eight files the agent's byte for byte;
+BIN\PMDOS.SYS, PMIO.SYS and COUNTRY.SYS the agent's byte for byte, no
+other file in BIN changed.  RUNTESTS: 137 matched on each CPU row,
+both display rows matched; NLSTESTS matched; no baseline moved.  375
+warnings.  IMAGES; the VM's HD16 with the three files, HD32 with
+PMDOS.SYS and PMIO.SYS (it has no COUNTRY.SYS), and PMDOS.IMG whole
+from IMAGES; the VM's boot check the same as the last.

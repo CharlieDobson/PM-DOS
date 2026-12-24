@@ -7074,6 +7074,14 @@ vdm_ccret:
         call    vdm_cpop                ; the flags the RETF left
         test    dword ptr [vdm_ctx+V86C_FLAGS],FL_CF
         jz      vcr_again
+        ; ENDED AS IF THE CALL HAD BEEN 4C00h: DOS makes that call itself,
+        ; on the call's own frame (DOS4SRC dos\ctrlc.asm), so a program
+        ; that is its own parent comes to its INT 22h with AX 4C00h and
+        ; the SP of the call it was in (measured, KC61.TXT rounds 6 and
+        ; 7).  They were the handler's AX and 6 less until 2026-12-24
+        ; (AFTER-REVIEW item 61 KD30).
+        call    vdm_ciret               ; the INT 21h frame vdm_ctrlc put back
+        mov     word ptr [vdm_ctx+V86C_EAX],4C00h
         mov     eax,VDX_CTRLC
         jmp     vdm_killprog
 vcr_again:
@@ -7225,8 +7233,10 @@ vtv_out:
 ;---------------------------------------------------------------------
 ; vdm_selfparent - CF clear if the program ending is its own parent,
 ;                  in which case it has been sent to its terminate
-;                  address with its vectors put back, and nothing else
-;                  about it has changed.  See vdm_exitprog.
+;                  address with its vectors put back, and BX:ES is that
+;                  address, as 6.22 leaves it (measured with DS = ES =
+;                  0040h, KC61.TXT round 7; AFTER-REVIEW item 61 KD30).
+;                  Nothing else about it has changed.  See vdm_exitprog.
 ;                  The flags are 6.22's: its reset_return IRETs F202h,
 ;                  7202h on a 386, for every end (DOS4SRC dos\ctrlc.asm;
 ;                  measured, KC61.TXT round 6), as vdm_kidend.  They were
@@ -7244,10 +7254,12 @@ vdm_selfparent:
         jne     vsp_no
         call    vdm_termvecs
         mov     eax,[esi+RSP_TERM]
+        mov     word ptr [vdm_ctx+V86C_EBX],ax  ; BX and ES too, as 6.22's
         movzx   esi,ax
         mov     dword ptr [vdm_ctx+V86C_EIP],esi
         shr     eax,16
         mov     dword ptr [vdm_ctx+V86C_CS],eax
+        mov     dword ptr [vdm_ctx+V86C_ES],eax
         mov     dword ptr [vdm_ctx+V86C_FLAGS],EFL_IF OR V86_VFLAGS
         pop     esi
         pop     eax

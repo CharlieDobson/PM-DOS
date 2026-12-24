@@ -1956,13 +1956,17 @@ EFL_VM          EQU     00020000h
 EFL_VIF         EQU     00080000h               ; a box's interrupt flag, under
 EFL_VIP         EQU     00100000h               ; VME, and "one is owed to it"
 
-; The flags a V86 guest may own: CF PF AF ZF SF DF OF.  IF is
-; virtualised, IOPL and VM are the monitor's, and TF is deliberately
-; left out until there is a debugger that wants it - a guest that sets
-; it by accident would otherwise single-step into the monitor forever.
-; NT is left out too, and for a sharper reason: NT turns IRET into a
-; task switch, and a guest is never allowed to arrange one of those.
-V86_UFLAGS      EQU     00000CD5h
+; The flags a V86 guest may own: CF PF AF ZF SF TF DF OF.  IF is
+; virtualised and IOPL and VM are the monitor's.  TF is the guest's
+; since 2026-12-24, because DEBUG's T and P need it: each instruction
+; with TF set ends in INT 1 through the box's own vector table, as on
+; the 8086, and an interrupt the monitor delivers clears TF in the
+; flags the handler runs under (v86_deliverto), as the 8086 does.  A
+; guest that sets it by accident runs slowly through the BIOS's INT 1,
+; as it would on the real machine.  NT is left out, and for a sharper
+; reason: NT turns IRET into a task switch, and a guest is never
+; allowed to arrange one of those.
+V86_UFLAGS      EQU     00000DD5h
 
 ; ...but NOT OWNING A FLAG AND NOT SEEING IT ARE DIFFERENT THINGS, and
 ; the monitor used to confuse them.  IOPL and NT must never reach the

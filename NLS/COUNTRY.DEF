@@ -29,7 +29,10 @@
 ;            Norwegian three, sv the Swedish and Finnish three
 ;
 ;code name          pages        date  clock number list money   yes no sort
-001 United-States   437,850      mdy - 12 :  ,  .  ,  $        0 2  Y N  -
+; 001: '/' between the numbers, as 6.22's COUNTRY.SYS gives 38h under
+; COUNTRY=001 (KC61.TXT round 7; AFTER-REVIEW item 61 SD47); it was '-'.
+; With no COUNTRY= line the kernel's own '-' stays, as 6.22's does.
+001 United-States   437,850      mdy / 12 :  ,  .  ,  $        0 2  Y N  -
 002 Canada-French   850,863      ymd - 24 :  sp ,  ;  $        3 2  O N  -
 003 Latin-America   850,437      dmy / 12 :  ,  .  ,  $        0 2  S N  -
 007 Russia          866,437,850  dmy . 24 :  sp ,  ;  р.|r.    3 2  Д Н  -

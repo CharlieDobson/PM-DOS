@@ -866,7 +866,12 @@ cb_ours:
         pop     eax
         ret
 
+; A PROGRAM THIS ENDS ENDED BY ^C: 4Dh's AH is 1, as DOS's own end after
+; a handler gives (DOS4SRC dos\proc.asm, $EXIT and DidCTRLC; measured,
+; KC61.TXT round 7).  It was 0 until 2026-12-24 (AFTER-REVIEW item 61
+; KD32).  A shell's handler that ends its child with 4Ch is fn4C's.
 int23_default:
+        mov     byte ptr [crit_abend],VDX_CTRLC
         mov     ax,4C00h                ; terminate the program; never
         int     21h                     ; returns - 4Ch owns the unwind
 
@@ -1743,15 +1748,20 @@ fn00:
 ; program lands there without the program knowing.  A redirected
 ; stdin that runs out reads as ^Z forever, which is what programs
 ; historically test for.
+;
+; AH COMES BACK AS IT WENT IN, here and in 06h, 07h, 08h and 0Ch: only
+; AL is the answer, as 6.22 gives it (measured: 0161h, 0662h, 0763h,
+; 0864h, 0C0Ah, KC61.TXT round 6).  Until 2026-12-24 AH was std_in's,
+; 0 or a scan code (AFTER-REVIEW item 61 KD31).
 ;=====================================================================
 fn01:
         call    con_extin
         jc      f01_eof
-        mov     [ebp+F_EAX],ax
+        mov     [ebp+F_EAX],al
         call    dos_outt                ; echo follows stdout, so a
         jmp     i21_ok                  ; redirected stdout captures it
 f01_eof:
-        mov     word ptr [ebp+F_EAX],001Ah
+        mov     byte ptr [ebp+F_EAX],1Ah
         jmp     i21_ok
 
 ;=====================================================================
@@ -1906,7 +1916,7 @@ f06_pend:
         movzx   eax,byte ptr [con_pending]
         mov     byte ptr [con_pending],0
 f06_got:
-        mov     [ebp+F_EAX],ax
+        mov     [ebp+F_EAX],al          ; AH the caller's (fn01)
         and     dword ptr [ebp+F_FLAGS],NOT FL_ZF
         jmp     i21_ok
 f06_other:                              ; NUL or a serial port: whatever it
@@ -1917,13 +1927,13 @@ f06_other:                              ; NUL or a serial port: whatever it
         jnz     f06_none                ; 6.22's (K3RD.ASM)
         xor     eax,eax
 f06_got2:
-        mov     [ebp+F_EAX],ax
+        mov     [ebp+F_EAX],al
         and     dword ptr [ebp+F_FLAGS],NOT FL_ZF
         jmp     i21_ok
 f06_file:
         call    std_in
         jc      f06_none                ; end of file = nothing there
-        mov     [ebp+F_EAX],ax
+        mov     [ebp+F_EAX],al
         and     dword ptr [ebp+F_FLAGS],NOT FL_ZF
         jmp     i21_ok
 f06_none:
@@ -1947,9 +1957,9 @@ fn08:
         call    con_extin
 f07_res:
         jnc     f07_have
-        mov     ax,001Ah                ; end of file reads as ^Z
+        mov     al,1Ah                  ; end of file reads as ^Z
 f07_have:
-        mov     [ebp+F_EAX],ax
+        mov     [ebp+F_EAX],al          ; AH the caller's (fn01)
         jmp     i21_ok
 
 ;=====================================================================
@@ -4658,8 +4668,21 @@ fn69:
         bt      dword ptr [fm_badvol],ecx
         jc      f69_notfs
 f69_sel:
+        ; A DISK THAT DOES NOT READ IS NOT ASKED ABOUT: 6.22's 6900h is
+        ; the driver's generic IOCTL, and A: with no diskette answers 5,
+        ; and 59h 31 (general failure), with no question (measured,
+        ; KC61.TXT round 6).  It asked here, 15 and 83, until 2026-12-24
+        ; (AFTER-REVIEW item 61 KD33).  crit_disk notes the read.
+        mov     byte ptr [crit_mute],1
         call    vol_select
-        jc      f69_drive
+        mov     cl,[crit_mute]          ; (MOV leaves CF alone)
+        mov     byte ptr [crit_mute],0
+        jnc     f69_have
+        cmp     cl,2
+        jne     f69_drive
+        mov     ax,31                   ; general failure
+        jmp     f69_note
+f69_have:
         cmp     byte ptr [vol_fs],FS_EXFAT
         je      f69_exfat
         cmp     byte ptr [vol_fs],FS_FAT
@@ -4708,9 +4731,10 @@ f69_drive:
 f69_io:
         jmp     i21_eaccess
 f69_notfs:
+        mov     ax,ERR_NOTDOS
+f69_note:                               ; AX = 59h's code
         mov     byte ptr [err_onnet],0
         mov     word ptr [ebp+F_EAX],ERR_ACCESS
-        mov     ax,ERR_NOTDOS
         jmp     i21_fnote
 
 ;=====================================================================
@@ -11365,7 +11389,13 @@ fn4C:
         ; - which ends first, and without running again (DBGAPI.INC).
         call    dbx_onexit              ; (EAX kept)
 
-        mov     [exit_type],al          ; 0, or an Abort's 2 (cr_abort)
+        ; A SHELL'S ^C HANDLER ENDING ITS CHILD - CMD.EXE's, which ends
+        ; it with 4Ch where COMMAND.COM's returns the carry - ends it as
+        ; DOS ends it after a handler: AH 1 at 4Dh (r3_brkend).  A
+        ; program's own handler that calls 4Ch gets 0, as on 6.22.
+        call    r3_brkend               ; AL 1 if so, else kept
+
+        mov     [exit_type],al          ; 0, a ^C's 1, an Abort's 2
         mov     al,[ebp+F_EAX]
         mov     [exit_code],al
 
@@ -13069,15 +13099,17 @@ prd_room13:
 fn716C:
         call    sft_room                ; a table entry first, before the
         jc      i21_fail                ; mode and the name: 4 (sft_room)
-        mov     al,[ebp+F_EBX]
-        and     al,3
-        cmp     al,3
-        je      f3D_deny                ; 3 is no access mode: 12, as 3Dh
-                                        ; and 6.22 (it was 5 until
-                                        ; 2026-12-24; AFTER-REVIEW 65 RN14)
-        mov     al,[ebp+F_EBX]
-        call    om_badshare             ; 5, 6 or 7 no sharing mode: 12,
-        jc      f3D_deny                ; as 3Dh answers them
+        ; ACCESS 3 AND SHARING 5-7 ARE AN OPEN'S TO REFUSE, with 12 as
+        ; 3Dh: an open action (DL bit 0), found or not, and a device,
+        ; which is always opened.  A create or a replace makes the file
+        ; with them, as 6.22's (DOS4SRC dos\file.asm, $Extended_Open:
+        ; only $Open2 asks; measured, RM66.TXT round 4 R4.2).  Every
+        ; action was 12 until 2026-12-24 (AFTER-REVIEW item 65 RN13).
+        test    byte ptr [ebp+F_EDX],1
+        jz      f6c_any
+        call    f6c_okmode
+        jc      f3D_deny
+f6c_any:
         mov     eax,[ebp+F_EDX]
         mov     [f6c_dx],eax
 
@@ -13085,7 +13117,7 @@ fn716C:
         cmp     byte ptr [esi],0        ; redirector, by the action code
         je      f3D_noname              ; (AL = the net drive); "" is 2
         call    net_drive_file
-        jnc     net_lopen
+        jnc     f6c_net
 
         ; A device short-circuits the whole exists/create/truncate
         ; question: it is always there, it is never truncated, and
@@ -13093,7 +13125,7 @@ fn716C:
         mov     esi,[ebp+F_ESI]
         call    dev_find
         jc      f6c_look
-        mov     byte ptr [f6c_act],1
+        mov     byte ptr [f6c_act],1    ; (fn3D refuses the modes it must)
         mov     al,[ebp+F_EBX]          ; the whole byte: 3Dh keeps the
         mov     [ebp+F_EAX],al          ; sharing bits for SHARE.INC
         mov     eax,[ebp+F_ESI]
@@ -13136,6 +13168,14 @@ f6c_miss:
         mov     byte ptr [f6c_act],2            ; created
 f6c_creat:
         movzx   eax,byte ptr [ebp+F_EBX]
+        mov     cl,al                   ; sharing 5 and 6 are judged as
+        and     cl,OM_SHARE             ; compatibility, as the box judges
+        cmp     cl,OM_NETFCB            ; them: SHARE.INC's table has no
+        je      f6c_smode               ; row for either (7 is share_gom's)
+        call    om_badshare
+        jnc     f6c_smode
+        and     al,NOT OM_SHARE
+f6c_smode:
         mov     [open_share],eax        ; a create in the mode asked for
         mov     byte ptr [create_new],0
         mov     eax,[ebp+F_ESI]         ; 3Ch takes the path from EDX;
@@ -13153,7 +13193,7 @@ f6c_fin:
         movzx   ebx,word ptr [ebp+F_EAX]
         call    sft_get
         jc      f6c_out
-        movzx   eax,byte ptr [ebp+F_EBX]
+        mov     eax,[open_share]        ; BL, as f6c_creat judged it
         mov     [esi+SFT_SHARE],eax
         and     eax,3
         mov     [esi+SFT_MODE],eax
@@ -13172,6 +13212,27 @@ f6c_path:
 f6c_plain:
         call    oc_notplain
         jmp     i21_fail
+
+; A SHARE'S CREATE KEEPS THE 12: what a server makes of access 3 or
+; sharing 5-7 is not measured (RM66.TXT round 4 N4).
+f6c_net:
+        call    f6c_okmode
+        jc      f3D_deny
+        jmp     net_lopen               ; (AL, the drive, kept)
+
+;--- f6c_okmode - CF if BL holds no mode an open can be made in: access
+;--- 3, or sharing 5, 6 or 7 (3Dh's 12).  Everything kept.
+f6c_okmode:
+        push    eax
+        mov     al,[ebp+F_EBX]
+        call    om_badshare             ; CF: sharing 5-7
+        jc      fom_out
+        and     al,3
+        cmp     al,3                    ; CF for 0-2, so...
+        cmc                             ; ...CF for 3 alone
+fom_out:
+        pop     eax
+        ret
 
 ;---------------------------------------------------------------------
 ; f71_m83 - the classic 11-byte compare: EDI = pattern ('?' wild),

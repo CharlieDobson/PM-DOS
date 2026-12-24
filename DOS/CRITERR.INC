@@ -365,6 +365,19 @@ crit_media:
 ;             or CERR_FAIL (abort never comes back).
 ;=====================================================================
 crit_disk:
+        ; A READ THE CALLER WANTS NO QUESTION ABOUT (crit_mute): 6900h,
+        ; which 6.22 answers through the driver's generic IOCTL, and a
+        ; diskette that does not read fails there with nothing asked
+        ; (measured, KC61.TXT round 6).  A write is asked about always:
+        ; a cache block of another disk may be the one going out.
+        cmp     byte ptr [crit_mute],0
+        je      cd_hard
+        cmp     byte ptr [dio_wr],0
+        jne     cd_hard
+        mov     byte ptr [crit_mute],2
+        mov     al,CERR_FAIL
+        ret
+cd_hard:
         ; A hard disk that will not answer INT 13h/08h is not a drive
         ; that is not ready - it is not a drive, and the caller should
         ; go on failing with "invalid drive" as it always has.  A
@@ -1537,7 +1550,11 @@ msgVfy      db  13,10,'[verify: lba/left/sent/got ',0
 ENDIF
 
 dv_drv      db  0                       ; dio_verify's own arguments, out of
-            db  0,0,0                   ; the registers it has to preserve
+                                        ; the registers it has to preserve
+crit_mute   db  0                       ; 1: a read that fails is not asked
+                                        ; about, and 2 says one did
+                                        ; (crit_disk, fn69)
+            db  0,0
 dv_left     dd  0                       ; sectors still unverified
 vfy_buf     db  512 dup(0)              ; ...and the one being read back
 _DDATA  ENDS

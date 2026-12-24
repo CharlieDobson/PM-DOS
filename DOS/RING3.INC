@@ -1626,6 +1626,31 @@ r3r_stray:
         sti
         jmp     i21_unsup
 
+;---------------------------------------------------------------------
+; r3_brkend - AL = VDX_CTRLC if the handler call in flight is a shell's
+;             INT 23h over its child - r3_thunk ran it in the shell's
+;             slot, not the one that was current - else AL kept.  For
+;             fn4C: that 4Ch is DOS's end after a ^C.  All else kept.
+;---------------------------------------------------------------------
+r3_brkend:
+        push    edi
+        mov     edi,[r3_calldep]
+        or      edi,edi
+        jz      rbe_out
+        imul    edi,RC_LEN
+        add     edi,OFFSET r3_calls - RC_LEN    ; the call in flight
+        cmp     dword ptr [edi+RC_VEC],23h
+        jne     rbe_out
+        push    eax
+        mov     eax,[edi+RC_DEPTH]
+        cmp     eax,[r3_depth]
+        pop     eax                             ; (POP keeps the flags)
+        je      rbe_out                         ; the program's own
+        mov     al,VDX_CTRLC
+rbe_out:
+        pop     edi
+        ret
+
 ;=====================================================================
 ; r3_abandon - a handler has decided not to come back.
 ;
