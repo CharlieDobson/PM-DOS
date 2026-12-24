@@ -774,14 +774,21 @@ cmd_vol:
         mov     si,OFFSET msg_toomany
         jmp     parse_err
 vol_drive:
-        mov     si,OFFSET arg1
-        call    drive_gone
-        jnc     vol_there
-        jmp     say_baddrv
-vol_there:
+        ; A DRIVE THAT IS NOT THERE: 4409h asks the drive table, not the
+        ; disk, so A: with no diskette is asked about once, by the label's
+        ; find, and has "no label", as on MS-DOS 6.22 (measured
+        ; 2026-12-24, SH61 m622V7; AFTER-REVIEW item 61 KD34).  47h asked
+        ; there and failed (drive_gone): "Invalid drive specification".
         mov     dl,[arg1]
         call    upcase_dl
         sub     dl,'A' - 1
+        mov     bl,dl
+        push    dx
+        mov     ax,4409h
+        int     21h
+        pop     dx
+        jnc     vol_go
+        jmp     say_baddrv
 vol_go:
         call    crlf
         jmp     vol_header              ; LISTDIR.INC
@@ -1602,15 +1609,23 @@ parse_time:
         call    get_num
         jc      ptm_bad
         mov     [ptn_s],ax
+        ; THE HUNDREDTHS FOLLOW '.' OR ',' IN EVERY COUNTRY, as MS-DOS
+        ; 6.22's TIME takes "1:26:30,40" under 001 and 044 as under 049
+        ; (measured 2026-12-24, SH61 m622T7001-T7421; AFTER-REVIEW item
+        ; 61 SD39).  The country's decimal point was the other one until
+        ; then; every country in COUNTRY.DEF has '.' or ','.  NOTHING
+        ; AFTER THE POINT IS NO HUNDREDTHS: 6.22 sets 7:20:30.00 for
+        ; "7:20:30." and "7:20:30," (m622T7001-T7421 cases 17 and 27),
+        ; and "3:43:30," was taken here where ',' was no point.
         mov     al,[si]
         cmp     al,'.'
         je      ptm_cs
-        cmp     al,[ctry_dec]
+        cmp     al,','
         jne     ptm_ap
 ptm_cs:
         inc     si
         call    get_num
-        jc      ptm_bad
+        jc      ptm_ap
         mov     [ptn_c],ax
 ptm_ap:
         call    skip_bl

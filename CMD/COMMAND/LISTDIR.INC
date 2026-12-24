@@ -111,20 +111,25 @@ dir_drvread:
         ; with 59h 54: MS-DOS 6.22's DIR under Windows for Workgroups
         ; gives the volume line and "Extended Error 54" and stops
         ; (measured 2026-12-08); this said "Invalid drive specification".
-        ; 47h first, which asks no server: a drive that is not there
-        ; fails it (and 59h then says 15), so a 54 left from an earlier
-        ; command is not read as this drive's.  (4409h would be the
-        ; question, but PM-DOS's does not call a share remote.)
-        mov     dl,[dir_drv]
-        mov     si,OFFSET pm_cwd
-        mov     ah,47h
-        int     21h
-        jc      dir_drvbad
+        ; AND A DISK WHOSE READ WAS ANSWERED FAIL (59h 83) - A: with no
+        ; diskette, a partition FORMAT never ran on - gives the volume
+        ; line, "has no label", and "Fail on INT 24", two questions in
+        ; all (36h's and the label's), as 6.22's DIR (measured 2026-12-24,
+        ; SH61 m622V7; AFTER-REVIEW item 61 KD34, KD36).  It said
+        ; "Invalid drive specification" until then.  59h is this call's:
+        ; a failed 36h sets it, and 4409h above has found the drive (a
+        ; 47h here made sure of that until 2026-12-24, and asked on A:).
         call    ask59
-        cmp     ax,54
-        jne     dir_drvbad
-        call    dir_volfirst
         mov     si,OFFSET msg_netgone
+        cmp     ax,54
+        je      dir_drvnote
+        mov     si,OFFSET msg_failed
+        cmp     ax,83
+        jne     dir_drvbad
+dir_drvnote:
+        push    si
+        call    dir_volfirst
+        pop     si
         call    puts_err
         call    crlf_err
         jmp     dir_quit

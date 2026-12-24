@@ -156,18 +156,32 @@ static void check_drive( void )
 /* ------------------------------------------------------------------ */
 
 /*
- * The 11-byte directory form of a typed label: leading blanks skipped,
- * upper case (on exFAT the case typed), blank padded.  As in DOS every character is checked, but
- * only the first 11 are kept.  Returns -1 for an invalid character,
- * 0 for an empty label (ENTER for none), 1 otherwise.
+ * The 11-byte directory form of a typed label: upper case (on exFAT the
+ * case typed), blank padded.  As in DOS every character is checked, but
+ * only the first 11 are kept.  Returns -1 for an invalid character, 0 for
+ * an empty label (ENTER for none), LBL_NOENTRY for one that starts with a
+ * blank, 1 otherwise.
+ *
+ * A LABEL THAT STARTS WITH A BLANK GETS NO DIRECTORY ENTRY ON FAT: MS-DOS
+ * 6.22's LABEL deletes the old label and says "Cannot make directory
+ * entry" for "  lower", " lower" and "  " typed at its question (measured
+ * 2026-12-24, SH61 m622L7; AFTER-REVIEW item 61 SD37).  The blanks were
+ * skipped until then, so "  lower" made LOWER, and "  " asked whether to
+ * delete the label.  Blanks in front of a label on the command line are
+ * skipped (parse_cmdline), as 6.22 skips them.  exFAT, which 6.22 never
+ * had, skips them as before.
  */
+#define LBL_NOENTRY 2
+
 static int make_label( const char *src, uint8_t *out )
 {
     const char *bad;
     int i, len = 0, ch;
 
-    while ( *src == ' ' ) {
-        src++;
+    if ( vol.exfat ) {
+        while ( *src == ' ' ) {
+            src++;
+        }
     }
     for ( i = 0; src[i]; i++ ) {
         ch = (uint8_t)src[i];
@@ -179,6 +193,9 @@ static int make_label( const char *src, uint8_t *out )
                 return -1;
             }
         }
+    }
+    if ( src[0] == ' ' ) {
+        return LBL_NOENTRY;
     }
     mem_set( out, ' ', LABEL_LEN );
     for ( i = 0; src[i] && len < LABEL_LEN; i++ ) {
@@ -300,6 +317,17 @@ static int ask_delete( void )
     }
 }
 
+/* "Cannot make directory entry", and LABEL ends.  On standard output,
+   after a line end, as MS-DOS 6.22's LABEL says it (measured 2026-12-24,
+   SH61 m622L7, m622LF7; AFTER-REVIEW item 61 SD37); it went to standard
+   error until then. */
+static void no_entry( void )
+{
+    out_text( H_OUT, M_CRLF );
+    out_line( H_OUT, M_NOROOM );
+    finish( 1 );
+}
+
 /* delete every label, then create the new one (label NULL: none) */
 static void change_label( const uint8_t *label )
 {
@@ -326,8 +354,7 @@ static void change_label( const uint8_t *label )
     }
     if ( vol.exfat ) {
         if ( xf_set_label( label ) != 0 ) {
-            out_line( H_ERR, M_NOROOM );
-            finish( 1 );
+            no_entry();
         }
         return;
     }
@@ -347,8 +374,7 @@ static void change_label( const uint8_t *label )
             idx = root_free_slot( &root );
         }
         if ( idx < 0 ) {
-            out_line( H_ERR, M_NOROOM );
-            finish( 1 );
+            no_entry();
         }
         ent = root.data + (unsigned int)idx * DE_LEN;
         mem_set( ent, 0, DE_LEN );
@@ -403,6 +429,12 @@ void label_main( void )
     if ( !have ) {
         show_label( old );
         have = ask_label( label, bad );
+    }
+    if ( have == LBL_NOENTRY ) {
+        if ( old ) {
+            change_label( NULL );       /* the old label goes, as in DOS */
+        }
+        no_entry();
     }
     if ( old && !have ) {
         del = ask_delete();

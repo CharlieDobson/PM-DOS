@@ -204,7 +204,7 @@ static void bad_switch( const char *start, unsigned int len )
     text[0] = '/';
     mem_cpy( text + 1, start, len );
     text[len + 1] = 0;
-    fatal( M_BADPARM, text );
+    fatal( M_BADSW, text );
 }
 
 /* one switch, the text after its '/'.  From COPYCMD only /Y and /-Y
@@ -373,7 +373,7 @@ static void dir_of( const char *path, const char *last, char *out )
     }
 }
 
-static void full_or_fail( const char *dir, char *out, const char *typed )
+static void full_or_fail( const char *dir, char *out )
 {
     int rc = make_full( dir, out );
 
@@ -381,7 +381,7 @@ static void full_or_fail( const char *dir, char *out, const char *typed )
         fatal( M_BADDRIVE, NULL );
     }
     if ( rc != 0 ) {
-        fatal( M_BADPATH, typed );
+        fatal( M_BADPATH, NULL );
     }
 }
 
@@ -421,10 +421,10 @@ static void resolve_source( const char *arg )
         job.src_disp[len] = 0;
         dir_of( arg, last, dir );
     }
-    full_or_fail( dir, job.src_full, arg );
+    full_or_fail( dir, job.src_full );
     if ( str_len( job.src_full ) > 3
          && (sys_get_attr( job.src_full, &attr ) != 0 || !(attr & ATTR_DIR)) ) {
-        fatal( M_BADPATH, arg );
+        fatal( M_BADPATH, NULL );
     }
     end_slash( job.src_full );
     multi = isdir || has_wild( job.pattern ) || opt.subdirs;
@@ -439,7 +439,7 @@ static void resolve_dest( const char *arg )
 
     job.tmpl[0] = 0;
     if ( arg == NULL || *arg == 0 ) {
-        full_or_fail( ".", job.dst_full, "." );
+        full_or_fail( ".", job.dst_full );
         end_slash( job.dst_full );
         return;
     }
@@ -467,10 +467,10 @@ static void resolve_dest( const char *arg )
     }
 
     if ( isdir ) {
-        full_or_fail( arg, job.dst_full, arg );
+        full_or_fail( arg, job.dst_full );
     } else {
         dir_of( arg, last, dir );
-        full_or_fail( dir, job.dst_full, arg );
+        full_or_fail( dir, job.dst_full );
         str_cpy( job.tmpl, last );
     }
     end_slash( job.dst_full );

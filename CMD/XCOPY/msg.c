@@ -55,11 +55,16 @@ const char M_HELP[] =
 
 const char M_NOMEM[]     = "Insufficient memory";
 const char M_BADDATE[]   = "Invalid date";
-const char M_BADPARM[]   = "Invalid parameter - %1";
+/* A bad switch is "Invalid switch - /Z" and a source or destination
+   path that is not there "Invalid path", with no name, as MS-DOS 6.22's
+   XCOPY says them (measured 2026-12-24, SH61 m622X6 E2, E6; AFTER-REVIEW
+   item 61 SD44).  They were "Invalid parameter - /Z" and "Invalid path -
+   C:\NODIR\X.TXT" until 2026-12-24. */
+const char M_BADSW[]     = "Invalid switch - %1";
 const char M_NPARMS[]    = "Invalid number of parameters";
 const char M_NOTFOUND[]  = "File not found - %1";
 const char M_BADDRIVE[]  = "Invalid drive specification";
-const char M_BADPATH[]   = "Invalid path - %1";
+const char M_BADPATH[]   = "Invalid path";
 const char M_COPYERR[]   = "Error copying file %1 to %2";
 const char M_MKDIR[]     = "Unable to create directory %1";
 

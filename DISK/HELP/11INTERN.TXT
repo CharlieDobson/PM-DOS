@@ -695,7 +695,7 @@ Shows the time, or sets it.
 
 {b}Syntax{p}
 
-    TIME [hh:mm[:ss[.hh]]]
+    TIME [hh[:mm[:ss[.hh]]]]
     TIME /T
 
 Type TIME on its own to see the time and be asked for a new one.
@@ -703,11 +703,11 @@ Press ENTER to keep it.
 
 {b}Parameters{p}
 
-hh:mm[:ss[.hh]]
-    The time to set: hours and minutes, and seconds and hundredths if
-    wanted, on the 24-hour clock.  For a 12-hour time, add a or p, as
-    in 2:20p.  A country that keeps a 24-hour clock (COUNTRY= in
-    CONFIG.SYS) takes no a or p.
+hh[:mm[:ss[.hh]]]
+    The time to set, on the 24-hour clock.  What is left out is 0, so
+    TIME 14 sets 14:00.  For a 12-hour time, add a or p, as in 2:20p.
+    A country that keeps a 24-hour clock (COUNTRY= in CONFIG.SYS) takes
+    no a or p.
 
 {b}Switches{p}
 
@@ -727,6 +727,7 @@ is off.  Files are stamped with it.
 
 COUNTRY= in CONFIG.SYS chooses the character between the hours and
 the minutes when the time is shown.  Typing it, a colon always works.
+A period or a comma goes before the hundredths.
 #examples
 To set the time to twenty past two in the afternoon:
 

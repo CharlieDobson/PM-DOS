@@ -1198,16 +1198,20 @@ rpp_out:
 ;            or a program to find.  SI -> the text, ASCIIZ.
 ;=====================================================================
 dispatch:
-        ; NO COMMAND, A LABEL OR A DRIVE CHANGE OPENS NOTHING: "> N6" makes
-        ; no N6 and "C: > N7" leaves N7 as it was, as on 6.22 (measured
+        ; NO COMMAND OR A DRIVE CHANGE OPENS NOTHING: "> N6" makes no N6
+        ; and "C: > N7" leaves N7 as it was, as on 6.22 (measured
         ; 2026-12-23, SH61 m622RD1; AFTER-REVIEW item 61 SD24).  Both were
         ; opened until 2026-12-24.
+        ;
+        ; A LABEL IS A BATCH FILE'S LINE THAT STARTS WITH ':' (bat_next),
+        ; and nothing else is: "@:X > N9", "IF 1==1 :X", "FOR %%A IN (:X)
+        ; DO %%A" and ":X" typed are "Bad command or file name", as MS-DOS
+        ; 6.22 says them (measured 2026-12-24, SH61 m622LB7; AFTER-REVIEW
+        ; item 61 SD32).  They ran as labels here, saying nothing.
         call    skip_dl
         mov     al,[si]
         or      al,al                   ; no command
         jz      dp_none
-        cmp     al,':'                  ; a label: nothing to run
-        je      dp_none
         mov     [verb_start],si
         call    get_verb
         mov     [args_ptr],si

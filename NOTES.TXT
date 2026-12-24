@@ -50710,3 +50710,87 @@ both display rows matched; NLSTESTS matched; no baseline moved.  375
 warnings.  IMAGES; the VM's HD16 with the three files, HD32 with
 PMDOS.SYS and PMIO.SYS (it has no COUNTRY.SYS), and PMDOS.IMG whole
 from IMAGES; the VM's boot check the same as the last.
+VOL, DIR, TIME, LABEL, XCOPY AND THE TYPED LINE ANSWER AS MS-DOS 6.22'S
+(2026-12-24; AFTER-REVIEW.TXT item 61 SD32-SD35, SD37, SD39, SD40,
+SD44, KD34-KD36; C:\Temp\pmk\sh61\SH61.TXT, ROUND 7)
+  - VOL A: and DIR A: with no diskette, and VOL and DIR of a partition
+FORMAT never ran on, answered Fail: "Volume in drive A has no label",
+one question for VOL, and for DIR a second look at the disk and "Fail
+on INT 24" on standard error, two questions in all, in both shells, as
+6.22.  CMD.EXE said "Invalid drive specification" on A: and asked six
+times on such a partition, then wrote "Directory of D:\".  COMMAND.COM
+said "Invalid drive specification" on both.  COMMAND.COM's VOL asks
+the drive table (4409h) whether the drive is there, and its DIR no
+longer calls 47h for that.  With the kernel of 865660d, whose 6900h
+asks nothing on A: with no diskette, COMMAND.COM asks as often as 6.22;
+with the kernel of bbb3581 its VOL A: and DIR A: ask once more.
+  - CMD.EXE's TIME takes an hour alone ("TIME 10" is 10:00) and a
+separator with nothing after it ("9:", "8:19:", "7:20:30.", "6."), in
+all 40 countries, as 6.22.  An a or p goes straight after an hour
+alone: "TIME 10p" is 22:00 and "TIME 9 p" "Invalid time", as 6.22.
+  - COMMAND.COM's TIME takes ',' before the hundredths in every country,
+as 6.22: "TIME 1:26:30,40" was "Invalid time" where '.' is the
+decimal point.  A point with nothing after it is no hundredths:
+"7:20:30." and "7:20:30," set 7:20:30, as 6.22.
+  - CMD.EXE's typed line holds 127 characters, as 6.22's; it held 119.
+  - CMD.EXE says "Invalid drive in search path" on standard output for
+a PATH entry on a drive that is not there, each time a search comes to
+it, as 6.22 and COMMAND.COM.  It passed over the entry in silence.
+  - CMD.EXE's DIR /S writes a blank line over the first "Directory of"
+and each heading at the left edge, as 6.22 and COMMAND.COM, whether
+files are found or not.
+  - COMMAND.COM takes a line that starts with ':' as a label only in a
+batch file: "@:X > N9", "IF 1==1 :X", "FOR %%A IN (:X) DO %%A" and ":X"
+typed are "Bad command or file name", as 6.22.  They said nothing.
+  - LABEL: a label typed at the question that starts with a blank
+("  lower", " lower", "  ") removes the old label, makes none and says
+"Cannot make directory entry" on standard output after a line end, as
+6.22.  "  lower" made LOWER, and "  " asked whether to delete the label.
+A full root directory says the same words the same way; they went to
+standard error.
+  - XCOPY says "Invalid switch - /Z" and "Invalid path" with no name, as
+6.22.  It said "Invalid parameter - /Z" and "Invalid path - name".  A
+destination on a missing drive still says "Invalid drive
+specification".
+  Not done (SH61.TXT ROUND 7, NEW 1-6): COMMAND.COM's TIME with nothing
+after the hours' or the minutes' separator ("9:", "8:19:", "9:p") and
+"TIME 9 p", and '.' between the parts where ':' is the country's
+(SD21); ":30" (6.22: 0:30) in both shells; "@:X" typed (6.22: "Invalid
+drive specification"); COMMAND.COM's blank line before the prompt
+after a batch file with ECHO OFF; CMD.EXE's DIR /W pads with blanks
+where 6.22 has tabs.
+  Routines: CMD.ASM cmd_vol, the DIR header (dir_hdrfail new), dir_dirof,
+time_set, ext_pnosl changed, lbl_gone new; CMDLINE_MAX 128.  COMMAND.COM
+dispatch, vol_drive, parse_time and dir_drvread changed.
+LABEL make_label, label_main, change_label changed, no_entry new.
+XCOPY bad_switch, full_or_fail, resolve_source, resolve_dest changed.
+  Files: CMD\CMD.ASM, CMD\COMMAND\BUILTIN.INC, COMMAND.ASM, LISTDIR.INC,
+CMD\LABEL\MAIN.C, CMD\XCOPY\MAIN.C, MSG.C, MSG.H.
+  NEW SIZES: BIN\CMD.EXE 50,489 (50,270).  BIN\COMMAND.COM 39,009
+(39,015); its resident part stays 2,008 paragraphs.  BIN\LABEL.EXE
+11,960 (11,920).  BIN\XCOPY.EXE 16,594 (16,610).  No other file in BIN
+changed.
+  Tested in QEMU against MS-DOS 6.22: VOL and DIR on A: with no
+diskette, on an unformatted partition and on C: in both shells,
+answered Fail; TIME in all 40 countries of COUNTRY.DEF with an hour
+alone, trailing separators, ',' and '.' before the hundredths, and a
+or p after each part; typed lines of 126, 127 and 128 characters;
+PATH with a missing drive; DIR /S, /S /W and /S /B with files and with
+none; labels in a batch file, after @, IF and FOR, and typed; LABEL
+with leading blanks, with 11 characters, from the command line and on
+a full root directory; XCOPY's 48 cases of round 6.  VOL and DIR on A:
+again with the kernel of 865660d.  RUNTESTS: 137 matched on each CPU
+row, both display rows and all NLS rows matched; no baseline moved.
+375 warnings.
+Merged here on 865660d: the eight files the agent's byte for byte;
+BIN\CMD.EXE 50,489, COMMAND.COM 39,009, LABEL.EXE 11,960 and XCOPY.EXE
+16,594 the agent's byte for byte, no other file in BIN changed.
+RUNTESTS: 137 matched on each CPU row, both display rows matched;
+NLSTESTS matched; no baseline moved.  375 warnings.  HELP (AFTER-REVIEW
+item 61 SQ36): TIME's syntax and parameter show an hour alone and say
+that what is left out is 0, and its separator note says a period or a
+comma goes before the hundredths; LABEL's note says a label typed at
+the question cannot start with a space; DISK\HELP.HLP 343,615 bytes.
+IMAGES; the VM's HD16 and HD32 with CMD.EXE, COMMAND.COM, LABEL.EXE,
+XCOPY.EXE and HELP.HLP, and PMDOS.IMG and PMDOS2.IMG whole from IMAGES;
+the VM's boot check the same as the last.

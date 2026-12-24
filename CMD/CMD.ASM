@@ -32,7 +32,10 @@
         INCLUDE PMDOS.INC
         INCLUDE CQPUT.INC               ; in_eof (macros only)
 
-CMDLINE_MAX     EQU     120
+CMDLINE_MAX     EQU     128             ; a typed line, CR in: 127 characters,
+                                        ; MS-DOS 6.22's room (SH61 m622K7;
+                                        ; AFTER-REVIEW item 61 SD33), where
+                                        ; it was 119 until 2026-12-24
 ASK_MAX         EQU     128             ; DATE's and TIME's answer, CR in:
                                         ; 127 characters, MS-DOS 6.22's
                                         ; room (S61 m622DL2; AFTER-REVIEW
@@ -1798,6 +1801,20 @@ ext_pcend:
         mov     byte ptr [edi],'\'
         inc     edi
 ext_pnosl:
+        ; AN ENTRY ON A DRIVE THAT IS NOT THERE is said on standard output
+        ; each time a search comes to it, and the search goes on, as
+        ; MS-DOS 6.22 and COMMAND.COM say it (measured 2026-12-24, SH61
+        ; m622Q5 QB; AFTER-REVIEW item 61 SD34).  It was passed over in
+        ; silence.  drv_bad asks the drive table, not a disk.
+        push    esi
+        mov     esi,OFFSET path_buf
+        call    drv_bad
+        pop     esi
+        jnc     ext_ptry
+        mov     edx,OFFSET msg_pathdrv
+        call    print
+        jmp     short ext_pdir
+ext_ptry:
         push    esi
         call    try_exts
         pop     esi
@@ -2310,21 +2327,20 @@ dir_attrok:
         jnz     dir_lblfind
         call    drv_blank               ; first, as 6.22's DIR has it
 dir_lblfind:
+        mov     [dir_lblpat],edx        ; (dir_hdrfail looks again)
         mov     ecx,ATTR_VOLUME
         mov     ah,4Eh
         int     21h
         jnc     dir_lblfound
-        cmp     ax,ERR_BADDRIVE         ; no disk, or no such drive:
-        je      dir_baddrv              ; there is nothing to list.  3 says
-        cmp     ax,ERR_NOPATH           ; the same of "X:\*.*", whose root
-        je      dir_baddrv              ; is always there (the kernel's
-                                        ; answer since 2026-12-01, as
-                                        ; MS-DOS's; it was 15)
-        call    ask59                   ; a network drive whose server is
-        mov     byte ptr [dir_netgone],0        ; gone: the label's find
-        cmp     ax,ERR_NETBUSY                  ; answers 18 with 59h 54
-        jne     dir_nolabel
-        mov     byte ptr [dir_netgone],1
+        call    lbl_gone                ; no such drive: there is nothing
+        jc      dir_baddrv              ; to list.  AX = 59h's answer
+        mov     byte ptr [dir_netgone],1        ; a network drive whose
+        cmp     ax,ERR_NETBUSY                  ; server is gone: the
+        je      dir_nolabel                     ; label's find answers 18
+        mov     byte ptr [dir_netgone],2        ; with 59h 54.  Or its read
+        cmp     ax,ERR_FAIL24                   ; was answered Fail (59h
+        je      dir_nolabel                     ; 83): dir_hdrfail
+        mov     byte ptr [dir_netgone],0
 dir_nolabel:
         mov     al,0                    ; AL = whether a label is in the DTA
         jmp     short dir_haslabel
@@ -2338,7 +2354,10 @@ dir_haslabel:
         cmp     byte ptr [dir_netgone],0        ; the volume line waits for
         jne     dir_volend                      ; the heading to end it -
         call    dir_serial                      ; or the serial number's,
-        jmp     short dir_hdrnet                ; which follows it (SN2)
+        test    dword ptr [dir_sw],SW_S         ; which follows it (SN2).
+        jz      dir_hdrnet                      ; /S: a blank line under
+        call    dir_endline                     ; it, as 6.22's (SD35)
+        jmp     short dir_hdrnet
 dir_volend:
         call    put_crlf
 dir_hdrnet:
@@ -2349,7 +2368,30 @@ dir_hdrnet:
         ; files found", an empty directory.
         cmp     byte ptr [dir_netgone],0
         je      dir_hdr2
+        cmp     byte ptr [dir_netgone],1
+        jne     dir_hdrfail
         mov     edx,OFFSET msg_netdir
+        call    eprint
+        ret
+dir_hdrfail:
+        ; THE LABEL'S READ WAS ANSWERED FAIL - A: with no diskette, or a
+        ; partition FORMAT never ran on: the volume line with no label
+        ; and no serial number, one more look at the disk, and "Fail on
+        ; INT 24" on standard error when that is answered Fail too, as
+        ; MS-DOS 6.22's DIR has it, two questions in all (measured
+        ; 2026-12-24, SH61 m622V7; AFTER-REVIEW item 61 KD34, KD35).  It
+        ; was "Invalid drive specification" after one question on A:,
+        ; and six questions and "Directory of D:\" on such a partition.
+        ; A disk that can be read by then is listed.
+        mov     edx,[dir_lblpat]
+        mov     ecx,ATTR_DIR OR ATTR_HIDDEN OR ATTR_SYSTEM
+        mov     ah,4Eh
+        int     21h
+        jnc     dir_hdr2
+        call    ask59
+        cmp     ax,ERR_FAIL24
+        jne     dir_hdr2
+        mov     edx,OFFSET msg_faildir
         call    eprint
         ret
 dir_baddrv:
@@ -3170,13 +3212,21 @@ dir_putplace:
 ;             totals), the words and the directory at ESI (0: the
 ;             listed drive's current one), and a blank line.  ESI is
 ;             then what a /P stop's "(continuing" names.  Every register
-;             kept.
+;             kept.  Under /S the words start at the left edge and the
+;             first heading has a blank line over it (the header's), as
+;             MS-DOS 6.22's DIR /S and COMMAND.COM's have them, found or
+;             not (measured 2026-12-24, SH61 m622DS7; AFTER-REVIEW item
+;             61 SD35).
 ;---------------------------------------------------------------------
 dir_dirof:
         push    edx
         mov     [dir_where],esi
         call    dir_endline
         mov     edx,OFFSET msg_dirof
+        test    dword ptr [dir_sw],SW_S
+        jz      ddo_words
+        inc     edx                     ; no leading blank under /S
+ddo_words:
         call    print
         call    dir_putplace
         call    dir_endline
@@ -7461,12 +7511,13 @@ cmd_vol:
         mov     ah,4Eh
         int     21h                     ; asked before anything is
         jnc     vol_have                ; printed, as in DIR
-        cmp     ax,ERR_BADDRIVE
-        je      vol_baddrv
-        cmp     ax,ERR_NOPATH           ; the drive, as in DIR
-        je      vol_baddrv
-        mov     al,0
-        jmp     short vol_say
+        call    lbl_gone                ; no such drive: said as that
+        jc      vol_baddrv
+        cmp     ax,ERR_FAIL24           ; its read answered Fail: no serial
+        mov     al,0                    ; number either, and no second
+        jne     vol_say                 ; question (6900h), as 6.22's VOL
+        call    vol_line                ; asks once (SH61 m622V7; KD34)
+        jmp     put_crlf
 vol_baddrv:
         mov     edx,OFFSET msg_baddrv
         call    eprint
@@ -7498,6 +7549,38 @@ drv_blank:
         call    put_crlf
 dbl_out:
         popad
+        ret
+
+;---------------------------------------------------------------------
+; lbl_gone - VOL's and DIR's label find (4Eh) failed with AX: CF when
+;            the drive is not there - 15, or 3 for "X:\*.*", whose root
+;            is always there (the kernel's answer since 2026-12-01, as
+;            MS-DOS's; it was 15) - and AX = what 59h holds.
+;
+; A FIND ANSWERED FAIL IS ON A DRIVE THAT IS THERE: A: with no diskette
+; answers 3 and a partition FORMAT never ran on 18, each with 59h 83, and
+; MS-DOS 6.22's VOL says "Volume in drive A has no label" (measured
+; 2026-12-24, SH61 m622V7; AFTER-REVIEW item 61 KD34).  VOL and DIR said
+; "Invalid drive specification" on A: until then.  Every other register
+; kept.
+;---------------------------------------------------------------------
+lbl_gone:
+        push    ebx
+        mov     ebx,eax                 ; the find's answer
+        call    ask59
+        cmp     ax,ERR_FAIL24
+        je      lgo_there
+        cmp     bx,ERR_BADDRIVE
+        je      lgo_gone
+        cmp     bx,ERR_NOPATH
+        je      lgo_gone
+lgo_there:
+        pop     ebx
+        clc
+        ret
+lgo_gone:
+        pop     ebx
+        stc
         ret
 
 ;---------------------------------------------------------------------
@@ -7884,23 +7967,35 @@ time_out:
 ; COUNTRY.DEF (measured 2026-12-24, SH61 m622T6001-T6421; AFTER-REVIEW
 ; item 61 SD38).  The hours and minutes took DATE's separators (skip_sep)
 ; until then, '-' and '/' among them.
+;
+; AN HOUR ALONE, OR A SEPARATOR WITH NOTHING AFTER IT, IS A TIME: what is
+; missing is 0.  MS-DOS 6.22 sets 10:00:00.00 for "TIME 10", 9:00 for
+; "9:" and "6.", 8:19:00 for "8:19:", 7:20:30.00 for "7:20:30." and
+; "7:20:30," in each of the 40 countries (measured 2026-12-24, SH61
+; m622T6001-T6421, m622T7001-T7421; AFTER-REVIEW item 61 SD40).  Each was
+; "Invalid time" until then.  What follows must still be an a or p and
+; blanks (tms_go), so "17 10" and "13-06" stay "Invalid time".  An a or
+; p goes straight after an hour alone: 6.22 sets 22:00 for "10p" under
+; 001 and says "Invalid time" for "9 p" (SH61 m622T7B001), so tms_apat
+; looks for one there with no blanks skipped.
 ;---------------------------------------------------------------------
 time_set:
         call    parse_num
         jc      tms_bad
         mov     ecx,eax                 ; ECX = the hour
-        call    tsep_at
-        jne     tms_bad
-        inc     esi
-        call    parse_num
-        jc      tms_bad
-        mov     ebx,eax                 ; EBX = the minute
+        xor     ebx,ebx                 ; EBX = the minute: none yet
         xor     edx,edx                 ; no seconds, no hundredths
+        call    tsep_at
+        jne     tms_apat                ; the hour alone
+        inc     esi
+        call    parse_num               ; (keeps EBX, ECX and EDX)
+        jc      tms_go                  ; nothing after the separator
+        mov     ebx,eax
         call    tsep_at
         jne     tms_go
         inc     esi
-        call    parse_num               ; (keeps EBX and ECX)
-        jc      tms_bad
+        call    parse_num
+        jc      tms_go
         cmp     eax,255
         ja      tms_bad
         mov     dh,al                   ; DH = the seconds
@@ -7912,12 +8007,13 @@ time_set:
         cmp     al,[dec_pt]
         jne     tms_go
 tms_hun:
-        movzx   eax,byte ptr [esi+1]    ; tenths
+        inc     esi                     ; past the point
+        movzx   eax,byte ptr [esi]      ; tenths, if they are there
         sub     eax,'0'
         cmp     eax,9
-        ja      tms_bad
+        ja      tms_go
         imul    eax,10
-        add     esi,2
+        inc     esi
         mov     dl,al
         movzx   eax,byte ptr [esi]      ; and hundredths, if they are there
         sub     eax,'0'
@@ -7931,6 +8027,7 @@ tms_hun:
         jbe     tms_bad
 tms_go:
         call    skip_blanks             ; an a or p
+tms_apat:
         mov     al,[esi]
         call    upcase
         cmp     al,'A'
@@ -10729,6 +10826,8 @@ msg_netgone db  'Network server not answering',0        ; fail_note: 59h 54
 msg_netdir  db  'Network server not answering',13,10,'$' ; DIR (dir_ferrmsg)
 fn_net      db  0                       ; fail_note said msg_netgone
 dir_netgone db  0                       ; DIR: the label's find said 59h 54
+                                        ; (1), or 83 (2: dir_hdrfail)
+dir_lblpat  dd  0                       ; ...and what it looked for
 msg_faildir db  'Fail on INT 24',13,10,'$'              ; ...the same
 msg_faildash db ' - ',0
 od_state    db  0                       ; od_dev: 0 not asked, 1 the console,
@@ -10788,6 +10887,7 @@ msg_envfull db  'Out of environment space',13,10,'$'
 msg_nopath  db  'No Path',13,10,'$'
 msg_pathis  db  'PATH=','$'
 msg_baddrv  db  'Invalid drive specification',13,10,'$'
+msg_pathdrv db  'Invalid drive in search path',13,10,'$'  ; ext_pnosl
 msg_ver1    db  'PM-DOS version ','$'
 ; No number in this one.  It said "version 0.29" for two releases after
 ; 0.29, which is the exact failure IORM's banner was cured of: a

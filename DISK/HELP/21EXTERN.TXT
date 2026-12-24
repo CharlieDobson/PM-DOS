@@ -319,6 +319,10 @@ disk is formatted: see [[FORMAT]].
 Letters, digits, spaces and most punctuation.  Not * ? / \ | . , ; :
 + = [ ] < > or quotes.
 
+A label typed at the question cannot start with a space.  LABEL
+then removes the old label, makes no new one and says "Cannot make
+directory entry".
+
 {b}exFAT drives{p}
 
 On exFAT drives, the label keeps the upper and lower case it was
