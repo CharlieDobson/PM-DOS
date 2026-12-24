@@ -186,6 +186,18 @@ void err_msg( const char *tmpl, const char *a1 )
     to_handle = H_OUT;
 }
 
+void err_prompt( const char *tmpl, const char *a1 )
+{
+    to_handle = H_ERR;
+    expand( tmpl, a1, NULL );
+    to_handle = H_OUT;
+}
+
+void err_raw( const char *buf, unsigned int len )
+{
+    sys_put( H_ERR, buf, len );
+}
+
 /* the key that answered a question, byte for byte - a CR, an LF, the 0
    of an extended key - and the end of the line */
 void out_key( int key )

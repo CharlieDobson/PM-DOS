@@ -386,7 +386,7 @@ static int do_file( const ENTRY *ent )
 {
     char src[PATH_MAX], disp[PATH_MAX], dst[PATH_MAX], name[PATH_MAX];
     FINDREC there;
-    int exists, rc, key;
+    int exists, rc, key, asked = 0;
 
     if ( (ent->attr & (ATTR_HIDDEN | ATTR_SYSTEM)) && !opt.hidden ) {
         return 0;
@@ -456,8 +456,14 @@ static int do_file( const ENTRY *ent )
             }
             return file_error( ERR_ACCESS, disp, dst );
         }
+        /* "Reading source file(s)..." comes before the question, and
+           the name is not shown after one, as MS-DOS 6.22's XCOPY asks
+           (measured 2026-12-24, SH61 m622TRK, m622OW1, m622OWKc;
+           AFTER-REVIEW item 61 SD42).  The question came first, and the
+           name after a Y, until then. */
         if ( !opt.overwrite && !overwrite_all ) {
-            key = ask( M_OVERWRITE, dst, "YNA", 0 );
+            say_reading();
+            key = ask_over( dst );
             if ( key < 0 || broken ) {
                 return -1;
             }
@@ -467,13 +473,14 @@ static int do_file( const ENTRY *ent )
             if ( key == 'A' ) {
                 overwrite_all = 1;
             }
+            asked = 1;
         }
     }
 
     say_reading();
     if ( opt.full ) {
         out_msg( M_ARROW, src, dst );
-    } else if ( !opt.quiet ) {
+    } else if ( !opt.quiet && !asked ) {
         out_line( disp );
     }
     if ( opt.list ) {

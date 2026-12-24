@@ -118,6 +118,52 @@ int ask( const char *tmpl, const char *arg, const char *keys, int again )
     }
 }
 
+/* "Overwrite X (Yes/No/All)?", asked as MS-DOS 6.22's XCOPY asks it
+   (measured 2026-12-24, SH61 m622TRK, m622OWKc; AFTER-REVIEW item 61
+   SD42): on standard error.  A Y, N or A is shown as it was typed with
+   a backspace after it, so that the next one shows in its place; any
+   other key is not taken, an extended key's two bytes neither (m622F7
+   XF7: F7 is passed over).  Enter ends it, and the last one shown is
+   the answer; Enter before any is not taken.  Then the end of the
+   line, on standard error too.  Input that runs out ends it as Enter
+   would, and with nothing shown it is -1.  COPY asks the same way
+   (COMMAND.COM's cp_mayover).  One key answered it, on standard
+   output, until then. */
+int ask_over( const char *arg )
+{
+    static const char back = 8;
+    int key, up, answer = 0;
+    char shown;
+
+    in_prompt = 1;
+    err_prompt( M_OVERWRITE, arg );
+    for ( ;; ) {
+        if ( sys_break_hit() ) {            /* a ^C already on its way */
+            break_exit();
+        }
+        key = sys_read_key();
+        if ( key < 0 ) {
+            break;
+        }
+        if ( key == '\r' ) {
+            if ( answer ) {
+                break;
+            }
+            continue;
+        }
+        up = ch_upper( key );
+        if ( up == 'Y' || up == 'N' || up == 'A' ) {
+            shown = (char)key;
+            err_raw( &shown, 1 );
+            err_raw( &back, 1 );
+            answer = up;
+        }
+    }
+    in_prompt = 0;
+    err_raw( "\r\n", 2 );
+    return answer ? answer : -1;
+}
+
 /* ------------------------------------------------------------------ */
 /* the command line                                                    */
 /* ------------------------------------------------------------------ */
@@ -490,6 +536,12 @@ void xcopy_main( void )
         out_text( M_HELP );
         quit( EXIT_OK );
     }
+    /* "Overwrite" is not asked from a batch file or a /C command,
+       unless COPYCMD or the line says /-Y, as MS-DOS 6.22's XCOPY has
+       it (measured 2026-12-24, SH61 m622OW1 XB0-XC4, m622OWKc
+       XK0-XKB0; AFTER-REVIEW item 61 SQ26).  It was asked everywhere
+       until then. */
+    opt.overwrite = sys_in_batch();
     env = sys_getenv( "COPYCMD" );
     if ( env ) {
         parse_line( env, 1 );

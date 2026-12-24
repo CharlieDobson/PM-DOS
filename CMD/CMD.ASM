@@ -41,6 +41,9 @@ ASK_MAX         EQU     128             ; DATE's and TIME's answer, CR in:
                                         ; room (S61 m622DL2; AFTER-REVIEW
                                         ; item 61 S2), where it was 39
 ENV_SIZE        EQU     1024
+BM_ROOM         EQU     14              ; PMDOS_BATCH=1 and its NUL, past
+                                        ; ENV_SIZE: bm_on's entry fits a
+                                        ; full environment (2026-12-24)
 QVERB_MAX       EQU     128             ; a quoted verb (a long path)
 PATHDIR_MAX     EQU     128             ; one PATH= directory
 COPYBUF_SIZE    EQU     8192
@@ -222,6 +225,8 @@ ce_nosep:
 
         call    ky_init                 ; DOSKEY's pool: history and macros
         call    inherit_env             ; what CONFIG.SYS SET= left us
+        mov     esi,OFFSET bm_clear     ; not ours: whoever started us was
+        call    env_set                 ; running a batch file (bm_on)
         call    set_comspec             ; before AUTOEXEC can read it
         call    cmd_startup             ; /P, /C and AUTOEXEC.BAT
 
@@ -1972,8 +1977,13 @@ lit_xexe    db  '.EXE',0
 
 ;---------------------------------------------------------------------
 ; try_exec - EDX -> path.  CF set if it could not be run.
+;
+; XCOPY.EXE or MOVE.EXE started from a batch file or a /C command finds
+; PMDOS_BATCH=1 in its environment, and that is how the program knows
+; not to ask "Overwrite" (bm_on).
 ;---------------------------------------------------------------------
 try_exec:
+        call    bm_on
         mov     eax,OFFSET tail_buf
         mov     [parm_blk+4],eax
         mov     eax,OFFSET env_blk      ; a 16-bit child is given a copy of
@@ -1985,6 +1995,7 @@ try_exec:
         mov     ax,4B00h
         int     21h
         mov     byte ptr [in_child],0
+        call    bm_off                  ; flags and registers kept
         jc      te_out
 
         ; Latch the exit code.  21h/4Dh clears it as it reads, but a
@@ -2013,6 +2024,131 @@ te_out:
         ret
 te_broken:
         jmp     cmd_gohome
+
+;---------------------------------------------------------------------
+; RUN FROM A BATCH FILE, AS MS-DOS 6.22's PROGRAMS SEE IT (measured
+; 2026-12-24, SH61 m622TR1, m622TRK, m622PSK, m622OW1, m622OW2,
+; m622OWKc, m622OWKE, m622BXK, m622BXB; AFTER-REVIEW item 61 SQ26).
+; 6.22's XCOPY, MOVE and COPY do not ask "Overwrite" when the shell
+; that ran the program is running a batch file or a /C command: typed
+; at the prompt they ask, and from a batch file, from "COMMAND /C
+; XCOPY" typed or in a batch file, and from "COMMAND /C X.BAT" typed,
+; they do not.  Typed at the prompt of a second COMMAND.COM they ask,
+; one started from a batch file too, and from a batch file run there
+; they do not.  A box's shell at its prompt asks, and its batch file
+; does not.  What they go by is that shell's memory - no DOS call asks
+; for it: the calls they make are the same typed and in a batch file.
+;
+; A native program sees no memory but its own, so the shell says so in
+; the environment it gives the program: PMDOS_BATCH=1, put in for the
+; child and taken out again after it (bm_on, bm_off).  Only XCOPY.EXE
+; and MOVE.EXE are told, as only those two read it: no other program's
+; environment has the variable.
+; (Told all, ARGS, EXECTST and DPMITEST of RUNTESTS listed one more
+; variable and the 16-bit ones' PSPs moved up a paragraph, SH61 round 8
+; sh68.)  A shell does not keep one it was given (taken out after
+; inherit_env; COMMAND.COM's in_batchvar), as a new shell at its
+; prompt asks.
+;---------------------------------------------------------------------
+
+;---------------------------------------------------------------------
+; bat_like - CF set when this shell is running a batch file or a /C
+;            command: no "Overwrite" question for COPY, nor for what it
+;            runs.  Every register kept.
+;---------------------------------------------------------------------
+bat_like:
+        cmp     dword ptr [bat_cur],0
+        jne     blk_yes
+        cmp     byte ptr [c_once],0
+        je      blk_out                 ; (CF clear)
+blk_yes:
+        stc
+blk_out:
+        ret
+
+;---------------------------------------------------------------------
+; bm_on - EDX -> the program about to run.  PMDOS_BATCH=1 into env_blk
+;         for it when bat_like says so, the program is XCOPY.EXE or
+;         MOVE.EXE (bm_progs), and the name is not there already;
+;         bm_set says it was put in.  Every register kept.
+;
+; A full environment takes it all the same: BM_ROOM bytes past
+; ENV_SIZE are kept for this one entry, and bm_off takes the entry out
+; before the next line runs (SH61 round 8, LIM1).
+;---------------------------------------------------------------------
+bm_on:
+        mov     byte ptr [bm_set],0
+        call    bat_like
+        jnc     bmo_out
+        pushad
+        mov     esi,edx                 ; the name's last element
+        mov     edi,edx
+bmo_base:
+        lodsb
+        or      al,al
+        jz      bmo_cmp
+        cmp     al,'\'
+        je      bmo_elem
+        cmp     al,':'
+        jne     bmo_base
+bmo_elem:
+        mov     edi,esi
+        jmp     short bmo_base
+bmo_cmp:
+        mov     ebx,OFFSET bm_progs
+bmo_prog:
+        cmp     byte ptr [ebx],0
+        je      bmo_pop                 ; not one of them: nothing said
+        mov     esi,edi
+bmo_wch:
+        mov     al,[esi]
+        call    upcase
+        cmp     al,[ebx]
+        jne     bmo_skip
+        inc     esi
+        inc     ebx
+        or      al,al
+        jnz     bmo_wch
+        jmp     short bmo_tell
+bmo_skip:
+        mov     al,[ebx]                ; on past this name
+        inc     ebx
+        or      al,al
+        jnz     bmo_skip
+        jmp     short bmo_prog
+bmo_tell:
+        mov     esi,OFFSET bm_name
+        call    env_find
+        jnc     bmo_pop                 ; there already: left as it is
+        mov     esi,OFFSET bm_entry
+        add     dword ptr [env_lim],BM_ROOM     ; the room kept for it
+        call    env_set
+        pushfd
+        sub     dword ptr [env_lim],BM_ROOM
+        popfd
+        jc      bmo_pop                 ; no room: the child will ask
+        mov     byte ptr [bm_set],1
+bmo_pop:
+        popad
+bmo_out:
+        ret
+
+;---------------------------------------------------------------------
+; bm_off - PMDOS_BATCH out of env_blk again, if bm_on put it in.
+;          Every register and the flags kept.
+;---------------------------------------------------------------------
+bm_off:
+        pushfd
+        cmp     byte ptr [bm_set],0
+        je      bmf_out
+        pushad
+        mov     esi,OFFSET bm_clear
+        call    env_set
+        popad
+        mov     byte ptr [bm_set],0
+bmf_out:
+        popfd
+        ret
 
 ;---------------------------------------------------------------------
 ; ext_kind - the ASCIIZ at ESI against ext_tbl: CF clear and EAX = the
@@ -4841,9 +4977,12 @@ cmd_copy:
 ; it.  COPYCMD=/Y or /-Y overrides that default everywhere, and /Y or
 ; /-Y on the command line overrides COPYCMD.  The command line is read
 ; last, in cp_parse, so it simply writes over what is decided here.
+; "In a batch file" is as 6.22 has it, bat_like: a batch file or a /C
+; command (measured 2026-12-24, SH61 m622OW2 PB0-PC4, m622OWKc PKC0,
+; PKB0; AFTER-REVIEW item 61 SQ26).  "CMD /C COPY" asked until then.
         mov     byte ptr [cp_ovw],0     ; at the prompt: ask
-        cmp     dword ptr [bat_cur],0
-        je      cyo_env
+        call    bat_like
+        jnc     cyo_env
         mov     byte ptr [cp_ovw],1     ; in a batch file: do not
 cyo_env:
         mov     esi,OFFSET env_copycmd
@@ -6351,9 +6490,18 @@ cpx_decljoin:
 ; of what it was asked to do.  All answers "yes" for the rest of this
 ; COPY, as it does in DOS.
 ;
-; The key is read through 08h, from standard input, so an answer can
-; be redirected in like any other; a ^Z there - an input file that has
-; run out - is taken as No rather than read for ever.
+; The keys are read through 08h, from standard input, so an answer can
+; be redirected in like any other.  THE ANSWER IS TAKEN AS MS-DOS
+; 6.22'S COPY TAKES IT (measured 2026-12-13 and 2026-12-24, SH61
+; m622OWKc; AFTER-REVIEW item 61 SQ26), and as COMMAND.COM's cp_mayover
+; takes it: Y, N or A is shown as it was typed with a backspace after
+; it, so the next one shows in its place; other keys are not taken, an
+; extended key's two bytes neither (m622F7 PF7, QF7: F7, 0 then 41h, is
+; passed over); Enter ends it, and the last one shown counts; Enter
+; before any is not taken.  A ^Z - an input file that has run out -
+; ends it as Enter would, and with nothing shown it is No rather than
+; read for ever.  The first Y, N or A was the answer, with no Enter,
+; until then, and F7's 41h was an A (b9F7 PF7).
 ;---------------------------------------------------------------------
 cp_mayover:
         cmp     byte ptr [cp_ovw],0
@@ -6373,30 +6521,48 @@ cp_mayover:
         call    print_asciiz
         mov     edx,OFFSET msg_ovw2
         call    print
+        mov     byte ptr [cp_answer],0
 cmo_key:
         mov     ah,08h
         int     21h
         cmp     al,3
         je      cmo_break
         cmp     al,1Ah
-        jne     cmo_upper
-        mov     al,'N'
-cmo_upper:
+        je      cmo_done                ; the input has run out
+        cmp     al,13
+        je      cmo_enter
+        or      al,al
+        jnz     cmo_char
+        mov     ah,08h                  ; an extended key: its second
+        int     21h                     ; byte is no answer either
+        jmp     short cmo_key
+cmo_char:
+        mov     dl,al                   ; as it was typed
         call    upcase
         cmp     al,'Y'
-        je      cmo_ans
+        je      cmo_take
         cmp     al,'N'
-        je      cmo_ans
+        je      cmo_take
         cmp     al,'A'
-        jne     cmo_key                 ; anything else: ask again, silently
-        mov     byte ptr [cp_ovw],1
-cmo_ans:
-        mov     dl,al
+        jne     cmo_key                 ; anything else: not taken
+cmo_take:
+        mov     [cp_answer],al
         call    out_dl
+        mov     dl,8
+        call    out_dl
+        jmp     short cmo_key
+cmo_enter:
+        cmp     byte ptr [cp_answer],0
+        je      cmo_key
+cmo_done:
         call    put_crlf
         call    err_off
-        cmp     dl,'N'
-        je      cmo_no
+        mov     al,[cp_answer]
+        cmp     al,'Y'
+        je      cmo_yes
+        cmp     al,'A'
+        jne     cmo_no                  ; N, or nothing
+        mov     byte ptr [cp_ovw],1
 cmo_yes:
         clc
         ret
@@ -9071,6 +9237,15 @@ es_measure:
         lodsb                           ; ESI ends up past the entry
         or      al,al
         jnz     es_measure
+        ; THE LAST ENTRY'S REMOVAL READ PAST THE END: the empty string
+        ; that ends the block was moved down, and then the bytes after
+        ; it were read as entries until two NULs came - old ones from a
+        ; longer block, up to past env_blk (2026-12-24, SH61 round 8;
+        ; bm_off takes the last entry out after each XCOPY or MOVE a
+        ; batch file runs).  The end is looked for before each entry now.
+es_slnext:
+        cmp     byte ptr [esi],0        ; the empty string: the end
+        je      es_slend
 es_slide:
         mov     al,[esi]
         mov     [edi],al
@@ -9078,10 +9253,10 @@ es_slide:
         inc     esi
         or      al,al
         jnz     es_slide                ; keep going inside a string
-        cmp     byte ptr [esi],0        ; two NULs = end of block moved
-        jne     es_slide
-        mov     byte ptr [edi],0
-        pop     esi
+        jmp     short es_slnext
+es_slend:
+        mov     word ptr [edi],0        ; two, for a block left empty:
+        pop     esi                     ; 4Bh copies up to two NULs
 
 es_removed:
         ; nothing to add if the value part is empty
@@ -9120,7 +9295,7 @@ es_len:
         mov     eax,edi
         add     eax,ecx
         inc     eax
-        cmp     eax,OFFSET env_blk + ENV_SIZE
+        cmp     eax,[env_lim]
         jae     es_full
 es_copy:
         lodsb
@@ -10843,6 +11018,13 @@ msg_copied  db  ' file(s) copied',13,10,'$'
 msg_ovw1    db  'Overwrite ','$'
 msg_ovw2    db  ' (Yes/No/All)?','$'
 env_copycmd db  'COPYCMD',0
+bm_name     db  'PMDOS_BATCH',0         ; the shell is running a batch
+bm_entry    db  'PMDOS_BATCH=1',0       ; file or a /C command (bm_on)
+bm_clear    db  'PMDOS_BATCH=',0
+bm_progs    db  'XCOPY.EXE',0,'MOVE.EXE',0,0    ; the ones told (bm_on)
+bm_set      db  0                       ; bm_on put bm_entry in
+env_lim     dd  OFFSET env_blk + ENV_SIZE   ; env_set's room: bm_on's
+                                        ; entry may use BM_ROOM more
 msg_self    db  'File cannot be copied onto itself',13,10,'$'
 msg_lost    db  'Content of destination lost before copy',13,10,'$'
 msg_binread db  'Cannot read a device in binary mode',13,10,'$'
@@ -10992,6 +11174,7 @@ cp_todir    db  0                       ; the destination is a place
 cp_concat   db  0                       ; ...so there is one output
 cp_opened   db  0                       ; and it is already open
 cp_ovw      db  0                       ; replace without asking: /Y
+cp_answer   db  0                       ; cp_mayover's Y, N or A so far
 cp_iswild   db  0                       ; the source item is a pattern
 cp_xbin     db  CP_MAXITEM dup(0)       ; /B was typed for the item
 cp_srcxb    db  0                       ; ...for the source being read now
@@ -11161,7 +11344,7 @@ SCRATCH_MAX     EQU     176             ; wider than a CONFIG.SYS line, so
 _CMD    ENDS
 _CMDB   SEGMENT
 set_scratch db  SCRATCH_MAX dup(?)
-env_blk     db  ENV_SIZE dup(?)
+env_blk     db  ENV_SIZE + BM_ROOM dup(?)
 copy_buf    db  COPYBUF_SIZE dup(?)
 _CMDB   ENDS
 _CMD    SEGMENT

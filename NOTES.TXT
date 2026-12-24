@@ -51111,3 +51111,88 @@ matched 137 on each CPU row, both display rows and every NLSTESTS row.
 RMDOS.SYS and SMBFS.SYS and HD32 with PMDOS.SYS, RMDOS.SYS and
 SMBFS.SYS (kernel round 8's files too), and PMDOS.IMG whole from
 IMAGES; the VM's boot check the same as the last but PMDOS.SYS's 4K.
+COPY, XCOPY AND MOVE ASK "OVERWRITE" AT THE PROMPT, NOT IN A BATCH FILE
+OR A /C COMMAND, AS MS-DOS 6.22'S; COMMAND.COM'S TIME AND A MISSING
+DRIVE AS 6.22 (2026-12-24; AFTER-REVIEW.TXT item 61 SQ26 (SD42), SD50,
+SD51, SD21, SD17; C:\Temp\pmk\sh61\SH61.TXT, ROUND 8)
+  - 6.22's XCOPY, MOVE and COPY do not ask before they replace a file
+when the shell that ran them is running a batch file or a /C command,
+unless COPYCMD or the line says /-Y.  Typed at the prompt they ask;
+"COMMAND /C XCOPY" and "COMMAND /C X.BAT" typed at the prompt do not.
+A WfW box's shell at its prompt asks.  They read that shell's memory
+for it, with no DOS call: TRC.COM traces every INT 21h and 2Fh, and the
+calls are the same typed and in a batch file; PSPX.COM dumps show
+PSP:16h names the shell that ran the program, and the first shell's
+block differs typed and in a batch file.
+  - XCOPY.EXE and MOVE.EXE see no shell's memory, so the shell says so
+in the child's environment: PMDOS_BATCH=1.  CMD.EXE puts it in before
+it starts XCOPY.EXE or MOVE.EXE from a batch file or a /C command and
+takes it out after (try_exec: bm_on, bm_off); no other program is
+given it, and 14 bytes are kept past the 1,024 so that a full
+environment takes it too.  COMMAND.COM started with /C puts it in its
+own environment at start (in_batchvar, in the start-up code the stack
+overlays: no resident bytes).  A shell started any other way takes it
+out, so a new shell at its prompt asks.
+  - XCOPY does not ask in a batch file or a /C command now, and asks
+"Overwrite X (Yes/No/All)?" on standard error, after "Reading source
+file(s)...", and lists no name for a file it asked about, as 6.22.  The
+question was on standard output: in a batch file with the output
+redirected it waited for a key nobody could see.
+  - MOVE does not ask in a batch file or a /C command now, reads
+COPYCMD (its help said it did), and asks "Overwrite X (Yes/No/All)?" on
+standard error.  It asked "Replace X (Yes/No/All)? " on standard output
+everywhere.
+  - CMD.EXE's COPY goes by the same rule: "CMD /C COPY" over a file
+does not ask now, as 6.22's "COMMAND /C COPY".  COMMAND.COM's COPY had
+6.22's rule already.
+  - XCOPY, MOVE and CMD.EXE's COPY take the answer as 6.22 and
+COMMAND.COM do: Y, N or A shown as typed with a backspace after it,
+other keys passed over (an extended key's two bytes too: F7 was an A in
+CMD.EXE; 6.22's MOVE takes F7 for an A, and this MOVE does not), ENTER
+ends it and the last one counts.  The first Y, N or A was the answer,
+with no ENTER.  MOVE does not wait at the end of an answer file, where
+6.22's MOVE waits for ever.
+  - CMD.EXE's env_set read past the end of the environment when it took
+out the last variable, and could move stale bytes down behind the end.
+  - COMMAND.COM's TIME takes a separator with nothing after it ("9:",
+"8:19:", "9:p") and '.' between the parts in every country, and "TIME
+9 p" is "Invalid time", in all 40 countries, as 6.22 and CMD.EXE.
+  - COMMAND.COM says "Invalid drive specification" for a command on a
+drive that is not there ("Q:NOSUCH"), as 6.22 and CMD.EXE.  It said
+"Bad command or file name".
+  Not done (SH61.TXT ROUND 8, NEW DIFFERENCES): a batch file run at the
+prompt of a COMMAND.COM started without /C does not tell XCOPY and
+MOVE (bm_on's job in COMMAND.COM's resident EXEC: about 50 bytes; 10
+are free).  XCOPY and MOVE do not run in a WfW box at all.
+TCPIP.SYS's check that its name is not taken (item 63 Q-C (b)):
+designed, about 450-600 bytes, not done.
+  Routines: CMD.ASM cmd_entry, try_exec, cmd_copy, cp_mayover, env_set
+changed; bat_like, bm_on, bm_off new.  COMMAND.COM parse_time,
+time_sep, rx_bad changed; in_batchvar new.  XCOPY do_file, xcopy_main
+changed; ask_over, err_prompt, err_raw, sys_in_batch new.  MOVE mv_ask
+changed; mv_env, env_get, eputz, eputc, in_eof new.
+  Files: CMD\CMD.ASM, CMD\COMMAND\BUILTIN.INC, COMMAND.ASM, INIT16.INC,
+CMD\MOVE\MOVE.ASM, CMD\XCOPY\COPY.C, MAIN.C, MSG.C, MSG.H, SYS.H,
+SYS_D32.C, XCOPY.H.
+  NEW SIZES: BIN\CMD.EXE 50,819 (50,489).  BIN\COMMAND.COM 39,067
+(39,009); its resident part stays 2,008 paragraphs (resident_end
+7176h).  BIN\MOVE.EXE 7,577 (7,245).  BIN\XCOPY.EXE 16,850 (16,594).
+No other file in BIN changed.
+Merged here on 4f4ee4e: the twelve files the agent's byte for byte;
+BIN\CMD.EXE, COMMAND.COM, MOVE.EXE and XCOPY.EXE the agent's byte for
+byte, no other file in BIN changed (SETUP.EXE the same size and
+sources; Defender removed the agent's copy and the scratch copy it was
+to be compared with, so the comparison was not made).  Help: the
+agent's words in DISK\HELP\10INTERN.TXT (COPY: asking before
+replacing), 11INTERN.TXT (TIME: a separator at the end; a colon or a
+period between the parts) and 21EXTERN.TXT (MOVE: /-Y and asking
+before replacing; XCOPY: asking before replacing); DISK\HELP.HLP
+344,367 bytes.  RUNTESTS: a plain run matched 137 on each CPU row,
+both display rows and every NLSTESTS row; no baseline moved.  375
+warnings.  IMAGES; the VM's HD16 and HD32 with CMD.EXE, COMMAND.COM,
+MOVE.EXE, XCOPY.EXE and HELP.HLP, and PMDOS.IMG and PMDOS2.IMG whole
+from IMAGES.  The VM's boot check the same as the last but one cluster
+fewer free and free expanded memory 28,272 KB (28,336): the larger
+HELP.HLP alone gives the same 64 KB on the old files (the disk cache's
+blocks fall differently; XMS used and free the same), so it is the
+layout, not the code.

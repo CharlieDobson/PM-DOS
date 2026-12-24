@@ -713,14 +713,21 @@ dirname2
     Replaces a file at the destination without asking.
 
 /-Y
-    Asks before replacing one.  This is what MOVE does unless /Y is
-    given or COPYCMD holds /Y.
+    Asks before replacing one.  This is what MOVE does at the
+    prompt, unless /Y is given or COPYCMD holds /Y.  In a batch
+    file, or in a command run by CMD /C or COMMAND /C, MOVE asks
+    only with /-Y, given or in COPYCMD.
 
 {b}Related Commands{p}
 
 To copy instead of moving, see [[COPY]] and [[XCOPY]].  To rename
 without moving, see [[REN]].
 #notes
+{b}Asking before replacing{p}
+
+Answer Y, N or A, then press ENTER.  A is yes for this file and
+every file after it in the same MOVE.
+
 {b}On one drive, nothing is copied{p}
 
 A file moved within a drive is moved by changing the directories, in
@@ -3095,10 +3102,13 @@ copied.
 Names are copied as they are on the disk, long ones included.  /N
 copies under the short names, for a disk that cannot hold long ones.
 
-{b}COPYCMD{p}
+{b}Asking before replacing{p}
 
-SET COPYCMD=/Y stops the asking before files are replaced, for XCOPY
-as for COPY and MOVE.
+At the prompt XCOPY asks before it writes over a file.  In a batch
+file, or in a command run by CMD /C or COMMAND /C, it does not
+ask.  SET COPYCMD=/Y stops the asking, for XCOPY as for COPY and
+MOVE; /-Y asks, in a batch file too.  Answer Y, N or A, then press
+ENTER.
 
 {b}The exit code{p}
 

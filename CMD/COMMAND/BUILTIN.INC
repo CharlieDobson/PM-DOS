@@ -1590,24 +1590,35 @@ ds_ok:
 
 ;---------------------------------------------------------------------
 ; parse_time - SI -> h[:m[:s[.cc]]][a|p].  Set it; CF if it is not one.
+;
+; A SEPARATOR WITH NOTHING AFTER IT IS A TIME, and what is missing is 0:
+; MS-DOS 6.22 sets 9:00 for "9:" and 8:19 for "8:19:" in each of the 40
+; countries of COUNTRY.DEF (measured 2026-12-24, SH61 m622T7001-T7421
+; cases 15, 16, 25, 26), 11:00 for "11: ", 9:30 for "9:30:", 21:00 for
+; "9:p" and 20:19 for "8:19:p" (m622T7B001; m622T7B049 the same but
+; for the a or p, which a 24-hour country refuses).  AFTER-REVIEW item
+; 61 SD50; they were "Invalid time" until then.  AN a OR p GOES STRAIGHT
+; AFTER AN HOUR ALONE: 6.22 takes "10p" and says "Invalid time" for "9
+; p" (m622T7B001, SD51), which set 21:00 here.  CMD.EXE's time_set does
+; the same.
 ;---------------------------------------------------------------------
 parse_time:
-        mov     word ptr [ptn_h],0
-        mov     word ptr [ptn_m],0
-        mov     word ptr [ptn_s],0
-        mov     word ptr [ptn_c],0
         call    get_num
         jc      ptm_bad
         mov     [ptn_h],ax
+        xor     ax,ax                   ; no minutes, seconds or
+        mov     [ptn_m],ax              ; hundredths yet
+        mov     [ptn_s],ax
+        mov     [ptn_c],ax
         call    time_sep
-        jc      ptm_ap
+        jc      ptm_apat                ; the hour alone
         call    get_num
-        jc      ptm_bad
+        jc      ptm_ap                  ; nothing after the separator
         mov     [ptn_m],ax
         call    time_sep
         jc      ptm_ap
         call    get_num
-        jc      ptm_bad
+        jc      ptm_ap
         mov     [ptn_s],ax
         ; THE HUNDREDTHS FOLLOW '.' OR ',' IN EVERY COUNTRY, as MS-DOS
         ; 6.22's TIME takes "1:26:30,40" under 001 and 044 as under 049
@@ -1629,6 +1640,7 @@ ptm_cs:
         mov     [ptn_c],ax
 ptm_ap:
         call    skip_bl
+ptm_apat:
         mov     al,[si]
         call    upcase
         cmp     al,'A'
@@ -1674,9 +1686,17 @@ ptm_bad:
         stc
         ret
 
+; time_sep - past the separator at SI and CF clear, or CF: ':' or '.' in
+;            every country, as MS-DOS 6.22's TIME takes "13.06.00" and
+;            "5.22.30" under 001 and 049 as under 039 (measured
+;            2026-12-24, SH61 m622T001-T358, m622T7001-T7421 cases 19,
+;            21, 22; AFTER-REVIEW item 61 SD21), or the country's own.
+;            Only a '.' country took '.' here until then.
 time_sep:
         mov     al,[si]
         cmp     al,':'
+        je      ts_ok
+        cmp     al,'.'
         je      ts_ok
         cmp     al,[ctry_tsep]
         je      ts_ok

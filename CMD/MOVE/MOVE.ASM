@@ -9,8 +9,11 @@
 ;   MOVE C:\WORK D:\ARCHIVE   ...and what this one will NOT do; see below
 ;   MOVE OLDDIR NEWDIR        rename a directory
 ;
-;   /Y    do not ask before replacing a file at the destination
-;   /-Y   ask, which is the default and is what /Y turns off
+;   /Y    do not ask before replacing a file at the destination, which
+;         is the default in a batch file
+;   /-Y   ask, which is the default at the prompt
+;
+;   COPYCMD=/Y or /-Y sets either, and the line overrides COPYCMD.
 ;
 ; ONE CALL DOES THE WHOLE JOB WHEN BOTH ENDS ARE ON ONE VOLUME.  The
 ; kernel's 21h/56h is a rename that moves: it copies the directory
@@ -114,7 +117,8 @@ mv_entry:
         mov     eax,1A00h
         int     21h
 
-        call    mv_parse
+        call    mv_env                  ; COPYCMD and the batch file first:
+        call    mv_parse                ; the line has the last word
         jc      mv_usage
 
         cmp     byte ptr [opt_help],0
@@ -577,7 +581,8 @@ mvo_clear:
         ; prompt above has already been answered, so the attribute is
         ; cleared to carry out an instruction that has been given, not
         ; to get around one.  With /Y the instruction was given on the
-        ; command line.  Only the bits 4301h may set go back: a disk can
+        ; command line, in COPYCMD or by the batch file that ran the
+        ; line.  Only the bits 4301h may set go back: a disk can
         ; carry 40h or 80h, and 4301h refuses a CX with either (5), as
         ; MS-DOS does.
         movzx   ecx,word ptr [tgt_attr]
@@ -883,18 +888,28 @@ mva_delerr:
 ; mv_ask - something is already at the destination.  CF set = leave it
 ;          alone.
 ;
-; THE PROMPT IS THE DEFAULT AND /Y IS THE OVERRIDE, which is the other
-; way round from COPY in this shell - COPY overwrites without asking
-; and always has.  The asymmetry is deliberate and is about what is
-; lost: a COPY that overwrites destroys one file, and a MOVE that
-; overwrites destroys one file AND takes away the only other copy of
-; the one that replaced it.
+; THE QUESTION IS ASKED WHERE MS-DOS 6.22's MOVE ASKS IT, and as COPY
+; and XCOPY ask it (measured 2026-12-24, SH61 m622OW2 MB0-MC4, m622OWKc
+; MK0-MKB0; AFTER-REVIEW item 61 SQ26): at the prompt, and not from a
+; batch file or a /C command (mv_env); COPYCMD's /Y or /-Y, and then
+; the line's, decide over both.  It was asked everywhere but under /Y
+; until then.
 ;
-; The key is read with 0Ch/08h - flush, then read - so that a keystroke
-; typed before the question was asked cannot answer it.  08h and not
-; 01h: the answer is echoed below, once, as the capital the code
-; matched, and 01h echoed it as well - "yY" on the 5x86 (2026-11-01).
-; A key that answers nothing is not shown at all.
+; "Overwrite X (Yes/No/All)?" and its answer go to standard error, and
+; the answer is taken as 6.22 takes it: Y, N or A is shown as it was
+; typed with a backspace after it, so that the next one shows in its
+; place; other keys are not taken, an extended key's two bytes
+; neither; Enter ends it, and the last one shown counts; Enter before
+; any is not taken.  Then the end of the line.  (6.22's MOVE takes an
+; extended key's second byte as a key: F7, 0 then 41h, is an A there,
+; and Enter after it replaces the file - m622F7 MF7.  Not copied: a
+; function key does not say All here, as it does not in 6.22's COPY
+; and XCOPY.)  Input that can give nothing more (in_eof) ends it as
+; Enter would, and with nothing shown it is No - where 6.22's MOVE
+; waits at the end of a file for ever (m622OW1 MBF2).  0Ch first, so
+; that a key typed before the question cannot answer it.  "Replace X
+; (Yes/No/All)? " on standard output, the first Y, N or A the answer
+; and Escape a No, until then.
 ;=====================================================================
 mv_ask:
         push    eax
@@ -905,14 +920,28 @@ mv_ask:
         jne     mvk_yes
 
         mov     edx,OFFSET msg_over
-        call    puts
+        call    eputz
         mov     edx,OFFSET tgt_path
-        call    putz
+        call    eputz
         mov     edx,OFFSET msg_over2
-        call    puts
-mvk_key:
-        mov     eax,0C08h
+        call    eputz
+        mov     byte ptr [answer],0
+        mov     eax,0C00h               ; the keys typed ahead: gone
         int     21h
+mvk_key:
+        call    in_eof
+        jc      mvk_done
+        mov     eax,0800h
+        int     21h
+        cmp     al,13
+        je      mvk_enter
+        or      al,al
+        jnz     mvk_char
+        mov     eax,0800h               ; an extended key's second byte
+        int     21h
+        jmp     short mvk_key
+mvk_char:
+        mov     ah,al                   ; as it was typed
         cmp     al,'a'
         jb      mvk_kup
         cmp     al,'z'
@@ -920,32 +949,130 @@ mvk_key:
         sub     al,20h
 mvk_kup:
         cmp     al,'Y'
-        je      mvk_ky
+        je      mvk_take
         cmp     al,'N'
-        je      mvk_kn
+        je      mvk_take
         cmp     al,'A'
-        je      mvk_ka
-        cmp     al,27                   ; Escape is No, as it is
-        je      mvk_kn                  ; everywhere else
+        jne     mvk_key                 ; anything else: not taken
+mvk_take:
+        mov     [answer],al
+        mov     al,ah
+        call    eputc
+        mov     al,8
+        call    eputc
         jmp     short mvk_key
-mvk_ka:
+mvk_enter:
+        cmp     byte ptr [answer],0
+        je      mvk_key
+mvk_done:
+        mov     edx,OFFSET msg_eol
+        call    eputz
+        mov     al,[answer]
+        cmp     al,'Y'
+        je      mvk_yes
+        cmp     al,'A'
+        jne     mvk_no                  ; N, or nothing
         mov     byte ptr [all_yes],1
-mvk_ky:
-        call    putc                    ; echo the answer, then a line
-        call    crlf
-        jmp     short mvk_yes
-mvk_kn:
-        mov     al,'N'                  ; Escape is shown as the No it is
-        call    putc
-        call    crlf
-        pop     edx
-        pop     eax
-        stc
-        ret
 mvk_yes:
         pop     edx
         pop     eax
         clc
+        ret
+mvk_no:
+        pop     edx
+        pop     eax
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; mv_env - what the environment says before the line does: /Y from a
+;          batch file or a /C command (PMDOS_BATCH, which the shell
+;          gives a child - CMD.EXE's bm_on, COMMAND.COM's in_batchvar),
+;          and then COPYCMD's /Y or /-Y,
+;          the last of them, as 6.22's MOVE reads COPYCMD (m622OW2 MB1,
+;          MB2).  COPYCMD was not read until then, though the help
+;          below said it was.  Anything else in COPYCMD is passed over,
+;          as COPY passes over it.
+;---------------------------------------------------------------------
+mv_env:
+        pushad
+        mov     edi,OFFSET env_batch
+        call    env_get
+        jc      mve_cc
+        mov     byte ptr [opt_yes],1
+mve_cc:
+        mov     edi,OFFSET env_copycmd
+        call    env_get
+        jc      mve_out
+mve_scan:
+        mov     al,[esi]
+        or      al,al
+        jz      mve_out
+        inc     esi
+        cmp     al,'/'
+        jne     mve_scan
+        mov     ah,1                    ; AH = what a Y here says
+        mov     al,[esi]
+        cmp     al,'-'
+        jne     mve_y
+        mov     ah,0
+        mov     al,[esi+1]
+mve_y:
+        and     al,0DFh                 ; either case
+        cmp     al,'Y'
+        jne     mve_scan
+        mov     [opt_yes],ah
+        jmp     short mve_scan
+mve_out:
+        popad
+        ret
+
+;---------------------------------------------------------------------
+; env_get - EDI -> "NAME=", in capitals.  CF clear and ESI -> the value
+;           when the environment has it, the name in either case; CF
+;           set when it has not.
+;---------------------------------------------------------------------
+env_get:
+        push    eax
+        push    edx
+        mov     esi,ds:[SLOT_PSP + PSP_ENV]
+        or      esi,esi
+        jz      eg_miss                 ; no environment at all
+eg_str:
+        cmp     byte ptr [esi],0
+        je      eg_miss                 ; the empty string ends the block
+        mov     edx,edi
+eg_cmp:
+        mov     ah,[edx]
+        or      ah,ah
+        jz      eg_hit                  ; the whole name and its '='
+        mov     al,[esi]
+        cmp     al,'a'
+        jb      eg_cup
+        cmp     al,'z'
+        ja      eg_cup
+        sub     al,20h
+eg_cup:
+        cmp     al,ah
+        jne     eg_skip
+        inc     esi
+        inc     edx
+        jmp     short eg_cmp
+eg_skip:
+        mov     al,[esi]                ; on past this string
+        inc     esi
+        or      al,al
+        jnz     eg_skip
+        jmp     short eg_str
+eg_hit:
+        pop     edx
+        pop     eax
+        clc
+        ret
+eg_miss:
+        pop     edx
+        pop     eax
+        stc
         ret
 
 ;=====================================================================
@@ -1287,6 +1414,39 @@ mvw_say:
 
         CQ_CRLF crlf
 
+        CQ_INEOF in_eof
+
+;--- eputz - an ASCIIZ at EDX to standard error, by 40h; eputc - AL.
+;--- The question and its answer go there (mv_ask).  Every register
+;--- kept.
+eputc:
+        mov     [echar],al
+        push    edx
+        mov     edx,OFFSET echar
+        push    ecx
+        mov     ecx,1
+        jmp     short epz_put
+eputz:
+        push    edx
+        push    ecx
+        xor     ecx,ecx
+epz_len:
+        cmp     byte ptr [edx+ecx],0
+        je      epz_put
+        inc     ecx
+        jmp     short epz_len
+epz_put:
+        push    eax
+        push    ebx
+        mov     ebx,2
+        mov     eax,4000h
+        int     21h
+        pop     ebx
+        pop     eax
+        pop     ecx
+        pop     edx
+        ret
+
 ;--- putdec - EAX in decimal, no padding
 putdec:
         push    eax
@@ -1396,7 +1556,9 @@ trunc       db  0                       ; the name pool filled up
 it_wild     db  0
 it_mask     db  0
 it_any      db  0                       ; this item matched something
-            db  0                       ; pad to a dword
+answer      db  0                       ; mv_ask's Y, N or A so far
+echar       db  0                       ; eputc's character
+            db  0,0,0                   ; pad to a dword
 
 nitems      dd  0
 item_ix     dd  0
@@ -1442,8 +1604,11 @@ msg_copied  db  'Copied, but could not remove $'
 msg_self    db  'File cannot be moved onto itself',13,10,'$'
 msg_needdir db  'The destination has to be a directory when more than '
             db  'one file is moved',13,10,'$'
-msg_over    db  'Replace $'
-msg_over2   db  ' (Yes/No/All)? $'
+msg_over    db  'Overwrite ',0          ; ASCIIZ: eputz says them
+msg_over2   db  ' (Yes/No/All)?',0
+msg_eol     db  13,10,0
+env_batch   db  'PMDOS_BATCH=',0
+env_copycmd db  'COPYCMD=',0
 
 msg_e2      db  'no such file$'
 msg_e3      db  'no such directory$'

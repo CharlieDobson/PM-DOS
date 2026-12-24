@@ -1125,10 +1125,14 @@ diskette, see <\aDISKCOPY\vDISKCOPY\v>.
  
 \bAsking before replacing\p
 
-COPY asks before it writes over a file, unless /Y is given or the
-COPYCMD environment variable holds /Y.  SET COPYCMD=/Y stops the
-asking for every COPY; /-Y on the command line asks again for that
-one.
+At the prompt COPY asks before it writes over a file.  In a batch
+file, or in a command run by CMD /C or COMMAND /C, it does not
+ask.  /Y on the command line or in the COPYCMD environment
+variable stops the asking; /-Y asks, in a batch file too.  The
+command line wins over COPYCMD.
+
+Answer Y, N or A, then press ENTER.  A is yes for this file and
+every file after it in the same COPY.
 
 \bJoining files\p
 
@@ -2808,7 +2812,8 @@ Press ENTER to keep it.
 
 hh[:mm[:ss[.hh]]]
     The time to set, on the 24-hour clock.  What is left out is 0, so
-    TIME 14 sets 14:00.  For a 12-hour time, add a or p, as in 2:20p.
+    TIME 14 sets 14:00.  A separator at the end is taken: TIME 9:
+    sets 9:00.  For a 12-hour time, add a or p, as in 2:20p.
     A country that keeps a 24-hour clock (COUNTRY= in CONFIG.SYS) takes
     no a or p.
 
@@ -2838,8 +2843,9 @@ is off.  Files are stamped with it.
 \bThe separator\p
 
 COUNTRY= in CONFIG.SYS chooses the character between the hours and
-the minutes when the time is shown.  Typing it, a colon always works.
-A period or a comma goes before the hundredths.
+the minutes when the time is shown.  Typing the time, a colon or a
+period works between the parts as well.  A period or a comma goes
+before the hundredths.
  
                                      
 .context TIME--Examples
@@ -6390,8 +6396,10 @@ dirname2
     Replaces a file at the destination without asking.
 
 /-Y
-    Asks before replacing one.  This is what MOVE does unless /Y is
-    given or COPYCMD holds /Y.
+    Asks before replacing one.  This is what MOVE does at the
+    prompt, unless /Y is given or COPYCMD holds /Y.  In a batch
+    file, or in a command run by CMD /C or COMMAND /C, MOVE asks
+    only with /-Y, given or in COPYCMD.
 
 \bRelated Commands\p
 
@@ -6407,6 +6415,11 @@ without moving, see <\aREN\vREN\v>.
  
                                MOVEÄÄNotes
  
+\bAsking before replacing\p
+
+Answer Y, N or A, then press ENTER.  A is yes for this file and
+every file after it in the same MOVE.
+
 \bOn one drive, nothing is copied\p
 
 A file moved within a drive is moved by changing the directories, in
@@ -9591,10 +9604,13 @@ copied.
 Names are copied as they are on the disk, long ones included.  /N
 copies under the short names, for a disk that cannot hold long ones.
 
-\bCOPYCMD\p
+\bAsking before replacing\p
 
-SET COPYCMD=/Y stops the asking before files are replaced, for XCOPY
-as for COPY and MOVE.
+At the prompt XCOPY asks before it writes over a file.  In a batch
+file, or in a command run by CMD /C or COMMAND /C, it does not
+ask.  SET COPYCMD=/Y stops the asking, for XCOPY as for COPY and
+MOVE; /-Y asks, in a batch file too.  Answer Y, N or A, then press
+ENTER.
 
 \bThe exit code\p
 

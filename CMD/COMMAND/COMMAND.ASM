@@ -1579,7 +1579,15 @@ run_external:
         jmp     exec_program
 rx_bat:
         jmp     batch_start
+        ; A DRIVE THAT IS NOT THERE is said as that: "Q:NOSUCH" with no Q:
+        ; is "Invalid drive specification" on standard error, a path or an
+        ; extension after it or not, as MS-DOS 6.22 says it (measured
+        ; 2026-12-24, SH61 m622Q5 Q1-Q8; AFTER-REVIEW item 61 SD17), and
+        ; as CMD.EXE's ext_drive does.  It was "Bad command or file name".
 rx_bad:
+        mov     si,OFFSET verb_buf
+        call    drive_gone
+        jc      say_baddrv
         mov     si,OFFSET msg_badcmd
         jmp     puts_err
 

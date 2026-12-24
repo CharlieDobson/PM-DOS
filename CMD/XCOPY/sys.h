@@ -35,6 +35,7 @@ int   sys_read_key( void );                 /* no echo; -1 at end of a file */
 int   sys_break_hit( void );
 void  sys_break_abandon( void );            /* from inside the handler */
 int   sys_name_is_device( const char *path );   /* a character device by name */
+int   sys_in_batch( void );                 /* run from a batch file or a /C command */
 
 int   sys_get_verify( void );
 void  sys_set_verify( int on );

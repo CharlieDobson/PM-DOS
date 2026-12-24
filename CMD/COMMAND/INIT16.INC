@@ -57,6 +57,7 @@ in_verok:
         call    in_switches
         call    in_country
         call    in_env
+        call    in_batchvar
         cmp     byte ptr [in_comdir],0
         je      in_nocomspec
         cmp     byte ptr [permanent],0
@@ -411,6 +412,39 @@ ie_keep:
         ret
 
 ;---------------------------------------------------------------------
+; in_batchvar - PMDOS_BATCH=1 in our own environment for /C, and out of
+;               it for any other start.
+;
+; MS-DOS 6.22's XCOPY, MOVE and COPY do not ask "Overwrite" when the
+; shell that ran the program is running a batch file or a /C command:
+; "COMMAND /C XCOPY" typed does not ask, and XCOPY typed at the prompt
+; of a COMMAND.COM started from a batch file asks (measured 2026-12-24,
+; SH61 m622OWKc XKC0, XKB0, m622OWKE XKJ0-PKJ0, m622BXK, m622BXB;
+; AFTER-REVIEW item 61 SQ26).  XCOPY.EXE and MOVE.EXE learn the state
+; from PMDOS_BATCH (CMD.EXE's bm_on), and a /C shell runs nothing but
+; its one command, so every program it starts is told.  Set here, in
+; the part the stack overlays, the entry costs the resident part
+; nothing.  A batch file run at the prompt of a COMMAND.COM started
+; without /C says nothing to XCOPY and MOVE: that is done at each EXEC,
+; and the resident part has no room for the code (about 50 bytes;
+; m622OWKE XKA1, MKA1).  When the environment is too full for the
+; entry, the environment is left as it is.
+;---------------------------------------------------------------------
+in_batchvar:
+        mov     si,OFFSET in_bmoff
+        cmp     byte ptr [single_mode],SM_C
+        jne     ibv_set
+        call    env_end                 ; AX = where the new entry would go
+        add     ax,15                   ; PMDOS_BATCH=1, its NUL, the end
+        cmp     ax,[env_size]
+        ja      ibv_out
+        mov     si,OFFSET in_bmon
+ibv_set:
+        jmp     env_set
+ibv_out:
+        ret
+
+;---------------------------------------------------------------------
 ; in_comspec - COMMAND C:\DOS /P: COMSPEC is C:\DOS\COMMAND.COM
 ;---------------------------------------------------------------------
 in_comspec:
@@ -467,6 +501,8 @@ ia_none:
 msg_badver  db  'Incorrect DOS version',13,10,'$'
 lit_comspec db  'COMSPEC=',0
 lit_command db  'COMMAND.COM',0
+in_bmon     db  'PMDOS_BATCH=1',0       ; in_batchvar
+in_bmoff    db  'PMDOS_BATCH=',0
 in_autoname db  'A:\AUTOEXEC.BAT',0
 in_empty    db  0
 ic_fmts     dw  OFFSET dfmt_mdy, OFFSET dfmt_dmy, OFFSET dfmt_ymd

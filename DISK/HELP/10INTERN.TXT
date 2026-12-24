@@ -393,10 +393,14 @@ diskette, see [[DISKCOPY]].
 #notes
 {b}Asking before replacing{p}
 
-COPY asks before it writes over a file, unless /Y is given or the
-COPYCMD environment variable holds /Y.  SET COPYCMD=/Y stops the
-asking for every COPY; /-Y on the command line asks again for that
-one.
+At the prompt COPY asks before it writes over a file.  In a batch
+file, or in a command run by CMD /C or COMMAND /C, it does not
+ask.  /Y on the command line or in the COPYCMD environment
+variable stops the asking; /-Y asks, in a batch file too.  The
+command line wins over COPYCMD.
+
+Answer Y, N or A, then press ENTER.  A is yes for this file and
+every file after it in the same COPY.
 
 {b}Joining files{p}
 

@@ -113,6 +113,16 @@ int sys_name_is_device( const char *path )
     return device;
 }
 
+/* Run from a batch file or a /C command, as MS-DOS 6.22's XCOPY sees
+   it: the shell that ran it says so in its environment (CMD.EXE's
+   bm_on, COMMAND.COM's in_batchvar).  6.22's XCOPY reads that shell's
+   memory for it, which a native program cannot (measured 2026-12-24,
+   SH61 m622TR1, m622TRK, m622OWKc; AFTER-REVIEW item 61 SQ26). */
+int sys_in_batch( void )
+{
+    return sys_getenv( "PMDOS_BATCH" ) != NULL;
+}
+
 /* ------------------------------------------------------------------ */
 /* the rest                                                            */
 /* ------------------------------------------------------------------ */

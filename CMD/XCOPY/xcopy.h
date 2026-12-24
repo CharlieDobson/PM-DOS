@@ -68,6 +68,7 @@ void out_of_memory( void );
 void fatal( const char *tmpl, const char *arg );
 void quit( int code );
 int  ask( const char *tmpl, const char *arg, const char *keys, int again );
+int  ask_over( const char *arg );
 
 /* COPY.C */
 int  copy_run( void );

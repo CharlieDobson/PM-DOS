@@ -8,7 +8,10 @@
  * itself" and "Unable to create directory", which MS-DOS 6.22's XCOPY
  * writes to standard error (measured 2026-12-24, SH61 m622X6 E1-EB;
  * AFTER-REVIEW item 61 SD36).  "File not found", the names and the
- * count stay on standard output, as there.
+ * count stay on standard output, as there.  So does each question but
+ * one: "Overwrite ... (Yes/No/All)?" and its answer are on standard
+ * error (err_prompt, err_raw), as 6.22 asks it (measured 2026-12-24,
+ * SH61 m622TRK, m622OWKc; AFTER-REVIEW item 61 SD42).
  */
 #ifndef MSG_H
 #define MSG_H
@@ -47,6 +50,8 @@ void  out_line( const char *str );
 void  out_msg( const char *tmpl, const char *a1, const char *a2 );   /* + newline */
 void  out_prompt( const char *tmpl, const char *a1 );               /* no newline */
 void  err_msg( const char *tmpl, const char *a1 );     /* standard error, + newline */
+void  err_prompt( const char *tmpl, const char *a1 );  /* standard error, no newline */
+void  err_raw( const char *buf, unsigned int len );    /* standard error, as it is */
 void  out_key( int key );                   /* a question's answer, + newline */
 
 #endif
