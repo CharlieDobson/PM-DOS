@@ -50218,3 +50218,89 @@ byte; no other file in BIN changed.  RUNTESTS: 137 matched on each CPU
 row, both display rows matched; NLSTESTS matched; no baseline moved.
 375 warnings.  IMAGES; the VM's HD16 and HD32 with RMDOS.SYS, and
 PMDOS.IMG whole from IMAGES; the VM's boot check the same.
+CMD.EXE SAYS "INVALID DRIVE SPECIFICATION" AND DIR "FILE NOT FOUND", ITS
+SET KEEPS TRAILING BLANKS AND ITS TIME TAKES '.' IN EVERY COUNTRY, LABEL
+AND XCOPY WRITE WHAT 6.22'S DO, A DRIVE CHANGE OPENS NO REDIRECTION, AND
+COMMAND.COM'S FOR OPENS AN ITEM'S AS CMD.EXE'S DOES, AS MS-DOS 6.22
+(2026-12-24; AFTER-REVIEW.TXT item 61 SD17-SD21, SD23, SD24, SD28, SD29;
+C:\Temp\pmk\sh61\SH61.TXT)
+  - CMD.EXE: Q:NOSUCH with no Q: is "Invalid drive specification" on
+standard error, with a path, an extension or arguments after it or
+not, as 6.22.  It was "Bad command or file name".  COMMAND.COM still
+says that (11 resident bytes; not done).
+  - CMD.EXE's DIR says "File not found" on standard error when nothing
+is found, after the heading, and nothing at all under /B, as 6.22's
+and COMMAND.COM's.  It said "No files found", /B too.
+  - XCOPY writes "Reading source file(s)..." above the first name once
+a file is about to be copied: after the F/D answer and /W's key, not
+with /P, /L or /Q, and not when nothing is copied, as 6.22.  6.22 says
+it again each time its memory is full; XCOPY copies file by file and
+says it once.
+  - LABEL reads its answers with 0Ah, typed or redirected: 11
+characters for the label and 1 for Y/N, a beep for each one more
+("YES" is Y).  DOS echoes them on standard output, and each is
+followed by CR CR LF, at once on the screen and at the end into a
+file.  "Delete current volume label (Y/N)? " has a new line before it
+the first time only; an invalid label is followed by a blank line on
+standard error; LABEL A:OLD writes nothing, as 6.22.  Redirected
+answers were read byte by byte and echoed with CR LF, Y/N was one key,
+and LABEL always ended with a new line.  The end of a redirected file
+answers ENTER and N, as before (6.22 waits there).
+  - CMD.EXE's TIME takes '.' before the seconds in every country:
+13.06.00, 16.09.10.50 and 17:10.20 under 001, 044 and 049 as under
+039, as 6.22.  Only a country whose separator is '.' took it, and
+COMMAND.COM still takes it only there (8 resident bytes, with ',' for
+hundredths; not done).
+  - CMD.EXE's SET keeps trailing blanks and tabs: SET X=abc and three
+blanks sets "abc   " and SET Y= and three blanks sets three blanks, as
+6.22's and COMMAND.COM's.  They were cut, SET Y= with blanks deleted
+Y, and a value stopped at 120 bytes; the longest line a batch file
+holds fits now.
+  - Both shells: a drive change and a line with no command open
+nothing.  "> N6" makes no N6 and "C: > N7" leaves N7 as it was, as
+6.22.  Both were opened.  IF 1==1 C: > F and FOR %%A IN (C:) DO %%A >
+F still empty F, as there.
+  - COMMAND.COM's FOR opens its redirection once before the first item
+and puts it back, and each item opens it again once its command is
+found; in an item IF leaves it to the command after it.  FOR %%A IN
+(ECHO NOSUCH) DO %%A x > F leaves "x ", FOR %%A IN (a b) DO IF %%A==a
+ECHO %%A > F leaves "a ", FOR %%A IN (1) DO NOSUCH > F empties F, and
+with no diskette in A: FOR %%A IN (1 2) DO ECHO %%A > A:\F asks once,
+as 6.22 and CMD.EXE.  An item opened it before its command was looked
+for, and an Abort was asked again for the next item.  This takes 29
+resident bytes; the drive change saves 5.
+  Routines: CMD.ASM exec_core (el_empty, the drive change), external
+(ext_drive new), dir_none, time_set, set_build changed; msg_nofiles
+gone.  REDIR.INC rdp_keeps changed.  COMMAND.ASM exec_simple (es_copied),
+dispatch, rd_apply changed, ITF_LATE new; BATFILE.INC cmd_for changed.
+LABEL ask_label, ask_delete, finish changed, answer_end new;
+sys_read_line changed, handle_kind, input_at_end, sys_out_is_device
+new, sys_read_key and read_byte gone.  XCOPY do_file changed.
+  Files: CMD\CMD.ASM, CMD\REDIR.INC, CMD\COMMAND\COMMAND.ASM,
+CMD\COMMAND\BATFILE.INC, CMD\LABEL\MAIN.C, MSG.C, MSG.H, SYS.H,
+SYS_D32.C, CMD\XCOPY\COPY.C, MSG.C, MSG.H.
+  NEW SIZES: BIN\CMD.EXE 50,245 (50,218).  BIN\COMMAND.COM 39,015
+(38,991); its resident part ends at 717Dh (7165h), 2,008 paragraphs in
+a box (2,007).  BIN\LABEL.EXE 11,920 (12,013).  BIN\XCOPY.EXE 16,317
+(16,215).
+  Tested in QEMU against MS-DOS 6.22, in both shells: SET with blanks
+and tabs at the end, typed and in a batch file, and a 127-character
+line; Q: names with a path, an extension and arguments, PATH Q:\; DIR
+of a missing name, /S, /W, /B and an empty directory; XCOPY of a file
+and a tree with /S, /E, /W, /P and the F/D question, missing ones;
+LABEL typed and from a file, with 11 and 12 characters, invalid ones,
+YES, empty answers and Y/N asked again; TIME under 40 countries with
+'.', ':' and ',', and 13-06 and 14/07; > N6, C: > N7, @:X, IF and FOR
+with a drive change; FOR with a missing item, IF, NOSUCH, %%A in the
+name and a diskette missing in A:.  RUNTESTS -All matched 137 x 7 and
+both display rows; NLSTESTS matched.  375 warnings.
+Merged here on 8fc21b5 (Charlie kept the 2,008 resident paragraphs,
+SQ21): the diff applied to the twelve files, each then the agent's
+byte for byte; BIN\CMD.EXE, COMMAND.COM, LABEL.EXE and XCOPY.EXE the
+agent's byte for byte (FORMAT.COM built with them is the next entry's);
+no other file in BIN changed.  RUNTESTS: 137 matched on each CPU row,
+both display rows matched; NLSTESTS matched (nls-dir's SFTSCAN found
+one name fewer once and matched when run again); no baseline moved.
+375 warnings.  IMAGES; the VM's HD16 and HD32 with the four files, and
+PMDOS.IMG whole from IMAGES; the VM's boot check the same but XCOPY's
+new "Reading source file(s)..." line.

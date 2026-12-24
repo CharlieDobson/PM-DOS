@@ -25,6 +25,7 @@ extern const char M_MKDIR[];
 extern const char M_FILEDIR[];
 extern const char M_YESNO[];
 extern const char M_PRESSKEY[];
+extern const char M_READING[];
 extern const char M_COPIED[];
 extern const char M_FILES[];
 extern const char M_LONGWARN[];

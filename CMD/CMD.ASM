@@ -1248,8 +1248,11 @@ ce_in0      dd  -1                      ; handle 0 parked while the question
 ; its own stack.
 ;
 ; THE LINE'S REDIRECTIONS ARE OPENED ONCE ITS COMMAND IS FOUND (rd_open,
-; REDIR.INC): here for a line with no command, a drive change, ECHO. and
-; our own commands; in try_exts (tx_found) for a program or a batch file.
+; REDIR.INC): here for ECHO. and our own commands; in try_exts (tx_found)
+; for a program or a batch file.  A LINE WITH NO COMMAND AND A DRIVE
+; CHANGE OPEN NOTHING: "> N6" makes no N6 and "C: > N7" leaves N7 as it
+; was, as on 6.22 (measured 2026-12-23, SH61 m622RD1; AFTER-REVIEW item
+; 61 SD24).  Both were opened until 2026-12-24.
 ;=====================================================================
 exec_core:
         call    skip_blanks
@@ -1262,7 +1265,7 @@ exec_core:
         cmp     byte ptr [esi],0
         jne     el_go
 el_empty:
-        jmp     rd_open                 ; no command: opened all the same
+        ret                             ; no command: nothing opened
 el_go:
 
 ;--- "ECHO." and "ECHO.text" -----------------------------------------
@@ -1433,8 +1436,6 @@ vb_noeq:
         ; 19h says which of those happened.
         cmp     dl,26
         jae     bad_command
-        call    rd_open
-        jc      drv_ok
         mov     bl,dl                   ; remember what we asked for
         mov     ah,0Eh
         int     21h
@@ -1744,9 +1745,22 @@ ext_sep:
         cmp     al,'\'
         je      ext_fail
         cmp     al,':'
-        je      ext_fail
+        je      ext_drive
         inc     esi
         jmp     short ext_sep
+
+        ; A DRIVE THAT IS NOT THERE is said as that: "Q:NOSUCH" with no
+        ; Q: is "Invalid drive specification" on standard error, a path
+        ; or an extension after it or not, as MS-DOS 6.22 says it
+        ; (measured 2026-12-24, SH61 m622Q5 Q1-Q8; AFTER-REVIEW item 61
+        ; SD17).  It was "Bad command or file name".
+ext_drive:
+        mov     esi,[verb_src]
+        call    drv_bad
+        jnc     ext_fail
+        mov     edx,OFFSET msg_baddrv
+        call    eprint
+        ret
 
 ext_path:
         mov     esi,OFFSET name_path
@@ -2971,8 +2985,17 @@ dir_none:
         call    dir_showpath
         call    dir_heading
 dn_say:
-        mov     edx,OFFSET msg_nofiles
+        ; "FILE NOT FOUND", AND NOTHING AT ALL UNDER /B, as MS-DOS 6.22's
+        ; DIR and COMMAND.COM's say it, on standard error (measured
+        ; 2026-12-24, SH61 m622Q5 D1-DA; AFTER-REVIEW item 61 SD18).  It
+        ; was "No files found", /B too.  A find that failed says why, /B
+        ; or not.
+        mov     edx,OFFSET msg_notfound
         call    dir_ferrmsg             ; ...or the find's own error
+        jnc     dn_tell
+        test    dword ptr [dir_sw],SW_B
+        jnz     dn_out
+dn_tell:
         call    eprint
 dn_out:
         ret
@@ -2983,7 +3006,7 @@ dn_out:
 ;               drive failing - rather than because nothing was there,
 ;               EDX -> what to say, CF clear.  CF set otherwise, EDX as
 ;               it came.  A network drive that cannot hold a directory's
-;               listing answers ERR_NOMEM: "No files found" there would
+;               listing answers ERR_NOMEM: "File not found" there would
 ;               say the directory is empty.
 ;---------------------------------------------------------------------
 dir_ferrmsg:
@@ -3021,7 +3044,7 @@ dfm_fail:
         cmp     eax,ERR_FAIL24          ; the listing broke off and the
         jne     dfm_none                ; question was answered Fail: said
         mov     edx,OFFSET msg_faildir  ; as the other commands say it
-        clc                             ; (fail_note), not "No files found"
+        clc                             ; (fail_note), not "File not found"
         ret
 dfm_none:
         stc
@@ -7842,13 +7865,18 @@ time_out:
 ;            23:59:59.99" set 23:59:00.00), and a number was cut to its
 ;            low byte ("TIME 12:300" set 12:44); both are taken whole
 ;            now, and 2Dh says whether they make a time.  Seconds follow
-;            ':' or the country's separator, hundredths '.', ',' or the
-;            country's decimal point - one digit is tenths.  An a or p
-;            may follow, with an m or not, as in COMMAND.COM (ptm_ap):
-;            p adds 12 to an hour below 12, a makes 12 into 0.  Nothing
-;            but blanks may follow that, as after a date (date_set):
-;            "TIME 4:39p" set 04:39 until 2026-12-13, was "Invalid time"
-;            until 2026-12-20, and is 16:39 now.
+;            ':', '.' or the country's separator, hundredths '.', ',' or
+;            the country's decimal point - one digit is tenths.  '.'
+;            BEFORE THE SECONDS IN EVERY COUNTRY: MS-DOS 6.22 takes
+;            "13.06.00", "16.09.10.50" and "17:10.20" under 001, 044 and
+;            049 as under 039 (measured 2026-12-24, SH61 m622T001-T358;
+;            AFTER-REVIEW item 61 SD21); only a '.' country took them
+;            here until then.  An a or p may follow, with an m or not,
+;            as in COMMAND.COM (ptm_ap): p adds 12 to an hour below 12,
+;            a makes 12 into 0.  Nothing but blanks may follow that, as
+;            after a date (date_set): "TIME 4:39p" set 04:39 until
+;            2026-12-13, was "Invalid time" until 2026-12-20, and is
+;            16:39 now.
 ;---------------------------------------------------------------------
 time_set:
         call    parse_num
@@ -7861,6 +7889,8 @@ time_set:
         xor     edx,edx                 ; no seconds, no hundredths
         mov     al,[esi]
         cmp     al,':'
+        je      tms_sec
+        cmp     al,'.'
         je      tms_sec
         cmp     al,[time_sep]
         jne     tms_go
@@ -8565,7 +8595,6 @@ cmd_prompt:
         ; in folded, and the $ codes did not care, but ANSI.SYS does:
         ; $E[1;33M is no colour at all and prints an M.  MS-DOS keeps
         ; PROMPT text exactly, and so does SET PROMPT=.
-        xor     ecx,ecx
         mov     bl,1
         jmp     sb_lp                   ; empty arg deletes = default
 
@@ -8593,7 +8622,12 @@ set_assign:
         mov     edi,OFFSET set_scratch
 set_build:
         ; copy "NAME=value" (name uppercased) into set_scratch at EDI
-        xor     ecx,ecx
+        ;
+        ; AS FAR AS set_scratch GOES, and the longest line a batch file
+        ; can hold (BAT_LINE) fits.  It stopped at 120 bytes after the
+        ; '=' or PATH= or PROMPT= was in, so the longest SET 6.22 takes,
+        ; 127 characters with blanks at the end, lost them (SH61 m622S5;
+        ; AFTER-REVIEW item 61 SD23).
         mov     bl,0                    ; before the '='
 sb_lp:
         mov     al,[esi]
@@ -8608,11 +8642,12 @@ sb_lp:
 sb_up:
         call    upcase
 sb_store:
-        cmp     ecx,120
+        mov     ecx,edi                 ; ECX = how far in, the NUL's room
+        sub     ecx,OFFSET set_scratch  ; kept
+        cmp     ecx,SCRATCH_MAX - 1
         jae     sb_end
         mov     [edi],al
         inc     edi
-        inc     ecx
         inc     esi
         jmp     short sb_lp
 sb_end:
@@ -10641,7 +10676,6 @@ msg_pathnf  db  'Path not found',13,10,'$'
 msg_rencur  db  'A current directory cannot be renamed',13,10,'$'
 msg_toolong db  'Path too long: ','$'
 msg_denied  db  'Access denied',13,10,'$'
-msg_nofiles db  'No files found',13,10,'$'
 msg_files   db  ' file(s)  ','$'
 msg_bytes   db  ' bytes','$'       ; dir_putbytes ends the line
 msg_mb      db  ' MB','$'

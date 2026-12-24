@@ -7,8 +7,14 @@
  * current label; take the new one from the command line, or, when the
  * command line has none or it holds an invalid character, show the
  * current label and serial number and prompt for one; if ENTER was
- * pressed and a label exists, ask whether to delete it; end the line;
- * then delete the old label and create the new one.
+ * pressed and a label exists, ask whether to delete it; then delete
+ * the old label and create the new one.
+ *
+ * Answers are read with DOS 0Ah, typed or redirected, so DOS echoes
+ * them on standard output; each one is followed by CR CR LF, at once
+ * on the screen and at the end into a file, as MS-DOS 6.22's LABEL has
+ * it (measured 2026-12-24, SH61 m622L5, m622L6, m622LK5; AFTER-REVIEW
+ * item 61 SD20).
  *
  * DOS does the last step with FCB delete and a create with the volume
  * attribute.  LABEL/32 edits the root directory itself, the same way:
@@ -26,6 +32,8 @@ static int     locked;
 static char    cmd_label[130];
 static char    old_name[LABEL_LEN + 1];   /* the label found, as shown */
 static ROOTDIR root;
+static int     out_is_dev;                /* standard output not a file */
+static int     ends_owed;                 /* answer ends not yet written */
 
 /* characters DOS 5+ refuse in a label, besides control characters */
 static const char bad_chars[] = "*?/\\|.,;:+=[]()&^<>\"";
@@ -38,6 +46,10 @@ static int big_volume( void )
 
 static void finish( int code )
 {
+    while ( ends_owed > 0 ) {
+        out_text( H_OUT, M_ENDANSWER );
+        ends_owed--;
+    }
     out_flush();
     if ( locked ) {
         sys_reset_drive( drive );
@@ -217,24 +229,41 @@ static void show_label( int have )
     }
 }
 
+/* the end of an answer: CR CR LF now on the screen, into a file when
+   LABEL ends (finish) */
+static void answer_end( void )
+{
+    if ( out_is_dev ) {
+        out_text( H_OUT, M_ENDANSWER );
+        out_flush();
+    } else {
+        ends_owed++;
+    }
+}
+
 /* "Volume label (11 characters, ENTER for none)? " until it is valid.
    The prompt goes to standard error, so "LABEL A: < IN > OUT" leaves
    the prompt out of OUT and still shows it, as MS-DOS 6.22's LABEL
    writes it (measured 2026-12-23, SH61 m622LH; AFTER-REVIEW item 61
-   SD6).  It went to standard output until 2026-12-23. */
+   SD6).  It went to standard output until 2026-12-23.  DOS takes 11
+   characters and beeps at more; an invalid label is followed by a
+   blank line (SD20). */
 static int ask_label( uint8_t *label, int bad )
 {
-    char buf[130];
+    char buf[LABEL_LEN + 1];
     int result;
 
     for ( ;; ) {
         if ( bad ) {
             out_line( H_ERR, M_BADCHR );
+            out_text( H_ERR, M_CRLF );
         }
         out_text( H_ERR, M_NEWLABEL );
         out_flush();
-        if ( sys_read_line( buf, sizeof( buf ) ) < 0 ) {
+        if ( sys_read_line( buf, LABEL_LEN ) < 0 ) {
             buf[0] = 0;                 /* end of input: ENTER */
+        } else {
+            answer_end();
         }
         result = make_label( buf, label );
         if ( result >= 0 ) {
@@ -244,23 +273,28 @@ static int ask_label( uint8_t *label, int bad )
     }
 }
 
-/* "Delete current volume label (Y/N)?"; end of input answers N */
+/* "Delete current volume label (Y/N)? " until the answer is Y or N; a
+   new line comes before the first question only.  DOS takes one
+   character and beeps at more, so "YES" is Y.  End of input answers N. */
 static int ask_delete( void )
 {
-    int key;
+    char buf[2];
+    int got, answer;
 
+    out_text( H_OUT, M_CRLF );
     for ( ;; ) {
         out_text( H_OUT, M_DELLABEL );
         out_flush();
-        key = sys_read_key();
-        if ( key < 0 ) {
+        got = sys_read_line( buf, 1 );
+        if ( got < 0 ) {
             return 0;
         }
-        key = ch_upper( key );
-        if ( key == 'Y' ) {
+        answer_end();
+        answer = got ? ch_upper( (uint8_t)buf[0] ) : 0;
+        if ( answer == 'Y' ) {
             return 1;
         }
-        if ( key == 'N' ) {
+        if ( answer == 'N' ) {
             return 0;
         }
     }
@@ -348,6 +382,7 @@ void label_main( void )
     if ( sys_init() != 0 ) {
         sys_exit( 1 );
     }
+    out_is_dev = sys_out_is_device();
     parse_cmdline();
     check_drive();
 
@@ -372,7 +407,6 @@ void label_main( void )
     if ( old && !have ) {
         del = ask_delete();
     }
-    out_text( H_OUT, M_CRLF );
 
     if ( have || del ) {
         change_label( have ? label : NULL );

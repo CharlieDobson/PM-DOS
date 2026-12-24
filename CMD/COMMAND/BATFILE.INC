@@ -811,9 +811,23 @@ for_setend:
         call    skip_bl
         cmp     byte ptr [si],0
         je      for_syntax
+        push    si
         mov     di,OFFSET for_body
         call    strcpy
-
+        pop     si
+        ; THE FOR'S REDIRECTION IS OPENED ONCE HERE AND PUT BACK, and the
+        ; items open it again once their commands are found (exec_simple),
+        ; as 6.22's FOR and CMD.EXE's do (SH61 m622RD1, m622RD4;
+        ; AFTER-REVIEW item 61 SD28, SD29).  One that cannot be opened -
+        ; said once - or an Abort there ends the FOR before its first item.
+        ; The body is read from the line and not from for_body, so that
+        ; es_put puts no item into the copy, which is not run.
+        inc     byte ptr [rd_pending]   ; (0 here: exec_simple, rd_apply)
+        call    es_redir
+        cmp     byte ptr [rd_pending],0
+        je      for_start
+        ret                             ; not opened
+for_start:
         mov     word ptr [for_active],1 ; and cc_broken 0
         mov     ax,[bat_depth]          ; how to tell a batch file was
         mov     [for_bdepth],ax         ; started: the level changes, or

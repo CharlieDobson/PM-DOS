@@ -49,6 +49,7 @@ static int          errors;
 static int          error_exit;
 static int          overwrite_all;
 static int          broken;             /* ^C */
+static int          reading_said;       /* "Reading source file(s)..." */
 
 /* ------------------------------------------------------------------ */
 /* the lists                                                           */
@@ -452,6 +453,18 @@ static int do_file( const ENTRY *ent )
         }
     }
 
+    /* "Reading source file(s)..." on standard output above the first
+       name, once a file is about to be copied, as MS-DOS 6.22's XCOPY
+       writes it: after the F/D answer and the /W key, never with /P,
+       and not when nothing is copied (measured 2026-12-24, SH61
+       m622X5, m622L6, m622KS5; AFTER-REVIEW item 61 SD19).  6.22 says
+       it again each time its memory is full; this copies file by file
+       and says it once.  /L and /Q copy nothing or show nothing, and
+       say nothing either. */
+    if ( !reading_said && !opt.prompt && !opt.list && !opt.quiet ) {
+        out_line( M_READING );
+        reading_said = 1;
+    }
     if ( opt.full ) {
         out_msg( M_ARROW, src, dst );
     } else if ( !opt.quiet ) {

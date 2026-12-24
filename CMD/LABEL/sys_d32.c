@@ -19,7 +19,7 @@
  *     failure).  PM-DOS always has 7305h, and its INT 25h/26h have no
  *     packet form, so there is no fallback to them.
  *
- * Functions used: 0Ah 0C08h 19h 2Ah 2Ch 3Fh 40h 4400h 4409h 440Dh
+ * Functions used: 0Ah 19h 2Ah 2Ch 40h 4400h 4406h 4409h 440Dh
  * (084Ah/086Ah, 484Ah/486Ah) 48h 4Ch 60h 62h 6520h 710Dh 7302h 7305h
  * F101h.  PM-DOS answers 440Dh and 710Dh with "invalid function", which
  * is taken as "no lock needed" and followed by 0Dh respectively.  Each
@@ -43,107 +43,86 @@ int sys_init( void )
     return 0;
 }
 
-static int stdin_is_device( void )
+/* what handle h is, from 4400h: a file, the console's keyboard (or its
+   screen), or another device - NUL, AUX, a printer */
+#define IS_FILE     0
+#define IS_CONSOLE  1
+#define IS_DEVICE   2
+
+static int handle_kind( uint32_t handle )
 {
     REGS regs;
 
     clear( &regs );
-    regs.ebx = 0;
+    regs.ebx = handle;
     call21( &regs, 0x4400 );
-    return !CF( regs ) && (regs.edx & 0x80);
+    if ( CF( regs ) || !(regs.edx & 0x80) ) {
+        return IS_FILE;
+    }
+    return (regs.edx & 0x03) ? IS_CONSOLE : IS_DEVICE;
 }
 
-/* one byte of redirected input; -1 at the end */
-static int read_byte( void )
+/* 4406h: a file read to its end has nothing left for 0Ah */
+static int input_at_end( void )
 {
     REGS regs;
-    uint8_t ch;
 
     clear( &regs );
     regs.ebx = 0;
-    regs.ecx = 1;
-    regs.edx = (uint32_t)&ch;
-    call21( &regs, 0x3F00 );
-    if ( CF( regs ) || regs.eax == 0 ) {
-        return -1;
-    }
-    return ch;
+    call21( &regs, 0x4406 );
+    return !CF( regs ) && (regs.eax & 0xFF) == 0;
 }
 
-int sys_read_line( char *buf, int max )
+/*
+ * A line read by DOS with 0Ah, room characters at most and the CR, into
+ * buf (room + 1 bytes); its length.  DOS echoes it on standard output,
+ * typed or redirected, as MS-DOS 6.22's LABEL has it echoed: each
+ * character, a bell for each one past the room, and the CR alone
+ * (measured 2026-12-24, SH61 m622L5, m622L6, m622LK5; AFTER-REVIEW item
+ * 61 SD20).  -1 at the end of a redirected file (an empty line that
+ * reaches the end too: only the LF of the last CR LF was left), and for
+ * an empty line from a device that is not the console (NUL gives
+ * nothing but those), so that no question is asked for ever; 6.22
+ * waits at the file's end instead.  Redirected input was read
+ * here byte by byte and echoed with CR LF, and a Y/N answer was one
+ * key, until 2026-12-24.
+ */
+int sys_read_line( char *buf, int room )
 {
     REGS regs;
     uint8_t kb[258];
-    int len = 0, ch;
+    int len, kind;
 
-    if ( stdin_is_device() ) {                  /* DOS echoes the line */
-        kb[0] = (uint8_t)(max > 255 ? 255 : max);
-        kb[1] = 0;
-        clear( &regs );
-        regs.edx = (uint32_t)kb;
-        call21( &regs, 0x0A00 );
-        len = kb[1];
-        if ( len > max - 1 ) {
-            len = max - 1;
-        }
-        mem_cpy( buf, kb + 2, (unsigned int)len );
-        buf[len] = 0;
-        sys_put( H_OUT, "\n", 1 );            /* DOS echoed only CR */
-        return len;
+    if ( room > 254 ) {
+        room = 254;
     }
-    for ( ;; ) {                                /* redirected input */
-        ch = read_byte();
-        if ( ch < 0 ) {
-            buf[len] = 0;
-            sys_put( H_OUT, buf, (unsigned int)len );
-            sys_put( H_OUT, "\r\n", 2 );
-            return len ? len : -1;
-        }
-        if ( ch == '\r' ) {
-            continue;
-        }
-        if ( ch == '\n' ) {
-            break;
-        }
-        if ( len < max - 1 ) {
-            buf[len++] = (char)ch;
-        }
+    kind = handle_kind( 0 );
+    if ( kind == IS_FILE && input_at_end() ) {
+        buf[0] = 0;
+        return -1;
     }
+    kb[0] = (uint8_t)(room + 1);
+    kb[1] = 0;
+    clear( &regs );
+    regs.edx = (uint32_t)kb;
+    call21( &regs, 0x0A00 );
+    len = kb[1];
+    if ( len > room ) {
+        len = room;
+    }
+    mem_cpy( buf, kb + 2, (unsigned int)len );
     buf[len] = 0;
-    sys_put( H_OUT, buf, (unsigned int)len );
-    sys_put( H_OUT, "\r\n", 2 );
+    if ( len == 0 && (kind == IS_DEVICE ||
+                      (kind == IS_FILE && input_at_end())) ) {
+        return -1;
+    }
     return len;
 }
 
-/* a keystroke, as the DOS message services read a Y/N answer (0C08h);
-   redirected input skips line ends */
-int sys_read_key( void )
+/* standard output is a device (the screen, NUL, a printer), not a file */
+int sys_out_is_device( void )
 {
-    REGS regs;
-    char ch;
-    int key;
-
-    if ( stdin_is_device() ) {
-        clear( &regs );
-        call21( &regs, 0x0C08 );        /* flush type-ahead, no echo */
-        key = (int)(regs.eax & 0xFF);
-        if ( key == 0 ) {               /* extended key: drop the scan code */
-            clear( &regs );
-            call21( &regs, 0x0800 );
-        }
-    } else {
-        do {
-            key = read_byte();
-        } while ( key == '\r' || key == '\n' );
-        if ( key < 0 ) {
-            return -1;
-        }
-    }
-    if ( key >= ' ' ) {
-        ch = (char)key;
-        sys_put( H_OUT, &ch, 1 );
-    }
-    return key;
+    return handle_kind( 1 ) != IS_FILE;
 }
 
 /* 6520h: capitalize one character by the country table */

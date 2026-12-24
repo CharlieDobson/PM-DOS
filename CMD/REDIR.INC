@@ -22,7 +22,8 @@
 ;
 ; THEY ARE OPENED ONCE THE COMMAND IS FOUND (rd_open, from exec_core):
 ; our own command before it starts, a program or a batch file once the
-; search has found it, a drive change, a line with no command.  A
+; search has found it.  A drive change and a line with no command open
+; nothing, as on 6.22 (SH61 m622RD1; SD24; opened until 2026-12-24).  A
 ; program that is not there opens, makes and empties nothing - "NOSUCH >
 ; OLD.TXT" leaves OLD.TXT as it was, and "NOSUCH < NOFILE" is "Bad
 ; command or file name" - as on MS-DOS 6.22 (measured 2026-12-23, SH61
@@ -348,8 +349,9 @@ rdp_end:
 
 ;---------------------------------------------------------------------
 ; rdp_keeps - ZF set when the line at ESI keeps its trailing blanks: an
-;             ECHO, or an IF, a FOR or a CALL, whose own command is
-;             trimmed or kept when it comes back through exec_line.
+;             ECHO or a SET, or an IF, a FOR or a CALL, whose own
+;             command is trimmed or kept when it comes back through
+;             exec_line.
 ;             Blanks, tabs and '@' first, then the word in either case
 ;             and what ends a verb there - the end, '.', '/', or a
 ;             delimiter (is_dosdl).  The four bytes read are inside the
@@ -379,6 +381,8 @@ rie_lead:
         dec     ecx
         and     eax,00FFFFFFh
         cmp     eax,00524F46h           ; "FOR"
+        je      rie_end
+        cmp     eax,00544553h           ; "SET"
         je      rie_end
         dec     ecx
         and     eax,0000FFFFh
@@ -418,7 +422,11 @@ rie_out:
 ; command comes back through exec_line and is looked at here again:
 ; 6.22 writes "l " for "IF 1==1 ECHO l > F", "FOR %%A IN (l) DO ECHO %%A
 ; > F", "CALL ECHO l > F", IF in IF and IF in FOR (measured 2026-12-23,
-; SH61 m622EI; AFTER-REVIEW item 61 SN11).
+; SH61 m622EI; AFTER-REVIEW item 61 SN11).  NOR SET'S: "SET X=abc   "
+; sets "abc   ", and "SET Y=   " three blanks, tabs kept too, as 6.22's
+; SET and COMMAND.COM's do (measured 2026-12-24, SH61 m622S5, m622KS5;
+; AFTER-REVIEW item 61 SD23).  SET's were cut until 2026-12-24, and
+; "SET Y=   " took Y away.
 ;
 ; NOR A PROGRAM'S, which is never trimmed: "PROG FOO  > F" hands PROG
 ; " FOO  ", as MS-DOS 6.22's COMMAND.COM does with or without the '>',
@@ -565,13 +573,12 @@ rdn_term:
 ; rd_open - what the waiting record ([rd_slot], rd_mark) holds put in
 ;           force, once: exec_core calls it when the command is found -
 ;           before one of our own commands starts, when a program or a
-;           batch file has been found (tx_found), for a drive change and
-;           for a line with no command.  CF set when a file cannot be
-;           opened: the message has been said, [rx_failed] is set, and
-;           the command must not run; what did open is put back when the
-;           record goes (rd_drop).  Nothing waiting: CF clear.  [rd_last]
-;           is the record, or 0, for FOR (for_rdtake).  Every register
-;           kept.
+;           batch file has been found (tx_found).  CF set when a file
+;           cannot be opened: the message has been said, [rx_failed] is
+;           set, and the command must not run; what did open is put back
+;           when the record goes (rd_drop).  Nothing waiting: CF clear.
+;           [rd_last] is the record, or 0, for FOR (for_rdtake).  Every
+;           register kept.
 ;---------------------------------------------------------------------
 rd_open:
         pushad

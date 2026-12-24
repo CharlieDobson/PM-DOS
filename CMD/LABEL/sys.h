@@ -37,8 +37,8 @@
 #define DE_LAST     31
 
 int   sys_init( void );                     /* 0 = ok */
-int   sys_read_line( char *buf, int max );  /* echoes; -1 = end of input */
-int   sys_read_key( void );                 /* one key, echoed; -1 = end */
+int   sys_read_line( char *buf, int room ); /* 0Ah, room chars; -1 = end */
+int   sys_out_is_device( void );            /* stdout is not a file */
 int   sys_upcase( int ch );                 /* country upper case, ch >= 80h */
 
 #endif

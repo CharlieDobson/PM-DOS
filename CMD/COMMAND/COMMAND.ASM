@@ -87,6 +87,8 @@ IT_HLEN         EQU     6               ; and length
 IT_FLAGS        EQU     8
 IT_SIZE         EQU     10
 ITF_PREFIX      EQU     1               ; "CD.." and "ECHO." - see find_internal
+ITF_LATE        EQU     2               ; IF: in a FOR's item the redirection
+                                        ; waits for its command (dispatch)
 
 OPEN_SLOTS      EQU     4               ; open_hdls - see abandon
 FOR_PARKMAX     EQU     16              ; FORs parked by for_nest at once -
@@ -770,8 +772,21 @@ h3_d:
 ; makes and empties nothing - "NOSUCH > OLD.TXT" leaves OLD.TXT as it
 ; was, and "NOSUCH < NOFILE" is "Bad command or file name" - as on 6.22
 ; (measured 2026-12-23, SH61 m622SR; AFTER-REVIEW item 61 SD7).  Our own
-; commands, IF and FOR among them, have theirs in force before they
-; start, as there.  Everything was opened here, before the search.
+; commands, IF among them, have theirs in force before they start, as
+; there; a drive change and a line with no command open nothing (SQ17).
+; Everything was opened here, before the search.
+;
+; A FOR'S ITEM OPENS ITS REDIRECTION ONCE ITS COMMAND IS FOUND, as
+; CMD.EXE's does, and IF leaves it to the command after it: FOR %%A IN
+; (ECHO NOSUCH) DO %%A x > QE leaves "x " in QE, and FOR %%A IN (a b) DO
+; IF %%A==a ECHO %%A > QC leaves "a " in QC, as on 6.22 (measured
+; 2026-12-23, SH61 m622RD5, m622RD2; AFTER-REVIEW item 61 SD28).  The
+; FOR opens it once before the first item and puts it back (cmd_for):
+; FOR %%A IN (1) DO NOSUCH > O8 empties O8 there, and with no diskette
+; in A: FOR %%A IN (1 2) DO ECHO %%A > A:\F3 asks once, an Abort or a
+; file that cannot be made ending the FOR (m622RD1, m622RD4; SD29).
+; Until 2026-12-24 an item opened it before its command was looked for,
+; and an Abort there was asked again for the next item.
 ;=====================================================================
 exec_simple:
         xor     eax,eax                 ; output on (out_w), nothing for
@@ -849,17 +864,17 @@ es_copied:
         mov     byte ptr [di],0
         cmp     byte ptr [rd_long],0    ; a name cut to fit would be some
         jne     es_toolong              ; other file: the command stops
-        mov     byte ptr [rd_pending],1
+        inc     byte ptr [rd_pending]   ; 1, or 2 at a FOR's start (cmd_for)
         push    word ptr [rd_depth]     ; what is in force now stays
-        ; FOR'S COMMAND HAS ITS REDIRECTIONS IN FORCE BEFORE IT IS LOOKED
-        ; FOR, and one that cannot be opened ends the FOR (rd_apply sets
-        ; cc_broken): 6.22 makes PH%A.TXT for FOR %%A IN (1 2) DO NOSUCH >
+        ; AT A FOR'S START ITS REDIRECTION IS OPENED AND PUT BACK, nothing
+        ; run: 6.22 makes PH%A.TXT for FOR %%A IN (1 2) DO NOSUCH >
         ; PH%%A.TXT, and says "File not found" once for FOR %%A IN (1 2) DO
         ; ECHO %%A < NOFILE (measured 2026-12-23, SH61 m622RF, m622SR).
-        cmp     byte ptr [es_var],0
-        je      es_run
+        ; [rd_pending] stays set when it could not be opened.
+        cmp     byte ptr [rd_pending],2
+        jne     es_run
         call    rd_apply
-        jc      es_ran
+        jmp     short es_ran
 es_run:
         mov     si,OFFSET seg_buf
         call    dispatch
@@ -1183,12 +1198,16 @@ rpp_out:
 ;            or a program to find.  SI -> the text, ASCIIZ.
 ;=====================================================================
 dispatch:
+        ; NO COMMAND, A LABEL OR A DRIVE CHANGE OPENS NOTHING: "> N6" makes
+        ; no N6 and "C: > N7" leaves N7 as it was, as on 6.22 (measured
+        ; 2026-12-23, SH61 m622RD1; AFTER-REVIEW item 61 SD24).  Both were
+        ; opened until 2026-12-24.
         call    skip_dl
         mov     al,[si]
-        or      al,al                   ; no command: what was redirected
-        jz      rd_apply                ; is opened all the same
+        or      al,al                   ; no command
+        jz      dp_none
         cmp     al,':'                  ; a label: nothing to run
-        je      rd_apply
+        je      dp_none
         mov     [verb_start],si
         call    get_verb
         mov     [args_ptr],si
@@ -1216,15 +1235,19 @@ dp_plain:
         jne     dp_notdrv
         cmp     byte ptr [verb_buf+1],':'
         jne     dp_notdrv
-        call    rd_apply
-        jc      dp_none
         jmp     drive_change
 dp_notdrv:
         call    find_internal
         or      bx,bx
         jz      dp_external
+        test    byte ptr [bx+IT_FLAGS],ITF_LATE
+        jz      dp_open
+        cmp     byte ptr [es_var],0     ; IF in a FOR's item: its command
+        jne     dp_late                 ; opens the FOR's redirection
+dp_open:
         call    rd_apply
         jc      dp_none
+dp_late:
         mov     si,[args_ptr]
         call    want_help
         jc      dp_help
@@ -1241,10 +1264,11 @@ dp_external:
 ;---------------------------------------------------------------------
 ; rd_apply - what exec_simple took off the line put in force, while
 ;            [rd_pending] says it waits: dispatch calls it before one
-;            of our own commands starts (and for a line with no command
-;            in it), run_external when the program has been found.  CF:
-;            a file could not be opened, that has been said, and the
-;            command is not run.  BX is kept; AX, DX and SI are lost.
+;            of our own commands starts, run_external when the program
+;            has been found, es_copied at a FOR's start.  CF: a file
+;            could not be opened, that has been said, the command is not
+;            run, and [rd_pending] stays set (cmd_for).  BX is kept; AX,
+;            DX and SI are lost.
 ;
 ; A SIGN WITH NO NAME AFTER IT is refused as MS-DOS 6.22 refuses it
 ; (measured 2026-12-13): "ECHO X <" is "File not found", "ECHO X >"
@@ -1254,7 +1278,6 @@ dp_external:
 rd_apply:
         cmp     byte ptr [rd_pending],0
         je      ra_out                  ; (CF clear)
-        mov     byte ptr [rd_pending],0
         push    bx
         mov     ax,2                    ; (ra_innf: "File not found")
         cmp     byte ptr [rd_inname],0
@@ -1283,6 +1306,7 @@ ra_outnamed:
         mov     bx,1
         call    redir_push
 ra_ok:
+        mov     byte ptr [rd_pending],0 ; once
         clc
 ra_pop:
         pop     bx
@@ -3869,7 +3893,8 @@ ed_out:
 
 ;=====================================================================
 ; The table of internal commands.  A name, its routine, where its /?
-; text is in the file and how long, and whether it takes "CD.." forms.
+; text is in the file and how long, and its ITF_ flags: whether it takes
+; "CD.." forms, and whether a FOR's redirection waits past it.
 ;=====================================================================
 int_table:
         dw      OFFSET cn_break, OFFSET cmd_break, hl_break - start, hl_break_end - hl_break, 0
@@ -3888,7 +3913,7 @@ int_table:
         dw      OFFSET cn_exit, OFFSET cmd_exit, hl_exit - start, hl_exit_end - hl_exit, 0
         dw      OFFSET cn_for, OFFSET cmd_for, hl_for - start, hl_for_end - hl_for, 0
         dw      OFFSET cn_goto, OFFSET cmd_goto, hl_goto - start, hl_goto_end - hl_goto, 0
-        dw      OFFSET cn_if, OFFSET cmd_if, hl_if - start, hl_if_end - hl_if, 0
+        dw      OFFSET cn_if, OFFSET cmd_if, hl_if - start, hl_if_end - hl_if, ITF_LATE
         dw      OFFSET cn_lh, OFFSET cmd_lh, hl_lh - start, hl_lh_end - hl_lh, 0
         dw      OFFSET cn_loadhigh, OFFSET cmd_lh, hl_lh - start, hl_lh_end - hl_lh, 0
         dw      OFFSET cn_md, OFFSET cmd_md, hl_md - start, hl_md_end - hl_md, ITF_PREFIX

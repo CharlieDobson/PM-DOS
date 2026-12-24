@@ -26,9 +26,12 @@ const char M_HASLABEL[]   = "Volume in drive %1 is %2";
 const char M_NOLABEL[]    = "Volume in drive %1 has no label";
 const char M_SERIAL[]     = "Volume Serial Number is %1-%2";
 
-/* prompts; neither ends the line */
+/* prompts; neither ends the line.  M_ENDANSWER follows each answer:
+   out_text makes CR CR LF of it, as MS-DOS 6.22's LABEL writes (SH61
+   m622L5, m622L6; AFTER-REVIEW item 61 SD20) */
 const char M_NEWLABEL[]   = "Volume label (11 characters, ENTER for none)? ";
-const char M_DELLABEL[]   = "\nDelete current volume label (Y/N)?";
+const char M_DELLABEL[]   = "Delete current volume label (Y/N)? ";
+const char M_ENDANSWER[]  = "\r\n";
 const char M_CRLF[]       = "\n";
 
 /* errors */

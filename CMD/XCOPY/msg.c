@@ -67,6 +67,7 @@ const char M_FILEDIR[]   = "Does %1 specify a file name\n"
                            "(F = file, D = directory)? ";
 const char M_YESNO[]     = "%1 (Y/N)? ";
 const char M_PRESSKEY[]  = "Press any key to begin copying file(s)";
+const char M_READING[]   = "Reading source file(s)...";
 const char M_COPIED[]    = "%1 File(s) copied";
 const char M_FILES[]     = "%1 File(s)";
 const char M_LONGWARN[]  = "Warning: Not all files were found/copied because the resulting\n"

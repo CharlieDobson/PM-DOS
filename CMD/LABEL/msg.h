@@ -22,6 +22,7 @@ extern const char M_NOLABEL[];
 extern const char M_SERIAL[];
 extern const char M_NEWLABEL[];
 extern const char M_DELLABEL[];
+extern const char M_ENDANSWER[];
 extern const char M_BADCHR[];
 extern const char M_NOROOM[];
 extern const char M_READING[];
