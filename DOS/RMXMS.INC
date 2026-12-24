@@ -676,8 +676,7 @@ rx_kbgate:
         call    rx_kbwait
         mov     al,0FFh                 ; a NULL command, to flush the
         out     64h,al                  ; controller before we look
-        call    rx_kbwait
-        ret
+        jmp     rx_kbwait               ; (its RET is this one's)
 
 ;--- port 92h, and the bit in it that must never be touched ----------
 ; BIT 0 OF PORT 92h IS FAST RESET.  Writing it restarts the machine.

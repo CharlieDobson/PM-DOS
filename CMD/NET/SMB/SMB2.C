@@ -1330,8 +1330,11 @@ int smb2_set_eof( smb2_client *cl, const smb2_fh *fh, uint32_t lo, uint32_t hi )
    reads, writes or locks over it is refused, STATUS_FILE_LOCK_CONFLICT or
    STATUS_LOCK_NOT_GRANTED.  An SMB2 server has no PIDs for locks, so SMBFS
    keeps two programs on one handle apart itself.  0, or -1 with
-   last_status the server's answer (LCK, 2026-12-21; written to the spec,
-   not run against an SMB2 server). */
+   last_status the server's answer (LCK, 2026-12-21, to the spec).  Run
+   against Windows 11's SMB 3.1.1 server on 2026-12-24 (RM66 round 6):
+   a range a program on the server held was STATUS_LOCK_NOT_GRANTED, and
+   SMBFS's whole-range question (wr_ask) refused the write before a byte
+   of it went, as over SMB1. */
 int smb2_lock( smb2_client *cl, const smb2_fh *fh, uint32_t start, uint32_t len, int unlock )
 {
     uint8_t *msg, *b;

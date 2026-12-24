@@ -1403,9 +1403,11 @@ fn3F:
         ; OPENED FOR WRITING ONLY: 5, with nothing read, as MS-DOS's
         ; DOS_READ refuses before anything else (DOS4SRC dos\disk.asm)
         ; and the kernel's fn3F.  Until 2026-12-20 this read through
-        ; such a handle (LOC6.TXT A1).
+        ; such a handle (LOC6.TXT A1).  The access is the mode's low 4
+        ; bits there: a handle 6Ch made with BL 05h or 09h reads, as on
+        ; MS-DOS 6.22 (BL6C, measured); here it was 5 until 2026-12-24.
         mov     al,byte ptr [si+SFT_MODE]
-        and     al,3
+        and     al,0Fh
         cmp     al,1
         je      f3F_ioerr
         call    sft_isnet
@@ -1453,8 +1455,11 @@ f40_ours:
         ; OPENED FOR READING ONLY: 5, with nothing written or cut, as
         ; MS-DOS's DOS_WRITE (DOS4SRC dos\disk.asm) and the kernel's
         ; f40_file.  Until 2026-12-20 this wrote through such a handle,
-        ; into a read-only file's data too (LOC5.TXT).
-        test    byte ptr [si+SFT_MODE],3
+        ; into a read-only file's data too (LOC5.TXT).  The access is the
+        ; mode's low 4 bits, as there: a handle 6Ch made with BL 04h or
+        ; 08h writes, as on MS-DOS 6.22 (BL6C, measured); here it was 5
+        ; until 2026-12-24.
+        test    byte ptr [si+SFT_MODE],0Fh
         jz      f40_deny
         mov     byte ptr [rd_iowr],1
         or      ecx,ecx
@@ -1620,12 +1625,12 @@ fn42:
         movzx   eax,word ptr [bp+F_CX]
         shl     eax,16
         mov     ax,[bp+F_DX]
-        mov     cl,byte ptr [bp+F_AX]
-        cmp     cl,0
-        je      f42_set
-        cmp     cl,1
+        mov     cl,byte ptr [bp+F_AX]   ; 0 from the start, 1 from here,
+        or      cl,cl                   ; 2 from the end (OR and DEC are
+        je      f42_set                 ; a byte shorter than CMP each,
+        dec     cl                      ; 2026-12-24)
         je      f42_cur
-        cmp     cl,2
+        dec     cl
         je      f42_end
         jmp     i21_unsup
 f42_cur:
@@ -3213,9 +3218,14 @@ sc2_out:
         ; A REDIRECTOR'S DRIVE: DOS_Create's 1117h, pushed the attribute
         ; in AL - a volume label alone, or the file bits, and archive
         ; either way - and in AH whether an existing file is refused (5Bh)
-        ; rather than truncated.  The entry's mode is read and write,
-        ; compatibility, as DOS gives every create; the search attribute
-        ; is $Creat's, and no wildcards.
+        ; rather than truncated.  The entry's mode is rd_crmode: read and
+        ; write, compatibility, as DOS gives 3Ch's create, or 6Ch's BL,
+        ; which DOS4SRC dos\create.asm (Set_EXT_mode) ORs into the entry
+        ; and Windows for Workgroups' redirector sends the server as it is
+        ; (BL6C, measured 2026-12-24).  Until then every create here was
+        ; read and write, compatibility: BL 00h made a handle that wrote,
+        ; and BL 42h one that refused a second open's deny none.  The
+        ; search attribute is $Creat's, and no wildcards.
 sc2_net:
         call    net_nometa
         jc      sc2_nofile
@@ -3230,7 +3240,8 @@ sc2_nvol:
         or      al,ATTR_ARCHIVE
         mov     ah,[rd_crnew]
         mov     word ptr [net_parm],ax
-        mov     word ptr [rd_opmode],2
+        mov     ax,[rd_crmode]          ; 2, or 6Ch's BL
+        mov     [rd_opmode],ax
         mov     ax,1117h
         call    net_open                ; -> BX = the handle
         jc      sc2_out

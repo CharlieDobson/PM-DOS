@@ -1984,15 +1984,27 @@ static int do_open( redir_req *r )
     if ( has_wild( path ) ) { r->status = E_NOFILE; return 0; }
     /* THE OPEN MODE, ACCESS AND SHARING (REDIR.H), goes to the server:
        until 2026-12-13 only reading or writing did, every file was shared
-       with everybody, and a deny mode stopped nobody.  An access of 3 and
-       a sharing of 5 or 6 mean nothing to DOS: 12, as DOS4SRC's
-       dos\open.asm (Check_Access_AX) answers them.  An FCB's sharing (7)
-       goes as compatibility mode (SMB1.C, smb1_open_dos); the kernel and
-       RMDOS refuse a program's 7 with 12 before it comes here.  'attrs' (a
-       create's) go too: until then a file 3Ch made read-only on a share
-       was a plain one. */
-    mode = (unsigned int)( r->count & 0x73 );
-    if ( ( mode & 3 ) == 3 || ( mode & 0x70 ) == 0x50 || ( mode & 0x70 ) == 0x60 ) {
+       with everybody, and a deny mode stopped nobody.  A sharing of 5 or
+       6 means nothing to DOS: 12, as DOS4SRC's dos\open.asm
+       (Check_Access_AX) answers it.  So does an access of 4 to 7, as the
+       server answers it to Windows for Workgroups' redirector, which sends
+       the mode as it is (BL6C, measured 2026-12-24); until then the kernel
+       and RMDOS sent only access bits 0 and 1, and 6Ch with BL = 04h made
+       a file for reading.  Access bit 3 is 12 the same way: RMDOS sends
+       BL's bits 0-6 as they are, and 6Ch with BL = 08h made a file for
+       reading until 2026-12-24.  An access of 3 goes as it is, as that
+       redirector sends it: the server opens or makes the file, and the
+       handle reads but does not write (do_write).  Until 2026-12-24 an
+       access of 3 got 12 here.  An FCB's sharing (7) goes as
+       compatibility mode (SMB1.C, smb1_open_dos); the kernel refuses a
+       program's 7 with 12 before it comes here, and RMDOS refuses one on
+       an open, but a box's 6Ch create or replace with a sharing of 7
+       still comes here and goes as compatibility (Windows for
+       Workgroups' redirector says 12; RM66.TXT R6).  'attrs' (a
+       create's) go too: until 2026-12-13 a file 3Ch made read-only on a
+       share was a plain one. */
+    mode = (unsigned int)( r->count & 0x7F );
+    if ( ( mode & 0x0C ) != 0 || ( mode & 0x70 ) == 0x50 || ( mode & 0x70 ) == 0x60 ) {
         r->status = E_BADACCESS; return 0;
     }
     attrs = (unsigned int)( r->attr & 0x27 );
@@ -3353,6 +3365,18 @@ static int do_write( redir_req *r )
     if ( drive < 0 || drive >= NET_DRIVES || g_sess[drive] == (session *)0 ) { r->status = E_ACCESS; return 0; }
     s = g_sess[drive];
     if ( slot < 0 || slot >= NET_OPEN_MAX || !slot_ok( s, slot ) ) { r->status = E_NOHANDLE; return 0; }
+    /* A HANDLE OPENED FOR READING (ACCESS 0) OR WITH AN ACCESS OF 3 DOES
+       NOT WRITE: 5, and nothing is sent, as DOS4SRC's dos\disk.asm
+       (DOS_Write) refuses a handle open for reading before the redirector
+       is called, and as Windows for Workgroups' redirector refuses both
+       (BL6C, measured 2026-12-24).  Until then the server was left to
+       refuse such a write, and under the oplock a write of up to a page
+       was gathered and said to be done: the server refused the run later,
+       and the bytes were lost with no error (6Ch with BL = 00h, or 3Dh
+       with AL = 00h, then 40h, on a share at the prompt). */
+    if ( ( s->open[slot].mode & 3U ) == 0 || ( s->open[slot].mode & 3U ) == 3 ) {
+        r->status = E_ACCESS; return 0;
+    }
     if ( opl_lostcall( s, slot, r ) ) return 0;
     if ( file_ready( s, slot ) != 0 ) { r->status = E_ACCESS; return 0; }
     /* THE CALL'S WHOLE RANGE IS WHAT THE LOCK QUESTIONS BELOW ARE ABOUT

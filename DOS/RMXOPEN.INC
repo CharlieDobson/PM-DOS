@@ -20,7 +20,8 @@
 ; new or replaced file is open in BL's mode, as MS-DOS opens it: its
 ; sharing is what another open of it is judged by (RMSHARE.INC), and
 ; until 2026-12-13 it was read and write, compatibility, whatever BL
-; said (rd_crmode).  A redirector's create is still that (sc2_net).
+; said (rd_crmode).  A redirector's create was that until 2026-12-24
+; (sc2_net).
 ;
 ; ONLY AN OPEN LOOKS AT BL (rd_okmode at f6C_open), as MS-DOS checks
 ; the mode in DOS_Open alone and its creates take BL as it is (DOS4SRC
@@ -130,12 +131,16 @@ f6c_act     db  0                       ; DL, the action, while it is used
 
 ;---------------------------------------------------------------------
 ; rd_okmode - 3Dh's and 6Ch's open: AL = the mode a program gave -> CF and
-; AX = 12, "invalid access code", when its access is 3 or its sharing
-; 5, 6 or 7, as MS-DOS 6.22 refuses them on a disk and under Windows for
-; Workgroups on a share (the kernel's f3D_deny and om_badshare,
-; INT21.INC, say what was measured).  Until 2026-12-13 a disk here
-; opened all of them - 3D03h, and 3D50h to 3D72h as if they were 3D00h
-; to 3D02h - and 6Ch never looked at BL's sharing.  AX kept otherwise.
+; AX = 12, "invalid access code", when its access (bits 0-3) is 3 to 15
+; or its sharing 5, 6 or 7, as MS-DOS 6.22 refuses them on a disk and
+; under Windows for Workgroups on a share (the kernel's f3D_deny and
+; om_badshare, INT21.INC, say what was measured; DOS4SRC dos\open.asm,
+; Check_Access_AX, refuses an access past 2 in AL's low nibble).  Until
+; 2026-12-13 a disk here opened all of them - 3D03h, and 3D50h to 3D72h
+; as if they were 3D00h to 3D02h - and 6Ch never looked at BL's
+; sharing.  Until 2026-12-24 3D04h to 3D0Fh opened as 3D00h to 3D07h,
+; where MS-DOS 6.22 says 12 on a disk and in a box, and the server or
+; the redirector 12 on a share (BL6C, measured).  AX kept otherwise.
 ; A FULL TABLE IS 4 BEFORE A BAD MODE IS 12 (so_room), as MS-DOS takes
 ; the entries before it looks at the mode (DOS4SRC dos\file.asm,
 ; AccessFile, then dos\open.asm, DOS_Open: Check_Access_AX).  MS-DOS
@@ -145,10 +150,10 @@ f6c_act     db  0                       ; DL, the action, while it is used
 ;---------------------------------------------------------------------
 rd_okmode:
         push    ax
-        and     al,3
+        and     al,0Fh
         cmp     al,3                    ; the access: 0-2
         pop     ax
-        je      rom_bad
+        jnc     rom_bad
         push    ax
         and     al,70h
         cmp     al,50h                  ; CF: the sharing is 0-4

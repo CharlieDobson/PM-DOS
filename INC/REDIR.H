@@ -90,8 +90,9 @@
    is matched against long names as well, and each entry's long name comes
    back in path. */
 
-/* REDIR_OPEN: count = DOS's open mode, the access in bits 0-2 (0 read, 1
-   write, 2 both) and the sharing in bits 4-6 (0 compatibility, 1 deny
+/* REDIR_OPEN: count = DOS's open mode, the access in bits 0-3 (0 read, 1
+   write, 2 both, 3 reads and does not write; 4-15 are 12) and the
+   sharing in bits 4-6 (0 compatibility, 1 deny
    all, 2 deny write, 3 deny read, 4 deny none, 7 an FCB's; 3Ch and 5Bh
    are 02h, compatibility for both), spare = what to do: 0 open a file
    that is there, 1 create or empty it, 2 open or create it, 3 create it

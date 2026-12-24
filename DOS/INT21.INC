@@ -13267,10 +13267,21 @@ f6c_plain:
         call    oc_notplain
         jmp     i21_fail
 
-; A SHARE'S CREATE KEEPS THE 12: what a server makes of access 3 or
-; sharing 5-7 is not measured (RM66.TXT round 4 N4).
+; A SHARE'S 6Ch SENDS AN ACCESS OF 3 TO THE SERVER, as Windows for
+; Workgroups' redirector sends BL (BL6C, measured 2026-12-24): the file
+; is made or emptied, and the handle reads but does not write (5, SMBFS's
+; do_write).  An access of 4 to 15 (bit 2 or 3) is 12, as that
+; redirector or its server answers it, and so is a sharing of 5 to 7,
+; the redirector's own answer.  net_lopen sends access bits 0 and 1
+; alone.  Until 2026-12-24 access 3 was 12 here too (f6c_okmode), and
+; BL 04h or 08h made a file for reading.
 f6c_net:
-        call    f6c_okmode
+        test    byte ptr [ebp+F_EBX],0Ch ; access 4-15
+        jnz     f3D_deny
+        push    eax
+        mov     al,[ebp+F_EBX]
+        call    om_badshare             ; CF: sharing 5-7
+        pop     eax                     ; (POP keeps the flags)
         jc      f3D_deny
         jmp     net_lopen               ; (AL, the drive, kept)
 

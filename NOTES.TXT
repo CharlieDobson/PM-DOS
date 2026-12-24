@@ -50993,3 +50993,121 @@ NLSTEST.OUT, the agent's byte for byte, and no other file (the baseline
 before is in C:\Temp\pmdos-c-apply\baseline-before-kc61r8); a plain run
 then matched 137 on each CPU row, both display rows and every NLSTESTS
 row.  375 warnings.  IMAGES; the VM with RM66 round 6's merge, next.
+RMDOS, SMBFS, f6c_net: 6Ch WITH A BAD BL ON A SHARE AS WINDOWS FOR
+WORKGROUPS' REDIRECTOR; A HANDLE'S ACCESS IS ITS MODE'S LOW 4 BITS IN A
+BOX; A NET READ OR WRITE THAT WORKS LEAVES 59h 0 IN A BOX
+(2026-12-24; AFTER-REVIEW.TXT item 61 KD48, item 63 Q-G/D8, item 65
+RN2 and RQ16, Q-H; C:\Temp\pmk\rm66\RM66.TXT, ROUND 6)
+
+WHAT WAS WRONG.
+  A write through a share's handle opened for reading (3D00h, or 6Ch
+  with BL 00h) said 4 bytes written at the prompt: SMBFS gathered the
+  bytes under the oplock and never sent them, and the file kept its
+  old data.
+  On a share 6Ch's BL did not go to the server as it was.  In a box
+  every create or replace was read and write, compatibility, whatever
+  BL said: BL 00h made a handle that wrote, BL 42h one that refused a
+  second open's deny none.  At the prompt BL 03h was 12, and an access
+  of 4 to 15 went as its bits 0 and 1: BL 04h and 08h made a file for
+  reading.
+  In a box 3D04h to 3D0Fh opened as 3D00h to 3D07h, on a disk and on a
+  share; a handle 6Ch made with BL 04h or 08h refused a write, one made
+  with 05h or 09h a read; and beside a handle of access 3 (6Ch with BL
+  03h, 23h, 43h, 73h) a second open was judged as beside a read/write.
+  In a box 59h kept the error before after a read or a write on a
+  share that worked, and after a Retry of an FCB read it said 21h.
+
+WHAT 6.22 AND WfW DO, measured 2026-12-24 in QEMU (BL6C and XE probes;
+  WfW 3.11 on MS-DOS 6.22 with its own redirector on \\TROLLA-STORAGE):
+  On a share WfW's redirector sends BL as it is.  An access of 4 to 15
+  is 12 (the server's answer), a sharing of 5 to 7 is 12 (the
+  redirector's own); BL 03h makes or empties the file, 3D03h opens it,
+  and a handle of access 0 or 3 reads but refuses a write (5).
+  On a disk 3D03h to 3D0Fh are 12 (DOS4SRC dos\open.asm,
+  Check_Access_AX: the low nibble past 2); a 6Ch create takes BL as
+  given, and its handle refuses a write only for access 0 and a read
+  only for access 1 (dos\disk.asm, DOS_Read and DOS_Write: the mode's
+  low 4 bits).  VSHARE judges access 3 as a read, and bits 2 and 3 as
+  nothing.
+  After 3Fh, 40h (a write of nothing too), 14h, 21h or 22h on a share
+  that works, 59h is 0 with class and action 0 and the locus kept;
+  after every other call that works, and on a disk after these too,
+  59h stays as it was.
+
+WHAT CHANGED.
+  - SMBFS.C, do_open: access bits 2 and 3 are 12, and access 3 goes to
+the server as it is (it was 12).  do_write: a handle of access 0 or 3
+is 5 before anything is gathered or sent, a write of nothing too.
+  - INT21.INC, f6c_net: BL with bit 2 or 3 is 12 (bit 2 alone was);
+access 3 goes to net_lopen (it was 12, f6c_okmode).
+  - RMFILE2.INC, sc2_net: a redirector's create gets rd_crmode (2, or
+6Ch's BL) as its mode, as a disk's create does.  RMNET2.INC, n2_open:
+the mode's bits 0-6 go to SMBFS (bit 3 was dropped).  RMXOPEN.INC,
+rd_okmode: the access is AL's low 4 bits, 3 to 15 refused.
+  - RMFILE2.INC, fn3F and fn40: the access is the mode's low 4 bits.
+RMSHARE.INC, rs_index: access 3 is a read.
+  - RMNET.INC, net_xfer: 59h 0 after a read or a write that works.
+  - Room, the same code shorter: fn42 (OR and DEC for CMP), rd_flush and
+rx_kbgate end in a JMP.  Front 7 -> 7 bytes, behind 2 -> 2.
+  - SMB2.C: smb2_lock's comment says it was run against an SMB 3.1.1
+server (Q-H: a range held on the server refused the write whole, as
+over SMB1).  No code.
+  - Left (RM66.TXT R6): in a box, a share's 6Ch create or replace with a
+sharing of 7 is made (WfW 12; about 14 bytes in front); 6Ch's open
+actions and 3D03h with access 3 on a share are 12 (WfW opens; about 20
+bytes behind); a 13h FCB delete on a share that works leaves 59h 12h
+(8 bytes behind); a local 6Ch create with sharing 5 or 6 lets a second
+open beside it (VSHARE refuses all; about 8 bytes behind); NUL with
+BL 03h or 70h (RN18).  At the prompt (the kernel): 3D04h to 3D0Fh open,
+a local 6Ch handle with BL 04h or 08h refuses a write and 05h or 09h a
+read, and 59h is kept after a share's read or write.
+  Routines: SMBFS.C do_open, do_write; INT21.INC f6c_net; RMFILE2.INC
+sc2_net, fn3F, fn40, fn42; RMNET2.INC n2_open; RMXOPEN.INC rd_okmode;
+RMSHARE.INC rs_index; RMNET.INC net_xfer; RMFILE.INC rd_flush; RMXMS.INC
+rx_kbgate.
+  Files: DRV\SMBFS\SMBFS.C, DOS\INT21.INC, DOS\RMFILE2.INC,
+DOS\RMNET2.INC, DOS\RMXOPEN.INC, DOS\RMSHARE.INC, DOS\RMNET.INC,
+DOS\RMFILE.INC, DOS\RMXMS.INC, CMD\NET\SMB\SMB2.C.
+
+TESTED.  In QEMU, MS-DOS 6.22 at the prompt and in a WfW 3.11 box with
+WfW's redirector, and PM-DOS before and after at the prompt and in a
+WfW box, on \\TROLLA-STORAGE (SMB1) and on the host's SMB 3.1.1 share,
+and on the local disk: 6Ch with 26 BL and DL pairs (3 of them on NUL),
+3Dh with 6 modes, and each handle written, read and opened a second
+time seven ways (BL6C); 59h after 38 calls that work, after an error
+from the disk and from the share's folder, on a
+share and on a disk (XE); an FCB read with a lock in the way answered
+Retry until the lock went (RN2); a whole-range lock held on the server
+over SMB 3.1.1 (Q-H).  The box after matches WfW's box on every line
+but those left above; the prompt matches on every 6Ch line on a share
+but access 3's open actions and NUL.  Windows 3.1 in standard mode in
+86Box, with no host input (RQ8): a DOS program from WIN.INI's run= ran
+to its end on PM-DOS, and BL6C and XE answered as on 6.22 there but
+for the known AX words and handles 3 and 4, which start closed on
+PM-DOS (left; RM66.TXT N8).  KC61's KF F, O and C, QX, KX,
+P0A, Q5E, KF L, KF B and C, KF R and X in a box: as before.  RUNTESTS:
+SFTSCAN.OUT on the seven CPU rows moved (four of the console names it
+finds are in RMDOS's image, and three moved with the code); after
+-Update 137 matched on each CPU row, both display rows matched;
+NLSTESTS matched.  Box memory 493,248 before and after; the prompt's
+616,512 before and after.
+
+  NEW SIZE: BIN\SMBFS.SYS 81,224 (81,208).  BIN\RMDOS.SYS 59,053 and
+  BIN\PMDOS.SYS 220,937 keep their sizes and changed.  No other file in
+  BIN changed; every image keeps its size.  Build: 375 warnings, 4
+  "error" lines, no "find:", "IMAGES\MULTI.IMG ready."
+Merged here on 8d4985a (kernel round 8): nine files the agent's byte
+for byte, and DOS\INT21.INC merged three-way with kernel round 8's
+(f6c_net's lines alone, no conflict).  INC\REDIR.H: REDIR_OPEN's
+comment says the access is bits 0-3 (it said 0-2); no code.
+BIN\RMDOS.SYS 59,053 and BIN\SMBFS.SYS 81,224 the agent's byte for
+byte; BIN\PMDOS.SYS 225,197 with kernel round 8's code, shifted by the
+same 15 bytes as the agent's.  No other file in BIN changed.
+RUNTESTS: a full -Update moved SFTSCAN.OUT on the seven CPU rows, the
+agent's byte for byte, and no other file (the baseline before is in
+C:\Temp\pmdos-c-apply\baseline-before-rm66r6); a plain run then
+matched 137 on each CPU row, both display rows and every NLSTESTS row.
+375 warnings.  IMAGES; the VM's HD16 with PMDOS.SYS, COUNTRY.SYS,
+RMDOS.SYS and SMBFS.SYS and HD32 with PMDOS.SYS, RMDOS.SYS and
+SMBFS.SYS (kernel round 8's files too), and PMDOS.IMG whole from
+IMAGES; the VM's boot check the same as the last but PMDOS.SYS's 4K.

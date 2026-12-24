@@ -137,6 +137,12 @@ rop_ok:
 ;            VSHARE reads it, BH = 1 for a compatibility-mode write or
 ;            read/write (deny-both, but not against a deny-none read).
 ;            Every other register is kept.
+; AN ACCESS OF 3 IS A READ, as VSHARE judges a handle 6Ch made with BL
+; 03h, 07h or 73h beside a second open - as BL 00h's - and one made
+; with 23h or 43h as the table has a deny-write and a deny-none read
+; (BL6C, measured 2026-12-24).  Bits 2 and 3 count for nothing there:
+; BL 04h and 08h judge as 00h, 05h and 09h as 02h.  Until 2026-12-24
+; access 3 was a read/write here.
 ;---------------------------------------------------------------------
 rs_index:
         push    ax
@@ -144,7 +150,7 @@ rs_index:
         and     bl,3
         cmp     bl,2
         jbe     rsix_acc
-        mov     bl,2                    ; no such access: as read/write
+        mov     bl,0                    ; access 3: as a read (VSHARE)
 rsix_acc:
         xor     bh,bh
         call    rs_compat

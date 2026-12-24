@@ -517,7 +517,7 @@ n2o_nocreate:                                   ; create only (RMNET3.INC)
         mov     word ptr [n2_sftptr],di
         mov     word ptr [n2_sftptr+2],es
         movzx   eax,word ptr es:[di+SFT_MODE]
-        and     eax,73h                         ; access and sharing (REDIR.H)
+        and     eax,7Fh                         ; access and sharing (REDIR.H)
         call    n2_reqzero
         mov     dword ptr [n2_req+NR_OP],REDIR_OPEN
         mov     dword ptr [n2_req+NR_COUNT],eax         ; the open mode

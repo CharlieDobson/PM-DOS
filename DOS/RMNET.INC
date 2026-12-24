@@ -572,6 +572,14 @@ nop_out:
 ; segment (SETUP).  THISDPB is the entry's device pointer and BYTPOS
 ; its position, which SETUP also leaves.  The caller's own DTA is put
 ; back in the SDA by sda_sync on the way out of the call.
+;
+; A READ OR A WRITE THAT WORKS LEAVES 59h 0, its class and action 0 and
+; its locus as it was, as Windows for Workgroups' redirector leaves them
+; after 3Fh, 40h (a write of nothing too) and an FCB's read or write on
+; a share - after a Retry as well - where every other call that works
+; leaves 59h alone, and a disk leaves it alone after these too (XE,
+; measured 2026-12-24; AFTER-REVIEW item 63 D8, item 65 RN2).  Until
+; then 59h kept the error before, or a question's 21h after a Retry.
 ;=====================================================================
 net_xfer:
         push    ebx
@@ -599,6 +607,9 @@ nxf_fits:
         mov     dword ptr es:[RL_SDA + SD_THISDPB],edx
         pop     es
         call    net_sft
+        jc      nxf_out
+        and     word ptr [rd_lasterr],0 ; (AND clears the carry)
+nxf_out:
         pop     es
         pop     di
         pop     edx

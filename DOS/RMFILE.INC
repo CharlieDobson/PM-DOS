@@ -639,8 +639,7 @@ fat_forget:
 ;--- rd_flush - everything, everywhere.  0Dh and every close call it.
 rd_flush:
         call    fat_flush
-        call    dir_flush
-        ret
+        jmp     dir_flush               ; (its RET is this one's)
 
 ;=====================================================================
 ; NAMES
