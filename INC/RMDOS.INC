@@ -152,6 +152,22 @@ RMH_EXITCODE    EQU     RMH_BASE + 1Ch  ; dw  filled in on the way back
 RMH_WHY         EQU     RMH_BASE + 1Eh  ; dw  RMW_* - what ended the excursion
 
 ;---------------------------------------------------------------------
+; THE HANDLE TABLES OF THE PROGRAMS ALREADY RUNNING, IN RMDOS'S NUMBERS.
+;
+; A handle is an entry of its PSP's table, and the entry is a number in
+; the file table.  RMDOS's first three entries are AUX, CON and PRN, as
+; MS-DOS 6.22's are (rd_sftinit, RMFILE2.INC), and the process at
+; RMH_PSP gets 01 01 01 00 02 from RMDOS itself.  The programs above it
+; - WIN.COM, which in standard mode runs its loop on RMDOS, and the
+; swapper it starts - hold PM-DOS's numbers, which are slots of the
+; kernel's own table.  The park writes their tables in these and puts
+; PM-DOS's back on the way home (park_jfts, PARK.INC).
+;---------------------------------------------------------------------
+RMSFT_AUX       EQU     0               ; the file table's AUX entry
+RMSFT_CON       EQU     1               ; ...CON's
+RMSFT_PRN       EQU     2               ; ...and PRN's
+
+;---------------------------------------------------------------------
 ; The extended memory RMDOS may hand out as XMS.
 ;
 ; PM-DOS owns every byte above the megabyte.  Some of it is the kernel

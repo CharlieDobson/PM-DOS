@@ -51302,3 +51302,113 @@ other file (the baseline before is in
 C:\Temp\pmdos-c-apply\baseline-before-kc61r9); a plain run then
 matched 137 on each CPU row, both display rows and every NLSTESTS row.
 375 warnings.  IMAGES; the VM with RMDOS round 7b's merge.
+PARK: UNDER WINDOWS 3.1'S STANDARD MODE A DOS PROGRAM STARTS WITH CON,
+CON, CON, AUX AND PRN, AS ON 6.22; THE KERNEL NO LONGER LOSES TWO FILE
+SLOTS EACH TIME WINDOWS RUNS
+(2026-12-24; AFTER-REVIEW.TXT item 65 RN32; C:\Temp\pmk\rm66\RM66.TXT,
+ROUND 7)
+
+WHAT WAS WRONG.
+  Under standard mode a DOS program started from Windows had AUX for
+  handle 0, CON for handle 1, PRN for handle 2, and handles 3 and 4
+  closed: 4400h of 0 said 80C0h and of 2 A0C0h, 45h and 40h of 3 and
+  of 4 were 6, and 3D00h gave handle 3 first.  RMDOS's 01h, 07h, 08h
+  and 0Ah read through handle 0, so they read the serial port; an error
+  message went to the printer, and a write to the printer through
+  handle 4 failed.
+  The handover wrote RMDOS's table into the PSP RMDOS is given and no
+  other.  WIN.COM and the swappers above that PSP kept PM-DOS's
+  numbers, which are slots of the kernel's own table (00 01 02 04 05
+  for WIN.COM run from AUTOEXEC.BAT), and RMDOS read those as its own
+  entries: 0 is AUX there, 2 is PRN, and 4 and 5 were free ones or
+  files Windows had open.  In standard mode WIN.COM runs its loop on
+  RMDOS and starts DSWAP.EXE, which starts the program, so every DOS
+  program got the bad table.  WSWAP.EXE, which ends on RMDOS each time
+  a DOS program runs, closed RMDOS's entries 4 and 5 as it went.
+  And in either mode the kernel lost two of its slots each time Windows
+  ran: back home it ended WIN386.EXE or DOSX.EXE on the table RMDOS had
+  written into that PSP, so the slots its AUX and PRN had were never
+  let go.  At the prompt a program had AUX and PRN in slots 5 and 6
+  before Windows, 7 and 8 after it, 9 and 10 after a second time.
+
+WHAT 6.22 DOES, measured 2026-12-24 (JFTQ, a probe that writes each PSP
+  up the chain and its first twenty handles, the file table, 4400h of
+  each handle, 45h of 3 and of 4, 40h of 0 and 1 bytes to 4 and to 3,
+  and 3D00h until refused): Windows 3.1 in standard mode in 86Box, at
+  FILES=20, 40 and 64, and WfW 3.11 in 386 enhanced mode in QEMU.  Every
+  table, the program's, DSWAP's, WIN.COM's and COMMAND.COM's, is 01 01
+  01 00 02 (01 xx 01 00 02 with handle 1 sent to a file); 4400h of 3 is
+  80C0h and of 4 A0C0h; 45h of 3 and of 4 gives 5; a byte to 4 is
+  written; 3D00h gives 5 to 19, then 4.
+
+WHAT CHANGED.
+  - PARK.INC, park_jfts (new, called after park_frames): the first
+twenty entries of each PSP the kernel has open in an EXEC, of the one
+current at its 4Bh, and of the guest's two, kept and written in RMDOS's
+numbers: CON, AUX (COM1) and PRN (LPT1) become RMDOS's 1, 0 and 2; a
+standard handle that is anything else (a file, NUL, COM2) becomes CON,
+as for the process RMDOS is given; anything else is closed.  Each table
+once (pj_one): one PSP met twice, or two PSPs that share one table, is
+written once, so a table already written is not read again as PM-DOS's.
+park_jftback (new, after park_recover) puts PM-DOS's back, if the PSP
+is still one and its table is where it was, before the kernel ends the
+program that parked.
+  - INC\RMDOS.INC: RMSFT_AUX, RMSFT_CON and RMSFT_PRN, RMDOS's first
+three entries.  RMFILE2.INC, rd_sftinit: the build stops if its order
+is not theirs.  No code in RMDOS.
+  - Kernel memory: 504 bytes of BSS (eighteen tables of twenty) and 4
+of data.  RMDOS: front 7 -> 7 bytes, behind 2 -> 2.  Box memory and
+the prompt's unchanged.
+  - Left (RM66.TXT R7): RMDOS's counts on its AUX, CON and PRN entries
+leave out the tables the park writes (5, 15 and 5 with a program
+running, 6.22's 9, 27 and 9), and WSWAP's end on RMDOS takes one of
+each back; Windows' own tables keep the counts above 0.  Under standard
+mode the file table's last block points at 339A:0000, in the DOS
+program's memory (6.22's chain ends; before and after alike).  A PSP
+RMDOS's EXEC makes has no name in its memory block.
+  Routines: PARK.INC park_run, park_jfts, pj_one, pj_rmnum,
+park_jftback; RMFILE2.INC rd_sftinit (a build check).
+  Files: DOS\PARK.INC, DOS\RMFILE2.INC, INC\RMDOS.INC.
+
+TESTED.  JFTQ under Windows 3.1 in standard mode in 86Box, with no host
+input, from WIN.INI's run= and from a batch file, at FILES=20, 40 and
+64 (64 is PM-DOS's largest), on MS-DOS 6.22 and on PM-DOS before and
+after: after, every handle 0 to 19 answers as on 6.22's, and so do 45h,
+40h and 3D00h; every table up the chain is 01 01 01 00 02.  Two
+standard-mode sessions in one boot: the prompt's AUX and PRN slots 5
+and 6, 7 and 8, 9 and 10 before; 5 and 6 each time after.  In QEMU,
+JFTQ at the prompt, in a WfW 3.11 box, and at the prompt after WfW
+twice: the box as 6.22's before and after; at the prompt 05 06, 07 08,
+09 0A before, 05 06 each time after.  KC61's KF F, O and C, QX, KX,
+P0A, Q5E, KF L, KF B and C, KF R and X in a box: as before (KF's 5Ah
+name is the clock's).  RUNTESTS and NLSTESTS, before and after, with
+SETUP.EXE missing from both (Defender): every output of every row the
+same byte for byte; against BASELINE, RMTEST.OUT on the seven CPU rows
+(36h's free clusters 6883h -> 693Ch, SETUP.EXE's 185) and CACHETST.OUT
+on six ("a write is owed" 4 -> 5) differ, before as after, and every
+other file matched; no baseline moved.  Box memory 493,248 before and
+after; the prompt's 616,512 before and after.  Again on the final build
+(a table met twice written once): in 86Box FILES=20 and 64 with two
+standard-mode sessions each, and run= at FILES=40; in QEMU the prompt
+and the WfW box, twice; RUNTESTS and NLSTESTS before and after: every
+answer and every file as above.
+
+  NEW SIZE: BIN\PMDOS.SYS 225,201 (225,197).  BIN\RMDOS.SYS 59,053 is
+  the same byte for byte.  No other file in BIN changed; every image
+  keeps its size.  Build: 375 warnings, 4 "error" lines, no "find:";
+  BUILD.CMD stopped at "mksetup: missing - BIN\SETUP.EXE" (Windows
+  Defender takes the new SETUP.EXE in C:\Temp\pmk); MKHD.CMD on its own
+  gave "IMAGES\MULTI.IMG ready."
+Merged here on 1153914 (kernel round 9 in): the three files the
+agent's byte for byte (round 7, with round 7b's change from the review
+here: pj_one wrote a table once per PSP, so a table two PSPs share
+would have been written twice and left in RMDOS's numbers at home).
+BIN\PMDOS.SYS 226,593, 4 bytes longer than kernel round 9's 226,589, as
+the agent's was than 4f4ee4e's; BIN\RMDOS.SYS the agent's byte for byte,
+no other file in BIN changed.  RUNTESTS: a plain run matched 137 on
+each CPU row, both display rows and every NLSTESTS row; no baseline
+moved.  375 warnings.  IMAGES; the VM's HD16 with PMDOS.SYS,
+COUNTRY.SYS and HELP.HLP and HD32 with PMDOS.SYS and HELP.HLP (kernel
+round 9's files too), and PMDOS.IMG and PMDOS2.IMG whole from IMAGES.
+The VM's boot check the same as the last but PMDOS.SYS's 2 clusters
+and HELP.HLP's 1, and free expanded memory 28,336 KB again (28,272).

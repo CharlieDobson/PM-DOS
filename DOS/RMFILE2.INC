@@ -29,6 +29,13 @@ rd_sftinit:
         ; last of them closes.  Until 2026-12-20 CON had three entries
         ; of its own, so a box opened two files fewer than 6.22's
         ; (LOC5.TXT item 7).
+        ;
+        ; THE PARK WRITES THESE NUMBERS INTO THE TABLES OF THE PROGRAMS
+        ; ABOVE THIS ONE (RMSFT_*, INC\RMDOS.INC; park_jfts), so the
+        ; order is the contract's, not this routine's to change alone.
+IF (RMSFT_AUX NE 0) OR (RMSFT_CON NE 1) OR (RMSFT_PRN NE 2)
+        .ERR    <rd_sftinit: AUX, CON and PRN are entries 0, 1 and 2 (RMSFT_*)>
+ENDIF
         mov     si,[rd_sftp]
         mov     al,DEV_AUX
         call    sfti_dev                ; 0 - AUX

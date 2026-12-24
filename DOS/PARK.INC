@@ -139,6 +139,8 @@ pk_nofill:
         call    park_fillhdr
         call    park_frames             ; the EXECs the kernel has open, as
                                         ; DOS would have left them
+        call    park_jfts               ; ...their handle tables in RMDOS's
+                                        ; numbers (park_jftback after)
         call    park_savevecs           ; the IVT as the boxes left it
         xor     al,al
         call    nd_park                 ; the 32-bit drivers: the machine
@@ -148,6 +150,7 @@ pk_nofill:
 
         ; And we are back.
         call    park_recover
+        call    park_jftback            ; the handle tables in PM-DOS's numbers
         ; RMDOS's 2Bh and 2Dh write the clock chip, and a program under
         ; Windows may have set the clock that way: 2Ch starts from the
         ; chip again, not from the count it kept before the park.
@@ -378,6 +381,218 @@ pfr_next:
         inc     ebx
         jmp     short pfr_level
 pfr_done:
+        popad
+        ret
+
+;=====================================================================
+; park_jfts    - the handle tables of the programs the box is running,
+;                written in RMDOS's file table numbers, PM-DOS's kept.
+; park_jftback - and PM-DOS's put back, on the way home.
+;
+; A HANDLE IS AN ENTRY OF ITS PSP'S TABLE, AND THE ENTRY IS A NUMBER IN
+; THE FILE TABLE - THE KERNEL'S, until the park.  RMDOS builds a table
+; of its own, AUX, CON and PRN first (RMSFT_*, INC\RMDOS.INC), and gives
+; the process it is handed 01 01 01 00 02 (rd_sftinit); every other
+; table kept the kernel's slots, which RMDOS read as its own.  WIN.COM's
+; is 00 01 02 and then the two slots the kernel opened AUX and PRN in
+; (jft_inherit), and RMDOS read those five as AUX, CON, PRN and two of
+; its own entries, free ones or files Windows had opened.  In standard
+; mode WIN.COM runs its loop on RMDOS and starts DSWAP.EXE, which starts
+; the DOS program, so every DOS program run from Windows had AUX for its
+; standard input, PRN for its standard error, and handles 3 and 4
+; closed; 01h, 08h and 0Ah read the serial port, and a write to the
+; printer through handle 4 failed with 6.  MS-DOS 6.22 gives the program
+; 01 01 01 00 02 there (measured, 86Box, RM66.TXT ROUND 7).
+;
+; AND THE KERNEL LOST TWO SLOTS EACH TIME WINDOWS RAN, in either mode.
+; Back home, the kernel ended the program that had parked - WIN386.EXE,
+; or DOSX.EXE in standard mode - on the table RMDOS had written into its
+; PSP, so the slots of its AUX and PRN were never let go: a program at
+; the prompt had AUX and PRN in slots 5 and 6 before Windows, 7 and 8
+; after it, and 9 and 10 after a second time.  So the tables go back as
+; they were before anything else up here reads them.
+;
+; WHICH TABLES: the PSP of each program the kernel has open in an EXEC
+; (vdm_stack, as park_frames walks it) and the one current at its 4Bh,
+; and the running guest's two.  The first twenty entries: no more go to
+; a child, on RMDOS as here, and no file is open past slot 2 (park_
+; filesopen), so an entry past twenty can only name a device or one of
+; slots 0-2, and is kept as it was.  A PSP or a table outside
+; conventional memory is left alone.  Each entry: CON, AUX (COM1) and
+; PRN (LPT1) become RMDOS's; a standard handle, 0-2, that is anything
+; else (a file, NUL, COM2) becomes CON, as for the process RMDOS is
+; handed; anything else is closed.  Kept and put back whole; a table
+; met twice - one PSP met twice, or two PSPs that share one table - is
+; written once (pj_one).  Every register kept.
+;=====================================================================
+PJ_SEG          EQU     0               ; dw  the PSP
+PJ_COUNT        EQU     2               ; dw  the entries written
+PJ_TBL          EQU     4               ; dd  the table, flat
+PJ_ENT          EQU     8               ; JFT_KIDLEN bytes, PM-DOS's
+PJ_LEN          EQU     PJ_ENT + JFT_KIDLEN
+PJ_MAX          EQU     2 * VDM_MAXNEST + 2     ; two for each level, two
+                                        ; for the guest
+park_jfts:
+        pushad
+        mov     dword ptr [park_njft],0
+        mov     ecx,dword ptr ds:[vdm_depth]
+        cmp     ecx,VDM_MAXNEST
+        jbe     pj_depth
+        mov     ecx,VDM_MAXNEST
+pj_depth:
+        mov     ebx,1                   ; level 0 has no PSP (park_frames)
+pj_level:
+        cmp     ebx,ecx
+        jae     pj_guest
+        mov     esi,ebx
+        imul    esi,VF_LEN
+        add     esi,OFFSET vdm_stack
+        movzx   eax,word ptr [esi+VF_PSPSEG]
+        call    pj_one
+        movzx   eax,word ptr [esi+VF_CURPSP]
+        call    pj_one
+        inc     ebx
+        jmp     short pj_level
+pj_guest:
+        cmp     dword ptr ds:[vdm_busy],0
+        je      pj_done                 ; no program running: no guest
+        movzx   eax,word ptr ds:[vdm_pspseg]
+        call    pj_one
+        movzx   eax,word ptr ds:[vdm_curpsp]
+        call    pj_one
+pj_done:
+        popad
+        ret
+
+;--- pj_one - EAX = a PSP's segment, or 0: its table kept and written in
+;--- RMDOS's numbers, once.  Everything kept.
+;---
+;--- ONCE A TABLE, NOT ONCE A PSP: a program may point another PSP's 34h
+;--- at its own table, and a second pass over a table already written
+;--- would keep RMDOS's numbers as PM-DOS's and write them again - and
+;--- park_jftback, putting the copies back in order, would leave that
+;--- one last.  The same PSP met twice has the same table, so the table
+;--- is the one test.
+pj_one:
+        pushad
+        or      eax,eax
+        jz      pjo_out
+        mov     esi,eax
+        shl     esi,4                   ; the PSP, flat
+        lea     edx,[esi+RSP_SIZE]
+        cmp     edx,dword ptr [lm_top]
+        ja      pjo_out
+        cmp     word ptr [esi+RSP_INT20],20CDh
+        jne     pjo_out
+        movzx   ecx,word ptr [esi+RSP_JFTLEN]
+        cmp     ecx,JFT_KIDLEN
+        jbe     pjo_len
+        mov     ecx,JFT_KIDLEN
+pjo_len:
+        jecxz   pjo_out
+        movzx   edx,word ptr [esi+RSP_JFTPTR+2]
+        shl     edx,4
+        movzx   esi,word ptr [esi+RSP_JFTPTR]
+        add     edx,esi                 ; the table, flat
+        lea     esi,[edx+ecx]
+        cmp     esi,dword ptr [lm_top]
+        ja      pjo_out
+        mov     edi,OFFSET park_jftkeep
+        mov     esi,dword ptr [park_njft]
+pjo_seen:
+        or      esi,esi
+        jz      pjo_new
+        cmp     dword ptr [edi+PJ_TBL],edx
+        je      pjo_out                 ; written already
+        add     edi,PJ_LEN
+        dec     esi
+        jmp     short pjo_seen
+pjo_new:
+        cmp     dword ptr [park_njft],PJ_MAX
+        jae     pjo_out
+        mov     word ptr [edi+PJ_SEG],ax
+        mov     word ptr [edi+PJ_COUNT],cx
+        mov     dword ptr [edi+PJ_TBL],edx
+        inc     dword ptr [park_njft]
+        xor     ebx,ebx
+pjo_ent:
+        movzx   eax,byte ptr [edx+ebx]
+        mov     byte ptr [edi+PJ_ENT+ebx],al
+        call    pj_rmnum
+        mov     byte ptr [edx+ebx],al
+        inc     ebx
+        cmp     ebx,ecx
+        jb      pjo_ent
+pjo_out:
+        popad
+        ret
+
+;--- pj_rmnum - EAX = a table entry, a kernel slot, EBX = which entry ->
+;--- AL = RMDOS's number for it (FFh closed).  Every other register kept.
+pj_rmnum:
+        cmp     eax,MAX_HANDLES
+        jae     pjr_closed              ; FFh lands here too
+        push    edx
+        imul    edx,eax,SFT_LEN
+        test    dword ptr [sft_tbl+edx+SFT_FLAGS],SFTF_INUSE
+        jz      pjr_none
+        test    dword ptr [sft_tbl+edx+SFT_FLAGS],SFTF_DEVICE
+        jz      pjr_std                 ; a file
+        mov     edx,dword ptr [sft_tbl+edx+SFT_DEVID]
+        mov     al,RMSFT_AUX
+        cmp     edx,DEV_AUX
+        je      pjr_out
+        mov     al,RMSFT_PRN
+        cmp     edx,DEV_PRN
+        je      pjr_out
+        mov     al,RMSFT_CON
+        cmp     edx,DEV_CON
+        je      pjr_out
+pjr_std:
+        mov     al,RMSFT_CON            ; a standard handle that is something
+        cmp     ebx,JFT_STD             ; RMDOS has not got: CON, as for the
+        jb      pjr_out                 ; process RMDOS is handed
+pjr_none:
+        pop     edx
+pjr_closed:
+        mov     al,0FFh
+        ret
+pjr_out:
+        pop     edx
+        ret
+
+park_jftback:
+        pushad
+        mov     ecx,dword ptr [park_njft]
+        mov     ebx,OFFSET park_jftkeep
+pjb_one:
+        jecxz   pjb_done
+        movzx   esi,word ptr [ebx+PJ_SEG]
+        shl     esi,4
+        cmp     word ptr [esi+RSP_INT20],20CDh
+        jne     pjb_next                ; not a PSP any more
+        movzx   edi,word ptr [esi+RSP_JFTPTR+2]
+        shl     edi,4
+        movzx   eax,word ptr [esi+RSP_JFTPTR]
+        add     edi,eax
+        cmp     edi,dword ptr [ebx+PJ_TBL]
+        jne     pjb_next                ; its table is somewhere else now
+        push    ecx
+        movzx   ecx,word ptr [ebx+PJ_COUNT]
+        xor     edx,edx
+pjb_ent:                                ; through DS, not a string move:
+        mov     al,byte ptr [ebx+PJ_ENT+edx]    ; a string move writes
+        mov     byte ptr [edi+edx],al           ; through ES (pfh_noprog)
+        inc     edx
+        cmp     edx,ecx
+        jb      pjb_ent
+        pop     ecx
+pjb_next:
+        add     ebx,PJ_LEN
+        dec     ecx
+        jmp     short pjb_one
+pjb_done:
+        mov     dword ptr [park_njft],0
         popad
         ret
 
@@ -2881,6 +3096,8 @@ park_lowkeep db RL_SAVEMAX dup(?)
 IF RL_SAVEMAX MOD 4
         .ERR    <PARK.INC: RL_SAVEMAX is copied a dword at a time>
 ENDIF
+park_jftkeep db PJ_MAX * PJ_LEN dup(?)  ; park_jfts: the tables as PM-DOS
+                                        ; had them, park_njft of them
 _KBSS2  ENDS
 _DDATA    SEGMENT
         ALIGN   4                       ; for park_prog, as it was
@@ -2920,6 +3137,7 @@ park_resseg  dw  0                     ; the segment vl_winres reserved
 park_a20     db  0                      ; the guest's emulated gate, which
                                         ; the excursion has to force open
                                         ; and then hand back
+park_njft    dd  0                      ; park_jfts: the tables it wrote
 park_psp     dw  0                      ; the guest process to resume, and
 park_iret    db  RMI_LEN dup(0)         ; the registers to resume it with
              db  0,0
