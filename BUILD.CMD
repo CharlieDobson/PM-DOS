@@ -92,7 +92,7 @@ if "%TGT%"=="" goto :gottgt
 for %%T in (debug ata ataq nohost iso fdd img move i13 vfy rmbisect rmmark rmexec rmlow rmhigh ^
   lpthigh lptpad rmlowm vdm vdmdbg v86 trace watch watchq nomode ^
   tracenm watchnm lpt stamp freeze stampfrz lptfrz lptfz lptq lpt0 lptnm ^
-  lptlow kbionm calls kbio rme9 rme9lpt rme9com irqtest fpuirq x87emu eager32 trust32 hang scsi6) do echo [%TGT%]| find /i "[%%T]" > nul && set TGT=%%T
+  lptlow kbionm calls kbio rme9 rme9lpt rme9com irqtest fpuirq x87emu trust32 hang scsi6) do echo [%TGT%]| find /i "[%%T]" > nul && set TGT=%%T
 :gottgt
 if "%TGT%"=="debug" set DEFS=-dPMDOS_DEBUG
 if "%TGT%"=="ata"   set DEFS=-dPMDOS_DEBUG -dATA_DEBUG
@@ -131,17 +131,14 @@ rem FPU32, DPMIFPU and DPMIFP32 fail under this kernel, as they say why.
 rem TESTS\X87TEST.C in the PM-DOS SDK (S:\CPP\PMDOS-SDK, its own
 rem project) is the emulator's own test.
 if "%TGT%"=="x87emu" set DEFS=-dX87_FORCE
-rem "eager32" and "trust32" are a drive that says it does doubleword
-rem I/O, on every machine: IDE32=AUTO takes each disk as a candidate for
-rem 32-bit PIO, as it does one whose IDENTIFY word 48 is set.  "eager32"
-rem then proves it the way a release kernel does (ata_prove32), so on a
-rem host that halves a doubleword read - DOSBox-X's is one - C: has to
-rem be there all the same.  "trust32" believes the drive without asking,
-rem which is what every kernel up to v0.60 did: on that host there is no
-rem C: until CONFIG.SYS says IDE32=OFF, and that is the test for
-rem disk_rescan.
-if "%TGT%"=="eager32" set DEFS=-dIDE32_EAGER
-if "%TGT%"=="trust32" set DEFS=-dIDE32_EAGER -dIDE32_TRUST
+rem "trust32" believes a disk that IDE32=AUTO takes as a candidate for
+rem 32-bit PIO without asking, which is what every kernel up to v0.60
+rem did.  After v0.72 every disk but a CMD640's is a candidate (until
+rem then "eager32" built that, with the proof), so on a host that halves
+rem a doubleword read - DOSBox-X's is one - there is no C: until
+rem CONFIG.SYS says IDE32=OFF, and that is the test for disk_rescan.  A
+rem release kernel proves each candidate (ata_prove32) and has its C:.
+if "%TGT%"=="trust32" set DEFS=-dIDE32_TRUST
 rem "iso" mounts the first CD in the machine at boot and reads its root
 rem directory out loud - the ISO9660 reader's own proof, the way "ata"
 rem is the packet transport's.  No PMDOS_DEBUG: the CONFIG.SYS listing

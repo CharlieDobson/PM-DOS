@@ -32,15 +32,15 @@
 ;     engine is on the controller and only configuration space knows
 ;     where its registers are, so this one needs PCI.INC.
 ;
-; THE TWO DETECTIONS ARE COMPLEMENTARY AND THAT IS NOT A COINCIDENCE.
-; IDENTIFY word 48 was defined in ATA-1 as "can do doubleword I/O"
-; and the VLB-era drives set it; ATA-3 made the word obsolete, so a
-; later drive reports zero there whatever it is plugged into.  A PCI
-; IDE controller, on the other hand, handles a 32-bit access to the
-; data port by construction.  Word 48 covers the drives too old to be
-; on a PCI bus and the PCI controller covers the drives too new to
-; set word 48, and between them they cover the machines this kernel
-; runs on.
+; 32-BIT PIO IS A QUESTION ABOUT THE HOST, AND ONLY A MEASUREMENT
+; ANSWERS IT.  Up to v0.72 a disk was tried only if IDENTIFY word 48
+; said "can do doubleword I/O" (ATA-1 and ATA-2; ATA-3 made the word
+; obsolete) or a PCI IDE controller owned its channel.  That left out
+; a later drive on a VESA local bus controller, whose host latches
+; the two words as well as any PCI one, and which neither reason
+; covered.  Now every disk is tried and ata_prove32 decides; an ISA
+; card fails the proof and stays at sixteen bits, as it always did.
+; See ata_pick32 for the one controller that is not tried.
 ;
 ; NEITHER IS TURNED ON BY GUESSWORK ON A WRITE PATH.  See ata_pickdma
 ; for when an unselected transfer mode is left unselected, and
@@ -238,6 +238,33 @@ ATA_DMAMAX      EQU     256             ; sectors in one DMA command: 128K,
 ; to be an upper bound, and a wedged controller must not hang the
 ; kernel.
 ATA_SPIN        EQU     01000000h
+
+;---------------------------------------------------------------------
+; PIO_MOVE - one block through the data port, with interrupts off.
+;            insn = insw, insd, outsw or outsd, with ECX, EDX and ESI
+;            or EDI set as REP wants them.  The flags come back as
+;            they were.
+;
+; A CMD640 WITH ITS READ-AHEAD ON MUST NOT BE INTERRUPTED WHILE A BLOCK
+; IS MOVED.  Linux takes "unmask" away from such a drive (cmd640.c, the
+; prefetch setting), and the PC-Tech RZ1000's read-ahead has the same
+; weakness (CMD\LRGDISK\LRGDISK.ASM, rm_chipbugs).  LRGDISK switches
+; the read-ahead off, but it finds the chips through PCI, and the VESA
+; local bus CMD640 is not there to be found; this holds whatever the
+; chip.  A DOS call is served with interrupts off from the gate to the
+; IRET (IO_WINDOW, VTIMER.INC), so most blocks were moved this way
+; already; the boot and shell_restart run with interrupts on, and a
+; tick there could land in the middle of a sector.  A block is a
+; sector, or one DRQ's worth from an ATAPI device; what the clock or
+; the keyboard raises meanwhile waits in the interrupt controller, and
+; the waits between blocks still let it in.
+;---------------------------------------------------------------------
+PIO_MOVE MACRO insn
+        pushfd
+        cli
+        rep     insn
+        popfd
+        ENDM
 
 ;=====================================================================
 ; ata_init - probe both channels and fill in the device table.
@@ -610,7 +637,7 @@ aid_isdisk:
         add     edx,ATA_DATA
         mov     edi,OFFSET ata_idbuf
         mov     ecx,256
-        rep     insw
+        PIO_MOVE insw
         pop     edx
 
 ;--- a sector that is not 512 bytes is not one this driver can move ---
@@ -2654,12 +2681,26 @@ asm_bad:
 ;=====================================================================
 ; ata_pick32 - ESI = device.  Is the data port read a dword at a time?
 ;
-; Two independent reasons to say yes and each covers an era the other
-; does not; the file header argues it at length.  Neither is a
-; measurement - a host adapter that cannot latch two words does not
-; report an error, it returns half the data - so under AUTO what is
-; decided here is only who is a CANDIDATE.  ata_prove32 is the
-; measurement, and has the last word.
+; Under AUTO what is decided here is only who is a CANDIDATE, and
+; every disk is one but a CMD640's.  ata_prove32 is the measurement,
+; and has the last word: a host adapter that cannot latch two words
+; does not report an error, it returns half the data, and the proof
+; is what sees that.  The file header says why nothing else is asked.
+;
+; NOT ON A CMD640, THE PCI ONE.  Linux never moves a doubleword to or
+; from a CMD640 drive whose read-ahead is off (cmd640.c: turning the
+; "prefetch" off takes 32-bit I/O away with it), and a Windows that
+; starts with LRGDISK.386 has the read-ahead off for every drive.
+; That is written into the chip, where it stays after Windows has gone
+; and this kernel has the disk again - proved at boot, before the
+; change.  So AUTO leaves a CMD640's disks at sixteen bits, which is
+; what LRGDISK has always done with them.  The VESA local bus CMD640
+; is not in configuration space and is not found here: Linux looks
+; for it only when told to, through ports of its own and a register
+; the specification does not have.  It is proved like any other host.
+;
+; IDE32=ON is not second-guessed, on a CMD640 either: the user who
+; wrote it is the one who knows.
 ;=====================================================================
 ata_pick32:
         and     byte ptr [esi+ATD_FLAGS],ATDF_NO32
@@ -2667,14 +2708,17 @@ ata_pick32:
         je      p32_out                 ; IDE32=OFF
         cmp     byte ptr [ata_32pol],2
         je      p32_yes                 ; IDE32=ON
-IFDEF IDE32_EAGER
-        jmp     short p32_yes           ; every drive says so: see BUILD.CMD
-ENDIF
-        test    word ptr [ata_idbuf+ATA_ID_DWIO],1
-        jnz     p32_yes                 ; the drive says so (ATA-1/2)
-        cmp     dword ptr [esi+ATD_HOST],0
-        je      p32_out
-p32_yes:                                ; or its channel is a PCI controller's
+        push    eax                     ; AUTO: every disk...
+        mov     eax,[esi+ATD_HOST]
+        or      eax,eax
+        jz      p32_any                 ; (no PCI controller owns this one)
+        cmp     dword ptr [eax+AH_ID],CMD640_ID
+        jne     p32_any
+        pop     eax                     ; ...but a CMD640's
+        ret
+p32_any:
+        pop     eax
+p32_yes:
         or      byte ptr [esi+ATD_FLAGS],ATDF_PIO32
 p32_out:
         ret
@@ -2731,7 +2775,7 @@ ENDIF
         add     edx,ATA_DATA
         mov     edi,OFFSET ata_id32
         mov     ecx,128
-        rep     insd
+        PIO_MOVE insd
         pop     edx
         call    ata_delay
 
@@ -3508,19 +3552,19 @@ arw_narrow:
         jne     arw_out
         cmp     byte ptr [ata_p32],0
         je      arw_in16
-        rep     insd
+        PIO_MOVE insd
         jmp     short arw_moved
 arw_in16:
-        rep     insw
+        PIO_MOVE insw
         jmp     short arw_moved
 arw_out:
         mov     esi,edi                 ; OUTSW sources from DS:ESI
         cmp     byte ptr [ata_p32],0
         je      arw_out16
-        rep     outsd
+        PIO_MOVE outsd
         jmp     short arw_moved
 arw_out16:
-        rep     outsw
+        PIO_MOVE outsw
 arw_moved:
         pop     edx
         mov     esi,[ata_dev]           ; OUTSW ate ESI

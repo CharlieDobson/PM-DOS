@@ -4,7 +4,7 @@
 ;
 ; v0.43 gave ATA.INC two faster paths than the REP INSW it has always
 ; used: 32-bit PIO, and bus-master DMA.  Both are decided by probing -
-; a word in IDENTIFY, a device in PCI configuration space - and both
+; a test read of IDENTIFY, a device in PCI configuration space - and both
 ; fail in the same nasty way when the probe is wrong, which is not an
 ; error but WRONG DATA.  So this program has two jobs, and the second
 ; matters more than the first.
@@ -1087,7 +1087,7 @@ msg_ok      db  'ok',13,10,'$'
 msg_bad     db  'FAILED',13,10,'$'
 msg_disks   db  '    disks: ','$'
 msg_pci     db  '    PCI IDE controller: ','$'
-msg_nopci   db  '    no PCI: 16-bit PIO unless the drive asks otherwise',13,10,'$'
+msg_nopci   db  '    no PCI IDE controller: PIO, no DMA',13,10,'$'
 msg_nobm    db  '    PCI, but no bus-master registers',13,10,'$'
 msg_bm      db  '    bus-master registers at ','$'
 msg_pol     db  '    IDEDMA policy ','$'

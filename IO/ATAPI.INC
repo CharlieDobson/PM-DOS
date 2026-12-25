@@ -99,7 +99,7 @@ atapi_ident:
         mov     edi,OFFSET ata_idbuf
         mov     ecx,256
         cld
-        rep     insw
+        PIO_MOVE insw
         pop     edx
 
         ; A PACKET DEVICE SAYS SO IN WORD 0: bits 15 and 14 are 10.  A
@@ -163,7 +163,7 @@ atapi_sendcdb:
         mov     esi,OFFSET cun_cdb
         mov     ecx,ATAPI_PKTLEN / 2
         cld
-        rep     outsw
+        PIO_MOVE outsw
         pop     edx
         mov     esi,[atapi_dev]         ; ata_delay and ata_dmarun read ESI
         clc
@@ -274,6 +274,9 @@ apk_in:
         add     edx,ATA_DATA
         mov     eax,ecx                 ; remember the words moved
         cld
+        pushfd                          ; the whole burst with interrupts
+        cli                             ; off, drained or padded words
+                                        ; too: see PIO_MOVE (ATA.INC)
         cmp     byte ptr [cun_dir],0
         jne     apk_out
         mov     edi,[atapi_buf]
@@ -314,6 +317,7 @@ apk_padlp:
         out     dx,ax
         loop    apk_padlp
 apk_nodrain:
+        popfd
         pop     edx
         jmp     apk_loop
 

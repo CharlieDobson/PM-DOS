@@ -51412,3 +51412,100 @@ COUNTRY.SYS and HELP.HLP and HD32 with PMDOS.SYS and HELP.HLP (kernel
 round 9's files too), and PMDOS.IMG and PMDOS2.IMG whole from IMAGES.
 The VM's boot check the same as the last but PMDOS.SYS's 2 clusters
 and HELP.HLP's 1, and free expanded memory 28,336 KB again (28,272).
+
+IDE: 32-BIT PIO FOR A LATER DRIVE ON A VESA LOCAL BUS CONTROLLER; NONE
+ON A CMD640; NO INTERRUPT IN THE MIDDLE OF A BLOCK
+(2026-12-24)
+
+Charlie asked what PM-DOS needs for VLB disk controllers.  The common
+one has the standard registers at 1F0h and 170h and was driven already,
+as an ISA card is.  What was missing was speed for a later drive, and a
+look at the CMD640 found two things to fix.
+
+WHAT WAS WRONG.
+  - IDE32=AUTO tried 32-bit PIO on a disk only if IDENTIFY word 48 said
+"doubleword I/O" or a PCI IDE controller owned its channel.  Word 48 is
+ATA-1 and ATA-2's; ATA-3 made it obsolete and a later drive leaves it
+clear.  So on a VLB controller, which latches two words as well as a
+PCI one does, such a drive was never tried and moved its data 16 bits
+at a time.  Only IDE32=ON gave it 32.
+  - A PCI CMD640's disks were tried like any PCI controller's and kept
+32 bits once proved.  Linux never moves a doubleword to or from a
+CMD640 drive whose read-ahead is off (cmd640.c: turning the "prefetch"
+off takes 32-bit I/O away with it), and a Windows that starts with
+LRGDISK.386 has the read-ahead off for every drive (rm_chipbugs).  That
+is written into the chip and stays after Windows has gone, while the
+kernel's proof was made at boot, before it.  LRGDISK has never used 32
+bits on a CMD640.
+  - Linux also takes "unmask" away from a CMD640 drive whose read-ahead
+is on: no interrupt while a block is moved.  A DOS call is served with
+interrupts off, but the boot (after the configuration menu's wait) and
+shell_restart run with them on, and a disk read there could be
+interrupted in the middle of a sector.  LRGDISK's notes give the
+PC-Tech RZ1000's read-ahead the same weakness.
+
+WHAT CHANGED.
+  - IO\ATA.INC, ata_pick32: under AUTO every disk is a candidate but a
+PCI CMD640's, and ata_prove32 decides, as before, by reading IDENTIFY a
+doubleword at a time and comparing.  An ISA card halves that read and
+stays at 16 bits.  IDE32=ON still gives 32 bits on any controller, a
+CMD640's too.  The VESA local bus CMD640 is not in configuration space;
+Linux looks for it only when told to, through ports of its own and a
+register its specification does not have, so it is not looked for here
+and is proved like any other host.
+  - IO\ATA.INC, PIO_MOVE (new macro): PUSHFD, CLI, the REP INS or OUTS,
+POPFD.  Every block through the data port goes that way: ata_rw's
+sectors, IDENTIFY and ata_prove32's read; in IO\ATAPI.INC the identify
+block, the packet, and each data burst with the words drained or padded
+after it.  A block is 512 bytes, or one DRQ's worth from an ATAPI
+device.  The waits between blocks still open IO_WINDOW.
+  - TOOLS\IDETEST.ASM: with no PCI IDE controller it said "16-bit PIO
+unless the drive asks otherwise", which is no longer the rule; now "no
+PCI IDE controller: PIO, no DMA".  The disk's own line says whether 32
+bits are used, or were tried and refused.
+  - BUILD.CMD: "eager32" is gone, because every kernel now does what it
+built; "trust32" is -dIDE32_TRUST alone.  IDE32_EAGER is gone from
+ATA.INC.
+
+NEW SIZE: BIN\PMIO.SYS 95,327 (95,299).  BIN\TESTS\IDETEST.EXE 4,538
+(4,554).  No other file in BIN changed.  375 warnings.
+
+TESTED, in a mirror (C:\Temp\pmk\vlb), the old kernel against the new:
+  - RUNTESTS -All: 137 on each CPU row and both display rows, before
+and after the IDETEST change; NLSTESTS every row; no baseline moved.
+  - IDETEST in DOSBox-X, whose drive leaves word 48 clear and whose
+host halves a doubleword read: the old kernel "PIO"; the new one "PIO
+(32-bit tried, host cannot)", with C: there and all nine checks passed.
+  - IDETEST in 86Box, headless, on a new disk each time; all nine
+checks passed in every run:
+      pb520r, its own PCI CMD640       old: PIO + 32-bit
+      (the VM's board)                 new: PIO
+                                       new, IDE32=ON: PIO + 32-bit
+      vli486sv2g, ide_vlb_2ch          old and new: PIO + 32-bit
+      vli486sv2g, ide_cmd640_vlb       new: PIO + 32-bit
+      atc1762, ide_isa_2ch             new: PIO (32-bit tried, host
+                                       cannot)
+86Box's drive sets word 48, so the old kernel tried its VLB controller
+as well; the DOSBox-X run is the one that shows the change.  86Box's
+ISA card halves the read as a real one does.
+  - The CD-ROM drive on the pb520r's secondary cable (the CMD640's
+second channel): XARC.EX_ (192,336 bytes) and WGET.EX_ copied off the
+Setup CD and compared with FC /B to the same files put on C: - no
+differences.
+
+NOT TESTED.  Real hardware, VLB or any other.  Whether a CMD640 or an
+RZ1000 corrupts a block that is interrupted: no emulator has the fault,
+so PIO_MOVE follows Linux and LRGDISK and has not been seen to cure
+anything.  LRGDISK.386 is unchanged: under Windows it still tries 32
+bits only where word 48 says so or the controller is a PCI one.
+
+  DELIVERED: BIN\PMIO.SYS and BIN\TESTS\IDETEST.EXE; IMAGES PMDOS.IMG,
+TESTS.IMG, HD16.IMG, HD32.IMG and SETUP\DISK1.IMG, SETUPUSB.IMG and
+PMDOSCD.ISO (the other images came out the same byte for byte).  The
+VM, backups .bak-20261224-1834: HD16.IMG with PMIO.SYS and
+TESTS\IDETEST.EXE put in place (FATREPL), HD32.IMG with PMIO.SYS
+(fat32put; its TESTS\IDETEST.EXE is the old one, which differs only in
+the line above), PMDOS.IMG and TESTS.IMG whole.  A copy of the VM's
+HD16 with its own CONFIG.SYS booted on the pb520r: VER 0.73, IDETEST
+all nine checks with the disk at PIO, the CD-ROM drive found, and MEM
+ran (610K conventional free).
