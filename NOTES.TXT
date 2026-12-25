@@ -51575,3 +51575,86 @@ in its root and no Windows on it.
 NOT TESTED.  Real hardware.  A drive that leaves word 48 clear behind
 a VLB controller: no emulator here has one, and the driver no longer
 reads word 48.
+
+LRGDISK: PCI CONFIGURATION SPACE THROUGH THE PORTS; THE PB520R STARTS
+UNDER EMM386; TWELVE KILOBYTES FOR THE START-UP
+(2026-12-24)
+
+Charlie asked for the hang in the entry above to be fixed by reading
+configuration space through the ports, as the kernel does.
+
+WHAT WAS WRONG.
+  - Every look at configuration space was a PCI BIOS call, and on
+86Box's pb520r, a mechanism 2 board, B10Ah never came back under
+EMM386.  Found with markers: a doubleword IN from mechanism 2's window
+(C000h-CFFFh) never comes back under EMM386 4.44, while the same
+register read as two words does.  Opening and closing the window
+(CF8h, CFAh) works, and so do mechanism 1's ports.  The BIOS's B10Ah is
+taken to make that doubleword read; its code was not looked at.
+  - rm_findbm counted the bus in a byte: a BIOS that named FFh as the
+last bus would have kept the search going for ever.
+
+WHAT CHANGED, in CMD\LRGDISK\LRGDISK.ASM.
+  - rm_pciinit: the PCI BIOS is asked only B101h - whether it is
+there, which mechanisms the hardware has (AL bit 0 or 1), and the last
+bus.  A machine with no PCI BIOS still has no PCI port touched, so a
+VLB or ISA machine is as before.  A BIOS that names neither mechanism
+counts as no PCI.
+  - rm_pcicfg, rm_pciopen, rm_pciclose: reads and writes through the
+ports, mechanism 1 or 2 as IO\PCI.INC does them, with the address port
+or mechanism 2's two registers put back as they were found.  A byte or
+a word moves at the register's own port, so the CMD640's 51h and 57h
+are byte writes that leave the registers beside them alone, as the PCI
+BIOS's byte writes did.  A doubleword is read as two words.
+  - rm_pcifind: one search for both callers, by vendor and device
+(rm_chipbugs) or by class (rm_findbm), buses 0 to the BIOS's last,
+functions 1 to 7 only where function 0 says it has more.  The bus is
+counted past FFh.
+  - TWELVE KILOBYTES.  The first build of this hung every Windows
+start, even on a board with no PCI, while LRGTEST ran it.  Windows 3.1
+gives the real-mode segment 3000h bytes, whatever the file says: the
+new code took it to 308Fh, the sector buffers at its end crossed
+3000h, and what they overwrote stopped Windows at its logo.  The old
+object padded to 30C8h with bytes nothing touches started, and the new
+one with a smaller report buffer started.  RV_TEXTMAX is now 2,816
+(3,200): the reports seen are under 540 bytes for one drive and its
+header lines, so four drives fit with room to spare, and a longer
+report is only cut short.  The end of _RCODE stops the wasm build if
+the segment is past RV_LIMIT (3000h).  MASM decides IF before it has
+made its jumps short and would stop a segment that fits, so the check
+is wasm's only.
+  - rv_pciide's note named rm_try32, which has not used it since the
+entry above; it is for the account only.
+
+NEW SIZE: BIN\LRGDISK.386 25,880 (25,859).  The real-mode segment
+2EE9h (2ED4h), 279 bytes under the limit.  wasm and MASM 6.13, plain
+and LRG_TRACE.
+
+TESTED, as in the entry above (Windows 3.1 enhanced on MS-DOS 5 with
+EMM386, LRGDISK in WDCTRL's place, 86Box with no window and no input):
+      pb520r, its own PCI CMD640    16 bits, "a CMD640 controller";
+                                    read-ahead off, the cables one at
+                                    a time; with EMM386 and without
+      p3bf, its PIIX4               32 bits and Ultra DMA mode 2;
+                                    "Bus-master IDE at port B800h (PCI
+                                    bus 0 device 4)", as before
+      vli486sv2g (no PCI BIOS)      ide_vlb_2ch 32 bits; ide_isa_2ch
+                                    tried and refused, 16; and
+                                    ide_cmd640_vlb 32
+In every run Windows gave 19,638 or 19,639 commands, the drive gave no
+errors, FC found no differences in 100 files of 100, and CHKDSK found
+nothing.  LRGTEST under plain MS-DOS with EMM386 on the pb520r: 22
+seconds.
+
+NOT TESTED.  The RZ1000's path (a word read and write of register
+40h): 86Box's ide_rz1000_pci card did not show in configuration space
+on the P3B-F, to the old driver or the new.  A mechanism 2 board with
+a bus-master controller.  Real hardware.  Why WIN386 stops at 3000h:
+the DDK's VDAG31.TXT gives no size, and the limit is measured.
+
+  DELIVERED: BIN\LRGDISK.386; IMAGES PMDOS2.IMG and SETUP\DISK1.IMG,
+DISK2.IMG, SETUPUSB.IMG and PMDOSCD.ISO, with SETUP\CD and SETUP\STAGE
+(LRGDISK.38_, LRGDISK.386, SETUP.INF's size line); the other images
+came out the same byte for byte.  The driver put in place (FATREPL) in
+IMAGES\HD16.IMG and in the VM's HD16.IMG, both FATs equal; the VM's
+PMDOS2.IMG whole.  Backups .bak-20261224-2227.

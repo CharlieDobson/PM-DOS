@@ -167,8 +167,9 @@
 ; read-ahead is on and the processor is interrupted between sectors -
 ; which under Windows it always is - and the CMD640 corrupts data when
 ; its two cables transfer at once, and with read-ahead on.  Neither has
-; a bus-master engine.  Both are found through the PCI BIOS at start-up
-; and their read-ahead switched off, as Linux does, and on a CMD640 the
+; a bus-master engine.  Both are found in PCI configuration space at
+; start-up (through its ports, not the PCI BIOS: see rm_pciinit) and
+; their read-ahead switched off, as Linux does, and on a CMD640 the
 ; two cables are used one at a time (ld_serial: a command, LRGDISK's or
 ; a DOS program's, waits while the other cable has one).  LRGDiskSerial
 ; =on asks for that on any controller.  The VLB CMD640 is not looked
@@ -4674,7 +4675,15 @@ _RCODE  SEGMENT
         ASSUME  cs:_RCODE, ds:_RCODE, es:_RCODE, ss:NOTHING
 rbase   LABEL   BYTE
 
-RV_TEXTMAX      EQU     3200            ; the report's buffer
+; TWELVE KILOBYTES.  Windows 3.1 gives this segment 3000h bytes, not
+; the size the file gives it: a start-up whose buffers reached past
+; 3000h overwrote something of WIN386's and Windows stopped at its logo
+; (86Box, MS-DOS 5, 2026-12-24), while the same object padded past
+; 3000h with bytes nothing touches started.  The end of the segment
+; checks it, and the report's buffer is what gives way.
+RV_LIMIT        EQU     3000h           ; this segment's room
+RV_TEXTMAX      EQU     2816            ; the report's buffer: four drives'
+                                        ; lines need under 2,000 bytes
 
 rm_entry:
         push    ds
@@ -5474,44 +5483,50 @@ rtb_done:
         ret
 
 ;---------------------------------------------------------------------
-; rm_findbm - the PCI bus-master IDE engine, through the PCI BIOS: the
-; first controller of class 01h 01h, its BAR4 (the engine's sixteen
-; ports) and its programming interface (bits 0 and 2: a cable in native
-; mode is not at 1F0h or 170h, so its eight are not for that cable).
-; The controller is told it may master the bus.  rv_bm has each
-; cable's engine port, or 0.  rv_pciide says there is a PCI controller
-; at all, engine or no engine and LRGDiskDMA or not: a host that may
-; be tried a doubleword at a time (rm_try32).
+; PCI CONFIGURATION SPACE, THROUGH THE PORTS.  The PCI BIOS is asked
+; one thing, whether it is there (B101h), and its answer gives the
+; hardware's mechanism and the last bus.  Every read and write after
+; that goes through the ports, as the kernel's do (IO\PCI.INC):
+; mechanism 1, an address at CF8h and the data at CFCh, or mechanism
+; 2, a window at C000h of 256 ports for each of sixteen devices,
+; opened by CF8h, with CFAh naming the bus.  Up to PM-DOS 0.72 each
+; access was a PCI BIOS call, and the BIOS of 86Box's pb520r, a
+; mechanism 2 board, never comes back from B10Ah under EMM386, which
+; runs the real-mode start-up in virtual 8086 mode: Windows stopped at
+; its logo.  Reading the window a doubleword at a time does the same
+; (rm_pcicfg), and that is taken to be what the BIOS does.  A machine
+; with no PCI BIOS still has none of these ports touched.
+;
+; A device is carried as the address port wants it, less the enable
+; bit: the bus in bits 23:16 of EBX, the device in 15:11 and the
+; function in 10:8, so that BH is the device and function together
+; (the BIOS's BL).
+;---------------------------------------------------------------------
+PCF_RB          EQU     0               ; rm_pcicfg: read a byte into CL
+PCF_RW          EQU     1               ; ...a word into CX
+PCF_RD          EQU     2               ; ...a doubleword into ECX
+PCF_WB          EQU     4               ; write CL
+PCF_WW          EQU     5               ; write CX
+
+;---------------------------------------------------------------------
+; rm_findbm - the PCI bus-master IDE engine: the first controller of
+; class 01h 01h, its BAR4 (the engine's sixteen ports) and its
+; programming interface (bits 0 and 2: a cable in native mode is not
+; at 1F0h or 170h, so its eight are not for that cable).  The
+; controller is told it may master the bus.  rv_bm has each cable's
+; engine port, or 0.  rv_pciide says there is a PCI controller at all,
+; engine or no engine and LRGDiskDMA or not, for the account
+; (LIF_PCIIDE).  The PCI mechanism is found first (rm_pciinit), for
+; rm_chipbugs as well.
 ;---------------------------------------------------------------------
 rm_findbm:
         mov     dword ptr ds:[rv_bm-rbase],0
         mov     byte ptr ds:[rv_pciide-rbase],0
-        mov     ax,0B101h               ; PCI BIOS present?
-        int     1Ah
-        jc      rfb_nopci
-        or      ah,ah
-        jnz     rfb_nopci
-        cmp     edx,20494350h           ; 'PCI '
-        jne     rfb_nopci
-        mov     byte ptr ds:[rv_lastbus-rbase],cl
-        xor     bh,bh                   ; the bus
-rfb_bus:
-        xor     bl,bl                   ; the device and function
-rfb_dev:
-        mov     ax,0B10Ah               ; the class dword
-        mov     di,08h
-        int     1Ah
-        jc      rfb_next
-        shr     ecx,16
-        cmp     cx,0101h
-        je      rfb_found
-rfb_next:
-        inc     bl
-        jnz     rfb_dev
-        inc     bh
-        cmp     bh,byte ptr ds:[rv_lastbus-rbase]
-        jbe     rfb_bus
-rfb_nopci:
+        call    rm_pciinit
+        mov     al,08h                  ; class 01h, subclass 01h: IDE
+        mov     ecx,01010000h
+        call    rm_pcifind
+        jnc     rfb_found
         cmp     byte ptr ds:[rv_dma-rbase],0
         jne     rfb_none
 rfb_off:
@@ -5525,20 +5540,18 @@ rfb_found:
         mov     byte ptr ds:[rv_pciide-rbase],1
         cmp     byte ptr ds:[rv_dma-rbase],0
         je      rfb_off
-        mov     ax,0B10Ah               ; BAR4: an I/O range
-        mov     di,20h
-        int     1Ah
+        mov     al,20h                  ; BAR4: an I/O range
+        mov     ah,PCF_RD
+        call    rm_pcicfg
         jc      rfb_none
         test    cl,1
         jz      rfb_none
         and     cx,0FFFCh
         jz      rfb_none
         mov     dx,cx
-        push    dx
-        mov     ax,0B10Ah               ; the programming interface
-        mov     di,08h
-        int     1Ah
-        pop     dx
+        mov     al,08h                  ; the programming interface
+        mov     ah,PCF_RD
+        call    rm_pcicfg
         test    ch,1
         jnz     rfb_second
         mov     word ptr ds:[rv_bm-rbase],dx
@@ -5549,15 +5562,15 @@ rfb_second:
         add     ax,8
         mov     word ptr ds:[rv_bm+2-rbase],ax
 rfb_cmd:
-        push    dx
-        mov     ax,0B109h               ; the command register: I/O and
-        mov     di,04h                  ; bus mastering on
-        int     1Ah
+        mov     al,04h                  ; the command register: I/O and
+        mov     ah,PCF_RW               ; bus mastering on
+        call    rm_pcicfg
+        jc      rfb_say
         or      cx,0005h
-        mov     ax,0B10Ch
-        mov     di,04h
-        int     1Ah
-        pop     dx
+        mov     al,04h
+        mov     ah,PCF_WW
+        call    rm_pcicfg
+rfb_say:
         mov     si,m_bm-rbase
         call    rm_puts
         movzx   eax,dx
@@ -5565,12 +5578,14 @@ rfb_cmd:
         call    rm_hex
         mov     si,m_bm2-rbase
         call    rm_puts
-        movzx   ax,bh
+        mov     eax,ebx
+        shr     eax,16                  ; the bus
+        movzx   ax,al
         call    rm_dec
         mov     si,m_bm2b-rbase
         call    rm_puts
-        movzx   ax,bl
-        shr     ax,3
+        movzx   ax,bh
+        shr     ax,3                    ; the device
         call    rm_dec
         mov     si,m_bm3-rbase
         call    rm_puts
@@ -5590,7 +5605,7 @@ rfb_said:
 
 ;---------------------------------------------------------------------
 ; rm_chipbugs - two PCI IDE controllers with data corruption bugs,
-; found through the PCI BIOS and set as Linux sets them: the PC-Tech
+; found in configuration space and set as Linux sets them: the PC-Tech
 ; RZ1000 (1042h:1000h, and the RZ1001) corrupts a PIO read when its
 ; read-ahead is on and the processor is interrupted between sectors -
 ; read-ahead off (register 40h bit 13); the CMD640 (1095h:0640h)
@@ -5599,48 +5614,49 @@ rfb_said:
 ; and 7, ARTTIM23 57h bits 2 and 3) and the cables used one at a time
 ; (rv_serial), and its data port never read a doubleword at a time
 ; (rv_no32: Linux, the same).  Nothing is written to a controller that
-; is neither.
+; is neither, and the CMD640's are byte writes, which leave the
+; registers beside them alone.
 ;---------------------------------------------------------------------
 rm_chipbugs:
-        mov     dx,1042h                ; the RZ1000, or the RZ1001
-        mov     cx,1000h
+        xor     al,al                   ; the RZ1000, or the RZ1001
+        mov     ecx,10001042h
         call    rm_pcifind
         jnc     rcb_rz
-        mov     cx,1001h
+        mov     ecx,10011042h
         call    rm_pcifind
         jc      rcb_cmd
 rcb_rz:
-        mov     ax,0B109h
-        mov     di,40h
-        int     1Ah
+        mov     al,40h
+        mov     ah,PCF_RW
+        call    rm_pcicfg
         jc      rcb_cmd
         and     cx,0DFFFh
-        mov     ax,0B10Ch
-        mov     di,40h
-        int     1Ah
+        mov     al,40h
+        mov     ah,PCF_WW
+        call    rm_pcicfg
         mov     si,m_rz1000-rbase
         call    rm_puts
 rcb_cmd:
-        mov     dx,1095h                ; the CMD640
-        mov     cx,0640h
+        xor     al,al                   ; the CMD640
+        mov     ecx,06401095h
         call    rm_pcifind
         jc      rcb_out
-        mov     ax,0B108h
-        mov     di,51h
-        int     1Ah
+        mov     al,51h
+        mov     ah,PCF_RB
+        call    rm_pcicfg
         jc      rcb_out
         or      cl,0C0h
-        mov     ax,0B10Bh
-        mov     di,51h
-        int     1Ah
-        mov     ax,0B108h
-        mov     di,57h
-        int     1Ah
+        mov     al,51h
+        mov     ah,PCF_WB
+        call    rm_pcicfg
+        mov     al,57h
+        mov     ah,PCF_RB
+        call    rm_pcicfg
         jc      rcb_out
         or      cl,0Ch
-        mov     ax,0B10Bh
-        mov     di,57h
-        int     1Ah
+        mov     al,57h
+        mov     ah,PCF_WB
+        call    rm_pcicfg
         mov     byte ptr ds:[rv_serial-rbase],1
         mov     byte ptr ds:[rv_no32-rbase],1 ; (its 32-bit path IS the
         mov     si,m_cmd640-rbase       ; read-ahead)
@@ -5653,20 +5669,266 @@ rcb_out:
 rcb_said:
         ret
 
-; rm_pcifind - DX = vendor, CX = device: the first such PCI device,
-; BH = its bus, BL = its device and function.  CF if none, or no PCI
-; BIOS.
-rm_pcifind:
-        push    si
-        xor     si,si
-        mov     ax,0B102h
+;---------------------------------------------------------------------
+; rm_pciinit - rv_pcimech = the mechanism to use, 1 or 2, or 0 if
+; there is no PCI BIOS; rv_lastbus = the last bus.  The BIOS's AL says
+; which mechanisms the hardware has (bit 0 the first, bit 1 the
+; second); a BIOS that says neither is taken as no PCI at all.
+;---------------------------------------------------------------------
+rm_pciinit:
+        mov     byte ptr ds:[rv_pcimech-rbase],0
+        mov     byte ptr ds:[rv_lastbus-rbase],0
+        mov     ax,0B101h               ; PCI BIOS present?
         int     1Ah
-        pop     si
-        jc      rpf_out
+        jc      rpn_out
         or      ah,ah
-        jz      rpf_out
+        jnz     rpn_out
+        cmp     edx,20494350h           ; 'PCI '
+        jne     rpn_out
+        mov     byte ptr ds:[rv_lastbus-rbase],cl
+        mov     ah,1
+        test    al,1
+        jnz     rpn_set
+        mov     ah,2
+        test    al,2
+        jz      rpn_out
+rpn_set:
+        mov     byte ptr ds:[rv_pcimech-rbase],ah
+rpn_out:
+        ret
+
+;---------------------------------------------------------------------
+; rm_pcifind - the first PCI function whose register AL holds ECX: AL
+; = 00h and ECX = device:vendor, or AL = 08h and ECX's high word =
+; class:subclass (the revision and programming interface below it are
+; not compared).  Buses 0 to rv_lastbus; functions 1 to 7 only where
+; function 0 says it has others, since a single-function device may
+; answer on all eight.  -> EBX = the function, CF if none.  The bus
+; is counted past FFh, so a BIOS that names FFh as the last bus ends
+; the search too.
+;---------------------------------------------------------------------
+rm_pcifind:
+        push    eax
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        cmp     byte ptr ds:[rv_pcimech-rbase],0
+        je      rpf_none
+        mov     esi,ecx                 ; ESI = what is wanted
+        or      edi,-1                  ; EDI = the part of it compared
+        cmp     al,08h
+        jne     rpf_all
+        mov     edi,0FFFF0000h
+rpf_all:
+        mov     dl,al                   ; DL = the register
+        xor     ebx,ebx                 ; bus 0, device 0, function 0
+rpf_try:
+        mov     al,00h                  ; the vendor
+        mov     ah,PCF_RD
+        call    rm_pcicfg
+        cmp     cx,0FFFFh               ; nothing answers
+        je      rpf_empty
+        mov     al,dl
+        mov     ah,PCF_RD
+        call    rm_pcicfg
+        and     ecx,edi
+        cmp     ecx,esi
+        je      rpf_hit
+        test    bh,07h                  ; only function 0 says whether
+        jnz     rpf_nextfn              ; there are others
+        mov     al,0Ch
+        mov     ah,PCF_RD
+        call    rm_pcicfg
+        test    ecx,00800000h           ; header type bit 7
+        jnz     rpf_nextfn
+        jmp     rpf_nextdev
+rpf_empty:
+        test    bh,07h                  ; nothing at function 0: an
+        jnz     rpf_nextfn              ; empty socket
+rpf_nextdev:
+        and     bh,0F8h                 ; function 0 of the next device,
+        add     ebx,0800h               ; or of the next bus's device 0
+        jmp     rpf_bus
+rpf_nextfn:
+        add     ebx,0100h
+rpf_bus:
+        mov     eax,ebx
+        shr     eax,16                  ; the bus (100h past bus FFh)
+        movzx   cx,byte ptr ds:[rv_lastbus-rbase]
+        cmp     ax,cx
+        jbe     rpf_try
+rpf_none:
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     eax
         stc
-rpf_out:
+        ret
+rpf_hit:
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     eax
+        clc
+        ret
+
+;---------------------------------------------------------------------
+; rm_pcicfg - EBX = a device, AL = a register, AH = PCF_RB, PCF_RW or
+; PCF_RD to read a byte, word or doubleword into CL, CX or ECX, or
+; PCF_WB or PCF_WW to write CL or CX.  A byte or a word is moved at
+; the register's own port; a doubleword is read as two words.  CF if
+; there is no way to it (a read gives all ones).  Interrupts are off
+; from the port's opening to its closing.
+;
+; NO DOUBLEWORD IN.  Under EMM386 (4.44, MS-DOS 5's, on 86Box's
+; pb520r) an IN EAX,DX from mechanism 2's window never comes back,
+; while the same register read as two words does; words do as well at
+; CFCh.  (Most likely the window's ports are past the end of EMM386's
+; I/O permission map, and a doubleword IN is an instruction its
+; handler gets wrong.)
+;---------------------------------------------------------------------
+rm_pcicfg:
+        push    eax
+        push    dx
+        pushf
+        cli
+        call    rm_pciopen
+        jc      rpg_none
+        cmp     ah,PCF_RD
+        je      rpg_rd
+        cmp     ah,PCF_RW
+        je      rpg_rw
+        cmp     ah,PCF_RB
+        je      rpg_rb
+        cmp     ah,PCF_WW
+        je      rpg_ww
+        mov     al,cl                   ; PCF_WB
+        out     dx,al
+        jmp     rpg_done
+rpg_ww:
+        mov     ax,cx
+        out     dx,ax
+        jmp     rpg_done
+rpg_rb:
+        in      al,dx
+        mov     cl,al
+        jmp     rpg_done
+rpg_rw:
+        in      ax,dx
+        mov     cx,ax
+        jmp     rpg_done
+rpg_rd:
+        add     dx,2                    ; two words, the high one first
+        in      ax,dx
+        shl     eax,16
+        sub     dx,2
+        in      ax,dx
+        mov     ecx,eax
+rpg_done:
+        call    rm_pciclose
+        popf
+        pop     dx
+        pop     eax
+        clc
+        ret
+rpg_none:
+        test    ah,PCF_WB               ; (a write's bit)
+        jnz     rpg_fail
+        or      ecx,-1
+rpg_fail:
+        popf
+        pop     dx
+        pop     eax
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; rm_pciopen - EBX = a device, AL = a register, interrupts off.  -> DX
+; = the port that register is at, to be read or written a byte, a
+; word or a doubleword wide, and rm_pciclose after.  CF, and nothing
+; touched, if there is no way to it: no PCI, or a device past 15 under
+; mechanism 2, whose window has room for sixteen.  The address port,
+; or mechanism 2's two registers, as they were found go to rv_pcisave:
+; a DOS program's own access, or the BIOS's, may be halfway through.
+;---------------------------------------------------------------------
+rm_pciopen:
+        push    eax
+        push    cx
+        mov     cl,al                   ; CL = the register
+        cmp     byte ptr ds:[rv_pcimech-rbase],1
+        je      rpo_one
+        cmp     byte ptr ds:[rv_pcimech-rbase],2
+        jne     rpo_none
+        test    ebx,8000h               ; device 16 or past
+        jnz     rpo_none
+        mov     dx,0CF8h                ; the enable register, and
+        in      al,dx
+        mov     ah,al
+        mov     dx,0CFAh                ; the bus register, as found
+        in      al,dx
+        mov     word ptr ds:[rv_pcisave-rbase],ax
+        mov     eax,ebx
+        shr     eax,7                   ; the function, 10:8 to 3:1, with
+        and     al,0Eh                  ; a key in 7:4, which opens the
+        or      al,0F0h                 ; window
+        mov     dx,0CF8h
+        out     dx,al
+        mov     eax,ebx
+        shr     eax,16                  ; the bus
+        mov     dx,0CFAh
+        out     dx,al
+        mov     dx,bx
+        shr     dx,3                    ; the device, 15:11 to 11:8
+        and     dx,0F00h
+        or      dl,cl
+        or      dx,0C000h
+        jmp     rpo_ok
+rpo_one:
+        mov     dx,0CF8h
+        in      eax,dx
+        mov     dword ptr ds:[rv_pcisave-rbase],eax
+        movzx   eax,cl
+        and     al,0FCh
+        or      eax,ebx
+        or      eax,80000000h
+        out     dx,eax
+        and     cl,3                    ; the register's byte of the
+        mov     dx,0CFCh                ; data port
+        or      dl,cl
+rpo_ok:
+        pop     cx
+        pop     eax
+        clc
+        ret
+rpo_none:
+        pop     cx
+        pop     eax
+        stc
+        ret
+
+;--- rm_pciclose - what rm_pciopen found, put back
+rm_pciclose:
+        push    eax
+        push    dx
+        cmp     byte ptr ds:[rv_pcimech-rbase],1
+        je      rpz_one
+        mov     ax,word ptr ds:[rv_pcisave-rbase]
+        mov     dx,0CFAh
+        out     dx,al
+        mov     al,ah
+        mov     dx,0CF8h
+        out     dx,al
+        jmp     rpz_out
+rpz_one:
+        mov     eax,dword ptr ds:[rv_pcisave-rbase]
+        mov     dx,0CF8h
+        out     dx,eax
+rpz_out:
+        pop     dx
+        pop     eax
         ret
 
 ;---------------------------------------------------------------------
@@ -6936,12 +7198,16 @@ rv_serial       db      0               ; one cable at a time
 rv_block        db      0               ; LRGDiskBlockMode
 rv_poll         db      0               ; LRGDiskPoll
 rv_io32         db      0               ; LRGDisk32BitIO
-rv_pciide       db      0               ; the controller is a PCI one
+rv_pciide       db      0               ; the controller is a PCI one (for
+                                        ; the account)
 rv_no32         db      0               ; ...and a CMD640
 rv_pic          db      0
 rv_irqhit       db      0               ; rm_irqtest: it came
 rv_oldvec       dd      0               ; ...and the vector it replaced
 rv_lastbus      db      0
+rv_pcimech      db      0               ; 1 or 2: the PCI mechanism, 0 none
+rv_pcisave      dd      0               ; what rm_pciopen found, for
+                                        ; rm_pciclose
 rv_cbl          db      0, 0            ; each cable: bit 0, one of ours
                                         ; is on it
 rv_pst          dd      0               ; rm_present's status, its status
@@ -7108,6 +7374,11 @@ w_15            db      'the BIOS', 27h, 's extended read of the last '
 rv_text         db      RV_TEXTMAX dup (0)
 rv_buf1         db      512 dup (0)     ; the BIOS's copy
 rv_buf2         db      512 dup (0)     ; LRGDISK's copy; IDENTIFY's
+IFDEF __WASM__                          ; (MASM decides IF before it
+IF ( $ - rbase ) GT RV_LIMIT            ; has made its jumps short, and
+        .ERR    ; the real-mode start-up is past RV_LIMIT: see RV_TEXTMAX
+ENDIF                                   ; sees a larger segment)
+ENDIF
 _RCODE  ENDS
 
         END     rm_entry
