@@ -118,13 +118,17 @@
 ; 16 bits wide at the drive; it is the host adapter that latches two
 ; words, a VLB and PCI thing - on an ISA card a doubleword read of
 ; 1F0h is a word from 1F0h and a word from 1F2h, and no error says so.
-; So it is tried only where the drive says it can (IDENTIFY word 48)
-; or the controller is a PCI one, and then PROVED: the IDENTIFY block,
-; read a word at a time and a doubleword at a time, must be the same
-; 512 bytes with nothing left in the drive (ld_prove32, which is the
-; kernel's ata_prove32).  A write cannot be proved without writing
-; one: it goes on the read's word, as it does in the kernel.  Never on
-; a CMD640, whose 32-bit path is the read-ahead that is switched off.
+; Whether the host can is not the drive's to say: IDENTIFY word 48
+; offered it in ATA-1 and ATA-2, ATA-3 dropped it, and a later drive on
+; a VLB controller leaves it clear.  So it is tried on every drive (up
+; to PM-DOS 0.72, only where word 48 was set or the controller was a
+; PCI one) and PROVED: the IDENTIFY block, read a word at a time and a
+; doubleword at a time, must be the same 512 bytes with nothing left
+; in the drive (ld_prove32, which is the kernel's ata_prove32).  An
+; ISA card fails the proof and its drives stay at 16 bits.  A write
+; cannot be proved without writing one: it goes on the read's word,
+; as it does in the kernel.  Never on a CMD640, whose 32-bit path is
+; the read-ahead that is switched off.
 ;
 ; THE HANDLER GOES BY THE DRIVE'S STATUS, not by the fact of an
 ; interrupt.  A block taken by looking leaves its request behind in an
@@ -308,8 +312,9 @@ WB_RESET        EQU     6               ; the drive would not have the size
 
 W3_OFF          EQU     1               ; LRGDisk32BitIO=off
 W3_CMD640       EQU     2               ; a CMD640 controller
-W3_NONE         EQU     3               ; no PCI controller, and the drive
-                                        ; does not say it can
+W3_NONE         EQU     3               ; (up to PM-DOS 0.72: no PCI
+                                        ; controller, and the drive did not
+                                        ; say it can)
 W3_BAD          EQU     4               ; the 32-bit read came back different
 
 ; The counts, a drive: kept in every build, a doubleword each
@@ -3718,7 +3723,6 @@ ld_id32         dd      128 dup (0)     ; ...taken a doubleword at a time
 ld_blockon      db      0               ; LRGDiskBlockMode is not off
 ld_io32on       db      0               ; LRGDisk32BitIO is not off, and
                                         ; the controller is no CMD640
-ld_pciide       db      0               ; the controller is a PCI one
 ld_kblock       db      'LRGDISKBLOCKMODE', 0
 ld_kpoll        db      'LRGDISKPOLL', 0
 ld_kio32        db      'LRGDISK32BITIO', 0
@@ -3793,8 +3797,8 @@ ENDIF
 
         ; How PIO goes: SYSTEM.INI's three switches, on unless they
         ; say off, and what the real-mode start-up found of the
-        ; controller - a PCI one, where a doubleword read of the data
-        ; port is worth trying, and a CMD640, where it never is
+        ; controller - a CMD640, where a doubleword read of the data
+        ; port is never tried, and a PCI one, for the account
         mov     eax,1
         xor     esi,esi                 ; [386Enh]
         mov     edi,OFFSET FLAT:ld_kblock
@@ -3827,13 +3831,10 @@ ldi_sw32:
         or      word ptr [ld_liflags],LIF_CMD640
 ldi_io32:
         mov     [ld_io32on],al
-        xor     al,al
         test    dword ptr [ld_ref],RF_PCIIDE SHL 16
         jz      ldi_pci
-        inc     al
         or      word ptr [ld_liflags],LIF_PCIIDE
 ldi_pci:
-        mov     [ld_pciide],al
 
         ; the cables' fixed parts
         mov     ebp,OFFSET FLAT:ld_cbl0
@@ -4210,9 +4211,10 @@ lib_tell:
 lib_noblock:
         mov     al,[edi+BP_MULT]
         mov     [edi+BP_MULT0],al
-        ; and its data a doubleword at a time, where the drive says
-        ; it can (word 48, of ATA-1 and ATA-2) or the controller is a
-        ; PCI one - if the IDENTIFY block comes the same that way
+        ; and its data a doubleword at a time, on any controller but a
+        ; CMD640 - if the IDENTIFY block comes the same that way
+        ; (W3_NONE, the drive not offering it, is PM-DOS 0.72's and no
+        ; longer given)
         mov     byte ptr [edi+BP_IO32],0
         mov     byte ptr [edi+BP_WHY32],W3_OFF
         test    word ptr [ld_liflags],LIF_IO32
@@ -4220,12 +4222,6 @@ lib_noblock:
         mov     byte ptr [edi+BP_WHY32],W3_CMD640
         cmp     byte ptr [ld_io32on],0
         je      lib_no32
-        mov     byte ptr [edi+BP_WHY32],W3_NONE
-        test    byte ptr [ld_ident+48*2],1
-        jnz     lib_try32
-        cmp     byte ptr [ld_pciide],0
-        je      lib_no32
-lib_try32:
         mov     byte ptr [edi+BP_WHY32],W3_BAD
         mov     cl,[edi+BP_UNIT]
         call    ld_prove32
@@ -5096,10 +5092,8 @@ rc_unitread:
         call    rm_identify
         jc      rc_fail
 
-        ; For PIO: the most sectors it moves as a block (word 47), the
-        ; block's size it is set to now (word 59, if bit 8), and
-        ; whether it says its data may be taken a doubleword at a
-        ; time (word 48, which ATA-3 dropped)
+        ; For PIO: the most sectors it moves as a block (word 47) and
+        ; the block's size it is set to now (word 59, if bit 8)
         mov     al,byte ptr ds:[rv_buf2+47*2-rbase]
         mov     byte ptr ds:[rc_mmax-rbase],al
         xor     al,al
@@ -5108,9 +5102,6 @@ rc_unitread:
         mov     al,byte ptr ds:[rv_buf2+59*2-rbase]
 rc_nomult:
         mov     byte ptr ds:[rc_mcur-rbase],al
-        mov     al,byte ptr ds:[rv_buf2+48*2-rbase]
-        and     al,1
-        mov     byte ptr ds:[rc_w48-rbase],al
 
         ; What the drive says of itself: LBA (word 49 bit 9), its LBA
         ; sector count (60-61, 28 bits; with LBA48 supported and on,
@@ -6368,8 +6359,7 @@ rsm_fail:
 
 ;---------------------------------------------------------------------
 ; rm_try32 - the drive is LRGDISK's: will its data go a doubleword
-; at a time?  Only where that is offered - by the drive (rc_w48) or by
-; a PCI controller - and never on a CMD640; and then only if the
+; at a time?  Never on a CMD640; on any other controller if the
 ; IDENTIFY block comes the same both ways (rm_ident32).  rc_32msg
 ; says, and why not.  This is the report's account: the
 ; protected-mode side makes the measurement again for itself
@@ -6382,12 +6372,6 @@ rm_try32:
         mov     word ptr ds:[rc_32msg-rbase],m_32_cmd-rbase
         cmp     byte ptr ds:[rv_no32-rbase],0
         jne     r32_out
-        mov     word ptr ds:[rc_32msg-rbase],m_32_none-rbase
-        cmp     byte ptr ds:[rc_w48-rbase],0
-        jne     r32_try
-        cmp     byte ptr ds:[rv_pciide-rbase],0
-        je      r32_out
-r32_try:
         mov     word ptr ds:[rc_32msg-rbase],m_32_bad-rbase
         mov     al,byte ptr ds:[rc_unit-rbase]
         call    rm_identify             ; rv_buf2: a word at a time
@@ -6988,7 +6972,6 @@ rc_xfer         db      0               ; the DMA mode selected, as BP_XFER
 rc_mmax         db      0               ; IDENTIFY: the most sectors a block
 rc_mcur         db      0               ; ...and the size set now, 0 none
 rc_mult         db      0               ; the size PIO will use, 0 none
-rc_w48          db      0               ; IDENTIFY: doubleword I/O offered
 rc_cap          dd      0               ; IDENTIFY: LBA sectors
 rc_dheads       dw      0               ; IDENTIFY: the drive's geometry
 rc_dspt         dw      0
@@ -7086,8 +7069,6 @@ m_blk_refused   db      '  PIO per sector at a time: the drive refused a '
 m_32_on         db      '  PIO data 32 bits at a time', 0
 m_32_off        db      '  PIO data 16 bits at a time: LRGDisk32BitIO=off', 0
 m_32_cmd        db      '  PIO data 16 bits at a time: a CMD640 controller', 0
-m_32_none       db      '  PIO data 16 bits at a time: no PCI controller, '
-                db      'no 32-bit I/O in the drive', 0
 m_32_bad        db      '  PIO data 16 bits at a time: a 32-bit read came '
                 db      'back different', 0
 m_check         db      '  check ', 0

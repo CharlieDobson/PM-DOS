@@ -51509,3 +51509,69 @@ the line above), PMDOS.IMG and TESTS.IMG whole.  A copy of the VM's
 HD16 with its own CONFIG.SYS booted on the pb520r: VER 0.73, IDETEST
 all nine checks with the disk at PIO, the CD-ROM drive found, and MEM
 ran (610K conventional free).
+
+LRGDISK: 32-BIT PIO TRIED ON EVERY DRIVE BUT A CMD640'S, AS IN THE
+KERNEL; A PCI BIOS THAT HANGS UNDER EMM386
+(2026-12-24)
+
+Charlie asked for the kernel's new rule (the entry above) in
+LRGDISK.386 too.
+
+WHAT CHANGED, in CMD\LRGDISK\LRGDISK.ASM.
+  - ld_initbdd (protected mode) and rm_try32 (the report): every drive
+is tried at 32 bits unless LRGDisk32BitIO=off or the controller is a
+CMD640, and ld_prove32 and rm_ident32 decide, as before.  Until now a
+drive was tried only where IDENTIFY word 48 was set or the controller
+was a PCI one.  An ISA card fails the proof and stays at 16 bits.
+  - Gone with the old rule: the word 48 read (rc_w48), ld_pciide (the
+PCI flag still goes into the account as LIF_PCIIDE), and the report's
+line "no PCI controller, no 32-bit I/O in the drive".  W3_NONE is no
+longer given; LRGSTAT keeps its text for PM-DOS 0.72's driver, which
+can still give it.
+  - The version stays 1.5: the release is still being worked on.
+
+NEW SIZE: BIN\LRGDISK.386 25,859 (25,984).  LRGSTAT.EXE and LRGTEST.COM
+are unchanged (LRGTEST runs the .386 it is given).  The plain and the
+LRG_TRACE builds assemble with wasm and with MASM 6.13.
+
+TESTED: Windows 3.1 in 386 enhanced mode on MS-DOS 5 (a copy of the
+86Box DOS VM's disk each run), LRGDISK in WDCTRL's place, in 86Box
+with no window and no input.  WINSWEEP ran LRGSTAT /S, a DOS box that
+copied C:\WINDOWS\SYSTEM (100 files) to C:\T and compared the two with
+FC /B, and LRGSTAT /S again; then CHKDSK C:.
+      vli486sv2g, ide_vlb_2ch       old and new: 32 bits
+      vli486sv2g, ide_isa_2ch       old: 16, "no PCI controller, no
+                                    32-bit I/O in the drive"
+                                    new: 16, "a 32-bit read came back
+                                    different"
+      vli486sv2g, ide_cmd640_vlb    new: 32 bits
+      pb520r, its own PCI CMD640    old and new: 16, "a CMD640
+      (without EMM386: see below)   controller"; read-ahead off, the
+                                    cables one at a time
+      p3bf, its PIIX4               new: 32 bits, and Ultra DMA mode 2
+In every run Windows gave 19,629 or 19,639 commands, the drive gave no
+errors, FC found no differences in 100 files of 100, and CHKDSK found
+nothing.  86Box's drive sets word 48 behind its VLB and PCI controllers
+and clears it behind its ISA card, so the ISA run is the one that shows
+the change: the new driver tries, the host halves the read, the drive
+is drained, and Windows runs at 16 bits.
+
+FOUND, NOT FIXED.  On the pb520r LRGDISK's real-mode start-up hangs
+when EMM386 is loaded, the old driver and the new alike: Windows stops
+at its logo, and LRGTEST stops the same way under plain MS-DOS.  The
+board's PCI BIOS never returns from INT 1Ah B10Ah (read a configuration
+dword), the first such call in rm_findbm, when it is made in virtual
+8086 mode; B101h, just before it, answers.  Without EMM386 the start-up
+takes 17 seconds under LRGTEST, and the pb520r row above is from
+Windows without it.  No earlier LRGDISK run was on a board like this:
+QEMU's and the P3B-F's PCI BIOSes answer, and the VL/I-486SV2G has
+none.  The kernel does not use the PCI BIOS (IO\PCI.INC reads the
+configuration ports, mechanism 1 or 2).  86Box runs the board's own
+BIOS, but whether a real PB520R hangs the same way is not known.  The
+likely cure is for LRGDISK to read the configuration ports as the
+kernel does; not done, Charlie's call.  The VM's HD16 has LRGDISK.386
+in its root and no Windows on it.
+
+NOT TESTED.  Real hardware.  A drive that leaves word 48 clear behind
+a VLB controller: no emulator here has one, and the driver no longer
+reads word 48.
