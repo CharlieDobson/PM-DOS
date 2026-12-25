@@ -51658,3 +51658,118 @@ DISK2.IMG, SETUPUSB.IMG and PMDOSCD.ISO, with SETUP\CD and SETUP\STAGE
 came out the same byte for byte.  The driver put in place (FATREPL) in
 IMAGES\HD16.IMG and in the VM's HD16.IMG, both FATs equal; the VM's
 PMDOS2.IMG whole.  Backups .bak-20261224-2227.
+
+LRGDISK: THE THIRD AND FOURTH IDE CABLES; A THIRD DISK NO LONGER
+STOPS WINDOWS
+(2026-12-25)
+
+Charlie asked for LRGDISK to take the disks on the third and fourth
+IDE cables (1E8h and 168h) as well as the first two.
+
+WHAT CHANGED, in CMD\LRGDISK\LRGDISK.ASM.
+  - Four cables, ld_cbl0 to ld_cbl3, one after another.  The tick,
+the port trap and the account go through all four.  The third and
+fourth have no bus-master engine (PIO only) and never wait for
+another cable: LRGDiskSerial and a CMD640's one at a time are for the
+first two, which are the one controller's.
+  - The third and fourth cables' interrupts.  No BIOS table gives
+them, so the real-mode start-up finds each one (rm_findirq): IRQ 9 to
+12 are masked, the drive is given a read of its first sector with its
+interrupt on, and the second interrupt controller's requests are read
+before the command and at DRQ.  Exactly one new request among the
+four is the cable's; then rm_irqtest proves it reaches the processor,
+as for the first two.  None, more than one, or the other added
+cable's (VPICD gives an IRQ to one cable only): the disk fails check 6
+and stays the BIOS's.  The protected-mode side takes the IRQ from
+VPICD; one handler (ld_hwintv) finds the cable by VPICD's handle.
+  - A third or fourth cable counts as there when its status and
+alternate status agree and are neither FFh nor 7Fh.  Nothing is
+written to one that is not there (3EEh is COM3's on a machine with
+COM3).
+  - The reference data (EDX) had no room left: it was a byte for each
+unit of the first two cables.  It is now six bits for each BIOS disk,
+80h to 83h (how, DMA, cable, slave), and a top byte (the two added
+cables' IRQs less 8, PCI, CMD640).  The protected-mode side reads
+LRGDiskSerial and LRGDiskDMA from SYSTEM.INI itself, as it already did
+the other three switches, and looks again for a CD-ROM drive or other
+device on a cable it shares (ld_present, rm_present's look again).
+  - Descriptors and names go by BIOS disk: LRGDISKn is disk 80h+n,
+wherever it is.  Before, they went by unit of the first two cables.
+  - FOUND ON THE WAY, and in the driver before this too: BlockDev
+refuses a drive registered as INT 13h drive 82h (measured: with 80h
+and 81h registered first, Windows stopped at its start with "LRGDISK
+could not register a hard disk with Windows.").  The old driver would
+have done the same with three disks of its own, a first cable's
+master and slave and a second cable's disk (going by its code; no
+test here had three).  Disks 82h and 83h are now registered with
+BDF_INT13 clear.  INT13.386 never looked at those numbers; ld_xlate
+answers their INT 13h itself, by the descriptor's BIOS number, which
+stays set.
+  - The account (LRGSTAT): the four units are now the BIOS disks in
+order, and the third and fourth cables follow them (LI_CABLE2, 32
+bytes more).  LIU_CABLE and LIU_UNIT always said where each one is.
+  - The report: "Unit 1 of the third cable (IRQ 9) is a CD-ROM
+drive...", "The first two cables are used one at a time."; checks 5
+and 6 reworded for four cables and a shared IRQ.
+  - CMD\LRGDISK\LRGSTAT.C: "Third cable (1E8h, IRQ 10), master." and
+"The first two cables one at a time."  It still takes PM-DOS 0.72's
+shorter account.  TOOLS\LRGTEST.ASM decodes the new reference data.
+  - The version stays 1.5.
+
+NEW SIZE: BIN\LRGDISK.386 30,248 (25,880).  The code and data grew
+about 900 bytes; the rest is a page: the locked code and data were
+exactly 2000h bytes and are now 219Ch, so the file and the memory
+Windows locks for it take a third 4K page.  The real-mode segment is
+2FC9h (2EE9h), 55 bytes under the limit.  LRGSTAT.EXE 13,028
+(12,980), TESTS\LRGTEST.COM 2,034 (1,874).  wasm and MASM 6.13.
+
+TESTED: Windows 3.1 in 386 enhanced mode on MS-DOS 5, LRGDISK in
+WDCTRL's place, 86Box with no window and no input, as in the entries
+above.  The added cables are 86Box's ide_ter and ide_qua, their disks
+the XTIDE Universal BIOS r631's (an ISA ROM at D0000h, its controller
+table patched to the added cables, polled).  Each run: LRGTEST under
+DOS, then WINSWEEP: LRGSTAT /S, a DOS box that copied
+C:\WINDOWS\SYSTEM (100 files) to each disk and compared with FC /B,
+LRGSTAT /S again; then CHKDSK of each disk.
+      vli486sv2g, ide_isa_2ch   third cable on IRQ 10; on IRQ 9 with
+                                a CD-ROM drive as its slave ("Shared
+                                with a CD-ROM drive"); on IRQ 5,
+                                refused at check 6 and the disk the
+                                BIOS's under Windows
+      p3bf, its PIIX4           third cable IRQ 10 and fourth IRQ 12
+                                at once (82h the fourth's); master and
+                                slave on the third (IRQ 12); both on
+                                IRQ 11, the fourth's disk refused at
+                                check 6, "is another cable's"; Ultra
+                                DMA mode 2 on the first cable
+                                throughout
+      as before                 pb520r's PCI CMD640 (the first two
+                                cables one at a time), vli486sv2g
+                                ide_vlb_2ch, p3bf PIIX4 alone
+Every disk LRGDISK took: 0 errors from the drive, no lost interrupts,
+FC no differences in 100 files of 100, CHKDSK nothing.  9,534 commands
+on each added cable's disk; the first cable's counts as before
+(19,638 or 19,639 alone).
+
+NOT TESTED.  Real hardware.  A PCI add-in card (Promise Ultra33 and
+Ultra66, and the like): its ports are the card's own, from its BARs,
+not 1E8h and 168h, and LRGDISK still leaves it to its BIOS.  A real
+third cable at 1E8h beside COM3: the two cannot share 3EEh, and the
+look for the cable takes it to be absent when its status and
+alternate status differ, as COM3's registers would.  Three disks on
+the vli486sv2g: XUB r631 with two disks of its own left that board's
+BIOS unable to boot ("Non-System disk or disk error", before DOS and
+LRGDISK); the P3B-F's BIOS boots the same layouts.  A real 8259
+with an IRQ another card raises in the same instant as the drive:
+rm_findirq then sees two requests and refuses, or rm_irqtest catches
+a lone wrong one.
+
+  DELIVERED: BIN\LRGDISK.386, LRGSTAT.EXE, TESTS\LRGTEST.COM; IMAGES
+PMDOS2.IMG, TESTS.IMG and SETUP\DISK1.IMG, DISK2.IMG, DISK3.IMG,
+SETUPUSB.IMG and PMDOSCD.ISO, with SETUP\CD, SETUP\STAGE and MKIMG.CMD
+(the larger LRGDISK.38_ moved IPCONFIG.EX_ to disk 3 and PING.EX_ to
+disk 2), all from a mirror build whose unchanged first build was BIN
+byte for byte.  The three files put in place (FATREPL) in
+IMAGES\HD16.IMG and in the VM's HD16.IMG, read back the same, both
+FATs equal; the VM's PMDOS2.IMG and TESTS.IMG whole.  Backups
+.bak-20261225-0125.

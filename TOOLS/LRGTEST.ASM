@@ -232,42 +232,60 @@ back:
         call    hexout
         mov     dx,OFFSET m_crlf
         call    say
-        cmp     word ptr [r_ax],0       ; loading: a byte a unit
-        jne     lt_end
+        cmp     word ptr [r_ax],0       ; loading: six bits a BIOS disk,
+        jne     lt_end                  ; and the top byte
         mov     dx,OFFSET m_units
         call    say
         xor     bx,bx
 lt_unit:
         mov     dx,OFFSET m_unit
         call    say
-        mov     eax,ebx
-        mov     cl,1
+        lea     eax,[ebx+80h]
+        mov     cl,2
         call    hexout
         mov     dx,OFFSET m_uflags
         call    say
         mov     eax,[r_edx]
         mov     cx,bx
-        shl     cx,3
+        imul    cx,cx,6
         shr     eax,cl
-        and     eax,0FFh
+        and     eax,3Fh
+        push    eax
         mov     cl,2
         call    hexout
-        mov     dx,OFFSET m_udisk
+        pop     eax
+        mov     dx,OFFSET m_unot
+        mov     cl,al
+        and     cl,3
+        cmp     cl,3
+        je      lt_said
+        push    eax                     ; (AH=09h leaves AL = "$")
+        mov     dx,OFFSET m_ucable
         call    say
-        mov     eax,[r_edx]
-        mov     cx,bx
-        shl     cx,3
-        shr     eax,cl
-        shr     eax,5
+        pop     eax
+        push    eax
+        shr     eax,3
         and     eax,3
-        add     eax,80h
-        mov     cl,2
+        mov     cl,1
         call    hexout
-        mov     dx,OFFSET m_crlf
+        pop     eax
+        mov     dx,OFFSET m_umaster
+        test    al,20h
+        jz      lt_said
+        mov     dx,OFFSET m_uslave
+lt_said:
         call    say
         inc     bx
         cmp     bx,4
         jb      lt_unit
+        mov     dx,OFFSET m_top         ; the third and fourth cables'
+        call    say                     ; interrupts, less 8, and the
+        mov     eax,[r_edx]             ; controller
+        shr     eax,24
+        mov     cl,2
+        call    hexout
+        mov     dx,OFFSET m_crlf
+        call    say
 lt_end:
         push    cs
         pop     es
@@ -358,10 +376,14 @@ m_run   db      '---', 13, 10, '$'
 m_ax    db      '--- AX=$'
 m_edx   db      ' EDX=$'
 m_crlf  db      13, 10, '$'
-m_units db      'a byte a unit: bit 0 ours, 1 LBA, 2 LBA48, 3 something else, 4 DMA, 5-6 the BIOS disk', 13, 10, '$'
-m_unit  db      'unit $'
-m_uflags db     ': $'
-m_udisk db      ' disk $'
+m_units db      'six bits a BIOS disk: 0-1 how (0 CHS, 1 LBA, 2 LBA48, 3 not ours), 2 DMA, 3-4 the cable, 5 slave', 13, 10, '$'
+m_unit  db      'disk $'
+m_uflags db     'h: $'
+m_unot  db      ' not ours', 13, 10, '$'
+m_ucable db     ' cable $'
+m_umaster db    ' master', 13, 10, '$'
+m_uslave db     ' slave', 13, 10, '$'
+m_top   db      'top byte: 0-2 third cable', 27h, 's IRQ less 8, 3-5 fourth', 27h, 's, 6 PCI, 7 CMD640: $'
 
 fname   db      'LRGDISK.386', 0
         db      80 dup (0)

@@ -18,11 +18,14 @@
  *==================================================================*/
 #include <windows.h>
 #include <string.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /*--------------------------------------------------------------------
  * The account LRGDISK gives of itself: lrgdisk.asm's LI_*, LIC_* and
- * LIU_*, byte for byte
+ * LIU_*, byte for byte.  The first two cables come before the four
+ * BIOS disks, the third and fourth after them (the LRGDISK of PM-DOS
+ * 0.72 and before stops at the disks).
  *------------------------------------------------------------------*/
 #pragma pack( 1 )
 typedef struct {
@@ -73,6 +76,7 @@ typedef struct {
     uint8_t  blockMax;
     LICABLE  cable[2];
     LIUNIT   unit[4];
+    LICABLE  cable2[2];         /* the third and fourth */
 } LIACCOUNT;
 #pragma pack()
 
@@ -334,6 +338,14 @@ static void Demo( LIACCOUNT *acc )
         DemoUnit( acc, 0, "Conner Peripherals 420MB - CFS420A", 0, 818495UL, 0, 0, WD_NOCTRL, 0, 0, 0, WB_ONE, 0, W3_NONE );
         DemoUnit( acc, 1, "", 1, 0xFFFFFFFFUL, 0, 0, WD_NOCABLE, 0, 0, 2, WB_REFUSED, 0, W3_CMD640 );
         DemoUnit( acc, 2, "SAMSUNG SV0432D", 1, 8421839UL, 0, 0, WD_NOMODE, 0, 0, 0, WB_NONE, 0, W3_NONE );
+        /* a drive on the third cable, an add-in card's */
+        DemoUnit( acc, 3, "WDC WD400BB-00DEA0", 1, 78165359UL, 0, 0, WD_NOCABLE, 16, 16, 1, 0, 1, 0 );
+        acc->unit[3].cable = 2;
+        acc->unit[3].unit = 0;
+        acc->cable2[0].data = 0x1E8;
+        acc->cable2[0].irq = 11;
+        acc->cable2[0].ours = 1;
+        acc->cable2[1].data = 0x168;
         break;
     }
 }
@@ -368,7 +380,7 @@ static int Query( LIACCOUNT *acc )
     }
     memset( acc, 0, sizeof( *acc ) );
     got = LrgAccount( g_entry, acc, sizeof( *acc ) );
-    if ( got < sizeof( *acc ) ) {
+    if ( got < offsetof( LIACCOUNT, cable2 ) ) {
         return ST_REFUSED;
     }
     return ST_OK;
@@ -421,7 +433,7 @@ static void DescribeDriver( const LIACCOUNT *acc, char *out )
         lstrcat( out, "  PCI IDE controller, bus-master ports not used." );
     }
     if ( acc->flags & LIF_SERIAL ) {
-        lstrcat( out, "  One cable at a time." );
+        lstrcat( out, "  The first two cables one at a time." );
     }
     if ( acc->flags & LIF_TRACE ) {
         lstrcat( out, "  Trace build." );
@@ -451,24 +463,34 @@ static void DescribeModel( const LIUNIT *unit, char *out )
     }
 }
 
+/* A drive's cable in the account */
+static const LICABLE *UnitCable( const LIACCOUNT *acc, const LIUNIT *unit )
+{
+    if ( unit->cable >= 2 ) {
+        return &acc->cable2[unit->cable & 1];
+    }
+    return &acc->cable[unit->cable & 1];
+}
+
 /* ...where the drive is and how big */
 static void DescribePlace( const LIACCOUNT *acc, const LIUNIT *unit, char *out )
 {
-    const LICABLE *cable = &acc->cable[unit->cable & 1];
+    static const char *cableName[4] = { "First", "Second", "Third", "Fourth" };
+    const LICABLE *cable = UnitCable( acc, unit );
     char sectors[20];
     char size[20];
 
     FmtSectors( unit->lastSector, sectors );
     FmtSize( unit->lastSector, size );
     wsprintf( out, "%s cable (%Xh, IRQ %u), %s.  %s sectors, %s.",
-              (LPSTR)( unit->cable ? "Second" : "First" ), cable->data, (unsigned)cable->irq,
+              (LPSTR)cableName[unit->cable & 3], cable->data, (unsigned)cable->irq,
               (LPSTR)( unit->unit ? "slave" : "master" ), (LPSTR)sectors, (LPSTR)size );
 }
 
 /* ...and a row for each thing LRGDISK may or may not be using */
 static void DescribeRows( const LIACCOUNT *acc, const LIUNIT *unit, ROW *row )
 {
-    const LICABLE *cable = &acc->cable[unit->cable & 1];
+    const LICABLE *cable = UnitCable( acc, unit );
     char first[24];
     char second[24];
     char mode[32];

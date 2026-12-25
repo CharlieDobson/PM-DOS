@@ -1,14 +1,14 @@
 ;=====================================================================
 ; LRGDISK.ASM - LRGDISK.386, 32-bit disk access for Windows 3.1 and
 ; Windows for Workgroups 3.11 on IDE disks past 504MB, by LBA, with
-; bus-master DMA, on both IDE cables
+; bus-master DMA, on any of four IDE cables
 ;
 ;   [386Enh]
 ;   device=lrgdisk.386          in place of device=*wdctrl
 ;   32BitDiskAccess=on          as for WDCTRL; off keeps LRGDISK out
 ;   LRGDiskDMA=off              optional: PIO only, no bus-master DMA
-;   LRGDiskSerial=on            optional: the two cables one at a time
-;                               (done on a CMD640 without asking)
+;   LRGDiskSerial=on            optional: the first two cables one at a
+;                               time (done on a CMD640 without asking)
 ;   LRGDiskBlockMode=off        optional: PIO a sector a command block,
 ;                               no READ or WRITE MULTIPLE
 ;   LRGDiskPoll=off             optional: an interrupt for every block
@@ -50,13 +50,23 @@
 ; BIOS's extensions if it has them.  Anything it cannot account for
 ; leaves the drive to the BIOS.
 ;
-; TWO CABLES.  The BIOS's disks 80h to 83h, wherever each is: either
-; unit of the first cable (1F0h, IRQ 14) or of the second (170h,
-; IRQ 15).  Which cable and unit a BIOS disk is comes from where the
-; BIOS's own read of its first sector went.  Each cable has a state of
-; its own - the command on it, the DOS programs' view of it - so that
-; one cable waits for nothing on the other.  BlockDev owns IRQ 14 and
-; calls LRGDISK for it; IRQ 15 LRGDISK takes from VPICD itself.
+; FOUR CABLES.  The BIOS's disks 80h to 83h, wherever each is: either
+; unit of the first cable (1F0h, IRQ 14), of the second (170h,
+; IRQ 15), of the third (1E8h) or of the fourth (168h).  The last two
+; are where an add-in card or a sound card's connector is jumpered to
+; when the first two are taken, and their disks are a BIOS's that knows
+; four cables or an option ROM's (the XTIDE Universal BIOS's, say).
+; Which cable and unit a BIOS disk is comes from where the BIOS's own
+; read of its first sector went.  The third and fourth cables have no
+; interrupt that everybody uses, so the drive is given a read with its
+; interrupt on, and the interrupt controller is asked which of IRQ 9 to
+; 12 came up (rm_findirq).  Each cable has a state of its own - the
+; command on it, the DOS programs' view of it - so that one cable waits
+; for nothing on another.  BlockDev owns IRQ 14 and calls LRGDISK for
+; it; the other cables' interrupts LRGDISK takes from VPICD itself.  No
+; bus-master engine serves the third and fourth cables: their drives
+; go by PIO.  The third cable's control port, 3EEh, is one of COM3's
+; eight, so a machine has the one or the other.
 ;
 ; INT 13h.  INT13.386 sends a DOS box's INT 13h for a drive with a
 ; 32-bit driver to BlockDev - for disks 80h and 81h, and from a table
@@ -65,7 +75,8 @@
 ; past 8GB.  LRGDISK hooks INT13.386's translation (ld_xlate) and
 ; answers AH=41h-48h for its drives itself, through BlockDev; for a
 ; drive numbered 82h or 83h, which INT13.386 never looks at, it
-; answers the whole of INT 13h.
+; answers the whole of INT 13h.  BlockDev refuses such a drive as an
+; INT 13h drive, so it is registered as none (ld_initbdd).
 ;
 ; BUS-MASTER DMA.  A PCI IDE controller has an engine for each cable
 ; (BAR4: eight ports a cable) that moves the data itself from a table
@@ -154,14 +165,14 @@
 ; a command of theirs holds LRGDISK's next until it is over, and one
 ; written while LRGDISK's is on the cable waits for it.  Their
 ; device's interrupt goes to the VM whose command is on the cable - to
-; the BIOS's own handler in it, or to a driver's that hooked IRQ 14 or
-; 15 - which is what the VM would get with no 32-bit disk access at
-; all; VirtualHDIrq need not be set.  A reset a DOS program writes to
-; the cable (SRST) resets LRGDISK's drives too: before its next command
-; on that cable LRGDISK gives each of them its parameters again - the
-; BIOS's geometry to a drive used by CHS, the transfer mode to one
-; used by DMA, the block's size to one used in blocks.  LRGDISK's own
-; drives stay out of the VMs' reach, as before.
+; the BIOS's own handler in it, or to a driver's that hooked the
+; cable's IRQ - which is what the VM would get with no 32-bit disk
+; access at all; VirtualHDIrq need not be set.  A reset a DOS program
+; writes to the cable (SRST) resets LRGDISK's drives too: before its
+; next command on that cable LRGDISK gives each of them its parameters
+; again - the BIOS's geometry to a drive used by CHS, the transfer mode
+; to one used by DMA, the block's size to one used in blocks.  LRGDISK's
+; own drives stay out of the VMs' reach, as before.
 ;
 ; TWO CHIPS WITH BUGS.  The PC-Tech RZ1000 corrupts a PIO read when its
 ; read-ahead is on and the processor is interrupted between sectors -
@@ -172,14 +183,16 @@
 ; their read-ahead switched off, as Linux does, and on a CMD640 the
 ; two cables are used one at a time (ld_serial: a command, LRGDISK's or
 ; a DOS program's, waits while the other cable has one).  LRGDiskSerial
-; =on asks for that on any controller.  The VLB CMD640 is not looked
-; for.
+; =on asks for that on any controller - the first two cables, which are
+; the one controller's; the third and fourth never wait.  The VLB
+; CMD640 is not looked for.
 ;
 ; WHAT IS NOT HANDLED.  A BIOS that translates with CHS on a drive with
 ; no LBA is refused (nothing made since 1994 is one).  Past 2TB, the
 ; first 2TB.  A cable with none of LRGDISK's drives on it is left
-; alone entirely.  A third or fourth IDE channel (1E8h, 168h) is the
-; BIOS's.
+; alone entirely.  A third or fourth cable whose interrupt is not one of
+; IRQ 9 to 12, or that has none, is the BIOS's, and so is the later
+; one of the two found if they share an interrupt.
 ;
 ; WHAT IS IN USE, FOR A PROGRAM THAT ASKS.  LRGDISK has a device number
 ; (LD_DEVICE_ID) for one reason: INT 2Fh AX=1684h gives a program - a
@@ -373,21 +386,24 @@ BDS_DEVICE_ERR  EQU     15h
 BDS_BAD_CMD     EQU     16h
 
 ;---------------------------------------------------------------------
-; A cable's state (ld_cbl0, ld_cbl1): its ports, the command LRGDISK
-; has on it, and the DOS programs' view of it.  EBP -> it in every
-; routine that works a cable.
+; A cable's state (ld_cbl0 to ld_cbl3, one after another): its ports,
+; the command LRGDISK has on it, and the DOS programs' view of it.
+; EBP -> it in every routine that works a cable.
 ;---------------------------------------------------------------------
-CBL_DATA        EQU     00h             ; dw 1F0h or 170h: the data port,
-                                        ; and +1 features/error, +2 count,
-                                        ; +3 sector, +4 and +5 cylinder,
-                                        ; +6 drive/head, +7 status/command
-CBL_CTRL        EQU     02h             ; dw 3F6h or 376h: read, the same
-                                        ; status, leaving the interrupt
-                                        ; request; write: nIEN, SRST, HOB
+CBL_DATA        EQU     00h             ; dw 1F0h, 170h, 1E8h or 168h: the
+                                        ; data port, and +1 features/error,
+                                        ; +2 count, +3 sector, +4 and +5
+                                        ; cylinder, +6 drive/head, +7
+                                        ; status/command
+CBL_CTRL        EQU     02h             ; dw 3F6h, 376h, 3EEh or 36Eh: read,
+                                        ; the same status, leaving the
+                                        ; interrupt request; write: nIEN,
+                                        ; SRST, HOB
 CBL_BM          EQU     04h             ; dw its bus-master engine, 0 none
 CBL_FLAGS       EQU     06h             ; db CF_*
 CBL_OURS        EQU     07h             ; db bit n: unit n is LRGDISK's
-CBL_IRQH        EQU     08h             ; dd VPICD's handle (the second)
+CBL_IRQH        EQU     08h             ; dd VPICD's handle (all but the
+                                        ; first, whose IRQ is BlockDev's)
 ; The command being carried out: one at a time for the cable, as
 ; WDCTRL does it.  CBL_CUR is 0 with nothing in hand and -1 while a
 ; completion is being called back with another command waiting.
@@ -435,7 +451,7 @@ CBL_VWHOB       EQU     62h             ; db 5 the write before, +1 to +5
 CBL_VCTL        EQU     67h             ; db written to the control port
 CBL_VR          EQU     68h             ; db 6 +1 to +6 as a read would find
 CBL_VST         EQU     6Eh             ; db the status, as last seen
-CBL_NUM         EQU     6Fh             ; db 0 or 1, for the trace
+CBL_NUM         EQU     6Fh             ; db 0 to 3: which cable
 CBL_BMST        EQU     70h             ; db the engine's status at the
                                         ; interrupt
 CBL_XHELD       EQU     71h             ; db LRGDISK's command waits for
@@ -452,6 +468,9 @@ CBL_MULT        EQU     74h             ; db sectors a block in this
                                         ; block mode
 CBL_BURST       EQU     75h             ; db sectors moved for this
                                         ; interrupt
+CBL_IRQ         EQU     76h             ; db its IRQ: 14, 15, or what the
+                                        ; real-mode start-up found for the
+                                        ; third or fourth (0: none)
 CBL_NRESET      EQU     78h             ; dd resets DOS programs gave it
 CBL_NLENT       EQU     7Ch             ; dd times it went to a DOS program
 CBL_SIZE        EQU     80h
@@ -462,9 +481,13 @@ CF_OTHER        EQU     02h             ; ...and something it does not
 
 ;---------------------------------------------------------------------
 ; The account LRGDISK gives of itself (ld_api, AX=1): a heading, the
-; two cables, the four units - the first cable's master and slave,
-; then the second's.  A program is given as much of it as its buffer
-; holds, and a later LRGDISK only adds to the end of each part.
+; first two cables, the four BIOS disks 80h to 83h in that order (one
+; LRGDISK does not drive has a BIOS number of 0), then the third and
+; fourth cables (LI_CABLE2).  A program is given as much of it as its
+; buffer holds, and a later LRGDISK only adds to the end of each part,
+; or of the whole.  Up to PM-DOS 0.72 the four units were the first
+; cable's master and slave, then the second's; LIU_CABLE and LIU_UNIT
+; have always said which each one is.
 ;---------------------------------------------------------------------
 LD_DEVICE_ID    EQU     4C44h           ; "LD": what INT 2Fh AX=1684h is
                                         ; asked for
@@ -485,7 +508,8 @@ LIF_DMA         EQU     0001h           ; LRGDiskDMA is not off
 LIF_BLOCK       EQU     0002h           ; LRGDiskBlockMode is not off
 LIF_POLL        EQU     0004h           ; LRGDiskPoll is not off
 LIF_IO32        EQU     0008h           ; LRGDisk32BitIO is not off
-LIF_SERIAL      EQU     0010h           ; the two cables one at a time
+LIF_SERIAL      EQU     0010h           ; the first two cables one at a
+                                        ; time
 LIF_PCIIDE      EQU     0020h           ; the controller is a PCI one
 LIF_CMD640      EQU     0040h           ; ...and a CMD640
 LIF_INT13       EQU     0080h           ; INT13.386's translation is hooked
@@ -497,14 +521,15 @@ LIC_DATA        EQU     00h             ; dw the cable's data port
 LIC_BM          EQU     02h             ; dw its engine's ports, 0 none
 LIC_FLAGS       EQU     04h             ; db CF_*
 LIC_OURS        EQU     05h             ; db bit n: unit n is LRGDISK's
-LIC_IRQ         EQU     06h             ; db 14 or 15
+LIC_IRQ         EQU     06h             ; db 14, 15, or the third or fourth
+                                        ; cable's; 0: none found
 LIC_RESETS      EQU     08h             ; dd resets DOS programs gave it
 LIC_LENT        EQU     0Ch             ; dd times it went to a DOS program
 LIC_SIZE        EQU     10h
 
 LIU_DISK        EQU     00h             ; db the BIOS's number, 80h to 83h;
                                         ; 0: not a drive of LRGDISK's
-LIU_CABLE       EQU     01h             ; db 0 or 1
+LIU_CABLE       EQU     01h             ; db 0 to 3
 LIU_UNIT        EQU     02h             ; db 0 master, 1 slave
 LIU_MODE        EQU     03h             ; db as BP_MODE
 LIU_XFER        EQU     04h             ; db as BP_XFER, now
@@ -517,47 +542,42 @@ LIU_SPT         EQU     18h             ; dd
 LIU_FOUND       EQU     1Ch             ; BP_XFER0 to the counts' end, as
                                         ; they stand in the descriptor
 LIU_SIZE        EQU     LIU_FOUND+BP_SIZE-BP_XFER0
-LI_TOTAL        EQU     LI_UNIT+4*LIU_SIZE
+LI_CABLE2       EQU     LI_UNIT+4*LIU_SIZE ; 2 x LIC_SIZE: the third and
+                                        ; fourth cables
+LI_TOTAL        EQU     LI_CABLE2+2*LIC_SIZE
 
 ;---------------------------------------------------------------------
 ; What the real-mode start-up hands the protected-mode side (the
-; reference data, EDX): a byte for each unit, the first cable's master
-; in bits 0-7 and its slave in 8-15, then the second cable's.  Nothing
-; more can be handed over: by the time a real-mode start-up runs,
-; WIN386's loader owns all of DOS memory and all of extended memory,
-; and reuses the start-up's own segment for the next device's.  So
-; the measurements are made again in protected mode (ld_initbdd).
-; The real-mode side keeps a record a unit for its own use (UR_*).
+; reference data, EDX): six bits for each BIOS disk (RD_*), 80h's in
+; bits 0-5 up to 83h's in bits 18-23, and in the top byte the third
+; and fourth cables' interrupts and what was found of the controller.
+; Nothing more can be handed over: by the time a real-mode start-up
+; runs, WIN386's loader owns all of DOS memory and all of extended
+; memory, and reuses the start-up's own segment for the next device's.
+; So the measurements are made again in protected mode (ld_initbdd),
+; and so is the look for something else on a cable LRGDISK shares
+; (ld_present); SYSTEM.INI's switches are read there for themselves.
+; Up to PM-DOS 0.72 it was a byte for each unit of the first two
+; cables.
 ;---------------------------------------------------------------------
-UR_FLAGS        EQU     00h             ; db RF_*
-UR_DISK         EQU     01h             ; db 80h to 83h
-UR_HEADS        EQU     02h             ; dw the BIOS's geometry
-UR_SPT          EQU     04h             ; db
-UR_XFER         EQU     05h             ; db as BP_XFER
-UR_CYLS         EQU     06h             ; dw AH=08h's highest plus 2, as
-                                        ; INT13.386 wants it
-UR_MAXSEC       EQU     08h             ; dd the last sector LRGDISK reaches
-UR_IHEADS       EQU     0Ch             ; db as BP_IHEADS, BP_ISPT
-UR_ISPT         EQU     0Dh             ; db
-UR_SIZE         EQU     10h
-
-RF_OURS         EQU     01h             ; LRGDISK drives it
-RF_LBA          EQU     02h             ; by LBA, else by the BIOS's CHS
-RF_LBA48        EQU     04h             ; and by LBA48 past 28 bits
-RF_OTHER        EQU     08h             ; not LRGDISK's: something else is
-                                        ; there, which DOS programs drive
-RF_DMA          EQU     10h             ; by the bus-master engine, if the
+RD_BITS         EQU     6               ; bits a BIOS disk
+RD_MODE         EQU     03h             ; how: as BP_MODE (0 CHS, the
+                                        ; BIOS's; 1 LBA; 2 LBA and LBA48
+                                        ; past 28 bits), or RD_NONE
+RD_NONE         EQU     03h             ; not a drive of LRGDISK's
+RD_DMA          EQU     04h             ; by the bus-master engine, if the
                                         ; drive has a mode selected
-RF_DISKSHIFT    EQU     5               ; bits 5-6: its BIOS disk less 80h
-RF_SERIAL       EQU     80h             ; (unit 0's byte) one cable at a
-                                        ; time: a CMD640, or
-                                        ; LRGDiskSerial=on
-RF_DMAON        EQU     80h             ; (unit 1's byte) LRGDiskDMA is
-                                        ; not off
-RF_PCIIDE       EQU     80h             ; (unit 2's byte) the controller
-                                        ; is a PCI one
-RF_NO32         EQU     80h             ; (unit 3's byte) a CMD640: never
-                                        ; a doubleword at a time
+RD_CABLE        EQU     18h             ; its cable, 0 to 3
+RD_CABSHIFT     EQU     3
+RD_SLAVE        EQU     20h             ; the cable's slave, else its master
+RD_NODISKS      EQU     000C30C3h       ; four BIOS disks, none LRGDISK's
+RD_IRQ2         EQU     24              ; bits 24-26: the third cable's IRQ
+RD_IRQ3         EQU     27              ; less 8, and 27-29 the fourth's
+                                        ; (0: none found)
+RD_PCIIDE       EQU     40000000h       ; the controller is a PCI one
+RD_CMD640       EQU     80000000h       ; ...and a CMD640: the first two
+                                        ; cables one at a time, and the
+                                        ; data never a doubleword at a time
 
 ; What a BIOS read's registers are consistent with (rm_classify)
 HOW_LBA         EQU     1               ; an LBA that is the sector number
@@ -572,6 +592,15 @@ IDE0_DATA       EQU     1F0h            ; the first cable
 IDE0_CTRL       EQU     3F6h
 IDE1_DATA       EQU     170h            ; the second
 IDE1_CTRL       EQU     376h
+IDE2_DATA       EQU     1E8h            ; the third
+IDE2_CTRL       EQU     3EEh
+IDE3_DATA       EQU     168h            ; the fourth
+IDE3_CTRL       EQU     36Eh
+LD_NCABLE       EQU     4
+IRQ_HUNT        EQU     1Eh             ; the third and fourth cables'
+                                        ; interrupts looked for: IRQ 9 to
+                                        ; 12, as bits of the second
+                                        ; interrupt controller
 
 PCI_CFG_ADDR    EQU     0CF8h           ; configuration mechanism 1
 PCI_CFG_DATA    EQU     0CFCh
@@ -758,22 +787,26 @@ LRGDISK_DDB     dd      0
                 dd      0
                 dd      0, 0
 
-; A descriptor a unit: the first cable's master and slave, then the
-; second's.  An unused one has a BIOS disk number of 0.
+; A descriptor a BIOS disk, 80h to 83h, wherever each one is; an unused
+; one has a BIOS disk number of 0.  (Up to PM-DOS 0.72, a descriptor a
+; unit of the first two cables.)
 ld_bdd          db      4*BP_SIZE dup (0)
 ld_names        db      'LRGDISK0', 0, 'LRGDISK1', 0
                 db      'LRGDISK2', 0, 'LRGDISK3', 0
 
-; The cables
+; The cables, one after another (LD_NCABLE)
 ld_cbl0         db      CBL_SIZE dup (0)
 ld_cbl1         db      CBL_SIZE dup (0)
+ld_cbl2         db      CBL_SIZE dup (0)
+ld_cbl3         db      CBL_SIZE dup (0)
 
 ld_bmbase       dw      0               ; the engine's sixteen ports, for
                                         ; the trap; 0 with no engine
 ld_dmaon        db      0               ; the engine may be used
-ld_serial       db      0               ; one cable at a time: a command
-                                        ; waits while the other cable has
-                                        ; one, LRGDISK's or a DOS program's
+ld_serial       db      0               ; the first two cables one at a
+                                        ; time: a command waits while the
+                                        ; other cable has one, LRGDISK's
+                                        ; or a DOS program's
 ld_pollon       db      0               ; after a block, a look for the
                                         ; next before its interrupt
 ld_liflags      dw      0               ; the account's LIF_*
@@ -794,15 +827,20 @@ ld_st           dd      SC_COUNT dup (0) ; the counts (SC_*)
 ld_stsaid       dd      0               ; their sum when last written out
 ENDIF
 
-; VPICD's descriptor for IRQ 15 (VPICD_IRQ_Descriptor)
-ld_vid15        dw      15
+; VPICD's descriptors (VPICD_IRQ_Descriptor) for the second, third and
+; fourth cables' interrupts, the IRQ put in each by lsi_cable
+VID_SIZE        EQU     1Ch
+ld_vid          LABEL   BYTE
+REPT    LD_NCABLE-1
+                dw      0               ; the IRQ
                 dw      0               ; not shared
-                dd      OFFSET FLAT:ld_hwint15
+                dd      OFFSET FLAT:ld_hwintv
                 dd      0               ; no virtual interrupt procedure
-                dd      OFFSET FLAT:ld_eoi15
+                dd      OFFSET FLAT:ld_eoiv
                 dd      0               ; mask change
                 dd      0               ; IRET
                 dd      500             ; ms, VPICD's usual
+ENDM
 
 ld_title        db      'LRGDISK', 0
 ld_stuck        db      'A hard disk command has not finished in 20 '
@@ -986,25 +1024,25 @@ ld_account:
         mov     byte ptr [edi+LI_BURST],LD_BURST
         mov     byte ptr [edi+LI_BLOCKMAX],LD_BLOCKMAX
 
-        lea     edx,[edi+LI_CABLE]      ; the cables
+        lea     edx,[edi+LI_CABLE]      ; the first two cables
         mov     esi,OFFSET FLAT:ld_cbl0
-        mov     cl,14
         call    lac_cable
         mov     esi,OFFSET FLAT:ld_cbl1
-        mov     cl,15
         call    lac_cable
 
-        mov     esi,OFFSET FLAT:ld_bdd  ; the units; EDX -> the first's
-        xor     ebx,ebx                 ; place already
+        mov     esi,OFFSET FLAT:ld_bdd  ; the BIOS disks; EDX -> the
+        xor     ebx,ebx                 ; first's place already
 lac_unit:
         mov     al,[esi+BD_INT13]
         mov     [edx+LIU_DISK],al
-        mov     al,bl
-        shr     al,1
+        xor     eax,eax                 ; its cable and unit (none: 0, 0)
+        mov     ecx,[esi+BP_CABLE]
+        jecxz   lac_where
+        mov     al,[ecx+CBL_NUM]
+        mov     ah,[esi+BP_UNIT]
+lac_where:
         mov     [edx+LIU_CABLE],al
-        mov     al,bl
-        and     al,1
-        mov     [edx+LIU_UNIT],al
+        mov     [edx+LIU_UNIT],ah
         mov     al,[esi+BP_MODE]
         mov     [edx+LIU_MODE],al
         mov     al,[esi+BP_XFER]
@@ -1034,11 +1072,16 @@ lac_unit:
         inc     ebx
         cmp     ebx,4
         jb      lac_unit
+
+        mov     esi,OFFSET FLAT:ld_cbl2 ; and the third and fourth cables,
+        call    lac_cable               ; which came later (LI_CABLE2)
+        mov     esi,OFFSET FLAT:ld_cbl3
+        call    lac_cable
         popad
         ret
 
-; lac_cable - ESI -> a cable, EDX -> its part of the account, CL = its
-; interrupt.  EDX -> the next part; EAX changed.
+; lac_cable - ESI -> a cable, EDX -> its part of the account.  EDX ->
+; the next part; EAX changed.
 lac_cable:
         mov     ax,[esi+CBL_DATA]
         mov     [edx+LIC_DATA],ax
@@ -1046,7 +1089,7 @@ lac_cable:
         mov     [edx+LIC_BM],ax
         mov     ax,word ptr [esi+CBL_FLAGS] ; ...and CBL_OURS, the byte
         mov     [edx+LIC_FLAGS],ax      ; after it
-        movzx   ax,cl
+        movzx   ax,byte ptr [esi+CBL_IRQ]
         mov     [edx+LIC_IRQ],ax
         mov     eax,[esi+CBL_NRESET]
         mov     [edx+LIC_RESETS],eax
@@ -2069,9 +2112,9 @@ ld_bmstart:
 ; DOS program's device's, sent on to the VM whose command is on the
 ; cable (BlockDev's own EOI procedure gives the controller its EOI
 ; when the VM has had the interrupt).  CF set leaves it to BlockDev.
-; Also the second cable's, through ld_hwint15.  EBP kept.
+; Also the other cables', through ld_hwintv.  EBP kept.
 ;
-; ld_cblint is the work, for either cable (EBP -> it) and for ld_kick,
+; ld_cblint is the work, for any cable (EBP -> it) and for ld_kick,
 ; which has no interrupt to end (EAX = 0).  What it does it reads off
 ; the drive, not off the interrupt - see the top of the file: an
 ; interrupt may be one a block taken by ld_poll left behind.  The
@@ -2388,24 +2431,35 @@ lkk_out:
         ret
 
 ;---------------------------------------------------------------------
-; ld_hwint15 - VID_Hw_Int_Proc for IRQ 15, the second cable's, which
-; LRGDISK has from VPICD: EAX = the handle, EBX = the current VM.  As
-; ld_hwint; an interrupt that is nobody's is ended here.  ld_eoi15 -
-; VID_EOI_Proc: a VM has had the interrupt sent on to it and ended it.
+; ld_hwintv - VID_Hw_Int_Proc for the interrupt of the second, third or
+; fourth cable, which LRGDISK has from VPICD: EAX = the handle, EBX =
+; the current VM.  The cable is the one with that handle; then as
+; ld_hwint, and an interrupt that is nobody's is ended here.  ld_eoiv
+; - VID_EOI_Proc: a VM has had the interrupt sent on to it and ended
+; it.
 ;---------------------------------------------------------------------
-ld_hwint15:
+ld_hwintv:
         pushad
         mov     ebp,OFFSET FLAT:ld_cbl1
+lhv_find:
+        cmp     eax,[ebp+CBL_IRQH]
+        je      lhv_cable
+        add     ebp,CBL_SIZE
+        cmp     ebp,OFFSET FLAT:ld_cbl0+LD_NCABLE*CBL_SIZE
+        jb      lhv_find
+        jmp     lhv_eoi                 ; (none: VPICD has no other)
+lhv_cable:
         mov     edi,[ebp+CBL_CURBDD]
         call    ld_cblint
-        jnc     lh15_out
+        jnc     lhv_out
+lhv_eoi:
         TRC     3Fh             ; ?
         VXDCALL S_VPICD_PHYS_EOI
-lh15_out:
+lhv_out:
         popad
         ret
 
-ld_eoi15:
+ld_eoiv:
         push    eax
         VXDCALL S_VPICD_CLEAR_INT_REQ
         pop     eax
@@ -2928,9 +2982,11 @@ ld_bdcplt:                              ; BD_CB_Cmd_Cplt_Proc: ESI -> it
 ld_tick:
         push    ebp
         mov     ebp,OFFSET FLAT:ld_cbl0
+ltk_next:
         call    ltk_cable
-        mov     ebp,OFFSET FLAT:ld_cbl1
-        call    ltk_cable
+        add     ebp,CBL_SIZE
+        cmp     ebp,OFFSET FLAT:ld_cbl0+LD_NCABLE*CBL_SIZE
+        jb      ltk_next
         pop     ebp
 IFDEF LRG_TRACE
         call    ld_tstats
@@ -2987,11 +3043,15 @@ ld_iotrap:
         push    ebp
         push    esi
         mov     ebp,OFFSET FLAT:ld_cbl0 ; which cable, and which register
+lit_find:
+        test    byte ptr [ebp+CBL_FLAGS],CF_PRESENT
+        jz      lit_notit               ; (a cable left alone has no trap)
         call    ld_regidx
         jnc     lit_cable
-        mov     ebp,OFFSET FLAT:ld_cbl1
-        call    ld_regidx
-        jnc     lit_cable
+lit_notit:
+        add     ebp,CBL_SIZE
+        cmp     ebp,OFFSET FLAT:ld_cbl0+LD_NCABLE*CBL_SIZE
+        jb      lit_find
         jmp     lit_shut                ; the engine's
 lit_cable:
         cmp     byte ptr [ld_rawbios],0 ; LRGDISK's own question to the
@@ -3479,9 +3539,12 @@ ld_go:
         TRC     78h             ; x
         ret
 
-; ld_otherbusy - CF if the other cable has a command on it, LRGDISK's
-; (CBL_CMDTIME) or a DOS program's (CBL_VMBUSY).  Nothing changed.
+; ld_otherbusy - CF if the other of the first two cables has a command
+; on it, LRGDISK's (CBL_CMDTIME) or a DOS program's (CBL_VMBUSY); the
+; third and fourth cables wait for nothing.  Nothing changed.
 ld_otherbusy:
+        cmp     byte ptr [ebp+CBL_NUM],2
+        jae     lob_free                ; (CF clear)
         push    eax
         mov     eax,OFFSET FLAT:ld_cbl0
         add     eax,OFFSET FLAT:ld_cbl1
@@ -3492,6 +3555,7 @@ ld_otherbusy:
         jne     lob_busy
         pop     eax
         clc
+lob_free:
         ret
 lob_busy:
         pop     eax
@@ -3499,14 +3563,16 @@ lob_busy:
         ret
 
 ;---------------------------------------------------------------------
-; ld_xrelease - this cable (EBP) has gone idle: with the cables used
-; one at a time, the other cable's waiting command goes out - LRGDISK's
-; held one (CBL_XHELD), else a DOS program's (CBL_VMWAIT, lent).
-; Interrupts off.  EAX, ECX, EDX changed.
+; ld_xrelease - this cable (EBP) has gone idle: with the first two
+; cables used one at a time, the other one's waiting command goes out -
+; LRGDISK's held one (CBL_XHELD), else a DOS program's (CBL_VMWAIT,
+; lent).  Interrupts off.  EAX, ECX, EDX changed.
 ;---------------------------------------------------------------------
 ld_xrelease:
         cmp     byte ptr [ld_serial],0
         je      lxr_out
+        cmp     byte ptr [ebp+CBL_NUM],2 ; (the third and fourth: no other)
+        jae     lxr_out
         cmp     dword ptr [ebp+CBL_CMDTIME],0
         jne     lxr_out
         cmp     dword ptr [ebp+CBL_VMBUSY],0
@@ -3711,8 +3777,8 @@ _LTEXT  ENDS
 ; handed from the real-mode start-up to here - WIN386's loader owns all
 ; of DOS memory and all of extended memory by the time a real-mode
 ; start-up runs, and reuses the start-up's own segment for the next
-; device's - so the start-up says in EDX what it decided, a byte a unit,
-; and what it measured is asked for again here.
+; device's - so the start-up says in EDX what it decided (RD_*), and
+; what it measured is asked for again here.
 ;=====================================================================
 _IDATA  SEGMENT
 ld_ref          dd      0               ; the reference data
@@ -3724,9 +3790,19 @@ ld_id32         dd      128 dup (0)     ; ...taken a doubleword at a time
 ld_blockon      db      0               ; LRGDiskBlockMode is not off
 ld_io32on       db      0               ; LRGDisk32BitIO is not off, and
                                         ; the controller is no CMD640
+ld_kdma         db      'LRGDISKDMA', 0
+ld_kserial      db      'LRGDISKSERIAL', 0
 ld_kblock       db      'LRGDISKBLOCKMODE', 0
 ld_kpoll        db      'LRGDISKPOLL', 0
 ld_kio32        db      'LRGDISK32BITIO', 0
+ld_ports        dw      IDE0_DATA, IDE0_CTRL ; each cable's ports, and the
+                db      14, 0                ; first two's interrupts
+                dw      IDE1_DATA, IDE1_CTRL
+                db      15, 0
+                dw      IDE2_DATA, IDE2_CTRL
+                db      0, RD_IRQ2           ; (the third's and fourth's
+                dw      IDE3_DATA, IDE3_CTRL ; are in the reference data,
+                db      0, RD_IRQ3           ; this many bits up)
 ld_initerr      db      'LRGDISK could not register a hard disk with '
                 db      'Windows.', 0
 _IDATA  ENDS
@@ -3737,9 +3813,9 @@ _ITEXT  SEGMENT
 ;---------------------------------------------------------------------
 ; ld_syscrit - Sys_Critical_Init: EDX = the reference data.  This
 ; fills in a descriptor for each drive the real-mode start-up took,
-; gives them to BlockDev, takes the cables' ports from the VMs, the
-; second cable's interrupt from VPICD and a page for the engine's
-; tables from the VMM.
+; gives each to BlockDev, takes the cables' ports from the VMs, the
+; interrupts of all but the first cable from VPICD and a page for the
+; engine's tables from the VMM.
 ;---------------------------------------------------------------------
 ld_syscrit:
         mov     [ld_ref],edx
@@ -3776,80 +3852,59 @@ ENDIF
         mov     [ld_prevgv86],esi
         or      word ptr [ld_liflags],LIF_GV86
 ldi_nogv86:
-        mov     edx,[ld_ref]
 
-        xor     al,al                   ; the whole-driver bits, each
-        test    dl,RF_SERIAL            ; noted for the account as well
-        jz      ldi_serial              ; (ld_liflags)
-        inc     al
-        or      word ptr [ld_liflags],LIF_SERIAL
+        ; SYSTEM.INI's switches, each noted for the account as well
+        ; (ld_liflags): LRGDiskSerial, off unless it says on - and a
+        ; CMD640's two cables one at a time whatever it says; then
+        ; LRGDiskDMA and the three that say how PIO goes, on unless
+        ; they say off - and the data port of a CMD640 never read a
+        ; doubleword at a time.  And whether the controller is a PCI
+        ; one, for the account.
+        xor     eax,eax
+        mov     edi,OFFSET FLAT:ld_kserial
+        mov     bx,LIF_SERIAL
+        call    lsi_switch
+        test    dword ptr [ld_ref],RD_CMD640
+        jz      ldi_serial
+        mov     al,1
+        or      word ptr [ld_liflags],bx
 ldi_serial:
         mov     [ld_serial],al
-        xor     al,al
-        test    dh,RF_DMAON
-        jz      ldi_dma
-        inc     al
-        or      word ptr [ld_liflags],LIF_DMA
-ldi_dma:
+        mov     eax,1
+        mov     edi,OFFSET FLAT:ld_kdma
+        mov     bx,LIF_DMA
+        call    lsi_switch
         mov     [ld_dmaon],al
-IFDEF LRG_TRACE
-        or      word ptr [ld_liflags],LIF_TRACE
-ENDIF
-
-        ; How PIO goes: SYSTEM.INI's three switches, on unless they
-        ; say off, and what the real-mode start-up found of the
-        ; controller - a CMD640, where a doubleword read of the data
-        ; port is never tried, and a PCI one, for the account
         mov     eax,1
-        xor     esi,esi                 ; [386Enh]
         mov     edi,OFFSET FLAT:ld_kblock
-        VXDCALL S_GET_PROFILE_BOOLEAN
+        mov     bx,LIF_BLOCK
+        call    lsi_switch
         mov     [ld_blockon],al
-        or      al,al
-        jz      ldi_block
-        or      word ptr [ld_liflags],LIF_BLOCK
-ldi_block:
         mov     eax,1
-        xor     esi,esi
         mov     edi,OFFSET FLAT:ld_kpoll
-        VXDCALL S_GET_PROFILE_BOOLEAN
+        mov     bx,LIF_POLL
+        call    lsi_switch
         mov     [ld_pollon],al
-        or      al,al
-        jz      ldi_poll
-        or      word ptr [ld_liflags],LIF_POLL
-ldi_poll:
         mov     eax,1
-        xor     esi,esi
         mov     edi,OFFSET FLAT:ld_kio32
-        VXDCALL S_GET_PROFILE_BOOLEAN
-        or      al,al
-        jz      ldi_sw32
-        or      word ptr [ld_liflags],LIF_IO32
-ldi_sw32:
-        test    dword ptr [ld_ref],RF_NO32 SHL 24
+        mov     bx,LIF_IO32
+        call    lsi_switch
+        test    dword ptr [ld_ref],RD_CMD640
         jz      ldi_io32
         xor     al,al
         or      word ptr [ld_liflags],LIF_CMD640
 ldi_io32:
         mov     [ld_io32on],al
-        test    dword ptr [ld_ref],RF_PCIIDE SHL 16
+        test    dword ptr [ld_ref],RD_PCIIDE
         jz      ldi_pci
         or      word ptr [ld_liflags],LIF_PCIIDE
 ldi_pci:
+IFDEF LRG_TRACE
+        or      word ptr [ld_liflags],LIF_TRACE
+ENDIF
 
-        ; the cables' fixed parts
-        mov     ebp,OFFSET FLAT:ld_cbl0
-        mov     word ptr [ebp+CBL_DATA],IDE0_DATA
-        mov     word ptr [ebp+CBL_CTRL],IDE0_CTRL
-        mov     byte ptr [ebp+CBL_NUM],0
-        call    lsi_cblinit
-        mov     ebp,OFFSET FLAT:ld_cbl1
-        mov     word ptr [ebp+CBL_DATA],IDE1_DATA
-        mov     word ptr [ebp+CBL_CTRL],IDE1_CTRL
-        mov     byte ptr [ebp+CBL_NUM],1
-        call    lsi_cblinit
-
-        ; the engine, and its page: two tables, one a cable, physically
+        ; the engine, and its page: two tables, one for each of the
+        ; first two cables (the third and fourth have none), physically
         ; where the page is (a page never crosses a 64K boundary)
         cmp     byte ptr [ld_dmaon],0
         je      lsi_noengine
@@ -3893,18 +3948,41 @@ lsi_noengine:
         mov     word ptr [ld_cbl1+CBL_BM],0
 lsi_engine:
 
-        ; each cable with a drive of LRGDISK's on it
+        ; Each cable: its ports, its number and its interrupt - the
+        ; first two's 14 and 15, the third's and fourth's what the
+        ; real-mode start-up found (0: none) - and, if a drive of
+        ; LRGDISK's is on it, the rest (lsi_cable)
         mov     ebp,OFFSET FLAT:ld_cbl0
-        mov     esi,[ld_ref]            ; SI = its two units' bytes
-        mov     edi,OFFSET FLAT:ld_bdd
-        mov     edx,OFFSET FLAT:ld_names
+        mov     esi,OFFSET FLAT:ld_ports
+        xor     ebx,ebx                 ; BL = the cable
+lsi_cbl:
+        mov     ax,[esi]
+        mov     [ebp+CBL_DATA],ax
+        mov     ax,[esi+2]
+        mov     [ebp+CBL_CTRL],ax
+        mov     [ebp+CBL_NUM],bl
+        mov     al,[esi+4]
+        mov     cl,[esi+5]
+        or      cl,cl
+        jz      lsi_irq
+        mov     eax,[ld_ref]
+        shr     eax,cl
+        and     al,7
+        jz      lsi_irq
+        add     al,8
+lsi_irq:
+        mov     [ebp+CBL_IRQ],al
+        call    lsi_cblinit
+        push    ebx
+        push    esi
         call    lsi_cable
-        mov     ebp,OFFSET FLAT:ld_cbl1
-        mov     esi,[ld_ref]
-        shr     esi,16
-        mov     edi,OFFSET FLAT:ld_bdd+2*BP_SIZE
-        mov     edx,OFFSET FLAT:ld_names+18
-        call    lsi_cable
+        pop     esi
+        pop     ebx
+        add     ebp,CBL_SIZE
+        add     esi,6
+        inc     bl
+        cmp     bl,LD_NCABLE
+        jb      lsi_cbl
 
         ; the engine's ports, if it is in use: nobody else's
         cmp     word ptr [ld_bmbase],0
@@ -3949,61 +4027,103 @@ lsi_cblinit:
         mov     byte ptr [ebp+CBL_VST],ST_DRDY OR 10h
         ret
 
-; lsi_cable - EBP -> a cable, SI = its two units' bytes (the master's
-; low), EDI -> its two descriptors, EDX -> their names.  A cable with a
-; drive of LRGDISK's on it: its interrupt (the second's, from VPICD;
-; the first's is BlockDev's), its drives registered, its ports taken.
-; EDX changed.
+; lsi_switch - EDI -> a key of SYSTEM.INI's [386Enh], EAX = what it is
+; when the file does not say (0 off, 1 on), BX = its LIF_* bit: AL = 1
+; and the bit set in ld_liflags if on, else AL = 0.  ESI changed.
+lsi_switch:
+        xor     esi,esi                 ; [386Enh]
+        VXDCALL S_GET_PROFILE_BOOLEAN
+        or      eax,eax
+        jz      lsw_out
+        mov     eax,1
+        or      word ptr [ld_liflags],bx
+lsw_out:
+        ret
+
+; lsi_cable - EBP -> a cable, its fixed parts filled in.  A cable with a
+; drive of LRGDISK's on it: its interrupt (from VPICD, but for the
+; first's, which is BlockDev's), its drives registered, a unit of it
+; that is not LRGDISK's looked at (ld_present), its ports taken.  EAX,
+; EBX, ECX, EDX, ESI, EDI changed.
 lsi_cable:
-        mov     eax,esi
-        or      al,ah
-        test    al,RF_OURS
-        jz      lsc_out                 ; nothing of ours: left alone
-        cmp     byte ptr [ebp+CBL_NUM],0
-        je      lsc_irqok
-        push    edi
-        mov     edi,OFFSET FLAT:ld_vid15
+        mov     esi,[ld_ref]            ; any BIOS disk of LRGDISK's on it?
+        mov     ecx,4
+lsc_find:
+        call    lsi_mine
+        je      lsc_ours
+        shr     esi,RD_BITS
+        loop    lsc_find
+        ret                             ; nothing of ours: left alone
+lsc_ours:
+        movzx   eax,byte ptr [ebp+CBL_NUM]
+        or      eax,eax
+        jz      lsc_irqok
+        movzx   ecx,byte ptr [ebp+CBL_IRQ]
+        or      ecx,ecx                 ; (none: the BIOS keeps the cable)
+        jz      lsc_out
+        dec     eax                     ; the cable's descriptor for
+        imul    edi,eax,VID_SIZE        ; VPICD, and the IRQ in it
+        add     edi,OFFSET FLAT:ld_vid
+        mov     [edi],cx
         VXDCALL S_VPICD_VIRTUALIZE_IRQ
-        pop     edi
-        jc      lsc_out                 ; (somebody has IRQ 15: the BIOS
+        jc      lsc_out                 ; (somebody has the IRQ: the BIOS
         mov     [ebp+CBL_IRQH],eax      ; keeps the cable)
         VXDCALL S_VPICD_PHYS_UNMASK
 lsc_irqok:
         or      byte ptr [ebp+CBL_FLAGS],CF_PRESENT
-        xor     ecx,ecx                 ; each unit
+
+        ; each BIOS disk of LRGDISK's on it: its descriptor and name are
+        ; the disk's
+        mov     esi,[ld_ref]
+        mov     edi,OFFSET FLAT:ld_bdd
+        mov     edx,OFFSET FLAT:ld_names
+        mov     bh,80h
+lsc_disk:
+        call    lsi_mine
+        jne     lsc_dnext
+        xor     ecx,ecx                 ; CL = the unit
+        test    esi,RD_SLAVE
+        jz      lsc_unit
+        inc     ecx
 lsc_unit:
-        test    si,RF_OURS
-        jz      lsc_notours
-        push    ecx
-        push    edx
+        mov     eax,esi
+        mov     bl,al                   ; BL = its bits
         push    esi
-        mov     bl,byte ptr [esp]       ; its byte
+        push    edi
         call    ld_initbdd
+        pop     edi
         pop     esi
-        pop     edx
-        pop     ecx
         jc      lsi_fail
         bts     dword ptr [ebp+CBL_OURS],ecx
-        jmp     lsc_next
-lsc_notours:
-        test    si,RF_OTHER             ; something DOS programs drive:
-        jz      lsc_next                ; the cable is shared, and their
-        or      byte ptr [ebp+CBL_FLAGS],CF_OTHER ; view of it starts
-        mov     al,cl                   ; with that unit
+lsc_dnext:
+        shr     esi,RD_BITS
+        add     edi,BP_SIZE
+        add     edx,9
+        inc     bh
+        cmp     bh,84h
+        jb      lsc_disk
+
+        ; A unit that is not LRGDISK's but has something there: DOS
+        ; programs drive that, so the cable is shared, and their view of
+        ; it starts with that unit
+        xor     ecx,ecx
+lsc_other:
+        bt      dword ptr [ebp+CBL_OURS],ecx
+        jc      lsc_onext
+        call    ld_present
+        jc      lsc_onext
+        or      byte ptr [ebp+CBL_FLAGS],CF_OTHER
+        mov     al,cl
         shl     al,4
         or      al,0A0h
         mov     [ebp+CBL_VW+5],al
         mov     [ebp+CBL_VR+5],al
-lsc_next:
-        shr     si,8                    ; the slave's byte
-        add     edi,BP_SIZE
-        add     edx,9
+lsc_onext:
         inc     ecx
         cmp     ecx,2
-        jb      lsc_unit
+        jb      lsc_other
 
-        push    edx                     ; the ports
-        mov     esi,OFFSET FLAT:ld_iotrap
+        mov     esi,OFFSET FLAT:ld_iotrap ; the ports
         movzx   edx,word ptr [ebp+CBL_DATA]
         mov     ecx,8
 lsc_port:
@@ -4013,17 +4133,39 @@ lsc_port:
         loop    lsc_port
         movzx   edx,word ptr [ebp+CBL_CTRL] ; (not +1: the diskette's
         VXDCALL S_INSTALL_IO_HANDLER    ; too)
-        pop     edx
         jc      lsi_fail
 lsc_out:
         ret
 
+; lsi_mine - ESI's low bits = a BIOS disk's (RD_*), EBP -> a cable: ZF
+; if the disk is LRGDISK's and on that cable.  EAX changed.
+lsi_mine:
+        mov     eax,esi
+        and     al,RD_MODE
+        cmp     al,RD_NONE
+        je      lmi_no
+        mov     eax,esi
+        and     al,RD_CABLE
+        shr     al,RD_CABSHIFT
+        cmp     al,[ebp+CBL_NUM]
+        ret
+lmi_no:
+        or      al,al                   ; (RD_NONE: not zero)
+        ret
+
 ;---------------------------------------------------------------------
-; ld_initbdd - BL = a unit's byte, EDI -> its descriptor, EDX -> its
-; name, EBP -> its cable, CL = its unit.  The drive is asked what it
+; ld_initbdd - BH = a BIOS disk of LRGDISK's, BL = its bits (RD_*),
+; EDI -> its descriptor, EDX -> its name, EBP -> its cable, CL = its
+; unit.  The drive is asked what it
 ; is (IDENTIFY DEVICE, polled), the descriptor is filled in - the
 ; geometry a stand-in until ld_devinit has the BIOS's - and registered
 ; with BlockDev.  CF if refused.
+;
+; Disks 82h and 83h are registered as no INT 13h drive (BDF_INT13
+; clear): BlockDev refuses one numbered 82h (measured, with 80h and 81h
+; registered before it), and Windows would stop at its start.  INT13.386
+; leaves both numbers alone anyway; ld_xlate answers their INT 13h by
+; BD_INT13, which stays set.
 ;
 ; The last sector is the drive's own by LBA - INT 13h can only name
 ; whole cylinders of the BIOS's made-up geometry, and a partition laid
@@ -4039,12 +4181,12 @@ ld_initbdd:
         mov     byte ptr [edi+BD_MAJOR],3
         mov     byte ptr [edi+BD_MINOR],0Ah
         mov     byte ptr [edi+BD_TYPE],5
-        mov     al,bl
-        shr     al,RF_DISKSHIFT
-        and     al,3
-        add     al,80h
-        mov     [edi+BD_INT13],al
+        mov     [edi+BD_INT13],bh
         mov     dword ptr [edi+BD_FLAGS],BDF_INT13 OR BDF_WRITEABLE OR BDF_SERIAL
+        cmp     bh,82h
+        jb      lib_int13
+        and     dword ptr [edi+BD_FLAGS],NOT BDF_INT13
+lib_int13:
         mov     [edi+BD_NAMEPTR],edx
         mov     dword ptr [edi+BD_SECSIZE],512
         mov     dword ptr [edi+BD_SYNCPROC],OFFSET FLAT:ld_sync
@@ -4056,14 +4198,8 @@ ld_initbdd:
 lib_irq:
         mov     [edi+BP_CABLE],ebp
         mov     [edi+BP_UNIT],cl
-        xor     ah,ah                   ; 0 CHS, 1 LBA, 2 LBA48 as well
-        test    bl,RF_LBA
-        jz      lib_mode
-        inc     ah
-        test    bl,RF_LBA48
-        jz      lib_mode
-        inc     ah
-lib_mode:
+        mov     ah,bl                   ; 0 CHS, 1 LBA, 2 LBA48 as well
+        and     ah,RD_MODE
         mov     [edi+BP_MODE],ah
         mov     byte ptr [edi+BP_CONTROL],08h ; not the table's control
                                         ; byte: its old "no retries" bits
@@ -4118,7 +4254,7 @@ lib_last:
         ; no engine: on a machine without one the two give different
         ; reasons, and both are so.)
         mov     byte ptr [edi+BP_WHYDMA],WD_OFF
-        test    byte ptr [ld_ref+1],RF_DMAON
+        test    word ptr [ld_liflags],LIF_DMA
         jz      lib_reg
         mov     byte ptr [edi+BP_WHYDMA],WD_NOCTRL
         cmp     byte ptr [ld_dmaon],0
@@ -4127,7 +4263,7 @@ lib_last:
         cmp     word ptr [ebp+CBL_BM],0
         je      lib_reg
         mov     byte ptr [edi+BP_WHYDMA],WD_NOMODE
-        test    bl,RF_DMA
+        test    bl,RD_DMA
         jz      lib_reg
         test    byte ptr [ld_ident+49*2+1],1
         jz      lib_reg
@@ -4409,6 +4545,86 @@ lid_out:
         ret
 
 ;---------------------------------------------------------------------
+; ld_present - CL = a unit of cable EBP that is not LRGDISK's: is
+; anything there?  CF clear if so.  The real-mode start-up's look
+; (rm_present), made again: with the drive's interrupt off (nIEN) and
+; the cylinder registers zeroed, so that a cable with nothing there
+; cannot show a signature, a status of FFh or 7Fh is nothing there;
+; anything else is given IDENTIFY DEVICE, polled, which an ATA drive
+; answers and an ATAPI drive refuses with its signature in the
+; cylinder registers, 14h EBh (96h 69h on SATA).  A drive that stays
+; busy counts as there.  EAX, EDX changed.
+;---------------------------------------------------------------------
+ld_present:
+        push    ecx
+        push    edi
+        movzx   edx,word ptr [ebp+CBL_CTRL]
+        mov     al,0Ah
+        out     dx,al
+        mov     al,cl
+        shl     al,4
+        or      al,0A0h
+        movzx   edx,word ptr [ebp+CBL_DATA]
+        add     edx,R_DRVHD
+        out     dx,al
+        call    ld_delay
+        xor     al,al
+        sub     edx,R_DRVHD-R_CYLLO
+        out     dx,al
+        inc     edx
+        out     dx,al
+        add     edx,R_STATUS-R_CYLHI
+        in      al,dx
+        cmp     al,0FFh
+        je      lpr_none
+        cmp     al,7Fh
+        je      lpr_none
+        call    ld_pollbsy
+        jc      lpr_some
+        movzx   edx,word ptr [ebp+CBL_DATA]
+        add     edx,R_CMD
+        mov     al,ATA_IDENTIFY
+        out     dx,al
+        call    ld_delay
+        call    ld_pollbsy
+        jc      lpr_some
+        test    al,ST_DRQ
+        jnz     lpr_drain
+        movzx   edx,word ptr [ebp+CBL_DATA]
+        add     edx,R_CYLLO
+        in      al,dx
+        mov     ah,al
+        inc     edx
+        in      al,dx
+        cmp     ax,14EBh
+        je      lpr_some
+        cmp     ax,6996h
+        je      lpr_some
+lpr_none:
+        stc
+        jmp     lpr_out
+lpr_drain:
+        mov     edi,OFFSET FLAT:ld_id32 ; the block taken and dropped
+        mov     ecx,256
+        movzx   edx,word ptr [ebp+CBL_DATA]
+        cld
+        rep     insw
+lpr_some:
+        clc
+lpr_out:
+        pushfd
+        movzx   edx,word ptr [ebp+CBL_DATA] ; nothing left pending, and
+        add     edx,R_STATUS            ; the interrupt back on
+        in      al,dx
+        movzx   edx,word ptr [ebp+CBL_CTRL]
+        mov     al,08h
+        out     dx,al
+        popfd
+        pop     edi
+        pop     ecx
+        ret
+
+;---------------------------------------------------------------------
 ; ld_setmult - CL = a unit of cable EBP, AL = sectors a block: SET
 ; MULTIPLE MODE, with the drive's interrupt off (nIEN) and polled.
 ; CF if the drive refuses.  EDX changed.
@@ -4663,11 +4879,11 @@ _ITEXT  ENDS
 ; point, SI = the environment.  DS is this segment.  Returns AX =
 ; 0 to load the protected-mode side or 1 not to (8000h set: the
 ; loader says nothing), BX = SI = 0 (no pages to exclude, no instance
-; data), and EDX = the reference data: a byte a unit (RF_*), the first
-; cable's master in the low byte.  Nothing more can be handed over -
-; the loader owns every kind of memory by now, and this segment is
-; reused for the next device's start-up - so the protected-mode side
-; measures the geometry and asks the drives again (ld_initbdd).
+; data), and EDX = the reference data: six bits a BIOS disk and the
+; top byte (RD_*).  Nothing more can be handed over - the loader owns
+; every kind of memory by now, and this segment is reused for the next
+; device's start-up - so the protected-mode side measures the geometry
+; and asks the drives again (ld_initbdd).
 ;
 ; NO ADDRESS IN HERE IS NAMED DIRECTLY - see the top of the file.
 ;=====================================================================
@@ -4835,6 +5051,34 @@ rmi_chain:
         call    rm_puts
 rmi_polls:
 
+        ; Which cables there are: the first two always; the third and
+        ; fourth where the status and the alternate status agree and are
+        ; neither FFh nor 7Fh, which an empty bus gives (and 3EEh is
+        ; COM3's, on a machine that has one).  Nothing is written to a
+        ; cable that is not there.
+        mov     al,2
+rmi_there:
+        call    rm_setcable
+        mov     dx,word ptr ds:[rc_base-rbase]
+        add     dx,R_STATUS
+        in      al,dx
+        mov     ah,al
+        mov     dx,word ptr ds:[rc_ctl-rbase]
+        in      al,dx
+        cmp     al,ah
+        jne     rmi_nocable
+        cmp     al,0FFh
+        je      rmi_nocable
+        cmp     al,7Fh
+        je      rmi_nocable
+        movzx   ax,byte ptr ds:[rc_cable-rbase]
+        bts     word ptr ds:[rv_there-rbase],ax
+rmi_nocable:
+        mov     al,byte ptr ds:[rc_cable-rbase]
+        inc     al
+        cmp     al,LD_NCABLE
+        jb      rmi_there
+
         ; Each BIOS disk: which cable and unit it is, if it is on one
         ; at all, and whether LRGDISK takes it
         mov     bl,80h
@@ -4850,22 +5094,25 @@ rmi_disk:
 
         ; and anything else on a cable LRGDISK has a drive on, which
         ; DOS programs go on driving: LRGDISK shares the cable with them
+        ; (the protected-mode side looks again, ld_present)
         xor     bx,bx                   ; BL = unit, BH = cable
 rmi_unit:
-        movzx   si,bh
-        test    byte ptr ds:[si+(rv_cbl-rbase)],1
+        mov     cl,bh
+        add     cl,cl
+        mov     al,byte ptr ds:[rv_ours-rbase]
+        shr     al,cl                   ; AL bits 0-1: the cable's units
+        test    al,3                    ; that are LRGDISK's
         jz      rmi_unitok
+        mov     cl,bl
+        shr     al,cl
+        test    al,1
+        jnz     rmi_unitok
         mov     al,bh
         call    rm_setcable
         mov     byte ptr ds:[rc_unit-rbase],bl
-        call    rm_unitrec
-        test    byte ptr ds:[di+UR_FLAGS],RF_OURS
-        jnz     rmi_unitok
         mov     al,bl
         call    rm_present
         jc      rmi_unitok
-        call    rm_unitrec
-        or      byte ptr ds:[di+UR_FLAGS],RF_OTHER
         mov     si,m_other-rbase
         call    rm_puts
         mov     al,bl
@@ -4892,41 +5139,33 @@ rmi_unitok:
         jb      rmi_unit
         xor     bl,bl
         inc     bh
-        cmp     bh,2
+        cmp     bh,LD_NCABLE
         jb      rmi_unit
 
-        mov     al,byte ptr ds:[rv_cbl-rbase]
-        or      al,byte ptr ds:[rv_cbl+1-rbase]
-        test    al,1
-        jnz     rmi_load
+        cmp     byte ptr ds:[rv_ours-rbase],0
+        jne     rmi_load
         mov     si,m_none-rbase
         jmp     rmi_refuse
 
 rmi_load:
-        ; the answer: a byte a unit, and the whole-driver bits
-        mov     al,byte ptr ds:[rv_units+0*UR_SIZE+UR_FLAGS-rbase]
-        mov     ah,byte ptr ds:[rv_units+1*UR_SIZE+UR_FLAGS-rbase]
-        shl     eax,16
-        mov     al,byte ptr ds:[rv_units+2*UR_SIZE+UR_FLAGS-rbase]
-        mov     ah,byte ptr ds:[rv_units+3*UR_SIZE+UR_FLAGS-rbase]
-        rol     eax,16
-        cmp     byte ptr ds:[rv_serial-rbase],0
-        je      rmi_noserial
-        or      al,RF_SERIAL
-rmi_noserial:
-        cmp     byte ptr ds:[rv_dma-rbase],0
-        je      rmi_nodma
-        or      ah,RF_DMAON
-rmi_nodma:
+        ; The answer: each BIOS disk's bits are in already (rm_check);
+        ; the top byte is the third and fourth cables' interrupts, less
+        ; 8, and what was found of the controller
+        mov     al,byte ptr ds:[rv_cirq+2-rbase]
+        and     al,7
+        mov     ah,byte ptr ds:[rv_cirq+3-rbase]
+        and     ah,7
+        shl     ah,RD_IRQ3-RD_IRQ2
+        or      al,ah
         cmp     byte ptr ds:[rv_pciide-rbase],0
         je      rmi_nopci
-        or      eax,RF_PCIIDE SHL 16
+        or      al,RD_PCIIDE SHR 24
 rmi_nopci:
         cmp     byte ptr ds:[rv_no32-rbase],0
         je      rmi_can32
-        or      eax,RF_NO32 SHL 24
+        or      al,RD_CMD640 SHR 24
 rmi_can32:
-        mov     dword ptr ds:[rv_answer-rbase],eax
+        mov     byte ptr ds:[rv_answer+3-rbase],al
         mov     si,m_on-rbase
         call    rm_puts
         call    rm_cleanup
@@ -4963,8 +5202,8 @@ rmi_out:
 
 ;---------------------------------------------------------------------
 ; rm_check - one BIOS disk, BL = 80h to 83h: which cable and unit it
-; is, whether LRGDISK takes it, and how.  Its unit record goes to
-; rv_units; a line for the report either way.
+; is, whether LRGDISK takes it, and how: its bits go into rv_answer
+; and its unit into rv_ours.  A line for the report either way.
 ;---------------------------------------------------------------------
 rm_check:
         push    bx
@@ -5069,7 +5308,7 @@ rc_tabled:
         mov     si,m_crlf-rbase
         call    rm_puts
 
-        ; 5: which cable and unit it is - both cables' registers
+        ; 5: which cable and unit it is - every cable's registers
         ; poisoned (rm_poison2), the BIOS's read of its first sector,
         ; and the cable whose registers show the read (rm_whichcable)
         ; - and not a unit another BIOS disk turned out to be
@@ -5083,17 +5322,32 @@ rc_tabled:
 rc_unitread:
         call    rm_whichcable
         jc      rc_fail
-        call    rm_unitrec              ; DI -> its record
-        test    byte ptr ds:[di+UR_FLAGS],RF_OURS
-        jnz     rc_fail
+        call    rm_unitbit
+        bt      word ptr ds:[rv_ours-rbase],ax
+        jc      rc_fail
 
         ; 6: the cable's interrupt reaches the processor (rm_irqtest):
         ; a BIOS that polls may have left it masked, as SeaBIOS leaves
         ; IRQ 15; one that does not arrive at all would leave every
-        ; command of LRGDISK's waiting
+        ; command of LRGDISK's waiting.  The third or fourth cable's is
+        ; found first (rm_findirq), once, and must not be the other
+        ; one's: VPICD gives an IRQ to one cable only.
         mov     byte ptr ds:[rc_step-rbase],6
+        cmp     byte ptr ds:[rc_irq-rbase],0
+        jne     rc_irqknown
+        call    rm_findirq
+        jc      rc_fail
+        mov     al,byte ptr ds:[rc_irq-rbase]
+        cmp     al,byte ptr ds:[rv_cirq+2-rbase]
+        je      rc_fail
+        cmp     al,byte ptr ds:[rv_cirq+3-rbase]
+        je      rc_fail
+rc_irqknown:
         call    rm_irqtest
         jc      rc_fail
+        movzx   bx,byte ptr ds:[rc_cable-rbase]
+        mov     al,byte ptr ds:[rc_irq-rbase]
+        mov     byte ptr ds:[bx+(rv_cirq-rbase)],al
 
         ; 7: the drive itself
         mov     byte ptr ds:[rc_step-rbase],7
@@ -5349,56 +5603,42 @@ rc_blksaid:
         mov     si,m_crlf-rbase
         call    rm_puts
 
-        call    rm_unitrec              ; DI -> its record
-        mov     al,RF_OURS
-        cmp     byte ptr ds:[rc_mode-rbase],0
-        je      rc_flags
-        or      al,RF_LBA
-        cmp     byte ptr ds:[rc_48-rbase],0
-        je      rc_flags
-        or      al,RF_LBA48
-rc_flags:
+        ; The drive is LRGDISK's: its bits in the reference data (RD_*),
+        ; at bit 6 x (the BIOS disk less 80h), and its unit in rv_ours
+        movzx   eax,byte ptr ds:[rc_mode-rbase] ; 0 CHS, 1 LBA, 2 LBA
+        or      al,al                   ; and LBA48
+        jz      rc_bits
+        add     al,byte ptr ds:[rc_48-rbase]
+rc_bits:
         cmp     word ptr ds:[rc_dmamsg-rbase],m_dma_udma-rbase
-        je      rc_dmaflag
+        je      rc_dmabit
         cmp     word ptr ds:[rc_dmamsg-rbase],m_dma_mw-rbase
-        jne     rc_noflag
-rc_dmaflag:
-        or      al,RF_DMA
-rc_noflag:
-        mov     ah,byte ptr ds:[rc_drive-rbase]
-        sub     ah,80h
-        shl     ah,RF_DISKSHIFT
+        jne     rc_nodmabit
+rc_dmabit:
+        or      al,RD_DMA
+rc_nodmabit:
+        mov     ah,byte ptr ds:[rc_cable-rbase]
+        shl     ah,RD_CABSHIFT
         or      al,ah
-        mov     byte ptr ds:[di+UR_FLAGS],al
-        mov     al,byte ptr ds:[rc_drive-rbase]
-        mov     byte ptr ds:[di+UR_DISK],al
-        mov     ax,word ptr ds:[rc_heads-rbase]
-        mov     word ptr ds:[di+UR_HEADS],ax
-        dec     al
-        mov     byte ptr ds:[di+UR_IHEADS],al
-        mov     al,byte ptr ds:[rc_spt-rbase]
-        mov     byte ptr ds:[di+UR_SPT],al
-        mov     byte ptr ds:[di+UR_ISPT],al
-        mov     al,byte ptr ds:[rc_xfer-rbase]
-        mov     byte ptr ds:[di+UR_XFER],al
-        mov     ax,word ptr ds:[rc_maxcyl-rbase]
-        add     ax,2
-        mov     word ptr ds:[di+UR_CYLS],ax
-        movzx   eax,word ptr ds:[rc_tcyl-rbase] ; the last sector: the
-        movzx   ecx,word ptr ds:[rc_heads-rbase] ; table's by CHS, the
-        imul    eax,ecx                 ; drive's own by LBA
-        movzx   ecx,byte ptr ds:[rc_spt-rbase]
-        imul    eax,ecx
-        cmp     byte ptr ds:[rc_mode-rbase],0
-        je      rc_last
-        cmp     dword ptr ds:[rc_cap-rbase],0
-        je      rc_last
-        mov     eax,dword ptr ds:[rc_cap-rbase]
-rc_last:
-        dec     eax
-        mov     dword ptr ds:[di+UR_MAXSEC],eax
-        movzx   bx,byte ptr ds:[rc_cable-rbase]
-        or      byte ptr ds:[bx+(rv_cbl-rbase)],1
+        cmp     byte ptr ds:[rc_unit-rbase],0
+        je      rc_master
+        or      al,RD_SLAVE
+rc_master:
+        xor     ah,ah
+        mov     cl,byte ptr ds:[rc_drive-rbase]
+        sub     cl,80h
+        mov     ch,cl
+        add     cl,cl
+        add     cl,ch
+        add     cl,cl                   ; CL = 6 x the disk less 80h
+        mov     edx,RD_NONE
+        shl     edx,cl
+        not     edx
+        and     dword ptr ds:[rv_answer-rbase],edx
+        shl     eax,cl
+        or      dword ptr ds:[rv_answer-rbase],eax
+        call    rm_unitbit
+        bts     word ptr ds:[rv_ours-rbase],ax
         pop     bx
         ret
 
@@ -5427,42 +5667,65 @@ rc_fail:
         ret
 
 ;---------------------------------------------------------------------
-; rm_setcable - AL = 0 or 1: the cable the port routines work
+; rm_setcable - AL = 0 to 3: the cable the port routines work on - its
+; ports, and its interrupt, rc_irq (0 while the third or fourth
+; cable's is not known).  rm_usecable - the same, and CF if there is
+; no such cable (rv_there).
 ;---------------------------------------------------------------------
 rm_setcable:
+        push    ax
+        push    bx
         mov     byte ptr ds:[rc_cable-rbase],al
-        mov     word ptr ds:[rc_base-rbase],IDE0_DATA
-        mov     word ptr ds:[rc_ctl-rbase],IDE0_CTRL
-        or      al,al
-        jz      rsc_out
-        mov     word ptr ds:[rc_base-rbase],IDE1_DATA
-        mov     word ptr ds:[rc_ctl-rbase],IDE1_CTRL
-rsc_out:
+        movzx   bx,al
+        mov     al,byte ptr ds:[bx+(rv_cirq-rbase)]
+        mov     byte ptr ds:[rc_irq-rbase],al
+        shl     bx,2
+        mov     ax,word ptr ds:[bx+(rv_ports-rbase)]
+        mov     word ptr ds:[rc_base-rbase],ax
+        mov     ax,word ptr ds:[bx+(rv_ports+2-rbase)]
+        mov     word ptr ds:[rc_ctl-rbase],ax
+        pop     bx
+        pop     ax
+        ret
+
+rm_usecable:
+        call    rm_setcable
+        push    ax
+        movzx   ax,al
+        bt      word ptr ds:[rv_there-rbase],ax
+        cmc
+        pop     ax
         ret
 
 ;---------------------------------------------------------------------
-; rm_unitrec - DI -> the unit record of rc_cable, rc_unit
+; rm_unitbit - AX = rc_cable and rc_unit as a bit of rv_ours
 ;---------------------------------------------------------------------
-rm_unitrec:
-        mov     al,byte ptr ds:[rc_cable-rbase]
-        shl     al,1
+rm_unitbit:
+        movzx   ax,byte ptr ds:[rc_cable-rbase]
+        add     al,al
         add     al,byte ptr ds:[rc_unit-rbase]
-        mov     ah,UR_SIZE
-        mul     ah
-        mov     di,ax
-        add     di,rv_units-rbase
         ret
 
 ;---------------------------------------------------------------------
-; rm_cablename - " of the first cable" or " of the second cable"
+; rm_cablename - " of the first cable", and so on; the third's and
+; fourth's with their interrupt, which is known by then.  AX changed.
 ;---------------------------------------------------------------------
 rm_cablename:
-        mov     si,m_cable1-rbase
-        cmp     byte ptr ds:[rc_cable-rbase],0
-        je      rcn_say
-        mov     si,m_cable2-rbase
-rcn_say:
+        mov     si,m_ofthe-rbase
         call    rm_puts
+        movzx   si,byte ptr ds:[rc_cable-rbase]
+        add     si,si
+        mov     si,word ptr ds:[si+(rv_cnames-rbase)]
+        call    rm_puts
+        cmp     byte ptr ds:[rc_cable-rbase],2
+        jb      rcm_out
+        mov     si,m_irq-rbase
+        call    rm_puts
+        movzx   ax,byte ptr ds:[rc_irq-rbase]
+        call    rm_dec
+        mov     al,')'
+        call    rm_putc
+rcm_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -6107,17 +6370,18 @@ rm_regs:
         ret
 
 ;---------------------------------------------------------------------
-; rm_whichcable - after the BIOS's read of sector 0 with both cables'
+; rm_whichcable - after the BIOS's read of sector 0 with every cable's
 ; registers poisoned: the cable whose selected drive is ready and
 ; shows cylinder 0 is the one the read went to; rc_cable, rc_base,
-; rc_ctl and rc_unit set to it.  CF if neither does, rc_val = the last
-; cable's status and registers.
+; rc_ctl, rc_irq and rc_unit set to it.  CF if none does, rc_val = the
+; last cable's status and registers.
 ;---------------------------------------------------------------------
 rm_whichcable:
         xor     al,al
 rwc_try:
         push    ax
-        call    rm_setcable
+        call    rm_usecable
+        jc      rwc_next
         call    rm_regs                 ; rc_tf, rc_val = +3 to +6
         mov     dx,word ptr ds:[rc_ctl-rbase]
         in      al,dx                   ; the status over the drive/head
@@ -6142,7 +6406,7 @@ rwc_try:
 rwc_next:
         pop     ax
         inc     al
-        cmp     al,2
+        cmp     al,LD_NCABLE
         jb      rwc_try
         stc
         ret
@@ -6336,8 +6600,8 @@ rm_hob:
 ; rm_poison - select rc_unit of the cable and put sector 0, cylinder
 ; FFFFh in the registers - and FFh in each one's high-order byte,
 ; which a 28-bit command's write pushes out for the value below it.
-; rm_poison2 - both units of both cables, each cable's master left
-; selected.
+; rm_poison2 - both units of every cable there is, each cable's master
+; left selected.
 ;---------------------------------------------------------------------
 rm_poison:
         mov     al,byte ptr ds:[rc_unit-rbase]
@@ -6363,14 +6627,16 @@ rm_poison2:
         xor     al,al
 rp2_cable:
         push    ax
-        call    rm_setcable
+        call    rm_usecable
+        jc      rp2_next
         mov     al,1
         call    rm_poisonu
         xor     al,al
         call    rm_poisonu
+rp2_next:
         pop     ax
         inc     al
-        cmp     al,2
+        cmp     al,LD_NCABLE
         jb      rp2_cable
         pop     ax
         ret
@@ -6765,9 +7031,8 @@ rm_quiet:
         push    dx
         in      al,0A1h
         mov     byte ptr ds:[rv_pic-rbase],al
-        movzx   cx,byte ptr ds:[rc_cable-rbase]
-        add     cx,6
-        bts     ax,cx
+        call    rm_irqbit
+        or      al,cl
         out     0A1h,al
         mov     dx,word ptr ds:[rc_ctl-rbase]
         mov     al,0Ah
@@ -6900,20 +7165,20 @@ rst_wait:
         ret
 
 ;---------------------------------------------------------------------
-; rm_irqtest - does the cable's interrupt (IRQ 14 or 15) reach the
-; processor?  Its vector (INT 76h or 77h) is pointed at a stub that
-; notes the interrupt and ends it at the PIC, the IRQ is unmasked, and
-; unit rc_unit is given a read of its first sector with its interrupt
-; on: the request is raised as the data becomes ready, before the
-; status register is read.  CF if it did not come, the mask put back
-; as it was; if it came the IRQ is left unmasked - a BIOS that polls
-; (SeaBIOS, on the second cable) leaves it masked, and Windows takes
-; the mask as it finds it.  rc_val = the status seen.
+; rm_irqtest - does the cable's interrupt (rc_irq: 14, 15, or the third
+; or fourth cable's) reach the processor?  Its vector (INT 70h to 77h)
+; is pointed at a stub that notes the interrupt and ends it at the
+; PIC, the IRQ is unmasked, and unit rc_unit is given a read of its
+; first sector with its interrupt on (rm_read1).  CF if it did not
+; come, the mask put back as it was; if it came the IRQ is left
+; unmasked - a BIOS that polls (SeaBIOS, on the second cable) leaves
+; it masked, and Windows takes the mask as it finds it.  rc_val = the
+; status seen.
 ;---------------------------------------------------------------------
 rm_irqtest:
         push    es
-        movzx   bx,byte ptr ds:[rc_cable-rbase]
-        add     bx,76h
+        movzx   bx,byte ptr ds:[rc_irq-rbase]
+        add     bx,70h-8
         shl     bx,2                    ; BX = the vector's slot
         xor     ax,ax
         mov     es,ax
@@ -6927,43 +7192,14 @@ rm_irqtest:
         mov     byte ptr ds:[rv_irqhit-rbase],0
         in      al,0A1h
         mov     byte ptr ds:[rv_pic-rbase],al
-        movzx   cx,byte ptr ds:[rc_cable-rbase]
-        add     cx,6
-        btr     ax,cx
+        call    rm_irqbit
+        not     cl
+        and     al,cl
         out     0A1h,al
         sti
 
-        mov     dx,word ptr ds:[rc_ctl-rbase] ; the drive's interrupt on
-        mov     al,08h
-        out     dx,al
-        mov     al,byte ptr ds:[rc_unit-rbase]
-        call    rm_select
-        call    rm_bsy
+        call    rm_read1
         jc      rit_fail
-        mov     dx,word ptr ds:[rc_base-rbase]
-        inc     dx                      ; features
-        xor     al,al
-        out     dx,al
-        inc     dx                      ; count
-        mov     al,1
-        out     dx,al
-        inc     dx                      ; sector 1 of cylinder 0, head 0:
-        out     dx,al                   ; the first, whatever the geometry
-        inc     dx
-        xor     al,al
-        out     dx,al
-        inc     dx
-        out     dx,al
-        add     dx,R_CMD-R_CYLHI
-        mov     al,ATA_READ
-        out     dx,al
-        call    rm_delay
-        call    rm_bsy                  ; (the alternate status, which
-        jc      rit_fail                ; leaves the request alone)
-        test    al,ST_ERR
-        jnz     rit_fail
-        test    al,ST_DRQ
-        jz      rit_fail
         mov     cx,4000                 ; the request is up: a moment
 rit_wait:                               ; for it to come in
         cmp     byte ptr ds:[rv_irqhit-rbase],0
@@ -6972,12 +7208,7 @@ rit_wait:                               ; for it to come in
         in      al,dx
         loop    rit_wait
 rit_came:
-        mov     di,rv_buf2-rbase        ; the data, and the status, which
-        mov     cx,256                  ; drops the request
-        mov     dx,word ptr ds:[rc_base-rbase]
-        rep     insw
-        add     dx,R_STATUS
-        in      al,dx
+        call    rm_take1
         mov     byte ptr ds:[rc_val-rbase],al
         cmp     byte ptr ds:[rv_irqhit-rbase],0
         je      rit_fail
@@ -7016,6 +7247,144 @@ rm_irqstub:                             ; the interrupt: noted, ended
         out     20h,al
         pop     ax
         iret
+
+;---------------------------------------------------------------------
+; rm_findirq - the third or fourth cable's interrupt, which no BIOS
+; table gives.  IRQ 9 to 12 (IRQ_HUNT) are masked at the second
+; interrupt controller, so that no handler takes the request, and unit
+; rc_unit is given a read of its first sector with its interrupt on
+; (rm_read1).  The request among them that was not up before the
+; command and is up when the data is ready is the cable's; none, or
+; more than one, and the BIOS keeps the cable's drives.  rc_irq = the
+; IRQ; CF if not found, rc_val = the requests that came.
+;---------------------------------------------------------------------
+rm_findirq:
+        in      al,0A1h
+        mov     byte ptr ds:[rv_pic-rbase],al
+        or      al,IRQ_HUNT
+        out     0A1h,al
+        call    rm_read1
+        mov     ah,0                    ; (MOV: CF kept)
+        jc      rfi_end
+        mov     cx,4000                 ; the request is up: a moment for
+rfi_wait:                               ; it to reach the controller
+        call    rm_irr
+        mov     ah,byte ptr ds:[rv_irr0-rbase]
+        not     ah
+        and     ah,al
+        and     ah,IRQ_HUNT
+        jnz     rfi_came
+        loop    rfi_wait
+rfi_came:
+        call    rm_delay                ; and for any other at the same
+        call    rm_irr                  ; moment
+        mov     ah,byte ptr ds:[rv_irr0-rbase]
+        not     ah
+        and     ah,al
+        and     ah,IRQ_HUNT
+        call    rm_take1
+rfi_end:
+        mov     dx,word ptr ds:[rc_base-rbase] ; (whatever is pending,
+        add     dx,R_STATUS             ; dropped)
+        in      al,dx
+        mov     al,byte ptr ds:[rv_pic-rbase] ; the mask as it was
+        out     0A1h,al
+        movzx   eax,ah
+        mov     dword ptr ds:[rc_val-rbase],eax
+        bsf     cx,ax                   ; exactly one
+        jz      rfi_no
+        btr     ax,cx
+        or      ax,ax
+        jnz     rfi_no
+        add     cl,8
+        mov     byte ptr ds:[rc_irq-rbase],cl
+        clc
+        ret
+rfi_no:
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; rm_read1 - unit rc_unit given a read of its first sector with its
+; interrupt on: the request is raised as the data becomes ready, before
+; the status register is read.  rv_irr0 = the second interrupt
+; controller's requests just before the command.  CF unless the data
+; is ready (DRQ, no ERR); AL = the status.  rm_take1 then takes the
+; data into rv_buf2, and the status, which drops the request (AL).
+;---------------------------------------------------------------------
+rm_read1:
+        mov     dx,word ptr ds:[rc_ctl-rbase] ; the drive's interrupt on
+        mov     al,08h
+        out     dx,al
+        mov     al,byte ptr ds:[rc_unit-rbase]
+        call    rm_select
+        call    rm_bsy
+        jc      rr1_out
+        mov     dx,word ptr ds:[rc_base-rbase]
+        add     dx,R_STATUS             ; nothing pending
+        in      al,dx
+        call    rm_irr
+        mov     byte ptr ds:[rv_irr0-rbase],al
+        mov     dx,word ptr ds:[rc_base-rbase]
+        inc     dx                      ; features
+        xor     al,al
+        out     dx,al
+        inc     dx                      ; count
+        mov     al,1
+        out     dx,al
+        inc     dx                      ; sector 1 of cylinder 0, head 0:
+        out     dx,al                   ; the first, whatever the geometry
+        inc     dx
+        xor     al,al
+        out     dx,al
+        inc     dx
+        out     dx,al
+        add     dx,R_CMD-R_CYLHI
+        mov     al,ATA_READ
+        out     dx,al
+        call    rm_delay
+        call    rm_bsy                  ; (the alternate status, which
+        jc      rr1_out                 ; leaves the request alone)
+        test    al,ST_ERR
+        jnz     rr1_no
+        test    al,ST_DRQ               ; (TEST leaves CF clear)
+        jnz     rr1_out
+rr1_no:
+        stc
+rr1_out:
+        ret
+
+rm_take1:
+        mov     di,rv_buf2-rbase
+        mov     cx,256
+        mov     dx,word ptr ds:[rc_base-rbase]
+        rep     insw
+        add     dx,R_STATUS
+        in      al,dx
+        ret
+
+; rm_irr - AL = the second interrupt controller's requests (IRR)
+rm_irr:
+        mov     al,0Ah                  ; OCW3: the IRR is read next
+        out     0A0h,al
+        in      al,0A0h
+        ret
+
+; rm_irqbit - CL = rc_irq as its bit of the second interrupt
+; controller's mask; all of IRQ_HUNT while it is not known
+rm_irqbit:
+        mov     cl,byte ptr ds:[rc_irq-rbase]
+        sub     cl,8
+        jb      rib_hunt
+        push    ax
+        mov     al,1
+        shl     al,cl
+        mov     cl,al
+        pop     ax
+        ret
+rib_hunt:
+        mov     cl,IRQ_HUNT
+        ret
 
 ;---------------------------------------------------------------------
 ; rm_hang - what INT 2Fh AH=13h holds for the moment between the two
@@ -7188,8 +7557,8 @@ rv_rom13        dd      0               ; the ROM's INT 13h
 rv_dos13        dd      0               ; what DOS's disk driver calls
 rv_indos        dd      0
 rv_tlen         dw      0
-rv_answer       dd      0               ; the reference data
-rv_bm           dw      0, 0            ; each cable's engine port, 0 none
+rv_answer       dd      RD_NODISKS      ; the reference data (RD_*)
+rv_bm           dw      0, 0, 0, 0      ; each cable's engine port, 0 none
 rv_ndrv         db      0
 rv_detect       db      0               ; InDOS raised, detection said
 rv_report       db      0
@@ -7208,11 +7577,17 @@ rv_lastbus      db      0
 rv_pcimech      db      0               ; 1 or 2: the PCI mechanism, 0 none
 rv_pcisave      dd      0               ; what rm_pciopen found, for
                                         ; rm_pciclose
-rv_cbl          db      0, 0            ; each cable: bit 0, one of ours
-                                        ; is on it
+rv_ours         db      0               ; bit 2 x cable + unit: a drive of
+                                        ; LRGDISK's
+rv_there        dw      3               ; bit n: cable n is there
+rv_cirq         db      14, 15, 0, 0    ; each cable's interrupt (rc_irq)
+rv_ports        dw      IDE0_DATA, IDE0_CTRL, IDE1_DATA, IDE1_CTRL
+                dw      IDE2_DATA, IDE2_CTRL, IDE3_DATA, IDE3_CTRL
+rv_cnames       dw      m_cable1-rbase, m_cable2-rbase
+                dw      m_cable3-rbase, m_cable4-rbase
+rv_irr0         db      0               ; rm_read1: the requests before
 rv_pst          dd      0               ; rm_present's status, its status
                                         ; after IDENTIFY, the cylinders
-rv_units        db      4*UR_SIZE dup (0) ; the unit records (UR_*)
 
 rc_t            dd      0               ; the sector being tried
 rc_total        dd      0               ; sectors the BIOS reaches
@@ -7228,6 +7603,7 @@ rc_s            db      0
 rc_drive        db      0
 rc_unit         db      0
 rc_cable        db      0
+rc_irq          db      0               ; its interrupt, 0 not known yet
 rc_mode         db      0               ; 0 CHS, 1 LBA
 rc_48           db      0               ; ...and LBA48, past 28 bits
 rc_ext          db      0               ; rm_ownread: a 48-bit command
@@ -7281,10 +7657,15 @@ m_rz1000        db      'PC-Tech RZ1000: read-ahead is switched off to '
                 db      'avoid corrupted reads.', 13, 10, 0
 m_cmd640        db      'CMD640: read-ahead is switched off to avoid '
                 db      'corrupted reads.', 13, 10, 0
-m_serial        db      'The two cables are used one at a time.', 13, 10, 0
+m_serial        db      'The first two cables are used one at a time.', 13, 10
+                db      0
 m_other         db      'Unit ', 0
-m_cable1        db      ' of the first cable', 0
-m_cable2        db      ' of the second cable', 0
+m_ofthe         db      ' of the ', 0
+m_cable1        db      'first cable', 0
+m_cable2        db      'second cable', 0
+m_cable3        db      'third cable', 0
+m_cable4        db      'fourth cable', 0
+m_irq           db      ' (IRQ ', 0
 m_other_ata     db      ' is a disk LRGDISK leaves to the BIOS (', 0
 m_other_atapi   db      ' is a CD-ROM drive or other ATAPI device (', 0
 m_other2        db      ').  DOS drivers share the cable with LRGDISK.'
@@ -7353,9 +7734,10 @@ w_3             db      'the BIOS table', 27h, 's sectors differ', 0
 w_4             db      'the BIOS table', 27h, 's cylinders are not 1 to '
                 db      '3 past the highest', 0
 w_5             db      'the BIOS', 27h, 's read of the first sector '
-                db      'failed, went to neither IDE cable, or went to '
-                db      'a unit another disk is', 0
-w_6             db      'the cable', 27h, 's interrupt did not reach the '
+                db      'failed, went to no IDE cable, or went to a unit '
+                db      'another disk is', 0
+w_6             db      'the cable', 27h, 's interrupt was not found, is '
+                db      'another cable', 27h, 's, or did not reach the '
                 db      'processor', 0
 w_7             db      'the drive did not answer IDENTIFY', 0
 w_8             db      'a BIOS read failed', 0
