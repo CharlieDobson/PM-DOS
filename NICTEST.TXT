@@ -1,0 +1,10 @@
+NICTEST - a network card driver, from the wire: DHCP, ARP and a ping
+  a card driver among the 32-bit drivers ................. row 0, 3C515 ok
+  NIC_INFO: the card, its ports and line, its address .... 3Com 3C515, 10BASE-T at 0280h, IRQ 3, 16-bit, 00-60-97-B6-67-24 ok
+  NIC_SEND: a frame too short and one too long, refused .. 0018 and 0018 ok
+  DHCP: a DISCOVER to everybody, an OFFER back ........... no offer FAIL
+  NIC_STATS: nothing dropped, no errors, no overflow ..... 0, 0, 0 ok
+  frames out 8, in 0, interrupts 0
+  checks failed here: 1
+SOME CHECKS FAILED.
+NICTEST done
