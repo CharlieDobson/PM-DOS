@@ -388,7 +388,7 @@ rem each one has to be named here too: a directory missing from this
 rem list is one whose failed assembly links yesterday's object.  (A
 rem failed COMPILE does not need it - wcc386, unlike wasm, returns an
 rem error - but CHKDSK's and LABEL's startup is assembled like the rest.)
-for %%D in (LIB PMWRITE MPLAY ANSI DISPLAY ATTRIB CACHE CDEX CHKDSK CHOICE DEBUG DEFRAG DELTREE DISKCOMP DISKCOPY DRIVES EDIT FC FDISK FIND FORMAT HELP ISAPNP KEYB LABEL LFNAPI LRGDISK MEM MODE MORE MOUNT MOVE PMD QBASIC SCANDISK SETUP SHUTDOWN SORT SYS TREE TREEVIEW UNDELETE USB XARC XCOPY NET SNTP WGET FTP TELNET IPCONFIG PING) do if exist CMD\%%D\*.obj del /q CMD\%%D\*.obj
+for %%D in (LIB PMWRITE MPLAY ANSI DISPLAY ATTRIB CACHE CDEX CHKDSK CHOICE DEBUG DEFRAG DELTREE DISKCOMP DISKCOPY DRIVES EDIT FC FDISK FIND FORMAT FSCONV HELP ISAPNP KEYB LABEL LFNAPI LRGDISK MEM MODE MORE MOUNT MOVE PMD QBASIC SCANDISK SETUP SHUTDOWN SORT SYS TREE TREEVIEW UNDELETE USB XARC XCOPY NET SNTP WGET FTP TELNET IPCONFIG PING) do if exist CMD\%%D\*.obj del /q CMD\%%D\*.obj
 if exist CMD\NET\TLS\*.obj del /q CMD\NET\TLS\*.obj
 if exist NLS\*.obj del /q NLS\*.obj
 rem ...and the 32-bit drivers under DRV\, the shared base and a
@@ -888,7 +888,7 @@ rem wlink lays out as the DDK's LINK386 does; the segment lines are
 rem WDCTRL.DEF's.
 cd CMD\LRGDISK
 wasm -q -i=..\..\INC lrgdisk.asm                             || goto :fail
-wlink format windows vxd name ..\..\BIN\LRGDISK.386 file lrgdisk.obj option nodefaultlibs option description 'LRGDISK 1.5 - 32-bit disk access for IDE disks past 504MB' export LRGDISK_DDB.1 segment _LTEXT preload nondiscardable segment _LDATA preload nondiscardable segment _ITEXT discardable segment _IDATA discardable || goto :fail
+wlink format windows vxd name ..\..\BIN\LRGDISK.386 file lrgdisk.obj option nodefaultlibs option description 'LRGDISK 1.0 - 32-bit disk access for IDE disks past 504MB' export LRGDISK_DDB.1 segment _LTEXT preload nondiscardable segment _LDATA preload nondiscardable segment _ITEXT discardable segment _IDATA discardable || goto :fail
 rem LRGSTAT.EXE is a Windows program as well: a window that shows what
 rem LRGDISK has in use, asked of the driver through its API (ld_api).
 rem Small model, with Open Watcom's Windows headers and libraries, which
@@ -1446,6 +1446,28 @@ wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\DEFRAG.E
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 
+rem FSCONV is C: it makes a FAT16 drive of 512MB or more a FAT32 drive
+rem in place, keeping every file, and there is no way back.  It reads
+rem the drive whole first and leaves one with errors alone, as DEFRAG
+rem does.  What is in the way of the bigger FATs goes to free space
+rem further up, in DEFRAG's order (MOVE.C), and the FAT32 tables,
+rem directories and boot code are written where FAT16 does not look:
+rem the drive is FAT16 until one write of sector 0 makes it FAT32
+rem (NEWFAT.C).  The boot sector and stage 2 are SYS's, from
+rem TOOLS\BOOTIMG.INC, which SYS's block has made by now (FSBOOT.ASM).
+rem MKHOST.CMD in its directory builds the conversion as a Windows
+rem console program that works on a disk image and can cut the power at
+rem any write (SYS_NT.C: FCCRASH); nothing here needs it.
+cd CMD\FSCONV
+wasm -q -i=..\..\INC dosint.asm                 || goto :fail
+wasm -q -i=..\..\INC -i=..\..\TOOLS fsboot.asm  || goto :fail
+for %%M in (main walk move newfat msg sys_d32) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=..\LIB -i=..\..\INC %%M.c || goto :fail
+wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\FSCONV.EXE ^
+    file dosint.obj,main.obj,walk.obj,move.obj,newfat.obj,msg.obj,sys_d32.obj,fsboot.obj,..\LIB\fatvol.obj,..\LIB\fatent.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rt64.obj ^
+    file ..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32disk.obj,..\LIB\d32ver.obj ^
+    order clname CODE clname DATA clname BSS clname D32END || goto :fail
+cd ..\..
+
 echo === SETUP.EXE ===
 rem SETUP is MS-DOS 6.22's Setup for PM-DOS, and it is two programs in one
 rem file: the same C compiled once as a PM-DOS native program (PLAT32.C,
@@ -1497,7 +1519,7 @@ rem /T like the rest.
 for %%F in (CMD.EXE CHOICE.COM MORE.COM SORT.COM SYS.COM FORMAT.COM MEM.EXE FDISK.EXE MOUNT.EXE ^
   CACHE.EXE UNDELETE.EXE CDEX.EXE SHUTDOWN.EXE FIND.EXE DISKCOPY.COM DISKCOMP.COM MOVE.EXE DELTREE.EXE TREE.EXE MODE.EXE ^
   ATTRIB.EXE CHKDSK.EXE LABEL.EXE XCOPY.EXE EDIT.EXE FC.EXE ISAPNP.EXE PMD.EXE DOSSHELL.EXE QBASIC.EXE ^
-  PMWRITE.EXE MPLAY.EXE SCANDISK.EXE DEFRAG.EXE XARC.EXE TREEVIEW.EXE KEYB.COM HELP.EXE USB.EXE DEBUG.EXE ^
+  PMWRITE.EXE MPLAY.EXE SCANDISK.EXE DEFRAG.EXE FSCONV.EXE XARC.EXE TREEVIEW.EXE KEYB.COM HELP.EXE USB.EXE DEBUG.EXE ^
   SNTP.EXE WGET.EXE FTP.EXE TELNET.EXE NET.EXE SMBSRV.EXE IPCONFIG.EXE PING.EXE) do TOOLS\D32BIND.EXE BIN\%%F TOOLS\D32STUB.EXE /T || goto :fail
 TOOLS\D32BIND.EXE BIN\QBRUN.EXE TOOLS\D32STUB.EXE || goto :fail
 rem SETUP is the one with a 16-bit version of its own: the MS-DOS half
@@ -2977,11 +2999,14 @@ rem 2026-10-25, when the disk was full to its last cluster and the
 rem kernel had to grow again: a PDF reader is not needed to start or
 rem mend a machine.  CONFIG.TXT and AUTOEXEC.TXT stay in DISK\ but go on
 rem no disk since 2026-10-30 (Charlie): HELP says the same things.
+rem FSCONV.EXE joined SCANDISK and DEFRAG on 2026-12-25: a drive is
+rem best converted with nothing on it in use, from a diskette (25K of
+rem the 193K that was left).
 echo === PMDOS.IMG (the boot disk) ===
 TOOLS\MKDISK.EXE IMAGES\PMDOS.IMG BIN\BOOT.BIN -nolfn BIN\PMIO.SYS BIN\PMDOS.SYS BIN\CMD.EXE BIN\COMMAND.COM ^
     BIN\CHOICE.COM BIN\MORE.COM BIN\SORT.COM BIN\SYS.COM BIN\FORMAT.COM BIN\MEM.EXE ^
     BIN\FDISK.EXE BIN\MOUNT.EXE BIN\CACHE.EXE BIN\UNDELETE.EXE BIN\CDEX.EXE BIN\MOVE.EXE BIN\DELTREE.EXE BIN\TREE.EXE BIN\ATTRIB.EXE BIN\CHKDSK.EXE BIN\LABEL.EXE BIN\XCOPY.EXE BIN\EDIT.EXE ^
-    BIN\FC.EXE BIN\FIND.EXE BIN\DISKCOPY.COM BIN\DISKCOMP.COM BIN\ISAPNP.EXE BIN\SHUTDOWN.EXE BIN\PMD.EXE BIN\DOSSHELL.EXE BIN\SCANDISK.EXE BIN\DEFRAG.EXE ^
+    BIN\FC.EXE BIN\FIND.EXE BIN\DISKCOPY.COM BIN\DISKCOMP.COM BIN\ISAPNP.EXE BIN\SHUTDOWN.EXE BIN\PMD.EXE BIN\DOSSHELL.EXE BIN\SCANDISK.EXE BIN\DEFRAG.EXE BIN\FSCONV.EXE ^
     BIN\KEYB.COM BIN\COUNTRY.SYS BIN\KEYBOARD.SYS BIN\USB.EXE BIN\SETVER.EXE BIN\ANSI.SYS BIN\RAMDISK.SYS BIN\X87EMU.SYS ^
     BIN\RMDOS.SYS BIN\RMCD.SYS BIN\RMCACHE.SYS README.TXT DISK\CONFIG.SYS DISK\SCANDISK.INI DISK\AUTOEXEC.BAT || goto :fail
 

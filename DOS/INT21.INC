@@ -13698,6 +13698,38 @@ sn_full:
         ret
 
 ;---------------------------------------------------------------------
+; sft_count - AL = a logical drive (0 = A:).  -> ECX = the entries of
+;             the table open on a file there, any program's, handles
+;             and FCBs alike; a device is no drive's.  Everything else
+;             kept.  F1h AL=2Eh answers with it, and a mount is not let
+;             go while it is not 0 (img_anyopen).
+;---------------------------------------------------------------------
+sft_count:
+        push    eax
+        push    edx
+        push    esi
+        movzx   edx,al                  ; SFT_DRIVE is a DWORD
+        mov     esi,OFFSET sft_tbl
+        mov     eax,MAX_HANDLES
+        xor     ecx,ecx
+scnt_lp:
+        test    dword ptr [esi+SFT_FLAGS],SFTF_INUSE
+        jz      scnt_next
+        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
+        jnz     scnt_next
+        cmp     edx,[esi+SFT_DRIVE]
+        jne     scnt_next
+        inc     ecx
+scnt_next:
+        add     esi,SFT_LEN
+        dec     eax
+        jnz     scnt_lp
+        pop     esi
+        pop     edx
+        pop     eax
+        ret
+
+;---------------------------------------------------------------------
 ; sft_dupent - ESI -> an entry, EDI -> a free one (sft_new's).  The
 ;              entry is copied over the free one, position, owner and
 ;              claim id and all, and a driver that asks to hear about
@@ -15071,6 +15103,12 @@ fF0_text:
 ;                 that tick, EDX = 40:6C: read together, EAX * 65536 +
 ;                 ECX never goes back.  BX = the count's high word, for
 ;                 a DOS program, which reads BX:AX (fF1_clock, NDLOAD.INC)
+;       AL = 2Eh: DL = drive (0 = default, 1 = A:) -> EAX = the files
+;                 open on it, any program's: handles and FCBs, a handle
+;                 a native program duplicated counted twice, and no
+;                 device.  CF and AX = ERR_BADDRIVE for a drive past
+;                 the last.  For FSCONV and DEFRAG, which move clusters
+;                 from under anything that has them open (fF1_nopen)
 ;
 ; 30h has to keep lying about being DOS 5 so that ordinary programs
 ; recognise us, which leaves nothing there to report what the kernel
@@ -15081,7 +15119,7 @@ fF0_text:
 ; sector to a FAT32 volume without reimplementing the cluster-count
 ; rule the kernel already knows.
 ;=====================================================================
-fF1_NSUB        EQU     46              ; subfunctions 00h up to this, less one
+fF1_NSUB        EQU     47              ; subfunctions 00h up to this, less one
 fnF1:
         movzx   eax,byte ptr [ebp+F_EAX]        ; AL = the subfunction
         cmp     eax,fF1_NSUB
@@ -15106,7 +15144,7 @@ fF1_table:
         dd      fF1_lowmem, fF1_biosq, fF1_keyb, fF1_kbinj      ; 20h
         dd      fF1_usb, fF1_ndrv, fF1_sock, fF1_netuse         ; 24h
         dd      fF1_mode, fF1_dbg, fF1_ahci, fF1_imem           ; 28h
-        dd      fF1_cpuni, fF1_clock                            ; 2Ch
+        dd      fF1_cpuni, fF1_clock, fF1_nopen                 ; 2Ch
 IF ($ - fF1_table) NE fF1_NSUB * 4
         .ERR    <fF1_table does not hold fF1_NSUB subfunctions>
 ENDIF
@@ -16051,6 +16089,19 @@ fF1_null:
         call    dword ptr ds:[IOS_NULLGET]
         mov     [ebp+F_EBX],ebx         ; DR7, straight out of the CPU
         mov     [ebp+F_EAX],al
+        jmp     i21_ok
+
+;--- AL=2Eh: the files open on a drive.  DL = the drive (0 = default,
+;--- 1 = A:) -> EAX = sft_count's answer.  Nothing is mounted: the
+;--- table says which drive each file is on.  A kernel older than
+;--- 2026-12-26 answers CF and AX = ERR_FUNC, which a program can only
+;--- take as "not known".
+fF1_nopen:
+        mov     al,[ebp+F_EDX]
+        call    drv_arg
+        jc      fF1_baddrv
+        call    sft_count               ; -> ECX
+        mov     [ebp+F_EAX],ecx
         jmp     i21_ok
 fF1_vol:
         call    f73_dldrv               ; the caller's DL: 0 = default, 1 = A:

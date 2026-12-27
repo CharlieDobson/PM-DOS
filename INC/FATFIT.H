@@ -45,7 +45,10 @@ static uint32_t fat_fit( uint32_t room, uint32_t spc, int entry, uint32_t *spf )
    the whole volume of "total" sectors counted as clusters, three bytes
    to each pair, rounded up.  With clusters of 64 sectors that can come
    out short, and fat_fit's FAT is taken instead.  "room" and the return
-   are as fat_fit's. */
+   are as fat_fit's.  A program that never makes a FAT12 FAT (FSCONV)
+   defines FATFIT_NO_FAT12, so that no unused static is left to warn
+   about. */
+#ifndef FATFIT_NO_FAT12
 static uint32_t fat12_fit( uint32_t total, uint32_t room, uint32_t spc, uint32_t *spf )
 {
     uint32_t pairs = (total + 2 * spc - 1) / (2 * spc);
@@ -58,5 +61,6 @@ static uint32_t fat12_fit( uint32_t total, uint32_t room, uint32_t spc, uint32_t
     }
     return nclus;
 }
+#endif
 
 #endif

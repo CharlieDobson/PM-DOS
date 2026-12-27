@@ -28,10 +28,14 @@
  * had read from the drive (sys_reset_drive).
  *
  * A FILE OPEN ON THE DRIVE would be as wrong afterwards as the current
- * directory, and nothing can put that right, so DEFRAG does not run
- * with its own input or output redirected to a file.  (The kernel does
- * not say which drive a handle's file is on.)  The test mode's key file
- * and log are the exception, and are kept on another drive.
+ * directory, and nothing can put that right.  So DEFRAG leaves alone a
+ * drive with any file open on it (21h/F1h AL=2Eh counts them) or with
+ * a mounted image's file on it (the mount reads and writes the sectors
+ * the file had), when the drive is read and again before the first
+ * move: a resident program can open a file while the menu waits.  Nor
+ * does DEFRAG run with its own input or output redirected to a file.
+ * The test mode's key file and log are the exception, and are kept on
+ * another drive.
  *
  * ONLY A DISK THAT SPINS IS OPTIMIZED.  Moving files on flash memory
  * wears it out and buys no speed, so a solid-state disk is refused, and
@@ -275,6 +279,25 @@ static const char *medium_refusal( int drive )
     return NULL;
 }
 
+/* Nothing else may be using the drive's clusters.  0, or DFE_GENERAL
+   once the reason is said.  A kernel that cannot count the open files
+   (-1) is older than the call and is not stopped on, as a lock it does
+   not have is not (D32DISK.C). */
+static int drive_in_use( int drive )
+{
+    int image = sys_image_on( drive );
+
+    if ( image >= 0 ) {
+        tell( tx_image_on, 'A' + image, 'A' + drive, 'A' + image );
+        return DFE_GENERAL;
+    }
+    if ( sys_open_files( drive ) > 0 ) {
+        tell( tx_open_files, 'A' + drive, 'A' + drive );
+        return DFE_GENERAL;
+    }
+    return 0;
+}
+
 /* Read a drive and make it the one being worked on.  0 = it is loaded
    (dst.errors says whether it is sound), or the DFE_* that was said. */
 static int load_drive( int drive )
@@ -295,6 +318,10 @@ static int load_drive( int drive )
     if ( fe_log_drive() == drive ) {
         tell( tx_test_same_drive, 'A' + drive );
         return DFE_GENERAL;
+    }
+    rc = drive_in_use( drive );
+    if ( rc != 0 ) {
+        return rc;
     }
     sys_reset_drive( drive );
     if ( drive_open( drive ) != 0 ) {
@@ -487,6 +514,14 @@ static void session( void )
             break;
 
         case ST_RUN:
+            rc = drive_in_use( loaded );
+            if ( rc != 0 ) {
+                if ( opt.unattended ) {
+                    leave( rc );
+                }
+                state = ST_MENU;
+                break;
+            }
             fe_run( 1 );
             rc = optimize();
             fe_run( 0 );

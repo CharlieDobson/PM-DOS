@@ -491,7 +491,7 @@ CF_OTHER        EQU     02h             ; ...and something it does not
 ;---------------------------------------------------------------------
 LD_DEVICE_ID    EQU     4C44h           ; "LD": what INT 2Fh AX=1684h is
                                         ; asked for
-LD_VERSION      EQU     0105h
+LD_VERSION      EQU     0100h
 
 LI_SIZE         EQU     00h             ; dw bytes in the whole account
 LI_VERSION      EQU     02h             ; dw LD_VERSION
@@ -770,7 +770,7 @@ _LDATA  SEGMENT
 LRGDISK_DDB     dd      0
                 dw      030Ah                   ; the DDK's version
                 dw      LD_DEVICE_ID
-                db      1, 5                    ; LRGDISK 1.5
+                db      1, 0                    ; LRGDISK 1.0
                 dw      0
                 db      'LRGDISK '
                 dd      00D000000h              ; after VPICD (0C000000h);
@@ -7637,7 +7637,7 @@ k_poll          db      'LRGDISKPOLL', 0
 k_io32          db      'LRGDISK32BITIO', 0
 rv_fname        db      'C:\LRGDISK.TXT', 0
 
-m_hello         db      'LRGDISK 1.5', 13, 10, 0
+m_hello         db      'LRGDISK 1.0', 13, 10, 0
 m_oldwin        db      'Windows 3.1 or later is needed.', 13, 10, 0
 m_nodisk        db      'The BIOS reports no hard disk.', 13, 10, 0
 m_no2f          db      'DOS does not answer INT 2Fh AH=13h.', 13, 10, 0

@@ -5,6 +5,8 @@
  *   60h            the drive under a letter (SUBST)
  *   7302h          the DPB, DOS 7.1's extended one
  *   440Dh 4Ah/6Ah  lock and unlock (48h for FAT32)
+ *   F1h/2Eh        the files open on a drive
+ *   F1h/11h        the mounts, for an image file on a drive
  *   7305h          sectors read and written
  *   710Dh, 0Dh     buffers flushed and forgotten
  *   F1h/1Dh        the clean-shutdown bit
@@ -173,6 +175,49 @@ void sys_unlock( int drv, int fat32 )
     if ( !fat32 || lock_call( drv, 0x486A ) != 0 ) {
         lock_call( drv, 0x086A );
     }
+}
+
+/* 21h/F1h AL=2Eh: the files open on drv, any program's.  -1 when the
+   kernel cannot say: one older than the call, or another DOS. */
+int sys_open_files( int drv )
+{
+    REGS regs;
+
+    if ( drv < 0 ) {
+        return -1;
+    }
+    clear( &regs );
+    regs.edx = (uint32_t)drv + 1;
+    call21( &regs, F1( 0x2E, 0 ) );
+    return CF( regs ) ? -1 : (int)regs.eax;
+}
+
+/* 21h/F1h AL=11h, each mount in turn: the first drive mounted from an
+   image file on drv, or -1.  A copy held in memory and a file on a
+   share have no cluster on drv (IMF_* in PMDOS.INC). */
+#define IMG_MAX     8
+#define IMF_MEM     0x08
+#define IMF_NET     0x20
+
+int sys_image_on( int drv )
+{
+    REGS regs;
+    uint8_t mount[100];
+    int slot;
+
+    if ( drv < 0 ) {
+        return -1;                      /* FFh is "no host known" */
+    }
+    for ( slot = 0; slot < IMG_MAX; slot++ ) {
+        clear( &regs );
+        regs.ebx = (uint32_t)slot;
+        regs.edi = (uint32_t)mount;
+        call21( &regs, F1( 0x11, 0 ) );
+        if ( !CF( regs ) && mount[2] == (uint8_t)drv && !(mount[1] & (IMF_MEM | IMF_NET)) ) {
+            return mount[0];
+        }
+    }
+    return -1;
 }
 
 /* 7305h with the carry set going in: a DOS without the call leaves it */

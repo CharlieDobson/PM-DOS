@@ -625,6 +625,12 @@ DEFRAG works only on spinning disks.  Solid-state disks, USB disks and
 RAM disks are refused.  Moving files on flash memory wears the memory
 out and does not make the disk faster.
 
+{b}Drives in use{p}
+
+DEFRAG leaves a drive alone while a program has files open on the
+drive, or while an image file on the drive is mounted.  Close the
+program, or unmount the image with MOUNT /U, and run DEFRAG again.
+
 {b}The screen{p}
 
 A map of the disk, a block for each group of clusters, shows the
@@ -1633,6 +1639,72 @@ To make a bootable diskette:
 To format a hard disk partition quickly:
 
     format d: /q
+#topic FSCONV|Fsconv
+Changes a FAT16 drive to FAT32 and keeps the files on it.  FAT32 has
+smaller clusters, so the same files take less room.
+
+{b}Syntax{p}
+
+    FSCONV drive:
+
+{b}Parameters{p}
+
+drive:
+    The drive to convert.  The drive must be 512MB or larger.
+
+{b}Related Commands{p}
+
+To check the drive first, see [[SCANDISK]].  To make a new FAT32
+drive, see [[FORMAT]].
+#notes
+{b}No way back{p}
+
+No command changes a FAT32 drive back to FAT16.  Make a backup first.
+
+{b}Before anything is written{p}
+
+FSCONV reads the whole drive, shows the cluster size and free space
+before and after, and asks.  Nothing is written until the answer is
+Y.  A drive with errors, or one that was not shut down properly, is
+left alone: run SCANDISK first.
+
+{b}Free space{p}
+
+The FAT32 tables are bigger than the FAT16 ones.  Files at the start
+of the drive are moved up to make room, so some free space is needed.
+When there is not enough, FSCONV says how much more to free.
+
+{b}Safe to interrupt{p}
+
+A power cut at any point leaves every file in place.  The drive stays
+FAT16 until the last step.  If the power goes before then, run
+SCANDISK, then FSCONV again.
+
+{b}Other systems{p}
+
+MS-DOS 6.22 and earlier cannot read FAT32 drives.  A drive that starts
+PM-DOS still does after the conversion.
+
+{b}Drives that cannot be converted{p}
+
+Network drives, CD-ROM drives, SUBSTed drives and exFAT drives.
+FSCONV also stops while a program has files open on the drive, or
+while an image file on the drive is mounted.  Close the program, or
+unmount the image with MOUNT /U, and run FSCONV again.
+
+{b}The exit code{p}
+
+    0    the drive was converted
+    1    nothing was changed: the command line was wrong, the drive
+         cannot be converted, or the answer was N
+    2    the drive has errors: run SCANDISK
+    3    not enough free space
+    4    the drive could not be read or written
+    8    not enough memory
+#examples
+To convert drive D to FAT32:
+
+    fsconv d:
 #topic FTP|Ftp
 Copies files to and from another computer with the File Transfer
 Protocol.

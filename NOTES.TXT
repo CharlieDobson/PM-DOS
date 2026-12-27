@@ -51775,6 +51775,315 @@ FATs equal; the VM's PMDOS2.IMG and TESTS.IMG whole.  Backups
 .bak-20261225-0125.
 
 
+FSCONV.EXE: FAT16 TO FAT32 IN PLACE (2026-12-25)
+---------------------------------------------------------------------
+Asked for as: "Create a new PM-DOS external program called FSCONV.EXE
+that provides a one-way conversion of FAT16 to FAT32.  It should
+require that the partition is greater than 504MiB."  CMD\FSCONV, C,
+a native program on CMD\LIB's FATVOL.C and FATENT.C, as CHKDSK is.
+FSCONV.EXE is 24,913 bytes.  It is in BUILD.CMD, in the stub list, on
+PMDOS.IMG beside SCANDISK and DEFRAG, in MKHD.CMD's hard disks and in
+SETUP.LST, and HELP has a topic for it.  The one kernel change it
+brought is the count of files open on a drive (21h/F1h AL=2Eh, in
+"FILES OPEN ON A DRIVE" below, 2026-12-26).
+
+  FSCONV drive:
+
+WHAT IT TAKES.  A FAT16 drive with 512-byte sectors, 1,048,576 of
+them or more (512MB), which is FORMAT's floor for FAT32 (FAT32_MINSECS;
+FSCONV.H has its own FAT32_MIN, as SETUP's DISK.C does).  The first
+version asked for more than 504 MiB, as the request had it; Charlie
+moved the floor to FORMAT's on 2026-12-26.  Not a network, CD-ROM,
+exFAT, SUBSTed or ASSIGNed drive, not one that standard input or
+output is redirected to, and not one that holds the file of a mounted
+image (21h/F1h AL=11h; a copy in memory or a file on a share does not
+count).  A mount reads and writes the sectors its file had when it was
+mounted, and the kernel knows the file by its first cluster's number
+(img_locked); the conversion moves clusters and numbers all of them
+again.  "Drive Y: is mounted from a file on drive D:.  Run MOUNT /U Y:
+first."  And not one with a file open on it, any program's (21h/F1h
+AL=2Eh): an open file's entry holds its directory sector and clusters
+and would write where they were.  "Drive D: has open files.  Close the
+programs using drive D: and try again."  A kernel older than the call
+answers "not known", and FSCONV goes on, as D32DISK.C's lock does.
+Both are checked when the drive is read and again after the Y.
+The drive must have been shut down cleanly (21h/F1h AL=1Dh, VLS_HOLD),
+its FAT copies must agree, and its tree must check whole: a
+cross-link, a chain shorter or longer than its file, or a lost chain
+stops FSCONV with "Run SCANDISK first."  Both layouts' cluster size
+and free space are shown, then "Convert drive D: to FAT32 (Y/N)?";
+nothing is written before Y.  No banner, numbers grouped by the
+country, "FSCONV: Incorrect PM-DOS version." below 0.73 (4400h's
+drive bits).  Exit codes: 0 converted, 1 nothing changed, 2 the drive
+has errors, 3 not enough free space, 4 a disk error, 8 no memory.
+
+THE NEW LAYOUT.  Clusters are FORMAT's FAT32 size for the drive (4K
+up to 8GB, and no FAT16 drive is bigger), so each old cluster is 2 to
+16 new ones in the same place, and no file data moves except out of
+the FATs' way.  The reserved area is the old boot sector, FATs and
+root directory plus 9 sectors, padded so that the new data area
+starts on the old clusters' grid; the FAT32 FATs go there, over the
+first old clusters.  Those clusters are emptied first, into free
+clusters above, in DEFRAG's order (the data, the new FAT entry, the
+link to it, the children's "..", the old cluster freed; every FAT copy
+written at once): MOVE.C.  Then every directory, the root included,
+is written again with 32-bit cluster numbers into clusters FAT16
+counts as free, and the FAT32 FATs, an FSInfo sector and stage 2 into
+the area just emptied.  None of that touches FAT16's boot sector,
+FATs or root: the drive is FAT16, whole, until one write of sector 0
+makes it FAT32, and the kernel
+mounts it again at once (21h/F1h AL=02).  If the kernel does not take
+it as FAT32, the old sector 0 goes back.  After: FSInfo at sector 1,
+the backup boot sector at 6, stage 2 at 9, the rest of the reserved
+area zeroed, and the partition type 0Bh or 0Ch by FORMAT's rule (MBR
+primaries and the extended chain; a GPT disk is left alone).  Long
+names, labels, dates and attributes are kept, and a deleted entry's
+start cluster is translated where it can be, for UNDELETE.  The boot
+sector and stage 2 are SYS's (TOOLS\BOOTIMG.INC, FSBOOT.ASM), so a
+drive that started PM-DOS still does; the label and serial number are
+kept.  FAT32's clean-shutdown bit is set, and its hard-error bit is
+copied from FAT16's.
+
+A POWER CUT AT ANY WRITE LOSES NO FILE.  Before the write of sector 0
+the drive is FAT16, at worst with a lost cluster, a FAT copy that
+differs or a ".." one move behind, which is what DEFRAG can leave and
+SCANDISK mends.  After it the drive is FAT32.
+
+TESTED.  MKHOST.CMD in CMD\FSCONV builds FSCONVNT.EXE, the same
+conversion as a Windows console program on a disk image (SYS_NT.C).
+Each image below was made with files, long names, subdirectories and
+free space, converted, then read whole on both sides by a script
+(every chain, every FAT copy, FSInfo, the backup boot sector) that
+compared every name, attribute, time stamp, size and file's contents:
+      1,048,576 sectors, 16 to 8 sectors a cluster       0 differences
+      600MB, 32 to 8, 68 entries                         0 differences
+      600MB, a 1,500-entry directory, 5,336 entries      0 differences
+      600MB, 12 levels of directories                    0 differences
+      600MB, no long names                               0 differences
+      600MB, 4 bad clusters (16 bad FAT32 clusters)      0 differences
+      2GB, 64 to 8, 5,336 entries                        0 differences
+      4GB, 128 to 8                                      0 differences
+  - 1,048,575 sectors: refused, "must be 512MB or larger", exit 1.
+    (Before 2026-12-26 the line was 1,032,192 and 1,032,193; the
+    conversion has not changed since, and the 600MB, 5,336-entry image
+    was converted again with the new build: 0 differences.)
+  - Free space: 59 clusters short, refused with "Free 966,656 more
+    bytes and try again.", exit 3; one cluster short, refused by
+    exactly 16,384 bytes; enough, converted.
+  - Every write in turn cut off (FCCRASH; and torn halfway, FCTORN):
+    435 runs on the 600MB image and 544 on the 1,500-entry one, every
+    one a whole FAT16 or FAT32 drive with every file the same.
+  - Every write in turn failing (FCWFAIL): 435 runs, exit 4 with "Drive
+    C: is still FAT16." or, after sector 0, "Drive C: is now FAT32, but
+    the last steps did not finish.  Run SCANDISK.", the drive whole.
+  - The heap empty at the end (FCHEAP).
+Under PM-DOS 0.73 in DOSBox-X: FSCONV D: on a 600MB FAT16 drive, then
+CHKDSK D: (4,096-byte clusters, the free space it had said), DIR with
+long names, TYPE; the image read on the host after, 0 differences,
+both FATs' entry 1 clean, partition type 0Ch.  The exit codes of
+output and input redirected to D:, N, end of input, /?, a 32MB drive,
+a drive that is not there, an extra parameter, a converted drive
+again, and the conversion.  A bootable 700MB FAT16 drive converted as
+D:, then started from as C:: VER, CHKDSK C: clean.  With X: mounted
+from a file on C: and Y: from one on D: (40 extents): FSCONV D:
+refused, exit 1; MOUNT /U Y:, then FSCONV D: converted, exit 0, with
+X: still mounted and read after; Y:'s file mounted again from the
+FAT32 drive and read; the image read on the host after, 69 entries,
+0 differences, the image file's md5 as before.
+
+NOT TESTED.  Real hardware, and 86Box.  OS/2's extended attribute
+handle (offset 20 of a FAT16 directory entry) becomes the high word of
+the start cluster, as in any FAT32 directory.  (Until 2026-12-26 this
+said that files open on the drive could not be checked and that DEFRAG
+could move a mounted image's file from under its mount; both are
+closed by the entry below.)
+
+INC\FATFIT.H: fat12_fit is inside #ifndef FATFIT_NO_FAT12, which
+FSCONV's WALK.C defines (W202 under -we otherwise).  SETUP's DISK.C,
+MKDISK and MKMULTI do not define it and are unchanged.
+
+  DELIVERED: BIN\FSCONV.EXE; DISK\HELP.HLP (398 topics); IMAGES
+PMDOS.IMG (168K left), PMDOS2.IMG (HELP.HLP), HD32.IMG (MKHD) and
+SETUP\ (FSCONV.EX_ on disk 2, which sent EL3C90X.SY_, IGB.SY_ and
+PING.EX_ to disk 3), all from a mirror build whose BIN was S:'s byte
+for byte apart from FSCONV.EXE.  FSCONV.EXE and HELP.HLP put in place
+(FATREPL) in IMAGES\HD16.IMG and in the VM's HD16.IMG, both read
+whole after; the VM's PMDOS.IMG and PMDOS2.IMG whole.  Done on
+2026-12-25 (VM backups .bak-20261225-2304) and again on 2026-12-26
+for the 512MB floor and the mount check (.bak-20261226-0104; the
+Setup disks kept their layout, only SETUP.INF's two sizes moved).
+RUNTESTS: FSCONV.EXE is on the test disk, so RMTEST's free count on
+the seven main rows went from 6881 clusters to 6869 (12-25), then to
+6868 when the file grew a cluster (12-26), and on the six rows with a
+cache CACHETST's "a write is owed" went from 0004 to 0005 (12-26).
+Each time a run without that FSCONV.EXE (12-25: none; 12-26: the
+12-25 build) matched on every row.  Recorded from a full -All
+-Update, the changed baselines diffed against a backup (those lines
+and nothing else), and run again: 137 of 137 on each row, the two
+display rows and the nine NLS rows as before.  Delivered a third time
+on 2026-12-26 with the open-files check: the entry below.
+
+
+FILES OPEN ON A DRIVE: 21h/F1h AL=2Eh, FOR FSCONV AND DEFRAG (2026-12-26)
+---------------------------------------------------------------------
+Asked for as: "Yes, add the open-files call and use it in FSCONV and
+DEFRAG", the answer to whether a call that reports the number of open
+files should be added.  The question offered DEFRAG the mounted-image
+check FSCONV had got that morning too, and it has it.
+
+THE CALL.  21h AX=F12Eh, DL = the drive (0 = default, 1 = A:) -> CF
+clear, EAX = the entries of the file table open on a file on that
+drive, any program's: handles and FCBs, native programs and DOS
+programs alike, no device.  A handle a native program duplicated is a
+second entry and counts twice.  CF and AX = 15 for a drive past the
+last.  Nothing is mounted to answer: the table holds each file's drive
+(SFT_DRIVE).  A kernel before this one answers CF and AX = 1, which a
+program can only take as "not known": D32DISK.C's sys_open_files then
+returns -1 and FSCONV and DEFRAG go on, as they do when 440Dh's lock
+is an invalid function.  sft_count (INT21.INC) counts, and
+img_anyopen (IMAGE.INC), which keeps a mount from being let go while
+a file on it is open, asks sft_count instead of keeping its own copy
+of the loop.  fF1_NSUB is 47.  No RING3 or VDM entry: the call passes
+no pointer.
+
+CMD\LIB\D32DISK.C has sys_open_files( drive ) and sys_image_on( drive
+), which was FSCONV's own: 21h/F1h AL=11h, the letter of a drive
+mounted from a file on the drive, not counting a copy in memory or a
+file on a share; -1 when there is none.  Both take drive -1 as
+nothing: in sys_image_on it would match FFh, a mount whose host is not
+known.
+
+FSCONV: its entry above.  DEFRAG: drive_in_use (MAIN.C), when a drive
+is read (load_drive) and again before the first move (ST_RUN; the
+drive may have been read long before Begin).  An image's file on the
+drive: "Drive Y: is mounted from a file on drive D:." / "Run MOUNT /U
+Y: first."  Files open: "Drive D: has open files." / "Close the
+programs using drive D: and try again."  Each is an Error box with OK,
+one sentence to a line, and the drive is left alone: exit 4
+(DFE_GENERAL) when DEFRAG was given /F or /U, which runs it
+unattended, and back to the menu otherwise.  HELP: FSCONV's "Drives
+that cannot be converted", and "Drives in use" in DEFRAG's notes;
+HELP.HLP generated again (398 topics, 348,344 bytes) after a cmp
+showed no hand edit in it.
+
+THREE OTHER PROGRAMS CHANGE.  The two new lines in D32DISK.H make
+wcc386 lay out the static variables of a file that includes it in
+another order (SCAN.C's seven compiled with and without the two
+lines).  CHKDSK.EXE, LABEL.EXE and SCANDISK.EXE keep their size and
+code, with some addresses 4 bytes over; a link of CHKDSK with the old
+or the new D32DISK.OBJ is the same file.  They are delivered rebuilt,
+so that BIN stays what BUILD.CMD makes.
+
+TESTED under PM-DOS in DOSBox-X, with a 600MB FAT16 drive D: holding
+a floppy image file.  NOPEN.COM, a probe for the call that is not
+kept: D: 0; C: 1 (the probe's own output file); D: 0 with Y: mounted
+from it, a mount holds no file open; D: 1 inside CMD /C X.BAT >
+D:\HOLD.TXT; 0 after.  With Y: mounted: FSCONV D: exit 1 with the
+message, DEFRAG D: /F the box and exit 4.  With HOLD.TXT open: the
+same, with the open-files message and box.  Then FSCONV D: converted
+(exit 0), DEFRAG D: /F exit 0, CHKDSK D: as FSCONV said; the image
+read on the host after: FAT32, no errors, the 69 entries as before and
+HOLD.TXT.  FSCONV's messages read off LPT1 after CTTY LPT1, as they go
+to standard error.  RUNTESTS: 137 of 137 on each of the seven rows,
+the two display rows and the nine NLS rows, with no baseline changed.
+Seen on the way: a CTTY inside the X.BAT of CMD /C X.BAT > D:\F closes
+F for the parent too, since native programs share one handle table
+(f4C_sweep's comment); MS-DOS 6.22's parent would keep its copy.  Not
+changed here.
+
+NOT TESTED.  Real hardware, and 86Box.  A Windows DOS box: native
+programs do not run there.
+
+  DELIVERED: BIN\PMDOS.SYS, FSCONV.EXE (24,913 bytes), DEFRAG.EXE
+(71,297) and CHKDSK.EXE, LABEL.EXE and SCANDISK.EXE (above); DISK\
+HELP.HLP; IMAGES PMDOS.IMG (168K left), PMDOS2.IMG, HD32.IMG (MKHD)
+and SETUP\ (only SETUP.INF's three sizes moved; the disks kept their
+layout), all from a mirror build whose BIN was S:'s apart from those
+six.  The six and HELP.HLP put in place (FATREPL) in IMAGES\HD16.IMG
+and in the VM's HD16.IMG, read back byte for byte, both FATs equal,
+the volumes checked whole; the VM's PMDOS.IMG and PMDOS2.IMG whole
+(VM backups .bak-20261226-0147).  The VM's HD32.IMG is a disk of its
+own and was left as it was.  S:'s old files are in
+C:\Temp\pmk\fsc3-bak.
+
+
+LRGSTAT: "SECTORS PER BLOCK" (2026-12-26)
+---------------------------------------------------------------------
+Asked for as: "in LRGSTAT the information reads '8 sectors a block'
+which is incorrect English.  It should read '8 sectors per block' (or
+however many sectors were detected)."  CMD\LRGDISK\LRGSTAT.C only:
+the Block mode row says "16 sectors per block"; after a block-mode
+error, "A block command failed (16 sectors per block was set).  One
+sector per block now."; and the count "Sectors an interrupt" is now
+"Sectors per interrupt".  "went wrong" became "failed" in the error
+line so that it still fits the window: with a block size of 128 the
+longer line ran into the panel's right edge (LRGSTATD /D 3 with 128,
+seen under Windows 3.1).  LRGDISK.386's own report already says "PIO
+in blocks of N sectors" and "PIO per sector at a time" and is not
+changed.
+
+NEW SIZE: BIN\LRGSTAT.EXE 13,030 (13,028).  The source before the
+change rebuilt S:'s LRGSTAT.EXE byte for byte.
+
+TESTED: LRGSTATD /D 1 and /D 3 under Windows 3.1 in DOSBox-X, no
+window and no input: the new lines on the screen, all inside the
+panel.
+
+  DELIVERED: BIN\LRGSTAT.EXE; IMAGES PMDOS2.IMG and SETUP\ (DISK1,
+DISK2, SETUPUSB.IMG, PMDOSCD.ISO, STAGE and CD; only SETUP.INF's size
+for LRGSTAT moved, and the disks kept their layout), all from a
+mirror build whose BIN was S:'s apart from LRGSTAT.EXE; HD32.IMG and
+MULTI.IMG do not carry it and came out the same.  LRGSTAT.EXE put in
+place (FATREPL) in IMAGES\HD16.IMG and in the VM's HD16.IMG, read
+back byte for byte, both FATs equal, only the root entry and the
+file's own clusters changed; the VM's PMDOS2.IMG whole (VM backups
+.bak-20261226-0210).  S:'s old files are in
+C:\Temp\pmk\lrgstat-per\bak.
+
+
+LRGDISK AND LRGSTAT: VERSION 1.0 (2026-12-26)
+---------------------------------------------------------------------
+Asked for as: "Let's reset the version number to 1.0 since this has
+never been released to the public and there's no worry about using
+an older .386 file."  LRGDISK.386 is 1.0 everywhere it says a
+version: LD_VERSION (the API's answer and the account's), the DDB's
+1, 0, the report's first line and BUILD.CMD's description.  LRGSTAT
+takes 1.0 and later (LRG_VERSION_MIN 0100h; it took 1.4 and later),
+and its two texts no longer name a version.  With no driver, in
+Charlie's words: "LRGSTAT requires LRGDISK.386 to be loaded." above
+the SYSTEM.INI lines (it was "LRGDISK 1.4 or later is not
+running.").  For a driver that answers with something LRGSTAT
+cannot read, only "LRGDISK.386 is loaded but did not answer." (the
+line under it, "LRGSTAT needs LRGDISK 1.4 or later.", is gone, at
+his word).  The 1.3, 1.4 and 1.5 of the entries above are the steps
+on the way to this 1.0.
+
+NEW SIZE: LRGSTAT.EXE 13,000 (13,030).  LRGDISK.386 30,248 bytes as
+before, five bytes changed (the two LD_VERSION words, the DDB's
+minor version, and the "5" of the report and of the description).
+
+TESTED: LRGSTAT with no driver, Windows 3.1 in 386 enhanced mode in
+DOSBox-X, no window and no input: the new first line, then the
+SYSTEM.INI lines as before.
+
+NOT TESTED: the driver under Windows.  The change is the five bytes
+above, compared byte for byte with the build before it.
+
+  DELIVERED: BIN\LRGDISK.386 and LRGSTAT.EXE; IMAGES PMDOS2.IMG and
+SETUP\ (DISK2, SETUPUSB.IMG, PMDOSCD.ISO, STAGE and CD; SETUP.INF and
+DISK1 unchanged, the sizes being the same), from a mirror build whose
+BIN was S:'s apart from those two; HD32.IMG and MULTI.IMG came out
+the same.  Both files put in place (FATREPL) in IMAGES\HD16.IMG and
+in the VM's HD16.IMG, read back byte for byte, both FATs equal; the
+VM's PMDOS2.IMG whole (VM backups .bak-20261226-0222).  S:'s old
+files are in C:\Temp\pmk\lrgstat-per\bak2.  LRGSTAT.EXE again at
+02:36 with the line taken out: the same places, and with them
+SETUP.INF's size for it and DISK1 (VM backups .bak-20261226-0236,
+S:'s old files in C:\Temp\pmk\lrgstat-per\bak3).  Again at 02:50
+with the no-driver text, the same places (VM backups
+.bak-20261226-0250, S:'s old files in C:\Temp\pmk\lrgstat-per\bak4).
+
+
 MEM'S ROW NAMES, CD .. ON A SHARE, AND NET USE'S LIST (2026-12-27)
 ---------------------------------------------------------------------
 Asked for as, from testing on real hardware: for MEM.EXE, 'Change

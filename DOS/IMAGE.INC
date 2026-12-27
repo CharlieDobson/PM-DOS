@@ -1679,30 +1679,16 @@ imu_fail:
 ;---------------------------------------------------------------------
 ; img_anyopen - AL = a drive letter.  CF set if any SFT entry names a
 ;               file on it.  The SFT records the drive an open file
-;               lives on, which is exactly the question.
+;               lives on, which is exactly the question, and sft_count
+;               (INT21.INC) asks it for F1h AL=2Eh too.  Everything
+;               kept.
 ;---------------------------------------------------------------------
 img_anyopen:
-        pushad
-        movzx   edx,al                  ; SFT_DRIVE is a DWORD
-        mov     esi,OFFSET sft_tbl
-        mov     ecx,MAX_HANDLES
-iao_lp:
-        test    dword ptr [esi+SFT_FLAGS],SFTF_INUSE
-        jz      iao_next
-        test    dword ptr [esi+SFT_FLAGS],SFTF_DEVICE
-        jnz     iao_next
-        cmp     edx,[esi+SFT_DRIVE]
-        je      iao_yes
-iao_next:
-        add     esi,SFT_LEN
-        dec     ecx
-        jnz     iao_lp
-        popad
-        clc
-        ret
-iao_yes:
-        popad
-        stc
+        push    ecx
+        call    sft_count               ; -> ECX
+        cmp     ecx,1                   ; CF when there are none...
+        cmc                             ; ...and so when there are some
+        pop     ecx
         ret
 
 ;---------------------------------------------------------------------

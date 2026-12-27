@@ -2,9 +2,10 @@
  * D32DISK.H - what the disk tools ask of the kernel (CMD\LIB\D32DISK.C):
  * the kind of a drive, its DPB as a boot sector, the lock, sectors read
  * and written, the buffers flushed, the clean-shutdown bit, the date and
- * time for a directory entry, the country's formats.  CHKDSK, LABEL,
- * DEFRAG and SCANDISK; the test builds of DEFRAG and SCANDISK (SYS_NT.C)
- * answer the same calls their own way.
+ * time for a directory entry, the country's formats, the files open on
+ * a drive and the images mounted from one.  CHKDSK, LABEL, DEFRAG,
+ * SCANDISK and FSCONV; the test builds of DEFRAG, SCANDISK and FSCONV
+ * (SYS_NT.C) answer the same calls their own way.
  */
 #ifndef D32DISK_H
 #define D32DISK_H
@@ -40,6 +41,9 @@ int   sys_truename_drive( int drv );            /* real drive of "X:\", -1 = unk
 int   sys_get_bpb( int drv, uint8_t *sector );  /* a boot sector made from the DPB, 0 = ok */
 int   sys_lock( int drv, int fat32 );           /* 0 = locked, or no lock needed */
 void  sys_unlock( int drv, int fat32 );
+int   sys_open_files( int drv );                /* files open on drv; -1 = not known */
+int   sys_image_on( int drv );                  /* a drive mounted from an image file
+                                                   on drv; -1 = none */
 /* 0, or the DOS error code (31 when the kernel gave none) */
 int   sys_read_sec( int drv, uint32_t lba, uint32_t count, uint32_t bps, void *buf );
 int   sys_write_sec( int drv, uint32_t lba, uint32_t count, uint32_t bps, const void *buf,

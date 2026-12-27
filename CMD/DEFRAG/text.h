@@ -85,6 +85,8 @@ extern const char tx_usb[];
 extern const char tx_ramdisk[];
 extern const char tx_cannot_read[];
 extern const char tx_in_use[];
+extern const char tx_open_files[];
+extern const char tx_image_on[];
 extern const char tx_redirected[];
 extern const char tx_test_same_drive[];
 extern const char tx_no_free[];

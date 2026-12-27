@@ -80,7 +80,7 @@ typedef struct {
 } LIACCOUNT;
 #pragma pack()
 
-#define LRG_VERSION_MIN 0x0104
+#define LRG_VERSION_MIN 0x0100
 
 #define LIF_DMA         0x0001
 #define LIF_BLOCK       0x0002
@@ -309,7 +309,7 @@ static void Demo( LIACCOUNT *acc )
 {
     memset( acc, 0, sizeof( *acc ) );
     acc->size = sizeof( *acc );
-    acc->version = 0x0104;
+    acc->version = 0x0100;
     acc->flags = LIF_DMA | LIF_BLOCK | LIF_POLL | LIF_IO32 | LIF_PCIIDE;
     acc->bmBase = 0xF000;
     acc->cable[0].data = 0x1F0;
@@ -549,7 +549,7 @@ static void DescribeRows( const LIACCOUNT *acc, const LIUNIT *unit, ROW *row )
     lstrcpy( row[ROW_BLOCK].name, "Block mode" );
     if ( unit->mult >= 2 ) {
         row[ROW_BLOCK].lamp = LAMP_ON;
-        wsprintf( row[ROW_BLOCK].state, "%u sectors a block", (unsigned)unit->mult );
+        wsprintf( row[ROW_BLOCK].state, "%u sectors per block", (unsigned)unit->mult );
         if ( unit->multSource == 2 ) {
             wsprintf( row[ROW_BLOCK].detail, "LRGDISK set the size.  The drive takes up to %u.", (unsigned)unit->multMax );
         } else {
@@ -561,7 +561,7 @@ static void DescribeRows( const LIACCOUNT *acc, const LIUNIT *unit, ROW *row )
     } else if ( unit->whyBlock == WB_ERROR ) {
         row[ROW_BLOCK].lamp = LAMP_WAS;
         lstrcpy( row[ROW_BLOCK].state, "Stopped after an error" );
-        wsprintf( row[ROW_BLOCK].detail, "A block command went wrong (%u sectors a block was set).  One sector a block now.", (unsigned)unit->mult0 );
+        wsprintf( row[ROW_BLOCK].detail, "A block command failed (%u sectors per block was set).  One sector per block now.", (unsigned)unit->mult0 );
     } else if ( unit->whyBlock == WB_RESET ) {
         row[ROW_BLOCK].lamp = LAMP_WAS;
         lstrcpy( row[ROW_BLOCK].state, "Stopped after a reset" );
@@ -645,7 +645,7 @@ static void DescribeTallies( const LIUNIT *unit, TALLY *tally )
     static const char *label[TALLY_COUNT] = {
         "Commands from Windows", "Sectors by DMA", "Sectors by PIO",
         "Errors from the drive", "Commands sent again", "Commands given up",
-        "Interrupts", "Sectors an interrupt", "Blocks without an interrupt",
+        "Interrupts", "Sectors per interrupt", "Blocks without an interrupt",
         "Blocks the drive ended early", "Interrupts with nothing to do", "Lost interrupts recovered"
     };
     static const int which[TALLY_COUNT] = {
@@ -685,10 +685,9 @@ static const char *TroubleText( int state )
                "LRGDISK works in 386 enhanced mode only.";
     }
     if ( state == ST_REFUSED ) {
-        return "LRGDISK.386 is loaded but did not answer.\n\n"
-               "LRGSTAT needs LRGDISK 1.4 or later.";
+        return "LRGDISK.386 is loaded but did not answer.";
     }
-    return "LRGDISK 1.4 or later is not running.\n\n"
+    return "LRGSTAT requires LRGDISK.386 to be loaded.\n\n"
            "LRGDISK is loaded from SYSTEM.INI, under [386Enh]:\n\n"
            "    device=lrgdisk.386      in place of device=*wdctrl\n"
            "    device=*int13               if that line is not there already\n"

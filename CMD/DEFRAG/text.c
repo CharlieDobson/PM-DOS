@@ -193,6 +193,8 @@ const char tx_usb[] = "Drive %c: is on a USB disk. DEFRAG optimizes only spinnin
 const char tx_ramdisk[] = "Drive %c: is a RAM disk. DEFRAG optimizes only spinning disks.";
 const char tx_cannot_read[] = "Drive %c: cannot be read, or is not formatted for DOS.";
 const char tx_in_use[] = "Drive %c: is in use and cannot be locked.";
+const char tx_open_files[] = "Drive %c: has open files.\nClose the programs using drive %c: and try again.";
+const char tx_image_on[] = "Drive %c: is mounted from a file on drive %c:.\nRun MOUNT /U %c: first.";
 const char tx_redirected[] =
     "DEFRAG cannot run with its input or output redirected to a file.";
 const char tx_test_same_drive[] =

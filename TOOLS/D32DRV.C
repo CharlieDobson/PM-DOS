@@ -31,7 +31,10 @@
  * as zeros to reach them - 37K of TCPIP.SYS.  An image that ends in
  * that mark is cut at the first paragraph boundary after its last byte
  * that is not zero in both links, as D32BIND /T cuts a program, and the
- * header's BSS field takes what the file no longer holds.  The kernel's
+ * header's BSS field takes what the file no longer holds.  The cut
+ * never comes before the end of the driver table, which every kernel
+ * looks for whole in the file: a table the linker put last in the data
+ * ends in fields that are zeros until INIT.  The kernel's
  * loader clears D32H_BSS bytes from the paragraph after the image,
  * where the relocation table was, before the driver's INIT - every
  * kernel that has loaded a driver at all, since the first one - so the
@@ -68,6 +71,10 @@
 #define DELTA       0x10000000UL    /* the second link's offset */
 #define END_MARKLEN 8               /* 'D32END',0,0 - NDSTART.ASM */
 #define PARAGRAPH   16              /* where the loader starts the BSS */
+#define NDT_VER     4               /* the driver table - INC\NDRV.INC */
+#define NDT_LEN     32
+#define NDT_DLEN    40              /* a disk driver's table */
+#define NDT_DISKVER 2
 
 static uint32_t get32( const uint8_t *at )
 {
@@ -143,6 +150,27 @@ static long zeros_from( const uint8_t *image0, const uint8_t *image1, long size 
     return end;
 }
 
+/* Where the driver table ends in an image of size bytes.  The kernel
+   wants the whole table in the file's part of the image, and the last
+   fields of a table are zeros in the file (a disk driver's units until
+   INIT, the reserved ones always), so the cut never comes before this.
+   A table outside the image is the kernel's to refuse: 0. */
+static long table_end( const uint8_t *image0, long size )
+{
+    uint32_t       at;
+    long           end;
+
+    at = get32( image0 + D32H_ENTRY ) - get32( image0 + D32H_BASE );
+    if ( at > (uint32_t)size || (uint32_t)size - at < NDT_VER + 2 ) {
+        return 0;
+    }
+    end = (long)at + NDT_LEN;
+    if ( image0[at + NDT_VER] == NDT_DISKVER && image0[at + NDT_VER + 1] == 0 ) {
+        end = (long)at + NDT_DLEN;
+    }
+    return end < size ? end : size;
+}
+
 static long paragraph_up( long bytes )
 {
     return ( bytes + PARAGRAPH - 1 ) & ~(long)( PARAGRAPH - 1 );
@@ -215,6 +243,9 @@ int main( int argc, char **argv )
      * an address's high byte is never the same in the two links. */
     keep = size0;
     zeros = zeros_from( image0, image1, size0 );
+    if ( zeros < table_end( image0, size0 ) ) {
+        zeros = table_end( image0, size0 );
+    }
     if ( paragraph_up( zeros ) < size0 ) {
         keep = paragraph_up( zeros );
         whole = (uint32_t)paragraph_up( size0 );

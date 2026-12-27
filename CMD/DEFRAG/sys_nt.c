@@ -317,6 +317,20 @@ void sys_unlock( int drv, int fat32 )
     (void)fat32;
 }
 
+/* a disk image on Windows has no file open on it but through this
+   program, and nothing mounted from it */
+int sys_open_files( int drv )
+{
+    (void)drv;
+    return 0;
+}
+
+int sys_image_on( int drv )
+{
+    (void)drv;
+    return -1;
+}
+
 int sys_vol_flags( int drv )
 {
     (void)drv;
