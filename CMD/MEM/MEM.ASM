@@ -224,7 +224,7 @@ me_summary:
 no_upper:
 
         ; the kernel and the two program slots, and the page tables at
-        ; the top - OS Reserved: all of it in use
+        ; the top - Reserved: all of it in use
         mov     edx,OFFSET msg_row_sys
         call    row_label
         mov     eax,[x_osrsv]
@@ -415,7 +415,7 @@ survey:
         jc      sv_noxms
         mov     [x_memkb],eax
 
-        ; AND WHAT LIES PAST THE ARENA'S END, which is OS Reserved too:
+        ; AND WHAT LIES PAST THE ARENA'S END, which is Reserved too:
         ; the page tables for memory above 256MB sit at the top of
         ; memory with the arena stopping below them (PAGING.INC,
         ; pg_hiram).  EBX is the arena's end.  Counted in KB so that
@@ -1712,7 +1712,7 @@ c_sysname   db  'PMDOS',0,0,0           ; the system's row
 c_drvname   db  'DRIVER',0,0            ; a driver with no name to show
 c_noname    db  '???',0,0,0,0,0
 x_memkb     dd  0
-x_osrsv     dd  ARENA_BASE - HMA_BASE   ; OS Reserved: below the arena,
+x_osrsv     dd  ARENA_BASE - HMA_BASE   ; Reserved: below the arena,
                                         ; and survey adds what is above it
 a_total     dd  0
 a_used      dd  0
@@ -1741,10 +1741,10 @@ msg_head2   db  16 dup('-'),(LABEL_W - 16 + 2) dup(' '),NUM_W dup('-')
             db  2 dup(' '),NUM_W dup('-')
             db  2 dup(' '),NUM_W dup('-'),13,10,'$'
 
-msg_row_sys   db 'OS Reserved','$'
+msg_row_sys   db 'Reserved','$'
 msg_row_conv  db 'Conventional','$'
 msg_row_upper db 'Upper','$'
-msg_row_arena db 'XMS pool','$'
+msg_row_arena db 'XMS','$'
 msg_row_tot   db 'Total memory','$'
 
 msg_xms     db  'Extended memory reported by the BIOS','$'

@@ -3721,7 +3721,11 @@ static int do_getattr( redir_req *r )
    server with the directory bit the entry has. */
 /* REDIR_UNC: the drive's "\\server\share" -> path, for PMNET.DRV, which
    is how Windows shows the letter as a network connection.  At most
-   2 + 63 + 1 + 79 characters: the fields keep their own ends. */
+   2 + 63 + 1 + 79 characters: the fields keep their own ends.  The same
+   two names go in server and share, and result is 1 when the connection,
+   or its logon or tree, is gone (conn_lost) and the next request makes
+   it again, 0 otherwise: what NET USE lists (NETUSE_QUERY, 2026-12-27).
+   Nothing is sent: the session is read as it stands. */
 static int do_unc( redir_req *r )
 {
     int drive = (int)r->drive;
@@ -3738,6 +3742,9 @@ static int do_unc( redir_req *r )
     *to++ = '\\';
     for ( from = s->share, left = (int)sizeof( s->share ) - 1; *from && left > 0; left-- ) *to++ = *from++;
     *to = 0;
+    scopy( r->server, s->nc->server, (int)sizeof( r->server ) );
+    scopy( r->share, s->share, (int)sizeof( r->share ) );
+    r->result = conn_lost( s->nc ) ? 1 : 0;
     r->status = 0;
     return 0;
 }

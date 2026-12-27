@@ -1714,24 +1714,20 @@ nat_set:
 ;             time, by long or short names, and keeps it in both forms -
 ;             the long one for paths and 7147h, the 8.3 one for 47h.
 ;             With LFN=OFF a component must be an 8.3 name, as on any
-;             drive: resolve_core is asked, and refuses a long one.
+;             drive: names_83 reads the path as typed and refuses a
+;             long one.  NOT resolve_core, which this asked until
+;             2026-12-27: it takes a relative path from the kernel's
+;             cwd for the letter, the root on a net drive since the
+;             driver keeps the real one, so "CD .." with LFN=OFF was a
+;             climb above the root and failed in every directory.
 ;=====================================================================
 net_chdir:
         mov     [net_cddrv],al
         cmp     byte ptr [lfn_on],0
         jne     ncd_ask
         mov     esi,[ebp+F_EDX]
-        call    resolve_core                    ; only to read the names
+        call    names_83                        ; AX = 3 for a long name
         jc      ncd_fail
-        mov     ecx,[rp_cnt]
-        xor     edx,edx
-ncd_long:
-        cmp     edx,ecx
-        jae     ncd_ask
-        cmp     byte ptr [rp_lflag+edx],0
-        jne     ncd_nopath
-        inc     edx
-        jmp     short ncd_long
 ncd_ask:
         mov     al,[net_cddrv]
         mov     ebx,REDIR_CHDIR
@@ -1747,8 +1743,6 @@ ncd_fire:
         cmp     dword ptr [net_req+NR_STATUS],0 ; answers 3Bh on a share
         jne     net_err_status                  ; (KERN3.TXT, measured) and
         jmp     i21_okw0                        ; fn3B on a disk
-ncd_nopath:
-        mov     ax,ERR_NOPATH
 ncd_fail:
         jmp     i21_fail
 
@@ -2056,7 +2050,13 @@ fnu_imgbusy:
         mov     dword ptr [edi+NU_STATUS],ERR_ACCESS
         jmp     i21_eaccess
 
-;--- NETUSE_QUERY: is this letter a net drive? ----------------------
+;--- NETUSE_QUERY: is this letter a net drive, and to where? -------
+; The server and the share come from what the driver keeps for the
+; letter (REDIR_UNC), which asks no server, so a list of every drive
+; costs no traffic; NUF_DOWN when the connection is gone and the next
+; use of the drive makes it again.  NET USE lists them (2026-12-27):
+; until then this said only that the letter was a net drive.  A driver
+; that cannot answer leaves both names empty.
 fnu_query:
         mov     eax,[edi+NU_DRIVE]
         cmp     eax,MAX_DRIVES
@@ -2064,10 +2064,31 @@ fnu_query:
         mov     [net_nudrive],al
         mov     dword ptr [edi+NU_FLAGS],0
         mov     dword ptr [edi+NU_STATUS],0
+        mov     byte ptr [edi+NU_SERVER],0
+        mov     byte ptr [edi+NU_SHARE],0
         call    net_drive_present               ; AL in, CF out
         jc      fnu_q_done
-        mov     edi,[ebp+F_EDI]
         mov     dword ptr [edi+NU_FLAGS],NUF_INUSE
+        mov     ebx,REDIR_UNC
+        call    net_req_begin                   ; AL = the drive
+        call    net_fire
+        jc      fnu_q_done
+        cmp     dword ptr [net_req+NR_STATUS],0
+        jne     fnu_q_done
+        mov     esi,OFFSET net_req + NR_SERVER
+        mov     edi,[ebp+F_EDI]
+        add     edi,NU_SERVER
+        mov     ecx,64
+        call    net_copyz
+        mov     esi,OFFSET net_req + NR_SHARE
+        mov     edi,[ebp+F_EDI]
+        add     edi,NU_SHARE
+        mov     ecx,80
+        call    net_copyz
+        cmp     dword ptr [net_req+NR_RESULT],0
+        je      fnu_q_done
+        mov     edi,[ebp+F_EDI]
+        or      dword ptr [edi+NU_FLAGS],NUF_DOWN
 fnu_q_done:
         jmp     i21_ok
 

@@ -51773,3 +51773,106 @@ byte for byte.  The three files put in place (FATREPL) in
 IMAGES\HD16.IMG and in the VM's HD16.IMG, read back the same, both
 FATs equal; the VM's PMDOS2.IMG and TESTS.IMG whole.  Backups
 .bak-20261225-0125.
+
+
+MEM'S ROW NAMES, CD .. ON A SHARE, AND NET USE'S LIST (2026-12-27)
+---------------------------------------------------------------------
+Asked for as, from testing on real hardware: for MEM.EXE, 'Change
+"OS Reserved" to just "Reserved"' and 'Change "XMS pool" to just
+"XMS"'; for CMD.EXE, '"CD .." is not working on network drives' (the
+test machine has LFN=OFF); and for NET.EXE, '"NET USE" should show the
+drive letter and where that drive is mapped to just like regular NET
+USE.'
+
+MEM.  The rows of the summary and of /C's summary are "Reserved" and
+"XMS".  Each label is padded to its field, so no column moves.
+
+CD .. ON A SHARE.  With LFN=OFF, net_chdir (NETFS.INC) gave the path to
+resolve_core before the driver, only to refuse a long name.
+resolve_core takes a relative path from the kernel's current directory
+for the letter, and on a net drive that is always the root: the driver
+has kept the real one (REDIR_CHDIR) since the long names of 2026-10-16.
+So every ".." was a climb above the root, "path not found" before the
+driver was asked, and CMD said "Invalid directory" in every directory
+of the share.  DIR .. and TYPE ..\X worked, the driver folding the ".."
+itself, and with LFN=ON nothing was asked first.  Now names_83
+(PATH.INC) reads the names as typed, each one through fn_conv: refused
+when fn_conv calls it lossy or it holds + , ; = [ ], or when two
+separators meet, as resolve_core refused them.  "." and ".." pass; the
+driver folds them against its own directory and refuses a climb above
+the share's root, as it did.
+
+FN_CONV WROTE PAST ITS 11 BYTES.  Found in the review of names_83,
+which gives fn_conv a buffer on the stack.  A second dot in a name
+moved EDI to the end of the extension and allowed three more
+characters, and every further dot three more: "A.B.CDE" wrote 3 bytes
+past the 11, and a name of 119 characters with 59 dots 171.  In
+resolve_core the bytes went into the slots of the components after,
+which are filled later, except from the last of the 32: past rp_names
+into rc_start and rp_lptr.  In names_83 they would have reached its
+return address.  Now a second dot ends what is stored, as a part cut
+short does (fc_long is set as before); the 11 bytes come out the same.
+
+NET USE.  NET USE alone lists the drives under the headings of the
+network client's NET USE:
+
+  Status       Local name     Remote name
+  ---------------------------------------------------------------------
+  OK           K:             \\10.0.2.2\SHARE
+  Disconnected L:             \\10.0.2.2\SHARE
+
+(the line is 79 dashes).  It said "K: is a network drive."  21h/F1h
+AL=27h NETUSE_QUERY now fills the netuse_req's server and share for a
+net drive, and sets NUF_DOWN (08h) when the connection is gone: the
+kernel asks the driver REDIR_UNC, which now also answers the two names
+in NR_SERVER and NR_SHARE, and NR_RESULT 1 when the connection, its
+logon or its tree is gone (conn_lost).  The server is not asked, so a
+drive shows Disconnected only once a request has found the server gone;
+the next use of the drive makes the connection again, as SMBFS always
+has.  A kernel before this one leaves the names empty, and NET.EXE
+leaves the column blank.  PMNET.DRV reads only NR_PATH and is not
+changed.  HELP: the NET topic's paragraph on NET USE alone says what
+the list shows.
+
+NEW SIZES: MEM.EXE 5,955 (5,963), NET.EXE 18,404 (18,184), SMBFS.SYS
+81,272 (81,224).  PMDOS.SYS 226,593 as before: its code is padded to 4K.
+
+TESTED under PM-DOS in QEMU (an e1000, TCPIP.SYS and SMBFS.SYS)
+against the SMB1 test peer on the host, 10.0.2.2, with the console on
+LPT1 (CTTY), so that standard error was in the record too, and two
+letters on the share.  The build before, LFN=OFF: in K:\SUB1\DEEP,
+CD .. said "Invalid directory", and so did CD SUB1\DEEP\.., CD
+..\SUB1 and CD .\..\..; DIR .. and TYPE ..\IN1.TXT worked.  This
+build, LFN=OFF: CD .., CD.., CD SUB1\DEEP\.., CD ..\SUB1\DEEP, CD
+.\..\.. and, from C:, CD L:.. went where they should; CD .. in the
+root and CD ..\.. from K:\SUB1 said "Invalid directory"; CD
+LONGDIRNAME was refused and CD LONGDI~1 taken; CD of a 119-character
+name with 59 dots said "Invalid directory", on K: and on C:, and DIR
+of a 32-deep path on C: whose last name has 28 dots "File not found".
+LFN=ON: the same, except that CD LONGDIRNAME was taken.  The dotted
+names gave the same answers on the build before, with LFN=OFF and
+LFN=ON, and a file called my.file.with.dots.txt on C: was made, read,
+listed and deleted with LFN=ON as before.  NET USE: both letters OK;
+the peer stopped after a DIR of K:, the next DIR of K: "Network server
+not answering", and then K: Disconnected and L: (not used since) OK;
+after NET USE K: /DELETE only L: was listed.  With the peer dropping
+each connection after 5 requests, every DIR made the connection again
+within the call and NET USE said OK each time.  MEM: "Reserved" and
+"XMS".  RUNTESTS: a full -Update moved only MEM.OUT on the nine rows
+(the two labels); then 137 of 137 on each of the seven rows, the two
+display rows and the nine NLS rows.
+
+NOT TESTED.  Real hardware.  An SMB2/3 server: the list reads the same
+session fields for either, and conn_lost covers both engines.
+
+  DELIVERED: BIN\PMDOS.SYS, SMBFS.SYS, NET.EXE and MEM.EXE; DISK\
+HELP.HLP (398 topics, 348,463 bytes, made by MKHELP.PL after a cmp
+showed no hand edit in the old one); IMAGES PMDOS.IMG, PMDOS2.IMG,
+HD32.IMG (MKHD) and SETUP\ (only SETUP.INF's four sizes moved; the
+disks kept their layout), all from a mirror build whose BIN was S:'s
+apart from those four.  The four and HELP.HLP put in place (FATREPL)
+in IMAGES\HD16.IMG and in the VM's HD16.IMG, read back byte for byte,
+both FATs equal, CHKDSK C: clean on a boot of each; the VM's
+PMDOS.IMG and PMDOS2.IMG whole (VM backups .bak-20261227-0355).  The
+VM's HD32.IMG is a disk of its own and was left as it was.  BASELINE:
+the nine MEM.OUT.  S:'s old files are in C:\Temp\pmk\nu67\bak.

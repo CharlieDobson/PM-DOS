@@ -219,6 +219,66 @@ rc_badpath:
         ret
 
 ;=====================================================================
+; names_83 - ESI -> a path as typed, perhaps with an "X:" prefix.  CF
+;            with AX = ERR_NOPATH when one of its names could only be a
+;            long one (fn_conv's fc_long or fc_x83, which resolve_core
+;            keeps in rp_lflag), or when a separator follows another,
+;            as resolve_core refuses it.  "." and ".." are names to
+;            fn_conv and pass.  NOTHING IS RESOLVED: no drive selected,
+;            no current directory read, no ".." folded.  For LFN=OFF on
+;            a net drive (net_chdir), whose current directory and ".."
+;            the driver keeps: resolve_core seeds a relative path from
+;            the kernel's cwd for the letter, which for a net drive is
+;            always the root, so "CD .." there was a climb above the
+;            root and "path not found" (2026-12-27).  Preserves the
+;            general registers but EAX.
+;=====================================================================
+names_83:
+        push    esi
+        push    edi
+        sub     esp,12                  ; fn_conv's 11 bytes, not kept
+        cmp     byte ptr [esi],0
+        je      nm83_ok
+        cmp     byte ptr [esi+1],':'
+        jne     nm83_lead
+        add     esi,2
+nm83_lead:
+        cmp     byte ptr [esi],'\'      ; one separator may lead
+        je      nm83_eat
+        cmp     byte ptr [esi],'/'
+        jne     nm83_name
+nm83_eat:
+        inc     esi
+nm83_name:
+        cmp     byte ptr [esi],0
+        je      nm83_ok
+        mov     byte ptr [fc_long],0
+        mov     byte ptr [fc_x83],0
+        mov     edi,esp
+        call    fn_conv                 ; ESI to the separator or the NUL
+        jc      nm83_bad                ; empty: two separators together
+        mov     al,[fc_long]
+        or      al,[fc_x83]
+        jnz     nm83_bad
+        cmp     byte ptr [esi],0
+        je      nm83_ok
+        inc     esi                     ; past the separator
+        jmp     short nm83_name
+nm83_ok:
+        add     esp,12
+        pop     edi
+        pop     esi
+        clc
+        ret
+nm83_bad:
+        add     esp,12
+        pop     edi
+        pop     esi
+        mov     ax,ERR_NOPATH
+        stc
+        ret
+
+;=====================================================================
 ; walk_to - set the directory context by walking the first ECX
 ;           components of rp_names from the volume root.
 ;           CF set with AX = ERR_NOPATH when something on the way is

@@ -51,7 +51,11 @@
 #define REDIR_SETATTR    20    /* path's read-only, hidden, system and archive
                                   bits from attr, for 4301h */
 #define REDIR_UNC        21    /* the drive's "\\server\share" -> path: what
-                                  PMNET.DRV shows Windows for the letter */
+                                  PMNET.DRV shows Windows for the letter;
+                                  the two names in server and share too,
+                                  and result 1 when the connection is down
+                                  (the next request makes it again), 0 when
+                                  not.  The server is not asked */
 #define REDIR_LOCK       22    /* 5Ch: lock (spare 0) or unlock (spare 1) count
                                   bytes from pos_lo of an open handle, for
                                   owner - see below */
@@ -189,7 +193,9 @@ typedef struct {
    REDIR_UMOUNT; the program never touches the driver itself. */
 #define NETUSE_MAP    0      /* map req.drive to \\server\share */
 #define NETUSE_UNMAP  1      /* unmap req.drive */
-#define NETUSE_QUERY  2      /* fill req from req.drive */
+#define NETUSE_QUERY  2      /* fill req from req.drive: flags, and for a
+                                net drive server and share (REDIR_UNC);
+                                both "" from a kernel before 2026-12-27 */
 #define NETUSE_PWL    3      /* the password list: EDI -> a pwl_req (below),
                                 ECX = its size; the kernel hands the whole
                                 block to the redirector (REDIR_PWL) */
@@ -199,6 +205,8 @@ typedef struct {
 #define NUF_SAVED     0x04   /* MAP: the password - and the user, when none is
                                 given - from the unlocked password list, for
                                 the domain or, with none, the server */
+#define NUF_DOWN      0x08   /* QUERY: the drive's connection is down; the
+                                next use of the drive makes it again */
 
 typedef struct {
     uint32_t drive;      /* 0 = A */

@@ -6605,9 +6605,10 @@ keeps the passwords NET USE needs.
     NET PASSWORD [name]
     NET HELP [command]
 
-NET USE on its own lists the drive letters that are connected.  NET
-command /? or NET HELP command shows the syntax of one command, and NET
-/? lists the commands.
+NET USE on its own lists the connected drive letters and the share each
+drive letter is connected to.  A drive shown as Disconnected connects
+again the next time the drive is used.  NET command /? or NET HELP
+command shows the syntax of one command, and NET /? lists the commands.
 
 \bParameters\p
 

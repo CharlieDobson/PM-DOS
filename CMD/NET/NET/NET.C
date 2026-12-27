@@ -397,18 +397,56 @@ static int letter_count( void )
     return count;
 }
 
+static void put_unc( const char *server, const char *share )
+{
+    sl_puts( "\\\\" );
+    sl_puts( server );
+    sl_putc( '\\' );
+    sl_puts( share );
+}
+
+/* text, then blanks out to 'width' columns, one at least */
+static void put_column( const char *text, unsigned int width )
+{
+    unsigned int n = sl_strlen( text );
+    sl_puts( text );
+    do {
+        sl_putc( ' ' );
+        n++;
+    } while ( n < width );
+}
+
+/* NET USE alone: a line for each network drive, under the headings the
+   Microsoft network client's NET USE gives its list - whether the
+   connection is up, the letter, and the share the letter is connected
+   to (NETUSE_QUERY).  Until 2026-12-27 this said only "K: is a network
+   drive.", the kernel having no more to say.  A kernel before then
+   leaves the share's name empty, and the column blank. */
 static void list_drives( void )
 {
-    int drive, any = 0, count = letter_count();
+    int  drive, i, any = 0, count = letter_count();
+    char letter[3];
+
     for ( drive = 0; drive < count; drive++ ) {
         sl_memzero( &req, sizeof( req ) );
         req.drive = (uint32_t)drive;
         if ( call_netuse( NETUSE_QUERY, &req ) != 0 ) continue;
-        if ( req.flags & NUF_INUSE ) {
-            sl_putc( (char)( 'A' + drive ) );
-            sl_puts( ": is a network drive.\r\n" );
+        if ( !( req.flags & NUF_INUSE ) ) continue;
+        if ( !any ) {
+            put_column( "Status", 13 );
+            put_column( "Local name", 15 );
+            sl_puts( "Remote name\r\n" );
+            for ( i = 0; i < 79; i++ ) sl_putc( '-' );
+            sl_puts( "\r\n" );
             any = 1;
         }
+        put_column( ( req.flags & NUF_DOWN ) ? "Disconnected" : "OK", 13 );
+        letter[0] = (char)( 'A' + drive );
+        letter[1] = ':';
+        letter[2] = 0;
+        put_column( letter, 15 );
+        if ( req.server[0] ) put_unc( req.server, req.share );
+        sl_puts( "\r\n" );
     }
     if ( !any ) sl_puts( "No network drives are mapped.\r\n" );
 }
@@ -612,14 +650,6 @@ static void say_pwl( unsigned int status )
     default:
         sl_puts( "The password list could not be used.\r\n" ); break;
     }
-}
-
-static void put_unc( const char *server, const char *share )
-{
-    sl_puts( "\\\\" );
-    sl_puts( server );
-    sl_putc( '\\' );
-    sl_puts( share );
 }
 
 /* the drives the list remembers, connected again with its passwords */

@@ -32,7 +32,9 @@ REDIR_CANON     EQU     18              ; truename -> NR_PATH; NR_SPARE 1 = long
 REDIR_PWL       EQU     19              ; the password list: NR_BUFPTR -> a pwl_req
                                         ; of NR_COUNT bytes, its status inside it
 REDIR_SETATTR   EQU     20              ; NR_PATH's attributes from NR_ATTR (4301h)
-REDIR_UNC       EQU     21              ; the drive's "\\server\share" -> NR_PATH
+REDIR_UNC       EQU     21              ; the drive's "\\server\share" -> NR_PATH;
+                                        ; NR_SERVER, NR_SHARE the two names,
+                                        ; NR_RESULT 1 = the connection is down
 REDIR_LOCK      EQU     22              ; LCK: 5Ch, NR_SPARE 0 lock 1 unlock, NR_COUNT
                                         ; bytes from NR_POSLO, NR_OWNER's (REDIR.H)
 REDIR_ENDED     EQU     23              ; LCK: NR_OWNER has ended, its locks go
@@ -110,6 +112,7 @@ NETUSE_PWL      EQU     3               ; EDI -> a pwl_req of PWLR_SIZE bytes
 NUF_INUSE       EQU     01h
 NUF_SMB1        EQU     02h
 NUF_SAVED       EQU     04h             ; MAP: the password from the unlocked list
+NUF_DOWN        EQU     08h             ; QUERY: the connection is down
 
 ; the pwl_req (REDIR.H): the kernel only checks it and hands it over
 PWLR_SIZE       EQU     12944

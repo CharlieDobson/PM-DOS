@@ -5227,7 +5227,17 @@ fc_dot1:
 fc_dotsplit:
         cmp     edx,3                   ; a SECOND dot: "a.b.c" is
         jne     fc_dosplit2             ; long-name territory too
+        ; AND THE REST OF THE NAME IS LOST, as a part cut short is: no
+        ; field is left to hold it.  Until 2026-12-27 a second dot moved
+        ; EDI to the end of the extension and gave it three more
+        ; characters, so "A.B.CDE" wrote 3 bytes past the 11 and every
+        ; further dot 3 more - past the last of rp_names into rp_lptr,
+        ; and past names_83's stack buffer into its return address.  The
+        ; 11 bytes come out as they did; only the writes beyond them go.
         mov     byte ptr [fc_long],1
+        mov     ecx,edx                 ; the field is full: fc_trunc
+        inc     esi
+        jmp     fc_ch
 fc_dosplit2:
         mov     eax,edx                 ; jump to the extension field
         sub     eax,ecx
