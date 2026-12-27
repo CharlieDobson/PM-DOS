@@ -2552,6 +2552,15 @@ dir_hdr2:
         jmp     dir_pat                 ; read past the end
 
 dir_havearg:
+        ; "DIR NAME\", "DIR ." OR "DIR ..": the text says directory, and
+        ; one that is not there is "Invalid directory" under the volume's
+        ; two lines, as MS-DOS 6.22's DIR says it (measured 2026-12-27:
+        ; "C:\NODIR\", "C:\X.TXT\", ".." in the root, "C:\NODIR\.").
+        ; This listed the root or nothing under a heading and said "File
+        ; not found", and nothing at all under /B.
+        call    dir_mustdir
+        jc      dir_pathmsg             ; EDX -> what to say instead
+
         ; "DIR SOMEDIR" means the contents, not the entry: when the
         ; argument has no wildcards and names a directory, list
         ; SOMEDIR\*.* instead.  The probe goes through the long find
@@ -2624,6 +2633,17 @@ dirx_long:
         pop     esi
 
 dir_pat:
+        ; THE DIRECTORY THE PATTERN NAMES IS ASKED FOR FIRST: one that is
+        ; not there is "Path not found", and a file named as one "Access
+        ; denied", under the volume's two lines and before any "Directory
+        ; of", /B and /S too, as MS-DOS 6.22's DIR says them (measured
+        ; 2026-12-27).  The heading came first and the empty listing
+        ; after it, so this said "File not found" under "Directory of
+        ; C:\NODIR" (LFN=OFF) or of the current directory (LFN=ON), and
+        ; nothing at all under /B.
+        call    dir_curok
+        jc      dir_pathmsg             ; EDX -> what to say instead
+
         ; THE PATTERN IS SPLIT ONCE, HERE, and everything below works
         ; from the two halves rather than from the text as typed.  That
         ; is what /S needs: "list *.TXT in this directory" and "and in
@@ -3176,6 +3196,171 @@ dn_say:
 dn_tell:
         call    eprint
 dn_out:
+        ret
+
+;---------------------------------------------------------------------
+; dir_pathmsg - EDX -> what DIR says instead of a listing (dir_mustdir,
+;               dir_curok).  The volume's two lines end first - the
+;               serial number's line is still open, unless /S ended it
+;               or /B printed none - and the message goes to standard
+;               error, with no "Directory of".
+;---------------------------------------------------------------------
+dir_pathmsg:
+        test    dword ptr [dir_sw],SW_B OR SW_S
+        jnz     dpm_say
+        call    dir_endline
+dpm_say:
+        jmp     eprint
+
+;---------------------------------------------------------------------
+; dir_mustdir - ESI -> the argument as typed.  When the text can only
+;               name a directory - it ends in '\' or '/' after a name,
+;               or its last part is "." or ".." - and 4300h says it is
+;               not one, CF with EDX -> "Invalid directory".  The
+;               separator at the end is left out of the question, so
+;               "DIR C:\DOS\" lists C:\DOS as it always has.  6.22 says
+;               "Invalid directory" to that too (measured 2026-12-27):
+;               its DIR changes to the path, and its CD takes no '\' at
+;               the end.  "\" and "X:\" are the root and not asked.  ESI
+;               kept.
+;---------------------------------------------------------------------
+dir_mustdir:
+        push    eax
+        push    ecx
+        push    edx
+        push    edi
+        mov     edi,esi
+dmd_end:
+        cmp     byte ptr [edi],0
+        je      dmd_atend
+        inc     edi
+        jmp     short dmd_end
+dmd_atend:                              ; EDI -> the NUL; the argument
+        mov     edx,esi                 ; is never empty
+        mov     al,[edi-1]
+        cmp     al,'\'
+        je      dmd_sep
+        cmp     al,'/'
+        je      dmd_sep
+        call    is_dotdir               ; "." and "..": asked as typed
+        jc      dmd_ok
+        call    dir_askdir
+        jnc     dmd_ok
+        jmp     short dmd_bad
+dmd_sep:
+        dec     edi                     ; EDI -> the separator
+        cmp     edi,esi
+        je      dmd_ok                  ; "\" alone is the root
+        cmp     byte ptr [edi-1],':'
+        je      dmd_ok                  ; and so is "X:\"
+        push    eax                     ; AL = the separator
+        mov     byte ptr [edi],0        ; asked without it
+        call    dir_askdir
+        pop     eax                     ; (POP and MOV keep the flags)
+        mov     [edi],al
+        jnc     dmd_ok
+dmd_bad:
+        pop     edi
+        pop     edx
+        pop     ecx
+        pop     eax
+        mov     edx,OFFSET msg_cdfail   ; "Invalid directory"
+        stc
+        ret
+dmd_ok:
+        pop     edi
+        pop     edx
+        pop     ecx
+        pop     eax
+        clc
+        ret
+
+;---------------------------------------------------------------------
+; dir_curok - ESI -> the pattern about to be listed.  The directory it
+;             names, everything before its last '\' or '/', has to be
+;             there: CF with EDX -> "Path not found" when it is not, or
+;             -> "Access denied" when it is a file.  4300h answers,
+;             once.  No directory part, "\" and "X:\" are not asked.  An
+;             error other than 2 or 3 (a server gone, a disk that
+;             failed) is left to the listing, which says what those
+;             are.  ESI kept.
+;---------------------------------------------------------------------
+dir_curok:
+        push    eax
+        push    ecx
+        push    edx
+        push    edi
+        xor     edi,edi                 ; EDI -> the last separator
+        mov     ecx,esi
+dco_scan:
+        mov     al,[ecx]
+        or      al,al
+        jz      dco_have
+        cmp     al,'\'
+        je      dco_mark
+        cmp     al,'/'
+        jne     dco_next
+dco_mark:
+        mov     edi,ecx
+dco_next:
+        inc     ecx
+        jmp     short dco_scan
+dco_have:
+        or      edi,edi
+        jz      dco_ok                  ; no directory part
+        cmp     edi,esi
+        je      dco_ok                  ; "\NAME": the root
+        cmp     byte ptr [edi-1],':'
+        je      dco_ok                  ; "X:\NAME"
+        mov     al,[edi]
+        push    eax                     ; AL = the separator
+        mov     byte ptr [edi],0        ; the directory part on its own
+        mov     edx,esi
+        call    dir_askdir
+        pop     ecx                     ; (POP and MOV keep the flags)
+        mov     [edi],cl
+        jnc     dco_ok
+        mov     edx,OFFSET msg_denied
+        or      eax,eax
+        jz      dco_bad                 ; a file
+        mov     edx,OFFSET msg_pathnf
+        cmp     eax,ERR_NOPATH
+        je      dco_bad
+        cmp     eax,ERR_NOFILE          ; "C:\NODIR": its last part
+        je      dco_bad
+dco_ok:
+        pop     edi
+        pop     edx
+        pop     ecx
+        pop     eax
+        clc
+        ret
+dco_bad:
+        pop     edi
+        add     esp,4                   ; EDX answers, not its saved copy
+        pop     ecx
+        pop     eax
+        stc
+        ret
+
+;---------------------------------------------------------------------
+; dir_askdir - EDX -> a path.  CF clear when 4300h says it is a
+;              directory.  CF set otherwise, with EAX = 0 for a file or
+;              4300h's error.  ECX lost.
+;---------------------------------------------------------------------
+dir_askdir:
+        mov     ax,4300h
+        int     21h
+        jc      dad_err
+        test    cl,ATTR_DIR             ; TEST clears CF
+        jz      dad_file
+        ret
+dad_file:
+        xor     eax,eax
+        stc
+        ret
+dad_err:
+        movzx   eax,ax                  ; MOVZX keeps CF
         ret
 
 ;---------------------------------------------------------------------

@@ -52185,3 +52185,80 @@ both FATs equal, CHKDSK C: clean on a boot of each; the VM's
 PMDOS.IMG and PMDOS2.IMG whole (VM backups .bak-20261227-0355).  The
 VM's HD32.IMG is a disk of its own and was left as it was.  BASELINE:
 the nine MEM.OUT.  S:'s old files are in C:\Temp\pmk\nu67\bak.
+
+
+DIR SAYS "PATH NOT FOUND" AND "INVALID DIRECTORY" (2026-12-27)
+---------------------------------------------------------------------
+Asked for as 'Fix the DIR /B missing file message too', after the
+report on the entry above named two older things: DIR /B of a missing
+file printing nothing (LFN=ON), and DIR of a path whose directories
+are not there heading its listing "Directory of C:\".
+
+DIR /B OF A MISSING FILE STAYS SILENT.  MS-DOS 6.22, measured again in
+QEMU on its own disk: DIR /B NOFILE.TXT, DIR /B *.QQQ, DIR /B C:\DOS\
+NOFILE.XYZ and DIR /B /S NOFILE.TXT print nothing at all.  CMD.EXE
+already did the same, LFN=OFF and LFN=ON (SD18, 2026-12-24); the
+report was wrong to call it odd.  Not changed.
+
+A DIRECTORY THAT IS NOT THERE.  6.22 says "Path not found" on standard
+error after the volume's two lines, with no "Directory of", and the
+same alone under /B, and under /S, /W and /P: C:\NODIR\X, NODIR\*.*,
+\NODIR\X, C:NODIR\X, C:\NODIR\SUB\X, C:\X.TXT\SUB\Y, ..\*.TXT in the
+root, C:\D*\*.TXT.  A file named as the directory is "Access denied":
+C:\X.TXT\*.*, /S C:\X.TXT\Y.  CMD.EXE printed "Directory of C:\NODIR"
+(LFN=OFF) or of the current directory (LFN=ON, where 7160h cannot
+render the path) and then "File not found", and nothing at all under
+/B.  PM-DOS's COMMAND.COM already said "Path not found".  dir_curok
+(CMD.ASM) now asks 4300h about the directory part of the pattern,
+once, at dir_pat, before anything prints a heading: 2 or 3 is "Path
+not found", a file "Access denied"; any other error is left to the
+listing, which says what a server gone or a failed disk is.  No
+directory part, "\NAME" and "X:\NAME" are not asked, so DIR and DIR
+*.TXT cost nothing more.
+
+A NAME THAT CAN ONLY BE A DIRECTORY.  6.22 says "Invalid directory"
+to an argument ending in '\' that is no directory (C:\NODIR\, NODIR\,
+C:\X.TXT\), to ".." in the root and to C:\NODIR\. under its volume
+lines.  CMD.EXE listed the root or nothing and said "File not found".
+dir_mustdir does what 6.22 does now, 4300h again, with the '\' at the
+end left out of the question.  KEPT: 6.22 says "Invalid directory" to
+an EXISTING C:\DOS\ too (its DIR changes to the path, and its CD takes
+no '\' at the end); CMD.EXE lists C:\DOS, as it always has.
+dir_pathmsg ends the serial number's line (not under /B or /S, where
+it is ended or was never printed) and puts the message on standard
+error.
+
+On a network drive 4300h goes to the driver with the path as typed
+(net_attr), and SMBFS resolves it from its own current directory: DIR
+.. in K:\SUB1 lists the share's root, and .. in the root is refused.
+
+STILL DIFFERENT FROM 6.22, NOT CHANGED.  DIR /B NUL\X: 6.22 "Access
+denied", CMD.EXE "Path not found" (4300h on a device is 2).  PM-DOS's
+COMMAND.COM says "Path not found" to C:\X.TXT\*.*, where 6.22 says
+"Access denied".  Seen on the way: with LFN=OFF, MD "C:\Long Dir Name"
+makes C:\LONGDI~1.
+
+NEW SIZE: CMD.EXE 51,067 (50,819).
+
+TESTED under PM-DOS in QEMU, console on LPT1, LFN=OFF and LFN=ON, on
+C: and on a share (the SMB1 test peer, K:\SUB1): every case above, and
+DIR /B .. from a subdirectory, DIR /B DEEP\, DIR /B DEEP\..\..\
+HELLO.TXT, DIR /B \LONGDI~1\*.*, DIR /B /S SUB1\IN2.TXT, quoted long
+names ("C:\Long Dir Name\", ..\*.TXT from inside it), \.\*.TXT,
+C:*.TXT, .\X.TXT, NODIR\.. (the root, as 6.22 lists it), and DIR
+C:\NODIR\X > FILE (the volume's lines in the file, the message on the
+screen).  Every answer matches 6.22's but the three above.  The build
+before gave the old answers to the same lines.  RUNTESTS: 137 of 137
+on the seven rows, the two display rows and the nine NLS rows, with no
+baseline change.
+
+NOT TESTED.  Real hardware.  An SMB2/3 server.
+
+  DELIVERED: BIN\CMD.EXE; IMAGES PMDOS.IMG, HD32.IMG (MKHD) and SETUP\
+(DISK1.IMG, the CD and USB images, and in STAGE and CD the new CMD.EXE
+and SETUP.INF's size for it), all from a mirror build whose BIN was
+S:'s but CMD.EXE.  CMD.EXE put in place (FATREPL) in IMAGES\HD16.IMG
+and in the VM's HD16.IMG, read back byte for byte, both FATs equal,
+CHKDSK C: clean on a boot of each; the VM's PMDOS.IMG whole (VM
+backups .bak-20261227-1111).  S:'s old files are in
+C:\Temp\pmk\dirb\bak.
