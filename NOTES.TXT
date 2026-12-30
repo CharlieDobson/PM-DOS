@@ -52262,3 +52262,115 @@ and in the VM's HD16.IMG, read back byte for byte, both FATs equal,
 CHKDSK C: clean on a boot of each; the VM's PMDOS.IMG whole (VM
 backups .bak-20261227-1111).  S:'s old files are in
 C:\Temp\pmk\dirb\bak.
+
+
+v0.73 - THE C REVIEW, FILE SHARING AND LOCKS AS MS-DOS 6.22 HAS THEM,
+SCREEN CODE PAGES AND FSCONV (2026-12-29)
+---------------------------------------------------------------------
+
+Charlie: "Let's go ahead and commit and push all PM-DOS changes and
+tag this release as 0.73."  INC\PMVER.INC has said 73 since 12-13.
+This release is everything since v0.72; the entries above have the
+detail and this is the list.
+
+NEW
+  - FSCONV.EXE changes a FAT16 drive of 512MB or more to FAT32 in
+    place.  FSCONV and DEFRAG refuse a drive with files open on it
+    (21h/F1h AL=2Eh counts them).
+  - Screen code pages: DISPLAY.SYS with EGA.CPI, EGA2.CPI and
+    EGA3.CPI; CHCP and MODE load a code page's font.
+  - CTTY COM1 works: a read of the serial port waits, and the terminal
+    is the console.
+  - NET: several accounts in one password list, and help for each NET
+    command.
+  - RMCACHE.SYS: the disk cache used while Windows runs is a file of
+    its own, sized as SMARTDRV sizes it for Windows.
+  - LRGDISK.386 and LRGSTAT.EXE 1.0: the third and fourth IDE cables,
+    32-bit PIO on every drive but a CMD640's, and PCI configuration
+    space through the ports.  A third disk no longer stops Windows.
+    The kernel's IDE32=AUTO tries 32-bit PIO on every disk too.
+  - Each file that needs PM-DOS 0.73 asks the version, and says
+    "NAME: Incorrect PM-DOS version." to an older one.
+
+THE DPMI HOST
+  - Open Watcom's compiler under DOS/4GW and DOS/32A, and DJGPP's
+    cc1, as and ld, run on PM-DOS.  A DPMI client's program may start
+    DPMI clients; memory handles are given back; FS and GS are kept;
+    the low exceptions and INT3 and INTO go to the client's handlers;
+    a client's fault ends the client, not the box.
+
+FILE SHARING, LOCKS AND FCBS (measured against MS-DOS 6.22 and WfW)
+  - File sharing and locks in WfW DOS boxes, deny modes on a share,
+    and a share's locks are the server's, in a box too.  An open file
+    is not deleted.
+  - SMBFS.SYS takes oplocks, SMB1 shares included, and keeps locks,
+    small reads and writes on this machine; an open waits while the
+    server breaks another machine's oplock.  SMBFS.SYS needs PM-DOS
+    0.73.
+  - FCB files on network drives and in WfW DOS boxes.  FCB files take
+    no handles, and FCBS= is read.
+  - FILES= gives a DOS program, and a Windows DOS box, as many files
+    as MS-DOS 6.22 does.
+  - 38h, 3Fh, 4Bh AL=1, 55h, 57h, 59h, 5Ch, 6Ch, the 12xxh calls and
+    the XMS calls 10h-12h answer as 6.22's.
+  - A share's file times are local time, and a file of 4 GB or more on
+    a share is listed and read as 6.22 does.
+
+THE SHELLS AND COMMANDS (measured against MS-DOS 6.22)
+  - COMMAND.COM's messages, and CMD.EXE's DATE, TIME, DIR, VOL, PAUSE,
+    COPY, XCOPY, MOVE and LABEL, answer as 6.22's.  COPY, XCOPY and
+    MOVE ask "Overwrite" at the prompt.  DIR says "Path not found",
+    "Access denied" and "Invalid directory".
+  - FORMAT and SYS as 6.22 has them: the command line, the questions,
+    /F:, /Q, /V:, /A: and "Format another".  Small hard disks are
+    FAT12, and hard disks are named MSDOS5.0.
+  - MEM: the Reserved and XMS rows, a driver's row by its name, and
+    /C /P.
+  - NET USE lists each drive's share, and "Disconnected" when the
+    server is gone.
+  - Disk letters to Z: without LASTDRIVE=, with 6.22's warnings.
+
+EDIT, QBASIC, HELP AND PMD
+  - QBASIC's keys, boxes, help and errors as QBasic 1.1's; EDIT's
+    dialog boxes as DOS 7's; HELP's as MS-DOS 6.22's.
+  - PMD names the computer, the BIOS and the video card as MSD does,
+    Oak, C&T, 8514/A and Radius cards included.
+
+WINDOWS
+  - A DOS box gets F11, F12 and the other enhanced keys, its own
+    console state, and a disk question that no longer hangs the box.
+  - Resident programs and drivers loaded high go through stubs.
+  - Under standard mode a DOS program starts with CON, CON, CON, AUX
+    and PRN, and the kernel no longer loses two file slots each time
+    Windows runs.
+
+THE C REVIEW AND THE REUSE ROUNDS
+  - Every bug the review of the C programs found, and the defects
+    found while fixing them: buffers that could be overrun, files that
+    could be lost, and a sort that could drop root entries.
+  - One C runtime, system-call layer, screen layer and FAT volume
+    layer in CMD\LIB in place of copies; programs and drivers link only
+    what they call.  PMWRITE, QBASIC, XARC, TREEVIEW, DEFRAG and the
+    network do less work; ESC stops a slow PDF page in PMWRITE.
+
+FIXED
+  - A close wrote into another file's directory entry.
+  - Each MOUNT and MOUNT /U used up a drive letter.
+  - In CMD.EXE, "FOR %%I IN (1 2 3) DO CALL X %%I" ran X 3 first.
+  - A diskette that did not read was taken for another disk, and its
+    files were closed from under their programs.
+  - CD .. on a share with LFN=OFF.
+  - A file name with more than one dot wrote 3 bytes past its 11.
+
+NOT IN IT.  WMA, as in 0.71 and 0.72.  CMD.EXE's DIR NUL\X and
+COMMAND.COM's DIR C:\X.TXT\*.* say "Path not found"; 6.22 says "Access
+denied" to both.
+
+THE RELEASE.  The work is commit 80537a2; this entry and the v0.73 tag
+are "Release 0.73", and main and v0.73 go to GitHub.  Nothing was
+rebuilt for the tag: BIN, IMAGES and the VM are the 2026-12-27 11:07
+delivery of that source, and no source changed after it.  BUILD.CMD
+run on a copy of the committed files (C:\Temp\pmk\r073) made the same
+BIN byte for byte.  RUNTESTS after the last change (12-27): every row
+matched, and NLSTESTS.  Left out as before: MPLAY's WMA files
+(.gitignore).
