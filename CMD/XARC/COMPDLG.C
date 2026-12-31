@@ -14,7 +14,9 @@
  * Tab and Shift+Tab go round every control in the order they read: the
  * archive name, Browse, the format, the two options, the exclusions, OK
  * and Cancel (a RING, UIWID.C).  Each control's letter is drawn in a
- * color of its own - A, B, Z, 7, F, C and E.  A field with the keyboard
+ * color of its own - A, B, Z, 7, F, C, E, O and N (Cancel's C and A
+ * belong to Clear Archive attribute and Archive, so N, the letter a
+ * message box would give it by the same rule).  A field with the keyboard
  * gets every letter typed into it, so from a field the letters need Alt;
  * anywhere else the plain letter works too.  Up and Down pick the format
  * while it has the focus.  Enter is OK unless a button has the focus, and
@@ -155,7 +157,9 @@ int compress_dialog( const char *what, COMPRESULT *res )
     field_set( &excl, res->exclude );
     field_place( &excl, top + 9, left + CD_FIELDCOL, w - CD_FIELDCOL - 3 );
     button_init( &ok, FG_WHITE, BG_CYAN, "OK" );
+    ok.hot = 'O';
     button_init( &cancel, FG_WHITE, BG_CYAN, "Cancel" );
+    cancel.hot = 'N';                   /* C and A are the box's already */
     button_row( &ok, top + h - 2, left + (w - 20) / 2 );
     button_row( &cancel, top + h - 2, left + (w - 20) / 2 + 10 );
 
