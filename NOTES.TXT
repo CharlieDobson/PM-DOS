@@ -52440,3 +52440,38 @@ the VM's, read back byte for byte; on a boot of a copy of each, CHKDSK
 C: clean before and after XARC made and tested a zip.  The VM's
 PMDOS3.IMG whole (VM backups .bak-20261230-2147).  S:'s old files are
 in C:\Temp\pmk\xa4g-2182\bak.
+
+
+XARC: LETTERS FOR OK AND CANCEL (2026-12-30)
+---------------------------------------------------------------------
+Charlie: OK and Cancel in the Compress box had no letter.  COMPDLG.C
+gives OK the O and Cancel the N.  C and A already belong to Clear
+Archive attribute and Archive, and N is the letter a message box gives
+Cancel by the same rule (UI.C dlg_hotkeys: the first free letter of a
+word, then any free letter).  The two letters are drawn and work like
+the others: Alt+O or Alt+N anywhere, a plain O or N when the focus is
+not in a field.  The DOS build's COMPDLG.CPP has the same change (its
+DOSBUILD\NOTES.txt).  The file box (Browse) still has no letters: Enter
+and Esc.
+
+NEW SIZE: XARC.EXE 285,916 (285,900).  TREEVIEW does not use COMPDLG.C
+and is not rebuilt.
+
+TESTED headless in DOSBox-X under PM-DOS (XATEST): Alt+O made the zip
+and Alt+N made nothing; with Browse focused a plain o made the zip; with
+the format focused a plain n made nothing; Alt+7 then Alt+O made a 7z;
+an o typed in the name field went into the name.  The three archives
+tested "Integrity OK".  The screen dumps show both letters in Browse's
+color, also while Browse has the focus.
+
+NOT TESTED.  Real hardware.  Setup run from the new diskettes.
+
+  DELIVERED: BIN\XARC.EXE; IMAGES\SETUP\ whole and IMAGES\PMDOS3.IMG,
+from a mirror whose BIN was S:'s but XARC.EXE: still three disks, disk 2
+at 2847 of 2847 clusters, and SETUP.INF changes only in XARC.EXE's size.
+The packed XARC.EX_ and the copies on the CD and in PMDOS3.IMG are
+BIN's.  XARC.EXE put in place in IMAGES\HD16.IMG and HD32.IMG and in the
+VM's, read back byte for byte.  On a boot of a copy of each, CHKDSK C:
+was clean before and after XARC made and tested a zip and a 7z, which
+7-Zip on the host also tests OK.  The VM's PMDOS3.IMG whole (VM backups
+.bak-20261230-2350).  S:'s old files are in C:\Temp\pmk\xa4g-2182\bak2.
